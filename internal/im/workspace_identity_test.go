@@ -40,9 +40,13 @@ func TestWorkspaceIdentityAdmission(t *testing.T) {
 	initial := actor.Revision
 	scope.OpenOriginals = uuid.NewString()
 	scope.Revision += ":open:" + scope.OpenOriginals
+	scope.KnowledgeBaseIDs = append(scope.KnowledgeBaseIDs, "another-kb")
+	scope.AllowPublicWeb = true
+	scope.AllowSandboxSkills = true
 	actor, ok = bind()
 	require.True(t, ok)
 	require.Equal(t, initial, actor.Revision)
+	require.Equal(t, initial, actor.StableIdentity)
 	for _, kind := range []ChatType{ChatTypeGroup, ChatTypeDirect} {
 		t.Run(string(kind), func(t *testing.T) { checkNativeWorkspaceAdmission(t, kind) })
 	}

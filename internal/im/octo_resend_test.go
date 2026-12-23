@@ -261,7 +261,7 @@ func TestOctoResendOralBoundaries(t *testing.T) {
 			case "expired":
 				var row ChannelSession
 				require.NoError(t, b.outputMapping(f.service.db).First(&row).Error)
-				meta, list, err := outputPointers(row, b.scopeDigest)
+				meta, list, err := outputPointers(row, b.stableOwnerIdentity(), b.scopeDigest)
 				require.NoError(t, err)
 				list[0].Expires = time.Now().Add(-time.Minute).Unix()
 				data, err := json.Marshal(list)

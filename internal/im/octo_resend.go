@@ -93,9 +93,18 @@ type originalArtifactReader interface {
 	OriginalArtifactInput(context.Context, *IncomingMessage, string) (string, error)
 }
 
-func outputPointers(mapping ChannelSession, scope string) (map[string]string, []outputPointer, error) {
+func outputPointers(mapping ChannelSession, stableIdentity, executionScope string) (map[string]string, []outputPointer, error) {
 	var metadata map[string]string
-	if scope == "" || json.Unmarshal(mapping.Metadata, &metadata) != nil || metadata["execution_scope"] != scope {
+	if !validDigest(stableIdentity) || json.Unmarshal(mapping.Metadata, &metadata) != nil {
+		return nil, nil, ErrScopeDenied
+	}
+	if recorded := metadata["stable_identity"]; recorded != "" {
+		if recorded != stableIdentity {
+			return nil, nil, ErrScopeDenied
+		}
+	} else if executionScope == "" || metadata["execution_scope"] != executionScope {
+		// Pre-v2 mappings had only an authorization stamp. They remain usable
+		// for this exact turn and are migrated by normal session resolution.
 		return nil, nil, ErrScopeDenied
 	}
 	var list []outputPointer
@@ -177,7 +186,7 @@ func (b *octoExecutionBinding) commitOutputBatch(
 		if err := b.outputMapping(tx.Clauses(clause.Locking{Strength: "UPDATE"})).First(&mapping).Error; err != nil {
 			return err
 		}
-		metadata, old, err := outputPointers(mapping, b.scopeDigest)
+		metadata, old, err := outputPointers(mapping, b.stableOwnerIdentity(), b.scopeDigest)
 		if err != nil {
 			return err
 		}
@@ -186,7 +195,7 @@ func (b *octoExecutionBinding) commitOutputBatch(
 		matched := false
 		for _, o := range old {
 			if o.Input == record.Input {
-				if matched || o.Message != record.Message || o.Owner != record.Owner || o.Expires <= now.Unix() {
+				if matched || o.Message != record.Message || !b.ownerMatches(o.Owner) || o.Expires <= now.Unix() {
 					return ErrScopeDenied
 				}
 				matched = true
@@ -309,18 +318,18 @@ func (b *octoExecutionBinding) findRequestedOutput(ctx context.Context, source s
 	if err := b.outputMapping(b.service.db.WithContext(ctx)).First(&mapping).Error; err != nil {
 		return outputPointer{}, err
 	}
-	_, list, err := outputPointers(mapping, b.scopeDigest)
+	_, list, err := outputPointers(mapping, b.stableOwnerIdentity(), b.scopeDigest)
 	if err != nil {
 		return outputPointer{}, err
 	}
-	owner, now := b.ownerDigest(), time.Now().Unix()
+	now := time.Now().Unix()
 	var match, saved outputPointer
 	var matches, unsent int
 	for _, item := range list {
 		if source != "" && source != item.Input {
 			continue
 		}
-		if item.Input == "" || item.Owner != owner || item.Expires <= now || item.Message == "" {
+		if item.Input == "" || !b.ownerMatches(item.Owner) || item.Expires <= now || item.Message == "" {
 			if source != "" {
 				return outputPointer{}, ErrScopeDenied
 			}

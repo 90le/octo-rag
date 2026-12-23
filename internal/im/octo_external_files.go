@@ -187,7 +187,7 @@ func (b *octoExecutionBinding) checkExternalOriginals(ctx context.Context, p out
 		return nil
 	}
 	verifier, ok := b.adapter.(externalFileVerifier)
-	if !ok || len(p.External) > len(p.Hashes) || p.Owner != b.ownerDigest() {
+	if !ok || len(p.External) > len(p.Hashes) || !b.ownerMatches(p.Owner) {
 		return ErrScopeDenied
 	}
 	live, err := b.recheck(ctx)

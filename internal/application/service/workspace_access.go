@@ -132,7 +132,11 @@ func (a workspaceAccess) actor(ctx context.Context, tx *gorm.DB, project string)
 		scope.Channel, scope.Subject, scope.AgentID = "im", native.Subject, native.AgentID
 		scope.ConnectionID, scope.BotID, scope.BotGeneration = native.ConnectionID, native.AccountID, native.BotGeneration
 		scope.ConversationID, scope.ConversationKind, scope.SubchannelID = native.ConversationID, native.ConversationKind, native.SubchannelID
-		membership = []any{native.MappingID, native.ScopeID, native.Revision}
+		stableIdentity := native.StableIdentity
+		if stableIdentity == "" {
+			stableIdentity = native.Revision
+		}
+		membership = []any{native.MappingID, native.ScopeID, stableIdentity}
 		writable, delivery = true, true
 	default:
 		return none, ErrWorkspaceUnavailable
@@ -257,13 +261,18 @@ func (a workspaceActor) allowsSource(ctx context.Context, tx *gorm.DB, ref types
 	}
 	if a.scope.Channel == "im" {
 		revision, ok := types.IMOriginalsFromContext(ctx)
-		if !ok || revision != ref.PolicyRevision || !types.IMKnowledgeScopeAllows(ctx, ref.KnowledgeBaseID) {
+		if !ok || revision == "" || !types.IMKnowledgeScopeAllows(ctx, ref.KnowledgeBaseID) {
 			return false
 		}
 		sha, err := types.RecheckIMOriginal(ctx, ref.KnowledgeBaseID, ref.KnowledgeID, ref.ResourceID)
 		if err != nil || sha != ref.SourceSHA256 {
 			return false
 		}
+		// A global publication revision may advance because an unrelated
+		// knowledge base changed. Keep this project bound to the exact current
+		// source identity, source version and bytes instead of the old global
+		// revision. Revocation and real source changes still fail closed.
+		return checkCurrentIMWorkspaceSource(tx, ref, revision)
 	} else if a.pin.TenantID != a.scope.TenantID || a.agent.Config.KBSelectionMode != "all" && (a.agent.Config.KBSelectionMode != "selected" || !slices.Contains(a.agent.Config.KnowledgeBases, ref.KnowledgeBaseID)) {
 		return false
 	}

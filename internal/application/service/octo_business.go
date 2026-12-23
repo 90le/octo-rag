@@ -200,3 +200,28 @@ func checkPublishedWorkspaceSource(ctx context.Context, tx *gorm.DB, ref types.K
 	sha, err := octointegration.NewStore(tx).CheckOpenOriginal(ctx, ref.TenantID, ref.PolicyRevision, ref.KnowledgeBaseID, ref.KnowledgeID, ref.ResourceID)
 	return err == nil && sha == ref.SourceSHA256
 }
+
+// IM project recovery follows the live approved release rather than pinning a
+// tenant-wide policy revision. The source must still be the same stable
+// document/resource and version with identical bytes in the current release.
+func checkCurrentIMWorkspaceSource(tx *gorm.DB, ref types.KnowledgeOriginalRef, revision string) bool {
+	if tx == nil || revision == "" || ref.TenantID == 0 || ref.KnowledgeBaseID == "" ||
+		ref.KnowledgeID == "" || ref.ResourceID == "" || ref.SourceRevision == "" || ref.SourceSHA256 == "" {
+		return false
+	}
+	var count int64
+	if tx.Model(&octointegration.OpenKnowledgePolicy{}).
+		Where("tenant_id = ? AND revision = ?", ref.TenantID, revision).Count(&count).Error != nil || count != 1 {
+		return false
+	}
+	var current octointegration.OpenFile
+	if tx.Table("octo_open_knowledge_files").
+		Where("tenant_id = ? AND policy_revision = ? AND knowledge_base_id = ? AND knowledge_id = ? AND resource_id = ?",
+			ref.TenantID, revision, ref.KnowledgeBaseID, ref.KnowledgeID, ref.ResourceID).
+		Take(&current).Error != nil {
+		return false
+	}
+	return current.Revision == ref.SourceRevision && current.ResourceID == ref.ResourceID &&
+		current.KnowledgeBaseID == ref.KnowledgeBaseID && current.KnowledgeID == ref.KnowledgeID &&
+		current.SHA256 == ref.SourceSHA256
+}

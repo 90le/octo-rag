@@ -171,7 +171,7 @@ func TestIMProjectedDocumentContinuesThroughReadFile(t *testing.T) {
 }
 
 func TestAgentHistoryCurrentEvidence(t *testing.T) {
-	for _, tc := range []string{"valid", "revoked", "disabled", "edited", "checkpoint", "uncited_tool", "ordinary", "agent_scope", "im_scope", "app_scope", "failed", "wrong_owner", "revision", "mixed", "plain_checkpoint"} {
+	for _, tc := range []string{"valid", "revoked", "disabled", "edited", "checkpoint", "uncited_tool", "ordinary", "agent_scope", "im_unrelated_scope", "im_scope", "app_scope", "failed", "wrong_owner", "revision", "mixed", "plain_checkpoint"} {
 		t.Run(tc, func(t *testing.T) {
 			ctx, h, ref := historyEvidenceFixture()
 			rows := storedTurns(3)
@@ -202,6 +202,10 @@ func TestAgentHistoryCurrentEvidence(t *testing.T) {
 				}
 			case "agent_scope":
 				h.targets = nil
+			case "im_unrelated_scope":
+				// An unrelated open-library change must not invalidate an
+				// answer whose actual cited source is still current and allowed.
+				ctx = types.WithIMKnowledgeScope(ctx, []string{"kb", "unrelated"})
 			case "im_scope":
 				ctx = types.WithIMKnowledgeScope(ctx, []string{"other"})
 			case "app_scope":
@@ -221,11 +225,11 @@ func TestAgentHistoryCurrentEvidence(t *testing.T) {
 			require.Contains(t, text, "answer 3")
 			require.NotContains(t, strings.Join(text, " "), "uncited-output")
 			require.NotContains(t, strings.Join(text, " "), "sensitive-summary")
-			if tc == "valid" || tc == "ordinary" {
+			if tc == "valid" || tc == "ordinary" || tc == "im_unrelated_scope" {
 				require.Contains(t, text, "answer 2")
 				for _, m := range got {
 					if m.Content == "answer 2" {
-						require.Equal(t, tc == "valid", m.NoCheckpoint, "authorized knowledge must not become unscoped history")
+						require.Equal(t, tc == "valid" || tc == "im_unrelated_scope", m.NoCheckpoint, "authorized knowledge must not become unscoped history")
 					}
 				}
 			} else {

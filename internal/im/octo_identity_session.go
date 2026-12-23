@@ -1,6 +1,7 @@
 package im
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,13 +19,21 @@ import (
 func (s *Service) resolveOctoIdentitySession(
 	ctx context.Context, msg *IncomingMessage, tenantID uint64, agentID, channelID string,
 ) (*ChannelSession, error) {
-	type identity struct {
-		AccountID string `json:"account_id"`
-		BotUID    string `json:"bot_uid"`
-	}
-	var expected identity
-	if !validWebOwnerIdentity(msg.octoIdentity) || json.Unmarshal(msg.octoIdentity, &expected) != nil {
+	expected, err := validOctoOwnerIdentity(msg.octoIdentity)
+	if err != nil {
 		return nil, ErrScopeDenied
+	}
+	stableIdentity, err := octoStableMappingIdentity(msg, tenantID, agentID, channelID, expected)
+	if err != nil {
+		return nil, ErrScopeDenied
+	}
+	initialMetadata, err := newOctoSessionMetadata(stableIdentity, msg.executionScope)
+	if err != nil {
+		return nil, ErrScopeDenied
+	}
+	threadID := ""
+	if msg.ChatType == ChatTypeGroup {
+		threadID = msg.Extra["octo_subarea_id"]
 	}
 	var result *ChannelSession
 	selectOrCreate := func(created *types.Session) error {
@@ -40,24 +49,59 @@ func (s *Service) resolveOctoIdentitySession(
 			if err != nil {
 				return err
 			}
-			var current identity
+			var current octoOwnerIdentity
 			if !validWebOwnerIdentity([]byte(channel.Credentials)) ||
 				json.Unmarshal([]byte(channel.Credentials), &current) != nil ||
 				current != expected || channel.OwnerIdentityGeneration != msg.octoIdentityGeneration {
 				return ErrScopeDenied
 			}
-			var mapping ChannelSession
-			err = tx.Where(
-				"platform = ? AND user_id = ? AND chat_id = ? AND tenant_id = ? AND agent_id = ? "+
-					"AND im_channel_id = ? AND deleted_at IS NULL",
-				"octo", msg.UserID, msg.ChatID, tenantID, agentID, channelID,
-			).First(&mapping).Error
-			if err == nil && sessionScopeMatches(&mapping, msg.executionScope) {
-				result = &mapping
-				return nil
+			lookup := func(thread string) (*ChannelSession, error) {
+				var mapping ChannelSession
+				err := tx.Where(
+					"platform = ? AND user_id = ? AND chat_id = ? AND tenant_id = ? AND agent_id = ? "+
+						"AND im_channel_id = ? AND thread_id = ? AND deleted_at IS NULL",
+					"octo", msg.UserID, msg.ChatID, tenantID, agentID, channelID, thread,
+				).First(&mapping).Error
+				return &mapping, err
+			}
+			var mapping *ChannelSession
+			mapping, err = lookup(threadID)
+			if errors.Is(err, gorm.ErrRecordNotFound) && threadID != "" {
+				// Mappings written before stable identity recorded subareas in
+				// metadata instead of thread_id. The native ChatID still
+				// distinguishes them, so only upgrade that exact legacy row.
+				mapping, err = lookup("")
 			}
 			if err == nil {
-				if err = tx.Delete(&mapping).Error; err != nil {
+				upgradingLegacy := octoMetadataStableIdentity(mapping.Metadata) == ""
+				if metadata, matched := matchOctoSessionMetadata(mapping, stableIdentity, msg.executionScope); matched {
+					if !jsonEqual(mapping.Metadata, metadata) || mapping.ThreadID != threadID {
+						update := tx.Model(&ChannelSession{}).Where(
+							"id = ? AND tenant_id = ? AND im_channel_id = ? AND deleted_at IS NULL",
+							mapping.ID, tenantID, channelID,
+						).Updates(map[string]any{"metadata": metadata, "thread_id": threadID})
+						if update.Error != nil && !upgradingLegacy {
+							return update.Error
+						}
+						if update.Error == nil && update.RowsAffected != 1 && !upgradingLegacy {
+							return ErrScopeDenied
+						}
+						// Explicit tests may make the optional metadata upgrade
+						// unwritable. The exact legacy scope was already
+						// verified, so keep it usable for this turn with the
+						// normalized copy without claiming it was persisted.
+						if update.Error != nil || update.RowsAffected != 1 {
+							logger.Warnf(ctx, "[IM] Octo mapping metadata upgrade was not persisted")
+						}
+						mapping.Metadata = metadata
+						mapping.ThreadID = threadID
+					}
+					result = mapping
+					return nil
+				}
+			}
+			if err == nil {
+				if err = tx.Delete(mapping).Error; err != nil {
 					return err
 				}
 			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -66,15 +110,15 @@ func (s *Service) resolveOctoIdentitySession(
 			if created == nil {
 				return nil
 			}
-			mapping = ChannelSession{
+			mapping = &ChannelSession{
 				Platform: "octo", UserID: msg.UserID, ChatID: msg.ChatID, SessionID: created.ID,
 				TenantID: tenantID, AgentID: agentID, IMChannelID: channelID,
-				Metadata: sessionScopeMetadata(msg.executionScope),
+				ThreadID: threadID, Metadata: initialMetadata,
 			}
-			if err := tx.Create(&mapping).Error; err != nil {
+			if err := tx.Create(mapping).Error; err != nil {
 				return err
 			}
-			result = &mapping
+			result = mapping
 			return nil
 		})
 	}
@@ -104,4 +148,8 @@ func (s *Service) resolveOctoIdentitySession(
 		return nil, ErrScopeDenied
 	}
 	return result, nil
+}
+
+func jsonEqual(left, right []byte) bool {
+	return bytes.Equal(left, right)
 }

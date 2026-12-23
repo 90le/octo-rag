@@ -62,7 +62,7 @@ func (b *octoExecutionBinding) changeResend(ctx context.Context, p *outputPointe
 		if err := b.outputMapping(tx.Clauses(clause.Locking{Strength: "UPDATE"})).First(&mapping).Error; err != nil {
 			return err
 		}
-		meta, list, err := outputPointers(mapping, b.scopeDigest)
+		meta, list, err := outputPointers(mapping, b.stableOwnerIdentity(), b.scopeDigest)
 		if err != nil {
 			return err
 		}
@@ -70,7 +70,7 @@ func (b *octoExecutionBinding) changeResend(ctx context.Context, p *outputPointe
 			if o.Input != p.Input {
 				continue
 			}
-			if next != nil || o.Owner != b.ownerDigest() || o.Message != p.Message || o.Version != p.Version ||
+			if next != nil || !b.ownerMatches(o.Owner) || o.Message != p.Message || o.Version != p.Version ||
 				o.Uncertain != p.Uncertain || o.Staged != p.Staged || o.Expires != p.Expires || o.Expires <= time.Now().Unix() ||
 				!slices.Equal(o.Hashes, p.Hashes) || !slices.Equal(o.States, p.States) || !slices.Equal(o.Resends, p.Resends) ||
 				!slices.Equal(o.Origins, p.Origins) || index < 0 || index >= len(o.Hashes) {

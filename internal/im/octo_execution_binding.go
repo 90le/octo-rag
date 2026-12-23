@@ -22,6 +22,7 @@ type octoExecutionBinding struct {
 	tenantID                                 uint64
 	channelID, agentID, mappingID, sessionID string
 	accountID, scopeID, scopeDigest          string
+	stableIdentity                           string
 	agentDigest                              [sha256.Size]byte
 }
 
@@ -53,10 +54,22 @@ func (s *Service) bindOctoExecution(ctx context.Context, adapter Adapter, channe
 	if err != nil {
 		return nil
 	}
+	owner, err := validOctoOwnerIdentity(msg.octoIdentity)
+	if err != nil {
+		return nil
+	}
+	stableIdentity, err := octoStableMappingIdentity(msg, channel.TenantID, agent.ID, channel.ID, owner)
+	if err != nil {
+		return nil
+	}
+	if recorded := octoMetadataStableIdentity(mapping.Metadata); recorded != "" && recorded != stableIdentity {
+		return nil
+	}
 	b := &octoExecutionBinding{
 		service: s, adapter: adapter, msg: cloneOctoIncoming(msg), tenantID: channel.TenantID, channelID: channel.ID,
 		agentID: agent.ID, sessionID: session.ID, mappingID: mapping.ID, accountID: scope.AccountID,
-		scopeID: scope.ScopeID, scopeDigest: scopeFingerprint(scope), agentDigest: sha256.Sum256(raw),
+		scopeID: scope.ScopeID, scopeDigest: scopeFingerprint(scope), stableIdentity: stableIdentity,
+		agentDigest: sha256.Sum256(raw),
 		principal: types.Principal{
 			Type: types.PrincipalIMUser,
 			ID:   fmt.Sprintf("%d:%s:%s:%s", channel.TenantID, channel.ID, msg.Platform, msg.UserID),

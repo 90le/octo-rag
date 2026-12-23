@@ -48,13 +48,47 @@ func (b *octoExecutionBinding) room() octoTeamRoom {
 	return octoTeamRoom{b.tenantID, b.channelID, b.accountID, b.msg.octoIdentityGeneration, b.agentID, b.scopeID, b.msg.ChatID, b.msg.ThreadID}
 }
 
-func (b *octoExecutionBinding) ownerDigest() string {
+func (b *octoExecutionBinding) stableOwnerIdentity() string {
+	if b == nil {
+		return ""
+	}
+	if validDigest(b.stableIdentity) {
+		return b.stableIdentity
+	}
+	// Some service-level tests construct a binding directly. Keep its owner
+	// stable across mutable authorization changes as well; never fall back to
+	// scopeDigest or the Agent configuration digest.
 	raw, _ := json.Marshal([]any{
-		b.tenantID, b.channelID, b.accountID, b.msg.octoIdentityGeneration,
-		b.agentID, b.scopeID, b.msg.ChatID, b.msg.ThreadID, b.msg.UserID, b.mappingID, b.sessionID, b.scopeDigest, b.agentDigest,
+		"octo-binding-owner-v1", b.tenantID, b.channelID, b.accountID, b.msg.octoIdentityGeneration,
+		b.agentID, b.scopeID, b.msg.ChatID, b.msg.ThreadID, b.msg.UserID, b.mappingID, b.sessionID,
 	})
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
+}
+
+func (b *octoExecutionBinding) ownerDigest() string {
+	return octoStableOwnerDigest(b.stableOwnerIdentity(), b.mappingID, b.sessionID)
+}
+
+// legacyOwnerDigest matches pointers and receipts written before ownership was
+// decoupled from authorization. It is accepted only while the exact old scope
+// and Agent snapshot are still valid; normal resolution migrates the stored
+// owner to ownerDigest.
+func (b *octoExecutionBinding) legacyOwnerDigest() string {
+	if b == nil {
+		return ""
+	}
+	raw, _ := json.Marshal([]any{
+		b.tenantID, b.channelID, b.accountID, b.msg.octoIdentityGeneration,
+		b.agentID, b.scopeID, b.msg.ChatID, b.msg.ThreadID, b.msg.UserID,
+		b.mappingID, b.sessionID, b.scopeDigest, b.agentDigest,
+	})
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func (b *octoExecutionBinding) ownerMatches(owner string) bool {
+	return owner != "" && (owner == b.ownerDigest() || owner == b.legacyOwnerDigest())
 }
 
 func (b *octoExecutionBinding) teamID() string {
@@ -63,6 +97,11 @@ func (b *octoExecutionBinding) teamID() string {
 
 func (b *octoExecutionBinding) teamIDForInput(input string) string {
 	sum := sha256.Sum256([]byte(b.ownerDigest() + ":" + input))
+	return hex.EncodeToString(sum[:6])
+}
+
+func (b *octoExecutionBinding) legacyTeamIDForInput(input string) string {
+	sum := sha256.Sum256([]byte(b.legacyOwnerDigest() + ":" + input))
 	return hex.EncodeToString(sum[:6])
 }
 

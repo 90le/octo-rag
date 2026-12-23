@@ -45,8 +45,9 @@ func withTeamCheckpoint(ctx context.Context, b *octoExecutionBinding) context.Co
 		octobusiness.WantsFileSaveOnly(q) || octobusiness.WantsFileDelivery(q) {
 		return ctx
 	}
-	// ownerDigest covers account, generation, sender, exact mapping, session,
-	// saved agent and scope revision. Include the full original native question.
+	// ownerDigest covers stable native ownership, exact mapping, session and
+	// bot generation. Current permissions are revalidated separately. Include
+	// the full original native question.
 	data, _ := json.Marshal([]string{b.ownerDigest(), b.msg.MessageID, q})
 	sum := sha256.Sum256(data)
 	return app.WithChannelCheckpoint(ctx, hex.EncodeToString(sum[:]), func(check context.Context, id string) error {
@@ -91,7 +92,18 @@ func (s *Service) resumeOctoTeam(ctx context.Context, source Adapter, channelID 
 		return ErrScopeDenied
 	}
 	binding := s.bindOctoExecution(ctx, adapter, channel, msg, &mapping, session, saved, scope)
-	if !binding.teamOrigin() || receiver.VerifyTeamCheckpoint(ctx, msg, binding.teamID(), assistantID) != nil {
+	if !binding.teamOrigin() {
+		return ErrScopeDenied
+	}
+	checkpointTeam := binding.teamID()
+	if receiver.VerifyTeamCheckpoint(ctx, msg, checkpointTeam, assistantID) != nil {
+		legacy := binding.legacyTeamIDForInput(binding.msg.MessageID)
+		if legacy == checkpointTeam || receiver.VerifyTeamCheckpoint(ctx, msg, legacy, assistantID) != nil {
+			return ErrScopeDenied
+		}
+		checkpointTeam = legacy
+	}
+	if binding == nil {
 		return ErrScopeDenied
 	}
 	if _, err = binding.recheck(ctx); err != nil {
@@ -129,7 +141,7 @@ func (s *Service) resumeOctoTeam(ctx context.Context, source Adapter, channelID 
 		if !ok || live == nil || active != source || s.stopped.Load() {
 			return ErrScopeDenied
 		}
-		return receiver.VerifyTeamCheckpoint(check, msg, binding.teamID(), assistantID)
+		return receiver.VerifyTeamCheckpoint(check, msg, checkpointTeam, assistantID)
 	}
 	ctx = context.WithValue(ctx, resumingTeamKey{}, verify)
 	return s.withIMSessionTurnLock(ctx, session, func(locked context.Context) error {

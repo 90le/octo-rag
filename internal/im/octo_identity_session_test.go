@@ -35,9 +35,14 @@ func TestOctoSessionRejectsStaleAdapterIdentity(t *testing.T) {
 	require.NoError(t, db.Exec(string(migration)).Error)
 	svc := &Service{db: db, sessionService: &octoSessionService{}}
 	msg := &IncomingMessage{
-		Platform: "octo", UserID: "user", ChatID: "chat",
+		Platform: "octo", UserID: "user", ChatType: ChatTypeDirect,
 		octoIdentity: []byte(`{"account_id":"a","bot_uid":"b"}`),
+		executionScope: &ExecutionScope{
+			AccountID: "a", ScopeID: "dm:user", KnowledgeBaseIDs: []string{"kb"}, Revision: "v1",
+		},
 	}
+	require.NoError(t, db.Table("im_channels").Select("owner_identity_generation").
+		Where("id = ?", "channel").Scan(&msg.octoIdentityGeneration).Error)
 	first, err := svc.resolveUserSession(context.Background(), msg, 1, "agent", "channel")
 	require.NoError(t, err)
 	again, err := svc.resolveUserSession(context.Background(), msg, 1, "agent", "channel")
