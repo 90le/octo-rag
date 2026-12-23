@@ -3,6 +3,7 @@ package octo
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strconv"
@@ -39,7 +40,118 @@ func (a *Adapter) preparePendingReply(ctx context.Context, in *im.IncomingMessag
 const (
 	completionProofKey = "octo_reply_requires_source_proof"
 	replySendRejected  = "send_rejected"
+	nativeAckKey       = "octo_platform_ack_v1"
 )
+
+func replyAckDigest(reply string) string {
+	sum := sha256.Sum256([]byte(reply))
+	return hex.EncodeToString(sum[:])
+}
+
+// markPlatformAcknowledged records the platform's successful write before the
+// local completion hook runs. If the process dies before the Inbox becomes
+// delivered, recovery reconciles this proof instead of resending or withholding
+// an answer that was already acknowledged by the platform.
+func (a *Adapter) markPlatformAcknowledged(ctx context.Context, id, reply string) error {
+	if a == nil || a.db == nil || id == "" || strings.TrimSpace(reply) == "" {
+		return nil
+	}
+	expected := replyAckDigest(reply)
+	for range 4 {
+		var row Inbox
+		if err := a.inboxQuery(ctx, id).Where("state = ?", "reply_pending").First(&row).Error; err != nil {
+			return err
+		}
+		if row.Reply != reply {
+			return im.ErrScopeDenied
+		}
+		var source im.IncomingMessage
+		if json.Unmarshal([]byte(row.Input), &source) != nil || source.MessageID != id {
+			return im.ErrScopeDenied
+		}
+		if source.Extra == nil {
+			source.Extra = map[string]string{}
+		}
+		if existing := source.Extra[nativeAckKey]; existing != "" {
+			if existing == expected {
+				return nil
+			}
+			return im.ErrScopeDenied
+		}
+		source.Extra[nativeAckKey] = expected
+		raw, err := json.Marshal(&source)
+		if err != nil {
+			return err
+		}
+		ok, err := a.updateInboxSnapshot(ctx, id, row, map[string]any{"input": string(raw), "updated_at": time.Now()})
+		if err != nil {
+			return err
+		}
+		if ok {
+			return nil
+		}
+	}
+	return errors.New("octo acknowledgement metadata changed repeatedly")
+}
+
+// reconcileAcknowledgedReply recovers the only safe intermediate state after a
+// crash between platform ACK and the delivered update. It never sends again:
+// a completed local answer is preserved, while an incomplete/partial answer is
+// withheld fail-closed. A missing or mismatched proof is not treated as ACKed.
+func (a *Adapter) reconcileAcknowledgedReply(ctx context.Context, row Inbox, source *im.IncomingMessage) (bool, error) {
+	if a == nil || a.db == nil || row.State != "reply_pending" || source == nil {
+		return false, nil
+	}
+	ack := source.Extra[nativeAckKey]
+	if ack == "" {
+		return false, nil
+	}
+	if row.Reply == "" || ack != replyAckDigest(row.Reply) {
+		_, _ = a.withholdInterruptedAssistant(ctx, source)
+		_ = a.inboxQuery(ctx, row.MessageID).Where("state = ?", "reply_pending").
+			Updates(map[string]any{"state": "failed", "error_code": "acknowledgement_mismatch", "updated_at": time.Now()}).Error
+		return true, nil
+	}
+	if err := a.reconcileAcknowledgedAssistant(ctx, source); err != nil {
+		return false, err
+	}
+	result := a.inboxQuery(ctx, row.MessageID).
+		Where("state = ? AND attempts = ? AND reply = ?", "reply_pending", row.Attempts, row.Reply).
+		Updates(map[string]any{"state": "delivered", "error_code": "", "updated_at": time.Now()})
+	if result.Error != nil {
+		return false, result.Error
+	}
+	if result.RowsAffected == 1 {
+		return true, nil
+	}
+	var current Inbox
+	if err := a.inboxQuery(ctx, row.MessageID).First(&current).Error; err != nil {
+		return false, err
+	}
+	return current.State == "delivered", nil
+}
+
+func (a *Adapter) reconcileAcknowledgedAssistant(ctx context.Context, source *im.IncomingMessage) error {
+	assistantID, sessionID := source.Extra[turnAssistantKey], source.Extra[turnSessionKey]
+	if assistantID == "" || sessionID == "" || uuid.Validate(assistantID) != nil {
+		return nil
+	}
+	var record types.Message
+	err := a.db.WithContext(ctx).Where("id = ? AND session_id = ? AND role = ?", assistantID, sessionID, "assistant").
+		First(&record).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if record.IsCompleted || record.IsFallback || record.RunState == types.MessageRunStateFailed ||
+		record.RunState == types.MessageRunStateCancelled || record.RunState == types.MessageRunStateAwaitingInput {
+		return nil
+	}
+	_, err = a.withholdInterruptedAssistant(ctx, source)
+	return err
+}
 
 type replyRetryProofKey struct{}
 
@@ -217,9 +329,11 @@ func (a *Adapter) verifyDeliveredTeamEvidence(
 		return im.ErrScopeDenied
 	}
 	allowed := map[string]bool{}
-	for _, id := range append(append([]string(nil), scope.KnowledgeBaseIDs...), scope.ManageKnowledgeBaseIDs...) {
-		if id != "" {
-			allowed[id] = true
+	for _, ids := range [][]string{scope.KnowledgeBaseIDs, scope.ManageKnowledgeBaseIDs, scope.ReadIssueKnowledgeBaseIDs} {
+		for _, id := range ids {
+			if id != "" {
+				allowed[id] = true
+			}
 		}
 	}
 	verified := 0
@@ -229,12 +343,12 @@ func (a *Adapter) verifyDeliveredTeamEvidence(
 			return im.ErrScopeDenied
 		}
 		var doc types.Knowledge
-		if err := a.db.WithContext(ctx).Where("id = ?", ref.KnowledgeID).First(&doc).Error; err != nil ||
-			!types.IsCurrentReferenceDocument(&doc) || doc.KnowledgeBaseID != ref.KnowledgeBaseID {
+		if err := a.db.WithContext(ctx).Where("id = ? AND tenant_id = ?", ref.KnowledgeID, a.tenantID).First(&doc).Error; err != nil ||
+			doc.TenantID != a.tenantID || !types.IsCurrentReferenceDocument(&doc) || doc.KnowledgeBaseID != ref.KnowledgeBaseID {
 			return im.ErrScopeDenied
 		}
 		var chunk types.Chunk
-		if err := a.db.WithContext(ctx).Where("id = ?", ref.ID).First(&chunk).Error; err != nil ||
+		if err := a.db.WithContext(ctx).Where("id = ? AND tenant_id = ?", ref.ID, a.tenantID).First(&chunk).Error; err != nil ||
 			!types.MatchesReferenceChunk(&doc, &chunk, ref) {
 			return im.ErrScopeDenied
 		}
@@ -252,21 +366,27 @@ func (a *Adapter) verifyDeliveredTeamEvidence(
 			switch {
 			case ref.ChunkID != "":
 				var chunk types.Chunk
-				if err := a.db.WithContext(ctx).Where("id = ?", ref.ChunkID).First(&chunk).Error; err != nil ||
+				if err := a.db.WithContext(ctx).Where("id = ? AND tenant_id = ?", ref.ChunkID, a.tenantID).First(&chunk).Error; err != nil ||
 					chunk.KnowledgeBaseID != ref.Library || chunk.DeletedAt.Valid || !chunk.IsEnabled ||
 					(chunk.IndexStatus != "" && chunk.IndexStatus != "ready") {
 					return im.ErrScopeDenied
 				}
 				var doc types.Knowledge
-				if err := a.db.WithContext(ctx).Where("id = ?", chunk.KnowledgeID).First(&doc).Error; err != nil ||
-					!types.IsCurrentReferenceDocument(&doc) || doc.KnowledgeBaseID != ref.Library {
+				if err := a.db.WithContext(ctx).Where("id = ? AND tenant_id = ?", chunk.KnowledgeID, a.tenantID).First(&doc).Error; err != nil ||
+					doc.TenantID != a.tenantID || !types.IsCurrentReferenceDocument(&doc) || doc.KnowledgeBaseID != ref.Library {
 					return im.ErrScopeDenied
 				}
 			case ref.WikiSlug != "":
+				if ref.Digest == "" {
+					return im.ErrScopeDenied
+				}
 				var page types.WikiPage
 				if err := a.db.WithContext(ctx).
-					Where("knowledge_base_id = ? AND slug = ? AND status = ?", ref.Library, ref.WikiSlug, types.WikiPageStatusPublished).
-					First(&page).Error; err != nil || page.KnowledgeBaseID != ref.Library {
+					Where("tenant_id = ? AND knowledge_base_id = ? AND slug = ? AND status = ? AND deleted_at IS NULL",
+						a.tenantID, ref.Library, ref.WikiSlug, types.WikiPageStatusPublished).
+					First(&page).Error; err != nil || page.TenantID != a.tenantID || page.KnowledgeBaseID != ref.Library ||
+					page.Status != types.WikiPageStatusPublished || page.DeletedAt.Valid || page.Version != ref.Version ||
+					types.WikiContentDigest(page.Content) != ref.Digest || !a.wikiSourceDocsCurrent(ctx, &page) {
 					return im.ErrScopeDenied
 				}
 			default:
@@ -279,4 +399,50 @@ func (a *Adapter) verifyDeliveredTeamEvidence(
 		return im.ErrScopeDenied
 	}
 	return nil
+}
+
+// wikiSourceDocsCurrent mirrors currentWikiPages for a persisted Wiki citation:
+// a published page is unusable once one of its current source documents is
+// removed, disabled, or reviewed against a newer version.
+func (a *Adapter) wikiSourceDocsCurrent(ctx context.Context, page *types.WikiPage) bool {
+	if a == nil || a.db == nil || page == nil || page.TenantID != a.tenantID {
+		return false
+	}
+	if len(page.SourceRefs) == 0 {
+		return true
+	}
+	ids := page.SourceKnowledgeIDs()
+	if len(ids) == 0 || len(ids) != len(page.SourceRefs) {
+		return false
+	}
+	byID := make(map[string]*types.Knowledge, len(ids))
+	for start := 0; start < len(ids); start += 128 {
+		end := min(start+128, len(ids))
+		var docs []types.Knowledge
+		if err := a.db.WithContext(ctx).
+			Where("tenant_id = ? AND knowledge_base_id = ? AND id IN ?", a.tenantID, page.KnowledgeBaseID, ids[start:end]).
+			Find(&docs).Error; err != nil {
+			return false
+		}
+		for i := range docs {
+			byID[docs[i].ID] = &docs[i]
+		}
+	}
+	for _, id := range ids {
+		doc := byID[id]
+		if doc == nil || !types.IsCurrentReferenceDocument(doc) {
+			return false
+		}
+		if !page.UpdatedAt.IsZero() && !doc.UpdatedAt.IsZero() && page.UpdatedAt.Before(doc.UpdatedAt) {
+			return false
+		}
+		if doc.OctoLifecycle != nil {
+			var review types.KnowledgeLifecycle
+			if json.Unmarshal([]byte(*doc.OctoLifecycle), &review) != nil ||
+				(!page.UpdatedAt.IsZero() && !review.ReviewedAt.IsZero() && page.UpdatedAt.Before(review.ReviewedAt)) {
+				return false
+			}
+		}
+	}
+	return true
 }

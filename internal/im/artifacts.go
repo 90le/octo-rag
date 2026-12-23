@@ -153,6 +153,19 @@ func (s *Service) cleanupIMDeliveredText(ctx context.Context, msg *types.Message
 	}
 }
 
+// discardIMDeliveredArtifact is the adapter recovery hook for one message-owned
+// artifact. It releases the shared resource binding and stored object through
+// the same collector used for uncommitted delivered text.
+func (s *Service) discardIMDeliveredArtifact(
+	ctx context.Context, messageID string, artifact types.MessageArtifact,
+) error {
+	collector, ok := s.artifactCollector.(imDeliveredTextCollector)
+	if !ok || collector == nil {
+		return errors.New("IM delivered artifact cleanup unavailable")
+	}
+	return collector.DiscardDeliveredText(ctx, messageID, artifact)
+}
+
 var (
 	imSandboxLink        = regexp.MustCompile(`(?i)!?\[([^\]\r\n]+)\]\(sandbox:([^\r\n)]+)\)`)
 	imBareSandboxLink    = regexp.MustCompile(`(?i)sandbox:[^\s<>()]+`)

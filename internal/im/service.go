@@ -1397,6 +1397,11 @@ func (s *Service) startChannelInternal(channel *IMChannel, factory AdapterFactor
 		s.releaseWSLeader(channel.ID) // release lock on failure
 		return fmt.Errorf("create adapter: %w", err)
 	}
+	if setter, ok := adapter.(interface {
+		SetDeliveredArtifactCleaner(func(context.Context, string, types.MessageArtifact) error)
+	}); ok {
+		setter.SetDeliveredArtifactCleaner(s.discardIMDeliveredArtifact)
+	}
 
 	// Start leader renewal goroutine for WebSocket / long-poll channels.
 	var leaderCancel context.CancelFunc
@@ -2818,14 +2823,18 @@ func (s *Service) handleMessageFullOutput(
 	endErr := writes.EndStream(writeCtx, msg, streamID)
 	if endErr != nil {
 		logger.Warnf(ctx, "[IM] EndStream failed for full output: %v", endErr)
-		if errors.Is(endErr, ErrScopeDenied) || errors.Is(endErr, context.Canceled) ||
-			errors.Is(endErr, context.DeadlineExceeded) || event.CheckCompletionEvidence(outCtx) != nil {
-			if errors.Is(endErr, ErrScopeDenied) || event.CheckCompletionEvidence(outCtx) != nil ||
-				(qaErr == nil && ctx.Err() != nil) {
-				s.withholdIMCompletion(outCtx)
-			}
+		evidenced := errors.Is(endErr, ErrScopeDenied) || event.CheckCompletionEvidence(outCtx) != nil
+		if evidenced {
+			s.withholdIMCompletion(outCtx)
 			return endErr
 		}
+		if finalizeErr != nil && qaErr == nil && ctx.Err() != nil &&
+			(errors.Is(endErr, context.Canceled) || errors.Is(endErr, context.DeadlineExceeded)) {
+			s.withholdIMCompletion(outCtx)
+			return endErr
+		}
+		// FinalizeStream already delivered the final content. A later
+		// EndStream timeout or stop signal must not erase that history.
 	}
 
 	// If the placeholder could not be replaced, send a plain final reply so the

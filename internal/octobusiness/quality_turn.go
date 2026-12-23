@@ -14,6 +14,8 @@ const QualityTurnKey = "octo_quality_turn_v1"
 type QualitySource struct {
 	Library  string `json:"library"`
 	WikiSlug string `json:"wiki_slug,omitempty"`
+	Version  int    `json:"wiki_version,omitempty"`
+	Digest   string `json:"wiki_digest,omitempty"`
 	ChunkID  string `json:"chunk_id,omitempty"`
 }
 

@@ -213,14 +213,18 @@ func (s *Service) listQuality(ctx context.Context, scopeID string) (*qualityPage
 
 func (s *Service) markUnavailableQualitySources(ctx context.Context, tenant uint64, rows []qualityRow) error {
 	seen := map[QualitySource]bool{}
+	sourceKey := func(src QualitySource) QualitySource {
+		return QualitySource{Library: src.Library, WikiSlug: src.WikiSlug, ChunkID: src.ChunkID}
+	}
 	var wikiKeys [][]string
 	var chunkIDs []string
 	for _, row := range rows {
 		for _, src := range row.Sources {
-			if seen[src] {
+			key := sourceKey(src)
+			if seen[key] {
 				continue
 			}
-			seen[src] = true
+			seen[key] = true
 			if src.WikiSlug != "" {
 				wikiKeys = append(wikiKeys, []string{src.Library, src.WikiSlug})
 			} else {
@@ -238,7 +242,7 @@ func (s *Service) markUnavailableQualitySources(ctx context.Context, tenant uint
 			return err
 		}
 		for _, page := range pages {
-			available[QualitySource{Library: page.KnowledgeBaseID, WikiSlug: page.Slug}] = true
+			available[sourceKey(QualitySource{Library: page.KnowledgeBaseID, WikiSlug: page.Slug})] = true
 		}
 	}
 	if len(chunkIDs) > 0 {
@@ -253,13 +257,13 @@ func (s *Service) markUnavailableQualitySources(ctx context.Context, tenant uint
 		}
 		for _, chunk := range chunks {
 			if types.KnowledgeLifecycleAllows(&chunk.Knowledge, time.Now()) {
-				available[QualitySource{Library: chunk.KnowledgeBaseID, ChunkID: chunk.CurrentChunkID}] = true
+				available[sourceKey(QualitySource{Library: chunk.KnowledgeBaseID, ChunkID: chunk.CurrentChunkID})] = true
 			}
 		}
 	}
 	for i := range rows {
 		for _, source := range rows[i].Sources {
-			if !available[source] {
+			if !available[sourceKey(source)] {
 				rows[i].UnavailableSources++
 			}
 		}

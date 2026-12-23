@@ -1105,8 +1105,14 @@ func (t *wikiReadPageTool) Execute(ctx context.Context, args json.RawMessage) (*
 	budget := OutputBudget(ctx)
 	finalOutput, truncatedSlugs, omittedSlugs, resourceRefs := renderWikiReadPageOutput(ctx, pending, errs, budget)
 	readKBs := make(map[string][]string)
-	for _, item := range pending[:len(pending)-len(omittedSlugs)] {
+	shown := pending[:len(pending)-len(omittedSlugs)]
+	readEvidence := make([]types.WikiReadEvidence, 0, len(shown))
+	for _, item := range shown {
 		readKBs[item.page.Slug] = append(readKBs[item.page.Slug], item.kbID)
+		readEvidence = append(readEvidence, types.WikiReadEvidence{
+			KnowledgeBaseID: item.kbID, Slug: item.page.Slug, Version: item.page.Version,
+			ContentDigest: types.WikiContentDigest(item.page.Content),
+		})
 	}
 
 	// Surface ambiguous slugs so the caller (and logs) can see when a slug
@@ -1120,6 +1126,7 @@ func (t *wikiReadPageTool) Execute(ctx context.Context, args json.RawMessage) (*
 
 	data := map[string]interface{}{
 		"read_kbs":        readKBs,
+		"read_evidence":   readEvidence,
 		"found_kbs":       foundKBs,
 		"ambiguous_slugs": ambiguous,
 		"truncated_slugs": truncatedSlugs,

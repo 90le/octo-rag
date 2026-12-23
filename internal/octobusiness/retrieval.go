@@ -155,6 +155,15 @@ func (t *trackedRetrieval) record(trace *RetrievalTrace, args json.RawMessage, r
 	}
 	switch t.kind {
 	case retrieval.ToolWikiReadPage:
+		if evidence, ok := result.Data["read_evidence"].([]types.WikiReadEvidence); ok && len(evidence) > 0 {
+			for _, ev := range evidence {
+				item := QualitySource{Library: ev.KnowledgeBaseID, WikiSlug: ev.Slug, Version: ev.Version, Digest: ev.ContentDigest}
+				if len(trace.wikiRead) < 12 && !slices.Contains(trace.wikiRead, item) {
+					trace.wikiRead = append(trace.wikiRead, item)
+				}
+			}
+			break
+		}
 		read, _ := result.Data["read_kbs"].(map[string][]string)
 		slugs := make([]string, 0, len(read))
 		for slug := range read {

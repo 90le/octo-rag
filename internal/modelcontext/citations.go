@@ -199,7 +199,7 @@ func (r *sourceRegistry) citedKnowledgeReferences(answer string) []*types.Search
 			ID: chunkID, KnowledgeID: source.KnowledgeID,
 			KnowledgeBaseID: source.KnowledgeBaseID,
 			KnowledgeTitle:  source.DocumentTitle, ChunkIndex: source.ChunkIndex,
-			ChunkType: source.ChunkType,
+			ChunkType: source.ChunkType, Content: source.Content, ContentRevision: source.ContentRevision,
 		})
 	}
 	return refs

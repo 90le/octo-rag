@@ -101,6 +101,7 @@ func (a *Adapter) accept(ctx context.Context, msg *im.IncomingMessage, handler f
 	delete(msg.Extra, teamRecoveryKey)
 	delete(msg.Extra, turnAssistantKey)
 	delete(msg.Extra, turnSessionKey)
+	delete(msg.Extra, nativeAckKey)
 	data, err := json.Marshal(msg)
 	if err != nil {
 		return err
@@ -269,16 +270,18 @@ func (a *Adapter) withholdInterruptedAssistant(ctx context.Context, msg *im.Inco
 	if err != nil {
 		return false, err
 	}
-	var artifacts int64
-	artifactQuery := a.db.WithContext(ctx).Model(&types.MessageArtifactRecord{}).
-		Where("message_id = ?", assistantID)
+	if record.RunState == types.MessageRunStateAwaitingInput {
+		return false, nil
+	}
+	var artifacts []types.MessageArtifactRecord
+	artifactQuery := a.db.WithContext(ctx).Where("message_id = ? AND deleted_at IS NULL", assistantID)
 	if sessionID != "" {
 		artifactQuery = artifactQuery.Where("session_id = ?", sessionID)
 	}
-	if err := artifactQuery.Count(&artifacts).Error; err != nil {
+	if err := artifactQuery.Find(&artifacts).Error; err != nil {
 		return false, err
 	}
-	if !record.IsCompleted && strings.TrimSpace(record.Content) == "" && record.RunState == "" && !record.IsFallback && artifacts == 0 {
+	if !record.IsCompleted && strings.TrimSpace(record.Content) == "" && record.RunState == "" && !record.IsFallback && len(artifacts) == 0 {
 		return false, nil
 	}
 	record.WithholdDerivedOutput()
@@ -308,7 +311,10 @@ func (a *Adapter) withholdInterruptedAssistant(ctx context.Context, msg *im.Inco
 		}
 		return artifactDelete.Delete(&types.MessageArtifactRecord{}).Error
 	})
-	return true, err
+	if err != nil {
+		return true, err
+	}
+	return true, a.cleanupPersistedArtifacts(ctx, artifacts)
 }
 
 func (a *Adapter) dispatch(ctx context.Context, msg *im.IncomingMessage, handler func(context.Context, *im.IncomingMessage) error) error {
@@ -410,6 +416,12 @@ func (a *Adapter) recoverInbox(ctx context.Context, handler func(context.Context
 				continue
 			}
 			if row.State == "reply_pending" {
+				if msg.Extra[nativeAckKey] != "" {
+					if _, err := a.reconcileAcknowledgedReply(ctx, row, &msg); err != nil {
+						logger.Warnf(ctx, "[IM] Octo acknowledged reply reconciliation unavailable")
+					}
+					continue
+				}
 				if msg.Extra[teamClaimKey] != "" && row.ErrorCode == "" && time.Since(row.UpdatedAt) < 25*time.Second {
 					// Another receiver can still be awaiting the platform ACK.
 					// The normal retry loop owns stale pending deliveries.
@@ -492,12 +504,18 @@ func (a *Adapter) retryDeliveries(ctx context.Context) {
 			a.expireTeamClaims(ctx)
 			a.markExhaustedReplies(ctx)
 			var rows []Inbox
-			if a.db.WithContext(ctx).Where("tenant_id = ? AND channel_id = ? AND state = ? AND attempts < ? AND updated_at < ?", a.tenantID, a.channelID, "reply_pending", 3, time.Now().Add(-25*time.Second)).Limit(20).Find(&rows).Error != nil {
+			if a.db.WithContext(ctx).Where("tenant_id = ? AND channel_id = ? AND state = ? AND (attempts < ? OR input LIKE ?) AND updated_at < ?", a.tenantID, a.channelID, "reply_pending", 3, "%"+nativeAckKey+"%", time.Now().Add(-25*time.Second)).Limit(20).Find(&rows).Error != nil {
 				continue
 			}
 			for _, row := range rows {
 				var msg im.IncomingMessage
 				if json.Unmarshal([]byte(row.Input), &msg) == nil {
+					if msg.Extra[nativeAckKey] != "" {
+						if _, err := a.reconcileAcknowledgedReply(ctx, row, &msg); err != nil {
+							logger.Warnf(ctx, "[IM] Octo acknowledged reply reconciliation unavailable")
+						}
+						continue
+					}
 					a.retryStoredReply(ctx, &msg, row.Reply)
 				}
 			}
@@ -530,5 +548,5 @@ func (a *Adapter) markExhaustedReplies(ctx context.Context) {
 	_ = a.db.WithContext(ctx).Model(&Inbox{}).
 		Where("tenant_id = ? AND channel_id = ? AND state = ? AND updated_at < ?", a.tenantID, a.channelID, "relay_unknown", time.Now().Add(-time.Minute)).
 		Updates(map[string]any{"state": "failed", "updated_at": time.Now()}).Error
-	_ = a.db.WithContext(ctx).Model(&Inbox{}).Where("tenant_id = ? AND channel_id = ? AND state = ? AND attempts >= ?", a.tenantID, a.channelID, "reply_pending", 3).Updates(map[string]any{"state": "failed", "error_code": "delivery_retry_exhausted", "updated_at": time.Now()}).Error
+	_ = a.db.WithContext(ctx).Model(&Inbox{}).Where("tenant_id = ? AND channel_id = ? AND state = ? AND attempts >= ? AND input NOT LIKE ?", a.tenantID, a.channelID, "reply_pending", 3, "%"+nativeAckKey+"%").Updates(map[string]any{"state": "failed", "error_code": "delivery_retry_exhausted", "updated_at": time.Now()}).Error
 }

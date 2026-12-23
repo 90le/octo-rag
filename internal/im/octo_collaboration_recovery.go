@@ -280,47 +280,92 @@ func (s *Service) withholdRecoveredTeamAnswer(ctx context.Context, answer *types
 	if answer == nil {
 		return
 	}
-	var deliveredText []types.MessageArtifact
+	outCtx := imOutboundContext(ctx)
+	var artifacts []types.MessageArtifact
+	seen := map[string]bool{}
+	if s.db != nil && answer.ID != "" && answer.SessionID != "" {
+		var rows []types.MessageArtifactRecord
+		err := s.db.WithContext(outCtx).
+			Where("message_id = ? AND session_id = ? AND deleted_at IS NULL", answer.ID, answer.SessionID).
+			Order("position").Find(&rows).Error
+		if err != nil {
+			logger.Warnf(ctx, "[IM] Failed to load unconfirmed recovered team artifacts: %v", err)
+		} else {
+			for _, row := range rows {
+				if row.URL == "" || seen[row.URL] {
+					continue
+				}
+				seen[row.URL] = true
+				artifacts = append(artifacts, row.Artifact())
+			}
+		}
+	}
 	for _, artifact := range answer.Artifacts {
-		if artifact.URL != "" && strings.TrimSpace(artifact.SourcePath) == "" {
-			deliveredText = append(deliveredText, artifact)
+		if artifact.URL != "" && artifact.DeletedAt == nil && !seen[artifact.URL] {
+			seen[artifact.URL] = true
+			artifacts = append(artifacts, artifact)
 		}
 	}
 	answer.WithholdDerivedOutput()
 	answer.Content = "本次回答未能确认送达，已从历史中清除；请查看任务状态后重试。"
 	answer.IsFallback = true
 	answer.RunState = types.MessageRunStateFailed
-	outCtx := imOutboundContext(ctx)
 	if s.messageService != nil {
 		if err := s.messageService.UpdateMessage(outCtx, answer); err != nil {
 			logger.Warnf(ctx, "[IM] Failed to withhold unconfirmed recovered team answer: %v", err)
 			return
 		}
-		if len(deliveredText) > 0 {
-			s.cleanupIMDeliveredText(outCtx, answer, deliveredText)
+		if s.db != nil && answer.ID != "" && answer.SessionID != "" {
+			if err := s.db.WithContext(outCtx).Where("message_id = ? AND session_id = ?", answer.ID, answer.SessionID).
+				Delete(&types.MessageArtifactRecord{}).Error; err != nil {
+				logger.Warnf(ctx, "[IM] Failed to clear unconfirmed recovered team artifacts: %v", err)
+				return
+			}
 		}
+		s.discardIMDeliveredArtifacts(outCtx, answer, artifacts)
 		return
 	}
 	if s.db == nil {
 		return
 	}
-	if err := s.db.WithContext(outCtx).Model(&types.Message{}).
-		Where("id = ? AND session_id = ? AND role = ?", answer.ID, answer.SessionID, "assistant").
-		Updates(map[string]any{
-			"content":              answer.Content,
-			"is_completed":         false,
-			"is_fallback":          true,
-			"run_state":            answer.RunState,
-			"knowledge_references": types.References{},
-			"agent_steps":          types.AgentSteps{},
-			"sandbox_checkpoint":   nil,
-			"context_checkpoint":   nil,
-		}).Error; err != nil {
+	if err := s.db.WithContext(outCtx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&types.Message{}).
+			Where("id = ? AND session_id = ? AND role = ?", answer.ID, answer.SessionID, "assistant").
+			Updates(map[string]any{
+				"content":              answer.Content,
+				"is_completed":         false,
+				"is_fallback":          true,
+				"run_state":            answer.RunState,
+				"knowledge_references": types.References{},
+				"agent_steps":          types.AgentSteps{},
+				"sandbox_checkpoint":   nil,
+				"context_checkpoint":   nil,
+			}).Error; err != nil {
+			return err
+		}
+		return tx.Where("message_id = ? AND session_id = ?", answer.ID, answer.SessionID).
+			Delete(&types.MessageArtifactRecord{}).Error
+	}); err != nil {
 		logger.Warnf(ctx, "[IM] Failed to withhold unconfirmed recovered team answer: %v", err)
 		return
 	}
-	if err := s.db.WithContext(outCtx).Where("message_id = ? AND session_id = ?", answer.ID, answer.SessionID).
-		Delete(&types.MessageArtifactRecord{}).Error; err != nil {
-		logger.Warnf(ctx, "[IM] Failed to clear unconfirmed recovered team artifacts: %v", err)
+	s.discardIMDeliveredArtifacts(outCtx, answer, artifacts)
+}
+
+func (s *Service) discardIMDeliveredArtifacts(
+	ctx context.Context, msg *types.Message, artifacts []types.MessageArtifact,
+) {
+	if s == nil || msg == nil || len(artifacts) == 0 {
+		return
+	}
+	collector, ok := s.artifactCollector.(imDeliveredTextCollector)
+	if !ok || collector == nil {
+		logger.Warnf(ctx, "[IM] Unconfirmed recovered artifacts could not be released: collector unavailable")
+		return
+	}
+	for _, artifact := range artifacts {
+		if err := collector.DiscardDeliveredText(ctx, msg.ID, artifact); err != nil {
+			logger.Warnf(ctx, "[IM] Failed to release unconfirmed recovered artifact: %v", err)
+		}
 	}
 }

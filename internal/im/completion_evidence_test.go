@@ -466,6 +466,24 @@ func TestIMStreamEndTimeoutAfterFinalizeKeepsDeliveredHistory(t *testing.T) {
 	require.Equal(t, "survives-end-timeout", stored.Content)
 }
 
+func TestIMFullOutputEndTimeoutAfterFinalizeKeepsDeliveredHistory(t *testing.T) {
+	service, inner, _, _ := newFullOutputHarness("survives-full-end-timeout")
+	adapter := &endTimeoutAfterFinalAdapter{fullOutputAdapter: inner}
+	err := service.handleMessageFullOutput(
+		t.Context(),
+		&IncomingMessage{Platform: PlatformFeishu, UserID: "user", Content: "question"},
+		&types.Session{ID: "full-end-timeout-after-finalize"},
+		nil, nil, nil, nil, adapter, adapter, "user", nil,
+	)
+	require.NoError(t, err)
+	require.Equal(t, "survives-full-end-timeout", adapter.finalContent)
+	stored := service.messageService.(*fullOutputMessageService).latestUpdate()
+	require.NotNil(t, stored)
+	require.True(t, stored.IsCompleted)
+	require.False(t, stored.IsFallback)
+	require.Equal(t, "survives-full-end-timeout", stored.Content)
+}
+
 func TestIMArtifactTurnRejectsRevokedCompletionEvidence(t *testing.T) {
 	scope := &ExecutionScope{
 		KnowledgeBaseIDs:  []string{"kb"},

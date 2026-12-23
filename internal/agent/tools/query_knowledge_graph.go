@@ -584,6 +584,7 @@ func (t *QueryKnowledgeGraphTool) Execute(ctx context.Context, args json.RawMess
 			"chunk_index":       result.ChunkIndex,
 			"chunk_type":        result.ChunkType,
 			"content":           result.Content,
+			"content_revision":  result.ContentRevision,
 			"score":             result.Score,
 			"relevance_level":   relevanceLevel,
 			"knowledge_id":      result.KnowledgeID,

@@ -96,4 +96,9 @@ func TestPersistDeliveredTextUsesMessageResourceBinding(t *testing.T) {
 		{artifact.URL, artifactBindingOwnerType, "message", artifactBindingRelation},
 	}, catalog.binds)
 	require.Equal(t, []uint64{7}, store.tenantIDs)
+	catalog.releaseRemaining = map[string]int64{artifact.URL: 0}
+	require.NoError(t, collector.DiscardDeliveredText(ctx, "message", artifact))
+	require.Contains(t, catalog.releases, artifact.URL+"|message|message")
+	require.Equal(t, []string{artifact.URL}, store.deleted)
+	require.NotContains(t, store.saved, artifact.URL)
 }

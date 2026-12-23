@@ -11,6 +11,8 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/im"
+	"github.com/Tencent/WeKnora/internal/modelcontext"
+	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
@@ -119,6 +121,9 @@ func TestOctoCompletionEvidenceAuthorizedReplyIsDeliveredOnce(t *testing.T) {
 	row := inboxRow(t, a, msg.MessageID)
 	require.Equal(t, "delivered", row.State)
 	require.Equal(t, "authorized answer", row.Reply)
+	var stored im.IncomingMessage
+	require.NoError(t, json.Unmarshal([]byte(row.Input), &stored))
+	require.Equal(t, replyAckDigest("authorized answer"), stored.Extra[nativeAckKey])
 }
 
 func TestOctoCompletionEvidenceDurableRetryRequiresFreshReauthorization(t *testing.T) {
@@ -286,6 +291,11 @@ func TestOctoRecoveredCompletedAssistantIsWithheld(t *testing.T) {
 		ID: "artifact-recovery", SessionID: sessionID, MessageID: assistantID,
 		URL: "local://private", FileName: "private.txt",
 	}).Error)
+	var cleaned []string
+	a.SetDeliveredArtifactCleaner(func(_ context.Context, messageID string, artifact types.MessageArtifact) error {
+		cleaned = append(cleaned, messageID+"|"+artifact.URL)
+		return nil
+	})
 
 	var reruns atomic.Int32
 	a.recoverInbox(t.Context(), func(context.Context, *im.IncomingMessage) error {
@@ -308,6 +318,83 @@ func TestOctoRecoveredCompletedAssistantIsWithheld(t *testing.T) {
 	require.NoError(t, a.db.Model(&types.MessageArtifactRecord{}).
 		Where("message_id = ? AND session_id = ?", assistantID, sessionID).Count(&artifacts).Error)
 	require.Zero(t, artifacts)
+	require.Equal(t, []string{assistantID + "|local://private"}, cleaned)
+}
+
+func TestOctoAwaitingInputAssistantIsPreserved(t *testing.T) {
+	a, msg, scope, _ := completionInboxAdapter(t, nil)
+	require.NoError(t, a.db.AutoMigrate(&types.Session{}, &types.Message{}, &types.MessageArtifactRecord{}))
+	completionInboxRow(t, a, msg, scope, "processing", "", false)
+	session := &types.Session{TenantID: a.tenantID}
+	require.NoError(t, a.db.Create(session).Error)
+	assistant := &types.Message{
+		SessionID: session.ID, Role: "assistant", Content: "请确认后继续", RunState: types.MessageRunStateAwaitingInput,
+	}
+	require.NoError(t, a.db.Create(assistant).Error)
+	require.NoError(t, a.BindTurnAssistant(t.Context(), msg, session.ID, assistant.ID))
+
+	handled, err := a.withholdInterruptedAssistant(t.Context(), msg)
+	require.NoError(t, err)
+	require.False(t, handled)
+	var stored types.Message
+	require.NoError(t, a.db.Where("id = ? AND session_id = ?", assistant.ID, session.ID).First(&stored).Error)
+	require.Equal(t, types.MessageRunStateAwaitingInput, stored.RunState)
+	require.False(t, stored.IsCompleted)
+	require.False(t, stored.IsFallback)
+	require.Equal(t, "请确认后继续", stored.Content)
+}
+
+func TestOctoAcknowledgedReplyCrashReconcilesWithoutResend(t *testing.T) {
+	for _, via := range []string{"recover", "send_reply"} {
+		t.Run(via, func(t *testing.T) {
+			a, msg, scope, calls := completionInboxAdapter(t, nil)
+			require.NoError(t, a.db.AutoMigrate(&types.Session{}, &types.Message{}, &types.MessageArtifactRecord{}))
+			completionInboxRow(t, a, msg, scope, "processing", "", true)
+			session := &types.Session{TenantID: a.tenantID}
+			require.NoError(t, a.db.Create(session).Error)
+			assistant := &types.Message{
+				SessionID: session.ID, Role: "assistant", Content: "delivered answer", IsCompleted: true,
+			}
+			require.NoError(t, a.db.Create(assistant).Error)
+			require.NoError(t, a.db.Create(&types.MessageArtifactRecord{
+				ID: "artifact-ack", SessionID: session.ID, MessageID: assistant.ID,
+				URL: "local://delivered", FileName: "delivered.txt",
+			}).Error)
+			require.NoError(t, a.BindTurnAssistant(t.Context(), msg, session.ID, assistant.ID))
+			require.NoError(t, a.inboxQuery(t.Context(), msg.MessageID).Updates(map[string]any{
+				"state": "reply_pending", "reply": "delivered answer", "attempts": 1, "error_code": "",
+			}).Error)
+			require.NoError(t, a.markPlatformAcknowledged(t.Context(), msg.MessageID, "delivered answer"))
+			a.policy = func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error) {
+				return nil, im.ErrScopeDenied
+			}
+
+			var reruns atomic.Int32
+			if via == "recover" {
+				a.recoverInbox(t.Context(), func(context.Context, *im.IncomingMessage) error {
+					reruns.Add(1)
+					return nil
+				})
+			} else {
+				a.retryStoredReply(t.Context(), msg, "delivered answer")
+			}
+			require.Zero(t, calls.Load(), "an ACKed reply must never be sent again")
+			require.Zero(t, reruns.Load())
+			row := inboxRow(t, a, msg.MessageID)
+			require.Equal(t, "delivered", row.State)
+			require.Equal(t, "", row.ErrorCode)
+			require.Equal(t, "delivered answer", row.Reply)
+			var stored types.Message
+			require.NoError(t, a.db.Where("id = ? AND session_id = ?", assistant.ID, session.ID).First(&stored).Error)
+			require.True(t, stored.IsCompleted)
+			require.False(t, stored.IsFallback)
+			require.Equal(t, "delivered answer", stored.Content)
+			var artifacts int64
+			require.NoError(t, a.db.Model(&types.MessageArtifactRecord{}).
+				Where("message_id = ? AND session_id = ?", assistant.ID, session.ID).Count(&artifacts).Error)
+			require.Equal(t, int64(1), artifacts, "ACKed completed history must not be withheld")
+		})
+	}
 }
 
 func TestOctoDeliveredTeamReplyRechecksCurrentEvidence(t *testing.T) {
@@ -331,14 +418,20 @@ func TestOctoDeliveredTeamReplyRechecksCurrentEvidence(t *testing.T) {
 		}).Error)
 		require.NoError(t, a.db.Create(&types.Chunk{
 			ID: "chunk", KnowledgeID: "doc", KnowledgeBaseID: "kb", TenantID: a.tenantID,
-			Content: "current evidence", ChunkType: types.ChunkTypeText, IsEnabled: true, IndexStatus: "ready",
+			Content: "current evidence", ContentRevision: 2, ChunkType: types.ChunkTypeText, IsEnabled: true, IndexStatus: "ready",
 		}).Error)
 		refs := types.References(nil)
 		if withRefs {
-			refs = types.References{{
-				ID: "chunk", KnowledgeID: "doc", KnowledgeBaseID: "kb",
-				Content: "current evidence", ChunkType: string(types.ChunkTypeText),
-			}}
+			registry := modelcontext.NewRegistry(true)
+			registry.RegisterSearchResults([]*types.SearchResult{{
+				ID: "chunk", KnowledgeID: "doc", KnowledgeBaseID: "kb", KnowledgeTitle: "Doc",
+				Content: "current evidence", ContentRevision: 2, ChunkType: types.ChunkTypeText,
+			}})
+			answer := registry.DecodeOutputText(`Evidence. <ref id="chunk://1"/>`)
+			refs = types.References(registry.CitedKnowledgeReferences(answer))
+			require.Len(t, refs, 1)
+			require.Equal(t, "current evidence", refs[0].Content)
+			require.Equal(t, 2, refs[0].ContentRevision)
 		}
 		assistant := &types.Message{
 			SessionID: sessionID, Role: "assistant", IsCompleted: true,
@@ -346,6 +439,13 @@ func TestOctoDeliveredTeamReplyRechecksCurrentEvidence(t *testing.T) {
 		}
 		require.NoError(t, a.db.Create(assistant).Error)
 		assistantID := assistant.ID
+		var stored types.Message
+		require.NoError(t, a.db.Where("id = ? AND session_id = ?", assistantID, sessionID).First(&stored).Error)
+		if withRefs {
+			require.Len(t, stored.KnowledgeReferences, 1)
+			require.Equal(t, "current evidence", stored.KnowledgeReferences[0].Content)
+			require.Equal(t, 2, stored.KnowledgeReferences[0].ContentRevision)
+		}
 		require.NoError(t, a.BindTurnAssistant(ctx, msg, sessionID, assistantID))
 		proofCtx := event.WithCompletionEvidence(ctx)
 		event.BindCompletionEvidence(proofCtx, event.AgentCompleteData{
@@ -379,9 +479,230 @@ func TestOctoDeliveredTeamReplyRechecksCurrentEvidence(t *testing.T) {
 		_, err := a.DeliveredTeamReply(t.Context(), msg.MessageID, msg)
 		require.ErrorIs(t, err, im.ErrScopeDenied)
 	})
+	t.Run("changed revision is rejected", func(t *testing.T) {
+		a, msg, _, _ := setup(t, true)
+		require.NoError(t, a.db.Model(&types.Chunk{}).Where("id = ?", "chunk").
+			Update("content_revision", 3).Error)
+		_, err := a.DeliveredTeamReply(t.Context(), msg.MessageID, msg)
+		require.ErrorIs(t, err, im.ErrScopeDenied)
+	})
+	t.Run("foreign tenant chunk is rejected", func(t *testing.T) {
+		a, msg, _, _ := setup(t, true)
+		require.NoError(t, a.db.Model(&types.Chunk{}).Where("id = ?", "chunk").
+			Update("tenant_id", a.tenantID+1).Error)
+		_, err := a.DeliveredTeamReply(t.Context(), msg.MessageID, msg)
+		require.ErrorIs(t, err, im.ErrScopeDenied)
+	})
+	t.Run("metadata-only legacy reference fails closed", func(t *testing.T) {
+		a, msg, sessionID, assistantID := setup(t, true)
+		var stored types.Message
+		require.NoError(t, a.db.Where("id = ? AND session_id = ?", assistantID, sessionID).First(&stored).Error)
+		require.Len(t, stored.KnowledgeReferences, 1)
+		stored.KnowledgeReferences[0].Content = ""
+		stored.KnowledgeReferences[0].ContentRevision = 0
+		require.NoError(t, a.db.Save(&stored).Error)
+		_, err := a.DeliveredTeamReply(t.Context(), msg.MessageID, msg)
+		require.ErrorIs(t, err, im.ErrScopeDenied)
+	})
 	t.Run("evidence without verifiable source fails closed", func(t *testing.T) {
 		a, msg, _, _ := setup(t, false)
 		_, err := a.DeliveredTeamReply(t.Context(), msg.MessageID, msg)
+		require.ErrorIs(t, err, im.ErrScopeDenied)
+	})
+}
+
+func TestOctoDeliveredTeamReplyTenantScopeAndWikiProof(t *testing.T) {
+	setupWiki := func(t *testing.T, page types.WikiPage, quality octobusiness.QualityTurn) (*Adapter, *im.IncomingMessage) {
+		t.Helper()
+		a, msg, scope, _ := completionInboxAdapter(t, nil)
+		require.NoError(t, a.db.AutoMigrate(
+			&types.Session{}, &types.Message{}, &types.MessageArtifactRecord{},
+			&types.Knowledge{}, &types.Chunk{}, &types.WikiPage{},
+		))
+		scope.KnowledgeBaseIDs = []string{"kb"}
+		scope.ReadIssueKnowledgeBaseIDs = []string{"issue-kb"}
+		if msg.Extra == nil {
+			msg.Extra = map[string]string{}
+		}
+		msg.Extra[teamClaimKey] = "012345abcdef"
+		rawQuality, err := json.Marshal(quality)
+		require.NoError(t, err)
+		msg.Extra[octobusiness.QualityTurnKey] = string(rawQuality)
+		completionInboxRow(t, a, msg, scope, "processing", "", false)
+		session := &types.Session{TenantID: a.tenantID}
+		require.NoError(t, a.db.Create(session).Error)
+		if page.ID == "" {
+			page.ID = "wiki-" + page.Slug
+		}
+		page.TenantID = a.tenantID
+		require.NoError(t, a.db.Create(&page).Error)
+		assistant := &types.Message{
+			SessionID: session.ID, Role: "assistant", IsCompleted: true,
+			Content: "wiki only delivered answer",
+		}
+		require.NoError(t, a.db.Create(assistant).Error)
+		require.NoError(t, a.BindTurnAssistant(t.Context(), msg, session.ID, assistant.ID))
+		proofCtx := event.WithCompletionEvidence(t.Context())
+		event.BindCompletionEvidence(proofCtx, event.AgentCompleteData{
+			RequiresEvidence: true, RecheckEvidence: func(context.Context) error { return nil },
+		})
+		ok, err := a.preparePendingReply(proofCtx, msg, inboxRow(t, a, msg.MessageID), "delivered answer", "")
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.NoError(t, a.inboxQuery(t.Context(), msg.MessageID).UpdateColumn("state", "delivered").Error)
+		return a, msg
+	}
+
+	wikiSource := func(page types.WikiPage) octobusiness.QualitySource {
+		return octobusiness.QualitySource{
+			Library: "kb", WikiSlug: page.Slug, Version: page.Version,
+			Digest: types.WikiContentDigest(page.Content),
+		}
+	}
+	t.Run("current wiki-only source succeeds", func(t *testing.T) {
+		page := types.WikiPage{
+			KnowledgeBaseID: "kb", Slug: "guide", Title: "Guide", Status: types.WikiPageStatusPublished,
+			Content: "wiki body", Version: 3,
+		}
+		a, msg := setupWiki(t, page, octobusiness.QualityTurn{
+			Status: "retrieved", Sources: []octobusiness.QualitySource{wikiSource(page)},
+		})
+		text, err := a.DeliveredTeamReply(t.Context(), msg.MessageID, msg)
+		require.NoError(t, err)
+		require.Equal(t, "delivered answer", text)
+	})
+	t.Run("wiki-only source missing digest cannot bypass", func(t *testing.T) {
+		page := types.WikiPage{
+			KnowledgeBaseID: "kb", Slug: "guide", Title: "Guide", Status: types.WikiPageStatusPublished,
+			Content: "wiki body", Version: 3,
+		}
+		a, msg := setupWiki(t, page, octobusiness.QualityTurn{
+			Status: "retrieved", Sources: []octobusiness.QualitySource{{Library: "kb", WikiSlug: "guide"}},
+		})
+		_, err := a.DeliveredTeamReply(t.Context(), msg.MessageID, msg)
+		require.ErrorIs(t, err, im.ErrScopeDenied)
+	})
+	for _, tc := range []struct {
+		name   string
+		mutate func(*types.WikiPage)
+	}{
+		{"changed wiki content", func(p *types.WikiPage) { p.Content = "edited wiki body" }},
+		{"changed wiki version", func(p *types.WikiPage) { p.Version++ }},
+		{"archived wiki page", func(p *types.WikiPage) { p.Status = types.WikiPageStatusArchived }},
+		{"foreign tenant wiki page", func(p *types.WikiPage) { p.TenantID++ }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			page := types.WikiPage{
+				KnowledgeBaseID: "kb", Slug: "guide", Title: "Guide", Status: types.WikiPageStatusPublished,
+				Content: "wiki body", Version: 3,
+			}
+			a, msg := setupWiki(t, page, octobusiness.QualityTurn{
+				Status: "retrieved", Sources: []octobusiness.QualitySource{wikiSource(page)},
+			})
+			var stored types.WikiPage
+			require.NoError(t, a.db.Where("slug = ?", "guide").First(&stored).Error)
+			tc.mutate(&stored)
+			require.NoError(t, a.db.Save(&stored).Error)
+			_, err := a.DeliveredTeamReply(t.Context(), msg.MessageID, msg)
+			require.ErrorIs(t, err, im.ErrScopeDenied)
+		})
+	}
+	t.Run("revoked wiki source document is rejected", func(t *testing.T) {
+		a, msg, _, _ := completionInboxAdapter(t, nil)
+		require.NoError(t, a.db.AutoMigrate(
+			&types.Session{}, &types.Message{}, &types.MessageArtifactRecord{},
+			&types.Knowledge{}, &types.Chunk{}, &types.WikiPage{},
+		))
+		scope := &im.ExecutionScope{ScopeID: "scope", AccountID: "account", Revision: "r1", KnowledgeBaseIDs: []string{"kb"}}
+		a.policy = func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error) {
+			return scope, nil
+		}
+		if msg.Extra == nil {
+			msg.Extra = map[string]string{}
+		}
+		msg.Extra[teamClaimKey] = "012345abcdef"
+		sourceDoc := &types.Knowledge{
+			ID: "wiki-source", TenantID: a.tenantID, KnowledgeBaseID: "kb",
+			EnableStatus: "enabled", ParseStatus: types.ParseStatusCompleted,
+		}
+		require.NoError(t, a.db.Create(sourceDoc).Error)
+		page := types.WikiPage{
+			ID: "wiki-revoked", TenantID: a.tenantID, KnowledgeBaseID: "kb", Slug: "guide", Title: "Guide",
+			Status: types.WikiPageStatusPublished, Content: "wiki body", Version: 3,
+			SourceRefs: types.StringArray{"wiki-source"},
+		}
+		require.NoError(t, a.db.Create(&page).Error)
+		quality, err := json.Marshal(octobusiness.QualityTurn{
+			Status: "retrieved", Sources: []octobusiness.QualitySource{wikiSource(page)},
+		})
+		require.NoError(t, err)
+		msg.Extra[octobusiness.QualityTurnKey] = string(quality)
+		completionInboxRow(t, a, msg, scope, "processing", "", false)
+		session := &types.Session{TenantID: a.tenantID}
+		require.NoError(t, a.db.Create(session).Error)
+		assistant := &types.Message{SessionID: session.ID, Role: "assistant", IsCompleted: true, Content: "wiki only delivered answer"}
+		require.NoError(t, a.db.Create(assistant).Error)
+		require.NoError(t, a.BindTurnAssistant(t.Context(), msg, session.ID, assistant.ID))
+		proofCtx := event.WithCompletionEvidence(t.Context())
+		event.BindCompletionEvidence(proofCtx, event.AgentCompleteData{
+			RequiresEvidence: true, RecheckEvidence: func(context.Context) error { return nil },
+		})
+		ok, err := a.preparePendingReply(proofCtx, msg, inboxRow(t, a, msg.MessageID), "delivered answer", "")
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.NoError(t, a.inboxQuery(t.Context(), msg.MessageID).UpdateColumn("state", "delivered").Error)
+		require.NoError(t, a.db.Model(&types.Knowledge{}).Where("id = ?", "wiki-source").
+			Update("enable_status", "disabled").Error)
+		_, err = a.DeliveredTeamReply(t.Context(), msg.MessageID, msg)
+		require.ErrorIs(t, err, im.ErrScopeDenied)
+	})
+	t.Run("issue knowledge base scope is accepted and tenant is enforced", func(t *testing.T) {
+		a, msg, scope, _ := completionInboxAdapter(t, nil)
+		require.NoError(t, a.db.AutoMigrate(
+			&types.Session{}, &types.Message{}, &types.MessageArtifactRecord{}, &types.Knowledge{}, &types.Chunk{},
+		))
+		scope.KnowledgeBaseIDs = nil
+		scope.ManageKnowledgeBaseIDs = []string{"kb"}
+		scope.ReadIssueKnowledgeBaseIDs = []string{"issue-kb"}
+		a.policy = func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error) {
+			return scope, nil
+		}
+		if msg.Extra == nil {
+			msg.Extra = map[string]string{}
+		}
+		msg.Extra[teamClaimKey] = "012345abcdef"
+		completionInboxRow(t, a, msg, scope, "processing", "", false)
+		session := &types.Session{TenantID: a.tenantID}
+		require.NoError(t, a.db.Create(session).Error)
+		require.NoError(t, a.db.Create(&types.Knowledge{
+			ID: "issue-doc", KnowledgeBaseID: "issue-kb", TenantID: a.tenantID, EnableStatus: "enabled",
+		}).Error)
+		require.NoError(t, a.db.Create(&types.Chunk{
+			ID: "issue-chunk", KnowledgeID: "issue-doc", KnowledgeBaseID: "issue-kb", TenantID: a.tenantID,
+			Content: "issue evidence", ContentRevision: 1, ChunkType: types.ChunkTypeText, IsEnabled: true, IndexStatus: "ready",
+		}).Error)
+		refs := types.References{{
+			ID: "issue-chunk", KnowledgeID: "issue-doc", KnowledgeBaseID: "issue-kb",
+			Content: "issue evidence", ContentRevision: 1, ChunkType: types.ChunkTypeText,
+		}}
+		assistant := &types.Message{
+			SessionID: session.ID, Role: "assistant", IsCompleted: true,
+			Content: "delivered answer", KnowledgeReferences: refs,
+		}
+		require.NoError(t, a.db.Create(assistant).Error)
+		require.NoError(t, a.BindTurnAssistant(t.Context(), msg, session.ID, assistant.ID))
+		proofCtx := event.WithCompletionEvidence(t.Context())
+		event.BindCompletionEvidence(proofCtx, event.AgentCompleteData{
+			RequiresEvidence: true, RecheckEvidence: func(context.Context) error { return nil },
+		})
+		ok, err := a.preparePendingReply(proofCtx, msg, inboxRow(t, a, msg.MessageID), "delivered answer", "")
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.NoError(t, a.inboxQuery(t.Context(), msg.MessageID).UpdateColumn("state", "delivered").Error)
+		_, err = a.DeliveredTeamReply(t.Context(), msg.MessageID, msg)
+		require.NoError(t, err)
+		require.NoError(t, a.db.Model(&types.Knowledge{}).Where("id = ?", "issue-doc").Update("tenant_id", a.tenantID+1).Error)
+		_, err = a.DeliveredTeamReply(t.Context(), msg.MessageID, msg)
 		require.ErrorIs(t, err, im.ErrScopeDenied)
 	})
 }
