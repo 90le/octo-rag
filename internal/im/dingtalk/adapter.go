@@ -511,6 +511,9 @@ func streamToIncoming(data *chatbot.BotCallbackDataModel, fallbackRobotCode stri
 // ── Send reply ──
 
 func (a *Adapter) SendReply(ctx context.Context, incoming *im.IncomingMessage, reply *im.ReplyMessage) error {
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return err
+	}
 	content := im.FormatIMDisplayContent(reply.Content, im.StreamDisplayFinal)
 
 	sessionWebhook := ""
@@ -552,6 +555,9 @@ func (a *Adapter) replyViaSessionWebhook(ctx context.Context, webhookURL, conten
 	}
 	req.Header.Set("Content-Type", "application/json")
 
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return err
+	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("send reply: %w", err)
@@ -606,6 +612,9 @@ func (a *Adapter) replyViaOpenAPI(ctx context.Context, incoming *im.IncomingMess
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("x-acs-dingtalk-access-token", token)
 
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return err
+	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("send reply: %w", err)
@@ -624,6 +633,9 @@ func (a *Adapter) replyViaOpenAPI(ctx context.Context, incoming *im.IncomingMess
 
 // getAccessToken returns a cached or fresh DingTalk access token.
 func (a *Adapter) getAccessToken(ctx context.Context) (string, error) {
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return "", err
+	}
 	a.tokenMu.RLock()
 	if a.token != "" && time.Now().Before(a.tokenExpAt) {
 		token := a.token
@@ -653,6 +665,9 @@ func (a *Adapter) getAccessToken(ctx context.Context) (string, error) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return "", err
+	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return "", err
@@ -705,6 +720,9 @@ func (a *Adapter) dingtalkAPI(ctx context.Context, method, path string, body int
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("x-acs-dingtalk-access-token", token)
 
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return nil, err
+	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("do request: %w", err)
@@ -832,6 +850,9 @@ func startStreamReaper() {
 }
 
 func (a *Adapter) StartStream(ctx context.Context, incoming *im.IncomingMessage) (string, error) {
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return "", err
+	}
 	sessionWebhook := ""
 	if incoming.Extra != nil {
 		sessionWebhook = incoming.Extra["session_webhook"]
@@ -848,6 +869,9 @@ func (a *Adapter) StartStream(ctx context.Context, incoming *im.IncomingMessage)
 	if a.cardTemplateID != "" {
 		outTrackID, err := a.createAndDeliverCard(ctx, incoming)
 		if err != nil {
+			if im.IsPlatformWriteBlocked(err) {
+				return "", err
+			}
 			logger.Warnf(ctx, "[DingTalk] Failed to create AI card, falling back to sessionWebhook: %v", err)
 		} else {
 			state.outTrackID = outTrackID
@@ -865,6 +889,9 @@ func (a *Adapter) StartStream(ctx context.Context, incoming *im.IncomingMessage)
 func (a *Adapter) UpdateStreamContent(ctx context.Context, incoming *im.IncomingMessage, streamID string, fullContent string) error {
 	if fullContent == "" {
 		return nil
+	}
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return err
 	}
 
 	streamsMu.Lock()
@@ -893,12 +920,18 @@ func (a *Adapter) UpdateStreamContent(ctx context.Context, incoming *im.Incoming
 	state.mu.Unlock()
 
 	if err := a.streamingUpdateCard(ctx, outTrackID, fullContent, false); err != nil {
+		if im.IsPlatformWriteBlocked(err) {
+			return err
+		}
 		logger.Warnf(ctx, "[DingTalk] Failed to update card stream: %v", err)
 	}
 	return nil
 }
 
 func (a *Adapter) FinalizeStream(ctx context.Context, incoming *im.IncomingMessage, streamID string, finalContent string) error {
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return err
+	}
 	streamsMu.Lock()
 	state, ok := dStreams[streamID]
 	streamsMu.Unlock()
@@ -914,6 +947,9 @@ func (a *Adapter) FinalizeStream(ctx context.Context, incoming *im.IncomingMessa
 
 	if outTrackID != "" {
 		if err := a.streamingUpdateCard(ctx, outTrackID, finalContent, false); err != nil {
+			if im.IsPlatformWriteBlocked(err) {
+				return err
+			}
 			logger.Warnf(ctx, "[DingTalk] Failed to finalize card stream: %v", err)
 		}
 	}
@@ -933,6 +969,9 @@ func (a *Adapter) EndStream(ctx context.Context, incoming *im.IncomingMessage, s
 	if !ok {
 		return nil
 	}
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return err
+	}
 
 	state.mu.Lock()
 	fullContent := state.content.String()
@@ -942,14 +981,23 @@ func (a *Adapter) EndStream(ctx context.Context, incoming *im.IncomingMessage, s
 
 	if outTrackID != "" {
 		if err := a.streamingUpdateCard(ctx, outTrackID, fullContent, true); err != nil {
+			if im.IsPlatformWriteBlocked(err) {
+				return err
+			}
 			logger.Warnf(ctx, "[DingTalk] Failed to finalize card stream: %v", err)
 		}
 	} else if sessionWebhook != "" {
 		if err := a.replyViaSessionWebhook(ctx, sessionWebhook, fullContent); err != nil {
+			if im.IsPlatformWriteBlocked(err) {
+				return err
+			}
 			logger.Warnf(ctx, "[DingTalk] Failed to end stream: %v", err)
 		}
 	} else {
 		if err := a.replyViaOpenAPI(ctx, incoming, fullContent); err != nil {
+			if im.IsPlatformWriteBlocked(err) {
+				return err
+			}
 			logger.Warnf(ctx, "[DingTalk] Failed to end stream via OpenAPI: %v", err)
 		}
 	}
