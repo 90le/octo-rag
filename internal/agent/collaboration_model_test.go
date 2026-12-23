@@ -2,11 +2,13 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/agent/compaction"
+	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/models/api"
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -31,7 +33,7 @@ func TestTeamModelBudgetRetryBeforeOutputOnly(t *testing.T) {
 	budget := collaboration.NewModelBudget(3)
 	e.SetModelBudget(budget, false)
 	require.Equal(t, -1, original.MaxIterations)
-	require.Equal(t, collaboration.MaxTeamModelCalls, e.config.MaxIterations)
+	require.Equal(t, -1, e.config.MaxIterations)
 	_, _, err := e.startModelStream(t.Context(), nil, nil)
 	require.Error(t, err)
 	require.Equal(t, 2, m.attempts)
@@ -41,6 +43,85 @@ func TestTeamModelBudgetRetryBeforeOutputOnly(t *testing.T) {
 	require.True(t, retryableModelStart(context.DeadlineExceeded))
 	require.False(t, retryableModelStart(&api.HTTPError{StatusCode: 403, Body: "timeout 503"}))
 	require.False(t, retryableModelStart(context.Canceled))
+}
+
+func TestSetModelBudgetPreservesExplicitIterationPolicy(t *testing.T) {
+	engine := newTestEngine(t, &mockChat{}, withMaxIterations(5))
+	engine.SetModelBudget(collaboration.NewModelBudget(0), false)
+	require.Equal(t, 5, engine.config.MaxIterations)
+	require.Equal(t, 5, engine.teamIterationLimit())
+}
+
+func TestSingleMemberContinuesBeyondLegacyCallCaps(t *testing.T) {
+	for _, iterations := range []int{17, 100} {
+		t.Run(fmt.Sprintf("tool_rounds_%d", iterations), func(t *testing.T) {
+			model := &mockChat{}
+			tool := &progressEvidenceTool{
+				countingTool: newCountingTool(agenttools.ToolSearchKnowledge),
+				relevant:     true,
+			}
+			engine := newTestEngine(
+				t, model,
+				withMaxIterations(types.UnlimitedMaxIterations),
+				withMaxContextTokens(128000),
+				withMaxCompletionTokens(2048),
+			)
+			engine.toolRegistry = agenttools.NewToolRegistry()
+			engine.toolRegistry.RegisterTool(tool)
+			for i := range iterations {
+				model.responses = append(model.responses,
+					progressCall(i, tool.Name(), fmt.Sprintf(`{"query":"Automotive conversions %d"}`, i)))
+			}
+			model.responses = append(model.responses, mockResponse{chunks: []types.StreamResponse{{
+				ResponseType: types.ResponseTypeAnswer,
+				Content:      "completed after every round",
+				Done:         true,
+				FinishReason: "stop",
+				Usage:        &types.TokenUsage{PromptTokens: 100, CompletionTokens: 10},
+			}}})
+
+			budget := collaboration.NewModelBudget(0)
+			engine.SetModelBudget(budget, false)
+			state, err := engine.executeLoop(
+				t.Context(), &types.AgentState{}, "Automotive conversions",
+				emptyMessages(), emptyTools(), "session", "message",
+			)
+			require.NoError(t, err)
+			require.True(t, state.IsComplete)
+			require.Equal(t, "completed after every round", state.FinalAnswer)
+			require.Equal(t, iterations, tool.calls)
+			require.Equal(t, iterations+1, model.callCount)
+			require.Equal(t, iterations+1, engine.modelCalls)
+			require.Equal(t, types.UnlimitedMaxIterations, engine.config.MaxIterations)
+
+			// The unlimited budget still accepts and settles another provider start.
+			id, err := budget.Reserve("probe", true)
+			require.NoError(t, err)
+			budget.Settle(id, &types.TokenUsage{PromptTokens: 3, CompletionTokens: 2})
+		})
+	}
+}
+
+func TestUnlimitedBudgetPreservesNoProgressGuard(t *testing.T) {
+	model := &mockChat{}
+	for i := range 7 {
+		model.responses = append(model.responses, progressCall(i, "repeat", `{"key":"a"}`))
+	}
+	engine := newTestEngine(t, model, withMaxIterations(types.UnlimitedMaxIterations))
+	tool := newCountingTool("repeat")
+	engine.toolRegistry = agenttools.NewToolRegistry()
+	engine.toolRegistry.RegisterTool(tool)
+	engine.SetModelBudget(collaboration.NewModelBudget(0), false)
+
+	state, err := engine.executeLoop(
+		t.Context(), &types.AgentState{}, "collect the same evidence",
+		emptyMessages(), emptyTools(), "session", "message",
+	)
+	require.ErrorIs(t, err, types.ErrAgentNoProgress)
+	require.NotNil(t, state)
+	require.False(t, state.IsComplete)
+	require.Equal(t, 6, tool.calls)
+	require.Len(t, model.calls, 7)
 }
 
 func TestTeamModelBudgetStopsOnPartialStream(t *testing.T) {
