@@ -68,6 +68,9 @@ type Runtime struct {
 	EntryReserve  int
 	Poll          time.Duration
 	Lease         time.Duration
+	// RemoteRequestTimeout bounds one remote transport request. It is
+	// independent of the member's logical task clock.
+	RemoteRequestTimeout time.Duration
 	// Concurrency bounds running children per group; MaxRunning bounds the
 	// child executions in this Runtime across groups, excluding provider
 	// cooldowns. Durable run leases still bound group-level concurrency.
@@ -92,7 +95,8 @@ func New(store *Store, run Runner) *Runtime {
 	return &Runtime{
 		Store: store, Run: run, Poll: 250 * time.Millisecond, Lease: 30 * time.Second,
 		Concurrency: types.MaxCollaborationConcurrency, MaxRunning: 32, PruneInterval: 10 * time.Minute,
-		instanceID: uuid.NewString(),
+		RemoteRequestTimeout: DefaultRemoteRequestTimeout,
+		instanceID:           uuid.NewString(),
 	}
 }
 
@@ -772,6 +776,18 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 					}
 					timeoutRun(g, m, v, now)
 				}
+				if (v.State == "running" || v.State == "waiting") && v.Remote != nil &&
+					!v.CancelRequested && g.Status == "active" {
+					if v.State == "running" && now.Before(v.Lease) {
+						v.DrainingOwner = v.Owner
+					}
+					switch {
+					case v.Remote.Deadline.IsZero():
+						stopRemoteRequest(g, m, v, "needs_attention", ErrRemoteUnknown.Error())
+					case !now.Before(v.Remote.Deadline):
+						expireRemoteRequest(g, m, v)
+					}
+				}
 				if v.DrainingOwner != "" && !now.Before(v.Lease) {
 					v.DrainingOwner = ""
 					m.Mail = nil
@@ -826,7 +842,7 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 				m.startLogicalClock(g, v, now)
 				v.Attempt++
 				if m.Target.Kind != MemberLocal {
-					v.Remote = newExecutionHandle(g, m, v)
+					v.Remote = r.newExecutionHandle(g, m, v, now)
 				}
 				running++
 				copyMember := *m
@@ -973,8 +989,15 @@ func (r *Runtime) execute(serverCtx context.Context, w Work) {
 }
 
 func executionContext(ctx context.Context, v Run) (context.Context, context.CancelFunc) {
-	if v.Deadline != nil && !v.Deadline.IsZero() {
-		return context.WithDeadline(ctx, *v.Deadline)
+	deadline := time.Time{}
+	if v.Deadline != nil {
+		deadline = *v.Deadline
+	}
+	if v.Remote != nil {
+		deadline = earlierDeadline(deadline, v.Remote.Deadline)
+	}
+	if !deadline.IsZero() {
+		return context.WithDeadline(ctx, deadline)
 	}
 	return context.WithCancel(ctx)
 }
@@ -992,11 +1015,13 @@ func (r *Runtime) commitResult(ctx context.Context, w Work, result Result, err e
 		}
 		retrySafe := !result.Uncertain && !v.ToolStarted && v.PromptID == "" && !result.Suspended
 		if v.DrainingOwner != "" && v.DrainingOwner == w.Run.Owner {
-			// The terminal event has already been delivered. Never let a
-			// revoked executor replace it, enqueue more work or post messages.
+			// The terminal event has already been delivered. Keep only
+			// accounting that the same attempt can prove and that cannot
+			// replace the terminal outcome or create delivery.
+			mergeLateAccounting(&v.Result, result)
 			v.DrainingOwner = ""
 			v.RetrySafe = v.State == "timed_out" && retrySafe && len(m.Mail) == 0 &&
-				result.ConsumedSequence == 0 && g.Status == "active"
+				v.Result.ConsumedSequence == 0 && g.Status == "active"
 			m.Mail = nil
 			return nil
 		}
@@ -1108,6 +1133,27 @@ func truncate(s string, n int) string {
 		return string(r[:n]) + "\n[truncated; full result is in the child conversation]"
 	}
 	return s
+}
+
+// mergeLateAccounting accepts only monotonic, provider-reported counters and a
+// concrete model identifier from a known drained attempt. The business answer,
+// evidence, artifacts and message identity belong to the rejected late result
+// and must never replace the already published terminal event.
+func mergeLateAccounting(dst *Result, late Result) {
+	if dst == nil {
+		return
+	}
+	if observed := late.Usage.counts(); observed != nil && observed.TotalTokens > 0 {
+		if prior := dst.Usage.counts(); prior == nil || observed.TotalTokens >= prior.TotalTokens {
+			dst.Usage = observed
+		}
+	}
+	if boundedRef(late.ModelID) {
+		dst.ModelID = late.ModelID
+	}
+	if late.ConsumedSequence > dst.ConsumedSequence {
+		dst.ConsumedSequence = late.ConsumedSequence
+	}
 }
 
 // CheckOwner validates that a child execution still owns its live lease.

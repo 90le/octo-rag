@@ -18,10 +18,6 @@ const (
 	TaskClockSourceGroupDeadline = "group_deadline"
 	// TaskClockSourceLegacy preserves a deadline persisted by an older build.
 	TaskClockSourceLegacy = "legacy"
-	// TaskClockSourceRemoteWait is a bounded third-party reply window. It is
-	// still independently enforced on that member and never becomes a root
-	// deadline or resets the logical task start.
-	TaskClockSourceRemoteWait = "remote_wait"
 )
 
 // TaskClock is the independent timer for one logical member task. The member
@@ -261,22 +257,6 @@ func (m *Member) tightenLogicalClock(g *Group) {
 	if v := current(m); v != nil {
 		m.syncRunClock(v)
 	}
-}
-
-// constrainLogicalClock records an adapter-specific wait deadline without
-// restarting the original task timer or widening an existing ceiling.
-func (m *Member) constrainLogicalClock(v *Run, at time.Time, source string) {
-	if m == nil || at.IsZero() {
-		return
-	}
-	if m.Clock == nil {
-		m.Clock = &TaskClock{TaskID: m.logicalTaskID(v), Source: TaskClockSourceUnlimited}
-		if v != nil && v.StartedAt != nil && !v.StartedAt.IsZero() {
-			m.Clock.StartedAt = *v.StartedAt
-		}
-	}
-	setClockDeadline(m.Clock, at, source, 0)
-	m.syncRunClock(v)
 }
 
 // closeLogicalClock records a terminal timer state without replacing a

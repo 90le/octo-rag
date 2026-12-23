@@ -126,28 +126,6 @@ func TestLegacyRunClockMaterializesWithoutRefreshingStart(t *testing.T) {
 	require.Equal(t, TaskClockSourcePolicyTightened, m2.Clock.Source)
 }
 
-func TestRemoteWaitWindowNeverExtendsLogicalClock(t *testing.T) {
-	m := &Member{ID: "m"}
-	run := &Run{ID: "r"}
-	g := &Group{Config: &types.CollaborationConfig{TimeoutSeconds: 120}}
-	m.startLogicalClock(g, run, clockBase)
-
-	m.constrainLogicalClock(run, clockBase.Add(300*time.Second), TaskClockSourceRemoteWait)
-	require.Equal(t, clockBase.Add(120*time.Second), m.Clock.Deadline, "remote wait cannot widen the member limit")
-	m.constrainLogicalClock(run, clockBase.Add(90*time.Second), TaskClockSourceRemoteWait)
-	require.Equal(t, clockBase.Add(90*time.Second), m.Clock.Deadline)
-	require.Equal(t, clockBase, m.Clock.StartedAt, "adapter wait never resets the start")
-	require.Equal(t, TaskClockSourceRemoteWait, m.Clock.Source)
-
-	// An unlimited member still receives a bounded remote reply window.
-	unlimited := &Member{ID: "u", Runs: []*Run{{ID: "ru"}}}
-	unlimited.startLogicalClock(&Group{}, unlimited.Runs[0], clockBase)
-	require.True(t, unlimited.Clock.Deadline.IsZero())
-	unlimited.constrainLogicalClock(unlimited.Runs[0], clockBase.Add(time.Minute), TaskClockSourceRemoteWait)
-	require.Equal(t, clockBase.Add(time.Minute), unlimited.Clock.Deadline)
-	require.Equal(t, clockBase, unlimited.Clock.StartedAt)
-}
-
 func TestExecutionContextHandlesZeroDeadline(t *testing.T) {
 	ctx, cancel := executionContext(t.Context(), Run{})
 	defer cancel()
@@ -159,6 +137,13 @@ func TestExecutionContextHandlesZeroDeadline(t *testing.T) {
 	expiredCtx, stop := executionContext(t.Context(), Run{Deadline: &past})
 	defer stop()
 	require.ErrorIs(t, expiredCtx.Err(), context.DeadlineExceeded)
+
+	remoteUntil := clockBase.Add(time.Minute)
+	remoteCtx, remoteStop := executionContext(t.Context(), Run{Remote: &ExecutionHandle{Deadline: remoteUntil}})
+	defer remoteStop()
+	until, ok := remoteCtx.Deadline()
+	require.True(t, ok, "a running remote request is always bounded")
+	require.Equal(t, remoteUntil, until)
 }
 
 func TestMemberClockPersistsAndLegacyAggregateStillDecodes(t *testing.T) {

@@ -157,6 +157,71 @@ func TestRemoteMemberWaitCallbacksAndFollowup(t *testing.T) {
 	require.Equal(t, int32(1), p.reads.Load())
 }
 
+func TestRemoteRequestDeadlineIsIndependentAndAlwaysBounded(t *testing.T) {
+	require.Equal(t, DefaultRemoteRequestTimeout, (&Runtime{}).remoteRequestTimeout())
+	require.Equal(t, DefaultRemoteRequestTimeout,
+		(&Runtime{RemoteRequestTimeout: -time.Second}).remoteRequestTimeout())
+	require.Equal(t, MaxRemoteRequestTimeout,
+		(&Runtime{RemoteRequestTimeout: 2 * MaxRemoteRequestTimeout}).remoteRequestTimeout())
+
+	r, b := productParent(t, &testProduct{})
+	r.RemoteRequestTimeout = 2 * time.Minute
+	before := time.Now()
+	g := tickProduct(t, r, b)
+	v := current(g.Members[0])
+	require.Equal(t, "waiting", v.State)
+	require.True(t, g.Deadline.IsZero())
+	require.True(t, g.Members[0].Clock.Deadline.IsZero(), "transport bound must not enter the logical task clock")
+	require.Nil(t, v.Deadline, "legacy projection must not acquire a transport deadline")
+	require.False(t, v.Remote.Deadline.IsZero())
+	require.True(t, v.Remote.Deadline.After(before))
+	require.False(t, v.Remote.Deadline.After(before.Add(2*time.Minute+time.Second)))
+}
+
+func TestRemoteMissingDeadlineFailsClosed(t *testing.T) {
+	p := &testProduct{send: func(_ context.Context, w Work) (Result, error) {
+		h := *w.Run.Remote
+		h.TurnID, h.Receipt, h.Cursor, h.Deadline = "private-turn", "private-receipt", 1, time.Time{}
+		return Result{Remote: &h}, nil
+	}}
+	r, b := productParent(t, p)
+	g := tickProduct(t, r, b)
+	v := current(g.Members[0])
+	require.Equal(t, "needs_attention", v.State)
+	require.Zero(t, p.reads.Load())
+	require.True(t, g.Members[0].Clock.Deadline.IsZero())
+	require.True(t, g.Deadline.IsZero())
+}
+
+func TestRemoteExpiredOrMissingPersistedDeadlineOnlyEndsRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		at   time.Time
+		want string
+	}{
+		{name: "expired", at: time.Now().Add(-time.Second), want: "timed_out"},
+		{name: "missing", at: time.Time{}, want: "needs_attention"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &testProduct{}
+			r, b := productParent(t, p)
+			g := tickProduct(t, r, b)
+			original := *g.Members[0].Clock
+			require.NoError(t, r.Store.Change(b.Context(t.Context()), b.Scope, func(g *Group) error {
+				current(g.Members[0]).Remote.Deadline = tc.at
+				return nil
+			}))
+			g = tickProduct(t, r, b)
+			v := current(g.Members[0])
+			require.Equal(t, tc.want, v.State)
+			require.True(t, v.CancelRequested)
+			require.False(t, v.RetrySafe)
+			require.Equal(t, original, *g.Members[0].Clock, "remote request end must not alter the logical clock")
+			require.Zero(t, p.reads.Load())
+		})
+	}
+}
+
 func TestRemoteMemberEarlyReplyAndDuplicateCallback(t *testing.T) {
 	p := &testProduct{}
 	r, b := productParent(t, p)
