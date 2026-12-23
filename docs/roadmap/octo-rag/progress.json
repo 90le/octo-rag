@@ -1853,8 +1853,14 @@
       }
     },
     "T0431": {
-      "status": "pending",
-      "next_action": "按 continuous-collaboration.md 核对后台运行与接管。长期任务分段执行，IM 轮内封闭并确认停止，多实例租约、失租隔离、断线补读及重启续做。C02"
+      "status": "completed",
+      "pr": 846,
+      "commit": "2196a1c475a16748084a33c37a9861dd251f89cb",
+      "evidence": {
+        "source": "C02：新协作任务不再把成员执行秒数转成根任务总截止。根任务缺省无期限，每个成员从首次获准实际执行独立计时；重试、同项补问、恢复和策略收紧不刷新起点、不延长旧截止。单个成员到期只结束自身，保留兄弟与负责人。旧 Run 时钟惰性保留；迟到执行只补记可证明且单调的用量、模型和消费序号；单次远端请求使用独立有界期限，缺值 fail-closed，不污染成员时钟。",
+        "automation": "PR #846 候选 2d289b45b6d1ae6d13ae5ed989d72f640907b816；App 51396789346、Go Lint 51396789393、Octo IM adapter 51396789353、scope isolation 51396789349、Sandbox isolation 51396789387 及 Docs/identity 等 9 项通过。验证零截止、错峰起点、策略仅收紧、到期禁重试、截止前安全重试不刷新、迟到计量与远端期限边界。",
+        "isolated": "Linux CI 的 SQLite、竞态和适配器测试覆盖持久化成员时钟、旧聚合解码、迟到 worker 只补记计量、远端有界窗口，以及正常 dispatch 不被提前标记 draining；未计真实模型或真实 IM。T0423 的观察者/渠道生命周期分离、第三方确认发送成功后逐请求计时和 A06/A07 XLSX 跨 300 秒联验继续单独验收，不用本记录替代。"
+      }
     },
     "T0432": {
       "status": "pending",
