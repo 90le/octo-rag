@@ -259,6 +259,9 @@ func (s *Service) beginIMArtifactTurn(ctx context.Context, req *qaRequest) conte
 }
 
 func (t *imArtifactTurn) authorize(ctx context.Context) error {
+	if err := types.CheckOriginalInputs(ctx); err != nil {
+		return ErrScopeDenied
+	}
 	current, err := authorizeExecution(ctx, t.req.adapter, t.req.channel, t.req.msg)
 	if err != nil || current == nil || !current.AllowFileDelivery ||
 		scopeFingerprint(current) != t.fingerprint {

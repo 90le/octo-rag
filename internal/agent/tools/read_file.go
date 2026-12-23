@@ -24,6 +24,8 @@ type ReadFileTool struct {
 	webPages        WebPageSource
 	attachments     *attachmentFileReader
 	kbResources     KnowledgeResourceReader
+	originalInput   OriginalInputWriter
+	originalSession string
 	workspace       *workspaceFileReader
 	skills          *skills.Manager
 	shell           bool
@@ -104,6 +106,9 @@ func (t *ReadFileTool) WithResultPages(read func(context.Context, ReadFileInput)
 
 func (t *ReadFileTool) updateDescription() {
 	var scopes []string
+	if t.originalInput != nil {
+		scopes = append(scopes, "For an authorized office task use the original:// reference returned by list_documents(original:{}) to stage exact approved source bytes, including an original image or large deck, as a temporary input. Use the returned staged_path and sha256, never a thumbnail, OCR or conversion. This operation does not deliver a file or authorize scripts.")
+	}
 	if t.pages != nil {
 		scopes = append(scopes, "For result:// handles returned by this turn's tools, line_offset is a zero-based character position in the entire result. Continue with next_line_offset. No query or regular expressions.")
 	}
@@ -206,6 +211,9 @@ func (t *ReadFileTool) read(ctx context.Context, input ReadFileInput) (*types.To
 		if result := t.readArtifact(ctx, input); result != nil {
 			return result, nil
 		}
+	}
+	if strings.HasPrefix(input.Path, "original://") {
+		return t.readOriginalInput(ctx, input)
 	}
 	if strings.HasPrefix(input.Path, "web://") {
 		if t.webPages == nil {

@@ -17,6 +17,14 @@ on:
       - "internal/sandbox/docker_integration_test.go"
       - "internal/sandbox/im_*.go"
       - "internal/sandbox/im_skill.py"
+      - "internal/sandbox/im_original_input.py"
+      - "internal/application/service/im_original_input.go"
+      - "internal/application/service/agent_kb_resources.go"
+      - "internal/agent/tools/read_file*.go"
+      - "internal/agent/tools/read_original_input*.go"
+      - "internal/im/octo/open_image*.go"
+      - "scripts/u04_office.py"
+      - "scripts/check_u04.py"
       - "internal/sandbox/office_runtime.py"
       - "internal/sandbox/*pdf*"
       - "internal/agent/tools/*pdf*"
@@ -230,3 +238,45 @@ jobs:
           name: im-originals-${{ github.sha }}
           path: ${{ runner.temp }}/im-replay/
           if-no-files-found: error
+      - name: Verify authorized office inputs and replay U04 on the native IM entry
+        shell: bash
+        env:
+          WEKNORA_REQUIRE_INTEGRATION: "1"
+          DOCKER_INTEGRATION_IMAGE: octo-rag-office:ci
+        run: |
+          set -euo pipefail
+          export OCTO_TEST_IMAGE_INPUT="$PWD/.scratch/v140-fixtures/assets/008.bmp"
+          export OCTO_TEST_WRONG_IMAGE_INPUT="$PWD/.scratch/v140-fixtures/assets/009.bmp"
+          export OCTO_TEST_PPTX_INPUT="$PWD/.scratch/v140-fixtures/open/auto.pptx"
+          export OCTO_TEST_SLIDE_SCRIPT="$PWD/scripts/u04_office.py"
+          export OCTO_TEST_U04_OUTPUT="$RUNNER_TEMP/u04"
+          mkdir -p "$OCTO_TEST_U04_OUTPUT"
+          OCTO_IM_SANDBOX_CLEAN_IMAGE_ID=$(docker image inspect --format '{{.Id}}' "$DOCKER_INTEGRATION_IMAGE")
+          export OCTO_IM_SANDBOX_CLEAN_IMAGE_ID
+          results="$RUNNER_TEMP/office-input-results.jsonl"
+          go test -json -p 2 -count=1 -tags sqlite_fts5 -timeout 5m \
+            -run '^Test(ReadFileOriginalInput|ReadFileOriginalInputPreviewLabel|ReadFileOriginalInputAndPagedResultsStaySeparate|IMApprovedSkillToolStagesAndExecutesOnlySelected)$' \
+            ./internal/agent/tools ./internal/application/service | tee "$results"
+          go test -json -p 1 -count=1 -tags 'docker_integration sqlite_fts5' -timeout 7m \
+            -run '^Test(DockerIMOfficeInputIntegration|OpenImageNativeQuestion)$' \
+            ./internal/sandbox ./internal/im/octo | tee -a "$results"
+          for name in TestReadFileOriginalInput TestReadFileOriginalInputPreviewLabel TestReadFileOriginalInputAndPagedResultsStaySeparate TestIMApprovedSkillToolStagesAndExecutesOnlySelected TestDockerIMOfficeInputIntegration TestOpenImageNativeQuestion; do
+            jq -es --arg name "$name" 'any(.[]; .Action == "pass" and .Test == $name)' "$results"
+          done
+          jq -es 'all(.[]; .Action != "skip")' "$results"
+          python scripts/check_u04.py
+          test -s "$OCTO_TEST_U04_OUTPUT/slide.png"
+          test -s "$OCTO_TEST_U04_OUTPUT/source.json"
+          jq -s --arg sha "$GITHUB_SHA" --arg sample "$(sha256sum .scratch/v140-fixtures/manifest.json | cut -d' ' -f1)" \
+            '{candidate:$sha, sample_sha256:$sample, scenario:"U04",
+              passed:[.[] | select(.Action == "pass" and .Test != null) | {Package,Test,Elapsed}]}' \
+            "$results" > "$OCTO_TEST_U04_OUTPUT/U04.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: synthetic-u04
+          path: |
+            ${{ runner.temp }}/u04/slide.png
+            ${{ runner.temp }}/u04/source.json
+            ${{ runner.temp }}/u04/U04.json
+          if-no-files-found: error
+          retention-days: 14

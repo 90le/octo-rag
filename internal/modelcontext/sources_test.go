@@ -53,6 +53,21 @@ func TestRegisterDoesNotTreatModelAliasesAsNewDurableIdentities(t *testing.T) {
 	require.Equal(t, 1, r.webs.size())
 }
 
+func TestCompactKnownTextPreservesPathsAndExistingHandlesForShortIDs(t *testing.T) {
+	r := newSourceRegistry()
+	require.Equal(t, "kb://1", r.RegisterKnowledgeBase("kb"))
+	require.Equal(t, "doc://1", r.RegisterDocument("deck"))
+
+	input := `{"staged_path":"/workspace/input/kb/39188.bmp","windows":"C:\\workspace\\input\\kb\\39188.bmp",` +
+		`"knowledge_base_id":"kb","knowledge_id":"deck","similar":"mykb kb-extra kb_extra kb1",` +
+		`"handles":"kb://1 doc://1","prose":"see kb and deck"}`
+	require.Equal(t,
+		`{"staged_path":"/workspace/input/kb/39188.bmp","windows":"C:\\workspace\\input\\kb\\39188.bmp",`+
+			`"knowledge_base_id":"kb://1","knowledge_id":"doc://1","similar":"mykb kb-extra kb_extra kb1",`+
+			`"handles":"kb://1 doc://1","prose":"see kb://1 and doc://1"}`,
+		r.CompactKnownText(input))
+}
+
 func TestRegistrySuppressesSourceCitationsWhenDisabled(t *testing.T) {
 	registry := newSourceRegistry(false)
 	registry.RegisterChunk(ChunkReference{ChunkID: "chunk-1", DocumentTitle: "Doc"})

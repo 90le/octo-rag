@@ -69,6 +69,7 @@ type KnowledgeOriginalCatalog struct {
 	mu      sync.Mutex
 	reader  KnowledgeOriginalReader
 	entries map[string]originalEntry
+	inputs  map[string]KnowledgeOriginalRef
 	batches map[string]OriginalBatch
 }
 
