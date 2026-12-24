@@ -2431,7 +2431,7 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 		}
 	}
 	ctx = event.EnsureCompletionEvidence(ctx)
-	if imRunMayCarryEvidence(req, ctx) {
+	if imRunMayCarryEvidence(ctx, req) {
 		ctx = event.RequireCompletionEvidence(ctx)
 	}
 	ctx, _ = ensureIMCompletionState(ctx)
@@ -3373,7 +3373,7 @@ func imQAContext(ctx context.Context, agent bool) (context.Context, context.Canc
 // imRunMayCarryEvidence arms the explicit fail-closed delivery boundary only
 // for executions that can carry knowledge or team evidence. Ordinary quick-QA
 // turns keep the legacy safe plain fallback when FinalizeStream fails.
-func imRunMayCarryEvidence(req *qaRequest, ctx context.Context) bool {
+func imRunMayCarryEvidence(ctx context.Context, req *qaRequest) bool {
 	if req == nil {
 		return false
 	}
