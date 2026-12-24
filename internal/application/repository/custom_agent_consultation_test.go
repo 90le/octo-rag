@@ -2,6 +2,7 @@ package repository
 
 import (
 	"testing"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -38,7 +39,7 @@ func TestCustomAgentConsultationDefaultsAndRollback(t *testing.T) {
 	agent, err := repo.GetAgentByID(ctx, "same", 1)
 	require.NoError(t, err)
 	agent.Config.Collaboration.Mode = types.CollaborationModeAuto
-	require.NoError(t, repo.UpdateAgent(ctx, agent))
+	require.NoError(t, repo.UpdateAgent(ctx, agent, time.Time{}))
 	canConsult(1, "same", false)
 	canConsult(2, "same", true)
 	var policy octointegration.ExpertPolicy

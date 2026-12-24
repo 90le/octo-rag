@@ -50,7 +50,7 @@ func (g *Group) policyIssueSource(code string) string {
 		field = types.CollaborationFieldTokenLimit
 	case "model_cost_bound", "model_cost_budget":
 		field = types.CollaborationFieldCostLimit
-	case "deadline", "timed_out", "task_budget":
+	case "deadline", "timed_out":
 		field = types.CollaborationFieldTimeoutSeconds
 	}
 	if field == "" {

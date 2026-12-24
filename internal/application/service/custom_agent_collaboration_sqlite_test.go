@@ -46,7 +46,7 @@ func TestAgentCollaborationPolicySQLiteSaveReadback(t *testing.T) {
 				Mode: types.CollaborationModeRequired,
 			},
 		},
-	}, nil)
+	}, nil, "")
 	require.NoError(t, err)
 	require.Equal(t, 120, saved.Config.Collaboration.ModelCallLimit)
 	require.Equal(t, int64(5_000_000), saved.Config.Collaboration.TokenLimit)
@@ -69,7 +69,7 @@ func TestAgentCollaborationPolicySQLiteSaveReadback(t *testing.T) {
 				},
 			},
 		},
-	}, nil)
+	}, nil, "")
 	require.NoError(t, err)
 	require.Equal(t, types.CollaborationPolicyVersion, saved.Config.Collaboration.PolicyVersion)
 	require.True(t, saved.Config.Collaboration.HasExplicit(types.CollaborationFieldTimeoutSeconds))

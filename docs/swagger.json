@@ -47745,7 +47745,8 @@
             "type": "object",
             "properties": {
                 "channel_collaboration": {
-                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.CollaborationConfig"
+                    "description": "ChannelCollaboration keeps the raw draft so preview applies the same\nOcto channel patch rules as PrepareOctoTeamSave, including rejecting\nfields an Octo channel cannot persist (such as agent quotas).",
+                    "type": "object"
                 },
                 "channel_id": {
                     "type": "string"

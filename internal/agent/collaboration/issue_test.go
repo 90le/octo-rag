@@ -35,6 +35,9 @@ func TestPolicyIssueSourceIsBoundedToResolverOrigins(t *testing.T) {
 		{types.PolicySourceDeployment, "budget_exhausted", types.PolicySourceDeployment},
 		{types.PolicySourceAgent + "+" + types.PolicySourceTurn, "model_token_budget", types.PolicySourceAgent + "+" + types.PolicySourceTurn},
 		{types.PolicySourceLegacyAuto, "deadline", types.PolicySourceLegacyAuto},
+		// Team seat/capacity exhaustion is not a deadline and must never
+		// inherit the timeout policy provenance.
+		{types.PolicySourceLegacyAuto, "task_budget", ""},
 		{"user:secret", "budget_exhausted", ""},
 		{types.PolicySourceAgent + "+private", "model_cost_bound", ""},
 		{types.PolicySourceAgent + "+" + types.PolicySourceAgent, "model_token_bound", ""},

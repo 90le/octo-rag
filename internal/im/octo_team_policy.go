@@ -128,10 +128,20 @@ func validOctoTeamPolicy(p OctoTeamPolicy) bool {
 	if p.PolicyVersion < 0 || p.PolicyVersion > types.CollaborationPolicyVersion {
 		return false
 	}
+	seenExplicit := make(map[string]bool, len(p.PolicyExplicit))
 	for _, field := range p.PolicyExplicit {
-		if !types.ValidCollaborationPolicyField(field) {
+		// An Octo channel owns execution limits only. Quota fields belong to
+		// the agent/turn policy and cannot be persisted through channel edits.
+		switch field {
+		case types.CollaborationFieldMode, types.CollaborationFieldMaxConcurrency,
+			types.CollaborationFieldTimeoutSeconds:
+		default:
 			return false
 		}
+		if seenExplicit[field] {
+			return false
+		}
+		seenExplicit[field] = true
 	}
 	if p.PolicyVersion < types.CollaborationPolicyVersion && p.TimeoutSeconds == 0 &&
 		p.Mode != types.CollaborationModeOff {
@@ -258,6 +268,32 @@ func PrepareOctoTeamSave(current, next *IMChannel) error {
 	}
 	next.Credentials = Credentials(encoded)
 	return nil
+}
+
+// PreviewOctoTeamPolicy computes the collaboration policy that a
+// collaboration-only channel patch would persist, without writing anything.
+// It wraps the exact patch through PrepareOctoTeamSave so preview and save
+// agree field for field: omitted fields keep stored concurrency/timeout,
+// legacy upgrades keep 600s, and fields Octo cannot store (quotas, members)
+// are rejected instead of being silently accepted by the preview.
+func PreviewOctoTeamPolicy(current *IMChannel, patch json.RawMessage) (OctoTeamPolicy, error) {
+	trimmed := bytes.TrimSpace(patch)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return OctoTeamPolicy{}, errOctoTeamPolicy
+	}
+	credentials := make([]byte, 0, len(trimmed)+20)
+	credentials = append(credentials, `{"collaboration":`...)
+	credentials = append(credentials, trimmed...)
+	credentials = append(credentials, '}')
+	next := &IMChannel{Platform: string(platformOcto), Credentials: Credentials(credentials)}
+	if err := PrepareOctoTeamSave(current, next); err != nil {
+		return OctoTeamPolicy{}, err
+	}
+	cfg, err := decodeCredentialsObject(next.Credentials)
+	if err != nil {
+		return OctoTeamPolicy{}, errOctoTeamPolicy
+	}
+	return readOctoTeamPolicy(cfg, true)
 }
 
 func applyOctoTeamPatch(policy OctoTeamPolicy, raw any, existing bool) (OctoTeamPolicy, error) {

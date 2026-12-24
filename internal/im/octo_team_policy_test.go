@@ -120,6 +120,68 @@ func TestOctoTeamPolicyVersionUpgradeAndReadback(t *testing.T) {
 	require.Equal(t, int(types.CollaborationLegacyTimeoutSeconds), readLegacyZero.TimeoutSeconds)
 }
 
+func TestPreviewOctoTeamPolicyMatchesAuthoritativeSave(t *testing.T) {
+	current := &IMChannel{
+		Platform: "octo", TenantID: 1,
+		Credentials: Credentials(`{"account_id":"a","bot_uid":"b","collaboration":{"policy_version":1,"mode":"required",` +
+			`"max_concurrency":2,"timeout_seconds":1800,"policy_explicit":["mode","max_concurrency","timeout_seconds"]}}`),
+	}
+	// A partial draft must retain stored concurrency/timeout instead of
+	// falling back to defaults, and must equal what PrepareOctoTeamSave stores.
+	for _, patch := range []string{
+		`{"mode":"auto"}`,
+		`{"mode":"auto","timeout_seconds":0,"policy_version":1,"policy_explicit":["mode","timeout_seconds"]}`,
+		`{"progress_card":false,"show_names":false}`,
+	} {
+		preview, err := PreviewOctoTeamPolicy(current, json.RawMessage(patch))
+		require.NoError(t, err, patch)
+		next := *current
+		next.Credentials = Credentials(`{"collaboration":` + patch + `}`)
+		require.NoError(t, PrepareOctoTeamSave(current, &next), patch)
+		require.True(t, equalOctoTeamPolicy(preview, OctoTeamPolicyFor(&next)), patch)
+	}
+	// Stored state is not mutated and an empty patch cannot preview a write.
+	preview, err := PreviewOctoTeamPolicy(current, json.RawMessage(`{"mode":"auto"}`))
+	require.NoError(t, err)
+	require.Equal(t, types.CollaborationModeRequired, OctoTeamPolicyFor(current).Mode)
+	require.Equal(t, types.CollaborationModeAuto, preview.Mode)
+	require.Equal(t, 2, preview.MaxConcurrency)
+	require.Equal(t, 1800, preview.TimeoutSeconds)
+	for _, bad := range []string{
+		``, `null`, `[]`, `{"mode":"force"}`, `{"model_call_limit":5}`,
+		`{"token_limit":1000}`, `{"cost_limit_micros":10}`, `{"members":[]}`, `{"unknown":true}`,
+		`{"policy_explicit":["model_call_limit"]}`,
+	} {
+		_, err := PreviewOctoTeamPolicy(current, json.RawMessage(bad))
+		require.Error(t, err, bad)
+	}
+
+	// Legacy channels upgrading explicitly keep 600 seconds unless the
+	// administrator writes a new timeout, matching the real save path.
+	legacy := &IMChannel{
+		Platform: "octo", TenantID: 1,
+		Credentials: Credentials(`{"account_id":"a","bot_uid":"b","collaboration":{"mode":"auto"}}`),
+	}
+	legacyPreview, err := PreviewOctoTeamPolicy(legacy, json.RawMessage(`{"policy_version":1,"mode":"required"}`))
+	require.NoError(t, err)
+	require.Equal(t, types.CollaborationPolicyVersion, legacyPreview.PolicyVersion)
+	require.Equal(t, types.CollaborationLegacyTimeoutSeconds, legacyPreview.TimeoutSeconds)
+	require.Equal(t, 4, legacyPreview.MaxConcurrency)
+
+	// New channels follow PrepareOctoTeamSave(nil, ...) for both v1.4 and
+	// legacy clients.
+	for _, patch := range []string{
+		`{"policy_version":1,"mode":"auto","max_concurrency":3,"timeout_seconds":0}`,
+		`{"mode":"auto","max_concurrency":3}`,
+	} {
+		preview, err := PreviewOctoTeamPolicy(nil, json.RawMessage(patch))
+		require.NoError(t, err, patch)
+		next := &IMChannel{Platform: "octo", Credentials: Credentials(`{"collaboration":` + patch + `}`)}
+		require.NoError(t, PrepareOctoTeamSave(nil, next), patch)
+		require.True(t, equalOctoTeamPolicy(preview, OctoTeamPolicyFor(next)), patch)
+	}
+}
+
 func TestOctoPolicyAppliesAgentQuotasAndLegacyReview(t *testing.T) {
 	ch, msg, agent := octoTeamFixture()
 	agent.Config.Collaboration = &types.CollaborationConfig{

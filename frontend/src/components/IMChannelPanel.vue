@@ -1015,6 +1015,9 @@ const octoPolicyAgentRevision = ref('');
 const octoPolicyChannelRevision = ref('');
 let octoPolicyVersion = 0;
 let octoPolicyPreviewTimer: ReturnType<typeof setTimeout> | undefined;
+// Set when a newly created channel was persisted but readback verification
+// failed. Keeping the draft must not let the next click create a duplicate.
+const createdUnverified = ref(false);
 
 function clearOctoPolicyPreview() {
   if (octoPolicyPreviewTimer) clearTimeout(octoPolicyPreviewTimer);
@@ -1545,6 +1548,7 @@ async function editChannel(channel: IMChannel | IMChannelOverview) {
 
 function resetForm() {
   channelEditVersion++;
+  createdUnverified.value = false;
   octoTeamDraft.value = null;
   clearOctoPolicyPreview();
   octoPolicyVersion++;
@@ -1610,6 +1614,10 @@ watch(octoTeamDraft, () => {
 async function handleSave() {
   if (!authStore.hasRole('admin')) return;
   if (saving.value || !currentWorkspace()) return;
+  if (!editingChannel.value && createdUnverified.value) {
+    MessagePlugin.warning(t('channelTeam.effective.verifyFailed'));
+    return;
+  }
   const editVersion = channelEditVersion;
   saving.value = true;
   try {
@@ -1682,7 +1690,7 @@ async function handleSave() {
     const expectedChannelRevision = octoPolicyChannelRevision.value || editingChannel.value?.updated_at || '';
     if (editingChannel.value) {
       // The collaboration-only patch leaves transport, permissions and enabled state untouched.
-      const revisionPatch = formData.value.platform === 'octo' && expectedChannelRevision
+      const revisionPatch = expectedChannelRevision
         ? { expected_revision: expectedChannelRevision } : {};
       await updateIMChannel(editingChannel.value.id, collaboration && otherSettingsUnchanged ? {
         credentials: { collaboration },
@@ -1703,7 +1711,6 @@ async function handleSave() {
         ...(formData.value.target_agent_id ? { agent_id: formData.value.target_agent_id } : {}),
       });
       if (editVersion !== channelEditVersion || !currentWorkspace()) return;
-      MessagePlugin.success(t('common.updateSuccess'));
     } else {
       const targetAgentId = formData.value.target_agent_id;
       if (!targetAgentId) {
@@ -1730,17 +1737,25 @@ async function handleSave() {
     if (policyPreview && canConfigureTeam.value) {
       const agentId = octoPolicyAgentID();
       let verified = false;
+      let readBackRevision = '';
       try {
         const { data } = await getCollaborationPolicy(agentId, {
           surface: 'im', ...(savedChannelId ? { channel_id: savedChannelId } : {}),
         });
+        readBackRevision = data.channel_revision || '';
         verified = sameEffectivePolicy(policyPreview.view, data.view);
       } catch {
         verified = false;
       }
       if (!verified) {
-        showCreateDialog.value = false;
-        resetForm();
+        // The write was accepted by the server; only the readback disagreed.
+        // Keep the dialog and draft so the operator can inspect them, refresh
+        // the revision, and never mistake this for an unsaved update.
+        if (readBackRevision) {
+          octoPolicyChannelRevision.value = readBackRevision;
+          if (editingChannel.value) editingChannel.value.updated_at = readBackRevision;
+        }
+        if (!editingChannel.value) createdUnverified.value = true;
         await loadChannels();
         MessagePlugin.warning(t('channelTeam.effective.verifyFailed'));
         return;

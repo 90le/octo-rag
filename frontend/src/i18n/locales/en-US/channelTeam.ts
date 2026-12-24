@@ -286,7 +286,7 @@ export default {
       loading: "Calculating effective policy…",
       childInherited: "Children inherit the lead policy",
       permissionsIntersect: "Permissions intersect separately",
-      verifyFailed: "The saved policy did not match the preview. Reopen the channel to verify.",
+      verifyFailed: "The configuration was saved on the server, but the readback policy did not match the preview. Your draft is kept; refresh to verify and do not submit again.",
       conflict: "Another administrator changed this policy. Refresh before saving.",
       sources: {
         system_default: "System default",

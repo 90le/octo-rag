@@ -39,9 +39,11 @@ func activeASRModel(id string) *types.Model {
 // asrAgentService records what the handler tries to store.
 type asrAgentService struct {
 	interfaces.CustomAgentService
-	existing *types.CustomAgent
-	created  *types.CustomAgent
-	updated  *types.CustomAgent
+	existing         *types.CustomAgent
+	created          *types.CustomAgent
+	updated          *types.CustomAgent
+	expectedRevision string
+	updateErr        error
 }
 
 func (s *asrAgentService) GetAgentByID(context.Context, string) (*types.CustomAgent, error) {
@@ -57,8 +59,12 @@ func (s *asrAgentService) CreateAgent(_ context.Context, agent *types.CustomAgen
 }
 
 func (s *asrAgentService) UpdateAgent(
-	_ context.Context, agent *types.CustomAgent, _ *string,
+	_ context.Context, agent *types.CustomAgent, _ *string, expectedRevision string,
 ) (*types.CustomAgent, error) {
+	s.expectedRevision = expectedRevision
+	if s.updateErr != nil {
+		return nil, s.updateErr
+	}
 	s.updated = agent
 	return agent, nil
 }

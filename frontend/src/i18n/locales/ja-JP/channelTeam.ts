@@ -286,7 +286,7 @@ export default {
       loading: "有効ポリシーを計算中…",
       childInherited: "子はメインポリシーを継承",
       permissionsIntersect: "権限は個別に交差",
-      verifyFailed: "保存後のポリシーがプレビューと一致しません。チャネルを開き直して確認してください。",
+      verifyFailed: "設定はサーバーに保存されましたが、再読込した有効ポリシーがプレビューと一致しません。下書きは保持されています。更新して確認し、重複して送信しないでください。",
       conflict: "別の管理者が変更しました。更新してから保存してください。",
       sources: {
         system_default: "システム既定",

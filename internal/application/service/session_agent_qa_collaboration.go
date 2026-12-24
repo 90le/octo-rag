@@ -54,6 +54,13 @@ func AgentCollaborationView(ctx context.Context, agent *types.CustomAgent) *type
 		// v1.3 executed it with the 600-second default.
 		policy.TimeoutSeconds = types.CollaborationLegacyTimeoutSeconds
 	}
+	if policy.PolicyVersion < types.CollaborationPolicyVersion &&
+		policy.MaxConcurrency == 0 && policy.Mode != types.CollaborationModeOff {
+		// Pre-v1.4 Web groups kept at most three children. Materialize that
+		// effective value so an editor confirming an unrelated mode change
+		// cannot silently widen the saved policy to four.
+		policy.MaxConcurrency = types.CollaborationWebLegacyConcurrency
+	}
 	if !editable {
 		policy.Members = nil
 	}

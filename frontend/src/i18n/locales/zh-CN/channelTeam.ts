@@ -286,7 +286,7 @@ export default {
       loading: "正在计算生效策略…",
       childInherited: "子智能体继承主策略",
       permissionsIntersect: "权限单独求交",
-      verifyFailed: "保存后读取的策略与预览不一致，请重新打开渠道核对。",
+      verifyFailed: "配置已保存到服务器，但回读的有效策略与预览不一致。草稿仍保留，请刷新核对，不要重复提交。",
       conflict: "配置已被其他管理员修改，请刷新后再保存。",
       sources: {
         system_default: "系统默认",

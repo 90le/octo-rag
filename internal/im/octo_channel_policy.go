@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strings"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -13,6 +15,24 @@ import (
 // Platform behavior is fixed at compile time. Channel ownership and sandbox
 // access always come from the trusted channel and the authorized execution scope.
 const platformOcto Platform = "octo"
+
+// ErrChannelConflict reports that a channel was modified after the revision
+// the editor loaded. The caller must reload instead of overwriting it.
+var ErrChannelConflict = errors.New("channel changed; reload before saving")
+
+// parseChannelRevision decodes the RFC3339Nano updated_at token returned by
+// the channel read/preview endpoints. Malformed revisions fail closed.
+func parseChannelRevision(raw string) (time.Time, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}, nil
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return time.Time{}, ErrChannelConflict
+	}
+	return parsed.UTC(), nil
+}
 
 func (ch *IMChannel) isOcto() bool {
 	return Platform(ch.Platform) == platformOcto
@@ -167,18 +187,33 @@ func (row *ChannelWithAgent) attachPrivateSummary(role types.TenantRole) {
 
 // updateOctoChannel checks the preview generation and reports whether the
 // channel runtime should be restarted. Only the caller manages its lifecycle.
-func (s *Service) updateOctoChannel(channel *IMChannel) (restart bool, err error) {
+// expectedRevision, when non-zero, is compared against the freshly loaded row
+// before the conditional UPDATE; the persisted timestamp is read back so the
+// returned revision matches PostgreSQL/SQLite storage precision.
+func (s *Service) updateOctoChannel(channel *IMChannel, expectedRevision time.Time) (restart bool, err error) {
 	before, err := s.GetChannelByIDAndTenant(channel.ID, channel.TenantID)
 	if err != nil {
 		return false, err
 	}
-	if !before.UpdatedAt.Equal(channel.UpdatedAt) {
+	strict := !expectedRevision.IsZero()
+	guard := expectedRevision
+	if !strict {
+		guard = channel.UpdatedAt
+	}
+	if !before.UpdatedAt.Equal(guard) {
+		if strict {
+			return false, ErrChannelConflict
+		}
 		return false, ErrOctoPrivatePreview
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	if !now.After(before.UpdatedAt.UTC()) {
+		now = before.UpdatedAt.UTC().Truncate(time.Microsecond).Add(time.Microsecond)
 	}
 	changes := map[string]any{
 		"name": channel.Name, "agent_id": channel.AgentID, "enabled": channel.Enabled, "mode": channel.Mode,
 		"output_mode": channel.OutputMode, "locale": channel.Locale, "knowledge_base_id": channel.KnowledgeBaseID,
-		"bot_identity": channel.BotIdentity, "session_mode": channel.SessionMode,
+		"bot_identity": channel.BotIdentity, "session_mode": channel.SessionMode, "updated_at": now,
 	}
 	// Credentials are written only by a save that changes them. A row this
 	// request could not decrypt (rotated key), or one rotated concurrently,
@@ -196,6 +231,9 @@ func (s *Service) updateOctoChannel(channel *IMChannel) (restart bool, err error
 		return false, write.Error
 	}
 	if write.RowsAffected != 1 {
+		if strict {
+			return false, ErrChannelConflict
+		}
 		return false, ErrOctoPrivatePreview
 	}
 	if err := s.db.First(channel, "id = ?", channel.ID).Error; err != nil {

@@ -15124,7 +15124,11 @@ definitions:
   internal_handler.collaborationPolicyPreviewRequest:
     properties:
       channel_collaboration:
-        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.CollaborationConfig'
+        description: |-
+          ChannelCollaboration keeps the raw draft so preview applies the same
+          Octo channel patch rules as PrepareOctoTeamSave, including rejecting
+          fields an Octo channel cannot persist (such as agent quotas).
+        type: object
       channel_id:
         type: string
       collaboration:

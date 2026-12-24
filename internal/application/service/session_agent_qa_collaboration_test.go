@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -206,7 +207,7 @@ func (r *teamPolicyRepository) CreateAgent(_ context.Context, a *types.CustomAge
 	return nil
 }
 
-func (r *teamPolicyRepository) UpdateAgent(_ context.Context, a *types.CustomAgent) error {
+func (r *teamPolicyRepository) UpdateAgent(_ context.Context, a *types.CustomAgent, _ time.Time) error {
 	r.stored = a
 	return nil
 }
@@ -223,7 +224,7 @@ func TestCollaborationPreservesBuiltinDefaultsOnFirstSave(t *testing.T) {
 	}))
 	svc := &customAgentService{repo: &teamPolicyRepository{}}
 	edit := &types.CustomAgent{ID: id, Config: types.CustomAgentConfig{AgentMode: types.AgentModeSmartReasoning}}
-	saved, err := svc.UpdateAgent(teamPolicyContext("admin", types.TenantRoleAdmin), edit, nil)
+	saved, err := svc.UpdateAgent(teamPolicyContext("admin", types.TenantRoleAdmin), edit, nil, "")
 	require.NoError(t, err)
 	require.Equal(t, defaults, saved.Config.Collaboration)
 	require.NotSame(t, defaults, saved.Config.Collaboration)
@@ -245,18 +246,18 @@ func TestCollaborationAgentSaveCopyAndLegacyEdit(t *testing.T) {
 	require.NotNil(t, scanned.Collaboration.Members[0].SkillNames)
 
 	edited := &types.CustomAgent{ID: a.ID, Name: "renamed", Config: types.CustomAgentConfig{AgentMode: types.AgentModeSmartReasoning}}
-	saved, err := svc.UpdateAgent(ctx, edited, nil)
+	saved, err := svc.UpdateAgent(ctx, edited, nil, "")
 	require.NoError(t, err)
 	require.Equal(t, scanned.Collaboration, saved.Config.Collaboration)
 	edited.Config.Collaboration = &types.CollaborationConfig{TimeoutSeconds: 30}
-	saved, err = svc.UpdateAgent(ctx, edited, nil)
+	saved, err = svc.UpdateAgent(ctx, edited, nil, "")
 	require.NoError(t, err)
 	require.Equal(t, types.CollaborationModeOff, saved.Config.Collaboration.Mode)
 	require.Equal(t, 2, saved.Config.Collaboration.MaxConcurrency)
 	require.Equal(t, 30, saved.Config.Collaboration.TimeoutSeconds)
 	require.Len(t, saved.Config.Collaboration.Members, 1)
 	edited.Config.Collaboration = &types.CollaborationConfig{MaxConcurrency: 5}
-	_, err = svc.UpdateAgent(ctx, edited, nil)
+	_, err = svc.UpdateAgent(ctx, edited, nil, "")
 	require.Error(t, err)
 
 	clone, err := svc.CopyAgent(teamPolicyContext("other", types.TenantRoleContributor), a.ID)
@@ -350,10 +351,45 @@ func TestCollaborationWebDefaultsLegacyViewAndViewerGuard(t *testing.T) {
 	legacy.Config.Collaboration = &types.CollaborationConfig{Mode: types.CollaborationModeAuto}
 	view := AgentCollaborationView(ctx, legacy)
 	require.Equal(t, types.CollaborationLegacyTimeoutSeconds, view.Config.Collaboration.TimeoutSeconds)
+	require.Equal(t, types.CollaborationWebLegacyConcurrency, view.Config.Collaboration.MaxConcurrency)
+	require.Equal(t, types.CollaborationWebLegacyConcurrency,
+		AgentCollaborationView(viewer, legacy).Config.Collaboration.MaxConcurrency)
+	require.Zero(t, legacy.Config.Collaboration.MaxConcurrency, "the stored row is not rewritten by a view")
 	legacyEffective, err := resolveTurnCollaboration(ctx, &types.QARequest{CustomAgent: legacy})
 	require.NoError(t, err)
 	require.Equal(t, 3, legacyEffective.MaxConcurrency)
 	require.Equal(t, types.CollaborationLegacyTimeoutSeconds, legacyEffective.TimeoutSeconds)
+
+	// Confirm-without-change from the materialized view keeps 3/600; only
+	// an explicit edit to 4 widens the saved policy.
+	confirmed := CollaborationForUpdate(legacy.Config.Collaboration, &types.CollaborationConfig{
+		Mode:           view.Config.Collaboration.Mode,
+		MaxConcurrency: view.Config.Collaboration.MaxConcurrency,
+		TimeoutSeconds: view.Config.Collaboration.TimeoutSeconds,
+		PolicyVersion:  types.CollaborationPolicyVersion,
+		PolicyExplicit: []string{
+			types.CollaborationFieldMode, types.CollaborationFieldMaxConcurrency,
+			types.CollaborationFieldTimeoutSeconds,
+		},
+	})
+	confirmedResolution, err := types.ResolveCollaborationPolicy(types.CollaborationPolicyInput{
+		Surface: "web", Agent: confirmed,
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(3), confirmedResolution.View.MaxConcurrency.Value)
+	require.Equal(t, int64(types.CollaborationLegacyTimeoutSeconds), confirmedResolution.View.TimeoutSeconds.Value)
+	require.Equal(t, 3, confirmedResolution.Config.MaxConcurrency)
+
+	widened := CollaborationForUpdate(legacy.Config.Collaboration, &types.CollaborationConfig{
+		Mode: types.CollaborationModeAuto, MaxConcurrency: 4,
+		TimeoutSeconds: types.CollaborationLegacyTimeoutSeconds,
+		PolicyVersion:  types.CollaborationPolicyVersion,
+		PolicyExplicit: []string{
+			types.CollaborationFieldMode, types.CollaborationFieldMaxConcurrency,
+			types.CollaborationFieldTimeoutSeconds,
+		},
+	})
+	require.Equal(t, 4, widened.MaxConcurrency)
 
 	agent.Config.Collaboration.ModelCallLimit = 100
 	agent.Config.Collaboration.TokenLimit = 1_000_000

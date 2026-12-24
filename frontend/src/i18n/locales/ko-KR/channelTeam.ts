@@ -286,7 +286,7 @@ export default {
       loading: "적용 정책 계산 중…",
       childInherited: "하위 에이전트는 주 정책 상속",
       permissionsIntersect: "권한은 별도 교집합",
-      verifyFailed: "저장된 정책이 미리보기와 다릅니다. 채널을 다시 열어 확인하세요.",
+      verifyFailed: "설정이 서버에 저장되었지만 다시 읽은 정책이 미리보기와 다릅니다. 초안은 유지됩니다. 새로고침해 확인하고 중복 제출하지 마세요.",
       conflict: "다른 관리자가 변경했습니다. 새로고침 후 저장하세요.",
       sources: {
         system_default: "시스템 기본",

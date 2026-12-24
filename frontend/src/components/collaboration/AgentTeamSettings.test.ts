@@ -81,6 +81,46 @@ test('editor preserves agent data on cancel, ignores old loads and revalidates r
   }])
 })
 
+test('legacy Web view materializes concurrency 3 and confirms without widening', async t => {
+  const updates: CollaborationConfig[] = []
+  // Shape returned by GET /agents/:id after AgentCollaborationView
+  // materializes a pre-v1.4 Web agent (stored row had only mode auto).
+  const legacy: CollaborationConfig = { mode: 'auto', max_concurrency: 3, timeout_seconds: 600 }
+  const props = vue.reactive({
+    scope: '7:a', editMembers: true, modelValue: legacy,
+    resources: { agents: [], models: [], skills: [], knowledgeBases: [] },
+    loadResources: async () => {},
+    'onUpdate:modelValue': (value: CollaborationConfig) => updates.push(value),
+  })
+  const component = evaluate(editor, {
+    'vue-i18n': { useI18n: () => ({ t: (key: string) => key }) },
+    '@/utils/teamTemplates': { readTeamTemplates: () => [], changeTeamTemplate: () => [] },
+  }).default
+  component.render = () => null
+  const ref = vue.ref<any>()
+  const app = renderer.createApp({ render: () => vue.h(component, { ...props, ref }) })
+  app.mount({})
+  t.after(() => app.unmount())
+  const vm = ref.value
+  vm.open()
+  assert.equal(vm.draft.max_concurrency, 3)
+  assert.equal(vm.draft.timeout_seconds, 600)
+  vm.apply()
+  assert.equal(updates.length, 1)
+  assert.equal(updates[0]!.mode, 'auto')
+  assert.equal(updates[0]!.max_concurrency, 3)
+  assert.equal(updates[0]!.timeout_seconds, 600)
+  assert.equal(updates[0]!.policy_version, 1)
+  assert.ok(updates[0]!.policy_explicit!.includes('max_concurrency'))
+  assert.ok(updates[0]!.policy_explicit!.includes('timeout_seconds'))
+  // Only an explicit edit to 4 widens the saved concurrency.
+  vm.open()
+  vm.draft.max_concurrency = 4
+  vm.apply()
+  assert.equal(updates.length, 2)
+  assert.equal(updates[1]!.max_concurrency, 4)
+})
+
 test('composer restricts member resources to the parent and applies an override once', async () => {
   const auth = vue.reactive({ effectiveTenantId: 7, user: { id: 'a' }, hasRole: () => true })
   const agent = vue.ref({ id: 'lead', name: 'Lead', config: {

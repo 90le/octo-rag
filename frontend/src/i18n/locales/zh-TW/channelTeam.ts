@@ -286,7 +286,7 @@ export default {
       loading: "正在計算生效策略…",
       childInherited: "子智慧體繼承主策略",
       permissionsIntersect: "權限單獨求交",
-      verifyFailed: "儲存後讀取的策略與預覽不一致，請重新開啟頻道核對。",
+      verifyFailed: "設定已儲存到伺服器，但回讀的有效策略與預覽不一致。草稿仍保留，請重新整理核對，不要重複提交。",
       conflict: "設定已被其他管理員修改，請重新整理後再儲存。",
       sources: {
         system_default: "系統預設",

@@ -22,6 +22,9 @@ var (
 	ErrCannotModifyBuiltin = errors.New("cannot modify built-in agent basic info")
 	ErrCannotDeleteBuiltin = errors.New("cannot delete built-in agent")
 	ErrAgentNameRequired   = errors.New("agent name is required")
+	// ErrAgentConflict means the revision read by the editor no longer
+	// matches the stored row. The caller must reload before saving.
+	ErrAgentConflict = errors.New("agent changed")
 )
 
 const (
@@ -33,6 +36,21 @@ const (
 	// cannot turn into an unbounded chunk query.
 	suggestionMaxLimit = 30
 )
+
+// parseAgentRevision decodes the opaque RFC3339Nano updated_at token returned
+// by the read/preview endpoints. Unknown formats are stale/conflicting rather
+// than an unvalidated comparison.
+func parseAgentRevision(raw string) (time.Time, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}, nil
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return time.Time{}, ErrAgentConflict
+	}
+	return parsed.UTC(), nil
+}
 
 // customAgentService implements the CustomAgentService interface
 type customAgentService struct {
@@ -97,9 +115,11 @@ func (s *customAgentService) CreateAgent(ctx context.Context, agent *types.Custo
 		agent.CreatedBy = uid
 	}
 
-	// Set timestamps
-	agent.CreatedAt = time.Now()
-	agent.UpdatedAt = time.Now()
+	// Set timestamps. Truncate to microseconds so the revision returned to
+	// the browser matches what both SQLite and PostgreSQL persist.
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	agent.CreatedAt = now
+	agent.UpdatedAt = now
 
 	// Cannot create built-in agents
 	agent.IsBuiltin = false
@@ -365,7 +385,7 @@ func agentConfigForUpdate(stored, next types.CustomAgentConfig) types.CustomAgen
 // "" is an explicit clear. Assigning agent.Avatar unconditionally made every
 // config-only PUT erase the avatar while still answering 200.
 func (s *customAgentService) UpdateAgent(
-	ctx context.Context, agent *types.CustomAgent, avatar *string,
+	ctx context.Context, agent *types.CustomAgent, avatar *string, expectedRevision string,
 ) (*types.CustomAgent, error) {
 	if agent.ID == "" {
 		logger.Error(ctx, "Agent ID is empty")
@@ -384,10 +404,14 @@ func (s *customAgentService) UpdateAgent(
 	if err := agent.Config.Collaboration.Validate(); err != nil {
 		return nil, err
 	}
+	expectedUpdatedAt, err := parseAgentRevision(expectedRevision)
+	if err != nil {
+		return nil, err
+	}
 
 	// Handle built-in agents specially using registry
 	if types.IsBuiltinAgentID(agent.ID) {
-		return s.updateBuiltinAgent(ctx, agent, tenantID)
+		return s.updateBuiltinAgent(ctx, agent, tenantID, expectedUpdatedAt)
 	}
 
 	// Get existing agent
@@ -426,7 +450,7 @@ func (s *customAgentService) UpdateAgent(
 		return nil, err
 	}
 	existingAgent.Config = agentConfigForUpdate(existingAgent.Config, agent.Config)
-	existingAgent.UpdatedAt = time.Now()
+	existingAgent.UpdatedAt = time.Now().UTC()
 
 	// Ensure defaults
 	existingAgent.EnsureDefaults()
@@ -436,7 +460,10 @@ func (s *customAgentService) UpdateAgent(
 
 	logger.Infof(ctx, "Updating custom agent, ID: %s, name: %s", agent.ID, agent.Name)
 
-	if err := s.repo.UpdateAgent(ctx, existingAgent); err != nil {
+	if err := s.repo.UpdateAgent(ctx, existingAgent, expectedUpdatedAt); err != nil {
+		if errors.Is(err, repository.ErrCustomAgentConflict) {
+			return nil, ErrAgentConflict
+		}
 		logger.ErrorWithFields(ctx, err, map[string]interface{}{
 			"agent_id": agent.ID,
 		})
@@ -477,7 +504,9 @@ func (s *customAgentService) checkSharedAgentKBScope(
 }
 
 // updateBuiltinAgent updates a built-in agent's configuration (but not basic info)
-func (s *customAgentService) updateBuiltinAgent(ctx context.Context, agent *types.CustomAgent, tenantID uint64) (*types.CustomAgent, error) {
+func (s *customAgentService) updateBuiltinAgent(
+	ctx context.Context, agent *types.CustomAgent, tenantID uint64, expectedUpdatedAt time.Time,
+) (*types.CustomAgent, error) {
 	// Persist locale-independent display fields (the YAML "default" locale) so
 	// read paths that skip builtin localization see a stable language.
 	defaultAgent := types.GetBuiltinAgent(agent.ID, tenantID)
@@ -494,7 +523,7 @@ func (s *customAgentService) updateBuiltinAgent(ctx context.Context, agent *type
 	if existingAgent != nil {
 		// Update existing record - only update config, keep basic info unchanged
 		existingAgent.Config = agentConfigForUpdate(existingAgent.Config, agent.Config)
-		existingAgent.UpdatedAt = time.Now()
+		existingAgent.UpdatedAt = time.Now().UTC()
 		existingAgent.EnsureDefaults()
 		if err := existingAgent.Config.QuestionSuggestions.Validate(); err != nil {
 			return nil, err
@@ -502,7 +531,10 @@ func (s *customAgentService) updateBuiltinAgent(ctx context.Context, agent *type
 
 		logger.Infof(ctx, "Updating built-in agent config, ID: %s", agent.ID)
 
-		if err := s.repo.UpdateAgent(ctx, existingAgent); err != nil {
+		if err := s.repo.UpdateAgent(ctx, existingAgent, expectedUpdatedAt); err != nil {
+			if errors.Is(err, repository.ErrCustomAgentConflict) {
+				return nil, ErrAgentConflict
+			}
 			logger.ErrorWithFields(ctx, err, map[string]interface{}{
 				"agent_id": agent.ID,
 			})
@@ -513,8 +545,13 @@ func (s *customAgentService) updateBuiltinAgent(ctx context.Context, agent *type
 		types.ApplyBuiltinAgentLocalization(ctx, existingAgent)
 		return existingAgent, nil
 	}
+	if !expectedUpdatedAt.IsZero() {
+		// The caller edited a stored row that no longer exists.
+		return nil, ErrAgentConflict
+	}
 
 	// Create new record for built-in agent with customized config
+	now := time.Now().UTC().Truncate(time.Microsecond)
 	newAgent := &types.CustomAgent{
 		ID:          defaultAgent.ID,
 		Name:        defaultAgent.Name,
@@ -523,8 +560,8 @@ func (s *customAgentService) updateBuiltinAgent(ctx context.Context, agent *type
 		IsBuiltin:   true,
 		TenantID:    tenantID,
 		Config:      agentConfigForUpdate(defaultAgent.Config, agent.Config),
-		CreatedAt:   time.Now(),
-		UpdatedAt:   time.Now(),
+		CreatedAt:   now,
+		UpdatedAt:   now,
 	}
 	newAgent.EnsureDefaults()
 	if err := newAgent.Config.QuestionSuggestions.Validate(); err != nil {
@@ -613,6 +650,7 @@ func (s *customAgentService) CopyAgent(ctx context.Context, id string) (*types.C
 	// A contributor may copy another person's agent without owning its team.
 	sourceAgent = AgentCollaborationView(ctx, sourceAgent)
 	// Create a new agent with copied data
+	copiedAt := time.Now().UTC().Truncate(time.Microsecond)
 	newAgent := &types.CustomAgent{
 		ID:          uuid.New().String(),
 		Name:        sourceAgent.Name + " (副本)",
@@ -621,8 +659,8 @@ func (s *customAgentService) CopyAgent(ctx context.Context, id string) (*types.C
 		IsBuiltin:   false, // Copied agents are never built-in
 		TenantID:    tenantID,
 		Config:      sourceAgent.Config,
-		CreatedAt:   time.Now(),
-		UpdatedAt:   time.Now(),
+		CreatedAt:   copiedAt,
+		UpdatedAt:   copiedAt,
 	}
 	newAgent.Config.Collaboration = sourceAgent.Config.Collaboration.Clone()
 	// The clone is owned by whoever ran the copy, not the original

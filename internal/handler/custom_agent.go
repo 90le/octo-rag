@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -474,11 +475,14 @@ func (h *CustomAgentHandler) GetEffectiveCapabilities(c *gin.Context) {
 }
 
 type collaborationPolicyPreviewRequest struct {
-	Surface              string                     `json:"surface"`
-	ChannelID            string                     `json:"channel_id"`
-	Revision             string                     `json:"revision"`
-	Collaboration        *types.CollaborationConfig `json:"collaboration"`
-	ChannelCollaboration *types.CollaborationConfig `json:"channel_collaboration"`
+	Surface       string                     `json:"surface"`
+	ChannelID     string                     `json:"channel_id"`
+	Revision      string                     `json:"revision"`
+	Collaboration *types.CollaborationConfig `json:"collaboration"`
+	// ChannelCollaboration keeps the raw draft so preview applies the same
+	// Octo channel patch rules as PrepareOctoTeamSave, including rejecting
+	// fields an Octo channel cannot persist (such as agent quotas).
+	ChannelCollaboration json.RawMessage `json:"channel_collaboration"`
 }
 
 func agentRevision(agent *types.CustomAgent) string {
@@ -508,10 +512,11 @@ func parseCollaborationSurface(raw string) (string, bool) {
 
 func (h *CustomAgentHandler) effectiveCollaborationPolicy(
 	ctx context.Context, agent *types.CustomAgent, surface, channelID string,
-	proposedAgent, proposedChannel *types.CollaborationConfig,
+	proposedAgent *types.CollaborationConfig, proposedChannel json.RawMessage,
 ) (types.CollaborationPolicyResolution, string, error) {
 	tenant, _ := types.TenantIDFromContext(ctx)
 	var channelPolicy *types.CollaborationConfig
+	var currentChannel *im.IMChannel
 	channelRevision := ""
 	if surface == "im" {
 		if !types.CallerFromContext(ctx).Role.HasPermission(types.TenantRoleAdmin) {
@@ -527,28 +532,38 @@ func (h *CustomAgentHandler) effectiveCollaborationPolicy(
 			}
 			channelRevision = imChannelRevision(channel)
 			channelPolicy = im.OctoTeamPolicyFor(channel).CollaborationConfig()
+			currentChannel = channel
 		} else {
 			channelPolicy = im.DefaultOctoTeamPolicy().CollaborationConfig()
 		}
 	}
-	if proposedChannel != nil {
+	channelPatch := bytes.TrimSpace(proposedChannel)
+	if len(channelPatch) > 0 {
 		if surface != "im" {
 			return types.CollaborationPolicyResolution{}, "", errors.NewBadRequestError("channel_collaboration requires the im surface")
 		}
-		if err := proposedChannel.Validate(); err != nil {
-			return types.CollaborationPolicyResolution{}, "", errors.NewBadRequestError(err.Error())
+		policy, err := im.PreviewOctoTeamPolicy(currentChannel, channelPatch)
+		if err != nil {
+			return types.CollaborationPolicyResolution{}, "", errors.NewBadRequestError("invalid Octo channel collaboration patch")
 		}
-		channelPolicy = proposedChannel.Clone()
+		channelPolicy = policy.CollaborationConfig()
 	}
 	agentPolicy := agent.Config.Collaboration
 	if proposedAgent != nil {
 		if err := proposedAgent.Validate(); err != nil {
 			return types.CollaborationPolicyResolution{}, "", errors.NewBadRequestError(err.Error())
 		}
-		if err := service.ValidateCollaborationSelection(ctx, proposedAgent, h.models, h.service); err != nil {
+		// Preview must reuse the save-merge rules: omitted quota/timeout
+		// fields keep their stored values and only explicit v1.4 fields can
+		// clear them, exactly as PUT /agents/:id persists them.
+		merged := service.CollaborationForUpdate(agent.Config.Collaboration, proposedAgent)
+		if err := merged.Validate(); err != nil {
 			return types.CollaborationPolicyResolution{}, "", errors.NewBadRequestError(err.Error())
 		}
-		agentPolicy = proposedAgent.Clone()
+		if err := service.ValidateCollaborationSelection(ctx, merged, h.models, h.service); err != nil {
+			return types.CollaborationPolicyResolution{}, "", errors.NewBadRequestError(err.Error())
+		}
+		agentPolicy = merged
 	}
 	deploymentLimit := 0
 	if surface == "web" {
@@ -1143,7 +1158,7 @@ func (h *CustomAgentHandler) saveAgentUpdate(c *gin.Context, id string, req Upda
 		_ = c.Error(errors.NewInternalServerError("Failed to update agent"))
 		return
 	}
-	if req.ExpectedRevision != "" && req.ExpectedRevision != agentRevision(existing) {
+	if !matchesRevision(existing.UpdatedAt, req.ExpectedRevision) {
 		_ = c.Error(errors.NewConflictError("Agent changed; reload before saving"))
 		return
 	}
@@ -1191,7 +1206,7 @@ func (h *CustomAgentHandler) saveAgentUpdate(c *gin.Context, id string, req Upda
 		secutils.SanitizeForLog(id), secutils.SanitizeForLog(req.Name))
 
 	// Update the agent
-	updatedAgent, err := h.service.UpdateAgent(ctx, agent, req.Avatar)
+	updatedAgent, err := h.service.UpdateAgent(ctx, agent, req.Avatar, req.ExpectedRevision)
 	if err != nil {
 		logger.ErrorWithFields(ctx, err, map[string]interface{}{
 			"agent_id": id,
@@ -1199,6 +1214,8 @@ func (h *CustomAgentHandler) saveAgentUpdate(c *gin.Context, id string, req Upda
 		switch err {
 		case service.ErrAgentNotFound:
 			c.Error(errors.NewNotFoundError("Agent not found"))
+		case service.ErrAgentConflict:
+			c.Error(errors.NewConflictError("Agent changed; reload before saving"))
 		case service.ErrCannotModifyBuiltin:
 			c.Error(errors.NewForbiddenError("Cannot modify built-in agent"))
 		case service.ErrAgentNameRequired:

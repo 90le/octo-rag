@@ -179,7 +179,7 @@ function fixturePolicy() {
 
 test('saving only a new timeout and reopening the channel reads the persisted seconds', async t => {
   let stored: team.ChannelTeam = { ...defaults, timeout_seconds: 137 }
-  const { vm, writes, policyPreviews } = panel(t, { listIMChannels: async () => ({ data: [fullChannel(stored)] }) })
+  const { vm, writes, policyPreviews, notices } = panel(t, { listIMChannels: async () => ({ data: [fullChannel(stored)] }) })
   const channel = { id: 'channel', agent_id: 'agent', platform: 'octo' }
   await vm.editChannel(channel)
   assert.equal(vm.octoTeamDraft.timeout_seconds, 137)
@@ -192,6 +192,7 @@ test('saving only a new timeout and reopening the channel reads the persisted se
   } })
   assert.equal(policyPreviews.length, 1)
   assert.equal((policyPreviews[0]!.channel_collaboration as team.ChannelTeam).timeout_seconds, 1800)
+  assert.deepEqual(notices, ['common.updateSuccess'], "success is shown only after readback verification passes")
   stored = { ...stored, ...(writes[0]!.credentials.collaboration as Partial<team.ChannelTeam>) }
   await vm.editChannel(channel)
   assert.equal(vm.octoTeamDraft.timeout_seconds, 1800)
@@ -214,8 +215,10 @@ test('save verifies readback and reports a mismatch instead of claiming success'
   vm.wizardStep = 4
   await vm.handleDrawerConfirm()
   assert.equal(updates, 1)
-  assert.equal(vm.showCreateDialog, false)
-  assert.equal(notices.at(-1), 'channelTeam.effective.verifyFailed')
+  assert.equal(vm.showCreateDialog, true, 'a readback mismatch keeps the dialog and draft visible')
+  assert.equal(vm.octoTeamDraft.show_names, false)
+  assert.deepEqual(notices, ['channelTeam.effective.verifyFailed'],
+    'a saved-but-unverified write must not claim success first')
 })
 
 test('stale channel revision is surfaced as a conflict and keeps the draft', async t => {
