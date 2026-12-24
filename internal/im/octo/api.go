@@ -143,7 +143,7 @@ type registration struct {
 
 func (c *apiClient) register(ctx context.Context) (registration, error) {
 	var result registration
-	err := c.post(ctx, "/v1/bot/register", map[string]string{"agent_platform": "weknora", "plugin_version": "0.1.0"}, &result)
+	err := c.post(ctx, "/v1/bot/register", map[string]string{"agent_platform": "octo-rag", "plugin_version": "0.1.0"}, &result)
 	if err == nil && (result.UID == "" || result.Token == "" || result.WS == "") {
 		err = errors.New("incomplete Octo registration")
 	}

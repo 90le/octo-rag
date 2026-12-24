@@ -98,7 +98,7 @@ func (p *platformClient) identity(ctx context.Context, token string) (*Connectio
 		RobotName string `json:"robot_name"`
 		OwnerUID  string `json:"owner_uid"`
 	}
-	if err := p.request(ctx, http.MethodPost, token, "/v1/bot/register", map[string]string{"agent_platform": "weknora", "plugin_version": "0.1.0"}, &registration); err != nil {
+	if err := p.request(ctx, http.MethodPost, token, "/v1/bot/register", map[string]string{"agent_platform": "octo-rag", "plugin_version": "0.1.0"}, &registration); err != nil {
 		return nil, err
 	}
 	if !validID(registration.UID) {
