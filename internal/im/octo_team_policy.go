@@ -26,13 +26,13 @@ type OctoTeamPolicy struct {
 // DefaultOctoTeamPolicy supplies the settings for an unconfigured channel.
 func DefaultOctoTeamPolicy() OctoTeamPolicy {
 	return OctoTeamPolicy{
-		Mode: types.CollaborationModeAuto, MaxConcurrency: 4, TimeoutSeconds: 600,
+		Mode: types.CollaborationModeAuto, MaxConcurrency: 4, TimeoutSeconds: 0,
 		ProgressCard: true, ShowNames: true, ShowTools: true, AllowAdminStop: true,
 	}
 }
 
 func disabledOctoTeamPolicy() OctoTeamPolicy {
-	return OctoTeamPolicy{Mode: types.CollaborationModeOff, MaxConcurrency: 4, TimeoutSeconds: 600}
+	return OctoTeamPolicy{Mode: types.CollaborationModeOff, MaxConcurrency: 4}
 }
 
 var errOctoTeamPolicy = errors.New("invalid Octo collaboration settings")
@@ -71,7 +71,7 @@ func (p OctoTeamPolicy) apply(config map[string]any) (OctoTeamPolicy, error) {
 	configured := types.CollaborationConfig{
 		Mode: p.Mode, MaxConcurrency: p.MaxConcurrency, TimeoutSeconds: p.TimeoutSeconds,
 	}
-	if p.Mode == "" || p.MaxConcurrency == 0 || p.TimeoutSeconds == 0 || configured.Validate() != nil {
+	if p.Mode == "" || p.MaxConcurrency == 0 || configured.Validate() != nil {
 		return disabledOctoTeamPolicy(), errOctoTeamPolicy
 	}
 	return p, nil

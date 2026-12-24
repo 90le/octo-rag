@@ -33,7 +33,7 @@ func (b *Binding) HoldForProgress(ctx context.Context) (bool, error) {
 	paused := false
 	err := b.Runtime.Store.Change(b.Context(ctx), b.Scope, func(g *Group) error {
 		paused = false
-		if g.Status != "active" || g.Rebinding || !b.Runtime.canAccess(g) || g.ParentOwner != b.ParentOwner || g.deadlineReached(time.Now()) {
+		if g.Status != "active" || g.Rebinding || !b.Runtime.canAccess(g) || g.ParentOwner != b.ParentOwner || g.DeadlineReached(time.Now()) {
 			return ErrClosed
 		}
 		if g.NextSequence > b.Seen {

@@ -12,10 +12,27 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
+const (
+	maxControlReceipts       = 256
+	maxControlRequestIDBytes = 512
+)
+
+// ControlCommand is one authenticated task control intent. RequestID makes
+// transport retries idempotent; reusing it with different parameters conflicts.
+type ControlCommand struct {
+	RequestID string `json:"request_id"`
+	TaskID    string `json:"task_id"`
+	RunID     string `json:"run_id"`
+	Action    string `json:"action"`
+	Content   string `json:"content,omitempty"`
+	Expected  int64  `json:"expected"`
+}
+
 // Control accepts a command from an already authenticated, deduplicated
-// channel. Web requests must use ControlAtVersion to reject stale clicks.
+// channel. Web requests must use ControlAtVersion or ApplyControl to fence
+// stale clicks.
 func (r *Runtime) Control(ctx context.Context, s Scope, taskID, runID, action, content string) error {
-	return r.control(ctx, s, taskID, runID, action, content, nil)
+	return r.control(ctx, s, taskID, runID, action, content, nil, "")
 }
 
 // ControlAtVersion atomically fences both the execution and the user command.
@@ -24,7 +41,49 @@ func (r *Runtime) ControlAtVersion(ctx context.Context, s Scope, taskID, runID, 
 	if version < 0 {
 		return ErrInvalidControl
 	}
-	return r.control(ctx, s, taskID, runID, action, content, &version)
+	return r.control(ctx, s, taskID, runID, action, content, &version, "")
+}
+
+// ApplyControl executes one version-fenced task command at most once per
+// RequestID. A retry returns the already-executed result without mutating the
+// run or its clocks; reusing the ID with different parameters is a conflict.
+func (r *Runtime) ApplyControl(ctx context.Context, s Scope, cmd ControlCommand) error {
+	if !validControlRequestID(cmd.RequestID) || cmd.Expected < 0 {
+		return ErrInvalidControl
+	}
+	return r.control(ctx, s, cmd.TaskID, cmd.RunID, cmd.Action, cmd.Content, &cmd.Expected, cmd.RequestID)
+}
+
+func validControlRequestID(s string) bool {
+	return len(s) > 0 && len(s) <= maxControlRequestIDBytes && utf8.ValidString(s) &&
+		strings.TrimSpace(s) != "" && !strings.ContainsRune(s, 0)
+}
+
+// rememberControl keeps the newest receipts while bounding the aggregate.
+// Eviction is safe: only a recent retry is idempotent, while a new request
+// still has to pass its live control-version fence.
+func (g *Group) rememberControl(key, digest string) {
+	if key == "" {
+		return
+	}
+	if g.ControlReceipts == nil {
+		g.ControlReceipts = make(map[string]controlReceipt)
+	}
+	g.ControlOrder++
+	_, exists := g.ControlReceipts[key]
+	if !exists && len(g.ControlReceipts) >= maxControlReceipts {
+		oldest := ""
+		var order int64
+		for candidate, receipt := range g.ControlReceipts {
+			if oldest == "" || receipt.Order < order {
+				oldest, order = candidate, receipt.Order
+			}
+		}
+		if oldest != "" {
+			delete(g.ControlReceipts, oldest)
+		}
+	}
+	g.ControlReceipts[key] = controlReceipt{Digest: digest, Order: g.ControlOrder}
 }
 
 func validContent(s string) bool {
@@ -48,11 +107,32 @@ func ValidateControl(action, content string) error {
 	return nil
 }
 
-func (r *Runtime) control(ctx context.Context, s Scope, taskID, runID, action, content string, version *int64) error {
+func (r *Runtime) control(ctx context.Context, s Scope, taskID, runID, action, content string, version *int64, requestID string) error {
 	if err := ValidateControl(action, content); err != nil {
 		return err
 	}
+	receiptKey, receiptDigest := "", ""
+	if requestID != "" {
+		// Never persist the raw caller identifier. The digest binds one request
+		// ID to one exact task, run, action, payload and expected version.
+		receiptKey = goalDigest(requestID)
+		receiptDigest = goalDigest([]any{taskID, runID, action, content, version})
+	}
 	return r.Store.Change(ctx, s, func(g *Group) error {
+		if !r.canAccess(g) {
+			return ErrScope
+		}
+		// Replay an already executed intent even if the group has since
+		// advanced or closed. This never mutates state, while a new request
+		// still has to pass the admission and version fences below.
+		if receiptKey != "" {
+			if previous, ok := g.ControlReceipts[receiptKey]; ok {
+				if previous.Digest != receiptDigest {
+					return ErrConflict
+				}
+				return nil
+			}
+		}
 		if err := r.admission(g); err != nil {
 			return err
 		}
@@ -84,7 +164,9 @@ func (r *Runtime) control(ctx context.Context, s Scope, taskID, runID, action, c
 			if err := reserveInput(g, len(v.Query)); err != nil {
 				return ErrHistoryLimit
 			}
-			m.Runs = append(m.Runs, &Run{ID: uuid.NewString(), State: "queued", Query: v.Query, InputRuns: v.InputRuns})
+			nextRun := &Run{ID: uuid.NewString(), State: "queued", Query: v.Query, InputRuns: v.InputRuns}
+			m.Runs = append(m.Runs, nextRun)
+			m.inheritClock(nextRun)
 		case "takeover":
 			if err := reserveInput(g, len(content)); err != nil {
 				return ErrHistoryLimit
@@ -93,10 +175,15 @@ func (r *Runtime) control(ctx context.Context, s Scope, taskID, runID, action, c
 				// Keep the original terminal run and event immutable.
 				v = &Run{ID: uuid.NewString()}
 				m.Runs = append(m.Runs, v)
-			} else if v.State == "running" {
-				v.DrainingOwner = v.Owner
+				m.inheritClock(v)
+			} else {
+				if v.State == "running" {
+					v.DrainingOwner = v.Owner
+				}
+				v.ControlVersion++
 			}
 			v.State, v.Owner, v.Paused = "taken_over", "", false
+			v.PendingRemote = nil
 			v.Result = Result{
 				Answer: content, Usage: v.Result.Usage, ModelID: v.Result.ModelID,
 				SourceProof: &types.ResultSourceProof{
@@ -104,9 +191,13 @@ func (r *Runtime) control(ctx context.Context, s Scope, taskID, runID, action, c
 					Authority: types.SourceProofAuthorityUser,
 				},
 			}
+			m.closeLogicalClock("taken_over", time.Now())
 			m.Mail = nil
 			publish(g, m, v)
 			v.Result.Answer = ""
+		}
+		if receiptKey != "" {
+			g.rememberControl(receiptKey, receiptDigest)
 		}
 		return nil
 	})
@@ -118,7 +209,8 @@ func (g *Group) actions(m *Member, v *Run) []string {
 	now := time.Now()
 	if g.Status != "active" || m.Inherited || v.Inherited || v.PromptID != "" || v.DrainingOwner != "" ||
 		(g.Config != nil && g.Config.Mode == types.CollaborationModeOff) ||
-		localParentExpired(g, now) || (active(v) && (v.CancelRequested || v.expired(now))) ||
+		localParentExpired(g, now) || g.DeadlineReached(now) ||
+		m.expired(v, now) || (active(v) && v.CancelRequested) ||
 		(v.State == "running" && !now.Before(v.Lease)) {
 		return out
 	}

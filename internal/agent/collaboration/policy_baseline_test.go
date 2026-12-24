@@ -2,15 +2,15 @@ package collaboration
 
 import (
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
-// T0420 characterizes the pre-v1.4 persisted policy, not the desired defaults
-// for new turns. Keep these legacy inputs when adding policy provenance.
+// Keep the four T0420 policy-provenance baseline inputs while checking the
+// unlimited new-turn defaults and explicit tightening. Stored positive limits
+// are characterized separately in the model budget regression tests.
 func TestPolicyBaselineStoredDefaultsAndTightening(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -37,15 +37,17 @@ func TestPolicyBaselineStoredDefaultsAndTightening(t *testing.T) {
 			require.NoError(t, configure(ctx, scope, parent.ParentOwner, cfg))
 			require.Equal(t, tc.timeout, cfg.TimeoutSeconds)
 			initial := read(t, s, scope)
-			require.Equal(t, 600, initial.Config.TimeoutSeconds)
-			require.True(t, initial.Deadline.Equal(initial.RootStartedAt.Add(600*time.Second)))
+			require.Equal(t, tc.timeout, initial.Config.TimeoutSeconds, "omitted timeout stays unlimited")
+			require.True(t, initial.Deadline.IsZero(), "team timeout never becomes a root deadline")
+			require.False(t, initial.RootStartedAt.IsZero(), "root start remains telemetry only")
 			if tc.local {
 				require.Equal(t, 4, r.groupLimit(initial))
 				require.Nil(t, initial.ModelAccount)
 			} else {
 				require.Equal(t, 3, r.groupLimit(initial))
-				require.Equal(t, 64, initial.ModelAccount.Limit)
-				require.Equal(t, 2, initial.EntryReserve)
+				require.NotNil(t, initial.ModelAccount)
+				require.Zero(t, initial.ModelAccount.Limit)
+				require.Zero(t, initial.EntryReserve)
 			}
 
 			cfg.TimeoutSeconds = 90
@@ -56,7 +58,7 @@ func TestPolicyBaselineStoredDefaultsAndTightening(t *testing.T) {
 			require.NoError(t, configure(ctx, scope, parent.ParentOwner, cfg))
 			stored := read(t, s, scope)
 			require.Equal(t, 90, stored.Config.TimeoutSeconds)
-			require.True(t, stored.Deadline.Equal(initial.RootStartedAt.Add(90*time.Second)))
+			require.True(t, stored.Deadline.IsZero(), "member policy tightening never creates a root deadline")
 			if tc.local {
 				require.Nil(t, stored.ModelAccount)
 			} else {

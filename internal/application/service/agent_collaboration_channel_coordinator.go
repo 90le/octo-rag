@@ -78,15 +78,20 @@ func (s *AgentCollaboration) coordinateChannelTeam(ctx context.Context, turn *ch
 	if err != nil {
 		return err
 	}
-	if group.Config == nil || group.Config.TimeoutSeconds <= 0 || strings.TrimSpace(c.query) == "" {
+	if group.Config == nil || strings.TrimSpace(c.query) == "" {
 		return collaboration.ErrScope
 	}
-	// An optional team may be consulted well into the entry turn. Never
-	// restart the original deadline when the coordinator is first invoked.
-	if group.Deadline.IsZero() {
+	// An optional team may be consulted well into the entry turn. A zero
+	// group deadline is an unrestricted root, not an expired timestamp.
+	if group.DeadlineReached(time.Now()) {
 		return collaboration.ErrClosed
 	}
-	ctx, cancel := context.WithDeadline(ctx, group.Deadline)
+	var cancel context.CancelFunc
+	if group.Deadline.IsZero() {
+		ctx, cancel = context.WithCancel(ctx)
+	} else {
+		ctx, cancel = context.WithDeadline(ctx, group.Deadline)
+	}
 	defer cancel()
 	ctx, stop := b.Start(ctx)
 	defer stop()
@@ -199,12 +204,17 @@ func (s *AgentCollaboration) coordinateChannelTeam(ctx context.Context, turn *ch
 	return c.run(ctx, model, planner, &coordinator, teamFallbacks(ctx, session, modelID, c.check)...)
 }
 
+// fixedIterationLimit returns the smallest explicit positive iteration cap, or
+// unlimited when every inherited bound is unset or unlimited.
 func fixedIterationLimit(bounds ...int) int {
-	limit := collaboration.MaxTeamModelCalls
+	limit := 0
 	for _, n := range bounds {
-		if n > 0 && n < limit {
+		if n > 0 && (limit == 0 || n < limit) {
 			limit = n
 		}
+	}
+	if limit == 0 {
+		return types.UnlimitedMaxIterations
 	}
 	return limit
 }

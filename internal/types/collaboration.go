@@ -24,7 +24,8 @@ const (
 )
 
 // CollaborationConfig is a requested policy. It never grants access to a resource
-// or identifies the caller. Zero limits leave the server defaults in effect.
+// or identifies the caller. A zero timeout or resource limit means no explicit
+// ceiling; zero concurrency falls back to the server group default.
 type CollaborationConfig struct {
 	CostLimitMicros int64  `json:"cost_limit_micros,omitempty" yaml:"cost_limit_micros,omitempty"`
 	CostCurrency    string `json:"cost_currency,omitempty" yaml:"cost_currency,omitempty"`

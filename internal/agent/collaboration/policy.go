@@ -49,9 +49,6 @@ func (r *Runtime) Configure(ctx context.Context, s Scope, owner string, cfg *typ
 	if cfg == nil {
 		cfg = &types.CollaborationConfig{Mode: types.CollaborationModeAuto}
 	}
-	if cfg.TimeoutSeconds == 0 {
-		cfg.TimeoutSeconds = 600
-	}
 	return r.configure(ctx, s, owner, cfg, "")
 }
 
@@ -67,9 +64,6 @@ func (r *Runtime) ConfigureLocal(ctx context.Context, s Scope, owner string, cfg
 	}
 	if cfg.MaxConcurrency == 0 {
 		cfg.MaxConcurrency = types.MaxCollaborationConcurrency
-	}
-	if cfg.TimeoutSeconds == 0 {
-		cfg.TimeoutSeconds = 600
 	}
 	return r.configure(ctx, s, owner, cfg, r.instanceID)
 }
@@ -87,7 +81,7 @@ func (r *Runtime) configure(ctx context.Context, s Scope, owner string, cfg *typ
 		size = len(data)
 	}
 	return r.Store.Change(ctx, s, func(g *Group) error {
-		if g.Status != "active" || g.deadlineReached(time.Now()) {
+		if g.Status != "active" || g.DeadlineReached(time.Now()) {
 			return ErrClosed
 		}
 		if owner == "" || g.ParentOwner != owner || !time.Now().Before(g.ParentLease) {
@@ -103,18 +97,8 @@ func (r *Runtime) configure(ctx context.Context, s Scope, owner string, cfg *typ
 			limit := r.webLimit()
 			g.tightenModelBudget(limit, entrySlots(limit, r.EntryReserve))
 		}
-		// Tighten against the original start, never against a heartbeat.
-		// A pre-upgrade group keeps its earlier durable deadline.
-		if cfg != nil && cfg.TimeoutSeconds > 0 {
-			started := g.RootStartedAt
-			if started.IsZero() {
-				started = time.Now()
-			}
-			until := started.Add(time.Duration(cfg.TimeoutSeconds) * time.Second)
-			if g.Deadline.IsZero() || until.Before(g.Deadline) {
-				g.Deadline = until
-			}
-		}
+		// TimeoutSeconds bounds each logical member task, never the root task.
+		// A pre-upgrade group keeps its earlier durable root deadline.
 		if g.Configured || currentTurnMemberCount(g) != 0 {
 			if cfg != nil && cfg.Mode == types.CollaborationModeOff &&
 				(g.Config == nil || g.Config.Mode != types.CollaborationModeOff) {
@@ -161,11 +145,22 @@ func (g *Group) tightenLimits(cfg *types.CollaborationConfig) {
 	}
 	currentCfg.TimeoutSeconds = cfg.TimeoutSeconds
 	g.Config = currentCfg
-	now := time.Now()
 	for _, m := range g.Members {
 		v := current(m)
-		if active(v) && (v.State != "queued" || v.Attempt != 0) {
-			v.startTimeout(g, now)
+		if m.Clock != nil {
+			// A completed logical task can still receive a same-task follow-up
+			// or a safe retry. Preserve its terminal record until that control
+			// action, but apply the tighter current policy before deciding
+			// whether the new attempt is still allowed.
+			m.tightenLogicalClock(g)
+			continue
+		}
+		if active(v) && (v.State != "queued" || v.Attempt != 0) &&
+			(v.StartedAt != nil || !taskDeadlineOfRun(v).IsZero()) {
+			// Lazy materialization keeps pre-upgrade timers subject to a later
+			// tightening while preserving their original start and deadline.
+			m.inheritClock(v)
+			m.tightenLogicalClock(g)
 		}
 	}
 }
@@ -174,7 +169,7 @@ func (r *Runtime) admission(g *Group) error {
 	if !r.canAccess(g) || g.Rebinding || (g.LocalOwner != "" && !g.Configured) {
 		return ErrScope
 	}
-	if g.Status != "active" || g.deadlineReached(time.Now()) || localParentExpired(g, time.Now()) ||
+	if g.Status != "active" || g.DeadlineReached(time.Now()) || localParentExpired(g, time.Now()) ||
 		(g.Config != nil && g.Config.Mode == types.CollaborationModeOff) {
 		return ErrClosed
 	}
@@ -190,23 +185,5 @@ func (r *Runtime) groupLimit(g *Group) int {
 }
 
 func (v *Run) expired(now time.Time) bool {
-	return v.Deadline != nil && !now.Before(*v.Deadline)
-}
-
-func (v *Run) startTimeout(g *Group, now time.Time) {
-	// Time spent awaiting a decision or paused after the first claim counts.
-	// A continuation cannot reset the budget by asking for another approval.
-	if v.StartedAt == nil {
-		v.StartedAt = &now
-	}
-	if !g.Deadline.IsZero() && (v.Deadline == nil || g.Deadline.Before(*v.Deadline)) {
-		deadline := g.Deadline
-		v.Deadline = &deadline
-	}
-	if g.Config != nil && g.Config.TimeoutSeconds > 0 {
-		deadline := v.StartedAt.Add(time.Duration(g.Config.TimeoutSeconds) * time.Second)
-		if v.Deadline == nil || deadline.Before(*v.Deadline) {
-			v.Deadline = &deadline
-		}
-	}
+	return deadlineReached(taskDeadlineOfRun(v), now)
 }

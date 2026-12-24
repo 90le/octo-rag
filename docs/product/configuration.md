@@ -174,7 +174,7 @@ POST `/{target_id}/preview` 提交模拟的 `scope_id`、`role`、`question` 和
 
 网页聊天输入框可以临时选择下一轮模式。智能体编辑器可设置成员职责、模型、技能和知识库。排版等只需本轮输入的任务可明确选择空知识库列表，子任务不会检索其他资料。团队模板按工作区和账号保存在当前浏览器。协作面板可查看任务关系、状态、工具活动和待处理事项。暂停、恢复、重试或接管取决于任务状态，接管时将人工结果交给主智能体。已发生操作的任务不能自动重放。管理员可查看用量，配置每百万 Token 单价后显示估算费用。未配置价格不推定免费。
 
-Web 协作缺省超时为 600 秒，续租不会延长根任务的最终截止。服务端通过 `agent.web_collaboration_model_limit` 设置整组模型调用上限，默认 64 次，最高 272 次。`agent.collaboration_entry_reserve` 默认给入口保留 2 次调用，保留次数受总额限制。两个配置分别可用 `WEKNORA_AGENT_WEB_COLLABORATION_MODEL_LIMIT`、`WEKNORA_AGENT_COLLABORATION_ENTRY_RESERVE` 覆盖。中断或失败的已发起调用仍计入额度。
+Web 协作缺省超时为 600 秒，续租不会延长根任务的最终截止。Web 和 Octo IM 的新协作任务默认不限制累计模型请求、Token、工具调用、推理迭代和费用；单次上下文与请求保护、并发与席位、权限、提供方限流和无进展保护继续生效。负责人显式设置的有限模型调用、Token 或费用额度仍由全队共享并原子预留与结算，入口至少保留一次终稿调用。服务端可通过 `agent.web_collaboration_model_limit` 显式设置正数 Web 整组上限，不再使用默认 64 次或最高 272 次的隐式截断。该有限上限生效时，`agent.collaboration_entry_reserve` 为入口保留最终调用，默认 2 次并受总额约束；未设置有限 Web 上限时不预留。两个配置分别可用 `WEKNORA_AGENT_WEB_COLLABORATION_MODEL_LIMIT`、`WEKNORA_AGENT_COLLABORATION_ENTRY_RESERVE` 的正数覆盖。中断或失败的已发起调用仍计入额度。
 
 在协作面板选择「取消整组」并确认后，系统停止尚未结束的成员任务。已发送的消息不能撤回。选择「修订目标」时只保留仍有效的任务和必要前置结果。选择仅文字答复后本轮不能恢复文件投递。若状态已变化，请刷新核对后再操作。
 

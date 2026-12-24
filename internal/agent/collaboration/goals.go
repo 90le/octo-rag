@@ -176,7 +176,7 @@ func (g *Group) retain(refs []RunRef, now time.Time) (map[string]retainedRun, []
 			return nil, nil, ErrConflict
 		}
 		if active(v) {
-			if v.expired(now) || (v.State == "running" && !now.Before(v.Lease)) || (v.State == "waiting" && v.Remote == nil) {
+			if m.expired(v, now) || (v.State == "running" && !now.Before(v.Lease)) || (v.State == "waiting" && v.Remote == nil) {
 				return nil, nil, ErrConflict
 			}
 		} else {
@@ -190,14 +190,42 @@ func (g *Group) retain(refs []RunRef, now time.Time) (map[string]retainedRun, []
 		selected[v.ID] = true
 		names = append(names, m.Name)
 	}
+	dependencies := make(map[string][]string, len(kept))
 	for _, m := range g.Members {
 		if _, ok := kept[m.ID]; !ok {
 			continue
 		}
-		for _, id := range current(m).InputRuns {
+		v := current(m)
+		dependencies[v.ID] = v.InputRuns
+		for _, id := range v.InputRuns {
 			if !selected[id] {
 				return nil, nil, ErrConflict
 			}
+		}
+	}
+	// Every retained result must form a closed DAG. Dependencies outside the
+	// retained set are rejected above; a cycle inside it is rejected here.
+	state := make(map[string]uint8, len(dependencies))
+	var visit func(string) bool
+	visit = func(id string) bool {
+		switch state[id] {
+		case 1:
+			return false
+		case 2:
+			return true
+		}
+		state[id] = 1
+		for _, dependency := range dependencies[id] {
+			if !visit(dependency) {
+				return false
+			}
+		}
+		state[id] = 2
+		return true
+	}
+	for id := range dependencies {
+		if !visit(id) {
+			return nil, nil, ErrConflict
 		}
 	}
 	return kept, names, nil
@@ -232,7 +260,7 @@ func (r *Runtime) ReviseGoals(ctx context.Context, s Scope, cmd GoalRevision) er
 			return err
 		}
 		now := time.Now()
-		if !now.Before(g.Deadline) || g.ParentClosePending {
+		if g.DeadlineReached(now) || g.ParentClosePending {
 			return ErrClosed
 		}
 		if cmd.Expected != g.PlanRevision || len(p.Delivery) > 0 || currentTurnMemberCount(g) == 0 {
@@ -270,6 +298,7 @@ func (r *Runtime) ReviseGoals(ctx context.Context, s Scope, cmd GoalRevision) er
 			v.CancelRequested = true
 			v.RetrySafe = false
 			v.Paused = false
+			v.PendingRemote = nil
 			m.Mail = nil
 			if v.State == "queued" || v.State == "waiting" {
 				v.State = "interrupted"
