@@ -106,6 +106,18 @@ func TestOctoTeamPolicyVersionUpgradeAndReadback(t *testing.T) {
 	require.Equal(t, types.CollaborationModeAuto, readback.Mode)
 	require.Equal(t, types.CollaborationPolicyVersion, readback.PolicyVersion)
 	require.Zero(t, readback.TimeoutSeconds)
+
+	// A pre-v1.4 row that stored zero could not express explicit unlimited.
+	// Reading it keeps the legacy 600-second value with review pending instead
+	// of disabling the channel or silently widening it.
+	legacyZero := &IMChannel{
+		Platform: "octo", TenantID: 1,
+		Credentials: Credentials(`{"collaboration":{"mode":"auto","max_concurrency":4,"timeout_seconds":0}}`),
+	}
+	readLegacyZero := OctoTeamPolicyFor(legacyZero)
+	require.Equal(t, types.CollaborationModeAuto, readLegacyZero.Mode)
+	require.Zero(t, readLegacyZero.PolicyVersion)
+	require.Equal(t, int(types.CollaborationLegacyTimeoutSeconds), readLegacyZero.TimeoutSeconds)
 }
 
 func TestOctoPolicyAppliesAgentQuotasAndLegacyReview(t *testing.T) {

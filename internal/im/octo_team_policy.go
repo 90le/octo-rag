@@ -111,6 +111,10 @@ func readOctoTeamPolicy(config map[string]any, allowMissing bool) (OctoTeamPolic
 	if err != nil || json.Unmarshal(data, &p) != nil {
 		return disabledOctoTeamPolicy(), errOctoTeamPolicy
 	}
+	if p.PolicyVersion < types.CollaborationPolicyVersion && p.TimeoutSeconds == 0 &&
+		p.Mode != types.CollaborationModeOff {
+		p.TimeoutSeconds = types.CollaborationLegacyTimeoutSeconds
+	}
 	if !validOctoTeamPolicy(p) {
 		return disabledOctoTeamPolicy(), errOctoTeamPolicy
 	}
