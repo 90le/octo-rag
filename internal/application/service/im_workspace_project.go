@@ -256,11 +256,11 @@ func loadIMWorkspaceMapping(ctx context.Context, db *gorm.DB, identity types.IMW
 			return imWorkspaceMapping{}, ErrWorkspaceUnavailable
 		}
 	case "group":
-		if mapping.ChatID == "" || mapping.ThreadID != "" {
+		if mapping.ChatID != identity.ConversationID || mapping.ThreadID != "" {
 			return imWorkspaceMapping{}, ErrWorkspaceUnavailable
 		}
 	case "subchannel":
-		if mapping.ChatID == "" || mapping.ThreadID != identity.SubchannelID {
+		if mapping.ChatID != identity.ConversationID+"____"+identity.SubchannelID || mapping.ThreadID != identity.SubchannelID {
 			return imWorkspaceMapping{}, ErrWorkspaceUnavailable
 		}
 	default:

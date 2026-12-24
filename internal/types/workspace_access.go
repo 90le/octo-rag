@@ -24,6 +24,8 @@ func IMWorkspaceIdentityFromContext(ctx context.Context) (IMWorkspaceIdentity, b
 	return identity, ok
 }
 
+// WorkspaceSourceDocument, WorkspaceSourceChunk and WorkspaceSourceWiki are
+// the durable source kinds supported by WorkspaceSourceRef.
 const (
 	WorkspaceSourceDocument = "document"
 	WorkspaceSourceChunk    = "chunk"

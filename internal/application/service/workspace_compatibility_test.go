@@ -116,7 +116,7 @@ func exerciseWorkspaceRuntime(t *testing.T, channel string) {
 		metadata, metadataErr := json.Marshal(map[string]string{"version": "2", "stable_identity": stable})
 		require.NoError(t, metadataErr)
 		require.NoError(t, db.Create(&imWorkspaceMapping{
-			ID: "mapping", Platform: "octo", UserID: "employee", ChatID: "group", ThreadID: "thread",
+			ID: "mapping", Platform: "octo", UserID: "employee", ChatID: "group____thread", ThreadID: "thread",
 			SessionID: "im-session", TenantID: 7, AgentID: "agent", IMChannelID: "channel", Status: "active", Metadata: types.JSON(metadata),
 		}).Error)
 		ctx = types.WithIMWorkspaceIdentity(ctx, types.IMWorkspaceIdentity{TenantID: 7, Subject: "employee", ConnectionID: "channel", SessionID: "im-session", AgentID: "agent", MappingID: "mapping", AccountID: "account", BotGeneration: "v1", ConversationKind: "subchannel", ConversationID: "group", SubchannelID: "thread", ScopeID: "scope", Revision: stable, StableIdentity: stable, Delivery: true})

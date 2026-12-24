@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 	"gorm.io/gorm"
 )
@@ -123,7 +124,8 @@ func VerifyWorkspaceSource(ctx context.Context, tx *gorm.DB, scope WorkspaceScop
 		var page types.WikiPage
 		if err := tx.Where("tenant_id = ? AND knowledge_base_id = ? AND slug = ?", scope.TenantID, ref.KnowledgeBaseID, ref.WikiSlug).
 			Take(&page).Error; err != nil || page.DeletedAt.Valid || page.Status != types.WikiPageStatusPublished ||
-			page.Version != ref.WikiVersion || types.WikiContentDigest(page.Content) != ref.Digest {
+			page.Version != ref.WikiVersion || types.WikiContentDigest(page.Content) != ref.Digest ||
+			len(page.SourceRefs) == 0 || !octobusiness.WikiSourceDocsCurrent(ctx, tx, scope.TenantID, &page) {
 			return ErrWorkspaceUnavailable
 		}
 	default:

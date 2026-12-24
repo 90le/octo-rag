@@ -56,6 +56,15 @@ func newIMWorkspaceTestFixture(t *testing.T) *imWorkspaceTestFixture {
 		&types.KnowledgeBase{}, &types.Knowledge{}, &types.Chunk{}, &types.WikiPage{},
 		&octointegration.OpenKnowledgePolicy{}, &imWorkspaceMapping{},
 	))
+	for _, column := range []string{"octo_lifecycle", "octo_content_revision"} {
+		if !db.Migrator().HasColumn(&types.Knowledge{}, column) {
+			definition := "TEXT"
+			if column == "octo_content_revision" {
+				definition = "BIGINT NOT NULL DEFAULT 0"
+			}
+			require.NoError(t, db.Exec("ALTER TABLE knowledges ADD COLUMN "+column+" "+definition).Error)
+		}
+	}
 	for _, name := range []string{"000101_workspace_manifest", "000104_workspace_writes"} {
 		sql, err := os.ReadFile("../../../migrations/sqlite/" + name + ".up.sql")
 		require.NoError(t, err)
@@ -146,14 +155,20 @@ func (f *imWorkspaceTestFixture) addActor(t *testing.T, spec imWorkspaceActorSpe
 			spec.ConversationID = "group-a"
 		}
 	}
-	if spec.ChatID == "" && spec.ConversationKind != "private" {
-		spec.ChatID = spec.ConversationID
-	}
 	if spec.ScopeID == "" {
 		spec.ScopeID = "scope-a"
 	}
 	if spec.ThreadID == "" && spec.ConversationKind == "subchannel" {
 		spec.ThreadID = spec.ScopeID
+	}
+	if spec.ConversationKind == "group" {
+		spec.ThreadID = ""
+		if spec.ChatID == "" {
+			spec.ChatID = spec.ConversationID
+		}
+	}
+	if spec.ConversationKind == "subchannel" && spec.ChatID == "" {
+		spec.ChatID = spec.ConversationID + "____" + spec.ThreadID
 	}
 	if spec.BotGeneration == "" {
 		spec.BotGeneration = "bot-1"
@@ -172,9 +187,6 @@ func (f *imWorkspaceTestFixture) addActor(t *testing.T, spec imWorkspaceActorSpe
 	}
 	if spec.ConversationKind == "private" {
 		spec.ChatID = ""
-		spec.ThreadID = ""
-	}
-	if spec.ConversationKind == "group" {
 		spec.ThreadID = ""
 	}
 
@@ -254,7 +266,7 @@ func (f *imWorkspaceTestFixture) admission() WorkspaceAdmission {
 	}
 }
 
-func seedIMWorkspace(t *testing.T, store *WorkspaceManifestStore, ctx context.Context, scope WorkspaceScope, fileID, body string) *WorkspaceManifest {
+func seedIMWorkspace(ctx context.Context, t *testing.T, store *WorkspaceManifestStore, scope WorkspaceScope, fileID, body string) *WorkspaceManifest {
 	t.Helper()
 	turn, err := store.BeginTurn(ctx, scope, workspaceRequest("", 1<<20), workingFence, nil)
 	require.NoError(t, err)
@@ -284,7 +296,7 @@ func TestIMWorkspaceProjectServerAllocationAndIsolation(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, scopeA, reopenedScope)
 	require.NotNil(t, reopened)
-	pA := seedIMWorkspace(t, storeA, aliceA.ctx, scopeA, "a", "alice-group-a")
+	pA := seedIMWorkspace(aliceA.ctx, t, storeA, scopeA, "a", "alice-group-a")
 
 	_, _, err = OpenWorkspaceProject(aliceA.ctx, f.db, f.files, scopeA.ProjectID, nil, f.admission())
 	require.ErrorIs(t, err, ErrWorkspaceUnavailable, "IM adapters cannot pass a project ID directly")
@@ -296,7 +308,7 @@ func TestIMWorkspaceProjectServerAllocationAndIsolation(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEqual(t, scopeA.ProjectID, scopeBob.ProjectID)
 	require.NotEqual(t, workspaceScopeDigest(scopeA), workspaceScopeDigest(scopeBob))
-	seedIMWorkspace(t, storeBob, bobSameGroup.ctx, scopeBob, "b", "bob-group-a")
+	seedIMWorkspace(bobSameGroup.ctx, t, storeBob, scopeBob, "b", "bob-group-a")
 	_, err = storeA.Read(bobSameGroup.ctx, scopeA, pA.RevisionID)
 	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
 	_, err = storeBob.Read(aliceA.ctx, scopeBob, "")
@@ -306,12 +318,12 @@ func TestIMWorkspaceProjectServerAllocationAndIsolation(t *testing.T) {
 	storeSecondGroup, secondGroup, err := EnsureIMWorkspaceProject(aliceSecondGroup.ctx, f.db, f.files, nil, f.admission())
 	require.NoError(t, err)
 	require.NotEqual(t, scopeA.ProjectID, secondGroup.ProjectID)
-	seedIMWorkspace(t, storeSecondGroup, aliceSecondGroup.ctx, secondGroup, "c", "alice-group-b")
+	seedIMWorkspace(aliceSecondGroup.ctx, t, storeSecondGroup, secondGroup, "c", "alice-group-b")
 	_, err = storeA.Read(aliceSecondGroup.ctx, scopeA, "")
 	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
 
 	subchannel := f.addActor(t, imWorkspaceActorSpec{
-		Subject: "alice", ConversationID: "group-a", ChatID: "group-a", ThreadID: "thread-a", ScopeID: "scope-sub",
+		Subject: "alice", ConversationID: "group-a", ThreadID: "thread-a", ScopeID: "scope-sub",
 	})
 	_, subchannelScope, err := EnsureIMWorkspaceProject(subchannel.ctx, f.db, f.files, nil, f.admission())
 	require.NoError(t, err)
@@ -323,6 +335,26 @@ func TestIMWorkspaceProjectServerAllocationAndIsolation(t *testing.T) {
 	require.NotEqual(t, scopeA.ProjectID, subchannelScope.ProjectID)
 	require.NotEqual(t, scopeA.ProjectID, privateScope.ProjectID)
 	require.NotEqual(t, subchannelScope.ProjectID, privateScope.ProjectID)
+
+	wrongSubchannelChat := f.addActor(t, imWorkspaceActorSpec{
+		Subject: "alice", ConversationKind: "subchannel", ConversationID: "group-a",
+		ChatID: "group-a", ThreadID: "thread-a", ScopeID: "scope-wrong-chat-sub",
+	})
+	_, _, err = EnsureIMWorkspaceProject(wrongSubchannelChat.ctx, f.db, f.files, nil, f.admission())
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+	wrongGroupChat := f.addActor(t, imWorkspaceActorSpec{
+		Subject: "alice", ConversationKind: "group", ConversationID: "group-a",
+		ChatID: "group-other", ScopeID: "scope-wrong-chat-group",
+	})
+	_, _, err = EnsureIMWorkspaceProject(wrongGroupChat.ctx, f.db, f.files, nil, f.admission())
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+	wrongPrivateChat := f.addActor(t, imWorkspaceActorSpec{
+		Subject: "carol", ConversationKind: "private", ConversationID: "carol", ScopeID: "dm:carol",
+	})
+	require.NoError(t, f.db.Model(&imWorkspaceMapping{}).Where("id = ?", wrongPrivateChat.mapping).
+		UpdateColumn("chat_id", "leak").Error)
+	_, _, err = EnsureIMWorkspaceProject(wrongPrivateChat.ctx, f.db, f.files, nil, f.admission())
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
 
 	botTwo := f.addActor(t, imWorkspaceActorSpec{
 		Subject: "alice", ConversationID: "group-a", ScopeID: "scope-bot2", BotGeneration: "bot-2",
@@ -574,7 +606,7 @@ func readIMWorkspaceMetadataAfterReset(t *testing.T, db *gorm.DB, mappingID stri
 func TestIMWorkspaceProjectLiveSourcesAndRevocation(t *testing.T) {
 	f := newIMWorkspaceTestFixture(t)
 	actor := f.addActor(t, imWorkspaceActorSpec{Subject: "alice", ConversationID: "group-a", ScopeID: "scope-a"})
-	_, scope, err := EnsureIMWorkspaceProject(actor.ctx, f.db, f.files, nil, f.admission())
+	_, _, err := EnsureIMWorkspaceProject(actor.ctx, f.db, f.files, nil, f.admission())
 	require.NoError(t, err)
 
 	kb := types.KnowledgeBase{
@@ -584,13 +616,15 @@ func TestIMWorkspaceProjectLiveSourcesAndRevocation(t *testing.T) {
 	require.NoError(t, f.db.Create(&kb).Error)
 	manual, err := types.NewManualKnowledgeMetadata("source", types.ManualKnowledgeStatusPublish, 1).ToJSON()
 	require.NoError(t, err)
+	baseTime := time.Now().UTC().Add(-3 * time.Hour).Truncate(time.Second)
 	document := types.Knowledge{
 		ID: "doc", TenantID: 7, KnowledgeBaseID: "kb", Type: types.KnowledgeTypeManual,
-		Title: "source", EnableStatus: "enabled", Metadata: manual,
+		Title: "source", EnableStatus: "enabled", Metadata: manual, UpdatedAt: baseTime,
 	}
 	require.NoError(t, f.db.Create(&document).Error)
 	var storedDocument types.Knowledge
 	require.NoError(t, f.db.Where("id = ? AND tenant_id = ?", "doc", 7).Take(&storedDocument).Error)
+	require.Equal(t, baseTime, storedDocument.UpdatedAt.UTC())
 	chunk := types.Chunk{
 		ID: "chunk", TenantID: 7, KnowledgeID: "doc", KnowledgeBaseID: "kb",
 		Content: "chunk body", ContentRevision: 2, IsEnabled: true, IndexStatus: "ready", ChunkType: types.ChunkTypeText,
@@ -599,8 +633,28 @@ func TestIMWorkspaceProjectLiveSourcesAndRevocation(t *testing.T) {
 	wiki := types.WikiPage{
 		ID: "wiki", TenantID: 7, KnowledgeBaseID: "kb", Slug: "guide", Title: "Guide",
 		PageType: "concept", Status: types.WikiPageStatusPublished, Content: "wiki body", Version: 2,
+		SourceRefs: types.StringArray{"doc|source"}, UpdatedAt: baseTime.Add(time.Hour),
 	}
 	require.NoError(t, f.db.Create(&wiki).Error)
+	require.NoError(t, f.db.Create(&types.Knowledge{
+		ID: "other", TenantID: 7, KnowledgeBaseID: "kb", Type: types.KnowledgeTypeManual,
+		Title: "other", EnableStatus: "enabled", Metadata: manual, UpdatedAt: baseTime,
+	}).Error)
+	require.NoError(t, f.db.Create(&types.WikiPage{
+		ID: "wiki-other", TenantID: 7, KnowledgeBaseID: "kb", Slug: "other", Title: "Other",
+		PageType: "concept", Status: types.WikiPageStatusPublished, Content: "other wiki", Version: 1,
+		SourceRefs: types.StringArray{"other|Other"}, UpdatedAt: baseTime.Add(time.Hour),
+	}).Error)
+	require.NoError(t, f.db.Create(&types.WikiPage{
+		ID: "wiki-empty", TenantID: 7, KnowledgeBaseID: "kb", Slug: "empty", Title: "Empty",
+		PageType: "concept", Status: types.WikiPageStatusPublished, Content: "empty wiki", Version: 1,
+		UpdatedAt: baseTime.Add(time.Hour),
+	}).Error)
+	require.NoError(t, f.db.Create(&types.WikiPage{
+		ID: "wiki-malformed", TenantID: 7, KnowledgeBaseID: "kb", Slug: "malformed", Title: "Malformed",
+		PageType: "concept", Status: types.WikiPageStatusPublished, Content: "malformed wiki", Version: 1,
+		SourceRefs: types.StringArray{"doc|source", ""}, UpdatedAt: baseTime.Add(time.Hour),
+	}).Error)
 
 	documentRef := types.WorkspaceSourceRef{
 		Kind: types.WorkspaceSourceDocument, TenantID: 7, KnowledgeBaseID: "kb", KnowledgeID: "doc",
@@ -613,6 +667,18 @@ func TestIMWorkspaceProjectLiveSourcesAndRevocation(t *testing.T) {
 	wikiRef := types.WorkspaceSourceRef{
 		Kind: types.WorkspaceSourceWiki, TenantID: 7, KnowledgeBaseID: "kb", WikiSlug: "guide",
 		WikiVersion: 2, Digest: types.WikiContentDigest("wiki body"),
+	}
+	otherWikiRef := types.WorkspaceSourceRef{
+		Kind: types.WorkspaceSourceWiki, TenantID: 7, KnowledgeBaseID: "kb", WikiSlug: "other",
+		WikiVersion: 1, Digest: types.WikiContentDigest("other wiki"),
+	}
+	emptyWikiRef := types.WorkspaceSourceRef{
+		Kind: types.WorkspaceSourceWiki, TenantID: 7, KnowledgeBaseID: "kb", WikiSlug: "empty",
+		WikiVersion: 1, Digest: types.WikiContentDigest("empty wiki"),
+	}
+	malformedWikiRef := types.WorkspaceSourceRef{
+		Kind: types.WorkspaceSourceWiki, TenantID: 7, KnowledgeBaseID: "kb", WikiSlug: "malformed",
+		WikiVersion: 1, Digest: types.WikiContentDigest("malformed wiki"),
 	}
 
 	originalBody := []byte("original bytes")
@@ -644,6 +710,9 @@ func TestIMWorkspaceProjectLiveSourcesAndRevocation(t *testing.T) {
 	for _, ref := range []types.WorkspaceSourceRef{documentRef, chunkRef, wikiRef} {
 		require.NoError(t, VerifyWorkspaceSource(sourceCtx, f.db, scope, ref))
 	}
+	require.NoError(t, VerifyWorkspaceSource(sourceCtx, f.db, scope, otherWikiRef))
+	require.ErrorIs(t, VerifyWorkspaceSource(sourceCtx, f.db, scope, emptyWikiRef), ErrWorkspaceUnavailable)
+	require.ErrorIs(t, VerifyWorkspaceSource(sourceCtx, f.db, scope, malformedWikiRef), ErrWorkspaceUnavailable)
 	body := []byte("draft")
 	edit := WorkspaceDelta{
 		FileID: "draft", Path: "draft.md", Kind: "document", Size: int64(len(body)), SHA256: workspaceDigest(body),
@@ -666,22 +735,67 @@ func TestIMWorkspaceProjectLiveSourcesAndRevocation(t *testing.T) {
 		var sink bytes.Buffer
 		require.ErrorIs(t, store.StageFile(sourceCtx, scope, saved.RevisionID, "draft", &sink), ErrWorkspaceUnavailable, label)
 		require.Zero(t, sink.Len(), label)
+		_, err = store.BeginTurn(sourceCtx, scope, workspaceRequest(saved.RevisionID, 1<<20), workingFence, nil)
+		require.ErrorIs(t, err, ErrWorkspaceUnavailable, label)
+		require.ErrorIs(t, store.BindDelivery(sourceCtx, scope, saved.RevisionID, saved.TurnID, 0, saved.Files[0].SHA256),
+			ErrWorkspaceUnavailable, label)
 	}
 	assertAllowed := func(label string) {
 		t.Helper()
 		current, err := store.Read(sourceCtx, scope, saved.RevisionID)
 		require.NoError(t, err, label)
 		require.Equal(t, saved.RevisionID, current.RevisionID)
+		probe, err := store.BeginTurn(sourceCtx, scope, workspaceRequest(saved.RevisionID, 1<<20), workingFence, nil)
+		require.NoError(t, err, label)
+		require.NoError(t, probe.Abort(sourceCtx), label)
 	}
 
+	restoreTurn, err := store.BeginTurn(sourceCtx, scope, workspaceRequest(saved.RevisionID, 1<<20), workingFence, nil)
+	require.NoError(t, err)
+	saveTurn, err := store.BeginTurn(sourceCtx, scope, workspaceRequest(saved.RevisionID, 1<<20), workingFence, nil)
+	require.NoError(t, err)
 	require.NoError(t, f.db.Model(&types.Knowledge{}).Where("id = ?", "doc").UpdateColumn("enable_status", "disabled").Error)
 	assertDenied("disabled document")
+	require.NoError(t, VerifyWorkspaceSource(sourceCtx, f.db, scope, otherWikiRef))
+	require.ErrorIs(t, restoreTurn.Restore(sourceCtx, func(WorkspaceFile) (io.WriteCloser, error) {
+		return &workspaceOutput{}, nil
+	}), ErrWorkspaceUnavailable)
+	_, err = saveTurn.Save(sourceCtx, []WorkspaceDelta{workspaceEdit("draft", "changed")})
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
 	require.NoError(t, f.db.Model(&types.Knowledge{}).Where("id = ?", "doc").UpdateColumn("enable_status", "enabled").Error)
 	assertAllowed("restored document")
-	require.NoError(t, f.db.Model(&types.Knowledge{}).Where("id = ?", "doc").UpdateColumn("updated_at", storedDocument.UpdatedAt.Add(time.Hour)).Error)
+
+	manualDraft, err := types.NewManualKnowledgeMetadata("source", types.ManualKnowledgeStatusDraft, 1).ToJSON()
+	require.NoError(t, err)
+	require.NoError(t, f.db.Model(&types.Knowledge{}).Where("id = ?", "doc").UpdateColumn("metadata", manualDraft).Error)
+	assertDenied("withdrawn document")
+	require.NoError(t, f.db.Model(&types.Knowledge{}).Where("id = ?", "doc").UpdateColumn("metadata", manual).Error)
+	assertAllowed("republished document")
+	require.NoError(t, f.db.Delete(&types.Knowledge{}, "id = ? AND tenant_id = ?", "doc", 7).Error)
+	assertDenied("deleted document")
+	require.NoError(t, f.db.Exec("UPDATE knowledges SET deleted_at = NULL WHERE id = 'doc' AND tenant_id = 7").Error)
+	assertAllowed("restored deleted document")
+	require.NoError(t, f.db.Model(&types.Knowledge{}).Where("id = ?", "doc").UpdateColumns(map[string]any{
+		"updated_at": storedDocument.UpdatedAt.Add(time.Hour), "octo_content_revision": storedDocument.OctoContentRevision + 1,
+	}).Error)
 	assertDenied("document version changed")
-	require.NoError(t, f.db.Model(&types.Knowledge{}).Where("id = ?", "doc").UpdateColumn("updated_at", storedDocument.UpdatedAt).Error)
+	require.NoError(t, f.db.Model(&types.Knowledge{}).Where("id = ?", "doc").UpdateColumns(map[string]any{
+		"updated_at": storedDocument.UpdatedAt, "octo_content_revision": storedDocument.OctoContentRevision,
+	}).Error)
 	assertAllowed("restored document version")
+
+	review := types.KnowledgeLifecycle{
+		Revision: 1, State: "approved", Product: "test", Owner: "owner", SourceRef: "source", Version: "v1",
+		Fingerprint: types.KnowledgeFingerprint(&storedDocument), SubmittedBy: "submitter", ReviewedBy: "reviewer",
+		ReviewedAt: storedDocument.UpdatedAt.Add(2 * time.Hour), ValidFrom: storedDocument.UpdatedAt.Add(-time.Hour),
+		ValidUntil: time.Now().UTC().Add(24 * time.Hour),
+	}
+	rawReview, err := json.Marshal(review)
+	require.NoError(t, err)
+	require.NoError(t, f.db.Exec("UPDATE knowledges SET octo_lifecycle = ? WHERE id = 'doc' AND tenant_id = 7", string(rawReview)).Error)
+	assertDenied("source reviewed after wiki page")
+	require.NoError(t, f.db.Exec("UPDATE knowledges SET octo_lifecycle = NULL WHERE id = 'doc' AND tenant_id = 7").Error)
+	assertAllowed("restored source review")
 
 	require.NoError(t, f.db.Model(&types.Chunk{}).Where("id = ?", "chunk").UpdateColumn("content_revision", 3).Error)
 	assertDenied("chunk revision changed")

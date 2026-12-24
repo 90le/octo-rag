@@ -203,7 +203,7 @@ func VerifyIMSourceEvidence(ctx context.Context, db *gorm.DB, check SourceEviden
 					tenant, source.Library, source.WikiSlug, types.WikiPageStatusPublished).
 				First(&page).Error; err != nil || page.TenantID != tenant || page.KnowledgeBaseID != source.Library ||
 				page.Status != types.WikiPageStatusPublished || page.DeletedAt.Valid || page.Version != source.Version ||
-				types.WikiContentDigest(page.Content) != source.Digest || !wikiSourceDocsCurrent(ctx, db, tenant, &page) {
+				types.WikiContentDigest(page.Content) != source.Digest || !WikiSourceDocsCurrent(ctx, db, tenant, &page) {
 				return errSourceEvidenceDenied
 			}
 			verified++
@@ -250,10 +250,12 @@ func verifyIMDocumentProof(
 	return nil
 }
 
-// wikiSourceDocsCurrent mirrors currentWikiPages for a persisted Wiki citation:
+// WikiSourceDocsCurrent mirrors currentWikiPages for a persisted Wiki citation:
 // a published page is unusable once one of its current source documents is
-// removed, disabled, or reviewed against a newer version.
-func wikiSourceDocsCurrent(ctx context.Context, db *gorm.DB, tenant uint64, page *types.WikiPage) bool {
+// removed, disabled, or reviewed against a newer version. Older pages with no
+// recorded source_refs retain their legacy behavior here; project source
+// checks require an explicit non-empty list before calling this helper.
+func WikiSourceDocsCurrent(ctx context.Context, db *gorm.DB, tenant uint64, page *types.WikiPage) bool {
 	if db == nil || page == nil || page.TenantID != tenant {
 		return false
 	}

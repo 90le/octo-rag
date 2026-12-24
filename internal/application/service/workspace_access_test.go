@@ -155,7 +155,7 @@ func TestWorkspaceAccessLiveIdentity(t *testing.T) {
 	metadata, err := json.Marshal(map[string]string{"version": "2", "stable_identity": stable, "execution_scope": workspaceDigest([]byte("scope"))})
 	require.NoError(t, err)
 	require.NoError(t, db.Create(&imWorkspaceMapping{
-		ID: "mapping", Platform: "octo", UserID: "employee", ChatID: "group", ThreadID: "thread",
+		ID: "mapping", Platform: "octo", UserID: "employee", ChatID: "group____thread", ThreadID: "thread",
 		SessionID: "im-session", TenantID: 7, AgentID: "agent", IMChannelID: "channel", Status: "active", Metadata: types.JSON(metadata),
 	}).Error)
 	_, _, err = OpenWorkspaceProject(current, db, files, "prj_"+workspaceDigest([]byte("forged")), nil, admit)

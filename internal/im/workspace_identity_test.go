@@ -127,7 +127,7 @@ func checkNativeWorkspaceAdmission(t *testing.T, kind ChatType) {
 	if kind == ChatTypeGroup {
 		scope.ScopeID = uuid.NewString()
 		scope.Revision += scope.ScopeID
-		msg.ChatID = "group"
+		msg.ChatID = "group____thread"
 		msg.Extra = map[string]string{"octo_group_id": "group", "octo_subarea_id": "thread"}
 		threadID = "thread"
 	} else {
