@@ -105,6 +105,37 @@ func New(store *Store, run Runner) *Runtime {
 type SpawnRequest struct {
 	Key, Name, AgentID, Config, Query string
 	Target                            MemberRef
+	StepID                            string
+	Role                              string
+	DependsOn, ReviewOf               []string
+	ExplicitPlan                      bool
+	ExpectedPlanRevision              *int64
+}
+
+// SpawnReceipt is the exact logical step and current run affected by one
+// idempotent dispatch request.
+type SpawnReceipt struct {
+	MemberID string
+	RunID    string
+	StepID   string
+	TaskName string
+	Status   string
+	Reused   bool
+}
+
+type preparedSpawn struct {
+	req         SpawnRequest
+	stepID      string
+	existing    *PlanStep
+	reused      bool
+	deps        []string
+	reviewOf    []string
+	fingerprint string
+	duty        string
+	scope       string
+	explicit    bool
+	legacyRuns  []string
+	candidate   *PlanStep
 }
 
 // Spawn idempotently enqueues a new child task in the parent group.
@@ -121,6 +152,21 @@ func (r *Runtime) Spawn(ctx context.Context, s Scope, key, name, agentID, config
 // SpawnBatch atomically admits a team. A failed preset never leaves runnable
 // siblings behind. Retried requests reuse the committed member IDs in order.
 func (r *Runtime) SpawnBatch(ctx context.Context, s Scope, requests []SpawnRequest) ([]string, error) {
+	receipts, err := r.SpawnBatchWithReceipts(ctx, s, requests)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, len(receipts))
+	for i := range receipts {
+		ids[i] = receipts[i].MemberID
+	}
+	return ids, nil
+}
+
+// SpawnBatchWithReceipts admits logical steps through the same aggregate CAS
+// as the legacy API. A retried or semantically duplicate request returns its
+// existing member/run without charging input or task budgets again.
+func (r *Runtime) SpawnBatchWithReceipts(ctx context.Context, s Scope, requests []SpawnRequest) ([]SpawnReceipt, error) {
 	if len(requests) == 0 || len(requests) > types.MaxCollaborationMembers {
 		return nil, errors.New("expected 1 to 16 child agents")
 	}
@@ -130,56 +176,238 @@ func (r *Runtime) SpawnBatch(ctx context.Context, s Scope, requests []SpawnReque
 			return nil, ErrScope
 		}
 		if req.Key == "" || len(req.Key) > 512 || keys[req.Key] || len(req.Config) > 65536 ||
-			len(req.AgentID) > 64 || !taskName.MatchString(req.Name) || strings.TrimSpace(req.Query) == "" ||
-			len(req.Query) > 16000 {
+			len(req.AgentID) > 64 || len(req.Role) > 16000 || !taskName.MatchString(req.Name) ||
+			strings.TrimSpace(req.Query) == "" || len(req.Query) > 16000 ||
+			req.StepID != "" && !validPlanStepID(req.StepID) ||
+			len(req.DependsOn)+len(req.ReviewOf) > maxPlanSteps {
 			return nil, errors.New("invalid task name, request id or task (maximum 16000 bytes)")
+		}
+		for _, ref := range append(append([]string(nil), req.DependsOn...), req.ReviewOf...) {
+			if strings.TrimSpace(ref) == "" || len(ref) > 512 {
+				return nil, ErrInvalidControl
+			}
 		}
 		keys[req.Key] = true
 	}
-	ids := make([]string, len(requests))
+
+	receipts := make([]SpawnReceipt, len(requests))
 	err := r.Store.Change(ctx, s, func(g *Group) error {
+		for i := range receipts {
+			receipts[i] = SpawnReceipt{}
+		}
 		if !r.canAccess(g) {
 			return ErrScope
 		}
+		g.materializeLegacyPlan()
 		if err := g.guardFixedBatch(ctx, requests); err != nil {
 			return err
 		}
-		for i, req := range requests {
+		prepared := make([]preparedSpawn, len(requests))
+		batchByRef := make(map[string]int, len(requests)*2)
+		for i, original := range requests {
+			req := original
+			explicit := req.ExplicitPlan || len(req.DependsOn) > 0 || len(req.ReviewOf) > 0
+			if g.FixedTeam != nil {
+				if seat, ok := g.FixedTeam.Plan.Seats[req.Name]; ok {
+					req.DependsOn = append(slices.Clone(seat.Dependencies), req.DependsOn...)
+					explicit = true
+				}
+			}
+			req.ExplicitPlan = explicit
+			existing := g.lookupPlanStepForSpawn(req)
+			stepID := ""
+			if existing != nil {
+				stepID = existing.ID
+			} else if req.StepID != "" {
+				stepID = req.StepID
+			} else {
+				stepID = derivePlanStepID(req.Key)
+			}
+			for _, ref := range []string{stepID, req.Name, "key:" + req.Key} {
+				if previous, duplicate := batchByRef[ref]; duplicate && previous != i {
+					return ErrConflict
+				}
+				batchByRef[ref] = i
+			}
+			prepared[i] = preparedSpawn{req: req, stepID: stepID, existing: existing, explicit: explicit}
+		}
+		for i := range prepared {
+			item := &prepared[i]
+			req := item.req
+			if item.existing != nil && g.stepActive(item.existing) {
+				// Active steps may only be replayed with exactly the same inputs.
+				if len(req.DependsOn)+len(req.ReviewOf) > 0 {
+					// Resolve against current active steps, never an uncommitted alias.
+					item.deps, item.reviewOf = nil, nil
+					for _, ref := range req.DependsOn {
+						step, err := g.resolvePlanStepRef(ref)
+						if err != nil || step.ID == item.stepID {
+							return ErrConflict
+						}
+						if !slices.Contains(item.deps, step.ID) {
+							item.deps = append(item.deps, step.ID)
+						}
+					}
+					for _, ref := range req.ReviewOf {
+						step, err := g.resolvePlanStepRef(ref)
+						if err != nil || step.ID == item.stepID {
+							return ErrConflict
+						}
+						if !slices.Contains(item.reviewOf, step.ID) {
+							item.reviewOf = append(item.reviewOf, step.ID)
+						}
+						if !slices.Contains(item.deps, step.ID) {
+							item.deps = append(item.deps, step.ID)
+						}
+					}
+				} else {
+					item.deps = slices.Clone(item.existing.Dependencies)
+					item.reviewOf = slices.Clone(item.existing.ReviewOf)
+				}
+			} else {
+				item.explicit = req.ExplicitPlan || len(req.DependsOn) > 0 || len(req.ReviewOf) > 0
+				if item.explicit {
+					for _, ref := range req.DependsOn {
+						dep, err := g.resolveSpawnReference(ref, item.stepID, req.Name, prepared, batchByRef)
+						if err != nil || dep == item.stepID {
+							return ErrConflict
+						}
+						if !slices.Contains(item.deps, dep) {
+							item.deps = append(item.deps, dep)
+						}
+					}
+					for _, ref := range req.ReviewOf {
+						dep, err := g.resolveSpawnReference(ref, item.stepID, req.Name, prepared, batchByRef)
+						if err != nil || dep == item.stepID {
+							return ErrConflict
+						}
+						if !slices.Contains(item.reviewOf, dep) {
+							item.reviewOf = append(item.reviewOf, dep)
+						}
+						if !slices.Contains(item.deps, dep) {
+							item.deps = append(item.deps, dep)
+						}
+					}
+				} else {
+					item.legacyRuns = g.publishedInputs("")
+					runToStep := make(map[string]string, len(g.PlanSteps))
+					for id, step := range g.PlanSteps {
+						if step != nil && step.RunID != "" {
+							runToStep[step.RunID] = id
+						}
+					}
+					for _, runID := range item.legacyRuns {
+						if id := runToStep[runID]; id != "" && id != item.stepID && !slices.Contains(item.deps, id) {
+							item.deps = append(item.deps, id)
+						}
+					}
+				}
+			}
+			slices.Sort(item.deps)
+			slices.Sort(item.reviewOf)
+			item.duty = planDuty(req)
+			item.scope = g.planRequestScope(req)
+			item.fingerprint = g.planRequestFingerprint(req, item.deps, item.reviewOf)
+			if item.existing != nil {
+				if g.stepActive(item.existing) {
+					if item.existing.Fingerprint != item.fingerprint || item.existing.Duty != item.duty ||
+						!slices.Equal(item.existing.Dependencies, item.deps) || !slices.Equal(item.existing.ReviewOf, item.reviewOf) ||
+						item.existing.MemberID == "" || item.existing.RunID == "" ||
+						groupMemberByID(g, item.existing.MemberID) == nil {
+						return ErrConflict
+					}
+					item.reused = true
+					continue
+				}
+				if g.PlanRevision == 0 || (req.ExpectedPlanRevision != nil && *req.ExpectedPlanRevision != g.PlanRevision) ||
+					(req.ExpectedPlanRevision == nil && g.FixedTeam == nil) ||
+					item.existing.AgentID != req.AgentID || item.existing.Target != req.Target ||
+					item.existing.Duty != item.duty ||
+					item.existing.ScopeDigest != "" && item.existing.ScopeDigest != item.scope {
+					return ErrConflict
+				}
+			}
+			if g.FixedTeam == nil {
+				if g.PlanRevision > 0 && (req.ExpectedPlanRevision == nil || *req.ExpectedPlanRevision != g.PlanRevision) {
+					return ErrConflict
+				}
+				if g.PlanRevision == 0 && req.ExpectedPlanRevision != nil && *req.ExpectedPlanRevision != 0 {
+					return ErrConflict
+				}
+			}
+			if item.existing == nil && g.Requests[req.Key] != "" {
+				return ErrConflict
+			}
+			// A reused candidate is already in the durable graph. Build the
+			// candidate graph for new/reactivated steps and validate every edge.
+			candidate := &PlanStep{
+				ID: item.stepID, Key: req.Key, Name: req.Name, AgentID: req.AgentID, Target: req.Target,
+				Revision: g.PlanRevision, Explicit: item.explicit, Review: len(item.reviewOf) > 0,
+				Fingerprint: item.fingerprint, Duty: item.duty, ScopeDigest: item.scope,
+				Dependencies: slices.Clone(item.deps), ReviewOf: slices.Clone(item.reviewOf),
+			}
+			if item.existing != nil {
+				candidate.Key = item.existing.Key
+				candidate.MemberID = item.existing.MemberID
+				candidate.RunID = item.existing.RunID
+			}
+			item.candidate = candidate
+		}
+		graph := make(map[string]*PlanStep, len(g.PlanSteps)+len(requests))
+		for id, step := range g.PlanSteps {
+			if step != nil && g.stepActive(step) {
+				copyStep := *step
+				graph[id] = &copyStep
+			}
+		}
+		for i := range prepared {
+			if prepared[i].reused {
+				continue
+			}
+			if _, exists := graph[prepared[i].stepID]; exists {
+				return ErrConflict
+			}
+			graph[prepared[i].stepID] = prepared[i].candidate
+		}
+		if err := validatePlanGraph(graph, g.PlanRevision); err != nil {
+			return err
+		}
+
+		for i := range prepared {
+			item := &prepared[i]
+			req := item.req
+			if item.reused {
+				m := groupMemberByID(g, item.existing.MemberID)
+				if m == nil {
+					return ErrConflict
+				}
+				runs := current(m)
+				if runs == nil || runs.ID != item.existing.RunID {
+					return ErrConflict
+				}
+				receipts[i] = SpawnReceipt{
+					MemberID: m.ID, RunID: runs.ID, StepID: item.existing.ID,
+					TaskName: m.Name, Status: runs.displayStatus(), Reused: true,
+				}
+				continue
+			}
 			if req.Target.Kind != MemberLocal && (!r.IsLocal(g) || g.Rebinding || r.executor(req.Target.Kind) == nil) {
 				return ErrScope
 			}
-			if id := g.Requests[req.Key]; id != "" {
-				previous, err := member(g, id)
-				if err != nil || previous.ID != id || previous.Name != req.Name || previous.AgentID != req.AgentID ||
-					previous.Target != req.Target || (req.Target.Kind != MemberLocal && (previous.ConfigJSON != req.Config ||
-					len(previous.Runs) == 0 || previous.Runs[0].Query != req.Query)) {
-					return ErrConflict
-				}
-				ids[i] = id
-				continue
+			if item.existing == nil && len(g.PlanSteps) >= maxPlanSteps {
+				return ErrHistoryLimit
 			}
 			if err := r.admission(g); err != nil {
 				return err
 			}
-			if g.PlanRevision > 0 {
-				return ErrConflict
-			} // A narrowing control cannot authorize a fresh delegation.
 			if g.Config != nil && len(g.Config.Members) > 0 {
 				profile := g.profile(req.Name)
 				if profile.Name != req.Name || profile.AgentID != req.AgentID {
 					return ErrScope
 				}
 			}
-			if currentTurnMemberCount(g) >= types.MaxCollaborationMembers {
-				if g.RootBudget != nil {
-					return ErrBudgetExceeded
-				}
-				return errors.New("maximum 16 child agents per task")
-			}
-			if _, err := member(g, req.Name); err == nil {
-				return errors.New("task name already exists")
-			}
-			if len(g.Requests) >= 512 {
+			_, keyExists := g.Requests[req.Key]
+			if !keyExists && len(g.Requests) >= 512 {
 				return errors.New("message budget exhausted")
 			}
 			if err := reserveInput(g, len(req.Query)+len(req.Config)); err != nil {
@@ -188,29 +416,137 @@ func (r *Runtime) SpawnBatch(ctx context.Context, s Scope, requests []SpawnReque
 			if err := g.reserveTasks(1); err != nil {
 				return err
 			}
-			ids[i] = uuid.NewString()
-			g.Members = append(g.Members, &Member{
-				ID: ids[i], Name: req.Name, AgentID: req.AgentID, SessionID: uuid.NewString(), Target: req.Target,
-				ConfigJSON: req.Config, Runs: []*Run{{ID: uuid.NewString(), State: "queued", Query: req.Query}},
+			var m *Member
+			var run *Run
+			step := item.candidate
+			if item.existing != nil {
+				m = groupMemberByID(g, item.existing.MemberID)
+				if m == nil || active(current(m)) || m.Inherited {
+					return ErrConflict
+				}
+				step.Name = m.Name
+				m.AgentID, m.Target, m.ConfigJSON = req.AgentID, req.Target, req.Config
+				run = &Run{
+					ID: uuid.NewString(), State: "queued", Query: req.Query,
+					StepID: step.ID, AcceptedPlanRevision: g.PlanRevision,
+				}
+				if !item.explicit {
+					run.InputRuns = slices.Clone(item.legacyRuns)
+				}
+				m.Runs = append(m.Runs, run)
+				m.inheritClock(run)
+				step.Key = item.existing.Key
+				if step.Key == "" {
+					step.Key = req.Key
+				}
+			} else {
+				if currentTurnMemberCount(g) >= types.MaxCollaborationMembers {
+					if g.RootBudget != nil {
+						return ErrBudgetExceeded
+					}
+					return errors.New("maximum 16 child agents per task")
+				}
+				if _, err := member(g, req.Name); err == nil {
+					return errors.New("task name already exists")
+				}
+				m = &Member{
+					ID: uuid.NewString(), Name: req.Name, AgentID: req.AgentID, SessionID: uuid.NewString(),
+					Target: req.Target, ConfigJSON: req.Config,
+				}
+				run = &Run{
+					ID: uuid.NewString(), State: "queued", Query: req.Query,
+					StepID: step.ID, AcceptedPlanRevision: g.PlanRevision,
+				}
+				if !item.explicit {
+					run.InputRuns = slices.Clone(item.legacyRuns)
+				}
+				m.Runs = []*Run{run}
+				g.Members = append(g.Members, m)
+			}
+			step.MemberID, step.RunID = m.ID, run.ID
+			step.Revision = g.PlanRevision
+			if g.PlanSteps == nil {
+				g.PlanSteps = make(map[string]*PlanStep)
+			}
+			g.PlanSteps[step.ID] = step
+			if g.Requests == nil {
+				g.Requests = make(map[string]string)
+			}
+			g.Requests[req.Key] = m.ID
+			if g.RequestSignatures == nil {
+				g.RequestSignatures = make(map[string]string)
+			}
+			g.RequestSignatures[req.Key] = goalDigest([]any{
+				"spawn", req.Key, req.Name, req.AgentID, req.Target,
+				g.effectivePlanConfig(req.Name, req.Config), req.Query, item.duty, item.deps, item.reviewOf,
 			})
-			current(g.Members[len(g.Members)-1]).InputRuns = g.publishedInputs("")
-			g.Requests[req.Key] = ids[i]
+			if g.PlanRevision > 0 {
+				if g.Goals == nil {
+					return ErrConflict
+				}
+				if g.Goals.Keep == nil {
+					g.Goals.Keep = make(map[string]retainedRun)
+				}
+				g.Goals.Keep[m.ID] = retainedRun{RunID: run.ID, Input: g.inputDigest(m, run)}
+			}
+			receipts[i] = SpawnReceipt{
+				MemberID: m.ID, RunID: run.ID, StepID: step.ID,
+				TaskName: m.Name, Status: run.displayStatus(),
+			}
+		}
+		// Bind exact prerequisite runs after the whole batch exists so a
+		// reviewer may legally depend on a sibling admitted later in the batch.
+		for i := range prepared {
+			item := &prepared[i]
+			if item.reused || !item.explicit || len(item.deps) == 0 {
+				continue
+			}
+			step := g.PlanSteps[item.stepID]
+			m := groupMemberByID(g, step.MemberID)
+			if m == nil {
+				return ErrConflict
+			}
+			run := current(m)
+			if run == nil {
+				return ErrConflict
+			}
+			if inputs, state := g.evaluatePlanStep(step); state == stepReady {
+				if !g.bindPlanInputs(step, m, run, inputs) {
+					return ErrConflict
+				}
+			}
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return ids, nil
+	return receipts, nil
 }
 
-// Send queues guidance or creates a follow-up turn for an idle child.
+// SendRequest is one idempotent message or follow-up command. When
+// ExpectedPlanRevision is supplied, a stale model round cannot mutate a newer
+// plan revision.
+type SendRequest struct {
+	Key, Target, Query, Expected string
+	Followup                     bool
+	ExpectedPlanRevision         *int64
+}
+
+// Send queues guidance or creates a follow-up turn for an idle child. It keeps
+// the legacy rule that a revised plan cannot receive a new unversioned command.
 func (r *Runtime) Send(
 	ctx context.Context,
 	s Scope,
 	key, target, query, expected string,
 	followup bool,
 ) (string, error) {
+	return r.SendPlan(ctx, s, SendRequest{Key: key, Target: target, Query: query, Expected: expected, Followup: followup})
+}
+
+// SendPlan is the plan-revision-aware Send used by collaboration tools.
+func (r *Runtime) SendPlan(ctx context.Context, s Scope, req SendRequest) (string, error) {
+	key, target, query, expected, followup := req.Key, req.Target, req.Query, req.Expected, req.Followup
 	if key == "" || len(key) > 512 || strings.TrimSpace(query) == "" || len(query) > 16000 {
 		return "", errors.New("message is empty or too large")
 	}
@@ -224,8 +560,18 @@ func (r *Runtime) Send(
 		if err := g.guardFixedFollowup(ctx, key, target, expected, query, followup); err != nil {
 			return err
 		}
-		if v := g.Requests[key]; v != "" {
-			id = v
+		signature := goalDigest([]any{"send", g.PlanRevision, target, query, expected, followup})
+		if previous := g.Requests[key]; previous != "" {
+			if stored, ok := g.RequestSignatures[key]; ok {
+				if stored != signature {
+					return ErrConflict
+				}
+				id = previous
+				return nil
+			}
+			// Legacy aggregates did not store command signatures. Preserve
+			// their idempotent replay behavior and treat new requests strictly.
+			id = previous
 			return nil
 		}
 		if err := r.admission(g); err != nil {
@@ -244,7 +590,22 @@ func (r *Runtime) Send(
 		if expected != "" && expected != run.ID {
 			return ErrConflict
 		}
-		if g.PlanRevision > 0 {
+		if g.FixedTeam == nil {
+			if req.ExpectedPlanRevision == nil {
+				if g.PlanRevision > 0 {
+					return ErrConflict
+				}
+			} else if *req.ExpectedPlanRevision != g.PlanRevision {
+				return ErrConflict
+			}
+		} else if req.ExpectedPlanRevision != nil && *req.ExpectedPlanRevision != g.PlanRevision {
+			return ErrConflict
+		}
+		step := g.planStepForRun(m, run)
+		if g.PlanRevision > 0 && !g.AcceptsRun(m.ID, run.ID) {
+			return ErrConflict
+		}
+		if step != nil && !g.stepActive(step) {
 			return ErrConflict
 		}
 		if run.State == "needs_attention" || run.State == "taken_over" ||
@@ -256,6 +617,14 @@ func (r *Runtime) Send(
 		}
 		if run.CancelRequested && active(run) {
 			return errors.New("child is stopping; wait for its terminal state")
+		}
+		if followup && !active(run) && step != nil {
+			if g.stepHasActiveDependents(step.ID) {
+				return ErrConflict
+			}
+			if (step.Explicit || step.Review) && len(step.Dependencies) > 0 && !g.planStepInputsCurrent(step, m, run) {
+				return ErrConflict
+			}
 		}
 		if len(m.Mail) >= 64 || len(g.Requests) >= 512 {
 			return errors.New("message budget exhausted")
@@ -279,9 +648,25 @@ func (r *Runtime) Send(
 				return errors.New("maximum 16 child agents per task")
 			}
 			m.Inherited = false
-			nextRun := &Run{ID: id, State: "queued", Query: query, PreviousRemote: run.Remote}
+			nextRun := &Run{ID: id, State: "queued", Query: query, PreviousRemote: run.Remote, AcceptedPlanRevision: g.PlanRevision}
+			keepInputs := false
+			if step != nil {
+				nextRun.StepID = step.ID
+				keepInputs = len(step.Inputs) > 0 && g.planStepInputsCurrent(step, m, run)
+				if keepInputs {
+					nextRun.InputRuns = slices.Clone(run.InputRuns)
+				}
+			}
 			m.Runs = append(m.Runs, nextRun)
 			m.inheritClock(nextRun)
+			if step != nil {
+				step.RunID = nextRun.ID
+				step.MemberID = m.ID
+				if len(step.Inputs) > 0 && !keepInputs {
+					step.Inputs = nil
+				}
+			}
+			g.replacePlanKeep(m, nextRun)
 		} else {
 			g.NextSequence++
 			kind := "message"
@@ -292,12 +677,21 @@ func (r *Runtime) Send(
 			id = run.ID
 		}
 		next := current(m)
-		for _, input := range g.publishedInputs(next.ID) {
-			if !slices.Contains(next.InputRuns, input) {
-				next.InputRuns = append(next.InputRuns, input)
+		if step == nil || !step.Explicit {
+			for _, input := range g.publishedInputs(next.ID) {
+				if !slices.Contains(next.InputRuns, input) {
+					next.InputRuns = append(next.InputRuns, input)
+				}
 			}
 		}
+		if g.Requests == nil {
+			g.Requests = make(map[string]string)
+		}
 		g.Requests[key] = id
+		if g.RequestSignatures == nil {
+			g.RequestSignatures = make(map[string]string)
+		}
+		g.RequestSignatures[key] = signature
 		return nil
 	})
 	return id, err
@@ -331,6 +725,9 @@ func (r *Runtime) Interrupt(ctx context.Context, s Scope, target, expected strin
 			run.State = "interrupted"
 			run.PendingRemote = nil
 			publish(g, m, run)
+			if run.StepID != "" && g.Status == "active" {
+				g.failPlanDependents(run.StepID, time.Now())
+			}
 		}
 		return nil
 	})
@@ -856,6 +1253,9 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 				if v.State == "running" || v.DrainingOwner != "" {
 					running++
 				}
+				if !active(v) && v.StepID != "" && v.State != "succeeded" && g.Status == "active" {
+					g.failPlanDependents(v.StepID, now)
+				}
 			}
 			for _, m := range g.Members {
 				v := current(m)
@@ -872,6 +1272,13 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 					v.Lease = now.Add(r.Lease)
 					lookups = append(lookups, remoteWork(g, m, v))
 				}
+				if (v.State == "running" || v.State == "waiting") && v.StepID != "" {
+					if step := g.PlanSteps[v.StepID]; step == nil || (step.Explicit || step.Review) && !g.planStepAcceptable(step, m, v) {
+						v.CancelRequested = true
+						v.PendingRemote = nil
+						v.Paused = false
+					}
+				}
 				if v.State != "queued" {
 					continue
 				}
@@ -882,6 +1289,37 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 				}
 				if g.ExecutionPolicy != nil && (g.ParentOwner == "" || (!now.Before(g.ParentLease) && g.ParentWait == nil)) {
 					continue
+				}
+				if v.StepID != "" {
+					step := g.PlanSteps[v.StepID]
+					if step == nil || !g.stepActive(step) {
+						v.CancelRequested = true
+						v.State = "cancelled"
+						m.closeLogicalClock("cancelled", now)
+						publish(g, m, v)
+						continue
+					}
+					if (step.Explicit || step.Review) && len(step.Dependencies) > 0 {
+						inputs, state := g.evaluatePlanStep(step)
+						switch state {
+						case stepPending:
+							continue
+						case stepInvalid:
+							v.CancelRequested = true
+							v.State = "cancelled"
+							m.closeLogicalClock("cancelled", now)
+							publish(g, m, v)
+							continue
+						case stepReady:
+							if !g.bindPlanInputs(step, m, v, inputs) {
+								v.CancelRequested = true
+								v.State = "cancelled"
+								m.closeLogicalClock("cancelled", now)
+								publish(g, m, v)
+								continue
+							}
+						}
+					}
 				}
 				if v.Paused || running >= r.groupLimit(g) || r.admission(g) != nil {
 					continue
@@ -1090,7 +1528,11 @@ func (r *Runtime) commitResult(ctx context.Context, w Work, result Result, err e
 			cancelGroup(g)
 		}
 		if m.Target.Kind != MemberLocal {
-			return applyDispatch(g, m, v, result, err, now)
+			dispatchErr := applyDispatch(g, m, v, result, err, now)
+			if dispatchErr == nil && !active(v) && v.State != "succeeded" && v.StepID != "" && g.Status == "active" {
+				g.failPlanDependents(v.StepID, now)
+			}
+			return dispatchErr
 		}
 		if result.Usage == nil && v.Result.Usage != nil {
 			// A failed continuation can end before the model reports its
@@ -1102,6 +1544,9 @@ func (r *Runtime) commitResult(ctx context.Context, w Work, result Result, err e
 				v.RetrySafe = retrySafe && len(m.Mail) == 0
 				v.Result = result
 				timeoutRun(g, m, v, now)
+				if v.StepID != "" {
+					g.failPlanDependents(v.StepID, now)
+				}
 				return nil
 			}
 			if v.Paused {
@@ -1157,8 +1602,19 @@ func (r *Runtime) commitResult(ctx context.Context, w Work, result Result, err e
 				v.State = "cancelled"
 			}
 		}
+		if v.State == "succeeded" && v.StepID != "" && !g.planStepAcceptable(g.PlanSteps[v.StepID], m, v) {
+			v.CancelRequested = true
+			v.State = "interrupted"
+			v.Result = Result{
+				MessageID: result.MessageID, ConsumedSequence: result.ConsumedSequence,
+				ModelID: result.ModelID, Usage: result.Usage,
+			}
+		}
 		m.closeLogicalClock(v.State, now)
 		publish(g, m, v)
+		if v.StepID != "" && v.State != "succeeded" && g.Status == "active" {
+			g.failPlanDependents(v.StepID, now)
+		}
 		// The published event is the only reader of the answer; the complete text
 		// also stays in the child conversation. Do not store it twice.
 		v.Result.Answer = ""
@@ -1171,9 +1627,17 @@ func (r *Runtime) commitResult(ctx context.Context, w Work, result Result, err e
 			}
 		}
 		if len(followups) > 0 && v.State != "needs_attention" && v.State != "cancelled" && g.Status == "active" && !v.CancelRequested && (g.RootBudget != nil || len(m.Runs) < 8) {
-			nextRun := &Run{ID: uuid.NewString(), State: "queued", Query: strings.Join(followups, "\n\n"), InputRuns: v.InputRuns}
+			nextRun := &Run{
+				ID: uuid.NewString(), State: "queued", Query: strings.Join(followups, "\n\n"),
+				InputRuns: v.InputRuns, StepID: v.StepID, AcceptedPlanRevision: g.PlanRevision,
+			}
 			m.Runs = append(m.Runs, nextRun)
 			m.inheritClock(nextRun)
+			if step := g.PlanSteps[nextRun.StepID]; step != nil {
+				step.RunID = nextRun.ID
+				step.MemberID = m.ID
+			}
+			g.replacePlanKeep(m, nextRun)
 		}
 		// Plain messages remain available to subsequent turns. Followup messages
 		// have now been converted into work and must not create another turn.
@@ -1235,6 +1699,12 @@ func (r *Runtime) ownedMember(g *Group, w Work) (*Member, error) {
 		v == nil || v.State != "running" || v.Owner == "" ||
 		v.CancelRequested || v.ID != w.Run.ID || v.Owner != w.Run.Owner || !now.Before(v.Lease) || m.expired(v, now) {
 		return nil, ErrConflict
+	}
+	if v.StepID != "" {
+		step := g.PlanSteps[v.StepID]
+		if step == nil || !g.planStepAcceptable(step, m, v) {
+			return nil, ErrConflict
+		}
 	}
 	return m, nil
 }

@@ -145,6 +145,10 @@ func (r *Runtime) control(ctx context.Context, s Scope, taskID, runID, action, c
 			!slices.Contains(g.actions(m, v), action) {
 			return ErrConflict
 		}
+		step := g.planStepForRun(m, v)
+		if step != nil && (action == "retry" || action == "takeover") && g.stepHasActiveDependents(step.ID) {
+			return ErrConflict
+		}
 		switch action {
 		case "pause", "resume":
 			v.Paused = action == "pause"
@@ -164,18 +168,30 @@ func (r *Runtime) control(ctx context.Context, s Scope, taskID, runID, action, c
 			if err := reserveInput(g, len(v.Query)); err != nil {
 				return ErrHistoryLimit
 			}
-			nextRun := &Run{ID: uuid.NewString(), State: "queued", Query: v.Query, InputRuns: v.InputRuns}
+			nextRun := &Run{
+				ID: uuid.NewString(), State: "queued", Query: v.Query, InputRuns: v.InputRuns,
+				StepID: v.StepID, AcceptedPlanRevision: g.PlanRevision,
+			}
 			m.Runs = append(m.Runs, nextRun)
 			m.inheritClock(nextRun)
+			if step != nil {
+				step.RunID = nextRun.ID
+				g.replacePlanKeep(m, nextRun)
+			}
 		case "takeover":
 			if err := reserveInput(g, len(content)); err != nil {
 				return ErrHistoryLimit
 			}
 			if !active(v) {
 				// Keep the original terminal run and event immutable.
-				v = &Run{ID: uuid.NewString()}
+				next := &Run{ID: uuid.NewString(), StepID: v.StepID, AcceptedPlanRevision: g.PlanRevision}
+				v = next
 				m.Runs = append(m.Runs, v)
 				m.inheritClock(v)
+				if step != nil {
+					step.RunID = v.ID
+					g.replacePlanKeep(m, v)
+				}
 			} else {
 				if v.State == "running" {
 					v.DrainingOwner = v.Owner
@@ -211,6 +227,10 @@ func (g *Group) actions(m *Member, v *Run) []string {
 	if g.PlanRevision > 0 && (!g.AcceptsRun(m.ID, v.ID) || !active(v)) {
 		return out
 	}
+	consumed := false
+	if step := g.planStepForRun(m, v); step != nil {
+		consumed = g.stepHasActiveDependents(step.ID)
+	}
 	switch v.State {
 	case "waiting":
 		if v.Remote == nil {
@@ -235,6 +255,9 @@ func (g *Group) actions(m *Member, v *Run) []string {
 		if m.Target.Kind != MemberLocal {
 			return out
 		}
+		if consumed {
+			return out
+		}
 		if (g.RootBudget == nil && len(m.Runs) >= 8) || (g.RootBudget != nil && g.RootBudget.Used >= types.MaxCollaborationMembers) ||
 			(g.FixedTeam != nil && g.FixedTeam.SharedBudget && g.FixedTeam.Used >= FixedTeamTaskLimit) {
 			return out
@@ -250,7 +273,7 @@ func (g *Group) actions(m *Member, v *Run) []string {
 	default:
 		return out
 	}
-	if g.InputBytes < 512<<10 {
+	if !consumed && g.InputBytes < 512<<10 {
 		out = append(out, "takeover")
 	}
 	return out

@@ -125,6 +125,20 @@ func (m *memberDelegate) schema() json.RawMessage {
 		if m.local && !m.fixedRoster {
 			fields["agent_id"] = map[string]any{"type": "string", "maxLength": 64, "description": "仅可在启动单个内部任务时指定。"}
 		}
+		if m.local {
+			fields["step_id"] = map[string]any{
+				"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$",
+				"description": "可选稳定逻辑步骤 ID。跨轮次重复派发沿用同一 ID；同 ID 不同职责、输入或范围会冲突。",
+			}
+			fields["depends_on"] = map[string]any{
+				"type": "array", "maxItems": 32, "items": map[string]any{"type": "string", "minLength": 1, "maxLength": 512},
+				"description": "必要前置步骤 ID 或任务名。所有输入成功后才启动；失败、取消、超时或替换时不启动。",
+			}
+			fields["review_of"] = map[string]any{
+				"type": "array", "maxItems": 32, "items": map[string]any{"type": "string", "minLength": 1, "maxLength": 512},
+				"description": "独立复核所需的输入步骤。复核与负责人汇总分开，旧输入上的复核不能进入新稿。",
+			}
+		}
 		batch := map[string]any{
 			"type": "array", "minItems": 1, "maxItems": limit,
 			"items": map[string]any{"type": "object", "properties": fields, "required": required, "additionalProperties": false},
@@ -166,11 +180,14 @@ type memberOperation struct {
 	Offset      *int   `json:"offset,omitempty"`
 	Action      string `json:"action,omitempty"`
 	Assignments []struct {
-		Ref      string `json:"ref"`
-		AgentID  string `json:"agent_id,omitempty"`
-		Question string `json:"question"`
-		Intent   string `json:"intent,omitempty"`
-		Continue bool   `json:"continue_topic,omitempty"`
+		Ref       string   `json:"ref"`
+		AgentID   string   `json:"agent_id,omitempty"`
+		Question  string   `json:"question"`
+		Intent    string   `json:"intent,omitempty"`
+		Continue  bool     `json:"continue_topic,omitempty"`
+		StepID    string   `json:"step_id,omitempty"`
+		DependsOn []string `json:"depends_on,omitempty"`
+		ReviewOf  []string `json:"review_of,omitempty"`
 	} `json:"assignments,omitempty"`
 	Target   string   `json:"target,omitempty"`
 	Message  string   `json:"message,omitempty"`
@@ -300,7 +317,7 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 					return bad()
 				}
 				if op.Action == "followup" || a.Continue {
-					if a.AgentID != "" {
+					if a.AgentID != "" || a.StepID != "" || len(a.DependsOn) > 0 || len(a.ReviewOf) > 0 {
 						return bad()
 					}
 					return call("followup_task", map[string]string{"target": name, "message": a.Question, "expected_run_id": op.Expected})
@@ -308,13 +325,24 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 				if op.Expected != "" || len(a.AgentID) > 64 || (m.fixedRoster && a.AgentID != "") {
 					return bad()
 				}
-				res, err := call("spawn_agent", map[string]string{"task_name": name, "message": a.Question, "agent_id": a.AgentID})
+				input := map[string]any{"task_name": name, "message": a.Question, "agent_id": a.AgentID}
+				if a.StepID != "" {
+					input["step_id"] = a.StepID
+				}
+				if len(a.DependsOn) > 0 {
+					input["depends_on"] = a.DependsOn
+				}
+				if len(a.ReviewOf) > 0 {
+					input["review_of"] = a.ReviewOf
+				}
+				res, err := call("spawn_agent", input)
 				if len(cards) > 0 && a.AgentID != "" && err == nil && res != nil && res.Data["code"] == "denied" && res.Data["dispatch"] == "none" {
 					return memberFailure("denied", "none", "内部模板未获授权。外部名片不属于内部模板，list 的 external_members 单独列出本轮外部能力。不得绕过授权。"), nil
 				}
 				return res, err
 			}
-			if a.AgentID != "" || strings.TrimSpace(a.Ref) == "" || (a.Intent != "" && a.Intent != "request" && a.Intent != "consult") ||
+			if a.AgentID != "" || a.StepID != "" || len(a.DependsOn) > 0 || len(a.ReviewOf) > 0 ||
+				strings.TrimSpace(a.Ref) == "" || (a.Intent != "" && a.Intent != "request" && a.Intent != "consult") ||
 				(a.Continue && len(op.Assignments) > 1) {
 				return bad()
 			}

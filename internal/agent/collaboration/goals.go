@@ -27,7 +27,11 @@ type GoalRevision struct {
 	Expected  int64    `json:"expected"`
 	Goal      string   `json:"goal"`
 	Keep      []RunRef `json:"keep"`
-	NoFiles   bool     `json:"no_files"`
+	// Affected names changed step ids, task names or stored keys. The runtime
+	// retains every valid unrelated step and invalidates only this set plus all
+	// transitive dependents.
+	Affected []string `json:"affected,omitempty"`
+	NoFiles  bool     `json:"no_files"`
 }
 
 // GoalPlan shares the aggregate CAS with dispatch, prompt and completion.
@@ -103,7 +107,12 @@ func (g *Group) AcceptsRun(taskID, runID string) bool {
 	}
 	if keep.Terminal != "" {
 		_, fingerprint, ok := g.terminalEvidence(m, v)
-		return ok && keep.Terminal == fingerprint
+		if !ok || keep.Terminal != fingerprint {
+			return false
+		}
+	}
+	if step := g.planStepForRun(m, v); step != nil {
+		return g.planStepAcceptable(step, m, v)
 	}
 	return true
 }
@@ -196,8 +205,21 @@ func (g *Group) retain(refs []RunRef, now time.Time) (map[string]retainedRun, []
 			continue
 		}
 		v := current(m)
-		dependencies[v.ID] = v.InputRuns
-		for _, id := range v.InputRuns {
+		deps := append([]string(nil), v.InputRuns...)
+		if step := g.planStepForRun(m, v); step != nil && step.Explicit {
+			for _, depID := range step.Dependencies {
+				dep := g.PlanSteps[depID]
+				if dep == nil || !g.stepActive(dep) || dep.MemberID == "" || dep.RunID == "" {
+					return nil, nil, ErrConflict
+				}
+				if dep.ID == step.ID {
+					return nil, nil, ErrConflict
+				}
+				deps = append(deps, dep.RunID)
+			}
+		}
+		dependencies[v.ID] = deps
+		for _, id := range deps {
 			if !selected[id] {
 				return nil, nil, ErrConflict
 			}
@@ -235,7 +257,10 @@ func (g *Group) retain(refs []RunRef, now time.Time) (map[string]retainedRun, []
 // Never call a remote cancel from a retried Store.Change callback.
 func (r *Runtime) ReviseGoals(ctx context.Context, s Scope, cmd GoalRevision) error {
 	if strings.TrimSpace(cmd.RequestID) == "" || len(cmd.RequestID) > 512 || !validContent(cmd.Goal) ||
-		cmd.Expected < 0 || len(cmd.Keep) > types.MaxCollaborationMembers {
+		cmd.Expected < 0 || len(cmd.Keep) > types.MaxCollaborationMembers || len(cmd.Affected) > maxPlanSteps {
+		return ErrInvalidControl
+	}
+	if len(cmd.Affected) > 0 && len(cmd.Keep) > 0 {
 		return ErrInvalidControl
 	}
 	key, digest := goalDigest(cmd.RequestID), goalDigest(cmd)
@@ -269,7 +294,16 @@ func (r *Runtime) ReviseGoals(ctx context.Context, s Scope, cmd GoalRevision) er
 		if len(p.Changes) >= 32 {
 			return ErrHistoryLimit
 		}
-		kept, names, err := g.retain(cmd.Keep, now)
+		g.materializeLegacyPlan()
+		keepRefs := cmd.Keep
+		var keepErr error
+		if len(cmd.Affected) > 0 {
+			keepRefs, keepErr = g.affectedKeepRefs(cmd.Affected)
+			if keepErr != nil {
+				return keepErr
+			}
+		}
+		kept, names, err := g.retain(keepRefs, now)
 		if err != nil {
 			return err
 		}
@@ -280,8 +314,9 @@ func (r *Runtime) ReviseGoals(ctx context.Context, s Scope, cmd GoalRevision) er
 			p.Changes = make(map[string]string)
 		}
 		p.Changes[key] = digest
+		nextRevision := g.PlanRevision + 1
 		p.Keep, p.Goal, p.NoFiles = kept, cmd.Goal, p.NoFiles || cmd.NoFiles
-		g.PlanRevision++
+		g.PlanRevision = nextRevision
 		for _, m := range g.Members {
 			v := current(m)
 			if m.Inherited || v == nil || v.Inherited || v.CancelRequested {
@@ -289,7 +324,11 @@ func (r *Runtime) ReviseGoals(ctx context.Context, s Scope, cmd GoalRevision) er
 			}
 			v.ControlVersion++
 			if _, ok := kept[m.ID]; ok {
-				v.AcceptedPlanRevision = g.PlanRevision
+				v.AcceptedPlanRevision = nextRevision
+				if step := g.planStepForRun(m, v); step != nil {
+					step.Revision = nextRevision
+					step.MemberID, step.RunID = m.ID, v.ID
+				}
 				continue
 			}
 			if active(v) && v.Remote != nil && v.Remote.Receipt != "" {
@@ -308,6 +347,9 @@ func (r *Runtime) ReviseGoals(ctx context.Context, s Scope, cmd GoalRevision) er
 		g.NextSequence++
 		p.Sequence = g.NextSequence
 		instruction := fmt.Sprintf("Goal revision %d replaces prior instructions. Only use these retained child results: %q. Discard all other results. Do not repeat previous actions.", g.PlanRevision, names)
+		if len(cmd.Affected) > 0 {
+			instruction = fmt.Sprintf("Goal revision %d replaces prior instructions. Retain only these valid results: %q. Discard all other results and recompute only the affected dependent steps.", g.PlanRevision, names)
+		}
 		if p.NoFiles {
 			instruction += " Reply in text only. Do not attach files."
 		}

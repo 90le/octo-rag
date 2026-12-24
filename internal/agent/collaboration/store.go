@@ -96,6 +96,9 @@ type Group struct {
 	ParentOwner     string
 	ParentLease     time.Time
 	ParentWait      *ParentWait
+	// PlanSteps is the logical work graph. Legacy aggregates omit it and are
+	// upgraded lazily on their next plan or dispatch mutation.
+	PlanSteps map[string]*PlanStep `json:"plan_steps,omitempty"`
 	// ParentClosePending keeps interrupted/expired parents recoverable until their transcript and stream are closed.
 	ParentClosePending    bool
 	ParentCancelRequested bool
@@ -106,6 +109,7 @@ type Group struct {
 	Members               []*Member
 	Events                []Event
 	Requests              map[string]string
+	RequestSignatures     map[string]string `json:"request_signatures,omitempty"`
 	NextSequence          int64
 	Deadline              time.Time
 	// The roster is immutable after first admission. Limits may only decrease.
@@ -196,6 +200,7 @@ type Run struct {
 	// RetrySafe is affirmative evidence from a known executor outcome. Older
 	// aggregates, lost leases and unfinished approvals never opt into retry.
 	RetrySafe            bool             `json:"retry_safe,omitempty"`
+	StepID               string           `json:"step_id,omitempty"`
 	Remote               *ExecutionHandle `json:"remote,omitempty"`
 	PreviousRemote       *ExecutionHandle `json:"previous_remote,omitempty"`
 	PendingRemote        *remoteEnvelope  `json:"pending_remote,omitempty"`
