@@ -552,6 +552,7 @@ func TestThreeTurnInheritedSourceProofIsRevalidated(t *testing.T) {
 func TestUnprovableOrTamperedHistoricalProofFailsClosed(t *testing.T) {
 	t.Run("legacy answer without proof", func(t *testing.T) {
 		ctx, h, _ := historyEvidenceFixture()
+		ctx = types.WithCollaborationQuery(ctx, "new unrelated question")
 		rows := storedTurns(2)
 		rows[2].Content = "legacy question whose derived answer has no proof"
 		rows[3].Content = "legacy round two derived answer"
@@ -564,6 +565,7 @@ func TestUnprovableOrTamperedHistoricalProofFailsClosed(t *testing.T) {
 	})
 	t.Run("tampered persisted sources", func(t *testing.T) {
 		ctx, h, ref := historyEvidenceFixture()
+		ctx = types.WithCollaborationQuery(ctx, "new unrelated question")
 		source, ok := agent.ResumeSourceFromReference(ref)
 		require.True(t, ok)
 		message := &types.Message{
@@ -599,6 +601,57 @@ func TestUnprovableOrTamperedHistoricalProofFailsClosed(t *testing.T) {
 		require.NoError(t, err)
 		require.Contains(t, contents(loaded), "new plain answer with no knowledge sources")
 		require.Empty(t, h.loadedHistorySources(loaded))
+	})
+}
+
+func TestLegacyClosedHistoryRetainsOnlyQuestionForExplicitRetry(t *testing.T) {
+	rowsFor := func() []*types.Message {
+		return []*types.Message{
+			{
+				ID: "u1", RequestID: "r1", Role: "user", Content: "legacy retry question",
+				IsCompleted: true, CreatedAt: historyBase,
+				Attachments: types.MessageAttachments{{
+					ID: "legacy-doc", FileName: "report.pdf", ContentMode: types.AttachmentContentModeFull,
+					Content: "SECRET_ATTACHMENT_BODY",
+				}},
+			},
+			{
+				ID: "a1", RequestID: "r1", Role: "assistant", Content: "legacy derived secret answer",
+				IsCompleted: true, CreatedAt: historyBase.Add(time.Second),
+				AgentSteps: types.AgentSteps{{ToolCalls: []types.ToolCall{{
+					Name: tools.ToolSearchKnowledge, Result: &types.ToolResult{Success: true, Output: "SECRET_TOOL_OUTPUT"},
+				}}}},
+			},
+		}
+	}
+	t.Run("ordinary request omits the legacy turn", func(t *testing.T) {
+		ctx, h, _ := historyEvidenceFixture()
+		ctx = types.WithCollaborationQuery(ctx, "new unrelated question")
+		h.MessageRepository = &historyRepo{rows: rowsFor()}
+		loaded, _, err := LoadAgentHistory(ctx, h, "session", 10000, true)
+		require.NoError(t, err)
+		require.Empty(t, contents(loaded))
+		require.Empty(t, h.loadedHistorySources(loaded))
+	})
+	t.Run("explicit retry keeps question and attachment reference only", func(t *testing.T) {
+		ctx, h, _ := historyEvidenceFixture()
+		ctx = types.WithCollaborationQuery(ctx, "请重试上一个问题")
+		rows := rowsFor()
+		h.MessageRepository = &historyRepo{rows: rows}
+		loaded, _, err := LoadAgentHistory(ctx, h, "session", 10000, true)
+		require.NoError(t, err)
+		require.Len(t, loaded, 2)
+		require.Contains(t, loaded[0].Content, "legacy retry question")
+		require.Contains(t, loaded[0].Content, types.AttachmentPath("legacy-doc"))
+		require.Contains(t, loaded[0].Content, "report.pdf")
+		require.Equal(t, historicalClosedTurn, loaded[1].Content)
+		joined := strings.Join(contents(loaded), "\n")
+		require.NotContains(t, joined, "legacy derived secret answer")
+		require.NotContains(t, joined, "SECRET_ATTACHMENT_BODY")
+		require.NotContains(t, joined, "SECRET_TOOL_OUTPUT")
+		require.Empty(t, h.loadedHistorySources(loaded))
+		require.Nil(t, rows[1].ExecutionContext.ResultSourceProof,
+			"loading legacy history must never manufacture a source proof")
 	})
 }
 

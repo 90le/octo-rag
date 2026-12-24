@@ -43,6 +43,12 @@ func (h *agentHistoryEvidence) recordHistorySources(messageID string, sources []
 	h.historySrc[messageID] = append([]types.ResumeSource(nil), sources...)
 }
 
+func (h *agentHistoryEvidence) clearHistorySources(messageID string) {
+	h.historyMu.Lock()
+	defer h.historyMu.Unlock()
+	delete(h.historySrc, messageID)
+}
+
 // loadedHistorySources returns only sources belonging to turns that actually
 // survived session loading, checkpointing and token-budget trimming.
 func (h *agentHistoryEvidence) loadedHistorySources(messages []chat.Message) []types.ResumeSource {
@@ -324,14 +330,22 @@ func (h *agentHistoryEvidence) ListMessagesBySessionBeforeCursorForLLM(
 		}
 		// Keep the cursor and page size intact. A persisted proof or verified
 		// citation set covers the replayed answer; unprovable history is
-		// omitted rather than treated as a source-free plain message.
+		// closed rather than treated as a source-free plain message. The
+		// history policy omits the closed turn for an ordinary request and
+		// retains only the user question plus a fixed closure notice for an
+		// explicit retry. Original content, references, steps and proof never
+		// enter the model context.
 		view := *m
 		sources, scoped, ok := h.validateHistoryMessage(ctx, m)
 		if !ok {
-			view.IsCompleted = false
-			view.Content = ""
+			h.clearHistorySources(m.ID)
+			view.IsCompleted = true
+			view.IsFallback = true
+			view.Content = historicalClosedTurn
 			view.KnowledgeReferences = nil
 			view.AgentSteps = nil
+			view.Images = nil
+			view.ExecutionContext.ResultSourceProof = nil
 		} else if scoped {
 			view.AgentSteps = nil
 		}

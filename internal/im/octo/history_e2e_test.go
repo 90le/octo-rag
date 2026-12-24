@@ -79,17 +79,15 @@ func (b *teamBot) seedTurn(id, req, question, answer, file string, checkpoint *t
 		SessionID: id, RequestID: req, Role: "assistant", Content: answer, IsCompleted: true,
 		ContextCheckpoint: checkpoint, CreatedAt: stamp.Add(time.Millisecond),
 	}
-	// seedTurn writes rows directly, bypassing the completion persistence path.
-	// Seal every assistant row as source-free so the history tests exercise
-	// turn policy rather than failing at proof admission. Fallback rows are
-	// still filtered by the same history policy as before.
-	assistant.ExecutionContext.ResultSourceProof = collaboration.SealStoredResultSourceProof(
-		&types.ResultSourceProof{
-			Version: types.ResultSourceProofVersion, Complete: true,
-			Authority: types.SourceProofAuthorityRuntime,
-		},
-		assistant.Content,
-	)
+	if !types.IsIMFallbackAnswer(answer) {
+		assistant.ExecutionContext.ResultSourceProof = collaboration.SealStoredResultSourceProof(
+			&types.ResultSourceProof{
+				Version: types.ResultSourceProofVersion, Complete: true,
+				Authority: types.SourceProofAuthorityRuntime,
+			},
+			assistant.Content,
+		)
+	}
 	require.NoError(b.t, b.adapter.db.Create(assistant).Error)
 }
 
