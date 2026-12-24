@@ -43,6 +43,37 @@ func TestOctoSubareaNewKeepsSiblingMapping(t *testing.T) {
 	require.Equal(t, "s-owner-area-b", sibling.SessionID)
 }
 
+func TestOctoSubareaThreadIDTrackCommandsAndProgress(t *testing.T) {
+	f := newBridgeFixture(t)
+	f.service.cmdRegistry.Register(&NewSessionCommand{})
+	target := f.input(t, "owner", "area-a", "/new")
+	_ = f.input(t, "owner", "area-b", "keep this conversation")
+	delete(target.Extra, "octo_subarea_id")
+	target.ThreadID = "area-a"
+	f.send(t, target)
+	require.Contains(t, f.reply(t, target), "新会话")
+	var active int64
+	require.NoError(t, f.service.db.Model(&ChannelSession{}).
+		Where("user_id = ? AND chat_id = ? AND deleted_at IS NULL", "owner", "area-a").Count(&active).Error)
+	require.Zero(t, active)
+	var sibling ChannelSession
+	require.NoError(t, f.service.db.
+		Where("user_id = ? AND chat_id = ? AND deleted_at IS NULL", "owner", "area-b").First(&sibling).Error)
+	require.Equal(t, "s-owner-area-b", sibling.SessionID)
+
+	msg := f.input(t, "owner", "team-area", "用三个智能体分别调查研究")
+	call := f.run(t, msg)
+	card := f.adapter.progress
+	require.NotNil(t, card)
+	stop := f.input(t, "owner", "team-area", "停止任务 "+card.id)
+	delete(stop.Extra, "octo_subarea_id")
+	stop.ThreadID = "team-area"
+	stop.Content = stop.Extra[OctoQuestionTextKey]
+	f.send(t, stop)
+	call.wait(t)
+	require.Equal(t, ProcessingStopped, card.terminal)
+}
+
 func TestOctoSessionCommandFailure(t *testing.T) {
 	f := newBridgeFixture(t)
 	f.service.cmdRegistry.Register(&NewSessionCommand{})

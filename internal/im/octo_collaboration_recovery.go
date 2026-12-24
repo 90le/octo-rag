@@ -92,9 +92,9 @@ func (s *Service) resumeOctoTeam(ctx context.Context, source Adapter, channelID 
 	if err != nil {
 		return ErrScopeDenied
 	}
-	threadID := ""
-	if msg.ChatType == ChatTypeGroup {
-		threadID = msg.Extra["octo_subarea_id"]
+	threadID, ok := octoCanonicalSubarea(msg)
+	if !ok {
+		return ErrScopeDenied
 	}
 	var mapping ChannelSession
 	db := s.db.WithContext(ctx)

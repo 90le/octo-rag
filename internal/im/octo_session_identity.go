@@ -74,6 +74,41 @@ func validDigest(value string) bool {
 	return err == nil
 }
 
+// octoCanonicalSubarea folds the native Octo fields into one room identity.
+// Real transport messages put the subarea in Extra["octo_subarea_id"] and
+// leave ThreadID empty, while some internally rebuilt messages carry only
+// ThreadID. Both forms are equivalent; conflicting or non-canonical values
+// are rejected instead of silently choosing one track.
+func octoCanonicalSubarea(msg *IncomingMessage) (string, bool) {
+	if msg == nil || msg.Platform != platformOcto {
+		return "", false
+	}
+	extra := ""
+	if msg.Extra != nil {
+		extra = msg.Extra["octo_subarea_id"]
+	}
+	if strings.TrimSpace(extra) != extra || strings.TrimSpace(msg.ThreadID) != msg.ThreadID {
+		return "", false
+	}
+	if extra != "" && msg.ThreadID != "" && extra != msg.ThreadID {
+		return "", false
+	}
+	subarea := extra
+	if subarea == "" {
+		subarea = msg.ThreadID
+	}
+	if msg.ChatType == ChatTypeDirect && subarea != "" {
+		return "", false
+	}
+	return subarea, true
+}
+
+func sameOctoSubarea(left, right *IncomingMessage) bool {
+	leftSubarea, leftOK := octoCanonicalSubarea(left)
+	rightSubarea, rightOK := octoCanonicalSubarea(right)
+	return leftOK && rightOK && leftSubarea == rightSubarea
+}
+
 // octoStableMappingIdentity contains only native facts that decide who owns
 // the conversation. Publication scope, model capabilities and tool switches
 // are checked on every turn and deliberately do not participate here.
@@ -92,14 +127,21 @@ func octoStableMappingIdentity(
 		(msg.executionScope.AccountID != "" && msg.executionScope.AccountID != owner.AccountID) {
 		return "", ErrScopeDenied
 	}
+	subarea, ok := octoCanonicalSubarea(msg)
+	if !ok {
+		return "", ErrScopeDenied
+	}
 	identity := octoStableSessionIdentity{
 		Version: 1, TenantID: tenantID, ConnectionID: channelID, AgentID: agentID,
 		AccountID: owner.AccountID, BotUID: owner.BotUID, BotGeneration: generation, LegacyOwnerGeneration: legacyGeneration,
-		UserID: msg.UserID, ChatID: msg.ChatID, ThreadID: msg.ThreadID, ScopeID: msg.executionScope.ScopeID,
+		// Keep the historical native representation (empty ThreadID and
+		// SubchannelID carrying the subarea) so existing v2 mappings retain
+		// their stable identity while dual-track messages hash identically.
+		UserID: msg.UserID, ChatID: msg.ChatID, ScopeID: msg.executionScope.ScopeID,
 	}
 	switch msg.ChatType {
 	case ChatTypeDirect:
-		if msg.Extra["octo_group_id"] != "" || msg.Extra["octo_subarea_id"] != "" {
+		if msg.Extra["octo_group_id"] != "" || subarea != "" {
 			return "", ErrScopeDenied
 		}
 		identity.Conversation = "private"
@@ -109,7 +151,7 @@ func octoStableMappingIdentity(
 		if strings.TrimSpace(identity.ConversationID) == "" {
 			return "", ErrScopeDenied
 		}
-		if subarea := msg.Extra["octo_subarea_id"]; subarea != "" {
+		if subarea != "" {
 			identity.Conversation = "subchannel"
 			identity.SubchannelID = subarea
 		} else {

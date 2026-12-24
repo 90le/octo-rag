@@ -2,13 +2,17 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent"
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
+	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
@@ -167,6 +171,68 @@ func TestChannelWaitResumeRechecksSourcesAcrossOpenLibraryChanges(t *testing.T) 
 	}
 }
 
+func TestChannelWaitResumeCompletedSourceManifestFailsClosed(t *testing.T) {
+	t.Run("revoked completed source with nil final refs", func(t *testing.T) {
+		called := false
+		req, resumed, err := runChannelWaitManifestCase(t, true, []string{"kb-a", "kb-b"}, []string{"kb-b"}, "kb-a", true,
+			func(context.Context, *types.QARequest, []types.ResumeSource) error {
+				called = true
+				return nil
+			})
+		require.ErrorIs(t, err, collaboration.ErrScope)
+		require.Nil(t, req.Resume)
+		require.Empty(t, channelCheckpointFrom(resumed).saved)
+		require.False(t, called, "the per-source KB check rejects before replay validation")
+	})
+
+	t.Run("legacy snapshot without source manifest", func(t *testing.T) {
+		req, _, err := runChannelWaitManifestCase(t, true, []string{"kb-a"}, []string{"kb-a"}, "kb-a", false, nil)
+		require.ErrorIs(t, err, collaboration.ErrScope)
+		require.Nil(t, req.Resume)
+	})
+
+	t.Run("validator rejects changed source", func(t *testing.T) {
+		req, _, err := runChannelWaitManifestCase(t, true, []string{"kb-a"}, []string{"kb-a"}, "kb-a", true,
+			func(context.Context, *types.QARequest, []types.ResumeSource) error {
+				return errors.New("revision changed")
+			})
+		require.ErrorIs(t, err, collaboration.ErrScope)
+		require.Nil(t, req.Resume)
+	})
+
+	t.Run("unchanged source is validated before resume", func(t *testing.T) {
+		called := false
+		req, resumed, err := runChannelWaitManifestCase(t, true, []string{"kb-a"}, []string{"kb-a", "unrelated"}, "kb-a", true,
+			func(_ context.Context, _ *types.QARequest, sources []types.ResumeSource) error {
+				called = true
+				require.Len(t, sources, 1)
+				require.Equal(t, "kb-a", sources[0].KnowledgeBaseID)
+				require.Equal(t, "doc-a", sources[0].KnowledgeID)
+				return nil
+			})
+		require.NoError(t, err)
+		require.True(t, called)
+		require.NotNil(t, req.Resume)
+		require.NotEmpty(t, channelCheckpointFrom(resumed).saved)
+	})
+
+	t.Run("restricted source scope change", func(t *testing.T) {
+		req, _, err := runChannelWaitManifestCase(t, false, []string{"kb-a", "kb-b"}, []string{"kb-b"}, "kb-a", true, nil)
+		require.ErrorIs(t, err, collaboration.ErrScope)
+		require.Nil(t, req.Resume)
+	})
+
+	t.Run("restricted unchanged source passes", func(t *testing.T) {
+		req, _, err := runChannelWaitManifestCase(t, false, []string{"kb-a"}, []string{"kb-a"}, "kb-a", true,
+			func(_ context.Context, _ *types.QARequest, sources []types.ResumeSource) error {
+				require.Len(t, sources, 1)
+				return nil
+			})
+		require.NoError(t, err)
+		require.NotNil(t, req.Resume)
+	})
+}
+
 func TestChannelLegacyOriginCheckpointResumesWithCurrentAuthorization(t *testing.T) {
 	f := newChannelTestTurn(t)
 	// A fresh process rebuilds AgentConfig from the saved Agent, so recovery
@@ -237,10 +303,109 @@ func runChannelResumeCase(
 			{ID: "pending", Name: "delegate_agent", Arguments: `{"action":"wait"}`},
 		},
 	}
-	raw, err := json.Marshal(agent.RunSnapshot{
+	snapshot := agent.RunSnapshot{
 		Version: agent.RunSnapshotVersion, CollaborationWait: true, Query: req.Query,
-		Request: request, PendingRound: pending, KnowledgeRefs: refs,
+		Request: request, PendingRound: pending,
+	}
+	if len(refs) > 0 {
+		sources := make([]types.ResumeSource, 0, len(refs))
+		for _, ref := range refs {
+			sum := sha256.Sum256([]byte(ref.Content))
+			sources = append(sources, types.ResumeSource{
+				KnowledgeBaseID: ref.KnowledgeBaseID, KnowledgeID: ref.KnowledgeID, ChunkID: ref.ID,
+				ContentRevision: ref.ContentRevision, Digest: fmt.Sprintf("%x", sum),
+			})
+		}
+		snapshot.SourceManifestVersion = agent.RunSourceManifestVersion
+		snapshot.CompletedSteps = []types.AgentStep{{ToolCalls: []types.ToolCall{{
+			ID: "search-1", Name: agenttools.ToolSearchKnowledge,
+			Result: &types.ToolResult{Success: true, Output: "kb-a token from completed search"},
+		}}}}
+		snapshot.SourceManifest = []types.StepSourceEvidence{{
+			Step: 0, Call: 0, ToolCallID: "search-1", ToolName: agenttools.ToolSearchKnowledge,
+			Complete: true, Sources: sources,
+		}}
+		f.capability.ValidateResumeSources = func(check context.Context, _ *types.QARequest, sources []types.ResumeSource) error {
+			for _, source := range sources {
+				if !types.IMKnowledgeScopeAllows(check, source.KnowledgeBaseID) {
+					return collaboration.ErrScope
+				}
+			}
+			return nil
+		}
+		ctx = types.WithChannelCollaboration(ctx, f.capability)
+	}
+	raw, err := json.Marshal(snapshot)
+	require.NoError(t, err)
+	require.NoError(t, b.SaveWait(ctx, raw, time.Now().Add(time.Minute)))
+	require.NoError(t, r.Store.Change(ctx, f.scope, func(g *collaboration.Group) error {
+		g.ParentLease = time.Now().Add(-time.Second)
+		return nil
+	}))
+	ctx = types.WithIMKnowledgeScope(ctx, currentKB)
+	resumed, err := ChannelWaitResume(ctx, f.service.db, req)
+	return req, resumed, err
+}
+
+func runChannelWaitManifestCase(
+	t *testing.T, open bool, savedKB, currentKB []string, searchKB string, includeManifest bool,
+	validate func(context.Context, *types.QARequest, []types.ResumeSource) error,
+) (*types.QARequest, context.Context, error) {
+	t.Helper()
+	f := newChannelTestTurn(t)
+	f.capability.ValidateResumeSources = validate
+	ctx := WithChannelCheckpoint(f.ctx, "receipt", func(context.Context, string) error { return nil })
+	ctx = types.WithChannelCollaboration(ctx, f.capability)
+	if open {
+		ctx = types.WithIMOriginals(ctx, "open-release-1")
+	}
+	r := f.service.Runtime
+	b, err := r.AcquireRecoverableParent(ctx, f.scope, strings.Repeat("a", 64))
+	require.NoError(t, err)
+	require.NoError(t, r.ConfigureLocal(ctx, f.scope, b.ParentOwner, nil))
+	req := &types.QARequest{
+		Session:            &types.Session{ID: f.scope.SessionID, TenantID: f.scope.TenantID},
+		AssistantMessageID: f.scope.ID, UserMessageID: "user-message", Query: "compare two reports",
+		CustomAgent:      &types.CustomAgent{ID: "a", TenantID: f.scope.TenantID},
+		KnowledgeBaseIDs: currentKB,
+	}
+	request, err := json.Marshal(types.ResumableAgentRequest{
+		AgentID: req.CustomAgent.ID, AgentTenantID: f.scope.TenantID, Query: req.Query,
+		UserMessageID: req.UserMessageID, KnowledgeBaseIDs: savedKB,
 	})
+	require.NoError(t, err)
+	pending := agent.PendingRound{
+		BlockedIndex: 1,
+		Step:         types.AgentStep{ToolCalls: []types.ToolCall{{ID: "first", Name: "read_file"}}},
+		Calls: []agent.PendingCall{
+			{ID: "first", Name: "read_file", Arguments: `{}`},
+			{ID: "pending", Name: "delegate_agent", Arguments: `{"action":"wait"}`},
+		},
+	}
+	snapshot := agent.RunSnapshot{
+		Version: agent.RunSnapshotVersion, CollaborationWait: true, Query: req.Query,
+		Request: request, PendingRound: pending,
+	}
+	if searchKB != "" {
+		output := searchKB + " token from completed search"
+		snapshot.CompletedSteps = []types.AgentStep{{ToolCalls: []types.ToolCall{{
+			ID: "search-1", Name: agenttools.ToolSearchKnowledge,
+			Result: &types.ToolResult{Success: true, Output: output},
+		}}}}
+		if includeManifest {
+			sum := sha256.Sum256([]byte(output))
+			snapshot.SourceManifestVersion = agent.RunSourceManifestVersion
+			snapshot.SourceManifest = []types.StepSourceEvidence{{
+				Step: 0, Call: 0, ToolCallID: "search-1", ToolName: agenttools.ToolSearchKnowledge,
+				Complete: true,
+				Sources: []types.ResumeSource{{
+					KnowledgeBaseID: searchKB, KnowledgeID: "doc-a", ChunkID: "chunk-a",
+					ContentRevision: 1, Digest: fmt.Sprintf("%x", sum),
+				}},
+			}}
+		}
+	}
+	raw, err := json.Marshal(snapshot)
 	require.NoError(t, err)
 	require.NoError(t, b.SaveWait(ctx, raw, time.Now().Add(time.Minute)))
 	require.NoError(t, r.Store.Change(ctx, f.scope, func(g *collaboration.Group) error {

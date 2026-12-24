@@ -1,0 +1,305 @@
+package agent
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+
+	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
+	"github.com/Tencent/WeKnora/internal/types"
+)
+
+const (
+	// RunSourceManifestVersion versions the server-generated provenance stored
+	// beside a replayable wait snapshot. Version 0 is a pre-manifest snapshot.
+	RunSourceManifestVersion = 1
+	maxResumeSourceEntries   = 4096
+)
+
+var (
+	errLegacyResumeSourceManifest  = errors.New("legacy wait snapshot has knowledge history without source provenance")
+	errInvalidResumeSourceManifest = errors.New("wait snapshot has invalid or incomplete source provenance")
+)
+
+type resumeSourceKey struct {
+	step int
+	call int
+}
+
+func isKnowledgeToolCall(call types.ToolCall) bool {
+	if IsKnowledgeHistoryTool(call.Name) {
+		return true
+	}
+	return call.Target != nil && (IsKnowledgeHistoryTool(call.Target.Name) || IsKnowledgeHistoryTool(call.Target.ToolName))
+}
+
+func resumeSourceFromRef(ref *types.SearchResult) (types.ResumeSource, bool) {
+	if ref == nil || ref.ID == "" || ref.KnowledgeID == "" || ref.KnowledgeBaseID == "" ||
+		ref.Content == "" || ref.ContentRevision < 0 ||
+		len(ref.SubChunkID) > 0 || len(ref.MatchedImages) > 0 || len(ref.EvidenceHandles) > 0 {
+		return types.ResumeSource{}, false
+	}
+	sum := sha256.Sum256([]byte(ref.Content))
+	return types.ResumeSource{
+		KnowledgeBaseID: ref.KnowledgeBaseID,
+		KnowledgeID:     ref.KnowledgeID,
+		ChunkID:         ref.ID,
+		ContentRevision: ref.ContentRevision,
+		Digest:          hex.EncodeToString(sum[:]),
+	}, true
+}
+
+func validResumeSource(source types.ResumeSource) bool {
+	if source.KnowledgeBaseID == "" || source.KnowledgeID == "" || source.ChunkID == "" || source.ContentRevision < 0 {
+		return false
+	}
+	digest, err := hex.DecodeString(source.Digest)
+	return err == nil && len(digest) == sha256.Size
+}
+
+func numericToolResultCount(value any) (int64, bool) {
+	switch n := value.(type) {
+	case int:
+		return int64(n), true
+	case int32:
+		return int64(n), true
+	case int64:
+		return n, true
+	case uint:
+		return int64(n), true
+	case uint64:
+		if n > uint64(^uint64(0)>>1) {
+			return 0, false
+		}
+		return int64(n), true
+	case float64:
+		if n < 0 || n != float64(int64(n)) {
+			return 0, false
+		}
+		return int64(n), true
+	default:
+		return 0, false
+	}
+}
+
+func searchKnowledgeReturnedNoRows(result *types.ToolResult) bool {
+	if result == nil || !result.Success || result.Data == nil {
+		return false
+	}
+	if count, ok := numericToolResultCount(result.Data["count"]); ok {
+		return count == 0
+	}
+	if rows, ok := result.Data["results"]; ok {
+		switch list := rows.(type) {
+		case []any:
+			return len(list) == 0
+		case []map[string]any:
+			return len(list) == 0
+		case nil:
+			return true
+		}
+	}
+	return false
+}
+
+// sourceEvidenceForCall captures only server-attached ResultSources. It never
+// derives provenance from model text, tool arguments or rendered excerpts.
+func sourceEvidenceForCall(step, index int, call types.ToolCall) *types.StepSourceEvidence {
+	toolName := call.Name
+	if toolName == "" && call.Target != nil {
+		toolName = call.Target.Name
+	}
+	knowledgeTool := isKnowledgeToolCall(call)
+	if call.Result == nil {
+		if !knowledgeTool {
+			return nil
+		}
+		return &types.StepSourceEvidence{
+			Step: step, Call: index, ToolCallID: call.ID, ToolName: toolName, Complete: false,
+		}
+	}
+	refs := call.Result.ResultSources
+	if len(refs) == 0 && !knowledgeTool {
+		return nil
+	}
+	evidence := &types.StepSourceEvidence{
+		Step: step, Call: index, ToolCallID: call.ID, ToolName: toolName, Complete: true,
+	}
+	if len(refs) > maxResumeSourceEntries {
+		evidence.Complete = false
+		return evidence
+	}
+	seen := make(map[types.ResumeSource]bool, len(refs))
+	for _, ref := range refs {
+		source, ok := resumeSourceFromRef(ref)
+		if !ok {
+			evidence.Complete = false
+			evidence.Sources = nil
+			return evidence
+		}
+		if seen[source] {
+			continue
+		}
+		seen[source] = true
+		evidence.Sources = append(evidence.Sources, source)
+	}
+	if knowledgeTool && call.Result.Success && len(evidence.Sources) == 0 {
+		// A successful search with zero rows is a complete proof of "no
+		// knowledge returned". Every other knowledge tool must attach sources.
+		evidence.Complete = call.Name == agenttools.ToolSearchKnowledge && searchKnowledgeReturnedNoRows(call.Result)
+	}
+	return evidence
+}
+
+func cloneStepSourceEvidence(evidence types.StepSourceEvidence) types.StepSourceEvidence {
+	evidence.Sources = append([]types.ResumeSource(nil), evidence.Sources...)
+	return evidence
+}
+
+// sourceManifestLocked builds one record per knowledge-bearing or
+// source-bearing call. It is called with turnProgress.mu held.
+func (p *turnProgress) sourceManifestLocked(completed []types.AgentStep, pending types.AgentStep) []types.StepSourceEvidence {
+	var manifest []types.StepSourceEvidence
+	addStep := func(stepIndex int, step types.AgentStep) {
+		for callIndex, call := range step.ToolCalls {
+			key := resumeSourceKey{step: stepIndex, call: callIndex}
+			if evidence, ok := p.sourceRecords[key]; ok {
+				manifest = append(manifest, cloneStepSourceEvidence(evidence))
+				continue
+			}
+			if evidence := sourceEvidenceForCall(stepIndex, callIndex, call); evidence != nil {
+				manifest = append(manifest, *evidence)
+			}
+		}
+	}
+	for i, step := range completed {
+		addStep(i, step)
+	}
+	addStep(len(completed), pending)
+	return manifest
+}
+
+func (e *AgentEngine) sourceManifest(completed []types.AgentStep, pending types.AgentStep) []types.StepSourceEvidence {
+	e.progress.mu.Lock()
+	defer e.progress.mu.Unlock()
+	return e.progress.sourceManifestLocked(completed, pending)
+}
+
+func (e *AgentEngine) restoreSourceRecords(records []types.StepSourceEvidence) {
+	e.progress.mu.Lock()
+	defer e.progress.mu.Unlock()
+	if e.progress.sourceRecords == nil {
+		e.progress.sourceRecords = make(map[resumeSourceKey]types.StepSourceEvidence)
+	}
+	for _, record := range records {
+		if record.Step < 0 || record.Call < 0 {
+			continue
+		}
+		e.progress.sourceRecords[resumeSourceKey{step: record.Step, call: record.Call}] = cloneStepSourceEvidence(record)
+	}
+}
+
+// ResumeSources validates the server-generated manifest for a wait snapshot
+// and returns the exact sources that must still be authorized at resume.
+// Snapshots created before the manifest existed fail closed whenever they
+// contain knowledge history or knowledge references.
+func (s *RunSnapshot) ResumeSources() ([]types.ResumeSource, error) {
+	steps := s.DisplaySteps()
+	hasHistory := HasKnowledgeHistory(steps)
+	if s.SourceManifestVersion == 0 {
+		if hasHistory || len(s.KnowledgeRefs) > 0 {
+			return nil, errLegacyResumeSourceManifest
+		}
+		return nil, nil
+	}
+	if s.SourceManifestVersion != RunSourceManifestVersion {
+		return nil, fmt.Errorf("%w: unsupported version %d", errInvalidResumeSourceManifest, s.SourceManifestVersion)
+	}
+	if len(s.SourceManifest) > maxResumeSourceEntries {
+		return nil, fmt.Errorf("%w: manifest too large", errInvalidResumeSourceManifest)
+	}
+	type callKey struct {
+		step, call int
+	}
+	records := make(map[callKey]types.StepSourceEvidence, len(s.SourceManifest))
+	totalSources := 0
+	for _, record := range s.SourceManifest {
+		key := callKey{record.Step, record.Call}
+		if record.Step < 0 || record.Step >= len(steps) || record.Call < 0 ||
+			record.Call >= len(steps[record.Step].ToolCalls) {
+			return nil, fmt.Errorf("%w: source record points outside completed calls", errInvalidResumeSourceManifest)
+		}
+		if _, duplicate := records[key]; duplicate {
+			return nil, fmt.Errorf("%w: duplicate source record", errInvalidResumeSourceManifest)
+		}
+		call := steps[record.Step].ToolCalls[record.Call]
+		toolName := call.Name
+		if toolName == "" && call.Target != nil {
+			toolName = call.Target.Name
+		}
+		if record.ToolCallID != call.ID || record.ToolName != toolName || !record.Complete {
+			return nil, fmt.Errorf("%w: source record does not match completed call", errInvalidResumeSourceManifest)
+		}
+		if isKnowledgeToolCall(call) && len(record.Sources) == 0 {
+			targetSearch := call.Target != nil && (call.Target.Name == agenttools.ToolSearchKnowledge ||
+				call.Target.ToolName == agenttools.ToolSearchKnowledge)
+			emptyAllowed := call.Result != nil && (!call.Result.Success ||
+				(call.Name == agenttools.ToolSearchKnowledge || targetSearch) &&
+					searchKnowledgeReturnedNoRows(call.Result))
+			if !emptyAllowed {
+				return nil, fmt.Errorf("%w: successful knowledge call has no proven sources", errInvalidResumeSourceManifest)
+			}
+		}
+		if len(record.Sources) > maxResumeSourceEntries {
+			return nil, fmt.Errorf("%w: too many sources in record", errInvalidResumeSourceManifest)
+		}
+		totalSources += len(record.Sources)
+		if totalSources > maxResumeSourceEntries {
+			return nil, fmt.Errorf("%w: too many sources in manifest", errInvalidResumeSourceManifest)
+		}
+		for _, source := range record.Sources {
+			if !validResumeSource(source) {
+				return nil, fmt.Errorf("%w: invalid source proof", errInvalidResumeSourceManifest)
+			}
+		}
+		records[key] = record
+	}
+	for stepIndex, step := range steps {
+		for callIndex, call := range step.ToolCalls {
+			if !isKnowledgeToolCall(call) {
+				continue
+			}
+			if _, ok := records[callKey{stepIndex, callIndex}]; !ok {
+				return nil, fmt.Errorf("%w: completed knowledge call has no source proof", errInvalidResumeSourceManifest)
+			}
+		}
+	}
+	var sources []types.ResumeSource
+	seen := make(map[types.ResumeSource]bool)
+	for _, record := range s.SourceManifest {
+		for _, source := range record.Sources {
+			if seen[source] {
+				continue
+			}
+			seen[source] = true
+			sources = append(sources, source)
+		}
+	}
+	// KnowledgeRefs is normally empty during a wait, but if a checkpoint does
+	// contain references they must prove the same current bytes too. After
+	// JSON decoding ContentRevision is zero, so an edited chunk fails closed
+	// rather than inheriting authority from the old answer.
+	for _, ref := range s.KnowledgeRefs {
+		source, ok := resumeSourceFromRef(ref)
+		if !ok {
+			return nil, fmt.Errorf("%w: invalid knowledge reference proof", errInvalidResumeSourceManifest)
+		}
+		if seen[source] {
+			continue
+		}
+		seen[source] = true
+		sources = append(sources, source)
+	}
+	return sources, nil
+}

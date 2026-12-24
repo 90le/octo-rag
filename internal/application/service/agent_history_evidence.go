@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"time"
 
@@ -11,6 +13,10 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
+
+const maxResumeSourceProofs = 4096
+
+var errResumeKnowledgeUnavailable = errors.New("knowledge evidence is no longer available, start a new request")
 
 // agentHistoryEvidence is a read-only view for one turn. Its targets come
 // from the current agent after delegated limits, never from the old request.
@@ -37,6 +43,45 @@ func (s *sessionService) CurrentStreamReferences(ctx context.Context, refs types
 	return h.project(ctx, refs, false)
 }
 
+// ValidateResumeSources re-authorizes every source exposed before a channel
+// wait, using this turn's freshly built search targets. Unrelated open-library
+// changes leave an allowed source intact; revoked, edited, deleted or
+// explicitly excluded sources fail closed.
+func (s *sessionService) ValidateResumeSources(ctx context.Context, req *types.QARequest, sources []types.ResumeSource) error {
+	if s == nil || req == nil || s.knowledgeService == nil || s.chunkService == nil || s.knowledgeBaseService == nil {
+		return errResumeKnowledgeUnavailable
+	}
+	if len(sources) == 0 {
+		return nil
+	}
+	if len(req.KnowledgeIDs) > 0 {
+		allowedDocs := make(map[string]bool, len(req.KnowledgeIDs))
+		for _, id := range req.KnowledgeIDs {
+			if id != "" {
+				allowedDocs[id] = true
+			}
+		}
+		for _, source := range sources {
+			if !allowedDocs[source.KnowledgeID] {
+				return errResumeKnowledgeUnavailable
+			}
+		}
+	}
+	tenant, ok := types.TenantIDFromContext(ctx)
+	if !ok || tenant == 0 {
+		return errResumeKnowledgeUnavailable
+	}
+	targets, err := s.buildSearchTargets(ctx, tenant, req.KnowledgeBaseIDs, req.KnowledgeIDs, req.TagScopes)
+	if err != nil || len(targets) == 0 {
+		return errResumeKnowledgeUnavailable
+	}
+	h := agentHistoryEvidence{documents: s.knowledgeService, chunks: s.chunkService, targets: targets}
+	if !h.resumeSourcesCurrent(ctx, sources) {
+		return errResumeKnowledgeUnavailable
+	}
+	return nil
+}
+
 func (h *agentHistoryEvidence) project(ctx context.Context, refs types.References, agentTurn bool) (types.References, bool) {
 	return h.verifyReferences(ctx, refs, agentTurn, nil)
 }
@@ -50,6 +95,30 @@ func (h *agentHistoryEvidence) currentPages(ctx context.Context, proofs []tools.
 	}
 	_, ok := h.verifyReferences(ctx, refs, true, proofs)
 	return ok
+}
+
+func (h *agentHistoryEvidence) resumeSourcesCurrent(ctx context.Context, sources []types.ResumeSource) bool {
+	if len(sources) == 0 {
+		return true
+	}
+	if len(sources) > maxResumeSourceProofs {
+		return false
+	}
+	proofs := make([]tools.ResultPageProof, 0, len(sources))
+	for _, source := range sources {
+		digest, err := hex.DecodeString(source.Digest)
+		if err != nil || len(digest) != sha256.Size || source.KnowledgeBaseID == "" ||
+			source.KnowledgeID == "" || source.ChunkID == "" || source.ContentRevision < 0 {
+			return false
+		}
+		var sum [sha256.Size]byte
+		copy(sum[:], digest)
+		proofs = append(proofs, tools.ResultPageProof{
+			ID: source.ChunkID, KnowledgeID: source.KnowledgeID, KnowledgeBaseID: source.KnowledgeBaseID,
+			ContentRevision: source.ContentRevision, Digest: sum,
+		})
+	}
+	return h.currentPages(ctx, proofs)
 }
 
 func (h *agentHistoryEvidence) verifyReferences(ctx context.Context, refs types.References, agentTurn bool, proofs []tools.ResultPageProof) (types.References, bool) {
@@ -164,11 +233,17 @@ func (h *agentHistoryEvidence) validateResume(ctx context.Context, raw []byte) e
 	if err != nil {
 		return err
 	}
-	if len(snap.KnowledgeRefs) == 0 && !agent.HasKnowledgeHistory(snap.DisplaySteps()) {
-		return nil
+	sources, err := snap.ResumeSources()
+	if err != nil {
+		return err
 	}
-	if !h.current(ctx, snap.KnowledgeRefs) {
-		return errors.New("knowledge evidence is no longer available, start a new request")
+	if len(sources) > 0 || (snap.SourceManifestVersion == agent.RunSourceManifestVersion && agent.HasKnowledgeHistory(snap.DisplaySteps())) {
+		if !h.resumeSourcesCurrent(ctx, sources) {
+			return errResumeKnowledgeUnavailable
+		}
+	}
+	if len(snap.KnowledgeRefs) > 0 && !h.current(ctx, snap.KnowledgeRefs) {
+		return errResumeKnowledgeUnavailable
 	}
 	return nil
 }

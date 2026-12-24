@@ -32,9 +32,9 @@ func (s *Service) resolveOctoIdentitySession(
 	if err != nil {
 		return nil, ErrScopeDenied
 	}
-	threadID := ""
-	if msg.ChatType == ChatTypeGroup {
-		threadID = msg.Extra["octo_subarea_id"]
+	threadID, ok := octoCanonicalSubarea(msg)
+	if !ok {
+		return nil, ErrScopeDenied
 	}
 	var result *ChannelSession
 	selectOrCreate := func(created *types.Session) error {
@@ -173,14 +173,17 @@ func octoLegacyNativeOwnershipProven(
 	}
 	if msg.ChatType == ChatTypeDirect {
 		return msg.ChatID == "" && mapping.ChatID == "" && mapping.ThreadID == "" &&
-			msg.Extra["octo_group_id"] == "" && msg.Extra["octo_subarea_id"] == "" &&
+			msg.ThreadID == "" && msg.Extra["octo_group_id"] == "" && msg.Extra["octo_subarea_id"] == "" &&
 			msg.executionScope.ScopeID == "dm:"+msg.UserID
 	}
 	if msg.ChatType != ChatTypeGroup {
 		return false
 	}
 	group := msg.Extra["octo_group_id"]
-	subarea := msg.Extra["octo_subarea_id"]
+	subarea, ok := octoCanonicalSubarea(msg)
+	if !ok {
+		return false
+	}
 	if group == "" || msg.ChatID == "" || mapping.ChatID != msg.ChatID ||
 		threadID != subarea || (mapping.ThreadID != "" && mapping.ThreadID != subarea) ||
 		msg.executionScope.ScopeID == "" || mapping.CreatedAt.IsZero() {

@@ -430,6 +430,29 @@ type ToolResult struct {
 	Suspend *PromptSuspension `json:"-"`
 }
 
+// ResumeSource is the durable, content-free proof of one knowledge source
+// returned to the model. Digest binds the exact excerpt shown to the current
+// chunk without persisting the excerpt again in the wait snapshot.
+type ResumeSource struct {
+	KnowledgeBaseID string `json:"knowledge_base_id"`
+	KnowledgeID     string `json:"knowledge_id"`
+	ChunkID         string `json:"chunk_id"`
+	ContentRevision int    `json:"content_revision"`
+	Digest          string `json:"digest"`
+}
+
+// StepSourceEvidence binds one completed tool call to the exact knowledge
+// sources it exposed. Complete is false when the server cannot prove the
+// tool's replayed output came only from the listed sources.
+type StepSourceEvidence struct {
+	Step       int            `json:"step"`
+	Call       int            `json:"call"`
+	ToolCallID string         `json:"tool_call_id"`
+	ToolName   string         `json:"tool_name"`
+	Complete   bool           `json:"complete"`
+	Sources    []ResumeSource `json:"sources,omitempty"`
+}
+
 // MarshalJSON is the final safety boundary for a ToolResult that leaves the
 // live agent process. Tool implementations attach turn-local provenance to
 // Data under underscore-prefixed keys; callers must be able to inspect it in

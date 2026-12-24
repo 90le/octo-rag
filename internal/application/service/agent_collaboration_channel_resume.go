@@ -95,7 +95,8 @@ func ChannelWaitResume(ctx context.Context, db *gorm.DB, req *types.QARequest) (
 	var saved types.ResumableAgentRequest
 	if json.Unmarshal(snap.Request, &saved) != nil || saved.AgentID != req.CustomAgent.ID || saved.AgentTenantID != scope.TenantID || saved.ActingVia != "" || saved.SharedAgentReadOnly ||
 		saved.UserMessageID == "" || saved.UserMessageID != req.UserMessageID || saved.Query != req.Query ||
-		!channelResumeSourcesAllowed(ctx, req, saved, snap) {
+		!channelResumeSourcesAllowed(ctx, req, saved, snap) ||
+		!channelResumeManifestAllowed(ctx, capability, req, snap) {
 		return ctx, collaboration.ErrScope
 	}
 	ref := *checkpoint
@@ -115,6 +116,21 @@ func channelResumeSourcesAllowed(
 		!sameChannelTagScopes(saved.TagScopes, req.TagScopes) {
 		return false
 	}
+	sources, err := snap.ResumeSources()
+	if err != nil {
+		return false
+	}
+	explicitDocuments := make(map[string]bool, len(req.KnowledgeIDs))
+	for _, id := range req.KnowledgeIDs {
+		if id != "" {
+			explicitDocuments[id] = true
+		}
+	}
+	explicitScope := len(req.KnowledgeIDs) > 0
+	sourceAllowed := func(source types.ResumeSource) bool {
+		return (!explicitScope || explicitDocuments[source.KnowledgeID]) &&
+			types.IMKnowledgeScopeAllows(ctx, source.KnowledgeBaseID)
+	}
 	current := make(map[string]bool, len(req.KnowledgeBaseIDs))
 	for _, id := range req.KnowledgeBaseIDs {
 		if id != "" {
@@ -124,7 +140,15 @@ func channelResumeSourcesAllowed(
 	if revision, open := types.IMOriginalsFromContext(ctx); !open || revision == "" {
 		// A fixed/restricted selection is itself the authorized source scope.
 		// Any membership change is a real scope change and fails closed.
-		return sameChannelStringSet(saved.KnowledgeBaseIDs, req.KnowledgeBaseIDs)
+		if !sameChannelStringSet(saved.KnowledgeBaseIDs, req.KnowledgeBaseIDs) {
+			return false
+		}
+		for _, source := range sources {
+			if !current[source.KnowledgeBaseID] || !sourceAllowed(source) {
+				return false
+			}
+		}
+		return true
 	}
 	savedSet := make(map[string]bool, len(saved.KnowledgeBaseIDs))
 	for _, id := range saved.KnowledgeBaseIDs {
@@ -133,7 +157,8 @@ func channelResumeSourcesAllowed(
 		}
 	}
 	if len(savedSet) == 0 || len(current) == 0 {
-		return len(savedSet) == 0 && len(current) == 0
+		return len(savedSet) == 0 && len(current) == 0 && len(sources) == 0 &&
+			len(snap.KnowledgeRefs) == 0 && len(req.TagScopes) == 0
 	}
 	overlap := false
 	for id := range savedSet {
@@ -144,6 +169,12 @@ func channelResumeSourcesAllowed(
 	}
 	if !overlap {
 		return false
+	}
+	for _, source := range sources {
+		if !savedSet[source.KnowledgeBaseID] || !current[source.KnowledgeBaseID] ||
+			!sourceAllowed(source) {
+			return false
+		}
 	}
 	for _, ref := range snap.KnowledgeRefs {
 		if ref == nil || ref.KnowledgeID == "" || ref.KnowledgeBaseID == "" ||
@@ -159,6 +190,25 @@ func channelResumeSourcesAllowed(
 		}
 	}
 	return true
+}
+
+// channelResumeManifestAllowed requires a live validator for every snapshot
+// that can replay knowledge-bearing history. A missing callback or any
+// unverifiable step must never be treated as an empty source set.
+func channelResumeManifestAllowed(
+	ctx context.Context, capability *types.ChannelCollaboration, req *types.QARequest, snap *agent.RunSnapshot,
+) bool {
+	sources, err := snap.ResumeSources()
+	if err != nil {
+		return false
+	}
+	if len(sources) == 0 && !agent.HasKnowledgeHistory(snap.DisplaySteps()) && len(snap.KnowledgeRefs) == 0 {
+		return true
+	}
+	if capability == nil || capability.ValidateResumeSources == nil {
+		return false
+	}
+	return capability.ValidateResumeSources(ctx, req, sources) == nil
 }
 
 func sameChannelStringSet(left, right []string) bool {

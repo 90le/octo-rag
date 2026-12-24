@@ -248,21 +248,105 @@ func TestAgentHistoryCurrentEvidence(t *testing.T) {
 
 func TestAgentResumeCurrentEvidence(t *testing.T) {
 	ctx, h, ref := historyEvidenceFixture()
-	snapshot := agent.RunSnapshot{Version: agent.RunSnapshotVersion}
+	targets := h.targets
+	sum := sha256.Sum256([]byte(ref.Content))
+	source := types.ResumeSource{
+		KnowledgeBaseID: ref.KnowledgeBaseID, KnowledgeID: ref.KnowledgeID, ChunkID: ref.ID,
+		ContentRevision: ref.ContentRevision, Digest: fmt.Sprintf("%x", sum),
+	}
+	snapshot := agent.RunSnapshot{
+		Version:               agent.RunSnapshotVersion,
+		SourceManifestVersion: agent.RunSourceManifestVersion,
+		CompletedSteps: []types.AgentStep{{
+			ToolCalls: []types.ToolCall{{
+				ID: "call-search", Name: tools.ToolSearchKnowledge,
+				Result: &types.ToolResult{Success: true, Output: "latest"},
+			}},
+		}},
+		SourceManifest: []types.StepSourceEvidence{{
+			Step: 0, Call: 0, ToolCallID: "call-search", ToolName: tools.ToolSearchKnowledge,
+			Complete: true, Sources: []types.ResumeSource{source},
+		}},
+	}
 	validate := func() error {
 		raw, err := json.Marshal(snapshot)
 		require.NoError(t, err)
 		return h.validateResume(ctx, raw)
 	}
 	require.NoError(t, validate())
-	snapshot.KnowledgeRefs = []*types.SearchResult{ref}
-	require.NoError(t, validate())
+
+	chunk := h.chunks.(*historyEvidenceChunks).chunk
+	chunk.ContentRevision++
+	require.Error(t, validate(), "a newer chunk revision invalidates resumed evidence")
+	chunk.ContentRevision--
+	chunk.Content = "edited"
+	require.Error(t, validate(), "the displayed excerpt digest must still match")
+	chunk.Content = ref.Content
+
+	docs := h.documents.(*historyEvidenceDocuments)
+	doc := docs.doc
+	docs.doc = nil
+	require.Error(t, validate(), "a deleted document cannot be replayed")
+	docs.doc = doc
+	docs.doc.EnableStatus = "disabled"
+	require.Error(t, validate(), "a withdrawn document cannot be replayed")
+	docs.doc.EnableStatus = "enabled"
+	chunk.IsEnabled = false
+	require.Error(t, validate(), "a deleted or disabled chunk cannot be replayed")
+	chunk.IsEnabled = true
+	require.Error(t, validateResumeFrom(types.WithIMKnowledgeScope(ctx, []string{"other"}), h, snapshot),
+		"revoking the source KB must invalidate the resumed excerpt")
+
+	snapshot.SourceManifest[0].Complete = false
+	require.Error(t, validate())
+	snapshot.SourceManifest[0].Complete = true
 	h.targets = nil
 	require.Error(t, validate())
-	snapshot.KnowledgeRefs = nil
+	h.targets = targets
+
+	legacy := agent.RunSnapshot{Version: agent.RunSnapshotVersion, PendingRound: agent.PendingRound{
+		Step: types.AgentStep{ToolCalls: []types.ToolCall{{Name: tools.ToolReadDocument}}},
+	}}
+	require.Error(t, validateResumeFrom(ctx, h, legacy), "pre-manifest knowledge history must fail closed")
+	withRefs := agent.RunSnapshot{Version: agent.RunSnapshotVersion, KnowledgeRefs: []*types.SearchResult{ref}}
+	require.Error(t, validateResumeFrom(ctx, h, withRefs), "pre-manifest references have no source proof")
+	empty := agent.RunSnapshot{Version: agent.RunSnapshotVersion}
+	require.NoError(t, validateResumeFrom(ctx, h, empty))
 	snapshot.PendingRound.Step.ToolCalls = []types.ToolCall{{Name: tools.ToolReadDocument}}
-	require.Error(t, validate())
+	require.Error(t, validateResumeFrom(ctx, h, snapshot))
 	require.Error(t, h.validateResume(ctx, []byte("invalid")))
+}
+
+func TestSessionValidateResumeSourcesBuildsCurrentTargets(t *testing.T) {
+	ctx, h, ref := historyEvidenceFixture()
+	sum := sha256.Sum256([]byte(ref.Content))
+	source := types.ResumeSource{
+		KnowledgeBaseID: ref.KnowledgeBaseID, KnowledgeID: ref.KnowledgeID, ChunkID: ref.ID,
+		ContentRevision: ref.ContentRevision, Digest: fmt.Sprintf("%x", sum),
+	}
+	s := &sessionService{
+		knowledgeService:     h.documents,
+		chunkService:         h.chunks,
+		knowledgeBaseService: &fakeAgentKnowledgeBaseService{kb: &types.KnowledgeBase{ID: "kb", TenantID: 7}},
+	}
+	req := &types.QARequest{KnowledgeBaseIDs: []string{"kb"}}
+	require.NoError(t, s.ValidateResumeSources(ctx, req, []types.ResumeSource{source}))
+	require.Error(t, s.ValidateResumeSources(ctx, &types.QARequest{
+		KnowledgeBaseIDs: []string{"kb"}, KnowledgeIDs: []string{"another-doc"},
+	}, []types.ResumeSource{source}))
+	require.Error(t, s.ValidateResumeSources(types.WithIMKnowledgeScope(ctx, []string{"other"}), req, []types.ResumeSource{source}))
+
+	chunk := h.chunks.(*historyEvidenceChunks).chunk
+	chunk.ContentRevision++
+	require.Error(t, s.ValidateResumeSources(ctx, req, []types.ResumeSource{source}))
+}
+
+func validateResumeFrom(ctx context.Context, h *agentHistoryEvidence, snapshot agent.RunSnapshot) error {
+	raw, err := json.Marshal(snapshot)
+	if err != nil {
+		return err
+	}
+	return h.validateResume(ctx, raw)
 }
 
 func TestCurrentStreamReferences(t *testing.T) {

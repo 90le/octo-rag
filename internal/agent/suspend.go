@@ -48,8 +48,13 @@ type RunSnapshot struct {
 
 	CompletedSteps []types.AgentStep     `json:"completed_steps"`
 	KnowledgeRefs  []*types.SearchResult `json:"knowledge_refs,omitempty"`
-	CurrentRound   int                   `json:"current_round"`
-	TurnUsage      types.TokenUsage      `json:"turn_usage"`
+	// SourceManifest is generated only by the server from successful tool
+	// provenance. A wakeable checkpoint replays these outputs and therefore
+	// must prove every knowledge-bearing step is still authorized and current.
+	SourceManifestVersion int                        `json:"source_manifest_version,omitempty"`
+	SourceManifest        []types.StepSourceEvidence `json:"source_manifest,omitempty"`
+	CurrentRound          int                        `json:"current_round"`
+	TurnUsage             types.TokenUsage           `json:"turn_usage"`
 
 	PendingRound PendingRound `json:"pending_round"`
 }
@@ -180,14 +185,16 @@ type turnProgress struct {
 	state                   *types.AgentState
 	userMessages            map[string]string
 	collaborationDeliveries []CollaborationDelivery
+	sourceRecords           map[resumeSourceKey]types.StepSourceEvidence
 	// round is the round executing tools, nil between rounds.
 	round *roundProgress
 }
 
 type roundProgress struct {
-	step  types.AgentStep
-	calls []types.LLMToolCall
-	done  map[int]types.ToolCall
+	step      types.AgentStep
+	stepIndex int
+	calls     []types.LLMToolCall
+	done      map[int]types.ToolCall
 }
 
 // EnableSuspension lets prompts raised by this run suspend it instead of
@@ -211,6 +218,7 @@ func (e *AgentEngine) beginTurn(query string, imageURLs []string, state *types.A
 	e.progress.query, e.progress.imageURLs, e.progress.state = query, imageURLs, state
 	e.progress.userMessages = make(map[string]string)
 	e.progress.collaborationDeliveries = nil
+	e.progress.sourceRecords = make(map[resumeSourceKey]types.StepSourceEvidence)
 }
 
 func (e *AgentEngine) recordSteerMessage(id, content string) {
@@ -225,7 +233,11 @@ func (e *AgentEngine) recordSteerMessage(id, content string) {
 func (e *AgentEngine) beginRound(step types.AgentStep, calls []types.LLMToolCall) {
 	e.progress.mu.Lock()
 	defer e.progress.mu.Unlock()
-	e.progress.round = &roundProgress{step: step, calls: calls, done: make(map[int]types.ToolCall)}
+	stepIndex := 0
+	if e.progress.state != nil {
+		stepIndex = len(e.progress.state.RoundSteps)
+	}
+	e.progress.round = &roundProgress{step: step, stepIndex: stepIndex, calls: calls, done: make(map[int]types.ToolCall)}
 }
 
 func (e *AgentEngine) endRound() {
@@ -239,6 +251,18 @@ func (e *AgentEngine) recordCall(i int, call types.ToolCall) {
 	defer e.progress.mu.Unlock()
 	if e.progress.round != nil {
 		e.progress.round.done[i] = call
+		if e.progress.sourceRecords == nil {
+			e.progress.sourceRecords = make(map[resumeSourceKey]types.StepSourceEvidence)
+		}
+		key := resumeSourceKey{step: e.progress.round.stepIndex, call: i}
+		if existing, ok := e.progress.sourceRecords[key]; ok && existing.Complete {
+			if call.Result == nil || len(call.Result.ResultSources) == 0 {
+				return
+			}
+		}
+		if evidence := sourceEvidenceForCall(e.progress.round.stepIndex, i, call); evidence != nil {
+			e.progress.sourceRecords[key] = *evidence
+		}
 	}
 }
 
@@ -337,6 +361,8 @@ func (e *AgentEngine) snapshot(blocked int) (*RunSnapshot, error) {
 		UserMessages:            maps.Clone(p.userMessages),
 		CompletedSteps:          append([]types.AgentStep(nil), p.state.RoundSteps...),
 		KnowledgeRefs:           append([]*types.SearchResult(nil), p.state.KnowledgeRefs...),
+		SourceManifestVersion:   RunSourceManifestVersion,
+		SourceManifest:          p.sourceManifestLocked(p.state.RoundSteps, step),
 		CurrentRound:            p.state.CurrentRound,
 		TurnUsage:               p.state.TurnUsage,
 		StandaloneUsage:         e.StandaloneUsage(),

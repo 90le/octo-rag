@@ -451,7 +451,7 @@ func hasOutputBinding(req *qaRequest) bool {
 	}
 	return b.teamOrigin() && req.session != nil && req.session.ID == b.sessionID && req.channelID == b.channelID &&
 		b.msg.MessageID == req.msg.MessageID && b.msg.UserID == req.msg.UserID && b.msg.ChatType == req.msg.ChatType &&
-		b.msg.ChatID == req.msg.ChatID && b.msg.ThreadID == req.msg.ThreadID &&
+		b.msg.ChatID == req.msg.ChatID && sameOctoSubarea(&b.msg, req.msg) &&
 		req.scope != nil && scopeFingerprint(req.scope) == b.scopeDigest
 }
 

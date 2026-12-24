@@ -36,6 +36,11 @@ func (ch *IMChannel) applyExecutionScope(msg *IncomingMessage, scope *ExecutionS
 	if scope != nil && scope.SenderName != "" {
 		msg.UserName = scope.SenderName
 	}
+	if ch.isOcto() {
+		if _, ok := octoCanonicalSubarea(msg); !ok {
+			return ErrScopeDenied
+		}
+	}
 	if ch.isOcto() && ch.SessionMode == string(SessionModeThread) {
 		return errors.New("per-user sessions are required within each Octo group or subarea")
 	}

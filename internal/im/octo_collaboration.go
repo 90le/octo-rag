@@ -26,9 +26,13 @@ func (b *octoExecutionBinding) teamOrigin() bool {
 		b.mappingID == "" || b.sessionID == "" || b.accountID == "" || b.scopeID == "" {
 		return false
 	}
+	subarea, ok := octoCanonicalSubarea(&b.msg)
+	if !ok {
+		return false
+	}
 	switch b.msg.ChatType {
 	case ChatTypeDirect:
-		return b.msg.ChatID == "" && b.scopeID == "dm:"+b.msg.UserID
+		return subarea == "" && b.msg.ChatID == "" && b.scopeID == "dm:"+b.msg.UserID
 	case ChatTypeGroup:
 		return b.msg.Extra["octo_addressed"] == "true" && b.msg.ChatID != "" &&
 			b.msg.ChatID == b.msg.Extra["octo_channel_id"] && b.msg.Extra["octo_group_id"] != ""
@@ -45,7 +49,15 @@ type octoTeamRoom struct {
 }
 
 func (b *octoExecutionBinding) room() octoTeamRoom {
-	return octoTeamRoom{b.tenantID, b.channelID, b.accountID, octoOwnerGenerationKey(b.msg.octoIdentityGeneration), b.agentID, b.scopeID, b.msg.ChatID, b.msg.ThreadID}
+	return octoTeamRoom{b.tenantID, b.channelID, b.accountID, octoOwnerGenerationKey(b.msg.octoIdentityGeneration), b.agentID, b.scopeID, b.msg.ChatID, b.subareaID()}
+}
+
+func (b *octoExecutionBinding) subareaID() string {
+	if b == nil {
+		return ""
+	}
+	subarea, _ := octoCanonicalSubarea(&b.msg)
+	return subarea
 }
 
 func (b *octoExecutionBinding) stableOwnerIdentity() string {
@@ -64,7 +76,7 @@ func (b *octoExecutionBinding) stableOwnerIdentity() string {
 	// scopeDigest or the Agent configuration digest.
 	raw, _ := json.Marshal([]any{
 		"octo-binding-owner-v1", b.tenantID, b.channelID, b.accountID, generation,
-		b.agentID, b.scopeID, b.msg.ChatID, b.msg.ThreadID, b.msg.UserID, b.mappingID, b.sessionID,
+		b.agentID, b.scopeID, b.msg.ChatID, b.subareaID(), b.msg.UserID, b.mappingID, b.sessionID,
 	})
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
@@ -88,6 +100,8 @@ func (b *octoExecutionBinding) legacyOwnerDigest() string {
 	}
 	// Pre-upgrade pointers used the raw database value, including an empty
 	// legacy generation. Keep that exact input only for matching old owners.
+	// Do not canonicalize ThreadID here: historical native messages had an
+	// empty ThreadID with the subarea in Extra, and their receipts must match.
 	raw, _ := json.Marshal([]any{
 		b.tenantID, b.channelID, b.accountID, b.msg.octoIdentityGeneration,
 		b.agentID, b.scopeID, b.msg.ChatID, b.msg.ThreadID, b.msg.UserID,
@@ -134,6 +148,7 @@ type octoTeamTurn struct {
 	memberPrompts              func(string) (string, []string)
 	expertRoster               func() []types.CollaborationMember
 	selectExpert               func(context.Context, string) error
+	validateSources            func(context.Context, *types.QARequest, []types.ResumeSource) error
 	stopping, sending, failed  bool
 	references, files          int
 	guarded, revising, partial bool
@@ -185,10 +200,14 @@ func (t *octoTeamTurn) attach(ctx context.Context, b *octoExecutionBinding) cont
 	ctx = context.WithValue(ctx, octoTeamTurnKey{}, t)
 	capability := &types.ChannelCollaboration{
 		TenantID: b.tenantID, Platform: string(b.msg.Platform), ChannelID: b.channelID,
+		// Preserve the transport-native field for channel collaboration scope
+		// hashing so checkpoints written before subarea normalization still
+		// recover. Room comparisons use the canonical subarea below.
 		SenderID: b.msg.UserID, ChatID: b.msg.ChatID, ThreadID: b.msg.ThreadID,
 		SessionID: b.sessionID, ScopeID: b.scopeID, AccountID: b.accountID,
 		Reauthorize: t.authorize, Bind: t.bind, RoleLabel: types.OctoTeamRoleLabel, MemberPrompts: t.memberPrompts,
-		ExpertRoster: t.expertRoster, SelectExpert: t.selectExpert,
+		ValidateResumeSources: t.validateSources,
+		ExpertRoster:          t.expertRoster, SelectExpert: t.selectExpert,
 		Progress: func(update types.ChannelCollaborationStatus) { t.report(ctx, update) },
 		RecordStop: func(code string) {
 			t.mu.Lock()
@@ -209,6 +228,23 @@ func (t *octoTeamTurn) attach(ctx context.Context, b *octoExecutionBinding) cont
 		}
 	}
 	return types.WithChannelCollaboration(ctx, capability)
+}
+
+type collaborationResumeSourceValidator interface {
+	ValidateResumeSources(context.Context, *types.QARequest, []types.ResumeSource) error
+}
+
+func (s *Service) validateCollaborationResumeSources(
+	ctx context.Context, req *types.QARequest, sources []types.ResumeSource,
+) error {
+	if s == nil || s.sessionService == nil {
+		return ErrScopeDenied
+	}
+	validator, ok := s.sessionService.(collaborationResumeSourceValidator)
+	if !ok || validator.ValidateResumeSources(ctx, req, sources) != nil {
+		return ErrScopeDenied
+	}
+	return nil
 }
 
 func (b *octoExecutionBinding) teamAuthorizer(parent context.Context, plan *types.CollaborationConfig) func(context.Context) error {
@@ -272,7 +308,7 @@ func (s *Service) beginOctoTeam(ctx context.Context, req *qaRequest, kbIDs []str
 		req.channelID != b.channelID || req.agent.ID != b.agentID || req.msg == nil ||
 		req.msg.Platform != b.msg.Platform || req.msg.ChatType != b.msg.ChatType ||
 		req.msg.MessageID != b.msg.MessageID || req.msg.UserID != b.msg.UserID || req.msg.ChatID != b.msg.ChatID ||
-		req.msg.ThreadID != b.msg.ThreadID || scopeFingerprint(req.scope) != b.scopeDigest {
+		!sameOctoSubarea(req.msg, &b.msg) || scopeFingerprint(req.scope) != b.scopeDigest {
 		return ctx, nil, ErrScopeDenied
 	}
 	for _, id := range kbIDs {
@@ -392,6 +428,7 @@ func (s *Service) beginOctoTeam(ctx context.Context, req *qaRequest, kbIDs []str
 		policy: OctoTeamPolicyFor(live), authorize: b.teamAuthorizer(ctx, plan),
 		reportAttachments: octoTeamReportAttachments(plan, attachments), memberPrompts: memberPrompts,
 		expertRoster: expertRoster, selectExpert: selectExpert,
+		validateSources: s.validateCollaborationResumeSources,
 	}
 	if verifyExperts != nil {
 		recheck := t.authorize

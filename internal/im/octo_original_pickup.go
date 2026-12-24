@@ -43,7 +43,8 @@ func (pickupUser) TableName() string { return "octo_original_pickup_users" }
 type pickupRoute struct{ UID, Chat, Group, Subarea, Kind string }
 
 func pickupRouteOf(m *IncomingMessage) pickupRoute {
-	return pickupRoute{m.UserID, m.ChatID, m.Extra["octo_group_id"], m.Extra["octo_subarea_id"], m.Extra["octo_channel_type"]}
+	subarea, _ := octoCanonicalSubarea(m)
+	return pickupRoute{m.UserID, m.ChatID, m.Extra["octo_group_id"], subarea, m.Extra["octo_channel_type"]}
 }
 
 func (r pickupRoute) incoming() *IncomingMessage {

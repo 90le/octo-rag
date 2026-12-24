@@ -73,6 +73,7 @@ func (e *AgentEngine) Resume(
 	}
 	systemPrompt := e.buildSystemPrompt(ctx)
 	e.beginTurn(snap.Query, snap.ImageURLs, state)
+	e.restoreSourceRecords(snap.SourceManifest)
 	if e.modelBudget == nil {
 		e.standaloneMeter.Restore(snap.StandaloneUsage)
 	}

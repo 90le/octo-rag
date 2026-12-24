@@ -1415,6 +1415,8 @@ func (e *AgentEngine) runReActIteration(
 		}
 		if e.collaboration != nil && response.FinishReason != "content_filter" {
 			if e.suspendable && e.collaboration.Child == nil {
+				intermediate := verdict.step
+				intermediate.IntermediateAnswer = true
 				checkpoint := RunSnapshot{
 					CollaborationDeliveries: e.progress.collaborationDeliveries,
 					CollaborationCursor:     e.collaborationCursor(),
@@ -1428,12 +1430,12 @@ func (e *AgentEngine) runReActIteration(
 					UserMessages:            e.progress.userMessages,
 					CompletedSteps:          append([]types.AgentStep(nil), state.RoundSteps...),
 					KnowledgeRefs:           state.KnowledgeRefs,
+					SourceManifestVersion:   RunSourceManifestVersion,
+					SourceManifest:          e.sourceManifest(state.RoundSteps, intermediate),
 					CurrentRound:            state.CurrentRound + 1,
 					TurnUsage:               state.TurnUsage,
 					StandaloneUsage:         e.StandaloneUsage(),
 				}
-				intermediate := verdict.step
-				intermediate.IntermediateAnswer = true
 				checkpoint.CompletedSteps = append(checkpoint.CompletedSteps, intermediate)
 				data, err := json.Marshal(checkpoint)
 				if err != nil {

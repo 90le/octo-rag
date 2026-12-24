@@ -1,6 +1,8 @@
 package im
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"strings"
 	"sync"
@@ -54,6 +56,13 @@ func TestOctoIdentitySessionKeepsMappingAcrossMutableAuthorization(t *testing.T)
 	require.Equal(t, first.SessionID, next.SessionID)
 	require.Equal(t, "group____thread", next.ChatID)
 	require.Equal(t, "thread", next.ThreadID)
+	threadOnly := message(nextScope)
+	delete(threadOnly.Extra, "octo_subarea_id")
+	threadOnly.ThreadID = "thread"
+	fromThreadTrack, err := svc.resolveSession(t.Context(), threadOnly, 7, "agent", "channel", string(SessionModeUser))
+	require.NoError(t, err)
+	require.Equal(t, first.ID, fromThreadTrack.ID)
+	require.Equal(t, first.SessionID, fromThreadTrack.SessionID)
 
 	// A different bot generation is a different native identity and may not
 	// inherit the earlier mapping or workspace generation.
@@ -62,6 +71,55 @@ func TestOctoIdentitySessionKeepsMappingAcrossMutableAuthorization(t *testing.T)
 	other, err := svc.resolveSession(t.Context(), rotated, 7, "agent", "channel", string(SessionModeUser))
 	require.Error(t, err)
 	require.Nil(t, other)
+}
+
+func TestOctoStableIdentityCanonicalizesSubareaTracks(t *testing.T) {
+	owner := octoOwnerIdentity{AccountID: "account", BotUID: "bot"}
+	scope := &ExecutionScope{AccountID: "account", ScopeID: "scope"}
+	base := func() *IncomingMessage {
+		return &IncomingMessage{
+			Platform: "octo", UserID: "employee", ChatID: "group____thread", ChatType: ChatTypeGroup,
+			Extra: map[string]string{
+				"octo_group_id": "group", "octo_subarea_id": "thread", "octo_channel_id": "group____thread",
+			},
+			octoIdentityGeneration: "v1", executionScope: scope,
+		}
+	}
+	extraOnly, err := octoStableMappingIdentity(base(), 7, "agent", "channel", owner)
+	require.NoError(t, err)
+	legacy := octoStableSessionIdentity{
+		Version: 1, TenantID: 7, ConnectionID: "channel", AgentID: "agent",
+		AccountID: "account", BotUID: "bot", BotGeneration: "v1",
+		UserID: "employee", ChatID: "group____thread", Conversation: "subchannel",
+		ConversationID: "group", SubchannelID: "thread", ScopeID: "scope",
+	}
+	legacyRaw, err := json.Marshal(legacy)
+	require.NoError(t, err)
+	legacySum := sha256.Sum256(legacyRaw)
+	require.Equal(t, hex.EncodeToString(legacySum[:]), extraOnly,
+		"v2 mappings written before dual-track normalization keep their stable identity")
+	threadOnlyMsg := base()
+	delete(threadOnlyMsg.Extra, "octo_subarea_id")
+	threadOnlyMsg.ThreadID = "thread"
+	threadOnly, err := octoStableMappingIdentity(threadOnlyMsg, 7, "agent", "channel", owner)
+	require.NoError(t, err)
+	require.Equal(t, extraOnly, threadOnly)
+	bothMsg := base()
+	bothMsg.ThreadID = "thread"
+	both, err := octoStableMappingIdentity(bothMsg, 7, "agent", "channel", owner)
+	require.NoError(t, err)
+	require.Equal(t, extraOnly, both)
+
+	conflict := base()
+	conflict.ThreadID = "sibling"
+	_, err = octoStableMappingIdentity(conflict, 7, "agent", "channel", owner)
+	require.ErrorIs(t, err, ErrScopeDenied)
+	direct := &IncomingMessage{
+		Platform: "octo", UserID: "employee", ChatType: ChatTypeDirect,
+		ThreadID: "thread", octoIdentityGeneration: "v1", executionScope: scope,
+	}
+	_, err = octoStableMappingIdentity(direct, 7, "agent", "channel", owner)
+	require.ErrorIs(t, err, ErrScopeDenied)
 }
 
 func TestOctoIdentitySessionDoesNotReuseAcrossRealConversationChange(t *testing.T) {
