@@ -17,7 +17,7 @@ func TestT0451LateInvalidatedWorkerMergesUsageAndKeepsConcurrencySlot(t *testing
 	ctx := t.Context()
 	started := make(chan string, 4)
 	release := make(chan struct{})
-	r := New(s, func(ctx context.Context, w Work) (Result, error) {
+	r := New(s, func(_ context.Context, w Work) (Result, error) {
 		started <- w.Run.ID
 		if w.Run.Query != "research v1" {
 			return Result{
