@@ -20,16 +20,26 @@ import (
 type imProjectBackend struct {
 	*imTestBackend
 	stops          atomic.Int32
+	starts         atomic.Int32
 	projectCalls   atomic.Int32
 	ensureDirCalls atomic.Int32
 	restoreFn      func(context.Context, string, string, string, string, int64, io.Reader) error
 	inspectFn      func(context.Context, string, string) (sandbox.IMProjectSnapshot, error)
 	readFn         func(context.Context, string, string, string, string, int64, int64) ([]byte, error)
+	startFn        func(context.Context, string, string) error
 }
 
 func (b *imProjectBackend) StopIMSession(ctx context.Context, sid, id string) error {
 	b.stops.Add(1)
 	return b.imTestBackend.StopIMSession(ctx, sid, id)
+}
+
+func (b *imProjectBackend) StartIMSession(ctx context.Context, sid, id string) error {
+	b.starts.Add(1)
+	if b.startFn != nil {
+		return b.startFn(ctx, sid, id)
+	}
+	return nil
 }
 
 func (b *imProjectBackend) EnsureSessionDir(context.Context, string, string) error {
@@ -337,7 +347,7 @@ func TestIMProjectWriteAfterBindRejectsStoppedOrReplacedContainer(t *testing.T) 
 	require.Equal(t, int32(1), backend.projectCalls.Load())
 }
 
-func TestIMProjectFirstWriteMayResumeOnlyBeforeBinding(t *testing.T) {
+func TestIMProjectFirstWriteStartsPreparedContainerBeforeBinding(t *testing.T) {
 	ctx, guard, backend, _ := newIMProjectGuardFixture(t)
 	data := []byte("data")
 	digest := digestOf("data")
@@ -358,18 +368,71 @@ func TestIMProjectFirstWriteMayResumeOnlyBeforeBinding(t *testing.T) {
 	}
 	backend.restoreFn = func(call context.Context, _ string, _ string, _ string, _ string, _ int64, _ io.Reader) error {
 		restores.Add(1)
-		require.False(t, sandbox.IMRequireRunning(call), "the one-time initial resume allowance applies to the first write")
+		require.True(t, sandbox.IMRequireRunning(call), "helper execution must never restart a stopped container")
 		return nil
 	}
 	require.NoError(t, guard.RestoreIMProjectFile(
 		ctx, "s-1", "deck.txt", digest, int64(len(data)), bytes.NewReader(data),
 	))
+	require.Equal(t, int32(1), backend.starts.Load(), "turn preparation must start the stopped container once before helper execution")
 	stopped.Store(true)
 	err := guard.RestoreIMProjectFile(
 		ctx, "s-1", "late.txt", digest, int64(len(data)), bytes.NewReader(data),
 	)
 	require.ErrorIs(t, err, sandbox.ErrBoundSandboxChanged)
+	require.Equal(t, int32(1), backend.starts.Load(), "a bound container must not be restarted after it stops")
 	require.Equal(t, int32(1), restores.Load(), "a stopped bound container must not be resumed or rewritten")
+}
+
+func TestIMProjectConcurrentFirstWriteCannotResumeAfterAnotherWrite(t *testing.T) {
+	ctx, guard, backend, _ := newIMProjectGuardFixture(t)
+	data := []byte("data")
+	digest := digestOf("data")
+	started := make(chan struct{})
+	release := make(chan struct{})
+	backend.startFn = func(context.Context, string, string) error {
+		close(started)
+		<-release
+		return nil
+	}
+	firstDone := make(chan error, 1)
+	go func() {
+		firstDone <- guard.RestoreIMProjectFile(
+			ctx, "s-1", "first.txt", digest, int64(len(data)), bytes.NewReader(data),
+		)
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first project write did not start preparing its container")
+	}
+	secondDone := make(chan error, 1)
+	go func() {
+		secondDone <- guard.RestoreIMProjectFile(
+			ctx, "s-1", "second.txt", digest, int64(len(data)), bytes.NewReader(data),
+		)
+	}()
+	select {
+	case err := <-secondDone:
+		require.Error(t, err, "a concurrent first write must not start while the unique starter is preparing")
+	case <-time.After(5 * time.Second):
+		t.Fatal("concurrent first project write was not rejected")
+	}
+	require.Zero(t, backend.projectCalls.Load(), "the concurrent write must not reach the project backend")
+	close(release)
+	require.NoError(t, <-firstDone)
+	require.Equal(t, int32(1), backend.starts.Load())
+	require.Equal(t, int32(1), backend.projectCalls.Load())
+
+	backend.ensureFn = func(checkCtx context.Context, _ string, create bool) (string, error) {
+		require.False(t, create)
+		require.True(t, sandbox.IMRequireRunning(checkCtx), "after any write, project operations must require the running container")
+		return "", sandbox.ErrBoundSandboxChanged
+	}
+	require.ErrorIs(t, guard.RestoreIMProjectFile(
+		ctx, "s-1", "late.txt", digest, int64(len(data)), bytes.NewReader(data),
+	), sandbox.ErrBoundSandboxChanged)
+	require.Equal(t, int32(1), backend.starts.Load(), "an already written bound container must not be restarted")
 }
 
 func TestIMProjectGuardChecksBoundLeaseFence(t *testing.T) {
@@ -396,6 +459,7 @@ func TestIMProjectFirstWriteWithoutFreshTurnRequiresRunning(t *testing.T) {
 	require.NoError(t, guard.RestoreIMProjectFile(
 		ctx, "s-1", "deck.txt", digestOf("data"), int64(len(data)), bytes.NewReader(data),
 	))
+	require.Zero(t, backend.starts.Load(), "without turn preparation the first write must not start a stopped container")
 }
 
 func TestIMProjectSealRejectsStoppedContainerBeforeCommit(t *testing.T) {

@@ -24,23 +24,24 @@ var (
 // confirms every affected container is stopped. It is not a distributed lock:
 // the lock owner must retain or quarantine its lease until SealAndStop succeeds.
 type IMSandboxTurnBarrier struct {
-	mu                sync.Mutex
-	closeMu           sync.Mutex
-	waitMu            sync.Mutex
-	projectWaitMu     sync.Mutex
-	sealed            bool
-	projectSealed     bool
-	projectQuiesced   bool
-	projectFrozen     bool
-	projectSandbox    string
-	projectVerify     func(context.Context) error
-	leaseFence        func(context.Context) error
-	projectCommitRan  bool
-	projectCommitErr  error
-	projectResumeUsed bool
-	active            int
-	idle              chan struct{}
-	stops             map[string]func(context.Context) error
+	mu               sync.Mutex
+	closeMu          sync.Mutex
+	waitMu           sync.Mutex
+	projectWaitMu    sync.Mutex
+	sealed           bool
+	projectSealed    bool
+	projectQuiesced  bool
+	projectFrozen    bool
+	projectSandbox   string
+	projectVerify    func(context.Context) error
+	leaseFence       func(context.Context) error
+	projectCommitRan bool
+	projectCommitErr error
+	projectStartUsed bool
+	projectStarting  bool
+	active           int
+	idle             chan struct{}
+	stops            map[string]func(context.Context) error
 }
 
 // NewIMSandboxTurnBarrier creates a barrier for an admitted IM turn.
@@ -80,43 +81,70 @@ func (b *IMSandboxTurnBarrier) BindProjectSandbox(id string, verify func(context
 	if b.projectSandbox != "" && b.projectSandbox != id {
 		return ErrIMSandboxProjectBinding
 	}
-	b.projectResumeUsed = true
 	b.projectSandbox = id
 	b.projectVerify = verify
 	return nil
 }
 
-// BindProjectSandboxForStart binds the first project container of a turn and
-// reports whether this operation may resume a container stopped by turn
-// preparation. That one-time allowance is only granted before any sandbox
-// operation has been tracked in this turn. Once bound, every later operation
-// must use an already-running, still-current container.
-func (b *IMSandboxTurnBarrier) BindProjectSandboxForStart(id string, verify func(context.Context) error) (bool, error) {
+// BeginProjectWriteStart tracks a project write and reports whether this is
+// the unique first operation that may start a container left stopped by turn
+// preparation. While that start is in progress, other operations cannot begin;
+// after it returns, every later operation must require a running container.
+func (b *IMSandboxTurnBarrier) BeginProjectWriteStart(ctx context.Context) (
+	func(string, func(context.Context) error), func(), bool, error,
+) {
 	if b == nil {
-		return false, errors.New("IM sandbox turn barrier unavailable")
+		return nil, nil, false, errors.New("IM sandbox turn barrier unavailable")
 	}
-	if id == "" || verify == nil {
-		return false, errors.New("IM project sandbox binding invalid")
+	if ctx == nil {
+		return nil, nil, false, errors.New("IM project start context unavailable")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, false, err
 	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.sealed || b.projectSealed || b.projectFrozen {
-		return false, ErrIMSandboxProjectBinding
+	if b.sealed || b.projectSealed {
+		b.mu.Unlock()
+		return nil, nil, false, errors.New("IM sandbox turn is closing")
 	}
-	if b.projectSandbox != "" {
-		if b.projectSandbox != id {
-			return false, ErrIMSandboxProjectBinding
+	if b.projectStarting {
+		b.mu.Unlock()
+		return nil, nil, false, errors.New("IM project start is in progress")
+	}
+	starter := false
+	if b.projectSandbox == "" && !b.projectStartUsed && b.active == 0 && len(b.stops) == 0 {
+		starter = true
+		b.projectStartUsed = true
+		b.projectStarting = true
+	}
+	if b.active == 0 {
+		b.idle = make(chan struct{})
+	}
+	b.active++
+	b.mu.Unlock()
+	var once sync.Once
+	track := func(id string, stop func(context.Context) error) {
+		if id == "" || stop == nil {
+			return
 		}
-		return false, nil
+		b.mu.Lock()
+		b.stops[id] = stop
+		b.mu.Unlock()
 	}
-	if b.projectResumeUsed {
-		return false, ErrIMSandboxProjectBinding
+	done := func() {
+		once.Do(func() {
+			b.mu.Lock()
+			b.active--
+			if starter {
+				b.projectStarting = false
+			}
+			if b.active == 0 {
+				close(b.idle)
+			}
+			b.mu.Unlock()
+		})
 	}
-	initial := len(b.stops) == 0
-	b.projectResumeUsed = true
-	b.projectSandbox = id
-	b.projectVerify = verify
-	return initial, nil
+	return track, done, starter, nil
 }
 
 // ProjectSandboxID returns the container identity frozen for project reads.
@@ -258,6 +286,10 @@ func (b *IMSandboxTurnBarrier) begin() (func(string, func(context.Context) error
 	if b.sealed || b.projectSealed {
 		b.mu.Unlock()
 		return nil, nil, errors.New("IM sandbox turn is closing")
+	}
+	if b.projectStarting {
+		b.mu.Unlock()
+		return nil, nil, errors.New("IM project start is in progress")
 	}
 	if b.active == 0 {
 		b.idle = make(chan struct{})

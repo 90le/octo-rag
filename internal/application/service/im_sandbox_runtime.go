@@ -480,9 +480,10 @@ func (m *imGuardedSandbox) guardKind(
 		done  func()
 		err   error
 	)
+	starter := false
 	switch kind {
 	case imGuardProjectWrite:
-		track, done, err = grant.TurnBarrier.BeginProjectWrite()
+		track, done, starter, err = grant.TurnBarrier.BeginProjectWriteStart(ctx)
 	case imGuardProjectRead:
 		track, done, err = grant.TurnBarrier.BeginProjectRead()
 	default:
@@ -562,26 +563,22 @@ func (m *imGuardedSandbox) guardKind(
 			}
 			return nil
 		}
-		if projectBound {
+		if !projectBound {
 			if err = grant.TurnBarrier.BindProjectSandbox(sandboxID, verify); err != nil {
 				track(sandboxID, stop)
 				return nil, "", nil, m.stopAfterRevocation(safe, sessionID, sandboxID, err)
 			}
-		} else {
-			var initial bool
-			initial, err = grant.TurnBarrier.BindProjectSandboxForStart(sandboxID, verify)
-			if err != nil {
-				track(sandboxID, stop)
-				return nil, "", nil, m.stopAfterRevocation(safe, sessionID, sandboxID, err)
-			}
-			if initial && IsIMSandboxFreshTurn(ctx) {
-				// Turn preparation confirmed the old container stopped. The
-				// first project operation may let Docker start that container
-				// once, producing a fresh empty tmpfs. Later operations are
-				// strict and may never restart a lost working copy.
-				safeBase = ctx
-				safe = sandbox.WithIMExpectedSandbox(safeBase, sessionID, sandboxID)
-				stop = func(context.Context) error { return m.backend.StopIMSession(safe, sessionID, sandboxID) }
+			if starter && IsIMSandboxFreshTurn(ctx) {
+				// Turn preparation confirmed the old container stopped and this
+				// is the unique first operation. Start it here, before any
+				// helper can run with a non-strict context. All actual project
+				// operations below remain strict and may never restart a lost
+				// working copy.
+				startCtx := sandbox.WithIMExpectedSandbox(ctx, sessionID, sandboxID)
+				if err = startIMProjectSession(startCtx, m.backend, sessionID, sandboxID); err != nil {
+					track(sandboxID, stop)
+					return nil, "", nil, m.stopAfterRevocation(safe, sessionID, sandboxID, err)
+				}
 			}
 		}
 	}
@@ -591,6 +588,18 @@ func (m *imGuardedSandbox) guardKind(
 	}
 	success = true
 	return safe, sandboxID, done, nil
+}
+
+type imSessionStarter interface {
+	StartIMSession(context.Context, string, string) error
+}
+
+func startIMProjectSession(ctx context.Context, backend imSandboxBackend, sessionID, sandboxID string) error {
+	starter, ok := backend.(imSessionStarter)
+	if !ok {
+		return errors.New("octo sandbox: project container start is unavailable")
+	}
+	return starter.StartIMSession(ctx, sessionID, sandboxID)
 }
 
 // Even a failed read can reveal that a running turn has lost authority.

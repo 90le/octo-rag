@@ -276,6 +276,7 @@ func TestDockerIMProjectTwoTurnIntegration(t *testing.T) {
 	safe2 := WithIMExpectedSandbox(prepared2, sid, id1)
 	content2 := bytes.Repeat([]byte("second-turn-project\n"), 2048)
 	digest2 := fmt.Sprintf("%x", sha256.Sum256(content2))
+	require.NoError(t, im.StartIMSession(safe2, sid, id1), "the new turn may start the prepared stopped container once")
 	require.NoError(t, im.RestoreIMProjectFile(
 		safe2, sid, id1, "slides/deck.bin", digest2, int64(len(content2)), bytes.NewReader(content2),
 	), "a new turn must receive a clean tmpfs and restore the same path without overwriting old bytes")

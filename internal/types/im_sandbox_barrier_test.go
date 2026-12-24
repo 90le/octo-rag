@@ -306,35 +306,43 @@ func TestIMSandboxBarrierLeaseFenceProtectsCommitBoundary(t *testing.T) {
 	require.Zero(t, stops.Load())
 }
 
-func TestIMSandboxBarrierInitialProjectResumeIsOneTime(t *testing.T) {
+func TestIMSandboxBarrierProjectStartIsExclusive(t *testing.T) {
 	verify := func(context.Context) error { return nil }
 	b := NewIMSandboxTurnBarrier()
-	initial, err := b.BindProjectSandboxForStart("container", verify)
+	track, done, starter, err := b.BeginProjectWriteStart(context.Background())
 	require.NoError(t, err)
-	require.True(t, initial)
-	initial, err = b.BindProjectSandboxForStart("container", verify)
+	require.True(t, starter)
+	track("container", func(context.Context) error { return nil })
+	_, _, _, err = b.BeginProjectWriteStart(context.Background())
+	require.Error(t, err, "a concurrent first write must not start while preparation is in progress")
+	_, _, err = b.Begin()
+	require.Error(t, err, "general operations must not begin during the unique initial start")
+	done()
+
+	require.NoError(t, b.BindProjectSandbox("container", verify))
+	track, done, starter, err = b.BeginProjectWriteStart(context.Background())
 	require.NoError(t, err)
-	require.False(t, initial, "a later operation must require the container to be running")
-	_, err = b.BindProjectSandboxForStart("replacement", verify)
-	require.ErrorIs(t, err, ErrIMSandboxProjectBinding)
+	require.False(t, starter, "a bound project write must require the running container")
+	done()
 
 	afterOperation := NewIMSandboxTurnBarrier()
-	track, done, err := afterOperation.Begin()
+	track, done, err = afterOperation.Begin()
 	require.NoError(t, err)
 	track("other", func(context.Context) error { return nil })
 	done()
-	initial, err = afterOperation.BindProjectSandboxForStart("container", verify)
+	_, done, starter, err = afterOperation.BeginProjectWriteStart(context.Background())
 	require.NoError(t, err)
-	require.False(t, initial, "a tracked operation forbids implicit resuming")
+	require.False(t, starter, "a tracked operation forbids implicit resuming")
+	done()
 
 	frozen := NewIMSandboxTurnBarrier()
-	_, done, err = frozen.BeginProjectWrite()
+	_, done, _, err = frozen.BeginProjectWriteStart(context.Background())
 	require.NoError(t, err)
-	done()
 	require.NoError(t, frozen.BindProjectSandbox("container", verify))
+	done()
 	require.NoError(t, frozen.SealProjectWrites(context.Background()))
-	_, err = frozen.BindProjectSandboxForStart("container", verify)
-	require.ErrorIs(t, err, ErrIMSandboxProjectBinding)
+	_, _, _, err = frozen.BeginProjectWriteStart(context.Background())
+	require.Error(t, err, "a closed project turn must not start a container")
 }
 
 func TestIMSandboxBarrierSealProjectRechecksFrozenContainerBeforeCommit(t *testing.T) {

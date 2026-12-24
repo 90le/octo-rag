@@ -111,6 +111,29 @@ func (m *SessionBoundManager) EnsureIMSession(ctx context.Context, sessionID str
 	return id, err
 }
 
+// StartIMSession starts or resumes the exact inspected container for the
+// unique first project operation of a prepared turn, then verifies it is
+// running. It never creates or replaces a binding.
+func (m *SessionBoundManager) StartIMSession(ctx context.Context, sessionID, sandboxID string) error {
+	grant, ok := types.IMSandboxGrantFromContext(ctx)
+	expected, err := expectedIMSandbox(ctx, sessionID)
+	if !ok || !grant.AllowProject || err != nil || expected != sandboxID || m == nil {
+		return types.ErrIMSandboxDenied
+	}
+	if _, _, err = m.checkedIMSession(ctx, sessionID, false, sandboxID); err != nil {
+		return err
+	}
+	strict := WithIMRequireRunning(WithIMExpectedSandbox(ctx, sessionID, sandboxID))
+	id, err := m.EnsureIMSession(strict, sessionID, false)
+	if err != nil {
+		return err
+	}
+	if id != sandboxID {
+		return ErrBoundSandboxChanged
+	}
+	return nil
+}
+
 // checkedIMSession connects only an already inspected and still expected
 // container. IM never enters ordinary metadata adoption, replacement or resume.
 func (m *SessionBoundManager) checkedIMSession(
