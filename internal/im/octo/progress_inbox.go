@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
@@ -107,13 +108,44 @@ func (a *Adapter) reconcileAcknowledgedReply(ctx context.Context, row Inbox, sou
 		return false, nil
 	}
 	if row.Reply == "" || ack != replyAckDigest(row.Reply) {
-		_, _ = a.withholdInterruptedAssistant(ctx, source)
-		_ = a.inboxQuery(ctx, row.MessageID).Where("state = ?", "reply_pending").
-			Updates(map[string]any{"state": "failed", "error_code": "acknowledgement_mismatch", "updated_at": time.Now()}).Error
+		if _, err := a.withholdRevokedAssistant(ctx, source); err != nil {
+			return false, err
+		}
+		if err := a.inboxQuery(ctx, row.MessageID).Where("state = ?", "reply_pending").
+			Updates(map[string]any{
+				"state": "failed", "error_code": "acknowledgement_mismatch", "reply": "", "updated_at": time.Now(),
+			}).Error; err != nil {
+			return false, err
+		}
 		return true, nil
 	}
-	if err := a.reconcileAcknowledgedAssistant(ctx, source); err != nil {
+	scope, authErr := a.AuthorizeExecution(ctx, nil, source)
+	if authErr != nil || !permitsReply(row.Authority, scope) {
+		if _, err := a.withholdRevokedAssistant(ctx, source); err != nil {
+			return false, err
+		}
+		if err := a.inboxQuery(ctx, row.MessageID).
+			Where("state = ? AND attempts = ?", "reply_pending", row.Attempts).
+			Updates(map[string]any{
+				"state": "failed", "error_code": "acknowledgement_revoked", "reply": "", "updated_at": time.Now(),
+			}).Error; err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	keep, err := a.reconcileAcknowledgedAssistant(ctx, source, scope)
+	if err != nil {
 		return false, err
+	}
+	if !keep {
+		if err := a.inboxQuery(ctx, row.MessageID).
+			Where("state = ? AND attempts = ?", "reply_pending", row.Attempts).
+			Updates(map[string]any{
+				"state": "failed", "error_code": "acknowledgement_withheld", "reply": "", "updated_at": time.Now(),
+			}).Error; err != nil {
+			return false, err
+		}
+		return true, nil
 	}
 	result := a.inboxQuery(ctx, row.MessageID).
 		Where("state = ? AND attempts = ? AND reply = ?", "reply_pending", row.Attempts, row.Reply).
@@ -131,26 +163,56 @@ func (a *Adapter) reconcileAcknowledgedReply(ctx context.Context, row Inbox, sou
 	return current.State == "delivered", nil
 }
 
-func (a *Adapter) reconcileAcknowledgedAssistant(ctx context.Context, source *im.IncomingMessage) error {
+func (a *Adapter) reconcileAcknowledgedAssistant(
+	ctx context.Context, source *im.IncomingMessage, scope *im.ExecutionScope,
+) (bool, error) {
 	assistantID, sessionID := source.Extra[turnAssistantKey], source.Extra[turnSessionKey]
 	if assistantID == "" || sessionID == "" || uuid.Validate(assistantID) != nil {
-		return nil
+		return true, nil
 	}
 	var record types.Message
 	err := a.db.WithContext(ctx).Where("id = ? AND session_id = ? AND role = ?", assistantID, sessionID, "assistant").
 		First(&record).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil
+		return true, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if record.IsCompleted || record.IsFallback || record.RunState == types.MessageRunStateFailed ||
 		record.RunState == types.MessageRunStateCancelled || record.RunState == types.MessageRunStateAwaitingInput {
-		return nil
+		if a.acknowledgedAssistantNeedsEvidenceCheck(source, &record) {
+			if err := a.verifyDeliveredTeamEvidence(ctx, source, scope); err != nil {
+				if _, withholdErr := a.withholdRevokedAssistant(ctx, source); withholdErr != nil {
+					return false, withholdErr
+				}
+				return false, nil
+			}
+		}
+		return true, nil
 	}
-	_, err = a.withholdInterruptedAssistant(ctx, source)
-	return err
+	if _, err = a.withholdInterruptedAssistant(ctx, source); err != nil {
+		return false, err
+	}
+	return false, nil
+}
+
+func (a *Adapter) acknowledgedAssistantNeedsEvidenceCheck(
+	source *im.IncomingMessage, record *types.Message,
+) bool {
+	if source == nil || record == nil {
+		return true
+	}
+	if source.Extra[completionProofKey] != "" || len(record.KnowledgeReferences) > 0 {
+		return true
+	}
+	if raw := source.Extra[octobusiness.QualityTurnKey]; raw != "" {
+		var quality octobusiness.QualityTurn
+		if json.Unmarshal([]byte(raw), &quality) != nil || len(quality.Sources) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 type replyRetryProofKey struct{}
@@ -349,7 +411,7 @@ func (a *Adapter) verifyDeliveredTeamEvidence(
 		}
 		var chunk types.Chunk
 		if err := a.db.WithContext(ctx).Where("id = ? AND tenant_id = ?", ref.ID, a.tenantID).First(&chunk).Error; err != nil ||
-			!types.MatchesReferenceChunk(&doc, &chunk, ref) {
+			!agenttools.MatchesIMTextReference(&doc, &chunk, ref) {
 			return im.ErrScopeDenied
 		}
 		verified++

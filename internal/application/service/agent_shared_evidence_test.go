@@ -10,8 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent"
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
+	"github.com/Tencent/WeKnora/internal/event"
+	"github.com/Tencent/WeKnora/internal/models/chat"
+	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/stretchr/testify/require"
@@ -23,6 +27,52 @@ type sharedEvidenceChunks struct {
 }
 
 func (s sharedEvidenceChunks) GetRepository() interfaces.ChunkRepository { return s.repo }
+
+type sharedEvidenceWikiPages struct {
+	interfaces.WikiPageService
+	page *types.WikiPage
+	err  error
+}
+
+func (s *sharedEvidenceWikiPages) GetPageBySlug(_ context.Context, kbID, slug string) (*types.WikiPage, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	if s.page == nil || s.page.KnowledgeBaseID != kbID || s.page.Slug != slug {
+		return nil, errors.New("wiki page not found")
+	}
+	return s.page, nil
+}
+
+type wikiEvidenceModel struct {
+	resultTestChat
+	t     *testing.T
+	calls int
+}
+
+func (m *wikiEvidenceModel) GetModelID() string   { return "wiki-evidence" }
+func (m *wikiEvidenceModel) GetModelName() string { return "wiki-evidence" }
+func (m *wikiEvidenceModel) ChatStream(
+	_ context.Context, msgs []chat.Message, _ *chat.ChatOptions,
+) (<-chan types.StreamResponse, error) {
+	m.calls++
+	out := types.StreamResponse{ResponseType: types.ResponseTypeAnswer, Done: true, FinishReason: "tool_calls"}
+	if m.calls == 1 {
+		out.ToolCalls = []types.LLMToolCall{{
+			ID: "wiki-1", Type: "function",
+			Function: types.FunctionCall{Name: tools.ToolWikiReadPage, Arguments: `{"slugs":["guide"]}`},
+		}}
+	} else {
+		require.Equal(m.t, "tool", msgs[len(msgs)-1].Role)
+		require.Contains(m.t, msgs[len(msgs)-1].Content, "wiki body")
+		out.FinishReason = "stop"
+		out.Content = "wiki-only answer"
+	}
+	ch := make(chan types.StreamResponse, 1)
+	ch <- out
+	close(ch)
+	return ch, nil
+}
 
 func TestSharedEvidenceChannelWorkerKeepsTextOnlyGrant(t *testing.T) {
 	f := newChannelTestTurn(t)
@@ -408,4 +458,111 @@ func TestSharedEvidencePartitionsReleaseAndInvalidatesSameText(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSharedEvidenceWikiOnlyAgentTurnBindsCompletionProof(t *testing.T) {
+	base, h, _ := historyEvidenceFixture()
+	doc := h.documents.(*historyEvidenceDocuments).doc
+	doc.EnableStatus = "enabled"
+	page := &types.WikiPage{
+		ID: "wiki-guide", TenantID: 7, KnowledgeBaseID: "kb", Slug: "guide", Title: "Guide",
+		PageType: types.WikiPageTypeEntity, Status: types.WikiPageStatusPublished,
+		Content: "wiki body", Version: 3, SourceRefs: types.StringArray{doc.ID},
+	}
+	pages := &sharedEvidenceWikiPages{page: page}
+	h.wikiPages = pages
+
+	ctx := types.WithPrincipal(base, types.Principal{Type: types.PrincipalIMUser, ID: "owner"})
+	ctx = types.WithPrincipalAuthSource(ctx, types.AuthSourceIM)
+	ctx = types.WithIMKnowledgeScope(ctx, []string{"kb"})
+	ctx = types.WithIMOriginals(ctx, "")
+	ctx = withChildSearchScope(ctx, h.targets)
+	ctx = octobusiness.WithRetrievalTrace(ctx)
+
+	coordinator, _, _, _ := collaborationService(t)
+	runtime := coordinator.Runtime
+	parent, err := runtime.AcquireParent(ctx, collaboration.Scope{
+		TenantID: 7, UserID: "u", SessionID: "parent", ID: "root",
+	})
+	require.NoError(t, err)
+	require.NoError(t, runtime.Configure(ctx, parent.Scope, parent.ParentOwner, nil))
+
+	readTool := tools.NewWikiReadPageTool(
+		pages, h.documents,
+		tools.NewWikiScopesFromSearchTargets(h.targets, []string{"kb"}),
+		tools.NewWikiRouteResolver(),
+	)
+	readTool = tools.WithWikiReadEvidenceRecorder(readTool, h.rememberWiki)
+	registry := tools.NewToolRegistry()
+	registry.RegisterTool(octobusiness.TrackRetrieval(readTool))
+
+	bus := event.NewEventBus()
+	var terminal event.AgentCompleteData
+	bus.On(event.EventAgentComplete, func(_ context.Context, evt event.Event) error {
+		data, ok := evt.Data.(event.AgentCompleteData)
+		if ok {
+			terminal = data
+		}
+		return nil
+	})
+	model := &wikiEvidenceModel{t: t}
+	engine := agent.NewAgentEngine(
+		&types.AgentConfig{MaxIterations: 4, MaxContextTokens: 64000, MaxCompletionTokens: 2048},
+		model, registry, bus, nil, nil, "wiki-session", "",
+	)
+	engine.SetCollaboration(parent)
+	engine.SetSharedEvidenceGuard(nil, h.currentShared)
+
+	state, err := engine.Execute(ctx, "wiki-session", "wiki-msg", "查询知识库 wiki", nil)
+	require.NoError(t, err)
+	require.True(t, state.IsComplete)
+	require.Equal(t, 2, model.calls)
+	require.True(t, terminal.RequiresEvidence, "the real AgentEngine must enter the evidence proof path")
+	require.NotNil(t, terminal.RecheckEvidence)
+	require.NoError(t, terminal.RecheckEvidence(ctx))
+	proofCtx := event.WithCompletionEvidence(ctx)
+	event.BindCompletionEvidence(proofCtx, terminal)
+	require.True(t, event.HasCompletionEvidence(proofCtx))
+	require.NoError(t, event.CheckCompletionEvidence(proofCtx))
+
+	group, err := runtime.Store.Read(ctx, parent.Scope)
+	require.NoError(t, err)
+	require.Len(t, group.SharedEvidence, 1)
+	var wikiRef collaboration.EvidenceVersion
+	for _, ref := range group.SharedEvidence {
+		wikiRef = ref
+	}
+	require.True(t, wikiRef.WikiOnly())
+	require.Equal(t, "kb", wikiRef.Library)
+	require.Equal(t, "guide", wikiRef.WikiSlug)
+	require.Equal(t, "3", wikiRef.Version)
+	require.Equal(t, types.WikiContentDigest("wiki body"), wikiRef.Digest)
+	require.True(t, wikiRef.Scoped)
+
+	octobusiness.RecordQualityTurn(ctx, nil, false)
+	var quality octobusiness.QualityTurn
+	require.NoError(t, json.Unmarshal([]byte(octobusiness.EncodedQualityTurn(ctx)), &quality))
+	require.Contains(t, quality.Sources, octobusiness.QualitySource{
+		Library: "kb", WikiSlug: "guide", Version: 3,
+		Digest: types.WikiContentDigest("wiki body"),
+	})
+
+	// The original reply cannot be replayed after any live wiki lifecycle
+	// change. Restore between cases so each negative condition is isolated.
+	page.Content = "edited wiki body"
+	require.Error(t, terminal.RecheckEvidence(ctx))
+	page.Content = "wiki body"
+	page.Version++
+	require.Error(t, terminal.RecheckEvidence(ctx))
+	page.Version--
+	page.Status = types.WikiPageStatusArchived
+	require.Error(t, terminal.RecheckEvidence(ctx))
+	page.Status = types.WikiPageStatusPublished
+	doc.EnableStatus = "disabled"
+	require.Error(t, terminal.RecheckEvidence(ctx))
+	doc.EnableStatus = "enabled"
+	pages.err = errors.New("wiki revoked")
+	require.Error(t, terminal.RecheckEvidence(ctx))
+	pages.err = nil
+	require.NoError(t, terminal.RecheckEvidence(ctx))
 }

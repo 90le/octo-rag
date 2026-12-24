@@ -334,6 +334,42 @@ func TestIMCompletionEvidenceUnknownFinalizeDoesNotReplay(t *testing.T) {
 	}
 }
 
+func TestIMCompletionEvidenceUnknownFinalizeFailsClosedBeforeVerifierBind(t *testing.T) {
+	for _, mode := range []string{"full", "stream"} {
+		t.Run(mode, func(t *testing.T) {
+			service, adapter, _, order := newFullOutputHarness("")
+			adapter.finalizeErr = errors.New("timed out after request write")
+			service.sessionService = &exitSessionService{
+				run: func(ctx context.Context, bus *event.EventBus) error {
+					return bus.Emit(ctx, event.Event{
+						Type: event.EventAgentFinalAnswer,
+						Data: event.AgentFinalAnswerData{Content: "uncertain-final", Done: true},
+					})
+				},
+			}
+			ctx := event.WithCompletionEvidence(t.Context())
+			msg := &IncomingMessage{Platform: PlatformFeishu, UserID: "user", Content: "question"}
+			session := &types.Session{ID: "unknown-final-before-bind"}
+			var err error
+			if mode == "full" {
+				err = service.handleMessageFullOutput(
+					ctx, msg, session, nil, nil, nil, nil, adapter, adapter, "user", nil,
+				)
+			} else {
+				err = service.handleMessageStream(
+					ctx, msg, session, nil, nil, nil, nil, adapter, adapter, "user", nil,
+				)
+			}
+			require.Error(t, err)
+			require.Zero(t, adapter.plainReplies)
+			for _, step := range order.snapshot() {
+				require.NotEqual(t, "plain-reply", step)
+				require.NotEqual(t, "end", step)
+			}
+		})
+	}
+}
+
 func TestIMCompletionEvidenceRevokedAfterPersistenceWithholdsAnswer(t *testing.T) {
 	var checks atomic.Int32
 	service, adapter, _, _ := newFullOutputHarness("")

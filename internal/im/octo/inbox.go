@@ -251,6 +251,17 @@ func (a *Adapter) BindTurnAssistant(ctx context.Context, msg *im.IncomingMessage
 // Any completed or partially persisted answer cannot prove final authorization
 // after recovery, so it is cleared and reported as handled.
 func (a *Adapter) withholdInterruptedAssistant(ctx context.Context, msg *im.IncomingMessage) (bool, error) {
+	return a.withholdAssistant(ctx, msg, true)
+}
+
+// withholdRevokedAssistant clears even a suspended prompt: the active grant
+// that admitted it is gone, so its persisted body and derived files must not
+// remain readable from history.
+func (a *Adapter) withholdRevokedAssistant(ctx context.Context, msg *im.IncomingMessage) (bool, error) {
+	return a.withholdAssistant(ctx, msg, false)
+}
+
+func (a *Adapter) withholdAssistant(ctx context.Context, msg *im.IncomingMessage, preserveAwaiting bool) (bool, error) {
 	if a == nil || a.db == nil || msg == nil {
 		return false, nil
 	}
@@ -270,7 +281,7 @@ func (a *Adapter) withholdInterruptedAssistant(ctx context.Context, msg *im.Inco
 	if err != nil {
 		return false, err
 	}
-	if record.RunState == types.MessageRunStateAwaitingInput {
+	if preserveAwaiting && record.RunState == types.MessageRunStateAwaitingInput {
 		return false, nil
 	}
 	var artifacts []types.MessageArtifactRecord
@@ -315,6 +326,33 @@ func (a *Adapter) withholdInterruptedAssistant(ctx context.Context, msg *im.Inco
 		return true, err
 	}
 	return true, a.cleanupPersistedArtifacts(ctx, artifacts)
+}
+
+// interruptedAssistantAwaitingInput separates a durable user-prompt wait
+// from an ordinary interrupted run. Recovery must leave the inbox processing
+// row and prompt untouched instead of dispatching the turn a second time.
+func (a *Adapter) interruptedAssistantAwaitingInput(ctx context.Context, msg *im.IncomingMessage) (bool, error) {
+	if a == nil || a.db == nil || msg == nil {
+		return false, nil
+	}
+	assistantID, sessionID := msg.Extra[turnAssistantKey], msg.Extra[turnSessionKey]
+	if assistantID == "" || sessionID == "" || uuid.Validate(assistantID) != nil {
+		return false, nil
+	}
+	var record struct {
+		RunState string
+	}
+	err := a.db.WithContext(ctx).Model(&types.Message{}).
+		Select("run_state").
+		Where("id = ? AND session_id = ? AND role = ?", assistantID, sessionID, "assistant").
+		Take(&record).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return record.RunState == types.MessageRunStateAwaitingInput, nil
 }
 
 func (a *Adapter) dispatch(ctx context.Context, msg *im.IncomingMessage, handler func(context.Context, *im.IncomingMessage) error) error {
@@ -434,6 +472,17 @@ func (a *Adapter) recoverInbox(ctx context.Context, handler func(context.Context
 				a.retryStoredReply(ctx, &msg, row.Reply)
 			} else {
 				if row.State == "processing" && a.deletionReceipt(ctx, &msg) == nil {
+					awaiting, awaitingErr := a.interruptedAssistantAwaitingInput(ctx, &msg)
+					if awaitingErr != nil {
+						logger.Warnf(ctx, "[IM] Octo recovered awaiting-input state unavailable")
+						continue
+					}
+					if awaiting {
+						// A suspended prompt is a durable wait, not an
+						// interrupted execution. Keep the claim intact for
+						// the matching native resume and never dispatch it.
+						continue
+					}
 					handled, err := a.withholdInterruptedAssistant(ctx, &msg)
 					if err != nil {
 						logger.Warnf(ctx, "[IM] Octo recovered assistant could not be withheld")

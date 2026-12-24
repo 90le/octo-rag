@@ -3,6 +3,7 @@ package octobusiness
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/octointegration"
@@ -38,6 +39,44 @@ func TestQualityTurnTracksReadPagesWithoutRoutingNeighbors(t *testing.T) {
 	var turn QualityTurn
 	require.NoError(t, json.Unmarshal([]byte(EncodedQualityTurn(ctx)), &turn))
 	require.Equal(t, []QualitySource{{Library: "kb-a", WikiSlug: "guide"}}, turn.Sources)
+}
+
+func TestQualityTurnKeepsEveryWikiSourceBeyondTwelve(t *testing.T) {
+	ctx := WithRetrievalTrace(context.Background())
+	readEvidence := make([]types.WikiReadEvidence, 0, 15)
+	for i := range 15 {
+		slug := fmt.Sprintf("page-%02d", i)
+		readEvidence = append(readEvidence, types.WikiReadEvidence{
+			KnowledgeBaseID: "kb-a", Slug: slug, Version: i + 1,
+			ContentDigest: types.WikiContentDigest(slug),
+		})
+	}
+	tool := &qualityWikiTool{result: &types.ToolResult{
+		Success: true,
+		Data:    map[string]any{"read_evidence": readEvidence},
+	}}
+	_, err := TrackRetrieval(tool).Execute(ctx, nil)
+	require.NoError(t, err)
+	refs := make([]*types.SearchResult, 0, 15)
+	for i := range 15 {
+		refs = append(refs, &types.SearchResult{
+			ID: fmt.Sprintf("chunk-%02d", i), KnowledgeBaseID: "kb-a",
+		})
+	}
+	RecordQualityTurn(ctx, refs, false)
+	var turn QualityTurn
+	require.NoError(t, json.Unmarshal([]byte(EncodedQualityTurn(ctx)), &turn))
+	require.Len(t, turn.Sources, 30, "every cited chunk and every read Wiki page must remain verifiable")
+	seen := make(map[QualitySource]bool, len(turn.Sources))
+	for _, source := range turn.Sources {
+		seen[source] = true
+	}
+	for _, evidence := range readEvidence {
+		require.True(t, seen[QualitySource{
+			Library: evidence.KnowledgeBaseID, WikiSlug: evidence.Slug,
+			Version: evidence.Version, Digest: evidence.ContentDigest,
+		}], "missing Wiki source %s", evidence.Slug)
+	}
 }
 
 func TestQualityInboxRequiresExactChannelAuthorityAndLibraries(t *testing.T) {

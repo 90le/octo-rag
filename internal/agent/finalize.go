@@ -337,6 +337,9 @@ func (e *AgentEngine) handleMaxIterations(
 func (e *AgentEngine) emitCompletionEvent(
 	ctx context.Context, state *types.AgentState, sessionID, messageID string, startTime time.Time, loopErr error,
 ) {
+	if loopErr == nil && state.Suspended == nil {
+		e.recordCompletionWikiEvidence(context.WithoutCancel(ctx))
+	}
 	// Agent tool results use request-local citation handles rather than the
 	// quick-QA reference event. Recover only the chunks actually cited in the
 	// final decoded answer so IM delivery can resolve their published sources.

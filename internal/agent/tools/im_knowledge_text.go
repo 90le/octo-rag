@@ -118,6 +118,38 @@ func imTextChunk(k *types.Knowledge, c *types.Chunk) *types.Chunk {
 	return &text
 }
 
+// IMTextProjectionContent returns the exact server-produced text-only body that
+// an IM turn may cite for a chunk. It returns false for non-text media or
+// revoked/stale rows so callers cannot treat an empty projection as evidence.
+func IMTextProjectionContent(k *types.Knowledge, c *types.Chunk) (string, bool) {
+	projected := imTextChunk(k, c)
+	if projected == nil || projected.Content == "" {
+		return "", false
+	}
+	return projected.Content, true
+}
+
+// MatchesIMTextReference verifies an IM citation against either the exact raw
+// chunk or the deterministic text-only projection the IM model actually saw.
+// Identity, tenant, publication state and ContentRevision are always checked
+// against the live row; an arbitrary truncated/edited body is never accepted.
+func MatchesIMTextReference(k *types.Knowledge, c *types.Chunk, r *types.SearchResult) bool {
+	if k == nil || c == nil || r == nil || r.ContentRevision != c.ContentRevision {
+		return false
+	}
+	raw := *r
+	raw.Content = c.Content
+	if !types.MatchesReferenceChunk(k, c, &raw) {
+		return false
+	}
+	if r.Content == c.Content {
+		return true
+	}
+	projected, ok := IMTextProjectionContent(k, c)
+	return ok && projected == r.Content &&
+		(r.ChunkType == "" || r.ChunkType == string(c.ChunkType))
+}
+
 func imTextPage(k *types.Knowledge, chunks []*types.Chunk) []*types.Chunk {
 	out := make([]*types.Chunk, 0, len(chunks))
 	for _, c := range chunks {

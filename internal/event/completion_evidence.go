@@ -12,22 +12,23 @@ var ErrCompletionEvidence = errors.New("completion evidence no longer authorized
 type (
 	completionKey      struct{}
 	completionEvidence struct {
-		mu     sync.Mutex
-		check  func(context.Context) error
-		denied bool
+		mu       sync.Mutex
+		check    func(context.Context) error
+		denied   bool
+		explicit bool
 	}
 )
 
 // WithCompletionEvidence creates an independent delivery boundary for one run.
 // Workers and follow-up turns must never replace a parent's proof.
 func WithCompletionEvidence(ctx context.Context) context.Context {
-	return context.WithValue(ctx, completionKey{}, &completionEvidence{})
+	return context.WithValue(ctx, completionKey{}, &completionEvidence{explicit: true})
 }
 
 // EnsureCompletionEvidence preserves the same guard across nested transport calls.
 func EnsureCompletionEvidence(ctx context.Context) context.Context {
 	if ctx.Value(completionKey{}) == nil {
-		return WithCompletionEvidence(ctx)
+		return context.WithValue(ctx, completionKey{}, &completionEvidence{})
 	}
 	return ctx
 }
@@ -77,4 +78,19 @@ func HasCompletionEvidence(ctx context.Context) bool {
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	return state.denied || state.check != nil
+}
+
+// HasCompletionEvidenceGuard reports that the caller explicitly opened a
+// completion-evidence delivery boundary for this run. Unlike
+// HasCompletionEvidence, it stays true while an asynchronous producer has not
+// yet bound its verifier, so an ambiguous platform write can fail closed
+// instead of falling through to a second delivery path.
+func HasCompletionEvidenceGuard(ctx context.Context) bool {
+	state, _ := ctx.Value(completionKey{}).(*completionEvidence)
+	if state == nil {
+		return false
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	return state.explicit
 }

@@ -435,3 +435,17 @@ func TestWikiFolderPathSegmentsKeepTypeLikeFolderNames(t *testing.T) {
 		t.Fatalf("CleanWikiCategoryPath(概念) = %v, want empty", cleaned)
 	}
 }
+
+func TestWikiContentDigestUsesReaderVisibleBody(t *testing.T) {
+	raw := "正文 [c001, c002] 后续"
+	visible := "正文 后续"
+	if got := StripWikiInlineChunkCitations(raw); got != visible {
+		t.Fatalf("StripWikiInlineChunkCitations() = %q, want %q", got, visible)
+	}
+	if WikiContentDigest(raw) != WikiContentDigest(visible) {
+		t.Fatal("raw DB body and reader-visible tool body must share the evidence digest")
+	}
+	if WikiContentDigest("正文 后续修改") == WikiContentDigest(visible) {
+		t.Fatal("visible content changes must change the evidence digest")
+	}
+}

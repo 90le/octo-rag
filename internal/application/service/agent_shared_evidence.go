@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"strconv"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
@@ -148,6 +149,71 @@ func (h *agentHistoryEvidence) rememberDocumentVersion(
 	}})
 }
 
+// Published Wiki reads enter the same private evidence fence as indexed chunks
+// and physical originals. The recorder re-reads the exact page version and
+// digest, then requires it to remain inside the caller's current search scope
+// and source-document lifecycle before registering it.
+func (h *agentHistoryEvidence) rememberWiki(
+	ctx context.Context, evidence []types.WikiReadEvidence,
+) error {
+	b, _ := collaboration.EvidenceBinding(ctx)
+	if b == nil || b.Runtime == nil || len(evidence) == 0 {
+		return nil
+	}
+	tenant, ok := types.TenantIDFromContext(ctx)
+	scope, scopedTargets := ctx.Value(childSearchScopeKey{}).(childSearchScope)
+	if !ok || tenant == 0 || tenant != b.Scope.TenantID || !scopedTargets || h.wikiPages == nil ||
+		h.documents == nil || len(h.targets) == 0 {
+		return collaboration.ErrScope
+	}
+	_, scoped := types.IMOriginalsFromContext(ctx)
+	release := evidenceRelease(ctx)
+	proofs := make([]collaboration.EvidenceVersion, 0, len(evidence))
+	for _, item := range evidence {
+		if item.KnowledgeBaseID == "" || item.Slug == "" || item.Version <= 0 || len(item.ContentDigest) != 64 ||
+			scope.owners[item.KnowledgeBaseID] == 0 {
+			return collaboration.ErrScope
+		}
+		proof := collaboration.EvidenceVersion{
+			Library: item.KnowledgeBaseID, WikiSlug: item.Slug, Version: strconv.Itoa(item.Version),
+			Digest: item.ContentDigest, Release: release, Scoped: scoped,
+		}
+		if !h.currentWikiSource(ctx, proof) {
+			return collaboration.ErrScope
+		}
+		proofs = append(proofs, proof)
+	}
+	return b.RememberEvidence(ctx, proofs)
+}
+
+func (h *agentHistoryEvidence) currentWikiSource(
+	ctx context.Context, ref collaboration.EvidenceVersion,
+) bool {
+	if !ref.WikiOnly() || ref.Version == "" || len(ref.Digest) != 64 || h.wikiPages == nil ||
+		h.documents == nil || len(h.targets) == 0 || !types.IMKnowledgeScopeAllows(ctx, ref.Library) {
+		return false
+	}
+	if key, ok := types.TenantAPIKeyScopeFromContext(ctx); ok && !key.AllowsKnowledgeBase(ref.Library) {
+		return false
+	}
+	owner := h.targets.GetKBTenantMap()[ref.Library]
+	if owner == 0 {
+		return false
+	}
+	page, err := h.wikiPages.GetPageBySlug(ctx, ref.Library, ref.WikiSlug)
+	if err != nil || page == nil || page.TenantID != owner || page.KnowledgeBaseID != ref.Library ||
+		page.Status != types.WikiPageStatusPublished || page.DeletedAt.Valid ||
+		strconv.Itoa(page.Version) != ref.Version || types.WikiContentDigest(page.Content) != ref.Digest {
+		return false
+	}
+	scopes := tools.NewWikiScopesFromSearchTargets(h.targets, []string{ref.Library})
+	if len(scopes) != 1 {
+		return false
+	}
+	allowed, err := tools.WikiPageInScope(ctx, page, scopes[0], h.documents)
+	return err == nil && allowed
+}
+
 // Only the leader consumes every worker's results. Resolve all documents
 // through live shared-access checks before batching chunks by verified owner.
 func (h *agentHistoryEvidence) currentShared(ctx context.Context, refs []collaboration.EvidenceVersion) bool {
@@ -161,12 +227,27 @@ func (h *agentHistoryEvidence) currentShared(ctx context.Context, refs []collabo
 	documentIDs := make(map[string]bool, len(refs))
 	documents := make(map[string]collaboration.EvidenceVersion, len(refs))
 	chunks := make(map[string]collaboration.EvidenceVersion, len(refs))
+	wikis := make(map[string]collaboration.EvidenceVersion, len(refs))
 	for _, r := range refs {
-		if r.Library == "" || r.Document == "" || r.Version == "" || r.Scoped != scoped || r.Release != release {
+		if r.Library == "" || r.Version == "" || r.Scoped != scoped || r.Release != release {
 			return false
 		}
 		r.Member = ""
-		if r.DocumentOnly() {
+		switch {
+		case r.WikiOnly():
+			if len(r.Digest) != 64 || !h.currentWikiSource(ctx, r) {
+				return false
+			}
+			key := r.Library + "\x00" + r.WikiSlug
+			if previous, ok := wikis[key]; ok {
+				if previous != r {
+					return false
+				}
+				continue
+			}
+			wikis[key] = r
+			continue
+		case r.DocumentOnly():
 			if r.Scoped && len(r.Digest) != 64 || !types.IMKnowledgeScopeAllows(ctx, r.Library) {
 				return false
 			}
@@ -185,6 +266,8 @@ func (h *agentHistoryEvidence) currentShared(ctx context.Context, refs []collabo
 				docIDs = append(docIDs, r.Document)
 			}
 			continue
+		case r.Document == "" || r.Chunk == "":
+			return false
 		}
 		if h.chunks == nil || !chatpipeline.PermitsHistoryRef(ctx, h.targets, sharedReference(r), nil) {
 			return false
@@ -200,6 +283,9 @@ func (h *agentHistoryEvidence) currentShared(ctx context.Context, refs []collabo
 			documentIDs[r.Document] = true
 			docIDs = append(docIDs, r.Document)
 		}
+	}
+	if len(docIDs) == 0 {
+		return len(wikis) > 0 && ctx.Err() == nil
 	}
 	docs, err := h.documents.GetKnowledgeBatchWithSharedAccess(ctx, tenant, docIDs)
 	if err != nil {
@@ -243,7 +329,7 @@ func (h *agentHistoryEvidence) currentShared(ctx context.Context, refs []collabo
 		byOwner[d.TenantID] = append(byOwner[d.TenantID], r.Chunk)
 	}
 	if len(chunks) == 0 {
-		return len(documents) > 0 && ctx.Err() == nil
+		return (len(documents) > 0 || len(wikis) > 0) && ctx.Err() == nil
 	}
 	repo := h.chunks.GetRepository()
 	if repo == nil {

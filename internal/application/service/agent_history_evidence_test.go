@@ -32,6 +32,21 @@ func (d *historyEvidenceDocuments) GetKnowledgeBatchWithSharedAccess(context.Con
 	return []*types.Knowledge{d.doc}, d.err
 }
 
+func (d *historyEvidenceDocuments) GetKnowledgeBatch(_ context.Context, tenant uint64, ids []string) ([]*types.Knowledge, error) {
+	if d.err != nil {
+		return nil, d.err
+	}
+	if d.doc == nil || d.doc.TenantID != tenant {
+		return nil, nil
+	}
+	for _, id := range ids {
+		if id == d.doc.ID {
+			return []*types.Knowledge{d.doc}, nil
+		}
+	}
+	return nil, nil
+}
+
 func (d *historyEvidenceDocuments) GetKnowledgeTags(context.Context, []string) (map[string][]*types.KnowledgeTag, error) {
 	return d.tags, d.err
 }

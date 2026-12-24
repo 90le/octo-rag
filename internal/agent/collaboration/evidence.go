@@ -36,14 +36,22 @@ func (b *Binding) CheckEvidenceOwner(ctx context.Context) error {
 // EvidenceVersion is private provenance for derived work, never a read grant.
 // It carries no source text, tool output, query or bearer token.
 type EvidenceVersion struct {
-	Library, Document, Chunk, Version, Digest, Release, Member string
-	Scoped                                                     bool
+	Library, Document, Chunk, WikiSlug, Version, Digest, Release, Member string
+	Scoped                                                               bool
 }
 
 // DocumentOnly reports provenance bound to a whole document version rather
 // than an indexed chunk. Physical original reads need this distinction: a
 // rendered page is not evidence for any particular chunk row.
-func (v EvidenceVersion) DocumentOnly() bool { return v.Chunk == "" }
+func (v EvidenceVersion) DocumentOnly() bool {
+	return v.Document != "" && v.Chunk == "" && v.WikiSlug == ""
+}
+
+// WikiOnly reports a published Wiki page version and content digest used as
+// evidence without a source chunk citation.
+func (v EvidenceVersion) WikiOnly() bool {
+	return v.WikiSlug != "" && v.Library != "" && v.Document == "" && v.Chunk == ""
+}
 
 // EvidenceSources resolves a worker's previous and upstream dependencies
 // without reading mailbox text, snapshots or answers. The leader checks all
@@ -120,18 +128,29 @@ func (b *Binding) RememberEvidence(ctx context.Context, sources []EvidenceVersio
 			g.SharedEvidence = make(map[string]EvidenceVersion)
 		}
 		for _, source := range sources {
-			if source.Document == "" || source.Library == "" || source.Version == "" {
-				return ErrScope
-			}
-			if source.DocumentOnly() && source.Scoped && len(source.Digest) != 64 {
-				return ErrScope
-			}
 			if b.Child != nil {
 				source.Member = b.Child.Member.ID
 			}
-			key := source.Member + ":" + source.Chunk
-			if source.DocumentOnly() {
+			var key string
+			switch {
+			case source.WikiOnly():
+				if source.Version == "" || len(source.Digest) != 64 {
+					return ErrScope
+				}
+				key = source.Member + ":wiki:" + source.Library + ":" + source.WikiSlug
+			case source.DocumentOnly():
+				if source.Library == "" || source.Version == "" ||
+					(source.Scoped && len(source.Digest) != 64) {
+					return ErrScope
+				}
 				key = source.Member + ":document:" + source.Document
+			case source.Document != "" && source.Chunk != "":
+				if source.Library == "" || source.Version == "" || source.WikiSlug != "" {
+					return ErrScope
+				}
+				key = source.Member + ":" + source.Chunk
+			default:
+				return ErrScope
 			}
 			if previous, ok := g.SharedEvidence[key]; ok && previous != source {
 				return ErrScope

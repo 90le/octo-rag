@@ -19,6 +19,7 @@ import (
 	modelruntime "github.com/Tencent/WeKnora/internal/models/runtime"
 
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
 
 // A coordinator is a role for this parent turn. It has no delivery handle,
@@ -114,7 +115,14 @@ func (s *AgentCollaboration) coordinateChannelTeam(ctx context.Context, turn *ch
 	if !ok || session.modelService == nil || modelID == "" {
 		return collaboration.ErrScope
 	}
-	c.evidence = &agentHistoryEvidence{documents: session.knowledgeService, chunks: session.chunkService, targets: cfg.SearchTargets}
+	var wikiPages interfaces.WikiPageService
+	if agentSvc, ok := session.agentService.(*agentService); ok {
+		wikiPages = agentSvc.wikiPageService
+	}
+	c.evidence = &agentHistoryEvidence{
+		documents: session.knowledgeService, chunks: session.chunkService,
+		wikiPages: wikiPages, targets: cfg.SearchTargets,
+	}
 	info, err := collaborationModelForRun(ctx, modelID, session.modelService)
 	if err != nil {
 		return err

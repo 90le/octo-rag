@@ -2811,10 +2811,10 @@ func (s *Service) handleMessageFullOutput(
 		}
 		return finalizeErr
 	}
-	if finalizeErr != nil && event.HasCompletionEvidence(outCtx) {
+	if finalizeErr != nil && (event.HasCompletionEvidence(outCtx) || event.HasCompletionEvidenceGuard(outCtx)) {
 		// An evidence-bearing card replacement with an unknown receipt must not
 		// fall through to a second EndStream or plain-reply write.
-		logger.Warnf(ctx, "[IM] Evidence-bearing full-output finalize outcome unknown: %v", finalizeErr)
+		logger.Warnf(ctx, "[IM] Completion-bound full-output finalize outcome unknown: %v", finalizeErr)
 		return finalizeErr
 	}
 	if finalizeErr != nil {
@@ -3900,11 +3900,11 @@ loop:
 		}
 		return s.failIMReply(ctx, finalMsg, ErrScopeDenied)
 	}
-	if finalizeErr != nil && event.HasCompletionEvidence(outCtx) {
+	if finalizeErr != nil && (event.HasCompletionEvidence(outCtx) || event.HasCompletionEvidenceGuard(outCtx)) {
 		// A timed-out or ambiguous card write may already have reached the
 		// platform. Close no second path and do not persist a success.
 		ended = true
-		logger.Warnf(ctx, "[IM] Evidence-bearing stream finalize outcome unknown: %v", finalizeErr)
+		logger.Warnf(ctx, "[IM] Completion-bound stream finalize outcome unknown: %v", finalizeErr)
 		return s.failIMReply(ctx, finalMsg, finalizeErr)
 	}
 	if finalizeErr != nil {

@@ -3,6 +3,7 @@ package octobusiness
 import (
 	"context"
 	"encoding/json"
+	"slices"
 
 	"github.com/Tencent/WeKnora/internal/types"
 )
@@ -43,12 +44,15 @@ func RecordQualityTurn(ctx context.Context, refs []*types.SearchResult, failed b
 		turn.Status = "retrieved"
 	}
 	for _, ref := range refs {
-		if ref != nil && ref.ID != "" && ref.KnowledgeBaseID != "" && len(turn.Sources) < 12 {
-			turn.Sources = append(turn.Sources, QualitySource{Library: ref.KnowledgeBaseID, ChunkID: ref.ID})
+		if ref != nil && ref.ID != "" && ref.KnowledgeBaseID != "" {
+			item := QualitySource{Library: ref.KnowledgeBaseID, ChunkID: ref.ID}
+			if !slices.Contains(turn.Sources, item) {
+				turn.Sources = append(turn.Sources, item)
+			}
 		}
 	}
 	for _, src := range trace.wikiRead {
-		if len(turn.Sources) < 12 {
+		if !slices.Contains(turn.Sources, src) {
 			turn.Sources = append(turn.Sources, src)
 		}
 	}

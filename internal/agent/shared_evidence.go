@@ -3,8 +3,10 @@ package agent
 import (
 	"context"
 	"errors"
+	"strconv"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
+	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -82,6 +84,33 @@ func (e *AgentEngine) completionEvidence(ctx context.Context) (bool, func(contex
 			return errSharedEvidence
 		}
 		return call.Err()
+	}
+}
+
+func (e *AgentEngine) recordCompletionWikiEvidence(ctx context.Context) {
+	if e.evidenceBinding == nil || e.sharedEvidenceGuard == nil {
+		return
+	}
+	refs, err := e.evidenceBinding.EvidenceSources(ctx)
+	if err != nil {
+		return
+	}
+	evidence := make([]types.WikiReadEvidence, 0)
+	for _, ref := range refs {
+		if !ref.WikiOnly() || len(ref.Digest) != 64 {
+			continue
+		}
+		version, err := strconv.Atoi(ref.Version)
+		if err != nil || version <= 0 {
+			continue
+		}
+		evidence = append(evidence, types.WikiReadEvidence{
+			KnowledgeBaseID: ref.Library, Slug: ref.WikiSlug,
+			Version: version, ContentDigest: ref.Digest,
+		})
+	}
+	if len(evidence) > 0 {
+		octobusiness.RecordWikiEvidence(ctx, evidence)
 	}
 }
 

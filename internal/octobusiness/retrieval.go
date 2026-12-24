@@ -122,6 +122,30 @@ func TrackRetrieval(tool types.Tool) types.Tool {
 	}
 }
 
+// RecordWikiEvidence adds server-verified Wiki reads discovered from shared
+// team evidence to the current turn trace. This keeps durable child reads in
+// QualityTurn even when the parent did not execute wiki_read_page itself.
+func RecordWikiEvidence(ctx context.Context, evidence []types.WikiReadEvidence) {
+	trace, ok := ctx.Value(retrievalTraceKey{}).(*RetrievalTrace)
+	if !ok || trace == nil {
+		return
+	}
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+	for _, ev := range evidence {
+		recordWikiQualitySource(&trace.wikiRead, QualitySource{
+			Library: ev.KnowledgeBaseID, WikiSlug: ev.Slug,
+			Version: ev.Version, Digest: ev.ContentDigest,
+		})
+	}
+}
+
+func recordWikiQualitySource(sources *[]QualitySource, item QualitySource) {
+	if !slices.Contains(*sources, item) {
+		*sources = append(*sources, item)
+	}
+}
+
 func (t *trackedRetrieval) Cleanup(ctx context.Context) {
 	if cleanable, ok := t.Tool.(types.Cleanable); ok {
 		cleanable.Cleanup(ctx)
@@ -158,9 +182,7 @@ func (t *trackedRetrieval) record(trace *RetrievalTrace, args json.RawMessage, r
 		if evidence, ok := result.Data["read_evidence"].([]types.WikiReadEvidence); ok && len(evidence) > 0 {
 			for _, ev := range evidence {
 				item := QualitySource{Library: ev.KnowledgeBaseID, WikiSlug: ev.Slug, Version: ev.Version, Digest: ev.ContentDigest}
-				if len(trace.wikiRead) < 12 && !slices.Contains(trace.wikiRead, item) {
-					trace.wikiRead = append(trace.wikiRead, item)
-				}
+				recordWikiQualitySource(&trace.wikiRead, item)
 			}
 			break
 		}
@@ -173,9 +195,7 @@ func (t *trackedRetrieval) record(trace *RetrievalTrace, args json.RawMessage, r
 		for _, slug := range slugs {
 			for _, id := range read[slug] {
 				item := QualitySource{Library: id, WikiSlug: slug}
-				if len(trace.wikiRead) < 12 && !slices.Contains(trace.wikiRead, item) {
-					trace.wikiRead = append(trace.wikiRead, item)
-				}
+				recordWikiQualitySource(&trace.wikiRead, item)
 			}
 		}
 	case retrieval.ToolSourceBrowse:

@@ -9,6 +9,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/stretchr/testify/require"
 )
 
 func TestIMOpenReadOnlyPublishedBody(t *testing.T) {
@@ -148,4 +149,41 @@ func TestIMOpenRejectStaleAndMediaBeforeRerank(t *testing.T) {
 	if err != nil || result.Success {
 		t.Fatal("unverified gallery must be blocked")
 	}
+}
+
+func TestMatchesIMTextReferenceAcceptsOnlyRawOrDeterministicProjection(t *testing.T) {
+	doc := &types.Knowledge{
+		ID: "doc", TenantID: 7, KnowledgeBaseID: "kb", EnableStatus: "enabled",
+	}
+	chunk := &types.Chunk{
+		ID: "chunk", KnowledgeID: "doc", KnowledgeBaseID: "kb", TenantID: 7,
+		Content: "allowed ![private](resource://secret)\n> **Image text (OCR):** secret", ContentRevision: 4,
+		ChunkType: types.ChunkTypeText, IsEnabled: true, IndexStatus: "ready",
+	}
+	base := &types.SearchResult{
+		ID: chunk.ID, KnowledgeID: doc.ID, KnowledgeBaseID: doc.KnowledgeBaseID,
+		ContentRevision: chunk.ContentRevision, ChunkType: string(chunk.ChunkType),
+	}
+	raw := *base
+	raw.Content = chunk.Content
+	require.True(t, MatchesIMTextReference(doc, chunk, &raw))
+
+	projected := *base
+	projectedContent, ok := IMTextProjectionContent(doc, chunk)
+	require.True(t, ok)
+	require.NotEqual(t, chunk.Content, projectedContent)
+	projected.Content = projectedContent
+	require.True(t, MatchesIMTextReference(doc, chunk, &projected))
+
+	edited := projected
+	edited.Content = "allow"
+	require.False(t, MatchesIMTextReference(doc, chunk, &edited), "a hand-edited subset is not a projection")
+
+	stale := projected
+	stale.ContentRevision--
+	require.False(t, MatchesIMTextReference(doc, chunk, &stale), "raw revision must remain bound")
+
+	mediaType := projected
+	mediaType.ChunkType = string(types.ChunkTypeImageOCR)
+	require.False(t, MatchesIMTextReference(doc, chunk, &mediaType))
 }

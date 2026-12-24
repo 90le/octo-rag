@@ -831,6 +831,40 @@ type wikiReadPageTool struct {
 	mu               sync.Mutex
 }
 
+type wikiEvidenceRecorderTool struct {
+	types.Tool
+	record func(context.Context, []types.WikiReadEvidence) error
+}
+
+func (t *wikiEvidenceRecorderTool) Execute(
+	ctx context.Context, args json.RawMessage,
+) (*types.ToolResult, error) {
+	result, err := t.Tool.Execute(ctx, args)
+	if err != nil || result == nil || !result.Success || t.record == nil {
+		return result, err
+	}
+	evidence, ok := result.Data["read_evidence"].([]types.WikiReadEvidence)
+	if !ok || len(evidence) == 0 {
+		return result, nil
+	}
+	if err := t.record(ctx, evidence); err != nil {
+		return &types.ToolResult{Success: false, Error: "wiki evidence unavailable"}, err
+	}
+	return result, nil
+}
+
+// WithWikiReadEvidenceRecorder binds a server-owned evidence callback to the
+// Wiki read tool. The callback runs only after a successful authorized read
+// and can fail closed if the page version or scope changed before recording.
+func WithWikiReadEvidenceRecorder(
+	tool types.Tool, record func(context.Context, []types.WikiReadEvidence) error,
+) types.Tool {
+	if tool == nil || record == nil {
+		return tool
+	}
+	return &wikiEvidenceRecorderTool{Tool: tool, record: record}
+}
+
 func NewWikiReadPageTool(
 	wikiService interfaces.WikiPageService,
 	knowledgeService interfaces.KnowledgeService,

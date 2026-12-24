@@ -18,6 +18,7 @@ type agentHistoryEvidence struct {
 	interfaces.MessageRepository
 	documents interfaces.KnowledgeService
 	chunks    interfaces.ChunkService
+	wikiPages interfaces.WikiPageService
 	targets   types.SearchTargets
 }
 

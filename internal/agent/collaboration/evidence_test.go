@@ -128,3 +128,31 @@ func TestEvidenceDocumentVersionUsesDocumentKey(t *testing.T) {
 	require.True(t, stored[0].DocumentOnly())
 	require.Equal(t, digest, stored[0].Digest)
 }
+
+func TestEvidenceWikiVersionUsesLibraryAndSlugKey(t *testing.T) {
+	store, scope := testStore(t)
+	ctx := t.Context()
+	r := New(store, nil)
+	root, err := r.AcquireParent(ctx, scope)
+	require.NoError(t, err)
+	digest := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	source := EvidenceVersion{
+		Library: "kb", WikiSlug: "guide", Version: "3", Digest: digest,
+		Release: "release", Scoped: true,
+	}
+	require.True(t, source.WikiOnly())
+	require.False(t, source.DocumentOnly())
+	require.NoError(t, root.RememberEvidence(ctx, []EvidenceVersion{source}))
+	changed := source
+	changed.Version = "4"
+	require.ErrorIs(t, root.RememberEvidence(ctx, []EvidenceVersion{changed}), ErrScope)
+	missingDigest := source
+	missingDigest.Digest = ""
+	require.ErrorIs(t, root.RememberEvidence(ctx, []EvidenceVersion{missingDigest}), ErrScope)
+	stored, err := root.EvidenceSources(ctx)
+	require.NoError(t, err)
+	require.Len(t, stored, 1)
+	require.True(t, stored[0].WikiOnly())
+	require.Equal(t, "guide", stored[0].WikiSlug)
+	require.Equal(t, digest, stored[0].Digest)
+}
