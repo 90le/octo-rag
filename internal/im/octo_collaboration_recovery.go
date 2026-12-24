@@ -140,6 +140,11 @@ func (s *Service) resumeOctoTeam(ctx context.Context, source Adapter, channelID 
 			if verify(locked) != nil {
 				return ErrScopeDenied
 			}
+			if stopped, ok := source.(interface{ ExternalWaitStopped(*IncomingMessage) bool }); ok && stopped.ExternalWaitStopped(msg) {
+				// Preserve the explicit stop across restart: no reply, no
+				// re-ask, and no interrupted-team failure marker.
+				return adapter.SendReply(locked, msg, &ReplyMessage{Content: "NO_REPLY", IsFinal: true})
+			}
 			threadID := ""
 			if channel.SessionMode == string(SessionModeThread) {
 				threadID = msg.ThreadID

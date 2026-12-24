@@ -104,6 +104,16 @@ func applyDispatch(g *Group, m *Member, v *Run, result Result, err error, now ti
 		timeoutRun(g, m, v, now)
 		return nil
 	}
+	// Tick may not have persisted the remote timeout before the executor
+	// returns. The durable absolute remote deadline is authoritative, so a
+	// deadline/cancellation race is classified as the request timing out,
+	// not as an ordinary failed delegation.
+	if v.Remote != nil && !v.Remote.Deadline.IsZero() && !now.Before(v.Remote.Deadline) &&
+		(errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) &&
+		!v.CancelRequested && g.Status == "active" {
+		expireRemoteRequest(g, m, v)
+		return nil
+	}
 	if result.Uncertain || errors.Is(err, ErrRemoteUnknown) {
 		finishRemote(g, m, v, "needs_attention", Result{}, ErrRemoteUnknown.Error())
 		return nil
@@ -247,6 +257,9 @@ func (r *Runtime) lookup(ctx context.Context, w Work) {
 	ex := r.executor(m.Target.Kind)
 	result, err := lookupResult(ctx, ex, w, v.PendingRemote)
 	if ctx.Err() != nil {
+		if !h.Deadline.IsZero() && !time.Now().Before(h.Deadline) {
+			r.expireRemoteLookup(w, h, g.ParentOwner, g.PlanRevision)
+		}
 		return
 	}
 	if err == nil && !result.Uncertain && strings.TrimSpace(result.Answer) != "" && result.Error == "" && !result.Suspended {
@@ -266,6 +279,11 @@ func (r *Runtime) lookup(ctx context.Context, w Work) {
 			return ErrConflict
 		}
 		v.Owner, v.Lease = "", time.Now().Add(r.Poll)
+		if v.Remote != nil && !v.Remote.Deadline.IsZero() && !time.Now().Before(v.Remote.Deadline) &&
+			!v.CancelRequested && now.Status == "active" {
+			expireRemoteRequest(now, m, v)
+			return nil
+		}
 		switch {
 		case v.Paused:
 			v.Lease = time.Time{}
@@ -283,6 +301,28 @@ func (r *Runtime) lookup(ctx context.Context, w Work) {
 				v.Remote = result.Remote
 			}
 		}
+		return nil
+	})
+}
+
+// expireRemoteLookup records the durable request timeout even when the read
+// context ended before Tick could run. A short fresh context preserves the
+// terminal CAS without extending the remote deadline.
+func (r *Runtime) expireRemoteLookup(w Work, h ExecutionHandle, parent string, plan int64) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(context.Background()), 5*time.Second)
+	defer cancel()
+	_ = r.Store.Change(ctx, w.Scope, func(g *Group) error {
+		m, err := member(g, h.MemberID)
+		if err != nil || g.ParentOwner != parent || g.PlanRevision != plan || g.Status != "active" {
+			return ErrConflict
+		}
+		v := current(m)
+		if v == nil || v.ID != h.RunID || v.Attempt != h.Attempt || v.State != "waiting" ||
+			v.Owner != w.Run.Owner || v.Paused || v.CancelRequested || v.Remote == nil ||
+			!h.matches(v.Remote) || h.Deadline.IsZero() || time.Now().Before(v.Remote.Deadline) {
+			return ErrConflict
+		}
+		expireRemoteRequest(g, m, v)
 		return nil
 	})
 }

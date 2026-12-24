@@ -1081,6 +1081,9 @@ func (r *Runtime) commitResult(ctx context.Context, w Work, result Result, err e
 		}
 		if err != nil {
 			v.State = "failed"
+			if errors.Is(err, context.DeadlineExceeded) {
+				v.State = "timed_out"
+			}
 			v.Failure = issueCode(err)
 			v.Result.Error = truncate(err.Error(), 1000)
 			if errors.Is(err, ErrModelBudget) {
@@ -1091,7 +1094,7 @@ func (r *Runtime) commitResult(ctx context.Context, w Work, result Result, err e
 			v.State = "needs_attention"
 			v.Result.Answer, v.Result.Evidence, v.Result.Artifacts = "", "", nil
 		}
-		v.RetrySafe = v.State == "failed" && retrySafe
+		v.RetrySafe = (v.State == "failed" || v.State == "timed_out") && retrySafe
 		if v.CancelRequested || g.Status != "active" {
 			v.State = "interrupted"
 			v.Failure = ""

@@ -21,11 +21,35 @@ func (a *Adapter) HasExternalWait(msg *im.IncomingMessage) bool {
 	return msg != nil && msg.Extra[teamEpochKey] != "" && msg.Extra[relayWindowKey] != ""
 }
 
+// ExternalWaitStopped exposes only the persisted explicit-stop terminal for
+// channel recovery. The recovered turn must close as finished/no-reply rather
+// than being misreported as an interrupted failure.
+func (a *Adapter) ExternalWaitStopped(msg *im.IncomingMessage) bool {
+	if !a.HasExternalWait(msg) {
+		return false
+	}
+	w, ok := readRelayWindow(msg.Extra[relayWindowKey])
+	return ok && w.Choice == "stop"
+}
+
+func (a *Adapter) validExternalWait(in im.ProductRelayInput, prior relayClaim, w relayWindow) bool {
+	return w.Owner == in.WaitOwner && w.Plan == prior.Child &&
+		strings.HasPrefix(prior.Child, "lead:") && a.productExecutor != nil &&
+		in.Discover != nil && in.Collect == nil && in.Fixed == nil && len(in.Assignments) == 0
+}
+
 func (a *Adapter) canResumeExternal(in im.ProductRelayInput, prior relayClaim) bool {
 	w, ok := readRelayWindow(in.Message.Extra[relayWindowKey])
-	return ok && !w.Closed && w.Choice != "stop" && (w.PerRequest || time.Now().Before(w.HardBy)) &&
-		w.Owner == in.WaitOwner && w.Plan == prior.Child && strings.HasPrefix(prior.Child, "lead:") &&
-		a.productExecutor != nil && in.Discover != nil && in.Collect == nil && in.Fixed == nil && len(in.Assignments) == 0
+	if !ok || !a.validExternalWait(in, prior, w) || w.Choice == "stop" {
+		return false
+	}
+	// An explicit "先答" (answer) is a durable terminal choice. Recovery must
+	// reach the gap/ready-result delivery path even after the observer window
+	// and per-request waits have expired.
+	if w.Choice == "answer" {
+		return true
+	}
+	return !w.Closed && (w.PerRequest || time.Now().Before(w.HardBy))
 }
 
 // RunProductRelay separates read-only discovery from execution by the Lead.
@@ -48,8 +72,23 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		}
 		return true, err
 	}
-	if in.Message.Extra[teamEpochKey] != "" && !a.canResumeExternal(in, prior) {
-		return true, oi.ErrRelayDenied
+	if in.Message.Extra[teamEpochKey] != "" {
+		window, valid := readRelayWindow(in.Message.Extra[relayWindowKey])
+		if !valid {
+			return true, oi.ErrRelayDenied
+		}
+		if window.Choice == "stop" {
+			if !a.validExternalWait(in, prior, window) {
+				return true, oi.ErrRelayDenied
+			}
+			done, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			a.finishNoReply(done, in.Message)
+			return true, nil
+		}
+		if !a.canResumeExternal(in, prior) {
+			return true, oi.ErrRelayDenied
+		}
 	}
 	// Only the same live fixed parent may add a new seat. Its original
 	// receipt stays fenced against every other parent and legacy replay.
@@ -157,9 +196,17 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		}
 		turns, e := f.store.ExistingRelayTurns(ctx, a.tenantID, o, f.original)
 		if e != nil || len(turns) != 1 || turns[0].QuestionID == "" || turns[0].ReceiptID != "" ||
-			(turns[0].State != "ready" && turns[0].State != "waiting") ||
-			(turns[0].State != "ready" && turns[0].Expired(time.Now())) {
+			(turns[0].State != "ready" && turns[0].State != "waiting") {
 			return true, oi.ErrRelayDenied
+		}
+		if turns[0].State != "ready" && turns[0].Expired(time.Now()) {
+			// A durable explicit answer survives both the observer window and
+			// the request timer. Recovery must deliver only verified ready
+			// evidence or the single gap, never re-ask or fail the receipt.
+			control, _, present, controlErr := f.persistedRelayControl(ctx)
+			if controlErr != nil || !present || control.Choice != "answer" {
+				return true, oi.ErrRelayDenied
+			}
 		}
 		question, valid := previousLeadQuestion(original, prior.Child)
 		if !valid {

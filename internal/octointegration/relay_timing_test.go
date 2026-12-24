@@ -249,3 +249,37 @@ func TestStaggeredThirdPartyWaitsStayIndependent(t *testing.T) {
 	require.Equal(t, "waiting", mustTurn(ctx, t, s, o, turns[1].ID).State)
 	require.Equal(t, "waiting", mustTurn(ctx, t, s, o, turns[2].ID).State)
 }
+
+func TestA07QueuedExternalRequestDuplicateReceiptAndRevocation(t *testing.T) {
+	s, f, o := singleFixture(t)
+	ctx := t.Context()
+	step, err := s.StartSingleRelayWithWait(ctx, 1, o, "original", time.Time{}, 300*time.Second)
+	require.NoError(t, err)
+	row := mustTurn(ctx, t, s, o, step.TurnID)
+	require.Zero(t, row.Deadline)
+	require.EqualValues(t, 300, row.WaitSeconds)
+	require.NotZero(t, row.ConfirmedAt)
+	firstConfirmed := row.ConfirmedAt
+	require.Equal(t, time.Unix(firstConfirmed+300, 0).UTC(), row.WaitDeadline())
+	require.Len(t, f.questions, 1)
+
+	// Duplicate admissions/callbacks cannot resend or move the confirmed clock.
+	for range 2 {
+		_, err := s.StartSingleRelayWithWait(ctx, 1, o, "original", time.Time{}, 300*time.Second)
+		require.Error(t, err)
+		_, err = s.ResumeSingleRelay(ctx, 1, o, step.TurnID)
+		require.NoError(t, err)
+	}
+	row = mustTurn(ctx, t, s, o, step.TurnID)
+	require.Equal(t, firstConfirmed, row.ConfirmedAt)
+	require.Len(t, f.questions, 1)
+	require.Empty(t, f.deliveries)
+
+	// Revocation blocks delivery even after a confirmed request exists.
+	f.grant.ids = nil
+	_, err = s.ResumeSingleRelay(ctx, 1, o, step.TurnID)
+	require.ErrorIs(t, err, ErrRelayDenied)
+	require.Empty(t, f.deliveries)
+	require.Equal(t, "waiting", mustTurn(ctx, t, s, o, step.TurnID).State)
+	require.Len(t, f.questions, 1, "revocation must not retry the external question")
+}

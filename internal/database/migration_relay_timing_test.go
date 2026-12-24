@@ -155,6 +155,17 @@ func TestPostgresRelayTimingMigrationPreservesLegacyRows(t *testing.T) {
 	require.NoError(t, tx.QueryRow(`SELECT confirmed_at FROM octo_relay_claims WHERE request_key='legacy-claim'`).Scan(&confirmedAt))
 	require.Zero(t, confirmedAt)
 
+	// An older image selects and inserts using only pre-189 columns.
+	var legacyDeadline int64
+	require.NoError(t, tx.QueryRow(`SELECT deadline FROM octo_relay_turns WHERE id='legacy-turn'`).Scan(&legacyDeadline))
+	require.EqualValues(t, 1234567890, legacyDeadline)
+	exec(`INSERT INTO octo_relay_turns(tenant_id,id,thread_id,request_key,original_id,deadline,state)
+		VALUES (7,'pg-old-image','thread2','pg-old-image-key','pg-old-image',2222222222,'pending')`)
+	require.NoError(t, tx.QueryRow(`SELECT wait_seconds,confirmed_at FROM octo_relay_turns WHERE id='pg-old-image'`).
+		Scan(&waitSeconds, &confirmedAt))
+	require.Zero(t, waitSeconds)
+	require.Zero(t, confirmedAt)
+
 	var indexes int
 	require.NoError(t, tx.QueryRow(`SELECT COUNT(*) FROM pg_indexes WHERE schemaname = $1 AND indexname IN
 		('octo_relay_claims_confirmed','octo_relay_turns_wait_confirmed')`, schema).Scan(&indexes))
@@ -174,4 +185,10 @@ func TestPostgresRelayTimingMigrationPreservesLegacyRows(t *testing.T) {
 		Scan(&waitSeconds, &confirmedAt))
 	require.Zero(t, waitSeconds)
 	require.Zero(t, confirmedAt)
+
+	// The real PostgreSQL migration runner must accept repeated upgrades after
+	// the additive round trip; this is not a production down-migration.
+	require.NoError(t, tx.Rollback())
+	require.NoError(t, RunMigrationsWithOptions(dsn, MigrationOptions{}))
+	require.NoError(t, RunMigrationsWithOptions(dsn, MigrationOptions{}))
 }

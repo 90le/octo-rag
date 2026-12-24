@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Tencent/WeKnora/internal/im"
+	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/types"
 
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
@@ -211,8 +214,27 @@ func (f *relayChannel) recoverMembers(ctx context.Context, plan, snapshot relayC
 		}
 	}
 	f.hard = hard
-	if err != nil || int(snapshot.Seq) > total || f.in.Model == nil ||
-		(!hard.IsZero() && !time.Now().Before(hard)) || f.in.Recheck(ctx) != nil {
+	if err != nil || int(snapshot.Seq) > total {
+		return errMemberReconcile
+	}
+	// Explicit terminal window controls survive restart even after every
+	// observer/request deadline has passed. Stop wins before any synthesis.
+	control, state, present, controlErr := f.persistedRelayControl(ctx)
+	if controlErr != nil {
+		return errMemberReconcile
+	}
+	if present {
+		if control.Choice == "stop" {
+			done, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			f.source.finishNoReply(done, f.msg)
+			return nil
+		}
+		if control.Choice == "answer" && state == "processing" {
+			return f.deliverRecoveredAnswerGap(ctx, plan, snapshot, original)
+		}
+	}
+	if f.in.Model == nil || (!hard.IsZero() && !time.Now().Before(hard)) || f.in.Recheck(ctx) != nil {
 		return errMemberReconcile
 	}
 	var stop context.CancelFunc
@@ -337,6 +359,173 @@ func (f *relayChannel) recoverMembers(ctx context.Context, plan, snapshot relayC
 			if store.Advance(ctx, plan.TenantID, parent, row.ID, "delivered", ack, 0) != nil {
 				return errMemberReconcile
 			}
+		}
+	}
+	return nil
+}
+
+// deliverRecoveredAnswerGap handles an explicit "先答" that was persisted
+// before a restart. It never starts another product question or a second
+// runtime. Verified replies committed before the choice are retained; missing
+// branches are reported in one bounded answer under the normal single-delivery
+// key.
+func (f *relayChannel) deliverRecoveredAnswerGap(ctx context.Context, plan, snapshot relayClaim, original string) error {
+	o := f.origin
+	db := f.source.db.WithContext(ctx)
+	var rows []observedMember
+	err := db.Table("octo_relay_turns AS r").Select("r.*,h.subarea_id,h.generation,h.target_id,h.target_revision").
+		Joins("JOIN octo_relay_threads AS h ON h.tenant_id=r.tenant_id AND h.id=r.thread_id").
+		Where("r.tenant_id=? AND r.original_id=? AND h.channel_id=? AND h.scope_id=? AND h.session_id=? AND h.user_id=?",
+			plan.TenantID, f.original, o.ChannelID, o.ScopeID, o.SessionID, o.UserID).
+		Limit(types.MaxCollaborationMembers + 1).Find(&rows).Error
+	if err != nil || len(rows) > types.MaxCollaborationMembers {
+		return errMemberReconcile
+	}
+	ready := map[string]observedMember{}
+	seen := map[string]bool{}
+	for _, row := range rows {
+		if row.TargetID == "" || seen[row.TargetID] {
+			return errMemberReconcile
+		}
+		seen[row.TargetID] = true
+		if row.State == "ready" {
+			if row.AnswerRef == "" || row.ReceiptID != "" || row.CursorSeq == 0 || row.QuestionID == "" ||
+				(row.WaitSeconds > 0 && row.ConfirmedAt <= 0) {
+				return errMemberReconcile
+			}
+			ready[row.TargetID] = row
+		}
+	}
+	cursors := map[string]uint32{}
+	var tasks []im.ProductAssignment
+	var sources []oi.RelaySummarySource
+	var missing []string
+	var selected []oi.RelayTarget
+	var usedReady []observedMember
+	used := map[string]bool{}
+	missingAny := false
+	addMissing := func(name string) {
+		missingAny = true
+		if !slices.Contains(missing, name) {
+			missing = append(missing, name)
+		}
+	}
+	for i := uint32(0); i < snapshot.Seq; i++ {
+		var step relayClaim
+		if err := db.Where("tenant_id=? AND kind='lead_step' AND request_key=?", plan.TenantID, stepKey(plan, int(i))).Take(&step).Error; err != nil {
+			return errMemberReconcile
+		}
+		t, ok := f.candidates[step.TargetID]
+		name := "产品助手"
+		if ok {
+			if resolved, e := f.store.RelaySourceName(ctx, t); e == nil && resolved != "" {
+				name = resolved
+			}
+			if !im.OctoTeamPolicyFor(f.channel).ShowNames {
+				name = "外部智能体"
+			}
+		}
+		row, found := observedMember{}, false
+		if ok && t.Revision == step.Revision {
+			if !slices.ContainsFunc(selected, func(existing oi.RelayTarget) bool { return existing.ID == t.ID }) {
+				selected = append(selected, t)
+			}
+			row, found = ready[t.ID]
+		}
+		// A follow-up is pinned by the digest of every preceding assignment.
+		// Without all of them, its native reply cannot be proved to belong to
+		// this exact step. Independent later steps remain recoverable.
+		usable := found && ok && t.Revision == step.Revision && (step.Seq&1 == 0 || !missingAny && cursors[t.ID] > 0)
+		if !usable {
+			addMissing(name)
+			// Preserve the pinned index so later independent steps still
+			// validate against their own lead_step claim.
+			tasks = append(tasks, im.ProductAssignment{})
+			continue
+		}
+		one := map[string]observedMember{t.ID: row}
+		task, source, e := f.readMemberStep(ctx, plan, snapshot, original, one, tasks, cursors)
+		if e != nil {
+			return errMemberReconcile
+		}
+		tasks = append(tasks, task)
+		sources = append(sources, source)
+		if !used[row.ID] {
+			used[row.ID] = true
+			usedReady = append(usedReady, row)
+		}
+	}
+	var lines []string
+	for _, source := range sources {
+		text := strings.TrimSpace(source.Text)
+		if text == "" {
+			addMissing(source.DisplayName)
+			continue
+		}
+		line := "【产品助手 · " + source.DisplayName + "】\n\n" + text
+		lines = append(lines, line)
+	}
+	var answer string
+	if len(sources) > 0 {
+		var synthErr error
+		var model chat.Chat
+		if f.in.Model != nil {
+			model, _ = f.in.Model(ctx)
+		}
+		allSources := append([]oi.RelaySummarySource{}, sources...)
+		allSources = append(allSources, func() []oi.RelaySummarySource {
+			var gaps []oi.RelaySummarySource
+			for _, name := range missing {
+				gaps = append(gaps, oi.RelaySummarySource{DisplayName: name})
+			}
+			return gaps
+		}()...)
+		answer, _, synthErr = oi.SynthesizeRelayAnswer(ctx, model, original, allSources)
+		if synthErr != nil || strings.TrimSpace(answer) == "" {
+			answer = ""
+		}
+		if (model == nil || synthErr != nil || strings.TrimSpace(answer) == "") && len(lines) > 0 {
+			prefix := strings.Join(lines, "\n\n")
+			if utf8.RuneCountInString(prefix) > 1600 {
+				prefix = string([]rune(prefix)[:1590]) + "…（已截断）"
+			}
+			answer = strings.TrimSpace(prefix + "\n\n" + answer)
+		}
+	} else {
+		answer = "未能在收答时限内取得可核实的产品答复，无法确认本题结论。"
+		if len(missing) > 0 {
+			answer += "\n\n未取得可核实答复：" + strings.Join(missing, "、") + "。"
+		}
+	}
+	if len(missing) > 0 && !strings.Contains(answer, "未取得可核实答复") {
+		answer += "\n\n未取得可核实答复：" + strings.Join(missing, "、") + "。"
+	}
+	answer = strings.TrimSpace(answer)
+	if utf8.RuneCountInString(answer) > 2000 {
+		answer = string([]rune(answer)[:1990]) + "…（已截断）"
+	}
+	if !oi.ValidRelayAnswerText(answer) || f.CheckRelaySummary(ctx, plan.TenantID, o, f.original, answer) != nil {
+		return errMemberReconcile
+	}
+	f.selected = selected
+	key := relayKey("answer", strconv.FormatUint(plan.TenantID, 10), o.ChannelID, o.ScopeID, o.UserID, f.original)
+	store := f.store.Relay(f)
+	for _, row := range usedReady {
+		parent := o
+		parent.Generation = row.Generation
+		if store.Advance(ctx, plan.TenantID, parent, row.ID, "delivering", "", 0) != nil {
+			return errMemberReconcile
+		}
+	}
+	ack, err := f.ReplyRelayOrigin(ctx, plan.TenantID, o, f.original, key, answer)
+	if err != nil || ack == "" {
+		return errMemberReconcile
+	}
+	for _, row := range usedReady {
+		parent := o
+		parent.Generation = row.Generation
+		if store.Advance(ctx, plan.TenantID, parent, row.ID, "delivered", ack, 0) != nil {
+			return errMemberReconcile
 		}
 	}
 	return nil

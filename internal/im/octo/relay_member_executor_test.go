@@ -273,3 +273,247 @@ func TestOctoProductBotExecutorRestartsFromReceipt(t *testing.T) {
 		})
 	}
 }
+
+type durableSingleHarness struct {
+	flow   *relayFlow
+	rt     *collaboration.Runtime
+	ex     *ProductBotExecutor
+	f      *relayChannel
+	slot   productSlot
+	digest string
+	b      *collaboration.Binding
+	in     im.ProductRelayInput
+	ctx    context.Context
+	window relayWindow
+	target oi.RelayTarget
+	grant  *productGrant
+}
+
+func newDurableSingleHarness(t *testing.T) *durableSingleHarness {
+	t.Helper()
+	flow := newRelayFlow(t)
+	path := flow.activate(t, "Example", "expert_bot")
+	in := flow.question(t, "42", "alice", "Example 如何配置")
+	in.SessionID = "synthetic-session"
+	ctx := types.WithChannelCollaboration(t.Context(), &types.ChannelCollaboration{
+		TenantID: in.TenantID, Platform: string(Platform), ChannelID: in.ChannelID,
+		SenderID: in.Message.UserID, ChatID: in.Message.ChatID, ThreadID: in.Message.ThreadID,
+		SessionID: in.SessionID, ScopeID: in.ScopeID, AccountID: in.AccountID, Reauthorize: in.Recheck,
+	})
+	rt := collaboration.New(collaboration.NewStore(flow.a.db), nil)
+	rt.Poll = 10 * time.Millisecond
+	ex := NewOctoProductBotExecutor(rt)
+	flow.a.productExecutor = ex
+	require.NoError(t, rt.RegisterExecutor(ex))
+	t.Cleanup(func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		require.NoError(t, rt.Stop(stopCtx))
+	})
+	row := inboxRow(t, flow.a, in.Message.MessageID)
+	o := oi.RelayOrigin{
+		ChannelID: in.ChannelID, ScopeID: in.ScopeID, SessionID: in.SessionID,
+		UserID: in.Message.UserID, Generation: row.CreatedAt.UnixNano(),
+	}
+	store := oi.NewStore(flow.a.db)
+	target, err := store.Relay(nil).Target(ctx, in.TenantID, strings.TrimPrefix(path, "/targets/"))
+	require.NoError(t, err)
+	_, strategy, err := store.ExpertRestrictions(ctx, in.TenantID, in.AgentID, in.ScopeID)
+	require.NoError(t, err)
+	f := &relayChannel{
+		relaySource: &relaySource{source: flow.a, channel: in.Channel, msg: in.Message, scope: in.Scope, origin: o, original: in.Message.MessageID},
+		in:          in, claims: relayClaims{flow.a.db}, store: store, strategy: strategy,
+		candidates: map[string]oi.RelayTarget{target.ID: target}, selected: []oi.RelayTarget{target},
+		wait: 5 * time.Minute,
+	}
+	durable, err := f.pinPlan(ctx)
+	require.NoError(t, err)
+	require.True(t, durable)
+	window, err := f.openRelayWindow(ctx, time.Now().Add(5*time.Minute))
+	require.NoError(t, err)
+	slot, digest, err := f.memberSource(ctx)
+	require.NoError(t, err)
+	b, err := rt.AcquireRecoverableParent(ctx, slot.scope, digest)
+	require.NoError(t, err)
+	require.NoError(t, rt.ConfigureLocal(ctx, b.Scope, b.ParentOwner, &types.CollaborationConfig{Mode: types.CollaborationModeAuto}))
+	require.NoError(t, b.SaveWait(ctx, []byte(digest), time.Now().Add(time.Hour)))
+	grant := &productGrant{f: f, parent: b, digest: digest, deadline: time.Now().Add(time.Hour)}
+	ex.grants.Store(slot, grant)
+	_, err = rt.SpawnBatch(b.Context(ctx), slot.scope, []collaboration.SpawnRequest{
+		{Key: digest, Name: "product", Target: slot.target, Config: digest, Query: digest},
+	})
+	require.NoError(t, err)
+	return &durableSingleHarness{
+		flow: flow, rt: rt, ex: ex, f: f, slot: slot, digest: digest, b: b,
+		in: in, ctx: ctx, window: window, target: target, grant: grant,
+	}
+}
+
+func (h *durableSingleHarness) waitForRunState(t *testing.T, want string) *collaboration.Group {
+	t.Helper()
+	var group *collaboration.Group
+	require.Eventually(t, func() bool {
+		var err error
+		group, err = h.rt.Store.Read(h.ctx, h.slot.scope)
+		return err == nil && len(group.Members) == 1 && len(group.Members[0].Runs) == 1 &&
+			group.Members[0].Runs[0].State == want
+	}, 8*time.Second, 10*time.Millisecond)
+	return group
+}
+
+func (h *durableSingleHarness) tick(t *testing.T) {
+	t.Helper()
+	h.rt.TickLocal(h.ctx, h.slot.scope)
+}
+
+func (h *durableSingleHarness) persistControl(t *testing.T, change func(*relayWindow) error) {
+	t.Helper()
+	plan, err := h.flow.a.relayPlan(h.ctx, h.f.original)
+	require.NoError(t, err)
+	owner := h.in.WaitOwner
+	if owner == "" {
+		owner = "unbound:" + relayKey(h.in.SessionID, h.f.original)
+	}
+	_, err = h.flow.a.changeRelayWindow(h.ctx, h.in.Message, owner, plan.Child, change)
+	require.NoError(t, err)
+}
+
+func TestDurableSingleStopBeforeAskAndDelivery(t *testing.T) {
+	t.Run("before_ask", func(t *testing.T) {
+		h := newDurableSingleHarness(t)
+		h.persistControl(t, func(w *relayWindow) error {
+			w.Choice = "stop"
+			return nil
+		})
+		_, err := h.f.AskRelayProduct(h.ctx, h.target, testRelayChild, "stop-before-ask", "Example 如何配置")
+		require.ErrorIs(t, err, context.Canceled)
+		require.Zero(t, h.flow.asks.Load())
+		require.Zero(t, h.flow.replies.Load())
+		require.Equal(t, "finished", inboxRow(t, h.flow.a, h.f.original).State)
+		// A late runtime tick or replay cannot revive the stopped request.
+		h.tick(t)
+		h.waitForRunState(t, "failed")
+		require.Zero(t, h.flow.asks.Load())
+		require.Zero(t, h.flow.replies.Load())
+		_, _ = h.flow.a.RunProductRelay(h.ctx, h.in)
+		require.Zero(t, h.flow.asks.Load())
+		require.Zero(t, h.flow.replies.Load())
+	})
+
+	t.Run("before_delivery_after_member_succeeded", func(t *testing.T) {
+		h := newDurableSingleHarness(t)
+		h.tick(t)
+		h.waitForRunState(t, "waiting")
+		require.EqualValues(t, 1, h.flow.asks.Load())
+		h.tick(t)
+		group := h.waitForRunState(t, "succeeded")
+		handle := *group.Members[0].Runs[0].Remote
+		h.persistControl(t, func(w *relayWindow) error {
+			w.Choice = "stop"
+			return nil
+		})
+		require.ErrorIs(t, h.grant.waitSingle(h.ctx, h.slot, h.window), context.Canceled)
+		require.Zero(t, h.flow.replies.Load(), "a succeeded member cannot bypass an explicit stop")
+		require.Equal(t, "finished", inboxRow(t, h.flow.a, h.f.original).State)
+		h.b.End(false)
+		require.Error(t, h.rt.ResolveRemote(h.ctx, h.slot.scope, handle, collaboration.Result{Answer: "late"}))
+		h.tick(t)
+		require.Zero(t, h.flow.replies.Load())
+		require.EqualValues(t, 1, h.flow.asks.Load())
+	})
+}
+
+func TestDurableSingleExpiryPreservesCommittedResultOrDeliversOneGap(t *testing.T) {
+	t.Run("all_expired_owner_continues", func(t *testing.T) {
+		h := newDurableSingleHarness(t)
+		h.flow.wantReply = "无法确认本题结论"
+		h.tick(t)
+		h.waitForRunState(t, "waiting")
+		rows, err := h.f.store.ExistingRelayTurns(h.ctx, h.in.TenantID, h.f.origin, h.f.original)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		require.Equal(t, "waiting", rows[0].State)
+		require.NoError(t, h.rt.Store.Change(h.ctx, h.slot.scope, func(group *collaboration.Group) error {
+			run := group.Members[0].Runs[0]
+			run.State, run.CancelRequested = "timed_out", true
+			return nil
+		}))
+		require.NoError(t, h.grant.waitSingle(h.ctx, h.slot, h.window))
+		require.EqualValues(t, 1, h.flow.replies.Load())
+		require.Equal(t, "delivered", inboxRow(t, h.flow.a, h.f.original).State)
+		require.Contains(t, inboxRow(t, h.flow.a, h.f.original).Reply, "无法确认本题结论")
+		require.EqualValues(t, 1, h.flow.asks.Load(), "expiry gap must not re-ask")
+	})
+
+	t.Run("result_committed_before_deadline_is_preserved", func(t *testing.T) {
+		h := newDurableSingleHarness(t)
+		h.tick(t)
+		h.waitForRunState(t, "waiting")
+		rows, err := h.f.store.ExistingRelayTurns(h.ctx, h.in.TenantID, h.f.origin, h.f.original)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		result, err := h.f.store.Relay(h.f).PollReplies(h.ctx, h.in.TenantID, h.f.origin, rows[0].ID, h.f)
+		require.NoError(t, err)
+		require.Equal(t, "ready", result.Status)
+		require.NoError(t, h.rt.Store.Change(h.ctx, h.slot.scope, func(group *collaboration.Group) error {
+			run := group.Members[0].Runs[0]
+			run.State, run.CancelRequested = "timed_out", true
+			return nil
+		}))
+		require.NoError(t, h.grant.waitSingle(h.ctx, h.slot, h.window))
+		require.EqualValues(t, 1, h.flow.replies.Load())
+		reply := inboxRow(t, h.flow.a, h.f.original).Reply
+		require.Contains(t, reply, "参考设置说明")
+		require.NotContains(t, reply, "无法确认本题结论")
+		require.EqualValues(t, 1, h.flow.asks.Load())
+	})
+}
+
+func TestDurableSingleExpiredAnswerAndStopRecoverAfterRestart(t *testing.T) {
+	for _, choice := range []string{"answer", "stop"} {
+		t.Run(choice, func(t *testing.T) {
+			h := newDurableSingleHarness(t)
+			h.tick(t)
+			h.waitForRunState(t, "waiting")
+			// Expire the persisted per-request clock as well as the observer
+			// window. A durable explicit answer/stop must still win.
+			require.NoError(t, h.flow.a.db.Model(&oi.RelayTurn{}).
+				Where("tenant_id=? AND original_id=?", h.in.TenantID, h.f.original).
+				UpdateColumn("confirmed_at", time.Now().Add(-10*time.Minute).Unix()).Error)
+			past := time.Now().Add(-10 * time.Minute)
+			expired, err := relayWindowLimits(past, time.Now().Add(-time.Minute))
+			require.NoError(t, err)
+			expired.PerRequest = true
+			expired.Choice = choice
+			expired.Closed = choice == "answer"
+			h.persistControl(t, func(w *relayWindow) error {
+				*w = expired
+				return nil
+			})
+			h.ex.grants.Delete(h.slot)
+			require.NoError(t, h.rt.Store.Change(h.ctx, h.slot.scope, func(group *collaboration.Group) error {
+				group.ParentLease = time.Now().Add(100 * time.Millisecond)
+				return nil
+			}))
+			h.flow.wantReply = "无法确认本题结论"
+			replacement := collaboration.New(collaboration.NewStore(h.flow.a.db), nil)
+			ex := NewOctoProductBotExecutor(replacement)
+			h.flow.a.productExecutor = ex
+			require.NoError(t, replacement.RegisterExecutor(ex))
+			replacement.Poll = 10 * time.Millisecond
+			handled, err := h.flow.run(t, h.in)
+			require.True(t, handled)
+			require.NoError(t, err)
+			if choice == "stop" {
+				require.Zero(t, h.flow.replies.Load())
+				require.Equal(t, "finished", inboxRow(t, h.flow.a, h.f.original).State)
+			} else {
+				require.EqualValues(t, 1, h.flow.replies.Load())
+				require.Contains(t, inboxRow(t, h.flow.a, h.f.original).Reply, "无法确认本题结论")
+				_, _ = h.flow.run(t, h.in)
+				require.EqualValues(t, 1, h.flow.replies.Load())
+			}
+			require.EqualValues(t, 1, h.flow.asks.Load(), "restart recovery must not re-ask")
+		})
+	}
+}

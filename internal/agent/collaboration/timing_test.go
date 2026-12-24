@@ -117,6 +117,39 @@ func TestContinuationNeverRefreshesLogicalClock(t *testing.T) {
 	require.Equal(t, "expired", m.Clock.Terminal)
 }
 
+func TestA07QueuedPast300SecondsAndModelSwitchKeepOriginalClock(t *testing.T) {
+	g := &Group{
+		Config:   &types.CollaborationConfig{TimeoutSeconds: 300},
+		Deadline: time.Time{},
+	}
+	queued := &Member{ID: "queued", Runs: []*Run{{ID: "r0", State: "queued"}}}
+	require.True(t, g.Deadline.IsZero(), "collaboration timeout must not become a root deadline")
+	require.False(t, queued.expired(queued.Runs[0], clockBase.Add(310*time.Second)),
+		"queued work has not started and cannot expire before its first execution")
+	require.Nil(t, queued.Clock)
+	require.Nil(t, queued.Runs[0].Deadline)
+
+	queued.startLogicalClock(g, queued.Runs[0], clockBase.Add(360*time.Second))
+	require.Equal(t, clockBase.Add(660*time.Second), queued.Clock.Deadline,
+		"the wait starts only on the first actual execution after queueing")
+	first := *queued.Clock
+
+	// A model switch is a new attempt on the same logical task, not a new timer.
+	for i, model := range []string{"model-a", "model-b"} {
+		run := &Run{ID: "model-" + model, State: "running", Query: "same task"}
+		queued.Runs = append(queued.Runs, run)
+		queued.inheritClock(run)
+		queued.startLogicalClock(g, run, clockBase.Add(360*time.Second+time.Duration(i+1)*time.Minute))
+		run.Result.ModelID = model
+		require.Equal(t, first.StartedAt, queued.Clock.StartedAt)
+		require.Equal(t, first.Deadline, queued.Clock.Deadline)
+		require.Equal(t, first.TimeoutSeconds, queued.Clock.TimeoutSeconds)
+		require.Equal(t, first.Source, queued.Clock.Source)
+		require.NotNil(t, run.Deadline)
+		require.Equal(t, first.Deadline, *run.Deadline)
+	}
+}
+
 func TestLegacyRunClockMaterializesWithoutRefreshingStart(t *testing.T) {
 	started := clockBase
 	legacyDeadline := started.Add(300 * time.Second)

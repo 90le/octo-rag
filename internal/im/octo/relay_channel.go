@@ -267,6 +267,9 @@ func (f *relayChannel) prepareExpertQuestion(ctx context.Context, t oi.RelayTarg
 }
 
 func (f *relayChannel) AskRelayProduct(ctx context.Context, t oi.RelayTarget, child, key, text string) (string, error) {
+	if err := f.checkRelayAskControl(ctx); err != nil {
+		return "", err
+	}
 	if err := f.CheckRelayText(ctx, t, f.origin, f.original, "question", text); err != nil {
 		return "", err
 	}
@@ -333,6 +336,9 @@ func (f *relayChannel) ReplyRelayOrigin(ctx context.Context, tenant uint64, o oi
 	if key == "" || len(f.selected) == 0 || f.CheckRelaySummary(ctx, tenant, o, original, text) != nil {
 		return "", oi.ErrRelayDenied
 	}
+	if err := f.checkRelayDeliveryControl(ctx); err != nil {
+		return "", err
+	}
 	for _, target := range f.selected {
 		if err := f.CheckRelayOrigin(ctx, target, o); err != nil {
 			return "", err
@@ -346,6 +352,9 @@ func (f *relayChannel) ReplyRelayOrigin(ctx context.Context, tenant uint64, o oi
 		return prior, err
 	}
 	if err := f.verifyExpertAccess(ctx, target); err != nil {
+		return "", err
+	}
+	if err := f.checkRelayDeliveryControl(ctx); err != nil {
 		return "", err
 	}
 	send, id := relayReceiptContext(ctx)

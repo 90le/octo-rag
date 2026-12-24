@@ -32,6 +32,90 @@ type relayWindow struct {
 	BatchSize  int    `json:",omitempty"`
 }
 
+// persistedRelayControl rereads the immutable original inbox and verifies the
+// window belongs to the same owner and pinned plan. A missing window is legacy
+// transport compatibility. Corrupt or substituted controls fail closed.
+func (f *relayChannel) persistedRelayControl(ctx context.Context) (relayWindow, string, bool, error) {
+	if f == nil || f.source == nil || f.source.db == nil || f.original == "" || f.msg == nil {
+		return relayWindow{}, "", false, oi.ErrRelayDenied
+	}
+	var row Inbox
+	var source im.IncomingMessage
+	if err := f.source.inboxQuery(ctx, f.original).Select("input", "state").Take(&row).Error; err != nil ||
+		json.Unmarshal([]byte(row.Input), &source) != nil || source.MessageID != f.original ||
+		!f.source.sameTeamConversation(&source, f.msg) {
+		return relayWindow{}, "", false, oi.ErrRelayDenied
+	}
+	raw := source.Extra[relayWindowKey]
+	if raw == "" {
+		return relayWindow{}, row.State, false, nil
+	}
+	w, ok := readRelayWindow(raw)
+	owner := f.in.WaitOwner
+	if owner == "" {
+		owner = "unbound:" + relayKey(f.origin.SessionID, f.original)
+	}
+	plan, planErr := f.source.relayPlan(ctx, f.original)
+	if !ok || w.Owner != owner || planErr != nil || w.Plan != plan.Child {
+		return relayWindow{}, "", false, oi.ErrRelayDenied
+	}
+	return w, row.State, true, nil
+}
+
+// checkRelayStopControl is the write/delivery boundary for explicit stop.
+// It rereads durable state so a callback or a member which already succeeded
+// cannot bypass a stop persisted while it was in flight.
+func (f *relayChannel) checkRelayStopControl(ctx context.Context) error {
+	w, _, present, err := f.persistedRelayControl(ctx)
+	if err != nil || !present || w.Choice != "stop" {
+		return err
+	}
+	done, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	f.source.finishNoReply(done, f.msg)
+	return context.Canceled
+}
+
+// checkRelayAskControl runs before every external question. Stop is terminal;
+// early-answer/closed windows may still deliver their recorded gap or result,
+// but must never dispatch another question.
+func (f *relayChannel) checkRelayAskControl(ctx context.Context) error {
+	w, state, present, err := f.persistedRelayControl(ctx)
+	if err != nil || !present {
+		return err
+	}
+	if w.Choice == "stop" {
+		return f.checkRelayStopControl(ctx)
+	}
+	if state != "processing" {
+		return oi.ErrRelayDenied
+	}
+	if w.Choice == "answer" || w.Closed {
+		return context.Canceled
+	}
+	if !w.PerRequest && !time.Now().Before(w.HardBy) {
+		return oi.ErrRelayDenied
+	}
+	return nil
+}
+
+// checkRelayDeliveryControl runs immediately before every final answer send.
+// A delivered/ignored inbox cannot send again; an expired answer window may
+// still deliver the explicitly requested gap at most once.
+func (f *relayChannel) checkRelayDeliveryControl(ctx context.Context) error {
+	w, state, present, err := f.persistedRelayControl(ctx)
+	if err != nil || !present {
+		return err
+	}
+	if w.Choice == "stop" {
+		return f.checkRelayStopControl(ctx)
+	}
+	if state != "processing" {
+		return oi.ErrRelayDenied
+	}
+	return nil
+}
+
 func relayWindowLimits(now time.Time, limits ...time.Time) (relayWindow, error) {
 	// JSON persists wall time only. Compute the reserve in the same clock
 	// domain before and after a restart, including sub-second differences.

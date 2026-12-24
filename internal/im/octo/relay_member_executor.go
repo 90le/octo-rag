@@ -75,7 +75,10 @@ func (e *ProductBotExecutor) Capabilities(ctx context.Context, w collaboration.W
 	if err != nil {
 		return err
 	}
-	if g.f.in.Recheck(ctx) != nil || g.f.verifyExpertAccess(ctx, g.f.selected[0]) != nil {
+	if err := g.f.in.Recheck(ctx); err != nil {
+		return err
+	}
+	if g.f.verifyExpertAccess(ctx, g.f.selected[0]) != nil {
 		return collaboration.ErrScope
 	}
 	return nil
@@ -309,11 +312,26 @@ func (e *ProductBotExecutor) runSingle(ctx context.Context, f *relayChannel, dea
 	}
 	window, err := f.openRelayWindow(ctx, windowLimit)
 	if err != nil {
+		if control, state, present, controlErr := f.persistedRelayControl(ctx); controlErr == nil && present {
+			if control.Choice == "stop" {
+				_ = f.checkRelayStopControl(ctx)
+				return nil
+			}
+			if state == "processing" && (control.Choice == "answer" || control.Closed ||
+				(control.PerRequest && errors.Is(err, context.DeadlineExceeded))) {
+				// Explicit terminal controls are not reopened or turned into
+				// an ordinary failure after restart.
+				return f.deliverSingleOutcome(ctx, control, "")
+			}
+		}
 		return err
 	}
 	ctx = withRelayWindow(ctx, window)
 	member := *f
 	member.in.Recheck = func(check context.Context) error {
+		if err := member.checkRelayStopControl(check); err != nil {
+			return err
+		}
 		if ctx.Err() != nil || f.in.Recheck(check) != nil {
 			return collaboration.ErrScope
 		}
@@ -324,6 +342,9 @@ func (e *ProductBotExecutor) runSingle(ctx context.Context, f *relayChannel, dea
 		return collaboration.ErrConflict
 	}
 	defer e.grants.CompareAndDelete(slot, g)
+	if err = member.checkRelayStopControl(ctx); err != nil {
+		return err
+	}
 	if b.Recovered {
 		// Reattach to the original read checkpoint only. Never spawn work
 		// on a recovered receipt, even if no native acknowledgement exists.
@@ -342,6 +363,9 @@ func (e *ProductBotExecutor) runSingle(ctx context.Context, f *relayChannel, dea
 			return nil
 		})
 	} else {
+		if window.Choice == "answer" || window.Closed {
+			return g.f.deliverSingleOutcome(ctx, window, "")
+		}
 		// The external wait never becomes an internal member execution limit.
 		cfg := &types.CollaborationConfig{Mode: types.CollaborationModeAuto}
 		if err = e.rt.ConfigureLocal(ctx, b.Scope, b.ParentOwner, cfg); err != nil {
@@ -392,21 +416,26 @@ func (g *productGrant) waitSingle(ctx context.Context, slot productSlot, window 
 		v := group.Members[0].Runs[0]
 		switch v.State {
 		case "queued", "running", "waiting":
+			if err := g.f.checkRelayStopControl(ctx); err != nil {
+				return err
+			}
 			early, checkErr := g.f.checkRelayWait(ctx, window, 0, 1)
 			if checkErr != nil {
 				return checkErr
 			}
 			if early {
-				if v.State == "waiting" && v.Remote != nil && v.Remote.Receipt != "" && v.Remote.TurnID != "" {
-					return g.f.finishRelayGap(ctx, window, v.Remote.TurnID)
-				}
-				// A send may be in flight. Do not infer cancellation or retry it.
-				return context.DeadlineExceeded
+				// An explicit early answer preserves any already persisted reply
+				// and otherwise emits one neutral gap. Never infer an external
+				// cancellation or retry a send that may be in flight.
+				return g.f.deliverSingleOutcome(ctx, window, remoteTurnID(v.Remote))
 			}
 			if _, err = b.Wait(ctx, group.NextSequence, time.Second); err != nil {
 				return err
 			}
 		case "succeeded":
+			if err := g.f.checkRelayDeliveryControl(ctx); err != nil {
+				return err
+			}
 			h := v.Remote
 			if v.CancelRequested || h == nil || h.Digest == "" || h.PlanRevision != group.PlanRevision ||
 				h.MemberID != group.Members[0].ID || h.RunID != v.ID || h.Attempt != v.Attempt {
@@ -433,9 +462,67 @@ func (g *productGrant) waitSingle(ctx context.Context, slot productSlot, window 
 		case "needs_attention":
 			return ErrRelayWriteUnknown
 		case "timed_out":
-			return context.DeadlineExceeded
+			return g.f.deliverSingleOutcome(ctx, window, remoteTurnID(v.Remote))
+		case "failed":
+			if err := g.f.checkRelayStopControl(ctx); err != nil {
+				return err
+			}
+			if control, _, present, err := g.f.persistedRelayControl(ctx); err == nil && present &&
+				(control.Choice == "answer" || control.Closed) {
+				return g.f.deliverSingleOutcome(ctx, window, remoteTurnID(v.Remote))
+			}
+			return oi.ErrRelayDenied
 		default:
 			return oi.ErrRelayDenied
 		}
 	}
+}
+
+func remoteTurnID(h *collaboration.ExecutionHandle) string {
+	if h == nil {
+		return ""
+	}
+	return h.TurnID
+}
+
+// deliverSingleOutcome is the owner's terminal fallback for one durable
+// product request. It first preserves a reply already committed before the
+// request ended. With no committed reply it emits the single neutral gap
+// answer, so expiry never becomes final_reply_missing and never re-asks.
+func (f *relayChannel) deliverSingleOutcome(ctx context.Context, window relayWindow, turnID string) error {
+	if err := f.checkRelayDeliveryControl(ctx); err != nil {
+		return err
+	}
+	rows, err := f.store.ExistingRelayTurns(ctx, f.in.TenantID, f.origin, f.original)
+	if err != nil {
+		return err
+	}
+	if len(rows) > 1 {
+		return oi.ErrRelayDenied
+	}
+	if len(rows) == 1 {
+		row := rows[0]
+		if row.State == "ready" && row.QuestionID != "" && row.AnswerRef != "" && row.CursorSeq > 0 && row.ReceiptID == "" {
+			if row.WaitSeconds > 0 && row.ConfirmedAt <= 0 {
+				return oi.ErrRelayDenied
+			}
+			ref := oi.RelayMemberReceipt{
+				Target: f.selected[0], Original: f.original, TurnID: row.ID,
+				QuestionID: row.QuestionID, Digest: row.AnswerRef, Cursor: row.CursorSeq,
+			}
+			step, err := f.store.Relay(f).DeliverRelayMember(ctx, f.origin, ref)
+			if err != nil {
+				return err
+			}
+			if step.Status == "unknown" {
+				return ErrRelayWriteUnknown
+			}
+			if step.Status != "delivered" {
+				return oi.ErrRelayDenied
+			}
+			return nil
+		}
+		turnID = row.ID
+	}
+	return f.finishRelayGap(ctx, window, turnID)
 }

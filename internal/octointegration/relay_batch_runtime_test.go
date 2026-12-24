@@ -2,6 +2,7 @@ package octointegration
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -382,6 +383,114 @@ func TestRelayBatchWaitAnswerRetainsOnlyConfirmed(t *testing.T) {
 					require.Empty(t, m.deliveries)
 				}
 			}
+		})
+	}
+}
+
+type expiryBatchTransport struct {
+	*multiFixture
+	hold    map[string]bool
+	holdAll bool
+}
+
+func (f *expiryBatchTransport) SyncReplies(ctx context.Context, t RelayTarget, child, q string, after uint32) (RelayReplyPage, error) {
+	if f.holdAll || f.hold[t.GroupID] {
+		return RelayReplyPage{Complete: true}, nil
+	}
+	return f.multiFixture.SyncReplies(ctx, t, child, q, after)
+}
+
+func (f *expiryBatchTransport) ReplayReplies(ctx context.Context, t RelayTarget, child, q string, through uint32) (RelayReplyPage, error) {
+	if f.holdAll || f.hold[t.GroupID] {
+		return RelayReplyPage{Complete: true}, nil
+	}
+	return f.multiFixture.ReplayReplies(ctx, t, child, q, through)
+}
+
+func TestRelayBatchPerRequestExpiryKeepsPartialAndOwnerContinues(t *testing.T) {
+	for _, mode := range []string{"partial", "all"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, s, m, o := batchRuntimeFixture(t)
+			ctx = restartBatchContext(ctx, m, o)
+			transport := &expiryBatchTransport{multiFixture: m, hold: map[string]bool{}}
+			if mode == "all" {
+				transport.holdAll = true
+			} else {
+				transport.hold["dedicated-two"] = true
+			}
+			s = NewStore(s.db).Relay(transport)
+			expired := false
+			wait := func(call context.Context, ready uint32, total int, done bool) (uint32, bool, error) {
+				require.Equal(t, 2, total)
+				if !expired {
+					var rows []RelayTurn
+					require.NoError(t, s.db.Find(&rows).Error)
+					if len(rows) != 2 {
+						return ready, false, nil
+					}
+					for _, row := range rows {
+						if row.State != "ready" && (row.State != "waiting" || row.ConfirmedAt == 0) {
+							return ready, false, nil
+						}
+					}
+					var threads []struct {
+						ID       string
+						TargetID string
+					}
+					require.NoError(t, s.db.Table("octo_relay_threads").Select("id,target_id").Find(&threads).Error)
+					targets := map[string]string{}
+					for _, thread := range threads {
+						targets[thread.ID] = thread.TargetID
+					}
+					now := time.Now().Unix()
+					for _, row := range rows {
+						target, err := s.Target(call, 1, targets[row.ThreadID])
+						require.NoError(t, err)
+						if mode == "all" || target.GroupID == "dedicated-two" {
+							require.NoError(t, s.db.Model(&RelayTurn{}).
+								Where("tenant_id = 1 AND id = ?", row.ID).
+								UpdateColumn("confirmed_at", now-61).Error)
+						}
+					}
+					expired = true
+				}
+				if done {
+					return ready, true, nil
+				}
+				return ready, false, nil
+			}
+			state, err := s.RunRelayBatchWithWaitPolicy(ctx, o, "original", time.Time{}, time.Minute, wait)
+			require.NoError(t, err)
+			require.Equal(t, "delivered", state)
+			require.True(t, expired)
+			require.Len(t, m.deliveries, 1)
+			answer := m.deliveries[0].text
+			if mode == "partial" {
+				require.Contains(t, answer, "【产品助手 · Example】\n\n已启用")
+				require.Contains(t, answer, "【产品助手 · Beta】\n\n未取得可核实内容")
+			} else {
+				require.Contains(t, answer, "【产品助手 · Example】\n\n未取得可核实内容")
+				require.Contains(t, answer, "【产品助手 · Beta】\n\n未取得可核实内容")
+			}
+			var rec collaboration.Record
+			require.NoError(t, s.db.Order("updated_at DESC").Take(&rec).Error)
+			var group collaboration.Group
+			require.NoError(t, json.Unmarshal([]byte(rec.Data), &group))
+			states := map[string]string{}
+			for _, task := range group.StatusView().Tasks {
+				states[task.Name] = task.Status
+			}
+			for name, got := range states {
+				if strings.HasPrefix(name, "relay_product_") {
+					if mode == "all" || name == "relay_product_2" {
+						require.Equal(t, "timed_out", got, "expired batch child %s must not be failed", name)
+					} else {
+						require.Equal(t, "succeeded", got)
+					}
+				}
+			}
+			require.Len(t, states, 3)
+			require.Len(t, m.keys, 2, "expiry must not re-ask or add a new question")
 		})
 	}
 }
