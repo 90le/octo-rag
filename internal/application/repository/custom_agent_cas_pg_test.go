@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -29,7 +30,7 @@ func TestCustomAgentCASPostgresUTCMicrosecondRoundTrip(t *testing.T) {
 	require.NoError(t, db.Raw("SELECT current_database()").Scan(&databaseName).Error)
 	require.True(t, strings.HasPrefix(databaseName, "weknora_test_"),
 		"refusing to mutate non-test PostgreSQL database %q", databaseName)
-	require.NoError(t, db.AutoMigrate(&types.CustomAgent{}))
+	require.NoError(t, db.AutoMigrate(&types.CustomAgent{}, &octointegration.ExpertPolicy{}))
 	repo := NewCustomAgentRepository(db)
 	ctx := context.Background()
 	id := uuid.NewString()
@@ -49,6 +50,8 @@ func TestCustomAgentCASPostgresUTCMicrosecondRoundTrip(t *testing.T) {
 	require.NoError(t, repo.CreateAgent(ctx, seed))
 	t.Cleanup(func() {
 		_ = db.Unscoped().Where("id = ? AND tenant_id = ?", id, tenant).Delete(&types.CustomAgent{}).Error
+		_ = db.Where("tenant_id = ? AND kind = ? AND owner_id = ?", tenant, "agent", id).
+			Delete(&octointegration.ExpertPolicy{}).Error
 	})
 	stored, err := repo.GetAgentByID(ctx, id, tenant)
 	require.NoError(t, err)
