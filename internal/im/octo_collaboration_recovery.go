@@ -327,26 +327,24 @@ func (s *Service) withholdRecoveredTeamAnswer(ctx context.Context, answer *types
 	if s.db == nil {
 		return
 	}
-	if err := s.db.WithContext(outCtx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&types.Message{}).
-			Where("id = ? AND session_id = ? AND role = ?", answer.ID, answer.SessionID, "assistant").
-			Updates(map[string]any{
-				"content":              answer.Content,
-				"is_completed":         false,
-				"is_fallback":          true,
-				"run_state":            answer.RunState,
-				"knowledge_references": types.References{},
-				"agent_steps":          types.AgentSteps{},
-				"sandbox_checkpoint":   nil,
-				"context_checkpoint":   nil,
-			}).Error; err != nil {
-			return err
-		}
-		return tx.Where("message_id = ? AND session_id = ?", answer.ID, answer.SessionID).
-			Delete(&types.MessageArtifactRecord{}).Error
-	}); err != nil {
+	if err := s.db.WithContext(outCtx).Model(&types.Message{}).
+		Where("id = ? AND session_id = ? AND role = ?", answer.ID, answer.SessionID, "assistant").
+		Updates(map[string]any{
+			"content":              answer.Content,
+			"is_completed":         false,
+			"is_fallback":          true,
+			"run_state":            answer.RunState,
+			"knowledge_references": types.References{},
+			"agent_steps":          types.AgentSteps{},
+			"sandbox_checkpoint":   nil,
+			"context_checkpoint":   nil,
+		}).Error; err != nil {
 		logger.Warnf(ctx, "[IM] Failed to withhold unconfirmed recovered team answer: %v", err)
 		return
+	}
+	if err := s.db.WithContext(outCtx).Where("message_id = ? AND session_id = ?", answer.ID, answer.SessionID).
+		Delete(&types.MessageArtifactRecord{}).Error; err != nil {
+		logger.Warnf(ctx, "[IM] Failed to clear unconfirmed recovered team artifacts: %v", err)
 	}
 	s.discardIMDeliveredArtifacts(outCtx, answer, artifacts)
 }

@@ -1,0 +1,312 @@
+package im
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/event"
+	"github.com/Tencent/WeKnora/internal/octobusiness"
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/stretchr/testify/require"
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
+)
+
+type sourceEvidenceFixture struct {
+	db       *gorm.DB
+	chunkRef *types.SearchResult
+	document octobusiness.QualitySource
+	wiki     octobusiness.QualitySource
+}
+
+func newSourceEvidenceFixture(t *testing.T) sourceEvidenceFixture {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "source-evidence.db")), &gorm.Config{})
+	require.NoError(t, err)
+	raw, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = raw.Close() })
+	require.NoError(t, db.AutoMigrate(
+		&types.Knowledge{}, &types.Chunk{}, &types.WikiPage{}, &types.StoredResource{}, &types.ResourceBinding{},
+	))
+	require.NoError(t, db.Exec(`CREATE TABLE knowledge_bases (
+		id TEXT PRIMARY KEY, tenant_id INTEGER, type TEXT, is_temporary BOOLEAN, deleted_at DATETIME
+	)`).Error)
+	require.NoError(t, db.Exec(`CREATE TABLE octo_open_knowledge_files (
+		tenant_id INTEGER, policy_revision TEXT, knowledge_base_id TEXT, knowledge_id TEXT,
+		name TEXT, resource_id TEXT, revision TEXT, sha256 TEXT
+	)`).Error)
+	require.NoError(t, db.Exec(`INSERT INTO knowledge_bases VALUES ('kb', 1, 'document', false, NULL)`).Error)
+
+	chunkDoc := &types.Knowledge{
+		ID: "doc-chunk", TenantID: 1, KnowledgeBaseID: "kb", Title: "chunk doc",
+		Type: "file", ParseStatus: types.ParseStatusCompleted, EnableStatus: "enabled",
+	}
+	require.NoError(t, db.Create(chunkDoc).Error)
+	chunk := &types.Chunk{
+		ID: "chunk-1", TenantID: 1, KnowledgeID: chunkDoc.ID, KnowledgeBaseID: "kb",
+		Content: "chunk evidence", ContentRevision: 2, ChunkType: types.ChunkTypeText,
+		IsEnabled: true, IndexStatus: "ready",
+	}
+	require.NoError(t, db.Create(chunk).Error)
+
+	now := time.Now().UTC().Truncate(time.Second)
+	wiki := &types.WikiPage{
+		ID: "wiki-1", TenantID: 1, KnowledgeBaseID: "kb", Slug: "guide",
+		Title: "Guide", Content: "wiki evidence", Status: types.WikiPageStatusPublished,
+		Version: 3, UpdatedAt: now,
+	}
+	require.NoError(t, db.Create(wiki).Error)
+
+	const handle = "AbCdEfGhIjKlMnOpQrStUv"
+	content := []byte("%PDF-1.7 source evidence fixture")
+	sum := sha256.Sum256(content)
+	digest := hex.EncodeToString(sum[:])
+	resource := &types.StoredResource{
+		ID: "res-source-pdf", Handle: handle, TenantID: 1, Provider: "local",
+		PhysicalPath: "local://source-evidence.pdf", LocationHash: "source-location",
+		Kind: "file", OriginalName: "source.pdf", Size: int64(len(content)), ContentHash: digest,
+		Lifecycle: types.ResourceLifecyclePersistent, State: types.ResourceStateActive, UpdatedAt: now,
+	}
+	require.NoError(t, db.Create(resource).Error)
+	require.NoError(t, db.Create(&types.ResourceBinding{
+		ResourceID: resource.ID, TenantID: 1, OwnerType: types.ResourceOwnerKnowledge,
+		OwnerID: "doc-pdf", Relation: types.ResourceRelationSourceFile,
+	}).Error)
+	require.NoError(t, db.Create(&types.Knowledge{
+		ID: "doc-pdf", TenantID: 1, KnowledgeBaseID: "kb", Title: "source.pdf",
+		Type: "file", ParseStatus: types.ParseStatusCompleted, EnableStatus: "enabled",
+		FileName: "source.pdf", FileType: "pdf", FilePath: types.BuildResourcePath(handle),
+		FileSize: int64(len(content)), FileHash: digest, UpdatedAt: now,
+	}).Error)
+	var liveDoc types.Knowledge
+	require.NoError(t, db.Where("id = ?", "doc-pdf").First(&liveDoc).Error)
+	var liveResource types.StoredResource
+	require.NoError(t, db.Where("id = ?", resource.ID).First(&liveResource).Error)
+	version := types.KnowledgeDistributionFingerprint(&liveDoc)
+	revisionRaw, err := json.Marshal([]any{
+		version, liveResource.ID, liveResource.LocationHash, liveResource.Size,
+		liveResource.UpdatedAt.UTC().UnixMicro(),
+	})
+	require.NoError(t, err)
+	revisionSum := sha256.Sum256(revisionRaw)
+	openRevision := hex.EncodeToString(revisionSum[:])
+	require.NoError(t, db.Exec(`INSERT INTO octo_open_knowledge_files VALUES (1, 'policy', 'kb', 'doc-pdf', 'source.pdf', ?, ?, ?)`,
+		liveResource.ID, openRevision, digest).Error)
+
+	return sourceEvidenceFixture{
+		db: db,
+		chunkRef: &types.SearchResult{
+			ID: "chunk-1", KnowledgeID: "doc-chunk", KnowledgeBaseID: "kb",
+			Content: "chunk evidence", ContentRevision: 2, ChunkType: string(types.ChunkTypeText),
+		},
+		document: octobusiness.QualitySource{
+			Library: "kb", DocumentID: "doc-pdf", DocumentVersion: version,
+			DocumentDigest: digest, DocumentPages: "1,2",
+		},
+		wiki: octobusiness.QualitySource{
+			Library: "kb", WikiSlug: "guide", Version: 3, Digest: types.WikiContentDigest("wiki evidence"),
+		},
+	}
+}
+
+func sourceQuality(t *testing.T, sources ...octobusiness.QualitySource) string {
+	t.Helper()
+	raw, err := json.Marshal(octobusiness.QualityTurn{Status: "retrieved", Sources: sources})
+	require.NoError(t, err)
+	return string(raw)
+}
+
+func TestVerifyIMSourceEvidenceCoversChunkWikiAndDocument(t *testing.T) {
+	fixture := newSourceEvidenceFixture(t)
+	allowed := map[string]bool{"kb": true}
+	check := func(ctx context.Context, refs types.References, quality string) error {
+		return VerifyIMSourceEvidence(ctx, fixture.db, SourceEvidenceCheck{
+			TenantID: 1, AllowedKnowledgeBases: allowed, OpenOriginals: "policy",
+			References: refs, QualityJSON: quality,
+		})
+	}
+	ctx := t.Context()
+	require.NoError(t, check(ctx, types.References{fixture.chunkRef}, ""))
+	require.NoError(t, check(ctx, nil, sourceQuality(t, fixture.document)))
+	require.NoError(t, check(ctx, nil, sourceQuality(t, fixture.wiki)))
+	require.ErrorIs(t, VerifyIMSourceEvidence(ctx, fixture.db, SourceEvidenceCheck{
+		TenantID: 1, AllowedKnowledgeBases: allowed, OpenOriginals: "policy", RequireSources: true,
+	}), ErrScopeDenied)
+
+	require.NoError(t, fixture.db.Model(&types.Chunk{}).Where("id = ?", "chunk-1").Update("is_enabled", false).Error)
+	require.ErrorIs(t, check(ctx, types.References{fixture.chunkRef}, ""), ErrScopeDenied)
+	require.NoError(t, fixture.db.Model(&types.WikiPage{}).Where("id = ?", "wiki-1").Update("version", 4).Error)
+	require.ErrorIs(t, check(ctx, nil, sourceQuality(t, fixture.wiki)), ErrScopeDenied)
+	require.NoError(t, fixture.db.Exec("DELETE FROM octo_open_knowledge_files").Error)
+	require.ErrorIs(t, check(ctx, nil, sourceQuality(t, fixture.document)), ErrScopeDenied)
+}
+
+func TestIMSourceProofBindsOnlyWhenEvidenceExists(t *testing.T) {
+	ctx := event.WithCompletionEvidence(t.Context())
+	var revoked atomic.Bool
+	verify := func(context.Context, types.References, string) error {
+		if revoked.Load() {
+			return ErrScopeDenied
+		}
+		return nil
+	}
+	ctx, proof := withIMSourceProof(ctx, verify)
+	proof.record(nil, "")
+	proof.bindIfEvidence(ctx)
+	require.False(t, event.HasCompletionEvidence(ctx), "no-source quick QA must retain plain fallback semantics")
+
+	proof.record(types.References{{ID: "chunk-1", KnowledgeID: "doc-1", KnowledgeBaseID: "kb"}}, "")
+	proof.bindIfEvidence(ctx)
+	require.True(t, event.HasCompletionEvidence(ctx))
+	require.NoError(t, event.CheckCompletionEvidence(ctx))
+	revoked.Store(true)
+	require.ErrorIs(t, event.CheckCompletionEvidence(ctx), event.ErrCompletionEvidence)
+}
+
+type sourceProofAdapter struct {
+	*completionBoundaryAdapter
+	scope   *ExecutionScope
+	revoked atomic.Bool
+}
+
+func (a *sourceProofAdapter) AuthorizeExecution(context.Context, *IMChannel, *IncomingMessage) (*ExecutionScope, error) {
+	if a.revoked.Load() {
+		return nil, ErrScopeDenied
+	}
+	return a.scope, nil
+}
+
+func TestIMFirstWriteSourceVerifierBlocksRevocation(t *testing.T) {
+	type scenario struct {
+		name       string
+		agent      bool
+		mode       string
+		sourceKind string
+		revoke     bool
+		platform   Platform
+		direct     bool
+	}
+	for _, tc := range []scenario{
+		{name: "quick-chunk-full-revoked", mode: "full", sourceKind: "chunk", revoke: true},
+		{name: "quick-chunk-stream-revoked", mode: "stream", sourceKind: "chunk", revoke: true},
+		{name: "quick-chunk-plain-revoked", mode: "plain", sourceKind: "chunk", revoke: true},
+		{name: "quick-chunk-full-allowed", mode: "full", sourceKind: "chunk"},
+		{name: "octo-direct-quick-full-revoked", mode: "full", sourceKind: "chunk", revoke: true, platform: platformOcto, direct: true},
+		{name: "single-agent-chunk-full-revoked", agent: true, mode: "full", sourceKind: "chunk", revoke: true},
+		{name: "single-agent-chunk-stream-revoked", agent: true, mode: "stream", sourceKind: "chunk", revoke: true},
+		{name: "single-agent-wiki-full-revoked", agent: true, mode: "full", sourceKind: "wiki", revoke: true},
+		{name: "single-agent-wiki-full-allowed", agent: true, mode: "full", sourceKind: "wiki"},
+		{name: "single-agent-pdf-full-revoked", agent: true, mode: "full", sourceKind: "document", revoke: true},
+		{name: "single-agent-pdf-full-allowed", agent: true, mode: "full", sourceKind: "document"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newSourceEvidenceFixture(t)
+			scope := &ExecutionScope{KnowledgeBaseIDs: []string{"kb"}, Revision: "r1", OpenOriginals: "policy"}
+			adapter := &sourceProofAdapter{completionBoundaryAdapter: &completionBoundaryAdapter{}, scope: scope}
+			var customAgent *types.CustomAgent
+			if tc.agent {
+				customAgent = &types.CustomAgent{Config: types.CustomAgentConfig{AgentMode: types.AgentModeSmartReasoning}}
+			}
+			platform := tc.platform
+			if platform == "" {
+				platform = PlatformFeishu
+			}
+			channel := &IMChannel{Platform: string(platform), TenantID: 1, KnowledgeBaseID: "kb"}
+			msg := &IncomingMessage{Platform: platform, UserID: "user", Content: "question"}
+			if tc.direct {
+				msg.ChatType = ChatTypeDirect
+			}
+			service := &Service{
+				db:             fixture.db,
+				messageService: &fullOutputMessageService{},
+				streamManager:  &fullOutputStreamManager{},
+			}
+			service.sessionService = &exitSessionService{run: func(ctx context.Context, bus *event.EventBus) error {
+				switch tc.sourceKind {
+				case "chunk":
+					refs := []*types.SearchResult{fixture.chunkRef}
+					if tc.agent {
+						if err := bus.EmitAndWait(ctx, event.Event{Type: event.EventAgentComplete, Data: event.AgentCompleteData{
+							FinalAnswer: "grounded answer", KnowledgeRefs: []interface{}{fixture.chunkRef},
+						}}); err != nil {
+							return err
+						}
+					} else {
+						if err := bus.EmitAndWait(ctx, event.Event{Type: event.EventAgentReferences, Data: event.AgentReferencesData{References: refs}}); err != nil {
+							return err
+						}
+						if err := bus.Emit(ctx, event.Event{Type: event.EventAgentFinalAnswer, Data: event.AgentFinalAnswerData{Content: "grounded answer", Done: true}}); err != nil {
+							return err
+						}
+					}
+				case "wiki":
+					octobusiness.RecordWikiEvidence(ctx, []types.WikiReadEvidence{{
+						KnowledgeBaseID: fixture.wiki.Library, Slug: fixture.wiki.WikiSlug,
+						Version: fixture.wiki.Version, ContentDigest: fixture.wiki.Digest,
+					}})
+					if err := bus.EmitAndWait(ctx, event.Event{Type: event.EventAgentComplete, Data: event.AgentCompleteData{FinalAnswer: "wiki answer"}}); err != nil {
+						return err
+					}
+				case "document":
+					octobusiness.RecordDocumentEvidence(ctx, []types.DocumentReadEvidence{{
+						KnowledgeBaseID: fixture.document.Library, KnowledgeID: fixture.document.DocumentID,
+						Version: fixture.document.DocumentVersion, Digest: fixture.document.DocumentDigest,
+						Pages: fixture.document.DocumentPages,
+					}})
+					if err := bus.EmitAndWait(ctx, event.Event{Type: event.EventAgentComplete, Data: event.AgentCompleteData{FinalAnswer: "pdf answer"}}); err != nil {
+						return err
+					}
+				}
+				if tc.revoke {
+					adapter.revoked.Store(true)
+				}
+				return nil
+			}}
+			req := &qaRequest{adapter: adapter, channel: channel, msg: msg, scope: scope}
+			ctx, _ := service.withIMSourceEvidenceProof(octobusiness.EnsureRetrievalTrace(t.Context()), req)
+			session := &types.Session{ID: "source-proof-" + tc.name}
+			var err error
+			switch tc.mode {
+			case "full":
+				err = service.handleMessageFullOutput(ctx, msg, session, customAgent, nil, nil, nil, adapter, adapter, "user", nil)
+			case "stream":
+				err = service.handleMessageStream(ctx, msg, session, customAgent, nil, nil, nil, adapter, adapter, "user", nil)
+			default:
+				err = service.fallbackNonStream(ctx, msg, session, customAgent, nil, nil, nil, adapter, "user", nil)
+			}
+			finalWrites, endWrites, replies, content := adapter.snapshot()
+			if tc.revoke {
+				require.ErrorIs(t, err, ErrScopeDenied)
+				require.Zero(t, finalWrites)
+				require.Zero(t, endWrites)
+				require.Zero(t, replies)
+				require.Empty(t, content)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, 1, finalWrites+replies)
+				require.NotEmpty(t, content)
+			}
+		})
+	}
+}
+
+func TestIMSourceProofRequiresCurrentDocumentVersion(t *testing.T) {
+	fixture := newSourceEvidenceFixture(t)
+	ctx := t.Context()
+	allowed := map[string]bool{"kb": true}
+	quality := sourceQuality(t, fixture.document)
+	require.NoError(t, VerifyIMSourceEvidence(ctx, fixture.db, SourceEvidenceCheck{
+		TenantID: 1, AllowedKnowledgeBases: allowed, OpenOriginals: "policy", QualityJSON: quality,
+	}))
+	require.NoError(t, fixture.db.Model(&types.Knowledge{}).Where("id = ?", "doc-pdf").Update("octo_content_revision", 2).Error)
+	require.ErrorIs(t, VerifyIMSourceEvidence(ctx, fixture.db, SourceEvidenceCheck{
+		TenantID: 1, AllowedKnowledgeBases: allowed, OpenOriginals: "policy", QualityJSON: quality,
+	}), ErrScopeDenied)
+}

@@ -104,8 +104,8 @@ func (a *Adapter) deliverParts(ctx context.Context, p replyParts, answer string)
 		}
 		scope, err := a.AuthorizeExecution(ctx, nil, in)
 		if err != nil || !permitsReply(p.authority, scope) {
-			_ = a.inboxQuery(ctx, in.MessageID).Where("state = ? AND attempts = ?", "reply_pending", p.attempt).Updates(map[string]any{"state": "ignored", "error_code": "authorization_changed"}).Error
-			return im.ErrScopeDenied
+			withholdErr := a.failRevokedInbox(ctx, in.MessageID)
+			return errors.Join(im.ErrScopeDenied, withholdErr)
 		}
 		var row Inbox
 		if err = a.inboxQuery(ctx, in.MessageID).Where("state = ? AND attempts = ?", "reply_pending", p.attempt).First(&row).Error; err != nil {

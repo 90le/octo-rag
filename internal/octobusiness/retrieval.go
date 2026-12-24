@@ -57,6 +57,15 @@ func WithRetrievalTrace(ctx context.Context) context.Context {
 	return context.WithValue(ctx, retrievalTraceKey{}, &RetrievalTrace{citationsEnabled: true})
 }
 
+// EnsureRetrievalTrace preserves the trace opened by the request owner and
+// starts one only for a top-level turn that does not have it yet.
+func EnsureRetrievalTrace(ctx context.Context) context.Context {
+	if trace, ok := ctx.Value(retrievalTraceKey{}).(*RetrievalTrace); ok && trace != nil {
+		return ctx
+	}
+	return WithRetrievalTrace(ctx)
+}
+
 // SetCitationRenderingEnabled records the resolved agent setting on the
 // existing turn trace. IM owns the trace for the entire delivery lifecycle,
 // while AgentQA resolves the effective setting later in the pipeline.

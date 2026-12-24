@@ -10,11 +10,9 @@ import (
 	"strings"
 	"time"
 
-	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
-	"github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -391,154 +389,12 @@ func (a *Adapter) verifyDeliveredTeamEvidence(
 		message.RunState != "" || strings.TrimSpace(message.Content) == "" {
 		return im.ErrScopeDenied
 	}
-	allowed := map[string]bool{}
-	for _, ids := range [][]string{scope.KnowledgeBaseIDs, scope.ManageKnowledgeBaseIDs, scope.ReadIssueKnowledgeBaseIDs} {
-		for _, id := range ids {
-			if id != "" {
-				allowed[id] = true
-			}
-		}
-	}
-	verified := 0
-	documentRefs := map[string]bool{}
-	verifiedDocuments := map[string]bool{}
-	for _, ref := range message.KnowledgeReferences {
-		if ref == nil || ref.ID == "" || ref.KnowledgeID == "" || ref.KnowledgeBaseID == "" ||
-			!allowed[ref.KnowledgeBaseID] {
-			return im.ErrScopeDenied
-		}
-		if strings.HasPrefix(ref.ID, "document:") {
-			if ref.ID != agenttools.DocumentResultSourceID(ref.KnowledgeID) {
-				return im.ErrScopeDenied
-			}
-			documentRefs[ref.KnowledgeBaseID+"\x00"+ref.KnowledgeID] = true
-			continue
-		}
-		var doc types.Knowledge
-		if err := a.db.WithContext(ctx).Where("id = ? AND tenant_id = ?", ref.KnowledgeID, a.tenantID).First(&doc).Error; err != nil ||
-			doc.TenantID != a.tenantID || !types.IsCurrentReferenceDocument(&doc) || doc.KnowledgeBaseID != ref.KnowledgeBaseID {
-			return im.ErrScopeDenied
-		}
-		var chunk types.Chunk
-		if err := a.db.WithContext(ctx).Where("id = ? AND tenant_id = ?", ref.ID, a.tenantID).First(&chunk).Error; err != nil ||
-			!agenttools.MatchesIMTextReference(&doc, &chunk, ref) {
-			return im.ErrScopeDenied
-		}
-		verified++
-	}
-	var quality octobusiness.QualityTurn
-	if raw := source.Extra[octobusiness.QualityTurnKey]; raw != "" {
-		if json.Unmarshal([]byte(raw), &quality) != nil || quality.Status == "failed" || quality.Truncated {
-			return im.ErrScopeDenied
-		}
-		for _, ref := range quality.Sources {
-			if !allowed[ref.Library] {
-				return im.ErrScopeDenied
-			}
-			switch {
-			case ref.DocumentID != "":
-				if ref.DocumentVersion == "" || len(ref.DocumentDigest) != 64 ||
-					!types.ValidateDocumentPages(ref.DocumentPages) || scope.OpenOriginals == "" {
-					return im.ErrScopeDenied
-				}
-				var doc types.Knowledge
-				if err := a.db.WithContext(ctx).
-					Where("id = ? AND tenant_id = ?", ref.DocumentID, a.tenantID).
-					First(&doc).Error; err != nil || doc.TenantID != a.tenantID ||
-					doc.KnowledgeBaseID != ref.Library || !types.IsCurrentReferenceDocument(&doc) ||
-					doc.FilePath == "" || types.KnowledgeDistributionFingerprint(&doc) != ref.DocumentVersion {
-					return im.ErrScopeDenied
-				}
-				if err := octointegration.NewStore(a.db).VerifyOpenOriginalDigest(
-					ctx, a.tenantID, scope.OpenOriginals, ref.Library, ref.DocumentID, doc.FilePath, ref.DocumentDigest,
-				); err != nil {
-					return im.ErrScopeDenied
-				}
-				verifiedDocuments[ref.Library+"\x00"+ref.DocumentID] = true
-			case ref.ChunkID != "":
-				var chunk types.Chunk
-				if err := a.db.WithContext(ctx).Where("id = ? AND tenant_id = ?", ref.ChunkID, a.tenantID).First(&chunk).Error; err != nil ||
-					chunk.KnowledgeBaseID != ref.Library || chunk.DeletedAt.Valid || !chunk.IsEnabled ||
-					(chunk.IndexStatus != "" && chunk.IndexStatus != "ready") {
-					return im.ErrScopeDenied
-				}
-				var doc types.Knowledge
-				if err := a.db.WithContext(ctx).Where("id = ? AND tenant_id = ?", chunk.KnowledgeID, a.tenantID).First(&doc).Error; err != nil ||
-					doc.TenantID != a.tenantID || !types.IsCurrentReferenceDocument(&doc) || doc.KnowledgeBaseID != ref.Library {
-					return im.ErrScopeDenied
-				}
-			case ref.WikiSlug != "":
-				if ref.Digest == "" {
-					return im.ErrScopeDenied
-				}
-				var page types.WikiPage
-				if err := a.db.WithContext(ctx).
-					Where("tenant_id = ? AND knowledge_base_id = ? AND slug = ? AND status = ? AND deleted_at IS NULL",
-						a.tenantID, ref.Library, ref.WikiSlug, types.WikiPageStatusPublished).
-					First(&page).Error; err != nil || page.TenantID != a.tenantID || page.KnowledgeBaseID != ref.Library ||
-					page.Status != types.WikiPageStatusPublished || page.DeletedAt.Valid || page.Version != ref.Version ||
-					types.WikiContentDigest(page.Content) != ref.Digest || !a.wikiSourceDocsCurrent(ctx, &page) {
-					return im.ErrScopeDenied
-				}
-			default:
-				return im.ErrScopeDenied
-			}
-			verified++
-		}
-	}
-	for key := range documentRefs {
-		if !verifiedDocuments[key] {
-			return im.ErrScopeDenied
-		}
-	}
-	if verified == 0 {
-		return im.ErrScopeDenied
-	}
-	return nil
-}
-
-// wikiSourceDocsCurrent mirrors currentWikiPages for a persisted Wiki citation:
-// a published page is unusable once one of its current source documents is
-// removed, disabled, or reviewed against a newer version.
-func (a *Adapter) wikiSourceDocsCurrent(ctx context.Context, page *types.WikiPage) bool {
-	if a == nil || a.db == nil || page == nil || page.TenantID != a.tenantID {
-		return false
-	}
-	if len(page.SourceRefs) == 0 {
-		return true
-	}
-	ids := page.SourceKnowledgeIDs()
-	if len(ids) == 0 || len(ids) != len(page.SourceRefs) {
-		return false
-	}
-	byID := make(map[string]*types.Knowledge, len(ids))
-	for start := 0; start < len(ids); start += 128 {
-		end := min(start+128, len(ids))
-		var docs []types.Knowledge
-		if err := a.db.WithContext(ctx).
-			Where("tenant_id = ? AND knowledge_base_id = ? AND id IN ?", a.tenantID, page.KnowledgeBaseID, ids[start:end]).
-			Find(&docs).Error; err != nil {
-			return false
-		}
-		for i := range docs {
-			byID[docs[i].ID] = &docs[i]
-		}
-	}
-	for _, id := range ids {
-		doc := byID[id]
-		if doc == nil || !types.IsCurrentReferenceDocument(doc) {
-			return false
-		}
-		if !page.UpdatedAt.IsZero() && !doc.UpdatedAt.IsZero() && page.UpdatedAt.Before(doc.UpdatedAt) {
-			return false
-		}
-		if doc.OctoLifecycle != nil {
-			var review types.KnowledgeLifecycle
-			if json.Unmarshal([]byte(*doc.OctoLifecycle), &review) != nil ||
-				(!page.UpdatedAt.IsZero() && !review.ReviewedAt.IsZero() && page.UpdatedAt.Before(review.ReviewedAt)) {
-				return false
-			}
-		}
-	}
-	return true
+	return im.VerifyIMSourceEvidence(ctx, a.db, im.SourceEvidenceCheck{
+		TenantID:              a.tenantID,
+		AllowedKnowledgeBases: im.SourceEvidenceAllowedMap(scope),
+		OpenOriginals:         scope.OpenOriginals,
+		References:            message.KnowledgeReferences,
+		QualityJSON:           source.Extra[octobusiness.QualityTurnKey],
+		RequireSources:        true,
+	})
 }

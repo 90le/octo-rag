@@ -201,7 +201,7 @@ func TestOctoCompletionEvidenceDurableRetryRequiresFreshReauthorization(t *testi
 		a.retryStoredReply(t.Context(), msg, "stored answer")
 		require.Zero(t, calls.Load())
 		row := inboxRow(t, a, msg.MessageID)
-		require.Equal(t, "ignored", row.State)
+		require.Equal(t, "failed", row.State)
 		require.Equal(t, "authorization_changed", row.ErrorCode)
 		var stored types.Message
 		require.NoError(t, a.db.Where("id = ? AND session_id = ?", assistant.ID, session.ID).First(&stored).Error)
@@ -326,6 +326,49 @@ func TestOctoRecoveredCompletedAssistantIsWithheld(t *testing.T) {
 	require.Equal(t, []string{assistantID + "|local://private"}, cleaned)
 }
 
+func TestOctoWithholdAssistantPersistsMessageWhenArtifactDeleteFails(t *testing.T) {
+	a, msg, scope, _ := completionInboxAdapter(t, nil)
+	require.NoError(t, a.db.AutoMigrate(&types.Session{}, &types.Message{}, &types.MessageArtifactRecord{}))
+	completionInboxRow(t, a, msg, scope, "processing", "", false)
+	session := &types.Session{TenantID: a.tenantID}
+	require.NoError(t, a.db.Create(session).Error)
+	assistant := &types.Message{
+		SessionID: session.ID, Role: "assistant", Content: "private completed answer", IsCompleted: true,
+		KnowledgeReferences: types.References{{ID: "chunk-secret", KnowledgeID: "doc", KnowledgeBaseID: "kb"}},
+	}
+	require.NoError(t, a.db.Create(assistant).Error)
+	require.NoError(t, a.db.Create(&types.MessageArtifactRecord{
+		ID: "artifact-delete-failure", SessionID: session.ID, MessageID: assistant.ID,
+		URL: "local://private-artifact", FileName: "private.txt",
+	}).Error)
+	require.NoError(t, a.BindTurnAssistant(t.Context(), msg, session.ID, assistant.ID))
+	var cleaned []string
+	a.SetDeliveredArtifactCleaner(func(_ context.Context, _ string, artifact types.MessageArtifact) error {
+		cleaned = append(cleaned, artifact.URL)
+		return nil
+	})
+	require.NoError(t, a.db.Exec(
+		`CREATE TRIGGER reject_artifact_delete BEFORE DELETE ON message_artifacts BEGIN SELECT RAISE(ABORT, 'blocked'); END`,
+	).Error)
+
+	require.Error(t, a.failRevokedInbox(t.Context(), msg.MessageID))
+	row := inboxRow(t, a, msg.MessageID)
+	require.Equal(t, "failed", row.State)
+	require.Equal(t, "recovery_withhold_failed", row.ErrorCode)
+	require.Empty(t, row.Reply)
+	var stored types.Message
+	require.NoError(t, a.db.Where("id = ? AND session_id = ?", assistant.ID, session.ID).First(&stored).Error)
+	require.False(t, stored.IsCompleted)
+	require.True(t, stored.IsFallback)
+	require.Equal(t, types.MessageRunStateFailed, stored.RunState)
+	require.NotContains(t, stored.Content, "private")
+	require.Empty(t, stored.KnowledgeReferences)
+	require.Equal(t, []string{"local://private-artifact"}, cleaned)
+	var rows int64
+	require.NoError(t, a.db.Model(&types.MessageArtifactRecord{}).Where("message_id = ?", assistant.ID).Count(&rows).Error)
+	require.Equal(t, int64(1), rows, "the injected DB failure should leave the row while object cleanup still runs")
+}
+
 func TestOctoAwaitingInputAssistantIsPreserved(t *testing.T) {
 	a, msg, scope, _ := completionInboxAdapter(t, nil)
 	require.NoError(t, a.db.AutoMigrate(&types.Session{}, &types.Message{}, &types.MessageArtifactRecord{}))
@@ -421,7 +464,7 @@ func TestOctoAwaitingInputAssistantIsWithheldWhenAuthorizationChanges(t *testing
 			}
 			require.Zero(t, calls.Load())
 			row := inboxRow(t, a, msg.MessageID)
-			require.Equal(t, "ignored", row.State)
+			require.Equal(t, "failed", row.State)
 			require.Equal(t, "authorization_changed", row.ErrorCode)
 			var stored types.Message
 			require.NoError(t, a.db.Where("id = ? AND session_id = ?", assistant.ID, session.ID).First(&stored).Error)
@@ -493,7 +536,7 @@ func TestOctoTeamAwaitingInputAssistantIsWithheldWhenAuthorizationChanges(t *tes
 				require.Zero(t, calls.Load())
 				row := inboxRow(t, a, msg.MessageID)
 				require.Equal(t, "failed", row.State)
-				require.Equal(t, "recovery_assistant_withheld", row.ErrorCode)
+				require.Equal(t, "authorization_changed", row.ErrorCode)
 				var stored types.Message
 				require.NoError(t, a.db.Where("id = ? AND session_id = ?", assistant.ID, session.ID).First(&stored).Error)
 				require.False(t, stored.IsCompleted)

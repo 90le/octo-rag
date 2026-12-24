@@ -176,6 +176,53 @@ func TestQualityInboxRequiresExactChannelAuthorityAndLibraries(t *testing.T) {
 	require.False(t, ok)
 }
 
+func TestQualityReviewKeepsDocumentOnlySourcesAndAvailability(t *testing.T) {
+	scope := &qualityScope{Scope: &octointegration.Scope{
+		ID: "scope", GroupID: "group", SubareaID: "sub", AccountID: "bot", TenantID: 1,
+	}, Libraries: []qualityLibrary{{ID: "kb"}}}
+	digest := strings.Repeat("a", 64)
+	quality, err := json.Marshal(QualityTurn{Status: "answered", Sources: []QualitySource{{
+		Library: "kb", DocumentID: "doc-pdf", DocumentVersion: "v1", DocumentDigest: digest, DocumentPages: "1,2",
+	}}})
+	require.NoError(t, err)
+	input, err := json.Marshal(map[string]any{
+		"MessageType": "text", "ChatType": "group", "UserID": "user", "Content": "总结报告",
+		"Extra": map[string]string{
+			"octo_group_id": "group", "octo_subarea_id": "sub", QualityTurnKey: string(quality),
+		},
+	})
+	require.NoError(t, err)
+	authority, err := json.Marshal(map[string]any{
+		"AccountID": "bot", "ScopeID": "scope", "KnowledgeBaseIDs": []string{"kb"},
+	})
+	require.NoError(t, err)
+	entry := qualityInbox{
+		MessageID: "msg", State: "delivered", Reply: "answer", Input: string(input), Authority: string(authority),
+	}
+	row, ok := entry.row(scope)
+	require.True(t, ok)
+	require.Len(t, row.Sources, 1, "document-only PDF sources must be surfaced for review")
+	require.Equal(t, "doc-pdf", row.Sources[0].DocumentID)
+
+	service := testService(t)
+	require.NoError(t, service.db.AutoMigrate(&types.Knowledge{}))
+	doc := &types.Knowledge{
+		ID: "doc-pdf", TenantID: 1, KnowledgeBaseID: "kb", Type: "file",
+		EnableStatus: "enabled", ParseStatus: types.ParseStatusCompleted, Title: "report",
+	}
+	require.NoError(t, service.db.Create(doc).Error)
+	rows := []qualityRow{row}
+	require.NoError(t, service.markUnavailableQualitySources(t.Context(), 1, rows))
+	require.Zero(t, rows[0].UnavailableSources)
+
+	require.NoError(t, service.db.Model(&types.Knowledge{}).Where("id = ?", doc.ID).Update("enable_status", "disabled").Error)
+	row, ok = entry.row(scope)
+	require.True(t, ok)
+	rows = []qualityRow{row}
+	require.NoError(t, service.markUnavailableQualitySources(t.Context(), 1, rows))
+	require.Equal(t, 1, rows[0].UnavailableSources)
+}
+
 func TestQualityReviewKeepsVersionSeparatorsAndRejectsInventedQuotes(t *testing.T) {
 	require.Equal(t, qualityQuestionKey("GEO  v1.2？"), qualityQuestionKey("geo v1.2!"))
 	require.NotEqual(t, qualityQuestionKey("GEO v1.2？"), qualityQuestionKey("GEO v12？"))

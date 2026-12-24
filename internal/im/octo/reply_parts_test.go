@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/im"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -73,10 +74,60 @@ func TestOctoReplyPartsReauthorizeAndBind(t *testing.T) {
 	}
 	require.ErrorIs(t, a.SendReplyParts(ctx, msg, "one", "two"), im.ErrScopeDenied)
 	require.Len(t, p.sends, 1)
-	require.Equal(t, "ignored", inboxRow(t, a, msg.MessageID).State)
+	row := inboxRow(t, a, msg.MessageID)
+	require.Equal(t, "failed", row.State)
+	require.Equal(t, "authorization_changed", row.ErrorCode)
+	require.Empty(t, row.Reply)
 	a.policy = authorize
 	require.Error(t, a.SendReply(ctx, msg, &im.ReplyMessage{Content: "one\n\ntwo", IsFinal: true}))
 	require.Len(t, p.sends, 1)
+}
+
+func TestOctoReplyPartsRevocationWithholdsAssistantAndArtifacts(t *testing.T) {
+	a, msg, scope, calls := completionInboxAdapter(t, nil)
+	require.NoError(t, a.db.AutoMigrate(&types.Session{}, &types.Message{}, &types.MessageArtifactRecord{}))
+	completionInboxRow(t, a, msg, scope, "processing", "", false)
+	session := &types.Session{TenantID: a.tenantID}
+	require.NoError(t, a.db.Create(session).Error)
+	assistant := &types.Message{
+		SessionID: session.ID, Role: "assistant", Content: "completed answer from private knowledge",
+		IsCompleted: true, KnowledgeReferences: types.References{{ID: "chunk-secret", KnowledgeID: "doc", KnowledgeBaseID: "kb"}},
+	}
+	require.NoError(t, a.db.Create(assistant).Error)
+	require.NoError(t, a.db.Create(&types.MessageArtifactRecord{
+		ID: "artifact-reply-parts-revoked", SessionID: session.ID, MessageID: assistant.ID,
+		URL: "local://reply-parts-private", FileName: "private.txt",
+	}).Error)
+	require.NoError(t, a.BindTurnAssistant(t.Context(), msg, session.ID, assistant.ID))
+	var cleaned []string
+	a.SetDeliveredArtifactCleaner(func(_ context.Context, _ string, artifact types.MessageArtifact) error {
+		cleaned = append(cleaned, artifact.URL)
+		return nil
+	})
+	authorize := a.policy
+	a.policy = func(ctx context.Context, ch *im.IMChannel, in *im.IncomingMessage) (*im.ExecutionScope, error) {
+		if calls.Load() > 0 {
+			return nil, im.ErrScopeDenied
+		}
+		return authorize(ctx, ch, in)
+	}
+
+	require.ErrorIs(t, a.SendReplyParts(t.Context(), msg, "first part", "second part"), im.ErrScopeDenied)
+	require.Equal(t, int32(1), calls.Load())
+	row := inboxRow(t, a, msg.MessageID)
+	require.Equal(t, "failed", row.State)
+	require.Equal(t, "authorization_changed", row.ErrorCode)
+	require.Empty(t, row.Reply)
+	var stored types.Message
+	require.NoError(t, a.db.Where("id = ? AND session_id = ?", assistant.ID, session.ID).First(&stored).Error)
+	require.False(t, stored.IsCompleted)
+	require.True(t, stored.IsFallback)
+	require.NotContains(t, stored.Content, "private knowledge")
+	require.Empty(t, stored.KnowledgeReferences)
+	require.Equal(t, []string{"local://reply-parts-private"}, cleaned)
+	var artifacts int64
+	require.NoError(t, a.db.Model(&types.MessageArtifactRecord{}).Where("message_id = ?", assistant.ID).Count(&artifacts).Error)
+	require.Zero(t, artifacts)
 }
 
 func TestOctoReplyPartsDefaultAndUnquotable(t *testing.T) {

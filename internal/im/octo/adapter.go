@@ -368,15 +368,9 @@ func (a *Adapter) sendReply(ctx context.Context, in *im.IncomingMessage, reply *
 			scope, scopeErr = a.AuthorizeExecution(ctx, nil, in)
 		}
 		if scopeErr != nil || savedErr != nil || (receiptScope == nil && !permitsReply(saved.Authority, scope)) {
-			if savedErr == nil && saved.State != "delivered" {
-				var source im.IncomingMessage
-				if json.Unmarshal([]byte(saved.Input), &source) == nil {
-					if _, withholdErr := a.withholdRevokedAssistant(ctx, &source); withholdErr != nil {
-						return withholdErr
-					}
-				}
+			if withholdErr := a.failRevokedInbox(ctx, in.MessageID); withholdErr != nil {
+				return errors.Join(im.ErrScopeDenied, withholdErr)
 			}
-			_ = a.inboxQuery(ctx, in.MessageID).Where("state <> ?", "delivered").Updates(map[string]any{"state": "ignored", "error_code": "authorization_changed"}).Error
 			return im.ErrScopeDenied
 		}
 		var err error
@@ -390,6 +384,12 @@ func (a *Adapter) sendReply(ctx context.Context, in *im.IncomingMessage, reply *
 		}
 		send, err := a.preparePlannedReply(ctx, in, saved, reply.Content, quality, parts.cut)
 		if err != nil || !send {
+			if err != nil && saved.State == "processing" &&
+				(errors.Is(err, im.ErrScopeDenied) || event.CheckCompletionEvidence(ctx) != nil) {
+				if withholdErr := a.failRevokedInbox(ctx, in.MessageID); withholdErr != nil {
+					return errors.Join(err, withholdErr)
+				}
+			}
 			return err
 		}
 	}
@@ -398,6 +398,11 @@ func (a *Adapter) sendReply(ctx context.Context, in *im.IncomingMessage, reply *
 			return err
 		}
 	} else if err := a.sendText(ctx, in, reply.Content, ":reply", receiptScope == nil); err != nil {
+		if errors.Is(err, im.ErrScopeDenied) || event.CheckCompletionEvidence(ctx) != nil {
+			if withholdErr := a.failRevokedInbox(ctx, in.MessageID); withholdErr != nil {
+				return errors.Join(err, withholdErr)
+			}
+		}
 		return err
 	}
 	if a.db != nil {
@@ -464,8 +469,8 @@ func (a *Adapter) sendTextReceipt(ctx context.Context, in *im.IncomingMessage, t
 		a.contactEntities(ctx, in, text, payload)
 	}
 	if event.CheckCompletionEvidence(ctx) != nil {
-		if a.db != nil {
-			_ = a.inboxQuery(ctx, in.MessageID).Where("state=?", "reply_pending").Updates(map[string]any{"state": "failed", "reply": "", "error_code": "source_revoked"}).Error
+		if withholdErr := a.failRevokedInbox(ctx, in.MessageID); withholdErr != nil {
+			return "", errors.Join(im.ErrScopeDenied, withholdErr)
 		}
 		return "", im.ErrScopeDenied
 	}

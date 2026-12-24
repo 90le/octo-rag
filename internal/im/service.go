@@ -2474,6 +2474,8 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 		ctx = withTurnAssistantBinding(ctx, req.octoBinding)
 	}
 	ctx = s.businessContext(ctx, req, req.scope)
+	ctx = octobusiness.EnsureRetrievalTrace(ctx)
+	ctx, _ = s.withIMSourceEvidenceProof(ctx, req)
 	defer octobusiness.ClearDeliveredTextFiles(ctx)
 	if s.handleOctoResend(ctx, req) {
 		return
@@ -3619,13 +3621,22 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 		if imHasKnowledgeReferences(data.References) {
 			event.GuardCompletionEvidence(ctx)
 		}
+		var evidenceRefs []*types.SearchResult
 		bufMu.Lock()
 		if assistantMsg != nil {
 			refs := []*types.SearchResult(assistantMsg.KnowledgeReferences)
 			collectIMKnowledgeReferences(&refs, data.References)
 			assistantMsg.KnowledgeReferences = types.References(refs)
+			evidenceRefs = append([]*types.SearchResult(nil), refs...)
 		}
 		bufMu.Unlock()
+		if len(evidenceRefs) > 0 {
+			octobusiness.RecordQualityTurn(ctx, evidenceRefs, false)
+			captureIMSourceProof(ctx, evidenceRefs)
+			if proof := imSourceProofFromContext(ctx); proof != nil {
+				proof.bindIfEvidence(ctx)
+			}
+		}
 		return nil
 	})
 
@@ -3635,10 +3646,14 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 			return nil
 		}
 		event.BindCompletionEvidence(ctx, data)
+		var evidenceRefs []*types.SearchResult
 		bufMu.Lock()
 		agentDone = true
 		agentCompleteFinalAnswer = data.FinalAnswer
 		applyIMCompleteDataToMessage(assistantMsg, data)
+		if !data.Failed && !data.Cancelled && assistantMsg != nil {
+			evidenceRefs = append([]*types.SearchResult(nil), assistantMsg.KnowledgeReferences...)
+		}
 		if data.Cancelled {
 			qaErr = context.Canceled
 		} else if data.Failed && qaErr == nil {
@@ -3646,6 +3661,13 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 		}
 		mergeIMAgentAnswerBuffers(&answerBuilder, &answerOuter, &agentLiveAnswer, data.FinalAnswer)
 		bufMu.Unlock()
+		if len(evidenceRefs) > 0 {
+			octobusiness.RecordQualityTurn(ctx, evidenceRefs, false)
+			captureIMSourceProof(ctx, evidenceRefs)
+			if proof := imSourceProofFromContext(ctx); proof != nil {
+				proof.bindIfEvidence(ctx)
+			}
+		}
 		closeComplete()
 		// Execute can emit EventError after Complete. The AgentQA return path
 		// closes done after those errors have been collected for finalization.
@@ -4105,6 +4127,7 @@ func (s *Service) fallbackNonStream(ctx context.Context, msg *IncomingMessage, s
 func (s *Service) runQA(ctx context.Context, session *types.Session, query string, customAgent *types.CustomAgent, kbIDs []string, attachments types.MessageAttachments, imageURLs []string, userKey string, quote *QuotedMessage) (string, error) {
 	useAgent := customAgent != nil && customAgent.IsAgentMode()
 	ctx = event.EnsureCompletionEvidence(ctx)
+	ctx = octobusiness.EnsureRetrievalTrace(ctx)
 	ctx, deliveryState := ensureIMCompletionState(ctx)
 	ctx, cancel := imQAContext(ctx, useAgent)
 	defer cancel()
@@ -4198,31 +4221,44 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 		return "", s.failIMReply(ctx, assistantMsg, err)
 	}
 
-	eventBus.On(event.EventAgentReferences, func(ctx context.Context, evt event.Event) error {
+	eventBus.On(event.EventAgentReferences, func(eventCtx context.Context, evt event.Event) error {
 		data, ok := evt.Data.(event.AgentReferencesData)
 		if !ok {
 			return nil
 		}
 		if imHasKnowledgeReferences(data.References) {
-			event.GuardCompletionEvidence(ctx)
+			event.GuardCompletionEvidence(eventCtx)
 		}
+		var evidenceRefs []*types.SearchResult
 		answerMu.Lock()
 		refs := []*types.SearchResult(assistantMsg.KnowledgeReferences)
 		collectIMKnowledgeReferences(&refs, data.References)
 		assistantMsg.KnowledgeReferences = types.References(refs)
+		evidenceRefs = append([]*types.SearchResult(nil), refs...)
 		answerMu.Unlock()
+		if len(evidenceRefs) > 0 {
+			octobusiness.RecordQualityTurn(eventCtx, evidenceRefs, false)
+			captureIMSourceProof(eventCtx, evidenceRefs)
+			if proof := imSourceProofFromContext(eventCtx); proof != nil {
+				proof.bindIfEvidence(eventCtx)
+			}
+		}
 		return nil
 	})
 
-	eventBus.On(event.EventAgentComplete, func(_ context.Context, evt event.Event) error {
+	eventBus.On(event.EventAgentComplete, func(eventCtx context.Context, evt event.Event) error {
 		data, ok := evt.Data.(event.AgentCompleteData)
 		if !ok {
 			return nil
 		}
-		event.BindCompletionEvidence(ctx, data)
+		event.BindCompletionEvidence(eventCtx, data)
+		var evidenceRefs []*types.SearchResult
 		answerMu.Lock()
 		completeSeen = true
 		applyIMCompleteDataToMessage(assistantMsg, data)
+		if !data.Failed && !data.Cancelled && assistantMsg != nil {
+			evidenceRefs = append([]*types.SearchResult(nil), assistantMsg.KnowledgeReferences...)
+		}
 		if data.Cancelled {
 			qaErr = context.Canceled
 		} else if data.Failed && qaErr == nil {
@@ -4232,6 +4268,13 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 			answerBuilder.WriteString(data.FinalAnswer)
 		}
 		answerMu.Unlock()
+		if len(evidenceRefs) > 0 {
+			octobusiness.RecordQualityTurn(eventCtx, evidenceRefs, false)
+			captureIMSourceProof(eventCtx, evidenceRefs)
+			if proof := imSourceProofFromContext(eventCtx); proof != nil {
+				proof.bindIfEvidence(eventCtx)
+			}
+		}
 		closeComplete()
 		return nil
 	})
@@ -4367,6 +4410,14 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 		team.mu.Unlock()
 	}
 	octobusiness.RecordQualityTurn(ctx, refs, finalMsg.IsFallback)
+	if proof := imSourceProofFromContext(ctx); proof != nil {
+		if finalMsg.IsFallback {
+			proof.record(nil, "")
+		} else {
+			captureIMSourceProof(ctx, refs)
+		}
+		proof.bindIfEvidence(ctx)
+	}
 	return s.appendOctoSources(ctx, answer, refs), nil
 }
 
