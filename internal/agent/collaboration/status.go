@@ -2,6 +2,7 @@ package collaboration
 
 import (
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/types"
@@ -39,6 +40,10 @@ type TaskStatus struct {
 	Error          string    `json:"error,omitempty"`
 	ControlVersion int64     `json:"control_version"`
 	Actions        []string  `json:"actions"`
+	StepID         string    `json:"step_id,omitempty"`
+	DependsOn      []string  `json:"depends_on,omitempty"`
+	WaitingFor     []string  `json:"waiting_for,omitempty"`
+	Review         bool      `json:"review,omitempty"`
 	Role           string    `json:"role,omitempty"`
 	ModelID        string    `json:"model_id,omitempty"`
 	Usage          *Usage    `json:"usage,omitempty"`
@@ -127,6 +132,12 @@ func (g *Group) statusView(includeUsage bool) StatusSnapshot {
 			PromptID:       r.PromptID,
 			ControlVersion: r.ControlVersion,
 			Actions:        g.actions(m, r),
+		}
+		if step := g.planStepForRun(m, r); step != nil {
+			task.StepID = step.ID
+			task.DependsOn = slices.Clone(step.Dependencies)
+			task.WaitingFor = g.planStepStatus(step, r)
+			task.Review = step.Review
 		}
 		profile := g.profile(m.Name)
 		task.Role, task.ModelID = profile.Role, profile.ModelID

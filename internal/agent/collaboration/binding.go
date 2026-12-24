@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -85,6 +86,16 @@ func (b *Binding) RestorePlan(ctx context.Context) error {
 // RestoredSupplement returns the latest durable, server-accepted change of
 // direction for this authorized parent, never a checkpoint's copy.
 func (b *Binding) RestoredSupplement() string { return b.restoredSupplement }
+
+// PlanRevision returns the plan revision observed at the current model
+// boundary. Tools pass it to dispatch as a fence: a response produced before
+// a newer goal revision cannot create work under the new plan.
+func (b *Binding) PlanRevision() int64 {
+	if b == nil || b.plan == nil {
+		return 0
+	}
+	return b.plan.PlanRevision
+}
 
 // HasRevisedPlan reports whether replay uses a revised parent snapshot.
 func (b *Binding) HasRevisedPlan() bool { return b != nil && b.plan != nil }
@@ -356,6 +367,11 @@ type MemberView struct {
 	RunID           string    `json:"run_id"`
 	Status          string    `json:"status"`
 	CancelRequested bool      `json:"cancel_requested"`
+	StepID          string    `json:"step_id,omitempty"`
+	DependsOn       []string  `json:"depends_on,omitempty"`
+	WaitingFor      []string  `json:"waiting_for,omitempty"`
+	Review          bool      `json:"review,omitempty"`
+	PlanRevision    int64     `json:"plan_revision,omitempty"`
 }
 
 // List lists child states, optionally filtered by task path.
@@ -376,21 +392,26 @@ func (b *Binding) List(ctx context.Context, prefix string) ([]MemberView, error)
 		if g.PlanRevision > 0 && (r == nil || !g.AcceptsRun(m.ID, r.ID)) {
 			continue
 		}
-		out = append(
-			out,
-			MemberView{
-				PreviousTurn:    m.Inherited,
-				ID:              m.ID,
-				Name:            m.Name,
-				AgentID:         m.AgentID,
-				SessionID:       m.SessionID,
-				RunID:           r.ID,
-				Status:          r.displayStatus(),
-				CancelRequested: r.CancelRequested,
-				Progress:        r.Progress,
-				PromptID:        r.PromptID,
-			},
-		)
+		view := MemberView{
+			PreviousTurn:    m.Inherited,
+			ID:              m.ID,
+			Name:            m.Name,
+			AgentID:         m.AgentID,
+			SessionID:       m.SessionID,
+			RunID:           r.ID,
+			Status:          r.displayStatus(),
+			CancelRequested: r.CancelRequested,
+			Progress:        r.Progress,
+			PromptID:        r.PromptID,
+			PlanRevision:    g.PlanRevision,
+		}
+		if step := g.planStepForRun(m, r); step != nil {
+			view.StepID = step.ID
+			view.DependsOn = slices.Clone(step.Dependencies)
+			view.WaitingFor = g.planStepStatus(step, r)
+			view.Review = step.Review
+		}
+		out = append(out, view)
 	}
 	return out, nil
 }

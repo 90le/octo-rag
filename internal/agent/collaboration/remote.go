@@ -62,6 +62,9 @@ func finishRemote(g *Group, m *Member, v *Run, status string, reply Result, reas
 	m.closeLogicalClock(status, time.Now())
 	publish(g, m, v)
 	v.Result.Answer = ""
+	if status != "succeeded" && v.StepID != "" && g.Status == "active" {
+		g.failPlanDependents(v.StepID, time.Now())
+	}
 	settle(g)
 }
 
@@ -83,6 +86,9 @@ func stopRemoteRequest(g *Group, m *Member, v *Run, status, reason string) {
 	}
 	publish(g, m, v)
 	v.Result.Answer = ""
+	if v.StepID != "" && g.Status == "active" {
+		g.failPlanDependents(v.StepID, time.Now())
+	}
 	settle(g)
 }
 

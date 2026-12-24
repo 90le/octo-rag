@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/stretchr/testify/require"
 	"gorm.io/gorm/clause"
 )
 
@@ -371,4 +372,24 @@ func TestOctoRosterPreservesReviewerWithoutPunctuationRouting(t *testing.T) {
 	if got := octoTeamIntentFor("请分别分析地区、渠道、风险", 1, -1, false); got.count != 0 {
 		t.Fatalf("punctuation selected worker count: %d", got.count)
 	}
+}
+
+func TestT0435SimpleRequestStaysDirectWhileRequiredAndOffArePreserved(t *testing.T) {
+	ch, msg, agent := octoTeamFixture()
+	agent.Config.Collaboration = &types.CollaborationConfig{Mode: types.CollaborationModeAuto}
+	msg.Content = "帮我解释这个指标，简单说明即可"
+	plan := octoPlanForTest(ch, msg, agent, []string{"kb"})
+	require.NotNil(t, plan)
+	require.Equal(t, types.CollaborationModeAuto, plan.Mode)
+	require.Empty(t, plan.Members, "auto mode offers the lead an on-demand choice without pre-assigning workers")
+
+	agent.Config.Collaboration.Mode = types.CollaborationModeRequired
+	msg.Content = "请分析销量并给出建议"
+	plan = octoPlanForTest(ch, msg, agent, []string{"kb"})
+	require.NotNil(t, plan)
+	require.Equal(t, types.CollaborationModeRequired, plan.Mode)
+	require.NotEmpty(t, plan.Members, "required mode still pre-admits its authorized work")
+
+	agent.Config.Collaboration.Mode = types.CollaborationModeOff
+	require.Nil(t, octoPlanForTest(ch, msg, agent, []string{"kb"}))
 }

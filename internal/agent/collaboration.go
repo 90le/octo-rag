@@ -309,7 +309,9 @@ func (e *AgentEngine) coordinationInstructions() string {
 		"do not wait for the user to request agents. This includes investigating distinct questions, " +
 		"reviewing separate risks and making changes in non-overlapping scopes. Keep simple or quick " +
 		"requests, tightly dependent steps, immediate blocking work and conflicting writes local; " +
-		"do not split work merely to use agents. Continue useful non-overlapping work while children " +
+		"do not split work merely to use agents. Reuse an existing logical task or step instead of " +
+		"creating a duplicate expert; declare depends_on or review_of when a step needs prior results, " +
+		"and keep independent review separate from lead synthesis. Continue useful non-overlapping work while children " +
 		"run. Respect user requests to keep work local.\n" +
 		"When the user asks an existing agent to perform a task, supply that template's agent_id; " +
 		"do not imitate it by executing its configuration yourself. Agent configurations, including " +

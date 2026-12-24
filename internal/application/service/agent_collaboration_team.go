@@ -75,6 +75,7 @@ func configureCollaboration(
 		pending = append(pending, collaboration.SpawnRequest{
 			Key: key, Name: member.Name, AgentID: member.AgentID,
 			Config: snapshot, Query: tools.CollaborationAssignment(member, query),
+			Role: member.Role, ExplicitPlan: true,
 		})
 	}
 	if len(pending) == 0 {

@@ -115,7 +115,13 @@ func (t *coordinatorTool) Execute(ctx context.Context, args json.RawMessage) (*t
 			if !ok {
 				return nil, collaboration.ErrScope
 			}
-			r := collaboration.SpawnRequest{Name: name, Key: "fixed:" + name, Target: g.FixedTeam.Plan.Seats[name].Target}
+			r := collaboration.SpawnRequest{
+				Name: name, Key: "fixed:" + name, Target: g.FixedTeam.Plan.Seats[name].Target,
+				Role: s.Role, DependsOn: s.Dependencies(), ExplicitPlan: true,
+			}
+			if s.ReviewOf != "" {
+				r.ReviewOf = []string{s.ReviewOf}
+			}
 			switch s.Kind {
 			case "octo_product":
 				p, ok := next.products[name]
