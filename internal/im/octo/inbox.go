@@ -9,13 +9,18 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	gormlogger "gorm.io/gorm/logger"
 )
 
-const fileDeliveryGuardKey = "octo_file_delivery_guard_v1"
+const (
+	fileDeliveryGuardKey = "octo_file_delivery_guard_v1"
+	turnAssistantKey     = "octo_turn_assistant_v1"
+	turnSessionKey       = "octo_turn_session_v1"
+)
 
 // Inbox persists authenticated input before the transport acknowledges it. It
 // also stores the completed reply, so delivery retries never run the model or
@@ -94,6 +99,9 @@ func (a *Adapter) accept(ctx context.Context, msg *im.IncomingMessage, handler f
 	// These references are minted by the receiver, never supplied by input.
 	delete(msg.Extra, teamEpochKey)
 	delete(msg.Extra, teamRecoveryKey)
+	delete(msg.Extra, turnAssistantKey)
+	delete(msg.Extra, turnSessionKey)
+	delete(msg.Extra, nativeAckKey)
 	data, err := json.Marshal(msg)
 	if err != nil {
 		return err
@@ -172,6 +180,231 @@ func (a *Adapter) markGuardedProcessing(ctx context.Context, msg *im.IncomingMes
 		})
 }
 
+// BindTurnAssistant links the newly created assistant row to its durable
+// channel input before the run can persist a completed answer. The same
+// server-minted fields let recovery find and withhold an unconfirmed answer
+// after a crash or source revocation.
+func (a *Adapter) BindTurnAssistant(ctx context.Context, msg *im.IncomingMessage, sessionID, assistantID string) error {
+	if a == nil || a.db == nil || msg == nil || msg.MessageID == "" || sessionID == "" || len(sessionID) > 128 ||
+		sessionID != strings.TrimSpace(sessionID) || strings.ContainsAny(sessionID, "\r\n\x00") || uuid.Validate(assistantID) != nil {
+		return im.ErrScopeDenied
+	}
+	return a.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var row Inbox
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("tenant_id = ? AND channel_id = ? AND message_id = ? AND state = ?",
+				a.tenantID, a.channelID, msg.MessageID, "processing").
+			First(&row).Error; err != nil {
+			return im.ErrScopeDenied
+		}
+		var stored im.IncomingMessage
+		if json.Unmarshal([]byte(row.Input), &stored) != nil || stored.MessageID != msg.MessageID ||
+			!a.sameTeamConversation(&stored, msg) {
+			return im.ErrScopeDenied
+		}
+		var original map[string]json.RawMessage
+		if json.Unmarshal([]byte(row.Input), &original) != nil || original == nil {
+			return im.ErrScopeDenied
+		}
+		extra := map[string]string{}
+		if raw := original["Extra"]; len(raw) > 0 && string(raw) != "null" {
+			if json.Unmarshal(raw, &extra) != nil || extra == nil {
+				return im.ErrScopeDenied
+			}
+		}
+		if existing := extra[turnAssistantKey]; existing != "" && existing != assistantID {
+			return im.ErrScopeDenied
+		}
+		if existing := extra[turnSessionKey]; existing != "" && existing != sessionID {
+			return im.ErrScopeDenied
+		}
+		if existing := extra[teamRecoveryKey]; existing != "" && existing != assistantID {
+			return im.ErrScopeDenied
+		}
+		extra[turnAssistantKey] = assistantID
+		extra[turnSessionKey] = sessionID
+		encodedExtra, err := json.Marshal(extra)
+		if err != nil {
+			return err
+		}
+		original["Extra"] = encodedExtra
+		encoded, err := json.Marshal(original)
+		if err != nil {
+			return err
+		}
+		result := tx.Model(&Inbox{}).
+			Where("tenant_id = ? AND channel_id = ? AND message_id = ? AND state = ? AND input = ?",
+				a.tenantID, a.channelID, msg.MessageID, "processing", row.Input).
+			UpdateColumns(map[string]any{"input": string(encoded), "updated_at": time.Now()})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return im.ErrScopeDenied
+		}
+		return nil
+	})
+}
+
+// withholdInterruptedAssistant resolves the server-bound assistant row for an
+// unfinished inbox input. A placeholder with no derived output may resume.
+// Any completed or partially persisted answer cannot prove final authorization
+// after recovery, so it is cleared and reported as handled.
+func (a *Adapter) withholdInterruptedAssistant(ctx context.Context, msg *im.IncomingMessage) (bool, error) {
+	return a.withholdAssistant(ctx, msg, true)
+}
+
+// withholdRevokedAssistant clears even a suspended prompt: the active grant
+// that admitted it is gone, so its persisted body and derived files must not
+// remain readable from history.
+func (a *Adapter) withholdRevokedAssistant(ctx context.Context, msg *im.IncomingMessage) (bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return a.withholdAssistant(cleanupCtx, msg, false)
+}
+
+// failRevokedInbox resolves the server-bound assistant before marking the
+// durable input failed. It never turns a revoked or narrowed grant into an
+// ordinary ignored message and never rewrites an already delivered receipt.
+func (a *Adapter) failRevokedInbox(ctx context.Context, messageID string) error {
+	if a == nil || a.db == nil || messageID == "" {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	ctx = cleanupCtx
+	var withholdErr error
+	var row Inbox
+	if a.inboxQuery(ctx, messageID).First(&row).Error == nil && row.State != "delivered" {
+		var source im.IncomingMessage
+		if json.Unmarshal([]byte(row.Input), &source) == nil {
+			if _, err := a.withholdRevokedAssistant(ctx, &source); err != nil {
+				withholdErr = err
+				logger.Warnf(ctx, "[IM] Octo revoked assistant withhold incomplete: %v", err)
+			}
+		}
+	}
+	code := "authorization_changed"
+	if withholdErr != nil {
+		code = "recovery_withhold_failed"
+	}
+	updateErr := a.inboxQuery(ctx, messageID).Where("state IN ?", []string{"queued", "processing", "reply_pending"}).Updates(map[string]any{
+		"state": "failed", "error_code": code, "reply": "", "updated_at": time.Now(),
+	}).Error
+	return errors.Join(withholdErr, updateErr)
+}
+
+func (a *Adapter) withholdAssistant(ctx context.Context, msg *im.IncomingMessage, preserveAwaiting bool) (bool, error) {
+	if a == nil || a.db == nil || msg == nil {
+		return false, nil
+	}
+	assistantID, sessionID := msg.Extra[turnAssistantKey], msg.Extra[turnSessionKey]
+	if assistantID == "" || sessionID == "" || uuid.Validate(assistantID) != nil {
+		return false, nil
+	}
+	var record types.Message
+	query := a.db.WithContext(ctx).Where("id = ? AND role = ?", assistantID, "assistant")
+	if sessionID != "" {
+		query = query.Where("session_id = ?", sessionID)
+	}
+	err := query.First(&record).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if preserveAwaiting && record.RunState == types.MessageRunStateAwaitingInput {
+		return false, nil
+	}
+	var artifacts []types.MessageArtifactRecord
+	artifactQuery := a.db.WithContext(ctx).Where("message_id = ? AND deleted_at IS NULL", assistantID)
+	if sessionID != "" {
+		artifactQuery = artifactQuery.Where("session_id = ?", sessionID)
+	}
+	artifactLoadErr := artifactQuery.Find(&artifacts).Error
+	if artifactLoadErr != nil {
+		logger.Warnf(ctx, "[IM] Octo could not load assistant artifacts before withholding: %v", artifactLoadErr)
+	}
+	if artifactLoadErr == nil && !record.IsCompleted && strings.TrimSpace(record.Content) == "" && record.RunState == "" && !record.IsFallback && len(artifacts) == 0 {
+		return false, nil
+	}
+	record.WithholdDerivedOutput()
+	record.Content = "本次回答在确认送达前中断，已从历史中清除；请查看任务状态后重新提交。"
+	record.IsFallback = true
+	record.RunState = types.MessageRunStateFailed
+	// The derived body and references must be withheld even when artifact row
+	// cleanup later fails. Never couple the last readable copy to metadata GC.
+	messageQuery := a.db.WithContext(ctx).Model(&types.Message{}).Where("id = ? AND role = ?", assistantID, "assistant")
+	if sessionID != "" {
+		messageQuery = messageQuery.Where("session_id = ?", sessionID)
+	}
+	if err := messageQuery.Updates(map[string]any{
+		"content":              record.Content,
+		"is_completed":         false,
+		"is_fallback":          true,
+		"run_state":            record.RunState,
+		"knowledge_references": types.References{},
+		"agent_steps":          types.AgentSteps{},
+		"sandbox_checkpoint":   nil,
+		"context_checkpoint":   nil,
+	}).Error; err != nil {
+		return true, err
+	}
+	var errs []error
+	if artifactLoadErr != nil {
+		errs = append(errs, artifactLoadErr)
+	}
+	if artifactLoadErr == nil && len(artifacts) > 0 {
+		artifactDelete := a.db.WithContext(ctx).Where("message_id = ?", assistantID)
+		if sessionID != "" {
+			artifactDelete = artifactDelete.Where("session_id = ?", sessionID)
+		}
+		if deleteErr := artifactDelete.Delete(&types.MessageArtifactRecord{}).Error; deleteErr != nil {
+			logger.Warnf(ctx, "[IM] Octo could not delete withheld artifact rows: %v", deleteErr)
+			errs = append(errs, deleteErr)
+		}
+		if cleanErr := a.cleanupPersistedArtifacts(ctx, artifacts); cleanErr != nil {
+			logger.Warnf(ctx, "[IM] Octo withheld assistant artifact cleanup incomplete: %v", cleanErr)
+			errs = append(errs, cleanErr)
+		}
+	}
+	return true, errors.Join(errs...)
+}
+
+// interruptedAssistantAwaitingInput separates a durable user-prompt wait
+// from an ordinary interrupted run. Recovery must leave the inbox processing
+// row and prompt untouched instead of dispatching the turn a second time.
+func (a *Adapter) interruptedAssistantAwaitingInput(ctx context.Context, msg *im.IncomingMessage) (bool, error) {
+	if a == nil || a.db == nil || msg == nil {
+		return false, nil
+	}
+	assistantID, sessionID := msg.Extra[turnAssistantKey], msg.Extra[turnSessionKey]
+	if assistantID == "" || sessionID == "" || uuid.Validate(assistantID) != nil {
+		return false, nil
+	}
+	var record struct {
+		RunState string
+	}
+	err := a.db.WithContext(ctx).Model(&types.Message{}).
+		Select("run_state").
+		Where("id = ? AND session_id = ? AND role = ?", assistantID, sessionID, "assistant").
+		Take(&record).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return record.RunState == types.MessageRunStateAwaitingInput, nil
+}
+
 func (a *Adapter) dispatch(ctx context.Context, msg *im.IncomingMessage, handler func(context.Context, *im.IncomingMessage) error) error {
 	if a.deletionReceipt(ctx, msg) != nil {
 		return a.SendReply(ctx, msg, &im.ReplyMessage{Content: deletionReceiptText, IsFinal: true})
@@ -184,11 +417,11 @@ func (a *Adapter) dispatch(ctx context.Context, msg *im.IncomingMessage, handler
 	}
 	ctx = context.WithValue(ctx, fileDeliveryOwnerKey{}, uuid.NewString())
 	if err := handler(ctx, msg); err != nil {
-		state := "failed"
 		if errors.Is(err, im.ErrScopeDenied) {
-			state = "ignored"
+			failErr := a.failRevokedInbox(context.WithoutCancel(ctx), msg.MessageID)
+			return errors.Join(err, failErr)
 		}
-		_ = a.inboxQuery(context.WithoutCancel(ctx), msg.MessageID).Updates(map[string]any{"state": state, "error_code": "dispatch_failed", "updated_at": time.Now()}).Error
+		_ = a.inboxQuery(context.WithoutCancel(ctx), msg.MessageID).Updates(map[string]any{"state": "failed", "error_code": "dispatch_failed", "updated_at": time.Now()}).Error
 		return err
 	}
 	return nil
@@ -271,6 +504,12 @@ func (a *Adapter) recoverInbox(ctx context.Context, handler func(context.Context
 				continue
 			}
 			if row.State == "reply_pending" {
+				if msg.Extra[nativeAckKey] != "" {
+					if _, err := a.reconcileAcknowledgedReply(ctx, row, &msg); err != nil {
+						logger.Warnf(ctx, "[IM] Octo acknowledged reply reconciliation unavailable")
+					}
+					continue
+				}
 				if msg.Extra[teamClaimKey] != "" && row.ErrorCode == "" && time.Since(row.UpdatedAt) < 25*time.Second {
 					// Another receiver can still be awaiting the platform ACK.
 					// The normal retry loop owns stale pending deliveries.
@@ -283,6 +522,48 @@ func (a *Adapter) recoverInbox(ctx context.Context, handler func(context.Context
 				a.retryStoredReply(ctx, &msg, row.Reply)
 			} else {
 				if row.State == "processing" && a.deletionReceipt(ctx, &msg) == nil {
+					awaiting, awaitingErr := a.interruptedAssistantAwaitingInput(ctx, &msg)
+					if awaitingErr != nil {
+						logger.Warnf(ctx, "[IM] Octo recovered awaiting-input state unavailable")
+						continue
+					}
+					if awaiting {
+						// A suspended prompt is a durable wait, not an
+						// interrupted execution. Keep the claim intact for
+						// the matching native resume and never dispatch it.
+						// Revalidate before preserving it: a prompt admitted
+						// under a revoked or narrowed grant must not leave
+						// its body, references or files readable in history.
+						scope, authErr := a.AuthorizeExecution(ctx, nil, &msg)
+						if authErr != nil || !permitsReply(row.Authority, scope) {
+							_, err := a.withholdRevokedAssistant(ctx, &msg)
+							code := "authorization_changed"
+							if err != nil {
+								logger.Warnf(ctx, "[IM] Octo revoked awaiting-input assistant could not be withheld")
+								code = "recovery_withhold_failed"
+							}
+							_ = a.inboxQuery(ctx, row.MessageID).Where("state = ?", "processing").
+								Updates(map[string]any{
+									"state": "failed", "error_code": code, "reply": "", "updated_at": time.Now(),
+								}).Error
+							continue
+						}
+						continue
+					}
+					handled, err := a.withholdInterruptedAssistant(ctx, &msg)
+					if err != nil {
+						logger.Warnf(ctx, "[IM] Octo recovered assistant could not be withheld")
+						_, _ = a.updateInboxSnapshot(ctx, row.MessageID, row, map[string]any{
+							"state": "failed", "error_code": "recovery_withhold_failed", "updated_at": time.Now(),
+						})
+						continue
+					}
+					if handled {
+						_, _ = a.updateInboxSnapshot(ctx, row.MessageID, row, map[string]any{
+							"state": "failed", "error_code": "recovery_assistant_withheld", "updated_at": time.Now(),
+						})
+						continue
+					}
 					if msg.Extra[teamClaimKey] != "" {
 						// Never fence a live team or rerun a child after restart.
 						// The periodic reconciler closes abandoned claims.
@@ -339,12 +620,18 @@ func (a *Adapter) retryDeliveries(ctx context.Context) {
 			a.expireTeamClaims(ctx)
 			a.markExhaustedReplies(ctx)
 			var rows []Inbox
-			if a.db.WithContext(ctx).Where("tenant_id = ? AND channel_id = ? AND state = ? AND attempts < ? AND updated_at < ?", a.tenantID, a.channelID, "reply_pending", 3, time.Now().Add(-25*time.Second)).Limit(20).Find(&rows).Error != nil {
+			if a.db.WithContext(ctx).Where("tenant_id = ? AND channel_id = ? AND state = ? AND (attempts < ? OR input LIKE ?) AND updated_at < ?", a.tenantID, a.channelID, "reply_pending", 3, "%"+nativeAckKey+"%", time.Now().Add(-25*time.Second)).Limit(20).Find(&rows).Error != nil {
 				continue
 			}
 			for _, row := range rows {
 				var msg im.IncomingMessage
 				if json.Unmarshal([]byte(row.Input), &msg) == nil {
+					if msg.Extra[nativeAckKey] != "" {
+						if _, err := a.reconcileAcknowledgedReply(ctx, row, &msg); err != nil {
+							logger.Warnf(ctx, "[IM] Octo acknowledged reply reconciliation unavailable")
+						}
+						continue
+					}
 					a.retryStoredReply(ctx, &msg, row.Reply)
 				}
 			}
@@ -377,5 +664,5 @@ func (a *Adapter) markExhaustedReplies(ctx context.Context) {
 	_ = a.db.WithContext(ctx).Model(&Inbox{}).
 		Where("tenant_id = ? AND channel_id = ? AND state = ? AND updated_at < ?", a.tenantID, a.channelID, "relay_unknown", time.Now().Add(-time.Minute)).
 		Updates(map[string]any{"state": "failed", "updated_at": time.Now()}).Error
-	_ = a.db.WithContext(ctx).Model(&Inbox{}).Where("tenant_id = ? AND channel_id = ? AND state = ? AND attempts >= ?", a.tenantID, a.channelID, "reply_pending", 3).Updates(map[string]any{"state": "failed", "error_code": "delivery_retry_exhausted", "updated_at": time.Now()}).Error
+	_ = a.db.WithContext(ctx).Model(&Inbox{}).Where("tenant_id = ? AND channel_id = ? AND state = ? AND attempts >= ? AND input NOT LIKE ?", a.tenantID, a.channelID, "reply_pending", 3, "%"+nativeAckKey+"%").Updates(map[string]any{"state": "failed", "error_code": "delivery_retry_exhausted", "updated_at": time.Now()}).Error
 }

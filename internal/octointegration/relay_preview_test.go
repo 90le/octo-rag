@@ -127,6 +127,8 @@ func TestRelayPlannerPreviewUsesBoundAgentWithoutSending(t *testing.T) {
 		return data
 	}
 	match := simulate()
+	require.Contains(t, match, `"assignment_valid":true`)
+	require.NotContains(t, match, `"ref":"preview"`)
 	require.Contains(t, match, "\"candidate\":true")
 	require.Contains(t, match, "\"action\":\"delegate\"")
 	require.Contains(t, match, "\"proposed_question\":\"Demo 如何同步？\\n举个例子？\"")

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -22,14 +21,8 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// wikiInlineChunkCitationRegex matches internal short handles emitted by the
-// wiki ingest prompt while it classifies supporting chunks. The stable source
-// relationship lives in WikiPage.ChunkRefs, so these handles have no meaning
-// to readers and must not leak into generated Markdown.
-var wikiInlineChunkCitationRegex = regexp.MustCompile(`[ \t]*\[c\d{3,}(?:\s*[,;]\s*c\d{3,})*\]`)
-
 func stripWikiInlineChunkCitations(content string) string {
-	return wikiInlineChunkCitationRegex.ReplaceAllString(content, "")
+	return types.StripWikiInlineChunkCitations(content)
 }
 
 func stripWikiPageInlineChunkCitations(page *types.WikiPage) {

@@ -2300,11 +2300,13 @@ func (h *Handler) completeStreamAssistantMessage(
 		if suspension := streamCtx.streamHandler.Suspension(); suspension != nil && suspension.Detached {
 			return
 		}
+		streamCtx.streamHandler.withholdRevokedCompletion()
 	}
 	persist := func() error {
 		return h.completeAssistantMessage(ctx, streamCtx.assistantMessage, query, userMessageID)
 	}
-	if handler := streamCtx.streamHandler; handler != nil && (handler.Suspension() != nil || handler.isAborted()) {
+	guarded := streamCtx.streamHandler != nil && event.HasCompletionEvidence(streamCtx.streamHandler.ctx)
+	if handler := streamCtx.streamHandler; handler != nil && (guarded || handler.Suspension() != nil || handler.isAborted()) {
 		// Suspended runs resume later. Failed or cancelled runs retain their
 		// partial transcript, without indexing, memory or follow-ups.
 		persist = func() error {
@@ -2323,7 +2325,16 @@ func (h *Handler) completeStreamAssistantMessage(
 	}
 	if streamCtx.streamHandler != nil {
 		if err := streamCtx.streamHandler.publishCompletion(ctx); err != nil {
+			if stderrors.Is(err, event.ErrCompletionEvidence) {
+				if clearErr := h.messageService.UpdateMessage(ctx, streamCtx.assistantMessage); clearErr != nil {
+					logger.Errorf(ctx, "Failed to clear revoked completion: %v", clearErr)
+				}
+			}
 			logger.Errorf(ctx, "Append persisted message completion failed: %v", err)
+			return
+		}
+		if guarded && !streamCtx.streamHandler.isAborted() && streamCtx.streamHandler.Suspension() == nil {
+			h.afterCompletedAssistantMessage(ctx, streamCtx.assistantMessage, query, userMessageID)
 		}
 	}
 }
@@ -2340,9 +2351,16 @@ func (h *Handler) completeAssistantMessage(
 		logger.Errorf(ctx, "Failed to persist assistant message %s: %v", assistantMessage.ID, err)
 		return err
 	}
+	h.afterCompletedAssistantMessage(ctx, assistantMessage, userQuery, userMessageID)
+	return nil
+}
+
+// Delay indexing and memory for guarded turns until publication has checked
+// evidence again after the message write.
+func (h *Handler) afterCompletedAssistantMessage(ctx context.Context, assistantMessage *types.Message, userQuery, userMessageID string) {
 	h.ackBackgroundNotices(ctx, assistantMessage)
 	if userQuery == "" {
-		return nil // Stop or quick-answer failure. Do not index a partial transcript.
+		return
 	}
 
 	// Asynchronously index the Q&A pair into the chat history knowledge base for vector search.
@@ -2362,7 +2380,6 @@ func (h *Handler) completeAssistantMessage(
 		}()
 	}
 	go h.recordTurnMemory(bgCtx, assistantMessage, userQuery, userMessageID)
-	return nil
 }
 
 // recordTurnMemory runs the long-term memory write path for a finished turn.

@@ -16,6 +16,25 @@ import (
 // their original grants, receipts, cancellation and recovery semantics.
 const ToolDelegateAgent = "delegate_agent"
 
+// ExternalMember exposes only the public card and a turn-scoped reference.
+type ExternalMember struct {
+	Ref            string   `json:"ref"`
+	Name           string   `json:"name"`
+	Responsibility string   `json:"responsibility"`
+	Aliases        []string `json:"aliases,omitempty"`
+}
+
+type externalDirectory interface {
+	ExternalMembers() []ExternalMember
+}
+
+func (m *memberDelegate) directory() []ExternalMember {
+	if d, ok := m.remote.(externalDirectory); ok {
+		return d.ExternalMembers()
+	}
+	return nil
+}
+
 type memberDelegate struct {
 	BaseTool
 	registry    *ToolRegistry
@@ -73,7 +92,8 @@ func (r *ToolRegistry) RegisterMemberDelegation(remote types.Tool) {
 		if team != nil {
 			r.deferred["consult_team"] = true
 		}
-		desc += "外部任务使用名片 ref，assign 或 followup 传 assignments，追问仅一项，不与内部任务混发。办理仅按员工明确授权的原题使用 intent=request，可省略 question。附件用 read_file 预览单个引用，用 deliver_files 交付或 save_files 暂存，均传 refs。" + remote.Description()
+		desc += "外部任务使用名片 ref，list 的 external_members 是本轮外部名单，members 仅为内部任务。即使 members 为空，也按 external_members 选择。外部 ref 原样填入 assignments[].ref，禁止加 internal: 前缀或填写 agent_id。" +
+			"assign 或 followup 传 assignments，追问仅一项，不与内部任务混发。办理仅按员工明确授权的原题使用 intent=request，可省略 question。附件用 read_file 预览单个引用，用 deliver_files 交付或 save_files 暂存，均传 refs。" + remote.Description()
 	}
 	m.BaseTool = NewBaseTool(ToolDelegateAgent, desc, m.schema())
 	r.RegisterTool(m)
@@ -96,6 +116,7 @@ func (m *memberDelegate) schema() json.RawMessage {
 		limit := 1
 		if m.remote != nil {
 			limit = 3
+			fields["ref"] = map[string]any{"type": "string", "minLength": 1, "description": "外部只填本轮 external_members 的 ref，内部才用 internal:任务名。"}
 			fields["intent"] = map[string]any{"type": "string", "enum": []string{"consult", "request"}}
 		} else {
 			required = append(required, "question")
@@ -110,7 +131,15 @@ func (m *memberDelegate) schema() json.RawMessage {
 		}
 		if m.remote != nil {
 			// Only first-time external consultations can be batched.
-			batch["oneOf"] = json.RawMessage(`[{"maxItems":1},{"minItems":2,"items":{
+			if !m.local {
+				fields["ref"] = map[string]any{"type": "string", "minLength": 1, "not": map[string]any{"pattern": "^internal:"}, "description": "只填本轮 external_members 的 ref。"}
+			}
+			batch["oneOf"] = json.RawMessage(`[
+ {"maxItems":1,"items":{"anyOf":[
+ {"properties":{"ref":{"pattern":"^internal:.+"}},"required":["question"]},
+ {"properties":{"ref":{"not":{"pattern":"^internal:"}}},"not":{"required":["agent_id"]}}
+ ]}},
+ {"minItems":2,"items":{
 				"properties":{"ref":{"not":{"pattern":"^internal:"}},"continue_topic":{"enum":[false]},"intent":{"enum":["consult"]}},
 				"not":{"required":["agent_id"]}}}]`)
 		}
@@ -204,8 +233,8 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 		if op.Expected != "" {
 			return bad()
 		}
-		// Capability cards and the roster were already in the function
-		// description. Return only live state and available operation groups.
+		// Preserve the legacy live internal list. External cards are separate
+		// so an empty internal list never implies an empty external directory.
 		info := map[string]any{"internal": m.local, "external": m.remote != nil, "team": m.team}
 		if m.local {
 			local, err := call("list_agents", struct{}{})
@@ -213,6 +242,10 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 				return local, err
 			}
 			info["members"] = json.RawMessage(local.Output)
+		}
+		if cards := m.directory(); cards != nil {
+			info["external_members"] = cards
+			info["usage"] = "members 仅显示内部任务。外部咨询用 action=assign，assignments 每项只填本轮 ref、question 和 intent=consult。不得把 ref 当作 agent_id。"
 		}
 		raw, err := json.Marshal(info)
 		if err != nil {
@@ -250,9 +283,18 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 			(op.Action == "followup" && len(op.Assignments) != 1) {
 			return bad()
 		}
+		cards := m.directory()
 		for i, a := range op.Assignments {
-			if strings.HasPrefix(a.Ref, "internal:") {
-				name := strings.TrimPrefix(a.Ref, "internal:")
+			name, internal := strings.CutPrefix(a.Ref, "internal:")
+			if cards != nil && !internal && a.AgentID != "" {
+				return MemberFailure("wrong_route", "none"), nil
+			}
+			if internal {
+				for _, card := range cards {
+					if a.AgentID == card.Ref || name == card.Ref {
+						return MemberFailure("wrong_route", "none"), nil
+					}
+				}
 				if !m.local || len(op.Assignments) != 1 || name == "" || name == "/root" ||
 					strings.TrimSpace(a.Question) == "" || (a.Intent != "" && a.Intent != "consult") {
 					return bad()
@@ -266,7 +308,11 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 				if op.Expected != "" || len(a.AgentID) > 64 || (m.fixedRoster && a.AgentID != "") {
 					return bad()
 				}
-				return call("spawn_agent", map[string]string{"task_name": name, "message": a.Question, "agent_id": a.AgentID})
+				res, err := call("spawn_agent", map[string]string{"task_name": name, "message": a.Question, "agent_id": a.AgentID})
+				if len(cards) > 0 && a.AgentID != "" && err == nil && res != nil && res.Data["code"] == "denied" && res.Data["dispatch"] == "none" {
+					return memberFailure("denied", "none", "内部模板未获授权。外部名片不属于内部模板，list 的 external_members 单独列出本轮外部能力。不得绕过授权。"), nil
+				}
+				return res, err
 			}
 			if a.AgentID != "" || strings.TrimSpace(a.Ref) == "" || (a.Intent != "" && a.Intent != "request" && a.Intent != "consult") ||
 				(a.Continue && len(op.Assignments) > 1) {

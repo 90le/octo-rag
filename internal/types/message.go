@@ -511,7 +511,8 @@ type Message struct {
 	CollaborationStatus json.RawMessage    `json:"collaboration_status,omitempty" gorm:"-"`
 	PendingPrompt       *PendingPromptView `json:"pending_prompt,omitempty" gorm:"-"`
 	// Whether message generation is complete
-	IsCompleted bool `json:"is_completed"`
+	IsCompleted     bool `json:"is_completed"`
+	derivedWithheld bool
 	// RunState distinguishes suspended, failed and cancelled runs from an
 	// incomplete message that may still be generating. Empty is the legacy default.
 	RunState string `json:"run_state,omitempty" gorm:"type:varchar(32);not null;default:''"`

@@ -22,6 +22,10 @@ func memberFailure(code, dispatch, detail string) *types.ToolResult {
 	switch code {
 	case "invalid":
 		next = "检查本轮成员引用、操作和参数，修正后再调用。"
+	case "wrong_route":
+		next = "内部和外部参数混用，未发送。用 list 核对 external_members，外部目标只传本轮 ref，不加 internal:，不填 agent_id。保留原意和办理条件，目标不明确时先询问。"
+	case "unavailable":
+		next = "目标不在本轮可用外部名单中，未发送。用 list 核对最新名片，勿猜测引用或改投其他目标。"
 	case "denied":
 		next = "当前授权不可用。不要换身份或改写请求绕过权限。"
 	case "clarify":
@@ -45,7 +49,7 @@ func memberFailure(code, dispatch, detail string) *types.ToolResult {
 		dispatch = "unknown"
 		next = "结果未确认，请核对原任务，不要重新执行。"
 	}
-	data := map[string]any{"code": code, "dispatch": dispatch, "retryable": dispatch == "none" && (code == "invalid" || code == "busy"), "next": next}
+	data := map[string]any{"code": code, "dispatch": dispatch, "retryable": dispatch == "none" && (code == "invalid" || code == "busy" || code == "wrong_route"), "next": next}
 	if detail != "" {
 		data["reason"] = detail
 	}

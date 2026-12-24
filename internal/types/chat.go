@@ -355,9 +355,27 @@ type StreamResponse struct {
 // References references
 type References []*SearchResult
 
+// persistedReference adds the version proof to database serialization without
+// widening the public SearchResult wire shape: ContentRevision stays internal
+// on live retrieval results, while persisted message references retain the
+// revision they were cited at so later delivery checks can detect edits.
+type persistedReference struct {
+	*SearchResult
+	ContentRevision int `json:"content_revision,omitempty"`
+}
+
 // Value implements the driver.Valuer interface, used to convert References to database values
 func (c References) Value() (driver.Value, error) {
-	return json.Marshal(c)
+	if c == nil {
+		return json.Marshal(c)
+	}
+	rows := make([]persistedReference, len(c))
+	for i, ref := range c {
+		if ref != nil {
+			rows[i] = persistedReference{SearchResult: ref, ContentRevision: ref.ContentRevision}
+		}
+	}
+	return json.Marshal(rows)
 }
 
 // Scan implements the sql.Scanner interface, used to convert database values to References
@@ -365,9 +383,30 @@ func (c *References) Scan(value interface{}) error {
 	if value == nil {
 		return nil
 	}
-	b, ok := value.([]byte)
-	if !ok {
+	var b []byte
+	switch v := value.(type) {
+	case []byte:
+		b = v
+	case string:
+		b = []byte(v)
+	default:
 		return nil
 	}
-	return json.Unmarshal(b, c)
+	if len(b) == 0 || string(b) == "null" {
+		return nil
+	}
+	var rows []persistedReference
+	if err := json.Unmarshal(b, &rows); err != nil {
+		return err
+	}
+	out := make(References, len(rows))
+	for i, row := range rows {
+		if row.SearchResult == nil {
+			continue
+		}
+		row.SearchResult.ContentRevision = row.ContentRevision
+		out[i] = row.SearchResult
+	}
+	*c = out
+	return nil
 }

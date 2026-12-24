@@ -176,19 +176,28 @@ func (h *Handler) previewAgentRelay(c *gin.Context, view relayRuleView, agentID,
 		result["action"] = "clarify"
 	case d.allowsProductPart() && d.TargetID == view.ID && d.Revision == view.Revision:
 		result["action"] = "delegate"
-		previewRelayQuestion(result, view, question)
+		previewRelayQuestion(result, RelayTarget{TenantID: workspace, ID: view.ID, Revision: view.Revision, Enabled: view.Enabled}, question)
 	case d.allowsProductPart():
 		result["reason"] = "no_match"
 	}
 	respond(c, http.StatusOK, result, nil)
 }
 
-func previewRelayQuestion(result gin.H, _ relayRuleView, question string) {
+func previewRelayQuestion(result gin.H, target RelayTarget, question string) {
 	expert := productExpert{}
 	approved, err := expert.PrepareQuestion(question)
 	if err != nil {
 		result["reason"], result["action"] = "unsafe_question", "refuse"
 		return
 	}
-	result["reason"], result["candidate"], result["proposed_question"] = "model_choice", true, approved
+	// A preview never mints a usable reference or invokes the delivery adapter.
+	task := LeadToolAssignment{Ref: "preview", Question: approved, Intent: RelayConsult}
+	prepared, ok := task.Prepare(question, "")
+	input := RelayRouteInput{Question: question}
+	if !ok || input.BindLeadTasks([]RelayTarget{target}, []string{prepared}, []string{task.Intent}, []string{""}) != nil {
+		result["reason"], result["action"] = "unsafe_question", "refuse"
+		return
+	}
+	result["assignment_valid"] = true
+	result["reason"], result["candidate"], result["proposed_question"] = "model_choice", true, prepared
 }

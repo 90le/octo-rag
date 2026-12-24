@@ -42,6 +42,8 @@ func TestOctoTeamRecoveryRestart(t *testing.T) {
 	nativeID := "octo:bot:101"
 	input := recoveryInput(t, inboxRow(t, source.adapter, nativeID))
 	require.Equal(t, original.Scope.ID, input.Extra[teamRecoveryKey])
+	require.NotEmpty(t, input.Extra[turnAssistantKey], "runQA must bind the persisted assistant before delivery")
+	require.NotEmpty(t, input.Extra[turnSessionKey])
 	for _, kind := range []string{"rebind", "live_parent", "revoked", "different_origin"} {
 		t.Run(kind, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "restart.db")

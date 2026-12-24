@@ -121,7 +121,10 @@ func TestOctoRegisteredRetrievalWikiPartialResults(t *testing.T) {
 			turn := assertOctoQualityStatus(ctx, t, "retrieval_warning")
 			if tc.name == ToolWikiReadPage {
 				require.True(t, retrieval.HasDocumentEvidence(tc.name, result.Output, result.Data))
-				require.Equal(t, []octobusiness.QualitySource{{Library: "online", WikiSlug: slug}}, turn.Sources)
+				require.Equal(t, []octobusiness.QualitySource{{
+					Library: "online", WikiSlug: slug, Version: page.Version,
+					Digest: types.WikiContentDigest(page.Content),
+				}}, turn.Sources)
 			}
 		})
 	}

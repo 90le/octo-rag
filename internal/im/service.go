@@ -929,6 +929,17 @@ func collectIMKnowledgeReferences(dst *[]*types.SearchResult, refs interface{}) 
 	}
 }
 
+func imHasKnowledgeReferences(refs interface{}) bool {
+	switch v := refs.(type) {
+	case []*types.SearchResult:
+		return len(v) > 0
+	case []interface{}:
+		return len(v) > 0
+	default:
+		return false
+	}
+}
+
 func sanitizeIMAgentSteps(raw interface{}) types.AgentSteps {
 	switch steps := raw.(type) {
 	case []types.AgentStep:
@@ -969,16 +980,51 @@ func applyIMCompleteDataToMessage(msg *types.Message, data event.AgentCompleteDa
 }
 
 // waitForIMAgentComplete blocks until EventAgentComplete, ctx cancellation, or timeout.
-func waitForIMAgentComplete(ctx context.Context, completeDone <-chan struct{}, sessionID string) {
+func waitForIMAgentComplete(ctx context.Context, completeDone <-chan struct{}, sessionID string) error {
 	timer := time.NewTimer(agentCompleteWaitTimeout)
 	defer timer.Stop()
 	select {
 	case <-completeDone:
+		return nil
 	case <-ctx.Done():
 		logger.Warnf(ctx, "[IM] QA context ended before agent complete event: session=%s", sessionID)
+		return ctx.Err()
 	case <-timer.C:
 		logger.Warnf(ctx, "[IM] Timed out waiting for agent complete event: session=%s", sessionID)
+		return context.DeadlineExceeded
 	}
+}
+
+// awaitIMCompletionBoundary ensures an explicit or evidence-capable run has
+// actually processed EventAgentComplete before any terminal update or platform
+// write. Agent returns that close the event channel without emitting Complete
+// are not proof that the verifier was bound; those runs fail closed once an
+// explicit boundary is open. Quick KnowledgeQA streams without an explicit
+// completion-event contract return immediately.
+func awaitIMCompletionBoundary(
+	ctx context.Context,
+	completeDone <-chan struct{},
+	sessionID string,
+	useAgent bool,
+	completeSeen func() bool,
+) error {
+	expected := event.AwaitingCompletionEvent(ctx)
+	if !useAgent && !expected {
+		return nil
+	}
+	waitErr := waitForIMAgentComplete(ctx, completeDone, sessionID)
+	requireProof := expected || (useAgent && event.HasCompletionEvidenceGuard(ctx))
+	if !requireProof {
+		return nil
+	}
+	if completeSeen != nil && completeSeen() && ctx.Err() == nil {
+		return nil
+	}
+	event.DenyCompletionEvidence(ctx)
+	if waitErr != nil {
+		return waitErr
+	}
+	return event.ErrCompletionEvidence
 }
 
 // pickIMStoredAnswer returns the best available answer text from IM stream buffers.
@@ -1400,6 +1446,11 @@ func (s *Service) startChannelInternal(channel *IMChannel, factory AdapterFactor
 	if err != nil {
 		s.releaseWSLeader(channel.ID) // release lock on failure
 		return fmt.Errorf("create adapter: %w", err)
+	}
+	if setter, ok := adapter.(interface {
+		SetDeliveredArtifactCleaner(func(context.Context, string, types.MessageArtifact) error)
+	}); ok {
+		setter.SetDeliveredArtifactCleaner(s.discardIMDeliveredArtifact)
 	}
 
 	// Start leader renewal goroutine for WebSocket / long-poll channels.
@@ -2425,7 +2476,17 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 			}
 		}
 	}
+	ctx = event.EnsureCompletionEvidence(ctx)
+	if imRunMayCarryEvidence(ctx, req) {
+		ctx = event.RequireCompletionEvidence(ctx)
+	}
+	ctx, _ = ensureIMCompletionState(ctx)
+	if req.octoBinding != nil {
+		ctx = withTurnAssistantBinding(ctx, req.octoBinding)
+	}
 	ctx = s.businessContext(ctx, req, req.scope)
+	ctx = octobusiness.EnsureRetrievalTrace(ctx)
+	ctx, _ = s.withIMSourceEvidenceProof(ctx, req)
 	defer octobusiness.ClearDeliveredTextFiles(ctx)
 	if s.handleOctoResend(ctx, req) {
 		return
@@ -2439,6 +2500,9 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 	}
 	if s.handleProductRelay(ctx, req) {
 		return
+	}
+	if len(req.productCapabilities) > 0 {
+		ctx = event.RequireCompletionEvidence(ctx)
 	}
 	if req.octoBinding != nil && req.scope != nil && req.scope.AllowFileDelivery {
 		ctx = context.WithValue(ctx, outputBindingKey{}, req.octoBinding)
@@ -2457,6 +2521,9 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 	admit := func(files ...types.MessageAttachment) bool {
 		var admissionErr error
 		ctx, team, admissionErr = s.beginOctoTeam(ctx, req, kbIDs, files...)
+		if admissionErr == nil && team != nil {
+			ctx = event.RequireCompletionEvidence(ctx)
+		}
 		if admissionErr != nil {
 			logger.Warnf(ctx, "[IM] Collaboration was not admitted")
 		}
@@ -2706,20 +2773,40 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 	}
 	var sendErr error
 	if lead != nil && lead.pending.Load() {
+		if ctx.Err() != nil || authorizeIMPlatformWrite(outCtx) != nil {
+			s.withholdIMCompletion(outCtx)
+			return
+		}
 		// Preserve the original transport owner, final reauthorization and
 		// receipt. Never fall back to a second send on an uncertain outcome.
 		if err != nil || ctx.Err() != nil || (teamFailed && !externalFailure) || strings.TrimSpace(answer) == "NO_REPLY" {
 			return
 		}
 		sendErr = lead.complete(reply.Content)
+		if sendErr != nil && (errors.Is(sendErr, ErrScopeDenied) || event.CheckCompletionEvidence(outCtx) != nil || ctx.Err() != nil) {
+			s.withholdIMCompletion(outCtx)
+		}
 	} else {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			s.withholdIMCompletion(outCtx)
 			return
 		}
-		if req.sources.authorize(ctx) != nil {
+		sendCtx := ctx
+		if err != nil || externalFailure || strings.TrimSpace(answer) == "NO_REPLY" {
+			// Only a neutral terminal reply may use the non-cancellable
+			// context. Derived answers retain the live stop signal.
+			sendCtx = outCtx
+		}
+		if err := authorizeIMPlatformWrite(sendCtx); err != nil {
+			if errors.Is(err, ErrScopeDenied) || event.CheckCompletionEvidence(outCtx) != nil || ctx.Err() != nil {
+				s.withholdIMCompletion(outCtx)
+			}
 			sendErr = ErrScopeDenied
 		} else {
-			sendErr = req.adapter.SendReply(outCtx, req.msg, reply)
+			sendErr = sendIMFinalReply(sendCtx, req.adapter, req.msg, reply)
+			if sendErr != nil && (errors.Is(sendErr, ErrScopeDenied) || event.CheckCompletionEvidence(outCtx) != nil || ctx.Err() != nil) {
+				s.withholdIMCompletion(outCtx)
+			}
 		}
 	}
 	if finishText != nil && finishText(outputDeliveryState(sendErr)) != nil {
@@ -2758,6 +2845,8 @@ func (s *Service) handleMessageFullOutput(
 	userKey string,
 	tenant *types.Tenant,
 ) error {
+	ctx = event.EnsureCompletionEvidence(ctx)
+	ctx, _ = ensureIMCompletionState(ctx)
 	streamID, err := streamer.StartStream(ctx, msg)
 	if err != nil {
 		logger.Warnf(ctx, "[IM] StartStream failed for full output, falling back to plain reply: %v", err)
@@ -2765,6 +2854,7 @@ func (s *Service) handleMessageFullOutput(
 			ctx, msg, session, customAgent, kbIDs, attachments, imageURLs, adapter, userKey, tenant,
 		)
 	}
+	writes := guardedIMStreamSender{next: streamer}
 
 	answer, qaErr := s.runQA(
 		ctx, session, imQuestionText(msg), customAgent, kbIDs, attachments, imageURLs, userKey, msg.Quote,
@@ -2782,28 +2872,59 @@ func (s *Service) handleMessageFullOutput(
 	outCtx := imOutboundContext(ctx)
 	finalContent := formatIMOutboundAnswerOrFallback(outCtx, answer,
 		s.newOutboundFileServiceResolver(tenant, customAgent, kbIDs))
-
-	if err := authorizeIMSources(ctx); err != nil {
-		return errors.Join(err, streamer.EndStream(outCtx, msg, streamID))
+	writeCtx := ctx
+	if qaErr != nil {
+		// A known failed/cancelled QA result is a neutral terminal notice and
+		// may close the placeholder. It still has to pass the evidence guard.
+		writeCtx = outCtx
 	}
-	finalizeErr := streamer.FinalizeStream(outCtx, msg, streamID, finalContent)
+	finalizeErr := writes.FinalizeStream(writeCtx, msg, streamID, finalContent)
+	blocked := finalizeErr != nil &&
+		(errors.Is(finalizeErr, ErrScopeDenied) || errors.Is(finalizeErr, context.Canceled) ||
+			errors.Is(finalizeErr, context.DeadlineExceeded) || event.CheckCompletionEvidence(outCtx) != nil)
+	if blocked {
+		if errors.Is(finalizeErr, ErrScopeDenied) || event.CheckCompletionEvidence(outCtx) != nil ||
+			(qaErr == nil && ctx.Err() != nil) {
+			s.withholdIMCompletion(outCtx)
+		}
+		return finalizeErr
+	}
+	if finalizeErr != nil && (event.HasCompletionEvidence(outCtx) || event.HasCompletionEvidenceGuard(outCtx)) {
+		// An evidence-bearing card replacement with an unknown receipt must not
+		// fall through to a second EndStream or plain-reply write.
+		logger.Warnf(ctx, "[IM] Completion-bound full-output finalize outcome unknown: %v", finalizeErr)
+		return finalizeErr
+	}
 	if finalizeErr != nil {
 		logger.Warnf(ctx, "[IM] FinalizeStream failed for full output: %v", finalizeErr)
 	}
-	endErr := streamer.EndStream(outCtx, msg, streamID)
+	endErr := writes.EndStream(writeCtx, msg, streamID)
 	if endErr != nil {
 		logger.Warnf(ctx, "[IM] EndStream failed for full output: %v", endErr)
+		evidenced := errors.Is(endErr, ErrScopeDenied) || event.CheckCompletionEvidence(outCtx) != nil
+		if evidenced {
+			s.withholdIMCompletion(outCtx)
+			return endErr
+		}
+		if finalizeErr != nil && qaErr == nil && ctx.Err() != nil &&
+			(errors.Is(endErr, context.Canceled) || errors.Is(endErr, context.DeadlineExceeded)) {
+			s.withholdIMCompletion(outCtx)
+			return endErr
+		}
+		// FinalizeStream already delivered the final content. A later
+		// EndStream timeout or stop signal must not erase that history.
 	}
 
 	// If the placeholder could not be replaced, send a plain final reply so the
 	// user still receives the answer instead of being left on "thinking".
 	var fallbackErr error
 	if finalizeErr != nil {
-		if err := authorizeIMSources(ctx); err != nil {
-			return err
-		}
-		fallbackErr = adapter.SendReply(outCtx, msg, &ReplyMessage{Content: finalContent, IsFinal: true})
+		fallbackErr = sendIMFinalReply(writeCtx, adapter, msg, &ReplyMessage{Content: finalContent, IsFinal: true})
 		if fallbackErr != nil {
+			if errors.Is(fallbackErr, ErrScopeDenied) || event.CheckCompletionEvidence(outCtx) != nil ||
+				(qaErr == nil && ctx.Err() != nil) {
+				s.withholdIMCompletion(outCtx)
+			}
 			logger.Errorf(ctx, "[IM] Plain reply fallback after full-output finalize failure failed: %v", fallbackErr)
 		}
 	}
@@ -3308,6 +3429,22 @@ func imQAContext(ctx context.Context, agent bool) (context.Context, context.Canc
 	return context.WithTimeout(ctx, imQuickQATimeout)
 }
 
+// imRunMayCarryEvidence arms the explicit fail-closed delivery boundary only
+// for executions that can carry knowledge or team evidence. Ordinary quick-QA
+// turns keep the legacy safe plain fallback when FinalizeStream fails.
+func imRunMayCarryEvidence(ctx context.Context, req *qaRequest) bool {
+	if req == nil {
+		return false
+	}
+	if req.agent != nil && req.agent.IsAgentMode() {
+		return true
+	}
+	if req.teamFollowup != nil || req.teamNotice != "" || len(req.productCapabilities) > 0 {
+		return true
+	}
+	return types.ChannelCollaborationFromContext(ctx) != nil
+}
+
 // imTaskContext separates one admitted task from the channel connection that
 // delivered it. Values keep the authenticated identity, scope and execution
 // bindings; an explicit business deadline and direct stop still cancel it.
@@ -3320,6 +3457,9 @@ func imTaskContext(ctx context.Context) (context.Context, context.CancelFunc) {
 }
 
 func authorizeIMSources(ctx context.Context) error {
+	if event.CheckCompletionEvidence(ctx) != nil {
+		return ErrScopeDenied
+	}
 	sources, _ := ctx.Value(externalSourcesKey{}).(*externalSources)
 	if sources.authorize(ctx) != nil {
 		return ErrScopeDenied
@@ -3348,7 +3488,10 @@ func finalizeIMAssistantMessage(msg *types.Message, err error) {
 // A revoked source must not survive in history, even when the model already
 // supplied text, reasoning, references or files before the last scope check.
 func (s *Service) failIMReply(ctx context.Context, msg *types.Message, err error) error {
-	if errors.Is(err, ErrScopeDenied) {
+	if event.CheckCompletionEvidence(ctx) != nil {
+		msg.WithholdDerivedOutput()
+		err = ErrScopeDenied
+	} else if errors.Is(err, ErrScopeDenied) {
 		msg.Content = ""
 		msg.AgentSteps = nil
 		msg.KnowledgeReferences = nil
@@ -3369,16 +3512,18 @@ func (s *Service) failIMReply(ctx context.Context, msg *types.Message, err error
 // to avoid API rate-limiting.
 func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage, session *types.Session, customAgent *types.CustomAgent, kbIDs []string, attachments types.MessageAttachments, imageURLs []string, streamer StreamSender, adapter Adapter, userKey string, tenant *types.Tenant) error {
 	// Start the stream on the IM platform (e.g., create Feishu streaming card)
+	ctx = event.EnsureCompletionEvidence(ctx)
 	streamID, err := streamer.StartStream(ctx, msg)
 	if err != nil {
 		logger.Warnf(ctx, "[IM] StartStream failed, falling back to non-streaming: %v", err)
 		return s.fallbackNonStream(ctx, msg, session, customAgent, kbIDs, attachments, imageURLs, adapter, userKey, tenant)
 	}
+	writes := guardedIMStreamSender{next: streamer}
 
 	ended := false
 	defer func() {
 		if !ended {
-			if endErr := streamer.EndStream(imOutboundContext(ctx), msg, streamID); endErr != nil {
+			if endErr := writes.EndStream(ctx, msg, streamID); endErr != nil {
 				logger.Warnf(ctx, "[IM] Closing interrupted stream failed: %v", endErr)
 			}
 		}
@@ -3507,18 +3652,27 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 		return nil
 	})
 
-	eventBus.On(event.EventAgentReferences, func(_ context.Context, evt event.Event) error {
+	eventBus.On(event.EventAgentReferences, func(ctx context.Context, evt event.Event) error {
 		data, ok := evt.Data.(event.AgentReferencesData)
 		if !ok {
 			return nil
 		}
-		bufMu.Lock()
-		if assistantMsg != nil {
-			refs := []*types.SearchResult(assistantMsg.KnowledgeReferences)
-			collectIMKnowledgeReferences(&refs, data.References)
-			assistantMsg.KnowledgeReferences = types.References(refs)
+		var evidenceRefs []*types.SearchResult
+		if imHasKnowledgeReferences(data.References) {
+			bufMu.Lock()
+			if assistantMsg != nil {
+				refs := []*types.SearchResult(assistantMsg.KnowledgeReferences)
+				collectIMKnowledgeReferences(&refs, data.References)
+				assistantMsg.KnowledgeReferences = types.References(refs)
+				evidenceRefs = append([]*types.SearchResult(nil), refs...)
+			}
+			bufMu.Unlock()
 		}
-		bufMu.Unlock()
+		if len(evidenceRefs) > 0 {
+			octobusiness.RecordQualityTurn(ctx, evidenceRefs, false)
+			captureIMSourceProof(ctx, evidenceRefs)
+			guardIMEvidenceBoundary(ctx, imSourceProofFromContext(ctx), useAgent)
+		}
 		return nil
 	})
 
@@ -3527,10 +3681,15 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 		if !ok {
 			return nil
 		}
+		event.BindCompletionEvidence(ctx, data)
+		var evidenceRefs []*types.SearchResult
 		bufMu.Lock()
 		agentDone = true
 		agentCompleteFinalAnswer = data.FinalAnswer
 		applyIMCompleteDataToMessage(assistantMsg, data)
+		if !data.Failed && !data.Cancelled && assistantMsg != nil {
+			evidenceRefs = append([]*types.SearchResult(nil), assistantMsg.KnowledgeReferences...)
+		}
 		if data.Cancelled {
 			qaErr = context.Canceled
 		} else if data.Failed && qaErr == nil {
@@ -3538,6 +3697,11 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 		}
 		mergeIMAgentAnswerBuffers(&answerBuilder, &answerOuter, &agentLiveAnswer, data.FinalAnswer)
 		bufMu.Unlock()
+		if !data.Failed && !data.Cancelled {
+			octobusiness.RecordQualityTurn(ctx, evidenceRefs, false)
+			captureIMSourceProof(ctx, evidenceRefs)
+			guardIMEvidenceBoundary(ctx, imSourceProofFromContext(ctx), useAgent)
+		}
 		closeComplete()
 		// Execute can emit EventError after Complete. The AgentQA return path
 		// closes done after those errors have been collected for finalization.
@@ -3680,6 +3844,9 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 		return fmt.Errorf("create assistant message: %w", err)
 	}
 	bindTextOutput(ctx, assistantMsg)
+	if err := persistTurnAssistant(ctx, assistantMsg); err != nil {
+		return s.failIMReply(qaCtx, assistantMsg, err)
+	}
 
 	// Register inflight mapping so cross-instance /stop can find this request
 	// and write a stop event to StreamManager.
@@ -3754,11 +3921,10 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 		if display == "" || display == lastDisplay {
 			return
 		}
-		if authorizeIMSources(ctx) != nil {
-			qaCancel()
-			return
-		}
-		if err := streamer.UpdateStreamContent(ctx, msg, streamID, display); err != nil {
+		if err := writes.UpdateStreamContent(ctx, msg, streamID, display); err != nil {
+			if event.CheckCompletionEvidence(ctx) != nil || ctx.Err() != nil {
+				qaCancel()
+			}
 			logger.Warnf(ctx, "[IM] UpdateStreamContent failed: %v", err)
 			return
 		}
@@ -3777,8 +3943,19 @@ loop:
 		}
 	}
 
-	if useAgent {
-		waitForIMAgentComplete(qaCtx, completeDone, session.ID)
+	if err := awaitIMCompletionBoundary(qaCtx, completeDone, session.ID, useAgent, func() bool {
+		bufMu.Lock()
+		defer bufMu.Unlock()
+		return agentDone
+	}); err != nil {
+		// No terminal platform write or final persistence may follow an
+		// unproven completion boundary. Mark the stream closed locally so the
+		// deferred EndStream path cannot emit a neutral close after denial.
+		ended = true
+		bufMu.Lock()
+		snapshot := *assistantMsg
+		bufMu.Unlock()
+		return s.failIMReply(ctx, &snapshot, err)
 	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return nil
@@ -3808,6 +3985,9 @@ loop:
 	finalMsg := &snapshot
 	if finalErr == nil {
 		finalErr = qaCtx.Err()
+	}
+	if finalErr == nil {
+		finalErr = ctx.Err()
 	}
 	if finalErr != nil || wasFallback {
 		// A partial stream after an error is not a completed answer for a
@@ -3846,27 +4026,65 @@ loop:
 	if err := authorizeIMSources(ctx); err != nil {
 		return s.failIMReply(ctx, finalMsg, err)
 	}
-	finalizeErr := streamer.FinalizeStream(outCtx, msg, streamID, finalDisplay)
+	derivedFinal := finalErr == nil && !wasFallback && !noVisibleContent
+	writeCtx := ctx
+	if !derivedFinal {
+		// Terminal notices are fixed, neutral text. They may close a placeholder
+		// after cancellation; derived answers and files never use this bypass.
+		writeCtx = outCtx
+	}
+	finalizeErr := writes.FinalizeStream(writeCtx, msg, streamID, finalDisplay)
+	blocked := finalizeErr != nil &&
+		(errors.Is(finalizeErr, ErrScopeDenied) || errors.Is(finalizeErr, context.Canceled) ||
+			errors.Is(finalizeErr, context.DeadlineExceeded) || event.CheckCompletionEvidence(outCtx) != nil)
+	if blocked {
+		if errors.Is(finalizeErr, ErrScopeDenied) || event.CheckCompletionEvidence(outCtx) != nil ||
+			(derivedFinal && ctx.Err() != nil) {
+			finalMsg.WithholdDerivedOutput()
+		}
+		return s.failIMReply(ctx, finalMsg, ErrScopeDenied)
+	}
+	if finalizeErr != nil && (event.HasCompletionEvidence(outCtx) || event.HasCompletionEvidenceGuard(outCtx)) {
+		// A timed-out or ambiguous card write may already have reached the
+		// platform. Close no second path and do not persist a success.
+		ended = true
+		logger.Warnf(ctx, "[IM] Completion-bound stream finalize outcome unknown: %v", finalizeErr)
+		return s.failIMReply(ctx, finalMsg, finalizeErr)
+	}
 	if finalizeErr != nil {
 		logger.Warnf(ctx, "[IM] FinalizeStream failed: %v", finalizeErr)
 	}
 
 	// End the stream
 	ended = true
-	endErr := streamer.EndStream(outCtx, msg, streamID)
+	endErr := writes.EndStream(writeCtx, msg, streamID)
 	if endErr != nil {
 		logger.Warnf(ctx, "[IM] EndStream failed: %v", endErr)
+		evidenced := errors.Is(endErr, ErrScopeDenied) || event.CheckCompletionEvidence(outCtx) != nil
+		if evidenced {
+			finalMsg.WithholdDerivedOutput()
+			return s.failIMReply(ctx, finalMsg, ErrScopeDenied)
+		}
+		if finalizeErr != nil && derivedFinal && ctx.Err() != nil &&
+			(errors.Is(endErr, context.Canceled) || errors.Is(endErr, context.DeadlineExceeded)) {
+			finalMsg.WithholdDerivedOutput()
+			return s.failIMReply(ctx, finalMsg, ErrScopeDenied)
+		}
+		// FinalizeStream already delivered the final content. A later
+		// EndStream timeout or stop signal must not erase that history.
 	}
 
 	// Match full-output delivery: a failed card replacement must not strand the
 	// answer in the database while the user only sees intermediate progress.
 	var fallbackErr error
 	if finalizeErr != nil {
-		if err := authorizeIMSources(ctx); err != nil {
-			return s.failIMReply(ctx, finalMsg, err)
-		}
-		fallbackErr = adapter.SendReply(outCtx, msg, &ReplyMessage{Content: finalDisplay, IsFinal: true})
+		fallbackErr = sendIMFinalReply(writeCtx, adapter, msg, &ReplyMessage{Content: finalDisplay, IsFinal: true})
 		if fallbackErr != nil {
+			if errors.Is(fallbackErr, ErrScopeDenied) || event.CheckCompletionEvidence(outCtx) != nil ||
+				(derivedFinal && ctx.Err() != nil) {
+				finalMsg.WithholdDerivedOutput()
+				return s.failIMReply(ctx, finalMsg, ErrScopeDenied)
+			}
 			logger.Errorf(ctx, "[IM] Plain reply fallback after stream finalize failure failed: %v", fallbackErr)
 		}
 	}
@@ -3876,13 +4094,25 @@ loop:
 		finalMsg.IsFallback = true
 	}
 
+	if event.CheckCompletionEvidence(ctx) != nil {
+		return s.failIMReply(ctx, finalMsg, ErrScopeDenied)
+	}
 	finalMsg.Content = answer
 	finalizeIMAssistantMessage(finalMsg, finalErr)
 	textArtifacts := s.persistIMDeliveredText(outCtx, finalMsg)
+	if event.CheckCompletionEvidence(outCtx) != nil {
+		s.cleanupIMDeliveredText(ctx, finalMsg, textArtifacts)
+		return s.failIMReply(ctx, finalMsg, ErrScopeDenied)
+	}
 	if err := s.messageService.UpdateMessage(outCtx, finalMsg); err != nil {
 		logger.Warnf(ctx, "[IM] Failed to update assistant message: %v", err)
 		s.cleanupIMDeliveredText(ctx, finalMsg, textArtifacts)
 	} else {
+		if event.CheckCompletionEvidence(outCtx) != nil {
+			failErr := s.failIMReply(ctx, finalMsg, ErrScopeDenied)
+			s.cleanupIMDeliveredText(ctx, finalMsg, textArtifacts)
+			return failErr
+		}
 		recordOctoOutputs(ctx, finalMsg, textArtifacts)
 	}
 
@@ -3895,6 +4125,8 @@ loop:
 
 // fallbackNonStream is used when streaming initialization fails.
 func (s *Service) fallbackNonStream(ctx context.Context, msg *IncomingMessage, session *types.Session, customAgent *types.CustomAgent, kbIDs []string, attachments types.MessageAttachments, imageURLs []string, adapter Adapter, userKey string, tenant *types.Tenant) error {
+	ctx = event.EnsureCompletionEvidence(ctx)
+	ctx, _ = ensureIMCompletionState(ctx)
 	answer, err := s.runQA(
 		ctx, session, imQuestionText(msg), customAgent, kbIDs, attachments, imageURLs, userKey, msg.Quote,
 	)
@@ -3904,19 +4136,36 @@ func (s *Service) fallbackNonStream(ctx context.Context, msg *IncomingMessage, s
 	}
 
 	outCtx := imOutboundContext(ctx)
-	if err := authorizeIMSources(ctx); err != nil {
-		return err
+	writeCtx := ctx
+	if err != nil {
+		writeCtx = outCtx
+	} else if ctx.Err() != nil {
+		// The answer was produced, but a stop arrived before the platform
+		// write. Do not turn it into a late delivery.
+		s.withholdIMCompletion(outCtx)
+		return ctx.Err()
 	}
-	return adapter.SendReply(outCtx, msg, &ReplyMessage{
-		Content: formatIMOutboundAnswerOrFallback(outCtx, answer,
+	reply := &ReplyMessage{
+		Content: formatIMOutboundAnswerOrFallback(writeCtx, answer,
 			s.newOutboundFileServiceResolver(tenant, customAgent, kbIDs)),
 		IsFinal: true,
-	})
+	}
+	if sendErr := sendIMFinalReply(writeCtx, adapter, msg, reply); sendErr != nil {
+		if errors.Is(sendErr, ErrScopeDenied) || event.CheckCompletionEvidence(outCtx) != nil ||
+			(err == nil && ctx.Err() != nil) {
+			s.withholdIMCompletion(outCtx)
+		}
+		return sendErr
+	}
+	return nil
 }
 
 // runQA executes the WeKnora QA pipeline and returns the full answer text.
 func (s *Service) runQA(ctx context.Context, session *types.Session, query string, customAgent *types.CustomAgent, kbIDs []string, attachments types.MessageAttachments, imageURLs []string, userKey string, quote *QuotedMessage) (string, error) {
 	useAgent := customAgent != nil && customAgent.IsAgentMode()
+	ctx = event.EnsureCompletionEvidence(ctx)
+	ctx = octobusiness.EnsureRetrievalTrace(ctx)
+	ctx, deliveryState := ensureIMCompletionState(ctx)
 	ctx, cancel := imQAContext(ctx, useAgent)
 	defer cancel()
 
@@ -3934,6 +4183,7 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 	var answerBuilder strings.Builder
 	var qaErr error
 	var answerFallback bool
+	var completeSeen bool
 	var mcpAuthServices []imMCPAuthService
 	mcpAuthSeen := make(map[string]bool)
 	done := make(chan struct{})
@@ -4004,27 +4254,45 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 		return "", fmt.Errorf("create assistant message: %w", err)
 	}
 	bindTextOutput(ctx, assistantMsg)
+	if err := persistTurnAssistant(ctx, assistantMsg); err != nil {
+		return "", s.failIMReply(ctx, assistantMsg, err)
+	}
 
-	eventBus.On(event.EventAgentReferences, func(ctx context.Context, evt event.Event) error {
+	eventBus.On(event.EventAgentReferences, func(eventCtx context.Context, evt event.Event) error {
 		data, ok := evt.Data.(event.AgentReferencesData)
 		if !ok {
 			return nil
 		}
-		answerMu.Lock()
-		refs := []*types.SearchResult(assistantMsg.KnowledgeReferences)
-		collectIMKnowledgeReferences(&refs, data.References)
-		assistantMsg.KnowledgeReferences = types.References(refs)
-		answerMu.Unlock()
+		var evidenceRefs []*types.SearchResult
+		if imHasKnowledgeReferences(data.References) {
+			answerMu.Lock()
+			refs := []*types.SearchResult(assistantMsg.KnowledgeReferences)
+			collectIMKnowledgeReferences(&refs, data.References)
+			assistantMsg.KnowledgeReferences = types.References(refs)
+			evidenceRefs = append([]*types.SearchResult(nil), refs...)
+			answerMu.Unlock()
+		}
+		if len(evidenceRefs) > 0 {
+			octobusiness.RecordQualityTurn(eventCtx, evidenceRefs, false)
+			captureIMSourceProof(eventCtx, evidenceRefs)
+			guardIMEvidenceBoundary(eventCtx, imSourceProofFromContext(eventCtx), useAgent)
+		}
 		return nil
 	})
 
-	eventBus.On(event.EventAgentComplete, func(ctx context.Context, evt event.Event) error {
+	eventBus.On(event.EventAgentComplete, func(eventCtx context.Context, evt event.Event) error {
 		data, ok := evt.Data.(event.AgentCompleteData)
 		if !ok {
 			return nil
 		}
+		event.BindCompletionEvidence(eventCtx, data)
+		var evidenceRefs []*types.SearchResult
 		answerMu.Lock()
+		completeSeen = true
 		applyIMCompleteDataToMessage(assistantMsg, data)
+		if !data.Failed && !data.Cancelled && assistantMsg != nil {
+			evidenceRefs = append([]*types.SearchResult(nil), assistantMsg.KnowledgeReferences...)
+		}
 		if data.Cancelled {
 			qaErr = context.Canceled
 		} else if data.Failed && qaErr == nil {
@@ -4034,6 +4302,11 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 			answerBuilder.WriteString(data.FinalAnswer)
 		}
 		answerMu.Unlock()
+		if !data.Failed && !data.Cancelled {
+			octobusiness.RecordQualityTurn(eventCtx, evidenceRefs, false)
+			captureIMSourceProof(eventCtx, evidenceRefs)
+			guardIMEvidenceBoundary(eventCtx, imSourceProofFromContext(eventCtx), useAgent)
+		}
 		closeComplete()
 		return nil
 	})
@@ -4078,8 +4351,15 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 	// Wait for completion or cancellation (e.g., /stop)
 	select {
 	case <-done:
-		if useAgent {
-			waitForIMAgentComplete(ctx, completeDone, session.ID)
+		if err := awaitIMCompletionBoundary(ctx, completeDone, session.ID, useAgent, func() bool {
+			answerMu.Lock()
+			defer answerMu.Unlock()
+			return completeSeen
+		}); err != nil {
+			answerMu.Lock()
+			cancelled := *assistantMsg
+			answerMu.Unlock()
+			return "", s.failIMReply(ctx, &cancelled, err)
 		}
 	case <-ctx.Done():
 		// Keep partial text for history, but never mark an interrupted answer successful.
@@ -4134,6 +4414,9 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 	answer = renderExternalSources(ctx, answer, finalMsg.KnowledgeReferences...)
 	answer = sanitizeOctoGitHubLineLinks(ctx, answer)
 	answer = s.finalizeIMArtifacts(ctx, finalMsg, answer, !wasFallback && ctx.Err() == nil)
+	if event.CheckCompletionEvidence(ctx) != nil {
+		return "", s.failIMReply(ctx, finalMsg, ErrScopeDenied)
+	}
 
 	// Update assistant message with the full answer (including citation tags for web rendering).
 	answer = appendSandboxUnavailableNotice(ctx, answer)
@@ -4141,10 +4424,19 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 	finalizeIMAssistantMessage(finalMsg, ctx.Err())
 	outCtx := imOutboundContext(ctx)
 	textArtifacts := s.persistIMDeliveredText(outCtx, finalMsg)
+	if event.CheckCompletionEvidence(outCtx) != nil {
+		s.cleanupIMDeliveredText(ctx, finalMsg, textArtifacts)
+		return "", s.failIMReply(ctx, finalMsg, ErrScopeDenied)
+	}
+	deliveryState.record(finalMsg, textArtifacts)
 	if err := s.messageService.UpdateMessage(outCtx, finalMsg); err != nil {
 		logger.Warnf(ctx, "[IM] Failed to update assistant message: %v", err)
 		s.cleanupIMDeliveredText(ctx, finalMsg, textArtifacts)
 	} else {
+		if event.CheckCompletionEvidence(outCtx) != nil {
+			s.withholdIMCompletion(outCtx)
+			return "", ErrScopeDenied
+		}
 		recordOctoOutputs(ctx, finalMsg, textArtifacts)
 	}
 
@@ -4156,6 +4448,14 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 		team.mu.Unlock()
 	}
 	octobusiness.RecordQualityTurn(ctx, refs, finalMsg.IsFallback)
+	if proof := imSourceProofFromContext(ctx); proof != nil {
+		if finalMsg.IsFallback {
+			proof.record(nil, "")
+		} else {
+			captureIMSourceProof(ctx, refs)
+		}
+		proof.bindIfEvidence(ctx)
+	}
 	return s.appendOctoSources(ctx, answer, refs), nil
 }
 
@@ -4677,4 +4977,22 @@ func newInMemoryFileHeader(filename string, data []byte) *multipart.FileHeader {
 		return &multipart.FileHeader{Filename: filename, Size: int64(len(data))}
 	}
 	return files[0]
+}
+
+func verifyIMSourceEvidence(ctx context.Context, db *gorm.DB, check sourceEvidenceCheck) error {
+	if octobusiness.VerifyIMSourceEvidence(ctx, db, octobusiness.SourceEvidenceCheck{
+		TenantID:              check.TenantID,
+		AllowedKnowledgeBases: check.AllowedKnowledgeBases,
+		OpenOriginals:         check.OpenOriginals,
+		References:            check.References,
+		QualityJSON:           check.QualityJSON,
+		RequireSources:        check.RequireSources,
+	}) != nil {
+		return ErrScopeDenied
+	}
+	return nil
+}
+
+func encodedIMQualityTurn(ctx context.Context) string {
+	return octobusiness.EncodedQualityTurn(ctx)
 }

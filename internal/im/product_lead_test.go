@@ -3,6 +3,7 @@ package im
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -12,6 +13,18 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
+
+func TestExternalDirectoryProjection(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	lead := &leadConsultation{ctx: ctx, cards: []ProductCapability{
+		{Ref: "current", Summary: `{"name":"示例","responsibility":"指标查询","aliases":["示例助手"],"private":"secret"}`, Target: oi.RelayTarget{Enabled: true, ID: "secret-id"}},
+		{Ref: "disabled", Summary: "hidden"},
+	}}
+	require.Equal(t, []tools.ExternalMember{{Ref: "current", Name: "示例", Responsibility: "指标查询", Aliases: []string{"示例助手"}}}, lead.ExternalMembers())
+	cancel()
+	require.Empty(t, lead.ExternalMembers())
+}
 
 func TestProductLeadOwnsQuestionAndOnlyFinalDelivery(t *testing.T) {
 	for _, tc := range []string{"direct", "delegate", "revoked", "unknown"} {
@@ -51,7 +64,12 @@ func TestProductLeadOwnsQuestionAndOnlyFinalDelivery(t *testing.T) {
 				ctx := tools.WithToolExecContext(call.ctx, &tools.ToolExecContext{SessionID: sid})
 				args := json.RawMessage(`{"assignments":[{"ref":"live-ref","question":"按当前说明举例解释标准维度的配置方法。"}]}`)
 				for _, bad := range []string{`{}`, `{"assignments":[{"ref":"old-ref","question":"test"}]}`, `{"assignments":[{"ref":"live-ref","question":"test","channel":"other"}]}`, `{"assignments":[{"ref":"live-ref","question":"test"},{"ref":"live-ref","question":"again"}]}`} {
-					_, err := tool.Execute(ctx, json.RawMessage(bad))
+					failure, err := tool.Execute(ctx, json.RawMessage(bad))
+					if strings.Contains(bad, "old-ref") {
+						require.Equal(t, "unavailable", failure.Data["code"])
+						require.Equal(t, "none", failure.Data["dispatch"])
+						require.Equal(t, false, failure.Data["retryable"])
+					}
 					require.ErrorIs(t, err, ErrScopeDenied)
 				}
 				_, err := tool.Execute(collaboration.WithBinding(ctx, &collaboration.Binding{}), args)

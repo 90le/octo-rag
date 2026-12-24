@@ -291,6 +291,9 @@ func (a *Adapter) ilinkPost(ctx context.Context, path string, payload interface{
 
 	a.setAuthHeaders(req, body)
 
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return err
+	}
 	resp, err := ilinkHTTPClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("ilink request %s: %w", path, err)

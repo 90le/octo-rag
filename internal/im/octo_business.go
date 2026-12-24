@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/answerevidence"
+	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 )
@@ -125,6 +126,9 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 		if scope.AllowGeneratedFiles || scope.AllowFileDelivery || scope.AllowOriginalDelivery {
 			expected := scopeFingerprint(scope)
 			validate := func(callCtx context.Context) error {
+				if event.CheckCompletionEvidence(callCtx) != nil {
+					return ErrScopeDenied
+				}
 				current, err := authorizeExecution(callCtx, req.adapter, req.channel, req.msg)
 				if err != nil || current == nil || (!current.AllowGeneratedFiles && !current.AllowFileDelivery && !current.AllowOriginalDelivery) ||
 					scopeFingerprint(current) != expected {

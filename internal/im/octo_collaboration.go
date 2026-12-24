@@ -138,7 +138,11 @@ type octoTeamTurn struct {
 	room      octoTeamRoom
 	policy    OctoTeamPolicy
 	authorize func(context.Context) error
-	cancel    context.CancelFunc
+	// authorizeLive omits the recovery inbox fence, which naturally ends once
+	// the final reply is delivered. Recovery uses it to recheck the live
+	// channel, scope and expert grants immediately before persisting completion.
+	authorizeLive func(context.Context) error
+	cancel        context.CancelFunc
 
 	mu                         sync.Mutex
 	control                    types.ChannelCollaborationControl
@@ -442,6 +446,7 @@ func (s *Service) beginOctoTeam(ctx context.Context, req *qaRequest, kbIDs []str
 	}
 	// Install the native lease fence before publishing controls or workers.
 	if verifyReceiver != nil {
+		t.authorizeLive = t.authorize
 		current := t.authorize
 		t.authorize = func(c context.Context) error {
 			if err := verifyReceiver(c); err != nil {

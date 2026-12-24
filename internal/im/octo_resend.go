@@ -487,7 +487,7 @@ func (s *Service) handleOctoResend(ctx context.Context, req *qaRequest) bool {
 	}
 	reply := func(content string) {
 		if _, err := b.recheck(ctx); err == nil {
-			_ = req.adapter.SendReply(ctx, req.msg, &ReplyMessage{Content: content, IsFinal: true})
+			_ = sendIMFinalReply(ctx, req.adapter, req.msg, &ReplyMessage{Content: content, IsFinal: true})
 		}
 	}
 	unavailable := "未找到可安全重发的原件，请引用原提问重试。没有重新生成文件。"

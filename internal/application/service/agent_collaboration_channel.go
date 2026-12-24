@@ -259,10 +259,11 @@ func (s *AgentCollaboration) attachChannel(
 		b.ModelBudget = b.ChannelModelBudget()
 	}
 	live, cancel := context.WithCancel(context.Background())
-	if _, open := types.IMOriginalsFromContext(ctx); open {
+	if revision, open := types.IMOriginalsFromContext(ctx); open {
 		// Members receive the selected text scope only. Never inherit the
 		// parent's authority to read raw originals through a fresh background context.
 		live = types.WithIMOriginals(live, "")
+		live = context.WithValue(live, evidenceReleaseKey{}, revision)
 	}
 	t := &channelCollaborationTurn{
 		capability: c, principal: p, language: types.LanguageFromContextOrDefault(ctx),

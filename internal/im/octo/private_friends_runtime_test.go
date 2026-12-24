@@ -81,7 +81,9 @@ func TestOctoFriendRevocationBlocksAnAlreadyAdmittedReply(t *testing.T) {
 	require.Zero(t, sends)
 	var stored Inbox
 	require.NoError(t, a.inboxQuery(ctx, in.MessageID).First(&stored).Error)
-	require.Equal(t, "ignored", stored.State)
+	require.Equal(t, "failed", stored.State)
+	require.Equal(t, "authorization_changed", stored.ErrorCode)
+	require.Empty(t, stored.Reply)
 	newTurn := *in
 	newTurn.MessageID = "next"
 	require.NoError(t, a.accept(ctx, &newTurn, func(context.Context, *im.IncomingMessage) error {

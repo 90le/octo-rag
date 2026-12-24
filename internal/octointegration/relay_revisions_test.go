@@ -358,3 +358,26 @@ func TestRelayPurposeOptionalForCurrentClients(t *testing.T) {
 		})
 	}
 }
+
+func TestRelayCancelledAnswerKeepsFence(t *testing.T) {
+	f := revisionSetup(t)
+	db := f.store.db
+	f.save(1)
+	f.request("POST", "/enable", f.confirmation(2), 200)
+	first := f.live(3)
+	o := RelayOrigin{ChannelID: "channel", ScopeID: "scope", UserID: "user", SessionID: "session", Generation: 1}
+	key := relayDigest(singleRelayKey("answer", 1, o, "original"))
+	require.NoError(t, db.Create(&relayThread{TenantID: 1, ID: "thread", TargetID: first.ID, TargetRevision: 3, RelayOrigin: o, GroupID: "group", SubareaID: "area"}).Error)
+	require.NoError(t, db.Create(&RelayTurn{TenantID: 1, ID: "turn", ThreadID: "thread", RequestKey: "turn-key", OriginalID: "original", State: "cancelled", Deadline: time.Now().Unix() + 3600}).Error)
+	require.NoError(t, db.Exec("INSERT INTO octo_relay_claims(tenant_id,kind,request_key,target_id,revision,child) VALUES(1,'answer',?,?,3,'')", key, first.ID).Error)
+	f.request("POST", "/pause", gin.H{"revision": 3}, 200)
+	require.Equal(t, "pending_delivery", f.preview(4)["blocked_reason"])
+	require.NoError(t, db.Exec("UPDATE octo_relay_turns SET deadline=1,original_id='other'").Error)
+	require.Equal(t, "pending_delivery", f.preview(4)["blocked_reason"])
+	require.NoError(t, db.Exec("UPDATE octo_relay_turns SET original_id='original'").Error)
+	f.request("POST", "/enable", f.confirmation(4), 200)
+	f.live(5)
+	var count int64
+	require.NoError(t, db.Table("octo_relay_claims").Where("tenant_id=1 AND kind='answer' AND request_key=? AND target_id=? AND revision=3 AND receipt=''", key, first.ID).Count(&count).Error)
+	require.EqualValues(t, 1, count)
+}
