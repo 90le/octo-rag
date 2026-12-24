@@ -32,7 +32,7 @@ func TestCustomAgentCASPostgresUTCMicrosecondRoundTrip(t *testing.T) {
 	require.NoError(t, db.AutoMigrate(&types.CustomAgent{}))
 	repo := NewCustomAgentRepository(db)
 	ctx := context.Background()
-	id := "cas-" + uuid.NewString()
+	id := uuid.NewString()
 	tenant := uint64(17)
 	seed := &types.CustomAgent{
 		ID: id, TenantID: tenant, Name: "initial", CreatedBy: "creator",
