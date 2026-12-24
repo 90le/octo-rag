@@ -389,12 +389,15 @@ func (a *Adapter) verifyDeliveredTeamEvidence(
 		message.RunState != "" || strings.TrimSpace(message.Content) == "" {
 		return im.ErrScopeDenied
 	}
-	return im.VerifyIMSourceEvidence(ctx, a.db, im.SourceEvidenceCheck{
+	if err := octobusiness.VerifyIMSourceEvidence(ctx, a.db, octobusiness.SourceEvidenceCheck{
 		TenantID:              a.tenantID,
 		AllowedKnowledgeBases: im.SourceEvidenceAllowedMap(scope),
 		OpenOriginals:         scope.OpenOriginals,
 		References:            message.KnowledgeReferences,
 		QualityJSON:           source.Extra[octobusiness.QualityTurnKey],
 		RequireSources:        true,
-	})
+	}); err != nil {
+		return im.ErrScopeDenied
+	}
+	return nil
 }

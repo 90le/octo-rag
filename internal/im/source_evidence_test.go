@@ -127,7 +127,7 @@ func TestVerifyIMSourceEvidenceCoversChunkWikiAndDocument(t *testing.T) {
 	fixture := newSourceEvidenceFixture(t)
 	allowed := map[string]bool{"kb": true}
 	check := func(ctx context.Context, refs types.References, quality string) error {
-		return VerifyIMSourceEvidence(ctx, fixture.db, SourceEvidenceCheck{
+		return octobusiness.VerifyIMSourceEvidence(ctx, fixture.db, octobusiness.SourceEvidenceCheck{
 			TenantID: 1, AllowedKnowledgeBases: allowed, OpenOriginals: "policy",
 			References: refs, QualityJSON: quality,
 		})
@@ -136,16 +136,16 @@ func TestVerifyIMSourceEvidenceCoversChunkWikiAndDocument(t *testing.T) {
 	require.NoError(t, check(ctx, types.References{fixture.chunkRef}, ""))
 	require.NoError(t, check(ctx, nil, sourceQuality(t, fixture.document)))
 	require.NoError(t, check(ctx, nil, sourceQuality(t, fixture.wiki)))
-	require.ErrorIs(t, VerifyIMSourceEvidence(ctx, fixture.db, SourceEvidenceCheck{
+	require.Error(t, octobusiness.VerifyIMSourceEvidence(ctx, fixture.db, octobusiness.SourceEvidenceCheck{
 		TenantID: 1, AllowedKnowledgeBases: allowed, OpenOriginals: "policy", RequireSources: true,
-	}), ErrScopeDenied)
+	}))
 
 	require.NoError(t, fixture.db.Model(&types.Chunk{}).Where("id = ?", "chunk-1").Update("is_enabled", false).Error)
-	require.ErrorIs(t, check(ctx, types.References{fixture.chunkRef}, ""), ErrScopeDenied)
+	require.Error(t, check(ctx, types.References{fixture.chunkRef}, ""))
 	require.NoError(t, fixture.db.Model(&types.WikiPage{}).Where("id = ?", "wiki-1").Update("version", 4).Error)
-	require.ErrorIs(t, check(ctx, nil, sourceQuality(t, fixture.wiki)), ErrScopeDenied)
+	require.Error(t, check(ctx, nil, sourceQuality(t, fixture.wiki)))
 	require.NoError(t, fixture.db.Exec("DELETE FROM octo_open_knowledge_files").Error)
-	require.ErrorIs(t, check(ctx, nil, sourceQuality(t, fixture.document)), ErrScopeDenied)
+	require.Error(t, check(ctx, nil, sourceQuality(t, fixture.document)))
 }
 
 func TestIMSourceProofBindsOnlyWhenEvidenceExists(t *testing.T) {
@@ -163,6 +163,13 @@ func TestIMSourceProofBindsOnlyWhenEvidenceExists(t *testing.T) {
 	require.False(t, event.HasCompletionEvidence(ctx), "no-source quick QA must retain plain fallback semantics")
 
 	proof.record(types.References{{ID: "chunk-1", KnowledgeID: "doc-1", KnowledgeBaseID: "kb"}}, "")
+	proof.bindIfEvidence(ctx)
+	require.False(t, event.HasCompletionEvidence(ctx), "ordinary bare display references must not become a proof boundary")
+
+	proof.record(types.References{{
+		ID: "chunk-1", KnowledgeID: "doc-1", KnowledgeBaseID: "kb",
+		Content: "current evidence", ContentRevision: 2,
+	}}, "")
 	proof.bindIfEvidence(ctx)
 	require.True(t, event.HasCompletionEvidence(ctx))
 	require.NoError(t, event.CheckCompletionEvidence(ctx))
@@ -198,9 +205,11 @@ func TestIMFirstWriteSourceVerifierBlocksRevocation(t *testing.T) {
 		{name: "quick-chunk-stream-revoked", mode: "stream", sourceKind: "chunk", revoke: true},
 		{name: "quick-chunk-plain-revoked", mode: "plain", sourceKind: "chunk", revoke: true},
 		{name: "quick-chunk-full-allowed", mode: "full", sourceKind: "chunk"},
+		{name: "quick-bare-ordinary-full-allowed", mode: "full", sourceKind: "bare"},
 		{name: "octo-direct-quick-full-revoked", mode: "full", sourceKind: "chunk", revoke: true, platform: platformOcto, direct: true},
 		{name: "single-agent-chunk-full-revoked", agent: true, mode: "full", sourceKind: "chunk", revoke: true},
 		{name: "single-agent-chunk-stream-revoked", agent: true, mode: "stream", sourceKind: "chunk", revoke: true},
+		{name: "single-agent-bare-ordinary-full-allowed", agent: true, mode: "full", sourceKind: "bare"},
 		{name: "single-agent-wiki-full-revoked", agent: true, mode: "full", sourceKind: "wiki", revoke: true},
 		{name: "single-agent-wiki-full-allowed", agent: true, mode: "full", sourceKind: "wiki"},
 		{name: "single-agent-pdf-full-revoked", agent: true, mode: "full", sourceKind: "document", revoke: true},
@@ -243,6 +252,22 @@ func TestIMFirstWriteSourceVerifierBlocksRevocation(t *testing.T) {
 							return err
 						}
 						if err := bus.Emit(ctx, event.Event{Type: event.EventAgentFinalAnswer, Data: event.AgentFinalAnswerData{Content: "grounded answer", Done: true}}); err != nil {
+							return err
+						}
+					}
+				case "bare":
+					bare := &types.SearchResult{ID: "one", KnowledgeID: "used", KnowledgeBaseID: "kb"}
+					if tc.agent {
+						if err := bus.EmitAndWait(ctx, event.Event{Type: event.EventAgentComplete, Data: event.AgentCompleteData{
+							FinalAnswer: "ordinary sourced answer", KnowledgeRefs: []interface{}{bare},
+						}}); err != nil {
+							return err
+						}
+					} else {
+						if err := bus.EmitAndWait(ctx, event.Event{Type: event.EventAgentReferences, Data: event.AgentReferencesData{References: []*types.SearchResult{bare}}}); err != nil {
+							return err
+						}
+						if err := bus.Emit(ctx, event.Event{Type: event.EventAgentFinalAnswer, Data: event.AgentFinalAnswerData{Content: "ordinary sourced answer", Done: true}}); err != nil {
 							return err
 						}
 					}
@@ -302,11 +327,11 @@ func TestIMSourceProofRequiresCurrentDocumentVersion(t *testing.T) {
 	ctx := t.Context()
 	allowed := map[string]bool{"kb": true}
 	quality := sourceQuality(t, fixture.document)
-	require.NoError(t, VerifyIMSourceEvidence(ctx, fixture.db, SourceEvidenceCheck{
+	require.NoError(t, octobusiness.VerifyIMSourceEvidence(ctx, fixture.db, octobusiness.SourceEvidenceCheck{
 		TenantID: 1, AllowedKnowledgeBases: allowed, OpenOriginals: "policy", QualityJSON: quality,
 	}))
 	require.NoError(t, fixture.db.Model(&types.Knowledge{}).Where("id = ?", "doc-pdf").Update("octo_content_revision", 2).Error)
-	require.ErrorIs(t, VerifyIMSourceEvidence(ctx, fixture.db, SourceEvidenceCheck{
+	require.Error(t, octobusiness.VerifyIMSourceEvidence(ctx, fixture.db, octobusiness.SourceEvidenceCheck{
 		TenantID: 1, AllowedKnowledgeBases: allowed, OpenOriginals: "policy", QualityJSON: quality,
-	}), ErrScopeDenied)
+	}))
 }

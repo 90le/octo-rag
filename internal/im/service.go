@@ -4977,3 +4977,21 @@ func newInMemoryFileHeader(filename string, data []byte) *multipart.FileHeader {
 	}
 	return files[0]
 }
+
+func verifyIMSourceEvidence(ctx context.Context, db *gorm.DB, check sourceEvidenceCheck) error {
+	if octobusiness.VerifyIMSourceEvidence(ctx, db, octobusiness.SourceEvidenceCheck{
+		TenantID:              check.TenantID,
+		AllowedKnowledgeBases: check.AllowedKnowledgeBases,
+		OpenOriginals:         check.OpenOriginals,
+		References:            check.References,
+		QualityJSON:           check.QualityJSON,
+		RequireSources:        check.RequireSources,
+	}) != nil {
+		return ErrScopeDenied
+	}
+	return nil
+}
+
+func encodedIMQualityTurn(ctx context.Context) string {
+	return octobusiness.EncodedQualityTurn(ctx)
+}

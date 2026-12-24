@@ -241,7 +241,12 @@ func TestDeletionPendingReceiptIsBlockedAfterNativeMembershipRevocation(t *testi
 	*member = false
 	*fail = false
 	a.recoverInbox(ctx, func(context.Context, *im.IncomingMessage) error { t.Fatal("recovery invoked Agent"); return nil })
-	if len(*sent) != 1 || inboxRow(t, a, msg.MessageID).State != "ignored" {
-		t.Fatal("revoked member received queued receipt")
+	row := inboxRow(t, a, msg.MessageID)
+	if len(*sent) != 1 || row.State != "failed" || row.ErrorCode != "authorization_changed" || row.Reply != "" {
+		t.Fatalf("revoked member queued receipt was not withheld: sent=%d row=%+v", len(*sent), row)
+	}
+	a.recoverInbox(ctx, func(context.Context, *im.IncomingMessage) error { t.Fatal("recovery invoked Agent"); return nil })
+	if len(*sent) != 1 {
+		t.Fatal("withheld queued receipt was resent after another recovery")
 	}
 }

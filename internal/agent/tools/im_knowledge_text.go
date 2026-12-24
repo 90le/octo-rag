@@ -3,7 +3,6 @@ package tools
 import (
 	"context"
 	"crypto/sha256"
-	"regexp"
 
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -23,7 +22,7 @@ type ResultPageProof struct {
 // DocumentResultSourceID is a document-addressed live reference key. It is
 // deliberately distinct from any chunk ID and is never serialized as a chunk.
 func DocumentResultSourceID(knowledgeID string) string {
-	return "document:" + knowledgeID
+	return types.DocumentResultSourceID(knowledgeID)
 }
 
 // DocumentResultSource binds a physical document read to its live version and
@@ -109,31 +108,15 @@ func imTextDocument(ctx context.Context, k *types.Knowledge, revision string) *t
 	return &copyDoc
 }
 
-var imEmbeddedAsset = regexp.MustCompile(`(?is)!\[[^\n]*?\]\([^\n]*?\)|<image(?:_ocr|_caption)?\b.*?(?:</image(?:_ocr|_caption)?>|$)|<img\b[^>]*>|(?m:^> \*\*image (?:text \(ocr\)|caption):\*\*[^\n]*(?:\n>[^\n]*)*)|resource://[a-z0-9_-]+`)
-
 func imTextChunk(k *types.Knowledge, c *types.Chunk) *types.Chunk {
-	if c == nil || c.KnowledgeID != k.ID || c.KnowledgeBaseID != k.KnowledgeBaseID || c.TenantID != k.TenantID ||
-		c.DeletedAt.Valid || !c.IsEnabled || (c.IndexStatus != "" && c.IndexStatus != "ready") ||
-		(c.ChunkType != types.ChunkTypeText && c.ChunkType != types.ChunkTypeFAQ) {
-		return nil
-	}
-	text := *c
-	text.Content = imEmbeddedAsset.ReplaceAllString(c.Content, "")
-	text.ImageInfo = ""
-	text.Metadata = nil
-	text.SourceLocators = nil
-	return &text
+	return types.IMTextChunk(k, c)
 }
 
 // IMTextProjectionContent returns the exact server-produced text-only body that
 // an IM turn may cite for a chunk. It returns false for non-text media or
 // revoked/stale rows so callers cannot treat an empty projection as evidence.
 func IMTextProjectionContent(k *types.Knowledge, c *types.Chunk) (string, bool) {
-	projected := imTextChunk(k, c)
-	if projected == nil || projected.Content == "" {
-		return "", false
-	}
-	return projected.Content, true
+	return types.IMTextProjectionContent(k, c)
 }
 
 // MatchesIMTextReference verifies an IM citation against either the exact raw
@@ -141,20 +124,7 @@ func IMTextProjectionContent(k *types.Knowledge, c *types.Chunk) (string, bool) 
 // Identity, tenant, publication state and ContentRevision are always checked
 // against the live row; an arbitrary truncated/edited body is never accepted.
 func MatchesIMTextReference(k *types.Knowledge, c *types.Chunk, r *types.SearchResult) bool {
-	if k == nil || c == nil || r == nil || r.ContentRevision != c.ContentRevision {
-		return false
-	}
-	raw := *r
-	raw.Content = c.Content
-	if !types.MatchesReferenceChunk(k, c, &raw) {
-		return false
-	}
-	if r.Content == c.Content {
-		return true
-	}
-	projected, ok := IMTextProjectionContent(k, c)
-	return ok && projected == r.Content &&
-		(r.ChunkType == "" || r.ChunkType == string(c.ChunkType))
+	return types.MatchesIMTextReference(k, c, r)
 }
 
 func imTextPage(k *types.Knowledge, chunks []*types.Chunk) []*types.Chunk {
