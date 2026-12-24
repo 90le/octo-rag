@@ -81,27 +81,6 @@ func (g *Group) planStepForRun(m *Member, v *Run) *PlanStep {
 	return nil
 }
 
-func (g *Group) planStepForMember(m *Member) *PlanStep {
-	if m == nil || len(g.PlanSteps) == 0 {
-		return nil
-	}
-	if v := current(m); v != nil && v.StepID != "" {
-		if step := g.PlanSteps[v.StepID]; step != nil && step.MemberID == m.ID {
-			return step
-		}
-	}
-	var found *PlanStep
-	for _, step := range g.PlanSteps {
-		if step.MemberID != m.ID {
-			continue
-		}
-		if found == nil || step.Revision > found.Revision {
-			found = step
-		}
-	}
-	return found
-}
-
 // resolvePlanStepRef resolves a user-visible step id, task name, member id or
 // stored key to an active step in the current plan revision.
 func (g *Group) resolvePlanStepRef(ref string) (*PlanStep, error) {
@@ -666,8 +645,12 @@ func (g *Group) affectedKeepRefs(affected []string) ([]RunRef, error) {
 	// block an otherwise useful revision.
 	for id, step := range currentSteps {
 		m := groupMemberByID(g, step.MemberID)
+		if m == nil {
+			invalid[id] = true
+			continue
+		}
 		v := current(m)
-		if m == nil || v == nil || v.ID != step.RunID || v.CancelRequested {
+		if v == nil || v.ID != step.RunID || v.CancelRequested {
 			invalid[id] = true
 			continue
 		}
@@ -723,7 +706,7 @@ func (g *Group) affectedKeepRefs(affected []string) ([]RunRef, error) {
 }
 
 func (g *Group) planStepStatus(step *PlanStep, v *Run) (waiting []string) {
-	if step == nil || v == nil || !step.Explicit && !step.Review || len(step.Dependencies) == 0 || v.State != "queued" {
+	if step == nil || v == nil || (!step.Explicit && !step.Review) || len(step.Dependencies) == 0 || v.State != "queued" {
 		return nil
 	}
 	if _, state := g.evaluatePlanStep(step); state == stepPending {
