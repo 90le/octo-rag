@@ -434,6 +434,7 @@ export default {
       pauseImpact: 'New requests and subsequent replies will stop. Sent questions cannot be recalled. Run preflight again before reactivation.',
       activated: 'Relay enabled. No test message was sent.',
       paused: 'Relay paused for all sources.',
+      pending_delivery: 'Delivery is still unconfirmed. Check the run history before enabling. Do not resend the message.',
       source_unavailable: 'Each source must have one active Octo channel with a verified bot and agent.',
       admin_required: 'Run preflight as an administrator of this workspace.',
       invalidList: 'Check for duplicate, long or conflicting entries.',
