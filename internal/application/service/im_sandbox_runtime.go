@@ -494,13 +494,14 @@ func (m *imGuardedSandbox) guardKind(
 	frozenProjectID := ""
 	boundProjectID := ""
 	projectBound := false
-	if kind == imGuardProjectRead {
+	switch kind {
+	case imGuardProjectRead:
 		frozenProjectID, projectBound = grant.TurnBarrier.ProjectSandboxID()
 		if !projectBound || frozenProjectID == "" {
 			done()
 			return nil, "", nil, types.ErrIMSandboxProjectUnbound
 		}
-	} else if kind == imGuardProjectWrite {
+	case imGuardProjectWrite:
 		boundProjectID, projectBound = grant.TurnBarrier.ProjectSandboxID()
 	}
 	success := false
