@@ -353,12 +353,6 @@ func (s *RelayStore) RunRelayBatchWithWaitPolicy(ctx context.Context, o RelayOri
 	stopAt := time.Time{}
 	stopGrace := min(2*time.Second, max(500*time.Millisecond, 4*rt.Poll))
 	var stopCtx context.Context
-	var stopCancel context.CancelFunc
-	defer func() {
-		if stopCancel != nil {
-			stopCancel()
-		}
-	}()
 	requests := batch.requests()
 	for {
 		loopCtx := ctx
@@ -413,7 +407,9 @@ func (s *RelayStore) RunRelayBatchWithWaitPolicy(ctx context.Context, o RelayOri
 				if errors.As(e, &notSent) && notSent.StoppedBeforeDispatch() {
 					stopping = true
 					stopAt = time.Now().Add(stopGrace)
-					stopCtx, stopCancel = context.WithTimeout(context.WithoutCancel(ctx), stopGrace+5*time.Second)
+					keepCtx, keepCancel := context.WithTimeout(context.WithoutCancel(ctx), stopGrace+5*time.Second)
+					defer keepCancel()
+					stopCtx = keepCtx
 					e = rt.CancelChannel(stopCtx, local, nil)
 					stopCollection()
 					if e != nil {
