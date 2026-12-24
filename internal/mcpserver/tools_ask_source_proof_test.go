@@ -518,3 +518,22 @@ func TestMCPAskSourceProofFailureAndCancellationClearProof(t *testing.T) {
 		})
 	}
 }
+
+func TestMCPAskAgentDeadlineKeepsTimeoutClassification(t *testing.T) {
+	sourceA := askTestSource("kb-a", "doc-a", "chunk-a", "A body")
+	srv, _, messages, ctx := newProofAskServer(
+		t,
+		[]askProofPlan{{
+			answer: "timeout answer", current: []types.ResumeSource{sourceA},
+			failed: true, err: context.DeadlineExceeded,
+		}},
+		map[types.ResumeSource]bool{sourceA: true},
+	)
+	result := callProofAsk(ctx, t, srv, "slow agent question", "")
+	require.True(t, result.IsError)
+	require.Contains(t, result.Content[0].(mcp.TextContent).Text, "answer timed out")
+	all := messages.ordered("mcp-session-1")
+	require.Len(t, all, 2)
+	require.Equal(t, "failed", all[1].RunState)
+	require.Nil(t, all[1].ExecutionContext.ResultSourceProof)
+}

@@ -375,16 +375,18 @@ func (s *Server) runQA(
 	defer stopProgress()
 
 	var (
-		mu       sync.Mutex
-		answer   strings.Builder
-		fallback bool
-		final    string
-		refs     []*types.SearchResult
-		proof    *types.ResultSourceProof
-		qaErr    error
-		done     = make(chan struct{})
-		returned = make(chan struct{})
-		doneOnce sync.Once
+		mu        sync.Mutex
+		answer    strings.Builder
+		fallback  bool
+		final     string
+		refs      []*types.SearchResult
+		proof     *types.ResultSourceProof
+		failed    bool
+		cancelled bool
+		qaErr     error
+		done      = make(chan struct{})
+		returned  = make(chan struct{})
+		doneOnce  sync.Once
 	)
 	closeDone := func() { doneOnce.Do(func() { close(done) }) }
 
@@ -435,11 +437,7 @@ func (s *Server) runQA(
 				proof = collaboration.CloneResultSourceProof(sourceProof)
 			}
 		}
-		if data.Cancelled && qaErr == nil {
-			qaErr = context.Canceled
-		} else if data.Failed && qaErr == nil {
-			qaErr = errors.New("agent execution failed")
-		}
+		failed, cancelled = data.Failed, data.Cancelled
 		mu.Unlock()
 
 		return nil
@@ -519,10 +517,18 @@ func (s *Server) runQA(
 	sourceProof := collaboration.CloneResultSourceProof(proof)
 	runErr := qaErr
 	isFallback := fallback
+	completeFailed, completeCancelled := failed, cancelled
 	mu.Unlock()
 
 	if runErr == nil {
-		runErr = ctx.Err()
+		switch {
+		case completeCancelled:
+			runErr = context.Canceled
+		case completeFailed:
+			runErr = errors.New("agent execution failed")
+		default:
+			runErr = ctx.Err()
+		}
 	}
 	if strings.TrimSpace(text) == "" {
 		if runErr != nil {
