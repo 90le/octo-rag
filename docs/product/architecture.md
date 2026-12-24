@@ -259,7 +259,7 @@ IM 私聊可直接输入 `/new`，Octo 群与子区请先原生提及机器人�
 
 ### 会话工作区策略
 
-[持久化策略预设](configuration.md#工作区持久化策略预设)由 [TenantSandboxConfigService](../../internal/application/service/workspace_policy.go) 计算。独立表 `workspace_policies` 按租户保存一个带修订号的策略文档，条件写入同时保护全局默认和环境收紧项。无记录时默认关闭，读取失败不能复用过期决策。借用配置时 Web 必须同时满足会话与配置所属空间的约束，IM 只允许本空间。全空间和命名环境的预览复用同一策略计算，预览请求只计算草案，不推进修订或改变配置。后端类型取已保存的环境，Octo IM 仅支持 Docker。配置预览不代表授权或预留。后续项目执行端还需提供实时授权、隔离证明、容量及停止状态。本次没有启用项目恢复、写入或清理。
+[持久化策略预设](configuration.md#工作区持久化策略预设)由 [TenantSandboxConfigService](../../internal/application/service/workspace_policy.go) 计算。独立表 `workspace_policies` 按租户保存一个带修订号的策略文档，条件写入同时保护全局默认和环境收紧项。无记录时默认关闭，读取失败不能复用过期决策。借用配置时 Web 必须同时满足会话与配置所属空间的约束，IM 只允许本空间。全空间和命名环境的预览复用同一策略计算，预览请求只计算草案，不推进修订或改变配置。后端类型取已保存的环境，Octo IM 仅支持 Docker。配置预览不代表授权或预留。后续项目执行端还需提供实时授权、隔离证明、容量及停止状态。Octo IM 的受控项目区已独立位于 `/workspace/project`，使用固定无跟随助手、既有 pin/实时授权/容器绑定和两阶段收尾原语；主轮次自动装载、回存和清理尚未接入，配置保存也不启用这些动作。
 
 ## Octo IM 开放资料裁决
 
@@ -485,7 +485,7 @@ OpenSearch 按 `source_id` 区分正文、生成问题和 FAQ 相似问。仅重
 - **独立 MCP 服务** 由 `mcp-server/octo_mcp_config.py` 统一选择连接参数。新旧启动命令共用同一实现和工具清单。独立服务通过 REST 调用业务接口，和工作区内置端点、CLI 只读工具分别管理权限。
 - **MCP 工具目录**：按租户和服务隔离保存的工具目录，OAuth 服务另按授权主体隔离。相同目录的并发刷新合并执行，旧请求不能覆盖较新的目录。
 - **GitHub 对象缓存与断点续接同步**：服务端使用私有 Git 缓存读取固定提交（支持同租户、同规范仓库、同凭据指纹的可选开关 `DATASOURCE_GITHUB_SHARED_GIT_CACHE`），提供同步前范围预览、可断点续接文档计划、错峰 6 小时定时与卡片健康摘要，详见 [数据源与来源读取](datasources.md)。
-- **通用会话产物与隔离沙箱**：会话产物登记、独立无网 Docker 沙箱（资源限额与锁屏障见 [IM 沙箱](im-sandbox.md)，镜像构建见 [沙箱镜像构建说明](../../deploy/octo/SANDBOX-ARTIFACTS.md)）、原会话投递与旧 `allow_generated_files` 兼容路径已在代码落地；能力边界见 [能力清单](../../internal/im/octo/CAPABILITIES.md)。
+- **通用会话产物与隔离沙箱**：会话产物登记、独立无网 Docker 沙箱（资源限额与锁屏障见 [IM 沙箱](im-sandbox.md)，镜像构建见 [沙箱镜像构建说明](../../deploy/octo/SANDBOX-ARTIFACTS.md)）、原会话投递与旧 `allow_generated_files` 兼容路径已在代码落地。受控项目区与输入、输出和技能暂存分离，提供固定无跟随助手和先静止后读取、最后停容器的两阶段原语；主轮次接线尚未启用。能力边界见 [能力清单](../../internal/im/octo/CAPABILITIES.md)。
 
 - **多副本运行**：配置 Redis 且未指定流管理器时，共享 Redis 连接保存会话流。定时同步通过通知与周期核对更新各副本的本地任务，执行前仍检查来源状态、恢复租约与 GitHub 冷却期。停机时先停止领取任务，再关闭共享资源。
 

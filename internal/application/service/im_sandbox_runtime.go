@@ -297,12 +297,37 @@ func prepareIMSandboxBinding(
 		return ctx, nil
 	}
 	if err != nil {
+		if errors.Is(err, sandbox.ErrIMStopUnconfirmed) {
+			// Preparation owns no guarded operation yet. Retain a retry in the
+			// existing barrier so a stop failure cannot fall through to a
+			// released session lock after the turn aborts.
+			retainIMStopRetry(ctx, sessionID, func(stopCtx context.Context) error {
+				_, retryErr := backend.QuiesceIMSession(stopCtx, sessionID, checkReplacement)
+				if errors.Is(retryErr, sandbox.ErrIMSandboxNotFound) {
+					return nil
+				}
+				return retryErr
+			})
+		}
 		return nil, err
 	}
 	if pin.IsZero() {
 		return nil, ErrIMSandboxBaselineNotEmpty
 	}
 	return ctx, nil
+}
+
+func retainIMStopRetry(ctx context.Context, sessionID string, retry func(context.Context) error) {
+	grant, ok := types.IMSandboxGrantFromContext(ctx)
+	if !ok || grant.TurnBarrier == nil || retry == nil {
+		return
+	}
+	track, done, err := grant.TurnBarrier.Begin()
+	if err != nil {
+		return
+	}
+	track("prepare-stop:"+sessionID, retry)
+	done()
 }
 
 // ErrIMSandboxBaselineNotEmpty means a pin or underlying session binding
@@ -420,12 +445,38 @@ func (m *imGuardedSandbox) revalidate(ctx context.Context, sessionID string) err
 	return nil
 }
 
+type imGuardKind int
+
+const (
+	imGuardGeneral imGuardKind = iota
+	imGuardProjectWrite
+	imGuardProjectRead
+)
+
 func (m *imGuardedSandbox) guard(ctx context.Context, sessionID string) (context.Context, string, func(), error) {
+	return m.guardKind(ctx, sessionID, imGuardGeneral)
+}
+
+func (m *imGuardedSandbox) guardKind(
+	ctx context.Context, sessionID string, kind imGuardKind,
+) (context.Context, string, func(), error) {
 	grant, ok := types.IMSandboxGrantFromContext(ctx)
 	if !ok || grant.TurnBarrier == nil {
 		return nil, "", nil, types.ErrIMSandboxDenied
 	}
-	track, done, err := grant.TurnBarrier.Begin()
+	var (
+		track func(string, func(context.Context) error)
+		done  func()
+		err   error
+	)
+	switch kind {
+	case imGuardProjectWrite:
+		track, done, err = grant.TurnBarrier.BeginProjectWrite()
+	case imGuardProjectRead:
+		track, done, err = grant.TurnBarrier.BeginProjectRead()
+	default:
+		track, done, err = grant.TurnBarrier.Begin()
+	}
 	if err != nil {
 		return nil, "", nil, err
 	}

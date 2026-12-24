@@ -18,6 +18,7 @@ const (
 	Root            = "/workspace"
 	InputDir        = "/workspace/input"
 	OutputDir       = "/workspace/output"
+	ProjectDir      = "/workspace/project"
 	GitDir          = "/var/lib/weknora/workspace.git"
 	SkillsImageRoot = "/opt/weknora/tenant/skills"
 	TmpRoot         = "/tmp"
@@ -74,6 +75,10 @@ type Layout struct {
 	InputDir string
 	// OutputDir is what artifact collection sweeps. Empty when it collects none.
 	OutputDir string
+	// ProjectDir is the controlled working-copy root. It is separate from the
+	// input, output and Skill staging areas and is never a generic tool write
+	// or output-collection root.
+	ProjectDir string
 	// Hint is the wording tools put in descriptions and scope errors.
 	Hint string
 	// GitDir is the checkpoint repository for Root. Empty when the backend
@@ -106,6 +111,7 @@ func (l Layout) Normalized() Layout {
 	l.Root = cleanLayoutPath(l.Root)
 	l.InputDir = cleanLayoutPath(l.InputDir)
 	l.OutputDir = cleanLayoutPath(l.OutputDir)
+	l.ProjectDir = cleanLayoutPath(l.ProjectDir)
 	l.GitDir = cleanLayoutPath(l.GitDir)
 	l.BrowserRoot = cleanLayoutPath(l.BrowserRoot)
 	l.WriteRoots = cleanLayoutRoots(l.WriteRoots)
@@ -124,6 +130,7 @@ func Remote() Layout {
 		ReadRoots:   []string{OutputDir, InputDir, Root},
 		InputDir:    InputDir,
 		OutputDir:   OutputDir,
+		ProjectDir:  ProjectDir,
 		Hint:        Root,
 		GitDir:      GitDir,
 		BrowserRoot: RemoteBrowserRoot,
@@ -141,6 +148,7 @@ func UserSession(sessionID string) (Layout, error) {
 	root := path.Join(UserSessionsRoot, name)
 	input := path.Join(root, "input")
 	output := path.Join(root, "output")
+	project := path.Join(root, "project")
 	return Layout{
 		Origin:       OriginRemoteShared,
 		Root:         root,
@@ -148,6 +156,7 @@ func UserSession(sessionID string) (Layout, error) {
 		ReadRoots:    []string{output, input, root, SkillsImageRoot},
 		InputDir:     input,
 		OutputDir:    output,
+		ProjectDir:   project,
 		Hint:         root,
 		GitDir:       path.Join(UserGitRoot, name+".git"),
 		WorkDirRoots: []string{root, TmpRoot, SkillsImageRoot},

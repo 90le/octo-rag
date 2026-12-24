@@ -311,7 +311,8 @@ type RemoteListFilter struct {
 // RemoteExecRequest describes a single command invocation. See the
 // RemoteSandboxClient.Exec contract for how Shell interacts with Args.
 type RemoteExecRequest struct {
-	// Only the fixed offline PDF helper may supply a bounded stream.
+	// Only fixed offline PDF and controlled project helpers may supply a
+	// bounded stream.
 	officeInput io.Reader
 	// OnOutput receives stdout/stderr chunks while the command runs. It is an
 	// observation hook only; callers must not retain the supplied bytes.

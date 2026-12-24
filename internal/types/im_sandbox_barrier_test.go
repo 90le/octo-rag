@@ -3,9 +3,12 @@ package types
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestIMSandboxBarrierWaitsAndRetriesUnconfirmedStop(t *testing.T) {
@@ -36,5 +39,191 @@ func TestIMSandboxBarrierWaitsAndRetriesUnconfirmedStop(t *testing.T) {
 	}
 	if err = b.SealAndStop(context.Background()); err != nil || calls.Load() != 2 {
 		t.Fatalf("stop was not retried: calls=%d err=%v", calls.Load(), err)
+	}
+}
+
+func TestIMSandboxBarrierTwoPhaseProjectCloseWaitsAndOrders(t *testing.T) {
+	b := NewIMSandboxTurnBarrier()
+	track, done, err := b.BeginProjectWrite()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var order []string
+	record := func(value string) {
+		mu.Lock()
+		order = append(order, value)
+		mu.Unlock()
+	}
+	track("container", func(context.Context) error {
+		record("stop")
+		return nil
+	})
+	result := make(chan error, 1)
+	commitStarted := make(chan struct{})
+	stopAttempt := make(chan error, 1)
+	go func() {
+		<-commitStarted
+		stopAttempt <- b.SealAndStop(context.Background())
+	}()
+	go func() {
+		result <- b.SealProject(context.Background(), func(ctx context.Context) error {
+			close(commitStarted)
+			if _, _, err := b.BeginProjectWrite(); err == nil {
+				t.Error("project write accepted during final commit")
+			}
+			if _, _, err := b.Begin(); err == nil {
+				t.Error("general sandbox operation accepted during final commit")
+			}
+			readTrack, readDone, readErr := b.BeginProjectRead()
+			if readErr != nil {
+				t.Errorf("bounded project read rejected after quiescence: %v", readErr)
+				return readErr
+			}
+			readTrack("container", nil)
+			readDone()
+			select {
+			case earlyStop := <-stopAttempt:
+				t.Errorf("concurrent SealAndStop ran during commit: %v", earlyStop)
+			case <-time.After(20 * time.Millisecond):
+			}
+			record("commit")
+			return nil
+		})
+	}()
+	require.Eventually(t, func() bool {
+		_, done, beginErr := b.BeginProjectWrite()
+		if beginErr == nil {
+			done()
+			return false
+		}
+		return true
+	}, 5*time.Second, time.Millisecond)
+	select {
+	case <-commitStarted:
+		t.Fatal("commit ran before the in-flight project write completed")
+	case <-time.After(20 * time.Millisecond):
+	}
+	record("write-finished")
+	done()
+	select {
+	case err = <-result:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("two-phase close did not finish")
+	}
+	select {
+	case err = <-stopAttempt:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("concurrent SealAndStop did not return after commit")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(order) != 3 || order[0] != "write-finished" || order[1] != "commit" || order[2] != "stop" {
+		t.Fatalf("unexpected two-phase order: %v", order)
+	}
+	if _, _, err = b.BeginProjectRead(); err == nil {
+		t.Fatal("sealed barrier accepted a project read")
+	}
+}
+
+func TestIMSandboxBarrierProjectQuiescenceFailureSkipsCommitAndStop(t *testing.T) {
+	b := NewIMSandboxTurnBarrier()
+	track, done, err := b.BeginProjectWrite()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stops atomic.Int32
+	track("container", func(context.Context) error {
+		stops.Add(1)
+		return nil
+	})
+	var commits atomic.Int32
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err = b.SealProject(ctx, func(context.Context) error {
+		commits.Add(1)
+		return nil
+	}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("project quiescence must time out while a write is active: %v", err)
+	}
+	if commits.Load() != 0 || stops.Load() != 0 {
+		t.Fatalf("commit or stop ran before quiescence: commits=%d stops=%d", commits.Load(), stops.Load())
+	}
+	if _, _, err = b.Begin(); err == nil {
+		t.Fatal("failed quiescence reopened new operations")
+	}
+	if _, _, err = b.BeginProjectRead(); err == nil {
+		t.Fatal("failed quiescence opened final project reads")
+	}
+	done()
+	if err = b.SealProject(context.Background(), func(context.Context) error {
+		commits.Add(1)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if commits.Load() != 1 || stops.Load() != 1 {
+		t.Fatalf("retry did not commit then stop: commits=%d stops=%d", commits.Load(), stops.Load())
+	}
+}
+
+func TestIMSandboxBarrierStopWaitsForProjectOperations(t *testing.T) {
+	b := NewIMSandboxTurnBarrier()
+	track, done, err := b.BeginProjectWrite()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stops atomic.Int32
+	track("container", func(context.Context) error {
+		stops.Add(1)
+		return nil
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err = b.SealAndStop(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("stop must wait for the active project operation: %v", err)
+	}
+	if stops.Load() != 0 {
+		t.Fatal("container stop ran before the project operation finished")
+	}
+	if _, _, err = b.BeginProjectRead(); err == nil {
+		t.Fatal("sealed barrier accepted a post-quiescence read")
+	}
+	done()
+	if err = b.SealAndStop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if stops.Load() != 1 {
+		t.Fatalf("expected one confirmed stop, got %d", stops.Load())
+	}
+}
+
+func TestSealIMSandboxTurnIncludesProjectOnlyGrant(t *testing.T) {
+	b := NewIMSandboxTurnBarrier()
+	track, done, err := b.BeginProjectWrite()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stops atomic.Int32
+	track("container", func(context.Context) error {
+		stops.Add(1)
+		return nil
+	})
+	done()
+	ctx := WithIMSandboxGrant(context.Background(), IMSandboxGrant{
+		SessionID: "project-only", TenantID: 7, ConfigID: "cfg",
+		Revalidate: func(context.Context) error { return nil }, TurnBarrier: b,
+	})
+	if err = SealIMSandboxTurn(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if stops.Load() != 1 {
+		t.Fatalf("project-only grant did not stop its container: %d", stops.Load())
 	}
 }

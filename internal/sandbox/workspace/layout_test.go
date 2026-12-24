@@ -16,6 +16,7 @@ func TestRemoteLayoutKeepsTheHistoricalContract(t *testing.T) {
 	require.Equal(t, []string{"/workspace/output", "/workspace/input", "/workspace"}, l.ReadRoots)
 	require.Equal(t, "/workspace/input", l.InputDir)
 	require.Equal(t, "/workspace/output", l.OutputDir)
+	require.Equal(t, "/workspace/project", l.ProjectDir)
 	require.Equal(t, "/workspace", l.Hint)
 	require.Equal(t, "/var/lib/weknora/workspace.git", l.GitDir)
 	require.Empty(t, l.WorkDirRoots, "a session-owned machine keeps unrestricted work_dir")
@@ -35,6 +36,7 @@ func TestUserSessionLayoutScopesEveryPathToTheSession(t *testing.T) {
 	require.Equal(t, root, l.Root)
 	require.Equal(t, root+"/input", l.InputDir)
 	require.Equal(t, root+"/output", l.OutputDir)
+	require.Equal(t, root+"/project", l.ProjectDir)
 	require.Equal(t, []string{root, root + "/output"}, l.WriteRoots)
 	require.Equal(t, []string{root + "/output", root + "/input", root, SkillsImageRoot}, l.ReadRoots)
 	require.Equal(t, []string{root, TmpRoot, SkillsImageRoot}, l.WorkDirRoots)
@@ -54,7 +56,11 @@ func TestUserSessionRejectsNonCanonicalIDs(t *testing.T) {
 }
 
 func TestNormalizedCleansNewFields(t *testing.T) {
-	l := Layout{GitDir: " /var/lib/x.git/ ", WorkDirRoots: []string{"/tmp/", "/tmp", ""}}.Normalized()
+	l := Layout{
+		ProjectDir: " /workspace/project/ ", GitDir: " /var/lib/x.git/ ",
+		WorkDirRoots: []string{"/tmp/", "/tmp", ""},
+	}.Normalized()
+	require.Equal(t, "/workspace/project", l.ProjectDir)
 	require.Equal(t, "/var/lib/x.git", l.GitDir)
 	require.Equal(t, []string{"/tmp"}, l.WorkDirRoots)
 }

@@ -55,6 +55,10 @@ const SessionInputRoot = workspace.InputDir
 // do not depend on the template user being able to mkdir under /workspace.
 const SessionOutputRoot = workspace.OutputDir
 
+// SessionProjectRoot is the controlled working-copy area. It is separate
+// from inputs, outputs and Skill staging and is not a generic tool write root.
+const SessionProjectRoot = workspace.ProjectDir
+
 // skillOutputEnvVar matches the skills manager's WEKNORA_SKILL_OUTPUT_DIR.
 const skillOutputEnvVar = "WEKNORA_SKILL_OUTPUT_DIR"
 

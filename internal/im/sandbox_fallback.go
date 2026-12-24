@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 
 	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -121,6 +122,12 @@ func prepareSandboxOrContinue(
 	}
 	if ctx.Err() != nil {
 		return nil, false, ctx.Err()
+	}
+	// An unconfirmed stop must never be converted into a no-sandbox text
+	// fallback: the old container may still be running and the session lock
+	// must remain quarantined for reconciliation.
+	if errors.Is(err, sandbox.ErrIMStopUnconfirmed) {
+		return nil, false, err
 	}
 	if err := grant.Revalidate(ctx); err != nil {
 		return nil, false, err

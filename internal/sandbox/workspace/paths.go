@@ -4,7 +4,11 @@ import (
 	"fmt"
 	"path"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
+
+const maxProjectPathBytes = 1024
 
 // ResolvePathIn anchors a relative path at the layout root.
 func ResolvePathIn(l Layout, value string) string {
@@ -80,6 +84,9 @@ func CleanWriteFileIn(l Layout, filePath string) (string, error) {
 	if input := l.ReadOnlyInputRoot(clean); input != "" {
 		return "", fmt.Errorf("sandbox: session input %s is read-only", input)
 	}
+	if l.ProjectDir != "" && IsUnder(clean, l.ProjectDir) {
+		return "", fmt.Errorf("sandbox: project workspace %s requires the controlled project helper", l.ProjectDir)
+	}
 	if l.IsSharedRemote() && !underAny(clean, l.WriteRoots) {
 		return "", fmt.Errorf("sandbox: workspace write path %q is outside the session workspace %s", filePath, l.Root)
 	}
@@ -131,6 +138,9 @@ func ValidOutputDirIn(l Layout, dir string) (string, bool) {
 	if !strings.HasPrefix(clean, root+"/") {
 		return "", false
 	}
+	if l.ProjectDir != "" && IsUnder(clean, l.ProjectDir) {
+		return "", false
+	}
 	return clean, true
 }
 
@@ -145,8 +155,44 @@ func RunnableScriptIn(l Layout, scriptPath string) (string, bool) {
 	if !strings.HasPrefix(clean, l.Root+"/") {
 		return "", false
 	}
+	if l.ProjectDir != "" && IsUnder(clean, l.ProjectDir) {
+		return "", false
+	}
 	if input := l.ReadOnlyInputRoot(clean); input != "" {
 		return "", false
 	}
 	return clean, true
+}
+
+// CleanProjectRelativePathIn validates a file identifier relative to the
+// controlled project root. Absolute paths, traversal, backslashes, control
+// characters, oversized components and Git metadata are rejected.
+func CleanProjectRelativePathIn(l Layout, filePath string) (string, error) {
+	if l.ProjectDir == "" || filePath == "" || strings.TrimSpace(filePath) != filePath ||
+		len(filePath) > maxProjectPathBytes || !utf8.ValidString(filePath) ||
+		strings.ContainsAny(filePath, "\\\x00") || strings.IndexFunc(filePath, unicode.IsControl) >= 0 ||
+		path.IsAbs(filePath) {
+		return "", fmt.Errorf("sandbox: invalid project path")
+	}
+	clean := path.Clean(filePath)
+	if clean != filePath || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+		return "", fmt.Errorf("sandbox: invalid project path")
+	}
+	for _, part := range strings.Split(clean, "/") {
+		if part == "" || part == "." || part == ".." || len(part) > 255 ||
+			strings.EqualFold(part, ".git") {
+			return "", fmt.Errorf("sandbox: invalid project path")
+		}
+	}
+	return clean, nil
+}
+
+// ProjectPathIn returns the absolute sandbox path for a validated project
+// file identifier. The controlled helper receives only the relative path.
+func ProjectPathIn(l Layout, filePath string) (string, error) {
+	clean, err := CleanProjectRelativePathIn(l, filePath)
+	if err != nil {
+		return "", err
+	}
+	return path.Join(l.ProjectDir, clean), nil
 }

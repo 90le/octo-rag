@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"path"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -28,6 +29,8 @@ func TestCleanWriteFileInRemoteMatchesHistoricalErrors(t *testing.T) {
 	require.EqualError(t, err, `sandbox: workspace write path "/workspace/output" is a directory, not a file`)
 	_, err = CleanWriteFileIn(l, "/workspace/input/a.pdf")
 	require.EqualError(t, err, "sandbox: session input /workspace/input is read-only")
+	_, err = CleanWriteFileIn(l, "/workspace/project/deck.pptx")
+	require.ErrorContains(t, err, "controlled project helper")
 	_, err = CleanWriteFileIn(l, "/")
 	require.EqualError(t, err, `sandbox: workspace write path "/" must be an absolute file path`)
 }
@@ -119,10 +122,36 @@ func TestValidOutputDirAndRunnableScript(t *testing.T) {
 	shared := userLayout(t)
 	_, ok = ValidOutputDirIn(shared, "/workspace/output")
 	require.False(t, ok, "another session's tree is not a delivery directory")
+	_, ok = ValidOutputDirIn(remote, "/workspace/project")
+	require.False(t, ok, "the project working copy is not an output root")
 	_, ok = RunnableScriptIn(shared, shared.Root+"/run.py")
 	require.True(t, ok)
 	_, ok = RunnableScriptIn(shared, shared.InputDir+"/run.py")
 	require.False(t, ok)
 	_, ok = RunnableScriptIn(shared, "/workspace/run.py")
 	require.False(t, ok)
+	_, ok = RunnableScriptIn(shared, shared.ProjectDir+"/run.py")
+	require.False(t, ok, "restored project content cannot run as an approved script")
+}
+
+func TestCleanProjectRelativePathInStaysInsideProjectRoot(t *testing.T) {
+	l := Remote()
+	for _, good := range []string{"deck.pptx", "slides/1.png", "数据/sheet.xlsx"} {
+		got, err := CleanProjectRelativePathIn(l, good)
+		require.NoError(t, err, good)
+		require.Equal(t, good, got)
+		absolute, err := ProjectPathIn(l, good)
+		require.NoError(t, err)
+		require.Equal(t, l.ProjectDir+"/"+good, absolute)
+	}
+	for _, bad := range []string{
+		"", "/workspace/project/deck.pptx", "../output/deck.pptx", "slides/../../output/deck.pptx",
+		"slides//1.png", "./deck.pptx", "slides/./1.png", `slides\1.png`, "slides/\x00x",
+		".git/config", "slides/.GIT/config", " /deck.pptx", "deck.pptx ", strings.Repeat("x", 1025),
+	} {
+		_, err := CleanProjectRelativePathIn(l, bad)
+		require.Error(t, err, bad)
+	}
+	_, err := ProjectPathIn(Layout{Root: Root}, "deck.pptx")
+	require.Error(t, err, "a layout without a project root cannot address project files")
 }

@@ -1,0 +1,270 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/sandbox"
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/stretchr/testify/require"
+)
+
+type imProjectBackend struct {
+	*imTestBackend
+	stops     atomic.Int32
+	restoreFn func(context.Context, string, string, string, string, int64, io.Reader) error
+	inspectFn func(context.Context, string, string) (sandbox.IMProjectSnapshot, error)
+	readFn    func(context.Context, string, string, string, string, int64, int64) ([]byte, error)
+}
+
+func (b *imProjectBackend) StopIMSession(ctx context.Context, sid, id string) error {
+	b.stops.Add(1)
+	return b.imTestBackend.StopIMSession(ctx, sid, id)
+}
+
+func (b *imProjectBackend) RestoreIMProjectFile(
+	ctx context.Context,
+	sessionID, sandboxID, relativePath, digest string,
+	size int64,
+	input io.Reader,
+) error {
+	if b.restoreFn != nil {
+		return b.restoreFn(ctx, sessionID, sandboxID, relativePath, digest, size, input)
+	}
+	_, err := io.Copy(io.Discard, input)
+	return err
+}
+
+func (b *imProjectBackend) InspectIMProject(
+	ctx context.Context, sessionID, sandboxID string,
+) (sandbox.IMProjectSnapshot, error) {
+	if b.inspectFn != nil {
+		return b.inspectFn(ctx, sessionID, sandboxID)
+	}
+	return sandbox.IMProjectSnapshot{
+		Present: true, TotalBytes: 4, Digest: strings.Repeat("a", 64),
+		Files: []sandbox.IMProjectFile{{Path: "deck.txt", Size: 4, SHA256: digestOf("data")}},
+	}, nil
+}
+
+func (b *imProjectBackend) ReadIMProjectFile(
+	ctx context.Context,
+	sessionID, sandboxID, relativePath, digest string,
+	size, maxBytes int64,
+) ([]byte, error) {
+	if b.readFn != nil {
+		return b.readFn(ctx, sessionID, sandboxID, relativePath, digest, size, maxBytes)
+	}
+	return []byte("data"), nil
+}
+
+func digestOf(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
+}
+
+func newIMProjectGuardFixture(t *testing.T) (
+	context.Context, *imGuardedSandbox, *imProjectBackend, *atomic.Bool,
+) {
+	t.Helper()
+	db := newPinTestDB(t)
+	require.NoError(t, db.AutoMigrate(&types.TenantSandboxConfigEntity{}))
+	require.NoError(t, db.Create(&types.TenantSandboxConfigEntity{
+		ID: "cfg", TenantID: 7, Name: "project",
+		SandboxType: "docker",
+		Config:      &types.TenantSandboxConfig{SandboxType: "docker"},
+	}).Error)
+	pinner := NewSessionSandboxPinner(db)
+	_, err := pinner.Pin(context.Background(), "s-1", SandboxPin{ConfigID: "cfg", TenantID: 7})
+	require.NoError(t, err)
+	var revoked atomic.Bool
+	grant := types.IMSandboxGrant{
+		SessionID: "s-1", TenantID: 7, ConfigID: "cfg",
+		Revalidate: func(context.Context) error {
+			if revoked.Load() {
+				return types.ErrIMSandboxDenied
+			}
+			return nil
+		},
+	}
+	ctx := context.WithValue(context.Background(), types.TenantIDContextKey, uint64(7))
+	ctx = types.WithSessionID(ctx, "s-1")
+	ctx = types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalIMUser, ID: "native"})
+	ctx = types.WithIMKnowledgeScope(ctx, []string{"kb"})
+	ctx = types.WithIMSandboxGrant(ctx, grant)
+	ctx = types.WithIMSandboxPolicy(ctx, "policy")
+	validated, err := validateIMSandboxPin(ctx, pinner, "s-1", false)
+	require.NoError(t, err)
+	fingerprint, err := validated.fingerprint()
+	require.NoError(t, err)
+	backend := &imProjectBackend{imTestBackend: &imTestBackend{}}
+	guard := &imGuardedSandbox{backend: backend, pinner: pinner, configFingerprint: fingerprint}
+	return ctx, guard, backend, &revoked
+}
+
+func TestIMProjectGuardRequiresQuiescenceAndWrapsAuth(t *testing.T) {
+	ctx, guard, backend, _ := newIMProjectGuardFixture(t)
+	data := []byte("data")
+	digest := digestOf("data")
+	require.NoError(t, guard.RestoreIMProjectFile(
+		ctx, "s-1", "deck.txt", digest, int64(len(data)), bytes.NewReader(data),
+	))
+	grant, ok := types.IMSandboxGrantFromContext(ctx)
+	require.True(t, ok)
+	require.False(t, grant.AllowShell, "project transfer must not reuse Shell permission")
+	require.False(t, grant.AllowSkills, "project transfer must not reuse Skill permission")
+
+	require.Error(t, func() error {
+		_, err := guard.InspectIMProject(ctx, "s-1")
+		return err
+	}(), "final project reads are unavailable before writes are quiesced")
+
+	require.NoError(t, grant.TurnBarrier.SealProjectWrites(ctx))
+	snapshot, err := guard.InspectIMProject(ctx, "s-1")
+	require.NoError(t, err)
+	require.True(t, snapshot.Present)
+	read, err := guard.ReadIMProjectFile(ctx, "s-1", "deck.txt", digest, int64(len(data)), 1024)
+	require.NoError(t, err)
+	require.Equal(t, data, read)
+	require.Error(t, guard.RestoreIMProjectFile(
+		ctx, "s-1", "late.txt", digest, int64(len(data)), bytes.NewReader(data),
+	))
+	require.NoError(t, types.SealIMSandboxTurn(ctx))
+	require.Equal(t, int32(1), backend.stops.Load())
+	require.Error(t, guard.RestoreIMProjectFile(
+		ctx, "s-1", "after-stop.txt", digest, int64(len(data)), bytes.NewReader(data),
+	))
+}
+
+func TestIMProjectFinalReadWaitsForInFlightWrite(t *testing.T) {
+	ctx, guard, backend, _ := newIMProjectGuardFixture(t)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	backend.restoreFn = func(ctx context.Context, _, _, _, _ string, _ int64, _ io.Reader) error {
+		close(started)
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	data := []byte("data")
+	digest := digestOf("data")
+	writeDone := make(chan error, 1)
+	go func() {
+		writeDone <- guard.RestoreIMProjectFile(
+			ctx, "s-1", "deck.txt", digest, int64(len(data)), bytes.NewReader(data),
+		)
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("project write did not start")
+	}
+	grant, _ := types.IMSandboxGrantFromContext(ctx)
+	quiesceDone := make(chan error, 1)
+	go func() { quiesceDone <- grant.TurnBarrier.SealProjectWrites(context.Background()) }()
+	require.Eventually(t, func() bool {
+		_, done, err := grant.TurnBarrier.BeginProjectWrite()
+		if err == nil {
+			done()
+			return false
+		}
+		return true
+	}, 5*time.Second, 10*time.Millisecond)
+	_, err := guard.InspectIMProject(ctx, "s-1")
+	require.Error(t, err, "commit read must wait until the in-flight write is quiescent")
+	require.Error(t, guard.RestoreIMProjectFile(
+		ctx, "s-1", "new.txt", digest, int64(len(data)), bytes.NewReader(data),
+	), "new project writes must be rejected once quiescence begins")
+	select {
+	case err = <-quiesceDone:
+		t.Fatalf("quiescence returned before the write finished: %v", err)
+	default:
+	}
+	close(release)
+	require.NoError(t, <-writeDone)
+	require.NoError(t, <-quiesceDone)
+	snapshot, err := guard.InspectIMProject(ctx, "s-1")
+	require.NoError(t, err)
+	require.True(t, snapshot.Present)
+	read, err := guard.ReadIMProjectFile(ctx, "s-1", "deck.txt", digest, int64(len(data)), 1024)
+	require.NoError(t, err)
+	require.Equal(t, data, read)
+	require.Zero(t, backend.stops.Load(), "container stays alive through final reads")
+	require.NoError(t, types.SealIMSandboxTurn(ctx))
+	require.Equal(t, int32(1), backend.stops.Load(), "container stops last")
+}
+
+func TestIMProjectRevocationAndCancellationStopContainer(t *testing.T) {
+	for _, mode := range []string{"revocation", "cancellation"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, guard, backend, revoked := newIMProjectGuardFixture(t)
+			started := make(chan struct{})
+			backend.restoreFn = func(ctx context.Context, _, _, _, _ string, _ int64, _ io.Reader) error {
+				close(started)
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			runCtx := ctx
+			var cancel context.CancelFunc
+			if mode == "cancellation" {
+				runCtx, cancel = context.WithCancel(ctx)
+				defer cancel()
+			}
+			done := make(chan error, 1)
+			data := []byte("data")
+			go func() {
+				done <- guard.RestoreIMProjectFile(
+					runCtx, "s-1", "deck.txt", digestOf("data"), int64(len(data)), bytes.NewReader(data),
+				)
+			}()
+			select {
+			case <-started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("project write did not start")
+			}
+			if mode == "revocation" {
+				revoked.Store(true)
+			} else {
+				cancel()
+			}
+			select {
+			case err := <-done:
+				require.Error(t, err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("interrupted project write did not stop")
+			}
+			require.GreaterOrEqual(t, backend.stops.Load(), int32(1),
+				"revocation or cancellation must stop the bound container")
+		})
+	}
+}
+
+func TestIMProjectRetainStopRetryKeepsBarrierSealedUntilConfirmed(t *testing.T) {
+	barrier := types.NewIMSandboxTurnBarrier()
+	ctx := types.WithIMSandboxGrant(context.Background(), types.IMSandboxGrant{
+		SessionID: "s-1", TenantID: 7, ConfigID: "cfg",
+		Revalidate: func(context.Context) error { return nil }, TurnBarrier: barrier,
+	})
+	var calls atomic.Int32
+	retainIMStopRetry(ctx, "s-1", func(context.Context) error {
+		if calls.Add(1) == 1 {
+			return sandbox.ErrIMStopUnconfirmed
+		}
+		return nil
+	})
+	require.ErrorIs(t, types.SealIMSandboxTurn(ctx), sandbox.ErrIMStopUnconfirmed)
+	_, _, err := barrier.BeginProjectWrite()
+	require.Error(t, err, "failed stop must leave the barrier sealed")
+	require.NoError(t, types.SealIMSandboxTurn(ctx))
+	require.Equal(t, int32(2), calls.Load())
+}

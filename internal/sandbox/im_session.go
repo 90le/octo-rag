@@ -299,8 +299,8 @@ func (m *SessionBoundManager) ExecIMShell(
 	})
 }
 
-// Both shell commands and fixed Skill file helpers require the same inspected
-// binding, bounded output, timeout and exact-container stop on interruption.
+// Shell commands and fixed Skill/project file helpers require the same
+// inspected binding, bounded output, timeout and exact-container stop.
 func (m *SessionBoundManager) execIMRequest(
 	ctx context.Context, sessionID, sandboxID string, request RemoteExecRequest,
 ) (*ExecuteResult, error) {
@@ -320,7 +320,14 @@ func (m *SessionBoundManager) execIMRequest(
 		request.Timeout = IMMaxCommandTime
 	}
 	request.User = DefaultSandboxExecUser
-	if err = setIMOutputLimit(&request, IMMaxOutputBytes/2); err != nil {
+	outputLimit := int64(IMMaxOutputBytes / 2)
+	if request.MaxOutputBytes > 0 {
+		if request.MaxOutputBytes > 50<<20 {
+			return nil, errors.New("octo sandbox: requested output limit is too large")
+		}
+		outputLimit = request.MaxOutputBytes
+	}
+	if err = setIMOutputLimit(&request, outputLimit); err != nil {
 		return nil, err
 	}
 	// Docker exec cannot be killed via its API. Bound the complete operation
@@ -358,7 +365,11 @@ func (m *SessionBoundManager) execIMRequest(
 	if result != nil && result.Killed {
 		return fail(errors.New("octo sandbox: command timed out or was killed"))
 	}
-	if result == nil || len(result.Stdout)+len(result.Stderr) > IMMaxOutputBytes {
+	maxTotal := int64(IMMaxOutputBytes)
+	if outputLimit > maxTotal {
+		maxTotal = outputLimit
+	}
+	if result == nil || int64(len(result.Stdout))+int64(len(result.Stderr)) > maxTotal {
 		return fail(errors.New("octo sandbox: output exceeded limit or missing result"))
 	}
 	// Keep the container alive for later commands and artifact collection.
