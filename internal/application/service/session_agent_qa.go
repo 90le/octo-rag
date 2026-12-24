@@ -453,6 +453,11 @@ func (s *sessionService) AgentQA(
 		logger.Errorf(ctx, "Failed to create agent engine: %v", err)
 		return err
 	}
+	if recorder, ok := engine.(interface {
+		SetWikiEvidenceRecorder(func(context.Context, []types.WikiReadEvidence))
+	}); ok {
+		recorder.SetWikiEvidenceRecorder(octobusiness.RecordWikiEvidence)
+	}
 
 	// Recall long-term memory for this turn. Like the RAG path this is a
 	// no-model read, and an agent may opt out of it entirely.

@@ -6,7 +6,6 @@ import (
 	"strconv"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
-	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -20,6 +19,13 @@ func (e *AgentEngine) SetSharedEvidenceGuard(b *collaboration.Binding, guard fun
 	}
 	e.evidenceBinding = b
 	e.sharedEvidenceGuard = guard
+}
+
+// SetWikiEvidenceRecorder installs the application-owned turn trace sink.
+// The agent layer carries only the neutral evidence struct; the caller decides
+// how to persist or aggregate it.
+func (e *AgentEngine) SetWikiEvidenceRecorder(record func(context.Context, []types.WikiReadEvidence)) {
+	e.wikiEvidenceRecorder = record
 }
 
 func (e *AgentEngine) checkSharedEvidence(ctx context.Context) error {
@@ -110,7 +116,9 @@ func (e *AgentEngine) recordCompletionWikiEvidence(ctx context.Context) {
 		})
 	}
 	if len(evidence) > 0 {
-		octobusiness.RecordWikiEvidence(ctx, evidence)
+		if e.wikiEvidenceRecorder != nil {
+			e.wikiEvidenceRecorder(ctx, evidence)
+		}
 	}
 }
 

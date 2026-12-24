@@ -512,6 +512,7 @@ func TestSharedEvidenceWikiOnlyAgentTurnBindsCompletionProof(t *testing.T) {
 	)
 	engine.SetCollaboration(parent)
 	engine.SetSharedEvidenceGuard(nil, h.currentShared)
+	engine.SetWikiEvidenceRecorder(octobusiness.RecordWikiEvidence)
 
 	state, err := engine.Execute(ctx, "wiki-session", "wiki-msg", "查询知识库 wiki", nil)
 	require.NoError(t, err)

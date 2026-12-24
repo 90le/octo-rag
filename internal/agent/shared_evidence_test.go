@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -11,7 +10,6 @@ import (
 	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/models/chat"
-	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
@@ -193,7 +191,7 @@ func TestSharedEvidenceWorkersKeepTheirOwnTargetsAndActiveSourcesFailClosed(t *t
 		"an engine that previously relied on evidence must fail closed when its source set disappears")
 }
 
-func TestCompletionEventPropagatesSharedWikiEvidenceToTurnTrace(t *testing.T) {
+func TestCompletionEventReportsSharedWikiEvidenceToRecorder(t *testing.T) {
 	r, base := engineCollaboration(t)
 	root, err := r.AcquireParent(t.Context(), base.Scope)
 	require.NoError(t, err)
@@ -212,17 +210,17 @@ func TestCompletionEventPropagatesSharedWikiEvidenceToTurnTrace(t *testing.T) {
 	engine.SetSharedEvidenceGuard(nil, func(_ context.Context, refs []collaboration.EvidenceVersion) bool {
 		return len(refs) == 1 && refs[0].WikiOnly() && refs[0].WikiSlug == "guide"
 	})
-	ctx := octobusiness.WithRetrievalTrace(types.WithPrincipal(
+	var recorded []types.WikiReadEvidence
+	engine.SetWikiEvidenceRecorder(func(_ context.Context, evidence []types.WikiReadEvidence) {
+		recorded = append(recorded, evidence...)
+	})
+	ctx := types.WithPrincipal(
 		types.WithExecutionTenant(t.Context(), root.Scope.TenantID),
 		types.Principal{Type: types.PrincipalWebUser, ID: root.Scope.UserID},
-	))
+	)
 	_, err = engine.Execute(ctx, root.Scope.SessionID, root.Scope.ID, "summarize wiki", nil)
 	require.NoError(t, err)
-
-	octobusiness.RecordQualityTurn(ctx, nil, false)
-	var turn octobusiness.QualityTurn
-	require.NoError(t, json.Unmarshal([]byte(octobusiness.EncodedQualityTurn(ctx)), &turn))
-	require.Contains(t, turn.Sources, octobusiness.QualitySource{
-		Library: "kb", WikiSlug: "guide", Version: 3, Digest: digest,
+	require.Contains(t, recorded, types.WikiReadEvidence{
+		KnowledgeBaseID: "kb", Slug: "guide", Version: 3, ContentDigest: digest,
 	})
 }
