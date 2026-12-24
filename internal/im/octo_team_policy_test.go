@@ -80,7 +80,7 @@ func TestOctoTeamPolicyPreservesExplicitChoices(t *testing.T) {
 func TestOctoTeamPolicyVersionUpgradeAndReadback(t *testing.T) {
 	channel := &IMChannel{
 		Platform: "octo", TenantID: 1,
-		Credentials: Credentials(`{"account_id":"a","bot_uid":"b"}`),
+		Credentials: Credentials(`{"account_id":"a","bot_uid":"b","collaboration":{"mode":"auto","max_concurrency":4}}`),
 	}
 	legacy := OctoTeamPolicyFor(channel)
 	require.Equal(t, types.CollaborationLegacyTimeoutSeconds, legacy.TimeoutSeconds)
@@ -139,7 +139,7 @@ func TestOctoPolicyAppliesAgentQuotasAndLegacyReview(t *testing.T) {
 	require.Equal(t, types.CollaborationPolicyVersion, plan.PolicyVersion)
 
 	legacy := *ch
-	legacy.Credentials = Credentials(`{"account_id":"a","bot_uid":"b"}`)
+	legacy.Credentials = Credentials(`{"account_id":"a","bot_uid":"b","collaboration":{"mode":"auto","max_concurrency":4}}`)
 	policy, resolution := resolveOctoAgentPolicy(&legacy, agent.Config.Collaboration)
 	require.Equal(t, int(types.CollaborationLegacyTimeoutSeconds), policy.TimeoutSeconds)
 	require.True(t, resolution.View.RequiresReview)

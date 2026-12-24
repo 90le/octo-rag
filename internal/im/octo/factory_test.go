@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -127,7 +128,7 @@ func TestRuntimePolicyEnforcesMembersBindingsAndRotation(t *testing.T) {
 		t.Fatal("generated files must default off")
 	}
 	t.Run("group and DM read live team settings without a new session", func(t *testing.T) {
-		if got.TeamPolicy == nil || *got.TeamPolicy != im.DefaultOctoTeamPolicy() {
+		if got.TeamPolicy == nil || !reflect.DeepEqual(*got.TeamPolicy, im.DefaultOctoTeamPolicy()) {
 			t.Fatal("missing team settings must use Octo defaults")
 		}
 		write := func(credentials string) {

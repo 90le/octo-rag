@@ -294,8 +294,7 @@ func TestOctoCollaborationGroupControlsAndFollowup(t *testing.T) {
 	plan := types.CollaborationConfigFromContext(call.ctx)
 	require.Equal(t, types.CollaborationModeRequired, plan.Mode)
 	require.Equal(t, 4, plan.MaxConcurrency)
-	require.Equal(t, types.CollaborationLegacyTimeoutSeconds, plan.TimeoutSeconds,
-		"a pre-v1.4 channel without a stored timeout keeps the 600s legacy limit until confirmed")
+	require.Equal(t, 0, plan.TimeoutSeconds, "unconfigured channel teams have no implicit time limit")
 	require.Len(t, plan.Members, 3)
 	card := f.adapter.progress
 	require.NotNil(t, card)

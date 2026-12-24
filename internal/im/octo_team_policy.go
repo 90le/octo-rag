@@ -74,7 +74,7 @@ func readOctoTeamPolicy(config map[string]any, allowMissing bool) (OctoTeamPolic
 	raw, ok := config["collaboration"]
 	if !ok {
 		if allowMissing {
-			return legacyOctoTeamPolicy(), nil
+			return DefaultOctoTeamPolicy(), nil
 		}
 		return disabledOctoTeamPolicy(), errOctoTeamPolicy
 	}
