@@ -643,6 +643,8 @@ func (f *relayChannel) single(ctx context.Context, s *oi.RelayStore, hardDeadlin
 			return nil
 		case "unknown":
 			return ErrRelayWriteUnknown
+		case "cancelled":
+			return f.finishRelayNotSent(ctx)
 		case "waiting", "unverified", "queued":
 		case "timeout":
 			return context.DeadlineExceeded
@@ -656,6 +658,9 @@ func (f *relayChannel) single(ctx context.Context, s *oi.RelayStore, hardDeadlin
 			delay = min(5*time.Second, delay*2)
 			step, err = s.ResumeSingleRelay(ctx, tenant, o, step.TurnID)
 		}
+	}
+	if errors.Is(err, oi.ErrRelayNotSent) {
+		return f.finishRelayNotSent(ctx)
 	}
 	if step.TurnID != "" && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 		stop, done := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)

@@ -36,6 +36,33 @@ type SingleRelayStep struct {
 	Status string
 }
 
+// ErrRelayNotSent proves the adapter rejected a question before any native
+// transport write. A terminal cancelled row distinguishes that outcome from an
+// uncertain asking/unknown send and releases the target's question capacity.
+var ErrRelayNotSent = errors.New("relay question was not sent")
+
+// RelayNotSentError identifies the durable user control that blocked a
+// question at the transport boundary. It is returned only by adapters whose
+// precondition check runs before the native send.
+type RelayNotSentError struct {
+	Control string
+}
+
+func (e *RelayNotSentError) Error() string {
+	return "relay question was not sent before " + e.Control
+}
+
+func (e *RelayNotSentError) Unwrap() error { return ErrRelayNotSent }
+
+// NewRelayNotSent builds the typed pre-send outcome for an explicit stop or
+// early-answer control. Unknown control names fail closed.
+func NewRelayNotSent(control string) error {
+	if control != "answer" && control != "stop" {
+		return ErrRelayDenied
+	}
+	return &RelayNotSentError{Control: control}
+}
+
 var relayContacts = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://[^\s，。；]+|[\w.+-]+@[\w.-]+|@[^\s，。；]+|(?:\d[ -]?){7,}\d|(?:bearer\s+|bf_)[\w./+=-]+)`)
 
 // Supplement the shared credential patterns with contacts, mentions and links.
@@ -375,6 +402,15 @@ func (s *RelayStore) askSingleRelay(ctx context.Context, adapter SingleRelayAdap
 func (s *RelayStore) singleReceipt(ctx context.Context, tenant uint64, o RelayOrigin, id, next, ack string, sendErr error) (SingleRelayStep, error) {
 	record, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer stop()
+	var notSent *RelayNotSentError
+	if errors.As(sendErr, &notSent) {
+		step := SingleRelayStep{TurnID: id, Status: "cancelled"}
+		if err := s.advanceRelay(record, tenant, o, id, "cancelled", "", 0, "", true); err != nil {
+			step.Status = "unknown"
+			return step, err
+		}
+		return step, sendErr
+	}
 	if sendErr != nil || !validID(ack) {
 		next, ack = "unknown", ""
 	}

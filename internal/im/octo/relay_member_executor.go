@@ -464,11 +464,15 @@ func (g *productGrant) waitSingle(ctx context.Context, slot productSlot, window 
 		case "timed_out":
 			return g.f.deliverSingleOutcome(ctx, window, remoteTurnID(v.Remote))
 		case "failed":
-			if err := g.f.checkRelayStopControl(ctx); err != nil {
-				return err
+			control, _, present, err := g.f.persistedRelayControl(ctx)
+			if err != nil || !present {
+				return oi.ErrRelayDenied
 			}
-			if control, _, present, err := g.f.persistedRelayControl(ctx); err == nil && present &&
-				(control.Choice == "answer" || control.Closed) {
+			if control.Choice == "stop" {
+				g.f.finishRelayStopNoReply(ctx)
+				return nil
+			}
+			if control.Choice == "answer" {
 				return g.f.deliverSingleOutcome(ctx, window, remoteTurnID(v.Remote))
 			}
 			return oi.ErrRelayDenied
@@ -522,7 +526,9 @@ func (f *relayChannel) deliverSingleOutcome(ctx context.Context, window relayWin
 			}
 			return nil
 		}
-		turnID = row.ID
+		if row.State != "cancelled" {
+			turnID = row.ID
+		}
 	}
 	return f.finishRelayGap(ctx, window, turnID)
 }

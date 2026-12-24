@@ -386,7 +386,10 @@ func TestDurableSingleStopBeforeAskAndDelivery(t *testing.T) {
 			return nil
 		})
 		_, err := h.f.AskRelayProduct(h.ctx, h.target, testRelayChild, "stop-before-ask", "Example 如何配置")
-		require.ErrorIs(t, err, context.Canceled)
+		require.ErrorIs(t, err, oi.ErrRelayNotSent)
+		var notSent *oi.RelayNotSentError
+		require.ErrorAs(t, err, &notSent)
+		require.Equal(t, "stop", notSent.Control)
 		require.Zero(t, h.flow.asks.Load())
 		require.Zero(t, h.flow.replies.Load())
 		require.Equal(t, "finished", inboxRow(t, h.flow.a, h.f.original).State)
@@ -421,6 +424,77 @@ func TestDurableSingleStopBeforeAskAndDelivery(t *testing.T) {
 		require.Zero(t, h.flow.replies.Load())
 		require.EqualValues(t, 1, h.flow.asks.Load())
 	})
+}
+
+func TestRelaySinglePreSendControlCancelsAndDeliversAtMostOneGap(t *testing.T) {
+	for _, choice := range []string{"answer", "stop"} {
+		t.Run(choice, func(t *testing.T) {
+			h := newDurableSingleHarness(t)
+			h.flow.wantReply = "无法确认本题结论"
+			h.persistControl(t, func(w *relayWindow) error {
+				w.Choice = choice
+				return nil
+			})
+			require.NoError(t, h.f.single(h.ctx, h.f.store.Relay(h.f), time.Time{}, 5*time.Minute))
+			rows, err := h.f.store.ExistingRelayTurns(h.ctx, h.in.TenantID, h.f.origin, h.f.original)
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			require.Equal(t, "cancelled", rows[0].State)
+			require.Empty(t, rows[0].QuestionID)
+			require.Zero(t, h.flow.asks.Load(), "explicit control won before native transport")
+			row := inboxRow(t, h.flow.a, h.f.original)
+			if choice == "answer" {
+				require.EqualValues(t, 1, h.flow.replies.Load())
+				require.Contains(t, row.Reply, "无法确认本题结论")
+				require.Equal(t, "delivered", row.State)
+			} else {
+				require.Zero(t, h.flow.replies.Load())
+				require.Equal(t, "finished", row.State)
+			}
+			_ = h.f.single(h.ctx, h.f.store.Relay(h.f), time.Time{}, 5*time.Minute)
+			require.Zero(t, h.flow.asks.Load())
+			if choice == "answer" {
+				require.EqualValues(t, 1, h.flow.replies.Load(), "pre-send recovery must not duplicate the gap")
+			}
+		})
+	}
+}
+
+func TestDurableSinglePreSendControlReleasesTurnAndDeliversOneGap(t *testing.T) {
+	for _, choice := range []string{"answer", "stop"} {
+		t.Run(choice, func(t *testing.T) {
+			h := newDurableSingleHarness(t)
+			h.flow.wantReply = "无法确认本题结论"
+			h.persistControl(t, func(w *relayWindow) error {
+				w.Choice = choice
+				return nil
+			})
+			h.tick(t)
+			h.waitForRunState(t, "failed")
+			rows, err := h.f.store.ExistingRelayTurns(h.ctx, h.in.TenantID, h.f.origin, h.f.original)
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			require.Equal(t, "cancelled", rows[0].State)
+			require.Empty(t, rows[0].QuestionID, "cancelled asking boundary must carry no native receipt")
+			require.Zero(t, h.flow.asks.Load())
+
+			require.NoError(t, h.grant.waitSingle(h.ctx, h.slot, h.window))
+			row := inboxRow(t, h.flow.a, h.f.original)
+			if choice == "answer" {
+				require.EqualValues(t, 1, h.flow.replies.Load())
+				require.Contains(t, row.Reply, "无法确认本题结论")
+				require.Equal(t, "delivered", row.State)
+			} else {
+				require.Zero(t, h.flow.replies.Load())
+				require.Equal(t, "finished", row.State)
+			}
+			_ = h.grant.waitSingle(h.ctx, h.slot, h.window)
+			require.Zero(t, h.flow.asks.Load())
+			if choice == "answer" {
+				require.EqualValues(t, 1, h.flow.replies.Load())
+			}
+		})
+	}
 }
 
 func TestDurableSingleExpiryPreservesCommittedResultOrDeliversOneGap(t *testing.T) {

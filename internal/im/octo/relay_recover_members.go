@@ -231,7 +231,7 @@ func (f *relayChannel) recoverMembers(ctx context.Context, plan, snapshot relayC
 			return nil
 		}
 		if control.Choice == "answer" && state == "processing" {
-			return f.deliverRecoveredAnswerGap(ctx, plan, snapshot, original)
+			return f.deliverRecoveredAnswerGap(ctx, plan, snapshot, original, control)
 		}
 	}
 	if f.in.Model == nil || (!hard.IsZero() && !time.Now().Before(hard)) || f.in.Recheck(ctx) != nil {
@@ -369,7 +369,17 @@ func (f *relayChannel) recoverMembers(ctx context.Context, plan, snapshot relayC
 // runtime. Verified replies committed before the choice are retained; missing
 // branches are reported in one bounded answer under the normal single-delivery
 // key.
-func (f *relayChannel) deliverRecoveredAnswerGap(ctx context.Context, plan, snapshot relayClaim, original string) error {
+func (f *relayChannel) deliverRecoveredAnswerGap(ctx context.Context, plan, snapshot relayClaim, original string, control relayWindow) error {
+	if control.BatchSize < 0 || control.BatchSize > int(snapshot.Seq) {
+		return errMemberReconcile
+	}
+	var frozenAllowed uint32
+	if control.BatchSize > 0 {
+		frozenAllowed = ((uint32(1) << control.BatchSize) - 1) << 1
+	}
+	if control.Ready&^(uint32(1)|frozenAllowed) != 0 {
+		return errMemberReconcile
+	}
 	o := f.origin
 	db := f.source.db.WithContext(ctx)
 	var rows []observedMember
@@ -403,6 +413,7 @@ func (f *relayChannel) deliverRecoveredAnswerGap(ctx context.Context, plan, snap
 	var selected []oi.RelayTarget
 	var usedReady []observedMember
 	used := map[string]bool{}
+	frozenTargets := map[string]bool{}
 	missingAny := false
 	addMissing := func(name string) {
 		missingAny = true
@@ -432,10 +443,17 @@ func (f *relayChannel) deliverRecoveredAnswerGap(ctx context.Context, plan, snap
 			}
 			row, found = ready[t.ID]
 		}
+		frozen := int(i) < control.BatchSize && control.Ready&(uint32(1)<<(i+1)) != 0
+		if int(i) < control.BatchSize {
+			if frozenTargets[step.TargetID] {
+				return errMemberReconcile
+			}
+			frozenTargets[step.TargetID] = true
+		}
 		// A follow-up is pinned by the digest of every preceding assignment.
 		// Without all of them, its native reply cannot be proved to belong to
 		// this exact step. Independent later steps remain recoverable.
-		usable := found && ok && t.Revision == step.Revision && (step.Seq&1 == 0 || !missingAny && cursors[t.ID] > 0)
+		usable := frozen && found && ok && t.Revision == step.Revision && (step.Seq&1 == 0 || !missingAny && cursors[t.ID] > 0)
 		if !usable {
 			addMissing(name)
 			// Preserve the pinned index so later independent steps still

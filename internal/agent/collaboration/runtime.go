@@ -1081,7 +1081,7 @@ func (r *Runtime) commitResult(ctx context.Context, w Work, result Result, err e
 		}
 		if err != nil {
 			v.State = "failed"
-			if errors.Is(err, context.DeadlineExceeded) {
+			if errors.Is(err, errRemoteDeadline) {
 				v.State = "timed_out"
 			}
 			v.Failure = issueCode(err)

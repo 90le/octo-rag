@@ -307,7 +307,7 @@ func (b *RelayBatch) execute(ctx context.Context, i int) error {
 				_ = b.store.Advance(stop, tenant, b.origin, turn.ID, "cancelled", "", 0)
 				cancelStop()
 			}
-			return context.DeadlineExceeded
+			return collaboration.RemoteDeadlineExceeded()
 		}
 		var stepCtx context.Context
 		var cancel context.CancelFunc
@@ -338,13 +338,17 @@ func (b *RelayBatch) execute(ctx context.Context, i int) error {
 			result, err := b.store.PollReplies(stepCtx, tenant, b.origin, turn.ID, b.adapter)
 			cancel()
 			if err != nil {
+				if !deadline.IsZero() && !time.Now().Before(deadline) &&
+					(errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+					return collaboration.RemoteDeadlineExceeded()
+				}
 				return err
 			}
 			if result.Status == "ready" || result.Status == "clarification" {
 				return nil
 			}
 			if result.Status == "timeout" {
-				return context.DeadlineExceeded
+				return collaboration.RemoteDeadlineExceeded()
 			}
 		default:
 			cancel()
@@ -361,7 +365,7 @@ func (b *RelayBatch) execute(ctx context.Context, i int) error {
 		case <-waitCtx.Done():
 			stopWait()
 			if !deadline.IsZero() && !time.Now().Before(deadline) {
-				return context.DeadlineExceeded
+				return collaboration.RemoteDeadlineExceeded()
 			}
 			return ctx.Err()
 		case <-time.After(delay):

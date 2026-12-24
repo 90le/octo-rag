@@ -70,30 +70,45 @@ func (f *relayChannel) checkRelayStopControl(ctx context.Context) error {
 	if err != nil || !present || w.Choice != "stop" {
 		return err
 	}
+	f.finishRelayStopNoReply(ctx)
+	return context.Canceled
+}
+
+func (f *relayChannel) finishRelayStopNoReply(ctx context.Context) {
 	done, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	f.source.finishNoReply(done, f.msg)
-	return context.Canceled
 }
 
 // checkRelayAskControl runs before every external question. Stop is terminal;
 // early-answer/closed windows may still deliver their recorded gap or result,
 // but must never dispatch another question.
 func (f *relayChannel) checkRelayAskControl(ctx context.Context) error {
-	w, state, present, err := f.persistedRelayControl(ctx)
-	if err != nil || !present {
-		return err
-	}
-	if w.Choice == "stop" {
-		return f.checkRelayStopControl(ctx)
-	}
-	if state != "processing" {
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	w, state, present, err := f.persistedRelayControl(readCtx)
+	if err != nil {
 		return oi.ErrRelayDenied
 	}
-	if w.Choice == "answer" || w.Closed {
-		return context.Canceled
+	if present {
+		if w.Choice == "stop" {
+			f.finishRelayStopNoReply(ctx)
+			return oi.NewRelayNotSent("stop")
+		}
+		if w.Choice == "answer" {
+			if state != "processing" {
+				return oi.ErrRelayDenied
+			}
+			return oi.NewRelayNotSent("answer")
+		}
+		if state != "processing" || w.Closed {
+			return oi.ErrRelayDenied
+		}
 	}
-	if !w.PerRequest && !time.Now().Before(w.HardBy) {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if present && !w.PerRequest && !time.Now().Before(w.HardBy) {
 		return oi.ErrRelayDenied
 	}
 	return nil
@@ -498,6 +513,9 @@ func (f *relayChannel) checkRelayContinuation(ctx context.Context) error {
 type waitingBatchChannel struct{ *relayChannel }
 
 func (f waitingBatchChannel) AskRelayProduct(ctx context.Context, t oi.RelayTarget, child, key, text string) (string, error) {
+	if err := f.checkRelayAskControl(ctx); err != nil {
+		return "", err
+	}
 	if err := f.checkRelayContinuation(ctx); err != nil {
 		return "", err
 	}

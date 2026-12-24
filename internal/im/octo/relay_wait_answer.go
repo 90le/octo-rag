@@ -136,6 +136,30 @@ func (f *relayChannel) finishRelayGap(ctx context.Context, window relayWindow, t
 	return store.RelayGapAnswer(ctx, f.in.TenantID, f.origin, f.original)
 }
 
+// finishRelayNotSent is the owner-side terminal path after an adapter proved
+// that an explicit stop or answer won before native transport I/O. Stop closes
+// without a reply; answer emits the normal single gap under its delivery key.
+func (f *relayChannel) finishRelayNotSent(ctx context.Context) error {
+	window, state, present, err := f.persistedRelayControl(ctx)
+	if err != nil || !present {
+		return oi.ErrRelayDenied
+	}
+	switch window.Choice {
+	case "stop":
+		if state == "processing" {
+			f.finishRelayStopNoReply(ctx)
+		}
+		if state == "processing" || state == "finished" {
+			return nil
+		}
+	case "answer":
+		if state == "processing" {
+			return f.deliverSingleOutcome(ctx, window, "")
+		}
+	}
+	return oi.ErrRelayDenied
+}
+
 func (f *relayChannel) intentFor(t oi.RelayTarget) string {
 	for _, part := range f.in.Assignments {
 		if part.Target == t {

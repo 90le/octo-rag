@@ -426,10 +426,10 @@ func (s *RelayStore) lookup(ctx context.Context, tenant uint64, origin RelayOrig
 // Unknown outcomes block reuse. Cancelling an unacknowledged send is not proof
 // that it did not occur. There is no transition out of unknown or delivered.
 func (s *RelayStore) Advance(ctx context.Context, tenant uint64, origin RelayOrigin, id, next, ref string, seq uint32) error {
-	return s.advanceRelay(ctx, tenant, origin, id, next, ref, seq, "")
+	return s.advanceRelay(ctx, tenant, origin, id, next, ref, seq, "", false)
 }
 
-func (s *RelayStore) advanceRelay(ctx context.Context, tenant uint64, origin RelayOrigin, id, next, ref string, seq uint32, event string) error {
+func (s *RelayStore) advanceRelay(ctx context.Context, tenant uint64, origin RelayOrigin, id, next, ref string, seq uint32, event string, provenNotSent bool) error {
 	row, thread, err := s.lookup(ctx, tenant, origin, id)
 	if err != nil {
 		return err
@@ -465,6 +465,7 @@ func (s *RelayStore) advanceRelay(ctx context.Context, tenant uint64, origin Rel
 	case row.State == "delivering" && next == "delivered" && validID(ref):
 		updates["receipt_id"] = ref
 	case (row.State == "asking" || row.State == "delivering") && next == "unknown":
+	case row.State == "asking" && next == "cancelled" && provenNotSent:
 	case (row.State == "pending" || row.State == "ready" || row.State == "waiting") && next == "cancelled":
 	default:
 		return ErrRelayDenied

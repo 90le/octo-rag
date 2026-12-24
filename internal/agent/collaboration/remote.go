@@ -91,6 +91,21 @@ func expireRemoteRequest(g *Group, m *Member, v *Run) {
 		"remote request reached its time limit; outcome requires reconciliation")
 }
 
+var errRemoteDeadline = errors.New("remote request reached its confirmed deadline")
+
+type remoteDeadlineError struct{}
+
+func (remoteDeadlineError) Error() string { return errRemoteDeadline.Error() }
+
+func (remoteDeadlineError) Unwrap() []error {
+	return []error{errRemoteDeadline, context.DeadlineExceeded}
+}
+
+// RemoteDeadlineExceeded marks a timeout proven by a persisted third-party
+// request deadline. It is distinct from an ordinary local model, provider or
+// tool timeout and may be classified as a timed-out delegation.
+func RemoteDeadlineExceeded() error { return remoteDeadlineError{} }
+
 func applyDispatch(g *Group, m *Member, v *Run, result Result, err error, now time.Time) error {
 	if v.CancelRequested || g.Status != "active" || !validRemotePlan(g, v) {
 		status := "interrupted"

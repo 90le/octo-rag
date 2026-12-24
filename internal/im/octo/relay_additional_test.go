@@ -172,6 +172,7 @@ func TestLeadReconcileCollectedMembers(t *testing.T) {
 				w.Owner = "unbound:" + relayKey(in.SessionID, in.Message.MessageID)
 				w.Plan = plan.Child
 				w.Ready = 2
+				w.BatchSize = 2
 				require.True(t, w.choose(time.Now(), mode))
 				w.Closed = mode == "answer"
 				data, e := json.Marshal(w)
@@ -226,89 +227,106 @@ func TestLeadReconcileCollectedMembers(t *testing.T) {
 	}
 }
 
-func TestRecoveredAnswerKeepsIndependentVerifiedMemberAfterGap(t *testing.T) {
-	f := newRelayFlow(t)
-	f.additionalFlow = true
-	f.activate(t, "Example", "expert_bot")
-	f.activate(t, "Sample", "second_bot")
-	in := f.question(t, "42", "alice", "分别说明两个平台的用法")
-	var cards []im.ProductCapability
-	in.Discover = func(c []im.ProductCapability) { cards = c }
-	_, err := f.run(t, in)
-	require.NoError(t, err)
-	require.Len(t, cards, 2)
-	if cards[0].Target.BotUID != "expert_bot" {
-		cards[0], cards[1] = cards[1], cards[0]
-	}
-	replay := in
-	replay.Discover = func([]im.ProductCapability) { t.Fatal("recovered turns must not rediscover") }
-	in.Discover = nil
-	in.Assignments = []im.ProductAssignment{{Target: cards[0].Target, Question: "Example 如何配置"}}
-	in.Review = func(_ context.Context, _ string) (string, error) {
-		extra := in
-		extra.PriorTargets = in.Assignments
-		extra.Review, extra.Reply, extra.Discover = nil, nil, nil
-		extra.Collect = func(string) error { return nil }
-		extra.Assignments = []im.ProductAssignment{{Target: cards[1].Target, Question: "Sample 使用步骤"}}
-		_, e := f.run(t, extra)
-		require.NoError(t, e)
-		return "", oi.ErrRelayDenied
-	}
-	_, err = f.run(t, in)
-	require.Error(t, err)
-	require.EqualValues(t, 2, f.asks.Load())
+func TestRecoveredAnswerUsesFrozenReadyMask(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		readyMask uint32
+		states    [2]string
+		want      string
+		notWant   string
+	}{
+		{"verified_member_kept_after_gap", 4, [2]string{"waiting", "ready"}, "第二份资料", ""},
+		{"late_ready_member_excluded", 2, [2]string{"ready", "ready"}, "参考设置说明", "第二份资料"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRelayFlow(t)
+			f.additionalFlow = true
+			f.activate(t, "Example", "expert_bot")
+			f.activate(t, "Sample", "second_bot")
+			in := f.question(t, "42", "alice", "分别说明两个平台的用法")
+			var cards []im.ProductCapability
+			in.Discover = func(c []im.ProductCapability) { cards = c }
+			_, err := f.run(t, in)
+			require.NoError(t, err)
+			require.Len(t, cards, 2)
+			if cards[0].Target.BotUID != "expert_bot" {
+				cards[0], cards[1] = cards[1], cards[0]
+			}
+			replay := in
+			replay.Discover = func([]im.ProductCapability) { t.Fatal("recovered turns must not rediscover") }
+			in.Discover = nil
+			in.Assignments = []im.ProductAssignment{{Target: cards[0].Target, Question: "Example 如何配置"}}
+			in.Review = func(_ context.Context, _ string) (string, error) {
+				extra := in
+				extra.PriorTargets = in.Assignments
+				extra.Review, extra.Reply, extra.Discover = nil, nil, nil
+				extra.Collect = func(string) error { return nil }
+				extra.Assignments = []im.ProductAssignment{{Target: cards[1].Target, Question: "Sample 使用步骤"}}
+				_, e := f.run(t, extra)
+				require.NoError(t, e)
+				return "", oi.ErrRelayDenied
+			}
+			_, err = f.run(t, in)
+			require.Error(t, err)
+			require.EqualValues(t, 2, f.asks.Load())
 
-	db := f.a.db
-	var turns []struct {
-		oi.RelayTurn
-		TargetID string
-	}
-	require.NoError(t, db.Table("octo_relay_turns AS r").Select("r.*,h.target_id").
-		Joins("JOIN octo_relay_threads AS h ON h.tenant_id=r.tenant_id AND h.id=r.thread_id").
-		Where("r.tenant_id=? AND r.original_id=?", in.TenantID, in.Message.MessageID).Find(&turns).Error)
-	require.Len(t, turns, 2)
-	for _, turn := range turns {
-		require.NotEmpty(t, turn.QuestionID)
-		require.NotEmpty(t, turn.AnswerRef)
-		require.NotZero(t, turn.CursorSeq)
-		state := "waiting"
-		if turn.TargetID == cards[1].Target.ID {
-			state = "ready"
-		}
-		require.NoError(t, db.Model(&oi.RelayTurn{}).Where("tenant_id=? AND id=?", in.TenantID, turn.ID).Update("state", state).Error)
-	}
+			db := f.a.db
+			var turns []struct {
+				oi.RelayTurn
+				TargetID string
+			}
+			require.NoError(t, db.Table("octo_relay_turns AS r").Select("r.*,h.target_id").
+				Joins("JOIN octo_relay_threads AS h ON h.tenant_id=r.tenant_id AND h.id=r.thread_id").
+				Where("r.tenant_id=? AND r.original_id=?", in.TenantID, in.Message.MessageID).Find(&turns).Error)
+			require.Len(t, turns, 2)
+			for _, turn := range turns {
+				require.NotEmpty(t, turn.QuestionID)
+				require.NotEmpty(t, turn.AnswerRef)
+				require.NotZero(t, turn.CursorSeq)
+				state := tc.states[0]
+				if turn.TargetID == cards[1].Target.ID {
+					state = tc.states[1]
+				}
+				require.NoError(t, db.Model(&oi.RelayTurn{}).Where("tenant_id=? AND id=?", in.TenantID, turn.ID).Update("state", state).Error)
+			}
 
-	row := inboxRow(t, f.a, in.Message.MessageID)
-	var source im.IncomingMessage
-	require.NoError(t, json.Unmarshal([]byte(row.Input), &source))
-	plan, e := f.a.relayPlan(t.Context(), in.Message.MessageID)
-	require.NoError(t, e)
-	w, e := relayWindowLimits(time.Now().Add(-70 * time.Second))
-	require.NoError(t, e)
-	w.Owner = "unbound:" + relayKey(in.SessionID, in.Message.MessageID)
-	w.Plan = plan.Child
-	w.PerRequest = true
-	w.Closed = true
-	w.Choice = "answer"
-	w.Ready = 2
-	data, e := json.Marshal(w)
-	require.NoError(t, e)
-	source.Extra[relayWindowKey] = string(data)
-	data, e = json.Marshal(source)
-	require.NoError(t, e)
-	require.NoError(t, f.a.inboxQuery(t.Context(), in.Message.MessageID).UpdateColumn("input", string(data)).Error)
+			row := inboxRow(t, f.a, in.Message.MessageID)
+			var source im.IncomingMessage
+			require.NoError(t, json.Unmarshal([]byte(row.Input), &source))
+			plan, e := f.a.relayPlan(t.Context(), in.Message.MessageID)
+			require.NoError(t, e)
+			w, e := relayWindowLimits(time.Now().Add(-70 * time.Second))
+			require.NoError(t, e)
+			w.Owner = "unbound:" + relayKey(in.SessionID, in.Message.MessageID)
+			w.Plan = plan.Child
+			w.PerRequest = true
+			w.Closed = true
+			w.Choice = "answer"
+			w.BatchSize = 2
+			w.Ready = tc.readyMask
+			data, e := json.Marshal(w)
+			require.NoError(t, e)
+			source.Extra[relayWindowKey] = string(data)
+			data, e = json.Marshal(source)
+			require.NoError(t, e)
+			require.NoError(t, f.a.inboxQuery(t.Context(), in.Message.MessageID).UpdateColumn("input", string(data)).Error)
 
-	f.wantReply = "第二份资料"
-	handled, err := f.run(t, replay)
-	require.True(t, handled)
-	require.NoError(t, err)
-	require.EqualValues(t, 1, f.replies.Load())
-	reply := inboxRow(t, f.a, in.Message.MessageID).Reply
-	require.Contains(t, reply, "第二份资料")
-	require.Contains(t, reply, "未取得可核实答复")
-	_, _ = f.run(t, replay)
-	require.EqualValues(t, 1, f.replies.Load(), "recovered answer must deliver exactly once")
-	require.EqualValues(t, 2, f.asks.Load(), "recovered answer must not re-ask")
+			f.wantReply = tc.want
+			handled, err := f.run(t, replay)
+			require.True(t, handled)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, f.replies.Load())
+			reply := inboxRow(t, f.a, in.Message.MessageID).Reply
+			require.Contains(t, reply, tc.want)
+			require.Contains(t, reply, "未取得可核实答复")
+			if tc.notWant != "" {
+				require.NotContains(t, reply, tc.notWant)
+			}
+			_, _ = f.run(t, replay)
+			require.EqualValues(t, 1, f.replies.Load(), "recovered answer must deliver exactly once")
+			require.EqualValues(t, 2, f.asks.Load(), "recovered answer must not re-ask")
+		})
+	}
 }
 
 func TestPinnedExternalBudgetCompatibility(t *testing.T) {

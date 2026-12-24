@@ -177,7 +177,7 @@ func (s *RelayStore) PollReplies(ctx context.Context, tenant uint64, origin Rela
 		case digest != initial:
 			event = "supplemented"
 		}
-		if err := s.advanceRelay(ctx, tenant, origin, id, "ready", digest, through, event); err != nil {
+		if err := s.advanceRelay(ctx, tenant, origin, id, "ready", digest, through, event, false); err != nil {
 			return RelayReplyResult{}, err
 		}
 	} else if row.AnswerRef != digest {
