@@ -434,6 +434,7 @@ export default {
       pauseImpact: '暂停后将停止新转询和后续回复。已发出的提问无法撤回。再次启用前需要重新预检。',
       activated: '已启用转询，未发送测试消息。',
       paused: '已暂停全部来源的转询。',
+      pending_delivery: '还有投递尚未确认，暂时无法启用。请在运行记录中核对投递结果，避免重复发送。',
       source_unavailable: '每个来源须有唯一启用的 Octo 渠道，并核验 Bot 和智能体。',
       admin_required: '请使用当前工作区的管理员身份预检。',
       invalidList: '请检查重复、过长或相互矛盾的条目。',

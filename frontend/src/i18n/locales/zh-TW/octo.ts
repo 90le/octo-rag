@@ -434,6 +434,7 @@ export default {
       pauseImpact: '暫停後將停止新轉詢和後續回覆。已送出的提問無法收回。再次啟用前需要重新預檢。',
       activated: '已啟用轉詢，未傳送測試訊息。',
       paused: '已暫停全部來源的轉詢。',
+      pending_delivery: '尚有投遞未確認，暫時無法啟用。請在執行記錄中核對投遞結果，避免重複傳送。',
       source_unavailable: '每個來源須有唯一啟用的 Octo 渠道，並核對 Bot 和智慧體。',
       admin_required: '請以目前工作區的管理員身分預檢。',
       invalidList: '請檢查重複、過長或互相矛盾的項目。',

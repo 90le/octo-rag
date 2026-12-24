@@ -56,7 +56,7 @@ export interface RelayMembership {
   delegation: 'not_checked'
   delivery: 'not_checked'
   affected_scopes?: { id: string; display_name: string }[]
-  blocked_reason?: 'local_only' | 'source_unavailable' | 'admin_required' | 'audience_unverified'
+  blocked_reason?: 'local_only' | 'source_unavailable' | 'admin_required' | 'audience_unverified' | 'pending_delivery'
   effective_audience_policy?: 'strict' | 'group'
   confirmation_token?: string
   expires_at?: number
