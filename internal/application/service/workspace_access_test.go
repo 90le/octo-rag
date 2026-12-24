@@ -130,6 +130,7 @@ func TestWorkspaceAccessLiveIdentity(t *testing.T) {
 	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
 
 	require.NoError(t, db.Model(&types.Session{}).Create(map[string]any{"id": "im-session", "tenant_id": 7, "created_at": time.Now().UTC(), "sandbox_config_id": "cfg", "owner_auth_source": types.AuthSourceIM}).Error)
+	require.NoError(t, db.AutoMigrate(&imWorkspaceMapping{}))
 	im := types.WithSessionID(types.WithPrincipalAuthSource(types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalIMUser, ID: "7:channel:octo:employee"}), types.AuthSourceIM), "im-session")
 	im = context.WithValue(im, types.UserIDContextKey, "system-7")
 	im = context.WithValue(im, types.TenantRoleContextKey, types.TenantRoleViewer)
@@ -144,13 +145,22 @@ func TestWorkspaceAccessLiveIdentity(t *testing.T) {
 			return nil
 		},
 	})
+	stable := workspaceDigest([]byte("native-owner"))
 	native := types.IMWorkspaceIdentity{
 		TenantID: 7, Subject: "employee", ConnectionID: "channel", SessionID: "im-session", AgentID: "agent",
-		MappingID: "mapping", AccountID: "account", BotGeneration: "v1", ConversationKind: "subchannel", ConversationID: "group", SubchannelID: "thread", ScopeID: "scope", Revision: "v1", Delivery: true,
-		StableIdentity: "stable-owner-generation",
+		MappingID: "mapping", AccountID: "account", BotGeneration: "v1", ConversationKind: "subchannel", ConversationID: "group", SubchannelID: "thread", ScopeID: "scope", Revision: stable, Delivery: true,
+		StableIdentity: stable,
 	}
 	current := types.WithIMWorkspaceIdentity(im, native)
-	worker, group, err := OpenWorkspaceProject(current, db, files, "project", nil, admit)
+	metadata, err := json.Marshal(map[string]string{"version": "2", "stable_identity": stable, "execution_scope": workspaceDigest([]byte("scope"))})
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&imWorkspaceMapping{
+		ID: "mapping", Platform: "octo", UserID: "employee", ChatID: "group____thread", ThreadID: "thread",
+		SessionID: "im-session", TenantID: 7, AgentID: "agent", IMChannelID: "channel", Status: "active", Metadata: types.JSON(metadata),
+	}).Error)
+	_, _, err = OpenWorkspaceProject(current, db, files, "prj_"+workspaceDigest([]byte("forged")), nil, admit)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable, "IM callers cannot submit an arbitrary project ID")
+	worker, group, err := EnsureIMWorkspaceProject(current, db, files, nil, admit)
 	require.NoError(t, err)
 	_, err = worker.permit(current, db, group, "commit", nil)
 	require.NoError(t, err)
@@ -160,7 +170,7 @@ func TestWorkspaceAccessLiveIdentity(t *testing.T) {
 	reopenedIdentity := native
 	reopenedIdentity.Revision = "mutable-revision"
 	reopenedCtx := types.WithIMWorkspaceIdentity(types.WithIMKnowledgeScope(im, []string{"another-open-library"}), reopenedIdentity)
-	_, reopened, err := OpenWorkspaceProject(reopenedCtx, db, files, "project", nil, admit)
+	_, reopened, err := OpenIMWorkspaceProject(reopenedCtx, db, files, nil, admit)
 	require.NoError(t, err)
 	require.Equal(t, group.Generation, reopened.Generation)
 	for _, mutate := range []func(*types.IMWorkspaceIdentity){

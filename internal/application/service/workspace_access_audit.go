@@ -13,14 +13,23 @@ import (
 // logical file ID. A clean rebuild uses a separate authorized baseline.
 func retainsWorkspaceOrigins(base *WorkspaceManifest, next WorkspaceCommit) bool {
 	origins := map[types.KnowledgeOriginalRef]bool{}
+	references := map[types.WorkspaceSourceRef]bool{}
 	for _, file := range next.Files {
 		for _, source := range file.Sources {
 			origins[source] = true
+		}
+		for _, ref := range file.SourceRefs {
+			references[ref] = true
 		}
 	}
 	for _, file := range base.Files {
 		for _, source := range file.Sources {
 			if !origins[source] {
+				return false
+			}
+		}
+		for _, ref := range file.SourceRefs {
+			if !references[ref] {
 				return false
 			}
 		}
