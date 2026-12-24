@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -110,7 +111,15 @@ func exerciseWorkspaceRuntime(t *testing.T, channel string) {
 			require.True(t, chosen.ManagedSelected)
 			require.Equal(t, "cfg", chosen.ConfigID)
 		}
-		ctx = types.WithIMWorkspaceIdentity(ctx, types.IMWorkspaceIdentity{TenantID: 7, Subject: "employee", ConnectionID: "channel", SessionID: "im-session", AgentID: "agent", MappingID: "mapping", AccountID: "account", BotGeneration: "v1", ConversationKind: "subchannel", ConversationID: "group", SubchannelID: "thread", ScopeID: "scope", Revision: "v1", Delivery: true})
+		stable := workspaceDigest([]byte("compatibility-owner"))
+		require.NoError(t, db.AutoMigrate(&imWorkspaceMapping{}))
+		metadata, metadataErr := json.Marshal(map[string]string{"version": "2", "stable_identity": stable})
+		require.NoError(t, metadataErr)
+		require.NoError(t, db.Create(&imWorkspaceMapping{
+			ID: "mapping", Platform: "octo", UserID: "employee", ChatID: "group____thread", ThreadID: "thread",
+			SessionID: "im-session", TenantID: 7, AgentID: "agent", IMChannelID: "channel", Status: "active", Metadata: types.JSON(metadata),
+		}).Error)
+		ctx = types.WithIMWorkspaceIdentity(ctx, types.IMWorkspaceIdentity{TenantID: 7, Subject: "employee", ConnectionID: "channel", SessionID: "im-session", AgentID: "agent", MappingID: "mapping", AccountID: "account", BotGeneration: "v1", ConversationKind: "subchannel", ConversationID: "group", SubchannelID: "thread", ScopeID: "scope", Revision: stable, StableIdentity: stable, Delivery: true})
 	}
 	age := time.Duration(0)
 	skills.WithSkillRuntimeObservation(func(context.Context, skillruntime.Environment, string, string) (string, map[string]string, *skillruntime.Evidence) {
@@ -120,7 +129,13 @@ func exerciseWorkspaceRuntime(t *testing.T, channel string) {
 	fs := filesvc.NewLocalFileService(root, "")
 	resources := NewResourceCatalog(repository.NewResourceRepository(db))
 	files := filesvc.NewResourceCatalogFileService(fs, resources)
-	store, scope, err := OpenWorkspaceProject(ctx, db, files, "project", nil, admit)
+	var store *WorkspaceManifestStore
+	var scope WorkspaceScope
+	if channel == "web" {
+		store, scope, err = OpenWorkspaceProject(ctx, db, files, "project", nil, admit)
+	} else {
+		store, scope, err = EnsureIMWorkspaceProject(ctx, db, files, nil, admit)
+	}
 	require.NoError(t, err)
 	runtime := NewWorkspaceRuntime(installed.ID, catalog.BundleSHA256, template, env)
 	req := workspaceRequest("", 16)

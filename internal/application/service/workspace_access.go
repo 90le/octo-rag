@@ -37,7 +37,8 @@ type workspaceActor struct {
 }
 
 // OpenWorkspaceProject is the service entry for channel adapters. projectID
-// selects a project within a live, server-derived scope. It never grants access.
+// must already be server-resolved. IM adapters must use OpenIMWorkspaceProject
+// so a caller cannot submit an arbitrary project ID.
 func OpenWorkspaceProject(ctx context.Context, db *gorm.DB, files interfaces.FileService, projectID string,
 	shares access.SharedAgentFileLookup, admit WorkspaceAdmission,
 ) (*WorkspaceManifestStore, WorkspaceScope, error) {
@@ -46,7 +47,16 @@ func OpenWorkspaceProject(ctx context.Context, db *gorm.DB, files interfaces.Fil
 	}
 	a := workspaceAccess{shares: shares, admit: admit}
 	actor, err := a.actor(ctx, db.WithContext(ctx), projectID)
-	if err != nil {
+	if err != nil || actor.scope.Channel == "im" {
+		return nil, WorkspaceScope{}, ErrWorkspaceUnavailable
+	}
+	return a.openActor(ctx, db, files, projectID, actor)
+}
+
+func (a workspaceAccess) openActor(ctx context.Context, db *gorm.DB, files interfaces.FileService,
+	projectID string, actor workspaceActor,
+) (*WorkspaceManifestStore, WorkspaceScope, error) {
+	if db == nil || files == nil || a.admit == nil || !workspaceID(projectID) || actor.scope.ProjectID != projectID {
 		return nil, WorkspaceScope{}, ErrWorkspaceUnavailable
 	}
 	authorize := func(call context.Context, tx *gorm.DB, scope WorkspaceScope, action string, m *WorkspaceManifest) (WorkspaceDecision, error) {
@@ -57,7 +67,7 @@ func OpenWorkspaceProject(ctx context.Context, db *gorm.DB, files interfaces.Fil
 	}
 	store := newWorkspaceManifestStore(db, files, authorize)
 	store.audit = true
-	if _, err = store.permit(ctx, db.WithContext(ctx), actor.scope, "read", nil); err != nil {
+	if _, err := store.permit(ctx, db.WithContext(ctx), actor.scope, "read", nil); err != nil {
 		store.recordAccess(ctx, actor.scope, "open", err)
 		return nil, WorkspaceScope{}, ErrWorkspaceUnavailable
 	}
@@ -241,6 +251,7 @@ func (a workspaceAccess) check(ctx context.Context, tx *gorm.DB, scope Workspace
 		}
 	}
 	seen := map[types.KnowledgeOriginalRef]bool{}
+	seenRefs := map[types.WorkspaceSourceRef]bool{}
 	for _, file := range m.Files {
 		for _, src := range file.Sources {
 			if seen[src] {
@@ -251,8 +262,26 @@ func (a workspaceAccess) check(ctx context.Context, tx *gorm.DB, scope Workspace
 				return deny, ErrWorkspaceUnavailable
 			}
 		}
+		for _, src := range file.SourceRefs {
+			if seenRefs[src] {
+				continue
+			}
+			seenRefs[src] = true
+			if !current.allowsSourceKB(ctx, src.KnowledgeBaseID) || VerifyWorkspaceSource(ctx, tx, scope, src) != nil {
+				return deny, ErrWorkspaceUnavailable
+			}
+		}
 	}
 	return decision, nil
+}
+
+func (a workspaceActor) allowsSourceKB(ctx context.Context, knowledgeBaseID string) bool {
+	if a.scope.Channel == "im" {
+		return types.HasIMKnowledgeScope(ctx) && types.IMKnowledgeScopeAllows(ctx, knowledgeBaseID)
+	}
+	return a.pin.TenantID == a.scope.TenantID &&
+		(a.agent.Config.KBSelectionMode == "all" ||
+			a.agent.Config.KBSelectionMode == "selected" && slices.Contains(a.agent.Config.KnowledgeBases, knowledgeBaseID))
 }
 
 func (a workspaceActor) allowsSource(ctx context.Context, tx *gorm.DB, ref types.KnowledgeOriginalRef) bool {
