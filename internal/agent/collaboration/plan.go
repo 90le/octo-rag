@@ -613,11 +613,7 @@ func clipJSONText(s string, maxContentBytes int) (string, bool) {
 		return "", true
 	}
 	const suffix = "\n[truncated]"
-	suffixCost := jsonTextContentBytes(suffix)
-	useSuffix := maxContentBytes > suffixCost
-	if !useSuffix {
-		suffixCost = 0
-	}
+	useSuffix := maxContentBytes > jsonTextContentBytes(suffix)
 	runes := []rune(s)
 	lo, hi := 0, len(runes)
 	for lo < hi {
