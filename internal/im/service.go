@@ -929,6 +929,17 @@ func collectIMKnowledgeReferences(dst *[]*types.SearchResult, refs interface{}) 
 	}
 }
 
+func imHasKnowledgeReferences(refs interface{}) bool {
+	switch v := refs.(type) {
+	case []*types.SearchResult:
+		return len(v) > 0
+	case []interface{}:
+		return len(v) > 0
+	default:
+		return false
+	}
+}
+
 func sanitizeIMAgentSteps(raw interface{}) types.AgentSteps {
 	switch steps := raw.(type) {
 	case []types.AgentStep:
@@ -2419,7 +2430,10 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 			}
 		}
 	}
-	ctx = event.WithCompletionEvidence(ctx)
+	ctx = event.EnsureCompletionEvidence(ctx)
+	if imRunMayCarryEvidence(req, ctx) {
+		ctx = event.RequireCompletionEvidence(ctx)
+	}
 	ctx, _ = ensureIMCompletionState(ctx)
 	if req.octoBinding != nil {
 		ctx = withTurnAssistantBinding(ctx, req.octoBinding)
@@ -2439,6 +2453,9 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 	if s.handleProductRelay(ctx, req) {
 		return
 	}
+	if len(req.productCapabilities) > 0 {
+		ctx = event.RequireCompletionEvidence(ctx)
+	}
 	if req.octoBinding != nil && req.scope != nil && req.scope.AllowFileDelivery {
 		ctx = context.WithValue(ctx, outputBindingKey{}, req.octoBinding)
 		ctx = context.WithValue(ctx, textOutputKey{}, &textOutputStage{})
@@ -2456,6 +2473,9 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 	admit := func(files ...types.MessageAttachment) bool {
 		var admissionErr error
 		ctx, team, admissionErr = s.beginOctoTeam(ctx, req, kbIDs, files...)
+		if admissionErr == nil && team != nil {
+			ctx = event.RequireCompletionEvidence(ctx)
+		}
 		if admissionErr != nil {
 			logger.Warnf(ctx, "[IM] Collaboration was not admitted")
 		}
@@ -3350,6 +3370,22 @@ func imQAContext(ctx context.Context, agent bool) (context.Context, context.Canc
 	return context.WithTimeout(ctx, imQuickQATimeout)
 }
 
+// imRunMayCarryEvidence arms the explicit fail-closed delivery boundary only
+// for executions that can carry knowledge or team evidence. Ordinary quick-QA
+// turns keep the legacy safe plain fallback when FinalizeStream fails.
+func imRunMayCarryEvidence(req *qaRequest, ctx context.Context) bool {
+	if req == nil {
+		return false
+	}
+	if req.agent != nil && req.agent.IsAgentMode() {
+		return true
+	}
+	if req.teamFollowup != nil || req.teamNotice != "" || len(req.productCapabilities) > 0 {
+		return true
+	}
+	return types.ChannelCollaborationFromContext(ctx) != nil
+}
+
 func authorizeIMSources(ctx context.Context) error {
 	if event.CheckCompletionEvidence(ctx) != nil {
 		return ErrScopeDenied
@@ -3540,10 +3576,13 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 		return nil
 	})
 
-	eventBus.On(event.EventAgentReferences, func(_ context.Context, evt event.Event) error {
+	eventBus.On(event.EventAgentReferences, func(ctx context.Context, evt event.Event) error {
 		data, ok := evt.Data.(event.AgentReferencesData)
 		if !ok {
 			return nil
+		}
+		if imHasKnowledgeReferences(data.References) {
+			event.RequireCompletionEvidence(ctx)
 		}
 		bufMu.Lock()
 		if assistantMsg != nil {
@@ -4116,6 +4155,9 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 		data, ok := evt.Data.(event.AgentReferencesData)
 		if !ok {
 			return nil
+		}
+		if imHasKnowledgeReferences(data.References) {
+			event.RequireCompletionEvidence(ctx)
 		}
 		answerMu.Lock()
 		refs := []*types.SearchResult(assistantMsg.KnowledgeReferences)

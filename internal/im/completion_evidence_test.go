@@ -370,6 +370,56 @@ func TestIMCompletionEvidenceUnknownFinalizeFailsClosedBeforeVerifierBind(t *tes
 	}
 }
 
+func TestIMExecuteQARequestQuickQAFinalizeFailureFallsBack(t *testing.T) {
+	for _, mode := range []string{"full", "stream"} {
+		t.Run(mode, func(t *testing.T) {
+			service, adapter, _, _ := newFullOutputHarness("普通结果")
+			adapter.finalizeErr = errors.New("update failed")
+			ctx, cancel := context.WithCancel(context.Background())
+			service.executeQARequest(&qaRequest{
+				ctx: ctx, cancel: cancel,
+				msg:     &IncomingMessage{Platform: PlatformFeishu, UserID: "user", Content: "问题"},
+				session: &types.Session{ID: "quick-fallback"},
+				adapter: adapter, channel: &IMChannel{OutputMode: mode}, userKey: "user",
+			})
+			require.Equal(t, 1, adapter.plainReplies)
+			require.Equal(t, "普通结果", adapter.plainContent)
+		})
+	}
+}
+
+func TestIMExecuteQARequestAgentFinalizeFailureFailsClosedBeforeBind(t *testing.T) {
+	service, adapter, _, order := newFullOutputHarness("")
+	adapter.finalizeErr = errors.New("timed out after request write")
+	service.sessionService = &exitSessionService{
+		run: func(ctx context.Context, bus *event.EventBus) error {
+			if err := bus.Emit(ctx, event.Event{
+				Type: event.EventAgentFinalAnswer,
+				Data: event.AgentFinalAnswerData{Content: "未确认", Done: true},
+			}); err != nil {
+				return err
+			}
+			return bus.EmitAndWait(ctx, event.Event{
+				Type: event.EventAgentComplete,
+				Data: event.AgentCompleteData{FinalAnswer: "未确认"},
+			})
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	agent := &types.CustomAgent{Config: types.CustomAgentConfig{AgentMode: types.AgentModeSmartReasoning}}
+	service.executeQARequest(&qaRequest{
+		ctx: ctx, cancel: cancel, agent: agent,
+		msg:     &IncomingMessage{Platform: PlatformFeishu, UserID: "user", Content: "问题"},
+		session: &types.Session{ID: "agent-pending"}, adapter: adapter,
+		channel: &IMChannel{OutputMode: "full"}, userKey: "user",
+	})
+	require.Zero(t, adapter.plainReplies)
+	for _, step := range order.snapshot() {
+		require.NotEqual(t, "end", step)
+		require.NotEqual(t, "plain-reply", step)
+	}
+}
+
 func TestIMCompletionEvidenceRevokedAfterPersistenceWithholdsAnswer(t *testing.T) {
 	var checks atomic.Int32
 	service, adapter, _, _ := newFullOutputHarness("")

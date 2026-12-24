@@ -33,6 +33,20 @@ func EnsureCompletionEvidence(ctx context.Context) context.Context {
 	return ctx
 }
 
+// RequireCompletionEvidence upgrades an existing guard, or opens a new one, to
+// an explicit fail-closed delivery boundary. It never clears a bound verifier
+// or a prior denial.
+func RequireCompletionEvidence(ctx context.Context) context.Context {
+	state, _ := ctx.Value(completionKey{}).(*completionEvidence)
+	if state == nil {
+		return WithCompletionEvidence(ctx)
+	}
+	state.mu.Lock()
+	state.explicit = true
+	state.mu.Unlock()
+	return ctx
+}
+
 // BindCompletionEvidence captures only the in-process verifier, never a model
 // claim. A missing required verifier or second proof fails closed.
 func BindCompletionEvidence(ctx context.Context, data AgentCompleteData) {
