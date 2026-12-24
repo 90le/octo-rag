@@ -320,7 +320,7 @@ func TestIMSandboxBarrierProjectStartIsExclusive(t *testing.T) {
 	done()
 
 	require.NoError(t, b.BindProjectSandbox("container", verify))
-	track, done, starter, err = b.BeginProjectWriteStart(context.Background())
+	_, done, starter, err = b.BeginProjectWriteStart(context.Background())
 	require.NoError(t, err)
 	require.False(t, starter, "a bound project write must require the running container")
 	done()
