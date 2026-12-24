@@ -215,6 +215,9 @@ func (r *Runtime) SpawnBatchWithReceipts(ctx context.Context, s Scope, requests 
 			}
 			req.ExplicitPlan = explicit
 			existing := g.lookupPlanStepForSpawn(req)
+			if existing != nil && req.StepID != "" && existing.ID == req.StepID && existing.Name != req.Name && existing.Key != req.Key {
+				return ErrConflict
+			}
 			stepID := ""
 			if existing != nil {
 				stepID = existing.ID
@@ -223,7 +226,12 @@ func (r *Runtime) SpawnBatchWithReceipts(ctx context.Context, s Scope, requests 
 			} else {
 				stepID = derivePlanStepID(req.Key)
 			}
-			for _, ref := range []string{stepID, req.Name, "key:" + req.Key} {
+			if existing == nil {
+				if err := g.checkPlanStepAliasAdmission(req, stepID); err != nil {
+					return err
+				}
+			}
+			for _, ref := range []string{stepID, req.Name, req.Key, "key:" + req.Key} {
 				if previous, duplicate := batchByRef[ref]; duplicate && previous != i {
 					return ErrConflict
 				}
@@ -421,7 +429,13 @@ func (r *Runtime) SpawnBatchWithReceipts(ctx context.Context, s Scope, requests 
 			step := item.candidate
 			if item.existing != nil {
 				m = groupMemberByID(g, item.existing.MemberID)
-				if m == nil || active(current(m)) || m.Inherited {
+				if m == nil || m.Inherited {
+					return ErrConflict
+				}
+				// An invalidated running attempt is already fenced by
+				// CancelRequested and a newer plan revision. The revised step
+				// may start a fresh run without waiting for that worker to drain.
+				if v := current(m); v == nil || active(v) && !v.CancelRequested {
 					return ErrConflict
 				}
 				g.resetPlanMemberContext(m)

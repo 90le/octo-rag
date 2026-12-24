@@ -78,6 +78,57 @@ func validPlanStepID(id string) bool {
 	return planStepID.MatchString(id)
 }
 
+// planStepAliasOwner returns the first logical step addressable by ref.
+// resolvePlanStepRef treats ID, Key, Name, MemberID and RunID as one alias
+// space across the current and historical revisions.
+func (g *Group) planStepAliasOwner(ref string) *PlanStep {
+	if ref == "" {
+		return nil
+	}
+	for id, step := range g.PlanSteps {
+		if step == nil {
+			continue
+		}
+		if id == ref || step.ID == ref || step.Key == ref || step.Name == ref || step.MemberID == ref || step.RunID == ref {
+			return step
+		}
+	}
+	return nil
+}
+
+// checkPlanStepAliasAdmission rejects a new logical step whose explicit step
+// id, key or name would shadow an existing alias. History is never pruned, so
+// a late callback or a future revision cannot silently resolve to another step.
+func (g *Group) checkPlanStepAliasAdmission(req SpawnRequest, stepID string) error {
+	if req.StepID != "" {
+		if g.planStepAliasOwner(req.StepID) != nil {
+			return ErrConflict
+		}
+		for _, m := range g.Members {
+			if m == nil {
+				continue
+			}
+			if m.ID == req.StepID || m.Name == req.StepID {
+				return ErrConflict
+			}
+			for _, v := range m.Runs {
+				if v != nil && (v.ID == req.StepID || v.StepID == req.StepID) {
+					return ErrConflict
+				}
+			}
+		}
+	}
+	for id, step := range g.PlanSteps {
+		if step == nil || id == stepID {
+			continue
+		}
+		if step.ID == req.Name || step.ID == req.Key || id == req.Name || id == req.Key {
+			return ErrConflict
+		}
+	}
+	return nil
+}
+
 func (g *Group) stepActive(step *PlanStep) bool {
 	return step != nil && step.Revision == g.PlanRevision
 }

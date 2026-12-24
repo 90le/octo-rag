@@ -257,10 +257,18 @@ func (g *Group) guardFixedBatch(ctx context.Context, requests []SpawnRequest) er
 		}
 		if id := g.Requests[req.Key]; id != "" {
 			prev, err := member(g, id)
-			if err != nil || len(prev.Runs) == 0 || prev.Runs[0].Query != req.Query || prev.ConfigJSON != req.Config {
+			if err != nil || len(prev.Runs) == 0 {
 				return ErrConflict
 			}
-			continue
+			if prev.Runs[0].Query == req.Query && prev.ConfigJSON == req.Config {
+				continue
+			}
+			// A displaced step may be assigned again after a goal revision.
+			// The logical member stays the same, one new root assignment is
+			// charged and cumulative usage is never reset.
+			if !g.fixedStepReleased(prev) {
+				return ErrConflict
+			}
 		}
 		for _, name := range seat.Dependencies {
 			id, _, ok := g.FixedEvidence(name)
@@ -284,6 +292,21 @@ func (g *Group) guardFixedBatch(ctx context.Context, requests []SpawnRequest) er
 		return ErrScope
 	}
 	return nil
+}
+
+// fixedStepReleased reports whether the member's current run was displaced by
+// an applied goal revision. Retained steps stay in Goals.Keep and cannot be
+// replaced within the same revision.
+func (g *Group) fixedStepReleased(m *Member) bool {
+	if m == nil || g.PlanRevision <= 0 || g.Goals == nil {
+		return false
+	}
+	v := current(m)
+	if v == nil {
+		return false
+	}
+	keep, ok := g.Goals.Keep[m.ID]
+	return !ok || keep.RunID != v.ID
 }
 
 func (g *Group) guardFixedFollowup(ctx context.Context, key, name, expected, query string, followup bool) error {

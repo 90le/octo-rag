@@ -24,7 +24,7 @@ func revisionToken(id string, status types.ChannelCollaborationStatus) string {
 }
 
 func revisionHint(id string, status types.ChannelCollaborationStatus) string {
-	return fmt.Sprintf("\n引用原题或进度卡，回复「只要第一项，不发文件」或「去掉第二项」。也可复制指令并修改保留序号和目标：\n/revise %s %s 保留1 新目标\n多项写「保留1,2」，保留全部写「全部」。", id, revisionToken(id, status))
+	return fmt.Sprintf("\n引用原题或进度卡，回复「只要第一项，不发文件」或「去掉第二项」；重做某项回复「重做第2项」。也可复制指令并修改保留序号和目标：\n/revise %s %s 保留1 新目标\n多项写「保留1,2」，保留全部写「全部」，重做写「重做2」。", id, revisionToken(id, status))
 }
 
 func (t *octoTeamTurn) revise(ctx context.Context, c octoTeamCommand, b *octoExecutionBinding) string {
@@ -46,14 +46,25 @@ func (t *octoTeamTurn) revise(ctx context.Context, c octoTeamCommand, b *octoExe
 		t.mu.Unlock()
 	}()
 	cmd := types.ChannelGoalRevision{RequestID: b.msg.MessageID, Expected: state.PlanRevision}
-	goal, keep, ok := revisionSelection(c, t.id, state)
+	goal, keep, redo, ok := revisionSelection(c, t.id, state)
 	if !ok {
-		return "尚未修改。请引用原题或进度卡，明确保留或去掉的序号。例如「只要第一项，不发附件」「去掉第2项」「先别发文件」。分工见 /status " + t.id
+		return "尚未修改。请引用原题或进度卡，明确保留、去掉或重做的序号。例如「只要第一项，不发附件」「去掉第2项」「重做第2项」。分工见 /status " + t.id
 	}
 	cmd.Goal = goal
 	cmd.NoFiles = noRevisionFiles(goal)
-	var kept, removed []string
+	var kept, removed, redone []string
 	for i, task := range state.Tasks {
+		if len(redo) > 0 {
+			if !redo[i+1] {
+				continue
+			}
+			if task.ID == "" || task.RunID == "" {
+				return stale
+			}
+			cmd.Affected = append(cmd.Affected, types.ChannelRunRef{TaskID: task.ID, RunID: task.RunID})
+			redone = append(redone, strconv.Itoa(i+1))
+			continue
+		}
 		if task.ID == "" || task.RunID == "" || task.Status == "cancelled" || task.Status == "cancelling" || task.Status == "interrupted" {
 			if keep[i+1] {
 				return stale
@@ -67,7 +78,7 @@ func (t *octoTeamTurn) revise(ctx context.Context, c octoTeamCommand, b *octoExe
 			removed = append(removed, strconv.Itoa(i+1))
 		}
 	}
-	if len(kept) == 0 {
+	if len(redo) > 0 && len(cmd.Affected) == 0 || len(redo) == 0 && len(kept) == 0 {
 		return stale
 	}
 	if cmd.Goal == "" || utf8.RuneCountInString(cmd.Goal) > 2000 || t.authorize(ctx) != nil || update(ctx, cmd) != nil {
@@ -81,6 +92,9 @@ func (t *octoTeamTurn) revise(ctx context.Context, c octoTeamCommand, b *octoExe
 	notice := "附件沿用原有授权和限制。"
 	if cmd.NoFiles {
 		notice = "不再发送附件。"
+	}
+	if len(redone) > 0 {
+		return "已更新目标，重做第 " + strings.Join(redone, "、") + " 项，其他部分保留。" + notice + "已发出的请求或附件无法撤回。"
 	}
 	if len(removed) > 0 {
 		notice = "第 " + strings.Join(removed, "、") + " 项已请求停止，不再采用其结果。" + notice
@@ -109,7 +123,7 @@ func (s *Service) quotedRevision(text string, b *octoExecutionBinding) octoTeamC
 
 func revisionIntent(text string) bool {
 	text = strings.TrimPrefix(text, "请")
-	for _, p := range []string{"只要第", "只保留", "改为只要", "去掉第", "取消第", "删掉第", "不发文件", "不发附件", "先别发文件", "先别发附件", "不要发文件", "不要发附件", "修改目标", "调整目标"} {
+	for _, p := range []string{"只要第", "只保留", "改为只要", "去掉第", "取消第", "删掉第", "重做第", "重算第", "重新做第", "重新生成第", "不发文件", "不发附件", "先别发文件", "先别发附件", "不要发文件", "不要发附件", "修改目标", "调整目标"} {
 		if strings.HasPrefix(text, p) {
 			return true
 		}
@@ -126,10 +140,12 @@ func noRevisionFiles(goal string) bool {
 // Native replies use the current, server-projected member order. Ambiguous
 // lists, contradictory clauses or unrecognized changes prompt a choice.
 // The optional copyable advanced command binds a snapshot as well.
-func revisionSelection(c octoTeamCommand, id string, state types.ChannelCollaborationStatus) (string, map[int]bool, bool) {
+func revisionSelection(c octoTeamCommand, id string, state types.ChannelCollaborationStatus) (string, map[int]bool, map[int]bool, bool) {
 	var selection string
+	var redoSelection string
 	goal := strings.TrimSpace(c.content)
 	drop := false
+	fillRest := false
 	if c.nativeRevision {
 		clauses := strings.FieldsFunc(goal, func(r rune) bool { return strings.ContainsRune("，,。；;\n", r) })
 		restrictFiles := false
@@ -140,58 +156,115 @@ func revisionSelection(c octoTeamCommand, id string, state types.ChannelCollabor
 				restrictFiles = true
 				continue
 			}
-			if selection != "" {
-				return "", nil, false
+			if selection != "" || redoSelection != "" {
+				return "", nil, nil, false
 			}
+			matched := false
 			for _, verb := range []string{"只要", "只保留", "改为只要", "去掉", "取消", "删掉"} {
 				if rest, match := strings.CutPrefix(part, verb); match {
 					drop = verb == "去掉" || verb == "取消" || verb == "删掉"
 					selection = strings.TrimSpace(rest)
+					if selection == "" {
+						return "", nil, nil, false
+					}
+					matched = true
 					break
 				}
 			}
-			if selection == "" {
-				return "", nil, false
+			if !matched {
+				for _, verb := range []string{"重新生成", "重新做", "重做", "重算"} {
+					if rest, match := strings.CutPrefix(part, verb); match {
+						redoSelection = strings.TrimSpace(rest)
+						if redoSelection == "" {
+							return "", nil, nil, false
+						}
+						matched = true
+						break
+					}
+				}
+			}
+			if !matched {
+				return "", nil, nil, false
 			}
 		}
-		if selection == "" && !restrictFiles {
-			return "", nil, false
+		if selection == "" && redoSelection == "" && !restrictFiles {
+			return "", nil, nil, false
 		}
-		if selection == "" || drop {
+		if redoSelection != "" || selection == "" || drop {
 			goal = "其他原要求保持不变。" + goal
 		}
+		fillRest = selection == ""
 	} else {
 		token, tail := cutTeamField(c.content)
 		if token != revisionToken(id, state) {
-			return "", nil, false
+			return "", nil, nil, false
 		}
 		field, rest := cutTeamField(tail)
-		if field != "全部" {
+		switch {
+		case field == "全部":
+			fillRest = true
+		case strings.HasPrefix(field, "重做"):
+			redoSelection = strings.TrimSpace(strings.TrimPrefix(field, "重做"))
+			if redoSelection == "" {
+				return "", nil, nil, false
+			}
+		default:
 			var ok bool
 			selection, ok = strings.CutPrefix(field, "保留")
 			if !ok || selection == "" {
-				return "", nil, false
+				return "", nil, nil, false
 			}
 		}
 		goal = strings.TrimSpace(rest)
 	}
-	indices := map[int]bool{}
+	var indices, redo map[int]bool
 	if selection != "" {
-		list := strings.NewReplacer("、", ",", "和", ",", "，", ",").Replace(selection)
-		for _, part := range strings.Split(list, ",") {
-			part = strings.TrimSpace(part)
-			part = strings.TrimSuffix(strings.TrimPrefix(part, "第"), "项")
-			n := originalCount(part)
-			if n < 1 || n > len(state.Tasks) || indices[n] {
-				return "", nil, false
-			}
-			indices[n] = true
+		var ok bool
+		indices, ok = parseRevisionIndices(selection, len(state.Tasks))
+		if !ok {
+			return "", nil, nil, false
 		}
 	}
-	if selection == "" || drop {
+	if redoSelection != "" {
+		var ok bool
+		redo, ok = parseRevisionIndices(redoSelection, len(state.Tasks))
+		if !ok || len(redo) == 0 {
+			return "", nil, nil, false
+		}
+		return goal, nil, redo, true
+	}
+	if drop && selection != "" {
+		inverted := map[int]bool{}
 		for i, task := range state.Tasks {
-			indices[i+1] = !indices[i+1] && task.Status != "cancelled" && task.Status != "cancelling" && task.Status != "interrupted"
+			if !indices[i+1] && task.Status != "cancelled" && task.Status != "cancelling" && task.Status != "interrupted" {
+				inverted[i+1] = true
+			}
+		}
+		indices = inverted
+	} else if fillRest {
+		for i, task := range state.Tasks {
+			if task.Status != "cancelled" && task.Status != "cancelling" && task.Status != "interrupted" {
+				indices[i+1] = true
+			}
 		}
 	}
-	return goal, indices, true
+	return goal, indices, nil, true
+}
+
+func parseRevisionIndices(selection string, count int) (map[int]bool, bool) {
+	if strings.TrimSpace(selection) == "" {
+		return nil, false
+	}
+	indices := map[int]bool{}
+	list := strings.NewReplacer("、", ",", "和", ",", "，", ",").Replace(selection)
+	for _, part := range strings.Split(list, ",") {
+		part = strings.TrimSpace(part)
+		part = strings.TrimSuffix(strings.TrimPrefix(part, "第"), "项")
+		n := originalCount(part)
+		if n < 1 || n > count || indices[n] {
+			return nil, false
+		}
+		indices[n] = true
+	}
+	return indices, true
 }
