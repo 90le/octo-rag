@@ -42,10 +42,24 @@ func targetTurns(db *gorm.DB, tenant uint64, target string) *gorm.DB {
 // In-flight or ambiguous sends occupy a slot until the existing deadline.
 // A verified answer awaiting delivery does not occupy the product's reader.
 func activeRelayTurns(db *gorm.DB, tenant uint64, target string, revision, now int64) (int64, error) {
+	var rows []RelayTurn
+	err := targetTurns(db, tenant, target).
+		Select("r.tenant_id, r.id, r.thread_id, r.request_key, r.original_id, r.deadline, r.wait_seconds, r.confirmed_at, r.cursor_seq, r.state, r.question_id, r.answer_ref, r.receipt_id").
+		Where("t.target_revision = ?", revision).
+		Where("r.state IN ('asking','waiting') OR (r.state = 'unknown' AND r.question_id = '')").
+		Find(&rows).Error
+	if err != nil {
+		return 0, err
+	}
+	at := time.Unix(now, 0)
 	var n int64
-	err := targetTurns(db, tenant, target).Where("t.target_revision = ? AND r.deadline > ?", revision, now).
-		Where("r.state IN ('asking','waiting') OR (r.state = 'unknown' AND r.question_id = '')").Count(&n).Error
-	return n, err
+	for _, row := range rows {
+		deadline := row.DeadlineTime()
+		if deadline.IsZero() || at.Before(deadline) {
+			n++
+		}
+	}
+	return n, nil
 }
 
 type relayOperations struct {
@@ -87,12 +101,34 @@ func (s *RelayStore) operations(ctx context.Context, tenant uint64, id string) (
  COUNT(CASE WHEN r.answer_ref <> '' THEN 1 END) AS responses,
  COUNT(CASE WHEN r.state = 'delivered' THEN 1 END) AS delivered,
  COUNT(CASE WHEN r.state = 'unknown' THEN 1 END) AS unknown,
- COUNT(CASE WHEN r.state = 'cancelled' THEN 1 END) AS cancelled,
- COUNT(CASE WHEN t.target_revision = ? AND r.state = 'pending' AND r.deadline > ? THEN 1 END) AS pending,
- COUNT(CASE WHEN r.state IN ('pending','asking','waiting','ready','delivering') AND r.deadline <= ? THEN 1 END) AS expired`,
-		t.Revision, now, now).Scan(&out).Error
+ COUNT(CASE WHEN r.state = 'cancelled' THEN 1 END) AS cancelled`).Scan(&out).Error
 	if err != nil {
 		return out, err
+	}
+	var activeRows []RelayTurn
+	if err = targetTurns(db, tenant, id).
+		Select("r.tenant_id, r.id, r.thread_id, r.request_key, r.original_id, r.deadline, r.wait_seconds, r.confirmed_at, r.cursor_seq, r.state, r.question_id, r.answer_ref, r.receipt_id").
+		Where("r.state IN ('pending','asking','waiting','ready','delivering')").Find(&activeRows).Error; err != nil {
+		return out, err
+	}
+	at := time.Unix(now, 0)
+	for _, row := range activeRows {
+		deadline := row.DeadlineTime()
+		if !deadline.IsZero() && !at.Before(deadline) {
+			out.Expired++
+		}
+	}
+	var pendingRows []RelayTurn
+	if err = targetTurns(db, tenant, id).
+		Select("r.tenant_id, r.id, r.thread_id, r.request_key, r.original_id, r.deadline, r.wait_seconds, r.confirmed_at, r.cursor_seq, r.state, r.question_id, r.answer_ref, r.receipt_id").
+		Where("t.target_revision = ? AND r.state = 'pending'", t.Revision).Find(&pendingRows).Error; err != nil {
+		return out, err
+	}
+	for _, row := range pendingRows {
+		deadline := row.DeadlineTime()
+		if deadline.IsZero() || at.Before(deadline) {
+			out.Pending++
+		}
 	}
 	out.Revision = t.Revision
 	out.Enabled = t.Enabled

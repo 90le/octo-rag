@@ -19,6 +19,7 @@ func TestRelayHealthCrossInstance(t *testing.T) {
 	sql, err := os.ReadFile("../../../migrations/sqlite/000087_octo_relay_runtime.up.sql")
 	require.NoError(t, err)
 	require.NoError(t, a.claims.db.Exec(string(sql)).Error)
+	require.NoError(t, a.claims.db.Exec("ALTER TABLE octo_relay_claims ADD COLUMN confirmed_at BIGINT NOT NULL DEFAULT 0").Error)
 	b := relayHealth{openNativeClaims(t, file), a.target, "b"}
 	now := time.Now()
 	check := func(h relayHealth, at time.Time, want bool) {

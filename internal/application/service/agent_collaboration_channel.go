@@ -233,9 +233,7 @@ func (s *AgentCollaboration) attachChannel(
 		b.End(false)
 		return true, collaboration.ErrConflict
 	}
-	stop := context.AfterFunc(ctx, func() { _ = s.releaseChannel(t, true, ctx.Err()) })
 	b.OnEnd = func() {
-		stop()
 		_ = s.releaseChannel(t, false, nil)
 	}
 	if b.Recovered {
@@ -463,6 +461,11 @@ func (t *consultTeam) Execute(ctx context.Context, args json.RawMessage) (*types
 }
 
 func (s *AgentCollaboration) fixedTurnModelBudget(b *collaboration.Binding, maxIterations int) *collaboration.ModelBudget {
-	limit := (collaboration.FixedTeamTaskLimit + 2) * fixedIterationLimit(maxIterations)
+	if maxIterations <= 0 {
+		// No explicit root iteration ceiling: meter the fixed team without a
+		// hidden per-engine cap or final-slot reservation.
+		return b.FixedModelBudgetWithReserve(0, 0)
+	}
+	limit := (collaboration.FixedTeamTaskLimit + 2) * maxIterations
 	return b.FixedModelBudgetWithReserve(limit, s.Runtime.EntryReserve)
 }

@@ -420,6 +420,45 @@ func TestChannelCollaborationPrivateExecution(t *testing.T) {
 	require.Equal(t, "completed", f.group(t).Status)
 }
 
+func TestChannelCollaborationObserverDisconnectKeepsRunningWork(t *testing.T) {
+	f := newChannelTestTurn(t)
+	observer, disconnect := context.WithCancel(f.ctx)
+	f.ctx = observer
+	t.Cleanup(disconnect)
+	f.cfg.Collaboration.MaxConcurrency = 1
+	started := make(chan channelWorkerObservation, 1)
+	release := make(chan struct{})
+	f.service.Bind(&collaborationSessions{run: func(ctx context.Context, req *types.QARequest, bus *event.EventBus) error {
+		started <- channelWorkerObservation{ctx: ctx, req: req}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-release:
+		}
+		return bus.Emit(ctx, event.Event{Type: event.EventAgentComplete, Data: event.AgentCompleteData{
+			FinalAnswer: "continued after observer disconnect", Usage: &types.TokenUsage{PromptTokens: 2, CompletionTokens: 1, TotalTokens: 3},
+		}})
+	}})
+	f.attach(t)
+	f.service.Runtime.Tick(context.Background())
+	worker := receiveChannelWorker(t, started)
+	disconnect()
+	select {
+	case <-worker.ctx.Done():
+		t.Fatal("observer disconnect cancelled internal worker")
+	case <-time.After(40 * time.Millisecond):
+	}
+	group, err := f.service.Runtime.Store.Read(context.Background(), f.scope)
+	require.NoError(t, err)
+	require.Equal(t, "active", group.Status)
+	require.Equal(t, "running", group.Members[0].Runs[0].State)
+	close(release)
+	require.Eventually(t, func() bool {
+		group, err := f.service.Runtime.Store.Read(context.Background(), f.scope)
+		return err == nil && len(group.Events) == 1 && group.Members[0].Runs[0].State == "succeeded"
+	}, 5*time.Second, 10*time.Millisecond)
+}
+
 func TestChannelCollaborationRevocationAndStop(t *testing.T) {
 	for _, op := range []string{"stop", "admin", "revoke"} {
 		t.Run(op, func(t *testing.T) {
@@ -554,7 +593,7 @@ func TestChannelCollaborationNoCardFailureAndSourceLoss(t *testing.T) {
 		}
 		return errors.New("private upstream error")
 	}})
-	f.attach(t)
+	turn := f.attach(t)
 	// The scheduler lifetime is independent of the original channel request.
 	f.service.Runtime.Tick(context.Background())
 	require.Eventually(t, func() bool {
@@ -568,9 +607,19 @@ func TestChannelCollaborationNoCardFailureAndSourceLoss(t *testing.T) {
 	require.NotContains(t, g.Events[0].Content, "private upstream error")
 	require.Equal(t, "queued", g.Members[1].Runs[0].State)
 	cancel()
+	// An observer disconnect only stops presentation. The internal work and
+	// its durable ownership remain available for later observation/recovery.
+	group, err := f.service.Runtime.Store.Read(context.WithoutCancel(parent), f.scope)
+	require.NoError(t, err)
+	require.Equal(t, "active", group.Status)
+	require.NotNil(t, f.service.channelTurn(f.scope))
+	require.NoError(t, f.service.authorizeChannel(context.WithoutCancel(parent), turn))
+	// Actual loss of source authorization still fences queued and active work.
+	f.revoked.Store(true)
+	require.ErrorIs(t, f.service.authorizeChannel(context.WithoutCancel(parent), turn), collaboration.ErrScope)
 	require.Eventually(t, func() bool {
 		group, err := f.service.Runtime.Store.Read(context.WithoutCancel(parent), f.scope)
-		return err == nil && group.Status == "cancelled" && f.service.channelTurn(f.scope) == nil
+		return err == nil && group.Status == "cancelled" && group.StopReason == "access_changed" && f.service.channelTurn(f.scope) == nil
 	}, 5*time.Second, 10*time.Millisecond)
 	require.ErrorIs(t, f.control.Supplement(context.Background(), "stale", "late update"), collaboration.ErrScope)
 	require.Empty(t, f.progress)
@@ -700,6 +749,41 @@ func TestChannelCollaborationControlAtVersion(t *testing.T) {
 	require.NotEqual(t, "paused", current.Status)
 	f.revoked.Store(true)
 	require.ErrorIs(t, apply("pause", current.ControlVersion), collaboration.ErrScope)
+}
+
+func TestChannelCollaborationControlWithRequestID(t *testing.T) {
+	f := newChannelTestTurn(t)
+	f.attach(t)
+	before := f.group(t).StatusView().Tasks[0]
+	requestID := "native-command-1"
+	require.NoError(t, f.control.ControlWithRequestID(f.ctx, requestID, before.ID, before.RunID, "pause", before.ControlVersion))
+	paused := f.group(t).StatusView().Tasks[0]
+	require.Equal(t, "paused", paused.Status)
+	require.Equal(t, before.ControlVersion+1, paused.ControlVersion)
+	revision := f.group(t).Revision
+
+	require.NoError(t, f.control.ControlWithRequestID(f.ctx, requestID, before.ID, before.RunID, "pause", before.ControlVersion))
+	require.Equal(t, revision, f.group(t).Revision)
+	require.ErrorIs(t, f.control.ControlWithRequestID(f.ctx, requestID, before.ID, before.RunID, "resume", paused.ControlVersion), collaboration.ErrConflict)
+
+	resumeID := "native-command-2"
+	require.NoError(t, f.control.ControlWithRequestID(f.ctx, resumeID, before.ID, before.RunID, "resume", paused.ControlVersion))
+	resumed := f.group(t).StatusView().Tasks[0]
+	require.Equal(t, paused.ControlVersion+1, resumed.ControlVersion)
+	revision = f.group(t).Revision
+	require.NoError(t, f.control.ControlWithRequestID(f.ctx, resumeID, before.ID, before.RunID, "resume", paused.ControlVersion))
+	require.Equal(t, revision, f.group(t).Revision)
+
+	require.ErrorIs(t, f.control.ControlWithRequestID(f.ctx, "", before.ID, before.RunID, "pause", resumed.ControlVersion), collaboration.ErrInvalidControl)
+	// The legacy versioned callback remains strict: one pause commits, a replay conflicts.
+	require.NoError(t, f.control.Control(f.ctx, before.ID, before.RunID, "pause", resumed.ControlVersion))
+	require.Error(t, f.control.Control(f.ctx, before.ID, before.RunID, "pause", resumed.ControlVersion))
+
+	// Live authorization runs before replay lookup. A revoked turn stays closed,
+	// even when the request ID was already executed.
+	f.revoked.Store(true)
+	require.ErrorIs(t, f.control.ControlWithRequestID(f.ctx, resumeID, before.ID, before.RunID, "resume", paused.ControlVersion), collaboration.ErrScope)
+	require.ErrorIs(t, f.control.Control(f.ctx, before.ID, before.RunID, "resume", resumed.ControlVersion+1), collaboration.ErrScope)
 }
 
 func TestSameLocalMemberAcrossWebAndIM(t *testing.T) {

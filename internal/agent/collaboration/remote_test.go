@@ -214,6 +214,69 @@ func TestRemoteRunningRequestSurvivesTickBeforeDeadline(t *testing.T) {
 	require.False(t, v.Remote.Deadline.IsZero())
 }
 
+func TestRemoteDispatchDeadlineRaceClassifiesTimedOutWithoutTick(t *testing.T) {
+	p := &testProduct{}
+	r, b := productParent(t, p)
+	r.RemoteRequestTimeout = 30 * time.Millisecond
+	p.send = func(ctx context.Context, _ Work) (Result, error) {
+		<-ctx.Done()
+		time.Sleep(5 * time.Millisecond)
+		return Result{}, ctx.Err()
+	}
+	g := tickProduct(t, r, b)
+	v := current(g.Members[0])
+	require.Equal(t, "timed_out", v.State)
+	require.NotEqual(t, "failed", v.State)
+	require.True(t, v.CancelRequested)
+	require.True(t, g.Members[0].Clock.Deadline.IsZero(), "remote wait expiry must not alter the logical task clock")
+}
+
+func TestRemoteLookupDeadlineRaceWinsBeforeTick(t *testing.T) {
+	p := &testProduct{}
+	r, b := productParent(t, p)
+	r.RemoteRequestTimeout = 80 * time.Millisecond
+	entered := make(chan struct{})
+	p.read = func(ctx context.Context, _ Work) (Result, error) {
+		close(entered)
+		<-ctx.Done()
+		time.Sleep(5 * time.Millisecond)
+		return Result{}, ctx.Err()
+	}
+	g := tickProduct(t, r, b)
+	v := current(g.Members[0])
+	require.Equal(t, "waiting", v.State)
+	var work Work
+	require.NoError(t, r.Store.Change(t.Context(), b.Scope, func(g *Group) error {
+		v := current(g.Members[0])
+		v.Owner, v.Lease = "lookup-race", time.Now().Add(time.Minute)
+		work = remoteWork(g, g.Members[0], v)
+		return nil
+	}))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.lookup(t.Context(), work)
+	}()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("lookup did not start")
+	}
+	// No Tick writes timed_out first. The persisted absolute remote deadline
+	// must still classify the lookup race as timed_out rather than failed.
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("lookup did not finish at the remote deadline")
+	}
+	g = read(t, r.Store, b.Scope)
+	v = current(g.Members[0])
+	require.Equal(t, "timed_out", v.State)
+	require.NotEqual(t, "failed", v.State)
+	require.True(t, v.CancelRequested)
+	require.True(t, g.Members[0].Clock.Deadline.IsZero(), "remote wait expiry must not alter the logical task clock")
+}
+
 func TestRemoteMissingDeadlineFailsClosed(t *testing.T) {
 	p := &testProduct{send: func(_ context.Context, w Work) (Result, error) {
 		h := *w.Run.Remote
@@ -310,11 +373,59 @@ func TestRemoteMemberUncertainNeverReplays(t *testing.T) {
 			require.Equal(t, "needs_attention", v.State)
 			require.NotContains(t, v.Result.Error, "secret-payload")
 			require.False(t, v.RetrySafe)
+			require.Empty(t, g.StatusView().Tasks[0].Actions)
 			require.Error(t, r.Control(b.Context(t.Context()), b.Scope, g.Members[0].ID, v.ID, "retry", ""))
+			require.Error(t, r.Control(b.Context(t.Context()), b.Scope, g.Members[0].ID, v.ID, "takeover", "manual conclusion"))
 			require.Equal(t, int32(1), p.sends.Load())
 			require.Zero(t, p.reads.Load())
 		})
 	}
+}
+
+func TestRemoteWaitingBranchRejectsTakeoverAndDoesNotReplay(t *testing.T) {
+	p := &testProduct{}
+	r, b := productParent(t, p)
+	ctx := b.Context(t.Context())
+	g := tickProduct(t, r, b)
+	v := current(g.Members[0])
+	require.Equal(t, "waiting", v.State)
+	task := g.StatusView().Tasks[0]
+	require.NotContains(t, task.Actions, "takeover")
+	require.ErrorIs(t, r.ApplyControl(ctx, b.Scope, ControlCommand{
+		RequestID: uuid.NewString(), TaskID: task.ID, RunID: task.RunID, Action: "takeover",
+		Content: "manual product conclusion", Expected: task.ControlVersion,
+	}), ErrConflict)
+
+	pauseID := uuid.NewString()
+	pause := ControlCommand{
+		RequestID: pauseID, TaskID: task.ID, RunID: task.RunID, Action: "pause", Expected: task.ControlVersion,
+	}
+	require.NoError(t, r.ApplyControl(ctx, b.Scope, pause))
+	paused := read(t, r.Store, b.Scope).StatusView().Tasks[0]
+	require.Equal(t, "paused", paused.Status)
+	require.NotContains(t, paused.Actions, "takeover")
+	require.Contains(t, paused.Actions, "resume")
+	require.NoError(t, r.ApplyControl(ctx, b.Scope, pause))
+	require.ErrorIs(t, r.ApplyControl(ctx, b.Scope, ControlCommand{
+		RequestID: uuid.NewString(), TaskID: task.ID, RunID: task.RunID, Action: "takeover",
+		Content: "manual product conclusion", Expected: paused.ControlVersion,
+	}), ErrConflict)
+
+	resume := ControlCommand{
+		RequestID: uuid.NewString(), TaskID: task.ID, RunID: task.RunID, Action: "resume", Expected: paused.ControlVersion,
+	}
+	require.NoError(t, r.ApplyControl(ctx, b.Scope, resume))
+	revision := read(t, r.Store, b.Scope).Revision
+	require.NoError(t, r.ApplyControl(ctx, b.Scope, resume))
+	require.Equal(t, revision, read(t, r.Store, b.Scope).Revision)
+	g = tickProduct(t, r, b)
+	require.Equal(t, "succeeded", current(g.Members[0]).State)
+	require.Equal(t, int32(1), p.sends.Load())
+	require.Equal(t, int32(1), p.reads.Load())
+	require.Zero(t, p.cancels.Load())
+	require.Len(t, g.Events, 1)
+	require.Contains(t, g.Events[0].Content, "verified")
+	require.NotContains(t, g.Events[0].Content, "manual product conclusion")
 }
 
 func TestRemoteMemberStopAndStaleLookup(t *testing.T) {

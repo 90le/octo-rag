@@ -139,6 +139,12 @@ func TestRelayConfiguredLoopback(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, db.Exec(string(sql)).Error)
 	}
+	for _, statement := range []string{
+		"ALTER TABLE octo_relay_turns ADD COLUMN wait_seconds BIGINT NOT NULL DEFAULT 0 CHECK (wait_seconds >= 0)",
+		"ALTER TABLE octo_relay_turns ADD COLUMN confirmed_at BIGINT NOT NULL DEFAULT 0 CHECK (confirmed_at >= 0)",
+	} {
+		require.NoError(t, db.Exec(statement).Error)
+	}
 	now := time.Now()
 	require.NoError(t, db.Create(&oi.Connection{TenantID: 1, AccountID: "test", Token: "unused", VerifiedIdentity: types.JSON(`{"bot_uid":"source_bot"}`), UpdatedAt: now}).Error)
 	require.NoError(t, db.Create(&oi.Scope{TenantID: 1, ID: "scope", GroupID: "source", AccountID: "test", NameSource: "octo", SyncStatus: "verified", VerifiedAt: &now, MemberQuestionsEnabled: true}).Error)

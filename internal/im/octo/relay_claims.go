@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"strings"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
@@ -20,6 +22,9 @@ type (
 		Revision                   int64
 		Child, Receipt             string
 		Seq                        uint32
+		// ConfirmedAt is written once when the platform confirms the write.
+		// Zero keeps legacy claims on their original absolute deadline.
+		ConfirmedAt int64
 	}
 )
 
@@ -74,7 +79,7 @@ func (c relayClaims) Confirm(ctx context.Context, t oi.RelayTarget, kind, key, c
 	}
 	res := c.db.WithContext(ctx).Model(&relayClaim{}).
 		Where("tenant_id = ? AND kind = ? AND request_key = ? AND target_id = ? AND revision = ? AND child = ? AND receipt = ''", t.TenantID, kind, relayKey(key), t.ID, t.Revision, child).
-		Updates(map[string]any{"receipt": id, "seq": seq})
+		Updates(map[string]any{"receipt": id, "seq": seq, "confirmed_at": time.Now().Unix()})
 	if res.Error != nil {
 		return res.Error
 	}
@@ -94,4 +99,31 @@ func (c relayClaims) QuestionSeq(ctx context.Context, t oi.RelayTarget, child, i
 		return 0, oi.ErrRelayDenied
 	}
 	return rows[0].Seq, nil
+}
+
+// ConfirmationTime reads the immutable send-success timestamp for a verified
+// native question receipt. A zero value marks a legacy claim that predates
+// migration 189/105; callers must keep its old absolute deadline.
+func (c relayClaims) ConfirmationTime(ctx context.Context, t oi.RelayTarget, questionID string) (time.Time, error) {
+	if t.TenantID == 0 || t.ID == "" || t.Revision < 1 || questionID == "" {
+		return time.Time{}, oi.ErrRelayDenied
+	}
+	var row relayClaim
+	err := c.db.WithContext(ctx).
+		Where("tenant_id = ? AND kind = 'question' AND target_id = ? AND revision = ? AND receipt = ? AND seq > 0",
+			t.TenantID, t.ID, t.Revision, questionID).
+		Take(&row).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return time.Time{}, oi.ErrRelayDenied
+		}
+		return time.Time{}, err
+	}
+	if row.TargetID != t.ID || row.Revision != t.Revision || row.Receipt != questionID || row.Seq == 0 {
+		return time.Time{}, oi.ErrRelayDenied
+	}
+	if row.ConfirmedAt <= 0 {
+		return time.Time{}, nil
+	}
+	return time.Unix(row.ConfirmedAt, 0), nil
 }

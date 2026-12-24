@@ -222,7 +222,10 @@ func (m *Member) startLogicalClock(g *Group, v *Run, now time.Time) {
 	setClockDeadline(c, taskDeadlineOfRun(v), TaskClockSourceLegacy, 0)
 	if g != nil {
 		setClockDeadline(c, g.Deadline, TaskClockSourceGroupDeadline, 0)
-		if g.Config != nil && g.Config.TimeoutSeconds > 0 {
+		// Third-party product relay requests are governed by their own
+		// trusted confirmation timestamp. The internal member policy must
+		// not become an earlier external wait timeout.
+		if g.Config != nil && g.Config.TimeoutSeconds > 0 && m.Target.Kind != MemberOctoProduct {
 			until := c.StartedAt.Add(time.Duration(g.Config.TimeoutSeconds) * time.Second)
 			source := TaskClockSourcePolicy
 			if wasStarted {
@@ -241,7 +244,7 @@ func (m *Member) startLogicalClock(g *Group, v *Run, now time.Time) {
 // tightenLogicalClock applies a shortened policy to a task already started.
 // It never changes the start time or extends an earlier absolute deadline.
 func (m *Member) tightenLogicalClock(g *Group) {
-	if m == nil || m.Clock == nil || m.Clock.StartedAt.IsZero() ||
+	if m == nil || m.Clock == nil || m.Clock.StartedAt.IsZero() || m.Target.Kind == MemberOctoProduct ||
 		g == nil || g.Config == nil || g.Config.TimeoutSeconds <= 0 {
 		return
 	}

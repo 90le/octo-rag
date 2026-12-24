@@ -31,6 +31,9 @@ type RelayNative struct {
 	Adapter *Adapter
 	Claims  RelayNativeClaims
 	Check   func(context.Context, oi.RelayTarget) error
+	// QuestionCheck is the final durable-control gate immediately before a
+	// native question send. It runs after every preflight and claim check.
+	QuestionCheck func(context.Context, oi.RelayTarget) error
 	// Enabled only by the channel that verified a persisted question in
 	// a dedicated thread. A general-purpose history reader stays strict.
 	dedicated           bool
@@ -46,6 +49,23 @@ const (
 	relayDone    = "[RELAY_DONE]"
 	relayMaxSpan = 256 // matches the upper bound for one verified reply history
 )
+
+func relayPreSendError(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, ErrRelayWriteUnknown) || errors.Is(err, oi.ErrRelayInFlight) {
+		return err
+	}
+	var typed *oi.RelayNotSentError
+	if errors.As(err, &typed) {
+		return err
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return oi.NewRelayNotSentCause(ctxErr)
+	}
+	return oi.NewRelayNotSentCause(err)
+}
 
 func (n *RelayNative) verify(ctx context.Context, t oi.RelayTarget) error {
 	if err := ctx.Err(); err != nil {
@@ -127,21 +147,21 @@ func (n *RelayNative) verifyChild(ctx context.Context, t oi.RelayTarget, child s
 // External tool choice belongs to the receiving agent.
 func (n *RelayNative) AskRelayProduct(ctx context.Context, t oi.RelayTarget, child, key, text string) (string, error) {
 	if n == nil || strings.TrimSpace(text) == "" {
-		return "", oi.ErrRelayDenied
+		return "", relayPreSendError(ctx, oi.ErrRelayDenied)
 	}
 	if oi.RelayQuestionIntent(text) == "" {
-		return "", oi.ErrRelayDenied
+		return "", relayPreSendError(ctx, oi.ErrRelayDenied)
 	}
 	if key == "" || !utf8.ValidString(text) || strings.Contains(text, relayDone) ||
 		utf8.RuneCountInString(text) > 2000 {
-		return "", oi.ErrRelayDenied
+		return "", relayPreSendError(ctx, oi.ErrRelayDenied)
 	}
 	if err := n.verifyChild(ctx, t, child); err != nil {
-		return "", err
+		return "", relayPreSendError(ctx, err)
 	}
 	id, seq, fresh, err := n.Claims.Claim(ctx, t, "question", key, child)
 	if err != nil {
-		return "", err
+		return "", relayPreSendError(ctx, err)
 	}
 	if !fresh {
 		if !wire.DecimalID(id) || seq == 0 {
@@ -150,10 +170,18 @@ func (n *RelayNative) AskRelayProduct(ctx context.Context, t oi.RelayTarget, chi
 		return id, nil
 	}
 	if id != "" || seq != 0 {
-		return "", oi.ErrRelayDenied
+		return "", relayPreSendError(ctx, oi.ErrRelayDenied)
 	}
 	if err := n.verify(ctx, t); err != nil {
-		return "", err
+		return "", relayPreSendError(ctx, err)
+	}
+	if n.QuestionCheck != nil {
+		if err := n.QuestionCheck(ctx, t); err != nil {
+			return "", relayPreSendError(ctx, err)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return "", relayPreSendError(ctx, err)
 	}
 	receipt, err := n.Adapter.SendRelayQuestion(ctx, t.GroupID, child, t.BotUID, text)
 	if err != nil {

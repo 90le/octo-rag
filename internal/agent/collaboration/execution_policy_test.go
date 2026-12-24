@@ -135,6 +135,252 @@ func TestRootPolicyAtomicFinalSlotAndUnknownUsage(t *testing.T) {
 	require.Equal(t, 100, g.ExecutionPolicy.ModelCallLimit)
 }
 
+func TestExplicitLimit100ConcurrentReservationAndSettlement(t *testing.T) {
+	s, scope := testStore(t)
+	ctx := t.Context()
+	claimed := make(chan Work, 3)
+	release := make(chan struct{})
+	r := New(s, nil)
+	r.Run = func(_ context.Context, w Work) (Result, error) {
+		claimed <- w
+		<-release
+		return Result{Answer: "stale"}, nil
+	}
+	defer func() {
+		close(release)
+		r.workers.Wait()
+	}()
+	r.Lease = time.Hour
+	// The server ceiling is looser than the root policy, so the explicit
+	// 100-call team limit below is the effective cap in this test.
+	r.WebModelLimit = 200
+	p, err := r.AcquireParent(ctx, scope)
+	require.NoError(t, err)
+	require.NoError(t, r.Configure(ctx, scope, p.ParentOwner, &types.CollaborationConfig{
+		Mode: types.CollaborationModeAuto, ModelCallLimit: 100, TokenLimit: 20_000,
+		CostLimitMicros: 200, CostCurrency: "USD",
+	}))
+	entry := p.WebModelBudget()
+	rate := types.ModelRate{Currency: "USD", InputNanos: 1, OutputNanos: 2}
+	settled := &types.TokenUsage{PromptTokens: 80, CompletionTokens: 20, TotalTokens: 100}
+	for i := range 97 {
+		id, err := entry.ReserveAttempt(ctx, "entry", true, 4000, rate, i%10 == 0, i%7 == 0)
+		require.NoError(t, err)
+		entry.Settle(id, settled)
+	}
+	for _, name := range []string{"alpha", "beta", "gamma"} {
+		_, err := r.Spawn(p.Context(ctx), scope, name, name, "a", "{}", "review")
+		require.NoError(t, err)
+	}
+	r.Tick(ctx)
+	members := make([]*Binding, 0, 3)
+	for range 3 {
+		select {
+		case work := <-claimed:
+			member := &Binding{Runtime: r, Scope: scope, Child: &work}
+			member.ModelBudget = member.WebModelBudget()
+			members = append(members, member)
+		case <-time.After(5 * time.Second):
+			t.Fatal("worker missing")
+		}
+	}
+	type win struct {
+		member *Binding
+		id     int
+	}
+	winners := make(chan win, 3)
+	var wg sync.WaitGroup
+	for _, member := range members {
+		wg.Add(1)
+		go func(member *Binding) {
+			defer wg.Done()
+			id, err := member.ModelBudget.ReserveAttempt(ctx, "member", false, 4000, rate, false, false)
+			if err == nil && id == 98 {
+				winners <- win{member: member, id: id}
+			} else if err != ErrModelBudget {
+				t.Errorf("unexpected member reservation %d: %v", id, err)
+			}
+		}(member)
+	}
+	wg.Wait()
+	require.Len(t, winners, 1)
+	winner := <-winners
+	_, err = winner.member.ModelBudget.ReserveAttempt(ctx, "member", false, 4000, rate, false, false)
+	require.Equal(t, ErrModelBudget, err)
+
+	winner.member.ModelBudget.Settle(winner.id, &types.TokenUsage{
+		PromptTokens: 120, CompletionTokens: 30, TotalTokens: 150,
+	})
+	winner.member.ModelBudget.Settle(winner.id, &types.TokenUsage{TotalTokens: 999})
+
+	lastUnknown, err := entry.ReserveAttempt(ctx, "entry", true, 4000, rate, false, false)
+	require.NoError(t, err)
+	require.Equal(t, 99, lastUnknown)
+	entry.Settle(lastUnknown, nil)
+	lastRetry, err := entry.ReserveAttempt(ctx, "entry", true, 4000, rate, false, true)
+	require.NoError(t, err)
+	require.Equal(t, 100, lastRetry)
+	entry.Settle(lastRetry, settled)
+	_, err = entry.ReserveAttempt(ctx, "overflow", true, 1, rate, false, false)
+	require.Equal(t, ErrModelBudget, err)
+
+	// Even a member rebuilt with a much larger runtime ceiling shares the
+	// original root policy and cannot obtain a 101st call.
+	r.WebModelLimit = 1000
+	forged := &Binding{Runtime: r, Scope: scope, Child: winner.member.Child}
+	forged.ModelBudget = forged.WebModelBudget()
+	_, err = forged.ModelBudget.ReserveAttempt(ctx, "member", false, 1, rate, false, false)
+	require.Equal(t, ErrModelBudget, err)
+
+	g := read(t, s, scope)
+	require.Len(t, g.ModelAccount.Attempts, 100)
+	require.Equal(t, 200, g.ModelAccount.Limit)
+	require.Equal(t, 2, g.EntryReserve)
+	require.Equal(t, 100, g.ExecutionPolicy.ModelCallLimit)
+	require.EqualValues(t, 20_000, g.ExecutionPolicy.TokenLimit)
+	require.EqualValues(t, 200, g.ExecutionPolicy.CostLimitMicros)
+	for _, attempt := range g.ModelAccount.Attempts {
+		require.True(t, attempt.Finished)
+		require.EqualValues(t, 4000, attempt.ReservedTokens)
+		require.Equal(t, rate, attempt.Rate)
+	}
+	require.Equal(t, 150, g.ModelAccount.Attempts[97].Usage.TotalTokens)
+	require.Nil(t, g.ModelAccount.Attempts[98].Usage)
+	require.Equal(t, 100, g.ModelAccount.Attempts[99].Usage.TotalTokens)
+	usage := g.OwnerUsage()
+	require.NotNil(t, usage)
+	require.EqualValues(t, 100, usage.Total.Calls)
+	require.EqualValues(t, 1, usage.Total.Unknown)
+	require.Zero(t, usage.Total.Pending)
+	require.EqualValues(t, 9_950, usage.Total.TotalTokens)
+	require.EqualValues(t, 90, usage.Business.Calls)
+	require.EqualValues(t, 8_950, usage.Business.TotalTokens)
+	require.EqualValues(t, 10, usage.Summary.Calls)
+	require.EqualValues(t, 1_000, usage.Summary.TotalTokens)
+	require.EqualValues(t, 15, usage.Retry.Calls)
+	require.EqualValues(t, 1_500, usage.Retry.TotalTokens)
+}
+
+func TestConcurrentLastSlotTriggersTokenLimitAndRetainsUnknown(t *testing.T) {
+	s, scope := testStore(t)
+	ctx := t.Context()
+	r := New(s, nil)
+	r.Lease = time.Hour
+	p, err := r.AcquireParent(ctx, scope)
+	require.NoError(t, err)
+	require.NoError(t, r.Configure(ctx, scope, p.ParentOwner, &types.CollaborationConfig{
+		Mode: types.CollaborationModeAuto, TokenLimit: 4800,
+	}))
+	budget := p.WebModelBudget()
+	// 3 × 100 settled tokens leave 4500. A 4000-token bound therefore fits
+	// exactly one concurrent caller (4300 total), and the next one fails.
+	for range 3 {
+		id, err := budget.ReserveBound(ctx, "prefill", true, 1000)
+		require.NoError(t, err)
+		budget.Settle(id, &types.TokenUsage{PromptTokens: 80, CompletionTokens: 20, TotalTokens: 100})
+		// A duplicate late report cannot overwrite the first settlement.
+		budget.Settle(id, &types.TokenUsage{TotalTokens: 9999})
+	}
+
+	var wg sync.WaitGroup
+	var unexpected atomic.Int32
+	winners := make(chan int, 8)
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			id, err := budget.ReserveBound(ctx, "candidate", true, 4000)
+			if err == nil {
+				winners <- id
+			} else if err != ErrModelTokenBudget {
+				unexpected.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	require.Zero(t, unexpected.Load())
+	require.Len(t, winners, 1)
+	winner := <-winners
+	require.Equal(t, 4, winner)
+
+	budget.Settle(winner, nil)
+	budget.Settle(winner, &types.TokenUsage{TotalTokens: 7777})
+	_, err = budget.ReserveBound(ctx, "over", true, 501)
+	require.Equal(t, ErrModelTokenBudget, err)
+
+	g := read(t, s, scope)
+	require.EqualValues(t, 4800, g.ExecutionPolicy.TokenLimit)
+	require.Len(t, g.ModelAccount.Attempts, 4)
+	require.Equal(t, 100, g.ModelAccount.Attempts[0].Usage.TotalTokens)
+	require.Nil(t, g.ModelAccount.Attempts[3].Usage)
+	usage := g.OwnerUsage()
+	require.NotNil(t, usage)
+	require.EqualValues(t, 4, usage.Total.Calls)
+	require.EqualValues(t, 1, usage.Total.Unknown)
+	require.EqualValues(t, 300, usage.Total.TotalTokens)
+	require.Zero(t, usage.Total.Pending)
+}
+
+func TestConcurrentLastSlotTriggersCostLimitAndRetainsUnknown(t *testing.T) {
+	s, scope := testStore(t)
+	ctx := t.Context()
+	r := New(s, nil)
+	r.Lease = time.Hour
+	p, err := r.AcquireParent(ctx, scope)
+	require.NoError(t, err)
+	require.NoError(t, r.Configure(ctx, scope, p.ParentOwner, &types.CollaborationConfig{
+		Mode: types.CollaborationModeAuto, CostLimitMicros: 14, CostCurrency: "USD",
+	}))
+	budget := p.WebModelBudget()
+	rate := types.ModelRate{Currency: "USD", InputNanos: 500, OutputNanos: 2000}
+	// The primary usage costs 4 micros. After it is settled, 10 micros remain
+	// and a bound of 5 at the higher output rate costs exactly 10 micros, so
+	// only one concurrent candidate can be admitted.
+	primary, err := budget.ReservePriced(ctx, "primary", true, 1, rate)
+	require.NoError(t, err)
+	budget.Settle(primary, &types.TokenUsage{PromptTokens: 3, CompletionTokens: 1})
+	budget.Settle(primary, &types.TokenUsage{PromptTokens: 100, CompletionTokens: 100})
+
+	var wg sync.WaitGroup
+	var unexpected atomic.Int32
+	winners := make(chan int, 8)
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			id, err := budget.ReservePriced(ctx, "candidate", true, 5, rate)
+			if err == nil {
+				winners <- id
+			} else if err != ErrModelCostBudget {
+				unexpected.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	require.Zero(t, unexpected.Load())
+	require.Len(t, winners, 1)
+	winner := <-winners
+	require.Equal(t, 2, winner)
+
+	budget.Settle(winner, nil)
+	budget.Settle(winner, &types.TokenUsage{PromptTokens: 100, CompletionTokens: 100})
+	_, err = budget.ReservePriced(ctx, "over", true, 1, rate)
+	require.Equal(t, ErrModelCostBudget, err)
+
+	g := read(t, s, scope)
+	require.EqualValues(t, 14, g.ExecutionPolicy.CostLimitMicros)
+	require.Equal(t, "USD", g.ExecutionPolicy.CostCurrency)
+	require.Len(t, g.ModelAccount.Attempts, 2)
+	require.Equal(t, 4, g.ModelAccount.Attempts[0].Usage.TotalTokens)
+	require.Nil(t, g.ModelAccount.Attempts[1].Usage)
+	usage := g.OwnerUsage()
+	require.NotNil(t, usage)
+	require.EqualValues(t, 2, usage.Total.Calls)
+	require.EqualValues(t, 1, usage.Total.Unknown)
+	require.EqualValues(t, 4, usage.Total.TotalTokens)
+	require.Zero(t, usage.Total.Pending)
+}
+
 func TestRootModelCostReservationAndCurrency(t *testing.T) {
 	s, scope := testStore(t)
 	ctx := t.Context()

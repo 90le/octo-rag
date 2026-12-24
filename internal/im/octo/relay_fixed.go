@@ -43,9 +43,32 @@ func (f *relayChannel) bindFixedProducts(ctx context.Context, deadline time.Time
 		return collaboration.ErrScope
 	}
 	var batch *oi.RelayBatch
+	hard := f.hard
+	if raw := f.msg.Extra[relayWindowKey]; raw != "" {
+		w, ok := readRelayWindow(raw)
+		if !ok {
+			return collaboration.ErrScope
+		}
+		if !w.PerRequest {
+			// A fixed task admitted before per-request timing keeps its
+			// original absolute cutoff and never adopts the new UI window.
+			f.wait = 0
+			hard = w.HardBy
+		}
+	}
+	if !b.Deadline.IsZero() && (hard.IsZero() || b.Deadline.Before(hard)) {
+		hard = b.Deadline
+	}
+	if hard.IsZero() && f.wait == 0 {
+		hard = deadline
+	}
 	if len(f.products) > 0 {
 		var err error
-		batch, err = f.store.Relay(fixedBatchChannel{f}).PlanFixedProducts(collaboration.WithBinding(ctx, b), f.origin, f.original, deadline)
+		if f.wait > 0 {
+			batch, err = f.store.Relay(fixedBatchChannel{f}).PlanFixedProductsWithWait(collaboration.WithBinding(ctx, b), f.origin, f.original, hard, f.wait)
+		} else {
+			batch, err = f.store.Relay(fixedBatchChannel{f}).PlanFixedProducts(collaboration.WithBinding(ctx, b), f.origin, f.original, hard)
+		}
 		if err != nil {
 			return err
 		}
@@ -75,7 +98,7 @@ func (f *relayChannel) bindFixedProducts(ctx context.Context, deadline time.Time
 			member.in.Assignments = f.in.Assignments[i : i+1 : i+1]
 		}
 		member.in.Recheck = func(check context.Context) error {
-			if ctx.Err() != nil || !time.Now().Before(deadline) || f.in.Recheck(check) != nil {
+			if ctx.Err() != nil || (!hard.IsZero() && !time.Now().Before(hard)) || f.in.Recheck(check) != nil {
 				return collaboration.ErrScope
 			}
 			return e.rt.CheckParent(check, b.Scope, b.ParentOwner)
@@ -86,7 +109,7 @@ func (f *relayChannel) bindFixedProducts(ctx context.Context, deadline time.Time
 		}
 		slot.scope = b.Scope
 		digest := relayKey("fixed", proof, b.Scope.ID, b.ParentOwner, p.Team.ID, strconv.FormatInt(p.Team.Revision, 10), name)
-		grant := &productGrant{fixed: &fixedQuestions{origin: f}, batch: batch, f: &member, parent: b, digest: digest, deadline: deadline}
+		grant := &productGrant{fixed: &fixedQuestions{origin: f}, batch: batch, f: &member, parent: b, digest: digest, deadline: hard}
 		if _, loaded := e.grants.LoadOrStore(slot, grant); loaded {
 			return collaboration.ErrConflict
 		}
@@ -173,7 +196,8 @@ func (g *productGrant) readFixed(ctx context.Context, h collaboration.ExecutionH
 
 func (g *productGrant) prepareFollowup(ctx context.Context, previous collaboration.ExecutionHandle, proposed string) (string, func(bool), error) {
 	f := g.f
-	if g.fixed == nil || len(f.in.Assignments) != 1 || !time.Now().Before(g.deadline) || !time.Now().Before(previous.Deadline) || f.checkRelaySupplement(ctx) != nil {
+	if g.fixed == nil || len(f.in.Assignments) != 1 || (!g.deadline.IsZero() && !time.Now().Before(g.deadline)) ||
+		(g.f.wait == 0 && !time.Now().Before(previous.Deadline)) || f.checkRelaySupplement(ctx) != nil {
 		return "", nil, collaboration.ErrScope
 	}
 	in, err := f.load(ctx)
@@ -271,13 +295,25 @@ func (e *ProductBotExecutor) Followup(ctx context.Context, previous collaboratio
 	if h.MemberID != previous.MemberID || h.RunID == previous.RunID || h.PlanRevision != previous.PlanRevision || task.previous != previous {
 		return empty, collaboration.ErrScope
 	}
-	if previous.Deadline.Before(h.Deadline) {
-		h.Deadline = previous.Deadline
+	transportDeadline := h.Deadline
+	if g.f.wait == 0 {
+		if previous.Deadline.Before(h.Deadline) {
+			h.Deadline = previous.Deadline
+		}
+		if !g.deadline.IsZero() && g.deadline.Before(h.Deadline) {
+			h.Deadline = g.deadline
+		}
 	}
-	if g.deadline.Before(h.Deadline) {
-		h.Deadline = g.deadline
+	sendDeadline := transportDeadline
+	if g.f.wait == 0 {
+		sendDeadline = h.Deadline
 	}
-	ctx, cancel := context.WithDeadline(ctx, h.Deadline)
+	var cancel context.CancelFunc
+	if !sendDeadline.IsZero() {
+		ctx, cancel = context.WithDeadline(ctx, sendDeadline)
+	} else {
+		ctx, cancel = context.WithCancel(ctx)
+	}
 	defer cancel()
 	if _, _, err = g.readFixed(ctx, previous); err != nil {
 		return empty, err
@@ -303,6 +339,23 @@ func (e *ProductBotExecutor) Followup(ctx context.Context, previous collaboratio
 	}
 	if err != nil {
 		return empty, err
+	}
+	if g.f.wait > 0 {
+		confirmed, confirmErr := g.f.claims.ConfirmationTime(ctx, t, id)
+		if confirmErr != nil || confirmed.IsZero() {
+			return empty, oi.ErrRelayDenied
+		}
+		requestDeadline := confirmed.Add(g.f.wait)
+		if !g.f.hard.IsZero() && g.f.hard.Before(requestDeadline) {
+			requestDeadline = g.f.hard
+		}
+		if !transportDeadline.IsZero() && requestDeadline.After(transportDeadline) {
+			requestDeadline = transportDeadline
+		}
+		h.Deadline = requestDeadline
+	} else if h.Deadline.IsZero() {
+		// Legacy calls always carried an absolute transport budget.
+		return empty, oi.ErrRelayDenied
 	}
 	h.TurnID, h.Receipt = previous.TurnID, id
 	return collaboration.Result{Remote: &h}, nil

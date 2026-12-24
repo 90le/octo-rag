@@ -219,16 +219,15 @@ func TestRelayWindowPersistsWallClock(t *testing.T) {
 	require.Equal(t, w, got)
 }
 
-func TestLeadExternalBudgetStartsAtConsultation(t *testing.T) {
+func TestLeadExternalWaitStartsAtConfirmationNotReceipt(t *testing.T) {
 	for _, tc := range []struct {
 		caseName string
 		age      int
 		limit    int
-		accepted bool
 	}{
-		{"late lead selection", 200, 600, true},
-		{"expired root", 200, 180, false},
-		{"no review reserve", 200, 201, false},
+		{"late lead selection", 200, 600},
+		{"old root-sized setting", 200, 180},
+		{"short per-request wait", 200, 20},
 	} {
 		t.Run(tc.caseName, func(t *testing.T) {
 			f := newRelayFlow(t)
@@ -239,12 +238,6 @@ func TestLeadExternalBudgetStartsAtConsultation(t *testing.T) {
 			require.NoError(t, f.a.inboxQuery(t.Context(), in.Message.MessageID).Update("created_at", time.Now().Add(-time.Duration(tc.age)*time.Second)).Error)
 			handled, err := f.run(t, in)
 			require.True(t, handled)
-			if !tc.accepted {
-				require.ErrorIs(t, err, context.DeadlineExceeded)
-				require.Zero(t, f.asks.Load())
-				require.Zero(t, f.creates.Load())
-				return
-			}
 			require.NoError(t, err)
 			require.EqualValues(t, 1, f.asks.Load())
 			require.EqualValues(t, 1, f.replies.Load())
@@ -300,8 +293,16 @@ func TestRelayBatchWaitChoices(t *testing.T) {
 			switch command {
 			case "停止":
 				require.ErrorIs(t, err, context.Canceled)
+				require.ErrorIs(t, err, oi.ErrRelayNotSent)
+				var notSent *oi.RelayNotSentError
+				require.ErrorAs(t, err, &notSent)
+				require.Equal(t, "stop", notSent.Control)
 				require.Equal(t, "stop", seen.Phase)
 				require.Error(t, f.checkRelayContinuation(ctx))
+				flow.a.finishNoReply(ctx, f.msg)
+				err = f.checkRelayContinuation(ctx)
+				require.ErrorAs(t, err, &notSent)
+				require.Equal(t, "stop", notSent.Control)
 			case "先答":
 				require.NoError(t, err)
 				require.True(t, done)
@@ -309,6 +310,9 @@ func TestRelayBatchWaitChoices(t *testing.T) {
 				require.Equal(t, 1, seen.Received)
 				require.Equal(t, "summarize", seen.Phase)
 				require.Error(t, f.checkRelayContinuation(ctx))
+				var notSent *oi.RelayNotSentError
+				require.ErrorAs(t, f.checkRelayContinuation(ctx), &notSent)
+				require.Equal(t, "answer", notSent.Control)
 				_, _, err = wait(ctx, 7, 2, true)
 				require.Error(t, err)
 			case "继续":
@@ -321,10 +325,141 @@ func TestRelayBatchWaitChoices(t *testing.T) {
 				require.True(t, done)
 				require.EqualValues(t, 7, mask)
 				require.NoError(t, f.checkRelayContinuation(ctx))
+				var source im.IncomingMessage
+				require.NoError(t, json.Unmarshal([]byte(inboxRow(t, flow.a, f.original).Input), &source))
+				current, ok := readRelayWindow(source.Extra[relayWindowKey])
+				require.True(t, ok)
+				require.True(t, current.Closed)
+				require.EqualValues(t, 7, current.Ready, "natural completion must persist the verified completion mask")
 			}
 			require.Zero(t, flow.asks.Load())
 		})
 	}
+}
+
+func TestRelayWindowSoftExpiryDoesNotCancelMembers(t *testing.T) {
+	flow, f, w := waitFixture(t)
+	ctx := t.Context()
+	observeExpert(t, flow, true)
+	f.selected = append(f.selected, oi.RelayTarget{ID: "second"})
+	f.wait = 5 * time.Minute
+	var seen im.ProductWaitProgress
+	f.in.WaitProgress = func(v im.ProductWaitProgress) { seen = v }
+	w, err := flow.a.changeRelayWindow(ctx, f.msg, w.Owner, w.Plan, func(current *relayWindow) error {
+		current.PerRequest = true
+		current.CollectBy = time.Now().Add(-time.Second)
+		return nil
+	})
+	require.NoError(t, err)
+	mask, done, err := f.batchWait(w)(ctx, 1, 2, false)
+	require.NoError(t, err)
+	require.False(t, done, "automatic soft expiry must not close or cancel the batch")
+	require.EqualValues(t, 1, mask)
+	require.Equal(t, "choose", seen.Phase, "the observer keeps offering controls without ending collection")
+	require.NoError(t, f.checkRelayContinuation(ctx), "members may continue after the observer soft window")
+	require.Zero(t, flow.asks.Load())
+}
+
+func TestRelayWindowPerRequestControlsSurviveSoftExpiry(t *testing.T) {
+	for _, command := range []string{"继续", "先答", "停止"} {
+		t.Run(command, func(t *testing.T) {
+			flow, f, w := waitFixture(t)
+			ctx := t.Context()
+			observeExpert(t, flow, true)
+			f.wait = 5 * time.Minute
+			w, err := flow.a.changeRelayWindow(ctx, f.msg, w.Owner, w.Plan, func(current *relayWindow) error {
+				current.PerRequest = true
+				current.CollectBy = time.Now().Add(-time.Second)
+				return nil
+			})
+			require.NoError(t, err)
+			m := waitMessage(t, flow, "43", "alice", command)
+			ok, err := flow.a.ControlProductWait(ctx, m, w.Owner, f.origin.SessionID, f.channel)
+			require.NoError(t, err)
+			require.True(t, ok)
+			var source im.IncomingMessage
+			require.NoError(t, json.Unmarshal([]byte(inboxRow(t, flow.a, f.original).Input), &source))
+			current, valid := readRelayWindow(source.Extra[relayWindowKey])
+			require.True(t, valid)
+			switch command {
+			case "继续":
+				require.Equal(t, "continue", current.Choice)
+			case "先答":
+				require.Equal(t, "answer", current.Choice)
+			case "停止":
+				require.Equal(t, "stop", current.Choice)
+			}
+			require.False(t, current.Closed)
+		})
+	}
+}
+
+func TestRelayWindowStopWinsBeforeCollectionCloses(t *testing.T) {
+	for _, tc := range []struct {
+		name, choice, first, stop string
+	}{
+		{"continue", "继续", "43", "44"},
+		{"answer", "先答", "45", "46"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			flow, f, w := waitFixture(t)
+			ctx := t.Context()
+			observeExpert(t, flow, true)
+			f.wait = 5 * time.Minute
+			w, err := flow.a.changeRelayWindow(ctx, f.msg, w.Owner, w.Plan, func(current *relayWindow) error {
+				current.PerRequest = true
+				current.CollectBy = time.Now().Add(-time.Second)
+				return nil
+			})
+			require.NoError(t, err)
+			first := waitMessage(t, flow, tc.first, "alice", tc.choice)
+			ok, err := flow.a.ControlProductWait(ctx, first, w.Owner, f.origin.SessionID, f.channel)
+			require.NoError(t, err)
+			require.True(t, ok)
+
+			stop := waitMessage(t, flow, tc.stop, "alice", "停止")
+			ok, err = flow.a.ControlProductWait(ctx, stop, w.Owner, f.origin.SessionID, f.channel)
+			require.NoError(t, err)
+			require.True(t, ok)
+
+			var source im.IncomingMessage
+			require.NoError(t, json.Unmarshal([]byte(inboxRow(t, flow.a, f.original).Input), &source))
+			current, valid := readRelayWindow(source.Extra[relayWindowKey])
+			require.True(t, valid)
+			require.Equal(t, "stop", current.Choice)
+		})
+	}
+}
+
+func TestRelayWindowRebasePreservesTaskProgress(t *testing.T) {
+	flow, f, w := waitFixture(t)
+	ctx := t.Context()
+	f.wait = 5 * time.Minute
+	now := time.Now()
+	w, err := flow.a.changeRelayWindow(ctx, f.msg, w.Owner, w.Plan, func(current *relayWindow) error {
+		started := now.Add(-200 * time.Second)
+		hard := now.Add(-10 * time.Second)
+		bounds, err := relayWindowLimits(started, hard)
+		if err != nil {
+			return err
+		}
+		current.Started, current.CollectBy, current.HardBy = bounds.Started, bounds.CollectBy, bounds.HardBy
+		current.PerRequest = true
+		current.Ready = 5
+		current.BatchSize = 2
+		current.Choice = "continue"
+		return nil
+	})
+	require.NoError(t, err)
+	require.False(t, now.Before(w.HardBy))
+
+	rebased, err := f.openRelayWindow(ctx, now.Add(5*time.Minute))
+	require.NoError(t, err)
+	require.True(t, rebased.PerRequest)
+	require.True(t, rebased.Started.After(w.Started))
+	require.Equal(t, "continue", rebased.Choice)
+	require.EqualValues(t, 5, rebased.Ready)
+	require.Equal(t, 2, rebased.BatchSize)
 }
 
 func TestExternalWaitRequiresOriginalLeadWindow(t *testing.T) {

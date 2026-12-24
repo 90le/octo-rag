@@ -23,6 +23,8 @@ var (
 	ErrClosed = errors.New("collaboration is closed")
 	// ErrScope indicates that the caller cannot access the requested collaboration.
 	ErrScope = errors.New("collaboration is outside the caller's scope")
+	// ErrStoppedBeforeDispatch marks explicit pre-send user control.
+	ErrStoppedBeforeDispatch = errors.New("task stopped before dispatch")
 	// ErrHistoryLimit indicates that an active aggregate cannot accept more history.
 	ErrHistoryLimit = errors.New("collaboration history limit reached")
 	// ErrInvalidControl indicates an unsupported operation or malformed payload.
@@ -116,6 +118,18 @@ type Group struct {
 	OriginDigest string `json:"origin_digest,omitempty"`
 	Rebinding    bool   `json:"rebinding,omitempty"`
 	PlanRevision int64  `json:"plan_revision,omitempty"`
+	// ControlReceipts is a bounded, request-level idempotency cache. Keys are
+	// request digests, never raw channel message IDs or credentials.
+	ControlReceipts map[string]controlReceipt `json:"control_receipts,omitempty"`
+	ControlOrder    int64                     `json:"control_order,omitempty"`
+	// CancelExpected makes a repeated Web stop with the same observed revision
+	// return the already committed result without cancelling anything twice.
+	CancelExpected *int64 `json:"cancel_expected,omitempty"`
+}
+
+type controlReceipt struct {
+	Digest string `json:"digest"`
+	Order  int64  `json:"order"`
 }
 
 // Member is a named child task with its execution history and incoming mailbox.

@@ -214,12 +214,17 @@ func (s *AgentCollaboration) coordinateChannelTeam(ctx context.Context, turn *ch
 	return c.run(ctx, model, planner, &coordinator, teamFallbacks(ctx, session, modelID, c.check)...)
 }
 
+// fixedIterationLimit returns the smallest explicit positive iteration cap, or
+// unlimited when every inherited bound is unset or unlimited.
 func fixedIterationLimit(bounds ...int) int {
-	limit := collaboration.MaxTeamModelCalls
+	limit := 0
 	for _, n := range bounds {
-		if n > 0 && n < limit {
+		if n > 0 && (limit == 0 || n < limit) {
 			limit = n
 		}
+	}
+	if limit == 0 {
+		return types.UnlimitedMaxIterations
 	}
 	return limit
 }

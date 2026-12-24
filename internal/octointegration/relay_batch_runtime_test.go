@@ -2,6 +2,7 @@ package octointegration
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -126,6 +127,65 @@ func TestRelayBatchRuntimeRecovery(t *testing.T) {
 	}
 }
 
+func TestRelayBatchPreSendControlCancelsInsteadOfUnknown(t *testing.T) {
+	ctx, s, m, o := batchRuntimeFixture(t)
+	ctx = restartBatchContext(ctx, m, o)
+	m.notSent = NewRelayNotSent("answer")
+	state, err := s.RunRelayBatch(ctx, o, "original", time.Now().Add(time.Minute))
+	require.NoError(t, err)
+	require.Equal(t, "delivered", state)
+	require.Empty(t, m.keys, "pre-send control must not invoke native transport")
+	require.Len(t, m.deliveries, 1)
+	require.Equal(t, 2, strings.Count(m.deliveries[0].text, "未取得可核实内容"))
+
+	var rows []RelayTurn
+	require.NoError(t, s.db.Where("tenant_id=? AND original_id=?", 1, "original").Find(&rows).Error)
+	require.Len(t, rows, 2)
+	for _, row := range rows {
+		require.Equal(t, "cancelled", row.State)
+		require.Empty(t, row.QuestionID)
+		require.Zero(t, row.ConfirmedAt)
+	}
+	var targets []RelayTarget
+	require.NoError(t, s.db.Find(&targets).Error)
+	require.Len(t, targets, 2)
+	for _, target := range targets {
+		ops, err := s.operations(ctx, 1, target.ID)
+		require.NoError(t, err)
+		require.Zero(t, ops.Active)
+		require.Zero(t, ops.Unknown)
+		require.EqualValues(t, 1, ops.Cancelled)
+	}
+}
+
+func TestRelayBatchPreSendContextProofCancelsInsteadOfUnknown(t *testing.T) {
+	ctx, s, m, o := batchRuntimeFixture(t)
+	ctx = restartBatchContext(ctx, m, o)
+	m.notSent = NewRelayNotSentCause(context.DeadlineExceeded)
+	state, err := s.RunRelayBatch(ctx, o, "original", time.Now().Add(time.Minute))
+	require.NoError(t, err)
+	require.Equal(t, "delivered", state)
+	require.Empty(t, m.keys, "pre-send context failure must not invoke native transport")
+	var rows []RelayTurn
+	require.NoError(t, s.db.Where("tenant_id=? AND original_id=?", 1, "original").Find(&rows).Error)
+	require.Len(t, rows, 2)
+	for _, row := range rows {
+		require.Equal(t, "cancelled", row.State)
+		require.Empty(t, row.QuestionID)
+		require.Zero(t, row.ConfirmedAt)
+	}
+	var targets []RelayTarget
+	require.NoError(t, s.db.Find(&targets).Error)
+	require.Len(t, targets, 2)
+	for _, target := range targets {
+		ops, err := s.operations(ctx, 1, target.ID)
+		require.NoError(t, err)
+		require.Zero(t, ops.Active)
+		require.Zero(t, ops.Unknown)
+		require.EqualValues(t, 1, ops.Cancelled)
+	}
+}
+
 func TestRelayBatchRuntimeGuards(t *testing.T) {
 	for _, tc := range []string{"cancel", "off", "revoked", "source", "actor", "parent", "local_only"} {
 		t.Run(tc, func(t *testing.T) {
@@ -228,6 +288,99 @@ func TestRelayBatchRuntimeStopAndConcurrency(t *testing.T) {
 		require.Equal(t, "cancelled", again)
 		require.Empty(t, f.started)
 	}
+}
+
+type blockedLeadBatchTransport struct {
+	*multiFixture
+	started      chan string
+	localRelease chan struct{}
+	productStop  chan string
+}
+
+func (f *blockedLeadBatchTransport) ReadRelayLocal(_ context.Context, _ uint64, _ RelayOrigin, _ string) (string, error) {
+	f.started <- "local"
+	<-f.localRelease
+	return "late local result", nil
+}
+
+func (f *blockedLeadBatchTransport) AskRelayProduct(ctx context.Context, t RelayTarget, _, _, _ string) (string, error) {
+	f.started <- t.ID
+	<-ctx.Done()
+	f.productStop <- t.ID
+	return "", ctx.Err()
+}
+
+func TestRelayBatchStopConvergesWithBlockedLocal(t *testing.T) {
+	ctx, s, m, o := batchRuntimeFixture(t)
+	ctx = restartBatchContext(ctx, m, o)
+	f := &blockedLeadBatchTransport{
+		multiFixture: m, started: make(chan string, 3),
+		localRelease: make(chan struct{}), productStop: make(chan string, 2),
+	}
+	s = NewStore(s.db).Relay(f)
+	stop := make(chan struct{})
+	wait := func(_ context.Context, ready uint32, _ int, _ bool) (uint32, bool, error) {
+		select {
+		case <-stop:
+			return 0, false, NewRelayNotSent("stop")
+		default:
+			return ready, false, nil
+		}
+	}
+	type result struct {
+		state string
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		state, err := s.RunRelayBatchWithWaitPolicy(ctx, o, "original", time.Time{}, time.Minute, wait)
+		done <- result{state, err}
+	}()
+	for range 3 {
+		select {
+		case <-f.started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("lead batch did not start all members")
+		}
+	}
+	released := false
+	unblock := func() {
+		if !released {
+			released = true
+			close(f.localRelease)
+		}
+	}
+	defer unblock()
+	close(stop)
+	select {
+	case got := <-done:
+		require.NoError(t, got.err)
+		require.Equal(t, "cancelled", got.state)
+	case <-time.After(4 * time.Second):
+		t.Fatal("stopped lead batch did not converge")
+	}
+	for range 2 {
+		select {
+		case <-f.productStop:
+		case <-time.After(2 * time.Second):
+			t.Fatal("stopped product member ignored cancellation")
+		}
+	}
+	require.Empty(t, m.deliveries)
+	var batchRecord relayBatchRecord
+	require.NoError(t, s.db.Where("tenant_id = ? AND request_key = ?", 1, singleRelayKey("batch", 1, o, "original")).Take(&batchRecord).Error)
+	require.Equal(t, "cancelled", batchRecord.State)
+	var rec collaboration.Record
+	require.NoError(t, s.db.Where("id = ?", batchRecord.Owner).Take(&rec).Error)
+	var group collaboration.Group
+	require.NoError(t, json.Unmarshal([]byte(rec.Data), &group))
+	require.Equal(t, "cancelled", group.Status)
+	require.NotEmpty(t, group.StatusView().Tasks)
+	for _, task := range group.StatusView().Tasks {
+		require.Equal(t, "cancelled", task.Status, task.Name)
+	}
+	unblock()
+	require.Empty(t, m.deliveries, "late local result must remain fenced after cancellation")
 }
 
 type longBatchTransport struct {
@@ -382,6 +535,114 @@ func TestRelayBatchWaitAnswerRetainsOnlyConfirmed(t *testing.T) {
 					require.Empty(t, m.deliveries)
 				}
 			}
+		})
+	}
+}
+
+type expiryBatchTransport struct {
+	*multiFixture
+	hold    map[string]bool
+	holdAll bool
+}
+
+func (f *expiryBatchTransport) SyncReplies(ctx context.Context, t RelayTarget, child, q string, after uint32) (RelayReplyPage, error) {
+	if f.holdAll || f.hold[t.GroupID] {
+		return RelayReplyPage{Complete: true}, nil
+	}
+	return f.multiFixture.SyncReplies(ctx, t, child, q, after)
+}
+
+func (f *expiryBatchTransport) ReplayReplies(ctx context.Context, t RelayTarget, child, q string, through uint32) (RelayReplyPage, error) {
+	if f.holdAll || f.hold[t.GroupID] {
+		return RelayReplyPage{Complete: true}, nil
+	}
+	return f.multiFixture.ReplayReplies(ctx, t, child, q, through)
+}
+
+func TestRelayBatchPerRequestExpiryKeepsPartialAndOwnerContinues(t *testing.T) {
+	for _, mode := range []string{"partial", "all"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, s, m, o := batchRuntimeFixture(t)
+			ctx = restartBatchContext(ctx, m, o)
+			transport := &expiryBatchTransport{multiFixture: m, hold: map[string]bool{}}
+			if mode == "all" {
+				transport.holdAll = true
+			} else {
+				transport.hold["dedicated-two"] = true
+			}
+			s = NewStore(s.db).Relay(transport)
+			expired := false
+			wait := func(call context.Context, ready uint32, total int, done bool) (uint32, bool, error) {
+				require.Equal(t, 2, total)
+				if !expired {
+					var rows []RelayTurn
+					require.NoError(t, s.db.Find(&rows).Error)
+					if len(rows) != 2 {
+						return ready, false, nil
+					}
+					for _, row := range rows {
+						if row.State != "ready" && (row.State != "waiting" || row.ConfirmedAt == 0) {
+							return ready, false, nil
+						}
+					}
+					var threads []struct {
+						ID       string
+						TargetID string
+					}
+					require.NoError(t, s.db.Table("octo_relay_threads").Select("id,target_id").Find(&threads).Error)
+					targets := map[string]string{}
+					for _, thread := range threads {
+						targets[thread.ID] = thread.TargetID
+					}
+					now := time.Now().Unix()
+					for _, row := range rows {
+						target, err := s.Target(call, 1, targets[row.ThreadID])
+						require.NoError(t, err)
+						if mode == "all" || target.GroupID == "dedicated-two" {
+							require.NoError(t, s.db.Model(&RelayTurn{}).
+								Where("tenant_id = 1 AND id = ?", row.ID).
+								UpdateColumn("confirmed_at", now-61).Error)
+						}
+					}
+					expired = true
+				}
+				if done {
+					return ready, true, nil
+				}
+				return ready, false, nil
+			}
+			state, err := s.RunRelayBatchWithWaitPolicy(ctx, o, "original", time.Time{}, time.Minute, wait)
+			require.NoError(t, err)
+			require.Equal(t, "delivered", state)
+			require.True(t, expired)
+			require.Len(t, m.deliveries, 1)
+			answer := m.deliveries[0].text
+			if mode == "partial" {
+				require.Contains(t, answer, "【产品助手 · Example】\n\n已启用")
+				require.Contains(t, answer, "【产品助手 · Beta】\n\n未取得可核实内容")
+			} else {
+				require.Contains(t, answer, "【产品助手 · Example】\n\n未取得可核实内容")
+				require.Contains(t, answer, "【产品助手 · Beta】\n\n未取得可核实内容")
+			}
+			var rec collaboration.Record
+			require.NoError(t, s.db.Order("updated_at DESC").Take(&rec).Error)
+			var group collaboration.Group
+			require.NoError(t, json.Unmarshal([]byte(rec.Data), &group))
+			states := map[string]string{}
+			for _, task := range group.StatusView().Tasks {
+				states[task.Name] = task.Status
+			}
+			for name, got := range states {
+				if strings.HasPrefix(name, "relay_product_") {
+					if mode == "all" || name == "relay_product_2" {
+						require.Equal(t, "timed_out", got, "expired batch child %s must not be failed", name)
+					} else {
+						require.Equal(t, "succeeded", got)
+					}
+				}
+			}
+			require.Len(t, states, 3)
+			require.Len(t, m.keys, 2, "expiry must not re-ask or add a new question")
 		})
 	}
 }

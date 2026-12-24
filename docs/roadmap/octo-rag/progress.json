@@ -1771,8 +1771,14 @@
       }
     },
     "T0421": {
-      "status": "pending",
-      "next_action": "按 continuous-collaboration.md 核对解除隐式调用上限。移除内部引擎和共享池固定截断，核验长任务与显式额度并发预留。A03～A05"
+      "status": "completed",
+      "pr": 849,
+      "commit": "25916057b255003580ab10cb082f59c5770308ef",
+      "evidence": {
+        "source": "解除隐式调用上限：移除内部引擎 16 次、Web 共享 64 次、默认终稿预留 2 次及 272 次上限等隐式截断，新协作任务默认不限制累计模型请求、Token、工具调用、推理迭代和费用；保留模型上下文、单次请求、并发与席位、权限、提供方限流、异常与无进展/死循环保护、用户停止和显式正数设置。显式有限模型调用、Token、费用额度继续由根任务原子预留、全队共享结算，成员不能加码；旧任务的正数额度不被零值默认放宽，T0431 的独立成员时钟与根任务无总截止保持不变。",
+        "automation": "PR #851 最新 head 1f5867661e81fa0118d3b81988b96aa3d3426896（合入 482580b7430a2b3dd9d5ad1538a14f4b9a5f5762）7 项 CI 全绿：App 的 Format, vet, test, and build（51444055955 / job 158968761405）、Go Lint 的 detect lint modules（51444055754 / job 158968568485）与 golangci-lint (.)（51444055754 / job 158968792593）、Octo IM adapter 的 adapter（51444055732 / job 158968728178）、Octo scope isolation 的 scopes（51444056005 / job 158968568006）、Docs check（51444055828 / job 158968567432）、Octo identity guard（51444055794 / job 158968567913）。新增/强化 7 个测试函数（9 个场景）：A04 根入口 durable 回放、500 次预留载荷/延迟探测、无进展/403/取消保护，A05 调用/Token/费用并发末槽、未知用量与幂等结算，旧 64 次正数额度升级不放宽。",
+        "isolated": "使用模拟模型、真实临时 SQLite WAL 与完整 AgentEngine/collaboration.Runtime 隔离回放。A04 的 503 次模型请求（103 次业务含 1 次 429 原始失败、随后重试成功进入 101 次工具执行及 1 次最终答复；另有 400 次经生产 summaryModel() 预算包装路径，未冒称真实压缩器触发）累计 5,020,502 Token，是根入口单智能体长回放；ModelAccount 503 条与 OwnerUsage 业务/摘要/重试/未知分类经重开 Store 核对。第 500 次请求时已持久化 500 条预留且末条 pending，观测载荷为 hot 747B + runtime 72,666B + cold 46B = 73,459B，500 条记录的精确 durable 预留延迟观测约 1.0～15.5ms（race 约 10.5ms，载荷 69,415B）。A05 调用上限由 Runtime.Spawn/Tick 多成员并发争抢末槽验证；Token/费用上限另在并发预算用例验证分别实际触发、无超发、未知用量保留与重复结算幂等，并非同一次多成员 503 请求运行。500 次载荷与延迟仅作观测，不是生产阈值；本地 CGO 下相关包常规与 -race 通过，Linux CI 临时库与竞态测试通过。未验真实供应商、真实计费与生产 IM，不使用真实业务数据。"
+      }
     },
     "T0422": {
       "status": "completed",
@@ -1785,8 +1791,14 @@
       }
     },
     "T0423": {
-      "status": "pending",
-      "next_action": "按 continuous-collaboration.md 核对运行与渠道分离。请求断开、卡片等待及渠道超时不取消内部任务，保留真实截止。A06、A07"
+      "status": "completed",
+      "pr": 854,
+      "commit": "c4bea9e276e59a92da09179b23988cba487a7936",
+      "evidence": {
+        "source": "运行与渠道分离及 G22 独立计时：新协作任务的协作秒数不再隐含为根任务总截止，根任务缺省无总时限；观察者或渠道断开、卡片等待不取消已受理任务。内部成员从首次获准实际执行独立计时，重试、同项补问、恢复、换模与接管不刷新起点或延长旧截止；单个成员到期只结束自身，保留兄弟、成果与负责人继续综合。第三方转询在可信发送确认后逐请求起算，确认时间与等待秒数持久化；未确认或明确失败不起钟，未知回执只对账不重投，重复回执不刷新截止，到期只结束该等待并保留缺口与已确认结果。明确 stop/answer 在原生命令发送最后边界复核；可证明未发送时写 cancelled 与审计并释放额度，不进入 unknown；主任务只接受自身显式截止、用户停止、授权与异常保护。PG 000189 / SQLite 000105 以 DEFAULT 0 增量新增 confirmed_at、wait_seconds 与索引，旧行零值继续按原绝对截止处理，不重写旧数据且允许旧镜像滚动读取；未执行生产迁移。",
+        "automation": "PR #854 最新 head c5c4659b245ca754a38f4cd53f9903df80a81f26（合并提交 c4bea9e276e59a92da09179b23988cba487a7936）11 项 CI 全绿：App / Format, vet, test, and build（run 51546901865 / job 159309180636）、Octo IM adapter / adapter（51546901926 / 159309180646）、Octo scope isolation / scopes（51546901912 / 159309180893）、Go Lint / detect lint modules（51546901884 / 159309180959）与 golangci-lint (.)（51546901884 / 159309366911）、Docs check（51546902041 / 159309181230）、Octo identity guard（51546902034 / 159309180954）、Octo draft visibility guard / draft-visibility（51546902036 / 159309181565）、Octo compose config（51546902021 / 159309182112）、Octo compose smoke（51546902021 / 159309181817）、Octo release recovery drill（51546902021 / 159309182166）。自动化覆盖 PG 与 SQLite 迁移保留旧行、零值旧截止和升回放，成员与第三方独立时钟、错峰到期、超窗排队、换模/恢复不重置、未知/重复回执、撤权、部分成果与负责人继续，以及 pre-send stop 审计和额度释放。A06 受控时钟 AgentEngine 路径 TestA06AttachChannelAgentEngineToolPathCrosses300Seconds 使用受控时钟模型、真实 AgentEngine/工具注册表和本地写脚本，27 轮 38 次调用后于 300.225 秒后执行第 28 轮脚本并重开 XLSX 核验；TestA06ExcelRegressionCrosses300SecondsWithoutCancellingRoot 另验合成 IM 桥的受控重放。提交前本地通过 TestRelayLeadBatchPreflightControlBarrier race ×100、完整 internal/im/octo race 与 internal/octointegration race。",
+        "isolated": "A06 真实 301 秒挂钟合成 IM 回放：TestIsolatedA06RealOver300SecondsSyntheticIM 在 c5c4659b 通过，证据目录 E:\\Temp\\t0423-a06-evidence-c5c4659b2（evidence.json 与 a06-synthetic-im.xlsx）。实测 waited_ms=301000、elapsed_ms=301215，轮次 27、工具 38、委派 0、delivery_count=1，XLSX SHA-256=e06c499d7a4be0fee7c847ba024e95de2ccd7265d4e1636d7ab45e7daa644ade；观察者在受理后断开，主任务跨 300 秒继续生成，重开校验工作表、列、参数值与来源，同一原消息重放不复制任务或投递。该 301 秒使用合成 IM 传输与桩 Agent，属于隔离回放；未验证真实附件上传、真实平台回执、真实模型或生产计费、真实群或私聊收件及生产环境。A07 以可控时钟和临时 SQLite WAL 验证成员起止、第三方错峰确认与独立到期、超窗排队、换模/恢复不重置、未知或重复回执、撤权、保留部分成果及 stop 后其余项收敛 cancelled；受控时钟 AgentEngine 路径与真实 301 秒挂钟合成 IM 回放分开记录，均不冒称生产或真实收件。"
+      }
     },
     "T0424": {
       "status": "completed",
@@ -1863,8 +1875,14 @@
       }
     },
     "T0432": {
-      "status": "pending",
-      "next_action": "按 continuous-collaboration.md 核对暂停、修订与人工接管。校验控制权限、目标代次和停止屏障，保留未受影响成果。C03"
+      "status": "completed",
+      "pr": 850,
+      "commit": "910b378603f7a3e5d20b13095f026725600956b4",
+      "evidence": {
+        "source": "C03：复用 T0431 的租约、执行代次、逻辑时钟与 Group CAS 实现服务端控制状态机。暂停、继续、安全重试和人工接管校验任务归属、运行、实时作用域与预期控制版本。带请求号的 ApplyControl 以有界哈希回执去重，同号同参重试返回已执行结果且不再改动状态，同号改任务、运行、动作、内容或版本被拒绝，旧 ControlAtVersion 保持严格。暂停与继续不改变截止、逻辑时钟、输入额度或用量。Web 整组停止对同一已观察版本幂等，停止落库后拒绝新的暂停、继续、目标修订、接管与迟到业务交付。目标修订仅保留依赖闭合且无环的执行并清理移除项的待回执，活跃接管递增控制版本并清理 PendingRemote，旧执行不能通过工具鉴权或提交业务结果，迟到结果只补计量。外部等待分支保留暂停与继续且不允许接管，未知外部回执保持待核且不重放。",
+        "automation": "PR #850 最新 head 7afac376c1bb1e85434fb2ea6cfac7834a526204 的 7 项 CI 全绿：Docs check（51436739155 / job 158943427690）、Octo identity guard（51436739139 / job 158943425137）、Go Lint 的 detect lint modules（51436739219 / job 158943425485）与 golangci-lint (.)（51436739219 / job 158943661061）、App 的 Format, vet, test, and build（51436739485 / job 158943426299）、Octo IM adapter 的 adapter（51436739156 / job 158943424633）、Octo scope isolation 的 scopes（51436739471 / job 158943426450）。覆盖请求号幂等与重启回放、同号改参和旧版本冲突、安全重试幂等、目标修订拒绝依赖缺失与自环/环、保留无关暂停运行成果、活跃接管版本推进与旧 worker/迟到提交隔离、暂停/继续/接管/修订与用户停止并发、工具鉴权中停止与迟到结果、同观察版本重复整组停止、Web 与 Channel 撤权后旧请求重放拒绝、外部等待不可接管和未知回执不重放。",
+        "isolated": "Linux CI 的 App 用临时 SQLite WAL 运行协作运行时与并发控制回归，验证暂停/继续/重试/接管与目标修订、停止竞争、失租和迟到写入、跨重启回执持久化及旧聚合兼容。同一 App 的 service 包用临时 SQLite、合成 Web Principal/Session 与合成 ChannelCollaboration capability 验证 Web 服务与渠道控制回调的请求号重放、实时撤权返回 ErrScope、旧接口严格版本校验，并确认撤权后的轮次保持关闭。Octo IM adapter job 通过既有原生适配器竞态套件，不等同于真实 IM 入口。未做真实 Web 页面或 Octo IM UI 入口，未使用真实模型，未触达真实群或私聊，未验证真实渠道收件。P2 未验/边界（不阻断 T0432）：请求号与同卡控制尚未接 Web/Octo IM UI，分别留 T0614 与 T0616；taken_over 结果跨目标修订保留并参与后续组合的语义与流程尚待后续需求确认和覆盖。"
+      }
     },
     "T0433": {
       "status": "pending",

@@ -3,6 +3,7 @@ package octointegration
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"regexp"
 	"slices"
 	"strings"
@@ -216,7 +217,16 @@ func (b *RelayBatch) deliver(ctx, parent context.Context) (string, error) {
 func (b *RelayBatch) deliverSelected(ctx, parent context.Context, states map[string]string) (string, error) {
 	var err error
 	tenant := b.input.Parent.TenantID
-	ctx, cancel := context.WithDeadline(ctx, time.Unix(b.jobs[0].turn.Deadline, 0))
+	deliveryDeadline := b.hard
+	if deliveryDeadline.IsZero() && b.wait == 0 {
+		deliveryDeadline = b.jobs[0].turn.DeadlineTime()
+	}
+	var cancel context.CancelFunc
+	if deliveryDeadline.IsZero() {
+		ctx, cancel = context.WithCancel(ctx)
+	} else {
+		ctx, cancel = context.WithDeadline(ctx, deliveryDeadline)
+	}
 	defer cancel()
 	lines := []string{"【本地知识】\n\n未取得可核实内容"}
 	sources := []relayComparisonSource{{label: "本地知识"}}
@@ -356,7 +366,16 @@ func (b *RelayBatch) deliverSelected(ctx, parent context.Context, states map[str
 	attempted = true
 	ack, sendErr := b.adapter.ReplyRelayOrigin(ctx, tenant, b.origin, b.original, key, answer)
 	status := "delivered"
-	if sendErr != nil || !validID(ack) {
+	if errors.Is(sendErr, ErrRelayNotSent) {
+		status = "cancelled"
+		for _, i := range accepted {
+			step, receiptErr := b.store.singleReceipt(ctx, tenant, b.origin, b.jobs[i].turn.ID, "delivered", ack, sendErr)
+			if receiptErr != nil && (step.Status != "cancelled" || !errors.Is(receiptErr, ErrRelayNotSent)) {
+				return "unknown", receiptErr
+			}
+		}
+		return status, nil
+	} else if sendErr != nil || !validID(ack) {
 		status = "unknown"
 	}
 	for _, i := range accepted {

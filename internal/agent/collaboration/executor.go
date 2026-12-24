@@ -24,8 +24,11 @@ const (
 	// when the runtime was not given a shorter positive timeout.
 	DefaultRemoteRequestTimeout = 10 * time.Minute
 	// MaxRemoteRequestTimeout prevents a malformed runtime override from
-	// turning the fail-closed fallback into an open-ended wait.
-	MaxRemoteRequestTimeout = time.Hour
+	// turning the fail-closed fallback into an open-ended wait. Product relay
+	// turns use this ceiling for their unconfirmed envelope so a confirmed
+	// per-request wait (up to one hour plus send latency) never becomes an
+	// implicit earlier transport cutoff.
+	MaxRemoteRequestTimeout = 2 * time.Hour
 )
 
 var (
@@ -75,7 +78,13 @@ func (r *Runtime) remoteRequestTimeout() time.Duration {
 }
 
 func (r *Runtime) newExecutionHandle(g *Group, m *Member, v *Run, now time.Time) *ExecutionHandle {
-	until := now.Add(r.remoteRequestTimeout())
+	limit := r.remoteRequestTimeout()
+	if m.Target.Kind == MemberOctoProduct && r.RemoteRequestTimeout == DefaultRemoteRequestTimeout {
+		// The executor replaces this envelope with the persisted
+		// confirmation+wait deadline after the native send succeeds.
+		limit = MaxRemoteRequestTimeout
+	}
+	until := now.Add(limit)
 	until = earlierDeadline(until, g.Deadline)
 	until = earlierDeadline(until, taskDeadlineOfMember(m, v))
 	return &ExecutionHandle{

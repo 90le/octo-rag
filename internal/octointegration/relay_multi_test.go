@@ -21,6 +21,7 @@ type multiFixture struct {
 	progress []types.ChannelCollaborationStatus
 	failed   string
 	approved RelayCandidate
+	notSent  error
 }
 
 func (f *multiFixture) LoadRelayBatch(context.Context, uint64, RelayOrigin, string) (RelayBatchInput, error) {
@@ -56,6 +57,9 @@ func (f *multiFixture) AskRelayProduct(_ context.Context, t RelayTarget, child, 
 	defer f.mu.Unlock()
 	if key == "" || f.keys[key] != "" || f.status[child].GroupID != t.GroupID {
 		return "", ErrRelayDenied
+	}
+	if f.notSent != nil {
+		return "", f.notSent
 	}
 	f.keys[key] = text
 	if t.GroupID == f.failed {

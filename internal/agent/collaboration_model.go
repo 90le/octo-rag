@@ -39,12 +39,8 @@ func (e *AgentEngine) recheckContext(ctx context.Context) error {
 // SetModelBudget binds only the model selected and approved by the server.
 // A planner shares the budget but is not itself the entry.
 func (e *AgentEngine) SetModelBudget(b *collaboration.ModelBudget, entry bool) {
-	if b != nil && !b.ChannelOnly() && (!entry || !b.Solo()) && e.config != nil && (e.config.MaxIterations <= 0 || e.config.MaxIterations > collaboration.MaxTeamModelCalls) {
-		// Do not mutate a stored or inherited configuration.
-		cfg := *e.config
-		cfg.MaxIterations = collaboration.MaxTeamModelCalls
-		e.config = &cfg
-	}
+	// The root policy owns cumulative limits. Never replace an inherited
+	// unlimited or explicit iteration policy with the retired 16-call cap.
 	e.modelBudget = b
 	e.modelBudgetEntry = entry
 }
@@ -207,14 +203,14 @@ func (e *AgentEngine) reserveModel(ctx context.Context, model chat.Chat, entry, 
 	return e.modelBudget.ReserveAttempt(ctx, model.GetModelID(), entry, bound, rate, summary, retry)
 }
 
+// teamIterationLimit returns the explicit per-engine iteration ceiling, or
+// zero when the engine has no business-iteration cap. Shared model calls are
+// still metered by ModelBudget when the root policy is finite.
 func (e *AgentEngine) teamIterationLimit() int {
-	if e.config == nil {
+	if e.config == nil || e.config.MaxIterations <= 0 {
 		return 0
 	}
-	if n := e.config.MaxIterations; n > 0 && n < collaboration.MaxTeamModelCalls {
-		return n
-	}
-	return collaboration.MaxTeamModelCalls
+	return e.config.MaxIterations
 }
 
 // Only the first stream can retry, and only before accepting a channel.
@@ -266,7 +262,7 @@ func (e *AgentEngine) startModelStream(ctx context.Context, messages []chat.Mess
 				return nil, 0, err
 			}
 		}
-		if e.modelCalls >= iterationLimit {
+		if iterationLimit > 0 && e.modelCalls >= iterationLimit {
 			return nil, 0, collaboration.ErrModelBudget
 		}
 		id, err := e.reserveModel(ctx, e.chatModel, e.modelBudgetEntry, false, retry)
@@ -282,7 +278,7 @@ func (e *AgentEngine) startModelStream(ctx context.Context, messages []chat.Mess
 		if err == nil {
 			return nil, 0, errors.New("model returned no stream")
 		}
-		if ch != nil || !initial || !retryableModelStart(err) || e.modelCalls >= iterationLimit {
+		if ch != nil || !initial || !retryableModelStart(err) || (iterationLimit > 0 && e.modelCalls >= iterationLimit) {
 			return nil, 0, err
 		}
 		retry = true
