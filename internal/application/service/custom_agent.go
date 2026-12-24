@@ -106,6 +106,22 @@ func (s *customAgentService) CreateAgent(ctx context.Context, agent *types.Custo
 
 	// Set defaults
 	agent.EnsureCreationDefaults()
+	if agent.Config.Collaboration != nil {
+		// A v1.4 editor explicitly marks the policy version. Older clients
+		// omit it and keep the pre-v1.4 interpretation, including the 600s
+		// implicit timeout, instead of silently gaining unlimited execution.
+		if agent.Config.Collaboration.PolicyVersion >= types.CollaborationPolicyVersion {
+			agent.Config.Collaboration.PolicyVersion = types.CollaborationPolicyVersion
+			agent.Config.Collaboration.AddExplicit(
+				types.CollaborationFieldMode,
+				types.CollaborationFieldMaxConcurrency,
+				types.CollaborationFieldTimeoutSeconds,
+				types.CollaborationFieldModelCallLimit,
+				types.CollaborationFieldTokenLimit,
+				types.CollaborationFieldCostLimit,
+			)
+		}
+	}
 	if err := agent.Config.ValidateDepartmentTag(); err != nil {
 		return nil, err
 	}
@@ -253,26 +269,76 @@ func (s *customAgentService) ListAgents(ctx context.Context) ([]*types.CustomAge
 
 // CollaborationForUpdate keeps omitted limits and explicit disabled switches
 // when an older client replaces the agent config. Only [] clears the member list.
+// A v1.4 client marks fields in PolicyExplicit so a zero can intentionally clear
+// a limit to unlimited; a legacy update never discards a stored positive quota.
 func CollaborationForUpdate(current, next *types.CollaborationConfig) *types.CollaborationConfig {
 	if next == nil {
 		return current.Clone()
 	}
-	p := next.Clone()
-	if current != nil {
-		if p.Mode == "" {
-			p.Mode = current.Mode
-		}
-		if p.MaxConcurrency == 0 {
-			p.MaxConcurrency = current.MaxConcurrency
-		}
-		if p.TimeoutSeconds == 0 {
-			p.TimeoutSeconds = current.TimeoutSeconds
-		}
-		if p.Members == nil {
-			p.Members = current.Clone().Members
-		}
+	if current == nil {
+		return next.Clone()
 	}
-	return p
+	if next.PolicyVersion < types.CollaborationPolicyVersion {
+		// Older editor: preserve quota fields and provenance it cannot know
+		// about, while keeping its old merge behavior for the fields it owns.
+		out := current.Clone()
+		if next.Mode != "" {
+			out.Mode = next.Mode
+		}
+		if next.MaxConcurrency != 0 {
+			out.MaxConcurrency = next.MaxConcurrency
+		}
+		if next.TimeoutSeconds != 0 {
+			out.TimeoutSeconds = next.TimeoutSeconds
+		}
+		if next.Members != nil {
+			out.Members = next.Clone().Members
+		}
+		return out
+	}
+
+	out := current.Clone()
+	out.PolicyVersion = types.CollaborationPolicyVersion
+	if next.Mode != "" {
+		out.Mode = next.Mode
+	}
+	if next.MaxConcurrency > 0 || next.HasExplicit(types.CollaborationFieldMaxConcurrency) {
+		out.MaxConcurrency = next.MaxConcurrency
+		out.AddExplicit(types.CollaborationFieldMaxConcurrency)
+	}
+	if next.TimeoutSeconds > 0 || next.HasExplicit(types.CollaborationFieldTimeoutSeconds) {
+		out.TimeoutSeconds = next.TimeoutSeconds
+		out.AddExplicit(types.CollaborationFieldTimeoutSeconds)
+	} else if current.PolicyVersion < types.CollaborationPolicyVersion && out.TimeoutSeconds == 0 {
+		// Preserve the pre-v1.4 implicit 600s while upgrading metadata.
+		out.TimeoutSeconds = types.CollaborationLegacyTimeoutSeconds
+		out.AddExplicit(types.CollaborationFieldTimeoutSeconds)
+	}
+	if next.ModelCallLimit > 0 || next.HasExplicit(types.CollaborationFieldModelCallLimit) {
+		out.ModelCallLimit = next.ModelCallLimit
+		out.AddExplicit(types.CollaborationFieldModelCallLimit)
+	} else if out.ModelCallLimit > 0 {
+		out.AddExplicit(types.CollaborationFieldModelCallLimit)
+	}
+	if next.TokenLimit > 0 || next.HasExplicit(types.CollaborationFieldTokenLimit) {
+		out.TokenLimit = next.TokenLimit
+		out.AddExplicit(types.CollaborationFieldTokenLimit)
+	} else if out.TokenLimit > 0 {
+		out.AddExplicit(types.CollaborationFieldTokenLimit)
+	}
+	if next.CostLimitMicros > 0 || next.HasExplicit(types.CollaborationFieldCostLimit) {
+		out.CostLimitMicros, out.CostCurrency = next.CostLimitMicros, next.CostCurrency
+		out.AddExplicit(types.CollaborationFieldCostLimit)
+	} else if out.CostLimitMicros > 0 {
+		out.AddExplicit(types.CollaborationFieldCostLimit)
+	}
+	if next.Members != nil {
+		out.Members = next.Clone().Members
+	}
+	for _, field := range next.PolicyExplicit {
+		out.AddExplicit(field)
+	}
+	return out
 }
 
 func agentConfigForUpdate(stored, next types.CustomAgentConfig) types.CustomAgentConfig {

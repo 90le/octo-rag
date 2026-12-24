@@ -45,6 +45,9 @@ func RegisterCustomAgentRoutes(r *gin.RouterGroup, agentHandler *handler.CustomA
 		agentsRead.GET("/:id", g.Viewer(), agentHandler.GetAgent)
 		// Get server-resolved effective capabilities for an agent — Viewer+
 		agentsRead.GET("/:id/effective-capabilities", g.Viewer(), agentHandler.GetEffectiveCapabilities)
+		// Server-resolved effective collaboration policy and a no-write draft preview.
+		agentsRead.GET("/:id/collaboration-policy", g.Viewer(), agentHandler.GetCollaborationPolicy)
+		agentsRead.POST("/:id/collaboration-policy/preview", g.Viewer(), agentHandler.PreviewCollaborationPolicy)
 		// Update agent — creator OR Admin+
 		agentsWrite.PUT("/:id", g.OwnedAgentOrAdmin(), agentHandler.UpdateAgent)
 		// Partially update agent — same guard as PUT

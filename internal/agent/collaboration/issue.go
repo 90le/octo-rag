@@ -13,6 +13,7 @@ import (
 type Issue struct {
 	Code         string    `json:"code"`
 	Actor        string    `json:"actor"`
+	PolicySource string    `json:"policy_source,omitempty"`
 	Step         string    `json:"step"`
 	RunID        string    `json:"run_id,omitempty"`
 	At           time.Time `json:"at"`
@@ -30,7 +31,31 @@ func (g *Group) noteIssue(code, step, id string) {
 	case "admin_stop":
 		actor = "admin"
 	}
-	g.FirstIssue = &Issue{Code: code, Actor: actor, Step: step, RunID: id, At: time.Now().UTC(), PlanRevision: g.PlanRevision}
+	g.FirstIssue = &Issue{
+		Code: code, Actor: actor, PolicySource: g.policyIssueSource(code),
+		Step: step, RunID: id, At: time.Now().UTC(), PlanRevision: g.PlanRevision,
+	}
+}
+
+func (g *Group) policyIssueSource(code string) string {
+	if g == nil || g.ExecutionPolicy == nil {
+		return ""
+	}
+	field := ""
+	switch code {
+	case "budget_exhausted":
+		field = types.CollaborationFieldModelCallLimit
+	case "model_token_bound", "model_token_budget":
+		field = types.CollaborationFieldTokenLimit
+	case "model_cost_bound", "model_cost_budget":
+		field = types.CollaborationFieldCostLimit
+	case "deadline", "timed_out", "task_budget":
+		field = types.CollaborationFieldTimeoutSeconds
+	}
+	if field == "" {
+		return ""
+	}
+	return g.ExecutionPolicy.Sources[field]
 }
 
 func (g *Group) noteStop(code string) {

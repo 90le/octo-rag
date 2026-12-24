@@ -266,7 +266,7 @@ func (t *productRelayTurn) recheck(caller context.Context) error {
 	if verify, ok := t.ctx.Value(resumingTeamKey{}).(func(context.Context) error); ok && verify(check) != nil {
 		return ErrScopeDenied
 	}
-	if live, err := t.binding.recheck(check); err != nil || caller.Err() != nil || OctoTeamPolicyFor(live) != t.policy {
+	if live, err := t.binding.recheck(check); err != nil || caller.Err() != nil || !equalOctoTeamPolicy(OctoTeamPolicyFor(live), t.policy) {
 		return ErrScopeDenied
 	}
 	t.mu.Lock()

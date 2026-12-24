@@ -147,6 +147,11 @@ test('the IM panel uses the effective tenant and ignores an edit completing afte
       listAllIMChannels: async () => ({ data: [channel] }),
       listIMChannels: () => new Promise(done => { resolve = done }),
     },
+    '@/api/chat/collaboration': {
+      getCollaborationPolicy: async () => ({ data: { revision: '', view: {} } }),
+      previewCollaborationPolicy: async () => ({ data: { revision: '', view: {} } }),
+    },
+    '@/utils/collaborationPolicy': { sameEffectivePolicy: () => true },
     '@/api/agent/webOwner': webOwner,
     '@/api/octo': {},
     '@/utils/clipboard': {},

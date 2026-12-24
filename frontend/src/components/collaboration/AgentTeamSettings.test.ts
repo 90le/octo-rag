@@ -72,7 +72,13 @@ test('editor preserves agent data on cancel, ignores old loads and revalidates r
   assert.equal(updates.length, 0)
   vm.removeMember()
   vm.apply()
-  assert.deepEqual(updates, [{ mode: 'required', max_concurrency: 2, timeout_seconds: 600, members: [] }])
+  assert.deepEqual(updates, [{
+    mode: 'required', max_concurrency: 2, timeout_seconds: 0,
+    model_call_limit: 0, token_limit: 0, cost_limit_micros: 0,
+    policy_version: 1,
+    policy_explicit: ['mode', 'max_concurrency', 'timeout_seconds', 'model_call_limit', 'token_limit', 'cost_limit'],
+    members: [],
+  }])
 })
 
 test('composer restricts member resources to the parent and applies an override once', async () => {

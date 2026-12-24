@@ -201,6 +201,7 @@ export interface UpdateAgentRequest {
   description?: string;
   avatar?: string;
   config?: CustomAgentConfig;
+  expected_revision?: string;
 }
 
 // 内置智能体 ID（常用的保留常量，便于代码引用）

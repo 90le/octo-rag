@@ -39,12 +39,24 @@ func CanEditCollaboration(ctx context.Context, agent *types.CustomAgent) bool {
 // AgentCollaborationView retains the limits used by the input bar but keeps
 // the team private. Do not modify the template cached or executed by the service.
 func AgentCollaborationView(ctx context.Context, agent *types.CustomAgent) *types.CustomAgent {
-	if agent == nil || agent.Config.Collaboration == nil || CanEditCollaboration(ctx, agent) {
+	if agent == nil || agent.Config.Collaboration == nil {
+		return agent
+	}
+	editable := CanEditCollaboration(ctx, agent)
+	if editable && agent.Config.Collaboration.PolicyVersion >= types.CollaborationPolicyVersion {
 		return agent
 	}
 	view := *agent
 	policy := *agent.Config.Collaboration
-	policy.Members = nil
+	if policy.PolicyVersion < types.CollaborationPolicyVersion &&
+		policy.TimeoutSeconds == 0 && policy.Mode != types.CollaborationModeOff {
+		// Do not show a legacy omitted timeout as unlimited in an editor:
+		// v1.3 executed it with the 600-second default.
+		policy.TimeoutSeconds = types.CollaborationLegacyTimeoutSeconds
+	}
+	if !editable {
+		policy.Members = nil
+	}
 	view.Config.Collaboration = &policy
 	return &view
 }
@@ -129,20 +141,54 @@ func CollaborationNeedsEditor(stored, turn *types.CollaborationConfig) bool {
 	concurrency := stored.MaxConcurrency
 	if concurrency == 0 {
 		concurrency = types.MaxCollaborationConcurrency
+		if stored.PolicyVersion < types.CollaborationPolicyVersion {
+			// Legacy Web groups kept at most three children.
+			concurrency = types.CollaborationWebLegacyConcurrency
+		}
+	}
+	if timeout == 0 && stored.PolicyVersion < types.CollaborationPolicyVersion &&
+		stored.Mode != types.CollaborationModeOff {
+		// A pre-v1.4 stored row that omitted the timeout ran with 600s. A
+		// viewer cannot widen it to an unlimited override.
+		timeout = types.CollaborationLegacyTimeoutSeconds
+	}
+	timeoutExpanded := timeout > 0 && turn.TimeoutSeconds > timeout
+	if timeout > 0 && turn.PolicyVersion >= types.CollaborationPolicyVersion &&
+		turn.HasExplicit(types.CollaborationFieldTimeoutSeconds) && turn.TimeoutSeconds == 0 {
+		timeoutExpanded = true
+	}
+	quotaWidened := func(field string, storedValue, turnValue int64) bool {
+		if storedValue <= 0 {
+			return false
+		}
+		if turnValue > storedValue {
+			return true
+		}
+		return turn.PolicyVersion >= types.CollaborationPolicyVersion &&
+			turn.HasExplicit(field) && turnValue == 0
 	}
 	return turn.Members != nil ||
 		(turn.Mode == types.CollaborationModeRequired && stored.Mode != types.CollaborationModeRequired) ||
 		(turn.Mode == types.CollaborationModeAuto && stored.Mode == types.CollaborationModeOff) ||
-		(timeout > 0 && turn.TimeoutSeconds > timeout) || turn.MaxConcurrency > concurrency ||
-		(stored.ModelCallLimit > 0 && turn.ModelCallLimit > stored.ModelCallLimit) ||
-		(stored.TokenLimit > 0 && turn.TokenLimit > stored.TokenLimit) ||
+		timeoutExpanded || turn.MaxConcurrency > concurrency ||
+		quotaWidened(types.CollaborationFieldModelCallLimit, int64(stored.ModelCallLimit), int64(turn.ModelCallLimit)) ||
+		quotaWidened(types.CollaborationFieldTokenLimit, stored.TokenLimit, turn.TokenLimit) ||
 		(stored.CostLimitMicros > 0 && turn.CostLimitMicros > 0 &&
-			(stored.CostCurrency != turn.CostCurrency || turn.CostLimitMicros > stored.CostLimitMicros))
+			(stored.CostCurrency != turn.CostCurrency || turn.CostLimitMicros > stored.CostLimitMicros)) ||
+		quotaWidened(types.CollaborationFieldCostLimit, stored.CostLimitMicros, turn.CostLimitMicros)
 }
 
 // resolveTurnCollaboration never trusts a request body as proof of a channel
 // identity. The bridge pins a policy only after authenticating the live turn.
 func resolveTurnCollaboration(ctx context.Context, req *types.QARequest) (*types.CollaborationConfig, error) {
+	return resolveTurnCollaborationWithLimit(ctx, req, 0)
+}
+
+// resolveTurnCollaborationWithLimit is the production entry point. The Web
+// deployment cap is included in the same resolver used by settings preview.
+func resolveTurnCollaborationWithLimit(
+	ctx context.Context, req *types.QARequest, deploymentModelCallLimit int,
+) (*types.CollaborationConfig, error) {
 	off := &types.CollaborationConfig{Mode: types.CollaborationModeOff}
 	agent := req.CustomAgent
 	if !types.AgentCanCoordinate(agent) {
@@ -166,17 +212,26 @@ func resolveTurnCollaboration(ctx context.Context, req *types.QARequest) (*types
 		// policy and never turn a Web team's required mode into background work.
 		if types.ActingViaFromContext(ctx) != "" || req.Mode == types.RunModeDeferred ||
 			(req.Session != nil && req.Session.Kind == types.SessionKindAutomation) {
-			return automationCollaboration(agent.Config.Collaboration, turn)
+			return automationCollaboration(agent.Config.Collaboration, turn, deploymentModelCallLimit)
 		}
 		if CollaborationNeedsEditor(agent.Config.Collaboration, turn) && !CanEditCollaboration(ctx, agent) {
 			return nil, errors.New("only an agent editor can expand collaboration or override members")
 		}
 	}
-	return mergeTurnCollaboration(agent.Config.Collaboration, turn)
+	if types.HasIMKnowledgeScope(ctx) {
+		return mergeTurnCollaborationFor("im", agent.Config.Collaboration, turn, 0)
+	}
+	return mergeTurnCollaborationFor("web", agent.Config.Collaboration, turn, deploymentModelCallLimit)
 }
 
-func automationCollaboration(stored, turn *types.CollaborationConfig) (*types.CollaborationConfig, error) {
-	policy, err := mergeTurnCollaboration(stored, turn)
+func automationCollaboration(
+	stored, turn *types.CollaborationConfig, deploymentModelCallLimit ...int,
+) (*types.CollaborationConfig, error) {
+	limit := 0
+	if len(deploymentModelCallLimit) > 0 {
+		limit = deploymentModelCallLimit[0]
+	}
+	policy, err := mergeTurnCollaborationFor("web", stored, turn, limit)
 	if err != nil || policy == nil || policy.Mode == types.CollaborationModeOff {
 		return policy, err
 	}
@@ -205,57 +260,20 @@ func resumableCollaboration(ctx context.Context, requested *types.CollaborationC
 // A per-turn preference can narrow explicit resource ceilings. A missing
 // member list inherits the team; an editor may deliberately send [] to clear it.
 func mergeTurnCollaboration(stored, turn *types.CollaborationConfig) (*types.CollaborationConfig, error) {
-	if err := turn.Validate(); err != nil {
+	return mergeTurnCollaborationFor("web", stored, turn, 0)
+}
+
+func mergeTurnCollaborationFor(
+	surface string, stored, turn *types.CollaborationConfig, deploymentModelCallLimit int,
+) (*types.CollaborationConfig, error) {
+	resolution, err := types.ResolveCollaborationPolicy(types.CollaborationPolicyInput{
+		Surface:                  surface,
+		Agent:                    stored,
+		Turn:                     turn,
+		DeploymentModelCallLimit: deploymentModelCallLimit,
+	})
+	if err != nil {
 		return nil, err
 	}
-	if (stored != nil && stored.Mode == types.CollaborationModeOff) || (turn != nil && turn.Mode == types.CollaborationModeOff) {
-		return &types.CollaborationConfig{Mode: types.CollaborationModeOff}, nil
-	}
-	if err := stored.Validate(); err != nil {
-		return nil, err
-	}
-	if stored == nil {
-		effective := turn.Clone()
-		if effective != nil && (effective.ModelCallLimit > 0 || effective.TokenLimit > 0 || effective.CostLimitMicros > 0) {
-			effective.PolicyOrigin = "turn"
-		}
-		return effective, nil
-	}
-	effective := stored.Clone()
-	if stored.TokenLimit > 0 || stored.ModelCallLimit > 0 || stored.CostLimitMicros > 0 {
-		effective.PolicyOrigin = "agent"
-	}
-	if turn == nil {
-		return effective, nil
-	}
-	if n := turn.CostLimitMicros; n > 0 {
-		if effective.CostLimitMicros > 0 && effective.CostCurrency != turn.CostCurrency {
-			return nil, errors.New("collaboration cost currencies differ")
-		}
-		if effective.CostLimitMicros == 0 || n < effective.CostLimitMicros {
-			effective.CostLimitMicros, effective.CostCurrency = n, turn.CostCurrency
-			effective.PolicyOrigin = "agent+turn"
-		}
-	}
-	if n := turn.ModelCallLimit; n > 0 && (effective.ModelCallLimit == 0 || n < effective.ModelCallLimit) {
-		effective.ModelCallLimit = n
-		effective.PolicyOrigin = "agent+turn"
-	}
-	if n := turn.TokenLimit; n > 0 && (effective.TokenLimit == 0 || n < effective.TokenLimit) {
-		effective.TokenLimit = n
-		effective.PolicyOrigin = "agent+turn"
-	}
-	if turn.Mode != "" {
-		effective.Mode = turn.Mode
-	}
-	if n := turn.MaxConcurrency; n != 0 && (effective.MaxConcurrency == 0 || n < effective.MaxConcurrency) {
-		effective.MaxConcurrency = n
-	}
-	if n := turn.TimeoutSeconds; n != 0 && (effective.TimeoutSeconds == 0 || n < effective.TimeoutSeconds) {
-		effective.TimeoutSeconds = n
-	}
-	if turn.Members != nil {
-		effective.Members = turn.Clone().Members
-	}
-	return effective, nil
+	return resolution.Config, nil
 }

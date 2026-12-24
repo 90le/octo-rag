@@ -142,6 +142,10 @@ import {
   type KBCapabilities,
 } from '@/api/agent';
 import { type ModelConfig } from '@/api/model';
+import {
+  getCollaborationPolicy, previewCollaborationPolicy, type CollaborationPolicyView,
+} from '@/api/chat/collaboration';
+import { sameEffectivePolicy } from '@/utils/collaborationPolicy';
 import { type AgentNotReadyReasonKey, agentRequiresRerankModel } from '@/utils/agent-readiness';
 import { normalizeLegacyToolNames } from '@/utils/legacy-tool-names';
 import { changeSkillGrants, installSkillCatalog, listAgentSkillGrants, type SkillCatalogItem, type SkillGrant } from '@/api/skill';
@@ -369,6 +373,7 @@ onBeforeUnmount(() => {
 })
 
 const saving = ref(false);
+const collaborationPolicyRevision = ref('');
 const editorInitializing = ref(false);
 const canAssistEditor = computed(() => {
   if (!props.visible || props.readOnly || !authStore.hasRole('contributor')) return false;
@@ -3382,14 +3387,22 @@ const hasPlaceholder = (text: string | undefined, placeholder: string): boolean 
   return text.includes(`{{${placeholder}}}`);
 };
 
-async function verifyRoleChanges(id: string, submitted: CustomAgentConfig): Promise<boolean> {
+async function verifyRoleChanges(id: string, submitted: CustomAgentConfig,
+  expectedPolicy?: CollaborationPolicyView | null): Promise<boolean> {
   if (submitted.collaboration?.mode == null && submitted.department_tag == null &&
       !agentRoles.some(key => submitted[key] != null)) return true;
   const tenant = authStore.effectiveTenantId;
   try {
     const { data } = await getAgentById(id);
-    return !!tenant && data?.id === id && (data.tenant_id === tenant || (!data.tenant_id && data.is_builtin)) &&
+    const stored = !!tenant && data?.id === id && (data.tenant_id === tenant || (!data.tenant_id && data.is_builtin)) &&
       !!data.config && roleChangesMatch(submitted, data.config);
+    if (!stored) return false;
+    if (submitted.collaboration) {
+      const { data: policy } = await getCollaborationPolicy(id, { surface: 'web' });
+      collaborationPolicyRevision.value = policy.revision || '';
+      if (expectedPolicy && !sameEffectivePolicy(expectedPolicy, policy.view)) return false;
+    }
+    return true;
   } catch {
     return false;
   }
@@ -3552,9 +3565,24 @@ const handleSave = async () => {
     } else {
       if (!formData.value.id || editorAgent.value?.id !== formData.value.id) return;
       payload.config = changedCollaboration(payload.config, editorAgent.value?.config ?? {});
+      let policyPreview: CollaborationPolicyView | null = null;
+      let expectedRevision = '';
+      if (payload.config.collaboration) {
+        const current = await getCollaborationPolicy(formData.value.id, { surface: 'web' });
+        collaborationPolicyRevision.value = current.data.revision || collaborationPolicyRevision.value;
+        const preview = await previewCollaborationPolicy(formData.value.id, {
+          surface: 'web',
+          ...(collaborationPolicyRevision.value ? { revision: collaborationPolicyRevision.value } : {}),
+          collaboration: payload.config.collaboration,
+        });
+        policyPreview = preview.data.view;
+        collaborationPolicyRevision.value = preview.data.revision || collaborationPolicyRevision.value;
+        expectedRevision = collaborationPolicyRevision.value;
+      }
+      if (expectedRevision) (payload as any).expected_revision = expectedRevision;
       const updated: any = await updateAgent(formData.value.id, payload);
       if (generation !== editorInitializationGeneration || !props.visible) return;
-      const verified = await verifyRoleChanges(formData.value.id, payload.config);
+      const verified = await verifyRoleChanges(formData.value.id, payload.config, policyPreview);
       if (generation !== editorInitializationGeneration || !props.visible) return;
       if (!verified) {
         // Refresh the list without replaying the write or closing over an unconfirmed change.

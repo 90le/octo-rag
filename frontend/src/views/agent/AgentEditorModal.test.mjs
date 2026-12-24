@@ -45,7 +45,7 @@ test('the agent editor marks rerank required only for the built-in knowledge sea
 test('editing an agent closes the editor after a successful save', () => {
   assert.match(
     source,
-    /await updateAgent\(formData\.value\.id, payload\);\s*if \(generation !== editorInitializationGeneration \|\| !props\.visible\) return;\s*const verified = await verifyRoleChanges\(formData\.value\.id, payload\.config\);[\s\S]*?if \(!verified\) \{[^}]*return;\s*\}\s*MessagePlugin\.success\(t\('agent\.messages\.updated'\)\);\s*emit\('success'\);\s*handleClose\(\);/
+    /const updated: any = await updateAgent\(formData\.value\.id, payload\);\s*if \(generation !== editorInitializationGeneration \|\| !props\.visible\) return;\s*const verified = await verifyRoleChanges\(formData\.value\.id, payload\.config, policyPreview\);[\s\S]*?if \(!verified\) \{[^}]*return;\s*\}\s*MessagePlugin\.success\(t\('agent\.messages\.updated'\)\);\s*emit\('success'\);\s*handleClose\(\);/
   )
 })
 

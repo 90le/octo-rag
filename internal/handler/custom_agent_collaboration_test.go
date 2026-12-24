@@ -2,16 +2,127 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/middleware"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+func TestCollaborationEffectivePolicyHTTP(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	updated := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	svc := &asrAgentService{existing: &types.CustomAgent{
+		ID: "parent", Name: "parent", TenantID: 7, CreatedBy: "creator", UpdatedAt: updated,
+		Config: types.CustomAgentConfig{
+			AgentMode: types.AgentModeSmartReasoning,
+			Collaboration: &types.CollaborationConfig{
+				Mode: types.CollaborationModeAuto, MaxConcurrency: 4, TimeoutSeconds: 0,
+				ModelCallLimit: 120, TokenLimit: 5_000_000,
+				CostLimitMicros: 900_000, CostCurrency: "USD",
+				PolicyVersion: types.CollaborationPolicyVersion,
+				PolicyExplicit: []string{
+					types.CollaborationFieldMode, types.CollaborationFieldMaxConcurrency,
+					types.CollaborationFieldTimeoutSeconds, types.CollaborationFieldModelCallLimit,
+					types.CollaborationFieldTokenLimit, types.CollaborationFieldCostLimit,
+				},
+			},
+		},
+	}}
+	h := &CustomAgentHandler{service: svc, models: &stubAgentModelLookup{}, webModelCallLimit: 100}
+	router := gin.New()
+	router.Use(middleware.ErrorHandler())
+	router.GET("/agents/:id/collaboration-policy", h.GetCollaborationPolicy)
+	router.POST("/agents/:id/collaboration-policy/preview", h.PreviewCollaborationPolicy)
+	router.PUT("/agents/:id", h.UpdateAgent)
+	send := func(method, path, user string, role types.TenantRole, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		ctx := context.Background()
+		ctx = context.WithValue(ctx, types.TenantIDContextKey, uint64(7))
+		ctx = context.WithValue(ctx, types.UserIDContextKey, user)
+		ctx = context.WithValue(ctx, types.TenantRoleContextKey, role)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req.WithContext(ctx))
+		return rec
+	}
+	rev := updated.Format(time.RFC3339Nano)
+
+	rec := send(http.MethodGet, "/agents/parent/collaboration-policy?surface=web", "creator", types.TenantRoleContributor, "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var read struct {
+		Data struct {
+			Revision string                        `json:"revision"`
+			View     types.CollaborationPolicyView `json:"view"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &read))
+	require.Equal(t, rev, read.Data.Revision)
+	require.Equal(t, int64(100), read.Data.View.ModelCallLimit.Value)
+	require.Equal(t, types.PolicySourceDeployment, read.Data.View.ModelCallLimit.Source)
+	require.True(t, read.Data.View.ModelCallLimit.Overridden)
+	require.Equal(t, int64(5_000_000), read.Data.View.TokenLimit.Value)
+	require.Equal(t, int64(900_000), read.Data.View.CostLimit.Value)
+	require.Equal(t, "USD", read.Data.View.CostLimit.Currency)
+	require.Equal(t, types.PolicyStateUnlimited, read.Data.View.TimeoutSeconds.State)
+	require.True(t, read.Data.View.ChildInheritsPolicy)
+	require.True(t, read.Data.View.ChildPermissionsIntersect)
+
+	viewer := send(http.MethodGet, "/agents/parent/collaboration-policy?surface=web", "reader", types.TenantRoleViewer, "")
+	require.Equal(t, http.StatusForbidden, viewer.Code)
+	imWithoutAdmin := send(http.MethodGet, "/agents/parent/collaboration-policy?surface=im", "creator", types.TenantRoleContributor, "")
+	require.Equal(t, http.StatusForbidden, imWithoutAdmin.Code)
+
+	previewBody := `{"surface":"web","revision":"` + rev + `","collaboration":{` +
+		`"mode":"required","max_concurrency":2,"timeout_seconds":0,"model_call_limit":0,` +
+		`"token_limit":0,"cost_limit_micros":0,"policy_version":1,` +
+		`"policy_explicit":["mode","max_concurrency","timeout_seconds","model_call_limit","token_limit","cost_limit"]}}`
+	rec = send(http.MethodPost, "/agents/parent/collaboration-policy/preview", "creator", types.TenantRoleContributor, previewBody)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Nil(t, svc.updated, "preview must not write")
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &read))
+	require.Equal(t, types.CollaborationModeRequired, read.Data.View.Mode.Mode)
+	require.Equal(t, int64(2), read.Data.View.MaxConcurrency.Value)
+	require.Equal(t, types.PolicyStateUnlimited, read.Data.View.ModelCallLimit.State)
+
+	stale := send(http.MethodPost, "/agents/parent/collaboration-policy/preview", "creator",
+		types.TenantRoleContributor, strings.Replace(previewBody, rev, "stale", 1))
+	require.Equal(t, http.StatusConflict, stale.Code)
+	viewerPreview := send(http.MethodPost, "/agents/parent/collaboration-policy/preview", "reader",
+		types.TenantRoleViewer, previewBody)
+	require.Equal(t, http.StatusForbidden, viewerPreview.Code)
+
+	updateBody := `{"name":"parent","expected_revision":"` + rev + `","config":{"agent_mode":"smart-reasoning",` +
+		`"collaboration":{"mode":"required","max_concurrency":2,"timeout_seconds":0,"model_call_limit":0,` +
+		`"token_limit":0,"cost_limit_micros":0,"policy_version":1,` +
+		`"policy_explicit":["mode","max_concurrency","timeout_seconds","model_call_limit","token_limit","cost_limit"]}}}`
+	conflict := send(http.MethodPut, "/agents/parent", "creator", types.TenantRoleContributor,
+		strings.Replace(updateBody, rev, "stale", 1))
+	require.Equal(t, http.StatusConflict, conflict.Code)
+	require.Nil(t, svc.updated)
+	rec = send(http.MethodPut, "/agents/parent", "creator", types.TenantRoleContributor, updateBody)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.NotNil(t, svc.updated)
+	require.Zero(t, svc.updated.Config.Collaboration.ModelCallLimit)
+	require.Zero(t, svc.updated.Config.Collaboration.TokenLimit)
+	require.Zero(t, svc.updated.Config.Collaboration.CostLimitMicros)
+	require.Equal(t, types.CollaborationPolicyVersion, svc.updated.Config.Collaboration.PolicyVersion)
+
+	// A legacy stored row is reported as the effective 600 seconds and flags review.
+	svc.existing.Config.Collaboration = &types.CollaborationConfig{Mode: types.CollaborationModeAuto}
+	rec = send(http.MethodGet, "/agents/parent/collaboration-policy?surface=web", "creator", types.TenantRoleContributor, "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &read))
+	require.Equal(t, int64(types.CollaborationLegacyTimeoutSeconds), read.Data.View.TimeoutSeconds.Value)
+	require.Equal(t, types.PolicySourceLegacyAuto, read.Data.View.TimeoutSeconds.Source)
+	require.True(t, read.Data.View.RequiresReview)
+}
 
 func TestCollaborationAgentSettingsHTTP(t *testing.T) {
 	gin.SetMode(gin.TestMode)

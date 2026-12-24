@@ -30,6 +30,8 @@
         <t-switch v-model="model.allow_admin_stop" :aria-label="t('channelTeam.adminStop')" :disabled="disabled" />
       </div>
     </template>
+    <EffectivePolicySummary v-if="effectivePolicy || loading || error"
+      :view="effectivePolicy" :loading="loading" :error="error" />
     <p class="team-boundary">{{ t('channelTeam.boundary') }}</p>
   </section>
 </template>
@@ -38,10 +40,21 @@
 import { computed, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
 import CollaborationLimits from './CollaborationLimits.vue'
+import EffectivePolicySummary from './collaboration/EffectivePolicySummary.vue'
 import { validCollaborationLimits } from './collaborationLimits'
 import type { ChannelTeam } from './octoChannelTeam'
+import type { CollaborationPolicyView } from '@/api/chat/collaboration'
 
-defineProps<{ disabled: boolean }>()
+withDefaults(defineProps<{
+  disabled: boolean
+  effectivePolicy?: CollaborationPolicyView | null
+  loading?: boolean
+  error?: string
+}>(), {
+  effectivePolicy: null,
+  loading: false,
+  error: '',
+})
 const model = defineModel<ChannelTeam>({ required: true })
 const { t } = useI18n()
 const heading = useId()

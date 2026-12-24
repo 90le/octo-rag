@@ -275,3 +275,120 @@ func TestEmbedAndMCPSandboxBlockedWithoutSession(t *testing.T) {
 	}
 	require.False(t, agentSandboxBlocked(context.Background()))
 }
+
+func TestCollaborationForUpdatePreservesQuotaFieldsAndExplicitClears(t *testing.T) {
+	current := &types.CollaborationConfig{
+		Mode: types.CollaborationModeAuto, MaxConcurrency: 2, TimeoutSeconds: 120,
+		ModelCallLimit: 120, TokenLimit: 5_000_000, CostLimitMicros: 900_000, CostCurrency: "USD",
+	}
+	// A legacy editor that does not know quota fields must not erase them.
+	old := CollaborationForUpdate(current, &types.CollaborationConfig{
+		Mode: types.CollaborationModeRequired, MaxConcurrency: 1,
+	})
+	require.Equal(t, types.CollaborationModeRequired, old.Mode)
+	require.Equal(t, 1, old.MaxConcurrency)
+	require.Equal(t, 120, old.TimeoutSeconds)
+	require.Equal(t, 120, old.ModelCallLimit)
+	require.Equal(t, int64(5_000_000), old.TokenLimit)
+	require.Equal(t, int64(900_000), old.CostLimitMicros)
+	require.Equal(t, "USD", old.CostCurrency)
+
+	// A v1.4 update that only changes the mode still keeps omitted fields.
+	partial := CollaborationForUpdate(current, &types.CollaborationConfig{
+		Mode: types.CollaborationModeRequired, PolicyVersion: types.CollaborationPolicyVersion,
+	})
+	require.Equal(t, 120, partial.ModelCallLimit)
+	require.Equal(t, int64(5_000_000), partial.TokenLimit)
+	require.Equal(t, int64(900_000), partial.CostLimitMicros)
+	require.Equal(t, "USD", partial.CostCurrency)
+
+	// Explicit zero is the only way to clear a positive quota.
+	cleared := CollaborationForUpdate(current, &types.CollaborationConfig{
+		Mode: types.CollaborationModeAuto, PolicyVersion: types.CollaborationPolicyVersion,
+		PolicyExplicit: []string{
+			types.CollaborationFieldModelCallLimit,
+			types.CollaborationFieldTokenLimit,
+			types.CollaborationFieldCostLimit,
+		},
+	})
+	require.Zero(t, cleared.ModelCallLimit)
+	require.Zero(t, cleared.TokenLimit)
+	require.Zero(t, cleared.CostLimitMicros)
+	require.Empty(t, cleared.CostCurrency)
+	require.True(t, cleared.HasExplicit(types.CollaborationFieldTokenLimit))
+
+	legacyZero := &types.CollaborationConfig{Mode: types.CollaborationModeAuto}
+	explicitUnlimited := CollaborationForUpdate(legacyZero, &types.CollaborationConfig{
+		Mode: types.CollaborationModeAuto, TimeoutSeconds: 0,
+		PolicyVersion:  types.CollaborationPolicyVersion,
+		PolicyExplicit: []string{types.CollaborationFieldTimeoutSeconds},
+	})
+	require.Zero(t, explicitUnlimited.TimeoutSeconds)
+	require.Equal(t, types.CollaborationPolicyVersion, explicitUnlimited.PolicyVersion)
+	require.True(t, explicitUnlimited.HasExplicit(types.CollaborationFieldTimeoutSeconds))
+
+	omitted := CollaborationForUpdate(legacyZero, &types.CollaborationConfig{
+		Mode: types.CollaborationModeRequired, PolicyVersion: types.CollaborationPolicyVersion,
+	})
+	require.Equal(t, types.CollaborationLegacyTimeoutSeconds, omitted.TimeoutSeconds,
+		"upgrading a legacy row without touching timeout must keep its effective 600s")
+}
+
+func TestCollaborationWebDefaultsLegacyViewAndViewerGuard(t *testing.T) {
+	ctx := teamPolicyContext("creator", types.TenantRoleContributor)
+	viewer := teamPolicyContext("reader", types.TenantRoleViewer)
+	agent := teamPolicyAgent()
+	agent.Config.Collaboration = &types.CollaborationConfig{
+		Mode: types.CollaborationModeAuto, PolicyVersion: types.CollaborationPolicyVersion,
+	}
+	effective, err := resolveTurnCollaboration(ctx, &types.QARequest{CustomAgent: agent})
+	require.NoError(t, err)
+	require.Equal(t, 4, effective.MaxConcurrency)
+	require.Zero(t, effective.TimeoutSeconds)
+
+	legacy := teamPolicyAgent()
+	legacy.Config.Collaboration = &types.CollaborationConfig{Mode: types.CollaborationModeAuto}
+	view := AgentCollaborationView(ctx, legacy)
+	require.Equal(t, types.CollaborationLegacyTimeoutSeconds, view.Config.Collaboration.TimeoutSeconds)
+	legacyEffective, err := resolveTurnCollaboration(ctx, &types.QARequest{CustomAgent: legacy})
+	require.NoError(t, err)
+	require.Equal(t, 3, legacyEffective.MaxConcurrency)
+	require.Equal(t, types.CollaborationLegacyTimeoutSeconds, legacyEffective.TimeoutSeconds)
+
+	agent.Config.Collaboration.ModelCallLimit = 100
+	agent.Config.Collaboration.TokenLimit = 1_000_000
+	agent.Config.Collaboration.CostLimitMicros, agent.Config.Collaboration.CostCurrency = 500_000, "CNY"
+	for _, turn := range []*types.CollaborationConfig{
+		{
+			PolicyVersion:  types.CollaborationPolicyVersion,
+			PolicyExplicit: []string{types.CollaborationFieldModelCallLimit},
+		},
+		{
+			PolicyVersion:  types.CollaborationPolicyVersion,
+			PolicyExplicit: []string{types.CollaborationFieldTokenLimit},
+		},
+		{
+			PolicyVersion:  types.CollaborationPolicyVersion,
+			PolicyExplicit: []string{types.CollaborationFieldCostLimit},
+		},
+	} {
+		_, err = resolveTurnCollaboration(viewer, &types.QARequest{
+			CustomAgent: agent, Collaboration: turn,
+		})
+		require.Error(t, err, "a viewer must not clear an explicit quota ceiling")
+	}
+	// A viewer may still narrow within the stored ceilings.
+	effective, err = resolveTurnCollaboration(viewer, &types.QARequest{
+		CustomAgent: agent,
+		Collaboration: &types.CollaborationConfig{
+			Mode: types.CollaborationModeAuto, MaxConcurrency: 2, TimeoutSeconds: 30,
+			ModelCallLimit: 10, TokenLimit: 1000, CostLimitMicros: 100, CostCurrency: "CNY",
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 10, effective.ModelCallLimit)
+	require.Equal(t, int64(1000), effective.TokenLimit)
+	require.Equal(t, int64(100), effective.CostLimitMicros)
+	require.Equal(t, 2, effective.MaxConcurrency)
+	require.Equal(t, 30, effective.TimeoutSeconds)
+}

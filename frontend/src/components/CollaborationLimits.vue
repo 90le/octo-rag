@@ -16,18 +16,46 @@
       </div>
       <div>
         <strong>{{ t('channelTeam.timeout') }}</strong>
-        <t-input-number v-model="timeoutSeconds" :min="minSubtaskSeconds" :max="secondsLimit" :step="1"
+        <t-input-number v-model="timeoutSeconds" :min="0" :max="secondsLimit" :step="1"
           :disabled="disabled" :input-props="{ 'aria-label': t('channelTeam.timeout') }" />
         <div class="duration-presets" role="group" :aria-label="t('channelTeam.timeout')">
           <button v-for="seconds in collaborationTimeoutPresets" :key="seconds" type="button"
             :aria-pressed="timeoutSeconds === seconds" :disabled="disabled || seconds > secondsLimit"
-            @click="chooseTimeout(seconds)">{{ t('channelTeam.minutes', { count: seconds / 60 }) }}</button>
+            @click="chooseTimeout(seconds)">{{ presetLabel(seconds) }}</button>
         </div>
-        <small v-if="limitsValid && timeoutSeconds % 60 === 0 && !presetSelected">
+        <small v-if="limitsValid && timeoutSeconds > 0 && timeoutSeconds % 60 === 0 && !presetSelected">
           {{ t('channelTeam.minutes', { count: timeoutSeconds / 60 }) }}
         </small>
       </div>
       <small class="timeout-hint">{{ t('channelTeam.timeoutHint', { max: secondsLimit }) }}</small>
+    </div>
+    <div v-if="showQuotas" class="team-quotas">
+      <div>
+        <strong>{{ t('channelTeam.modelCallLimit') }}</strong>
+        <t-input-number v-model="modelCallLimit" :min="0" :step="1" :disabled="disabled"
+          :input-props="{ 'aria-label': t('channelTeam.modelCallLimit') }" />
+        <small>{{ t('channelTeam.zeroUnlimited') }}</small>
+      </div>
+      <div>
+        <strong>{{ t('channelTeam.tokenLimit') }}</strong>
+        <t-input-number v-model="tokenLimit" :min="0" :step="1000" :disabled="disabled"
+          :input-props="{ 'aria-label': t('channelTeam.tokenLimit') }" />
+        <small>{{ t('channelTeam.zeroUnlimited') }}</small>
+      </div>
+      <div>
+        <strong>{{ t('channelTeam.costLimit') }}</strong>
+        <div class="cost-control">
+          <t-input-number v-model="costLimitMicros" :min="0" :step="10000" :disabled="disabled"
+            :input-props="{ 'aria-label': t('channelTeam.costLimit') }" />
+          <t-select v-model="costCurrency" :disabled="disabled || !costLimitMicros"
+            :aria-label="t('agentTeam.currency')">
+            <t-option value="CNY" :label="t('channelTeam.currencyCNY')" />
+            <t-option value="USD" :label="t('channelTeam.currencyUSD')" />
+          </t-select>
+        </div>
+        <small>{{ t('channelTeam.costHint') }}</small>
+      </div>
+      <small class="quota-hint">{{ t('channelTeam.quotaHint') }}</small>
     </div>
   </div>
 </template>
@@ -36,20 +64,26 @@
 import { computed, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { CollaborationMode } from '@/api/chat/collaboration'
-import { collaborationTimeoutPresets, maxParallelSubtasks, maxSubtaskSeconds, minSubtaskSeconds, validCollaborationLimits } from './collaborationLimits'
+import { collaborationTimeoutPresets, maxParallelSubtasks, maxSubtaskSeconds, validCollaborationLimits } from './collaborationLimits'
 
 const props = withDefaults(defineProps<{
   disabled?: boolean
   maxConcurrencyLimit?: number
   maxSecondsLimit?: number
+  showQuotas?: boolean
 }>(), {
   disabled: false,
   maxConcurrencyLimit: maxParallelSubtasks,
   maxSecondsLimit: maxSubtaskSeconds,
+  showQuotas: false,
 })
 const mode = defineModel<CollaborationMode>('mode', { required: true })
 const maxConcurrency = defineModel<number>('maxConcurrency', { required: true })
 const timeoutSeconds = defineModel<number>('timeoutSeconds', { required: true })
+const modelCallLimit = defineModel<number>('modelCallLimit', { default: 0 })
+const tokenLimit = defineModel<number>('tokenLimit', { default: 0 })
+const costLimitMicros = defineModel<number>('costLimitMicros', { default: 0 })
+const costCurrency = defineModel<'CNY' | 'USD'>('costCurrency', { default: 'CNY' })
 const { t } = useI18n()
 const group = useId()
 const concurrencyOptions = computed(() =>
@@ -60,6 +94,9 @@ function chooseTimeout(seconds: number) {
   if (!props.disabled && seconds <= secondsLimit.value && collaborationTimeoutPresets.some(preset => preset === seconds)) {
     timeoutSeconds.value = seconds
   }
+}
+function presetLabel(seconds: number) {
+  return seconds === 0 ? t('channelTeam.effective.unlimited') : t('channelTeam.minutes', { count: seconds / 60 })
 }
 const limitsValid = computed(() => validCollaborationLimits(
   maxConcurrency.value, timeoutSeconds.value, props.maxConcurrencyLimit, props.maxSecondsLimit,
@@ -94,6 +131,18 @@ small { display: block; font-size: 12px; line-height: 1.55; color: var(--td-text
 .team-limits { grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); align-items: start; }
 .team-limits :deep(.t-input-number) { width: 100%; }
 .timeout-hint { grid-column: 1 / -1; }
+.team-quotas {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: 10px;
+  align-items: start;
+  padding-top: 12px;
+  border-top: 1px solid var(--td-component-stroke);
+}
+.team-quotas > div { display: grid; gap: 6px; min-width: 0; }
+.team-quotas :deep(.t-input-number), .cost-control :deep(.t-select) { width: 100%; }
+.cost-control { display: grid; grid-template-columns: minmax(0, 1fr) 78px; gap: 6px; }
+.quota-hint { grid-column: 1 / -1; }
 .duration-presets { display: flex; flex-wrap: wrap; gap: 6px; }
 .duration-presets button {
   border: 1px solid var(--td-component-stroke);

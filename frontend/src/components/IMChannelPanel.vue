@@ -737,7 +737,8 @@
         </section>
       </div>
       <div v-else-if="canConfigureTeam && wizardStep === 4" class="im-step-body">
-        <OctoChannelTeam v-if="octoTeamDraft" v-model="octoTeamDraft" :disabled="saving" />
+        <OctoChannelTeam v-if="octoTeamDraft" v-model="octoTeamDraft" :disabled="saving"
+          :effective-policy="octoPolicyView" :loading="octoPolicyLoading" :error="octoPolicyError" />
         <t-alert v-else theme="warning">{{ t('channelTeam.unavailable') }}</t-alert>
       </div>
     </SettingDrawer>
@@ -772,6 +773,10 @@ import OctoChannelEvents from '@/views/integrations/OctoChannelEvents.vue';
 import OctoPrivateAccess from '@/components/OctoPrivateAccess.vue';
 import OctoChannelTeam from './OctoChannelTeam.vue';
 import { channelTeamPatch, channelTeamPayload, readChannelTeam, type ChannelTeam } from './octoChannelTeam';
+import {
+  getCollaborationPolicy, previewCollaborationPolicy, type CollaborationPolicyView,
+} from '@/api/chat/collaboration';
+import { sameEffectivePolicy } from '@/utils/collaborationPolicy';
 import SettingDrawer from '@/components/settings/SettingDrawer.vue';
 import IntegrationsAgentFilter from '@/components/IntegrationsAgentFilter.vue';
 import wecomLogo from '@/assets/img/im/wecom.svg';
@@ -1003,6 +1008,93 @@ const canConfigureTeam = computed(() => formData.value.platform === 'octo' && au
 const octoTeamDraft = ref<ChannelTeam | null>(null);
 const octoFormSignature = () => JSON.stringify([formData.value, editingEnabled.value]);
 let octoFormBaseline = '';
+const octoPolicyView = ref<CollaborationPolicyView | null>(null);
+const octoPolicyLoading = ref(false);
+const octoPolicyError = ref('');
+const octoPolicyAgentRevision = ref('');
+const octoPolicyChannelRevision = ref('');
+let octoPolicyVersion = 0;
+let octoPolicyPreviewTimer: ReturnType<typeof setTimeout> | undefined;
+
+function clearOctoPolicyPreview() {
+  if (octoPolicyPreviewTimer) clearTimeout(octoPolicyPreviewTimer);
+  octoPolicyPreviewTimer = undefined;
+}
+function octoPolicyAgentID() {
+  return String(formData.value.target_agent_id || editingChannel.value?.agent_id || '');
+}
+async function loadOctoPolicy() {
+  const agentId = octoPolicyAgentID();
+  const run = ++octoPolicyVersion;
+  octoPolicyError.value = '';
+  if (!canConfigureTeam.value || !agentId || !currentWorkspace()) {
+    octoPolicyView.value = null;
+    octoPolicyAgentRevision.value = '';
+    octoPolicyChannelRevision.value = '';
+    octoPolicyLoading.value = false;
+    return null;
+  }
+  octoPolicyLoading.value = true;
+  try {
+    const { data } = await getCollaborationPolicy(agentId, {
+      surface: 'im', ...(editingChannel.value?.id ? { channel_id: editingChannel.value.id } : {}),
+    });
+    if (run !== octoPolicyVersion || !currentWorkspace()) return null;
+    octoPolicyView.value = data.view;
+    octoPolicyAgentRevision.value = data.revision || '';
+    octoPolicyChannelRevision.value = data.channel_revision || '';
+    return data;
+  } catch {
+    if (run === octoPolicyVersion && currentWorkspace()) {
+      octoPolicyView.value = null;
+      octoPolicyError.value = 'loadFailed';
+    }
+    return null;
+  } finally {
+    if (run === octoPolicyVersion) octoPolicyLoading.value = false;
+  }
+}
+async function previewOctoPolicy(team: ChannelTeam, strict = false) {
+  const agentId = octoPolicyAgentID();
+  const payload = channelTeamPayload(team);
+  if (!agentId || !payload) {
+    octoPolicyError.value = 'loadFailed';
+    if (strict) throw new Error(t('channelTeam.effective.loadFailed'));
+    return null;
+  }
+  const run = ++octoPolicyVersion;
+  octoPolicyLoading.value = true;
+  octoPolicyError.value = '';
+  try {
+    const { data } = await previewCollaborationPolicy(agentId, {
+      surface: 'im',
+      ...(editingChannel.value?.id ? { channel_id: editingChannel.value.id } : {}),
+      ...(octoPolicyAgentRevision.value ? { revision: octoPolicyAgentRevision.value } : {}),
+      channel_collaboration: payload,
+    });
+    if (run === octoPolicyVersion || strict) {
+      octoPolicyView.value = data.view;
+      octoPolicyAgentRevision.value = data.revision || octoPolicyAgentRevision.value;
+      octoPolicyChannelRevision.value = data.channel_revision || octoPolicyChannelRevision.value;
+    }
+    return data;
+  } catch (error) {
+    if (run === octoPolicyVersion || strict) octoPolicyError.value = 'loadFailed';
+    if (strict) throw error;
+    return null;
+  } finally {
+    if (run === octoPolicyVersion) octoPolicyLoading.value = false;
+  }
+}
+function scheduleOctoPolicyPreview() {
+  clearOctoPolicyPreview();
+  if (!canConfigureTeam.value || !octoTeamDraft.value || !octoPolicyAgentID()) return;
+  const draft = octoTeamDraft.value;
+  octoPolicyPreviewTimer = setTimeout(() => {
+    octoPolicyPreviewTimer = undefined;
+    void previewOctoPolicy(draft);
+  }, 300);
+}
 
 const stepTitles = computed(() => [
   t('agentEditor.im.stepBasic'),
@@ -1448,11 +1540,19 @@ async function editChannel(channel: IMChannel | IMChannelOverview) {
   }
   normalizeYunzhijiaCredentials();
   showCreateDialog.value = true;
+  if (canConfigureTeam.value) void loadOctoPolicy();
 }
 
 function resetForm() {
   channelEditVersion++;
   octoTeamDraft.value = null;
+  clearOctoPolicyPreview();
+  octoPolicyVersion++;
+  octoPolicyView.value = null;
+  octoPolicyLoading.value = false;
+  octoPolicyError.value = '';
+  octoPolicyAgentRevision.value = '';
+  octoPolicyChannelRevision.value = '';
   octoFormBaseline = '';
   octoIdentityVersion++; octoIdentity.value = null; octoIdentityError.value = false; octoIdentityLoading.value = false; showOctoConnection.value = false;
   runtimeEventsVersion++; runtimeEvents.value = []; runtimeEventsLoading.value = false;
@@ -1487,6 +1587,25 @@ watch(() => showCreateDialog.value && formData.value.platform === 'octo' ? authS
       resetForm();
     }
   }, { flush: 'sync' });
+
+watch(
+  () => [formData.value.target_agent_id, editingChannel.value?.id, canConfigureTeam.value] as const,
+  () => {
+    clearOctoPolicyPreview();
+    if (canConfigureTeam.value && octoTeamDraft.value) void loadOctoPolicy();
+    else {
+      octoPolicyVersion++;
+      octoPolicyView.value = null;
+      octoPolicyLoading.value = false;
+      octoPolicyError.value = '';
+      octoPolicyAgentRevision.value = '';
+      octoPolicyChannelRevision.value = '';
+    }
+  },
+);
+watch(octoTeamDraft, () => {
+  scheduleOctoPolicyPreview();
+}, { deep: true });
 
 async function handleSave() {
   if (!authStore.hasRole('admin')) return;
@@ -1532,6 +1651,14 @@ async function handleSave() {
       MessagePlugin.warning(t('channelTeam.invalidLimits'));
       return;
     }
+    let policyPreview: Awaited<ReturnType<typeof previewOctoPolicy>> = null;
+    if (canConfigureTeam.value && octoTeamDraft.value) {
+      policyPreview = await previewOctoPolicy(octoTeamDraft.value, true);
+      if (!policyPreview) {
+        wizardStep.value = 4;
+        throw new Error(t('channelTeam.effective.loadFailed'));
+      }
+    }
     const collaboration = team && editingChannel.value
       ? channelTeamPatch(team, editingChannel.value.public_config?.collaboration) : team;
     const credentials = collaboration ? { ...baseCredentials, collaboration } : baseCredentials;
@@ -1551,11 +1678,17 @@ async function handleSave() {
       }
     }
 
+    let savedChannelId = editingChannel.value?.id || '';
+    const expectedChannelRevision = octoPolicyChannelRevision.value || editingChannel.value?.updated_at || '';
     if (editingChannel.value) {
       // The collaboration-only patch leaves transport, permissions and enabled state untouched.
+      const revisionPatch = formData.value.platform === 'octo' && expectedChannelRevision
+        ? { expected_revision: expectedChannelRevision } : {};
       await updateIMChannel(editingChannel.value.id, collaboration && otherSettingsUnchanged ? {
         credentials: { collaboration },
+        ...revisionPatch,
       } : {
+        ...revisionPatch,
         name: resolvedChannelName(),
         mode: formData.value.mode,
         output_mode: formData.value.output_mode,
@@ -1577,7 +1710,7 @@ async function handleSave() {
         MessagePlugin.warning(t('integrations.selectAgentHint'));
         return;
       }
-      await createIMChannel(targetAgentId, {
+      const created = await createIMChannel(targetAgentId, {
         ...(formData.value.platform === 'octo' ? { enabled: editingEnabled.value } : {}),
         platform: formData.value.platform,
         name: resolvedChannelName(),
@@ -1591,16 +1724,40 @@ async function handleSave() {
         credentials,
         private_preview: preview,
       });
+      savedChannelId = created?.data?.id || '';
       if (editVersion !== channelEditVersion || !currentWorkspace()) return;
-      MessagePlugin.success(t('common.createSuccess'));
     }
+    if (policyPreview && canConfigureTeam.value) {
+      const agentId = octoPolicyAgentID();
+      let verified = false;
+      try {
+        const { data } = await getCollaborationPolicy(agentId, {
+          surface: 'im', ...(savedChannelId ? { channel_id: savedChannelId } : {}),
+        });
+        verified = sameEffectivePolicy(policyPreview.view, data.view);
+      } catch {
+        verified = false;
+      }
+      if (!verified) {
+        showCreateDialog.value = false;
+        resetForm();
+        await loadChannels();
+        MessagePlugin.warning(t('channelTeam.effective.verifyFailed'));
+        return;
+      }
+    }
+    if (editVersion !== channelEditVersion || !currentWorkspace()) return;
+    MessagePlugin.success(editingChannel.value ? t('common.updateSuccess') : t('common.createSuccess'));
     showCreateDialog.value = false;
     resetForm();
     await loadChannels();
   } catch (e: any) {
     if (editVersion !== channelEditVersion || !currentWorkspace()) return;
     const msg = e?.message || (typeof e?.error === 'string' ? e.error : null) || t('common.operationFailed');
-    if (formData.value.platform === 'octo' &&
+    if ((e?.status ?? e?.$httpStatus ?? e?.response?.status) === 409) {
+      MessagePlugin.warning(t('channelTeam.effective.conflict'));
+      void loadOctoPolicy();
+    } else if (formData.value.platform === 'octo' &&
       (e?.code === 'octo_private_preview_required' || /private policy changed/i.test(msg))) {
       wizardStep.value = 2;
       octoPreview.value = undefined;
@@ -1652,6 +1809,8 @@ onBeforeUnmount(() => {
   disposed = true;
   resetWebOwner();
   runtimeEventsVersion++;
+  clearOctoPolicyPreview();
+  octoPolicyVersion++;
   octoPreviewVersion++;
   if (runtimeRefreshTimer) clearInterval(runtimeRefreshTimer);
   channelEditVersion++;
