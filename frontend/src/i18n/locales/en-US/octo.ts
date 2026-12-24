@@ -373,6 +373,7 @@ export default {
       modelUnavailable: "The decision model is unavailable. No request was sent.",
       noIdentity: "Unverified users cannot send requests. Select a verified role.",
       original: "Original question",
+      assignmentValid: 'Sample consultation parameters passed validation. The live request still checks the target and permissions.',
       proposed: "Proposed question",
       ruleOnly: "Check product rule only",
       simulationMode: "Simulation mode",

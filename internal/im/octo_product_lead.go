@@ -131,6 +131,33 @@ func (s *Service) newLeadConsultation(ctx context.Context, req *qaRequest) *lead
 	return l
 }
 
+// ExternalMembers uses the same authorized snapshot as assignment. It never
+// enumerates targets outside the turn or returns transport identifiers.
+func (l *leadConsultation) ExternalMembers() []tools.ExternalMember {
+	out := make([]tools.ExternalMember, 0, len(l.cards))
+	if l.ctx.Err() != nil {
+		return out
+	}
+	for _, c := range l.cards {
+		if !c.Target.Enabled || c.Ref == "" {
+			continue
+		}
+		var card oi.RelayCandidateCard
+		if json.Unmarshal([]byte(c.Summary), &card) != nil {
+			// Older adapters supplied a plain display label.
+			if strings.HasPrefix(strings.TrimSpace(c.Summary), "{") {
+				continue
+			}
+			card = oi.RelayCandidateCard{Name: c.Summary}
+		}
+		if strings.TrimSpace(card.Name) == "" {
+			continue
+		}
+		out = append(out, tools.ExternalMember{Ref: c.Ref, Name: card.Name, Responsibility: card.Responsibility, Aliases: card.Aliases})
+	}
+	return out
+}
+
 // Reserve before a new side effect, under the same parent as internal
 // workers. The key binds a logical step, without storing business text.
 func (l *leadConsultation) reserve(ctx context.Context, step int, tasks []ProductAssignment) (func(), *types.ToolResult) {
@@ -164,15 +191,10 @@ func (l *leadConsultation) failure(code string) *types.ToolResult {
 func (l *leadConsultation) Execute(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
 	meta, ok := tools.ToolExecFromContext(ctx)
 	var params struct {
-		Offset      *int     `json:"offset"`
-		Action      string   `json:"action"`
-		Refs        []string `json:"refs"`
-		Assignments []struct {
-			Ref           string `json:"ref"`
-			Question      string `json:"question"`
-			Intent        string `json:"intent"`
-			ContinueTopic bool   `json:"continue_topic"`
-		} `json:"assignments"`
+		Offset      *int                    `json:"offset"`
+		Action      string                  `json:"action"`
+		Refs        []string                `json:"refs"`
+		Assignments []oi.LeadToolAssignment `json:"assignments"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(args))
 	decoder.DisallowUnknownFields()
@@ -249,7 +271,7 @@ func (l *leadConsultation) Execute(ctx context.Context, args json.RawMessage) (*
 			}
 			auth = l.original
 		}
-		q, valid := oi.AuthorizeLeadRelay(l.original, part.Question, part.Intent, auth)
+		q, valid := part.Prepare(l.original, auth)
 		if !valid && (part.Intent == oi.RelayRequest || oi.RequiresIntactMandate(l.original, part.Question)) {
 			l.clarify = true
 			return tools.MemberFailure("clarify", "none"), nil
@@ -266,7 +288,7 @@ func (l *leadConsultation) Execute(ctx context.Context, args json.RawMessage) (*
 		}
 	}
 	if len(assignments) != len(params.Assignments) {
-		return tools.MemberFailure("denied", "none"), ErrScopeDenied
+		return tools.MemberFailure("unavailable", "none"), ErrScopeDenied
 	}
 	if l.started {
 		if l.halted {

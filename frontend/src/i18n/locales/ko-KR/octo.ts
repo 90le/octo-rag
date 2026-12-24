@@ -373,6 +373,7 @@ export default {
       modelUnavailable: "판단 모델을 사용할 수 없어 요청을 전송하지 않았습니다.",
       noIdentity: "신원을 확인할 수 없으면 요청을 보내지 않습니다. 확인된 역할을 선택하세요.",
       original: "원래 질문",
+      assignmentValid: '모의 상담 매개변수 검증을 통과했습니다. 실제 요청 시 대상과 권한을 다시 확인합니다.',
       proposed: "전달할 질문",
       ruleOnly: "제품 규칙만 확인",
       simulationMode: "시뮬레이션 방식",

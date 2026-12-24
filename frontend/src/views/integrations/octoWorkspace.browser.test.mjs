@@ -184,6 +184,7 @@ const modules = {
           revision: catalog().revision, dry_run: true, sent: false, candidate,
           action: ambiguous ? 'clarify' : candidate ? 'delegate' : 'local',
           reason: ambiguous ? 'ambiguous' : candidate ? 'model_choice' : body.local_only || body.no_delegation ? 'local_only' : 'unavailable',
+          assignment_valid: candidate,
           proposed_question: candidate ? 'Example from the approved context?' : 'Do not disclose',
         } }
       }
@@ -640,6 +641,7 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     await ask.click()
     await simulation.getByText('拟转达的问题 · Example from the approved context?').waitFor()
     await simulation.getByText('原问题 · Which report?').waitFor()
+    await simulation.getByText(/模拟咨询参数校验通过/).waitFor()
     assert.deepEqual((await expertWrites()).at(-1).body, {
       scope_id: 'other', role: 'admin', question: 'Which report?', agent_id: 'agent',
     })

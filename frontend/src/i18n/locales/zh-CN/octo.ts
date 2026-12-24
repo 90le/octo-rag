@@ -373,6 +373,7 @@ export default {
       modelUnavailable: "决策模型暂时不可用，未进行转询。",
       noIdentity: "无法核验身份时不会转询，请选择可核验的角色。",
       original: "原问题",
+      assignmentValid: '模拟咨询参数校验通过。实际转询时仍会核验本轮授权和目标。',
       proposed: "拟转达的问题",
       ruleOnly: "只检查智能体规则",
       simulationMode: "模拟方式",

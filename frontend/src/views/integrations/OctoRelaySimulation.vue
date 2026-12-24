@@ -26,6 +26,7 @@
     <div v-if="result" ref="feedback" role="status" :data-result="result">
       <strong>{{ tr('notSent') }}</strong>
       <p>{{ resultHint }}</p>
+      <p v-if="proposed && assignmentValid">{{ relay('assignmentValid') }}</p>
       <template v-if="proposed">
         <p>{{ relay('original') }} · {{ question.trim() }}</p>
         <p>{{ relay('proposed') }} · {{ proposed }}</p>
@@ -54,6 +55,7 @@ const agents = ref<{ id: string; label: string }[]>([])
 const agentId = ref(''), agentsFailed = ref(false)
 const editing = ref(props.editing)
 const scope = ref(editing.value?.rule?.scope_ids[0] || props.target.scope_ids?.[0] || '')
+const assignmentValid = ref(false)
 const role = ref('member'), question = ref(''), result = ref(''), proposed = ref('')
 const problem = ref(''), pending = ref(false), stale = ref(false)
 const unavailableReason = ref('')
@@ -177,6 +179,7 @@ async function simulate() {
       }
       if (data.candidate && reason === 'model_choice' && data.action && ['delegate', 'compare', 'local_first'].includes(data.action)) {
         result.value = data.action === 'delegate' ? reason : data.action
+        assignmentValid.value = data.assignment_valid === true && data.action === 'delegate'
         proposed.value = proposedQuestion(data, true)
       } else {
         result.value = !data.candidate && !/^(match|model_choice|compare|local_first)/.test(reason) ? reason || 'unknown' : 'unknown'
