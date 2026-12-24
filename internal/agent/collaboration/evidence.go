@@ -3,6 +3,8 @@ package collaboration
 import (
 	"context"
 	"time"
+
+	"github.com/Tencent/WeKnora/internal/types"
 )
 
 // EvidenceBinding resolves the live team generation for candidate reuse. A
@@ -36,8 +38,8 @@ func (b *Binding) CheckEvidenceOwner(ctx context.Context) error {
 // EvidenceVersion is private provenance for derived work, never a read grant.
 // It carries no source text, tool output, query or bearer token.
 type EvidenceVersion struct {
-	Library, Document, Chunk, WikiSlug, Version, Digest, Release, Member string
-	Scoped                                                               bool
+	Library, Document, Chunk, WikiSlug, Version, Digest, Pages, Release, Member string
+	Scoped                                                                      bool
 }
 
 // DocumentOnly reports provenance bound to a whole document version rather
@@ -140,7 +142,7 @@ func (b *Binding) RememberEvidence(ctx context.Context, sources []EvidenceVersio
 				key = source.Member + ":wiki:" + source.Library + ":" + source.WikiSlug
 			case source.DocumentOnly():
 				if source.Library == "" || source.Version == "" ||
-					(source.Scoped && len(source.Digest) != 64) {
+					(source.Scoped && len(source.Digest) != 64) || !types.ValidateDocumentPages(source.Pages) {
 					return ErrScope
 				}
 				key = source.Member + ":document:" + source.Document
@@ -152,11 +154,29 @@ func (b *Binding) RememberEvidence(ctx context.Context, sources []EvidenceVersio
 			default:
 				return ErrScope
 			}
-			if previous, ok := g.SharedEvidence[key]; ok && previous != source {
-				return ErrScope
+			if previous, ok := g.SharedEvidence[key]; ok {
+				switch {
+				case source.DocumentOnly():
+					if !sameDocumentVersion(previous, source) {
+						return ErrScope
+					}
+					merged, valid := types.MergeDocumentPages(previous.Pages, source.Pages)
+					if !valid {
+						return ErrScope
+					}
+					source.Pages = merged
+				case previous != source:
+					return ErrScope
+				}
 			}
 			g.SharedEvidence[key] = source
 		}
 		return nil
 	})
+}
+
+func sameDocumentVersion(left, right EvidenceVersion) bool {
+	return left.Library == right.Library && left.Document == right.Document && left.Chunk == right.Chunk &&
+		left.WikiSlug == right.WikiSlug && left.Version == right.Version && left.Digest == right.Digest &&
+		left.Release == right.Release && left.Scoped == right.Scoped && left.Member == right.Member
 }

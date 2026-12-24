@@ -371,7 +371,7 @@ func (a *Adapter) sendReply(ctx context.Context, in *im.IncomingMessage, reply *
 			if savedErr == nil && saved.State != "delivered" {
 				var source im.IncomingMessage
 				if json.Unmarshal([]byte(saved.Input), &source) == nil {
-					if _, withholdErr := a.withholdInterruptedAssistant(ctx, &source); withholdErr != nil {
+					if _, withholdErr := a.withholdRevokedAssistant(ctx, &source); withholdErr != nil {
 						return withholdErr
 					}
 				}

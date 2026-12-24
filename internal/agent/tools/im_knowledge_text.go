@@ -17,6 +17,7 @@ type ResultPageProof struct {
 	Digest                           [sha256.Size]byte
 	DocumentVersion                  string
 	DocumentDigest                   string
+	DocumentPages                    string
 }
 
 // DocumentResultSourceID is a document-addressed live reference key. It is
@@ -27,8 +28,12 @@ func DocumentResultSourceID(knowledgeID string) string {
 
 // DocumentResultSource binds a physical document read to its live version and
 // approved original digest without inventing an indexed chunk.
-func DocumentResultSource(k *types.Knowledge, version, digest string) *types.SearchResult {
+func DocumentResultSource(k *types.Knowledge, version, digest string, pages []int) *types.SearchResult {
 	if k == nil || k.ID == "" || k.KnowledgeBaseID == "" || version == "" || len(digest) != 64 {
+		return nil
+	}
+	pageProof, ok := types.CanonicalDocumentPages(pages)
+	if !ok {
 		return nil
 	}
 	return &types.SearchResult{
@@ -37,13 +42,14 @@ func DocumentResultSource(k *types.Knowledge, version, digest string) *types.Sea
 		KnowledgeBaseID:       k.KnowledgeBaseID,
 		ResultDocumentVersion: version,
 		ResultDocumentDigest:  digest,
+		ResultDocumentPages:   pageProof,
 	}
 }
 
 // DocumentOnly reports whether the proof is bound to a live document version
 // and approved original digest rather than an indexed chunk.
 func (p ResultPageProof) DocumentOnly() bool {
-	return p.DocumentVersion != "" || p.DocumentDigest != ""
+	return p.DocumentVersion != "" || p.DocumentDigest != "" || p.DocumentPages != ""
 }
 
 // Current checks raw identity, revision and state before reapplying the IM
@@ -51,6 +57,7 @@ func (p ResultPageProof) DocumentOnly() bool {
 func (p ResultPageProof) Current(ctx context.Context, k *types.Knowledge, c *types.Chunk) bool {
 	if p.DocumentOnly() {
 		if c != nil || p.ID != DocumentResultSourceID(p.KnowledgeID) || p.DocumentVersion == "" || len(p.DocumentDigest) != 64 ||
+			!types.ValidateDocumentPages(p.DocumentPages) ||
 			k == nil || k.ID != p.KnowledgeID || k.KnowledgeBaseID != p.KnowledgeBaseID || !currentIMDocument(ctx, k) ||
 			!types.IMKnowledgeScopeAllows(ctx, k.KnowledgeBaseID) ||
 			types.KnowledgeDistributionFingerprint(k) != p.DocumentVersion {

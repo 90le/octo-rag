@@ -47,6 +47,7 @@ type AgentEngine struct {
 	sharedEvidenceGuard  func(context.Context, []collaboration.EvidenceVersion) bool
 	evidenceBinding      *collaboration.Binding
 	wikiEvidenceRecorder func(context.Context, []types.WikiReadEvidence)
+	docEvidenceRecorder  func(context.Context, []types.DocumentReadEvidence)
 	contextGuard         func(context.Context) error
 	contextFailure       error
 	contextGeneration    atomic.Uint64

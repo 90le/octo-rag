@@ -112,7 +112,7 @@ func TestEvidenceDocumentVersionUsesDocumentKey(t *testing.T) {
 	digest := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	source := EvidenceVersion{
 		Library: "kb", Document: "pdf", Version: "fingerprint", Digest: digest,
-		Release: "release", Scoped: true,
+		Pages: "1,2", Release: "release", Scoped: true,
 	}
 	require.True(t, source.DocumentOnly())
 	require.NoError(t, root.RememberEvidence(ctx, []EvidenceVersion{source}))
@@ -122,11 +122,18 @@ func TestEvidenceDocumentVersionUsesDocumentKey(t *testing.T) {
 	missingDigest := source
 	missingDigest.Digest = ""
 	require.ErrorIs(t, root.RememberEvidence(ctx, []EvidenceVersion{missingDigest}), ErrScope)
+	missingPages := source
+	missingPages.Pages = ""
+	require.ErrorIs(t, root.RememberEvidence(ctx, []EvidenceVersion{missingPages}), ErrScope)
+	morePages := source
+	morePages.Pages = "2,4"
+	require.NoError(t, root.RememberEvidence(ctx, []EvidenceVersion{morePages}))
 	stored, err := root.EvidenceSources(ctx)
 	require.NoError(t, err)
 	require.Len(t, stored, 1)
 	require.True(t, stored[0].DocumentOnly())
 	require.Equal(t, digest, stored[0].Digest)
+	require.Equal(t, "1,2,4", stored[0].Pages)
 }
 
 func TestEvidenceWikiVersionUsesLibraryAndSlugKey(t *testing.T) {

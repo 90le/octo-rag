@@ -458,6 +458,11 @@ func (s *sessionService) AgentQA(
 	}); ok {
 		recorder.SetWikiEvidenceRecorder(octobusiness.RecordWikiEvidence)
 	}
+	if recorder, ok := engine.(interface {
+		SetDocumentEvidenceRecorder(func(context.Context, []types.DocumentReadEvidence))
+	}); ok {
+		recorder.SetDocumentEvidenceRecorder(octobusiness.RecordDocumentEvidence)
+	}
 
 	// Recall long-term memory for this turn. Like the RAG path this is a
 	// no-model read, and an agent may opt out of it entirely.

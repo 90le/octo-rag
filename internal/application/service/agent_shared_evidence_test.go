@@ -380,6 +380,7 @@ func TestSharedEvidencePhysicalPDFDocumentVersionAndRevocation(t *testing.T) {
 			require.Equal(t, doc.KnowledgeBaseID, ref.Library)
 			require.Equal(t, types.KnowledgeDistributionFingerprint(doc), ref.Version)
 			require.Equal(t, originalDigest, ref.Digest)
+			require.Equal(t, "1", ref.Pages)
 			require.Equal(t, "release-1", ref.Release)
 			require.True(t, ref.Scoped)
 		}
@@ -413,11 +414,11 @@ func TestSharedEvidencePhysicalPDFDocumentVersionAndRevocation(t *testing.T) {
 	// The recorder must bind the exact version and approved bytes checked
 	// before rendering, not whatever another request publishes in between.
 	doc.OctoContentRevision++
-	require.ErrorIs(t, h.rememberDocumentVersion(parentCtx, &observed, expectedVersion, expectedDigest), collaboration.ErrScope)
+	require.ErrorIs(t, h.rememberDocumentVersion(parentCtx, &observed, expectedVersion, expectedDigest, "1"), collaboration.ErrScope)
 	doc.OctoContentRevision--
 	changedBetween := sha256.Sum256([]byte("changed between render and record"))
 	originalDigest = hex.EncodeToString(changedBetween[:])
-	require.ErrorIs(t, h.rememberDocumentVersion(parentCtx, &observed, expectedVersion, expectedDigest), collaboration.ErrScope)
+	require.ErrorIs(t, h.rememberDocumentVersion(parentCtx, &observed, expectedVersion, expectedDigest, "1"), collaboration.ErrScope)
 	originalDigest = doc.FileHash
 	group, err = r.Store.Read(parentCtx, parent.Scope)
 	require.NoError(t, err)

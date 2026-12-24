@@ -98,7 +98,7 @@ func (h *agentHistoryEvidence) rememberDocument(ctx context.Context, k *types.Kn
 // page output to the live document version and approved original digest so a
 // replacement, revocation or release change blocks derived answers and files.
 func (h *agentHistoryEvidence) rememberDocumentVersion(
-	ctx context.Context, k *types.Knowledge, expectedVersion, expectedDigest string,
+	ctx context.Context, k *types.Knowledge, expectedVersion, expectedDigest, pages string,
 ) error {
 	b, _ := collaboration.EvidenceBinding(ctx)
 	if b == nil || b.Runtime == nil {
@@ -108,7 +108,7 @@ func (h *agentHistoryEvidence) rememberDocumentVersion(
 	scope, ok := ctx.Value(childSearchScopeKey{}).(childSearchScope)
 	if !ok || k == nil || tenant == 0 || k.TenantID == 0 || tenant != b.Scope.TenantID ||
 		scope.owners[k.KnowledgeBaseID] != k.TenantID || h.documents == nil ||
-		expectedVersion == "" || len(expectedDigest) != 64 ||
+		expectedVersion == "" || len(expectedDigest) != 64 || !types.ValidateDocumentPages(pages) ||
 		types.KnowledgeDistributionFingerprint(k) != expectedVersion {
 		return collaboration.ErrScope
 	}
@@ -145,7 +145,7 @@ func (h *agentHistoryEvidence) rememberDocumentVersion(
 	}
 	return b.RememberEvidence(ctx, []collaboration.EvidenceVersion{{
 		Library: live.KnowledgeBaseID, Document: live.ID, Version: expectedVersion,
-		Digest: digest, Release: evidenceRelease(ctx), Scoped: scoped,
+		Digest: digest, Pages: pages, Release: evidenceRelease(ctx), Scoped: scoped,
 	}})
 }
 
@@ -248,14 +248,14 @@ func (h *agentHistoryEvidence) currentShared(ctx context.Context, refs []collabo
 			wikis[key] = r
 			continue
 		case r.DocumentOnly():
-			if r.Scoped && len(r.Digest) != 64 || !types.IMKnowledgeScopeAllows(ctx, r.Library) {
+			if !types.ValidateDocumentPages(r.Pages) || r.Scoped && len(r.Digest) != 64 || !types.IMKnowledgeScopeAllows(ctx, r.Library) {
 				return false
 			}
 			if key, ok := types.TenantAPIKeyScopeFromContext(ctx); ok && !key.AllowsKnowledgeBase(r.Library) {
 				return false
 			}
 			if previous, ok := documents[r.Document]; ok {
-				if previous != r {
+				if !sameDocumentEvidence(previous, r) {
 					return false
 				}
 				continue
@@ -368,4 +368,10 @@ func (h *agentHistoryEvidence) currentShared(ctx context.Context, refs []collabo
 
 func sharedReference(r collaboration.EvidenceVersion) *types.SearchResult {
 	return &types.SearchResult{ID: r.Chunk, KnowledgeID: r.Document, KnowledgeBaseID: r.Library}
+}
+
+func sameDocumentEvidence(left, right collaboration.EvidenceVersion) bool {
+	return left.Library == right.Library && left.Document == right.Document && left.Chunk == right.Chunk &&
+		left.WikiSlug == right.WikiSlug && left.Version == right.Version && left.Digest == right.Digest &&
+		left.Release == right.Release && left.Scoped == right.Scoped
 }

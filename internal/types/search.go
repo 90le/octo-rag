@@ -291,6 +291,7 @@ type SearchResult struct {
 	// temporary result pages and never serialized or exposed as a chunk.
 	ResultDocumentVersion string `json:"-" gorm:"-"`
 	ResultDocumentDigest  string `json:"-" gorm:"-"`
+	ResultDocumentPages   string `json:"-" gorm:"-"`
 
 	// ContentRewritten reports that the merge pipeline replaced Content
 	// (parent or neighbor expansion) after retrieval, so StartAt/EndAt no

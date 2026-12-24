@@ -21,6 +21,7 @@ type (
 		citationsEnabled  bool
 		quality           *QualityTurn
 		wikiRead          []QualitySource
+		documentRead      []QualitySource
 	}
 )
 
@@ -222,6 +223,19 @@ func (t *trackedRetrieval) record(trace *RetrievalTrace, args json.RawMessage, r
 				URL:             citation.URL,
 				Title:           citation.Repository + " · " + citation.TagName,
 				OfficialRelease: true,
+			})
+		}
+	case retrieval.ToolReadDocument:
+		for _, ref := range result.ResultSources {
+			if ref == nil || ref.KnowledgeBaseID == "" || ref.KnowledgeID == "" ||
+				ref.ResultDocumentVersion == "" || ref.ResultDocumentDigest == "" ||
+				!types.ValidateDocumentPages(ref.ResultDocumentPages) {
+				continue
+			}
+			recordDocumentQualitySource(&trace.documentRead, QualitySource{
+				Library: ref.KnowledgeBaseID, DocumentID: ref.KnowledgeID,
+				DocumentVersion: ref.ResultDocumentVersion, DocumentDigest: ref.ResultDocumentDigest,
+				DocumentPages: ref.ResultDocumentPages,
 			})
 		}
 	}

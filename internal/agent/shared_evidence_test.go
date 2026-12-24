@@ -224,3 +224,38 @@ func TestCompletionEventReportsSharedWikiEvidenceToRecorder(t *testing.T) {
 		KnowledgeBaseID: "kb", Slug: "guide", Version: 3, ContentDigest: digest,
 	})
 }
+
+func TestCompletionEventReportsSharedDocumentEvidenceToRecorder(t *testing.T) {
+	r, base := engineCollaboration(t)
+	root, err := r.AcquireParent(t.Context(), base.Scope)
+	require.NoError(t, err)
+	require.NoError(t, r.Configure(t.Context(), root.Scope, root.ParentOwner, nil))
+	digest := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	require.NoError(t, root.RememberEvidence(t.Context(), []collaboration.EvidenceVersion{{
+		Library: "kb", Document: "pdf-doc", Version: "fingerprint-v1", Digest: digest, Pages: "1,3",
+	}}))
+
+	model := &mockChat{responses: []mockResponse{{chunks: []types.StreamResponse{{
+		ResponseType: types.ResponseTypeAnswer, Content: "done", Done: true, FinishReason: "stop",
+	}}}}}
+	engine := newTestEngine(t, model)
+	engine.toolRegistry = agenttools.NewToolRegistry()
+	engine.SetCollaboration(root)
+	engine.SetSharedEvidenceGuard(nil, func(_ context.Context, refs []collaboration.EvidenceVersion) bool {
+		return len(refs) == 1 && refs[0].DocumentOnly() && refs[0].Pages == "1,3"
+	})
+	var recorded []types.DocumentReadEvidence
+	engine.SetDocumentEvidenceRecorder(func(_ context.Context, evidence []types.DocumentReadEvidence) {
+		recorded = append(recorded, evidence...)
+	})
+	ctx := types.WithPrincipal(
+		types.WithExecutionTenant(t.Context(), root.Scope.TenantID),
+		types.Principal{Type: types.PrincipalWebUser, ID: root.Scope.UserID},
+	)
+	_, err = engine.Execute(ctx, root.Scope.SessionID, root.Scope.ID, "summarize pdf", nil)
+	require.NoError(t, err)
+	require.Contains(t, recorded, types.DocumentReadEvidence{
+		KnowledgeBaseID: "kb", KnowledgeID: "pdf-doc", Version: "fingerprint-v1",
+		Digest: digest, Pages: "1,3",
+	})
+}

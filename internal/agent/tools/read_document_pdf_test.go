@@ -36,12 +36,13 @@ func TestReadDocumentPDFPages(t *testing.T) {
 	ctx := types.WithIMKnowledgeScope(context.WithValue(t.Context(), types.TenantIDContextKey, uint64(7)), []string{"kb-1"})
 	ctx = types.WithKnowledgeOriginals(types.WithIMOriginals(ctx, "release"), reader)
 	var recorded []*types.Knowledge
-	var recordedVersions, recordedDigests []string
+	var recordedVersions, recordedDigests, recordedPages []string
 	var recordErr error
-	tool.WithDocumentEvidenceRecorder(func(_ context.Context, doc *types.Knowledge, version, digest string) error {
+	tool.WithDocumentEvidenceRecorder(func(_ context.Context, doc *types.Knowledge, version, digest, pages string) error {
 		recorded = append(recorded, doc)
 		recordedVersions = append(recordedVersions, version)
 		recordedDigests = append(recordedDigests, digest)
+		recordedPages = append(recordedPages, pages)
 		return recordErr
 	})
 	require.NotContains(t, string(tool.Parameters()), "pdf_pages")
@@ -96,6 +97,7 @@ func TestReadDocumentPDFPages(t *testing.T) {
 	require.Equal(t, k.KnowledgeBaseID, source.KnowledgeBaseID)
 	require.Equal(t, types.KnowledgeDistributionFingerprint(k), source.ResultDocumentVersion)
 	require.Equal(t, k.FileHash, source.ResultDocumentDigest)
+	require.Equal(t, "15,16", source.ResultDocumentPages)
 	require.Empty(t, source.Content)
 	for _, chunk := range repo.ordered {
 		require.NotEqual(t, chunk.ID, source.ID, "physical pages must not impersonate indexed chunks")
@@ -104,6 +106,7 @@ func TestReadDocumentPDFPages(t *testing.T) {
 	require.Equal(t, k.ID, recorded[0].ID)
 	require.Equal(t, source.ResultDocumentVersion, recordedVersions[0])
 	require.Equal(t, source.ResultDocumentDigest, recordedDigests[0])
+	require.Equal(t, "15,16", recordedPages[0])
 	require.Empty(t, recordErr)
 	revoke = true
 	got, err = tool.Execute(run, request)
@@ -124,4 +127,5 @@ func TestReadDocumentPDFPages(t *testing.T) {
 	require.Len(t, recorded, 2, "a recorder failure still proves success path reached registration")
 	require.Equal(t, source.ResultDocumentVersion, recordedVersions[1])
 	require.Equal(t, source.ResultDocumentDigest, recordedDigests[1])
+	require.Equal(t, "15,16", recordedPages[1])
 }

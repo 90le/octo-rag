@@ -90,6 +90,7 @@ func (t *ReadDocumentTool) readPDFPages(ctx context.Context, k *types.Knowledge,
 		return unread("office_render_failed")
 	}
 	complete := true
+	readPages := make([]int, 0, len(rows))
 	for i, page := range rows {
 		if page.Number != numbers[i] || len(page.Text) > 4096 {
 			return unread("office_render_failed")
@@ -97,24 +98,36 @@ func (t *ReadDocumentTool) readPDFPages(ctx context.Context, k *types.Knowledge,
 		if page.Problem != "" {
 			rows[i] = types.PDFPage{Number: page.Number, Problem: page.Problem}
 			complete = false
-		} else if page.Method != "render" || strings.TrimSpace(page.Text) == "" {
+			continue
+		}
+		if page.Method != "render" || strings.TrimSpace(page.Text) == "" {
 			rows[i] = types.PDFPage{Number: page.Number, Problem: "missing"}
 			complete = false
-		} else if page.Truncated {
+			continue
+		}
+		readPages = append(readPages, page.Number)
+		if page.Truncated {
 			complete = false
 		}
+	}
+	if len(readPages) == 0 {
+		return unread("office_render_failed")
+	}
+	pagesProof, ok := types.CanonicalDocumentPages(readPages)
+	if !ok {
+		return unread("office_render_failed")
 	}
 	data := map[string]interface{}{"knowledge_id": k.ID, "knowledge_base_id": k.KnowledgeBaseID, "pdf_pages": rows, "complete": complete}
 	raw, err := json.Marshal(data)
 	if err != nil {
 		return nil, err
 	}
-	documentSource := DocumentResultSource(fresh, fingerprint, digest)
+	documentSource := DocumentResultSource(fresh, fingerprint, digest, readPages)
 	if documentSource == nil {
 		return pdfReadFailure("document_unavailable")
 	}
 	if t.rememberDocument != nil {
-		if err := t.rememberDocument(ctx, fresh, fingerprint, digest); err != nil {
+		if err := t.rememberDocument(ctx, fresh, fingerprint, digest, pagesProof); err != nil {
 			return &types.ToolResult{Success: false, Error: "document evidence unavailable"}, err
 		}
 	}

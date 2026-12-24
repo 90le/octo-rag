@@ -28,6 +28,12 @@ func (e *AgentEngine) SetWikiEvidenceRecorder(record func(context.Context, []typ
 	e.wikiEvidenceRecorder = record
 }
 
+// SetDocumentEvidenceRecorder installs the application-owned sink for
+// version-bound physical document reads discovered in shared team evidence.
+func (e *AgentEngine) SetDocumentEvidenceRecorder(record func(context.Context, []types.DocumentReadEvidence)) {
+	e.docEvidenceRecorder = record
+}
+
 func (e *AgentEngine) checkSharedEvidence(ctx context.Context) error {
 	b := e.evidenceBinding
 	if b == nil || e.sharedEvidenceGuard == nil {
@@ -93,7 +99,7 @@ func (e *AgentEngine) completionEvidence(ctx context.Context) (bool, func(contex
 	}
 }
 
-func (e *AgentEngine) recordCompletionWikiEvidence(ctx context.Context) {
+func (e *AgentEngine) recordCompletionEvidence(ctx context.Context) {
 	if e.evidenceBinding == nil || e.sharedEvidenceGuard == nil {
 		return
 	}
@@ -119,6 +125,24 @@ func (e *AgentEngine) recordCompletionWikiEvidence(ctx context.Context) {
 		if e.wikiEvidenceRecorder != nil {
 			e.wikiEvidenceRecorder(ctx, evidence)
 		}
+	}
+
+	documents := make([]types.DocumentReadEvidence, 0)
+	for _, ref := range refs {
+		if !ref.DocumentOnly() || ref.Library == "" || ref.Document == "" || ref.Version == "" ||
+			len(ref.Digest) != 64 || !types.ValidateDocumentPages(ref.Pages) {
+			continue
+		}
+		documents = append(documents, types.DocumentReadEvidence{
+			KnowledgeBaseID: ref.Library,
+			KnowledgeID:     ref.Document,
+			Version:         ref.Version,
+			Digest:          ref.Digest,
+			Pages:           ref.Pages,
+		})
+	}
+	if len(documents) > 0 && e.docEvidenceRecorder != nil {
+		e.docEvidenceRecorder(ctx, documents)
 	}
 }
 

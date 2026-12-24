@@ -14,6 +14,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
+	"github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -208,7 +209,7 @@ func (a *Adapter) acknowledgedAssistantNeedsEvidenceCheck(
 	}
 	if raw := source.Extra[octobusiness.QualityTurnKey]; raw != "" {
 		var quality octobusiness.QualityTurn
-		if json.Unmarshal([]byte(raw), &quality) != nil || len(quality.Sources) > 0 {
+		if json.Unmarshal([]byte(raw), &quality) != nil || quality.Truncated || len(quality.Sources) > 0 {
 			return true
 		}
 	}
@@ -283,7 +284,7 @@ func (a *Adapter) preparePlannedReply(ctx context.Context, in *im.IncomingMessag
 				(!reauthorized || saved.Reply != text) {
 				// Verification closures cannot be recovered from durable JSON. A
 				// retry needs a fresh live proof bound to this exact reply.
-				if _, err := a.withholdInterruptedAssistant(ctx, &source); err != nil {
+				if _, err := a.withholdRevokedAssistant(ctx, &source); err != nil {
 					return false, errors.Join(im.ErrScopeDenied, err)
 				}
 				_, _ = a.updateInboxSnapshot(ctx, in.MessageID, saved, map[string]any{"state": "failed", "reply": "", "error_code": "source_recheck_required"})
@@ -304,7 +305,7 @@ func (a *Adapter) preparePlannedReply(ctx context.Context, in *im.IncomingMessag
 			"state": "reply_pending", "reply": text, "error_code": "",
 			"attempts": gorm.Expr("attempts + 1"), "updated_at": time.Now(),
 		}
-		quality := evidence != "" && in.ChatType == im.ChatTypeGroup && in.MessageType == im.MessageTypeText
+		quality := evidence != "" && in.MessageType == im.MessageTypeText
 		if quality || cut > 0 || required {
 			var original im.IncomingMessage
 			if json.Unmarshal([]byte(saved.Input), &original) == nil && original.Extra != nil {
@@ -399,10 +400,19 @@ func (a *Adapter) verifyDeliveredTeamEvidence(
 		}
 	}
 	verified := 0
+	documentRefs := map[string]bool{}
+	verifiedDocuments := map[string]bool{}
 	for _, ref := range message.KnowledgeReferences {
 		if ref == nil || ref.ID == "" || ref.KnowledgeID == "" || ref.KnowledgeBaseID == "" ||
-			strings.HasPrefix(ref.ID, "document:") || !allowed[ref.KnowledgeBaseID] {
+			!allowed[ref.KnowledgeBaseID] {
 			return im.ErrScopeDenied
+		}
+		if strings.HasPrefix(ref.ID, "document:") {
+			if ref.ID != agenttools.DocumentResultSourceID(ref.KnowledgeID) {
+				return im.ErrScopeDenied
+			}
+			documentRefs[ref.KnowledgeBaseID+"\x00"+ref.KnowledgeID] = true
+			continue
 		}
 		var doc types.Knowledge
 		if err := a.db.WithContext(ctx).Where("id = ? AND tenant_id = ?", ref.KnowledgeID, a.tenantID).First(&doc).Error; err != nil ||
@@ -418,7 +428,7 @@ func (a *Adapter) verifyDeliveredTeamEvidence(
 	}
 	var quality octobusiness.QualityTurn
 	if raw := source.Extra[octobusiness.QualityTurnKey]; raw != "" {
-		if json.Unmarshal([]byte(raw), &quality) != nil || quality.Status == "failed" {
+		if json.Unmarshal([]byte(raw), &quality) != nil || quality.Status == "failed" || quality.Truncated {
 			return im.ErrScopeDenied
 		}
 		for _, ref := range quality.Sources {
@@ -426,6 +436,25 @@ func (a *Adapter) verifyDeliveredTeamEvidence(
 				return im.ErrScopeDenied
 			}
 			switch {
+			case ref.DocumentID != "":
+				if ref.DocumentVersion == "" || len(ref.DocumentDigest) != 64 ||
+					!types.ValidateDocumentPages(ref.DocumentPages) || scope.OpenOriginals == "" {
+					return im.ErrScopeDenied
+				}
+				var doc types.Knowledge
+				if err := a.db.WithContext(ctx).
+					Where("id = ? AND tenant_id = ?", ref.DocumentID, a.tenantID).
+					First(&doc).Error; err != nil || doc.TenantID != a.tenantID ||
+					doc.KnowledgeBaseID != ref.Library || !types.IsCurrentReferenceDocument(&doc) ||
+					doc.FilePath == "" || types.KnowledgeDistributionFingerprint(&doc) != ref.DocumentVersion {
+					return im.ErrScopeDenied
+				}
+				if err := octointegration.NewStore(a.db).VerifyOpenOriginalDigest(
+					ctx, a.tenantID, scope.OpenOriginals, ref.Library, ref.DocumentID, doc.FilePath, ref.DocumentDigest,
+				); err != nil {
+					return im.ErrScopeDenied
+				}
+				verifiedDocuments[ref.Library+"\x00"+ref.DocumentID] = true
 			case ref.ChunkID != "":
 				var chunk types.Chunk
 				if err := a.db.WithContext(ctx).Where("id = ? AND tenant_id = ?", ref.ChunkID, a.tenantID).First(&chunk).Error; err != nil ||
@@ -455,6 +484,11 @@ func (a *Adapter) verifyDeliveredTeamEvidence(
 				return im.ErrScopeDenied
 			}
 			verified++
+		}
+	}
+	for key := range documentRefs {
+		if !verifiedDocuments[key] {
+			return im.ErrScopeDenied
 		}
 	}
 	if verified == 0 {

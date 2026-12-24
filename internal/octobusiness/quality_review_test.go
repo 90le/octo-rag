@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/octointegration"
@@ -14,6 +15,17 @@ import (
 type qualityWikiTool struct {
 	fakeRetrieval
 	result *types.ToolResult
+}
+
+type qualityDocumentTool struct {
+	fakeRetrieval
+	result *types.ToolResult
+}
+
+func (*qualityDocumentTool) Name() string { return "read_document" }
+
+func (t *qualityDocumentTool) Execute(context.Context, json.RawMessage) (*types.ToolResult, error) {
+	return t.result, nil
 }
 
 func (*qualityWikiTool) Name() string { return "wiki_read_page" }
@@ -77,6 +89,64 @@ func TestQualityTurnKeepsEveryWikiSourceBeyondTwelve(t *testing.T) {
 			Version: evidence.Version, Digest: evidence.ContentDigest,
 		}], "missing Wiki source %s", evidence.Slug)
 	}
+}
+
+func TestQualityTurnRecordsDocumentOnlyProofAndBoundsPersistedJSON(t *testing.T) {
+	ctx := WithRetrievalTrace(context.Background())
+	digest := strings.Repeat("a", 64)
+	documentSource := &types.SearchResult{
+		ID: "document:doc-a", KnowledgeID: "doc-a", KnowledgeBaseID: "kb-a",
+		ResultDocumentVersion: "fingerprint-a", ResultDocumentDigest: digest, ResultDocumentPages: "1,2",
+	}
+	_, err := TrackRetrieval(&qualityDocumentTool{result: &types.ToolResult{
+		Success: true, ResultSources: types.References{documentSource},
+	}}).Execute(ctx, nil)
+	require.NoError(t, err)
+	RecordDocumentEvidence(ctx, []types.DocumentReadEvidence{{
+		KnowledgeBaseID: "kb-a", KnowledgeID: "doc-a", Version: "fingerprint-a",
+		Digest: digest, Pages: "3",
+	}})
+	refs := make([]*types.SearchResult, 0, 1000)
+	for i := range 1000 {
+		refs = append(refs, &types.SearchResult{
+			ID: fmt.Sprintf("chunk-%04d", i), KnowledgeBaseID: "kb-a",
+		})
+	}
+	RecordQualityTurn(ctx, refs, false)
+	encoded := EncodedQualityTurn(ctx)
+	require.LessOrEqual(t, len(encoded), qualityTurnMaxBytes)
+	var turn QualityTurn
+	require.NoError(t, json.Unmarshal([]byte(encoded), &turn))
+	require.False(t, turn.Truncated)
+	require.Len(t, turn.Sources, qualityTurnMaxSources)
+	require.Contains(t, turn.Sources, QualitySource{
+		Library: "kb-a", DocumentID: "doc-a", DocumentVersion: "fingerprint-a",
+		DocumentDigest: digest, DocumentPages: "1,2,3",
+	})
+	chunks := 0
+	for _, source := range turn.Sources {
+		if source.ChunkID != "" {
+			chunks++
+		}
+	}
+	require.Less(t, chunks, 1000)
+
+	overflow := WithRetrievalTrace(context.Background())
+	wiki := make([]types.WikiReadEvidence, 0, 600)
+	for i := range 600 {
+		slug := fmt.Sprintf("long-wiki-page-%04d-%s", i, strings.Repeat("x", 120))
+		wiki = append(wiki, types.WikiReadEvidence{
+			KnowledgeBaseID: "kb-a", Slug: slug, Version: i + 1,
+			ContentDigest: types.WikiContentDigest(slug),
+		})
+	}
+	RecordWikiEvidence(overflow, wiki)
+	RecordQualityTurn(overflow, nil, false)
+	encodedOverflow := EncodedQualityTurn(overflow)
+	require.LessOrEqual(t, len(encodedOverflow), qualityTurnMaxBytes)
+	var capped QualityTurn
+	require.NoError(t, json.Unmarshal([]byte(encodedOverflow), &capped))
+	require.True(t, capped.Truncated)
 }
 
 func TestQualityInboxRequiresExactChannelAuthorityAndLibraries(t *testing.T) {

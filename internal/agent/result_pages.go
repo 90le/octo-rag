@@ -95,16 +95,19 @@ func (s *turnResults) store(tool, body string, refs types.References) string {
 		}
 		if ref.ResultDocumentVersion != "" || ref.ResultDocumentDigest != "" {
 			if ref.ID != agenttools.DocumentResultSourceID(ref.KnowledgeID) || ref.Content != "" || ref.ContentRevision != 0 ||
-				ref.ResultDocumentVersion == "" || len(ref.ResultDocumentDigest) != 64 {
+				ref.ResultDocumentVersion == "" || len(ref.ResultDocumentDigest) != 64 ||
+				!types.ValidateDocumentPages(ref.ResultDocumentPages) {
 				return ""
 			}
-			size += len(ref.KnowledgeID) + len(ref.ID) + len(ref.KnowledgeBaseID) + len(ref.ResultDocumentVersion) + len(ref.ResultDocumentDigest)
+			size += len(ref.KnowledgeID) + len(ref.ID) + len(ref.KnowledgeBaseID) + len(ref.ResultDocumentVersion) +
+				len(ref.ResultDocumentDigest) + len(ref.ResultDocumentPages)
 			if size > resultStoreBytes {
 				return ""
 			}
 			frozen = append(frozen, agenttools.ResultPageProof{
 				ID: ref.ID, KnowledgeID: ref.KnowledgeID, KnowledgeBaseID: ref.KnowledgeBaseID,
 				DocumentVersion: ref.ResultDocumentVersion, DocumentDigest: ref.ResultDocumentDigest,
+				DocumentPages: ref.ResultDocumentPages,
 			})
 			continue
 		}

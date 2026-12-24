@@ -96,7 +96,7 @@ type ReadDocumentTool struct {
 	chunkService     interfaces.ChunkService
 	searchTargets    types.SearchTargets
 	rememberEvidence func(context.Context, *types.Knowledge, types.References) error
-	rememberDocument func(context.Context, *types.Knowledge, string, string) error
+	rememberDocument func(context.Context, *types.Knowledge, string, string, string) error
 }
 
 // WithEvidenceRecorder binds a server-only callback for all returned rows,
@@ -111,7 +111,7 @@ func (t *ReadDocumentTool) WithEvidenceRecorder(record func(context.Context, *ty
 // indexed chunk row. The callback receives the exact version fingerprint and
 // approved original digest that were revalidated before rendering.
 func (t *ReadDocumentTool) WithDocumentEvidenceRecorder(
-	record func(context.Context, *types.Knowledge, string, string) error,
+	record func(context.Context, *types.Knowledge, string, string, string) error,
 ) *ReadDocumentTool {
 	t.rememberDocument = record
 	return t

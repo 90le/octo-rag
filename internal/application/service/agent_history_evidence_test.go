@@ -154,7 +154,7 @@ func TestDocumentOnlyPagesRequireCurrentTagScope(t *testing.T) {
 	}}
 	proofs := []tools.ResultPageProof{{
 		ID: tools.DocumentResultSourceID(doc.ID), KnowledgeID: doc.ID, KnowledgeBaseID: doc.KnowledgeBaseID,
-		DocumentVersion: types.KnowledgeDistributionFingerprint(doc), DocumentDigest: digest,
+		DocumentVersion: types.KnowledgeDistributionFingerprint(doc), DocumentDigest: digest, DocumentPages: "1",
 	}}
 	require.True(t, h.currentPages(ctx, proofs))
 

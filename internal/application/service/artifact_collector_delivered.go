@@ -69,16 +69,21 @@ func (c *ArtifactCollector) DiscardDeliveredText(
 		return errors.New("invalid delivered artifact cleanup")
 	}
 	cleanupCtx := context.WithoutCancel(ctx)
+	var errs error
 	if _, isResource := types.ParseResourcePath(artifact.URL); isResource && c.catalog != nil {
 		remaining, err := c.catalog.Release(cleanupCtx, artifact.URL, artifactBindingOwnerType, messageID)
 		if err != nil {
-			return err
-		}
-		if remaining != 0 {
-			return fmt.Errorf("artifact cleanup has %d remaining or unknown bindings", remaining)
+			errs = errors.Join(errs, err)
+		} else if remaining != 0 {
+			errs = errors.Join(errs, fmt.Errorf("artifact cleanup has %d remaining or unknown bindings", remaining))
 		}
 	}
-	return c.fileService.DeleteFile(cleanupCtx, artifact.URL)
+	// A failed binding release still gets a best-effort object delete so a
+	// revoked or unconfirmed result does not retain readable bytes.
+	if err := c.fileService.DeleteFile(cleanupCtx, artifact.URL); err != nil {
+		errs = errors.Join(errs, err)
+	}
+	return errs
 }
 
 // PersistExternalOriginal stores authorized native bytes in a new parent-owned

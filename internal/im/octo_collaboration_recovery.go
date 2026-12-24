@@ -319,7 +319,6 @@ func (s *Service) withholdRecoveredTeamAnswer(ctx context.Context, answer *types
 			if err := s.db.WithContext(outCtx).Where("message_id = ? AND session_id = ?", answer.ID, answer.SessionID).
 				Delete(&types.MessageArtifactRecord{}).Error; err != nil {
 				logger.Warnf(ctx, "[IM] Failed to clear unconfirmed recovered team artifacts: %v", err)
-				return
 			}
 		}
 		s.discardIMDeliveredArtifacts(outCtx, answer, artifacts)

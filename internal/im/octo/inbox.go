@@ -481,6 +481,24 @@ func (a *Adapter) recoverInbox(ctx context.Context, handler func(context.Context
 						// A suspended prompt is a durable wait, not an
 						// interrupted execution. Keep the claim intact for
 						// the matching native resume and never dispatch it.
+						// Revalidate before preserving it: a prompt admitted
+						// under a revoked or narrowed grant must not leave
+						// its body, references or files readable in history.
+						scope, authErr := a.AuthorizeExecution(ctx, nil, &msg)
+						if authErr != nil || !permitsReply(row.Authority, scope) {
+							if _, err := a.withholdRevokedAssistant(ctx, &msg); err != nil {
+								logger.Warnf(ctx, "[IM] Octo revoked awaiting-input assistant could not be withheld")
+								_, _ = a.updateInboxSnapshot(ctx, row.MessageID, row, map[string]any{
+									"state": "failed", "error_code": "recovery_withhold_failed", "updated_at": time.Now(),
+								})
+								continue
+							}
+							_ = a.inboxQuery(ctx, row.MessageID).Where("state = ?", "processing").
+								Updates(map[string]any{
+									"state": "ignored", "error_code": "authorization_changed", "updated_at": time.Now(),
+								}).Error
+							continue
+						}
 						continue
 					}
 					handled, err := a.withholdInterruptedAssistant(ctx, &msg)

@@ -2,18 +2,22 @@ package octo
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/modelcontext"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
+	"github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
@@ -330,9 +334,19 @@ func TestOctoAwaitingInputAssistantIsPreserved(t *testing.T) {
 	require.NoError(t, a.db.Create(session).Error)
 	assistant := &types.Message{
 		SessionID: session.ID, Role: "assistant", Content: "请确认后继续", RunState: types.MessageRunStateAwaitingInput,
+		KnowledgeReferences: types.References{{ID: "chunk-await", KnowledgeID: "doc-await", KnowledgeBaseID: "kb"}},
 	}
 	require.NoError(t, a.db.Create(assistant).Error)
+	require.NoError(t, a.db.Create(&types.MessageArtifactRecord{
+		ID: "artifact-awaiting", SessionID: session.ID, MessageID: assistant.ID,
+		URL: "local://awaiting-file", FileName: "awaiting.txt",
+	}).Error)
 	require.NoError(t, a.BindTurnAssistant(t.Context(), msg, session.ID, assistant.ID))
+	var cleaned []string
+	a.SetDeliveredArtifactCleaner(func(_ context.Context, _ string, artifact types.MessageArtifact) error {
+		cleaned = append(cleaned, artifact.URL)
+		return nil
+	})
 
 	handled, err := a.withholdInterruptedAssistant(t.Context(), msg)
 	require.NoError(t, err)
@@ -343,6 +357,11 @@ func TestOctoAwaitingInputAssistantIsPreserved(t *testing.T) {
 	require.False(t, stored.IsCompleted)
 	require.False(t, stored.IsFallback)
 	require.Equal(t, "请确认后继续", stored.Content)
+	require.Len(t, stored.KnowledgeReferences, 1)
+	var artifacts int64
+	require.NoError(t, a.db.Model(&types.MessageArtifactRecord{}).Where("message_id = ?", assistant.ID).Count(&artifacts).Error)
+	require.Equal(t, int64(1), artifacts)
+	require.Empty(t, cleaned)
 
 	var dispatched atomic.Int32
 	a.recoverInbox(t.Context(), func(context.Context, *im.IncomingMessage) error {
@@ -356,6 +375,68 @@ func TestOctoAwaitingInputAssistantIsPreserved(t *testing.T) {
 	require.NoError(t, a.db.Where("id = ? AND session_id = ?", assistant.ID, session.ID).First(&stored).Error)
 	require.Equal(t, types.MessageRunStateAwaitingInput, stored.RunState)
 	require.Equal(t, "请确认后继续", stored.Content)
+	require.Len(t, stored.KnowledgeReferences, 1)
+	require.Equal(t, int64(1), artifacts)
+	require.Empty(t, cleaned)
+}
+
+func TestOctoAwaitingInputAssistantIsWithheldWhenAuthorizationChanges(t *testing.T) {
+	for _, route := range []string{"recover", "send"} {
+		t.Run(route, func(t *testing.T) {
+			a, msg, scope, calls := completionInboxAdapter(t, nil)
+			require.NoError(t, a.db.AutoMigrate(&types.Session{}, &types.Message{}, &types.MessageArtifactRecord{}))
+			completionInboxRow(t, a, msg, scope, "processing", "", false)
+			session := &types.Session{TenantID: a.tenantID}
+			require.NoError(t, a.db.Create(session).Error)
+			assistant := &types.Message{
+				SessionID: session.ID, Role: "assistant", Content: "revoked suspended body",
+				RunState:            types.MessageRunStateAwaitingInput,
+				KnowledgeReferences: types.References{{ID: "chunk-secret", KnowledgeID: "doc-secret", KnowledgeBaseID: "kb"}},
+			}
+			require.NoError(t, a.db.Create(assistant).Error)
+			require.NoError(t, a.db.Create(&types.MessageArtifactRecord{
+				ID: "artifact-revoked-awaiting", SessionID: session.ID, MessageID: assistant.ID,
+				URL: "local://revoked-awaiting-file", FileName: "revoked.txt",
+			}).Error)
+			require.NoError(t, a.BindTurnAssistant(t.Context(), msg, session.ID, assistant.ID))
+			var cleaned []string
+			a.SetDeliveredArtifactCleaner(func(_ context.Context, _ string, artifact types.MessageArtifact) error {
+				cleaned = append(cleaned, artifact.URL)
+				return nil
+			})
+			a.policy = func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error) {
+				return nil, im.ErrScopeDenied
+			}
+
+			if route == "recover" {
+				var dispatched atomic.Int32
+				a.recoverInbox(t.Context(), func(context.Context, *im.IncomingMessage) error {
+					dispatched.Add(1)
+					return nil
+				})
+				require.Zero(t, dispatched.Load())
+			} else {
+				err := a.SendReply(t.Context(), msg, &im.ReplyMessage{Content: "late answer", IsFinal: true})
+				require.ErrorIs(t, err, im.ErrScopeDenied)
+			}
+			require.Zero(t, calls.Load())
+			row := inboxRow(t, a, msg.MessageID)
+			require.Equal(t, "ignored", row.State)
+			require.Equal(t, "authorization_changed", row.ErrorCode)
+			var stored types.Message
+			require.NoError(t, a.db.Where("id = ? AND session_id = ?", assistant.ID, session.ID).First(&stored).Error)
+			require.False(t, stored.IsCompleted)
+			require.True(t, stored.IsFallback)
+			require.Equal(t, types.MessageRunStateFailed, stored.RunState)
+			require.NotContains(t, stored.Content, "revoked suspended")
+			require.Empty(t, stored.KnowledgeReferences)
+			var artifacts int64
+			require.NoError(t, a.db.Model(&types.MessageArtifactRecord{}).
+				Where("message_id = ?", assistant.ID).Count(&artifacts).Error)
+			require.Zero(t, artifacts)
+			require.Equal(t, []string{"local://revoked-awaiting-file"}, cleaned)
+		})
+	}
 }
 
 func TestOctoAcknowledgedReplyCrashReconcilesWithoutResend(t *testing.T) {
@@ -805,6 +886,250 @@ func TestOctoDeliveredTeamReplyTenantScopeAndWikiProof(t *testing.T) {
 		_, err = a.DeliveredTeamReply(t.Context(), msg.MessageID, msg)
 		require.ErrorIs(t, err, im.ErrScopeDenied)
 	})
+}
+
+func deliveredPDFProofFixture(t *testing.T) (*Adapter, *im.IncomingMessage, *im.ExecutionScope, string, string) {
+	t.Helper()
+	a, msg, scope, _ := completionInboxAdapter(t, nil)
+	require.NoError(t, a.db.AutoMigrate(
+		&types.Session{}, &types.Message{}, &types.MessageArtifactRecord{},
+		&types.Knowledge{}, &types.StoredResource{}, &types.ResourceBinding{},
+	))
+	require.NoError(t, a.db.Exec(`CREATE TABLE knowledge_bases (
+		id TEXT PRIMARY KEY, tenant_id INTEGER, type TEXT, is_temporary BOOLEAN, deleted_at DATETIME
+	)`).Error)
+	require.NoError(t, a.db.Exec(`CREATE TABLE octo_open_knowledge_files (
+		tenant_id INTEGER, policy_revision TEXT, knowledge_base_id TEXT, knowledge_id TEXT,
+		name TEXT, resource_id TEXT, revision TEXT, sha256 TEXT
+	)`).Error)
+	require.NoError(t, a.db.Exec(`INSERT INTO knowledge_bases VALUES ('kb', ?, 'document', false, NULL)`, a.tenantID).Error)
+
+	const handle = "AbCdEfGhIjKlMnOpQrStUv"
+	content := []byte("%PDF-1.7 approved team deck")
+	sum := sha256.Sum256(content)
+	digest := hex.EncodeToString(sum[:])
+	updatedAt := time.Now().UTC().Truncate(time.Second)
+	resource := &types.StoredResource{
+		ID: "res-pdf-proof", Handle: handle, TenantID: a.tenantID, Provider: "local",
+		PhysicalPath: "local://approved-team.pdf", LocationHash: "location-proof",
+		Kind: "file", OriginalName: "deck.pdf", Size: int64(len(content)), ContentHash: digest,
+		Lifecycle: types.ResourceLifecyclePersistent, State: types.ResourceStateActive, UpdatedAt: updatedAt,
+	}
+	require.NoError(t, a.db.Create(resource).Error)
+	require.NoError(t, a.db.Create(&types.ResourceBinding{
+		ResourceID: resource.ID, TenantID: a.tenantID, OwnerType: types.ResourceOwnerKnowledge,
+		OwnerID: "doc-pdf-proof", Relation: types.ResourceRelationSourceFile,
+	}).Error)
+	require.NoError(t, a.db.Create(&types.Knowledge{
+		ID: "doc-pdf-proof", TenantID: a.tenantID, KnowledgeBaseID: "kb", Title: "deck.pdf",
+		Type: "file", ParseStatus: types.ParseStatusCompleted, EnableStatus: "enabled",
+		FileName: "deck.pdf", FileType: "pdf", FilePath: types.BuildResourcePath(handle),
+		FileSize: int64(len(content)), FileHash: digest, UpdatedAt: updatedAt,
+	}).Error)
+	var liveDoc types.Knowledge
+	require.NoError(t, a.db.Where("id = ?", "doc-pdf-proof").First(&liveDoc).Error)
+	var liveResource types.StoredResource
+	require.NoError(t, a.db.Where("id = ?", resource.ID).First(&liveResource).Error)
+	version := types.KnowledgeDistributionFingerprint(&liveDoc)
+	revisionRaw, err := json.Marshal([]any{
+		version, liveResource.ID, liveResource.LocationHash, liveResource.Size,
+		liveResource.UpdatedAt.UTC().UnixMicro(),
+	})
+	require.NoError(t, err)
+	revisionSum := sha256.Sum256(revisionRaw)
+	openRevision := hex.EncodeToString(revisionSum[:])
+	require.NoError(t, a.db.Exec(`INSERT INTO octo_open_knowledge_files VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.tenantID, "policy", "kb", liveDoc.ID, liveDoc.FileName, liveResource.ID, openRevision, digest).Error)
+	approved, err := octointegration.NewStore(a.db).CheckOpenOriginal(
+		t.Context(), a.tenantID, "policy", "kb", liveDoc.ID, liveDoc.FilePath,
+	)
+	require.NoError(t, err)
+	require.Equal(t, digest, approved)
+	scope.OpenOriginals = "policy"
+	scope.Revision = "r1:open:policy"
+	if msg.Extra == nil {
+		msg.Extra = map[string]string{}
+	}
+	msg.Extra[teamClaimKey] = teamCardTaskID
+	quality := octobusiness.QualityTurn{
+		Status: "retrieved",
+		Sources: []octobusiness.QualitySource{{
+			Library: "kb", DocumentID: liveDoc.ID, DocumentVersion: version,
+			DocumentDigest: digest, DocumentPages: "1,2",
+		}},
+	}
+	rawQuality, err := json.Marshal(quality)
+	require.NoError(t, err)
+	return a, msg, scope, string(rawQuality), digest
+}
+
+func prepareDeliveredProofReply(
+	t *testing.T, a *Adapter, msg *im.IncomingMessage, scope *im.ExecutionScope, quality string,
+) (*types.Session, *types.Message) {
+	t.Helper()
+	completionInboxRow(t, a, msg, scope, "processing", "", false)
+	session := &types.Session{TenantID: a.tenantID}
+	require.NoError(t, a.db.Create(session).Error)
+	assistant := &types.Message{
+		SessionID: session.ID, Role: "assistant", IsCompleted: true,
+		Content: "PDF-only delivered answer",
+	}
+	require.NoError(t, a.db.Create(assistant).Error)
+	require.NoError(t, a.BindTurnAssistant(t.Context(), msg, session.ID, assistant.ID))
+	proofCtx := event.WithCompletionEvidence(t.Context())
+	event.BindCompletionEvidence(proofCtx, event.AgentCompleteData{
+		RequiresEvidence: true, RecheckEvidence: func(context.Context) error { return nil },
+	})
+	ok, err := a.preparePendingReply(proofCtx, msg, inboxRow(t, a, msg.MessageID), "PDF-only delivered answer", quality)
+	require.NoError(t, err)
+	require.True(t, ok)
+	return session, assistant
+}
+
+func TestOctoDeliveredTeamReplyPDFOnlyProofAndAckRecovery(t *testing.T) {
+	t.Run("follow-up accepts current OpenOriginals PDF proof", func(t *testing.T) {
+		a, msg, scope, quality, _ := deliveredPDFProofFixture(t)
+		_, _ = prepareDeliveredProofReply(t, a, msg, scope, quality)
+		require.NoError(t, a.inboxQuery(t.Context(), msg.MessageID).UpdateColumn("state", "delivered").Error)
+		text, err := a.DeliveredTeamReply(t.Context(), msg.MessageID, msg)
+		require.NoError(t, err)
+		require.Equal(t, "PDF-only delivered answer", text)
+	})
+	for _, tc := range []struct {
+		name   string
+		mutate func(*testing.T, *Adapter)
+	}{
+		{"changed document version", func(t *testing.T, a *Adapter) {
+			require.NoError(t, a.db.Model(&types.Knowledge{}).Where("id = ?", "doc-pdf-proof").
+				Update("octo_content_revision", 2).Error)
+		}},
+		{"disabled document", func(t *testing.T, a *Adapter) {
+			require.NoError(t, a.db.Model(&types.Knowledge{}).Where("id = ?", "doc-pdf-proof").
+				Update("enable_status", "disabled").Error)
+		}},
+		{"revoked OpenOriginals approval", func(t *testing.T, a *Adapter) {
+			require.NoError(t, a.db.Exec("DELETE FROM octo_open_knowledge_files").Error)
+		}},
+	} {
+		t.Run("follow-up rejects "+tc.name, func(t *testing.T) {
+			a, msg, scope, quality, _ := deliveredPDFProofFixture(t)
+			_, _ = prepareDeliveredProofReply(t, a, msg, scope, quality)
+			require.NoError(t, a.inboxQuery(t.Context(), msg.MessageID).UpdateColumn("state", "delivered").Error)
+			tc.mutate(t, a)
+			_, err := a.DeliveredTeamReply(t.Context(), msg.MessageID, msg)
+			require.ErrorIs(t, err, im.ErrScopeDenied)
+		})
+	}
+	t.Run("ACK recovery keeps current PDF proof without resend", func(t *testing.T) {
+		a, msg, scope, quality, _ := deliveredPDFProofFixture(t)
+		_, _ = prepareDeliveredProofReply(t, a, msg, scope, quality)
+		require.NoError(t, a.markPlatformAcknowledged(t.Context(), msg.MessageID, "PDF-only delivered answer"))
+		a.recoverInbox(t.Context(), func(context.Context, *im.IncomingMessage) error {
+			return errors.New("ACK recovery must not dispatch")
+		})
+		row := inboxRow(t, a, msg.MessageID)
+		require.Equal(t, "delivered", row.State)
+		require.Equal(t, "", row.ErrorCode)
+	})
+	t.Run("ACK recovery with revoked PDF proof withholds answer", func(t *testing.T) {
+		a, msg, scope, quality, _ := deliveredPDFProofFixture(t)
+		session, assistant := prepareDeliveredProofReply(t, a, msg, scope, quality)
+		require.NoError(t, a.markPlatformAcknowledged(t.Context(), msg.MessageID, "PDF-only delivered answer"))
+		require.NoError(t, a.db.Exec("DELETE FROM octo_open_knowledge_files").Error)
+		a.recoverInbox(t.Context(), func(context.Context, *im.IncomingMessage) error {
+			return errors.New("ACK recovery must not dispatch")
+		})
+		row := inboxRow(t, a, msg.MessageID)
+		require.Equal(t, "failed", row.State)
+		require.Equal(t, "acknowledgement_withheld", row.ErrorCode)
+		var stored types.Message
+		require.NoError(t, a.db.Where("id = ? AND session_id = ?", assistant.ID, session.ID).First(&stored).Error)
+		require.False(t, stored.IsCompleted)
+		require.True(t, stored.IsFallback)
+		require.NotContains(t, stored.Content, "PDF-only delivered")
+	})
+}
+
+func TestOctoDirectAndSingleAgentWikiProofACKRecovery(t *testing.T) {
+	for _, chatType := range []im.ChatType{im.ChatTypeDirect, im.ChatTypeGroup} {
+		t.Run(string(chatType), func(t *testing.T) {
+			for _, revoked := range []bool{false, true} {
+				name := "current"
+				if revoked {
+					name = "revoked"
+				}
+				t.Run(name, func(t *testing.T) {
+					a, msg, scope, _ := completionInboxAdapter(t, nil)
+					require.NoError(t, a.db.AutoMigrate(
+						&types.Session{}, &types.Message{}, &types.MessageArtifactRecord{},
+						&types.Knowledge{}, &types.WikiPage{},
+					))
+					msg.ChatType = chatType
+					delete(msg.Extra, teamClaimKey)
+					scope.KnowledgeBaseIDs = []string{"kb"}
+					page := types.WikiPage{
+						ID: "wiki-single", TenantID: a.tenantID, KnowledgeBaseID: "kb",
+						Slug: "guide", Title: "Guide", Status: types.WikiPageStatusPublished,
+						Content: "wiki body", Version: 3,
+					}
+					require.NoError(t, a.db.Create(&page).Error)
+					quality := octobusiness.QualityTurn{
+						Status: "retrieved",
+						Sources: []octobusiness.QualitySource{{
+							Library: "kb", WikiSlug: page.Slug, Version: page.Version,
+							Digest: types.WikiContentDigest(page.Content),
+						}},
+					}
+					rawQuality, err := json.Marshal(quality)
+					require.NoError(t, err)
+					completionInboxRow(t, a, msg, scope, "processing", "", false)
+					session := &types.Session{TenantID: a.tenantID}
+					require.NoError(t, a.db.Create(session).Error)
+					assistant := &types.Message{
+						SessionID: session.ID, Role: "assistant", IsCompleted: true,
+						Content: "wiki-only single agent answer",
+					}
+					require.NoError(t, a.db.Create(assistant).Error)
+					require.NoError(t, a.BindTurnAssistant(t.Context(), msg, session.ID, assistant.ID))
+					proofCtx := event.WithCompletionEvidence(t.Context())
+					event.BindCompletionEvidence(proofCtx, event.AgentCompleteData{
+						RequiresEvidence: true, RecheckEvidence: func(context.Context) error { return nil },
+					})
+					ok, err := a.preparePendingReply(
+						proofCtx, msg, inboxRow(t, a, msg.MessageID), "wiki-only single agent answer", string(rawQuality),
+					)
+					require.NoError(t, err)
+					require.True(t, ok)
+					pending := inboxRow(t, a, msg.MessageID)
+					require.Contains(t, pending.Input, octobusiness.QualityTurnKey,
+						"evidence proof must persist for direct and single-Agent ACK recovery")
+					if revoked {
+						require.NoError(t, a.db.Model(&types.WikiPage{}).Where("id = ?", page.ID).
+							Update("content", "changed after delivery").Error)
+					}
+					require.NoError(t, a.markPlatformAcknowledged(
+						t.Context(), msg.MessageID, "wiki-only single agent answer",
+					))
+					a.recoverInbox(t.Context(), func(context.Context, *im.IncomingMessage) error {
+						return errors.New("ACK recovery must not dispatch")
+					})
+					row := inboxRow(t, a, msg.MessageID)
+					var stored types.Message
+					require.NoError(t, a.db.Where("id = ? AND session_id = ?", assistant.ID, session.ID).First(&stored).Error)
+					if revoked {
+						require.Equal(t, "failed", row.State)
+						require.Equal(t, "acknowledgement_withheld", row.ErrorCode)
+						require.False(t, stored.IsCompleted)
+						require.NotContains(t, stored.Content, "wiki-only single agent")
+					} else {
+						require.Equal(t, "delivered", row.State)
+						require.True(t, stored.IsCompleted)
+						require.Equal(t, "wiki-only single agent answer", stored.Content)
+					}
+				})
+			}
+		})
+	}
 }
 
 func TestOctoDeliveredTeamReplyAcceptsOnlyDeterministicIMTextProjection(t *testing.T) {
