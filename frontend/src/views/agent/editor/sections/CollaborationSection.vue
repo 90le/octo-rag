@@ -14,7 +14,14 @@
         </div>
         <div class="setting-control team-controls">
           <AgentTeamSettings v-model="formData.config.collaboration" edit-members :lead-agent-id="editorAgent?.id" :scope="teamScope(authStore)"
-            :resources="teamResources" :load-resources="loadTeamResources" :disabled="readOnly || saving || !canCoordinate" />
+            :resources="teamResources" :load-resources="loadTeamResources" :effective-policy="effectivePolicy"
+            :disabled="readOnly || saving || !canCoordinate" />
+        </div>
+      </div>
+      <div v-if="showTeamSettings && (effectivePolicy || effectiveLoading || effectiveError)" class="setting-row effective-row">
+        <div class="setting-info full-width">
+          <EffectivePolicySummary :view="effectivePolicy" :loading="effectiveLoading" :error="effectiveError"
+            show-refresh @refresh="loadEffectivePolicy" />
         </div>
       </div>
 
@@ -48,6 +55,7 @@
 </template>
 
 <script setup lang="ts">
+import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import SectionSaveNotice from '../SectionSaveNotice.vue'
 import AgentRoleSettings from '../../AgentRoleSettings.vue'
@@ -56,6 +64,8 @@ import { teamScope } from '@/utils/agentTeam'
 import AgentTeamSettings from '@/components/collaboration/AgentTeamSettings.vue'
 import ExternalAvailability from '@/components/ExternalAvailability.vue'
 import ExpertPolicyButton from '@/components/ExpertPolicyButton.vue'
+import EffectivePolicySummary from '@/components/collaboration/EffectivePolicySummary.vue'
+import { getCollaborationPolicy, type CollaborationPolicyView } from '@/api/chat/collaboration'
 import { useAgentEditorContext } from '../agentEditorContext'
 
 const { t } = useI18n()
@@ -76,4 +86,38 @@ const {
   teamResources,
   readOnly,
 } = useAgentEditorContext()
+
+const effectivePolicy = ref<CollaborationPolicyView | null>(null)
+const effectiveLoading = ref(false)
+const effectiveError = ref('')
+let effectiveVersion = 0
+async function loadEffectivePolicy() {
+  const id = editorAgent.value?.id
+  const run = ++effectiveVersion
+  effectiveError.value = ''
+  if (!id || editorMode.value === 'create') {
+    effectivePolicy.value = null
+    effectiveLoading.value = false
+    return
+  }
+  effectiveLoading.value = true
+  try {
+    const { data } = await getCollaborationPolicy(id, { surface: 'web' })
+    if (run === effectiveVersion) effectivePolicy.value = data.view
+  } catch {
+    if (run === effectiveVersion) {
+      effectivePolicy.value = null
+      effectiveError.value = 'loadFailed'
+    }
+  } finally {
+    if (run === effectiveVersion) effectiveLoading.value = false
+  }
+}
+watch(
+  () => [editorAgent.value?.id, editorAgent.value?.updated_at, currentSection.value, showTeamSettings.value],
+  () => {
+    if (currentSection.value === 'collaboration' && showTeamSettings.value) void loadEffectivePolicy()
+  },
+  { immediate: true },
+)
 </script>

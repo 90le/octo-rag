@@ -3167,7 +3167,7 @@ func (s *installCustomAgentService) ListAgents(context.Context) ([]*types.Custom
 }
 
 func (s *installCustomAgentService) UpdateAgent(
-	_ context.Context, agent *types.CustomAgent, avatar *string,
+	_ context.Context, agent *types.CustomAgent, avatar *string, _ string,
 ) (*types.CustomAgent, error) {
 	if avatar != nil {
 		agent.Avatar = *avatar

@@ -14,9 +14,10 @@ import (
 func TestOctoTeamPolicyValidation(t *testing.T) {
 	defaults := OctoTeamPolicy{
 		Mode: "auto", MaxConcurrency: 4, TimeoutSeconds: 0,
-		ProgressCard: true, ShowNames: true, ShowTools: true, AllowAdminStop: true,
+		PolicyVersion: types.CollaborationPolicyVersion,
+		ProgressCard:  true, ShowNames: true, ShowTools: true, AllowAdminStop: true,
 	}
-	if got, err := ReadOctoTeamPolicy(nil); err != nil || got != defaults {
+	if got, err := ReadOctoTeamPolicy(nil); err != nil || !reflect.DeepEqual(got, defaults) {
 		t.Fatalf("missing field must use the channel defaults: %+v, %v", got, err)
 	}
 	for _, input := range []string{
@@ -66,7 +67,7 @@ func TestOctoTeamPolicyPreservesExplicitChoices(t *testing.T) {
 		t.Fatalf("collaboration-only edit lost other settings: %v", err)
 	}
 	want := OctoTeamPolicy{Mode: "required", MaxConcurrency: 1, TimeoutSeconds: 10}
-	if got := OctoTeamPolicyFor(&next); got != want {
+	if got := OctoTeamPolicyFor(&next); !reflect.DeepEqual(got, want) {
 		t.Fatalf("partial update: %+v, want %+v", got, want)
 	}
 	bad := next
@@ -74,6 +75,137 @@ func TestOctoTeamPolicyPreservesExplicitChoices(t *testing.T) {
 	if err := PrepareOctoTeamSave(&next, &bad); err == nil {
 		t.Fatal("null must not reset an administrator setting")
 	}
+}
+
+func TestOctoTeamPolicyVersionUpgradeAndReadback(t *testing.T) {
+	channel := &IMChannel{
+		Platform: "octo", TenantID: 1,
+		Credentials: Credentials(`{"account_id":"a","bot_uid":"b","collaboration":{"mode":"auto","max_concurrency":4}}`),
+	}
+	legacy := OctoTeamPolicyFor(channel)
+	require.Equal(t, types.CollaborationLegacyTimeoutSeconds, legacy.TimeoutSeconds)
+	require.Zero(t, legacy.PolicyVersion)
+
+	// A v1.4 save explicitly chooses unlimited and persists enough metadata
+	// for later readers to distinguish it from a legacy omission.
+	next := *channel
+	next.Credentials = Credentials(`{"collaboration":{"policy_version":1,"mode":"required","max_concurrency":2,"timeout_seconds":0}}`)
+	require.NoError(t, PrepareOctoTeamSave(channel, &next))
+	saved := OctoTeamPolicyFor(&next)
+	require.Equal(t, 1, saved.PolicyVersion)
+	require.Equal(t, types.CollaborationPolicyVersion, saved.PolicyVersion)
+	require.Zero(t, saved.TimeoutSeconds)
+	require.Contains(t, saved.PolicyExplicit, types.CollaborationFieldTimeoutSeconds)
+
+	// An older editor's partial update cannot turn the saved unlimited value
+	// back into the legacy default or discard other quota fields.
+	oldEdit := next
+	oldEdit.Credentials = Credentials(`{"collaboration":{"mode":"auto"}}`)
+	require.NoError(t, PrepareOctoTeamSave(&next, &oldEdit))
+	readback := OctoTeamPolicyFor(&oldEdit)
+	require.Equal(t, types.CollaborationModeAuto, readback.Mode)
+	require.Equal(t, types.CollaborationPolicyVersion, readback.PolicyVersion)
+	require.Zero(t, readback.TimeoutSeconds)
+
+	// A pre-v1.4 row that stored zero could not express explicit unlimited.
+	// Reading it keeps the legacy 600-second value with review pending instead
+	// of disabling the channel or silently widening it.
+	legacyZero := &IMChannel{
+		Platform: "octo", TenantID: 1,
+		Credentials: Credentials(`{"collaboration":{"mode":"auto","max_concurrency":4,"timeout_seconds":0}}`),
+	}
+	readLegacyZero := OctoTeamPolicyFor(legacyZero)
+	require.Equal(t, types.CollaborationModeAuto, readLegacyZero.Mode)
+	require.Zero(t, readLegacyZero.PolicyVersion)
+	require.Equal(t, int(types.CollaborationLegacyTimeoutSeconds), readLegacyZero.TimeoutSeconds)
+}
+
+func TestPreviewOctoTeamPolicyMatchesAuthoritativeSave(t *testing.T) {
+	current := &IMChannel{
+		Platform: "octo", TenantID: 1,
+		Credentials: Credentials(`{"account_id":"a","bot_uid":"b","collaboration":{"policy_version":1,"mode":"required",` +
+			`"max_concurrency":2,"timeout_seconds":1800,"policy_explicit":["mode","max_concurrency","timeout_seconds"]}}`),
+	}
+	// A partial draft must retain stored concurrency/timeout instead of
+	// falling back to defaults, and must equal what PrepareOctoTeamSave stores.
+	for _, patch := range []string{
+		`{"mode":"auto"}`,
+		`{"mode":"auto","timeout_seconds":0,"policy_version":1,"policy_explicit":["mode","timeout_seconds"]}`,
+		`{"progress_card":false,"show_names":false}`,
+	} {
+		preview, err := PreviewOctoTeamPolicy(current, json.RawMessage(patch))
+		require.NoError(t, err, patch)
+		next := *current
+		next.Credentials = Credentials(`{"collaboration":` + patch + `}`)
+		require.NoError(t, PrepareOctoTeamSave(current, &next), patch)
+		require.True(t, equalOctoTeamPolicy(preview, OctoTeamPolicyFor(&next)), patch)
+	}
+	// Stored state is not mutated and an empty patch cannot preview a write.
+	preview, err := PreviewOctoTeamPolicy(current, json.RawMessage(`{"mode":"auto"}`))
+	require.NoError(t, err)
+	require.Equal(t, types.CollaborationModeRequired, OctoTeamPolicyFor(current).Mode)
+	require.Equal(t, types.CollaborationModeAuto, preview.Mode)
+	require.Equal(t, 2, preview.MaxConcurrency)
+	require.Equal(t, 1800, preview.TimeoutSeconds)
+	for _, bad := range []string{
+		``, `null`, `[]`, `{"mode":"force"}`, `{"model_call_limit":5}`,
+		`{"token_limit":1000}`, `{"cost_limit_micros":10}`, `{"members":[]}`, `{"unknown":true}`,
+		`{"policy_explicit":["model_call_limit"]}`,
+	} {
+		_, err := PreviewOctoTeamPolicy(current, json.RawMessage(bad))
+		require.Error(t, err, bad)
+	}
+
+	// Legacy channels upgrading explicitly keep 600 seconds unless the
+	// administrator writes a new timeout, matching the real save path.
+	legacy := &IMChannel{
+		Platform: "octo", TenantID: 1,
+		Credentials: Credentials(`{"account_id":"a","bot_uid":"b","collaboration":{"mode":"auto"}}`),
+	}
+	legacyPreview, err := PreviewOctoTeamPolicy(legacy, json.RawMessage(`{"policy_version":1,"mode":"required"}`))
+	require.NoError(t, err)
+	require.Equal(t, types.CollaborationPolicyVersion, legacyPreview.PolicyVersion)
+	require.Equal(t, types.CollaborationLegacyTimeoutSeconds, legacyPreview.TimeoutSeconds)
+	require.Equal(t, 4, legacyPreview.MaxConcurrency)
+
+	// New channels follow PrepareOctoTeamSave(nil, ...) for both v1.4 and
+	// legacy clients.
+	for _, patch := range []string{
+		`{"policy_version":1,"mode":"auto","max_concurrency":3,"timeout_seconds":0}`,
+		`{"mode":"auto","max_concurrency":3}`,
+	} {
+		preview, err := PreviewOctoTeamPolicy(nil, json.RawMessage(patch))
+		require.NoError(t, err, patch)
+		next := &IMChannel{Platform: "octo", Credentials: Credentials(`{"collaboration":` + patch + `}`)}
+		require.NoError(t, PrepareOctoTeamSave(nil, next), patch)
+		require.True(t, equalOctoTeamPolicy(preview, OctoTeamPolicyFor(next)), patch)
+	}
+}
+
+func TestOctoPolicyAppliesAgentQuotasAndLegacyReview(t *testing.T) {
+	ch, msg, agent := octoTeamFixture()
+	agent.Config.Collaboration = &types.CollaborationConfig{
+		Mode: types.CollaborationModeRequired, PolicyVersion: types.CollaborationPolicyVersion,
+		MaxConcurrency: 4, TimeoutSeconds: 0, ModelCallLimit: 12,
+		TokenLimit: 1_000_000, CostLimitMicros: 500_000, CostCurrency: "CNY",
+		Members: []types.CollaborationMember{{Name: "first", SkillNames: []string{}}},
+	}
+	msg.Content = "请用三个智能体分别调查"
+	plan := octoPlanForTest(ch, msg, agent, []string{"kb"})
+	require.NotNil(t, plan)
+	require.Equal(t, 12, plan.ModelCallLimit)
+	require.Equal(t, int64(1_000_000), plan.TokenLimit)
+	require.Equal(t, int64(500_000), plan.CostLimitMicros)
+	require.Equal(t, "CNY", plan.CostCurrency)
+	require.Zero(t, plan.TimeoutSeconds)
+	require.Equal(t, types.CollaborationPolicyVersion, plan.PolicyVersion)
+
+	legacy := *ch
+	legacy.Credentials = Credentials(`{"account_id":"a","bot_uid":"b","collaboration":{"mode":"auto","max_concurrency":4}}`)
+	policy, resolution := resolveOctoAgentPolicy(&legacy, agent.Config.Collaboration)
+	require.Equal(t, int(types.CollaborationLegacyTimeoutSeconds), policy.TimeoutSeconds)
+	require.True(t, resolution.View.RequiresReview)
+	require.Equal(t, int64(types.CollaborationLegacyTimeoutSeconds), resolution.View.TimeoutSeconds.Value)
 }
 
 func TestOctoTeamCredentialsUpdate(t *testing.T) {
@@ -105,7 +237,7 @@ func octoPlanForTest(ch *IMChannel, msg *IncomingMessage, agent *types.CustomAge
 func octoTeamFixture() (*IMChannel, *IncomingMessage, *types.CustomAgent) {
 	return &IMChannel{
 			Platform: "octo", TenantID: 1, AgentID: "agent", Enabled: true,
-			Credentials: Credentials(`{"account_id":"a","bot_uid":"b"}`),
+			Credentials: Credentials(`{"account_id":"a","bot_uid":"b","collaboration":{"policy_version":1,"mode":"auto","max_concurrency":4,"timeout_seconds":0}}`),
 		}, &IncomingMessage{
 			Platform: "octo", ChatType: ChatTypeGroup, Extra: map[string]string{"octo_addressed": "true"},
 		}, &types.CustomAgent{
@@ -286,7 +418,7 @@ func TestOctoTeamFallbackNotice(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ch, msg, agent := octoTeamFixture()
-			ch.Credentials = Credentials(`{"collaboration":{"mode":"` + tt.mode + `"}}`)
+			ch.Credentials = Credentials(`{"collaboration":{"policy_version":1,"mode":"` + tt.mode + `","timeout_seconds":0}}`)
 			msg.Content = tt.question
 			member := tt.member
 			member.Name, member.Role = "sensitive", "private"
@@ -351,7 +483,9 @@ func TestAutomaticTeamDefaultsMatchExplicitAuto(t *testing.T) {
 		msg.Content = q
 		a.Config.Collaboration = nil
 		implicit := octoPlanForTest(ch, msg, a, []string{"kb"})
-		a.Config.Collaboration = &types.CollaborationConfig{Mode: "auto"}
+		a.Config.Collaboration = &types.CollaborationConfig{
+			Mode: "auto", PolicyVersion: types.CollaborationPolicyVersion,
+		}
 		explicit := octoPlanForTest(ch, msg, a, []string{"kb"})
 		if implicit == nil || implicit.Mode != "auto" || len(implicit.Members) != 0 || !reflect.DeepEqual(implicit, explicit) {
 			t.Fatalf("%q: default=%+v auto=%+v", q, implicit, explicit)

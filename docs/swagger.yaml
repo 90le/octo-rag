@@ -10,6 +10,8 @@ definitions:
         type: string
       plan_revision:
         type: integer
+      policy_source:
+        type: string
       run_id:
         type: string
       step:
@@ -3131,6 +3133,16 @@ definitions:
         type: string
       model_call_limit:
         type: integer
+      policy_explicit:
+        items:
+          type: string
+        type: array
+      policy_version:
+        description: |-
+          PolicyVersion 0 preserves a pre-v1.4 row; version 1 accepts an explicit
+          zero as unlimited. PolicyExplicit records only fields intentionally set
+          by the editor, so an omitted field can keep the stored value.
+        type: integer
       timeout_seconds:
         type: integer
       token_limit:
@@ -3156,6 +3168,79 @@ definitions:
         items:
           type: string
         type: array
+    type: object
+  github_com_Tencent_WeKnora_internal_types.CollaborationPolicyDifference:
+    properties:
+      effective:
+        type: string
+      field:
+        type: string
+      reason:
+        type: string
+      stored:
+        type: string
+    type: object
+  github_com_Tencent_WeKnora_internal_types.CollaborationPolicyValue:
+    properties:
+      currency:
+        type: string
+      deadline:
+        type: string
+      mode:
+        type: string
+      overridden:
+        type: boolean
+      requires_review:
+        type: boolean
+      source:
+        type: string
+      state:
+        type: string
+      stored_currency:
+        type: string
+      stored_mode:
+        type: string
+      stored_state:
+        type: string
+      stored_value:
+        type: integer
+      value:
+        type: integer
+    type: object
+  github_com_Tencent_WeKnora_internal_types.CollaborationPolicyView:
+    properties:
+      child_inherits_policy:
+        type: boolean
+      child_permissions_intersect:
+        type: boolean
+      cost_limit:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.CollaborationPolicyValue'
+      differences:
+        items:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.CollaborationPolicyDifference'
+        type: array
+      external_reply_wait:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.CollaborationPolicyValue'
+      legacy:
+        type: boolean
+      main_task_deadline:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.CollaborationPolicyValue'
+      max_concurrency:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.CollaborationPolicyValue'
+      mode:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.CollaborationPolicyValue'
+      model_call_limit:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.CollaborationPolicyValue'
+      policy_version:
+        type: integer
+      requires_review:
+        type: boolean
+      surface:
+        type: string
+      timeout_seconds:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.CollaborationPolicyValue'
+      token_limit:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.CollaborationPolicyValue'
     type: object
   github_com_Tencent_WeKnora_internal_types.CollaborationPricing:
     properties:
@@ -14599,6 +14684,11 @@ definitions:
         $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.CustomAgentConfig'
       description:
         type: string
+      expected_revision:
+        description: |-
+          ExpectedRevision is an optional optimistic-concurrency guard supplied by
+          the settings editor after reading the effective policy.
+        type: string
       name:
         type: string
     type: object
@@ -15042,6 +15132,23 @@ definitions:
         description: false when any sandbox failed to start
         type: boolean
         x-agent: true
+    type: object
+  internal_handler.collaborationPolicyPreviewRequest:
+    properties:
+      channel_collaboration:
+        description: |-
+          ChannelCollaboration keeps the raw draft so preview applies the same
+          Octo channel patch rules as PrepareOctoTeamSave, including rejecting
+          fields an Octo channel cannot persist (such as agent quotas).
+        type: object
+      channel_id:
+        type: string
+      collaboration:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.CollaborationConfig'
+      revision:
+        type: string
+      surface:
+        type: string
     type: object
   internal_handler.createInvitationRequest:
     properties:
@@ -17032,6 +17139,148 @@ paths:
       - Bearer: []
       - ApiKeyAuth: []
       summary: 更新智能体
+      tags:
+      - 智能体
+  /agents/{id}/collaboration-policy:
+    get:
+      description: 按已保存策略、渠道策略和部署上限解析有效值、来源与存量差异。预览不授权、不调用模型。
+      parameters:
+      - description: 智能体 ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - default: web
+        description: 调用表面
+        enum:
+        - web
+        - im
+        in: query
+        name: surface
+        type: string
+      - description: Octo IM 渠道 ID
+        in: query
+        name: channel_id
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/internal_handler.DataResponse'
+            - properties:
+                data:
+                  properties:
+                    channel_revision:
+                      type: string
+                    revision:
+                      type: string
+                    view:
+                      $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.CollaborationPolicyView'
+                  type: object
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
+        "403":
+          description: Forbidden
+          schema:
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: 读取智能体有效协作策略
+      tags:
+      - 智能体
+  /agents/{id}/collaboration-policy/preview:
+    post:
+      consumes:
+      - application/json
+      description: 计算草稿策略与渠道、部署约束合并后的有效值、来源和存量差异。不保存、不调用模型。
+      parameters:
+      - description: 智能体 ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 拟保存策略
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_handler.collaborationPolicyPreviewRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/internal_handler.DataResponse'
+            - properties:
+                data:
+                  properties:
+                    channel_revision:
+                      type: string
+                    revision:
+                      type: string
+                    view:
+                      $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.CollaborationPolicyView'
+                  type: object
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
+        "403":
+          description: Forbidden
+          schema:
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
+        "409":
+          description: Conflict
+          schema:
+            properties:
+              error:
+                $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+              success:
+                type: boolean
+            type: object
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: 预览智能体有效协作策略
       tags:
       - 智能体
   /agents/{id}/copy:

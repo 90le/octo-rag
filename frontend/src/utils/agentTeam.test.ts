@@ -22,13 +22,19 @@ const resources: TeamResources = {
 }
 
 test('Web drafts inherit defaults, preserve explicit empty lists and narrow saved limits', () => {
-  assert.deepEqual(teamDraft(), { mode: 'auto', max_concurrency: 3, timeout_seconds: 600, members: [] })
+  assert.deepEqual(teamDraft(), {
+    mode: 'auto', max_concurrency: 4, timeout_seconds: 0,
+    model_call_limit: 0, token_limit: 0, cost_limit_micros: 0, cost_currency: 'CNY',
+    policy_version: 1, policy_explicit: [], members: [],
+  })
   const saved: CollaborationConfig = JSON.parse(JSON.stringify({
     mode: '', max_concurrency: 2, timeout_seconds: 100,
     members: [{ name: 'sales', skill_names: [], knowledge_base_ids: null }],
   }))
   const draft = teamDraft(undefined, saved)
   assert.deepEqual(draft, { mode: 'auto', max_concurrency: 2, timeout_seconds: 100,
+    model_call_limit: 0, token_limit: 0, cost_limit_micros: 0, cost_currency: 'CNY',
+    policy_version: 1, policy_explicit: [],
     members: [{ name: 'sales', skill_names: [] }] })
   assert.equal('members' in teamChange(draft, true, true, saved), false)
   assert.deepEqual(teamChange({ ...draft, members: [] }, true, true, saved).members, [])
@@ -42,7 +48,14 @@ test('Web drafts inherit defaults, preserve explicit empty lists and narrow save
   assert.equal(teamError(draft, resources, { mode: 'off' }), 'modeError')
   assert.deepEqual(teamChange({ ...draft, mode: 'off' }, true, true), { mode: 'off' })
   assert.equal('members' in teamChange(draft, true, false), false)
-  assert.deepEqual(teamChange(draft, false, true), draft)
+  const savedDraft = teamChange(draft, false, true)
+  assert.equal(savedDraft.policy_version, 1)
+  assert.ok(savedDraft.policy_explicit!.includes('timeout_seconds'))
+  assert.equal(savedDraft.timeout_seconds, 100)
+  assert.equal(savedDraft.model_call_limit, 0)
+  assert.equal(savedDraft.token_limit, 0)
+  assert.equal(savedDraft.cost_limit_micros, 0)
+  assert.equal('cost_currency' in savedDraft, false)
 })
 
 test('team filters reject stale, cross-workspace and special-purpose selections', () => {
@@ -68,6 +81,11 @@ test('team filters reject stale, cross-workspace and special-purpose selections'
 test('team validation catches bad limits, duplicate members, invalid rates and oversized references', () => {
   for (const n of [0, 1.5, 5, NaN]) assert.equal(teamError({ mode: 'auto', max_concurrency: n }), 'limitsError')
   for (const n of [9, 10.1, 3601]) assert.equal(teamError({ mode: 'auto', timeout_seconds: n }), 'limitsError')
+  assert.equal(teamError({ mode: 'auto', timeout_seconds: 0 }), undefined)
+  assert.equal(teamError({ mode: 'auto', model_call_limit: -1 }), 'quotaError')
+  assert.equal(teamError({ mode: 'auto', token_limit: 1.5 }), 'quotaError')
+  assert.equal(teamError({ mode: 'auto', cost_limit_micros: 100 }), 'quotaError')
+  assert.equal(teamError({ mode: 'auto', cost_limit_micros: 100, cost_currency: 'USD' }), undefined)
   assert.equal(teamError({ mode: 'required', max_concurrency: 4, timeout_seconds: 3600 }), undefined)
   const check = (...members: CollaborationMember[]) => teamError({ mode: 'auto', members })
   assert.equal(check(...Array(17).fill({ name: 'x' })), 'memberLimit')
@@ -142,7 +160,7 @@ test('team choices cannot resurrect a disabled, stale or out-of-scope knowledge 
 })
 
 test('agent settings preserve custom seconds and minute presets on save and reload', () => {
-  for (const timeout_seconds of [10, 137, 600, 1800, 3600]) {
+  for (const timeout_seconds of [0, 10, 137, 600, 1800, 3600]) {
     const draft = teamDraft({ mode: 'auto', timeout_seconds })
     assert.equal(teamError(draft), undefined)
     const saved = teamChange(draft, false, true)
@@ -150,6 +168,8 @@ test('agent settings preserve custom seconds and minute presets on save and relo
   }
   assert.equal(teamError(teamDraft({ mode: 'auto', timeout_seconds: 1800 }), undefined,
     { mode: 'auto', timeout_seconds: 600 }), 'limitsError')
+  assert.equal(teamError(teamDraft({ mode: 'auto', timeout_seconds: 0 }), undefined,
+    { mode: 'auto', timeout_seconds: 600 }), undefined)
 })
 
 test('member preview never widens the parent or reveals unavailable expert resources', () => {

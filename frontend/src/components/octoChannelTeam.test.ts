@@ -7,15 +7,18 @@ import * as webOwner from '../api/agent/webOwner'
 import { fixture, flush } from '../test-utils/vueFixture'
 import * as limits from './collaborationLimits'
 import * as team from './octoChannelTeam'
+import * as collaborationPolicy from '../utils/collaborationPolicy'
 
-const defaults = {
-  mode: 'auto', max_concurrency: 4, timeout_seconds: 600,
+const defaults: team.ChannelTeam = {
+  mode: 'auto', max_concurrency: 4, timeout_seconds: 0,
+  policy_version: 1, policy_explicit: ['mode', 'max_concurrency', 'timeout_seconds'],
   progress_card: true, show_names: true, show_tools: true, allow_admin_stop: true,
-} as const
-const disabled = {
+}
+const disabled: team.ChannelTeam = {
   mode: 'off', max_concurrency: 2, timeout_seconds: 60,
+  policy_version: 0, policy_explicit: ['mode', 'max_concurrency', 'timeout_seconds'],
   progress_card: false, show_names: false, show_tools: false, allow_admin_stop: false,
-} as const
+}
 
 test('channel defaults are isolated and do not override stored opt-outs or forward unrelated fields', () => {
   const draft = team.readChannelTeam()!
@@ -25,7 +28,9 @@ test('channel defaults are isolated and do not override stored opt-outs or forwa
   const unexpected = { ...disabled, members: [], pricing: {} }
   assert.equal(team.readChannelTeam(unexpected), null)
   assert.deepEqual(team.channelTeamPayload(unexpected), disabled)
-  assert.deepEqual(team.readChannelTeam({ progress_card: false }), { ...defaults, progress_card: false })
+  assert.deepEqual(team.readChannelTeam({ progress_card: false }), {
+    ...defaults, timeout_seconds: 600, policy_version: 0, progress_card: false,
+  })
   for (const raw of [null, false, [], 'off', { mode: 'unsupported' }, { show_tools: 'false' }]) {
     assert.equal(team.readChannelTeam(raw), null)
   }
@@ -35,9 +40,19 @@ test('channel defaults are isolated and do not override stored opt-outs or forwa
   for (const timeout_seconds of [9, 3601, 60.5, NaN]) {
     assert.equal(team.channelTeamPayload({ ...defaults, timeout_seconds }), null)
   }
+  assert.ok(team.channelTeamPayload({ ...defaults, timeout_seconds: 0 }))
   assert.equal(limits.validCollaborationLimits(1, 10), true)
   assert.equal(limits.validCollaborationLimits(4, 3600), true)
   assert.equal(limits.validCollaborationLimits(5, 3601, 10, 7200), false)
+  const legacyRaw = { ...defaults, timeout_seconds: undefined, policy_version: undefined, policy_explicit: undefined }
+  const legacy = team.readChannelTeam(legacyRaw)!
+  assert.equal(legacy.timeout_seconds, 600)
+  assert.equal(legacy.policy_version, 0)
+  legacy.timeout_seconds = 0
+  const upgrade = team.channelTeamPatch(legacy, legacyRaw)!
+  assert.equal(upgrade.timeout_seconds, 0)
+  assert.equal(upgrade.policy_version, 1)
+  assert.ok(upgrade.policy_explicit!.includes('timeout_seconds'))
 })
 
 const i18n = { useI18n: () => ({ t: (key: string) => key }) }
@@ -72,7 +87,7 @@ test('minute presets write seconds, preserve old exact values and respect disabl
     'onUpdate:timeoutSeconds': (n: number) => updates.push(n) }).vm
   const vm = controls(false)
   assert.equal(vm.timeoutSeconds, 137)
-  assert.deepEqual([...limits.collaborationTimeoutPresets], [600, 1800, 3600])
+  assert.deepEqual([...limits.collaborationTimeoutPresets], [0, 600, 1800, 3600])
   for (const seconds of limits.collaborationTimeoutPresets) {
     vm.chooseTimeout(seconds)
   }
@@ -80,7 +95,7 @@ test('minute presets write seconds, preserve old exact values and respect disabl
   const locked = controls(true)
   locked.chooseTimeout(600)
   assert.equal(locked.timeoutSeconds, 137)
-  assert.deepEqual(updates, [600, 1800, 3600])
+  assert.deepEqual(updates, [0, 600, 1800, 3600])
 })
 
 function fullChannel(collaboration?: unknown) {
@@ -94,11 +109,16 @@ function fullChannel(collaboration?: unknown) {
   }
 }
 
-function panel(t: TestContext, api: Record<string, unknown> = {}, translation: object = i18n) {
+function panel(t: TestContext, api: Record<string, unknown> = {}, translation: object = i18n,
+  policyApi: Record<string, unknown> = {}) {
   const f = fixture(t)
   const auth = reactive({ currentTenantId: 1, effectiveTenantId: 1, admin: true, hasRole() { return this.admin } })
-  const writes: { id: string, credentials: Record<string, unknown>, private_preview?: string, enabled?: boolean }[] = []
+  const writes: {
+    id: string, credentials: Record<string, unknown>, private_preview?: string,
+    enabled?: boolean, expected_revision?: string,
+  }[] = []
   const previews: Record<string, unknown>[] = []
+  const policyPreviews: Record<string, unknown>[] = []
   const notices: string[] = []
   const notify = (msg: string) => notices.push(msg)
   const write = async (id: string, payload: object) => writes.push(JSON.parse(JSON.stringify({ id, ...payload })))
@@ -120,30 +140,98 @@ function panel(t: TestContext, api: Record<string, unknown> = {}, translation: o
       },
       createIMChannel: write, updateIMChannel: write, ...api,
     },
+    '@/api/chat/collaboration': {
+      getCollaborationPolicy: async () => ({ data: {
+        revision: 'agent-revision', channel_revision: 'channel-revision', view: fixturePolicy(),
+      } }),
+      previewCollaborationPolicy: async (_agentId: string, body: Record<string, unknown>) => {
+        policyPreviews.push(body)
+        return { data: { revision: 'agent-revision', channel_revision: 'channel-revision', view: fixturePolicy() } }
+      },
+      ...policyApi,
+    },
     '@/api/agent/webOwner': webOwner,
     '@/api/octo': { listConnections: async () => ({ data: [] }), connectionIdentity: async () => ({ data: { bot_uid: 'bot' } }) },
     '@/utils/clipboard': {}, '@/utils/optionalString': { normalizeOptionalString: () => undefined }, '@/utils/api-base': {},
+    '@/utils/collaborationPolicy': collaborationPolicy,
     './octoChannelTeam': team,
     ...Object.fromEntries(['wecom', 'feishu', 'lark', 'slack', 'telegram', 'dingtalk', 'mattermost', 'wechat', 'yunzhijia']
       .map(icon => ['@/assets/img/im/' + icon + '.svg', {}])),
     '@/assets/img/im/qqbot.png': {},
   })
-  return { vm, auth, writes, previews, notices }
+  return { vm, auth, writes, previews, policyPreviews, notices }
+}
+
+function fixturePolicy() {
+  const value = (v: number, source = 'agent') => ({ value: v, state: v ? 'limited' : 'unlimited', source })
+  return {
+    surface: 'im', mode: { mode: 'auto', state: 'set', source: 'channel' },
+    max_concurrency: { value: 4, state: 'limited', source: 'channel' },
+    timeout_seconds: value(0, 'system_default'),
+    model_call_limit: value(0, 'system_default'),
+    token_limit: value(0, 'system_default'),
+    cost_limit: value(0, 'system_default'),
+    main_task_deadline: value(0, 'system_default'),
+    external_reply_wait: value(600, 'legacy_fallback'),
+    child_inherits_policy: true, child_permissions_intersect: true,
+  }
 }
 
 test('saving only a new timeout and reopening the channel reads the persisted seconds', async t => {
   let stored: team.ChannelTeam = { ...defaults, timeout_seconds: 137 }
-  const { vm, writes } = panel(t, { listIMChannels: async () => ({ data: [fullChannel(stored)] }) })
+  const { vm, writes, policyPreviews, notices } = panel(t, { listIMChannels: async () => ({ data: [fullChannel(stored)] }) })
   const channel = { id: 'channel', agent_id: 'agent', platform: 'octo' }
   await vm.editChannel(channel)
   assert.equal(vm.octoTeamDraft.timeout_seconds, 137)
   vm.octoTeamDraft.timeout_seconds = 1800
   vm.wizardStep = 4
   await vm.handleDrawerConfirm()
-  assert.deepEqual(writes[0]!.credentials, { collaboration: { timeout_seconds: 1800 } })
+  assert.deepEqual(writes[0]!.credentials, { collaboration: {
+    timeout_seconds: 1800, policy_version: 1,
+    policy_explicit: ['mode', 'max_concurrency', 'timeout_seconds'],
+  } })
+  assert.equal(policyPreviews.length, 1)
+  assert.equal((policyPreviews[0]!.channel_collaboration as team.ChannelTeam).timeout_seconds, 1800)
+  assert.deepEqual(notices, ['common.updateSuccess'], "success is shown only after readback verification passes")
   stored = { ...stored, ...(writes[0]!.credentials.collaboration as Partial<team.ChannelTeam>) }
   await vm.editChannel(channel)
   assert.equal(vm.octoTeamDraft.timeout_seconds, 1800)
+})
+
+test('save verifies readback and reports a mismatch instead of claiming success', async t => {
+  let updates = 0
+  const different = fixturePolicy()
+  different.token_limit = { value: 1000, state: 'limited', source: 'agent' }
+  const { vm, notices } = panel(t, {
+    updateIMChannel: async () => { updates++ },
+  }, i18n, {
+    getCollaborationPolicy: async () => ({ data: {
+      revision: 'agent-revision', channel_revision: 'channel-revision',
+      view: updates ? different : fixturePolicy(),
+    } }),
+  })
+  await vm.editChannel(fullChannel(defaults))
+  vm.octoTeamDraft.show_names = false
+  vm.wizardStep = 4
+  await vm.handleDrawerConfirm()
+  assert.equal(updates, 1)
+  assert.equal(vm.showCreateDialog, true, 'a readback mismatch keeps the dialog and draft visible')
+  assert.equal(vm.octoTeamDraft.show_names, false)
+  assert.deepEqual(notices, ['channelTeam.effective.verifyFailed'],
+    'a saved-but-unverified write must not claim success first')
+})
+
+test('stale channel revision is surfaced as a conflict and keeps the draft', async t => {
+  const { vm, notices, writes } = panel(t, {
+    updateIMChannel: async () => { throw { status: 409, message: 'channel changed' } },
+  })
+  await vm.editChannel(fullChannel(defaults))
+  vm.octoTeamDraft.show_names = false
+  vm.wizardStep = 4
+  await vm.handleDrawerConfirm()
+  assert.equal(writes.length, 0)
+  assert.equal(vm.showCreateDialog, true)
+  assert.equal(notices.at(-1), 'channelTeam.effective.conflict')
 })
 
 test('editing a group policy loads full channel settings and saves a detached policy without changing private access', async t => {
@@ -163,6 +251,7 @@ test('editing a group policy loads full channel settings and saves a detached po
   assert.deepEqual(writes[0], {
     id: 'channel',
     credentials: { collaboration: { mode: 'required', show_names: true } },
+    expected_revision: 'channel-revision',
   })
   assert.equal(vm.showCreateDialog, false)
   assert.equal(vm.octoTeamDraft, null)
@@ -188,6 +277,7 @@ test('a combined change to collaboration, enabled state and private access still
   assert.equal(saved.private_preview, 'fixture-preview')
   assert.equal(saved.credentials.dm_access_mode, 'creator_only')
   assert.deepEqual(saved.credentials.collaboration, { progress_card: false })
+  assert.equal(saved.expected_revision, 'channel-revision')
   assert.deepEqual(saved.credentials.allowed_bot_uids, ['allowed'])
   assert.equal(saved.credentials.auto_recover_on_kick, false)
 })
@@ -257,7 +347,7 @@ test('an invalid limit or failed save keeps the draft and the previous policy in
   assert.equal(vm.showCreateDialog, true)
   assert.equal(vm.saving, false)
   assert.equal(vm.octoTeamDraft.timeout_seconds, 10)
-  assert.equal(vm.editingChannel.public_config.collaboration.timeout_seconds, 600)
+  assert.equal(vm.editingChannel.public_config.collaboration.timeout_seconds, 0)
   await vm.handleDrawerConfirm()
   assert.equal(attempts, 2)
   assert.equal(vm.showCreateDialog, false)
@@ -274,7 +364,10 @@ test('out-of-order channel reads cannot apply a previous bot policy or redirect 
   assert.deepEqual({ ...vm.octoTeamDraft }, disabled)
   vm.octoTeamDraft.mode = 'auto'
   await vm.handleDrawerConfirm()
-  assert.deepEqual(writes, [{ id: 'second', credentials: { collaboration: { mode: 'auto' } } }])
+  assert.deepEqual(writes, [{
+    id: 'second', credentials: { collaboration: { mode: 'auto' } },
+    expected_revision: 'channel-revision',
+  }])
 })
 
 test('dropping the admin role closes the editor and prevents writes even if confirm is called manually', async t => {

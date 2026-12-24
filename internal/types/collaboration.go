@@ -21,6 +21,13 @@ const (
 	MaxCollaborationMembers        = 16
 	MinCollaborationTimeoutSeconds = 10
 	MaxCollaborationTimeoutSeconds = 3600
+	// CollaborationPolicyVersion marks policies saved under v1.4 semantics,
+	// where timeout_seconds=0 explicitly means unlimited. Version 0 keeps the
+	// legacy interpretation so existing rows never widen silently.
+	CollaborationPolicyVersion        = 1
+	CollaborationLegacyTimeoutSeconds = 600
+	CollaborationExternalWaitSeconds  = 600
+	CollaborationWebLegacyConcurrency = 3
 )
 
 // CollaborationConfig is a requested policy. It never grants access to a resource
@@ -31,8 +38,14 @@ type CollaborationConfig struct {
 	CostCurrency    string `json:"cost_currency,omitempty" yaml:"cost_currency,omitempty"`
 	ModelCallLimit  int    `json:"model_call_limit,omitempty" yaml:"model_call_limit,omitempty"`
 	TokenLimit      int64  `json:"token_limit,omitempty" yaml:"token_limit,omitempty"`
+	// PolicyVersion 0 preserves a pre-v1.4 row; version 1 accepts an explicit
+	// zero as unlimited. PolicyExplicit records only fields intentionally set
+	// by the editor, so an omitted field can keep the stored value.
+	PolicyVersion  int      `json:"policy_version,omitempty" yaml:"policy_version,omitempty"`
+	PolicyExplicit []string `json:"policy_explicit,omitempty" yaml:"policy_explicit,omitempty"`
 	// Derived at the authenticated merge boundary, never trusted from the caller.
 	PolicyOrigin   string                `json:"-" yaml:"-"`
+	PolicySources  map[string]string     `json:"-" yaml:"-"`
 	Mode           string                `json:"mode" yaml:"mode"`
 	MaxConcurrency int                   `json:"max_concurrency,omitempty" yaml:"max_concurrency,omitempty"`
 	TimeoutSeconds int                   `json:"timeout_seconds,omitempty" yaml:"timeout_seconds,omitempty"`
@@ -73,6 +86,12 @@ func (c *CollaborationConfig) Validate() error {
 	}
 	if c.ModelCallLimit < 0 || c.TokenLimit < 0 {
 		return errors.New("collaboration model and token limits must be non-negative")
+	}
+	if c.PolicyVersion < 0 || c.PolicyVersion > CollaborationPolicyVersion {
+		return errors.New("unsupported collaboration policy version")
+	}
+	if !validPolicyExplicit(c.PolicyExplicit) {
+		return errors.New("invalid collaboration policy explicit fields")
 	}
 	switch c.Mode {
 	case "", CollaborationModeAuto, CollaborationModeRequired, CollaborationModeOff:
@@ -142,6 +161,13 @@ func (c *CollaborationConfig) Clone() *CollaborationConfig {
 	}
 	out := *c
 	out.Members = slices.Clone(c.Members)
+	out.PolicyExplicit = slices.Clone(c.PolicyExplicit)
+	if c.PolicySources != nil {
+		out.PolicySources = make(map[string]string, len(c.PolicySources))
+		for k, v := range c.PolicySources {
+			out.PolicySources[k] = v
+		}
+	}
 	for i := range out.Members {
 		m := &out.Members[i]
 		m.SkillNames = slices.Clone(m.SkillNames)

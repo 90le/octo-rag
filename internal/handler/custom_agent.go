@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,9 +10,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/application/service"
+	"github.com/Tencent/WeKnora/internal/config"
 	"github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/logger"
@@ -52,6 +55,7 @@ type CustomAgentHandler struct {
 	models             agentModelLookup
 	webSearchProviders interfaces.WebSearchProviderRepository
 	desktop            bool
+	webModelCallLimit  int
 }
 
 // NewCustomAgentHandler creates a new custom agent handler instance
@@ -65,8 +69,9 @@ func NewCustomAgentHandler(
 	usableSkills *service.TenantSkillService,
 	models interfaces.ModelService,
 	webSearchProviders interfaces.WebSearchProviderRepository,
+	cfg *config.Config,
 ) *CustomAgentHandler {
-	return &CustomAgentHandler{
+	h := &CustomAgentHandler{
 		service:            service,
 		imService:          imService,
 		disabledRepo:       disabledRepo,
@@ -77,6 +82,10 @@ func NewCustomAgentHandler(
 		webSearchProviders: webSearchProviders,
 		desktop:            host.Desktop,
 	}
+	if cfg != nil && cfg.Agent != nil {
+		h.webModelCallLimit = cfg.Agent.WebCollaborationModelLimit
+	}
+	return h
 }
 
 // CreateAgentRequest defines the request body for creating an agent
@@ -215,6 +224,9 @@ func validSelectionMode(mode *string) bool {
 type UpdateAgentRequest struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
+	// ExpectedRevision is an optional optimistic-concurrency guard supplied by
+	// the settings editor after reading the effective policy.
+	ExpectedRevision string `json:"expected_revision"`
 	// Avatar travels as a pointer so an omitted field can be told apart from
 	// an explicit clear: nil keeps the stored avatar, a pointer to "" wipes
 	// it. As a plain string the two cases were indistinguishable, so a caller
@@ -317,8 +329,9 @@ func (h *CustomAgentHandler) CreateAgent(c *gin.Context) {
 	logger.Infof(ctx, "Custom agent created successfully, ID: %s, name: %s",
 		secutils.SanitizeForLog(createdAgent.ID), secutils.SanitizeForLog(createdAgent.Name))
 	resp := gin.H{
-		"success": true,
-		"data":    service.AgentCollaborationView(ctx, createdAgent),
+		"success":  true,
+		"data":     service.AgentCollaborationView(ctx, createdAgent),
+		"revision": agentRevision(createdAgent),
 	}
 	if toolWarnings != nil {
 		resp["allowed_tools_warnings"] = toolWarnings
@@ -374,8 +387,9 @@ func (h *CustomAgentHandler) GetAgent(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"data":    service.AgentCollaborationView(ctx, agent),
+		"success":  true,
+		"data":     service.AgentCollaborationView(ctx, agent),
+		"revision": agentRevision(agent),
 	})
 }
 
@@ -457,6 +471,238 @@ func (h *CustomAgentHandler) GetEffectiveCapabilities(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"data":    caps,
+	})
+}
+
+type collaborationPolicyPreviewRequest struct {
+	Surface       string                     `json:"surface"`
+	ChannelID     string                     `json:"channel_id"`
+	Revision      string                     `json:"revision"`
+	Collaboration *types.CollaborationConfig `json:"collaboration"`
+	// ChannelCollaboration keeps the raw draft so preview applies the same
+	// Octo channel patch rules as PrepareOctoTeamSave, including rejecting
+	// fields an Octo channel cannot persist (such as agent quotas).
+	ChannelCollaboration json.RawMessage `json:"channel_collaboration"`
+}
+
+func agentRevision(agent *types.CustomAgent) string {
+	if agent == nil || agent.UpdatedAt.IsZero() {
+		return ""
+	}
+	return agent.UpdatedAt.UTC().Format(time.RFC3339Nano)
+}
+
+func imChannelRevision(channel *im.IMChannel) string {
+	if channel == nil || channel.UpdatedAt.IsZero() {
+		return ""
+	}
+	return channel.UpdatedAt.UTC().Format(time.RFC3339Nano)
+}
+
+func parseCollaborationSurface(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "web":
+		return "web", true
+	case "im":
+		return "im", true
+	default:
+		return "", false
+	}
+}
+
+func (h *CustomAgentHandler) effectiveCollaborationPolicy(
+	ctx context.Context, agent *types.CustomAgent, surface, channelID string,
+	proposedAgent *types.CollaborationConfig, proposedChannel json.RawMessage,
+) (types.CollaborationPolicyResolution, string, error) {
+	tenant, _ := types.TenantIDFromContext(ctx)
+	var channelPolicy *types.CollaborationConfig
+	var currentChannel *im.IMChannel
+	channelRevision := ""
+	if surface == "im" {
+		if !types.CallerFromContext(ctx).Role.HasPermission(types.TenantRoleAdmin) {
+			return types.CollaborationPolicyResolution{}, "", errors.NewForbiddenError("Only a workspace administrator can inspect channel collaboration policy")
+		}
+		if channelID != "" {
+			if h.imService == nil {
+				return types.CollaborationPolicyResolution{}, "", errors.NewNotFoundError("Channel not found")
+			}
+			channel, err := h.imService.GetChannelByIDAndTenant(channelID, tenant)
+			if err != nil || channel == nil || channel.TenantID != tenant || channel.Platform != "octo" {
+				return types.CollaborationPolicyResolution{}, "", errors.NewNotFoundError("Octo channel not found")
+			}
+			channelRevision = imChannelRevision(channel)
+			channelPolicy = im.OctoTeamPolicyFor(channel).CollaborationConfig()
+			currentChannel = channel
+		} else {
+			channelPolicy = im.DefaultOctoTeamPolicy().CollaborationConfig()
+		}
+	}
+	channelPatch := bytes.TrimSpace(proposedChannel)
+	if len(channelPatch) > 0 {
+		if surface != "im" {
+			return types.CollaborationPolicyResolution{}, "", errors.NewBadRequestError("channel_collaboration requires the im surface")
+		}
+		policy, err := im.PreviewOctoTeamPolicy(currentChannel, channelPatch)
+		if err != nil {
+			return types.CollaborationPolicyResolution{}, "", errors.NewBadRequestError("invalid Octo channel collaboration patch")
+		}
+		channelPolicy = policy.CollaborationConfig()
+	}
+	agentPolicy := agent.Config.Collaboration
+	if proposedAgent != nil {
+		if err := proposedAgent.Validate(); err != nil {
+			return types.CollaborationPolicyResolution{}, "", errors.NewBadRequestError(err.Error())
+		}
+		// Preview must reuse the save-merge rules: omitted quota/timeout
+		// fields keep their stored values and only explicit v1.4 fields can
+		// clear them, exactly as PUT /agents/:id persists them.
+		merged := service.CollaborationForUpdate(agent.Config.Collaboration, proposedAgent)
+		if err := merged.Validate(); err != nil {
+			return types.CollaborationPolicyResolution{}, "", errors.NewBadRequestError(err.Error())
+		}
+		if err := service.ValidateCollaborationSelection(ctx, merged, h.models, h.service); err != nil {
+			return types.CollaborationPolicyResolution{}, "", errors.NewBadRequestError(err.Error())
+		}
+		agentPolicy = merged
+	}
+	deploymentLimit := 0
+	if surface == "web" {
+		deploymentLimit = h.webModelCallLimit
+	}
+	resolution, err := types.ResolveCollaborationPolicy(types.CollaborationPolicyInput{
+		Surface: surface, Agent: agentPolicy, Channel: channelPolicy,
+		DeploymentModelCallLimit: deploymentLimit,
+	})
+	if err != nil {
+		return types.CollaborationPolicyResolution{}, "", errors.NewBadRequestError(err.Error())
+	}
+	return resolution, channelRevision, nil
+}
+
+// GetCollaborationPolicy returns the server-resolved effective policy for the
+// settings page. It never invokes a model or mutates a task.
+// @Summary      读取智能体有效协作策略
+// @Description  按已保存策略、渠道策略和部署上限解析有效值、来源与存量差异。预览不授权、不调用模型。
+// @Tags         智能体
+// @Produce      json
+// @Param        id path string true "智能体 ID"
+// @Param        surface query string false "调用表面" Enums(web,im) default(web)
+// @Param        channel_id query string false "Octo IM 渠道 ID"
+// @Success      200 {object} handler.DataResponse{data=object{revision=string,channel_revision=string,view=types.CollaborationPolicyView}}
+// @Failure      400 {object} object{success=boolean,error=errors.AppError}
+// @Failure      403 {object} object{success=boolean,error=errors.AppError}
+// @Failure      404 {object} object{success=boolean,error=errors.AppError}
+// @Security     Bearer
+// @Security     ApiKeyAuth
+// @Router       /agents/{id}/collaboration-policy [get]
+func (h *CustomAgentHandler) GetCollaborationPolicy(c *gin.Context) {
+	ctx := c.Request.Context()
+	id := secutils.SanitizeForLog(c.Param("id"))
+	surface, ok := parseCollaborationSurface(c.Query("surface"))
+	if id == "" {
+		_ = c.Error(errors.NewBadRequestError("Agent ID cannot be empty"))
+		return
+	}
+	if !ok {
+		_ = c.Error(errors.NewBadRequestError("Invalid collaboration surface"))
+		return
+	}
+	agent, err := h.service.GetAgentByID(ctx, id)
+	if err != nil {
+		if err == service.ErrAgentNotFound {
+			_ = c.Error(errors.NewNotFoundError("Agent not found"))
+			return
+		}
+		_ = c.Error(errors.NewInternalServerError("Failed to load agent"))
+		return
+	}
+	if surface == "web" && !service.CanEditCollaboration(ctx, agent) {
+		_ = c.Error(errors.NewForbiddenError("Only an agent editor can inspect collaboration policy"))
+		return
+	}
+	resolution, channelRevision, err := h.effectiveCollaborationPolicy(
+		ctx, agent, surface, strings.TrimSpace(c.Query("channel_id")), nil, nil)
+	if err != nil {
+		_ = c.Error(err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data": gin.H{
+			"revision": agentRevision(agent), "channel_revision": channelRevision,
+			"view": resolution.View,
+		},
+	})
+}
+
+// PreviewCollaborationPolicy evaluates a proposed agent/channel policy with
+// the same resolver used by execution. It performs no write and no model call.
+// @Summary      预览智能体有效协作策略
+// @Description  计算草稿策略与渠道、部署约束合并后的有效值、来源和存量差异。不保存、不调用模型。
+// @Tags         智能体
+// @Accept       json
+// @Produce      json
+// @Param        id path string true "智能体 ID"
+// @Param        request body handler.collaborationPolicyPreviewRequest true "拟保存策略"
+// @Success      200 {object} handler.DataResponse{data=object{revision=string,channel_revision=string,view=types.CollaborationPolicyView}}
+// @Failure      400 {object} object{success=boolean,error=errors.AppError}
+// @Failure      403 {object} object{success=boolean,error=errors.AppError}
+// @Failure      409 {object} object{success=boolean,error=errors.AppError}
+// @Security     Bearer
+// @Security     ApiKeyAuth
+// @Router       /agents/{id}/collaboration-policy/preview [post]
+func (h *CustomAgentHandler) PreviewCollaborationPolicy(c *gin.Context) {
+	ctx := c.Request.Context()
+	id := secutils.SanitizeForLog(c.Param("id"))
+	if id == "" {
+		_ = c.Error(errors.NewBadRequestError("Agent ID cannot be empty"))
+		return
+	}
+	var req collaborationPolicyPreviewRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		_ = c.Error(errors.NewBadRequestError("Invalid collaboration policy preview"))
+		return
+	}
+	surface, ok := parseCollaborationSurface(req.Surface)
+	if !ok {
+		_ = c.Error(errors.NewBadRequestError("Invalid collaboration surface"))
+		return
+	}
+	agent, err := h.service.GetAgentByID(ctx, id)
+	if err != nil {
+		if err == service.ErrAgentNotFound {
+			_ = c.Error(errors.NewNotFoundError("Agent not found"))
+			return
+		}
+		_ = c.Error(errors.NewInternalServerError("Failed to load agent"))
+		return
+	}
+	allowed := false
+	if surface == "im" {
+		allowed = types.CallerFromContext(ctx).Role.HasPermission(types.TenantRoleAdmin)
+	} else {
+		allowed = service.CanEditCollaboration(ctx, agent)
+	}
+	if !allowed {
+		_ = c.Error(errors.NewForbiddenError("Only an agent editor can preview collaboration changes"))
+		return
+	}
+	if req.Revision != "" && req.Revision != agentRevision(agent) {
+		_ = c.Error(errors.NewConflictError("Agent policy changed; refresh before saving"))
+		return
+	}
+	resolution, channelRevision, err := h.effectiveCollaborationPolicy(
+		ctx, agent, surface, strings.TrimSpace(req.ChannelID), req.Collaboration, req.ChannelCollaboration)
+	if err != nil {
+		_ = c.Error(err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data": gin.H{
+			"revision": agentRevision(agent), "channel_revision": channelRevision,
+			"view": resolution.View,
+		},
 	})
 }
 
@@ -912,6 +1158,10 @@ func (h *CustomAgentHandler) saveAgentUpdate(c *gin.Context, id string, req Upda
 		_ = c.Error(errors.NewInternalServerError("Failed to update agent"))
 		return
 	}
+	if !matchesRevision(existing.UpdatedAt, req.ExpectedRevision) {
+		_ = c.Error(errors.NewConflictError("Agent changed; reload before saving"))
+		return
+	}
 	if err := h.validateAgentCollaboration(ctx, &req.Config, existing); err != nil {
 		_ = c.Error(err)
 		return
@@ -956,7 +1206,7 @@ func (h *CustomAgentHandler) saveAgentUpdate(c *gin.Context, id string, req Upda
 		secutils.SanitizeForLog(id), secutils.SanitizeForLog(req.Name))
 
 	// Update the agent
-	updatedAgent, err := h.service.UpdateAgent(ctx, agent, req.Avatar)
+	updatedAgent, err := h.service.UpdateAgent(ctx, agent, req.Avatar, req.ExpectedRevision)
 	if err != nil {
 		logger.ErrorWithFields(ctx, err, map[string]interface{}{
 			"agent_id": id,
@@ -964,6 +1214,8 @@ func (h *CustomAgentHandler) saveAgentUpdate(c *gin.Context, id string, req Upda
 		switch err {
 		case service.ErrAgentNotFound:
 			c.Error(errors.NewNotFoundError("Agent not found"))
+		case service.ErrAgentConflict:
+			_ = c.Error(errors.NewConflictError("Agent changed; reload before saving"))
 		case service.ErrCannotModifyBuiltin:
 			c.Error(errors.NewForbiddenError("Cannot modify built-in agent"))
 		case service.ErrAgentNameRequired:
@@ -982,8 +1234,9 @@ func (h *CustomAgentHandler) saveAgentUpdate(c *gin.Context, id string, req Upda
 
 	logger.Infof(ctx, "Custom agent updated successfully, ID: %s", secutils.SanitizeForLog(id))
 	resp := gin.H{
-		"success": true,
-		"data":    service.AgentCollaborationView(ctx, updatedAgent),
+		"success":  true,
+		"data":     service.AgentCollaborationView(ctx, updatedAgent),
+		"revision": agentRevision(updatedAgent),
 	}
 	if toolWarnings != nil {
 		resp["allowed_tools_warnings"] = toolWarnings

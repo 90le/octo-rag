@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -25,6 +26,43 @@ func TestTeamIssueAdmissionCodes(t *testing.T) {
 		require.Equal(t, code, publicRunError(&Run{State: "failed", Failure: issueCode(err), Result: Result{Error: ErrModelBudget.Error()}}))
 	}
 	require.Equal(t, "budget_exhausted", issueCode(wrappedTeamLimit("private diagnostic")))
+}
+
+func TestPolicyIssueSourceIsBoundedToResolverOrigins(t *testing.T) {
+	for _, tc := range []struct {
+		raw, code, want string
+	}{
+		{types.PolicySourceDeployment, "budget_exhausted", types.PolicySourceDeployment},
+		{types.PolicySourceAgent + "+" + types.PolicySourceTurn, "model_token_budget", types.PolicySourceAgent + "+" + types.PolicySourceTurn},
+		{types.PolicySourceLegacyAuto, "deadline", types.PolicySourceLegacyAuto},
+		// Team seat/capacity exhaustion is not a deadline and must never
+		// inherit the timeout policy provenance.
+		{types.PolicySourceLegacyAuto, "task_budget", ""},
+		{"user:secret", "budget_exhausted", ""},
+		{types.PolicySourceAgent + "+private", "model_cost_bound", ""},
+		{types.PolicySourceAgent + "+" + types.PolicySourceAgent, "model_token_bound", ""},
+		{types.PolicySourceChannel + "+" + types.PolicySourceAgent + "+" + types.PolicySourceTurn + "+" + types.PolicySourceDeployment + "+" + types.PolicySourceSystemDefault, "budget_exhausted", ""},
+		{" ", "deadline", ""},
+	} {
+		g := &Group{
+			PlanRevision: 3,
+			ExecutionPolicy: &ExecutionPolicy{Sources: map[string]string{
+				types.CollaborationFieldModelCallLimit: tc.raw,
+				types.CollaborationFieldTokenLimit:     tc.raw,
+				types.CollaborationFieldCostLimit:      tc.raw,
+				types.CollaborationFieldTimeoutSeconds: tc.raw,
+			}},
+		}
+		g.noteIssue(tc.code, "member", "")
+		require.NotNil(t, g.FirstIssue)
+		require.Equal(t, tc.want, g.FirstIssue.PolicySource)
+		if tc.want == "" {
+			body, err := json.Marshal(g.StatusView())
+			require.NoError(t, err)
+			require.NotContains(t, string(body), "policy_source")
+			require.NotContains(t, string(body), "secret")
+		}
+	}
 }
 
 func TestTeamIssuePartialRetryAndSplitStatus(t *testing.T) {

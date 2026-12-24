@@ -10,27 +10,103 @@ import (
 )
 
 func octoAgentPolicy(channel *IMChannel, limits ...*types.CollaborationConfig) OctoTeamPolicy {
-	policy := OctoTeamPolicyFor(channel)
+	policy, _ := resolveOctoAgentPolicy(channel, limits...)
+	return policy
+}
+
+func resolveOctoAgentPolicy(
+	channel *IMChannel, limits ...*types.CollaborationConfig,
+) (OctoTeamPolicy, types.CollaborationPolicyResolution) {
+	channelPolicy := OctoTeamPolicyFor(channel)
+	policy := channelPolicy
+	if channelPolicy.Mode == types.CollaborationModeOff {
+		resolution, _ := types.ResolveCollaborationPolicy(types.CollaborationPolicyInput{
+			Surface: "im", Channel: channelPolicy.CollaborationConfig(),
+		})
+		return policy, resolution
+	}
+	var agent *types.CollaborationConfig
+	anyLegacy := false
+	currencyConflict := false
 	for _, cfg := range limits {
 		if cfg == nil {
 			continue
 		}
-		if cfg.Validate() != nil || cfg.Mode == types.CollaborationModeOff {
+		if err := cfg.Validate(); err != nil || cfg.Mode == types.CollaborationModeOff {
 			policy.Mode = types.CollaborationModeOff
+			resolution, _ := types.ResolveCollaborationPolicy(types.CollaborationPolicyInput{
+				Surface: "im", Channel: channelPolicy.CollaborationConfig(),
+				Agent: &types.CollaborationConfig{Mode: types.CollaborationModeOff},
+			})
+			return policy, resolution
 		}
-		if cfg.Mode == types.CollaborationModeRequired && policy.Mode != types.CollaborationModeOff {
-			policy.Mode = types.CollaborationModeRequired
+		if agent == nil {
+			agent = &types.CollaborationConfig{Mode: types.CollaborationModeAuto}
+		}
+		if cfg.Mode == types.CollaborationModeRequired {
+			agent.Mode = types.CollaborationModeRequired
 		}
 		if cfg.MaxConcurrency > 0 {
-			policy.MaxConcurrency = min(policy.MaxConcurrency, cfg.MaxConcurrency)
-		}
-		if cfg.TimeoutSeconds > 0 {
-			if policy.TimeoutSeconds == 0 || cfg.TimeoutSeconds < policy.TimeoutSeconds {
-				policy.TimeoutSeconds = cfg.TimeoutSeconds
+			if agent.MaxConcurrency == 0 || cfg.MaxConcurrency < agent.MaxConcurrency {
+				agent.MaxConcurrency = cfg.MaxConcurrency
 			}
 		}
+		timeout := cfg.TimeoutSeconds
+		if cfg.PolicyVersion < types.CollaborationPolicyVersion {
+			anyLegacy = true
+			if timeout == 0 {
+				timeout = types.CollaborationLegacyTimeoutSeconds
+			}
+		}
+		if timeout > 0 && (agent.TimeoutSeconds == 0 || timeout < agent.TimeoutSeconds) {
+			agent.TimeoutSeconds = timeout
+		}
+		if cfg.ModelCallLimit > 0 && (agent.ModelCallLimit == 0 || cfg.ModelCallLimit < agent.ModelCallLimit) {
+			agent.ModelCallLimit = cfg.ModelCallLimit
+		}
+		if cfg.TokenLimit > 0 && (agent.TokenLimit == 0 || cfg.TokenLimit < agent.TokenLimit) {
+			agent.TokenLimit = cfg.TokenLimit
+		}
+		if cfg.CostLimitMicros > 0 && (agent.CostLimitMicros == 0 || cfg.CostLimitMicros < agent.CostLimitMicros) {
+			if agent.CostLimitMicros > 0 && agent.CostCurrency != cfg.CostCurrency {
+				currencyConflict = true
+			}
+			agent.CostLimitMicros, agent.CostCurrency = cfg.CostLimitMicros, cfg.CostCurrency
+		} else if cfg.CostLimitMicros > 0 && cfg.CostCurrency != agent.CostCurrency {
+			currencyConflict = true
+		}
 	}
-	return policy
+	if currencyConflict {
+		policy.Mode = types.CollaborationModeOff
+		resolution, _ := types.ResolveCollaborationPolicy(types.CollaborationPolicyInput{
+			Surface: "im", Channel: channelPolicy.CollaborationConfig(),
+			Agent: &types.CollaborationConfig{Mode: types.CollaborationModeOff},
+		})
+		return policy, resolution
+	}
+	if agent != nil {
+		if anyLegacy {
+			agent.PolicyVersion = 0
+		} else {
+			agent.PolicyVersion = types.CollaborationPolicyVersion
+		}
+	}
+	resolution, err := types.ResolveCollaborationPolicy(types.CollaborationPolicyInput{
+		Surface: "im", Agent: agent, Channel: channelPolicy.CollaborationConfig(),
+	})
+	if err != nil {
+		policy.Mode = types.CollaborationModeOff
+		return policy, resolution
+	}
+	policy.Mode = resolution.View.Mode.Mode
+	policy.MaxConcurrency = int(resolution.View.MaxConcurrency.Value)
+	policy.TimeoutSeconds = int(resolution.View.TimeoutSeconds.Value)
+	policy.PolicySources = map[string]string{
+		types.CollaborationFieldMode:           resolution.View.Mode.Source,
+		types.CollaborationFieldMaxConcurrency: resolution.View.MaxConcurrency.Source,
+		types.CollaborationFieldTimeoutSeconds: resolution.View.TimeoutSeconds.Source,
+	}
+	return policy, resolution
 }
 
 // octoCollaborationPlan is called after transport authentication, membership
@@ -44,7 +120,10 @@ func octoCollaborationPlan(channel *IMChannel, msg *IncomingMessage, agent *type
 		(channel.AgentID != "" && channel.AgentID != agent.ID) {
 		return nil, ""
 	}
-	policy := octoAgentPolicy(channel, agent.Config.Collaboration)
+	policy, resolution := resolveOctoAgentPolicy(channel, agent.Config.Collaboration)
+	if resolution.Config == nil {
+		return nil, ""
+	}
 	preset := agent.Config.Collaboration
 	disabled := policy.Mode == types.CollaborationModeOff
 	// Ignore synthetic prompts for file-only messages and quoted attachments.
@@ -83,8 +162,21 @@ func octoCollaborationPlan(channel *IMChannel, msg *IncomingMessage, agent *type
 	if preset.Validate() != nil {
 		return nil, unavailable
 	}
+	effective := resolution.Config.Clone()
+	sources := clonePolicySources(policy.PolicySources)
+	if sources == nil {
+		sources = map[string]string{}
+	}
 	cfg := &types.CollaborationConfig{
-		Mode: types.CollaborationModeRequired, MaxConcurrency: policy.MaxConcurrency, TimeoutSeconds: policy.TimeoutSeconds,
+		Mode: types.CollaborationModeRequired, MaxConcurrency: policy.MaxConcurrency,
+		TimeoutSeconds: policy.TimeoutSeconds, PolicySources: sources,
+		ModelCallLimit: effective.ModelCallLimit, TokenLimit: effective.TokenLimit,
+		CostLimitMicros: effective.CostLimitMicros, CostCurrency: effective.CostCurrency,
+		PolicyVersion: effective.PolicyVersion, PolicyExplicit: effective.PolicyExplicit,
+		PolicyOrigin: effective.PolicyOrigin,
+	}
+	for field, source := range effective.PolicySources {
+		cfg.PolicySources[field] = source
 	}
 	if automaticRoster && (preset == nil || len(preset.Members) == 0) {
 		// An automatic team with no saved roles lets the model
@@ -125,6 +217,17 @@ func octoCollaborationPlan(channel *IMChannel, msg *IncomingMessage, agent *type
 		return nil, intent.notice("附件超出本次协作的读取范围，本次由主智能体单独回答。")
 	}
 	return cfg, ""
+}
+
+func clonePolicySources(source map[string]string) map[string]string {
+	if len(source) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(source))
+	for key, value := range source {
+		out[key] = value
+	}
+	return out
 }
 
 type octoTeamIntent struct {
