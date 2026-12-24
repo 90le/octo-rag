@@ -299,6 +299,10 @@ func TestRelayBatchWaitChoices(t *testing.T) {
 				require.Equal(t, "stop", notSent.Control)
 				require.Equal(t, "stop", seen.Phase)
 				require.Error(t, f.checkRelayContinuation(ctx))
+				flow.a.finishNoReply(ctx, f.msg)
+				err = f.checkRelayContinuation(ctx)
+				require.ErrorAs(t, err, &notSent)
+				require.Equal(t, "stop", notSent.Control)
 			case "先答":
 				require.NoError(t, err)
 				require.True(t, done)
@@ -306,6 +310,9 @@ func TestRelayBatchWaitChoices(t *testing.T) {
 				require.Equal(t, 1, seen.Received)
 				require.Equal(t, "summarize", seen.Phase)
 				require.Error(t, f.checkRelayContinuation(ctx))
+				var notSent *oi.RelayNotSentError
+				require.ErrorAs(t, f.checkRelayContinuation(ctx), &notSent)
+				require.Equal(t, "answer", notSent.Control)
 				_, _, err = wait(ctx, 7, 2, true)
 				require.Error(t, err)
 			case "继续":

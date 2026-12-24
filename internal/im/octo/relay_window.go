@@ -103,6 +103,16 @@ func (f *relayChannel) relayWaitError(ctx context.Context, err error) error {
 	return err
 }
 
+func (f *relayChannel) relayPreSendError(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	if stopErr := f.terminalRelayStop(ctx); stopErr != nil {
+		return stopErr
+	}
+	return relayPreSendError(ctx, err)
+}
+
 // checkRelayAskControl runs before every external question. Stop is terminal;
 // early-answer/closed windows may still deliver their recorded gap or result,
 // but must never dispatch another question.
@@ -514,7 +524,7 @@ func (f *relayChannel) checkRelayContinuation(ctx context.Context) error {
 	var row Inbox
 	var source im.IncomingMessage
 	if f.source.inboxQuery(ctx, f.original).Select("input", "state").Take(&row).Error != nil || row.State != "processing" || json.Unmarshal([]byte(row.Input), &source) != nil || source.MessageID != f.original || !f.source.sameTeamConversation(&source, f.msg) {
-		return oi.ErrRelayDenied
+		return f.relayWaitError(ctx, oi.ErrRelayDenied)
 	}
 	raw := source.Extra[relayWindowKey]
 	if raw == "" {
@@ -522,6 +532,12 @@ func (f *relayChannel) checkRelayContinuation(ctx context.Context) error {
 	}
 	w, ok := readRelayWindow(raw)
 	if !ok || w.Choice == "answer" || w.Choice == "stop" || (f.in.WaitOwner != "" && w.Owner != f.in.WaitOwner) {
+		if stopErr := f.terminalRelayStop(ctx); stopErr != nil {
+			return stopErr
+		}
+		if ok && w.Choice == "answer" {
+			return oi.NewRelayNotSent("answer")
+		}
 		return oi.ErrRelayDenied
 	}
 	// Legacy receipts retain the old soft cutoff. Confirmed-send tasks keep
@@ -538,10 +554,10 @@ type waitingBatchChannel struct{ *relayChannel }
 
 func (f waitingBatchChannel) AskRelayProduct(ctx context.Context, t oi.RelayTarget, child, key, text string) (string, error) {
 	if err := f.checkRelayAskControl(ctx); err != nil {
-		return "", err
+		return "", f.relayPreSendError(ctx, err)
 	}
 	if err := f.checkRelayContinuation(ctx); err != nil {
-		return "", err
+		return "", f.relayPreSendError(ctx, err)
 	}
 	return f.relayChannel.AskRelayProduct(ctx, t, child, key, text)
 }

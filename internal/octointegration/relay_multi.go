@@ -262,8 +262,7 @@ func (b *RelayBatch) Run(ctx context.Context, w collaboration.Work) (collaborati
 		return empty, ErrRelayDenied
 	}
 	if err := b.verify(ctx); err != nil {
-		var notSent *RelayNotSentError
-		if errors.As(err, &notSent) && notSent.StoppedBeforeDispatch() {
+		if relayStoppedBeforeDispatch(err) {
 			return empty, errors.Join(collaboration.ErrStoppedBeforeDispatch, err)
 		}
 		return empty, ErrRelayDenied
@@ -290,8 +289,7 @@ func (b *RelayBatch) Run(ctx context.Context, w collaboration.Work) (collaborati
 			b.mu.Unlock()
 		} else if err := b.execute(ctx, i-1); err != nil {
 			if errors.Is(err, ErrRelayNotSent) {
-				var notSent *RelayNotSentError
-				if errors.As(err, &notSent) && notSent.StoppedBeforeDispatch() {
+				if relayStoppedBeforeDispatch(err) {
 					return empty, errors.Join(collaboration.ErrStoppedBeforeDispatch, err)
 				}
 				return empty, err

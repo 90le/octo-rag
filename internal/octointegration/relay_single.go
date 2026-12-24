@@ -70,6 +70,11 @@ func (e *RelayNotSentError) StoppedBeforeDispatch() bool {
 	return e.Control == "stop" || e.Control == "answer" || errors.Is(e.Cause, context.Canceled)
 }
 
+func relayStoppedBeforeDispatch(err error) bool {
+	var notSent *RelayNotSentError
+	return errors.As(err, &notSent) && notSent.StoppedBeforeDispatch()
+}
+
 // NewRelayNotSent builds the typed pre-send outcome for an explicit stop or
 // early-answer control. Unknown control names fail closed.
 func NewRelayNotSent(control string) error {

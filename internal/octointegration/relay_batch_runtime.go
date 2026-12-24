@@ -299,6 +299,7 @@ func (s *RelayStore) RunRelayBatchWithWaitPolicy(ctx context.Context, o RelayOri
 	}
 	monitor, halt := context.WithCancel(ctx)
 	stopped := make(chan struct{})
+	stopping := false
 	go func() {
 		defer close(stopped)
 		record.watch(monitor, s.db, cancel)
@@ -306,6 +307,20 @@ func (s *RelayStore) RunRelayBatchWithWaitPolicy(ctx context.Context, o RelayOri
 	defer func() {
 		halt()
 		<-stopped
+		if !stopping && relayStoppedBeforeDispatch(err) {
+			stopCollection()
+			final, done := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			e := rt.CancelChannel(final, local, nil)
+			if e == nil {
+				e = rt.DrainLocal(final, local)
+			}
+			done()
+			if e != nil && !errors.Is(e, collaboration.ErrClosed) {
+				state, err = "unknown", e
+				return
+			}
+			state = "cancelled"
+		}
 		if state == "" {
 			var notSent *RelayNotSentError
 			switch {
@@ -349,7 +364,6 @@ func (s *RelayStore) RunRelayBatchWithWaitPolicy(ctx context.Context, o RelayOri
 	var states map[string]string
 	var selected map[string]string
 	var complete bool
-	stopping := false
 	stopAt := time.Time{}
 	stopGrace := min(2*time.Second, max(500*time.Millisecond, 4*rt.Poll))
 	var stopCtx context.Context
@@ -403,8 +417,7 @@ func (s *RelayStore) RunRelayBatchWithWaitPolicy(ctx context.Context, o RelayOri
 			}
 			mask, finish, e := wait(ctx, ready, len(batch.jobs), complete)
 			if e != nil {
-				var notSent *RelayNotSentError
-				if errors.As(e, &notSent) && notSent.StoppedBeforeDispatch() {
+				if relayStoppedBeforeDispatch(e) {
 					stopping = true
 					stopAt = time.Now().Add(stopGrace)
 					keepCtx, keepCancel := context.WithTimeout(context.WithoutCancel(ctx), stopGrace+5*time.Second)

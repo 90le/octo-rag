@@ -2,6 +2,7 @@ package octo
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"time"
@@ -59,14 +60,11 @@ func (f *relayChannel) LoadRelayInput(ctx context.Context, tenant uint64, o oi.R
 		return oi.RelayRouteInput{}, oi.ErrRelayDenied
 	}
 	if f.in.Recheck(ctx) != nil {
-		return oi.RelayRouteInput{}, oi.ErrRelayDenied
+		return oi.RelayRouteInput{}, f.relayWaitError(ctx, oi.ErrRelayDenied)
 	}
 	in, err := f.load(ctx)
 	if err != nil {
-		if stopErr := f.terminalRelayStop(ctx); stopErr != nil {
-			return oi.RelayRouteInput{}, stopErr
-		}
-		return oi.RelayRouteInput{}, err
+		return oi.RelayRouteInput{}, f.relayWaitError(ctx, err)
 	}
 	in.FollowupTurnID = f.followup
 	in.FollowupGeneration = f.previousGeneration
@@ -283,27 +281,32 @@ func (f *relayChannel) prepareExpertQuestion(ctx context.Context, t oi.RelayTarg
 
 func (f *relayChannel) AskRelayProduct(ctx context.Context, t oi.RelayTarget, child, key, text string) (string, error) {
 	if err := f.checkRelayAskControl(ctx); err != nil {
-		return "", relayPreSendError(ctx, err)
+		return "", f.relayPreSendError(ctx, err)
 	}
 	if err := f.CheckRelayText(ctx, t, f.origin, f.original, "question", text); err != nil {
-		return "", relayPreSendError(ctx, err)
+		return "", f.relayPreSendError(ctx, err)
 	}
 	n, err := f.native(ctx, t)
 	if err != nil {
-		return "", relayPreSendError(ctx, err)
+		return "", f.relayPreSendError(ctx, err)
 	}
 	if f.previousQuestion != "" && child == f.history.SubareaID {
-		return "", relayPreSendError(ctx, oi.ErrRelayDenied)
+		return "", f.relayPreSendError(ctx, oi.ErrRelayDenied)
 	}
 	prompt, err := f.prepareExpertQuestion(ctx, t, text)
 	if err != nil {
-		return "", relayPreSendError(ctx, err)
+		return "", f.relayPreSendError(ctx, err)
 	}
 	// A replay of a previously confirmed receipt is not a new success.
 	n.onQuestionConfirmed = func() error {
 		return (relayHealth{f.claims, t, f.healthOwner}).record(ctx, time.Now(), nil)
 	}
 	id, err := n.AskRelayProduct(ctx, t, child, key, prompt)
+	if err != nil && errors.Is(err, oi.ErrRelayNotSent) {
+		if stopErr := f.terminalRelayStop(ctx); stopErr != nil {
+			return "", stopErr
+		}
+	}
 	return id, f.noteRelayFailure(ctx, t, err)
 }
 
