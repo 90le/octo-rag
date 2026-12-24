@@ -71,7 +71,7 @@ func (f *relayChannel) checkRelayStopControl(ctx context.Context) error {
 		return err
 	}
 	f.finishRelayStopNoReply(ctx)
-	return context.Canceled
+	return oi.NewRelayNotSent("stop")
 }
 
 func (f *relayChannel) finishRelayStopNoReply(ctx context.Context) {
@@ -413,7 +413,7 @@ func (f *relayChannel) relayWaitState(ctx context.Context, initial relayWindow, 
 	}
 	if phase == "stop" {
 		f.source.finishNoReply(ctx, f.msg)
-		return false, context.Canceled
+		return false, oi.NewRelayNotSent("stop")
 	}
 	return early, nil
 }
@@ -489,7 +489,7 @@ func (f *relayChannel) batchWait(initial relayWindow) oi.RelayBatchWait {
 		}
 		if phase == "stop" {
 			f.source.finishNoReply(ctx, f.msg)
-			return 0, false, context.Canceled
+			return 0, false, oi.NewRelayNotSent("stop")
 		}
 		return w.Ready, w.Closed, nil
 	}

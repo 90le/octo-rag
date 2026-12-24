@@ -293,6 +293,10 @@ func TestRelayBatchWaitChoices(t *testing.T) {
 			switch command {
 			case "停止":
 				require.ErrorIs(t, err, context.Canceled)
+				require.ErrorIs(t, err, oi.ErrRelayNotSent)
+				var notSent *oi.RelayNotSentError
+				require.ErrorAs(t, err, &notSent)
+				require.Equal(t, "stop", notSent.Control)
 				require.Equal(t, "stop", seen.Phase)
 				require.Error(t, f.checkRelayContinuation(ctx))
 			case "先答":

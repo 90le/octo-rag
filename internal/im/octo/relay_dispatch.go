@@ -519,7 +519,12 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		return true, e
 	}
 	if durable {
-		return true, a.productExecutor.runSingle(ctx, f, hard)
+		err = a.productExecutor.runSingle(ctx, f, hard)
+		var notSent *oi.RelayNotSentError
+		if errors.As(err, &notSent) && notSent.Control == "stop" {
+			return true, nil
+		}
+		return true, err
 	}
 	err = f.single(ctx, s, hard, waitDuration)
 	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {

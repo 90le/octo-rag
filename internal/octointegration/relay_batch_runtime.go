@@ -349,12 +349,25 @@ func (s *RelayStore) RunRelayBatchWithWaitPolicy(ctx context.Context, o RelayOri
 	var states map[string]string
 	var selected map[string]string
 	var complete bool
+	stopping := false
 	requests := batch.requests()
 	for {
 		rt.TickLocal(ctx, local)
 		g, e := rt.Store.Read(ctx, local)
 		if e != nil {
 			return "", e
+		}
+		if stopping {
+			if relayGroupSettled(g) {
+				state = "cancelled"
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-ticker.C:
+			}
+			continue
 		}
 		if g.Revision != revision {
 			revision = g.Revision
@@ -375,6 +388,11 @@ func (s *RelayStore) RunRelayBatchWithWaitPolicy(ctx context.Context, o RelayOri
 			}
 			mask, finish, e := wait(ctx, ready, len(batch.jobs), complete)
 			if e != nil {
+				var notSent *RelayNotSentError
+				if errors.As(e, &notSent) && notSent.StoppedBeforeDispatch() {
+					stopping = true
+					continue
+				}
 				if errors.Is(e, context.Canceled) {
 					stopParent()
 				}
@@ -402,6 +420,9 @@ func (s *RelayStore) RunRelayBatchWithWaitPolicy(ctx context.Context, o RelayOri
 	}
 	halt()
 	<-stopped
+	if stopping {
+		return state, nil
+	}
 	if err = relayChanged(record.live(ctx, s.db).UpdateColumn("state", "sending")); err != nil {
 		return "", err
 	}
@@ -420,4 +441,19 @@ func (s *RelayStore) RunRelayBatchWithWaitPolicy(ctx context.Context, o RelayOri
 		}
 	}
 	return state, err
+}
+
+func relayGroupSettled(g *collaboration.Group) bool {
+	tasks := g.StatusView().Tasks
+	if len(tasks) == 0 {
+		return false
+	}
+	for _, task := range tasks {
+		switch task.Status {
+		case "succeeded", "failed", "cancelled", "timed_out", "interrupted", "taken_over":
+		default:
+			return false
+		}
+	}
+	return true
 }

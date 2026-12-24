@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -699,14 +700,38 @@ func TestRelayLeadBatchPreflightControlBarrier(t *testing.T) {
 			require.Zero(t, unknown)
 			require.EqualValues(t, 2, audits)
 
-			var record collaboration.Record
-			require.NoError(t, f.a.db.Order("updated_at DESC").Take(&record).Error)
-			var group collaboration.Group
-			require.NoError(t, json.Unmarshal([]byte(record.Data), &group))
-			for _, task := range group.StatusView().Tasks {
-				if strings.HasPrefix(task.Name, "relay_product_") {
-					require.Equal(t, "cancelled", task.Status)
+			deadline := time.Now().Add(5 * time.Second)
+			last := ""
+			for {
+				var record collaboration.Record
+				require.NoError(t, f.a.db.Order("updated_at DESC").Take(&record).Error)
+				var group collaboration.Group
+				require.NoError(t, json.Unmarshal([]byte(record.Data), &group))
+				paths := map[string]string{}
+				products := 0
+				for _, task := range group.StatusView().Tasks {
+					if strings.HasPrefix(task.Name, "relay_product_") {
+						products++
+						paths[task.Name] = task.Status + "/" + task.Error
+					}
 				}
+				last = fmt.Sprintf("%v", paths)
+				if products > 0 {
+					allCancelled := true
+					for _, status := range paths {
+						if !strings.HasPrefix(status, "cancelled/") {
+							allCancelled = false
+							break
+						}
+					}
+					if allCancelled {
+						break
+					}
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("product tasks did not stop: %s", last)
+				}
+				time.Sleep(20 * time.Millisecond)
 			}
 		})
 	}

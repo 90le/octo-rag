@@ -67,7 +67,7 @@ func (e *RelayNotSentError) Unwrap() error { return e.Cause }
 // StoppedBeforeDispatch lets collaboration mark an explicit user stop or
 // early answer as stopped without coupling the scheduler to relay internals.
 func (e *RelayNotSentError) StoppedBeforeDispatch() bool {
-	return e.Control == "stop" || e.Control == "answer"
+	return e.Control == "stop" || e.Control == "answer" || errors.Is(e.Cause, context.Canceled)
 }
 
 // NewRelayNotSent builds the typed pre-send outcome for an explicit stop or
