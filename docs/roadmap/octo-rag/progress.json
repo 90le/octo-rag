@@ -1909,8 +1909,14 @@
       }
     },
     "T0613": {
-      "status": "pending",
-      "next_action": "按 continuous-collaboration.md 核对智能体设置。显示主子有效策略、来源和存量差异，核验保存与实际执行。A01、A02"
+      "status": "completed",
+      "pr": 861,
+      "commit": "390f9fb180c6c28679ff1ef92e41f3aa72087476",
+      "evidence": {
+        "source": "A01/A02：智能体、Octo IM 渠道与运行时共用 types.ResolveCollaborationPolicy，按系统默认、部署/组织上限、渠道、智能体和本轮层逐字段取更严格正值，显式 0 表示不限，返回生效值、来源、覆盖项、requires_review、differences 与主子继承/权限求交标记。v1.4 新策略默认不限累计模型调用、Token、费用和内部成员执行时长；未配置渠道使用新默认，旧配置缺失版本或时限继续按旧版 600 秒解释，旧 Web 并发 3/600 在物化与确认时保留，不静默放宽。旧客户端省略额度字段保留原值，只有 v1.4 显式提交字段才可清零；task_budget 只归因自身，不误映射为 timeout_seconds 或 legacy_auto。智能体与渠道读取/预览复用同一解析，预览不写库、不调用模型，保存与预览共用字段合并并在锁内按 expected_revision 原子 CAS，冲突返回 409 并保留草稿；保存后回读有效策略核对一致才提示成功，updated_at 以 UTC 微秒精度往返作为 revision。组织限制覆盖并显示来源，子任务继承主策略、共享额度且权限继续求交；无数据库迁移。",
+        "automation": "PR #861 最终候选 4bb64c0b3e5a6a7128a27d734abf79ead6abc046 的 11 项 CI 全绿：App 的 Format, vet, test, and build（run 51653619338 / job 159665598346）；Frontend 的 Test, type-check, and build（run 51653619359 / job 159665459358）与 Docker multi-stage image（run 51653619359 / job 159665458963）；Go Lint 的 detect lint modules（run 51653619432 / job 159665459459）与 golangci-lint (.)（run 51653619432 / job 159665610279）；Octo IM adapter 的 adapter（run 51653619403 / job 159665585271）；Docs check（run 51653619555 / job 159665459678）；Octo identity guard（run 51653619415 / job 159665458634）；Octo scope isolation 的 scopes（run 51653619358 / job 159665460160）；Sandbox isolation 的 corpus（run 51653619321 / job 159665590505）与 isolation（run 51653619321 / job 159665590092）。独立复审 P0/P1/P2=0。覆盖 A01/A02 旧 Web 3/600 与未配置渠道默认语义、统一解析/来源/差异、主子继承、保存保留额度、智能体/渠道锁内原子 CAS 409、预览=保存合并、组织限制覆盖、task_budget 归因、回读核对成功提示、PostgreSQL 微秒 revision 精度及六语界面测试。",
+        "isolated": "Linux CI 的 App、Frontend、Octo IM adapter 与相关守卫以临时 SQLite、合成 PostgreSQL 测试库、HTTP 测试桩与前端组件测试回放：TestEffectiveCollaborationPolicyDefaultsAndLegacy、TestEffectiveCollaborationPolicyTakeStrictestAndPreserveSources、TestEffectiveCollaborationWebDeploymentCapAndCurrencyConflict、TestEffectiveCollaborationDeadlineIsDisplayOnly、TestPolicyIssueSourceIsBoundedToResolverOrigins、TestAgentCollaborationPolicySQLiteSaveReadback、TestAgentUpdateExpectedRevisionSQLiteCAS、TestAgentUpdateConcurrentSameRevisionOnlyOneWins、TestCustomAgentRepositoryUpdateAgentCAS、TestCustomAgentRepositoryUpdateAgentConcurrentCAS、TestCustomAgentCASPostgresUTCMicrosecondRoundTrip、TestCollaborationEffectivePolicyHTTP、TestCollaborationAgentSettingsHTTP、TestCollaborationAgentUpdateMapsRepositoryConflict、TestCollaborationAgentPreviewMatchesSaveMergeFieldByField、TestCollaborationChannelPreviewMatchesSaveReadback、TestLegacyWebAgentConcurrencyConfirmPreservesThree、TestOctoTeamChannelEditorRoundTrip、TestNonOctoChannelUpdateCAS、TestNonOctoIMChannelUpdateUsesRevisionCAS。前端 EffectivePolicySummary.test.ts、collaborationPolicy.test.ts、octoChannelTeam.test.ts、AgentTeamSettings.test.ts 与六语键检查覆盖来源/覆盖/差异、0=不限、预览与回读、409 与成功提示顺序。未做真实浏览器、真实 Octo IM 渠道或生产环境验证，不表示 T0596 已完成；真实浏览器与真实渠道为未验边界。"
+      }
     },
     "T0614": {
       "status": "pending",
