@@ -2,6 +2,7 @@ package im
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -376,8 +377,20 @@ func TestOctoCollaborationGroupControlsAndFollowup(t *testing.T) {
 
 func (f *bridgeFixture) setPolicy(t *testing.T, settings string) {
 	t.Helper()
-	raw := `{"account_id":"account","bot_uid":"bot","collaboration":` + settings + "}"
-	require.NoError(t, f.service.db.Exec("UPDATE im_channels SET credentials = ? WHERE id = 'channel'", []byte(raw)).Error)
+	var overrides map[string]any
+	require.NoError(t, json.Unmarshal([]byte(settings), &overrides))
+	policy := map[string]any{
+		"policy_version": 1, "mode": types.CollaborationModeAuto,
+		"max_concurrency": types.MaxCollaborationConcurrency, "timeout_seconds": 0,
+	}
+	for key, value := range overrides {
+		policy[key] = value
+	}
+	raw, err := json.Marshal(map[string]any{
+		"account_id": "account", "bot_uid": "bot", "collaboration": policy,
+	})
+	require.NoError(t, err)
+	require.NoError(t, f.service.db.Exec("UPDATE im_channels SET credentials = ? WHERE id = 'channel'", raw).Error)
 }
 
 func TestOctoCollaborationStopAndScopeRevocation(t *testing.T) {
