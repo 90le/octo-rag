@@ -373,6 +373,7 @@ export default {
       modelUnavailable: "決策模型暫時無法使用，未進行轉詢。",
       noIdentity: "無法核驗身分時不會轉詢，請選擇可核驗的角色。",
       original: "原問題",
+      assignmentValid: '模擬諮詢參數驗證通過。實際轉詢時仍會核對本輪授權與目標。',
       proposed: "擬轉達的問題",
       ruleOnly: "只檢查產品規則",
       simulationMode: "模擬方式",

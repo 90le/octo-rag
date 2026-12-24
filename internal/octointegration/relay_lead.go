@@ -215,6 +215,24 @@ func leadDisclosureKey(text string) string {
 	}, norm.NFKC.String(text))
 }
 
+// LeadToolAssignment is the external wire shape. Internal template IDs
+// are not part of this contract. Prepare has no network or storage access.
+type LeadToolAssignment struct {
+	Ref           string `json:"ref"`
+	Question      string `json:"question"`
+	Intent        string `json:"intent"`
+	ContinueTopic bool   `json:"continue_topic"`
+}
+
+// Prepare checks the external reference format and the scope of the question.
+// The caller must still resolve the reference against the current turn.
+func (a LeadToolAssignment) Prepare(original, authorization string) (string, bool) {
+	if strings.TrimSpace(a.Ref) == "" || strings.HasPrefix(a.Ref, "internal:") || (a.Intent == RelayRequest && a.ContinueTopic) {
+		return "", false
+	}
+	return AuthorizeLeadRelay(original, a.Question, a.Intent, authorization)
+}
+
 type leadRelayAssignment struct {
 	target             RelayTarget
 	original, question string

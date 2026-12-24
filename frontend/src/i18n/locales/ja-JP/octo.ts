@@ -373,6 +373,7 @@ export default {
       modelUnavailable: "判断用モデルを利用できないため、依頼は送信されていません。",
       noIdentity: "本人確認ができない場合は送信しません。確認済みの役割を選択してください。",
       original: "元の質問",
+      assignmentValid: '相談の模擬パラメータを検証しました。実際の依頼時に宛先と権限を再確認します。',
       proposed: "送信予定の質問",
       ruleOnly: "製品ルールのみ確認",
       simulationMode: "シミュレーション方法",

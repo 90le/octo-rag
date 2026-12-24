@@ -114,6 +114,7 @@ export interface RelaySimulation {
   reason?: string
   action?: 'local' | 'delegate' | 'clarify' | 'compare' | 'refuse' | 'local_first'
   proposed_question?: string
+  assignment_valid?: boolean
   revision: number
   dry_run: true
   sent: false

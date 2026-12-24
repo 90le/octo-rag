@@ -21,6 +21,7 @@ type nativeLeadProbe struct {
 	*teamModel
 	steps, dispatches atomic.Int32
 	mixed             bool
+	correctRoute      bool
 	receipt           string
 	original          string
 	worker            atomic.Bool
@@ -38,6 +39,9 @@ func (a *nativeLeadAdapter) RunProductRelay(ctx context.Context, in im.ProductRe
 		return false, nil
 	}
 	wantStep := int32(1)
+	if a.probe.correctRoute {
+		wantStep = 3
+	}
 	if a.probe.mixed {
 		wantStep = 2
 	}
@@ -102,7 +106,37 @@ func (m *nativeLeadProbe) ChatStream(ctx context.Context, msgs []chat.Message, o
 		out <- r
 		return out, nil
 	}
-	switch m.steps.Add(1) {
+	step := m.steps.Add(1)
+	if m.correctRoute {
+		if step <= 3 {
+			args := `{"action":"list"}`
+			if step > 1 {
+				seen := false
+				for _, msg := range msgs {
+					if msg.Role != "tool" {
+						continue
+					}
+					if step == 2 && strings.Contains(msg.Content, "external_members") && strings.Contains(msg.Content, "current-ref") {
+						seen = true
+						args = `{"action":"assign","assignments":[{"ref":"internal:greet","agent_id":"current-ref","question":"维度有哪些？能举例吗？"}]}`
+					}
+					if step == 3 && strings.Contains(msg.Content, "wrong_route") && strings.Contains(msg.Content, "external_members") {
+						seen = true
+						args = `{"action":"assign","assignments":[{"ref":"current-ref","intent":"consult","question":"维度有哪些？能举例吗？"}]}`
+					}
+				}
+				if !seen {
+					return nil, oi.ErrRelayDenied
+				}
+			}
+			r.Content, r.FinishReason = "", "tool_calls"
+			r.ToolCalls = []types.LLMToolCall{{ID: fmt.Sprintf("route-%d", step), Type: "function", Function: types.FunctionCall{Name: "delegate_agent", Arguments: args}}}
+			out <- r
+			return out, nil
+		}
+		step -= 2
+	}
+	switch step {
 	case 1:
 		for _, tool := range opts.Tools {
 			if tool.Function.Name == "delegate_agent" && strings.Contains(tool.Function.Description, "current-ref") {
@@ -163,11 +197,21 @@ func TestRelayLeadRejectsInventedCompletion(t *testing.T) {
 }
 
 func TestRelayLeadNativeAgentLoop(t *testing.T) {
-	m := &nativeLeadProbe{teamModel: &teamModel{}}
+	t.Run("direct", func(t *testing.T) { checkNativeLead(t, false) })
+	t.Run("list_wrong_route_correct", func(t *testing.T) { checkNativeLead(t, true) })
+}
+
+func checkNativeLead(t *testing.T, correct bool) {
+	t.Helper()
+	m := &nativeLeadProbe{teamModel: &teamModel{}, correctRoute: correct}
 	b := newTeamBot(t, teamScenario{mode: "auto", chatOverride: m, leadProbe: m})
 	b.input("102", "user", "维度有哪些？能举例吗？", true)
 	b.await("entry delivery", func() bool { _, done := b.finished.Load("octo:bot:102"); return done })
-	require.EqualValues(t, 2, m.steps.Load())
+	want := 2
+	if correct {
+		want = 4
+	}
+	require.EqualValues(t, want, m.steps.Load())
 	require.EqualValues(t, 1, m.dispatches.Load())
 	var answers []string
 	for _, frame := range b.platform.snapshot() {
