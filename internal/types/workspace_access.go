@@ -8,6 +8,7 @@ type IMWorkspaceIdentity struct {
 	TenantID                                                                       uint64
 	SessionID, AgentID, Subject, ConnectionID, MappingID, AccountID, BotGeneration string
 	ConversationID, ConversationKind, SubchannelID, ScopeID, Revision              string
+	StableIdentity                                                                 string
 	Delivery                                                                       bool
 }
 type imWorkspaceIdentityKey struct{}

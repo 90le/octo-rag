@@ -250,6 +250,10 @@ type Result struct {
 	Suspended        bool                   `json:"suspended,omitempty"`
 	Usage            *Usage                 `json:"usage,omitempty"`
 	ModelID          string                 `json:"model_id,omitempty"`
+	// SourceProof binds every model-visible result field to server-observed
+	// sources. It is carried in the durable delivery envelope but never
+	// rendered as model text.
+	SourceProof *types.ResultSourceProof `json:"source_proof,omitempty"`
 }
 
 // Event is an ordered, run-correlated mailbox message.
@@ -259,6 +263,9 @@ type Event struct {
 	RunID    string `json:"run_id,omitempty"`
 	Kind     string `json:"kind"`
 	Content  string `json:"content"`
+	// SourceProof binds model-authored mailbox content (message/followup) to
+	// its live sources. It is durable context, never rendered to the model.
+	SourceProof *types.ResultSourceProof `json:"source_proof,omitempty"`
 }
 
 // Store persists collaboration aggregates using optimistic concurrency.
@@ -570,8 +577,17 @@ func publish(g *Group, m *Member, r *Run) {
 	if r.CancelRequested || !r.Result.CanDeliverArtifacts(r.State) {
 		payload.Result.Artifacts = nil
 	}
+	if payload.Result.SourceProof == nil && !resultHasReplayableContent(payload.Result) {
+		payload.Result.SourceProof = &types.ResultSourceProof{
+			Version: types.ResultSourceProofVersion, Complete: true,
+			Authority: types.SourceProofAuthorityRuntime,
+		}
+	}
+	SealResultSourceProof(&payload.Result, r.State, payload.SessionID)
 	data, _ := json.Marshal(payload)
-	g.Events = append(g.Events, Event{g.NextSequence, m.Name, r.ID, r.State, string(data)})
+	g.Events = append(g.Events, Event{
+		Sequence: g.NextSequence, From: m.Name, RunID: r.ID, Kind: r.State, Content: string(data),
+	})
 }
 
 func reserveInput(g *Group, n int) error {

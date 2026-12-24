@@ -14,8 +14,16 @@ var ErrAgentNoProgress = errors.New("no progress on the current goal; review com
 type ChannelCollaboration struct {
 	TenantID                                        uint64
 	Platform, ChannelID, SenderID, ChatID, ThreadID string
-	ScopeID, AccountID, SessionID                   string
-	Reauthorize                                     func(context.Context) error
+	// SubareaID is the canonical room identity used by new collaboration
+	// checkpoints. ThreadID stays as the transport-native field for legacy
+	// read-only lookup compatibility.
+	SubareaID                     string
+	ScopeID, AccountID, SessionID string
+	Reauthorize                   func(context.Context) error
+	// ValidateResumeSources verifies durable wait provenance against the
+	// caller's live KB permissions, explicit document/tag scope and current
+	// published chunk versions. It is never derived from model output.
+	ValidateResumeSources func(context.Context, *QARequest, []ResumeSource) error
 	// RoleLabel recognizes only stable task identifiers from the channel's
 	// approved role catalogue. Unknown identifiers must return an empty label.
 	RoleLabel func(string) string

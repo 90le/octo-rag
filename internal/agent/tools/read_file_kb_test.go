@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"strings"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/types"
@@ -44,21 +45,25 @@ func TestReadFileKnowledgeResourceImageVisionAndStage(t *testing.T) {
 		fn: func(_ context.Context, ref string, stage bool) (*KnowledgeResourceReadResult, error) {
 			gotStage = stage
 			return &KnowledgeResourceReadResult{
-				Handle:        "AbCdEfGhIjKlMnOpQrStUv",
-				ResourceRef:   ref,
-				Kind:          "image",
-				Relation:      types.ResourceRelationExtractedImage,
-				MimeType:      "image/png",
-				OriginalName:  "arch.png",
-				DocumentTitle: "Media Studio 全景介绍",
-				KnowledgeID:   "k-1",
-				Size:          int64(len(pngBytes)),
-				Width:         1440,
-				Height:        900,
-				Caption:       "Media Studio 全景架构图",
-				OCRText:       "数据采集 -> 洞察分析 -> 投放决策",
-				Data:          pngBytes,
-				StagedPath:    "/workspace/input/kb/AbCdEfGhIjKlMnOpQrStUv.png",
+				Handle:          "AbCdEfGhIjKlMnOpQrStUv",
+				ResourceRef:     ref,
+				Kind:            "image",
+				Relation:        types.ResourceRelationExtractedImage,
+				MimeType:        "image/png",
+				OriginalName:    "arch.png",
+				DocumentTitle:   "Media Studio 全景介绍",
+				KnowledgeID:     "k-1",
+				KnowledgeBaseID: "kb-1",
+				ResourceID:      "resource-1",
+				Size:            int64(len(pngBytes)),
+				Width:           1440,
+				Height:          900,
+				Caption:         "Media Studio 全景架构图",
+				OCRText:         "数据采集 -> 洞察分析 -> 投放决策",
+				Data:            pngBytes,
+				SourceSHA256:    strings.Repeat("a", 64),
+				ProofDigest:     strings.Repeat("b", 64),
+				StagedPath:      "/workspace/input/kb/AbCdEfGhIjKlMnOpQrStUv.png",
 			}, nil
 		},
 	})
@@ -79,6 +84,12 @@ func TestReadFileKnowledgeResourceImageVisionAndStage(t *testing.T) {
 	require.Equal(t, "/workspace/input/kb/AbCdEfGhIjKlMnOpQrStUv.png", res.Data["sandbox_path"])
 	require.Equal(t, 1440, res.Data["width"])
 	require.Equal(t, 900, res.Data["height"])
+	require.NotNil(t, res.SourceProof)
+	require.True(t, res.SourceProof.Complete)
+	require.Len(t, res.SourceProof.Sources, 1)
+	require.Equal(t, types.ResumeSourceKindResource, res.SourceProof.Sources[0].Kind)
+	require.Equal(t, "resource-1", res.SourceProof.Sources[0].ResourceID)
+	require.Equal(t, strings.Repeat("b", 64), res.SourceProof.Sources[0].Digest)
 }
 
 func TestReadFileKnowledgeResourceSVGAndOversizedAndText(t *testing.T) {

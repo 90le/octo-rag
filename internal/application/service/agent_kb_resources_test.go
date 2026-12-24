@@ -146,16 +146,62 @@ func TestKBResourceSmallFileBaseline(t *testing.T) {
 			require.Equal(t, tc.opens, files.opens)
 			require.Equal(t, int64(limit), result.LimitBytes)
 			require.Equal(t, tc.oversize, result.TooLarge)
+			require.NotEmpty(t, result.ProofDigest, "every resource result needs replayable provenance")
 			if tc.oversize {
 				require.Empty(t, result.Data)
+				require.Empty(t, result.SourceSHA256, "too-large metadata must not claim byte digests were read")
 				require.Empty(t, store.written)
 				return
 			}
+			require.NotEmpty(t, result.SourceSHA256)
 			require.Empty(t, result.StageError)
 			require.Len(t, store.written[result.StagedPath], int(tc.actual))
 			require.True(t, bytes.HasPrefix(store.written[result.StagedPath], []byte("sample")))
 		})
 	}
+}
+
+func TestKBResourceProofDigestBindsBytesAndReturnedMetadata(t *testing.T) {
+	const handle = "ProofHandle12345678901"
+	ctx := context.WithValue(t.Context(), types.TenantIDContextKey, uint64(10000))
+	resource := &types.StoredResource{
+		ID: "source", Handle: handle, TenantID: 10000, Kind: "image", MimeType: "image/png",
+		OriginalName: "chart.png", Size: 3, PhysicalPath: "local://chart.png",
+	}
+	files := &fakeKBResFileSvc{files: map[string][]byte{"local://chart.png": []byte("abc")}}
+	lookup := &fakeKBResLookup{
+		resources: map[string]*types.StoredResource{handle: resource},
+		owners:    map[string][]kbResourceOwner{"source": {{KnowledgeID: "doc", Relation: types.ResourceRelationExtractedImage}}},
+	}
+	reader := &kbResourceReader{
+		lookup: lookup,
+		knowledgeService: &fakeKBResKnowledgeSvc{docs: map[string]*types.Knowledge{
+			"doc": {ID: "doc", TenantID: 10000, KnowledgeBaseID: "kb", Title: "Chart", EnableStatus: "enabled", ParseStatus: "completed"},
+		}},
+		fileService:   files,
+		searchTargets: types.SearchTargets{{Type: types.SearchTargetTypeKnowledgeBase, KnowledgeBaseID: "kb", TenantID: 10000}},
+	}
+	first, err := reader.ReadKnowledgeResource(ctx, types.BuildResourcePath(handle), false)
+	require.NoError(t, err)
+	require.NotEmpty(t, first.ProofDigest)
+
+	files.files["local://chart.png"] = []byte("abd")
+	changedBytes, err := reader.ReadKnowledgeResource(ctx, types.BuildResourcePath(handle), false)
+	require.NoError(t, err)
+	require.NotEqual(t, first.ProofDigest, changedBytes.ProofDigest)
+
+	// Annotation text is returned to the model too, so editing it must not let
+	// the old image result resume under the old proof.
+	files.files["local://chart.png"] = []byte("abc")
+	lookup.annotations = map[string][2]string{
+		types.BuildResourcePath(handle): {"old caption", "old OCR"},
+	}
+	annotated, err := reader.ReadKnowledgeResource(ctx, types.BuildResourcePath(handle), false)
+	require.NoError(t, err)
+	lookup.annotations[types.BuildResourcePath(handle)] = [2]string{"new caption", "old OCR"}
+	changedAnnotation, err := reader.ReadKnowledgeResource(ctx, types.BuildResourcePath(handle), false)
+	require.NoError(t, err)
+	require.NotEqual(t, annotated.ProofDigest, changedAnnotation.ProofDigest)
 }
 
 func (f *fakeKBStageStore) WriteSessionInputFile(_ context.Context, _, filePath string, content []byte) error {

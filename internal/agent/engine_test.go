@@ -25,7 +25,8 @@ import (
 
 type countingTool struct {
 	agenttools.BaseTool
-	calls int
+	calls  int
+	result *types.ToolResult
 }
 
 func newCountingTool(name string) *countingTool {
@@ -34,6 +35,9 @@ func newCountingTool(name string) *countingTool {
 
 func (t *countingTool) Execute(context.Context, json.RawMessage) (*types.ToolResult, error) {
 	t.calls++
+	if t.result != nil {
+		return t.result, nil
+	}
 	return &types.ToolResult{Success: true, Output: "executed"}, nil
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/google/uuid"
@@ -96,11 +97,16 @@ func appendCollaborationEvents(messages *[]chat.Message, events []collaboration.
 	for _, evt := range events {
 		// Only the authenticated channel adapter can submit a supplement. A
 		// worker named "user" still sends an ordinary run-scoped message.
-		if evt.Kind == "supplement" && evt.From == "user" && evt.RunID == "" {
-			*messages = append(*messages, chat.Message{Role: "user", Content: evt.Content})
+		if evt.Kind == "supplement" {
+			if _, _, err := collaboration.ValidateCollaborationEventProof(evt); err == nil {
+				*messages = append(*messages, chat.Message{Role: "user", Content: evt.Content})
+			}
 			continue
 		}
 		content := formatCollaborationEvent(evt)
+		if content == rejectedCollaborationEvent {
+			continue
+		}
 		if !strings.HasPrefix(content, "<runtime_event>") {
 			content = "<agent_message>\n" + agentMessageCloser.Replace(content) + "\n</agent_message>"
 		}
@@ -117,8 +123,13 @@ var agentMessageCloser = strings.NewReplacer("</agent_message", "<\\/agent_messa
 
 // Keep the durable event schema unchanged. Render it once at the model boundary
 // so the model receives a typed envelope and literal text, not JSON inside JSON.
+const rejectedCollaborationEvent = "<runtime_event>\n" +
+	`{"type":"collaboration_event_rejected","source":"runtime",` +
+	`"message":"An invalid or unsupported collaboration event was withheld."}` +
+	"\n</runtime_event>"
+
 func formatCollaborationEvent(evt collaboration.Event) string {
-	kind := "RUNTIME_NOTICE"
+	kind := ""
 	switch {
 	case evt.Kind == "message":
 		kind = "MESSAGE"
@@ -126,34 +137,94 @@ func formatCollaborationEvent(evt collaboration.Event) string {
 		kind = "NEW_TASK"
 	case isCollaborationResult(evt.Kind):
 		kind = "FINAL_ANSWER"
-	}
-	if kind == "RUNTIME_NOTICE" {
-		notice := collaboration.RuntimeNotice{}
-		// Old mailbox records contain prose. Preserve it as data without inferring
-		// an approval decision, tool identity, or successful execution from it.
-		if json.Unmarshal([]byte(evt.Content), &notice) != nil || notice.Source != "runtime" || notice.Type == "" {
-			notice = collaboration.RuntimeNotice{Message: evt.Content}
+	case evt.Kind == "waiting" || evt.Kind == "resumed":
+		if _, _, err := collaboration.ValidateCollaborationEventProof(evt); err != nil {
+			return rejectedCollaborationEvent
 		}
-		notice.Source, notice.Task, notice.RunID, notice.Sequence = "runtime", evt.From, evt.RunID, evt.Sequence
-		notice.Type = evt.Kind
+		var notice collaboration.RuntimeNotice
+		if json.Unmarshal([]byte(evt.Content), &notice) != nil {
+			return rejectedCollaborationEvent
+		}
 		switch evt.Kind {
-		case "waiting", "resumed":
+		case "waiting":
 			notice.Type, notice.ExecutionState = "prompt_required", "waiting"
-			if evt.Kind == "resumed" {
-				notice.Type, notice.ExecutionState = "prompt_resolved", "queued"
-			}
 			if notice.PromptKind == "tool_approval" {
 				notice.Type = "approval_required"
-				if evt.Kind == "resumed" {
-					notice.Type = "approval_resolved"
-				}
 			}
-			if evt.Kind == "waiting" {
-				notice.Decision = ""
+			notice.Decision = ""
+		case "resumed":
+			notice.Type, notice.ExecutionState = "prompt_resolved", "queued"
+			if notice.PromptKind == "tool_approval" {
+				notice.Type = "approval_resolved"
 			}
 		}
 		data, _ := json.Marshal(notice)
 		return "<runtime_event>\n" + string(data) + "\n</runtime_event>"
+	case evt.Kind == "recovered":
+		if _, _, err := collaboration.ValidateCollaborationEventProof(evt); err != nil {
+			return rejectedCollaborationEvent
+		}
+		notice := collaboration.RuntimeNotice{
+			Type: "recovered", Source: "runtime", Task: evt.From, RunID: evt.RunID,
+			Sequence: evt.Sequence, Message: evt.Content,
+		}
+		data, _ := json.Marshal(notice)
+		return "<runtime_event>\n" + string(data) + "\n</runtime_event>"
+	default:
+		return rejectedCollaborationEvent
+	}
+
+	if kind == "" {
+		return rejectedCollaborationEvent
+	}
+	if kind == "FINAL_ANSWER" {
+		var payload struct {
+			Result    *collaboration.Result `json:"result"`
+			SessionID *string               `json:"session_id"`
+		}
+		decoder := json.NewDecoder(strings.NewReader(evt.Content))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&payload) != nil || payload.Result == nil ||
+			payload.SessionID == nil || strings.TrimSpace(*payload.SessionID) == "" {
+			return rejectedCollaborationEvent
+		}
+		var extra any
+		if decoder.Decode(&extra) != io.EOF {
+			return rejectedCollaborationEvent
+		}
+		r := payload.Result
+		sender := evt.From
+		if sender == "root" {
+			sender = "/root"
+		} else if sender != "runtime" && !strings.HasPrefix(sender, "/") {
+			sender = "/root/" + sender
+		}
+		var out strings.Builder
+		fmt.Fprintf(&out, "Message Type: FINAL_ANSWER\nSender: %s\n", sender)
+		if evt.RunID != "" {
+			fmt.Fprintf(&out, "Run ID: %s\n", evt.RunID)
+		}
+		fmt.Fprintf(&out, "Sequence: %d\nStatus: %s\nSession ID: %s\n",
+			evt.Sequence, evt.Kind, *payload.SessionID)
+		fmt.Fprintf(&out, "Truncated: %t\n", r.Truncated)
+		if r.Error != "" {
+			// Quote metadata so multiline errors cannot turn into envelope fields.
+			fmt.Fprintf(&out, "Error: %q\n", r.Error)
+		}
+		if r.Evidence != "" {
+			fmt.Fprintf(&out, "Evidence: %q\n", r.Evidence)
+		}
+		// Expose stable references and original names, never provider storage paths.
+		if !r.CanDeliverArtifacts(evt.Kind) {
+			r.Artifacts = nil
+		}
+		for _, artifact := range r.Artifacts.Live() {
+			if _, ok := types.ParseResourcePath(artifact.URL); ok {
+				fmt.Fprintf(&out, "File: %q Reference: %s\n", artifact.FileName, artifact.URL)
+			}
+		}
+		fmt.Fprintf(&out, "Payload:\n%s", r.Answer)
+		return out.String()
 	}
 
 	sender := evt.From
@@ -168,38 +239,6 @@ func formatCollaborationEvent(evt collaboration.Event) string {
 		fmt.Fprintf(&out, "Run ID: %s\n", evt.RunID)
 	}
 	fmt.Fprintf(&out, "Sequence: %d\nStatus: %s\n", evt.Sequence, evt.Kind)
-	if kind == "FINAL_ANSWER" {
-		var payload struct {
-			Result    *collaboration.Result `json:"result"`
-			SessionID string                `json:"session_id"`
-		}
-		if err := json.Unmarshal([]byte(evt.Content), &payload); err == nil && payload.Result != nil {
-			r := payload.Result
-			if payload.SessionID != "" {
-				fmt.Fprintf(&out, "Session ID: %s\n", payload.SessionID)
-			}
-			fmt.Fprintf(&out, "Truncated: %t\n", r.Truncated)
-			if r.Error != "" {
-				// Quote metadata so multiline errors cannot turn into envelope fields.
-				fmt.Fprintf(&out, "Error: %q\n", r.Error)
-			}
-			if r.Evidence != "" {
-				fmt.Fprintf(&out, "Evidence: %q\n", r.Evidence)
-			}
-			// Expose stable references and original names, never provider storage paths.
-			if !r.CanDeliverArtifacts(evt.Kind) {
-				r.Artifacts = nil
-			}
-			for _, artifact := range r.Artifacts.Live() {
-				if _, ok := types.ParseResourcePath(artifact.URL); ok {
-					fmt.Fprintf(&out, "File: %q Reference: %s\n", artifact.FileName, artifact.URL)
-				}
-			}
-			fmt.Fprintf(&out, "Payload:\n%s", r.Answer)
-			return out.String()
-		}
-	}
-	// Older or malformed payloads must remain visible rather than losing data.
 	fmt.Fprintf(&out, "Payload:\n%s", evt.Content)
 	return out.String()
 }
@@ -351,11 +390,14 @@ func (e *AgentEngine) narrowDeliveries(deliveries []CollaborationDelivery, messa
 			if ok {
 				appendCollaborationEvents(&replacement, []collaboration.Event{updated})
 			}
+			if len(original) == 0 {
+				continue
+			}
 			for i, m := range *messages {
 				if m.Role != "user" || m.Content != original[0].Content {
 					continue
 				}
-				if ok {
+				if ok && len(replacement) > 0 {
 					(*messages)[i] = replacement[0]
 				} else {
 					(*messages)[i] = chat.Message{Role: "system", Content: "An earlier delegation was withdrawn. Ignore its result."}
@@ -410,6 +452,13 @@ func (e *AgentEngine) restoreCollaborationDeliveries(ctx context.Context, snap *
 			events, err := e.collaboration.DeliveredEvents(ctx)
 			if err != nil {
 				return err
+			}
+			sources, err := ValidateCollaborationEvents(events)
+			if err != nil {
+				return fmt.Errorf("legacy collaboration replay has no valid source proof: %w", err)
+			}
+			if len(sources) > 0 && !legacyCollaborationReplayAuthorized(ctx, e.collaboration.Seen, events) {
+				return fmt.Errorf("legacy collaboration replay requires live source authorization")
 			}
 			deliveries = []CollaborationDelivery{{BeforeStep: len(snap.CompletedSteps), Events: events}}
 		}
@@ -472,10 +521,5 @@ func (e *AgentEngine) collaborationArtifacts() types.MessageArtifacts {
 }
 
 func isCollaborationResult(kind string) bool {
-	switch kind {
-	case "succeeded", "failed", "interrupted", "cancelled", "needs_attention", "timed_out", "taken_over":
-		return true
-	default:
-		return false
-	}
+	return collaboration.IsResultEventKind(kind)
 }

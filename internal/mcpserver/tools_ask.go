@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/brand"
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/logger"
@@ -374,15 +375,18 @@ func (s *Server) runQA(
 	defer stopProgress()
 
 	var (
-		mu       sync.Mutex
-		answer   strings.Builder
-		fallback bool
-		final    string
-		refs     []*types.SearchResult
-		qaErr    error
-		done     = make(chan struct{})
-		returned = make(chan struct{})
-		doneOnce sync.Once
+		mu        sync.Mutex
+		answer    strings.Builder
+		fallback  bool
+		final     string
+		refs      []*types.SearchResult
+		proof     *types.ResultSourceProof
+		failed    bool
+		cancelled bool
+		qaErr     error
+		done      = make(chan struct{})
+		returned  = make(chan struct{})
+		doneOnce  sync.Once
 	)
 	closeDone := func() { doneOnce.Do(func() { close(done) }) }
 
@@ -427,6 +431,13 @@ func (s *Server) runQA(
 				refs = completeRefs
 			}
 		}
+		proof = nil
+		if data.SourceProof != nil {
+			if sourceProof, ok := data.SourceProof.(*types.ResultSourceProof); ok {
+				proof = collaboration.CloneResultSourceProof(sourceProof)
+			}
+		}
+		failed, cancelled = data.Failed, data.Cancelled
 		mu.Unlock()
 
 		return nil
@@ -503,12 +514,21 @@ func (s *Server) runQA(
 		text = final
 	}
 	collected := append([]*types.SearchResult(nil), refs...)
+	sourceProof := collaboration.CloneResultSourceProof(proof)
 	runErr := qaErr
 	isFallback := fallback
+	completeFailed, completeCancelled := failed, cancelled
 	mu.Unlock()
 
 	if runErr == nil {
-		runErr = ctx.Err()
+		switch {
+		case completeCancelled:
+			runErr = context.Canceled
+		case completeFailed:
+			runErr = errors.New("agent execution failed")
+		default:
+			runErr = ctx.Err()
+		}
 	}
 	if strings.TrimSpace(text) == "" {
 		if runErr != nil {
@@ -529,6 +549,8 @@ func (s *Server) runQA(
 	if len(collected) > 0 {
 		assistantMsg.KnowledgeReferences = types.References(collected)
 	}
+	assistantMsg.ExecutionContext.ResultSourceProof = sourceProof
+	collaboration.FinalizeMessageSourceProof(assistantMsg)
 	persistCtx, stopPersist := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer stopPersist()
 	if err := s.messageService.UpdateMessage(persistCtx, assistantMsg); err != nil {

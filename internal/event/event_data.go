@@ -154,14 +154,17 @@ type AgentCompleteData struct {
 	NoFiles bool `json:"-"`
 	// Artifacts contains runtime-delivered child files (types.MessageArtifacts).
 	// Internal only: stream handlers publish sanitized metadata after persistence.
-	Artifacts       interface{}            `json:"-"`
-	SessionID       string                 `json:"session_id"`
-	TotalSteps      int                    `json:"total_steps"`
-	FinalAnswer     string                 `json:"final_answer"`
-	KnowledgeRefs   []interface{}          `json:"knowledge_refs,omitempty"` // []*types.SearchResult
-	AgentSteps      interface{}            `json:"agent_steps,omitempty"`    // []types.AgentStep - detailed execution steps
-	Usage           interface{}            `json:"usage,omitempty"`          // *types.TokenUsage - LLM token usage aggregated over the turn
-	ModelID         string                 `json:"model_id,omitempty"`       // Chat model whose calls produced Usage
+	Artifacts     interface{}   `json:"-"`
+	SessionID     string        `json:"session_id"`
+	TotalSteps    int           `json:"total_steps"`
+	FinalAnswer   string        `json:"final_answer"`
+	KnowledgeRefs []interface{} `json:"knowledge_refs,omitempty"` // []*types.SearchResult
+	AgentSteps    interface{}   `json:"agent_steps,omitempty"`    // []types.AgentStep - detailed execution steps
+	// SourceProof is runtime provenance for the answer. It is consumed by the
+	// collaboration worker and is not a public stream field.
+	SourceProof     interface{}            `json:"-"`
+	Usage           interface{}            `json:"usage,omitempty"`    // *types.TokenUsage - LLM token usage aggregated over the turn
+	ModelID         string                 `json:"model_id,omitempty"` // Chat model whose calls produced Usage
 	TotalDurationMs int64                  `json:"total_duration_ms"`
 	MessageID       string                 `json:"message_id,omitempty"` // Assistant message ID
 	RequestID       string                 `json:"request_id,omitempty"`

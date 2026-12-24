@@ -46,13 +46,14 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 				}
 			}
 		}
+		subarea, _ := octoCanonicalSubarea(req.msg)
 		p := octobusiness.Principal{
 			CanCreateKnowledgeBase: current.AllowKnowledgeCreation, AllowGeneratedFiles: current.AllowGeneratedFiles,
 			AllowOriginalDelivery: current.AllowOriginalDelivery,
 			AllowFileDelivery:     current.AllowFileDelivery,
 			TenantID:              req.channel.TenantID, AccountID: current.AccountID, ChannelID: req.channelID,
 			ScopeID: current.ScopeID, ScopeName: current.ScopeName, GroupID: req.msg.Extra["octo_group_id"],
-			SubareaID: req.msg.Extra["octo_subarea_id"], UserID: req.msg.UserID, UserName: current.SenderName,
+			SubareaID: subarea, UserID: req.msg.UserID, UserName: current.SenderName,
 			MessageID: req.msg.MessageID, MessageText: text, IsDirect: req.msg.ChatType == ChatTypeDirect,
 			KnowledgeBaseIDs: current.KnowledgeBaseIDs, ManageKnowledgeBaseIDs: current.ManageKnowledgeBaseIDs,
 			CanManageScope: current.CanManageScope, ReadIssueScopeIDs: current.ReadIssueScopeIDs,

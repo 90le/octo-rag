@@ -315,8 +315,9 @@ func (t *CollaborationTool) Execute(ctx context.Context, args json.RawMessage) (
 		if exec != nil && exec.ToolCallID != "" {
 			key = exec.AssistantMessageID + ":" + exec.ToolCallID + ":" + t.Name()
 		}
+		proof := CurrentSourceProof(ctx)
 		if in.Target == "/root" {
-			err = b.MessageParent(ctx, key, in.Message)
+			err = b.MessageParentWithSourceProof(ctx, key, in.Message, proof)
 			out = map[string]bool{"queued": err == nil}
 			break
 		}
@@ -324,7 +325,7 @@ func (t *CollaborationTool) Execute(ctx context.Context, args json.RawMessage) (
 		var id string
 		id, err = b.Runtime.SendPlan(ctx, b.Scope, collaboration.SendRequest{
 			Key: key, Target: in.Target, Query: in.Message, Expected: in.Expected,
-			Followup: t.Name() == "followup_task", ExpectedPlanRevision: &planRevision,
+			Followup: t.Name() == "followup_task", ExpectedPlanRevision: &planRevision, SourceProof: proof,
 		})
 		out = map[string]string{"run_id": id}
 	case "interrupt_agent":

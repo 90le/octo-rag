@@ -151,6 +151,35 @@ func TestSuspendedToolCallEndsTheRun(t *testing.T) {
 	}
 }
 
+func TestSnapshotRecordsKnowledgeSourcesBeforeWait(t *testing.T) {
+	f := newSuspendFixture(t, tools.ToolSearchKnowledge, false)
+	f.first.result = pageTestSource("kb-a token from completed search")
+	f.engine.EnableSuspension(json.RawMessage(`{"agent_id":"a1"}`))
+	state := f.run(t)
+	require.NotNil(t, state.Suspended)
+	require.Empty(t, state.RoundSteps)
+	require.NoError(t, f.blocked.err)
+
+	snap, err := DecodeRunSnapshot(f.blocked.snapshot)
+	require.NoError(t, err)
+	require.Equal(t, RunSourceManifestVersion, snap.SourceManifestVersion)
+	require.Empty(t, snap.KnowledgeRefs, "waiting runs have not finalized citations")
+	require.Len(t, snap.SourceManifest, 1)
+	require.Equal(t, 0, snap.SourceManifest[0].Step)
+	require.Equal(t, 0, snap.SourceManifest[0].Call)
+	require.Equal(t, "call-a", snap.SourceManifest[0].ToolCallID)
+	require.Equal(t, tools.ToolSearchKnowledge, snap.SourceManifest[0].ToolName)
+	require.True(t, snap.SourceManifest[0].Complete)
+
+	sources, err := snap.ResumeSources()
+	require.NoError(t, err)
+	require.Len(t, sources, 1)
+	require.Equal(t, "kb", sources[0].KnowledgeBaseID)
+	require.Equal(t, "doc", sources[0].KnowledgeID)
+	require.Equal(t, "chunk", sources[0].ChunkID)
+	require.Equal(t, 7, sources[0].ContentRevision)
+}
+
 func TestRunWithoutSuspensionHasNoSnapshotHook(t *testing.T) {
 	f := newSuspendFixture(t, "first_tool", false)
 	// One more response: the run continues after the tools.

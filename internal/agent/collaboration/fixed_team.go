@@ -196,32 +196,43 @@ func (g *Group) checkFixedDecision(ctx context.Context) (FixedDecision, error) {
 // FixedEvidence reads only the current successful, persisted event. A new
 // run invalidates the old answer even if the task name did not change.
 func (g *Group) FixedEvidence(name string) (string, Result, bool) {
+	id, _, result, ok := g.FixedEvidenceWithSession(name)
+	return id, result, ok
+}
+
+// FixedEvidenceWithSession returns the child's session binding alongside its
+// result so callers can verify the sealed result provenance.
+func (g *Group) FixedEvidenceWithSession(name string) (string, string, Result, bool) {
 	if g.FixedTeam == nil {
-		return "", Result{}, false
+		return "", "", Result{}, false
 	}
 	m, err := member(g, name)
 	seat, ok := g.FixedTeam.Plan.Seats[name]
 	if err != nil || !ok || m.Name != name || seat.Target != m.Target || m.Inherited {
-		return "", Result{}, false
+		return "", "", Result{}, false
 	}
 	run := current(m)
 	if run == nil || run.CancelRequested || !run.Result.CanDeliverArtifacts(run.State) ||
 		g.PlanRevision > 1 && run.AcceptedPlanRevision != g.PlanRevision {
-		return "", Result{}, false
+		return "", "", Result{}, false
 	}
 	for i := len(g.Events) - 1; i >= 0; i-- {
 		e := g.Events[i]
 		if e.From != name || e.RunID != run.ID || e.Kind != "succeeded" {
 			continue
 		}
-		var payload struct{ Result Result }
-		if json.Unmarshal([]byte(e.Content), &payload) != nil || strings.TrimSpace(payload.Result.Answer) == "" ||
+		var payload struct {
+			Result    Result `json:"result"`
+			SessionID string `json:"session_id"`
+		}
+		if json.Unmarshal([]byte(e.Content), &payload) != nil || strings.TrimSpace(payload.SessionID) == "" ||
+			strings.TrimSpace(payload.Result.Answer) == "" ||
 			!payload.Result.CanDeliverArtifacts(run.State) {
 			break
 		}
-		return run.ID, payload.Result, true
+		return run.ID, payload.SessionID, payload.Result, true
 	}
-	return "", Result{}, false
+	return "", "", Result{}, false
 }
 
 func (g *Group) guardFixedBatch(ctx context.Context, requests []SpawnRequest) error {
@@ -328,9 +339,15 @@ func (g *Group) guardFixedFollowup(ctx context.Context, key, name, expected, que
 
 // ReturnFixedTeam publishes one conclusion to the entry's mailbox, never to
 // the conversation. Any newly accepted result requires a fresh synthesis.
-func (b *Binding) ReturnFixedTeam(ctx context.Context, d FixedDecision, observed int64, conclusion string) error {
+func (b *Binding) ReturnFixedTeam(
+	ctx context.Context, d FixedDecision, observed int64, conclusion string, proofs ...*types.ResultSourceProof,
+) error {
 	if b.Child != nil || b.ParentOwner == "" || strings.TrimSpace(conclusion) == "" || len(conclusion) > memberAnswerBytes {
 		return ErrScope
+	}
+	var proof *types.ResultSourceProof
+	if len(proofs) > 0 {
+		proof = cloneSourceProof(proofs[0])
 	}
 	ctx = b.FixedContext(ctx, d)
 	return b.Runtime.Store.Change(ctx, b.Scope, func(g *Group) error {
@@ -347,7 +364,11 @@ func (b *Binding) ReturnFixedTeam(ctx context.Context, d FixedDecision, observed
 		}
 		g.FixedTeam.HandoffRevision, g.FixedTeam.Handoff = g.PlanRevision, conclusion
 		g.NextSequence++
-		g.Events = append(g.Events, Event{Sequence: g.NextSequence, From: "team_coordinator", Kind: "message", Content: conclusion})
+		event := Event{
+			Sequence: g.NextSequence, From: "team_coordinator", Kind: "message", Content: conclusion,
+		}
+		event.SourceProof = SealEventSourceProof(proof, event)
+		g.Events = append(g.Events, event)
 		return nil
 	})
 }

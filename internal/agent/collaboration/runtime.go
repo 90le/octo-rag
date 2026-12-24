@@ -532,6 +532,7 @@ type SendRequest struct {
 	Key, Target, Query, Expected string
 	Followup                     bool
 	ExpectedPlanRevision         *int64
+	SourceProof                  *types.ResultSourceProof
 }
 
 // Send queues guidance or creates a follow-up turn for an idle child. It keeps
@@ -542,12 +543,26 @@ func (r *Runtime) Send(
 	key, target, query, expected string,
 	followup bool,
 ) (string, error) {
-	return r.SendPlan(ctx, s, SendRequest{Key: key, Target: target, Query: query, Expected: expected, Followup: followup})
+	return r.SendWithSourceProof(ctx, s, key, target, query, expected, followup, nil)
+}
+
+// SendWithSourceProof queues guidance or a follow-up while binding any
+// model-authored mailbox event to the sender's live knowledge sources.
+func (r *Runtime) SendWithSourceProof(
+	ctx context.Context,
+	s Scope,
+	key, target, query, expected string,
+	followup bool,
+	proof *types.ResultSourceProof,
+) (string, error) {
+	return r.SendPlan(ctx, s, SendRequest{
+		Key: key, Target: target, Query: query, Expected: expected, Followup: followup, SourceProof: proof,
+	})
 }
 
 // SendPlan is the plan-revision-aware Send used by collaboration tools.
 func (r *Runtime) SendPlan(ctx context.Context, s Scope, req SendRequest) (string, error) {
-	key, target, query, expected, followup := req.Key, req.Target, req.Query, req.Expected, req.Followup
+	key, target, query, expected, followup, proof := req.Key, req.Target, req.Query, req.Expected, req.Followup, req.SourceProof
 	if key == "" || len(key) > 512 || strings.TrimSpace(query) == "" || len(query) > 16000 {
 		return "", errors.New("message is empty or too large")
 	}
@@ -675,7 +690,11 @@ func (r *Runtime) SendPlan(ctx context.Context, s Scope, req SendRequest) (strin
 			if followup {
 				kind = "followup"
 			}
-			m.Mail = append(m.Mail, Event{g.NextSequence, "root", run.ID, kind, query})
+			event := Event{
+				Sequence: g.NextSequence, From: "root", RunID: run.ID, Kind: kind, Content: query,
+			}
+			event.SourceProof = SealEventSourceProof(proof, event)
+			m.Mail = append(m.Mail, event)
 			id = run.ID
 		}
 		next := current(m)

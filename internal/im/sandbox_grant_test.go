@@ -32,7 +32,7 @@ func TestIMSandboxGrantRechecksIdentitySessionAndAgent(t *testing.T) {
 	defer func() { _ = sqlDB.Close() }()
 	for _, statement := range []string{
 		`CREATE TABLE im_channels (id TEXT PRIMARY KEY, tenant_id INTEGER, agent_id TEXT, platform TE` +
-			`XT, enabled BOOLEAN, mode TEXT, session_mode TEXT, credentials BLOB, updated_at DATETIME` +
+			`XT, enabled BOOLEAN, mode TEXT, session_mode TEXT, credentials BLOB, owner_identity_generation TEXT, updated_at DATETIME` +
 			`, deleted_at DATETIME)`,
 		`CREATE TABLE im_channel_sessions (id TEXT PRIMARY KEY, im_channel_id TEXT, tenant_id INTEGER` +
 			`, agent_id TEXT, platform TEXT, user_id TEXT, chat_id TEXT, session_id TEXT, status TEXT` +
@@ -49,16 +49,21 @@ func TestIMSandboxGrantRechecksIdentitySessionAndAgent(t *testing.T) {
 		AllowSandboxShell: true,
 	}
 	channel := &IMChannel{
-		ID:          "channel",
-		TenantID:    7,
-		AgentID:     "agent",
-		Platform:    "octo",
-		Enabled:     true,
-		Mode:        "websocket",
-		SessionMode: "user",
-		Credentials: Credentials(`{"account_id":"account","bot_uid":"bot"}`),
+		ID:                      "channel",
+		TenantID:                7,
+		AgentID:                 "agent",
+		Platform:                "octo",
+		Enabled:                 true,
+		Mode:                    "websocket",
+		SessionMode:             "user",
+		Credentials:             Credentials(`{"account_id":"account","bot_uid":"bot"}`),
+		OwnerIdentityGeneration: "generation",
 	}
-	msg := &IncomingMessage{Platform: "octo", UserID: "user", ChatID: "group"}
+	msg := &IncomingMessage{
+		Platform: "octo", UserID: "user", ChatID: "group", ChatType: ChatTypeGroup,
+		Extra: map[string]string{"octo_group_id": "group", "octo_channel_id": "group"},
+	}
+	channel.snapshotAdapterIdentity(msg)
 	session := &types.Session{ID: "session", TenantID: 7}
 	mapping := &ChannelSession{
 		ID:          "mapping",
@@ -85,7 +90,7 @@ func TestIMSandboxGrantRechecksIdentitySessionAndAgent(t *testing.T) {
 		t,
 		db.Exec(
 			`INSERT INTO im_channels (id,tenant_id,agent_id,platform,enabled,mode,session_mode,creden`+
-				`tials) VALUES (?,?,?,?,?,?,?,?)`,
+				`tials,owner_identity_generation) VALUES (?,?,?,?,?,?,?,?,?)`,
 			channel.ID,
 			channel.TenantID,
 			channel.AgentID,
@@ -94,6 +99,7 @@ func TestIMSandboxGrantRechecksIdentitySessionAndAgent(t *testing.T) {
 			channel.Mode,
 			channel.SessionMode,
 			[]byte(channel.Credentials),
+			channel.OwnerIdentityGeneration,
 		).Error,
 	)
 	require.NoError(t, db.Exec(`INSERT INTO sessions (id,tenant_id) VALUES (?,?)`, session.ID, session.TenantID).Error)
