@@ -495,12 +495,13 @@ type ResultSourceProof struct {
 // sources it exposed. Complete is false when the server cannot prove the
 // tool's replayed output came only from the listed sources.
 type StepSourceEvidence struct {
-	Step       int            `json:"step"`
-	Call       int            `json:"call"`
-	ToolCallID string         `json:"tool_call_id"`
-	ToolName   string         `json:"tool_name"`
-	Complete   bool           `json:"complete"`
-	Sources    []ResumeSource `json:"sources,omitempty"`
+	Step         int            `json:"step"`
+	Call         int            `json:"call"`
+	ToolCallID   string         `json:"tool_call_id"`
+	ToolName     string         `json:"tool_name"`
+	Complete     bool           `json:"complete"`
+	ResultDigest string         `json:"result_digest,omitempty"`
+	Sources      []ResumeSource `json:"sources,omitempty"`
 }
 
 // MarshalJSON is the final safety boundary for a ToolResult that leaves the

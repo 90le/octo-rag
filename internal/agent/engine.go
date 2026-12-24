@@ -111,6 +111,8 @@ type AgentEngine struct {
 	// suspendRequest is saved with the run for that (see EnableSuspension).
 	suspendable    bool
 	suspendRequest []byte
+	// pendingHistorySources are promoted into the turn when beginTurn runs.
+	pendingHistorySources []types.ResumeSource
 	// collaborationOnlySuspension limits suspension to collaboration waits.
 	collaborationOnlySuspension bool
 	// mode: whether the client renders prompt cards and can answer them.

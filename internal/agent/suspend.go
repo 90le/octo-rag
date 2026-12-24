@@ -186,6 +186,7 @@ type turnProgress struct {
 	userMessages            map[string]string
 	collaborationDeliveries []CollaborationDelivery
 	sourceRecords           map[resumeSourceKey]types.StepSourceEvidence
+	historySources          []types.ResumeSource
 	// round is the round executing tools, nil between rounds.
 	round *roundProgress
 }
@@ -219,6 +220,8 @@ func (e *AgentEngine) beginTurn(query string, imageURLs []string, state *types.A
 	e.progress.userMessages = make(map[string]string)
 	e.progress.collaborationDeliveries = nil
 	e.progress.sourceRecords = make(map[resumeSourceKey]types.StepSourceEvidence)
+	e.progress.historySources = append([]types.ResumeSource(nil), e.pendingHistorySources...)
+	e.pendingHistorySources = nil
 }
 
 func (e *AgentEngine) recordSteerMessage(id, content string) {

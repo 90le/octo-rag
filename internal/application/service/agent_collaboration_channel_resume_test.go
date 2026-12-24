@@ -245,7 +245,7 @@ func TestChannelWaitResumeChildResultSourceProof(t *testing.T) {
 			Authority: types.SourceProofAuthorityRuntime, Sources: []types.ResumeSource{source},
 		},
 	}
-	collaboration.SealResultSourceProof(&sealed, "succeeded")
+	collaboration.SealResultSourceProof(&sealed, "succeeded", "child-session")
 
 	t.Run("revoked child source blocks parent replay", func(t *testing.T) {
 		called := false
@@ -662,7 +662,8 @@ func runChannelResumeCase(
 		}}}}
 		snapshot.SourceManifest = []types.StepSourceEvidence{{
 			Step: 0, Call: 0, ToolCallID: "search-1", ToolName: agenttools.ToolSearchKnowledge,
-			Complete: true, Sources: sources,
+			Complete: true, ResultDigest: agent.ToolResultDigest(snapshot.CompletedSteps[0].ToolCalls[0].Result),
+			Sources: sources,
 		}}
 		f.capability.ValidateResumeSources = func(check context.Context, _ *types.QARequest, sources []types.ResumeSource) error {
 			for _, source := range sources {
@@ -736,7 +737,7 @@ func runChannelWaitManifestCase(
 			snapshot.SourceManifestVersion = agent.RunSourceManifestVersion
 			snapshot.SourceManifest = []types.StepSourceEvidence{{
 				Step: 0, Call: 0, ToolCallID: "search-1", ToolName: agenttools.ToolSearchKnowledge,
-				Complete: true,
+				Complete: true, ResultDigest: agent.ToolResultDigest(snapshot.CompletedSteps[0].ToolCalls[0].Result),
 				Sources: []types.ResumeSource{{
 					KnowledgeBaseID: searchKB, KnowledgeID: "doc-a", ChunkID: "chunk-a",
 					ContentRevision: 1, Digest: fmt.Sprintf("%x", sum),

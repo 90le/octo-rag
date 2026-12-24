@@ -276,9 +276,9 @@ func (c *teamCoordinator) results(ctx context.Context, g *collaboration.Group) (
 				break
 			}
 		}
-		if id, res, ok := g.FixedEvidence(s.Name); ok {
+		if id, sessionID, res, ok := g.FixedEvidenceWithSession(s.Name); ok {
 			row.Status, row.runID, row.Answer, row.Evidence = "succeeded", id, res.Answer, res.Evidence
-			sources, proofErr := collaboration.ValidateResultSourceProof(res, "succeeded")
+			sources, proofErr := collaboration.ValidateResultSourceProof(res, "succeeded", sessionID)
 			row.sourceProof = &types.ToolSourceProof{Complete: proofErr == nil, Sources: sources}
 			if s.Kind == "octo_product" {
 				answer, err := readFixedProduct(ctx, g, s.Name, id, c.products[s.Name])

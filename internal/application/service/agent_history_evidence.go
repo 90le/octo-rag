@@ -5,11 +5,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
 	chatpipeline "github.com/Tencent/WeKnora/internal/application/service/chat_pipeline"
+	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
@@ -26,6 +28,42 @@ type agentHistoryEvidence struct {
 	chunks     interfaces.ChunkService
 	targets    types.SearchTargets
 	extensions func(context.Context, *types.QARequest, types.SearchTargets, []types.ResumeSource) error
+	historyMu  sync.Mutex
+	historySrc map[string][]types.ResumeSource
+}
+
+func (h *agentHistoryEvidence) recordHistorySources(messageID string, sources []types.ResumeSource) {
+	h.historyMu.Lock()
+	defer h.historyMu.Unlock()
+	if h.historySrc == nil {
+		h.historySrc = make(map[string][]types.ResumeSource)
+	}
+	h.historySrc[messageID] = append([]types.ResumeSource(nil), sources...)
+}
+
+// loadedHistorySources returns only sources belonging to turns that actually
+// survived session loading, checkpointing and token-budget trimming.
+func (h *agentHistoryEvidence) loadedHistorySources(messages []chat.Message) []types.ResumeSource {
+	h.historyMu.Lock()
+	defer h.historyMu.Unlock()
+	turns := make(map[string]bool)
+	seen := make(map[types.ResumeSource]bool)
+	var out []types.ResumeSource
+	for _, message := range messages {
+		turn := message.TurnID
+		if turn == "" || turns[turn] {
+			continue
+		}
+		turns[turn] = true
+		for _, source := range h.historySrc[turn] {
+			if seen[source] {
+				continue
+			}
+			seen[source] = true
+			out = append(out, source)
+		}
+	}
+	return out
 }
 
 func (h *agentHistoryEvidence) current(ctx context.Context, refs types.References) bool {
@@ -248,9 +286,37 @@ func (h *agentHistoryEvidence) ListMessagesBySessionBeforeCursorForLLM(
 		// tool outputs or reasoning: the cited subset covers only the answer.
 		view := *m
 		view.AgentSteps = nil
-		if !h.current(ctx, m.KnowledgeReferences) {
+		if len(m.KnowledgeReferences) == 0 {
+			// A tool read whose source proof was never persisted cannot be
+			// revalidated after revocation. Omit the turn rather than turning
+			// an empty citation list into a Complete proof for its answer.
 			view.IsCompleted = false
 			view.Content = ""
+			view.KnowledgeReferences = nil
+			rows[i] = &view
+			continue
+		}
+		projected, valid := h.project(ctx, m.KnowledgeReferences, true)
+		var sources []types.ResumeSource
+		if valid && len(projected) > maxResumeSourceProofs {
+			valid = false
+		}
+		if valid {
+			for _, ref := range projected {
+				source, proofOK := agent.ResumeSourceFromReference(ref)
+				if !proofOK {
+					valid = false
+					break
+				}
+				sources = append(sources, source)
+			}
+		}
+		if !valid {
+			view.IsCompleted = false
+			view.Content = ""
+			view.KnowledgeReferences = nil
+		} else {
+			h.recordHistorySources(m.ID, sources)
 		}
 		rows[i] = &view
 	}

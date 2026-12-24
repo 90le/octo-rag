@@ -246,6 +246,66 @@ func TestAgentHistoryCurrentEvidence(t *testing.T) {
 	}
 }
 
+func TestLoadedHistorySourcesBindOnlyReplayedKnowledgeTurns(t *testing.T) {
+	ctx, h, ref := historyEvidenceFixture()
+	rows := storedTurns(3)
+	repo := &historyRepo{rows: rows}
+	h.MessageRepository = repo
+	msg := rows[3]
+	msg.KnowledgeReferences = types.References{ref}
+	msg.AgentSteps = types.AgentSteps{{ToolCalls: []types.ToolCall{{
+		Name: tools.ToolSearchKnowledge, Result: &types.ToolResult{Success: true, Output: "uncited-output"},
+	}}}}
+	loaded, _, err := LoadAgentHistory(ctx, h, "session", 10000, true)
+	require.NoError(t, err)
+	sources := h.loadedHistorySources(loaded)
+	expected, ok := agent.ResumeSourceFromReference(ref)
+	require.True(t, ok)
+	require.Equal(t, []types.ResumeSource{expected}, sources)
+	for _, message := range loaded {
+		if message.TurnID == msg.ID {
+			require.True(t, message.NoCheckpoint,
+				"replayed knowledge must never be folded into a source-less checkpoint")
+		}
+	}
+
+	var withoutKnowledgeTurn []chat.Message
+	for _, message := range loaded {
+		if message.TurnID != msg.ID {
+			withoutKnowledgeTurn = append(withoutKnowledgeTurn, message)
+		}
+	}
+	require.Empty(t, h.loadedHistorySources(withoutKnowledgeTurn),
+		"a loaded turn's sources must not leak into other turns")
+
+	// Once the source is revoked, the answer is blanked and the turn is not
+	// replayed, so its old source must not enter the new turn's proof.
+	h.documents.(*historyEvidenceDocuments).doc.EnableStatus = "disabled"
+	loaded, _, err = LoadAgentHistory(ctx, h, "session", 10000, true)
+	require.NoError(t, err)
+	require.Empty(t, h.loadedHistorySources(loaded))
+	require.NotContains(t, contents(loaded), "answer 2")
+	h.documents.(*historyEvidenceDocuments).doc.EnableStatus = "enabled"
+
+	// A tool-only read has no persisted, revalidatable citation source. Drop
+	// that historical turn instead of certifying an empty source list.
+	msg.KnowledgeReferences = nil
+	msg.AgentSteps = types.AgentSteps{{ToolCalls: []types.ToolCall{{
+		Name: tools.ToolReadFile, Args: map[string]interface{}{"path": "resource://AbCdEfGhIjKlMnOpQrStUv"},
+		Result: &types.ToolResult{
+			Success: true, Output: "resource-only knowledge",
+			SourceProof: &types.ToolSourceProof{Complete: true, Sources: []types.ResumeSource{{
+				Kind: types.ResumeSourceKindResource, KnowledgeBaseID: "kb", KnowledgeID: "doc",
+				ResourceRef: "resource://AbCdEfGhIjKlMnOpQrStUv", Digest: strings.Repeat("a", 64),
+			}}},
+		},
+	}}}}
+	loaded, _, err = LoadAgentHistory(ctx, h, "session", 10000, true)
+	require.NoError(t, err)
+	require.Empty(t, h.loadedHistorySources(loaded))
+	require.NotContains(t, contents(loaded), "answer 2")
+}
+
 func TestAgentResumeCurrentEvidence(t *testing.T) {
 	ctx, h, ref := historyEvidenceFixture()
 	targets := h.targets
@@ -265,7 +325,9 @@ func TestAgentResumeCurrentEvidence(t *testing.T) {
 		}},
 		SourceManifest: []types.StepSourceEvidence{{
 			Step: 0, Call: 0, ToolCallID: "call-search", ToolName: tools.ToolSearchKnowledge,
-			Complete: true, Sources: []types.ResumeSource{source},
+			Complete:     true,
+			ResultDigest: agent.ToolResultDigest(&types.ToolResult{Success: true, Output: "latest"}),
+			Sources:      []types.ResumeSource{source},
 		}},
 	}
 	validate := func() error {

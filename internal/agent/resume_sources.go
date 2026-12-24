@@ -17,8 +17,9 @@ import (
 
 const (
 	// RunSourceManifestVersion versions the server-generated provenance stored
-	// beside a replayable wait snapshot. Version 0 is a pre-manifest snapshot.
-	RunSourceManifestVersion = 1
+	// beside a replayable wait snapshot. Version 0 is a pre-manifest snapshot
+	// and version 1 lacked result digests.
+	RunSourceManifestVersion = 2
 	maxResumeSourceEntries   = 4096
 )
 
@@ -154,6 +155,12 @@ func resumeSourceFromRef(ref *types.SearchResult) (types.ResumeSource, bool) {
 	}, true
 }
 
+// ResumeSourceFromReference converts one freshly verified chunk reference
+// into the durable source shape carried by a new-turn proof.
+func ResumeSourceFromReference(ref *types.SearchResult) (types.ResumeSource, bool) {
+	return resumeSourceFromRef(ref)
+}
+
 func validResumeSource(source types.ResumeSource) bool {
 	if source.KnowledgeBaseID == "" || source.KnowledgeID == "" || source.ContentRevision < 0 {
 		return false
@@ -223,6 +230,25 @@ func searchKnowledgeReturnedNoRows(result *types.ToolResult) bool {
 	return false
 }
 
+// ToolResultDigest binds the persisted, model-visible tool result fields
+// (success, output, public data, error and images) after JSON normalization.
+func ToolResultDigest(result *types.ToolResult) string {
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return ""
+	}
+	var normalized any
+	if err := json.Unmarshal(raw, &normalized); err != nil {
+		return ""
+	}
+	raw, err = json.Marshal(normalized)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
 // sourceEvidenceForCall captures only server-attached ResultSources. It never
 // derives provenance from model text, tool arguments or rendered excerpts.
 func sourceEvidenceForCall(step, index int, call types.ToolCall) *types.StepSourceEvidence {
@@ -231,19 +257,21 @@ func sourceEvidenceForCall(step, index int, call types.ToolCall) *types.StepSour
 		toolName = call.Target.Name
 	}
 	knowledgeTool := isKnowledgeToolCall(call)
+	digest := ToolResultDigest(call.Result)
 	if call.Result == nil {
 		if !knowledgeTool {
 			return nil
 		}
 		return &types.StepSourceEvidence{
-			Step: step, Call: index, ToolCallID: call.ID, ToolName: toolName, Complete: false,
+			Step: step, Call: index, ToolCallID: call.ID, ToolName: toolName,
+			Complete: false, ResultDigest: digest,
 		}
 	}
 	refs := call.Result.ResultSources
 	if call.Result.SourceProof != nil {
 		evidence := &types.StepSourceEvidence{
 			Step: step, Call: index, ToolCallID: call.ID, ToolName: toolName,
-			Complete: call.Result.SourceProof.Complete,
+			Complete: call.Result.SourceProof.Complete, ResultDigest: digest,
 		}
 		if len(call.Result.SourceProof.Sources) > maxResumeSourceEntries {
 			evidence.Complete = false
@@ -268,7 +296,8 @@ func sourceEvidenceForCall(step, index int, call types.ToolCall) *types.StepSour
 		return nil
 	}
 	evidence := &types.StepSourceEvidence{
-		Step: step, Call: index, ToolCallID: call.ID, ToolName: toolName, Complete: true,
+		Step: step, Call: index, ToolCallID: call.ID, ToolName: toolName,
+		Complete: true, ResultDigest: digest,
 	}
 	if len(refs) > maxResumeSourceEntries {
 		evidence.Complete = false
@@ -355,7 +384,7 @@ func (e *AgentEngine) restoreSourceRecords(records []types.StepSourceEvidence) {
 // engine's context. Any incomplete proof stays explicitly incomplete so a
 // parent never mistakes missing provenance for an empty source set.
 func buildResultSourceProof(
-	records []types.StepSourceEvidence, deliveries []CollaborationDelivery,
+	records []types.StepSourceEvidence, deliveries []CollaborationDelivery, historySources []types.ResumeSource,
 ) *types.ResultSourceProof {
 	proof := &types.ResultSourceProof{
 		Version: types.ResultSourceProofVersion, Complete: true,
@@ -380,6 +409,11 @@ func buildResultSourceProof(
 			}
 		}
 		return true
+	}
+	if !add(historySources) {
+		proof.Complete = false
+		proof.Sources = nil
+		return proof
 	}
 	for _, record := range records {
 		if !record.Complete || !add(record.Sources) {
@@ -428,7 +462,10 @@ func (e *AgentEngine) deliverySnapshot() []CollaborationDelivery {
 }
 
 func (e *AgentEngine) resultSourceProof(steps []types.AgentStep) *types.ResultSourceProof {
-	return buildResultSourceProof(e.sourceManifest(steps, types.AgentStep{}), e.deliverySnapshot())
+	e.progress.mu.Lock()
+	history := append([]types.ResumeSource(nil), e.progress.historySources...)
+	e.progress.mu.Unlock()
+	return buildResultSourceProof(e.sourceManifest(steps, types.AgentStep{}), e.deliverySnapshot(), history)
 }
 
 // currentResultSourceProof is sampled while a child tool is executing, so a
@@ -450,14 +487,24 @@ func (e *AgentEngine) currentResultSourceProof() *types.ResultSourceProof {
 		records = append(records, cloneStepSourceEvidence(e.progress.sourceRecords[key]))
 	}
 	deliveries := cloneCollaborationDeliveriesForProof(e.progress.collaborationDeliveries)
+	history := append([]types.ResumeSource(nil), e.progress.historySources...)
 	e.progress.mu.Unlock()
-	return buildResultSourceProof(records, deliveries)
+	return buildResultSourceProof(records, deliveries, history)
 }
 
 // ExecutionSourceProof returns the same server proof emitted on completion,
 // allowing embedded coordinators and message tools to reuse it.
 func (e *AgentEngine) ExecutionSourceProof(steps []types.AgentStep) *types.ResultSourceProof {
 	return e.resultSourceProof(steps)
+}
+
+// SetHistorySourceProof records sources from history that the caller has
+// freshly validated and will include in this turn's model context.
+func (e *AgentEngine) SetHistorySourceProof(sources []types.ResumeSource) {
+	if e == nil {
+		return
+	}
+	e.pendingHistorySources = append([]types.ResumeSource(nil), sources...)
 }
 
 // ResumeSources validates the server-generated manifest for a wait snapshot
@@ -501,11 +548,16 @@ func (s *RunSnapshot) ResumeSources() ([]types.ResumeSource, error) {
 		if record.ToolCallID != call.ID || record.ToolName != toolName || !record.Complete {
 			return nil, fmt.Errorf("%w: source record does not match completed call", errInvalidResumeSourceManifest)
 		}
+		if call.Result == nil || record.ResultDigest == "" ||
+			record.ResultDigest != ToolResultDigest(call.Result) {
+			return nil, fmt.Errorf("%w: source record does not bind the tool result", errInvalidResumeSourceManifest)
+		}
 		if isKnowledgeToolCall(call) && len(record.Sources) == 0 {
 			targetSearch := call.Target != nil && (call.Target.Name == agenttools.ToolSearchKnowledge ||
 				call.Target.ToolName == agenttools.ToolSearchKnowledge)
-			emptyAllowed := call.Result != nil && (!call.Result.Success ||
-				(call.Name == agenttools.ToolSearchKnowledge || targetSearch) &&
+			emptyAllowed := (!call.Result.Success && strings.TrimSpace(call.Result.Output) == "" &&
+				len(call.Result.Images) == 0) ||
+				(call.Result.Success && (call.Name == agenttools.ToolSearchKnowledge || targetSearch) &&
 					searchKnowledgeReturnedNoRows(call.Result))
 			if !emptyAllowed {
 				return nil, fmt.Errorf("%w: successful knowledge call has no proven sources", errInvalidResumeSourceManifest)

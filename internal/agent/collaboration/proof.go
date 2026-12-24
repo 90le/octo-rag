@@ -1,10 +1,13 @@
 package collaboration
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
+	"strings"
 
 	"github.com/Tencent/WeKnora/internal/types"
 )
@@ -22,21 +25,41 @@ type resultArtifactProof struct {
 }
 
 type resultProofView struct {
-	Answer    string
-	Evidence  string
-	Error     string
-	State     string
-	Truncated bool
-	Suspended bool
-	Artifacts []resultArtifactProof
+	Answer    string                `json:"answer"`
+	Evidence  string                `json:"evidence"`
+	Error     string                `json:"error"`
+	SessionID string                `json:"session_id"`
+	State     string                `json:"state"`
+	Truncated bool                  `json:"truncated"`
+	Suspended bool                  `json:"suspended"`
+	Artifacts []resultArtifactProof `json:"artifacts,omitempty"`
+	Sources   []types.ResumeSource  `json:"sources,omitempty"`
 }
 
-// ResultProofDigest binds every field rendered to the parent model, including
-// errors, truncation, delivery state and visible file references.
-func ResultProofDigest(result Result, state string) string {
+func canonicalProofSources(sources []types.ResumeSource) []types.ResumeSource {
+	if len(sources) == 0 {
+		return nil
+	}
+	out := make([]types.ResumeSource, len(sources))
+	for i, source := range sources {
+		if source.Kind == "" {
+			source.Kind = types.ResumeSourceKindChunk
+		}
+		out[i] = source
+	}
+	return out
+}
+
+// ResultProofDigest binds every field rendered to the parent model, the
+// conversation binding and the exact ordered source list.
+func ResultProofDigest(result Result, state, sessionID string) string {
 	view := resultProofView{
-		Answer: result.Answer, Evidence: result.Evidence, Error: result.Error, State: state,
+		Answer: result.Answer, Evidence: result.Evidence, Error: result.Error,
+		SessionID: sessionID, State: state,
 		Truncated: result.Truncated, Suspended: result.Suspended,
+	}
+	if result.SourceProof != nil {
+		view.Sources = canonicalProofSources(result.SourceProof.Sources)
 	}
 	for _, artifact := range result.Artifacts.Live() {
 		view.Artifacts = append(view.Artifacts, resultArtifactProof{
@@ -48,12 +71,24 @@ func ResultProofDigest(result Result, state string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// EventProofDigest binds every model-visible field of a mailbox message.
-func EventProofDigest(event Event) string {
+func eventProofDigest(event Event, sources []types.ResumeSource) string {
 	event.SourceProof = nil
-	raw, _ := json.Marshal(event)
+	raw, _ := json.Marshal(struct {
+		Event   Event                `json:"event"`
+		Sources []types.ResumeSource `json:"sources,omitempty"`
+	}{Event: event, Sources: canonicalProofSources(sources)})
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
+}
+
+// EventProofDigest binds every model-visible field of a mailbox message and
+// its exact ordered source list.
+func EventProofDigest(event Event) string {
+	var sources []types.ResumeSource
+	if event.SourceProof != nil {
+		sources = event.SourceProof.Sources
+	}
+	return eventProofDigest(event, sources)
 }
 
 func cloneSourceProof(proof *types.ResultSourceProof) *types.ResultSourceProof {
@@ -73,17 +108,19 @@ func SealEventSourceProof(proof *types.ResultSourceProof, event Event) *types.Re
 		return nil
 	}
 	cloned.Authority = types.SourceProofAuthorityRuntime
-	cloned.AnswerDigest = EventProofDigest(event)
+	cloned.Sources = canonicalProofSources(cloned.Sources)
+	cloned.AnswerDigest = eventProofDigest(event, cloned.Sources)
 	return cloned
 }
 
 // SealResultSourceProof fixes the content digest before publication. Human
 // takeover text remains explicitly identified as user authority.
-func SealResultSourceProof(result *Result, state string) {
-	if result == nil || result.SourceProof == nil || result.SourceProof.Authority == types.SourceProofAuthorityUser {
+func SealResultSourceProof(result *Result, state, sessionID string) {
+	if result == nil || result.SourceProof == nil {
 		return
 	}
-	result.SourceProof.AnswerDigest = ResultProofDigest(*result, state)
+	result.SourceProof.Sources = canonicalProofSources(result.SourceProof.Sources)
+	result.SourceProof.AnswerDigest = ResultProofDigest(*result, state, sessionID)
 }
 
 func resultHasReplayableContent(result Result) bool {
@@ -109,9 +146,9 @@ func validProofSource(source types.ResumeSource) bool {
 
 // ValidateResultSourceProof verifies integrity of one delivered child result.
 // Authorization of each source is checked against the parent's live scope.
-func ValidateResultSourceProof(result Result, state string) ([]types.ResumeSource, error) {
-	if !resultHasReplayableContent(result) {
-		return nil, nil
+func ValidateResultSourceProof(result Result, state, sessionID string) ([]types.ResumeSource, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return nil, errIncompleteResultProof
 	}
 	proof := result.SourceProof
 	if proof == nil {
@@ -121,6 +158,9 @@ func ValidateResultSourceProof(result Result, state string) ([]types.ResumeSourc
 		len(proof.Sources) > 4096 {
 		return nil, errIncompleteResultProof
 	}
+	if proof.AnswerDigest != ResultProofDigest(result, state, sessionID) {
+		return nil, errIncompleteResultProof
+	}
 	if proof.Authority == types.SourceProofAuthorityUser {
 		if state != "taken_over" {
 			return nil, errIncompleteResultProof
@@ -128,9 +168,6 @@ func ValidateResultSourceProof(result Result, state string) ([]types.ResumeSourc
 		return nil, nil
 	}
 	if proof.Authority != "" && proof.Authority != types.SourceProofAuthorityRuntime {
-		return nil, errIncompleteResultProof
-	}
-	if proof.AnswerDigest != ResultProofDigest(result, state) {
 		return nil, errIncompleteResultProof
 	}
 	sources, ok := validatedProofSources(proof)
@@ -167,8 +204,8 @@ func IsResultEventKind(kind string) bool {
 }
 
 // ValidateCollaborationEventProof verifies either an agent-authored message
-// or a terminal result event. required=false means the event is trusted user
-// or runtime metadata rather than model-authored knowledge-bearing content.
+// or a terminal result event. required=false is limited to explicit trusted
+// user supplements and structured runtime notices; unknown kinds fail closed.
 func ValidateCollaborationEventProof(event Event) (sources []types.ResumeSource, required bool, err error) {
 	switch event.Kind {
 	case "message", "followup":
@@ -186,19 +223,90 @@ func ValidateCollaborationEventProof(event Event) (sources []types.ResumeSource,
 			return nil, true, errInvalidEventProof
 		}
 		return sources, true, nil
-	}
-	if !IsResultEventKind(event.Kind) {
+	case "supplement":
+		if event.From != "user" || event.RunID != "" {
+			return nil, true, errInvalidEventProof
+		}
+		return nil, false, nil
+	case "waiting", "resumed":
+		var notice RuntimeNotice
+		if !decodeStrictJSON([]byte(event.Content), &notice) || !validRuntimeNotice(event, notice) {
+			return nil, true, errInvalidEventProof
+		}
+		return nil, false, nil
+	case "recovered":
+		const (
+			prefix = "Recovered an unfinished delegation. Original task: "
+			suffix = ". Review its durable results and current states before continuing. Uncertain " +
+				"executions must be checked before repeating actions."
+		)
+		if event.From != "runtime" || event.Sequence != 0 ||
+			!strings.HasPrefix(event.Content, prefix) || !strings.HasSuffix(event.Content, suffix) {
+			return nil, true, errInvalidEventProof
+		}
 		return nil, false, nil
 	}
+	if !IsResultEventKind(event.Kind) {
+		return nil, true, errInvalidEventProof
+	}
 	var payload struct {
-		Result Result `json:"result"`
+		Result    json.RawMessage `json:"result"`
+		SessionID *string         `json:"session_id"`
 	}
 	if err := json.Unmarshal([]byte(event.Content), &payload); err != nil {
 		return nil, true, errIncompleteResultProof
 	}
-	childSources, err := ValidateResultSourceProof(payload.Result, event.Kind)
+	resultJSON := bytes.TrimSpace(payload.Result)
+	if len(resultJSON) == 0 || bytes.Equal(resultJSON, []byte("null")) ||
+		payload.SessionID == nil || strings.TrimSpace(*payload.SessionID) == "" {
+		return nil, true, errIncompleteResultProof
+	}
+	var result Result
+	if err := json.Unmarshal(resultJSON, &result); err != nil {
+		return nil, true, errIncompleteResultProof
+	}
+	childSources, err := ValidateResultSourceProof(result, event.Kind, *payload.SessionID)
 	if err != nil {
 		return nil, true, err
 	}
-	return childSources, resultHasReplayableContent(payload.Result), nil
+	return childSources, true, nil
+}
+
+func decodeStrictJSON(raw []byte, dst any) bool {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(dst) != nil {
+		return false
+	}
+	var extra any
+	return decoder.Decode(&extra) == io.EOF
+}
+
+// Runtime prompt notices are trusted only when they match the exact
+// server-generated schema and the event they claim to describe.
+func validRuntimeNotice(event Event, notice RuntimeNotice) bool {
+	if notice.Source != "runtime" || notice.Task != event.From || notice.RunID != event.RunID ||
+		notice.Sequence != event.Sequence || notice.Message != "" {
+		return false
+	}
+	switch event.Kind {
+	case "waiting":
+		if notice.ExecutionState != "waiting" || notice.Decision != "" {
+			return false
+		}
+		if notice.PromptKind == "tool_approval" {
+			return notice.Type == "approval_required"
+		}
+		return notice.Type == "prompt_required"
+	case "resumed":
+		if notice.ExecutionState != "queued" {
+			return false
+		}
+		if notice.PromptKind == "tool_approval" {
+			return notice.Type == "approval_resolved"
+		}
+		return notice.Type == "prompt_resolved"
+	default:
+		return false
+	}
 }

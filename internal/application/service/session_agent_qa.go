@@ -458,6 +458,14 @@ func (s *sessionService) AgentQA(
 		logger.Errorf(ctx, "Failed to create agent engine: %v", err)
 		return err
 	}
+	historySources := history.loadedHistorySources(llmContext)
+	if setter, ok := engine.(interface {
+		SetHistorySourceProof([]types.ResumeSource)
+	}); ok {
+		setter.SetHistorySourceProof(historySources)
+	} else if len(historySources) > 0 {
+		return errResumeKnowledgeUnavailable
+	}
 
 	// Recall long-term memory for this turn. Like the RAG path this is a
 	// no-model read, and an agent may opt out of it entirely.

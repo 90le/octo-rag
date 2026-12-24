@@ -52,10 +52,11 @@ func TestCollaborationRestartRetainsConsumedResults(t *testing.T) {
 					Authority: types.SourceProofAuthorityRuntime,
 				},
 			}
-			collaboration.SealResultSourceProof(&firstResult, "succeeded")
+			collaboration.SealResultSourceProof(&firstResult, "succeeded", "first-session")
 			firstContent, err := json.Marshal(struct {
-				Result collaboration.Result `json:"result"`
-			}{Result: firstResult})
+				Result    collaboration.Result `json:"result"`
+				SessionID string               `json:"session_id"`
+			}{Result: firstResult, SessionID: "first-session"})
 			require.NoError(t, err)
 			require.NoError(t, r.Store.Change(ctx, b.Scope, func(g *collaboration.Group) error {
 				g.NextSequence = 1
@@ -235,10 +236,11 @@ func TestCollaborationControlEventsAreTerminalResults(t *testing.T) {
 	for _, status := range []string{"taken_over", "timed_out"} {
 		result := formatCollaborationEvent(collaboration.Event{
 			Kind: status, From: "writer", RunID: "run-1",
-			Content: `{"result":{"answer":"verified content","usage":{"total_tokens":123}}}`,
+			Content: `{"result":{"answer":"verified content","usage":{"total_tokens":123}},"session_id":"child-session"}`,
 		})
 		require.Contains(t, result, "Message Type: FINAL_ANSWER")
 		require.Contains(t, result, "Status: "+status)
+		require.Contains(t, result, "Session ID: child-session")
 		require.Contains(t, result, "verified content")
 		require.NotContains(t, result, "total_tokens")
 	}
@@ -253,10 +255,10 @@ func TestCollaborationSupplementHasDistinctUserBoundary(t *testing.T) {
 		{From: "user", Kind: "supplement", RunID: "child", Content: "unexpected"},
 		{From: "other", Kind: "supplement", Content: "another"},
 	})
-	require.Len(t, transcript, 4)
+	require.Len(t, transcript, 2)
 	require.Equal(t, chat.Message{Role: "user", Content: "也对比上一季度"}, transcript[0])
 	require.Contains(t, transcript[1].Content, "<agent_message>")
 	require.Contains(t, transcript[1].Content, "/root/user")
-	require.Contains(t, transcript[2].Content, "<runtime_event>")
-	require.Contains(t, transcript[3].Content, "<runtime_event>")
+	require.NotContains(t, transcript[0].Content, "unexpected")
+	require.NotContains(t, transcript[1].Content, "another")
 }

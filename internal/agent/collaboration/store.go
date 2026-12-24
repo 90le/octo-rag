@@ -569,7 +569,13 @@ func publish(g *Group, m *Member, r *Run) {
 	if r.CancelRequested || !r.Result.CanDeliverArtifacts(r.State) {
 		payload.Result.Artifacts = nil
 	}
-	SealResultSourceProof(&payload.Result, r.State)
+	if payload.Result.SourceProof == nil && !resultHasReplayableContent(payload.Result) {
+		payload.Result.SourceProof = &types.ResultSourceProof{
+			Version: types.ResultSourceProofVersion, Complete: true,
+			Authority: types.SourceProofAuthorityRuntime,
+		}
+	}
+	SealResultSourceProof(&payload.Result, r.State, payload.SessionID)
 	data, _ := json.Marshal(payload)
 	g.Events = append(g.Events, Event{
 		Sequence: g.NextSequence, From: m.Name, RunID: r.ID, Kind: r.State, Content: string(data),

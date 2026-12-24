@@ -24,6 +24,7 @@ func TestResumeSourceManifestRequiresProofForKnowledgeCalls(t *testing.T) {
 			SourceManifest: []types.StepSourceEvidence{{
 				Step: 0, Call: 0, ToolCallID: "search-1",
 				ToolName: agenttools.ToolSearchKnowledge, Complete: true,
+				ResultDigest: ToolResultDigest(result),
 			}},
 		}
 	}
@@ -58,9 +59,27 @@ func TestResumeSourceManifestRequiresProofForKnowledgeCalls(t *testing.T) {
 	failedWithPartialOutput := fixture(&types.ToolResult{Success: false, Output: "partial knowledge text"})
 	partialEvidence := sourceEvidenceForCall(0, 0, failedWithPartialOutput.CompletedSteps[0].ToolCalls[0])
 	require.False(t, partialEvidence.Complete)
+	partialEvidence.Complete = true
 	failedWithPartialOutput.SourceManifest = []types.StepSourceEvidence{*partialEvidence}
 	_, err = failedWithPartialOutput.ResumeSources()
 	require.Error(t, err, "failed knowledge calls with partial output need an explicit proof")
+
+	failedWithImages := fixture(&types.ToolResult{Success: false, Images: []string{"data:image/png;base64,knowledge"}})
+	imageEvidence := sourceEvidenceForCall(0, 0, failedWithImages.CompletedSteps[0].ToolCalls[0])
+	require.False(t, imageEvidence.Complete)
+	imageEvidence.Complete = true
+	failedWithImages.SourceManifest = []types.StepSourceEvidence{*imageEvidence}
+	_, err = failedWithImages.ResumeSources()
+	require.Error(t, err, "failed knowledge calls with images cannot claim an empty proof")
+
+	tampered := zeroSnapshot
+	tampered.CompletedSteps = append([]types.AgentStep(nil), zeroSnapshot.CompletedSteps...)
+	tampered.CompletedSteps[0].ToolCalls = append([]types.ToolCall(nil), zeroSnapshot.CompletedSteps[0].ToolCalls...)
+	tampered.CompletedSteps[0].ToolCalls[0].Result = &types.ToolResult{
+		Success: true, Output: "replaced after evidence was captured", Data: map[string]interface{}{"count": 0},
+	}
+	_, err = tampered.ResumeSources()
+	require.ErrorContains(t, err, "does not bind the tool result")
 
 	for _, name := range []string{
 		agenttools.ToolListDocuments, agenttools.ToolWikiReadPage, agenttools.ToolSourceBrowse,
@@ -118,7 +137,7 @@ func TestResumeSourcesValidatesChildResultProof(t *testing.T) {
 			Authority: types.SourceProofAuthorityRuntime, Sources: []types.ResumeSource{source},
 		},
 	}
-	collaboration.SealResultSourceProof(&verified, "succeeded")
+	collaboration.SealResultSourceProof(&verified, "succeeded", "child-session")
 	snapshot := RunSnapshot{
 		Version: RunSnapshotVersion, SourceManifestVersion: RunSourceManifestVersion,
 		CollaborationDeliveries: []CollaborationDelivery{delivery("succeeded", verified)},
@@ -174,6 +193,7 @@ func TestResumeSourcesValidatesChildResultProof(t *testing.T) {
 			Authority: types.SourceProofAuthorityUser,
 		},
 	}
+	collaboration.SealResultSourceProof(&human, "taken_over", "child-session")
 	humanSnapshot := snapshot
 	humanSnapshot.CollaborationDeliveries = []CollaborationDelivery{delivery("taken_over", human)}
 	humanSources, err := humanSnapshot.ResumeSources()
@@ -200,7 +220,11 @@ func TestResumeSourcesTracksNonChunkKnowledgeTools(t *testing.T) {
 		}}}},
 		SourceManifest: []types.StepSourceEvidence{{
 			Step: 0, Call: 0, ToolCallID: "read-1", ToolName: agenttools.ToolReadFile,
-			Complete: true, Sources: []types.ResumeSource{resource},
+			Complete: true, ResultDigest: ToolResultDigest(&types.ToolResult{
+				Success: true, Output: "resource content",
+				SourceProof: &types.ToolSourceProof{Complete: true, Sources: []types.ResumeSource{resource}},
+			}),
+			Sources: []types.ResumeSource{resource},
 		}},
 	}
 	sources, err := resourceSnapshot.ResumeSources()
@@ -246,7 +270,11 @@ func TestResumeSourcesTracksNonChunkKnowledgeTools(t *testing.T) {
 		}}}},
 		SourceManifest: []types.StepSourceEvidence{{
 			Step: 0, Call: 0, ToolCallID: "doc-1", ToolName: "octo_knowledge_documents",
-			Complete: true, Sources: []types.ResumeSource{document},
+			Complete: true, ResultDigest: ToolResultDigest(&types.ToolResult{
+				Success: true, Output: "draft body",
+				SourceProof: &types.ToolSourceProof{Complete: true, Sources: []types.ResumeSource{document}},
+			}),
+			Sources: []types.ResumeSource{document},
 		}},
 	}
 	sources, err = documentSnapshot.ResumeSources()
@@ -290,7 +318,8 @@ func TestResumeSourcesRejectsOversizedProofsInsteadOfTruncating(t *testing.T) {
 		}}}},
 		SourceManifest: []types.StepSourceEvidence{{
 			Step: 0, Call: 0, ToolCallID: "search-1", ToolName: agenttools.ToolSearchKnowledge,
-			Complete: true, Sources: sources,
+			Complete: true, ResultDigest: ToolResultDigest(&types.ToolResult{Success: true, Output: "rows"}),
+			Sources: sources,
 		}},
 	}
 	_, err = oversizedCall.ResumeSources()
@@ -309,7 +338,7 @@ func TestResultSourceProofPropagatesNestedChildSources(t *testing.T) {
 			Authority: types.SourceProofAuthorityRuntime, Sources: []types.ResumeSource{source},
 		},
 	}
-	collaboration.SealResultSourceProof(&child, "succeeded")
+	collaboration.SealResultSourceProof(&child, "succeeded", "nested-child")
 	content, err := json.Marshal(struct {
 		Result    collaboration.Result `json:"result"`
 		SessionID string               `json:"session_id"`
@@ -397,4 +426,27 @@ func TestCurrentResultSourceProofIncludesRecordedCallsAndMessages(t *testing.T) 
 	proof = engine.currentResultSourceProof()
 	require.False(t, proof.Complete)
 	require.Empty(t, proof.Sources)
+}
+
+func TestHistorySourcesEnterFollowupTurnProof(t *testing.T) {
+	source := types.ResumeSource{
+		Kind: types.ResumeSourceKindChunk, KnowledgeBaseID: "kb-a", KnowledgeID: "doc-a",
+		ChunkID: "chunk-a", ContentRevision: 5, Digest: strings.Repeat("9", 64),
+	}
+	engine := &AgentEngine{}
+	engine.SetHistorySourceProof([]types.ResumeSource{source})
+	engine.beginTurn("followup using only prior child history", nil, &types.AgentState{})
+	proof := engine.currentResultSourceProof()
+	require.True(t, proof.Complete, "validated prior-turn refs must be part of the new turn proof")
+	require.Equal(t, []types.ResumeSource{source}, proof.Sources)
+
+	// The staged history proof is consumed once; a different turn on the same
+	// engine must not inherit it implicitly.
+	engine.beginTurn("unrelated turn", nil, &types.AgentState{})
+	require.Empty(t, engine.currentResultSourceProof().Sources)
+
+	engine.SetHistorySourceProof([]types.ResumeSource{{KnowledgeBaseID: "kb-a"}})
+	engine.beginTurn("invalid inherited history", nil, &types.AgentState{})
+	require.False(t, engine.currentResultSourceProof().Complete,
+		"malformed historical proof must not produce Complete=true")
 }

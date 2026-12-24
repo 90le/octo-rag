@@ -126,7 +126,7 @@ func (b *Binding) PlanEvent(e Event) (Event, bool) {
 			return Event{}, false
 		}
 		data.Result.Artifacts = nil
-		SealResultSourceProof(&data.Result, e.Kind)
+		SealResultSourceProof(&data.Result, e.Kind, data.SessionID)
 		raw, err := json.Marshal(data)
 		if err != nil {
 			return Event{}, false
