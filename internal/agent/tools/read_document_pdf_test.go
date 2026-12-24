@@ -141,7 +141,7 @@ func TestReadDocumentPDFPagesReportsProblemWithoutDocumentEvidence(t *testing.T)
 	ctx = types.WithKnowledgeOriginals(types.WithIMOriginals(ctx, "release"), reader)
 	live := types.WithIMOriginalCheck(ctx, func(context.Context, string, string, string) (string, error) { return k.FileHash, nil })
 	recorded := 0
-	tool.WithDocumentEvidenceRecorder(func(_ context.Context, _ *types.Knowledge, version, digest, pages string) error {
+	tool.WithDocumentEvidenceRecorder(func(_ context.Context, _ *types.Knowledge, _, _, _ string) error {
 		recorded++
 		return nil
 	})
