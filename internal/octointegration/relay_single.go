@@ -59,6 +59,7 @@ func (e *RelayNotSentError) Error() string {
 	return ErrRelayNotSent.Error()
 }
 
+// Is reports whether target is the ErrRelayNotSent sentinel.
 func (e *RelayNotSentError) Is(target error) bool { return target == ErrRelayNotSent }
 
 func (e *RelayNotSentError) Unwrap() error { return e.Cause }

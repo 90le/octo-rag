@@ -370,7 +370,7 @@ func (b *RelayBatch) deliverSelected(ctx, parent context.Context, states map[str
 		status = "cancelled"
 		for _, i := range accepted {
 			step, receiptErr := b.store.singleReceipt(ctx, tenant, b.origin, b.jobs[i].turn.ID, "delivered", ack, sendErr)
-			if receiptErr != nil && !(step.Status == "cancelled" && errors.Is(receiptErr, ErrRelayNotSent)) {
+			if receiptErr != nil && (step.Status != "cancelled" || !errors.Is(receiptErr, ErrRelayNotSent)) {
 				return "unknown", receiptErr
 			}
 		}
