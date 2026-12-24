@@ -73,6 +73,7 @@ func NewTeamCollaborationTools(
 				"For continuation, check list_agents and use followup_task on the existing instance. " +
 				"Reuse a logical task_name or step_id to recover its existing run instead of creating a duplicate expert. " +
 				"Declare depends_on for required inputs and review_of for independent review inputs; a review waits until every input succeeds. " +
+				"Once inputs are ready, the runtime injects bounded untrusted_evidence with their exact run IDs and fingerprints into the child's task context. " +
 				"Pass a self-contained assignment: children have separate conversations and sandboxes, " +
 				"without parent history or attachments. fork_turns/model/reasoning_effort and nested " +
 				"spawning are unsupported. Returns member_id, task_name and agent_path immediately. " +
@@ -307,9 +308,12 @@ func (t *CollaborationTool) Execute(ctx context.Context, args json.RawMessage) (
 	case "list_agents":
 		out, err = b.List(ctx, in.Prefix)
 	case "send_message", "followup_task":
+		// Message delivery is not a logical task step. Keep the provider call
+		// identity so only a replay of this exact tool call is idempotent; a new
+		// call with the same text must still recheck a closed parent or scope.
 		key := ""
 		if exec != nil && exec.ToolCallID != "" {
-			key = "cmd:" + collaborationToolDigest(t.Name(), in.Target, in.Message, in.Expected)
+			key = exec.AssistantMessageID + ":" + exec.ToolCallID + ":" + t.Name()
 		}
 		if in.Target == "/root" {
 			err = b.MessageParent(ctx, key, in.Message)

@@ -132,11 +132,11 @@ func (m *memberDelegate) schema() json.RawMessage {
 			}
 			fields["depends_on"] = map[string]any{
 				"type": "array", "maxItems": 32, "items": map[string]any{"type": "string", "minLength": 1, "maxLength": 512},
-				"description": "必要前置步骤 ID 或任务名。所有输入成功后才启动；失败、取消、超时或替换时不启动。",
+				"description": "必要前置步骤 ID 或任务名。所有输入成功后才启动，并以受控不可信证据注入精确结论、运行 ID 和指纹；失败、取消、超时或替换时不启动。",
 			}
 			fields["review_of"] = map[string]any{
 				"type": "array", "maxItems": 32, "items": map[string]any{"type": "string", "minLength": 1, "maxLength": 512},
-				"description": "独立复核所需的输入步骤。复核与负责人汇总分开，旧输入上的复核不能进入新稿。",
+				"description": "独立复核所需的输入步骤。齐备后注入精确前置结论；复核与负责人汇总分开，旧输入上的复核不能进入新稿。",
 			}
 		}
 		batch := map[string]any{

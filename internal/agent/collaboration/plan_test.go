@@ -2,7 +2,9 @@ package collaboration
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -78,6 +80,18 @@ func completePlanTestRun(g *Group, m *Member, answer string) {
 	v.Result = Result{Answer: answer, MessageID: v.ID}
 	publish(g, m, v)
 	v.Result.Answer = ""
+}
+
+func decodePlanEvidenceQuery(t *testing.T, query string) (string, planEvidenceEnvelope) {
+	t.Helper()
+	start := strings.Index(query, planEvidenceHeader)
+	require.GreaterOrEqual(t, start, 0, "query must contain the explicit untrusted-evidence boundary")
+	body := query[start+len(planEvidenceHeader):]
+	end := strings.Index(body, planEvidenceFooter)
+	require.GreaterOrEqual(t, end, 0, "query must close the untrusted-evidence boundary")
+	var env planEvidenceEnvelope
+	require.NoError(t, json.Unmarshal([]byte(body[:end]), &env))
+	return query[:start], env
 }
 
 func TestB09LogicalStepsDeduplicateAndReviewWaitsForAllInputs(t *testing.T) {
@@ -193,6 +207,19 @@ func TestB09LogicalStepsDeduplicateAndReviewWaitsForAllInputs(t *testing.T) {
 	}
 	require.Equal(t, "reviewer", reviewWork.Member.Name)
 	require.ElementsMatch(t, []string{product[0].RunID, industry[0].RunID}, reviewWork.Run.InputRuns)
+	baseQuery, evidence := decodePlanEvidenceQuery(t, reviewWork.Run.Query)
+	require.Equal(t, "review both reports", baseQuery)
+	require.EqualValues(t, 0, evidence.PlanRevision)
+	require.Len(t, evidence.UntrustedEvidence, 2)
+	reviewAnswers := map[string]string{}
+	for _, entry := range evidence.UntrustedEvidence {
+		reviewAnswers[entry.TaskName] = entry.Answer
+		require.NotEmpty(t, entry.RunID)
+		require.Len(t, entry.Fingerprint, 64)
+		require.False(t, entry.Truncated)
+	}
+	require.Equal(t, "product_expert result", reviewAnswers["product_expert"])
+	require.Equal(t, "industry_expert result", reviewAnswers["industry_expert"])
 	eventually(t, func() bool {
 		g := read(t, s, scope)
 		return current(g.Members[0]).State == "succeeded" &&
@@ -210,6 +237,20 @@ func TestB09LogicalStepsDeduplicateAndReviewWaitsForAllInputs(t *testing.T) {
 		require.True(t, ok)
 		require.Equal(t, dep.RunID, input.RunID)
 		require.Equal(t, fingerprint, input.Fingerprint)
+	}
+	require.Equal(t, "review both reports", current(g.Members[2]).Query,
+		"the durable assignment stays unexpanded; only the claimed model query carries dependency evidence")
+	for _, entry := range evidence.UntrustedEvidence {
+		var dep *PlanStep
+		for _, candidate := range g.PlanSteps {
+			if candidate.ID == entry.StepID {
+				dep = candidate
+				break
+			}
+		}
+		require.NotNil(t, dep)
+		require.Equal(t, dep.RunID, entry.RunID)
+		require.Equal(t, reviewStep.Inputs[dep.ID].Fingerprint, entry.Fingerprint)
 	}
 	require.EqualValues(t, 3, runs.Load())
 }
@@ -297,6 +338,7 @@ func TestB10AffectedRevisionRetainsUnrelatedAndRecomputesOnlyDownstream(t *testi
 		ReviewOf: []string{"product", "industry"}, ExplicitPlan: true, ExpectedPlanRevision: rev0,
 	}})
 	require.NoError(t, err)
+	var oldReviewQuery, oldReviewSession string
 	require.NoError(t, s.Change(ctx, scope, func(g *Group) error {
 		for _, name := range []string{"product", "industry", "extra"} {
 			m, _ := member(g, name)
@@ -308,6 +350,12 @@ func TestB10AffectedRevisionRetainsUnrelatedAndRecomputesOnlyDownstream(t *testi
 		if state != stepReady || !g.bindPlanInputs(step, reviewMember, current(reviewMember), inputs) {
 			return errors.New("review inputs were not ready")
 		}
+		var ok bool
+		oldReviewQuery, ok = g.planModelQuery(step, reviewMember, current(reviewMember))
+		if !ok {
+			return errors.New("old review context was not ready")
+		}
+		oldReviewSession = reviewMember.SessionID
 		completePlanTestRun(g, reviewMember, "review result v1")
 		return nil
 	}))
@@ -318,6 +366,15 @@ func TestB10AffectedRevisionRetainsUnrelatedAndRecomputesOnlyDownstream(t *testi
 	oldReviewRun := current(old.Members[3]).ID
 	productMemberID, industryMemberID := old.Members[0].ID, old.Members[1].ID
 	extraMemberID, reviewMemberID := old.Members[2].ID, old.Members[3].ID
+	oldBase, oldEvidence := decodePlanEvidenceQuery(t, oldReviewQuery)
+	require.Equal(t, "review v1", oldBase)
+	require.Len(t, oldEvidence.UntrustedEvidence, 2)
+	oldRuns := map[string]bool{}
+	for _, entry := range oldEvidence.UntrustedEvidence {
+		oldRuns[entry.RunID] = true
+	}
+	require.True(t, oldRuns[oldProductRun])
+	require.True(t, oldRuns[oldIndustryRun])
 
 	require.NoError(t, r.ReviseGoals(ctx, scope, GoalRevision{
 		RequestID: "replan-industry", Expected: 0, Goal: "only industry changed", Affected: []string{"industry"},
@@ -392,6 +449,8 @@ func TestB10AffectedRevisionRetainsUnrelatedAndRecomputesOnlyDownstream(t *testi
 	require.True(t, reviewStep.Review)
 	require.ElementsMatch(t, []string{product[0].StepID, industry[0].StepID}, reviewStep.Dependencies)
 	require.Empty(t, reviewStep.Inputs)
+	require.NotEqual(t, oldReviewSession, g.Members[3].SessionID,
+		"an invalidated reviewer starts a fresh session so old input transcripts cannot re-enter context")
 	require.False(t, g.AcceptsRun(reviewMemberID, oldReviewRun))
 	require.True(t, g.AcceptsRun(reviewMemberID, recomputedReview[0].RunID))
 	require.False(t, g.ReviewGoals(nil).Complete, "summary cannot complete before the recomputed review runs")
@@ -403,9 +462,13 @@ func TestB10AffectedRevisionRetainsUnrelatedAndRecomputesOnlyDownstream(t *testi
 
 	var mu sync.Mutex
 	counts := map[string]int{}
+	var reviewWork Work
 	r.Run = func(_ context.Context, w Work) (Result, error) {
 		mu.Lock()
 		counts[w.Member.Name]++
+		if w.Member.Name == "review" {
+			reviewWork = w
+		}
 		mu.Unlock()
 		return Result{Answer: w.Member.Name + " v2"}, nil
 	}
@@ -425,6 +488,24 @@ func TestB10AffectedRevisionRetainsUnrelatedAndRecomputesOnlyDownstream(t *testi
 	reviewStep = g.PlanSteps[review[0].StepID]
 	require.Len(t, reviewStep.Inputs, 2)
 	require.ElementsMatch(t, []string{oldProductRun, recomputedIndustry[0].RunID}, current(g.Members[3]).InputRuns)
+	require.Equal(t, "review v2", current(g.Members[3]).Query)
+	newBase, newEvidence := decodePlanEvidenceQuery(t, reviewWork.Run.Query)
+	require.Equal(t, "review v2", newBase)
+	require.EqualValues(t, 1, newEvidence.PlanRevision)
+	require.Len(t, newEvidence.UntrustedEvidence, 2)
+	newAnswers := map[string]string{}
+	for _, entry := range newEvidence.UntrustedEvidence {
+		newAnswers[entry.TaskName] = entry.Answer
+		dep := g.PlanSteps[entry.StepID]
+		require.NotNil(t, dep)
+		require.Equal(t, dep.RunID, entry.RunID)
+		require.Equal(t, reviewStep.Inputs[dep.ID].Fingerprint, entry.Fingerprint)
+	}
+	require.Equal(t, "product result v1", newAnswers["product"])
+	require.Equal(t, "industry v2", newAnswers["industry"])
+	require.NotContains(t, reviewWork.Run.Query, oldIndustryRun)
+	require.NotContains(t, reviewWork.Run.Query, "industry result v1")
+	require.NotContains(t, reviewWork.Run.Query, oldReviewRun)
 	require.True(t, g.AcceptsRun(reviewMemberID, recomputedReview[0].RunID))
 
 	finished, err = r.Finish(ctx, scope, g.NextSequence)
@@ -462,4 +543,162 @@ func TestPlanRevisionFencesLateWorkerResult(t *testing.T) {
 	for _, event := range g.Events {
 		require.NotContains(t, event.Content, "stale late conclusion")
 	}
+	oldSession := g.Members[0].SessionID
+	rev1 := planRevisionPointer(1)
+	replacement, err := r.SpawnBatchWithReceipts(ctx, scope, []SpawnRequest{{
+		Key: "late", Name: "worker", Query: "replacement", ExplicitPlan: true, ExpectedPlanRevision: rev1,
+	}})
+	require.NoError(t, err)
+	require.NotEqual(t, oldSession, read(t, s, scope).Members[0].SessionID)
+	require.NoError(t, s.Change(ctx, scope, func(g *Group) error {
+		completePlanTestRun(g, g.Members[0], "fresh conclusion")
+		return nil
+	}))
+	_, err = r.SpawnBatchWithReceipts(ctx, scope, []SpawnRequest{{
+		Key: "review", Name: "reviewer", Query: "review fresh", ReviewOf: []string{"worker"},
+		ExplicitPlan: true, ExpectedPlanRevision: rev1,
+	}})
+	require.NoError(t, err)
+	g = read(t, s, scope)
+	reviewer := g.Members[1]
+	reviewStep := g.PlanSteps[reviewer.Runs[0].StepID]
+	reviewQuery, ok := g.planModelQuery(reviewStep, reviewer, current(reviewer))
+	require.True(t, ok)
+	require.Contains(t, reviewQuery, "fresh conclusion")
+	require.Contains(t, reviewQuery, replacement[0].RunID)
+	require.NotContains(t, reviewQuery, "stale late conclusion")
+	require.NotContains(t, reviewQuery, receipt[0].RunID)
+}
+
+func TestPlanDependencyContextIsBounded(t *testing.T) {
+	entries := []planEvidenceEntry{{
+		StepID: "research", TaskName: "research", RunID: "run-1",
+		Fingerprint: strings.Repeat("f", 64), Answer: strings.Repeat("答", 30000),
+		Evidence: strings.Repeat("证", 10000),
+	}}
+	query, ok := composePlanEvidenceQuery("review the inputs", entries, 3)
+	require.True(t, ok)
+	base, envelope := decodePlanEvidenceQuery(t, query)
+	require.Equal(t, "review the inputs", base)
+	require.EqualValues(t, 3, envelope.PlanRevision)
+	require.Len(t, envelope.UntrustedEvidence, 1)
+	entry := envelope.UntrustedEvidence[0]
+	require.Equal(t, "run-1", entry.RunID)
+	require.Equal(t, strings.Repeat("f", 64), entry.Fingerprint)
+	require.True(t, entry.Truncated)
+	require.Contains(t, entry.Answer, "[truncated]")
+	body := query[strings.Index(query, planEvidenceHeader)+len(planEvidenceHeader):]
+	body = body[:strings.Index(body, planEvidenceFooter)]
+	require.LessOrEqual(t, len(body), maxPlanEvidenceBytes)
+}
+
+func TestPlanDependencyContextIsNotRepeatedOnRetry(t *testing.T) {
+	s, scope := testStore(t)
+	r := New(s, nil)
+	ctx := context.Background()
+	rev := planRevisionPointer(0)
+	base, err := r.SpawnBatchWithReceipts(ctx, scope, []SpawnRequest{{
+		Key: "base", Name: "base", Query: "research", ExplicitPlan: true, ExpectedPlanRevision: rev,
+	}})
+	require.NoError(t, err)
+	require.NoError(t, s.Change(ctx, scope, func(g *Group) error {
+		completePlanTestRun(g, g.Members[0], "base result")
+		return nil
+	}))
+	leaf, err := r.SpawnBatchWithReceipts(ctx, scope, []SpawnRequest{{
+		Key: "leaf", Name: "leaf", Query: "leaf task", DependsOn: []string{"base"},
+		ExplicitPlan: true, ExpectedPlanRevision: rev,
+	}})
+	require.NoError(t, err)
+
+	var queries []string
+	r.Run = func(_ context.Context, w Work) (Result, error) {
+		queries = append(queries, w.Run.Query)
+		if len(queries) == 1 {
+			return Result{}, errors.New("temporary model failure")
+		}
+		return Result{Answer: "leaf complete"}, nil
+	}
+	r.Tick(ctx)
+	r.workers.Wait()
+	g := read(t, s, scope)
+	firstRun := current(g.Members[1])
+	require.Equal(t, "failed", firstRun.State)
+	require.Equal(t, "leaf task", firstRun.Query)
+	require.Contains(t, g.StatusView().Tasks[1].Actions, "retry")
+	require.NoError(t, r.Control(ctx, scope, leaf[0].MemberID, firstRun.ID, "retry", ""))
+	r.Tick(ctx)
+	r.workers.Wait()
+	require.Len(t, queries, 2)
+	for _, query := range queries {
+		baseQuery, envelope := decodePlanEvidenceQuery(t, query)
+		require.Equal(t, "leaf task", baseQuery)
+		require.Len(t, envelope.UntrustedEvidence, 1)
+		require.Equal(t, base[0].RunID, envelope.UntrustedEvidence[0].RunID)
+		require.Equal(t, "base result", envelope.UntrustedEvidence[0].Answer)
+		require.Equal(t, 1, strings.Count(query, planEvidenceHeader))
+		require.Equal(t, 1, strings.Count(query, "base result"))
+	}
+	g = read(t, s, scope)
+	require.Equal(t, "succeeded", current(g.Members[1]).State)
+	require.Equal(t, "leaf task", current(g.Members[1]).Query,
+		"retry keeps the original durable assignment and composes one fresh evidence block")
+}
+
+func TestLegacyFollowupUpdatesInputRunsBeforeKeepDigest(t *testing.T) {
+	s, scope := testStore(t)
+	r := New(s, nil)
+	ctx := context.Background()
+	rev0 := planRevisionPointer(0)
+	writer, err := r.SpawnBatchWithReceipts(ctx, scope, []SpawnRequest{{
+		Key: "writer", Name: "writer", Query: "draft", ExpectedPlanRevision: rev0,
+	}})
+	require.NoError(t, err)
+	prior, err := r.SpawnBatchWithReceipts(ctx, scope, []SpawnRequest{{
+		Key: "prior", Name: "prior", Query: "source", ExplicitPlan: true, ExpectedPlanRevision: rev0,
+	}})
+	require.NoError(t, err)
+	require.NoError(t, s.Change(ctx, scope, func(g *Group) error {
+		completePlanTestRun(g, g.Members[0], "draft v1")
+		completePlanTestRun(g, g.Members[1], "source v1")
+		return nil
+	}))
+	require.NoError(t, r.ReviseGoals(ctx, scope, GoalRevision{
+		RequestID: "keep-both", Expected: 0, Goal: "continue draft",
+		Keep: []RunRef{
+			{TaskID: writer[0].MemberID, RunID: writer[0].RunID},
+			{TaskID: prior[0].MemberID, RunID: prior[0].RunID},
+		},
+	}))
+	g := read(t, s, scope)
+	require.EqualValues(t, 1, g.PlanRevision)
+	require.False(t, g.PlanSteps[writer[0].StepID].Explicit)
+	rev1 := planRevisionPointer(1)
+	newRunID, err := r.SendPlan(ctx, scope, SendRequest{
+		Key: "followup", Target: "writer", Query: "more", Expected: writer[0].RunID,
+		Followup: true, ExpectedPlanRevision: rev1,
+	})
+	require.NoError(t, err)
+	g = read(t, s, scope)
+	run := current(g.Members[0])
+	require.Equal(t, newRunID, run.ID)
+	require.ElementsMatch(t, []string{prior[0].RunID}, run.InputRuns)
+	require.Equal(t, g.inputDigest(g.Members[0], run), g.Goals.Keep[writer[0].MemberID].Input)
+	require.True(t, g.AcceptsRun(writer[0].MemberID, newRunID))
+	for _, task := range g.StatusView().Tasks {
+		if task.ID == writer[0].MemberID {
+			require.NotEqual(t, "cancelled", task.Status)
+		}
+	}
+
+	var executed bool
+	r.Run = func(_ context.Context, w Work) (Result, error) {
+		executed = true
+		require.Equal(t, newRunID, w.Run.ID)
+		return Result{Answer: "continued"}, nil
+	}
+	r.Tick(ctx)
+	r.workers.Wait()
+	require.True(t, executed)
+	require.Equal(t, "succeeded", current(read(t, s, scope).Members[0]).State)
 }

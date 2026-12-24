@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -84,4 +85,34 @@ func TestMemberDelegateCarriesLogicalDependenciesAndDeduplicates(t *testing.T) {
 	require.NotNil(t, reviewerStep)
 	require.True(t, reviewerStep.Review)
 	require.Len(t, reviewerStep.Dependencies, 2)
+}
+
+func TestChildMessageIdempotencyIsPerToolCall(t *testing.T) {
+	_, parent, base := collaborationTools(t)
+	_, err := parent.Runtime.Spawn(base, parent.Scope, "seed", "research", "a", "{}", "work")
+	require.NoError(t, err)
+	var work collaboration.Work
+	require.NoError(t, parent.Runtime.Store.Change(base, parent.Scope, func(g *collaboration.Group) error {
+		m := g.Members[0]
+		v := m.Runs[0]
+		v.State, v.Owner, v.Lease = "running", "child-owner", time.Now().Add(time.Minute)
+		work = collaboration.Work{Scope: parent.Scope, Member: *m, Run: *v}
+		return nil
+	}))
+	child := &collaboration.Binding{Runtime: parent.Runtime, Scope: parent.Scope, Child: &work}
+	tools := NewCollaborationTools(child, nil)
+	require.Len(t, tools, 1)
+	message := json.RawMessage(`{"target":"/root","message":"same progress text"}`)
+	sameCall := planToolContext(base, "assistant-1", "call-1")
+	first, err := tools[0].Execute(sameCall, message)
+	require.NoError(t, err)
+	require.True(t, first.Success)
+	replay, err := tools[0].Execute(sameCall, message)
+	require.NoError(t, err)
+	require.True(t, replay.Success, "replaying the same tool call stays idempotent")
+
+	require.NoError(t, parent.Runtime.Cancel(base, parent.Scope))
+	late, err := tools[0].Execute(planToolContext(base, "assistant-1", "call-2"), message)
+	require.NoError(t, err)
+	require.False(t, late.Success, "a new tool call with the same text must recheck the closed parent")
 }

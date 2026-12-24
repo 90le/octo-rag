@@ -424,6 +424,7 @@ func (r *Runtime) SpawnBatchWithReceipts(ctx context.Context, s Scope, requests 
 				if m == nil || active(current(m)) || m.Inherited {
 					return ErrConflict
 				}
+				g.resetPlanMemberContext(m)
 				step.Name = m.Name
 				m.AgentID, m.Target, m.ConfigJSON = req.AgentID, req.Target, req.Config
 				run = &Run{
@@ -637,6 +638,7 @@ func (r *Runtime) SendPlan(ctx context.Context, s Scope, req SendRequest) (strin
 				return err
 			}
 		}
+		createdRun := false
 		if followup && !active(run) {
 			if m.expired(run, time.Now()) {
 				return ErrClosed
@@ -666,7 +668,7 @@ func (r *Runtime) SendPlan(ctx context.Context, s Scope, req SendRequest) (strin
 					step.Inputs = nil
 				}
 			}
-			g.replacePlanKeep(m, nextRun)
+			createdRun = true
 		} else {
 			g.NextSequence++
 			kind := "message"
@@ -677,12 +679,19 @@ func (r *Runtime) SendPlan(ctx context.Context, s Scope, req SendRequest) (strin
 			id = run.ID
 		}
 		next := current(m)
+		inputsChanged := false
 		if step == nil || !step.Explicit {
 			for _, input := range g.publishedInputs(next.ID) {
 				if !slices.Contains(next.InputRuns, input) {
 					next.InputRuns = append(next.InputRuns, input)
+					inputsChanged = true
 				}
 			}
+		}
+		if createdRun {
+			g.replacePlanKeep(m, next)
+		} else if inputsChanged {
+			g.refreshPlanKeepInput(m, next)
 		}
 		if g.Requests == nil {
 			g.Requests = make(map[string]string)
@@ -1290,6 +1299,7 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 				if g.ExecutionPolicy != nil && (g.ParentOwner == "" || (!now.Before(g.ParentLease) && g.ParentWait == nil)) {
 					continue
 				}
+				var claimStep *PlanStep
 				if v.StepID != "" {
 					step := g.PlanSteps[v.StepID]
 					if step == nil || !g.stepActive(step) {
@@ -1320,6 +1330,7 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 							}
 						}
 					}
+					claimStep = step
 				}
 				if v.Paused || running >= r.groupLimit(g) || r.admission(g) != nil {
 					continue
@@ -1327,6 +1338,19 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 				if len(work) == capacity {
 					waiting = true
 					continue
+				}
+				modelQuery := v.Query
+				if claimStep != nil && m.Target.Kind == MemberLocal && g.FixedTeam == nil &&
+					(claimStep.Explicit || claimStep.Review) && len(claimStep.Dependencies) > 0 {
+					var ok bool
+					modelQuery, ok = g.planModelQuery(claimStep, m, v)
+					if !ok {
+						v.CancelRequested = true
+						v.State = "cancelled"
+						m.closeLogicalClock("cancelled", now)
+						publish(g, m, v)
+						continue
+					}
 				}
 				v.State = "running"
 				v.Owner = uuid.NewString()
@@ -1343,6 +1367,7 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 				copyMember.Mail = nil
 				claimed := *v
 				claimed.claimParent = g.ParentOwner
+				claimed.Query = modelQuery
 				work = append(work, Work{s, copyMember, claimed})
 			}
 			settle(g)
