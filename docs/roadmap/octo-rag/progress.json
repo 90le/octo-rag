@@ -1791,8 +1791,14 @@
       }
     },
     "T0423": {
-      "status": "pending",
-      "next_action": "按 continuous-collaboration.md 核对运行与渠道分离。请求断开、卡片等待及渠道超时不取消内部任务，保留真实截止。A06、A07"
+      "status": "completed",
+      "pr": 854,
+      "commit": "c4bea9e276e59a92da09179b23988cba487a7936",
+      "evidence": {
+        "source": "运行与渠道分离及 G22 独立计时：新协作任务的协作秒数不再隐含为根任务总截止，根任务缺省无总时限；观察者或渠道断开、卡片等待不取消已受理任务。内部成员从首次获准实际执行独立计时，重试、同项补问、恢复、换模与接管不刷新起点或延长旧截止；单个成员到期只结束自身，保留兄弟、成果与负责人继续综合。第三方转询在可信发送确认后逐请求起算，确认时间与等待秒数持久化；未确认或明确失败不起钟，未知回执只对账不重投，重复回执不刷新截止，到期只结束该等待并保留缺口与已确认结果。明确 stop/answer 在原生命令发送最后边界复核；可证明未发送时写 cancelled 与审计并释放额度，不进入 unknown；主任务只接受自身显式截止、用户停止、授权与异常保护。PG 000189 / SQLite 000105 以 DEFAULT 0 增量新增 confirmed_at、wait_seconds 与索引，旧行零值继续按原绝对截止处理，不重写旧数据且允许旧镜像滚动读取；未执行生产迁移。",
+        "automation": "PR #854 最新 head c5c4659b245ca754a38f4cd53f9903df80a81f26（合并提交 c4bea9e276e59a92da09179b23988cba487a7936）11 项 CI 全绿：App / Format, vet, test, and build（run 51546901865 / job 159309180636）、Octo IM adapter / adapter（51546901926 / 159309180646）、Octo scope isolation / scopes（51546901912 / 159309180893）、Go Lint / detect lint modules（51546901884 / 159309180959）与 golangci-lint (.)（51546901884 / 159309366911）、Docs check（51546902041 / 159309181230）、Octo identity guard（51546902034 / 159309180954）、Octo draft visibility guard / draft-visibility（51546902036 / 159309181565）、Octo compose config（51546902021 / 159309182112）、Octo compose smoke（51546902021 / 159309181817）、Octo release recovery drill（51546902021 / 159309182166）。自动化覆盖 PG 与 SQLite 迁移保留旧行、零值旧截止和升回放，成员与第三方独立时钟、错峰到期、超窗排队、换模/恢复不重置、未知/重复回执、撤权、部分成果与负责人继续，以及 pre-send stop 审计和额度释放。A06 受控时钟 AgentEngine 路径 TestA06AttachChannelAgentEngineToolPathCrosses300Seconds 使用受控时钟模型、真实 AgentEngine/工具注册表和本地写脚本，27 轮 38 次调用后于 300.225 秒后执行第 28 轮脚本并重开 XLSX 核验；TestA06ExcelRegressionCrosses300SecondsWithoutCancellingRoot 另验合成 IM 桥的受控重放。提交前本地通过 TestRelayLeadBatchPreflightControlBarrier race ×100、完整 internal/im/octo race 与 internal/octointegration race。",
+        "isolated": "A06 真实 301 秒挂钟合成 IM 回放：TestIsolatedA06RealOver300SecondsSyntheticIM 在 c5c4659b 通过，证据目录 E:\\Temp\\t0423-a06-evidence-c5c4659b2（evidence.json 与 a06-synthetic-im.xlsx）。实测 waited_ms=301000、elapsed_ms=301215，轮次 27、工具 38、委派 0、delivery_count=1，XLSX SHA-256=e06c499d7a4be0fee7c847ba024e95de2ccd7265d4e1636d7ab45e7daa644ade；观察者在受理后断开，主任务跨 300 秒继续生成，重开校验工作表、列、参数值与来源，同一原消息重放不复制任务或投递。该 301 秒使用合成 IM 传输与桩 Agent，属于隔离回放；未验证真实附件上传、真实平台回执、真实模型或生产计费、真实群或私聊收件及生产环境。A07 以可控时钟和临时 SQLite WAL 验证成员起止、第三方错峰确认与独立到期、超窗排队、换模/恢复不重置、未知或重复回执、撤权、保留部分成果及 stop 后其余项收敛 cancelled；受控时钟 AgentEngine 路径与真实 301 秒挂钟合成 IM 回放分开记录，均不冒称生产或真实收件。"
+      }
     },
     "T0424": {
       "status": "completed",
