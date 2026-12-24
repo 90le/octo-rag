@@ -1055,6 +1055,10 @@ func (h *AgentStreamHandler) snapshotCompletion(data *event.AgentCompleteData, s
 	}
 	// Update assistant message with final data
 	if data.MessageID == h.assistantMessageID {
+		h.assistantMessage.ExecutionContext.ResultSourceProof = nil
+		if proof, ok := data.SourceProof.(*types.ResultSourceProof); ok {
+			h.assistantMessage.ExecutionContext.ResultSourceProof = collaboration.CloneResultSourceProof(proof)
+		}
 		switch {
 		case h.aborted || data.Failed || data.Cancelled:
 			h.abortLocked(data.Cancelled)

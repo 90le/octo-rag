@@ -590,6 +590,11 @@ type MessageExecutionContext struct {
 	// without this the LLM wrapper auto-creates an orphan chat.completion
 	// trace instead of nesting under the agent turn.
 	LangfuseTraceparent string `json:"langfuse_traceparent,omitempty"`
+	// ResultSourceProof records the server-observed sources behind an
+	// assistant answer, including sources inherited from earlier turns.
+	// It lives in the existing execution_context JSON column and is removed
+	// from public message projections.
+	ResultSourceProof *ResultSourceProof `json:"result_source_proof,omitempty"`
 }
 
 func (c MessageExecutionContext) Value() (driver.Value, error) {

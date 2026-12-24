@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent"
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
 	chatpipeline "github.com/Tencent/WeKnora/internal/application/service/chat_pipeline"
 	"github.com/Tencent/WeKnora/internal/models/chat"
@@ -266,6 +267,17 @@ func (h *agentHistoryEvidence) GetLatestContextCheckpoint(ctx context.Context, i
 		if len(m.KnowledgeReferences) > 0 || agent.HasKnowledgeHistory(m.AgentSteps) {
 			return nil, nil
 		}
+		if m.Role != "assistant" || !m.IsCompleted {
+			continue
+		}
+		proof := m.ExecutionContext.ResultSourceProof
+		if proof == nil {
+			return nil, nil
+		}
+		sources, proofErr := collaboration.ValidateStoredResultSourceProof(proof, m.Content)
+		if proofErr != nil || len(sources) > 0 {
+			return nil, nil
+		}
 	}
 	return cp, nil
 }
@@ -279,48 +291,95 @@ func (h *agentHistoryEvidence) ListMessagesBySessionBeforeCursorForLLM(
 	}
 	rows := append([]*types.Message(nil), page...)
 	for i, m := range rows {
-		if m.Role != "assistant" || !m.IsCompleted || (len(m.KnowledgeReferences) == 0 && !agent.HasKnowledgeHistory(m.AgentSteps)) {
+		if m.Role != "assistant" || !m.IsCompleted {
 			continue
 		}
-		// Keep the cursor and page size intact. Never replay intermediate
-		// tool outputs or reasoning: the cited subset covers only the answer.
+		// Keep the cursor and page size intact. A persisted proof or verified
+		// citation set covers the replayed answer; unprovable history is
+		// omitted rather than treated as a source-free plain message.
 		view := *m
-		view.AgentSteps = nil
-		if len(m.KnowledgeReferences) == 0 {
-			// A tool read whose source proof was never persisted cannot be
-			// revalidated after revocation. Omit the turn rather than turning
-			// an empty citation list into a Complete proof for its answer.
+		sources, scoped, ok := h.validateHistoryMessage(ctx, m)
+		if !ok {
 			view.IsCompleted = false
 			view.Content = ""
 			view.KnowledgeReferences = nil
-			rows[i] = &view
-			continue
+			view.AgentSteps = nil
+		} else if scoped {
+			view.AgentSteps = nil
 		}
-		projected, valid := h.project(ctx, m.KnowledgeReferences, true)
-		var sources []types.ResumeSource
-		if valid && len(projected) > maxResumeSourceProofs {
-			valid = false
-		}
-		if valid {
-			for _, ref := range projected {
-				source, proofOK := agent.ResumeSourceFromReference(ref)
-				if !proofOK {
-					valid = false
-					break
-				}
-				sources = append(sources, source)
-			}
-		}
-		if !valid {
-			view.IsCompleted = false
-			view.Content = ""
-			view.KnowledgeReferences = nil
-		} else {
+		if ok && len(sources) > 0 {
 			h.recordHistorySources(m.ID, sources)
 		}
 		rows[i] = &view
 	}
 	return rows, nil
+}
+
+// validateHistoryMessage returns the exact sources that must remain allowed
+// before a historical assistant answer can enter another turn.
+func (h *agentHistoryEvidence) validateHistoryMessage(
+	ctx context.Context, message *types.Message,
+) ([]types.ResumeSource, bool, bool) {
+	proof := message.ExecutionContext.ResultSourceProof
+	if proof == nil {
+		if len(message.KnowledgeReferences) == 0 {
+			return nil, false, false
+		}
+		sources, ok := h.historyReferenceSources(ctx, message.KnowledgeReferences)
+		return sources, true, ok
+	}
+	sources, err := collaboration.ValidateStoredResultSourceProof(proof, message.Content)
+	if err != nil {
+		return nil, true, false
+	}
+	seen := make(map[types.ResumeSource]bool, len(sources))
+	for _, source := range sources {
+		seen[source] = true
+	}
+	scoped := len(sources) > 0 || len(message.KnowledgeReferences) > 0 || agent.HasKnowledgeHistory(message.AgentSteps)
+	if len(message.KnowledgeReferences) > 0 {
+		referenced, ok := h.historyReferenceSources(ctx, message.KnowledgeReferences)
+		if !ok {
+			return nil, true, false
+		}
+		for _, source := range referenced {
+			if seen[source] {
+				continue
+			}
+			if len(sources) >= maxResumeSourceProofs {
+				return nil, true, false
+			}
+			seen[source] = true
+			sources = append(sources, source)
+		}
+	}
+	if len(sources) > 0 && h.resumeSourcesWithExtensionsCurrent(ctx, nil, sources) != nil {
+		return nil, true, false
+	}
+	return sources, scoped, true
+}
+
+func (h *agentHistoryEvidence) historyReferenceSources(
+	ctx context.Context, refs types.References,
+) ([]types.ResumeSource, bool) {
+	projected, ok := h.project(ctx, refs, true)
+	if !ok || len(projected) > maxResumeSourceProofs {
+		return nil, false
+	}
+	sources := make([]types.ResumeSource, 0, len(projected))
+	seen := make(map[types.ResumeSource]bool, len(projected))
+	for _, ref := range projected {
+		source, valid := agent.ResumeSourceFromReference(ref)
+		if !valid {
+			return nil, false
+		}
+		if seen[source] {
+			continue
+		}
+		seen[source] = true
+		sources = append(sources, source)
+	}
+	return sources, true
 }
 
 // A suspended call may execute a side effect. Never silently rewrite its

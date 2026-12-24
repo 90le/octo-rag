@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/google/uuid"
 )
 
 var (
@@ -98,6 +99,84 @@ func cloneSourceProof(proof *types.ResultSourceProof) *types.ResultSourceProof {
 	cloned := *proof
 	cloned.Sources = append([]types.ResumeSource(nil), proof.Sources...)
 	return &cloned
+}
+
+// CloneResultSourceProof returns an isolated copy for durable message
+// persistence.
+func CloneResultSourceProof(proof *types.ResultSourceProof) *types.ResultSourceProof {
+	return cloneSourceProof(proof)
+}
+
+type storedResultProofView struct {
+	Answer  string               `json:"answer"`
+	Sources []types.ResumeSource `json:"sources,omitempty"`
+}
+
+func storedResultProofDigest(proof *types.ResultSourceProof, answer string) string {
+	var sources []types.ResumeSource
+	if proof != nil {
+		sources = canonicalProofSources(proof.Sources)
+	}
+	raw, _ := json.Marshal(storedResultProofView{Answer: answer, Sources: sources})
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// SealStoredResultSourceProof binds a persisted assistant answer to its exact
+// source list. The proof is stored with the message rather than reconstructed
+// from citations, so a turn that inherited sources without calling tools keeps
+// those sources when it becomes history for a later turn.
+func SealStoredResultSourceProof(proof *types.ResultSourceProof, answer string) *types.ResultSourceProof {
+	cloned := cloneSourceProof(proof)
+	if cloned == nil {
+		return nil
+	}
+	if cloned.Authority == "" {
+		cloned.Authority = types.SourceProofAuthorityRuntime
+	}
+	cloned.Sources = canonicalProofSources(cloned.Sources)
+	cloned.AnswerDigest = storedResultProofDigest(cloned, answer)
+	return cloned
+}
+
+// ValidateStoredResultSourceProof verifies the integrity of a proof persisted
+// with an assistant message. Callers still reauthorize every returned source.
+func ValidateStoredResultSourceProof(proof *types.ResultSourceProof, answer string) ([]types.ResumeSource, error) {
+	if proof == nil {
+		return nil, errMissingResultProof
+	}
+	if proof.Version != types.ResultSourceProofVersion || !proof.Complete ||
+		proof.Authority != types.SourceProofAuthorityRuntime ||
+		len(proof.Sources) > 4096 || proof.AnswerDigest == "" ||
+		proof.AnswerDigest != storedResultProofDigest(proof, answer) {
+		return nil, errIncompleteResultProof
+	}
+	sources, ok := validatedProofSources(proof)
+	if !ok {
+		return nil, errIncompleteResultProof
+	}
+	return sources, nil
+}
+
+// FinalizeMessageSourceProof seals a completed assistant message once its
+// persisted Content is final. Incomplete messages and edited already-sealed
+// content never gain a new proof.
+func FinalizeMessageSourceProof(message *types.Message) {
+	if message == nil || message.Role != "assistant" {
+		return
+	}
+	proof := message.ExecutionContext.ResultSourceProof
+	if proof == nil {
+		return
+	}
+	if !message.IsCompleted || message.RunState != "" {
+		message.ExecutionContext.ResultSourceProof = nil
+		return
+	}
+	if proof.AnswerDigest != "" {
+		return
+	}
+	message.ExecutionContext.ResultSourceProof = SealStoredResultSourceProof(proof, message.Content)
 }
 
 // SealEventSourceProof fixes the exact event content and metadata. Nil proof
@@ -289,9 +368,22 @@ func validRuntimeNotice(event Event, notice RuntimeNotice) bool {
 		notice.Sequence != event.Sequence || notice.Message != "" {
 		return false
 	}
+	if uuid.Validate(notice.PromptID) != nil || !validRuntimeToken(notice.ToolCallID, 255, false) ||
+		!validRuntimeToken(notice.Service, 128, false) || !validRuntimeToken(notice.Tool, 255, false) {
+		return false
+	}
+	switch notice.PromptKind {
+	case "ask_user", "mcp_oauth", "page_action":
+		if notice.Service != "" || notice.Tool != "" {
+			return false
+		}
+	case "tool_approval":
+	default:
+		return false
+	}
 	switch event.Kind {
 	case "waiting":
-		if notice.ExecutionState != "waiting" || notice.Decision != "" {
+		if notice.ExecutionState != "waiting" || !validRuntimeDecision(event.Kind, notice.Decision) {
 			return false
 		}
 		if notice.PromptKind == "tool_approval" {
@@ -299,7 +391,7 @@ func validRuntimeNotice(event Event, notice RuntimeNotice) bool {
 		}
 		return notice.Type == "prompt_required"
 	case "resumed":
-		if notice.ExecutionState != "queued" {
+		if notice.ExecutionState != "queued" || !validRuntimeDecision(event.Kind, notice.Decision) {
 			return false
 		}
 		if notice.PromptKind == "tool_approval" {
@@ -309,4 +401,38 @@ func validRuntimeNotice(event Event, notice RuntimeNotice) bool {
 	default:
 		return false
 	}
+}
+
+func validRuntimeDecision(kind, decision string) bool {
+	if kind == "waiting" {
+		return decision == ""
+	}
+	switch decision {
+	case "", "approved", "rejected":
+		return true
+	default:
+		return false
+	}
+}
+
+func validRuntimeToken(value string, limit int, required bool) bool {
+	if value == "" {
+		return !required
+	}
+	if len(value) > limit {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' {
+			continue
+		}
+		switch c {
+		case '_', '-', '.', ':', '/', '@', '+':
+			continue
+		default:
+			return false
+		}
+	}
+	return true
 }

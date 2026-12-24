@@ -902,7 +902,8 @@ func TestRuntimeEventEnvelopePreservesCorrelationWithoutInventingApproval(t *tes
 	} {
 		content, err := json.Marshal(collaboration.RuntimeNotice{
 			Type: tc.noticeType, Source: "runtime", Task: "reader", RunID: "run", Sequence: 7,
-			PromptID: "prompt", PromptKind: "ask_user", ExecutionState: tc.state,
+			PromptID:   "11111111-1111-4111-8111-111111111111",
+			PromptKind: "ask_user", ExecutionState: tc.state,
 		})
 		require.NoError(t, err)
 		body := formatCollaborationEvent(collaboration.Event{
@@ -939,7 +940,8 @@ func TestRuntimeEventEnvelopePreservesCorrelationWithoutInventingApproval(t *tes
 
 	raw, err := json.Marshal(collaboration.RuntimeNotice{
 		Type: "approval_resolved", Source: "runtime", Task: "reader", RunID: "run", Sequence: 8,
-		PromptKind: "tool_approval", PromptID: "p", ToolCallID: "call", Service: "KM",
+		PromptKind: "tool_approval", PromptID: "11111111-1111-4111-8111-111111111111",
+		ToolCallID: "call", Service: "KM",
 		Tool: "hot-articles", Decision: "rejected", ExecutionState: "queued",
 	})
 	require.NoError(t, err)
@@ -952,7 +954,7 @@ func TestRuntimeEventEnvelopePreservesCorrelationWithoutInventingApproval(t *tes
 	body = messages[0].Content
 	require.True(t, strings.HasPrefix(body, "<runtime_event>\n"), "runtime events keep their own tag")
 	require.Contains(t, body, `"decision":"rejected"`)
-	require.Contains(t, body, `"prompt_id":"p"`)
+	require.Contains(t, body, `"prompt_id":"11111111-1111-4111-8111-111111111111"`)
 	require.Contains(t, body, `"tool":"hot-articles"`)
 	require.Contains(t, body, `"execution_state":"queued"`)
 	require.Contains(t, body, `"run_id":"run"`)

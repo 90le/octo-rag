@@ -293,11 +293,12 @@ func (s *Service) resumeTeamAnswer(ctx context.Context, req *qaRequest, question
 	}
 	applyIMCompleteDataToMessage(answer, result)
 	answer.Content = sanitizeOctoGitHubLineLinks(ctx, octoGuardStoredAnswer(ctx, result.FinalAnswer, answer))
+	finalizeIMAssistantMessage(answer, nil)
 	// This is the same original placeholder. Never insert another parent pair,
 	// replace a completed answer, or redeliver a previous pending receipt.
 	write := s.db.WithContext(ctx).Model(&types.Message{}).
 		Where("id = ? AND session_id = ? AND request_id = ? AND role = ? AND is_completed = ? AND run_state = ''", answer.ID, answer.SessionID, answer.RequestID, "assistant", false).
-		Select("content", "is_completed", "knowledge_references", "agent_steps", "agent_duration_ms", "usage").Updates(answer)
+		Select("content", "is_completed", "knowledge_references", "agent_steps", "execution_context", "agent_duration_ms", "usage").Updates(answer)
 	if write.Error != nil || write.RowsAffected != 1 || team.authorize(ctx) != nil {
 		return ErrScopeDenied
 	}

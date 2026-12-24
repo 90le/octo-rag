@@ -770,6 +770,10 @@ func (s *AgentCollaboration) run(ctx context.Context, w collaboration.Work) (col
 		if finishStream == nil {
 			answer.Content = data.FinalAnswer
 			answer.AgentDurationMs = data.TotalDurationMs
+			answer.ExecutionContext.ResultSourceProof = nil
+			if proof, ok := data.SourceProof.(*types.ResultSourceProof); ok {
+				answer.ExecutionContext.ResultSourceProof = collaboration.CloneResultSourceProof(proof)
+			}
 			if steps, ok := data.AgentSteps.([]types.AgentStep); ok {
 				answer.AgentSteps = tools.SanitizeAgentStepsForStorage(steps)
 			}

@@ -9,11 +9,13 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/models/chat"
 
 	"github.com/Tencent/WeKnora/internal/agent"
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -194,6 +196,7 @@ func TestAgentHistoryCurrentEvidence(t *testing.T) {
 				docs.doc = nil
 			case "uncited_tool":
 				msg.KnowledgeReferences = nil
+				msg.ExecutionContext.ResultSourceProof = nil
 			case "ordinary", "plain_checkpoint":
 				msg.AgentSteps = nil
 				msg.KnowledgeReferences = nil
@@ -290,6 +293,7 @@ func TestLoadedHistorySourcesBindOnlyReplayedKnowledgeTurns(t *testing.T) {
 	// A tool-only read has no persisted, revalidatable citation source. Drop
 	// that historical turn instead of certifying an empty source list.
 	msg.KnowledgeReferences = nil
+	msg.ExecutionContext.ResultSourceProof = nil
 	msg.AgentSteps = types.AgentSteps{{ToolCalls: []types.ToolCall{{
 		Name: tools.ToolReadFile, Args: map[string]interface{}{"path": "resource://AbCdEfGhIjKlMnOpQrStUv"},
 		Result: &types.ToolResult{
@@ -304,6 +308,149 @@ func TestLoadedHistorySourcesBindOnlyReplayedKnowledgeTurns(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, h.loadedHistorySources(loaded))
 	require.NotContains(t, contents(loaded), "answer 2")
+}
+
+func TestThreeTurnInheritedSourceProofIsRevalidated(t *testing.T) {
+	source := types.ResumeSource{
+		Kind: types.ResumeSourceKindChunk, KnowledgeBaseID: "kb", KnowledgeID: "doc",
+		ChunkID: "block", ContentRevision: 0, Digest: fmt.Sprintf("%x", sha256.Sum256([]byte("latest"))),
+	}
+	rowsFor := func() []*types.Message {
+		roundOne := "round one reads kb-a and records fact A"
+		roundTwo := "round two repeats the inherited fact A without tools"
+		proofOne := collaboration.SealStoredResultSourceProof(&types.ResultSourceProof{
+			Version: types.ResultSourceProofVersion, Complete: true,
+			Authority: types.SourceProofAuthorityRuntime, Sources: []types.ResumeSource{source},
+		}, roundOne)
+		proofTwo := collaboration.SealStoredResultSourceProof(&types.ResultSourceProof{
+			Version: types.ResultSourceProofVersion, Complete: true,
+			Authority: types.SourceProofAuthorityRuntime, Sources: []types.ResumeSource{source},
+		}, roundTwo)
+		return []*types.Message{
+			{
+				ID: "u1", RequestID: "r1", Role: "user", Content: "question one",
+				IsCompleted: true, CreatedAt: historyBase,
+			},
+			{
+				ID: "a1", RequestID: "r1", Role: "assistant", Content: roundOne,
+				IsCompleted: true, CreatedAt: historyBase.Add(time.Second),
+				ExecutionContext: types.MessageExecutionContext{ResultSourceProof: proofOne},
+			},
+			{
+				ID: "u2", RequestID: "r2", Role: "user", Content: "restate it",
+				IsCompleted: true, CreatedAt: historyBase.Add(2 * time.Second),
+			},
+			{
+				ID: "a2", RequestID: "r2", Role: "assistant", Content: roundTwo,
+				IsCompleted: true, CreatedAt: historyBase.Add(3 * time.Second),
+				ExecutionContext: types.MessageExecutionContext{ResultSourceProof: proofTwo},
+			},
+		}
+	}
+	for _, tc := range []struct {
+		name      string
+		mutate    func(*agentHistoryEvidence)
+		wantFacts bool
+	}{
+		{
+			name: "unrelated open library addition keeps continuity",
+			mutate: func(h *agentHistoryEvidence) {
+				h.targets = append(h.targets, &types.SearchTarget{
+					Type: types.SearchTargetTypeKnowledgeBase, TenantID: 7, KnowledgeBaseID: "unrelated",
+				})
+			},
+			wantFacts: true,
+		},
+		{
+			name: "revoked library A removes inherited turn",
+			mutate: func(h *agentHistoryEvidence) {
+				h.documents.(*historyEvidenceDocuments).doc.EnableStatus = "disabled"
+			},
+		},
+		{
+			name: "changed chunk revision removes inherited turn",
+			mutate: func(h *agentHistoryEvidence) {
+				h.chunks.(*historyEvidenceChunks).chunk.ContentRevision++
+			},
+		},
+		{
+			name: "changed chunk digest removes inherited turn",
+			mutate: func(h *agentHistoryEvidence) {
+				h.chunks.(*historyEvidenceChunks).chunk.Content = "latest but edited"
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, h, _ := historyEvidenceFixture()
+			rows := rowsFor()
+			h.MessageRepository = &historyRepo{rows: rows}
+			tc.mutate(h)
+			loaded, _, err := LoadAgentHistory(ctx, h, "session", 10000, true)
+			require.NoError(t, err)
+			text := strings.Join(contents(loaded), "\n")
+			if tc.wantFacts {
+				require.Contains(t, text, "round two repeats the inherited fact A")
+				require.Contains(t, text, "round one reads kb-a")
+				require.Equal(t, []types.ResumeSource{source}, h.loadedHistorySources(loaded))
+			} else {
+				require.NotContains(t, text, "round two repeats the inherited fact A")
+				require.NotContains(t, text, "round one reads kb-a")
+				require.Empty(t, h.loadedHistorySources(loaded),
+					"failed validation must not create a Complete proof with sources")
+			}
+		})
+	}
+}
+
+func TestUnprovableOrTamperedHistoricalProofFailsClosed(t *testing.T) {
+	t.Run("legacy answer without proof", func(t *testing.T) {
+		ctx, h, _ := historyEvidenceFixture()
+		rows := storedTurns(2)
+		rows[3].Content = "legacy round two derived answer"
+		rows[3].ExecutionContext.ResultSourceProof = nil
+		h.MessageRepository = &historyRepo{rows: rows}
+		loaded, _, err := LoadAgentHistory(ctx, h, "session", 10000, true)
+		require.NoError(t, err)
+		require.NotContains(t, contents(loaded), "legacy round two derived answer")
+	})
+	t.Run("tampered persisted sources", func(t *testing.T) {
+		ctx, h, ref := historyEvidenceFixture()
+		source, ok := agent.ResumeSourceFromReference(ref)
+		require.True(t, ok)
+		message := &types.Message{
+			ID: "a1", RequestID: "r1", Role: "assistant", Content: "derived from kb-a",
+			IsCompleted: true, CreatedAt: historyBase.Add(time.Second),
+			ExecutionContext: types.MessageExecutionContext{ResultSourceProof: &types.ResultSourceProof{
+				Version: types.ResultSourceProofVersion, Complete: true,
+				Authority: types.SourceProofAuthorityRuntime, Sources: []types.ResumeSource{source},
+			}},
+		}
+		collaboration.FinalizeMessageSourceProof(message)
+		message.ExecutionContext.ResultSourceProof.Sources = nil
+		rows := []*types.Message{
+			{
+				ID: "u1", RequestID: "r1", Role: "user", Content: "question",
+				IsCompleted: true, CreatedAt: historyBase,
+			},
+			message,
+		}
+		h.MessageRepository = &historyRepo{rows: rows}
+		loaded, _, err := LoadAgentHistory(ctx, h, "session", 10000, true)
+		require.NoError(t, err)
+		require.NotContains(t, contents(loaded), "derived from kb-a")
+		require.Empty(t, h.loadedHistorySources(loaded))
+	})
+	t.Run("source-free sealed answer remains eligible", func(t *testing.T) {
+		ctx, h, _ := historyEvidenceFixture()
+		rows := storedTurns(2)
+		rows[3].Content = "new plain answer with no knowledge sources"
+		sealHistoryProof(rows[3])
+		h.MessageRepository = &historyRepo{rows: rows}
+		loaded, _, err := LoadAgentHistory(ctx, h, "session", 10000, true)
+		require.NoError(t, err)
+		require.Contains(t, contents(loaded), "new plain answer with no knowledge sources")
+		require.Empty(t, h.loadedHistorySources(loaded))
+	})
 }
 
 func TestAgentResumeCurrentEvidence(t *testing.T) {
