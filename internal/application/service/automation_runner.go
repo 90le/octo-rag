@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent"
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/agent/hitl"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/automation"
@@ -548,6 +549,10 @@ func (s *AutomationService) agentQA(
 		if finishStream == nil {
 			answer.Content = data.FinalAnswer
 			answer.AgentDurationMs = data.TotalDurationMs
+			answer.ExecutionContext.ResultSourceProof = nil
+			if proof, ok := data.SourceProof.(*types.ResultSourceProof); ok {
+				answer.ExecutionContext.ResultSourceProof = collaboration.CloneResultSourceProof(proof)
+			}
 			// Without a stream handler the runner owns evidence persistence.
 			// A malformed citation must not turn a sourced answer into plain text.
 			if len(data.KnowledgeRefs) > 0 {

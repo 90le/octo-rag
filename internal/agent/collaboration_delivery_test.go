@@ -45,11 +45,37 @@ func TestCollaborationRestartRetainsConsumedResults(t *testing.T) {
 			require.NoError(t, err)
 			_, err = r.Spawn(ctx, b.Scope, "spawn", "second", "a", "{}", "task")
 			require.NoError(t, err)
+			firstResult := collaboration.Result{
+				Answer: "FIRST_COMPLETE_RESULT [source](https://example.com/first)",
+				SourceProof: &types.ResultSourceProof{
+					Version: types.ResultSourceProofVersion, Complete: true,
+					Authority: types.SourceProofAuthorityRuntime,
+				},
+			}
+			collaboration.SealResultSourceProof(&firstResult, "succeeded", "first-session")
+			firstContent, err := json.Marshal(struct {
+				Result    collaboration.Result `json:"result"`
+				SessionID string               `json:"session_id"`
+			}{Result: firstResult, SessionID: "first-session"})
+			require.NoError(t, err)
+			secondResult := collaboration.Result{
+				Answer: "SECOND_COMPLETE_RESULT",
+				SourceProof: &types.ResultSourceProof{
+					Version: types.ResultSourceProofVersion, Complete: true,
+					Authority: types.SourceProofAuthorityRuntime,
+				},
+			}
+			collaboration.SealResultSourceProof(&secondResult, "succeeded", "second-session")
+			secondContent, err := json.Marshal(struct {
+				Result    collaboration.Result `json:"result"`
+				SessionID string               `json:"session_id"`
+			}{Result: secondResult, SessionID: "second-session"})
+			require.NoError(t, err)
 			require.NoError(t, r.Store.Change(ctx, b.Scope, func(g *collaboration.Group) error {
 				g.NextSequence = 1
 				g.Events = []collaboration.Event{{
 					Sequence: 1, From: "first", RunID: "first-run", Kind: "succeeded",
-					Content: `{"result":{"answer":"FIRST_COMPLETE_RESULT [source](https://example.com/first)"}}`,
+					Content: string(firstContent),
 				}}
 				return nil
 			}))
@@ -87,7 +113,7 @@ func TestCollaborationRestartRetainsConsumedResults(t *testing.T) {
 				g.NextSequence = 2
 				g.Events = append(g.Events, collaboration.Event{
 					Sequence: 2, From: "second", RunID: "second-run", Kind: "succeeded",
-					Content: `{"result":{"answer":"SECOND_COMPLETE_RESULT"}}`,
+					Content: string(secondContent),
 				})
 				return nil
 			}))
@@ -123,14 +149,78 @@ func TestCollaborationRestartRetainsConsumedResults(t *testing.T) {
 	}
 }
 
+func TestLegacyCollaborationReplayRequiresProofAndLiveAuthorization(t *testing.T) {
+	r, base := engineCollaboration(t)
+	ctx := context.Background()
+	owned, err := r.AcquireParent(ctx, base.Scope)
+	require.NoError(t, err)
+	require.NoError(t, r.Store.Change(ctx, owned.Scope, func(g *collaboration.Group) error {
+		g.NextSequence = 1
+		g.Events = []collaboration.Event{{
+			Sequence: 1, From: "legacy", RunID: "legacy-run", Kind: "succeeded",
+			Content: `{"result":{"answer":"legacy kb-a answer"}}`,
+		}}
+		return nil
+	}))
+	restored := &collaboration.Binding{
+		Runtime: r, Scope: owned.Scope, ParentOwner: owned.ParentOwner, Seen: 1,
+	}
+	engine := &AgentEngine{}
+	engine.SetCollaboration(restored)
+	snap := &RunSnapshot{Version: RunSnapshotVersion, CompletedSteps: []types.AgentStep{}}
+	err = engine.restoreCollaborationDeliveries(ctx, snap)
+	require.ErrorContains(t, err, "no valid source proof")
+
+	source := types.ResumeSource{
+		Kind: types.ResumeSourceKindChunk, KnowledgeBaseID: "kb-a", KnowledgeID: "doc-a",
+		ChunkID: "chunk-a", ContentRevision: 1, Digest: strings.Repeat("a", 64),
+	}
+	event := collaboration.Event{
+		Sequence: 1, From: "legacy", RunID: "legacy-run", Kind: "message", Content: "legacy kb-a message",
+	}
+	event.SourceProof = collaboration.SealEventSourceProof(&types.ResultSourceProof{
+		Version: types.ResultSourceProofVersion, Complete: true,
+		Authority: types.SourceProofAuthorityRuntime, Sources: []types.ResumeSource{source},
+	}, event)
+	require.NoError(t, r.Store.Change(ctx, owned.Scope, func(g *collaboration.Group) error {
+		g.NextSequence = 1
+		g.Events = []collaboration.Event{event}
+		return nil
+	}))
+	err = engine.restoreCollaborationDeliveries(ctx, snap)
+	require.ErrorContains(t, err, "requires live source authorization")
+
+	authorized := WithValidatedLegacyCollaborationReplay(ctx, 1, []collaboration.Event{event})
+	require.NoError(t, engine.restoreCollaborationDeliveries(authorized, snap))
+	require.Len(t, engine.progress.collaborationDeliveries, 1)
+	require.Equal(t, event, engine.progress.collaborationDeliveries[0].Events[0])
+}
+
 func TestCollaborationPromptSnapshotPreservesDeliveryOrder(t *testing.T) {
 	r, b := engineCollaboration(t)
 	owned, err := r.AcquireParent(t.Context(), b.Scope)
 	require.NoError(t, err)
 	first := collaboration.Event{Sequence: 1, From: "first", RunID: "run1", Kind: "message", Content: "FIRST_PROGRESS"}
+	first.SourceProof = collaboration.SealEventSourceProof(&types.ResultSourceProof{
+		Version: types.ResultSourceProofVersion, Complete: true,
+		Authority: types.SourceProofAuthorityRuntime,
+	}, first)
+	secondResult := collaboration.Result{
+		Answer: "FINAL_RESULT",
+		SourceProof: &types.ResultSourceProof{
+			Version: types.ResultSourceProofVersion, Complete: true,
+			Authority: types.SourceProofAuthorityRuntime,
+		},
+	}
+	collaboration.SealResultSourceProof(&secondResult, "succeeded", "second-session")
+	secondContent, err := json.Marshal(struct {
+		Result    collaboration.Result `json:"result"`
+		SessionID string               `json:"session_id"`
+	}{Result: secondResult, SessionID: "second-session"})
+	require.NoError(t, err)
 	second := collaboration.Event{
 		Sequence: 2, From: "first", RunID: "run1", Kind: "succeeded",
-		Content: `{"result":{"answer":"FINAL_RESULT"}}`,
+		Content: string(secondContent),
 	}
 	require.NoError(t, r.Store.Change(t.Context(), b.Scope, func(g *collaboration.Group) error {
 		g.NextSequence, g.Events = 2, []collaboration.Event{first, second}
@@ -176,10 +266,11 @@ func TestCollaborationControlEventsAreTerminalResults(t *testing.T) {
 	for _, status := range []string{"taken_over", "timed_out"} {
 		result := formatCollaborationEvent(collaboration.Event{
 			Kind: status, From: "writer", RunID: "run-1",
-			Content: `{"result":{"answer":"verified content","usage":{"total_tokens":123}}}`,
+			Content: `{"result":{"answer":"verified content","usage":{"total_tokens":123}},"session_id":"child-session"}`,
 		})
 		require.Contains(t, result, "Message Type: FINAL_ANSWER")
 		require.Contains(t, result, "Status: "+status)
+		require.Contains(t, result, "Session ID: child-session")
 		require.Contains(t, result, "verified content")
 		require.NotContains(t, result, "total_tokens")
 	}
@@ -194,10 +285,10 @@ func TestCollaborationSupplementHasDistinctUserBoundary(t *testing.T) {
 		{From: "user", Kind: "supplement", RunID: "child", Content: "unexpected"},
 		{From: "other", Kind: "supplement", Content: "another"},
 	})
-	require.Len(t, transcript, 4)
+	require.Len(t, transcript, 2)
 	require.Equal(t, chat.Message{Role: "user", Content: "也对比上一季度"}, transcript[0])
 	require.Contains(t, transcript[1].Content, "<agent_message>")
 	require.Contains(t, transcript[1].Content, "/root/user")
-	require.Contains(t, transcript[2].Content, "<runtime_event>")
-	require.Contains(t, transcript[3].Content, "<runtime_event>")
+	require.NotContains(t, transcript[0].Content, "unexpected")
+	require.NotContains(t, transcript[1].Content, "another")
 }

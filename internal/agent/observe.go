@@ -1257,6 +1257,7 @@ var kbToolNames = map[string]bool{
 	agenttools.ToolQueryKnowledgeGraph: true,
 	agenttools.ToolWikiSearch:          true,
 	agenttools.ToolWikiReadPage:        true,
+	"octo_knowledge_documents":         true,
 	// Retired names still appear in stored histories.
 	agenttools.LegacyToolKnowledgeSearch:     true,
 	agenttools.LegacyToolGrepChunks:          true,
@@ -1275,8 +1276,7 @@ func IsKnowledgeHistoryTool(name string) bool {
 func HasKnowledgeHistory(steps []types.AgentStep) bool {
 	for _, step := range steps {
 		for _, call := range step.ToolCalls {
-			if IsKnowledgeHistoryTool(call.Name) ||
-				(call.Target != nil && (IsKnowledgeHistoryTool(call.Target.Name) || IsKnowledgeHistoryTool(call.Target.ToolName))) {
+			if isKnowledgeToolCall(call) {
 				return true
 			}
 		}
@@ -1290,7 +1290,7 @@ func HasKnowledgeHistory(steps []types.AgentStep) bool {
 func redactHistoryKBResults(llmContext []chat.Message) []chat.Message {
 	redacted := make([]chat.Message, 0, len(llmContext))
 	for _, msg := range llmContext {
-		if msg.Role == "tool" && kbToolNames[msg.Name] {
+		if msg.Role == "tool" && isKnowledgeHistoryMessage(msg) {
 			redacted = append(redacted, chat.Message{
 				Role:       msg.Role,
 				Content:    "[Previous retrieval result omitted — knowledge base may have changed. Please perform a fresh search.]",
@@ -1303,6 +1303,21 @@ func redactHistoryKBResults(llmContext []chat.Message) []chat.Message {
 		}
 	}
 	return redacted
+}
+
+func isKnowledgeHistoryMessage(msg chat.Message) bool {
+	if kbToolNames[msg.Name] {
+		return true
+	}
+	if msg.Name != agenttools.ToolReadFile {
+		return false
+	}
+	// KB resource and approved-original reads are emitted by read_file, whose
+	// name alone is also used for ordinary sandbox files. Match only the
+	// server-rendered knowledge envelopes so ordinary file reads stay intact.
+	return strings.Contains(msg.Content, "=== Knowledge Base ") ||
+		strings.Contains(msg.Content, "=== Knowledge Resource:") ||
+		strings.Contains(msg.Content, `"source_sha256"`)
 }
 
 // HistoryAsSent is stored history as the engine sends it. Unless the agent

@@ -28,6 +28,7 @@ type coordinatorResult struct {
 	Answer, Evidence   string
 	Artifacts          []string
 	runID              string
+	sourceProof        *types.ToolSourceProof
 }
 
 func (c *teamCoordinator) tools() []types.Tool {
@@ -63,7 +64,9 @@ func (t *coordinatorTool) Execute(ctx context.Context, args json.RawMessage) (*t
 			return nil, coordinatorFailure{err}
 		}
 		raw, err := json.Marshal(results)
-		return &types.ToolResult{Success: err == nil, Output: string(raw)}, err
+		return &types.ToolResult{
+			Success: err == nil, Output: string(raw), SourceProof: coordinatorResultsSourceProof(results),
+		}, err
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -183,7 +186,10 @@ func (t *coordinatorTool) Execute(ctx context.Context, args json.RawMessage) (*t
 				return nil, collaboration.ErrScope
 			}
 		}
-		_, err = c.parent.Runtime.Send(c.parent.FixedContext(ctx, d), c.parent.Scope, "fixed:followup:"+expected, s.Name, query, expected, true)
+		_, err = c.parent.Runtime.SendWithSourceProof(
+			c.parent.FixedContext(ctx, d), c.parent.Scope, "fixed:followup:"+expected,
+			s.Name, query, expected, true, tools.CurrentSourceProof(ctx),
+		)
 		if finish != nil {
 			finish(err == nil)
 		}
@@ -270,14 +276,17 @@ func (c *teamCoordinator) results(ctx context.Context, g *collaboration.Group) (
 				break
 			}
 		}
-		if id, res, ok := g.FixedEvidence(s.Name); ok {
+		if id, sessionID, res, ok := g.FixedEvidenceWithSession(s.Name); ok {
 			row.Status, row.runID, row.Answer, row.Evidence = "succeeded", id, res.Answer, res.Evidence
+			sources, proofErr := collaboration.ValidateResultSourceProof(res, "succeeded", sessionID)
+			row.sourceProof = &types.ToolSourceProof{Complete: proofErr == nil, Sources: sources}
 			if s.Kind == "octo_product" {
 				answer, err := readFixedProduct(ctx, g, s.Name, id, c.products[s.Name])
 				if err != nil {
 					return nil, err
 				}
 				row.Answer = answer
+				row.sourceProof = &types.ToolSourceProof{Complete: false}
 			}
 			for _, f := range res.Artifacts.Live() {
 				row.Artifacts = append(row.Artifacts, f.FileName)
@@ -286,6 +295,36 @@ func (c *teamCoordinator) results(ctx context.Context, g *collaboration.Group) (
 		out = append(out, row)
 	}
 	return out, nil
+}
+
+func coordinatorResultsSourceProof(rows []coordinatorResult) *types.ToolSourceProof {
+	proof := &types.ToolSourceProof{Complete: true}
+	seen := make(map[types.ResumeSource]bool)
+	for _, row := range rows {
+		if row.Status != "succeeded" {
+			continue
+		}
+		if row.sourceProof == nil {
+			if row.Answer != "" || row.Evidence != "" || len(row.Artifacts) > 0 {
+				return &types.ToolSourceProof{Complete: false}
+			}
+			continue
+		}
+		if !row.sourceProof.Complete {
+			return &types.ToolSourceProof{Complete: false}
+		}
+		for _, source := range row.sourceProof.Sources {
+			if seen[source] {
+				continue
+			}
+			if len(proof.Sources) >= 4096 {
+				return &types.ToolSourceProof{Complete: false}
+			}
+			seen[source] = true
+			proof.Sources = append(proof.Sources, source)
+		}
+	}
+	return proof
 }
 
 func readFixedProduct(ctx context.Context, g *collaboration.Group, name, id string, p collaboration.FixedProductGrant) (string, error) {

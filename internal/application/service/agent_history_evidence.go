@@ -2,24 +2,76 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent"
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
 	chatpipeline "github.com/Tencent/WeKnora/internal/application/service/chat_pipeline"
+	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
+
+const maxResumeSourceProofs = 4096
+
+var errResumeKnowledgeUnavailable = errors.New("knowledge evidence is no longer available, start a new request")
 
 // agentHistoryEvidence is a read-only view for one turn. Its targets come
 // from the current agent after delegated limits, never from the old request.
 type agentHistoryEvidence struct {
 	interfaces.MessageRepository
-	documents interfaces.KnowledgeService
-	chunks    interfaces.ChunkService
-	wikiPages interfaces.WikiPageService
-	targets   types.SearchTargets
+	documents  interfaces.KnowledgeService
+	chunks     interfaces.ChunkService
+	wikiPages  interfaces.WikiPageService
+	targets    types.SearchTargets
+	extensions func(context.Context, *types.QARequest, types.SearchTargets, []types.ResumeSource) error
+	historyMu  sync.Mutex
+	historySrc map[string][]types.ResumeSource
+}
+
+func (h *agentHistoryEvidence) recordHistorySources(messageID string, sources []types.ResumeSource) {
+	h.historyMu.Lock()
+	defer h.historyMu.Unlock()
+	if h.historySrc == nil {
+		h.historySrc = make(map[string][]types.ResumeSource)
+	}
+	h.historySrc[messageID] = append([]types.ResumeSource(nil), sources...)
+}
+
+func (h *agentHistoryEvidence) clearHistorySources(messageID string) {
+	h.historyMu.Lock()
+	defer h.historyMu.Unlock()
+	delete(h.historySrc, messageID)
+}
+
+// loadedHistorySources returns only sources belonging to turns that actually
+// survived session loading, checkpointing and token-budget trimming.
+func (h *agentHistoryEvidence) loadedHistorySources(messages []chat.Message) []types.ResumeSource {
+	h.historyMu.Lock()
+	defer h.historyMu.Unlock()
+	turns := make(map[string]bool)
+	seen := make(map[types.ResumeSource]bool)
+	var out []types.ResumeSource
+	for _, message := range messages {
+		turn := message.TurnID
+		if turn == "" || turns[turn] {
+			continue
+		}
+		turns[turn] = true
+		for _, source := range h.historySrc[turn] {
+			if seen[source] {
+				continue
+			}
+			seen[source] = true
+			out = append(out, source)
+		}
+	}
+	return out
 }
 
 func (h *agentHistoryEvidence) current(ctx context.Context, refs types.References) bool {
@@ -38,6 +90,72 @@ func (s *sessionService) CurrentStreamReferences(ctx context.Context, refs types
 	return h.project(ctx, refs, false)
 }
 
+// ValidateResumeSources re-authorizes every source exposed before a channel
+// wait, using this turn's freshly built search targets. Unrelated open-library
+// changes leave an allowed source intact; revoked, edited, deleted or
+// explicitly excluded sources fail closed.
+func (s *sessionService) ValidateResumeSources(ctx context.Context, req *types.QARequest, sources []types.ResumeSource) error {
+	if s == nil || req == nil || s.knowledgeService == nil || s.chunkService == nil || s.knowledgeBaseService == nil {
+		return errResumeKnowledgeUnavailable
+	}
+	if len(sources) == 0 {
+		return nil
+	}
+	if len(req.KnowledgeIDs) > 0 {
+		allowedDocs := make(map[string]bool, len(req.KnowledgeIDs))
+		for _, id := range req.KnowledgeIDs {
+			if id != "" {
+				allowedDocs[id] = true
+			}
+		}
+		for _, source := range sources {
+			if !allowedDocs[source.KnowledgeID] {
+				return errResumeKnowledgeUnavailable
+			}
+		}
+	}
+	tenant, ok := types.TenantIDFromContext(ctx)
+	if !ok || tenant == 0 {
+		return errResumeKnowledgeUnavailable
+	}
+	targets, err := s.buildSearchTargets(ctx, tenant, req.KnowledgeBaseIDs, req.KnowledgeIDs, req.TagScopes)
+	if err != nil || len(targets) == 0 {
+		return errResumeKnowledgeUnavailable
+	}
+	h := agentHistoryEvidence{documents: s.knowledgeService, chunks: s.chunkService, targets: targets}
+	if validator, ok := s.agentService.(interface {
+		ValidateResumeSourceExtensions(context.Context, *types.QARequest, types.SearchTargets, []types.ResumeSource) error
+	}); ok {
+		h.extensions = validator.ValidateResumeSourceExtensions
+	}
+	return h.resumeSourcesWithExtensionsCurrent(ctx, req, sources)
+}
+
+func (h *agentHistoryEvidence) resumeSourcesWithExtensionsCurrent(
+	ctx context.Context, req *types.QARequest, sources []types.ResumeSource,
+) error {
+	var chunks, extensions []types.ResumeSource
+	for _, source := range sources {
+		switch source.Kind {
+		case "", types.ResumeSourceKindChunk:
+			chunks = append(chunks, source)
+		case types.ResumeSourceKindResource, types.ResumeSourceKindDocument:
+			extensions = append(extensions, source)
+		default:
+			return errResumeKnowledgeUnavailable
+		}
+	}
+	if !h.resumeSourcesCurrent(ctx, chunks) {
+		return errResumeKnowledgeUnavailable
+	}
+	if len(extensions) > 0 {
+		if h.extensions == nil || h.extensions(ctx, req, h.targets, extensions) != nil {
+			return errResumeKnowledgeUnavailable
+		}
+	}
+	return nil
+}
+
 func (h *agentHistoryEvidence) project(ctx context.Context, refs types.References, agentTurn bool) (types.References, bool) {
 	return h.verifyReferences(ctx, refs, agentTurn, nil)
 }
@@ -51,6 +169,33 @@ func (h *agentHistoryEvidence) currentPages(ctx context.Context, proofs []tools.
 	}
 	_, ok := h.verifyReferences(ctx, refs, true, proofs)
 	return ok
+}
+
+func (h *agentHistoryEvidence) resumeSourcesCurrent(ctx context.Context, sources []types.ResumeSource) bool {
+	if len(sources) == 0 {
+		return true
+	}
+	if len(sources) > maxResumeSourceProofs {
+		return false
+	}
+	proofs := make([]tools.ResultPageProof, 0, len(sources))
+	for _, source := range sources {
+		if source.Kind != "" && source.Kind != types.ResumeSourceKindChunk {
+			return false
+		}
+		digest, err := hex.DecodeString(source.Digest)
+		if err != nil || len(digest) != sha256.Size || source.KnowledgeBaseID == "" ||
+			source.KnowledgeID == "" || source.ChunkID == "" || source.ContentRevision < 0 {
+			return false
+		}
+		var sum [sha256.Size]byte
+		copy(sum[:], digest)
+		proofs = append(proofs, tools.ResultPageProof{
+			ID: source.ChunkID, KnowledgeID: source.KnowledgeID, KnowledgeBaseID: source.KnowledgeBaseID,
+			ContentRevision: source.ContentRevision, Digest: sum,
+		})
+	}
+	return h.currentPages(ctx, proofs)
 }
 
 func (h *agentHistoryEvidence) verifyReferences(ctx context.Context, refs types.References, agentTurn bool, proofs []tools.ResultPageProof) (types.References, bool) {
@@ -156,6 +301,17 @@ func (h *agentHistoryEvidence) GetLatestContextCheckpoint(ctx context.Context, i
 		if len(m.KnowledgeReferences) > 0 || agent.HasKnowledgeHistory(m.AgentSteps) {
 			return nil, nil
 		}
+		if m.Role != "assistant" || !m.IsCompleted {
+			continue
+		}
+		proof := m.ExecutionContext.ResultSourceProof
+		if proof == nil {
+			return nil, nil
+		}
+		sources, proofErr := collaboration.ValidateStoredResultSourceProof(proof, m.Content)
+		if proofErr != nil || len(sources) > 0 {
+			return nil, nil
+		}
 	}
 	return cp, nil
 }
@@ -169,20 +325,103 @@ func (h *agentHistoryEvidence) ListMessagesBySessionBeforeCursorForLLM(
 	}
 	rows := append([]*types.Message(nil), page...)
 	for i, m := range rows {
-		if m.Role != "assistant" || !m.IsCompleted || (len(m.KnowledgeReferences) == 0 && !agent.HasKnowledgeHistory(m.AgentSteps)) {
+		if m.Role != "assistant" || !m.IsCompleted {
 			continue
 		}
-		// Keep the cursor and page size intact. Never replay intermediate
-		// tool outputs or reasoning: the cited subset covers only the answer.
+		// Keep the cursor and page size intact. A persisted proof or verified
+		// citation set covers the replayed answer; unprovable history is
+		// closed rather than treated as a source-free plain message. The
+		// history policy omits the closed turn for an ordinary request and
+		// retains only the user question plus a fixed closure notice for an
+		// explicit retry. Original content, references, steps and proof never
+		// enter the model context.
 		view := *m
-		view.AgentSteps = nil
-		if !h.current(ctx, m.KnowledgeReferences) {
-			view.IsCompleted = false
-			view.Content = ""
+		sources, scoped, ok := h.validateHistoryMessage(ctx, m)
+		if !ok {
+			h.clearHistorySources(m.ID)
+			view.IsCompleted = true
+			view.IsFallback = true
+			view.Content = historicalClosedTurn
+			view.KnowledgeReferences = nil
+			view.AgentSteps = nil
+			view.Images = nil
+			view.ExecutionContext.ResultSourceProof = nil
+		} else if scoped {
+			view.AgentSteps = nil
+		}
+		if ok && len(sources) > 0 {
+			h.recordHistorySources(m.ID, sources)
 		}
 		rows[i] = &view
 	}
 	return rows, nil
+}
+
+// validateHistoryMessage returns the exact sources that must remain allowed
+// before a historical assistant answer can enter another turn.
+func (h *agentHistoryEvidence) validateHistoryMessage(
+	ctx context.Context, message *types.Message,
+) ([]types.ResumeSource, bool, bool) {
+	proof := message.ExecutionContext.ResultSourceProof
+	if proof == nil {
+		if len(message.KnowledgeReferences) == 0 {
+			return nil, false, false
+		}
+		sources, ok := h.historyReferenceSources(ctx, message.KnowledgeReferences)
+		return sources, true, ok
+	}
+	sources, err := collaboration.ValidateStoredResultSourceProof(proof, message.Content)
+	if err != nil {
+		return nil, true, false
+	}
+	seen := make(map[types.ResumeSource]bool, len(sources))
+	for _, source := range sources {
+		seen[source] = true
+	}
+	scoped := len(sources) > 0 || len(message.KnowledgeReferences) > 0 || agent.HasKnowledgeHistory(message.AgentSteps)
+	if len(message.KnowledgeReferences) > 0 {
+		referenced, ok := h.historyReferenceSources(ctx, message.KnowledgeReferences)
+		if !ok {
+			return nil, true, false
+		}
+		for _, source := range referenced {
+			if seen[source] {
+				continue
+			}
+			if len(sources) >= maxResumeSourceProofs {
+				return nil, true, false
+			}
+			seen[source] = true
+			sources = append(sources, source)
+		}
+	}
+	if len(sources) > 0 && h.resumeSourcesWithExtensionsCurrent(ctx, nil, sources) != nil {
+		return nil, true, false
+	}
+	return sources, scoped, true
+}
+
+func (h *agentHistoryEvidence) historyReferenceSources(
+	ctx context.Context, refs types.References,
+) ([]types.ResumeSource, bool) {
+	projected, ok := h.project(ctx, refs, true)
+	if !ok || len(projected) > maxResumeSourceProofs {
+		return nil, false
+	}
+	sources := make([]types.ResumeSource, 0, len(projected))
+	seen := make(map[types.ResumeSource]bool, len(projected))
+	for _, ref := range projected {
+		source, valid := agent.ResumeSourceFromReference(ref)
+		if !valid {
+			return nil, false
+		}
+		if seen[source] {
+			continue
+		}
+		seen[source] = true
+		sources = append(sources, source)
+	}
+	return sources, true
 }
 
 // A suspended call may execute a side effect. Never silently rewrite its
@@ -192,11 +431,17 @@ func (h *agentHistoryEvidence) validateResume(ctx context.Context, raw []byte) e
 	if err != nil {
 		return err
 	}
-	if len(snap.KnowledgeRefs) == 0 && !agent.HasKnowledgeHistory(snap.DisplaySteps()) {
-		return nil
+	sources, err := snap.ResumeSources()
+	if err != nil {
+		return err
 	}
-	if !h.current(ctx, snap.KnowledgeRefs) {
-		return errors.New("knowledge evidence is no longer available, start a new request")
+	if len(sources) > 0 || (snap.SourceManifestVersion == agent.RunSourceManifestVersion && agent.HasKnowledgeSourceHistory(snap.DisplaySteps())) {
+		if h.resumeSourcesWithExtensionsCurrent(ctx, nil, sources) != nil {
+			return errResumeKnowledgeUnavailable
+		}
+	}
+	if len(snap.KnowledgeRefs) > 0 && !h.current(ctx, snap.KnowledgeRefs) {
+		return errResumeKnowledgeUnavailable
 	}
 	return nil
 }

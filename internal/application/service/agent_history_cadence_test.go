@@ -118,16 +118,18 @@ func runSessionCadenceWith(
 
 		at := historyBase.Add(time.Duration(i) * time.Minute)
 		req := fmt.Sprintf("req-%d", i)
+		assistant := &types.Message{
+			ID: fmt.Sprintf("a%03d", i), RequestID: req, Role: "assistant", IsCompleted: true,
+			Content: strings.Repeat("word ", turnTokens), CreatedAt: at.Add(time.Second),
+			Usage: &types.TokenUsage{ContextTokenScale: scale},
+		}
+		sealHistoryProof(assistant)
 		repo.rows = append(repo.rows,
 			&types.Message{
 				ID: fmt.Sprintf("u%03d", i), RequestID: req, Role: "user",
 				Content: fmt.Sprintf("question %d", i), CreatedAt: at,
 			},
-			&types.Message{
-				ID: fmt.Sprintf("a%03d", i), RequestID: req, Role: "assistant", IsCompleted: true,
-				Content: strings.Repeat("word ", turnTokens), CreatedAt: at.Add(time.Second),
-				Usage: &types.TokenUsage{ContextTokenScale: scale},
-			},
+			assistant,
 		)
 	}
 	return compacted

@@ -96,7 +96,7 @@ func TestOctoOutputSelectionRejectsStaleAndUnauthorizedFiles(t *testing.T) {
 				b := req.octoBinding
 				var row ChannelSession
 				require.NoError(t, b.outputMapping(f.service.db).First(&row).Error)
-				metadata, list, err := outputPointers(row, b.scopeDigest)
+				metadata, list, err := outputPointers(row, b.stableOwnerIdentity(), b.scopeDigest)
 				require.NoError(t, err)
 				switch change {
 				case "expired":

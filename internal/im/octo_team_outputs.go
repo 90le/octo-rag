@@ -306,7 +306,7 @@ func (b *octoExecutionBinding) noteTeamReceipt(ctx context.Context, message stri
 		if err := b.outputMapping(tx.Clauses(clause.Locking{Strength: "UPDATE"})).First(&mapping).Error; err != nil {
 			return err
 		}
-		meta, list, err := outputPointers(mapping, b.scopeDigest)
+		meta, list, err := outputPointers(mapping, b.stableOwnerIdentity(), b.scopeDigest)
 		if err != nil {
 			return err
 		}
@@ -314,7 +314,7 @@ func (b *octoExecutionBinding) noteTeamReceipt(ctx context.Context, message stri
 			if p.Input != b.msg.MessageID {
 				continue
 			}
-			if !p.Staged || p.Owner != b.ownerDigest() || p.Message != message || p.Version != outputVersion(files) || len(p.States) != len(files) || index < 0 || index >= len(files) || p.States[index] != "unknown" {
+			if !p.Staged || !b.ownerMatches(p.Owner) || p.Message != message || p.Version != outputVersion(files) || len(p.States) != len(files) || index < 0 || index >= len(files) || p.States[index] != "unknown" {
 				return ErrScopeDenied
 			}
 			list[i].States[index] = state

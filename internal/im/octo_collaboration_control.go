@@ -94,11 +94,10 @@ func (s *Service) activeOctoTeam(id string, b *octoExecutionBinding) *octoTeamTu
 	}
 	// No card or task handle: an unqualified stop/details may only target the
 	// caller's own *single* live task. Never guess among multiple tasks.
-	owner := b.ownerDigest()
 	var found *octoTeamTurn
 	s.octoTeams.Range(func(_, value any) bool {
 		t := value.(*octoTeamTurn)
-		if t.owner == owner {
+		if b.ownerMatches(t.owner) {
 			if found != nil {
 				found = nil
 				return false
@@ -173,7 +172,7 @@ func (t *octoTeamTurn) controlTurn(ctx context.Context, c octoTeamCommand, b *oc
 	if t.room != b.room() {
 		return ""
 	}
-	owner := t.owner == b.ownerDigest()
+	owner := b.ownerMatches(t.owner)
 	adminStop := c.action == teamStop && c.id != "" && b.msg.ChatType == ChatTypeGroup &&
 		scope.CanManageScope && t.policy.AllowAdminStop && policy.AllowAdminStop
 	if !owner && !adminStop {
@@ -306,11 +305,11 @@ func recentTeamReceipts(metadata map[string]string) []octoTeamReceipt {
 func (b *octoExecutionBinding) recentTeam(mapping *ChannelSession, id string) (octoTeamReceipt, bool) {
 	var metadata map[string]string
 	if !teamProgressID.MatchString(id) || mapping.ID != b.mappingID || mapping.SessionID != b.sessionID ||
-		json.Unmarshal(mapping.Metadata, &metadata) != nil || metadata["execution_scope"] != b.scopeDigest {
+		json.Unmarshal(mapping.Metadata, &metadata) != nil || !b.metadataMatches(metadata) {
 		return octoTeamReceipt{}, false
 	}
 	for _, r := range recentTeamReceipts(metadata) {
-		if r.ID == id && r.Owner == b.ownerDigest() {
+		if r.ID == id && b.ownerMatches(r.Owner) {
 			return r, true
 		}
 	}
@@ -354,7 +353,7 @@ func (b *octoExecutionBinding) rememberTeam(parent context.Context, r octoTeamRe
 			return err
 		}
 		var metadata map[string]string
-		if json.Unmarshal(mapping.Metadata, &metadata) != nil || metadata["execution_scope"] != b.scopeDigest {
+		if json.Unmarshal(mapping.Metadata, &metadata) != nil || !b.metadataMatches(metadata) {
 			return ErrScopeDenied
 		}
 		list := []octoTeamReceipt{r}
@@ -382,6 +381,13 @@ func (b *octoExecutionBinding) rememberTeam(parent context.Context, r octoTeamRe
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		logger.Warnf(ctx, "[IM] Unable to save the collaboration follow-up pointer")
 	}
+}
+
+func (b *octoExecutionBinding) metadataMatches(metadata map[string]string) bool {
+	if stable := metadata["stable_identity"]; stable != "" {
+		return stable == b.stableOwnerIdentity()
+	}
+	return b.scopeDigest != "" && metadata["execution_scope"] == b.scopeDigest
 }
 
 type octoTeamReplyReader interface {

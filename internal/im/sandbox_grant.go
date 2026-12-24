@@ -2,8 +2,6 @@ package im
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"slices"
 	"strings"
 
@@ -70,24 +68,22 @@ func withBoundIMSandboxGrant(ctx context.Context, binding *octoExecutionBinding,
 		return err
 	}
 	ctx = types.WithIMSandboxGrant(ctx, grant)
-	if !binding.msg.hasOctoIdentity() || binding.msg.octoIdentityGeneration == "" || binding.mappingID == "" {
+	generation, _, generationOK := octoOwnerGeneration(binding.msg.octoIdentityGeneration)
+	if !binding.msg.hasOctoIdentity() || !generationOK || binding.mappingID == "" {
 		return ctx
 	}
-	// Native revisions concatenate several UUIDs and a timestamp. Keep the
-	// identity opaque and bounded, without folding the current publication
-	// eligibility into ownership. Revalidate still compares the full scope.
-	revision := scope.Revision
-	if scope.OpenOriginals != "" {
-		revision = strings.TrimSuffix(revision, ":open:"+scope.OpenOriginals)
-	}
-	if strings.TrimSpace(revision) == "" {
+	// Generation follows only the stable native ownership facts. Knowledge
+	// membership, publication eligibility and tool switches remain live
+	// authorization inputs and never recreate the project binding.
+	stableIdentity := binding.stableOwnerIdentity()
+	if !validDigest(stableIdentity) {
 		return ctx
 	}
-	generation := sha256.Sum256([]byte(revision))
 	identity := types.IMWorkspaceIdentity{
 		TenantID: binding.tenantID, SessionID: binding.sessionID, AgentID: binding.agentID, Subject: binding.msg.UserID,
 		ConnectionID: binding.channelID, MappingID: binding.mappingID, AccountID: binding.accountID,
-		BotGeneration: binding.msg.octoIdentityGeneration, ScopeID: binding.scopeID, Revision: hex.EncodeToString(generation[:]),
+		BotGeneration: generation, ScopeID: binding.scopeID,
+		Revision: stableIdentity, StableIdentity: stableIdentity,
 		Delivery: scope.AllowFileDelivery,
 	}
 	switch binding.msg.ChatType {

@@ -57,8 +57,10 @@ func TestLoadAgentHistoryScopedIMClosesEarlierFailedQuestion(t *testing.T) {
 	rows := storedTurns(3)
 	rows[0].Content = "What is the dashboard?"
 	rows[1].Channel, rows[1].IsFallback, rows[1].Content = "im", true, "private failure"
+	sealHistoryProof(rows[1])
 	rows[2].Content = "Please retry the previous question"
 	rows[3].Content = "Dashboard overview"
+	sealHistoryProof(rows[3])
 	rows[4].Content = "Which file mentions the comparison?"
 	ctx := types.WithIMKnowledgeScope(context.Background(), []string{"kb-current"})
 	got, _, err := LoadAgentHistory(ctx, &historyRepo{rows: rows}, "s1", unlimitedBudget, false)
@@ -213,6 +215,7 @@ func TestLoadAgentHistoryAcrossChannels(t *testing.T) {
 			t.Run("completed", func(t *testing.T) {
 				rows := storedTurns(2)
 				rows[0].Content, rows[1].Content = "什么是产品 X？", "产品 X 用于分析数据。"
+				sealHistoryProof(rows[1])
 				rows[0].Images = types.MessageImages{{Caption: "stale caption"}}
 				rows[0].Attachments = types.MessageAttachments{{
 					ID: "doc", FileName: "report.pdf",

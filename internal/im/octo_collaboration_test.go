@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,11 +28,28 @@ import (
 // history and final delivery. Only the network and Agent model are simulated.
 type bridgeAdapter struct {
 	Adapter
-	revoked  atomic.Bool
-	mu       sync.Mutex
-	replies  map[string][]string
-	progress *bridgeCard
-	pending  bool
+	revoked          atomic.Bool
+	mu               sync.Mutex
+	kbMu             sync.RWMutex
+	knowledgeBaseIDs []string
+	replies          map[string][]string
+	progress         *bridgeCard
+	pending          bool
+}
+
+func (a *bridgeAdapter) setKnowledgeBaseIDs(ids []string) {
+	a.kbMu.Lock()
+	defer a.kbMu.Unlock()
+	a.knowledgeBaseIDs = slices.Clone(ids)
+}
+
+func (a *bridgeAdapter) currentKnowledgeBaseIDs() []string {
+	a.kbMu.RLock()
+	defer a.kbMu.RUnlock()
+	if len(a.knowledgeBaseIDs) == 0 {
+		return []string{"kb"}
+	}
+	return slices.Clone(a.knowledgeBaseIDs)
 }
 
 func (a *bridgeAdapter) AuthorizeExecution(_ context.Context, _ *IMChannel, m *IncomingMessage) (*ExecutionScope, error) {
@@ -44,7 +62,7 @@ func (a *bridgeAdapter) AuthorizeExecution(_ context.Context, _ *IMChannel, m *I
 	}
 	return &ExecutionScope{
 		Revision: "r1", AccountID: "account", ScopeID: id,
-		KnowledgeBaseIDs: []string{"kb"}, CanManageScope: m.UserID == "manager",
+		KnowledgeBaseIDs: a.currentKnowledgeBaseIDs(), CanManageScope: m.UserID == "manager",
 	}, nil
 }
 
@@ -175,7 +193,7 @@ func newBridgeFixture(t *testing.T) *bridgeFixture {
 	t.Cleanup(func() { _ = conn.Close() })
 	for _, sql := range []string{
 		"CREATE TABLE im_channels (id TEXT PRIMARY KEY, tenant_id INTEGER, agent_id TEXT, platform TEXT, enabled BOOLEAN, mode TEXT, session_mode TEXT, credentials BLOB, owner_identity_generation TEXT, deleted_at DATETIME)",
-		"CREATE TABLE im_channel_sessions (id TEXT PRIMARY KEY, im_channel_id TEXT, tenant_id INTEGER, agent_id TEXT, platform TEXT, user_id TEXT, chat_id TEXT, session_id TEXT, status TEXT, metadata BLOB, deleted_at DATETIME)",
+		"CREATE TABLE im_channel_sessions (id TEXT PRIMARY KEY, im_channel_id TEXT, tenant_id INTEGER, agent_id TEXT, platform TEXT, user_id TEXT, chat_id TEXT, thread_id TEXT NOT NULL DEFAULT '', session_id TEXT, status TEXT, metadata BLOB, updated_at DATETIME, deleted_at DATETIME)",
 		"CREATE TABLE sessions (id TEXT PRIMARY KEY, tenant_id INTEGER, deleted_at DATETIME)",
 	} {
 		require.NoError(t, db.Exec(sql).Error)
@@ -225,7 +243,7 @@ func (f *bridgeFixture) input(t *testing.T, user, chat, text string) *IncomingMe
 	require.NoError(t, err)
 	id := "s-" + user + "-" + chat
 	require.NoError(t, f.service.db.Exec("INSERT OR IGNORE INTO sessions (id, tenant_id, deleted_at) VALUES (?,7,null)", id).Error)
-	require.NoError(t, f.service.db.Exec("INSERT OR IGNORE INTO im_channel_sessions VALUES (?,'channel',7,'agent','octo',?,?,?,'active',?,null)",
+	require.NoError(t, f.service.db.Exec("INSERT OR IGNORE INTO im_channel_sessions (id,im_channel_id,tenant_id,agent_id,platform,user_id,chat_id,session_id,status,metadata,deleted_at) VALUES (?,'channel',7,'agent','octo',?,?,?,'active',?,null)",
 		"m-"+id, user, chat, id, []byte(sessionScopeMetadata(scope))).Error)
 	return msg
 }
@@ -438,6 +456,41 @@ func TestOctoCollaborationStopAndScopeRevocation(t *testing.T) {
 	require.Empty(t, f.adapter.replies[stop.MessageID])
 	require.Empty(t, f.adapter.replies[invalid.MessageID])
 	require.Empty(t, f.service.qaQueue.queue)
+}
+
+func TestOctoMigratedEmptyGenerationBindsAndRotates(t *testing.T) {
+	f := newBridgeFixture(t)
+	require.NoError(t, f.service.db.Exec(
+		"UPDATE im_channels SET owner_identity_generation='' WHERE id='channel'").Error)
+	f.service.channels["channel"].Channel.OwnerIdentityGeneration = ""
+	msg := f.input(t, "owner", "group", "用三个智能体分别调查报告")
+	call := f.run(t, msg)
+	capability := types.ChannelCollaborationFromContext(call.ctx)
+	require.NotNil(t, capability)
+	require.NoError(t, capability.Reauthorize(context.Background()),
+		"a pre-migration empty generation remains usable while the live row is still legacy")
+	require.NoError(t, f.service.db.Exec(
+		"UPDATE im_channels SET owner_identity_generation='rotated' WHERE id='channel'").Error)
+	require.ErrorIs(t, capability.Reauthorize(context.Background()), ErrScopeDenied,
+		"rotating the live row must revoke the old empty generation")
+	close(call.release)
+	call.wait(t)
+}
+
+func TestOctoAdmittedTurnFailsClosedOnLiveScopeChange(t *testing.T) {
+	f := newBridgeFixture(t)
+	msg := f.input(t, "owner", "group", "用三个智能体分别调查报告")
+	call := f.run(t, msg)
+	capability := types.ChannelCollaborationFromContext(call.ctx)
+	require.NotNil(t, capability)
+	require.NoError(t, capability.Reauthorize(context.Background()))
+	// The stable conversation mapping survives open-library changes on later
+	// turns, but an already admitted operation keeps its exact authorization
+	// snapshot and fails closed instead of silently widening in place.
+	f.adapter.setKnowledgeBaseIDs([]string{"kb", "added-open-library"})
+	require.ErrorIs(t, capability.Reauthorize(context.Background()), ErrScopeDenied)
+	close(call.release)
+	call.wait(t)
 }
 
 func TestOctoCollaborationLivePolicyAndDirectFallback(t *testing.T) {

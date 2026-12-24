@@ -475,6 +475,7 @@ func TestIMAgentQAEndToEndShellAndRevocation(t *testing.T) {
 		msg.ID, msg.SessionID = fmt.Sprintf("prior-%d", i), "s-1"
 		msg.IsCompleted = true
 		msg.CreatedAt = time.Now().Add(time.Duration(i-10) * time.Minute)
+		sealHistoryProof(&msg)
 		require.NoError(t, db.Create(&msg).Error)
 	}
 	req := &types.QARequest{

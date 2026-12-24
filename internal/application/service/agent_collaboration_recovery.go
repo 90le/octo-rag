@@ -37,7 +37,13 @@ func collaborationPromptState(p *types.AgentPrompt) collaboration.PromptState {
 	if p.Kind == types.AgentPromptKindToolApproval {
 		var req types.ToolApprovalPromptRequest
 		if json.Unmarshal(p.Request, &req) == nil {
-			state.Service, state.Tool = req.ServiceName, req.MCPToolName
+			// ServiceID is server-owned and token-shaped; display names can
+			// contain free-form text and must never enter model context.
+			state.Service = req.ServiceID
+			if state.Service == "" {
+				state.Service = req.ServiceName
+			}
+			state.Tool = req.MCPToolName
 		}
 		var answer struct {
 			Approved *bool `json:"approved"`

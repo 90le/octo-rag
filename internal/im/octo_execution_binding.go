@@ -22,6 +22,7 @@ type octoExecutionBinding struct {
 	tenantID                                 uint64
 	channelID, agentID, mappingID, sessionID string
 	accountID, scopeID, scopeDigest          string
+	stableIdentity, legacyScopeDigest        string
 	agentDigest                              [sha256.Size]byte
 }
 
@@ -49,18 +50,48 @@ func (s *Service) bindOctoExecution(ctx context.Context, adapter Adapter, channe
 		mapping.SessionID != session.ID || session.TenantID != channel.TenantID {
 		return nil
 	}
+	if msg.hasOctoIdentity() &&
+		(!octoOwnerGenerationMatches(msg.octoIdentityGeneration, channel.OwnerIdentityGeneration) ||
+			!equalChannelRuntimeCredentials("octo", msg.octoIdentity, channel.Credentials)) {
+		return nil
+	}
 	raw, err := json.Marshal(agent.Config)
 	if err != nil {
+		return nil
+	}
+	owner, err := validOctoOwnerIdentity(msg.octoIdentity)
+	if err != nil {
+		return nil
+	}
+	identityMsg := msg
+	if identityMsg.executionScope == nil {
+		msgCopy := *identityMsg
+		msgCopy.executionScope = scope
+		identityMsg = &msgCopy
+	}
+	stableIdentity, err := octoStableMappingIdentity(identityMsg, channel.TenantID, agent.ID, channel.ID, owner)
+	if err != nil {
+		return nil
+	}
+	if recorded := octoMetadataStableIdentity(mapping.Metadata); recorded != "" && recorded != stableIdentity {
 		return nil
 	}
 	b := &octoExecutionBinding{
 		service: s, adapter: adapter, msg: cloneOctoIncoming(msg), tenantID: channel.TenantID, channelID: channel.ID,
 		agentID: agent.ID, sessionID: session.ID, mappingID: mapping.ID, accountID: scope.AccountID,
-		scopeID: scope.ScopeID, scopeDigest: scopeFingerprint(scope), agentDigest: sha256.Sum256(raw),
+		scopeID: scope.ScopeID, scopeDigest: scopeFingerprint(scope), stableIdentity: stableIdentity,
+		agentDigest: sha256.Sum256(raw),
 		principal: types.Principal{
 			Type: types.PrincipalIMUser,
 			ID:   fmt.Sprintf("%d:%s:%s:%s", channel.TenantID, channel.ID, msg.Platform, msg.UserID),
 		},
+	}
+	b.legacyScopeDigest = octoMetadataCheckpointScope(mapping.Metadata)
+	if !validDigest(b.legacyScopeDigest) {
+		b.legacyScopeDigest = octoMetadataExecutionScope(mapping.Metadata)
+	}
+	if !validDigest(b.legacyScopeDigest) {
+		b.legacyScopeDigest = b.scopeDigest
 	}
 	p, ok := types.PrincipalFromContext(ctx)
 	if !ok || p != b.principal {
@@ -90,11 +121,28 @@ func (b *octoExecutionBinding) liveChannel(ctx context.Context) (*IMChannel, err
 		First(&fresh).Error; err != nil {
 		return nil, ErrScopeDenied
 	}
-	if b.msg.hasOctoIdentity() && (b.msg.octoIdentityGeneration != fresh.OwnerIdentityGeneration ||
+	if b.msg.hasOctoIdentity() && (!octoOwnerGenerationMatches(b.msg.octoIdentityGeneration, fresh.OwnerIdentityGeneration) ||
 		!equalChannelRuntimeCredentials("octo", b.msg.octoIdentity, fresh.Credentials)) {
 		return nil, ErrScopeDenied
 	}
 	return &fresh, nil
+}
+
+// The binding copies the incoming message at admission. Re-derive its native
+// identity before using durable ownership so a mutated thread or routing field
+// cannot inherit the original owner's files or receipts.
+func (b *octoExecutionBinding) identityBindingMatches() bool {
+	if b == nil || b.msg.Platform != platformOcto || !validDigest(b.stableIdentity) {
+		return false
+	}
+	owner, err := validOctoOwnerIdentity(b.msg.octoIdentity)
+	if err != nil {
+		return false
+	}
+	msg := b.msg
+	msg.executionScope = &ExecutionScope{AccountID: b.accountID, ScopeID: b.scopeID}
+	current, err := octoStableMappingIdentity(&msg, b.tenantID, b.agentID, b.channelID, owner)
+	return err == nil && current == b.stableIdentity
 }
 
 func (b *octoExecutionBinding) checkOpenOriginal(ctx context.Context, kbID, docID, resID string) (string, error) {
@@ -121,6 +169,9 @@ func IsLiveOctoRecheck(ctx context.Context, channel *IMChannel) bool {
 // channel mapping, the session and saved Agent at the operation boundary.
 // No previous success is reused as an authorization decision.
 func (b *octoExecutionBinding) recheck(ctx context.Context) (*IMChannel, error) {
+	if !b.identityBindingMatches() {
+		return nil, ErrScopeDenied
+	}
 	var fresh *IMChannel
 	var current *ExecutionScope
 	err := retryOctoMembership(ctx, func(attempt context.Context) error {
@@ -133,6 +184,9 @@ func (b *octoExecutionBinding) recheck(ctx context.Context) (*IMChannel, error) 
 		current, err = authorizeExecution(checkCtx, b.adapter, fresh, &b.msg)
 		return err
 	})
+	// An admitted operation stays pinned to its exact authorization snapshot.
+	// Open-library changes are picked up by the next turn or a recovery
+	// binding rebuilt from current scope; they never widen an in-flight call.
 	if err != nil || current == nil || scopeFingerprint(current) != b.scopeDigest {
 		return nil, ErrScopeDenied
 	}

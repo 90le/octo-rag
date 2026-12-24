@@ -68,5 +68,18 @@ func (t *ReadFileTool) readOriginalInput(ctx context.Context, input ReadFileInpu
 	if err != nil {
 		return nil, err
 	}
-	return &types.ToolResult{Success: true, Data: data, Output: string(raw)}, nil
+	proof := &types.ToolSourceProof{Complete: false}
+	if ref.KnowledgeBaseID != "" && ref.KnowledgeID != "" && ref.ResourceID != "" &&
+		ref.SourceRevision != "" && ref.SourceSHA256 != "" {
+		proof = &types.ToolSourceProof{
+			Complete: true,
+			Sources: []types.ResumeSource{{
+				Kind: types.ResumeSourceKindResource, KnowledgeBaseID: ref.KnowledgeBaseID,
+				KnowledgeID: ref.KnowledgeID, ResourceID: ref.ResourceID, ResourceRef: input.Path,
+				ResourceKind: ref.Kind, DocumentRevision: ref.SourceRevision,
+				Digest: ref.SourceSHA256,
+			}},
+		}
+	}
+	return &types.ToolResult{Success: true, Data: data, Output: string(raw), SourceProof: proof}, nil
 }

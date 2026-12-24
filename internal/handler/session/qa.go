@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/application/access"
 	"github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/errors"
@@ -2345,6 +2346,7 @@ func (h *Handler) completeAssistantMessage(
 ) error {
 	assistantMessage.UpdatedAt = time.Now()
 	assistantMessage.IsCompleted = true
+	collaboration.FinalizeMessageSourceProof(assistantMessage)
 	if err := h.messageService.UpdateMessage(ctx, assistantMessage); err != nil {
 		logger.Errorf(ctx, "Failed to persist assistant message %s: %v", assistantMessage.ID, err)
 		return err

@@ -168,6 +168,35 @@ func (s *Service) Documents(ctx context.Context, in ManagedDocumentQuery) (any, 
 	}
 }
 
+// ValidateResumeSource re-runs the exact authorized management read and
+// checks that the returned document view has not changed. A listed collection
+// carries no replayable proof and therefore fails closed.
+func (s *Service) ValidateResumeSource(ctx context.Context, source types.ResumeSource) bool {
+	if s == nil || source.Kind != types.ResumeSourceKindDocument || source.KnowledgeBaseID == "" ||
+		source.KnowledgeID == "" || source.DocumentRevision == "" || source.Digest == "" {
+		return false
+	}
+	view, err := s.Documents(ctx, ManagedDocumentQuery{
+		Action: "get", KnowledgeBaseID: source.KnowledgeBaseID, KnowledgeID: source.KnowledgeID,
+	})
+	if err != nil {
+		return false
+	}
+	document, ok := view.(ManagedDocument)
+	if !ok || document.Revision != source.DocumentRevision {
+		return false
+	}
+	if source.DocumentState != "" && source.DocumentState != managedDocumentState(document) {
+		return false
+	}
+	digest, err := types.ResumeDocumentDigest(document)
+	return err == nil && digest == source.Digest
+}
+
+func managedDocumentState(view ManagedDocument) string {
+	return view.PublicationStatus + "/" + view.EnableStatus + "/" + view.ParseStatus
+}
+
 type knowledgeDocumentsTool struct{ service *Service }
 
 func newKnowledgeDocumentsTool(service *Service) types.Tool {
@@ -198,6 +227,30 @@ func (t *knowledgeDocumentsTool) Execute(ctx context.Context, args json.RawMessa
 	if in.Action != "list" && in.Action != "get" {
 		return toolResult(nil, argumentError("action must be list or get."))
 	}
-	result, err := t.service.Documents(ctx, in)
-	return toolResult(result, err)
+	value, err := t.service.Documents(ctx, in)
+	result, toolErr := toolResult(value, err)
+	if err == nil && toolErr == nil && result != nil && result.Success {
+		switch view := value.(type) {
+		case ManagedDocument:
+			digest, digestErr := types.ResumeDocumentDigest(view)
+			if digestErr == nil {
+				result.SourceProof = &types.ToolSourceProof{
+					Complete: true,
+					Sources: []types.ResumeSource{{
+						Kind: types.ResumeSourceKindDocument, KnowledgeBaseID: view.KnowledgeBaseID,
+						KnowledgeID: view.KnowledgeID, DocumentRevision: view.Revision,
+						DocumentState: managedDocumentState(view), Digest: digest,
+					}},
+				}
+			} else {
+				result.SourceProof = &types.ToolSourceProof{Complete: false}
+			}
+		case *ManagedDocumentPage:
+			// A paginated catalog is live collection metadata, not a frozen
+			// document body. Replaying it after any change could be stale, so
+			// keep it explicitly non-resumable rather than claim completeness.
+			result.SourceProof = &types.ToolSourceProof{Complete: false}
+		}
+	}
+	return result, toolErr
 }
