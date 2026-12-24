@@ -369,6 +369,27 @@ func TestOctoWithholdAssistantPersistsMessageWhenArtifactDeleteFails(t *testing.
 	require.Equal(t, int64(1), rows, "the injected DB failure should leave the row while object cleanup still runs")
 }
 
+func TestOctoFailRevokedInboxSurfacesTransientUpdateFailure(t *testing.T) {
+	a, msg, scope, _ := completionInboxAdapter(t, nil)
+	completionInboxRow(t, a, msg, scope, "reply_pending", "pending secret", false)
+	require.NoError(t, a.db.Exec(
+		`CREATE TRIGGER reject_transient_inbox_failed BEFORE UPDATE ON octo_message_inbox
+		 WHEN NEW.state = 'failed' BEGIN SELECT RAISE(ABORT, 'temporary update failure'); END`,
+	).Error)
+
+	require.Error(t, a.failRevokedInbox(t.Context(), msg.MessageID))
+	row := inboxRow(t, a, msg.MessageID)
+	require.Equal(t, "reply_pending", row.State)
+	require.Equal(t, "pending secret", row.Reply)
+
+	require.NoError(t, a.db.Exec("DROP TRIGGER reject_transient_inbox_failed").Error)
+	require.NoError(t, a.failRevokedInbox(t.Context(), msg.MessageID))
+	row = inboxRow(t, a, msg.MessageID)
+	require.Equal(t, "failed", row.State)
+	require.Equal(t, "authorization_changed", row.ErrorCode)
+	require.Empty(t, row.Reply)
+}
+
 func TestOctoAwaitingInputAssistantIsPreserved(t *testing.T) {
 	a, msg, scope, _ := completionInboxAdapter(t, nil)
 	require.NoError(t, a.db.AutoMigrate(&types.Session{}, &types.Message{}, &types.MessageArtifactRecord{}))
@@ -674,6 +695,123 @@ func TestOctoAcknowledgedReplyCrashReconcilesWithoutResend(t *testing.T) {
 				Where("message_id = ? AND session_id = ?", assistant.ID, session.ID).Count(&artifacts).Error)
 			require.Zero(t, artifacts)
 			require.Equal(t, []string{assistant.ID + "|local://delivered"}, *cleaned)
+		})
+	}
+}
+
+func TestOctoAcknowledgedReplyCleanupFailureStillTerminalizesInbox(t *testing.T) {
+	setup := func(t *testing.T) (*Adapter, *im.IncomingMessage, string, string, *atomic.Int32) {
+		t.Helper()
+		a, msg, scope, _ := completionInboxAdapter(t, nil)
+		require.NoError(t, a.db.AutoMigrate(
+			&types.Session{}, &types.Message{}, &types.MessageArtifactRecord{},
+			&types.Knowledge{}, &types.Chunk{},
+		))
+		completionInboxRow(t, a, msg, scope, "processing", "", true)
+		session := &types.Session{TenantID: a.tenantID}
+		require.NoError(t, a.db.Create(session).Error)
+		require.NoError(t, a.db.Create(&types.Knowledge{
+			ID: "doc", KnowledgeBaseID: "kb", TenantID: a.tenantID, EnableStatus: "enabled",
+		}).Error)
+		require.NoError(t, a.db.Create(&types.Chunk{
+			ID: "chunk", KnowledgeID: "doc", KnowledgeBaseID: "kb", TenantID: a.tenantID,
+			Content: "current evidence", ContentRevision: 2, ChunkType: types.ChunkTypeText,
+			IsEnabled: true, IndexStatus: "ready",
+		}).Error)
+		assistant := &types.Message{
+			SessionID: session.ID, Role: "assistant", Content: "delivered answer", IsCompleted: true,
+			KnowledgeReferences: types.References{{
+				ID: "chunk", KnowledgeID: "doc", KnowledgeBaseID: "kb",
+				Content: "current evidence", ContentRevision: 2, ChunkType: types.ChunkTypeText,
+			}},
+		}
+		require.NoError(t, a.db.Create(assistant).Error)
+		require.NoError(t, a.db.Create(&types.MessageArtifactRecord{
+			ID: "artifact-ack-cleanup", SessionID: session.ID, MessageID: assistant.ID,
+			URL: "local://ack-cleanup", FileName: "cleanup.txt",
+		}).Error)
+		require.NoError(t, a.BindTurnAssistant(t.Context(), msg, session.ID, assistant.ID))
+		require.NoError(t, a.inboxQuery(t.Context(), msg.MessageID).Updates(map[string]any{
+			"state": "reply_pending", "reply": "delivered answer", "attempts": 1, "error_code": "",
+		}).Error)
+		require.NoError(t, a.markPlatformAcknowledged(t.Context(), msg.MessageID, "delivered answer"))
+		require.NoError(t, a.db.Exec(
+			`CREATE TRIGGER reject_ack_artifact_delete BEFORE DELETE ON message_artifacts
+			 BEGIN SELECT RAISE(ABORT, 'blocked artifact delete'); END`,
+		).Error)
+		var cleanupCalls atomic.Int32
+		a.SetDeliveredArtifactCleaner(func(context.Context, string, types.MessageArtifact) error {
+			cleanupCalls.Add(1)
+			return errors.New("object cleanup failed")
+		})
+		return a, msg, session.ID, assistant.ID, &cleanupCalls
+	}
+
+	for _, tc := range []struct {
+		name   string
+		code   string
+		mutate func(*testing.T, *Adapter, *im.IncomingMessage)
+	}{
+		{
+			name: "acknowledgement mismatch", code: "acknowledgement_mismatch",
+			mutate: func(t *testing.T, a *Adapter, msg *im.IncomingMessage) {
+				row := inboxRow(t, a, msg.MessageID)
+				var source im.IncomingMessage
+				require.NoError(t, json.Unmarshal([]byte(row.Input), &source))
+				if source.Extra == nil {
+					source.Extra = map[string]string{}
+				}
+				source.Extra[nativeAckKey] = replyAckDigest("different answer")
+				raw, err := json.Marshal(&source)
+				require.NoError(t, err)
+				require.NoError(t, a.inboxQuery(t.Context(), msg.MessageID).Update("input", string(raw)).Error)
+			},
+		},
+		{
+			name: "authorization revoked", code: "acknowledgement_revoked",
+			mutate: func(_ *testing.T, a *Adapter, _ *im.IncomingMessage) {
+				a.policy = func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error) {
+					return nil, im.ErrScopeDenied
+				}
+			},
+		},
+		{
+			name: "evidence revoked", code: "acknowledgement_withheld",
+			mutate: func(t *testing.T, a *Adapter, _ *im.IncomingMessage) {
+				require.NoError(t, a.db.Model(&types.Chunk{}).Where("id = ?", "chunk").
+					Update("is_enabled", false).Error)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, msg, sessionID, assistantID, cleanupCalls := setup(t)
+			tc.mutate(t, a, msg)
+			row := inboxRow(t, a, msg.MessageID)
+			var source im.IncomingMessage
+			require.NoError(t, json.Unmarshal([]byte(row.Input), &source))
+			handled, err := a.reconcileAcknowledgedReply(t.Context(), row, &source)
+			require.True(t, handled)
+			require.Error(t, err)
+			require.Positive(t, cleanupCalls.Load())
+
+			row = inboxRow(t, a, msg.MessageID)
+			require.Equal(t, "failed", row.State)
+			require.Equal(t, tc.code, row.ErrorCode)
+			require.Empty(t, row.Reply)
+			var stored types.Message
+			require.NoError(t, a.db.Where("id = ? AND session_id = ?", assistantID, sessionID).First(&stored).Error)
+			require.False(t, stored.IsCompleted)
+			require.True(t, stored.IsFallback)
+			require.NotContains(t, stored.Content, "delivered answer")
+			require.Empty(t, stored.KnowledgeReferences)
+
+			before := cleanupCalls.Load()
+			a.recoverInbox(t.Context(), func(context.Context, *im.IncomingMessage) error {
+				t.Fatal("terminal acknowledged reply was redispatched")
+				return nil
+			})
+			require.Equal(t, before, cleanupCalls.Load(), "a terminal inbox row must not be cleaned or replayed again")
+			require.Equal(t, "failed", inboxRow(t, a, msg.MessageID).State)
 		})
 	}
 }

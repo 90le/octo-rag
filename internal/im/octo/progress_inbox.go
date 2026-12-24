@@ -107,44 +107,18 @@ func (a *Adapter) reconcileAcknowledgedReply(ctx context.Context, row Inbox, sou
 		return false, nil
 	}
 	if row.Reply == "" || ack != replyAckDigest(row.Reply) {
-		if _, err := a.withholdRevokedAssistant(ctx, source); err != nil {
-			return false, err
-		}
-		if err := a.inboxQuery(ctx, row.MessageID).Where("state = ?", "reply_pending").
-			Updates(map[string]any{
-				"state": "failed", "error_code": "acknowledgement_mismatch", "reply": "", "updated_at": time.Now(),
-			}).Error; err != nil {
-			return false, err
-		}
-		return true, nil
+		return a.rejectAcknowledgedReply(ctx, row, source, "acknowledgement_mismatch")
 	}
 	scope, authErr := a.AuthorizeExecution(ctx, nil, source)
 	if authErr != nil || !permitsReply(row.Authority, scope) {
-		if _, err := a.withholdRevokedAssistant(ctx, source); err != nil {
-			return false, err
-		}
-		if err := a.inboxQuery(ctx, row.MessageID).
-			Where("state = ? AND attempts = ?", "reply_pending", row.Attempts).
-			Updates(map[string]any{
-				"state": "failed", "error_code": "acknowledgement_revoked", "reply": "", "updated_at": time.Now(),
-			}).Error; err != nil {
-			return false, err
-		}
-		return true, nil
+		return a.rejectAcknowledgedReply(ctx, row, source, "acknowledgement_revoked")
 	}
 	keep, err := a.reconcileAcknowledgedAssistant(ctx, source, scope)
 	if err != nil {
 		return false, err
 	}
 	if !keep {
-		if err := a.inboxQuery(ctx, row.MessageID).
-			Where("state = ? AND attempts = ?", "reply_pending", row.Attempts).
-			Updates(map[string]any{
-				"state": "failed", "error_code": "acknowledgement_withheld", "reply": "", "updated_at": time.Now(),
-			}).Error; err != nil {
-			return false, err
-		}
-		return true, nil
+		return a.rejectAcknowledgedReply(ctx, row, source, "acknowledgement_withheld")
 	}
 	result := a.inboxQuery(ctx, row.MessageID).
 		Where("state = ? AND attempts = ? AND reply = ?", "reply_pending", row.Attempts, row.Reply).
@@ -160,6 +134,49 @@ func (a *Adapter) reconcileAcknowledgedReply(ctx context.Context, row Inbox, sou
 		return false, err
 	}
 	return current.State == "delivered", nil
+}
+
+// rejectAcknowledgedReply always clears the durable pending reply, even when
+// cleanup of the server-bound assistant or its artifacts returns an error.
+// Cleanup errors are returned for logging while the inbox remains terminal, so
+// a later recovery cannot resend the revoked or unproven content.
+func (a *Adapter) rejectAcknowledgedReply(
+	ctx context.Context, row Inbox, source *im.IncomingMessage, code string,
+) (bool, error) {
+	if a == nil || a.db == nil {
+		return false, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	var errs []error
+	if _, err := a.withholdRevokedAssistant(cleanupCtx, source); err != nil {
+		errs = append(errs, err)
+	}
+	result := a.inboxQuery(cleanupCtx, row.MessageID).
+		Where("state = ? AND attempts = ? AND reply = ?", "reply_pending", row.Attempts, row.Reply).
+		Updates(map[string]any{
+			"state": "failed", "error_code": code, "reply": "", "updated_at": time.Now(),
+		})
+	if result.Error != nil {
+		errs = append(errs, result.Error)
+		return false, errors.Join(errs...)
+	}
+	if result.RowsAffected == 1 {
+		return true, errors.Join(errs...)
+	}
+	var current Inbox
+	if err := a.inboxQuery(cleanupCtx, row.MessageID).First(&current).Error; err != nil {
+		errs = append(errs, err)
+		return false, errors.Join(errs...)
+	}
+	if current.State == "failed" || current.State == "delivered" {
+		return true, errors.Join(errs...)
+	}
+	errs = append(errs, errors.New("acknowledged reply state changed before withholding completed"))
+	return false, errors.Join(errs...)
 }
 
 func (a *Adapter) reconcileAcknowledgedAssistant(
@@ -182,16 +199,10 @@ func (a *Adapter) reconcileAcknowledgedAssistant(
 		record.RunState == types.MessageRunStateCancelled || record.RunState == types.MessageRunStateAwaitingInput {
 		if a.acknowledgedAssistantNeedsEvidenceCheck(source, &record) {
 			if err := a.verifyDeliveredTeamEvidence(ctx, source, scope); err != nil {
-				if _, withholdErr := a.withholdRevokedAssistant(ctx, source); withholdErr != nil {
-					return false, withholdErr
-				}
 				return false, nil
 			}
 		}
 		return true, nil
-	}
-	if _, err = a.withholdInterruptedAssistant(ctx, source); err != nil {
-		return false, err
 	}
 	return false, nil
 }

@@ -294,10 +294,10 @@ func (a *Adapter) failRevokedInbox(ctx context.Context, messageID string) error 
 	if withholdErr != nil {
 		code = "recovery_withhold_failed"
 	}
-	_ = a.inboxQuery(ctx, messageID).Where("state IN ?", []string{"queued", "processing", "reply_pending"}).Updates(map[string]any{
+	updateErr := a.inboxQuery(ctx, messageID).Where("state IN ?", []string{"queued", "processing", "reply_pending"}).Updates(map[string]any{
 		"state": "failed", "error_code": code, "reply": "", "updated_at": time.Now(),
 	}).Error
-	return withholdErr
+	return errors.Join(withholdErr, updateErr)
 }
 
 func (a *Adapter) withholdAssistant(ctx context.Context, msg *im.IncomingMessage, preserveAwaiting bool) (bool, error) {

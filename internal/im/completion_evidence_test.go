@@ -393,6 +393,75 @@ func TestIMExecuteQARequestQuickQAFinalizeFailureFallsBack(t *testing.T) {
 	}
 }
 
+func TestIMQuickQABareDisplayReferencesKeepPlainFallback(t *testing.T) {
+	for _, mode := range []string{"full", "stream"} {
+		t.Run(mode, func(t *testing.T) {
+			service, adapter, _, order := newFullOutputHarness("")
+			adapter.finalizeErr = errors.New("update failed")
+			bare := &types.SearchResult{ID: "one", KnowledgeID: "used", KnowledgeBaseID: "kb"}
+			service.sessionService = &exitSessionService{run: func(ctx context.Context, bus *event.EventBus) error {
+				if err := bus.EmitAndWait(ctx, event.Event{
+					Type: event.EventAgentReferences,
+					Data: event.AgentReferencesData{References: []*types.SearchResult{bare}},
+				}); err != nil {
+					return err
+				}
+				return bus.Emit(ctx, event.Event{
+					Type: event.EventAgentFinalAnswer,
+					Data: event.AgentFinalAnswerData{Content: "普通来源结果", Done: true},
+				})
+			}}
+			ctx, cancel := context.WithCancel(context.Background())
+			service.executeQARequest(&qaRequest{
+				ctx: ctx, cancel: cancel,
+				msg:     &IncomingMessage{Platform: PlatformFeishu, UserID: "user", Content: "问题"},
+				session: &types.Session{ID: "bare-display-fallback"},
+				adapter: adapter, channel: &IMChannel{OutputMode: mode, TenantID: 1, KnowledgeBaseID: "kb"},
+				userKey: "user",
+			})
+			require.Equal(t, 1, adapter.plainReplies)
+			require.Equal(t, "普通来源结果", adapter.plainContent)
+			require.Contains(t, order.snapshot(), "plain-reply")
+		})
+	}
+}
+
+func TestIMQuickQAVerifiableEvidenceFinalizeDoesNotFallback(t *testing.T) {
+	fixture := newSourceEvidenceFixture(t)
+	for _, mode := range []string{"full", "stream"} {
+		t.Run(mode, func(t *testing.T) {
+			service, adapter, _, order := newFullOutputHarness("")
+			service.db = fixture.db
+			adapter.finalizeErr = errors.New("timed out after request write")
+			service.sessionService = &exitSessionService{run: func(ctx context.Context, bus *event.EventBus) error {
+				if err := bus.EmitAndWait(ctx, event.Event{
+					Type: event.EventAgentReferences,
+					Data: event.AgentReferencesData{References: []*types.SearchResult{fixture.chunkRef}},
+				}); err != nil {
+					return err
+				}
+				return bus.Emit(ctx, event.Event{
+					Type: event.EventAgentFinalAnswer,
+					Data: event.AgentFinalAnswerData{Content: "受保护证据结果", Done: true},
+				})
+			}}
+			ctx, cancel := context.WithCancel(context.Background())
+			service.executeQARequest(&qaRequest{
+				ctx: ctx, cancel: cancel,
+				msg:     &IncomingMessage{Platform: PlatformFeishu, UserID: "user", Content: "问题"},
+				session: &types.Session{ID: "evidence-finalize-closed"},
+				adapter: adapter, channel: &IMChannel{OutputMode: mode, TenantID: 1, KnowledgeBaseID: "kb"},
+				userKey: "user",
+			})
+			require.Zero(t, adapter.plainReplies)
+			for _, step := range order.snapshot() {
+				require.NotEqual(t, "plain-reply", step)
+				require.NotEqual(t, "end", step)
+			}
+		})
+	}
+}
+
 func TestIMExecuteQARequestAgentFinalizeFailureFailsClosedBeforeBind(t *testing.T) {
 	service, adapter, _, order := newFullOutputHarness("")
 	adapter.finalizeErr = errors.New("timed out after request write")

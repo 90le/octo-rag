@@ -53,21 +53,25 @@ func (p *imSourceProof) record(refs []*types.SearchResult, quality string) {
 	p.mu.Unlock()
 }
 
-func (p *imSourceProof) bind(ctx context.Context) {
-	if p == nil || ctx == nil || event.HasCompletionEvidence(ctx) {
-		return
+func (p *imSourceProof) bind(ctx context.Context) bool {
+	if p == nil || ctx == nil {
+		return false
+	}
+	if event.HasCompletionEvidence(ctx) {
+		return true
 	}
 	event.BindCompletionEvidence(ctx, event.AgentCompleteData{
 		RequiresEvidence: true,
 		RecheckEvidence:  p.check,
 	})
+	return event.HasCompletionEvidence(ctx)
 }
 
-func (p *imSourceProof) bindIfEvidence(ctx context.Context) {
+func (p *imSourceProof) bindIfEvidence(ctx context.Context) bool {
 	if p == nil || !p.hasEvidence() {
-		return
+		return false
 	}
-	p.bind(ctx)
+	return p.bind(ctx)
 }
 
 func (p *imSourceProof) hasEvidence() bool {
@@ -230,4 +234,10 @@ func captureIMSourceProof(ctx context.Context, refs []*types.SearchResult) {
 		return
 	}
 	proof.record(refs, encodedIMQualityTurn(ctx))
+}
+
+func guardIMEvidenceBoundary(ctx context.Context, proof *imSourceProof, trustedAgent bool) {
+	if (proof != nil && proof.bindIfEvidence(ctx)) || trustedAgent {
+		event.GuardCompletionEvidence(ctx)
+	}
 }
