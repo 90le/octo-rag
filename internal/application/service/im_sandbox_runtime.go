@@ -28,7 +28,7 @@ func resolveIMSandboxForExecution(
 	opts ...resolveOption,
 ) (sandbox.Manager, SandboxPin, error) {
 	grant, ok := types.IMSandboxGrantFromContext(ctx)
-	if !ok || (!grant.AllowShell && !grant.AllowSkills) {
+	if !ok || (!grant.AllowShell && !grant.AllowSkills && !grant.AllowProject) {
 		return sandbox.NewDisabledManager(), SandboxPin{}, nil
 	}
 	if applyResolveOptions(opts).liteOnly ||
@@ -132,7 +132,7 @@ func (s *sessionService) PrepareIMSandboxTurn(ctx context.Context) (context.Cont
 
 func withIMSandboxConfigBaseline(ctx context.Context, pinner *SessionSandboxPinner) (context.Context, error) {
 	grant, ok := types.IMSandboxGrantFromContext(ctx)
-	if !ok || (!grant.AllowShell && !grant.AllowSkills) {
+	if !ok || (!grant.AllowShell && !grant.AllowSkills && !grant.AllowProject) {
 		return ctx, nil
 	}
 	pin, err := validateIMSandboxPin(ctx, pinner, grant.SessionID, true)
@@ -159,7 +159,7 @@ type imSkillFingerprintKey struct{}
 
 func withIMSandboxPolicy(ctx context.Context) (context.Context, error) {
 	grant, ok := types.IMSandboxGrantFromContext(ctx)
-	if !ok || (!grant.AllowShell && !grant.AllowSkills) {
+	if !ok || (!grant.AllowShell && !grant.AllowSkills && !grant.AllowProject) {
 		return ctx, nil
 	}
 	config, ok := ctx.Value(imSandboxConfigBaselineKey{}).([32]byte)
@@ -180,6 +180,7 @@ func withIMSandboxPolicy(ctx context.Context) (context.Context, error) {
 		Session, ConfigID, Agent string
 		Config, Skills           [32]byte
 		Shell, Skill             bool
+		Project                  bool `json:"Project,omitempty"`
 	}{
 		2,
 		grant.TenantID,
@@ -190,6 +191,7 @@ func withIMSandboxPolicy(ctx context.Context) (context.Context, error) {
 		skills,
 		grant.AllowShell,
 		grant.AllowSkills,
+		grant.AllowProject,
 	})
 	if err != nil {
 		return nil, err
@@ -208,7 +210,7 @@ func withIMSandboxPolicy(ctx context.Context) (context.Context, error) {
 // The returned context must be retained for the entire turn.
 func (s *sessionService) PrepareIMSandboxContext(ctx context.Context, allowUnpinned bool) (context.Context, error) {
 	grant, ok := types.IMSandboxGrantFromContext(ctx)
-	if !ok || (!grant.AllowShell && !grant.AllowSkills) {
+	if !ok || (!grant.AllowShell && !grant.AllowSkills && !grant.AllowProject) {
 		return nil, errors.New("octo sandbox: execution authorization unavailable")
 	}
 	if sid, exists := types.SessionIDFromContext(ctx); exists && sid != grant.SessionID {
@@ -464,6 +466,15 @@ func (m *imGuardedSandbox) guardKind(
 	if !ok || grant.TurnBarrier == nil {
 		return nil, "", nil, types.ErrIMSandboxDenied
 	}
+	// Project capability is a narrow transfer permission. It never widens
+	// generic session directory, listing or file operations that previously
+	// required Shell or Skill authorization.
+	if kind == imGuardGeneral && !grant.AllowShell && !grant.AllowSkills {
+		return nil, "", nil, types.ErrIMSandboxDenied
+	}
+	if kind != imGuardGeneral && !grant.AllowProject {
+		return nil, "", nil, types.ErrIMSandboxDenied
+	}
 	var (
 		track func(string, func(context.Context) error)
 		done  func()
@@ -480,6 +491,18 @@ func (m *imGuardedSandbox) guardKind(
 	if err != nil {
 		return nil, "", nil, err
 	}
+	frozenProjectID := ""
+	boundProjectID := ""
+	projectBound := false
+	if kind == imGuardProjectRead {
+		frozenProjectID, projectBound = grant.TurnBarrier.ProjectSandboxID()
+		if !projectBound || frozenProjectID == "" {
+			done()
+			return nil, "", nil, types.ErrIMSandboxProjectUnbound
+		}
+	} else if kind == imGuardProjectWrite {
+		boundProjectID, projectBound = grant.TurnBarrier.ProjectSandboxID()
+	}
 	success := false
 	defer func() {
 		if !success {
@@ -489,12 +512,61 @@ func (m *imGuardedSandbox) guardKind(
 	if err = m.revalidate(ctx, sessionID); err != nil {
 		return nil, "", nil, err
 	}
-	sandboxID, err := m.backend.EnsureIMSession(ctx, sessionID, true)
+	if err = grant.TurnBarrier.CheckLease(ctx); err != nil {
+		return nil, "", nil, err
+	}
+	lookupCtx := ctx
+	create := true
+	switch {
+	case kind == imGuardProjectRead:
+		create = false
+		lookupCtx = sandbox.WithIMRequireRunning(
+			sandbox.WithIMExpectedSandbox(ctx, sessionID, frozenProjectID),
+		)
+	case kind == imGuardProjectWrite && projectBound:
+		// Once the turn has bound one container, another project write may
+		// not create, restart or resume a replacement with a fresh tmpfs.
+		create = false
+		lookupCtx = sandbox.WithIMRequireRunning(
+			sandbox.WithIMExpectedSandbox(ctx, sessionID, boundProjectID),
+		)
+	}
+	sandboxID, err := m.backend.EnsureIMSession(lookupCtx, sessionID, create)
 	if err != nil {
 		return nil, "", nil, err
 	}
-	safe := sandbox.WithIMExpectedSandbox(ctx, sessionID, sandboxID)
-	track(sandboxID, func(context.Context) error { return m.backend.StopIMSession(safe, sessionID, sandboxID) })
+	if kind == imGuardProjectRead && sandboxID != frozenProjectID {
+		return nil, "", nil, types.ErrIMSandboxProjectBinding
+	}
+	if kind == imGuardProjectWrite && projectBound && sandboxID != boundProjectID {
+		return nil, "", nil, types.ErrIMSandboxProjectBinding
+	}
+	safeBase := ctx
+	if kind == imGuardProjectRead || kind == imGuardProjectWrite {
+		safeBase = sandbox.WithIMRequireRunning(ctx)
+	}
+	safe := sandbox.WithIMExpectedSandbox(safeBase, sessionID, sandboxID)
+	stop := func(context.Context) error { return m.backend.StopIMSession(safe, sessionID, sandboxID) }
+	if kind == imGuardProjectWrite {
+		verify := func(checkCtx context.Context) error {
+			if err := m.revalidate(checkCtx, sessionID); err != nil {
+				return err
+			}
+			checkCtx = sandbox.WithIMRequireRunning(
+				sandbox.WithIMExpectedSandbox(checkCtx, sessionID, sandboxID),
+			)
+			checkedID, err := m.backend.EnsureIMSession(checkCtx, sessionID, false)
+			if err != nil || checkedID != sandboxID {
+				return types.ErrIMSandboxDenied
+			}
+			return nil
+		}
+		if err = grant.TurnBarrier.BindProjectSandbox(sandboxID, verify); err != nil {
+			track(sandboxID, stop)
+			return nil, "", nil, m.stopAfterRevocation(safe, sessionID, sandboxID, err)
+		}
+	}
+	track(sandboxID, stop)
 	if err = m.revalidate(ctx, sessionID); err != nil {
 		return nil, "", nil, m.stopAfterRevocation(safe, sessionID, sandboxID, err)
 	}
@@ -678,6 +750,9 @@ func (m *imGuardedSandbox) VerifyIMSkill(ctx context.Context, sid, dir, digest s
 }
 
 func (m *imGuardedSandbox) EnsureSessionDir(ctx context.Context, sid, p string) error {
+	if sandbox.IsIMProjectPath(p) {
+		return types.ErrIMSandboxDenied
+	}
 	safe, _, done, err := m.guard(ctx, sid)
 	if err != nil {
 		return err

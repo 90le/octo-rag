@@ -7,6 +7,7 @@ interpreted or executed.
 """
 
 import errno
+import fcntl
 import hashlib
 import json
 import os
@@ -64,45 +65,52 @@ def open_parent(path):
         raise
 
 
-def ensure_root(root):
+def lock_parent(root, exclusive):
     parent, name = open_parent(root)
     try:
+        fcntl.flock(parent, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+    except BaseException:
+        os.close(parent)
+        raise
+    return parent, name
+
+
+def open_root_from_parent(parent, name, create=False):
+    try:
+        return os.open(name, directory_flags, dir_fd=parent), False
+    except FileNotFoundError:
+        if not create:
+            raise
+    try:
+        os.mkdir(name, 0o700, dir_fd=parent)
+    except FileExistsError:
+        return os.open(name, directory_flags, dir_fd=parent), False
+    try:
+        return os.open(name, directory_flags, dir_fd=parent), True
+    except BaseException:
         try:
-            child = os.open(name, directory_flags, dir_fd=parent)
-        except FileNotFoundError:
-            try:
-                os.mkdir(name, 0o700, dir_fd=parent)
-            except FileExistsError:
-                pass
-            child = os.open(name, directory_flags, dir_fd=parent)
-        return child
-    finally:
-        os.close(parent)
-
-
-def open_root(root, create=False):
-    if create:
-        return ensure_root(root)
-    parent, name = open_parent(root)
-    try:
-        return os.open(name, directory_flags, dir_fd=parent)
-    finally:
-        os.close(parent)
+            os.rmdir(name, dir_fd=parent)
+        except OSError:
+            pass
+        raise
 
 
 def duplicate_dir(fd):
     return os.dup(fd)
 
 
-def open_relative_dir(root_fd, parts, create=False):
+def open_relative_dir(root_fd, parts, create=False, created=None):
     fd = duplicate_dir(root_fd)
     try:
-        for part in parts:
+        for index, part in enumerate(parts):
             if create:
                 try:
                     os.mkdir(part, 0o700, dir_fd=fd)
                 except FileExistsError:
                     pass
+                else:
+                    if created is not None:
+                        created.append(parts[:index + 1])
             child = os.open(part, directory_flags, dir_fd=fd)
             os.close(fd)
             fd = child
@@ -110,6 +118,26 @@ def open_relative_dir(root_fd, parts, create=False):
     except BaseException:
         os.close(fd)
         raise
+
+
+def cleanup_created(parent_fd, root_name, root_fd, created_root, created_dirs):
+    if root_fd is not None:
+        for prefix in reversed(created_dirs):
+            try:
+                parent = open_relative_dir(root_fd, prefix[:-1], create=False)
+                try:
+                    os.rmdir(prefix[-1], dir_fd=parent)
+                except OSError:
+                    pass
+                finally:
+                    os.close(parent)
+            except OSError:
+                pass
+    if created_root:
+        try:
+            os.rmdir(root_name, dir_fd=parent_fd)
+        except OSError:
+            pass
 
 
 def inventory(root_fd, max_entries, max_depth, max_file, max_total, max_path):
@@ -197,14 +225,23 @@ def canonical_digest(files):
 
 def inspect(root, max_entries, max_depth, max_path, max_file, max_total, max_manifest):
     try:
-        root_fd = open_root(root, create=False)
+        parent_fd, root_name = lock_parent(root, exclusive=False)
     except FileNotFoundError:
         empty = hashlib.sha256().hexdigest()
         sys.stdout.write(json.dumps({
             "present": False, "digest": empty, "total_bytes": 0, "files": [],
         }, ensure_ascii=True, separators=(",", ":"), sort_keys=True))
         return
+    root_fd = None
     try:
+        try:
+            root_fd, _ = open_root_from_parent(parent_fd, root_name, create=False)
+        except FileNotFoundError:
+            empty = hashlib.sha256().hexdigest()
+            sys.stdout.write(json.dumps({
+                "present": False, "digest": empty, "total_bytes": 0, "files": [],
+            }, ensure_ascii=True, separators=(",", ":"), sort_keys=True))
+            return
         before, _, total = inventory(root_fd, max_entries, max_depth, max_file, max_total, max_path)
         hashed = []
         for rel, size, info in before:
@@ -229,7 +266,9 @@ def inspect(root, max_entries, max_depth, max_path, max_file, max_total, max_man
             raise CapacityError("project manifest limit")
         sys.stdout.write(encoded)
     finally:
-        os.close(root_fd)
+        if root_fd is not None:
+            os.close(root_fd)
+        os.close(parent_fd)
 
 
 def drain_stdin(limit):
@@ -253,10 +292,17 @@ def restore(root, rel, expected, size, max_entries, max_depth, max_path, max_fil
     parts = validate_relative(rel, max_path)
     if len(parts) - 1 > max_depth:
         raise CapacityError("project depth limit")
-    root_fd = open_root(root, create=True)
+    parent_fd = None
+    root_name = None
+    root_fd = None
     target_parent = None
     target_created = False
+    created_root = False
+    created_dirs = []
+    success = False
     try:
+        parent_fd, root_name = lock_parent(root, exclusive=True)
+        root_fd, created_root = open_root_from_parent(parent_fd, root_name, create=True)
         _, entries, total = inventory(
             root_fd, max_entries, max_depth, max_file, max_total, max_path
         )
@@ -282,7 +328,7 @@ def restore(root, rel, expected, size, max_entries, max_depth, max_path, max_fil
             raise CapacityError("project entry limit")
         if total + size > max_total:
             raise CapacityError("project total limit")
-        target_parent = open_relative_dir(root_fd, parts[:-1], create=True)
+        target_parent = open_relative_dir(root_fd, parts[:-1], create=True, created=created_dirs)
         name = parts[-1]
         try:
             fd = os.open(
@@ -311,6 +357,7 @@ def restore(root, rel, expected, size, max_entries, max_depth, max_path, max_fil
             if actual != expected:
                 raise ValueError("project verification failed")
             target_created = False
+            success = True
             sys.stdout.write(expected)
         finally:
             if target_created:
@@ -321,7 +368,12 @@ def restore(root, rel, expected, size, max_entries, max_depth, max_path, max_fil
     finally:
         if target_parent is not None:
             os.close(target_parent)
-        os.close(root_fd)
+        if not success and parent_fd is not None:
+            cleanup_created(parent_fd, root_name, root_fd, created_root, created_dirs)
+        if root_fd is not None:
+            os.close(root_fd)
+        if parent_fd is not None:
+            os.close(parent_fd)
 
 
 def read(root, rel, expected, size, max_path, max_file):
@@ -334,37 +386,41 @@ def read(root, rel, expected, size, max_path, max_file):
     except ValueError:
         raise ValueError("invalid read request") from None
     parts = validate_relative(rel, max_path)
-    root_fd = open_root(root, create=False)
+    parent_fd, root_name = lock_parent(root, exclusive=False)
     try:
-        parent = open_relative_dir(root_fd, parts[:-1], create=False)
+        root_fd, _ = open_root_from_parent(parent_fd, root_name, create=False)
         try:
-            fd = os.open(parts[-1], file_flags, dir_fd=parent)
+            parent = open_relative_dir(root_fd, parts[:-1], create=False)
+            try:
+                fd = os.open(parts[-1], file_flags, dir_fd=parent)
+            finally:
+                os.close(parent)
+            try:
+                before = os.fstat(fd)
+                if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or
+                        before.st_size != size):
+                    raise ValueError("project file metadata mismatch")
+                digest = hashlib.sha256()
+                left = size
+                while left:
+                    chunk = os.read(fd, min(block_size, left))
+                    if not chunk:
+                        raise ValueError("short project file")
+                    sys.stdout.buffer.write(chunk)
+                    digest.update(chunk)
+                    left -= len(chunk)
+                if os.read(fd, 1):
+                    raise ValueError("project file grew")
+                after = os.fstat(fd)
+                if identity(after) != identity(before) or digest.hexdigest() != expected:
+                    raise ValueError("project file changed")
+                sys.stdout.buffer.flush()
+            finally:
+                os.close(fd)
         finally:
-            os.close(parent)
-        try:
-            before = os.fstat(fd)
-            if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or
-                    before.st_size != size):
-                raise ValueError("project file metadata mismatch")
-            digest = hashlib.sha256()
-            left = size
-            while left:
-                chunk = os.read(fd, min(block_size, left))
-                if not chunk:
-                    raise ValueError("short project file")
-                sys.stdout.buffer.write(chunk)
-                digest.update(chunk)
-                left -= len(chunk)
-            if os.read(fd, 1):
-                raise ValueError("project file grew")
-            after = os.fstat(fd)
-            if identity(after) != identity(before) or digest.hexdigest() != expected:
-                raise ValueError("project file changed")
-            sys.stdout.buffer.flush()
-        finally:
-            os.close(fd)
+            os.close(root_fd)
     finally:
-        os.close(root_fd)
+        os.close(parent_fd)
 
 
 def main():

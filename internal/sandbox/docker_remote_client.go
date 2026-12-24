@@ -401,20 +401,31 @@ func (c *DockerRemoteClient) Connect(
 	if state == nil {
 		return nil, dockerError("Connect", errors.New("daemon returned no container state"))
 	}
-	switch dockerStateOf(state.Status) {
-	case RemoteStateTerminal:
-		return nil, &RemoteError{
-			Kind:     RemoteErrorKindTerminal,
-			Provider: SandboxTypeDocker,
-			Op:       "Connect",
-			Message:  "container is dead",
+	if requiresIMRunning(ctx) {
+		if !imContainerRunning(state) {
+			return nil, &RemoteError{
+				Kind:     RemoteErrorKindInvalidRequest,
+				Provider: SandboxTypeDocker,
+				Op:       "Connect",
+				Message:  "container is not running",
+			}
 		}
-	case RemoteStatePaused:
-		if err := c.resume(ctx, inspected.Container.ID, string(state.Status), "Connect"); err != nil {
-			return nil, err
-		}
-		if err := c.waitUntilRunning(ctx, inspected.Container.ID, "Connect"); err != nil {
-			return nil, err
+	} else {
+		switch dockerStateOf(state.Status) {
+		case RemoteStateTerminal:
+			return nil, &RemoteError{
+				Kind:     RemoteErrorKindTerminal,
+				Provider: SandboxTypeDocker,
+				Op:       "Connect",
+				Message:  "container is dead",
+			}
+		case RemoteStatePaused:
+			if err := c.resume(ctx, inspected.Container.ID, string(state.Status), "Connect"); err != nil {
+				return nil, err
+			}
+			if err := c.waitUntilRunning(ctx, inspected.Container.ID, "Connect"); err != nil {
+				return nil, err
+			}
 		}
 	}
 	c.sweepInBackground(ctx)

@@ -674,6 +674,9 @@ func (m *SessionBoundManager) EnsureSessionDir(ctx context.Context, sessionID, d
 	if err != nil {
 		return err
 	}
+	if workspace.IsProjectPathIn(sc.layout, dir) {
+		return fmt.Errorf("sandbox: project workspace %s requires the controlled project helper", sc.layout.ProjectDir)
+	}
 	if !sc.allowsPath(dir) {
 		return fmt.Errorf("sandbox: path %q is outside the session workspace %s", dir, sc.layout.Root)
 	}

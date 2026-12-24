@@ -88,6 +88,35 @@ func TestIMSandboxAndSkillSwitchesIntersectAgent(t *testing.T) {
 	}
 }
 
+func TestIMProjectOnlyGrantPreservesNamedSandboxWithoutSkills(t *testing.T) {
+	ctx := WithIMKnowledgeScope(context.Background(), []string{"kb"})
+	in := &AgentConfig{
+		SandboxConfigID: "cfg",
+		SkillsEnabled:   true,
+		AllowedSkills:   []string{"chosen"},
+		SkillDirs:       []string{"host"},
+	}
+	grant := IMSandboxGrant{
+		SessionID:    "s",
+		TenantID:     7,
+		ConfigID:     "cfg",
+		AllowProject: true,
+		Revalidate:   func(context.Context) error { return nil },
+	}
+	out := RestrictIMAgentConfig(WithIMSandboxGrant(ctx, grant), in)
+	if out.SandboxConfigID != "cfg" || out.SkillsEnabled || len(out.AllowedSkills) != 0 || len(out.SkillDirs) != 0 {
+		t.Fatalf("project-only grant must keep only the named sandbox: %+v", out)
+	}
+	if in.SandboxConfigID != "cfg" || !in.SkillsEnabled {
+		t.Fatal("original mutated")
+	}
+	grant.AllowProject = false
+	out = RestrictIMAgentConfig(WithIMSandboxGrant(ctx, grant), in)
+	if out.SandboxConfigID != "" || out.SkillsEnabled {
+		t.Fatalf("project capability revocation left sandbox enabled: %+v", out)
+	}
+}
+
 func TestScopedIMRemovesUngatedToolsWithoutDefaultFallback(t *testing.T) {
 	ctx := WithIMKnowledgeScope(context.Background(), []string{"kb"})
 	in := &AgentConfig{AllowedTools: []string{"web_search", "web_fetch", "data_analysis", "data_schema", "database_query"}}

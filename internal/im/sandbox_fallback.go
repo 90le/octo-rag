@@ -104,7 +104,7 @@ func prepareSandboxOrContinue(
 	prepare func(context.Context) (context.Context, error),
 ) (context.Context, bool, error) {
 	grant, ok := types.IMSandboxGrantFromContext(ctx)
-	if !ok || (!grant.AllowShell && !grant.AllowSkills) {
+	if !ok || (!grant.AllowShell && !grant.AllowSkills && !grant.AllowProject) {
 		return ctx, false, nil
 	}
 	var prepared context.Context

@@ -119,14 +119,14 @@ func (a workspaceAccess) actor(ctx context.Context, tx *gorm.DB, project string)
 		}
 	case types.PrincipalIMUser:
 		native, ok := types.IMWorkspaceIdentityFromContext(ctx)
-		if !ok || types.PrincipalAuthSourceFromContext(ctx) != types.AuthSourceIM || strings.TrimSpace(native.Revision) == "" || session.OwnerAuthSource != types.AuthSourceIM || !native.Delivery || native.SessionID != sessionID ||
+		if !ok || types.PrincipalAuthSourceFromContext(ctx) != types.AuthSourceIM || strings.TrimSpace(native.Revision) == "" || session.OwnerAuthSource != types.AuthSourceIM || (!native.Delivery && !native.Project) || native.SessionID != sessionID ||
 			!workspaceID(native.MappingID) || native.TenantID != owner || pin.TenantID != owner ||
 			p.ID != fmt.Sprintf("%d:%s:octo:%s", owner, native.ConnectionID, native.Subject) {
 			return none, ErrWorkspaceUnavailable
 		}
 		grant, err := ValidateIMSandboxPin(ctx, NewSessionSandboxPinner(tx), sessionID, false)
 		if err != nil || grant.ConfigID != pin.ConfigID || grant.AgentID != native.AgentID ||
-			(!grant.AllowSkills && !grant.AllowShell) {
+			(!grant.AllowSkills && !grant.AllowShell && !grant.AllowProject) {
 			return none, ErrWorkspaceUnavailable
 		}
 		scope.Channel, scope.Subject, scope.AgentID = "im", native.Subject, native.AgentID
@@ -137,7 +137,7 @@ func (a workspaceAccess) actor(ctx context.Context, tx *gorm.DB, project string)
 			stableIdentity = native.Revision
 		}
 		membership = []any{native.MappingID, native.ScopeID, stableIdentity}
-		writable, delivery = true, true
+		writable, delivery = true, native.Delivery
 	default:
 		return none, ErrWorkspaceUnavailable
 	}

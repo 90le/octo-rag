@@ -155,3 +155,18 @@ func TestCleanProjectRelativePathInStaysInsideProjectRoot(t *testing.T) {
 	_, err := ProjectPathIn(Layout{Root: Root}, "deck.pptx")
 	require.Error(t, err, "a layout without a project root cannot address project files")
 }
+
+func TestIsProjectPathInResolvesRelativeAndAbsolutePaths(t *testing.T) {
+	l := Remote()
+	for _, value := range []string{
+		ProjectDir, ProjectDir + "/nested", "project", "project/nested/file.txt",
+		"/workspace/output/../project/file.txt",
+	} {
+		require.True(t, IsProjectPathIn(l, value), value)
+	}
+	for _, value := range []string{
+		"", "/workspace/input/project", "project-copy/file.txt", "/workspace/output/file.txt",
+	} {
+		require.False(t, IsProjectPathIn(l, value), value)
+	}
+}

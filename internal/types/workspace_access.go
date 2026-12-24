@@ -10,6 +10,7 @@ type IMWorkspaceIdentity struct {
 	ConversationID, ConversationKind, SubchannelID, ScopeID, Revision              string
 	StableIdentity                                                                 string
 	Delivery                                                                       bool
+	Project                                                                        bool
 }
 type imWorkspaceIdentityKey struct{}
 

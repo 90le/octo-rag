@@ -48,7 +48,7 @@ func TestDockerIMProjectIntegration(t *testing.T) {
 	var allowed atomic.Bool
 	allowed.Store(true)
 	ctx = types.WithIMSandboxGrant(ctx, types.IMSandboxGrant{
-		TenantID: key.TenantID, SessionID: sid, ConfigID: "project", AllowShell: true,
+		TenantID: key.TenantID, SessionID: sid, ConfigID: "project", AllowProject: true,
 		Revalidate: func(context.Context) error {
 			if !allowed.Load() {
 				return types.ErrIMSandboxDenied
@@ -188,4 +188,15 @@ func TestDockerIMProjectIntegration(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, stopped.Container.State)
 	require.False(t, stopped.Container.State.Running, "canceled project read must stop the bound container")
+	stoppedCtx := WithIMRequireRunning(safe)
+	_, err = im.InspectIMProject(stoppedCtx, sid, id)
+	require.Error(t, err, "a stopped project container must not become a fresh empty snapshot")
+	_, err = im.ReadIMProjectFile(
+		stoppedCtx, sid, id, "slides/deck.bin", digest, int64(len(content)), int64(len(content))+1024,
+	)
+	require.Error(t, err)
+	stillStopped, err := im.dockerClient.api.ContainerInspect(context.WithoutCancel(ctx), id, client.ContainerInspectOptions{})
+	require.NoError(t, err)
+	require.NotNil(t, stillStopped.Container.State)
+	require.False(t, stillStopped.Container.State.Running, "project read must never restart the frozen container")
 }

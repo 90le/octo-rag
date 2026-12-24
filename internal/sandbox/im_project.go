@@ -86,7 +86,7 @@ func validateIMProjectContext(ctx context.Context, sessionID, sandboxID string) 
 	expected, err := expectedIMSandbox(ctx, sessionID)
 	grant, ok := types.IMSandboxGrantFromContext(ctx)
 	if err != nil || expected != sandboxID || !ok || grant.SessionID != sessionID ||
-		!types.HasIMKnowledgeScope(ctx) || grant.Revalidate(ctx) != nil {
+		!grant.AllowProject || !types.HasIMKnowledgeScope(ctx) || grant.Revalidate(ctx) != nil {
 		return types.IMSandboxGrant{}, types.ErrIMSandboxDenied
 	}
 	return grant, nil
@@ -268,3 +268,9 @@ func (m *SessionBoundManager) ReadIMProjectFile(
 }
 
 var _ IMProjectFileStore = (*SessionBoundManager)(nil)
+
+// IsIMProjectPath reports whether a generic sandbox path targets the
+// controlled project working copy.
+func IsIMProjectPath(value string) bool {
+	return workspace.IsProjectPathIn(RemoteWorkspaceLayout(), value)
+}

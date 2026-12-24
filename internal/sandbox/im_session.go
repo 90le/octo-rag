@@ -33,11 +33,29 @@ var ErrIMOutputLimitUnavailable = errors.New("octo sandbox: bounded Docker outpu
 type (
 	imExpectedBinding    struct{ session, sandbox string }
 	imExpectedBindingKey struct{}
+	imRequireRunningKey  struct{}
 )
 
 // WithIMExpectedSandbox binds a guarded operation to the inspected container.
 func WithIMExpectedSandbox(ctx context.Context, sessionID, sandboxID string) context.Context {
 	return context.WithValue(ctx, imExpectedBindingKey{}, imExpectedBinding{sessionID, sandboxID})
+}
+
+// WithIMRequireRunning forbids create, start and resume for the operation.
+// Final project reads use it to connect only the already-frozen running
+// container captured before quiescence.
+func WithIMRequireRunning(ctx context.Context) context.Context {
+	return context.WithValue(ctx, imRequireRunningKey{}, true)
+}
+
+func requiresIMRunning(ctx context.Context) bool {
+	required, _ := ctx.Value(imRequireRunningKey{}).(bool)
+	return required
+}
+
+func imContainerRunning(state *container.State) bool {
+	return state != nil && state.Running && !state.Paused && !state.Restarting &&
+		strings.EqualFold(string(state.Status), "running")
 }
 
 func expectedIMSandbox(ctx context.Context, sessionID string) (string, error) {
@@ -111,6 +129,7 @@ func (m *SessionBoundManager) checkedIMSession(
 	if address, ok := ctx.Value(imAddressKey{}).(*imAddress); ok && address.orphan && (create || expectedID != "") {
 		return "", nil, types.ErrIMSandboxDenied
 	}
+	strictRunning := requiresIMRunning(ctx)
 	policy := types.IMSandboxPolicyFromContext(ctx)
 	var sandboxID string
 	var handle RemoteSandboxHandle
@@ -161,11 +180,18 @@ func (m *SessionBoundManager) checkedIMSession(
 		if err := m.verifyIMContainer(locked, session, key, current, policy); err != nil {
 			return err
 		}
+		if strictRunning && !imContainerRunning(current.actual.State) {
+			return ErrBoundSandboxChanged
+		}
 		sandboxID = current.binding.SandboxID
 		if !connect {
 			return nil
 		}
-		connectCtx := context.WithValue(locked, imConnectLabelsKey{}, cloneMetadata(current.actual.Config.Labels))
+		connectBase := locked
+		if strictRunning {
+			connectBase = WithIMRequireRunning(locked)
+		}
+		connectCtx := context.WithValue(connectBase, imConnectLabelsKey{}, cloneMetadata(current.actual.Config.Labels))
 		handle, err = m.client.Connect(connectCtx, RemoteConnectRequest{SandboxID: sandboxID})
 		if err != nil {
 			return err

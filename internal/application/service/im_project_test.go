@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"strings"
 	"sync/atomic"
@@ -18,15 +19,22 @@ import (
 
 type imProjectBackend struct {
 	*imTestBackend
-	stops     atomic.Int32
-	restoreFn func(context.Context, string, string, string, string, int64, io.Reader) error
-	inspectFn func(context.Context, string, string) (sandbox.IMProjectSnapshot, error)
-	readFn    func(context.Context, string, string, string, string, int64, int64) ([]byte, error)
+	stops          atomic.Int32
+	projectCalls   atomic.Int32
+	ensureDirCalls atomic.Int32
+	restoreFn      func(context.Context, string, string, string, string, int64, io.Reader) error
+	inspectFn      func(context.Context, string, string) (sandbox.IMProjectSnapshot, error)
+	readFn         func(context.Context, string, string, string, string, int64, int64) ([]byte, error)
 }
 
 func (b *imProjectBackend) StopIMSession(ctx context.Context, sid, id string) error {
 	b.stops.Add(1)
 	return b.imTestBackend.StopIMSession(ctx, sid, id)
+}
+
+func (b *imProjectBackend) EnsureSessionDir(context.Context, string, string) error {
+	b.ensureDirCalls.Add(1)
+	return nil
 }
 
 func (b *imProjectBackend) RestoreIMProjectFile(
@@ -35,6 +43,7 @@ func (b *imProjectBackend) RestoreIMProjectFile(
 	size int64,
 	input io.Reader,
 ) error {
+	b.projectCalls.Add(1)
 	if b.restoreFn != nil {
 		return b.restoreFn(ctx, sessionID, sandboxID, relativePath, digest, size, input)
 	}
@@ -45,6 +54,7 @@ func (b *imProjectBackend) RestoreIMProjectFile(
 func (b *imProjectBackend) InspectIMProject(
 	ctx context.Context, sessionID, sandboxID string,
 ) (sandbox.IMProjectSnapshot, error) {
+	b.projectCalls.Add(1)
 	if b.inspectFn != nil {
 		return b.inspectFn(ctx, sessionID, sandboxID)
 	}
@@ -59,6 +69,7 @@ func (b *imProjectBackend) ReadIMProjectFile(
 	sessionID, sandboxID, relativePath, digest string,
 	size, maxBytes int64,
 ) ([]byte, error) {
+	b.projectCalls.Add(1)
 	if b.readFn != nil {
 		return b.readFn(ctx, sessionID, sandboxID, relativePath, digest, size, maxBytes)
 	}
@@ -87,6 +98,7 @@ func newIMProjectGuardFixture(t *testing.T) (
 	var revoked atomic.Bool
 	grant := types.IMSandboxGrant{
 		SessionID: "s-1", TenantID: 7, ConfigID: "cfg",
+		AllowProject: true,
 		Revalidate: func(context.Context) error {
 			if revoked.Load() {
 				return types.ErrIMSandboxDenied
@@ -143,6 +155,76 @@ func TestIMProjectGuardRequiresQuiescenceAndWrapsAuth(t *testing.T) {
 	))
 }
 
+func TestIMProjectRequiresExplicitProjectCapability(t *testing.T) {
+	ctx, guard, backend, _ := newIMProjectGuardFixture(t)
+	grant, ok := types.IMSandboxGrantFromContext(ctx)
+	require.True(t, ok)
+	grant.AllowShell, grant.AllowSkills, grant.AllowProject = true, true, false
+	noProject := types.WithIMSandboxGrant(ctx, grant)
+	data := []byte("data")
+	digest := digestOf("data")
+	require.ErrorIs(t, guard.RestoreIMProjectFile(
+		noProject, "s-1", "deck.txt", digest, int64(len(data)), bytes.NewReader(data),
+	), types.ErrIMSandboxDenied)
+	_, err := guard.InspectIMProject(noProject, "s-1")
+	require.ErrorIs(t, err, types.ErrIMSandboxDenied)
+	_, err = guard.ReadIMProjectFile(noProject, "s-1", "deck.txt", digest, int64(len(data)), 1024)
+	require.ErrorIs(t, err, types.ErrIMSandboxDenied)
+	require.Zero(t, backend.projectCalls.Load(), "Shell/Skill flags must not authorize project access")
+
+	require.NoError(t, guard.RestoreIMProjectFile(
+		ctx, "s-1", "deck.txt", digest, int64(len(data)), bytes.NewReader(data),
+	))
+	_, err = guard.ExecShellCommand(ctx, "s-1", "true", "/workspace", time.Second, nil)
+	require.ErrorIs(t, err, types.ErrIMSandboxDenied)
+	_, err = guard.ExecApprovedSkill(ctx, "s-1", "true", "/workspace", time.Second, nil)
+	require.ErrorIs(t, err, types.ErrIMSandboxDenied)
+	require.ErrorIs(t, guard.StageIMSkillBatch(ctx, "s-1", "/workspace/.skills/a/"+strings.Repeat("a", 32), nil, true), types.ErrIMSandboxDenied)
+	require.ErrorIs(t, guard.WriteSessionWorkspaceFile(
+		ctx, "s-1", "/workspace/project/deck.txt", data,
+	), types.ErrIMSandboxDenied)
+	require.ErrorIs(t, guard.EnsureSessionDir(ctx, "s-1", "/workspace/other"), types.ErrIMSandboxDenied)
+	_, err = guard.ListSessionFiles(ctx, "s-1", "/workspace")
+	require.ErrorIs(t, err, types.ErrIMSandboxDenied)
+	_, err = guard.StatSessionFile(ctx, "s-1", "/workspace/output/a")
+	require.ErrorIs(t, err, types.ErrIMSandboxDenied)
+	_, err = guard.ReadSessionFile(ctx, "s-1", "/workspace/output/a")
+	require.ErrorIs(t, err, types.ErrIMSandboxDenied)
+	require.ErrorIs(t, guard.WriteSessionInputFile(ctx, "s-1", "/workspace/input/a", data), types.ErrIMSandboxDenied)
+	require.Zero(t, backend.ensureDirCalls.Load())
+	require.Equal(t, int32(1), backend.projectCalls.Load())
+}
+
+func TestIMProjectOnlyGrantPreparesSandboxContext(t *testing.T) {
+	db := newPinTestDB(t)
+	require.NoError(t, db.AutoMigrate(&types.TenantSandboxConfigEntity{}))
+	require.NoError(t, db.Create(&types.TenantSandboxConfigEntity{
+		ID: "cfg", TenantID: 7, Name: "project",
+		SandboxType: "docker",
+		Config:      &types.TenantSandboxConfig{SandboxType: "docker"},
+	}).Error)
+	pinner := NewSessionSandboxPinner(db)
+	_, err := pinner.Pin(context.Background(), "s-1", SandboxPin{ConfigID: "cfg", TenantID: 7})
+	require.NoError(t, err)
+	ctx := context.WithValue(context.Background(), types.TenantIDContextKey, uint64(7))
+	ctx = types.WithSessionID(ctx, "s-1")
+	ctx = types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalIMUser, ID: "native"})
+	ctx = types.WithIMKnowledgeScope(ctx, []string{"kb"})
+	ctx = types.WithIMSandboxGrant(ctx, types.IMSandboxGrant{
+		SessionID: "s-1", TenantID: 7, ConfigID: "cfg", AgentSandboxDigest: "agent",
+		AllowProject: true,
+		Revalidate:   func(context.Context) error { return nil },
+	})
+	prepared, err := (&sessionService{sandboxPinner: pinner}).PrepareIMSandboxContext(ctx, true)
+	require.NoError(t, err)
+	preparedGrant, ok := types.IMSandboxGrantFromContext(prepared)
+	require.True(t, ok)
+	require.True(t, preparedGrant.AllowProject)
+	require.False(t, preparedGrant.AllowShell)
+	require.False(t, preparedGrant.AllowSkills)
+	require.NotEmpty(t, types.IMSandboxPolicyFromContext(prepared))
+}
+
 func TestIMProjectFinalReadWaitsForInFlightWrite(t *testing.T) {
 	ctx, guard, backend, _ := newIMProjectGuardFixture(t)
 	started := make(chan struct{})
@@ -171,7 +253,7 @@ func TestIMProjectFinalReadWaitsForInFlightWrite(t *testing.T) {
 	}
 	grant, _ := types.IMSandboxGrantFromContext(ctx)
 	quiesceDone := make(chan error, 1)
-	go func() { quiesceDone <- grant.TurnBarrier.SealProjectWrites(context.Background()) }()
+	go func() { quiesceDone <- grant.TurnBarrier.SealProjectWrites(ctx) }()
 	require.Eventually(t, func() bool {
 		_, done, err := grant.TurnBarrier.BeginProjectWrite()
 		if err == nil {
@@ -202,6 +284,97 @@ func TestIMProjectFinalReadWaitsForInFlightWrite(t *testing.T) {
 	require.Zero(t, backend.stops.Load(), "container stays alive through final reads")
 	require.NoError(t, types.SealIMSandboxTurn(ctx))
 	require.Equal(t, int32(1), backend.stops.Load(), "container stops last")
+}
+
+func TestIMProjectFinalReadRejectsStoppedOrReplacedContainer(t *testing.T) {
+	ctx, guard, backend, _ := newIMProjectGuardFixture(t)
+	require.NoError(t, guard.RestoreIMProjectFile(
+		ctx, "s-1", "deck.txt", digestOf("data"), 4, bytes.NewReader([]byte("data")),
+	))
+	grant, _ := types.IMSandboxGrantFromContext(ctx)
+	require.NoError(t, grant.TurnBarrier.SealProjectWrites(ctx))
+
+	backend.ensureFn = func(_ context.Context, _ string, create bool) (string, error) {
+		require.False(t, create, "final project read must never create or restart a container")
+		return "", sandbox.ErrIMSandboxNotFound
+	}
+	snapshot, err := guard.InspectIMProject(ctx, "s-1")
+	require.Error(t, err)
+	require.False(t, snapshot.Present)
+	_, err = guard.ReadIMProjectFile(ctx, "s-1", "deck.txt", digestOf("data"), 4, 1024)
+	require.Error(t, err)
+
+	backend.ensureFn = func(_ context.Context, _ string, create bool) (string, error) {
+		require.False(t, create)
+		return "replacement", nil
+	}
+	_, err = guard.InspectIMProject(ctx, "s-1")
+	require.ErrorIs(t, err, types.ErrIMSandboxProjectBinding)
+}
+
+func TestIMProjectWriteAfterBindRejectsStoppedOrReplacedContainer(t *testing.T) {
+	ctx, guard, backend, _ := newIMProjectGuardFixture(t)
+	data := []byte("data")
+	digest := digestOf("data")
+	require.NoError(t, guard.RestoreIMProjectFile(
+		ctx, "s-1", "deck.txt", digest, int64(len(data)), bytes.NewReader(data),
+	))
+	backend.ensureFn = func(_ context.Context, _ string, create bool) (string, error) {
+		require.False(t, create, "bound project writes must never create or restart a replacement")
+		return "", sandbox.ErrIMSandboxNotFound
+	}
+	require.Error(t, guard.RestoreIMProjectFile(
+		ctx, "s-1", "late.txt", digest, int64(len(data)), bytes.NewReader(data),
+	))
+	backend.ensureFn = func(_ context.Context, _ string, create bool) (string, error) {
+		require.False(t, create)
+		return "replacement", nil
+	}
+	require.ErrorIs(t, guard.RestoreIMProjectFile(
+		ctx, "s-1", "late.txt", digest, int64(len(data)), bytes.NewReader(data),
+	), types.ErrIMSandboxProjectBinding)
+	require.Equal(t, int32(1), backend.projectCalls.Load())
+}
+
+func TestIMProjectGuardChecksBoundLeaseFence(t *testing.T) {
+	ctx, guard, backend, _ := newIMProjectGuardFixture(t)
+	grant, ok := types.IMSandboxGrantFromContext(ctx)
+	require.True(t, ok)
+	leaseErr := errors.New("lease lost")
+	require.NoError(t, grant.TurnBarrier.BindLeaseCheck(func(context.Context) error { return leaseErr }))
+	data := []byte("data")
+	require.ErrorIs(t, guard.RestoreIMProjectFile(
+		ctx, "s-1", "deck.txt", digestOf("data"), int64(len(data)), bytes.NewReader(data),
+	), leaseErr)
+	require.Zero(t, backend.projectCalls.Load())
+}
+
+func TestIMProjectSealRejectsStoppedContainerBeforeCommit(t *testing.T) {
+	ctx, guard, backend, _ := newIMProjectGuardFixture(t)
+	require.NoError(t, guard.RestoreIMProjectFile(
+		ctx, "s-1", "deck.txt", digestOf("data"), 4, bytes.NewReader([]byte("data")),
+	))
+	grant, _ := types.IMSandboxGrantFromContext(ctx)
+	backend.ensureFn = func(context.Context, string, bool) (string, error) {
+		return "", sandbox.ErrIMSandboxNotFound
+	}
+	var commits atomic.Int32
+	err := grant.TurnBarrier.SealProject(ctx, func(context.Context) error {
+		commits.Add(1)
+		return nil
+	})
+	require.Error(t, err)
+	require.Zero(t, commits.Load())
+}
+
+func TestIMProjectOrdinaryDirectoryCreationRejectsProjectRoot(t *testing.T) {
+	ctx, guard, backend, _ := newIMProjectGuardFixture(t)
+	for _, path := range []string{
+		"/workspace/project", "/workspace/project/nested", "project/sub",
+	} {
+		require.ErrorIs(t, guard.EnsureSessionDir(ctx, "s-1", path), types.ErrIMSandboxDenied, path)
+	}
+	require.Zero(t, backend.ensureDirCalls.Load())
 }
 
 func TestIMProjectRevocationAndCancellationStopContainer(t *testing.T) {

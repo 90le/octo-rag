@@ -30,7 +30,7 @@ func (m *imGuardedSandbox) RestoreIMProjectFile(
 		return err
 	}
 	grant, ok := types.IMSandboxGrantFromContext(ctx)
-	if !ok || grant.SessionID != sessionID {
+	if !ok || !grant.AllowProject || grant.SessionID != sessionID {
 		return types.ErrIMSandboxDenied
 	}
 	safe, id, done, err := m.guardKind(ctx, sessionID, imGuardProjectWrite)
@@ -53,7 +53,7 @@ func (m *imGuardedSandbox) InspectIMProject(
 		return sandbox.IMProjectSnapshot{}, err
 	}
 	grant, ok := types.IMSandboxGrantFromContext(ctx)
-	if !ok || grant.SessionID != sessionID {
+	if !ok || !grant.AllowProject || grant.SessionID != sessionID {
 		return sandbox.IMProjectSnapshot{}, types.ErrIMSandboxDenied
 	}
 	safe, id, done, err := m.guardKind(ctx, sessionID, imGuardProjectRead)
@@ -85,7 +85,7 @@ func (m *imGuardedSandbox) ReadIMProjectFile(
 		return nil, err
 	}
 	grant, ok := types.IMSandboxGrantFromContext(ctx)
-	if !ok || grant.SessionID != sessionID {
+	if !ok || !grant.AllowProject || grant.SessionID != sessionID {
 		return nil, types.ErrIMSandboxDenied
 	}
 	safe, id, done, err := m.guardKind(ctx, sessionID, imGuardProjectRead)

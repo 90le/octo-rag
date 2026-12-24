@@ -53,6 +53,7 @@ type ExecutionScope struct {
 	// Independent capabilities participate in session scope fingerprints.
 	AllowSandboxShell  bool `json:"allow_sandbox_shell,omitempty"`
 	AllowSandboxSkills bool `json:"allow_sandbox_skills,omitempty"`
+	AllowProject       bool `json:"allow_project,omitempty"`
 
 	KnowledgeBaseIDs []string
 	Revision         string
@@ -164,7 +165,7 @@ func scopeAgent(agent *types.CustomAgent, scope *ExecutionScope) (*types.CustomA
 	out.Config.SelectedSkills = nil
 	out.Config.SandboxConfigID = ""
 	configID := strings.TrimSpace(agent.Config.SandboxConfigID)
-	if (scope.AllowSandboxShell || scope.AllowSandboxSkills) && configID != "" &&
+	if (scope.AllowSandboxShell || scope.AllowSandboxSkills || scope.AllowProject) && configID != "" &&
 		configID != types.SandboxConfigIDGlobalDefault && !sandbox.IsHostSkillTarget(configID) {
 		out.Config.SandboxConfigID = configID
 		if scope.AllowSandboxSkills {

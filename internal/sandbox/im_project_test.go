@@ -17,7 +17,11 @@ func TestIMProjectRejectsWrongSandboxBinding(t *testing.T) {
 	sid := f.key.SessionID
 	id, err := f.mgr.EnsureIMSession(f.ctx, sid, true)
 	require.NoError(t, err)
-	wrongClaim := WithIMExpectedSandbox(f.ctx, sid, "different")
+	grant, ok := types.IMSandboxGrantFromContext(f.ctx)
+	require.True(t, ok)
+	grant.AllowProject = true
+	projectCtx := types.WithIMSandboxGrant(f.ctx, grant)
+	wrongClaim := WithIMExpectedSandbox(projectCtx, sid, "different")
 	_, err = f.mgr.InspectIMProject(wrongClaim, sid, id)
 	require.ErrorIs(t, err, types.ErrIMSandboxDenied)
 	err = f.mgr.RestoreIMProjectFile(
@@ -26,7 +30,7 @@ func TestIMProjectRejectsWrongSandboxBinding(t *testing.T) {
 	require.ErrorIs(t, err, types.ErrIMSandboxDenied)
 	_, err = f.mgr.ReadIMProjectFile(wrongClaim, sid, id, "deck.txt", strings.Repeat("a", 64), 1, 16)
 	require.ErrorIs(t, err, types.ErrIMSandboxDenied)
-	_, err = f.mgr.InspectIMProject(WithIMExpectedSandbox(f.ctx, sid, "different"), sid, "different")
+	_, err = f.mgr.InspectIMProject(WithIMExpectedSandbox(projectCtx, sid, "different"), sid, "different")
 	require.Error(t, err)
 	require.Empty(t, f.engine.executed)
 }
@@ -38,7 +42,7 @@ func TestIMProjectBackendRejectsUnsafeInputBeforeExecution(t *testing.T) {
 	require.NoError(t, err)
 	grant, ok := types.IMSandboxGrantFromContext(f.ctx)
 	require.True(t, ok)
-	grant.AllowShell, grant.AllowSkills = false, false
+	grant.AllowShell, grant.AllowSkills, grant.AllowProject = false, false, true
 	ctx := WithIMExpectedSandbox(types.WithIMSandboxGrant(f.ctx, grant), sid, id)
 	for _, rel := range []string{"../output/x", "/workspace/output/x", "a/../../x", ".git/config"} {
 		require.ErrorIs(t, f.mgr.RestoreIMProjectFile(
@@ -88,4 +92,39 @@ func TestIMProjectSnapshotRejectsTampering(t *testing.T) {
 			require.ErrorIs(t, validateIMProjectSnapshot(candidate), ErrIMProjectInvalid)
 		})
 	}
+}
+
+func TestIMProjectRejectsGenericDirectoryAndWriteEntryPoints(t *testing.T) {
+	f := newIMBindingFixture(t)
+	sid := f.key.SessionID
+	_, err := f.mgr.EnsureIMSession(f.ctx, sid, true)
+	require.NoError(t, err)
+	for _, dir := range []string{SessionProjectRoot, SessionProjectRoot + "/nested", "project/child"} {
+		require.Error(t, f.mgr.EnsureSessionDir(f.ctx, sid, dir), dir)
+	}
+	require.Error(t, f.mgr.WriteSessionWorkspaceFile(f.ctx, sid, SessionProjectRoot+"/x", []byte("x")))
+	require.Empty(t, f.engine.executed)
+}
+
+func TestIMProjectRunningRequiredNeverStartsContainer(t *testing.T) {
+	f := newIMBindingFixture(t)
+	sid := f.key.SessionID
+	id, err := f.mgr.EnsureIMSession(f.ctx, sid, true)
+	require.NoError(t, err)
+	grant, ok := types.IMSandboxGrantFromContext(f.ctx)
+	require.True(t, ok)
+	grant.AllowShell, grant.AllowSkills, grant.AllowProject = false, false, true
+	projectCtx := types.WithIMSandboxGrant(f.ctx, grant)
+
+	current := f.engine.inspect[id]
+	state := *current.State
+	state.Status = "exited"
+	state.Running = false
+	current.State = &state
+	f.engine.inspect[id] = current
+	starts := len(f.engine.started)
+	checkCtx := WithIMRequireRunning(WithIMExpectedSandbox(projectCtx, sid, id))
+	_, err = f.mgr.EnsureIMSession(checkCtx, sid, false)
+	require.Error(t, err)
+	require.Len(t, f.engine.started, starts, "project verification must not restart an exited container")
 }

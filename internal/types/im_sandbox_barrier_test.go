@@ -48,6 +48,7 @@ func TestIMSandboxBarrierTwoPhaseProjectCloseWaitsAndOrders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	require.NoError(t, b.BindProjectSandbox("container", func(context.Context) error { return nil }))
 	var mu sync.Mutex
 	var order []string
 	record := func(value string) {
@@ -138,6 +139,7 @@ func TestIMSandboxBarrierProjectQuiescenceFailureSkipsCommitAndStop(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
+	require.NoError(t, b.BindProjectSandbox("container", func(context.Context) error { return nil }))
 	var stops atomic.Int32
 	track("container", func(context.Context) error {
 		stops.Add(1)
@@ -226,4 +228,80 @@ func TestSealIMSandboxTurnIncludesProjectOnlyGrant(t *testing.T) {
 	if stops.Load() != 1 {
 		t.Fatalf("project-only grant did not stop its container: %d", stops.Load())
 	}
+}
+
+func TestIMSandboxBarrierRequiresFrozenProjectSandbox(t *testing.T) {
+	b := NewIMSandboxTurnBarrier()
+	_, done, err := b.BeginProjectWrite()
+	require.NoError(t, err)
+	done()
+	require.ErrorIs(t, b.SealProjectWrites(context.Background()), ErrIMSandboxProjectUnbound)
+	_, _, err = b.BeginProjectRead()
+	require.Error(t, err)
+	_, bound := b.ProjectSandboxID()
+	require.False(t, bound)
+}
+
+func TestIMSandboxBarrierSealProjectCommitsOnceAndRetriesStop(t *testing.T) {
+	b := NewIMSandboxTurnBarrier()
+	track, done, err := b.BeginProjectWrite()
+	require.NoError(t, err)
+	require.NoError(t, b.BindProjectSandbox("container", func(context.Context) error { return nil }))
+	var stops atomic.Int32
+	track("container", func(context.Context) error {
+		if stops.Add(1) == 1 {
+			return errors.New("stop unconfirmed")
+		}
+		return nil
+	})
+	done()
+	var commits atomic.Int32
+	commitErr := errors.New("commit rejected")
+	err = b.SealProject(context.Background(), func(context.Context) error {
+		commits.Add(1)
+		return commitErr
+	})
+	require.ErrorIs(t, err, commitErr)
+	require.ErrorContains(t, err, "stop unconfirmed")
+	require.Equal(t, int32(1), commits.Load())
+	err = b.SealProject(context.Background(), func(context.Context) error {
+		commits.Add(1)
+		return nil
+	})
+	require.ErrorIs(t, err, commitErr)
+	require.Equal(t, int32(1), commits.Load(), "commit callback must run at most once")
+	require.Equal(t, int32(2), stops.Load(), "retry must only retry the stop")
+
+	closed := NewIMSandboxTurnBarrier()
+	require.NoError(t, closed.SealAndStop(context.Background()))
+	err = closed.SealProject(context.Background(), func(context.Context) error {
+		t.Fatal("closed barrier ran project commit")
+		return nil
+	})
+	require.ErrorIs(t, err, ErrIMSandboxProjectClosed)
+}
+
+func TestIMSandboxBarrierLeaseFenceProtectsCommitBoundary(t *testing.T) {
+	b := NewIMSandboxTurnBarrier()
+	_, done, err := b.BeginProjectWrite()
+	require.NoError(t, err)
+	require.NoError(t, b.BindProjectSandbox("container", func(context.Context) error { return nil }))
+	done()
+	leaseErr := errors.New("lease lost")
+	var calls atomic.Int32
+	require.NoError(t, b.BindLeaseCheck(func(context.Context) error {
+		if calls.Add(1) == 2 {
+			return leaseErr
+		}
+		return nil
+	}))
+	var commits, stops atomic.Int32
+	err = b.SealProject(context.Background(), func(context.Context) error {
+		commits.Add(1)
+		return nil
+	})
+	require.ErrorIs(t, err, leaseErr)
+	require.Equal(t, int32(2), calls.Load(), "lease must be checked after quiescence and before commit")
+	require.Zero(t, commits.Load())
+	require.Zero(t, stops.Load())
 }

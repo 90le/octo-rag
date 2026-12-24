@@ -168,6 +168,38 @@ func TestIMSandboxGrantRechecksIdentitySessionAndAgent(t *testing.T) {
 	fileScope.AllowFileDelivery = false
 	require.Error(t, fileGrant.Revalidate(fileCtx))
 	fileScope.AllowFileDelivery = true
+
+	// Project-only capability is issued by the trusted scope without enabling
+	// Shell, Skills or file delivery.
+	projectScope := *scope
+	projectScope.AllowSandboxShell = false
+	projectScope.AllowSandboxSkills = false
+	projectScope.AllowFileDelivery = false
+	projectScope.AllowProject = true
+	adapter.scope = &projectScope
+	require.NoError(
+		t,
+		db.Exec(
+			"UPDATE im_channel_sessions SET metadata = ? WHERE id = ?",
+			[]byte(sessionScopeMetadata(&projectScope)),
+			mapping.ID,
+		).Error,
+	)
+	projectCtx := svc.withIMSandboxGrant(ctx, adapter, channel, msg, mapping, session, agent, &projectScope)
+	projectGrant, ok := types.IMSandboxGrantFromContext(projectCtx)
+	require.True(t, ok)
+	require.True(t, projectGrant.AllowProject)
+	require.False(t, projectGrant.AllowShell)
+	require.False(t, projectGrant.AllowSkills)
+	require.NoError(t, projectGrant.Revalidate(projectCtx))
+	identity, ok := types.IMWorkspaceIdentityFromContext(projectCtx)
+	require.True(t, ok)
+	require.True(t, identity.Project)
+	require.False(t, identity.Delivery)
+	projectScope.AllowProject = false
+	require.Error(t, projectGrant.Revalidate(projectCtx))
+	projectScope.AllowProject = true
+
 	adapter.scope = scope
 	require.NoError(
 		t,

@@ -105,20 +105,39 @@ jobs:
           set -euo pipefail
           results="$RUNNER_TEMP/project-core.jsonl"
           go test -json -p 2 -count=1 -tags sqlite_fts5 -timeout 5m \
-            -run '^Test(IMSandboxBarrier|SealIMSandboxTurn|IMProject|IMDrainDoesNotSkipQuiescenceWithoutExplicitTurn|SandboxPreparationDoesNotDegradeWhenStopUnconfirmed)' \
+            -run '^Test(IMSandboxBarrier|SealIMSandboxTurn|IMProject|IMPolicyAdmitsProjectOnlyGrant|IMRequireRunningConnectDoesNotResumeStoppedContainer|IMDrainDoesNotSkipQuiescenceWithoutExplicitTurn|SandboxPreparationDoesNotDegradeWhenStopUnconfirmed)' \
             ./internal/types ./internal/sandbox ./internal/application/service ./internal/im | tee "$results"
           required=(
             TestIMSandboxBarrierTwoPhaseProjectCloseWaitsAndOrders
             TestIMSandboxBarrierProjectQuiescenceFailureSkipsCommitAndStop
             TestIMSandboxBarrierStopWaitsForProjectOperations
+            TestIMSandboxBarrierRequiresFrozenProjectSandbox
+            TestIMSandboxBarrierSealProjectCommitsOnceAndRetriesStop
+            TestIMSandboxBarrierLeaseFenceProtectsCommitBoundary
             TestSealIMSandboxTurnIncludesProjectOnlyGrant
+            TestIMPolicyAdmitsProjectOnlyGrant
+            TestIMRequireRunningConnectDoesNotResumeStoppedContainer
             TestIMProjectHelperRestoreInspectReadAndLimits
             TestIMProjectHelperRejectsLinksAndCrossZonePaths
+            TestIMProjectHelperFailedRestoreCleansCreatedPaths
+            TestIMProjectHelperHoldsExclusiveParentLock
+            TestIMProjectHelperConcurrentRestoreCannotExceedLimits/{total_bytes,entry_count}
             TestIMProjectRejectsWrongSandboxBinding
             TestIMProjectSnapshotRejectsTampering
             TestIMProjectBackendRejectsUnsafeInputBeforeExecution
+            TestIMProjectRejectsGenericDirectoryAndWriteEntryPoints
+            TestIMProjectRunningRequiredNeverStartsContainer
+            TestIMProjectOnlyGrantPreservesNamedSandboxWithoutSkills
+            TestIMProjectOnlyScopePreservesNamedSandbox
+            TestIMProjectRequiresExplicitProjectCapability
             TestIMProjectGuardRequiresQuiescenceAndWrapsAuth
+            TestIMProjectOnlyGrantPreparesSandboxContext
             TestIMProjectFinalReadWaitsForInFlightWrite
+            TestIMProjectFinalReadRejectsStoppedOrReplacedContainer
+            TestIMProjectWriteAfterBindRejectsStoppedOrReplacedContainer
+            TestIMProjectGuardChecksBoundLeaseFence
+            TestIMProjectSealRejectsStoppedContainerBeforeCommit
+            TestIMProjectOrdinaryDirectoryCreationRejectsProjectRoot
             TestIMProjectRetainStopRetryKeepsBarrierSealedUntilConfirmed
             TestIMProjectRevocationAndCancellationStopContainer/{revocation,cancellation}
             TestIMDrainDoesNotSkipQuiescenceWithoutExplicitTurn/{nil-turn,stripped-grant}

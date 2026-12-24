@@ -139,7 +139,7 @@ type imContainer struct {
 
 func (m *SessionBoundManager) imSessionKey(ctx context.Context, sessionID string) (SessionSandboxKey, error) {
 	grant, ok := types.IMSandboxGrantFromContext(ctx)
-	if !ok || !types.HasIMKnowledgeScope(ctx) || (!grant.AllowShell && !grant.AllowSkills) ||
+	if !ok || !types.HasIMKnowledgeScope(ctx) || (!grant.AllowShell && !grant.AllowSkills && !grant.AllowProject) ||
 		grant.SessionID != sessionID || m == nil || m.remoteDisabled() || m.dockerClient == nil ||
 		m.GetType() != SandboxTypeDocker || m.config == nil || m.lifecycle == nil ||
 		m.lifecycle.sandboxConfigID != grant.ConfigID || m.lifecycle.bootstrapper != nil ||

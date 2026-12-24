@@ -101,7 +101,7 @@ func RestrictIMAgentConfig(ctx context.Context, config *AgentConfig) *AgentConfi
 	out.MCPServices = nil
 	out.PinnedMCPServiceIDs = nil
 	grant, granted := IMSandboxGrantFromContext(ctx)
-	if !granted || (!grant.AllowShell && !grant.AllowSkills) || config.SandboxConfigID != grant.ConfigID {
+	if !granted || (!grant.AllowShell && !grant.AllowSkills && !grant.AllowProject) || config.SandboxConfigID != grant.ConfigID {
 		out.SandboxConfigID = ""
 	}
 	if out.SandboxConfigID == "" || !granted || !grant.AllowSkills {

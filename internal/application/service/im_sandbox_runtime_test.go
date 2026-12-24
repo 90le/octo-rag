@@ -21,9 +21,10 @@ import (
 
 type imTestBackend struct {
 	sandbox.SessionFileStore
-	calls   atomic.Int64
-	writes  atomic.Int64
-	invalid atomic.Bool
+	calls    atomic.Int64
+	writes   atomic.Int64
+	invalid  atomic.Bool
+	ensureFn func(context.Context, string, bool) (string, error)
 }
 
 func TestSandboxPreparationErrorPreservesCauseAndStage(t *testing.T) {
@@ -36,7 +37,14 @@ func TestSandboxPreparationErrorPreservesCauseAndStage(t *testing.T) {
 }
 
 func (b *imTestBackend) EnsureIMSession(ctx context.Context, sid string, create bool) (string, error) {
-	if sid != "s-1" || !create {
+	return b.ensureWithCreate(ctx, sid, create)
+}
+
+func (b *imTestBackend) ensureWithCreate(ctx context.Context, sid string, create bool) (string, error) {
+	if b.ensureFn != nil {
+		return b.ensureFn(ctx, sid, create)
+	}
+	if sid != "s-1" {
 		return "", errors.New("bad binding")
 	}
 	p, ok := types.PrincipalFromContext(ctx)
@@ -221,6 +229,23 @@ func TestIMPolicyFingerprintChangesWithSkillsAndAgent(t *testing.T) {
 	d, err = withIMSandboxPolicy(d)
 	require.NoError(t, err)
 	require.NotEqual(t, types.IMSandboxPolicyFromContext(c), types.IMSandboxPolicyFromContext(d))
+	projectGrant := types.IMSandboxGrant{
+		SessionID: "s", TenantID: 7, ConfigID: "cfg", AgentSandboxDigest: "agent",
+		Revalidate: func(context.Context) error { return nil },
+	}
+	projectCtx := func(g types.IMSandboxGrant) context.Context {
+		return context.WithValue(
+			types.WithIMSandboxGrant(context.Background(), g),
+			imSandboxConfigBaselineKey{},
+			[32]byte{1},
+		)
+	}
+	withoutProject, err := withIMSandboxPolicy(projectCtx(projectGrant))
+	require.NoError(t, err)
+	projectGrant.AllowProject = true
+	withProject, err := withIMSandboxPolicy(projectCtx(projectGrant))
+	require.NoError(t, err)
+	require.NotEqual(t, types.IMSandboxPolicyFromContext(withoutProject), types.IMSandboxPolicyFromContext(withProject))
 }
 
 type imSkillRepoFixture struct {

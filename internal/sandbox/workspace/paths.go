@@ -196,3 +196,12 @@ func ProjectPathIn(l Layout, filePath string) (string, error) {
 	}
 	return path.Join(l.ProjectDir, clean), nil
 }
+
+// IsProjectPathIn reports whether a layout-relative or absolute path resolves
+// into the controlled project working copy.
+func IsProjectPathIn(l Layout, value string) bool {
+	if l.ProjectDir == "" || strings.TrimSpace(value) == "" {
+		return false
+	}
+	return IsUnder(ResolvePathIn(l, value), l.ProjectDir)
+}
