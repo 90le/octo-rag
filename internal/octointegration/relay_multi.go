@@ -258,7 +258,14 @@ func (b *RelayBatch) current(ctx context.Context, i int) error {
 // fall through to an LLM runner for these children, even on failure.
 func (b *RelayBatch) Run(ctx context.Context, w collaboration.Work) (collaboration.Result, error) {
 	var empty collaboration.Result
-	if w.Scope != b.input.Parent || b.verify(ctx) != nil {
+	if w.Scope != b.input.Parent {
+		return empty, ErrRelayDenied
+	}
+	if err := b.verify(ctx); err != nil {
+		var notSent *RelayNotSentError
+		if errors.As(err, &notSent) && notSent.StoppedBeforeDispatch() {
+			return empty, errors.Join(collaboration.ErrStoppedBeforeDispatch, err)
+		}
 		return empty, ErrRelayDenied
 	}
 	g, err := b.binding.Runtime.Store.Read(ctx, w.Scope)

@@ -350,10 +350,23 @@ func (s *RelayStore) RunRelayBatchWithWaitPolicy(ctx context.Context, o RelayOri
 	var selected map[string]string
 	var complete bool
 	stopping := false
+	stopAt := time.Time{}
+	stopGrace := min(2*time.Second, max(500*time.Millisecond, 4*rt.Poll))
+	var stopCtx context.Context
+	var stopCancel context.CancelFunc
+	defer func() {
+		if stopCancel != nil {
+			stopCancel()
+		}
+	}()
 	requests := batch.requests()
 	for {
-		rt.TickLocal(ctx, local)
-		g, e := rt.Store.Read(ctx, local)
+		loopCtx := ctx
+		if stopping {
+			loopCtx = stopCtx
+		}
+		rt.TickLocal(loopCtx, local)
+		g, e := rt.Store.Read(loopCtx, local)
 		if e != nil {
 			return "", e
 		}
@@ -362,9 +375,17 @@ func (s *RelayStore) RunRelayBatchWithWaitPolicy(ctx context.Context, o RelayOri
 				state = "cancelled"
 				break
 			}
+			if !time.Now().Before(stopAt) {
+				e = rt.DrainLocal(stopCtx, local)
+				if e != nil && !errors.Is(e, collaboration.ErrClosed) {
+					return "", e
+				}
+				state = "cancelled"
+				break
+			}
 			select {
-			case <-ctx.Done():
-				return "", ctx.Err()
+			case <-stopCtx.Done():
+				return "", stopCtx.Err()
 			case <-ticker.C:
 			}
 			continue
@@ -391,6 +412,13 @@ func (s *RelayStore) RunRelayBatchWithWaitPolicy(ctx context.Context, o RelayOri
 				var notSent *RelayNotSentError
 				if errors.As(e, &notSent) && notSent.StoppedBeforeDispatch() {
 					stopping = true
+					stopAt = time.Now().Add(stopGrace)
+					stopCtx, stopCancel = context.WithTimeout(context.WithoutCancel(ctx), stopGrace+5*time.Second)
+					e = rt.CancelChannel(stopCtx, local, nil)
+					stopCollection()
+					if e != nil {
+						return "", e
+					}
 					continue
 				}
 				if errors.Is(e, context.Canceled) {

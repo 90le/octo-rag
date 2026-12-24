@@ -345,6 +345,51 @@ func (r *Runtime) Cancel(ctx context.Context, s Scope) error {
 	return r.cancelMessage(ctx, s, "", nil, "interrupted")
 }
 
+// DrainLocal finishes cancellation for a channel-owned group whose executors
+// did not acknowledge the stop within the caller's grace period. A live lease
+// is retained as a drain window for late provider accounting, while all
+// remaining local work is fenced as cancelled and can never publish results.
+func (r *Runtime) DrainLocal(ctx context.Context, s Scope) error {
+	now := time.Now()
+	return r.Store.Change(ctx, s, func(g *Group) error {
+		if !r.IsLocal(g) {
+			return ErrScope
+		}
+		switch g.Status {
+		case "completed":
+			return ErrClosed
+		case "active":
+			return ErrConflict
+		case "cancelled":
+			return nil
+		}
+		for _, m := range g.Members {
+			v := current(m)
+			if v == nil || v.State != "running" {
+				continue
+			}
+			if v.Owner != "" && now.Before(v.Lease) {
+				v.DrainingOwner = v.Owner
+			}
+			v.Owner = ""
+			v.CancelRequested = true
+			v.PendingRemote = nil
+			v.PromptID = ""
+			v.Prompt = nil
+			v.State = "cancelled"
+			v.Failure = ""
+			v.Result = Result{
+				Usage: v.Result.Usage, ModelID: v.Result.ModelID,
+				ConsumedSequence: v.Result.ConsumedSequence, MessageID: v.Result.MessageID,
+			}
+			m.closeLogicalClock("cancelled", now)
+			publish(g, m, v)
+		}
+		settle(g)
+		return nil
+	})
+}
+
 // CancelMessage ignores a stale stop for the previous parent turn after takeover.
 func (r *Runtime) CancelMessage(ctx context.Context, s Scope, messageID string) error {
 	return r.cancelMessage(ctx, s, messageID, nil, "interrupted")

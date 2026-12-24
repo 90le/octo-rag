@@ -90,6 +90,19 @@ func (f *relayChannel) terminalRelayStop(ctx context.Context) error {
 	return nil
 }
 
+// A member can persist the terminal no-reply state just before the parent
+// re-reads its window. Preserve the explicit stop instead of downgrading that
+// expected race to a generic unavailable error.
+func (f *relayChannel) relayWaitError(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	if stopErr := f.terminalRelayStop(ctx); stopErr != nil {
+		return stopErr
+	}
+	return err
+}
+
 // checkRelayAskControl runs before every external question. Stop is terminal;
 // early-answer/closed windows may still deliver their recorded gap or result,
 // but must never dispatch another question.
@@ -403,7 +416,7 @@ func (f *relayChannel) relayWaitState(ctx context.Context, initial relayWindow, 
 		return nil
 	})
 	if err != nil {
-		return false, err
+		return false, f.relayWaitError(ctx, err)
 	}
 	if early {
 		received = 0
@@ -482,7 +495,7 @@ func (f *relayChannel) batchWait(initial relayWindow) oi.RelayBatchWait {
 			return nil
 		})
 		if err != nil {
-			return 0, false, err
+			return 0, false, f.relayWaitError(ctx, err)
 		}
 		if phase != "" && f.in.WaitProgress != nil {
 			f.in.WaitProgress(im.ProductWaitProgress{Phase: phase, CollectBy: w.CollectBy, Received: bits.OnesCount32(w.Ready >> 1), Total: total})

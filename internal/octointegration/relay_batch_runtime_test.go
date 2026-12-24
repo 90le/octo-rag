@@ -290,6 +290,99 @@ func TestRelayBatchRuntimeStopAndConcurrency(t *testing.T) {
 	}
 }
 
+type blockedLeadBatchTransport struct {
+	*multiFixture
+	started      chan string
+	localRelease chan struct{}
+	productStop  chan string
+}
+
+func (f *blockedLeadBatchTransport) ReadRelayLocal(_ context.Context, _ uint64, _ RelayOrigin, _ string) (string, error) {
+	f.started <- "local"
+	<-f.localRelease
+	return "late local result", nil
+}
+
+func (f *blockedLeadBatchTransport) AskRelayProduct(ctx context.Context, t RelayTarget, _, _, _ string) (string, error) {
+	f.started <- t.ID
+	<-ctx.Done()
+	f.productStop <- t.ID
+	return "", ctx.Err()
+}
+
+func TestRelayBatchStopConvergesWithBlockedLocal(t *testing.T) {
+	ctx, s, m, o := batchRuntimeFixture(t)
+	ctx = restartBatchContext(ctx, m, o)
+	f := &blockedLeadBatchTransport{
+		multiFixture: m, started: make(chan string, 3),
+		localRelease: make(chan struct{}), productStop: make(chan string, 2),
+	}
+	s = NewStore(s.db).Relay(f)
+	stop := make(chan struct{})
+	wait := func(_ context.Context, ready uint32, _ int, _ bool) (uint32, bool, error) {
+		select {
+		case <-stop:
+			return 0, false, NewRelayNotSent("stop")
+		default:
+			return ready, false, nil
+		}
+	}
+	type result struct {
+		state string
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		state, err := s.RunRelayBatchWithWaitPolicy(ctx, o, "original", time.Time{}, time.Minute, wait)
+		done <- result{state, err}
+	}()
+	for range 3 {
+		select {
+		case <-f.started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("lead batch did not start all members")
+		}
+	}
+	released := false
+	unblock := func() {
+		if !released {
+			released = true
+			close(f.localRelease)
+		}
+	}
+	defer unblock()
+	close(stop)
+	select {
+	case got := <-done:
+		require.NoError(t, got.err)
+		require.Equal(t, "cancelled", got.state)
+	case <-time.After(4 * time.Second):
+		t.Fatal("stopped lead batch did not converge")
+	}
+	for range 2 {
+		select {
+		case <-f.productStop:
+		case <-time.After(2 * time.Second):
+			t.Fatal("stopped product member ignored cancellation")
+		}
+	}
+	require.Empty(t, m.deliveries)
+	var batchRecord relayBatchRecord
+	require.NoError(t, s.db.Where("tenant_id = ? AND request_key = ?", 1, singleRelayKey("batch", 1, o, "original")).Take(&batchRecord).Error)
+	require.Equal(t, "cancelled", batchRecord.State)
+	var rec collaboration.Record
+	require.NoError(t, s.db.Where("id = ?", batchRecord.Owner).Take(&rec).Error)
+	var group collaboration.Group
+	require.NoError(t, json.Unmarshal([]byte(rec.Data), &group))
+	require.Equal(t, "cancelled", group.Status)
+	require.NotEmpty(t, group.StatusView().Tasks)
+	for _, task := range group.StatusView().Tasks {
+		require.Equal(t, "cancelled", task.Status, task.Name)
+	}
+	unblock()
+	require.Empty(t, m.deliveries, "late local result must remain fenced after cancellation")
+}
+
 type longBatchTransport struct {
 	*multiFixture
 	localTail, productTail string

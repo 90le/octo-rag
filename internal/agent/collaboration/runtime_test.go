@@ -312,10 +312,12 @@ func TestLocalDeadlineExceededUsesActualMemberClock(t *testing.T) {
 			}))
 			close(release)
 			eventually(t, func() bool {
-				return current(read(t, s, scope).Members[0]).State == tc.wantState
+				v := current(read(t, s, scope).Members[0])
+				return v.State == tc.wantState && v.DrainingOwner == "" && v.Result.ModelID == "provider-model-a"
 			})
 			v := current(read(t, s, scope).Members[0])
 			require.Equal(t, tc.wantState, v.State)
+			require.Empty(t, v.DrainingOwner)
 			require.Equal(t, "provider-model-a", v.Result.ModelID)
 			require.Contains(t, v.Result.Error, tc.wantError)
 			if tc.clockState != "" {
