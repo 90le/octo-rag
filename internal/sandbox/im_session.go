@@ -53,6 +53,11 @@ func requiresIMRunning(ctx context.Context) bool {
 	return required
 }
 
+// IMRequireRunning reports whether this operation forbids creating, starting
+// or resuming a sandbox container. Final reads and bound project operations
+// must pass the check to the provider.
+func IMRequireRunning(ctx context.Context) bool { return requiresIMRunning(ctx) }
+
 func imContainerRunning(state *container.State) bool {
 	return state != nil && state.Running && !state.Paused && !state.Restarting &&
 		strings.EqualFold(string(state.Status), "running")

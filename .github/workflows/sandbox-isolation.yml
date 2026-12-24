@@ -105,7 +105,7 @@ jobs:
           set -euo pipefail
           results="$RUNNER_TEMP/project-core.jsonl"
           go test -json -p 2 -count=1 -tags sqlite_fts5 -timeout 5m \
-            -run '^Test(IMSandboxBarrier|SealIMSandboxTurn|IMProject|IMPolicyAdmitsProjectOnlyGrant|IMRequireRunningConnectDoesNotResumeStoppedContainer|IMDrainDoesNotSkipQuiescenceWithoutExplicitTurn|SandboxPreparationDoesNotDegradeWhenStopUnconfirmed)' \
+            -run '^Test(IMSandboxBarrier|SealIMSandboxTurn|IMProject|IMPolicyAdmitsProjectOnlyGrant|IMRequireRunningConnectDoesNotResumeStoppedContainer|IMDrainDoesNotSkipQuiescenceWithoutExplicitTurn|SandboxPreparationDoesNotDegradeWhenStopUnconfirmed|WorkspaceAccessLiveIdentity)' \
             ./internal/types ./internal/sandbox ./internal/application/service ./internal/im | tee "$results"
           required=(
             TestIMSandboxBarrierTwoPhaseProjectCloseWaitsAndOrders
@@ -114,6 +114,9 @@ jobs:
             TestIMSandboxBarrierRequiresFrozenProjectSandbox
             TestIMSandboxBarrierSealProjectCommitsOnceAndRetriesStop
             TestIMSandboxBarrierLeaseFenceProtectsCommitBoundary
+            TestIMSandboxBarrierInitialProjectResumeIsOneTime
+            TestIMSandboxBarrierSealProjectRechecksFrozenContainerBeforeCommit
+            TestIMSandboxBarrierSealProjectRechecksLeaseAfterFrozen
             TestSealIMSandboxTurnIncludesProjectOnlyGrant
             TestIMPolicyAdmitsProjectOnlyGrant
             TestIMRequireRunningConnectDoesNotResumeStoppedContainer
@@ -135,9 +138,14 @@ jobs:
             TestIMProjectFinalReadWaitsForInFlightWrite
             TestIMProjectFinalReadRejectsStoppedOrReplacedContainer
             TestIMProjectWriteAfterBindRejectsStoppedOrReplacedContainer
+            TestIMProjectFirstWriteMayResumeOnlyBeforeBinding
+            TestIMProjectFirstWriteWithoutFreshTurnRequiresRunning
             TestIMProjectGuardChecksBoundLeaseFence
             TestIMProjectSealRejectsStoppedContainerBeforeCommit
             TestIMProjectOrdinaryDirectoryCreationRejectsProjectRoot
+            TestIMProjectOnlyCapabilityAllowsProjectWithoutDelivery
+            TestIMProjectPolicyAllowsProjectWithoutDelivery
+            TestWorkspaceAccessLiveIdentity
             TestIMProjectRetainStopRetryKeepsBarrierSealedUntilConfirmed
             TestIMProjectRevocationAndCancellationStopContainer/{revocation,cancellation}
             TestIMDrainDoesNotSkipQuiescenceWithoutExplicitTurn/{nil-turn,stripped-grant}
@@ -181,11 +189,12 @@ jobs:
           set -euo pipefail
           results="$RUNNER_TEMP/sandbox-results.jsonl"
           go test -json -p 2 -count=1 -tags docker_integration -timeout 15m \
-            -run '^TestDocker(IMIsolation|IMProject|BackendTerminal|BackendResumesStoppedContainer)Integration$' \
+            -run '^TestDocker(IMIsolation|IMProject|IMProjectTwoTurn|BackendTerminal|BackendResumesStoppedContainer)Integration$' \
             ./internal/sandbox | tee "$results"
           # Empty selections or skipped tests must not satisfy this check.
           for case_name in TestDockerIMIsolationIntegration/{web-first,im-first} \
             TestDockerIMProjectIntegration \
+            TestDockerIMProjectTwoTurnIntegration \
             TestDockerBackendTerminalIntegration TestDockerBackendResumesStoppedContainerIntegration; do
             jq -es --arg name "$case_name" 'any(.[]; .Action == "pass" and .Test == $name)' "$results"
           done

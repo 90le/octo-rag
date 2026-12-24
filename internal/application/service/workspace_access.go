@@ -30,10 +30,10 @@ type workspaceAccess struct {
 }
 
 type workspaceActor struct {
-	scope              WorkspaceScope
-	pin                SandboxPin
-	agent              *types.CustomAgent
-	writable, delivery bool
+	scope                       WorkspaceScope
+	pin                         SandboxPin
+	agent                       *types.CustomAgent
+	writable, delivery, project bool
 }
 
 // OpenWorkspaceProject is the service entry for channel adapters. projectID
@@ -93,7 +93,7 @@ func (a workspaceAccess) actor(ctx context.Context, tx *gorm.DB, project string)
 	pin := SandboxPin{ConfigID: session.SandboxConfigID, TenantID: session.SandboxConfigOwner()}
 	scope := WorkspaceScope{TenantID: owner, SessionID: sessionID, ProjectID: project}
 	var membership any
-	var writable, delivery bool
+	var writable, delivery, projectCapability bool
 	var agent *types.CustomAgent
 	switch p.Type {
 	case types.PrincipalWebUser:
@@ -147,7 +147,7 @@ func (a workspaceAccess) actor(ctx context.Context, tx *gorm.DB, project string)
 			stableIdentity = native.Revision
 		}
 		membership = []any{native.MappingID, native.ScopeID, stableIdentity}
-		writable, delivery = true, native.Delivery
+		writable, delivery, projectCapability = true, native.Delivery, native.Project && grant.AllowProject
 	default:
 		return none, ErrWorkspaceUnavailable
 	}
@@ -180,7 +180,7 @@ func (a workspaceAccess) actor(ctx context.Context, tx *gorm.DB, project string)
 		return none, ErrWorkspaceUnavailable
 	}
 	writable = writable && types.AccessLevelFromContext(ctx) != types.AssistantAccessReadOnly && agent.Config.AccessLevel != types.AssistantAccessReadOnly
-	return workspaceActor{scope: scope, pin: pin, agent: agent, writable: writable, delivery: delivery}, nil
+	return workspaceActor{scope: scope, pin: pin, agent: agent, writable: writable, delivery: delivery, project: projectCapability}, nil
 }
 
 func (a workspaceAccess) check(ctx context.Context, tx *gorm.DB, scope WorkspaceScope, action string, m *WorkspaceManifest) (WorkspaceDecision, error) {
@@ -206,8 +206,12 @@ func (a workspaceAccess) check(ctx context.Context, tx *gorm.DB, scope Workspace
 	in.Writable = in.Writable && current.writable
 	if scope.Channel == "im" {
 		in.FileDelivery = in.FileDelivery && current.delivery
+		in.Project = current.project
 		user, _ := types.UserIDFromContext(ctx)
-		in.nativeWriter = current.writable && in.FileDelivery && user == fmt.Sprintf("system-%d", scope.TenantID)
+		if action == "bind" && (!current.delivery || !in.FileDelivery) {
+			return deny, ErrWorkspaceUnavailable
+		}
+		in.nativeWriter = current.writable && user == fmt.Sprintf("system-%d", scope.TenantID) && (in.FileDelivery || in.Project)
 	}
 	policy := &TenantSandboxConfigService{repo: repository.NewTenantSandboxConfigRepository(tx), now: time.Now}
 	decision, err := policy.ResolveWorkspacePolicy(ctx, in)

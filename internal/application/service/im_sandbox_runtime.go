@@ -562,9 +562,27 @@ func (m *imGuardedSandbox) guardKind(
 			}
 			return nil
 		}
-		if err = grant.TurnBarrier.BindProjectSandbox(sandboxID, verify); err != nil {
-			track(sandboxID, stop)
-			return nil, "", nil, m.stopAfterRevocation(safe, sessionID, sandboxID, err)
+		if projectBound {
+			if err = grant.TurnBarrier.BindProjectSandbox(sandboxID, verify); err != nil {
+				track(sandboxID, stop)
+				return nil, "", nil, m.stopAfterRevocation(safe, sessionID, sandboxID, err)
+			}
+		} else {
+			var initial bool
+			initial, err = grant.TurnBarrier.BindProjectSandboxForStart(sandboxID, verify)
+			if err != nil {
+				track(sandboxID, stop)
+				return nil, "", nil, m.stopAfterRevocation(safe, sessionID, sandboxID, err)
+			}
+			if initial && IsIMSandboxFreshTurn(ctx) {
+				// Turn preparation confirmed the old container stopped. The
+				// first project operation may let Docker start that container
+				// once, producing a fresh empty tmpfs. Later operations are
+				// strict and may never restart a lost working copy.
+				safeBase = ctx
+				safe = sandbox.WithIMExpectedSandbox(safeBase, sessionID, sandboxID)
+				stop = func(context.Context) error { return m.backend.StopIMSession(safe, sessionID, sandboxID) }
+			}
 		}
 	}
 	track(sandboxID, stop)

@@ -298,9 +298,12 @@ type WorkspacePolicyInput struct {
 	Channel                                           string
 	Supported, Isolated, Authorized, Writable, Frozen bool
 	FileDelivery, SandboxOnly, TextOnly, Stopped      bool
-	HardLimits                                        WorkspacePolicy
-	SessionUsed, UserUsed, TenantUsed                 int64
-	StorageRemaining                                  int64
+	// Project is the trusted server-side project capability. It is independent
+	// of file delivery and never inferred from Shell or Skill permissions.
+	Project                           bool
+	HardLimits                        WorkspacePolicy
+	SessionUsed, UserUsed, TenantUsed int64
+	StorageRemaining                  int64
 }
 
 // WorkspaceDecision describes permitted actions and the remaining capacity for this turn.
@@ -358,7 +361,7 @@ func (s *TenantSandboxConfigService) ResolveWorkspacePolicy(ctx context.Context,
 	if !activeOK || active == 0 || (active != sessionTenant && active != provider) {
 		return deny("tenant")
 	}
-	if in.Channel == "im" && (provider != in.SessionTenant || !in.FileDelivery) {
+	if in.Channel == "im" && (provider != in.SessionTenant || (!in.FileDelivery && !in.Project)) {
 		return deny("im")
 	}
 	if !in.HardLimits.valid() || min(in.StorageRemaining, in.SessionUsed, in.UserUsed, in.TenantUsed) < 0 {

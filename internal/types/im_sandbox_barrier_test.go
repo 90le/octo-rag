@@ -305,3 +305,83 @@ func TestIMSandboxBarrierLeaseFenceProtectsCommitBoundary(t *testing.T) {
 	require.Zero(t, commits.Load())
 	require.Zero(t, stops.Load())
 }
+
+func TestIMSandboxBarrierInitialProjectResumeIsOneTime(t *testing.T) {
+	verify := func(context.Context) error { return nil }
+	b := NewIMSandboxTurnBarrier()
+	initial, err := b.BindProjectSandboxForStart("container", verify)
+	require.NoError(t, err)
+	require.True(t, initial)
+	initial, err = b.BindProjectSandboxForStart("container", verify)
+	require.NoError(t, err)
+	require.False(t, initial, "a later operation must require the container to be running")
+	_, err = b.BindProjectSandboxForStart("replacement", verify)
+	require.ErrorIs(t, err, ErrIMSandboxProjectBinding)
+
+	afterOperation := NewIMSandboxTurnBarrier()
+	track, done, err := afterOperation.Begin()
+	require.NoError(t, err)
+	track("other", func(context.Context) error { return nil })
+	done()
+	initial, err = afterOperation.BindProjectSandboxForStart("container", verify)
+	require.NoError(t, err)
+	require.False(t, initial, "a tracked operation forbids implicit resuming")
+
+	frozen := NewIMSandboxTurnBarrier()
+	_, done, err = frozen.BeginProjectWrite()
+	require.NoError(t, err)
+	done()
+	require.NoError(t, frozen.BindProjectSandbox("container", verify))
+	require.NoError(t, frozen.SealProjectWrites(context.Background()))
+	_, err = frozen.BindProjectSandboxForStart("container", verify)
+	require.ErrorIs(t, err, ErrIMSandboxProjectBinding)
+}
+
+func TestIMSandboxBarrierSealProjectRechecksFrozenContainerBeforeCommit(t *testing.T) {
+	b := NewIMSandboxTurnBarrier()
+	_, done, err := b.BeginProjectWrite()
+	require.NoError(t, err)
+	verifyErr := errors.New("frozen container disappeared")
+	var verifies atomic.Int32
+	require.NoError(t, b.BindProjectSandbox("container", func(context.Context) error {
+		if verifies.Add(1) == 2 {
+			return verifyErr
+		}
+		return nil
+	}))
+	done()
+	require.NoError(t, b.SealProjectWrites(context.Background()))
+	var commits atomic.Int32
+	err = b.SealProject(context.Background(), func(context.Context) error {
+		commits.Add(1)
+		return nil
+	})
+	require.ErrorIs(t, err, verifyErr)
+	require.Equal(t, int32(2), verifies.Load(), "container must be rechecked after quiescence and before commit")
+	require.Zero(t, commits.Load(), "cached project data must not commit after the container disappeared")
+}
+
+func TestIMSandboxBarrierSealProjectRechecksLeaseAfterFrozen(t *testing.T) {
+	b := NewIMSandboxTurnBarrier()
+	_, done, err := b.BeginProjectWrite()
+	require.NoError(t, err)
+	require.NoError(t, b.BindProjectSandbox("container", func(context.Context) error { return nil }))
+	done()
+	leaseErr := errors.New("lease lost after quiescence")
+	var checks atomic.Int32
+	require.NoError(t, b.BindLeaseCheck(func(context.Context) error {
+		if checks.Add(1) == 2 {
+			return leaseErr
+		}
+		return nil
+	}))
+	require.NoError(t, b.SealProjectWrites(context.Background()))
+	var commits atomic.Int32
+	err = b.SealProject(context.Background(), func(context.Context) error {
+		commits.Add(1)
+		return nil
+	})
+	require.ErrorIs(t, err, leaseErr)
+	require.Equal(t, int32(2), checks.Load())
+	require.Zero(t, commits.Load())
+}

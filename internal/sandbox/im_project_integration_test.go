@@ -200,3 +200,104 @@ func TestDockerIMProjectIntegration(t *testing.T) {
 	require.NotNil(t, stillStopped.Container.State)
 	require.False(t, stillStopped.Container.State.Running, "project read must never restart the frozen container")
 }
+
+func TestDockerIMProjectTwoTurnIntegration(t *testing.T) {
+	isolateDockerEnabled(t)
+	t.Setenv(DockerBackendEnabledEnv, "true")
+	cfg := dockerIntegrationConfig(t)
+	cfg.DockerNetworkMode = "none"
+	sid := "project-turns-" + uuid.NewString()
+	key := SessionSandboxKey{TenantID: dockerIntegrationTenantID, SessionID: sid}
+	base, cancel := context.WithTimeout(types.WithSandboxTenantID(t.Context(), key.TenantID), 4*time.Minute)
+	defer cancel()
+	base = context.WithValue(base, types.TenantIDContextKey, key.TenantID)
+	base = types.WithSessionID(base, sid)
+	base = types.WithIMKnowledgeScope(base, []string{"kb"})
+	base = types.WithIMSandboxPolicy(base, strings.Repeat("c", 64))
+	resolver, err := NewTenantSandboxResolver(TenantSandboxResolverDeps{
+		GlobalConfig: cfg, DefaultManager: NewDisabledManager(), Store: NewMemorySessionSandboxBindingStore(),
+		Checker: imOriginalSession{key},
+		Loader: &stubTenantConfigLoader{result: ResolvedTenantSandboxConfig{Found: true, Config: &types.TenantSandboxConfig{
+			SandboxType: "docker",
+			Docker:      &types.DockerSandboxConfig{Image: cfg.DockerImage, Host: cfg.DockerHost, NetworkMode: "none"},
+		}}},
+	})
+	require.NoError(t, err)
+	manager, err := resolver.Resolve(base, key.TenantID, "project")
+	require.NoError(t, err)
+	im, ok := manager.(*SessionBoundManager)
+	require.True(t, ok)
+	grantForTurn := func() context.Context {
+		return types.WithIMSandboxGrant(base, types.IMSandboxGrant{
+			TenantID: key.TenantID, SessionID: sid, ConfigID: "project", AllowProject: true,
+			Revalidate: func(context.Context) error { return nil },
+		})
+	}
+
+	firstCtx := grantForTurn()
+	prepared1, err := im.PrepareIMBinding(firstCtx, sid, false)
+	require.NoError(t, err)
+	id1, err := im.EnsureIMSession(prepared1, sid, true)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		cleanup, done := context.WithTimeout(context.WithoutCancel(base), time.Minute)
+		defer done()
+		require.NoError(t, im.dockerClient.Delete(cleanup, id1))
+	})
+	safe1 := WithIMExpectedSandbox(prepared1, sid, id1)
+	content1 := bytes.Repeat([]byte("first-turn-project\n"), 2048)
+	digest1 := fmt.Sprintf("%x", sha256.Sum256(content1))
+	require.NoError(t, im.RestoreIMProjectFile(
+		safe1, sid, id1, "slides/deck.bin", digest1, int64(len(content1)), bytes.NewReader(content1),
+	))
+	read1, err := im.ReadIMProjectFile(
+		safe1, sid, id1, "slides/deck.bin", digest1, int64(len(content1)), int64(len(content1))+1024,
+	)
+	require.NoError(t, err)
+	require.Equal(t, content1, read1)
+	require.NoError(t, im.StopIMSession(safe1, sid, id1))
+	stopped1, err := im.dockerClient.api.ContainerInspect(context.WithoutCancel(base), id1, client.ContainerInspectOptions{})
+	require.NoError(t, err)
+	require.False(t, stopped1.Container.State.Running)
+
+	// A new turn uses the same session, config, policy and native grant rules.
+	// Preparation confirms the old container is stopped before the first
+	// project write may start it with a clean tmpfs.
+	secondCtx := grantForTurn()
+	prepared2, err := im.PrepareIMBinding(secondCtx, sid, true)
+	require.NoError(t, err)
+	quiescedID, err := im.QuiesceIMSession(prepared2, sid, nil)
+	require.NoError(t, err)
+	require.Equal(t, id1, quiescedID)
+	checkedID, err := im.EnsureIMSession(prepared2, sid, true)
+	require.NoError(t, err)
+	require.Equal(t, id1, checkedID)
+
+	safe2 := WithIMExpectedSandbox(prepared2, sid, id1)
+	content2 := bytes.Repeat([]byte("second-turn-project\n"), 2048)
+	digest2 := fmt.Sprintf("%x", sha256.Sum256(content2))
+	require.NoError(t, im.RestoreIMProjectFile(
+		safe2, sid, id1, "slides/deck.bin", digest2, int64(len(content2)), bytes.NewReader(content2),
+	), "a new turn must receive a clean tmpfs and restore the same path without overwriting old bytes")
+	snapshot, err := im.InspectIMProject(safe2, sid, id1)
+	require.NoError(t, err)
+	require.True(t, snapshot.Present)
+	require.Len(t, snapshot.Files, 1)
+	require.Equal(t, digest2, snapshot.Files[0].SHA256)
+	read2, err := im.ReadIMProjectFile(
+		safe2, sid, id1, "slides/deck.bin", digest2, int64(len(content2)), int64(len(content2))+1024,
+	)
+	require.NoError(t, err)
+	require.Equal(t, content2, read2)
+
+	// Once this turn has bound the container, an exit is final: no restart,
+	// replacement or cached snapshot may continue the turn.
+	require.NoError(t, im.StopIMSession(safe2, sid, id1))
+	strict := WithIMRequireRunning(WithIMExpectedSandbox(prepared2, sid, id1))
+	require.Error(t, im.RestoreIMProjectFile(
+		strict, sid, id1, "slides/late.bin", digest2, int64(len(content2)), bytes.NewReader(content2),
+	))
+	after, err := im.dockerClient.api.ContainerInspect(context.WithoutCancel(base), id1, client.ContainerInspectOptions{})
+	require.NoError(t, err)
+	require.False(t, after.Container.State.Running, "a bound project container must not be restarted after it stops")
+}

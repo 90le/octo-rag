@@ -111,6 +111,14 @@ func TestWorkspacePolicyResolution(t *testing.T) {
 	in.HardLimits.FileBytes = nil
 	in.FileDelivery = false
 	require.False(t, resolve(admin).CanRead)
+	in.Project = true
+	require.True(t, resolve(admin).CanRead, "project capability must not require file delivery")
+	require.True(t, resolve(admin).CanWrite)
+	in.nativeWriter = true
+	viewerCtx := context.WithValue(workspacePolicyCtx(7, types.TenantRoleViewer), types.SessionTenantIDContextKey, uint64(7))
+	require.True(t, resolve(viewerCtx).CanWrite, "project-only synthetic IM writer must be allowed")
+	in.nativeWriter = false
+	in.Project = false
 	in.FileDelivery = true
 	in.SandboxOnly = true
 	require.False(t, resolve(admin).CanRead)
@@ -129,6 +137,31 @@ func TestWorkspacePolicyResolution(t *testing.T) {
 	d, err = s.ResolveWorkspacePolicy(admin, in)
 	require.ErrorIs(t, err, ErrWorkspacePolicyUnavailable)
 	require.False(t, d.CanRead)
+}
+
+func TestIMProjectPolicyAllowsProjectWithoutDelivery(t *testing.T) {
+	s, _ := workspacePolicyDB(t)
+	admin := workspacePolicyCtx(7, types.TenantRoleAdmin)
+	_, err := s.WorkspacePolicySettings(admin, 7, "", policyPatch(0, `{"enabled":true,"im":true}`))
+	require.NoError(t, err)
+	in := WorkspacePolicyInput{
+		SessionTenant: 7, Pin: SandboxPin{ConfigID: "cfg"}, Channel: "im",
+		Supported: true, Isolated: true, Authorized: true, Writable: true,
+		StorageRemaining: 2000,
+	}
+	d, err := s.ResolveWorkspacePolicy(admin, in)
+	require.NoError(t, err)
+	require.False(t, d.CanRead, "delivery-only policy is not a project capability")
+	in.Project = true
+	d, err = s.ResolveWorkspacePolicy(admin, in)
+	require.NoError(t, err)
+	require.True(t, d.CanRead)
+	require.True(t, d.CanWrite)
+	in.nativeWriter = true
+	viewer := context.WithValue(workspacePolicyCtx(7, types.TenantRoleViewer), types.SessionTenantIDContextKey, uint64(7))
+	d, err = s.ResolveWorkspacePolicy(viewer, in)
+	require.NoError(t, err)
+	require.True(t, d.CanWrite, "the synthetic IM project writer needs a project path, not delivery")
 }
 
 func TestWorkspacePolicyBorrowedConfig(t *testing.T) {

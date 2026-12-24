@@ -24,22 +24,23 @@ var (
 // confirms every affected container is stopped. It is not a distributed lock:
 // the lock owner must retain or quarantine its lease until SealAndStop succeeds.
 type IMSandboxTurnBarrier struct {
-	mu               sync.Mutex
-	closeMu          sync.Mutex
-	waitMu           sync.Mutex
-	projectWaitMu    sync.Mutex
-	sealed           bool
-	projectSealed    bool
-	projectQuiesced  bool
-	projectFrozen    bool
-	projectSandbox   string
-	projectVerify    func(context.Context) error
-	leaseFence       func(context.Context) error
-	projectCommitRan bool
-	projectCommitErr error
-	active           int
-	idle             chan struct{}
-	stops            map[string]func(context.Context) error
+	mu                sync.Mutex
+	closeMu           sync.Mutex
+	waitMu            sync.Mutex
+	projectWaitMu     sync.Mutex
+	sealed            bool
+	projectSealed     bool
+	projectQuiesced   bool
+	projectFrozen     bool
+	projectSandbox    string
+	projectVerify     func(context.Context) error
+	leaseFence        func(context.Context) error
+	projectCommitRan  bool
+	projectCommitErr  error
+	projectResumeUsed bool
+	active            int
+	idle              chan struct{}
+	stops             map[string]func(context.Context) error
 }
 
 // NewIMSandboxTurnBarrier creates a barrier for an admitted IM turn.
@@ -73,15 +74,49 @@ func (b *IMSandboxTurnBarrier) BindProjectSandbox(id string, verify func(context
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.projectFrozen {
+	if b.sealed || b.projectSealed || b.projectFrozen {
 		return ErrIMSandboxProjectBinding
 	}
 	if b.projectSandbox != "" && b.projectSandbox != id {
 		return ErrIMSandboxProjectBinding
 	}
+	b.projectResumeUsed = true
 	b.projectSandbox = id
 	b.projectVerify = verify
 	return nil
+}
+
+// BindProjectSandboxForStart binds the first project container of a turn and
+// reports whether this operation may resume a container stopped by turn
+// preparation. That one-time allowance is only granted before any sandbox
+// operation has been tracked in this turn. Once bound, every later operation
+// must use an already-running, still-current container.
+func (b *IMSandboxTurnBarrier) BindProjectSandboxForStart(id string, verify func(context.Context) error) (bool, error) {
+	if b == nil {
+		return false, errors.New("IM sandbox turn barrier unavailable")
+	}
+	if id == "" || verify == nil {
+		return false, errors.New("IM project sandbox binding invalid")
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.sealed || b.projectSealed || b.projectFrozen {
+		return false, ErrIMSandboxProjectBinding
+	}
+	if b.projectSandbox != "" {
+		if b.projectSandbox != id {
+			return false, ErrIMSandboxProjectBinding
+		}
+		return false, nil
+	}
+	if b.projectResumeUsed {
+		return false, ErrIMSandboxProjectBinding
+	}
+	initial := len(b.stops) == 0
+	b.projectResumeUsed = true
+	b.projectSandbox = id
+	b.projectVerify = verify
+	return initial, nil
 }
 
 // ProjectSandboxID returns the container identity frozen for project reads.
@@ -136,6 +171,40 @@ func (b *IMSandboxTurnBarrier) CheckLease(ctx context.Context) error {
 		return err
 	}
 	return check(ctx)
+}
+
+// verifyFrozenProject rechecks both the bound container verifier and the lease
+// before a commit callback runs. A container that disappeared or was replaced
+// after SealProjectWrites must prevent committing cached project data.
+func (b *IMSandboxTurnBarrier) verifyFrozenProject(ctx context.Context) error {
+	if b == nil {
+		return errors.New("IM sandbox turn barrier unavailable")
+	}
+	b.mu.Lock()
+	if !b.projectQuiesced || !b.projectFrozen || b.projectSandbox == "" || b.projectVerify == nil {
+		b.mu.Unlock()
+		return ErrIMSandboxProjectUnbound
+	}
+	id, verify := b.projectSandbox, b.projectVerify
+	b.mu.Unlock()
+	if ctx == nil {
+		return errors.New("IM project sandbox verification context unavailable")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := verify(ctx); err != nil {
+		return err
+	}
+	if err := b.CheckLease(ctx); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.projectSandbox != id || !b.projectFrozen {
+		return ErrIMSandboxProjectBinding
+	}
+	return nil
 }
 
 // BeginProjectRead is available only after project writes are quiesced. It
@@ -290,7 +359,7 @@ func (b *IMSandboxTurnBarrier) SealProject(ctx context.Context, commit func(cont
 	if err := b.sealProjectWrites(ctx); err != nil {
 		return err
 	}
-	if err := b.CheckLease(ctx); err != nil {
+	if err := b.verifyFrozenProject(ctx); err != nil {
 		return err
 	}
 	b.projectCommitRan = true
