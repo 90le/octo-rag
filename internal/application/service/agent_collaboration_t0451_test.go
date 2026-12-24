@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -167,4 +168,101 @@ func TestT0451FixedCoordinatorRebuildsOnAffectedRevision(t *testing.T) {
 	require.Contains(t, model.input, `"plan_revision":1`)
 	require.Contains(t, model.input, "redo research for the revised goal")
 	require.NotContains(t, g.FixedTeam.Handoff, "private")
+}
+
+type repeatedRevisionPlanner struct {
+	fakeAgentChatModel
+	revisions int
+	calls     int
+	revise    func(expected int64) error
+	reviseErr error
+}
+
+func toolCallResponse(name, args string) (<-chan types.StreamResponse, error) {
+	ch := make(chan types.StreamResponse, 1)
+	ch <- types.StreamResponse{
+		Done: true, FinishReason: "tool_calls",
+		ToolCalls: []types.LLMToolCall{{ID: name, Type: "function", Function: types.FunctionCall{Name: name, Arguments: args}}},
+	}
+	close(ch)
+	return ch, nil
+}
+
+func (m *repeatedRevisionPlanner) ChatStream(_ context.Context, _ []chat.Message, _ *chat.ChatOptions) (<-chan types.StreamResponse, error) {
+	m.calls++
+	if m.revisions < 6 {
+		if m.calls%2 == 1 {
+			return toolCallResponse("team_assign", `{"members":["research"]}`)
+		}
+		m.reviseErr = m.revise(int64(m.revisions))
+		m.revisions++
+		// The accepted revision fences this coordinator decision.
+		return nil, collaboration.ErrConflict
+	}
+	switch m.calls {
+	case 13:
+		return toolCallResponse("team_assign", `{"members":["research"]}`)
+	case 14:
+		return toolCallResponse("team_results", `{}`)
+	}
+	ch := make(chan types.StreamResponse, 1)
+	ch <- types.StreamResponse{ResponseType: types.ResponseTypeAnswer, Done: true, FinishReason: "stop", Content: "revised after six revisions"}
+	close(ch)
+	return ch, nil
+}
+
+// TestT0451CoordinatorRebuildsAcrossRepeatedRevisions proves there is no
+// implicit rebuild cap: six consecutive valid user revisions each refresh the
+// coordinator decision and the last round produces the handoff.
+func TestT0451CoordinatorRebuildsAcrossRepeatedRevisions(t *testing.T) {
+	f := newChannelTestTurn(t)
+	ctx, cancel := context.WithTimeout(f.ctx, 25*time.Second)
+	defer cancel()
+	rt := collaboration.New(f.service.Runtime.Store, func(_ context.Context, w collaboration.Work) (collaboration.Result, error) {
+		if w.Member.Name != "research" {
+			return collaboration.Result{}, collaboration.ErrScope
+		}
+		return collaboration.Result{Answer: "round answer"}, nil
+	})
+	rt.Poll = 20 * time.Millisecond
+	rt.Start(ctx)
+	defer func() {
+		stop, done := context.WithTimeout(context.Background(), 5*time.Second)
+		defer done()
+		require.NoError(t, rt.Stop(stop))
+	}()
+	b, err := rt.AcquireLocalParent(ctx, f.scope)
+	require.NoError(t, err)
+	defer b.End(false)
+	require.NoError(t, rt.ConfigureLocal(ctx, b.Scope, b.ParentOwner,
+		&types.CollaborationConfig{Mode: types.CollaborationModeAuto, Members: []types.CollaborationMember{{Name: "research"}}}))
+	c := &teamCoordinator{
+		parent: b, actor: "planner", query: "verify coverage", check: func(context.Context) error { return nil },
+		workers: map[string]channelWorkerGrant{"research": {ticket: "local-ticket"}},
+		team: collaboration.AdmittedTeam{
+			ID: "team", Revision: 1, LeadAgentID: "entry",
+			Versions: map[string]int64{"team_coordinator": 1}, CoordinatorAgentID: "planner",
+			Seats: []collaboration.TeamSeat{{Name: "research", Ref: "researcher", Revision: 2, Kind: "local", Role: "review"}},
+		},
+	}
+	require.NoError(t, b.BindFixedTeam(ctx, c.runtimePlan()))
+	b.ModelBudget = b.FixedModelBudget(32)
+	var requested []int64
+	model := &repeatedRevisionPlanner{revise: func(expected int64) error {
+		requested = append(requested, expected)
+		return rt.ReviseGoals(b.Context(ctx), f.scope, collaboration.GoalRevision{
+			RequestID: fmt.Sprintf("redo-%d", expected), Expected: expected,
+			Goal: "redo research for revision", Affected: []string{"research"},
+		})
+	}}
+	require.NoError(t, c.run(ctx, model, &types.CustomAgent{ID: "planner"}, &types.AgentConfig{MaxIterations: 40}))
+	require.NoError(t, model.reviseErr)
+	require.Equal(t, []int64{0, 1, 2, 3, 4, 5}, requested)
+	g := f.group(t)
+	require.EqualValues(t, 6, g.PlanRevision)
+	require.NotNil(t, g.FixedTeam.CoordinatorRun)
+	require.EqualValues(t, 6, g.FixedTeam.CoordinatorRun.PlanRevision)
+	require.Equal(t, "succeeded", g.FixedTeam.CoordinatorRun.Status)
+	require.Contains(t, g.FixedTeam.Handoff, "revised after six revisions")
+	require.GreaterOrEqual(t, g.FixedTeam.Used, 2)
 }

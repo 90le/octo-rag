@@ -278,12 +278,11 @@ const teamPlannerInstructions = types.MemberAnswerGuidance + "\n" + `你负责�
 
 // A user goal revision fences the running planner decision. The coordinator
 // role is rebuilt on the new plan revision with the same parent lease,
-// cumulative model budget and fixed-team usage counters.
-const maxCoordinatorRevisions = 4
-
+// cumulative model budget and fixed-team usage counters. Rebuilds require a
+// strictly newer accepted plan revision, so repeated valid revisions are not
+// capped while a conflicting error without a newer revision still terminates.
 func (c *teamCoordinator) run(ctx context.Context, model chat.Chat, planner *types.CustomAgent, parent *types.AgentConfig, alternatives ...agent.TeamFallback) error {
-	var lastErr error
-	for attempt := 0; attempt <= maxCoordinatorRevisions; attempt++ {
+	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -297,8 +296,7 @@ func (c *teamCoordinator) run(ctx context.Context, model chat.Chat, planner *typ
 		if err == nil {
 			return nil
 		}
-		lastErr = err
-		if !errors.Is(err, collaboration.ErrConflict) || attempt >= maxCoordinatorRevisions {
+		if !errors.Is(err, collaboration.ErrConflict) {
 			return err
 		}
 		next, ok := c.revisedPlan(ctx)
@@ -308,7 +306,6 @@ func (c *teamCoordinator) run(ctx context.Context, model chat.Chat, planner *typ
 		c.plan = next
 		c.releaseInvalidatedProducts(ctx)
 	}
-	return lastErr
 }
 
 // revisedPlan accepts only a newer, active revision of the same fixed team.
