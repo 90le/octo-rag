@@ -165,6 +165,19 @@ func TestChildSendMessageReachesParentBeforeCompletion(t *testing.T) {
 	require.Contains(t, tool.Description(), "parent assistant")
 	require.NotContains(t, tool.Description(), "Use followup_task")
 	args := json.RawMessage(`{"target":"/root","message":"Sources checked; one article is unavailable."}`)
+	source := types.ResumeSource{
+		Kind: types.ResumeSourceKindChunk, KnowledgeBaseID: "kb-a", KnowledgeID: "doc-a",
+		ChunkID: "chunk-a", ContentRevision: 1, Digest: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+	}
+	ctx = WithToolExecContext(ctx, &ToolExecContext{
+		ToolCallID: "call1", AssistantMessageID: "message1",
+		SourceProof: func() *types.ResultSourceProof {
+			return &types.ResultSourceProof{
+				Version: types.ResultSourceProofVersion, Complete: true,
+				Authority: types.SourceProofAuthorityRuntime, Sources: []types.ResumeSource{source},
+			}
+		},
+	})
 	for range 2 { // Replaying the same tool call must not duplicate the mailbox event.
 		result, err := tool.Execute(ctx, args)
 		require.NoError(t, err)
@@ -181,6 +194,10 @@ func TestChildSendMessageReachesParentBeforeCompletion(t *testing.T) {
 	require.Equal(t, "message", events[0].Kind)
 	require.Equal(t, "research", events[0].From)
 	require.Equal(t, "Sources checked; one article is unavailable.", events[0].Content)
+	proofSources, required, proofErr := collaboration.ValidateCollaborationEventProof(events[0])
+	require.NoError(t, proofErr)
+	require.True(t, required)
+	require.Equal(t, []types.ResumeSource{source}, proofSources)
 	views, err := parent.List(ctx, "")
 	require.NoError(t, err)
 	require.Equal(t, "running", views[0].Status)
@@ -195,6 +212,58 @@ func TestChildSendMessageReachesParentBeforeCompletion(t *testing.T) {
 		if event.Kind == "message" {
 			require.Equal(t, events[0].Sequence, event.Sequence)
 		}
+	}
+}
+
+func TestCollaborationSendAndFollowupPersistSourceProof(t *testing.T) {
+	r, parent, ctx := collaborationTools(t)
+	_, err := parent.Runtime.Spawn(ctx, parent.Scope, "seed", "research", "a", "{}", "work")
+	require.NoError(t, err)
+	var runID string
+	require.NoError(t, parent.Runtime.Store.Change(ctx, parent.Scope, func(g *collaboration.Group) error {
+		r := g.Members[0].Runs[0]
+		r.State, r.Owner, r.Lease = "running", "worker", time.Now().Add(time.Minute)
+		runID = r.ID
+		return nil
+	}))
+	source := types.ResumeSource{
+		Kind: types.ResumeSourceKindChunk, KnowledgeBaseID: "kb-a", KnowledgeID: "doc-a",
+		ChunkID: "chunk-a", ContentRevision: 3, Digest: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+	}
+	ctx = WithToolExecContext(ctx, &ToolExecContext{
+		ToolCallID: "call1", AssistantMessageID: "message1",
+		SourceProof: func() *types.ResultSourceProof {
+			return &types.ResultSourceProof{
+				Version: types.ResultSourceProofVersion, Complete: true,
+				Authority: types.SourceProofAuthorityRuntime, Sources: []types.ResumeSource{source},
+			}
+		},
+	})
+	for _, tc := range []struct {
+		tool, target, message string
+		kind                  string
+	}{
+		{"send_message", "research", "guidance", "message"},
+		{"followup_task", "research", "more evidence", "followup"},
+	} {
+		result, err := r.ExecuteTool(ctx, tc.tool, json.RawMessage(
+			`{"target":"`+tc.target+`","message":"`+tc.message+`","expected_run_id":"`+runID+`"}`,
+		))
+		require.NoError(t, err)
+		require.True(t, result.Success, result.Output)
+		g, err := parent.Runtime.Store.Read(ctx, parent.Scope)
+		require.NoError(t, err)
+		var event *collaboration.Event
+		for i := range g.Members[0].Mail {
+			if g.Members[0].Mail[i].Kind == tc.kind {
+				event = &g.Members[0].Mail[i]
+			}
+		}
+		require.NotNil(t, event)
+		sources, required, proofErr := collaboration.ValidateCollaborationEventProof(*event)
+		require.NoError(t, proofErr)
+		require.True(t, required)
+		require.Equal(t, []types.ResumeSource{source}, sources)
 	}
 }
 

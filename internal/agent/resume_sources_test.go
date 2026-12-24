@@ -55,6 +55,33 @@ func TestResumeSourceManifestRequiresProofForKnowledgeCalls(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, failed)
 
+	failedWithPartialOutput := fixture(&types.ToolResult{Success: false, Output: "partial knowledge text"})
+	partialEvidence := sourceEvidenceForCall(0, 0, failedWithPartialOutput.CompletedSteps[0].ToolCalls[0])
+	require.False(t, partialEvidence.Complete)
+	failedWithPartialOutput.SourceManifest = []types.StepSourceEvidence{*partialEvidence}
+	_, err = failedWithPartialOutput.ResumeSources()
+	require.Error(t, err, "failed knowledge calls with partial output need an explicit proof")
+
+	for _, name := range []string{
+		agenttools.ToolListDocuments, agenttools.ToolWikiReadPage, agenttools.ToolSourceBrowse,
+		agenttools.ToolQueryKnowledgeGraph,
+	} {
+		call := types.ToolCall{
+			ID: "call-1", Name: name,
+			Result: &types.ToolResult{Success: true, Output: "knowledge payload"},
+		}
+		evidence := sourceEvidenceForCall(0, 0, call)
+		require.NotNil(t, evidence)
+		require.False(t, evidence.Complete)
+		unproven := RunSnapshot{
+			Version: RunSnapshotVersion, SourceManifestVersion: RunSourceManifestVersion,
+			CompletedSteps: []types.AgentStep{{ToolCalls: []types.ToolCall{call}}},
+			SourceManifest: []types.StepSourceEvidence{*evidence},
+		}
+		_, err = unproven.ResumeSources()
+		require.Error(t, err, name+" without a verifiable source proof must fail closed")
+	}
+
 	legacy := RunSnapshot{
 		Version: RunSnapshotVersion,
 		CompletedSteps: []types.AgentStep{{ToolCalls: []types.ToolCall{{
@@ -91,7 +118,7 @@ func TestResumeSourcesValidatesChildResultProof(t *testing.T) {
 			Authority: types.SourceProofAuthorityRuntime, Sources: []types.ResumeSource{source},
 		},
 	}
-	collaboration.SealResultSourceProof(&verified)
+	collaboration.SealResultSourceProof(&verified, "succeeded")
 	snapshot := RunSnapshot{
 		Version: RunSnapshotVersion, SourceManifestVersion: RunSourceManifestVersion,
 		CollaborationDeliveries: []CollaborationDelivery{delivery("succeeded", verified)},
@@ -282,7 +309,7 @@ func TestResultSourceProofPropagatesNestedChildSources(t *testing.T) {
 			Authority: types.SourceProofAuthorityRuntime, Sources: []types.ResumeSource{source},
 		},
 	}
-	collaboration.SealResultSourceProof(&child)
+	collaboration.SealResultSourceProof(&child, "succeeded")
 	content, err := json.Marshal(struct {
 		Result    collaboration.Result `json:"result"`
 		SessionID string               `json:"session_id"`
@@ -305,6 +332,69 @@ func TestResultSourceProofPropagatesNestedChildSources(t *testing.T) {
 		}},
 	}}
 	proof = engine.resultSourceProof(nil)
+	require.False(t, proof.Complete)
+	require.Empty(t, proof.Sources)
+}
+
+func TestResumeSourcesRequiresMessageAndFollowupProof(t *testing.T) {
+	source := types.ResumeSource{
+		Kind: types.ResumeSourceKindChunk, KnowledgeBaseID: "kb-a", KnowledgeID: "doc-a",
+		ChunkID: "chunk-a", ContentRevision: 2, Digest: strings.Repeat("e", 64),
+	}
+	for _, kind := range []string{"message", "followup"} {
+		event := collaboration.Event{
+			Sequence: 1, From: "research", RunID: "child-run", Kind: kind,
+			Content: "child progress from kb-a",
+		}
+		event.SourceProof = collaboration.SealEventSourceProof(&types.ResultSourceProof{
+			Version: types.ResultSourceProofVersion, Complete: true,
+			Authority: types.SourceProofAuthorityRuntime, Sources: []types.ResumeSource{source},
+		}, event)
+		snapshot := RunSnapshot{
+			Version: RunSnapshotVersion, SourceManifestVersion: RunSourceManifestVersion,
+			CollaborationDeliveries: []CollaborationDelivery{{Events: []collaboration.Event{event}}},
+		}
+		sources, err := snapshot.ResumeSources()
+		require.NoError(t, err)
+		require.Equal(t, []types.ResumeSource{source}, sources)
+
+		missing := snapshot
+		missing.CollaborationDeliveries = []CollaborationDelivery{{
+			Events: []collaboration.Event{{Sequence: 1, From: "research", Kind: kind, Content: event.Content}},
+		}}
+		_, err = missing.ResumeSources()
+		require.ErrorContains(t, err, "no verifiable source proof")
+
+		legacy := snapshot
+		legacy.SourceManifestVersion = 0
+		_, err = legacy.ResumeSources()
+		require.ErrorContains(t, err, "legacy wait snapshot")
+	}
+}
+
+func TestCurrentResultSourceProofIncludesRecordedCallsAndMessages(t *testing.T) {
+	source := types.ResumeSource{
+		Kind: types.ResumeSourceKindChunk, KnowledgeBaseID: "kb-a", KnowledgeID: "doc-a",
+		ChunkID: "chunk-a", ContentRevision: 2, Digest: strings.Repeat("f", 64),
+	}
+	event := collaboration.Event{
+		Sequence: 2, From: "child", RunID: "child-run", Kind: "message", Content: "finding",
+	}
+	event.SourceProof = collaboration.SealEventSourceProof(&types.ResultSourceProof{
+		Version: types.ResultSourceProofVersion, Complete: true,
+		Authority: types.SourceProofAuthorityRuntime, Sources: []types.ResumeSource{source},
+	}, event)
+	engine := &AgentEngine{}
+	engine.progress.sourceRecords = map[resumeSourceKey]types.StepSourceEvidence{
+		{step: 0, call: 0}: {Complete: true, Sources: []types.ResumeSource{}},
+	}
+	engine.progress.collaborationDeliveries = []CollaborationDelivery{{Events: []collaboration.Event{event}}}
+	proof := engine.currentResultSourceProof()
+	require.True(t, proof.Complete)
+	require.Equal(t, []types.ResumeSource{source}, proof.Sources)
+
+	engine.progress.sourceRecords[resumeSourceKey{step: 0, call: 1}] = types.StepSourceEvidence{Complete: false}
+	proof = engine.currentResultSourceProof()
 	require.False(t, proof.Complete)
 	require.Empty(t, proof.Sources)
 }

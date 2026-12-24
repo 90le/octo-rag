@@ -357,7 +357,8 @@ func (c *teamCoordinator) run(ctx context.Context, model chat.Chat, planner *typ
 	if err := c.check(ctx); err != nil {
 		return err
 	}
-	return c.parent.ReturnFixedTeam(ctx, d, g.NextSequence, conclusion)
+	proof := engine.ExecutionSourceProof(state.RoundSteps)
+	return c.parent.ReturnFixedTeam(ctx, d, g.NextSequence, conclusion, proof)
 }
 
 func (c *teamCoordinator) seat(name string) (collaboration.TeamSeat, bool) {

@@ -34,6 +34,9 @@ type ToolExecContext struct {
 	// call. A tool that raises a suspendable prompt passes the result along;
 	// nil means the run cannot be suspended and prompts wait synchronously.
 	Snapshot func() (data []byte, version int, err error)
+	// SourceProof samples server-observed sources for model-authored
+	// collaboration messages emitted during this tool call.
+	SourceProof func() *types.ResultSourceProof
 	// Answered is set on the call a resumed run was suspended on: the prompt
 	// it raised, now answered. The tool acts on the answer instead of
 	// raising the prompt again.
@@ -41,6 +44,22 @@ type ToolExecContext struct {
 	// Mode says whether the client can show and answer prompts; IM and
 	// MCP-server runs have no such surface.
 	Mode types.RunMode
+}
+
+// CurrentSourceProof returns a private copy of the live engine's current
+// source proof, or nil when the caller has no engine-owned provenance.
+func CurrentSourceProof(ctx context.Context) *types.ResultSourceProof {
+	meta, ok := ToolExecFromContext(ctx)
+	if !ok || meta == nil || meta.SourceProof == nil {
+		return nil
+	}
+	proof := meta.SourceProof()
+	if proof == nil {
+		return nil
+	}
+	cloned := *proof
+	cloned.Sources = append([]types.ResumeSource(nil), proof.Sources...)
+	return &cloned
 }
 
 // Attended reports whether a client can answer prompts now.

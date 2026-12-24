@@ -6,6 +6,8 @@ import (
 	"errors"
 	"sync"
 	"time"
+
+	"github.com/Tencent/WeKnora/internal/types"
 )
 
 // Binding is private runtime authority, never constructed from model arguments.
@@ -124,6 +126,7 @@ func (b *Binding) PlanEvent(e Event) (Event, bool) {
 			return Event{}, false
 		}
 		data.Result.Artifacts = nil
+		SealResultSourceProof(&data.Result, e.Kind)
 		raw, err := json.Marshal(data)
 		if err != nil {
 			return Event{}, false
@@ -293,6 +296,15 @@ func (b *Binding) End(suspended bool) {
 
 // MessageParent publishes an idempotent child message while its execution lease remains valid.
 func (b *Binding) MessageParent(ctx context.Context, key, content string) error {
+	return b.MessageParentWithSourceProof(ctx, key, content, nil)
+}
+
+// MessageParentWithSourceProof persists server provenance beside the exact
+// mailbox message. A nil proof is kept nil so legacy/unprovable content fails
+// closed before replay.
+func (b *Binding) MessageParentWithSourceProof(
+	ctx context.Context, key, content string, proof *types.ResultSourceProof,
+) error {
 	if b.Child == nil {
 		return errors.New("only child agents can address /root")
 	}
@@ -322,7 +334,11 @@ func (b *Binding) MessageParent(ctx context.Context, key, content string) error 
 		}
 		g.NextSequence++
 		r.ToolStarted = true
-		g.Events = append(g.Events, Event{g.NextSequence, m.Name, r.ID, "message", content})
+		event := Event{
+			Sequence: g.NextSequence, From: m.Name, RunID: r.ID, Kind: "message", Content: content,
+		}
+		event.SourceProof = SealEventSourceProof(proof, event)
+		g.Events = append(g.Events, event)
 		g.Requests[key] = r.ID
 		return nil
 	})
@@ -439,11 +455,5 @@ func (b *Binding) DeliveredEvents(ctx context.Context) ([]Event, error) {
 	if err != nil {
 		return nil, err
 	}
-	var events []Event
-	for _, event := range g.Events {
-		if event.Sequence <= b.Seen && g.visibleEvent(event) {
-			events = append(events, event)
-		}
-	}
-	return events, nil
+	return g.DeliveredEventsThrough(b.Seen), nil
 }

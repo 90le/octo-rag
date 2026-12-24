@@ -45,11 +45,23 @@ func TestCollaborationRestartRetainsConsumedResults(t *testing.T) {
 			require.NoError(t, err)
 			_, err = r.Spawn(ctx, b.Scope, "spawn", "second", "a", "{}", "task")
 			require.NoError(t, err)
+			firstResult := collaboration.Result{
+				Answer: "FIRST_COMPLETE_RESULT [source](https://example.com/first)",
+				SourceProof: &types.ResultSourceProof{
+					Version: types.ResultSourceProofVersion, Complete: true,
+					Authority: types.SourceProofAuthorityRuntime,
+				},
+			}
+			collaboration.SealResultSourceProof(&firstResult, "succeeded")
+			firstContent, err := json.Marshal(struct {
+				Result collaboration.Result `json:"result"`
+			}{Result: firstResult})
+			require.NoError(t, err)
 			require.NoError(t, r.Store.Change(ctx, b.Scope, func(g *collaboration.Group) error {
 				g.NextSequence = 1
 				g.Events = []collaboration.Event{{
 					Sequence: 1, From: "first", RunID: "first-run", Kind: "succeeded",
-					Content: `{"result":{"answer":"FIRST_COMPLETE_RESULT [source](https://example.com/first)"}}`,
+					Content: string(firstContent),
 				}}
 				return nil
 			}))
@@ -121,6 +133,53 @@ func TestCollaborationRestartRetainsConsumedResults(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLegacyCollaborationReplayRequiresProofAndLiveAuthorization(t *testing.T) {
+	r, base := engineCollaboration(t)
+	ctx := context.Background()
+	owned, err := r.AcquireParent(ctx, base.Scope)
+	require.NoError(t, err)
+	require.NoError(t, r.Store.Change(ctx, owned.Scope, func(g *collaboration.Group) error {
+		g.NextSequence = 1
+		g.Events = []collaboration.Event{{
+			Sequence: 1, From: "legacy", RunID: "legacy-run", Kind: "succeeded",
+			Content: `{"result":{"answer":"legacy kb-a answer"}}`,
+		}}
+		return nil
+	}))
+	restored := &collaboration.Binding{
+		Runtime: r, Scope: owned.Scope, ParentOwner: owned.ParentOwner, Seen: 1,
+	}
+	engine := &AgentEngine{}
+	engine.SetCollaboration(restored)
+	snap := &RunSnapshot{Version: RunSnapshotVersion, CompletedSteps: []types.AgentStep{}}
+	err = engine.restoreCollaborationDeliveries(ctx, snap)
+	require.ErrorContains(t, err, "no valid source proof")
+
+	source := types.ResumeSource{
+		Kind: types.ResumeSourceKindChunk, KnowledgeBaseID: "kb-a", KnowledgeID: "doc-a",
+		ChunkID: "chunk-a", ContentRevision: 1, Digest: strings.Repeat("a", 64),
+	}
+	event := collaboration.Event{
+		Sequence: 1, From: "legacy", RunID: "legacy-run", Kind: "message", Content: "legacy kb-a message",
+	}
+	event.SourceProof = collaboration.SealEventSourceProof(&types.ResultSourceProof{
+		Version: types.ResultSourceProofVersion, Complete: true,
+		Authority: types.SourceProofAuthorityRuntime, Sources: []types.ResumeSource{source},
+	}, event)
+	require.NoError(t, r.Store.Change(ctx, owned.Scope, func(g *collaboration.Group) error {
+		g.NextSequence = 1
+		g.Events = []collaboration.Event{event}
+		return nil
+	}))
+	err = engine.restoreCollaborationDeliveries(ctx, snap)
+	require.ErrorContains(t, err, "requires live source authorization")
+
+	authorized := WithValidatedLegacyCollaborationReplay(ctx, 1, []collaboration.Event{event})
+	require.NoError(t, engine.restoreCollaborationDeliveries(authorized, snap))
+	require.Len(t, engine.progress.collaborationDeliveries, 1)
+	require.Equal(t, event, engine.progress.collaborationDeliveries[0].Events[0])
 }
 
 func TestCollaborationPromptSnapshotPreservesDeliveryOrder(t *testing.T) {

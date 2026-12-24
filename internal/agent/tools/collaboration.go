@@ -264,13 +264,16 @@ func (t *CollaborationTool) Execute(ctx context.Context, args json.RawMessage) (
 	case "list_agents":
 		out, err = b.List(ctx, in.Prefix)
 	case "send_message", "followup_task":
+		proof := CurrentSourceProof(ctx)
 		if in.Target == "/root" {
-			err = b.MessageParent(ctx, key, in.Message)
+			err = b.MessageParentWithSourceProof(ctx, key, in.Message, proof)
 			out = map[string]bool{"queued": err == nil}
 			break
 		}
 		var id string
-		id, err = b.Runtime.Send(ctx, b.Scope, key, in.Target, in.Message, in.Expected, t.Name() == "followup_task")
+		id, err = b.Runtime.SendWithSourceProof(
+			ctx, b.Scope, key, in.Target, in.Message, in.Expected, t.Name() == "followup_task", proof,
+		)
 		out = map[string]string{"run_id": id}
 	case "interrupt_agent":
 		err = b.Runtime.Interrupt(ctx, b.Scope, in.Target, in.Expected)

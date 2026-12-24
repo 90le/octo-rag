@@ -1,11 +1,13 @@
 package agent
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
@@ -24,6 +26,65 @@ var (
 	errLegacyResumeSourceManifest  = errors.New("legacy wait snapshot has knowledge history without source provenance")
 	errInvalidResumeSourceManifest = errors.New("wait snapshot has invalid or incomplete source provenance")
 )
+
+type legacyCollaborationReplayKey struct{}
+
+type legacyCollaborationReplayAuthorization struct {
+	seen   int64
+	digest string
+}
+
+func legacyCollaborationEventsDigest(events []collaboration.Event) string {
+	raw, _ := json.Marshal(events)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// WithValidatedLegacyCollaborationReplay marks the exact mailbox prefix that
+// ChannelWaitResume reauthorized before the engine may synthesize its missing
+// delivery ledger. The marker never grants scope by itself.
+func WithValidatedLegacyCollaborationReplay(
+	ctx context.Context, seen int64, events []collaboration.Event,
+) context.Context {
+	return context.WithValue(ctx, legacyCollaborationReplayKey{}, legacyCollaborationReplayAuthorization{
+		seen: seen, digest: legacyCollaborationEventsDigest(events),
+	})
+}
+
+func legacyCollaborationReplayAuthorized(ctx context.Context, seen int64, events []collaboration.Event) bool {
+	mark, ok := ctx.Value(legacyCollaborationReplayKey{}).(legacyCollaborationReplayAuthorization)
+	return ok && mark.seen == seen && mark.digest == legacyCollaborationEventsDigest(events)
+}
+
+// ValidateCollaborationEvents verifies only server-generated event proofs and
+// returns the sources that require live authorization.
+func ValidateCollaborationEvents(events []collaboration.Event) ([]types.ResumeSource, error) {
+	var sources []types.ResumeSource
+	seen := make(map[types.ResumeSource]bool)
+	for _, event := range events {
+		eventSources, required, err := collaboration.ValidateCollaborationEventProof(event)
+		if err != nil {
+			return nil, err
+		}
+		if !required {
+			continue
+		}
+		for _, source := range eventSources {
+			if !validResumeSource(source) {
+				return nil, errInvalidResumeSourceManifest
+			}
+			if seen[source] {
+				continue
+			}
+			if len(sources) >= maxResumeSourceEntries {
+				return nil, errInvalidResumeSourceManifest
+			}
+			seen[source] = true
+			sources = append(sources, source)
+		}
+	}
+	return sources, nil
+}
 
 type resumeSourceKey struct {
 	step int
@@ -232,6 +293,12 @@ func sourceEvidenceForCall(step, index int, call types.ToolCall) *types.StepSour
 		// knowledge returned". Every other knowledge tool must attach sources.
 		evidence.Complete = call.Name == agenttools.ToolSearchKnowledge && searchKnowledgeReturnedNoRows(call.Result)
 	}
+	if knowledgeTool && call.Result != nil && !call.Result.Success && len(evidence.Sources) == 0 {
+		// Failed tools may replay only a content-free error. Partial output or
+		// images without a server SourceProof stay fail-closed.
+		evidence.Complete = strings.TrimSpace(call.Result.Output) == "" && len(call.Result.Images) == 0 &&
+			len(call.Result.ResultSources) == 0
+	}
 	return evidence
 }
 
@@ -287,7 +354,9 @@ func (e *AgentEngine) restoreSourceRecords(records []types.StepSourceEvidence) {
 // knowledge-bearing tool call and every child delivery that entered this
 // engine's context. Any incomplete proof stays explicitly incomplete so a
 // parent never mistakes missing provenance for an empty source set.
-func (e *AgentEngine) resultSourceProof(steps []types.AgentStep) *types.ResultSourceProof {
+func buildResultSourceProof(
+	records []types.StepSourceEvidence, deliveries []CollaborationDelivery,
+) *types.ResultSourceProof {
 	proof := &types.ResultSourceProof{
 		Version: types.ResultSourceProofVersion, Complete: true,
 		Authority: types.SourceProofAuthorityRuntime,
@@ -312,31 +381,25 @@ func (e *AgentEngine) resultSourceProof(steps []types.AgentStep) *types.ResultSo
 		}
 		return true
 	}
-	for _, record := range e.sourceManifest(steps, types.AgentStep{}) {
+	for _, record := range records {
 		if !record.Complete || !add(record.Sources) {
 			proof.Complete = false
 			proof.Sources = nil
 			return proof
 		}
 	}
-	e.progress.mu.Lock()
-	deliveries := append([]CollaborationDelivery(nil), e.progress.collaborationDeliveries...)
-	e.progress.mu.Unlock()
 	for _, delivery := range deliveries {
 		for _, evt := range delivery.Events {
-			if !isCollaborationResult(evt.Kind) {
-				continue
-			}
-			var payload struct {
-				Result collaboration.Result `json:"result"`
-			}
-			if json.Unmarshal([]byte(evt.Content), &payload) != nil {
+			sources, required, err := collaboration.ValidateCollaborationEventProof(evt)
+			if err != nil {
 				proof.Complete = false
 				proof.Sources = nil
 				return proof
 			}
-			sources, err := collaboration.ValidateResultSourceProof(payload.Result, evt.Kind)
-			if err != nil || !add(sources) {
+			if !required {
+				continue
+			}
+			if !add(sources) {
 				proof.Complete = false
 				proof.Sources = nil
 				return proof
@@ -344,6 +407,57 @@ func (e *AgentEngine) resultSourceProof(steps []types.AgentStep) *types.ResultSo
 		}
 	}
 	return proof
+}
+
+func cloneCollaborationDeliveriesForProof(deliveries []CollaborationDelivery) []CollaborationDelivery {
+	if len(deliveries) == 0 {
+		return nil
+	}
+	out := make([]CollaborationDelivery, len(deliveries))
+	for i, delivery := range deliveries {
+		out[i] = delivery
+		out[i].Events = append([]collaboration.Event(nil), delivery.Events...)
+	}
+	return out
+}
+
+func (e *AgentEngine) deliverySnapshot() []CollaborationDelivery {
+	e.progress.mu.Lock()
+	defer e.progress.mu.Unlock()
+	return cloneCollaborationDeliveriesForProof(e.progress.collaborationDeliveries)
+}
+
+func (e *AgentEngine) resultSourceProof(steps []types.AgentStep) *types.ResultSourceProof {
+	return buildResultSourceProof(e.sourceManifest(steps, types.AgentStep{}), e.deliverySnapshot())
+}
+
+// currentResultSourceProof is sampled while a child tool is executing, so a
+// send_message event carries exactly the knowledge sources observed so far.
+func (e *AgentEngine) currentResultSourceProof() *types.ResultSourceProof {
+	e.progress.mu.Lock()
+	records := make([]types.StepSourceEvidence, 0, len(e.progress.sourceRecords))
+	keys := make([]resumeSourceKey, 0, len(e.progress.sourceRecords))
+	for key := range e.progress.sourceRecords {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].step != keys[j].step {
+			return keys[i].step < keys[j].step
+		}
+		return keys[i].call < keys[j].call
+	})
+	for _, key := range keys {
+		records = append(records, cloneStepSourceEvidence(e.progress.sourceRecords[key]))
+	}
+	deliveries := cloneCollaborationDeliveriesForProof(e.progress.collaborationDeliveries)
+	e.progress.mu.Unlock()
+	return buildResultSourceProof(records, deliveries)
+}
+
+// ExecutionSourceProof returns the same server proof emitted on completion,
+// allowing embedded coordinators and message tools to reuse it.
+func (e *AgentEngine) ExecutionSourceProof(steps []types.AgentStep) *types.ResultSourceProof {
+	return e.resultSourceProof(steps)
 }
 
 // ResumeSources validates the server-generated manifest for a wait snapshot
@@ -450,23 +564,17 @@ func (s *RunSnapshot) ResumeSources() ([]types.ResumeSource, error) {
 		seen[source] = true
 		sources = append(sources, source)
 	}
-	// Child answers are model context too. Their server proof is validated
-	// against the exact delivered Answer/Evidence before its sources inherit
-	// the parent's current authorization check.
+	// Child messages and answers are model context too. Their server proof is
+	// validated against exact event content before its sources inherit the
+	// parent's current authorization check.
 	for _, delivery := range s.CollaborationDeliveries {
 		for _, evt := range delivery.Events {
-			if !isCollaborationResult(evt.Kind) {
-				continue
-			}
-			var payload struct {
-				Result collaboration.Result `json:"result"`
-			}
-			if err := json.Unmarshal([]byte(evt.Content), &payload); err != nil {
-				return nil, fmt.Errorf("%w: malformed collaboration delivery", errInvalidResumeSourceManifest)
-			}
-			childSources, err := collaboration.ValidateResultSourceProof(payload.Result, evt.Kind)
+			childSources, required, err := collaboration.ValidateCollaborationEventProof(evt)
 			if err != nil {
 				return nil, fmt.Errorf("%w: %v", errInvalidResumeSourceManifest, err)
+			}
+			if !required {
+				continue
 			}
 			if len(childSources) > maxResumeSourceEntries ||
 				totalSources+len(childSources) > maxResumeSourceEntries {
@@ -494,17 +602,8 @@ func (s *RunSnapshot) ResumeSources() ([]types.ResumeSource, error) {
 func snapshotHasCollaborationContent(deliveries []CollaborationDelivery) bool {
 	for _, delivery := range deliveries {
 		for _, evt := range delivery.Events {
-			if !isCollaborationResult(evt.Kind) {
-				continue
-			}
-			var payload struct {
-				Result collaboration.Result `json:"result"`
-			}
-			if json.Unmarshal([]byte(evt.Content), &payload) != nil {
-				return true
-			}
-			if payload.Result.Answer != "" || payload.Result.Evidence != "" ||
-				len(payload.Result.Artifacts) > 0 {
+			_, required, err := collaboration.ValidateCollaborationEventProof(evt)
+			if required || err != nil {
 				return true
 			}
 		}

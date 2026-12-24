@@ -409,6 +409,13 @@ func (e *AgentEngine) restoreCollaborationDeliveries(ctx context.Context, snap *
 			if err != nil {
 				return err
 			}
+			sources, err := ValidateCollaborationEvents(events)
+			if err != nil {
+				return fmt.Errorf("legacy collaboration replay has no valid source proof: %w", err)
+			}
+			if len(sources) > 0 && !legacyCollaborationReplayAuthorized(ctx, e.collaboration.Seen, events) {
+				return fmt.Errorf("legacy collaboration replay requires live source authorization")
+			}
 			deliveries = []CollaborationDelivery{{BeforeStep: len(snap.CompletedSteps), Events: events}}
 		}
 	}
@@ -470,10 +477,5 @@ func (e *AgentEngine) collaborationArtifacts() types.MessageArtifacts {
 }
 
 func isCollaborationResult(kind string) bool {
-	switch kind {
-	case "succeeded", "failed", "interrupted", "cancelled", "needs_attention", "timed_out", "taken_over":
-		return true
-	default:
-		return false
-	}
+	return collaboration.IsResultEventKind(kind)
 }

@@ -328,9 +328,15 @@ func (g *Group) guardFixedFollowup(ctx context.Context, key, name, expected, que
 
 // ReturnFixedTeam publishes one conclusion to the entry's mailbox, never to
 // the conversation. Any newly accepted result requires a fresh synthesis.
-func (b *Binding) ReturnFixedTeam(ctx context.Context, d FixedDecision, observed int64, conclusion string) error {
+func (b *Binding) ReturnFixedTeam(
+	ctx context.Context, d FixedDecision, observed int64, conclusion string, proofs ...*types.ResultSourceProof,
+) error {
 	if b.Child != nil || b.ParentOwner == "" || strings.TrimSpace(conclusion) == "" || len(conclusion) > memberAnswerBytes {
 		return ErrScope
+	}
+	var proof *types.ResultSourceProof
+	if len(proofs) > 0 {
+		proof = cloneSourceProof(proofs[0])
 	}
 	ctx = b.FixedContext(ctx, d)
 	return b.Runtime.Store.Change(ctx, b.Scope, func(g *Group) error {
@@ -347,7 +353,11 @@ func (b *Binding) ReturnFixedTeam(ctx context.Context, d FixedDecision, observed
 		}
 		g.FixedTeam.HandoffRevision, g.FixedTeam.Handoff = g.PlanRevision, conclusion
 		g.NextSequence++
-		g.Events = append(g.Events, Event{Sequence: g.NextSequence, From: "team_coordinator", Kind: "message", Content: conclusion})
+		event := Event{
+			Sequence: g.NextSequence, From: "team_coordinator", Kind: "message", Content: conclusion,
+		}
+		event.SourceProof = SealEventSourceProof(proof, event)
+		g.Events = append(g.Events, event)
 		return nil
 	})
 }

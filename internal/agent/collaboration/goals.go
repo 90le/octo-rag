@@ -342,3 +342,18 @@ func (g *Group) visibleEvent(e Event) bool {
 	}
 	return false
 }
+
+// DeliveredEventsThrough returns the exact visible mailbox prefix a legacy
+// parent checkpoint may replay through its saved cursor.
+func (g *Group) DeliveredEventsThrough(seen int64) []Event {
+	if g == nil || seen <= 0 {
+		return nil
+	}
+	var events []Event
+	for _, event := range g.Events {
+		if event.Sequence > 0 && event.Sequence <= seen && g.visibleEvent(event) {
+			events = append(events, event)
+		}
+	}
+	return events
+}

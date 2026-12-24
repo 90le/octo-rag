@@ -129,18 +129,31 @@ func ChannelWaitResume(ctx context.Context, db *gorm.DB, req *types.QARequest) (
 	if !snap.BetweenRounds && !snap.PendingRound.EndsWithMemberWait() {
 		return ctx, collaboration.ErrScope
 	}
+	validationSnap := *snap
+	legacyReplay := snap.CollaborationCursor == nil && g.ParentWait.After > 0
+	var legacyEvents []collaboration.Event
+	if legacyReplay {
+		legacyEvents = g.DeliveredEventsThrough(g.ParentWait.After)
+		validationSnap.CollaborationDeliveries = []agent.CollaborationDelivery{{
+			BeforeStep: len(snap.CompletedSteps), Events: legacyEvents,
+		}}
+	}
 	var saved types.ResumableAgentRequest
 	if json.Unmarshal(snap.Request, &saved) != nil || saved.AgentID != req.CustomAgent.ID || saved.AgentTenantID != scope.TenantID || saved.ActingVia != "" || saved.SharedAgentReadOnly ||
 		saved.UserMessageID == "" || saved.UserMessageID != req.UserMessageID || saved.Query != req.Query ||
-		!channelResumeSourcesAllowed(ctx, req, saved, snap) ||
-		!channelResumeManifestAllowed(ctx, capability, req, snap) {
+		!channelResumeSourcesAllowed(ctx, req, saved, &validationSnap) ||
+		!channelResumeManifestAllowed(ctx, capability, req, &validationSnap) {
 		return ctx, collaboration.ErrScope
 	}
 	ref := *checkpoint
 	ref.saved = g.ParentWait.Snapshot
 	ref.scope = &scope
 	req.Resume = &types.AgentResume{Snapshot: slices.Clone(ref.saved)}
-	return context.WithValue(ctx, channelCheckpointKey{}, &ref), nil
+	resumed := context.WithValue(ctx, channelCheckpointKey{}, &ref)
+	if legacyReplay {
+		resumed = agent.WithValidatedLegacyCollaborationReplay(resumed, g.ParentWait.After, legacyEvents)
+	}
+	return resumed, nil
 }
 
 // A saved request must still be authorized by the live channel and by every
