@@ -1215,7 +1215,7 @@ func (h *CustomAgentHandler) saveAgentUpdate(c *gin.Context, id string, req Upda
 		case service.ErrAgentNotFound:
 			c.Error(errors.NewNotFoundError("Agent not found"))
 		case service.ErrAgentConflict:
-			c.Error(errors.NewConflictError("Agent changed; reload before saving"))
+			_ = c.Error(errors.NewConflictError("Agent changed; reload before saving"))
 		case service.ErrCannotModifyBuiltin:
 			c.Error(errors.NewForbiddenError("Cannot modify built-in agent"))
 		case service.ErrAgentNameRequired:
