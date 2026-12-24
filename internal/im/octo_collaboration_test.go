@@ -142,6 +142,7 @@ type bridgeCall struct {
 type bridgeSessions struct {
 	interfaces.SessionService
 	calls chan *bridgeCall
+	run   func(context.Context, *types.QARequest, *event.EventBus) error
 }
 
 func (*bridgeSessions) GetSession(_ context.Context, id string) (*types.Session, error) {
@@ -153,6 +154,9 @@ func (*bridgeSessions) UpdateSessionLastRequestState(context.Context, string, *t
 }
 
 func (s *bridgeSessions) AgentQA(ctx context.Context, req *types.QARequest, bus *event.EventBus) error {
+	if s.run != nil {
+		return s.run(ctx, req, bus)
+	}
 	call := &bridgeCall{ctx: ctx, request: req, release: make(chan struct{})}
 	s.calls <- call
 	select {

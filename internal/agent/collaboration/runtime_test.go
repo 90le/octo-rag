@@ -259,6 +259,74 @@ func TestCancellationFencesLateSuccessAndPreventsResurrection(t *testing.T) {
 	require.ErrorIs(t, err, ErrClosed)
 }
 
+func TestLocalDeadlineExceededUsesActualMemberClock(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		deadline   time.Duration
+		wantState  string
+		wantError  string
+		clockState string
+		remote     bool
+	}{
+		{"before_logical_deadline", time.Hour, "failed", "provider request deadline: context deadline exceeded", "", false},
+		{"after_logical_deadline", -time.Second, "timed_out", "child execution reached its time limit", "expired", false},
+		{"proven_remote_deadline", time.Hour, "timed_out", "remote request reached its confirmed deadline", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, scope := testStore(t)
+			started := make(chan Work, 1)
+			release := make(chan struct{})
+			providerErr := fmt.Errorf("provider request deadline: %w", context.DeadlineExceeded)
+			r := New(s, func(_ context.Context, w Work) (Result, error) {
+				started <- w
+				<-release
+				if tc.remote {
+					return Result{ModelID: "provider-model-a"}, RemoteDeadlineExceeded()
+				}
+				return Result{ModelID: "provider-model-a"}, providerErr
+			})
+			_, err := r.Spawn(context.Background(), scope, "deadline", "worker", "agent", "{}", "question")
+			require.NoError(t, err)
+			start(t, r)
+			var work Work
+			select {
+			case work = <-started:
+			case <-time.After(2 * time.Second):
+				t.Fatal("runner did not start")
+			}
+			deadline := time.Now().Add(tc.deadline)
+			require.NoError(t, s.Change(context.Background(), scope, func(g *Group) error {
+				m, err := member(g, work.Member.ID)
+				if err != nil {
+					return err
+				}
+				v := current(m)
+				if m.Clock == nil || v == nil || v.ID != work.Run.ID {
+					return ErrConflict
+				}
+				m.Clock.Deadline = deadline
+				m.Clock.TimeoutSeconds = 300
+				m.Clock.Source = TaskClockSourcePolicy
+				m.syncRunClock(v)
+				return nil
+			}))
+			close(release)
+			eventually(t, func() bool {
+				v := current(read(t, s, scope).Members[0])
+				return v.State == tc.wantState && v.DrainingOwner == "" && v.Result.ModelID == "provider-model-a"
+			})
+			v := current(read(t, s, scope).Members[0])
+			require.Equal(t, tc.wantState, v.State)
+			require.Empty(t, v.DrainingOwner)
+			require.Equal(t, "provider-model-a", v.Result.ModelID)
+			require.Contains(t, v.Result.Error, tc.wantError)
+			if tc.clockState != "" {
+				require.Equal(t, tc.clockState, read(t, s, scope).Members[0].Clock.Terminal)
+			}
+		})
+	}
+}
+
 func TestRestartClaimsQueuedButDoesNotReplayUncertainExecution(t *testing.T) {
 	s, scope := testStore(t)
 	ctx := context.Background()

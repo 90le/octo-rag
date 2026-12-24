@@ -181,7 +181,10 @@ func (s *Service) resumeOctoTeam(ctx context.Context, source Adapter, channelID 
 		question.Content != imQuestionText(msg) || len(question.Attachments) > 0 || len(question.Images) > 0 {
 		return ErrScopeDenied
 	}
-	ctx, cancel := context.WithCancel(ctx)
+	// Recovery runs under the inbox receiver's observer context. The admitted
+	// task keeps its identity and authorization values, while receiver
+	// reconnects or disconnects cannot cancel the durable execution.
+	ctx, cancel := imTaskContext(ctx)
 	defer cancel()
 	ctx = types.WithIMKnowledgeScope(ctx, scope.KnowledgeBaseIDs)
 	if scope.OpenOriginals != "" {
@@ -206,6 +209,11 @@ func (s *Service) resumeOctoTeam(ctx context.Context, source Adapter, channelID 
 		if external, ok := source.(interface{ HasExternalWait(*IncomingMessage) bool }); ok && external.HasExternalWait(msg) {
 			if verify(locked) != nil {
 				return ErrScopeDenied
+			}
+			if stopped, ok := source.(interface{ ExternalWaitStopped(*IncomingMessage) bool }); ok && stopped.ExternalWaitStopped(msg) {
+				// Preserve the explicit stop across restart: no reply, no
+				// re-ask, and no interrupted-team failure marker.
+				return adapter.SendReply(locked, msg, &ReplyMessage{Content: "NO_REPLY", IsFinal: true})
 			}
 			threadID := ""
 			if channel.SessionMode == string(SessionModeThread) {

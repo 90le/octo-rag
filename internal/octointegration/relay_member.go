@@ -25,18 +25,30 @@ func (r RelayMemberReceipt) matches(turn RelayTurn, thread relayThread) bool {
 // StartRelayMember performs only the initial question. It never calls an
 // employee delivery method, even when the transport replies immediately.
 func (s *RelayStore) StartRelayMember(ctx context.Context, target RelayTarget, o RelayOrigin, original string, deadline time.Time) (RelayMemberReceipt, error) {
-	return s.startMember(ctx, target, o, original, deadline, false)
+	return s.startMember(ctx, target, o, original, deadline, 0, false)
 }
 
 // StartAdditionalRelayMember uses the target-bound turn claim, never the
 // original single-answer key. The caller must have pinned the expanded roster.
 func (s *RelayStore) StartAdditionalRelayMember(ctx context.Context, target RelayTarget, o RelayOrigin, original string, deadline time.Time) (RelayMemberReceipt, error) {
-	return s.startMember(ctx, target, o, original, deadline, true)
+	return s.startMember(ctx, target, o, original, deadline, 0, true)
 }
 
-func (s *RelayStore) startMember(ctx context.Context, target RelayTarget, o RelayOrigin, original string, deadline time.Time, additional bool) (RelayMemberReceipt, error) {
+// StartRelayMemberWithWait starts each member's own external wait at its
+// first trusted send confirmation.
+func (s *RelayStore) StartRelayMemberWithWait(ctx context.Context, target RelayTarget, o RelayOrigin, original string, hardDeadline time.Time, wait time.Duration) (RelayMemberReceipt, error) {
+	return s.startMember(ctx, target, o, original, hardDeadline, wait, false)
+}
+
+// StartAdditionalRelayMemberWithWait is the add-member variant with the same
+// per-request confirmation clock.
+func (s *RelayStore) StartAdditionalRelayMemberWithWait(ctx context.Context, target RelayTarget, o RelayOrigin, original string, hardDeadline time.Time, wait time.Duration) (RelayMemberReceipt, error) {
+	return s.startMember(ctx, target, o, original, hardDeadline, wait, true)
+}
+
+func (s *RelayStore) startMember(ctx context.Context, target RelayTarget, o RelayOrigin, original string, deadline time.Time, wait time.Duration, additional bool) (RelayMemberReceipt, error) {
 	ref := RelayMemberReceipt{Target: target, Original: original}
-	step, err := s.startSingleRelay(ctx, target.TenantID, o, original, deadline, &target, additional)
+	step, err := s.startSingleRelay(ctx, target.TenantID, o, original, deadline, wait, &target, additional)
 	ref.TurnID = step.TurnID
 	if step.Status == "unknown" {
 		return ref, ErrRelayInFlight

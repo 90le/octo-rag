@@ -23,6 +23,8 @@ var (
 	ErrClosed = errors.New("collaboration is closed")
 	// ErrScope indicates that the caller cannot access the requested collaboration.
 	ErrScope = errors.New("collaboration is outside the caller's scope")
+	// ErrStoppedBeforeDispatch marks explicit pre-send user control.
+	ErrStoppedBeforeDispatch = errors.New("task stopped before dispatch")
 	// ErrHistoryLimit indicates that an active aggregate cannot accept more history.
 	ErrHistoryLimit = errors.New("collaboration history limit reached")
 	// ErrInvalidControl indicates an unsupported operation or malformed payload.

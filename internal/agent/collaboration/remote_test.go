@@ -214,6 +214,69 @@ func TestRemoteRunningRequestSurvivesTickBeforeDeadline(t *testing.T) {
 	require.False(t, v.Remote.Deadline.IsZero())
 }
 
+func TestRemoteDispatchDeadlineRaceClassifiesTimedOutWithoutTick(t *testing.T) {
+	p := &testProduct{}
+	r, b := productParent(t, p)
+	r.RemoteRequestTimeout = 30 * time.Millisecond
+	p.send = func(ctx context.Context, _ Work) (Result, error) {
+		<-ctx.Done()
+		time.Sleep(5 * time.Millisecond)
+		return Result{}, ctx.Err()
+	}
+	g := tickProduct(t, r, b)
+	v := current(g.Members[0])
+	require.Equal(t, "timed_out", v.State)
+	require.NotEqual(t, "failed", v.State)
+	require.True(t, v.CancelRequested)
+	require.True(t, g.Members[0].Clock.Deadline.IsZero(), "remote wait expiry must not alter the logical task clock")
+}
+
+func TestRemoteLookupDeadlineRaceWinsBeforeTick(t *testing.T) {
+	p := &testProduct{}
+	r, b := productParent(t, p)
+	r.RemoteRequestTimeout = 80 * time.Millisecond
+	entered := make(chan struct{})
+	p.read = func(ctx context.Context, _ Work) (Result, error) {
+		close(entered)
+		<-ctx.Done()
+		time.Sleep(5 * time.Millisecond)
+		return Result{}, ctx.Err()
+	}
+	g := tickProduct(t, r, b)
+	v := current(g.Members[0])
+	require.Equal(t, "waiting", v.State)
+	var work Work
+	require.NoError(t, r.Store.Change(t.Context(), b.Scope, func(g *Group) error {
+		v := current(g.Members[0])
+		v.Owner, v.Lease = "lookup-race", time.Now().Add(time.Minute)
+		work = remoteWork(g, g.Members[0], v)
+		return nil
+	}))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.lookup(t.Context(), work)
+	}()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("lookup did not start")
+	}
+	// No Tick writes timed_out first. The persisted absolute remote deadline
+	// must still classify the lookup race as timed_out rather than failed.
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("lookup did not finish at the remote deadline")
+	}
+	g = read(t, r.Store, b.Scope)
+	v = current(g.Members[0])
+	require.Equal(t, "timed_out", v.State)
+	require.NotEqual(t, "failed", v.State)
+	require.True(t, v.CancelRequested)
+	require.True(t, g.Members[0].Clock.Deadline.IsZero(), "remote wait expiry must not alter the logical task clock")
+}
+
 func TestRemoteMissingDeadlineFailsClosed(t *testing.T) {
 	p := &testProduct{send: func(_ context.Context, w Work) (Result, error) {
 		h := *w.Run.Remote

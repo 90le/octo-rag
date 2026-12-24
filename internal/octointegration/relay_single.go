@@ -36,6 +36,70 @@ type SingleRelayStep struct {
 	Status string
 }
 
+// ErrRelayNotSent proves the adapter rejected a question before any native
+// transport write. A terminal cancelled row distinguishes that outcome from an
+// uncertain asking/unknown send and releases the target's question capacity.
+var ErrRelayNotSent = errors.New("relay question was not sent")
+
+// RelayNotSentError identifies the durable user control that blocked a
+// question at the transport boundary. It is returned only by adapters whose
+// precondition check runs before the native send.
+type RelayNotSentError struct {
+	Control string
+	Cause   error
+}
+
+func (e *RelayNotSentError) Error() string {
+	if e.Control != "" {
+		return "relay question was not sent before " + e.Control
+	}
+	if e.Cause != nil {
+		return "relay question was not sent: " + e.Cause.Error()
+	}
+	return ErrRelayNotSent.Error()
+}
+
+// Is reports whether target is the ErrRelayNotSent sentinel.
+func (e *RelayNotSentError) Is(target error) bool { return target == ErrRelayNotSent }
+
+func (e *RelayNotSentError) Unwrap() error { return e.Cause }
+
+// StoppedBeforeDispatch lets collaboration mark an explicit user stop or
+// early answer as stopped without coupling the scheduler to relay internals.
+func (e *RelayNotSentError) StoppedBeforeDispatch() bool {
+	return e.Control == "stop" || e.Control == "answer" || errors.Is(e.Cause, context.Canceled)
+}
+
+func relayStoppedBeforeDispatch(err error) bool {
+	var notSent *RelayNotSentError
+	return errors.As(err, &notSent) && notSent.StoppedBeforeDispatch()
+}
+
+// NewRelayNotSent builds the typed pre-send outcome for an explicit stop or
+// early-answer control. Unknown control names fail closed.
+func NewRelayNotSent(control string) error {
+	if control != "answer" && control != "stop" {
+		return ErrRelayDenied
+	}
+	if control == "stop" {
+		return &RelayNotSentError{Control: control, Cause: context.Canceled}
+	}
+	return &RelayNotSentError{Control: control}
+}
+
+// NewRelayNotSentCause wraps an error observed before the native send started.
+// The original cause remains inspectable through errors.Is and errors.As.
+func NewRelayNotSentCause(cause error) error {
+	if cause == nil {
+		return nil
+	}
+	var typed *RelayNotSentError
+	if errors.As(cause, &typed) || errors.Is(cause, ErrRelayNotSent) {
+		return cause
+	}
+	return &RelayNotSentError{Cause: cause}
+}
+
 var relayContacts = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://[^\s，。；]+|[\w.+-]+@[\w.-]+|@[^\s，。；]+|(?:\d[ -]?){7,}\d|(?:bearer\s+|bf_)[\w./+=-]+)`)
 
 // Supplement the shared credential patterns with contacts, mentions and links.
@@ -106,6 +170,9 @@ func singleRelayKey(direction string, tenant uint64, o RelayOrigin, original str
 
 func (s *RelayStore) singleInput(ctx context.Context, adapter SingleRelayAdapter, tenant uint64, o RelayOrigin, original string) (RelayDecision, string, error) {
 	in, err := adapter.LoadRelayInput(ctx, tenant, o, original)
+	if errors.Is(err, ErrRelayNotSent) {
+		return RelayDecision{}, "", err
+	}
 	if err != nil || in.Origin != o {
 		return RelayDecision{}, "", ErrRelayDenied
 	}
@@ -132,10 +199,16 @@ func (s *RelayStore) singleInput(ctx context.Context, adapter SingleRelayAdapter
 // and local-first checks remain with the caller. No external request is
 // attempted for a replay, even if the route has changed since first use.
 func (s *RelayStore) StartSingleRelay(ctx context.Context, tenant uint64, o RelayOrigin, original string, deadline time.Time) (SingleRelayStep, error) {
-	return s.startSingleRelay(ctx, tenant, o, original, deadline, nil, false)
+	return s.startSingleRelay(ctx, tenant, o, original, deadline, 0, nil, false)
 }
 
-func (s *RelayStore) startSingleRelay(ctx context.Context, tenant uint64, o RelayOrigin, original string, deadline time.Time, pinned *RelayTarget, additional bool) (SingleRelayStep, error) {
+// StartSingleRelayWithWait starts the request wait only after the trusted send
+// confirmation. hardDeadline zero does not invent a root or batch deadline.
+func (s *RelayStore) StartSingleRelayWithWait(ctx context.Context, tenant uint64, o RelayOrigin, original string, hardDeadline time.Time, wait time.Duration) (SingleRelayStep, error) {
+	return s.startSingleRelay(ctx, tenant, o, original, hardDeadline, wait, nil, false)
+}
+
+func (s *RelayStore) startSingleRelay(ctx context.Context, tenant uint64, o RelayOrigin, original string, deadline time.Time, wait time.Duration, pinned *RelayTarget, additional bool) (SingleRelayStep, error) {
 	adapter, ok := s.auth.(SingleRelayAdapter)
 	if !ok || !validID(original) || tenant == 0 {
 		return SingleRelayStep{}, ErrRelayDenied
@@ -170,7 +243,7 @@ func (s *RelayStore) startSingleRelay(ctx context.Context, tenant uint64, o Rela
 		adapter.CheckRelayText(ctx, target, o, original, "question", text) != nil {
 		return SingleRelayStep{}, ErrRelayDenied
 	}
-	turn, subarea, err := s.OpenRelayTurn(ctx, tenant, target.ID, target.Revision, o, original, deadline)
+	turn, subarea, err := s.openRelayTurn(ctx, tenant, target.ID, target.Revision, o, original, deadline, wait)
 	if err != nil {
 		return SingleRelayStep{}, err
 	}
@@ -202,6 +275,9 @@ func (s *RelayStore) resumeSingleRelay(ctx context.Context, tenant uint64, o Rel
 	if member != nil && (!member.matches(turn, thread) || turn.State == "pending") {
 		return step, ErrRelayDenied
 	}
+	if turn.WaitSeconds > 0 && turn.ConfirmedAt <= 0 && turn.State == "ready" {
+		return step, ErrRelayDenied
+	}
 	switch turn.State {
 	case "cancelled", "delivered", "unknown":
 		if err := s.authorize(ctx, thread); err != nil {
@@ -218,13 +294,23 @@ func (s *RelayStore) resumeSingleRelay(ctx context.Context, tenant uint64, o Rel
 	default:
 		return step, ErrRelayDenied
 	}
-	deadline := time.Unix(turn.Deadline, 0)
-	if !time.Now().Before(deadline) {
+	deadline := turn.DeadlineTime()
+	if (turn.State == "pending" || turn.State == "asking" || turn.State == "waiting") &&
+		!deadline.IsZero() && !time.Now().Before(deadline) {
 		step.Status = "timeout"
 		return step, s.Advance(ctx, tenant, o, id, "cancelled", "", 0)
 	}
+	if turn.State == "ready" {
+		// Preserve a reply committed before the external request deadline.
+		deadline = time.Time{}
+	}
 	parent := ctx
-	ctx, cancel := context.WithDeadline(ctx, deadline)
+	var cancel context.CancelFunc
+	if deadline.IsZero() {
+		ctx, cancel = context.WithCancel(ctx)
+	} else {
+		ctx, cancel = context.WithDeadline(ctx, deadline)
+	}
 	defer cancel()
 	target, err := s.Target(ctx, tenant, thread.TargetID)
 	if err != nil {
@@ -292,7 +378,9 @@ func (s *RelayStore) resumeSingleRelay(ctx context.Context, tenant uint64, o Rel
 	// require an early delivery claim.
 	owner, liveLead := adapter.(interface{ LeadBatchReviewer() RelayAnswerReviewer })
 	root, bounded := parent.Deadline()
-	sealed := liveLead && owner.LeadBatchReviewer() != nil && bounded && root.Unix() > turn.Deadline
+	requestDeadline := turn.DeadlineTime()
+	sealed := liveLead && owner.LeadBatchReviewer() != nil && bounded &&
+		(requestDeadline.IsZero() || root.Unix() > requestDeadline.Unix())
 	attempted := false
 	if sealed {
 		if err = s.Advance(ctx, tenant, o, id, "delivering", "", 0); err != nil {
@@ -354,6 +442,15 @@ func (s *RelayStore) askSingleRelay(ctx context.Context, adapter SingleRelayAdap
 func (s *RelayStore) singleReceipt(ctx context.Context, tenant uint64, o RelayOrigin, id, next, ack string, sendErr error) (SingleRelayStep, error) {
 	record, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer stop()
+	var notSent *RelayNotSentError
+	if errors.As(sendErr, &notSent) || errors.Is(sendErr, ErrRelayNotSent) {
+		step := SingleRelayStep{TurnID: id, Status: "cancelled"}
+		if err := s.advanceRelay(record, tenant, o, id, "cancelled", "", 0, "", true); err != nil {
+			step.Status = "unknown"
+			return step, err
+		}
+		return step, sendErr
+	}
 	if sendErr != nil || !validID(ack) {
 		next, ack = "unknown", ""
 	}

@@ -52,7 +52,8 @@ func (a *Adapter) ControlProductWait(ctx context.Context, msg *im.IncomingMessag
 		return stale()
 	}
 	window, ok := readRelayWindow(source.Extra[relayWindowKey])
-	if !ok || row.State != "processing" || window.Owner != owner || window.Closed || !time.Now().Before(window.CollectBy) {
+	if !ok || row.State != "processing" || window.Owner != owner || window.Closed ||
+		(!window.PerRequest && !time.Now().Before(window.CollectBy)) {
 		return stale()
 	}
 	plan, err := a.relayPlan(ctx, original)
@@ -83,7 +84,7 @@ func (a *Adapter) ControlProductWait(ctx context.Context, msg *im.IncomingMessag
 		// A replayed button/command cannot become valid simply by sitting
 		// in an inbox until the choices would have appeared.
 		if !current.Started.Equal(window.Started) || !current.CollectBy.Equal(window.CollectBy) ||
-			!time.Now().Before(current.CollectBy) || !current.choose(cmd.CreatedAt, action) {
+			(!current.PerRequest && !time.Now().Before(current.CollectBy)) || !current.choose(cmd.CreatedAt, action) {
 			return oi.ErrRelayDenied
 		}
 		return nil

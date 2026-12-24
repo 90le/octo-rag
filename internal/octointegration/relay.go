@@ -67,15 +67,62 @@ type RelayTurn struct {
 	RequestKey string
 	OriginalID string
 	Deadline   int64
-	CursorSeq  uint32
-	State      string
-	QuestionID string
-	AnswerRef  string
-	ReceiptID  string
+	// WaitSeconds is fixed when a new turn is admitted. Zero is the legacy
+	// absolute-deadline behavior and is never rewritten for an existing row.
+	WaitSeconds int64
+	// ConfirmedAt is written once from the trusted send-success boundary. A
+	// retry, recovery, takeover or duplicate receipt must not refresh it.
+	ConfirmedAt int64
+	CursorSeq   uint32
+	State       string
+	QuestionID  string
+	AnswerRef   string
+	ReceiptID   string
 }
 
 // TableName maps the turn to the versioned relay schema.
 func (RelayTurn) TableName() string { return "octo_relay_turns" }
+
+// DeadlineTime is the effective hard boundary for this logical request.
+// Legacy rows have WaitSeconds=0 and retain their persisted absolute deadline.
+// New rows wait only after a trusted confirmation; a waiting/ready row with a
+// missing confirmation fails closed instead of starting a fresh clock.
+func (r RelayTurn) DeadlineTime() time.Time {
+	var hard time.Time
+	if r.Deadline > 0 {
+		hard = time.Unix(r.Deadline, 0).UTC()
+	}
+	if r.WaitSeconds <= 0 {
+		return hard
+	}
+	if r.ConfirmedAt <= 0 {
+		if r.State == "waiting" || r.State == "ready" {
+			return time.Unix(1, 0)
+		}
+		return hard
+	}
+	wait := time.Unix(r.ConfirmedAt+r.WaitSeconds, 0).UTC()
+	if hard.IsZero() || wait.Before(hard) {
+		return wait
+	}
+	return hard
+}
+
+// WaitDeadline exposes only the per-request confirmation window for progress
+// and diagnostics. It is zero when the send has not been confirmed.
+func (r RelayTurn) WaitDeadline() time.Time {
+	if r.WaitSeconds <= 0 || r.ConfirmedAt <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(r.ConfirmedAt+r.WaitSeconds, 0).UTC()
+}
+
+// Expired reports whether a turn has reached its effective durable boundary.
+// It is safe for channel projections and recovery checks to call directly.
+func (r RelayTurn) Expired(now time.Time) bool {
+	deadline := r.DeadlineTime()
+	return !deadline.IsZero() && !now.Before(deadline)
+}
 
 // RelayAuthority is implemented by a trusted adapter, never a model tool.
 // A nil origin is used only for enabling the dedicated target. For a turn
@@ -262,9 +309,28 @@ func (s *RelayStore) withTarget(ctx context.Context, thread relayThread, fn func
 func (s *RelayStore) BeginTurn(ctx context.Context, tenant uint64, targetID string, revision int64, origin RelayOrigin,
 	subarea, original string, deadline time.Time,
 ) (RelayTurn, error) {
+	return s.beginTurn(ctx, tenant, targetID, revision, origin, subarea, original, deadline, 0)
+}
+
+// BeginTurnWithWait stores a per-request wait window. The wait does not start
+// until Advance records the first trusted question confirmation.
+func (s *RelayStore) BeginTurnWithWait(ctx context.Context, tenant uint64, targetID string, revision int64, origin RelayOrigin,
+	subarea, original string, hardDeadline time.Time, wait time.Duration,
+) (RelayTurn, error) {
+	return s.beginTurn(ctx, tenant, targetID, revision, origin, subarea, original, hardDeadline, wait)
+}
+
+func (s *RelayStore) beginTurn(ctx context.Context, tenant uint64, targetID string, revision int64, origin RelayOrigin,
+	subarea, original string, deadline time.Time, wait time.Duration,
+) (RelayTurn, error) {
 	if !validID(origin.ChannelID) || !validID(origin.ScopeID) || !validID(origin.SessionID) || !validID(origin.UserID) ||
-		origin.Generation < 1 || !relayEndpointID(subarea) || !validID(original) || deadline.Unix() <= time.Now().Unix() {
+		origin.Generation < 1 || !relayEndpointID(subarea) || !validID(original) ||
+		(!deadline.IsZero() && deadline.Unix() <= time.Now().Unix()) {
 		return RelayTurn{}, ErrInvalid
+	}
+	waitSeconds, err := relayWaitSeconds(wait)
+	if err != nil {
+		return RelayTurn{}, err
 	}
 	t, err := s.Target(ctx, tenant, targetID)
 	if err != nil {
@@ -275,7 +341,8 @@ func (s *RelayStore) BeginTurn(ctx context.Context, tenant uint64, targetID stri
 		RelayOrigin: origin, GroupID: t.GroupID, SubareaID: subarea,
 	}
 	turn := RelayTurn{
-		TenantID: tenant, ID: uuid.NewString(), OriginalID: original, Deadline: deadline.Unix(), State: "pending",
+		TenantID: tenant, ID: uuid.NewString(), OriginalID: original, Deadline: unixOrZero(deadline),
+		WaitSeconds: waitSeconds, State: "pending",
 		RequestKey: relayDigest(targetID, origin.ChannelID, origin.ScopeID, origin.UserID, original),
 	}
 	err = s.withTarget(ctx, thread, func(tx *gorm.DB) error {
@@ -298,6 +365,23 @@ func (s *RelayStore) BeginTurn(ctx context.Context, tenant uint64, targetID stri
 	return turn, nil
 }
 
+func unixOrZero(at time.Time) int64 {
+	if at.IsZero() {
+		return 0
+	}
+	return at.Unix()
+}
+
+func relayWaitSeconds(wait time.Duration) (int64, error) {
+	if wait == 0 {
+		return 0, nil
+	}
+	if wait < time.Second || wait%time.Second != 0 || wait > 24*time.Hour {
+		return 0, ErrInvalid
+	}
+	return int64(wait / time.Second), nil
+}
+
 // Turn loads only the caller's exact scope and generation. No answer body or
 // connection secret is kept here.
 func (s *RelayStore) Turn(ctx context.Context, tenant uint64, origin RelayOrigin, id string) (RelayTurn, error) {
@@ -309,6 +393,17 @@ func (s *RelayStore) Turn(ctx context.Context, tenant uint64, origin RelayOrigin
 		return RelayTurn{}, err
 	}
 	return row, nil
+}
+
+// LookupTiming reads the durable per-request confirmation deadline without
+// performing another external authorization round trip. Callers use it only
+// after a trusted send operation already returned that exact turn ID.
+func (s *RelayStore) LookupTiming(ctx context.Context, tenant uint64, origin RelayOrigin, id string) (time.Time, error) {
+	row, _, err := s.lookup(ctx, tenant, origin, id)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return row.DeadlineTime(), nil
 }
 
 func (s *RelayStore) lookup(ctx context.Context, tenant uint64, origin RelayOrigin, id string) (RelayTurn, relayThread, error) {
@@ -331,10 +426,10 @@ func (s *RelayStore) lookup(ctx context.Context, tenant uint64, origin RelayOrig
 // Unknown outcomes block reuse. Cancelling an unacknowledged send is not proof
 // that it did not occur. There is no transition out of unknown or delivered.
 func (s *RelayStore) Advance(ctx context.Context, tenant uint64, origin RelayOrigin, id, next, ref string, seq uint32) error {
-	return s.advanceRelay(ctx, tenant, origin, id, next, ref, seq, "")
+	return s.advanceRelay(ctx, tenant, origin, id, next, ref, seq, "", false)
 }
 
-func (s *RelayStore) advanceRelay(ctx context.Context, tenant uint64, origin RelayOrigin, id, next, ref string, seq uint32, event string) error {
+func (s *RelayStore) advanceRelay(ctx context.Context, tenant uint64, origin RelayOrigin, id, next, ref string, seq uint32, event string, provenNotSent bool) error {
 	row, thread, err := s.lookup(ctx, tenant, origin, id)
 	if err != nil {
 		return err
@@ -344,6 +439,23 @@ func (s *RelayStore) advanceRelay(ctx context.Context, tenant uint64, origin Rel
 	case row.State == "pending" && next == "asking":
 	case row.State == "asking" && next == "waiting" && validID(ref):
 		updates["question_id"] = ref
+		if row.WaitSeconds > 0 && row.ConfirmedAt == 0 {
+			confirmedAt, legacy, err := s.confirmedSendTime(ctx, thread, ref, row.WaitSeconds)
+			if err != nil {
+				return err
+			}
+			if legacy {
+				// A receipt created by an older build has no trusted timestamp.
+				// Preserve its original absolute deadline instead of restarting
+				// the wait from the upgrade or recovery time.
+				if row.Deadline == 0 {
+					return ErrRelayDenied
+				}
+				updates["wait_seconds"] = int64(0)
+			} else if confirmedAt > 0 {
+				updates["confirmed_at"] = confirmedAt
+			}
+		}
 	case row.State == "waiting" && next == "waiting" && seq > row.CursorSeq:
 		updates["cursor_seq"] = seq
 	case row.State == "waiting" && next == "ready" && validID(ref) && seq >= row.CursorSeq:
@@ -353,6 +465,7 @@ func (s *RelayStore) advanceRelay(ctx context.Context, tenant uint64, origin Rel
 	case row.State == "delivering" && next == "delivered" && validID(ref):
 		updates["receipt_id"] = ref
 	case (row.State == "asking" || row.State == "delivering") && next == "unknown":
+	case (row.State == "asking" || row.State == "delivering") && next == "cancelled" && provenNotSent:
 	case (row.State == "pending" || row.State == "ready" || row.State == "waiting") && next == "cancelled":
 	default:
 		return ErrRelayDenied
@@ -387,10 +500,48 @@ func (s *RelayStore) advanceRelay(ctx context.Context, tenant uint64, origin Rel
 	if next == "unknown" || next == "cancelled" || next == "delivered" || row.State == "asking" {
 		return s.db.WithContext(ctx).Transaction(apply)
 	}
+	deliveryTransition := row.State == "ready" && next == "delivering"
+	if effective := row.DeadlineTime(); !deliveryTransition && !effective.IsZero() && !time.Now().Before(effective) {
+		return ErrRelayDenied
+	}
 	return s.withTarget(ctx, thread, func(tx *gorm.DB) error {
-		if row.Deadline <= time.Now().Unix() {
+		if !deliveryTransition && row.Expired(time.Now()) {
 			return ErrRelayDenied
 		}
 		return apply(tx)
 	})
+}
+
+// RelayConfirmationClock is implemented by the native transport that persists
+// the receipt when the platform confirms a send. The zero time means an older
+// claim has a receipt but no recorded confirmation timestamp.
+type RelayConfirmationClock interface {
+	RelayConfirmationTime(context.Context, RelayTarget, string) (time.Time, bool, error)
+}
+
+func (s *RelayStore) confirmedSendTime(ctx context.Context, thread relayThread, questionID string, waitSeconds int64) (int64, bool, error) {
+	if waitSeconds <= 0 {
+		return 0, false, nil
+	}
+	clock, ok := s.auth.(RelayConfirmationClock)
+	if !ok {
+		// In-memory and test transports have no separate receipt ledger. The
+		// first successful receipt transition is their confirmation boundary.
+		return time.Now().Unix(), false, nil
+	}
+	target, err := s.Target(ctx, thread.TenantID, thread.TargetID)
+	if err != nil {
+		return 0, false, err
+	}
+	at, known, err := clock.RelayConfirmationTime(ctx, target, questionID)
+	if err != nil {
+		return 0, false, err
+	}
+	if !known {
+		return time.Now().Unix(), false, nil
+	}
+	if at.IsZero() {
+		return 0, true, nil
+	}
+	return at.Unix(), false, nil
 }

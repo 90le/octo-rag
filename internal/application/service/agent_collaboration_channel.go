@@ -273,9 +273,7 @@ func (s *AgentCollaboration) attachChannel(
 		b.End(false)
 		return true, collaboration.ErrConflict
 	}
-	stop := context.AfterFunc(ctx, func() { _ = s.releaseChannel(t, true, ctx.Err()) })
 	b.OnEnd = func() {
-		stop()
 		_ = s.releaseChannel(t, false, nil)
 	}
 	if b.Recovered {

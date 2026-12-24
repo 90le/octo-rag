@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -28,6 +29,7 @@ type singleTransport struct {
 	deliveries []singleDelivery
 	reject     string
 	lose       string
+	notSent    error
 }
 
 func (f *singleTransport) AllowedRelayTargets(ctx context.Context, tenant uint64, o RelayOrigin, agent string) (string, []string, error) {
@@ -52,6 +54,9 @@ func (f *singleTransport) CheckRelayText(_ context.Context, _ RelayTarget, _ Rel
 func (f *singleTransport) AskRelayProduct(_ context.Context, t RelayTarget, child, key, text string) (string, error) {
 	if t.BotUID != "expert" || key == "" || f.status[child].GroupID != t.GroupID {
 		return "", ErrRelayDenied
+	}
+	if f.notSent != nil {
+		return "", f.notSent
 	}
 	f.questions = append(f.questions, text)
 	f.children = append(f.children, child)
@@ -240,6 +245,95 @@ func TestSingleRelayBeforeAnySend(t *testing.T) {
 	require.Empty(t, f.byKey)
 	require.Empty(t, f.questions)
 	require.Empty(t, f.deliveries)
+}
+
+func TestSingleRelayPreSendControlCancelsWithoutUnknownOrCapacity(t *testing.T) {
+	for _, choice := range []string{"answer", "stop"} {
+		t.Run(choice, func(t *testing.T) {
+			s, f, o := singleFixture(t)
+			ctx := t.Context()
+			f.notSent = NewRelayNotSent(choice)
+			targetID := f.grant.ids[0]
+			for i := int64(0); i < relayQuestionLimit; i++ {
+				original := "not-sent-" + strconv.FormatInt(i, 10)
+				f.inputs[original] = f.inputs["original"]
+				step, err := s.StartSingleRelayWithWait(ctx, 1, o, original, time.Time{}, time.Minute)
+				require.ErrorIs(t, err, ErrRelayNotSent)
+				var notSent *RelayNotSentError
+				require.ErrorAs(t, err, &notSent)
+				require.Equal(t, choice, notSent.Control)
+				require.Equal(t, "cancelled", step.Status)
+				row, err := s.Turn(ctx, 1, o, step.TurnID)
+				require.NoError(t, err)
+				require.Equal(t, "cancelled", row.State)
+				require.Empty(t, row.QuestionID)
+				require.Zero(t, row.ConfirmedAt)
+				resumed, err := s.ResumeSingleRelay(ctx, 1, o, step.TurnID)
+				require.NoError(t, err)
+				require.Equal(t, "cancelled", resumed.Status)
+			}
+			require.Empty(t, f.questions, "pre-send control must not invoke native transport")
+			ops, err := s.operations(ctx, 1, targetID)
+			require.NoError(t, err)
+			require.Zero(t, ops.Active, "cancelled pre-send turns release capacity")
+			require.Zero(t, ops.Unknown)
+			require.EqualValues(t, relayQuestionLimit, ops.Cancelled)
+			var audits int64
+			require.NoError(t, s.db.Model(&types.AuditLog{}).
+				Where("scope_type=? AND action=?", "octo_relay", "octo.relay.cancelled").Count(&audits).Error)
+			require.EqualValues(t, relayQuestionLimit, audits)
+
+			f.notSent = nil
+			f.inputs["after-release"] = f.inputs["original"]
+			next, err := s.StartSingleRelayWithWait(ctx, 1, o, "after-release", time.Time{}, time.Minute)
+			require.NoError(t, err)
+			require.Equal(t, "waiting", next.Status)
+			require.Len(t, f.questions, 1)
+		})
+	}
+}
+
+func TestSingleRelayPreSendContextProofCancelsInsteadOfUnknown(t *testing.T) {
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		t.Run(cause.Error(), func(t *testing.T) {
+			s, f, o := singleFixture(t)
+			f.notSent = NewRelayNotSentCause(cause)
+			step, err := s.StartSingleRelayWithWait(t.Context(), 1, o, "original", time.Time{}, time.Minute)
+			require.ErrorIs(t, err, ErrRelayNotSent)
+			require.ErrorIs(t, err, cause)
+			var notSent *RelayNotSentError
+			require.ErrorAs(t, err, &notSent)
+			require.Equal(t, "cancelled", step.Status)
+			row, lookupErr := s.Turn(t.Context(), 1, o, step.TurnID)
+			require.NoError(t, lookupErr)
+			require.Equal(t, "cancelled", row.State)
+			require.Empty(t, row.QuestionID)
+			ops, opsErr := s.operations(t.Context(), 1, f.grant.ids[0])
+			require.NoError(t, opsErr)
+			require.Zero(t, ops.Active)
+			require.Zero(t, ops.Unknown)
+			require.EqualValues(t, 1, ops.Cancelled)
+			require.Empty(t, f.questions)
+			var audits int64
+			require.NoError(t, s.db.Model(&types.AuditLog{}).
+				Where("scope_type=? AND action=?", "octo_relay", "octo.relay.cancelled").Count(&audits).Error)
+			require.EqualValues(t, 1, audits)
+		})
+	}
+}
+
+func TestAskingCannotBeCancelledWithoutNotSentProof(t *testing.T) {
+	s, f, o := singleFixture(t)
+	ctx := t.Context()
+	target, err := s.Target(ctx, 1, f.grant.ids[0])
+	require.NoError(t, err)
+	turn, _, err := s.OpenRelayTurnWithWait(ctx, 1, target.ID, target.Revision, o, "proof-required", time.Time{}, time.Minute)
+	require.NoError(t, err)
+	require.NoError(t, s.Advance(ctx, 1, o, turn.ID, "asking", "", 0))
+	require.ErrorIs(t, s.Advance(ctx, 1, o, turn.ID, "cancelled", "", 0), ErrRelayDenied)
+	row, err := s.Turn(ctx, 1, o, turn.ID)
+	require.NoError(t, err)
+	require.Equal(t, "asking", row.State)
 }
 
 func TestSingleRelayStopsBeforeDelivery(t *testing.T) {

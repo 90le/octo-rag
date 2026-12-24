@@ -361,6 +361,51 @@ func (r *Runtime) Cancel(ctx context.Context, s Scope) error {
 	return r.cancelMessage(ctx, s, "", nil, "interrupted")
 }
 
+// DrainLocal finishes cancellation for a channel-owned group whose executors
+// did not acknowledge the stop within the caller's grace period. A live lease
+// is retained as a drain window for late provider accounting, while all
+// remaining local work is fenced as cancelled and can never publish results.
+func (r *Runtime) DrainLocal(ctx context.Context, s Scope) error {
+	now := time.Now()
+	return r.Store.Change(ctx, s, func(g *Group) error {
+		if !r.IsLocal(g) {
+			return ErrScope
+		}
+		switch g.Status {
+		case "completed":
+			return ErrClosed
+		case "active":
+			return ErrConflict
+		case "cancelled":
+			return nil
+		}
+		for _, m := range g.Members {
+			v := current(m)
+			if v == nil || v.State != "running" {
+				continue
+			}
+			if v.Owner != "" && now.Before(v.Lease) {
+				v.DrainingOwner = v.Owner
+			}
+			v.Owner = ""
+			v.CancelRequested = true
+			v.PendingRemote = nil
+			v.PromptID = ""
+			v.Prompt = nil
+			v.State = "cancelled"
+			v.Failure = ""
+			v.Result = Result{
+				Usage: v.Result.Usage, ModelID: v.Result.ModelID,
+				ConsumedSequence: v.Result.ConsumedSequence, MessageID: v.Result.MessageID,
+			}
+			m.closeLogicalClock("cancelled", now)
+			publish(g, m, v)
+		}
+		settle(g)
+		return nil
+	})
+}
+
 // CancelMessage ignores a stale stop for the previous parent turn after takeover.
 func (r *Runtime) CancelMessage(ctx context.Context, s Scope, messageID string) error {
 	return r.cancelMessage(ctx, s, messageID, nil, "interrupted")
@@ -1090,24 +1135,32 @@ func (r *Runtime) commitResult(ctx context.Context, w Work, result Result, err e
 		v.Result = result
 		v.Result.Error = truncate(v.Result.Error, 1000)
 		v.State = "succeeded"
-		if result.Truncated {
-			v.State = "failed"
-			v.Result.Error = "Child answer reached its output limit; " +
-				"the attached answer is partial, not a complete deliverable."
-		}
-		if err != nil {
-			v.State = "failed"
-			v.Failure = issueCode(err)
-			v.Result.Error = truncate(err.Error(), 1000)
-			if errors.Is(err, ErrModelBudget) {
-				v.Result.Error = ErrModelBudget.Error()
+		if errors.Is(err, ErrStoppedBeforeDispatch) {
+			v.State = "cancelled"
+			v.Result.Error = ""
+		} else {
+			if result.Truncated {
+				v.State = "failed"
+				v.Result.Error = "Child answer reached its output limit; " +
+					"the attached answer is partial, not a complete deliverable."
+			}
+			if err != nil {
+				v.State = "failed"
+				if errors.Is(err, errRemoteDeadline) {
+					v.State = "timed_out"
+				}
+				v.Failure = issueCode(err)
+				v.Result.Error = truncate(err.Error(), 1000)
+				if errors.Is(err, ErrModelBudget) {
+					v.Result.Error = ErrModelBudget.Error()
+				}
 			}
 		}
 		if errors.Is(err, types.ErrAgentNoProgress) {
 			v.State = "needs_attention"
 			v.Result.Answer, v.Result.Evidence, v.Result.Artifacts = "", "", nil
 		}
-		v.RetrySafe = v.State == "failed" && retrySafe
+		v.RetrySafe = (v.State == "failed" || v.State == "timed_out") && retrySafe
 		if v.CancelRequested || g.Status != "active" {
 			v.State = "interrupted"
 			v.Failure = ""
@@ -1133,7 +1186,7 @@ func (r *Runtime) commitResult(ctx context.Context, w Work, result Result, err e
 				followups = append(followups, mail.Content)
 			}
 		}
-		if len(followups) > 0 && v.State != "needs_attention" && g.Status == "active" && !v.CancelRequested && (g.RootBudget != nil || len(m.Runs) < 8) {
+		if len(followups) > 0 && v.State != "needs_attention" && v.State != "cancelled" && g.Status == "active" && !v.CancelRequested && (g.RootBudget != nil || len(m.Runs) < 8) {
 			nextRun := &Run{ID: uuid.NewString(), State: "queued", Query: strings.Join(followups, "\n\n"), InputRuns: v.InputRuns}
 			m.Runs = append(m.Runs, nextRun)
 			m.inheritClock(nextRun)
