@@ -50,9 +50,9 @@ func TestIMProjectBackendRejectsUnsafeInputBeforeExecution(t *testing.T) {
 	), ErrIMProjectInvalid)
 	require.ErrorIs(t, f.mgr.RestoreIMProjectFile(
 		ctx, sid, id, "deck.txt", strings.Repeat("a", 64), IMMaxProjectFileBytes+1, strings.NewReader("x"),
-	), ErrIMProjectInvalid)
+	), ErrIMProjectCapacity)
 	_, err = f.mgr.ReadIMProjectFile(ctx, sid, id, "deck.txt", strings.Repeat("a", 64), 2, 1)
-	require.ErrorIs(t, err, ErrIMProjectInvalid)
+	require.ErrorIs(t, err, ErrIMProjectCapacity)
 	require.Empty(t, f.engine.executed)
 }
 

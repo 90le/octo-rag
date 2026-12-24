@@ -157,10 +157,11 @@ func (m *SessionBoundManager) RestoreIMProjectFile(
 		return err
 	}
 	clean, err := workspace.CleanProjectRelativePathIn(RemoteWorkspaceLayout(), relativePath)
-	if err != nil || clean != relativePath || !validIMSkillHex(digest, 64) ||
-		size < 0 || size > IMMaxProjectFileBytes || strings.Count(clean, "/") > IMMaxProjectDepth ||
-		(size > 0 && input == nil) {
+	if err != nil || clean != relativePath || !validIMSkillHex(digest, 64) || size < 0 || (size > 0 && input == nil) {
 		return ErrIMProjectInvalid
+	}
+	if size > IMMaxProjectFileBytes || strings.Count(clean, "/") > IMMaxProjectDepth {
+		return ErrIMProjectCapacity
 	}
 	if input == nil {
 		input = strings.NewReader("")
@@ -231,10 +232,12 @@ func (m *SessionBoundManager) ReadIMProjectFile(
 		return nil, err
 	}
 	clean, err := workspace.CleanProjectRelativePathIn(RemoteWorkspaceLayout(), relativePath)
-	if err != nil || clean != relativePath || !validIMSkillHex(digest, 64) ||
-		size < 0 || size > IMMaxProjectFileBytes || maxBytes <= 0 || maxBytes > IMMaxProjectFileBytes ||
-		size > maxBytes || strings.Count(clean, "/") > IMMaxProjectDepth {
+	if err != nil || clean != relativePath || !validIMSkillHex(digest, 64) || size < 0 || maxBytes <= 0 {
 		return nil, ErrIMProjectInvalid
+	}
+	if size > IMMaxProjectFileBytes || maxBytes > IMMaxProjectFileBytes || size > maxBytes ||
+		strings.Count(clean, "/") > IMMaxProjectDepth {
+		return nil, ErrIMProjectCapacity
 	}
 	ctx, err = WithIMDockerOutputLimit(ctx, maxBytes+1)
 	if err != nil {

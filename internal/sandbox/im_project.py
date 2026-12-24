@@ -242,8 +242,10 @@ def drain_stdin(limit):
 
 
 def restore(root, rel, expected, size, max_entries, max_depth, max_path, max_file, max_total):
-    if size < 0 or size > max_file or len(expected) != 64 or expected.lower() != expected:
+    if size < 0 or len(expected) != 64 or expected.lower() != expected:
         raise ValueError("invalid restore request")
+    if size > max_file:
+        raise CapacityError("project file limit")
     try:
         bytes.fromhex(expected)
     except ValueError:
@@ -323,8 +325,10 @@ def restore(root, rel, expected, size, max_entries, max_depth, max_path, max_fil
 
 
 def read(root, rel, expected, size, max_path, max_file):
-    if size < 0 or size > max_file or len(expected) != 64 or expected.lower() != expected:
+    if size < 0 or len(expected) != 64 or expected.lower() != expected:
         raise ValueError("invalid read request")
+    if size > max_file:
+        raise CapacityError("project file limit")
     try:
         bytes.fromhex(expected)
     except ValueError:
