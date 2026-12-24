@@ -19,12 +19,14 @@ import (
 	modelruntime "github.com/Tencent/WeKnora/internal/models/runtime"
 
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
 
 // A coordinator is a role for this parent turn. It has no delivery handle,
 // anonymous worker, arbitrary tool, memory, inherited history or sandbox.
 // Waiting uses the parent lease, never a worker slot.
 type teamCoordinator struct {
+	evidence          *agentHistoryEvidence
 	mu                sync.Mutex
 	observed          map[string]string
 	seenRuns          map[string]string
@@ -112,6 +114,14 @@ func (s *AgentCollaboration) coordinateChannelTeam(ctx context.Context, turn *ch
 	session, ok := s.sessions.(*sessionService)
 	if !ok || session.modelService == nil || modelID == "" {
 		return collaboration.ErrScope
+	}
+	var wikiPages interfaces.WikiPageService
+	if agentSvc, ok := session.agentService.(*agentService); ok {
+		wikiPages = agentSvc.wikiPageService
+	}
+	c.evidence = &agentHistoryEvidence{
+		documents: session.knowledgeService, chunks: session.chunkService,
+		wikiPages: wikiPages, targets: cfg.SearchTargets,
 	}
 	info, err := collaborationModelForRun(ctx, modelID, session.modelService)
 	if err != nil {
@@ -300,6 +310,9 @@ func (c *teamCoordinator) run(ctx context.Context, model chat.Chat, planner *typ
 		return collaboration.ErrCoordinatorModel
 	}
 	engine.SetContextGuard(c.check)
+	if c.evidence != nil {
+		engine.SetSharedEvidenceGuard(c.parent, c.evidence.currentShared)
+	}
 	engine.SetModelBudget(c.parent.ModelBudget, false)
 	engine.SetTeamFallbacks(alternatives)
 	request, _ := json.Marshal(map[string]any{
@@ -356,6 +369,15 @@ func (c *teamCoordinator) run(ctx context.Context, model chat.Chat, planner *typ
 	}
 	if err := c.check(ctx); err != nil {
 		return err
+	}
+	if c.evidence != nil && len(g.SharedEvidence) > 0 {
+		refs := make([]collaboration.EvidenceVersion, 0, len(g.SharedEvidence))
+		for _, r := range g.SharedEvidence {
+			refs = append(refs, r)
+		}
+		if !c.evidence.currentShared(ctx, refs) {
+			return collaboration.ErrScope
+		}
 	}
 	return c.parent.ReturnFixedTeam(ctx, d, g.NextSequence, conclusion)
 }

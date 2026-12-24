@@ -10,6 +10,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/agent/relayplanner"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
+	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/models/chat"
 
 	"github.com/Tencent/WeKnora/internal/types"
@@ -366,7 +367,8 @@ func (t *productRelayTurn) reply(ctx context.Context, text string) error {
 	t.claimed = true
 	refs := t.localRefs
 	t.mu.Unlock()
-	if strings.TrimSpace(text) == "" || strings.TrimSpace(text) == "NO_REPLY" || t.recheck(ctx) != nil {
+	if strings.TrimSpace(text) == "" || strings.TrimSpace(text) == "NO_REPLY" ||
+		t.recheck(ctx) != nil || event.CheckCompletionEvidence(ctx) != nil {
 		return ErrScopeDenied
 	}
 	if t.lead != nil && t.lead.reviewed && (t.lead.approved == "" || text != t.lead.approved) {
@@ -391,7 +393,7 @@ func (t *productRelayTurn) reply(ctx context.Context, text string) error {
 		return ErrScopeDenied
 	}
 	msg := cloneOctoIncoming(&t.binding.msg)
-	if err := t.req.adapter.SendReply(ctx, &msg, &ReplyMessage{Content: text, IsFinal: true}); err != nil {
+	if err := sendIMFinalReply(ctx, t.req.adapter, &msg, &ReplyMessage{Content: text, IsFinal: true}); err != nil {
 		return err
 	}
 	t.mu.Lock()

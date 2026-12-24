@@ -319,6 +319,9 @@ func (a *Adapter) UpdateStreamContent(ctx context.Context, incoming *im.Incoming
 	if fullContent == "" {
 		return nil
 	}
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return err
+	}
 
 	mmStreamsMu.Lock()
 	state, ok := mmStreams[streamID]
@@ -334,6 +337,9 @@ func (a *Adapter) UpdateStreamContent(ctx context.Context, incoming *im.Incoming
 	state.mu.Unlock()
 
 	if err := a.client.PatchPostMessage(ctx, postID, fullContent); err != nil {
+		if im.IsPlatformWriteBlocked(err) {
+			return err
+		}
 		logger.Warnf(ctx, "[Mattermost] Patch post failed: %v", err)
 	}
 	return nil
@@ -363,6 +369,9 @@ func (a *Adapter) EndStream(ctx context.Context, incoming *im.IncomingMessage, s
 	state.mu.Unlock()
 
 	if err := a.client.PatchPostMessage(ctx, postID, full); err != nil {
+		if im.IsPlatformWriteBlocked(err) {
+			return err
+		}
 		logger.Warnf(ctx, "[Mattermost] EndStream patch failed: %v", err)
 	}
 	logger.Infof(ctx, "[Mattermost] Streaming ended: post_id=%s", postID)

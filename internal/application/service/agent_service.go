@@ -507,8 +507,12 @@ func (s *agentService) CreateAgentEngine(
 	}
 	s.attachBackgroundWork(ctx, engine, toolRegistry, sessionID, assistantMessageID)
 	if !blocked && !config.SkillInstallMode() {
-		history := &agentHistoryEvidence{documents: s.knowledgeService, chunks: s.chunkService, targets: config.SearchTargets}
+		history := &agentHistoryEvidence{
+			documents: s.knowledgeService, chunks: s.chunkService,
+			wikiPages: s.wikiPageService, targets: config.SearchTargets,
+		}
 		engine.EnableResultPages(ctx, sessionID, assistantMessageID, history.currentPages)
+		engine.SetSharedEvidenceGuard(nil, history.currentShared)
 	}
 	toolRegistry.BindSession(sessionID)
 	if !blocked {
@@ -1493,7 +1497,9 @@ func (s *agentService) registerTools(
 			).WithContextImages(config.ChatModelSupportsVision).
 				WithImageResourceMetaLookup(newKBImageResourceMetaLookup(s.db, config.SearchTargets))
 		case tools.ToolReadDocument:
-			toolToRegister = tools.NewReadDocumentTool(s.knowledgeService, s.chunkService, config.SearchTargets).ForOriginals(ctx)
+			history := &agentHistoryEvidence{documents: s.knowledgeService, chunks: s.chunkService, targets: config.SearchTargets}
+			toolToRegister = tools.NewReadDocumentTool(s.knowledgeService, s.chunkService, config.SearchTargets).ForOriginals(ctx).
+				WithEvidenceRecorder(history.rememberDocument).WithDocumentEvidenceRecorder(history.rememberDocumentVersion)
 		case tools.ToolListDocuments:
 			toolToRegister = tools.NewListDocumentsTool(s.knowledgeService, config.SearchTargets).ForOriginals(ctx)
 		case tools.ToolQueryKnowledgeGraph:
@@ -1546,7 +1552,15 @@ func (s *agentService) registerTools(
 
 		// Wiki tools — only registered when wiki KBs are detected
 		case tools.ToolWikiReadPage:
-			toolToRegister = tools.NewWikiReadPageTool(s.wikiPageService, s.knowledgeService, wikiScopes, wikiRoutes)
+			readTool := tools.NewWikiReadPageTool(s.wikiPageService, s.knowledgeService, wikiScopes, wikiRoutes)
+			if s.wikiPageService != nil && s.knowledgeService != nil {
+				history := &agentHistoryEvidence{
+					documents: s.knowledgeService, chunks: s.chunkService,
+					wikiPages: s.wikiPageService, targets: config.SearchTargets,
+				}
+				readTool = tools.WithWikiReadEvidenceRecorder(readTool, history.rememberWiki)
+			}
+			toolToRegister = readTool
 		case tools.ToolWikiSearch:
 			toolToRegister = tools.NewWikiSearchTool(s.wikiPageService, s.knowledgeService, wikiScopes, wikiRoutes)
 		case tools.ToolWikiFlagIssue:

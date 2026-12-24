@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"path"
 	"strconv"
 	"strings"
@@ -15,9 +16,11 @@ import (
 	"unicode"
 	"unicode/utf16"
 
+	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -31,27 +34,29 @@ type cachedOctoProfile struct {
 }
 
 type Adapter struct {
-	teamRecoveryMu  sync.RWMutex
-	teamLeaseReady  func(context.Context, string) bool
-	teamRecovery    func(context.Context, *im.IncomingMessage, string) error
-	statusMu        sync.RWMutex
-	status          im.ChannelRuntimeStatus
-	cardDiagMu      sync.Mutex
-	cardDiagAt      map[string]time.Time
-	progressOwners  sync.Map // platform card ID -> *progressOwner, only while a worker is alive
-	profileMu       sync.Mutex
-	profileCache    map[string]cachedOctoProfile
-	db              *gorm.DB
-	channelID       string
-	tenantID        uint64
-	api             *apiClient
-	business        *octobusiness.Service
-	productExecutor *ProductBotExecutor
-	uid             string
-	policy          func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error)
-	receiptPolicy   func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error)
-	recoveryPolicy  func(context.Context) im.OctoRecoveryPolicy
-	fileJournal     fileDeliveryJournal // optional test seam; production uses the database
+	teamRecoveryMu         sync.RWMutex
+	teamLeaseReady         func(context.Context, string) bool
+	teamRecovery           func(context.Context, *im.IncomingMessage, string) error
+	statusMu               sync.RWMutex
+	status                 im.ChannelRuntimeStatus
+	cardDiagMu             sync.Mutex
+	cardDiagAt             map[string]time.Time
+	progressOwners         sync.Map // platform card ID -> *progressOwner, only while a worker is alive
+	profileMu              sync.Mutex
+	profileCache           map[string]cachedOctoProfile
+	db                     *gorm.DB
+	channelID              string
+	tenantID               uint64
+	api                    *apiClient
+	business               *octobusiness.Service
+	productExecutor        *ProductBotExecutor
+	uid                    string
+	policy                 func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error)
+	receiptPolicy          func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error)
+	recoveryPolicy         func(context.Context) im.OctoRecoveryPolicy
+	fileJournal            fileDeliveryJournal // optional test seam; production uses the database
+	artifactCleanupMu      sync.RWMutex
+	deliveredArtifactClean func(context.Context, string, types.MessageArtifact) error
 }
 
 func (a *Adapter) AuthorizeExecution(ctx context.Context, channel *im.IMChannel, msg *im.IncomingMessage) (*im.ExecutionScope, error) {
@@ -77,6 +82,40 @@ func NewAdapter(botToken, botUID string) (*Adapter, error) {
 	return &Adapter{api: api, uid: botUID}, nil
 }
 func (a *Adapter) Platform() im.Platform { return Platform }
+
+// SetDeliveredArtifactCleaner installs the shared IM artifact cleanup hook.
+// Recovery uses it after clearing an unconfirmed assistant row so message-owned
+// resource bindings and persisted bytes are released with the database rows.
+func (a *Adapter) SetDeliveredArtifactCleaner(clean func(context.Context, string, types.MessageArtifact) error) {
+	if a == nil {
+		return
+	}
+	a.artifactCleanupMu.Lock()
+	a.deliveredArtifactClean = clean
+	a.artifactCleanupMu.Unlock()
+}
+
+func (a *Adapter) cleanupPersistedArtifacts(ctx context.Context, rows []types.MessageArtifactRecord) error {
+	if a == nil || len(rows) == 0 {
+		return nil
+	}
+	a.artifactCleanupMu.RLock()
+	clean := a.deliveredArtifactClean
+	a.artifactCleanupMu.RUnlock()
+	if clean == nil {
+		return nil
+	}
+	var errs error
+	for _, row := range rows {
+		if row.URL == "" || row.DeletedAt != nil {
+			continue
+		}
+		if err := clean(ctx, row.MessageID, row.Artifact()); err != nil {
+			errs = errors.Join(errs, err)
+		}
+	}
+	return errs
+}
 
 // The normalizer derives the mention from the current native message. The
 // only group input exempt from it is a server-created confirmation action,
@@ -310,16 +349,28 @@ func (a *Adapter) sendReply(ctx context.Context, in *im.IncomingMessage, reply *
 		return nil
 	}
 	var parts replyParts
+	var saved Inbox
+	var savedErr error
 	if a.db != nil {
+		savedErr = a.inboxQuery(ctx, in.MessageID).First(&saved).Error
+		if savedErr == nil && saved.State == "reply_pending" {
+			var source im.IncomingMessage
+			if json.Unmarshal([]byte(saved.Input), &source) == nil && source.Extra[nativeAckKey] != "" {
+				if _, err := a.reconcileAcknowledgedReply(ctx, saved, &source); err != nil {
+					return err
+				}
+				return nil
+			}
+		}
 		scope := receiptScope
 		var scopeErr error
 		if scope == nil {
 			scope, scopeErr = a.AuthorizeExecution(ctx, nil, in)
 		}
-		var saved Inbox
-		savedErr := a.inboxQuery(ctx, in.MessageID).First(&saved).Error
 		if scopeErr != nil || savedErr != nil || (receiptScope == nil && !permitsReply(saved.Authority, scope)) {
-			_ = a.inboxQuery(ctx, in.MessageID).Where("state <> ?", "delivered").Updates(map[string]any{"state": "ignored", "error_code": "authorization_changed"}).Error
+			if withholdErr := a.failRevokedInbox(ctx, in.MessageID); withholdErr != nil {
+				return errors.Join(im.ErrScopeDenied, withholdErr)
+			}
 			return im.ErrScopeDenied
 		}
 		var err error
@@ -333,6 +384,12 @@ func (a *Adapter) sendReply(ctx context.Context, in *im.IncomingMessage, reply *
 		}
 		send, err := a.preparePlannedReply(ctx, in, saved, reply.Content, quality, parts.cut)
 		if err != nil || !send {
+			if err != nil && saved.State == "processing" &&
+				(errors.Is(err, im.ErrScopeDenied) || event.CheckCompletionEvidence(ctx) != nil) {
+				if withholdErr := a.failRevokedInbox(ctx, in.MessageID); withholdErr != nil {
+					return errors.Join(err, withholdErr)
+				}
+			}
 			return err
 		}
 	}
@@ -341,6 +398,26 @@ func (a *Adapter) sendReply(ctx context.Context, in *im.IncomingMessage, reply *
 			return err
 		}
 	} else if err := a.sendText(ctx, in, reply.Content, ":reply", receiptScope == nil); err != nil {
+		if errors.Is(err, im.ErrScopeDenied) || event.CheckCompletionEvidence(ctx) != nil {
+			if withholdErr := a.failRevokedInbox(ctx, in.MessageID); withholdErr != nil {
+				return errors.Join(err, withholdErr)
+			}
+		}
+		return err
+	}
+	if a.db != nil {
+		if err := a.markPlatformAcknowledged(ctx, in.MessageID, reply.Content); err != nil {
+			return err
+		}
+	}
+	if err := im.CommitPlatformDelivery(ctx); err != nil {
+		if a.db != nil {
+			stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			_ = a.inboxQuery(stop, in.MessageID).Where("state = ?", "reply_pending").Updates(map[string]any{
+				"state": "failed", "error_code": "local_commit_failed", "reply": "", "updated_at": time.Now(),
+			}).Error
+		}
 		return err
 	}
 	if a.db != nil {
@@ -391,13 +468,19 @@ func (a *Adapter) sendTextReceipt(ctx context.Context, in *im.IncomingMessage, t
 	if contacts && !in.PrivateOriginalReply() {
 		a.contactEntities(ctx, in, text, payload)
 	}
+	if event.CheckCompletionEvidence(ctx) != nil {
+		if withholdErr := a.failRevokedInbox(ctx, in.MessageID); withholdErr != nil {
+			return "", errors.Join(im.ErrScopeDenied, withholdErr)
+		}
+		return "", im.ErrScopeDenied
+	}
 	// Models cannot redirect replies or inject mention-all through ReplyMessage.Extra.
 	var result struct {
 		ID json.RawMessage `json:"message_id"`
 	}
 	if err = a.api.post(ctx, "/v1/bot/sendMessage", map[string]any{"channel_id": target, "channel_type": kind, "client_msg_no": uuid.NewSHA1(uuid.NameSpaceOID, []byte(in.MessageID+suffix)).String(), "payload": payload}, &result); err != nil {
 		if a.db != nil {
-			a.recordReplyFailure(ctx, in.MessageID, "send_failed")
+			a.recordReplyFailure(ctx, in.MessageID, replyFailureCode(err))
 		}
 		return "", err
 	}
@@ -409,6 +492,21 @@ func (a *Adapter) sendTextReceipt(ctx context.Context, in *im.IncomingMessage, t
 		return "", errors.New("missing Octo delivery acknowledgement")
 	}
 	return receipt, nil
+}
+
+// replyFailureCode separates a definite non-delivery response from an
+// ambiguous transport outcome. Only a definitely rejected write may later be
+// freshly reauthorized; an unknown receipt must never mint a retry ticket.
+func replyFailureCode(err error) string {
+	var status *apiStatusError
+	if errors.As(err, &status) {
+		switch status.Status {
+		case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
+			http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity:
+			return replySendRejected
+		}
+	}
+	return "send_failed"
 }
 
 func nativeReplyPayload(in *im.IncomingMessage, kind int, text string) (map[string]any, string) {

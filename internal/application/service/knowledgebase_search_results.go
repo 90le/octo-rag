@@ -147,6 +147,11 @@ func (s *knowledgeBaseService) processSearchResultsAtRevisions(
 	// children without the caller-tenant filter (#3342).
 	searchutil.EnrichSearchResultsImageInfoOnly(ctx, s.chunkRepo, searchResults)
 
+	if len(searchResults) > 0 {
+		if err := rememberSharedEvidence(ctx, selectedKnowledge, chunkMap); err != nil {
+			return nil, err
+		}
+	}
 	logger.Infof(ctx, "Search results processed, total: %d", len(searchResults))
 	return searchResults, nil
 }

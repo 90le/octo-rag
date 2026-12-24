@@ -215,6 +215,92 @@ func (s *Store) CheckOpenOriginal(ctx context.Context, tenant uint64, revision, 
 	return approved.SHA256, nil
 }
 
+// VerifyOpenOriginalDigest rechecks one pinned original approval without
+// enumerating the catalog. It is used at deferred delivery/acknowledgement
+// boundaries after the caller has already reauthorized the live scope.
+func (s *Store) VerifyOpenOriginalDigest(
+	ctx context.Context, tenant uint64, revision, kbID, docID, resourceID, wantDigest string,
+) error {
+	if s == nil || s.db == nil || tenant == 0 || revision == "" || kbID == "" || docID == "" ||
+		resourceID == "" || len(wantDigest) != 64 {
+		return ErrInvalid
+	}
+	db := s.db.WithContext(ctx)
+	handle, resourceBound := types.ParseResourcePath(resourceID)
+	pinnedResourceID := resourceID
+	if resourceBound {
+		var resource types.StoredResource
+		if err := db.Where("tenant_id = ? AND handle = ? AND state = ? AND lifecycle = ? AND deleted_at IS NULL AND expires_at IS NULL",
+			tenant, handle, types.ResourceStateActive, types.ResourceLifecyclePersistent).
+			Take(&resource).Error; err != nil {
+			return ErrInvalid
+		}
+		pinnedResourceID = resource.ID
+	}
+	var approved OpenFile
+	if err := db.Table("octo_open_knowledge_files").
+		Where("tenant_id = ? AND policy_revision = ? AND knowledge_base_id = ? AND knowledge_id = ? AND resource_id = ?",
+			tenant, revision, kbID, docID, pinnedResourceID).
+		Take(&approved).Error; err != nil || approved.ResourceID != pinnedResourceID ||
+		approved.KnowledgeBaseID != kbID || approved.KnowledgeID != docID || approved.SHA256 != wantDigest {
+		return ErrInvalid
+	}
+	var k types.Knowledge
+	if err := db.Where("id = ? AND tenant_id = ? AND knowledge_base_id = ?", docID, tenant, kbID).
+		Take(&k).Error; err != nil || !types.IsCurrentReferenceDocument(&k) {
+		return ErrInvalid
+	}
+	name := k.FileName
+	if name == "" {
+		name = k.Title
+	}
+	if approved.Name != name {
+		return ErrInvalid
+	}
+	if resourceBound {
+		var resource types.StoredResource
+		if err := db.Where("id = ? AND tenant_id = ? AND handle = ? AND state = ? AND lifecycle = ? AND deleted_at IS NULL AND expires_at IS NULL",
+			pinnedResourceID, tenant, handle, types.ResourceStateActive, types.ResourceLifecyclePersistent).
+			Take(&resource).Error; err != nil || resource.Size <= 0 || resource.ContentHash == "" ||
+			resource.ContentHash != wantDigest {
+			return ErrInvalid
+		}
+		docHandle, ok := types.ParseResourcePath(k.FilePath)
+		if !ok || docHandle != handle {
+			return ErrInvalid
+		}
+		var bindings int64
+		if err := db.Model(&types.ResourceBinding{}).
+			Where("tenant_id = ? AND resource_id = ? AND owner_type = ? AND owner_id = ? AND relation = ?",
+				tenant, resource.ID, types.ResourceOwnerKnowledge, docID, types.ResourceRelationSourceFile).
+			Count(&bindings).Error; err != nil || bindings == 0 {
+			return ErrInvalid
+		}
+		expectedRevision := digestOpen([]any{
+			types.KnowledgeDistributionFingerprint(&k), resource.ID, resource.LocationHash,
+			resource.Size, resource.UpdatedAt.UTC().UnixMicro(),
+		})
+		if approved.Revision != expectedRevision {
+			return ErrInvalid
+		}
+		return nil
+	}
+	if k.IsManual() {
+		meta, err := k.ManualMetadata()
+		if err != nil || meta == nil || meta.Status != types.ManualKnowledgeStatusPublish ||
+			approved.ResourceID != manualExport {
+			return ErrInvalid
+		}
+		sum := sha256.Sum256([]byte(meta.Content))
+		if hex.EncodeToString(sum[:]) != wantDigest ||
+			approved.Revision != digestOpen([]any{types.KnowledgeDistributionFingerprint(&k), meta.Version, wantDigest}) {
+			return ErrInvalid
+		}
+		return nil
+	}
+	return ErrInvalid
+}
+
 // OpenScope is a runtime projection, never accepted from a client.
 type OpenScope struct {
 	Channel      OpenChannel

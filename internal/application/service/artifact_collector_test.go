@@ -131,7 +131,8 @@ func (f *fakeFileService) CopyFile(_ context.Context, _ string, _ uint64, _ stri
 // resource:// reference, so the collector's binding path is exercised.
 type resourceRefFileService struct {
 	fakeFileService
-	handle string
+	handle  string
+	deleted []string
 }
 
 func (f *resourceRefFileService) SaveBytes(_ context.Context, data []byte, tenantID uint64, fileName string, _ bool) (string, error) {
@@ -143,6 +144,12 @@ func (f *resourceRefFileService) SaveBytes(_ context.Context, data []byte, tenan
 	f.saved[ref] = append([]byte(nil), data...)
 	f.tenantIDs = append(f.tenantIDs, tenantID)
 	return ref, nil
+}
+
+func (f *resourceRefFileService) DeleteFile(_ context.Context, ref string) error {
+	f.deleted = append(f.deleted, ref)
+	delete(f.saved, ref)
+	return nil
 }
 
 // bindCall records one Bind invocation for assertions.
