@@ -40,6 +40,7 @@ const (
 	PolicySourceLegacyFallback = "legacy_fallback"
 )
 
+// Policy state labels describe how an effective field was resolved.
 const (
 	PolicyStateDefault   = "default"
 	PolicyStateLimited   = "limited"
@@ -335,7 +336,7 @@ func ResolveCollaborationPolicy(in CollaborationPolicyInput) (CollaborationPolic
 	if modelReview {
 		view.RequiresReview = true
 	}
-	if in.Agent != nil && in.Agent.ModelCallLimit > 0 && modelCalls != int64(in.Agent.ModelCallLimit) {
+	if in.Agent != nil && modelCalls != int64(in.Agent.ModelCallLimit) {
 		view.ModelCallLimit.Overridden = true
 		view.Differences = append(view.Differences, CollaborationPolicyDifference{
 			Field: CollaborationFieldModelCallLimit, Stored: strconv.Itoa(in.Agent.ModelCallLimit),
@@ -348,7 +349,7 @@ func ResolveCollaborationPolicy(in CollaborationPolicyInput) (CollaborationPolic
 	if tokenReview {
 		view.RequiresReview = true
 	}
-	if in.Agent != nil && in.Agent.TokenLimit > 0 && tokens != in.Agent.TokenLimit {
+	if in.Agent != nil && tokens != in.Agent.TokenLimit {
 		view.TokenLimit.Overridden = true
 		view.Differences = append(view.Differences, CollaborationPolicyDifference{
 			Field: CollaborationFieldTokenLimit, Stored: strconv.FormatInt(in.Agent.TokenLimit, 10),
@@ -371,7 +372,7 @@ func ResolveCollaborationPolicy(in CollaborationPolicyInput) (CollaborationPolic
 	if costReview {
 		view.RequiresReview = true
 	}
-	if storedCost > 0 && (cost != storedCost || (cost > 0 && costCurrency != storedCostCurrency)) {
+	if storedCost != cost || (cost > 0 && storedCost > 0 && costCurrency != storedCostCurrency) {
 		view.CostLimit.Overridden = true
 		view.Differences = append(view.Differences, CollaborationPolicyDifference{
 			Field: CollaborationFieldCostLimit, Stored: strconv.FormatInt(storedCost, 10) + " " + storedCostCurrency,

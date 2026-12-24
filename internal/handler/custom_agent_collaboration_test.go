@@ -89,7 +89,10 @@ func TestCollaborationEffectivePolicyHTTP(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &read))
 	require.Equal(t, types.CollaborationModeRequired, read.Data.View.Mode.Mode)
 	require.Equal(t, int64(2), read.Data.View.MaxConcurrency.Value)
-	require.Equal(t, types.PolicyStateUnlimited, read.Data.View.ModelCallLimit.State)
+	require.Equal(t, types.PolicyStateLimited, read.Data.View.ModelCallLimit.State)
+	require.Equal(t, int64(100), read.Data.View.ModelCallLimit.Value)
+	require.Equal(t, types.PolicySourceDeployment, read.Data.View.ModelCallLimit.Source)
+	require.True(t, read.Data.View.ModelCallLimit.Overridden)
 
 	stale := send(http.MethodPost, "/agents/parent/collaboration-policy/preview", "creator",
 		types.TenantRoleContributor, strings.Replace(previewBody, rev, "stale", 1))

@@ -3,6 +3,7 @@ package collaboration
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/types"
@@ -55,7 +56,39 @@ func (g *Group) policyIssueSource(code string) string {
 	if field == "" {
 		return ""
 	}
-	return g.ExecutionPolicy.Sources[field]
+	return sanitizePolicyIssueSource(g.ExecutionPolicy.Sources[field])
+}
+
+// sanitizePolicyIssueSource keeps the public incident projection bounded to
+// the resolver's own provenance labels. Corrupt or future values fail closed
+// instead of exposing arbitrary strings persisted in a group snapshot.
+func sanitizePolicyIssueSource(raw string) string {
+	if raw == "" || len(raw) > 96 {
+		return ""
+	}
+	parts := strings.Split(raw, "+")
+	if len(parts) > 4 {
+		return ""
+	}
+	seen := make(map[string]bool, len(parts))
+	for _, part := range parts {
+		if !allowedPolicyIssueSourceToken(part) || seen[part] {
+			return ""
+		}
+		seen[part] = true
+	}
+	return raw
+}
+
+func allowedPolicyIssueSourceToken(token string) bool {
+	switch token {
+	case types.PolicySourceSystemDefault, types.PolicySourceDeployment, types.PolicySourceChannel,
+		types.PolicySourceAgent, types.PolicySourceTurn, types.PolicySourceLegacy,
+		types.PolicySourceLegacyAuto, types.PolicySourceLegacyFallback:
+		return true
+	default:
+		return false
+	}
 }
 
 func (g *Group) noteStop(code string) {
