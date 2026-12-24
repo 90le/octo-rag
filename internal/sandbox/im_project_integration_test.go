@@ -214,6 +214,12 @@ func TestDockerIMProjectTwoTurnIntegration(t *testing.T) {
 	base = types.WithSessionID(base, sid)
 	base = types.WithIMKnowledgeScope(base, []string{"kb"})
 	base = types.WithIMSandboxPolicy(base, strings.Repeat("c", 64))
+	grantForTurn := func() context.Context {
+		return types.WithIMSandboxGrant(base, types.IMSandboxGrant{
+			TenantID: key.TenantID, SessionID: sid, ConfigID: "project", AllowProject: true,
+			Revalidate: func(context.Context) error { return nil },
+		})
+	}
 	resolver, err := NewTenantSandboxResolver(TenantSandboxResolverDeps{
 		GlobalConfig: cfg, DefaultManager: NewDisabledManager(), Store: NewMemorySessionSandboxBindingStore(),
 		Checker: imOriginalSession{key},
@@ -223,16 +229,10 @@ func TestDockerIMProjectTwoTurnIntegration(t *testing.T) {
 		}}},
 	})
 	require.NoError(t, err)
-	manager, err := resolver.Resolve(base, key.TenantID, "project")
+	manager, err := resolver.Resolve(grantForTurn(), key.TenantID, "project")
 	require.NoError(t, err)
 	im, ok := manager.(*SessionBoundManager)
 	require.True(t, ok)
-	grantForTurn := func() context.Context {
-		return types.WithIMSandboxGrant(base, types.IMSandboxGrant{
-			TenantID: key.TenantID, SessionID: sid, ConfigID: "project", AllowProject: true,
-			Revalidate: func(context.Context) error { return nil },
-		})
-	}
 
 	firstCtx := grantForTurn()
 	prepared1, err := im.PrepareIMBinding(firstCtx, sid, false)
