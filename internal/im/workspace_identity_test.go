@@ -2,6 +2,7 @@ package im
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"testing"
@@ -104,7 +105,7 @@ func checkNativeWorkspaceAdmission(t *testing.T, kind ChatType) {
 	require.NoError(t, db.AutoMigrate(&types.Session{}, &types.CustomAgent{}, &types.TenantSandboxConfigEntity{}))
 	for _, stmt := range []string{
 		`CREATE TABLE im_channels(id TEXT PRIMARY KEY,tenant_id INTEGER,agent_id TEXT,platform TEXT,enabled BOOLEAN,mode TEXT,session_mode TEXT,credentials BLOB,owner_identity_generation TEXT,updated_at DATETIME,deleted_at DATETIME)`,
-		`CREATE TABLE im_channel_sessions(id TEXT PRIMARY KEY,im_channel_id TEXT,tenant_id INTEGER,agent_id TEXT,platform TEXT,user_id TEXT,chat_id TEXT,session_id TEXT,status TEXT,metadata BLOB,updated_at DATETIME,deleted_at DATETIME)`,
+		`CREATE TABLE im_channel_sessions(id TEXT PRIMARY KEY,im_channel_id TEXT,tenant_id INTEGER,agent_id TEXT,platform TEXT,user_id TEXT,chat_id TEXT,thread_id TEXT DEFAULT '',session_id TEXT,status TEXT,metadata BLOB,updated_at DATETIME,deleted_at DATETIME)`,
 		`CREATE TABLE workspace_policies(tenant_id INTEGER PRIMARY KEY,revision BIGINT,settings TEXT)`,
 		`INSERT INTO workspace_policies VALUES(7,1,'{"defaults":{"enabled":true,"im":true},"overrides":{}}')`,
 	} {
@@ -122,18 +123,30 @@ func checkNativeWorkspaceAdmission(t *testing.T, kind ChatType) {
 	msg := &IncomingMessage{ChatType: kind, Platform: "octo", UserID: "employee", ChatID: "dm"}
 	ch.snapshotAdapterIdentity(msg)
 	scope := &ExecutionScope{ScopeID: "dm:employee", AccountID: "account", AllowFileDelivery: true, AllowSandboxShell: true, KnowledgeBaseIDs: []string{"kb"}, Revision: fmt.Sprint(ch.ID, id, time.Now().UTC())}
+	threadID := ""
 	if kind == ChatTypeGroup {
 		scope.ScopeID = uuid.NewString()
 		scope.Revision += scope.ScopeID
 		msg.ChatID = "group"
 		msg.Extra = map[string]string{"octo_group_id": "group", "octo_subarea_id": "thread"}
+		threadID = "thread"
 	} else {
+		msg.ChatID = ""
 		scope.OpenOriginals = uuid.NewString()
 		scope.Revision += ":open:" + scope.OpenOriginals
 	}
 	require.Greater(t, len(scope.Revision), 128)
+	msg.executionScope = scope
+	owner, err := validOctoOwnerIdentity(ch.Credentials)
+	require.NoError(t, err)
+	stable, err := octoStableMappingIdentity(msg, 7, id, ch.ID, owner)
+	require.NoError(t, err)
+	metadata, err := json.Marshal(map[string]string{
+		"version": "2", "stable_identity": stable, "execution_scope": scopeFingerprint(scope),
+	})
+	require.NoError(t, err)
 	mapping := &ChannelSession{ID: uuid.NewString(), SessionID: session.ID}
-	require.NoError(t, db.Exec(`INSERT INTO im_channel_sessions(id,im_channel_id,tenant_id,agent_id,platform,user_id,chat_id,session_id,status,metadata) VALUES(?,?,7,?,'octo',?,?,?,'active',?)`, mapping.ID, ch.ID, id, msg.UserID, msg.ChatID, session.ID, []byte(sessionScopeMetadata(scope))).Error)
+	require.NoError(t, db.Exec(`INSERT INTO im_channel_sessions(id,im_channel_id,tenant_id,agent_id,platform,user_id,chat_id,thread_id,session_id,status,metadata) VALUES(?,?,7,?,'octo',?,?,?,?,'active',?)`, mapping.ID, ch.ID, id, msg.UserID, msg.ChatID, threadID, session.ID, metadata).Error)
 	svc := &Service{db: db, agentService: &stubIMAgentService{agent: agent}}
 	ctx := types.WithSessionID(types.WithIMKnowledgeScope(withIMIdentity(t.Context(), ch, msg), scope.KnowledgeBaseIDs), session.ID)
 	ctx = svc.withIMSandboxGrant(ctx, &scopeTestAdapter{scope: scope}, ch, msg, mapping, session, agent, scope)
@@ -141,11 +154,13 @@ func checkNativeWorkspaceAdmission(t *testing.T, kind ChatType) {
 		return service.WorkspacePolicyInput{Pin: service.SandboxPin{TenantID: 7, ConfigID: "cfg"}, Writable: true, FileDelivery: true, Authorized: true, Supported: true, Isolated: true, StorageRemaining: 1024}, nil
 	}
 	fs := filesvc.NewLocalFileService(t.TempDir(), "")
-	_, project, err := service.OpenWorkspaceProject(ctx, db, fs, "project", nil, admission)
+	_, _, err = service.OpenWorkspaceProject(ctx, db, fs, "project", nil, admission)
+	require.ErrorIs(t, err, service.ErrWorkspaceUnavailable)
+	_, project, err := service.EnsureIMWorkspaceProject(ctx, db, fs, nil, admission)
 	require.NoError(t, err)
 	require.Len(t, project.Generation, 64)
 	require.Equal(t, msg.UserID, project.Subject)
 	scope.Revision += "changed"
-	_, _, err = service.OpenWorkspaceProject(ctx, db, fs, "project", nil, admission)
+	_, _, err = service.OpenIMWorkspaceProject(ctx, db, fs, nil, admission)
 	require.ErrorIs(t, err, service.ErrWorkspaceUnavailable)
 }

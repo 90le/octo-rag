@@ -83,6 +83,7 @@ type WorkspaceFile struct {
 	Size                                            int64
 	Dependencies                                    map[string]string
 	Sources                                         []types.KnowledgeOriginalRef
+	SourceRefs                                      []types.WorkspaceSourceRef `json:"source_refs,omitempty"`
 }
 
 // WorkspaceCommit is the complete desired tree. ExpectedRevision controls
@@ -157,7 +158,7 @@ func validateWorkspaceCommit(scope WorkspaceScope, c WorkspaceCommit) error {
 		key := fold.String(f.Path)
 		if !valid || strings.TrimSpace(f.Resource) != f.Resource || !workspaceID(f.FileID) || !workspaceID(f.Kind) ||
 			versions[f.FileID] != "" || paths[key] || !safeWorkspacePath(f.Path) || f.Size < 0 || f.Size > 1<<40 ||
-			!workspaceHash.MatchString(f.SHA256) || f.VersionID != WorkspaceVersionID(f) {
+			!workspaceHash.MatchString(f.SHA256) || f.VersionID != WorkspaceVersionID(f) || len(f.SourceRefs) > 4096 {
 			return ErrWorkspaceManifest
 		}
 		paths[key] = true
@@ -166,6 +167,11 @@ func validateWorkspaceCommit(scope WorkspaceScope, c WorkspaceCommit) error {
 			if src.TenantID != scope.TenantID || !workspaceID(src.KnowledgeBaseID) || !workspaceID(src.KnowledgeID) ||
 				!workspaceID(src.PolicyRevision) || !workspaceID(src.SourceRevision) || !workspaceID(src.ResourceID) ||
 				!workspaceHash.MatchString(src.SHA256) || !workspaceHash.MatchString(src.SourceSHA256) || src.Size < 0 {
+				return ErrWorkspaceManifest
+			}
+		}
+		for _, src := range f.SourceRefs {
+			if validateWorkspaceSourceRef(scope, src) != nil {
 				return ErrWorkspaceManifest
 			}
 		}

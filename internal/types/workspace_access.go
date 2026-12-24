@@ -23,3 +23,25 @@ func IMWorkspaceIdentityFromContext(ctx context.Context) (IMWorkspaceIdentity, b
 	identity, ok := ctx.Value(imWorkspaceIdentityKey{}).(IMWorkspaceIdentity)
 	return identity, ok
 }
+
+const (
+	WorkspaceSourceDocument = "document"
+	WorkspaceSourceChunk    = "chunk"
+	WorkspaceSourceWiki     = "wiki"
+)
+
+// WorkspaceSourceRef is the durable, content-free proof of a current
+// document, chunk or wiki source. Original files keep using
+// KnowledgeOriginalRef because their release and byte checks are distinct.
+type WorkspaceSourceRef struct {
+	Kind            string `json:"kind"`
+	TenantID        uint64 `json:"tenant_id"`
+	KnowledgeBaseID string `json:"knowledge_base_id"`
+	KnowledgeID     string `json:"knowledge_id,omitempty"`
+	ChunkID         string `json:"chunk_id,omitempty"`
+	WikiSlug        string `json:"wiki_slug,omitempty"`
+	Version         string `json:"version,omitempty"`
+	ContentRevision int    `json:"content_revision,omitempty"`
+	WikiVersion     int    `json:"wiki_version,omitempty"`
+	Digest          string `json:"digest"`
+}

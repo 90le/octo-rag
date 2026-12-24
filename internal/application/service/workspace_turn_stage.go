@@ -77,10 +77,18 @@ func (t *WorkspaceTurn) plan(ctx context.Context, c *WorkspaceCommit, changes []
 				}
 			}
 			changed[item.FileID] = item
-			f := WorkspaceFile{FileID: item.FileID, Path: item.Path, Kind: item.Kind, SHA256: item.SHA256, Size: item.Size, Sources: slices.Clone(old.Sources)}
+			f := WorkspaceFile{
+				FileID: item.FileID, Path: item.Path, Kind: item.Kind, SHA256: item.SHA256, Size: item.Size,
+				Sources: slices.Clone(old.Sources), SourceRefs: slices.Clone(old.SourceRefs),
+			}
 			for _, src := range item.Sources {
 				if !slices.Contains(f.Sources, src) {
 					f.Sources = append(f.Sources, src)
+				}
+			}
+			for _, src := range item.SourceRefs {
+				if !slices.Contains(f.SourceRefs, src) {
+					f.SourceRefs = append(f.SourceRefs, src)
 				}
 			}
 			if old.SHA256 == f.SHA256 && old.Size == f.Size {

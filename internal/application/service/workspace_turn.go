@@ -300,4 +300,5 @@ type WorkspaceDelta struct {
 	Open                       func() (io.ReadCloser, error) `json:"-"`
 	DependsOn                  []string
 	Sources                    []types.KnowledgeOriginalRef
+	SourceRefs                 []types.WorkspaceSourceRef `json:"source_refs,omitempty"`
 }
