@@ -27,9 +27,12 @@ const (
 )
 
 var (
-	ErrIMProjectExists   = errors.New("octo sandbox: project file already exists")
+	// ErrIMProjectExists rejects an overwrite attempt during restore.
+	ErrIMProjectExists = errors.New("octo sandbox: project file already exists")
+	// ErrIMProjectCapacity rejects a project tree or file beyond its limit.
 	ErrIMProjectCapacity = errors.New("octo sandbox: project capacity limit exceeded")
-	ErrIMProjectInvalid  = errors.New("octo sandbox: project content rejected")
+	// ErrIMProjectInvalid rejects unsafe, changed or malformed project content.
+	ErrIMProjectInvalid = errors.New("octo sandbox: project content rejected")
 )
 
 // IMProjectFile is one validated regular file returned in a sealed snapshot.

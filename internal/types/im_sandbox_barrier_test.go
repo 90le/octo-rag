@@ -67,7 +67,7 @@ func TestIMSandboxBarrierTwoPhaseProjectCloseWaitsAndOrders(t *testing.T) {
 		stopAttempt <- b.SealAndStop(context.Background())
 	}()
 	go func() {
-		result <- b.SealProject(context.Background(), func(ctx context.Context) error {
+		result <- b.SealProject(context.Background(), func(context.Context) error {
 			close(commitStarted)
 			if _, _, err := b.BeginProjectWrite(); err == nil {
 				t.Error("project write accepted during final commit")
