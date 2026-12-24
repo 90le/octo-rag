@@ -341,6 +341,11 @@ func (s *sessionService) AgentQA(
 		MessageRepository: s.messageRepo, documents: s.knowledgeService,
 		chunks: s.chunkService, targets: agentConfig.SearchTargets,
 	}
+	if validator, ok := s.agentService.(interface {
+		ValidateResumeSourceExtensions(context.Context, *types.QARequest, types.SearchTargets, []types.ResumeSource) error
+	}); ok {
+		history.extensions = validator.ValidateResumeSourceExtensions
+	}
 	if req.Resume != nil {
 		if err := history.validateResume(ctx, req.Resume.Snapshot); err != nil {
 			return err

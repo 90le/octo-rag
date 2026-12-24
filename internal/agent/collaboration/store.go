@@ -229,6 +229,9 @@ type Result struct {
 	Suspended        bool                   `json:"suspended,omitempty"`
 	Usage            *Usage                 `json:"usage,omitempty"`
 	ModelID          string                 `json:"model_id,omitempty"`
+	// SourceProof binds Answer and Evidence to server-observed sources. It is
+	// carried in the durable delivery envelope but never rendered as model text.
+	SourceProof *types.ResultSourceProof `json:"source_proof,omitempty"`
 }
 
 // Event is an ordered, run-correlated mailbox message.
@@ -539,6 +542,7 @@ func publish(g *Group, m *Member, r *Run) {
 		g.noteIssue(publicRunError(r), "member", r.ID)
 	}
 	g.NextSequence++
+	SealResultSourceProof(&r.Result)
 	payload := struct {
 		Result    Result `json:"result"`
 		SessionID string `json:"session_id"`

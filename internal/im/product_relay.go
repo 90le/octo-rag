@@ -208,6 +208,7 @@ func (s *Service) runProductRelay(ctx context.Context, req *qaRequest, lead *lea
 	dispatch := types.WithChannelCollaboration(turnCtx, &types.ChannelCollaboration{
 		TenantID: b.tenantID, Platform: string(b.msg.Platform), ChannelID: b.channelID,
 		SenderID: b.msg.UserID, ChatID: b.msg.ChatID, ThreadID: b.msg.ThreadID,
+		SubareaID: b.subareaID(),
 		SessionID: b.sessionID, ScopeID: b.scopeID, AccountID: b.accountID,
 		Reauthorize: turn.recheck, Progress: turn.batchProgress,
 	})

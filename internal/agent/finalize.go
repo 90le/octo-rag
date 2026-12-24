@@ -369,6 +369,7 @@ func (e *AgentEngine) emitCompletionEvent(
 		NoFiles:         e.collaboration.ParentTextOnly(),
 		KnowledgeRefs:   knowledgeRefsInterface,
 		AgentSteps:      steps,
+		SourceProof:     e.resultSourceProof(steps),
 		Usage:           turnUsage(state),
 		TotalSteps:      len(state.RoundSteps),
 		TotalDurationMs: time.Since(startTime).Milliseconds(),

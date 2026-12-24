@@ -22,9 +22,10 @@ var errResumeKnowledgeUnavailable = errors.New("knowledge evidence is no longer 
 // from the current agent after delegated limits, never from the old request.
 type agentHistoryEvidence struct {
 	interfaces.MessageRepository
-	documents interfaces.KnowledgeService
-	chunks    interfaces.ChunkService
-	targets   types.SearchTargets
+	documents  interfaces.KnowledgeService
+	chunks     interfaces.ChunkService
+	targets    types.SearchTargets
+	extensions func(context.Context, *types.QARequest, types.SearchTargets, []types.ResumeSource) error
 }
 
 func (h *agentHistoryEvidence) current(ctx context.Context, refs types.References) bool {
@@ -76,8 +77,35 @@ func (s *sessionService) ValidateResumeSources(ctx context.Context, req *types.Q
 		return errResumeKnowledgeUnavailable
 	}
 	h := agentHistoryEvidence{documents: s.knowledgeService, chunks: s.chunkService, targets: targets}
-	if !h.resumeSourcesCurrent(ctx, sources) {
+	if validator, ok := s.agentService.(interface {
+		ValidateResumeSourceExtensions(context.Context, *types.QARequest, types.SearchTargets, []types.ResumeSource) error
+	}); ok {
+		h.extensions = validator.ValidateResumeSourceExtensions
+	}
+	return h.resumeSourcesWithExtensionsCurrent(ctx, req, sources)
+}
+
+func (h *agentHistoryEvidence) resumeSourcesWithExtensionsCurrent(
+	ctx context.Context, req *types.QARequest, sources []types.ResumeSource,
+) error {
+	var chunks, extensions []types.ResumeSource
+	for _, source := range sources {
+		switch source.Kind {
+		case "", types.ResumeSourceKindChunk:
+			chunks = append(chunks, source)
+		case types.ResumeSourceKindResource, types.ResumeSourceKindDocument:
+			extensions = append(extensions, source)
+		default:
+			return errResumeKnowledgeUnavailable
+		}
+	}
+	if !h.resumeSourcesCurrent(ctx, chunks) {
 		return errResumeKnowledgeUnavailable
+	}
+	if len(extensions) > 0 {
+		if h.extensions == nil || h.extensions(ctx, req, h.targets, extensions) != nil {
+			return errResumeKnowledgeUnavailable
+		}
 	}
 	return nil
 }
@@ -106,6 +134,9 @@ func (h *agentHistoryEvidence) resumeSourcesCurrent(ctx context.Context, sources
 	}
 	proofs := make([]tools.ResultPageProof, 0, len(sources))
 	for _, source := range sources {
+		if source.Kind != "" && source.Kind != types.ResumeSourceKindChunk {
+			return false
+		}
 		digest, err := hex.DecodeString(source.Digest)
 		if err != nil || len(digest) != sha256.Size || source.KnowledgeBaseID == "" ||
 			source.KnowledgeID == "" || source.ChunkID == "" || source.ContentRevision < 0 {
@@ -237,8 +268,8 @@ func (h *agentHistoryEvidence) validateResume(ctx context.Context, raw []byte) e
 	if err != nil {
 		return err
 	}
-	if len(sources) > 0 || (snap.SourceManifestVersion == agent.RunSourceManifestVersion && agent.HasKnowledgeHistory(snap.DisplaySteps())) {
-		if !h.resumeSourcesCurrent(ctx, sources) {
+	if len(sources) > 0 || (snap.SourceManifestVersion == agent.RunSourceManifestVersion && agent.HasKnowledgeSourceHistory(snap.DisplaySteps())) {
+		if h.resumeSourcesWithExtensionsCurrent(ctx, nil, sources) != nil {
 			return errResumeKnowledgeUnavailable
 		}
 	}

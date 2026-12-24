@@ -233,6 +233,121 @@ func TestChannelWaitResumeCompletedSourceManifestFailsClosed(t *testing.T) {
 	})
 }
 
+func TestChannelWaitResumeChildResultSourceProof(t *testing.T) {
+	source := types.ResumeSource{
+		Kind: types.ResumeSourceKindChunk, KnowledgeBaseID: "kb-a", KnowledgeID: "doc-a",
+		ChunkID: "chunk-a", ContentRevision: 2, Digest: strings.Repeat("a", 64),
+	}
+	sealed := collaboration.Result{
+		Answer: "child answer derived from kb-a", Evidence: "document doc-a chunk-a",
+		SourceProof: &types.ResultSourceProof{
+			Version: types.ResultSourceProofVersion, Complete: true,
+			Authority: types.SourceProofAuthorityRuntime, Sources: []types.ResumeSource{source},
+		},
+	}
+	collaboration.SealResultSourceProof(&sealed)
+
+	t.Run("revoked child source blocks parent replay", func(t *testing.T) {
+		called := false
+		req, resumed, err := runChannelChildResultCase(
+			t, []string{"kb-a", "kb-b"}, []string{"kb-b"}, sealed,
+			func(context.Context, *types.QARequest, []types.ResumeSource) error {
+				called = true
+				return nil
+			},
+		)
+		require.ErrorIs(t, err, collaboration.ErrScope)
+		require.Nil(t, req.Resume)
+		require.Empty(t, channelCheckpointFrom(resumed).saved)
+		require.False(t, called, "live KB scope must reject before replay validation")
+	})
+
+	t.Run("unchanged child source is revalidated", func(t *testing.T) {
+		called := false
+		req, resumed, err := runChannelChildResultCase(
+			t, []string{"kb-a", "kb-b"}, []string{"kb-a", "kb-b", "unrelated"}, sealed,
+			func(_ context.Context, _ *types.QARequest, sources []types.ResumeSource) error {
+				called = true
+				require.Equal(t, []types.ResumeSource{source}, sources)
+				return nil
+			},
+		)
+		require.NoError(t, err)
+		require.True(t, called)
+		require.NotNil(t, req.Resume)
+		require.NotEmpty(t, channelCheckpointFrom(resumed).saved)
+	})
+
+	t.Run("legacy child answer without proof fails closed", func(t *testing.T) {
+		req, _, err := runChannelChildResultCase(
+			t, []string{"kb-a"}, []string{"kb-a"},
+			collaboration.Result{Answer: "unproven child answer"},
+			func(context.Context, *types.QARequest, []types.ResumeSource) error { return nil },
+		)
+		require.ErrorIs(t, err, collaboration.ErrScope)
+		require.Nil(t, req.Resume)
+	})
+}
+
+func runChannelChildResultCase(
+	t *testing.T, savedKB, currentKB []string, result collaboration.Result,
+	validate func(context.Context, *types.QARequest, []types.ResumeSource) error,
+) (*types.QARequest, context.Context, error) {
+	t.Helper()
+	f := newChannelTestTurn(t)
+	f.capability.ValidateResumeSources = validate
+	ctx := WithChannelCheckpoint(f.ctx, "receipt", func(context.Context, string) error { return nil })
+	ctx = types.WithIMOriginals(ctx, "open-release-1")
+	ctx = types.WithChannelCollaboration(ctx, f.capability)
+	r := f.service.Runtime
+	b, err := r.AcquireRecoverableParent(ctx, f.scope, strings.Repeat("a", 64))
+	require.NoError(t, err)
+	require.NoError(t, r.ConfigureLocal(ctx, f.scope, b.ParentOwner, nil))
+	req := &types.QARequest{
+		Session:            &types.Session{ID: f.scope.SessionID, TenantID: f.scope.TenantID},
+		AssistantMessageID: f.scope.ID, UserMessageID: "user-message", Query: "compare two reports",
+		CustomAgent:      &types.CustomAgent{ID: "a", TenantID: f.scope.TenantID},
+		KnowledgeBaseIDs: currentKB,
+	}
+	request, err := json.Marshal(types.ResumableAgentRequest{
+		AgentID: req.CustomAgent.ID, AgentTenantID: f.scope.TenantID, Query: req.Query,
+		UserMessageID: req.UserMessageID, KnowledgeBaseIDs: savedKB,
+	})
+	require.NoError(t, err)
+	content, err := json.Marshal(struct {
+		Result    collaboration.Result `json:"result"`
+		SessionID string               `json:"session_id"`
+	}{Result: result, SessionID: "child-session"})
+	require.NoError(t, err)
+	snapshot := agent.RunSnapshot{
+		Version: agent.RunSnapshotVersion, SourceManifestVersion: agent.RunSourceManifestVersion,
+		CollaborationWait: true, Query: req.Query, Request: request,
+		CollaborationDeliveries: []agent.CollaborationDelivery{{
+			Events: []collaboration.Event{{
+				Sequence: 1, From: "research", RunID: "child-run", Kind: "succeeded", Content: string(content),
+			}},
+		}},
+		PendingRound: agent.PendingRound{
+			BlockedIndex: 1,
+			Step:         types.AgentStep{ToolCalls: []types.ToolCall{{ID: "first", Name: "read_file"}}},
+			Calls: []agent.PendingCall{
+				{ID: "first", Name: "read_file", Arguments: `{}`},
+				{ID: "pending", Name: "delegate_agent", Arguments: `{"action":"wait"}`},
+			},
+		},
+	}
+	raw, err := json.Marshal(snapshot)
+	require.NoError(t, err)
+	require.NoError(t, b.SaveWait(ctx, raw, time.Now().Add(time.Minute)))
+	require.NoError(t, r.Store.Change(ctx, f.scope, func(g *collaboration.Group) error {
+		g.ParentLease = time.Now().Add(-time.Second)
+		return nil
+	}))
+	ctx = types.WithIMKnowledgeScope(ctx, currentKB)
+	resumed, err := ChannelWaitResume(ctx, f.service.db, req)
+	return req, resumed, err
+}
+
 func TestChannelLegacyOriginCheckpointResumesWithCurrentAuthorization(t *testing.T) {
 	f := newChannelTestTurn(t)
 	// A fresh process rebuilds AgentConfig from the saved Agent, so recovery
@@ -265,6 +380,85 @@ func TestChannelLegacyOriginCheckpointResumesWithCurrentAuthorization(t *testing
 	require.NoError(t, err)
 	require.Equal(t, snapshot, group.ParentWait.Snapshot)
 	require.False(t, group.Rebinding)
+}
+
+func TestChannelWaitResumeFindsLegacyExtraOnlySubareaScope(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		currentThreadID  string
+		currentSubareaID string
+	}{
+		{"extra only current", "", "thread"},
+		{"thread only current", "thread", "thread"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newChannelTestTurn(t)
+			baseCtx := types.WithPrincipal(f.ctx, types.Principal{
+				Type: types.PrincipalIMUser, ID: "7:channel:octo:sender",
+			})
+			oldCap := *f.capability
+			oldCap.Platform = "octo"
+			oldCap.ThreadID, oldCap.SubareaID = "", ""
+			oldCtx := types.WithChannelCollaboration(baseCtx, &oldCap)
+			oldScope, err := channelCollaborationScope(oldCtx, &oldCap, "parent", "message")
+			require.NoError(t, err)
+
+			currentCap := oldCap
+			currentCap.ThreadID = tc.currentThreadID
+			currentCap.SubareaID = tc.currentSubareaID
+			canonical, err := channelCollaborationScope(oldCtx, &currentCap, "parent", "message")
+			require.NoError(t, err)
+			require.NotEqual(t, oldScope, canonical)
+
+			r := f.service.Runtime
+			b, err := r.AcquireRecoverableParent(oldCtx, oldScope, strings.Repeat("a", 64))
+			require.NoError(t, err)
+			require.NoError(t, r.ConfigureLocal(oldCtx, oldScope, b.ParentOwner, nil))
+			req := &types.QARequest{
+				Session:            &types.Session{ID: oldScope.SessionID, TenantID: oldScope.TenantID},
+				AssistantMessageID: oldScope.ID, UserMessageID: "user-message", Query: "compare two reports",
+				CustomAgent:      &types.CustomAgent{ID: "a", TenantID: oldScope.TenantID},
+				KnowledgeBaseIDs: []string{"kb"},
+			}
+			request, err := json.Marshal(types.ResumableAgentRequest{
+				AgentID: req.CustomAgent.ID, AgentTenantID: oldScope.TenantID, Query: req.Query,
+				UserMessageID: req.UserMessageID, KnowledgeBaseIDs: req.KnowledgeBaseIDs,
+			})
+			require.NoError(t, err)
+			snapshot := agent.RunSnapshot{
+				Version: agent.RunSnapshotVersion, CollaborationWait: true,
+				Query: req.Query, Request: request,
+				PendingRound: agent.PendingRound{
+					BlockedIndex: 1,
+					Step:         types.AgentStep{ToolCalls: []types.ToolCall{{ID: "first", Name: "read_file"}}},
+					Calls: []agent.PendingCall{
+						{ID: "first", Name: "read_file", Arguments: `{}`},
+						{ID: "pending", Name: "delegate_agent", Arguments: `{"action":"wait"}`},
+					},
+				},
+			}
+			raw, err := json.Marshal(snapshot)
+			require.NoError(t, err)
+			require.NoError(t, b.SaveWait(oldCtx, raw, time.Now().Add(time.Minute)))
+			require.NoError(t, r.Store.Change(oldCtx, oldScope, func(g *collaboration.Group) error {
+				g.ParentLease = time.Now().Add(-time.Second)
+				return nil
+			}))
+			currentCtx := WithChannelCheckpoint(
+				types.WithChannelCollaboration(baseCtx, &currentCap),
+				"receipt", func(context.Context, string) error { return nil },
+			)
+			resumed, err := ChannelWaitResume(currentCtx, f.service.db, req)
+			require.NoError(t, err)
+			require.NotNil(t, req.Resume)
+			matched := channelCheckpointFrom(resumed).scope
+			require.NotNil(t, matched)
+			require.Equal(t, oldScope, *matched)
+			activeScope, err := channelCollaborationScopeForActivation(resumed, &currentCap, "parent", "message")
+			require.NoError(t, err)
+			require.Equal(t, oldScope, activeScope)
+		})
+	}
 }
 
 func runChannelResumeCase(

@@ -49,6 +49,47 @@ func isChannelCollaborationScope(scope collaboration.Scope) bool {
 func channelCollaborationScope(
 	ctx context.Context, c *types.ChannelCollaboration, sessionID, messageID string,
 ) (collaboration.Scope, error) {
+	subarea := ""
+	if c != nil {
+		subarea = c.SubareaID
+		if subarea == "" {
+			subarea = c.ThreadID
+		}
+	}
+	return channelCollaborationScopeForThread(ctx, c, sessionID, messageID, subarea)
+}
+
+func channelCollaborationLegacyScope(
+	ctx context.Context, c *types.ChannelCollaboration, sessionID, messageID string,
+) (collaboration.Scope, bool, error) {
+	if c == nil {
+		return collaboration.Scope{}, false, collaboration.ErrScope
+	}
+	// Before subarea canonicalization, an Octo extra-only message and an
+	// equivalent rebuilt ThreadID-only message hashed differently: both old
+	// forms passed ThreadID="" into the scope identity. New writes always use
+	// the canonical SubareaID scope, so this empty raw candidate is read-only.
+	if c.Platform == "octo" {
+		if c.SubareaID == "" {
+			return collaboration.Scope{}, false, nil
+		}
+		scope, err := channelCollaborationScopeForThread(ctx, c, sessionID, messageID, "")
+		return scope, err == nil, err
+	}
+	canonicalSubarea := c.SubareaID
+	if canonicalSubarea == "" {
+		canonicalSubarea = c.ThreadID
+	}
+	if canonicalSubarea == c.ThreadID {
+		return collaboration.Scope{}, false, nil
+	}
+	scope, err := channelCollaborationScopeForThread(ctx, c, sessionID, messageID, c.ThreadID)
+	return scope, err == nil, err
+}
+
+func channelCollaborationScopeForThread(
+	ctx context.Context, c *types.ChannelCollaboration, sessionID, messageID, threadID string,
+) (collaboration.Scope, error) {
 	p, ok := types.PrincipalFromContext(ctx)
 	tenant, _ := types.TenantIDFromContext(ctx)
 	user, _ := types.UserIDFromContext(ctx)
@@ -62,7 +103,7 @@ func channelCollaborationScope(
 		return collaboration.Scope{}, collaboration.ErrScope
 	}
 	identity, err := json.Marshal([]string{
-		p.ID, c.Platform, c.ChannelID, c.SenderID, c.AccountID, c.ChatID, c.ThreadID, c.ScopeID, sessionID, messageID,
+		p.ID, c.Platform, c.ChannelID, c.SenderID, c.AccountID, c.ChatID, threadID, c.ScopeID, sessionID, messageID,
 	})
 	if err != nil {
 		return collaboration.Scope{}, collaboration.ErrScope
@@ -163,7 +204,7 @@ func (s *AgentCollaboration) attachChannel(
 	if cfg.Collaboration != nil && cfg.Collaboration.Mode == types.CollaborationModeOff {
 		return true, nil
 	}
-	scope, err := channelCollaborationScope(ctx, c, sessionID, messageID)
+	scope, err := channelCollaborationScopeForActivation(ctx, c, sessionID, messageID)
 	if err != nil {
 		return true, collaboration.ErrScope
 	}

@@ -204,6 +204,7 @@ func (t *octoTeamTurn) attach(ctx context.Context, b *octoExecutionBinding) cont
 		// hashing so checkpoints written before subarea normalization still
 		// recover. Room comparisons use the canonical subarea below.
 		SenderID: b.msg.UserID, ChatID: b.msg.ChatID, ThreadID: b.msg.ThreadID,
+		SubareaID: b.subareaID(),
 		SessionID: b.sessionID, ScopeID: b.scopeID, AccountID: b.accountID,
 		Reauthorize: t.authorize, Bind: t.bind, RoleLabel: types.OctoTeamRoleLabel, MemberPrompts: t.memberPrompts,
 		ValidateResumeSources: t.validateSources,

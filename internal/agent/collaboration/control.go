@@ -97,7 +97,13 @@ func (r *Runtime) control(ctx context.Context, s Scope, taskID, runID, action, c
 				v.DrainingOwner = v.Owner
 			}
 			v.State, v.Owner, v.Paused = "taken_over", "", false
-			v.Result = Result{Answer: content, Usage: v.Result.Usage, ModelID: v.Result.ModelID}
+			v.Result = Result{
+				Answer: content, Usage: v.Result.Usage, ModelID: v.Result.ModelID,
+				SourceProof: &types.ResultSourceProof{
+					Version: types.ResultSourceProofVersion, Complete: true,
+					Authority: types.SourceProofAuthorityUser,
+				},
+			}
 			m.Mail = nil
 			publish(g, m, v)
 			v.Result.Answer = ""

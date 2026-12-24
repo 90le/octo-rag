@@ -24,6 +24,7 @@ type (
 		pin           func(context.Context, string) error
 		saved         []byte
 		recovered     *collaboration.Binding
+		scope         *collaboration.Scope
 	}
 )
 
@@ -63,6 +64,24 @@ func channelCheckpointFrom(ctx context.Context) *channelCheckpoint {
 	return c
 }
 
+func channelCollaborationScopeForActivation(
+	ctx context.Context, c *types.ChannelCollaboration, sessionID, messageID string,
+) (collaboration.Scope, error) {
+	canonical, err := channelCollaborationScope(ctx, c, sessionID, messageID)
+	if err != nil {
+		return collaboration.Scope{}, err
+	}
+	if cp := channelCheckpointFrom(ctx); cp != nil && cp.scope != nil {
+		matched := *cp.scope
+		if matched.TenantID != canonical.TenantID || matched.SessionID != canonical.SessionID ||
+			matched.ID != canonical.ID {
+			return collaboration.Scope{}, collaboration.ErrScope
+		}
+		return matched, nil
+	}
+	return canonical, nil
+}
+
 // ChannelWaitResume reads only the wait of this exact IM user and transcript.
 // The checkpoint is untrusted until attachChannel recomputes the origin and
 // takes both the scheduler lease and freshly minted worker grants.
@@ -76,9 +95,27 @@ func ChannelWaitResume(ctx context.Context, db *gorm.DB, req *types.QARequest) (
 	if err != nil {
 		return ctx, err
 	}
-	g, err := collaboration.NewStore(db).Read(ctx, scope)
+	store := collaboration.NewStore(db)
+	g, err := store.Read(ctx, scope)
 	if err != nil {
-		return ctx, err
+		legacyScope, hasLegacy, legacyErr := channelCollaborationLegacyScope(
+			ctx, capability, req.Session.ID, req.AssistantMessageID,
+		)
+		if !hasLegacy || legacyErr != nil {
+			return ctx, err
+		}
+		var canonicalCount int64
+		if countErr := db.WithContext(ctx).Model(&collaboration.Record{}).
+			Where("id = ? AND tenant_id = ? AND user_id = ? AND session_id = ?",
+				scope.ID, scope.TenantID, scope.UserID, scope.SessionID).
+			Count(&canonicalCount).Error; countErr != nil || canonicalCount != 0 {
+			return ctx, err
+		}
+		scope = legacyScope
+		g, err = store.Read(ctx, scope)
+		if err != nil {
+			return ctx, err
+		}
 	}
 	now := time.Now()
 	if g.Scope != scope || g.ParentMessageID != scope.ID || g.OriginDigest == "" || g.LocalOwner == "" || g.Status != "active" ||
@@ -101,6 +138,7 @@ func ChannelWaitResume(ctx context.Context, db *gorm.DB, req *types.QARequest) (
 	}
 	ref := *checkpoint
 	ref.saved = g.ParentWait.Snapshot
+	ref.scope = &scope
 	req.Resume = &types.AgentResume{Snapshot: slices.Clone(ref.saved)}
 	return context.WithValue(ctx, channelCheckpointKey{}, &ref), nil
 }
@@ -202,7 +240,7 @@ func channelResumeManifestAllowed(
 	if err != nil {
 		return false
 	}
-	if len(sources) == 0 && !agent.HasKnowledgeHistory(snap.DisplaySteps()) && len(snap.KnowledgeRefs) == 0 {
+	if len(sources) == 0 && !agent.HasKnowledgeSourceHistory(snap.DisplaySteps()) && len(snap.KnowledgeRefs) == 0 {
 		return true
 	}
 	if capability == nil || capability.ValidateResumeSources == nil {

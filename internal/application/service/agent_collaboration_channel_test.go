@@ -187,6 +187,53 @@ func TestChannelCollaborationOriginAndPolicy(t *testing.T) {
 	require.ErrorIs(t, err, collaboration.ErrScope)
 }
 
+func TestChannelCollaborationScopeCanonicalizesSubareaTracks(t *testing.T) {
+	ctx := context.Background()
+	ctx = context.WithValue(ctx, types.TenantIDContextKey, uint64(7))
+	ctx = context.WithValue(ctx, types.UserIDContextKey, "system-7")
+	ctx = context.WithValue(ctx, types.TenantRoleContextKey, types.TenantRoleViewer)
+	ctx = types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalIMUser, ID: "7:channel:octo:sender"})
+	ctx = types.WithPrincipalAuthSource(ctx, types.AuthSourceIM)
+	ctx = types.WithIMKnowledgeScope(ctx, []string{"kb"})
+	base := types.ChannelCollaboration{
+		TenantID: 7, Platform: "octo", ChannelID: "channel", AccountID: "bot",
+		SenderID: "sender", ChatID: "room", ScopeID: "subarea", SessionID: "parent",
+		Reauthorize: func(context.Context) error { return nil },
+	}
+	canonical := func(c types.ChannelCollaboration) collaboration.Scope {
+		scope, err := channelCollaborationScope(ctx, &c, "parent", "message")
+		require.NoError(t, err)
+		return scope
+	}
+	extraOnly := base
+	extraOnly.SubareaID, extraOnly.ThreadID = "thread", ""
+	threadOnly := base
+	threadOnly.SubareaID, threadOnly.ThreadID = "thread", "thread"
+	dual := base
+	dual.SubareaID, dual.ThreadID = "thread", "thread"
+	require.Equal(t, canonical(threadOnly), canonical(extraOnly))
+	require.Equal(t, canonical(threadOnly), canonical(dual))
+
+	rawLegacy := base
+	rawLegacy.ThreadID = ""
+	legacy, ok, err := channelCollaborationLegacyScope(ctx, &extraOnly, "parent", "message")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, canonical(rawLegacy), legacy)
+	require.NotEqual(t, canonical(extraOnly), legacy)
+	threadLegacy, ok, err := channelCollaborationLegacyScope(ctx, &threadOnly, "parent", "message")
+	require.NoError(t, err)
+	require.True(t, ok, "thread-only must still find a legacy Extra-only checkpoint")
+	require.Equal(t, canonical(rawLegacy), threadLegacy)
+
+	sibling := extraOnly
+	sibling.SubareaID = "thread-sibling"
+	require.NotEqual(t, canonical(extraOnly), canonical(sibling))
+	mainGroup := extraOnly
+	mainGroup.SubareaID = ""
+	require.NotEqual(t, canonical(extraOnly), canonical(mainGroup))
+}
+
 func TestChannelCollaborationLocalGrantsAndControl(t *testing.T) {
 	f := newChannelTestTurn(t)
 	turn := f.attach(t)

@@ -746,6 +746,7 @@ func (s *AgentCollaboration) run(ctx context.Context, w collaboration.Work) (col
 	var runErr error
 	var suspended bool
 	var completed bool
+	var sourceProof *types.ResultSourceProof
 	bus.On(event.EventAgentComplete, func(_ context.Context, evt event.Event) error {
 		data, ok := evt.Data.(event.AgentCompleteData)
 		if !ok {
@@ -758,6 +759,11 @@ func (s *AgentCollaboration) run(ctx context.Context, w collaboration.Work) (col
 		// any deep-task selection or provider fallback in an agent template.
 		if data.ModelID != "" {
 			result.ModelID = data.ModelID
+		}
+		if proof, ok := data.SourceProof.(*types.ResultSourceProof); ok {
+			cloned := *proof
+			cloned.Sources = append([]types.ResumeSource(nil), proof.Sources...)
+			sourceProof = &cloned
 		}
 		// The normal stream handler owns message assembly when enabled, including
 		// references and artifacts. Do not append the final answer twice.
@@ -889,6 +895,7 @@ func (s *AgentCollaboration) run(ctx context.Context, w collaboration.Work) (col
 		_ = s.broker.Suspensions().Delete(persistCtx, answer.ID, resume.Prompt.ID)
 	}
 	result.Answer = answer.Content
+	result.SourceProof = sourceProof
 	result.Artifacts = answer.Artifacts.Live()
 	if n := len(answer.AgentSteps); n > 0 {
 		result.Truncated = answer.AgentSteps[n-1].Truncated

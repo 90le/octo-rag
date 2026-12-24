@@ -356,16 +356,18 @@ func (r *kbResourceReader) ReadKnowledgeResource(
 	}
 
 	out := &tools.KnowledgeResourceReadResult{
-		Handle:        handle,
-		ResourceRef:   canonicalRef,
-		Kind:          res.Kind,
-		Relation:      authorizedRelation,
-		MimeType:      mimeType,
-		OriginalName:  origName,
-		DocumentTitle: strings.TrimSpace(authorizedKnowledge.Title),
-		KnowledgeID:   authorizedKnowledge.ID,
-		Size:          res.Size,
-		LimitBytes:    limitBytes,
+		Handle:          handle,
+		ResourceRef:     canonicalRef,
+		ResourceID:      res.ID,
+		Kind:            res.Kind,
+		Relation:        authorizedRelation,
+		MimeType:        mimeType,
+		OriginalName:    origName,
+		DocumentTitle:   strings.TrimSpace(authorizedKnowledge.Title),
+		KnowledgeID:     authorizedKnowledge.ID,
+		KnowledgeBaseID: authorizedKnowledge.KnowledgeBaseID,
+		Size:            res.Size,
+		LimitBytes:      limitBytes,
 	}
 
 	// Check this exact source even when selection or staging failed before
@@ -383,16 +385,23 @@ func (r *kbResourceReader) ReadKnowledgeResource(
 		}
 		return out, nil
 	}
+	metadataDigest := func() string {
+		return types.ResumeResourceMetadataDigest(
+			out.KnowledgeBaseID, out.KnowledgeID, out.ResourceID, out.ResourceRef,
+			out.Kind, out.Relation, out.MimeType, out.OriginalName, out.DocumentTitle, out.Size,
+		)
+	}
 	if res.Size > limitBytes {
 		out.TooLarge = true
+		out.ProofDigest = metadataDigest()
 		return finish()
 	}
-
 	reader, err := r.fileService.GetFile(ownerCtx, res.PhysicalPath)
 	if err != nil {
 		return nil, fmt.Errorf("read knowledge resource bytes: %w", err)
 	}
-	data, readErr := io.ReadAll(io.LimitReader(reader, limitBytes+1))
+	hasher := sha256.New()
+	data, readErr := io.ReadAll(io.LimitReader(io.TeeReader(reader, hasher), limitBytes+1))
 	closeErr := reader.Close()
 	if readErr != nil {
 		return nil, fmt.Errorf("read knowledge resource bytes: %w", readErr)
@@ -400,9 +409,12 @@ func (r *kbResourceReader) ReadKnowledgeResource(
 	if closeErr != nil {
 		return nil, fmt.Errorf("close knowledge resource stream: %w", closeErr)
 	}
+	out.SourceSHA256 = hex.EncodeToString(hasher.Sum(nil))
 	if int64(len(data)) > limitBytes {
-		out.Size = int64(len(data))
 		out.TooLarge = true
+		out.Size = int64(len(data))
+		out.SourceSHA256 = ""
+		out.ProofDigest = metadataDigest()
 		return finish()
 	}
 
@@ -412,10 +424,9 @@ func (r *kbResourceReader) ReadKnowledgeResource(
 			return nil, err
 		}
 		sum := sha256.Sum256(data)
-		if hash != approvedDigest || hash != hex.EncodeToString(sum[:]) {
+		if hash != approvedDigest || hash != out.SourceSHA256 || hash != hex.EncodeToString(sum[:]) {
 			return nil, errors.New("published source digest mismatch")
 		}
-		out.SourceSHA256 = hash
 	}
 	originalBytes := data
 	if mimeType == "" && len(data) > 0 {
@@ -449,9 +460,10 @@ func (r *kbResourceReader) ReadKnowledgeResource(
 			out.Caption, out.OCRText = r.lookup.LookupImageAnnotation(ctx, res.TenantID, authorizedKnowledge.ID, canonicalRef)
 		}
 	}
+	out.ProofDigest = types.ResumeResourceDigest(out.SourceSHA256, out.Caption, out.OCRText)
 
 	if stage && r.sandboxStore != nil && strings.TrimSpace(r.sessionID) != "" && strings.TrimSpace(r.inputDir) != "" {
-		if out.SourceSHA256 != "" {
+		if _, open := types.IMOriginalsFromContext(ctx); open && out.SourceSHA256 != "" {
 			out.StagedPath, err = r.stageOpenedSource(ctx, authorizedKnowledge, originalBytes, out.SourceSHA256)
 			if err != nil {
 				if types.CheckOriginalInputs(ctx) != nil {

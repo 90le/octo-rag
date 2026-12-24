@@ -31,6 +31,8 @@ type KnowledgeResourceReadResult struct {
 	OriginalName      string
 	DocumentTitle     string
 	KnowledgeID       string
+	KnowledgeBaseID   string
+	ResourceID        string
 	Size              int64
 	Width             int
 	Height            int
@@ -42,6 +44,7 @@ type KnowledgeResourceReadResult struct {
 	StagedPath        string
 	StageError        string
 	SourceSHA256      string
+	ProofDigest       string
 	TranscodedPreview bool
 }
 
@@ -114,7 +117,10 @@ func (t *ReadFileTool) readKnowledgeResource(ctx context.Context, input ReadFile
 			"on its extracted resource://<handle> images instead of staging the full archive.\n")
 		dataMap["too_large"] = true
 		dataMap["limit_bytes"] = res.LimitBytes
-		return &types.ToolResult{Success: true, Output: b.String(), Data: dataMap}, nil
+		return &types.ToolResult{
+			Success: true, Output: b.String(), Data: dataMap,
+			SourceProof: knowledgeResourceSourceProof(res),
+		}, nil
 	}
 
 	mime := strings.ToLower(strings.TrimSpace(res.MimeType))
@@ -209,10 +215,11 @@ func (t *ReadFileTool) formatKBImageResult(
 		dataMap["display_type"] = imageViewDisplayType
 	}
 	return &types.ToolResult{
-		Success: true,
-		Output:  b.String(),
-		Images:  images,
-		Data:    dataMap,
+		Success:     true,
+		Output:      b.String(),
+		Images:      images,
+		Data:        dataMap,
+		SourceProof: knowledgeResourceSourceProof(res),
 	}
 }
 
@@ -256,6 +263,7 @@ func (t *ReadFileTool) formatKBFileResult(
 					}
 				}
 			}
+			pageResult.SourceProof = knowledgeResourceSourceProof(res)
 			return pageResult
 		}
 	}
@@ -266,9 +274,26 @@ func (t *ReadFileTool) formatKBFileResult(
 	}
 	dataMap["binary"] = true
 	return &types.ToolResult{
-		Success: true,
-		Output:  header.String(),
-		Data:    dataMap,
+		Success:     true,
+		Output:      header.String(),
+		Data:        dataMap,
+		SourceProof: knowledgeResourceSourceProof(res),
+	}
+}
+
+func knowledgeResourceSourceProof(res *KnowledgeResourceReadResult) *types.ToolSourceProof {
+	if res == nil || res.ProofDigest == "" || res.KnowledgeBaseID == "" || res.KnowledgeID == "" ||
+		res.ResourceRef == "" {
+		return &types.ToolSourceProof{Complete: false}
+	}
+	return &types.ToolSourceProof{
+		Complete: true,
+		Sources: []types.ResumeSource{{
+			Kind: types.ResumeSourceKindResource, KnowledgeBaseID: res.KnowledgeBaseID,
+			KnowledgeID: res.KnowledgeID, Digest: res.ProofDigest,
+			ResourceID: res.ResourceID, ResourceRef: res.ResourceRef,
+			ResourceKind: res.Kind, ResourceRelation: res.Relation,
+		}},
 	}
 }
 

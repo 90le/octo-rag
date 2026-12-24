@@ -182,6 +182,11 @@ func (s *AgentCollaboration) executeChannelWorker(
 			failed = true
 		}
 		result.Answer = data.FinalAnswer
+		if proof, ok := data.SourceProof.(*types.ResultSourceProof); ok {
+			cloned := *proof
+			cloned.Sources = append([]types.ResumeSource(nil), proof.Sources...)
+			result.SourceProof = &cloned
+		}
 		if steps, ok := data.AgentSteps.([]types.AgentStep); ok && len(steps) > 0 {
 			result.Truncated = steps[len(steps)-1].Truncated
 		}

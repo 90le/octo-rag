@@ -407,6 +407,10 @@ type ToolResult struct {
 	// never acquire new scope through SSE, history replay or a resumed step.
 	ResultSources References `json:"-"`
 	ResultPage    string     `json:"-"`
+	// SourceProof is server-generated provenance for a tool result that is
+	// not a chunk page (for example an authorized KB resource, original file
+	// or managed document body). It is never copied from model output.
+	SourceProof *ToolSourceProof `json:"-"`
 	// OutputFiles holds sandbox references for this live result only. History
 	// uses the final answer's persistent resource references instead.
 	// A non-nil empty slice means output inspection found no eligible changes;
@@ -430,15 +434,58 @@ type ToolResult struct {
 	Suspend *PromptSuspension `json:"-"`
 }
 
+const (
+	// ResumeSourceKindChunk is the default for snapshots written before the
+	// proof kinds were introduced. An empty Kind therefore remains a chunk.
+	ResumeSourceKindChunk    = "chunk"
+	ResumeSourceKindResource = "resource"
+	ResumeSourceKindDocument = "document"
+	// ResultSourceProofVersion versions proof attached to a child answer.
+	ResultSourceProofVersion = 1
+	// SourceProofAuthorityRuntime is a model/runtime answer whose provenance
+	// is bound by the server. SourceProofAuthorityUser is an explicit user
+	// takeover, which is trusted human input rather than a knowledge claim.
+	SourceProofAuthorityRuntime = "runtime"
+	SourceProofAuthorityUser    = "user"
+)
+
 // ResumeSource is the durable, content-free proof of one knowledge source
 // returned to the model. Digest binds the exact excerpt shown to the current
 // chunk without persisting the excerpt again in the wait snapshot.
 type ResumeSource struct {
+	Kind            string `json:"kind,omitempty"`
 	KnowledgeBaseID string `json:"knowledge_base_id"`
 	KnowledgeID     string `json:"knowledge_id"`
-	ChunkID         string `json:"chunk_id"`
+	ChunkID         string `json:"chunk_id,omitempty"`
 	ContentRevision int    `json:"content_revision"`
 	Digest          string `json:"digest"`
+	// Resource proofs bind an authorized resource:// handle and current
+	// immutable bytes. Document proofs bind a managed document's status,
+	// revision and returned view. Both retain KB/document identity.
+	ResourceID       string `json:"resource_id,omitempty"`
+	ResourceRef      string `json:"resource_ref,omitempty"`
+	ResourceKind     string `json:"resource_kind,omitempty"`
+	ResourceRelation string `json:"resource_relation,omitempty"`
+	DocumentRevision string `json:"document_revision,omitempty"`
+	DocumentState    string `json:"document_state,omitempty"`
+}
+
+// ToolSourceProof is produced inside a tool implementation, never decoded
+// from tool arguments or model prose. Complete=false makes replay fail closed.
+type ToolSourceProof struct {
+	Complete bool
+	Sources  []ResumeSource
+}
+
+// ResultSourceProof binds one child result's model-visible text to every
+// source that could have contributed to it. Parent resume verifies the seal
+// and reauthorizes Sources before replaying the delivery.
+type ResultSourceProof struct {
+	Version      int            `json:"version"`
+	Complete     bool           `json:"complete"`
+	Authority    string         `json:"authority,omitempty"`
+	AnswerDigest string         `json:"answer_digest,omitempty"`
+	Sources      []ResumeSource `json:"sources,omitempty"`
 }
 
 // StepSourceEvidence binds one completed tool call to the exact knowledge

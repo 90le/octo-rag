@@ -1,9 +1,14 @@
 package agent
 
 import (
+	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
+	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
@@ -59,4 +64,247 @@ func TestResumeSourceManifestRequiresProofForKnowledgeCalls(t *testing.T) {
 	}
 	_, err = legacy.ResumeSources()
 	require.Error(t, err, "pre-manifest knowledge history must fail closed")
+}
+
+func TestResumeSourcesValidatesChildResultProof(t *testing.T) {
+	source := types.ResumeSource{
+		Kind: types.ResumeSourceKindChunk, KnowledgeBaseID: "kb-a", KnowledgeID: "doc-a",
+		ChunkID: "chunk-a", ContentRevision: 3, Digest: strings.Repeat("a", 64),
+	}
+	delivery := func(kind string, result collaboration.Result) CollaborationDelivery {
+		content, err := json.Marshal(struct {
+			Result    collaboration.Result `json:"result"`
+			SessionID string               `json:"session_id"`
+		}{Result: result, SessionID: "child-session"})
+		require.NoError(t, err)
+		return CollaborationDelivery{
+			BeforeStep: 0,
+			Events: []collaboration.Event{{
+				Sequence: 1, From: "research", RunID: "child-run", Kind: kind, Content: string(content),
+			}},
+		}
+	}
+	verified := collaboration.Result{
+		Answer: "child answer from kb-a", Evidence: "document doc-a chunk 3",
+		SourceProof: &types.ResultSourceProof{
+			Version: types.ResultSourceProofVersion, Complete: true,
+			Authority: types.SourceProofAuthorityRuntime, Sources: []types.ResumeSource{source},
+		},
+	}
+	collaboration.SealResultSourceProof(&verified)
+	snapshot := RunSnapshot{
+		Version: RunSnapshotVersion, SourceManifestVersion: RunSourceManifestVersion,
+		CollaborationDeliveries: []CollaborationDelivery{delivery("succeeded", verified)},
+	}
+	sources, err := snapshot.ResumeSources()
+	require.NoError(t, err)
+	require.Equal(t, []types.ResumeSource{source}, sources)
+
+	legacy := snapshot
+	legacy.SourceManifestVersion = 0
+	_, err = legacy.ResumeSources()
+	require.ErrorContains(t, err, "legacy wait snapshot")
+
+	missing := snapshot
+	missing.CollaborationDeliveries = []CollaborationDelivery{
+		delivery("succeeded", collaboration.Result{Answer: "child answer from kb-a"}),
+	}
+	_, err = missing.ResumeSources()
+	require.ErrorContains(t, err, "no verifiable source proof")
+
+	var payload struct {
+		Result    collaboration.Result `json:"result"`
+		SessionID string               `json:"session_id"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(snapshot.CollaborationDeliveries[0].Events[0].Content), &payload))
+	payload.Result.Answer = "tampered answer"
+	tampered := snapshot
+	tampered.CollaborationDeliveries = []CollaborationDelivery{delivery("succeeded", payload.Result)}
+	_, err = tampered.ResumeSources()
+	require.ErrorContains(t, err, "incomplete or does not match")
+
+	incomplete := verified
+	incomplete.SourceProof = &types.ResultSourceProof{
+		Version: types.ResultSourceProofVersion, Complete: false, Sources: []types.ResumeSource{source},
+	}
+	missing.CollaborationDeliveries = []CollaborationDelivery{delivery("succeeded", incomplete)}
+	_, err = missing.ResumeSources()
+	require.ErrorContains(t, err, "incomplete or does not match")
+
+	takeover := snapshot
+	takeover.CollaborationDeliveries = []CollaborationDelivery{{
+		Events: []collaboration.Event{{
+			Kind: "succeeded", Content: `{"result":{"answer":"not a takeover"}}`,
+		}},
+	}}
+	_, err = takeover.ResumeSources()
+	require.Error(t, err)
+
+	human := collaboration.Result{
+		Answer: "owner supplied answer",
+		SourceProof: &types.ResultSourceProof{
+			Version: types.ResultSourceProofVersion, Complete: true,
+			Authority: types.SourceProofAuthorityUser,
+		},
+	}
+	humanSnapshot := snapshot
+	humanSnapshot.CollaborationDeliveries = []CollaborationDelivery{delivery("taken_over", human)}
+	humanSources, err := humanSnapshot.ResumeSources()
+	require.NoError(t, err)
+	require.Empty(t, humanSources)
+}
+
+func TestResumeSourcesTracksNonChunkKnowledgeTools(t *testing.T) {
+	resource := types.ResumeSource{
+		Kind: types.ResumeSourceKindResource, KnowledgeBaseID: "kb", KnowledgeID: "doc",
+		ResourceID: "res-1", ResourceRef: "resource://AbCdEfGhIjKlMnOpQrStUv",
+		ResourceKind: "image", ResourceRelation: types.ResourceRelationExtractedImage,
+		Digest: strings.Repeat("b", 64),
+	}
+	resourceSnapshot := RunSnapshot{
+		Version: RunSnapshotVersion, SourceManifestVersion: RunSourceManifestVersion,
+		CompletedSteps: []types.AgentStep{{ToolCalls: []types.ToolCall{{
+			ID: "read-1", Name: agenttools.ToolReadFile,
+			Args: map[string]interface{}{"path": "resource://AbCdEfGhIjKlMnOpQrStUv"},
+			Result: &types.ToolResult{
+				Success: true, Output: "resource content",
+				SourceProof: &types.ToolSourceProof{Complete: true, Sources: []types.ResumeSource{resource}},
+			},
+		}}}},
+		SourceManifest: []types.StepSourceEvidence{{
+			Step: 0, Call: 0, ToolCallID: "read-1", ToolName: agenttools.ToolReadFile,
+			Complete: true, Sources: []types.ResumeSource{resource},
+		}},
+	}
+	sources, err := resourceSnapshot.ResumeSources()
+	require.NoError(t, err)
+	require.Equal(t, []types.ResumeSource{resource}, sources)
+
+	for _, missing := range []RunSnapshot{
+		{
+			Version: RunSnapshotVersion,
+			CompletedSteps: []types.AgentStep{{ToolCalls: []types.ToolCall{{
+				ID: "read-1", Name: agenttools.ToolReadFile,
+				Args:   map[string]interface{}{"path": "resource://AbCdEfGhIjKlMnOpQrStUv"},
+				Result: &types.ToolResult{Success: true, Output: "=== Knowledge Base Image: resource://AbCdEfGhIjKlMnOpQrStUv ==="},
+			}}}},
+		},
+		{
+			Version: RunSnapshotVersion, SourceManifestVersion: RunSourceManifestVersion,
+			CompletedSteps: []types.AgentStep{{ToolCalls: []types.ToolCall{{
+				ID: "doc-1", Name: "octo_knowledge_documents",
+				Args:   map[string]interface{}{"action": "get", "knowledge_id": "doc"},
+				Result: &types.ToolResult{Success: true, Output: "draft body"},
+			}}}},
+		},
+	} {
+		_, err := missing.ResumeSources()
+		require.Error(t, err)
+	}
+
+	document := types.ResumeSource{
+		Kind: types.ResumeSourceKindDocument, KnowledgeBaseID: "kb", KnowledgeID: "doc",
+		DocumentRevision: "2026-01-01T00:00:00Z", DocumentState: "draft/disabled/draft",
+		Digest: strings.Repeat("c", 64),
+	}
+	documentSnapshot := RunSnapshot{
+		Version: RunSnapshotVersion, SourceManifestVersion: RunSourceManifestVersion,
+		CompletedSteps: []types.AgentStep{{ToolCalls: []types.ToolCall{{
+			ID: "doc-1", Name: "octo_knowledge_documents",
+			Args: map[string]interface{}{"action": "get", "knowledge_id": "doc"},
+			Result: &types.ToolResult{
+				Success: true, Output: "draft body",
+				SourceProof: &types.ToolSourceProof{Complete: true, Sources: []types.ResumeSource{document}},
+			},
+		}}}},
+		SourceManifest: []types.StepSourceEvidence{{
+			Step: 0, Call: 0, ToolCallID: "doc-1", ToolName: "octo_knowledge_documents",
+			Complete: true, Sources: []types.ResumeSource{document},
+		}},
+	}
+	sources, err = documentSnapshot.ResumeSources()
+	require.NoError(t, err)
+	require.Equal(t, []types.ResumeSource{document}, sources)
+}
+
+func TestHistoryRedactsResourceAndManagedDocumentResults(t *testing.T) {
+	messages := redactHistoryKBResults([]chat.Message{
+		{Role: "tool", Name: agenttools.ToolReadFile, Content: "=== Knowledge Base Image: resource://AbCdEfGhIjKlMnOpQrStUv ==="},
+		{Role: "tool", Name: agenttools.ToolReadFile, Content: `{"staged_path":"/workspace/input/x","source_sha256":"abc"}`},
+		{Role: "tool", Name: agenttools.ToolReadFile, Content: "ordinary sandbox file text"},
+		{Role: "tool", Name: "octo_knowledge_documents", Content: `{"knowledge_id":"doc","content":"draft body"}`},
+	})
+	require.Contains(t, messages[0].Content, "omitted")
+	require.Contains(t, messages[1].Content, "omitted")
+	require.Equal(t, "ordinary sandbox file text", messages[2].Content)
+	require.Contains(t, messages[3].Content, "omitted")
+}
+
+func TestResumeSourcesRejectsOversizedProofsInsteadOfTruncating(t *testing.T) {
+	oversizedManifest := RunSnapshot{
+		Version: RunSnapshotVersion, SourceManifestVersion: RunSourceManifestVersion,
+		SourceManifest: make([]types.StepSourceEvidence, maxResumeSourceEntries+1),
+	}
+	_, err := oversizedManifest.ResumeSources()
+	require.ErrorContains(t, err, "manifest too large")
+
+	sources := make([]types.ResumeSource, maxResumeSourceEntries+1)
+	for i := range sources {
+		sources[i] = types.ResumeSource{
+			Kind: types.ResumeSourceKindChunk, KnowledgeBaseID: "kb", KnowledgeID: "doc",
+			ChunkID: fmt.Sprintf("chunk-%d", i), ContentRevision: 1, Digest: fmt.Sprintf("%064x", i+1),
+		}
+	}
+	oversizedCall := RunSnapshot{
+		Version: RunSnapshotVersion, SourceManifestVersion: RunSourceManifestVersion,
+		CompletedSteps: []types.AgentStep{{ToolCalls: []types.ToolCall{{
+			ID: "search-1", Name: agenttools.ToolSearchKnowledge,
+			Result: &types.ToolResult{Success: true, Output: "rows"},
+		}}}},
+		SourceManifest: []types.StepSourceEvidence{{
+			Step: 0, Call: 0, ToolCallID: "search-1", ToolName: agenttools.ToolSearchKnowledge,
+			Complete: true, Sources: sources,
+		}},
+	}
+	_, err = oversizedCall.ResumeSources()
+	require.ErrorContains(t, err, "too many sources in record")
+}
+
+func TestResultSourceProofPropagatesNestedChildSources(t *testing.T) {
+	source := types.ResumeSource{
+		Kind: types.ResumeSourceKindChunk, KnowledgeBaseID: "kb", KnowledgeID: "doc",
+		ChunkID: "chunk", ContentRevision: 4, Digest: strings.Repeat("d", 64),
+	}
+	child := collaboration.Result{
+		Answer: "nested child answer",
+		SourceProof: &types.ResultSourceProof{
+			Version: types.ResultSourceProofVersion, Complete: true,
+			Authority: types.SourceProofAuthorityRuntime, Sources: []types.ResumeSource{source},
+		},
+	}
+	collaboration.SealResultSourceProof(&child)
+	content, err := json.Marshal(struct {
+		Result    collaboration.Result `json:"result"`
+		SessionID string               `json:"session_id"`
+	}{Result: child, SessionID: "nested-child"})
+	require.NoError(t, err)
+	engine := &AgentEngine{}
+	engine.progress.collaborationDeliveries = []CollaborationDelivery{{
+		Events: []collaboration.Event{{
+			Sequence: 1, From: "nested", RunID: "nested-run", Kind: "succeeded", Content: string(content),
+		}},
+	}}
+	proof := engine.resultSourceProof(nil)
+	require.True(t, proof.Complete)
+	require.Equal(t, []types.ResumeSource{source}, proof.Sources)
+
+	engine.progress.collaborationDeliveries = []CollaborationDelivery{{
+		Events: []collaboration.Event{{
+			Sequence: 1, From: "legacy", RunID: "legacy-run", Kind: "succeeded",
+			Content: `{"result":{"answer":"unproven nested answer"}}`,
+		}},
+	}}
+	proof = engine.resultSourceProof(nil)
+	require.False(t, proof.Complete)
+	require.Empty(t, proof.Sources)
 }
