@@ -110,7 +110,7 @@ func (s *AgentCollaboration) reconcile(ctx context.Context, g *collaboration.Gro
 			// pair to the broker row only when the structural identity matches;
 			// never relax the session check for active or unrelated runs.
 			if p.SessionID != promptSession {
-				if v.PromptSessionID != "" || v.MessageID == "" || !(v.CancelRequested || g.Status != "active") {
+				if v.PromptSessionID != "" || v.MessageID == "" || !v.CancelRequested && g.Status == "active" {
 					return collaboration.ErrScope
 				}
 			}
