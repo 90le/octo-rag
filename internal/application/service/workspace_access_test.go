@@ -147,6 +147,7 @@ func TestWorkspaceAccessLiveIdentity(t *testing.T) {
 	native := types.IMWorkspaceIdentity{
 		TenantID: 7, Subject: "employee", ConnectionID: "channel", SessionID: "im-session", AgentID: "agent",
 		MappingID: "mapping", AccountID: "account", BotGeneration: "v1", ConversationKind: "subchannel", ConversationID: "group", SubchannelID: "thread", ScopeID: "scope", Revision: "v1", Delivery: true,
+		StableIdentity: "stable-owner-generation",
 	}
 	current := types.WithIMWorkspaceIdentity(im, native)
 	worker, group, err := OpenWorkspaceProject(current, db, files, "project", nil, admit)
@@ -154,6 +155,14 @@ func TestWorkspaceAccessLiveIdentity(t *testing.T) {
 	_, err = worker.permit(current, db, group, "commit", nil)
 	require.NoError(t, err)
 	require.Equal(t, types.TenantRoleViewer, types.TenantRoleFromContext(current))
+	// A later turn may carry a different legacy revision and authorization
+	// scope. The project generation follows only the stable native owner.
+	reopenedIdentity := native
+	reopenedIdentity.Revision = "mutable-revision"
+	reopenedCtx := types.WithIMWorkspaceIdentity(types.WithIMKnowledgeScope(im, []string{"another-open-library"}), reopenedIdentity)
+	_, reopened, err := OpenWorkspaceProject(reopenedCtx, db, files, "project", nil, admit)
+	require.NoError(t, err)
+	require.Equal(t, group.Generation, reopened.Generation)
 	for _, mutate := range []func(*types.IMWorkspaceIdentity){
 		func(i *types.IMWorkspaceIdentity) { i.BotGeneration = "v2" },
 		func(i *types.IMWorkspaceIdentity) { i.ConversationID = "other" },
@@ -259,4 +268,52 @@ func TestWorkspaceAccessOriginalRevocation(t *testing.T) {
 	var n int64
 	require.NoError(t, db.Model(&types.AuditLog{}).Where("tenant_id = ? AND outcome = ?", 7, types.AuditOutcomeDenied).Count(&n).Error)
 	require.Positive(t, n)
+}
+
+func TestWorkspaceIMSourceSurvivesUnrelatedReleaseAndFailsClosedOnRevocation(t *testing.T) {
+	db, _, _, _ := workspaceAccessFixture(t)
+	require.NoError(t, db.AutoMigrate(&octointegration.OpenKnowledgePolicy{}))
+	require.NoError(t, db.Exec("CREATE TABLE octo_open_knowledge_files (tenant_id BIGINT,policy_revision TEXT,knowledge_base_id TEXT,knowledge_id TEXT,name TEXT,sha256 TEXT,revision TEXT,resource_id TEXT)").Error)
+	sha := workspaceDigest([]byte("source bytes"))
+	ref := types.KnowledgeOriginalRef{
+		TenantID: 7, KnowledgeBaseID: "kb", KnowledgeID: "doc", ResourceID: "resource",
+		PolicyRevision: "publish-1", SourceRevision: "source-v1", SourceSHA256: sha,
+	}
+	// The tenant-wide release moved because another library was published.
+	// The source identity, version and bytes did not move.
+	require.NoError(t, db.Create(&octointegration.OpenKnowledgePolicy{TenantID: 7, Revision: "publish-2", Snapshot: "{}"}).Error)
+	require.NoError(t, db.Exec(
+		"INSERT INTO octo_open_knowledge_files VALUES (7,'publish-2','kb','doc','source.md',?,?,'resource')",
+		sha, ref.SourceRevision,
+	).Error)
+	actor := workspaceActor{
+		scope: WorkspaceScope{TenantID: 7, Channel: "im"},
+		pin:   SandboxPin{TenantID: 7, ConfigID: "cfg"},
+		agent: &types.CustomAgent{TenantID: 7, ID: "agent"},
+	}
+	allowed := true
+	ctx := types.WithIMKnowledgeScope(context.Background(), []string{"kb"})
+	ctx = types.WithIMOriginals(ctx, "publish-2")
+	ctx = types.WithIMOriginalCheck(ctx, func(_ context.Context, kb, doc, resource string) (string, error) {
+		if !allowed || kb != ref.KnowledgeBaseID || doc != ref.KnowledgeID || resource != ref.ResourceID {
+			return "", ErrWorkspaceUnavailable
+		}
+		return sha, nil
+	})
+	require.True(t, actor.allowsSource(ctx, db, ref))
+
+	// Removing read scope, revoking the live source, changing its version or
+	// changing its approved bytes all deny even though the old base exists.
+	require.False(t, actor.allowsSource(types.WithIMKnowledgeScope(ctx, []string{"other"}), db, ref))
+	allowed = false
+	require.False(t, actor.allowsSource(ctx, db, ref))
+	allowed = true
+	require.NoError(t, db.Exec("UPDATE octo_open_knowledge_files SET revision='source-v2' WHERE tenant_id=7").Error)
+	require.False(t, actor.allowsSource(ctx, db, ref))
+	require.NoError(t, db.Exec("UPDATE octo_open_knowledge_files SET revision=?, sha256=? WHERE tenant_id=7", ref.SourceRevision, workspaceDigest([]byte("changed bytes"))).Error)
+	require.False(t, actor.allowsSource(ctx, db, ref))
+	require.NoError(t, db.Exec("UPDATE octo_open_knowledge_files SET sha256=? WHERE tenant_id=7", sha).Error)
+	require.True(t, actor.allowsSource(ctx, db, ref))
+	require.NoError(t, db.Exec("DELETE FROM octo_open_knowledge_files WHERE tenant_id=7").Error)
+	require.False(t, actor.allowsSource(ctx, db, ref))
 }

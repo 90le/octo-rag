@@ -20,6 +20,31 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestCoordinatorResultsSourceProofRequiresEveryChildProof(t *testing.T) {
+	source := types.ResumeSource{
+		Kind: types.ResumeSourceKindChunk, KnowledgeBaseID: "kb-a", KnowledgeID: "doc-a",
+		ChunkID: "chunk-a", ContentRevision: 1, Digest: strings.Repeat("a", 64),
+	}
+	rows := []coordinatorResult{{
+		Name: "research", Status: "succeeded", Answer: "child answer",
+		sourceProof: &types.ToolSourceProof{Complete: true, Sources: []types.ResumeSource{source}},
+	}}
+	proof := coordinatorResultsSourceProof(rows)
+	require.True(t, proof.Complete)
+	require.Equal(t, []types.ResumeSource{source}, proof.Sources)
+
+	rows[0].sourceProof = &types.ToolSourceProof{Complete: false}
+	proof = coordinatorResultsSourceProof(rows)
+	require.False(t, proof.Complete)
+	require.Empty(t, proof.Sources)
+
+	rows[0].sourceProof = nil
+	rows[0].Status = "failed"
+	rows[0].Answer = ""
+	require.True(t, coordinatorResultsSourceProof(rows).Complete,
+		"status-only rows without model-visible child content need no knowledge proof")
+}
+
 type fixedPlannerModel struct {
 	fakeAgentChatModel
 	turn  int
@@ -97,6 +122,16 @@ func TestFixedTeamIndependentCoordinatorHandoff(t *testing.T) {
 	require.NotNil(t, g.FixedTeam.CoordinatorRun)
 	require.Equal(t, "succeeded", g.FixedTeam.CoordinatorRun.Status)
 	require.False(t, g.FixedTeam.CoordinatorRun.FinishedAt.IsZero())
+	require.NotEmpty(t, g.Events)
+	conclusion := g.Events[len(g.Events)-1]
+	require.Equal(t, "message", conclusion.Kind)
+	require.Equal(t, "team_coordinator", conclusion.From)
+	require.NotNil(t, conclusion.SourceProof)
+	require.False(t, conclusion.SourceProof.Complete,
+		"an unproven child result makes the coordinator conclusion non-resumable")
+	_, required, proofErr := collaboration.ValidateCollaborationEventProof(conclusion)
+	require.True(t, required)
+	require.Error(t, proofErr)
 }
 
 func TestFixedTeamMemberIntersectsPublishedResources(t *testing.T) {

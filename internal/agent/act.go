@@ -674,6 +674,7 @@ func (e *AgentEngine) runToolCallAnswered(
 		ApprovalCtx: toolCtx,
 		ExecTimeout: execTimeout,
 		Snapshot:    e.snapshotFunc(i, tc.Function.Name),
+		SourceProof: e.currentResultSourceProof,
 		Answered:    answered,
 		Mode:        e.mode,
 	})

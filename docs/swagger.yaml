@@ -67,6 +67,10 @@ definitions:
         type: string
       control_version:
         type: integer
+      depends_on:
+        items:
+          type: string
+        type: array
       display_name:
         type: string
       error:
@@ -83,6 +87,8 @@ definitions:
         $ref: '#/definitions/github_com_Tencent_WeKnora_internal_agent_collaboration.Progress'
       prompt_id:
         type: string
+      review:
+        type: boolean
       role:
         type: string
       run_id:
@@ -91,10 +97,16 @@ definitions:
         type: string
       status:
         type: string
+      step_id:
+        type: string
       usage:
         $ref: '#/definitions/github_com_Tencent_WeKnora_internal_agent_collaboration.Usage'
       wait_reason:
         type: string
+      waiting_for:
+        items:
+          type: string
+        type: array
     type: object
   github_com_Tencent_WeKnora_internal_agent_collaboration.Usage:
     properties:

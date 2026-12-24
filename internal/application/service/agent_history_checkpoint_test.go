@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	agenttoken "github.com/Tencent/WeKnora/internal/agent/token"
 	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/models/chat"
@@ -83,21 +84,36 @@ func storedTurnsOfSize(n, answerTokens int) []*types.Message {
 		if answerTokens > 0 {
 			answer += " " + strings.Repeat("word ", answerTokens)
 		}
+		assistant := &types.Message{
+			ID: fmt.Sprintf("a%d", i), RequestID: req, Role: "assistant",
+			Content: answer, IsCompleted: true, CreatedAt: at.Add(time.Second),
+		}
+		sealHistoryProof(assistant)
 		rows = append(rows,
 			&types.Message{
 				ID: fmt.Sprintf("u%d", i), RequestID: req, Role: "user",
 				Content: fmt.Sprintf("question %d", i), CreatedAt: at,
 			},
-			&types.Message{
-				ID: fmt.Sprintf("a%d", i), RequestID: req, Role: "assistant",
-				Content: answer, IsCompleted: true, CreatedAt: at.Add(time.Second),
-			},
+			assistant,
 		)
 	}
 	return rows
 }
 
 func storedTurns(n int) []*types.Message { return storedTurnsOfSize(n, 0) }
+
+func sealHistoryProof(message *types.Message) {
+	if message == nil || message.Role != "assistant" {
+		return
+	}
+	message.ExecutionContext.ResultSourceProof = collaboration.SealStoredResultSourceProof(
+		&types.ResultSourceProof{
+			Version: types.ResultSourceProofVersion, Complete: true,
+			Authority: types.SourceProofAuthorityRuntime,
+		},
+		message.Content,
+	)
+}
 
 func checkpointOn(msg *types.Message, summary string) *types.Message {
 	return &types.Message{

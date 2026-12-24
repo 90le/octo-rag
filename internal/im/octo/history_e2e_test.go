@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/models/chat"
@@ -74,10 +75,20 @@ func (b *teamBot) seedTurn(id, req, question, answer, file string, checkpoint *t
 		}}
 	}
 	require.NoError(b.t, b.adapter.db.Create(user).Error)
-	require.NoError(b.t, b.adapter.db.Create(&types.Message{
+	assistant := &types.Message{
 		SessionID: id, RequestID: req, Role: "assistant", Content: answer, IsCompleted: true,
 		ContextCheckpoint: checkpoint, CreatedAt: stamp.Add(time.Millisecond),
-	}).Error)
+	}
+	if !types.IsIMFallbackAnswer(answer) {
+		assistant.ExecutionContext.ResultSourceProof = collaboration.SealStoredResultSourceProof(
+			&types.ResultSourceProof{
+				Version: types.ResultSourceProofVersion, Complete: true,
+				Authority: types.SourceProofAuthorityRuntime,
+			},
+			assistant.Content,
+		)
+	}
+	require.NoError(b.t, b.adapter.db.Create(assistant).Error)
 }
 
 // A native receipt is visible before the worker releases the session lock.

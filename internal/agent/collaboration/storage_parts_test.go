@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -23,12 +24,21 @@ func TestCollaborationRuntimeChangesSkipColdPayload(t *testing.T) {
 	require.NoError(t, err)
 	var work Work
 	answer := strings.Repeat("evidence", 18000)
+	proof := &types.ResultSourceProof{
+		Version: types.ResultSourceProofVersion, Complete: true,
+		Authority: types.SourceProofAuthorityRuntime, AnswerDigest: strings.Repeat("b", 64),
+		Sources: []types.ResumeSource{{
+			Kind: types.ResumeSourceKindChunk, KnowledgeBaseID: "kb", KnowledgeID: "doc",
+			ChunkID: "chunk", ContentRevision: 1, Digest: strings.Repeat("a", 64),
+		}},
+	}
 	require.NoError(t, s.Change(ctx, scope, func(g *Group) error {
 		m := g.Members[0]
 		m.ConfigJSON = config
 		v := current(m)
 		v.State, v.Owner, v.Lease = "running", "owner", time.Now().Add(time.Minute)
 		v.Result.Answer = answer
+		v.Result.SourceProof = proof
 		work = Work{scope, *m, *v}
 		g.FixedTeam = &FixedTeamState{ModelLimit: 8}
 		g.ParentWait = &ParentWait{Snapshot: []byte("private-checkpoint")}
@@ -68,6 +78,7 @@ func TestCollaborationRuntimeChangesSkipColdPayload(t *testing.T) {
 	require.Equal(t, 1, coldReads)
 	require.Equal(t, config, g.Members[0].ConfigJSON)
 	require.Equal(t, answer, current(g.Members[0]).Result.Answer)
+	require.Equal(t, proof, current(g.Members[0]).Result.SourceProof)
 	require.Equal(t, answer, g.Events[0].Content)
 	require.Equal(t, "reader", current(g.Members[0]).Progress.ToolName)
 	require.Equal(t, []byte("private-checkpoint"), g.ParentWait.Snapshot)

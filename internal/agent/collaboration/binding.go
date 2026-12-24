@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sync"
 	"time"
+
+	"github.com/Tencent/WeKnora/internal/types"
 )
 
 // Binding is private runtime authority, never constructed from model arguments.
@@ -84,6 +87,16 @@ func (b *Binding) RestorePlan(ctx context.Context) error {
 // direction for this authorized parent, never a checkpoint's copy.
 func (b *Binding) RestoredSupplement() string { return b.restoredSupplement }
 
+// PlanRevision returns the plan revision observed at the current model
+// boundary. Tools pass it to dispatch as a fence: a response produced before
+// a newer goal revision cannot create work under the new plan.
+func (b *Binding) PlanRevision() int64 {
+	if b == nil || b.plan == nil {
+		return 0
+	}
+	return b.plan.PlanRevision
+}
+
 // HasRevisedPlan reports whether replay uses a revised parent snapshot.
 func (b *Binding) HasRevisedPlan() bool { return b != nil && b.plan != nil }
 
@@ -124,6 +137,7 @@ func (b *Binding) PlanEvent(e Event) (Event, bool) {
 			return Event{}, false
 		}
 		data.Result.Artifacts = nil
+		SealResultSourceProof(&data.Result, e.Kind, data.SessionID)
 		raw, err := json.Marshal(data)
 		if err != nil {
 			return Event{}, false
@@ -293,6 +307,15 @@ func (b *Binding) End(suspended bool) {
 
 // MessageParent publishes an idempotent child message while its execution lease remains valid.
 func (b *Binding) MessageParent(ctx context.Context, key, content string) error {
+	return b.MessageParentWithSourceProof(ctx, key, content, nil)
+}
+
+// MessageParentWithSourceProof persists server provenance beside the exact
+// mailbox message. A nil proof is kept nil so legacy/unprovable content fails
+// closed before replay.
+func (b *Binding) MessageParentWithSourceProof(
+	ctx context.Context, key, content string, proof *types.ResultSourceProof,
+) error {
 	if b.Child == nil {
 		return errors.New("only child agents can address /root")
 	}
@@ -322,7 +345,11 @@ func (b *Binding) MessageParent(ctx context.Context, key, content string) error 
 		}
 		g.NextSequence++
 		r.ToolStarted = true
-		g.Events = append(g.Events, Event{g.NextSequence, m.Name, r.ID, "message", content})
+		event := Event{
+			Sequence: g.NextSequence, From: m.Name, RunID: r.ID, Kind: "message", Content: content,
+		}
+		event.SourceProof = SealEventSourceProof(proof, event)
+		g.Events = append(g.Events, event)
 		g.Requests[key] = r.ID
 		return nil
 	})
@@ -340,6 +367,11 @@ type MemberView struct {
 	RunID           string    `json:"run_id"`
 	Status          string    `json:"status"`
 	CancelRequested bool      `json:"cancel_requested"`
+	StepID          string    `json:"step_id,omitempty"`
+	DependsOn       []string  `json:"depends_on,omitempty"`
+	WaitingFor      []string  `json:"waiting_for,omitempty"`
+	Review          bool      `json:"review,omitempty"`
+	PlanRevision    int64     `json:"plan_revision,omitempty"`
 }
 
 // List lists child states, optionally filtered by task path.
@@ -360,21 +392,26 @@ func (b *Binding) List(ctx context.Context, prefix string) ([]MemberView, error)
 		if g.PlanRevision > 0 && (r == nil || !g.AcceptsRun(m.ID, r.ID)) {
 			continue
 		}
-		out = append(
-			out,
-			MemberView{
-				PreviousTurn:    m.Inherited,
-				ID:              m.ID,
-				Name:            m.Name,
-				AgentID:         m.AgentID,
-				SessionID:       m.SessionID,
-				RunID:           r.ID,
-				Status:          r.displayStatus(),
-				CancelRequested: r.CancelRequested,
-				Progress:        r.Progress,
-				PromptID:        r.PromptID,
-			},
-		)
+		view := MemberView{
+			PreviousTurn:    m.Inherited,
+			ID:              m.ID,
+			Name:            m.Name,
+			AgentID:         m.AgentID,
+			SessionID:       m.SessionID,
+			RunID:           r.ID,
+			Status:          r.displayStatus(),
+			CancelRequested: r.CancelRequested,
+			Progress:        r.Progress,
+			PromptID:        r.PromptID,
+			PlanRevision:    g.PlanRevision,
+		}
+		if step := g.planStepForRun(m, r); step != nil {
+			view.StepID = step.ID
+			view.DependsOn = slices.Clone(step.Dependencies)
+			view.WaitingFor = g.planStepStatus(step, r)
+			view.Review = step.Review
+		}
+		out = append(out, view)
 	}
 	return out, nil
 }
@@ -439,11 +476,5 @@ func (b *Binding) DeliveredEvents(ctx context.Context) ([]Event, error) {
 	if err != nil {
 		return nil, err
 	}
-	var events []Event
-	for _, event := range g.Events {
-		if event.Sequence <= b.Seen && g.visibleEvent(event) {
-			events = append(events, event)
-		}
-	}
-	return events, nil
+	return g.DeliveredEventsThrough(b.Seen), nil
 }

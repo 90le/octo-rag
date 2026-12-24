@@ -187,3 +187,52 @@ func TestManagedDocumentsNewGrantWaitsForNextTurnAndRevocationStillDenies(t *tes
 	require.ErrorIs(t, err, ErrDenied)
 	require.Equal(t, 1, calls, "revocation must win even within an already admitted turn")
 }
+
+func TestManagedDocumentToolAttachesVerifiableProofAndRevocationFails(t *testing.T) {
+	s := testService(t)
+	p := testPrincipal()
+	p.CanManageScope = true
+	row := manualDocument(t, "doc-a", "kb-a", "Exact draft body", types.ManualKnowledgeStatusDraft)
+	s.knowledge = &managedDocumentService{
+		list: func(context.Context, string, *types.Pagination, types.KnowledgeListFilter) (*types.PageResult, error) {
+			return types.NewPageResult(1, &types.Pagination{Page: 1, PageSize: 10}, []*types.Knowledge{row}), nil
+		},
+		get: func(context.Context, string) (*types.Knowledge, error) { return row, nil },
+	}
+	ctx := principalContext(p)
+	tool := focusedToolByName(t, s, ToolKnowledgeDocuments)
+	result, err := tool.Execute(ctx, json.RawMessage(`{"action":"get","knowledge_id":"doc-a"}`))
+	require.NoError(t, err)
+	require.True(t, result.Success)
+	require.NotNil(t, result.SourceProof)
+	require.True(t, result.SourceProof.Complete)
+	require.Len(t, result.SourceProof.Sources, 1)
+	proof := result.SourceProof.Sources[0]
+	require.Equal(t, types.ResumeSourceKindDocument, proof.Kind)
+	require.Equal(t, "doc-a", proof.KnowledgeID)
+	require.True(t, s.ValidateResumeSource(ctx, proof))
+
+	// The exact body is part of the proof: a changed draft or publication
+	// state cannot inherit the old tool result.
+	row.Metadata, err = types.NewManualKnowledgeMetadata("Changed body", types.ManualKnowledgeStatusDraft, 1).ToJSON()
+	require.NoError(t, err)
+	require.False(t, s.ValidateResumeSource(ctx, proof))
+	row.Metadata, err = types.NewManualKnowledgeMetadata("Exact draft body", types.ManualKnowledgeStatusDraft, 1).ToJSON()
+	require.NoError(t, err)
+	row.UpdatedAt = row.UpdatedAt.Add(time.Second)
+	require.False(t, s.ValidateResumeSource(ctx, proof))
+
+	// Current management authority is mandatory; the persisted proof is not
+	// a capability to read after revocation.
+	row.UpdatedAt = row.UpdatedAt.Add(-time.Second)
+	revoked := p
+	revoked.ManageKnowledgeBaseIDs = nil
+	require.False(t, s.ValidateResumeSource(principalContext(revoked), proof))
+
+	listResult, err := tool.Execute(ctx, json.RawMessage(`{"action":"list"}`))
+	require.NoError(t, err)
+	require.True(t, listResult.Success)
+	require.NotNil(t, listResult.SourceProof)
+	require.False(t, listResult.SourceProof.Complete,
+		"a paginated catalog is intentionally non-resumable metadata")
+}

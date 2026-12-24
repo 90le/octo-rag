@@ -40,9 +40,13 @@ func TestWorkspaceIdentityAdmission(t *testing.T) {
 	initial := actor.Revision
 	scope.OpenOriginals = uuid.NewString()
 	scope.Revision += ":open:" + scope.OpenOriginals
+	scope.KnowledgeBaseIDs = append(scope.KnowledgeBaseIDs, "another-kb")
+	scope.AllowPublicWeb = true
+	scope.AllowSandboxSkills = true
 	actor, ok = bind()
 	require.True(t, ok)
 	require.Equal(t, initial, actor.Revision)
+	require.Equal(t, initial, actor.StableIdentity)
 	for _, kind := range []ChatType{ChatTypeGroup, ChatTypeDirect} {
 		t.Run(string(kind), func(t *testing.T) { checkNativeWorkspaceAdmission(t, kind) })
 	}
@@ -54,6 +58,41 @@ func TestWorkspaceIdentityAdmission(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "employee", actor.ConversationID)
 	require.Equal(t, "private", actor.ConversationKind)
+}
+
+func TestWorkspaceIdentityAllowsMigratedEmptyOwnerGeneration(t *testing.T) {
+	agent := &types.CustomAgent{ID: "assistant", TenantID: 7, Config: types.CustomAgentConfig{SandboxConfigID: "cfg"}}
+	scope := &ExecutionScope{
+		AccountID: "account", ScopeID: "scope", AllowFileDelivery: true,
+		AllowSandboxShell: true, Revision: "legacy-empty-generation",
+	}
+	msg := &IncomingMessage{
+		Platform: "octo", UserID: "employee", ChatType: ChatTypeGroup, ChatID: "group",
+		Extra:        map[string]string{"octo_group_id": "group", "octo_channel_id": "group"},
+		octoIdentity: []byte(`{"account_id":"account","bot_uid":"bot"}`),
+		// A row migrated before owner_identity_generation existed keeps "".
+		octoIdentityGeneration: "", executionScope: scope,
+	}
+	owner, err := validOctoOwnerIdentity(msg.octoIdentity)
+	require.NoError(t, err)
+	stable, err := octoStableMappingIdentity(msg, 7, agent.ID, "connection", owner)
+	require.NoError(t, err)
+	b := &octoExecutionBinding{
+		tenantID: 7, channelID: "connection", accountID: "account", sessionID: "session",
+		agentID: agent.ID, mappingID: "mapping", scopeID: scope.ScopeID, stableIdentity: stable, msg: *msg,
+	}
+	ctx := withBoundIMSandboxGrant(t.Context(), b, agent, scope)
+	identity, ok := types.IMWorkspaceIdentityFromContext(ctx)
+	require.True(t, ok)
+	require.Equal(t, octoLegacyEmptyOwnerGeneration, identity.BotGeneration)
+	require.Equal(t, stable, identity.StableIdentity)
+
+	rotated := *msg
+	rotated.octoIdentityGeneration = "rotated"
+	next, err := octoStableMappingIdentity(&rotated, 7, agent.ID, "connection", owner)
+	require.NoError(t, err)
+	require.NotEqual(t, stable, next)
+	require.False(t, octoOwnerGenerationMatches("", "rotated"))
 }
 
 func checkNativeWorkspaceAdmission(t *testing.T, kind ChatType) {

@@ -585,7 +585,7 @@ func TestRuntimeAndChannelContracts(t *testing.T) {
 				usageTypes + "AttemptTotals":               {"calls", "pending", "unknown", "prompt_tokens", "completion_tokens", "total_tokens", "cache_read_tokens", "cache_write_tokens", "cache_miss_tokens", "cache_reported", "cache_unsupported", "unsplit"},
 				collaboration + "StatusSnapshot":           {"can_cancel", "can_revise_goals", "first_issue", "group_id", "model_usage", "no_files", "plan_revision", "revision", "status", "stop_reason", "tasks"},
 				collaboration + "Issue":                    {"actor", "at", "code", "plan_revision", "policy_source", "run_id", "step"},
-				collaboration + "TaskStatus":               {"actions", "agent_id", "control_version", "display_name", "error", "id", "latest_message", "model_id", "name", "progress", "prompt_id", "role", "run_id", "session_id", "status", "usage", "wait_reason"},
+				collaboration + "TaskStatus":               {"actions", "agent_id", "control_version", "depends_on", "display_name", "error", "id", "latest_message", "model_id", "name", "progress", "prompt_id", "review", "role", "run_id", "session_id", "status", "step_id", "usage", "wait_reason", "waiting_for"},
 				"internal_handler.EmbedVisitorSessionPage": {"has_more", "next_cursor", "sessions"},
 				"internal_handler.EmbedVisitorSession":     {"created_at", "has_messages", "id", "sig", "title", "updated_at"},
 			} {

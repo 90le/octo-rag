@@ -234,7 +234,7 @@ func (b *octoExecutionBinding) recoverGoalReceipt(ctx context.Context, p *output
 	if !p.GoalDelivery {
 		return ctx, match, nil
 	}
-	if p.Owner != b.ownerDigest() || p.Staged || index < 0 || index >= len(p.Hashes) || len(p.States) != len(p.Hashes) {
+	if !b.ownerMatches(p.Owner) || p.Staged || index < 0 || index >= len(p.Hashes) || len(p.States) != len(p.Hashes) {
 		return ctx, match, ErrScopeDenied
 	}
 	turn := &octoTeamTurn{authorize: func(check context.Context) error {

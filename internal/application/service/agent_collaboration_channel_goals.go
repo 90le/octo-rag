@@ -13,7 +13,7 @@ import (
 // must never be serialized to a client, tool output or a progress card.
 func ReadChannelGoals(ctx context.Context, db *gorm.DB, sessionID, messageID string) (*collaboration.Group, error) {
 	c := types.ChannelCollaborationFromContext(ctx)
-	scope, err := channelCollaborationScope(ctx, c, sessionID, messageID)
+	scope, err := channelCollaborationScopeForActivation(ctx, c, sessionID, messageID)
 	if err != nil || db == nil || c.Reauthorize(ctx) != nil {
 		return nil, collaboration.ErrScope
 	}

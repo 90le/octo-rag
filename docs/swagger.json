@@ -28097,6 +28097,12 @@
                 "control_version": {
                     "type": "integer"
                 },
+                "depends_on": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "display_name": {
                     "type": "string"
                 },
@@ -28121,6 +28127,9 @@
                 "prompt_id": {
                     "type": "string"
                 },
+                "review": {
+                    "type": "boolean"
+                },
                 "role": {
                     "type": "string"
                 },
@@ -28133,11 +28142,20 @@
                 "status": {
                     "type": "string"
                 },
+                "step_id": {
+                    "type": "string"
+                },
                 "usage": {
                     "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_agent_collaboration.Usage"
                 },
                 "wait_reason": {
                     "type": "string"
+                },
+                "waiting_for": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 }
             }
         },

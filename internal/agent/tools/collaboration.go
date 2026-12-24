@@ -3,9 +3,12 @@ package tools
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -68,6 +71,9 @@ func NewTeamCollaborationTools(
 				"Supply agent_id to delegate to an existing same-workspace reasoning agent template " +
 				"using that template's model and tools. Neither mode creates a saved agent template. " +
 				"For continuation, check list_agents and use followup_task on the existing instance. " +
+				"Reuse a logical task_name or step_id to recover its existing run instead of creating a duplicate expert. " +
+				"Declare depends_on for required inputs and review_of for independent review inputs; a review waits until every input succeeds. " +
+				"Once inputs are ready, the runtime injects bounded untrusted_evidence with their exact run IDs and fingerprints into the child's task context. " +
 				"Pass a self-contained assignment: children have separate conversations and sandboxes, " +
 				"without parent history or attachments. fork_turns/model/reasoning_effort and nested " +
 				"spawning are unsupported. Returns member_id, task_name and agent_path immediately. " +
@@ -79,7 +85,12 @@ func NewTeamCollaborationTools(
 				"ription\":\"Unique instance name within this task, for example research_docs. " +
 				"Address it later as research_docs or /root/research_docs.\"},\"message\":{\"type\":\"s" +
 				"tring\",\"description\":\"Self-contained task and required context, maximum 16000 " +
-				"UTF-8 bytes.\"}",
+				"UTF-8 bytes.\"},\"step_id\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$\"," +
+				"\"description\":\"Optional stable logical step id for cross-turn retries. Reuse it with the same parameters and conflict on changes.\"}," +
+				"\"depends_on\":{\"type\":\"array\",\"maxItems\":32,\"items\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":512}," +
+				"\"description\":\"Required prerequisite step ids or task names. The step waits for every input and does not start after failure, cancellation, timeout or replacement.\"}," +
+				"\"review_of\":{\"type\":\"array\",\"maxItems\":32,\"items\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":512}," +
+				"\"description\":\"Inputs this independent reviewer must wait for and review. Review and lead summary are separate stages.\"}",
 			[]string{"task_name", "message"},
 		},
 		{
@@ -87,7 +98,8 @@ func NewTeamCollaborationTools(
 			"Read child instances in this conversation, including previous-turn instances available for " +
 				"followup_task: member_id, task_name, agent_id, session_id, " +
 				"run_id, status, progress, prompt_id and cancel_requested. This snapshot does " +
-				"not consume messages or contain transcripts/final answers.\nStatuses: queued, " +
+				"not consume messages or contain transcripts/final answers. Step fields expose " +
+				"step_id, depends_on, waiting_for, review and plan_revision without private inputs.\nStatuses: queued, " +
 				"running, waiting (user approval/input), succeeded, failed, interrupted, " +
 				"cancelled, paused, timed_out, taken_over, needs_attention (uncertain execution). Progress contains " +
 				"phase/tool/iteration. cancel_requested means stopping, not yet stopped. Use " +
@@ -211,13 +223,16 @@ func (t *CollaborationTool) ExecutionTimeout() time.Duration { return 65 * time.
 // Execute validates arguments and dispatches the scoped collaboration operation.
 func (t *CollaborationTool) Execute(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
 	var in struct {
-		AgentID  string `json:"agent_id"`
-		Name     string `json:"task_name"`
-		Message  string `json:"message"`
-		Target   string `json:"target"`
-		Expected string `json:"expected_run_id"`
-		Prefix   string `json:"path_prefix"`
-		Timeout  *int   `json:"timeout_ms"`
+		AgentID   string   `json:"agent_id"`
+		Name      string   `json:"task_name"`
+		Message   string   `json:"message"`
+		Target    string   `json:"target"`
+		Expected  string   `json:"expected_run_id"`
+		Prefix    string   `json:"path_prefix"`
+		Timeout   *int     `json:"timeout_ms"`
+		StepID    string   `json:"step_id"`
+		DependsOn []string `json:"depends_on"`
+		ReviewOf  []string `json:"review_of"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(args))
 	decoder.DisallowUnknownFields()
@@ -230,9 +245,8 @@ func (t *CollaborationTool) Execute(ctx context.Context, args json.RawMessage) (
 	b := t.binding
 	ctx = b.Context(ctx)
 	exec, _ := ToolExecFromContext(ctx)
-	key := ""
-	if exec != nil && exec.ToolCallID != "" {
-		key = exec.AssistantMessageID + ":" + exec.ToolCallID + ":" + t.Name()
+	if t.Name() != "spawn_agent" && (in.StepID != "" || len(in.DependsOn) > 0 || len(in.ReviewOf) > 0) {
+		return MemberFailure("invalid", "none"), nil
 	}
 	var out any
 	var runtimeWait bool
@@ -258,19 +272,61 @@ func (t *CollaborationTool) Execute(ctx context.Context, args json.RawMessage) (
 		if err != nil {
 			break
 		}
-		var id string
-		id, err = b.Runtime.Spawn(ctx, b.Scope, key, in.Name, in.AgentID, snapshot, in.Message)
-		out = map[string]string{"member_id": id, "task_name": in.Name, "agent_path": "/root/" + in.Name}
+		key := ""
+		if exec != nil && exec.ToolCallID != "" {
+			switch {
+			case in.StepID != "":
+				key = "step:" + in.StepID
+			case len(t.roster) != 0:
+				key = "seat:" + in.Name
+			default:
+				deps := append([]string(nil), in.DependsOn...)
+				review := append([]string(nil), in.ReviewOf...)
+				slices.Sort(deps)
+				slices.Sort(review)
+				key = "plan:" + collaborationToolDigest(t.Name(), in.AgentID, in.Message, deps, review)
+			}
+		}
+		role := ""
+		if member, ok := t.roster[in.Name]; ok {
+			role = member.Role
+		}
+		planRevision := b.PlanRevision()
+		receipts, spawnErr := b.Runtime.SpawnBatchWithReceipts(ctx, b.Scope, []collaboration.SpawnRequest{{
+			Key: key, Name: in.Name, AgentID: in.AgentID, Config: snapshot, Query: in.Message,
+			StepID: in.StepID, Role: role, DependsOn: in.DependsOn, ReviewOf: in.ReviewOf,
+			ExplicitPlan: true, ExpectedPlanRevision: &planRevision,
+		}})
+		err = spawnErr
+		if err == nil && len(receipts) == 1 {
+			out = map[string]any{
+				"member_id": receipts[0].MemberID, "task_name": receipts[0].TaskName,
+				"agent_path": "/root/" + receipts[0].TaskName, "step_id": receipts[0].StepID,
+				"run_id": receipts[0].RunID, "status": receipts[0].Status, "reused": receipts[0].Reused,
+			}
+		}
 	case "list_agents":
 		out, err = b.List(ctx, in.Prefix)
 	case "send_message", "followup_task":
+		// Message delivery is not a logical task step. Keep the provider call
+		// identity so only a replay of this exact tool call is idempotent; a new
+		// call with the same text must still recheck a closed parent or scope.
+		key := ""
+		if exec != nil && exec.ToolCallID != "" {
+			key = exec.AssistantMessageID + ":" + exec.ToolCallID + ":" + t.Name()
+		}
+		proof := CurrentSourceProof(ctx)
 		if in.Target == "/root" {
-			err = b.MessageParent(ctx, key, in.Message)
+			err = b.MessageParentWithSourceProof(ctx, key, in.Message, proof)
 			out = map[string]bool{"queued": err == nil}
 			break
 		}
+		planRevision := b.PlanRevision()
 		var id string
-		id, err = b.Runtime.Send(ctx, b.Scope, key, in.Target, in.Message, in.Expected, t.Name() == "followup_task")
+		id, err = b.Runtime.SendPlan(ctx, b.Scope, collaboration.SendRequest{
+			Key: key, Target: in.Target, Query: in.Message, Expected: in.Expected,
+			Followup: t.Name() == "followup_task", ExpectedPlanRevision: &planRevision, SourceProof: proof,
+		})
 		out = map[string]string{"run_id": id}
 	case "interrupt_agent":
 		err = b.Runtime.Interrupt(ctx, b.Scope, in.Target, in.Expected)
@@ -344,4 +400,10 @@ func (t *CollaborationTool) Execute(ctx context.Context, args json.RawMessage) (
 		return nil, err
 	}
 	return &types.ToolResult{Success: true, Output: string(data), RuntimeWait: runtimeWait}, nil
+}
+
+func collaborationToolDigest(parts ...any) string {
+	raw, _ := json.Marshal(parts)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }

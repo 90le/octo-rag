@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -265,6 +266,7 @@ func (s *messageService) UpdateMessage(ctx context.Context, message *types.Messa
 	}
 
 	logger.Info(ctx, "Session exists, updating message")
+	collaboration.FinalizeMessageSourceProof(message)
 	err = s.messageRepo.UpdateMessage(ctx, message)
 	if err != nil {
 		logger.ErrorWithFields(ctx, err, map[string]interface{}{

@@ -145,4 +145,7 @@ func timeoutRun(g *Group, m *Member, v *Run, now time.Time) {
 		m.Mail = nil
 	}
 	publish(g, m, v)
+	if v.StepID != "" && g.Status == "active" {
+		g.failPlanDependents(v.StepID, now)
+	}
 }

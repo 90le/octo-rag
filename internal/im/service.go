@@ -961,6 +961,10 @@ func applyIMCompleteDataToMessage(msg *types.Message, data event.AgentCompleteDa
 	}
 	msg.IsCompleted = !data.Failed && !data.Cancelled
 	msg.AgentDurationMs = data.TotalDurationMs
+	msg.ExecutionContext.ResultSourceProof = nil
+	if proof, ok := data.SourceProof.(*types.ResultSourceProof); ok {
+		msg.ExecutionContext.ResultSourceProof = collaboration.CloneResultSourceProof(proof)
+	}
 	if usage, ok := data.Usage.(*types.TokenUsage); ok && usage != nil {
 		msg.Usage = usage
 	}
@@ -2979,7 +2983,8 @@ func (s *Service) handleCommand(
 		// starts a completely fresh WeKnora session. Conversation history
 		// is keyed by session ID and rebuilt from DB on demand, so no
 		// separate cache invalidation step is needed.
-		if channelSession == nil || channelSession.UserID != msg.UserID || channelSession.ThreadID != "" {
+		if channelSession == nil || channelSession.UserID != msg.UserID ||
+			(!channel.isOcto() && channelSession.ThreadID != "") {
 			result.Content = "无法切换共享会话，请在个人会话中使用该指令。"
 			break
 		}
@@ -3466,6 +3471,7 @@ func authorizeIMSources(ctx context.Context) error {
 func markIMRunEnd(msg *types.Message, err error) {
 	msg.IsCompleted = err == nil
 	if err == nil {
+		msg.RunState = ""
 		return
 	}
 	msg.IsFallback = true
@@ -3473,6 +3479,11 @@ func markIMRunEnd(msg *types.Message, err error) {
 	if errors.Is(err, context.Canceled) {
 		msg.RunState = types.MessageRunStateCancelled
 	}
+}
+
+func finalizeIMAssistantMessage(msg *types.Message, err error) {
+	markIMRunEnd(msg, err)
+	collaboration.FinalizeMessageSourceProof(msg)
 }
 
 // A revoked source must not survive in history, even when the model already
@@ -3490,7 +3501,7 @@ func (s *Service) failIMReply(ctx context.Context, msg *types.Message, err error
 	if msg.Content == "" {
 		msg.Content = imQAFailureReplyForContext(ctx, err)
 	}
-	markIMRunEnd(msg, err)
+	finalizeIMAssistantMessage(msg, err)
 	if updateErr := s.messageService.UpdateMessage(imOutboundContext(ctx), msg); updateErr != nil {
 		logger.Warnf(ctx, "[IM] Failed to persist QA failure: %v", updateErr)
 	}
@@ -4088,7 +4099,7 @@ loop:
 		return s.failIMReply(ctx, finalMsg, ErrScopeDenied)
 	}
 	finalMsg.Content = answer
-	markIMRunEnd(finalMsg, finalErr)
+	finalizeIMAssistantMessage(finalMsg, finalErr)
 	textArtifacts := s.persistIMDeliveredText(outCtx, finalMsg)
 	if event.CheckCompletionEvidence(outCtx) != nil {
 		s.cleanupIMDeliveredText(ctx, finalMsg, textArtifacts)
@@ -4411,7 +4422,7 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 	// Update assistant message with the full answer (including citation tags for web rendering).
 	answer = appendSandboxUnavailableNotice(ctx, answer)
 	finalMsg.Content = answer
-	markIMRunEnd(finalMsg, ctx.Err())
+	finalizeIMAssistantMessage(finalMsg, ctx.Err())
 	outCtx := imOutboundContext(ctx)
 	textArtifacts := s.persistIMDeliveredText(outCtx, finalMsg)
 	if event.CheckCompletionEvidence(outCtx) != nil {

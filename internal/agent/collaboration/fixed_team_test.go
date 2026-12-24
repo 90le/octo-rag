@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -102,6 +103,49 @@ func TestFixedTeamCoordinatorRunFencesFailureAndProjection(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, string(data), d.CoordinatorRunID)
 	require.ErrorIs(t, b.ReturnFixedTeam(ctx, d, g.NextSequence, "late"), ErrConflict)
+}
+
+func TestFixedTeamConclusionPersistsCoordinatorSourceProof(t *testing.T) {
+	store, scope := testStore(t)
+	scope.ID, scope.SessionID = "fixed-proof", "fixed-proof-parent"
+	ctx := t.Context()
+	rt := New(store, nil)
+	b, err := rt.AcquireLocalParent(ctx, scope)
+	require.NoError(t, err)
+	defer b.End(false)
+	require.NoError(t, rt.ConfigureLocal(ctx, scope, b.ParentOwner,
+		&types.CollaborationConfig{Mode: types.CollaborationModeAuto, Members: []types.CollaborationMember{{Name: "work"}}}))
+	plan := FixedTeamPlan{
+		ID: "team", Revision: 1, Entry: "entry",
+		Seats: map[string]FixedSeat{"work": {Target: MemberRef{Ref: "member", Version: 1}}},
+	}
+	require.NoError(t, b.BindFixedTeam(ctx, plan))
+	d := FixedDecision{Actor: "entry", Revision: read(t, store, scope).PlanRevision, CoordinatorRunID: "coordinator-run"}
+	require.NoError(t, b.StartFixedCoordinator(ctx, d, nil))
+	source := types.ResumeSource{
+		Kind: types.ResumeSourceKindChunk, KnowledgeBaseID: "kb-a", KnowledgeID: "doc-a",
+		ChunkID: "chunk-a", ContentRevision: 1, Digest: strings.Repeat("c", 64),
+	}
+	proof := &types.ResultSourceProof{
+		Version: types.ResultSourceProofVersion, Complete: true,
+		Authority: types.SourceProofAuthorityRuntime, Sources: []types.ResumeSource{source},
+	}
+	g := read(t, store, scope)
+	require.NoError(t, b.ReturnFixedTeam(ctx, d, g.NextSequence, "verified coordinator conclusion", proof))
+	g = read(t, store, scope)
+	require.Len(t, g.Events, 1)
+	event := g.Events[0]
+	require.Equal(t, "message", event.Kind)
+	require.Equal(t, "team_coordinator", event.From)
+	sources, required, err := ValidateCollaborationEventProof(event)
+	require.NoError(t, err)
+	require.True(t, required)
+	require.Equal(t, []types.ResumeSource{source}, sources)
+
+	changed := event
+	changed.Content = "tampered conclusion"
+	_, _, err = ValidateCollaborationEventProof(changed)
+	require.ErrorIs(t, err, errInvalidEventProof)
 }
 
 func TestFixedTeamDistinctProductLimitSpansBatches(t *testing.T) {
