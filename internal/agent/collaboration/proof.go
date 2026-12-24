@@ -383,7 +383,7 @@ func validRuntimeNotice(event Event, notice RuntimeNotice) bool {
 	}
 	switch event.Kind {
 	case "waiting":
-		if notice.ExecutionState != "waiting" || !validRuntimeDecision(event.Kind, notice.Decision) {
+		if notice.ExecutionState != "waiting" || !validRuntimeDecision(event.Kind, notice.PromptKind, notice.Decision) {
 			return false
 		}
 		if notice.PromptKind == "tool_approval" {
@@ -391,7 +391,7 @@ func validRuntimeNotice(event Event, notice RuntimeNotice) bool {
 		}
 		return notice.Type == "prompt_required"
 	case "resumed":
-		if notice.ExecutionState != "queued" || !validRuntimeDecision(event.Kind, notice.Decision) {
+		if notice.ExecutionState != "queued" || !validRuntimeDecision(event.Kind, notice.PromptKind, notice.Decision) {
 			return false
 		}
 		if notice.PromptKind == "tool_approval" {
@@ -403,8 +403,11 @@ func validRuntimeNotice(event Event, notice RuntimeNotice) bool {
 	}
 }
 
-func validRuntimeDecision(kind, decision string) bool {
+func validRuntimeDecision(kind, promptKind, decision string) bool {
 	if kind == "waiting" {
+		return decision == ""
+	}
+	if promptKind != "tool_approval" {
 		return decision == ""
 	}
 	switch decision {

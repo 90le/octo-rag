@@ -368,6 +368,23 @@ func TestCollaborationEventValidationFailsClosed(t *testing.T) {
 		Sequence: 4, Kind: "resumed", From: "child", RunID: "child-run", Content: string(validContent),
 	})
 	require.NoError(t, err)
+	for _, promptKind := range []string{"ask_user", "mcp_oauth", "page_action"} {
+		for _, decision := range []string{"approved", "rejected"} {
+			t.Run("non-approval/"+promptKind+"/"+decision, func(t *testing.T) {
+				notice := RuntimeNotice{
+					Type: "prompt_resolved", Source: "runtime", Task: "child", RunID: "child-run",
+					Sequence: 4, PromptID: "11111111-1111-4111-8111-111111111111",
+					PromptKind: promptKind, Decision: decision, ExecutionState: "queued",
+				}
+				data, err := json.Marshal(notice)
+				require.NoError(t, err)
+				_, _, err = ValidateCollaborationEventProof(Event{
+					Sequence: 4, Kind: "resumed", From: "child", RunID: "child-run", Content: string(data),
+				})
+				require.ErrorIs(t, err, errInvalidEventProof)
+			})
+		}
+	}
 
 	recovered := Event{
 		From: "runtime", Kind: "recovered",

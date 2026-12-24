@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/brand"
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/logger"
@@ -379,6 +380,7 @@ func (s *Server) runQA(
 		fallback bool
 		final    string
 		refs     []*types.SearchResult
+		proof    *types.ResultSourceProof
 		qaErr    error
 		done     = make(chan struct{})
 		returned = make(chan struct{})
@@ -426,6 +428,17 @@ func (s *Server) runQA(
 			if len(completeRefs) > 0 {
 				refs = completeRefs
 			}
+		}
+		proof = nil
+		if data.SourceProof != nil {
+			if sourceProof, ok := data.SourceProof.(*types.ResultSourceProof); ok {
+				proof = collaboration.CloneResultSourceProof(sourceProof)
+			}
+		}
+		if data.Cancelled && qaErr == nil {
+			qaErr = context.Canceled
+		} else if data.Failed && qaErr == nil {
+			qaErr = errors.New("agent execution failed")
 		}
 		mu.Unlock()
 
@@ -503,6 +516,7 @@ func (s *Server) runQA(
 		text = final
 	}
 	collected := append([]*types.SearchResult(nil), refs...)
+	sourceProof := collaboration.CloneResultSourceProof(proof)
 	runErr := qaErr
 	isFallback := fallback
 	mu.Unlock()
@@ -529,6 +543,8 @@ func (s *Server) runQA(
 	if len(collected) > 0 {
 		assistantMsg.KnowledgeReferences = types.References(collected)
 	}
+	assistantMsg.ExecutionContext.ResultSourceProof = sourceProof
+	collaboration.FinalizeMessageSourceProof(assistantMsg)
 	persistCtx, stopPersist := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer stopPersist()
 	if err := s.messageService.UpdateMessage(persistCtx, assistantMsg); err != nil {
