@@ -135,6 +135,10 @@ func (e *ProductBotExecutor) Execute(ctx context.Context, w collaboration.Work) 
 		return collaboration.Result{}, collaboration.ErrRemoteUnknown
 	}
 	if err != nil {
+		var notSent *oi.RelayNotSentError
+		if errors.As(err, &notSent) && notSent.StoppedBeforeDispatch() {
+			return collaboration.Result{}, errors.Join(collaboration.ErrStoppedBeforeDispatch, err)
+		}
 		return collaboration.Result{}, err
 	}
 	h.TurnID, h.Receipt = ref.TurnID, ref.QuestionID
@@ -329,9 +333,6 @@ func (e *ProductBotExecutor) runSingle(ctx context.Context, f *relayChannel, dea
 	ctx = withRelayWindow(ctx, window)
 	member := *f
 	member.in.Recheck = func(check context.Context) error {
-		if err := member.checkRelayStopControl(check); err != nil {
-			return err
-		}
 		if ctx.Err() != nil || f.in.Recheck(check) != nil {
 			return collaboration.ErrScope
 		}
@@ -463,7 +464,7 @@ func (g *productGrant) waitSingle(ctx context.Context, slot productSlot, window 
 			return ErrRelayWriteUnknown
 		case "timed_out":
 			return g.f.deliverSingleOutcome(ctx, window, remoteTurnID(v.Remote))
-		case "failed":
+		case "failed", "cancelled":
 			control, _, present, err := g.f.persistedRelayControl(ctx)
 			if err != nil || !present {
 				return oi.ErrRelayDenied

@@ -3,6 +3,7 @@ package octo
 import (
 	"context"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -351,14 +352,28 @@ func newDurableSingleHarness(t *testing.T) *durableSingleHarness {
 
 func (h *durableSingleHarness) waitForRunState(t *testing.T, want string) *collaboration.Group {
 	t.Helper()
-	var group *collaboration.Group
-	require.Eventually(t, func() bool {
-		var err error
-		group, err = h.rt.Store.Read(h.ctx, h.slot.scope)
-		return err == nil && len(group.Members) == 1 && len(group.Members[0].Runs) == 1 &&
-			group.Members[0].Runs[0].State == want
-	}, 8*time.Second, 10*time.Millisecond)
-	return group
+	deadline := time.Now().Add(8 * time.Second)
+	actual := "<missing>"
+	detail := ""
+	for time.Now().Before(deadline) {
+		group, readErr := h.rt.Store.Read(h.ctx, h.slot.scope)
+		if readErr == nil && len(group.Members) == 1 && len(group.Members[0].Runs) == 1 {
+			run := group.Members[0].Runs[0]
+			actual = run.State
+			if actual == want {
+				return group
+			}
+			detail = " failure=" + run.Failure + " error=" + run.Result.Error
+		} else {
+			actual = "<missing>"
+			if readErr != nil {
+				actual += ": " + readErr.Error()
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("run state = %q, want %q%s", actual, want, detail)
+	return nil
 }
 
 func (h *durableSingleHarness) tick(t *testing.T) {
@@ -395,7 +410,8 @@ func TestDurableSingleStopBeforeAskAndDelivery(t *testing.T) {
 		require.Equal(t, "finished", inboxRow(t, h.flow.a, h.f.original).State)
 		// A late runtime tick or replay cannot revive the stopped request.
 		h.tick(t)
-		h.waitForRunState(t, "failed")
+		group := h.waitForRunState(t, "cancelled")
+		require.Equal(t, "cancelled", group.StatusView().Tasks[0].Status)
 		require.Zero(t, h.flow.asks.Load())
 		require.Zero(t, h.flow.replies.Load())
 		_, _ = h.flow.a.RunProductRelay(h.ctx, h.in)
@@ -470,7 +486,7 @@ func TestDurableSinglePreSendControlReleasesTurnAndDeliversOneGap(t *testing.T) 
 				return nil
 			})
 			h.tick(t)
-			h.waitForRunState(t, "failed")
+			h.waitForRunState(t, "cancelled")
 			rows, err := h.f.store.ExistingRelayTurns(h.ctx, h.in.TenantID, h.f.origin, h.f.original)
 			require.NoError(t, err)
 			require.Len(t, rows, 1)
@@ -588,6 +604,180 @@ func TestDurableSingleExpiredAnswerAndStopRecoverAfterRestart(t *testing.T) {
 				require.EqualValues(t, 1, h.flow.replies.Load())
 			}
 			require.EqualValues(t, 1, h.flow.asks.Load(), "restart recovery must not re-ask")
+		})
+	}
+}
+
+func askingPreflightBarrier(t *testing.T, flow *relayFlow, expected ...int) (<-chan struct{}, func()) {
+	t.Helper()
+	reached, release := make(chan struct{}), make(chan struct{})
+	count := 1
+	if len(expected) > 0 {
+		count = expected[0]
+	}
+	var (
+		mu       sync.Mutex
+		held     int
+		released bool
+	)
+	flow.setPreflightHook(func() {
+		var row struct{ State string }
+		err := flow.a.db.Raw("SELECT state FROM octo_relay_turns WHERE state = 'asking' LIMIT 1").Scan(&row).Error
+		if err != nil || row.State != "asking" {
+			return
+		}
+		mu.Lock()
+		if released {
+			mu.Unlock()
+			return
+		}
+		held++
+		if held == count {
+			close(reached)
+		}
+		mu.Unlock()
+		<-release
+	})
+	var releaseOnce sync.Once
+	return reached, func() {
+		releaseOnce.Do(func() {
+			mu.Lock()
+			released = true
+			mu.Unlock()
+			close(release)
+		})
+	}
+}
+
+func waitForBarrier(t *testing.T, ch <-chan struct{}, description string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for %s", description)
+	}
+}
+
+func TestRelayPreSendContextCancellationCancelsTurnInsteadOfUnknown(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		deadline bool
+		cancel   error
+	}{
+		{"cancel", false, context.Canceled},
+		{"deadline", true, context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newDurableSingleHarness(t)
+			reached, release := askingPreflightBarrier(t, h.flow)
+			ctx, stop := context.WithCancel(t.Context())
+			if tc.deadline {
+				stop()
+				ctx, stop = context.WithDeadline(t.Context(), time.Now().Add(2*time.Second))
+			}
+			defer stop()
+			type outcome struct {
+				ref oi.RelayMemberReceipt
+				err error
+			}
+			done := make(chan outcome, 1)
+			go func() {
+				ref, err := h.f.store.Relay(h.f).StartRelayMemberWithWait(ctx, h.target, h.f.origin, h.f.original, time.Time{}, 5*time.Minute)
+				done <- outcome{ref, err}
+			}()
+			waitForBarrier(t, reached, "preflight")
+			if tc.deadline {
+				select {
+				case <-ctx.Done():
+				case <-time.After(4 * time.Second):
+					t.Fatal("context deadline did not expire at the preflight barrier")
+				}
+			} else {
+				stop()
+			}
+			release()
+			got := <-done
+			require.ErrorIs(t, got.err, oi.ErrRelayNotSent)
+			require.ErrorIs(t, got.err, tc.cancel)
+			var notSent *oi.RelayNotSentError
+			require.ErrorAs(t, got.err, &notSent)
+			rows, err := h.f.store.ExistingRelayTurns(t.Context(), h.in.TenantID, h.f.origin, h.f.original)
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			require.Equal(t, "cancelled", rows[0].State)
+			require.Empty(t, rows[0].QuestionID)
+			require.Zero(t, rows[0].ConfirmedAt)
+			require.Zero(t, h.flow.asks.Load())
+			require.Zero(t, h.flow.replies.Load())
+			var active, unknown, audits int64
+			require.NoError(t, h.flow.a.db.Table("octo_relay_turns").
+				Where("original_id = ? AND (state IN ? OR (state = ? AND question_id = ?))", h.f.original, []string{"asking", "waiting"}, "unknown", "").
+				Count(&active).Error)
+			require.NoError(t, h.flow.a.db.Model(&oi.RelayTurn{}).Where("original_id = ? AND state = ?", h.f.original, "unknown").Count(&unknown).Error)
+			require.NoError(t, h.flow.a.db.Model(&types.AuditLog{}).
+				Where("scope_type = ? AND action = ?", "octo_relay", "octo.relay.cancelled").Count(&audits).Error)
+			require.Zero(t, active)
+			require.Zero(t, unknown)
+			require.EqualValues(t, 1, audits)
+		})
+	}
+}
+
+func TestDurableSinglePreflightControlBarrierCancelsWithoutNativeSend(t *testing.T) {
+	for _, choice := range []string{"answer", "stop"} {
+		t.Run(choice, func(t *testing.T) {
+			h := newDurableSingleHarness(t)
+			h.flow.wantReply = "无法确认本题结论"
+			reached, release := askingPreflightBarrier(t, h.flow)
+			h.tick(t)
+			waitForBarrier(t, reached, "asking preflight")
+			h.persistControl(t, func(w *relayWindow) error {
+				w.Choice = choice
+				return nil
+			})
+			release()
+
+			group := h.waitForRunState(t, "cancelled")
+			require.Equal(t, "cancelled", group.StatusView().Tasks[0].Status)
+			view := im.NewTeamProgressView([]types.ChannelCollaborationTask{{Status: "cancelled"}}, im.OctoTeamPolicy{})
+			require.Equal(t, "已停止", view.Members[0].Stage)
+			require.NoError(t, h.grant.waitSingle(h.ctx, h.slot, h.window))
+
+			wantState := "finished"
+			wantReplies := int32(0)
+			if choice == "answer" {
+				wantState, wantReplies = "delivered", 1
+			}
+			var inbox Inbox
+			require.Eventually(t, func() bool {
+				err := h.flow.a.db.Where("message_id = ?", h.f.original).First(&inbox).Error
+				return err == nil && inbox.State == wantState
+			}, 5*time.Second, 10*time.Millisecond)
+			if choice == "answer" {
+				require.Contains(t, inbox.Reply, "无法确认本题结论")
+				require.EqualValues(t, 1, strings.Count(inbox.Reply, "无法确认本题结论"))
+			} else {
+				require.Empty(t, inbox.Reply)
+			}
+			require.Zero(t, h.flow.asks.Load(), "preflight control must block native send")
+			require.Equal(t, wantReplies, h.flow.replies.Load())
+
+			rows, err := h.f.store.ExistingRelayTurns(t.Context(), h.in.TenantID, h.f.origin, h.f.original)
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			require.Equal(t, "cancelled", rows[0].State)
+			require.Empty(t, rows[0].QuestionID)
+			require.Zero(t, rows[0].ConfirmedAt)
+			var active, unknown, audits int64
+			require.NoError(t, h.flow.a.db.Table("octo_relay_turns").
+				Where("original_id = ? AND (state IN ? OR (state = ? AND question_id = ?))", h.f.original, []string{"asking", "waiting"}, "unknown", "").
+				Count(&active).Error)
+			require.NoError(t, h.flow.a.db.Model(&oi.RelayTurn{}).Where("original_id = ? AND state = ?", h.f.original, "unknown").Count(&unknown).Error)
+			require.NoError(t, h.flow.a.db.Model(&types.AuditLog{}).
+				Where("scope_type = ? AND action = ?", "octo_relay", "octo.relay.cancelled").Count(&audits).Error)
+			require.Zero(t, active)
+			require.Zero(t, unknown)
+			require.EqualValues(t, 1, audits)
 		})
 	}
 }

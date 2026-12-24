@@ -55,10 +55,19 @@ func (f *relayChannel) valid(tenant uint64, o oi.RelayOrigin, original string) b
 }
 
 func (f *relayChannel) LoadRelayInput(ctx context.Context, tenant uint64, o oi.RelayOrigin, original string) (oi.RelayRouteInput, error) {
-	if !f.valid(tenant, o, original) || f.in.Recheck(ctx) != nil {
+	if !f.valid(tenant, o, original) {
+		return oi.RelayRouteInput{}, oi.ErrRelayDenied
+	}
+	if f.in.Recheck(ctx) != nil {
 		return oi.RelayRouteInput{}, oi.ErrRelayDenied
 	}
 	in, err := f.load(ctx)
+	if err != nil {
+		if stopErr := f.terminalRelayStop(ctx); stopErr != nil {
+			return oi.RelayRouteInput{}, stopErr
+		}
+		return oi.RelayRouteInput{}, err
+	}
 	in.FollowupTurnID = f.followup
 	in.FollowupGeneration = f.previousGeneration
 	in.LocalInsufficient = f.localMiss
@@ -186,7 +195,13 @@ func (f *relayChannel) native(ctx context.Context, t oi.RelayTarget) (*RelayNati
 		}
 		return f.verifyExpertAccess(ctx, t)
 	}
-	n := &RelayNative{Adapter: a, Claims: f.claims, Check: check, dedicated: true, questionConfirmed: f.in.QuestionConfirmed}
+	n := &RelayNative{
+		Adapter: a, Claims: f.claims, Check: check,
+		QuestionCheck: func(ctx context.Context, _ oi.RelayTarget) error {
+			return f.checkRelayAskControl(ctx)
+		},
+		dedicated: true, questionConfirmed: f.in.QuestionConfirmed,
+	}
 	if f.history.TargetID == t.ID && f.history.Revision == t.Revision && f.history.Generation == f.origin.Generation {
 		n.previousChild, n.previousEnd = f.history.SubareaID, f.history.CursorSeq
 	}
@@ -268,21 +283,21 @@ func (f *relayChannel) prepareExpertQuestion(ctx context.Context, t oi.RelayTarg
 
 func (f *relayChannel) AskRelayProduct(ctx context.Context, t oi.RelayTarget, child, key, text string) (string, error) {
 	if err := f.checkRelayAskControl(ctx); err != nil {
-		return "", err
+		return "", relayPreSendError(ctx, err)
 	}
 	if err := f.CheckRelayText(ctx, t, f.origin, f.original, "question", text); err != nil {
-		return "", err
+		return "", relayPreSendError(ctx, err)
 	}
 	n, err := f.native(ctx, t)
 	if err != nil {
-		return "", err
+		return "", relayPreSendError(ctx, err)
 	}
 	if f.previousQuestion != "" && child == f.history.SubareaID {
-		return "", oi.ErrRelayDenied
+		return "", relayPreSendError(ctx, oi.ErrRelayDenied)
 	}
 	prompt, err := f.prepareExpertQuestion(ctx, t, text)
 	if err != nil {
-		return "", err
+		return "", relayPreSendError(ctx, err)
 	}
 	// A replay of a previously confirmed receipt is not a new success.
 	n.onQuestionConfirmed = func() error {

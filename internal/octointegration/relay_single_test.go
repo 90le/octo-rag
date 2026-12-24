@@ -293,6 +293,35 @@ func TestSingleRelayPreSendControlCancelsWithoutUnknownOrCapacity(t *testing.T) 
 	}
 }
 
+func TestSingleRelayPreSendContextProofCancelsInsteadOfUnknown(t *testing.T) {
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		t.Run(cause.Error(), func(t *testing.T) {
+			s, f, o := singleFixture(t)
+			f.notSent = NewRelayNotSentCause(cause)
+			step, err := s.StartSingleRelayWithWait(t.Context(), 1, o, "original", time.Time{}, time.Minute)
+			require.ErrorIs(t, err, ErrRelayNotSent)
+			require.ErrorIs(t, err, cause)
+			var notSent *RelayNotSentError
+			require.ErrorAs(t, err, &notSent)
+			require.Equal(t, "cancelled", step.Status)
+			row, lookupErr := s.Turn(t.Context(), 1, o, step.TurnID)
+			require.NoError(t, lookupErr)
+			require.Equal(t, "cancelled", row.State)
+			require.Empty(t, row.QuestionID)
+			ops, opsErr := s.operations(t.Context(), 1, f.grant.ids[0])
+			require.NoError(t, opsErr)
+			require.Zero(t, ops.Active)
+			require.Zero(t, ops.Unknown)
+			require.EqualValues(t, 1, ops.Cancelled)
+			require.Empty(t, f.questions)
+			var audits int64
+			require.NoError(t, s.db.Model(&types.AuditLog{}).
+				Where("scope_type=? AND action=?", "octo_relay", "octo.relay.cancelled").Count(&audits).Error)
+			require.EqualValues(t, 1, audits)
+		})
+	}
+}
+
 func TestAskingCannotBeCancelledWithoutNotSentProof(t *testing.T) {
 	s, f, o := singleFixture(t)
 	ctx := t.Context()

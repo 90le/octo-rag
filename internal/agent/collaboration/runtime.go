@@ -1074,20 +1074,25 @@ func (r *Runtime) commitResult(ctx context.Context, w Work, result Result, err e
 		v.Result = result
 		v.Result.Error = truncate(v.Result.Error, 1000)
 		v.State = "succeeded"
-		if result.Truncated {
-			v.State = "failed"
-			v.Result.Error = "Child answer reached its output limit; " +
-				"the attached answer is partial, not a complete deliverable."
-		}
-		if err != nil {
-			v.State = "failed"
-			if errors.Is(err, errRemoteDeadline) {
-				v.State = "timed_out"
+		if errors.Is(err, ErrStoppedBeforeDispatch) {
+			v.State = "cancelled"
+			v.Result.Error = ""
+		} else {
+			if result.Truncated {
+				v.State = "failed"
+				v.Result.Error = "Child answer reached its output limit; " +
+					"the attached answer is partial, not a complete deliverable."
 			}
-			v.Failure = issueCode(err)
-			v.Result.Error = truncate(err.Error(), 1000)
-			if errors.Is(err, ErrModelBudget) {
-				v.Result.Error = ErrModelBudget.Error()
+			if err != nil {
+				v.State = "failed"
+				if errors.Is(err, errRemoteDeadline) {
+					v.State = "timed_out"
+				}
+				v.Failure = issueCode(err)
+				v.Result.Error = truncate(err.Error(), 1000)
+				if errors.Is(err, ErrModelBudget) {
+					v.Result.Error = ErrModelBudget.Error()
+				}
 			}
 		}
 		if errors.Is(err, types.ErrAgentNoProgress) {
@@ -1120,7 +1125,7 @@ func (r *Runtime) commitResult(ctx context.Context, w Work, result Result, err e
 				followups = append(followups, mail.Content)
 			}
 		}
-		if len(followups) > 0 && v.State != "needs_attention" && g.Status == "active" && !v.CancelRequested && (g.RootBudget != nil || len(m.Runs) < 8) {
+		if len(followups) > 0 && v.State != "needs_attention" && v.State != "cancelled" && g.Status == "active" && !v.CancelRequested && (g.RootBudget != nil || len(m.Runs) < 8) {
 			nextRun := &Run{ID: uuid.NewString(), State: "queued", Query: strings.Join(followups, "\n\n"), InputRuns: v.InputRuns}
 			m.Runs = append(m.Runs, nextRun)
 			m.inheritClock(nextRun)

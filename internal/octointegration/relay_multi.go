@@ -103,11 +103,17 @@ func (b *RelayBatch) verify(ctx context.Context) error {
 	}
 	tenant := p.Scope.TenantID
 	source, err := b.adapter.LoadRelayInput(ctx, tenant, b.origin, b.original)
+	if errors.Is(err, ErrRelayNotSent) {
+		return err
+	}
 	if err != nil || source.Origin != b.origin || source.AgentID != b.agent || source.LocalOnly || relayLocalOnly(source.Question) ||
 		relayWantsComparison(source.Question) != b.compare {
 		return ErrRelayDenied
 	}
 	live, err := b.adapter.LoadRelayBatch(ctx, tenant, b.origin, b.original)
+	if errors.Is(err, ErrRelayNotSent) {
+		return err
+	}
 	if err != nil || live.Parent != p.Scope || !slices.Equal(live.Products, b.input.Products) {
 		return ErrRelayDenied
 	}
@@ -276,6 +282,13 @@ func (b *RelayBatch) Run(ctx context.Context, w collaboration.Work) (collaborati
 			b.local = text
 			b.mu.Unlock()
 		} else if err := b.execute(ctx, i-1); err != nil {
+			if errors.Is(err, ErrRelayNotSent) {
+				var notSent *RelayNotSentError
+				if errors.As(err, &notSent) && notSent.StoppedBeforeDispatch() {
+					return empty, errors.Join(collaboration.ErrStoppedBeforeDispatch, err)
+				}
+				return empty, err
+			}
 			if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 				return empty, err
 			}
@@ -331,6 +344,9 @@ func (b *RelayBatch) execute(ctx context.Context, i int) error {
 			state, err := b.store.singleReceipt(stepCtx, tenant, b.origin, turn.ID, "waiting", ack, sendErr)
 			cancel()
 			if err != nil || state.Status != "waiting" {
+				if errors.Is(err, ErrRelayNotSent) {
+					return err
+				}
 				return ErrRelayDenied
 			}
 			continue

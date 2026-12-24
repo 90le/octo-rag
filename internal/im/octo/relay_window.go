@@ -80,6 +80,16 @@ func (f *relayChannel) finishRelayStopNoReply(ctx context.Context) {
 	f.source.finishNoReply(done, f.msg)
 }
 
+func (f *relayChannel) terminalRelayStop(ctx context.Context) error {
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	window, _, present, err := f.persistedRelayControl(readCtx)
+	if err == nil && present && window.Choice == "stop" {
+		return oi.NewRelayNotSent("stop")
+	}
+	return nil
+}
+
 // checkRelayAskControl runs before every external question. Stop is terminal;
 // early-answer/closed windows may still deliver their recorded gap or result,
 // but must never dispatch another question.
@@ -123,7 +133,8 @@ func (f *relayChannel) checkRelayDeliveryControl(ctx context.Context) error {
 		return err
 	}
 	if w.Choice == "stop" {
-		return f.checkRelayStopControl(ctx)
+		f.finishRelayStopNoReply(ctx)
+		return oi.NewRelayNotSent("stop")
 	}
 	if state != "processing" {
 		return oi.ErrRelayDenied

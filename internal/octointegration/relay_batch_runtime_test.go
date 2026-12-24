@@ -158,6 +158,34 @@ func TestRelayBatchPreSendControlCancelsInsteadOfUnknown(t *testing.T) {
 	}
 }
 
+func TestRelayBatchPreSendContextProofCancelsInsteadOfUnknown(t *testing.T) {
+	ctx, s, m, o := batchRuntimeFixture(t)
+	ctx = restartBatchContext(ctx, m, o)
+	m.notSent = NewRelayNotSentCause(context.DeadlineExceeded)
+	state, err := s.RunRelayBatch(ctx, o, "original", time.Now().Add(time.Minute))
+	require.NoError(t, err)
+	require.Equal(t, "delivered", state)
+	require.Empty(t, m.keys, "pre-send context failure must not invoke native transport")
+	var rows []RelayTurn
+	require.NoError(t, s.db.Where("tenant_id=? AND original_id=?", 1, "original").Find(&rows).Error)
+	require.Len(t, rows, 2)
+	for _, row := range rows {
+		require.Equal(t, "cancelled", row.State)
+		require.Empty(t, row.QuestionID)
+		require.Zero(t, row.ConfirmedAt)
+	}
+	var targets []RelayTarget
+	require.NoError(t, s.db.Find(&targets).Error)
+	require.Len(t, targets, 2)
+	for _, target := range targets {
+		ops, err := s.operations(ctx, 1, target.ID)
+		require.NoError(t, err)
+		require.Zero(t, ops.Active)
+		require.Zero(t, ops.Unknown)
+		require.EqualValues(t, 1, ops.Cancelled)
+	}
+}
+
 func TestRelayBatchRuntimeGuards(t *testing.T) {
 	for _, tc := range []string{"cancel", "off", "revoked", "source", "actor", "parent", "local_only"} {
 		t.Run(tc, func(t *testing.T) {

@@ -307,10 +307,13 @@ func (s *RelayStore) RunRelayBatchWithWaitPolicy(ctx context.Context, o RelayOri
 		halt()
 		<-stopped
 		if state == "" {
-			switch ctx.Err() {
-			case context.DeadlineExceeded:
+			var notSent *RelayNotSentError
+			switch {
+			case errors.As(err, &notSent) && notSent.StoppedBeforeDispatch():
+				state = "cancelled"
+			case ctx.Err() == context.DeadlineExceeded:
 				state = "timeout"
-			case context.Canceled:
+			case ctx.Err() == context.Canceled:
 				state = "cancelled"
 			default:
 				state = "failed"

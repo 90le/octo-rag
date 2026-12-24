@@ -47,6 +47,8 @@ type relayFlow struct {
 	sentQuestions          sync.Map
 	editedQuestion         atomic.Bool
 	additionalFlow         bool
+	preflightMu            sync.Mutex
+	preflightHook          func()
 }
 
 func newRelayFlow(t *testing.T) *relayFlow {
@@ -193,6 +195,12 @@ func (f *relayFlow) platform(t *testing.T) http.HandlerFunc {
 		case dest:
 			writeRelayFixture(t, w, `{"group_no":"%s","status":1}`, testRelayGroup)
 		case dest + "/members":
+			f.preflightMu.Lock()
+			hook := f.preflightHook
+			f.preflightMu.Unlock()
+			if hook != nil {
+				hook()
+			}
 			extra := ""
 			if f.additionalFlow {
 				extra = `,{"uid":"third_bot","role":0,"owner_uid":"four","robot":1}`
@@ -370,6 +378,12 @@ func (f *relayFlow) platform(t *testing.T) http.HandlerFunc {
 			w.WriteHeader(404)
 		}
 	}
+}
+
+func (f *relayFlow) setPreflightHook(hook func()) {
+	f.preflightMu.Lock()
+	f.preflightHook = hook
+	f.preflightMu.Unlock()
 }
 
 func (f *relayFlow) question(t *testing.T, id, user, question string, quote ...string) im.ProductRelayInput {
@@ -583,4 +597,117 @@ func TestRelayChannelMultipleProducts(t *testing.T) {
 	require.EqualValues(t, 2, f.creates.Load())
 	require.EqualValues(t, 2, f.asks.Load())
 	require.EqualValues(t, 1, f.replies.Load())
+}
+
+func persistRelayFlowControl(t *testing.T, f *relayFlow, msg *im.IncomingMessage, choice string) {
+	t.Helper()
+	var row Inbox
+	var source im.IncomingMessage
+	require.NoError(t, f.a.inboxQuery(t.Context(), msg.MessageID).First(&row).Error)
+	require.NoError(t, json.Unmarshal([]byte(row.Input), &source))
+	window, ok := readRelayWindow(source.Extra[relayWindowKey])
+	require.True(t, ok)
+	_, err := f.a.changeRelayWindow(t.Context(), msg, window.Owner, window.Plan, func(current *relayWindow) error {
+		current.Choice = choice
+		return nil
+	})
+	require.NoError(t, err)
+}
+
+func TestRelayLeadBatchPreflightControlBarrier(t *testing.T) {
+	for _, choice := range []string{"answer", "stop"} {
+		t.Run(choice, func(t *testing.T) {
+			f := newRelayFlow(t)
+			f.activate(t, "Example", "expert_bot")
+			f.activate(t, "Sample", "second_bot")
+			query := "Example 如何配置；Sample 如何使用"
+			in := f.question(t, "42", "alice", query)
+			in.Model = nil
+			var cards []im.ProductCapability
+			in.Discover = func(list []im.ProductCapability) { cards = append([]im.ProductCapability(nil), list...) }
+			handled, err := f.run(t, in)
+			require.NoError(t, err)
+			require.False(t, handled)
+			require.Len(t, cards, 2)
+			in.Discover = nil
+			parts := strings.Split(query, "；")
+			for i, part := range parts {
+				in.Assignments = append(in.Assignments, im.ProductAssignment{Target: cards[i].Target, Question: part})
+			}
+			in.Review = func(context.Context, string) (string, error) { return "无法确认本题结论", nil }
+			f.wantReply = "无法确认本题结论"
+
+			reached, release := askingPreflightBarrier(t, f, len(parts))
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			ctx = types.WithChannelCollaboration(ctx, &types.ChannelCollaboration{
+				TenantID: in.TenantID, Platform: "octo", ChannelID: in.ChannelID,
+				SenderID: in.Message.UserID, ChatID: in.Message.ChatID, ThreadID: in.Message.ThreadID,
+				SessionID: in.SessionID, ScopeID: in.ScopeID, AccountID: in.AccountID, Reauthorize: in.Recheck,
+				Progress: func(types.ChannelCollaborationStatus) {},
+			})
+			type result struct {
+				handled bool
+				err     error
+			}
+			done := make(chan result, 1)
+			go func() {
+				h, runErr := f.a.RunProductRelay(ctx, in)
+				done <- result{h, runErr}
+			}()
+			waitForBarrier(t, reached, "all asking preflights")
+			persistRelayFlowControl(t, f, in.Message, choice)
+			release()
+			var got result
+			select {
+			case got = <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("lead batch did not finish after releasing preflight barrier")
+			}
+			require.True(t, got.handled)
+			require.NoError(t, got.err)
+
+			row := inboxRow(t, f.a, in.Message.MessageID)
+			if choice == "answer" {
+				require.Equal(t, "delivered", row.State)
+				require.Contains(t, row.Reply, "无法确认本题结论")
+				require.EqualValues(t, 1, strings.Count(row.Reply, "无法确认本题结论"))
+				require.EqualValues(t, 1, f.replies.Load())
+			} else {
+				require.Equal(t, "finished", row.State)
+				require.Empty(t, row.Reply)
+				require.Zero(t, f.replies.Load())
+			}
+			require.Zero(t, f.asks.Load(), "preflight control must block every native question")
+
+			var turns []oi.RelayTurn
+			require.NoError(t, f.a.db.Where("original_id = ?", in.Message.MessageID).Find(&turns).Error)
+			require.Len(t, turns, 2)
+			for _, turn := range turns {
+				require.Equal(t, "cancelled", turn.State)
+				require.Empty(t, turn.QuestionID)
+				require.Zero(t, turn.ConfirmedAt)
+			}
+			var active, unknown, audits int64
+			require.NoError(t, f.a.db.Model(&oi.RelayTurn{}).
+				Where("original_id = ? AND (state IN ? OR (state = ? AND question_id = ?))", in.Message.MessageID, []string{"asking", "waiting"}, "unknown", "").
+				Count(&active).Error)
+			require.NoError(t, f.a.db.Model(&oi.RelayTurn{}).Where("original_id = ? AND state = ?", in.Message.MessageID, "unknown").Count(&unknown).Error)
+			require.NoError(t, f.a.db.Model(&types.AuditLog{}).
+				Where("scope_type = ? AND action = ?", "octo_relay", "octo.relay.cancelled").Count(&audits).Error)
+			require.Zero(t, active)
+			require.Zero(t, unknown)
+			require.EqualValues(t, 2, audits)
+
+			var record collaboration.Record
+			require.NoError(t, f.a.db.Order("updated_at DESC").Take(&record).Error)
+			var group collaboration.Group
+			require.NoError(t, json.Unmarshal([]byte(record.Data), &group))
+			for _, task := range group.StatusView().Tasks {
+				if strings.HasPrefix(task.Name, "relay_product_") {
+					require.Equal(t, "cancelled", task.Status)
+				}
+			}
+		})
+	}
 }

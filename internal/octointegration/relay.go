@@ -465,7 +465,7 @@ func (s *RelayStore) advanceRelay(ctx context.Context, tenant uint64, origin Rel
 	case row.State == "delivering" && next == "delivered" && validID(ref):
 		updates["receipt_id"] = ref
 	case (row.State == "asking" || row.State == "delivering") && next == "unknown":
-	case row.State == "asking" && next == "cancelled" && provenNotSent:
+	case (row.State == "asking" || row.State == "delivering") && next == "cancelled" && provenNotSent:
 	case (row.State == "pending" || row.State == "ready" || row.State == "waiting") && next == "cancelled":
 	default:
 		return ErrRelayDenied

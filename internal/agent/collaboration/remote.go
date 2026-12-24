@@ -106,6 +106,15 @@ func (remoteDeadlineError) Unwrap() []error {
 // tool timeout and may be classified as a timed-out delegation.
 func RemoteDeadlineExceeded() error { return remoteDeadlineError{} }
 
+type preSendStopped interface {
+	StoppedBeforeDispatch() bool
+}
+
+func stoppedBeforeDispatch(err error) bool {
+	var stopped preSendStopped
+	return errors.Is(err, ErrStoppedBeforeDispatch) || errors.As(err, &stopped) && stopped.StoppedBeforeDispatch()
+}
+
 func applyDispatch(g *Group, m *Member, v *Run, result Result, err error, now time.Time) error {
 	if v.CancelRequested || g.Status != "active" || !validRemotePlan(g, v) {
 		status := "interrupted"
@@ -131,6 +140,10 @@ func applyDispatch(g *Group, m *Member, v *Run, result Result, err error, now ti
 	}
 	if result.Uncertain || errors.Is(err, ErrRemoteUnknown) {
 		finishRemote(g, m, v, "needs_attention", Result{}, ErrRemoteUnknown.Error())
+		return nil
+	}
+	if stoppedBeforeDispatch(err) {
+		finishRemote(g, m, v, "cancelled", Result{}, "")
 		return nil
 	}
 	if err != nil {

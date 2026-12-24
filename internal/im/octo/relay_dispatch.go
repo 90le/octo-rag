@@ -509,7 +509,11 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 			s = f.store.Relay(waitingBatchChannel{f})
 		}
 		status, e := s.RunRelayBatchWithWaitPolicy(ctx, o, f.original, hard, waitDuration, batchWait)
-		if e == nil && status != "delivered" {
+		var notSent *oi.RelayNotSentError
+		if errors.As(e, &notSent) && notSent.Control == "stop" {
+			status, e = "cancelled", nil
+		}
+		if e == nil && status != "delivered" && status != "cancelled" {
 			e = oi.ErrRelayDenied
 		}
 		return true, e

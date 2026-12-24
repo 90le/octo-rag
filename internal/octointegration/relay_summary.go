@@ -3,6 +3,7 @@ package octointegration
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"regexp"
 	"slices"
 	"strings"
@@ -365,7 +366,16 @@ func (b *RelayBatch) deliverSelected(ctx, parent context.Context, states map[str
 	attempted = true
 	ack, sendErr := b.adapter.ReplyRelayOrigin(ctx, tenant, b.origin, b.original, key, answer)
 	status := "delivered"
-	if sendErr != nil || !validID(ack) {
+	if errors.Is(sendErr, ErrRelayNotSent) {
+		status = "cancelled"
+		for _, i := range accepted {
+			step, receiptErr := b.store.singleReceipt(ctx, tenant, b.origin, b.jobs[i].turn.ID, "delivered", ack, sendErr)
+			if receiptErr != nil && !(step.Status == "cancelled" && errors.Is(receiptErr, ErrRelayNotSent)) {
+				return "unknown", receiptErr
+			}
+		}
+		return status, nil
+	} else if sendErr != nil || !validID(ack) {
 		status = "unknown"
 	}
 	for _, i := range accepted {

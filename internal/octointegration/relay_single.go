@@ -46,13 +46,28 @@ var ErrRelayNotSent = errors.New("relay question was not sent")
 // precondition check runs before the native send.
 type RelayNotSentError struct {
 	Control string
+	Cause   error
 }
 
 func (e *RelayNotSentError) Error() string {
-	return "relay question was not sent before " + e.Control
+	if e.Control != "" {
+		return "relay question was not sent before " + e.Control
+	}
+	if e.Cause != nil {
+		return "relay question was not sent: " + e.Cause.Error()
+	}
+	return ErrRelayNotSent.Error()
 }
 
-func (e *RelayNotSentError) Unwrap() error { return ErrRelayNotSent }
+func (e *RelayNotSentError) Is(target error) bool { return target == ErrRelayNotSent }
+
+func (e *RelayNotSentError) Unwrap() error { return e.Cause }
+
+// StoppedBeforeDispatch lets collaboration mark an explicit user stop or
+// early answer as stopped without coupling the scheduler to relay internals.
+func (e *RelayNotSentError) StoppedBeforeDispatch() bool {
+	return e.Control == "stop" || e.Control == "answer"
+}
 
 // NewRelayNotSent builds the typed pre-send outcome for an explicit stop or
 // early-answer control. Unknown control names fail closed.
@@ -60,7 +75,23 @@ func NewRelayNotSent(control string) error {
 	if control != "answer" && control != "stop" {
 		return ErrRelayDenied
 	}
+	if control == "stop" {
+		return &RelayNotSentError{Control: control, Cause: context.Canceled}
+	}
 	return &RelayNotSentError{Control: control}
+}
+
+// NewRelayNotSentCause wraps an error observed before the native send started.
+// The original cause remains inspectable through errors.Is and errors.As.
+func NewRelayNotSentCause(cause error) error {
+	if cause == nil {
+		return nil
+	}
+	var typed *RelayNotSentError
+	if errors.As(cause, &typed) || errors.Is(cause, ErrRelayNotSent) {
+		return cause
+	}
+	return &RelayNotSentError{Cause: cause}
 }
 
 var relayContacts = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://[^\s，。；]+|[\w.+-]+@[\w.-]+|@[^\s，。；]+|(?:\d[ -]?){7,}\d|(?:bearer\s+|bf_)[\w./+=-]+)`)
@@ -133,6 +164,9 @@ func singleRelayKey(direction string, tenant uint64, o RelayOrigin, original str
 
 func (s *RelayStore) singleInput(ctx context.Context, adapter SingleRelayAdapter, tenant uint64, o RelayOrigin, original string) (RelayDecision, string, error) {
 	in, err := adapter.LoadRelayInput(ctx, tenant, o, original)
+	if errors.Is(err, ErrRelayNotSent) {
+		return RelayDecision{}, "", err
+	}
 	if err != nil || in.Origin != o {
 		return RelayDecision{}, "", ErrRelayDenied
 	}
@@ -403,7 +437,7 @@ func (s *RelayStore) singleReceipt(ctx context.Context, tenant uint64, o RelayOr
 	record, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer stop()
 	var notSent *RelayNotSentError
-	if errors.As(sendErr, &notSent) {
+	if errors.As(sendErr, &notSent) || errors.Is(sendErr, ErrRelayNotSent) {
 		step := SingleRelayStep{TurnID: id, Status: "cancelled"}
 		if err := s.advanceRelay(record, tenant, o, id, "cancelled", "", 0, "", true); err != nil {
 			step.Status = "unknown"
