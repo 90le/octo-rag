@@ -2,6 +2,7 @@ package octo
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"time"
@@ -33,19 +34,38 @@ type relayChannel struct {
 	localGap           bool
 	strategy           string
 	planner            oi.RelayPlanner
+	// New tasks use a per-request confirmed wait. Zero wait preserves legacy
+	// absolute deadlines; hard is only an explicit root/channel hard cutoff.
+	wait       time.Duration
+	hard       time.Time
+	uiDeadline time.Time
 }
 
 var _ oi.MultiRelayAdapter = (*relayChannel)(nil)
+
+// RelayConfirmationTime returns the timestamp persisted atomically with a
+// trusted native receipt. Zero means the claim predates request-timing columns
+// and must keep its legacy absolute deadline.
+func (f *relayChannel) RelayConfirmationTime(ctx context.Context, t oi.RelayTarget, questionID string) (time.Time, bool, error) {
+	at, err := f.claims.ConfirmationTime(ctx, t, questionID)
+	return at, true, err
+}
 
 func (f *relayChannel) valid(tenant uint64, o oi.RelayOrigin, original string) bool {
 	return tenant == f.in.TenantID && o == f.origin && original == f.original
 }
 
 func (f *relayChannel) LoadRelayInput(ctx context.Context, tenant uint64, o oi.RelayOrigin, original string) (oi.RelayRouteInput, error) {
-	if !f.valid(tenant, o, original) || f.in.Recheck(ctx) != nil {
+	if !f.valid(tenant, o, original) {
 		return oi.RelayRouteInput{}, oi.ErrRelayDenied
 	}
+	if f.in.Recheck(ctx) != nil {
+		return oi.RelayRouteInput{}, f.relayWaitError(ctx, oi.ErrRelayDenied)
+	}
 	in, err := f.load(ctx)
+	if err != nil {
+		return oi.RelayRouteInput{}, f.relayWaitError(ctx, err)
+	}
 	in.FollowupTurnID = f.followup
 	in.FollowupGeneration = f.previousGeneration
 	in.LocalInsufficient = f.localMiss
@@ -173,7 +193,13 @@ func (f *relayChannel) native(ctx context.Context, t oi.RelayTarget) (*RelayNati
 		}
 		return f.verifyExpertAccess(ctx, t)
 	}
-	n := &RelayNative{Adapter: a, Claims: f.claims, Check: check, dedicated: true, questionConfirmed: f.in.QuestionConfirmed}
+	n := &RelayNative{
+		Adapter: a, Claims: f.claims, Check: check,
+		QuestionCheck: func(ctx context.Context, _ oi.RelayTarget) error {
+			return f.checkRelayAskControl(ctx)
+		},
+		dedicated: true, questionConfirmed: f.in.QuestionConfirmed,
+	}
 	if f.history.TargetID == t.ID && f.history.Revision == t.Revision && f.history.Generation == f.origin.Generation {
 		n.previousChild, n.previousEnd = f.history.SubareaID, f.history.CursorSeq
 	}
@@ -254,25 +280,33 @@ func (f *relayChannel) prepareExpertQuestion(ctx context.Context, t oi.RelayTarg
 }
 
 func (f *relayChannel) AskRelayProduct(ctx context.Context, t oi.RelayTarget, child, key, text string) (string, error) {
+	if err := f.checkRelayAskControl(ctx); err != nil {
+		return "", f.relayPreSendError(ctx, err)
+	}
 	if err := f.CheckRelayText(ctx, t, f.origin, f.original, "question", text); err != nil {
-		return "", err
+		return "", f.relayPreSendError(ctx, err)
 	}
 	n, err := f.native(ctx, t)
 	if err != nil {
-		return "", err
+		return "", f.relayPreSendError(ctx, err)
 	}
 	if f.previousQuestion != "" && child == f.history.SubareaID {
-		return "", oi.ErrRelayDenied
+		return "", f.relayPreSendError(ctx, oi.ErrRelayDenied)
 	}
 	prompt, err := f.prepareExpertQuestion(ctx, t, text)
 	if err != nil {
-		return "", err
+		return "", f.relayPreSendError(ctx, err)
 	}
 	// A replay of a previously confirmed receipt is not a new success.
 	n.onQuestionConfirmed = func() error {
 		return (relayHealth{f.claims, t, f.healthOwner}).record(ctx, time.Now(), nil)
 	}
 	id, err := n.AskRelayProduct(ctx, t, child, key, prompt)
+	if err != nil && errors.Is(err, oi.ErrRelayNotSent) {
+		if stopErr := f.terminalRelayStop(ctx); stopErr != nil {
+			return "", stopErr
+		}
+	}
 	return id, f.noteRelayFailure(ctx, t, err)
 }
 
@@ -320,6 +354,9 @@ func (f *relayChannel) ReplyRelayOrigin(ctx context.Context, tenant uint64, o oi
 	if key == "" || len(f.selected) == 0 || f.CheckRelaySummary(ctx, tenant, o, original, text) != nil {
 		return "", oi.ErrRelayDenied
 	}
+	if err := f.checkRelayDeliveryControl(ctx); err != nil {
+		return "", err
+	}
 	for _, target := range f.selected {
 		if err := f.CheckRelayOrigin(ctx, target, o); err != nil {
 			return "", err
@@ -333,6 +370,9 @@ func (f *relayChannel) ReplyRelayOrigin(ctx context.Context, tenant uint64, o oi
 		return prior, err
 	}
 	if err := f.verifyExpertAccess(ctx, target); err != nil {
+		return "", err
+	}
+	if err := f.checkRelayDeliveryControl(ctx); err != nil {
 		return "", err
 	}
 	send, id := relayReceiptContext(ctx)

@@ -21,17 +21,40 @@ func (a *Adapter) HasExternalWait(msg *im.IncomingMessage) bool {
 	return msg != nil && msg.Extra[teamEpochKey] != "" && msg.Extra[relayWindowKey] != ""
 }
 
+// ExternalWaitStopped exposes only the persisted explicit-stop terminal for
+// channel recovery. The recovered turn must close as finished/no-reply rather
+// than being misreported as an interrupted failure.
+func (a *Adapter) ExternalWaitStopped(msg *im.IncomingMessage) bool {
+	if !a.HasExternalWait(msg) {
+		return false
+	}
+	w, ok := readRelayWindow(msg.Extra[relayWindowKey])
+	return ok && w.Choice == "stop"
+}
+
+func (a *Adapter) validExternalWait(in im.ProductRelayInput, prior relayClaim, w relayWindow) bool {
+	return w.Owner == in.WaitOwner && w.Plan == prior.Child &&
+		strings.HasPrefix(prior.Child, "lead:") && a.productExecutor != nil &&
+		in.Discover != nil && in.Collect == nil && in.Fixed == nil && len(in.Assignments) == 0
+}
+
 func (a *Adapter) canResumeExternal(in im.ProductRelayInput, prior relayClaim) bool {
 	w, ok := readRelayWindow(in.Message.Extra[relayWindowKey])
-	return ok && !w.Closed && w.Choice != "stop" && time.Now().Before(w.HardBy) &&
-		w.Owner == in.WaitOwner && w.Plan == prior.Child && strings.HasPrefix(prior.Child, "lead:") &&
-		a.productExecutor != nil && in.Discover != nil && in.Collect == nil && in.Fixed == nil && len(in.Assignments) == 0
+	if !ok || !a.validExternalWait(in, prior, w) || w.Choice == "stop" {
+		return false
+	}
+	// An explicit "先答" (answer) is a durable terminal choice. Recovery must
+	// reach the gap/ready-result delivery path even after the observer window
+	// and per-request waits have expired.
+	if w.Choice == "answer" {
+		return true
+	}
+	return !w.Closed && (w.PerRequest || time.Now().Before(w.HardBy))
 }
 
 // RunProductRelay separates read-only discovery from execution by the Lead.
 // With no enabled target the original channel keeps all of its behavior.
 func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) (handled bool, resultErr error) {
-	started := time.Now()
 	if a.db == nil || a.api == nil || in.Message == nil || in.Channel == nil || in.Scope == nil || in.Message.ChatType != im.ChatTypeGroup ||
 		in.Recheck == nil || (in.Reply == nil && in.Collect == nil) || in.TenantID != a.tenantID || in.ChannelID != a.channelID || in.AgentID != in.Channel.AgentID || in.AccountID != in.Scope.AccountID {
 		return false, nil
@@ -49,8 +72,23 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		}
 		return true, err
 	}
-	if in.Message.Extra[teamEpochKey] != "" && !a.canResumeExternal(in, prior) {
-		return true, oi.ErrRelayDenied
+	if in.Message.Extra[teamEpochKey] != "" {
+		window, valid := readRelayWindow(in.Message.Extra[relayWindowKey])
+		if !valid {
+			return true, oi.ErrRelayDenied
+		}
+		if window.Choice == "stop" {
+			if !a.validExternalWait(in, prior, window) {
+				return true, oi.ErrRelayDenied
+			}
+			done, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			a.finishNoReply(done, in.Message)
+			return true, nil
+		}
+		if !a.canResumeExternal(in, prior) {
+			return true, oi.ErrRelayDenied
+		}
 	}
 	// Only the same live fixed parent may add a new seat. Its original
 	// receipt stays fenced against every other parent and legacy replay.
@@ -158,8 +196,17 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		}
 		turns, e := f.store.ExistingRelayTurns(ctx, a.tenantID, o, f.original)
 		if e != nil || len(turns) != 1 || turns[0].QuestionID == "" || turns[0].ReceiptID != "" ||
-			(turns[0].State != "ready" && turns[0].State != "waiting") || time.Now().Unix() >= turns[0].Deadline {
+			(turns[0].State != "ready" && turns[0].State != "waiting") {
 			return true, oi.ErrRelayDenied
+		}
+		if turns[0].State != "ready" && turns[0].Expired(time.Now()) {
+			// A durable explicit answer survives both the observer window and
+			// the request timer. Recovery must deliver only verified ready
+			// evidence or the single gap, never re-ask or fail the receipt.
+			control, _, present, controlErr := f.persistedRelayControl(ctx)
+			if controlErr != nil || !present || control.Choice != "answer" {
+				return true, oi.ErrRelayDenied
+			}
 		}
 		question, valid := previousLeadQuestion(original, prior.Child)
 		if !valid {
@@ -169,6 +216,19 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 			}
 		}
 		f.recoverTurn = turns[0].ID
+		if turns[0].WaitSeconds == 0 {
+			// A turn persisted before confirmed-send timing keeps its original
+			// absolute deadline and never starts a new per-request clock.
+			f.wait = 0
+			if turns[0].Deadline > 0 {
+				f.hard = time.Unix(turns[0].Deadline, 0).UTC()
+			}
+		} else {
+			f.wait = time.Duration(turns[0].WaitSeconds) * time.Second
+			if turns[0].Deadline > 0 {
+				f.hard = time.Unix(turns[0].Deadline, 0).UTC()
+			}
+		}
 		in.Assignments = []im.ProductAssignment{{Target: target, Question: question}}
 		if strings.HasPrefix(snapshot.Child, "request:") {
 			if approved, ok := oi.AuthorizeLeadRelay(original, question, oi.RelayRequest, original); !ok || approved != question {
@@ -324,30 +384,56 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		}
 		return true, in.Reply(ctx, "请每次只询问一个产品，或为每个产品分别写出完整问题。")
 	}
-	// The root budget started at receipt. Only a newly selected Lead task
-	// starts its external budget now. Keep historical plans on the older,
-	// stricter clock and never grant an extension on recovery.
-	if len(in.Assignments) == 0 || claimed != 0 {
-		started = receipt.CreatedAt
-	}
 	budget := policy.TimeoutSeconds
 	if in.AgentPolicy != nil && in.AgentPolicy.TimeoutSeconds > 0 {
 		if budget == 0 || in.AgentPolicy.TimeoutSeconds < budget {
 			budget = in.AgentPolicy.TimeoutSeconds
 		}
 	}
-	// Keep the existing external request wait window while internal member
-	// policy can be unlimited. T0423 separates this channel timer from the root.
+	// This is the per-request external wait, never a root or batch deadline.
+	// It starts only when each individual third-party send is confirmed.
 	if budget <= 0 {
 		budget = legacyRelayWaitSeconds
 	}
-	rootDeadline := receipt.CreatedAt.Add(time.Duration(budget) * time.Second)
-	outer, _ := ctx.Deadline()
-	window, windowErr := relayWindowLimits(started, rootDeadline, outer)
-	deadline := window.HardBy
-	if windowErr != nil || !time.Now().Before(window.CollectBy) {
+	budget = min(budget, types.MaxCollaborationTimeoutSeconds)
+	waitDuration := time.Duration(budget) * time.Second
+	// A recovered turn keeps the timing policy persisted when it was admitted.
+	// Legacy turns have WaitSeconds=0 and retain their absolute deadline.
+	if f.recoverTurn != "" {
+		if f.wait > 0 {
+			waitDuration = f.wait
+		} else {
+			waitDuration = 0
+		}
+	}
+	outer, hasOuter := ctx.Deadline()
+	if hasOuter && !time.Now().Before(outer) {
 		return true, context.DeadlineExceeded
 	}
+	// The card window is an observer projection. It never becomes the root or
+	// member deadline and never cancels work when its soft cutoff is reached.
+	uiLimit := time.Now().UTC().Add(legacyRelayWaitSeconds * time.Second)
+	if waitDuration > 0 {
+		uiLimit = time.Now().UTC().Add(waitDuration)
+	} else if !f.hard.IsZero() {
+		uiLimit = f.hard.UTC()
+	}
+	if hasOuter && outer.Before(uiLimit) {
+		uiLimit = outer.UTC()
+	}
+	window, windowErr := relayWindowLimits(time.Now().UTC(), uiLimit)
+	if windowErr != nil {
+		return true, context.DeadlineExceeded
+	}
+	hard := f.hard
+	if hard.IsZero() {
+		if hasOuter {
+			hard = outer
+		}
+	} else if hasOuter && outer.Before(hard) {
+		hard = outer
+	}
+	f.wait, f.hard, f.uiDeadline = waitDuration, hard, window.HardBy
 	switch d.Action {
 	case "joint", "clarify":
 		f.products, err = s.ProductParts(ctx, a.tenantID, input, d)
@@ -403,13 +489,9 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		}
 	}
 	if in.Fixed != nil {
-		return true, f.bindFixedProducts(ctx, deadline)
+		return true, f.bindFixedProducts(ctx, window.HardBy)
 	}
-	// The bounded root survives the shorter remote collection phase only.
-	// Cancellation always comes from the authenticated parent.
-	ctx, stopRoot := context.WithDeadline(ctx, rootDeadline)
-	defer stopRoot()
-	durable, err := f.pinPlan(ctx, deadline, window.CollectBy)
+	durable, err := f.pinPlan(ctx, hard, window.CollectBy)
 	if err != nil {
 		return true, err
 	}
@@ -417,25 +499,34 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		in.Progress()
 	}
 	if len(f.products) > 0 {
-		var wait oi.RelayBatchWait
+		var batchWait oi.RelayBatchWait
 		if len(in.Assignments) > 0 && in.Review != nil {
-			initial, e := f.openRelayWindow(ctx, deadline)
+			initial, e := f.openRelayWindow(ctx, f.uiDeadline)
 			if e != nil {
 				return true, e
 			}
-			wait = f.batchWait(initial)
+			batchWait = f.batchWait(initial)
 			s = f.store.Relay(waitingBatchChannel{f})
 		}
-		status, e := s.RunRelayBatchWithWait(ctx, o, f.original, deadline, wait)
-		if e == nil && status != "delivered" {
+		status, e := s.RunRelayBatchWithWaitPolicy(ctx, o, f.original, hard, waitDuration, batchWait)
+		var notSent *oi.RelayNotSentError
+		if errors.As(e, &notSent) && notSent.Control == "stop" {
+			status, e = "cancelled", nil
+		}
+		if e == nil && status != "delivered" && status != "cancelled" {
 			e = oi.ErrRelayDenied
 		}
 		return true, e
 	}
 	if durable {
-		return true, a.productExecutor.runSingle(ctx, f, deadline)
+		err = a.productExecutor.runSingle(ctx, f, hard)
+		var notSent *oi.RelayNotSentError
+		if errors.As(err, &notSent) && notSent.Control == "stop" {
+			return true, nil
+		}
+		return true, err
 	}
-	err = f.single(ctx, s, deadline)
+	err = f.single(ctx, s, hard, waitDuration)
 	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 		// Never overwrite a reply with an uncertain outcome. Use the same
 		// single-use path and the original, still-authorized audience.
@@ -532,9 +623,7 @@ func (f *relayChannel) pinPlan(ctx context.Context, deadlines ...time.Time) (boo
 	return durable, nil
 }
 
-func (f *relayChannel) single(ctx context.Context, s *oi.RelayStore, deadline time.Time) error {
-	ctx, cancel := context.WithDeadline(ctx, deadline)
-	defer cancel()
+func (f *relayChannel) single(ctx context.Context, s *oi.RelayStore, hardDeadline time.Time, wait time.Duration) error {
 	tenant, o := f.in.TenantID, f.origin
 	existing, err := f.store.ExistingRelayTurns(ctx, tenant, o, f.original)
 	if err != nil {
@@ -546,7 +635,11 @@ func (f *relayChannel) single(ctx context.Context, s *oi.RelayStore, deadline ti
 	var step oi.SingleRelayStep
 	switch len(existing) {
 	case 0:
-		step, err = s.StartSingleRelay(ctx, tenant, o, f.original, deadline)
+		if wait > 0 {
+			step, err = s.StartSingleRelayWithWait(ctx, tenant, o, f.original, hardDeadline, wait)
+		} else {
+			step, err = s.StartSingleRelay(ctx, tenant, o, f.original, hardDeadline)
+		}
 	case 1:
 		step, err = s.ResumeSingleRelay(ctx, tenant, o, existing[0].ID)
 	default:
@@ -559,6 +652,8 @@ func (f *relayChannel) single(ctx context.Context, s *oi.RelayStore, deadline ti
 			return nil
 		case "unknown":
 			return ErrRelayWriteUnknown
+		case "cancelled":
+			return f.finishRelayNotSent(ctx)
 		case "waiting", "unverified", "queued":
 		case "timeout":
 			return context.DeadlineExceeded
@@ -572,6 +667,9 @@ func (f *relayChannel) single(ctx context.Context, s *oi.RelayStore, deadline ti
 			delay = min(5*time.Second, delay*2)
 			step, err = s.ResumeSingleRelay(ctx, tenant, o, step.TurnID)
 		}
+	}
+	if errors.Is(err, oi.ErrRelayNotSent) {
+		return f.finishRelayNotSent(ctx)
 	}
 	if step.TurnID != "" && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 		stop, done := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)

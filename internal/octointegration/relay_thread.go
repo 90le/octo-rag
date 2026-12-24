@@ -44,12 +44,27 @@ type RelayThreadAuthority interface {
 func (s *RelayStore) OpenRelayTurn(ctx context.Context, tenant uint64, targetID string, revision int64, origin RelayOrigin,
 	original string, deadline time.Time,
 ) (RelayTurn, string, error) {
+	return s.openRelayTurn(ctx, tenant, targetID, revision, origin, original, deadline, 0)
+}
+
+// OpenRelayTurnWithWait reserves one turn whose reply wait starts only after
+// the trusted confirmation timestamp. hardDeadline zero means no root deadline.
+func (s *RelayStore) OpenRelayTurnWithWait(ctx context.Context, tenant uint64, targetID string, revision int64, origin RelayOrigin,
+	original string, hardDeadline time.Time, wait time.Duration,
+) (RelayTurn, string, error) {
+	return s.openRelayTurn(ctx, tenant, targetID, revision, origin, original, hardDeadline, wait)
+}
+
+func (s *RelayStore) openRelayTurn(ctx context.Context, tenant uint64, targetID string, revision int64, origin RelayOrigin,
+	original string, deadline time.Time, wait time.Duration,
+) (RelayTurn, string, error) {
 	auth, ok := s.auth.(RelayThreadAuthority)
 	if !ok {
 		return RelayTurn{}, "", ErrRelayDenied
 	}
 	if tenant == 0 || !validID(targetID) || revision <= 0 || !validID(original) || !validID(origin.ChannelID) ||
-		!validID(origin.ScopeID) || !validID(origin.UserID) || !validID(origin.SessionID) || origin.Generation <= 0 || deadline.Unix() <= time.Now().Unix() {
+		!validID(origin.ScopeID) || !validID(origin.UserID) || !validID(origin.SessionID) || origin.Generation <= 0 ||
+		(!deadline.IsZero() && deadline.Unix() <= time.Now().Unix()) || (deadline.IsZero() && wait <= 0) {
 		return RelayTurn{}, "", ErrInvalid
 	}
 	t, err := s.Target(ctx, tenant, targetID)
@@ -93,7 +108,7 @@ func (s *RelayStore) OpenRelayTurn(ctx context.Context, tenant uint64, targetID 
 		}
 		return RelayTurn{}, "", ErrRelayDenied
 	}
-	turn, err := s.BeginTurn(ctx, tenant, targetID, revision, origin, status.SubareaID, original, deadline)
+	turn, err := s.beginTurn(ctx, tenant, targetID, revision, origin, status.SubareaID, original, deadline, wait)
 	if err != nil {
 		return RelayTurn{}, "", err
 	}

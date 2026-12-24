@@ -2235,7 +2235,11 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 
 	// 5. Enqueue the QA request into the bounded worker pool.
 	// The worker pool controls LLM concurrency and provides backpressure.
-	qaCtx, qaCancel := context.WithCancel(sessionCtx)
+	// The task lifecycle is independent from the channel connection, HTTP
+	// callback or progress-card observer. Values (identity, scope, approval
+	// bindings) stay with the task; explicit /stop, a real deadline, lease loss
+	// and outstanding authorization checks still cancel it.
+	qaCtx, qaCancel := imTaskContext(sessionCtx)
 	userKey := makeUserKey(channelID, msg.UserID, msg.ChatID, threadID)
 
 	req := &qaRequest{
@@ -2362,6 +2366,9 @@ func (s *Service) executeQARequest(req *qaRequest) {
 
 func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Context) {
 	ctx := req.ctx
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return
+	}
 
 	// Track in-flight request so /stop can cancel it.
 	entry := &inflightEntry{cancel: req.cancel}
@@ -2626,6 +2633,9 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 	answer, err := s.runQA(
 		ctx, req.session, question, req.agent, kbIDs, attachments, imageURLs, req.userKey, quote,
 	)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return
+	}
 	if lead != nil && lead.stopped.Load() {
 		progressResult = ProcessingStopped
 		return
@@ -2699,6 +2709,9 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 		}
 		sendErr = lead.complete(reply.Content)
 	} else {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return
+		}
 		if req.sources.authorize(ctx) != nil {
 			sendErr = ErrScopeDenied
 		} else {
@@ -2752,6 +2765,9 @@ func (s *Service) handleMessageFullOutput(
 	answer, qaErr := s.runQA(
 		ctx, session, imQuestionText(msg), customAgent, kbIDs, attachments, imageURLs, userKey, msg.Quote,
 	)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return nil
+	}
 	if qaErr != nil {
 		logger.Errorf(ctx, "[IM] Full-output QA failed: %v, sending fallback reply", qaErr)
 		answer = imQAFailureReplyForContext(ctx, qaErr)
@@ -3287,6 +3303,17 @@ func imQAContext(ctx context.Context, agent bool) (context.Context, context.Canc
 	return context.WithTimeout(ctx, imQuickQATimeout)
 }
 
+// imTaskContext separates one admitted task from the channel connection that
+// delivered it. Values keep the authenticated identity, scope and execution
+// bindings; an explicit business deadline and direct stop still cancel it.
+func imTaskContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	detached := context.WithoutCancel(ctx)
+	if deadline, ok := ctx.Deadline(); ok {
+		return context.WithDeadline(detached, deadline)
+	}
+	return context.WithCancel(detached)
+}
+
 func authorizeIMSources(ctx context.Context) error {
 	sources, _ := ctx.Value(externalSourcesKey{}).(*externalSources)
 	if sources.authorize(ctx) != nil {
@@ -3742,6 +3769,9 @@ loop:
 	if useAgent {
 		waitForIMAgentComplete(qaCtx, completeDone, session.ID)
 	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return nil
+	}
 
 	bufMu.Lock()
 	parts := getStreamParts()
@@ -4047,11 +4077,17 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 		cancelled.Content = answerBuilder.String()
 		answerMu.Unlock()
 		cause := ctx.Err()
+		if errors.Is(cause, context.DeadlineExceeded) {
+			return "", cause
+		}
 		if authorizeIMSources(ctx) != nil {
 			cause = ErrScopeDenied
 		}
 		return "", s.failIMReply(ctx, &cancelled, cause)
 
+	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return "", ctx.Err()
 	}
 
 	answerMu.Lock()
