@@ -178,6 +178,17 @@ func NewOctoBusiness(db *gorm.DB, kbs interfaces.KnowledgeBaseService, knowledge
 	return s
 }
 
+// validateManagedDocumentResumeSource keeps the knowledge-service boundary
+// one-way: Octo document proof validation is assembled here, where the
+// existing octobusiness integration is allowed, and injected back into resume
+// validation through an agentService method.
+func (s *agentService) validateManagedDocumentResumeSource(ctx context.Context, source types.ResumeSource) bool {
+	if s == nil || s.db == nil || s.knowledgeService == nil {
+		return false
+	}
+	return NewOctoBusiness(s.db, s.knowledgeBaseService, s.knowledgeService).ValidateResumeSource(ctx, source)
+}
+
 func octoManagementRevision(values ...any) string {
 	b, _ := json.Marshal(values)
 	sum := sha256.Sum256(b)

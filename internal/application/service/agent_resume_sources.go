@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 
-	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -21,7 +20,6 @@ func (s *agentService) ValidateResumeSourceExtensions(
 		lookup: &gormKBResourceLookup{db: s.db}, knowledgeService: s.knowledgeService,
 		fileService: s.fileService, searchTargets: targets,
 	}
-	documents := octobusiness.NewService(s.db, s.knowledgeBaseService, s.knowledgeService)
 	for _, source := range sources {
 		switch source.Kind {
 		case types.ResumeSourceKindResource:
@@ -45,7 +43,7 @@ func (s *agentService) ValidateResumeSourceExtensions(
 				return errResumeKnowledgeUnavailable
 			}
 		case types.ResumeSourceKindDocument:
-			if !documents.ValidateResumeSource(ctx, source) {
+			if !s.validateManagedDocumentResumeSource(ctx, source) {
 				return errResumeKnowledgeUnavailable
 			}
 		default:
