@@ -276,8 +276,109 @@ const teamPlannerInstructions = types.MemberAnswerGuidance + "\n" + `你负责�
 采纳外部资料时原样保留对应的〔外引-…〕标记，交给入口在最终答复中引用。逐项列明来源、版本、未核实内容、矛盾和缺口。冲突不能化解时分别保留观点。进度、错误和超时不能作为结论。
 不替员工审批、不向员工或其他群发消息，不得宣称已投递。`
 
-func (c *teamCoordinator) run(ctx context.Context, model chat.Chat, planner *types.CustomAgent, parent *types.AgentConfig, alternatives ...agent.TeamFallback) (runErr error) {
-	c.runID = uuid.NewString()
+// A user goal revision fences the running planner decision. The coordinator
+// role is rebuilt on the new plan revision with the same parent lease,
+// cumulative model budget and fixed-team usage counters. Rebuilds require a
+// strictly newer accepted plan revision, so repeated valid revisions are not
+// capped while a conflicting error without a newer revision still terminates.
+func (c *teamCoordinator) run(ctx context.Context, model chat.Chat, planner *types.CustomAgent, parent *types.AgentConfig, alternatives ...agent.TeamFallback) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		c.mu.Lock()
+		c.runID = uuid.NewString()
+		c.observed = nil
+		c.seenRuns = nil
+		c.assignmentVersion = 0
+		c.mu.Unlock()
+		err := c.runOnce(ctx, model, planner, parent, alternatives...)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, collaboration.ErrConflict) {
+			return err
+		}
+		next, ok := c.revisedPlan(ctx)
+		if !ok {
+			return err
+		}
+		c.plan = next
+		c.releaseInvalidatedProducts(ctx)
+	}
+}
+
+// revisedPlan accepts only a newer, active revision of the same fixed team.
+func (c *teamCoordinator) revisedPlan(ctx context.Context) (int64, bool) {
+	b := c.parent
+	if b == nil || b.Runtime == nil {
+		return 0, false
+	}
+	g, err := b.Runtime.ReadParent(ctx, b.Scope, b.ParentOwner)
+	if err != nil || g.Status != "active" || g.PlanRevision <= c.plan || g.FixedTeam == nil ||
+		g.FixedTeam.Plan.ID != c.team.ID || g.FixedTeam.Plan.Revision != c.team.Revision || !b.Runtime.IsLocal(g) ||
+		g.ParentClosePending || g.DeadlineReached(time.Now()) {
+		return 0, false
+	}
+	return g.PlanRevision, true
+}
+
+// A product grant bound before the revision cannot answer a changed question.
+// Drop only grants whose seat is not retained by the current revision. A
+// still-running unaffected product remains in Goals.Keep without evidence yet.
+func (c *teamCoordinator) releaseInvalidatedProducts(ctx context.Context) {
+	if len(c.products) == 0 {
+		return
+	}
+	g, err := c.parent.Runtime.ReadParent(ctx, c.parent.Scope, c.parent.ParentOwner)
+	if err != nil || g.FixedTeam == nil {
+		return
+	}
+	for name, grant := range c.products {
+		if coordinatorProductRetained(g, name) {
+			continue
+		}
+		if grant.Close != nil {
+			grant.Close()
+		}
+		delete(c.products, name)
+		delete(c.productTasks, name)
+	}
+}
+
+// coordinatorProductRetained uses the revision's retained set, not completed
+// evidence: an unaffected product that is still running keeps its grant.
+func coordinatorProductRetained(g *collaboration.Group, name string) bool {
+	if g == nil || g.PlanRevision <= 0 || g.Goals == nil {
+		return false
+	}
+	for _, m := range g.Members {
+		if m == nil || m.Name != name || len(m.Runs) == 0 {
+			continue
+		}
+		v := m.Runs[len(m.Runs)-1]
+		if v == nil || v.AcceptedPlanRevision != g.PlanRevision {
+			return false
+		}
+		keep, ok := g.Goals.Keep[m.ID]
+		return ok && keep.RunID == v.ID
+	}
+	return false
+}
+
+// coordinatorRevisionGoal returns the bounded latest user revision text.
+func coordinatorRevisionGoal(g *collaboration.Group) string {
+	if g == nil || g.PlanRevision <= 0 || g.Goals == nil {
+		return ""
+	}
+	goal := strings.TrimSpace(g.Goals.Goal)
+	if runes := []rune(goal); len(runes) > 4000 {
+		goal = string(runes[:4000]) + "..."
+	}
+	return goal
+}
+
+func (c *teamCoordinator) runOnce(ctx context.Context, model chat.Chat, planner *types.CustomAgent, parent *types.AgentConfig, alternatives ...agent.TeamFallback) (runErr error) {
 	d := collaboration.FixedDecision{Actor: c.actor, Revision: c.plan, CoordinatorRunID: c.runID}
 	if err := c.parent.StartFixedCoordinator(ctx, d, c.limits); err != nil {
 		return err
@@ -315,13 +416,18 @@ func (c *teamCoordinator) run(ctx context.Context, model chat.Chat, planner *typ
 	}
 	engine.SetModelBudget(c.parent.ModelBudget, false)
 	engine.SetTeamFallbacks(alternatives)
-	request, _ := json.Marshal(map[string]any{
+	requestFields := map[string]any{
 		"question": c.query, "team_instructions": c.team.Instructions, "require_internal": c.requireInternal,
-		"member_limits": c.limits,
-	})
-	if _, err := c.snapshot(ctx); err != nil {
+		"member_limits": c.limits, "plan_revision": c.plan,
+	}
+	g, err := c.snapshot(ctx)
+	if err != nil {
 		return err
 	}
+	if goal := coordinatorRevisionGoal(g); goal != "" {
+		requestFields["revision_goal"] = goal
+	}
+	request, _ := json.Marshal(requestFields)
 	state, err := engine.Execute(ctx, session, c.runID, string(request), nil)
 	if err != nil {
 		return err
@@ -332,7 +438,7 @@ func (c *teamCoordinator) run(ctx context.Context, model chat.Chat, planner *typ
 	if state == nil || !state.IsComplete || state.Suspended != nil || strings.TrimSpace(state.FinalAnswer) == "" {
 		return collaboration.ErrCoordinatorIncomplete
 	}
-	g, err := c.snapshot(ctx)
+	g, err = c.snapshot(ctx)
 	if err != nil {
 		return err
 	}

@@ -26,7 +26,7 @@ type ChannelTaskOutput struct {
 // capability. The worker leases have already ended by the time QA returns.
 func ReadChannelTaskOutputs(ctx context.Context, db *gorm.DB, sessionID, messageID string) ([]ChannelTaskOutput, error) {
 	g, err := ReadChannelGoals(ctx, db, sessionID, messageID)
-	if err != nil || g.Status != "completed" {
+	if err != nil || g.Status != "completed" || g.HasLiveDrainingRun(time.Now()) {
 		return nil, collaboration.ErrScope
 	}
 	if !g.FilesAllowed() {

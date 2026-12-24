@@ -10,6 +10,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	appservice "github.com/Tencent/WeKnora/internal/application/service"
@@ -51,7 +52,7 @@ func currentTeamPlan(ctx context.Context) (*teamPlan, error) {
 func (p *teamPlan) read(ctx context.Context) (*collaboration.Group, error) {
 	b := p.binding
 	g, err := appservice.ReadChannelGoals(ctx, b.service.db, b.sessionID, p.message)
-	if err != nil || g == nil || g.Scope.ID != p.message || g.PlanRevision != p.revision || g.Status != "completed" {
+	if err != nil || g == nil || g.Scope.ID != p.message || g.PlanRevision != p.revision || g.Status != "completed" || g.HasLiveDrainingRun(time.Now()) {
 		return nil, ErrScopeDenied
 	}
 	return g, nil

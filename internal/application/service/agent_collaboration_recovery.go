@@ -77,12 +77,16 @@ func (s *AgentCollaboration) reconcile(ctx context.Context, g *collaboration.Gro
 			if v.PromptID == "" {
 				continue
 			}
+			promptSession := v.PromptSessionID
+			if promptSession == "" {
+				promptSession = m.SessionID
+			}
 			p, err := s.broker.Store().Get(ctx, v.PromptID)
 			if err != nil {
 				return err
 			}
 			if p == nil {
-				if g.Status != "active" || v.CancelRequested {
+				if g.Status != "active" || v.CancelRequested || v.PromptCancelReason != "" {
 					if err = s.broker.Suspensions().Delete(ctx, v.MessageID, v.PromptID); err != nil {
 						return err
 					}
@@ -98,11 +102,19 @@ func (s *AgentCollaboration) reconcile(ctx context.Context, g *collaboration.Gro
 				continue
 			} // snapshot/registration may precede prompt creation
 			if p.TenantID != scope.TenantID || p.UserID != delegatedPromptUser(scope.UserID) ||
-				p.SessionID != m.SessionID ||
 				p.AssistantMessageID != v.MessageID {
 				return collaboration.ErrScope
 			}
-			if g.Status != "active" || v.CancelRequested {
+			// A record written before PromptSessionID existed may already have
+			// rotated the member session. Bind that exact invalidated run/prompt
+			// pair to the broker row only when the structural identity matches;
+			// never relax the session check for active or unrelated runs.
+			if p.SessionID != promptSession {
+				if v.PromptSessionID != "" || v.MessageID == "" || !v.CancelRequested && g.Status == "active" {
+					return collaboration.ErrScope
+				}
+			}
+			if g.Status != "active" || v.CancelRequested || v.PromptCancelReason != "" {
 				reason := "delegated task canceled"
 				_, err = s.broker.Store().
 					Transition(ctx,

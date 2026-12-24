@@ -64,12 +64,20 @@ func (r *Runtime) ResumeLocalParent(ctx context.Context, s Scope, origin string,
 		// Never steal a live child lease. Once expired, a running call has
 		// unknown effects. Only a confirmed wait can resume with Lookup.
 		for _, m := range g.Members {
+			for _, rv := range m.Runs {
+				if rv == nil {
+					continue
+				}
+				if (rv.State == "running" || rv.DrainingOwner != "" || rv.State == "waiting" && rv.Owner != "") && now.Before(rv.Lease) {
+					return ErrConflict
+				}
+				if rv.DrainingOwner != "" && !now.Before(rv.Lease) {
+					rv.DrainingOwner = ""
+				}
+			}
 			v := current(m)
 			if v == nil {
 				continue
-			}
-			if (v.State == "running" || v.DrainingOwner != "" || v.State == "waiting" && v.Owner != "") && now.Before(v.Lease) {
-				return ErrConflict
 			}
 			if v.State == "running" {
 				v.State, v.Owner = "needs_attention", ""

@@ -52,7 +52,11 @@ type ChannelGoalRevision struct {
 	Expected  int64
 	Goal      string
 	Keep      []ChannelRunRef
-	NoFiles   bool
+	// Affected lists exact member runs the user asked to redo. The runtime
+	// invalidates those steps and their transitive dependents while retaining
+	// every unrelated result. Keep and Affected are mutually exclusive.
+	Affected []ChannelRunRef
+	NoFiles  bool
 }
 
 // ChannelRunRef binds a task selection to the execution the user saw.

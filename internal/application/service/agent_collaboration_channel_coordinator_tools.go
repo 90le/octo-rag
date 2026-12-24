@@ -154,7 +154,15 @@ func (t *coordinatorTool) Execute(ctx context.Context, args json.RawMessage) (*t
 						inputs[dep] = res.Answer
 					}
 				}
-				raw, _ := json.Marshal(map[string]any{"question": c.query, "assignment": s.Role, "review_of": s.ReviewOf, "untrusted_evidence": inputs})
+				payload := map[string]any{"question": c.query, "assignment": s.Role, "review_of": s.ReviewOf, "untrusted_evidence": inputs}
+				if goal := coordinatorRevisionGoal(g); goal != "" {
+					// Internal seats receive the revised goal in their own
+					// durable assignment query. External product questions
+					// remain only in the authorized product ticket.
+					payload["goal_revision"] = g.PlanRevision
+					payload["revision_goal"] = goal
+				}
+				raw, _ := json.Marshal(payload)
 				r.Query = string(raw)
 			default:
 				return nil, collaboration.ErrScope

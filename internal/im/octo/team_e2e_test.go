@@ -125,6 +125,57 @@ func TestOctoTeamE2E(t *testing.T) {
 	}
 }
 
+// TestOctoTeamE2EReviseAffectedStep drives the real native decoder, inbox,
+// collaboration controls and persisted plan. The owner asks to redo the second
+// displayed task; only that member run and its dependents are invalidated.
+func TestOctoTeamE2EReviseAffectedStep(t *testing.T) {
+	b := newTeamBot(t, teamScenario{mode: "required", cards: true, members: []string{"analyst_1", "analyst_2", "analyst_3"}})
+	b.input("101", "user", "用三个智能体分别调查市场、定价和渠道", true)
+	b.await("running children and card", func() bool { return b.model.running() == 2 && b.adapter.ActiveProgressInput("555") == "octo:bot:101" })
+	original := b.group()
+	reply := func(id, sender, text string) string {
+		payload, err := json.Marshal(map[string]any{
+			"type": 1, "content": "@bot " + text,
+			"mention": wire.Mention{UIDs: []string{"bot"}, Entities: []wire.Entity{{UID: "bot", Length: 4}}},
+			"reply":   map[string]any{"message_id": "101", "from_uid": "user", "payload": map[string]any{"type": 1, "content": original.RootQuery}},
+		})
+		require.NoError(t, err)
+		msg, err := b.adapter.Normalize(&wire.Message{ID: id, Sender: sender, Channel: b.channel, ChannelType: b.kind, Payload: payload})
+		require.NoError(t, err)
+		require.NotNil(t, msg)
+		require.NoError(t, b.adapter.accept(b.ctx, msg, b.handle))
+		b.await("reply "+id, func() bool { return b.inputState(id) == "delivered" })
+		var row Inbox
+		require.NoError(t, b.adapter.inboxQuery(b.ctx, "octo:bot:"+id).First(&row).Error)
+		return row.Reply
+	}
+	denied := reply("102", "peer", "重做第2项")
+	require.Contains(t, denied, "没有可操作的协作任务")
+	require.EqualValues(t, 0, b.group().PlanRevision)
+
+	accepted := reply("103", "user", "重做第2项")
+	require.Contains(t, accepted, "重做第 2 项")
+	g := b.group()
+	require.EqualValues(t, 1, g.PlanRevision)
+	require.True(t, g.AcceptsRun(original.Members[0].ID, original.Members[0].Runs[0].ID))
+	require.False(t, g.AcceptsRun(original.Members[1].ID, original.Members[1].Runs[0].ID))
+	require.True(t, g.AcceptsRun(original.Members[2].ID, original.Members[2].Runs[0].ID))
+	var revised *collaboration.Member
+	for _, m := range g.Members {
+		if m.ID == original.Members[1].ID {
+			revised = m
+		}
+	}
+	require.NotNil(t, revised)
+	require.True(t, revised.Runs[0].CancelRequested, "the revised run is fenced in the persisted aggregate")
+
+	b.input("104", "user", "停止任务 "+b.platform.taskID(), true)
+	b.await("closed original card", b.closed)
+	b.await("stopped workers", func() bool { return b.model.running() == 0 })
+	stopped := b.group()
+	require.Empty(t, stopped.DeliveryReceipts())
+}
+
 // Approval is a separate native business operation. The parent can request
 // a preview after synthesis, but neither it nor a child can confirm a change
 // on the user's behalf. Exercise the real binding store in a disposable DB.

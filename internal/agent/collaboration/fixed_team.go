@@ -257,10 +257,27 @@ func (g *Group) guardFixedBatch(ctx context.Context, requests []SpawnRequest) er
 		}
 		if id := g.Requests[req.Key]; id != "" {
 			prev, err := member(g, id)
-			if err != nil || len(prev.Runs) == 0 || prev.Runs[0].Query != req.Query || prev.ConfigJSON != req.Config {
+			if err != nil || len(prev.Runs) == 0 {
 				return ErrConflict
 			}
-			continue
+			if g.PlanRevision <= 0 || g.Goals == nil {
+				if prev.Runs[0].Query == req.Query && prev.ConfigJSON == req.Config {
+					continue
+				}
+				return ErrConflict
+			}
+			if g.fixedStepRetained(prev) {
+				// Only an exact replay of the retained assignment (current
+				// attempt or its earlier spawn before a followup) is free.
+				if g.fixedStepMatchesAssignment(prev, g.lookupPlanStepForSpawn(req), req.Query, req.Config) {
+					continue
+				}
+				return ErrConflict
+			}
+			// A displaced step may be assigned again after a goal revision,
+			// whether the new query differs or repeats the old one. The
+			// logical member stays the same, one new root assignment is
+			// charged and cumulative usage is never reset.
 		}
 		for _, name := range seat.Dependencies {
 			id, _, ok := g.FixedEvidence(name)
@@ -284,6 +301,39 @@ func (g *Group) guardFixedBatch(ctx context.Context, requests []SpawnRequest) er
 		return ErrScope
 	}
 	return nil
+}
+
+// fixedStepRetained reports whether the member's current run belongs to the
+// active revision's retained set.
+func (g *Group) fixedStepRetained(m *Member) bool {
+	if m == nil || g.PlanRevision <= 0 || g.Goals == nil {
+		return false
+	}
+	v := current(m)
+	if v == nil || v.AcceptedPlanRevision != g.PlanRevision {
+		return false
+	}
+	keep, ok := g.Goals.Keep[m.ID]
+	return ok && keep.RunID == v.ID
+}
+
+// fixedStepMatchesAssignment reports whether query/config exactly replay an
+// assignment that is still part of the retained attempt chain for this step.
+// A followup may be the current run while the original spawn remains in Runs.
+func (g *Group) fixedStepMatchesAssignment(m *Member, step *PlanStep, query, config string) bool {
+	if m == nil || m.ConfigJSON != config {
+		return false
+	}
+	for _, v := range m.Runs {
+		if v == nil || v.Query != query || v.CancelRequested {
+			continue
+		}
+		if step != nil && v.StepID != "" && v.StepID != step.ID {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 func (g *Group) guardFixedFollowup(ctx context.Context, key, name, expected, query string, followup bool) error {

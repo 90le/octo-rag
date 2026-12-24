@@ -56,13 +56,15 @@ func (s *AgentCollaboration) channelControl(scope collaboration.Scope) types.Cha
 		Stop:      func(ctx context.Context) error { return stop(ctx, nil) },
 		AdminStop: func(ctx context.Context) error { return stop(ctx, collaboration.ErrChannelAdminStop) },
 		Revise: func(ctx context.Context, cmd types.ChannelGoalRevision) error {
-			if strings.TrimSpace(cmd.RequestID) == "" || len(cmd.RequestID) > 512 || len(cmd.Keep) > types.MaxCollaborationMembers {
+			if strings.TrimSpace(cmd.RequestID) == "" || len(cmd.RequestID) > 512 || len(cmd.Keep) > types.MaxCollaborationMembers ||
+				len(cmd.Affected) > 64 || len(cmd.Keep) > 0 && len(cmd.Affected) > 0 {
 				return collaboration.ErrInvalidControl
 			}
 			t := s.channelTurn(scope)
 			if err := s.authorizeChannel(ctx, t); err != nil {
 				return err
 			}
+			parentCtx := t.parent.Context(ctx)
 			digest := sha256.Sum256([]byte(cmd.RequestID))
 			revision := collaboration.GoalRevision{
 				RequestID: hex.EncodeToString(digest[:]), Expected: cmd.Expected, Goal: cmd.Goal, NoFiles: cmd.NoFiles,
@@ -70,7 +72,13 @@ func (s *AgentCollaboration) channelControl(scope collaboration.Scope) types.Cha
 			for _, ref := range cmd.Keep {
 				revision.Keep = append(revision.Keep, collaboration.RunRef{TaskID: ref.TaskID, RunID: ref.RunID})
 			}
-			return s.Runtime.ReviseGoals(t.parent.Context(ctx), scope, revision)
+			for _, ref := range cmd.Affected {
+				if ref.TaskID == "" || ref.RunID == "" {
+					return collaboration.ErrInvalidControl
+				}
+				revision.AffectedRuns = append(revision.AffectedRuns, collaboration.RunRef{TaskID: ref.TaskID, RunID: ref.RunID})
+			}
+			return s.Runtime.ReviseGoals(parentCtx, scope, revision)
 		},
 		Supplement: func(ctx context.Context, requestID, content string) error {
 			if strings.TrimSpace(requestID) == "" {

@@ -185,8 +185,14 @@ type Run struct {
 	// DeliveredSequence fences automatic followups even when the executor cannot return a result.
 	DeliveredSequence int64  `json:"delivered_sequence,omitempty"`
 	PromptID          string `json:"prompt_id,omitempty"`
-	MessageID         string `json:"message_id,omitempty"`
-	UserMessageID     string `json:"user_message_id,omitempty"`
+	// PromptSessionID pins the child session that owns PromptID across a
+	// revised/reopened member session rotation. It is never used as authority.
+	PromptSessionID string `json:"prompt_session_id,omitempty"`
+	// PromptCancelReason records why an invalidated run's prompt must be
+	// canceled by exact RunID/PromptID reconciliation.
+	PromptCancelReason string `json:"prompt_cancel_reason,omitempty"`
+	MessageID          string `json:"message_id,omitempty"`
+	UserMessageID      string `json:"user_message_id,omitempty"`
 	// Pausing keeps the lease and the original execution. The version only
 	// changes on user controls, not on progress updates or lease renewals.
 	Paused         bool       `json:"paused,omitempty"`

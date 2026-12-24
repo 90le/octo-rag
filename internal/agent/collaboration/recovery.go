@@ -172,6 +172,10 @@ func (r *Runtime) AwaitPrompt(ctx context.Context, w Work, prompt PromptState) e
 			return ErrScope
 		}
 		v.PromptID, v.Prompt, v.ToolStarted = prompt.ID, &prompt, true
+		if v.PromptSessionID == "" && w.Member.SessionID != "" {
+			v.PromptSessionID = w.Member.SessionID
+		}
+		v.PromptCancelReason = ""
 		return nil
 	})
 }
@@ -196,6 +200,9 @@ func (r *Runtime) ReconcilePrompt(ctx context.Context, w Work, prompt PromptStat
 		v := current(m)
 		if v.ID != w.Run.ID || v.PromptID != w.Run.PromptID || v.PromptID == "" || prompt.ID != v.PromptID {
 			return nil
+		}
+		if v.PromptSessionID == "" && w.Member.SessionID != "" {
+			v.PromptSessionID = w.Member.SessionID
 		}
 		if v.State != "waiting" && (v.State != "running" || !time.Now().After(v.Lease)) {
 			return nil
@@ -242,10 +249,10 @@ func (r *Runtime) CloseChildPrompt(
 	}
 	return r.Store.Change(ctx, scope, func(g *Group) error {
 		for _, m := range g.Members {
-			if m.SessionID != sessionID {
-				continue
-			}
 			for _, v := range m.Runs {
+				if runPromptSession(m, v) != sessionID {
+					continue
+				}
 				// A resumed run can reuse one message for several approvals.
 				// Match by message only if the caller has no prompt ID.
 				if promptID != "" {
@@ -280,6 +287,7 @@ func closeChildRun(g *Group, m *Member, v *Run, status string) {
 	}
 	v.PromptID = ""
 	v.Prompt = nil
+	v.PromptCancelReason = ""
 	settle(g)
 }
 
@@ -302,9 +310,26 @@ func (r *Runtime) ClearCanceledPrompt(ctx context.Context, w Work) error {
 		}
 		v.PromptID = ""
 		v.Prompt = nil
+		v.PromptCancelReason = ""
 		settle(g)
 		return nil
 	})
+}
+
+// runPromptSession is the exact child session that owns a run's prompt. A
+// rotated member session never changes the historical binding; older runs
+// without the pinned field fall back only while they still match the member.
+func runPromptSession(m *Member, v *Run) string {
+	if v == nil {
+		return ""
+	}
+	if v.PromptSessionID != "" {
+		return v.PromptSessionID
+	}
+	if m != nil {
+		return m.SessionID
+	}
+	return ""
 }
 
 // RecordProgress coalesces telemetry without adding mailbox events or waking a
