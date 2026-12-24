@@ -346,7 +346,7 @@ func newProofAskServer(t *testing.T, plans []askProofPlan, live map[types.Resume
 }
 
 func callProofAsk(
-	t *testing.T, srv *Server, ctx context.Context, question, sessionID string,
+	ctx context.Context, t *testing.T, srv *Server, question, sessionID string,
 ) *mcp.CallToolResult {
 	t.Helper()
 	args := map[string]any{"question": question}
@@ -395,13 +395,13 @@ func TestMCPAskThreeTurnRevocationUsesPersistedSourceProof(t *testing.T) {
 		sourceA: true, sourceB: true,
 	})
 
-	first := callProofAsk(t, srv, ctx, "question one", "")
+	first := callProofAsk(ctx, t, srv, "question one", "")
 	require.False(t, first.IsError)
 	sessionID := "mcp-session-1"
 	require.Contains(t, fmt.Sprint(first.StructuredContent), sessionID)
 	require.Empty(t, sessions.observation(0).history)
 
-	second := callProofAsk(t, srv, ctx, "question two", sessionID)
+	second := callProofAsk(ctx, t, srv, "question two", sessionID)
 	require.False(t, second.IsError)
 	obs2 := sessions.observation(1)
 	require.Contains(t, historyContents(obs2.history), "answer from A")
@@ -423,7 +423,7 @@ func TestMCPAskThreeTurnRevocationUsesPersistedSourceProof(t *testing.T) {
 	require.Len(t, stored[1].KnowledgeReferences, 1)
 
 	sessions.revoke(sourceA)
-	third := callProofAsk(t, srv, ctx, "question three", sessionID)
+	third := callProofAsk(ctx, t, srv, "question three", sessionID)
 	require.False(t, third.IsError)
 	obs3 := sessions.observation(2)
 	require.NotContains(t, historyContents(obs3.history), "inherited A plus B",
@@ -450,7 +450,7 @@ func TestMCPAskPlainTwoTurnHistorySurvivesProofPersistence(t *testing.T) {
 	}
 	srv, sessions, messages, ctx := newProofAskServer(t, plans, map[types.ResumeSource]bool{})
 
-	first := callProofAsk(t, srv, ctx, "plain question one", "")
+	first := callProofAsk(ctx, t, srv, "plain question one", "")
 	require.False(t, first.IsError)
 	sessionID := "mcp-session-1"
 	require.Contains(t, fmt.Sprint(first.StructuredContent), sessionID)
@@ -463,7 +463,7 @@ func TestMCPAskPlainTwoTurnHistorySurvivesProofPersistence(t *testing.T) {
 	require.Empty(t, proof1)
 	require.True(t, stored[0].ExecutionContext.ResultSourceProof.Complete)
 
-	second := callProofAsk(t, srv, ctx, "plain question two", sessionID)
+	second := callProofAsk(ctx, t, srv, "plain question two", sessionID)
 	require.False(t, second.IsError)
 	obs2 := sessions.observation(1)
 	require.Contains(t, historyContents(obs2.history), "plain question one")
@@ -494,7 +494,7 @@ func TestMCPAskSourceProofFailureAndCancellationClearProof(t *testing.T) {
 			srv, _, messages, ctx := newProofAskServer(
 				t, []askProofPlan{plan}, map[types.ResumeSource]bool{sourceA: true},
 			)
-			result := callProofAsk(t, srv, ctx, "turn question", "")
+			result := callProofAsk(ctx, t, srv, "turn question", "")
 			require.Equal(t, !tc.wantCompleted, result.IsError)
 			stored := messages.assistants("mcp-session-1")
 			if tc.wantCompleted {
