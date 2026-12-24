@@ -55,6 +55,10 @@ const SessionInputRoot = workspace.InputDir
 // do not depend on the template user being able to mkdir under /workspace.
 const SessionOutputRoot = workspace.OutputDir
 
+// SessionProjectRoot is the controlled working-copy area. It is separate
+// from inputs, outputs and Skill staging and is not a generic tool write root.
+const SessionProjectRoot = workspace.ProjectDir
+
 // skillOutputEnvVar matches the skills manager's WEKNORA_SKILL_OUTPUT_DIR.
 const skillOutputEnvVar = "WEKNORA_SKILL_OUTPUT_DIR"
 
@@ -669,6 +673,9 @@ func (m *SessionBoundManager) EnsureSessionDir(ctx context.Context, sessionID, d
 	sc, err := m.scope(ctx, sessionID)
 	if err != nil {
 		return err
+	}
+	if workspace.IsProjectPathIn(sc.layout, dir) {
+		return fmt.Errorf("sandbox: project workspace %s requires the controlled project helper", sc.layout.ProjectDir)
 	}
 	if !sc.allowsPath(dir) {
 		return fmt.Errorf("sandbox: path %q is outside the session workspace %s", dir, sc.layout.Root)

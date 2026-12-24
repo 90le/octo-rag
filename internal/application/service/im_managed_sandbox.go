@@ -184,7 +184,7 @@ func (s *TenantSkillService) SelectIMEnvironment(ctx context.Context, pinner *Se
 	grant, ok := types.IMSandboxGrantFromContext(ctx)
 	tenant, _ := types.TenantIDFromContext(ctx)
 	session, _ := types.SessionIDFromContext(ctx)
-	if !ok || !grant.ManagedRequired || grant.ManagedSelected || (!grant.AllowShell && !grant.AllowSkills) || tenant != grant.TenantID || session != grant.SessionID ||
+	if !ok || !grant.ManagedRequired || grant.ManagedSelected || (!grant.AllowShell && !grant.AllowSkills && !grant.AllowProject) || tenant != grant.TenantID || session != grant.SessionID ||
 		!types.HasIMKnowledgeScope(ctx) || pinner == nil || pinner.db == nil || grant.Revalidate(ctx) != nil {
 		return nil, types.ErrIMSandboxDenied
 	}

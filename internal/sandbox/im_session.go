@@ -33,11 +33,34 @@ var ErrIMOutputLimitUnavailable = errors.New("octo sandbox: bounded Docker outpu
 type (
 	imExpectedBinding    struct{ session, sandbox string }
 	imExpectedBindingKey struct{}
+	imRequireRunningKey  struct{}
 )
 
 // WithIMExpectedSandbox binds a guarded operation to the inspected container.
 func WithIMExpectedSandbox(ctx context.Context, sessionID, sandboxID string) context.Context {
 	return context.WithValue(ctx, imExpectedBindingKey{}, imExpectedBinding{sessionID, sandboxID})
+}
+
+// WithIMRequireRunning forbids create, start and resume for the operation.
+// Final project reads use it to connect only the already-frozen running
+// container captured before quiescence.
+func WithIMRequireRunning(ctx context.Context) context.Context {
+	return context.WithValue(ctx, imRequireRunningKey{}, true)
+}
+
+func requiresIMRunning(ctx context.Context) bool {
+	required, _ := ctx.Value(imRequireRunningKey{}).(bool)
+	return required
+}
+
+// IMRequireRunning reports whether this operation forbids creating, starting
+// or resuming a sandbox container. Final reads and bound project operations
+// must pass the check to the provider.
+func IMRequireRunning(ctx context.Context) bool { return requiresIMRunning(ctx) }
+
+func imContainerRunning(state *container.State) bool {
+	return state != nil && state.Running && !state.Paused && !state.Restarting &&
+		strings.EqualFold(string(state.Status), "running")
 }
 
 func expectedIMSandbox(ctx context.Context, sessionID string) (string, error) {
@@ -88,6 +111,29 @@ func (m *SessionBoundManager) EnsureIMSession(ctx context.Context, sessionID str
 	return id, err
 }
 
+// StartIMSession starts or resumes the exact inspected container for the
+// unique first project operation of a prepared turn, then verifies it is
+// running. It never creates or replaces a binding.
+func (m *SessionBoundManager) StartIMSession(ctx context.Context, sessionID, sandboxID string) error {
+	grant, ok := types.IMSandboxGrantFromContext(ctx)
+	expected, err := expectedIMSandbox(ctx, sessionID)
+	if !ok || !grant.AllowProject || err != nil || expected != sandboxID || m == nil {
+		return types.ErrIMSandboxDenied
+	}
+	if _, _, err = m.checkedIMSession(ctx, sessionID, false, sandboxID); err != nil {
+		return err
+	}
+	strict := WithIMRequireRunning(WithIMExpectedSandbox(ctx, sessionID, sandboxID))
+	id, err := m.EnsureIMSession(strict, sessionID, false)
+	if err != nil {
+		return err
+	}
+	if id != sandboxID {
+		return ErrBoundSandboxChanged
+	}
+	return nil
+}
+
 // checkedIMSession connects only an already inspected and still expected
 // container. IM never enters ordinary metadata adoption, replacement or resume.
 func (m *SessionBoundManager) checkedIMSession(
@@ -111,6 +157,7 @@ func (m *SessionBoundManager) checkedIMSession(
 	if address, ok := ctx.Value(imAddressKey{}).(*imAddress); ok && address.orphan && (create || expectedID != "") {
 		return "", nil, types.ErrIMSandboxDenied
 	}
+	strictRunning := requiresIMRunning(ctx)
 	policy := types.IMSandboxPolicyFromContext(ctx)
 	var sandboxID string
 	var handle RemoteSandboxHandle
@@ -161,11 +208,18 @@ func (m *SessionBoundManager) checkedIMSession(
 		if err := m.verifyIMContainer(locked, session, key, current, policy); err != nil {
 			return err
 		}
+		if strictRunning && !imContainerRunning(current.actual.State) {
+			return ErrBoundSandboxChanged
+		}
 		sandboxID = current.binding.SandboxID
 		if !connect {
 			return nil
 		}
-		connectCtx := context.WithValue(locked, imConnectLabelsKey{}, cloneMetadata(current.actual.Config.Labels))
+		connectBase := locked
+		if strictRunning {
+			connectBase = WithIMRequireRunning(locked)
+		}
+		connectCtx := context.WithValue(connectBase, imConnectLabelsKey{}, cloneMetadata(current.actual.Config.Labels))
 		handle, err = m.client.Connect(connectCtx, RemoteConnectRequest{SandboxID: sandboxID})
 		if err != nil {
 			return err
@@ -299,8 +353,8 @@ func (m *SessionBoundManager) ExecIMShell(
 	})
 }
 
-// Both shell commands and fixed Skill file helpers require the same inspected
-// binding, bounded output, timeout and exact-container stop on interruption.
+// Shell commands and fixed Skill/project file helpers require the same
+// inspected binding, bounded output, timeout and exact-container stop.
 func (m *SessionBoundManager) execIMRequest(
 	ctx context.Context, sessionID, sandboxID string, request RemoteExecRequest,
 ) (*ExecuteResult, error) {
@@ -320,7 +374,14 @@ func (m *SessionBoundManager) execIMRequest(
 		request.Timeout = IMMaxCommandTime
 	}
 	request.User = DefaultSandboxExecUser
-	if err = setIMOutputLimit(&request, IMMaxOutputBytes/2); err != nil {
+	outputLimit := int64(IMMaxOutputBytes / 2)
+	if request.MaxOutputBytes > 0 {
+		if request.MaxOutputBytes > 50<<20 {
+			return nil, errors.New("octo sandbox: requested output limit is too large")
+		}
+		outputLimit = request.MaxOutputBytes
+	}
+	if err = setIMOutputLimit(&request, outputLimit); err != nil {
 		return nil, err
 	}
 	// Docker exec cannot be killed via its API. Bound the complete operation
@@ -358,7 +419,11 @@ func (m *SessionBoundManager) execIMRequest(
 	if result != nil && result.Killed {
 		return fail(errors.New("octo sandbox: command timed out or was killed"))
 	}
-	if result == nil || len(result.Stdout)+len(result.Stderr) > IMMaxOutputBytes {
+	maxTotal := int64(IMMaxOutputBytes)
+	if outputLimit > maxTotal {
+		maxTotal = outputLimit
+	}
+	if result == nil || int64(len(result.Stdout))+int64(len(result.Stderr)) > maxTotal {
 		return fail(errors.New("octo sandbox: output exceeded limit or missing result"))
 	}
 	// Keep the container alive for later commands and artifact collection.

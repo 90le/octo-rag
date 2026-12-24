@@ -22,8 +22,11 @@ type IMSandboxGrant struct {
 	SkillsSelectionMode string
 	SelectedSkillNames  []string
 	// These are admitted channel switches, not a substitute for Revalidate.
-	AllowShell      bool
-	AllowSkills     bool
+	AllowShell  bool
+	AllowSkills bool
+	// AllowProject is server-issued for the controlled project working copy.
+	// It never grants Shell, Skill or file-delivery operations by itself.
+	AllowProject    bool
 	SkillsRequested bool
 	TurnBarrier     *IMSandboxTurnBarrier
 	Revalidate      func(context.Context) error

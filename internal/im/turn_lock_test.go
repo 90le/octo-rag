@@ -79,6 +79,50 @@ func TestIMLocalTurnLockHonorsAlreadyCanceledContext(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 }
 
+func TestIMDrainDoesNotSkipQuiescenceWithoutExplicitTurn(t *testing.T) {
+	for _, stripTurn := range []bool{false, true} {
+		t.Run(map[bool]string{false: "nil-turn", true: "stripped-grant"}[stripTurn], func(t *testing.T) {
+			service := &Service{}
+			session := &types.Session{ID: "project", TenantID: 7}
+			grant := types.IMSandboxGrant{
+				SessionID: session.ID, TenantID: session.TenantID, ConfigID: "cfg",
+				Revalidate: func(context.Context) error { return nil },
+			}
+			ctx := types.WithIMSandboxGrant(context.Background(), grant)
+			stopped := make(chan struct{}, 1)
+			err := service.runLockedIMTurn(ctx, session, func(locked context.Context, turn *context.Context) {
+				current, ok := types.IMSandboxGrantFromContext(locked)
+				if !ok {
+					t.Error("locked context lost its sandbox grant")
+					return
+				}
+				track, done, beginErr := current.TurnBarrier.BeginProjectWrite()
+				if beginErr != nil {
+					t.Error(beginErr)
+					return
+				}
+				track("container", func(context.Context) error {
+					stopped <- struct{}{}
+					return nil
+				})
+				done()
+				if stripTurn {
+					*turn = types.WithoutIMSandboxExecution(locked)
+				}
+			})
+			require.NoError(t, err)
+			select {
+			case <-stopped:
+			case <-time.After(5 * time.Second):
+				t.Fatal("lock release skipped quiescence when the callback left no explicit turn")
+			}
+			require.Eventually(t, func() bool { return service.sandboxDrains.Load() == 0 }, 5*time.Second, 10*time.Millisecond)
+			_, _, beginErr := grant.TurnBarrier.Begin()
+			require.Error(t, beginErr, "released lock left the barrier open")
+		})
+	}
+}
+
 type busyTurnAdapter struct {
 	Adapter
 	replies  []*ReplyMessage

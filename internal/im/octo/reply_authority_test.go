@@ -64,3 +64,15 @@ func TestReplyAuthorityRejectsRevokedPublicWebEvidence(t *testing.T) {
 		t.Fatal("new grant unnecessarily invalidated already private answer")
 	}
 }
+
+func TestReplyAuthorityRejectsRevokedProjectCapability(t *testing.T) {
+	old := &im.ExecutionScope{KnowledgeBaseIDs: []string{"kb"}, Revision: "r", AllowProject: true}
+	current := *old
+	if !permitsReply(encodeAuthority(old), &current) {
+		t.Fatal("unchanged project scope denied")
+	}
+	current.AllowProject = false
+	if permitsReply(encodeAuthority(old), &current) {
+		t.Fatal("project-derived result delivered after project revocation")
+	}
+}

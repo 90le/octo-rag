@@ -25,6 +25,9 @@ func permitsReply(authority string, current *im.ExecutionScope) bool {
 	if old.AllowPublicWeb && !current.AllowPublicWeb {
 		return false
 	}
+	if old.AllowProject && !current.AllowProject {
+		return false
+	}
 	if strings.HasPrefix(old.ScopeID, "dm:") && ((old.AllowSandboxShell && !current.AllowSandboxShell) ||
 		(old.AllowSandboxSkills && !current.AllowSandboxSkills)) {
 		return false

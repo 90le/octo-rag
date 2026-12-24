@@ -8,6 +8,7 @@ import (
 	"testing/synctest"
 
 	"github.com/Tencent/WeKnora/internal/event"
+	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -154,6 +155,19 @@ func TestSandboxPreparationDoesNotBypassRevocationOrCancellation(t *testing.T) {
 	cancel()
 	if _, _, err := prepareSandboxOrContinue(canceled, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled request continued: %v", err)
+	}
+}
+
+func TestSandboxPreparationDoesNotDegradeWhenStopUnconfirmed(t *testing.T) {
+	ctx := types.WithIMSandboxGrant(context.Background(), types.IMSandboxGrant{
+		SessionID: "s", TenantID: 7, ConfigID: "cfg", AllowShell: true,
+		Revalidate: func(context.Context) error { return nil },
+	})
+	degraded, active, err := prepareSandboxOrContinue(ctx, func(context.Context) (context.Context, error) {
+		return nil, errors.Join(errors.New("stop failed"), sandbox.ErrIMStopUnconfirmed)
+	})
+	if !errors.Is(err, sandbox.ErrIMStopUnconfirmed) || active || degraded != nil {
+		t.Fatalf("unconfirmed stop must fail closed: degraded=%v active=%v err=%v", degraded, active, err)
 	}
 }
 

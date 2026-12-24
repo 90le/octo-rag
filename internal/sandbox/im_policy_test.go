@@ -79,6 +79,44 @@ func TestIMPolicyLimitsAndIsolation(t *testing.T) {
 	require.Equal(t, "v", untouched.EnvVars["S"])
 }
 
+func TestIMPolicyAdmitsProjectOnlyGrant(t *testing.T) {
+	t.Setenv(IMTrustedImageEnv, "sha256:"+strings.Repeat("a", 64))
+	ctx := types.WithIMSandboxGrant(types.WithIMKnowledgeScope(context.Background(), nil), types.IMSandboxGrant{
+		SessionID: "session", TenantID: 7, ConfigID: "cfg", AllowProject: true,
+		Revalidate: func(context.Context) error { return nil },
+	})
+	tenant := &types.TenantSandboxConfig{SandboxType: "docker", Docker: &types.DockerSandboxConfig{Image: "shared"}}
+	cfg := &Config{Type: SandboxTypeDocker, DockerImage: "shared", DockerNetworkMode: "bridge"}
+	require.NoError(t, restrictIMSandboxConfig(ctx, "cfg", tenant, cfg))
+	require.Equal(t, "none", cfg.DockerNetworkMode)
+	projectless := types.WithIMSandboxGrant(ctx, types.IMSandboxGrant{
+		SessionID: "session", TenantID: 7, ConfigID: "cfg",
+		Revalidate: func(context.Context) error { return nil },
+	})
+	require.Error(t, restrictIMSandboxConfig(projectless, "cfg", tenant, cfg))
+}
+
+func TestIMRequireRunningConnectDoesNotResumeStoppedContainer(t *testing.T) {
+	for name, state := range map[string]container.State{
+		"exited":  {Status: "exited"},
+		"created": {Status: "created"},
+		"paused":  {Status: "paused", Running: true, Paused: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := newFakeDockerEngine()
+			state := state
+			fake.inspect["c"] = container.InspectResponse{
+				ID: "c", State: &state,
+			}
+			client := newTestDockerClient(t, fake)
+			_, err := client.Connect(WithIMRequireRunning(context.Background()), RemoteConnectRequest{SandboxID: "c"})
+			require.Error(t, err)
+			require.Empty(t, fake.started)
+			require.Empty(t, fake.unpaused)
+		})
+	}
+}
+
 func TestIMInspectRejectsUnsafeContainerAndRevokedPolicy(t *testing.T) {
 	id := "sha256:" + strings.Repeat("a", 64)
 	policy := strings.Repeat("b", 64)

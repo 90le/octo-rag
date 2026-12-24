@@ -88,7 +88,8 @@ func (platform Platform) scopeUserSession(query *gorm.DB, channelID string) *gor
 
 func (req *qaRequest) needsSessionTurnLock() bool {
 	return req.channel != nil && req.channel.isOcto() && req.scope != nil && req.session != nil &&
-		(req.scope.AllowFileDelivery || req.scope.AllowOriginalDelivery || req.scope.AllowSandboxShell || req.scope.AllowSandboxSkills)
+		(req.scope.AllowFileDelivery || req.scope.AllowOriginalDelivery || req.scope.AllowSandboxShell ||
+			req.scope.AllowSandboxSkills || req.scope.AllowProject)
 }
 
 func (ch *IMChannel) shouldNotifyQueue() bool {

@@ -118,7 +118,7 @@ func imWorkspaceIdentityFromContext(ctx context.Context) (types.IMWorkspaceIdent
 		return zero, ErrWorkspaceUnavailable
 	}
 	native, ok := types.IMWorkspaceIdentityFromContext(ctx)
-	if !ok || native.TenantID != owner || native.SessionID != sessionID || !native.Delivery ||
+	if !ok || native.TenantID != owner || native.SessionID != sessionID || (!native.Delivery && !native.Project) ||
 		strings.TrimSpace(native.Revision) == "" || !workspaceHash.MatchString(native.StableIdentity) ||
 		!workspaceID(native.AgentID) || !workspaceID(native.Subject) || !workspaceID(native.ConnectionID) ||
 		!workspaceID(native.MappingID) || !workspaceID(native.AccountID) || !workspaceID(native.BotGeneration) ||
