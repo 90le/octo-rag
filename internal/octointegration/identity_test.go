@@ -13,6 +13,13 @@ func TestProbeReturnsIdentityWithoutRegistrationSecrets(t *testing.T) {
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/bot/register" || r.Header.Get("Authorization") != "Bearer bf_private" {
 			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
 		}
+		var payload map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatalf("decode payload: %v", err)
+		}
+		if payload["agent_platform"] != "octo-rag" {
+			t.Fatalf("agent_platform = %q, want %q", payload["agent_platform"], "octo-rag")
+		}
 		_, _ = w.Write([]byte(`{"data":{"robot_id":"bot-1","name":"Knowledge bot","owner_uid":"owner-1","im_token":"private-im-secret","ws_url":"wss://private.invalid"}}`))
 	})
 	identity, err := p.identity(context.Background(), "bf_private")
