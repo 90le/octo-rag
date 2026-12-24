@@ -1899,8 +1899,14 @@
       "next_action": "按 continuous-collaboration.md 核对交付与回执对账。IM 先验知识原件与会话成品、部分成功、回执未知和禁止外发，防止重复生成。C06"
     },
     "T0435": {
-      "status": "pending",
-      "next_action": "按 continuous-collaboration.md 核对协作计划与去重。简单请求直达，按需组队，负责人统一提交，按依赖调度、合并在途工作，复核与汇总分开验收。B09、B10"
+      "status": "completed",
+      "pr": 862,
+      "commit": "fd746aac1d72be2d834bb29316b98c9c6a9e34d5",
+      "evidence": {
+        "source": "B09/B10：在现有 Group 聚合 CAS 内向后兼容增加逻辑步骤与当前运行，无数据库迁移。步骤记录稳定 step_id、调用键、职责/范围/请求指纹、必要依赖、复核输入、计划修订与成员运行映射；SpawnBatch/Send 与 delegate_agent/spawn_agent 跨调用、跨轮按逻辑键去重，同键同参返回既有成员、步骤和运行且不重复预留任务或输入，同键异职责、输入、范围或依赖冲突。依赖与复核节点等待全部必要输入成功并绑定精确 run_id 与终态证据指纹，失败、取消、超时、替换或跨修订输入不启动。模型只见当前计划修订的 untrusted_evidence，总上限 32 KiB、每个依赖上限 8 KiB，携带精确运行标识、指纹与截断标记，不算指令或授权，重试重新组合且不重复追加。GoalRevision.Affected 只淘汰指定步骤及传递下游，未受影响运行保留原运行标识；失效步骤重新派发时沿用逻辑成员、新建运行并轮换会话，清空旧信箱和成员共享证据，旧会话只供审计，旧结果和迟到提交受计划修订围栏。旧版无显式步骤的 followup 在更新 Keep 摘要前补齐 InputRuns，SendPlan 保留 SourceProof 封装与计划修订校验。公开 StatusSnapshot/TaskStatus/MemberView 只增加 plan_revision、step_id、depends_on、waiting_for、review 等有界定位字段，不公开任务原文、依赖正文、工具参数、租约、凭据或原始结果。简单请求保持直达，auto/required/off 与固定团队既有准入保留。",
+        "automation": "PR #862 最终候选 12b3cd8ba1cc8118add5d352780df9608eb1d8c4 的 9 项 CI 全绿：App 的 Format, vet, test, and build（run 51646553955 / job 159641812831）；Frontend 的 Test, type-check, and build（run 51646553971 / job 159641814951）与 Docker multi-stage image（run 51646553971 / job 159641814587）；Go Lint 的 detect lint modules（run 51646553951 / job 159641812791）与 golangci-lint (.)（run 51646553951 / job 159642100485）；Octo IM adapter 的 adapter（run 51646553894 / job 159641812486）；Docs check（run 51646553997 / job 159641812862）；Octo identity guard（run 51646553900 / job 159641812656）；Octo scope isolation 的 scopes（run 51646553916 / job 159641812881）。独立复审 P0=0/P1=0。覆盖 B09/B10 去重、复核等齐、依赖指纹、untrusted_evidence 边界、Affected 重算、会话轮换、迟到围栏、legacy followup、SourceProof、公开状态与模式不退化。",
+        "isolated": "Linux CI 的 App 与 Octo IM adapter 以临时 SQLite WAL、桩 Runner/模型和模拟适配器回放：TestPlanGraphRejectsMissingCrossRevisionSelfAndCycles、TestPlanFingerprintCoversDutyInputDependenciesAndScope、TestB09LogicalStepsDeduplicateAndReviewWaitsForAllInputs、TestPlanReviewNeverStartsAfterBadInputsOrReplacement、TestB10AffectedRevisionRetainsUnrelatedAndRecomputesOnlyDownstream、TestPlanRevisionFencesLateWorkerResult、TestPlanDependencyContextIsBounded、TestPlanDependencyContextIsNotRepeatedOnRetry、TestLegacyFollowupUpdatesInputRunsBeforeKeepDigest、TestSpawnAgentDeduplicatesAcrossCallsAndRejectsSameStepChangedInput、TestMemberDelegateCarriesLogicalDependenciesAndDeduplicates、TestChildMessageIdempotencyIsPerToolCall、TestT0435SimpleRequestStaysDirectWhileRequiredAndOffRemainBound、TestT0435SimpleRequestStaysDirectWhileRequiredAndOffArePreserved。验证 B09 三岗位同时重复派发仅保留三项逻辑任务、复核等齐、坏输入不启动，B10 改目标只重算受影响下游、旧结果迟到隔离、失效步骤换会话与共享证据清理、32 KiB/8 KiB 证据上限、旧 followup Keep 时序和公开任务字段有界。未做真实 Web/Octo IM 员工界面接线，未验真实模型、真实群/私聊或生产环境，不表示 T0596 或 T0613 已完成。P2 非阻断边界：显式 step_id 与既有别名的完整碰撞校验留后续补齐；固定团队与 Affected 组合留 T0451。"
+      }
     },
     "T0613": {
       "status": "pending",
