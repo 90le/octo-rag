@@ -226,10 +226,12 @@ func (r *Runtime) SpawnBatchWithReceipts(ctx context.Context, s Scope, requests 
 			} else {
 				stepID = derivePlanStepID(req.Key)
 			}
-			if existing == nil {
-				if err := g.checkPlanStepAliasAdmission(req, stepID); err != nil {
-					return err
-				}
+			ownID := ""
+			if existing != nil {
+				ownID = existing.ID
+			}
+			if err := g.checkPlanStepAliasAdmission(req, stepID, ownID); err != nil {
+				return err
 			}
 			for _, ref := range []string{stepID, req.Name, req.Key, "key:" + req.Key} {
 				if previous, duplicate := batchByRef[ref]; duplicate && previous != i {
@@ -437,6 +439,8 @@ func (r *Runtime) SpawnBatchWithReceipts(ctx context.Context, s Scope, requests 
 				// may start a fresh run without waiting for that worker to drain.
 				if v := current(m); v == nil || active(v) && !v.CancelRequested {
 					return ErrConflict
+				} else if active(v) {
+					g.closeInvalidatedRun(m, v, time.Now(), "replaced by a new plan revision")
 				}
 				g.resetPlanMemberContext(m)
 				step.Name = m.Name
@@ -1295,6 +1299,19 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 				if v.State == "running" || v.DrainingOwner != "" {
 					running++
 				}
+				// A displaced attempt that still drains a live lease keeps its
+				// concurrency slot across restarts and until the lease ends.
+				for _, earlier := range m.Runs {
+					if earlier == nil || earlier == v {
+						continue
+					}
+					if earlier.DrainingOwner != "" && !now.Before(earlier.Lease) {
+						earlier.DrainingOwner = ""
+					}
+					if earlier.State == "running" || earlier.DrainingOwner != "" {
+						running++
+					}
+				}
 				if !active(v) && v.StepID != "" && v.State != "succeeded" && g.Status == "active" {
 					g.failPlanDependents(v.StepID, now)
 				}
@@ -1560,7 +1577,19 @@ func (r *Runtime) commitResult(ctx context.Context, w Work, result Result, err e
 		}
 		v := current(m)
 		now := time.Now()
-		if !g.claimCurrent(w, now) || v.ID != w.Run.ID || !now.Before(v.Lease) || !r.canAccess(g) {
+		if v == nil || v.ID != w.Run.ID {
+			// A replaced attempt keeps only late accounting for its known
+			// draining owner. It can never replace the new run or publish.
+			old := findRun(m, w.Run.ID)
+			if old == nil || old.DrainingOwner == "" || old.DrainingOwner != w.Run.Owner ||
+				!now.Before(old.Lease) || !g.claimCurrent(w, now) || !r.canAccess(g) {
+				return ErrConflict
+			}
+			mergeLateAccounting(&old.Result, result)
+			old.DrainingOwner, old.Owner = "", ""
+			return nil
+		}
+		if !g.claimCurrent(w, now) || !now.Before(v.Lease) || !r.canAccess(g) {
 			return ErrConflict
 		}
 		retrySafe := !result.Uncertain && !v.ToolStarted && v.PromptID == "" && !result.Suspended

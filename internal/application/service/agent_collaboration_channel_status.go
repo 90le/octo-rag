@@ -72,33 +72,11 @@ func (s *AgentCollaboration) channelControl(scope collaboration.Scope) types.Cha
 			for _, ref := range cmd.Keep {
 				revision.Keep = append(revision.Keep, collaboration.RunRef{TaskID: ref.TaskID, RunID: ref.RunID})
 			}
-			if len(cmd.Affected) > 0 {
-				g, err := s.Runtime.ReadParent(parentCtx, scope, t.parent.ParentOwner)
-				if err != nil {
-					return err
+			for _, ref := range cmd.Affected {
+				if ref.TaskID == "" || ref.RunID == "" {
+					return collaboration.ErrInvalidControl
 				}
-				seen := make(map[string]bool, len(cmd.Affected))
-				for _, ref := range cmd.Affected {
-					if ref.TaskID == "" || ref.RunID == "" {
-						return collaboration.ErrInvalidControl
-					}
-					stepID := ""
-					for id, step := range g.PlanSteps {
-						if step != nil && step.MemberID == ref.TaskID && step.RunID == ref.RunID {
-							if stepID != "" && stepID != id {
-								return collaboration.ErrConflict
-							}
-							stepID = id
-						}
-					}
-					if stepID == "" {
-						return collaboration.ErrConflict
-					}
-					if !seen[stepID] {
-						seen[stepID] = true
-						revision.Affected = append(revision.Affected, stepID)
-					}
-				}
+				revision.AffectedRuns = append(revision.AffectedRuns, collaboration.RunRef{TaskID: ref.TaskID, RunID: ref.RunID})
 			}
 			return s.Runtime.ReviseGoals(parentCtx, scope, revision)
 		},

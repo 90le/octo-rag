@@ -78,51 +78,37 @@ func validPlanStepID(id string) bool {
 	return planStepID.MatchString(id)
 }
 
-// planStepAliasOwner returns the first logical step addressable by ref.
-// resolvePlanStepRef treats ID, Key, Name, MemberID and RunID as one alias
-// space across the current and historical revisions.
-func (g *Group) planStepAliasOwner(ref string) *PlanStep {
-	if ref == "" {
-		return nil
-	}
+// checkPlanStepAliasAdmission reserves every alias of every current and
+// historical step (ID, Key, Name, MemberID, RunID) in one address space.
+// Fields of the same step may coincide, but a new or changed StepID, Key or
+// Name must not collide with a different step's alias. ownID excludes the step
+// being replayed or reactivated so its unchanged aliases stay valid.
+func (g *Group) checkPlanStepAliasAdmission(req SpawnRequest, stepID, ownID string) error {
+	reserved := make(map[string]string, len(g.PlanSteps)*5)
 	for id, step := range g.PlanSteps {
 		if step == nil {
 			continue
 		}
-		if id == ref || step.ID == ref || step.Key == ref || step.Name == ref || step.MemberID == ref || step.RunID == ref {
-			return step
+		owner := step.ID
+		if owner == "" {
+			owner = id
 		}
-	}
-	return nil
-}
-
-// checkPlanStepAliasAdmission rejects a new logical step whose explicit step
-// id, key or name would shadow an existing alias. History is never pruned, so
-// a late callback or a future revision cannot silently resolve to another step.
-func (g *Group) checkPlanStepAliasAdmission(req SpawnRequest, stepID string) error {
-	if req.StepID != "" {
-		if g.planStepAliasOwner(req.StepID) != nil {
-			return ErrConflict
-		}
-		for _, m := range g.Members {
-			if m == nil {
+		for _, ref := range []string{id, step.ID, step.Key, step.Name, step.MemberID, step.RunID} {
+			if ref == "" {
 				continue
 			}
-			if m.ID == req.StepID || m.Name == req.StepID {
-				return ErrConflict
+			if previous, exists := reserved[ref]; exists && previous != owner {
+				reserved[ref] = ""
+				continue
 			}
-			for _, v := range m.Runs {
-				if v != nil && (v.ID == req.StepID || v.StepID == req.StepID) {
-					return ErrConflict
-				}
-			}
+			reserved[ref] = owner
 		}
 	}
-	for id, step := range g.PlanSteps {
-		if step == nil || id == stepID {
+	for _, ref := range []string{stepID, req.StepID, req.Key, req.Name} {
+		if ref == "" {
 			continue
 		}
-		if step.ID == req.Name || step.ID == req.Key || id == req.Name || id == req.Key {
+		if owner, taken := reserved[ref]; taken && owner != ownID {
 			return ErrConflict
 		}
 	}

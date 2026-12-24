@@ -374,9 +374,10 @@ func (row Record) LeaseActive(now time.Time) bool {
 		if m == nil {
 			continue
 		}
-		run := current(m)
-		if run != nil && (run.State == "running" || run.DrainingOwner != "" || run.State == "waiting" && run.Owner != "") && now.Before(run.Lease) {
-			return true
+		for _, run := range m.Runs {
+			if run != nil && (run.State == "running" || run.DrainingOwner != "" || run.State == "waiting" && run.Owner != "") && now.Before(run.Lease) {
+				return true
+			}
 		}
 	}
 	return false

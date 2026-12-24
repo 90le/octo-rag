@@ -120,8 +120,11 @@ func TestT0451RunningInvalidatedFixedSeatRestartsUnderNewRevision(t *testing.T) 
 	first, err := rt.SpawnBatchWithReceipts(b.FixedContext(ctx, d0), scope, []SpawnRequest{fixedRevisionSeatRequest(plan, "research", "research v1")})
 	require.NoError(t, err)
 	require.NoError(t, store.Change(ctx, scope, func(g *Group) error {
-		v := current(mustMember(t, g, "research"))
-		v.State, v.Owner, v.Lease = "running", "worker-old", time.Now().Add(time.Minute)
+		m := mustMember(t, g, "research")
+		v := current(m)
+		now := time.Now()
+		v.State, v.Owner, v.Lease = "running", "worker-old", now.Add(time.Minute)
+		m.Clock = &TaskClock{TaskID: m.ID, StartedAt: now, Source: TaskClockSourceUnlimited}
 		return nil
 	}))
 	require.NoError(t, rt.ReviseGoals(b.Context(ctx), scope, GoalRevision{
@@ -129,9 +132,23 @@ func TestT0451RunningInvalidatedFixedSeatRestartsUnderNewRevision(t *testing.T) 
 		Affected: []string{"research"},
 	}))
 	draining := read(t, store, scope)
-	old := current(mustMember(t, draining, "research"))
-	require.Equal(t, "running", old.State)
+	oldMember := mustMember(t, draining, "research")
+	old := current(oldMember)
+	require.Equal(t, "interrupted", old.State, "the displaced attempt gets an explicit terminal state")
 	require.True(t, old.CancelRequested, "the revision fences the old run before it drains")
+	require.Equal(t, "worker-old", old.DrainingOwner)
+	require.Empty(t, old.Owner)
+	require.Contains(t, old.Result.Error, "invalidated by goal revision 1")
+	require.NotNil(t, oldMember.Clock)
+	require.Equal(t, "interrupted", oldMember.Clock.Terminal)
+	require.False(t, oldMember.Clock.EndedAt.IsZero())
+	interrupted := 0
+	for _, event := range draining.Events {
+		if event.RunID == first[0].RunID && event.Kind == "interrupted" {
+			interrupted++
+		}
+	}
+	require.Equal(t, 1, interrupted, "the old run publishes one terminal interrupted event")
 	require.False(t, draining.AcceptsRun(first[0].MemberID, first[0].RunID))
 
 	d1 := FixedDecision{Actor: "entry", Revision: 1, CoordinatorRunID: "coord-1"}
@@ -144,6 +161,8 @@ func TestT0451RunningInvalidatedFixedSeatRestartsUnderNewRevision(t *testing.T) 
 	latest := read(t, store, scope)
 	require.True(t, latest.AcceptsRun(restarted[0].MemberID, restarted[0].RunID))
 	require.False(t, latest.AcceptsRun(first[0].MemberID, first[0].RunID), "the drained attempt can never write into the revised plan")
+	require.Empty(t, mustMember(t, latest, "research").Clock.Terminal, "reopening the logical member restarts its timer for the new attempt")
+	require.True(t, mustMember(t, latest, "research").Clock.EndedAt.IsZero())
 }
 
 func mustMember(t *testing.T, g *Group, name string) *Member {

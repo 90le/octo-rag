@@ -324,7 +324,8 @@ func (c *teamCoordinator) revisedPlan(ctx context.Context) (int64, bool) {
 }
 
 // A product grant bound before the revision cannot answer a changed question.
-// Drop invalidated grants so the new coordinator may bind a fresh authorized ask.
+// Drop only grants whose seat is not retained by the current revision. A
+// still-running unaffected product remains in Goals.Keep without evidence yet.
 func (c *teamCoordinator) releaseInvalidatedProducts(ctx context.Context) {
 	if len(c.products) == 0 {
 		return
@@ -334,7 +335,7 @@ func (c *teamCoordinator) releaseInvalidatedProducts(ctx context.Context) {
 		return
 	}
 	for name, grant := range c.products {
-		if _, _, ok := g.FixedEvidence(name); ok {
+		if coordinatorProductRetained(g, name) {
 			continue
 		}
 		if grant.Close != nil {
@@ -343,6 +344,38 @@ func (c *teamCoordinator) releaseInvalidatedProducts(ctx context.Context) {
 		delete(c.products, name)
 		delete(c.productTasks, name)
 	}
+}
+
+// coordinatorProductRetained uses the revision's retained set, not completed
+// evidence: an unaffected product that is still running keeps its grant.
+func coordinatorProductRetained(g *collaboration.Group, name string) bool {
+	if g == nil || g.PlanRevision <= 0 || g.Goals == nil {
+		return false
+	}
+	for _, m := range g.Members {
+		if m == nil || m.Name != name || len(m.Runs) == 0 {
+			continue
+		}
+		v := m.Runs[len(m.Runs)-1]
+		if v == nil || v.AcceptedPlanRevision != g.PlanRevision {
+			return false
+		}
+		keep, ok := g.Goals.Keep[m.ID]
+		return ok && keep.RunID == v.ID
+	}
+	return false
+}
+
+// coordinatorRevisionGoal returns the bounded latest user revision text.
+func coordinatorRevisionGoal(g *collaboration.Group) string {
+	if g == nil || g.PlanRevision <= 0 || g.Goals == nil {
+		return ""
+	}
+	goal := strings.TrimSpace(g.Goals.Goal)
+	if runes := []rune(goal); len(runes) > 4000 {
+		goal = string(runes[:4000]) + "..."
+	}
+	return goal
 }
 
 func (c *teamCoordinator) runOnce(ctx context.Context, model chat.Chat, planner *types.CustomAgent, parent *types.AgentConfig, alternatives ...agent.TeamFallback) (runErr error) {
@@ -391,11 +424,7 @@ func (c *teamCoordinator) runOnce(ctx context.Context, model chat.Chat, planner 
 	if err != nil {
 		return err
 	}
-	if g.PlanRevision > 0 && g.Goals != nil && strings.TrimSpace(g.Goals.Goal) != "" {
-		goal := g.Goals.Goal
-		if runes := []rune(goal); len(runes) > 4000 {
-			goal = string(runes[:4000]) + "..."
-		}
+	if goal := coordinatorRevisionGoal(g); goal != "" {
 		requestFields["revision_goal"] = goal
 	}
 	request, _ := json.Marshal(requestFields)

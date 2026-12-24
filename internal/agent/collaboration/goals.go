@@ -31,7 +31,11 @@ type GoalRevision struct {
 	// retains every valid unrelated step and invalidates only this set plus all
 	// transitive dependents.
 	Affected []string `json:"affected,omitempty"`
-	NoFiles  bool     `json:"no_files"`
+	// AffectedRuns binds a redo request to exact member runs observed by the
+	// channel. Resolution happens inside the same revision CAS as materializing
+	// a legacy plan, so a stale reference cannot race a concurrent revision.
+	AffectedRuns []RunRef `json:"affected_runs,omitempty"`
+	NoFiles      bool     `json:"no_files"`
 }
 
 // GoalPlan shares the aggregate CAS with dispatch, prompt and completion.
@@ -257,10 +261,17 @@ func (g *Group) retain(refs []RunRef, now time.Time) (map[string]retainedRun, []
 // Never call a remote cancel from a retried Store.Change callback.
 func (r *Runtime) ReviseGoals(ctx context.Context, s Scope, cmd GoalRevision) error {
 	if strings.TrimSpace(cmd.RequestID) == "" || len(cmd.RequestID) > 512 || !validContent(cmd.Goal) ||
-		cmd.Expected < 0 || len(cmd.Keep) > types.MaxCollaborationMembers || len(cmd.Affected) > maxPlanSteps {
+		cmd.Expected < 0 || len(cmd.Keep) > types.MaxCollaborationMembers || len(cmd.Affected) > maxPlanSteps ||
+		len(cmd.AffectedRuns) > maxPlanSteps {
 		return ErrInvalidControl
 	}
-	if len(cmd.Affected) > 0 && len(cmd.Keep) > 0 {
+	modes := 0
+	for _, present := range []bool{len(cmd.Keep) > 0, len(cmd.Affected) > 0, len(cmd.AffectedRuns) > 0} {
+		if present {
+			modes++
+		}
+	}
+	if modes > 1 {
 		return ErrInvalidControl
 	}
 	key, digest := goalDigest(cmd.RequestID), goalDigest(cmd)
@@ -297,8 +308,15 @@ func (r *Runtime) ReviseGoals(ctx context.Context, s Scope, cmd GoalRevision) er
 		g.materializeLegacyPlan()
 		keepRefs := cmd.Keep
 		var keepErr error
-		if len(cmd.Affected) > 0 {
-			keepRefs, keepErr = g.affectedKeepRefs(cmd.Affected)
+		affected := cmd.Affected
+		if len(cmd.AffectedRuns) > 0 {
+			affected, keepErr = g.resolveAffectedRuns(cmd.AffectedRuns)
+			if keepErr != nil {
+				return keepErr
+			}
+		}
+		if len(affected) > 0 {
+			keepRefs, keepErr = g.affectedKeepRefs(affected)
 			if keepErr != nil {
 				return keepErr
 			}
@@ -334,20 +352,20 @@ func (r *Runtime) ReviseGoals(ctx context.Context, s Scope, cmd GoalRevision) er
 			if active(v) && v.Remote != nil && v.Remote.Receipt != "" {
 				stops = append(stops, remoteWork(g, m, v))
 			}
-			v.CancelRequested = true
-			v.RetrySafe = false
-			v.Paused = false
-			v.PendingRemote = nil
-			m.Mail = nil
-			if v.State == "queued" || v.State == "waiting" {
-				v.State = "interrupted"
-				publish(g, m, v)
+			if active(v) {
+				g.closeInvalidatedRun(m, v, now, fmt.Sprintf("invalidated by goal revision %d", nextRevision))
+			} else {
+				v.CancelRequested = true
+				v.RetrySafe = false
+				v.Paused = false
+				v.PendingRemote = nil
 			}
+			m.Mail = nil
 		}
 		g.NextSequence++
 		p.Sequence = g.NextSequence
 		instruction := fmt.Sprintf("Goal revision %d replaces prior instructions. Only use these retained child results: %q. Discard all other results. Do not repeat previous actions.", g.PlanRevision, names)
-		if len(cmd.Affected) > 0 {
+		if len(affected) > 0 {
 			instruction = fmt.Sprintf("Goal revision %d replaces prior instructions. Retain only these valid results: %q. Discard all other results and recompute only the affected dependent steps.", g.PlanRevision, names)
 		}
 		if p.NoFiles {
@@ -362,6 +380,37 @@ func (r *Runtime) ReviseGoals(ctx context.Context, s Scope, cmd GoalRevision) er
 		}
 	}
 	return err
+}
+
+// resolveAffectedRuns maps exact observed member/run pairs to active logical
+// steps after lazy legacy materialization. A replaced run is never re-resolved
+// to the member's newer attempt.
+func (g *Group) resolveAffectedRuns(refs []RunRef) ([]string, error) {
+	seen := make(map[string]bool, len(refs))
+	out := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		if ref.TaskID == "" || ref.RunID == "" {
+			return nil, ErrInvalidControl
+		}
+		found := ""
+		for _, step := range g.PlanSteps {
+			if step == nil || step.MemberID != ref.TaskID || step.RunID != ref.RunID || !g.stepActive(step) {
+				continue
+			}
+			if found != "" && found != step.ID {
+				return nil, ErrConflict
+			}
+			found = step.ID
+		}
+		if found == "" {
+			return nil, ErrConflict
+		}
+		if !seen[found] {
+			seen[found] = true
+			out = append(out, found)
+		}
+	}
+	return out, nil
 }
 
 func (g *Group) visibleEvent(e Event) bool {

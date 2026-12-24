@@ -14,7 +14,7 @@ func TestT0451ExplicitStepIDRejectsCurrentAndHistoricalAliasCollisions(t *testin
 	ctx := context.Background()
 	rev0 := planRevisionPointer(0)
 	first, err := r.SpawnBatchWithReceipts(ctx, scope, []SpawnRequest{{
-		StepID: "alpha", Key: "key:research", Name: "research", Query: "research v1",
+		StepID: "alpha", Key: "research_key", Name: "research", Query: "research v1",
 		ExplicitPlan: true, ExpectedPlanRevision: rev0,
 	}})
 	require.NoError(t, err)
@@ -26,7 +26,7 @@ func TestT0451ExplicitStepIDRejectsCurrentAndHistoricalAliasCollisions(t *testin
 
 	for _, tc := range []struct{ name, ref string }{
 		{"historical id", "alpha"},
-		{"historical key", "key:research"},
+		{"historical key", "research_key"},
 		{"historical name", "research"},
 		{"historical member id", memberID},
 		{"historical run id", oldRun},
@@ -50,6 +50,33 @@ func TestT0451ExplicitStepIDRejectsCurrentAndHistoricalAliasCollisions(t *testin
 		}})
 		require.ErrorIs(t, err, ErrConflict, "a new key or name must not shadow an existing step id")
 	}
+	for _, collision := range []struct{ name, key, step string }{
+		{"other_key_name", "research", ""},                  // new key equals historical step name
+		{"research_key", "other_name_key", ""},              // new name equals historical step key
+		{"other_member_key", memberID, ""},                  // new key equals historical member id
+		{"other_run_key", oldRun, ""},                       // new key equals historical run id
+		{"other_id_key", "alpha", ""},                       // new key equals historical step id
+		{"alpha", "new_alpha_key", ""},                      // new name equals historical step id
+		{"new_explicit_step", "other_explicit_key", oldRun}, // new step id equals historical run id
+	} {
+		_, err := r.SpawnBatchWithReceipts(ctx, scope, []SpawnRequest{{
+			StepID: collision.step, Key: collision.key, Name: collision.name, Query: "collision",
+			ExplicitPlan: true, ExpectedPlanRevision: rev0,
+		}})
+		require.ErrorIs(t, err, ErrConflict, collision.name)
+	}
+	sameStep, err := r.SpawnBatchWithReceipts(ctx, scope, []SpawnRequest{{
+		StepID: "shared_name", Key: "shared_name", Name: "shared_name", Query: "same step aliases",
+		ExplicitPlan: true, ExpectedPlanRevision: rev0,
+	}})
+	require.NoError(t, err, "fields of the same new step may share a value")
+	require.Equal(t, "shared_name", sameStep[0].StepID)
+	sameReplay, err := r.SpawnBatchWithReceipts(ctx, scope, []SpawnRequest{{
+		StepID: "shared_name", Key: "shared_name", Name: "shared_name", Query: "same step aliases",
+		ExplicitPlan: true, ExpectedPlanRevision: rev0,
+	}})
+	require.NoError(t, err)
+	require.True(t, sameReplay[0].Reused)
 	_, err = r.SpawnBatchWithReceipts(ctx, scope, []SpawnRequest{
 		{StepID: "batch_one", Key: "batch_one_key", Name: "batch_first", Query: "a", ExplicitPlan: true, ExpectedPlanRevision: rev0},
 		{StepID: "batch_two", Key: "batch_two_key", Name: "batch_one", Query: "b", ExplicitPlan: true, ExpectedPlanRevision: rev0},
@@ -57,7 +84,7 @@ func TestT0451ExplicitStepIDRejectsCurrentAndHistoricalAliasCollisions(t *testin
 	require.ErrorIs(t, err, ErrConflict, "a sibling name must not alias another explicit step id in the same batch")
 
 	replay, err := r.SpawnBatchWithReceipts(ctx, scope, []SpawnRequest{{
-		StepID: "alpha", Key: "key:research", Name: "research", Query: "research v1",
+		StepID: "alpha", Key: "research_key", Name: "research", Query: "research v1",
 		ExplicitPlan: true, ExpectedPlanRevision: rev0,
 	}})
 	require.NoError(t, err)
@@ -71,7 +98,7 @@ func TestT0451ExplicitStepIDRejectsCurrentAndHistoricalAliasCollisions(t *testin
 	rev1 := planRevisionPointer(1)
 	for _, tc := range []struct{ name, ref string }{
 		{"old id after revision", "alpha"},
-		{"old key after revision", "key:research"},
+		{"old key after revision", "research_key"},
 		{"old name after revision", "research"},
 		{"old member after revision", memberID},
 		{"old run after revision", oldRun},

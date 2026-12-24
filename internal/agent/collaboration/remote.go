@@ -412,7 +412,12 @@ func (r *Runtime) cancelRemote(ctx context.Context, w Work) {
 			return ErrConflict
 		}
 		v := current(m)
-		if v == nil || v.ID != w.Run.ID || !v.CancelRequested || v.RemoteCancel != "" {
+		if v == nil || v.ID != w.Run.ID {
+			// The revision may already have reopened this member. Record the
+			// cancel outcome on the exact displaced attempt for accounting.
+			v = findRun(m, w.Run.ID)
+		}
+		if v == nil || !v.CancelRequested || v.RemoteCancel != "" {
 			return ErrConflict
 		}
 		v.RemoteCancel = outcome

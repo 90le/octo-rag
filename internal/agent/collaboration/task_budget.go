@@ -92,12 +92,7 @@ func ReserveExternal(ctx context.Context, key string, count int) (int, func(), e
 		if err := g.reserveTasks(count); err != nil {
 			return err
 		}
-		available := r.groupLimit(g) - g.externalSlots()
-		for _, m := range g.Members {
-			if v := current(m); v != nil && (v.State == "running" || v.DrainingOwner != "") {
-				available--
-			}
-		}
+		available := r.groupLimit(g) - g.externalSlots() - g.activeMemberSlots()
 		if available <= 0 {
 			return ErrConcurrencyBusy
 		}
