@@ -12,8 +12,11 @@
       <p>{{ t(composer ? 'agentTeam.thisTurn' : 'agentTeam.defaults') }}</p>
       <p v-if="editMembers">{{ t('agentTeam.guidance.division') }}</p>
       <CollaborationLimits v-model:mode="draft.mode" v-model:max-concurrency="draft.max_concurrency"
-        v-model:timeout-seconds="draft.timeout_seconds" :max-concurrency-limit="limits.maxConcurrency"
-        :max-seconds-limit="limits.maxSeconds" />
+        v-model:timeout-seconds="draft.timeout_seconds" v-model:model-call-limit="draft.model_call_limit"
+        v-model:token-limit="draft.token_limit" v-model:cost-limit-micros="draft.cost_limit_micros"
+        v-model:cost-currency="draft.cost_currency" :show-quotas="editMembers && !composer"
+        :max-concurrency-limit="limits.maxConcurrency" :max-seconds-limit="limits.maxSeconds" />
+      <EffectivePolicySummary v-if="effectivePolicy" :view="effectivePolicy" />
       <template v-if="editMembers && (draft.mode !== 'off' || problem)">
         <TeamTemplatePicker :key="scope + ':' + leadAgentId" :local="templates" :lead="leadAgentId"
           :draft="draft" :policy="policy" :resources="resources" :busy="loading || loadFailed || !!problem"
@@ -68,11 +71,13 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { MessagePlugin } from 'tdesign-vue-next'
 import type { CollaborationConfig } from '@/api/chat/collaboration'
+import type { CollaborationPolicyView } from '@/api/chat/collaboration'
 import {
   MAX_TEAM_MEMBERS, nextMemberName, teamChange, teamDraft, teamError, teamLimits, type TeamResources,
 } from '@/utils/agentTeam'
 import { changeTeamTemplate, readTeamTemplates, type TeamTemplate } from '@/utils/teamTemplates'
 import CollaborationLimits from '@/components/CollaborationLimits.vue'
+import EffectivePolicySummary from '@/components/collaboration/EffectivePolicySummary.vue'
 import TeamMemberFields from './TeamMemberFields.vue'
 import TeamTemplatePicker from './TeamTemplatePicker.vue'
 
@@ -81,6 +86,7 @@ const props = defineProps<{
   leadAgentId?: string
   modelValue?: CollaborationConfig
   policy?: CollaborationConfig
+  effectivePolicy?: CollaborationPolicyView | null
   composer?: boolean
   disabled?: boolean
   editMembers: boolean
@@ -157,7 +163,13 @@ function reuse() {
 
 function applyTemplate(config: CollaborationConfig) {
   if (!visible.value || props.disabled || !props.editMembers) return
-  draft.value = teamDraft(config)
+  const quotas = {
+    model_call_limit: draft.value.model_call_limit,
+    token_limit: draft.value.token_limit,
+    cost_limit_micros: draft.value.cost_limit_micros,
+    cost_currency: draft.value.cost_currency,
+  }
+  draft.value = { ...teamDraft(config, props.policy), ...quotas }
   selectedMember.value = 0
   revision.value++
 }

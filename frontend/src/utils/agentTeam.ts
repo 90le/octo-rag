@@ -1,7 +1,8 @@
 import type { CustomAgent } from '@/api/agent'
 import type { CollaborationConfig, CollaborationMember, CollaborationPricing } from '@/api/chat/collaboration'
 import type { ModelConfig } from '@/api/model'
-import { defaultCollaborationSeconds, maxSubtaskSeconds, validCollaborationLimits } from '../components/collaborationLimits'
+import { maxSubtaskSeconds, validCollaborationLimits } from '../components/collaborationLimits'
+import { policyExplicitFields } from './collaborationPolicy'
 
 export const MAX_TEAM_MEMBERS = 16
 export const teamModes = ['auto', 'required', 'off'] as const
@@ -110,9 +111,10 @@ export function matchesTeamSend(team: TeamSend, auth: TeamIdentity, agentId: str
 }
 
 export function teamLimits(policy?: CollaborationConfig) {
+  const timeout = policy?.timeout_seconds
   return {
     maxConcurrency: policy?.max_concurrency || 4,
-    maxSeconds: Math.min(policy?.timeout_seconds || maxSubtaskSeconds, maxSubtaskSeconds),
+    maxSeconds: timeout == null || timeout === 0 ? maxSubtaskSeconds : Math.min(timeout, maxSubtaskSeconds),
   }
 }
 
@@ -122,6 +124,12 @@ export function copyTeam(config: CollaborationConfig): CollaborationConfig {
   const team: CollaborationConfig = { mode: config.mode || 'auto' }
   if (config.max_concurrency != null) team.max_concurrency = config.max_concurrency
   if (config.timeout_seconds != null) team.timeout_seconds = config.timeout_seconds
+  if (config.model_call_limit != null) team.model_call_limit = config.model_call_limit
+  if (config.token_limit != null) team.token_limit = config.token_limit
+  if (config.cost_limit_micros != null) team.cost_limit_micros = config.cost_limit_micros
+  if (config.cost_currency) team.cost_currency = config.cost_currency
+  if (config.policy_version != null) team.policy_version = config.policy_version
+  if (config.policy_explicit != null) team.policy_explicit = [...config.policy_explicit]
   if (config.members != null) {
     team.members = config.members.map(m => {
       const member: CollaborationMember = { name: m.name }
@@ -141,11 +149,21 @@ export function copyTeam(config: CollaborationConfig): CollaborationConfig {
 }
 
 export function teamDraft(config?: CollaborationConfig, policy?: CollaborationConfig) {
-  const seed = copyTeam(config ?? policy ?? { mode: 'auto' })
+  const seed = copyTeam(config ?? policy ?? {
+    mode: 'auto', max_concurrency: 4, timeout_seconds: 0,
+    model_call_limit: 0, token_limit: 0, cost_limit_micros: 0, cost_currency: 'CNY',
+    policy_version: 1,
+  })
   return {
     mode: seed.mode,
-    max_concurrency: seed.max_concurrency || policy?.max_concurrency || 3,
-    timeout_seconds: seed.timeout_seconds || policy?.timeout_seconds || defaultCollaborationSeconds,
+    max_concurrency: seed.max_concurrency ?? policy?.max_concurrency ?? 4,
+    timeout_seconds: seed.timeout_seconds ?? policy?.timeout_seconds ?? 0,
+    model_call_limit: seed.model_call_limit ?? 0,
+    token_limit: seed.token_limit ?? 0,
+    cost_limit_micros: seed.cost_limit_micros ?? 0,
+    cost_currency: (seed.cost_currency || 'CNY') as 'CNY' | 'USD',
+    policy_version: seed.policy_version ?? 1,
+    policy_explicit: [...(seed.policy_explicit ?? [])],
     members: seed.members ?? copyTeam(policy ?? { mode: 'auto' }).members ?? [],
   }
 }
@@ -153,6 +171,9 @@ export function teamDraft(config?: CollaborationConfig, policy?: CollaborationCo
 export function teamChange(draft: CollaborationConfig, composer: boolean, editMembers: boolean, policy?: CollaborationConfig) {
   if (composer && draft.mode === 'off') return { mode: draft.mode }
   const result = copyTeam(draft)
+  result.policy_version = 1
+  if (!result.cost_limit_micros) delete result.cost_currency
+  result.policy_explicit = policyExplicitFields(result)
   // Leave an inherited team on the agent. A resumed task must resolve its
   // current policy instead of replaying a stale copy as an explicit override.
   if (!editMembers || (composer && JSON.stringify(result.members ?? [])
@@ -184,6 +205,11 @@ export function teamError(config: CollaborationConfig, resources?: TeamResources
   const { max_concurrency, timeout_seconds, members } = config
   if (!validCollaborationLimits(max_concurrency ?? 1, timeout_seconds ?? 10,
     limits.maxConcurrency, limits.maxSeconds)) return 'limitsError'
+  const quota = (value: number | undefined) => value == null || (Number.isInteger(value) && value >= 0)
+  if (!quota(config.model_call_limit) || !quota(config.token_limit) || !quota(config.cost_limit_micros)
+    || ((config.cost_limit_micros ?? 0) > 0 && config.cost_currency !== 'CNY' && config.cost_currency !== 'USD')) {
+    return 'quotaError'
+  }
   if (members == null) return
   if (!Array.isArray(members) || members.length > MAX_TEAM_MEMBERS) return 'memberLimit'
   const names = new Set<string>()

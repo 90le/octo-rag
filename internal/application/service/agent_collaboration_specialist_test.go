@@ -36,7 +36,16 @@ func TestCollaborationEmptyKBRoleReuse(t *testing.T) {
 	req.Session.ID = "lead"
 	policy, err = resolveTurnCollaboration(ctx, req)
 	require.NoError(t, err)
-	require.Equal(t, a.Config.Collaboration, policy)
+	require.Equal(t, types.CollaborationModeRequired, a.Config.Collaboration.Mode)
+	require.Zero(t, a.Config.Collaboration.TimeoutSeconds, "resolution must not rewrite the stored legacy policy")
+	require.Zero(t, a.Config.Collaboration.MaxConcurrency)
+	require.Equal(t, []types.CollaborationMember{{Name: "editor"}}, a.Config.Collaboration.Members)
+	require.Equal(t, types.CollaborationModeRequired, policy.Mode)
+	require.Equal(t, 3, policy.MaxConcurrency, "legacy Web groups retain the effective three-child default")
+	require.Equal(t, types.CollaborationLegacyTimeoutSeconds, policy.TimeoutSeconds)
+	require.Equal(t, a.Config.Collaboration.Members, policy.Members)
+	require.Equal(t, types.PolicySourceLegacyAuto, policy.PolicySources[types.CollaborationFieldTimeoutSeconds])
+	require.Equal(t, types.PolicySourceLegacyAuto, policy.PolicySources[types.CollaborationFieldMaxConcurrency])
 	lead := context.WithValue(ctx, childSourceKey{}, childSource{Agent: a, ModelID: "chat"})
 	lead = types.WithCollaborationQuery(lead, "format this answer")
 	require.NoError(t, s.attach(lead, &agent.AgentEngine{}, tools.NewToolRegistry(),

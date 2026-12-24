@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/middleware"
@@ -28,7 +29,7 @@ func (r *agentAvatarRepository) GetAgentByID(context.Context, string, uint64) (*
 	return r.agent, r.err
 }
 
-func (r *agentAvatarRepository) UpdateAgent(_ context.Context, a *types.CustomAgent) error {
+func (r *agentAvatarRepository) UpdateAgent(_ context.Context, a *types.CustomAgent, _ time.Time) error {
 	r.writes++
 	r.agent = a
 	return r.err

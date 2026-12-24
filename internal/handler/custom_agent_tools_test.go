@@ -36,7 +36,7 @@ func (s *savingAgentService) CreateAgent(_ context.Context, agent *types.CustomA
 }
 
 func (s *savingAgentService) UpdateAgent(
-	_ context.Context, agent *types.CustomAgent, _ *string,
+	_ context.Context, agent *types.CustomAgent, _ *string, _ string,
 ) (*types.CustomAgent, error) {
 	s.saved = agent
 	return agent, nil
