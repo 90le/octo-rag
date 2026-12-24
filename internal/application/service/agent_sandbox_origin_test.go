@@ -99,9 +99,11 @@ func TestIMHistoryWebAgentContinuesWithStoredAttachment(t *testing.T) {
 		ID: "m1", RequestID: "old", SessionID: "s-1", Role: "user", Content: "previous question", IsCompleted: true,
 		Attachments: types.MessageAttachments{{ID: "doc-1", FileName: "report.pdf"}},
 	}).Error)
-	require.NoError(t, db.Create(&types.Message{
+	previous := &types.Message{
 		ID: "m2", RequestID: "old", SessionID: "s-1", Role: "assistant", Content: "previous answer", IsCompleted: true,
-	}).Error)
+	}
+	sealHistoryProof(previous)
+	require.NoError(t, db.Create(previous).Error)
 	cfg := &config.Config{}
 	model := &imHistoryModel{}
 	host := &capableManager{typ: sandbox.SandboxTypeHost, shell: &stubShellExecutor{}, files: stubSessionFileStore{}}

@@ -553,11 +553,13 @@ func TestUnprovableOrTamperedHistoricalProofFailsClosed(t *testing.T) {
 	t.Run("legacy answer without proof", func(t *testing.T) {
 		ctx, h, _ := historyEvidenceFixture()
 		rows := storedTurns(2)
+		rows[2].Content = "legacy question whose derived answer has no proof"
 		rows[3].Content = "legacy round two derived answer"
 		rows[3].ExecutionContext.ResultSourceProof = nil
 		h.MessageRepository = &historyRepo{rows: rows}
 		loaded, _, err := LoadAgentHistory(ctx, h, "session", 10000, true)
 		require.NoError(t, err)
+		require.NotContains(t, contents(loaded), "legacy question whose derived answer has no proof")
 		require.NotContains(t, contents(loaded), "legacy round two derived answer")
 	})
 	t.Run("tampered persisted sources", func(t *testing.T) {
