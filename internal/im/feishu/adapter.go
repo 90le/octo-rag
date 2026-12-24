@@ -644,6 +644,8 @@ func (a *Adapter) sendWithFallback(
 		replyURL := a.api("/open-apis/im/v1/messages/%s/reply", incoming.MessageID)
 		code, msg, err := a.postFeishuMessage(ctx, accessToken, replyURL, replyPayload)
 		switch {
+		case im.IsPlatformWriteBlocked(err):
+			return err
 		case err != nil:
 			// Network/transport error — try the fallback since send-message is
 			// a different endpoint that might succeed.
@@ -691,6 +693,9 @@ func (a *Adapter) postFeishuMessage(ctx context.Context, accessToken, url string
 	req.Header.Set("Content-Type", "application/json; charset=utf-8")
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return 0, "", err
+	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return 0, "", fmt.Errorf("send request: %w", err)
@@ -1034,6 +1039,9 @@ func (a *Adapter) cardkitCreate(ctx context.Context, accessToken, cardJSON strin
 	req.Header.Set("Content-Type", "application/json; charset=utf-8")
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return "", err
+	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return "", err
@@ -1112,6 +1120,9 @@ func (a *Adapter) cardkitUpdateElement(ctx context.Context, accessToken, cardID,
 	req.Header.Set("Content-Type", "application/json; charset=utf-8")
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return err
+	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return err
@@ -1248,6 +1259,9 @@ func (a *Adapter) imageKeyForURL(ctx context.Context, accessToken, rawURL string
 // returning the resulting image_key.
 // POST /open-apis/im/v1/images  (multipart: image_type=message, image=<binary>)
 func (a *Adapter) uploadImageFromURL(ctx context.Context, accessToken, rawURL string) (string, error) {
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return "", err
+	}
 	if err := utils.ValidateURLForSSRF(rawURL); err != nil {
 		return "", fmt.Errorf("ssrf validation: %w", err)
 	}
@@ -1300,6 +1314,9 @@ func (a *Adapter) uploadImageFromURL(ctx context.Context, accessToken, rawURL st
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return "", err
+	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("upload image: %w", err)
@@ -1350,6 +1367,9 @@ func (a *Adapter) cardkitSetStreaming(
 	req.Header.Set("Content-Type", "application/json; charset=utf-8")
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return err
+	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return err
@@ -1372,6 +1392,9 @@ func (a *Adapter) cardkitSetStreaming(
 // getTenantAccessToken retrieves the Feishu tenant access token with caching.
 // Feishu tokens expire in 2 hours; we cache with a safety margin.
 func (a *Adapter) getTenantAccessToken(ctx context.Context) (string, error) {
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return "", err
+	}
 	a.tokenMu.Lock()
 	defer a.tokenMu.Unlock()
 
@@ -1392,6 +1415,9 @@ func (a *Adapter) getTenantAccessToken(ctx context.Context) (string, error) {
 	}
 	req.Header.Set("Content-Type", "application/json; charset=utf-8")
 
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return "", err
+	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("request token: %w", err)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"strings"
 	"testing"
@@ -22,12 +23,32 @@ import (
 
 type historyEvidenceDocuments struct {
 	interfaces.KnowledgeService
-	doc *types.Knowledge
-	err error
+	doc  *types.Knowledge
+	err  error
+	tags map[string][]*types.KnowledgeTag
 }
 
 func (d *historyEvidenceDocuments) GetKnowledgeBatchWithSharedAccess(context.Context, uint64, []string) ([]*types.Knowledge, error) {
 	return []*types.Knowledge{d.doc}, d.err
+}
+
+func (d *historyEvidenceDocuments) GetKnowledgeBatch(_ context.Context, tenant uint64, ids []string) ([]*types.Knowledge, error) {
+	if d.err != nil {
+		return nil, d.err
+	}
+	if d.doc == nil || d.doc.TenantID != tenant {
+		return nil, nil
+	}
+	for _, id := range ids {
+		if id == d.doc.ID {
+			return []*types.Knowledge{d.doc}, nil
+		}
+	}
+	return nil, nil
+}
+
+func (d *historyEvidenceDocuments) GetKnowledgeTags(context.Context, []string) (map[string][]*types.KnowledgeTag, error) {
+	return d.tags, d.err
 }
 
 type historyEvidenceChunks struct {
@@ -108,6 +129,41 @@ func TestProjectedIMDocumentPagesRequireCurrentVersion(t *testing.T) {
 	require.False(t, h.currentPages(ctx, proofs))
 }
 
+func TestDocumentOnlyPagesRequireCurrentTagScope(t *testing.T) {
+	ctx, h, _ := historyEvidenceFixture()
+	docs := h.documents.(*historyEvidenceDocuments)
+	doc := docs.doc
+	doc.FileType = "pdf"
+	doc.FileName = "deck.pdf"
+	doc.FilePath = "resource://AbCdEfGhIjKlMnOpQrStUv"
+	digest := strings.Repeat("a", 64)
+	doc.FileHash = digest
+	ctx = types.WithIMOriginals(types.WithIMKnowledgeScope(ctx, []string{"kb"}), "release")
+	ctx = types.WithIMOriginalCheck(ctx, func(_ context.Context, kb, id, resource string) (string, error) {
+		if kb != doc.KnowledgeBaseID || id != doc.ID || resource != doc.FilePath {
+			return "", errors.New("wrong original target")
+		}
+		return digest, nil
+	})
+	docs.tags = map[string][]*types.KnowledgeTag{
+		doc.ID: {{ID: "tag-current"}},
+	}
+	h.targets = types.SearchTargets{{
+		Type: types.SearchTargetTypeKnowledgeBase, TenantID: 7, KnowledgeBaseID: doc.KnowledgeBaseID,
+		TagIDs: []string{"tag-current"},
+	}}
+	proofs := []tools.ResultPageProof{{
+		ID: tools.DocumentResultSourceID(doc.ID), KnowledgeID: doc.ID, KnowledgeBaseID: doc.KnowledgeBaseID,
+		DocumentVersion: types.KnowledgeDistributionFingerprint(doc), DocumentDigest: digest, DocumentPages: "1",
+	}}
+	require.True(t, h.currentPages(ctx, proofs))
+
+	docs.tags = map[string][]*types.KnowledgeTag{
+		doc.ID: {{ID: "tag-other"}},
+	}
+	require.False(t, h.currentPages(ctx, proofs), "a document outside the current tag scope must not reuse paged evidence")
+}
+
 type (
 	resultTestChat    = chat.Chat
 	pageDocumentModel struct {
@@ -165,6 +221,97 @@ func TestIMProjectedDocumentContinuesThroughReadFile(t *testing.T) {
 	e := agent.NewAgentEngine(&types.AgentConfig{MaxIterations: 4, MaxContextTokens: 64000, MaxCompletionTokens: 2048}, model, reg, event.NewEventBus(), nil, nil, "s", "")
 	e.EnableResultPages(ctx, "s", "msg", h.currentPages)
 	state, err := e.Execute(ctx, "s", "msg", "查阅资料", nil)
+	require.NoError(t, err)
+	require.True(t, state.IsComplete)
+	require.Equal(t, 3, model.calls)
+}
+
+type pdfPageDocumentModel struct {
+	resultTestChat
+	t     *testing.T
+	calls int
+}
+
+func (m *pdfPageDocumentModel) GetModelID() string   { return "synthetic-pdf" }
+func (m *pdfPageDocumentModel) GetModelName() string { return "synthetic-pdf" }
+func (m *pdfPageDocumentModel) ChatStream(
+	_ context.Context, msgs []chat.Message, _ *chat.ChatOptions,
+) (<-chan types.StreamResponse, error) {
+	m.calls++
+	out := types.StreamResponse{ResponseType: types.ResponseTypeAnswer, Done: true, FinishReason: "tool_calls"}
+	name, args := tools.ToolReadDocument, `{"id":"doc","pdf_pages":[15,16]}`
+	if m.calls > 1 {
+		msg := msgs[len(msgs)-1]
+		require.Equal(m.t, "tool", msg.Role)
+		require.NotContains(m.t, msg.Content, "Large result omitted")
+		require.NotContains(m.t, msg.Content, "PRIVATE")
+		if m.calls == 2 {
+			require.Contains(m.t, msg.Content, "AAAA")
+			key := regexp.MustCompile("result://[a-z0-9-]+").FindString(msg.Content)
+			require.NotEmpty(m.t, key)
+			name = tools.ToolReadFile
+			args = fmt.Sprintf(`{"path":%q,"line_offset":4500}`, key)
+		} else {
+			require.Contains(m.t, msg.Content, "BBBB")
+			require.Contains(m.t, msg.Content, "PAGE2")
+			out.FinishReason = "stop"
+			out.Content = "done"
+		}
+	}
+	if m.calls <= 2 {
+		out.ToolCalls = []types.LLMToolCall{{
+			ID: fmt.Sprint(m.calls), Type: "function",
+			Function: types.FunctionCall{Name: name, Arguments: args},
+		}}
+	}
+	ch := make(chan types.StreamResponse, 1)
+	ch <- out
+	close(ch)
+	return ch, nil
+}
+
+func TestIMPhysicalPDFLargeResultContinuesThroughReadFile(t *testing.T) {
+	ctx, h, _ := historyEvidenceFixture()
+	ctx = types.WithPrincipalAuthSource(
+		types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalIMUser, ID: "owner"}), types.AuthSourceIM,
+	)
+	doc := h.documents.(*historyEvidenceDocuments).doc
+	doc.EnableStatus = "enabled"
+	doc.FileType = "pdf"
+	doc.FileName = "deck.pdf"
+	doc.FilePath = "resource://AbCdEfGhIjKlMnOpQrStUv"
+	digest := sha256.Sum256([]byte(doc.ID))
+	originalDigest := fmt.Sprintf("%x", digest[:])
+	doc.FileHash = originalDigest
+	reader := &pdfEvidenceOriginalReader{digest: originalDigest}
+	ctx = types.WithIMOriginals(types.WithIMKnowledgeScope(ctx, []string{"kb"}), "release")
+	ctx = types.WithKnowledgeOriginals(ctx, reader)
+	ctx = types.WithIMOriginalCheck(ctx, func(_ context.Context, kb, id, resource string) (string, error) {
+		if kb != doc.KnowledgeBaseID || id != doc.ID || resource != doc.FilePath {
+			return "", errors.New("wrong original target")
+		}
+		return originalDigest, nil
+	})
+	page1 := strings.Repeat("A", 4095)
+	page2 := strings.Repeat("B", 4090) + "PAGE2"
+	ctx = types.WithPDFRenderer(ctx, func(_ context.Context, _ io.Reader, _ types.KnowledgeOriginalRef, _ []int) ([]types.PDFPage, error) {
+		return []types.PDFPage{
+			{Number: 15, Text: page1, Method: "render"},
+			{Number: 16, Text: page2, Method: "render"},
+		}, nil
+	})
+
+	docs := pageEvidenceDocs{h.documents.(*historyEvidenceDocuments)}
+	reg := tools.NewToolRegistry()
+	reg.RegisterTool(tools.NewReadDocumentTool(docs, nil, h.targets).ForOriginals(ctx))
+	reg.RegisterTool(tools.NewReadFileTool(nil))
+	model := &pdfPageDocumentModel{t: t}
+	e := agent.NewAgentEngine(
+		&types.AgentConfig{MaxIterations: 4, MaxContextTokens: 64000, MaxCompletionTokens: 2048},
+		model, reg, event.NewEventBus(), nil, nil, "s", "",
+	)
+	e.EnableResultPages(ctx, "s", "msg", h.currentPages)
+	state, err := e.Execute(ctx, "s", "msg", "读取 PDF 两页", nil)
 	require.NoError(t, err)
 	require.True(t, state.IsComplete)
 	require.Equal(t, 3, model.calls)

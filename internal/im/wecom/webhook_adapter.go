@@ -293,6 +293,9 @@ func (a *WebhookAdapter) ParseCallback(c *gin.Context) (*im.IncomingMessage, err
 // For group chats, it tries the appchat API first to reply in the group,
 // then falls back to sending a direct message to the user.
 func (a *WebhookAdapter) SendReply(ctx context.Context, incoming *im.IncomingMessage, reply *im.ReplyMessage) error {
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return err
+	}
 	accessToken, err := a.getAccessToken(ctx)
 	if err != nil {
 		return fmt.Errorf("get access token: %w", err)
@@ -311,6 +314,9 @@ func (a *WebhookAdapter) SendReply(ctx context.Context, incoming *im.IncomingMes
 			err := a.sendToAppChat(ctx, accessToken, incoming.ChatID, &part)
 			if err == nil {
 				continue
+			}
+			if im.IsPlatformWriteBlocked(err) {
+				return err
 			}
 			logger.Debugf(ctx, "[WeCom] appchat/send failed for chat=%s, falling back to touser: %v",
 				incoming.ChatID, err)
@@ -370,6 +376,9 @@ func (a *WebhookAdapter) sendToAppChat(ctx context.Context, accessToken, chatID 
 	}
 	req.Header.Set("Content-Type", "application/json")
 
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return err
+	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("send appchat message: %w", err)
@@ -414,6 +423,9 @@ func (a *WebhookAdapter) sendToUser(ctx context.Context, accessToken, userID str
 	}
 	req.Header.Set("Content-Type", "application/json")
 
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return err
+	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("send message: %w", err)
@@ -437,6 +449,9 @@ func (a *WebhookAdapter) sendToUser(ctx context.Context, accessToken, userID str
 // getAccessToken retrieves the WeCom access token with caching.
 // WeCom tokens expire in 7200 seconds (2 hours); we cache with a safety margin.
 func (a *WebhookAdapter) getAccessToken(ctx context.Context) (string, error) {
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return "", err
+	}
 	a.tokenMu.Lock()
 	defer a.tokenMu.Unlock()
 
@@ -452,6 +467,9 @@ func (a *WebhookAdapter) getAccessToken(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("create request: %w", err)
 	}
 
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return "", err
+	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("request access token: %w", err)

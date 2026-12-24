@@ -224,6 +224,9 @@ func (c *LongConnClient) Stop() {
 // SendReply sends a text reply through the WebSocket connection.
 // This is used by the IM service to reply to messages in long connection mode.
 func (c *LongConnClient) SendReply(ctx context.Context, incoming *im.IncomingMessage, reply *im.ReplyMessage) error {
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return err
+	}
 	var reqID string
 	if incoming.Extra != nil {
 		reqID = incoming.Extra["req_id"]
@@ -261,6 +264,9 @@ func (c *LongConnClient) SendReply(ctx context.Context, incoming *im.IncomingMes
 // StartStream begins a streaming reply session.
 // Returns a stream ID that must be used in subsequent chunk/end calls.
 func (c *LongConnClient) StartStream(ctx context.Context, incoming *im.IncomingMessage) (string, error) {
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return "", err
+	}
 	if incoming.Extra == nil || incoming.Extra["req_id"] == "" {
 		return "", fmt.Errorf("missing req_id in incoming message extra")
 	}
@@ -282,6 +288,9 @@ func (c *LongConnClient) UpdateStreamContent(ctx context.Context, incoming *im.I
 	if fullContent == "" {
 		return nil
 	}
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return err
+	}
 
 	c.streamBufsMu.Lock()
 	buf, ok := c.streamBufs[streamID]
@@ -293,7 +302,7 @@ func (c *LongConnClient) UpdateStreamContent(ctx context.Context, incoming *im.I
 	buf.WriteString(fullContent)
 	c.streamBufsMu.Unlock()
 
-	return c.sendStreamFrame(incoming, streamID, fullContent, false)
+	return c.sendStreamFrame(ctx, incoming, streamID, fullContent, false)
 }
 
 // FinalizeStream replaces the display with answer-only content before the stream ends.
@@ -318,9 +327,12 @@ func (c *LongConnClient) EndStream(ctx context.Context, incoming *im.IncomingMes
 	}
 	c.streamBufsMu.Unlock()
 
-	err := c.sendStreamFrame(incoming, streamID, fullContent, true)
+	err := c.sendStreamFrame(ctx, incoming, streamID, fullContent, true)
 	if err == nil {
 		return nil
+	}
+	if im.IsPlatformWriteBlocked(err) {
+		return err
 	}
 
 	// Retry up to 3 times with short delays to ride out a reconnection window.
@@ -330,14 +342,16 @@ func (c *LongConnClient) EndStream(ctx context.Context, incoming *im.IncomingMes
 			return ctx.Err()
 		case <-time.After(500 * time.Millisecond):
 		}
-		if retryErr := c.sendStreamFrame(incoming, streamID, fullContent, true); retryErr == nil {
+		if retryErr := c.sendStreamFrame(ctx, incoming, streamID, fullContent, true); retryErr == nil {
 			return nil
+		} else if im.IsPlatformWriteBlocked(retryErr) {
+			return retryErr
 		}
 	}
 	return err
 }
 
-func (c *LongConnClient) sendStreamFrame(incoming *im.IncomingMessage, streamID, content string, finish bool) error {
+func (c *LongConnClient) sendStreamFrame(ctx context.Context, incoming *im.IncomingMessage, streamID, content string, finish bool) error {
 	var reqID string
 	if incoming.Extra != nil {
 		reqID = incoming.Extra["req_id"]
@@ -362,6 +376,9 @@ func (c *LongConnClient) sendStreamFrame(incoming *im.IncomingMessage, streamID,
 		Body:    bodyBytes,
 	}
 
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return err
+	}
 	return c.writeJSON(frame)
 }
 

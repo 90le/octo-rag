@@ -15,6 +15,7 @@ func TestAgentCompletionIncludesOnlyCitedKnowledgeReferences(t *testing.T) {
 	registry := modelcontext.NewRegistry(true)
 	registry.RegisterChunk(modelcontext.ChunkReference{
 		ChunkID: "cited-chunk", KnowledgeID: "doc", KnowledgeBaseID: "kb", DocumentTitle: "Product guide",
+		Content: "verified body", ContentRevision: 5,
 	})
 	registry.RegisterChunk(modelcontext.ChunkReference{
 		ChunkID: "uncited-chunk", KnowledgeID: "unrelated", KnowledgeBaseID: "kb", DocumentTitle: "Other guide",
@@ -35,4 +36,6 @@ func TestAgentCompletionIncludesOnlyCitedKnowledgeReferences(t *testing.T) {
 	require.Equal(t, "cited-chunk", ref.ID)
 	require.Equal(t, "doc", ref.KnowledgeID)
 	require.Equal(t, "kb", ref.KnowledgeBaseID)
+	require.Equal(t, "verified body", ref.Content)
+	require.Equal(t, 5, ref.ContentRevision)
 }

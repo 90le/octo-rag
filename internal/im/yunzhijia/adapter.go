@@ -309,6 +309,9 @@ func cleanAtMention(content, robotName string) (string, bool) {
 
 // SendReply sends a reply to Yunzhijia via the configured sendMsgUrl.
 func (a *Adapter) SendReply(ctx context.Context, incoming *im.IncomingMessage, reply *im.ReplyMessage) error {
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return err
+	}
 	if a.sendMsgURL == "" {
 		return fmt.Errorf("yunzhijia send_msg_url is not configured")
 	}
@@ -367,6 +370,9 @@ func (a *Adapter) SendReply(ctx context.Context, incoming *im.IncomingMessage, r
 	}
 	req.Header.Set("Content-Type", "application/json")
 
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return err
+	}
 	resp, err := a.httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("send reply: %w", err)
@@ -591,6 +597,9 @@ func validateFileID(fileID string) error {
 }
 
 func (a *Adapter) getAppAccessToken(ctx context.Context) (string, error) {
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return "", err
+	}
 	if a.appID == "" || a.appSecret == "" {
 		return "", fmt.Errorf("yunzhijia app_id and app_secret are required to download files")
 	}
@@ -619,6 +628,9 @@ func (a *Adapter) getAppAccessToken(ctx context.Context) (string, error) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return "", err
+	}
 	resp, err := a.httpClient.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("request yunzhijia app access token: %w", err)

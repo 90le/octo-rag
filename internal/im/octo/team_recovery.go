@@ -50,6 +50,9 @@ func (a *Adapter) PinTeamCheckpoint(ctx context.Context, msg *im.IncomingMessage
 			stored.Extra[teamEpochKey] != "" || !permitsReply(row.Authority, scope) {
 			return im.ErrScopeDenied
 		}
+		if existing := stored.Extra[turnAssistantKey]; existing != "" && existing != assistantID {
+			return im.ErrScopeDenied
+		}
 		if id := stored.Extra[teamRecoveryKey]; id != "" {
 			if id == assistantID {
 				return nil

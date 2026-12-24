@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	appservice "github.com/Tencent/WeKnora/internal/application/service"
+	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/google/uuid"
@@ -257,6 +258,9 @@ func (s *Service) deliverExternalFiles(ctx context.Context, msg *types.Message, 
 			continue
 		}
 		check := func(c context.Context) error {
+			if event.CheckCompletionEvidence(c) != nil {
+				return ErrScopeDenied
+			}
 			if _, e := b.recheck(c); e != nil {
 				return e
 			}

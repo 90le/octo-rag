@@ -291,6 +291,44 @@ func relayNeedsReconciliation(db *gorm.DB, t RelayTarget) (bool, error) {
 	if err != nil || n != 0 {
 		return n != 0, err
 	}
-	err = db.Table("octo_relay_claims").Where("tenant_id=? AND target_id=? AND kind IN ('thread','question','answer') AND receipt=''", t.TenantID, t.ID).Count(&n).Error
-	return n != 0, err
+	// An answer claim fences the original message across revisions. Never
+	// remove it or manufacture a receipt, even after cancellation.
+	var claims []struct {
+		Kind, RequestKey, Child string
+		Revision                int64
+	}
+	err = db.Table("octo_relay_claims").Select("kind, request_key, child, revision").
+		Where("tenant_id=? AND target_id=? AND kind IN ('thread','question','answer') AND receipt=''", t.TenantID, t.ID).Scan(&claims).Error
+	if err != nil || len(claims) == 0 {
+		return false, err
+	}
+	pending := make(map[string]int64, len(claims))
+	for _, c := range claims {
+		if c.Kind != "answer" || c.Child != "" || c.Revision < 1 || c.Revision >= t.Revision {
+			return true, nil
+		}
+		pending[c.RequestKey] = c.Revision
+	}
+	// Only a cancelled turn from the exact old revision, past its hard
+	// deadline, can explain an otherwise unresolved answer reservation.
+	var cancelled []struct {
+		ChannelID, ScopeID, UserID, OriginalID string
+		TargetRevision                         int64
+	}
+	err = targetTurns(db, t.TenantID, t.ID).
+		Select("t.channel_id, t.scope_id, t.user_id, t.target_revision, r.original_id").
+		Where("r.state='cancelled' AND r.deadline > 0 AND r.deadline <= ? AND r.receipt_id=''", now.Unix()).
+		Scan(&cancelled).Error
+	if err != nil {
+		return false, err
+	}
+	for _, turn := range cancelled {
+		origin := RelayOrigin{ChannelID: turn.ChannelID, ScopeID: turn.ScopeID, UserID: turn.UserID}
+		// The IM claim store hashes the single-answer key once more.
+		key := relayDigest(singleRelayKey("answer", t.TenantID, origin, turn.OriginalID))
+		if revision, ok := pending[key]; ok && revision == turn.TargetRevision {
+			delete(pending, key)
+		}
+	}
+	return len(pending) != 0, nil
 }

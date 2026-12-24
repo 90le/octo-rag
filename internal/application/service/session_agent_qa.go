@@ -457,6 +457,16 @@ func (s *sessionService) AgentQA(
 		logger.Errorf(ctx, "Failed to create agent engine: %v", err)
 		return err
 	}
+	if recorder, ok := engine.(interface {
+		SetWikiEvidenceRecorder(func(context.Context, []types.WikiReadEvidence))
+	}); ok {
+		recorder.SetWikiEvidenceRecorder(octobusiness.RecordWikiEvidence)
+	}
+	if recorder, ok := engine.(interface {
+		SetDocumentEvidenceRecorder(func(context.Context, []types.DocumentReadEvidence))
+	}); ok {
+		recorder.SetDocumentEvidenceRecorder(octobusiness.RecordDocumentEvidence)
+	}
 
 	// Recall long-term memory for this turn. Like the RAG path this is a
 	// no-model read, and an agent may opt out of it entirely.
@@ -493,6 +503,9 @@ func (s *sessionService) AgentQA(
 	collaborating := false
 	if bound, ok := engine.(interface{ HasCollaboration() bool }); ok {
 		collaborating = bound.HasCollaboration()
+		if collaborating {
+			ctx = withChildSearchScope(ctx, agentConfig.SearchTargets)
+		}
 	}
 	promptSuspend := s.cfg != nil && s.cfg.Agent.PromptSuspend()
 	// Only an admitted receiver may persist IM parent waits. An IM

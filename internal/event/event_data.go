@@ -1,6 +1,7 @@
 package event
 
 import (
+	"context"
 	"encoding/json"
 	"time"
 )
@@ -139,6 +140,11 @@ type AgentQueryData struct {
 
 // AgentCompleteData represents agent completion event data
 type AgentCompleteData struct {
+	// RequiresEvidence survives loss of the process-local callback in memory.
+	// Consumers must fail closed if it is true and the callback is absent.
+	RequiresEvidence bool `json:"-"`
+	// RecheckEvidence verifies the immutable source versions at delivery.
+	RecheckEvidence func(context.Context) error `json:"-"`
 	// A completion snapshot carries steps and usage on every exit. Failure
 	// and cancellation are mutually exclusive and never signal success.
 	Failed    bool `json:"failed,omitempty"`

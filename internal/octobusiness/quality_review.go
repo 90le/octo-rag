@@ -159,7 +159,7 @@ func (entry qualityInbox) row(scope *qualityScope) (qualityRow, bool) {
 		row.Answer = ""
 	}
 	for _, source := range evidence.Sources {
-		if contains(row.libraries, source.Library) && (source.WikiSlug != "" || source.ChunkID != "") &&
+		if contains(row.libraries, source.Library) && (source.WikiSlug != "" || source.ChunkID != "" || source.DocumentID != "") &&
 			len(row.Sources) < 12 {
 			row.Sources = append(row.Sources, source)
 		}
@@ -213,16 +213,25 @@ func (s *Service) listQuality(ctx context.Context, scopeID string) (*qualityPage
 
 func (s *Service) markUnavailableQualitySources(ctx context.Context, tenant uint64, rows []qualityRow) error {
 	seen := map[QualitySource]bool{}
+	sourceKey := func(src QualitySource) QualitySource {
+		return QualitySource{
+			Library: src.Library, WikiSlug: src.WikiSlug, ChunkID: src.ChunkID, DocumentID: src.DocumentID,
+		}
+	}
 	var wikiKeys [][]string
 	var chunkIDs []string
+	var documentIDs []string
 	for _, row := range rows {
 		for _, src := range row.Sources {
-			if seen[src] {
+			key := sourceKey(src)
+			if seen[key] {
 				continue
 			}
-			seen[src] = true
+			seen[key] = true
 			if src.WikiSlug != "" {
 				wikiKeys = append(wikiKeys, []string{src.Library, src.WikiSlug})
+			} else if src.DocumentID != "" {
+				documentIDs = append(documentIDs, src.DocumentID)
 			} else {
 				chunkIDs = append(chunkIDs, src.ChunkID)
 			}
@@ -238,7 +247,22 @@ func (s *Service) markUnavailableQualitySources(ctx context.Context, tenant uint
 			return err
 		}
 		for _, page := range pages {
-			available[QualitySource{Library: page.KnowledgeBaseID, WikiSlug: page.Slug}] = true
+			available[sourceKey(QualitySource{Library: page.KnowledgeBaseID, WikiSlug: page.Slug})] = true
+		}
+	}
+	if len(documentIDs) > 0 {
+		var docs []types.Knowledge
+		err := s.db.WithContext(ctx).Where("tenant_id = ? AND id IN ?", tenant, documentIDs).Find(&docs).Error
+		if err != nil {
+			return err
+		}
+		for i := range docs {
+			doc := &docs[i]
+			if doc.DeletedAt.Valid || doc.EnableStatus != "enabled" || doc.ParseStatus != types.ParseStatusCompleted ||
+				!types.IsCurrentReferenceDocument(doc) || !types.KnowledgeLifecycleAllows(doc, time.Now()) {
+				continue
+			}
+			available[sourceKey(QualitySource{Library: doc.KnowledgeBaseID, DocumentID: doc.ID})] = true
 		}
 	}
 	if len(chunkIDs) > 0 {
@@ -253,13 +277,13 @@ func (s *Service) markUnavailableQualitySources(ctx context.Context, tenant uint
 		}
 		for _, chunk := range chunks {
 			if types.KnowledgeLifecycleAllows(&chunk.Knowledge, time.Now()) {
-				available[QualitySource{Library: chunk.KnowledgeBaseID, ChunkID: chunk.CurrentChunkID}] = true
+				available[sourceKey(QualitySource{Library: chunk.KnowledgeBaseID, ChunkID: chunk.CurrentChunkID})] = true
 			}
 		}
 	}
 	for i := range rows {
 		for _, source := range rows[i].Sources {
-			if !available[source] {
+			if !available[sourceKey(source)] {
 				rows[i].UnavailableSources++
 			}
 		}

@@ -161,3 +161,36 @@ func TestMessageArtifacts_ValueNil(t *testing.T) {
 		t.Fatalf("Value(nil slice) = %q, want []", b)
 	}
 }
+
+func TestReferencesValueScanPreservesContentRevision(t *testing.T) {
+	original := References{{
+		ID: "chunk-1", KnowledgeID: "doc-1", KnowledgeBaseID: "kb-1",
+		Content: "cited body", ContentRevision: 4,
+	}}
+	value, err := original.Value()
+	if err != nil {
+		t.Fatalf("Value() error = %v", err)
+	}
+	raw, ok := value.([]byte)
+	if !ok {
+		t.Fatalf("Value() returned %T, want []byte", value)
+	}
+	if !bytes.Contains(raw, []byte(`"content_revision":4`)) {
+		t.Fatalf("Value() = %s, missing persisted content_revision", raw)
+	}
+	var scanned References
+	if err := scanned.Scan(raw); err != nil {
+		t.Fatalf("Scan() error = %v", err)
+	}
+	if len(scanned) != 1 || scanned[0].ID != "chunk-1" || scanned[0].Content != "cited body" ||
+		scanned[0].ContentRevision != 4 {
+		t.Fatalf("Scan() = %#v, want citation proof preserved", scanned)
+	}
+	wire, err := json.Marshal(original[0])
+	if err != nil {
+		t.Fatalf("json.Marshal(SearchResult) error = %v", err)
+	}
+	if bytes.Contains(wire, []byte(`"content_revision"`)) {
+		t.Fatalf("public SearchResult wire shape leaked content_revision: %s", wire)
+	}
+}

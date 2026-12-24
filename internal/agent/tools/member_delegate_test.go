@@ -96,6 +96,68 @@ func TestMemberDelegateLocalCommandsAndLeases(t *testing.T) {
 	require.Equal(t, []string{`{"timeout_ms":1700}`}, wait.calls)
 }
 
+type directoryProbe struct {
+	*memberProbe
+	cards []ExternalMember
+}
+
+func (p *directoryProbe) ExternalMembers() []ExternalMember { return p.cards }
+
+func TestMemberDelegateExternalDirectoryAndCorrection(t *testing.T) {
+	r, b, ctx := collaborationTools(t)
+	remote := &directoryProbe{memberProbe: &memberProbe{BaseTool: NewBaseTool(ToolConsultProduct, "directory", json.RawMessage(`{"type":"object"}`))}}
+	for i := 0; i < 100; i++ {
+		remote.cards = append(remote.cards, ExternalMember{Ref: fmt.Sprintf("ref-%d", i), Name: fmt.Sprintf("助手%d", i), Responsibility: "查询指标"})
+	}
+	ctx = types.WithExecutionTenant(ctx, 1)
+	ctx = types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalIMUser, ID: "sender"})
+	ctx = types.WithPrincipalAuthSource(ctx, types.AuthSourceIM)
+	ctx = types.WithIMKnowledgeScope(ctx, []string{"scope"})
+	ctx = WithProductConsultation(ctx, "s", remote)
+	ctx = WithToolExecContext(ctx, &ToolExecContext{SessionID: "s", AssistantMessageID: "m", ToolCallID: "call"})
+	r.RegisterMemberDelegation(remote)
+	list := json.RawMessage(`{"action":"list"}`)
+	denied, err := r.ExecuteTool(types.WithExecutionTenant(ctx, 2), ToolDelegateAgent, list)
+	require.NoError(t, err)
+	require.False(t, denied.Success)
+	require.NotContains(t, denied.Output, "ref-")
+	res, err := r.ExecuteTool(ctx, ToolDelegateAgent, list)
+	require.NoError(t, err)
+	require.True(t, res.Success, res.Error)
+	var got struct {
+		External []ExternalMember `json:"external_members"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(res.Output), &got))
+	require.Equal(t, remote.cards, got.External)
+	require.Contains(t, res.Output, `"members":[]`)
+	for _, card := range got.External {
+		for _, bad := range []string{
+			`{"ref":"internal:greet","agent_id":"%s","question":"你好"}`,
+			`{"ref":"internal:%s","question":"你好"}`,
+			`{"ref":"%s","agent_id":"template","question":"你好"}`,
+		} {
+			raw := fmt.Sprintf(`{"action":"assign","assignments":[`+bad+`]}`, card.Ref)
+			rejected, err := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(raw))
+			require.NoError(t, err)
+			require.Equal(t, "wrong_route", rejected.Data["code"])
+			require.Equal(t, "none", rejected.Data["dispatch"])
+			require.Contains(t, rejected.Error, "external_members")
+		}
+	}
+	require.Empty(t, remote.calls)
+	group, err := b.Runtime.Store.Read(ctx, b.Scope)
+	require.NoError(t, err)
+	require.Empty(t, group.Members)
+	for _, card := range got.External {
+		raw := fmt.Sprintf(`{"action":"assign","assignments":[{"ref":"%s","question":"你好","intent":"consult"}]}`, card.Ref)
+		ok, err := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(raw))
+		require.NoError(t, err)
+		require.True(t, ok.Success, ok.Error)
+		require.JSONEq(t, raw, remote.calls[len(remote.calls)-1])
+	}
+	require.Len(t, remote.calls, 100)
+}
+
 func TestMemberDelegateMixedBatchIsolation(t *testing.T) {
 	r, b, ctx := collaborationTools(t)
 	remote := &memberProbe{BaseTool: NewBaseTool(ToolConsultProduct, "external-card", json.RawMessage(`{"type":"object"}`))}
@@ -126,6 +188,7 @@ func TestMemberDelegateMixedBatchIsolation(t *testing.T) {
 		raw string
 		ok  bool
 	}{
+		{`{"assignments":[{"ref":"external-a","question":"one","agent_id":"template"}]}`, false},
 		{`{"assignments":[{"ref":"external-a","question":"one"},{"ref":"internal:b","question":"two"}]}`, false},
 		{`{"assignments":[{"ref":"internal:a","question":"one"},{"ref":"internal:b","question":"two"}]}`, false},
 		{`{"assignments":[{"ref":"a"},{"ref":"b"},{"ref":"c"},{"ref":"d"}]}`, false},

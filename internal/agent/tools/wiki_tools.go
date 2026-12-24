@@ -831,6 +831,40 @@ type wikiReadPageTool struct {
 	mu               sync.Mutex
 }
 
+type wikiEvidenceRecorderTool struct {
+	types.Tool
+	record func(context.Context, []types.WikiReadEvidence) error
+}
+
+func (t *wikiEvidenceRecorderTool) Execute(
+	ctx context.Context, args json.RawMessage,
+) (*types.ToolResult, error) {
+	result, err := t.Tool.Execute(ctx, args)
+	if err != nil || result == nil || !result.Success || t.record == nil {
+		return result, err
+	}
+	evidence, ok := result.Data["read_evidence"].([]types.WikiReadEvidence)
+	if !ok || len(evidence) == 0 {
+		return result, nil
+	}
+	if err := t.record(ctx, evidence); err != nil {
+		return &types.ToolResult{Success: false, Error: "wiki evidence unavailable"}, err
+	}
+	return result, nil
+}
+
+// WithWikiReadEvidenceRecorder binds a server-owned evidence callback to the
+// Wiki read tool. The callback runs only after a successful authorized read
+// and can fail closed if the page version or scope changed before recording.
+func WithWikiReadEvidenceRecorder(
+	tool types.Tool, record func(context.Context, []types.WikiReadEvidence) error,
+) types.Tool {
+	if tool == nil || record == nil {
+		return tool
+	}
+	return &wikiEvidenceRecorderTool{Tool: tool, record: record}
+}
+
 func NewWikiReadPageTool(
 	wikiService interfaces.WikiPageService,
 	knowledgeService interfaces.KnowledgeService,
@@ -1105,8 +1139,14 @@ func (t *wikiReadPageTool) Execute(ctx context.Context, args json.RawMessage) (*
 	budget := OutputBudget(ctx)
 	finalOutput, truncatedSlugs, omittedSlugs, resourceRefs := renderWikiReadPageOutput(ctx, pending, errs, budget)
 	readKBs := make(map[string][]string)
-	for _, item := range pending[:len(pending)-len(omittedSlugs)] {
+	shown := pending[:len(pending)-len(omittedSlugs)]
+	readEvidence := make([]types.WikiReadEvidence, 0, len(shown))
+	for _, item := range shown {
 		readKBs[item.page.Slug] = append(readKBs[item.page.Slug], item.kbID)
+		readEvidence = append(readEvidence, types.WikiReadEvidence{
+			KnowledgeBaseID: item.kbID, Slug: item.page.Slug, Version: item.page.Version,
+			ContentDigest: types.WikiContentDigest(item.page.Content),
+		})
 	}
 
 	// Surface ambiguous slugs so the caller (and logs) can see when a slug
@@ -1120,6 +1160,7 @@ func (t *wikiReadPageTool) Execute(ctx context.Context, args json.RawMessage) (*
 
 	data := map[string]interface{}{
 		"read_kbs":        readKBs,
+		"read_evidence":   readEvidence,
 		"found_kbs":       foundKBs,
 		"ambiguous_slugs": ambiguous,
 		"truncated_slugs": truncatedSlugs,

@@ -96,4 +96,28 @@ func TestPersistDeliveredTextUsesMessageResourceBinding(t *testing.T) {
 		{artifact.URL, artifactBindingOwnerType, "message", artifactBindingRelation},
 	}, catalog.binds)
 	require.Equal(t, []uint64{7}, store.tenantIDs)
+	catalog.releaseRemaining = map[string]int64{artifact.URL: 0}
+	require.NoError(t, collector.DiscardDeliveredText(ctx, "message", artifact))
+	require.Contains(t, catalog.releases, artifact.URL+"|message|message")
+	require.Equal(t, []string{artifact.URL}, store.deleted)
+	require.NotContains(t, store.saved, artifact.URL)
+}
+
+func TestDiscardDeliveredTextDeletesObjectAfterReleaseFailure(t *testing.T) {
+	ctx := context.WithValue(context.Background(), types.TenantIDContextKey, uint64(7))
+	ctx = types.WithSessionID(ctx, "session")
+	store := &resourceRefFileService{handle: "abcdefghijklmnopqrstuv"}
+	catalog := &fakeCatalog{}
+	collector := NewArtifactCollector(nil, store, nil, catalog, ArtifactCollectorConfig{})
+	artifact, err := collector.PersistDeliveredText(
+		ctx, "session", "message", 7, "data.csv", []byte("a,b"), func(context.Context) error { return nil },
+	)
+	require.NoError(t, err)
+	catalog.releaseErr = errors.New("binding store unavailable")
+
+	err = collector.DiscardDeliveredText(ctx, "message", artifact)
+	require.ErrorContains(t, err, "binding store unavailable")
+	require.Equal(t, []string{artifact.URL + "|message|message"}, catalog.releases)
+	require.Equal(t, []string{artifact.URL}, store.deleted, "object bytes must still be deleted")
+	require.NotContains(t, store.saved, artifact.URL)
 }
