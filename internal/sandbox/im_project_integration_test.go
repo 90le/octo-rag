@@ -273,10 +273,11 @@ func TestDockerIMProjectTwoTurnIntegration(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, id1, checkedID)
 
-	safe2 := WithIMExpectedSandbox(prepared2, sid, id1)
+	expected2 := WithIMExpectedSandbox(prepared2, sid, id1)
 	content2 := bytes.Repeat([]byte("second-turn-project\n"), 2048)
 	digest2 := fmt.Sprintf("%x", sha256.Sum256(content2))
-	require.NoError(t, im.StartIMSession(safe2, sid, id1), "the new turn may start the prepared stopped container once")
+	require.NoError(t, im.StartIMSession(expected2, sid, id1), "the new turn may start the prepared stopped container once")
+	safe2 := WithIMRequireRunning(expected2)
 	require.NoError(t, im.RestoreIMProjectFile(
 		safe2, sid, id1, "slides/deck.bin", digest2, int64(len(content2)), bytes.NewReader(content2),
 	), "a new turn must receive a clean tmpfs and restore the same path without overwriting old bytes")
@@ -294,9 +295,8 @@ func TestDockerIMProjectTwoTurnIntegration(t *testing.T) {
 	// Once this turn has bound the container, an exit is final: no restart,
 	// replacement or cached snapshot may continue the turn.
 	require.NoError(t, im.StopIMSession(safe2, sid, id1))
-	strict := WithIMRequireRunning(WithIMExpectedSandbox(prepared2, sid, id1))
 	require.Error(t, im.RestoreIMProjectFile(
-		strict, sid, id1, "slides/late.bin", digest2, int64(len(content2)), bytes.NewReader(content2),
+		safe2, sid, id1, "slides/late.bin", digest2, int64(len(content2)), bytes.NewReader(content2),
 	))
 	after, err := im.dockerClient.api.ContainerInspect(context.WithoutCancel(base), id1, client.ContainerInspectOptions{})
 	require.NoError(t, err)
