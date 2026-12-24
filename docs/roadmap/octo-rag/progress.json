@@ -1841,8 +1841,14 @@
       }
     },
     "T0428": {
-      "status": "pending",
-      "next_action": "按 continuous-collaboration.md 核对授权证据复用。按来源版本与可见范围共享引用，失效后清除派生内容。B07、B08"
+      "status": "completed",
+      "pr": 838,
+      "commit": "1323a9fb1c6cc95e377a228211b6fbc8b7b4b8b1",
+      "evidence": {
+        "source": "B07/B08：授权证据按租户、实时可见范围、来源版本与显式父输入传播，复用同权限检索与引用，隔离父、子与兄弟目标。Chunk 绑定当前内容与 ContentRevision，PDF 绑定文档版本、原件摘要与页码，Wiki 绑定库、slug、版本与摘要，IM 引用同时校验原始内容或确定性 text-only 投影。持久化、ACK 恢复和首次平台写入前重新鉴权并复核来源，撤权、停用、改版、删除或跨范围引用会阻断旧摘要及派生正文、引用、附件与对象。只有可核验来源或可信 Agent 边界才建立完成证明，普通裸展示引用保留 Quick QA plain fallback，证据型缺少或不匹配证明则 fail-closed。",
+        "automation": "PR #838 精确候选 48edd0a4243d7dcd604830c0865a91d2619d62fe 的 10 项 CI 全绿：App 的 Format, vet, test, and build（run 51584481174 / job 159434380391）；Docs check（run 51584481226 / job 159434379863）；Go Lint 的 detect lint modules（run 51584481289 / job 159434380782）与 golangci-lint (.)（run 51584481289 / job 159434566734）；Octo IM adapter 的 adapter（run 51584481203 / job 159434380128）；Octo draft visibility guard 的 draft-visibility（run 51584481258 / job 159434380516）；Octo identity guard（run 51584481305 / job 159434380348）；Octo scope isolation 的 scopes（run 51584481333 / job 159434380454）；Sandbox isolation 的 corpus（run 51584481243 / job 159434382240）与 isolation（run 51584481243 / job 159434382637）。覆盖来源版本与可见范围、PDF/Wiki/text-only 投影、撤权/ACK/排队回执/artifact 清理、父子隔离、普通裸引用 fallback 与证据 fail-closed。",
+        "isolated": "Linux CI 的 App 与 Octo IM adapter 以临时 SQLite、合成适配器、桩模型和合成知识原件回放：TestSharedEvidenceWorkersKeepTheirOwnTargetsAndActiveSourcesFailClosed、TestSharedEvidenceDirectDocumentStaysOutOfIndependentSibling、TestSharedEvidencePhysicalPDFDocumentVersionAndRevocation、TestSharedEvidenceWikiOnlyAgentTurnBindsCompletionProof、TestOctoDeliveredTeamReplyPDFOnlyProofAndAckRecovery、TestOctoDeliveredTeamReplyAcceptsOnlyDeterministicIMTextProjection、TestOctoAcknowledgedReplyCleanupFailureStillTerminalizesInbox、TestOctoFailRevokedInboxSurfacesTransientUpdateFailure、TestDeletionPendingReceiptIsBlockedAfterNativeMembershipRevocation、TestIMQuickQABareDisplayReferencesKeepPlainFallback、TestIMQuickQAVerifiableEvidenceFinalizeDoesNotFallback。验证来源版本与可见范围、PDF/Wiki/text-only 投影、撤权、ACK 对账、排队回执、artifact 清理、父/子/兄弟隔离、非 Octo 适配器写前复验、普通裸引用 fallback 与证据 fail-closed。未验真实 IM 收发、真实模型在线行为和生产环境。P2 边界：ACK 恢复遇裸引用且无可核验证明时保守 withhold，不放行，不阻断本任务。"
+      }
     },
     "T0429": {
       "status": "completed",
