@@ -58,6 +58,19 @@ func TestCollaborationRestartRetainsConsumedResults(t *testing.T) {
 				SessionID string               `json:"session_id"`
 			}{Result: firstResult, SessionID: "first-session"})
 			require.NoError(t, err)
+			secondResult := collaboration.Result{
+				Answer: "SECOND_COMPLETE_RESULT",
+				SourceProof: &types.ResultSourceProof{
+					Version: types.ResultSourceProofVersion, Complete: true,
+					Authority: types.SourceProofAuthorityRuntime,
+				},
+			}
+			collaboration.SealResultSourceProof(&secondResult, "succeeded", "second-session")
+			secondContent, err := json.Marshal(struct {
+				Result    collaboration.Result `json:"result"`
+				SessionID string               `json:"session_id"`
+			}{Result: secondResult, SessionID: "second-session"})
+			require.NoError(t, err)
 			require.NoError(t, r.Store.Change(ctx, b.Scope, func(g *collaboration.Group) error {
 				g.NextSequence = 1
 				g.Events = []collaboration.Event{{
@@ -100,7 +113,7 @@ func TestCollaborationRestartRetainsConsumedResults(t *testing.T) {
 				g.NextSequence = 2
 				g.Events = append(g.Events, collaboration.Event{
 					Sequence: 2, From: "second", RunID: "second-run", Kind: "succeeded",
-					Content: `{"result":{"answer":"SECOND_COMPLETE_RESULT"}}`,
+					Content: string(secondContent),
 				})
 				return nil
 			}))
@@ -188,9 +201,26 @@ func TestCollaborationPromptSnapshotPreservesDeliveryOrder(t *testing.T) {
 	owned, err := r.AcquireParent(t.Context(), b.Scope)
 	require.NoError(t, err)
 	first := collaboration.Event{Sequence: 1, From: "first", RunID: "run1", Kind: "message", Content: "FIRST_PROGRESS"}
+	first.SourceProof = collaboration.SealEventSourceProof(&types.ResultSourceProof{
+		Version: types.ResultSourceProofVersion, Complete: true,
+		Authority: types.SourceProofAuthorityRuntime,
+	}, first)
+	secondResult := collaboration.Result{
+		Answer: "FINAL_RESULT",
+		SourceProof: &types.ResultSourceProof{
+			Version: types.ResultSourceProofVersion, Complete: true,
+			Authority: types.SourceProofAuthorityRuntime,
+		},
+	}
+	collaboration.SealResultSourceProof(&secondResult, "succeeded", "second-session")
+	secondContent, err := json.Marshal(struct {
+		Result    collaboration.Result `json:"result"`
+		SessionID string               `json:"session_id"`
+	}{Result: secondResult, SessionID: "second-session"})
+	require.NoError(t, err)
 	second := collaboration.Event{
 		Sequence: 2, From: "first", RunID: "run1", Kind: "succeeded",
-		Content: `{"result":{"answer":"FINAL_RESULT"}}`,
+		Content: string(secondContent),
 	}
 	require.NoError(t, r.Store.Change(t.Context(), b.Scope, func(g *collaboration.Group) error {
 		g.NextSequence, g.Events = 2, []collaboration.Event{first, second}
