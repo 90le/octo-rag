@@ -90,6 +90,16 @@ func TestLegacyWebAgentConcurrencyConfirmPreservesThree(t *testing.T) {
 	require.Equal(t, int64(3), policy.Data.View.MaxConcurrency.Value)
 	require.Equal(t, int64(600), policy.Data.View.TimeoutSeconds.Value)
 
+	// Even a v1.4 partial draft that omits concurrency/timeout must preview the
+	// legacy effective defaults instead of widening the saved row on upgrade.
+	partialBody := `{"surface":"web","revision":"` + rev + `","collaboration":{"mode":"required","policy_version":1}}`
+	rec = send(http.MethodPost, "/agents/legacy-parent/collaboration-policy/preview", partialBody)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	policy = policyRead{}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &policy))
+	require.Equal(t, int64(3), policy.Data.View.MaxConcurrency.Value)
+	require.Equal(t, int64(600), policy.Data.View.TimeoutSeconds.Value)
+
 	// Exact payload emitted by AgentTeamSettings teamChange when the legacy
 	// editor is opened and confirmed without editing concurrency/timeout.
 	confirmed := `{"mode":"auto","max_concurrency":3,"timeout_seconds":600,"model_call_limit":0,` +

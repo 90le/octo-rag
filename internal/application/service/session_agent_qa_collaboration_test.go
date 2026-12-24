@@ -333,6 +333,8 @@ func TestCollaborationForUpdatePreservesQuotaFieldsAndExplicitClears(t *testing.
 	})
 	require.Equal(t, types.CollaborationLegacyTimeoutSeconds, omitted.TimeoutSeconds,
 		"upgrading a legacy row without touching timeout must keep its effective 600s")
+	require.Equal(t, types.CollaborationWebLegacyConcurrency, omitted.MaxConcurrency,
+		"upgrading a legacy row without touching concurrency must keep its effective 3")
 }
 
 func TestCollaborationWebDefaultsLegacyViewAndViewerGuard(t *testing.T) {

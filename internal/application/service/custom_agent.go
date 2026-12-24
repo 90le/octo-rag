@@ -325,6 +325,12 @@ func CollaborationForUpdate(current, next *types.CollaborationConfig) *types.Col
 	if next.MaxConcurrency > 0 || next.HasExplicit(types.CollaborationFieldMaxConcurrency) {
 		out.MaxConcurrency = next.MaxConcurrency
 		out.AddExplicit(types.CollaborationFieldMaxConcurrency)
+	} else if current.PolicyVersion < types.CollaborationPolicyVersion && out.MaxConcurrency == 0 {
+		// Pre-v1.4 Web rows executed with at most three children. Preserve
+		// that effective ceiling while upgrading metadata even when the
+		// client omitted the field; only an explicit new value may widen it.
+		out.MaxConcurrency = types.CollaborationWebLegacyConcurrency
+		out.AddExplicit(types.CollaborationFieldMaxConcurrency)
 	}
 	if next.TimeoutSeconds > 0 || next.HasExplicit(types.CollaborationFieldTimeoutSeconds) {
 		out.TimeoutSeconds = next.TimeoutSeconds
