@@ -106,7 +106,11 @@ func TestHandleMessageExpiredQueuedTaskIsNotDispatched(t *testing.T) {
 	require.NoError(t, f.service.HandleMessage(parent, msg, "channel"))
 	req := f.service.qaQueue.dequeue()
 	require.NotNil(t, req)
-	<-parent.Done()
+	select {
+	case <-req.ctx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("admitted task did not honor its explicit deadline")
+	}
 	require.ErrorIs(t, req.ctx.Err(), context.DeadlineExceeded)
 	f.service.executeQARequest(req)
 	select {
