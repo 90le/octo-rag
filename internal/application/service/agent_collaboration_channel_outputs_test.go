@@ -79,6 +79,28 @@ func TestReadChannelTaskOutputs(t *testing.T) {
 		require.NoError(t, tx.Rollback().Error)
 		require.ErrorIs(t, err, collaboration.ErrScope, query)
 	}
+
+	// A live displaced attempt still owns execution resources even if status
+	// was persisted as completed. No terminal output can be projected until
+	// its lease ends.
+	g.Members[0].Runs = append([]*collaboration.Run{{
+		ID: "draining-old", State: "interrupted", DrainingOwner: "old-owner", Lease: time.Now().Add(time.Minute),
+	}}, g.Members[0].Runs...)
+	raw, err = json.Marshal(g)
+	require.NoError(t, err)
+	require.NoError(t, db.Model(&collaboration.Record{}).Where("id = ?", scope.ID).
+		Updates(map[string]any{"version": 2, "data": string(raw)}).Error)
+	_, err = read()
+	require.ErrorIs(t, err, collaboration.ErrScope)
+
+	g.Members[0].Runs[0].Lease = time.Now().Add(-time.Minute)
+	raw, err = json.Marshal(g)
+	require.NoError(t, err)
+	require.NoError(t, db.Model(&collaboration.Record{}).Where("id = ?", scope.ID).
+		Updates(map[string]any{"version": 3, "data": string(raw)}).Error)
+	outputs, err = read()
+	require.NoError(t, err, "an expired drain no longer blocks terminal output projection")
+	require.Len(t, outputs, 1)
 }
 
 // TestExecuteChannelWorkerArtifactCapture covers executeChannelWorker capture rules:

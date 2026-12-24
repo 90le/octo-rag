@@ -366,7 +366,8 @@ func ChannelWaitCompleted(ctx context.Context) bool {
 	}
 	b := cp.recovered
 	g, err := b.Runtime.Store.Read(ctx, b.Scope)
-	return err == nil && b.Runtime.IsLocal(g) && g.ParentOwner == b.ParentOwner && g.Status == "completed" && !g.Rebinding
+	return err == nil && b.Runtime.IsLocal(g) && g.ParentOwner == b.ParentOwner && g.Status == "completed" &&
+		!g.Rebinding && !g.HasLiveDrainingRun(time.Now())
 }
 
 func (s *AgentCollaboration) rebindChannelWorkers(ctx context.Context, t *channelCollaborationTurn) error {

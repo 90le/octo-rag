@@ -84,7 +84,11 @@ func validPlanStepID(id string) bool {
 // Name must not collide with a different step's alias. ownID excludes the step
 // being replayed or reactivated so its unchanged aliases stay valid.
 func (g *Group) checkPlanStepAliasAdmission(req SpawnRequest, stepID, ownID string) error {
-	reserved := make(map[string]string, len(g.PlanSteps)*5)
+	type aliasOwner struct {
+		stepID    string
+		ambiguous bool
+	}
+	reserved := make(map[string]aliasOwner, len(g.PlanSteps)*5)
 	for id, step := range g.PlanSteps {
 		if step == nil {
 			continue
@@ -97,18 +101,20 @@ func (g *Group) checkPlanStepAliasAdmission(req SpawnRequest, stepID, ownID stri
 			if ref == "" {
 				continue
 			}
-			if previous, exists := reserved[ref]; exists && previous != owner {
-				reserved[ref] = ""
+			if previous, exists := reserved[ref]; exists {
+				if previous.ambiguous || previous.stepID != owner {
+					reserved[ref] = aliasOwner{ambiguous: true}
+				}
 				continue
 			}
-			reserved[ref] = owner
+			reserved[ref] = aliasOwner{stepID: owner}
 		}
 	}
 	for _, ref := range []string{stepID, req.StepID, req.Key, req.Name} {
 		if ref == "" {
 			continue
 		}
-		if owner, taken := reserved[ref]; taken && owner != ownID {
+		if owner, taken := reserved[ref]; taken && (owner.ambiguous || owner.stepID != ownID) {
 			return ErrConflict
 		}
 	}
@@ -678,6 +684,13 @@ func clipJSONText(s string, maxContentBytes int) (string, bool) {
 func (g *Group) resetPlanMemberContext(m *Member) {
 	if m == nil {
 		return
+	}
+	if m.SessionID != "" {
+		for _, v := range m.Runs {
+			if v != nil && v.PromptID != "" && v.PromptSessionID == "" {
+				v.PromptSessionID = m.SessionID
+			}
+		}
 	}
 	m.SessionID = uuid.NewString()
 	m.Mail = nil

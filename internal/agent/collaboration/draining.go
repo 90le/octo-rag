@@ -16,22 +16,29 @@ func findRun(m *Member, id string) *Run {
 }
 
 // closeInvalidatedRun terminates a displaced active attempt explicitly.
-// A running worker that still holds a live lease is recorded as the draining
-// owner so its late return can merge accounting without touching a newer run.
+// Any live owner lease is recorded as the draining owner so its late return
+// still counts toward concurrency and can merge accounting without touching a
+// newer run. Prompt ownership is pinned to the exact run/session so approval
+// reconciliation still cancels only this displaced prompt after session rotation.
 func (g *Group) closeInvalidatedRun(m *Member, v *Run, now time.Time, reason string) {
 	if g == nil || m == nil || v == nil || !active(v) {
 		return
 	}
-	if v.State == "running" && v.Owner != "" && now.Before(v.Lease) {
+	if v.Owner != "" && now.Before(v.Lease) {
 		v.DrainingOwner = v.Owner
+	}
+	if v.PromptID != "" {
+		if v.PromptSessionID == "" {
+			v.PromptSessionID = m.SessionID
+		}
+		v.PromptCancelReason = reason
+		v.Prompt = nil
 	}
 	v.PendingRemote = nil
 	v.Paused = false
 	v.CancelRequested = true
 	v.RetrySafe = false
-	if v.State == "running" {
-		v.Owner = ""
-	}
+	v.Owner = ""
 	v.State = "interrupted"
 	v.Result = Result{
 		Error: reason, Usage: v.Result.Usage, ModelID: v.Result.ModelID,
@@ -41,9 +48,13 @@ func (g *Group) closeInvalidatedRun(m *Member, v *Run, now time.Time, reason str
 	publish(g, m, v)
 }
 
-// activeMemberSlots counts running attempts and draining owners across the
-// full attempt history so a replaced run still occupies concurrency.
+// activeMemberSlots counts running attempts and live draining owners across
+// the full attempt history so a replaced run still occupies concurrency.
 func (g *Group) activeMemberSlots() int {
+	return g.activeMemberSlotsAt(time.Now())
+}
+
+func (g *Group) activeMemberSlotsAt(now time.Time) int {
 	if g == nil {
 		return 0
 	}
@@ -53,10 +64,39 @@ func (g *Group) activeMemberSlots() int {
 			continue
 		}
 		for _, v := range m.Runs {
-			if v != nil && (v.State == "running" || v.DrainingOwner != "") {
+			if v == nil {
+				continue
+			}
+			if v.DrainingOwner != "" {
+				if now.Before(v.Lease) {
+					count++
+				}
+				continue
+			}
+			if v.State == "running" {
 				count++
 			}
 		}
 	}
 	return count
+}
+
+// HasLiveDrainingRun reports whether a displaced attempt still holds a live
+// lease. Expired drains stop blocking completion even if their old worker
+// never returns; Tick/recovery clears the persisted marker on its next pass.
+func (g *Group) HasLiveDrainingRun(now time.Time) bool {
+	if g == nil {
+		return false
+	}
+	for _, m := range g.Members {
+		if m == nil {
+			continue
+		}
+		for _, v := range m.Runs {
+			if v != nil && v.DrainingOwner != "" && now.Before(v.Lease) {
+				return true
+			}
+		}
+	}
+	return false
 }

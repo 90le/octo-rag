@@ -1023,7 +1023,8 @@ func (r *Runtime) finish(ctx context.Context, s Scope, observed int64, reviewed 
 		if !r.canAccess(g) {
 			return ErrScope
 		}
-		if g.Status != "active" || g.Rebinding || g.DeadlineReached(time.Now()) || localParentExpired(g, time.Now()) {
+		now := time.Now()
+		if g.Status != "active" || g.Rebinding || g.DeadlineReached(now) || localParentExpired(g, now) {
 			return ErrClosed
 		}
 		if g.NextSequence != observed {
@@ -1044,6 +1045,12 @@ func (r *Runtime) finish(ctx context.Context, s Scope, observed int64, reviewed 
 					return nil
 				}
 			}
+		}
+		// A displaced attempt with a live lease is not quiescent yet. Its late
+		// accounting must settle (or its lease expire) before terminal completion
+		// or any delivery intent, without blocking unrelated active siblings.
+		if g.HasLiveDrainingRun(now) {
+			return nil
 		}
 		if g.allPathsBlocked() && (reviewed == nil || *reviewed != g.PlanRevision) {
 			g.noteStop("no_progress")

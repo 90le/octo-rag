@@ -119,3 +119,25 @@ func TestT0451ExplicitStepIDRejectsCurrentAndHistoricalAliasCollisions(t *testin
 	require.NoError(t, err)
 	require.Equal(t, "beta", fresh[0].StepID)
 }
+
+func TestT0451PreExistingAliasConflictFailsClosed(t *testing.T) {
+	g := &Group{PlanSteps: map[string]*PlanStep{
+		"step-a": {ID: "step-a", Key: "dup", Name: "first", MemberID: "m-a", RunID: "r-a"},
+		"step-b": {ID: "step-b", Key: "key-b", Name: "dup", MemberID: "m-b", RunID: "r-b"},
+	}}
+	for _, tc := range []struct {
+		name   string
+		req    SpawnRequest
+		stepID string
+		ownID  string
+	}{
+		{"new key touches ambiguous alias", SpawnRequest{Key: "dup", Name: "third"}, "step-c", ""},
+		{"new name touches ambiguous alias", SpawnRequest{Key: "key-c", Name: "dup"}, "step-c", ""},
+		{"reactivation cannot trust ambiguous own alias", SpawnRequest{Key: "dup", Name: "first"}, "step-a", "step-a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.ErrorIs(t, g.checkPlanStepAliasAdmission(tc.req, tc.stepID, tc.ownID), ErrConflict)
+		})
+	}
+	require.NoError(t, g.checkPlanStepAliasAdmission(SpawnRequest{Key: "fresh", Name: "fresh"}, "fresh", ""))
+}

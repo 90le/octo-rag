@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/types"
 )
@@ -97,7 +98,7 @@ func (g *Group) validDelivery(ref GoalReceipt) bool {
 // by Finish's observed mailbox sequence, including goal revisions.
 func (s *Store) ClaimDelivery(ctx context.Context, scope Scope, revision int64, ref GoalReceipt) error {
 	return s.Change(ctx, scope, func(g *Group) error {
-		if g.Status != "completed" || g.Rebinding || g.PlanRevision != revision || g.deliveryIndex(ref) >= 0 {
+		if g.Status != "completed" || g.Rebinding || g.HasLiveDrainingRun(time.Now()) || g.PlanRevision != revision || g.deliveryIndex(ref) >= 0 {
 			return ErrConflict
 		}
 		if !g.validDelivery(ref) {
@@ -125,7 +126,7 @@ func (s *Store) CommitDelivery(ctx context.Context, scope Scope, revision int64,
 	}
 	return s.Change(ctx, scope, func(g *Group) error {
 		i := g.deliveryIndex(ref)
-		if g.Status != "completed" || g.PlanRevision != revision || i < 0 {
+		if g.Status != "completed" || g.HasLiveDrainingRun(time.Now()) || g.PlanRevision != revision || i < 0 {
 			return ErrConflict
 		}
 		original := &g.Goals.Delivery[i]
@@ -150,7 +151,7 @@ func (g *Group) ReviewGoals(receipts []GoalReceipt) GoalReview {
 	if receipts == nil {
 		receipts = g.DeliveryReceipts()
 	}
-	report := GoalReview{Complete: g.Status == "completed" && !g.Rebinding}
+	report := GoalReview{Complete: g.Status == "completed" && !g.Rebinding && !g.HasLiveDrainingRun(time.Now())}
 	used := make([]bool, len(receipts))
 	for _, m := range g.Members {
 		if m.Inherited {
