@@ -4,7 +4,7 @@
 
 ## v1.4.0 联合路线图
 
-**计划 v2.7.0**　基于 #795（`b3b515c8360a700f94ad546a691e863c3cf85ab0`）及 G23 设计稿。[G21 项目](persistent-workspace.md) 12 项、[G22 协作](continuous-collaboration.md) 24 项、[G23 环境](unified-skills.md) 10 项、[G24 知识库原件](knowledge-originals.md) 10 项。保留既有编号，G22 增加 T0451、T0715。四专项 32/56，全表 196/225，另有 5 项历史未验。软件目标 v1.4.0，按 PRD D01～D12 冻结，开发与验收分别按账本记录。
+**计划 v2.7.0**　基于 #795（`b3b515c8360a700f94ad546a691e863c3cf85ab0`）及 G23 设计稿。[G21 项目](persistent-workspace.md) 12 项、[G22 协作](continuous-collaboration.md) 24 项、[G23 环境](unified-skills.md) 10 项、[G24 知识库原件](knowledge-originals.md) 10 项。保留既有编号，G22 增加 T0451、T0715。四专项 33/56，全表 197/225，另有 5 项历史未验。软件目标 v1.4.0，按 PRD D01～D12 冻结，开发与验收分别按账本记录。
 
 | 里程碑 | 工作与验收锚点 | 放行条件 |
 |---|---|---|
@@ -510,6 +510,8 @@ python scripts/octo_roadmap.py audit
 **T0428 验收边界（隔离合成，P2 不阻断）。** 精确候选 `48edd0a4243d7dcd604830c0865a91d2619d62fe` 的 10 项 CI 名称与 run/job 明细记入进度账本，覆盖来源版本与可见范围、PDF/Wiki/text-only 投影、撤权与 ACK 对账、排队回执、artifact 清理、父/子/兄弟隔离、普通裸引用 plain fallback 与证据型 fail-closed。未验证真实 IM 收发、真实模型在线行为或生产环境。P2 边界：ACK 恢复若只含不可核验裸引用，保守 withhold，不放行，不阻断本任务。
 
 **T0432 验收边界（P2，不阻断）。** Web 与 Octo IM 原生交互入口尚未接请求号控制，分别留 T0614 与 T0616。目标修订当前只保留可验证的 succeeded 执行，taken_over 结果跨修订保留及参与后续组合的语义留待后续需求确认与任务覆盖。真实模型、真实群与私聊不在本项验收范围。
+
+**T0435 验收边界（隔离合成，P2 不阻断）。** PR #862 的精确候选 `12b3cd8ba1cc8118add5d352780df9608eb1d8c4` 经 merge commit `fd746aac1d72be2d834bb29316b98c9c6a9e34d5` 合入。S：在现有 `Group` 聚合 CAS 内向后兼容加入逻辑步骤，无数据库迁移；稳定步骤键、职责/输入/依赖指纹与计划修订用于判重，`depends_on`/`review_of` 等齐后绑定精确 `run_id` 与终态指纹，依赖上下文为总上限 32 KiB、每个依赖 8 KiB 的 `untrusted_evidence`，`GoalRevision.Affected` 只淘汰受影响步骤及下游，失效步骤轮换会话，旧结果和迟到提交受围栏约束。A：9 项 CI 全绿，包含 App 的 Format, vet, test, and build（run 51646553955 / job 159641812831）；Frontend 的 Test, type-check, and build（run 51646553971 / job 159641814951）与 Docker multi-stage image（run 51646553971 / job 159641814587）；Go Lint 的 detect lint modules（run 51646553951 / job 159641812791）与 golangci-lint (.)（run 51646553951 / job 159642100485）；Octo IM adapter 的 adapter（run 51646553894 / job 159641812486）；Docs check（run 51646553997 / job 159641812862）；Octo identity guard（run 51646553900 / job 159641812656）；Octo scope isolation 的 scopes（run 51646553916 / job 159641812881）。独立复审 P0=0/P1=0。I：Linux CI 以临时 SQLite、桩模型与模拟适配器验证 B09 三岗位去重与复核等齐、坏输入不启动复核、B10 仅重算受影响下游、失效步骤换会话、迟到围栏、依赖证据有界且重试不重复、legacy followup Keep 时序、SourceProof 组合、公开状态有界，以及简单请求直达和 auto/required/off 不退化。未做真实 Web/Octo IM 员工界面接线，未验真实模型、真实群/私聊或生产环境，不表示 T0596/T0613 已完成。P2 非阻断边界：显式 `step_id` 与既有别名的完整碰撞校验留后续补齐，固定团队与 `Affected` 组合留 T0451。
 
 ## 阶段 5 核心产品体验
 

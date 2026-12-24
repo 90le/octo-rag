@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -12,6 +13,10 @@ import (
 
 // ErrCustomAgentNotFound is returned when a custom agent is not found
 var ErrCustomAgentNotFound = errors.New("custom agent not found")
+
+// ErrCustomAgentConflict reports that the row changed since the revision the
+// editor loaded. Callers must reload instead of overwriting a concurrent edit.
+var ErrCustomAgentConflict = errors.New("custom agent changed")
 
 // customAgentRepository implements the CustomAgentRepository interface
 type customAgentRepository struct {
@@ -63,25 +68,80 @@ func (r *customAgentRepository) ListAgentsByTenantID(ctx context.Context, tenant
 	return agents, nil
 }
 
-// UpdateAgent updates an agent
-func (r *customAgentRepository) UpdateAgent(ctx context.Context, agent *types.CustomAgent) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+// UpdateAgent updates an agent. expectedUpdatedAt is compared inside the
+// transaction under a row lock; the conditional UPDATE also protects SQLite,
+// where FOR UPDATE is ignored, from two transactions reading the same old row.
+// The persisted updated_at is read back so callers never return a revision
+// finer than the database actually stored (PostgreSQL keeps microseconds).
+func (r *customAgentRepository) UpdateAgent(
+	ctx context.Context, agent *types.CustomAgent, expectedUpdatedAt time.Time,
+) error {
+	if agent == nil || agent.ID == "" || agent.TenantID == 0 {
+		return errors.New("invalid custom agent update")
+	}
+	var persistedUpdatedAt time.Time
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var previous types.CustomAgent
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("config").
-			Where("tenant_id=? AND id=?", agent.TenantID, agent.ID).Take(&previous).Error
+		err := tx.Model(&types.CustomAgent{}).
+			Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("config", "updated_at").
+			Where("tenant_id = ? AND id = ?", agent.TenantID, agent.ID).
+			Take(&previous).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return ErrCustomAgentNotFound
 		}
 		if err != nil {
 			return err
 		}
+		if !expectedUpdatedAt.IsZero() && !previous.UpdatedAt.Equal(expectedUpdatedAt) {
+			return ErrCustomAgentConflict
+		}
+		// PostgreSQL stores timestamps at microsecond precision. Advance by at
+		// least one microsecond so two writes cannot share a revision token.
+		updatedAt := agent.UpdatedAt.UTC().Truncate(time.Microsecond)
+		if updatedAt.IsZero() || !updatedAt.After(previous.UpdatedAt.UTC()) {
+			updatedAt = previous.UpdatedAt.UTC().Truncate(time.Microsecond).Add(time.Microsecond)
+		}
 		if collaborationOff(&previous) || collaborationOff(agent) {
-			if err = restrictAgentConsultation(tx, agent.TenantID, agent.ID, false); err != nil {
+			if err := restrictAgentConsultation(tx, agent.TenantID, agent.ID, false); err != nil {
 				return err
 			}
 		}
-		return tx.Save(agent).Error
+		write := tx.Model(&types.CustomAgent{}).
+			Where("tenant_id = ? AND id = ? AND deleted_at IS NULL", agent.TenantID, agent.ID)
+		if !previous.UpdatedAt.IsZero() {
+			// Legacy rows may have a NULL updated_at; equality with NULL would
+			// never match. All rows written by this repository have a timestamp.
+			write = write.Where("updated_at = ?", previous.UpdatedAt)
+		}
+		result := write.Updates(map[string]any{
+			"name":        agent.Name,
+			"description": agent.Description,
+			"avatar":      agent.Avatar,
+			"config":      agent.Config,
+			"updated_at":  updatedAt,
+		})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return ErrCustomAgentConflict
+		}
+		var stored struct {
+			UpdatedAt time.Time
+		}
+		if err := tx.Model(&types.CustomAgent{}).Select("updated_at").
+			Where("tenant_id = ? AND id = ?", agent.TenantID, agent.ID).
+			Take(&stored).Error; err != nil {
+			return err
+		}
+		persistedUpdatedAt = stored.UpdatedAt
+		return nil
 	})
+	if err == nil {
+		agent.UpdatedAt = persistedUpdatedAt
+	}
+	return err
 }
 
 func collaborationOff(agent *types.CustomAgent) bool {

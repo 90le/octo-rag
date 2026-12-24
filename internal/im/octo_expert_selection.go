@@ -127,7 +127,10 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 	if policy.Mode == types.CollaborationModeRequired || (temporary != nil && temporary.Mode == types.CollaborationModeRequired) {
 		mode = types.CollaborationModeRequired
 	}
-	plan := &types.CollaborationConfig{Mode: mode, MaxConcurrency: policy.MaxConcurrency, TimeoutSeconds: policy.TimeoutSeconds}
+	plan := &types.CollaborationConfig{
+		Mode: mode, MaxConcurrency: policy.MaxConcurrency, TimeoutSeconds: policy.TimeoutSeconds,
+		PolicySources: clonePolicySources(policy.PolicySources),
+	}
 	for i, e := range out.experts {
 		if e.ID == "" || e.Revision <= 0 || !e.AllowDelegation || e.AgentID == "" || e.AgentID == b.agentID {
 			return nil, ErrScopeDenied

@@ -3,6 +3,7 @@ package collaboration
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/types"
@@ -13,6 +14,7 @@ import (
 type Issue struct {
 	Code         string    `json:"code"`
 	Actor        string    `json:"actor"`
+	PolicySource string    `json:"policy_source,omitempty"`
 	Step         string    `json:"step"`
 	RunID        string    `json:"run_id,omitempty"`
 	At           time.Time `json:"at"`
@@ -30,7 +32,63 @@ func (g *Group) noteIssue(code, step, id string) {
 	case "admin_stop":
 		actor = "admin"
 	}
-	g.FirstIssue = &Issue{Code: code, Actor: actor, Step: step, RunID: id, At: time.Now().UTC(), PlanRevision: g.PlanRevision}
+	g.FirstIssue = &Issue{
+		Code: code, Actor: actor, PolicySource: g.policyIssueSource(code),
+		Step: step, RunID: id, At: time.Now().UTC(), PlanRevision: g.PlanRevision,
+	}
+}
+
+func (g *Group) policyIssueSource(code string) string {
+	if g == nil || g.ExecutionPolicy == nil {
+		return ""
+	}
+	field := ""
+	switch code {
+	case "budget_exhausted":
+		field = types.CollaborationFieldModelCallLimit
+	case "model_token_bound", "model_token_budget":
+		field = types.CollaborationFieldTokenLimit
+	case "model_cost_bound", "model_cost_budget":
+		field = types.CollaborationFieldCostLimit
+	case "deadline", "timed_out":
+		field = types.CollaborationFieldTimeoutSeconds
+	}
+	if field == "" {
+		return ""
+	}
+	return sanitizePolicyIssueSource(g.ExecutionPolicy.Sources[field])
+}
+
+// sanitizePolicyIssueSource keeps the public incident projection bounded to
+// the resolver's own provenance labels. Corrupt or future values fail closed
+// instead of exposing arbitrary strings persisted in a group snapshot.
+func sanitizePolicyIssueSource(raw string) string {
+	if raw == "" || len(raw) > 96 {
+		return ""
+	}
+	parts := strings.Split(raw, "+")
+	if len(parts) > 4 {
+		return ""
+	}
+	seen := make(map[string]bool, len(parts))
+	for _, part := range parts {
+		if !allowedPolicyIssueSourceToken(part) || seen[part] {
+			return ""
+		}
+		seen[part] = true
+	}
+	return raw
+}
+
+func allowedPolicyIssueSourceToken(token string) bool {
+	switch token {
+	case types.PolicySourceSystemDefault, types.PolicySourceDeployment, types.PolicySourceChannel,
+		types.PolicySourceAgent, types.PolicySourceTurn, types.PolicySourceLegacy,
+		types.PolicySourceLegacyAuto, types.PolicySourceLegacyFallback:
+		return true
+	default:
+		return false
+	}
 }
 
 func (g *Group) noteStop(code string) {

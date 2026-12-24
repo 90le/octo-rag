@@ -40,6 +40,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const (
@@ -4562,6 +4563,13 @@ func (s *Service) CreateChannel(channel *IMChannel) error {
 	if err := s.checkDuplicateBot(channel, ""); err != nil {
 		return err
 	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	if channel.CreatedAt.IsZero() {
+		channel.CreatedAt = now
+	}
+	if channel.UpdatedAt.IsZero() {
+		channel.UpdatedAt = now
+	}
 	if err := s.db.Create(channel).Error; err != nil {
 		return err
 	}
@@ -4623,6 +4631,21 @@ func (s *Service) SetChannelKnowledgeBaseID(ctx context.Context, channel *IMChan
 // UpdateChannel updates a channel and restarts it if needed.
 // Returns a duplicate_bot error if the bot identity is already used by another channel.
 func (s *Service) UpdateChannel(channel *IMChannel) error {
+	return s.updateChannel(channel, time.Time{})
+}
+
+// UpdateChannelIfUnchanged updates a channel only when its stored updated_at
+// still matches expectedRevision. An empty revision falls back to the
+// revision loaded with channel. Stale writes return ErrChannelConflict.
+func (s *Service) UpdateChannelIfUnchanged(channel *IMChannel, expectedRevision string) error {
+	expected, err := parseChannelRevision(expectedRevision)
+	if err != nil {
+		return err
+	}
+	return s.updateChannel(channel, expected)
+}
+
+func (s *Service) updateChannel(channel *IMChannel, expected time.Time) error {
 	if err := validateChannelTransport(channel); err != nil {
 		return err
 	}
@@ -4633,36 +4656,25 @@ func (s *Service) UpdateChannel(channel *IMChannel) error {
 		return err
 	}
 	if channel.isOcto() {
-		restart, err := s.updateOctoChannel(channel)
+		restart, err := s.updateOctoChannel(channel, expected)
 		if err != nil || !restart {
 			return err
 		}
 	} else {
-		now := time.Now()
-		// Use a tenant- and soft-delete-scoped UPDATE rather than gorm.Save so a
-		// concurrent DELETE cannot be resurrected by gorm.Save's upsert fallback.
-		res := s.db.Model(&IMChannel{}).
-			Where("id = ? AND tenant_id = ? AND deleted_at IS NULL", channel.ID, channel.TenantID).
-			UpdateColumns(map[string]any{
-				"name":              channel.Name,
-				"mode":              channel.Mode,
-				"output_mode":       channel.OutputMode,
-				"locale":            channel.Locale,
-				"session_mode":      channel.SessionMode,
-				"knowledge_base_id": channel.KnowledgeBaseID,
-				"enabled":           channel.Enabled,
-				"agent_id":          channel.AgentID,
-				"bot_identity":      channel.BotIdentity,
-				"credentials":       channel.Credentials,
-				"updated_at":        now,
-			})
-		if res.Error != nil {
-			return res.Error
+		if err := s.updateNonOctoChannel(channel, expected, map[string]any{
+			"name":              channel.Name,
+			"mode":              channel.Mode,
+			"output_mode":       channel.OutputMode,
+			"locale":            channel.Locale,
+			"session_mode":      channel.SessionMode,
+			"knowledge_base_id": channel.KnowledgeBaseID,
+			"enabled":           channel.Enabled,
+			"agent_id":          channel.AgentID,
+			"bot_identity":      channel.BotIdentity,
+			"credentials":       channel.Credentials,
+		}); err != nil {
+			return err
 		}
-		if res.RowsAffected == 0 {
-			return gorm.ErrRecordNotFound
-		}
-		channel.UpdatedAt = now
 	}
 	// Restart channel: stop old, start new if enabled
 	s.StopChannel(channel.ID)
@@ -4675,6 +4687,66 @@ func (s *Service) UpdateChannel(channel *IMChannel) error {
 	return nil
 }
 
+// updateNonOctoChannel applies a tenant/deleted-scoped conditional UPDATE.
+// The transaction reads the row under a lock and the UPDATE repeats
+// updated_at = previous so SQLite (which ignores FOR UPDATE) cannot let two
+// deferred transactions overwrite each other. The stored timestamp is read
+// back so the caller returns the database-normalized revision.
+func (s *Service) updateNonOctoChannel(channel *IMChannel, expected time.Time, columns map[string]any) error {
+	return s.db.WithContext(context.Background()).Transaction(func(tx *gorm.DB) error {
+		var current struct {
+			UpdatedAt time.Time
+		}
+		err := tx.Model(&IMChannel{}).
+			Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("updated_at").
+			Where("id = ? AND tenant_id = ? AND deleted_at IS NULL", channel.ID, channel.TenantID).
+			Take(&current).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return gorm.ErrRecordNotFound
+		}
+		if err != nil {
+			return err
+		}
+		guard := expected
+		if guard.IsZero() {
+			guard = channel.UpdatedAt
+		}
+		if !guard.IsZero() && !current.UpdatedAt.Equal(guard) {
+			return ErrChannelConflict
+		}
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		if !now.After(current.UpdatedAt.UTC()) {
+			now = current.UpdatedAt.UTC().Truncate(time.Microsecond).Add(time.Microsecond)
+		}
+		columns["updated_at"] = now
+		write := tx.Model(&IMChannel{}).
+			Where("id = ? AND tenant_id = ? AND deleted_at IS NULL", channel.ID, channel.TenantID)
+		if !current.UpdatedAt.IsZero() {
+			// Legacy rows may have a NULL updated_at; equality with NULL would
+			// never match. All rows written by this service have a timestamp.
+			write = write.Where("updated_at = ?", current.UpdatedAt)
+		}
+		res := write.UpdateColumns(columns)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			return ErrChannelConflict
+		}
+		var persisted struct {
+			UpdatedAt time.Time
+		}
+		if err := tx.Model(&IMChannel{}).Select("updated_at").
+			Where("id = ? AND tenant_id = ?", channel.ID, channel.TenantID).
+			Take(&persisted).Error; err != nil {
+			return err
+		}
+		channel.UpdatedAt = persisted.UpdatedAt
+		return nil
+	})
+}
+
 // UpdateChannelMetadata updates non-credential fields on an existing channel
 // without touching credentials in the database. This prevents metadata-only
 // edits from clobbering encrypted credentials (or concurrent credential
@@ -4682,6 +4754,23 @@ func (s *Service) UpdateChannel(channel *IMChannel) error {
 // When modeChanged is true and credentials are readable, bot_identity is also
 // recomputed and checked for duplicates.
 func (s *Service) UpdateChannelMetadata(channel *IMChannel, modeChanged bool) error {
+	return s.updateChannelMetadata(channel, modeChanged, time.Time{})
+}
+
+// UpdateChannelMetadataIfUnchanged is UpdateChannelMetadata guarded by the
+// loaded updated_at revision. It accepts the same RFC3339Nano token as the
+// channel read endpoints and returns ErrChannelConflict on stale writes.
+func (s *Service) UpdateChannelMetadataIfUnchanged(
+	channel *IMChannel, modeChanged bool, expectedRevision string,
+) error {
+	expected, err := parseChannelRevision(expectedRevision)
+	if err != nil {
+		return err
+	}
+	return s.updateChannelMetadata(channel, modeChanged, expected)
+}
+
+func (s *Service) updateChannelMetadata(channel *IMChannel, modeChanged bool, expected time.Time) error {
 	if err := validateChannelTransport(channel); err != nil {
 		return err
 	}
@@ -4695,7 +4784,6 @@ func (s *Service) UpdateChannelMetadata(channel *IMChannel, modeChanged bool) er
 		return err
 	}
 
-	now := time.Now()
 	cols := map[string]any{
 		"name":              channel.Name,
 		"mode":              channel.Mode,
@@ -4705,7 +4793,6 @@ func (s *Service) UpdateChannelMetadata(channel *IMChannel, modeChanged bool) er
 		"knowledge_base_id": channel.KnowledgeBaseID,
 		"enabled":           channel.Enabled,
 		"agent_id":          channel.AgentID,
-		"updated_at":        now,
 	}
 	if modeChanged && imCredentialsConfigured(channel.Credentials) {
 		if err := s.checkDuplicateBot(channel, channel.ID); err != nil {
@@ -4715,16 +4802,9 @@ func (s *Service) UpdateChannelMetadata(channel *IMChannel, modeChanged bool) er
 		cols["bot_identity"] = channel.BotIdentity
 	}
 
-	res := s.db.Model(&IMChannel{}).
-		Where("id = ? AND tenant_id = ? AND deleted_at IS NULL", channel.ID, channel.TenantID).
-		UpdateColumns(cols)
-	if res.Error != nil {
-		return res.Error
+	if err := s.updateNonOctoChannel(channel, expected, cols); err != nil {
+		return err
 	}
-	if res.RowsAffected == 0 {
-		return gorm.ErrRecordNotFound
-	}
-	channel.UpdatedAt = now
 
 	s.StopChannel(channel.ID)
 	if channel.Enabled {
@@ -4780,22 +4860,48 @@ func (s *Service) ToggleChannel(channelID string, tenantID uint64) (*IMChannel, 
 		return nil, err
 	}
 	ch.Enabled = !ch.Enabled
-	now := time.Now()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	if !now.After(ch.UpdatedAt.UTC()) {
+		now = ch.UpdatedAt.UTC().Truncate(time.Microsecond).Add(time.Microsecond)
+	}
 	// Update only enabled/updated_at so toggling never rewrites or blanks
 	// encrypted credentials (even if SYSTEM_AES_KEY was temporarily rotated).
-	res := s.db.Model(&IMChannel{}).
-		Where("id = ? AND tenant_id = ? AND deleted_at IS NULL", channelID, tenantID).
-		UpdateColumns(map[string]any{
-			"enabled":    ch.Enabled,
-			"updated_at": now,
-		})
+	// The old updated_at guard keeps a concurrent edit from being overwritten.
+	toggle := s.db.Model(&IMChannel{}).
+		Where("id = ? AND tenant_id = ? AND deleted_at IS NULL", channelID, tenantID)
+	if !ch.UpdatedAt.IsZero() {
+		toggle = toggle.Where("updated_at = ?", ch.UpdatedAt)
+	}
+	res := toggle.UpdateColumns(map[string]any{
+		"enabled":    ch.Enabled,
+		"updated_at": now,
+	})
 	if res.Error != nil {
 		return nil, res.Error
 	}
 	if res.RowsAffected == 0 {
-		return nil, gorm.ErrRecordNotFound
+		var current struct {
+			UpdatedAt time.Time
+		}
+		err := s.db.Model(&IMChannel{}).Select("updated_at").
+			Where("id = ? AND tenant_id = ? AND deleted_at IS NULL", channelID, tenantID).
+			Take(&current).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, gorm.ErrRecordNotFound
+		}
+		if err != nil {
+			return nil, err
+		}
+		return nil, ErrChannelConflict
 	}
-	ch.UpdatedAt = now
+	var persisted struct {
+		UpdatedAt time.Time
+	}
+	if err := s.db.Model(&IMChannel{}).Select("updated_at").
+		Where("id = ? AND tenant_id = ?", channelID, tenantID).Take(&persisted).Error; err != nil {
+		return nil, err
+	}
+	ch.UpdatedAt = persisted.UpdatedAt
 	if ch.Enabled {
 		if err := s.StartChannel(&ch); err != nil {
 			logger.Warnf(context.Background(), "[IM] Failed to start channel %s after enable: %v", ch.ID, err)

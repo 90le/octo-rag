@@ -3,6 +3,7 @@ package interfaces
 
 import (
 	"context"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/types"
 )
@@ -49,7 +50,11 @@ type CustomAgentService interface {
 	// avatar carries field presence the agent struct cannot express: nil means
 	// the caller did not send an avatar and the stored one must survive, while
 	// a pointer to "" is an explicit clear.
-	UpdateAgent(ctx context.Context, agent *types.CustomAgent, avatar *string) (*types.CustomAgent, error)
+	// expectedRevision is the updated_at revision the editor read before
+	// saving. An empty value keeps unconditional legacy updates; a stale
+	// revision must fail with service.ErrAgentConflict rather than overwrite
+	// a concurrent change.
+	UpdateAgent(ctx context.Context, agent *types.CustomAgent, avatar *string, expectedRevision string) (*types.CustomAgent, error)
 
 	// DeleteAgent deletes an agent
 	// Parameters:
@@ -125,7 +130,10 @@ type CustomAgentRepository interface {
 	//   - agent: Agent object containing update information
 	// Returns:
 	//   - Possible errors such as record not existing, database errors, etc.
-	UpdateAgent(ctx context.Context, agent *types.CustomAgent) error
+	// UpdateAgent persists the row only when expectedUpdatedAt is zero or
+	// still matches the locked row's updated_at, then re-reads the stored
+	// timestamp so callers return the database-normalized revision.
+	UpdateAgent(ctx context.Context, agent *types.CustomAgent, expectedUpdatedAt time.Time) error
 
 	// DeleteAgent deletes an agent record
 	// Parameters:

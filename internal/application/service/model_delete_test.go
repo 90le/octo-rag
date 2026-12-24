@@ -96,7 +96,7 @@ func (s *stubAgentRepoForModelDelete) ListAgentsByTenantID(context.Context, uint
 	return nil, nil
 }
 
-func (s *stubAgentRepoForModelDelete) UpdateAgent(context.Context, *types.CustomAgent) error {
+func (s *stubAgentRepoForModelDelete) UpdateAgent(context.Context, *types.CustomAgent, time.Time) error {
 	return nil
 }
 func (s *stubAgentRepoForModelDelete) DeleteAgent(context.Context, string, uint64) error { return nil }

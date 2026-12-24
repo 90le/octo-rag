@@ -47,10 +47,37 @@ export function coordinationMode(config: CustomAgentConfig) {
   return config.allow_as_team_lead === false ? 'off' : config.collaboration?.mode || 'auto'
 }
 
+function collaborationValues(config: CustomAgentConfig['collaboration']) {
+  if (!config) return null
+  return {
+    mode: config.mode || 'auto',
+    max_concurrency: config.max_concurrency ?? null,
+    timeout_seconds: config.timeout_seconds ?? null,
+    model_call_limit: config.model_call_limit ?? 0,
+    token_limit: config.token_limit ?? 0,
+    cost_limit_micros: config.cost_limit_micros ?? 0,
+    cost_currency: config.cost_limit_micros ? (config.cost_currency || '') : '',
+    members: (config.members || []).map(member => ({
+      name: member.name,
+      role: member.role || '',
+      agent_id: member.agent_id || '',
+      model_id: member.model_id || '',
+      skill_names: [...(member.skill_names || [])],
+      knowledge_base_ids: [...(member.knowledge_base_ids || [])],
+      pricing: member.pricing ? {
+        currency: member.pricing.currency,
+        input_per_million: member.pricing.input_per_million,
+        output_per_million: member.pricing.output_per_million,
+      } : null,
+    })),
+  }
+}
+
 // Only compare limits intentionally submitted by this editor. Changes in
 // unrelated fields (e.g. normalized templates) must not force a second write.
 export function roleChangesMatch(expected: CustomAgentConfig, saved: CustomAgentConfig): boolean {
   return agentRoles.every(key => expected[key] == null || expected[key] === saved[key])
     && (expected.department_tag == null || expected.department_tag === saved.department_tag)
-    && (expected.collaboration?.mode == null || expected.collaboration.mode === saved.collaboration?.mode)
+    && (expected.collaboration == null
+      || JSON.stringify(collaborationValues(expected.collaboration)) === JSON.stringify(collaborationValues(saved.collaboration)))
 }

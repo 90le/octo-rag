@@ -161,7 +161,11 @@ func (s *sessionService) AgentQA(
 		agentConfig.Collaboration = nil
 	} else {
 		allowPromptGrants = !req.SharedAgentReadOnly
-		agentConfig.Collaboration, err = resolveTurnCollaboration(ctx, req)
+		deploymentLimit := 0
+		if s.cfg != nil && s.cfg.Agent != nil {
+			deploymentLimit = s.cfg.Agent.WebCollaborationModelLimit
+		}
+		agentConfig.Collaboration, err = resolveTurnCollaborationWithLimit(ctx, req, deploymentLimit)
 		if err != nil {
 			return err
 		}

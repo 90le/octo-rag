@@ -62,6 +62,11 @@ function fixture() {
       useDeploymentCapabilitiesStore: () => ({ isSupported: () => true, async ensureLoaded() {} }),
     },
     '@/api/agent': { listIMChannels: async () => ({ data: [] }) },
+    '@/api/chat/collaboration': {
+      getCollaborationPolicy: async () => ({ data: { revision: '', view: {} } }),
+      previewCollaborationPolicy: async () => ({ data: { revision: '', view: {} } }),
+    },
+    '@/utils/collaborationPolicy': { sameEffectivePolicy: () => true },
     '@/api/assistant': { ASSISTANT_ACCESS_LEVELS: ['read_only', 'confirm', 'auto_write'] },
     '@/api/embed': { listEmbedChannels: async () => ({ data: [] }) },
     '@/api/skill': {},

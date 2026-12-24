@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/logger"
@@ -261,19 +262,24 @@ func (h *IMHandler) UpdateIMChannel(c *gin.Context) {
 	before := *channel
 
 	var req struct {
-		Name            *string    `json:"name"`
-		Mode            *string    `json:"mode"`
-		OutputMode      *string    `json:"output_mode"`
-		Locale          *string    `json:"locale"`
-		SessionMode     *string    `json:"session_mode"`
-		KnowledgeBaseID *string    `json:"knowledge_base_id"`
-		Credentials     types.JSON `json:"credentials"`
-		Enabled         *bool      `json:"enabled"`
-		AgentID         *string    `json:"agent_id"`
-		PrivatePreview  string     `json:"private_preview" binding:"max=64"`
+		Name             *string    `json:"name"`
+		Mode             *string    `json:"mode"`
+		OutputMode       *string    `json:"output_mode"`
+		Locale           *string    `json:"locale"`
+		SessionMode      *string    `json:"session_mode"`
+		KnowledgeBaseID  *string    `json:"knowledge_base_id"`
+		Credentials      types.JSON `json:"credentials"`
+		Enabled          *bool      `json:"enabled"`
+		AgentID          *string    `json:"agent_id"`
+		PrivatePreview   string     `json:"private_preview" binding:"max=64"`
+		ExpectedRevision string     `json:"expected_revision"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if !matchesRevision(channel.UpdatedAt, req.ExpectedRevision) {
+		c.JSON(http.StatusConflict, gin.H{"error": "channel changed; reload before saving"})
 		return
 	}
 
@@ -363,11 +369,16 @@ func (h *IMHandler) UpdateIMChannel(c *gin.Context) {
 	case credentialsUpdated || channel.Platform == "octo":
 		// Octo channels always take the locked write: their private scope is
 		// derived from fields a stale editor must not put back.
-		updateErr = h.imService.UpdateChannel(channel)
+		updateErr = h.imService.UpdateChannelIfUnchanged(channel, req.ExpectedRevision)
 	default:
-		updateErr = h.imService.UpdateChannelMetadata(channel, channel.Mode != originalMode)
+		updateErr = h.imService.UpdateChannelMetadataIfUnchanged(
+			channel, channel.Mode != originalMode, req.ExpectedRevision)
 	}
 	if updateErr != nil {
+		if errors.Is(updateErr, im.ErrChannelConflict) {
+			c.JSON(http.StatusConflict, gin.H{"error": "channel changed; reload before saving"})
+			return
+		}
 		if errors.Is(updateErr, im.ErrOctoPrivatePreview) {
 			writeOctoPrivateError(c, updateErr)
 			return
@@ -386,6 +397,17 @@ func (h *IMHandler) UpdateIMChannel(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"data": im.SummarizeIMChannel(*channel)})
+}
+
+// matchesRevision accepts an empty expected revision or an RFC3339Nano token
+// representing the same instant as the stored updated_at. Comparing instants
+// avoids UTC/offset formatting differences while preserving DB precision.
+func matchesRevision(stored time.Time, expected string) bool {
+	if expected == "" {
+		return true
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, expected)
+	return err == nil && stored.Equal(parsed)
 }
 
 func normalizeIMLocale(locale string) (string, error) {
@@ -463,6 +485,10 @@ func (h *IMHandler) ToggleIMChannel(c *gin.Context) {
 
 	channel, err := h.imService.ToggleChannel(channelID, tenantID)
 	if err != nil {
+		if errors.Is(err, im.ErrChannelConflict) {
+			c.JSON(http.StatusConflict, gin.H{"error": "channel changed; reload before saving"})
+			return
+		}
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "channel not found"})
 			return

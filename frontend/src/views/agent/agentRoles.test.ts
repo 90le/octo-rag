@@ -86,6 +86,19 @@ test('readback verifies each changed role and mode without requiring an unrelate
     assert.ok(!roleChangesMatch(changes, { ...changes, [key]: undefined }))
   }
   assert.ok(!roleChangesMatch(changes, { ...changes, collaboration: { mode: 'auto' } }))
+  const quotas = {
+    ...changes,
+    collaboration: {
+      mode: 'required' as const, max_concurrency: 4, timeout_seconds: 0,
+      model_call_limit: 100, token_limit: 2_000_000, cost_limit_micros: 500_000, cost_currency: 'CNY' as const,
+      policy_version: 1,
+    },
+  }
+  assert.ok(roleChangesMatch(quotas, { ...quotas, collaboration: { ...quotas.collaboration } }))
+  assert.ok(!roleChangesMatch(quotas, { ...quotas, collaboration: { ...quotas.collaboration, timeout_seconds: 600 } }))
+  assert.ok(!roleChangesMatch(quotas, { ...quotas, collaboration: { ...quotas.collaboration, model_call_limit: 0 } }))
+  assert.ok(!roleChangesMatch(quotas, { ...quotas, collaboration: { ...quotas.collaboration, token_limit: 0 } }))
+  assert.ok(!roleChangesMatch(quotas, { ...quotas, collaboration: { ...quotas.collaboration, cost_limit_micros: 0 } }))
   assert.ok(!roleChangesMatch(changes, { ...changes, department_tag: 'old' }))
   assert.ok(roleChangesMatch({ allow_as_entry: false }, { allow_as_entry: false, allow_as_team_lead: false }))
 })

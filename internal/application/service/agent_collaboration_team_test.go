@@ -262,3 +262,40 @@ func TestCollaborationAutoUsesOnlyConfiguredMembersWhenCalled(t *testing.T) {
 	require.NotNil(t, saved.Limits)
 	require.Equal(t, []string{}, saved.Limits.SkillNames)
 }
+
+func TestT0435SimpleRequestStaysDirectWhileRequiredAndOffRemainBound(t *testing.T) {
+	s, agents, _, ctx := collaborationService(t)
+	ctx = context.WithValue(ctx, childSourceKey{}, childSource{Agent: agents.agent, ModelID: "model"})
+
+	// Auto is on-demand: attaching exposes tools but creates no virtual members
+	// for a simple request, which can finish directly.
+	simpleRegistry := tools.NewToolRegistry()
+	simpleCfg := &types.AgentConfig{Collaboration: &types.CollaborationConfig{Mode: types.CollaborationModeAuto}}
+	require.NoError(t, s.attach(ctx, &agent.AgentEngine{}, simpleRegistry, simpleCfg, "simple-parent", "simple-turn"))
+	simpleScope := collaboration.Scope{TenantID: 7, UserID: "u", SessionID: "simple-parent", ID: "simple-turn"}
+	group, err := s.Runtime.Store.Read(ctx, simpleScope)
+	require.NoError(t, err)
+	require.Empty(t, group.Members, "a simple request must not create a worker")
+	finished, err := s.Runtime.Finish(ctx, simpleScope, group.NextSequence)
+	require.NoError(t, err)
+	require.True(t, finished)
+
+	// Off still disables delegation entirely.
+	offRegistry := tools.NewToolRegistry()
+	offCfg := &types.AgentConfig{Collaboration: &types.CollaborationConfig{Mode: types.CollaborationModeOff}}
+	require.NoError(t, s.attach(ctx, &agent.AgentEngine{}, offRegistry, offCfg, "off-parent", "off-turn"))
+	require.Empty(t, offRegistry.ListTools())
+
+	// Required keeps its existing mandatory dispatch behavior.
+	requiredCtx := types.WithCollaborationQuery(ctx, "compare two authorized reports")
+	requiredRegistry := tools.NewToolRegistry()
+	requiredCfg := &types.AgentConfig{Collaboration: &types.CollaborationConfig{
+		Mode: types.CollaborationModeRequired, MaxConcurrency: 2,
+	}}
+	require.NoError(t, s.attach(requiredCtx, &agent.AgentEngine{}, requiredRegistry, requiredCfg, "required-parent", "required-turn"))
+	requiredScope := collaboration.Scope{TenantID: 7, UserID: "u", SessionID: "required-parent", ID: "required-turn"}
+	requiredGroup, err := s.Runtime.Store.Read(requiredCtx, requiredScope)
+	require.NoError(t, err)
+	require.Len(t, requiredGroup.Members, 2)
+	require.Equal(t, types.CollaborationModeRequired, requiredGroup.Config.Mode)
+}

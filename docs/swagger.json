@@ -1413,6 +1413,239 @@
                 "x-agent-hint": "Changes the listed settings of an agent; a field left out is kept. agent_mode is quick-answer or smart-reasoning; MCP services and skills only run in smart-reasoning, and switching to it turns multi-turn on. system_prompt replaces the whole prompt, so start from the full prompt agent.get returns. Take model_id from model.list (a KnowledgeQA model) and rerank_model_id from a Rerank model in that list. Empty rerank_model_id clears the selection; omitting it preserves the saved value. Check available defaults when no model is selected. For knowledge search, report any unresolved chat or rerank model explicitly. Take knowledge base ids from knowledge_base.list and MCP service ids from mcp_service.list. Take web_search_provider_id from web_search_provider.list; an empty value follows the workspace default, and selecting a provider does not change web_search_enabled. Take skill names exactly from skill.list with the agent's sandbox_config_id. knowledge_base_ids, mcp_service_ids or selected_skills alone also switch that scope to selected."
             }
         },
+        "/agents/{id}/collaboration-policy": {
+            "get": {
+                "description": "按已保存策略、渠道策略和部署上限解析有效值、来源与存量差异。预览不授权、不调用模型。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "智能体"
+                ],
+                "summary": "读取智能体有效协作策略",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "智能体 ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "enum": [
+                            "web",
+                            "im"
+                        ],
+                        "type": "string",
+                        "default": "web",
+                        "description": "调用表面",
+                        "name": "surface",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Octo IM 渠道 ID",
+                        "name": "channel_id",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/internal_handler.DataResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "type": "object",
+                                            "properties": {
+                                                "channel_revision": {
+                                                    "type": "string"
+                                                },
+                                                "revision": {
+                                                    "type": "string"
+                                                },
+                                                "view": {
+                                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.CollaborationPolicyView"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    },
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ]
+            }
+        },
+        "/agents/{id}/collaboration-policy/preview": {
+            "post": {
+                "description": "计算草稿策略与渠道、部署约束合并后的有效值、来源和存量差异。不保存、不调用模型。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "智能体"
+                ],
+                "summary": "预览智能体有效协作策略",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "智能体 ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "拟保存策略",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.collaborationPolicyPreviewRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/internal_handler.DataResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "type": "object",
+                                            "properties": {
+                                                "channel_revision": {
+                                                    "type": "string"
+                                                },
+                                                "revision": {
+                                                    "type": "string"
+                                                },
+                                                "view": {
+                                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.CollaborationPolicyView"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                                },
+                                "success": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    },
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ]
+            }
+        },
         "/agents/{id}/copy": {
             "post": {
                 "description": "复制指定的智能体",
@@ -27777,6 +28010,9 @@
                 "plan_revision": {
                     "type": "integer"
                 },
+                "policy_source": {
+                    "type": "string"
+                },
                 "run_id": {
                     "type": "string"
                 },
@@ -27861,6 +28097,12 @@
                 "control_version": {
                     "type": "integer"
                 },
+                "depends_on": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "display_name": {
                     "type": "string"
                 },
@@ -27885,6 +28127,9 @@
                 "prompt_id": {
                     "type": "string"
                 },
+                "review": {
+                    "type": "boolean"
+                },
                 "role": {
                     "type": "string"
                 },
@@ -27897,11 +28142,20 @@
                 "status": {
                     "type": "string"
                 },
+                "step_id": {
+                    "type": "string"
+                },
                 "usage": {
                     "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_agent_collaboration.Usage"
                 },
                 "wait_reason": {
                     "type": "string"
+                },
+                "waiting_for": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 }
             }
         },
@@ -31934,6 +32188,16 @@
                 "model_call_limit": {
                     "type": "integer"
                 },
+                "policy_explicit": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "policy_version": {
+                    "description": "PolicyVersion 0 preserves a pre-v1.4 row; version 1 accepts an explicit\nzero as unlimited. PolicyExplicit records only fields intentionally set\nby the editor, so an omitted field can keep the stored value.",
+                    "type": "integer"
+                },
                 "timeout_seconds": {
                     "type": "integer"
                 },
@@ -31971,6 +32235,117 @@
                     "items": {
                         "type": "string"
                     }
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_types.CollaborationPolicyDifference": {
+            "type": "object",
+            "properties": {
+                "effective": {
+                    "type": "string"
+                },
+                "field": {
+                    "type": "string"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "stored": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_types.CollaborationPolicyValue": {
+            "type": "object",
+            "properties": {
+                "currency": {
+                    "type": "string"
+                },
+                "deadline": {
+                    "type": "string"
+                },
+                "mode": {
+                    "type": "string"
+                },
+                "overridden": {
+                    "type": "boolean"
+                },
+                "requires_review": {
+                    "type": "boolean"
+                },
+                "source": {
+                    "type": "string"
+                },
+                "state": {
+                    "type": "string"
+                },
+                "stored_currency": {
+                    "type": "string"
+                },
+                "stored_mode": {
+                    "type": "string"
+                },
+                "stored_state": {
+                    "type": "string"
+                },
+                "stored_value": {
+                    "type": "integer"
+                },
+                "value": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_types.CollaborationPolicyView": {
+            "type": "object",
+            "properties": {
+                "child_inherits_policy": {
+                    "type": "boolean"
+                },
+                "child_permissions_intersect": {
+                    "type": "boolean"
+                },
+                "cost_limit": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.CollaborationPolicyValue"
+                },
+                "differences": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.CollaborationPolicyDifference"
+                    }
+                },
+                "external_reply_wait": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.CollaborationPolicyValue"
+                },
+                "legacy": {
+                    "type": "boolean"
+                },
+                "main_task_deadline": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.CollaborationPolicyValue"
+                },
+                "max_concurrency": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.CollaborationPolicyValue"
+                },
+                "mode": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.CollaborationPolicyValue"
+                },
+                "model_call_limit": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.CollaborationPolicyValue"
+                },
+                "policy_version": {
+                    "type": "integer"
+                },
+                "requires_review": {
+                    "type": "boolean"
+                },
+                "surface": {
+                    "type": "string"
+                },
+                "timeout_seconds": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.CollaborationPolicyValue"
+                },
+                "token_limit": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.CollaborationPolicyValue"
                 }
             }
         },
@@ -46738,6 +47113,10 @@
                 "description": {
                     "type": "string"
                 },
+                "expected_revision": {
+                    "description": "ExpectedRevision is an optional optimistic-concurrency guard supplied by\nthe settings editor after reading the effective policy.",
+                    "type": "string"
+                },
                 "name": {
                     "type": "string"
                 }
@@ -47377,6 +47756,27 @@
                     "description": "false when any sandbox failed to start",
                     "type": "boolean",
                     "x-agent": true
+                }
+            }
+        },
+        "internal_handler.collaborationPolicyPreviewRequest": {
+            "type": "object",
+            "properties": {
+                "channel_collaboration": {
+                    "description": "ChannelCollaboration keeps the raw draft so preview applies the same\nOcto channel patch rules as PrepareOctoTeamSave, including rejecting\nfields an Octo channel cannot persist (such as agent quotas).",
+                    "type": "object"
+                },
+                "channel_id": {
+                    "type": "string"
+                },
+                "collaboration": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.CollaborationConfig"
+                },
+                "revision": {
+                    "type": "string"
+                },
+                "surface": {
+                    "type": "string"
                 }
             }
         },

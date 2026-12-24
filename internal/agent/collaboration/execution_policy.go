@@ -70,8 +70,12 @@ type ExecutionPolicy struct {
 	CostCurrency    string
 	Version         int
 	Source          string
-	ModelCallLimit  int
-	TokenLimit      int64
+	// Sources keeps the per-field origin chosen by the shared policy resolver
+	// when a group is created. It is copied from CollaborationConfig and
+	// survives retries, model switches and lease handover.
+	Sources        map[string]string `json:",omitempty"`
+	ModelCallLimit int
+	TokenLimit     int64
 }
 
 func (g *Group) applyExecutionPolicy(cfg *types.CollaborationConfig) error {
@@ -88,6 +92,16 @@ func (g *Group) applyExecutionPolicy(cfg *types.CollaborationConfig) error {
 	p := g.ExecutionPolicy
 	if p.Version != 1 || p.ModelCallLimit < 0 || p.TokenLimit < 0 || p.CostLimitMicros < 0 {
 		return ErrScope
+	}
+	if p.Sources == nil {
+		p.Sources = map[string]string{}
+	}
+	if cfg != nil {
+		for field, source := range cfg.PolicySources {
+			if _, exists := p.Sources[field]; !exists && source != "" {
+				p.Sources[field] = source
+			}
+		}
 	}
 	for _, c := range []*types.CollaborationConfig{g.Config, cfg} {
 		if c == nil {

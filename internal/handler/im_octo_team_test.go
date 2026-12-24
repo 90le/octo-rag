@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -200,4 +201,38 @@ func checkOctoTeamChannelEditor(t *testing.T, router *gin.Engine, svc *im.Servic
 	require.EqualValues(t, 1, active)
 	require.NoError(t, db.Table("im_channel_web_owners").Where("im_channel_id = ? AND deleted_at IS NULL", body.Data.ID).Count(&active).Error)
 	require.Zero(t, active)
+
+	revision := replaced.UpdatedAt.UTC().Format(time.RFC3339Nano)
+	conflict := doIMJSONRequest(t, router, http.MethodPut, path, `{
+		"expected_revision":"stale",
+		"credentials":{"collaboration":{"policy_version":1,"mode":"required","max_concurrency":2,"timeout_seconds":0}}}`, tenant)
+	require.Equal(t, http.StatusConflict, conflict.Code)
+	explicit := doIMJSONRequest(t, router, http.MethodPut, path, `{
+		"expected_revision":"`+revision+`",
+		"credentials":{"collaboration":{"policy_version":1,"mode":"required","max_concurrency":2,"timeout_seconds":0}}}`, tenant)
+	require.Equal(t, http.StatusOK, explicit.Code, explicit.Body.String())
+	updatedChannel, err := svc.GetChannelByIDAndTenant(body.Data.ID, tenant)
+	require.NoError(t, err)
+	upgraded := im.OctoTeamPolicyFor(updatedChannel)
+	require.Equal(t, types.CollaborationPolicyVersion, upgraded.PolicyVersion)
+	require.Equal(t, types.CollaborationModeRequired, upgraded.Mode)
+	require.Equal(t, 2, upgraded.MaxConcurrency)
+	require.Zero(t, upgraded.TimeoutSeconds)
+	require.Contains(t, upgraded.PolicyExplicit, types.CollaborationFieldTimeoutSeconds)
+	require.Equal(t, 0, updatedChannel.UpdatedAt.Nanosecond()%1000,
+		"PostgreSQL/SQLite revisions are returned at microsecond precision")
+	newRevision := updatedChannel.UpdatedAt.UTC().Format(time.RFC3339Nano)
+	require.NotEqual(t, revision, newRevision)
+	// Replaying the prior revision must not overwrite the newer policy.
+	staleReplay := doIMJSONRequest(t, router, http.MethodPut, path, `{
+		"expected_revision":"`+revision+`",
+		"credentials":{"collaboration":{"policy_version":1,"mode":"auto","max_concurrency":3,"timeout_seconds":60}}}`, tenant)
+	require.Equal(t, http.StatusConflict, staleReplay.Code)
+	afterReplay, err := svc.GetChannelByIDAndTenant(body.Data.ID, tenant)
+	require.NoError(t, err)
+	require.Equal(t, types.CollaborationModeRequired, im.OctoTeamPolicyFor(afterReplay).Mode)
+	nextRevision := doIMJSONRequest(t, router, http.MethodPut, path, `{
+		"expected_revision":"`+newRevision+`",
+		"credentials":{"collaboration":{"mode":"auto","max_concurrency":3,"timeout_seconds":60}}}`, tenant)
+	require.Equal(t, http.StatusOK, nextRevision.Code, nextRevision.Body.String())
 }
