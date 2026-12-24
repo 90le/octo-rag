@@ -35,8 +35,20 @@ func TestCompletionEvidenceIsPerRunAndDenialIsTerminal(t *testing.T) {
 func TestEnsureCompletionEvidenceDoesNotArmAnExplicitBoundary(t *testing.T) {
 	direct := EnsureCompletionEvidence(t.Context())
 	require.False(t, HasCompletionEvidenceGuard(direct))
-	require.True(t, HasCompletionEvidenceGuard(RequireCompletionEvidence(direct)))
+	require.False(t, AwaitingCompletionEvent(direct))
+
+	guarded := GuardCompletionEvidence(direct)
+	require.True(t, HasCompletionEvidenceGuard(guarded))
+	require.False(t, AwaitingCompletionEvent(guarded))
+
+	required := RequireCompletionEvidence(direct)
+	require.True(t, HasCompletionEvidenceGuard(required))
+	require.True(t, AwaitingCompletionEvent(required))
 
 	nested := EnsureCompletionEvidence(WithCompletionEvidence(t.Context()))
 	require.True(t, HasCompletionEvidenceGuard(nested))
+	require.True(t, AwaitingCompletionEvent(nested))
+
+	DenyCompletionEvidence(nested)
+	require.ErrorIs(t, CheckCompletionEvidence(nested), ErrCompletionEvidence)
 }

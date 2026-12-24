@@ -976,16 +976,51 @@ func applyIMCompleteDataToMessage(msg *types.Message, data event.AgentCompleteDa
 }
 
 // waitForIMAgentComplete blocks until EventAgentComplete, ctx cancellation, or timeout.
-func waitForIMAgentComplete(ctx context.Context, completeDone <-chan struct{}, sessionID string) {
+func waitForIMAgentComplete(ctx context.Context, completeDone <-chan struct{}, sessionID string) error {
 	timer := time.NewTimer(agentCompleteWaitTimeout)
 	defer timer.Stop()
 	select {
 	case <-completeDone:
+		return nil
 	case <-ctx.Done():
 		logger.Warnf(ctx, "[IM] QA context ended before agent complete event: session=%s", sessionID)
+		return ctx.Err()
 	case <-timer.C:
 		logger.Warnf(ctx, "[IM] Timed out waiting for agent complete event: session=%s", sessionID)
+		return context.DeadlineExceeded
 	}
+}
+
+// awaitIMCompletionBoundary ensures an explicit or evidence-capable run has
+// actually processed EventAgentComplete before any terminal update or platform
+// write. Agent returns that close the event channel without emitting Complete
+// are not proof that the verifier was bound; those runs fail closed once an
+// explicit boundary is open. Quick KnowledgeQA streams without an explicit
+// completion-event contract return immediately.
+func awaitIMCompletionBoundary(
+	ctx context.Context,
+	completeDone <-chan struct{},
+	sessionID string,
+	useAgent bool,
+	completeSeen func() bool,
+) error {
+	expected := event.AwaitingCompletionEvent(ctx)
+	if !useAgent && !expected {
+		return nil
+	}
+	waitErr := waitForIMAgentComplete(ctx, completeDone, sessionID)
+	requireProof := expected || (useAgent && event.HasCompletionEvidenceGuard(ctx))
+	if !requireProof {
+		return nil
+	}
+	if completeSeen != nil && completeSeen() && ctx.Err() == nil {
+		return nil
+	}
+	event.DenyCompletionEvidence(ctx)
+	if waitErr != nil {
+		return waitErr
+	}
+	return event.ErrCompletionEvidence
 }
 
 // pickIMStoredAnswer returns the best available answer text from IM stream buffers.
@@ -3582,7 +3617,7 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 			return nil
 		}
 		if imHasKnowledgeReferences(data.References) {
-			event.RequireCompletionEvidence(ctx)
+			event.GuardCompletionEvidence(ctx)
 		}
 		bufMu.Lock()
 		if assistantMsg != nil {
@@ -3852,8 +3887,19 @@ loop:
 		}
 	}
 
-	if useAgent {
-		waitForIMAgentComplete(qaCtx, completeDone, session.ID)
+	if err := awaitIMCompletionBoundary(qaCtx, completeDone, session.ID, useAgent, func() bool {
+		bufMu.Lock()
+		defer bufMu.Unlock()
+		return agentDone
+	}); err != nil {
+		// No terminal platform write or final persistence may follow an
+		// unproven completion boundary. Mark the stream closed locally so the
+		// deferred EndStream path cannot emit a neutral close after denial.
+		ended = true
+		bufMu.Lock()
+		snapshot := *assistantMsg
+		bufMu.Unlock()
+		return s.failIMReply(ctx, &snapshot, err)
 	}
 
 	bufMu.Lock()
@@ -4077,6 +4123,7 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 	var answerBuilder strings.Builder
 	var qaErr error
 	var answerFallback bool
+	var completeSeen bool
 	var mcpAuthServices []imMCPAuthService
 	mcpAuthSeen := make(map[string]bool)
 	done := make(chan struct{})
@@ -4157,7 +4204,7 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 			return nil
 		}
 		if imHasKnowledgeReferences(data.References) {
-			event.RequireCompletionEvidence(ctx)
+			event.GuardCompletionEvidence(ctx)
 		}
 		answerMu.Lock()
 		refs := []*types.SearchResult(assistantMsg.KnowledgeReferences)
@@ -4174,6 +4221,7 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 		}
 		event.BindCompletionEvidence(ctx, data)
 		answerMu.Lock()
+		completeSeen = true
 		applyIMCompleteDataToMessage(assistantMsg, data)
 		if data.Cancelled {
 			qaErr = context.Canceled
@@ -4228,8 +4276,15 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 	// Wait for completion or cancellation (e.g., /stop)
 	select {
 	case <-done:
-		if useAgent {
-			waitForIMAgentComplete(ctx, completeDone, session.ID)
+		if err := awaitIMCompletionBoundary(ctx, completeDone, session.ID, useAgent, func() bool {
+			answerMu.Lock()
+			defer answerMu.Unlock()
+			return completeSeen
+		}); err != nil {
+			answerMu.Lock()
+			cancelled := *assistantMsg
+			answerMu.Unlock()
+			return "", s.failIMReply(ctx, &cancelled, err)
 		}
 	case <-ctx.Done():
 		// Keep partial text for history, but never mark an interrupted answer successful.

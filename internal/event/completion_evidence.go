@@ -12,17 +12,20 @@ var ErrCompletionEvidence = errors.New("completion evidence no longer authorized
 type (
 	completionKey      struct{}
 	completionEvidence struct {
-		mu       sync.Mutex
-		check    func(context.Context) error
-		denied   bool
-		explicit bool
+		mu            sync.Mutex
+		check         func(context.Context) error
+		denied        bool
+		explicit      bool
+		awaitComplete bool
 	}
 )
 
 // WithCompletionEvidence creates an independent delivery boundary for one run.
-// Workers and follow-up turns must never replace a parent's proof.
+// The producer is expected to bind completion evidence through
+// EventAgentComplete before terminal delivery. Workers and follow-up turns must
+// never replace a parent's proof.
 func WithCompletionEvidence(ctx context.Context) context.Context {
-	return context.WithValue(ctx, completionKey{}, &completionEvidence{explicit: true})
+	return context.WithValue(ctx, completionKey{}, &completionEvidence{explicit: true, awaitComplete: true})
 }
 
 // EnsureCompletionEvidence preserves the same guard across nested transport calls.
@@ -34,12 +37,28 @@ func EnsureCompletionEvidence(ctx context.Context) context.Context {
 }
 
 // RequireCompletionEvidence upgrades an existing guard, or opens a new one, to
-// an explicit fail-closed delivery boundary. It never clears a bound verifier
-// or a prior denial.
+// an explicit fail-closed delivery boundary that also expects EventAgentComplete
+// before terminal delivery. It never clears a bound verifier or a prior denial.
 func RequireCompletionEvidence(ctx context.Context) context.Context {
 	state, _ := ctx.Value(completionKey{}).(*completionEvidence)
 	if state == nil {
 		return WithCompletionEvidence(ctx)
+	}
+	state.mu.Lock()
+	state.explicit = true
+	state.awaitComplete = true
+	state.mu.Unlock()
+	return ctx
+}
+
+// GuardCompletionEvidence arms an existing guard, or opens a new one, as a
+// fail-closed terminal delivery boundary without requiring EventAgentComplete.
+// KnowledgeQA streams with references use it because they finish with a
+// terminal FinalAnswer event and do not emit an agent completion event.
+func GuardCompletionEvidence(ctx context.Context) context.Context {
+	state, _ := ctx.Value(completionKey{}).(*completionEvidence)
+	if state == nil {
+		return context.WithValue(ctx, completionKey{}, &completionEvidence{explicit: true})
 	}
 	state.mu.Lock()
 	state.explicit = true
@@ -107,4 +126,29 @@ func HasCompletionEvidenceGuard(ctx context.Context) bool {
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	return state.explicit
+}
+
+// AwaitingCompletionEvent reports that terminal delivery must wait for
+// EventAgentComplete to bind the run's verifier (or explicitly confirm that no
+// verifier is required).
+func AwaitingCompletionEvent(ctx context.Context) bool {
+	state, _ := ctx.Value(completionKey{}).(*completionEvidence)
+	if state == nil {
+		return false
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	return state.awaitComplete
+}
+
+// DenyCompletionEvidence permanently closes a run's delivery boundary when a
+// required completion event or verifier does not arrive within its bound.
+func DenyCompletionEvidence(ctx context.Context) {
+	state, _ := ctx.Value(completionKey{}).(*completionEvidence)
+	if state == nil {
+		return
+	}
+	state.mu.Lock()
+	state.denied = true
+	state.mu.Unlock()
 }

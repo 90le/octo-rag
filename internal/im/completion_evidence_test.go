@@ -6,6 +6,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -337,35 +339,38 @@ func TestIMCompletionEvidenceUnknownFinalizeDoesNotReplay(t *testing.T) {
 func TestIMCompletionEvidenceUnknownFinalizeFailsClosedBeforeVerifierBind(t *testing.T) {
 	for _, mode := range []string{"full", "stream"} {
 		t.Run(mode, func(t *testing.T) {
-			service, adapter, _, order := newFullOutputHarness("")
-			adapter.finalizeErr = errors.New("timed out after request write")
-			service.sessionService = &exitSessionService{
-				run: func(ctx context.Context, bus *event.EventBus) error {
-					return bus.Emit(ctx, event.Event{
-						Type: event.EventAgentFinalAnswer,
-						Data: event.AgentFinalAnswerData{Content: "uncertain-final", Done: true},
-					})
-				},
-			}
-			ctx := event.WithCompletionEvidence(t.Context())
-			msg := &IncomingMessage{Platform: PlatformFeishu, UserID: "user", Content: "question"}
-			session := &types.Session{ID: "unknown-final-before-bind"}
-			var err error
-			if mode == "full" {
-				err = service.handleMessageFullOutput(
-					ctx, msg, session, nil, nil, nil, nil, adapter, adapter, "user", nil,
-				)
-			} else {
-				err = service.handleMessageStream(
-					ctx, msg, session, nil, nil, nil, nil, adapter, adapter, "user", nil,
-				)
-			}
-			require.Error(t, err)
-			require.Zero(t, adapter.plainReplies)
-			for _, step := range order.snapshot() {
-				require.NotEqual(t, "plain-reply", step)
-				require.NotEqual(t, "end", step)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				service, adapter, _, order := newFullOutputHarness("")
+				adapter.finalizeErr = errors.New("timed out after request write")
+				service.sessionService = &exitSessionService{
+					run: func(ctx context.Context, bus *event.EventBus) error {
+						return bus.Emit(ctx, event.Event{
+							Type: event.EventAgentFinalAnswer,
+							Data: event.AgentFinalAnswerData{Content: "uncertain-final", Done: true},
+						})
+					},
+				}
+				ctx := event.WithCompletionEvidence(context.Background())
+				msg := &IncomingMessage{Platform: PlatformFeishu, UserID: "user", Content: "question"}
+				session := &types.Session{ID: "unknown-final-before-bind"}
+				var err error
+				if mode == "full" {
+					err = service.handleMessageFullOutput(
+						ctx, msg, session, nil, nil, nil, nil, adapter, adapter, "user", nil,
+					)
+				} else {
+					err = service.handleMessageStream(
+						ctx, msg, session, nil, nil, nil, nil, adapter, adapter, "user", nil,
+					)
+				}
+				require.Error(t, err)
+				require.ErrorIs(t, event.CheckCompletionEvidence(ctx), event.ErrCompletionEvidence)
+				require.Zero(t, adapter.plainReplies)
+				for _, step := range order.snapshot() {
+					require.NotEqual(t, "plain-reply", step)
+					require.NotEqual(t, "end", step)
+				}
+			})
 		})
 	}
 }
@@ -489,6 +494,135 @@ func TestIMStreamRechecksEvidenceAfterMessageUpdate(t *testing.T) {
 	require.NotContains(t, stored.Content, "private-stream-answer")
 	require.Empty(t, stored.Artifacts)
 	require.Empty(t, stored.KnowledgeReferences)
+}
+
+func TestIMCompletionBoundaryWaitsForDelayedCompleteBeforeDelivery(t *testing.T) {
+	for _, mode := range []string{"stream", "full"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var revoked atomic.Bool
+				doneEmitted := make(chan struct{})
+				releaseComplete := make(chan struct{})
+				var releaseOnce sync.Once
+				release := func() { releaseOnce.Do(func() { close(releaseComplete) }) }
+				defer release()
+
+				service, adapter, _, _ := newFullOutputHarness("")
+				service.sessionService = &exitSessionService{
+					run: func(ctx context.Context, bus *event.EventBus) error {
+						if err := bus.Emit(ctx, event.Event{
+							Type: event.EventAgentFinalAnswer,
+							Data: event.AgentFinalAnswerData{Content: "private-delayed-answer", Done: true},
+						}); err != nil {
+							return err
+						}
+						close(doneEmitted)
+						select {
+						case <-releaseComplete:
+						case <-ctx.Done():
+							return ctx.Err()
+						}
+						return bus.EmitAndWait(ctx, event.Event{
+							Type: event.EventAgentComplete,
+							Data: event.AgentCompleteData{
+								FinalAnswer:      "private-delayed-answer",
+								RequiresEvidence: true,
+								RecheckEvidence: func(context.Context) error {
+									if revoked.Load() {
+										return errors.New("revoked before complete")
+									}
+									return nil
+								},
+							},
+						})
+					},
+				}
+
+				ctx := event.WithCompletionEvidence(context.Background())
+				msg := &IncomingMessage{Platform: PlatformFeishu, UserID: "user", Content: "question"}
+				session := &types.Session{ID: "delayed-complete-" + mode}
+				result := make(chan error, 1)
+				go func() {
+					if mode == "full" {
+						result <- service.handleMessageFullOutput(
+							ctx, msg, session, nil, nil, nil, nil, adapter, adapter, "user", nil,
+						)
+						return
+					}
+					result <- service.handleMessageStream(
+						ctx, msg, session, nil, nil, nil, nil, adapter, adapter, "user", nil,
+					)
+				}()
+
+				<-doneEmitted
+				synctest.Wait()
+				require.Nil(t, service.messageService.(*fullOutputMessageService).latestUpdate())
+				require.Empty(t, adapter.finalContent)
+				require.Zero(t, adapter.plainReplies)
+
+				revoked.Store(true)
+				release()
+				select {
+				case err := <-result:
+					require.ErrorIs(t, err, ErrScopeDenied)
+				case <-time.After(time.Second):
+					t.Fatal("completion boundary did not return after delayed Complete")
+				}
+				require.Empty(t, adapter.finalContent)
+				require.Zero(t, adapter.plainReplies)
+				stored := service.messageService.(*fullOutputMessageService).latestUpdate()
+				require.NotNil(t, stored)
+				require.True(t, stored.DerivedOutputWithheld())
+				require.False(t, stored.IsCompleted)
+				require.NotContains(t, stored.Content, "private-delayed-answer")
+				require.Empty(t, stored.Artifacts)
+				require.Empty(t, stored.KnowledgeReferences)
+			})
+		})
+	}
+}
+
+func TestIMQuickQAReferencesDoNotWaitForAgentComplete(t *testing.T) {
+	for _, mode := range []string{"stream", "full"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				service, adapter, _, _ := newFullOutputHarness("")
+				service.sessionService = &exitSessionService{
+					run: func(ctx context.Context, bus *event.EventBus) error {
+						if err := bus.Emit(ctx, event.Event{
+							Type: event.EventAgentReferences,
+							Data: event.AgentReferencesData{References: []*types.SearchResult{{
+								ID: "chunk-1", KnowledgeID: "doc-1", KnowledgeBaseID: "kb-1", Content: "source",
+							}}},
+						}); err != nil {
+							return err
+						}
+						return bus.Emit(ctx, event.Event{
+							Type: event.EventAgentFinalAnswer,
+							Data: event.AgentFinalAnswerData{Content: "referenced answer", Done: true},
+						})
+					},
+				}
+
+				ctx := context.Background()
+				msg := &IncomingMessage{Platform: PlatformFeishu, UserID: "user", Content: "question"}
+				session := &types.Session{ID: "quick-references-" + mode}
+				var err error
+				if mode == "full" {
+					err = service.handleMessageFullOutput(
+						ctx, msg, session, nil, nil, nil, nil, adapter, adapter, "user", nil,
+					)
+				} else {
+					err = service.handleMessageStream(
+						ctx, msg, session, nil, nil, nil, nil, adapter, adapter, "user", nil,
+					)
+				}
+				require.NoError(t, err)
+				require.Equal(t, "referenced answer", adapter.finalContent)
+				require.Zero(t, adapter.plainReplies)
+			})
+		})
+	}
 }
 
 type endTimeoutAfterFinalAdapter struct {
