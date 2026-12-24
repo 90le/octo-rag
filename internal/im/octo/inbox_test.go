@@ -286,7 +286,7 @@ func TestInboxDeniedInputIsNotRetainedAndRevokedReplyIsNotSent(t *testing.T) {
 	defer server.Close()
 	a.api.base = server.URL
 	a.recoverInbox(ctx, func(context.Context, *im.IncomingMessage) error { handlerCalls++; return nil })
-	if row := inboxRow(t, a, msg.MessageID); row.State != "ignored" || row.ErrorCode != "authorization_changed" {
+	if row := inboxRow(t, a, msg.MessageID); row.State != "failed" || row.ErrorCode != "authorization_changed" {
 		t.Fatalf("revoked reply not terminal: %+v", row)
 	}
 	if handlerCalls != 0 {

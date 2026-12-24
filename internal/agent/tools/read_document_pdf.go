@@ -82,13 +82,15 @@ func (t *ReadDocumentTool) readPDFPages(ctx context.Context, k *types.Knowledge,
 	}
 	defer done()
 	rows, err := render(ctx, file, source, numbers)
-	if _, authErr := check(ctx); authErr != nil || ctx.Err() != nil {
+	fresh, authErr := check(ctx)
+	if authErr != nil || ctx.Err() != nil {
 		return pdfReadFailure("document_unavailable")
 	}
 	if err != nil || len(rows) != len(numbers) {
 		return unread("office_render_failed")
 	}
 	complete := true
+	readPages := make([]int, 0, len(rows))
 	for i, page := range rows {
 		if page.Number != numbers[i] || len(page.Text) > 4096 {
 			return unread("office_render_failed")
@@ -96,10 +98,15 @@ func (t *ReadDocumentTool) readPDFPages(ctx context.Context, k *types.Knowledge,
 		if page.Problem != "" {
 			rows[i] = types.PDFPage{Number: page.Number, Problem: page.Problem}
 			complete = false
-		} else if page.Method != "render" || strings.TrimSpace(page.Text) == "" {
+			continue
+		}
+		if page.Method != "render" || strings.TrimSpace(page.Text) == "" {
 			rows[i] = types.PDFPage{Number: page.Number, Problem: "missing"}
 			complete = false
-		} else if page.Truncated {
+			continue
+		}
+		readPages = append(readPages, page.Number)
+		if page.Truncated {
 			complete = false
 		}
 	}
@@ -108,5 +115,25 @@ func (t *ReadDocumentTool) readPDFPages(ctx context.Context, k *types.Knowledge,
 	if err != nil {
 		return nil, err
 	}
-	return &types.ToolResult{Success: true, Output: string(raw), Data: data}, nil
+	var sources types.References
+	if len(readPages) > 0 {
+		pagesProof, ok := types.CanonicalDocumentPages(readPages)
+		if !ok {
+			return unread("office_render_failed")
+		}
+		documentSource := DocumentResultSource(fresh, fingerprint, digest, readPages)
+		if documentSource == nil {
+			return pdfReadFailure("document_unavailable")
+		}
+		if t.rememberDocument != nil {
+			if err := t.rememberDocument(ctx, fresh, fingerprint, digest, pagesProof); err != nil {
+				return &types.ToolResult{Success: false, Error: "document evidence unavailable"}, err
+			}
+		}
+		sources = types.References{documentSource}
+	}
+	return &types.ToolResult{
+		Success: true, Output: string(raw), Data: data,
+		ResultSources: sources,
+	}, nil
 }

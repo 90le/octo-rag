@@ -311,6 +311,15 @@ func (r *messageRepository) UpdateMessage(ctx context.Context, message *types.Me
 		).Omit("context_checkpoint").Updates(message).Error; err != nil {
 			return err
 		}
+		if message.DerivedOutputWithheld() {
+			// A late revocation can follow a successful final write. Normal
+			// updates intentionally omit these zero values and checkpoints.
+			if err := tx.Model(&types.Message{}).Where("id = ? AND session_id = ?", message.ID, message.SessionID).UpdateColumns(map[string]any{
+				"is_completed": false, "sandbox_checkpoint": nil, "context_checkpoint": nil,
+			}).Error; err != nil {
+				return err
+			}
+		}
 		// Updates skips zero values; written on its own so a resumed or
 		// closed run can clear it.
 		if err := tx.Model(&types.Message{}).Where(

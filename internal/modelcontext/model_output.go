@@ -242,6 +242,7 @@ func (r *sourceRegistry) modelChunksFromRows(mode string, rows []map[string]inte
 		if chunkIndex == 0 {
 			chunkIndex = intValue(row, "index")
 		}
+		content := stringValue(row, "content")
 		chunkHandle := r.RegisterChunk(ChunkReference{
 			ChunkID:         chunkID,
 			KnowledgeID:     knowledgeID,
@@ -249,6 +250,8 @@ func (r *sourceRegistry) modelChunksFromRows(mode string, rows []map[string]inte
 			DocumentTitle:   title,
 			ChunkIndex:      chunkIndex,
 			ChunkType:       chunkType,
+			Content:         content,
+			ContentRevision: intValue(row, "content_revision"),
 		})
 		chunks = append(chunks, modelChunk{
 			handle:     chunkHandle,

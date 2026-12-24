@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"testing"
@@ -34,6 +35,16 @@ func TestReadDocumentPDFPages(t *testing.T) {
 	reader := &originalReaderStub{}
 	ctx := types.WithIMKnowledgeScope(context.WithValue(t.Context(), types.TenantIDContextKey, uint64(7)), []string{"kb-1"})
 	ctx = types.WithKnowledgeOriginals(types.WithIMOriginals(ctx, "release"), reader)
+	var recorded []*types.Knowledge
+	var recordedVersions, recordedDigests, recordedPages []string
+	var recordErr error
+	tool.WithDocumentEvidenceRecorder(func(_ context.Context, doc *types.Knowledge, version, digest, pages string) error {
+		recorded = append(recorded, doc)
+		recordedVersions = append(recordedVersions, version)
+		recordedDigests = append(recordedDigests, digest)
+		recordedPages = append(recordedPages, pages)
+		return recordErr
+	})
 	require.NotContains(t, string(tool.Parameters()), "pdf_pages")
 	require.Contains(t, string(tool.ForOriginals(ctx).Parameters()), "pdf_pages")
 	live := types.WithIMOriginalCheck(ctx, func(context.Context, string, string, string) (string, error) { return k.FileHash, nil })
@@ -79,10 +90,77 @@ func TestReadDocumentPDFPages(t *testing.T) {
 	require.NotContains(t, got.Output, "stale index")
 	require.Contains(t, got.Output, "missing")
 	require.Equal(t, false, got.Data["complete"])
+	require.Len(t, got.ResultSources, 1)
+	source := got.ResultSources[0]
+	require.Equal(t, DocumentResultSourceID(k.ID), source.ID)
+	require.Equal(t, k.ID, source.KnowledgeID)
+	require.Equal(t, k.KnowledgeBaseID, source.KnowledgeBaseID)
+	require.Equal(t, types.KnowledgeDistributionFingerprint(k), source.ResultDocumentVersion)
+	require.Equal(t, k.FileHash, source.ResultDocumentDigest)
+	require.Equal(t, "15,16", source.ResultDocumentPages)
+	require.Empty(t, source.Content)
+	for _, chunk := range repo.ordered {
+		require.NotEqual(t, chunk.ID, source.ID, "physical pages must not impersonate indexed chunks")
+	}
+	require.Len(t, recorded, 1)
+	require.Equal(t, k.ID, recorded[0].ID)
+	require.Equal(t, source.ResultDocumentVersion, recordedVersions[0])
+	require.Equal(t, source.ResultDocumentDigest, recordedDigests[0])
+	require.Equal(t, "15,16", recordedPages[0])
+	require.Empty(t, recordErr)
 	revoke = true
 	got, err = tool.Execute(run, request)
 	require.NoError(t, err)
 	require.False(t, got.Success)
 	require.Empty(t, got.Output)
 	require.Equal(t, 2, calls)
+	require.Len(t, recorded, 1, "revoked page reads must not register evidence")
+
+	revoke = false
+	reader.revoked = false
+	recordErr = errors.New("evidence unavailable")
+	got, err = tool.Execute(run, request)
+	require.ErrorIs(t, err, recordErr)
+	require.False(t, got.Success)
+	require.Empty(t, got.Output)
+	require.Equal(t, 3, calls)
+	require.Len(t, recorded, 2, "a recorder failure still proves success path reached registration")
+	require.Equal(t, source.ResultDocumentVersion, recordedVersions[1])
+	require.Equal(t, source.ResultDocumentDigest, recordedDigests[1])
+	require.Equal(t, "15,16", recordedPages[1])
+}
+
+func TestReadDocumentPDFPagesReportsProblemWithoutDocumentEvidence(t *testing.T) {
+	tool, _ := newReadDocumentFixture(1)
+	k := tool.knowledgeService.(*readDocKnowledgeService).docs["doc-1"]
+	k.EnableStatus = "enabled"
+	k.FilePath = "resource://AbCdEfGhIjKlMnOpQrStUv"
+	k.FileHash = fmt.Sprintf("%x", sha256.Sum256([]byte(k.ID)))
+	reader := &originalReaderStub{}
+	ctx := types.WithIMKnowledgeScope(context.WithValue(t.Context(), types.TenantIDContextKey, uint64(7)), []string{"kb-1"})
+	ctx = types.WithKnowledgeOriginals(types.WithIMOriginals(ctx, "release"), reader)
+	live := types.WithIMOriginalCheck(ctx, func(context.Context, string, string, string) (string, error) { return k.FileHash, nil })
+	recorded := 0
+	tool.WithDocumentEvidenceRecorder(func(_ context.Context, _ *types.Knowledge, _, _, _ string) error {
+		recorded++
+		return nil
+	})
+	calls := 0
+	run := types.WithPDFRenderer(live, func(_ context.Context, _ io.Reader, _ types.KnowledgeOriginalRef, nums []int) ([]types.PDFPage, error) {
+		calls++
+		require.Equal(t, []int{15, 16}, nums)
+		return []types.PDFPage{
+			{Number: 15, Problem: "encrypted"},
+			{Number: 16, Problem: "encrypted"},
+		}, nil
+	})
+
+	got, err := tool.Execute(run, []byte(`{"id":"doc-1","pdf_pages":[15,16]}`))
+	require.NoError(t, err)
+	require.True(t, got.Success, got.Error)
+	require.Contains(t, got.Output, `"problem":"encrypted"`)
+	require.Equal(t, false, got.Data["complete"])
+	require.Empty(t, got.ResultSources)
+	require.Zero(t, recorded, "problem-only pages must not register a document text proof")
+	require.Equal(t, 1, calls)
 }

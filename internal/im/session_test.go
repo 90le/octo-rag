@@ -233,7 +233,10 @@ func TestCreateIMMessagePayloadsShareRequestShape(t *testing.T) {
 
 func TestApplyIMCompleteDataToMessage(t *testing.T) {
 	msg := &types.Message{ID: "assistant-1", Role: "assistant"}
-	ref := &types.SearchResult{ID: "chunk-1", KnowledgeID: "knowledge-1"}
+	ref := &types.SearchResult{
+		ID: "chunk-1", KnowledgeID: "knowledge-1", KnowledgeBaseID: "kb-1",
+		Content: "cited body", ContentRevision: 2,
+	}
 	steps := []types.AgentStep{{
 		Iteration:        1,
 		ReasoningContent: "thinking",
@@ -254,6 +257,9 @@ func TestApplyIMCompleteDataToMessage(t *testing.T) {
 	}
 	if len(msg.KnowledgeReferences) != 1 || msg.KnowledgeReferences[0].ID != "chunk-1" {
 		t.Fatalf("KnowledgeReferences = %#v, want chunk-1", msg.KnowledgeReferences)
+	}
+	if msg.KnowledgeReferences[0].Content != "cited body" || msg.KnowledgeReferences[0].ContentRevision != 2 {
+		t.Fatalf("KnowledgeReferences proof = %#v, want content and revision", msg.KnowledgeReferences[0])
 	}
 	if len(msg.AgentSteps) != 1 || msg.AgentSteps[0].ReasoningContent != "thinking" {
 		t.Fatalf("AgentSteps = %#v, want one thinking step", msg.AgentSteps)

@@ -17,6 +17,9 @@ import (
 // call. Native member dispatch and delivery have their own transactional
 // request handles; never wrap or replay those ledgers through this path.
 func (e *AgentEngine) executeCheckpointed(ctx context.Context, id, name string, args json.RawMessage) (*types.ToolResult, error) {
+	if err := e.checkSharedEvidence(ctx); err != nil {
+		return nil, err
+	}
 	b := e.collaboration
 	if b == nil || b.Scope.ID == "" {
 		return e.toolRegistry.ExecuteTool(ctx, name, args)
@@ -27,6 +30,9 @@ func (e *AgentEngine) executeCheckpointed(ctx context.Context, id, name string, 
 	}
 	var claim *collaboration.EffectClaim
 	meta.BeforeDispatch = func(call context.Context, target string, approved json.RawMessage) error {
+		if err := e.checkSharedEvidence(call); err != nil {
+			return err
+		}
 		if claim != nil {
 			return collaboration.ErrEffectPending
 		}

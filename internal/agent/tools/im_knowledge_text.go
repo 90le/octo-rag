@@ -3,7 +3,6 @@ package tools
 import (
 	"context"
 	"crypto/sha256"
-	"regexp"
 
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -15,11 +14,57 @@ type ResultPageProof struct {
 	ID, KnowledgeID, KnowledgeBaseID string
 	ContentRevision                  int
 	Digest                           [sha256.Size]byte
+	DocumentVersion                  string
+	DocumentDigest                   string
+	DocumentPages                    string
+}
+
+// DocumentResultSourceID is a document-addressed live reference key. It is
+// deliberately distinct from any chunk ID and is never serialized as a chunk.
+func DocumentResultSourceID(knowledgeID string) string {
+	return types.DocumentResultSourceID(knowledgeID)
+}
+
+// DocumentResultSource binds a physical document read to its live version and
+// approved original digest without inventing an indexed chunk.
+func DocumentResultSource(k *types.Knowledge, version, digest string, pages []int) *types.SearchResult {
+	if k == nil || k.ID == "" || k.KnowledgeBaseID == "" || version == "" || len(digest) != 64 {
+		return nil
+	}
+	pageProof, ok := types.CanonicalDocumentPages(pages)
+	if !ok {
+		return nil
+	}
+	return &types.SearchResult{
+		ID:                    DocumentResultSourceID(k.ID),
+		KnowledgeID:           k.ID,
+		KnowledgeBaseID:       k.KnowledgeBaseID,
+		ResultDocumentVersion: version,
+		ResultDocumentDigest:  digest,
+		ResultDocumentPages:   pageProof,
+	}
+}
+
+// DocumentOnly reports whether the proof is bound to a live document version
+// and approved original digest rather than an indexed chunk.
+func (p ResultPageProof) DocumentOnly() bool {
+	return p.DocumentVersion != "" || p.DocumentDigest != "" || p.DocumentPages != ""
 }
 
 // Current checks raw identity, revision and state before reapplying the IM
 // text-only projection. Never feed projected bytes to the history verifier.
 func (p ResultPageProof) Current(ctx context.Context, k *types.Knowledge, c *types.Chunk) bool {
+	if p.DocumentOnly() {
+		if c != nil || p.ID != DocumentResultSourceID(p.KnowledgeID) || p.DocumentVersion == "" || len(p.DocumentDigest) != 64 ||
+			!types.ValidateDocumentPages(p.DocumentPages) ||
+			k == nil || k.ID != p.KnowledgeID || k.KnowledgeBaseID != p.KnowledgeBaseID || !currentIMDocument(ctx, k) ||
+			!types.IMKnowledgeScopeAllows(ctx, k.KnowledgeBaseID) ||
+			types.KnowledgeDistributionFingerprint(k) != p.DocumentVersion {
+			return false
+		}
+		digest, err := types.RecheckIMOriginal(ctx, k.KnowledgeBaseID, k.ID, k.FilePath)
+		return err == nil && digest == p.DocumentDigest
+	}
 	if c == nil || !types.IsCurrentReferenceDocument(k) {
 		return false
 	}
@@ -63,20 +108,23 @@ func imTextDocument(ctx context.Context, k *types.Knowledge, revision string) *t
 	return &copyDoc
 }
 
-var imEmbeddedAsset = regexp.MustCompile(`(?is)!\[[^\n]*?\]\([^\n]*?\)|<image(?:_ocr|_caption)?\b.*?(?:</image(?:_ocr|_caption)?>|$)|<img\b[^>]*>|(?m:^> \*\*image (?:text \(ocr\)|caption):\*\*[^\n]*(?:\n>[^\n]*)*)|resource://[a-z0-9_-]+`)
-
 func imTextChunk(k *types.Knowledge, c *types.Chunk) *types.Chunk {
-	if c == nil || c.KnowledgeID != k.ID || c.KnowledgeBaseID != k.KnowledgeBaseID || c.TenantID != k.TenantID ||
-		c.DeletedAt.Valid || !c.IsEnabled || (c.IndexStatus != "" && c.IndexStatus != "ready") ||
-		(c.ChunkType != types.ChunkTypeText && c.ChunkType != types.ChunkTypeFAQ) {
-		return nil
-	}
-	text := *c
-	text.Content = imEmbeddedAsset.ReplaceAllString(c.Content, "")
-	text.ImageInfo = ""
-	text.Metadata = nil
-	text.SourceLocators = nil
-	return &text
+	return types.IMTextChunk(k, c)
+}
+
+// IMTextProjectionContent returns the exact server-produced text-only body that
+// an IM turn may cite for a chunk. It returns false for non-text media or
+// revoked/stale rows so callers cannot treat an empty projection as evidence.
+func IMTextProjectionContent(k *types.Knowledge, c *types.Chunk) (string, bool) {
+	return types.IMTextProjectionContent(k, c)
+}
+
+// MatchesIMTextReference verifies an IM citation against either the exact raw
+// chunk or the deterministic text-only projection the IM model actually saw.
+// Identity, tenant, publication state and ContentRevision are always checked
+// against the live row; an arbitrary truncated/edited body is never accepted.
+func MatchesIMTextReference(k *types.Knowledge, c *types.Chunk, r *types.SearchResult) bool {
+	return types.MatchesIMTextReference(k, c, r)
 }
 
 func imTextPage(k *types.Knowledge, chunks []*types.Chunk) []*types.Chunk {

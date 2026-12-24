@@ -1289,6 +1289,7 @@ type searchVersion struct {
 func addSearchProvenance(row map[string]any, source *types.SearchResult) {
 	v := documentVersion(source)
 	row["version"], row["updated_at"], row["effective_status"] = v.version, v.updated, v.status
+	row["content_revision"] = source.ContentRevision
 	if source.KnowledgeFilename != "" {
 		row["knowledge_filename"] = source.KnowledgeFilename
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/types"
 	"gorm.io/gorm"
 )
@@ -95,6 +96,13 @@ func (s *Service) finalizeIMArtifacts(ctx context.Context, msg *types.Message, a
 			notice += "\n\n文本附件发送状态待核实，请先检查会话。"
 		}
 		stage.mu.Unlock()
+	}
+	if event.CheckCompletionEvidence(ctx) != nil {
+		if msg != nil {
+			msg.WithholdDerivedOutput()
+			return msg.Content
+		}
+		return imErrorFallback
 	}
 	if private, _ := ctx.Value(privateOriginalTurn{}).(bool); private {
 		return PrivateOriginalNotice

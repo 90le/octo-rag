@@ -16,6 +16,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	appservice "github.com/Tencent/WeKnora/internal/application/service"
+	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 	"gorm.io/gorm"
@@ -162,7 +163,7 @@ func (s *Service) deliverTeamOutputs(ctx context.Context, msg *types.Message) (s
 		return unavailable()
 	}
 	check := func(c context.Context) error {
-		if !team.mayExport(c) {
+		if event.CheckCompletionEvidence(c) != nil || !team.mayExport(c) {
 			return ErrScopeDenied
 		}
 		// The bound team capability rechecks the channel and the current

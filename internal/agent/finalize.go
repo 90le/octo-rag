@@ -158,7 +158,7 @@ func (e *AgentEngine) streamFinalAnswerToEventBus(
 				}
 				// Do not close the answer until the whole stream has succeeded: a
 				// later error may require replacing this attempt with a retry.
-				if providerDone {
+				if providerDone || e.sharedEvidenceActive.Load() {
 					terminalContent += answerContent
 					return
 				}
@@ -222,6 +222,9 @@ func (e *AgentEngine) streamFinalAnswerToEventBus(
 			"session_id": sessionID,
 			"error_type": fmt.Sprintf("%T", err),
 		})
+		return err
+	}
+	if err := e.checkSharedEvidence(ctx); err != nil {
 		return err
 	}
 	// Validate the visible answer before publishing a successful terminal event.
@@ -334,6 +337,9 @@ func (e *AgentEngine) handleMaxIterations(
 func (e *AgentEngine) emitCompletionEvent(
 	ctx context.Context, state *types.AgentState, sessionID, messageID string, startTime time.Time, loopErr error,
 ) {
+	if loopErr == nil && state.Suspended == nil {
+		e.recordCompletionEvidence(context.WithoutCancel(ctx))
+	}
 	// Agent tool results use request-local citation handles rather than the
 	// quick-QA reference event. Recover only the chunks actually cited in the
 	// final decoded answer so IM delivery can resolve their published sources.
@@ -366,13 +372,21 @@ func (e *AgentEngine) emitCompletionEvent(
 		Cancelled:       cancelled,
 		Failed:          loopErr != nil && !cancelled,
 		FinalAnswer:     state.FinalAnswer,
-		NoFiles:         e.collaboration.ParentTextOnly(),
+		NoFiles:         e.collaboration.ParentTextOnly() || e.withholdDerived(loopErr),
 		KnowledgeRefs:   knowledgeRefsInterface,
 		AgentSteps:      steps,
 		Usage:           turnUsage(state),
 		TotalSteps:      len(state.RoundSteps),
 		TotalDurationMs: time.Since(startTime).Milliseconds(),
 		MessageID:       messageID, // Include message ID for proper message update
+	}
+	data.RequiresEvidence, data.RecheckEvidence = e.completionEvidence(ctx)
+	if data.RequiresEvidence && data.RecheckEvidence == nil {
+		data.NoFiles = true
+		data.FinalAnswer = ""
+		data.AgentSteps = nil
+		data.KnowledgeRefs = nil
+		data.Failed = !data.Cancelled
 	}
 	if !data.NoFiles {
 		data.Artifacts = e.collaborationArtifacts()

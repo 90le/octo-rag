@@ -20,6 +20,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
 	"github.com/Tencent/WeKnora/internal/logger"
@@ -178,14 +179,26 @@ func validSignedFileHeader(value string) bool {
 // or a caller-selected recipient. It uses Octo's presigned PUT flow and sends
 // the returned CDN reference afterward.
 func (a *Adapter) SendGeneratedFile(ctx context.Context, in *im.IncomingMessage, name string, data []byte, contentType string) error {
-	return a.sendGeneratedFile(ctx, in, name, data, contentType, func() error { _, err := a.AuthorizeExecution(ctx, nil, in); return err })
+	return a.sendGeneratedFile(ctx, in, name, data, contentType, func() error {
+		if event.CheckCompletionEvidence(ctx) != nil {
+			return im.ErrScopeDenied
+		}
+		_, err := a.AuthorizeExecution(ctx, nil, in)
+		return err
+	})
 }
 
 // SendGeneratedFileWithResult returns the actual attachment name after confirmed delivery.
 func (a *Adapter) SendGeneratedFileWithResult(
 	ctx context.Context, in *im.IncomingMessage, name string, data []byte, contentType string,
 ) (string, error) {
-	authorize := func() error { _, err := a.AuthorizeExecution(ctx, nil, in); return err }
+	authorize := func() error {
+		if event.CheckCompletionEvidence(ctx) != nil {
+			return im.ErrScopeDenied
+		}
+		_, err := a.AuthorizeExecution(ctx, nil, in)
+		return err
+	}
 	err := a.sendGeneratedFile(ctx, in, name, data, contentType, authorize)
 	if err == nil {
 		return name, nil

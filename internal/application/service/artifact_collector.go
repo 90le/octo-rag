@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent/skills"
+	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/tracing/langfuse"
@@ -601,6 +602,19 @@ func (c *ArtifactCollector) collect(
 		logger.Infof(ctx, "[ArtifactCollector] skipped: collector or dependencies nil (session=%s)", sessionID)
 		return nil, nil
 	}
+	previousCheck := authorize
+	authorize = func(call context.Context) error {
+		if event.CheckCompletionEvidence(call) != nil {
+			return event.ErrCompletionEvidence
+		}
+		if previousCheck != nil {
+			return previousCheck(call)
+		}
+		return nil
+	}
+	if err := authorize(ctx); err != nil {
+		return nil, err
+	}
 	source := c.sessionSource(ctx, sessionID)
 	if source == nil {
 		logger.Infof(ctx,
@@ -639,10 +653,8 @@ func (c *ArtifactCollector) collect(
 	logger.Infof(ctx, "[ArtifactCollector] begin session=%s dir=%s", sessionID, outputDir)
 
 	ctx = sandbox.WithSessionFileOperation(ctx)
-	if authorize != nil {
-		if err := authorize(ctx); err != nil {
-			return nil, err
-		}
+	if err := authorize(ctx); err != nil {
+		return nil, err
 	}
 	entries, err := source.ListSessionFiles(ctx, sessionID, outputDir)
 	if err != nil {
@@ -653,10 +665,8 @@ func (c *ArtifactCollector) collect(
 		}
 		return nil, nil
 	}
-	if authorize != nil {
-		if err := authorize(ctx); err != nil {
-			return nil, err
-		}
+	if err := authorize(ctx); err != nil {
+		return nil, err
 	}
 	if len(entries) == 0 {
 		// The most common cause of "download button never appears" is
@@ -769,16 +779,12 @@ func (c *ArtifactCollector) collect(
 
 	artifacts = make(types.MessageArtifacts, 0, len(uploads))
 	for _, item := range uploads {
-		if authorize != nil {
-			if err := authorize(ctx); err != nil {
-				return nil, err
-			}
+		if err := authorize(ctx); err != nil {
+			return nil, err
 		}
 		art, ok := c.persistBytes(ctx, sessionID, messageID, tenantID, item.entry, item.data, item.hash, authorize)
-		if authorize != nil {
-			if err := authorize(ctx); err != nil {
-				return nil, err
-			}
+		if err := authorize(ctx); err != nil {
+			return nil, err
 		}
 		if !ok {
 			if filter != nil {
@@ -1020,6 +1026,9 @@ func (c *ArtifactCollector) BindArtifactsToMessage(
 		return
 	}
 	for _, artifact := range artifacts {
+		if event.CheckCompletionEvidence(ctx) != nil {
+			return
+		}
 		c.bindArtifactResource(ctx, artifact.URL, messageID)
 	}
 }
