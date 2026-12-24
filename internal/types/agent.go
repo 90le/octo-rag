@@ -437,16 +437,19 @@ type ToolResult struct {
 const (
 	// ResumeSourceKindChunk is the default for snapshots written before the
 	// proof kinds were introduced. An empty Kind therefore remains a chunk.
-	ResumeSourceKindChunk    = "chunk"
+	ResumeSourceKindChunk = "chunk"
+	// ResumeSourceKindResource identifies an authorized KB resource or approved original.
 	ResumeSourceKindResource = "resource"
+	// ResumeSourceKindDocument identifies a managed document view returned to the model.
 	ResumeSourceKindDocument = "document"
 	// ResultSourceProofVersion versions proof attached to a child answer.
 	ResultSourceProofVersion = 1
 	// SourceProofAuthorityRuntime is a model/runtime answer whose provenance
-	// is bound by the server. SourceProofAuthorityUser is an explicit user
-	// takeover, which is trusted human input rather than a knowledge claim.
+	// is bound by the server.
 	SourceProofAuthorityRuntime = "runtime"
-	SourceProofAuthorityUser    = "user"
+	// SourceProofAuthorityUser is an explicit user takeover, trusted human
+	// input rather than a model-generated knowledge claim.
+	SourceProofAuthorityUser = "user"
 )
 
 // ResumeSource is the durable, content-free proof of one knowledge source
