@@ -110,14 +110,19 @@ func (a *Adapter) expireTeamClaims(ctx context.Context) {
 		}
 		scope, authErr := a.AuthorizeExecution(ctx, nil, &msg)
 		if authErr != nil || !permitsReply(row.Authority, scope) {
-			if _, err := a.withholdRevokedAssistant(ctx, &msg); err != nil {
+			handled, err := a.withholdRevokedAssistant(ctx, &msg)
+			if err != nil {
 				logger.Warnf(ctx, "[IM] Octo expired revoked team assistant could not be withheld")
 				_ = a.inboxQuery(ctx, row.MessageID).Where("state = ? AND updated_at < ?", "processing", before).
 					Updates(map[string]any{"state": "failed", "error_code": "recovery_withhold_failed", "updated_at": time.Now()}).Error
 				continue
 			}
+			code := interruptedTeamCode
+			if handled {
+				code = "recovery_assistant_withheld"
+			}
 			_ = a.inboxQuery(ctx, row.MessageID).Where("state = ? AND updated_at < ?", "processing", before).
-				Updates(map[string]any{"state": "ignored", "error_code": "authorization_changed", "updated_at": time.Now()}).Error
+				Updates(map[string]any{"state": "failed", "error_code": code, "updated_at": time.Now()}).Error
 			continue
 		}
 		handled, err := a.withholdInterruptedAssistant(ctx, &msg)

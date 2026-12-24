@@ -439,6 +439,78 @@ func TestOctoAwaitingInputAssistantIsWithheldWhenAuthorizationChanges(t *testing
 	}
 }
 
+func TestOctoTeamAwaitingInputAssistantIsWithheldWhenAuthorizationChanges(t *testing.T) {
+	for _, change := range []string{"revoked", "authority_changed"} {
+		for _, route := range []string{"recover", "expire"} {
+			t.Run(change+"/"+route, func(t *testing.T) {
+				a, msg, scope, calls := completionInboxAdapter(t, nil)
+				require.NoError(t, a.db.AutoMigrate(&types.Session{}, &types.Message{}, &types.MessageArtifactRecord{}))
+				msg.Extra[teamClaimKey] = teamCardTaskID
+				completionInboxRow(t, a, msg, scope, "processing", "", false)
+				session := &types.Session{TenantID: a.tenantID}
+				require.NoError(t, a.db.Create(session).Error)
+				assistant := &types.Message{
+					SessionID: session.ID, Role: "assistant", Content: "revoked suspended team body",
+					RunState:            types.MessageRunStateAwaitingInput,
+					KnowledgeReferences: types.References{{ID: "chunk-secret", KnowledgeID: "doc-secret", KnowledgeBaseID: "kb"}},
+				}
+				require.NoError(t, a.db.Create(assistant).Error)
+				require.NoError(t, a.db.Create(&types.MessageArtifactRecord{
+					ID: "artifact-revoked-team-awaiting", SessionID: session.ID, MessageID: assistant.ID,
+					URL: "local://revoked-team-awaiting-file", FileName: "revoked.txt",
+				}).Error)
+				require.NoError(t, a.BindTurnAssistant(t.Context(), msg, session.ID, assistant.ID))
+				var cleaned []string
+				a.SetDeliveredArtifactCleaner(func(_ context.Context, _ string, artifact types.MessageArtifact) error {
+					cleaned = append(cleaned, artifact.URL)
+					return nil
+				})
+				if change == "revoked" {
+					a.policy = func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error) {
+						return nil, im.ErrScopeDenied
+					}
+				} else {
+					a.policy = func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error) {
+						return &im.ExecutionScope{
+							ScopeID: scope.ScopeID, AccountID: scope.AccountID, Revision: scope.Revision,
+							KnowledgeBaseIDs: []string{"replacement"},
+						}, nil
+					}
+				}
+
+				if route == "recover" {
+					var dispatched atomic.Int32
+					a.recoverInbox(t.Context(), func(context.Context, *im.IncomingMessage) error {
+						dispatched.Add(1)
+						return nil
+					})
+					require.Zero(t, dispatched.Load())
+				} else {
+					require.NoError(t, a.inboxQuery(t.Context(), msg.MessageID).
+						UpdateColumn("updated_at", time.Now().Add(-teamLeaseDuration-time.Minute)).Error)
+					a.expireTeamClaims(t.Context())
+				}
+				require.Zero(t, calls.Load())
+				row := inboxRow(t, a, msg.MessageID)
+				require.Equal(t, "failed", row.State)
+				require.Equal(t, "recovery_assistant_withheld", row.ErrorCode)
+				var stored types.Message
+				require.NoError(t, a.db.Where("id = ? AND session_id = ?", assistant.ID, session.ID).First(&stored).Error)
+				require.False(t, stored.IsCompleted)
+				require.True(t, stored.IsFallback)
+				require.Equal(t, types.MessageRunStateFailed, stored.RunState)
+				require.NotContains(t, stored.Content, "revoked suspended")
+				require.Empty(t, stored.KnowledgeReferences)
+				var artifacts int64
+				require.NoError(t, a.db.Model(&types.MessageArtifactRecord{}).
+					Where("message_id = ?", assistant.ID).Count(&artifacts).Error)
+				require.Zero(t, artifacts)
+				require.Equal(t, []string{"local://revoked-team-awaiting-file"}, cleaned)
+			})
+		}
+	}
+}
+
 func TestOctoAcknowledgedReplyCrashReconcilesWithoutResend(t *testing.T) {
 	setup := func(t *testing.T, proof bool) (*Adapter, *im.IncomingMessage, *im.ExecutionScope, *atomic.Int32, *types.Session, *types.Message, *[]string) {
 		t.Helper()

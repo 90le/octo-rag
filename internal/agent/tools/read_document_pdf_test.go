@@ -129,3 +129,38 @@ func TestReadDocumentPDFPages(t *testing.T) {
 	require.Equal(t, source.ResultDocumentDigest, recordedDigests[1])
 	require.Equal(t, "15,16", recordedPages[1])
 }
+
+func TestReadDocumentPDFPagesReportsProblemWithoutDocumentEvidence(t *testing.T) {
+	tool, _ := newReadDocumentFixture(1)
+	k := tool.knowledgeService.(*readDocKnowledgeService).docs["doc-1"]
+	k.EnableStatus = "enabled"
+	k.FilePath = "resource://AbCdEfGhIjKlMnOpQrStUv"
+	k.FileHash = fmt.Sprintf("%x", sha256.Sum256([]byte(k.ID)))
+	reader := &originalReaderStub{}
+	ctx := types.WithIMKnowledgeScope(context.WithValue(t.Context(), types.TenantIDContextKey, uint64(7)), []string{"kb-1"})
+	ctx = types.WithKnowledgeOriginals(types.WithIMOriginals(ctx, "release"), reader)
+	live := types.WithIMOriginalCheck(ctx, func(context.Context, string, string, string) (string, error) { return k.FileHash, nil })
+	recorded := 0
+	tool.WithDocumentEvidenceRecorder(func(_ context.Context, doc *types.Knowledge, version, digest, pages string) error {
+		recorded++
+		return nil
+	})
+	calls := 0
+	run := types.WithPDFRenderer(live, func(_ context.Context, _ io.Reader, _ types.KnowledgeOriginalRef, nums []int) ([]types.PDFPage, error) {
+		calls++
+		require.Equal(t, []int{15, 16}, nums)
+		return []types.PDFPage{
+			{Number: 15, Problem: "encrypted"},
+			{Number: 16, Problem: "encrypted"},
+		}, nil
+	})
+
+	got, err := tool.Execute(run, []byte(`{"id":"doc-1","pdf_pages":[15,16]}`))
+	require.NoError(t, err)
+	require.True(t, got.Success, got.Error)
+	require.Contains(t, got.Output, `"problem":"encrypted"`)
+	require.Equal(t, false, got.Data["complete"])
+	require.Empty(t, got.ResultSources)
+	require.Zero(t, recorded, "problem-only pages must not register a document text proof")
+	require.Equal(t, 1, calls)
+}

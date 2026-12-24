@@ -110,29 +110,30 @@ func (t *ReadDocumentTool) readPDFPages(ctx context.Context, k *types.Knowledge,
 			complete = false
 		}
 	}
-	if len(readPages) == 0 {
-		return unread("office_render_failed")
-	}
-	pagesProof, ok := types.CanonicalDocumentPages(readPages)
-	if !ok {
-		return unread("office_render_failed")
-	}
 	data := map[string]interface{}{"knowledge_id": k.ID, "knowledge_base_id": k.KnowledgeBaseID, "pdf_pages": rows, "complete": complete}
 	raw, err := json.Marshal(data)
 	if err != nil {
 		return nil, err
 	}
-	documentSource := DocumentResultSource(fresh, fingerprint, digest, readPages)
-	if documentSource == nil {
-		return pdfReadFailure("document_unavailable")
-	}
-	if t.rememberDocument != nil {
-		if err := t.rememberDocument(ctx, fresh, fingerprint, digest, pagesProof); err != nil {
-			return &types.ToolResult{Success: false, Error: "document evidence unavailable"}, err
+	var sources types.References
+	if len(readPages) > 0 {
+		pagesProof, ok := types.CanonicalDocumentPages(readPages)
+		if !ok {
+			return unread("office_render_failed")
 		}
+		documentSource := DocumentResultSource(fresh, fingerprint, digest, readPages)
+		if documentSource == nil {
+			return pdfReadFailure("document_unavailable")
+		}
+		if t.rememberDocument != nil {
+			if err := t.rememberDocument(ctx, fresh, fingerprint, digest, pagesProof); err != nil {
+				return &types.ToolResult{Success: false, Error: "document evidence unavailable"}, err
+			}
+		}
+		sources = types.References{documentSource}
 	}
 	return &types.ToolResult{
 		Success: true, Output: string(raw), Data: data,
-		ResultSources: types.References{documentSource},
+		ResultSources: sources,
 	}, nil
 }
