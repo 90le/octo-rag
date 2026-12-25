@@ -373,7 +373,6 @@ func (r *Runtime) lookup(ctx context.Context, w Work) {
 			// An external wakeup hint arrived; re-check lookupResult immediately.
 			continue
 		case <-timer.C:
-			break
 		}
 		break
 	}
