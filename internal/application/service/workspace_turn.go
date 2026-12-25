@@ -123,18 +123,11 @@ func (s *WorkspaceManifestStore) BeginTurn(ctx context.Context, scope WorkspaceS
 				return ErrWorkspaceConflict
 			}
 			if old.RequestHash != w.RequestHash {
-				// The client may retry after losing the commit reply, when
-				// the project head has already advanced to this operation's
-				// revision. The server-derived operation ID and turn ID are
-				// the idempotency boundary; return the committed receipt
-				// rather than creating a second revision.
-				prior, lookupErr := t.lookup(ctx, tx, h)
-				if lookupErr != nil || prior.TurnID != r.TurnID {
-					return ErrWorkspaceConflict
-				}
-				t.write = old
-				t.receipt = prior
-				return nil
+				// Reusing one operation identity with different server-owned
+				// request parameters is a conflict, even after the original
+				// operation committed. Reconciliation after a lost reply uses
+				// the explicit read-only committed-receipt lookup.
+				return ErrWorkspaceConflict
 			}
 			t.write = old
 			t.receipt, err = t.lookup(ctx, tx, h)

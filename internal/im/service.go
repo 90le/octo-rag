@@ -3854,9 +3854,12 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 	s.storeInflightMapping(qaCtx, userKey, session.ID, assistantMsg.ID)
 	defer s.clearInflightMapping(ctx, userKey, session.ID, assistantMsg.ID)
 	go s.watchStreamManagerStop(qaCtx, session.ID, assistantMsg.ID, qaCancel)
-	projectCtx, projectTurn, projectErr := s.startIMProjectTurn(qaCtx, assistantMsg.ID)
+	projectCtx, projectTurn, projectExecuted, projectErr := s.startIMProjectTurn(qaCtx, assistantMsg.ID)
 	if projectErr != nil {
 		return s.failIMReply(qaCtx, assistantMsg, projectErr)
+	}
+	if projectExecuted {
+		return ErrIMProjectTurnAlreadyExecuted
 	}
 	if projectTurn != nil {
 		qaCtx = projectCtx
@@ -4287,9 +4290,12 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 	s.storeInflightMapping(ctx, userKey, session.ID, assistantMsg.ID)
 	defer s.clearInflightMapping(ctx, userKey, session.ID, assistantMsg.ID)
 	go s.watchStreamManagerStop(ctx, session.ID, assistantMsg.ID, cancel)
-	projectCtx, projectTurn, projectErr := s.startIMProjectTurn(ctx, assistantMsg.ID)
+	projectCtx, projectTurn, projectExecuted, projectErr := s.startIMProjectTurn(ctx, assistantMsg.ID)
 	if projectErr != nil {
 		return "", s.failIMReply(ctx, assistantMsg, projectErr)
+	}
+	if projectExecuted {
+		return "", ErrIMProjectTurnAlreadyExecuted
 	}
 	if projectTurn != nil {
 		ctx = projectCtx

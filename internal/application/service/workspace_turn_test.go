@@ -109,6 +109,9 @@ func TestWorkspaceTurnReplaysCommittedOperationAfterLostReply(t *testing.T) {
 	)
 	store, scope, err := OpenWorkspaceProject(ctx, db, files, "replay", nil, admit)
 	require.NoError(t, err)
+	_, executed, err := store.CommittedTurn(ctx, scope, "missing-operation", "missing-turn")
+	require.NoError(t, err)
+	require.False(t, executed)
 	req := workspaceRequest("", 32)
 	req.TurnID = "assistant-replay"
 	turn, err := store.BeginTurn(ctx, scope, req, workingFence, nil)
@@ -116,18 +119,36 @@ func TestWorkspaceTurnReplaysCommittedOperationAfterLostReply(t *testing.T) {
 	first, err := turn.Save(ctx, []WorkspaceDelta{workspaceEdit("A", "one")})
 	require.NoError(t, err)
 
-	// The commit reply was lost after the head advanced. Rebuilding the
-	// server-derived request from the current head still returns the original
-	// receipt and never allocates a second revision.
+	receipt, executed, err := store.CommittedTurn(ctx, scope, req.OperationID, req.TurnID)
+	require.NoError(t, err)
+	require.True(t, executed)
+	require.Equal(t, first.RevisionID, receipt.RevisionID)
+	_, _, err = store.CommittedTurn(ctx, scope, req.OperationID, "different-turn")
+	require.ErrorIs(t, err, ErrWorkspaceConflict)
+	_, executed, err = store.CommittedTurn(ctx, scope, "missing-operation", req.TurnID)
+	require.NoError(t, err)
+	require.False(t, executed)
+
+	// The commit reply was lost after the head advanced. Replaying the exact
+	// same request under a fresh lease returns the original receipt.
 	retry := req
-	retry.BaseRevision, retry.ExpectedRevision = first.RevisionID, first.RevisionID
 	retry.LeaseID = uuid.NewString()
+	retry.ExpiresAt = time.Now().Add(2 * time.Hour)
 	again, err := store.BeginTurn(ctx, scope, retry, workingFence, nil)
 	require.NoError(t, err)
+	require.NotNil(t, again.receipt)
 	replayed, err := again.Save(ctx, []WorkspaceDelta{workspaceEdit("A", "one")})
 	require.NoError(t, err)
 	require.Equal(t, first.RevisionID, replayed.RevisionID)
 	_, err = again.Save(ctx, []WorkspaceDelta{workspaceEdit("A", "different")})
+	require.ErrorIs(t, err, ErrWorkspaceConflict)
+
+	// Reusing the operation identity with different server-owned parameters
+	// must remain a conflict; the explicit committed-receipt lookup above is
+	// the only reconciliation path after a lost reply.
+	different := retry
+	different.BaseRevision, different.ExpectedRevision = first.RevisionID, first.RevisionID
+	_, err = store.BeginTurn(ctx, scope, different, workingFence, nil)
 	require.ErrorIs(t, err, ErrWorkspaceConflict)
 	head, err := store.Read(ctx, scope, "")
 	require.NoError(t, err)

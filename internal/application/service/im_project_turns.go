@@ -36,6 +36,10 @@ type IMProjectTurnSession interface {
 	Apply(context.Context) context.Context
 	Finish(context.Context) (*WorkspaceManifest, bool, error)
 	Abort(context.Context) error
+	// AlreadyExecuted reports that the server-owned turn identity already
+	// committed a revision. A re-entering caller must stop before running the
+	// model or attempting another project commit.
+	AlreadyExecuted() bool
 }
 
 // IMProjectTurnRuntime starts a server-bound project reservation for one
@@ -227,6 +231,15 @@ func (m *IMProjectTurnManager) Begin(ctx context.Context, start IMProjectTurnSta
 	if err != nil {
 		return nil, imProjectStageError("open", err)
 	}
+	operationID := imProjectOperationID(scope, start.TurnID)
+	if receipt, executed, err := store.CommittedTurn(ctx, scope, operationID, start.TurnID); err != nil {
+		return nil, imProjectStageError("receipt", err)
+	} else if executed {
+		if err := start.Fence(ctx); err != nil {
+			return nil, imProjectStageError("lease", err)
+		}
+		return &IMProjectTurn{manager: m, store: store, scope: scope, replayed: receipt}, nil
+	}
 	head, err := store.Head(ctx, scope)
 	if err != nil {
 		return nil, imProjectStageError("head", err)
@@ -268,7 +281,7 @@ func (m *IMProjectTurnManager) Begin(ctx context.Context, start IMProjectTurnSta
 		reservationTTL = 5 * time.Minute
 	}
 	req := WorkspaceTurnRequest{
-		OperationID: imProjectOperationID(scope, start.TurnID), TurnID: start.TurnID, LeaseID: leaseID,
+		OperationID: operationID, TurnID: start.TurnID, LeaseID: leaseID,
 		BaseRevision: baseRevision, ExpectedRevision: expectedRevision,
 		ReservedBytes: 0, ScratchBytes: restoreBytes, LoadIDs: load,
 		ReserveActualBytes: true,
@@ -309,7 +322,6 @@ func (m *IMProjectTurnManager) Begin(ctx context.Context, start IMProjectTurnSta
 	}
 	handle.startRenew()
 	restoreCtx := WithIMProjectSourceCheck(ctx, handle.source)
-	var restoreFailure error
 	if err = turn.Restore(restoreCtx, func(file WorkspaceFile) (io.WriteCloser, error) {
 		reader, writer := io.Pipe()
 		done := make(chan error, 1)
@@ -320,12 +332,9 @@ func (m *IMProjectTurnManager) Begin(ctx context.Context, start IMProjectTurnSta
 			_ = reader.Close()
 			done <- restoreErr
 		}()
-		return &imProjectRestoreSink{PipeWriter: writer, done: done, failure: &restoreFailure}, nil
+		return &imProjectRestoreSink{PipeWriter: writer, done: done}, nil
 	}); err != nil {
 		handle.stopRenew()
-		if restoreFailure != nil {
-			err = restoreFailure
-		}
 		return nil, imProjectStageError("restore", err)
 	}
 	return handle, nil
@@ -333,20 +342,22 @@ func (m *IMProjectTurnManager) Begin(ctx context.Context, start IMProjectTurnSta
 
 type imProjectRestoreSink struct {
 	*io.PipeWriter
-	done    chan error
-	failure *error
+	done chan error
 }
 
 func (s *imProjectRestoreSink) Close() error {
 	closeErr := s.PipeWriter.Close()
 	restoreErr := <-s.done
 	if restoreErr != nil {
-		if s.failure != nil {
-			*s.failure = restoreErr
-		}
 		return restoreErr
 	}
 	return closeErr
+}
+
+// AlreadyExecuted reports a server-verified committed receipt without an
+// active reservation or working copy.
+func (t *IMProjectTurn) AlreadyExecuted() bool {
+	return t != nil && t.replayed != nil
 }
 
 // Apply installs the periodic source checks on the main execution context.

@@ -100,21 +100,26 @@ func TestIMProjectTurnKeepsCommittedRevisionWhenStopIsUnconfirmed(t *testing.T) 
 	require.NoError(t, err)
 	require.Equal(t, result.RevisionID, head.RevisionID)
 
-	// Reopening the same server-owned turn identity must also return the
-	// existing receipt and never publish another revision.
-	replayReq := workspaceRequest(result.RevisionID, 0)
-	replayReq.OperationID, replayReq.TurnID = turn.request.OperationID, turn.request.TurnID
-	replay, err := store.BeginTurn(ctx, scope, replayReq, workingFence, nil)
+	// Rebuilding the turn from the advanced head with different request
+	// parameters must conflict. Reconciliation uses the explicit read-only
+	// committed-receipt lookup instead.
+	conflicting := workspaceRequest(result.RevisionID, 0)
+	conflicting.OperationID, conflicting.TurnID = turn.request.OperationID, turn.request.TurnID
+	_, err = store.BeginTurn(ctx, scope, conflicting, workingFence, nil)
+	require.ErrorIs(t, err, ErrWorkspaceConflict)
+	receipt, executed, err := store.CommittedTurn(ctx, scope, turn.request.OperationID, turn.request.TurnID)
 	require.NoError(t, err)
-	require.NotNil(t, replay.receipt)
+	require.True(t, executed)
+	require.Equal(t, result.RevisionID, receipt.RevisionID)
 	reopenedBarrier := types.NewIMSandboxTurnBarrier()
 	reopenGrant := grant
 	reopenGrant.TurnBarrier = reopenedBarrier
 	reopened := &IMProjectTurn{
-		store: store, scope: scope, turn: replay, grant: reopenGrant,
-		replayed: replay.receipt, reservationTTL: time.Minute,
+		store: store, scope: scope, turn: turn, grant: reopenGrant,
+		replayed: receipt, reservationTTL: time.Minute,
 		renewCtx: context.WithoutCancel(ctx), renewStop: make(chan struct{}),
 	}
+	require.True(t, reopened.AlreadyExecuted())
 	reopenResult, reopenChanged, reopenErr := reopened.Finish(ctx)
 	require.NoError(t, reopenErr)
 	require.True(t, reopenChanged)
@@ -124,11 +129,6 @@ func TestIMProjectTurnKeepsCommittedRevisionWhenStopIsUnconfirmed(t *testing.T) 
 	require.NoError(t, f.db.Model(&workspaceRevision{}).Where("operation_id=?", turn.request.OperationID).Count(&revisionCount).Error)
 	require.EqualValues(t, 1, revisionCount)
 
-	replayEdit := workspaceEdit("A", "data")
-	replayEdit.Path = "deck.txt"
-	replayed, err := replay.Save(ctx, []WorkspaceDelta{replayEdit})
-	require.NoError(t, err)
-	require.Equal(t, result.RevisionID, replayed.RevisionID)
 	head, err = store.Read(ctx, scope, "")
 	require.NoError(t, err)
 	require.Equal(t, result.RevisionID, head.RevisionID)

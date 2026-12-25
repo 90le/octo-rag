@@ -55,7 +55,10 @@ type fakeProjectTurnSession struct {
 	finishChanged bool
 	finished      bool
 	aborted       bool
+	executed      bool
 }
+
+func (s *fakeProjectTurnSession) AlreadyExecuted() bool { return s.executed }
 
 func (s *fakeProjectTurnSession) Apply(ctx context.Context) context.Context {
 	s.log.add("project-apply")
@@ -117,8 +120,9 @@ func TestIMProjectStartUsesExplicitIntentOnly(t *testing.T) {
 			if tc.fileRequest {
 				ctx = context.WithValue(ctx, imFileRequestKey{}, true)
 			}
-			_, turn, err := service.startIMProjectTurn(ctx, "assistant-1")
+			_, turn, executed, err := service.startIMProjectTurn(ctx, "assistant-1")
 			require.NoError(t, err)
+			require.False(t, executed)
 			if tc.want {
 				require.NotNil(t, turn)
 				require.Equal(t, 1, runtime.beginCalls)
@@ -128,6 +132,22 @@ func TestIMProjectStartUsesExplicitIntentOnly(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestIMProjectStartReportsAlreadyExecuted(t *testing.T) {
+	log := &projectOrderLog{}
+	session := &fakeProjectTurnSession{log: log, executed: true}
+	runtime := &fakeProjectTurnRuntime{log: log, session: session}
+	service := &Service{projectTurns: runtime}
+	ctx := WithIMProjectTurnRequest(projectMainContext())
+	started, turn, executed, err := service.startIMProjectTurn(ctx, "assistant-1")
+	require.NoError(t, err)
+	require.True(t, executed)
+	require.Nil(t, turn)
+	require.True(t, started == ctx)
+	require.Equal(t, 1, runtime.beginCalls)
+	require.NotContains(t, log.snapshot(), "project-apply")
+	require.False(t, session.aborted)
 }
 
 type orderedProjectStreamSender struct {
@@ -199,6 +219,45 @@ func TestIMProjectMainPathFinishesBeforeExternalSend(t *testing.T) {
 			}
 			require.True(t, runtime.session.finished)
 			require.False(t, runtime.session.aborted)
+		})
+	}
+}
+
+func TestIMProjectAlreadyExecutedNeverRerunsMainPathQA(t *testing.T) {
+	for _, stream := range []bool{true, false} {
+		name := "runQA"
+		if stream {
+			name = "stream"
+		}
+		t.Run(name, func(t *testing.T) {
+			log := &projectOrderLog{}
+			projectSession := &fakeProjectTurnSession{log: log, executed: true}
+			runtime := &fakeProjectTurnRuntime{log: log, session: projectSession}
+			service := &Service{
+				sessionService: &exitSessionService{run: projectAnswerRun(log)},
+				messageService: &fullOutputMessageService{},
+				streamManager:  &fullOutputStreamManager{},
+				projectTurns:   runtime,
+			}
+			ctx := WithIMProjectTurnRequest(projectMainContext())
+			session := &types.Session{ID: "session", TenantID: 7}
+			agent := &types.CustomAgent{Config: types.CustomAgentConfig{AgentMode: types.AgentModeSmartReasoning}}
+			var err error
+			if stream {
+				err = service.handleMessageStream(
+					ctx, &IncomingMessage{Platform: PlatformFeishu, UserID: "user", Content: "继续"},
+					session, agent, nil, nil, nil, &orderedProjectStreamSender{log: log}, nil, "user", nil,
+				)
+			} else {
+				_, err = service.runQA(ctx, session, "继续", agent, nil, nil, nil, "user", nil)
+			}
+			require.ErrorIs(t, err, ErrIMProjectTurnAlreadyExecuted)
+			events := log.snapshot()
+			require.Equal(t, 1, runtime.beginCalls)
+			require.NotContains(t, events, "agent-qa", "a committed turn identity must never rerun the model")
+			require.NotContains(t, events, "project-finish")
+			require.NotContains(t, events, "platform-send")
+			require.False(t, projectSession.aborted)
 		})
 	}
 }

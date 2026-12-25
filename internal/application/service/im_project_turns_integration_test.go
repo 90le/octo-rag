@@ -171,6 +171,17 @@ func TestDockerIMProjectTurnManagerIntegration(t *testing.T) {
 		return out.String()
 	}())
 
+	// Re-entering the already committed assistant turn must report the durable
+	// receipt before touching a container, model or new revision.
+	replayed, err := manager.Begin(ctx2, IMProjectTurnStart{
+		TurnID: "turn-2", LeaseID: "lease-replay", Fence: projectDockerFence,
+	})
+	require.NoError(t, err)
+	require.True(t, replayed.AlreadyExecuted())
+	head, err := store.Read(ctx2, scope, "")
+	require.NoError(t, err)
+	require.Equal(t, manifest2.RevisionID, head.RevisionID)
+
 	// Removing a restored base file must preserve the old revision rather than
 	// producing an implicit deletion.
 	ctx3 := actor.ctx

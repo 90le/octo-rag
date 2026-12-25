@@ -69,6 +69,11 @@ type imProjectTurnRuntime interface {
 	Begin(context.Context, appservice.IMProjectTurnStart) (appservice.IMProjectTurnSession, error)
 }
 
+// ErrIMProjectTurnAlreadyExecuted means the assistant turn already owns a
+// committed project receipt. Re-entering the turn stops before the model
+// runs and never creates a second revision or retries external delivery.
+var ErrIMProjectTurnAlreadyExecuted = errors.New("IM project turn already committed")
+
 // ConfigureIMProjectTurns installs the production project turn manager. The
 // manager is shared with Web only through the existing workspace service; the
 // IM side reaches it solely through this server-owned runtime.
@@ -131,41 +136,47 @@ func imProjectFence(check context.Context) error {
 func (s *Service) startIMProjectTurn(
 	ctx context.Context,
 	assistantID string,
-) (context.Context, appservice.IMProjectTurnSession, error) {
+) (context.Context, appservice.IMProjectTurnSession, bool, error) {
 	if s == nil || ctx == nil || assistantID == "" {
-		return ctx, nil, nil
+		return ctx, nil, false, nil
 	}
 	grant, ok := types.IMSandboxGrantFromContext(ctx)
 	if !ok || !grant.AllowProject {
-		return ctx, nil, nil
+		return ctx, nil, false, nil
 	}
 	if !imProjectTurnWanted(ctx) {
-		return ctx, nil, nil
+		return ctx, nil, false, nil
 	}
 	if grant.TurnBarrier == nil {
-		return ctx, nil, ErrScopeDenied
+		return ctx, nil, false, ErrScopeDenied
 	}
 	if s.projectTurns == nil {
-		return ctx, nil, ErrScopeDenied
+		return ctx, nil, false, ErrScopeDenied
 	}
 	identity, ok := types.IMWorkspaceIdentityFromContext(ctx)
 	if !ok || !identity.Project || identity.SessionID != grant.SessionID || identity.TenantID != grant.TenantID {
-		return ctx, nil, ErrScopeDenied
+		return ctx, nil, false, ErrScopeDenied
 	}
 	turn, err := s.projectTurns.Begin(ctx, appservice.IMProjectTurnStart{
 		TurnID: assistantID, LeaseID: uuid.NewString(), Fence: imProjectFence,
 	})
 	if errors.Is(err, appservice.ErrWorkspaceNoProject) {
-		return ctx, nil, nil
+		return ctx, nil, false, nil
 	}
 	if err != nil {
-		return ctx, nil, err
+		return ctx, nil, false, err
+	}
+	if turn == nil {
+		return ctx, nil, false, ErrScopeDenied
+	}
+	if turn.AlreadyExecuted() {
+		return ctx, nil, true, nil
 	}
 	ctx = turn.Apply(ctx)
 	ctx = context.WithValue(ctx, imProjectTurnActiveKey{}, true)
 	ctx = context.WithValue(ctx, imProjectDeferredDeliveryKey{}, true)
 	ctx = context.WithValue(ctx, imProjectOutputStageKey{}, &imProjectOutputStage{})
-	return ctx, turn, nil
+	return ctx, turn, false, nil
 }
 
 func withIMProjectOutputStage(base, project context.Context) context.Context {

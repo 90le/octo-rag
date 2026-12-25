@@ -268,6 +268,53 @@ func (s *WorkspaceManifestStore) Head(ctx context.Context, scope WorkspaceScope)
 	return s.Read(ctx, scope, current)
 }
 
+// CommittedTurn returns the durable receipt for one server-owned operation
+// and turn identity without reserving a writer or allowing different request
+// parameters to reuse the same operation ID. The lookup is read-only and
+// revalidates the manifest, its immutable objects and live read authority.
+func (s *WorkspaceManifestStore) CommittedTurn(
+	ctx context.Context, scope WorkspaceScope, operationID, turnID string,
+) (*WorkspaceManifest, bool, error) {
+	if s == nil || !workspaceID(operationID) || !workspaceID(turnID) {
+		return nil, false, ErrWorkspaceUnavailable
+	}
+	var receipt *WorkspaceManifest
+	executed := false
+	err := s.within(ctx, scope, "prepare", func(tx *gorm.DB, h workspaceHead) error {
+		if h.ScopeKey == "" {
+			return nil
+		}
+		var write workspaceWrite
+		err := tx.Where("tenant_id=? AND scope_key=? AND operation_id=?", scope.TenantID, h.ScopeKey, operationID).Take(&write).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if write.State != "committed" {
+			return ErrWorkspaceConflict
+		}
+		var revision workspaceRevision
+		if err := tx.Where("scope_key=? AND operation_id=? AND retired_at IS NULL", h.ScopeKey, operationID).Take(&revision).Error; err != nil {
+			return ErrWorkspaceUnavailable
+		}
+		prior, err := s.load(ctx, tx, scope, h, revision.ID, "read")
+		if err != nil {
+			return err
+		}
+		if prior.OperationID != operationID || prior.TurnID != turnID {
+			return ErrWorkspaceConflict
+		}
+		receipt, executed = prior, true
+		return nil
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return receipt, executed, nil
+}
+
 // Commit publishes all files and claims in one transaction. Retrying an
 // acknowledged or interrupted write uses the original operation ID and payload.
 func (s *WorkspaceManifestStore) Commit(ctx context.Context, scope WorkspaceScope, c WorkspaceCommit) (*WorkspaceManifest, error) {
