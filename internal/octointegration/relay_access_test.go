@@ -1,0 +1,196 @@
+package octointegration
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/utils"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+)
+
+func TestResolveExternalAccessCoversAllBlockersAndProtectsNames(t *testing.T) {
+	t.Setenv("SYSTEM_AES_KEY", strings.Repeat("x", 32))
+	s, _, target, scope, r := relayAdminSetup(t)
+	store := NewStore(s.db)
+	relaySourceFixture(t, store, scope)
+	require.NoError(t, s.db.AutoMigrate(&types.CustomAgent{}))
+	agent := types.CustomAgent{
+		TenantID: 1,
+		ID:       "agent",
+		Name:     "configured",
+		Config:   types.CustomAgentConfig{ModelID: "entry-model", AgentMode: types.AgentModeSmartReasoning},
+	}
+	require.NoError(t, s.db.Create(&agent).Error)
+
+	rule := sampleRelayRule(scope.ID)
+	rule.Name = "SecretRestrictedAssistant"
+	rule.Aliases = []string{"SecretAlias"}
+	target = publishPlannerRule(t, s, target, rule)
+	require.NoError(t, s.db.Create(&relayGrant{TenantID: 1, TargetID: target.ID, Revision: target.Revision, GrantDigest: "synthetic"}).Error)
+
+	channelOn := true
+	mode, err := utils.EncryptAESGCM("auto", utils.GetAESKey())
+	require.NoError(t, err)
+	require.NoError(t, s.db.Exec("UPDATE im_channels SET credentials=json_set(credentials,'$.collaboration',json_object('mode',?,'timeout_seconds',600,'max_concurrency',3))", mode).Error)
+	policyCheck := func(cfg map[string]any) bool {
+		fields, _ := cfg["collaboration"].(map[string]any)
+		return channelOn && fields["mode"] == "auto"
+	}
+	h := NewHandler(s.db).WithEmployeeExperts(nil, previewModels{model: &previewChat{}}).WithRelayChannelPolicy(policyCheck)
+	r.Use(func(c *gin.Context) {
+		ctx := context.WithValue(c.Request.Context(), types.TenantIDContextKey, uint64(1))
+		c.Request = c.Request.WithContext(ctx)
+	})
+	r.POST("/simulate/:target_id", h.PreviewRelayRule)
+	r.GET("/availability", h.RelayAvailability)
+
+	baseReq := func() ExternalAccessRequest {
+		return ExternalAccessRequest{
+			TenantID:           1,
+			AgentID:            agent.ID,
+			ScopeID:            scope.ID,
+			Role:               "member",
+			Question:           "请查询指标",
+			ChannelPolicyCheck: policyCheck,
+		}
+	}
+
+	// Happy path (admin vs non-admin projection).
+	okAdmin, err := store.ResolveExternalAccess(t.Context(), func() ExternalAccessRequest {
+		req := baseReq()
+		req.IncludeAdminTargets = true
+		return req
+	}())
+	require.NoError(t, err)
+	require.True(t, okAdmin.Enabled)
+	require.Equal(t, AccessBlockerNone, okAdmin.PrimaryBlocker)
+	require.Len(t, okAdmin.AllowedTargets, 1)
+	require.Empty(t, okAdmin.BlockedTargets)
+
+	okUser, err := store.ResolveExternalAccess(t.Context(), baseReq())
+	require.NoError(t, err)
+	require.True(t, okUser.Enabled)
+	require.Nil(t, okUser.AllowedTargets)
+	require.Nil(t, okUser.BlockedTargets)
+
+	// Static request-shape blockers.
+	for _, tc := range []struct {
+		name   string
+		mutate func(*ExternalAccessRequest)
+		want   string
+	}{
+		{"dm", func(q *ExternalAccessRequest) { q.DM = true }, AccessBlockerDMNotSupported},
+		{"attachment", func(q *ExternalAccessRequest) { q.HasAttachment = true }, AccessBlockerAttachmentTurn},
+		{"local_only", func(q *ExternalAccessRequest) { q.LocalOnly = true }, AccessBlockerLocalOnly},
+		{"channel_off_flag", func(q *ExternalAccessRequest) { q.ChannelOff = true }, AccessBlockerChannelOff},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := baseReq()
+			tc.mutate(&req)
+			d, err := store.ResolveExternalAccess(t.Context(), req)
+			require.NoError(t, err)
+			require.False(t, d.Enabled)
+			require.Equal(t, tc.want, d.PrimaryBlocker)
+			require.NotEmpty(t, d.FixPath)
+			require.NotContains(t, d.FixPath, rule.Name)
+		})
+	}
+
+	// channel_off shared parity across ResolveExternalAccess, availability, and preview.
+	channelOn = false
+	dOff, err := store.ResolveExternalAccess(t.Context(), baseReq())
+	require.NoError(t, err)
+	require.Equal(t, AccessBlockerChannelOff, dOff.PrimaryBlocker)
+	availBody := relayRequest(t, r, "GET", "/availability?agent_id=agent&scope_id="+scope.ID+"&role=member", nil, false, 200)
+	require.Contains(t, availBody, `"reason":"channel"`)
+	simBody := relayRequest(t, r, "POST", "/simulate/"+target.ID, gin.H{"scope_id": scope.ID, "role": "member", "question": "Demo 如何同步", "agent_id": "agent"}, false, 200)
+	var simResp map[string]any
+	require.NoError(t, json.Unmarshal([]byte(simBody), &simResp))
+	simData := simResp["data"].(map[string]any)
+	require.Equal(t, AccessBlockerChannelOff, simData["primary_blocker"])
+	require.Equal(t, dOff.FixPath, simData["fix_path"])
+	channelOn = true
+
+	// agent_off_unapproved.
+	agentOff := agent
+	agentOff.Config.Collaboration = &types.CollaborationConfig{Mode: types.CollaborationModeOff}
+	reqOff := baseReq()
+	reqOff.Agent = &agentOff
+	dAgentOff, err := store.ResolveExternalAccess(t.Context(), reqOff)
+	require.NoError(t, err)
+	require.Equal(t, AccessBlockerAgentOffUnapproved, dAgentOff.PrimaryBlocker)
+	require.NotEmpty(t, dAgentOff.FixPath)
+
+	// agent_policy_disabled.
+	require.NoError(t, s.db.Create(&ExpertPolicy{TenantID: 1, Kind: "agent", OwnerID: agent.ID, Mode: "disabled", TargetIDs: "[]", Strategy: "inherit", Revision: 1}).Error)
+	dAgentPol, err := store.ResolveExternalAccess(t.Context(), baseReq())
+	require.NoError(t, err)
+	require.Equal(t, AccessBlockerAgentPolicyDisabled, dAgentPol.PrimaryBlocker)
+	require.NoError(t, s.db.Where("kind='agent' AND owner_id=?", agent.ID).Delete(&ExpertPolicy{}).Error)
+
+	// scope_policy_disabled.
+	require.NoError(t, s.db.Create(&ExpertPolicy{TenantID: 1, Kind: "scope", OwnerID: scope.ID, Mode: "disabled", TargetIDs: "[]", Strategy: "inherit", Revision: 1}).Error)
+	dScopePol, err := store.ResolveExternalAccess(t.Context(), baseReq())
+	require.NoError(t, err)
+	require.Equal(t, AccessBlockerScopePolicyDisabled, dScopePol.PrimaryBlocker)
+	require.NoError(t, s.db.Where("kind='scope' AND owner_id=?", scope.ID).Delete(&ExpertPolicy{}).Error)
+
+	// target_restricted_mention must NOT leak restricted target name/id when IncludeAdminTargets=false.
+	reqMention := baseReq()
+	reqMention.Role = "admin"
+	reqMention.Question = "请问 SecretRestrictedAssistant 的口径是什么？"
+	dMention, err := store.ResolveExternalAccess(t.Context(), reqMention)
+	require.NoError(t, err)
+	require.Equal(t, AccessBlockerTargetRestrictedMention, dMention.PrimaryBlocker)
+	require.Nil(t, dMention.AllowedTargets)
+	require.Nil(t, dMention.BlockedTargets)
+	require.NotContains(t, dMention.FixPath, rule.Name)
+	require.NotContains(t, dMention.FixPath, target.ID)
+
+	// no_targets when role has no authorized targets and question does not mention restricted target.
+	reqNoTargets := baseReq()
+	reqNoTargets.Role = "admin"
+	reqNoTargets.Question = "请问通用口径是什么？"
+	dNone, err := store.ResolveExternalAccess(t.Context(), reqNoTargets)
+	require.NoError(t, err)
+	require.Equal(t, AccessBlockerNoTargets, dNone.PrimaryBlocker)
+
+	// target_cooldown.
+	until := strconv.FormatInt(time.Now().Add(5*time.Minute).UnixNano(), 10)
+	require.NoError(t, s.db.Exec(
+		"INSERT INTO octo_relay_claims (tenant_id, kind, request_key, target_id, revision, child, seq) VALUES (?, 'health', ?, ?, ?, ?, 3)",
+		1, "health-1", target.ID, target.Revision, until,
+	).Error)
+	dCool, err := store.ResolveExternalAccess(t.Context(), baseReq())
+	require.NoError(t, err)
+	require.Equal(t, AccessBlockerTargetCooldown, dCool.PrimaryBlocker)
+	require.NotEmpty(t, dCool.FixPath)
+	require.NoError(t, s.db.Exec("DELETE FROM octo_relay_claims WHERE kind='health' AND target_id=?", target.ID).Error)
+
+	// preflight_failed when scope is unverified.
+	require.NoError(t, s.db.Model(scope).Update("member_questions_enabled", false).Error)
+	dPreflight, err := store.ResolveExternalAccess(t.Context(), baseReq())
+	require.NoError(t, err)
+	require.Equal(t, AccessBlockerPreflightFailed, dPreflight.PrimaryBlocker)
+	require.NotEmpty(t, dPreflight.FixPath)
+	availUnverified := relayRequest(t, r, "GET", "/availability?agent_id=agent&scope_id="+scope.ID+"&role=member", nil, false, 200)
+	require.Contains(t, availUnverified, `"reason":"unverified"`)
+	require.NoError(t, s.db.Model(scope).Update("member_questions_enabled", true).Error)
+
+	// Confirm admin target projection includes IDs/names only when requested.
+	adminReq := baseReq()
+	adminReq.Role = "admin"
+	adminReq.IncludeAdminTargets = true
+	dAdminBlocked, err := store.ResolveExternalAccess(t.Context(), adminReq)
+	require.NoError(t, err)
+	require.Len(t, dAdminBlocked.BlockedTargets, 1)
+	require.Equal(t, fmt.Sprintf("%s", target.ID), dAdminBlocked.BlockedTargets[0].ID)
+	require.Equal(t, rule.Name, dAdminBlocked.BlockedTargets[0].Name)
+}

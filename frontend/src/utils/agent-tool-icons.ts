@@ -6,6 +6,7 @@ const COLLABORATION_TOOLS = new Set([
   'interrupt_agent',
   'wait_agent',
   'delegate_agent',
+  'delegate_evidence',
   'consult_product',
   'consult_team',
 ])

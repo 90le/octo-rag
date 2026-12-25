@@ -108,7 +108,7 @@
       :output="output" :data="toolData" :success="success"
     />
 
-    <div v-else-if="displayType === 'product_consultation' || displayType === 'delegate_agent'" class="consultation-summary">
+    <div v-else-if="displayType === 'product_consultation' || displayType === 'delegate_agent' || displayType === 'delegate_evidence'" class="consultation-summary">
       <dl v-if="consultationSummary.hasStructuredData" class="consultation-fields">
         <div v-if="consultationSummary.targets.length" class="consultation-field">
           <dt>{{ $t('agentStream.consultation.targets') }}</dt>

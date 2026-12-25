@@ -45,6 +45,8 @@ test('effective policy summary distinguishes unlimited, legacy 600 and sources',
   assert.equal(view.requires_review, true)
   assert.equal(vm.secondsText(view.timeout_seconds), '600 秒')
   assert.equal(vm.secondsText({ value: 0, state: 'unlimited', source: 'agent' }), '不限')
+  assert.equal(vm.externalWaitText({ value: 0, state: 'unlimited', source: 'system_default' }), '600 秒')
+  assert.equal(vm.externalWaitText({ value: 180, state: 'limited', source: 'channel' }), '180 秒')
   assert.equal(vm.sourceText(view.timeout_seconds), '来源：旧版自动 600 秒')
   assert.equal(vm.fieldText('timeout_seconds'), '成员执行时限')
   assert.equal(vm.reasonText('legacy_auto_600'), '旧版未保存的自动值')

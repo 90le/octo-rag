@@ -694,6 +694,7 @@ export default {
       "viewPage": "페이지 확인",
       "wait_agent": "에이전트 대기",
       "delegate_agent": "작업 위임",
+      "delegate_evidence": "외부 근거 및 첨부",
       "consult_product": "제품 어시스턴트 문의",
       "consult_team": "팀 문의",
       "webFetch": "웹 페이지 가져오기",

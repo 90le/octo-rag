@@ -121,6 +121,15 @@ func (s *externalSources) reserve(tasks []ProductAssignment) bool {
 	return true
 }
 
+func (s *externalSources) hasEvidence() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.items) > 0 || len(s.files.offers) > 0
+}
+
 func (s *externalSources) expectReceipt() {
 	if s == nil {
 		return

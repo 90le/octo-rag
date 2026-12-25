@@ -917,6 +917,7 @@ export default {
       interrupt_agent: 'Прервать агента',
       wait_agent: 'Ожидать агента',
       delegate_agent: 'Делегировать задачу',
+      delegate_evidence: 'Внешние доказательства и файлы',
       consult_product: 'Обратиться к помощнику',
       consult_team: 'Обратиться к команде',
       openPage: 'Открыть страницу',

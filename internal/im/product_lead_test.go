@@ -301,6 +301,56 @@ func TestLeadRefusesPartialAuthorityAndRelabeling(t *testing.T) {
 	call.wait(t)
 }
 
+func TestLeadClarifyIsNotStickyForSubsequentConsult(t *testing.T) {
+	f, a := relayFixture(t)
+	var dispatched atomic.Int32
+	a.run = func(ctx context.Context, in ProductRelayInput) (bool, error) {
+		if in.Discover != nil {
+			in.Discover([]ProductCapability{{Ref: "alpha", Summary: `{"name":"Alpha","responsibility":"查询状态与能力"}`, Target: oi.RelayTarget{ID: "first", Enabled: true, Revision: 1}}})
+			return false, nil
+		}
+		dispatched.Add(1)
+		answer, err := in.Review(ctx, "Alpha 当前支持查询指标状态。")
+		if err != nil {
+			return true, err
+		}
+		return true, in.Reply(ctx, answer)
+	}
+	call := f.run(t, f.input(t, "owner", "group", "帮我让 Alpha 建个任务，顺便查下它的能力状态"))
+	sid := call.request.Session.ID
+	tool := tools.ProductConsultationFromContext(call.ctx, sid)
+	require.NotNil(t, tool)
+	ctx := tools.WithToolExecContext(call.ctx, &tools.ToolExecContext{SessionID: sid})
+
+	// Rewriting intent=request is rejected with structured guidance, without latching the turn.
+	bad, err := tool.Execute(ctx, json.RawMessage(`{"assignments":[{"ref":"alpha","intent":"request","question":"请帮我新建任务"}]}`))
+	require.NoError(t, err)
+	require.False(t, bad.Success)
+	require.Equal(t, "clarify", bad.Data["code"])
+	require.Equal(t, "none", bad.Data["dispatch"])
+	require.Equal(t, false, bad.Data["retryable"])
+	require.NotEmpty(t, bad.Data["reason"])
+	require.Contains(t, bad.Data["next"], "consult")
+
+	// A valid read-only consult about capabilities/status still succeeds in the same turn.
+	good, err := tool.Execute(ctx, json.RawMessage(`{"assignments":[{"ref":"alpha","intent":"consult","question":"请问 Alpha 支持查询哪些指标状态？"}]}`))
+	require.NoError(t, err)
+	require.True(t, good.Success, good.Error)
+	require.Contains(t, good.Output, "Alpha 当前支持查询指标状态")
+	require.EqualValues(t, 1, dispatched.Load())
+
+	// A late intent=request after an external send is still rejected cleanly.
+	late, err := tool.Execute(ctx, json.RawMessage(`{"assignments":[{"ref":"alpha","intent":"request","question":"帮我让 Alpha 建个任务，顺便查下它的能力状态"}]}`))
+	require.NoError(t, err)
+	require.False(t, late.Success)
+	require.Equal(t, "clarify", late.Data["code"])
+	require.Equal(t, "none", late.Data["dispatch"])
+	require.Contains(t, late.Data["reason"], "without prior external sends")
+
+	close(call.release)
+	call.wait(t)
+}
+
 func TestLeadStopSuppressesFallback(t *testing.T) {
 	f, a := relayFixture(t)
 	a.run = func(_ context.Context, in ProductRelayInput) (bool, error) {

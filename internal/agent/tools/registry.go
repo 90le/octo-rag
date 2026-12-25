@@ -23,7 +23,7 @@ const MemberResultChars = 1 << 20
 // ordinary cap to either wrapper would clip the same evidence twice.
 func IsMemberResultTool(name string) bool {
 	switch name {
-	case ToolDelegateAgent, ToolConsultProduct, "consult_team", "team_results", "wait_agent":
+	case ToolDelegateAgent, ToolDelegateEvidence, ToolConsultProduct, "consult_team", "team_results", "wait_agent":
 		return true
 	}
 	return false
@@ -263,7 +263,7 @@ func (r *ToolRegistry) execute(ctx context.Context, tool types.Tool, args json.R
 	}
 	if r.executionGuard != nil {
 		if err := r.executionGuard(ctx, tool); err != nil {
-			if tool.Name() == ToolDelegateAgent || tool.Name() == ToolConsultProduct {
+			if tool.Name() == ToolDelegateAgent || tool.Name() == ToolDelegateEvidence || tool.Name() == ToolConsultProduct {
 				return MemberFailure("denied", "none"), nil
 			}
 			return &types.ToolResult{Success: false, Error: err.Error()}, err
@@ -285,20 +285,24 @@ func (r *ToolRegistry) execute(ctx context.Context, tool types.Tool, args json.R
 		validationErrs = ValidateParams(args, tool.Parameters())
 	}
 	// Preserve backward compatibility for legacy delegate_agent callers that
-	// omit action when supplying assignments; the advertised JSON Schema still
-	// marks action as required for model calls.
-	if name == ToolDelegateAgent && len(validationErrs) > 0 && hasLegacyDelegateAssignments(args) {
-		filtered := validationErrs[:0]
-		for _, ve := range validationErrs {
-			if ve.Param == "action" && strings.Contains(ve.Message, "is missing") {
-				continue
+	// omit action when supplying assignments or invoke split evidence actions;
+	// memberDelegate.Execute still enforces strict field and auth validation.
+	if name == ToolDelegateAgent && len(validationErrs) > 0 {
+		if isLegacyDelegateEvidenceCall(args) {
+			validationErrs = nil
+		} else if hasLegacyDelegateAssignments(args) {
+			filtered := validationErrs[:0]
+			for _, ve := range validationErrs {
+				if ve.Param == "action" && strings.Contains(ve.Message, "is missing") {
+					continue
+				}
+				filtered = append(filtered, ve)
 			}
-			filtered = append(filtered, ve)
+			validationErrs = filtered
 		}
-		validationErrs = filtered
 	}
 	if len(validationErrs) > 0 {
-		if name == ToolDelegateAgent || name == ToolConsultProduct {
+		if name == ToolDelegateAgent || name == ToolDelegateEvidence || name == ToolConsultProduct {
 			safeHint := SafeValidationHint(validationErrs)
 			common.PipelineWarn(ctx, "AgentTool", "validation_failed", map[string]interface{}{
 				"tool":   name,
@@ -340,7 +344,7 @@ func (r *ToolRegistry) execute(ctx context.Context, tool types.Tool, args json.R
 	}
 	ctx = withMCPCallGuard(ctx, r.mcpCallGuard)
 	result, execErr := executeRecovered(WithOutputBudget(ctx, resultLimit), tool, args)
-	if (name == ToolDelegateAgent || name == ToolConsultProduct) && execErr != nil && ctx.Err() == nil {
+	if (name == ToolDelegateAgent || name == ToolDelegateEvidence || name == ToolConsultProduct) && execErr != nil && ctx.Err() == nil {
 		if result == nil || result.Data["code"] == nil {
 			result = MemberExecutionFailure(execErr)
 		}
@@ -466,4 +470,11 @@ func hasLegacyDelegateAssignments(args json.RawMessage) bool {
 		Assignments []json.RawMessage `json:"assignments"`
 	}
 	return json.Unmarshal(args, &probe) == nil && probe.Action == "" && len(probe.Assignments) > 0
+}
+
+func isLegacyDelegateEvidenceCall(args json.RawMessage) bool {
+	var probe struct {
+		Action string `json:"action"`
+	}
+	return json.Unmarshal(args, &probe) == nil && isDelegateEvidenceAction(probe.Action)
 }

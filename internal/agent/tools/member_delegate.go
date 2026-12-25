@@ -47,6 +47,7 @@ type memberDelegate struct {
 	BaseTool
 	registry    *ToolRegistry
 	remote      types.Tool
+	evidence    *delegateEvidence
 	worker      *CollaborationTool
 	local       bool
 	team        bool
@@ -86,9 +87,9 @@ func (r *ToolRegistry) RegisterMemberDelegation(remote types.Tool) {
 	if team != nil {
 		r.deferred["consult_team"] = true
 	}
-	desc := "按目标委派。list 查看本轮能力和任务状态。"
+	desc := "按目标委派。list 查看能力与状态。"
 	if hasLocal {
-		desc += "内部任务 assign 支持单次最多 8 项并行原子派发，followup 仅限一项追问。assignments 填 internal:任务名 和完整 question，成员不继承对话或附件。wait 等待更新，send_message 向 target 发送 message 而不启动新轮，interrupt 请求停止。expected_run_id 可防止操作过期。"
+		desc += "内部：assign 最多8项并行，followup 限1项；ref=internal:任务名，填完整 question。wait 仅轮询等待。send_message 发消息，interrupt 停止。"
 		if m.fixedRoster {
 			roles := make([]map[string]string, 0, len(worker.roster))
 			for name, member := range worker.roster {
@@ -96,18 +97,24 @@ func (r *ToolRegistry) RegisterMemberDelegation(remote types.Tool) {
 			}
 			sort.Slice(roles, func(i, j int) bool { return roles[i]["ref"] < roles[j]["ref"] })
 			raw, _ := json.Marshal(roles)
-			desc += "仅可使用以下名单，职责仅供参考。" + string(raw)
+			desc += "限名单：" + string(raw)
 		} else {
-			desc += "新任务名用小写字母开头，限小写字母、数字和下划线，最长 48 位。可用 agent_id 选择本工作区模板，省略时继承当前执行范围。"
+			desc += "新名小写字母/数字/下划线(≤48)，可填 agent_id。"
 		}
 	}
 	if team != nil {
-		desc += "team 委派给绑定团队。" + team.Description()
+		desc += "team 委派绑定团队。" + team.Description()
 	}
 	if remote != nil {
 		r.RegisterDeferredTool(remote)
-		desc += "外部任务使用名片 ref，list 的 external_members 是本轮外部名单，members 仅为内部任务。即使 members 为空，也按 external_members 选择。外部 ref 原样填入 assignments[].ref，禁止加 internal: 前缀或填写 agent_id。" +
-			"assign 或 followup 传 assignments，外部 assign 最多 3 项，追问仅一项，不与内部任务混发。办理仅按员工明确授权的原题使用 intent=request，可省略 question。附件用 read_file 预览单个引用，用 deliver_files 交付或 save_files 暂存，均传 refs。" + remote.Description()
+		ev := newDelegateEvidence(r, remote)
+		m.evidence = ev
+		if ev.shouldExpose() {
+			r.RegisterTool(ev)
+		} else {
+			r.RegisterDeferredTool(ev)
+		}
+		desc += "外部：ref 原样取自 list.external_members（勿加 internal: 或 agent_id），assign≤3项，追问1项；consult 咨询，request 原样单目标办理。有证据后用 delegate_evidence。" + remote.Description()
 	}
 	m.BaseTool = NewBaseTool(ToolDelegateAgent, desc, m.schema())
 	r.RegisterTool(m)
@@ -134,9 +141,9 @@ func (m *memberDelegate) schema() json.RawMessage {
 		}
 		if m.remote != nil {
 			if m.local {
-				fields["ref"] = map[string]any{"type": "string", "minLength": 1, "description": "外部只填本轮 external_members 的 ref，内部才用 internal:任务名。"}
+				fields["ref"] = map[string]any{"type": "string", "minLength": 1, "description": "外部用 external_members ref，内部用 internal:名"}
 			} else {
-				fields["ref"] = map[string]any{"type": "string", "minLength": 1, "description": "只填本轮 external_members 的 ref。"}
+				fields["ref"] = map[string]any{"type": "string", "minLength": 1, "description": "external_members ref"}
 			}
 			fields["intent"] = map[string]any{"type": "string", "enum": []string{"consult", "request"}}
 		} else {
@@ -144,20 +151,20 @@ func (m *memberDelegate) schema() json.RawMessage {
 			fields["ref"] = map[string]any{"type": "string", "pattern": "^internal:.+"}
 		}
 		if m.local && !m.fixedRoster {
-			fields["agent_id"] = map[string]any{"type": "string", "maxLength": 64, "description": "仅可在启动单个或多个内部任务时指定。"}
+			fields["agent_id"] = map[string]any{"type": "string", "maxLength": 64, "description": "internal: only"}
 		}
 		if m.local {
 			fields["step_id"] = map[string]any{
 				"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$",
-				"description": "可选稳定逻辑步骤 ID。跨轮次重复派发沿用同一 ID；同 ID 不同职责、输入或范围会冲突。",
+				"description": "internal: only",
 			}
 			fields["depends_on"] = map[string]any{
 				"type": "array", "maxItems": 32, "items": map[string]any{"type": "string", "minLength": 1, "maxLength": 512},
-				"description": "必要前置步骤 ID 或任务名。所有输入成功后才启动，并以受控不可信证据注入精确结论、运行 ID 和指纹；失败、取消、超时或替换时不启动。",
+				"description": "internal: only",
 			}
 			fields["review_of"] = map[string]any{
 				"type": "array", "maxItems": 32, "items": map[string]any{"type": "string", "minLength": 1, "maxLength": 512},
-				"description": "独立复核所需的输入步骤。齐备后注入精确前置结论；复核与负责人汇总分开，旧输入上的复核不能进入新稿。",
+				"description": "internal: only",
 			}
 		}
 		props["assignments"] = map[string]any{
@@ -170,12 +177,10 @@ func (m *memberDelegate) schema() json.RawMessage {
 		for _, name := range []string{"target", "message", "expected_run_id"} {
 			props[name] = map[string]any{"type": "string"}
 		}
-		props["timeout_ms"] = map[string]any{"type": "integer", "minimum": 1000, "maximum": 60000, "default": 30000}
-	}
-	if m.remote != nil {
-		actions = append(actions, "cite", "read_original", "include_original", "read_file", "deliver_files", "save_files")
-		props["offset"] = map[string]any{"type": "integer", "minimum": 0}
-		props["refs"] = map[string]any{"type": "array", "minItems": 1, "maxItems": 32, "items": map[string]any{"type": "string"}}
+		props["timeout_ms"] = map[string]any{
+			"type": "integer", "minimum": 1000, "maximum": 60000, "default": 30000,
+			"description": "wait-slice polling window only (1000-60000ms, default 30000ms), NOT task lifetime",
+		}
 	}
 	props["action"] = map[string]any{"type": "string", "enum": actions}
 	raw, _ := json.Marshal(map[string]any{
@@ -301,7 +306,7 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 		var externalCount *int
 		if cards := m.directory(); cards != nil {
 			info["external_members"] = cards
-			info["usage"] = "members 仅显示内部任务。外部咨询用 action=assign，assignments 每项只填本轮 ref、question 和 intent=consult。不得把 ref 当作 agent_id。"
+			info["usage"] = "members 仅显示内部任务。外部咨询用 action=assign，assignments 填本轮 ref、question、intent=consult；原样办理用 intent=request（单目标，可省略 question）；追问用 action=followup（continue_topic=true）。不得把 ref 当作 agent_id。有外部证据或附件后用 delegate_evidence。"
 			count := len(cards)
 			externalCount = &count
 		}
@@ -482,6 +487,12 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 		}
 		op.Action = "assign"
 	case "cite", "read_original", "include_original", "read_file", "deliver_files", "save_files":
+		if m.remote == nil {
+			return MemberFailure("denied", "none"), nil
+		}
+		if m.evidence == nil || !m.evidence.shouldExpose() {
+			return memberFailure("wrong_route", "none", "证据与附件操作已拆分为 delegate_evidence，请在取得外部证据后改用 delegate_evidence 调用。"), nil
+		}
 		if len(op.Assignments) > 0 {
 			return memberValidationFailure("assignments", "not allowed for this action"), nil
 		}
@@ -497,7 +508,11 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 	if op.Expected != "" {
 		return memberValidationFailure("expected_run_id", "not allowed for external actions"), nil
 	}
-	return call(ToolConsultProduct, op)
+	res, err := call(ToolConsultProduct, op)
+	if err == nil && res != nil && res.Success && m.evidence != nil && op.Action == "assign" && (res.Data == nil || res.Data["status"] != "empty") {
+		m.evidence.markEvidenceReady()
+	}
+	return res, err
 }
 
 func (m *memberDelegate) spawnInternalBatch(ctx context.Context, op memberOperation, cards []ExternalMember) (*types.ToolResult, error) {

@@ -917,6 +917,7 @@ export default {
       interrupt_agent: '中断智能体',
       wait_agent: '等待智能体',
       delegate_agent: '委派协同',
+      delegate_evidence: '外部证据与附件',
       consult_product: '咨询产品助手',
       consult_team: '咨询团队',
       openPage: '打开页面',
