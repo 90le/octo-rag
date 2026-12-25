@@ -562,3 +562,16 @@ func TestFileDeliveryDeferredIsNotConfirmed(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, files)
 }
+
+func TestFileDeliverySaveOnlyDeferredStaysPendingProjectCommit(t *testing.T) {
+	p := testPrincipal()
+	p.AllowFileDelivery, p.IsDirect, p.MessageText = true, true, "保存文件，不要发送"
+	ctx := WithFileDeliverySink(principalContext(p), func(context.Context, *ReportArtifact) error {
+		return deferredTeamFile{}
+	}, allowMarkdownScope)
+	result, err := NewFileDeliveryTool().Execute(ctx, json.RawMessage(`{"name":"report.txt","content":"draft"}`))
+	require.NoError(t, err)
+	require.True(t, result.Success, result.Error)
+	require.JSONEq(t, `{"saved":false,"delivered":false,"pending_project_commit":true,"name":"report.txt"}`, result.Output)
+	require.False(t, HasDeliveredFile(ctx))
+}

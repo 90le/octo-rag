@@ -68,6 +68,11 @@ func (s *Service) outputManifest(
 	// deletion or pointer change during storage reads must withhold the file.
 	var files types.MessageArtifacts
 	check := func(checkCtx context.Context) error {
+		if err := s.verifyProjectOutputRevision(
+			checkCtx, item.ProjectRevision, item.Message, item.ProjectBound, item.ProjectHeadOnly,
+		); err != nil {
+			return err
+		}
 		if _, err := b.recheck(checkCtx); err != nil {
 			return err
 		}

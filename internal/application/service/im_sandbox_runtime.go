@@ -446,7 +446,28 @@ func WithIMProjectSourceCheck(ctx context.Context, check func(context.Context) e
 	if ctx == nil || check == nil {
 		return ctx
 	}
+	if existing, ok := ctx.Value(imProjectSourceCheckKey{}).(func(context.Context) error); ok && existing != nil {
+		return context.WithValue(ctx, imProjectSourceCheckKey{}, func(call context.Context) error {
+			if err := existing(call); err != nil {
+				return err
+			}
+			return check(call)
+		})
+	}
 	return context.WithValue(ctx, imProjectSourceCheckKey{}, check)
+}
+
+// CheckIMProjectSources runs the current turn's composed server source checks
+// (persisted project sources plus any live answer/original provenance).
+func CheckIMProjectSources(ctx context.Context) error {
+	if ctx == nil {
+		return types.ErrIMSandboxDenied
+	}
+	check, _ := ctx.Value(imProjectSourceCheckKey{}).(func(context.Context) error)
+	if check == nil {
+		return nil
+	}
+	return check(ctx)
 }
 
 func (m *imGuardedSandbox) revalidate(ctx context.Context, sessionID string) error {

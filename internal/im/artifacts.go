@@ -66,7 +66,9 @@ func (s *Service) persistIMDeliveredText(ctx context.Context, msg *types.Message
 		// keeps post-send cleanup from reclaiming committed objects.
 		if files, _ := textOutputSnapshot(ctx); len(files) > 0 && msg != nil {
 			// Even an empty non-nil slice would delete all checkpointed rows.
-			msg.Artifacts = nil
+			if committed, _ := ctx.Value(imProjectOutputCommittedKey{}).(bool); !committed {
+				msg.Artifacts = nil
+			}
 		}
 		return nil
 	}

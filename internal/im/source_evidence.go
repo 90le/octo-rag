@@ -53,6 +53,17 @@ func (p *imSourceProof) record(refs []*types.SearchResult, quality string) {
 	p.mu.Unlock()
 }
 
+// snapshot returns the latest server-observed source proof for durable project
+// provenance. Callers must run check(ctx) on the same live turn before using it.
+func (p *imSourceProof) snapshot() (types.References, string) {
+	if p == nil {
+		return nil, ""
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return cloneIMSourceReferences(p.refs), p.quality
+}
+
 func (p *imSourceProof) bind(ctx context.Context) bool {
 	if p == nil || ctx == nil {
 		return false

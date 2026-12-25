@@ -2,6 +2,8 @@ package octobusiness
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -29,6 +31,8 @@ type QualitySource struct {
 	Version         int    `json:"wiki_version,omitempty"`
 	Digest          string `json:"wiki_digest,omitempty"`
 	ChunkID         string `json:"chunk_id,omitempty"`
+	ContentRevision int    `json:"content_revision,omitempty"`
+	ContentDigest   string `json:"content_digest,omitempty"`
 	DocumentID      string `json:"document_id,omitempty"`
 	DocumentVersion string `json:"document_version,omitempty"`
 	DocumentDigest  string `json:"document_digest,omitempty"`
@@ -74,7 +78,13 @@ func RecordQualityTurn(ctx context.Context, refs []*types.SearchResult, failed b
 			}
 			continue
 		}
-		item := QualitySource{Library: ref.KnowledgeBaseID, ChunkID: ref.ID}
+		item := QualitySource{
+			Library: ref.KnowledgeBaseID, ChunkID: ref.ID, ContentRevision: ref.ContentRevision,
+		}
+		if ref.Content != "" {
+			sum := sha256.Sum256([]byte(ref.Content))
+			item.ContentDigest = hex.EncodeToString(sum[:])
+		}
 		if !slices.Contains(turn.Sources, item) {
 			turn.Sources = append(turn.Sources, item)
 		}

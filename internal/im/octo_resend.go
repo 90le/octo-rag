@@ -29,20 +29,30 @@ var errAmbiguousOutput = errors.New("multiple matching output batches")
 
 // The mapping stores only version references, never file contents or storage URLs.
 type outputPointer struct {
-	External     []externalFileOrigin `json:",omitempty"`
-	Owner        string
-	Input        string
-	Message      string
-	Hashes       []string
-	States       []string        `json:",omitempty"`
-	Resends      []resendReceipt `json:",omitempty"`
-	Origins      []string        `json:",omitempty"`
-	Expires      int64
-	Uncertain    bool
-	GoalVersion  int64  `json:",omitempty"`
-	GoalDelivery bool   `json:",omitempty"`
-	Staged       bool   `json:",omitempty"`
-	Version      string `json:",omitempty"`
+	External []externalFileOrigin `json:",omitempty"`
+	Owner    string
+	Input    string
+	Message  string
+	// ProjectRevision binds this output batch to the committed controlled
+	// project revision so old-version resend can recheck live sources.
+	ProjectRevision string `json:",omitempty"`
+	// ProjectBound distinguishes outputs produced by a controlled project turn
+	// even when that turn had no project revision yet. Legacy non-project
+	// pointers omit it.
+	ProjectBound bool `json:",omitempty"`
+	// ProjectHeadOnly marks derived outputs from a no-change turn verified
+	// against the existing project head rather than a new member revision.
+	ProjectHeadOnly bool `json:",omitempty"`
+	Hashes          []string
+	States          []string        `json:",omitempty"`
+	Resends         []resendReceipt `json:",omitempty"`
+	Origins         []string        `json:",omitempty"`
+	Expires         int64
+	Uncertain       bool
+	GoalVersion     int64  `json:",omitempty"`
+	GoalDelivery    bool   `json:",omitempty"`
+	Staged          bool   `json:",omitempty"`
+	Version         string `json:",omitempty"`
 }
 
 // Include the exact object and display name, not only the content. Never put
@@ -140,6 +150,16 @@ func (b *octoExecutionBinding) commitOutputBatch(
 	}
 	now := time.Now()
 	record := outputPointer{Owner: b.ownerDigest(), Input: b.msg.MessageID, Message: msg.ID, Expires: now.Add(time.Duration(types.ArtifactRetentionDays()) * 24 * time.Hour).Unix(), Uncertain: uncertain || stage, Staged: stage, Version: outputVersion(files)}
+	if revision, _ := ctx.Value(projectOutputRevisionKey{}).(string); revision != "" {
+		record.ProjectRevision = revision
+		record.ProjectBound = true
+	}
+	if bound, _ := ctx.Value(projectOutputPointerKey{}).(bool); bound {
+		record.ProjectBound = true
+	}
+	if headOnly, _ := ctx.Value(projectOutputHeadOnlyKey{}).(bool); headOnly {
+		record.ProjectHeadOnly = true
+	}
 	plan, e := currentTeamPlan(ctx)
 	if e != nil {
 		return e
@@ -175,6 +195,14 @@ func (b *octoExecutionBinding) commitOutputBatch(
 			record.States[i] = "unknown"
 		}
 	}
+	if len(record.States) == 0 {
+		if state, ok := ctx.Value(projectOutputReceiptStateKey{}).(string); ok && (state == "saved" || state == "unknown") {
+			record.States = make([]string, len(files))
+			for i := range record.States {
+				record.States[i] = state
+			}
+		}
+	}
 	for _, f := range files {
 		if f.Deleted() || f.ContentHash == "" {
 			return ErrScopeDenied
@@ -195,6 +223,9 @@ func (b *octoExecutionBinding) commitOutputBatch(
 		matched := false
 		for _, o := range old {
 			if o.Input == record.Input {
+				if o.ProjectRevision != "" && record.ProjectRevision != "" && o.ProjectRevision != record.ProjectRevision {
+					return ErrScopeDenied
+				}
 				if matched || o.Message != record.Message || !b.ownerMatches(o.Owner) || o.Expires <= now.Unix() {
 					return ErrScopeDenied
 				}
@@ -244,6 +275,11 @@ func (b *octoExecutionBinding) commitOutputBatch(
 				}
 				list[0].External = o.External
 				list[0].States, list[0].Origins = o.States, o.Origins
+				if list[0].ProjectRevision == "" {
+					list[0].ProjectRevision = o.ProjectRevision
+				}
+				list[0].ProjectBound = list[0].ProjectBound || o.ProjectBound
+				list[0].ProjectHeadOnly = list[0].ProjectHeadOnly || o.ProjectHeadOnly
 				list[0].GoalDelivery = o.GoalDelivery
 				list[0].GoalVersion = o.GoalVersion
 				list[0].Resends = o.Resends
@@ -405,6 +441,9 @@ func (p outputPointer) savedBatch() bool {
 	if p.Staged || p.Uncertain || len(p.Resends) != 0 || len(p.States) != len(p.Hashes) || len(p.Hashes) == 0 {
 		return false
 	}
+	if p.ProjectBound && p.ProjectRevision == "" {
+		return false
+	}
 	return !slices.ContainsFunc(p.States, func(state string) bool { return state != "saved" })
 }
 
@@ -557,6 +596,11 @@ func (s *Service) handleOctoResend(ctx context.Context, req *qaRequest) bool {
 		return true
 	}
 	check := func(checkCtx context.Context) error {
+		if err := s.verifyProjectOutputRevision(
+			checkCtx, item.ProjectRevision, item.Message, item.ProjectBound, item.ProjectHeadOnly,
+		); err != nil {
+			return err
+		}
 		if _, err := b.recheck(checkCtx); err != nil {
 			return err
 		}
@@ -631,6 +675,9 @@ func currentOctoOutputs(ctx context.Context) (types.MessageArtifacts, bool) {
 	if turn != nil {
 		outputs = append(outputs, turn.outputs...)
 		uncertain = uncertain || turn.uncertain
+	}
+	if failed, _ := ctx.Value(imProjectOutputUncertainKey{}).(bool); failed {
+		uncertain = true
 	}
 	if src, _ := ctx.Value(externalSourcesKey{}).(*externalSources); src != nil {
 		src.mu.Lock()

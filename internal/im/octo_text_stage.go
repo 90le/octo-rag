@@ -141,12 +141,11 @@ func (s *Service) stageTextDelivery(send octobusiness.ReportSink) octobusiness.R
 		stage.attempted = append(stage.attempted, file.Name)
 		if projectStage, ok := ctx.Value(imProjectOutputStageKey{}).(*imProjectOutputStage); ok {
 			// Project visibility is gated by the sealed project commit. Keep
-			// only the raw bytes until turn.Finish succeeds.
+			// only the raw bytes until turn.Finish succeeds. Even a save-only
+			// tool call stays explicitly deferred: the model must not receive
+			// a committed "saved" receipt before the project revision exists.
 			projectStage.addText(*file)
-			if !saveOnly {
-				return teamFileDeferred{}
-			}
-			return nil
+			return teamFileDeferred{}
 		}
 		fail := func(reason string) error {
 			if saveOnly {

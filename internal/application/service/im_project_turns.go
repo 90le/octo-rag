@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -40,6 +41,16 @@ type IMProjectTurnSession interface {
 	// committed a revision. A re-entering caller must stop before running the
 	// model or attempting another project commit.
 	AlreadyExecuted() bool
+	// BindDelivery associates one persisted message artifact with its exact
+	// committed project revision member. It never sends anything and rejects
+	// derived or foreign artifacts.
+	BindDelivery(context.Context, string, string, int, string) error
+	// VerifyDelivery rechecks live source provenance and lease authority for a
+	// committed revision before a delivery boundary discloses its outputs.
+	VerifyDelivery(context.Context, string) error
+	// HeadRevision returns the current committed project revision after a
+	// no-change finish. Empty means the project has no committed revision yet.
+	HeadRevision() string
 }
 
 // IMProjectTurnRuntime starts a server-bound project reservation for one
@@ -159,6 +170,252 @@ func (m *IMProjectTurnManager) guard(ctx context.Context) (*imGuardedSandbox, ty
 		return nil, types.IMSandboxGrant{}, SandboxPin{}, ErrWorkspaceUnavailable
 	}
 	return guard, grant, pin, nil
+}
+
+// VerifyRevision reopens the already bound project under a fresh,
+// server-authorized IM context and rechecks every recorded source identity on
+// the exact committed revision. It is used by zero-model old-version resend
+// and deliberately does not require a running container, a current sandbox
+// pin or a configured sandbox backend. Current channel/membership authority,
+// the persisted project scope and every durable source still fail closed.
+func (m *IMProjectTurnManager) VerifyRevision(ctx context.Context, revisionID string) error {
+	if m == nil || m.db == nil || ctx == nil || ctx.Err() != nil || !workspaceID(revisionID) {
+		return ErrWorkspaceUnavailable
+	}
+	identity, err := imWorkspaceIdentityFromContext(ctx)
+	if err != nil || !identity.Project {
+		return ErrWorkspaceUnavailable
+	}
+	tenant, _ := types.SessionTenantIDFromContext(ctx)
+	if tenant == 0 || tenant != identity.TenantID {
+		return ErrWorkspaceUnavailable
+	}
+	files, err := m.resolveFiles(ctx, tenant)
+	if err != nil {
+		return err
+	}
+	var runtimeGuard WorkspaceTurnRuntime
+	if m.skills != nil {
+		runtimeGuard = m.skills.GuardWorkspaceRuntime
+	}
+	store, scope, err := m.openRevisionVerification(ctx, identity, files, runtimeGuard)
+	if err != nil {
+		return err
+	}
+	return store.VerifyRevision(ctx, scope, revisionID)
+}
+
+func (m *IMProjectTurnManager) verifyRevisionForTurn(
+	ctx context.Context, revisionID, messageID string, allowHeadRevision bool,
+) error {
+	identity, err := imWorkspaceIdentityFromContext(ctx)
+	if err != nil || !identity.Project {
+		return ErrWorkspaceUnavailable
+	}
+	tenant, _ := types.SessionTenantIDFromContext(ctx)
+	if tenant == 0 || tenant != identity.TenantID {
+		return ErrWorkspaceUnavailable
+	}
+	files, err := m.resolveFiles(ctx, tenant)
+	if err != nil {
+		return err
+	}
+	var runtimeGuard WorkspaceTurnRuntime
+	if m.skills != nil {
+		runtimeGuard = m.skills.GuardWorkspaceRuntime
+	}
+	store, scope, err := m.openRevisionVerification(ctx, identity, files, runtimeGuard)
+	if err != nil {
+		return err
+	}
+	manifest, err := store.Read(ctx, scope, revisionID)
+	if err != nil || manifest == nil || manifest.RevisionID != revisionID {
+		return ErrWorkspaceUnavailable
+	}
+	if messageID != "" && manifest.TurnID == messageID {
+		return nil
+	}
+	// A derived output from a no-change turn references the previously
+	// committed head, whose TurnID belongs to the earlier assistant message.
+	// New pointers carry ProjectHeadOnly explicitly. Legacy pointers saved
+	// before that marker are accepted only while the referenced revision is
+	// still the project's current head.
+	if !allowHeadRevision {
+		if messageID == "" {
+			return ErrWorkspaceUnavailable
+		}
+		head, err := store.Head(ctx, scope)
+		if err != nil || head == nil || head.RevisionID != revisionID {
+			return ErrWorkspaceUnavailable
+		}
+	}
+	return nil
+}
+
+// VerifyOutputRevision verifies a persisted output pointer against the
+// project. New pointers carry a bound revision. For legacy pointers without a
+// ProjectRevision, a current project mapping must yield an exact committed
+// receipt for the original assistant message; inability to prove that relation
+// blocks disclosure. Non-project legacy outputs without a project mapping keep
+// their existing behavior.
+func (m *IMProjectTurnManager) VerifyOutputRevision(
+	ctx context.Context, revisionID, messageID string, projectBound, headOnly bool,
+) error {
+	if m == nil || m.db == nil || ctx == nil || ctx.Err() != nil {
+		return ErrWorkspaceUnavailable
+	}
+	if headOnly && (!projectBound || revisionID == "") {
+		return ErrWorkspaceUnavailable
+	}
+	if projectBound && (revisionID == "" || messageID == "") {
+		return ErrWorkspaceUnavailable
+	}
+	if revisionID != "" {
+		return m.verifyRevisionForTurn(ctx, revisionID, messageID, headOnly)
+	}
+	identity, err := imWorkspaceIdentityFromContext(ctx)
+	if err != nil {
+		// Legacy non-project outputs may predate workspace identity. They have
+		// no project source proof to disclose through this path.
+		return nil
+	}
+	tenant, _ := types.SessionTenantIDFromContext(ctx)
+	if tenant == 0 || tenant != identity.TenantID {
+		return ErrWorkspaceUnavailable
+	}
+	files, err := m.resolveFiles(ctx, tenant)
+	if err != nil {
+		return err
+	}
+	a := workspaceAccess{}
+	binding, err := a.resolveIMWorkspaceBinding(ctx, m.db, identity, false)
+	if errors.Is(err, ErrWorkspaceNoProject) {
+		return nil
+	}
+	if err != nil || !identity.Project || !workspaceID(messageID) {
+		return ErrWorkspaceUnavailable
+	}
+	var runtimeGuard WorkspaceTurnRuntime
+	if m.skills != nil {
+		runtimeGuard = m.skills.GuardWorkspaceRuntime
+	}
+	store, scope, err := m.openRevisionVerificationForBinding(ctx, identity, files, binding, runtimeGuard)
+	if err != nil {
+		return err
+	}
+	receipt, executed, err := store.CommittedTurn(
+		ctx, scope, imProjectOperationID(scope, messageID), messageID,
+	)
+	if err != nil || !executed || receipt == nil || !workspaceID(receipt.RevisionID) {
+		return ErrWorkspaceUnavailable
+	}
+	return store.VerifyRevision(ctx, scope, receipt.RevisionID)
+}
+
+func imWorkspaceScopeMatchesIdentity(scope WorkspaceScope, identity types.IMWorkspaceIdentity) bool {
+	return scope.TenantID == identity.TenantID && scope.Channel == "im" &&
+		scope.SessionID == identity.SessionID && scope.Subject == identity.Subject &&
+		scope.AgentID == identity.AgentID && scope.ConnectionID == identity.ConnectionID &&
+		scope.BotID == identity.AccountID && scope.BotGeneration == identity.BotGeneration &&
+		scope.ConversationID == identity.ConversationID &&
+		scope.ConversationKind == identity.ConversationKind &&
+		scope.SubchannelID == identity.SubchannelID
+}
+
+// openRevisionVerification reconstructs the exact persisted workspace scope
+// from the project head and authorizes read-only revision verification using
+// current native IM identity and grant authority. It intentionally does not
+// recreate the session pin or require a sandbox backend: a retired container
+// must not strand an already persisted original, while source withdrawal,
+// membership loss, channel/agent changes and delivery revocation still fail.
+func (m *IMProjectTurnManager) openRevisionVerification(
+	ctx context.Context,
+	identity types.IMWorkspaceIdentity,
+	files interfaces.FileService,
+	runtimeGuard WorkspaceTurnRuntime,
+) (*WorkspaceManifestStore, WorkspaceScope, error) {
+	a := workspaceAccess{}
+	binding, err := a.resolveIMWorkspaceBinding(ctx, m.db, identity, false)
+	if err != nil || !validateIMWorkspaceBinding(binding) ||
+		binding.OwnerDigest != imWorkspaceOwnerDigest(identity) {
+		return nil, WorkspaceScope{}, ErrWorkspaceUnavailable
+	}
+	return m.openRevisionVerificationForBinding(ctx, identity, files, binding, runtimeGuard)
+}
+
+func (m *IMProjectTurnManager) openRevisionVerificationForBinding(
+	ctx context.Context,
+	identity types.IMWorkspaceIdentity,
+	files interfaces.FileService,
+	binding imWorkspaceProjectBinding,
+	runtimeGuard WorkspaceTurnRuntime,
+) (*WorkspaceManifestStore, WorkspaceScope, error) {
+	if !validateIMWorkspaceBinding(binding) || binding.OwnerDigest != imWorkspaceOwnerDigest(identity) {
+		return nil, WorkspaceScope{}, ErrWorkspaceUnavailable
+	}
+	key, err := imWorkspaceStorageKey(files, false)
+	if err != nil || key != binding.StorageKey {
+		return nil, WorkspaceScope{}, ErrWorkspaceUnavailable
+	}
+	var heads []workspaceHead
+	if err := m.db.WithContext(ctx).Where("tenant_id = ?", identity.TenantID).Find(&heads).Error; err != nil {
+		return nil, WorkspaceScope{}, ErrWorkspaceUnavailable
+	}
+	var scope WorkspaceScope
+	found := false
+	for _, head := range heads {
+		var candidate WorkspaceScope
+		if json.Unmarshal([]byte(head.IdentityJSON), &candidate) != nil ||
+			candidate.ProjectID != binding.ProjectID || candidate.Channel != "im" ||
+			workspaceScopeDigest(candidate) != binding.ScopeDigest ||
+			!candidate.valid() || !imWorkspaceScopeMatchesIdentity(candidate, identity) {
+			continue
+		}
+		scope, found = candidate, true
+		break
+	}
+	if !found {
+		return nil, WorkspaceScope{}, ErrWorkspaceUnavailable
+	}
+	authorize := func(
+		call context.Context, tx *gorm.DB, current WorkspaceScope, action string, manifest *WorkspaceManifest,
+	) (WorkspaceDecision, error) {
+		if action != "read" || current != scope || call == nil || call.Err() != nil {
+			return WorkspaceDecision{}, ErrWorkspaceUnavailable
+		}
+		live, err := imWorkspaceIdentityFromContext(call)
+		grant, grantOK := types.IMSandboxGrantFromContext(call)
+		if err != nil || !live.Project || !imWorkspaceScopeMatchesIdentity(scope, live) ||
+			!grantOK || !grant.AllowProject || grant.Revalidate(call) != nil ||
+			!types.HasIMKnowledgeScope(call) {
+			return WorkspaceDecision{}, ErrWorkspaceUnavailable
+		}
+		if manifest != nil {
+			actor := workspaceActor{scope: scope}
+			for _, file := range manifest.Files {
+				for _, src := range file.Sources {
+					if !actor.allowsSource(call, tx, src) {
+						return WorkspaceDecision{}, ErrWorkspaceUnavailable
+					}
+				}
+				for _, src := range file.SourceRefs {
+					if !actor.allowsSourceKB(call, src.KnowledgeBaseID) ||
+						VerifyWorkspaceSource(call, tx, scope, src) != nil {
+						return WorkspaceDecision{}, ErrWorkspaceUnavailable
+					}
+				}
+			}
+			if manifest.Runtime != nil {
+				if runtimeGuard == nil || runtimeGuard(call, scope, manifest) != nil {
+					return WorkspaceDecision{}, ErrWorkspaceUnavailable
+				}
+			}
+		}
+		return WorkspaceDecision{OwnerTenant: scope.TenantID, CanRead: true}, nil
+	}
+	store := newWorkspaceManifestStore(m.db, files, authorize)
+	store.audit = true
+	return store, scope, nil
 }
 
 func (m *IMProjectTurnManager) admission(
@@ -357,6 +614,73 @@ func (t *IMProjectTurn) AlreadyExecuted() bool {
 	return t != nil && t.replayed != nil
 }
 
+func (t *IMProjectTurn) committedReceipt() *WorkspaceManifest {
+	if t == nil {
+		return nil
+	}
+	if t.committed != nil {
+		return t.committed
+	}
+	return t.replayed
+}
+
+// HeadRevision exposes only the already committed project revision identity.
+// It is used to associate derived outputs from a no-change turn with the
+// current project head; it never creates an empty revision.
+func (t *IMProjectTurn) HeadRevision() string {
+	if t == nil {
+		return ""
+	}
+	t.finishMu.Lock()
+	defer t.finishMu.Unlock()
+	if t.committed != nil {
+		return t.committed.RevisionID
+	}
+	if t.replayed != nil {
+		return t.replayed.RevisionID
+	}
+	if t.base != nil {
+		return t.base.RevisionID
+	}
+	return ""
+}
+
+// BindDelivery associates one already-persisted output row with the exact
+// committed revision member. Derived outputs deliberately have no link.
+func (t *IMProjectTurn) BindDelivery(
+	ctx context.Context, revisionID, messageID string, index int, digest string,
+) error {
+	receipt := t.committedReceipt()
+	if receipt == nil || receipt.RevisionID != revisionID || t.store == nil {
+		return ErrWorkspaceConflict
+	}
+	return t.store.BindDelivery(ctx, t.scope, revisionID, messageID, index, digest)
+}
+
+// VerifyDelivery rechecks the committed revision's live sources and the bound
+// turn lease before any external disclosure.
+func (t *IMProjectTurn) VerifyDelivery(ctx context.Context, revisionID string) error {
+	if t == nil || t.store == nil || ctx == nil {
+		return ErrWorkspaceUnavailable
+	}
+	receipt := t.committedReceipt()
+	committedMatch := receipt != nil && receipt.RevisionID == revisionID
+	// A no-change turn has no new receipt. Its derived outputs may still be
+	// delivered only after rechecking the current committed head and lease;
+	// exact member binding remains a separate, TurnID-bound operation.
+	headMatch := receipt == nil && t.base != nil && t.base.RevisionID == revisionID
+	if (!committedMatch && !headMatch) || revisionID == "" {
+		return ErrWorkspaceUnavailable
+	}
+	if t.grant.TurnBarrier == nil {
+		return ErrWorkspaceUnavailable
+	}
+	if err := t.grant.TurnBarrier.CheckLease(ctx); err != nil {
+		return err
+	}
+	return t.store.VerifyRevision(ctx, t.scope, revisionID)
+}
+
 // Apply installs the periodic source checks on the main execution context.
 func (t *IMProjectTurn) Apply(ctx context.Context) context.Context {
 	if t == nil || ctx == nil {
@@ -464,11 +788,15 @@ func (t *IMProjectTurn) Finish(ctx context.Context) (*WorkspaceManifest, bool, e
 		changed bool
 	)
 	err := t.grant.TurnBarrier.SealProject(ctx, func(commitCtx context.Context) error {
+		provenance, err := t.projectProvenance(commitCtx)
+		if err != nil {
+			return err
+		}
 		snapshot, err := t.guard.InspectIMProject(commitCtx, t.scope.SessionID)
 		if err != nil {
 			return err
 		}
-		changes, err := t.deltas(commitCtx, snapshot)
+		changes, err := t.deltas(commitCtx, snapshot, provenance)
 		if err != nil {
 			return err
 		}
@@ -502,7 +830,7 @@ func (t *IMProjectTurn) Finish(ctx context.Context) (*WorkspaceManifest, bool, e
 }
 
 func (t *IMProjectTurn) deltas(
-	ctx context.Context, snapshot sandbox.IMProjectSnapshot,
+	ctx context.Context, snapshot sandbox.IMProjectSnapshot, provenance imProjectProvenance,
 ) ([]WorkspaceDelta, error) {
 	baseByPath := map[string]WorkspaceFile{}
 	if t.base != nil {
@@ -556,7 +884,9 @@ func (t *IMProjectTurn) deltas(
 		changes = append(changes, WorkspaceDelta{
 			FileID: fileID, Path: current.Path, Kind: kind,
 			Size: current.Size, SHA256: current.SHA256,
-			Open: func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(string(body))), nil },
+			Sources:    append([]types.KnowledgeOriginalRef(nil), provenance.Sources...),
+			SourceRefs: append([]types.WorkspaceSourceRef(nil), provenance.SourceRefs...),
+			Open:       func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(string(body))), nil },
 		})
 	}
 	for relative := range baseByPath {

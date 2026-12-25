@@ -731,10 +731,21 @@ func (*fileDeliveryTool) Execute(ctx context.Context, args json.RawMessage) (*ty
 	state.names[name] = true
 	file := &ReportArtifact{Name: name, Content: input.Content, ContentType: contentType}
 	if err := state.send(ctx, file); err != nil {
-		if outcome, ok := err.(interface{ DeliveryOutcome() string }); ok && outcome.DeliveryOutcome() == "deferred" && !saveOnly && ctx.Err() == nil && ValidateFileDeliveryAuthority(ctx) == nil {
+		if outcome, ok := err.(interface{ DeliveryOutcome() string }); ok &&
+			outcome.DeliveryOutcome() == "deferred" && ctx.Err() == nil &&
+			ValidateFileDeliveryAuthority(ctx) == nil {
+			if saveOnly {
+				// A project turn has not committed its revision yet. Report the
+				// pending state without claiming the bytes are already saved.
+				return toolResult(map[string]any{
+					"saved": false, "delivered": false, "pending_project_commit": true, "name": file.Name,
+				}, nil)
+			}
 			// The trusted channel has checkpointed the bytes. The parent
 			// must still finish and claim delivery in the current plan.
-			return toolResult(map[string]any{"saved": true, "delivered": false, "pending_team_delivery": true, "name": file.Name}, nil)
+			return toolResult(map[string]any{
+				"saved": true, "delivered": false, "pending_team_delivery": true, "name": file.Name,
+			}, nil)
 		}
 		if outcome, ok := err.(interface{ DeliveryOutcome() string }); !ok || outcome.DeliveryOutcome() != "failed" {
 			state.unknown[name] = true
