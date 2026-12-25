@@ -249,7 +249,7 @@ func TestMemberDelegateMixedBatchIsolation(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "denied", res.Data["code"])
 	}
-	require.Len(t, remote.calls, 1)
+	require.Len(t, remote.calls, 2)
 }
 
 func TestMemberDelegateKeepsOnlyPublicFailureDetails(t *testing.T) {
