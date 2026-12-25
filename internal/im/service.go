@@ -182,6 +182,8 @@ func imOutboundContext(ctx context.Context) context.Context {
 	return context.WithoutCancel(ctx)
 }
 
+var errAgentExecutionFailed = errors.New("agent execution failed")
+
 // imQAFailureReply maps a QA error onto the user-visible IM fallback text.
 func imQAFailureReply(err error) string {
 	if errors.Is(err, types.ErrAgentNoProgress) {
@@ -2781,15 +2783,25 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 	}
 	var sendErr error
 	if lead != nil && lead.pending.Load() {
-		if ctx.Err() != nil || authorizeIMPlatformWrite(outCtx) != nil {
-			s.withholdIMCompletion(outCtx)
+		// Explicit stop, revoked auth, or intentional NO_REPLY remain suppressed.
+		// Non-stop QA errors (e.g. ErrAgentNoProgress, ErrModelBudget, inner
+		// DeadlineExceeded) must still send a controlled terminal reply through
+		// the original transport owner instead of silently dropping the turn.
+		suppress := strings.TrimSpace(answer) == "NO_REPLY" ||
+			errors.Is(err, context.Canceled) ||
+			errors.Is(err, ErrScopeDenied) ||
+			(err == nil && teamFailed && !externalFailure)
+		if ctx.Err() != nil || authorizeIMPlatformWrite(outCtx) != nil || suppress {
+			if ctx.Err() != nil || authorizeIMPlatformWrite(outCtx) != nil || errors.Is(err, ErrScopeDenied) {
+				s.withholdIMCompletion(outCtx)
+			}
 			return
+		}
+		if err != nil && lead.confirmed.Load() > 0 {
+			reply.Content += fmt.Sprintf("\n已确认 %d 项外部咨询收题；未完成汇总，请先查看任务记录，避免重复提交。", lead.confirmed.Load())
 		}
 		// Preserve the original transport owner, final reauthorization and
 		// receipt. Never fall back to a second send on an uncertain outcome.
-		if err != nil || ctx.Err() != nil || (teamFailed && !externalFailure) || strings.TrimSpace(answer) == "NO_REPLY" {
-			return
-		}
 		sendErr = lead.complete(reply.Content)
 		if sendErr != nil && (errors.Is(sendErr, ErrScopeDenied) || event.CheckCompletionEvidence(outCtx) != nil || ctx.Err() != nil) {
 			s.withholdIMCompletion(outCtx)
@@ -3701,7 +3713,7 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 		if data.Cancelled {
 			qaErr = context.Canceled
 		} else if data.Failed && qaErr == nil {
-			qaErr = errors.New("agent execution failed")
+			qaErr = errAgentExecutionFailed
 		}
 		mergeIMAgentAnswerBuffers(&answerBuilder, &answerOuter, &agentLiveAnswer, data.FinalAnswer)
 		bufMu.Unlock()
@@ -4239,7 +4251,7 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 		answerFallback = answerFallback || data.IsFallback
 		answerBuilder.WriteString(data.Content)
 		answerMu.Unlock()
-		if data.Done {
+		if data.Done && !useAgent {
 			closeDone()
 		}
 		return nil
@@ -4252,10 +4264,21 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 		}
 		logger.Errorf(ctx, "[IM] QA error: %s", data.Error)
 		answerMu.Lock()
-		qaErr = fmt.Errorf("QA pipeline error: %s", data.Error)
+		if qaErr == nil || qaErr == errAgentExecutionFailed {
+			switch data.Error {
+			case types.ErrAgentNoProgress.Error():
+				qaErr = fmt.Errorf("QA pipeline error: %w", types.ErrAgentNoProgress)
+			case collaboration.ErrModelBudget.Error():
+				qaErr = fmt.Errorf("QA pipeline error: %w", collaboration.ErrModelBudget)
+			default:
+				qaErr = fmt.Errorf("QA pipeline error: %s", data.Error)
+			}
+		}
 		answerMu.Unlock()
-		closeDone()
-		closeComplete()
+		if !useAgent {
+			closeDone()
+			closeComplete()
+		}
 		return nil
 	})
 
@@ -4352,7 +4375,7 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 		if data.Cancelled {
 			qaErr = context.Canceled
 		} else if data.Failed && qaErr == nil {
-			qaErr = errors.New("agent execution failed")
+			qaErr = errAgentExecutionFailed
 		}
 		if answerBuilder.Len() == 0 && strings.TrimSpace(data.FinalAnswer) != "" {
 			answerBuilder.WriteString(data.FinalAnswer)

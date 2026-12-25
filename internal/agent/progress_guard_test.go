@@ -25,7 +25,7 @@ func progressCall(id int, name string, args string) mockResponse {
 
 func TestProgressGuardEngineBlocksBeforeInvocation(t *testing.T) {
 	model := &mockChat{}
-	for i := 0; i < 7; i++ {
+	for i := 0; i < 8; i++ {
 		model.responses = append(model.responses, progressCall(i, "repeat", `{"key":"a"}`))
 	}
 	engine := newTestEngine(t, model)
@@ -36,10 +36,92 @@ func TestProgressGuardEngineBlocksBeforeInvocation(t *testing.T) {
 	require.ErrorIs(t, err, types.ErrAgentNoProgress)
 	require.False(t, state.IsComplete)
 	require.Equal(t, 6, tool.calls)
-	require.Len(t, model.calls, 7)
+	require.Len(t, model.calls, 8) // 7 tool calls + 1 failed tool-less wrap-up attempt
 	require.Contains(t, model.opts[4].RuntimeNotice, progressNudge)
 	require.Contains(t, model.opts[6].RuntimeNotice, progressBlock)
+	require.Contains(t, model.opts[7].RuntimeNotice, progressWrapUpNotice)
+	require.Empty(t, model.opts[7].Tools)
 	require.Equal(t, progressDenied, state.RoundSteps[6].ToolCalls[0].Result.Error)
+}
+
+func TestProgressGuardDelegateAgent13StepReplay(t *testing.T) {
+	var g progressGuard
+	g.reset("对比两个助手的口径并核对原文与进度")
+	listResult := &types.ToolResult{
+		Success: true,
+		Output:  `{"internal":true,"external":true,"members":[],"external_members":[{"ref":"alpha-ref","name":"alpha-bot"}]}`,
+		Data:    map[string]any{"display_type": "product_consultation", "action": "list", "source_count": 1},
+	}
+	steps := []types.ToolCall{
+		{Name: agenttools.ToolDelegateAgent, Args: map[string]any{"action": "list"}, Result: listResult},
+		{Name: agenttools.ToolDelegateAgent, Args: map[string]any{"action": "assign", "assignments": []any{map[string]any{"ref": "internal:worker", "question": "查本地"}}}, Result: &types.ToolResult{Success: true, Output: `{"run_id":"r1"}`}},
+		{Name: agenttools.ToolDelegateAgent, Args: map[string]any{"action": "assign", "assignments": []any{map[string]any{"ref": "alpha-ref", "step_id": "bad"}}}, Result: &types.ToolResult{Success: false, Error: `{"code":"invalid","dispatch":"none"}`}},
+		{Name: agenttools.ToolDelegateAgent, Args: map[string]any{"action": "assign", "assignments": []any{map[string]any{"ref": "alpha-ref", "question": "请说明口径", "intent": "consult"}}}, Result: &types.ToolResult{Success: true, Output: "【来源1】alpha-bot 答复口径 A", Data: map[string]any{"display_type": "product_consultation", "source_count": 1, "status": "ok"}}},
+		{Name: agenttools.ToolDelegateAgent, Args: map[string]any{"action": "wait", "timeout_ms": 5000}, Result: &types.ToolResult{Success: true, RuntimeWait: true, Output: `{"updated":false,"timed_out":true}`}},
+		{Name: agenttools.ToolDelegateAgent, Args: map[string]any{"action": "list"}, Result: listResult},
+		{Name: agenttools.ToolDelegateAgent, Args: map[string]any{"action": "followup", "assignments": []any{map[string]any{"ref": "alpha-ref", "question": "补充时间范围"}}}, Result: &types.ToolResult{Success: true, Output: "【来源2】alpha-bot 补充时间范围", Data: map[string]any{"display_type": "product_consultation", "source_count": 1, "status": "ok"}}},
+		{Name: agenttools.ToolDelegateAgent, Args: map[string]any{"action": "wait", "timeout_ms": 5000}, Result: &types.ToolResult{Success: true, Output: `{"updated":true,"timed_out":false}`}},
+		{Name: agenttools.ToolDelegateAgent, Args: map[string]any{"action": "cite", "refs": []any{"ref-1"}}, Result: &types.ToolResult{Success: true, Output: "已登记本轮采用的来源。", Data: map[string]any{"display_type": "product_consultation"}}},
+		{Name: agenttools.ToolDelegateAgent, Args: map[string]any{"action": "read_original", "refs": []any{"ref-1"}, "offset": 0}, Result: &types.ToolResult{Success: true, Output: "原文第 1 段内容", Data: map[string]any{"display_type": "product_consultation"}}},
+		{Name: agenttools.ToolDelegateAgent, Args: map[string]any{"action": "send_message", "target": "internal:worker", "message": "请结合口径 A"}, Result: &types.ToolResult{Success: true, Output: `{"run_id":"r2"}`}},
+		{Name: agenttools.ToolDelegateAgent, Args: map[string]any{"action": "interrupt", "target": "internal:worker"}, Result: &types.ToolResult{Success: true, Output: `{"cancellation_requested":true}`}},
+		{Name: agenttools.ToolDelegateAgent, Args: map[string]any{"action": "list"}, Result: listResult},
+	}
+	for i, call := range steps {
+		_, hold := g.observe([]types.ToolCall{call})
+		require.False(t, hold, "step %d (%s) falsely triggered hold", i+1, call.Args["action"])
+		require.Empty(t, g.blocked, "step %d (%s) falsely blocked path", i+1, call.Args["action"])
+	}
+	// Repeated identical list calls alone still trigger the loop guard.
+	var loop progressGuard
+	loop.reset("list loop")
+	var blockedNotice string
+	for range 6 {
+		notice, _ := loop.observe([]types.ToolCall{{Name: agenttools.ToolDelegateAgent, Args: map[string]any{"action": "list"}, Result: listResult}})
+		if notice == progressBlock {
+			blockedNotice = notice
+		}
+	}
+	require.Equal(t, progressBlock, blockedNotice)
+	require.NotEmpty(t, loop.blocked)
+}
+
+func TestProgressGuardWrapUpRound(t *testing.T) {
+	t.Run("succeeds_without_tools", func(t *testing.T) {
+		model := &mockChat{}
+		for i := range 7 {
+			model.responses = append(model.responses, progressCall(i, "repeat", `{"key":"a"}`))
+		}
+		model.responses = append(model.responses, mockResponse{chunks: []types.StreamResponse{{
+			ResponseType: types.ResponseTypeAnswer, Content: "已完成 1 次查询，后续重复调用已停止。", Done: true, FinishReason: "stop",
+		}}})
+		engine := newTestEngine(t, model)
+		tool := newCountingTool("repeat")
+		engine.toolRegistry = agenttools.NewToolRegistry()
+		engine.toolRegistry.RegisterTool(tool)
+		state, err := engine.executeLoop(t.Context(), &types.AgentState{}, "collect", emptyMessages(), emptyTools(), "session", "message")
+		require.NoError(t, err)
+		require.True(t, state.IsComplete)
+		require.Contains(t, state.FinalAnswer, "后续重复调用已停止")
+		require.Equal(t, 6, tool.calls)
+		require.Len(t, model.calls, 8)
+		require.Empty(t, model.opts[7].Tools)
+		require.Contains(t, model.opts[7].RuntimeNotice, progressWrapUpNotice)
+	})
+	t.Run("falls_back_when_wrap_up_calls_tool", func(t *testing.T) {
+		model := &mockChat{}
+		for i := range 8 {
+			model.responses = append(model.responses, progressCall(i, "repeat", `{"key":"a"}`))
+		}
+		engine := newTestEngine(t, model)
+		tool := newCountingTool("repeat")
+		engine.toolRegistry = agenttools.NewToolRegistry()
+		engine.toolRegistry.RegisterTool(tool)
+		state, err := engine.executeLoop(t.Context(), &types.AgentState{}, "collect", emptyMessages(), emptyTools(), "session", "message")
+		require.ErrorIs(t, err, types.ErrAgentNoProgress)
+		require.False(t, state.IsComplete)
+		require.Equal(t, 6, tool.calls)
+	})
 }
 
 func TestProgressGuardOscillationCanFinishWithEvidence(t *testing.T) {

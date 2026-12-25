@@ -57,6 +57,8 @@ func memberFailure(code, dispatch, detail string) *types.ToolResult {
 		next = "等待超时，请核对原任务的状态，未确认结果前不要重发。"
 	case "no_answer":
 		next = "暂无可用外部答复，请说明未核实部分，不重复发问。"
+	case "delivery_failed":
+		next = "外部已确认收题，但未能取回或核实答复，请先查看任务记录，不要重复发问。"
 	default:
 		code = "unknown"
 		dispatch = "unknown"
@@ -136,6 +138,8 @@ func knownMemberFailure(message string) *types.ToolResult {
 		return memberFailure("denied", "none", "仅子任务可向主入口 /root 发送消息。")
 	case "expected 1 to 16 child agents":
 		return memberFailure("invalid", "none", "单批内部任务数量须在 1 到 16 之间。")
+	case "IM execution scope denied":
+		return MemberFailure("denied", "none")
 	}
 	lower := strings.ToLower(message)
 	for _, needle := range []string{

@@ -41,6 +41,12 @@ type SingleRelayStep struct {
 // uncertain asking/unknown send and releases the target's question capacity.
 var ErrRelayNotSent = errors.New("relay question was not sent")
 
+// ErrSynthesisFailed marks a review or summary failure after a verified
+// external reply has already been persisted in "ready". It is distinct from
+// ErrRelayDenied and ErrRelayRevoked so callers preserve the ready turn for
+// reconciliation or re-synthesis instead of cancelling it.
+var ErrSynthesisFailed = errors.New("relay answer synthesis failed")
+
 // RelayNotSentError identifies the durable user control that blocked a
 // question at the transport boundary. It is returned only by adapters whose
 // precondition check runs before the native send.
@@ -422,9 +428,12 @@ func (s *RelayStore) resumeSingleRelay(ctx context.Context, tenant uint64, o Rel
 			step.Status = "cancelled"
 			return step, NewRelayNotSentCause(reviewCtx.Err())
 		}
-		// Keep the verified reply in "ready" (never "unknown") so parent
-		// recovery can still reconcile and synthesize it without re-asking.
-		return step, NewRelayNotSentCause(ErrRelayDenied)
+		if errors.Is(err, ErrRelayRevoked) {
+			return step, ErrRelayRevoked
+		}
+		// Keep the verified reply in "ready" (never "cancelled" or "unknown") so
+		// parent recovery can still reconcile and synthesize it without re-asking.
+		return step, NewRelayNotSentCause(ErrSynthesisFailed)
 	}
 	if live, err := verify(); err != nil || live != question {
 		return step, ErrRelayDenied

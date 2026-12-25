@@ -236,6 +236,11 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 		}
 		result, err := m.registry.ExecuteTool(ctx, name, raw)
 		if err != nil && ctx.Err() == nil {
+			if result != nil && !result.Success && result.Data != nil {
+				if code, _ := result.Data["code"].(string); code != "" {
+					return result, nil
+				}
+			}
 			return MemberExecutionFailure(err), nil
 		}
 		if result != nil && !result.Success && result.Data["code"] == nil && result.Suspend == nil && err == nil {
@@ -293,15 +298,31 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 				info["external_hint"] = hint
 			}
 		}
+		var externalCount *int
 		if cards := m.directory(); cards != nil {
 			info["external_members"] = cards
 			info["usage"] = "members 仅显示内部任务。外部咨询用 action=assign，assignments 每项只填本轮 ref、question 和 intent=consult。不得把 ref 当作 agent_id。"
+			count := len(cards)
+			externalCount = &count
 		}
 		raw, err := json.Marshal(info)
 		if err != nil {
 			return MemberFailure("unknown", "unknown"), nil
 		}
-		return &types.ToolResult{Success: true, Output: string(raw)}, nil
+		data := map[string]any{
+			"display_type": "product_consultation",
+			"action":       "list",
+		}
+		if reason, ok := info["external_reason"].(string); ok && reason != "" {
+			data["external_reason"] = reason
+		}
+		if hint, ok := info["external_hint"].(string); ok && hint != "" {
+			data["external_hint"] = hint
+		}
+		if externalCount != nil {
+			data["source_count"] = *externalCount
+		}
+		return &types.ToolResult{Success: true, Output: string(raw), Data: data}, nil
 	case "team":
 		if !m.team {
 			return memberValidationFailure("action", "team is not enabled for this turn"), nil
@@ -440,11 +461,8 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 			return memberValidationFailure("assignments", "external assign supports at most 3 items"), nil
 		}
 		for i, a := range op.Assignments {
-			if cards != nil && a.AgentID != "" {
-				return MemberFailure("wrong_route", "none"), nil
-			}
 			if a.AgentID != "" {
-				return memberValidationFailure("assignments.agent_id", "not allowed for external member"), nil
+				return memberFailure("wrong_route", "none", "assignments.agent_id: external member cannot use agent_id"), nil
 			}
 			if a.StepID != "" || len(a.DependsOn) > 0 || len(a.ReviewOf) > 0 {
 				return memberValidationFailure("assignments", "step_id, depends_on, and review_of are only allowed for internal tasks"), nil
@@ -554,7 +572,7 @@ func (m *memberDelegate) spawnInternalBatch(ctx context.Context, op memberOperat
 				review := append([]string(nil), a.ReviewOf...)
 				slices.Sort(deps)
 				slices.Sort(review)
-				key = "plan:" + collaborationToolDigest("spawn_agent", agentID, query, deps, review)
+				key = "plan:" + collaborationToolDigest("spawn_agent", name, agentID, query, deps, review)
 			}
 		}
 		reqs = append(reqs, collaboration.SpawnRequest{

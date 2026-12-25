@@ -615,3 +615,37 @@ func TestIMLocalStopDoesNotWaitForPoll(t *testing.T) {
 		require.ErrorIs(t, ctx.Err(), context.Canceled)
 	})
 }
+
+func TestIMRunQAPreservesNoProgressOverGenericError(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(context.Context, *event.EventBus) error
+	}{
+		{
+			name: "complete_failed_then_error_event",
+			setup: func(ctx context.Context, bus *event.EventBus) error {
+				_ = bus.Emit(ctx, event.Event{Type: event.EventAgentComplete, Data: event.AgentCompleteData{Failed: true}})
+				_ = bus.Emit(ctx, event.Event{Type: event.EventError, Data: event.ErrorData{Error: types.ErrAgentNoProgress.Error()}})
+				return nil
+			},
+		},
+		{
+			name: "final_answer_complete_failed_then_typed_return",
+			setup: func(ctx context.Context, bus *event.EventBus) error {
+				_ = bus.Emit(ctx, event.Event{Type: event.EventAgentFinalAnswer, Data: event.AgentFinalAnswerData{Content: "partial", Done: true}})
+				_ = bus.Emit(ctx, event.Event{Type: event.EventAgentComplete, Data: event.AgentCompleteData{Failed: true}})
+				return types.ErrAgentNoProgress
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				result := startQAExitHandler(t.Context(), false, true, tc.setup)
+				synctest.Wait()
+				got := <-result
+				require.ErrorIs(t, got.err, types.ErrAgentNoProgress)
+				require.Contains(t, got.answer, "调整要求")
+			})
+		})
+	}
+}

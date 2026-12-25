@@ -449,7 +449,7 @@ func TestCollaborationBudgetReplayKeepsGuardsAndCancellation(t *testing.T) {
 	t.Run("no_progress", func(t *testing.T) {
 		runtime, parent, _, scope := newBudgetReplayCollaboration(t)
 		model := &mockChat{}
-		for i := range 7 {
+		for i := range 8 {
 			model.responses = append(model.responses, progressCall(i, "repeat", `{"key":"a"}`))
 		}
 		engine := newTestEngine(t, model, withMaxIterations(types.UnlimitedMaxIterations))
@@ -466,15 +466,15 @@ func TestCollaborationBudgetReplayKeepsGuardsAndCancellation(t *testing.T) {
 		require.NotNil(t, state)
 		require.False(t, state.IsComplete)
 		require.Equal(t, 6, tool.calls)
-		require.Len(t, model.calls, 7)
+		require.Len(t, model.calls, 8) // 7 tool calls + 1 failed tool-less wrap-up attempt
 
 		g, err := runtime.Store.Read(t.Context(), scope)
 		require.NoError(t, err)
-		require.Len(t, g.ModelAccount.Attempts, 7)
+		require.Len(t, g.ModelAccount.Attempts, 8)
 		usage := g.OwnerUsage()
 		require.NotNil(t, usage)
-		require.EqualValues(t, 7, usage.Total.Calls)
-		require.EqualValues(t, 7, usage.Total.Unknown)
+		require.EqualValues(t, 8, usage.Total.Calls)
+		require.EqualValues(t, 8, usage.Total.Unknown)
 	})
 
 	t.Run("permanent_provider_error", func(t *testing.T) {

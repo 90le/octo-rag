@@ -387,19 +387,37 @@ func (e *ProductBotExecutor) runSingle(ctx context.Context, f *relayChannel, dea
 		return err
 	}
 	err = g.waitSingle(ctx, slot, window)
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, oi.ErrRelayDenied) {
+	if shouldCancelRelayTurn(err) {
 		// Close only an acknowledged local wait. Never recast an ambiguous
 		// question or entry delivery as cancelled, nor claim remote recall.
+		// Preserve verified "ready" replies on synthesis or non-revocation errors;
+		// only genuine revocation cancels a ready turn.
 		record, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer stop()
 		if e.rt.CheckParent(record, b.Scope, b.ParentOwner) == nil {
 			rows, lookupErr := f.store.ExistingRelayTurns(record, f.in.TenantID, f.origin, f.original)
-			if lookupErr == nil && len(rows) == 1 && (rows[0].State == "waiting" || rows[0].State == "ready") {
+			if lookupErr == nil && len(rows) == 1 && shouldCancelRelayTurnState(rows[0].State, err) {
 				_ = f.store.Relay(f).Advance(record, f.in.TenantID, f.origin, rows[0].ID, "cancelled", "", 0)
 			}
 		}
 	}
 	return err
+}
+
+func shouldCancelRelayTurn(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, oi.ErrRelayDenied) || errors.Is(err, oi.ErrRelayRevoked)
+}
+
+func shouldCancelRelayTurnState(state string, err error) bool {
+	switch state {
+	case "waiting":
+		return shouldCancelRelayTurn(err)
+	case "ready":
+		revoked := errors.Is(err, oi.ErrRelayRevoked) || (errors.Is(err, oi.ErrRelayDenied) && !errors.Is(err, oi.ErrRelayNotSent))
+		return revoked && !errors.Is(err, oi.ErrSynthesisFailed)
+	default:
+		return false
+	}
 }
 
 func (g *productGrant) waitSingle(ctx context.Context, slot productSlot, window relayWindow) error {

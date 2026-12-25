@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -102,4 +103,48 @@ func TestRelayMemberRevokedDuringWait(t *testing.T) {
 	require.ErrorIs(t, err, ErrRelayDenied)
 	require.Empty(t, f.deliveries)
 	require.Len(t, f.questions, 1)
+}
+
+func TestRelayMemberReadClassifiesAuditEvent(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		kind      string
+		text      string
+		wantEvent string
+	}{
+		{"answered", "text", "标准配置路径是设置页中的同步选项。", "answered"},
+		{"clarification", "clarification", "请问您指的是哪个版本？", "clarification"},
+		{"insufficient", "text", "目前证据不足，无法核实该数值。", "insufficient"},
+		{"file_only", "file", "", "file_only"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			s, f, o := singleFixture(t)
+			target, err := s.Target(ctx, 1, f.grant.ids[0])
+			require.NoError(t, err)
+			ref, err := s.StartRelayMember(ctx, target, o, "original", time.Now().Add(time.Minute))
+			require.NoError(t, err)
+			base := f.syncPage.Messages[0]
+			switch tc.kind {
+			case "file":
+				fileMsg := base
+				fileMsg.Seq, fileMsg.ID, fileMsg.Kind, fileMsg.Text = 2, "file-1", "file", ""
+				endMsg := base
+				endMsg.Seq, endMsg.ID, endMsg.Kind, endMsg.Text, endMsg.Final = 3, "end-1", "end", "", true
+				f.syncPage.Messages = append(f.syncPage.Messages, fileMsg, endMsg)
+			case "clarification":
+				clarMsg := base
+				clarMsg.Seq, clarMsg.ID, clarMsg.Kind, clarMsg.Text, clarMsg.Final = 2, "clar-1", "clarification", tc.text, true
+				f.syncPage.Messages = append(f.syncPage.Messages, clarMsg)
+			default:
+				f.finish(tc.text)
+			}
+			observed, err := s.ReadRelayMember(ctx, o, ref)
+			require.NoError(t, err)
+			require.NotEmpty(t, observed.Digest)
+			var audit types.AuditLog
+			require.NoError(t, s.db.Where("scope_type = ? AND scope_id = ?", "octo_relay", target.ID).Order("id desc").Take(&audit).Error)
+			require.Equal(t, types.AuditAction("octo.relay."+tc.wantEvent), audit.Action)
+		})
+	}
 }

@@ -116,17 +116,37 @@ func (s *Service) newLeadConsultation(ctx context.Context, req *qaRequest) *lead
 	l.run = func() { s.productRelay(ctx, req, l) }
 	l.appendMember = func(prior []ProductAssignment, task ProductAssignment) (string, error) {
 		var result string
+		var collectErr error
 		next := &leadConsultation{ctx: ctx, cancel: cancel, prior: prior, assignments: []ProductAssignment{task}, collect: func(raw string) error {
 			if result != "" || raw == "" {
+				collectErr = ErrScopeDenied
 				return ErrScopeDenied
 			}
 			result = raw
 			return nil
 		}}
-		if !s.productRelay(ctx, req, next) || result == "" {
-			return "", ErrScopeDenied
+		handled := s.productRelay(ctx, req, next)
+		if result != "" && collectErr == nil {
+			return result, nil
 		}
-		return result, nil
+		if collectErr != nil {
+			return "", collectErr
+		}
+		if next.stopped.Load() {
+			return "", context.Canceled
+		}
+		if !handled {
+			return "", oi.ErrRelayNotSent
+		}
+		if next.confirmed.Load() == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			// Durable turn state guards against resending an ambiguous row for the
+			// same target, while avoiding poisoning the whole turn with l.halted.
+			return "", oi.ErrRelayNotSent
+		}
+		return "", ErrScopeDenied
 	}
 	return l
 }
@@ -177,9 +197,9 @@ func (l *leadConsultation) reserve(ctx context.Context, step int, tasks []Produc
 }
 
 func (l *leadConsultation) failure(code string) *types.ToolResult {
-	delivery := "unknown"
+	delivery := "none"
 	if n := int(l.confirmed.Load()); n > 0 {
-		if n == len(l.assignments) {
+		if n >= len(l.assignments) {
 			delivery = "confirmed"
 		} else {
 			delivery = "partial"
@@ -218,7 +238,15 @@ func (l *leadConsultation) Execute(ctx context.Context, args json.RawMessage) (*
 		case "read_original", "include_original":
 			message, err = sources.originalEvidence(ctx, params.Refs, params.Offset, params.Action == "include_original")
 			if errors.Is(err, errOriginalTooLarge) {
-				return &types.ToolResult{Error: "原文超出单次交付上限。请明确说明限制，按来源分开选择，不要重复外询。", Data: map[string]any{"code": "budget"}}, nil
+				data := map[string]any{
+					"code":      "budget",
+					"dispatch":  "none",
+					"retryable": false,
+					"next":      "原文超出单次交付上限，请明确说明限制，按来源分开选择或用 read_original 分页读取，不要重复外询。",
+					"reason":    "原文合计超过单次交付上限",
+				}
+				raw, _ := json.Marshal(data)
+				return &types.ToolResult{Error: string(raw), Data: data}, nil
 			}
 		case "cite":
 			err = sources.cite(params.Refs)
@@ -351,6 +379,13 @@ func (l *leadConsultation) Execute(ctx context.Context, args json.RawMessage) (*
 				logger.Warnf(ctx, "[IM] Product consultation appendMember aborted before send")
 				return tools.MemberFailure("unavailable", "none"), nil
 			}
+			if errors.Is(err, oi.ErrRelayRevoked) {
+				l.halted = true
+				return tools.MemberFailure("denied", "none"), nil
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				return tools.MemberFailure("timeout", "unknown"), nil
+			}
 			l.halted = true
 			return tools.MemberFailure("unknown", "unknown"), nil
 		}
@@ -403,6 +438,9 @@ func (l *leadConsultation) waitEvidence(ctx context.Context) (*types.ToolResult,
 	case <-l.done:
 		if l.stopped.Load() {
 			return nil, context.Canceled
+		}
+		if l.confirmed.Load() > 0 {
+			return l.failure("delivery_failed"), nil
 		}
 		return l.failure("no_answer"), nil
 	case evidence := <-l.evidence:

@@ -597,9 +597,11 @@ func (e *AgentEngine) withinIterationBudget(round int) bool {
 type loopGuards struct {
 	progress progressGuard
 	// emptyRetries counts nudges sent after a stop with no content.
-	emptyRetries         int
-	pendingRuntimeNotice string
-	childAnswerRevised   bool
+	emptyRetries          int
+	pendingRuntimeNotice  string
+	childAnswerRevised    bool
+	progressWrapUpPending bool
+	progressWrapUpUsed    bool
 	// consecutiveSameContent counts plain rounds that repeated the previous
 	// plain round verbatim, an identical lack of content included.
 	consecutiveSameContent int
@@ -997,7 +999,7 @@ func (e *AgentEngine) runReActIteration(
 			return iterOutcomeBreak, err
 		}
 	}
-	if guards.childAnswerRevised {
+	if guards.childAnswerRevised || guards.progressWrapUpPending {
 		tools = nil
 	}
 
@@ -1036,8 +1038,15 @@ func (e *AgentEngine) runReActIteration(
 		attemptCtx = context.WithValue(ctx, businessRetryKey{}, true)
 	}
 	resp, err := e.callLLMWithRetry(attemptCtx, messagesPtr, tools, state, query, state.CurrentRound, sessionID,
-		guards.truncatedToolRetryPending, runtimeNotice)
+		guards.truncatedToolRetryPending || guards.progressWrapUpPending, runtimeNotice)
 	if err != nil {
+		if guards.progressWrapUpPending && ctx.Err() == nil {
+			guards.progressWrapUpPending = false
+			if holdErr := e.holdCollaborationForProgress(ctx); holdErr != nil {
+				return iterOutcomeBreak, holdErr
+			}
+			return iterOutcomeBreak, types.ErrAgentNoProgress
+		}
 		if guards.truncatedToolRetryPending && ctx.Err() == nil {
 			guards.truncatedToolRetryPending = false
 			return iterOutcomeBreak, e.completeTruncatedToolCall(ctx, state, sessionID)
@@ -1322,6 +1331,18 @@ func (e *AgentEngine) runReActIteration(
 	if guards.childAnswerRevised && len(response.ToolCalls) > 0 {
 		return iterOutcomeBreak, fmt.Errorf("delegated answer revision requested tools despite text-only recovery")
 	}
+	if guards.progressWrapUpPending {
+		if len(response.ToolCalls) > 0 || isLengthFinishReason(response.FinishReason) ||
+			strings.EqualFold(strings.TrimSpace(response.FinishReason), "content_filter") ||
+			strings.TrimSpace(agenttools.StripThinkBlocks(response.Content)) == "" {
+			guards.progressWrapUpPending = false
+			if err := e.holdCollaborationForProgress(ctx); err != nil {
+				return iterOutcomeBreak, err
+			}
+			return iterOutcomeBreak, types.ErrAgentNoProgress
+		}
+		guards.progressWrapUpPending = false
+	}
 
 	// 2. Analyze: Check for stop conditions (natural stop with no tool calls).
 	// An answer with page buttons stops like a plain answer once the buttons
@@ -1568,7 +1589,16 @@ func (e *AgentEngine) runReActIteration(
 		if err := ctx.Err(); err != nil {
 			return iterOutcomeBreak, err
 		}
+		canWrapUp := !guards.progressWrapUpUsed && hasCompletedToolCalls(state.RoundSteps) &&
+			e.withinIterationBudget(state.CurrentRound+1) &&
+			(e.collaboration == nil || e.collaboration.Child == nil)
 		if b := e.collaboration; b != nil && b.Child == nil {
+			if canWrapUp && e.canWrapUpParentProgress(ctx, b) {
+				guards.progressWrapUpUsed = true
+				guards.progressWrapUpPending = true
+				guards.pendingRuntimeNotice = progressWrapUpNotice
+				return iterOutcomeNext, nil
+			}
 			paused, err := b.HoldForProgress(ctx)
 			if err != nil {
 				return iterOutcomeBreak, err
@@ -1588,6 +1618,11 @@ func (e *AgentEngine) runReActIteration(
 				guards.pendingRuntimeNotice = progressBlock
 				return iterOutcomeNext, nil
 			}
+		} else if canWrapUp {
+			guards.progressWrapUpUsed = true
+			guards.progressWrapUpPending = true
+			guards.pendingRuntimeNotice = progressWrapUpNotice
+			return iterOutcomeNext, nil
 		}
 		return iterOutcomeBreak, types.ErrAgentNoProgress
 	}
@@ -1710,6 +1745,50 @@ func answersWithPageButtons(response *types.ChatResponse) bool {
 		}
 	}
 	return true
+}
+
+func hasCompletedToolCalls(steps []types.AgentStep) bool {
+	for _, step := range steps {
+		if len(step.ToolCalls) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *AgentEngine) canWrapUpParentProgress(ctx context.Context, b *collaboration.Binding) bool {
+	if b == nil || b.Runtime == nil || b.ParentOwner == "" {
+		return false
+	}
+	g, err := b.Runtime.Store.Read(ctx, b.Scope)
+	if err != nil || g.Status != "active" || g.Rebinding || g.NextSequence > b.Seen {
+		return false
+	}
+	tasks := g.StatusView().Tasks
+	anyBlocked, allBlocked := false, true
+	for _, task := range tasks {
+		switch task.Status {
+		case "queued", "running", "waiting", "paused", "cancelling":
+			return false
+		case "needs_attention":
+			if task.Error == "no_progress" {
+				anyBlocked = true
+			} else {
+				allBlocked = false
+			}
+		default:
+			allBlocked = false
+		}
+	}
+	return !(anyBlocked && allBlocked)
+}
+
+func (e *AgentEngine) holdCollaborationForProgress(ctx context.Context) error {
+	if b := e.collaboration; b != nil && b.Child == nil {
+		_, err := b.HoldForProgress(ctx)
+		return err
+	}
+	return nil
 }
 
 func toolCallsSucceeded(calls []types.ToolCall) bool {

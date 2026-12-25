@@ -46,6 +46,19 @@ func TestTeamProgressBlockedBranch(t *testing.T) {
 	require.Contains(t, imQAFailureReply(types.ErrAgentNoProgress), "调整要求")
 }
 
+func TestTeamProgressParentNoProgressCopy(t *testing.T) {
+	status := types.ChannelCollaborationStatus{
+		FirstIssue: "no_progress",
+		StopReason: "no_progress",
+		Tasks:      []types.ChannelCollaborationTask{{Status: "succeeded", Started: true}},
+	}
+	text := TeamProgressSummary("012345abcdef", status, OctoTeamPolicy{})
+	require.Contains(t, text, "已完成 1/1")
+	require.Contains(t, text, "主流程重复调用")
+	require.Contains(t, text, "已完成的子任务结果已保留")
+	require.NotContains(t, text, "已暂停该分支")
+}
+
 func TestTeamProgressKeepsFirstCauseAndSeparateStop(t *testing.T) {
 	status := types.ChannelCollaborationStatus{
 		FirstIssue: "lease_lost", StopReason: "user_stop", Tasks: []types.ChannelCollaborationTask{
