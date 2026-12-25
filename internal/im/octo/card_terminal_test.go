@@ -92,7 +92,7 @@ func TestConfirmationCardTerminalEditHonorsTaskSideEffectGuard(t *testing.T) {
 			"result": `{"action":"create_kb","name":"synthetic"}`,
 		}).Error)
 	var edits atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		edits.Add(1)
 		_, _ = w.Write([]byte(`{}`))
 	}))
