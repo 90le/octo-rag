@@ -1,0 +1,34 @@
+# 渠道接入、工作区扩展与沙箱边界
+
+本文说明统一消息渠道契约（`im.Adapter`）、工作区与智能体扩展注册（`workspaceRoutes`、`AgentToolExtensions`）、Octo IM 收件/原件投递链路，以及 Docker/Lite 沙箱与受控项目工作区隔离边界。总览与不变量见[架构概览](overview.md#1-核心产品与安全不变量)，配置操作见[IM 沙箱](../im-sandbox.md)与[配置指南](../configuration.md)。
+
+## 1. `im.Adapter` 契约与平台交互
+
+- **能力发现**：消息渠道以 `im.Adapter` 为必需契约，按需实现 `StreamSender`、`FullOutputProgressSender`、`ProcessingProgressNotifier`、`TeamProgress`、`FileDownloader` 与 `generatedFileSender`。未注册或空工厂禁止启动渠道，接管后缺少工厂须释放租约。
+- **回复与分段**：群与子区默认只发一次完整答复。仅当可信调用方确认用户同意、支持引用且已有两份独立审核结论时，才可调用 `SendReplyParts`（每段重验权限、引用同一原消息并固定分段编号，不切分流式文本）。进度卡默认收起，仅按授权投影公开阶段，不输出工具参数、推理或原文。
+- **指令与线程隔离**：私聊可直接输入 `/new`、`/clear`，Octo 群与子区须先原生 `@` 机器人；引用正文与附件说明不执行指令。`/tasks`、`/status`、`/stop`、`/files`、`/send`、`/revise` 按用户、原会话、渠道与授权摘要隔离，多候选时不猜测目标。非 Octo 线程复用必须匹配原渠道与当前范围，禁止跨渠道覆盖旧映射。
+
+## 渠道和工作区扩展
+
+业问专有工作区路由与渠道生命周期在 `internal/container/product_extensions.go` 集中装配，扩展之间不得依赖注册顺序，缺少必需依赖时应在依赖解析阶段显式失败：
+
+| 扩展点 | 注册位置与职责 | 边界约束 |
+|---|---|---|
+| `workspaceRoutes` | 挂载 4 组扩展路由（群与业务、渠道、会话回传与产物、数据源与资料空间） | 复用鉴权与 RBAC 分组，位于 API Key 策略校验前 |
+| `imExtensions` / `productTasks` | 加载渠道前注册适配器与会话桥，加载后启动报告任务（标准队列与 Lite 共用） | 关闭时先停任务再逆序释放扩展与 IM 服务 |
+| `AgentToolExtensions` | `octo_agent_tools.go` 装配 7 项业务工具、`source_browse`、`github_release_lookup`、检索追踪与文件工具 | 每轮按会话投递能力构建文件工具；业务工具不可自报身份或发送目标 |
+| `internal/im/execution_scope.go` | 对照智能体工具列表与渠道允许范围 | 仅未设置列表时继承渠道默认；显式空列表与无交集保持关闭 |
+| `internal/application/service/knowledge_process.go` | 通用解析、发布与异步入库管道 | 延续上游共用服务，改动须保留文档有效性、可见性与原版行为 |
+
+## 2. Octo IM 收件、交付与开放原件
+
+- **收件幂等与回读**：入站消息先写入 `octo_message_inbox` 再入队；`Retry` 不重跑模型，人工回复与运营报告外发前均由服务端重验渠道与知识授权并写审计回执。附件回读仅允许平台固定 CDN 的 HTTPS 地址（校验域名、证书、禁跳转与大小上限）。
+- **会话成品与重发**：`internal/im/octo_resend.go`、`artifact_input.go`、`octo_original_tools.go` 与 `internal/octobusiness/session_artifacts.go`（`list_session_artifacts` / `deliver_artifact`）统一处理文本与二进制产物登记与发送。`OCTO_RAG_ARTIFACT_RETENTION_DAYS` 控制普通成品保留期（1～3650 天，默认 `30`），预签名上传（GET → 存储 PUT → 原生消息）不带 Bot Token/Cookie。
+- **企业内部开放原件**：`types.ResolveKnowledgeOriginal` 在原入口轮次凭不透明选择凭据暂存受核验原件；大文件与平台拒收原件经 `octo_original_batches` / `octo_file_deliveries` 生成 `/api/v1/octo/original-pickups/:id` 取件入口，按目标成员、版本、租户与原消息冻结（下载校验长度与摘要，传输每 `8 MiB` 或 `2` 秒复核授权，失败即截断）。归档交付以有界 ZIP 流式写入，指定 PDF 页在无网隔离办公环境按页渲染。
+
+## 3. Docker/Lite 沙箱与受控项目工作区
+
+- **来源与模式隔离**：标准与 Lite 服务端均不链接 `internal/localsandbox/`，不读取宿主机目录或执行宿主命令。`sandbox_origin.go` 隔离 Web 与 IM 沙箱来源；`WEKNORA_SANDBOX_USER_ALLOCATION` 仅用于已启用 Redis 的 Web/API 用户级复用，Octo IM 跳过共享缓存，始终使用独立绑定。`WEKNORA_SANDBOX_ALLOW_PRIVATE_ENDPOINTS` 需部署与租户双方授权且不授予 IM 联网权。
+- **IM 无网 Docker 硬边界**：由 `internal/sandbox/`（`im_policy.go`、`im_docker_budget.go`、`im_binding.go`、`im_session.go`、`skill_paths.go`）强制执行：`network=none`、丢弃全部 capabilities、只读 rootfs、`256 MiB` `/workspace` 与 `/tmp` tmpfs、固定本地不可变镜像 `OCTO_IM_SANDBOX_CLEAN_IMAGE_ID`、单容器上限 `2 CPU / 3 GiB / 384 PIDs`、命令最长 `120s`、`128 KiB` stdio 截断。执行前由 `PrepareIMSandboxTurn` 确认旧容器静止，执行中约每秒复核权限（限时 `2s`），收尾由 `SealIMSandboxTurn` 确认停止；单实例最多保留 `128` 个持锁清理任务，停止失败在 Redis 留下不过期隔离标记。
+- **受控项目工作区（`/workspace/project`）**：策略由 `TenantSandboxConfigService`（`workspace_policy.go`）读取 `workspace_policies` 计算；项目会话经 `workspace_access.go`、`im_workspace_project.go`（绑定 `im_channel_sessions.metadata`）、`workspace_sources.go`、`workspace_manifest_store.go` 与 `workspace_turn.go` 管理，独立于输入/输出/技能区，通过内置无跟随助手逐组件 `NOFOLLOW` 校验。本地独占写入使用 `CreateWorkspaceObject` 持锁预留磁盘容量，五分钟巡检 `ReconcileWorkspaceWrites` 按持久卷标清理过期暂存；收尾遵循「暂存成品字节 → 封闭写入 → 等待静止 → 核对冻结原容器 → 有界校验提交 → 停止容器」两阶段原语，提交前失租或容器退出直接失败，零模型重发不伪造精确成员绑定。
+- **嵌入渠道与账号登记册**：嵌入渠道禁止沙箱与文件读写，宿主短期令牌与匿名访客完全隔离；站点账号登记册（`internal/application/service/credential/`）默认关闭，需 `SYSTEM_AES_KEY`（32 字节）与 `OCTO_CREDENTIAL_VAULT` 启用，禁止代理、IM、嵌入页与 API Key 读取。

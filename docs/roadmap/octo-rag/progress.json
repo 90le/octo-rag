@@ -80,91 +80,91 @@
     },
     "T0595": {
       "status": "pending",
-      "next_action": "按 persistent-workspace.md 核对Web 会话项目接入。待 U01～U10 的 IM 验收通过后验证独享及共用机器、未提交改动、取消检查点、审批恢复、无容器回退、分叉和账号切换，隔离不可证时拒绝装载。W02、W03、W05、W14、W15"
+      "next_action": "按 G21（PRD/PLAN） 核对Web 会话项目接入。待 U01～U10 的 IM 验收通过后验证独享及共用机器、未提交改动、取消检查点、审批恢复、无容器回退、分叉和账号切换，隔离不可证时拒绝装载。W02、W03、W05、W14、W15"
     },
     "T0596": {
       "status": "pending",
-      "next_action": "按 persistent-workspace.md 核对Octo IM 跨轮项目接入。先验项目与技能升级兼容，沿用原会话、准备与停止屏障。项目恢复和回存不借用输出目录或技能权限，保留原命令和回执。验证多用户、群、子区、私聊及 Bot 变更。W02、W04、W05、W08、W14、W15"
+      "next_action": "按 G21（PRD/PLAN） 核对Octo IM 跨轮项目接入。先验项目与技能升级兼容，沿用原会话、准备与停止屏障。项目恢复和回存不借用输出目录或技能权限，保留原命令和回执。验证多用户、群、子区、私聊及 Bot 变更。W02、W04、W05、W08、W14、W15"
     },
     "T0597": {
       "status": "pending",
-      "next_action": "按 persistent-workspace.md 核对跨格式持续编辑与精确交付。复验 T0434 的两类交付与回执。用同一组演示稿、表格、文档和文本样本两端回放，验证局部修改、旧版上传、基版选择、依赖冲突、精准恢复、同名歧义与原件摘要。W06、W07、W08、W16"
+      "next_action": "按 G21（PRD/PLAN） 核对跨格式持续编辑与精确交付。复验 T0434 的两类交付与回执。用同一组演示稿、表格、文档和文本样本两端回放，验证局部修改、旧版上传、基版选择、依赖冲突、精准恢复、同名歧义与原件摘要。W06、W07、W08、W16"
     },
     "T0599": {
       "status": "pending",
-      "next_action": "按 persistent-workspace.md 核对用量、版本治理与用户清理。复核两端清单、用量、限额提醒、版本淘汰、到期恢复、清空确认与冻结。保护收藏、发送中和分叉引用，多实例清理幂等。W03、W09、W11、W17"
+      "next_action": "按 G21（PRD/PLAN） 核对用量、版本治理与用户清理。复核两端清单、用量、限额提醒、版本淘汰、到期恢复、清空确认与冻结。保护收藏、发送中和分叉引用，多实例清理幂等。W03、W09、W11、W17"
     },
     "T0612": {
       "status": "pending",
-      "next_action": "按 persistent-workspace.md 核对兼容、运维与恢复演练。核对配置、六语、接口与运行手册。验证旧结构与整批升级边界、关停、补偿、告警、用量及数据库和文件联合恢复，撤权不回退。W01、W09、W12、W13、W17"
+      "next_action": "按 G21（PRD/PLAN） 核对兼容、运维与恢复演练。核对配置、六语、接口与运行手册。验证旧结构与整批升级边界、关停、补偿、告警、用量及数据库和文件联合恢复，撤权不回退。W01、W09、W12、W13、W17"
     },
     "T0711": {
       "status": "pending",
-      "next_action": "按 persistent-workspace.md 核对工作区端到端验收与独立复审。按 W01～W17 在双库、真实隔离容器、Chromium、模拟 IM 与多实例下交叉回放，独立复核隔离、数据一致性、存储成本及维护边界，分层记录未验项"
+      "next_action": "按 G21（PRD/PLAN） 核对工作区端到端验收与独立复审。按 W01～W17 在双库、真实隔离容器、Chromium、模拟 IM 与多实例下交叉回放，独立复核隔离、数据一致性、存储成本及维护边界，分层记录未验项"
     },
     "T0433": {
       "status": "pending",
-      "next_action": "按 continuous-collaboration.md 核对项目绑定与文件恢复。IM 只存 G21 引用，Web 在 T0614 复验，验证冷恢复、并发保存、撤权及无项目降级。C04、C05"
+      "next_action": "按 G22（PRD/PLAN） 核对项目绑定与文件恢复。IM 只存 G21 引用，Web 在 T0614 复验，验证冷恢复、并发保存、撤权及无项目降级。C04、C05"
     },
     "T0434": {
       "status": "pending",
-      "next_action": "按 continuous-collaboration.md 核对交付与回执对账。IM 先验知识原件与会话成品、部分成功、回执未知和禁止外发，防止重复生成。C06"
+      "next_action": "按 G22（PRD/PLAN） 核对交付与回执对账。IM 先验知识原件与会话成品、部分成功、回执未知和禁止外发，防止重复生成。C06"
     },
     "T0614": {
       "status": "pending",
-      "next_action": "按 continuous-collaboration.md 待 T0616 和 T0434 通过后核对 Web 进度和用量。复验 T0433 的 Web 恢复与撤权。输入框、成员详情、上下文与累计量、失败和成果入口可核对。C07"
+      "next_action": "按 G22（PRD/PLAN） 待 T0616 和 T0434 通过后核对 Web 进度和用量。复验 T0433 的 Web 恢复与撤权。输入框、成员详情、上下文与累计量、失败和成果入口可核对。C07"
     },
     "T0615": {
       "status": "pending",
-      "next_action": "按 continuous-collaboration.md 核对任务中心。跨刷新找回任务，按权限继续、接管及查看交付。C08"
+      "next_action": "按 G22（PRD/PLAN） 核对任务中心。跨刷新找回任务，按权限继续、接管及查看交付。C08"
     },
     "T0616": {
       "status": "pending",
-      "next_action": "按 continuous-collaboration.md 优先核对 Octo IM 卡片与控制。复验长工具期间控制时序、阶段稿与收尾，群聊和私聊不跳转 Web 完成同卡更新、自然语言控制、回执查询和无卡降级，验证群权限。C09"
+      "next_action": "按 G22（PRD/PLAN） 优先核对 Octo IM 卡片与控制。复验长工具期间控制时序、阶段稿与收尾，群聊和私聊不跳转 Web 完成同卡更新、自然语言控制、回执查询和无卡降级，验证群权限。C09"
     },
     "T0617": {
       "status": "pending",
-      "next_action": "按 continuous-collaboration.md 核对观测、成本及运维。六语、告警、双库兼容、灰度与恢复手册，核对对照指标。C10"
+      "next_action": "按 G22（PRD/PLAN） 核对观测、成本及运维。六语、告警、双库兼容、灰度与恢复手册，核对对照指标。C10"
     },
     "T0712": {
       "status": "pending",
-      "next_action": "按 continuous-collaboration.md 核对联合验收与独立复审。在同一候选上复跑连续回放、原三条业务链、U01～U10、A01～A11、B01～B10、C01～C15、W01～W17、E01～E16 和 K01～K16，记录分层证据、性能和未验项。C11"
+      "next_action": "按 G22（PRD/PLAN） 核对联合验收与独立复审。在同一候选上复跑连续回放、原三条业务链、U01～U10、A01～A11、B01～B10、C01～C15、W01～W17、E01～E16 和 K01～K16，记录分层证据、性能和未验项。C11"
     },
     "T0442": {
       "status": "pending",
-      "next_action": "按 unified-skills.md 核对Octo IM 办公任务实测。模拟群聊和私聊，真实隔离容器分阶段执行、停止、恢复、受控交付及失租测试。E12、E13"
+      "next_action": "按 G23（PRD/PLAN） 核对Octo IM 办公任务实测。模拟群聊和私聊，真实隔离容器分阶段执行、停止、恢复、受控交付及失租测试。E12、E13"
     },
     "T0618": {
       "status": "pending",
-      "next_action": "按 unified-skills.md 核对实际可用能力诊断。技能中心、编辑器与 IM 读取同一裁决，解释缺失项、证据状态与修复入口，群内最小披露。E14"
+      "next_action": "按 G23（PRD/PLAN） 核对实际可用能力诊断。技能中心、编辑器与 IM 读取同一裁决，解释缺失项、证据状态与修复入口，群内最小披露。E14"
     },
     "T0619": {
       "status": "pending",
-      "next_action": "按 unified-skills.md 核对Web 复验与存量兼容。按 IM 同样本复测 Web、共享智能体、旧安装与已有绑定，验证关闭新策略后的兼容。E15"
+      "next_action": "按 G23（PRD/PLAN） 核对Web 复验与存量兼容。按 IM 同样本复测 Web、共享智能体、旧安装与已有绑定，验证关闭新策略后的兼容。E15"
     },
     "T0713": {
       "status": "pending",
-      "next_action": "按 unified-skills.md 核对统一技能专项复审。复核 E01～E16 的安全、隔离、成本与恢复证据，交 T0712 联验，不重复搭建演练。E16"
+      "next_action": "按 G23（PRD/PLAN） 核对统一技能专项复审。复核 E01～E16 的安全、隔离、成本与恢复证据，交 T0712 联验，不重复搭建演练。E16"
     },
     "T0450": {
       "status": "pending",
-      "next_action": "按 knowledge-originals.md 核对从原件建立持续编辑项目。以指定原件和素材创建工作副本，验证跨日编辑、源版本变化和派生撤权。K14"
+      "next_action": "按 G24（PRD/PLAN） 核对从原件建立持续编辑项目。以指定原件和素材创建工作副本，验证跨日编辑、源版本变化和派生撤权。K14"
     },
     "T0451": {
       "status": "pending",
-      "next_action": "按 continuous-collaboration.md 核对任务中途消息与目标修订。按原会话、操作者和目标版本处理补充、改向、提前交付、旁路问答及停止竞争。C12～C15、U06"
+      "next_action": "按 G22（PRD/PLAN） 核对任务中途消息与目标修订。按原会话、操作者和目标版本处理补充、改向、提前交付、旁路问答及停止竞争。C12～C15、U06"
     },
     "T0620": {
       "status": "pending",
-      "next_action": "按 knowledge-originals.md 核对Web 开放原件与存量迁移。复验读者取件、原生下载、旧绑定、批量变更预览与关停，确认管理权限不变。K15"
+      "next_action": "按 G24（PRD/PLAN） 核对Web 开放原件与存量迁移。复验读者取件、原生下载、旧绑定、批量变更预览与关停，确认管理权限不变。K15"
     },
     "T0714": {
       "status": "pending",
-      "next_action": "按 knowledge-originals.md 核对原件服务恢复与独立复核。双库、文件对象、版本和发送记录联合恢复，复核 K01～K16 的边界和证据。K16"
+      "next_action": "按 G24（PRD/PLAN） 核对原件服务恢复与独立复核。双库、文件对象、版本和发送记录联合恢复，复核 K01～K16 的边界和证据。K16"
     },
     "T0715": {
       "status": "pending",
-      "next_action": "按 knowledge-originals.md 核对Octo IM 业务验收。检查 M1～M4 联合证据并执行连续回放，最后用同一候选提交从群聊和私聊回放 U01～U10，独立验收后开放 Web 接入。"
+      "next_action": "按 G24（PRD/PLAN） 核对Octo IM 业务验收。检查 M1～M4 联合证据并执行连续回放，最后用同一候选提交从群聊和私聊回放 U01～U10，独立验收后开放 Web 接入。"
     }
   }
 }

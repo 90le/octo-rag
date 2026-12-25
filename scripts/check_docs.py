@@ -18,7 +18,7 @@ HISTORY_FILES = {
 }
 FROZEN_HISTORY_TARGETS = {"docs/history/OCTO-PLAN.md", "docs/history/OCTO-STATUS.md", "docs/history/roadmap-v1.x-archive.md"}
 HISTORY_REF_EXEMPT = {"docs/README.md", "docs/history/README.md", "docs/ops/releases.md"}
-OCTO_DOC_FILES = {"AGENTS.md", "README.md", "CHANGELOG.md", "SECURITY.md", "cli/AGENTS.md", "cli/README.md", "frontend/AGENTS.md", "docreader/AGENTS.md"}
+OCTO_DOC_FILES = {"AGENTS.md", "README.md", "CHANGELOG.md", "SECURITY.md", "cli/AGENTS.md", "cli/PROTOCOL.md", "cli/README.md", "frontend/AGENTS.md", "docreader/AGENTS.md"}
 OCTO_DOC_PREFIXES = ("docs/", "deploy/octo/", "internal/im/octo/", "patches/octo/", "tests/octo-agent-eval/", ".agents/")
 VERSION_SOURCES = {
     "VERSION": lambda p: p.read_text(encoding="utf-8").strip(),
