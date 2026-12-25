@@ -193,6 +193,13 @@ func imProjectNewFileID(scope WorkspaceScope, relative string) string {
 	return "pf_" + workspaceDigest([]byte(fmt.Sprintf("im-project-file:%d:%s:%s", scope.TenantID, scope.ProjectID, relative)))
 }
 
+func imProjectStageError(stage string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("IM project turn %s: %w", stage, err)
+}
+
 // Begin opens the bound project, reserves the turn, restores every existing
 // project file through the fixed project helper, and returns the source/lease
 // verifier that must travel with the main turn context.
@@ -201,48 +208,48 @@ func (m *IMProjectTurnManager) Begin(ctx context.Context, start IMProjectTurnSta
 		return nil, ErrWorkspaceUnavailable
 	}
 	if _, err := ResolveIMWorkspaceProject(ctx, m.db); err != nil {
-		return nil, err
+		return nil, imProjectStageError("binding", err)
 	}
 	guard, grant, pin, err := m.guard(ctx)
 	if err != nil {
-		return nil, err
+		return nil, imProjectStageError("sandbox", err)
 	}
 	tenant, _ := types.SessionTenantIDFromContext(ctx)
 	if tenant == 0 || tenant != grant.TenantID {
-		return nil, ErrWorkspaceUnavailable
+		return nil, imProjectStageError("tenant", ErrWorkspaceUnavailable)
 	}
 	files, err := m.resolveFiles(ctx, tenant)
 	if err != nil {
-		return nil, err
+		return nil, imProjectStageError("files", err)
 	}
 	admit := m.admission(files, pin)
 	store, scope, err := OpenIMWorkspaceProject(ctx, m.db, files, nil, admit)
 	if err != nil {
-		return nil, err
+		return nil, imProjectStageError("open", err)
 	}
 	head, err := store.Head(ctx, scope)
 	if err != nil {
-		return nil, err
+		return nil, imProjectStageError("head", err)
 	}
 	load := make([]string, 0)
 	var restoreBytes int64
 	if head != nil {
 		if head.Runtime != nil {
 			if m.skills == nil {
-				return nil, ErrWorkspaceUnavailable
+				return nil, imProjectStageError("runtime", ErrWorkspaceUnavailable)
 			}
 			compat, err := store.AssessRuntime(ctx, scope, head.RevisionID, m.skills)
 			if err != nil || !compat.Editable {
-				return nil, ErrWorkspaceUnavailable
+				return nil, imProjectStageError("runtime", ErrWorkspaceUnavailable)
 			}
 		}
 		if len(head.Files) > sandbox.IMMaxProjectFiles {
-			return nil, ErrWorkspaceUnavailable
+			return nil, imProjectStageError("head_limit", ErrWorkspaceUnavailable)
 		}
 		for _, file := range head.Files {
 			if file.Size < 0 || file.Size > sandbox.IMMaxProjectFileBytes ||
 				file.Size > sandbox.IMMaxProjectBytes-restoreBytes {
-				return nil, ErrWorkspaceUnavailable
+				return nil, imProjectStageError("head_limit", ErrWorkspaceUnavailable)
 			}
 			restoreBytes += file.Size
 			load = append(load, file.FileID)
@@ -273,7 +280,7 @@ func (m *IMProjectTurnManager) Begin(ctx context.Context, start IMProjectTurnSta
 		req.Runtime = head.Runtime
 	}
 	if err = grant.TurnBarrier.BindLeaseCheck(start.Fence); err != nil {
-		return nil, err
+		return nil, imProjectStageError("lease", err)
 	}
 	var runtimeGuard WorkspaceTurnRuntime
 	if req.Runtime != nil {
@@ -281,7 +288,7 @@ func (m *IMProjectTurnManager) Begin(ctx context.Context, start IMProjectTurnSta
 	}
 	turn, err := store.BeginTurn(ctx, scope, req, start.Fence, runtimeGuard)
 	if err != nil {
-		return nil, err
+		return nil, imProjectStageError("reserve", err)
 	}
 	handle := &IMProjectTurn{
 		manager: m, store: store, scope: scope, base: head, turn: turn,
@@ -315,7 +322,7 @@ func (m *IMProjectTurnManager) Begin(ctx context.Context, start IMProjectTurnSta
 		return &imProjectRestoreSink{PipeWriter: writer, done: done}, nil
 	}); err != nil {
 		handle.stopRenew()
-		return nil, err
+		return nil, imProjectStageError("restore", err)
 	}
 	return handle, nil
 }
