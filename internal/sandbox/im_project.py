@@ -24,19 +24,6 @@ class CapacityError(Exception):
     pass
 
 
-def diagnostic(action, kind, errno=0):
-    if action != "restore" or len(sys.argv) <= 11 or sys.argv[11] != "diag":
-        return
-    try:
-        frame = sys.exc_info()[2]
-        while frame is not None and frame.tb_next is not None:
-            frame = frame.tb_next
-        line = 0 if frame is None else frame.tb_lineno
-        sys.stderr.write("octo-project-restore-diagnostic:%s:%d:%d\n" % (kind, errno, line))
-    except BaseException:
-        pass
-
-
 def identity(info):
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns,
             info.st_ctime_ns, info.st_nlink, info.st_mode)
@@ -458,24 +445,20 @@ def main():
         else:
             raise ValueError("unknown action")
     except FileExistsError:
-        diagnostic(action, "exists")
         if action == "restore":
             drain_stdin(drain_limit)
         raise SystemExit(5) from None
     except CapacityError:
-        diagnostic(action, "capacity")
         if action == "restore":
             drain_stdin(drain_limit)
         raise SystemExit(4) from None
     except OSError as exc:
-        diagnostic(action, "os", exc.errno or 0)
         if action == "restore":
             drain_stdin(drain_limit)
         if exc.errno in (errno.ENOSPC, errno.EDQUOT):
             raise SystemExit(4) from None
         raise SystemExit(3) from None
     except (ValueError, UnicodeError):
-        diagnostic(action, "value")
         if action == "restore":
             drain_stdin(drain_limit)
         raise SystemExit(3) from None
