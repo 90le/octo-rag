@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/event"
+	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 	"gorm.io/gorm"
 )
@@ -122,6 +123,26 @@ func (s *Service) finalizeIMArtifacts(ctx context.Context, msg *types.Message, a
 			notice += "\n\n文本附件发送状态待核实，请先检查会话。"
 		}
 		stage.mu.Unlock()
+	}
+	if active, _ := ctx.Value(imProjectTurnActiveKey{}).(bool); active {
+		// A project turn performs its own ordered output collection before the
+		// project seal. Never run the generic sandbox collector or external
+		// sender again after that barrier has closed.
+		if finished, _ := ctx.Value(imProjectTurnFinishedKey{}).(bool); finished && completed {
+			if committed, _ := ctx.Value(imProjectOutputCommittedKey{}).(bool); committed {
+				return answer + notice
+			}
+			if guarded, _ := ctx.Value(imOctoArtifactGuardKey{}).(bool); guarded &&
+				(imSandboxLink.MatchString(answer) || imBareSandboxLink.MatchString(answer) ||
+					octobusiness.HasDeliveredFile(ctx)) {
+				return imUnconfirmedArtifactAnswer(answer) + notice
+			}
+			return answer + notice
+		}
+		if guarded, _ := ctx.Value(imOctoArtifactGuardKey{}).(bool); guarded && completed {
+			return imUnconfirmedArtifactAnswer(answer) + notice
+		}
+		return answer
 	}
 	if event.CheckCompletionEvidence(ctx) != nil {
 		if msg != nil {

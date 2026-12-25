@@ -14,6 +14,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/router"
+	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
@@ -80,6 +81,10 @@ func (e imExtensions) stop() {
 
 func newOctoIMExtension(db *gorm.DB, business *octobusiness.Service, queue interfaces.TaskEnqueuer,
 	sessions *session.Handler, models interfaces.ModelService, collab *service.AgentCollaboration,
+	policy *service.TenantSandboxConfigService, skills *service.TenantSkillService,
+	files interfaces.FileService, storageResolver interfaces.StorageBackendResolver,
+	pinner *service.SessionSandboxPinner, sandboxResolver sandbox.TenantSandboxResolver,
+	sandboxMgr sandbox.Manager,
 ) imExtension {
 	executor := octoIM.NewOctoProductBotExecutor(collab.Runtime)
 	must(collab.Runtime.RegisterExecutor(executor))
@@ -87,7 +92,15 @@ func newOctoIMExtension(db *gorm.DB, business *octobusiness.Service, queue inter
 		register: func(s *im.Service) {
 			s.ConfigureProductRelayModels(models)
 			sessions.SetOctoSessionBridge(s.OctoSessionBridge())
-			s.RegisterAdapterFactory("octo", octoIM.NewFactoryWithProductExecutor(db, executor, business))
+			s.ConfigureIMProjectTurns(service.NewIMProjectTurnManager(
+				db, files, storageResolver, pinner, sandboxResolver, sandboxMgr, policy, skills,
+			))
+			project := func(ctx context.Context, tenant uint64, channelID, agentID string, fileDelivery bool) bool {
+				return service.ResolveIMProjectCapability(ctx, db, policy, service.IMProjectCapabilityInput{
+					TenantID: tenant, ChannelID: channelID, AgentID: agentID, FileDelivery: fileDelivery,
+				})
+			}
+			s.RegisterAdapterFactory("octo", octoIM.NewFactoryWithProductExecutorAndProject(db, executor, project, business))
 		},
 		start: func(s *im.Service) {
 			s.ConfigureOctoReports(business)

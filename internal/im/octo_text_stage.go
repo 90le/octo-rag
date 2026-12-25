@@ -99,6 +99,7 @@ func (s *Service) stageTextDelivery(send octobusiness.ReportSink) octobusiness.R
 	return func(ctx context.Context, file *octobusiness.ReportArtifact) error {
 		stage, _ := ctx.Value(textOutputKey{}).(*textOutputStage)
 		saveOnly, _ := ctx.Value(imSaveOnlyKey{}).(bool)
+		deferDelivery, _ := ctx.Value(imProjectDeferredDeliveryKey{}).(bool)
 		plan, planErr := currentTeamPlan(ctx)
 		if planErr != nil {
 			return planErr
@@ -138,6 +139,15 @@ func (s *Service) stageTextDelivery(send octobusiness.ReportSink) octobusiness.R
 		// A failed text request must not select a different sandbox file
 		// with the same name during finalization.
 		stage.attempted = append(stage.attempted, file.Name)
+		if projectStage, ok := ctx.Value(imProjectOutputStageKey{}).(*imProjectOutputStage); ok {
+			// Project visibility is gated by the sealed project commit. Keep
+			// only the raw bytes until turn.Finish succeeds.
+			projectStage.addText(*file)
+			if !saveOnly {
+				return teamFileDeferred{}
+			}
+			return nil
+		}
 		fail := func(reason string) error {
 			if saveOnly {
 				// The save-only receipt lists failures separately from saved files.
@@ -163,7 +173,7 @@ func (s *Service) stageTextDelivery(send octobusiness.ReportSink) octobusiness.R
 		}
 		stage.files = batch
 		reportOutput(ctx, savedProgress(1, saveOnly, false))
-		if saveOnly {
+		if saveOnly || deferDelivery {
 			return nil
 		}
 		if plan != nil {

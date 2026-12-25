@@ -1,0 +1,76 @@
+package service
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/stretchr/testify/require"
+)
+
+func imProjectCapabilityFixture(t *testing.T) (*imWorkspaceTestFixture, IMProjectCapabilityInput) {
+	t.Helper()
+	f := newIMWorkspaceTestFixture(t)
+	require.NoError(t, f.db.Exec(`CREATE TABLE im_channels (
+		id TEXT PRIMARY KEY, tenant_id INTEGER, platform TEXT, enabled BOOLEAN,
+		agent_id TEXT, deleted_at DATETIME
+	)`).Error)
+	require.NoError(t, f.db.Exec(
+		`INSERT INTO im_channels(id,tenant_id,platform,enabled,agent_id,deleted_at) VALUES ('channel-7',7,'octo',1,'agent-a',NULL)`,
+	).Error)
+	return f, IMProjectCapabilityInput{
+		TenantID: 7, ChannelID: "channel-7", AgentID: "agent-a", FileDelivery: true,
+	}
+}
+
+func TestResolveIMProjectCapabilityUsesServerPolicyAndExplicitDelivery(t *testing.T) {
+	f, in := imProjectCapabilityFixture(t)
+	require.True(t, ResolveIMProjectCapability(context.Background(), f.db, f.policy, in))
+
+	in.FileDelivery = false
+	require.False(t, ResolveIMProjectCapability(context.Background(), f.db, f.policy, in),
+		"first-release issuance must require the explicit file-delivery channel gate")
+	in.FileDelivery = true
+
+	// Channel membership/authorization is an admission prerequisite, not a
+	// project capability inferred from Shell or Skills. A disabled channel
+	// must fail closed even when the agent has sandbox switches enabled.
+	require.NoError(t, f.db.Exec(`UPDATE im_channels SET enabled=0 WHERE id='channel-7'`).Error)
+	require.False(t, ResolveIMProjectCapability(context.Background(), f.db, f.policy, in))
+	require.NoError(t, f.db.Exec(`UPDATE im_channels SET enabled=1 WHERE id='channel-7'`).Error)
+
+	// Workspace policy controls the IM channel independently.
+	_, err := f.policy.WorkspacePolicySettings(workspacePolicyCtx(7, types.TenantRoleAdmin), 7, "",
+		policyPatch(1, `{"im":false}`))
+	require.NoError(t, err)
+	require.False(t, ResolveIMProjectCapability(context.Background(), f.db, f.policy, in))
+	rev := int64(2)
+	_, err = f.policy.WorkspacePolicySettings(workspacePolicyCtx(7, types.TenantRoleAdmin), 7, "",
+		policyPatch(rev, `{"im":true}`))
+	require.NoError(t, err)
+	require.True(t, ResolveIMProjectCapability(context.Background(), f.db, f.policy, in))
+
+	// Docker isolation and the workspace script kill switch are required.
+	now := time.Now().UTC()
+	require.NoError(t, f.db.Model(&types.TenantSandboxConfigEntity{}).
+		Where("tenant_id=? AND id=?", 7, "cfg-7").Update("cordoned_at", now).Error)
+	require.False(t, ResolveIMProjectCapability(context.Background(), f.db, f.policy, in))
+	require.NoError(t, f.db.Model(&types.TenantSandboxConfigEntity{}).
+		Where("tenant_id=? AND id=?", 7, "cfg-7").Update("cordoned_at", nil).Error)
+	require.NoError(t, f.policy.SetWorkspaceScriptsDisabled(context.Background(), 7, true))
+	require.False(t, ResolveIMProjectCapability(context.Background(), f.db, f.policy, in))
+	require.NoError(t, f.policy.SetWorkspaceScriptsDisabled(context.Background(), 7, false))
+
+	require.NoError(t, f.db.Model(&types.TenantSandboxConfigEntity{}).
+		Where("tenant_id=? AND id=?", 7, "cfg-7").Updates(map[string]any{
+		"sandbox_type": "cube",
+		"config":       &types.TenantSandboxConfig{SandboxType: "cube"},
+	}).Error)
+	require.False(t, ResolveIMProjectCapability(context.Background(), f.db, f.policy, in))
+
+	// A different tenant cannot borrow the channel or config.
+	wrongTenant := in
+	wrongTenant.TenantID = 8
+	require.False(t, ResolveIMProjectCapability(context.Background(), f.db, f.policy, wrongTenant))
+}

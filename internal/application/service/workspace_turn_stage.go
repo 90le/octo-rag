@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"path"
 	"slices"
 	"time"
@@ -212,6 +213,67 @@ func (t *WorkspaceTurn) upload(ctx context.Context, d WorkspaceDelta, stage work
 	return nil
 }
 
+// growReservation converts the exact bytes the commit will allocate into a
+// fenced reservation increase. Begins reserve zero for new bytes because
+// restoring the base reads existing immutable objects; only actual changed
+// files compete for remaining quota.
+func (t *WorkspaceTurn) growReservation(ctx context.Context, changes []WorkspaceDelta) error {
+	t.renewMu.Lock()
+	defer t.renewMu.Unlock()
+	base := map[string]WorkspaceFile{}
+	if t.base != nil {
+		for _, f := range t.base.Files {
+			base[f.FileID] = f
+		}
+	}
+	var extra int64
+	for _, item := range changes {
+		if item.Size < 0 {
+			return ErrWorkspaceManifest
+		}
+		old := base[item.FileID]
+		if old.SHA256 == item.SHA256 && old.Size == item.Size {
+			continue
+		}
+		if item.Open == nil || item.Size > math.MaxInt64-extra {
+			return ErrWorkspaceManifest
+		}
+		extra += item.Size
+	}
+	if extra == 0 {
+		return nil
+	}
+	err := t.store.within(ctx, t.scope, "stage", func(tx *gorm.DB, h workspaceHead) error {
+		if _, err := t.current(ctx, tx, h); err != nil {
+			return err
+		}
+		decision, err := t.store.permit(ctx, tx, t.scope, "commit", t.base)
+		if err != nil {
+			return err
+		}
+		if err = lockWorkspaceStorage(tx); err != nil {
+			return err
+		}
+		if err = lockWorkspaceUsage(tx, t.scope.TenantID); err != nil {
+			return err
+		}
+		if err = workspaceCapacity(tx, t.scope, decision, extra, nil); err != nil {
+			return err
+		}
+		update := t.write.query(tx).
+			Where("state='active' AND lease_id=? AND store_key=? AND expires_at>? AND reserved_bytes=?",
+				t.write.LeaseID, t.write.StoreKey, time.Now().UTC(), t.write.ReservedBytes).
+			UpdateColumn("reserved_bytes", gorm.Expr("reserved_bytes+?", extra))
+		if update.Error != nil || update.RowsAffected != 1 {
+			return ErrWorkspaceConflict
+		}
+		t.write.ReservedBytes += extra
+		t.request.ReservedBytes += extra
+		return nil
+	})
+	return err
+}
+
 // Save accepts only declared edits and keeps all omitted files. If the base
 // contains a dependent pinned to a replaced version it must be updated too.
 func (t *WorkspaceTurn) Save(ctx context.Context, changes []WorkspaceDelta) (result *WorkspaceManifest, err error) {
@@ -242,6 +304,11 @@ func (t *WorkspaceTurn) Save(ctx context.Context, changes []WorkspaceDelta) (res
 			return nil, ErrWorkspaceConflict
 		}
 		return t.Receipt(ctx)
+	}
+	if t.request.ReserveActualBytes {
+		if err = t.growReservation(ctx, changes); err != nil {
+			return nil, err
+		}
 	}
 	c := WorkspaceCommit{OperationID: t.request.OperationID, TurnID: t.request.TurnID, Creator: t.scope.Subject, Runtime: t.request.Runtime, BaseRevision: t.request.BaseRevision, ExpectedRevision: t.request.ExpectedRevision}
 	staged, err := t.plan(ctx, &c, changes, digest)

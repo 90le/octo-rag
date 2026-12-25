@@ -249,6 +249,25 @@ func (s *WorkspaceManifestStore) Read(ctx context.Context, scope WorkspaceScope,
 	return result, nil
 }
 
+// Head returns the current authorized revision, or nil when this project has
+// never committed one. Unlike Read, an absent head is a normal empty project
+// state for the first project turn. The follow-up Read binds object integrity
+// and a second authorization check to the observed revision.
+func (s *WorkspaceManifestStore) Head(ctx context.Context, scope WorkspaceScope) (*WorkspaceManifest, error) {
+	var current string
+	err := s.within(ctx, scope, "prepare", func(_ *gorm.DB, h workspaceHead) error {
+		current = h.CurrentID
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if current == "" {
+		return nil, nil
+	}
+	return s.Read(ctx, scope, current)
+}
+
 // Commit publishes all files and claims in one transaction. Retrying an
 // acknowledged or interrupted write uses the original operation ID and payload.
 func (s *WorkspaceManifestStore) Commit(ctx context.Context, scope WorkspaceScope, c WorkspaceCommit) (*WorkspaceManifest, error) {

@@ -102,6 +102,38 @@ func TestWorkspaceTurnRestoreAndReconcile(t *testing.T) {
 	require.NoError(t, next.Abort(ctx))
 }
 
+func TestWorkspaceTurnReplaysCommittedOperationAfterLostReply(t *testing.T) {
+	db, ctx, _, admit := workspaceAccessFixture(t)
+	files := filesvc.NewResourceCatalogFileService(
+		filesvc.NewLocalFileService(t.TempDir(), ""), NewResourceCatalog(repository.NewResourceRepository(db)),
+	)
+	store, scope, err := OpenWorkspaceProject(ctx, db, files, "replay", nil, admit)
+	require.NoError(t, err)
+	req := workspaceRequest("", 32)
+	req.TurnID = "assistant-replay"
+	turn, err := store.BeginTurn(ctx, scope, req, workingFence, nil)
+	require.NoError(t, err)
+	first, err := turn.Save(ctx, []WorkspaceDelta{workspaceEdit("A", "one")})
+	require.NoError(t, err)
+
+	// The commit reply was lost after the head advanced. Rebuilding the
+	// server-derived request from the current head still returns the original
+	// receipt and never allocates a second revision.
+	retry := req
+	retry.BaseRevision, retry.ExpectedRevision = first.RevisionID, first.RevisionID
+	retry.LeaseID = uuid.NewString()
+	again, err := store.BeginTurn(ctx, scope, retry, workingFence, nil)
+	require.NoError(t, err)
+	replayed, err := again.Save(ctx, []WorkspaceDelta{workspaceEdit("A", "one")})
+	require.NoError(t, err)
+	require.Equal(t, first.RevisionID, replayed.RevisionID)
+	_, err = again.Save(ctx, []WorkspaceDelta{workspaceEdit("A", "different")})
+	require.ErrorIs(t, err, ErrWorkspaceConflict)
+	head, err := store.Read(ctx, scope, "")
+	require.NoError(t, err)
+	require.Equal(t, first.RevisionID, head.RevisionID)
+}
+
 func TestWorkspaceTurnFencesAndCleanup(t *testing.T) {
 	db, ctx, _, admit := workspaceAccessFixture(t)
 	root := t.TempDir()
@@ -266,6 +298,83 @@ func TestWorkspaceTurnQuotaAndStaleWriter(t *testing.T) {
 		first = second
 	}
 	require.NoError(t, first.Abort(ctx))
+}
+
+func TestWorkspaceTurnReservesActualChangedBytesAtSave(t *testing.T) {
+	db, ctx, files, admit := workspaceAccessFixture(t)
+	byteLimit := int64(16)
+	limited := func(ctx context.Context, tx *gorm.DB, scope WorkspaceScope, action string, m *WorkspaceManifest) (WorkspacePolicyInput, error) {
+		in, err := admit(ctx, tx, scope, action, m)
+		in.HardLimits.UserBytes = &byteLimit
+		return in, err
+	}
+	store, scope, err := OpenWorkspaceProject(ctx, db, files, "growth", nil, limited)
+	require.NoError(t, err)
+	seed, err := store.BeginTurn(ctx, scope, workspaceRequest("", 4), workingFence, nil)
+	require.NoError(t, err)
+	base, err := seed.Save(ctx, []WorkspaceDelta{workspaceEdit("A", "seed")})
+	require.NoError(t, err)
+
+	// Planning restore bytes must not reserve new-storage capacity. The
+	// commit grows its fenced reservation by the exact changed bytes.
+	req := workspaceRequest(base.RevisionID, 0, "A")
+	req.ReserveActualBytes = true
+	turn, err := store.BeginTurn(ctx, scope, req, workingFence, nil)
+	require.NoError(t, err)
+	next, err := turn.Save(ctx, []WorkspaceDelta{workspaceEdit("A", "0123456789")})
+	require.NoError(t, err)
+	require.Equal(t, int64(10), next.Files[0].Size)
+	used, err := store.Usage(ctx, scope)
+	require.NoError(t, err)
+	require.Equal(t, int64(14), used)
+
+	// A later change that exceeds the remaining quota is rejected without
+	// consuming the last committed revision.
+	tooBigReq := workspaceRequest(next.RevisionID, 0, "A")
+	tooBigReq.ReserveActualBytes = true
+	tooBig, err := store.BeginTurn(ctx, scope, tooBigReq, workingFence, nil)
+	require.NoError(t, err)
+	_, err = tooBig.Save(ctx, []WorkspaceDelta{workspaceEdit("A", "012345678901")})
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+	require.NoError(t, tooBig.Abort(ctx))
+	head, err := store.Read(ctx, scope, "")
+	require.NoError(t, err)
+	require.Equal(t, next.RevisionID, head.RevisionID)
+}
+
+func TestWorkspaceTurnRenewExtendsCleanupLeaseAndFences(t *testing.T) {
+	db, ctx, _, admit := workspaceAccessFixture(t)
+	files := filesvc.NewResourceCatalogFileService(
+		filesvc.NewLocalFileService(t.TempDir(), ""), NewResourceCatalog(repository.NewResourceRepository(db)),
+	)
+	store, scope, err := OpenWorkspaceProject(ctx, db, files, "renew", nil, admit)
+	require.NoError(t, err)
+	req := workspaceRequest("", 0)
+	req.ExpiresAt = time.Now().UTC().Add(time.Minute)
+	turn, err := store.BeginTurn(ctx, scope, req, workingFence, nil)
+	require.NoError(t, err)
+	original := turn.write.ExpiresAt
+
+	// Renewal extends only the internal abandoned-reservation lease. It lets
+	// an active task run indefinitely without turning that lease into a task
+	// deadline.
+	require.NoError(t, turn.Renew(ctx, 2*time.Hour))
+	extended := turn.write.ExpiresAt
+	require.True(t, extended.After(original.Add(time.Hour)))
+
+	// A lost live fence cannot extend the abandoned reservation.
+	turn.fence = func(context.Context) error { return errors.New("lease lost") }
+	require.ErrorIs(t, turn.Renew(ctx, 2*time.Hour), ErrWorkspaceConflict)
+	require.True(t, turn.write.ExpiresAt.Equal(extended))
+
+	// An uncommitted turn releases its reservation explicitly on abort; an
+	// abandoned process is reclaimed by the existing expired-write reconciler.
+	require.NoError(t, turn.Abort(ctx))
+	var row workspaceWrite
+	require.NoError(t, db.Where("operation_id=?", req.OperationID).Take(&row).Error)
+	require.Equal(t, "aborted", row.State)
+	require.Zero(t, row.ReservedBytes)
+	require.Zero(t, row.LandedBytes)
 }
 
 // This test shares an actual local driver and one database between tenants.
