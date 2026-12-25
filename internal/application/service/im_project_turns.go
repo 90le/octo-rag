@@ -309,6 +309,7 @@ func (m *IMProjectTurnManager) Begin(ctx context.Context, start IMProjectTurnSta
 	}
 	handle.startRenew()
 	restoreCtx := WithIMProjectSourceCheck(ctx, handle.source)
+	var restoreFailure error
 	if err = turn.Restore(restoreCtx, func(file WorkspaceFile) (io.WriteCloser, error) {
 		reader, writer := io.Pipe()
 		done := make(chan error, 1)
@@ -319,9 +320,12 @@ func (m *IMProjectTurnManager) Begin(ctx context.Context, start IMProjectTurnSta
 			_ = reader.Close()
 			done <- restoreErr
 		}()
-		return &imProjectRestoreSink{PipeWriter: writer, done: done}, nil
+		return &imProjectRestoreSink{PipeWriter: writer, done: done, failure: &restoreFailure}, nil
 	}); err != nil {
 		handle.stopRenew()
+		if restoreFailure != nil {
+			err = restoreFailure
+		}
 		return nil, imProjectStageError("restore", err)
 	}
 	return handle, nil
@@ -329,13 +333,17 @@ func (m *IMProjectTurnManager) Begin(ctx context.Context, start IMProjectTurnSta
 
 type imProjectRestoreSink struct {
 	*io.PipeWriter
-	done chan error
+	done    chan error
+	failure *error
 }
 
 func (s *imProjectRestoreSink) Close() error {
 	closeErr := s.PipeWriter.Close()
 	restoreErr := <-s.done
 	if restoreErr != nil {
+		if s.failure != nil {
+			*s.failure = restoreErr
+		}
 		return restoreErr
 	}
 	return closeErr

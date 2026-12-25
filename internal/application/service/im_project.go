@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 
 	"github.com/Tencent/WeKnora/internal/sandbox"
@@ -35,12 +36,15 @@ func (m *imGuardedSandbox) RestoreIMProjectFile(
 	}
 	safe, id, done, err := m.guardKind(ctx, sessionID, imGuardProjectWrite)
 	if err != nil {
-		return err
+		return fmt.Errorf("IM project sandbox guard: %w", err)
 	}
 	defer done()
-	return m.withAuthorizationWatch(safe, sessionID, id, true, func(call context.Context) error {
+	if err := m.withAuthorizationWatch(safe, sessionID, id, true, func(call context.Context) error {
 		return store.RestoreIMProjectFile(call, sessionID, id, relativePath, digest, size, input)
-	})
+	}); err != nil {
+		return fmt.Errorf("IM project restore helper: %w", err)
+	}
+	return nil
 }
 
 // InspectIMProject is available only after project writes have been closed
