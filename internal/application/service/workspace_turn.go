@@ -289,16 +289,16 @@ func (t *WorkspaceTurn) Restore(ctx context.Context, open func(WorkspaceFile) (i
 		}
 	}()
 	if open == nil || t.receipt != nil {
-		return ErrWorkspaceUnavailable
+		return fmt.Errorf("workspace restore preflight: %w", ErrWorkspaceUnavailable)
 	}
 	if err := t.check(ctx); err != nil {
-		return err
+		return fmt.Errorf("workspace restore check: %w", err)
 	}
 	if len(t.request.LoadIDs) == 0 {
 		return nil
 	}
 	if err := t.compatible(ctx, t.base); err != nil {
-		return err
+		return fmt.Errorf("workspace restore runtime: %w", err)
 	}
 	byID := map[string]WorkspaceFile{}
 	for _, f := range t.base.Files {
@@ -315,7 +315,7 @@ func (t *WorkspaceTurn) Restore(ctx context.Context, open func(WorkspaceFile) (i
 		}
 		f, ok := byID[id]
 		if !ok || f.Size > remaining {
-			return ErrWorkspaceUnavailable
+			return fmt.Errorf("workspace restore selection: %w", ErrWorkspaceUnavailable)
 		}
 		selected[id] = true
 		remaining -= f.Size
@@ -328,19 +328,30 @@ func (t *WorkspaceTurn) Restore(ctx context.Context, open func(WorkspaceFile) (i
 			continue
 		}
 		if err := t.check(ctx); err != nil {
-			return err
+			return fmt.Errorf("workspace restore check: %w", err)
 		}
 		// Do not hand the adapter catalog references or mutable source slices.
 		out, err := open(WorkspaceFile{FileID: f.FileID, VersionID: f.VersionID, Path: f.Path, Kind: f.Kind, Size: f.Size, SHA256: f.SHA256})
 		if err != nil || out == nil {
-			return ErrWorkspaceUnavailable
+			return fmt.Errorf("workspace restore open: %w", ErrWorkspaceUnavailable)
 		}
-		err = t.store.StageFile(ctx, t.scope, t.base.RevisionID, f.FileID, workspaceSink{ctx, t, out})
-		if closeErr := out.Close(); closeErr != nil || err != nil {
-			return ErrWorkspaceUnavailable
+		stageErr := t.store.StageFile(ctx, t.scope, t.base.RevisionID, f.FileID, workspaceSink{ctx, t, out})
+		closeErr := out.Close()
+		if stageErr != nil || closeErr != nil {
+			var failures []error
+			if stageErr != nil {
+				failures = append(failures, fmt.Errorf("workspace restore stage: %w", stageErr))
+			}
+			if closeErr != nil {
+				failures = append(failures, fmt.Errorf("workspace restore sink: %w", closeErr))
+			}
+			return errors.Join(failures...)
 		}
 	}
-	return t.check(ctx)
+	if err := t.check(ctx); err != nil {
+		return fmt.Errorf("workspace restore check: %w", err)
+	}
+	return nil
 }
 
 type workspaceSink struct {
