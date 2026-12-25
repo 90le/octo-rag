@@ -6,7 +6,7 @@ import * as relayVersion from './relayVersion'
 
 test('OctoRelaySimulation keeps outside_rule reachable, retries failed agent loads, and renders fix_path', async t => {
   let channelCalls = 0
-  let simulatePayload: Record<string, unknown> | null = null
+  const simulatePayloads: Array<Record<string, unknown>> = []
   const auth = reactive({ effectiveTenantId: 1 })
   const f = fixture(t)
   const { vm } = f.component(new URL('./OctoRelaySimulation.vue', import.meta.url), {
@@ -23,7 +23,7 @@ test('OctoRelaySimulation keeps outside_rule reachable, retries failed agent loa
       readRelayRule: async () => ({ data: {} }),
       relayAvailability: async () => ({ data: [] }),
       simulateRelay: async (_id: string, body: Record<string, unknown>) => {
-        simulatePayload = body
+        simulatePayloads.push(body)
         return {
           data: {
             dry_run: true,
@@ -58,7 +58,8 @@ test('OctoRelaySimulation keeps outside_rule reachable, retries failed agent loa
   // Unavailable responses surface fix_path directly from the SSOT preview payload.
   vm.agentId = 'agent-1'
   await vm.simulate()
-  assert.equal(simulatePayload?.scope_id, 'scope-outside')
+  assert.equal(simulatePayloads.length, 1)
+  assert.equal(simulatePayloads[0]?.scope_id, 'scope-outside')
   assert.equal(vm.result, 'unavailable')
   assert.equal(vm.resultHint, '请在【渠道设置 → 协作】开启当前 IM 渠道的协作模式并保存。')
 })

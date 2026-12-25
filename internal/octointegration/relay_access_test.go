@@ -3,7 +3,6 @@ package octointegration
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -191,6 +190,6 @@ func TestResolveExternalAccessCoversAllBlockersAndProtectsNames(t *testing.T) {
 	dAdminBlocked, err := store.ResolveExternalAccess(t.Context(), adminReq)
 	require.NoError(t, err)
 	require.Len(t, dAdminBlocked.BlockedTargets, 1)
-	require.Equal(t, fmt.Sprintf("%s", target.ID), dAdminBlocked.BlockedTargets[0].ID)
+	require.Equal(t, target.ID, dAdminBlocked.BlockedTargets[0].ID)
 	require.Equal(t, rule.Name, dAdminBlocked.BlockedTargets[0].Name)
 }
