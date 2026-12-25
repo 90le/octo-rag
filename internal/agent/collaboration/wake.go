@@ -122,3 +122,96 @@ func (r *Runtime) wait(
 		}
 	}
 }
+
+var (
+	remoteWakeMu   sync.Mutex
+	remoteWakeSubs = make(map[string]map[chan struct{}]struct{})
+)
+
+// NotifyRemoteWakeup wakes any local Runtime waiting on an external/remote key
+// (e.g., subareaID) without trusting payload.
+func NotifyRemoteWakeup(key string) {
+	if key == "" {
+		return
+	}
+	remoteWakeMu.Lock()
+	defer remoteWakeMu.Unlock()
+	for ch := range remoteWakeSubs[key] {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// SubscribeRemoteWakeup registers a bounded notification channel for key.
+// Callers must invoke unsubscribe when finished waiting.
+func SubscribeRemoteWakeup(key string) (<-chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
+	if key == "" {
+		return ch, func() {}
+	}
+	remoteWakeMu.Lock()
+	if remoteWakeSubs[key] == nil {
+		remoteWakeSubs[key] = make(map[chan struct{}]struct{})
+	}
+	remoteWakeSubs[key][ch] = struct{}{}
+	remoteWakeMu.Unlock()
+	var once sync.Once
+	return ch, func() {
+		once.Do(func() {
+			remoteWakeMu.Lock()
+			defer remoteWakeMu.Unlock()
+			delete(remoteWakeSubs[key], ch)
+			if len(remoteWakeSubs[key]) == 0 {
+				delete(remoteWakeSubs, key)
+			}
+		})
+	}
+}
+
+// subscribeRemoteKeys merges wakeup notifications across one or more non-empty
+// keys into a single bounded channel.
+func subscribeRemoteKeys(keys ...string) (<-chan struct{}, func()) {
+	merged := make(chan struct{}, 1)
+	var unsubs []func()
+	seen := make(map[string]struct{}, len(keys))
+	stopCh := make(chan struct{})
+	var wg sync.WaitGroup
+	for _, k := range keys {
+		if k == "" {
+			continue
+		}
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		ch, unsub := SubscribeRemoteWakeup(k)
+		unsubs = append(unsubs, unsub)
+		wg.Add(1)
+		go func(src <-chan struct{}) {
+			defer wg.Done()
+			for {
+				select {
+				case <-stopCh:
+					return
+				case <-src:
+					select {
+					case merged <- struct{}{}:
+					default:
+					}
+				}
+			}
+		}(ch)
+	}
+	var once sync.Once
+	return merged, func() {
+		once.Do(func() {
+			close(stopCh)
+			for _, u := range unsubs {
+				u()
+			}
+			wg.Wait()
+		})
+	}
+}

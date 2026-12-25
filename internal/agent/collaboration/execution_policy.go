@@ -268,7 +268,8 @@ func (g *Group) claimCurrent(w Work, now time.Time) bool {
 }
 
 // On takeover a running tool may already have produced a side effect. Never
-// silently replay it. Leave queued work intact for the replacement owner.
+// silently replay it. Keep children whose own lease is still live so a parent
+// takeover does not kill healthy in-flight workers, and leave queued work intact.
 func (g *Group) retireRunningChildren(now time.Time) {
 	for _, m := range g.Members {
 		v := current(m)
@@ -276,7 +277,7 @@ func (g *Group) retireRunningChildren(now time.Time) {
 			continue
 		}
 		if now.Before(v.Lease) {
-			v.DrainingOwner = v.Owner
+			continue
 		}
 		v.State, v.Owner, v.RetrySafe = "needs_attention", "", false
 		v.PendingRemote = nil

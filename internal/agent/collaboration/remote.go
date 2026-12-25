@@ -3,9 +3,44 @@ package collaboration
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 )
+
+const (
+	remoteBackoffBase = 500 * time.Millisecond
+	remoteBackoffMax  = 8 * time.Second
+)
+
+func remoteBackoffDelay(attempt int) time.Duration {
+	if attempt <= 0 {
+		return remoteBackoffBase
+	}
+	if attempt >= 4 {
+		return remoteBackoffMax
+	}
+	return min(remoteBackoffBase<<attempt, remoteBackoffMax)
+}
+
+func remotePollKey(h ExecutionHandle) string {
+	return fmt.Sprintf("%s:%d", h.RunID, h.Attempt)
+}
+
+func (r *Runtime) nextRemoteBackoff(h ExecutionHandle) time.Duration {
+	key := remotePollKey(h)
+	counter := &atomic.Int64{}
+	if actual, loaded := r.remotePolls.LoadOrStore(key, counter); loaded {
+		counter = actual.(*atomic.Int64)
+	}
+	step := int(counter.Add(1) - 1)
+	return remoteBackoffDelay(step)
+}
+
+func (r *Runtime) clearRemoteBackoff(h ExecutionHandle) {
+	r.remotePolls.Delete(remotePollKey(h))
+}
 
 // A receipt can arrive between native submission and the worker's wait CAS.
 // Keep it private until the sender confirms the exact same turn and receipt.
@@ -289,19 +324,58 @@ func (r *Runtime) lookup(ctx context.Context, w Work) {
 		return
 	}
 	ex := r.executor(m.Target.Kind)
-	result, err := lookupResult(ctx, ex, w, v.PendingRemote)
-	if ctx.Err() != nil {
-		if !h.Deadline.IsZero() && !time.Now().Before(h.Deadline) {
-			r.expireRemoteLookup(w, h, g.ParentOwner, g.PlanRevision)
+	wakeCh, stopWake := subscribeRemoteKeys(h.RequestID, h.TurnID, w.Member.Target.Ref)
+	defer stopWake()
+	var (
+		result  Result
+		backoff time.Duration
+	)
+	for {
+		result, err = lookupResult(ctx, ex, w, v.PendingRemote)
+		if ctx.Err() != nil {
+			r.clearRemoteBackoff(h)
+			if !h.Deadline.IsZero() && !time.Now().Before(h.Deadline) {
+				r.expireRemoteLookup(w, h, g.ParentOwner, g.PlanRevision)
+			}
+			return
 		}
-		return
-	}
-	if err == nil && !result.Uncertain && strings.TrimSpace(result.Answer) != "" && result.Error == "" && !result.Suspended {
-		if result.Remote != nil {
-			h = *result.Remote
+		if err == nil && !result.Uncertain && strings.TrimSpace(result.Answer) != "" && result.Error == "" && !result.Suspended {
+			r.clearRemoteBackoff(h)
+			if result.Remote != nil {
+				h = *result.Remote
+			}
+			_ = r.storeReply(ctx, w.Scope, g.ParentOwner, g.PlanRevision, h, result, w.Run.Owner)
+			return
 		}
-		_ = r.storeReply(ctx, w.Scope, g.ParentOwner, g.PlanRevision, h, result, w.Run.Owner)
-		return
+		// Terminal lookup outcomes finish immediately without backing off.
+		if errors.Is(err, ErrScope) || result.Uncertain || errors.Is(err, ErrRemoteUnknown) ||
+			(err == nil && (result.Remote == nil || !result.Remote.matches(v.Remote) || result.Suspended || result.Error != "")) {
+			r.clearRemoteBackoff(h)
+			break
+		}
+		backoff = r.nextRemoteBackoff(h)
+		remaining := time.Until(limit)
+		if remaining <= 0 {
+			break
+		}
+		waitFor := min(backoff, remaining)
+		timer := time.NewTimer(waitFor)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			r.clearRemoteBackoff(h)
+			if !h.Deadline.IsZero() && !time.Now().Before(h.Deadline) {
+				r.expireRemoteLookup(w, h, g.ParentOwner, g.PlanRevision)
+			}
+			return
+		case <-wakeCh:
+			timer.Stop()
+			// An external wakeup hint arrived; re-check lookupResult immediately.
+			continue
+		case <-timer.C:
+			break
+		}
+		break
 	}
 	_ = r.Store.Change(ctx, w.Scope, func(now *Group) error {
 		m, v, e := r.remoteRun(now, h)
@@ -312,7 +386,11 @@ func (r *Runtime) lookup(ctx context.Context, w Work) {
 			v.State != "waiting" || !time.Now().Before(v.Lease) {
 			return ErrConflict
 		}
-		v.Owner, v.Lease = "", time.Now().Add(r.Poll)
+		nextDelay := backoff
+		if nextDelay <= 0 {
+			nextDelay = remoteBackoffBase
+		}
+		v.Owner, v.Lease = "", time.Now().Add(nextDelay)
 		if v.Remote != nil && !v.Remote.Deadline.IsZero() && !time.Now().Before(v.Remote.Deadline) &&
 			!v.CancelRequested && now.Status == "active" {
 			expireRemoteRequest(now, m, v)

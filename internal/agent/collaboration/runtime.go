@@ -87,6 +87,7 @@ type Runtime struct {
 	running        atomic.Int64
 	instanceID     string
 	executors      sync.Map // MemberKind -> MemberExecutor, registered once at startup
+	remotePolls    sync.Map // string -> *atomic.Int64 consecutive unchanged lookup count
 	lookups        atomic.Int64
 }
 
@@ -1297,11 +1298,24 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 					m.Mail = nil
 				}
 				if v.State == "running" && now.After(v.Lease) {
-					v.State = "needs_attention"
-					v.PendingRemote = nil
-					v.Result.Error = "executor lease expired; execution was not replayed"
-					m.closeLogicalClock("needs_attention", now)
-					publish(g, m, v)
+					if !v.ToolStarted && v.Attempt == 1 && !v.CancelRequested && g.Status == "active" &&
+						!m.expired(v, now) && !g.DeadlineReached(now) && v.Remote == nil && !v.Paused {
+						v.State = "queued"
+						v.Owner = ""
+						v.Lease = time.Time{}
+						v.Attempt = 2
+						v.DrainingOwner = ""
+						v.RetrySafe = true
+						v.PendingRemote = nil
+						v.Result.Error = ""
+						v.Progress = nil
+					} else {
+						v.State = "needs_attention"
+						v.PendingRemote = nil
+						v.Result.Error = "executor lease expired; execution was not replayed"
+						m.closeLogicalClock("needs_attention", now)
+						publish(g, m, v)
+					}
 				}
 				if v.State == "running" || v.DrainingOwner != "" {
 					running++

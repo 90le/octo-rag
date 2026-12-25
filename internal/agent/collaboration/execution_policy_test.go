@@ -494,7 +494,7 @@ func TestRootPolicyMemberRaceAndParentTakeover(t *testing.T) {
 	require.Len(t, g.ModelAccount.Attempts, 100)
 	require.Equal(t, 42, g.ModelAccount.Attempts[97].Usage.TotalTokens)
 	for _, m := range g.Members {
-		require.Equal(t, "needs_attention", current(m).State)
+		require.Equal(t, "running", current(m).State)
 		require.Empty(t, current(m).Result.Answer)
 	}
 }

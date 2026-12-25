@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"math/rand/v2"
 	"reflect"
 	"strings"
 	"time"
@@ -19,6 +21,9 @@ import (
 var (
 	// ErrConflict indicates a stale revision or execution lease.
 	ErrConflict = errors.New("collaboration changed; refresh its state")
+	// ErrStorageContention indicates transient optimistic-concurrency contention
+	// after retries were exhausted. It wraps ErrConflict for compatibility.
+	ErrStorageContention = fmt.Errorf("collaboration storage contention: %w", ErrConflict)
 	// ErrClosed indicates that the collaboration no longer accepts work.
 	ErrClosed = errors.New("collaboration is closed")
 	// ErrScope indicates that the caller cannot access the requested collaboration.
@@ -428,7 +433,10 @@ func (s *Store) change(ctx context.Context, scope Scope, fn func(*Group) error, 
 			// Legacy rows are self-contained and can be upgraded in place.
 			light = light && row.RuntimeData != ""
 			before := g.StatusView()
-			oldChildren := childKeys(g)
+			var oldChildren []string
+			if !light {
+				oldChildren = childKeys(g)
+			}
 			previousEvents := len(g.Events)
 			previousSequence := g.NextSequence
 			parentMessageID := g.ParentMessageID
@@ -444,55 +452,26 @@ func (s *Store) change(ctx context.Context, scope Scope, fn func(*Group) error, 
 				}
 			}
 			var b []byte
-			b, err = json.Marshal(g)
-			if err == nil && light && len(b)+row.payloadBytes > maxAggregateBytes {
-				// Recheck the full aggregate before discarding or compacting
-				// history. Never write a partial snapshot to cold storage.
-				hotOnly = false
-				continue
-			}
-			if err == nil && len(b) > maxAggregateBytes {
-				if g.Status == "active" && !forceClose {
-					forceClose = true
-					continue
-				}
-				compactClosed(g)
-				b, err = json.Marshal(g)
-				if err == nil && len(b) > maxAggregateBytes && forceClose && len(g.Events) > previousEvents {
-					// Only cancelGroup ran on this fresh snapshot. A burst of
-					// synthetic cancellation notices must not prevent recording
-					// the actual member states and the incident. Preserve all
-					// previously committed events and their sequence numbers.
-					g.Events = g.Events[:previousEvents]
-					g.NextSequence = previousSequence
-					b, err = json.Marshal(g)
-				}
-				if err == nil && len(b) > maxAggregateBytes {
-					// A stop must remain writable even when compacting the prior
-					// history reclaimed nothing. Never increase the admission
-					// limit for a message, active turn or successful result.
-					closing := g.Status == "cancelling" || g.Status == "cancelled"
-					if !closing || g.StopReason == "" || len(b)-maxAggregateBytes > stopMetadataBytes {
-						return ErrHistoryLimit
-					}
-				}
-			}
-			if err == nil {
-				next, splitErr := splitGroup(g, len(b), light, row)
+			var fullBytes int
+			if light {
+				// On hot-only mutations, skip full json.Marshal(g) and reuse
+				// previous.payloadBytes in splitGroup.
+				next, splitErr := splitGroup(g, 0, true, row)
 				if splitErr != nil {
 					return splitErr
 				}
-				changed, commitErr := s.commitParts(ctx, row, next, oldChildren, childKeys(g))
+				if len(next.Data)+row.payloadBytes > maxAggregateBytes {
+					// Recheck the full aggregate before discarding or compacting
+					// history. Never write a partial snapshot to cold storage.
+					hotOnly = false
+					continue
+				}
+				changed, commitErr := s.commitParts(ctx, row, next, nil, nil)
 				err = commitErr
 				if errors.Is(err, ErrConflict) {
-					// A racing writer won. Retry with a new snapshot after
-					// the bounded backoff, including the original lease checks.
 					err = nil
 					changed = false
 				} else if !changed && err == nil {
-					if forceClose {
-						return ErrHistoryLimit
-					}
 					return nil
 				}
 				if err == nil && changed {
@@ -504,17 +483,80 @@ func (s *Store) change(ctx context.Context, scope Scope, fn func(*Group) error, 
 						(parentMessageID != g.ParentMessageID || !reflect.DeepEqual(before, after)) {
 						s.OnStatus(context.WithoutCancel(ctx), g)
 					}
-					if forceClose {
-						return ErrHistoryLimit
-					}
 					return nil
+				}
+			} else {
+				b, err = json.Marshal(g)
+				fullBytes = len(b)
+				if err == nil && fullBytes > maxAggregateBytes {
+					if g.Status == "active" && !forceClose {
+						forceClose = true
+						continue
+					}
+					compactClosed(g)
+					b, err = json.Marshal(g)
+					fullBytes = len(b)
+					if err == nil && fullBytes > maxAggregateBytes && forceClose && len(g.Events) > previousEvents {
+						// Only cancelGroup ran on this fresh snapshot. A burst of
+						// synthetic cancellation notices must not prevent recording
+						// the actual member states and the incident. Preserve all
+						// previously committed events and their sequence numbers.
+						g.Events = g.Events[:previousEvents]
+						g.NextSequence = previousSequence
+						b, err = json.Marshal(g)
+						fullBytes = len(b)
+					}
+					if err == nil && fullBytes > maxAggregateBytes {
+						// A stop must remain writable even when compacting the prior
+						// history reclaimed nothing. Never increase the admission
+						// limit for a message, active turn or successful result.
+						closing := g.Status == "cancelling" || g.Status == "cancelled"
+						if !closing || g.StopReason == "" || fullBytes-maxAggregateBytes > stopMetadataBytes {
+							return ErrHistoryLimit
+						}
+					}
+				}
+				if err == nil {
+					next, splitErr := splitGroup(g, fullBytes, false, row)
+					if splitErr != nil {
+						return splitErr
+					}
+					changed, commitErr := s.commitParts(ctx, row, next, oldChildren, childKeys(g))
+					err = commitErr
+					if errors.Is(err, ErrConflict) {
+						// A racing writer won. Retry with a new snapshot after
+						// the bounded backoff, including the original lease checks.
+						err = nil
+						changed = false
+					} else if !changed && err == nil {
+						if forceClose {
+							return ErrHistoryLimit
+						}
+						return nil
+					}
+					if err == nil && changed {
+						g.Revision = row.Version + 1
+						s.wakeups.committed(scope, g, previousEvents)
+						after := g.StatusView()
+						after.Revision = before.Revision
+						if s.OnStatus != nil &&
+							(parentMessageID != g.ParentMessageID || !reflect.DeepEqual(before, after)) {
+							s.OnStatus(context.WithoutCancel(ctx), g)
+						}
+						if forceClose {
+							return ErrHistoryLimit
+						}
+						return nil
+					}
 				}
 			}
 		}
 		if err != nil && !strings.Contains(err.Error(), "locked") && !strings.Contains(err.Error(), "busy") {
 			return err
 		}
-		t := time.NewTimer(time.Duration(min(attempt+1, 20)) * time.Millisecond)
+		base := time.Duration(min(attempt+1, 20)) * time.Millisecond
+		jitter := time.Duration(rand.Int64N(int64(base/2) + 1))
+		t := time.NewTimer(base + jitter)
 		select {
 		case <-ctx.Done():
 			t.Stop()
@@ -522,7 +564,7 @@ func (s *Store) change(ctx context.Context, scope Scope, fn func(*Group) error, 
 		case <-t.C:
 		}
 	}
-	return ErrConflict
+	return ErrStorageContention
 }
 
 // Pending lists groups that require scheduling, recovery or cancellation.

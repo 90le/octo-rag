@@ -93,7 +93,20 @@ type (
 )
 
 func isWaitCall(call types.ToolCall) bool {
-	return (call.Name == "wait_agent" || call.Name == agenttools.ToolWorkWait) && call.Result != nil && call.Result.Success
+	if call.Result == nil || !call.Result.Success {
+		return false
+	}
+	if call.Name == "wait_agent" || call.Name == agenttools.ToolWorkWait {
+		return true
+	}
+	if call.Name == agenttools.ToolDelegateAgent {
+		raw, err := json.Marshal(call.Args)
+		if err != nil {
+			return false
+		}
+		return isMemberWait(PendingCall{Name: call.Name, Arguments: string(raw)})
+	}
+	return false
 }
 
 // MarshalJSON retains verified waits only in the server checkpoint. The
