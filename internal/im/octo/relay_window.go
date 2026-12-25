@@ -325,7 +325,7 @@ func (a *Adapter) changeRelayWindow(ctx context.Context, msg *im.IncomingMessage
 // passes the earliest root, channel and member deadline, including any
 // restored parent lease's wait deadline. A lease itself is not a time budget.
 func (f *relayChannel) openRelayWindow(ctx context.Context, deadline time.Time) (relayWindow, error) {
-	if f.in.Recheck(ctx) != nil || len(f.selected) == 0 || deadline.IsZero() {
+	if f.recheck(ctx) != nil || len(f.selected) == 0 || deadline.IsZero() {
 		return relayWindow{}, oi.ErrRelayDenied
 	}
 	plan, err := f.source.relayPlan(ctx, f.original)

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
@@ -18,60 +19,132 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-type turnAuthCacheKey struct{}
+const defaultTurnAuthCacheTTL = 15 * time.Second
 
 type turnAuthCacheCtx struct {
-	cache      *turnAuthCache
-	forceFresh bool
+	cache           *turnAuthCache
+	forceFresh      bool
+	freshTargetOnly bool
+}
+
+type cachedHTTPResponse struct {
+	status    int
+	headers   http.Header
+	body      []byte
+	fetchedAt time.Time
 }
 
 // turnAuthCache is strictly turn-scoped (one qaRequest / RunProductRelay).
-// It is NEVER shared across turns or stored on Adapter. External writes MUST
-// always pass forceFresh=true to re-verify live authority before writing.
+// It is NEVER shared across turns or stored on Adapter. Entries expire after
+// a short TTL (15s), are keyed by bot credential fingerprint + method + path,
+// and are evicted immediately when a forceFresh check fails. External writes
+// MUST always perform a fresh pre-write verification before writing.
 type turnAuthCache struct {
-	sf singleflight.Group
-	mu sync.RWMutex
+	sf  singleflight.Group
+	mu  sync.RWMutex
+	now func() time.Time
+	ttl time.Duration
 
-	membersRaw map[string][]byte
+	responses map[string]cachedHTTPResponse
 
 	hasInspect bool
+	inspectAt  time.Time
 	inspectQ   string
 	inspectR   string
 	inspectErr error
 
 	hasRecheck bool
+	recheckAt  time.Time
 	recheckErr error
 
 	preflights map[string]preflightEntry
-	grants     map[string]error
+	grants     map[string]grantEntry
 }
 
 type preflightEntry struct {
-	roster RelayPreflight
-	err    error
+	roster    RelayPreflight
+	err       error
+	fetchedAt time.Time
+}
+
+type grantEntry struct {
+	err       error
+	fetchedAt time.Time
 }
 
 func newTurnAuthCache() *turnAuthCache {
 	return &turnAuthCache{
-		membersRaw: make(map[string][]byte),
+		now:        time.Now,
+		ttl:        defaultTurnAuthCacheTTL,
+		responses:  make(map[string]cachedHTTPResponse),
 		preflights: make(map[string]preflightEntry),
-		grants:     make(map[string]error),
+		grants:     make(map[string]grantEntry),
 	}
+}
+
+func (c *turnAuthCache) clock() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
+}
+
+func (c *turnAuthCache) cacheTTL() time.Duration {
+	if c.ttl > 0 {
+		return c.ttl
+	}
+	return defaultTurnAuthCacheTTL
+}
+
+func (c *turnAuthCache) expired(at time.Time) bool {
+	return at.IsZero() || c.clock().Sub(at) >= c.cacheTTL()
+}
+
+func httpCacheKey(botKey, method, path string) string {
+	return botKey + "\x00" + method + "\x00" + path
 }
 
 func withTurnAuthCache(ctx context.Context, c *turnAuthCache, forceFresh bool) context.Context {
 	if c == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, turnAuthCacheKey{}, turnAuthCacheCtx{cache: c, forceFresh: forceFresh})
+	return im.WithRelayAuthCacheContext(ctx, turnAuthCacheCtx{cache: c, forceFresh: forceFresh})
+}
+
+func withFreshTargetOnly(ctx context.Context, c *turnAuthCache) context.Context {
+	if c == nil {
+		return ctx
+	}
+	return im.WithRelayAuthCacheContext(ctx, turnAuthCacheCtx{cache: c, freshTargetOnly: true})
+}
+
+func withoutForceFresh(ctx context.Context) context.Context {
+	cache, _ := turnAuthCacheFromContext(ctx)
+	if cache == nil {
+		return ctx
+	}
+	return withTurnAuthCache(ctx, cache, false)
+}
+
+func withForceFresh(ctx context.Context) context.Context {
+	cache, _ := turnAuthCacheFromContext(ctx)
+	if cache == nil {
+		return ctx
+	}
+	return withTurnAuthCache(ctx, cache, true)
 }
 
 func turnAuthCacheFromContext(ctx context.Context) (*turnAuthCache, bool) {
-	v, ok := ctx.Value(turnAuthCacheKey{}).(turnAuthCacheCtx)
+	v, ok := im.RelayAuthCacheContext(ctx).(turnAuthCacheCtx)
 	if !ok || v.cache == nil {
 		return nil, false
 	}
 	return v.cache, v.forceFresh
+}
+
+func isFreshTargetOnly(ctx context.Context) bool {
+	v, ok := im.RelayAuthCacheContext(ctx).(turnAuthCacheCtx)
+	return ok && v.cache != nil && v.freshTargetOnly
 }
 
 func isForceFresh(ctx context.Context) bool {
@@ -79,24 +152,119 @@ func isForceFresh(ctx context.Context) bool {
 	return fresh
 }
 
-func (c *turnAuthCache) getMembersRaw(path string) ([]byte, bool) {
+func (c *turnAuthCache) getHTTPResponse(botKey, method, path string) (cachedHTTPResponse, bool) {
+	key := httpCacheKey(botKey, method, path)
 	c.mu.RLock()
-	defer c.mu.RUnlock()
-	raw, ok := c.membersRaw[path]
-	return raw, ok
+	entry, ok := c.responses[key]
+	expired := !ok || c.expired(entry.fetchedAt)
+	if !ok || expired {
+		c.mu.RUnlock()
+		if ok && expired {
+			c.mu.Lock()
+			if cur, exists := c.responses[key]; exists && c.expired(cur.fetchedAt) {
+				delete(c.responses, key)
+			}
+			c.mu.Unlock()
+		}
+		return cachedHTTPResponse{}, false
+	}
+	out := cachedHTTPResponse{
+		status:    entry.status,
+		headers:   entry.headers.Clone(),
+		body:      slices.Clone(entry.body),
+		fetchedAt: entry.fetchedAt,
+	}
+	c.mu.RUnlock()
+	return out, true
 }
 
-func (c *turnAuthCache) setMembersRaw(path string, raw []byte) {
+func (c *turnAuthCache) setHTTPResponse(botKey, method, path string, status int, headers http.Header, body []byte) {
+	key := httpCacheKey(botKey, method, path)
+	entry := cachedHTTPResponse{
+		status:    status,
+		headers:   headers.Clone(),
+		body:      slices.Clone(body),
+		fetchedAt: c.clock(),
+	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.membersRaw[path] = slices.Clone(raw)
+	c.responses[key] = entry
+	c.mu.Unlock()
+}
+
+func (c *turnAuthCache) evictHTTPResponse(botKey, method, path string) {
+	key := httpCacheKey(botKey, method, path)
+	c.mu.Lock()
+	delete(c.responses, key)
+	c.mu.Unlock()
+}
+
+func (c *turnAuthCache) evictGroup(botKey, groupID string) {
+	if groupID == "" {
+		return
+	}
+	prefix := httpCacheKey(botKey, http.MethodGet, "/v1/bot/groups/"+groupID)
+	c.mu.Lock()
+	for k := range c.responses {
+		if k == prefix || strings.HasPrefix(k, prefix+"/") {
+			delete(c.responses, k)
+		}
+	}
+	needle := "\x00" + groupID + "\x00"
+	for k := range c.preflights {
+		if strings.Contains(k, needle) {
+			delete(c.preflights, k)
+		}
+	}
+	for k := range c.grants {
+		if strings.Contains(k, needle) {
+			delete(c.grants, k)
+		}
+	}
+	c.mu.Unlock()
+}
+
+func (c *turnAuthCache) evictPreflightAndGrants(preflightKey string) {
+	prefix := preflightKey + "\x00"
+	c.mu.Lock()
+	delete(c.preflights, preflightKey)
+	for k := range c.grants {
+		if strings.HasPrefix(k, prefix) {
+			delete(c.grants, k)
+		}
+	}
+	c.mu.Unlock()
+}
+
+func (c *turnAuthCache) evictGrant(grantKey string) {
+	c.mu.Lock()
+	delete(c.grants, grantKey)
+	c.mu.Unlock()
+}
+
+func (c *turnAuthCache) invalidate() {
+	c.mu.Lock()
+	clear(c.responses)
+	c.hasInspect, c.inspectAt, c.inspectQ, c.inspectR, c.inspectErr = false, time.Time{}, "", "", nil
+	c.hasRecheck, c.recheckAt, c.recheckErr = false, time.Time{}, nil
+	clear(c.preflights)
+	clear(c.grants)
+	c.mu.Unlock()
 }
 
 func (c *turnAuthCache) getPreflight(key string) (RelayPreflight, bool, error) {
 	c.mu.RLock()
-	defer c.mu.RUnlock()
 	entry, ok := c.preflights[key]
+	expired := !ok || c.expired(entry.fetchedAt)
+	c.mu.RUnlock()
 	if !ok {
+		return RelayPreflight{}, false, nil
+	}
+	if expired {
+		c.mu.Lock()
+		if cur, exists := c.preflights[key]; exists && c.expired(cur.fetchedAt) {
+			delete(c.preflights, key)
+		}
+		c.mu.Unlock()
 		return RelayPreflight{}, false, nil
 	}
 	return entry.roster, true, entry.err
@@ -104,21 +272,33 @@ func (c *turnAuthCache) getPreflight(key string) (RelayPreflight, bool, error) {
 
 func (c *turnAuthCache) setPreflight(key string, roster RelayPreflight, err error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.preflights[key] = preflightEntry{roster: roster, err: err}
+	c.preflights[key] = preflightEntry{roster: roster, err: err, fetchedAt: c.clock()}
+	c.mu.Unlock()
 }
 
 func (c *turnAuthCache) getGrant(key string) (bool, error) {
 	c.mu.RLock()
-	defer c.mu.RUnlock()
-	err, ok := c.grants[key]
-	return ok, err
+	entry, ok := c.grants[key]
+	expired := !ok || c.expired(entry.fetchedAt)
+	c.mu.RUnlock()
+	if !ok {
+		return false, nil
+	}
+	if expired {
+		c.mu.Lock()
+		if cur, exists := c.grants[key]; exists && c.expired(cur.fetchedAt) {
+			delete(c.grants, key)
+		}
+		c.mu.Unlock()
+		return false, nil
+	}
+	return true, entry.err
 }
 
 func (c *turnAuthCache) setGrant(key string, err error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.grants[key] = err
+	c.grants[key] = grantEntry{err: err, fetchedAt: c.clock()}
+	c.mu.Unlock()
 }
 
 // relaySource binds one authenticated inbound receipt. Never use the mutable
@@ -167,25 +347,29 @@ func (s *relaySource) inspect(ctx context.Context) (string, string, error) {
 	if s == nil || ctx.Err() != nil {
 		return "", "", oi.ErrRelayDenied
 	}
+	cache := s.authCache
 	fresh := isForceFresh(ctx)
-	if s.authCache != nil && !fresh {
-		s.authCache.mu.RLock()
-		if s.authCache.hasInspect {
-			q, r, err := s.authCache.inspectQ, s.authCache.inspectR, s.authCache.inspectErr
-			s.authCache.mu.RUnlock()
+	if cache != nil && !fresh {
+		cache.mu.RLock()
+		if cache.hasInspect && !cache.expired(cache.inspectAt) {
+			q, r, err := cache.inspectQ, cache.inspectR, cache.inspectErr
+			cache.mu.RUnlock()
 			return q, r, err
 		}
-		s.authCache.mu.RUnlock()
+		cache.mu.RUnlock()
 
 		type inspectResult struct {
 			q, r string
 		}
-		res, err, _ := s.authCache.sf.Do("inspect", func() (any, error) {
-			q, r, e := s.inspectLive(withTurnAuthCache(ctx, s.authCache, false))
-			s.authCache.mu.Lock()
-			s.authCache.hasInspect = true
-			s.authCache.inspectQ, s.authCache.inspectR, s.authCache.inspectErr = q, r, e
-			s.authCache.mu.Unlock()
+		res, err, _ := cache.sf.Do("inspect", func() (any, error) {
+			q, r, e := s.inspectLive(withTurnAuthCache(ctx, cache, false))
+			if ctx.Err() == nil {
+				cache.mu.Lock()
+				cache.hasInspect = true
+				cache.inspectAt = cache.clock()
+				cache.inspectQ, cache.inspectR, cache.inspectErr = q, r, e
+				cache.mu.Unlock()
+			}
 			return inspectResult{q: q, r: r}, e
 		})
 		if err != nil {
@@ -194,15 +378,20 @@ func (s *relaySource) inspect(ctx context.Context) (string, string, error) {
 		ir := res.(inspectResult)
 		return ir.q, ir.r, nil
 	}
-	if s.authCache != nil {
-		ctx = withTurnAuthCache(ctx, s.authCache, true)
+	if cache != nil {
+		ctx = withTurnAuthCache(ctx, cache, true)
 	}
 	q, r, err := s.inspectLive(ctx)
-	if s.authCache != nil && err == nil {
-		s.authCache.mu.Lock()
-		s.authCache.hasInspect = true
-		s.authCache.inspectQ, s.authCache.inspectR, s.authCache.inspectErr = q, r, nil
-		s.authCache.mu.Unlock()
+	if cache != nil {
+		if err == nil {
+			cache.mu.Lock()
+			cache.hasInspect = true
+			cache.inspectAt = cache.clock()
+			cache.inspectQ, cache.inspectR, cache.inspectErr = q, r, nil
+			cache.mu.Unlock()
+		} else if fresh {
+			cache.invalidate()
+		}
 	}
 	return q, r, err
 }
@@ -263,16 +452,18 @@ func (s *relaySource) inspectLive(ctx context.Context) (string, string, error) {
 	}
 	// The native execution policy may also admit trusted bots. Relay only
 	// accepts a single unambiguous human row, never a Bot administrator.
-	// Reuse the turn-scoped members GET response fetched by AuthorizeExecution
-	// unless forceFresh is set.
+	// Reuse the member GET response just fetched by AuthorizeExecution in this
+	// same operation (even when forceFresh=true) instead of refetching it.
 	var members []struct {
 		UID   string `json:"uid"`
 		Robot *int   `json:"robot"`
 		Role  *int   `json:"role"`
 	}
 	membersCtx := ctx
-	if s.authCache != nil && !isForceFresh(ctx) {
-		membersCtx = withTurnAuthCache(ctx, s.authCache, false)
+	if cache := s.authCache; cache != nil {
+		membersCtx = withTurnAuthCache(ctx, cache, false)
+	} else if cache, _ := turnAuthCacheFromContext(ctx); cache != nil {
+		membersCtx = withTurnAuthCache(ctx, cache, false)
 	}
 	if a.api.request(membersCtx, http.MethodGet, "/v1/bot/groups/"+group+"/members", nil, &members) != nil {
 		return "", "", oi.ErrRelayDenied

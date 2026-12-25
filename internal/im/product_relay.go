@@ -12,6 +12,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/models/chat"
+	oi "github.com/Tencent/WeKnora/internal/octointegration"
 
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -76,6 +77,28 @@ type ProductRelay interface {
 	RunProductRelay(context.Context, ProductRelayInput) (handled bool, err error)
 }
 
+type relayAuthCacheCarrierKey struct{}
+
+// WithRelayAuthCacheContext carries an opaque, adapter-owned turn-scoped auth
+// cache token across internal/im's principal-bound recheck context boundary.
+// Security isolation is preserved because derived recheck contexts still take
+// principal, tenant, session, and cancellation from the captured turn context.
+func WithRelayAuthCacheContext(ctx context.Context, v any) context.Context {
+	if ctx == nil || v == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, relayAuthCacheCarrierKey{}, v)
+}
+
+// RelayAuthCacheContext returns the opaque turn-scoped auth cache carrier
+// attached by WithRelayAuthCacheContext, if any.
+func RelayAuthCacheContext(ctx context.Context) any {
+	if ctx == nil {
+		return nil
+	}
+	return ctx.Value(relayAuthCacheCarrierKey{})
+}
+
 // productConsultationUnavailableReason returns a sanitized allowlisted reason
 // code explaining why req.productCapabilities is empty for this turn.
 func productConsultationUnavailableReason(req *qaRequest) (code, hint string) {
@@ -95,11 +118,46 @@ func productConsultationUnavailableReason(req *qaRequest) (code, hint string) {
 	if req.teamFollowup != nil {
 		return tools.ReasonTeamFollowupUnsupported, "团队追问轮次暂不支持发起新的外部产品转询。"
 	}
+	hasDB := b.service != nil && b.service.db != nil
+	var store *oi.Store
+	checkCtx := context.Background()
+	if hasDB {
+		store = oi.NewStore(b.service.db)
+		var ch IMChannel
+		if err := b.service.db.WithContext(checkCtx).
+			Where("id = ? AND tenant_id = ? AND platform = ? AND enabled = ?", b.channelID, b.tenantID, string(platformOcto), true).
+			Take(&ch).Error; err == nil {
+			if OctoTeamPolicyFor(&ch).Mode == types.CollaborationModeOff {
+				return tools.ReasonChannelDisabled, "当前 IM 渠道已关闭协作，请在渠道设置中开启协作模式。"
+			}
+		}
+	}
 	if req.agent != nil && req.agent.Config.Collaboration != nil && req.agent.Config.Collaboration.Mode == types.CollaborationModeOff {
-		return tools.ReasonPolicyDisabled, "当前智能体已关闭协同与外部转询策略。"
+		if store != nil {
+			if !store.ExternalChoiceAllowed(checkCtx, b.tenantID, b.agentID, req.agent.Config.Collaboration) {
+				return tools.ReasonExternalChoiceDisabled, "当前智能体已关闭协同，且尚未独立开启外部咨询授权。"
+			}
+		} else {
+			return tools.ReasonPolicyDisabled, "当前智能体已关闭协同与外部转询策略。"
+		}
 	}
 	if req.scope == nil || len(req.scope.KnowledgeBaseIDs) == 0 {
 		return tools.ReasonNoAuthorizedTargets, "当前范围没有已授权的外部产品助手。"
+	}
+	if store != nil {
+		if _, strategy, err := store.ExpertRestrictions(checkCtx, b.tenantID, b.agentID, b.scopeID); err == nil && strategy == "local_only" {
+			return tools.ReasonLocalOnly, "当前范围或智能体策略限定为仅本地回答（local_only）。"
+		}
+		if avail, err := store.RelayTargetAvailability(checkCtx, b.tenantID, b.agentID, b.scopeID); err == nil {
+			switch {
+			case avail.EnabledCount == 0:
+				return tools.ReasonNoAuthorizedTargets, "当前工作区尚未启用任何外部产品助手。"
+			case avail.MatchingCount == 0:
+				return tools.ReasonNoAuthorizedTargets, "当前范围没有已授权的外部产品助手。"
+			case avail.CoolingCount >= avail.MatchingCount:
+				return tools.ReasonTargetCooldown, "当前范围已授权的外部产品助手暂时处于故障冷却中，请稍后再试。"
+			}
+		}
 	}
 	return tools.ReasonNoAuthorizedTargets, "当前未发现可用于本轮转询的外部产品助手。"
 }
@@ -291,6 +349,9 @@ func (t *productRelayTurn) recheck(caller context.Context) error {
 	// original captured session is allowed to authorize this capability.
 	check, cancel := context.WithTimeout(t.ctx, 20*time.Second)
 	defer cancel()
+	if carrier := RelayAuthCacheContext(caller); carrier != nil {
+		check = WithRelayAuthCacheContext(check, carrier)
+	}
 	stop := context.AfterFunc(caller, cancel)
 	defer stop()
 	if verify, ok := t.ctx.Value(resumingTeamKey{}).(func(context.Context) error); ok && verify(check) != nil {

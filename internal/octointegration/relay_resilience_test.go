@@ -139,3 +139,55 @@ func TestRelayDisabledAndCorruptTargetIsolation(t *testing.T) {
 	require.NotContains(t, got, disabled.ID)
 	require.NotContains(t, got, corrupt.ID)
 }
+
+func TestRelayExpertBindingsPartialRestrictionIsolation(t *testing.T) {
+	relay, _, alpha, _ := setupRelay(t)
+	ctx := t.Context()
+	require.NoError(t, relay.SetEnabled(ctx, 1, alpha.ID, 1, true))
+	alpha.Revision = 2
+	alpha.Enabled = true
+	alphaRule, err := json.Marshal(RelayRule{
+		Name: "alpha-bot", Aliases: []string{"alpha"}, ScopeIDs: []string{"scope-1"},
+		Roles: []string{"member"}, Strategy: "product_first", Responsibility: "alpha support",
+	})
+	require.NoError(t, err)
+	require.NoError(t, relay.db.Model(&RelayTarget{}).Where("tenant_id = ? AND id = ?", alpha.TenantID, alpha.ID).
+		UpdateColumn("rule_json", string(alphaRule)).Error)
+
+	// Add enabled beta-bot restricted to scope-2 (not scope-1).
+	beta := RelayTarget{
+		TenantID: alpha.TenantID, ID: "beta-restricted-1",
+		AccountID: alpha.AccountID, GroupID: "beta-group", BotUID: "beta_bot",
+		ConnectionRevision: alpha.ConnectionRevision, Enabled: true, Revision: 1,
+	}
+	require.NoError(t, relay.db.Create(&beta).Error)
+	betaRule, err := json.Marshal(RelayRule{
+		Name: "beta-bot", Aliases: []string{"beta"}, ScopeIDs: []string{"scope-2"},
+		Roles: []string{"member"}, Strategy: "product_first", Responsibility: "beta support",
+	})
+	require.NoError(t, err)
+	require.NoError(t, relay.db.Model(&RelayTarget{}).Where("tenant_id = ? AND id = ?", beta.TenantID, beta.ID).
+		UpdateColumn("rule_json", string(betaRule)).Error)
+
+	store := NewStore(relay.db)
+
+	// When both alpha-bot (allowed) and beta-bot (restricted) are mentioned,
+	// isolate beta-bot and keep alpha-bot available.
+	allowed, blocked, err := store.ExpertBindingsWithBlocked(ctx, alpha.TenantID, "scope-1", "member", func(string) bool { return true }, "对比 alpha-bot 和 beta-bot")
+	require.NoError(t, err)
+	require.Contains(t, allowed, alpha.ID)
+	require.NotContains(t, allowed, beta.ID)
+	require.Equal(t, []string{beta.ID}, blocked)
+
+	// When ALL targets are restricted (none authorized remains), fail closed.
+	allowed, blocked, err = store.ExpertBindingsWithBlocked(ctx, alpha.TenantID, "scope-1", "member", func(id string) bool { return id != alpha.ID }, "对比 alpha-bot 和 beta-bot")
+	require.ErrorIs(t, err, ErrRelayDenied)
+	require.Empty(t, allowed)
+	require.ElementsMatch(t, []string{alpha.ID, beta.ID}, blocked)
+
+	// When auth/parameter resolution itself fails (nil permit / invalid role), fail closed.
+	_, _, err = store.ExpertBindingsWithBlocked(ctx, alpha.TenantID, "scope-1", "member", nil, "alpha-bot")
+	require.ErrorIs(t, err, ErrRelayDenied)
+	_, _, err = store.ExpertBindingsWithBlocked(ctx, alpha.TenantID, "scope-1", "invalid-role", func(string) bool { return true }, "alpha-bot")
+	require.ErrorIs(t, err, ErrRelayDenied)
+}

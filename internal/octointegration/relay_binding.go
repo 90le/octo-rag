@@ -3,6 +3,7 @@ package octointegration
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,22 +16,34 @@ import (
 // RelayBindings resolves eligible registrations by exact source and human
 // role. This is a candidate list, never a substitute for live membership.
 func (s *Store) RelayBindings(ctx context.Context, tenant uint64, scope, role string) (map[string]RelayTarget, error) {
-	return s.expertBindings(ctx, tenant, scope, role, nil, "")
+	allowed, _, err := s.expertBindingsDetailed(ctx, tenant, scope, role, nil, "")
+	return allowed, err
 }
 
-// ExpertBindings never routes a mixed question naming a restricted peer to
-// the remaining expert. No blocked identity or rule is exposed to the caller.
+// ExpertBindings isolates restricted enabled targets mentioned in the question
+// while preserving authorized peers. It still fails closed when auth resolution
+// fails or when no authorized target remains after isolating restricted peers.
 func (s *Store) ExpertBindings(ctx context.Context, tenant uint64, scope, role string, permit func(string) bool, question string) (map[string]RelayTarget, error) {
-	if permit == nil || question == "" {
-		return nil, ErrRelayDenied
-	}
-	return s.expertBindings(ctx, tenant, scope, role, permit, question)
+	allowed, _, err := s.ExpertBindingsWithBlocked(ctx, tenant, scope, role, permit, question)
+	return allowed, err
 }
 
-func (s *Store) expertBindings(ctx context.Context, tenant uint64, scope, role string, permit func(string) bool, question string) (map[string]RelayTarget, error) {
+// ExpertBindingsWithBlocked returns authorized targets alongside IDs of any
+// enabled targets mentioned in question that were isolated by scope, role, or
+// expert policy restrictions. Callers must never expose blocked IDs or names
+// directly in employee-facing prompts.
+func (s *Store) ExpertBindingsWithBlocked(ctx context.Context, tenant uint64, scope, role string, permit func(string) bool, question string) (map[string]RelayTarget, []string, error) {
+	if permit == nil || question == "" {
+		return nil, nil, ErrRelayDenied
+	}
+	return s.expertBindingsDetailed(ctx, tenant, scope, role, permit, question)
+}
+
+func (s *Store) expertBindingsDetailed(ctx context.Context, tenant uint64, scope, role string, permit func(string) bool, question string) (map[string]RelayTarget, []string, error) {
 	out := map[string]RelayTarget{}
+	var blocked []string
 	if !relayRole(role) || !validID(scope) || tenant == 0 {
-		return nil, ErrRelayDenied
+		return nil, nil, ErrRelayDenied
 	}
 	var targets []struct {
 		RelayTarget
@@ -39,7 +52,7 @@ func (s *Store) expertBindings(ctx context.Context, tenant uint64, scope, role s
 	db := s.db.WithContext(ctx)
 	query := db.Model(&RelayTarget{}).Select("*").Where("tenant_id = ? AND enabled = ?", tenant, true)
 	if err := query.Find(&targets).Error; err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, t := range targets {
 		// Disabled targets must never block active targets via mention(question)
@@ -54,14 +67,111 @@ func (s *Store) expertBindings(ctx context.Context, tenant uint64, scope, role s
 		}
 		if relayBindingReason(t.RelayTarget, &rule, scope, role, permit) != "" {
 			if question != "" && discoveryCapability(&rule).mention(question) != "" {
-				logger.Warnf(ctx, "[Relay] request blocked by restricted enabled target %s", t.ID)
-				return nil, ErrRelayDenied
+				logger.Warnf(ctx, "[Relay] isolated restricted enabled target %s", t.ID)
+				blocked = append(blocked, t.ID)
 			}
 			continue
 		}
 		out[t.ID] = t.RelayTarget
 	}
-	return out, nil
+	if len(out) == 0 && len(blocked) > 0 {
+		return nil, blocked, ErrRelayDenied
+	}
+	return out, blocked, nil
+}
+
+// RelayTargetAvailability summarizes non-sensitive counts for scope-level
+// unavailability diagnostics without exposing target names or identities.
+type RelayTargetAvailability struct {
+	EnabledCount  int
+	MatchingCount int
+	CoolingCount  int
+}
+
+// RelayTargetAvailability counts enabled targets for tenant, how many match
+// scope and agent expert restrictions (across any human role), and how many of
+// those matches currently have an active health cooldown record.
+func (s *Store) RelayTargetAvailability(ctx context.Context, tenant uint64, agentID, scopeID string) (RelayTargetAvailability, error) {
+	var avail RelayTargetAvailability
+	if tenant == 0 || !validID(agentID) || !validID(scopeID) {
+		return avail, ErrRelayDenied
+	}
+	permit, strategy, err := s.ExpertRestrictions(ctx, tenant, agentID, scopeID)
+	if err != nil {
+		return avail, err
+	}
+	var targets []struct {
+		RelayTarget
+		RuleJSON *string
+	}
+	db := s.db.WithContext(ctx)
+	if err := db.Model(&RelayTarget{}).Select("*").Where("tenant_id = ? AND enabled = ?", tenant, true).Find(&targets).Error; err != nil {
+		return avail, err
+	}
+	avail.EnabledCount = len(targets)
+	if strategy == "local_only" || len(targets) == 0 {
+		return avail, nil
+	}
+	var matched []RelayTarget
+	for _, t := range targets {
+		if !t.Enabled || t.RuleJSON == nil {
+			continue
+		}
+		var rule RelayRule
+		if json.Unmarshal([]byte(*t.RuleJSON), &rule) != nil || !rule.valid() || rule.Strategy == "local_only" {
+			continue
+		}
+		if permit != nil && !permit(t.ID) {
+			continue
+		}
+		if len(rule.ScopeIDs) > 0 && !containsExact(rule.ScopeIDs, scopeID) {
+			continue
+		}
+		matched = append(matched, t.RelayTarget)
+	}
+	avail.MatchingCount = len(matched)
+	if len(matched) == 0 {
+		return avail, nil
+	}
+	now := time.Now().UnixNano()
+	ids := make([]string, len(matched))
+	revs := make(map[string]int64, len(matched))
+	for i, t := range matched {
+		ids[i] = t.ID
+		revs[t.ID] = t.Revision
+	}
+	var healthRows []struct {
+		TargetID string
+		Revision int64
+		Child    string
+		Seq      uint32
+	}
+	if err := db.Table("octo_relay_claims").
+		Select("target_id, revision, child, seq").
+		Where("tenant_id = ? AND kind = 'health' AND target_id IN ? AND seq >= 3", tenant, ids).
+		Find(&healthRows).Error; err == nil {
+		cooled := make(map[string]bool, len(healthRows))
+		for _, row := range healthRows {
+			if revs[row.TargetID] != row.Revision || cooled[row.TargetID] {
+				continue
+			}
+			until, parseErr := strconv.ParseInt(row.Child, 10, 64)
+			if parseErr == nil && now < until {
+				cooled[row.TargetID] = true
+			}
+		}
+		avail.CoolingCount = len(cooled)
+	}
+	return avail, nil
+}
+
+func containsExact(items []string, want string) bool {
+	for _, item := range items {
+		if item == want {
+			return true
+		}
+	}
+	return false
 }
 
 func (d RelayDecision) allowsProductPart() bool {

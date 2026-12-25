@@ -233,7 +233,7 @@ func (f *relayChannel) collectAdditional(ctx context.Context, plan relayClaim) e
 	}
 	defer cancel()
 	check := func() error {
-		if f.in.Recheck(ctx) != nil {
+		if f.recheck(ctx) != nil {
 			return oi.ErrRelayDenied
 		}
 		for _, t := range targets {

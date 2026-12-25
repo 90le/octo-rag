@@ -8,6 +8,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -43,6 +44,85 @@ type RelayNative struct {
 	// authenticated employee session. A gap never permits unquoted replies.
 	previousChild string
 	previousEnd   uint32
+	settled       *settledSyncCache
+}
+
+type settledSyncKey struct {
+	targetID string
+	revision int64
+	groupID  string
+	botUID   string
+	child    string
+	question string
+	through  uint32
+}
+
+type settledSyncEntry struct {
+	page oi.RelayReplyPage
+	at   time.Time
+	uses int
+}
+
+type settledSyncCache struct {
+	mu      sync.Mutex
+	entries map[settledSyncKey]settledSyncEntry
+}
+
+func newSettledSyncCache() *settledSyncCache {
+	return &settledSyncCache{entries: make(map[settledSyncKey]settledSyncEntry)}
+}
+
+const (
+	settledSyncTTL     = 5 * time.Second
+	settledSyncMaxUses = 2
+)
+
+func (c *settledSyncCache) put(t oi.RelayTarget, child, question string, through uint32, page oi.RelayReplyPage) {
+	if c == nil || through == 0 || !page.Complete {
+		return
+	}
+	key := settledSyncKey{t.ID, t.Revision, t.GroupID, t.BotUID, child, question, through}
+	stored := oi.RelayReplyPage{Messages: slices.Clone(page.Messages), Complete: true}
+	c.mu.Lock()
+	c.entries[key] = settledSyncEntry{page: stored, at: time.Now(), uses: settledSyncMaxUses}
+	c.mu.Unlock()
+}
+
+func (c *settledSyncCache) take(t oi.RelayTarget, child, question string, through uint32) (oi.RelayReplyPage, bool) {
+	if c == nil || through == 0 {
+		return oi.RelayReplyPage{}, false
+	}
+	key := settledSyncKey{t.ID, t.Revision, t.GroupID, t.BotUID, child, question, through}
+	c.mu.Lock()
+	entry, ok := c.entries[key]
+	if ok {
+		entry.uses--
+		if entry.uses <= 0 || time.Since(entry.at) > settledSyncTTL {
+			delete(c.entries, key)
+		} else {
+			c.entries[key] = entry
+		}
+	}
+	c.mu.Unlock()
+	if !ok || time.Since(entry.at) > settledSyncTTL {
+		return oi.RelayReplyPage{}, false
+	}
+	return oi.RelayReplyPage{Messages: slices.Clone(entry.page.Messages), Complete: entry.page.Complete}, true
+}
+
+func (n *RelayNative) settledCache() *settledSyncCache {
+	return n.settled
+}
+
+func trimRelayPageThrough(page oi.RelayReplyPage, through uint32) oi.RelayReplyPage {
+	out := make([]oi.RelayReply, 0, len(page.Messages))
+	for _, m := range page.Messages {
+		out = append(out, m)
+		if m.Seq == through {
+			break
+		}
+	}
+	return oi.RelayReplyPage{Messages: out, Complete: page.Complete}
 }
 
 const (
@@ -96,7 +176,7 @@ func (n *RelayNative) ResolveRelayThread(ctx context.Context, t oi.RelayTarget, 
 	if key == "" {
 		return empty, oi.ErrRelayDenied
 	}
-	if err := n.verify(ctx, t); err != nil {
+	if err := n.verify(withoutForceFresh(ctx), t); err != nil {
 		return empty, err
 	}
 	if currentID == "" {
@@ -108,7 +188,7 @@ func (n *RelayNative) ResolveRelayThread(ctx context.Context, t oi.RelayTarget, 
 			if id != "" || seq != 0 {
 				return empty, oi.ErrRelayDenied
 			}
-			if err := n.verify(ctx, t); err != nil {
+			if err := n.verify(withForceFresh(ctx), t); err != nil {
 				return empty, err
 			}
 			info, err := n.Adapter.CreateRelayThread(ctx, t.GroupID, key)
@@ -156,7 +236,7 @@ func (n *RelayNative) AskRelayProduct(ctx context.Context, t oi.RelayTarget, chi
 		utf8.RuneCountInString(text) > 2000 {
 		return "", relayPreSendError(ctx, oi.ErrRelayDenied)
 	}
-	if err := n.verifyChild(ctx, t, child); err != nil {
+	if err := n.verifyChild(withoutForceFresh(ctx), t, child); err != nil {
 		return "", relayPreSendError(ctx, err)
 	}
 	id, seq, fresh, err := n.Claims.Claim(ctx, t, "question", key, child)
@@ -172,7 +252,7 @@ func (n *RelayNative) AskRelayProduct(ctx context.Context, t oi.RelayTarget, chi
 	if id != "" || seq != 0 {
 		return "", relayPreSendError(ctx, oi.ErrRelayDenied)
 	}
-	if err := n.verify(ctx, t); err != nil {
+	if err := n.verify(withForceFresh(ctx), t); err != nil {
 		return "", relayPreSendError(ctx, err)
 	}
 	if n.QuestionCheck != nil {
@@ -356,6 +436,14 @@ func (n *RelayNative) SyncReplies(ctx context.Context, t oi.RelayTarget, child, 
 		return page, err
 	}
 	if !settleBody(page.Messages, after) {
+		// Record an explicit terminal span read from start so the immediate
+		// ReplayReplies call in PollReplies avoids re-reading the same messages.
+		for _, m := range page.Messages {
+			if m.Seq > after && m.Final {
+				n.settledCache().put(t, child, question, m.Seq, trimRelayPageThrough(page, m.Seq))
+				break
+			}
+		}
 		// An in-place card update may keep its original sequence. Do not
 		// advance a dedicated reader past an unresolved progress event.
 		if !slices.ContainsFunc(page.Messages, func(m oi.RelayReply) bool { return m.Final }) &&
@@ -369,8 +457,15 @@ func (n *RelayNative) SyncReplies(ctx context.Context, t oi.RelayTarget, child, 
 		return oi.RelayReplyPage{}, ctx.Err()
 	case <-time.After(2 * time.Second):
 	}
-	if err := n.verifyChild(ctx, t, child); err != nil {
+	if err := n.verify(withoutForceFresh(ctx), t); err != nil {
 		return oi.RelayReplyPage{}, err
+	}
+	info, err := n.Adapter.InspectRelayThread(withForceFresh(ctx), t.GroupID, child)
+	if err != nil {
+		return oi.RelayReplyPage{}, err
+	}
+	if !info.Writable || info.Archived {
+		return oi.RelayReplyPage{}, oi.ErrRelayTopicClosed
 	}
 	again, err := n.readReplies(ctx, t, child, question, start, start, 0)
 	if err != nil {
@@ -380,7 +475,12 @@ func (n *RelayNative) SyncReplies(ctx context.Context, t oi.RelayTarget, child, 
 		// Preserve the cursor until the complete set has settled.
 		return oi.RelayReplyPage{Complete: true}, nil
 	}
-	page.Messages[relayBodyEnd(page.Messages)].Final = true
+	end := relayBodyEnd(page.Messages)
+	page.Messages[end].Final = true
+	// Two identical full reads separated by the settle period already prove
+	// the complete span from start through end; cache single-use for ReplayReplies.
+	through := page.Messages[end].Seq
+	n.settledCache().put(t, child, question, through, trimRelayPageThrough(page, through))
 	return page, nil
 }
 
@@ -409,6 +509,18 @@ func relayBodyEnd(messages []oi.RelayReply) int {
 // ReplayReplies rebuilds the complete authenticated span through the exact
 // terminal event, even when it spans multiple native pages.
 func (n *RelayNative) ReplayReplies(ctx context.Context, t oi.RelayTarget, child, question string, through uint32) (oi.RelayReplyPage, error) {
+	if n.dedicated && n.settledCache() != nil && wire.DecimalID(question) {
+		if settled, ok := n.settledCache().take(t, child, question, through); ok {
+			seq, err := n.Claims.QuestionSeq(ctx, t, child, question)
+			if err != nil || seq == 0 || through <= seq || through-seq > relayMaxSpan {
+				return oi.RelayReplyPage{}, oi.ErrRelayDenied
+			}
+			if err := n.verify(withoutForceFresh(ctx), t); err != nil {
+				return oi.RelayReplyPage{}, err
+			}
+			return settled, nil
+		}
+	}
 	start, err := n.startSeq(ctx, t, child, question)
 	if err != nil {
 		return oi.RelayReplyPage{}, err

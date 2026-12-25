@@ -1,6 +1,7 @@
 package octo
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -26,6 +27,7 @@ var (
 	// A missing receipt is never permission to retry a create or send.
 	ErrRelayWriteUnknown = errors.New("unconfirmed Octo relay write receipt")
 	errRelayProtocol     = errors.New("invalid Octo relay channel or response")
+	errRelaySequenceGap  = errors.New("incomplete Octo relay message sequence gap")
 	errRelayQueryFailed  = errors.New("failed Octo query")
 	errRelayDeleted      = errors.New("deleted Octo relay thread")
 	relayGroup           = regexp.MustCompile(`^[0-9a-fA-F]{32}$`)
@@ -134,7 +136,7 @@ func (a *Adapter) reconcileCreatedThread(ctx context.Context, group, title strin
 	if ctx.Err() != nil || title == "" {
 		return RelayThreadInfo{}, false
 	}
-	var threads []struct {
+	type threadItem struct {
 		Group   string `json:"group_no"`
 		Child   string `json:"short_id"`
 		Name    string `json:"name"`
@@ -143,23 +145,70 @@ func (a *Adapter) reconcileCreatedThread(ctx context.Context, group, title strin
 		Creator string `json:"creator_uid"`
 		Status  int    `json:"status"`
 	}
-	if err := a.api.request(ctx, http.MethodGet, "/v1/bot/groups/"+group+"/threads", nil, &threads); err != nil {
-		return RelayThreadInfo{}, false
-	}
+	const (
+		pageSize = 100
+		maxPages = 10
+	)
+	seen := make(map[string]bool)
+	total := -1
 	var match *RelayThreadInfo
-	for _, t := range threads {
-		if t.Group != group || !relayChild(t.Child) || t.Kind != 5 || t.Channel != group+"____"+t.Child ||
-			t.Creator != a.uid || t.Name != title || t.Status != 1 {
-			continue
+	inspect := func(threads []threadItem) bool {
+		for _, t := range threads {
+			if t.Child != "" {
+				if seen[t.Child] {
+					return false
+				}
+				seen[t.Child] = true
+			}
+			if t.Group != group || !relayChild(t.Child) || t.Kind != 5 || t.Channel != group+"____"+t.Child ||
+				t.Creator != a.uid || t.Name != title || t.Status != 1 {
+				continue
+			}
+			if match != nil {
+				// Ambiguous duplicate titles: fail closed.
+				return false
+			}
+			info := RelayThreadInfo{GroupID: group, SubareaID: t.Child, Writable: true}
+			match = &info
 		}
-		if match != nil {
-			// Ambiguous duplicate titles: fail closed.
+		return true
+	}
+	for pageIndex := 1; pageIndex <= maxPages; pageIndex++ {
+		var raw json.RawMessage
+		path := fmt.Sprintf("/v1/bot/groups/%s/threads?page_index=%d&page_size=%d", group, pageIndex, pageSize)
+		if err := a.api.request(ctx, http.MethodGet, path, nil, &raw); err != nil {
 			return RelayThreadInfo{}, false
 		}
-		info := RelayThreadInfo{GroupID: group, SubareaID: t.Child, Writable: true}
-		match = &info
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 {
+			return RelayThreadInfo{}, false
+		}
+		if trimmed[0] == '[' {
+			var list []threadItem
+			if json.Unmarshal(trimmed, &list) != nil || !inspect(list) {
+				return RelayThreadInfo{}, false
+			}
+			break
+		}
+		var page struct {
+			Count *int         `json:"count"`
+			List  []threadItem `json:"list"`
+		}
+		if json.Unmarshal(trimmed, &page) != nil || page.Count == nil || *page.Count < 0 || page.List == nil {
+			return RelayThreadInfo{}, false
+		}
+		if total >= 0 && total != *page.Count {
+			return RelayThreadInfo{}, false
+		}
+		total = *page.Count
+		if len(page.List) == 0 || !inspect(page.List) {
+			return RelayThreadInfo{}, false
+		}
+		if len(seen) >= total || len(page.List) < pageSize {
+			break
+		}
 	}
-	if match == nil {
+	if match == nil || (total >= 0 && len(seen) < total) {
 		return RelayThreadInfo{}, false
 	}
 	return *match, true
@@ -251,8 +300,10 @@ func (a *Adapter) sendRelayQuestionFrom(ctx context.Context, group, child, botUI
 
 const relayPageSize = 25
 
+var relayGapRetryBackoffs = []time.Duration{100 * time.Millisecond, 250 * time.Millisecond}
+
 // ReadRelayPage reads forward from an exclusive cursor. Never ask for start=0
-// (the latest page), skip a gap or advance past an unverifiable event.
+// (the latest page), skip a persistent gap or advance past an unverifiable event.
 func (a *Adapter) ReadRelayPage(ctx context.Context, group, child string, after uint32) ([]RelayMessage, error) {
 	if !relayGroup.MatchString(group) || !relayChild(child) || after == math.MaxUint32 || a.api == nil || a.uid == "" {
 		return nil, errRelayProtocol
@@ -260,45 +311,65 @@ func (a *Adapter) ReadRelayPage(ctx context.Context, group, child string, after 
 	const limit = relayPageSize
 	channel := group + "____" + child
 	req := map[string]any{"channel_id": channel, "channel_type": 5, "start_message_seq": after + 1, "end_message_seq": 0, "limit": limit, "pull_mode": 1}
-	var page struct {
-		Messages []syncedGroupMessage `json:"messages"`
-	}
-	if err := a.api.post(ctx, "/v1/bot/messages/sync", req, &page); err != nil {
-		return nil, err
-	}
-	if page.Messages == nil || len(page.Messages) > limit {
-		return nil, errRelayProtocol
-	}
-	slices.SortFunc(page.Messages, func(a, b syncedGroupMessage) int { return cmp.Compare(a.Sequence, b.Sequence) })
-	out := make([]RelayMessage, 0, len(page.Messages))
-	seen := make(map[string]RelayMessage, len(page.Messages))
-	for _, entry := range page.Messages {
-		if entry.Channel != channel || entry.Kind != 5 || entry.Sequence == 0 || entry.Sequence <= after {
-			return nil, errRelayProtocol
-		}
-		if entry.Sequence > after+1 {
-			// Tolerate non-fatal server sequence gaps (e.g., deleted/internal events)
-			// while still requiring strictly monotonic ordering and valid payloads.
-			logger.Warnf(ctx, "[Relay] tolerating non-fatal sequence gap %d -> %d in thread", after, entry.Sequence)
-		}
-		msg, err := decodeRelayMessage(entry)
-		if err != nil {
-			return nil, errRelayProtocol
-		}
-		if prior, ok := seen[msg.ID]; ok {
-			// A progress card may be edited in place. A duplicated ID cannot
-			// change the sender, quote, native recipient or a final answer.
-			if prior.Type != 17 || msg.Type != 17 || prior.Text != "" || prior.SenderID != msg.SenderID ||
-				prior.QuoteID != msg.QuoteID || prior.quoteSender != msg.quoteSender ||
-				prior.MentionUID != msg.MentionUID || prior.ambiguousRecipient || msg.ambiguousRecipient {
-				return nil, errRelayProtocol
+	for attempt := 0; attempt <= len(relayGapRetryBackoffs); attempt++ {
+		if attempt > 0 {
+			timer := time.NewTimer(relayGapRetryBackoffs[attempt-1])
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			case <-timer.C:
 			}
 		}
-		seen[msg.ID] = msg
-		out = append(out, msg)
-		after = entry.Sequence
+		var page struct {
+			Messages []syncedGroupMessage `json:"messages"`
+		}
+		if err := a.api.post(ctx, "/v1/bot/messages/sync", req, &page); err != nil {
+			return nil, err
+		}
+		if page.Messages == nil || len(page.Messages) > limit {
+			return nil, errRelayProtocol
+		}
+		slices.SortFunc(page.Messages, func(a, b syncedGroupMessage) int { return cmp.Compare(a.Sequence, b.Sequence) })
+		out := make([]RelayMessage, 0, len(page.Messages))
+		seen := make(map[string]RelayMessage, len(page.Messages))
+		cursor := after
+		gapped := false
+		for _, entry := range page.Messages {
+			if entry.Channel != channel || entry.Kind != 5 || entry.Sequence == 0 || entry.Sequence <= cursor {
+				return nil, errRelayProtocol
+			}
+			if entry.Sequence > cursor+1 {
+				// Retry briefly to rule out out-of-order arrival. If the gap
+				// persists, fail closed instead of pretending the page is complete.
+				gapped = true
+				if attempt == len(relayGapRetryBackoffs) {
+					logger.Warnf(ctx, "[Relay] persistent sequence gap %d -> %d in thread after %d retries", cursor, entry.Sequence, attempt)
+				}
+				break
+			}
+			msg, err := decodeRelayMessage(entry)
+			if err != nil {
+				return nil, errRelayProtocol
+			}
+			if prior, ok := seen[msg.ID]; ok {
+				// A progress card may be edited in place. A duplicated ID cannot
+				// change the sender, quote, native recipient or a final answer.
+				if prior.Type != 17 || msg.Type != 17 || prior.Text != "" || prior.SenderID != msg.SenderID ||
+					prior.QuoteID != msg.QuoteID || prior.quoteSender != msg.quoteSender ||
+					prior.MentionUID != msg.MentionUID || prior.ambiguousRecipient || msg.ambiguousRecipient {
+					return nil, errRelayProtocol
+				}
+			}
+			seen[msg.ID] = msg
+			out = append(out, msg)
+			cursor = entry.Sequence
+		}
+		if !gapped {
+			return out, nil
+		}
 	}
-	return out, nil
+	return nil, errRelaySequenceGap
 }
 
 func decodeRelayMessage(entry syncedGroupMessage) (RelayMessage, error) {

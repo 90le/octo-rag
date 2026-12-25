@@ -3,8 +3,11 @@ package octo
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math/rand/v2"
 	"net"
@@ -75,6 +78,45 @@ func jitteredDelay(base time.Duration) time.Duration {
 	return base + time.Duration(rand.Int64N(2*spread)-spread)
 }
 
+func (c *apiClient) cacheIdentity() string {
+	if c == nil || c.token == "" {
+		return fmt.Sprintf("anon:%p", c)
+	}
+	sum := sha256.Sum256([]byte(c.token))
+	return hex.EncodeToString(sum[:])
+}
+
+func cacheableRelayGETGroup(method, path string) (groupID string, ok bool) {
+	if method != http.MethodGet || strings.Contains(path, "?") {
+		return "", false
+	}
+	rest, hasPrefix := strings.CutPrefix(path, "/v1/bot/groups/")
+	if !hasPrefix || rest == "" {
+		return "", false
+	}
+	parts := strings.Split(rest, "/")
+	if parts[0] == "" {
+		return "", false
+	}
+	switch len(parts) {
+	case 1:
+		return parts[0], true
+	case 2:
+		if parts[1] == "members" {
+			return parts[0], true
+		}
+	case 3:
+		if parts[1] == "threads" && relayChild(parts[2]) {
+			return parts[0], true
+		}
+	case 4:
+		if parts[1] == "threads" && parts[3] == "members" {
+			return parts[0], true
+		}
+	}
+	return "", false
+}
+
 func (c *apiClient) request(ctx context.Context, method, path string, body any, out any) error {
 	var payload []byte
 	if body != nil {
@@ -84,17 +126,57 @@ func (c *apiClient) request(ctx context.Context, method, path string, body any, 
 		}
 		payload = b
 	}
-	pureRead := isPureReadRequest(method, path)
-	// Reuse turn-scoped GET /groups/{g}/members response within a single turn
-	// unless forceFresh is set (immediately before any external write).
-	cacheableMembers := method == http.MethodGet && strings.Contains(path, "/groups/") && strings.HasSuffix(path, "/members")
-	if cacheableMembers {
-		if cache, fresh := turnAuthCacheFromContext(ctx); cache != nil && !fresh {
-			if raw, ok := cache.getMembersRaw(path); ok {
-				return decodeAPIResponse(http.StatusOK, nil, raw, out)
+	groupID, cacheable := cacheableRelayGETGroup(method, path)
+	if cacheable {
+		if cache, fresh := turnAuthCacheFromContext(ctx); cache != nil {
+			botKey := c.cacheIdentity()
+			if !fresh {
+				if cached, ok := cache.getHTTPResponse(botKey, method, path); ok {
+					return decodeAPIResponse(cached.status, cached.headers, cached.body, out)
+				}
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				res, err, _ := cache.sf.Do("http:"+httpCacheKey(botKey, method, path), func() (any, error) {
+					if cached, ok := cache.getHTTPResponse(botKey, method, path); ok {
+						return cached, nil
+					}
+					raw, statusCode, headers, reqErr := c.requestWithRetry(ctx, method, path, payload, true)
+					if reqErr != nil {
+						cache.evictHTTPResponse(botKey, method, path)
+						return cachedHTTPResponse{}, reqErr
+					}
+					cache.setHTTPResponse(botKey, method, path, statusCode, headers, raw)
+					return cachedHTTPResponse{
+						status:  statusCode,
+						headers: headers.Clone(),
+						body:    raw,
+					}, nil
+				})
+				if err != nil {
+					return err
+				}
+				cached := res.(cachedHTTPResponse)
+				return decodeAPIResponse(cached.status, cached.headers.Clone(), cached.body, out)
 			}
+			raw, statusCode, headers, err := c.requestWithRetry(ctx, method, path, payload, true)
+			if err != nil {
+				cache.evictHTTPResponse(botKey, method, path)
+				cache.evictGroup(botKey, groupID)
+				return err
+			}
+			cache.setHTTPResponse(botKey, method, path, statusCode, headers, raw)
+			return decodeAPIResponse(statusCode, headers, raw, out)
 		}
 	}
+	raw, statusCode, headers, err := c.requestWithRetry(ctx, method, path, payload, isPureReadRequest(method, path))
+	if err != nil {
+		return err
+	}
+	return decodeAPIResponse(statusCode, headers, raw, out)
+}
+
+func (c *apiClient) requestWithRetry(ctx context.Context, method, path string, payload []byte, pureRead bool) ([]byte, int, http.Header, error) {
 	var lastErr error
 	attempts := 1
 	if pureRead {
@@ -107,7 +189,7 @@ func (c *apiClient) request(ctx context.Context, method, path string, body any, 
 			select {
 			case <-ctx.Done():
 				timer.Stop()
-				return ctx.Err()
+				return nil, 0, nil, ctx.Err()
 			case <-timer.C:
 			}
 		}
@@ -117,16 +199,11 @@ func (c *apiClient) request(ctx context.Context, method, path string, body any, 
 			if pureRead && ctx.Err() == nil && isRetryableReadError(err) && attempt+1 < attempts {
 				continue
 			}
-			return err
+			return nil, 0, nil, err
 		}
-		if cacheableMembers {
-			if cache, _ := turnAuthCacheFromContext(ctx); cache != nil {
-				cache.setMembersRaw(path, raw)
-			}
-		}
-		return decodeAPIResponse(statusCode, headers, raw, out)
+		return raw, statusCode, headers, nil
 	}
-	return lastErr
+	return nil, 0, nil, lastErr
 }
 
 func (c *apiClient) doRequestOnce(ctx context.Context, method, path string, payload []byte) ([]byte, int, http.Header, error) {
@@ -182,7 +259,7 @@ func (c *apiClient) doRequestOnce(ctx context.Context, method, path string, payl
 	if err != nil || len(raw) > wire.MaxPacket {
 		return nil, resp.StatusCode, resp.Header, errors.New("invalid Octo API response")
 	}
-	return raw, resp.StatusCode, resp.Header, nil
+	return raw, resp.StatusCode, resp.Header.Clone(), nil
 }
 
 func decodeAPIResponse(statusCode int, headers http.Header, raw []byte, out any) error {

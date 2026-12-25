@@ -21,6 +21,7 @@ type relayChannel struct {
 	in                 im.ProductRelayInput
 	store              *oi.Store
 	claims             relayClaims
+	settledSyncs       *settledSyncCache
 	healthOwner        string
 	healthSeen         *sync.Map
 	recoverTurn        string
@@ -62,7 +63,7 @@ func (f *relayChannel) LoadRelayInput(ctx context.Context, tenant uint64, o oi.R
 	if !f.valid(tenant, o, original) {
 		return oi.RelayRouteInput{}, oi.ErrRelayDenied
 	}
-	if f.in.Recheck(ctx) != nil {
+	if f.in.Recheck == nil || f.recheck(ctx) != nil {
 		return oi.RelayRouteInput{}, f.relayWaitError(ctx, oi.ErrRelayDenied)
 	}
 	in, err := f.load(ctx)
@@ -101,7 +102,7 @@ func (f *relayChannel) consultationEnabled(ctx context.Context) bool {
 // Only the approved revisions can use the broader "verified gap" meaning.
 // Never let a different eligible target inherit an opt-in from a peer.
 func (f *relayChannel) allowLocalGap(ctx context.Context) bool {
-	if f.in.LocalGap == nil || f.in.Recheck(ctx) != nil {
+	if f.in.LocalGap == nil || f.recheck(ctx) != nil {
 		return false
 	}
 	for _, target := range f.candidates {
@@ -114,7 +115,7 @@ func (f *relayChannel) allowLocalGap(ctx context.Context) bool {
 }
 
 func (f *relayChannel) AllowedRelayTargets(ctx context.Context, tenant uint64, o oi.RelayOrigin, agent string) (string, []string, error) {
-	if !f.valid(tenant, o, f.original) || agent != f.in.AgentID || f.in.Recheck(ctx) != nil || !f.consultationEnabled(ctx) {
+	if !f.valid(tenant, o, f.original) || agent != f.in.AgentID || f.recheck(ctx) != nil || !f.consultationEnabled(ctx) {
 		return "", nil, oi.ErrRelayDenied
 	}
 	role, err := f.role(ctx)
@@ -150,31 +151,44 @@ func (f *relayChannel) recheck(ctx context.Context) error {
 	if f.in.Recheck == nil {
 		return oi.ErrRelayDenied
 	}
+	cache := f.authCache
 	fresh := isForceFresh(ctx)
-	if f.authCache != nil && !fresh {
-		f.authCache.mu.RLock()
-		if f.authCache.hasRecheck {
-			err := f.authCache.recheckErr
-			f.authCache.mu.RUnlock()
+	if cache != nil && !fresh {
+		cache.mu.RLock()
+		if cache.hasRecheck && !cache.expired(cache.recheckAt) {
+			err := cache.recheckErr
+			cache.mu.RUnlock()
 			return err
 		}
-		f.authCache.mu.RUnlock()
-		_, err, _ := f.authCache.sf.Do("recheck", func() (any, error) {
-			e := f.in.Recheck(ctx)
-			f.authCache.mu.Lock()
-			f.authCache.hasRecheck = true
-			f.authCache.recheckErr = e
-			f.authCache.mu.Unlock()
+		cache.mu.RUnlock()
+		_, err, _ := cache.sf.Do("recheck", func() (any, error) {
+			e := f.in.Recheck(withTurnAuthCache(ctx, cache, false))
+			if ctx.Err() == nil {
+				cache.mu.Lock()
+				cache.hasRecheck = true
+				cache.recheckAt = cache.clock()
+				cache.recheckErr = e
+				cache.mu.Unlock()
+			}
 			return nil, e
 		})
 		return err
 	}
-	err := f.in.Recheck(ctx)
-	if f.authCache != nil && err == nil {
-		f.authCache.mu.Lock()
-		f.authCache.hasRecheck = true
-		f.authCache.recheckErr = nil
-		f.authCache.mu.Unlock()
+	callCtx := ctx
+	if cache != nil {
+		callCtx = withTurnAuthCache(ctx, cache, true)
+	}
+	err := f.in.Recheck(callCtx)
+	if cache != nil {
+		if err == nil {
+			cache.mu.Lock()
+			cache.hasRecheck = true
+			cache.recheckAt = cache.clock()
+			cache.recheckErr = nil
+			cache.mu.Unlock()
+		} else if fresh {
+			cache.invalidate()
+		}
 	}
 	return err
 }
@@ -208,10 +222,16 @@ func (f *relayChannel) native(ctx context.Context, t oi.RelayTarget) (*RelayNati
 	a.api.http = f.source.api.http
 	check := func(ctx context.Context, target oi.RelayTarget) error {
 		fresh := isForceFresh(ctx)
-		if target != t || f.recheck(ctx) != nil {
+		freshTarget := fresh || isFreshTargetOnly(ctx)
+		recheckCtx := ctx
+		if isFreshTargetOnly(ctx) {
+			recheckCtx = withoutForceFresh(ctx)
+		}
+		if target != t || f.recheck(recheckCtx) != nil {
 			return oi.ErrRelayDenied
 		}
-		role, err := f.role(ctx)
+		// Reuse the origin member payload just verified by f.recheck above.
+		role, err := f.role(withoutForceFresh(ctx))
 		if err != nil {
 			return err
 		}
@@ -236,20 +256,24 @@ func (f *relayChannel) native(ctx context.Context, t oi.RelayTarget) (*RelayNati
 			}
 			return e
 		}
-		preflightKey := t.ID + "\x00" + t.GroupID + "\x00" + t.BotUID
+		preflightKey := a.api.cacheIdentity() + "\x00" + t.ID + "\x00" + t.GroupID + "\x00" + t.BotUID
 		var roster RelayPreflight
 		var cachedPreflight bool
-		if f.authCache != nil && !fresh {
+		if f.authCache != nil && !freshTarget {
 			roster, cachedPreflight, err = f.authCache.getPreflight(preflightKey)
 		}
 		if !cachedPreflight {
 			pCtx := ctx
 			if f.authCache != nil {
-				pCtx = withTurnAuthCache(ctx, f.authCache, fresh)
+				pCtx = withTurnAuthCache(ctx, f.authCache, freshTarget)
 			}
 			roster, err = a.PreflightRelay(pCtx, uid, t.GroupID, t.BotUID)
 			if f.authCache != nil {
-				f.authCache.setPreflight(preflightKey, roster, err)
+				if err != nil && freshTarget {
+					f.authCache.evictPreflightAndGrants(preflightKey)
+				} else if ctx.Err() == nil {
+					f.authCache.setPreflight(preflightKey, roster, err)
+				}
 			}
 		}
 		if err != nil {
@@ -262,13 +286,17 @@ func (f *relayChannel) native(ctx context.Context, t oi.RelayTarget) (*RelayNati
 		}
 		grantKey := preflightKey + "\x00" + roster.AudienceDigest
 		var cachedGrant bool
-		if f.authCache != nil && !fresh {
+		if f.authCache != nil && !freshTarget {
 			cachedGrant, err = f.authCache.getGrant(grantKey)
 		}
 		if !cachedGrant {
 			err = f.store.CheckRelayGrant(ctx, t, roster.AudienceDigest)
 			if f.authCache != nil {
-				f.authCache.setGrant(grantKey, err)
+				if err != nil && freshTarget {
+					f.authCache.evictGrant(grantKey)
+				} else if ctx.Err() == nil {
+					f.authCache.setGrant(grantKey, err)
+				}
 			}
 		}
 		if err != nil {
@@ -288,6 +316,7 @@ func (f *relayChannel) native(ctx context.Context, t oi.RelayTarget) (*RelayNati
 			return f.checkRelayAskControl(ctx)
 		},
 		dedicated: true, questionConfirmed: f.in.QuestionConfirmed,
+		settled: f.settledSyncs,
 	}
 	if f.history.TargetID == t.ID && f.history.Revision == t.Revision && f.history.Generation == f.origin.Generation {
 		n.previousChild, n.previousEnd = f.history.SubareaID, f.history.CursorSeq
@@ -318,8 +347,9 @@ func (f *relayChannel) CheckRelay(ctx context.Context, t oi.RelayTarget, o *oi.R
 }
 
 func (f *relayChannel) ResolveRelayThread(ctx context.Context, t oi.RelayTarget, key, current string) (oi.RelayThreadStatus, error) {
-	// Always perform fresh live verification immediately before thread creation.
-	ctx = withTurnAuthCache(ctx, f.authCache, true)
+	// Pre-claim checks reuse the turn cache; RelayNative forces one fresh
+	// verification immediately before CreateRelayThread.
+	ctx = withTurnAuthCache(ctx, f.authCache, false)
 	n, err := f.native(ctx, t)
 	if err != nil {
 		return oi.RelayThreadStatus{}, err
@@ -371,39 +401,41 @@ func (f *relayChannel) prepareExpertQuestion(ctx context.Context, t oi.RelayTarg
 }
 
 func (f *relayChannel) AskRelayProduct(ctx context.Context, t oi.RelayTarget, child, key, text string) (string, error) {
-	// Always perform fresh live verification immediately before external send.
-	ctx = withTurnAuthCache(ctx, f.authCache, true)
-	if err := f.checkRelayAskControl(ctx); err != nil {
-		return "", f.relayPreSendError(ctx, err)
+	// Pre-send validation reuses the turn cache; RelayNative forces one fresh
+	// verification immediately before sendRelayQuestionFrom.
+	readCtx := withTurnAuthCache(ctx, f.authCache, false)
+	if err := f.checkRelayAskControl(readCtx); err != nil {
+		return "", f.relayPreSendError(readCtx, err)
 	}
-	if err := f.CheckRelayText(ctx, t, f.origin, f.original, "question", text); err != nil {
-		return "", f.relayPreSendError(ctx, err)
+	if err := f.CheckRelayText(readCtx, t, f.origin, f.original, "question", text); err != nil {
+		return "", f.relayPreSendError(readCtx, err)
 	}
-	n, err := f.native(ctx, t)
+	n, err := f.native(readCtx, t)
 	if err != nil {
-		return "", f.relayPreSendError(ctx, err)
+		return "", f.relayPreSendError(readCtx, err)
 	}
 	if f.previousQuestion != "" && child == f.history.SubareaID {
-		return "", f.relayPreSendError(ctx, oi.ErrRelayDenied)
+		return "", f.relayPreSendError(readCtx, oi.ErrRelayDenied)
 	}
-	prompt, err := f.prepareExpertQuestion(ctx, t, text)
+	prompt, err := f.prepareExpertQuestion(readCtx, t, text)
 	if err != nil {
-		return "", f.relayPreSendError(ctx, err)
+		return "", f.relayPreSendError(readCtx, err)
 	}
 	// A replay of a previously confirmed receipt is not a new success.
 	n.onQuestionConfirmed = func() error {
-		return (relayHealth{f.claims, t, f.healthOwner, f.healthSeen}).record(ctx, time.Now(), nil)
+		return (relayHealth{f.claims, t, f.healthOwner, f.healthSeen}).record(readCtx, time.Now(), nil)
 	}
-	id, err := n.AskRelayProduct(ctx, t, child, key, prompt)
+	id, err := n.AskRelayProduct(readCtx, t, child, key, prompt)
 	if err != nil && errors.Is(err, oi.ErrRelayNotSent) {
-		if stopErr := f.terminalRelayStop(ctx); stopErr != nil {
+		if stopErr := f.terminalRelayStop(readCtx); stopErr != nil {
 			return "", stopErr
 		}
 	}
-	return id, f.noteRelayFailure(ctx, t, err)
+	return id, f.noteRelayFailure(readCtx, t, err)
 }
 
 func (f *relayChannel) SyncReplies(ctx context.Context, t oi.RelayTarget, child, q string, after uint32) (oi.RelayReplyPage, error) {
+	ctx = withTurnAuthCache(ctx, f.authCache, false)
 	n, err := f.native(ctx, t)
 	if err != nil {
 		return oi.RelayReplyPage{}, err
@@ -413,6 +445,7 @@ func (f *relayChannel) SyncReplies(ctx context.Context, t oi.RelayTarget, child,
 }
 
 func (f *relayChannel) ReplayReplies(ctx context.Context, t oi.RelayTarget, child, q string, through uint32) (oi.RelayReplyPage, error) {
+	ctx = withTurnAuthCache(ctx, f.authCache, false)
 	n, err := f.native(ctx, t)
 	if err != nil {
 		return oi.RelayReplyPage{}, err
@@ -423,54 +456,68 @@ func (f *relayChannel) ReplayReplies(ctx context.Context, t oi.RelayTarget, chil
 
 // LoadRelayBatch loads only the fixed assignment for this parent.
 func (f *relayChannel) LoadRelayBatch(ctx context.Context, tenant uint64, o oi.RelayOrigin, original string) (oi.RelayBatchInput, error) {
-	if !f.valid(tenant, o, original) || f.in.Recheck(ctx) != nil {
+	if !f.valid(tenant, o, original) || f.recheck(ctx) != nil {
 		return oi.RelayBatchInput{}, oi.ErrRelayDenied
 	}
 	return oi.RelayBatchInput{Parent: oi.RelayBatchParent(tenant, o, original), Products: slices.Clone(f.products)}, nil
 }
 
 func (f *relayChannel) ReadRelayLocal(ctx context.Context, tenant uint64, o oi.RelayOrigin, original string) (string, error) {
-	if !f.valid(tenant, o, original) || f.in.Local == nil || f.in.Recheck(ctx) != nil {
+	if !f.valid(tenant, o, original) || f.in.Local == nil || f.recheck(ctx) != nil {
 		return "", oi.ErrRelayDenied
 	}
 	return f.in.Local(ctx)
 }
 
 func (f *relayChannel) CheckRelaySummary(ctx context.Context, tenant uint64, o oi.RelayOrigin, original, text string) error {
-	if !f.valid(tenant, o, original) || !oi.ValidRelayAnswerText(text) || f.in.Recheck(ctx) != nil {
+	if !f.valid(tenant, o, original) || !oi.ValidRelayAnswerText(text) || f.recheck(ctx) != nil {
 		return oi.ErrRelayDenied
 	}
 	return nil
 }
 
 func (f *relayChannel) ReplyRelayOrigin(ctx context.Context, tenant uint64, o oi.RelayOrigin, original, key, text string) (string, error) {
-	// Always perform fresh live verification immediately before origin delivery.
-	ctx = withTurnAuthCache(ctx, f.authCache, true)
-	if key == "" || len(f.selected) == 0 || f.CheckRelaySummary(ctx, tenant, o, original, text) != nil {
+	readCtx := withTurnAuthCache(ctx, f.authCache, false)
+	if key == "" || len(f.selected) == 0 || f.CheckRelaySummary(readCtx, tenant, o, original, text) != nil {
 		return "", oi.ErrRelayDenied
 	}
-	if err := f.checkRelayDeliveryControl(ctx); err != nil {
+	if err := f.checkRelayDeliveryControl(readCtx); err != nil {
 		return "", err
 	}
-	for _, target := range f.selected {
-		if err := f.CheckRelayOrigin(ctx, target, o); err != nil {
+	// Perform one fresh origin verification and one fresh target membership
+	// check per unique (account, group) in this atomic delivery step.
+	refreshedGroups := make(map[string]bool, len(f.selected))
+	for i, target := range f.selected {
+		groupKey := target.AccountID + "\x00" + target.GroupID
+		var checkCtx context.Context
+		switch {
+		case i == 0:
+			checkCtx = withTurnAuthCache(ctx, f.authCache, true)
+			refreshedGroups[groupKey] = true
+		case !refreshedGroups[groupKey]:
+			checkCtx = withFreshTargetOnly(ctx, f.authCache)
+			refreshedGroups[groupKey] = true
+		default:
+			checkCtx = readCtx
+		}
+		if err := f.CheckRelayOrigin(checkCtx, target, o); err != nil {
 			return "", err
 		}
 	}
 	// A single key spans every plan for the original message. An unknown
 	// platform result must not be retried as a normal inbox reply.
 	target := f.selected[0]
-	prior, _, fresh, err := f.claims.Claim(ctx, target, "answer", key, "")
+	prior, _, fresh, err := f.claims.Claim(readCtx, target, "answer", key, "")
 	if err != nil || !fresh {
 		return prior, err
 	}
-	if err := f.verifyExpertAccess(ctx, target); err != nil {
+	if err := f.verifyExpertAccess(readCtx, target); err != nil {
 		return "", err
 	}
-	if err := f.checkRelayDeliveryControl(ctx); err != nil {
+	if err := f.checkRelayDeliveryControl(readCtx); err != nil {
 		return "", err
 	}
-	send, id := relayReceiptContext(ctx)
+	send, id := relayReceiptContext(readCtx)
 	if err = f.in.Reply(send, text); err != nil || *id == "" {
 		return "", ErrRelayWriteUnknown
 	}

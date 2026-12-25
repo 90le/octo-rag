@@ -17,6 +17,10 @@ const (
 	ReasonDMNotSupported            = "dm_not_supported"
 	ReasonAttachmentTurnUnsupported = "attachment_turn_unsupported"
 	ReasonPolicyDisabled            = "policy_disabled"
+	ReasonChannelDisabled           = "channel_disabled"
+	ReasonExternalChoiceDisabled    = "external_choice_disabled"
+	ReasonLocalOnly                 = "local_only"
+	ReasonTargetCooldown            = "target_cooldown"
 	ReasonNoAuthorizedTargets       = "no_authorized_targets"
 	ReasonPreflightUnavailable      = "preflight_unavailable"
 	ReasonFixedTeamLocked           = "fixed_team_locked"
@@ -28,6 +32,10 @@ var allowedConsultationReasons = map[string]bool{
 	ReasonDMNotSupported:            true,
 	ReasonAttachmentTurnUnsupported: true,
 	ReasonPolicyDisabled:            true,
+	ReasonChannelDisabled:           true,
+	ReasonExternalChoiceDisabled:    true,
+	ReasonLocalOnly:                 true,
+	ReasonTargetCooldown:            true,
 	ReasonNoAuthorizedTargets:       true,
 	ReasonPreflightUnavailable:      true,
 	ReasonFixedTeamLocked:           true,

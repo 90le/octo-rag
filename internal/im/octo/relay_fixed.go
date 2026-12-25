@@ -98,7 +98,7 @@ func (f *relayChannel) bindFixedProducts(ctx context.Context, deadline time.Time
 			member.in.Assignments = f.in.Assignments[i : i+1 : i+1]
 		}
 		member.in.Recheck = func(check context.Context) error {
-			if ctx.Err() != nil || (!hard.IsZero() && !time.Now().Before(hard)) || f.in.Recheck(check) != nil {
+			if ctx.Err() != nil || (!hard.IsZero() && !time.Now().Before(hard)) || f.recheck(check) != nil {
 				return collaboration.ErrScope
 			}
 			return e.rt.CheckParent(check, b.Scope, b.ParentOwner)
@@ -164,7 +164,7 @@ type fixedQuestion struct {
 }
 
 func (g *productGrant) readFixed(ctx context.Context, h collaboration.ExecutionHandle) (string, string, error) {
-	if h.RunID == "" || h.Receipt == "" || h.Digest == "" || h.Cursor == 0 || g.fixed == nil || g.f.in.Recheck(ctx) != nil {
+	if h.RunID == "" || h.Receipt == "" || h.Digest == "" || h.Cursor == 0 || g.fixed == nil || g.f.recheck(ctx) != nil {
 		return "", "", collaboration.ErrScope
 	}
 	if raw, ok := g.fixed.runs.Load(h.RunID); ok {
