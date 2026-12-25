@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -61,6 +62,19 @@ func (a *Adapter) accept(ctx context.Context, msg *im.IncomingMessage, handler f
 			return err
 		}
 		if count > 0 {
+			// Never trust WS payload as answer evidence; only wake waiters to
+			// run an immediate verified SyncReplies.
+			collaboration.NotifyRemoteWakeup(msg.Extra["octo_subarea_id"])
+			var turnIDs []string
+			if qErr := a.db.WithContext(ctx).Table("octo_relay_turns r").
+				Joins("JOIN octo_relay_threads t ON t.tenant_id = r.tenant_id AND t.id = r.thread_id").
+				Where("t.tenant_id = ? AND t.group_id = ? AND t.subarea_id = ? AND r.state = 'waiting'",
+					a.tenantID, msg.Extra["octo_group_id"], msg.Extra["octo_subarea_id"]).
+				Pluck("r.id", &turnIDs).Error; qErr == nil {
+				for _, tid := range turnIDs {
+					collaboration.NotifyRemoteWakeup(tid)
+				}
+			}
 			return nil
 		}
 		// A supplemental evidence child has a durable creation receipt but
@@ -72,6 +86,7 @@ func (a *Adapter) accept(ctx context.Context, msg *im.IncomingMessage, handler f
 			return err
 		}
 		if count > 0 {
+			collaboration.NotifyRemoteWakeup(msg.Extra["octo_subarea_id"])
 			return nil
 		}
 	}

@@ -415,13 +415,15 @@ func (s *RelayStore) resumeSingleRelay(ctx context.Context, tenant uint64, o Rel
 	}
 	answer, err := reviewer.ReviewRelayAnswer(reviewCtx, []RelaySummarySource{evidence})
 	if err != nil || reviewCtx.Err() != nil || strings.TrimSpace(answer) == "" {
-		cancelCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer stop()
-		_ = s.advanceRelay(cancelCtx, tenant, o, id, "cancelled", "", 0, "", true)
-		step.Status = "cancelled"
 		if reviewCtx.Err() != nil {
+			cancelCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer stop()
+			_ = s.advanceRelay(cancelCtx, tenant, o, id, "cancelled", "", 0, "", true)
+			step.Status = "cancelled"
 			return step, NewRelayNotSentCause(reviewCtx.Err())
 		}
+		// Keep the verified reply in "ready" (never "unknown") so parent
+		// recovery can still reconcile and synthesize it without re-asking.
 		return step, NewRelayNotSentCause(ErrRelayDenied)
 	}
 	if live, err := verify(); err != nil || live != question {

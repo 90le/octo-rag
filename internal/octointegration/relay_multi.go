@@ -323,6 +323,12 @@ func (b *RelayBatch) Run(ctx context.Context, w collaboration.Work) (collaborati
 func (b *RelayBatch) execute(ctx context.Context, i int) error {
 	j := b.jobs[i]
 	tenant := b.input.Parent.TenantID
+	// Subscribe before polling so an inbound WS push hint wakes this loop
+	// immediately. Wakeup hints are never trusted; every wake runs PollReplies.
+	wakeThread, unsubThread := collaboration.SubscribeRemoteWakeup(j.child)
+	defer unsubThread()
+	wakeTurn, unsubTurn := collaboration.SubscribeRemoteWakeup(j.turn.ID)
+	defer unsubTurn()
 	delay := 250 * time.Millisecond
 	for {
 		if err := b.current(ctx, i); err != nil {
@@ -398,16 +404,26 @@ func (b *RelayBatch) execute(ctx context.Context, i int) error {
 		} else {
 			waitCtx, stopWait = context.WithCancel(ctx)
 		}
+		timer := time.NewTimer(delay)
 		select {
 		case <-waitCtx.Done():
+			timer.Stop()
 			stopWait()
 			if !deadline.IsZero() && !time.Now().Before(deadline) {
 				return collaboration.RemoteDeadlineExceeded()
 			}
 			return ctx.Err()
-		case <-time.After(delay):
+		case <-wakeThread:
+			timer.Stop()
 			stopWait()
+			delay = 250 * time.Millisecond
+		case <-wakeTurn:
+			timer.Stop()
+			stopWait()
+			delay = 250 * time.Millisecond
+		case <-timer.C:
+			stopWait()
+			delay = min(delay*2, 4*time.Second)
 		}
-		delay = min(delay*2, 4*time.Second)
 	}
 }

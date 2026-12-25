@@ -323,12 +323,17 @@ func (b *RelayBatch) deliverSelected(ctx, parent context.Context, states map[str
 	var answer string
 	if reviewer != nil {
 		answer, err = reviewer.ReviewRelayAnswer(reviewCtx, evidence)
-		if err != nil || b.adapter.CheckRelaySummary(reviewCtx, tenant, b.origin, b.original, answer) != nil {
-			cancelCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer stop()
-			for _, i := range accepted {
-				_ = b.store.advanceRelay(cancelCtx, tenant, b.origin, b.jobs[i].turn.ID, "cancelled", "", 0, "", true)
+		if err != nil || reviewCtx.Err() != nil || b.adapter.CheckRelaySummary(reviewCtx, tenant, b.origin, b.original, answer) != nil {
+			if reviewCtx.Err() != nil {
+				cancelCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				defer stop()
+				for _, i := range accepted {
+					_ = b.store.advanceRelay(cancelCtx, tenant, b.origin, b.jobs[i].turn.ID, "cancelled", "", 0, "", true)
+				}
+				return "", NewRelayNotSentCause(reviewCtx.Err())
 			}
+			// Keep verified replies in "ready" (never "unknown") so recovery
+			// can reconcile them without re-asking.
 			return "", NewRelayNotSentCause(ErrRelayDenied)
 		}
 	} else {
