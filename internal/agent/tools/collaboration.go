@@ -346,33 +346,48 @@ func (t *CollaborationTool) Execute(ctx context.Context, args json.RawMessage) (
 			}
 			b.WaitUntil = time.Time{}
 		}
-		if exec != nil && exec.Snapshot != nil && b.ParentOwner != "" {
-			snapshot, _, captureErr := exec.Snapshot()
-			if captureErr != nil {
-				err = captureErr
-				break
-			}
-			// The engine validates the call name as well as this marker on resume.
-			var saved map[string]json.RawMessage
-			if err = json.Unmarshal(snapshot, &saved); err != nil {
-				break
-			}
-			saved["collaboration_wait"] = json.RawMessage(`true`)
-			snapshot, err = json.Marshal(saved)
-			if err != nil {
-				break
-			}
-			if err = b.SaveWait(ctx, snapshot, until); err != nil {
-				break
-			}
-		}
+		const fastWaitWindow = 2 * time.Second
 		var updated bool
-		updated, err = b.Wait(ctx, max(b.WaitCursor, b.Seen), max(time.Until(until), time.Duration(0)))
-		interrupted := errors.Is(err, collaboration.ErrInput)
-		if interrupted {
-			err = nil
+		var interrupted bool
+		savedWait := false
+		remaining := max(time.Until(until), time.Duration(0))
+		if remaining > 0 {
+			fastDuration := min(remaining, fastWaitWindow)
+			updated, err = b.Wait(ctx, max(b.WaitCursor, b.Seen), fastDuration)
+			interrupted = errors.Is(err, collaboration.ErrInput)
+			if interrupted {
+				err = nil
+			}
 		}
-		if err == nil {
+		if err == nil && !updated && !interrupted && time.Until(until) > 0 {
+			if exec != nil && exec.Snapshot != nil && b.ParentOwner != "" {
+				snapshot, _, captureErr := exec.Snapshot()
+				if captureErr != nil {
+					err = captureErr
+					break
+				}
+				// The engine validates the call name as well as this marker on resume.
+				var saved map[string]json.RawMessage
+				if err = json.Unmarshal(snapshot, &saved); err != nil {
+					break
+				}
+				saved["collaboration_wait"] = json.RawMessage(`true`)
+				snapshot, err = json.Marshal(saved)
+				if err != nil {
+					break
+				}
+				if err = b.SaveWait(ctx, snapshot, until); err != nil {
+					break
+				}
+				savedWait = true
+			}
+			updated, err = b.Wait(ctx, max(b.WaitCursor, b.Seen), max(time.Until(until), time.Duration(0)))
+			interrupted = errors.Is(err, collaboration.ErrInput)
+			if interrupted {
+				err = nil
+			}
+		}
+		if err == nil && savedWait {
 			err = b.ClearWait(ctx)
 		}
 		if err == nil {

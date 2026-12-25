@@ -82,6 +82,38 @@ export default {
       "noKbForWiki": "関連するナレッジベースを特定できないため、Wikiを開けません。",
       "notFound": "コンテンツが見つかりません"
     },
+    "delegateActions": {
+      "list": "メンバー一覧",
+      "assign": "タスク割当",
+      "followup": "タスク追問",
+      "wait": "更新待機",
+      "team": "チーム連携",
+      "deliver_files": "ファイル納品",
+      "save_files": "ファイル保存",
+      "read_file": "添付プレビュー",
+      "cite": "出典を引用",
+      "read_original": "原文を確認",
+      "include_original": "原文を含める",
+      "send_message": "メッセージ送信",
+      "interrupt": "停止を要求"
+    },
+    "memberFailure": {
+      "title": "委任失敗の詳細",
+      "code": "エラーコード",
+      "dispatch": "送信状態",
+      "retryable": "再試行可能",
+      "yes": "はい",
+      "no": "いいえ",
+      "reason": "理由",
+      "next": "次の対応"
+    },
+    "consultation": {
+      "targets": "対象",
+      "status": "状態",
+      "sourceCount": "出典数",
+      "externalReason": "外部メモ",
+      "historyOmitted": "履歴から詳細は省略されています"
+    },
     "collaboration": {
       "assignment": "タスク内容",
       "phase": {
@@ -661,6 +693,9 @@ export default {
       "todoWrite": "計画管理",
       "viewPage": "ページを確認",
       "wait_agent": "エージェントを待機",
+      "delegate_agent": "タスクを委任",
+      "consult_product": "製品アシスタントに相談",
+      "consult_team": "チームに相談",
       "webFetch": "Webページ取得",
       "webSearch": "Web検索",
       "wikiReadSourceDoc": "ソースドキュメントを精読",

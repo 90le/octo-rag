@@ -453,3 +453,48 @@ test('explicit empty completion clears pre-revision files even without a status 
   } } as any)
   assert.equal(messagesList[0].artifacts.length, 0)
 })
+
+test('history reload preserves delegate_agent error and tool_data when output is empty', async () => {
+  const { handler, messagesList } = setup()
+  const rawError = JSON.stringify({
+    code: 'invalid',
+    dispatch: 'none',
+    retryable: true,
+    next: 'Check member ref and retry',
+    reason: 'Missing ref',
+  })
+  const toolData = {
+    code: 'invalid',
+    dispatch: 'none',
+    retryable: true,
+    next: 'Check member ref and retry',
+    reason: 'Missing ref',
+  }
+  await handler.handleMsgList([{
+    id: 'a-delegate-err',
+    role: 'assistant',
+    is_completed: true,
+    content: 'Could not delegate.',
+    agent_steps: [{
+      iteration: 1,
+      tool_calls: [{
+        id: 'tc-1',
+        name: 'delegate_agent',
+        args: { action: 'assign', assignments: [{ ref: 'external-missing', question: 'Check status' }] },
+        result: {
+          success: false,
+          output: '',
+          error: rawError,
+          data: toolData,
+        },
+      }],
+    }],
+  } as any])
+  const call = messagesList[0].agentEventStream.find((e: any) => e.type === 'tool_call' && e.tool_call_id === 'tc-1')
+  assert.ok(call)
+  assert.equal(call.tool_name, 'delegate_agent')
+  assert.equal(call.success, false)
+  assert.equal(call.output, '')
+  assert.equal(call.error, rawError)
+  assert.deepEqual(call.tool_data, toolData)
+})

@@ -38,7 +38,9 @@ export type DisplayType =
     | 'run_operation'
     | 'search_weknora_docs'
     | 'read_weknora_doc'
-    | 'work_wait';
+    | 'work_wait'
+    | 'product_consultation'
+    | 'delegate_agent';
 
 // Search result item
 export interface SearchResultItem {
@@ -470,6 +472,38 @@ export interface ImageViewData {
     next_path?: string;
 }
 
+/** Structured non-sensitive failure payload emitted by delegation tools. */
+export interface MemberFailureData {
+    code: string;
+    dispatch?: string;
+    retryable?: boolean;
+    next?: string;
+    reason?: string;
+}
+
+export interface ProductConsultationTarget {
+    ref?: string;
+    name?: string;
+    display_name?: string;
+    status?: string;
+    role?: string;
+    [key: string]: unknown;
+}
+
+export interface ProductConsultationData {
+    display_type: 'product_consultation' | 'delegate_agent';
+    targets?: Array<ProductConsultationTarget | string>;
+    status?: string;
+    source_count?: number;
+    code?: string;
+    dispatch?: string;
+    retryable?: boolean;
+    next?: string;
+    reason?: string;
+    external_reason?: string;
+    [key: string]: unknown;
+}
+
 // Union type for all wiki edit data
 export type WikiEditData = WikiWritePageData | WikiReplaceTextData | WikiRenamePageData | WikiDeletePageData;
 
@@ -495,7 +529,8 @@ export type ToolResultData =
     | ShellExecData
     | ListSandboxFilesData
     | ReadSkillData
-    | ImageViewData;
+    | ImageViewData
+    | ProductConsultationData;
 
 // Action data (from index.vue)
 export interface ActionData {

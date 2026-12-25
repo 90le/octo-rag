@@ -236,3 +236,29 @@ func FormatValidationErrors(errs []ValidationError) string {
 	}
 	return "Parameter validation failed: " + strings.Join(msgs, "; ")
 }
+
+// SafeValidationHint formats schema-derived validation rules (field names and
+// structural constraints) without echoing raw caller values. Errors without a
+// schema parameter name collapse to a generic fixed message so custom
+// validators cannot leak untrusted input into prompts or logs.
+func SafeValidationHint(errs []ValidationError) string {
+	if len(errs) == 0 {
+		return ""
+	}
+	msgs := make([]string, 0, len(errs))
+	hasGeneric := false
+	for _, e := range errs {
+		if e.Param == "" {
+			hasGeneric = true
+			continue
+		}
+		msgs = append(msgs, e.Message)
+	}
+	if len(msgs) == 0 {
+		if hasGeneric {
+			return "invalid argument structure"
+		}
+		return ""
+	}
+	return strings.Join(msgs, "; ")
+}

@@ -82,6 +82,38 @@ export default {
       "noKbForWiki": "无法识别关联的知识库，无法打开 Wiki",
       "notFound": "未找到内容"
     },
+    "delegateActions": {
+      "list": "查看成员",
+      "assign": "分配任务",
+      "followup": "追问任务",
+      "wait": "等待更新",
+      "team": "团队协同",
+      "deliver_files": "交付文件",
+      "save_files": "暂存文件",
+      "read_file": "预览附件",
+      "cite": "引用来源",
+      "read_original": "查看原文",
+      "include_original": "引用原文",
+      "send_message": "发送消息",
+      "interrupt": "请求停止"
+    },
+    "memberFailure": {
+      "title": "委派失败详情",
+      "code": "错误码",
+      "dispatch": "派发状态",
+      "retryable": "可重试",
+      "yes": "是",
+      "no": "否",
+      "reason": "原因",
+      "next": "建议操作"
+    },
+    "consultation": {
+      "targets": "目标",
+      "status": "状态",
+      "sourceCount": "来源数",
+      "externalReason": "外部说明",
+      "historyOmitted": "历史记录已省略详情"
+    },
     "collaboration": {
       "assignment": "任务说明",
       "phase": {
@@ -661,6 +693,9 @@ export default {
       "todoWrite": "计划管理",
       "viewPage": "查看页面",
       "wait_agent": "等待智能体",
+      "delegate_agent": "委派协同",
+      "consult_product": "咨询产品助手",
+      "consult_team": "咨询团队",
       "webFetch": "网页抓取",
       "webSearch": "网络搜索",
       "wikiReadSourceDoc": "精读源文档",

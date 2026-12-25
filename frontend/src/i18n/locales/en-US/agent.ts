@@ -1435,6 +1435,38 @@ export default {
       resumeFailed: 'Failed to resume. Please try again.',
       skipFailed: 'Failed to skip. Please try again.'
     },
+    delegateActions: {
+      list: 'List members',
+      assign: 'Assign task',
+      followup: 'Follow up',
+      wait: 'Wait for updates',
+      team: 'Team coordination',
+      deliver_files: 'Deliver files',
+      save_files: 'Save files',
+      read_file: 'Preview file',
+      cite: 'Cite sources',
+      read_original: 'Read original',
+      include_original: 'Include original',
+      send_message: 'Send message',
+      interrupt: 'Request stop'
+    },
+    memberFailure: {
+      title: 'Delegation failure details',
+      code: 'Code',
+      dispatch: 'Dispatch',
+      retryable: 'Retryable',
+      yes: 'Yes',
+      no: 'No',
+      reason: 'Reason',
+      next: 'Next step'
+    },
+    consultation: {
+      targets: 'Targets',
+      status: 'Status',
+      sourceCount: 'Sources',
+      externalReason: 'External note',
+      historyOmitted: 'Details omitted from history'
+    },
     tools: {
       viewPage: 'View page',
       spawn_agent: 'Start agent',
@@ -1443,6 +1475,9 @@ export default {
       followup_task: 'Continue task',
       interrupt_agent: 'Interrupt agent',
       wait_agent: 'Wait for agent',
+      delegate_agent: 'Delegate task',
+      consult_product: 'Consult product assistant',
+      consult_team: 'Consult team',
       openPage: 'Open page',
       readPage: 'View page',
       selectTab: 'Select tab',

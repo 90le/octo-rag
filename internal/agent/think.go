@@ -344,6 +344,11 @@ func watchStreamStall(
 }
 
 // streamThinkingToEventBus streams the thinking process through EventBus
+type partialStreamError struct{ err error }
+
+func (e partialStreamError) Error() string { return e.err.Error() }
+func (e partialStreamError) Unwrap() error { return e.err }
+
 func (e *AgentEngine) streamThinkingToEventBus(
 	ctx context.Context,
 	messages []chat.Message,
@@ -588,6 +593,9 @@ func (e *AgentEngine) streamThinkingToEventBus(
 			})
 		}
 		logger.Errorf(ctx, "[Agent][Thinking] Iteration-%d failed: %v", iteration+1, err)
+		if answerStreamed {
+			return nil, partialStreamError{err: err}
+		}
 		return nil, err
 	}
 
@@ -682,14 +690,16 @@ func (e *AgentEngine) callLLMWithRetry(
 
 	response, err := e.streamThinkingToEventBus(ctx, messages, tools, iteration, sessionID, runtimeNotices...)
 
-	if budgeted && err != nil {
-		// A single entry retains its existing overflow and protocol recovery.
-		// A budget/lease denial is final even before a team has been invoked.
-		solo := e.modelBudget.ChannelOnly() || (e.modelBudgetEntry && e.modelBudget.Solo())
-		if !solo || errors.Is(err, collaboration.ErrModelBudget) || errors.Is(err, collaboration.ErrConflict) ||
-			errors.Is(err, collaboration.ErrScope) || errors.Is(err, collaboration.ErrClosed) {
-			return nil, fmt.Errorf("LLM call failed: %w", err)
-		}
+	budgetedDenial := func(e error) bool {
+		var partial partialStreamError
+		return budgeted && (errors.Is(e, collaboration.ErrModelBudget) || errors.Is(e, collaboration.ErrConflict) ||
+			errors.Is(e, collaboration.ErrScope) || errors.Is(e, collaboration.ErrClosed) || errors.As(e, &partial))
+	}
+	if err != nil && budgetedDenial(err) {
+		// A budget/lease/scope/closed denial or a partial opened stream is
+		// final. Transient provider errors before output, context overflow,
+		// and invalid protocol output may still recover within modelBudget.
+		return nil, fmt.Errorf("LLM call failed: %w", err)
 	}
 
 	// Mark only the replacement stream. A later tool-free synthesis is
@@ -714,6 +724,9 @@ func (e *AgentEngine) callLLMWithRetry(
 		messages = agenttools.SanitizeMessages(compacted)
 		e.lastSentMsgCount = len(compacted)
 		response, err = e.streamThinkingToEventBus(retryCtx(), messages, tools, iteration, sessionID, runtimeNotices...)
+		if err != nil && budgetedDenial(err) {
+			return nil, fmt.Errorf("LLM call failed: %w", err)
+		}
 	}
 
 	// Invalid protocol text is not an answer or executable tool request. Retry
@@ -734,6 +747,9 @@ func (e *AgentEngine) callLLMWithRetry(
 			strings.Join(runtimeNotices, "\n"),
 			notice,
 		)
+		if err != nil && budgetedDenial(err) {
+			return nil, fmt.Errorf("LLM call failed: %w", err)
+		}
 	}
 	if errors.Is(err, agenttools.ErrProtocolArtifact) {
 		return nil, fmt.Errorf("model response remained invalid after recovery: %w", err)
@@ -741,6 +757,9 @@ func (e *AgentEngine) callLLMWithRetry(
 
 	if err != nil && !singleAttempt {
 		for retry := 1; retry <= maxLLMRetries; retry++ {
+			if budgetedDenial(err) {
+				break
+			}
 			delay, ok := providerRetryDelay(err, retry)
 			if !ok {
 				break
@@ -750,7 +769,7 @@ func (e *AgentEngine) callLLMWithRetry(
 				return nil, waitErr
 			}
 			response, err = e.streamThinkingToEventBus(retryCtx(), messages, tools, iteration, sessionID, runtimeNotices...)
-			if err == nil {
+			if err == nil || budgetedDenial(err) {
 				break
 			}
 		}
@@ -768,7 +787,7 @@ func (e *AgentEngine) callLLMWithRetry(
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if permanentProviderFailure(err) || retryProvider(err) {
+		if budgetedDenial(err) || permanentProviderFailure(err) || retryProvider(err) {
 			return nil, fmt.Errorf("LLM call failed: %w", err)
 		}
 

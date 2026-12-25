@@ -82,6 +82,38 @@ export default {
       "noKbForWiki": "연결된 지식베이스를 식별할 수 없어 Wiki를 열 수 없습니다",
       "notFound": "콘텐츠를 찾을 수 없습니다"
     },
+    "delegateActions": {
+      "list": "구성원 보기",
+      "assign": "작업 할당",
+      "followup": "후속 질문",
+      "wait": "업데이트 대기",
+      "team": "팀 협업",
+      "deliver_files": "파일 전달",
+      "save_files": "파일 임시 저장",
+      "read_file": "첨부 미리보기",
+      "cite": "출처 인용",
+      "read_original": "원문 보기",
+      "include_original": "원문 포함",
+      "send_message": "메시지 보내기",
+      "interrupt": "중지 요청"
+    },
+    "memberFailure": {
+      "title": "위임 실패 상세",
+      "code": "코드",
+      "dispatch": "전송 상태",
+      "retryable": "재시도 가능",
+      "yes": "예",
+      "no": "아니요",
+      "reason": "사유",
+      "next": "다음 조치"
+    },
+    "consultation": {
+      "targets": "대상",
+      "status": "상태",
+      "sourceCount": "출처 수",
+      "externalReason": "외부 안내",
+      "historyOmitted": "기록에서 상세 내용이 생략되었습니다"
+    },
     "collaboration": {
       "assignment": "작업 내용",
       "phase": {
@@ -661,6 +693,9 @@ export default {
       "todoWrite": "계획 관리",
       "viewPage": "페이지 확인",
       "wait_agent": "에이전트 대기",
+      "delegate_agent": "작업 위임",
+      "consult_product": "제품 어시스턴트 문의",
+      "consult_team": "팀 문의",
       "webFetch": "웹 페이지 가져오기",
       "webSearch": "웹 검색",
       "wikiReadSourceDoc": "원본 문서 읽기",
