@@ -237,10 +237,51 @@ test('delegate_agent folds waits, lists, assigns, and followups and drives live 
 
 test('delegateAgentAction allow-lists actions and collaboration tools share agent icon', () => {
   assert.equal(delegateAgentAction({ tool_name: 'delegate_agent', arguments: { action: 'deliver_files', refs: ['secret-ref'] } }), 'deliver_files')
+  assert.equal(delegateAgentAction({ tool_name: 'delegate_evidence', arguments: { action: 'read_original', refs: ['ext-1'] } }), 'read_original')
+  assert.equal(delegateAgentAction({ tool_name: 'delegate_evidence', arguments: { action: 'assign' } }), undefined)
   assert.equal(delegateAgentAction({ tool_name: 'delegate_agent', arguments: { action: 'unknown_secret_action' } }), undefined)
   assert.equal(delegateAgentAction({ tool_name: 'spawn_agent', arguments: { action: 'assign' } }), undefined)
-  for (const name of ['delegate_agent', 'consult_product', 'consult_team']) {
+  for (const name of ['delegate_agent', 'delegate_evidence', 'consult_product', 'consult_team']) {
     assert.equal(isCollaborationTool(name), true)
     assert.equal(getAgentToolIconName(name), 'agent')
   }
+})
+
+test('multi-internal batch delegate_agent assign folds all child tasks cleanly', () => {
+  const batchAssign = {
+    type: 'tool_call',
+    tool_name: 'delegate_agent',
+    arguments: {
+      action: 'assign',
+      assignments: [
+        { ref: 'internal:alpha', question: 'Check A' },
+        { ref: 'internal:beta', question: 'Check B' },
+      ],
+    },
+    tool_data: {
+      receipts: [
+        { task_name: 'alpha', member_id: 'm-1' },
+        { task_name: 'beta', member_id: 'm-2' },
+      ],
+    },
+    pending: false,
+    success: true,
+  }
+  const snapshot = {
+    tasks: [
+      { id: 'm-1', name: 'alpha', display_name: 'Alpha', status: 'running' },
+      { id: 'm-2', name: 'beta', display_name: 'Beta', status: 'succeeded' },
+    ],
+  }
+  const unfolded = collaborationTimeline([batchAssign], snapshot, false, false)
+  assert.deepEqual(unfolded.map(e => e.type), ['child_task', 'child_task'])
+  assert.deepEqual(unfolded.map(e => e.task.id), ['m-1', 'm-2'])
+  assert.deepEqual(collaborationTimeline([batchAssign], snapshot, false, true), [])
+})
+
+test('isOmittedHistoryPlaceholder matches Product consultation history summaries', () => {
+  assert.equal(isOmittedHistoryPlaceholder('Product consultation (list, external_reason=policy_disabled)'), true)
+  assert.equal(isOmittedHistoryPlaceholder('Product consultation (assign, status=ok, targets=2, sources=2)'), true)
+  assert.equal(isOmittedHistoryPlaceholder('Product consultation completed (details omitted from history)'), true)
+  assert.equal(isOmittedHistoryPlaceholder('Product consultation returned actual findings'), false)
 })

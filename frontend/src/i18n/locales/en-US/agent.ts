@@ -1476,6 +1476,7 @@ export default {
       interrupt_agent: 'Interrupt agent',
       wait_agent: 'Wait for agent',
       delegate_agent: 'Delegate task',
+      delegate_evidence: 'External evidence & files',
       consult_product: 'Consult product assistant',
       consult_team: 'Consult team',
       openPage: 'Open page',

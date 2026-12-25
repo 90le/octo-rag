@@ -137,8 +137,25 @@ func (h *Handler) previewAgentRelay(c *gin.Context, view relayRuleView, agentID,
 		respond(c, http.StatusOK, result, nil)
 		return
 	}
+	attachAccess := func(a *types.CustomAgent) {
+		access, _ := h.store.ResolveExternalAccess(ctx, ExternalAccessRequest{
+			TenantID:           workspace,
+			AgentID:            agentID,
+			ScopeID:            scope,
+			Role:               role,
+			Question:           question,
+			LocalOnly:          local,
+			Agent:              a,
+			ChannelPolicyCheck: h.relayChannelPolicy,
+		})
+		if !access.Enabled && access.PrimaryBlocker != AccessBlockerNone {
+			result["primary_blocker"] = access.PrimaryBlocker
+			result["fix_path"] = access.FixPath
+		}
+	}
 	var agent types.CustomAgent
 	if err := h.store.db.WithContext(ctx).Where("tenant_id=? AND id=?", workspace, agentID).Take(&agent).Error; err != nil || !agent.Config.EntryEnabled() {
+		attachAccess(nil)
 		respond(c, http.StatusOK, result, nil)
 		return
 	}
@@ -151,10 +168,14 @@ func (h *Handler) previewAgentRelay(c *gin.Context, view relayRuleView, agentID,
 	in := RelayRouteInput{Origin: o, AgentID: agentID, Question: question, LocalOnly: local, Planner: planner}
 	d, err := routes.Route(ctx, workspace, in)
 	if err != nil {
+		attachAccess(&agent)
 		respond(c, http.StatusOK, result, nil)
 		return
 	}
 	result["reason"] = d.Reason
+	if d.Reason == "unavailable" {
+		attachAccess(&agent)
+	}
 	if auth.strategy != "" && auth.strategy != "inherit" {
 		result["strategy"] = auth.strategy
 	}

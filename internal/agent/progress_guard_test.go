@@ -86,6 +86,35 @@ func TestProgressGuardDelegateAgent13StepReplay(t *testing.T) {
 	require.NotEmpty(t, loop.blocked)
 }
 
+func TestProgressGuardDelegateEvidenceActionsAdvanceAndLoopGuard(t *testing.T) {
+	var g progressGuard
+	g.reset("核对原文与附件")
+	calls := []types.ToolCall{
+		{Name: agenttools.ToolDelegateEvidence, Args: map[string]any{"action": "cite", "refs": []any{"ext-1"}}, Result: &types.ToolResult{Success: true, Output: "已登记本轮采用的来源。"}},
+		{Name: agenttools.ToolDelegateEvidence, Args: map[string]any{"action": "read_original", "refs": []any{"ext-1"}, "offset": 0}, Result: &types.ToolResult{Success: true, Output: "第 1 页原文", Data: map[string]any{"next_offset": 6000}}},
+		{Name: agenttools.ToolDelegateEvidence, Args: map[string]any{"action": "read_original", "refs": []any{"ext-1"}, "offset": 6000}, Result: &types.ToolResult{Success: true, Output: "第 2 页原文"}},
+		{Name: agenttools.ToolDelegateEvidence, Args: map[string]any{"action": "read_file", "refs": []any{"file-1"}}, Result: &types.ToolResult{Success: true, Output: "附件预览内容"}},
+		{Name: agenttools.ToolDelegateEvidence, Args: map[string]any{"action": "include_original", "refs": []any{"ext-1"}}, Result: &types.ToolResult{Success: true, Output: "已选择本轮原文"}},
+		{Name: agenttools.ToolDelegateEvidence, Args: map[string]any{"action": "deliver_files", "refs": []any{"file-1"}}, Result: &types.ToolResult{Success: true, Output: "已登记交付文件"}},
+	}
+	for i, call := range calls {
+		_, hold := g.observe([]types.ToolCall{call})
+		require.False(t, hold, "evidence step %d failed", i+1)
+		require.Empty(t, g.blocked)
+	}
+	// Repeating identical cite call triggers block.
+	var loop progressGuard
+	loop.reset("cite loop")
+	var notice string
+	for range 6 {
+		n, _ := loop.observe([]types.ToolCall{calls[0]})
+		if n == progressBlock {
+			notice = n
+		}
+	}
+	require.Equal(t, progressBlock, notice)
+}
+
 func TestProgressGuardWrapUpRound(t *testing.T) {
 	t.Run("succeeds_without_tools", func(t *testing.T) {
 		model := &mockChat{}

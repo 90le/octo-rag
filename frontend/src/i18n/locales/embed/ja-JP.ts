@@ -694,6 +694,7 @@ export default {
       "viewPage": "ページを確認",
       "wait_agent": "エージェントを待機",
       "delegate_agent": "タスクを委任",
+      "delegate_evidence": "外部エビデンス・添付",
       "consult_product": "製品アシスタントに相談",
       "consult_team": "チームに相談",
       "webFetch": "Webページ取得",

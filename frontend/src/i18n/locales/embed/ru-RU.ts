@@ -694,6 +694,7 @@ export default {
       "viewPage": "Просмотр страницы",
       "wait_agent": "Ожидать агента",
       "delegate_agent": "Делегировать задачу",
+      "delegate_evidence": "Внешние доказательства и файлы",
       "consult_product": "Обратиться к помощнику",
       "consult_team": "Обратиться к команде",
       "webFetch": "Загрузка веб-страницы",

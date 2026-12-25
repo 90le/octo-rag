@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -305,8 +306,14 @@ func TestMemberDelegateZeroCardFixedTeamSchema(t *testing.T) {
 	require.Contains(t, actionEnum, "team")
 	require.NotContains(t, actionEnum, "assign")
 	require.NotContains(t, actionEnum, "followup")
-	require.Contains(t, actionEnum, "read_file")
+	require.NotContains(t, actionEnum, "read_file", "evidence actions moved to delegate_evidence")
 	require.Equal(t, []any{"action"}, schema["required"])
+	evTool, err := r.GetTool(ToolDelegateEvidence)
+	require.NoError(t, err)
+	var evSchema map[string]any
+	require.NoError(t, json.Unmarshal(evTool.Parameters(), &evSchema))
+	evActions := evSchema["properties"].(map[string]any)["action"].(map[string]any)["enum"].([]any)
+	require.Contains(t, evActions, "read_file")
 }
 
 func TestMemberDelegateListExposesExternalReason(t *testing.T) {
@@ -384,4 +391,110 @@ func TestMemberDelegateSpawnInternalBatchDistinctNames(t *testing.T) {
 	group, err := b.Runtime.Store.Read(ctx, b.Scope)
 	require.NoError(t, err)
 	require.Len(t, group.Members, 2)
+}
+
+type statefulEvidenceRemote struct {
+	*directoryProbe
+	ready bool
+}
+
+func (s *statefulEvidenceRemote) HasExternalEvidence() bool { return s.ready }
+
+func TestDelegateAgentSchemaTokenRatchetAndEvidenceSplit(t *testing.T) {
+	r, _, ctx := collaborationTools(t)
+	remote := &statefulEvidenceRemote{
+		directoryProbe: &directoryProbe{
+			memberProbe: &memberProbe{BaseTool: NewBaseTool(ToolConsultProduct, "首批≤3项，累计≤16项。", json.RawMessage(`{"type":"object"}`))},
+			cards:       []ExternalMember{{Ref: "alpha", Name: "Alpha", Responsibility: "查询口径"}},
+		},
+	}
+	ctx = types.WithExecutionTenant(ctx, 1)
+	ctx = types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalIMUser, ID: "sender"})
+	ctx = types.WithPrincipalAuthSource(ctx, types.AuthSourceIM)
+	ctx = types.WithIMKnowledgeScope(ctx, []string{"scope"})
+	ctx = WithProductConsultation(ctx, "s", remote)
+	ctx = WithToolExecContext(ctx, &ToolExecContext{SessionID: "s", AssistantMessageID: "m", ToolCallID: "call"})
+	r.RegisterMemberDelegation(remote)
+
+	// Before evidence exists, only delegate_agent is exposed.
+	defs := r.GetModelFunctionDefinitions()
+	require.Len(t, defs, 1)
+	require.Equal(t, ToolDelegateAgent, defs[0].Name)
+	descRunes := utf8.RuneCountInString(defs[0].Description)
+	paramRunes := utf8.RuneCountInString(string(defs[0].Parameters))
+	totalRunes := descRunes + paramRunes
+	totalBytes := len(defs[0].Description) + len(defs[0].Parameters)
+	estTokensByChars := (totalRunes + 1) / 2 // conservative for CJK+JSON
+	estTokensByBytes := (totalBytes + 2) / 3
+	// Compute a stricter token estimate counting CJK runes at ~1 tok and ASCII/JSON at ~4 chars/tok.
+	cjk, other := 0, 0
+	for _, ch := range defs[0].Description + string(defs[0].Parameters) {
+		if ch > 0x7f {
+			cjk++
+		} else {
+			other++
+		}
+	}
+	estTokens := cjk + (other+3)/4
+	t.Logf("delegate_agent dual-mode size: desc=%d runes, params=%d runes, total=%d runes / %d bytes, estTokens=%d (chars/2=%d, bytes/3=%d)",
+		descRunes, paramRunes, totalRunes, totalBytes, estTokens, estTokensByChars, estTokensByBytes)
+	require.LessOrEqual(t, estTokens, 650, "delegate_agent definition exceeded 650 estimated tokens")
+	require.NotContains(t, defs[0].Description, types.MemberAnswerGuidance)
+
+	// Schema marks internal-only fields and documents timeout_ms wait-slice semantics.
+	var schema map[string]any
+	require.NoError(t, json.Unmarshal(defs[0].Parameters, &schema))
+	props := schema["properties"].(map[string]any)
+	timeoutDesc := props["timeout_ms"].(map[string]any)["description"].(string)
+	require.Contains(t, timeoutDesc, "wait-slice polling window only")
+	require.Contains(t, timeoutDesc, "NOT task lifetime")
+	itemProps := props["assignments"].(map[string]any)["items"].(map[string]any)["properties"].(map[string]any)
+	for _, field := range []string{"step_id", "depends_on", "review_of"} {
+		require.Contains(t, itemProps[field].(map[string]any)["description"], "internal:")
+	}
+
+	// Evidence actions are excluded from delegate_agent schema.
+	for _, removed := range []string{"cite", "read_original", "include_original", "read_file", "deliver_files", "save_files"} {
+		require.NotContains(t, props["action"].(map[string]any)["enum"], removed)
+	}
+
+	// list.usage documents intent=request, followup, and delegate_evidence.
+	listRes, err := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(`{"action":"list"}`))
+	require.NoError(t, err)
+	require.True(t, listRes.Success, listRes.Error)
+	var listBody map[string]any
+	require.NoError(t, json.Unmarshal([]byte(listRes.Output), &listBody))
+	require.Contains(t, listBody["usage"], "intent=request")
+	require.Contains(t, listBody["usage"], "followup")
+	require.Contains(t, listBody["usage"], "delegate_evidence")
+
+	// Before external evidence exists, calling evidence action on delegate_agent returns wrong_route.
+	premature, err := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(`{"action":"cite","refs":["ext-1"]}`))
+	require.NoError(t, err)
+	require.False(t, premature.Success)
+	require.Equal(t, "wrong_route", premature.Data["code"])
+	require.Equal(t, "none", premature.Data["dispatch"])
+	require.Contains(t, premature.Data["reason"], "delegate_evidence")
+
+	// Once external evidence exists, RefreshDelegateEvidence dynamically exposes delegate_evidence.
+	remote.ready = true
+	require.True(t, r.RefreshDelegateEvidence())
+	require.False(t, r.RefreshDelegateEvidence(), "second refresh is idempotent")
+	defs = r.GetModelFunctionDefinitions()
+	names := []string{defs[0].Name, defs[1].Name}
+	require.Equal(t, []string{ToolDelegateAgent, ToolDelegateEvidence}, names)
+
+	// Measure delegate_evidence lean size too.
+	evBytes := len(defs[1].Description) + len(defs[1].Parameters)
+	t.Logf("delegate_evidence size: %d runes / %d bytes", utf8.RuneCountInString(defs[1].Description)+utf8.RuneCountInString(string(defs[1].Parameters)), evBytes)
+	require.LessOrEqual(t, evBytes, 750)
+
+	// Both direct delegate_evidence and backward-compatible delegate_agent route work when evidence exists.
+	evRes, err := r.ExecuteTool(ctx, ToolDelegateEvidence, json.RawMessage(`{"action":"cite","refs":["ext-1"]}`))
+	require.NoError(t, err)
+	require.True(t, evRes.Success, evRes.Error)
+	compatRes, err := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(`{"action":"read_original","refs":["ext-1"],"offset":0}`))
+	require.NoError(t, err)
+	require.True(t, compatRes.Success, compatRes.Error)
+	require.Len(t, remote.calls, 2)
 }

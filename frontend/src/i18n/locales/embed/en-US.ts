@@ -694,6 +694,7 @@ export default {
       "viewPage": "View page",
       "wait_agent": "Wait for agent",
       "delegate_agent": "Delegate task",
+      "delegate_evidence": "External evidence & files",
       "consult_product": "Consult product assistant",
       "consult_team": "Consult team",
       "webFetch": "Web Fetch",

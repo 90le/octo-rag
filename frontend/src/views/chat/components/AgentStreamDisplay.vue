@@ -243,48 +243,50 @@
                       <ToolResultRenderer :display-type="resolveToolDisplayType(event)" :tool-data="event.tool_data"
                         :output="toolResultOutput(event)" :arguments="event.arguments" :success="event.success" />
                     </div>
-                    <div v-else-if="event.output" class="tool-output-wrapper">
-                      <div class="fallback-header">
-                        <span class="fallback-label">{{ $t('chat.rawOutputLabel') }}</span>
-                      </div>
-                      <div class="detail-output-wrapper">
-                        <div class="detail-output">{{ event.output }}</div>
-                      </div>
-                    </div>
-                    <div v-else-if="event.error" class="tool-error-wrapper">
-                      <template v-if="getMemberFailure(event.error)">
-                        <div class="tool-error-header">
-                          <span class="tool-error-label">{{ $t('agentStream.memberFailure.title') }}</span>
-                          <span class="tool-error-code">{{ getMemberFailure(event.error)!.code }}</span>
-                        </div>
-                        <dl class="tool-error-fields">
-                          <div v-if="getMemberFailure(event.error)!.dispatch" class="tool-error-field">
-                            <dt>{{ $t('agentStream.memberFailure.dispatch') }}</dt>
-                            <dd>{{ getMemberFailure(event.error)!.dispatch }}</dd>
-                          </div>
-                          <div v-if="getMemberFailure(event.error)!.retryable !== undefined" class="tool-error-field">
-                            <dt>{{ $t('agentStream.memberFailure.retryable') }}</dt>
-                            <dd>{{ getMemberFailure(event.error)!.retryable ? $t('agentStream.memberFailure.yes') : $t('agentStream.memberFailure.no') }}</dd>
-                          </div>
-                          <div v-if="getMemberFailure(event.error)!.reason" class="tool-error-field">
-                            <dt>{{ $t('agentStream.memberFailure.reason') }}</dt>
-                            <dd>{{ getMemberFailure(event.error)!.reason }}</dd>
-                          </div>
-                          <div v-if="getMemberFailure(event.error)!.next" class="tool-error-field">
-                            <dt>{{ $t('agentStream.memberFailure.next') }}</dt>
-                            <dd>{{ getMemberFailure(event.error)!.next }}</dd>
-                          </div>
-                        </dl>
-                      </template>
-                      <div v-else class="tool-output-wrapper">
+                    <template v-else>
+                      <div v-if="event.output" class="tool-output-wrapper">
                         <div class="fallback-header">
-                          <span class="fallback-label">{{ $t('agentStream.memberFailure.title') }}</span>
+                          <span class="fallback-label">{{ $t('chat.rawOutputLabel') }}</span>
                         </div>
                         <div class="detail-output-wrapper">
-                          <div class="detail-output">{{ event.error }}</div>
+                          <div class="detail-output">{{ event.output }}</div>
                         </div>
                       </div>
-                    </div>
+                      <div v-if="event.error" class="tool-error-wrapper">
+                        <template v-if="getMemberFailure(event.error)">
+                          <div class="tool-error-header">
+                            <span class="tool-error-label">{{ $t('agentStream.memberFailure.title') }}</span>
+                            <span class="tool-error-code">{{ getMemberFailure(event.error)!.code }}</span>
+                          </div>
+                          <dl class="tool-error-fields">
+                            <div v-if="getMemberFailure(event.error)!.dispatch" class="tool-error-field">
+                              <dt>{{ $t('agentStream.memberFailure.dispatch') }}</dt>
+                              <dd>{{ getMemberFailure(event.error)!.dispatch }}</dd>
+                            </div>
+                            <div v-if="getMemberFailure(event.error)!.retryable !== undefined" class="tool-error-field">
+                              <dt>{{ $t('agentStream.memberFailure.retryable') }}</dt>
+                              <dd>{{ getMemberFailure(event.error)!.retryable ? $t('agentStream.memberFailure.yes') : $t('agentStream.memberFailure.no') }}</dd>
+                            </div>
+                            <div v-if="getMemberFailure(event.error)!.reason" class="tool-error-field">
+                              <dt>{{ $t('agentStream.memberFailure.reason') }}</dt>
+                              <dd>{{ getMemberFailure(event.error)!.reason }}</dd>
+                            </div>
+                            <div v-if="getMemberFailure(event.error)!.next" class="tool-error-field">
+                              <dt>{{ $t('agentStream.memberFailure.next') }}</dt>
+                              <dd>{{ getMemberFailure(event.error)!.next }}</dd>
+                            </div>
+                          </dl>
+                        </template>
+                        <div v-else class="tool-output-wrapper">
+                          <div class="fallback-header">
+                            <span class="fallback-label">{{ $t('agentStream.memberFailure.title') }}</span>
+                          </div>
+                          <div class="detail-output-wrapper">
+                            <div class="detail-output">{{ event.error }}</div>
+                          </div>
+                        </div>
+                      </div>
+                    </template>
                     <!-- Raw arguments hidden for user-friendly display -->
                   </div>
                 </div>
@@ -948,6 +950,7 @@ const TOOL_NAME_KEYS: Record<string, string> = {
   interrupt_agent: 'agentStream.tools.interrupt_agent',
   wait_agent: 'agentStream.tools.wait_agent',
   delegate_agent: 'agentStream.tools.delegate_agent',
+  delegate_evidence: 'agentStream.tools.delegate_evidence',
   consult_product: 'agentStream.tools.consult_product',
   consult_team: 'agentStream.tools.consult_team',
   open_page: 'agentStream.tools.openPage',
@@ -1514,6 +1517,10 @@ const resolveToolDisplayType = (event: any): DisplayType | undefined => {
   if (event?.display_type) return event.display_type as DisplayType
   if (event?.tool_name === 'consult_product' && event?.tool_data && event?.success !== false) {
     return 'product_consultation'
+  }
+  if ((event?.tool_name === 'delegate_agent' || event?.tool_name === 'delegate_evidence') && event?.tool_data && event?.success !== false) {
+    if (event.tool_data.display_type) return event.tool_data.display_type as DisplayType
+    return event.tool_name === 'delegate_evidence' ? 'delegate_evidence' : 'delegate_agent'
   }
   if (event?.tool_name === 'shell_exec' || event?.tool_name === 'shell_exec_async' ||
       event?.tool_name === 'execute_skill_script') {
@@ -3114,9 +3121,6 @@ const getToolSummary = (event: any): string => {
   } else if (toolName === 'thinking') {
     // Return truthy value to trigger rendering, actual content rendered in template
     return toolData?.thought ? t('agentStream.toolSummary.deepThinking') : '';
-  } else if (toolName === 'delegate_agent') {
-    const actionLabel = getDelegateActionLabel(event);
-    return actionLabel ? formatToolTitleWithDetail(getLocalizedToolName(toolName), actionLabel) : '';
   }
 
   return '';
@@ -3299,7 +3303,7 @@ const getToolTitle = (event: any): string => {
     if (event.tool_name === 'shell_exec' || event.tool_name === 'shell_exec_async') {
       return t('agentStream.toolStatus.shellExecRunning');
     }
-    if (event.tool_name === 'delegate_agent') {
+    if (event.tool_name === 'delegate_agent' || event.tool_name === 'delegate_evidence') {
       const name = getLocalizedToolName(event.tool_name);
       return `${formatToolTitleWithDetail(name, getDelegateActionLabel(event))}...`;
     }
@@ -3419,7 +3423,7 @@ const getToolTitle = (event: any): string => {
     return command ? `${baseTitle}：${command}` : baseTitle
   }
 
-  if (toolName === 'delegate_agent') {
+  if (toolName === 'delegate_agent' || toolName === 'delegate_evidence') {
     return formatToolTitleWithDetail(getToolDescription(event), getDelegateActionLabel(event))
   }
 
@@ -3469,7 +3473,7 @@ const getToolDescription = (event: any): string => {
     if (event.tool_name === 'shell_exec' || event.tool_name === 'shell_exec_async') {
       return t('agentStream.toolStatus.shellExecRunning');
     }
-    if (event.tool_name === 'delegate_agent') {
+    if (event.tool_name === 'delegate_agent' || event.tool_name === 'delegate_evidence') {
       const name = getLocalizedToolName(event.tool_name);
       return `${formatToolTitleWithDetail(name, getDelegateActionLabel(event))}...`;
     }

@@ -89,8 +89,17 @@ export const DELEGATE_AGENT_ACTIONS = new Set([
   'interrupt',
 ])
 
+export const DELEGATE_EVIDENCE_ACTIONS = new Set([
+  'deliver_files',
+  'save_files',
+  'read_file',
+  'cite',
+  'read_original',
+  'include_original',
+])
+
 const SAFE_ERROR_CODE_RE = /^[a-z0-9_.-]{1,64}$/i
-const OMITTED_HISTORY_RE = /^Tool completed \((?:[^)]+;\s*)?payload omitted from history\)$/i
+const OMITTED_HISTORY_RE = /^(?:Tool completed \((?:[^)]+;\s*)?payload omitted from history\)|Product consultation \((?:[^)]+)\)|Product consultation completed \(details omitted from history\))$/i
 
 export interface MemberFailureSummary {
   code: string
@@ -125,16 +134,20 @@ function safeShortString(value: unknown, maxLength = 500): string | undefined {
   return trimmed.length > maxLength ? trimmed.slice(0, maxLength) : trimmed
 }
 
-/** Extract only allow-listed action verbs for delegate_agent without leaking raw args. */
+/** Extract only allow-listed action verbs for delegate_agent / delegate_evidence without leaking raw args. */
 export function delegateAgentAction(event: any): string | undefined {
-  if (event?.tool_name !== 'delegate_agent') return undefined
+  if (event?.tool_name !== 'delegate_agent' && event?.tool_name !== 'delegate_evidence') return undefined
   const raw = typeof event?.arguments?.action === 'string'
     ? event.arguments.action
     : typeof event?.tool_data?.action === 'string'
       ? event.tool_data.action
       : undefined
   const action = raw?.trim()
-  return action && DELEGATE_AGENT_ACTIONS.has(action) ? action : undefined
+  if (!action) return undefined
+  if (event.tool_name === 'delegate_evidence') {
+    return DELEGATE_EVIDENCE_ACTIONS.has(action) ? action : undefined
+  }
+  return DELEGATE_AGENT_ACTIONS.has(action) ? action : undefined
 }
 
 /** Parse a MemberFailure JSON string or object using an explicit field allow-list. */
@@ -240,37 +253,56 @@ function isListToolCall(event: any): boolean {
   return event.tool_name === 'delegate_agent' && delegateAgentAction(event) === 'list'
 }
 
-function internalDelegateRef(event: any): string | undefined {
+function internalDelegateRefs(event: any): string[] {
   const assignments = event?.arguments?.assignments
-  if (!Array.isArray(assignments) || assignments.length !== 1) return undefined
-  const ref = assignments[0]?.ref
-  if (typeof ref !== 'string' || !ref.startsWith('internal:')) return undefined
-  const name = ref.slice('internal:'.length).trim()
-  return name || undefined
+  if (!Array.isArray(assignments) || assignments.length === 0) return []
+  const refs: string[] = []
+  for (const item of assignments) {
+    const ref = item?.ref
+    if (typeof ref !== 'string' || !ref.startsWith('internal:')) return []
+    const name = ref.slice('internal:'.length).trim()
+    if (!name) return []
+    refs.push(name)
+  }
+  return refs
 }
 
-function matchDelegatedTask(event: any, tasks: CollaborationTaskView[]): CollaborationTaskView | undefined {
-  if (event?.type !== 'tool_call') return undefined
+function matchDelegatedTasks(event: any, tasks: CollaborationTaskView[]): CollaborationTaskView[] {
+  if (event?.type !== 'tool_call') return []
   if (event.tool_name === 'spawn_agent') {
-    return tasks.find(t => t.id === event.tool_data?.member_id
+    const found = tasks.find(t => t.id === event.tool_data?.member_id
       || t.name === event.arguments?.task_name || t.name === event.arguments?.name)
+    return found ? [found] : []
   }
   if (event.tool_name === 'followup_task' && event.success !== false && !event.canceled) {
     const target = event.arguments?.target
-    return tasks.find(t => t.id === target || t.name === target || `/root/${t.name}` === target)
+    const found = tasks.find(t => t.id === target || t.name === target || `/root/${t.name}` === target)
+    return found ? [found] : []
   }
   if (event.tool_name === 'delegate_agent') {
     const action = delegateAgentAction(event)
-    const ref = internalDelegateRef(event)
-    if (!ref) return undefined
+    const refs = internalDelegateRefs(event)
+    if (!refs.length) return []
     if (action === 'assign') {
-      return tasks.find(t => t.id === event.tool_data?.member_id || t.name === ref)
+      const receipts = Array.isArray(event.tool_data?.receipts) ? event.tool_data.receipts : []
+      const matched: CollaborationTaskView[] = []
+      for (const ref of refs) {
+        const receipt = receipts.find((r: any) => r?.task_name === ref)
+        const task = tasks.find(t =>
+          (receipt?.member_id && t.id === receipt.member_id)
+          || (refs.length === 1 && event.tool_data?.member_id && t.id === event.tool_data.member_id)
+          || t.name === ref)
+        if (task && !matched.some(item => item.id === task.id)) matched.push(task)
+      }
+      return matched
     }
-    if (action === 'followup' && event.success !== false && !event.canceled) {
-      return tasks.find(t => t.id === ref || t.name === ref)
+    if (action === 'followup' && refs.length === 1 && event.success !== false && !event.canceled) {
+      const ref = refs[0]
+      const found = tasks.find(t => t.id === ref || t.name === ref)
+      return found ? [found] : []
     }
   }
-  return undefined
+  return []
 }
 
 export function collaborationWaitState(events: any[] = [], settled = false): 'waiting' | 'finished' | 'failed' | undefined {
@@ -314,10 +346,12 @@ export function collaborationTimeline(events: any[], snapshot: unknown, settled 
   const waitState = collaborationWaitState(events, settled)
   const lastWait = events.filter(isWaitToolCall).at(-1)
   for (const event of events) {
-    const task = matchDelegatedTask(event, tasks)
-    if (task) {
-      if (!panelMounted && !seen.has(task.id)) result.push({ type: 'child_task', event_id: `child-${task.id}`, task, timestamp: event.timestamp })
-      seen.add(task.id)
+    const matched = matchDelegatedTasks(event, tasks)
+    if (matched.length) {
+      for (const task of matched) {
+        if (!panelMounted && !seen.has(task.id)) result.push({ type: 'child_task', event_id: `child-${task.id}`, task, timestamp: event.timestamp })
+        seen.add(task.id)
+      }
       continue
     }
     if (tasks.length && isListToolCall(event)) continue

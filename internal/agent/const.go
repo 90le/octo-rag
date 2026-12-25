@@ -123,7 +123,7 @@ func toolExecutionTimeout(toolName string, arguments ...string) time.Duration {
 		return time.Duration(agenttools.WorkWaitSeconds(raw))*time.Second + workWaitToolSlack
 	}
 	switch toolName {
-	case agenttools.ToolConsultProduct, agenttools.ToolDelegateAgent, "consult_team":
+	case agenttools.ToolConsultProduct, agenttools.ToolDelegateAgent, agenttools.ToolDelegateEvidence, "consult_team":
 		// The channel, agent and existing root deadline can impose a shorter
 		// bound. The tool wrapper must not cut a permitted long task short.
 		return types.MaxCollaborationTimeoutSeconds * time.Second

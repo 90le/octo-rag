@@ -80,9 +80,9 @@
 
 重新启用外部智能体时，旧版本已取消且超过截止时间的转询可凭对应版本和原消息的回答防重键排除阻塞。保留原键与空回执，不触发补发。无法匹配的未确认回答仍阻止启用。
 
-主智能体通过 `delegate_agent` 的 `list` 分别获取内部运行任务 `members` 与本轮外部名片 `external_members`。名片引用只用于本轮，不是内部模板 ID。参数混用时在派发前提示纠正，不自动更换目标或重发。实际投递仍校验入口、角色、目标版本和渠道授权。不可用时仅通过 `WithProductConsultationReason` 透传白名单原因码 `external_reason`。
+主智能体通过 `delegate_agent` 的 `list` 分别获取内部运行任务 `members` 与本轮外部名片 `external_members`。名片引用只用于本轮，不是内部模板 ID。参数混用时在派发前提示纠正，不自动更换目标或重发。证据与附件操作（`cite`、`read_original`、`include_original`、`read_file`、`deliver_files`、`save_files`）拆分为独立工具 `delegate_evidence`，仅在本轮产生外部证据或附件后动态挂载，使 `delegate_agent` 保持精简（≤650 估算 Token）；`timeout_ms` 仅表示 `wait` 单次轮询窗口（1000～60000 ms），而非任务寿命，`step_id`/`depends_on`/`review_of` 仅限 `internal:` 任务。非法的 `intent=request` 只拒绝该次调用并返回结构化引导（`clarify`、`dispatch:"none"` 与下一步），不再整轮粘性锁定后续只读 `consult`。实际投递仍校验入口、角色、目标版本和渠道授权。不可用判定由 `ResolveExternalAccess` 统一驱动可用性接口、入口模拟和运行时提示（`WithProductConsultationReason` 透传白名单 `external_reason`），不对非管理端泄露受限目标名。
 
-外部转询在同一轮次内通过 `turnAuthCache`（`singleflight`）复用鉴权与成员列表读取，严禁跨轮次缓存，并在每次外部写操作（建子区、发问、原会话交付）前强制 `forceFresh=true` 实时复核。入站 WebSocket 命中活跃转询子区时仅通过 `NotifyRemoteWakeup` 唤醒等待协程执行核验后的 `SyncReplies`，绝不信任推送载荷本身。无硬截止的 `unknown` 或崩溃 `asking` 槽位按 `max(WaitSeconds, 600s)` 有界过期；健康度按 `(request_owner, target)` 去重并在非通信错误下立即释放半开租约；已停用目标不阻断启用目标。
+外部转询在同一轮次内通过 `TurnAuthContext` / `turnAuthCache`（15s 短 TTL、`(botUID, method, path)` 账号隔离键、完整重放分页 HTTP 响应头，`forceFresh=true` 失败即刻驱逐缓存，并经上下文全链路透传）复用鉴权与成员列表读取，严禁跨轮次缓存，并在每次外部写操作（建子区、发问、原会话交付）前强制 `forceFresh=true` 实时复核。入站 WebSocket 命中活跃转询子区时仅通过 `NotifyRemoteWakeup` 在单一 `select(wakeCh, timer)` 等待窗口内即时唤醒等待协程执行核验后的 `SyncReplies`，绝不信任推送载荷本身。进展守卫（`ProgressGuard v2`）按动作区分外部实答、`read_original`、`cite`、`send_message`、`interrupt` 等真进展与重复空转，触发守卫时先给予一轮无工具强制收尾汇总机会；`lead.pending` 出错时禁止静默丢弃回复，仍走受控终态答复通道。无硬截止的 `unknown` 或崩溃 `asking` 槽位按 `max(WaitSeconds, 600s)` 有界过期；健康度按 `(request_owner, target)` 去重并在非通信错误下立即释放半开租约；已停用目标不阻断启用目标。
 
 入口模拟仅解析渠道协作配置，解密已存模式后使用与真实 IM 相同的策略校验。管理页按租户、入口绑定、来源、角色、策略与生效版本展示外部候选。回复历史只统计同来源和同版本的已收答记录。预览不联系外部智能体，不替代运行时的成员核验和逐次鉴权。
 

@@ -830,8 +830,12 @@ loop:
 		// A slow startup, OAuth discovery or explicit refresh may have produced
 		// new definitions since the previous response. Publish them only here,
 		// after all previous tool calls have finished, and rebuild the wire list.
-		if e.toolRegistry != nil && (e.toolRegistry.RefreshMCPTools(ctx) || tools == nil) {
-			tools = e.buildToolsForLLM()
+		if e.toolRegistry != nil {
+			refreshedMCP := e.toolRegistry.RefreshMCPTools(ctx)
+			refreshedEvidence := e.toolRegistry.RefreshDelegateEvidence()
+			if refreshedMCP || refreshedEvidence || tools == nil {
+				tools = e.buildToolsForLLM()
+			}
 		}
 
 		// Each iteration runs inside an "agent.round.<N>" Langfuse span.

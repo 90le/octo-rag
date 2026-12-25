@@ -246,7 +246,7 @@ func (g *progressGuard) advanced(call types.ToolCall) bool {
 	case agenttools.ToolThinking, "spawn_agent", "followup_task", agenttools.ToolConsultProduct:
 		// A delegation request alone is not a delivered result.
 		return false
-	case agenttools.ToolDelegateAgent:
+	case agenttools.ToolDelegateAgent, agenttools.ToolDelegateEvidence:
 		return g.delegateActionAdvanced(call)
 	case agenttools.ToolSearchKnowledge:
 		if _, ok := r.Data["results"]; ok {
@@ -292,13 +292,13 @@ func (g *progressGuard) delegateActionAdvanced(call types.ToolCall) bool {
 			return false
 		}
 		position, _ := json.Marshal([]any{call.Args["refs"], call.Args["offset"], r.Data["next_offset"]})
-		return g.remember("delegate_agent:read_original\x00" + string(position) + text)
+		return g.remember(call.Name + ":read_original\x00" + string(position) + text)
 	case "include_original", "read_file", "cite", "deliver_files", "save_files", "send_message", "interrupt":
 		if text == "" {
 			return false
 		}
 		argsKey, _ := json.Marshal(call.Args)
-		return g.remember("delegate_agent:" + action + "\x00" + string(argsKey) + "\x00" + text)
+		return g.remember(call.Name + ":" + action + "\x00" + string(argsKey) + "\x00" + text)
 	default:
 		return false
 	}

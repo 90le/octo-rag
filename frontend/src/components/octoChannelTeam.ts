@@ -52,21 +52,24 @@ export function readChannelTeam(raw?: unknown): ChannelTeam | null {
   if (raw === undefined) return {
     ...defaults, policy_explicit: [...defaults.policy_explicit],
   }
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
-      Object.keys(raw).some(key => !Object.hasOwn(defaults, key))) return null
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const record = raw as Record<string, unknown>
-  const rawVersion = record.policy_version
+  const known: Record<string, unknown> = {}
+  for (const key of Object.keys(defaults)) {
+    if (Object.hasOwn(record, key)) known[key] = record[key]
+  }
+  const rawVersion = known.policy_version
   if (rawVersion != null && rawVersion !== 0 && rawVersion !== 1) return null
   const legacy = rawVersion == null || rawVersion === 0
-  const rawMode = record.mode ?? defaults.mode
+  const rawMode = known.mode ?? defaults.mode
   const implicitLegacyTimeout = legacy && rawMode !== 'off' ? defaultCollaborationSeconds : 0
-  const timeout = record.timeout_seconds == null && legacy ? implicitLegacyTimeout : record.timeout_seconds
+  const timeout = known.timeout_seconds == null && legacy ? implicitLegacyTimeout : known.timeout_seconds
   const candidate = {
     ...defaults,
-    ...record,
+    ...known,
     timeout_seconds: timeout ?? defaults.timeout_seconds,
     policy_version: legacy ? 0 : 1,
-    policy_explicit: Array.isArray(record.policy_explicit) ? record.policy_explicit : [],
+    policy_explicit: Array.isArray(known.policy_explicit) ? known.policy_explicit : [],
   }
   return channelTeamPayload(candidate as ChannelTeam)
 }

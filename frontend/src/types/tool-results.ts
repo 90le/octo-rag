@@ -40,7 +40,8 @@ export type DisplayType =
     | 'read_weknora_doc'
     | 'work_wait'
     | 'product_consultation'
-    | 'delegate_agent';
+    | 'delegate_agent'
+    | 'delegate_evidence';
 
 // Search result item
 export interface SearchResultItem {
@@ -491,7 +492,7 @@ export interface ProductConsultationTarget {
 }
 
 export interface ProductConsultationData {
-    display_type: 'product_consultation' | 'delegate_agent';
+    display_type: 'product_consultation' | 'delegate_agent' | 'delegate_evidence';
     targets?: Array<ProductConsultationTarget | string>;
     status?: string;
     source_count?: number;

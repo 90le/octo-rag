@@ -26,7 +26,7 @@ test('channel defaults are isolated and do not override stored opt-outs or forwa
   draft.mode = 'off'
   assert.deepEqual(team.readChannelTeam(), defaults)
   const unexpected = { ...disabled, members: [], pricing: {} }
-  assert.equal(team.readChannelTeam(unexpected), null)
+  assert.deepEqual(team.readChannelTeam(unexpected), disabled)
   assert.deepEqual(team.channelTeamPayload(unexpected), disabled)
   assert.deepEqual(team.readChannelTeam({ progress_card: false }), {
     ...defaults, timeout_seconds: 600, policy_version: 0, progress_card: false,

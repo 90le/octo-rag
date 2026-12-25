@@ -38,7 +38,7 @@
         </div>
         <div>
           <dt>{{ t('channelTeam.effective.externalWait') }}</dt>
-          <dd>{{ secondsText(view.external_reply_wait) }}</dd>
+          <dd>{{ externalWaitText(view.external_reply_wait) }}</dd>
           <small>{{ sourceText(view.external_reply_wait) }}</small>
         </div>
         <div>
@@ -120,9 +120,14 @@ function modeText(value?: CollaborationPolicyValue) {
   const mode = value?.mode || value?.stored_mode || 'auto'
   return t(`channelTeam.${mode}`)
 }
+const DEFAULT_EXTERNAL_REPLY_WAIT_SECONDS = 600
 function secondsText(value?: CollaborationPolicyValue) {
   if (policyUnlimited(value)) return t('channelTeam.effective.unlimited')
   return t('channelTeam.effective.seconds', { count: number(value!.value || 0) })
+}
+function externalWaitText(value?: CollaborationPolicyValue) {
+  if (policyUnlimited(value)) return t('channelTeam.effective.seconds', { count: number(DEFAULT_EXTERNAL_REPLY_WAIT_SECONDS) })
+  return secondsText(value)
 }
 function secondsValueText(value: number) {
   if (!value) return t('channelTeam.effective.unlimited')

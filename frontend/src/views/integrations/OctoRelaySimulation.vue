@@ -19,7 +19,10 @@
         <option v-for="agent in agents" :key="agent.id" :value="agent.id">{{ agent.label }}</option>
       </select>
     </label>
-    <small v-if="agentsFailed" role="alert">{{ relay('agentsUnavailable') }}</small>
+    <div v-if="agentsFailed" class="retry-row" role="alert">
+      <small>{{ relay('agentsUnavailable') }}</small>
+      <t-button size="small" variant="text" :disabled="pending" @click="loadAgents">{{ t('common.retry') }}</t-button>
+    </div>
     <small v-if="version" :data-version="version">{{ relay(agentId ? 'effectiveSimulation' : 'savedSimulation', { revision: version }) }}</small>
     <t-textarea v-model="question" :disabled="pending" :maxlength="2000" :placeholder="tr('question')" :aria-label="tr('question')" />
     <t-button class="simulation-action" :loading="pending" :disabled="!ready" @click="simulate">{{ tr('simulate') }}</t-button>
@@ -32,7 +35,10 @@
         <p>{{ relay('proposed') }} · {{ proposed }}</p>
       </template>
     </div>
-    <t-alert v-if="problem" theme="error" role="alert">{{ relay(problem) }}</t-alert>
+    <t-alert v-if="problem" theme="error" role="alert">
+      {{ relay(problem) }}
+      <t-button v-if="problem === 'failed' && target.pending && !editing" size="small" variant="text" :disabled="pending" @click="loadPendingRule">{{ t('common.retry') }}</t-button>
+    </t-alert>
   </div>
 </template>
 
@@ -59,6 +65,7 @@ const assignmentValid = ref(false)
 const role = ref('member'), question = ref(''), result = ref(''), proposed = ref('')
 const problem = ref(''), pending = ref(false), stale = ref(false)
 const unavailableReason = ref('')
+const fixPath = ref('')
 const feedback = ref<HTMLElement>()
 watch(result, value => {
   if (value) feedback.value?.scrollIntoView({ block: 'nearest' })
@@ -69,7 +76,7 @@ const liveSources = computed(() => editing.value?.active_rule?.scope_ids || prop
 const allowed = computed(() => agentId.value ? liveSources.value : editing.value?.rule?.scope_ids || props.target.scope_ids || [])
 const simulationSources = computed(() => [...new Set([...allowed.value, ...props.sources.map(s => s.id), scope.value].filter(Boolean))])
 const outsideSource = computed(() => !!scope.value && !allowed.value.includes(scope.value))
-const ready = computed(() => !pending.value && !stale.value && !outsideSource.value && role.value !== 'unverified' &&
+const ready = computed(() => !pending.value && !stale.value && role.value !== 'unverified' &&
   !!scope.value && !!question.value.trim() && (!agentId.value || agents.value.some(a => a.id === agentId.value)))
 function sourceName(id: string) {
   const source = props.sources.find(item => item.id === id)
@@ -91,7 +98,7 @@ const resultHint = computed(() => {
     case 'ambiguous': return relay('clarify')
     case 'explicit_required': return relay('explicit')
     case 'model_unavailable': return relay('modelUnavailable')
-    case 'unavailable': return unavailableReason.value ? t('agentEditor.experts.availability.' + unavailableReason.value) : relay('denied')
+    case 'unavailable': return fixPath.value || (unavailableReason.value ? t('agentEditor.experts.availability.' + unavailableReason.value) : relay('denied'))
     case 'invalid_choice': return tr('unknownResult')
     case 'mixed_question': return tr('splitQuestion')
     case 'unsafe_question': return relay('unsafeQuestion')
@@ -122,26 +129,9 @@ watch([question, scope, role, agentId], () => {
   result.value = proposed.value = ''
   if (!stale.value) problem.value = ''
 }, { flush: 'sync' })
-onMounted(async () => {
-  // The catalog is the running version. Only a rule-only preview reads a
-  // pending edit. A preview with an entry always uses the running grant.
-  if (props.target.pending && !editing.value) {
-    pending.value = true
-    try {
-      const { data } = await readRelayRule(props.target.id)
-      if (!mounted) return
-      checkVersion(data)
-      if (data.id !== props.target.id || !data.pending || data.active_revision !== liveRevision || !data.rule) throw new Error()
-      editing.value = data
-      scope.value = data.rule.scope_ids[0] || ''
-    } catch {
-      if (mounted) invalidate()
-      return
-    } finally {
-      if (mounted) pending.value = false
-    }
-  }
+async function loadAgents() {
   const tenant = auth.effectiveTenantId
+  agentsFailed.value = false
   try {
     const { data } = await listAllIMChannels()
     if (!mounted || tenant !== auth.effectiveTenantId) return
@@ -154,11 +144,45 @@ onMounted(async () => {
   } catch {
     if (mounted) agentsFailed.value = true
   }
+}
+async function loadPendingRule(): Promise<boolean> {
+  if (!props.target.pending || editing.value) return true
+  pending.value = true
+  problem.value = ''
+  try {
+    const { data } = await readRelayRule(props.target.id)
+    if (!mounted) return false
+    checkVersion(data)
+    if (data.id !== props.target.id || !data.pending || data.active_revision !== liveRevision || !data.rule) {
+      invalidate()
+      return false
+    }
+    editing.value = data
+    scope.value = data.rule.scope_ids[0] || ''
+    return true
+  } catch (e) {
+    if (!mounted) return false
+    if ([403, 409].includes((e as { status?: number })?.status || 0)) {
+      invalidate()
+    } else {
+      problem.value = 'failed'
+    }
+    return false
+  } finally {
+    if (mounted) pending.value = false
+  }
+}
+onMounted(async () => {
+  // The catalog is the running version. Only a rule-only preview reads a
+  // pending edit. A preview with an entry always uses the running grant.
+  const ok = await loadPendingRule()
+  if (!ok || !mounted) return
+  await loadAgents()
 })
 async function simulate() {
   if (!ready.value) return
   const run = ++generation
-  result.value = proposed.value = problem.value = unavailableReason.value = ''
+  result.value = proposed.value = problem.value = unavailableReason.value = fixPath.value = ''
   pending.value = true
   try {
     const { data } = await simulateRelay(props.target.id, {
@@ -171,11 +195,15 @@ async function simulate() {
     const reason = data.reason ?? ''
     if (agentId.value) {
       if (!data.candidate && reason === 'unavailable') {
-        // An old server may not expose diagnostics. Keep the original denial in that case.
-        const { data: items } = await relayAvailability(agentId.value, scope.value, role.value).catch(() => ({ data: [] }))
-        if (!mounted || run !== generation) return
-        const item = Array.isArray(items) && items.find(row => row.id === props.target.id)
-        if (item && !['ready', 'explicit'].includes(item.reason)) unavailableReason.value = item.reason
+        if (data.fix_path) {
+          fixPath.value = data.fix_path
+        } else {
+          // An old server may not expose diagnostics. Keep the original denial in that case.
+          const { data: items } = await relayAvailability(agentId.value, scope.value, role.value).catch(() => ({ data: [] }))
+          if (!mounted || run !== generation) return
+          const item = Array.isArray(items) && items.find(row => row.id === props.target.id)
+          if (item && !['ready', 'explicit'].includes(item.reason)) unavailableReason.value = item.reason
+        }
       }
       if (data.candidate && reason === 'model_choice' && data.action && ['delegate', 'compare', 'local_first'].includes(data.action)) {
         result.value = data.action === 'delegate' ? reason : data.action
@@ -202,6 +230,7 @@ async function simulate() {
 .simulation { max-height: min(62vh, calc(100dvh - 250px)); overflow: auto; padding: 2px; }
 .simulation label { gap: 4px; }
 .simulation-action { position: sticky; bottom: 0; z-index: 1; }
+.retry-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 @media (max-width: 480px) {
   .simulation { gap: 6px; scroll-padding-bottom: 40px; }
   .simulation label { gap: 2px; }

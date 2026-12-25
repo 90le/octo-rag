@@ -112,6 +112,8 @@ export const relayOperations = (id: string) => get<Response<RelayOperations>>(en
 export interface RelaySimulation {
   candidate: boolean
   reason?: string
+  primary_blocker?: string
+  fix_path?: string
   action?: 'local' | 'delegate' | 'clarify' | 'compare' | 'refuse' | 'local_first'
   proposed_question?: string
   assignment_valid?: boolean
