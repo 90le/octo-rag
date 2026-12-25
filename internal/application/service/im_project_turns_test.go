@@ -38,6 +38,14 @@ func TestIMProjectTurnKeepsCommittedRevisionWhenStopIsUnconfirmed(t *testing.T) 
 
 	backend := &imProjectBackend{imTestBackend: &imTestBackend{}}
 	backend.ensureFn = func(context.Context, string, bool) (string, error) { return "container", nil }
+	stopCalls := 0
+	backend.stopFn = func(context.Context, string, string) error {
+		stopCalls++
+		if stopCalls == 1 {
+			return errors.New("docker stop unconfirmed")
+		}
+		return nil
+	}
 	backend.inspectFn = func(context.Context, string, string) (sandbox.IMProjectSnapshot, error) {
 		return sandbox.IMProjectSnapshot{
 			Present: true, TotalBytes: 4, Digest: strings.Repeat("a", 64),
@@ -59,18 +67,15 @@ func TestIMProjectTurnKeepsCommittedRevisionWhenStopIsUnconfirmed(t *testing.T) 
 	ctx = types.WithIMSandboxGrant(ctx, grant)
 	track, done, err := barrier.BeginProjectWrite()
 	require.NoError(t, err)
-	stopCalls := 0
-	track("container", func(context.Context) error {
-		stopCalls++
-		if stopCalls == 1 {
-			return errors.New("docker stop unconfirmed")
-		}
-		return nil
+	track("container", func(stopCtx context.Context) error {
+		return backend.StopIMSession(stopCtx, actor.session, "container")
 	})
 	done()
 	require.NoError(t, barrier.BindProjectSandbox("container", func(context.Context) error { return nil }))
 
-	turn, err := store.BeginTurn(ctx, scope, workspaceRequest(base.RevisionID, 0), workingFence, nil)
+	req := workspaceRequest(base.RevisionID, 0)
+	req.ReserveActualBytes = true
+	turn, err := store.BeginTurn(ctx, scope, req, workingFence, nil)
 	require.NoError(t, err)
 	projectTurn := &IMProjectTurn{
 		manager: nil, store: store, scope: scope, base: base, turn: turn,
@@ -152,7 +157,6 @@ func TestIMProjectTurnUnchangedContentCreatesNoRevision(t *testing.T) {
 	require.NoError(t, err)
 
 	readCalls := 0
-	stopCalls := 0
 	backend := &imProjectBackend{imTestBackend: &imTestBackend{}}
 	backend.ensureFn = func(context.Context, string, bool) (string, error) { return "container", nil }
 	backend.inspectFn = func(context.Context, string, string) (sandbox.IMProjectSnapshot, error) {
@@ -182,9 +186,8 @@ func TestIMProjectTurnUnchangedContentCreatesNoRevision(t *testing.T) {
 	ctx = types.WithIMSandboxGrant(ctx, grant)
 	track, done, err := barrier.BeginProjectWrite()
 	require.NoError(t, err)
-	track("container", func(context.Context) error {
-		stopCalls++
-		return nil
+	track("container", func(stopCtx context.Context) error {
+		return backend.StopIMSession(stopCtx, actor.session, "container")
 	})
 	done()
 	require.NoError(t, barrier.BindProjectSandbox("container", func(context.Context) error { return nil }))
@@ -202,7 +205,7 @@ func TestIMProjectTurnUnchangedContentCreatesNoRevision(t *testing.T) {
 	require.False(t, changed)
 	require.Nil(t, result)
 	require.Zero(t, readCalls, "unchanged digests must not be read or uploaded again")
-	require.Equal(t, 1, stopCalls)
+	require.Equal(t, int32(1), backend.stops.Load())
 
 	head, err := store.Read(ctx, scope, "")
 	require.NoError(t, err)

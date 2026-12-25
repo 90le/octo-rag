@@ -273,6 +273,7 @@ func projectOutputContext(t *testing.T, f *resendFixture) (context.Context, *qaR
 	t.Helper()
 	req := f.admit(t, "owner", "group", "创建文件，先不要发我", "")
 	require.NoError(t, f.service.db.AutoMigrate(&types.MessageArtifactRecord{}))
+	require.NoError(t, f.service.db.Exec("CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT, role TEXT, is_fallback BOOLEAN, deleted_at DATETIME)").Error)
 	reportHash := sha256.Sum256([]byte("report"))
 	collector := &projectOutputCollector{
 		deliveredIMArtifactCollector: &deliveredIMArtifactCollector{},
@@ -288,6 +289,7 @@ func projectOutputContext(t *testing.T, f *resendFixture) (context.Context, *qaR
 	ctx = f.service.businessContext(ctx, req, req.scope)
 	ctx = f.service.beginIMArtifactTurn(ctx, req)
 	msg := &types.Message{ID: "answer", SessionID: req.session.ID, Role: "assistant"}
+	require.NoError(t, f.service.db.Exec("INSERT INTO messages VALUES (?,?,'assistant',false,NULL)", msg.ID, msg.SessionID).Error)
 	bindTextOutput(ctx, msg)
 	ctx = context.WithValue(ctx, imProjectOutputStageKey{}, &imProjectOutputStage{})
 	ctx = context.WithValue(ctx, imProjectDeferredDeliveryKey{}, true)

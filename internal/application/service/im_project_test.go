@@ -27,10 +27,14 @@ type imProjectBackend struct {
 	inspectFn      func(context.Context, string, string) (sandbox.IMProjectSnapshot, error)
 	readFn         func(context.Context, string, string, string, string, int64, int64) ([]byte, error)
 	startFn        func(context.Context, string, string) error
+	stopFn         func(context.Context, string, string) error
 }
 
 func (b *imProjectBackend) StopIMSession(ctx context.Context, sid, id string) error {
 	b.stops.Add(1)
+	if b.stopFn != nil {
+		return b.stopFn(ctx, sid, id)
+	}
 	return b.imTestBackend.StopIMSession(ctx, sid, id)
 }
 
