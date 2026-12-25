@@ -72,8 +72,6 @@ func TestDockerIMProjectTurnManagerIntegration(t *testing.T) {
 	ctx = types.WithIMWorkspaceIdentity(ctx, identity)
 	ctx = types.WithSandboxTenantID(ctx, 7)
 	pinner := NewSessionSandboxPinner(f.db)
-	pin, err := pinner.Pin(ctx, actor.session, SandboxPin{ConfigID: "cfg-7", TenantID: 7})
-	require.NoError(t, err)
 	validated, err := validateIMSandboxPin(ctx, pinner, actor.session, false)
 	require.NoError(t, err)
 	ctx, err = validated.withBaseline(ctx)
@@ -104,6 +102,10 @@ func TestDockerIMProjectTurnManagerIntegration(t *testing.T) {
 		}
 	}()
 
+	// A legacy pin has no stored owner yet. The production resolver must bind
+	// the session tenant before workspace admission compares physical pins.
+	guard, _, pin, err := manager.guard(ctx)
+	require.NoError(t, err)
 	store, scope, err := EnsureIMWorkspaceProject(ctx, f.db, f.files, nil, manager.admission(f.files, pin))
 	require.NoError(t, err)
 	first, err := manager.Begin(ctx, IMProjectTurnStart{
@@ -111,8 +113,6 @@ func TestDockerIMProjectTurnManagerIntegration(t *testing.T) {
 	})
 	require.NoError(t, err)
 	ctx = first.Apply(ctx)
-	guard, _, _, err := manager.guard(ctx)
-	require.NoError(t, err)
 	result, err := guard.ExecShellCommand(
 		ctx, actor.session, "mkdir -p /workspace/project && printf 'first' > /workspace/project/note.txt",
 		"/workspace", 30*time.Second, nil,

@@ -71,6 +71,20 @@ func resolveIMSandboxForExecution(
 	if err != nil || winner.ConfigID != grant.ConfigID || winner.TenantOr(grant.TenantID) != grant.TenantID {
 		return nil, SandboxPin{}, types.ErrIMSandboxDenied
 	}
+	if winner.TenantID == 0 {
+		// Session pins written before sandbox_config_tenant_id existed have a
+		// zero owner, while workspace admission normalizes the owner to the
+		// session tenant. Persist the same owner once so both views bind the
+		// exact same physical config and legacy sessions stay usable.
+		if err := pinner.recordOwner(ctx, sessionID, grant.TenantID); err != nil {
+			return nil, SandboxPin{}, types.ErrIMSandboxDenied
+		}
+		owned, found, readErr := pinner.read(ctx, sessionID)
+		if readErr != nil || !found || owned.ConfigID != winner.ConfigID || owned.TenantID != grant.TenantID {
+			return nil, SandboxPin{}, types.ErrIMSandboxDenied
+		}
+		winner = owned
+	}
 	if _, err := ValidateIMSandboxPin(ctx, pinner, sessionID, false); err != nil {
 		return nil, SandboxPin{}, err
 	}

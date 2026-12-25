@@ -9,6 +9,7 @@ on:
       - "internal/agent/collaboration/policy_baseline_test.go"
       - "internal/application/service/tenant_skill*.go"
       - "internal/application/service/workspace*.go"
+      - "internal/application/service/file/workspace*.go"
       - "internal/application/service/im_project*.go"
       - "internal/application/service/im_project_turn*.go"
       - "internal/application/service/artifact_collector*.go"
