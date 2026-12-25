@@ -1780,7 +1780,7 @@ func (e *AgentEngine) canWrapUpParentProgress(ctx context.Context, b *collaborat
 			allBlocked = false
 		}
 	}
-	return !(anyBlocked && allBlocked)
+	return !anyBlocked || !allBlocked
 }
 
 func (e *AgentEngine) holdCollaborationForProgress(ctx context.Context) error {
