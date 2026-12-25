@@ -199,6 +199,7 @@ func newBridgeFixture(t *testing.T) *bridgeFixture {
 	} {
 		require.NoError(t, db.Exec(sql).Error)
 	}
+	require.NoError(t, db.AutoMigrate(&OctoTaskRef{}, &OctoTaskControl{}))
 	channel := &IMChannel{
 		ID: "channel", TenantID: 7, AgentID: "agent", Platform: "octo", Enabled: true,
 		Mode: "websocket", SessionMode: "user", OwnerIdentityGeneration: "v1",

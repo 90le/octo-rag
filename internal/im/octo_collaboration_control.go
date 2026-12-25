@@ -32,6 +32,7 @@ type octoTeamCommand struct {
 	fromCard            bool
 	nativeSlash         bool
 	nativeRevision      bool
+	natural             bool
 }
 
 func cutTeamField(s string) (string, string) {
@@ -111,59 +112,171 @@ func (s *Service) activeOctoTeam(id string, b *octoExecutionBinding) *octoTeamTu
 
 func (s *Service) handleOctoTeamCommand(ctx context.Context, c octoTeamCommand, b *octoExecutionBinding,
 	mapping *ChannelSession, scope *ExecutionScope, adapter Adapter, msg *IncomingMessage,
-) (*octoTeamFollowup, error) {
+) (*octoTeamFollowup, bool, error) {
 	if !b.teamOrigin() {
-		return nil, ErrScopeDenied
+		return nil, true, ErrScopeDenied
 	}
 	channel, err := b.recheck(ctx)
 	if err != nil {
-		return nil, err
+		return nil, true, err
 	}
-	var reply string
-	id, matched := b.quotedTeamID(c)
-	c.id = id
 	policy := OctoTeamPolicyFor(channel)
+	send := func(text string) error {
+		if text == "" || c.fromCard {
+			return nil
+		}
+		if err := adapter.SendReply(ctx, msg, &ReplyMessage{Content: text, IsFinal: true}); err != nil {
+			// The native adapter owns the pending reply and its retry. Returning a
+			// handler error here would turn a safe delivery retry into failed input.
+			logger.Warnf(ctx, "[IM] Collaboration control reply was not acknowledged")
+		}
+		return nil
+	}
+	if c.action == teamList {
+		if !c.valid() {
+			return nil, true, send("请发送 /tasks 查看本会话中可操作的任务。")
+		}
+		decision, aerr := s.acceptOctoTaskControl(ctx, b, scope, policy, octoTaskControlInput{
+			RequestMessageID: b.msg.MessageID, SourceKind: octoSourceList,
+			Action: octoActionList, ReceivedAt: s.octoControlReceivedAt(ctx, b, b.msg.MessageID),
+		})
+		if aerr != nil {
+			logger.Warnf(ctx, "[IM] Octo task list admission failed")
+			return nil, true, send("暂时无法核实任务记录，未执行操作。")
+		}
+		if decision.DigestMismatch {
+			return nil, true, send(octoControlReplyForDecision(c, decision))
+		}
+		reply := s.nativeRunCommand(ctx, c, b, scope, policy, mapping)
+		if !decision.StorageMissing && !decision.Replayed && decision.Accepted {
+			s.completeOctoTaskControl(ctx, b, b.msg.MessageID, octoActionList,
+				octoControlApplied, octoOutcomeApplied, decision.ResultVersion, "")
+		}
+		return nil, true, send(reply)
+	}
+
+	target, targetErr := s.octoTaskTargetForCommand(ctx, c, b, scope, policy)
+	if targetErr != nil {
+		logger.Warnf(ctx, "[IM] Octo task target lookup failed")
+		return nil, true, send("暂时无法核实任务记录，未执行操作。")
+	}
+	if target.BypassNatural {
+		// A natural phrase with no trusted reference and no active target is an
+		// ordinary question, not a control. Let it take the normal QA path.
+		return nil, false, nil
+	}
+	if target.ID != "" {
+		c.id = target.ID
+	}
+
+	var syntaxReply string
 	switch {
-	case !matched:
-		reply = teamUnavailable
+	case target.Ambiguous:
+		syntaxReply = octoTaskAmbiguousReply(target.Candidates)
+	case !target.Matched && (b.msg.Quote != nil || c.id != ""):
+		syntaxReply = teamUnavailable
 	case !c.valid() && c.action == teamRevise:
-		reply = "请引用原题或原卡，并复制 /status 任务号 中的修改目标指令。未修改任务。"
+		syntaxReply = "请引用原题或原卡，并复制 /status 任务号 中的修改目标指令。未修改任务。"
 	case !c.valid() && c.nativeSlash:
-		reply = "请先用 /tasks 查看任务号，再发送 /status 任务号。暂停、恢复或重试请复制详情中的完整指令。"
+		syntaxReply = "请先用 /tasks 查看任务号，再发送 /status 任务号。暂停、恢复或重试请复制详情中的完整指令。"
 	case !c.valid():
-		reply = "请按进度卡中的格式发送指令，例如「查看详情 任务号」或「继续追问 任务号 问题」。"
-	case c.nativeSlash && (c.action == teamList || c.action == teamDetails || c.action == teamStop):
+		syntaxReply = "请按进度卡中的格式发送指令，例如「查看详情 任务号」或「继续追问 任务号 问题」。"
+	case !target.Matched:
+		syntaxReply = teamUnavailable
+	}
+	if syntaxReply != "" {
+		return nil, true, send(syntaxReply)
+	}
+
+	liveTeam := s.activeOctoTeam(c.id, b)
+	needsLiveTeam := c.action == "pause" || c.action == "resume" || c.action == "retry" ||
+		c.action == teamRevise || c.action == teamAdd
+	canAcceptLive := !needsLiveTeam || (liveTeam != nil && policy.Mode != types.CollaborationModeOff)
+	decision := octoTaskControlDecision{}
+	enforced := false
+	if c.action != teamAsk && target.Ref != nil && !target.StorageUnavailable && canAcceptLive {
+		if action, ok := octoTaskCommandAction(c); ok {
+			var aerr error
+			decision, aerr = s.acceptOctoTaskControl(ctx, b, scope, policy, octoTaskControlInput{
+				RequestMessageID: b.msg.MessageID, TaskID: c.id,
+				SourceKind: target.SourceKind, Action: action, Content: c.content,
+				ExpectedVersion: octoCommandTargetVersion(target.Ref, liveTeam, c),
+				ReceivedAt:      s.octoControlReceivedAt(ctx, b, b.msg.MessageID),
+			})
+			if aerr != nil {
+				logger.Warnf(ctx, "[IM] Octo task control admission failed")
+				return nil, true, send("暂时无法核实任务记录，未执行操作。")
+			}
+			if !decision.StorageMissing && decision.Outcome != octoOutcomeNotFound {
+				enforced = true
+			}
+		}
+	}
+	readOnly := c.action == teamDetails
+	if enforced {
+		if decision.DigestMismatch || !decision.Replayed && !decision.Accepted {
+			return nil, true, send(octoControlReplyForDecision(c, decision))
+		}
+		if decision.Replayed && !readOnly {
+			return nil, true, send(octoControlReplyForDecision(c, decision))
+		}
+	}
+
+	var reply string
+	var followup *octoTeamFollowup
+	switch {
+	case c.nativeSlash && (c.action == teamDetails || c.action == teamStop):
 		reply = s.nativeRunCommand(ctx, c, b, scope, policy, mapping)
-	case c.action == teamStop || policy.Mode != types.CollaborationModeOff:
+	case c.action == teamStop || c.action == teamDetails || policy.Mode != types.CollaborationModeOff:
 		// A user can see the delivered answer while SendReply is still
 		// returning. Only a follow-up may consult the receipt ahead of the
 		// live turn. Stop, details and supplements retain their live gates.
-		t := s.activeOctoTeam(c.id, b)
+		t := liveTeam
 		receipt, ok := b.recentTeam(mapping, c.id)
 		if t != nil && (c.action != teamAsk || !ok) {
 			reply = t.controlTurn(ctx, c, b, scope, policy)
 		} else if ok {
-			var follow *octoTeamFollowup
-			reply, follow = receipt.continueTurn(ctx, c, b, policy)
-			if follow != nil {
-				return follow, nil
+			reply, followup = receipt.continueTurn(ctx, c, b, policy)
+		} else if target.Ref != nil && (c.action == teamDetails || c.action == teamStop) {
+			if c.action == teamStop {
+				reply = s.nativeRunCommand(ctx, c, b, scope, policy, mapping)
+			} else {
+				reply = octoTaskStatusText(target.Ref)
 			}
 		}
 	}
-	if c.fromCard {
-		// Progress actions have no ordinary delivery slot. Terminal feedback is
-		// the edit of the original card, never a second outbound message.
-		return nil, nil
+	if followup != nil {
+		return followup, true, nil
 	}
 	if reply == "" {
 		reply = teamUnavailable
 	}
-	if err := adapter.SendReply(ctx, msg, &ReplyMessage{Content: reply, IsFinal: true}); err != nil {
-		// The native adapter owns the pending reply and its retry. Returning a
-		// handler error here would turn a safe delivery retry into failed input.
-		logger.Warnf(ctx, "[IM] Collaboration control reply was not acknowledged")
+	if enforced && !decision.Replayed && decision.Accepted {
+		action, _ := octoTaskCommandAction(c)
+		switch {
+		case action == octoActionStop:
+			s.completeOctoTaskControl(ctx, b, b.msg.MessageID, action,
+				octoControlAccepted, octoOutcomeAccepted, decision.ResultVersion, "")
+		case action == octoActionList || action == octoActionStatus:
+			s.completeOctoTaskControl(ctx, b, b.msg.MessageID, action,
+				octoControlApplied, octoOutcomeApplied, decision.ResultVersion, "")
+		case octoCommandReplyRejected(reply):
+			s.completeOctoTaskControl(ctx, b, b.msg.MessageID, action,
+				octoControlRejected, octoOutcomeStale, decision.ResultVersion, "action_rejected")
+		default:
+			s.completeOctoTaskControl(ctx, b, b.msg.MessageID, action,
+				octoControlApplied, octoOutcomeApplied, decision.ResultVersion, "")
+		}
+	} else if enforced && readOnly && !decision.Replayed {
+		s.completeOctoTaskControl(ctx, b, b.msg.MessageID, octoActionStatus,
+			octoControlApplied, octoOutcomeApplied, decision.ResultVersion, "")
 	}
-	return nil, nil
+	if c.fromCard {
+		// Progress actions have no ordinary delivery slot. Terminal feedback is
+		// the edit of the original card, never a second outbound message.
+		return nil, true, nil
+	}
+	return nil, true, send(reply)
 }
 
 func (t *octoTeamTurn) controlTurn(ctx context.Context, c octoTeamCommand, b *octoExecutionBinding,

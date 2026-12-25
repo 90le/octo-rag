@@ -35,9 +35,11 @@ func (s *Service) publishNativeRun(ctx context.Context, r nativeRun, message str
 }
 
 type nativeCandidate struct {
-	queued *qaRequest
-	local  *inflightEntry
-	remote string
+	queued  *qaRequest
+	local   *inflightEntry
+	remote  string
+	durable *OctoTaskRef
+	admin   bool
 }
 
 const (
@@ -117,14 +119,29 @@ func (s *Service) nativeRunCommand(ctx context.Context, c octoTeamCommand, b *oc
 	if !ok {
 		return "暂时无法核实任务记录，未执行操作。"
 	}
+	if durable, available, err := s.octoTaskCandidates(ctx, b, scope, policy, true); err != nil {
+		return "暂时无法核实任务记录，未执行操作。"
+	} else if available {
+		for _, candidate := range durable {
+			ref := candidate.Ref
+			item := entries[ref.TaskID]
+			item.durable, item.admin = &ref, candidate.Administrator
+			entries[ref.TaskID] = item
+		}
+	}
 	if c.action == teamList {
 		var rows []string
 		for id, item := range entries {
 			label := "运行中"
 			if item.queued != nil {
 				label = "排队中"
-			} else if item.local == nil {
+			} else if item.local == nil && item.remote != "" {
 				label = "其他实例运行记录"
+			} else if item.local == nil && item.durable != nil {
+				label = octoTaskCandidateLabel(item.durable)
+			}
+			if item.admin {
+				label += " · 组内成员任务"
 			}
 			rows = append(rows, id+" · "+label)
 		}
@@ -157,19 +174,58 @@ func (s *Service) nativeRunCommand(ctx context.Context, c octoTeamCommand, b *oc
 			text, _ := receipt.continueTurn(ctx, c, b, policy)
 			return text
 		}
+		if ref, _, exists, available, err := s.findAuthorizedOctoTask(ctx, b, scope, policy, c.id); err == nil && available && exists && ref != nil {
+			if c.action == teamDetails {
+				return octoTaskStatusText(ref)
+			}
+			if octoTaskTerminal(ref.State) {
+				return "任务已结束，未重复停止。"
+			}
+		}
 		return teamUnavailable
 	}
 	if item.queued != nil {
 		q := s.qaQueue
 		q.mu.Lock()
-		defer q.mu.Unlock()
 		if c.action == teamDetails {
+			q.mu.Unlock()
 			return "当前任务正在排队。"
 		}
-		if q.removeMatchingLocked(item.queued.userKey, item.queued) {
+		removed := q.removeMatchingLocked(item.queued.userKey, item.queued)
+		q.mu.Unlock()
+		if removed {
+			s.finishQueuedOctoStop(ctx, b, c.id)
 			return "已取消排队中的任务。"
 		}
 		return noRun
+	}
+	if item.queued == nil && item.local == nil {
+		if c.action == teamDetails {
+			if item.remote != "" {
+				return "已找到运行中的任务记录，等待处理结果。"
+			}
+			if item.durable != nil {
+				return octoTaskStatusText(item.durable)
+			}
+		}
+		if c.action == teamStop {
+			if s.removeQueuedOctoTask(c.id) {
+				s.finishQueuedOctoStop(ctx, b, c.id)
+				return "已取消排队中的任务。"
+			}
+			if s.cancelLocalOctoTask(c.id) {
+				return "已请求中止当前回答。已发出的消息无法撤回。"
+			}
+			if item.remote != "" {
+				if err := s.writeStopEvent(ctx, b.sessionID, item.remote); err != nil {
+					return "无法确认停止请求已提交，请核实任务状态。"
+				}
+				return "已提交停止请求，等待执行端确认。"
+			}
+			if item.durable != nil {
+				return "已提交停止请求，等待执行端确认。"
+			}
+		}
 	}
 	if item.local != nil {
 		if c.action == teamDetails {
@@ -182,10 +238,53 @@ func (s *Service) nativeRunCommand(ctx context.Context, c octoTeamCommand, b *oc
 		return "已请求中止当前回答。已发出的消息无法撤回。"
 	}
 	if c.action == teamDetails {
+		if item.durable != nil {
+			return octoTaskStatusText(item.durable)
+		}
 		return "已找到运行中的任务记录，等待处理结果。"
 	}
 	if err := s.writeStopEvent(ctx, b.sessionID, item.remote); err != nil {
 		return "无法确认停止请求已提交，请核实任务状态。"
 	}
 	return "已提交停止请求，等待执行端确认。"
+}
+
+func (s *Service) removeQueuedOctoTask(taskID string) bool {
+	if s == nil || s.qaQueue == nil || taskID == "" {
+		return false
+	}
+	q := s.qaQueue
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, req := range q.queue {
+		if req != nil && req.octoBinding != nil && req.octoBinding.teamID() == taskID {
+			if q.removeMatchingLocked(req.userKey, req) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *Service) cancelLocalOctoTask(taskID string) bool {
+	if s == nil || taskID == "" {
+		return false
+	}
+	var target *inflightEntry
+	s.inflight.Range(func(key, value any) bool {
+		run, ok := key.(nativeRun)
+		if !ok || run.id != taskID {
+			return true
+		}
+		if entry, ok := value.(*inflightEntry); ok && entry != nil {
+			target = entry
+			return false
+		}
+		return true
+	})
+	if target == nil {
+		return false
+	}
+	target.cancel()
+	return true
 }

@@ -24,6 +24,7 @@ var versionedSQLiteTables = []string{
 	"local_source_spaces", "local_source_roots", "local_source_registry_state", "local_source_file_states",
 	"octo_knowledge_issues", "octo_knowledge_issue_events", "octo_knowledge_contacts", "octo_knowledge_proposals",
 	"octo_message_inbox", "octo_file_deliveries", "octo_scope_knowledge_grants",
+	"octo_task_refs", "octo_task_controls",
 	"octo_quality_reviews", "octo_quality_settings", "octo_quality_attempts",
 	"octo_report_schedules", "octo_report_runs", "octo_report_run_deliveries",
 	"octo_card_bindings", "octo_card_events", "octo_card_event_cursors",
@@ -129,7 +130,7 @@ var versionedSQLiteColumns = map[string][]string{
 	"octo_report_schedules":   {"sender_channel_id", "delivery_targets_json", "scope_filter_json"},
 }
 
-const expectedSQLiteMigrationVersion = 105
+const expectedSQLiteMigrationVersion = 106
 
 func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 	repoRoot := sqliteRepoRoot(t)

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
+	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -157,6 +158,7 @@ type octoTeamTurn struct {
 	references, files          int
 	guarded, revising, partial bool
 	assistantID                string
+	groupID                    string
 	binding                    *octoExecutionBinding
 	deliveryGap                string
 }
@@ -188,8 +190,16 @@ func (t *octoTeamTurn) report(ctx context.Context, next types.ChannelCollaborati
 		t.mu.Unlock()
 		return
 	}
+	groupChanged := next.GroupID != "" && t.groupID != next.GroupID
+	if next.GroupID != "" {
+		t.groupID = next.GroupID
+	}
 	t.status = next
+	binding := t.binding
 	t.mu.Unlock()
+	if groupChanged && binding != nil && binding.service != nil {
+		_ = binding.service.updateOctoTaskGroup(ctx, binding, t.id, next.GroupID)
+	}
 	// The adapter coalesces edits and checks native membership again before
 	// sending an update. Never make an HTTP authorization call per tool event.
 	if t.policy.ProgressCard {
@@ -468,6 +478,13 @@ func (s *Service) beginOctoTeam(ctx context.Context, req *qaRequest, kbIDs []str
 	}
 	if _, loaded := s.octoTeams.LoadOrStore(t.id, t); loaded {
 		return ctx, nil, ErrScopeDenied
+	}
+	kind, fixedTeamID := octoTaskKindTeam, ""
+	if fixed != nil {
+		kind, fixedTeamID = octoTaskKindFixedTeam, fixed.ID
+	}
+	if err := s.updateOctoTaskKind(ctx, b, b.teamID(), kind, fixedTeamID); err != nil {
+		logger.Warnf(ctx, "[IM] Unable to persist Octo task execution kind")
 	}
 	ctx = types.WithCollaborationConfig(ctx, plan)
 	if fixed != nil {

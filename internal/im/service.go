@@ -2103,9 +2103,13 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 		} else if cmd := nativeFileCommand(commandText); cmd != "" && msg.FileKey == "" && teamCommand.action == "" {
 			msg.octoOutputCommand = cmd
 			commandText = ""
+		} else if teamCommand.action == "" {
+			if control, ok := naturalOctoTaskCommand(msg); ok {
+				teamCommand = control
+			}
 		}
 	}
-	isCommand := s.cmdRegistry.IsRegistered(commandText) || (teamCommand.action == teamStop && teamCommand.valid())
+	isCommand := s.cmdRegistry.IsRegistered(commandText) || (teamCommand.action == teamStop && teamCommand.valid() && !teamCommand.natural)
 	if !isCommand {
 		rateLimitKey := makeUserKey(channelID, msg.UserID, msg.ChatID, threadID)
 		if !s.rateLimiter.Allow(ctx, rateLimitKey, s.rateLimitMax) {
@@ -2254,9 +2258,16 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 		teamCommand = s.quotedRevision(commandText, binding)
 	}
 	if teamCommand.action != "" {
-		followup, err = s.handleOctoTeamCommand(sessionCtx, teamCommand, binding, channelSession, scope, adapter, msg)
-		if err != nil || followup == nil {
+		var handled bool
+		followup, handled, err = s.handleOctoTeamCommand(sessionCtx, teamCommand, binding, channelSession, scope, adapter, msg)
+		if err != nil {
 			return err
+		}
+		if handled && followup == nil {
+			return nil
+		}
+		if !handled {
+			teamCommand = octoTeamCommand{}
 		}
 	}
 	sessionCtx = withBoundIMSandboxGrant(sessionCtx, binding, savedAgent, scope)
@@ -2313,10 +2324,31 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 		tenant:       tenant,
 		userKey:      userKey,
 	}
+	if binding != nil && binding.teamOrigin() {
+		policy := OctoTeamPolicyFor(channel)
+		if live, liveErr := binding.liveChannel(sessionCtx); liveErr == nil && live != nil {
+			policy = OctoTeamPolicyFor(live)
+		}
+		if _, refErr := s.ensureOctoTaskRef(sessionCtx, binding, policy); refErr != nil && !errors.Is(refErr, errOctoTaskStorageMissing) {
+			qaCancel()
+			logger.Warnf(ctx, "[IM] Unable to persist Octo task reference")
+			_ = adapter.SendReply(ctx, msg, &ReplyMessage{
+				Content: "暂时无法保存任务记录，请稍后重试。",
+				IsFinal: true,
+			})
+			return nil
+		}
+	}
 
 	pos, enqueueErr := s.qaQueue.Enqueue(req)
 	if enqueueErr != nil {
 		qaCancel()
+		if binding != nil {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(sessionCtx), 5*time.Second)
+			s.finishOctoTaskRef(cleanup, binding, ProcessingFailed)
+			s.markOctoTaskIsolationReleased(cleanup, binding)
+			cancel()
+		}
 		logger.Warnf(ctx, "[IM] Queue rejected: user=%s reason=%v", msg.UserID, enqueueErr)
 		_ = adapter.SendReply(ctx, msg, &ReplyMessage{
 			Content: "当前排队人数较多，请稍后再试。",
@@ -2387,6 +2419,22 @@ func (s *Service) persistIMLastRequestState(ctx context.Context, sessionID strin
 // It is called by qaQueue workers and must not block indefinitely.
 func (s *Service) executeQARequest(req *qaRequest) {
 	defer req.cancel()
+	if req.octoBinding != nil {
+		check, cancel := context.WithTimeout(context.WithoutCancel(req.ctx), 5*time.Second)
+		run, _ := s.beginOctoTaskExecution(check, req.octoBinding)
+		cancel()
+		if !run {
+			return
+		}
+		watchCtx, stopWatch := context.WithCancel(req.ctx)
+		go s.watchOctoTaskStop(watchCtx, req)
+		defer func() {
+			stopWatch()
+			release, releaseCancel := context.WithTimeout(context.WithoutCancel(req.ctx), 5*time.Second)
+			s.markOctoTaskIsolationReleased(release, req.octoBinding)
+			releaseCancel()
+		}()
+	}
 	if lifecycle, ok := req.adapter.(interface {
 		ExecutionFinished(context.Context, *IncomingMessage)
 	}); ok {
@@ -2425,6 +2473,21 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return
 	}
+	var team *octoTeamTurn
+	var display turnProgress
+	progressResult := ProcessingFailed
+	pendingTeamReply := false
+	defer func() {
+		if team != nil {
+			progressResult = team.finish(ctx, req.octoBinding, progressResult, pendingTeamReply)
+		}
+		display.finish(progressResult)
+		if req.octoBinding != nil {
+			finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			s.finishOctoTaskRef(finishCtx, req.octoBinding, progressResult)
+			cancel()
+		}
+	}()
 
 	// Track in-flight request so /stop can cancel it.
 	entry := &inflightEntry{cancel: req.cancel}
@@ -2490,6 +2553,11 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 	ctx, _ = s.withIMSourceEvidenceProof(ctx, req)
 	defer octobusiness.ClearDeliveredTextFiles(ctx)
 	if s.handleOctoResend(ctx, req) {
+		if ctx.Err() != nil {
+			progressResult = ProcessingStopped
+		} else {
+			progressResult = ProcessingCompleted
+		}
 		return
 	}
 	if req.octoBinding != nil {
@@ -2500,6 +2568,11 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 		ctx = context.WithValue(ctx, externalSourcesKey{}, req.sources)
 	}
 	if s.handleProductRelay(ctx, req) {
+		if ctx.Err() != nil {
+			progressResult = ProcessingStopped
+		} else {
+			progressResult = ProcessingCompleted
+		}
 		return
 	}
 	if len(req.productCapabilities) > 0 {
@@ -2509,16 +2582,6 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 		ctx = context.WithValue(ctx, outputBindingKey{}, req.octoBinding)
 		ctx = context.WithValue(ctx, textOutputKey{}, &textOutputStage{})
 	}
-	var team *octoTeamTurn
-	var display turnProgress
-	progressResult := ProcessingFailed
-	pendingTeamReply := false
-	defer func() {
-		if team != nil {
-			progressResult = team.finish(ctx, req.octoBinding, progressResult, pendingTeamReply)
-		}
-		display.finish(progressResult)
-	}()
 	admit := func(files ...types.MessageAttachment) bool {
 		var admissionErr error
 		ctx, team, admissionErr = s.beginOctoTeam(ctx, req, kbIDs, files...)
@@ -2681,21 +2744,33 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 			// Full output still starts the platform stream so users immediately see
 			// its thinking placeholder. No intermediate reasoning/tool content is
 			// sent; the placeholder is replaced only after QA completes.
-			if err := s.handleMessageFullOutput(
+			err := s.handleMessageFullOutput(
 				ctx, req.msg, req.session, req.agent, kbIDs, attachments, imageURLs,
 				progressSender, req.adapter, req.userKey, req.tenant,
-			); err != nil {
+			)
+			if err != nil {
+				progressResult = ProcessingFailed
 				logger.Errorf(ctx, "[IM] Full-output QA failed: %v", err)
+			} else if ctx.Err() != nil {
+				progressResult = ProcessingStopped
+			} else {
+				progressResult = ProcessingCompleted
 			}
 			return
 		}
 	} else if streamer, ok := req.adapter.(StreamSender); ok && !teamReply {
 		// Stream mode sends intermediate reasoning and answer updates.
-		if err := s.handleMessageStream(
+		err := s.handleMessageStream(
 			ctx, req.msg, req.session, req.agent, kbIDs, attachments, imageURLs,
 			streamer, req.adapter, req.userKey, req.tenant,
-		); err != nil {
+		)
+		if err != nil {
+			progressResult = ProcessingFailed
 			logger.Errorf(ctx, "[IM] Stream QA failed: %v", err)
+		} else if ctx.Err() != nil {
+			progressResult = ProcessingStopped
+		} else {
+			progressResult = ProcessingCompleted
 		}
 		return
 	}
