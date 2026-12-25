@@ -10,7 +10,7 @@
 | 让机器人在授权会话中回答，查清工具和文件的访问范围 | [IM 沙箱](docs/product/im-sandbox.md) · [渠道能力](internal/im/octo/CAPABILITIES.md) |
 | 复核回答、处理反馈、安排报告 | [知识运营工作台](docs/product/knowledge-ops.md) |
 | 让脚本或个人智能助手按权限检索知识 | [`octo-rag` 命令行](cli/README.md) · [MCP](docs/product/features-reference.md#agent-and-mcp) · [HTTP API](docs/product/api-reference.md) |
-| 本地开发、了解扩展边界、同步上游 | [上手指南](docs/workflow/onboarding.md) · [架构](docs/product/architecture.md) · [上游移植](docs/workflow/upstream.md) |
+| 本地开发、了解扩展边界、同步上游 | [上手指南](docs/workflow/onboarding.md) · [架构总览](docs/product/architecture/overview.md) · [上游移植](docs/workflow/upstream.md) |
 | 构建、升级或排障 | [构建与部署](docs/ops/deploy.md) · [上线流程](docs/ops/release-procedure.md) · [运维手册](docs/ops/runbook.md) |
 
 [文档索引](docs/README.md) · [开发流程](docs/workflow/development.md) · [产品能力与功能参考](docs/product/features-reference.md)

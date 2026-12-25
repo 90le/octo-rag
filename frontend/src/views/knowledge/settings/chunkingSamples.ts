@@ -106,7 +106,7 @@ Agent 引擎执行经典 ReAct 循环：
 - API 文档：\`docs/product/api-reference.md\`
 - 配置项清单：\`config/config.yaml\` 与 \`.env.example\`
 - 故障排查：\`docs/ops/runbook.md\`
-- 产品介绍：\`docs/product/architecture.md\``
+- 产品介绍：\`docs/product/architecture/overview.md\``
 
 const FAQ_SAMPLE = `# 业问 Octo 部署与使用 FAQ
 

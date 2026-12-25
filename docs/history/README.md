@@ -21,7 +21,7 @@
 
 | 旧文件 | 现在的位置 |
 |---|---|
-| `OCTO-REQUIREMENTS.md` | [架构与核心不变量](../product/architecture.md#1-核心产品与安全不变量) |
+| `OCTO-REQUIREMENTS.md` | [架构与核心不变量](../product/architecture/overview.md#1-核心产品与安全不变量) |
 | `OCTO-SOURCES.md` | [数据源与来源读取](../product/datasources.md) |
 | `OCTO-SETUP.md` | [配置指南](../product/configuration.md) |
 | `OCTO-OPERATIONS.md`、`OCTO-UX.md` | [知识运营工作台](../product/knowledge-ops.md) |

@@ -17,7 +17,7 @@ def jobs(*paths, event="pr"):
 class CILayerTests(unittest.TestCase):
     def test_lightweight_changes_preserve_guards_without_building_server(self):
         for event in ("pr", "main"):
-            for path in ("docs/product/architecture.md", "docs/workflow/development.md", "README.md",
+            for path in ("docs/product/architecture/overview.md", "docs/workflow/development.md", "README.md",
                          "scripts/octo.py", "scripts/octo_modules.py", "scripts/test-git-hooks.sh",
                          "scripts/git-hooks/common.sh", "config/octo_brand.json", "config/octo_modules.json"):
                 checks = jobs(path, event=event)

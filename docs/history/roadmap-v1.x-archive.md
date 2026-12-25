@@ -1550,3 +1550,21 @@
 - **证据（S / source）**：独立复审核对前 15 项合并、原五项未完记录、授权与失败恢复、双库脚本和综合测试日志。新增真实流式插件到 IM 消费端的关流测试与浏览器完整性测试。
 - **证据（A / automation）**：PR #786 检查通过，运行记录 50753944047、50753943947、50753943928。CLI 35 包、SDK、Swagger、三类连接器和六语构建通过。DocReader 本机 64 通过，12 项受系统、转换器和样本限制跳过。Windows 前端 3636 通过、6 跳过、1 个既有 PPTX 路径断言失败，按 Linux CI 复核。
 - **证据（I / isolated）**：临时 PostgreSQL 17 与 SQLite 复测同步争用和协作 CAS。临时纯 Go SQLite、非目标依赖替身下 6 包 60 项通过，覆盖 Web、IM、Embed、MCP、API、协作预算与接管、FAQ 和同步。浏览器套件 11 项通过（6 项 Chromium、5 项源码或 VM），另 4 组模拟页面回放。同脚本更新 P95 5.5 降至 0.5 毫秒，末段 11.62 降至 0.46 秒，帧间隔 P95 为 18.6 毫秒，正式容量待 T0709。
+
+## v1.x / v1.4.0 专题设计归档索引（11 份已退役专题）
+
+Wave 1 单一事实源（SSOT）治理期间，将原 `docs/roadmap/octo-rag/` 下 11 份阶段性专题设计稿归档摘要于此并移除原文件，现行产品架构与路线目标分别以 `docs/product/architecture/`、`docs/roadmap/octo-rag/PRD.md` 与 `docs/roadmap/octo-rag/PLAN.md` 为准：
+
+| 原文件（已移除） | 专题范围与核心设计要点 | 对应目标 / 用例 / 去向 |
+|---|---|---|
+| `agent-research.md` | 六个开源/参考项目的智能体协作调研（Multica、Orca、T3 Code 等），明确“员工单入口 Lead 调度、A2A 与 MCP 分工、不照搬多端独立路由”的设计取舍 | 协作定位并入 `PRD.md` 与 `docs/product/architecture/collaboration-and-relay.md` |
+| `audit-remediation.md` | 2026-12-19 基于主线 `2b9a1aea6`（v1.2.1）的六域只读静态审计基线、并行批次边界与 16 项全栈治理任务（`T0413`–`T0416`、`T0584`–`T0592`、`T0610`–`T0611`、`T0710`） | `G20` 任务已全部合入并归档于上文 `T0710` |
+| `continuous-collaboration.md` | `G22` 多智能体持续执行、独立逐任务计时、主子自动压缩、断线接管、进度卡控制与可靠交付基线 | 决策 `D01`–`D05`、`D11`–`D12`、`C01`–`C15`；现行规则见 `docs/product/architecture/collaboration-and-relay.md` 与 `PRD.md` |
+| `experience-and-consolidation.md` | `G13`、`G14` 全站交互与重复功能治理，包括 Wiki 单进度视图、渠道按业务分组、实际生效权限解释、任务中心与 `T0013` 基线 | 已落地基线并入 `docs/product/knowledge-ops.md`、`docs/product/configuration.md` |
+| `experts-and-access.md` | `G9`、`G15` 企业专家、固定团队、集团个人助手 MCP/员工检索接入、三项授权判断与 `A01`–`A12` / `B01`–`B10` 协作执行规则 | 权限与委派契约并入 `docs/product/architecture/collaboration-and-relay.md`、`docs/product/architecture/agent-and-tools.md` |
+| `knowledge-originals.md` | `G24` 企业内部开放库原件直接访问、引用素材、生成编辑副本与定向内发规则，及 `U01`–`U10` 业务场景与 `K01`–`K16` 专项验收 | 决策 `D06`–`D07`、`U01`–`U10` 摘要保留于 `PRD.md` / `PLAN.md` |
+| `knowledge-relay.md` | 产品知识转询（Knowledge Relay）协议核对、候选发现、自然委派、子区建区/收答游标、原文保留、来源署名与 `T0009` 基线 | 转询协议与当前实现并入 `docs/product/architecture/collaboration-and-relay.md` 与 `internal/im/octo/README.md` |
+| `maintenance-baseline.md` | fork 维护基线清点（模块边界 `T0001`、上游差异基线 `T0002`、工程基线 `T0003`、重复能力 `T0005`、退出风险 `T0006`、仓库更名 `T0011` 与 `T0014`） | 模块清单移至 `config/octo_modules.json` 与 `docs/workflow/upstream.md` |
+| `persistent-workspace.md` | `G21` 持久化会话工作区设计，规范跨轮编辑项目版本、Web Git 检查点与 IM 受控输出/项目区隔离及 `W01`–`W17` 验收矩阵 | 决策 `D09`–`D10`；IM 沙箱原语见 `docs/product/architecture/im-and-sandbox.md` 与 `docs/product/im-sandbox.md` |
+| `skills-and-delivery.md` | `G10`–`G12` 技能中心逐智能体授权、托管沙箱执行与“先保存后发送 / 原件重发”成果交接契约 | 原件与投递实现见 `internal/im/octo/CAPABILITIES.md` 与 `docs/product/im-sandbox.md` |
+| `unified-skills.md` | `G23` 统一技能与执行环境设计，包括 `T0436` 能力盘点、纯指令与脚本分离、共享环境兼容与 `E01`–`E16` 隔离验收 | 决策 `D08`；当前边界见 `docs/product/architecture/im-and-sandbox.md` 与 `docs/product/configuration.md` |

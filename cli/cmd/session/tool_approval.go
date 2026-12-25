@@ -199,7 +199,7 @@ func runResolve(ctx context.Context, opts *ResolveOptions, fopts *cmdutil.Format
 		return err
 	}
 	decision := decisionOf(opts.Reject)
-	// The retry argv is the exact argv that would proceed (AGENTS.md exit-10
+	// The retry argv is the exact argv that would proceed (PROTOCOL.md exit-10
 	// contract): the decision-relevant flags belong in it, or the envelope
 	// advertises an approval of the original arguments.
 	retryCmd := append([]string{"octo-rag", "session", "tool-approval", "resolve", opts.PendingID}, retryArgOf(opts.Reject)...)

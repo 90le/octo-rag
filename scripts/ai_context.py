@@ -12,10 +12,10 @@ UPSTREAM_ONLY_WORKFLOWS = {"docker-image.yml", "release-lite.yml"}
 PAUSED_STATUSES, ACTIVE_STATUSES = {"blocked", "deferred", "waiting"}, {"pending", "in_progress", "ci_pending", "merged"}
 IMPACT_ROUTES = (
     (("docs/roadmap/octo-rag/",), (), ("docs/roadmap/octo-rag/PRD.md", "docs/roadmap/octo-rag/PLAN.md"), ("docs/roadmap/octo-rag/progress.json",), (), "前置依赖与验收证据须匹配，已合并不等于已验收"),
-    (("migrations/",), ("go test -tags sqlite_fts5 -count=1 ./internal/database",), ("docs/product/architecture.md", "docs/ops/deploy.md"), ("internal/database/migration_sqlite_versioned_schema_test.go", "docs/ops/runbook.md"), ("octo-migration",), "PostgreSQL 与 SQLite 迁移须成对递增；down.sql 不作生产回滚"),
+    (("migrations/",), ("go test -tags sqlite_fts5 -count=1 ./internal/database",), ("docs/product/architecture/overview.md", "docs/ops/deploy.md"), ("internal/database/migration_sqlite_versioned_schema_test.go", "docs/ops/runbook.md"), ("octo-migration",), "PostgreSQL 与 SQLite 迁移须成对递增；down.sql 不作生产回滚"),
     (("frontend/",), ("npm --prefix frontend test",), ("frontend/AGENTS.md",), ("docs/product/configuration.md", "docs/product/knowledge-ops.md"), (), ""),
     (("docreader/", "docker/Dockerfile.docreader"), ("uv run --project docreader --python 3.13 python -m unittest discover -s docreader/tests",), ("docreader/AGENTS.md", "docs/ops/deploy.md"), (), (), "非 root (uid 10001) + seccomp 隔离转换 + 按内容魔数识别旧版 Office"),
-    (("internal/im/", "internal/octobusiness/", "internal/octointegration/"), (), ("internal/im/octo/AGENTS.md", "docs/product/architecture.md"), ("internal/im/octo/CAPABILITIES.md", "internal/im/octo/README.md"), (), "服务端鉴权唯一权威 + 收件幂等账本 + 未绑定不回退全库"),
+    (("internal/im/", "internal/octobusiness/", "internal/octointegration/"), (), ("internal/im/octo/AGENTS.md", "docs/product/architecture/im-and-sandbox.md"), ("internal/im/octo/CAPABILITIES.md", "internal/im/octo/README.md"), (), "服务端鉴权唯一权威 + 收件幂等账本 + 未绑定不回退全库"),
     (("internal/sandbox/",), (), ("internal/im/octo/AGENTS.md", "docs/product/im-sandbox.md"), ("docs/product/im-sandbox.md",), (), "IM 沙箱三项开关独立默认 false + PrepareIMSandboxTurn/SealIMSandboxTurn 锁屏障"),
     (("internal/datasource/",), (), ("docs/product/datasources.md",), ("docs/product/datasources.md",), (), "源码只读不向量化 + 路径穿越/符号链接防护"),
     (("cli/",), ("go -C cli test -count=1 ./...",), ("cli/AGENTS.md",), (), (), "CLI exit-10 破坏性写确认门禁 + MCP 10 工具只读面"),

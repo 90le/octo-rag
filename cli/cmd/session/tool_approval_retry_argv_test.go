@@ -12,8 +12,8 @@ import (
 	"github.com/Tencent/WeKnora/cli/internal/testutil"
 )
 
-// AGENTS.md exit-10 contract: "retry_argv showing the exact argv that would
-// proceed". The decision-relevant flags are part of that argv — dropping
+// PROTOCOL.md exit-10 contract: retry_argv shows the exact argv that would
+// proceed. The decision-relevant flags are part of that argv — dropping
 // --modified-args means the retry envelope advertises an approval of the
 // ORIGINAL (possibly dangerous) arguments.
 func TestRunResolve_Exit10RetryArgvCarriesModifiedArgsAndReason(t *testing.T) {
