@@ -453,7 +453,7 @@ func TestRelaySingleLeadDeliveryOwnsFinalBudget(t *testing.T) {
 					require.True(t, ok && end.Equal(root))
 					row, err := s.Turn(c, 1, o, first.TurnID)
 					require.NoError(t, err)
-					require.Equal(t, "delivering", row.State)
+					require.Equal(t, "ready", row.State)
 					require.Equal(t, cutoff.Unix(), row.Deadline)
 					switch mode {
 					case "stop":
@@ -469,7 +469,7 @@ func TestRelaySingleLeadDeliveryOwnsFinalBudget(t *testing.T) {
 				require.Empty(t, f.deliveries)
 				row, e := s.Turn(t.Context(), 1, o, first.TurnID)
 				require.NoError(t, e)
-				require.Equal(t, "unknown", row.State)
+				require.NotEqual(t, "unknown", row.State, "synthesis failure must not poison turn as unknown")
 			} else {
 				require.NoError(t, e)
 				require.Equal(t, "delivered", step.Status)

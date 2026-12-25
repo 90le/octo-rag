@@ -107,6 +107,60 @@
       :mode="displayType === 'read_weknora_doc' ? 'read' : 'search'"
       :output="output" :data="toolData" :success="success"
     />
+
+    <div v-else-if="displayType === 'product_consultation' || displayType === 'delegate_agent'" class="consultation-summary">
+      <dl v-if="consultationSummary.hasStructuredData" class="consultation-fields">
+        <div v-if="consultationSummary.targets.length" class="consultation-field">
+          <dt>{{ $t('agentStream.consultation.targets') }}</dt>
+          <dd class="consultation-targets">
+            <span v-for="(target, idx) in consultationSummary.targets" :key="`${target.label}-${idx}`" class="consultation-target">
+              <span class="consultation-target-name">{{ target.label }}</span>
+              <span v-if="target.status" class="consultation-target-status">{{ target.status }}</span>
+            </span>
+          </dd>
+        </div>
+        <div v-if="consultationSummary.status" class="consultation-field">
+          <dt>{{ $t('agentStream.consultation.status') }}</dt>
+          <dd>{{ consultationSummary.status }}</dd>
+        </div>
+        <div v-if="consultationSummary.sourceCount !== undefined" class="consultation-field">
+          <dt>{{ $t('agentStream.consultation.sourceCount') }}</dt>
+          <dd>{{ consultationSummary.sourceCount }}</dd>
+        </div>
+        <div v-if="consultationSummary.externalReason" class="consultation-field">
+          <dt>{{ $t('agentStream.consultation.externalReason') }}</dt>
+          <dd>{{ consultationSummary.externalReason }}</dd>
+        </div>
+        <div v-if="consultationSummary.code" class="consultation-field">
+          <dt>{{ $t('agentStream.memberFailure.code') }}</dt>
+          <dd class="consultation-code">{{ consultationSummary.code }}</dd>
+        </div>
+        <div v-if="consultationSummary.dispatch" class="consultation-field">
+          <dt>{{ $t('agentStream.memberFailure.dispatch') }}</dt>
+          <dd>{{ consultationSummary.dispatch }}</dd>
+        </div>
+        <div v-if="consultationSummary.retryable !== undefined" class="consultation-field">
+          <dt>{{ $t('agentStream.memberFailure.retryable') }}</dt>
+          <dd>{{ consultationSummary.retryable ? $t('agentStream.memberFailure.yes') : $t('agentStream.memberFailure.no') }}</dd>
+        </div>
+        <div v-if="consultationSummary.reason" class="consultation-field">
+          <dt>{{ $t('agentStream.memberFailure.reason') }}</dt>
+          <dd>{{ consultationSummary.reason }}</dd>
+        </div>
+        <div v-if="consultationSummary.next" class="consultation-field">
+          <dt>{{ $t('agentStream.memberFailure.next') }}</dt>
+          <dd>{{ consultationSummary.next }}</dd>
+        </div>
+      </dl>
+      <div v-if="consultationVisibleOutput" class="fallback-output">
+        <div class="detail-output-wrapper">
+          <div class="detail-output">{{ consultationVisibleOutput }}</div>
+        </div>
+      </div>
+      <p v-else-if="!consultationSummary.hasStructuredData" class="consultation-omitted">
+        {{ $t('agentStream.consultation.historyOmitted') }}
+      </p>
+    </div>
     <!-- Unmatched display types still reuse the shell card when the payload is a work list. -->
     <div v-else-if="workItems.length" class="work-wait-results">
       <p v-if="workNote" class="work-wait-note">{{ workNote }}</p>
@@ -175,6 +229,7 @@ import McpToolResult from './tool-results/McpToolResult.vue';
 import ImageViewResult from './tool-results/ImageViewResult.vue';
 import OperationsResult from './tool-results/OperationsResult.vue';
 import WeKnoraDocResult from './tool-results/WeKnoraDocResult.vue';
+import { isOmittedHistoryPlaceholder, summarizeProductConsultation } from '@/utils/collaborationDisplay';
 
 interface Props {
   success?: boolean;
@@ -215,6 +270,11 @@ const workNote = computed(() => {
   return ''
 })
 
+const consultationSummary = computed(() => summarizeProductConsultation(toolData.value))
+const consultationVisibleOutput = computed(() => (
+  output.value && !isOmittedHistoryPlaceholder(output.value) ? output.value : ''
+))
+
 function shellItemResult(item: Record<string, any>) {
   const result = item?.result
   if (result && typeof result === 'object') return result
@@ -238,6 +298,72 @@ function shellItemResult(item: Record<string, any>) {
   font-size: var(--app-text-sm);
   line-height: 1.4;
   color: var(--td-text-color-placeholder);
+}
+
+.consultation-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.consultation-fields {
+  margin: 0;
+  padding: 10px 12px;
+  background: var(--td-bg-color-container);
+  border: 1px solid var(--td-component-stroke);
+  border-radius: var(--app-radius-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.consultation-field {
+  display: flex;
+  gap: 8px;
+  font-size: var(--app-text-xs);
+  line-height: 1.5;
+
+  dt {
+    flex: 0 0 auto;
+    min-width: 72px;
+    color: var(--td-text-color-secondary);
+    font-weight: 500;
+  }
+
+  dd {
+    margin: 0;
+    color: var(--td-text-color-primary);
+    word-break: break-word;
+  }
+}
+
+.consultation-targets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.consultation-target {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: var(--app-radius-xs);
+  background: var(--td-bg-color-secondarycontainer);
+}
+
+.consultation-target-status {
+  color: var(--td-text-color-secondary);
+}
+
+.consultation-code {
+  font-family: var(--app-font-family-mono);
+}
+
+.consultation-omitted {
+  margin: 0;
+  font-size: var(--app-text-xs);
+  color: var(--td-text-color-secondary);
 }
 
 .fallback-output {

@@ -2505,6 +2505,9 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 	}
 	if len(req.productCapabilities) > 0 {
 		ctx = event.RequireCompletionEvidence(ctx)
+	} else if req.session != nil {
+		code, hint := productConsultationUnavailableReason(req)
+		ctx = agenttools.WithProductConsultationReason(ctx, req.session.ID, code, hint)
 	}
 	if req.octoBinding != nil && req.scope != nil && req.scope.AllowFileDelivery {
 		ctx = context.WithValue(ctx, outputBindingKey{}, req.octoBinding)
@@ -2668,6 +2671,9 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 		// Fixed membership cannot be bypassed. The entry still owns files
 		// and source attribution from members chosen by the coordinator.
 		req.productCapabilities = nil
+		if req.session != nil {
+			ctx = agenttools.WithProductConsultationReason(ctx, req.session.ID, agenttools.ReasonFixedTeamLocked, "当前为固定团队模式，已锁定外部产品成员。")
+		}
 	}
 	if len(req.productCapabilities) > 0 || (fixedTeam != nil && req.sources != nil) {
 		lead = s.newLeadConsultation(ctx, req)

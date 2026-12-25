@@ -76,6 +76,34 @@ type ProductRelay interface {
 	RunProductRelay(context.Context, ProductRelayInput) (handled bool, err error)
 }
 
+// productConsultationUnavailableReason returns a sanitized allowlisted reason
+// code explaining why req.productCapabilities is empty for this turn.
+func productConsultationUnavailableReason(req *qaRequest) (code, hint string) {
+	if req == nil || req.adapter == nil || req.octoBinding == nil {
+		return tools.ReasonNotIMChannel, "当前会话不是支持外部产品转询的 IM 渠道。"
+	}
+	if _, ok := req.adapter.(ProductRelay); !ok || !req.octoBinding.teamOrigin() {
+		return tools.ReasonNotIMChannel, "当前会话不是支持外部产品转询的 IM 渠道。"
+	}
+	b := req.octoBinding
+	if b.msg.ChatType != ChatTypeGroup {
+		return tools.ReasonDMNotSupported, "私聊暂不支持外部产品转询，请在群聊中发起。"
+	}
+	if b.msg.MessageType != MessageTypeText || b.msg.FileKey != "" || (b.msg.Quote != nil && b.msg.Quote.FileKey != "") {
+		return tools.ReasonAttachmentTurnUnsupported, "带附件或非文本消息暂不支持外部产品转询。"
+	}
+	if req.teamFollowup != nil {
+		return tools.ReasonTeamFollowupUnsupported, "团队追问轮次暂不支持发起新的外部产品转询。"
+	}
+	if req.agent != nil && req.agent.Config.Collaboration != nil && req.agent.Config.Collaboration.Mode == types.CollaborationModeOff {
+		return tools.ReasonPolicyDisabled, "当前智能体已关闭协同与外部转询策略。"
+	}
+	if req.scope == nil || len(req.scope.KnowledgeBaseIDs) == 0 {
+		return tools.ReasonNoAuthorizedTargets, "当前范围没有已授权的外部产品助手。"
+	}
+	return tools.ReasonNoAuthorizedTargets, "当前未发现可用于本轮转询的外部产品助手。"
+}
+
 func (s *Service) handleProductRelay(ctx context.Context, req *qaRequest) bool {
 	return s.productRelay(ctx, req, nil)
 }

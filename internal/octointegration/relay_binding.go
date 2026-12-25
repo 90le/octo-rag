@@ -9,6 +9,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
+	"github.com/Tencent/WeKnora/internal/logger"
 )
 
 // RelayBindings resolves eligible registrations by exact source and human
@@ -36,23 +37,24 @@ func (s *Store) expertBindings(ctx context.Context, tenant uint64, scope, role s
 		RuleJSON *string
 	}
 	db := s.db.WithContext(ctx)
-	query := db.Model(&RelayTarget{}).Select("*").Where("tenant_id = ?", tenant)
-	if question == "" {
-		query = query.Where("enabled = ?", true)
-	}
+	query := db.Model(&RelayTarget{}).Select("*").Where("tenant_id = ? AND enabled = ?", tenant, true)
 	if err := query.Find(&targets).Error; err != nil {
 		return nil, err
 	}
 	for _, t := range targets {
-		if !t.Enabled && t.RuleJSON == nil {
+		// Disabled targets must never block active targets via mention(question)
+		// or corrupt legacy RuleJSON.
+		if !t.Enabled {
 			continue
 		}
 		var rule RelayRule
 		if t.RuleJSON == nil || json.Unmarshal([]byte(*t.RuleJSON), &rule) != nil || !rule.valid() {
-			return nil, ErrRelayDenied
+			logger.Warnf(ctx, "[Relay] skipping enabled target %s with invalid rule_json", t.ID)
+			continue
 		}
 		if relayBindingReason(t.RelayTarget, &rule, scope, role, permit) != "" {
 			if question != "" && discoveryCapability(&rule).mention(question) != "" {
+				logger.Warnf(ctx, "[Relay] request blocked by restricted enabled target %s", t.ID)
 				return nil, ErrRelayDenied
 			}
 			continue

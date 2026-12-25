@@ -404,6 +404,8 @@ func (e *ProductBotExecutor) runSingle(ctx context.Context, f *relayChannel, dea
 
 func (g *productGrant) waitSingle(ctx context.Context, slot productSlot, window relayWindow) error {
 	b := g.parent
+	wakeTarget, unsubTarget := collaboration.SubscribeRemoteWakeup(slot.target.Ref)
+	defer unsubTarget()
 	for {
 		group, err := b.Runtime.Store.Read(ctx, b.Scope)
 		if err != nil {
@@ -430,8 +432,35 @@ func (g *productGrant) waitSingle(ctx context.Context, slot productSlot, window 
 				// cancellation or retry a send that may be in flight.
 				return g.f.deliverSingleOutcome(ctx, window, remoteTurnID(v.Remote))
 			}
-			if _, err = b.Wait(ctx, group.NextSequence, time.Second); err != nil {
+			turnID := remoteTurnID(v.Remote)
+			var wakeTurn <-chan struct{}
+			var unsubTurn func()
+			if turnID != "" {
+				wakeTurn, unsubTurn = collaboration.SubscribeRemoteWakeup(turnID)
+			}
+			waitCtx, cancelWait := context.WithCancel(ctx)
+			doneWatch := make(chan struct{})
+			go func() {
+				defer close(doneWatch)
+				select {
+				case <-waitCtx.Done():
+				case <-wakeTarget:
+					cancelWait()
+				case <-wakeTurn:
+					cancelWait()
+				}
+			}()
+			_, err = b.Wait(waitCtx, group.NextSequence, time.Second)
+			cancelWait()
+			<-doneWatch
+			if unsubTurn != nil {
+				unsubTurn()
+			}
+			if err != nil && !errors.Is(err, context.Canceled) {
 				return err
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
 		case "succeeded":
 			if err := g.f.checkRelayDeliveryControl(ctx); err != nil {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"strconv"
@@ -37,18 +38,105 @@ func (c *apiClient) post(ctx context.Context, path string, body any, out any) er
 	return c.request(ctx, http.MethodPost, path, body, out)
 }
 
+var pureReadBackoffs = []time.Duration{80 * time.Millisecond, 240 * time.Millisecond, 600 * time.Millisecond}
+
+func isPureReadRequest(method, path string) bool {
+	return method == http.MethodGet || (method == http.MethodPost && path == "/v1/bot/messages/sync")
+}
+
+func isRetryableReadError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	var status *apiStatusError
+	if errors.As(err, &status) {
+		switch status.Status {
+		case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			return true
+		}
+		return false // Zero retry on 401/403 or other non-transient statuses.
+	}
+	if errors.Is(err, errRelayConnection) || errors.Is(err, errAPIUnavailable) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
+func jitteredDelay(base time.Duration) time.Duration {
+	if base <= 0 {
+		return 0
+	}
+	spread := int64(base / 4)
+	if spread <= 0 {
+		return base
+	}
+	return base + time.Duration(rand.Int64N(2*spread)-spread)
+}
+
 func (c *apiClient) request(ctx context.Context, method, path string, body any, out any) error {
-	var reader io.Reader
+	var payload []byte
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
 			return err
 		}
-		reader = bytes.NewReader(b)
+		payload = b
+	}
+	pureRead := isPureReadRequest(method, path)
+	// Reuse turn-scoped GET /groups/{g}/members response within a single turn
+	// unless forceFresh is set (immediately before any external write).
+	cacheableMembers := method == http.MethodGet && strings.Contains(path, "/groups/") && strings.HasSuffix(path, "/members")
+	if cacheableMembers {
+		if cache, fresh := turnAuthCacheFromContext(ctx); cache != nil && !fresh {
+			if raw, ok := cache.getMembersRaw(path); ok {
+				return decodeAPIResponse(http.StatusOK, nil, raw, out)
+			}
+		}
+	}
+	var lastErr error
+	attempts := 1
+	if pureRead {
+		attempts += len(pureReadBackoffs)
+	}
+	for attempt := 0; attempt < attempts; attempt++ {
+		if attempt > 0 {
+			delay := jitteredDelay(pureReadBackoffs[attempt-1])
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+		}
+		raw, statusCode, headers, err := c.doRequestOnce(ctx, method, path, payload)
+		if err != nil {
+			lastErr = err
+			if pureRead && ctx.Err() == nil && isRetryableReadError(err) && attempt+1 < attempts {
+				continue
+			}
+			return err
+		}
+		if cacheableMembers {
+			if cache, _ := turnAuthCacheFromContext(ctx); cache != nil {
+				cache.setMembersRaw(path, raw)
+			}
+		}
+		return decodeAPIResponse(statusCode, headers, raw, out)
+	}
+	return lastErr
+}
+
+func (c *apiClient) doRequestOnce(ctx context.Context, method, path string, payload []byte) ([]byte, int, http.Header, error) {
+	var reader io.Reader
+	if payload != nil {
+		reader = bytes.NewReader(payload)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.base+path, reader)
 	if err != nil {
-		return errors.New("invalid Octo API request")
+		return nil, 0, nil, errors.New("invalid Octo API request")
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Content-Type", "application/json")
@@ -56,9 +144,9 @@ func (c *apiClient) request(ctx context.Context, method, path string, body any, 
 	if err != nil {
 		var op *net.OpError
 		if ctx.Err() == nil && errors.As(err, &op) && !op.Timeout() && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
-			return errors.Join(errAPIUnavailable, errRelayConnection)
+			return nil, 0, nil, errors.Join(errAPIUnavailable, errRelayConnection)
 		}
-		return errAPIUnavailable
+		return nil, 0, nil, errAPIUnavailable
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -75,25 +163,29 @@ func (c *apiClient) request(ctx context.Context, method, path string, body any, 
 			if readErr == nil && len(body) <= wire.MaxPacket && json.Unmarshal(body, &envelope) == nil {
 				switch envelope.Error.Code {
 				case "err.server.bot_api.file_type_unsupported":
-					return errors.Join(&apiStatusError{Status: resp.StatusCode}, errUnsupportedFileType)
+					return nil, resp.StatusCode, resp.Header, errors.Join(&apiStatusError{Status: resp.StatusCode}, errUnsupportedFileType)
 				case "err.server.bot_api.query_failed":
 					if method == http.MethodGet && envelope.Error.Status == http.StatusInternalServerError {
-						return errors.Join(&apiStatusError{Status: resp.StatusCode}, errRelayQueryFailed)
+						return nil, resp.StatusCode, resp.Header, errors.Join(&apiStatusError{Status: resp.StatusCode}, errRelayQueryFailed)
 					}
 				}
 			}
 		}
-		return &apiStatusError{Status: resp.StatusCode}
+		return nil, resp.StatusCode, resp.Header, &apiStatusError{Status: resp.StatusCode}
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, wire.MaxPacket+1))
 	// Only member-list probes may retry an interrupted response. Never
 	// turn an uncertain write or an oversized response into a retry.
 	if len(raw) <= wire.MaxPacket && method == http.MethodGet && strings.HasSuffix(path, "/members") && octointegration.IsTransientMembershipRead(err) {
-		return errAPIUnavailable
+		return nil, resp.StatusCode, resp.Header, errAPIUnavailable
 	}
 	if err != nil || len(raw) > wire.MaxPacket {
-		return errors.New("invalid Octo API response")
+		return nil, resp.StatusCode, resp.Header, errors.New("invalid Octo API response")
 	}
+	return raw, resp.StatusCode, resp.Header, nil
+}
+
+func decodeAPIResponse(statusCode int, headers http.Header, raw []byte, out any) error {
 	if len(raw) == 0 {
 		if out == nil {
 			return nil
@@ -103,13 +195,13 @@ func (c *apiClient) request(ctx context.Context, method, path string, body any, 
 	if roster, strict := out.(*completeMembers); strict {
 		// The native members endpoint returns one complete raw array. An
 		// envelope or partial response requires a separate completeness proof.
-		if resp.StatusCode != http.StatusOK || resp.Header.Get("Link") != "" || resp.Header.Get("Content-Range") != "" || resp.Header.Get("X-Next-Page") != "" || !bytes.HasPrefix(bytes.TrimSpace(raw), []byte("[")) {
+		if statusCode != http.StatusOK || headers.Get("Link") != "" || headers.Get("Content-Range") != "" || headers.Get("X-Next-Page") != "" || !bytes.HasPrefix(bytes.TrimSpace(raw), []byte("[")) {
 			return errors.New("incomplete member response")
 		}
 		if err := json.Unmarshal(raw, out); err != nil {
 			return errors.New("invalid member list")
 		}
-		if total := resp.Header.Get("X-Total-Count"); total != "" && total != strconv.Itoa(len(*roster)) {
+		if total := headers.Get("X-Total-Count"); total != "" && total != strconv.Itoa(len(*roster)) {
 			return errors.New("incomplete member count")
 		}
 		return nil

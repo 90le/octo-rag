@@ -183,7 +183,11 @@ func (n *RelayNative) AskRelayProduct(ctx context.Context, t oi.RelayTarget, chi
 	if err := ctx.Err(); err != nil {
 		return "", relayPreSendError(ctx, err)
 	}
-	receipt, err := n.Adapter.SendRelayQuestion(ctx, t.GroupID, child, t.BotUID, text)
+	var startAfter uint32
+	if n.previousChild == child && n.previousEnd > 0 {
+		startAfter = n.previousEnd
+	}
+	receipt, err := n.Adapter.sendRelayQuestionFrom(ctx, t.GroupID, child, t.BotUID, text, startAfter)
 	if err != nil {
 		return "", err
 	}
@@ -214,23 +218,31 @@ func relayFinalCardText(data []byte) string {
 		return ""
 	}
 	var card struct {
-		Type    string `json:"type"`
-		Version string `json:"version"`
-		Body    []struct {
-			Type   string `json:"type"`
-			Text   string `json:"text"`
-			Wrap   bool   `json:"wrap"`
-			Weight string `json:"weight"`
+		Type         string          `json:"type"`
+		Version      string          `json:"version"`
+		Actions      json.RawMessage `json:"actions"`
+		SelectAction json.RawMessage `json:"selectAction"`
+		Body         []struct {
+			Type      string `json:"type"`
+			Text      string `json:"text"`
+			Wrap      bool   `json:"wrap"`
+			Weight    string `json:"weight"`
+			IsVisible *bool  `json:"isVisible"`
 		} `json:"body"`
 	}
+	// Tolerate harmless AdaptiveCard presentation fields (e.g. spacing, size,
+	// color, id, $schema) while still rejecting interactive actions, hidden
+	// blocks, non-TextBlock elements, and cards without [RELAY_DONE].
 	dec := json.NewDecoder(bytes.NewReader(p.Card))
-	dec.DisallowUnknownFields()
-	if dec.Decode(&card) != nil || card.Type != "AdaptiveCard" || card.Version != p.Version || len(card.Body) > 32 {
+	if dec.Decode(&card) != nil || card.Type != "AdaptiveCard" || card.Version != p.Version ||
+		len(card.Actions) > 0 && string(card.Actions) != "null" ||
+		len(card.SelectAction) > 0 && string(card.SelectAction) != "null" ||
+		len(card.Body) > 32 {
 		return ""
 	}
 	var parts []string
 	for _, block := range card.Body {
-		if block.Type != "TextBlock" {
+		if block.Type != "TextBlock" || (block.IsVisible != nil && !*block.IsVisible) {
 			return ""
 		}
 		parts = append(parts, block.Text)

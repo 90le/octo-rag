@@ -251,6 +251,40 @@
                         <div class="detail-output">{{ event.output }}</div>
                       </div>
                     </div>
+                    <div v-else-if="event.error" class="tool-error-wrapper">
+                      <template v-if="getMemberFailure(event.error)">
+                        <div class="tool-error-header">
+                          <span class="tool-error-label">{{ $t('agentStream.memberFailure.title') }}</span>
+                          <span class="tool-error-code">{{ getMemberFailure(event.error)!.code }}</span>
+                        </div>
+                        <dl class="tool-error-fields">
+                          <div v-if="getMemberFailure(event.error)!.dispatch" class="tool-error-field">
+                            <dt>{{ $t('agentStream.memberFailure.dispatch') }}</dt>
+                            <dd>{{ getMemberFailure(event.error)!.dispatch }}</dd>
+                          </div>
+                          <div v-if="getMemberFailure(event.error)!.retryable !== undefined" class="tool-error-field">
+                            <dt>{{ $t('agentStream.memberFailure.retryable') }}</dt>
+                            <dd>{{ getMemberFailure(event.error)!.retryable ? $t('agentStream.memberFailure.yes') : $t('agentStream.memberFailure.no') }}</dd>
+                          </div>
+                          <div v-if="getMemberFailure(event.error)!.reason" class="tool-error-field">
+                            <dt>{{ $t('agentStream.memberFailure.reason') }}</dt>
+                            <dd>{{ getMemberFailure(event.error)!.reason }}</dd>
+                          </div>
+                          <div v-if="getMemberFailure(event.error)!.next" class="tool-error-field">
+                            <dt>{{ $t('agentStream.memberFailure.next') }}</dt>
+                            <dd>{{ getMemberFailure(event.error)!.next }}</dd>
+                          </div>
+                        </dl>
+                      </template>
+                      <div v-else class="tool-output-wrapper">
+                        <div class="fallback-header">
+                          <span class="fallback-label">{{ $t('agentStream.memberFailure.title') }}</span>
+                        </div>
+                        <div class="detail-output-wrapper">
+                          <div class="detail-output">{{ event.error }}</div>
+                        </div>
+                      </div>
+                    </div>
                     <!-- Raw arguments hidden for user-friendly display -->
                   </div>
                 </div>
@@ -618,6 +652,40 @@
                       <div class="detail-output">{{ event.output }}</div>
                     </div>
                   </div>
+                  <div v-else-if="event.error" class="tool-error-wrapper">
+                    <template v-if="getMemberFailure(event.error)">
+                      <div class="tool-error-header">
+                        <span class="tool-error-label">{{ $t('agentStream.memberFailure.title') }}</span>
+                        <span class="tool-error-code">{{ getMemberFailure(event.error)!.code }}</span>
+                      </div>
+                      <dl class="tool-error-fields">
+                        <div v-if="getMemberFailure(event.error)!.dispatch" class="tool-error-field">
+                          <dt>{{ $t('agentStream.memberFailure.dispatch') }}</dt>
+                          <dd>{{ getMemberFailure(event.error)!.dispatch }}</dd>
+                        </div>
+                        <div v-if="getMemberFailure(event.error)!.retryable !== undefined" class="tool-error-field">
+                          <dt>{{ $t('agentStream.memberFailure.retryable') }}</dt>
+                          <dd>{{ getMemberFailure(event.error)!.retryable ? $t('agentStream.memberFailure.yes') : $t('agentStream.memberFailure.no') }}</dd>
+                        </div>
+                        <div v-if="getMemberFailure(event.error)!.reason" class="tool-error-field">
+                          <dt>{{ $t('agentStream.memberFailure.reason') }}</dt>
+                          <dd>{{ getMemberFailure(event.error)!.reason }}</dd>
+                        </div>
+                        <div v-if="getMemberFailure(event.error)!.next" class="tool-error-field">
+                          <dt>{{ $t('agentStream.memberFailure.next') }}</dt>
+                          <dd>{{ getMemberFailure(event.error)!.next }}</dd>
+                        </div>
+                      </dl>
+                    </template>
+                    <div v-else class="tool-output-wrapper">
+                      <div class="fallback-header">
+                        <span class="fallback-label">{{ $t('agentStream.memberFailure.title') }}</span>
+                      </div>
+                      <div class="detail-output-wrapper">
+                        <div class="detail-output">{{ event.error }}</div>
+                      </div>
+                    </div>
+                  </div>
 
                   <!-- Raw arguments hidden for user-friendly display -->
                 </div>
@@ -713,7 +781,16 @@ import { childAgentTabsKey, childAgentTaskLookupKey, childAgentViewsKey } from '
 import { useChildAgentViewer } from '@/composables/useChildAgentViewer';
 import ProgressUpdates from './ProgressUpdates.vue';
 import { foldProgressIntoThinking, groupProgressUpdates } from '@/utils/agentTimelinePresentation';
-import { isUnresolvedCollaborationPrompt, collaborationActivity, collaborationWaitState, collaborationTimeline, collaborationTasks, countToolCalls } from '@/utils/collaborationDisplay';
+import {
+  isUnresolvedCollaborationPrompt,
+  collaborationActivity,
+  collaborationWaitState,
+  collaborationTimeline,
+  collaborationTasks,
+  countToolCalls,
+  delegateAgentAction,
+  parseMemberFailure,
+} from '@/utils/collaborationDisplay';
 import AgentInteractionCard from './agent-stream/AgentInteractionCard.vue';
 import { resolveInteractionCardKind } from './agent-stream/interactionCardRegistry';
 import OpenPageCard from './OpenPageCard.vue';
@@ -870,6 +947,9 @@ const TOOL_NAME_KEYS: Record<string, string> = {
   followup_task: 'agentStream.tools.followup_task',
   interrupt_agent: 'agentStream.tools.interrupt_agent',
   wait_agent: 'agentStream.tools.wait_agent',
+  delegate_agent: 'agentStream.tools.delegate_agent',
+  consult_product: 'agentStream.tools.consult_product',
+  consult_team: 'agentStream.tools.consult_team',
   open_page: 'agentStream.tools.openPage',
   view_page: 'agentStream.tools.viewPage',
   read_page: 'agentStream.tools.readPage',
@@ -1419,12 +1499,22 @@ const toolResultOutput = (event: any): string | undefined => {
   return mcpToolResultOutput(event)
 }
 
+const getMemberFailure = (error: unknown) => parseMemberFailure(error);
+
+const getDelegateActionLabel = (event: any): string => {
+  const action = delegateAgentAction(event);
+  return action ? t(`agentStream.delegateActions.${action}`) : '';
+};
+
 const resolveToolDisplayType = (event: any): DisplayType | undefined => {
   const mcpType = getMcpToolDisplayType(event?.tool_name)
   if (mcpType) return mcpType
   const catalogType = getCatalogToolDisplayType(event?.tool_name)
   if (catalogType) return catalogType
   if (event?.display_type) return event.display_type as DisplayType
+  if (event?.tool_name === 'consult_product' && event?.tool_data && event?.success !== false) {
+    return 'product_consultation'
+  }
   if (event?.tool_name === 'shell_exec' || event?.tool_name === 'shell_exec_async' ||
       event?.tool_name === 'execute_skill_script') {
     return 'shell_exec'
@@ -2505,6 +2595,7 @@ const isReferenceDrawerTool = (toolName?: string | null): boolean =>
 
 const hasExpandableResults = (event: any): boolean => {
   if (isReferenceDrawerTool(event?.tool_name)) return false;
+  if (typeof event?.error === 'string' && event.error.trim()) return true;
   // Its card is the result.
   if ((event?.tool_name === 'open_page' || event?.tool_name === 'view_page') && event.success !== false) return false;
   if (event?.tool_name === 'fill_page' && event.success !== false) return false;
@@ -3023,6 +3114,9 @@ const getToolSummary = (event: any): string => {
   } else if (toolName === 'thinking') {
     // Return truthy value to trigger rendering, actual content rendered in template
     return toolData?.thought ? t('agentStream.toolSummary.deepThinking') : '';
+  } else if (toolName === 'delegate_agent') {
+    const actionLabel = getDelegateActionLabel(event);
+    return actionLabel ? formatToolTitleWithDetail(getLocalizedToolName(toolName), actionLabel) : '';
   }
 
   return '';
@@ -3205,6 +3299,10 @@ const getToolTitle = (event: any): string => {
     if (event.tool_name === 'shell_exec' || event.tool_name === 'shell_exec_async') {
       return t('agentStream.toolStatus.shellExecRunning');
     }
+    if (event.tool_name === 'delegate_agent') {
+      const name = getLocalizedToolName(event.tool_name);
+      return `${formatToolTitleWithDetail(name, getDelegateActionLabel(event))}...`;
+    }
     const localizedName = getLocalizedToolName(event.tool_name);
     return t('agentStream.toolStatus.calling', { name: localizedName });
   }
@@ -3321,6 +3419,10 @@ const getToolTitle = (event: any): string => {
     return command ? `${baseTitle}：${command}` : baseTitle
   }
 
+  if (toolName === 'delegate_agent') {
+    return formatToolTitleWithDetail(getToolDescription(event), getDelegateActionLabel(event))
+  }
+
   // Use tool summary if available
   const summary = getToolSummary(event);
   return summary || getToolDescription(event);
@@ -3366,6 +3468,10 @@ const getToolDescription = (event: any): string => {
     }
     if (event.tool_name === 'shell_exec' || event.tool_name === 'shell_exec_async') {
       return t('agentStream.toolStatus.shellExecRunning');
+    }
+    if (event.tool_name === 'delegate_agent') {
+      const name = getLocalizedToolName(event.tool_name);
+      return `${formatToolTitleWithDetail(name, getDelegateActionLabel(event))}...`;
     }
     const localizedName = getLocalizedToolName(event.tool_name);
     return t('agentStream.toolStatus.calling', { name: localizedName });
@@ -4159,6 +4265,65 @@ const handleAddToKnowledge = (answerEvent: any) => {
           background: var(--td-bg-color-component-disabled);
         }
       }
+    }
+  }
+}
+
+.tool-error-wrapper {
+  margin: 10px 0;
+  padding: 0 8px;
+
+  .tool-error-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 6px;
+    padding: 0 4px;
+  }
+
+  .tool-error-label {
+    font-size: var(--app-text-xs);
+    color: var(--td-error-color);
+    font-weight: 500;
+  }
+
+  .tool-error-code {
+    font-family: var(--app-font-family-mono);
+    font-size: var(--app-text-xs);
+    color: var(--td-error-color);
+    background: var(--td-error-color-1);
+    padding: 1px 6px;
+    border-radius: var(--app-radius-xs);
+  }
+
+  .tool-error-fields {
+    margin: 0;
+    padding: 10px 12px;
+    background: var(--td-bg-color-container);
+    border: 1px solid var(--td-error-color-3);
+    border-radius: var(--app-radius-sm);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .tool-error-field {
+    display: flex;
+    gap: 8px;
+    font-size: var(--app-text-xs);
+    line-height: 1.5;
+
+    dt {
+      flex: 0 0 auto;
+      min-width: 68px;
+      color: var(--td-text-color-secondary);
+      font-weight: 500;
+    }
+
+    dd {
+      margin: 0;
+      color: var(--td-text-color-primary);
+      word-break: break-word;
     }
   }
 }

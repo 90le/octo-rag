@@ -51,7 +51,22 @@ func retryableModelStart(err error) bool {
 	}
 	var status *api.HTTPError
 	if errors.As(err, &status) {
-		return status.StatusCode == http.StatusTooManyRequests || status.StatusCode == http.StatusServiceUnavailable || status.StatusCode == http.StatusRequestTimeout
+		switch status.StatusCode {
+		case http.StatusTooManyRequests,
+			http.StatusServiceUnavailable,
+			http.StatusRequestTimeout,
+			http.StatusInternalServerError,
+			http.StatusBadGateway,
+			http.StatusGatewayTimeout,
+			529:
+			return true
+		default:
+			return false
+		}
+	}
+	var transport *api.TransportError
+	if errors.As(err, &transport) {
+		return true
 	}
 	return errors.Is(err, context.DeadlineExceeded)
 }

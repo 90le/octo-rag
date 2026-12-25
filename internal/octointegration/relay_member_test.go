@@ -59,7 +59,7 @@ func TestRelayMemberReadOnlyUntilEntryDelivery(t *testing.T) {
 	require.Len(t, f.questions, 1)
 	turn, err := s.Turn(ctx, 1, o, ref.TurnID)
 	require.NoError(t, err)
-	require.Equal(t, "waiting", turn.State)
+	require.Equal(t, "ready", turn.State)
 	forged := observed
 	forged.QuestionID = "other"
 	_, err = s.DeliverRelayMember(ctx, o, forged)

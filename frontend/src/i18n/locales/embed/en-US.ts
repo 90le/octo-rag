@@ -82,6 +82,38 @@ export default {
       "noKbForWiki": "Unable to identify associated knowledge base. Cannot open Wiki.",
       "notFound": "Content not found"
     },
+    "delegateActions": {
+      "list": "List members",
+      "assign": "Assign task",
+      "followup": "Follow up",
+      "wait": "Wait for updates",
+      "team": "Team coordination",
+      "deliver_files": "Deliver files",
+      "save_files": "Save files",
+      "read_file": "Preview file",
+      "cite": "Cite sources",
+      "read_original": "Read original",
+      "include_original": "Include original",
+      "send_message": "Send message",
+      "interrupt": "Request stop"
+    },
+    "memberFailure": {
+      "title": "Delegation failure details",
+      "code": "Code",
+      "dispatch": "Dispatch",
+      "retryable": "Retryable",
+      "yes": "Yes",
+      "no": "No",
+      "reason": "Reason",
+      "next": "Next step"
+    },
+    "consultation": {
+      "targets": "Targets",
+      "status": "Status",
+      "sourceCount": "Sources",
+      "externalReason": "External note",
+      "historyOmitted": "Details omitted from history"
+    },
     "collaboration": {
       "assignment": "Task brief",
       "phase": {
@@ -661,6 +693,9 @@ export default {
       "todoWrite": "Plan Management",
       "viewPage": "View page",
       "wait_agent": "Wait for agent",
+      "delegate_agent": "Delegate task",
+      "consult_product": "Consult product assistant",
+      "consult_team": "Consult team",
       "webFetch": "Web Fetch",
       "webSearch": "Web Search",
       "wikiReadSourceDoc": "Deep-read Source Doc",

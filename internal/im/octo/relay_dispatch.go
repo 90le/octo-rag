@@ -6,12 +6,15 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/im"
+	"github.com/Tencent/WeKnora/internal/logger"
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/google/uuid"
+	"golang.org/x/sync/errgroup"
 	"gorm.io/gorm/clause"
 )
 
@@ -153,7 +156,7 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		return false, nil
 	}
 	o := oi.RelayOrigin{ChannelID: a.channelID, ScopeID: in.ScopeID, SessionID: in.SessionID, UserID: in.Message.UserID, Generation: receipt.CreatedAt.UnixNano()}
-	f := &relayChannel{healthOwner: uuid.NewString(), relaySource: &relaySource{source: a, channel: in.Channel, msg: in.Message, scope: in.Scope, origin: o, original: in.Message.MessageID}, in: in, claims: relayClaims{a.db}, store: oi.NewStore(a.db)}
+	f := &relayChannel{healthOwner: uuid.NewString(), healthSeen: &sync.Map{}, relaySource: &relaySource{source: a, channel: in.Channel, msg: in.Message, scope: in.Scope, origin: o, original: in.Message.MessageID, authCache: newTurnAuthCache()}, in: in, claims: relayClaims{a.db}, store: oi.NewStore(a.db)}
 	if !f.consultationEnabled(ctx) {
 		return false, nil
 	}
@@ -245,19 +248,37 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	if in.Discover != nil && claimed == 0 {
 		// No model, local retrieval, plan, thread or external question in discovery.
 		// Cards describe authorized responsibilities, never network destinations.
+		var cardsMu sync.Mutex
 		var cards []im.ProductCapability
+		eg, egCtx := errgroup.WithContext(ctx)
+		eg.SetLimit(5)
+		originGroup := in.Message.Extra["octo_group_id"]
 		for _, target := range f.candidates {
-			if target.GroupID == in.Message.Extra["octo_group_id"] {
+			if target.GroupID == originGroup {
 				continue
 			}
-			if usable, e := f.RelayAvailable(ctx, target); e != nil || !usable || f.CheckRelayOrigin(ctx, target, o) != nil {
-				continue
-			}
-			if summary, e := f.store.RelayCapabilitySummary(ctx, target, strategy, original); e == nil && summary != "" {
-				cards = append(cards, im.ProductCapability{Ref: uuid.NewString(), Summary: summary, Target: target})
-			}
+			t := target
+			eg.Go(func() error {
+				usable, e := f.RelayAvailable(egCtx, t)
+				if e != nil || !usable {
+					logger.Warnf(egCtx, "[Relay] discovery skipped unavailable target %s", t.ID)
+					return nil
+				}
+				if err := f.CheckRelayOrigin(egCtx, t, o); err != nil {
+					logger.Warnf(egCtx, "[Relay] discovery skipped target %s (origin check failed)", t.ID)
+					return nil
+				}
+				summary, e := f.store.RelayCapabilitySummary(egCtx, t, strategy, original)
+				if e == nil && summary != "" {
+					cardsMu.Lock()
+					cards = append(cards, im.ProductCapability{Ref: uuid.NewString(), Summary: summary, Target: t})
+					cardsMu.Unlock()
+				}
+				return nil
+			})
 		}
-		if len(cards) > 0 && in.Recheck(ctx) == nil {
+		_ = eg.Wait()
+		if len(cards) > 0 && f.recheck(ctx) == nil {
 			slices.SortFunc(cards, func(a, b im.ProductCapability) int { return strings.Compare(a.Summary, b.Summary) })
 			in.Discover(cards)
 		}
@@ -349,20 +370,28 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	// A freshly resolved, single-product question can resume the latest
 	// uninterrupted session. Never infer a destination from the prior turn.
 	if f.followup == "" && (d.Action == "product" || d.Action == "product_first") && !newTopic && (len(in.Assignments) == 1 || !strings.ContainsAny(input.Question, ";；\n")) {
-		if f.continueTopic(ctx, receipt.CreatedAt, d.TargetID) == nil {
+		if err := f.continueTopic(ctx, receipt.CreatedAt, d.TargetID); err == nil {
 			o = f.origin
 			input.Origin, input.FollowupTurnID, input.FollowupGeneration = o, f.followup, f.previousGeneration
 			next, e := s.Route(ctx, a.tenantID, input)
 			if e != nil || next.TargetID != d.TargetID || next.Revision != d.Revision || next.Action != d.Action {
 				return true, oi.ErrRelayDenied
 			}
+		} else {
+			// Clear continuityBlocked on automatic continuation fallback failure
+			// so the turn can cleanly start a fresh thread instead of poisoning
+			// f.native.
+			logger.Warnf(ctx, "[Relay] auto-continuation skipped for target %s; starting fresh thread", d.TargetID)
+			f.continuityBlocked = false
 		}
 	}
 	policy := im.OctoTeamPolicyFor(in.Channel)
 	if d.Action == "clarify" && in.AgentPolicy != nil && in.AgentPolicy.Mode == types.CollaborationModeOff {
 		// Only after a verified, independent external grant. Compare the
-		// requested products directly without resolving any internal team.
-		policy.MaxConcurrency = 1
+		// requested products concurrently without resolving any internal team.
+		if policy.MaxConcurrency < 3 {
+			policy.MaxConcurrency = min(3, types.MaxCollaborationMembers)
+		}
 		if in.AgentPolicy.TimeoutSeconds > 0 {
 			if policy.TimeoutSeconds == 0 || in.AgentPolicy.TimeoutSeconds < policy.TimeoutSeconds {
 				policy.TimeoutSeconds = in.AgentPolicy.TimeoutSeconds
@@ -472,12 +501,13 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	}
 	if claimed == 0 {
 		for _, target := range f.selected {
-			health := relayHealth{f.claims, target, f.healthOwner}
+			health := relayHealth{f.claims, target, f.healthOwner, f.healthSeen}
 			ok, e := health.available(ctx, time.Now(), false)
 			if e != nil {
 				return true, e
 			}
 			if !ok {
+				logger.Warnf(ctx, "[Relay] target %s is currently cooling down", target.ID)
 				if in.Recheck(ctx) != nil || f.verifyExpertAccess(ctx, target) != nil {
 					return true, oi.ErrRelayDenied
 				}

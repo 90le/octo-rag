@@ -230,7 +230,7 @@ func (e *AgentEngine) trimToolResults(
 	}
 	nonTool := e.tokenEstimator.EstimateMessages(nil)
 	for i := range messages {
-		if messages[i].Role != "tool" {
+		if messages[i].Role != "tool" && messages[i].Kind != compaction.MemberResultKind {
 			nonTool += e.tokenEstimator.EstimateMessage(&messages[i])
 		}
 	}
@@ -268,15 +268,12 @@ func trimEvidenceToWindow(messages []chat.Message, estimator *agenttoken.Estimat
 	var memberCost int
 	var costs []int
 	for i := range messages {
-		if messages[i].Role != "tool" {
-			continue
-		}
-		if agenttools.IsMemberResultTool(messages[i].Name) {
+		if messages[i].Kind == compaction.MemberResultKind || (messages[i].Role == "tool" && agenttools.IsMemberResultTool(messages[i].Name)) {
 			members = append(members, i)
 			cost := estimator.EstimateMessage(&messages[i])
 			costs = append(costs, cost)
 			memberCost += cost
-		} else {
+		} else if messages[i].Role == "tool" {
 			ordinary = append(ordinary, i)
 		}
 	}
@@ -397,7 +394,7 @@ func compactToolMessage(msg chat.Message, maxTokens int, estimator *agenttoken.E
 	runes := []rune(msg.Content)
 	base := msg
 	base.Content = compactedToolResultMarker(msg.Content)
-	if agenttools.IsMemberResultTool(msg.Name) {
+	if msg.Kind == compaction.MemberResultKind || agenttools.IsMemberResultTool(msg.Name) {
 		base.Content = "[Partial member evidence: context limit. Disclose omissions. Do not repeat a delegation or action to recover missing text.]"
 	}
 	if msg.Name == agenttools.ToolDiscoverMCPTools {

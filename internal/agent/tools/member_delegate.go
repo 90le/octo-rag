@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 
@@ -15,6 +16,13 @@ import (
 // ToolDelegateAgent is the common parent-facing interface. Backends keep
 // their original grants, receipts, cancellation and recovery semantics.
 const ToolDelegateAgent = "delegate_agent"
+
+// maxInternalAssignBatch limits parallel internal assignments per call.
+// External assignments remain capped at maxExternalAssignBatch.
+const (
+	maxInternalAssignBatch = 8
+	maxExternalAssignBatch = 3
+)
 
 // ExternalMember exposes only the public card and a turn-scoped reference.
 type ExternalMember struct {
@@ -39,6 +47,7 @@ type memberDelegate struct {
 	BaseTool
 	registry    *ToolRegistry
 	remote      types.Tool
+	worker      *CollaborationTool
 	local       bool
 	team        bool
 	fixedRoster bool
@@ -61,10 +70,25 @@ func (r *ToolRegistry) RegisterMemberDelegation(remote types.Tool) {
 	if mailbox, ok := r.tools["send_message"].(*CollaborationTool); ok && mailbox.binding != nil && mailbox.binding.Child != nil {
 		return
 	}
-	m := &memberDelegate{registry: r, remote: remote, local: hasLocal, team: team != nil, fixedRoster: hasLocal && len(worker.roster) > 0}
+	var localWorker *CollaborationTool
+	if hasLocal {
+		localWorker = worker
+	}
+	m := &memberDelegate{registry: r, remote: remote, worker: localWorker, local: hasLocal, team: team != nil, fixedRoster: hasLocal && len(worker.roster) > 0}
+	// Always unify the model-facing surface when delegate_agent is registered.
+	// Legacy tools remain executable via ExecuteTool for recorded histories and
+	// compatibility tests.
+	if hasLocal {
+		for _, name := range CollaborationToolNames {
+			r.deferred[name] = true
+		}
+	}
+	if team != nil {
+		r.deferred["consult_team"] = true
+	}
 	desc := "按目标委派。list 查看本轮能力和任务状态。"
 	if hasLocal {
-		desc += "内部任务每次一项，assign 启动，followup 追问。assignments 填 internal:任务名 和完整 question，成员不继承对话或附件。wait 等待更新，send_message 向 target 发送 message 而不启动新轮，interrupt 请求停止。expected_run_id 可防止操作过期。"
+		desc += "内部任务 assign 支持单次最多 8 项并行原子派发，followup 仅限一项追问。assignments 填 internal:任务名 和完整 question，成员不继承对话或附件。wait 等待更新，send_message 向 target 发送 message 而不启动新轮，interrupt 请求停止。expected_run_id 可防止操作过期。"
 		if m.fixedRoster {
 			roles := make([]map[string]string, 0, len(worker.roster))
 			for name, member := range worker.roster {
@@ -82,18 +106,8 @@ func (r *ToolRegistry) RegisterMemberDelegation(remote types.Tool) {
 	}
 	if remote != nil {
 		r.RegisterDeferredTool(remote)
-		// Old names still execute for recorded histories. A mixed turn offers
-		// a single model-facing entry, including the local mailbox.
-		if hasLocal {
-			for _, name := range CollaborationToolNames {
-				r.deferred[name] = true
-			}
-		}
-		if team != nil {
-			r.deferred["consult_team"] = true
-		}
 		desc += "外部任务使用名片 ref，list 的 external_members 是本轮外部名单，members 仅为内部任务。即使 members 为空，也按 external_members 选择。外部 ref 原样填入 assignments[].ref，禁止加 internal: 前缀或填写 agent_id。" +
-			"assign 或 followup 传 assignments，追问仅一项，不与内部任务混发。办理仅按员工明确授权的原题使用 intent=request，可省略 question。附件用 read_file 预览单个引用，用 deliver_files 交付或 save_files 暂存，均传 refs。" + remote.Description()
+			"assign 或 followup 传 assignments，外部 assign 最多 3 项，追问仅一项，不与内部任务混发。办理仅按员工明确授权的原题使用 intent=request，可省略 question。附件用 read_file 预览单个引用，用 deliver_files 交付或 save_files 暂存，均传 refs。" + remote.Description()
 	}
 	m.BaseTool = NewBaseTool(ToolDelegateAgent, desc, m.schema())
 	r.RegisterTool(m)
@@ -105,7 +119,8 @@ func (m *memberDelegate) schema() json.RawMessage {
 	if m.team {
 		actions = append(actions, "team")
 	}
-	if m.local || m.remote != nil {
+	canAssign := m.local || (m.remote != nil && len(m.directory()) > 0)
+	if canAssign {
 		actions = append(actions, "assign", "followup")
 		fields := map[string]any{
 			"ref":            map[string]any{"type": "string", "minLength": 1},
@@ -113,17 +128,23 @@ func (m *memberDelegate) schema() json.RawMessage {
 			"continue_topic": map[string]any{"type": "boolean"},
 		}
 		required := []string{"ref"}
-		limit := 1
+		limit := maxExternalAssignBatch
+		if m.local {
+			limit = maxInternalAssignBatch
+		}
 		if m.remote != nil {
-			limit = 3
-			fields["ref"] = map[string]any{"type": "string", "minLength": 1, "description": "外部只填本轮 external_members 的 ref，内部才用 internal:任务名。"}
+			if m.local {
+				fields["ref"] = map[string]any{"type": "string", "minLength": 1, "description": "外部只填本轮 external_members 的 ref，内部才用 internal:任务名。"}
+			} else {
+				fields["ref"] = map[string]any{"type": "string", "minLength": 1, "description": "只填本轮 external_members 的 ref。"}
+			}
 			fields["intent"] = map[string]any{"type": "string", "enum": []string{"consult", "request"}}
 		} else {
 			required = append(required, "question")
 			fields["ref"] = map[string]any{"type": "string", "pattern": "^internal:.+"}
 		}
 		if m.local && !m.fixedRoster {
-			fields["agent_id"] = map[string]any{"type": "string", "maxLength": 64, "description": "仅可在启动单个内部任务时指定。"}
+			fields["agent_id"] = map[string]any{"type": "string", "maxLength": 64, "description": "仅可在启动单个或多个内部任务时指定。"}
 		}
 		if m.local {
 			fields["step_id"] = map[string]any{
@@ -139,25 +160,10 @@ func (m *memberDelegate) schema() json.RawMessage {
 				"description": "独立复核所需的输入步骤。齐备后注入精确前置结论；复核与负责人汇总分开，旧输入上的复核不能进入新稿。",
 			}
 		}
-		batch := map[string]any{
+		props["assignments"] = map[string]any{
 			"type": "array", "minItems": 1, "maxItems": limit,
 			"items": map[string]any{"type": "object", "properties": fields, "required": required, "additionalProperties": false},
 		}
-		if m.remote != nil {
-			// Only first-time external consultations can be batched.
-			if !m.local {
-				fields["ref"] = map[string]any{"type": "string", "minLength": 1, "not": map[string]any{"pattern": "^internal:"}, "description": "只填本轮 external_members 的 ref。"}
-			}
-			batch["oneOf"] = json.RawMessage(`[
- {"maxItems":1,"items":{"anyOf":[
- {"properties":{"ref":{"pattern":"^internal:.+"}},"required":["question"]},
- {"properties":{"ref":{"not":{"pattern":"^internal:"}}},"not":{"required":["agent_id"]}}
- ]}},
- {"minItems":2,"items":{
-				"properties":{"ref":{"not":{"pattern":"^internal:"}},"continue_topic":{"enum":[false]},"intent":{"enum":["consult"]}},
-				"not":{"required":["agent_id"]}}}]`)
-		}
-		props["assignments"] = batch
 	}
 	if m.local {
 		actions = append(actions, "wait", "send_message", "interrupt")
@@ -172,7 +178,12 @@ func (m *memberDelegate) schema() json.RawMessage {
 		props["refs"] = map[string]any{"type": "array", "minItems": 1, "maxItems": 32, "items": map[string]any{"type": "string"}}
 	}
 	props["action"] = map[string]any{"type": "string", "enum": actions}
-	raw, _ := json.Marshal(map[string]any{"type": "object", "properties": props, "additionalProperties": false})
+	raw, _ := json.Marshal(map[string]any{
+		"type":                 "object",
+		"properties":           props,
+		"required":             []string{"action"},
+		"additionalProperties": false,
+	})
 	return raw
 }
 
@@ -200,19 +211,23 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 	var op memberOperation
 	dec := json.NewDecoder(bytes.NewReader(args))
 	dec.DisallowUnknownFields()
-	bad := func() (*types.ToolResult, error) {
-		return MemberFailure("invalid", "none"), nil
-	}
 	if dec.Decode(&op) != nil || dec.Decode(new(any)) != io.EOF {
-		return bad()
+		return memberValidationFailure("args", "must be a single JSON object with known fields"), nil
 	}
 	if b := collaboration.FromContext(ctx); b != nil && b.Child != nil {
 		return MemberFailure("denied", "none"), nil
 	}
-	if op.Timeout != nil && op.Action != "wait" || op.Message != "" && op.Action != "send_message" ||
-		op.Target != "" && op.Action != "send_message" && op.Action != "interrupt" ||
-		op.Offset != nil && (op.Action != "read_original" || *op.Offset < 0) {
-		return bad()
+	if op.Timeout != nil && op.Action != "wait" {
+		return memberValidationFailure("timeout_ms", "only allowed with action=wait"), nil
+	}
+	if op.Message != "" && op.Action != "send_message" {
+		return memberValidationFailure("message", "only allowed with action=send_message"), nil
+	}
+	if op.Target != "" && op.Action != "send_message" && op.Action != "interrupt" {
+		return memberValidationFailure("target", "only allowed with action=send_message or action=interrupt"), nil
+	}
+	if op.Offset != nil && (op.Action != "read_original" || *op.Offset < 0) {
+		return memberValidationFailure("offset", "must be non-negative and only allowed with action=read_original"), nil
 	}
 	call := func(name string, in any) (*types.ToolResult, error) {
 		raw, err := json.Marshal(in)
@@ -241,14 +256,17 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 	}
 	switch op.Action {
 	case "list", "team", "wait", "interrupt", "send_message":
-		if len(op.Assignments) > 0 || len(op.Refs) > 0 {
-			return bad()
+		if len(op.Assignments) > 0 {
+			return memberValidationFailure("assignments", "not allowed for this action"), nil
+		}
+		if len(op.Refs) > 0 {
+			return memberValidationFailure("refs", "not allowed for this action"), nil
 		}
 	}
 	switch op.Action {
 	case "list":
 		if op.Expected != "" {
-			return bad()
+			return memberValidationFailure("expected_run_id", "not allowed with action=list"), nil
 		}
 		// Preserve the legacy live internal list. External cards are separate
 		// so an empty internal list never implies an empty external directory.
@@ -260,6 +278,21 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 			}
 			info["members"] = json.RawMessage(local.Output)
 		}
+		if m.remote == nil {
+			meta, _ := ToolExecFromContext(ctx)
+			sessionID := ""
+			if meta != nil {
+				sessionID = meta.SessionID
+			}
+			reason, hint := ProductConsultationReasonFromContext(ctx, sessionID)
+			if reason == "" {
+				reason = ReasonNotIMChannel
+			}
+			info["external_reason"] = reason
+			if hint != "" {
+				info["external_hint"] = hint
+			}
+		}
 		if cards := m.directory(); cards != nil {
 			info["external_members"] = cards
 			info["usage"] = "members 仅显示内部任务。外部咨询用 action=assign，assignments 每项只填本轮 ref、question 和 intent=consult。不得把 ref 当作 agent_id。"
@@ -270,60 +303,120 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 		}
 		return &types.ToolResult{Success: true, Output: string(raw)}, nil
 	case "team":
-		if !m.team || op.Expected != "" {
-			return bad()
+		if !m.team {
+			return memberValidationFailure("action", "team is not enabled for this turn"), nil
+		}
+		if op.Expected != "" {
+			return memberValidationFailure("expected_run_id", "not allowed with action=team"), nil
 		}
 		return call("consult_team", struct{}{})
 	case "wait":
-		if !m.local || !IsDelegateWait(args) {
-			return bad()
+		if !m.local {
+			return memberValidationFailure("action", "wait requires local collaboration"), nil
+		}
+		if !IsDelegateWait(args) {
+			return memberValidationFailure("wait", "only action=wait and optional timeout_ms (1000-60000) without duplicate keys are allowed"), nil
 		}
 		return call("wait_agent", struct {
 			Timeout *int `json:"timeout_ms,omitempty"`
 		}{op.Timeout})
 	case "interrupt", "send_message":
+		if !m.local {
+			return memberValidationFailure("action", "requires local collaboration"), nil
+		}
 		name := strings.TrimPrefix(op.Target, "internal:")
-		if !m.local || strings.TrimSpace(name) == "" || name == "/root" {
-			return bad()
+		if strings.TrimSpace(name) == "" || name == "/root" {
+			return memberValidationFailure("target", "must be a non-empty child task name"), nil
 		}
 		input := map[string]string{"target": name, "expected_run_id": op.Expected}
 		if op.Action == "send_message" {
 			if strings.TrimSpace(op.Message) == "" {
-				return bad()
+				return memberValidationFailure("message", "must not be empty"), nil
 			}
 			input["message"] = op.Message
 			return call("send_message", input)
 		}
 		return call("interrupt_agent", input)
 	case "", "assign", "followup":
-		if len(op.Assignments) == 0 || len(op.Assignments) > 3 || len(op.Refs) > 0 ||
-			(op.Action == "followup" && len(op.Assignments) != 1) {
-			return bad()
+		if len(op.Assignments) == 0 {
+			return memberValidationFailure("assignments", "must contain at least 1 item"), nil
+		}
+		if len(op.Refs) > 0 {
+			return memberValidationFailure("refs", "not allowed with assign or followup"), nil
+		}
+		if op.Action == "followup" && len(op.Assignments) != 1 {
+			return memberValidationFailure("assignments", "followup requires exactly 1 item"), nil
 		}
 		cards := m.directory()
-		for i, a := range op.Assignments {
-			name, internal := strings.CutPrefix(a.Ref, "internal:")
-			if cards != nil && !internal && a.AgentID != "" {
-				return MemberFailure("wrong_route", "none"), nil
+		internalCount := 0
+		externalCount := 0
+		for _, a := range op.Assignments {
+			if strings.HasPrefix(a.Ref, "internal:") {
+				internalCount++
+			} else {
+				externalCount++
 			}
-			if internal {
+		}
+		if internalCount > 0 && externalCount > 0 {
+			return memberValidationFailure("assignments.ref", "cannot mix internal: and external refs in one call"), nil
+		}
+		if internalCount > 0 {
+			if len(op.Assignments) > maxInternalAssignBatch {
+				return memberValidationFailure("assignments", "internal assign supports at most 8 items"), nil
+			}
+			if !m.local {
+				return memberValidationFailure("assignments.ref", "internal delegation is not enabled for this turn"), nil
+			}
+			if op.Action == "followup" || op.Assignments[0].Continue {
+				if len(op.Assignments) != 1 {
+					return memberValidationFailure("assignments", "internal followup requires exactly 1 item"), nil
+				}
+				a := op.Assignments[0]
+				name, _ := strings.CutPrefix(a.Ref, "internal:")
 				for _, card := range cards {
 					if a.AgentID == card.Ref || name == card.Ref {
 						return MemberFailure("wrong_route", "none"), nil
 					}
 				}
-				if !m.local || len(op.Assignments) != 1 || name == "" || name == "/root" ||
-					strings.TrimSpace(a.Question) == "" || (a.Intent != "" && a.Intent != "consult") {
-					return bad()
+				if name == "" || name == "/root" {
+					return memberValidationFailure("assignments.ref", "must be a valid child task name after internal:"), nil
 				}
-				if op.Action == "followup" || a.Continue {
-					if a.AgentID != "" || a.StepID != "" || len(a.DependsOn) > 0 || len(a.ReviewOf) > 0 {
-						return bad()
+				if strings.TrimSpace(a.Question) == "" {
+					return memberValidationFailure("assignments.question", "must not be empty for internal task"), nil
+				}
+				if a.Intent != "" && a.Intent != "consult" {
+					return memberValidationFailure("assignments.intent", "internal task supports only consult or empty intent"), nil
+				}
+				if a.AgentID != "" || a.StepID != "" || len(a.DependsOn) > 0 || len(a.ReviewOf) > 0 {
+					return memberValidationFailure("assignments", "agent_id, step_id, depends_on, and review_of are not allowed on followup"), nil
+				}
+				return call("followup_task", map[string]string{"target": name, "message": a.Question, "expected_run_id": op.Expected})
+			}
+			if op.Expected != "" {
+				return memberValidationFailure("expected_run_id", "not allowed on internal assign"), nil
+			}
+			if len(op.Assignments) == 1 {
+				a := op.Assignments[0]
+				name, _ := strings.CutPrefix(a.Ref, "internal:")
+				for _, card := range cards {
+					if a.AgentID == card.Ref || name == card.Ref {
+						return MemberFailure("wrong_route", "none"), nil
 					}
-					return call("followup_task", map[string]string{"target": name, "message": a.Question, "expected_run_id": op.Expected})
 				}
-				if op.Expected != "" || len(a.AgentID) > 64 || (m.fixedRoster && a.AgentID != "") {
-					return bad()
+				if name == "" || name == "/root" {
+					return memberValidationFailure("assignments.ref", "must be a valid child task name after internal:"), nil
+				}
+				if strings.TrimSpace(a.Question) == "" {
+					return memberValidationFailure("assignments.question", "must not be empty for internal task"), nil
+				}
+				if a.Intent != "" && a.Intent != "consult" {
+					return memberValidationFailure("assignments.intent", "internal task supports only consult or empty intent"), nil
+				}
+				if len(a.AgentID) > 64 {
+					return memberValidationFailure("assignments.agent_id", "must be at most 64 characters"), nil
+				}
+				if m.fixedRoster && a.AgentID != "" {
+					return memberValidationFailure("assignments.agent_id", "not allowed with a fixed roster"), nil
 				}
 				input := map[string]any{"task_name": name, "message": a.Question, "agent_id": a.AgentID}
 				if a.StepID != "" {
@@ -341,10 +434,29 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 				}
 				return res, err
 			}
-			if a.AgentID != "" || a.StepID != "" || len(a.DependsOn) > 0 || len(a.ReviewOf) > 0 ||
-				strings.TrimSpace(a.Ref) == "" || (a.Intent != "" && a.Intent != "request" && a.Intent != "consult") ||
-				(a.Continue && len(op.Assignments) > 1) {
-				return bad()
+			return m.spawnInternalBatch(ctx, op, cards)
+		}
+		if len(op.Assignments) > maxExternalAssignBatch {
+			return memberValidationFailure("assignments", "external assign supports at most 3 items"), nil
+		}
+		for i, a := range op.Assignments {
+			if cards != nil && a.AgentID != "" {
+				return MemberFailure("wrong_route", "none"), nil
+			}
+			if a.AgentID != "" {
+				return memberValidationFailure("assignments.agent_id", "not allowed for external member"), nil
+			}
+			if a.StepID != "" || len(a.DependsOn) > 0 || len(a.ReviewOf) > 0 {
+				return memberValidationFailure("assignments", "step_id, depends_on, and review_of are only allowed for internal tasks"), nil
+			}
+			if strings.TrimSpace(a.Ref) == "" {
+				return memberValidationFailure("assignments.ref", "must not be empty"), nil
+			}
+			if a.Intent != "" && a.Intent != "request" && a.Intent != "consult" {
+				return memberValidationFailure("assignments.intent", "must be consult or request"), nil
+			}
+			if a.Continue && len(op.Assignments) > 1 {
+				return memberValidationFailure("assignments.continue_topic", "only allowed on single-item external calls"), nil
 			}
 			if op.Action == "followup" {
 				op.Assignments[i].Continue = true
@@ -352,19 +464,122 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 		}
 		op.Action = "assign"
 	case "cite", "read_original", "include_original", "read_file", "deliver_files", "save_files":
-		if len(op.Assignments) > 0 || len(op.Refs) == 0 || len(op.Refs) > 32 {
-			return bad()
+		if len(op.Assignments) > 0 {
+			return memberValidationFailure("assignments", "not allowed for this action"), nil
+		}
+		if len(op.Refs) == 0 || len(op.Refs) > 32 {
+			return memberValidationFailure("refs", "must contain between 1 and 32 items"), nil
 		}
 	default:
-		return bad()
+		return memberValidationFailure("action", "unsupported action"), nil
 	}
 	if m.remote == nil {
 		return MemberFailure("denied", "none"), nil
 	}
 	if op.Expected != "" {
-		return bad()
+		return memberValidationFailure("expected_run_id", "not allowed for external actions"), nil
 	}
 	return call(ToolConsultProduct, op)
+}
+
+func (m *memberDelegate) spawnInternalBatch(ctx context.Context, op memberOperation, cards []ExternalMember) (*types.ToolResult, error) {
+	w := m.worker
+	if w == nil || w.binding == nil || w.resolve == nil {
+		return memberFailure("denied", "none", "当前会话未启用成员解析。"), nil
+	}
+	b := w.binding
+	ctx = b.Context(ctx)
+	exec, _ := ToolExecFromContext(ctx)
+	planRevision := b.PlanRevision()
+	seen := make(map[string]bool, len(op.Assignments))
+	reqs := make([]collaboration.SpawnRequest, 0, len(op.Assignments))
+	for _, a := range op.Assignments {
+		name, _ := strings.CutPrefix(a.Ref, "internal:")
+		for _, card := range cards {
+			if a.AgentID == card.Ref || name == card.Ref {
+				return MemberFailure("wrong_route", "none"), nil
+			}
+		}
+		if name == "" || name == "/root" {
+			return memberValidationFailure("assignments.ref", "must be a valid child task name after internal:"), nil
+		}
+		if seen[name] {
+			return memberValidationFailure("assignments.ref", "duplicate internal task name in batch"), nil
+		}
+		seen[name] = true
+		if strings.TrimSpace(a.Question) == "" {
+			return memberValidationFailure("assignments.question", "must not be empty for internal task"), nil
+		}
+		if a.Continue {
+			return memberValidationFailure("assignments.continue_topic", "not allowed in multi-item internal assign"), nil
+		}
+		if a.Intent != "" && a.Intent != "consult" {
+			return memberValidationFailure("assignments.intent", "internal task supports only consult or empty intent"), nil
+		}
+		if len(a.AgentID) > 64 {
+			return memberValidationFailure("assignments.agent_id", "must be at most 64 characters"), nil
+		}
+		if m.fixedRoster && a.AgentID != "" {
+			return memberValidationFailure("assignments.agent_id", "not allowed with a fixed roster"), nil
+		}
+		agentID := a.AgentID
+		query := a.Question
+		role := ""
+		if len(w.roster) != 0 {
+			member, ok := w.roster[name]
+			if !ok || (a.AgentID != "" && a.AgentID != member.AgentID) {
+				return memberValidationFailure("assignments.ref", "must match a configured roster task name"), nil
+			}
+			agentID = member.AgentID
+			query = CollaborationAssignment(member, a.Question)
+			role = member.Role
+		}
+		snapshot, err := w.resolve(ctx, name, agentID)
+		if err != nil {
+			res := MemberExecutionFailure(err)
+			if len(cards) > 0 && agentID != "" && res != nil && res.Data["code"] == "denied" && res.Data["dispatch"] == "none" {
+				return memberFailure("denied", "none", "内部模板未获授权。外部名片不属于内部模板，list 的 external_members 单独列出本轮外部能力。不得绕过授权。"), nil
+			}
+			return res, nil
+		}
+		key := ""
+		if exec != nil && exec.ToolCallID != "" {
+			switch {
+			case a.StepID != "":
+				key = "step:" + a.StepID
+			case len(w.roster) != 0:
+				key = "seat:" + name
+			default:
+				deps := append([]string(nil), a.DependsOn...)
+				review := append([]string(nil), a.ReviewOf...)
+				slices.Sort(deps)
+				slices.Sort(review)
+				key = "plan:" + collaborationToolDigest("spawn_agent", agentID, query, deps, review)
+			}
+		}
+		reqs = append(reqs, collaboration.SpawnRequest{
+			Key: key, Name: name, AgentID: agentID, Config: snapshot, Query: query,
+			StepID: a.StepID, Role: role, DependsOn: a.DependsOn, ReviewOf: a.ReviewOf,
+			ExplicitPlan: true, ExpectedPlanRevision: &planRevision,
+		})
+	}
+	receipts, err := b.Runtime.SpawnBatchWithReceipts(ctx, b.Scope, reqs)
+	if err != nil {
+		return MemberExecutionFailure(err), nil
+	}
+	items := make([]map[string]any, 0, len(receipts))
+	for _, r := range receipts {
+		items = append(items, map[string]any{
+			"member_id": r.MemberID, "task_name": r.TaskName,
+			"agent_path": "/root/" + r.TaskName, "step_id": r.StepID,
+			"run_id": r.RunID, "status": r.Status, "reused": r.Reused,
+		})
+	}
+	raw, err := json.Marshal(map[string]any{"receipts": items})
+	if err != nil {
+		return nil, err
+	}
+	return &types.ToolResult{Success: true, Output: string(raw)}, nil
 }
 
 // IsDelegateWait permits only a wait action and an optional bounded timeout.

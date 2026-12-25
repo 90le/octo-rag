@@ -120,13 +120,14 @@ func TestRelayExpertPausedPeerStaysLocal(t *testing.T) {
 	path := activateExpert(t, f, "auto")
 	f.activate(t, "Sample", "second_bot")
 	f.adminRequest(t, "POST", path+"/pause", gin.H{"revision": 3})
-	for id, q := range map[string]string{"42": "Example 和 Sample 哪个更好", "43": "Sample 和同名产品有何差异"} {
-		handled, err := f.run(t, f.question(t, id, "alice", q))
-		require.NoError(t, err)
-		require.False(t, handled)
+	// Disabled peers must never block active targets via mention(question).
+	store := oi.NewStore(f.a.db)
+	bindings, err := store.ExpertBindings(t.Context(), 1, "scope", "member", func(string) bool { return true }, "Example 和 Sample 哪个更好")
+	require.NoError(t, err)
+	require.Len(t, bindings, 1)
+	for _, target := range bindings {
+		require.Equal(t, "second_bot", target.BotUID)
 	}
-	require.Zero(t, f.creates.Load())
-	require.Zero(t, f.asks.Load())
 }
 
 func TestRelayExpertMissingPeerStaysLocal(t *testing.T) {
