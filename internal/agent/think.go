@@ -344,6 +344,11 @@ func watchStreamStall(
 }
 
 // streamThinkingToEventBus streams the thinking process through EventBus
+type partialStreamError struct{ err error }
+
+func (e partialStreamError) Error() string { return e.err.Error() }
+func (e partialStreamError) Unwrap() error { return e.err }
+
 func (e *AgentEngine) streamThinkingToEventBus(
 	ctx context.Context,
 	messages []chat.Message,
@@ -588,6 +593,9 @@ func (e *AgentEngine) streamThinkingToEventBus(
 			})
 		}
 		logger.Errorf(ctx, "[Agent][Thinking] Iteration-%d failed: %v", iteration+1, err)
+		if answerStreamed {
+			return nil, partialStreamError{err: err}
+		}
 		return nil, err
 	}
 
@@ -683,13 +691,14 @@ func (e *AgentEngine) callLLMWithRetry(
 	response, err := e.streamThinkingToEventBus(ctx, messages, tools, iteration, sessionID, runtimeNotices...)
 
 	budgetedDenial := func(e error) bool {
+		var partial partialStreamError
 		return budgeted && (errors.Is(e, collaboration.ErrModelBudget) || errors.Is(e, collaboration.ErrConflict) ||
-			errors.Is(e, collaboration.ErrScope) || errors.Is(e, collaboration.ErrClosed))
+			errors.Is(e, collaboration.ErrScope) || errors.Is(e, collaboration.ErrClosed) || errors.As(e, &partial))
 	}
 	if err != nil && budgetedDenial(err) {
-		// A budget/lease/scope/closed denial is final. Transient provider
-		// errors, context overflow, and invalid protocol output may still
-		// recover within the remaining modelBudget.
+		// A budget/lease/scope/closed denial or a partial opened stream is
+		// final. Transient provider errors before output, context overflow,
+		// and invalid protocol output may still recover within modelBudget.
 		return nil, fmt.Errorf("LLM call failed: %w", err)
 	}
 
