@@ -729,7 +729,7 @@ func TestIMProjectStopUnconfirmedSuppressesAutoDelivery(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, answer, "项目已保存")
 	require.Contains(t, answer, "沙箱停止未确认")
-	require.Contains(t, answer, "未发送附件")
+	require.Contains(t, answer, "暂未外发")
 	require.Zero(t, session.bindCalls)
 	require.Zero(t, session.verifyCalls)
 	require.Zero(t, f.transport.attempts)
