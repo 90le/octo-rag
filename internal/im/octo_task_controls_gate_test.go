@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -138,9 +139,12 @@ func TestOctoTerminalCardGateRequiresCompletedGenerationWithoutStop(t *testing.T
 	f := newBridgeFixture(t)
 	f.sessions.calls = make(chan *bridgeCall, 8)
 	msg, req, call, done := startBlockedOctoTask(t, f, "终态卡片范围栅栏")
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(call.release) }) }
+	t.Cleanup(release)
 	require.NoError(t, authorizeOctoTaskSideEffect(WithOctoTaskConfirmationAuxiliaryWrite(call.ctx)),
 		"the narrow auxiliary marker must keep the normal active-task gate")
-	close(call.release)
+	release()
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):

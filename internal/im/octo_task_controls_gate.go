@@ -141,8 +141,17 @@ func (s *Service) octoTaskGate(ctx context.Context, b *octoExecutionBinding) err
 	if b == nil || !b.teamOrigin() {
 		return nil
 	}
+	state := octoTaskExecutionStateFromContext(ctx)
+	leaseLost := func() error {
+		state.observeFailure("lease_lost")
+		return errors.Join(ErrScopeDenied, errOctoTaskLeaseLost)
+	}
+	controlUnavailable := func(err error) error {
+		state.observeFailure("control_plane_unavailable")
+		return errors.Join(ErrScopeDenied, err)
+	}
 	if s == nil || s.db == nil {
-		return errors.Join(ErrScopeDenied, errOctoTaskLeaseHeld)
+		return controlUnavailable(errOctoTaskLeaseHeld)
 	}
 	if b.octoLeaseOwner == "" || b.octoLeaseToken == 0 {
 		var count int64
@@ -153,9 +162,9 @@ func (s *Service) octoTaskGate(ctx context.Context, b *octoExecutionBinding) err
 			return nil
 		}
 		if err != nil {
-			return errors.Join(ErrScopeDenied, err)
+			return controlUnavailable(err)
 		}
-		return errors.Join(ErrScopeDenied, errOctoTaskLeaseLost)
+		return leaseLost()
 	}
 	var ref struct {
 		State           string
@@ -173,10 +182,10 @@ func (s *Service) octoTaskGate(ctx context.Context, b *octoExecutionBinding) err
 		return nil
 	}
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return errors.Join(ErrScopeDenied, errOctoTaskLeaseLost)
+		return leaseLost()
 	}
 	if err != nil {
-		return errors.Join(ErrScopeDenied, err)
+		return controlUnavailable(err)
 	}
 	now := s.octoTaskNow()
 	kind := octoTaskTerminalWriteFromContext(ctx)
@@ -189,25 +198,30 @@ func (s *Service) octoTaskGate(ctx context.Context, b *octoExecutionBinding) err
 			(ref.LeaseOwner == "" || ref.LeaseOwner == b.octoLeaseOwner) {
 			return nil
 		}
+		state.observeStop()
 		return errors.Join(ErrScopeDenied, errOctoTaskStopped)
 	}
 	if kind != "" {
-		if kind != octoTaskTerminalWriteProgressStopped &&
-			(ref.State == octoTaskStateCompleted ||
-				(kind == octoTaskTerminalWriteProgress && ref.State == octoTaskStateFailed)) {
+		if ref.State == octoTaskStateCompleted ||
+			(kind == octoTaskTerminalWriteProgress && ref.State == octoTaskStateFailed) {
+			if kind == octoTaskTerminalWriteProgressStopped {
+				return leaseLost()
+			}
 			if b.octoLeaseOwner == "" || b.octoLeaseToken == 0 ||
 				ref.LeaseToken != b.octoLeaseToken || ref.OwnerDigest != b.ownerDigest() ||
 				(ref.LeaseOwner != "" && ref.LeaseOwner != b.octoLeaseOwner) {
-				return errors.Join(ErrScopeDenied, errOctoTaskLeaseLost)
+				return leaseLost()
 			}
 			return nil
 		}
-		return errors.Join(ErrScopeDenied, errOctoTaskLeaseLost)
+		if kind == octoTaskTerminalWriteProgressStopped {
+			return leaseLost()
+		}
 	}
 	if (ref.State != octoTaskStateRunning && ref.State != octoTaskStateWaiting) ||
 		ref.LeaseOwner != b.octoLeaseOwner || ref.LeaseToken != b.octoLeaseToken ||
 		ref.LeaseExpiresAt == nil || !ref.LeaseExpiresAt.After(now) {
-		return errors.Join(ErrScopeDenied, errOctoTaskLeaseLost)
+		return leaseLost()
 	}
 	return nil
 }
@@ -246,7 +260,11 @@ func withOctoTaskControlContext(
 	if ctx == nil || b == nil || !b.teamOrigin() {
 		return ctx
 	}
+	state := octoTaskExecutionStateFromContext(ctx)
 	gate := func(gateCtx context.Context) error {
+		if state != nil && octoTaskExecutionStateFromContext(gateCtx) == nil {
+			gateCtx = withOctoTaskExecutionState(gateCtx, state)
+		}
 		return s.octoTaskGate(gateCtx, b)
 	}
 	ctx = agenttools.WithSideEffectGuard(ctx, gate)
