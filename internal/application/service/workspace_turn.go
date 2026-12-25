@@ -355,8 +355,14 @@ type workspaceSink struct {
 }
 
 func (s workspaceSink) Write(p []byte) (int, error) {
-	if s.ctx.Err() != nil || s.turn.fence(s.ctx) != nil || time.Now().UTC().UnixNano() >= s.turn.expiresAt.Load() {
-		return 0, ErrWorkspaceUnavailable
+	if err := s.ctx.Err(); err != nil {
+		return 0, fmt.Errorf("%w: workspace stage context: %w", ErrWorkspaceUnavailable, err)
+	}
+	if err := s.turn.fence(s.ctx); err != nil {
+		return 0, fmt.Errorf("%w: workspace stage fence: %w", ErrWorkspaceUnavailable, err)
+	}
+	if time.Now().UTC().UnixNano() >= s.turn.expiresAt.Load() {
+		return 0, fmt.Errorf("%w: workspace stage lease expired", ErrWorkspaceUnavailable)
 	}
 	return s.out.Write(p)
 }

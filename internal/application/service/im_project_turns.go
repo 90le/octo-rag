@@ -315,10 +315,7 @@ func (m *IMProjectTurnManager) Begin(ctx context.Context, start IMProjectTurnSta
 	}
 	handle.source = func(checkCtx context.Context) error {
 		_, err := store.permit(checkCtx, store.db.WithContext(checkCtx), scope, "read", head)
-		if err != nil {
-			return err
-		}
-		return turn.Renew(checkCtx, reservationTTL)
+		return err
 	}
 	handle.startRenew()
 	restoreCtx := WithIMProjectSourceCheck(ctx, handle.source)
@@ -390,11 +387,14 @@ func (t *IMProjectTurn) startRenew() {
 					// Renewal is also the long-turn source check. A revoked
 					// source therefore stops extending the abandoned
 					// reservation and every guarded operation rechecks it
-					// directly before doing work.
-					_ = t.source(t.renewCtx)
-				} else {
-					_ = t.turn.Renew(t.renewCtx, t.reservationTTL)
+					// directly before doing work. Do not renew inside each
+					// revalidate callback: that would race every restore
+					// read transaction with a cleanup-lease write.
+					if err := t.source(t.renewCtx); err != nil {
+						continue
+					}
 				}
+				_ = t.turn.Renew(t.renewCtx, t.reservationTTL)
 			}
 		}
 	}()

@@ -155,6 +155,51 @@ func TestWorkspaceTurnReplaysCommittedOperationAfterLostReply(t *testing.T) {
 	require.Equal(t, first.RevisionID, head.RevisionID)
 }
 
+func TestWorkspaceAuditedReadSerializesWithLeaseRenew(t *testing.T) {
+	db, ctx, _, admit := workspaceAccessFixture(t)
+	files := filesvc.NewResourceCatalogFileService(
+		filesvc.NewLocalFileService(t.TempDir(), ""), NewResourceCatalog(repository.NewResourceRepository(db)),
+	)
+	store, scope, err := OpenWorkspaceProject(ctx, db, files, "serialize", nil, admit)
+	require.NoError(t, err)
+	seed, err := store.BeginTurn(ctx, scope, workspaceRequest("", 32), workingFence, nil)
+	require.NoError(t, err)
+	base, err := seed.Save(ctx, []WorkspaceDelta{workspaceEdit("A", "one")})
+	require.NoError(t, err)
+	req := workspaceRequest(base.RevisionID, 0, base.Files[0].FileID)
+	req.ReserveActualBytes = true
+	turn, err := store.BeginTurn(ctx, scope, req, workingFence, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = turn.Abort(ctx) })
+
+	inside := make(chan struct{})
+	release := make(chan struct{})
+	readDone := make(chan error, 1)
+	go func() {
+		readDone <- store.within(ctx, scope, "read", func(*gorm.DB, workspaceHead) error {
+			close(inside)
+			<-release
+			return nil
+		})
+	}()
+	<-inside
+	renewDone := make(chan error, 1)
+	go func() { renewDone <- turn.Renew(ctx, time.Hour) }()
+	select {
+	case err := <-renewDone:
+		t.Fatalf("renew completed while an audited SQLite read transaction was open: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	require.NoError(t, <-readDone)
+	select {
+	case err := <-renewDone:
+		require.NoError(t, err)
+	case <-time.After(6 * time.Second):
+		t.Fatal("lease renewal did not complete after the audited read committed")
+	}
+}
+
 func TestWorkspaceTurnFencesAndCleanup(t *testing.T) {
 	db, ctx, _, admit := workspaceAccessFixture(t)
 	root := t.TempDir()

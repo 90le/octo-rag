@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"time"
@@ -89,8 +90,10 @@ func (s *WorkspaceManifestStore) within(ctx context.Context, scope WorkspaceScop
 	key := workspaceDigest(identity)
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// Start SQLite writes before authorization reads so concurrent writers
-		// wait instead of trying to upgrade an obsolete WAL snapshot.
-		if action != "read" && action != "prepare" && tx.Name() == "sqlite" {
+		// wait instead of trying to upgrade an obsolete WAL snapshot. Audited
+		// reads also insert an audit row, so they must begin as writers too.
+		writesRow := (action != "read" && action != "prepare") || (s.audit && action != "prepare")
+		if writesRow && tx.Name() == "sqlite" {
 			if err := tx.Model(&workspaceHead{}).Where("scope_key = ?", key).UpdateColumn("sequence_no", gorm.Expr("sequence_no")).Error; err != nil {
 				return err
 			}
@@ -125,7 +128,7 @@ func (s *WorkspaceManifestStore) within(ctx context.Context, scope WorkspaceScop
 		}
 		if s.audit && action != "prepare" {
 			if err := workspaceAudit(tx, scope, action, types.AuditOutcomeSuccess); err != nil {
-				return ErrWorkspaceUnavailable
+				return fmt.Errorf("%w: workspace audit: %w", ErrWorkspaceUnavailable, err)
 			}
 		}
 		return nil
