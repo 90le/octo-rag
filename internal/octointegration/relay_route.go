@@ -10,6 +10,7 @@ import (
 	"unicode"
 
 	"github.com/Tencent/WeKnora/internal/types"
+	"golang.org/x/text/unicode/norm"
 	"gorm.io/gorm"
 )
 
@@ -64,6 +65,11 @@ var localRequest = regexp.MustCompile(`(?:只|仅)(?:限|在|从|使用|用|看|
 // so they do not falsely trigger local_only routing for external questions.
 var benignNoSendPhrase = regexp.MustCompile(`(?:不许|不|请勿|禁止|别|无需)(?:要|再|需要)?(?:发送|发)(?:邮件|短信|通知|提醒)`)
 
+// benignDistributivePhrase masks benign Chinese "...别" compounds (e.g.
+// "分别", "特别", "个别", "类别", "差别", "天壤之别") with "${1}_" so words like
+// "分别问" or "分别联系" do not match bare "别" negations or concatenate adjacent runes.
+var benignDistributivePhrase = regexp.MustCompile(`([分特个类区识辨甄鉴告级性派离差之])别`)
+
 func relayLocalOnly(q string) bool {
 	// Evaluate only the current question. A refusal narrows this turn;
 	// an internal-only opt-out neither grants nor denies a product.
@@ -78,6 +84,7 @@ func relayLocalOnly(q string) bool {
 		return unicode.ToLower(c)
 	}, relayNormalized(q))
 	cleaned := benignNoSendPhrase.ReplaceAllString(text, "")
+	cleaned = benignDistributivePhrase.ReplaceAllString(cleaned, "${1}_")
 	return localRequest.MatchString(cleaned) || strings.Contains(text, "localonly") || strings.Contains(text, "onlylocal")
 }
 
@@ -123,24 +130,110 @@ func relayProductMatches(rule *RelayRule, product string) bool {
 	return strings.EqualFold(product, rule.Name) || slices.ContainsFunc(rule.Aliases, func(a string) bool { return strings.EqualFold(a, product) })
 }
 
-var explicitExpertRequest = regexp.MustCompile(`(?i)^(?:请|麻烦)?(?:帮我|代我)?(?:问问|问一下|问|咨询|转询|询问|联系|请教|找|ask +|consult +)`)
+var (
+	explicitToolDirective  = regexp.MustCompile(`(?i)^(?:请|麻烦)?(?:帮我)?(?:使用|调用|用|通过) *(?:delegate_agent(?: *工具)?|外部(?:(?:智能体|助手)(?: *工具)?|工具))[，,：:\s]*`)
+	explicitExpertRequest  = regexp.MustCompile(`(?i)^(?:请|麻烦)?(?:帮我|代我)?(分别|同时|依次|逐一|逐个|一起)?(?:问问|问一下|问|咨询|转询|询问|联系|请教|找|ask +|consult +)`)
+	multiTargetDelim       = regexp.MustCompile(`(?:[、,，]\s*(?:以及|和|与|及|&|\band\b)?|&|\band\b|以及|和|与|及)`)
+	multiTargetListPunct   = regexp.MustCompile(`[、,，]`)
+	explicitNonTargetProse = regexp.MustCompile(`(?:如何|怎么|怎样|为什么|为何|是否|能否|请问|什么|有哪些|是什么|关于)`)
+)
+
+func relayNormalizedLines(text string) string {
+	lines := strings.Split(strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(norm.NFKC.String(text)), "\n")
+	for i, line := range lines {
+		lines[i] = strings.ToLower(strings.Join(strings.Fields(line), " "))
+	}
+	return strings.TrimSpace(strings.Join(lines, "\n"))
+}
+
+func parseExplicitExpertPrefix(text string) (rest string, hasToolCue bool, hasMultiCue bool, ok bool) {
+	rem := relayNormalizedLines(text)
+	if prefix := explicitToolDirective.FindString(rem); prefix != "" {
+		hasToolCue = true
+		rem = strings.TrimSpace(strings.TrimPrefix(rem, prefix))
+	}
+	if strings.HasPrefix(rem, "请问") && !strings.HasPrefix(rem, "请问问") {
+		return "", false, false, false
+	}
+	m := explicitExpertRequest.FindStringSubmatchIndex(rem)
+	if m == nil {
+		return "", false, false, false
+	}
+	if m[2] >= 0 && m[3] > m[2] {
+		hasMultiCue = true
+	}
+	rest = strings.TrimSpace(strings.TrimLeft(rem[m[1]:], " \t\n\r:：,，"))
+	return rest, hasToolCue, hasMultiCue, true
+}
+
+func hasPrefixCollision(prevSegs, names []string) bool {
+	for _, prev := range prevSegs {
+		for _, n := range names {
+			if strings.HasPrefix(prev, n) {
+				tail := prev[len(n):]
+				if tail != "" && (tail[0] >= 'a' && tail[0] <= 'z' || tail[0] >= '0' && tail[0] <= '9' || tail[0] == '_') {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
 
 func requestedExpert(rule *RelayRule, question string) bool {
-	text := relayNormalized(question)
-	prefix := explicitExpertRequest.FindString(text)
-	if prefix == "" {
+	if rule == nil {
 		return false
 	}
-	rest := strings.TrimSpace(strings.TrimPrefix(text, prefix))
+	rest, hasToolCue, hasMultiCue, ok := parseExplicitExpertPrefix(question)
+	if !ok || rest == "" {
+		return false
+	}
+	names := make([]string, 0, 1+len(rule.Aliases))
 	for _, name := range append([]string{rule.Name}, rule.Aliases...) {
-		n := relayNormalized(name)
-		if n != "" && strings.HasPrefix(rest, n) && relayMentionKind(&RelayRule{Name: n}, rest) == "name" {
-			tail := rest[len(n):]
-			if tail != "" && (tail[0] >= 'a' && tail[0] <= 'z' || tail[0] >= '0' && tail[0] <= '9' || tail[0] == '_') {
-				continue
+		if n := relayNormalized(name); n != "" {
+			names = append(names, n)
+		}
+	}
+	matchesHead := func(s string) bool {
+		for _, n := range names {
+			if strings.HasPrefix(s, n) && relayMentionKind(&RelayRule{Name: n}, s) == "name" {
+				tail := s[len(n):]
+				if tail != "" && (tail[0] >= 'a' && tail[0] <= 'z' || tail[0] >= '0' && tail[0] <= '9' || tail[0] == '_') {
+					continue
+				}
+				return true
+			}
+		}
+		return false
+	}
+	if matchesHead(rest) {
+		return true
+	}
+	span := rest
+	if idx := strings.IndexAny(span, "？?。;；\n\r"); idx >= 0 {
+		span = span[:idx]
+	}
+	if !multiTargetDelim.MatchString(span) {
+		return false
+	}
+	hasListPunct := multiTargetListPunct.MatchString(span)
+	rawSegs := multiTargetDelim.Split(span, -1)
+	prevSegs := make([]string, 0, len(rawSegs))
+	for _, rawSeg := range rawSegs {
+		seg := strings.TrimSpace(rawSeg)
+		if seg == "" {
+			break
+		}
+		if matchesHead(seg) {
+			if !hasToolCue && !hasMultiCue && !hasListPunct && hasPrefixCollision(prevSegs, names) {
+				return false
 			}
 			return true
 		}
+		if explicitNonTargetProse.MatchString(seg) {
+			break
+		}
+		prevSegs = append(prevSegs, seg)
 	}
 	return false
 }

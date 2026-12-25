@@ -357,6 +357,32 @@ func TestMemberDelegateListExposesExternalReason(t *testing.T) {
 	require.Equal(t, "list", res.Data["action"])
 	require.Equal(t, ReasonNoAuthorizedTargets, res.Data["external_reason"])
 	require.Equal(t, "当前群未授权可用外部专家", res.Data["external_hint"])
+
+	t.Run("fixed_team_remote_with_zero_cards_exposes_reason_and_hint", func(t *testing.T) {
+		r2, _, ctx2 := collaborationTools(t)
+		remote := &directoryProbe{
+			memberProbe: &memberProbe{BaseTool: NewBaseTool(ToolConsultProduct, "fixed team", json.RawMessage(`{"type":"object"}`))},
+			cards:       nil,
+		}
+		ctx2 = types.WithExecutionTenant(ctx2, 1)
+		ctx2 = types.WithPrincipal(ctx2, types.Principal{Type: types.PrincipalIMUser, ID: "sender"})
+		ctx2 = types.WithPrincipalAuthSource(ctx2, types.AuthSourceIM)
+		ctx2 = types.WithIMKnowledgeScope(ctx2, []string{"scope"})
+		ctx2 = WithProductConsultation(ctx2, "sess-1", remote)
+		ctx2 = WithProductConsultationReason(ctx2, "sess-1", ReasonFixedTeamLocked, "当前为固定团队模式，已锁定外部产品成员。")
+		ctx2 = WithToolExecContext(ctx2, &ToolExecContext{SessionID: "sess-1", AssistantMessageID: "m", ToolCallID: "c"})
+		r2.RegisterMemberDelegation(remote)
+
+		res, err := r2.ExecuteTool(ctx2, ToolDelegateAgent, json.RawMessage(`{"action":"list"}`))
+		require.NoError(t, err)
+		require.True(t, res.Success, res.Error)
+		var body map[string]any
+		require.NoError(t, json.Unmarshal([]byte(res.Output), &body))
+		require.Equal(t, ReasonFixedTeamLocked, body["external_reason"])
+		require.Equal(t, "当前为固定团队模式，已锁定外部产品成员。", body["external_hint"])
+		require.Equal(t, ReasonFixedTeamLocked, res.Data["external_reason"])
+		require.Equal(t, "当前为固定团队模式，已锁定外部产品成员。", res.Data["external_hint"])
+	})
 }
 
 func TestMemberDelegatePreservesStructuredErrorAndScopeDenied(t *testing.T) {

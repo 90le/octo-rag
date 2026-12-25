@@ -78,6 +78,81 @@ func TestRelayCapabilitySummaryBoundToLiveRevision(t *testing.T) {
 	require.ErrorIs(t, err, ErrRelayDenied)
 }
 
+func TestRelayCapabilitySummaryExplicitMultiTargetAndPrefixed(t *testing.T) {
+	s, _, first, in := plannerFixture(t)
+	second, err := s.RegisterTarget(t.Context(), 1, "relay", "peer-mofang", "expert")
+	require.NoError(t, err)
+	third, err := s.RegisterTarget(t.Context(), 1, "relay", "peer-mixreach", "expert")
+	require.NoError(t, err)
+
+	r1 := sampleRelayRule(in.Origin.ScopeID)
+	r1.Name = "ADM"
+	r1.Aliases = []string{"我的助手"}
+	r1.Responsibility = "广告监测口径与归因规则"
+	first = publishPlannerRule(t, s, first, r1)
+
+	r2 := sampleRelayRule(in.Origin.ScopeID)
+	r2.Name = "魔方 Pro"
+	r2.Aliases = nil
+	r2.Responsibility = "魔方 Pro 多维指标分析"
+	second = publishPlannerRule(t, s, second, r2)
+
+	r3 := sampleRelayRule(in.Origin.ScopeID)
+	r3.Name = "Mixreach"
+	r3.Aliases = nil
+	r3.Responsibility = "跨媒体投放触达指标"
+	third = publishPlannerRule(t, s, third, r3)
+
+	store := NewStore(s.db)
+	targets := []RelayTarget{first, second, third}
+	for _, q := range []string{
+		"请分别咨询 ADM、魔方 Pro 和 Mixreach 的口径",
+		"使用delegate_agent工具，分别咨询 ADM、魔方 Pro 和 Mixreach 的差异",
+	} {
+		for _, target := range targets {
+			summary, e := store.RelayCapabilitySummary(t.Context(), target, "explicit", q)
+			require.NoError(t, e, "target=%s q=%s", target.ID, q)
+			require.NotEmpty(t, summary)
+		}
+	}
+
+	// Target names containing "的" must not be truncated before checking later segments.
+	for _, target := range []RelayTarget{first, second} {
+		summary, e := store.RelayCapabilitySummary(t.Context(), target, "explicit", "请咨询 我的助手 和 魔方 Pro")
+		require.NoError(t, e)
+		require.NotEmpty(t, summary)
+	}
+	_, err = store.RelayCapabilitySummary(t.Context(), third, "explicit", "请咨询 我的助手 和 魔方 Pro")
+	require.ErrorIs(t, err, ErrRelayDenied)
+
+	// Excluded target is denied while non-excluded peers remain authorized.
+	excludedQ := "请分别咨询 ADM、魔方 Pro 和 Mixreach，排除 ADM"
+	_, err = store.RelayCapabilitySummary(t.Context(), first, "explicit", excludedQ)
+	require.ErrorIs(t, err, ErrRelayDenied)
+	for _, target := range []RelayTarget{second, third} {
+		summary, e := store.RelayCapabilitySummary(t.Context(), target, "explicit", excludedQ)
+		require.NoError(t, e)
+		require.NotEmpty(t, summary)
+	}
+
+	// Polite "请问" and missing consult verb remain rejected under explicit strategy.
+	for _, q := range []string{
+		"请问 ADM、魔方 Pro 和 Mixreach 有什么区别？",
+		"使用delegate_agent工具，如何配置 ADM",
+	} {
+		for _, target := range targets {
+			_, e := store.RelayCapabilitySummary(t.Context(), target, "explicit", q)
+			require.ErrorIs(t, e, ErrRelayDenied, "target=%s q=%s", target.ID, q)
+		}
+	}
+
+	// blocksRelayQuestion strips tool-prefixed explicit verbs so negative examples still block.
+	capExample := discoveryCapability(&r1)
+	capExample.NegativeExamples = []string{"ADM 如何采购"}
+	require.True(t, capExample.blocksRelayQuestion("使用delegate_agent工具，分别咨询 ADM 如何采购"))
+	require.False(t, capExample.blocksRelayQuestion("使用delegate_agent工具，分别咨询 ADM 的口径"))
+}
+
 func TestRelayPlannerWholeGoalSurvivesReauthorization(t *testing.T) {
 	s, grant, target, in := plannerFixture(t)
 	for _, question := range []string{

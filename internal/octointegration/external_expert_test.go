@@ -18,6 +18,74 @@ func TestRelayExpertExplicit(t *testing.T) {
 	}
 }
 
+func TestRelayExpertExplicitMultiTargetAndPrefixed(t *testing.T) {
+	adm := RelayRule{Name: "ADM", Aliases: []string{"我的助手"}}
+	mofang := RelayRule{Name: "魔方 Pro"}
+	mixreach := RelayRule{Name: "Mixreach"}
+	other := RelayRule{Name: "Other"}
+
+	for _, q := range []string{
+		"请分别咨询 ADM、魔方 Pro 和 Mixreach 的口径",
+		"使用delegate_agent工具，分别咨询 ADM、魔方 Pro 和 Mixreach 的差异",
+		"请使用 delegate_agent 工具，依次问一下 ADM、魔方 Pro 以及 Mixreach 的定义",
+		"请咨询 ADM、魔方 Pro 和 Mixreach",
+		"请分别咨询 ADM、魔方 Pro 和 Mixreach 有哪些差异",
+	} {
+		require.True(t, requestedExpert(&adm, q), q)
+		require.True(t, requestedExpert(&mofang, q), q)
+		require.True(t, requestedExpert(&mixreach, q), q)
+		require.False(t, requestedExpert(&other, q), q)
+	}
+
+	for _, q := range []string{
+		"请咨询 ADM 和 魔方 Pro",
+		"麻烦通过外部智能体同时联系 ADM 与 魔方 Pro",
+		"请咨询 我的助手 和 魔方 Pro",
+	} {
+		require.True(t, requestedExpert(&adm, q), q)
+		require.True(t, requestedExpert(&mofang, q), q)
+		require.False(t, requestedExpert(&mixreach, q), q)
+	}
+
+	for _, q := range []string{
+		"请问问 ADM 和 Mixreach 的区别",
+		"ask ADM and Mixreach about metrics",
+	} {
+		require.True(t, requestedExpert(&adm, q), q)
+		require.True(t, requestedExpert(&mixreach, q), q)
+		require.False(t, requestedExpert(&mofang, q), q)
+	}
+
+	for _, q := range []string{
+		"请问一下如何配置 ADM",
+		"使用delegate_agent工具，如何配置 ADM",
+		"使用delegate_agent工具，请问 ADM 有什么功能？",
+		"请咨询其他事时关于 ADM",
+		"请咨询如何配置 ADM 和 Mixreach",
+	} {
+		require.False(t, requestedExpert(&adm, q), q)
+		require.False(t, requestedExpert(&mixreach, q), q)
+	}
+
+	for _, q := range []string{
+		"请咨询 Other。另外请问 ADM 和 Mixreach 的区别",
+		"请咨询 Other\n然后问 ADM 和 Mixreach",
+	} {
+		require.True(t, requestedExpert(&other, q), q)
+		require.False(t, requestedExpert(&adm, q), q)
+		require.False(t, requestedExpert(&mixreach, q), q)
+	}
+
+	qProseStop := "请咨询 ADM 关于同步和 Mixreach 的区别"
+	require.True(t, requestedExpert(&adm, qProseStop), qProseStop)
+	require.False(t, requestedExpert(&mixreach, qProseStop), qProseStop)
+
+	require.False(t, relayLocalOnly("请分别问 ADM 和 Mixreach"))
+	require.False(t, relayLocalOnly("这不是分别咨询一下吗"))
+	require.True(t, relayLocalOnly("不要咨询其他产品"))
+	require.True(t, relayLocalOnly("别问其他人"))
+}
+
 func TestRelayExpertDefaultsAndSafety(t *testing.T) {
 	rule := sampleRelayRule("scope")
 	raw, err := json.Marshal(rule)

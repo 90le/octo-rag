@@ -11,6 +11,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/agent/compaction"
+	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/modelcontext"
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -260,6 +261,41 @@ func (e *AgentEngine) collaborationGuidance() string {
 		guidance += "\n" + types.MemberAnswerGuidance
 	}
 	return guidance
+}
+
+var consultationPromptEscaper = strings.NewReplacer("<", "&lt;", ">", "&gt;")
+
+func (e *AgentEngine) externalConsultationStatusPrompt(ctx context.Context) string {
+	if e == nil || ctx == nil || e.sessionID == "" {
+		return ""
+	}
+	if e.collaboration != nil && e.collaboration.Child != nil {
+		return ""
+	}
+	if tool := agenttools.ProductConsultationFromContext(ctx, e.sessionID); tool != nil {
+		if dir, ok := tool.(interface {
+			ExternalMembers() []agenttools.ExternalMember
+		}); !ok || len(dir.ExternalMembers()) > 0 {
+			return ""
+		}
+	}
+	code, hint := agenttools.ProductConsultationReasonFromContext(ctx, e.sessionID)
+	if code == "" {
+		return ""
+	}
+	safeCode := consultationPromptEscaper.Replace(strings.TrimSpace(code))
+	safeHint := consultationPromptEscaper.Replace(strings.TrimSpace(hint))
+	var b strings.Builder
+	b.WriteString("\n\n<external_consultation_status>\n")
+	b.WriteString("外部产品转询本轮不可用（external_reason: ")
+	b.WriteString(safeCode)
+	b.WriteString("）。")
+	if safeHint != "" {
+		b.WriteString("修复指引：")
+		b.WriteString(safeHint)
+	}
+	b.WriteString("\n请勿虚构外部成员引用或绕过授权；若用户需要外部产品转询，请依据上述原因与指引如实说明限制。\n</external_consultation_status>")
+	return b.String()
 }
 
 func (e *AgentEngine) coordinationInstructions() string {

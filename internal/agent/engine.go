@@ -267,7 +267,7 @@ func (e *AgentEngine) buildSystemPrompt(ctx context.Context) string {
 	for _, section := range sections {
 		logger.Debugf(ctx, "[Agent][Prompt] section=%s bytes=%d", section.Name, len(section.Content))
 	}
-	prompt := renderSystemPromptSections(sections) + e.collaborationGuidance()
+	prompt := renderSystemPromptSections(sections) + e.collaborationGuidance() + e.externalConsultationStatusPrompt(ctx)
 	if contract := answerevidence.Prompt(ctx); contract != "" {
 		prompt += "\n\n" + contract
 	}

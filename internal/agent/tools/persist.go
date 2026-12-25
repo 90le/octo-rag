@@ -106,6 +106,7 @@ var productConsultationAllowedFields = map[string]bool{
 	"retryable":       true,
 	"next":            true,
 	"external_reason": true,
+	"external_hint":   true,
 	"reason":          true,
 }
 

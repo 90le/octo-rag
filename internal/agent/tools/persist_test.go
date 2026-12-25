@@ -524,6 +524,7 @@ func TestProductConsultationPersistenceAllowlistAndSummary(t *testing.T) {
 		"retryable":       false,
 		"next":            "none",
 		"external_reason": "policy_disabled",
+		"external_hint":   "请联系管理员开启外部转询权限",
 		"reason":          "fixed public reason",
 		"raw_answer":      "SENSITIVE_RAW_BODY",
 		"internal_token":  "SECRET_TOKEN",
@@ -535,9 +536,18 @@ func TestProductConsultationPersistenceAllowlistAndSummary(t *testing.T) {
 			t.Fatalf("forbidden field %q leaked into persisted data", forbidden)
 		}
 	}
-	for _, allowed := range []string{"display_type", "action", "targets", "status", "source_count", "duration_ms", "code", "dispatch", "retryable", "next", "external_reason", "reason"} {
+	for _, allowed := range []string{"display_type", "action", "targets", "status", "source_count", "duration_ms", "code", "dispatch", "retryable", "next", "external_reason", "external_hint", "reason"} {
 		if _, exists := persisted[allowed]; !exists {
 			t.Fatalf("allowed summary field %q missing from persisted data", allowed)
+		}
+	}
+	client := SanitizeToolDataForClient(ToolDelegateAgent, data)
+	if client["external_hint"] != "请联系管理员开启外部转询权限" {
+		t.Fatalf("external_hint missing from client data: %#v", client["external_hint"])
+	}
+	for _, forbidden := range []string{"raw_answer", "internal_token", "internal_id"} {
+		if _, exists := client[forbidden]; exists {
+			t.Fatalf("forbidden field %q leaked into client data", forbidden)
 		}
 	}
 	summary := compactToolSummary(true, "", persisted)
