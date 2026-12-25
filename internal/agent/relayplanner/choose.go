@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent/executionguard"
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	modelruntime "github.com/Tencent/WeKnora/internal/models/runtime"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -119,6 +120,9 @@ func isolatedDecision(ctx context.Context, model chat.Chat, instruction string, 
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
+	}
+	if err := executionguard.CheckModelCallGuard(ctx); err != nil {
+		return "", errUnavailable
 	}
 	answer, err := model.Chat(ctx, []chat.Message{
 		{Role: "system", Content: instruction},

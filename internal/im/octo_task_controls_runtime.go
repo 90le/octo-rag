@@ -794,7 +794,12 @@ func (s *Service) markOctoTaskIsolationUnconfirmed(ctx context.Context, b *octoE
 		return tx.Model(&OctoTaskRef{}).
 			Where("tenant_id = ? AND channel_id = ? AND bot_id = ? AND task_id = ?",
 				b.tenantID, b.channelID, b.octoBotID(), taskID).
-			Updates(map[string]any{"blocked_reason": "isolation_unconfirmed", "updated_at": now}).Error
+			Updates(map[string]any{
+				"blocked_reason": gorm.Expr(
+					"CASE WHEN blocked_reason IN ('', ?, ?) THEN ? ELSE blocked_reason END",
+					"isolation_pending", "isolation_unconfirmed", "isolation_unconfirmed"),
+				"updated_at": now,
+			}).Error
 	})
 	if err != nil && !isOctoTaskStorageMissing(err) {
 		logger.Warnf(ctx, "[IM] Octo task isolation confirmation failed: %v", err)
@@ -933,9 +938,14 @@ func (s *Service) touchQueuedOctoTaskLease(ctx context.Context, b *octoExecution
 // discardQueuedOctoTask closes a queued task that was rejected, timed out, or
 // cancelled before any worker began execution. A queued task never started a
 // tool or sandbox, so it is the one path that may settle without a worker ack.
-func (s *Service) discardQueuedOctoTask(ctx context.Context, b *octoExecutionBinding, reason string) {
+// It reports whether the caller must suppress any fallback platform reply:
+// a durable stop barrier wins over a local timeout, and a control-plane error
+// cannot prove that a stop was not persisted, so both fail closed.
+func (s *Service) discardQueuedOctoTask(
+	ctx context.Context, b *octoExecutionBinding, reason string,
+) (suppressReply bool) {
 	if s == nil || s.db == nil || b == nil || !b.teamOrigin() {
-		return
+		return false
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -952,6 +962,8 @@ func (s *Service) discardQueuedOctoTask(ctx context.Context, b *octoExecutionBin
 		if err != nil {
 			return err
 		}
+		suppressReply = ref.StopRequestedAt != nil || ref.State == octoTaskStateStopping ||
+			ref.State == octoTaskStateStopped || ref.State == octoTaskStateCancelled
 		queuedOnly := ref.State == octoTaskStateQueued || ref.State == octoTaskStateRecoverable
 		stoppedBeforeStart := ref.State == octoTaskStateStopping && ref.StopRequestedAt != nil && ref.ExecutionStartedAt == nil
 		if !queuedOnly && !stoppedBeforeStart {
@@ -1008,16 +1020,21 @@ func (s *Service) discardQueuedOctoTask(ctx context.Context, b *octoExecutionBin
 	})
 	if err != nil && !isOctoTaskStorageMissing(err) {
 		logger.Warnf(ctx, "[IM] Octo queued task discard failed: %v", err)
+		return true
 	}
+	if isOctoTaskStorageMissing(err) {
+		return false
+	}
+	return suppressReply
 }
 
-func discardQueuedOctoRequest(req *qaRequest, reason string) {
+func discardQueuedOctoRequest(req *qaRequest, reason string) bool {
 	if req == nil || req.octoBinding == nil || req.octoBinding.service == nil || !req.octoBinding.teamOrigin() {
-		return
+		return false
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(req.ctx), 5*time.Second)
 	defer cancel()
-	req.octoBinding.service.discardQueuedOctoTask(ctx, req.octoBinding, reason)
+	return req.octoBinding.service.discardQueuedOctoTask(ctx, req.octoBinding, reason)
 }
 
 func (s *Service) octoTaskRecoveryLoop() {

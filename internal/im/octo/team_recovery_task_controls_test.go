@@ -206,4 +206,50 @@ func TestOctoTeamRecoveryTaskControlRealAdapter(t *testing.T) {
 		require.Nil(t, ref.IsolationReleasedAt, "no isolation confirmation was received")
 		require.Equal(t, "isolation_unconfirmed", ref.BlockedReason)
 	})
+
+	t.Run("recovery lease loss preserves its first failure cause", func(t *testing.T) {
+		source, tc, task, original := prepareTeamTaskRecoverySource(t)
+		db := snapshotTeamTaskDB(t, source.adapter.db)
+		appendRecoveryControls(t, db, task, "running")
+		require.NoError(t, collaboration.NewStore(db).Change(t.Context(), original.Scope, func(g *collaboration.Group) error {
+			g.ParentLease = time.Now().UTC().Add(-time.Minute)
+			return nil
+		}))
+
+		next := newTeamBot(t, teamScenario{mode: tc.mode, members: tc.members, restored: db})
+		expireTeamHeartbeat(t, next.adapter, "octo:bot:101")
+		next.adapter.expireTeamClaims(next.ctx)
+		next.await("recovered worker enters model", func() bool {
+			next.model.mu.Lock()
+			defer next.model.mu.Unlock()
+			return next.model.active > 0
+		})
+		require.Eventually(t, func() bool {
+			var ref im.OctoTaskRef
+			return db.Where("task_id = ? AND task_id <> ''", task.TaskID).First(&ref).Error == nil &&
+				ref.LeaseToken > 2 && ref.LeaseOwner != "dead-instance"
+		}, 5*time.Second, 10*time.Millisecond)
+		past := time.Now().UTC().Add(-time.Minute)
+		require.NoError(t, db.Model(&im.OctoTaskRef{}).
+			Where("task_id = ? AND task_id <> ''", task.TaskID).
+			Updates(map[string]any{"lease_expires_at": past, "updated_at": past}).Error)
+
+		next.await("lease loss settles recovery", func() bool {
+			state := next.inputState("101")
+			return state == "failed" || state == "finished" || state == "delivered"
+		})
+		var ref im.OctoTaskRef
+		require.NoError(t, db.Where("task_id = ? AND task_id <> ''", task.TaskID).First(&ref).Error)
+		require.Contains(t, []string{"failed", "interrupted"}, ref.State)
+		require.Equal(t, "lease_lost", ref.BlockedReason,
+			"the recovery finish path must retain the execution state's first cause")
+		require.Nil(t, ref.IsolationReleasedAt, "no worker isolation confirmation was received")
+		var replies int
+		for _, frame := range next.platform.snapshot() {
+			if frame.Payload.Type == 1 && frame.Payload.Reply.ID == "101" {
+				replies++
+			}
+		}
+		require.Zero(t, replies)
+	})
 }

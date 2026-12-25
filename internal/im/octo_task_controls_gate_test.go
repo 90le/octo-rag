@@ -103,6 +103,10 @@ func TestOctoTaskGateBlocksToolsDeliveryAndRecoversAfterTransientDBError(t *test
 		})
 	require.NoError(t, err)
 	require.True(t, accepted.Accepted)
+	require.ErrorIs(t, authorizeOctoTaskSideEffect(WithOctoTaskProgressTerminalWrite(call.ctx)), ErrScopeDenied,
+		"a stop barrier must win over the fixed terminal progress-card write")
+	require.ErrorIs(t, authorizeOctoTaskSideEffect(WithOctoTaskConfirmationAuxiliaryWrite(call.ctx)), ErrScopeDenied,
+		"a stop barrier must win over the auxiliary confirmation-card write")
 
 	_, err = registry.ExecuteTool(call.ctx, tool.Name(), json.RawMessage(`{}`))
 	require.Error(t, err, "the durable stop barrier must block the old worker before its next tool")
@@ -126,6 +130,45 @@ func TestOctoTaskGateBlocksToolsDeliveryAndRecoversAfterTransientDBError(t *test
 		ref := octoTaskRefByID(t, f, ref.TaskID)
 		return ref.State == octoTaskStateStopped && ref.IsolationReleasedAt != nil
 	}, 5*time.Second, 10*time.Millisecond)
+}
+
+func TestOctoTerminalCardGateRequiresCompletedGenerationWithoutStop(t *testing.T) {
+	f := newBridgeFixture(t)
+	f.sessions.calls = make(chan *bridgeCall, 8)
+	msg, req, call, done := startBlockedOctoTask(t, f, "终态卡片范围栅栏")
+	require.NoError(t, authorizeOctoTaskSideEffect(WithOctoTaskConfirmationAuxiliaryWrite(call.ctx)),
+		"the narrow auxiliary marker must keep the normal active-task gate")
+	close(call.release)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("tracked worker did not complete")
+	}
+	ref := octoTaskRefBySource(t, f, msg.MessageID)
+	completed := octoTaskRefByID(t, f, ref.TaskID)
+	require.Equal(t, octoTaskStateCompleted, completed.State)
+	require.Nil(t, completed.StopRequestedAt)
+
+	gateCtx := withOctoTaskControlContext(context.Background(), f.service, req.octoBinding)
+	require.ErrorIs(t, authorizeOctoTaskSideEffect(gateCtx), ErrScopeDenied,
+		"ordinary writes remain fenced after execution completes")
+	require.NoError(t, authorizeOctoTaskSideEffect(WithOctoTaskProgressTerminalWrite(gateCtx)))
+	require.NoError(t, authorizeOctoTaskSideEffect(WithOctoTaskConfirmationAuxiliaryWrite(gateCtx)))
+
+	require.NoError(t, f.service.db.Model(&OctoTaskRef{}).
+		Where("tenant_id = ? AND channel_id = ? AND bot_id = ? AND task_id = ?",
+			7, "channel", "bot", ref.TaskID).
+		Update("lease_token", completed.LeaseToken+1).Error)
+	require.ErrorIs(t, authorizeOctoTaskSideEffect(WithOctoTaskProgressTerminalWrite(gateCtx)), ErrScopeDenied,
+		"a stale execution generation must not write the completed card")
+	require.NoError(t, f.service.db.Model(&OctoTaskRef{}).
+		Where("tenant_id = ? AND channel_id = ? AND bot_id = ? AND task_id = ?",
+			7, "channel", "bot", ref.TaskID).
+		Updates(map[string]any{
+			"lease_token": completed.LeaseToken, "state": octoTaskStateStopping,
+			"stop_requested_at": time.Now().UTC(),
+		}).Error)
+	require.ErrorIs(t, authorizeOctoTaskSideEffect(WithOctoTaskConfirmationAuxiliaryWrite(gateCtx)), ErrScopeDenied)
 }
 
 func TestOctoTaskRuntimeDatabaseErrorsFailClosedAndRecover(t *testing.T) {
@@ -370,6 +413,51 @@ func TestOctoQueuedRejectTimeoutCancelAndGlobalGateDiscardSettle(t *testing.T) {
 		require.Equal(t, octoTaskStateCancelled, settled.State)
 		require.Equal(t, "cancelled", settled.BlockedReason)
 	})
+}
+
+func TestOctoCrossInstanceQueuedStopSuppressesTimeoutReply(t *testing.T) {
+	f := newBridgeFixture(t)
+	f.service.instanceID = "instance-a"
+	msg := f.input(t, "owner", "group", "跨实例停止排队任务")
+	f.send(t, msg)
+	q := f.service.qaQueue
+	q.mu.Lock()
+	require.Len(t, q.queue, 1)
+	req := q.queue[0]
+	req.enqueuedAt = time.Now().Add(-2 * queueTimeout)
+	q.mu.Unlock()
+	ref := octoTaskRefBySource(t, f, msg.MessageID)
+
+	other := restartBridgeService(t, f)
+	other.instanceID = "instance-b"
+	accepted, err := other.acceptOctoTaskControl(context.Background(), req.octoBinding, req.scope,
+		DefaultOctoTeamPolicy(), octoTaskControlInput{
+			RequestMessageID: "octo:bot:cross-instance-queued-stop", TaskID: ref.TaskID,
+			SourceKind: octoSourceExplicit, Action: octoActionStop, ExpectedVersion: 0,
+		})
+	require.NoError(t, err)
+	require.True(t, accepted.Accepted)
+	require.Equal(t, octoTaskStateStopping, octoTaskRefByID(t, f, ref.TaskID).State)
+
+	q.Stop()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		q.runWorker(0)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("queue worker did not drain the stopped request")
+	}
+	f.adapter.mu.Lock()
+	replies := append([]string(nil), f.adapter.replies[msg.MessageID]...)
+	f.adapter.mu.Unlock()
+	require.Empty(t, replies, "a task stopped by another instance must not send a timeout hint")
+	settled := octoTaskRefByID(t, f, ref.TaskID)
+	require.Equal(t, octoTaskStateStopped, settled.State)
+	require.NotNil(t, settled.QuiescentAt)
+	require.NotNil(t, settled.IsolationReleasedAt)
 }
 
 func TestOctoTaskPlanRevisionIsMonotonicAndRetriesWrites(t *testing.T) {

@@ -2356,16 +2356,19 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 	pos, enqueueErr := s.qaQueue.Enqueue(req)
 	if enqueueErr != nil {
 		qaCancel()
+		suppressReply := false
 		if binding != nil {
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(sessionCtx), 5*time.Second)
-			s.discardQueuedOctoTask(cleanup, binding, "enqueue_rejected")
+			suppressReply = s.discardQueuedOctoTask(cleanup, binding, "enqueue_rejected")
 			cancel()
 		}
 		logger.Warnf(ctx, "[IM] Queue rejected: user=%s reason=%v", msg.UserID, enqueueErr)
-		_ = adapter.SendReply(ctx, msg, &ReplyMessage{
-			Content: "当前排队人数较多，请稍后再试。",
-			IsFinal: true,
-		})
+		if !suppressReply {
+			_ = adapter.SendReply(ctx, msg, &ReplyMessage{
+				Content: "当前排队人数较多，请稍后再试。",
+				IsFinal: true,
+			})
+		}
 		return nil
 	}
 	if binding != nil {

@@ -62,6 +62,45 @@ func (s *octoTaskExecutionState) failure() string {
 
 type octoTaskExecutionStateKey struct{}
 
+type octoTaskTerminalWriteKind string
+
+const (
+	octoTaskTerminalWriteProgress     octoTaskTerminalWriteKind = "progress"
+	octoTaskTerminalWriteConfirmation octoTaskTerminalWriteKind = "confirmation"
+)
+
+type octoTaskTerminalWriteKey struct{}
+
+// WithOctoTaskProgressTerminalWrite marks a fixed terminal progress-card edit.
+// The gate still requires the same execution generation, matching owner and
+// no stop barrier; only the already-finished completed/failed state is
+// accepted for this presentation write.
+func WithOctoTaskProgressTerminalWrite(ctx context.Context) context.Context {
+	if ctx == nil {
+		return nil
+	}
+	return context.WithValue(ctx, octoTaskTerminalWriteKey{}, octoTaskTerminalWriteProgress)
+}
+
+// WithOctoTaskConfirmationAuxiliaryWrite marks the fixed auxiliary
+// confirmation card sent after a successfully delivered task reply. The gate
+// accepts it only after normal completion, with the same generation and no
+// stop barrier.
+func WithOctoTaskConfirmationAuxiliaryWrite(ctx context.Context) context.Context {
+	if ctx == nil {
+		return nil
+	}
+	return context.WithValue(ctx, octoTaskTerminalWriteKey{}, octoTaskTerminalWriteConfirmation)
+}
+
+func octoTaskTerminalWriteFromContext(ctx context.Context) octoTaskTerminalWriteKind {
+	if ctx == nil {
+		return ""
+	}
+	kind, _ := ctx.Value(octoTaskTerminalWriteKey{}).(octoTaskTerminalWriteKind)
+	return kind
+}
+
 func withOctoTaskExecutionState(ctx context.Context, state *octoTaskExecutionState) context.Context {
 	if ctx == nil || state == nil {
 		return ctx
@@ -113,9 +152,10 @@ func (s *Service) octoTaskGate(ctx context.Context, b *octoExecutionBinding) err
 		LeaseOwner      string
 		LeaseToken      int64
 		LeaseExpiresAt  *time.Time
+		OwnerDigest     string
 	}
 	err := s.db.WithContext(ctx).Model(&OctoTaskRef{}).
-		Select("state", "stop_requested_at", "lease_owner", "lease_token", "lease_expires_at").
+		Select("state", "stop_requested_at", "lease_owner", "lease_token", "lease_expires_at", "owner_digest").
 		Where("tenant_id = ? AND channel_id = ? AND bot_id = ? AND task_id = ?",
 			b.tenantID, b.channelID, b.octoBotID(), b.teamID()).Take(&ref).Error
 	if isOctoTaskStorageMissing(err) {
@@ -131,6 +171,17 @@ func (s *Service) octoTaskGate(ctx context.Context, b *octoExecutionBinding) err
 	if ref.StopRequestedAt != nil || ref.State == octoTaskStateStopping ||
 		ref.State == octoTaskStateStopped || ref.State == octoTaskStateCancelled {
 		return errors.Join(ErrScopeDenied, errOctoTaskStopped)
+	}
+	if kind := octoTaskTerminalWriteFromContext(ctx); kind != "" {
+		if ref.State == octoTaskStateCompleted ||
+			(kind == octoTaskTerminalWriteProgress && ref.State == octoTaskStateFailed) {
+			if b.octoLeaseOwner == "" || b.octoLeaseToken == 0 ||
+				ref.LeaseToken != b.octoLeaseToken || ref.OwnerDigest != b.ownerDigest() ||
+				(ref.LeaseOwner != "" && ref.LeaseOwner != b.octoLeaseOwner) {
+				return errors.Join(ErrScopeDenied, errOctoTaskLeaseLost)
+			}
+			return nil
+		}
 	}
 	if (ref.State != octoTaskStateRunning && ref.State != octoTaskStateWaiting) ||
 		ref.LeaseOwner != b.octoLeaseOwner || ref.LeaseToken != b.octoLeaseToken ||

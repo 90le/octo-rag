@@ -268,6 +268,15 @@ func (a *Adapter) sendConfirmationCards(ctx context.Context, in *im.IncomingMess
 		var sent struct {
 			ID json.RawMessage `json:"message_id"`
 		}
+		if err := im.CheckPlatformWrite(im.WithOctoTaskConfirmationAuxiliaryWrite(ctx)); err != nil {
+			// No platform write happened. Close this local intent so a later
+			// retry cannot turn a durable stop or failed gate into a late send.
+			_ = a.db.WithContext(ctx).Model(&confirmationCard{}).
+				Where("tenant_id = ? AND channel_id = ? AND proposal_id = ? AND state = ?",
+					a.tenantID, a.channelID, p.ID, "sending").
+				Updates(map[string]any{"state": "closed", "updated_at": time.Now()}).Error
+			continue
+		}
 		err = a.api.post(ctx, "/v1/bot/sendMessage", map[string]any{
 			"channel_id": target, "channel_type": kind, "client_msg_no": clientID, "payload": payload,
 		}, &sent)

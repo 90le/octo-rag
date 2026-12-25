@@ -83,10 +83,13 @@ func (a *Adapter) DownloadFile(ctx context.Context, msg *im.IncomingMessage) (io
 	if err != nil {
 		return nil, "", errors.New("invalid Octo attachment request")
 	}
-	resp, err := client.Do(req)
+	resp, err := downloadAttachmentRequest(ctx, client, req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, "", ctx.Err()
+		}
+		if im.IsPlatformWriteBlocked(err) {
+			return nil, "", err
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			return nil, "", errors.New("octo attachment download timed out")
@@ -94,6 +97,15 @@ func (a *Adapter) DownloadFile(ctx context.Context, msg *im.IncomingMessage) (io
 		return nil, "", errors.New("octo attachment connection unavailable")
 	}
 	return readAttachment(resp, msg.FileName)
+}
+
+func downloadAttachmentRequest(
+	ctx context.Context, client *http.Client, req *http.Request,
+) (*http.Response, error) {
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return nil, err
+	}
+	return client.Do(req)
 }
 
 func readAttachment(resp *http.Response, name string) (io.ReadCloser, string, error) {

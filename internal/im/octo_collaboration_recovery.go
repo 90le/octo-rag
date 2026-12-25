@@ -207,6 +207,10 @@ func (s *Service) resumeOctoTeam(ctx context.Context, source Adapter, channelID 
 		return adapter.SendReply(ctx, msg, &ReplyMessage{Content: "NO_REPLY", IsFinal: true})
 	}
 	defer cleanup()
+	// The recovery worker installs the execution-state carrier on req.ctx.
+	// Keep the local path on that same context so failure causes survive to
+	// the final ledger settlement instead of collapsing into "interrupted".
+	ctx = req.ctx
 	if binding != nil {
 		ctx = withOctoTaskControlContext(ctx, s, binding)
 	}

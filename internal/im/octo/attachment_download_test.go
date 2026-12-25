@@ -9,10 +9,41 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/agent/executionguard"
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/utils"
 	"github.com/stretchr/testify/require"
 )
+
+type attachmentRoundTripper func(*http.Request) (*http.Response, error)
+
+func (f attachmentRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestAttachmentDownloadChecksTaskGateBeforeTransportWrite(t *testing.T) {
+	denied := errors.New("task authority lost")
+	ctx := executionguard.WithSideEffectGuard(t.Context(), func(context.Context) error {
+		return denied
+	})
+	called := false
+	client := &http.Client{Transport: attachmentRoundTripper(func(*http.Request) (*http.Response, error) {
+		called = true
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, testCDNURL, nil)
+	require.NoError(t, err)
+	_, err = downloadAttachmentRequest(ctx, client, req)
+	require.ErrorIs(t, err, denied)
+	require.False(t, called, "a denied attachment refresh must not reach the transport")
+
+	req, err = http.NewRequestWithContext(t.Context(), http.MethodGet, testCDNURL, nil)
+	require.NoError(t, err)
+	resp, err := downloadAttachmentRequest(t.Context(), client, req)
+	require.NoError(t, err)
+	require.True(t, called)
+	require.NoError(t, resp.Body.Close())
+}
 
 func TestAttachmentAddressPolicy(t *testing.T) {
 	t.Setenv("SSRF_DNS_WHITELIST_ONLY", "false")

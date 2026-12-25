@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent/executionguard"
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
@@ -56,6 +57,23 @@ func TestChooseIsolatedTurn(t *testing.T) {
 	_, _, err = Choose(t.Context(), model, question, []Card{{Name: strings.Repeat("x", 65536)}})
 	require.Error(t, err)
 	require.Equal(t, 1, calls)
+}
+
+func TestChooseHonorsModelCallGuard(t *testing.T) {
+	denied := errors.New("task model authority lost")
+	ctx := executionguard.WithModelCallGuard(t.Context(), func(context.Context) error {
+		return denied
+	})
+	var calls int
+	model := decisionModel{ask: func(context.Context, []chat.Message, *chat.ChatOptions) (*types.ChatResponse, error) {
+		calls++
+		return &types.ChatResponse{Content: `{"action":"delegate","refs":["a"]}`, FinishReason: "stop"}, nil
+	}}
+	action, refs, err := Choose(ctx, model, "业务咨询", []Card{{Ref: "a", Name: "示例"}})
+	require.ErrorIs(t, err, errUnavailable)
+	require.Empty(t, action)
+	require.Empty(t, refs)
+	require.Zero(t, calls, "a guarded relay decision must not reach the model")
 }
 
 func TestChooseRejectsIncompleteOrMalformedOutput(t *testing.T) {

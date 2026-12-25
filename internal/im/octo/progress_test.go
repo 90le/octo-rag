@@ -3,6 +3,7 @@ package octo
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent/executionguard"
 	"github.com/Tencent/WeKnora/internal/im"
+	"github.com/stretchr/testify/require"
 )
 
 const supportedProgressProfile = `{
@@ -139,6 +142,72 @@ func TestProgressCardUsesFixedStagesAndScopedTarget(t *testing.T) {
 		saved.Extra["octo_progress_message_id"] != "123456" || saved.Extra["octo_progress_closed"] != "true" {
 		t.Fatal("progress identity and completion not persisted for recovery")
 	}
+}
+
+func TestProgressCardCancellationHonorsTaskSideEffectGuard(t *testing.T) {
+	a, msg := durableAdapter(t)
+	msg.ChatType = im.ChatTypeDirect
+	msg.Extra["octo_channel_type"] = "1"
+	scope := &im.ExecutionScope{
+		AccountID: "account", ScopeID: "dm:user", Revision: "r", KnowledgeBaseIDs: []string{"kb"},
+	}
+	a.policy = func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error) {
+		return scope, nil
+	}
+	raw, err := json.Marshal(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.db.Create(&Inbox{
+		ChannelID: a.channelID, TenantID: a.tenantID, MessageID: msg.MessageID,
+		Input: string(raw), Authority: encodeAuthority(scope), State: "processing",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	sent := make(chan struct{}, 1)
+	var edits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/bot/card/profile":
+			_, _ = w.Write([]byte(supportedProgressProfile))
+		case "/v1/bot/sendMessage":
+			sent <- struct{}{}
+			_, _ = w.Write([]byte(`{"message_id":"123456"}`))
+		case "/v1/bot/message/edit":
+			edits.Add(1)
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	a.api.base = server.URL
+	base, cancel := context.WithCancel(context.Background())
+	var denied atomic.Bool
+	deniedErr := errors.New("task authority lost")
+	ctx := executionguard.WithSideEffectGuard(base, func(context.Context) error {
+		if denied.Load() {
+			return deniedErr
+		}
+		return nil
+	})
+	p := a.StartProcessingProgress(ctx, msg)
+	if p == nil {
+		t.Fatal("authorized direct-message progress unavailable")
+	}
+	select {
+	case <-sent:
+	case <-time.After(2 * time.Second):
+		t.Fatal("progress card not sent")
+	}
+	denied.Store(true)
+	cancel()
+	select {
+	case <-p.(*progressCard).done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("progress cancellation did not stop")
+	}
+	require.Zero(t, edits.Load(), "the cancellation branch must not edit the card after the task gate closes")
 }
 
 func TestProgressCardIgnoresUnaddressedGroups(t *testing.T) {

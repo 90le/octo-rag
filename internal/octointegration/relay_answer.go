@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/Tencent/WeKnora/internal/agent/executionguard"
 	"github.com/Tencent/WeKnora/internal/agent/relayplanner"
 	agenttoken "github.com/Tencent/WeKnora/internal/agent/token"
 	"github.com/Tencent/WeKnora/internal/models/chat"
@@ -169,6 +170,9 @@ func SynthesizeRelayAnswer(ctx context.Context, model chat.Chat, question string
 	budget = min(budget, window-estimator.EstimateMessages(messages)-types.AgentContextSafetyTokens)
 	if budget <= 0 {
 		return unavailable, true, nil
+	}
+	if err := executionguard.CheckModelCallGuard(ctx); err != nil {
+		return "", false, err
 	}
 	out, err := model.Chat(ctx, messages, &chat.ChatOptions{Isolated: true, MaxCompletionTokens: budget})
 	if ctx.Err() != nil {

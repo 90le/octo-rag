@@ -604,6 +604,10 @@ func (p *progressCard) run(ctx context.Context) {
 			return
 		}
 		lastFrame = progressFrameKey(data)
+		if err := im.CheckPlatformWrite(callCtx); err != nil {
+			cancel()
+			return
+		}
 		var sent struct {
 			ID json.RawMessage `json:"message_id"`
 		}
@@ -694,6 +698,13 @@ func (p *progressCard) run(ctx context.Context) {
 		}
 		if transient {
 			body["transient"] = true
+		}
+		checkCtx := outCtx
+		if !transient && (state == "completed" || state == "error") {
+			checkCtx = im.WithOctoTaskProgressTerminalWrite(checkCtx)
+		}
+		if err := im.CheckPlatformWrite(checkCtx); err != nil {
+			return false
 		}
 		if p.adapter.api.post(outCtx, "/v1/bot/message/edit", body, nil) != nil {
 			return false
@@ -905,6 +916,9 @@ func (p *progressCard) finishRecovered(ctx context.Context, deliveryState string
 	if !profile.fits(data) || p.saveProgress(callCtx, cardID, false, history) != nil {
 		return
 	}
+	if err := im.CheckPlatformWrite(callCtx); err != nil {
+		return
+	}
 	err := p.adapter.api.post(callCtx, "/v1/bot/message/edit", map[string]any{
 		"message_id": cardID, "channel_id": target, "channel_type": kind,
 		"template_ref": *profile.Config.ReasoningRef, "state": state,
@@ -975,6 +989,9 @@ func (a *Adapter) ReconcileTeamFiles(ctx context.Context, caller *im.IncomingMes
 		return
 	}
 	if reserved, e := a.updateInboxSnapshot(call, inputID, row, map[string]any{"input": string(raw)}); e != nil || !reserved {
+		return
+	}
+	if err := im.CheckPlatformWrite(call); err != nil {
 		return
 	}
 	if a.api.post(call, "/v1/bot/message/edit", map[string]any{

@@ -3,6 +3,7 @@ package octo
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,9 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent/executionguard"
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/stretchr/testify/require"
 )
 
 func TestConfirmationCardUsesCompletePreviewAndIsNotRepeated(t *testing.T) {
@@ -79,6 +82,50 @@ func TestConfirmationCardUsesCompletePreviewAndIsNotRepeated(t *testing.T) {
 		binding.MessageID != "987654" {
 		t.Fatal("sent card identity was not recorded")
 	}
+}
+
+func TestConfirmationCardSendHonorsTaskSideEffectGuard(t *testing.T) {
+	a, _ := cardStoreFixture(t)
+	a.business = &octobusiness.Service{}
+	msg := typingMessage("2", "group")
+	msg.MessageID = "octo:bot:guarded-confirm"
+	msg.ChatType = im.ChatTypeGroup
+	msg.Extra["octo_addressed"] = "true"
+	scope := &im.ExecutionScope{AccountID: "account", ScopeID: "scope", Revision: "r"}
+	a.policy = func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error) {
+		return scope, nil
+	}
+	require.NoError(t, a.db.AutoMigrate(&octobusiness.Proposal{}))
+	require.NoError(t, a.db.Create(&Inbox{
+		TenantID: a.tenantID, ChannelID: a.channelID, MessageID: msg.MessageID,
+		Input: "{}", Authority: encodeAuthority(scope), State: "delivered",
+	}).Error)
+	proposal := octobusiness.Proposal{
+		ID: "OP-guarded", TenantID: a.tenantID, AccountID: "account",
+		ChannelID: a.channelID, ScopeID: "scope", UserID: "user", SourceMessageID: msg.MessageID,
+		Action: "rename", Status: "pending", ExpiresAt: time.Now().Add(time.Minute),
+		Result: types.JSON(`{"action":"rename","name":"New name"}`),
+	}
+	require.NoError(t, a.db.Create(&proposal).Error)
+	var sends atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/bot/card/profile":
+			_, _ = w.Write([]byte(`{"enabled":true,"profiles":["octo/v2"],"elements":["TextBlock"],
+				"limits":{"max_payload_bytes":524288},"config":{"card_enabled":true,"interaction_enabled":true}}`))
+		case "/v1/bot/sendMessage":
+			sends.Add(1)
+			_, _ = w.Write([]byte(`{"message_id":"987654"}`))
+		default:
+			t.Errorf("unexpected endpoint: %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	a.api.base = server.URL
+	denied := errors.New("task authority lost")
+	ctx := executionguard.WithSideEffectGuard(t.Context(), func(context.Context) error { return denied })
+	a.sendConfirmationCards(ctx, msg)
+	require.Zero(t, sends.Load(), "a denied confirmation-card send must not reach sendMessage")
 }
 
 func TestConfirmationPreviewRejectsTruncationAndUnsafeControlCharacters(t *testing.T) {
