@@ -216,7 +216,7 @@ func TestDockerIMProjectTurnManagerIntegration(t *testing.T) {
 	require.True(t, result.IsSuccess(), result.Stderr)
 	_, _, err = third.Finish(ctx3)
 	require.Error(t, err)
-	head, err := store.Read(ctx3, scope, "")
+	head, err = store.Read(ctx3, scope, "")
 	require.NoError(t, err)
 	require.Equal(t, manifest2.RevisionID, head.RevisionID)
 }
