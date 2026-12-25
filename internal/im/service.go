@@ -2369,7 +2369,9 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 		return nil
 	}
 	if binding != nil {
-		s.startQueuedOctoTaskHeartbeat(req.ctx, binding)
+		// Keep the handler-owned context: the worker installs task-scoped values
+		// on req.ctx as soon as it dequeues the request.
+		s.startQueuedOctoTaskHeartbeat(qaCtx, binding)
 	}
 
 	s.persistIMLastRequestState(sessionCtx, session.ID, lastState)
