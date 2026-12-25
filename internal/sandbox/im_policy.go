@@ -56,7 +56,7 @@ func restrictIMSandboxConfig(
 		return nil
 	}
 	grant, ok := types.IMSandboxGrantFromContext(ctx)
-	if !ok || (!grant.AllowShell && !grant.AllowSkills) || grant.ConfigID != configID {
+	if !ok || (!grant.AllowShell && !grant.AllowSkills && !grant.AllowProject) || grant.ConfigID != configID {
 		return fmt.Errorf("octo sandbox: no execution authorization")
 	}
 	if tenant == nil || tenant.SandboxType != string(SandboxTypeDocker) || tenant.Docker == nil || effective == nil ||

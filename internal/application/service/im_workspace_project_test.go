@@ -118,6 +118,7 @@ type imWorkspaceActorSpec struct {
 	MappingID        string
 	StableIdentity   string
 	LegacyMetadata   bool
+	ProjectOnly      bool
 	UnknownMetadata  map[string]string
 }
 
@@ -217,7 +218,7 @@ func (f *imWorkspaceTestFixture) addActor(t *testing.T, spec imWorkspaceActorSpe
 		ConnectionID: spec.ConnectionID, MappingID: spec.MappingID, AccountID: fmt.Sprintf("account-%d", spec.Tenant),
 		BotGeneration: spec.BotGeneration, ConversationID: spec.ConversationID, ConversationKind: spec.ConversationKind,
 		SubchannelID: spec.ThreadID, ScopeID: spec.ScopeID, Revision: spec.StableIdentity,
-		StableIdentity: spec.StableIdentity, Delivery: true,
+		StableIdentity: spec.StableIdentity, Delivery: !spec.ProjectOnly, Project: spec.ProjectOnly,
 	}
 	ctx := context.WithValue(context.Background(), types.TenantIDContextKey, spec.Tenant)
 	ctx = context.WithValue(ctx, types.UserIDContextKey, fmt.Sprintf("system-%d", spec.Tenant))
@@ -230,7 +231,7 @@ func (f *imWorkspaceTestFixture) addActor(t *testing.T, spec imWorkspaceActorSpe
 	ctx = types.WithIMKnowledgeScope(ctx, []string{"kb"})
 	ctx = types.WithIMSandboxGrant(ctx, types.IMSandboxGrant{
 		TenantID: spec.Tenant, SessionID: spec.SessionID, AgentID: spec.AgentID, ConfigID: spec.ConfigID,
-		AllowShell: true, Revalidate: func(context.Context) error {
+		AllowShell: !spec.ProjectOnly, AllowProject: spec.ProjectOnly, Revalidate: func(context.Context) error {
 			if !f.live {
 				return types.ErrIMSandboxDenied
 			}
@@ -882,4 +883,41 @@ func TestIMWorkspaceProjectReservationLeaseAndLateWriter(t *testing.T) {
 		require.NoError(t, store.StageFile(actor.ctx, scope, head.RevisionID, "A", &out))
 		return out.String()
 	}())
+}
+
+func TestIMProjectOnlyCapabilityAllowsProjectWithoutDelivery(t *testing.T) {
+	f := newIMWorkspaceTestFixture(t)
+	f.fileDelivery = false
+	actor := f.addActor(t, imWorkspaceActorSpec{
+		Subject: "project-only", ConversationID: "group-project", ScopeID: "scope-project", ProjectOnly: true,
+	})
+	store, scope, err := EnsureIMWorkspaceProject(actor.ctx, f.db, f.files, nil, f.admission())
+	require.NoError(t, err)
+	require.Equal(t, "im", scope.Channel)
+	reopened, reopenedScope, err := OpenIMWorkspaceProject(actor.ctx, f.db, f.files, nil, f.admission())
+	require.NoError(t, err)
+	require.Equal(t, scope.ProjectID, reopenedScope.ProjectID)
+	_, err = reopened.permit(actor.ctx, f.db, scope, "read", nil)
+	require.NoError(t, err)
+	_, err = reopened.permit(actor.ctx, f.db, scope, "commit", nil)
+	require.NoError(t, err)
+
+	limit := int64(16)
+	f.hardLimits.UserBytes = &limit
+	first, err := store.BeginTurn(actor.ctx, scope, workspaceRequest("", 16), workingFence, nil)
+	require.NoError(t, err)
+	_, err = store.BeginTurn(actor.ctx, scope, workspaceRequest("", 16), workingFence, nil)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable, "project reservations must respect quota under the workspace lock")
+	edit := workspaceEdit("doc", "project-body")
+	edit.Path = "note.txt"
+	saved, err := first.Save(actor.ctx, []WorkspaceDelta{edit})
+	require.NoError(t, err, "project-only capability must commit without file delivery")
+	readBack, err := store.Read(actor.ctx, scope, saved.RevisionID)
+	require.NoError(t, err)
+	require.Len(t, readBack.Files, 1)
+	var out bytes.Buffer
+	require.NoError(t, store.StageFile(actor.ctx, scope, saved.RevisionID, edit.FileID, &out))
+	require.Equal(t, "project-body", out.String())
+	_, err = store.permit(actor.ctx, f.db, scope, "bind", readBack)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable, "delivery must still require the delivery capability")
 }

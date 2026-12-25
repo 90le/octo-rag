@@ -128,11 +128,19 @@ func (s *Service) runLockedIMTurn(ctx context.Context, session *types.Session, r
 		return err
 	case locked := <-ready:
 		var turn context.Context
+		var drainTurn context.Context
 		func() {
-			defer func() { drain <- turn }()
+			defer func() {
+				// Even when the callback intentionally leaves *turn nil (or
+				// strips the grant before returning), retain the original
+				// barrier so lock release still quiesces and stops any
+				// container started during preparation.
+				drainTurn = preferredIMSandboxTurn(turn, locked)
+				drain <- drainTurn
+			}()
 			run(locked, &turn)
 		}()
-		if turn == nil {
+		if drainTurn == nil {
 			return <-done
 		}
 	}
@@ -217,6 +225,20 @@ func (s *Service) clearIMDrainMarker(ctx context.Context, key, token string) err
 	}
 	if n != 0 {
 		return redislock.ErrLockOwnershipLost
+	}
+	return nil
+}
+
+func preferredIMSandboxTurn(turn, locked context.Context) context.Context {
+	if turn != nil {
+		if grant, ok := types.IMSandboxGrantFromContext(turn); ok && grant.TurnBarrier != nil {
+			return turn
+		}
+	}
+	if locked != nil {
+		if grant, ok := types.IMSandboxGrantFromContext(locked); ok && grant.TurnBarrier != nil {
+			return locked
+		}
 	}
 	return nil
 }

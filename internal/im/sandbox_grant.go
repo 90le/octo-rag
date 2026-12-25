@@ -27,7 +27,7 @@ func (s *Service) withIMSandboxGrant(
 
 func withBoundIMSandboxGrant(ctx context.Context, binding *octoExecutionBinding, agent *types.CustomAgent, scope *ExecutionScope) context.Context {
 	if binding == nil || agent == nil || scope == nil ||
-		(!scope.AllowFileDelivery && !scope.AllowSandboxShell && !scope.AllowSandboxSkills) {
+		(!scope.AllowFileDelivery && !scope.AllowSandboxShell && !scope.AllowSandboxSkills && !scope.AllowProject) {
 		return ctx
 	}
 	configID := strings.TrimSpace(agent.Config.SandboxConfigID)
@@ -49,6 +49,7 @@ func withBoundIMSandboxGrant(ctx context.Context, binding *octoExecutionBinding,
 		AgentSandboxDigest:  sandboxDigest,
 		AllowShell:          scope.AllowSandboxShell,
 		AllowSkills:         scope.AllowSandboxSkills && skillsSelected,
+		AllowProject:        scope.AllowProject,
 		SkillsRequested:     scope.AllowSandboxSkills,
 		SkillsSelectionMode: agent.Config.SkillsSelectionMode,
 		SelectedSkillNames:  append([]string(nil), agent.Config.SelectedSkills...),
@@ -85,6 +86,7 @@ func withBoundIMSandboxGrant(ctx context.Context, binding *octoExecutionBinding,
 		BotGeneration: generation, ScopeID: binding.scopeID,
 		Revision: stableIdentity, StableIdentity: stableIdentity,
 		Delivery: scope.AllowFileDelivery,
+		Project:  scope.AllowProject,
 	}
 	switch binding.msg.ChatType {
 	case ChatTypeDirect:

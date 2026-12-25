@@ -274,6 +274,39 @@ func TestScopedAgentPreservesExplicitGitHubReleaseLookup(t *testing.T) {
 	}
 }
 
+func TestIMProjectOnlyScopePreservesNamedSandbox(t *testing.T) {
+	agent := &types.CustomAgent{Config: types.CustomAgentConfig{
+		SandboxConfigID:     "named-cfg",
+		SkillsSelectionMode: "all",
+		AllowedTools:        []string{"shell_exec"},
+	}}
+	scope := &ExecutionScope{KnowledgeBaseIDs: []string{"kb"}, Revision: "r", AllowProject: true}
+	out, err := scopeAgent(agent, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Config.SandboxConfigID != "named-cfg" {
+		t.Fatalf("project-only scope dropped the named sandbox: %+v", out.Config)
+	}
+	if out.Config.SkillsSelectionMode != "none" || len(out.Config.SelectedSkills) != 0 {
+		t.Fatalf("project-only scope enabled skills: %+v", out.Config)
+	}
+	if slices.Contains(out.Config.AllowedTools, "shell_exec") {
+		t.Fatalf("project-only scope enabled shell: %v", out.Config.AllowedTools)
+	}
+	if agent.Config.SandboxConfigID != "named-cfg" || agent.Config.SkillsSelectionMode != "all" {
+		t.Fatal("shared Agent configuration was mutated")
+	}
+	scope.AllowProject = false
+	out, err = scopeAgent(agent, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Config.SandboxConfigID != "" {
+		t.Fatalf("revoked project scope kept the named sandbox: %+v", out.Config)
+	}
+}
+
 func TestScopedAgentPublicWebNeedsExactScopeAndAgentEnablement(t *testing.T) {
 	selected := []string{tools.ToolWebSearch, tools.ToolWebFetch, "shell_exec"}
 	agent := &types.CustomAgent{Config: types.CustomAgentConfig{

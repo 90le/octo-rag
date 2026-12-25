@@ -9,6 +9,7 @@ on:
       - "internal/agent/collaboration/policy_baseline_test.go"
       - "internal/application/service/tenant_skill*.go"
       - "internal/application/service/workspace*.go"
+      - "internal/application/service/im_project*.go"
       - "internal/skills/skillruntime/**"
       - "internal/application/service/agent_kb_resources_test.go"
       - "internal/im/artifacts_test.go"
@@ -17,8 +18,10 @@ on:
       - "internal/sandbox/docker_im_isolation_integration_test.go"
       - "internal/sandbox/docker_integration_test.go"
       - "internal/sandbox/im_*.go"
+      - "internal/sandbox/workspace/**"
       - "internal/sandbox/im_skill.py"
       - "internal/sandbox/im_original_input.py"
+      - "internal/sandbox/im_project.py"
       - "internal/application/service/im_original_input.go"
       - "internal/application/service/agent_kb_resources.go"
       - "internal/agent/tools/read_file*.go"
@@ -50,6 +53,9 @@ on:
       - "internal/application/service/sandbox_origin*.go"
       - "internal/application/service/session_sandbox_pin.go"
       - "internal/application/service/im_sandbox_runtime.go"
+      - "internal/types/im_sandbox_barrier*.go"
+      - "internal/im/turn_lock.go"
+      - "internal/im/sandbox_fallback.go"
       - "internal/handler/session/sandbox_origin_test.go"
       - "internal/handler/session/sandbox_terminal_ws.go"
 
@@ -93,6 +99,63 @@ jobs:
           go test -p 2 -count=1 -tags sqlite_fts5 -timeout 5m \
             -run '^Test(SandboxOrigin|IMHistoryWebAgent|CheckSandboxTerminalAuthRechecksSessionOrigin|IMBinding|IMSkillHelper|IMStage)' \
             ./internal/application/service ./internal/handler/session ./internal/sandbox ./internal/agent/skills
+      - name: Check controlled project transfer, barrier and lock ordering
+        shell: bash
+        run: |
+          set -euo pipefail
+          results="$RUNNER_TEMP/project-core.jsonl"
+          go test -json -p 2 -count=1 -tags sqlite_fts5 -timeout 5m \
+            -run '^Test(IMSandboxBarrier|SealIMSandboxTurn|IMProject|IMPolicyAdmitsProjectOnlyGrant|IMRequireRunningConnectDoesNotResumeStoppedContainer|IMDrainDoesNotSkipQuiescenceWithoutExplicitTurn|SandboxPreparationDoesNotDegradeWhenStopUnconfirmed|WorkspaceAccessLiveIdentity)' \
+            ./internal/types ./internal/sandbox ./internal/application/service ./internal/im | tee "$results"
+          required=(
+            TestIMSandboxBarrierTwoPhaseProjectCloseWaitsAndOrders
+            TestIMSandboxBarrierProjectQuiescenceFailureSkipsCommitAndStop
+            TestIMSandboxBarrierStopWaitsForProjectOperations
+            TestIMSandboxBarrierRequiresFrozenProjectSandbox
+            TestIMSandboxBarrierSealProjectCommitsOnceAndRetriesStop
+            TestIMSandboxBarrierLeaseFenceProtectsCommitBoundary
+            TestIMSandboxBarrierProjectStartIsExclusive
+            TestIMSandboxBarrierSealProjectRechecksFrozenContainerBeforeCommit
+            TestIMSandboxBarrierSealProjectRechecksLeaseAfterFrozen
+            TestSealIMSandboxTurnIncludesProjectOnlyGrant
+            TestIMPolicyAdmitsProjectOnlyGrant
+            TestIMRequireRunningConnectDoesNotResumeStoppedContainer
+            TestIMProjectHelperRestoreInspectReadAndLimits
+            TestIMProjectHelperRejectsLinksAndCrossZonePaths
+            TestIMProjectHelperFailedRestoreCleansCreatedPaths
+            TestIMProjectHelperHoldsExclusiveParentLock
+            TestIMProjectHelperConcurrentRestoreCannotExceedLimits/{total_bytes,entry_count}
+            TestIMProjectRejectsWrongSandboxBinding
+            TestIMProjectSnapshotRejectsTampering
+            TestIMProjectBackendRejectsUnsafeInputBeforeExecution
+            TestIMProjectRejectsGenericDirectoryAndWriteEntryPoints
+            TestIMProjectRunningRequiredNeverStartsContainer
+            TestIMProjectOnlyGrantPreservesNamedSandboxWithoutSkills
+            TestIMProjectOnlyScopePreservesNamedSandbox
+            TestIMProjectRequiresExplicitProjectCapability
+            TestIMProjectGuardRequiresQuiescenceAndWrapsAuth
+            TestIMProjectOnlyGrantPreparesSandboxContext
+            TestIMProjectFinalReadWaitsForInFlightWrite
+            TestIMProjectFinalReadRejectsStoppedOrReplacedContainer
+            TestIMProjectWriteAfterBindRejectsStoppedOrReplacedContainer
+            TestIMProjectFirstWriteStartsPreparedContainerBeforeBinding
+            TestIMProjectConcurrentFirstWriteCannotResumeAfterAnotherWrite
+            TestIMProjectFirstWriteWithoutFreshTurnRequiresRunning
+            TestIMProjectGuardChecksBoundLeaseFence
+            TestIMProjectSealRejectsStoppedContainerBeforeCommit
+            TestIMProjectOrdinaryDirectoryCreationRejectsProjectRoot
+            TestIMProjectOnlyCapabilityAllowsProjectWithoutDelivery
+            TestIMProjectPolicyAllowsProjectWithoutDelivery
+            TestWorkspaceAccessLiveIdentity
+            TestIMProjectRetainStopRetryKeepsBarrierSealedUntilConfirmed
+            TestIMProjectRevocationAndCancellationStopContainer/{revocation,cancellation}
+            TestIMDrainDoesNotSkipQuiescenceWithoutExplicitTurn/{nil-turn,stripped-grant}
+            TestSandboxPreparationDoesNotDegradeWhenStopUnconfirmed
+          )
+          for name in "${required[@]}"; do
+            jq -es --arg name "$name" 'any(.[]; .Action == "pass" and .Test == $name)' "$results"
+          done
+          jq -es 'all(.[]; .Action != "skip")' "$results"
       - name: Check policy persistence, prompt-only skills and file boundaries
         shell: bash
         run: |
@@ -127,10 +190,12 @@ jobs:
           set -euo pipefail
           results="$RUNNER_TEMP/sandbox-results.jsonl"
           go test -json -p 2 -count=1 -tags docker_integration -timeout 15m \
-            -run '^TestDocker(IMIsolation|BackendTerminal|BackendResumesStoppedContainer)Integration$' \
+            -run '^TestDocker(IMIsolation|IMProject|IMProjectTwoTurn|BackendTerminal|BackendResumesStoppedContainer)Integration$' \
             ./internal/sandbox | tee "$results"
           # Empty selections or skipped tests must not satisfy this check.
           for case_name in TestDockerIMIsolationIntegration/{web-first,im-first} \
+            TestDockerIMProjectIntegration \
+            TestDockerIMProjectTwoTurnIntegration \
             TestDockerBackendTerminalIntegration TestDockerBackendResumesStoppedContainerIntegration; do
             jq -es --arg name "$case_name" 'any(.[]; .Action == "pass" and .Test == $name)' "$results"
           done

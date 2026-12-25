@@ -199,7 +199,7 @@ func imQAFailureReply(err error) string {
 func imQAFailureReplyForContext(ctx context.Context, err error) string {
 	answer := imQAFailureReply(err)
 	grant, ok := types.IMSandboxGrantFromContext(ctx)
-	if ok && (grant.AllowShell || grant.AllowSkills) &&
+	if ok && (grant.AllowShell || grant.AllowSkills || grant.AllowProject) &&
 		(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 		return answer + "\n未完成的沙箱临时文件可能丢失；已交付的文件不受影响。"
 	}
@@ -2600,7 +2600,7 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 	if early || singleFile {
 		display.start(&ctx, req, team)
 	}
-	if grant, ok := types.IMSandboxGrantFromContext(ctx); ok && (grant.AllowShell || grant.AllowSkills) {
+	if grant, ok := types.IMSandboxGrantFromContext(ctx); ok && (grant.AllowShell || grant.AllowSkills || grant.AllowProject) {
 		if sandboxTurn == nil {
 			return
 		}

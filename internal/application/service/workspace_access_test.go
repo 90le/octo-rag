@@ -186,6 +186,31 @@ func TestWorkspaceAccessLiveIdentity(t *testing.T) {
 		_, err = worker.permit(types.WithIMWorkspaceIdentity(im, other), db, group, "read", nil)
 		require.ErrorIs(t, err, ErrWorkspaceUnavailable)
 	}
+	projectGrant := types.IMSandboxGrant{
+		TenantID: 7, SessionID: "im-session", AgentID: "agent", ConfigID: "cfg", AllowProject: true,
+		Revalidate: func(context.Context) error {
+			if !enabled {
+				return types.ErrIMSandboxDenied
+			}
+			return nil
+		},
+	}
+	projectNative := native
+	projectNative.Delivery, projectNative.Project = false, true
+	projectCtx := types.WithIMWorkspaceIdentity(types.WithIMSandboxGrant(im, projectGrant), projectNative)
+	projectAdmit := func(call context.Context, tx *gorm.DB, sc WorkspaceScope, action string, m *WorkspaceManifest) (WorkspacePolicyInput, error) {
+		in, admitErr := admit(call, tx, sc, action, m)
+		in.FileDelivery = false
+		return in, admitErr
+	}
+	projectStore, projectScope, err := OpenIMWorkspaceProject(projectCtx, db, files, nil, projectAdmit)
+	require.NoError(t, err, "Project-only runtime access must not depend on delivery")
+	_, err = projectStore.permit(projectCtx, db, projectScope, "read", nil)
+	require.NoError(t, err)
+	_, err = projectStore.permit(projectCtx, db, projectScope, "commit", nil)
+	require.NoError(t, err)
+	_, err = projectStore.permit(projectCtx, db, projectScope, "bind", nil)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable, "delivery must still require Delivery")
 	enabled = false
 	_, err = worker.permit(current, db, group, "read", nil)
 	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
