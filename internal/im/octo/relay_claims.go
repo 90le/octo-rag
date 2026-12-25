@@ -101,6 +101,26 @@ func (c relayClaims) QuestionSeq(ctx context.Context, t oi.RelayTarget, child, i
 	return rows[0].Seq, nil
 }
 
+// LookupConfirmedQuestion checks whether a durable claim for (target, child, key)
+// already holds a confirmed native question receipt (receipt != "" && seq > 0).
+func (c relayClaims) LookupConfirmedQuestion(ctx context.Context, t oi.RelayTarget, child, key string) (string, uint32, bool, error) {
+	if key == "" || child == "" || t.TenantID == 0 || t.ID == "" || t.Revision < 1 {
+		return "", 0, false, oi.ErrRelayDenied
+	}
+	var row relayClaim
+	res := c.db.WithContext(ctx).
+		Where("tenant_id = ? AND kind = 'question' AND request_key = ? AND target_id = ? AND revision = ? AND child = ?",
+			t.TenantID, relayKey(key), t.ID, t.Revision, child).
+		Limit(1).Find(&row)
+	if res.Error != nil {
+		return "", 0, false, res.Error
+	}
+	if res.RowsAffected == 0 || !wire.DecimalID(row.Receipt) || row.Seq == 0 {
+		return "", 0, false, nil
+	}
+	return row.Receipt, row.Seq, true, nil
+}
+
 // ConfirmationTime reads the immutable send-success timestamp for a verified
 // native question receipt. A zero value marks a legacy claim that predates
 // migration 189/105; callers must keep its old absolute deadline.

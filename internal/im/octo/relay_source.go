@@ -7,23 +7,130 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
+	"github.com/Tencent/WeKnora/internal/logger"
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
+	"golang.org/x/sync/singleflight"
 	"golang.org/x/text/unicode/norm"
 )
+
+type turnAuthCacheKey struct{}
+
+type turnAuthCacheCtx struct {
+	cache      *turnAuthCache
+	forceFresh bool
+}
+
+// turnAuthCache is strictly turn-scoped (one qaRequest / RunProductRelay).
+// It is NEVER shared across turns or stored on Adapter. External writes MUST
+// always pass forceFresh=true to re-verify live authority before writing.
+type turnAuthCache struct {
+	sf singleflight.Group
+	mu sync.RWMutex
+
+	membersRaw map[string][]byte
+
+	hasInspect bool
+	inspectQ   string
+	inspectR   string
+	inspectErr error
+
+	hasRecheck bool
+	recheckErr error
+
+	preflights map[string]preflightEntry
+	grants     map[string]error
+}
+
+type preflightEntry struct {
+	roster RelayPreflight
+	err    error
+}
+
+func newTurnAuthCache() *turnAuthCache {
+	return &turnAuthCache{
+		membersRaw: make(map[string][]byte),
+		preflights: make(map[string]preflightEntry),
+		grants:     make(map[string]error),
+	}
+}
+
+func withTurnAuthCache(ctx context.Context, c *turnAuthCache, forceFresh bool) context.Context {
+	if c == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, turnAuthCacheKey{}, turnAuthCacheCtx{cache: c, forceFresh: forceFresh})
+}
+
+func turnAuthCacheFromContext(ctx context.Context) (*turnAuthCache, bool) {
+	v, ok := ctx.Value(turnAuthCacheKey{}).(turnAuthCacheCtx)
+	if !ok || v.cache == nil {
+		return nil, false
+	}
+	return v.cache, v.forceFresh
+}
+
+func isForceFresh(ctx context.Context) bool {
+	_, fresh := turnAuthCacheFromContext(ctx)
+	return fresh
+}
+
+func (c *turnAuthCache) getMembersRaw(path string) ([]byte, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	raw, ok := c.membersRaw[path]
+	return raw, ok
+}
+
+func (c *turnAuthCache) setMembersRaw(path string, raw []byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.membersRaw[path] = slices.Clone(raw)
+}
+
+func (c *turnAuthCache) getPreflight(key string) (RelayPreflight, bool, error) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	entry, ok := c.preflights[key]
+	if !ok {
+		return RelayPreflight{}, false, nil
+	}
+	return entry.roster, true, entry.err
+}
+
+func (c *turnAuthCache) setPreflight(key string, roster RelayPreflight, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.preflights[key] = preflightEntry{roster: roster, err: err}
+}
+
+func (c *turnAuthCache) getGrant(key string) (bool, error) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	err, ok := c.grants[key]
+	return ok, err
+}
+
+func (c *turnAuthCache) setGrant(key string, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.grants[key] = err
+}
 
 // relaySource binds one authenticated inbound receipt. Never use the mutable
 // QA prompt (which may include quoted messages or documents) as relay input.
 type relaySource struct {
-	source   *Adapter
-	channel  *im.IMChannel
-	msg      *im.IncomingMessage
-	scope    *im.ExecutionScope
-	origin   oi.RelayOrigin
-	original string
+	source    *Adapter
+	channel   *im.IMChannel
+	msg       *im.IncomingMessage
+	scope     *im.ExecutionScope
+	origin    oi.RelayOrigin
+	original  string
+	authCache *turnAuthCache
 }
 
 func (s *relaySource) load(ctx context.Context) (oi.RelayRouteInput, error) {
@@ -57,6 +164,50 @@ func relayScopeKey(scope im.ExecutionScope) string {
 }
 
 func (s *relaySource) inspect(ctx context.Context) (string, string, error) {
+	if s == nil || ctx.Err() != nil {
+		return "", "", oi.ErrRelayDenied
+	}
+	fresh := isForceFresh(ctx)
+	if s.authCache != nil && !fresh {
+		s.authCache.mu.RLock()
+		if s.authCache.hasInspect {
+			q, r, err := s.authCache.inspectQ, s.authCache.inspectR, s.authCache.inspectErr
+			s.authCache.mu.RUnlock()
+			return q, r, err
+		}
+		s.authCache.mu.RUnlock()
+
+		type inspectResult struct {
+			q, r string
+		}
+		res, err, _ := s.authCache.sf.Do("inspect", func() (any, error) {
+			q, r, e := s.inspectLive(withTurnAuthCache(ctx, s.authCache, false))
+			s.authCache.mu.Lock()
+			s.authCache.hasInspect = true
+			s.authCache.inspectQ, s.authCache.inspectR, s.authCache.inspectErr = q, r, e
+			s.authCache.mu.Unlock()
+			return inspectResult{q: q, r: r}, e
+		})
+		if err != nil {
+			return "", "", err
+		}
+		ir := res.(inspectResult)
+		return ir.q, ir.r, nil
+	}
+	if s.authCache != nil {
+		ctx = withTurnAuthCache(ctx, s.authCache, true)
+	}
+	q, r, err := s.inspectLive(ctx)
+	if s.authCache != nil && err == nil {
+		s.authCache.mu.Lock()
+		s.authCache.hasInspect = true
+		s.authCache.inspectQ, s.authCache.inspectR, s.authCache.inspectErr = q, r, nil
+		s.authCache.mu.Unlock()
+	}
+	return q, r, err
+}
+
+func (s *relaySource) inspectLive(ctx context.Context) (string, string, error) {
 	if s == nil || ctx.Err() != nil || s.source == nil || s.channel == nil || s.msg == nil || s.scope == nil {
 		return "", "", oi.ErrRelayDenied
 	}
@@ -107,16 +258,23 @@ func (s *relaySource) inspect(ctx context.Context) (string, string, error) {
 
 	current, err := a.AuthorizeExecution(ctx, ch, &in)
 	if err != nil || current == nil || relayScopeKey(*current) != relayScopeKey(admitted) {
+		logger.Warnf(ctx, "[Relay] source authorization denied for channel %s", ch.ID)
 		return "", "", oi.ErrRelayDenied
 	}
 	// The native execution policy may also admit trusted bots. Relay only
 	// accepts a single unambiguous human row, never a Bot administrator.
+	// Reuse the turn-scoped members GET response fetched by AuthorizeExecution
+	// unless forceFresh is set.
 	var members []struct {
 		UID   string `json:"uid"`
 		Robot *int   `json:"robot"`
 		Role  *int   `json:"role"`
 	}
-	if a.api.request(ctx, http.MethodGet, "/v1/bot/groups/"+group+"/members", nil, &members) != nil {
+	membersCtx := ctx
+	if s.authCache != nil && !isForceFresh(ctx) {
+		membersCtx = withTurnAuthCache(ctx, s.authCache, false)
+	}
+	if a.api.request(membersCtx, http.MethodGet, "/v1/bot/groups/"+group+"/members", nil, &members) != nil {
 		return "", "", oi.ErrRelayDenied
 	}
 	role := ""

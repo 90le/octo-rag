@@ -362,14 +362,15 @@ func (f *relayFlow) platform(t *testing.T) http.HandlerFunc {
 				return
 			}
 			answer := "参考设置说明"
-			if f.firstAnswer != "" && request.Channel == testRelayChannel {
-				answer = f.firstAnswer
-			}
-			if f.secondAnswer != "" && request.Channel == testRelayGroup+"____"+alternate {
-				answer = f.secondAnswer
-			}
 			if recipient == "second_bot" {
 				answer = "第二份资料"
+				if f.secondAnswer != "" {
+					answer = f.secondAnswer
+				}
+			} else if f.firstAnswer != "" && (recipient == "expert_bot" || request.Channel == testRelayChannel) {
+				answer = f.firstAnswer
+			} else if f.secondAnswer != "" && request.Channel == testRelayGroup+"____"+alternate {
+				answer = f.secondAnswer
 			}
 			writeRelayFixture(t, w, `{"messages":[
     {"channel_id":"%[1]s","channel_type":5,"message_id":501,"message_seq":2,"from_uid":"expert_bot","payload":{"type":1,"content":"旧答案\n[RELAY_DONE]","reply":{"message_id":499}}},

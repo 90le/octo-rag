@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/google/uuid"
+	"golang.org/x/sync/errgroup"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -110,54 +112,65 @@ func (b *RelayBatch) openTurns(ctx context.Context, deadline time.Time, wait tim
 	if err != nil {
 		return ErrRelayDenied
 	}
+	var hardMu sync.Mutex
+	eg, egCtx := errgroup.WithContext(ctx)
+	eg.SetLimit(4)
 	for i := range b.jobs {
-		j := &b.jobs[i]
-		t := j.target
-		if recovering {
-			var old RelayTurn
-			key := relayDigest(t.ID, b.origin.ChannelID, b.origin.ScopeID, b.origin.UserID, b.original)
-			err := b.store.db.WithContext(ctx).Where("tenant_id = ? AND request_key = ?", t.TenantID, key).Take(&old).Error
-			if err == nil {
-				turn, thread, err := b.store.lookup(ctx, t.TenantID, b.origin, old.ID)
-				legacyTiming := waitSeconds > 0 && turn.WaitSeconds == 0
-				if err != nil || turn.OriginalID != b.original ||
-					(!legacyTiming && turn.Deadline != unixOrZero(deadline)) ||
-					(waitSeconds > 0 && turn.WaitSeconds != 0 && turn.WaitSeconds != waitSeconds) || thread.TargetID != t.ID ||
-					thread.TargetRevision != t.Revision || b.store.authorize(ctx, thread) != nil {
-					return ErrRelayDenied
-				}
-				if legacyTiming {
-					if oldDeadline := turn.DeadlineTime(); !oldDeadline.IsZero() && (b.hard.IsZero() || oldDeadline.Before(b.hard)) {
-						b.hard = oldDeadline
+		eg.Go(func() error {
+			j := &b.jobs[i]
+			t := j.target
+			if recovering {
+				var old RelayTurn
+				key := relayDigest(t.ID, b.origin.ChannelID, b.origin.ScopeID, b.origin.UserID, b.original)
+				err := b.store.db.WithContext(egCtx).Where("tenant_id = ? AND request_key = ?", t.TenantID, key).Take(&old).Error
+				if err == nil {
+					turn, thread, err := b.store.lookup(egCtx, t.TenantID, b.origin, old.ID)
+					legacyTiming := waitSeconds > 0 && turn.WaitSeconds == 0
+					if err != nil || turn.OriginalID != b.original ||
+						(!legacyTiming && turn.Deadline != unixOrZero(deadline)) ||
+						(waitSeconds > 0 && turn.WaitSeconds != 0 && turn.WaitSeconds != waitSeconds) || thread.TargetID != t.ID ||
+						thread.TargetRevision != t.Revision || b.store.authorize(egCtx, thread) != nil {
+						return ErrRelayDenied
+					}
+					if legacyTiming {
+						if oldDeadline := turn.DeadlineTime(); !oldDeadline.IsZero() {
+							hardMu.Lock()
+							if b.hard.IsZero() || oldDeadline.Before(b.hard) {
+								b.hard = oldDeadline
+							}
+							hardMu.Unlock()
+						}
+					}
+					switch turn.State {
+					case "pending", "waiting", "ready", "asking", "unknown":
+						// execute never resends asking/unknown. Confirmed waiting and ready
+						// turns retain the native question, cursor and original history.
+						j.turn, j.child = turn, thread.SubareaID
+						return nil
+					default:
+						return ErrRelayDenied
 					}
 				}
-				switch turn.State {
-				case "pending", "waiting", "ready", "asking", "unknown":
-					// execute never resends asking/unknown. Confirmed waiting and ready
-					// turns retain the native question, cursor and original history.
-					j.turn, j.child = turn, thread.SubareaID
-					continue
-				default:
-					return ErrRelayDenied
+				if !errors.Is(err, gorm.ErrRecordNotFound) {
+					return err
 				}
 			}
-			if !errors.Is(err, gorm.ErrRecordNotFound) {
-				return err
+			var turn RelayTurn
+			var child string
+			var openErr error
+			if waitSeconds > 0 {
+				turn, child, openErr = b.store.OpenRelayTurnWithWait(egCtx, t.TenantID, t.ID, t.Revision, b.origin, b.original, deadline, wait)
+			} else {
+				turn, child, openErr = b.store.OpenRelayTurn(egCtx, t.TenantID, t.ID, t.Revision, b.origin, b.original, deadline)
 			}
-		}
-		var turn RelayTurn
-		var child string
-		if waitSeconds > 0 {
-			turn, child, err = b.store.OpenRelayTurnWithWait(ctx, t.TenantID, t.ID, t.Revision, b.origin, b.original, deadline, wait)
-		} else {
-			turn, child, err = b.store.OpenRelayTurn(ctx, t.TenantID, t.ID, t.Revision, b.origin, b.original, deadline)
-		}
-		if err != nil {
-			return err
-		}
-		j.turn, j.child = turn, child
+			if openErr != nil {
+				return openErr
+			}
+			j.turn, j.child = turn, child
+			return nil
+		})
 	}
-	return nil
+	return eg.Wait()
 }
 
 // Each local collaboration is one-shot. Rebuild it from a newly authenticated

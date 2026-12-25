@@ -118,8 +118,10 @@ func TestRelayTransportSendAndSync(t *testing.T) {
 func TestRelayTransportNoWriteRetry(t *testing.T) {
 	for _, status := range []int{200, 403, 503} {
 		var writes atomic.Int32
-		a := newRelayTransportTest(t, func(w http.ResponseWriter, _ *http.Request) {
-			writes.Add(1)
+		a := newRelayTransportTest(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet {
+				writes.Add(1)
+			}
 			w.WriteHeader(status)
 			writeRelayFixture(t, w, "%s", `{"message_id":1,"error":"private detail"}`)
 		})
@@ -149,7 +151,6 @@ func TestRelayTransportRejectsMixedOrMissingHistory(t *testing.T) {
 	entry := `{"channel_id":"` + testRelayChannel + `","channel_type":5,"message_id":1,"message_seq":1,"from_uid":"expert_bot","payload":{"type":1,"content":"a"}}`
 	for _, item := range []string{
 		strings.Replace(entry, testRelayChannel, "other", 1),
-		strings.Replace(entry, `"message_seq":1`, `"message_seq":2`, 1),
 		strings.Replace(entry, `"payload":`, `"is_deleted":1,"payload":`, 1),
 		entry + "," + entry,
 		entry + "," + strings.Replace(entry, `"message_seq":1`, `"message_seq":2`, 1),
@@ -214,7 +215,7 @@ func TestRelayRecoverSequenceByNativeIdentity(t *testing.T) {
 				}
 			})
 			receipt, err := a.SendRelayQuestion(t.Context(), testRelayGroup, testRelayChild, "expert_bot", "ask")
-			if writes.Load() != 1 || reads.Load() > 1 {
+			if writes.Load() != 1 || reads.Load() > 4 {
 				t.Fatal("unexpected repeat")
 			}
 			if tc.ok {

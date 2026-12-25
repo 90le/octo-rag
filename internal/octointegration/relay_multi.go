@@ -12,6 +12,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/types"
+	"golang.org/x/sync/errgroup"
 )
 
 // RelayBatchInput is reconstructed by the authorized channel from one immutable
@@ -200,10 +201,25 @@ func (s *RelayStore) planRelayBatch(ctx context.Context, o RelayOrigin, original
 	if err = b.verify(ctx); err != nil {
 		return nil, err
 	}
+	jobs := make([]relayJob, len(in.Products))
+	eg, egCtx := errgroup.WithContext(ctx)
+	eg.SetLimit(4)
+	for i, q := range in.Products {
+		eg.Go(func() error {
+			job, err := b.resolve(egCtx, q)
+			if err != nil {
+				return ErrRelayDenied
+			}
+			jobs[i] = job
+			return nil
+		})
+	}
+	if err := eg.Wait(); err != nil {
+		return nil, ErrRelayDenied
+	}
 	seen := map[string]bool{}
-	for _, q := range in.Products {
-		job, err := b.resolve(ctx, q)
-		if err != nil || seen[job.target.ID] {
+	for _, job := range jobs {
+		if seen[job.target.ID] {
 			return nil, ErrRelayDenied
 		}
 		seen[job.target.ID] = true
@@ -307,6 +323,12 @@ func (b *RelayBatch) Run(ctx context.Context, w collaboration.Work) (collaborati
 func (b *RelayBatch) execute(ctx context.Context, i int) error {
 	j := b.jobs[i]
 	tenant := b.input.Parent.TenantID
+	// Subscribe before polling so an inbound WS push hint wakes this loop
+	// immediately. Wakeup hints are never trusted; every wake runs PollReplies.
+	wakeThread, unsubThread := collaboration.SubscribeRemoteWakeup(j.child)
+	defer unsubThread()
+	wakeTurn, unsubTurn := collaboration.SubscribeRemoteWakeup(j.turn.ID)
+	defer unsubTurn()
 	delay := 250 * time.Millisecond
 	for {
 		if err := b.current(ctx, i); err != nil {
@@ -382,16 +404,26 @@ func (b *RelayBatch) execute(ctx context.Context, i int) error {
 		} else {
 			waitCtx, stopWait = context.WithCancel(ctx)
 		}
+		timer := time.NewTimer(delay)
 		select {
 		case <-waitCtx.Done():
+			timer.Stop()
 			stopWait()
 			if !deadline.IsZero() && !time.Now().Before(deadline) {
 				return collaboration.RemoteDeadlineExceeded()
 			}
 			return ctx.Err()
-		case <-time.After(delay):
+		case <-wakeThread:
+			timer.Stop()
 			stopWait()
+			delay = 250 * time.Millisecond
+		case <-wakeTurn:
+			timer.Stop()
+			stopWait()
+			delay = 250 * time.Millisecond
+		case <-timer.C:
+			stopWait()
+			delay = min(delay*2, 4*time.Second)
 		}
-		delay = min(delay*2, 4*time.Second)
 	}
 }

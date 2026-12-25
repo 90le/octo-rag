@@ -3,10 +3,14 @@ package octo
 import (
 	"context"
 	"errors"
+	"io"
+	"net"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/logger"
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 	"gorm.io/gorm"
@@ -23,6 +27,7 @@ type relayHealth struct {
 	claims relayClaims
 	target oi.RelayTarget
 	owner  string
+	seen   *sync.Map // deduplicates failure increments per (request_owner, target)
 }
 
 func (h relayHealth) row() relayClaim {
@@ -71,23 +76,74 @@ func (h relayHealth) available(ctx context.Context, now time.Time, acquire bool)
 	return res.RowsAffected == 1, res.Error
 }
 
-func relayCommunicationFailure(err error) bool {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrRelayWriteUnknown) || errors.Is(err, oi.ErrRelayDenied) || errors.Is(err, oi.ErrRelayRevoked) {
-		return false
+func relayAuthRevocation(err error) bool {
+	if errors.Is(err, oi.ErrRelayRevoked) {
+		return true
 	}
 	var status *apiStatusError
-	return errors.Is(err, errRelayConnection) || errors.As(err, &status) && (status.Status == http.StatusBadGateway || status.Status == http.StatusServiceUnavailable)
+	return errors.As(err, &status) && (status.Status == http.StatusUnauthorized || status.Status == http.StatusForbidden)
+}
+
+func relayCommunicationFailure(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, ErrRelayWriteUnknown) || errors.Is(err, oi.ErrRelayDenied) || relayAuthRevocation(err) {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	var status *apiStatusError
+	if errors.As(err, &status) {
+		switch status.Status {
+		case http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			return true
+		}
+		return false
+	}
+	return errors.Is(err, errRelayConnection) || errors.Is(err, errAPIUnavailable)
+}
+
+// release frees any half-open trial lease owned by this request without
+// incrementing the failure streak. Safe to call on any non-success exit.
+func (h relayHealth) release(ctx context.Context, now time.Time) error {
+	if h.owner == "" {
+		return nil
+	}
+	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	return h.query(releaseCtx).Where("seq = 3 AND receipt = ?", h.owner).
+		Updates(map[string]any{"receipt": "", "child": strconv.FormatInt(now.UnixNano(), 10)}).Error
 }
 
 func (h relayHealth) record(ctx context.Context, now time.Time, outcome error) error {
-	if ctx.Err() != nil || outcome != nil && !relayCommunicationFailure(outcome) {
-		return nil
-	}
-	// A late result from a different request cannot close or extend a trip.
-	db := h.query(ctx).Where("(seq < 3 OR (receipt <> '' AND receipt = ?))", h.owner)
 	if outcome == nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		db := h.query(ctx).Where("(seq < 3 OR (receipt <> '' AND receipt = ?))", h.owner)
 		return db.Delete(&relayClaim{}).Error
 	}
+	// Non-communication errors (e.g. ErrRelayDenied, 401/403, ErrRelayWriteUnknown,
+	// context cancellation) must never trip the streak, AND must immediately
+	// release any held half-open trial lease so the target is not locked out.
+	if !relayCommunicationFailure(outcome) {
+		return h.release(ctx, now)
+	}
+	if ctx.Err() != nil {
+		return h.release(ctx, now)
+	}
+	// Deduplicate failure increments per (request_owner, target) so repeated
+	// checks within a single turn cannot jump seq from 0 -> 3.
+	if h.seen != nil && h.owner != "" {
+		dedupKey := h.owner + "\x00" + h.target.ID
+		if _, loaded := h.seen.LoadOrStore(dedupKey, true); loaded {
+			return h.release(ctx, now)
+		}
+	}
+	logger.Warnf(ctx, "[Relay] recording communication failure for target %s", h.target.ID)
 	row := h.row()
 	row.Seq = 1
 	// A single upsert serializes increments even on the first concurrent failures.
@@ -108,12 +164,12 @@ func (f *relayChannel) RelayAvailable(ctx context.Context, t oi.RelayTarget) (bo
 	if f.in.Recheck(ctx) != nil || f.candidates[t.ID] != t || f.verifyExpertAccess(ctx, t) != nil {
 		return false, oi.ErrRelayDenied
 	}
-	return (relayHealth{f.claims, t, f.healthOwner}).available(ctx, time.Now(), false)
+	return (relayHealth{f.claims, t, f.healthOwner, f.healthSeen}).available(ctx, time.Now(), false)
 }
 
 func (f *relayChannel) noteRelayFailure(ctx context.Context, t oi.RelayTarget, err error) error {
 	if err != nil {
-		h := relayHealth{f.claims, t, f.healthOwner}
+		h := relayHealth{f.claims, t, f.healthOwner, f.healthSeen}
 		if e := h.record(ctx, time.Now(), err); e != nil {
 			return e
 		}

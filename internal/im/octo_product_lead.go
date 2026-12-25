@@ -347,6 +347,10 @@ func (l *leadConsultation) Execute(ctx context.Context, args json.RawMessage) (*
 			return l.appendMember(prior, task)
 		}()
 		if err != nil {
+			if errors.Is(err, oi.ErrRelayNotSent) {
+				logger.Warnf(ctx, "[IM] Product consultation appendMember aborted before send")
+				return tools.MemberFailure("unavailable", "none"), nil
+			}
 			l.halted = true
 			return tools.MemberFailure("unknown", "unknown"), nil
 		}
@@ -412,28 +416,47 @@ func sameAssignment(a, b string) bool {
 }
 
 func leadEvidenceToolResult(evidence string) *types.ToolResult {
+	var refs []string
+	var targets []string
+	seenTarget := map[string]bool{}
+	var rows []struct {
+		Ref    string `json:"source_ref"`
+		Source string `json:"source"`
+	}
+	if json.Unmarshal([]byte(evidence), &rows) == nil {
+		for _, r := range rows {
+			if externalMarker.FindString(r.Ref) == r.Ref && r.Ref != "" {
+				refs = append(refs, r.Ref)
+			}
+			if name := strings.TrimSpace(r.Source); name != "" && !seenTarget[name] {
+				seenTarget[name] = true
+				targets = append(targets, name)
+			}
+		}
+	}
 	if externalMarker.MatchString(evidence) {
 		// Keep all opaque handles together ahead of a long batch. A head/tail
 		// preview must still let the Lead read a middle source without resending.
-		var rows []struct {
-			Ref string `json:"source_ref"`
-		}
-		if len(evidence) > tools.DefaultMaxToolOutput && json.Unmarshal([]byte(evidence), &rows) == nil {
-			var refs []string
-			for _, r := range rows {
-				if externalMarker.FindString(r.Ref) == r.Ref && r.Ref != "" {
-					refs = append(refs, r.Ref)
-				}
-			}
-			if len(refs) > 0 {
-				evidence = "本轮来源（如有省略，用 read_original 分页核对）：" + strings.Join(refs, "、") + "\n" + evidence
-			}
+		if len(evidence) > tools.DefaultMaxToolOutput && len(refs) > 0 {
+			evidence = "本轮来源（如有省略，用 read_original 分页核对）：" + strings.Join(refs, "、") + "\n" + evidence
 		}
 		evidence = "采纳下列证据时，必须在对应结论后复制该条 source_ref 的完整值（含括号），由服务端转换为署名。若材料无关则不引用。\n" + evidence
 	}
-	// Only the live Lead receives product evidence. Persist the status, not
-	// the private answer, for subsequent conversation history and card replay.
-	return &types.ToolResult{Success: true, Output: evidence, Data: map[string]any{"display_type": "product_consultation"}}
+	status := "ok"
+	if len(rows) > 0 && len(refs) == 0 {
+		status = "empty"
+	}
+	data := map[string]any{
+		"display_type": "product_consultation",
+		"source_count": len(refs),
+		"status":       status,
+	}
+	if len(targets) > 0 {
+		data["targets"] = targets
+	}
+	// Only the live Lead receives product evidence. Persist safe summary
+	// metadata, not the private answer, for conversation history and replay.
+	return &types.ToolResult{Success: true, Output: evidence, Data: data}
 }
 
 func (l *leadConsultation) review(ctx context.Context, evidence string) (string, error) {
