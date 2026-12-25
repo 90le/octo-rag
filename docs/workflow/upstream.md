@@ -23,7 +23,7 @@ CI 对比合并预览第一父提交。Go 和前端直接导入违反分层时�
 | Homebrew、Helm、Lite | 保留待复查。Lite 发布流程仍引用 Formula 更新脚本，更新作业受上游仓库条件限制。Helm 工作流执行 Chart 检查。先核实安装方、现有部署和升级替代方案，再退出分发 |
 | SQLite、关系库、向量与检索后端 | SQLite 迁移、Lite 和数据库测试继续维护。保留 PostgreSQL 及 `internal/container/container.go` 注册的可选检索驱动。下线前核对存量数据、索引重建、权限与回退 |
 | 六种语言、嵌入页、其他 IM | 保留 `frontend/src/i18n/index.ts` 的语言加载与 `frontend/vite.config.ts` 的嵌入构建入口。第三方渠道仍由服务端注册，核实宿主链接、渠道绑定、历史会话后再评估。小程序退出不影响微信和企业微信渠道 |
-| SDK、独立 MCP、CLI 与内置帮助 | 客户端与 MCP 各有独立 CI，替换前对照鉴权及调用契约。CLI 默认 `octo-rag`，保留旧名称和配置兼容。上游帮助正文迁到 `docs/guides/`，由 `embed.go` 和 `internal/productdocs` 提供检索，旧指南链接保留。不能恢复独立站点、桌面客户端或 DSH 构建 |
+| SDK、独立 MCP、CLI 与内置帮助 | 客户端与 MCP 各有独立 CI，替换前对照鉴权及调用契约。CLI 默认 `octo-rag`，保留旧名称和配置兼容。有效产品文档统一沉淀到 `docs/product/`，由 `docs/octo_guides.go` 和 `internal/productdocs` 提供检索，旧指南链接保留映射兼容。不能恢复独立站点、桌面客户端或 DSH 构建 |
 
 核对变更时运行 `python scripts/check_octo_identity.py`、`python scripts/test_octo_brand.py`、`python scripts/test_octo_modules.py`、`go test ./internal/productdocs`，并在 `cli/` 中运行 `go test ./internal/identity`。保留第三方署名、模块路径、协议名、上游工作流条件与历史配置。
 

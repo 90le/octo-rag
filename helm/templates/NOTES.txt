@@ -65,5 +65,5 @@ Neo4j is enabled. To view its browser at http://localhost:7474
 Documentation:
   Chart guide: https://github.com/90le/octo-rag/blob/main/helm/README.md
   Octo builds: https://github.com/90le/octo-rag/blob/main/docs/ops/deploy.md
-  API: https://github.com/90le/octo-rag/blob/main/docs/guides/04-api/01-api-overview.md
-  Troubleshooting: https://github.com/90le/octo-rag/blob/main/docs/guides/01-getting-started/05-troubleshooting.md
+  API: https://github.com/90le/octo-rag/blob/main/docs/product/api-reference.md
+  Troubleshooting: https://github.com/90le/octo-rag/blob/main/docs/product/getting-started.md#troubleshooting

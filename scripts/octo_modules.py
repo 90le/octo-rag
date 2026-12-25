@@ -78,8 +78,6 @@ def is_source(path):
 def references(path, text, catalog):
     refs = set()
     for line in text.splitlines():
-        if path.startswith("docs/guides/") and path.endswith(".md"):
-            line = re.sub(r"\]\((?:\.\.?/)*(?:05-clients/)?08-deepseek-harness\.md(?:#[^)]*)?\)", "]", line)
         if path.endswith((".md", ".mdx")) and "](" not in line and not re.search(r"\b(?:npm|pnpm|npx|yarn|wails|dsh|go|cd|make)\s+", line): continue
         val = line.strip().lower()
         if path.endswith((".md", ".mdx")):
@@ -91,7 +89,7 @@ def references(path, text, catalog):
 
 def check_file(path, before, after, entry, catalog):
     if after is None: return []
-    if before is None and path.startswith("website-docs/"): return ["retired documentation root; port guides to docs/guides/"]
+    if before is None and path.startswith("website-docs/"): return ["retired documentation root; port guides to docs/product/"]
     if entry["status"] == "retired": return ["new retired path"] if before is None else []
     errors = ["new retired reference: " + m for m in sorted({m for m, _ in references(path, after, catalog) - references(path, before or "", catalog)})]
     allowed = reverse_edges(path, before or "", entry["module"], catalog).intersection(catalog["exceptions"].get(path, []))
@@ -113,8 +111,6 @@ def inspect(root, base, catalog):
         if entry["status"] != "retired" and is_source(path):
             after = os.readlink(file) if file.is_symlink() else (file.read_text(encoding="utf-8", errors="replace") if file.is_file() else "")
             if before is not None: before = git(root, "show", f"{commit}:{path}").decode(errors="replace")
-            elif path.startswith("docs/guides/") and path.endswith(".md") and ("website-docs/" + path.removeprefix("docs/guides/")) in deleted:
-                before = git(root, "show", f"{commit}:website-docs/{path.removeprefix('docs/guides/')}").decode(errors="replace")
         for reason in check_file(path, before, after, entry, catalog): violations.append({"path": path, **entry, "reason": reason})
     return {"base": commit, "paths": entries, "violations": violations}
 

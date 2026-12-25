@@ -17,8 +17,8 @@ class CatalogTests(unittest.TestCase):
         }
         self.assertEqual({p: m["status"] for p, m in modules.classify(expected, self.catalog).items()}, expected)
         self.assertTrue(self.check("website-docs/embed.go", "package guides"))
-        self.assertFalse(self.check("docs/guides/README.md", "[Guide](05-clients/08-deepseek-harness.md)"))
-        self.assertTrue(self.check("docs/guides/README.md", "npm ci --prefix packages/dsh-weknora"))
+        self.assertFalse(self.check("docs/product/clients-and-sdk.md", "DeepSeek Harness 插件（dsh-weknora）已退出主仓维护"))
+        self.assertTrue(self.check("docs/product/clients-and-sdk.md", "npm ci --prefix packages/dsh-weknora"))
 
     def test_bad_catalog_and_retired_edits(self):
         for key, value in (("depends_on", ["missing"]), ("paths", ["cmd/desktop/"]), ("alternative", ""), ("status", "unclassified")):

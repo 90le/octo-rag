@@ -25,7 +25,7 @@
 
 ## 产品帮助
 
-[产品与 API 参考](../guides/README.md)随应用编译。内容更新后检查目录与图片链接，运行 `python scripts/check_docs.py` 和 `go test ./internal/productdocs`。如内置助手仍显示旧内容，核对应用版本和构建所用源码。
+[产品指南](../product/features-reference.md)（`docs/product/*.md`）通过 `docs/octo_guides.go` 随应用编译。内容更新后检查目录与链接，运行 `python scripts/check_docs.py` 和 `go test ./internal/productdocs`。如内置助手仍显示旧内容，核对应用版本和构建所用源码。
 
 ## 本地运维资料目录
 

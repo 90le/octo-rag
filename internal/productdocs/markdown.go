@@ -10,7 +10,7 @@ import (
 )
 
 // PublicBaseURL points to the shared reference pages in the repository.
-const PublicBaseURL = octoDocsRoot + "guides/"
+const PublicBaseURL = octoDocsRoot
 
 const legacyDocsURL = "https://weknora.weixin.qq.com/docs/"
 
@@ -39,8 +39,8 @@ var (
 
 // Doc is one documentation page.
 type Doc struct {
-	Path     string // "03-features/14-wiki", the page's path under the site
-	Category string // Sidebar group, e.g. "功能模块"
+	Path     string // "product/configuration", the page's path under docs/
+	Category string // Documentation category, e.g. "业问"
 	Title    string
 	Sections []*Section // In page order; the first is the text before any "##"
 }
@@ -117,7 +117,7 @@ func (s *Section) Trail() string {
 }
 
 // parseDoc splits a page into sections. pagePath is its file name under the
-// docs root, e.g. "03-features/14-wiki.md".
+// docs root, e.g. "product/configuration.md".
 func parseDoc(pagePath, category, raw string) (*Doc, error) {
 	doc := &Doc{Path: strings.TrimSuffix(pagePath, ".md"), Category: category}
 	lines := strings.Split(stripFrontMatter(strings.ReplaceAll(raw, "\r\n", "\n")), "\n")

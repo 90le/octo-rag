@@ -103,7 +103,7 @@ Agent 引擎执行经典 ReAct 循环：
 
 ## 进一步阅读
 
-- API 文档：\`docs/guides/04-api/01-api-overview.md\`
+- API 文档：\`docs/product/api-reference.md\`
 - 配置项清单：\`config/config.yaml\` 与 \`.env.example\`
 - 故障排查：\`docs/ops/runbook.md\`
 - 产品介绍：\`docs/product/architecture.md\``

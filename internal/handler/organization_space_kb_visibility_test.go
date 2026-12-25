@@ -301,7 +301,7 @@ func TestSpaceViewListsOnlyDirectlySharedKnowledgeBases(t *testing.T) {
 }
 
 // Sharing an agent into the space also lists the KBs its scope carries
-// (documented agent-share semantics; see docs/guides/04-api/02-api-org.md),
+// (documented agent-share semantics; see docs/product/api-reference.md),
 // including KBs the owner never shared directly. This pins the current
 // behavior so a later policy change has to touch this test deliberately.
 func TestSpaceViewMergesAgentCarriedKnowledgeBases(t *testing.T) {
