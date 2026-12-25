@@ -407,7 +407,12 @@ func TestExpiredWorkerCannotCommitOrSendMessages(t *testing.T) {
 		s.Change(
 			ctx,
 			scope,
-			func(g *Group) error { current(g.Members[0]).Lease = time.Now().Add(-time.Second); return nil },
+			func(g *Group) error {
+				v := current(g.Members[0])
+				v.ToolStarted = true
+				v.Lease = time.Now().Add(-time.Second)
+				return nil
+			},
 		),
 	)
 	r.Tick(ctx)
