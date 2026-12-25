@@ -157,13 +157,14 @@ func (b *RelayBatch) openTurns(ctx context.Context, deadline time.Time, wait tim
 			}
 			var turn RelayTurn
 			var child string
+			var openErr error
 			if waitSeconds > 0 {
-				turn, child, err = b.store.OpenRelayTurnWithWait(egCtx, t.TenantID, t.ID, t.Revision, b.origin, b.original, deadline, wait)
+				turn, child, openErr = b.store.OpenRelayTurnWithWait(egCtx, t.TenantID, t.ID, t.Revision, b.origin, b.original, deadline, wait)
 			} else {
-				turn, child, err = b.store.OpenRelayTurn(egCtx, t.TenantID, t.ID, t.Revision, b.origin, b.original, deadline)
+				turn, child, openErr = b.store.OpenRelayTurn(egCtx, t.TenantID, t.ID, t.Revision, b.origin, b.original, deadline)
 			}
-			if err != nil {
-				return err
+			if openErr != nil {
+				return openErr
 			}
 			j.turn, j.child = turn, child
 			return nil

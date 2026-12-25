@@ -92,14 +92,14 @@ func (c *turnAuthCache) setMembersRaw(path string, raw []byte) {
 	c.membersRaw[path] = slices.Clone(raw)
 }
 
-func (c *turnAuthCache) getPreflight(key string) (RelayPreflight, error, bool) {
+func (c *turnAuthCache) getPreflight(key string) (RelayPreflight, bool, error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	entry, ok := c.preflights[key]
 	if !ok {
-		return RelayPreflight{}, nil, false
+		return RelayPreflight{}, false, nil
 	}
-	return entry.roster, entry.err, true
+	return entry.roster, true, entry.err
 }
 
 func (c *turnAuthCache) setPreflight(key string, roster RelayPreflight, err error) {
@@ -108,11 +108,11 @@ func (c *turnAuthCache) setPreflight(key string, roster RelayPreflight, err erro
 	c.preflights[key] = preflightEntry{roster: roster, err: err}
 }
 
-func (c *turnAuthCache) getGrant(key string) (error, bool) {
+func (c *turnAuthCache) getGrant(key string) (bool, error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	err, ok := c.grants[key]
-	return err, ok
+	return ok, err
 }
 
 func (c *turnAuthCache) setGrant(key string, err error) {

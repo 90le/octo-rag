@@ -18,7 +18,7 @@ func TestRelayAPIPureReadRetryAndZeroAuthRetry(t *testing.T) {
 
 	t.Run("pure read GET retries 502/503/429 and succeeds", func(t *testing.T) {
 		var calls atomic.Int32
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			n := calls.Add(1)
 			switch n {
 			case 1:
@@ -42,7 +42,7 @@ func TestRelayAPIPureReadRetryAndZeroAuthRetry(t *testing.T) {
 
 	t.Run("pure read POST messages/sync retries 504 and succeeds", func(t *testing.T) {
 		var calls atomic.Int32
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			if calls.Add(1) == 1 {
 				w.WriteHeader(http.StatusGatewayTimeout)
 				return
@@ -62,7 +62,7 @@ func TestRelayAPIPureReadRetryAndZeroAuthRetry(t *testing.T) {
 	t.Run("zero retry on 401 and 403", func(t *testing.T) {
 		for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden} {
 			var calls atomic.Int32
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				calls.Add(1)
 				w.WriteHeader(code)
 			}))

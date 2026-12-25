@@ -240,7 +240,7 @@ func (f *relayChannel) native(ctx context.Context, t oi.RelayTarget) (*RelayNati
 		var roster RelayPreflight
 		var cachedPreflight bool
 		if f.authCache != nil && !fresh {
-			roster, err, cachedPreflight = f.authCache.getPreflight(preflightKey)
+			roster, cachedPreflight, err = f.authCache.getPreflight(preflightKey)
 		}
 		if !cachedPreflight {
 			pCtx := ctx
@@ -263,7 +263,7 @@ func (f *relayChannel) native(ctx context.Context, t oi.RelayTarget) (*RelayNati
 		grantKey := preflightKey + "\x00" + roster.AudienceDigest
 		var cachedGrant bool
 		if f.authCache != nil && !fresh {
-			err, cachedGrant = f.authCache.getGrant(grantKey)
+			cachedGrant, err = f.authCache.getGrant(grantKey)
 		}
 		if !cachedGrant {
 			err = f.store.CheckRelayGrant(ctx, t, roster.AudienceDigest)
