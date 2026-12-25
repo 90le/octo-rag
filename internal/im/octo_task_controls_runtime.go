@@ -669,12 +669,15 @@ func (s *Service) finishOctoTaskRefFor(ctx context.Context, b *octoExecutionBind
 				Updates(map[string]any{"quiescent_at": now, "updated_at": now}).Error
 		}
 		state := octoTaskStateForProcessing(result)
-		stage, delivery := octoStageFailed, octoDeliveryNeedsReconcile
+		var stage, delivery string
 		blocked := ""
-		if state == octoTaskStateCompleted {
+		switch state {
+		case octoTaskStateCompleted:
 			stage, delivery = octoStageCompleted, octoDeliveryPending
-		} else if state == octoTaskStateStopped {
+		case octoTaskStateStopped:
 			stage, delivery = octoStageStopped, octoDeliveryNotRequested
+		default:
+			stage, delivery = octoStageFailed, octoDeliveryNeedsReconcile
 		}
 		failureReason := octoTaskExecutionStateFromContext(ctx).failure()
 		if result == ProcessingStopped && ref.StopRequestedAt == nil && ref.State != octoTaskStateStopping {
