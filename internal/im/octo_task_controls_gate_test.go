@@ -107,6 +107,8 @@ func TestOctoTaskGateBlocksToolsDeliveryAndRecoversAfterTransientDBError(t *test
 		"a stop barrier must win over the fixed terminal progress-card write")
 	require.ErrorIs(t, authorizeOctoTaskSideEffect(WithOctoTaskConfirmationAuxiliaryWrite(call.ctx)), ErrScopeDenied,
 		"a stop barrier must win over the auxiliary confirmation-card write")
+	require.NoError(t, authorizeOctoTaskSideEffect(WithOctoTaskProgressStoppedWrite(call.ctx)),
+		"only the fixed stopped-state progress card may close behind a durable stop barrier")
 
 	_, err = registry.ExecuteTool(call.ctx, tool.Name(), json.RawMessage(`{}`))
 	require.Error(t, err, "the durable stop barrier must block the old worker before its next tool")

@@ -700,8 +700,13 @@ func (p *progressCard) run(ctx context.Context) {
 			body["transient"] = true
 		}
 		checkCtx := outCtx
-		if !transient && (state == "completed" || state == "error") {
-			checkCtx = im.WithOctoTaskProgressTerminalWrite(checkCtx)
+		if !transient {
+			switch state {
+			case "completed", "error":
+				checkCtx = im.WithOctoTaskProgressTerminalWrite(checkCtx)
+			case "stopped":
+				checkCtx = im.WithOctoTaskProgressStoppedWrite(checkCtx)
+			}
 		}
 		if err := im.CheckPlatformWrite(checkCtx); err != nil {
 			return false

@@ -65,8 +65,9 @@ type octoTaskExecutionStateKey struct{}
 type octoTaskTerminalWriteKind string
 
 const (
-	octoTaskTerminalWriteProgress     octoTaskTerminalWriteKind = "progress"
-	octoTaskTerminalWriteConfirmation octoTaskTerminalWriteKind = "confirmation"
+	octoTaskTerminalWriteProgress        octoTaskTerminalWriteKind = "progress"
+	octoTaskTerminalWriteProgressStopped octoTaskTerminalWriteKind = "progress_stopped"
+	octoTaskTerminalWriteConfirmation    octoTaskTerminalWriteKind = "confirmation"
 )
 
 type octoTaskTerminalWriteKey struct{}
@@ -80,6 +81,16 @@ func WithOctoTaskProgressTerminalWrite(ctx context.Context) context.Context {
 		return nil
 	}
 	return context.WithValue(ctx, octoTaskTerminalWriteKey{}, octoTaskTerminalWriteProgress)
+}
+
+// WithOctoTaskProgressStoppedWrite marks the fixed stopped-state progress card
+// edit. It permits only the original task's stopped/stopping row to close with
+// public status data and no model or user content.
+func WithOctoTaskProgressStoppedWrite(ctx context.Context) context.Context {
+	if ctx == nil {
+		return nil
+	}
+	return context.WithValue(ctx, octoTaskTerminalWriteKey{}, octoTaskTerminalWriteProgressStopped)
 }
 
 // WithOctoTaskConfirmationAuxiliaryWrite marks the fixed auxiliary
@@ -168,13 +179,22 @@ func (s *Service) octoTaskGate(ctx context.Context, b *octoExecutionBinding) err
 		return errors.Join(ErrScopeDenied, err)
 	}
 	now := s.octoTaskNow()
+	kind := octoTaskTerminalWriteFromContext(ctx)
 	if ref.StopRequestedAt != nil || ref.State == octoTaskStateStopping ||
 		ref.State == octoTaskStateStopped || ref.State == octoTaskStateCancelled {
+		if kind == octoTaskTerminalWriteProgressStopped && ref.StopRequestedAt != nil &&
+			(ref.State == octoTaskStateStopping || ref.State == octoTaskStateStopped) &&
+			b.octoLeaseToken > 0 && ref.OwnerDigest == b.ownerDigest() &&
+			(ref.LeaseToken == b.octoLeaseToken || ref.LeaseToken == b.octoLeaseToken+1) &&
+			(ref.LeaseOwner == "" || ref.LeaseOwner == b.octoLeaseOwner) {
+			return nil
+		}
 		return errors.Join(ErrScopeDenied, errOctoTaskStopped)
 	}
-	if kind := octoTaskTerminalWriteFromContext(ctx); kind != "" {
-		if ref.State == octoTaskStateCompleted ||
-			(kind == octoTaskTerminalWriteProgress && ref.State == octoTaskStateFailed) {
+	if kind != "" {
+		if kind != octoTaskTerminalWriteProgressStopped &&
+			(ref.State == octoTaskStateCompleted ||
+				(kind == octoTaskTerminalWriteProgress && ref.State == octoTaskStateFailed)) {
 			if b.octoLeaseOwner == "" || b.octoLeaseToken == 0 ||
 				ref.LeaseToken != b.octoLeaseToken || ref.OwnerDigest != b.ownerDigest() ||
 				(ref.LeaseOwner != "" && ref.LeaseOwner != b.octoLeaseOwner) {
@@ -182,6 +202,7 @@ func (s *Service) octoTaskGate(ctx context.Context, b *octoExecutionBinding) err
 			}
 			return nil
 		}
+		return errors.Join(ErrScopeDenied, errOctoTaskLeaseLost)
 	}
 	if (ref.State != octoTaskStateRunning && ref.State != octoTaskStateWaiting) ||
 		ref.LeaseOwner != b.octoLeaseOwner || ref.LeaseToken != b.octoLeaseToken ||
