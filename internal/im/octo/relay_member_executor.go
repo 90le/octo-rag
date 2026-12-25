@@ -75,7 +75,7 @@ func (e *ProductBotExecutor) Capabilities(ctx context.Context, w collaboration.W
 	if err != nil {
 		return err
 	}
-	if err := g.f.in.Recheck(ctx); err != nil {
+	if err := g.f.recheck(ctx); err != nil {
 		return err
 	}
 	if g.f.verifyExpertAccess(ctx, g.f.selected[0]) != nil {
@@ -104,11 +104,14 @@ func (e *ProductBotExecutor) Execute(ctx context.Context, w collaboration.Work) 
 	// Every native operation rechecks the current lease, not only the
 	// admission preceding a possibly slow directory or membership lookup.
 	f.in.Reply = nil
-	f.in.Recheck = func(ctx context.Context) error {
-		if err := g.f.in.Recheck(ctx); err != nil {
-			return err
+	prevGuard := g.f.recheckGuard
+	f.recheckGuard = func(check context.Context) error {
+		if prevGuard != nil {
+			if err := prevGuard(check); err != nil {
+				return err
+			}
 		}
-		return e.rt.CheckOwner(ctx, w)
+		return e.rt.CheckOwner(check, w)
 	}
 	var ref oi.RelayMemberReceipt
 	hard := g.f.hard
@@ -332,9 +335,15 @@ func (e *ProductBotExecutor) runSingle(ctx context.Context, f *relayChannel, dea
 	}
 	ctx = withRelayWindow(ctx, window)
 	member := *f
-	member.in.Recheck = func(check context.Context) error {
-		if ctx.Err() != nil || f.in.Recheck(check) != nil {
+	prevGuard := f.recheckGuard
+	member.recheckGuard = func(check context.Context) error {
+		if ctx.Err() != nil {
 			return collaboration.ErrScope
+		}
+		if prevGuard != nil {
+			if err := prevGuard(check); err != nil {
+				return err
+			}
 		}
 		return e.rt.CheckParent(check, b.Scope, b.ParentOwner)
 	}
@@ -422,8 +431,6 @@ func shouldCancelRelayTurnState(state string, err error) bool {
 
 func (g *productGrant) waitSingle(ctx context.Context, slot productSlot, window relayWindow) error {
 	b := g.parent
-	wakeTarget, unsubTarget := collaboration.SubscribeRemoteWakeup(slot.target.Ref)
-	defer unsubTarget()
 	for {
 		group, err := b.Runtime.Store.Read(ctx, b.Scope)
 		if err != nil {
@@ -451,28 +458,24 @@ func (g *productGrant) waitSingle(ctx context.Context, slot productSlot, window 
 				return g.f.deliverSingleOutcome(ctx, window, remoteTurnID(v.Remote))
 			}
 			turnID := remoteTurnID(v.Remote)
-			var wakeTurn <-chan struct{}
-			var unsubTurn func()
 			if turnID != "" {
-				wakeTurn, unsubTurn = collaboration.SubscribeRemoteWakeup(turnID)
-			}
-			waitCtx, cancelWait := context.WithCancel(ctx)
-			doneWatch := make(chan struct{})
-			go func() {
-				defer close(doneWatch)
-				select {
-				case <-waitCtx.Done():
-				case <-wakeTarget:
-					cancelWait()
-				case <-wakeTurn:
-					cancelWait()
-				}
-			}()
-			_, err = b.Wait(waitCtx, group.NextSequence, time.Second)
-			cancelWait()
-			<-doneWatch
-			if unsubTurn != nil {
+				wakeTurn, unsubTurn := collaboration.SubscribeRemoteWakeup(turnID)
+				waitCtx, cancelWait := context.WithCancel(ctx)
+				doneWatch := make(chan struct{})
+				go func() {
+					defer close(doneWatch)
+					select {
+					case <-waitCtx.Done():
+					case <-wakeTurn:
+						cancelWait()
+					}
+				}()
+				_, err = b.Wait(waitCtx, group.NextSequence, time.Second)
+				cancelWait()
+				<-doneWatch
 				unsubTurn()
+			} else {
+				_, err = b.Wait(ctx, group.NextSequence, time.Second)
 			}
 			if err != nil && !errors.Is(err, context.Canceled) {
 				return err

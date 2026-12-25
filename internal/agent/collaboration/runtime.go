@@ -1188,6 +1188,64 @@ func (r *Runtime) TickLocal(ctx context.Context, scope Scope) {
 	r.tickScopes(ctx, []Scope{scope}, true)
 }
 
+func (r *Runtime) localTickIdle(g *Group, now time.Time) bool {
+	if g == nil || g.LocalOwner == "" || !r.IsLocal(g) {
+		return true
+	}
+	if g.Status != "active" || localParentExpired(g, now) || g.Rebinding || g.DeadlineReached(now) {
+		return false
+	}
+	for _, m := range g.Members {
+		if m == nil {
+			continue
+		}
+		v := current(m)
+		if v == nil {
+			continue
+		}
+		if active(v) && m.expired(v, now) && !v.CancelRequested {
+			return false
+		}
+		if (v.State == "running" || v.State == "waiting") && v.Remote != nil && !v.CancelRequested &&
+			(v.Remote.Deadline.IsZero() || !now.Before(v.Remote.Deadline)) {
+			return false
+		}
+		if v.DrainingOwner != "" && !now.Before(v.Lease) {
+			return false
+		}
+		if v.State == "running" && now.After(v.Lease) {
+			return false
+		}
+		for _, earlier := range m.Runs {
+			if earlier != nil && earlier != v && earlier.DrainingOwner != "" && !now.Before(earlier.Lease) {
+				return false
+			}
+		}
+		if !active(v) && v.StepID != "" && v.State != "succeeded" && g.stepHasActiveDependents(v.StepID) {
+			return false
+		}
+		if v.State == "waiting" && v.CancelRequested {
+			return false
+		}
+		if v.State == "waiting" && v.Remote != nil && !v.Paused && !now.Before(v.Lease) {
+			return false
+		}
+		if (v.State == "running" || v.State == "waiting") && v.StepID != "" {
+			step := g.PlanSteps[v.StepID]
+			if step == nil || !g.stepActive(step) || step.MemberID != m.ID || step.RunID != v.ID {
+				return false
+			}
+			if (step.Explicit || step.Review) && len(step.Dependencies) > 0 {
+				return false
+			}
+		}
+		if v.State == "queued" {
+			return false
+		}
+	}
+	return true
+}
+
 func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool) {
 	q := r.fairOrder(scopes, localOnly)
 	requeue := false
@@ -1197,6 +1255,17 @@ func (r *Runtime) tickScopes(ctx context.Context, scopes []Scope, localOnly bool
 		s := item.scope
 		if ctx.Err() != nil {
 			return
+		}
+		// Avoid joining cold payloads or marshaling when a local group has no
+		// runnable tasks, expirations, or pending state transitions.
+		if localOnly {
+			row, g, probeErr := r.Store.readParts(ctx, s, 0, true)
+			if probeErr != nil {
+				continue
+			}
+			if row.RuntimeData != "" && r.localTickIdle(g, time.Now()) {
+				continue
+			}
 		}
 		// Local groups have no Web broker or replayable parent context. For
 		// live Web parents avoid another read/CAS just to recheck their lease.
@@ -1514,14 +1583,19 @@ func (r *Runtime) execute(serverCtx context.Context, w Work) {
 					now := time.Now()
 					if g.Status != "active" || v.CancelRequested || m.expired(v, now) || localParentExpired(g, now) || g.DeadlineReached(now) {
 						stop = true
-						return nil
+						return errRuntimeNoChange
 					}
-					if r.renewalDue(v.Lease, now) {
-						v.Lease = now.Add(r.Lease)
+					if !r.renewalDue(v.Lease, now) {
+						lease = v.Lease
+						return errRuntimeNoChange
 					}
+					v.Lease = now.Add(r.Lease)
 					lease = v.Lease
 					return nil
 				})
+				if errors.Is(err, errRuntimeNoChange) {
+					err = nil
+				}
 				// A transient store error is retried while the lease still fences
 				// this owner; fencing errors and cancellation stop the run.
 				if err != nil && !isFenceError(err) && time.Now().Before(lease) && ctx.Err() == nil {

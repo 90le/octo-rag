@@ -288,20 +288,19 @@ func (r *Runtime) storeReply(ctx context.Context, s Scope, parent string, plan i
 	})
 }
 
-// Lookup has its own short read lease; a waiting child never occupies an
-// execution slot. A failed read can be repeated, a send never can.
+// Lookup has its own read lease; a waiting child never occupies an execution
+// slot. A failed read can be repeated, a send never can. Wakeup notifications
+// stay continuously subscribed across backoff intervals so pushes never hit a
+// blind unsubscribed sleep window.
 func (r *Runtime) lookup(ctx context.Context, w Work) {
 	if w.Run.Remote == nil {
 		return
 	}
 	h := *w.Run.Remote
-	if h.Deadline.IsZero() {
+	if h.Deadline.IsZero() || w.Run.Lease.IsZero() {
 		return
 	}
-	limit := minDeadline(h.Deadline, w.Run.Lease)
-	if limit.IsZero() {
-		return
-	}
+	limit := h.Deadline
 	ctx, cancel := context.WithDeadline(ctx, limit)
 	defer cancel()
 	g, err := r.Store.Read(ctx, w.Scope)
@@ -312,7 +311,7 @@ func (r *Runtime) lookup(ctx context.Context, w Work) {
 	if err != nil || v.State != "waiting" || v.Owner != w.Run.Owner || ctx.Err() != nil {
 		return
 	}
-	if v.Paused {
+	clearLookupLease := func() {
 		_ = r.Store.Change(ctx, w.Scope, func(now *Group) error {
 			_, run, check := r.remoteRun(now, h)
 			if check != nil || now.ParentOwner != g.ParentOwner || run.Owner != w.Run.Owner {
@@ -321,21 +320,71 @@ func (r *Runtime) lookup(ctx context.Context, w Work) {
 			run.Owner, run.Lease = "", time.Time{}
 			return nil
 		})
+	}
+	if v.Paused {
+		clearLookupLease()
 		return
 	}
 	ex := r.executor(m.Target.Kind)
-	wakeCh, stopWake := subscribeRemoteKeys(h.RequestID, h.TurnID, w.Member.Target.Ref)
+	currentParent, currentPlan := g.ParentOwner, g.PlanRevision
+	lease := w.Run.Lease
+	early := v.PendingRemote
+	w.Run.Remote = &h
+	// Only subscribe to keys actively published by the inbound WS adapter
+	// (h.TurnID is published by octo inbox for waiting turns).
+	wakeCh, stopWake := SubscribeRemoteWakeup(h.TurnID)
 	defer stopWake()
+	groupWake, stopGroupWake := r.Store.wakeups.listen(w.Scope, w.Run.Owner)
+	defer stopGroupWake()
+
+	renewLease := func() bool {
+		if r.Lease <= 0 || !r.renewalDue(lease, time.Now()) {
+			return true
+		}
+		paused := false
+		renewErr := r.Store.changeRuntime(ctx, w.Scope, func(now *Group) error {
+			_, run, e := r.remoteRun(now, h)
+			if e != nil {
+				return e
+			}
+			if now.ParentOwner != currentParent || now.PlanRevision != currentPlan ||
+				run.Owner != w.Run.Owner || run.State != "waiting" || !time.Now().Before(run.Lease) {
+				return ErrConflict
+			}
+			if run.Paused {
+				paused = true
+				return errRuntimeNoChange
+			}
+			at := time.Now()
+			if !r.renewalDue(run.Lease, at) {
+				lease = run.Lease
+				return errRuntimeNoChange
+			}
+			run.Lease = at.Add(r.Lease)
+			lease = run.Lease
+			return nil
+		})
+		if errors.Is(renewErr, errRuntimeNoChange) {
+			renewErr = nil
+		}
+		if paused {
+			clearLookupLease()
+			return false
+		}
+		return renewErr == nil
+	}
+
 	var (
 		result  Result
 		backoff time.Duration
 	)
+pollLoop:
 	for {
-		result, err = lookupResult(ctx, ex, w, v.PendingRemote)
+		result, err = lookupResult(ctx, ex, w, early)
 		if ctx.Err() != nil {
 			r.clearRemoteBackoff(h)
 			if !h.Deadline.IsZero() && !time.Now().Before(h.Deadline) {
-				r.expireRemoteLookup(w, h, g.ParentOwner, g.PlanRevision)
+				r.expireRemoteLookup(w, h, currentParent, currentPlan)
 			}
 			return
 		}
@@ -344,14 +393,41 @@ func (r *Runtime) lookup(ctx context.Context, w Work) {
 			if result.Remote != nil {
 				h = *result.Remote
 			}
-			_ = r.storeReply(ctx, w.Scope, g.ParentOwner, g.PlanRevision, h, result, w.Run.Owner)
+			_ = r.storeReply(ctx, w.Scope, currentParent, currentPlan, h, result, w.Run.Owner)
 			return
 		}
 		// Terminal lookup outcomes finish immediately without backing off.
 		if errors.Is(err, ErrScope) || result.Uncertain || errors.Is(err, ErrRemoteUnknown) ||
-			(err == nil && (result.Remote == nil || !result.Remote.matches(v.Remote) || result.Suspended || result.Error != "")) {
+			(err == nil && (result.Remote == nil || !result.Remote.matches(w.Run.Remote) || result.Suspended || result.Error != "")) {
 			r.clearRemoteBackoff(h)
 			break
+		}
+		// Persist a cursor advance only when the handle actually changed.
+		if err == nil && result.Remote != nil && w.Run.Remote != nil && *result.Remote != *w.Run.Remote && early == nil {
+			nextHandle := *result.Remote
+			persistErr := r.Store.Change(ctx, w.Scope, func(now *Group) error {
+				_, run, e := r.remoteRun(now, nextHandle)
+				if e != nil {
+					return e
+				}
+				if now.ParentOwner != currentParent || now.PlanRevision != currentPlan ||
+					run.Owner != w.Run.Owner || run.State != "waiting" || !time.Now().Before(run.Lease) {
+					return ErrConflict
+				}
+				if run.PendingRemote == nil {
+					run.Remote = &nextHandle
+				}
+				return nil
+			})
+			if persistErr != nil {
+				r.clearRemoteBackoff(h)
+				if !h.Deadline.IsZero() && !time.Now().Before(h.Deadline) {
+					r.expireRemoteLookup(w, h, currentParent, currentPlan)
+				}
+				return
+			}
+			h = nextHandle
+			w.Run.Remote = &h
 		}
 		backoff = r.nextRemoteBackoff(h)
 		remaining := time.Until(limit)
@@ -359,29 +435,89 @@ func (r *Runtime) lookup(ctx context.Context, w Work) {
 			break
 		}
 		waitFor := min(backoff, remaining)
-		timer := time.NewTimer(waitFor)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			r.clearRemoteBackoff(h)
-			if !h.Deadline.IsZero() && !time.Now().Before(h.Deadline) {
-				r.expireRemoteLookup(w, h, g.ParentOwner, g.PlanRevision)
+		if r.Lease > 0 {
+			if r.renewalDue(lease, time.Now()) && !renewLease() {
+				r.clearRemoteBackoff(h)
+				if !h.Deadline.IsZero() && !time.Now().Before(h.Deadline) {
+					r.expireRemoteLookup(w, h, currentParent, currentPlan)
+				}
+				return
 			}
-			return
-		case <-wakeCh:
-			timer.Stop()
-			// An external wakeup hint arrived; re-check lookupResult immediately.
-			continue
-		case <-timer.C:
+			if untilRenew := time.Until(lease.Add(-r.Lease * 2 / 3)); untilRenew > 0 && untilRenew < waitFor {
+				waitFor = untilRenew
+			}
 		}
-		break
+		waitEnd := time.Now().Add(waitFor)
+		for {
+			left := time.Until(waitEnd)
+			if left <= 0 {
+				if !renewLease() {
+					r.clearRemoteBackoff(h)
+					if !h.Deadline.IsZero() && !time.Now().Before(h.Deadline) {
+						r.expireRemoteLookup(w, h, currentParent, currentPlan)
+					}
+					return
+				}
+				continue pollLoop
+			}
+			timer := time.NewTimer(left)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				r.clearRemoteBackoff(h)
+				if !h.Deadline.IsZero() && !time.Now().Before(h.Deadline) {
+					r.expireRemoteLookup(w, h, currentParent, currentPlan)
+				}
+				return
+			case <-wakeCh:
+				timer.Stop()
+				// An external wakeup hint arrived; re-check lookupResult immediately.
+				r.clearRemoteBackoff(h)
+				continue pollLoop
+			case <-groupWake:
+				timer.Stop()
+				_, cur, readErr := r.Store.readParts(ctx, w.Scope, 0, true)
+				if readErr != nil {
+					r.clearRemoteBackoff(h)
+					return
+				}
+				_, run, checkErr := r.remoteRun(cur, h)
+				if checkErr != nil || cur.ParentOwner != currentParent || cur.PlanRevision != currentPlan ||
+					run.State != "waiting" || run.Owner != w.Run.Owner {
+					r.clearRemoteBackoff(h)
+					if !h.Deadline.IsZero() && !time.Now().Before(h.Deadline) {
+						r.expireRemoteLookup(w, h, currentParent, currentPlan)
+					}
+					return
+				}
+				if run.Paused {
+					r.clearRemoteBackoff(h)
+					clearLookupLease()
+					return
+				}
+				lease = run.Lease
+				if run.PendingRemote != nil {
+					early = run.PendingRemote
+					continue pollLoop
+				}
+			case <-timer.C:
+				if !renewLease() {
+					r.clearRemoteBackoff(h)
+					if !h.Deadline.IsZero() && !time.Now().Before(h.Deadline) {
+						r.expireRemoteLookup(w, h, currentParent, currentPlan)
+					}
+					return
+				}
+				continue pollLoop
+			}
+		}
 	}
 	_ = r.Store.Change(ctx, w.Scope, func(now *Group) error {
 		m, v, e := r.remoteRun(now, h)
 		if e != nil {
 			return e
 		}
-		if now.ParentOwner != g.ParentOwner || now.PlanRevision != g.PlanRevision || v.Owner != w.Run.Owner ||
+		if now.ParentOwner != currentParent || now.PlanRevision != currentPlan || v.Owner != w.Run.Owner ||
 			v.State != "waiting" || !time.Now().Before(v.Lease) {
 			return ErrConflict
 		}
@@ -438,16 +574,13 @@ func (r *Runtime) expireRemoteLookup(w Work, h ExecutionHandle, parent string, p
 	})
 }
 
-func minDeadline(a, b time.Time) time.Time {
-	return earlierDeadline(a, b)
-}
-
 func lookupResult(ctx context.Context, ex MemberExecutor, w Work, early *remoteEnvelope) (reply Result, err error) {
 	defer func() {
 		if recover() != nil {
 			reply, err = Result{}, ErrRemoteUnknown
 		}
 	}()
+	// Pre-lookup capability check blocks invoking Lookup after revocation.
 	if ex == nil || ex.Capabilities(ctx, w) != nil {
 		return Result{}, ErrScope
 	}
@@ -457,7 +590,10 @@ func lookupResult(ctx context.Context, ex MemberExecutor, w Work, early *remoteE
 		return reply, nil
 	}
 	reply, err = ex.Lookup(ctx, w)
-	if err == nil && ex.Capabilities(ctx, w) != nil {
+	// Post-lookup capability verification guards any answer or handle update
+	// before trusting it, while skipping the duplicate call on unchanged empty polls.
+	handleChanged := reply.Remote != nil && (w.Run.Remote == nil || *reply.Remote != *w.Run.Remote)
+	if err == nil && (strings.TrimSpace(reply.Answer) != "" || handleChanged) && ex.Capabilities(ctx, w) != nil {
 		return Result{}, ErrScope
 	}
 	return reply, err

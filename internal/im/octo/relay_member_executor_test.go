@@ -803,3 +803,70 @@ func TestRelayMemberExecutorPreservesReadyTurnOnSynthesisFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestProductBotExecutorSharesAuthCacheWithLiveGuard(t *testing.T) {
+	flow := newRelayFlow(t)
+	path := flow.activate(t, "Example", "expert_bot")
+	in := flow.question(t, "42", "alice", "Example 如何配置")
+	ctx := types.WithChannelCollaboration(t.Context(), &types.ChannelCollaboration{
+		TenantID: in.TenantID, Platform: string(Platform), ChannelID: in.ChannelID,
+		SenderID: in.Message.UserID, ChatID: in.Message.ChatID, ThreadID: in.Message.ThreadID,
+		SessionID: in.SessionID, ScopeID: in.ScopeID, AccountID: in.AccountID, Reauthorize: in.Recheck,
+	})
+	var rechecks, guardCalls atomic.Int32
+	var guardErr atomic.Value
+	rawRecheck := in.Recheck
+	in.Recheck = func(c context.Context) error {
+		rechecks.Add(1)
+		return rawRecheck(c)
+	}
+	s := oi.NewStore(flow.a.db)
+	target, err := s.Relay(nil).Target(ctx, in.TenantID, path[len("/targets/"):])
+	require.NoError(t, err)
+	_, strategy, err := s.ExpertRestrictions(ctx, in.TenantID, in.AgentID, in.ScopeID)
+	require.NoError(t, err)
+	cache := newTurnAuthCache()
+	o := oi.RelayOrigin{ChannelID: in.ChannelID, ScopeID: in.ScopeID, SessionID: in.SessionID, UserID: in.Message.UserID, Generation: 1}
+	base := &relayChannel{
+		relaySource: &relaySource{source: flow.a, channel: in.Channel, msg: in.Message, scope: in.Scope, origin: o, original: in.Message.MessageID, authCache: cache},
+		in:          in, claims: relayClaims{flow.a.db}, store: s, strategy: strategy,
+		candidates: map[string]oi.RelayTarget{target.ID: target}, selected: []oi.RelayTarget{target},
+	}
+	member := *base
+	member.recheckGuard = func(context.Context) error {
+		guardCalls.Add(1)
+		if v := guardErr.Load(); v != nil {
+			return v.(error)
+		}
+		return nil
+	}
+	rt := collaboration.New(collaboration.NewStore(flow.a.db), nil)
+	ex := NewOctoProductBotExecutor(rt)
+	slot := productSlot{
+		scope:  collaboration.Scope{TenantID: in.TenantID, UserID: "imc:test", SessionID: in.SessionID, ID: "g-cache"},
+		target: collaboration.MemberRef{Kind: collaboration.MemberOctoProduct, Ref: target.ID, Version: target.Revision},
+	}
+	w := collaboration.Work{
+		Scope:  slot.scope,
+		Member: collaboration.Member{ID: "m1", Target: slot.target, ConfigJSON: "digest"},
+		Run: collaboration.Run{
+			ID: "r1", Attempt: 1, Query: "digest",
+			Remote: &collaboration.ExecutionHandle{RequestID: "req1", MemberID: "m1", RunID: "r1", Attempt: 1, Deadline: time.Now().Add(time.Minute)},
+		},
+	}
+	ex.grants.Store(slot, &productGrant{f: &member, digest: "digest", deadline: time.Now().Add(time.Minute)})
+	// Repeated Capabilities checks must reuse authCache (1 raw Recheck) while
+	// running recheckGuard live on every invocation without singleflight deadlock.
+	require.NoError(t, ex.Capabilities(ctx, w))
+	require.NoError(t, ex.Capabilities(ctx, w))
+	require.EqualValues(t, 1, rechecks.Load())
+	require.EqualValues(t, 2, guardCalls.Load())
+	// Live guard failure must immediately deny even with warm authCache.
+	guardErr.Store(collaboration.ErrScope)
+	require.ErrorIs(t, ex.Capabilities(ctx, w), collaboration.ErrScope)
+	require.EqualValues(t, 3, guardCalls.Load())
+	// Detached context with cached entry must still evaluate live guard.
+	detached := context.WithoutCancel(ctx)
+	require.ErrorIs(t, ex.Capabilities(detached, w), collaboration.ErrScope)
+	require.EqualValues(t, 4, guardCalls.Load())
+}

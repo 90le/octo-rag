@@ -186,3 +186,120 @@ func TestPruneCannotStallSchedulerOrOverlap(t *testing.T) {
 		t.Fatal("Stop returned before maintenance exited")
 	}
 }
+
+func TestTickLocalIdlePerformsZeroWritesAndZeroColdJoins(t *testing.T) {
+	p := &testProduct{}
+	r, b := productParent(t, p)
+	r.Lease = time.Minute
+	r.RemoteRequestTimeout = time.Minute
+	// First tick claims & executes remote send -> transitions to waiting with empty lease.
+	g := tickProduct(t, r, b)
+	require.Equal(t, "waiting", current(g.Members[0]).State)
+	// Simulate an active lookup lease so the group is completely idle.
+	require.NoError(t, r.Store.Change(t.Context(), b.Scope, func(g *Group) error {
+		v := current(g.Members[0])
+		v.Owner, v.Lease = "live-lookup", time.Now().Add(time.Minute)
+		return nil
+	}))
+	// Guard against both cold reads and DB writes across 10 consecutive idle ticks.
+	var coldJoins, writes atomic.Int32
+	require.NoError(t, r.Store.db.Callback().Query().After("gorm:query").Register("test:idle-cold", func(db *gorm.DB) {
+		if strings.Contains(db.Statement.SQL.String(), "agent_collaboration_payloads") {
+			coldJoins.Add(1)
+		}
+	}))
+	require.NoError(t, r.Store.db.Callback().Update().After("gorm:update").Register("test:idle-writes", func(*gorm.DB) {
+		writes.Add(1)
+	}))
+	for range 10 {
+		r.TickLocal(t.Context(), b.Scope)
+	}
+	r.workers.Wait()
+	require.Zero(t, coldJoins.Load(), "idle TickLocal must not join agent_collaboration_payloads")
+	require.Zero(t, writes.Load(), "idle TickLocal must not write to the database")
+}
+
+func TestHotOnlySizeGuardIncludesRuntimeData(t *testing.T) {
+	s, scope := testStore(t)
+	ctx := t.Context()
+	r := New(s, nil)
+	_, err := r.Spawn(ctx, scope, "k-runtime-cap", "worker", "a", "{}", "q")
+	require.NoError(t, err)
+	require.NoError(t, s.Change(ctx, scope, func(g *Group) error {
+		g.FixedTeam = &FixedTeamState{ModelLimit: 100}
+		return nil
+	}))
+	row, _, err := s.readParts(ctx, scope, 0, true)
+	require.NoError(t, err)
+	require.NotEmpty(t, row.RuntimeData)
+
+	saved := maxAggregateBytes
+	t.Cleanup(func() { maxAggregateBytes = saved })
+
+	// Set cap so len(next.Data)+row.payloadBytes fits, while adding len(next.RuntimeData)
+	// exceeds the cap and MUST force fallback to hotOnly=false (full check & history limit).
+	bigAttempts := make([]ModelAttempt, 40)
+	for i := range bigAttempts {
+		bigAttempts[i] = ModelAttempt{Purpose: strings.Repeat("m", 64), Finished: true}
+	}
+	var projectedData, projectedRuntime int
+	err = s.changeRuntime(ctx, scope, func(g *Group) error {
+		g.FixedTeam.Attempts = bigAttempts
+		next, e := splitGroup(g, 0, true, row)
+		require.NoError(t, e)
+		projectedData = len(next.Data)
+		projectedRuntime = len(next.RuntimeData)
+		return errRuntimeNoChange
+	})
+	require.ErrorIs(t, err, errRuntimeNoChange)
+	require.Greater(t, projectedRuntime, 2000)
+	maxAggregateBytes = projectedData + row.payloadBytes + projectedRuntime/2
+	require.LessOrEqual(t, projectedData+row.payloadBytes, maxAggregateBytes)
+	require.Greater(t, projectedData+projectedRuntime+row.payloadBytes, maxAggregateBytes)
+
+	var coldReads atomic.Int32
+	require.NoError(t, s.db.Callback().Query().After("gorm:query").Register("test:cap-cold", func(db *gorm.DB) {
+		if strings.Contains(db.Statement.SQL.String(), "agent_collaboration_payloads") {
+			coldReads.Add(1)
+		}
+	}))
+	err = s.changeRuntime(ctx, scope, func(g *Group) error {
+		g.FixedTeam.Attempts = bigAttempts
+		return nil
+	})
+	require.Positive(t, coldReads.Load(), "hotOnly size guard must fall back to full read when RuntimeData pushes total over cap")
+	require.ErrorIs(t, err, ErrHistoryLimit)
+	require.Equal(t, "cancelled", read(t, s, scope).Status)
+}
+
+func TestChildHeartbeatSkipsWriteWhenRenewalNotDue(t *testing.T) {
+	s, scope := testStore(t)
+	ctx := t.Context()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	r := New(s, func(context.Context, Work) (Result, error) {
+		close(started)
+		<-release
+		return Result{Answer: "done"}, nil
+	})
+	r.Poll = 50 * time.Millisecond
+	r.Lease = 30 * time.Second
+	_, err := r.Spawn(ctx, scope, "k-hb", "worker", "a", "{}", "work")
+	require.NoError(t, err)
+	r.Tick(ctx)
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("child worker did not start")
+	}
+	var writes atomic.Int32
+	require.NoError(t, s.db.Callback().Update().After("gorm:update").Register("test:hb-writes", func(*gorm.DB) {
+		writes.Add(1)
+	}))
+	// Wait slightly past one 1s heartbeat interval while lease (30s) is far from renewalDue (10s).
+	time.Sleep(1200 * time.Millisecond)
+	require.Zero(t, writes.Load(), "child heartbeat must not rewrite DB when renewalDue is false")
+	close(release)
+	r.workers.Wait()
+	require.Equal(t, "succeeded", current(read(t, s, scope).Members[0]).State)
+}

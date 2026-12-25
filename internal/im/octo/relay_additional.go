@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/im"
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
 	"gorm.io/gorm"
@@ -283,7 +284,10 @@ func (f *relayChannel) collectAdditional(ctx context.Context, plan relayClaim) e
 		// A member result is not an employee delivery receipt.
 		_ = store.Advance(cleanup, plan.TenantID, f.origin, ref.TurnID, "cancelled", "", 0)
 	}()
-	for delay := time.Second; ; delay = min(4*time.Second, delay*2) {
+	wakeTurn, unsubTurn := collaboration.SubscribeRemoteWakeup(ref.TurnID)
+	defer unsubTurn()
+	delay := 250 * time.Millisecond
+	for {
 		result, e := store.PollReplies(ctx, plan.TenantID, f.origin, ref.TurnID, f)
 		if e != nil {
 			return e
@@ -297,10 +301,16 @@ func (f *relayChannel) collectAdditional(ctx context.Context, plan relayClaim) e
 		default:
 			return oi.ErrRelayDenied
 		}
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return ctx.Err()
-		case <-time.After(delay):
+		case <-wakeTurn:
+			timer.Stop()
+			delay = 250 * time.Millisecond
+		case <-timer.C:
+			delay = min(4*time.Second, delay*2)
 		}
 	}
 }
@@ -376,6 +386,9 @@ func (f *relayChannel) askPriorMember(ctx context.Context, plan relayClaim, inde
 	if err != nil || len(tail) != 0 {
 		return empty, oi.ErrRelayDenied
 	}
+	// Subscribe before asking so an immediate WS push wakes the first wait.
+	wakeThread, unsubThread := collaboration.SubscribeRemoteWakeup(child)
+	defer unsubThread()
 	key := f.memberDigest(plan, append(slices.Clone(f.in.PriorTargets), task))
 	n.previousEnd = cursor
 	id, err := n.AskRelayProduct(ctx, t, child, relayKey("lead_follow", key), task.Question)
@@ -401,7 +414,8 @@ func (f *relayChannel) askPriorMember(ctx context.Context, plan relayClaim, inde
 	if after, e := n.startSeq(ctx, t, child, id); e != nil || after != cursor+1 {
 		return empty, oi.ErrRelayDenied
 	}
-	for delay := time.Second; ; delay = min(4*time.Second, delay*2) {
+	delay := 250 * time.Millisecond
+	for {
 		page, e := n.SyncReplies(ctx, t, child, id, 0)
 		if e != nil {
 			return empty, e
@@ -432,10 +446,16 @@ func (f *relayChannel) askPriorMember(ctx context.Context, plan relayClaim, inde
 			}
 			return body, nil
 		}
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return empty, ctx.Err()
-		case <-time.After(delay):
+		case <-wakeThread:
+			timer.Stop()
+			delay = 250 * time.Millisecond
+		case <-timer.C:
+			delay = min(4*time.Second, delay*2)
 		}
 	}
 }
