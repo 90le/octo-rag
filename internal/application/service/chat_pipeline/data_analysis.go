@@ -220,6 +220,9 @@ func runDataAnalysis(
 	const maxAttempts = 2
 	var lastErr error
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		if err := tools.CheckModelCallGuard(modelCtx); err != nil {
+			return nil, err
+		}
 		response, err := chatModel.Chat(modelCtx, messages, opts)
 		if err != nil {
 			return nil, fmt.Errorf("plan generation failed: %w", err)

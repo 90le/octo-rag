@@ -244,6 +244,7 @@ func (q *qaQueue) runWorker(id int) {
 		if req.ctx.Err() != nil {
 			q.totalTimeout.Add(1)
 			req.releaseUser()
+			discardQueuedOctoRequest(req, "cancelled")
 			continue
 		}
 
@@ -251,6 +252,7 @@ func (q *qaQueue) runWorker(id int) {
 		if waitDuration > queueTimeout {
 			q.totalTimeout.Add(1)
 			req.releaseUser()
+			discardQueuedOctoRequest(req, "timeout")
 			logger.Warnf(req.ctx, "[IM] Queue timeout: user=%s waited=%s, discarding", req.msg.UserID, waitDuration)
 			_ = req.adapter.SendReply(req.ctx, req.msg, &ReplyMessage{
 				Content: "您的消息等待超时，请重新发送。",
@@ -269,6 +271,7 @@ func (q *qaQueue) runWorker(id int) {
 			// Context cancelled while waiting for a global slot — treat as timeout.
 			q.totalTimeout.Add(1)
 			req.releaseUser()
+			discardQueuedOctoRequest(req, "cancelled")
 			logger.Warnf(req.ctx, "[IM] Global gate wait cancelled: worker=%d user=%s", id, req.msg.UserID)
 			req.cancel()
 			continue

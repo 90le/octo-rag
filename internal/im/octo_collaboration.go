@@ -163,11 +163,21 @@ type octoTeamTurn struct {
 	binding                    *octoExecutionBinding
 	controlCtx                 context.Context
 	deliveryGap                string
+	syncControlReplay          bool
+}
+
+func (t *octoTeamTurn) setSyncControlReplay() {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.syncControlReplay = true
+	t.mu.Unlock()
 }
 
 func (t *octoTeamTurn) bind(control types.ChannelCollaborationControl) {
 	t.mu.Lock()
-	b, controlCtx := t.binding, t.controlCtx
+	b, controlCtx, syncReplay := t.binding, t.controlCtx, t.syncControlReplay
 	if !t.stopping && !t.sending {
 		t.control = control
 		t.readUsage = control.ReadUsage
@@ -175,6 +185,15 @@ func (t *octoTeamTurn) bind(control types.ChannelCollaborationControl) {
 	}
 	t.mu.Unlock()
 	if b != nil && b.service != nil && controlCtx != nil {
+		if syncReplay {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(controlCtx), 10*time.Second)
+			err := b.service.applyPendingOctoTaskControls(ctx, b, t)
+			cancel()
+			if err != nil && !errors.Is(err, errOctoTaskControlNotReady) && !errors.Is(err, errOctoTaskLeaseHeld) {
+				logger.Warnf(controlCtx, "[IM] Pending Octo task control recovery was not applied: %v", err)
+			}
+			return
+		}
 		go func() {
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(controlCtx), 10*time.Second)
 			defer cancel()
@@ -212,7 +231,9 @@ func (t *octoTeamTurn) report(ctx context.Context, next types.ChannelCollaborati
 	binding := t.binding
 	t.mu.Unlock()
 	if (groupChanged || planRevisionChanged) && binding != nil && binding.service != nil {
-		_ = binding.service.updateOctoTaskGroup(ctx, binding, t.id, next.GroupID, next.PlanRevision)
+		if err := binding.service.updateOctoTaskGroup(ctx, binding, t.id, next.GroupID, next.PlanRevision); err != nil {
+			logger.Warnf(ctx, "[IM] Octo task plan revision was not persisted: %v", err)
+		}
 	}
 	// The adapter coalesces edits and checks native membership again before
 	// sending an update. Never make an HTTP authorization call per tool event.

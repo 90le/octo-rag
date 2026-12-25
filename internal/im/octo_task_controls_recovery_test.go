@@ -630,7 +630,7 @@ func TestOctoRawNaturalLanguageIsNotKeywordControl(t *testing.T) {
 }
 
 func TestOctoStopRecoverySettlesWithoutLiveLeaseAndWaitsForLiveLease(t *testing.T) {
-	t.Run("no live lease settles synchronously", func(t *testing.T) {
+	t.Run("no live lease without worker ack waits for isolation", func(t *testing.T) {
 		f := newBridgeFixture(t)
 		msg := f.input(t, "owner", "group", "中断任务")
 		f.send(t, msg)
@@ -641,19 +641,25 @@ func TestOctoStopRecoverySettlesWithoutLiveLeaseAndWaitsForLiveLease(t *testing.
 			Updates(map[string]any{
 				"state": octoTaskStateInterrupted, "stage": octoStageInterrupted,
 				"lease_owner": "", "lease_token": 4, "lease_expires_at": nil,
-				"delivery_state": octoDeliveryNeedsReconcile,
+				"execution_started_at": time.Now().UTC().Add(-time.Minute),
+				"delivery_state":       octoDeliveryNeedsReconcile,
 			}).Error)
 		stop := f.input(t, "owner", "group", "/stop "+ref.TaskID)
 		f.send(t, stop)
-		require.Contains(t, f.reply(t, stop), "任务已停止")
+		reply := f.reply(t, stop)
+		require.Contains(t, reply, "等待执行端确认")
+		require.NotContains(t, reply, "任务已停止")
 		got := octoTaskRefByID(t, f, ref.TaskID)
-		require.Equal(t, octoTaskStateStopped, got.State)
+		require.Equal(t, octoTaskStateStopping, got.State)
 		require.Empty(t, got.LeaseOwner)
-		require.NotNil(t, got.QuiescentAt)
-		require.NotNil(t, got.IsolationReleasedAt)
+		require.Nil(t, got.QuiescentAt, "expired lease is not a worker acknowledgement")
+		require.Nil(t, got.IsolationReleasedAt, "isolation cannot be declared without confirmation")
 		control := octoTaskControlByMessage(t, f, stop.MessageID)
-		require.Equal(t, octoControlReleased, control.State)
-		require.Equal(t, octoOutcomeStopped, control.Outcome)
+		require.Equal(t, octoControlAccepted, control.State)
+		require.NotNil(t, control.StopAt)
+		status := f.input(t, "owner", "group", "/status "+ref.TaskID)
+		f.send(t, status)
+		require.Contains(t, f.reply(t, status), "隔离状态待核")
 	})
 
 	t.Run("live lease reports stopping", func(t *testing.T) {
@@ -915,26 +921,51 @@ func TestOctoProductionStartupRecoveryAndCallbackReplay(t *testing.T) {
 		}).Error)
 	restarted := newOctoService()
 	require.Eventually(t, func() bool {
-		return octoTaskRefByID(t, f, stopRef.TaskID).State == octoTaskStateStopped
+		ref := octoTaskRefByID(t, f, stopRef.TaskID)
+		return ref.State == octoTaskStateStopping && ref.BlockedReason == "isolation_unconfirmed"
 	}, 5*time.Second, 10*time.Millisecond)
 	require.Eventually(t, func() bool {
 		return octoTaskRefByID(t, f, supplementRef.TaskID).State == octoTaskStateInterrupted
 	}, 5*time.Second, 10*time.Millisecond)
 	stopped := octoTaskRefByID(t, f, stopRef.TaskID)
 	require.Empty(t, stopped.LeaseOwner)
-	require.NotNil(t, stopped.QuiescentAt)
-	require.NotNil(t, stopped.IsolationReleasedAt)
+	require.Nil(t, stopped.QuiescentAt, "no worker ack yet")
+	require.Nil(t, stopped.IsolationReleasedAt, "no isolation confirmation yet")
 	stopControl := octoTaskControlByMessage(t, f, stopMsg2.MessageID)
-	require.Equal(t, octoControlReleased, stopControl.State)
-	require.Equal(t, octoOutcomeStopped, stopControl.Outcome)
+	require.Equal(t, octoControlAccepted, stopControl.State)
+	require.NotNil(t, stopControl.StopAt)
 	pending := octoTaskControlByMessage(t, f, "octo:bot:production-supplement")
 	require.Equal(t, octoControlAccepted, pending.State)
 	require.Nil(t, pending.AppliedAt)
 
-	// Late returns from the dead owner are fenced and cannot publish over the
-	// recovered state.
-	lateA := octoTaskRefByID(t, f, stopRef.TaskID)
-	require.Greater(t, lateA.LeaseToken, oldStopToken)
+	// The blocked stop worker may finally acknowledge quiescence. Only after
+	// that ack and the non-sandbox isolation check may the task become stopped.
+	close(lateStopCall.release)
+	select {
+	case <-stopDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stale stop worker did not return")
+	}
+	require.Eventually(t, func() bool {
+		return octoTaskRefByID(t, f, stopRef.TaskID).State == octoTaskStateStopped
+	}, 5*time.Second, 10*time.Millisecond)
+	stopped = octoTaskRefByID(t, f, stopRef.TaskID)
+	require.NotNil(t, stopped.QuiescentAt)
+	require.NotNil(t, stopped.IsolationReleasedAt)
+	require.Greater(t, stopped.LeaseToken, oldStopToken)
+	stopControl = octoTaskControlByMessage(t, f, stopMsg2.MessageID)
+	require.Equal(t, octoControlReleased, stopControl.State)
+	require.Equal(t, octoOutcomeStopped, stopControl.Outcome)
+
+	// The other stale worker holds a rotated token and cannot publish over the
+	// interrupted recovery result.
+	close(lateSupplementCall.release)
+	select {
+	case <-supplementDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stale supplement worker did not return")
+	}
+	require.Equal(t, octoTaskStateInterrupted, octoTaskRefByID(t, f, supplementRef.TaskID).State)
 
 	// A recovered execution binds the production callback surface. The turn's
 	// bind path launches applyPendingOctoTaskControls for the pending supplement.
@@ -973,21 +1004,5 @@ func TestOctoProductionStartupRecoveryAndCallbackReplay(t *testing.T) {
 	restarted.finishOctoTaskRef(ctx, &recoveredBinding, ProcessingCompleted)
 	restarted.markOctoTaskIsolationReleased(ctx, &recoveredBinding)
 	require.Equal(t, octoTaskStateCompleted, octoTaskRefByID(t, f, supplementRef.TaskID).State)
-
-	// Let the old owner's worker finally return. Its stale lease token must
-	// not overwrite either the stopped or completed recovery result.
-	close(lateStopCall.release)
-	close(lateSupplementCall.release)
-	select {
-	case <-stopDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("stale stop worker did not return")
-	}
-	select {
-	case <-supplementDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("stale supplement worker did not return")
-	}
-	require.Equal(t, octoTaskStateStopped, octoTaskRefByID(t, f, stopRef.TaskID).State)
-	require.Equal(t, octoTaskStateCompleted, octoTaskRefByID(t, f, supplementRef.TaskID).State)
+	require.NotNil(t, octoTaskRefByID(t, f, supplementRef.TaskID).IsolationReleasedAt)
 }

@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS octo_task_refs (
     lease_owner VARCHAR(128) NOT NULL DEFAULT '',
     lease_token BIGINT NOT NULL DEFAULT 0,
     lease_expires_at TIMESTAMPTZ,
+    execution_started_at TIMESTAMPTZ,
     heartbeat_at TIMESTAMPTZ,
     stage VARCHAR(32) NOT NULL DEFAULT '',
     blocked_reason VARCHAR(64) NOT NULL DEFAULT '',

@@ -3,6 +3,7 @@ package chatpipeline
 import (
 	"context"
 
+	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
@@ -59,6 +60,9 @@ func (p *PluginChatCompletion) OnEvent(
 	pipelineInfo(ctx, "Completion", "model_call", map[string]interface{}{
 		"chat_model": chatManage.ChatModelID,
 	})
+	if err := agenttools.CheckModelCallGuard(ctx); err != nil {
+		return ErrModelCall.WithError(err)
+	}
 	chatResponse, err := chatModel.Chat(ctx, chatMessages, opt)
 	if err != nil {
 		pipelineError(ctx, "Completion", "model_call", map[string]interface{}{

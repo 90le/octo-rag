@@ -151,7 +151,7 @@ func (s *Service) handleOctoTeamCommand(ctx context.Context, c octoTeamCommand, 
 		}
 		reply := s.nativeRunCommand(ctx, c, b, scope, policy, mapping)
 		if !decision.StorageMissing && !decision.Replayed && decision.Accepted {
-			s.completeOctoTaskControl(ctx, b, b.msg.MessageID, octoActionList,
+			_ = s.completeOctoTaskControl(ctx, b, b.msg.MessageID, octoActionList,
 				octoControlApplied, octoOutcomeApplied, decision.ResultVersion, "")
 		}
 		return nil, true, send(reply)
@@ -266,20 +266,20 @@ func (s *Service) handleOctoTeamCommand(ctx context.Context, c octoTeamCommand, 
 		action, _ := octoTaskCommandAction(c)
 		switch {
 		case action == octoActionStop:
-			s.completeOctoTaskControl(ctx, b, b.msg.MessageID, action,
+			_ = s.completeOctoTaskControl(ctx, b, b.msg.MessageID, action,
 				octoControlAccepted, octoOutcomeAccepted, decision.ResultVersion, "")
 		case action == octoActionList || action == octoActionStatus:
-			s.completeOctoTaskControl(ctx, b, b.msg.MessageID, action,
+			_ = s.completeOctoTaskControl(ctx, b, b.msg.MessageID, action,
 				octoControlApplied, octoOutcomeApplied, decision.ResultVersion, "")
 		case octoCommandReplyRejected(reply):
-			s.completeOctoTaskControl(ctx, b, b.msg.MessageID, action,
+			_ = s.completeOctoTaskControl(ctx, b, b.msg.MessageID, action,
 				octoControlRejected, octoOutcomeStale, decision.ResultVersion, "action_rejected")
 		default:
-			s.completeOctoTaskControl(ctx, b, b.msg.MessageID, action,
+			_ = s.completeOctoTaskControl(ctx, b, b.msg.MessageID, action,
 				octoControlApplied, octoOutcomeApplied, decision.ResultVersion, "")
 		}
 	} else if enforced && readOnly && !decision.Replayed {
-		s.completeOctoTaskControl(ctx, b, b.msg.MessageID, octoActionStatus,
+		_ = s.completeOctoTaskControl(ctx, b, b.msg.MessageID, octoActionStatus,
 			octoControlApplied, octoOutcomeApplied, decision.ResultVersion, "")
 	}
 	if c.fromCard {

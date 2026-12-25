@@ -469,7 +469,7 @@ func (b *teamBot) stop() {
 			replies = append(replies, frame.Payload.Reply.ID)
 			switch frame.Payload.Reply.ID {
 			case "101":
-				require.Equal(t, "@user "+types.IMCancelledFallback, frame.Payload.Content)
+				t.Fatalf("stopped task must not send a fallback reply: %s", frame.Payload.Content)
 			case "102":
 				require.NotContains(t, frame.Payload.Content, id)
 			case "103":
@@ -477,7 +477,7 @@ func (b *teamBot) stop() {
 			}
 		}
 	}
-	require.ElementsMatch(t, []string{"101", "102", "103"}, replies)
+	require.ElementsMatch(t, []string{"102", "103"}, replies)
 	b.model.mu.Lock()
 	defer b.model.mu.Unlock()
 	require.Len(t, b.model.started, 2, "queued assignment ran after stop")

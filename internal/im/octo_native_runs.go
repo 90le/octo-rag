@@ -139,10 +139,10 @@ func (s *Service) nativeRunCommand(ctx context.Context, c octoTeamCommand, b *oc
 			label := "运行中"
 			if item.queued != nil {
 				label = "排队中"
-			} else if item.local == nil && item.remote != "" {
-				label = "其他实例运行记录"
 			} else if item.local == nil && item.durable != nil {
 				label = octoTaskCandidateLabel(item.durable)
+			} else if item.local == nil && item.remote != "" {
+				label = "其他实例运行记录"
 			}
 			if item.admin {
 				label += " · 组内成员任务"
@@ -205,11 +205,11 @@ func (s *Service) nativeRunCommand(ctx context.Context, c octoTeamCommand, b *oc
 	}
 	if item.queued == nil && item.local == nil {
 		if c.action == teamDetails {
-			if item.remote != "" {
-				return "已找到运行中的任务记录，等待处理结果。"
-			}
 			if item.durable != nil {
 				return octoTaskStatusText(item.durable)
+			}
+			if item.remote != "" {
+				return "已找到运行中的任务记录，等待处理结果。"
 			}
 		}
 		if c.action == teamStop {
@@ -224,15 +224,18 @@ func (s *Service) nativeRunCommand(ctx context.Context, c octoTeamCommand, b *oc
 			if s.cancelLocalOctoTask(b, c.id, ownerDigest, item.admin) {
 				return "已请求中止当前回答。已发出的消息无法撤回。"
 			}
-			if item.remote != "" {
-				if err := s.writeStopEvent(ctx, b.sessionID, item.remote); err != nil {
-					return "无法确认停止请求已提交，请核实任务状态。"
-				}
-				return "已提交停止请求，等待执行端确认。"
-			}
 			if item.durable != nil {
 				if s.settleStoppedOctoTask(ctx, b, c.id, false) {
 					return "任务已停止。"
+				}
+				if item.durable.StopRequestedAt != nil || item.durable.State == octoTaskStateStopping {
+					return "已提交停止请求，等待执行端确认或隔离核验。"
+				}
+				return "已提交停止请求，等待执行端确认。"
+			}
+			if item.remote != "" {
+				if err := s.writeStopEvent(ctx, b.sessionID, item.remote); err != nil {
+					return "无法确认停止请求已提交，请核实任务状态。"
 				}
 				return "已提交停止请求，等待执行端确认。"
 			}

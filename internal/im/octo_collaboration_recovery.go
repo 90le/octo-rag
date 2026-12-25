@@ -207,6 +207,9 @@ func (s *Service) resumeOctoTeam(ctx context.Context, source Adapter, channelID 
 		return adapter.SendReply(ctx, msg, &ReplyMessage{Content: "NO_REPLY", IsFinal: true})
 	}
 	defer cleanup()
+	if binding != nil {
+		ctx = withOctoTaskControlContext(ctx, s, binding)
+	}
 	verify := func(check context.Context) error {
 		active, live, ok := s.GetChannelAdapter(channelID)
 		if !ok || live == nil || active != source || s.stopped.Load() {
@@ -261,6 +264,16 @@ func (s *Service) resumeOctoTeam(ctx context.Context, source Adapter, channelID 
 		result = ProcessingCompleted
 		return nil
 	})
+	if binding != nil && binding.teamOrigin() {
+		release, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		s.finishOctoTaskRef(release, binding, result)
+		if err != nil {
+			s.markOctoTaskIsolationUnconfirmed(release, binding, binding.teamID())
+		} else {
+			s.markOctoTaskIsolationReleased(release, binding)
+		}
+		cancel()
+	}
 	return err
 }
 
@@ -294,6 +307,7 @@ func (s *Service) resumeTeamAnswer(ctx context.Context, req *qaRequest, question
 		return ErrScopeDenied
 	}
 	defer s.octoTeams.CompareAndDelete(team.id, team)
+	team.setSyncControlReplay()
 	ctx = team.attach(ctx, b)
 	qa := buildIMQARequest(ctx, req.session, question.Content, answer.ID, question.ID, req.agent, ids, nil)
 	ctx, err = app.ChannelWaitResume(ctx, s.db, qa)
@@ -309,7 +323,15 @@ func (s *Service) resumeTeamAnswer(ctx context.Context, req *qaRequest, question
 		}
 		return nil
 	})
+	if err = authorizeOctoTaskSideEffect(ctx); err != nil {
+		return err
+	}
 	if err = s.sessionService.AgentQA(ctx, qa, bus); err != nil {
+		return err
+	}
+	if err := s.applyPendingOctoTaskControls(ctx, b, team); err != nil &&
+		!errors.Is(err, errOctoTaskControlNotReady) && !errors.Is(err, errOctoTaskLeaseHeld) {
+		logger.Warnf(ctx, "[IM] Resumed Octo task controls were not applied: %v", err)
 		return err
 	}
 	stopped, failed := team.seal(ctx)

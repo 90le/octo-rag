@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 )
@@ -146,7 +147,9 @@ func (t *octoTeamTurn) applyRevisionCommand(
 	t.status.PlanRevision = max(t.status.PlanRevision, cmd.Expected+1)
 	t.mu.Unlock()
 	if b.service != nil {
-		_ = b.service.updateOctoTaskGroup(ctx, b, t.id, "", cmd.Expected+1)
+		if err := b.service.updateOctoTaskGroup(ctx, b, t.id, "", cmd.Expected+1); err != nil {
+			logger.Warnf(ctx, "[IM] Octo task goal revision was not persisted: %v", err)
+		}
 	}
 	return true
 }

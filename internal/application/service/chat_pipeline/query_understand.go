@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/config"
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -123,6 +124,13 @@ func (p *PluginQueryUnderstand) OnEvent(ctx context.Context,
 	// --- Call model ---
 	thinking := false
 	modelCtx := types.WithLLMCallMetadata(ctx, "query_rewrite", "")
+	if err := agenttools.CheckModelCallGuard(modelCtx); err != nil {
+		pipelineError(ctx, "QueryUnderstand", "model_call", map[string]interface{}{
+			"session_id": chatManage.SessionID,
+			"error":      err.Error(),
+		})
+		return ErrModelCall.WithError(err)
+	}
 	response, err := rewriteModel.Chat(modelCtx, []chat.Message{
 		{Role: "system", Content: systemContent},
 		userMsg,

@@ -132,6 +132,14 @@ func (b *octoExecutionBinding) commitOutputBatch(
 	if prior < 0 || prior >= len(files) || (prior > 0 && !stage) {
 		return ErrScopeDenied
 	}
+	if b == nil || b.service == nil {
+		return ErrScopeDenied
+	}
+	if b.octoLeaseToken > 0 {
+		if err := b.service.octoTaskGate(ctx, b); err != nil {
+			return err
+		}
+	}
 	if !b.teamOrigin() || msg == nil || msg.SessionID != b.sessionID || msg.ID == "" || len(files) == 0 || len(files) > 50 {
 		return ErrScopeDenied
 	}

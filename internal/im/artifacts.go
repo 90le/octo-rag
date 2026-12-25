@@ -61,6 +61,9 @@ type imDeliveredTextCollector interface {
 // Save only files actually delivered in this turn, after rechecking the same
 // principal and scope. Text delivery also works when the sandbox is unavailable.
 func (s *Service) persistIMDeliveredText(ctx context.Context, msg *types.Message) []types.MessageArtifact {
+	if err := authorizeOctoTaskSideEffect(ctx); err != nil {
+		return nil
+	}
 	if _, staged := ctx.Value(textOutputKey{}).(*textOutputStage); staged {
 		// The text sink already persisted the original bytes. A nil return
 		// keeps post-send cleanup from reclaiming committed objects.
@@ -273,6 +276,9 @@ func (s *Service) beginIMArtifactTurn(ctx context.Context, req *qaRequest) conte
 }
 
 func (t *imArtifactTurn) authorize(ctx context.Context) error {
+	if err := authorizeOctoTaskSideEffect(ctx); err != nil {
+		return ErrScopeDenied
+	}
 	if event.CheckCompletionEvidence(ctx) != nil {
 		return ErrScopeDenied
 	}

@@ -1233,6 +1233,11 @@ func (s *sessionService) handleModelFallback(ctx context.Context, chatManage *ty
 		logger.Warnf(ctx, "[Fallback][ModelContext] %d message field(s) carry raw identifiers after encoding: %s",
 			len(leaks), modelcontext.SummarizeLeaks(leaks))
 	}
+	if err := tools.CheckModelCallGuard(ctx); err != nil {
+		logger.Warnf(ctx, "Model fallback blocked by task authority gate: %v", err)
+		s.handleFixedFallback(ctx, chatManage)
+		return
+	}
 	providerCtx, stopProvider := context.WithCancel(ctx)
 	responseChan, err := chatModel.ChatStream(providerCtx, fallbackMessages, opt)
 	if err != nil {

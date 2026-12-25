@@ -227,6 +227,9 @@ func (a *Adapter) sendGeneratedFile(
 	if in.PrivateOriginalReply() {
 		return im.ErrScopeDenied
 	}
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return a.fileFailure(ctx, in, "scope_denied", err)
+	}
 	plan := originalPlan(ctx)
 	pickup := plan != nil && plan.pickup
 	if in == nil || (len(data) == 0 && !pickup) || len(data) > maxGeneratedFileBytes || !validGeneratedFilename(name) {
@@ -390,6 +393,9 @@ func (a *Adapter) sendGeneratedFile(
 		if err = authorize(); err != nil {
 			return a.fileFailure(ctx, in, "scope_denied", err)
 		}
+		if err := im.CheckPlatformWrite(ctx); err != nil {
+			return a.fileFailure(ctx, in, "scope_denied", err)
+		}
 		request, err := http.NewRequestWithContext(ctx, http.MethodPut, signed.UploadURL, bytes.NewReader(data))
 		if err != nil {
 			return a.fileFailure(ctx, in, "upload_request_invalid", nil)
@@ -466,6 +472,9 @@ func (a *Adapter) sendGeneratedFile(
 		return abortBeforeSend("file_authority_changed", err)
 	}
 	if err = authorize(); err != nil {
+		return abortBeforeSend("scope_denied", err)
+	}
+	if err := im.CheckPlatformWrite(ctx); err != nil {
 		return abortBeforeSend("scope_denied", err)
 	}
 	if pickup {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
@@ -26,6 +27,33 @@ var (
 	errOctoTaskLeaseHeld       = errors.New("octo task lease is held")
 	errOctoTaskControlNotReady = errors.New("octo task control runtime is not ready")
 )
+
+type octoTaskLeaseGuard struct {
+	mu         sync.Mutex
+	validUntil time.Time
+}
+
+func newOctoTaskLeaseGuard(now time.Time, ttl time.Duration) *octoTaskLeaseGuard {
+	return &octoTaskLeaseGuard{validUntil: now.Add(ttl)}
+}
+
+func (g *octoTaskLeaseGuard) extend(now time.Time, ttl time.Duration) {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	g.validUntil = now.Add(ttl)
+	g.mu.Unlock()
+}
+
+func (g *octoTaskLeaseGuard) expired(now time.Time) bool {
+	if g == nil {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return !now.Before(g.validUntil)
+}
 
 func (s *Service) octoTaskNow() time.Time {
 	if s != nil && s.octoTaskClock != nil {
@@ -133,12 +161,13 @@ func finalizeOctoTaskStopTx(tx *gorm.DB, b *octoExecutionBinding, taskID string,
 		return nil
 	}
 	if err := tx.Model(&OctoTaskControl{}).
-		Where("tenant_id = ? AND channel_id = ? AND bot_id = ? AND task_id = ? AND action = ? AND quiescent_at IS NULL",
+		Where("tenant_id = ? AND channel_id = ? AND bot_id = ? AND task_id = ? AND action = ?",
 			b.tenantID, b.channelID, b.octoBotID(), taskID, octoActionStop).
 		Updates(map[string]any{
 			"state": octoControlReleased, "outcome": octoOutcomeStopped,
-			"applied_at":   gorm.Expr("COALESCE(applied_at, ?)", now),
-			"quiescent_at": now, "isolation_released_at": now, "updated_at": now,
+			"applied_at":            gorm.Expr("COALESCE(applied_at, ?)", now),
+			"quiescent_at":          gorm.Expr("COALESCE(quiescent_at, ?)", now),
+			"isolation_released_at": gorm.Expr("COALESCE(isolation_released_at, ?)", now), "updated_at": now,
 		}).Error; err != nil {
 		return err
 	}
@@ -192,9 +221,18 @@ func (s *Service) settleStoppedOctoTask(
 		if ref.StopRequestedAt == nil {
 			return nil
 		}
+		// Only a task that never began execution can be settled without a
+		// worker acknowledgement. A running/stopping task with an expired
+		// lease must remain stopping until the worker confirms quiescence and
+		// the sandbox/container confirms isolation release.
+		neverStarted := ref.ExecutionStartedAt == nil
+		if ref.State != octoTaskStateQueued && ref.State != octoTaskStateRecoverable && !neverStarted {
+			return nil
+		}
 		if octoTaskLeaseLive(&ref, now) {
 			ownedLocalQueue := localQueue && s.instanceID != "" && ref.LeaseOwner == s.instanceID
-			if !ownedLocalQueue {
+			ownedQueueOnly := ref.ExecutionStartedAt == nil && s.instanceID != "" && ref.LeaseOwner == s.instanceID
+			if !ownedLocalQueue && !ownedQueueOnly {
 				return nil
 			}
 		} else if localQueue && s.instanceID != "" && ref.LeaseOwner != "" && ref.LeaseOwner != s.instanceID {
@@ -266,10 +304,16 @@ func (s *Service) beginOctoTaskExecutionWithTakeover(
 		if err != nil {
 			return err
 		}
-		if ref.StopRequestedAt != nil || ref.State == octoTaskStateStopping ||
-			ref.State == octoTaskStateStopped || ref.State == octoTaskStateCancelled {
+		if ref.State == octoTaskStateStopped || ref.State == octoTaskStateCancelled {
 			stopped, run = true, false
-			return finalizeOctoTaskStopTx(tx, b, b.teamID(), &ref, now)
+			return nil
+		}
+		if ref.StopRequestedAt != nil || ref.State == octoTaskStateStopping {
+			stopped, run = true, false
+			if ref.State == octoTaskStateQueued || ref.State == octoTaskStateRecoverable || ref.ExecutionStartedAt == nil {
+				return finalizeOctoTaskStopTx(tx, b, b.teamID(), &ref, now)
+			}
+			return nil
 		}
 		if ref.State == octoTaskStatePaused {
 			run = false
@@ -293,7 +337,8 @@ func (s *Service) beginOctoTaskExecutionWithTakeover(
 			Updates(map[string]any{
 				"state": octoTaskStateRunning, "stage": octoStageExecuting, "blocked_reason": "",
 				"delivery_state": delivery, "lease_owner": owner, "lease_token": token,
-				"lease_expires_at": expires, "heartbeat_at": now, "updated_at": now,
+				"lease_expires_at": expires, "execution_started_at": gorm.Expr("COALESCE(execution_started_at, ?)", now),
+				"heartbeat_at": now, "updated_at": now,
 			})
 		if result.Error != nil {
 			return result.Error
@@ -359,26 +404,29 @@ func (s *Service) startOctoTaskExecutionMode(
 	if err != nil || !run {
 		return func() {}, stopped, false, err
 	}
+	state := &octoTaskExecutionState{}
+	req.ctx = withOctoTaskExecutionState(req.ctx, state)
 	watchCtx, stopWatch := context.WithCancel(req.ctx)
-	go s.watchOctoTaskStop(watchCtx, req)
-	go s.heartbeatOctoTaskLease(watchCtx, req)
+	if req.octoBinding.octoLeaseToken > 0 {
+		leaseGuard := newOctoTaskLeaseGuard(s.octoTaskNow(), s.octoTaskLeaseDuration())
+		go s.watchOctoTaskStop(watchCtx, req, leaseGuard, state)
+		go s.heartbeatOctoTaskLease(watchCtx, req, leaseGuard, state)
+	}
 	cleanup := func() {
 		stopWatch()
-		release, cancel := context.WithTimeout(context.WithoutCancel(req.ctx), 5*time.Second)
-		s.markOctoTaskIsolationReleased(release, req.octoBinding)
-		cancel()
 	}
 	return cleanup, false, true, nil
 }
 
-func (s *Service) touchOctoTaskLease(ctx context.Context, b *octoExecutionBinding) (bool, bool) {
+func (s *Service) touchOctoTaskLease(ctx context.Context, b *octoExecutionBinding) (bool, error) {
 	if s == nil || s.db == nil || b == nil || b.octoLeaseOwner == "" || b.octoLeaseToken == 0 {
-		return false, false
+		return false, errOctoTaskLeaseHeld
 	}
 	now := s.octoTaskNow()
 	result := s.db.WithContext(ctx).Model(&OctoTaskRef{}).
-		Where("tenant_id = ? AND channel_id = ? AND bot_id = ? AND task_id = ? AND lease_owner = ? AND lease_token = ? AND stop_requested_at IS NULL AND state IN ?",
+		Where("tenant_id = ? AND channel_id = ? AND bot_id = ? AND task_id = ? AND lease_owner = ? AND lease_token = ? AND stop_requested_at IS NULL AND lease_expires_at IS NOT NULL AND lease_expires_at > ? AND state IN ?",
 			b.tenantID, b.channelID, b.octoBotID(), b.teamID(), b.octoLeaseOwner, b.octoLeaseToken,
+			now,
 			[]string{octoTaskStateQueued, octoTaskStateRunning, octoTaskStateWaiting, octoTaskStateRecoverable, octoTaskStateInterrupted}).
 		Updates(map[string]any{
 			"lease_expires_at": now.Add(s.octoTaskLeaseDuration()),
@@ -386,17 +434,32 @@ func (s *Service) touchOctoTaskLease(ctx context.Context, b *octoExecutionBindin
 		})
 	if result.Error != nil {
 		if isOctoTaskStorageMissing(result.Error) {
-			return true, false
+			return true, nil
 		}
-		return false, false
+		return false, result.Error
 	}
-	return result.RowsAffected == 1, result.RowsAffected == 1
+	if result.RowsAffected != 1 {
+		return false, nil
+	}
+	return true, nil
 }
 
-func (s *Service) heartbeatOctoTaskLease(ctx context.Context, req *qaRequest) {
+func (s *Service) heartbeatOctoTaskLease(
+	ctx context.Context,
+	req *qaRequest,
+	leaseGuard *octoTaskLeaseGuard,
+	state *octoTaskExecutionState,
+) {
 	interval := s.octoTaskHeartbeatInterval()
 	if interval <= 0 {
 		return
+	}
+	backoff := interval / 2
+	if backoff > 2*time.Second {
+		backoff = 2 * time.Second
+	}
+	if backoff < 20*time.Millisecond {
+		backoff = 20 * time.Millisecond
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -405,15 +468,45 @@ func (s *Service) heartbeatOctoTaskLease(ctx context.Context, req *qaRequest) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-			held, available := s.touchOctoTaskLease(check, req.octoBinding)
-			cancel()
-			if !available {
-				return
-			}
-			if !held {
-				req.cancel()
-				return
+			delay := backoff
+			for {
+				now := s.octoTaskNow()
+				if leaseGuard.expired(now) {
+					state.observeFailure("lease_lost")
+					req.cancel()
+					return
+				}
+				check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+				renewed, err := s.touchOctoTaskLease(check, req.octoBinding)
+				cancel()
+				now = s.octoTaskNow()
+				if err == nil {
+					if !renewed {
+						state.observeFailure("lease_lost")
+						req.cancel()
+						return
+					}
+					leaseGuard.extend(now, s.octoTaskLeaseDuration())
+					break
+				}
+				if leaseGuard.expired(now) {
+					state.observeFailure("control_plane_unavailable")
+					req.cancel()
+					return
+				}
+				timer := time.NewTimer(delay)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+				}
+				if delay < 2*time.Second {
+					delay *= 2
+					if delay > 2*time.Second {
+						delay = 2 * time.Second
+					}
+				}
 			}
 		}
 	}
@@ -422,9 +515,9 @@ func (s *Service) heartbeatOctoTaskLease(ctx context.Context, req *qaRequest) {
 func (s *Service) octoTaskExecutionControl(
 	ctx context.Context,
 	b *octoExecutionBinding,
-) (stopped, leaseHeld, available bool) {
-	if s == nil || s.db == nil || b == nil {
-		return false, true, false
+) (stopped, leaseHeld, available bool, err error) {
+	if s == nil || s.db == nil || b == nil || b.octoLeaseToken == 0 {
+		return false, true, false, nil
 	}
 	var ref struct {
 		StopRequestedAt *time.Time
@@ -432,33 +525,53 @@ func (s *Service) octoTaskExecutionControl(
 		LeaseToken      int64
 		LeaseExpiresAt  *time.Time
 	}
-	err := s.db.WithContext(ctx).Model(&OctoTaskRef{}).
+	err = s.db.WithContext(ctx).Model(&OctoTaskRef{}).
 		Select("stop_requested_at", "lease_owner", "lease_token", "lease_expires_at").
 		Where("tenant_id = ? AND channel_id = ? AND bot_id = ? AND task_id = ?",
 			b.tenantID, b.channelID, b.octoBotID(), b.teamID()).Take(&ref).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) || isOctoTaskStorageMissing(err) {
-		return false, true, false
+		if isOctoTaskStorageMissing(err) {
+			return false, true, false, nil
+		}
+		return false, false, true, nil
 	}
 	if err != nil {
-		return false, true, true
+		return false, true, true, err
 	}
 	stopped = ref.StopRequestedAt != nil
-	if b.octoLeaseToken > 0 {
-		leaseHeld = ref.LeaseOwner == b.octoLeaseOwner && ref.LeaseToken == b.octoLeaseToken &&
-			ref.LeaseExpiresAt != nil && ref.LeaseExpiresAt.After(s.octoTaskNow())
-	}
-	return stopped, leaseHeld, true
+	leaseHeld = ref.LeaseOwner == b.octoLeaseOwner && ref.LeaseToken == b.octoLeaseToken &&
+		ref.LeaseExpiresAt != nil && ref.LeaseExpiresAt.After(s.octoTaskNow())
+	return stopped, leaseHeld, true, nil
 }
 
-func (s *Service) watchOctoTaskStop(ctx context.Context, req *qaRequest) {
-	if s == nil || req == nil || req.octoBinding == nil || req.cancel == nil {
+func (s *Service) watchOctoTaskStop(
+	ctx context.Context,
+	req *qaRequest,
+	leaseGuard *octoTaskLeaseGuard,
+	state *octoTaskExecutionState,
+) {
+	if s == nil || req == nil || req.octoBinding == nil || req.cancel == nil || req.octoBinding.octoLeaseToken == 0 {
 		return
 	}
 	check := func() bool {
 		probe, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
-		stopped, held, available := s.octoTaskExecutionControl(probe, req.octoBinding)
-		if stopped || (available && !held) {
+		stopped, held, available, err := s.octoTaskExecutionControl(probe, req.octoBinding)
+		if err != nil {
+			if leaseGuard.expired(s.octoTaskNow()) {
+				state.observeFailure("control_plane_unavailable")
+				req.cancel()
+				return false
+			}
+			return true
+		}
+		if stopped {
+			state.observeStop()
+			req.cancel()
+			return false
+		}
+		if available && !held {
+			state.observeFailure("lease_lost")
 			req.cancel()
 			return false
 		}
@@ -504,18 +617,6 @@ func (s *Service) finishOctoTaskRefFor(ctx context.Context, b *octoExecutionBind
 		return
 	}
 	now := s.octoTaskNow()
-	state := octoTaskStateForProcessing(result)
-	stage := octoStageFailed
-	blocked := ""
-	delivery := octoDeliveryNotStarted
-	switch state {
-	case octoTaskStateCompleted:
-		stage, delivery = octoStageCompleted, octoDeliveryPending
-	case octoTaskStateStopped:
-		stage, delivery = octoStageStopped, octoDeliveryNotRequested
-	default:
-		stage, delivery = octoStageFailed, octoDeliveryNeedsReconcile
-	}
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var ref OctoTaskRef
 		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
@@ -528,20 +629,69 @@ func (s *Service) finishOctoTaskRefFor(ctx context.Context, b *octoExecutionBind
 			return err
 		}
 		if b.octoLeaseToken > 0 {
-			if ref.LeaseToken != b.octoLeaseToken || ref.LeaseOwner != b.octoLeaseOwner {
+			if ref.LeaseToken != b.octoLeaseToken {
+				return nil
+			}
+			if ref.LeaseOwner != b.octoLeaseOwner &&
+				!(ref.LeaseOwner == "" && (ref.State == octoTaskStateStopping || ref.State == octoTaskStateCompleted)) {
 				return nil
 			}
 		} else if ref.LeaseToken > 0 {
 			return nil
 		}
-		if ref.StopRequestedAt != nil {
-			state, stage, blocked = octoTaskStateStopped, octoStageStopped, ""
-			if ref.DeliveryState == octoDeliveryPending {
+		if ref.State == octoTaskStateStopped {
+			return nil
+		}
+		if ref.StopRequestedAt != nil || ref.State == octoTaskStateStopping {
+			delivery := ref.DeliveryState
+			if delivery == octoDeliveryPending {
 				delivery = octoDeliveryNeedsReconcile
-			} else {
+			} else if delivery == "" || delivery == octoDeliveryNotStarted {
 				delivery = octoDeliveryNotRequested
 			}
-		} else if octoTaskTerminal(ref.State) && ref.State != octoTaskStateStopping {
+			updates := map[string]any{
+				"state": octoTaskStateStopping, "stage": octoStageStopping,
+				"blocked_reason": "isolation_pending", "delivery_state": delivery,
+				"lease_owner": "", "lease_expires_at": nil, "updated_at": now,
+			}
+			if ref.QuiescentAt == nil {
+				updates["quiescent_at"] = now
+			}
+			if err := tx.Model(&OctoTaskRef{}).
+				Where("tenant_id = ? AND channel_id = ? AND bot_id = ? AND task_id = ?",
+					b.tenantID, b.channelID, b.octoBotID(), taskID).Updates(updates).Error; err != nil {
+				return err
+			}
+			return tx.Model(&OctoTaskControl{}).
+				Where("tenant_id = ? AND channel_id = ? AND bot_id = ? AND task_id = ? AND action <> ? AND quiescent_at IS NULL",
+					b.tenantID, b.channelID, b.octoBotID(), taskID, octoActionStop).
+				Updates(map[string]any{"quiescent_at": now, "updated_at": now}).Error
+		}
+		state := octoTaskStateForProcessing(result)
+		stage := octoStageFailed
+		blocked := ""
+		delivery := octoDeliveryNotStarted
+		switch state {
+		case octoTaskStateCompleted:
+			stage, delivery = octoStageCompleted, octoDeliveryPending
+		case octoTaskStateStopped:
+			stage, delivery = octoStageStopped, octoDeliveryNotRequested
+		default:
+			stage, delivery = octoStageFailed, octoDeliveryNeedsReconcile
+		}
+		failureReason := octoTaskExecutionStateFromContext(ctx).failure()
+		if result == ProcessingStopped && ref.StopRequestedAt == nil && ref.State != octoTaskStateStopping {
+			// A cancelled or authority-lost context without a durable stop
+			// barrier is an execution failure, never a user-visible stopped.
+			state, stage, delivery = octoTaskStateFailed, octoStageFailed, octoDeliveryNeedsReconcile
+			blocked = failureReason
+			if blocked == "" {
+				blocked = "interrupted"
+			}
+		} else if result != ProcessingCompleted && failureReason != "" {
+			blocked = failureReason
+		}
+		if octoTaskTerminal(ref.State) && ref.State != octoTaskStateStopping {
 			state = ref.State
 			stage = ref.Stage
 			blocked = ref.BlockedReason
@@ -587,6 +737,70 @@ func (s *Service) markOctoTaskIsolationReleased(ctx context.Context, b *octoExec
 	s.markOctoTaskIsolationReleasedFor(ctx, b, b.teamID())
 }
 
+func (s *Service) confirmOctoTaskIsolation(ctx context.Context, b *octoExecutionBinding, sandboxErr error) {
+	if b == nil {
+		return
+	}
+	if sandboxErr != nil {
+		s.markOctoTaskIsolationUnconfirmed(ctx, b, b.teamID())
+		return
+	}
+	s.markOctoTaskIsolationReleasedFor(ctx, b, b.teamID())
+}
+
+func (s *Service) completeOctoTaskIsolationWhenDrained(
+	ctx context.Context,
+	b *octoExecutionBinding,
+	drained <-chan error,
+) {
+	if b == nil || drained == nil {
+		return
+	}
+	err, ok := <-drained
+	if !ok {
+		return
+	}
+	release, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	s.confirmOctoTaskIsolation(release, b, err)
+}
+
+func (s *Service) markOctoTaskIsolationUnconfirmed(ctx context.Context, b *octoExecutionBinding, taskID string) {
+	if s == nil || s.db == nil || b == nil {
+		return
+	}
+	now := s.octoTaskNow()
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var ref OctoTaskRef
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("tenant_id = ? AND channel_id = ? AND bot_id = ? AND task_id = ?",
+				b.tenantID, b.channelID, b.octoBotID(), taskID).Take(&ref).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) || isOctoTaskStorageMissing(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if b.octoLeaseToken > 0 {
+			if ref.LeaseToken != b.octoLeaseToken || (ref.LeaseOwner != "" && ref.LeaseOwner != b.octoLeaseOwner) {
+				return nil
+			}
+		} else if ref.LeaseToken > 0 {
+			return nil
+		}
+		if ref.State == octoTaskStateStopped && ref.IsolationReleasedAt != nil {
+			return nil
+		}
+		return tx.Model(&OctoTaskRef{}).
+			Where("tenant_id = ? AND channel_id = ? AND bot_id = ? AND task_id = ?",
+				b.tenantID, b.channelID, b.octoBotID(), taskID).
+			Updates(map[string]any{"blocked_reason": "isolation_unconfirmed", "updated_at": now}).Error
+	})
+	if err != nil && !isOctoTaskStorageMissing(err) {
+		logger.Warnf(ctx, "[IM] Octo task isolation confirmation failed: %v", err)
+	}
+}
+
 func (s *Service) markOctoTaskIsolationReleasedFor(ctx context.Context, b *octoExecutionBinding, taskID string) {
 	if s == nil || s.db == nil || b == nil {
 		return
@@ -610,11 +824,31 @@ func (s *Service) markOctoTaskIsolationReleasedFor(ctx context.Context, b *octoE
 		} else if ref.LeaseToken > 0 {
 			return nil
 		}
-		if ref.IsolationReleasedAt == nil {
+		if ref.QuiescentAt == nil && ref.State != octoTaskStateQueued && ref.State != octoTaskStateRecoverable {
+			return nil
+		}
+		if ref.State == octoTaskStateStopped {
+			if ref.IsolationReleasedAt == nil {
+				if err := tx.Model(&OctoTaskRef{}).
+					Where("tenant_id = ? AND channel_id = ? AND bot_id = ? AND task_id = ?",
+						b.tenantID, b.channelID, b.octoBotID(), taskID).
+					Updates(map[string]any{"isolation_released_at": now, "updated_at": now}).Error; err != nil {
+					return err
+				}
+			}
+		} else if ref.StopRequestedAt != nil || ref.State == octoTaskStateStopping {
+			return finalizeOctoTaskStopTx(tx, b, taskID, &ref, now)
+		} else if ref.IsolationReleasedAt == nil {
 			if err := tx.Model(&OctoTaskRef{}).
 				Where("tenant_id = ? AND channel_id = ? AND bot_id = ? AND task_id = ?",
 					b.tenantID, b.channelID, b.octoBotID(), taskID).
-				Updates(map[string]any{"isolation_released_at": now, "updated_at": now}).Error; err != nil {
+				Updates(map[string]any{
+					"isolation_released_at": now,
+					"blocked_reason": gorm.Expr(
+						"CASE WHEN blocked_reason IN (?, ?) THEN '' ELSE blocked_reason END",
+						"isolation_pending", "isolation_unconfirmed"),
+					"updated_at": now,
+				}).Error; err != nil {
 				return err
 			}
 		}
@@ -646,6 +880,143 @@ func (s *Service) markOctoTaskIsolationReleasedFor(ctx context.Context, b *octoE
 
 func (s *Service) finishQueuedOctoStop(ctx context.Context, b *octoExecutionBinding, taskID string) bool {
 	return s.settleStoppedOctoTask(ctx, b, taskID, true)
+}
+
+func (s *Service) startQueuedOctoTaskHeartbeat(ctx context.Context, b *octoExecutionBinding) {
+	if s == nil || s.db == nil || s.instanceID == "" || ctx == nil || b == nil || !b.teamOrigin() {
+		return
+	}
+	interval := s.octoTaskHeartbeatInterval()
+	if interval <= 0 {
+		return
+	}
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				probe, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+				ok, err := s.touchQueuedOctoTaskLease(probe, b)
+				cancel()
+				if err == nil && !ok {
+					return
+				}
+			}
+		}
+	}()
+}
+
+func (s *Service) touchQueuedOctoTaskLease(ctx context.Context, b *octoExecutionBinding) (bool, error) {
+	if s == nil || s.db == nil || s.instanceID == "" || b == nil || !b.teamOrigin() {
+		return true, nil
+	}
+	now := s.octoTaskNow()
+	result := s.db.WithContext(ctx).Model(&OctoTaskRef{}).
+		Where("tenant_id = ? AND channel_id = ? AND bot_id = ? AND task_id = ? AND state = ? AND lease_owner = ? AND lease_token = ? AND stop_requested_at IS NULL AND lease_expires_at IS NOT NULL AND lease_expires_at > ?",
+			b.tenantID, b.channelID, b.octoBotID(), b.teamID(), octoTaskStateQueued, s.instanceID, 1, now).
+		Updates(map[string]any{
+			"lease_expires_at": now.Add(defaultOctoTaskQueueTTL),
+			"heartbeat_at":     now, "updated_at": now,
+		})
+	if result.Error != nil {
+		if isOctoTaskStorageMissing(result.Error) {
+			return true, nil
+		}
+		return false, result.Error
+	}
+	return result.RowsAffected == 1, nil
+}
+
+// discardQueuedOctoTask closes a queued task that was rejected, timed out, or
+// cancelled before any worker began execution. A queued task never started a
+// tool or sandbox, so it is the one path that may settle without a worker ack.
+func (s *Service) discardQueuedOctoTask(ctx context.Context, b *octoExecutionBinding, reason string) {
+	if s == nil || s.db == nil || b == nil || !b.teamOrigin() {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	now := s.octoTaskNow()
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var ref OctoTaskRef
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("tenant_id = ? AND channel_id = ? AND bot_id = ? AND task_id = ?",
+				b.tenantID, b.channelID, b.octoBotID(), b.teamID()).Take(&ref).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) || isOctoTaskStorageMissing(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if ref.State != octoTaskStateQueued && ref.State != octoTaskStateRecoverable &&
+			!(ref.State == octoTaskStateStopping && ref.StopRequestedAt != nil && ref.ExecutionStartedAt == nil) {
+			return nil
+		}
+		if ref.ExecutionStartedAt != nil {
+			return nil
+		}
+		if ref.LeaseOwner != "" && s.instanceID != "" && ref.LeaseOwner != s.instanceID {
+			return nil
+		}
+		if ref.StopRequestedAt != nil {
+			return finalizeOctoTaskStopTx(tx, b, ref.TaskID, &ref, now)
+		}
+		state, stage := octoTaskStateFailed, octoStageFailed
+		if reason == "cancelled" {
+			state = octoTaskStateCancelled
+		}
+		updates := map[string]any{
+			"state": state, "stage": stage, "blocked_reason": reason,
+			"delivery_state": octoDeliveryNotRequested,
+			"lease_owner":    "", "lease_token": ref.LeaseToken + 1, "lease_expires_at": nil,
+			"quiescent_at":          gorm.Expr("COALESCE(quiescent_at, ?)", now),
+			"isolation_released_at": gorm.Expr("COALESCE(isolation_released_at, ?)", now),
+			"updated_at":            now,
+		}
+		if err := tx.Model(&OctoTaskRef{}).
+			Where("tenant_id = ? AND channel_id = ? AND bot_id = ? AND task_id = ? AND state = ?",
+				b.tenantID, b.channelID, b.octoBotID(), ref.TaskID, ref.State).
+			Updates(updates).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&OctoTaskControl{}).
+			Where("tenant_id = ? AND channel_id = ? AND bot_id = ? AND task_id = ? AND quiescent_at IS NULL",
+				b.tenantID, b.channelID, b.octoBotID(), ref.TaskID).
+			Updates(map[string]any{
+				"quiescent_at": now, "isolation_released_at": now, "updated_at": now,
+			}).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&OctoTaskControl{}).
+			Where("tenant_id = ? AND channel_id = ? AND bot_id = ? AND task_id = ? AND state = ? AND action NOT IN ?",
+				b.tenantID, b.channelID, b.octoBotID(), ref.TaskID, octoControlAccepted,
+				[]string{octoActionStop, octoActionList, octoActionStatus}).
+			Updates(map[string]any{
+				"state": octoControlRejected, "outcome": octoOutcomeFinished,
+				"error_code": "task_finished", "applied_at": gorm.Expr("COALESCE(applied_at, ?)", now),
+				"quiescent_at":          gorm.Expr("COALESCE(quiescent_at, ?)", now),
+				"isolation_released_at": gorm.Expr("COALESCE(isolation_released_at, ?)", now), "updated_at": now,
+			}).Error; err != nil {
+			return err
+		}
+		return advanceOctoAppliedControlVersionTx(tx, b, ref.TaskID, now)
+	})
+	if err != nil && !isOctoTaskStorageMissing(err) {
+		logger.Warnf(ctx, "[IM] Octo queued task discard failed: %v", err)
+	}
+}
+
+func discardQueuedOctoRequest(req *qaRequest, reason string) {
+	if req == nil || req.octoBinding == nil || req.octoBinding.service == nil || !req.octoBinding.teamOrigin() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(req.ctx), 5*time.Second)
+	defer cancel()
+	req.octoBinding.service.discardQueuedOctoTask(ctx, req.octoBinding, reason)
 }
 
 func (s *Service) octoTaskRecoveryLoop() {
@@ -743,6 +1114,23 @@ func (s *Service) reconcileOctoTaskRef(ctx context.Context, observed *OctoTaskRe
 			if octoTaskLeaseLive(&ref, now) {
 				return nil
 			}
+			if ref.StopRequestedAt != nil {
+				delivery := ref.DeliveryState
+				if delivery == "" || delivery == octoDeliveryNotStarted || delivery == octoDeliveryPending {
+					delivery = octoDeliveryNeedsReconcile
+				}
+				if ref.ExecutionStartedAt == nil {
+					return finalizeOctoTaskStopTx(tx, b, ref.TaskID, &ref, now)
+				}
+				return tx.Model(&OctoTaskRef{}).
+					Where("tenant_id = ? AND channel_id = ? AND bot_id = ? AND task_id = ? AND state = ? AND lease_token = ?",
+						ref.TenantID, ref.ChannelID, ref.BotID, ref.TaskID, octoTaskStateRunning, ref.LeaseToken).
+					Updates(map[string]any{
+						"state": octoTaskStateStopping, "stage": octoStageStopping,
+						"blocked_reason": "isolation_unconfirmed", "delivery_state": delivery,
+						"lease_owner": "", "lease_expires_at": nil, "updated_at": now,
+					}).Error
+			}
 			delivery := ref.DeliveryState
 			if delivery == "" || delivery == octoDeliveryNotStarted || delivery == octoDeliveryPending {
 				delivery = octoDeliveryNeedsReconcile
@@ -760,7 +1148,22 @@ func (s *Service) reconcileOctoTaskRef(ctx context.Context, observed *OctoTaskRe
 			if octoTaskLeaseLive(&ref, now) {
 				return nil
 			}
-			return finalizeOctoTaskStopTx(tx, b, ref.TaskID, &ref, now)
+			if ref.ExecutionStartedAt == nil {
+				return finalizeOctoTaskStopTx(tx, b, ref.TaskID, &ref, now)
+			}
+			delivery := ref.DeliveryState
+			if delivery == "" || delivery == octoDeliveryNotStarted || delivery == octoDeliveryPending {
+				delivery = octoDeliveryNeedsReconcile
+			}
+			// Expired lease without a worker ack cannot prove tools or the
+			// container stopped. Keep stopping and require reconciliation.
+			return tx.Model(&OctoTaskRef{}).
+				Where("tenant_id = ? AND channel_id = ? AND bot_id = ? AND task_id = ? AND state = ? AND lease_token = ?",
+					ref.TenantID, ref.ChannelID, ref.BotID, ref.TaskID, octoTaskStateStopping, ref.LeaseToken).
+				Updates(map[string]any{
+					"blocked_reason": "isolation_unconfirmed", "delivery_state": delivery,
+					"lease_owner": "", "lease_expires_at": nil, "updated_at": now,
+				}).Error
 		}
 		return nil
 	})
@@ -886,14 +1289,18 @@ func (s *Service) applyPendingOctoTaskControls(ctx context.Context, b *octoExecu
 				return err
 			}
 			if octoControlPermanentRuntimeError(err) {
-				s.completeOctoTaskControl(ctx, b, row.RequestMessageID, row.Action,
-					octoControlRejected, octoOutcomeStale, row.Sequence, "runtime_rejected")
+				if completeErr := s.completeOctoTaskControl(ctx, b, row.RequestMessageID, row.Action,
+					octoControlRejected, octoOutcomeStale, row.Sequence, "runtime_rejected"); completeErr != nil {
+					return completeErr
+				}
 				continue
 			}
 			return err
 		}
-		s.completeOctoTaskControl(ctx, b, row.RequestMessageID, row.Action,
-			octoControlApplied, octoOutcomeApplied, row.Sequence, "")
+		if err := s.completeOctoTaskControl(ctx, b, row.RequestMessageID, row.Action,
+			octoControlApplied, octoOutcomeApplied, row.Sequence, ""); err != nil {
+			return err
+		}
 	}
 	return nil
 }

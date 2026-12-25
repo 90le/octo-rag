@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -51,6 +52,7 @@ type OctoTaskRef struct {
 	LeaseOwner            string     `gorm:"type:varchar(128);not null;default:''"`
 	LeaseToken            int64      `gorm:"not null;default:0"`
 	LeaseExpiresAt        *time.Time `gorm:"type:timestamp"`
+	ExecutionStartedAt    *time.Time `gorm:"type:timestamp"`
 	HeartbeatAt           *time.Time `gorm:"type:timestamp"`
 	Stage                 string     `gorm:"type:varchar(32);not null;default:''"`
 	BlockedReason         string     `gorm:"type:varchar(64);not null;default:''"`
@@ -440,20 +442,38 @@ func (s *Service) updateOctoTaskGroup(
 		return nil
 	}
 	now := s.octoTaskNow()
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		updates := map[string]any{"updated_at": now}
-		if planRevision > 0 {
-			updates["plan_revision"] = planRevision
+	var err error
+	for attempt := 0; attempt < 4; attempt++ {
+		err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			updates := map[string]any{"updated_at": now}
+			if planRevision > 0 {
+				// Revisions are monotonic. A delayed status from an older
+				// coordinator turn must never overwrite a newer plan.
+				updates["plan_revision"] = gorm.Expr(
+					"CASE WHEN plan_revision < ? THEN ? ELSE plan_revision END", planRevision, planRevision)
+			}
+			if groupID != "" {
+				updates["collaboration_group_id"] = gorm.Expr(
+					"CASE WHEN collaboration_group_id = '' THEN ? ELSE collaboration_group_id END", groupID)
+			}
+			return tx.Model(&OctoTaskRef{}).
+				Where("tenant_id = ? AND channel_id = ? AND bot_id = ? AND task_id = ?",
+					b.tenantID, b.channelID, b.octoBotID(), taskID).
+				Updates(updates).Error
+		})
+		if err == nil || isOctoTaskStorageMissing(err) || ctx.Err() != nil {
+			break
 		}
-		if groupID != "" {
-			updates["collaboration_group_id"] = gorm.Expr(
-				"CASE WHEN collaboration_group_id = '' THEN ? ELSE collaboration_group_id END", groupID)
+		if attempt < 3 {
+			timer := time.NewTimer(time.Duration(attempt+1) * 25 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
 		}
-		return tx.Model(&OctoTaskRef{}).
-			Where("tenant_id = ? AND channel_id = ? AND bot_id = ? AND task_id = ?",
-				b.tenantID, b.channelID, b.octoBotID(), taskID).
-			Updates(updates).Error
-	})
+	}
 	if isOctoTaskStorageMissing(err) {
 		return nil
 	}
@@ -873,9 +893,9 @@ func (s *Service) completeOctoTaskControl(
 	requestMessageID, action, state, outcome string,
 	resultVersion int64,
 	errorCode string,
-) {
+) error {
 	if s == nil || s.db == nil || b == nil || requestMessageID == "" {
-		return
+		return nil
 	}
 	now := s.octoTaskNow()
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -919,8 +939,10 @@ func (s *Service) completeOctoTaskControl(
 			Updates(map[string]any{"applied_control_version": resultVersion, "updated_at": now}).Error
 	})
 	if err != nil && !isOctoTaskStorageMissing(err) {
-		_ = err // Runtime result remains authoritative after durable acceptance.
+		logger.Warnf(ctx, "[IM] Octo task control completion was not persisted: %v", err)
+		return err
 	}
+	return nil
 }
 
 func octoTaskStatusText(ref *OctoTaskRef) string {
@@ -942,9 +964,17 @@ func octoTaskStatusText(ref *OctoTaskRef) string {
 	case octoTaskStateInterrupted:
 		state = "任务执行中断，等待从安全步骤恢复。"
 	case octoTaskStateStopping:
-		state = "任务正在停止，等待执行端确认。"
+		if ref.IsolationReleasedAt == nil {
+			state = "任务正在停止，隔离状态待核。"
+		} else {
+			state = "任务正在停止，等待执行端确认。"
+		}
 	case octoTaskStateStopped:
-		state = "任务已停止。"
+		if ref.IsolationReleasedAt == nil {
+			state = "任务已停止，隔离状态待核。"
+		} else {
+			state = "任务已停止。"
+		}
 	case octoTaskStateCompleted:
 		state = "任务已完成。"
 	case octoTaskStateFailed:
