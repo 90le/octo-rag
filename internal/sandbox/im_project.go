@@ -174,6 +174,7 @@ func (m *SessionBoundManager) RestoreIMProjectFile(
 		"restore", relativePath, digest,
 		fmt.Sprint(size), fmt.Sprint(IMMaxProjectFiles), fmt.Sprint(IMMaxProjectDepth),
 		fmt.Sprint(IMMaxProjectPathBytes), fmt.Sprint(IMMaxProjectFileBytes), fmt.Sprint(IMMaxProjectBytes),
+		"diag",
 	)
 	request.officeInput = bounded
 	result, err := m.execIMRequest(ctx, sessionID, sandboxID, request)
@@ -181,6 +182,9 @@ func (m *SessionBoundManager) RestoreIMProjectFile(
 		return err
 	}
 	if err = imProjectResultError(result); err != nil {
+		if diagnostic := imProjectRestoreDiagnostic(result.Stderr); diagnostic != "" {
+			return fmt.Errorf("restore helper exit %d diagnostic %s: %w", result.ExitCode, diagnostic, err)
+		}
 		return fmt.Errorf("restore helper exit %d: %w", result.ExitCode, err)
 	}
 	if result.Stdout != digest {
@@ -193,6 +197,23 @@ func (m *SessionBoundManager) RestoreIMProjectFile(
 		return fmt.Errorf("restore grant recheck: %w", types.ErrIMSandboxDenied)
 	}
 	return nil
+}
+
+func imProjectRestoreDiagnostic(stderr string) string {
+	const prefix = "octo-project-restore-diagnostic:"
+	if !strings.HasPrefix(stderr, prefix) {
+		return ""
+	}
+	value := strings.TrimSpace(strings.TrimPrefix(stderr, prefix))
+	if value == "" || len(value) > 32 {
+		return ""
+	}
+	for i := 0; i < len(value); i++ {
+		if (value[i] < '0' || value[i] > '9') && value[i] != ':' {
+			return ""
+		}
+	}
+	return value
 }
 
 // InspectIMProject inventories the controlled project tree without following
