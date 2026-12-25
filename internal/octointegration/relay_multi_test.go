@@ -282,3 +282,19 @@ func TestMultiRelayPartialAndNoCandidateOnFailure(t *testing.T) {
 	_, err = b.store.ReviewRelayCandidate(ctx, 1, b.origin, row.ID, "kb", time.Now().Add(time.Hour))
 	require.Error(t, err)
 }
+
+func TestRelayBatchClosePreservesReadyTurnsUnlessRevoked(t *testing.T) {
+	ctx, _, b := driveRelay(t, "")
+	b.Close(ctx)
+	for _, job := range b.jobs {
+		turn, err := b.store.Turn(ctx, 1, b.origin, job.turn.ID)
+		require.NoError(t, err)
+		require.Equal(t, "ready", turn.State)
+	}
+	b.close(ctx, true)
+	for _, job := range b.jobs {
+		turn, err := b.store.Turn(ctx, 1, b.origin, job.turn.ID)
+		require.NoError(t, err)
+		require.Equal(t, "cancelled", turn.State)
+	}
+}

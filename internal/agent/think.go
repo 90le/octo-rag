@@ -402,6 +402,8 @@ func (e *AgentEngine) streamThinkingToEventBus(
 	splitter := agenttools.NewThinkStreamSplitter()
 	thinkingOpen := false
 	answerStreamed := false
+	thoughtStreamed := false
+	toolCallEmitted := false
 	// A classified answer is buffered until its evidence can be checked at the
 	// end of the round. Without this hold, an LLM can stream an unsupported
 	// conclusion before the engine sees whether it requested any retrieval.
@@ -410,6 +412,9 @@ func (e *AgentEngine) streamThinkingToEventBus(
 	emitThought := func(content string, done bool) {
 		if content == "" && !done {
 			return
+		}
+		if content != "" {
+			thoughtStreamed = true
 		}
 		emittedEventTypes["thought_chunk"]++
 		e.eventBus.Emit(ctx, event.Event{
@@ -478,6 +483,7 @@ func (e *AgentEngine) streamThinkingToEventBus(
 
 				if toolCallID != "" && toolName != "" && !pendingToolCalls[toolCallID] {
 					pendingToolCalls[toolCallID] = true
+					toolCallEmitted = true
 					emittedEventTypes["tool_call_pending"]++
 					e.eventBus.Emit(ctx, event.Event{
 						ID:        fmt.Sprintf("%s-tool-call-pending", toolCallID),
@@ -491,6 +497,7 @@ func (e *AgentEngine) streamThinkingToEventBus(
 						},
 					})
 				} else if toolCallID != "" && pendingToolCalls[toolCallID] && args != nil {
+					toolCallEmitted = true
 					emittedEventTypes["tool_call_progress"]++
 					_ = e.eventBus.Emit(ctx, event.Event{
 						ID:        fmt.Sprintf("%s-tool-call-progress", toolCallID),
@@ -514,6 +521,9 @@ func (e *AgentEngine) streamThinkingToEventBus(
 					if !exists {
 						eventID = generateEventID("thinking-tool")
 						thinkingToolIDs[toolCallID] = eventID
+					}
+					if chunk.Content != "" {
+						thoughtStreamed = true
 					}
 					emittedEventTypes["thinking_tool_chunk"]++
 					e.eventBus.Emit(ctx, event.Event{
@@ -593,7 +603,14 @@ func (e *AgentEngine) streamThinkingToEventBus(
 			})
 		}
 		logger.Errorf(ctx, "[Agent][Thinking] Iteration-%d failed: %v", iteration+1, err)
-		if answerStreamed {
+		// Held streams may still have emitted un-retracted thought or tool-call
+		// events to the client; block replay in that case. Conversely, if an
+		// unheld stream only emitted transient answer text retracted by
+		// Replace:true on ErrProtocolArtifact (with no tool calls), allow the
+		// caller's single safe protocol retry.
+		heldClientEmitted := (holdAnswer || e.holdCollaborationAnswer) && (thoughtStreamed || toolCallEmitted)
+		retractedProtocol := ctx.Err() == nil && errors.Is(err, agenttools.ErrProtocolArtifact) && !toolCallEmitted
+		if (answerStreamed && !retractedProtocol) || heldClientEmitted {
 			return nil, partialStreamError{err: err}
 		}
 		return nil, err

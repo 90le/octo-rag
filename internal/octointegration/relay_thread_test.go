@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 // The in-process protocol fixture retains idempotent creation keys across
 // adapter replacement. It has no network, chat or user credential methods.
 type threadFixture struct {
+	mu         sync.Mutex
 	byKey      map[string]string
 	status     map[string]RelayThreadStatus
 	denied     string
@@ -39,7 +41,9 @@ func (f *threadFixture) CheckRelay(ctx context.Context, t RelayTarget, o *RelayO
 	if o == nil {
 		return ErrRelayDenied
 	}
+	f.mu.Lock()
 	st, ok := f.status[child]
+	f.mu.Unlock()
 	if !ok || st.GroupID != t.GroupID || !st.Writable {
 		return ErrRelayDenied
 	}
@@ -47,6 +51,8 @@ func (f *threadFixture) CheckRelay(ctx context.Context, t RelayTarget, o *RelayO
 }
 
 func (f *threadFixture) ResolveRelayThread(_ context.Context, t RelayTarget, key, current string) (RelayThreadStatus, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.checked++
 	if current == "" {
 		current = f.byKey[key]

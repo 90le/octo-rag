@@ -357,7 +357,10 @@ func (s *RelayStore) RunRelayBatchWithWaitPolicy(ctx context.Context, o RelayOri
 			state, err = "unknown", e
 			return
 		}
-		batch.Close(final)
+		cancelReady := errors.Is(err, ErrRelayRevoked) ||
+			(errors.Is(err, ErrRelayDenied) && !errors.Is(err, ErrRelayNotSent)) ||
+			stopping || relayStoppedBeforeDispatch(err)
+		batch.close(final, cancelReady)
 	}()
 	if progress := channel.Progress; progress != nil {
 		batch.channel.Progress = func(v types.ChannelCollaborationStatus) {
@@ -380,6 +383,9 @@ func (s *RelayStore) RunRelayBatchWithWaitPolicy(ctx context.Context, o RelayOri
 	stopAt := time.Time{}
 	stopGrace := min(2*time.Second, max(500*time.Millisecond, 4*rt.Poll))
 	var stopCtx context.Context
+	var lastReady uint32
+	var lastComplete bool
+	var lastWaitCheck time.Time
 	requests := batch.requests()
 	for {
 		loopCtx := ctx
@@ -428,38 +434,43 @@ func (s *RelayStore) RunRelayBatchWithWaitPolicy(ctx context.Context, o RelayOri
 					ready |= 1 << i
 				}
 			}
-			mask, finish, e := wait(ctx, ready, len(batch.jobs), complete)
-			if e != nil {
-				if relayStoppedBeforeDispatch(e) {
-					stopping = true
-					stopAt = time.Now().Add(stopGrace)
-					keepCtx, keepCancel := context.WithTimeout(context.WithoutCancel(ctx), stopGrace+5*time.Second)
-					defer keepCancel()
-					stopCtx = keepCtx
-					e = rt.CancelChannel(stopCtx, local, nil)
+			// Throttle idle inbox/window reads to 1s while reacting immediately
+			// to readiness or completion transitions.
+			if lastWaitCheck.IsZero() || ready != lastReady || complete != lastComplete || time.Since(lastWaitCheck) >= time.Second {
+				lastReady, lastComplete, lastWaitCheck = ready, complete, time.Now()
+				mask, finish, e := wait(ctx, ready, len(batch.jobs), complete)
+				if e != nil {
+					if relayStoppedBeforeDispatch(e) {
+						stopping = true
+						stopAt = time.Now().Add(stopGrace)
+						keepCtx, keepCancel := context.WithTimeout(context.WithoutCancel(ctx), stopGrace+5*time.Second)
+						defer keepCancel()
+						stopCtx = keepCtx
+						e = rt.CancelChannel(stopCtx, local, nil)
+						stopCollection()
+						if e != nil {
+							return "", e
+						}
+						continue
+					}
+					if errors.Is(e, context.Canceled) {
+						stopParent()
+					}
+					return "", e
+				}
+				if mask&^ready != 0 {
+					return "", ErrRelayDenied
+				}
+				if finish {
 					stopCollection()
-					if e != nil {
-						return "", e
+					selected = make(map[string]string, len(requests))
+					for i, r := range requests {
+						if mask&(1<<i) != 0 {
+							selected[r.Name] = "succeeded"
+						}
 					}
-					continue
+					break
 				}
-				if errors.Is(e, context.Canceled) {
-					stopParent()
-				}
-				return "", e
-			}
-			if mask&^ready != 0 {
-				return "", ErrRelayDenied
-			}
-			if finish {
-				stopCollection()
-				selected = make(map[string]string, len(requests))
-				for i, r := range requests {
-					if mask&(1<<i) != 0 {
-						selected[r.Name] = "succeeded"
-					}
-				}
-				break
 			}
 		}
 		select {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 type testProduct struct {
@@ -571,4 +572,103 @@ func TestRemoteMemberAnswerByteBoundary(t *testing.T) {
 	got = remoteAnswer(source)
 	require.True(t, got.Truncated)
 	require.Empty(t, got.Answer)
+}
+
+func TestRemoteLookupContinuousWakeupAfterBackoff(t *testing.T) {
+	p := &testProduct{}
+	r, b := productParent(t, p)
+	r.Lease = 30 * time.Second
+	r.RemoteRequestTimeout = time.Minute
+	g := tickProduct(t, r, b)
+	h := *current(g.Members[0]).Remote
+	require.Equal(t, "waiting", current(g.Members[0]).State)
+
+	var writes atomic.Int32
+	require.NoError(t, r.Store.db.Callback().Update().After("gorm:update").Register("test:lookup-writes", func(*gorm.DB) {
+		writes.Add(1)
+	}))
+
+	var ready atomic.Bool
+	backoffReached := make(chan struct{})
+	var notifyOnce sync.Once
+	p.read = func(_ context.Context, w Work) (Result, error) {
+		if ready.Load() {
+			return Result{Remote: w.Run.Remote, Answer: "woken"}, nil
+		}
+		if p.reads.Load() >= 3 {
+			// At read #3, backoff is 2s (after 500ms and 1s empty polls).
+			notifyOnce.Do(func() { close(backoffReached) })
+		}
+		return Result{Remote: w.Run.Remote}, nil
+	}
+
+	var work Work
+	require.NoError(t, r.Store.Change(t.Context(), b.Scope, func(g *Group) error {
+		v := current(g.Members[0])
+		v.Owner, v.Lease = "lookup-wake", time.Now().Add(r.Lease)
+		work = remoteWork(g, g.Members[0], v)
+		return nil
+	}))
+	writesBefore := writes.Load()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.lookup(t.Context(), work)
+	}()
+
+	select {
+	case <-backoffReached:
+	case <-time.After(5 * time.Second):
+		t.Fatal("lookup did not reach backoff polls")
+	}
+	// Allow lookup to enter its 2s backoff select, proving 0 DB writes while polling empty.
+	time.Sleep(50 * time.Millisecond)
+	require.Equal(t, writesBefore, writes.Load(), "empty lookup polls must not write to DB")
+
+	ready.Store(true)
+	start := time.Now()
+	NotifyRemoteWakeup(h.TurnID)
+	select {
+	case <-done:
+	case <-time.After(200 * time.Millisecond):
+		t.Fatalf("wakeup took too long (>200ms) while in backoff")
+	}
+	elapsed := time.Since(start)
+	require.Less(t, elapsed, 200*time.Millisecond)
+
+	g = read(t, r.Store, b.Scope)
+	require.Equal(t, "succeeded", current(g.Members[0]).State)
+	require.Len(t, g.Events, 1)
+	require.Contains(t, g.Events[0].Content, "woken")
+	// Only the final storeReply commit should have written after claim.
+	require.Equal(t, writesBefore+1, writes.Load())
+}
+
+func TestRemoteLookupSkipsDuplicatePostCapabilitiesOnEmptyPoll(t *testing.T) {
+	p := &testProduct{}
+	w := Work{
+		Member: Member{Target: MemberRef{Kind: MemberOctoProduct, Ref: "private-target", Version: 2}},
+		Run:    Run{Remote: &ExecutionHandle{RequestID: "req", MemberID: "m", RunID: "r", Attempt: 1, TurnID: "t", Receipt: "rc", Cursor: 1, Deadline: time.Now().Add(time.Minute)}},
+	}
+	p.read = func(_ context.Context, w Work) (Result, error) { return Result{Remote: w.Run.Remote}, nil }
+	_, err := lookupResult(t.Context(), p, w, nil)
+	require.NoError(t, err)
+	require.Equal(t, int32(1), p.checks.Load(), "empty poll must skip duplicate post-lookup Capabilities")
+
+	p.checks.Store(0)
+	p.read = func(context.Context, Work) (Result, error) { return Result{Answer: "verified"}, nil }
+	_, err = lookupResult(t.Context(), p, w, nil)
+	require.NoError(t, err)
+	require.Equal(t, int32(2), p.checks.Load(), "answer return must still verify Capabilities before and after Lookup")
+
+	p.checks.Store(0)
+	p.read = func(_ context.Context, w Work) (Result, error) {
+		next := *w.Run.Remote
+		next.Cursor++
+		return Result{Remote: &next}, nil
+	}
+	_, err = lookupResult(t.Context(), p, w, nil)
+	require.NoError(t, err)
+	require.Equal(t, int32(2), p.checks.Load(), "handle update must still verify Capabilities before and after Lookup")
 }

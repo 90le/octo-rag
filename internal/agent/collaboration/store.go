@@ -410,6 +410,10 @@ type groupSnapshot struct {
 	group *Group
 }
 
+// errRuntimeNoChange lets runtime callbacks bail out after hot-only checks
+// without invoking splitGroup or json.Marshal.
+var errRuntimeNoChange = errors.New("collaboration runtime unchanged")
+
 // Only lease renewals, progress and budget accounting use this path. They do not
 // consult or mutate snapshots, mail or results.
 func (s *Store) changeRuntime(ctx context.Context, scope Scope, fn func(*Group) error) error {
@@ -460,7 +464,7 @@ func (s *Store) change(ctx context.Context, scope Scope, fn func(*Group) error, 
 				if splitErr != nil {
 					return splitErr
 				}
-				if len(next.Data)+row.payloadBytes > maxAggregateBytes {
+				if len(next.Data)+len(next.RuntimeData)+row.payloadBytes > maxAggregateBytes {
 					// Recheck the full aggregate before discarding or compacting
 					// history. Never write a partial snapshot to cold storage.
 					hotOnly = false

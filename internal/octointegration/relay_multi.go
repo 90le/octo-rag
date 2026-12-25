@@ -228,14 +228,26 @@ func (s *RelayStore) planRelayBatch(ctx context.Context, o RelayOrigin, original
 	return b, nil
 }
 
-// Close cancels outstanding work. Unknown I/O remains fenced for reconciliation.
+// Close cancels outstanding non-ready work. Verified ready replies stay intact
+// for recovery/reconciliation unless cancellation is explicitly requested.
 func (b *RelayBatch) Close(ctx context.Context) {
+	b.close(ctx, false)
+}
+
+func (b *RelayBatch) close(ctx context.Context, cancelReady bool) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	for _, j := range b.jobs {
-		if j.turn.ID != "" {
-			_ = b.store.Advance(ctx, b.input.Parent.TenantID, b.origin, j.turn.ID, "cancelled", "", 0)
+		if j.turn.ID == "" {
+			continue
 		}
+		if !cancelReady {
+			turn, err := b.store.Turn(ctx, b.input.Parent.TenantID, b.origin, j.turn.ID)
+			if err != nil || turn.State == "ready" {
+				continue
+			}
+		}
+		_ = b.store.Advance(ctx, b.input.Parent.TenantID, b.origin, j.turn.ID, "cancelled", "", 0)
 	}
 }
 

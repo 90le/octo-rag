@@ -1,12 +1,19 @@
 package octo
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/im"
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/stretchr/testify/require"
@@ -344,4 +351,147 @@ func TestPinnedExternalBudgetCompatibility(t *testing.T) {
 		_, _, _, err := pinnedExternalBudget(bad)
 		require.ErrorIs(t, err, oi.ErrRelayDenied)
 	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (fn roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }
+
+func TestRelayAdditionalWakeupResponsiveness(t *testing.T) {
+	f := newRelayFlow(t)
+	f.additionalFlow = true
+	f.activate(t, "Example", "expert_bot")
+	f.activate(t, "Sample", "second_bot")
+
+	var secondReady, followReady atomic.Bool
+	var secondPolls, followPolls atomic.Int32
+	secondBackedOff, followBackedOff := make(chan struct{}), make(chan struct{})
+	var secondOnce, followOnce sync.Once
+	baseRT := f.a.api.http.Transport
+	if baseRT == nil {
+		baseRT = http.DefaultTransport
+	}
+	const alternateSubarea = "1234567890123457"
+	f.a.api.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/v1/bot/messages/sync" && r.Body != nil {
+			raw, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+			var req struct {
+				ChannelID  string `json:"channel_id"`
+				StartSeq   uint32 `json:"start_message_seq"`
+				LimitCount int    `json:"limit"`
+			}
+			_ = json.Unmarshal(raw, &req)
+			if strings.Contains(req.ChannelID, alternateSubarea) && req.StartSeq == 2 && !secondReady.Load() {
+				if secondPolls.Add(1) >= 3 {
+					secondOnce.Do(func() { close(secondBackedOff) })
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"messages":[]}`)),
+					Request:    r,
+				}, nil
+			}
+			if req.ChannelID == testRelayChannel && req.StartSeq == 5 && !followReady.Load() {
+				if followPolls.Add(1) >= 3 {
+					followOnce.Do(func() { close(followBackedOff) })
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"messages":[]}`)),
+					Request:    r,
+				}, nil
+			}
+		}
+		return baseRT.RoundTrip(r)
+	})
+
+	in := f.question(t, "42", "alice", "分别说明 Example 与 Sample 的用法")
+	in.MaxIterations = 5
+	var cards []im.ProductCapability
+	in.Discover = func(c []im.ProductCapability) { cards = c }
+	handled, err := f.run(t, in)
+	require.NoError(t, err)
+	require.False(t, handled)
+	require.Len(t, cards, 2)
+	if cards[0].Target.BotUID != "expert_bot" {
+		cards[0], cards[1] = cards[1], cards[0]
+	}
+
+	in.Discover = nil
+	in.Assignments = []im.ProductAssignment{{Target: cards[0].Target, Question: "Example 如何配置"}}
+	in.Review = func(_ context.Context, _ string) (string, error) {
+		extra := in
+		extra.PriorTargets = in.Assignments
+		extra.Review, extra.Reply = nil, nil
+		extra.Collect = func(string) error { return nil }
+
+		// 1. Additional member (collectAdditional) wakes on turnID in <200ms after backoff.
+		extra.Assignments = []im.ProductAssignment{{Target: cards[1].Target, Question: "Sample 使用步骤"}}
+		addDone := make(chan error, 1)
+		go func() {
+			_, e := f.run(t, extra)
+			addDone <- e
+		}()
+		select {
+		case <-secondBackedOff:
+		case <-time.After(5 * time.Second):
+			t.Fatal("collectAdditional did not reach backoff polls")
+		}
+		var turnID string
+		require.NoError(t, f.a.db.Table("octo_relay_turns r").
+			Joins("JOIN octo_relay_threads h ON h.tenant_id = r.tenant_id AND h.id = r.thread_id").
+			Where("r.tenant_id = ? AND h.target_id = ? AND r.state = 'waiting'", in.TenantID, cards[1].Target.ID).
+			Pluck("r.id", &turnID).Error)
+		require.NotEmpty(t, turnID)
+		time.Sleep(50 * time.Millisecond)
+		secondReady.Store(true)
+		start := time.Now()
+		collaboration.NotifyRemoteWakeup(turnID)
+		select {
+		case e := <-addDone:
+			require.NoError(t, e)
+		case <-time.After(200 * time.Millisecond):
+			t.Fatal("collectAdditional wakeup took >200ms")
+		}
+		require.Less(t, time.Since(start), 200*time.Millisecond)
+
+		// 2. Follow-up (askPriorMember) wakes on subarea_id in <200ms after backoff.
+		extra.PriorTargets = append(slices.Clone(extra.PriorTargets), extra.Assignments[0])
+		extra.Assignments = []im.ProductAssignment{{Target: cards[0].Target, Question: "Example 进一步解释一下", ContinueTopic: true}}
+		followDone := make(chan error, 1)
+		go func() {
+			_, e := f.run(t, extra)
+			followDone <- e
+		}()
+		select {
+		case <-followBackedOff:
+		case <-time.After(5 * time.Second):
+			t.Fatal("askPriorMember did not reach backoff polls")
+		}
+		var subareaID string
+		require.NoError(t, f.a.db.Table("octo_relay_threads").
+			Where("tenant_id = ? AND target_id = ?", in.TenantID, cards[0].Target.ID).
+			Pluck("subarea_id", &subareaID).Error)
+		require.NotEmpty(t, subareaID)
+		time.Sleep(50 * time.Millisecond)
+		followReady.Store(true)
+		start = time.Now()
+		collaboration.NotifyRemoteWakeup(subareaID)
+		select {
+		case e := <-followDone:
+			require.NoError(t, e)
+		case <-time.After(200 * time.Millisecond):
+			t.Fatal("askPriorMember wakeup took >200ms")
+		}
+		require.Less(t, time.Since(start), 200*time.Millisecond)
+
+		return "参考设置说明、第二份资料、补充答复", nil
+	}
+	f.wantReply = "参考设置说明"
+	handled, err = f.run(t, in)
+	require.NoError(t, err)
+	require.True(t, handled)
 }

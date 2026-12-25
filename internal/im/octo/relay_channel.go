@@ -38,6 +38,9 @@ type relayChannel struct {
 	localGap           bool
 	strategy           string
 	planner            oi.RelayPlanner
+	// recheckGuard runs uncached before authCache lookup so durable parent/owner
+	// lease checks and caller cancellation are always evaluated live.
+	recheckGuard func(context.Context) error
 	// New tasks use a per-request confirmed wait. Zero wait preserves legacy
 	// absolute deadlines; hard is only an explicit root/channel hard cutoff.
 	wait       time.Duration
@@ -150,6 +153,11 @@ func (f *relayChannel) verifyExpertAccess(ctx context.Context, t oi.RelayTarget)
 func (f *relayChannel) recheck(ctx context.Context) error {
 	if f.in.Recheck == nil {
 		return oi.ErrRelayDenied
+	}
+	if f.recheckGuard != nil {
+		if err := f.recheckGuard(ctx); err != nil {
+			return err
+		}
 	}
 	cache := f.authCache
 	fresh := isForceFresh(ctx)
