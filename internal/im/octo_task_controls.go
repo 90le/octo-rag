@@ -54,6 +54,7 @@ type OctoTaskRef struct {
 	UpdatedAt            time.Time  `gorm:"type:timestamp"`
 }
 
+// TableName returns the durable task reference table name.
 func (OctoTaskRef) TableName() string { return "octo_task_refs" }
 
 // OctoTaskControl is the short-transaction acceptance ledger for task
@@ -95,6 +96,7 @@ type OctoTaskControl struct {
 	UpdatedAt           time.Time  `gorm:"type:timestamp"`
 }
 
+// TableName returns the durable task control table name.
 func (OctoTaskControl) TableName() string { return "octo_task_controls" }
 
 const (
@@ -310,15 +312,6 @@ func octoTaskTerminal(state string) bool {
 	}
 }
 
-func octoTaskActive(state string) bool {
-	switch state {
-	case octoTaskStateQueued, octoTaskStateRunning, octoTaskStateWaiting, octoTaskStatePaused, octoTaskStateStopping:
-		return true
-	default:
-		return false
-	}
-}
-
 func (s *Service) octoControlReceivedAt(ctx context.Context, b *octoExecutionBinding, requestMessageID string) time.Time {
 	now := time.Now().UTC()
 	if s == nil || s.db == nil || b == nil || requestMessageID == "" {
@@ -435,6 +428,13 @@ func (s *Service) octoTaskCandidates(ctx context.Context, b *octoExecutionBindin
 			b.agentID, b.accountID, b.scopeID, b.octoIdentityGeneration()).
 		Where("chat_type = ? AND chat_id = ? AND group_id = ? AND subarea_id = ?",
 			string(b.msg.ChatType), b.msg.ChatID, b.msg.Extra["octo_group_id"], b.subareaID())
+	visibility := s.db.Where("owner_user_id = ? AND owner_digest = ? AND channel_session_id = ? AND session_id = ?",
+		b.msg.UserID, b.ownerDigest(), b.mappingID, b.sessionID)
+	if b.msg.ChatType == ChatTypeGroup && scope != nil && scope.CanManageScope &&
+		policy.Mode != types.CollaborationModeOff && policy.AllowAdminStop {
+		visibility = visibility.Or("admin_stop_allowed = ?", true)
+	}
+	q = q.Where(visibility)
 	if activeOnly {
 		q = q.Where("state IN ?", []string{
 			octoTaskStateQueued, octoTaskStateRunning, octoTaskStateWaiting,
@@ -774,11 +774,6 @@ func (s *Service) beginOctoTaskExecution(ctx context.Context, b *octoExecutionBi
 	return run, stopped
 }
 
-func (s *Service) octoTaskStopRequested(ctx context.Context, b *octoExecutionBinding) bool {
-	stopped, _ := s.octoTaskStopState(ctx, b)
-	return stopped
-}
-
 func (s *Service) octoTaskStopState(ctx context.Context, b *octoExecutionBinding) (bool, bool) {
 	if s == nil || s.db == nil || b == nil {
 		return false, true
@@ -792,6 +787,9 @@ func (s *Service) octoTaskStopState(ctx context.Context, b *octoExecutionBinding
 			b.tenantID, b.channelID, b.octoBotID(), b.teamID()).
 		Take(&ref).Error
 	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, false
+		}
 		if isOctoTaskStorageMissing(err) {
 			return false, false
 		}
@@ -1076,22 +1074,6 @@ func octoCommandReplyRejected(reply string) bool {
 		strings.Contains(reply, "未修改任务") ||
 		strings.Contains(reply, "暂时无法") ||
 		strings.Contains(reply, "任务已结束")
-}
-
-func (s *Service) completeOctoTaskControlFromCommand(
-	ctx context.Context,
-	b *octoExecutionBinding,
-	decision octoTaskControlDecision,
-	c octoTeamCommand,
-	state, outcome string,
-	errorCode string,
-) {
-	action, _ := octoTaskCommandAction(c)
-	requestID := ""
-	if b != nil && b.msg.MessageID != "" {
-		requestID = b.msg.MessageID
-	}
-	s.completeOctoTaskControl(ctx, b, requestID, action, state, outcome, decision.ResultVersion, errorCode)
 }
 
 func (s *Service) octoTaskTargetForCommand(

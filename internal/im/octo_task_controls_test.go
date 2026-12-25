@@ -2,6 +2,7 @@ package im
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -135,6 +136,35 @@ func TestOctoTaskReferencesPersistCandidatesAcrossRestartAndIsolation(t *testing
 	for _, req := range f.service.qaQueue.queue {
 		req.cancel()
 	}
+}
+
+func TestOctoTaskCandidatesFilterAuthorizationBeforeBoundedQuery(t *testing.T) {
+	f := newBridgeFixture(t)
+	msg := f.input(t, "owner", "group", "本人任务")
+	f.send(t, msg)
+	ref := octoTaskRefBySource(t, f, msg.MessageID)
+	restarted := restartBridgeService(t, f)
+
+	now := time.Now().UTC()
+	for i := 0; i < 65; i++ {
+		decoy := ref
+		decoy.TaskID = fmt.Sprintf("d%011x", i+1)
+		decoy.SourceMessageID = fmt.Sprintf("octo:bot:decoy-%d", i+1)
+		decoy.OwnerUserID = fmt.Sprintf("other-%d", i+1)
+		decoy.OwnerDigest = fmt.Sprintf("%064x", i+1)
+		decoy.State = octoTaskStateRunning
+		decoy.CreatedAt = now.Add(time.Duration(i+1) * time.Second)
+		decoy.UpdatedAt = decoy.CreatedAt
+		require.NoError(t, f.service.db.Create(&decoy).Error)
+	}
+
+	list := f.input(t, "owner", "group", "/tasks")
+	require.NoError(t, restarted.HandleMessage(context.Background(), list, "channel"))
+	f.adapter.mu.Lock()
+	reply := strings.Join(f.adapter.replies[list.MessageID], "\n")
+	f.adapter.mu.Unlock()
+	require.Contains(t, reply, ref.TaskID)
+	require.NotContains(t, reply, "d00000000001")
 }
 
 func TestOctoTaskQueryAndStopAreDurableDuringLongTool(t *testing.T) {
