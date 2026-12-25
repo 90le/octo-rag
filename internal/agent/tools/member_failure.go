@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -14,6 +15,18 @@ import (
 // operation. An uncertain write is never permission to retry.
 func MemberFailure(code, dispatch string) *types.ToolResult {
 	return memberFailure(code, dispatch, "")
+}
+
+// memberValidationFailure reports a fixed public field/action validation hint
+// without ever echoing untrusted caller values.
+func memberValidationFailure(field, reason string) *types.ToolResult {
+	if field != "" && reason != "" {
+		return memberFailure("invalid", "none", field+": "+reason)
+	}
+	if field != "" {
+		return memberFailure("invalid", "none", field)
+	}
+	return memberFailure("invalid", "none", reason)
 }
 
 // detail is always a fixed public hint, never an error from the provider.
@@ -111,6 +124,31 @@ func knownMemberFailure(message string) *types.ToolResult {
 		return memberFailure("waiting", "none", "目标成员正在停止。")
 	case "execution outcome is uncertain; create a new task only after checking its effects":
 		return memberFailure("unknown", "unknown", "目标成员的上次执行结果未确认。")
+	case "only same-workspace reasoning agents without management privileges may be delegated":
+		return memberFailure("denied", "none", "仅可委派同工作区且无管理权限的推理型专家。")
+	case "selected resource is outside the delegated scope or no longer available":
+		return memberFailure("denied", "none", "所选资源超出委派授权范围或已不可用。")
+	case "delegated template identity changed":
+		return memberFailure("denied", "none", "委派专家模板身份已变更，请开启新轮次。")
+	case "delegated template permissions changed; start a newly authorized turn":
+		return memberFailure("denied", "none", "委派专家模板权限已变更，请开启新轮次。")
+	case "only child agents can address /root":
+		return memberFailure("denied", "none", "仅子任务可向主入口 /root 发送消息。")
+	case "expected 1 to 16 child agents":
+		return memberFailure("invalid", "none", "单批内部任务数量须在 1 到 16 之间。")
+	}
+	lower := strings.ToLower(message)
+	for _, needle := range []string{
+		"sqlite_busy",
+		"database is locked",
+		"serialization failure",
+		"could not serialize access",
+		"deadlock detected",
+		"cas contention",
+	} {
+		if strings.Contains(lower, needle) {
+			return memberFailure("busy", "none", "存储并发繁忙，请稍后重试。")
+		}
 	}
 	return nil
 }

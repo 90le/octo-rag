@@ -184,3 +184,36 @@ func TestMemberEvidenceIsNotCutAtGenericToolLimit(t *testing.T) {
 		})
 	}
 }
+
+func TestRegistryValidationHintForDelegateAgentIsSafeAndSpecific(t *testing.T) {
+	r := NewToolRegistry()
+	r.RegisterTool(&mockTool{
+		name:       ToolDelegateAgent,
+		parameters: json.RawMessage(`{"type":"object","properties":{"action":{"type":"string","enum":["list","assign"]}},"required":["action"]}`),
+	})
+	res, err := r.ExecuteTool(t.Context(), ToolDelegateAgent, json.RawMessage(`{"action":"secret-user-value"}`))
+	require.NoError(t, err)
+	require.False(t, res.Success)
+	require.Equal(t, "invalid", res.Data["code"])
+	require.Equal(t, "none", res.Data["dispatch"])
+	require.Contains(t, res.Data["reason"], "action")
+	require.NotContains(t, res.Error, "secret-user-value")
+}
+
+func TestRegistryAllowsLegacyDelegateAgentOmittedActionWithAssignments(t *testing.T) {
+	r := NewToolRegistry()
+	r.RegisterTool(&mockTool{
+		name:       ToolDelegateAgent,
+		parameters: json.RawMessage(`{"type":"object","properties":{"action":{"type":"string","enum":["list","assign"]},"assignments":{"type":"array"}},"required":["action"]}`),
+	})
+	res, err := r.ExecuteTool(t.Context(), ToolDelegateAgent, json.RawMessage(`{"assignments":[{"ref":"alpha-bot","question":"check"}]}`))
+	require.NoError(t, err)
+	require.True(t, res.Success)
+
+	// Missing both action and assignments is still rejected.
+	bad, err := r.ExecuteTool(t.Context(), ToolDelegateAgent, json.RawMessage(`{}`))
+	require.NoError(t, err)
+	require.False(t, bad.Success)
+	require.Equal(t, "invalid", bad.Data["code"])
+	require.Contains(t, bad.Data["reason"], "action")
+}

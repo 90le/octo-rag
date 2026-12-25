@@ -1102,6 +1102,16 @@ func TestFixedCoordinationGuidanceUsesOnlyAvailableTools(t *testing.T) {
 	require.Contains(t, prompt, "consult_team")
 	require.Contains(t, prompt, "optional")
 	require.NotContains(t, prompt, "spawn_agent")
+
+	// When delegate_agent is registered without consult_product, guidance stays unified.
+	unifiedReg := agenttools.NewToolRegistry()
+	unifiedReg.RegisterTool(&optionalTeamPromptTool{agenttools.NewBaseTool("delegate_agent", "unified", json.RawMessage(`{}`))})
+	unifiedReg.RegisterTool(&optionalTeamPromptTool{agenttools.NewBaseTool("spawn_agent", "local", json.RawMessage(`{}`))})
+	unifiedEngine := &AgentEngine{toolRegistry: unifiedReg, collaboration: &collaboration.Binding{}}
+	unifiedPrompt := unifiedEngine.collaborationGuidance()
+	require.Contains(t, unifiedPrompt, "delegate_agent")
+	require.Contains(t, unifiedPrompt, "internal:task_name")
+	require.NotContains(t, unifiedPrompt, "spawn_agent")
 }
 
 type optionalTeamPromptTool struct{ agenttools.BaseTool }
