@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -71,6 +74,8 @@ func newIMProjectSourceFixture(t *testing.T) *imProjectSourceFixture {
 
 	body := []byte("original bytes")
 	sha := workspaceDigest(body)
+	require.NoError(t, os.MkdirAll(filepath.Join(f.root, "sources"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(f.root, "sources", "source.pdf"), body, 0o600))
 	handle := "abcdefghijklmnopqrstuv"
 	resource := types.StoredResource{
 		ID: "res-1", Handle: handle, TenantID: 7, Provider: "local",
@@ -137,7 +142,7 @@ func newIMProjectSourceFixture(t *testing.T) *imProjectSourceFixture {
 func TestIMProjectResumeSourcesMapAllSourceKinds(t *testing.T) {
 	f := newIMProjectSourceFixture(t)
 	originals, refs, err := workspaceSourceRefsFromResumeSources(
-		f.ctx, f.db, f.scope, f.sources, nil, true,
+		f.ctx, f.db, f.files, f.scope, f.sources, nil, true,
 	)
 	require.NoError(t, err)
 	require.Len(t, originals, 1)
@@ -210,7 +215,7 @@ func TestIMProjectResumeDocumentProofRejectsChangeAfterValidation(t *testing.T) 
 	require.NoError(t, f.db.Model(&types.Knowledge{}).Where("id = ? AND tenant_id = ?", "doc-1", 7).
 		Updates(map[string]any{"title": "changed after validation", "updated_at": time.Now().UTC()}).Error)
 	_, _, err := workspaceSourceRefsFromResumeSources(
-		f.ctx, f.db, f.scope, f.sources, nil, true,
+		f.ctx, f.db, f.files, f.scope, f.sources, nil, true,
 	)
 	require.ErrorIs(t, err, ErrWorkspaceUnavailable,
 		"a document revision/state/digest changed after validation must not commit the old proof")
@@ -219,34 +224,127 @@ func TestIMProjectResumeDocumentProofRejectsChangeAfterValidation(t *testing.T) 
 func TestIMProjectResumeSourceRejectsUnverifiedOrChangedProof(t *testing.T) {
 	f := newIMProjectSourceFixture(t)
 	_, _, err := workspaceSourceRefsFromResumeSources(
-		f.ctx, f.db, f.scope, f.sources, nil, false,
+		f.ctx, f.db, f.files, f.scope, f.sources, nil, false,
 	)
 	require.ErrorIs(t, err, ErrWorkspaceUnavailable, "an unvalidated proof must not become durable provenance")
 
 	badChunk := append([]types.ResumeSource(nil), f.sources...)
 	badChunk[0].ContentRevision = 3
-	_, _, err = workspaceSourceRefsFromResumeSources(f.ctx, f.db, f.scope, badChunk, nil, true)
+	_, _, err = workspaceSourceRefsFromResumeSources(f.ctx, f.db, f.files, f.scope, badChunk, nil, true)
 	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
 
 	badResource := append([]types.ResumeSource(nil), f.sources...)
 	badResource[2].Digest = strings.Repeat("e", 64)
-	_, _, err = workspaceSourceRefsFromResumeSources(f.ctx, f.db, f.scope, badResource, nil, true)
+	_, _, err = workspaceSourceRefsFromResumeSources(f.ctx, f.db, f.files, f.scope, badResource, nil, true)
 	require.ErrorIs(t, err, ErrWorkspaceUnavailable, "changed resource ProofDigest must fail")
 
 	badOriginal := append([]types.ResumeSource(nil), f.sources...)
 	badOriginal[3].Digest = strings.Repeat("f", 64)
-	_, _, err = workspaceSourceRefsFromResumeSources(f.ctx, f.db, f.scope, badOriginal, nil, true)
+	_, _, err = workspaceSourceRefsFromResumeSources(f.ctx, f.db, f.files, f.scope, badOriginal, nil, true)
 	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
 
 	badScope := f.scope
 	badScope.TenantID = 8
-	_, _, err = workspaceSourceRefsFromResumeSources(f.ctx, f.db, badScope, f.sources, nil, true)
+	_, _, err = workspaceSourceRefsFromResumeSources(f.ctx, f.db, f.files, badScope, f.sources, nil, true)
 	require.ErrorIs(t, err, ErrWorkspaceUnavailable, "cross-tenant resume proof must fail")
 
 	require.NoError(t, f.db.Model(&types.ResourceBinding{}).
 		Where("id = ?", "binding-1").Update("relation", types.ResourceRelationAttachment).Error)
-	_, _, err = workspaceSourceRefsFromResumeSources(f.ctx, f.db, f.scope, f.sources, nil, true)
+	_, _, err = workspaceSourceRefsFromResumeSources(f.ctx, f.db, f.files, f.scope, f.sources, nil, true)
 	require.ErrorIs(t, err, ErrWorkspaceUnavailable, "resource revocation must fail closed")
+}
+
+func TestIMProjectResumeResourceRejectsChangedPhysicalBytes(t *testing.T) {
+	f := newIMProjectSourceFixture(t)
+	resourceOnly := []types.ResumeSource{f.sources[2]}
+	originalOnly := []types.ResumeSource{f.sources[3]}
+	_, _, err := workspaceSourceRefsFromResumeSources(
+		f.ctx, f.db, f.files, f.scope, f.sources, nil, true,
+	)
+	require.NoError(t, err)
+
+	require.NoError(t, os.WriteFile(filepath.Join(f.root, "sources", "source.pdf"), []byte("tampered bytes"), 0o600))
+	_, _, err = workspaceSourceRefsFromResumeSources(
+		f.ctx, f.db, f.files, f.scope, resourceOnly, nil, true,
+	)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable,
+		"a sealed conversion must re-read the current resource bytes")
+	_, _, err = workspaceSourceRefsFromResumeSources(
+		f.ctx, f.db, f.files, f.scope, originalOnly, nil, true,
+	)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable,
+		"an approved original must also fail closed when its bytes changed")
+
+	require.NoError(t, os.WriteFile(filepath.Join(f.root, "sources", "source.pdf"), f.originalBody, 0o600))
+	_, _, err = workspaceSourceRefsFromResumeSources(
+		f.ctx, f.db, f.files, f.scope, f.sources, nil, true,
+	)
+	require.NoError(t, err)
+}
+
+func TestIMProjectResumeDocumentConversionRejectsDraft(t *testing.T) {
+	f := newIMProjectSourceFixture(t)
+	metadata, err := types.NewManualKnowledgeMetadata(
+		"draft body", types.ManualKnowledgeStatusDraft, 1,
+	).ToJSON()
+	require.NoError(t, err)
+	updated := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	draft := types.Knowledge{
+		ID: "doc-draft", TenantID: 7, KnowledgeBaseID: "kb", Title: "Draft",
+		Type: types.KnowledgeTypeManual, Metadata: metadata,
+		ParseStatus: "draft", EnableStatus: "disabled", UpdatedAt: updated,
+	}
+	require.NoError(t, f.db.Create(&draft).Error)
+	view := octobusiness.ManagedDocument{
+		KnowledgeBaseID: draft.KnowledgeBaseID, KnowledgeID: draft.ID,
+		Title: draft.Title, Type: draft.Type,
+		PublicationStatus: types.ManualKnowledgeStatusDraft,
+		ParseStatus:       draft.ParseStatus, EnableStatus: draft.EnableStatus,
+		Revision: updated.UTC().Format(time.RFC3339Nano),
+		Content:  "draft body", ContentAvailable: true,
+	}
+	digest, err := types.ResumeDocumentDigest(view)
+	require.NoError(t, err)
+	source := types.ResumeSource{
+		Kind:            types.ResumeSourceKindDocument,
+		KnowledgeBaseID: draft.KnowledgeBaseID, KnowledgeID: draft.ID,
+		DocumentRevision: view.Revision,
+		DocumentState:    view.PublicationStatus + "/" + view.EnableStatus + "/" + view.ParseStatus,
+		Digest:           digest,
+	}
+	_, _, err = workspaceSourceRefsFromResumeSources(
+		f.ctx, f.db, f.files, f.scope, []types.ResumeSource{source}, nil, true,
+	)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable,
+		"a draft managed document cannot enter long-lived project provenance")
+}
+
+func TestIMProjectRealSessionValidateResumeSources(t *testing.T) {
+	f := newIMProjectSourceFixture(t)
+	knowledge := &knowledgeService{repo: repository.NewKnowledgeRepository(f.db)}
+	chunks := &chunkService{chunkRepository: repository.NewChunkRepository(f.db)}
+	kbs := &knowledgeBaseService{repo: repository.NewKnowledgeBaseRepository(f.db)}
+	agent := &agentService{
+		db: f.db, knowledgeService: knowledge, fileService: f.files,
+	}
+	sessions := &sessionService{
+		knowledgeService: knowledge, chunkService: chunks,
+		knowledgeBaseService: kbs, agentService: agent,
+	}
+	req := &types.QARequest{KnowledgeBaseIDs: []string{"kb"}}
+	resourceSource := []types.ResumeSource{f.sources[2]}
+	require.NoError(t, sessions.ValidateResumeSources(f.ctx, req, resourceSource))
+	require.NoError(t, sessions.ValidateIMProjectResumeSources(f.ctx, req, resourceSource))
+
+	require.NoError(t, os.WriteFile(filepath.Join(f.root, "sources", "source.pdf"), []byte("tampered bytes"), 0o600))
+	require.Error(t, sessions.ValidateResumeSources(f.ctx, req, resourceSource),
+		"the real session validator must re-read current resource bytes")
+	require.Error(t, sessions.ValidateIMProjectResumeSources(f.ctx, req, resourceSource))
+	require.NoError(t, os.WriteFile(filepath.Join(f.root, "sources", "source.pdf"), f.originalBody, 0o600))
+
+	require.Error(t, sessions.ValidateIMProjectResumeSources(
+		types.WithIMKnowledgeScope(f.ctx, []string{"other"}), req, resourceSource,
+	), "cross-scope validation must fail closed")
 }
 
 func TestIMProjectRegisteredOriginalPreservesRealImageFields(t *testing.T) {
@@ -265,7 +363,7 @@ func TestIMProjectRegisteredOriginalPreservesRealImageFields(t *testing.T) {
 		DocumentRevision: "source-v1", Digest: f.originalSHA,
 	}
 	originals, _, err := workspaceSourceRefsFromResumeSources(
-		f.ctx, f.db, f.scope, []types.ResumeSource{source},
+		f.ctx, f.db, f.files, f.scope, []types.ResumeSource{source},
 		[]types.KnowledgeOriginalRef{registered}, true,
 	)
 	require.NoError(t, err)
@@ -275,10 +373,18 @@ func TestIMProjectRegisteredOriginalPreservesRealImageFields(t *testing.T) {
 	changed := source
 	changed.Digest = strings.Repeat("f", 64)
 	_, _, err = workspaceSourceRefsFromResumeSources(
-		f.ctx, f.db, f.scope, []types.ResumeSource{changed},
+		f.ctx, f.db, f.files, f.scope, []types.ResumeSource{changed},
 		[]types.KnowledgeOriginalRef{registered}, true,
 	)
 	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+
+	require.NoError(t, os.WriteFile(filepath.Join(f.root, "sources", "source.pdf"), []byte("tampered bytes"), 0o600))
+	_, _, err = workspaceSourceRefsFromResumeSources(
+		f.ctx, f.db, f.files, f.scope, []types.ResumeSource{source},
+		[]types.KnowledgeOriginalRef{registered}, true,
+	)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable,
+		"registered originals must also re-read their physical source bytes")
 }
 
 func TestIMProjectProvenanceRevalidatesResumeProofAtSeal(t *testing.T) {

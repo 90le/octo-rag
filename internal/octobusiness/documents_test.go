@@ -75,7 +75,9 @@ func TestManagedDocumentsIncludeUnboundDraftOnlyWithNativeManagementGrant(t *tes
 }
 
 func TestRevalidateManagedDocumentResumeSourceRejectsStaleView(t *testing.T) {
-	row := manualDocument(t, "doc-stale", "kb-a", "Exact draft body", types.ManualKnowledgeStatusDraft)
+	row := manualDocument(t, "doc-stale", "kb-a", "Exact published body", types.ManualKnowledgeStatusPublish)
+	row.EnableStatus = "enabled"
+	row.ParseStatus = "ready"
 	view, err := managedDocumentView(row, true)
 	require.NoError(t, err)
 	digest, err := types.ResumeDocumentDigest(view)
@@ -89,18 +91,31 @@ func TestRevalidateManagedDocumentResumeSourceRejectsStaleView(t *testing.T) {
 
 	changedBody := *row
 	changedBody.Metadata, err = types.NewManualKnowledgeMetadata(
-		"Changed body", types.ManualKnowledgeStatusDraft, 1,
+		"Changed body", types.ManualKnowledgeStatusPublish, 1,
 	).ToJSON()
 	require.NoError(t, err)
 	require.False(t, RevalidateManagedDocumentResumeSource(&changedBody, source))
 
 	changedState := *row
-	changedState.ParseStatus = "ready"
+	changedState.ParseStatus = "completed"
 	require.False(t, RevalidateManagedDocumentResumeSource(&changedState, source))
 
 	changedRevision := *row
 	changedRevision.UpdatedAt = row.UpdatedAt.Add(time.Second)
 	require.False(t, RevalidateManagedDocumentResumeSource(&changedRevision, source))
+
+	draft := manualDocument(t, "doc-draft", "kb-a", "Draft body", types.ManualKnowledgeStatusDraft)
+	draftView, err := managedDocumentView(draft, true)
+	require.NoError(t, err)
+	draftDigest, err := types.ResumeDocumentDigest(draftView)
+	require.NoError(t, err)
+	draftSource := types.ResumeSource{
+		Kind: types.ResumeSourceKindDocument, KnowledgeBaseID: draft.KnowledgeBaseID,
+		KnowledgeID: draft.ID, DocumentRevision: draftView.Revision,
+		DocumentState: managedDocumentState(draftView), Digest: draftDigest,
+	}
+	require.False(t, RevalidateManagedDocumentResumeSource(draft, draftSource),
+		"draft managed documents cannot enter project provenance")
 }
 
 func TestManagedDocumentsRejectQueryOnlyRevokedAndGuessedIDs(t *testing.T) {
@@ -240,7 +255,8 @@ func TestManagedDocumentToolAttachesVerifiableProofAndRevocationFails(t *testing
 	require.Equal(t, types.ResumeSourceKindDocument, proof.Kind)
 	require.Equal(t, "doc-a", proof.KnowledgeID)
 	require.True(t, s.ValidateResumeSource(ctx, proof))
-	require.True(t, RevalidateManagedDocumentResumeSource(row, proof))
+	require.False(t, RevalidateManagedDocumentResumeSource(row, proof),
+		"a draft managed document is not eligible for project long-term provenance")
 
 	// The exact body is part of the proof: a changed draft or publication
 	// state cannot inherit the old tool result.

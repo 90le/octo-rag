@@ -40,6 +40,7 @@ type fakeProjectTurnRuntime struct {
 	verifyRevision string
 	verifyMessage  string
 	verifyBound    bool
+	verifyHeadOnly bool
 	verifyErr      error
 	session        *fakeProjectTurnSession
 }
@@ -60,12 +61,13 @@ func (r *fakeProjectTurnRuntime) VerifyRevision(_ context.Context, revisionID st
 }
 
 func (r *fakeProjectTurnRuntime) VerifyOutputRevision(
-	_ context.Context, revisionID, messageID string, projectBound bool,
+	_ context.Context, revisionID, messageID string, projectBound, headOnly bool,
 ) error {
 	r.verifyCalls++
 	r.verifyRevision = revisionID
 	r.verifyMessage = messageID
 	r.verifyBound = projectBound
+	r.verifyHeadOnly = headOnly
 	return r.verifyErr
 }
 
@@ -871,6 +873,7 @@ func TestIMProjectNoChangeAssociatesDerivedOutputsWithCurrentHead(t *testing.T) 
 	require.NoError(t, err)
 	require.True(t, item.ProjectBound)
 	require.Equal(t, "revision-head", item.ProjectRevision)
+	require.True(t, item.ProjectHeadOnly)
 	require.Equal(t, []string{"sent", "sent"}, item.States)
 }
 
@@ -894,7 +897,7 @@ func TestIMProjectNoRevisionOutputsExplicitlyRejectResend(t *testing.T) {
 	require.True(t, item.ProjectBound)
 	require.Empty(t, item.ProjectRevision)
 	require.False(t, item.savedBatch(), "a project output with no provable head must not be resendable")
-	require.ErrorIs(t, f.service.verifyProjectOutputRevision(ctx, "", msg.ID, true), ErrScopeDenied)
+	require.ErrorIs(t, f.service.verifyProjectOutputRevision(ctx, "", msg.ID, true, false), ErrScopeDenied)
 }
 
 func TestIMProjectLegacyPointerWithoutRevisionVerifiesOrBlocks(t *testing.T) {
@@ -902,15 +905,17 @@ func TestIMProjectLegacyPointerWithoutRevisionVerifiesOrBlocks(t *testing.T) {
 	runtime := &fakeProjectTurnRuntime{log: log}
 	service := &Service{projectTurns: runtime}
 	ctx := projectMainContext()
-	require.NoError(t, service.verifyProjectOutputRevision(ctx, "", "assistant-old", false))
+	require.NoError(t, service.verifyProjectOutputRevision(ctx, "", "assistant-old", false, false))
 	require.Equal(t, 1, runtime.verifyCalls)
 	require.Equal(t, "assistant-old", runtime.verifyMessage)
 	require.False(t, runtime.verifyBound)
+	require.False(t, runtime.verifyHeadOnly)
 
 	runtime.verifyErr = errors.New("no committed project receipt")
-	require.ErrorIs(t, service.verifyProjectOutputRevision(ctx, "", "assistant-old", false), ErrScopeDenied)
-	require.ErrorIs(t, service.verifyProjectOutputRevision(ctx, "", "assistant-new", true), ErrScopeDenied)
+	require.ErrorIs(t, service.verifyProjectOutputRevision(ctx, "", "assistant-old", false, false), ErrScopeDenied)
+	require.ErrorIs(t, service.verifyProjectOutputRevision(ctx, "", "assistant-new", true, true), ErrScopeDenied)
 	require.True(t, runtime.verifyBound)
+	require.True(t, runtime.verifyHeadOnly)
 }
 
 func TestIMProjectReportSinkDoesNotSendBeforeCommit(t *testing.T) {

@@ -26,6 +26,7 @@ type (
 	imProjectOutputCommittedKey  struct{}
 	projectOutputRevisionKey     struct{}
 	projectOutputPointerKey      struct{}
+	projectOutputHeadOnlyKey     struct{}
 	projectOutputReceiptStateKey struct{}
 	imProjectOutputUncertainKey  struct{}
 )
@@ -77,7 +78,7 @@ type imArtifactDiscarder interface {
 type imProjectTurnRuntime interface {
 	Begin(context.Context, appservice.IMProjectTurnStart) (appservice.IMProjectTurnSession, error)
 	VerifyRevision(context.Context, string) error
-	VerifyOutputRevision(context.Context, string, string, bool) error
+	VerifyOutputRevision(context.Context, string, string, bool, bool) error
 }
 
 // ErrIMProjectTurnAlreadyExecuted means the assistant turn already owns a
@@ -172,12 +173,6 @@ func (s *Service) validateIMProjectResumeSources(
 	if s == nil || s.sessionService == nil || ctx == nil || ctx.Err() != nil {
 		return ErrScopeDenied
 	}
-	validator, ok := s.sessionService.(interface {
-		ValidateResumeSources(context.Context, *types.QARequest, []types.ResumeSource) error
-	})
-	if !ok {
-		return ErrScopeDenied
-	}
 	turn, _ := ctx.Value(imArtifactTurnKey{}).(*imArtifactTurn)
 	if turn == nil || turn.req == nil || turn.req.scope == nil {
 		return ErrScopeDenied
@@ -194,6 +189,30 @@ func (s *Service) validateIMProjectResumeSources(
 	req := &types.QARequest{
 		Session: turn.req.session, CustomAgent: turn.req.agent,
 		KnowledgeBaseIDs: kbIDs,
+	}
+	// The project layer requires published reference documents only. A
+	// management-only draft can still be used by the ordinary tools, but it
+	// cannot enter long-lived project provenance.
+	if validator, ok := s.sessionService.(interface {
+		ValidateIMProjectResumeSources(context.Context, *types.QARequest, []types.ResumeSource) error
+	}); ok {
+		if err := validator.ValidateIMProjectResumeSources(ctx, req, sources); err != nil {
+			return ErrScopeDenied
+		}
+		return nil
+	}
+	// Never claim that a generic validator proved project eligibility when it
+	// cannot distinguish drafts from published reference documents.
+	for _, source := range sources {
+		if source.Kind == types.ResumeSourceKindDocument {
+			return ErrScopeDenied
+		}
+	}
+	validator, ok := s.sessionService.(interface {
+		ValidateResumeSources(context.Context, *types.QARequest, []types.ResumeSource) error
+	})
+	if !ok {
+		return ErrScopeDenied
 	}
 	if err := validator.ValidateResumeSources(ctx, req, sources); err != nil {
 		return ErrScopeDenied
@@ -216,7 +235,7 @@ func containsString(values []string, want string) bool {
 // assistant-message-to-project-turn receipt; ambiguous or unprovable project
 // outputs fail closed while non-project legacy outputs remain unchanged.
 func (s *Service) verifyProjectOutputRevision(
-	ctx context.Context, revisionID, messageID string, projectBound bool,
+	ctx context.Context, revisionID, messageID string, projectBound, headOnly bool,
 ) error {
 	if s == nil || ctx == nil || ctx.Err() != nil {
 		return ErrScopeDenied
@@ -227,7 +246,9 @@ func (s *Service) verifyProjectOutputRevision(
 		}
 		return ErrScopeDenied
 	}
-	if err := s.projectTurns.VerifyOutputRevision(ctx, revisionID, messageID, projectBound); err != nil {
+	if err := s.projectTurns.VerifyOutputRevision(
+		ctx, revisionID, messageID, projectBound, headOnly,
+	); err != nil {
 		return ErrScopeDenied
 	}
 	return nil
@@ -359,6 +380,9 @@ func (s *Service) finishIMProjectTurn(
 		ctx = context.WithValue(ctx, projectOutputRevisionKey{}, revisionID)
 	}
 	ctx = context.WithValue(ctx, projectOutputPointerKey{}, true)
+	if !changed {
+		ctx = context.WithValue(ctx, projectOutputHeadOnlyKey{}, true)
+	}
 	autoDelivery := imProjectAutoDeliveryAllowed(ctx, stopUnconfirmed)
 	receiptState := "saved"
 	if autoDelivery {

@@ -183,6 +183,54 @@ func TestOctoResendOriginalWithoutGeneration(t *testing.T) {
 	require.Contains(t, f.reply(t, req.msg), "原件")
 }
 
+func TestOctoResendProjectOriginalRechecksRevisionWithoutModel(t *testing.T) {
+	for _, headOnly := range []bool{false, true} {
+		name := "member"
+		if headOnly {
+			name = "head-only"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newResendFixture(t)
+			seed := f.admit(t, "owner", "group", "生成并发送报告", "")
+			file := makeTestArtifact("report.pdf", f.data)
+			file.CreatedAt = time.Now()
+			msg := &types.Message{
+				ID: "project-answer", SessionID: seed.session.ID, Role: "assistant",
+				IsCompleted: true, Artifacts: types.MessageArtifacts{file}, CreatedAt: time.Now(),
+			}
+			f.messages.saved = msg
+			ctx := context.WithValue(seed.ctx, projectOutputRevisionKey{}, "revision-0")
+			ctx = context.WithValue(ctx, projectOutputPointerKey{}, true)
+			if headOnly {
+				ctx = context.WithValue(ctx, projectOutputHeadOnlyKey{}, true)
+			}
+			require.NoError(t, seed.octoBinding.rememberOutputs(ctx, msg, msg.Artifacts, false))
+			seed.cancel()
+
+			runtime := &fakeProjectTurnRuntime{}
+			f.service.projectTurns = runtime
+			req := f.admit(t, "owner", "group", "重发文件", "1")
+			f.service.executeQARequest(req)
+			require.GreaterOrEqual(t, runtime.verifyCalls, 2,
+				"handleOctoResend must recheck the project revision before disclosure")
+			require.Equal(t, "revision-0", runtime.verifyRevision)
+			require.Equal(t, "project-answer", runtime.verifyMessage)
+			require.True(t, runtime.verifyBound)
+			require.Equal(t, headOnly, runtime.verifyHeadOnly)
+			require.Equal(t, []string{req.msg.MessageID + "/report.pdf"}, f.transport.target)
+			require.Equal(t, [][]byte{f.data}, f.transport.sent)
+
+			runtime.verifyErr = errors.New("project source revoked")
+			beforeDenied := runtime.verifyCalls
+			denied := f.admit(t, "owner", "group", "重发文件", "1")
+			f.service.executeQARequest(denied)
+			require.Equal(t, beforeDenied+1, runtime.verifyCalls)
+			require.Len(t, f.transport.sent, 1, "a revoked project revision must not disclose cached bytes")
+			require.Contains(t, f.reply(t, denied.msg), "未找到可安全重发的原件")
+		})
+	}
+}
+
 func TestOctoResendOralSavedTimeline(t *testing.T) {
 	for _, batch := range []struct{ texts, binaries int }{{3, 0}, {0, 3}, {1, 2}, {1, 0}} {
 		for _, text := range []string{"文件发我？", "把刚才三个都发来", "把暂存的三个文件发给我", "现在发我吧", "把暂存的那几个发出来"} {

@@ -3,11 +3,15 @@ package service
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"io"
 	"slices"
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"gorm.io/gorm"
 )
 
@@ -124,8 +128,16 @@ func (t *IMProjectTurn) projectProvenance(ctx context.Context) (imProjectProvena
 	if err != nil {
 		return imProjectProvenance{}, err
 	}
+	var files interfaces.FileService
+	if len(evidence.ResumeSources) > 0 {
+		resolved, resolveErr := t.manager.resolveFiles(ctx, t.scope.TenantID)
+		if resolveErr != nil || resolved == nil {
+			return imProjectProvenance{}, ErrWorkspaceUnavailable
+		}
+		files = resolved
+	}
 	resumeOriginals, resumeRefs, err := workspaceSourceRefsFromResumeSources(
-		ctx, t.manager.db, t.scope, evidence.ResumeSources, evidence.Originals, true,
+		ctx, t.manager.db, files, t.scope, evidence.ResumeSources, evidence.Originals, true,
 	)
 	if err != nil {
 		return imProjectProvenance{}, err
@@ -207,6 +219,65 @@ func mergeProjectOriginalRefs(existing, incoming []types.KnowledgeOriginalRef) [
 		}
 	}
 	return out
+}
+
+func verifyIMProjectResourceBytes(
+	ctx context.Context,
+	files interfaces.FileService,
+	resource *types.StoredResource,
+	expected string,
+) error {
+	const maxVerifyBytes int64 = 192 << 20
+	if ctx == nil || ctx.Err() != nil || files == nil || resource == nil ||
+		resource.PhysicalPath == "" || resource.Size <= 0 || resource.Size > maxVerifyBytes ||
+		!workspaceHash.MatchString(expected) {
+		return ErrWorkspaceUnavailable
+	}
+	reader, err := files.GetFile(ctx, resource.PhysicalPath)
+	if err != nil || reader == nil {
+		return ErrWorkspaceUnavailable
+	}
+	hash := sha256.New()
+	n, readErr := io.Copy(hash, io.LimitReader(reader, resource.Size+1))
+	closeErr := reader.Close()
+	if readErr != nil || closeErr != nil || ctx.Err() != nil || n != resource.Size ||
+		hex.EncodeToString(hash.Sum(nil)) != expected {
+		return ErrWorkspaceUnavailable
+	}
+	return nil
+}
+
+func verifyIMProjectRegisteredOriginal(
+	ctx context.Context,
+	db *gorm.DB,
+	files interfaces.FileService,
+	document *types.Knowledge,
+	ref types.KnowledgeOriginalRef,
+) error {
+	if ctx == nil || ctx.Err() != nil || db == nil || document == nil ||
+		ref.TenantID == 0 || ref.TenantID != document.TenantID ||
+		ref.KnowledgeBaseID != document.KnowledgeBaseID || ref.KnowledgeID != document.ID ||
+		ref.ResourceID == "" || !workspaceHash.MatchString(ref.SourceSHA256) {
+		return ErrWorkspaceUnavailable
+	}
+	if document.IsManual() {
+		metadata, err := document.ManualMetadata()
+		if err != nil || metadata == nil || workspaceDigest([]byte(metadata.Content)) != ref.SourceSHA256 {
+			return ErrWorkspaceUnavailable
+		}
+		return nil
+	}
+	var resource types.StoredResource
+	if err := db.WithContext(ctx).Where(
+		"tenant_id = ? AND id = ? AND state = ? AND deleted_at IS NULL",
+		ref.TenantID, ref.ResourceID, types.ResourceStateActive,
+	).Take(&resource).Error; err != nil ||
+		resource.TenantID != ref.TenantID || resource.ID != ref.ResourceID ||
+		resource.Lifecycle != types.ResourceLifecyclePersistent || resource.ExpiresAt != nil ||
+		(resource.ContentHash != "" && resource.ContentHash != ref.SourceSHA256) {
+		return ErrWorkspaceUnavailable
+	}
+	return verifyIMProjectResourceBytes(ctx, files, &resource, ref.SourceSHA256)
 }
 
 func sortProjectSourceRefs(refs []types.WorkspaceSourceRef) {
@@ -414,6 +485,7 @@ func workspaceSourceRefsFromEvidence(
 func workspaceSourceRefsFromResumeSources(
 	ctx context.Context,
 	db *gorm.DB,
+	files interfaces.FileService,
 	scope WorkspaceScope,
 	sources []types.ResumeSource,
 	registered []types.KnowledgeOriginalRef,
@@ -558,6 +630,9 @@ func workspaceSourceRefsFromResumeSources(
 			// Approved source-file resources are the durable original source,
 			// even when the generic resource reader labels them "file".
 			kind = "original"
+			if err := verifyIMProjectResourceBytes(ctx, files, resource, approved.SHA256); err != nil {
+				return types.KnowledgeOriginalRef{}, err
+			}
 		}
 		if !originalRef && !document.IsManual() && resource != nil {
 			relation := source.ResourceRelation
@@ -665,6 +740,9 @@ func workspaceSourceRefsFromResumeSources(
 					if ref.SourceRevision != source.DocumentRevision || ref.SourceSHA256 != source.Digest ||
 						ref.Size <= 0 || ref.ImageIndex < 0 {
 						return nil, nil, ErrWorkspaceUnavailable
+					}
+					if err := verifyIMProjectRegisteredOriginal(ctx, db, files, document, ref); err != nil {
+						return nil, nil, err
 					}
 					if err := addOriginal(ref); err != nil {
 						return nil, nil, err

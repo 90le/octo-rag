@@ -40,16 +40,19 @@ type outputPointer struct {
 	// even when that turn had no project revision yet. Legacy non-project
 	// pointers omit it.
 	ProjectBound bool `json:",omitempty"`
-	Hashes       []string
-	States       []string        `json:",omitempty"`
-	Resends      []resendReceipt `json:",omitempty"`
-	Origins      []string        `json:",omitempty"`
-	Expires      int64
-	Uncertain    bool
-	GoalVersion  int64  `json:",omitempty"`
-	GoalDelivery bool   `json:",omitempty"`
-	Staged       bool   `json:",omitempty"`
-	Version      string `json:",omitempty"`
+	// ProjectHeadOnly marks derived outputs from a no-change turn verified
+	// against the existing project head rather than a new member revision.
+	ProjectHeadOnly bool `json:",omitempty"`
+	Hashes          []string
+	States          []string        `json:",omitempty"`
+	Resends         []resendReceipt `json:",omitempty"`
+	Origins         []string        `json:",omitempty"`
+	Expires         int64
+	Uncertain       bool
+	GoalVersion     int64  `json:",omitempty"`
+	GoalDelivery    bool   `json:",omitempty"`
+	Staged          bool   `json:",omitempty"`
+	Version         string `json:",omitempty"`
 }
 
 // Include the exact object and display name, not only the content. Never put
@@ -153,6 +156,9 @@ func (b *octoExecutionBinding) commitOutputBatch(
 	}
 	if bound, _ := ctx.Value(projectOutputPointerKey{}).(bool); bound {
 		record.ProjectBound = true
+	}
+	if headOnly, _ := ctx.Value(projectOutputHeadOnlyKey{}).(bool); headOnly {
+		record.ProjectHeadOnly = true
 	}
 	plan, e := currentTeamPlan(ctx)
 	if e != nil {
@@ -273,6 +279,7 @@ func (b *octoExecutionBinding) commitOutputBatch(
 					list[0].ProjectRevision = o.ProjectRevision
 				}
 				list[0].ProjectBound = list[0].ProjectBound || o.ProjectBound
+				list[0].ProjectHeadOnly = list[0].ProjectHeadOnly || o.ProjectHeadOnly
 				list[0].GoalDelivery = o.GoalDelivery
 				list[0].GoalVersion = o.GoalVersion
 				list[0].Resends = o.Resends
@@ -590,7 +597,7 @@ func (s *Service) handleOctoResend(ctx context.Context, req *qaRequest) bool {
 	}
 	check := func(checkCtx context.Context) error {
 		if err := s.verifyProjectOutputRevision(
-			checkCtx, item.ProjectRevision, item.Message, item.ProjectBound,
+			checkCtx, item.ProjectRevision, item.Message, item.ProjectBound, item.ProjectHeadOnly,
 		); err != nil {
 			return err
 		}

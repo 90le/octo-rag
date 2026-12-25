@@ -213,4 +213,44 @@ func TestIMProjectTurnUnchangedContentCreatesNoRevision(t *testing.T) {
 	var revisionCount int64
 	require.NoError(t, f.db.Model(&workspaceRevision{}).Where("operation_id=?", req.OperationID).Count(&revisionCount).Error)
 	require.Zero(t, revisionCount)
+
+	// A no-change turn keeps the previous head. Derived outputs from the new
+	// assistant message may disclose only after rechecking that head and lease;
+	// exact-member ownership still requires a newly committed TurnID.
+	require.Equal(t, base.RevisionID, projectTurn.HeadRevision())
+	require.NoError(t, projectTurn.VerifyDelivery(ctx, base.RevisionID))
+	manager := &IMProjectTurnManager{db: f.db, files: f.files}
+	require.NoError(t, manager.VerifyOutputRevision(
+		ctx, base.RevisionID, "assistant-next", true, true,
+	))
+	require.NoError(t, manager.VerifyOutputRevision(
+		ctx, base.RevisionID, "assistant-next", true, false,
+	), "a legacy no-change pointer may verify against the current head")
+	require.ErrorIs(t, projectTurn.BindDelivery(
+		ctx, base.RevisionID, "assistant-next", 0, base.Files[0].SHA256,
+	), ErrWorkspaceConflict, "a no-change turn never owns an exact revision member")
+
+	// Once another revision becomes the head, an unflagged legacy pointer no
+	// longer proves its source revision, while a server-marked head-only
+	// pointer remains bound to the revision it was verified against.
+	next, err := store.BeginTurn(ctx, scope, workspaceRequest(base.RevisionID, 16), workingFence, nil)
+	require.NoError(t, err)
+	edit := workspaceEdit("A", "changed")
+	edit.Path = "deck.txt"
+	advanced, err := next.Save(ctx, []WorkspaceDelta{edit})
+	require.NoError(t, err)
+	require.NotEqual(t, base.RevisionID, advanced.RevisionID)
+	require.ErrorIs(t, manager.VerifyOutputRevision(
+		ctx, base.RevisionID, "assistant-next", true, false,
+	), ErrWorkspaceUnavailable)
+	require.NoError(t, manager.VerifyOutputRevision(
+		ctx, base.RevisionID, "assistant-next", true, true,
+	))
+
+	f.live = false
+	require.Error(t, projectTurn.VerifyDelivery(ctx, base.RevisionID))
+	require.Error(t, manager.VerifyOutputRevision(
+		ctx, base.RevisionID, "assistant-next", true, true,
+	))
+	f.live = true
 }

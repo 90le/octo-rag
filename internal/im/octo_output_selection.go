@@ -69,7 +69,7 @@ func (s *Service) outputManifest(
 	var files types.MessageArtifacts
 	check := func(checkCtx context.Context) error {
 		if err := s.verifyProjectOutputRevision(
-			checkCtx, item.ProjectRevision, item.Message, item.ProjectBound,
+			checkCtx, item.ProjectRevision, item.Message, item.ProjectBound, item.ProjectHeadOnly,
 		); err != nil {
 			return err
 		}

@@ -206,7 +206,7 @@ func (m *IMProjectTurnManager) VerifyRevision(ctx context.Context, revisionID st
 }
 
 func (m *IMProjectTurnManager) verifyRevisionForTurn(
-	ctx context.Context, revisionID, messageID string,
+	ctx context.Context, revisionID, messageID string, allowHeadRevision bool,
 ) error {
 	identity, err := imWorkspaceIdentityFromContext(ctx)
 	if err != nil || !identity.Project {
@@ -229,9 +229,25 @@ func (m *IMProjectTurnManager) verifyRevisionForTurn(
 		return err
 	}
 	manifest, err := store.Read(ctx, scope, revisionID)
-	if err != nil || manifest == nil || manifest.RevisionID != revisionID ||
-		(messageID != "" && manifest.TurnID != messageID) {
+	if err != nil || manifest == nil || manifest.RevisionID != revisionID {
 		return ErrWorkspaceUnavailable
+	}
+	if messageID != "" && manifest.TurnID == messageID {
+		return nil
+	}
+	// A derived output from a no-change turn references the previously
+	// committed head, whose TurnID belongs to the earlier assistant message.
+	// New pointers carry ProjectHeadOnly explicitly. Legacy pointers saved
+	// before that marker are accepted only while the referenced revision is
+	// still the project's current head.
+	if !allowHeadRevision {
+		if messageID == "" {
+			return ErrWorkspaceUnavailable
+		}
+		head, err := store.Head(ctx, scope)
+		if err != nil || head == nil || head.RevisionID != revisionID {
+			return ErrWorkspaceUnavailable
+		}
 	}
 	return nil
 }
@@ -243,16 +259,19 @@ func (m *IMProjectTurnManager) verifyRevisionForTurn(
 // blocks disclosure. Non-project legacy outputs without a project mapping keep
 // their existing behavior.
 func (m *IMProjectTurnManager) VerifyOutputRevision(
-	ctx context.Context, revisionID, messageID string, projectBound bool,
+	ctx context.Context, revisionID, messageID string, projectBound, headOnly bool,
 ) error {
 	if m == nil || m.db == nil || ctx == nil || ctx.Err() != nil {
 		return ErrWorkspaceUnavailable
 	}
-	if projectBound && revisionID == "" {
+	if headOnly && (!projectBound || revisionID == "") {
+		return ErrWorkspaceUnavailable
+	}
+	if projectBound && (revisionID == "" || messageID == "") {
 		return ErrWorkspaceUnavailable
 	}
 	if revisionID != "" {
-		return m.verifyRevisionForTurn(ctx, revisionID, messageID)
+		return m.verifyRevisionForTurn(ctx, revisionID, messageID, headOnly)
 	}
 	identity, err := imWorkspaceIdentityFromContext(ctx)
 	if err != nil {
@@ -641,8 +660,16 @@ func (t *IMProjectTurn) BindDelivery(
 // VerifyDelivery rechecks the committed revision's live sources and the bound
 // turn lease before any external disclosure.
 func (t *IMProjectTurn) VerifyDelivery(ctx context.Context, revisionID string) error {
+	if t == nil || t.store == nil || ctx == nil {
+		return ErrWorkspaceUnavailable
+	}
 	receipt := t.committedReceipt()
-	if receipt == nil || receipt.RevisionID != revisionID || t.store == nil || ctx == nil {
+	committedMatch := receipt != nil && receipt.RevisionID == revisionID
+	// A no-change turn has no new receipt. Its derived outputs may still be
+	// delivered only after rechecking the current committed head and lease;
+	// exact member binding remains a separate, TurnID-bound operation.
+	headMatch := receipt == nil && t.base != nil && t.base.RevisionID == revisionID
+	if (!committedMatch && !headMatch) || revisionID == "" {
 		return ErrWorkspaceUnavailable
 	}
 	if t.grant.TurnBarrier == nil {
