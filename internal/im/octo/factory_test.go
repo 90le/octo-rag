@@ -18,6 +18,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
 	"github.com/Tencent/WeKnora/internal/octointegration"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -403,6 +404,75 @@ func TestRuntimePolicyEnforcesMembersBindingsAndRotation(t *testing.T) {
 	if _, err = a.AuthorizeExecution(context.Background(), nil, msg); err == nil {
 		t.Fatal("stale connection used")
 	}
+}
+
+func TestRuntimePolicyProjectCapabilityIsServerIssued(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "project-policy.db")), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+	require.NoError(t, db.AutoMigrate(&octointegration.Connection{}))
+	for _, sql := range []string{
+		`CREATE TABLE im_channels (id TEXT, tenant_id INTEGER, enabled BOOLEAN, credentials TEXT, knowledge_base_id TEXT, agent_id TEXT, updated_at DATETIME, deleted_at DATETIME)`,
+		`CREATE TABLE knowledge_bases (id TEXT,tenant_id INTEGER,deleted_at DATETIME)`,
+		`INSERT INTO knowledge_bases VALUES ('kb',1,NULL)`,
+		`INSERT INTO im_channels VALUES ('channel',1,1,'{"account_id":"account","bot_uid":"bot","dm_access_mode":"creator_only","allowed_dm_uids":[],"dm_allowlist_uids":[],"blocked_dm_uids":[],"dm_tools":{"allow_file_delivery":true,"allow_sandbox_shell":false,"allow_sandbox_skills":false,"allow_generated_files":false}}','kb','agent',CURRENT_TIMESTAMP,NULL)`,
+	} {
+		require.NoError(t, db.Exec(sql).Error)
+	}
+	require.NoError(t, db.Create(&octointegration.Connection{
+		TenantID: 1, AccountID: "account", Token: "snapshot",
+		VerifiedIdentity: types.JSON(`{"bot_uid":"bot","owner_uid":"owner"}`),
+	}).Error)
+	a, err := NewAdapter("bf_test", "bot")
+	require.NoError(t, err)
+	var capable atomic.Bool
+	capable.Store(true)
+	var calls atomic.Int32
+	a.policy = runtimePolicyWithProject(db, a, "channel", 1, "account", "snapshot",
+		func(_ context.Context, tenant uint64, channelID, agentID string, delivery bool) bool {
+			calls.Add(1)
+			return capable.Load() && delivery && tenant == 1 && channelID == "channel" && agentID == "agent"
+		})
+	msg := &im.IncomingMessage{Platform: Platform, UserID: "owner", ChatType: im.ChatTypeDirect}
+	scope, err := a.AuthorizeExecution(context.Background(), nil, msg)
+	require.NoError(t, err)
+	require.NotNil(t, scope)
+	require.True(t, scope.AllowFileDelivery)
+	require.True(t, scope.AllowProject)
+	require.False(t, scope.AllowSandboxShell)
+	require.False(t, scope.AllowSandboxSkills)
+	require.Equal(t, int32(1), calls.Load())
+
+	// Shell/Skill switches are independent; the server callback alone decides
+	// project capability. Revocation changes the effective scope fingerprint
+	// on the next live recheck.
+	require.NoError(t, db.Exec(`UPDATE im_channels SET credentials=? WHERE id='channel'`,
+		`{"account_id":"account","bot_uid":"bot","dm_access_mode":"creator_only","allowed_dm_uids":[],"dm_allowlist_uids":[],"blocked_dm_uids":[],"dm_tools":{"allow_file_delivery":true,"allow_sandbox_shell":true,"allow_sandbox_skills":true,"allow_generated_files":false}}`).Error)
+	shellScope, err := a.AuthorizeExecution(context.Background(), nil, msg)
+	require.NoError(t, err)
+	require.True(t, shellScope.AllowSandboxShell)
+	require.True(t, shellScope.AllowSandboxSkills)
+	require.True(t, shellScope.AllowProject)
+	require.NotEqual(t, im.ExecutionScopeFingerprint(scope), im.ExecutionScopeFingerprint(shellScope))
+	capable.Store(false)
+	revoked, err := a.AuthorizeExecution(context.Background(), nil, msg)
+	require.NoError(t, err)
+	require.False(t, revoked.AllowProject)
+	require.NotEqual(t, im.ExecutionScopeFingerprint(shellScope), im.ExecutionScopeFingerprint(revoked))
+
+	// Delivery=false is a first-release issuance gate and must not invoke the
+	// project policy as an inferred permission.
+	before := calls.Load()
+	require.NoError(t, db.Exec(`UPDATE im_channels SET credentials=? WHERE id='channel'`,
+		`{"account_id":"account","bot_uid":"bot","dm_access_mode":"creator_only","allowed_dm_uids":[],"dm_allowlist_uids":[],"blocked_dm_uids":[],"dm_tools":{"allow_file_delivery":false,"allow_sandbox_shell":false,"allow_sandbox_skills":false,"allow_generated_files":false}}`).Error)
+	capable.Store(true)
+	noDelivery, err := a.AuthorizeExecution(context.Background(), nil, msg)
+	require.NoError(t, err)
+	require.False(t, noDelivery.AllowFileDelivery)
+	require.False(t, noDelivery.AllowProject)
+	require.Equal(t, before, calls.Load())
 }
 
 func TestMembershipFailureOnlyRetriesServerAndTransportErrors(t *testing.T) {

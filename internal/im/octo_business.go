@@ -122,7 +122,7 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 			}
 			return err
 		}
-		ctx = octobusiness.WithReportSink(ctx, sink)
+		ctx = octobusiness.WithReportSink(ctx, s.projectAwareReportSink(sink))
 		if scope.AllowGeneratedFiles || scope.AllowFileDelivery || scope.AllowOriginalDelivery {
 			expected := scopeFingerprint(scope)
 			validate := func(callCtx context.Context) error {
@@ -147,6 +147,18 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 		}
 	}
 	return ctx
+}
+
+// projectAwareReportSink keeps direct report-file delivery behind the project
+// commit gate while leaving every non-project conversation on its old path.
+func (s *Service) projectAwareReportSink(direct octobusiness.ReportSink) octobusiness.ReportSink {
+	staged := s.stageTextDelivery(direct)
+	return func(callCtx context.Context, file *octobusiness.ReportArtifact) error {
+		if projectStage, _ := callCtx.Value(imProjectOutputStageKey{}).(*imProjectOutputStage); projectStage != nil {
+			return staged(callCtx, file)
+		}
+		return direct(callCtx, file)
+	}
 }
 
 func GetStringFromChannel(channel *IMChannel, key string) string {

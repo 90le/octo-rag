@@ -366,6 +366,7 @@ type Service struct {
 	// Used when tenant StorageEngineConfig cannot build a service for the URL scheme.
 	defaultFileSvc       interfaces.FileService
 	artifactCollector    imArtifactCollector
+	projectTurns         imProjectTurnRuntime
 	selectIMEnvironment  func(context.Context, []string) (context.Context, error)
 	previewIMEnvironment func(context.Context, *types.CustomAgent, []string, bool) bool
 	officePDF            officePDFRenderer
@@ -3854,15 +3855,30 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 	if err := persistTurnAssistant(ctx, assistantMsg); err != nil {
 		return s.failIMReply(qaCtx, assistantMsg, err)
 	}
-
-	// Register inflight mapping so cross-instance /stop can find this request
-	// and write a stop event to StreamManager.
+	// Register stop detection before project restore so /stop can cancel a
+	// long project-assisted restore as well as the model phase.
 	s.storeInflightMapping(qaCtx, userKey, session.ID, assistantMsg.ID)
 	defer s.clearInflightMapping(ctx, userKey, session.ID, assistantMsg.ID)
-
-	// Start StreamManager stop watcher — mirrors web's handleAgentEventsForSSE
-	// stop detection. Cancels qaCtx if a stop event is written by any instance.
 	go s.watchStreamManagerStop(qaCtx, session.ID, assistantMsg.ID, qaCancel)
+	projectCtx, projectTurn, projectExecuted, projectErr := s.startIMProjectTurn(qaCtx, assistantMsg.ID)
+	if projectErr != nil {
+		return s.failIMReply(qaCtx, assistantMsg, projectErr)
+	}
+	if projectExecuted {
+		return ErrIMProjectTurnAlreadyExecuted
+	}
+	if projectTurn != nil {
+		qaCtx = projectCtx
+		ctx = projectTurn.Apply(ctx)
+		ctx = withIMProjectOutputStage(ctx, projectCtx)
+		ctx = context.WithValue(ctx, imProjectTurnActiveKey{}, true)
+		ctx = context.WithValue(ctx, imProjectDeferredDeliveryKey{}, true)
+		defer func() {
+			if projectTurn != nil {
+				s.abortIMProjectTurn(context.WithoutCancel(qaCtx), projectTurn)
+			}
+		}()
+	}
 
 	// Run QA async
 	go func() {
@@ -4007,6 +4023,19 @@ loop:
 	answer = sanitizeOctoGitHubLineLinks(outCtx, answer)
 	if err := authorizeIMSources(ctx); err != nil {
 		return s.failIMReply(ctx, finalMsg, err)
+	}
+	if projectTurn != nil {
+		if finalErr == nil && !wasFallback && qaCtx.Err() == nil && ctx.Err() == nil {
+			var projectErr error
+			ctx, answer, projectErr = s.finishIMProjectTurn(ctx, projectTurn, finalMsg, answer)
+			projectTurn = nil
+			if projectErr != nil {
+				return s.failIMReply(ctx, finalMsg, projectErr)
+			}
+		} else {
+			s.abortIMProjectTurn(context.WithoutCancel(ctx), projectTurn)
+			projectTurn = nil
+		}
 	}
 	answer = s.finalizeIMArtifacts(ctx, finalMsg, answer, finalErr == nil && !wasFallback && qaCtx.Err() == nil)
 	parts.Answer = answer
@@ -4264,6 +4293,26 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 	if err := persistTurnAssistant(ctx, assistantMsg); err != nil {
 		return "", s.failIMReply(ctx, assistantMsg, err)
 	}
+	s.storeInflightMapping(ctx, userKey, session.ID, assistantMsg.ID)
+	defer s.clearInflightMapping(ctx, userKey, session.ID, assistantMsg.ID)
+	go s.watchStreamManagerStop(ctx, session.ID, assistantMsg.ID, cancel)
+	projectCtx, projectTurn, projectExecuted, projectErr := s.startIMProjectTurn(ctx, assistantMsg.ID)
+	if projectErr != nil {
+		return "", s.failIMReply(ctx, assistantMsg, projectErr)
+	}
+	if projectExecuted {
+		return "", ErrIMProjectTurnAlreadyExecuted
+	}
+	if projectTurn != nil {
+		ctx = projectCtx
+		ctx = context.WithValue(ctx, imProjectTurnActiveKey{}, true)
+		ctx = context.WithValue(ctx, imProjectDeferredDeliveryKey{}, true)
+		defer func() {
+			if projectTurn != nil {
+				s.abortIMProjectTurn(context.WithoutCancel(ctx), projectTurn)
+			}
+		}()
+	}
 
 	eventBus.On(event.EventAgentReferences, func(eventCtx context.Context, evt event.Event) error {
 		data, ok := evt.Data.(event.AgentReferencesData)
@@ -4317,13 +4366,6 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 		closeComplete()
 		return nil
 	})
-
-	// Register inflight mapping for cross-instance /stop via StreamManager.
-	s.storeInflightMapping(ctx, userKey, session.ID, assistantMsg.ID)
-	defer s.clearInflightMapping(ctx, userKey, session.ID, assistantMsg.ID)
-
-	// Start StreamManager stop watcher.
-	go s.watchStreamManagerStop(ctx, session.ID, assistantMsg.ID, cancel)
 
 	// Run QA async
 	go func() {
@@ -4420,6 +4462,14 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 	answer = octoGuardStoredAnswer(ctx, answer, finalMsg)
 	answer = renderExternalSources(ctx, answer, finalMsg.KnowledgeReferences...)
 	answer = sanitizeOctoGitHubLineLinks(ctx, answer)
+	if projectTurn != nil {
+		var projectErr error
+		ctx, answer, projectErr = s.finishIMProjectTurn(ctx, projectTurn, finalMsg, answer)
+		projectTurn = nil
+		if projectErr != nil {
+			return "", s.failIMReply(ctx, finalMsg, projectErr)
+		}
+	}
 	answer = s.finalizeIMArtifacts(ctx, finalMsg, answer, !wasFallback && ctx.Err() == nil)
 	if event.CheckCompletionEvidence(ctx) != nil {
 		return "", s.failIMReply(ctx, finalMsg, ErrScopeDenied)

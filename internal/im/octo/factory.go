@@ -29,6 +29,23 @@ func NewFactory(db *gorm.DB, services ...*octobusiness.Service) im.AdapterFactor
 // NewFactoryWithProductExecutor gives admitted questions access to the shared
 // scheduler. An unregistered adapter cannot claim a durable product member.
 func NewFactoryWithProductExecutor(db *gorm.DB, executor *ProductBotExecutor, services ...*octobusiness.Service) im.AdapterFactory {
+	return NewFactoryWithProductExecutorAndProject(db, executor, nil, services...)
+}
+
+// ProjectCapabilityFunc is evaluated on every native admission and recheck.
+// It is server-owned and runs only after the adapter has verified the channel,
+// connection and sender membership.
+type ProjectCapabilityFunc func(context.Context, uint64, string, string, bool) bool
+
+// NewFactoryWithProductExecutorAndProject adds server-issued controlled
+// project capability to the Octo policy. Passing nil preserves the legacy
+// behavior with AllowProject=false.
+func NewFactoryWithProductExecutorAndProject(
+	db *gorm.DB,
+	executor *ProductBotExecutor,
+	project ProjectCapabilityFunc,
+	services ...*octobusiness.Service,
+) im.AdapterFactory {
 	return func(ctx context.Context, channel *im.IMChannel, handler func(context.Context, *im.IncomingMessage) error) (im.Adapter, context.CancelFunc, error) {
 		if db == nil || channel.SessionMode == string(im.SessionModeThread) || im.ResolveMode(channel, "websocket") != "websocket" {
 			return nil, nil, errors.New("Octo requires database, websocket and per-user sessions")
@@ -71,8 +88,8 @@ func NewFactoryWithProductExecutor(db *gorm.DB, executor *ProductBotExecutor, se
 		if err = octointegration.NewStore(db).RecordVerifiedIdentity(ctx, channel.TenantID, account, connection.Token, octointegration.ConnectionIdentity{BotUID: reg.UID, Name: reg.Name, OwnerUID: reg.OwnerUID}); err != nil {
 			return nil, nil, err
 		}
-		adapter.policy = runtimePolicy(db, adapter, channel.ID, channel.TenantID, account, connection.Token)
-		adapter.receiptPolicy = scopedRuntimePolicy(db, adapter, channel.ID, channel.TenantID, account, connection.Token, true)
+		adapter.policy = runtimePolicyWithProject(db, adapter, channel.ID, channel.TenantID, account, connection.Token, project)
+		adapter.receiptPolicy = scopedRuntimePolicyWithProject(db, adapter, channel.ID, channel.TenantID, account, connection.Token, true, project)
 		adapter.recoveryPolicy = loadRecoveryPolicy(db, channel.ID, channel.TenantID)
 		adapter.db, adapter.channelID, adapter.tenantID = db, channel.ID, channel.TenantID
 		adapter.productExecutor = executor
@@ -155,8 +172,16 @@ func runtimePolicy(db *gorm.DB, a *Adapter, channelID string, tenant uint64, acc
 	return scopedRuntimePolicy(db, a, channelID, tenant, account, ciphertext, false)
 }
 
+func runtimePolicyWithProject(db *gorm.DB, a *Adapter, channelID string, tenant uint64, account, ciphertext string, project ProjectCapabilityFunc) func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error) {
+	return scopedRuntimePolicyWithProject(db, a, channelID, tenant, account, ciphertext, false, project)
+}
+
 // allowEmptyKnowledge is only used after proof of a completed deletion, never for Agent admission.
 func scopedRuntimePolicy(db *gorm.DB, a *Adapter, channelID string, tenant uint64, account, ciphertext string, allowEmptyKnowledge bool) func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error) {
+	return scopedRuntimePolicyWithProject(db, a, channelID, tenant, account, ciphertext, allowEmptyKnowledge, nil)
+}
+
+func scopedRuntimePolicyWithProject(db *gorm.DB, a *Adapter, channelID string, tenant uint64, account, ciphertext string, allowEmptyKnowledge bool, project ProjectCapabilityFunc) func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error) {
 	return func(ctx context.Context, supplied *im.IMChannel, msg *im.IncomingMessage) (*im.ExecutionScope, error) {
 		if msg == nil || msg.Platform != Platform {
 			return nil, im.ErrScopeDenied
@@ -219,6 +244,9 @@ func scopedRuntimePolicy(db *gorm.DB, a *Adapter, channelID string, tenant uint6
 				AllowSandboxShell:   p.Tools.Shell,
 				AllowSandboxSkills:  p.Tools.Skills,
 				Revision:            fmt.Sprint(channel.ID, channel.AgentID, connection.UpdatedAt),
+			}
+			if project != nil && result.AllowFileDelivery {
+				result.AllowProject = project(ctx, channel.TenantID, channel.ID, channel.AgentID, result.AllowFileDelivery)
 			}
 			applyOpen(result, open)
 			result.AllowOriginalDelivery = open != nil && open.Channel.AllowOriginalDelivery && !octointegration.OriginalDeliveryBlocked(config, true)
@@ -331,6 +359,9 @@ func scopedRuntimePolicy(db *gorm.DB, a *Adapter, channelID string, tenant uint6
 				"allow_sandbox_shell",
 			), AllowSandboxSkills: im.GetExplicitBool(config, "allow_sandbox_skills"),
 			Revision: fmt.Sprint(channel.ID, channel.AgentID, connection.UpdatedAt, stored.ID), SenderName: senderName,
+		}
+		if project != nil && out.AllowFileDelivery {
+			out.AllowProject = project(ctx, channel.TenantID, channel.ID, channel.AgentID, out.AllowFileDelivery)
 		}
 		for _, binding := range bindings {
 			out.KnowledgeBaseIDs = append(out.KnowledgeBaseIDs, binding.KnowledgeBaseID)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"time"
@@ -89,8 +90,10 @@ func (s *WorkspaceManifestStore) within(ctx context.Context, scope WorkspaceScop
 	key := workspaceDigest(identity)
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// Start SQLite writes before authorization reads so concurrent writers
-		// wait instead of trying to upgrade an obsolete WAL snapshot.
-		if action != "read" && action != "prepare" && tx.Name() == "sqlite" {
+		// wait instead of trying to upgrade an obsolete WAL snapshot. Audited
+		// reads also insert an audit row, so they must begin as writers too.
+		writesRow := (action != "read" && action != "prepare") || (s.audit && action != "prepare")
+		if writesRow && tx.Name() == "sqlite" {
 			if err := tx.Model(&workspaceHead{}).Where("scope_key = ?", key).UpdateColumn("sequence_no", gorm.Expr("sequence_no")).Error; err != nil {
 				return err
 			}
@@ -125,7 +128,7 @@ func (s *WorkspaceManifestStore) within(ctx context.Context, scope WorkspaceScop
 		}
 		if s.audit && action != "prepare" {
 			if err := workspaceAudit(tx, scope, action, types.AuditOutcomeSuccess); err != nil {
-				return ErrWorkspaceUnavailable
+				return fmt.Errorf("%w: workspace audit: %w", ErrWorkspaceUnavailable, err)
 			}
 		}
 		return nil
@@ -247,6 +250,72 @@ func (s *WorkspaceManifestStore) Read(ctx context.Context, scope WorkspaceScope,
 		return nil, ErrWorkspaceUnavailable
 	}
 	return result, nil
+}
+
+// Head returns the current authorized revision, or nil when this project has
+// never committed one. Unlike Read, an absent head is a normal empty project
+// state for the first project turn. The follow-up Read binds object integrity
+// and a second authorization check to the observed revision.
+func (s *WorkspaceManifestStore) Head(ctx context.Context, scope WorkspaceScope) (*WorkspaceManifest, error) {
+	var current string
+	err := s.within(ctx, scope, "prepare", func(_ *gorm.DB, h workspaceHead) error {
+		current = h.CurrentID
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if current == "" {
+		return nil, nil
+	}
+	return s.Read(ctx, scope, current)
+}
+
+// CommittedTurn returns the durable receipt for one server-owned operation
+// and turn identity without reserving a writer or allowing different request
+// parameters to reuse the same operation ID. The lookup is read-only and
+// revalidates the manifest, its immutable objects and live read authority.
+func (s *WorkspaceManifestStore) CommittedTurn(
+	ctx context.Context, scope WorkspaceScope, operationID, turnID string,
+) (*WorkspaceManifest, bool, error) {
+	if s == nil || !workspaceID(operationID) || !workspaceID(turnID) {
+		return nil, false, ErrWorkspaceUnavailable
+	}
+	var receipt *WorkspaceManifest
+	executed := false
+	err := s.within(ctx, scope, "prepare", func(tx *gorm.DB, h workspaceHead) error {
+		if h.ScopeKey == "" {
+			return nil
+		}
+		var write workspaceWrite
+		err := tx.Where("tenant_id=? AND scope_key=? AND operation_id=?", scope.TenantID, h.ScopeKey, operationID).Take(&write).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if write.State != "committed" {
+			return ErrWorkspaceConflict
+		}
+		var revision workspaceRevision
+		if err := tx.Where("scope_key=? AND operation_id=? AND retired_at IS NULL", h.ScopeKey, operationID).Take(&revision).Error; err != nil {
+			return ErrWorkspaceUnavailable
+		}
+		prior, err := s.load(ctx, tx, scope, h, revision.ID, "read")
+		if err != nil {
+			return err
+		}
+		if prior.OperationID != operationID || prior.TurnID != turnID {
+			return ErrWorkspaceConflict
+		}
+		receipt, executed = prior, true
+		return nil
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return receipt, executed, nil
 }
 
 // Commit publishes all files and claims in one transaction. Retrying an

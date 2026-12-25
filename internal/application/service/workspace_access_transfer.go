@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io"
 
 	"gorm.io/gorm"
@@ -14,7 +15,7 @@ import (
 // signed locator or raw FileService is returned to the caller.
 func (s *WorkspaceManifestStore) StageFile(ctx context.Context, scope WorkspaceScope, revision, fileID string, stage io.Writer) (stageErr error) {
 	if stage == nil || !workspaceID(fileID) || !workspaceID(revision) {
-		return ErrWorkspaceUnavailable
+		return fmt.Errorf("workspace stage arguments: %w", ErrWorkspaceUnavailable)
 	}
 	load := func() (workspaceObject, error) {
 		var obj workspaceObject
@@ -36,15 +37,15 @@ func (s *WorkspaceManifestStore) StageFile(ctx context.Context, scope WorkspaceS
 	}
 	obj, err := load()
 	if err != nil {
-		return err
+		return fmt.Errorf("workspace stage load: %w", err)
 	}
 	source, err := s.files.GetFile(context.WithValue(ctx, workspaceObjectReadKey{}, obj.PhysicalPath), obj.PhysicalPath)
 	if err != nil || source == nil {
-		return ErrWorkspaceUnavailable
+		return fmt.Errorf("workspace stage source: %w", ErrWorkspaceUnavailable)
 	}
 	defer func() {
 		if source.Close() != nil {
-			stageErr = ErrWorkspaceUnavailable
+			stageErr = fmt.Errorf("workspace stage source close: %w", ErrWorkspaceUnavailable)
 		}
 	}()
 	sum := sha256.New()
@@ -52,20 +53,28 @@ func (s *WorkspaceManifestStore) StageFile(ctx context.Context, scope WorkspaceS
 	dst := io.MultiWriter(sum, stage)
 	for remaining > 0 {
 		// Do not reuse the previous membership, ACL or lease across chunks.
-		if current, err := load(); err != nil || current != obj {
-			return ErrWorkspaceUnavailable
+		if current, err := load(); err != nil {
+			return fmt.Errorf("workspace stage reload: %w", err)
+		} else if current != obj {
+			return fmt.Errorf("workspace stage reload changed: %w", ErrWorkspaceUnavailable)
 		}
 		n, err := io.CopyN(dst, source, min(remaining, 4<<20))
 		if err != nil {
-			return ErrWorkspaceUnavailable
+			return fmt.Errorf("workspace stage write: %w: %w", ErrWorkspaceUnavailable, err)
 		}
 		remaining -= n
 	}
-	if extra, err := io.Copy(io.Discard, io.LimitReader(source, 1)); err != nil || extra != 0 || hex.EncodeToString(sum.Sum(nil)) != obj.ContentHash {
-		return ErrWorkspaceUnavailable
+	if extra, err := io.Copy(io.Discard, io.LimitReader(source, 1)); err != nil {
+		return fmt.Errorf("workspace stage source remainder: %w: %w", ErrWorkspaceUnavailable, err)
+	} else if extra != 0 {
+		return fmt.Errorf("workspace stage source length: %w", ErrWorkspaceUnavailable)
+	} else if hex.EncodeToString(sum.Sum(nil)) != obj.ContentHash {
+		return fmt.Errorf("workspace stage source digest: %w", ErrWorkspaceUnavailable)
 	}
-	if current, err := load(); err != nil || current != obj {
-		return ErrWorkspaceUnavailable
+	if current, err := load(); err != nil {
+		return fmt.Errorf("workspace stage final reload: %w", err)
+	} else if current != obj {
+		return fmt.Errorf("workspace stage final reload changed: %w", ErrWorkspaceUnavailable)
 	}
 	return nil
 }

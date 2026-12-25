@@ -313,6 +313,13 @@ func savedOutputAnswer(ctx context.Context, msg *types.Message, partial bool, un
 	}
 	result := fmt.Sprintf("已保存 %d 份原件，按要求未发送附件：%s。原会话取件期限至%s。",
 		len(files), strings.Join(names, "、"), time.Unix(item.Expires, 0).UTC().Format("2006-01-02 15:04 UTC"))
+	if deferred, _ := ctx.Value(imProjectDeferredDeliveryKey{}).(bool); deferred {
+		if saveOnly, _ := ctx.Value(imSaveOnlyKey{}).(bool); !saveOnly {
+			result = fmt.Sprintf("项目已保存；本轮暂未外发 %d 份成品原件：%s。原会话取件期限至%s。",
+				len(files), strings.Join(names, "、"), time.Unix(item.Expires, 0).UTC().Format("2006-01-02 15:04 UTC"))
+		}
+		result += "如需发送，请回复“重发文件”。"
+	}
 	if stage, _ := ctx.Value(textOutputKey{}).(*textOutputStage); stage != nil {
 		stage.mu.Lock()
 		unverified = append(unverified, stage.unverified...)

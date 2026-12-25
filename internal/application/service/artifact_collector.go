@@ -342,7 +342,7 @@ func (c *ArtifactCollector) Collect(
 	tenantID uint64,
 	outputDir string,
 ) (types.MessageArtifacts, error) {
-	return c.collect(ctx, sessionID, messageID, tenantID, outputDir, nil, nil, nil, nil)
+	return c.collect(ctx, sessionID, messageID, tenantID, outputDir, nil, nil, nil, nil, nil)
 }
 
 // CollectWithNotify is Collect plus a progress hook fired after files have
@@ -358,7 +358,7 @@ func (c *ArtifactCollector) CollectWithNotify(
 	outputDir string,
 	notify func(pending int),
 ) (types.MessageArtifacts, error) {
-	return c.collect(ctx, sessionID, messageID, tenantID, outputDir, notify, nil, nil, nil)
+	return c.collect(ctx, sessionID, messageID, tenantID, outputDir, notify, nil, nil, nil, nil)
 }
 
 // IMArtifactSnapshot binds an output snapshot to a single authorized session
@@ -371,6 +371,18 @@ type IMArtifactSnapshot struct {
 	dir             string
 	entries         map[string]imArtifactBaseline
 	hadPin          bool
+}
+
+// StagedIMArtifact holds bytes collected from the current sandbox before any
+// visible message artifact or resend pointer is created. A project turn keeps
+// these bytes only in memory until its sealed project revision commits.
+type StagedIMArtifact struct {
+	FileName    string
+	SourcePath  string
+	ContentHash string
+	FileSize    int64
+	ModTime     time.Time
+	Data        []byte
 }
 
 type imArtifactBaseline struct {
@@ -578,6 +590,7 @@ func (c *ArtifactCollector) CollectIM(
 		approved,
 		validate,
 		changed,
+		nil,
 	)
 	current, err := c.pinner.Read(ctx, snapshot.sessionID)
 	if err != nil || c.ValidateIM(ctx, snapshot, false) != nil || current.ConfigID != snapshot.configID ||
@@ -585,6 +598,119 @@ func (c *ArtifactCollector) CollectIM(
 		return nil, errors.New("im sandbox pin changed while collecting artifacts")
 	}
 	return artifacts, collectErr
+}
+
+// StageIM reads selected current-turn outputs without persisting them or
+// creating visible message artifacts or resend pointers. Project orchestration
+// calls this before sealing writes and persists the returned bytes only after
+// the project revision commits.
+func (c *ArtifactCollector) StageIM(
+	ctx context.Context, snapshot *IMArtifactSnapshot, messageID string,
+	selected func(string, bool) IMArtifactSelection,
+) ([]StagedIMArtifact, error) {
+	if c == nil || c.pinner == nil || snapshot == nil || messageID == "" || selected == nil {
+		return nil, errors.New("im artifact snapshot unavailable")
+	}
+	if err := c.ValidateIM(ctx, snapshot, true); err != nil {
+		return nil, err
+	}
+	pin, err := c.pinner.Read(ctx, snapshot.sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if pin.IsZero() && !snapshot.hadPin {
+		return nil, nil
+	}
+	if err := c.ValidateIM(ctx, snapshot, false); err != nil {
+		return nil, err
+	}
+	if pin.ConfigID != snapshot.configID || pin.TenantOr(snapshot.sessionTenantID) != snapshot.configTenantID {
+		return nil, errors.New("im sandbox pin changed during the turn")
+	}
+	dir, skip := c.CollectTarget(ctx, snapshot.sessionID)
+	if skip {
+		return nil, errors.New("im sandbox output directory unavailable")
+	}
+	if dir == "" {
+		dir = skills.ArtifactOutputDir()
+	}
+	dir = path.Clean(dir)
+	if snapshot.hadPin && snapshot.dir != dir {
+		return nil, errors.New("im sandbox output directory changed during the turn")
+	}
+	approved := func(entry sandbox.RemoteDirEntry, ambiguous bool) IMArtifactSelection {
+		if !validIMArtifactEntry(dir, entry) {
+			return IMArtifactNotSelected
+		}
+		relative := strings.TrimPrefix(entry.Path, dir+"/")
+		return selected(relative, ambiguous)
+	}
+	changed := func(entry sandbox.RemoteDirEntry, data []byte) (bool, error) {
+		previous, exists := snapshot.entries[entry.Path]
+		if !exists {
+			return true, nil
+		}
+		if previous.hash != "" {
+			return previous.hash != artifactContentHash(data), nil
+		}
+		if previous.entry.Size != entry.Size || !previous.entry.ModTime.Equal(entry.ModTime) {
+			return true, nil
+		}
+		return false, errors.New("cannot confirm the selected file changed in this turn")
+	}
+	validate := func(checkCtx context.Context) error { return c.ValidateIM(checkCtx, snapshot, false) }
+	var staged []StagedIMArtifact
+	_, collectErr := c.collect(
+		ctx,
+		snapshot.sessionID,
+		messageID,
+		snapshot.sessionTenantID,
+		dir,
+		nil,
+		approved,
+		validate,
+		changed,
+		&staged,
+	)
+	current, err := c.pinner.Read(ctx, snapshot.sessionID)
+	if err != nil || c.ValidateIM(ctx, snapshot, false) != nil || current.ConfigID != snapshot.configID ||
+		current.TenantOr(snapshot.sessionTenantID) != snapshot.configTenantID {
+		return nil, errors.New("im sandbox pin changed while staging artifacts")
+	}
+	return staged, collectErr
+}
+
+// PersistIMStaged stores bytes returned by StageIM and returns persisted
+// resource handles without creating visible artifact rows or resend pointers.
+func (c *ArtifactCollector) PersistIMStaged(
+	ctx context.Context, snapshot *IMArtifactSnapshot, messageID string, staged []StagedIMArtifact,
+) (types.MessageArtifacts, error) {
+	if c == nil || snapshot == nil || messageID == "" {
+		return nil, errors.New("im staged artifact unavailable")
+	}
+	if len(staged) == 0 {
+		return nil, nil
+	}
+	authorize := func(checkCtx context.Context) error { return c.ValidateIM(checkCtx, snapshot, false) }
+	artifacts := make(types.MessageArtifacts, 0, len(staged))
+	for _, item := range staged {
+		if item.FileName == "" || item.SourcePath == "" || item.FileSize != int64(len(item.Data)) ||
+			item.ContentHash != artifactContentHash(item.Data) {
+			return nil, errors.New("im staged artifact is invalid")
+		}
+		entry := sandbox.RemoteDirEntry{
+			Name: item.FileName, Path: item.SourcePath, Size: item.FileSize, ModTime: item.ModTime,
+			Type: sandbox.RemoteEntryFile,
+		}
+		artifact, ok := c.persistBytes(
+			ctx, snapshot.sessionID, messageID, snapshot.sessionTenantID, entry, item.Data, item.ContentHash, authorize,
+		)
+		if !ok {
+			return nil, errors.New("im staged artifact could not be stored")
+		}
+		artifacts = append(artifacts, artifact)
+	}
+	return artifacts, nil
 }
 
 func (c *ArtifactCollector) collect(
@@ -597,6 +723,7 @@ func (c *ArtifactCollector) collect(
 	filter func(sandbox.RemoteDirEntry, bool) IMArtifactSelection,
 	authorize func(context.Context) error,
 	changed func(sandbox.RemoteDirEntry, []byte) (bool, error),
+	staged *[]StagedIMArtifact,
 ) (artifacts types.MessageArtifacts, err error) {
 	if c == nil || c.fileService == nil {
 		logger.Infof(ctx, "[ArtifactCollector] skipped: collector or dependencies nil (session=%s)", sessionID)
@@ -781,6 +908,13 @@ func (c *ArtifactCollector) collect(
 	for _, item := range uploads {
 		if err := authorize(ctx); err != nil {
 			return nil, err
+		}
+		if staged != nil {
+			*staged = append(*staged, StagedIMArtifact{
+				FileName: item.entry.Name, SourcePath: item.entry.Path, ContentHash: item.hash,
+				FileSize: int64(len(item.data)), ModTime: item.entry.ModTime, Data: append([]byte(nil), item.data...),
+			})
+			continue
 		}
 		art, ok := c.persistBytes(ctx, sessionID, messageID, tenantID, item.entry, item.data, item.hash, authorize)
 		if err := authorize(ctx); err != nil {

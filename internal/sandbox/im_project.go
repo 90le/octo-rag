@@ -161,7 +161,7 @@ func (m *SessionBoundManager) RestoreIMProjectFile(
 	}
 	clean, err := workspace.CleanProjectRelativePathIn(RemoteWorkspaceLayout(), relativePath)
 	if err != nil || clean != relativePath || !validIMSkillHex(digest, 64) || size < 0 || (size > 0 && input == nil) {
-		return ErrIMProjectInvalid
+		return fmt.Errorf("restore request: %w", ErrIMProjectInvalid)
 	}
 	if size > IMMaxProjectFileBytes || strings.Count(clean, "/") > IMMaxProjectDepth {
 		return ErrIMProjectCapacity
@@ -181,10 +181,16 @@ func (m *SessionBoundManager) RestoreIMProjectFile(
 		return err
 	}
 	if err = imProjectResultError(result); err != nil {
-		return err
+		return fmt.Errorf("restore helper exit %d: %w", result.ExitCode, err)
 	}
-	if result.Stdout != digest || result.Stderr != "" || grant.Revalidate(ctx) != nil {
-		return ErrIMProjectInvalid
+	if result.Stdout != digest {
+		return fmt.Errorf("restore helper digest reply: %w", ErrIMProjectInvalid)
+	}
+	if result.Stderr != "" {
+		return fmt.Errorf("restore helper stderr: %w", ErrIMProjectInvalid)
+	}
+	if grant.Revalidate(ctx) != nil {
+		return fmt.Errorf("restore grant recheck: %w", types.ErrIMSandboxDenied)
 	}
 	return nil
 }

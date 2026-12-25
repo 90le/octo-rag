@@ -1,0 +1,216 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/sandbox"
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/stretchr/testify/require"
+)
+
+func TestIMProjectTurnKeepsCommittedRevisionWhenStopIsUnconfirmed(t *testing.T) {
+	f := newIMWorkspaceTestFixture(t)
+	actor := f.addActor(t, imWorkspaceActorSpec{
+		Subject: "alice", ConversationID: "group-project", SessionID: "s-1",
+	})
+	ctx := actor.ctx
+	grant, ok := types.IMSandboxGrantFromContext(ctx)
+	require.True(t, ok)
+	grant.AllowShell, grant.AllowProject = true, true
+	ctx = types.WithIMSandboxGrant(ctx, grant)
+	identity, ok := types.IMWorkspaceIdentityFromContext(ctx)
+	require.True(t, ok)
+	identity.Project = true
+	ctx = types.WithIMWorkspaceIdentity(ctx, identity)
+	pinner := NewSessionSandboxPinner(f.db)
+	_, err := pinner.Pin(ctx, actor.session, SandboxPin{ConfigID: "cfg-7", TenantID: 7})
+	require.NoError(t, err)
+	validated, err := validateIMSandboxPin(ctx, pinner, actor.session, false)
+	require.NoError(t, err)
+	ctx, err = validated.withBaseline(ctx)
+	require.NoError(t, err)
+	fingerprint, err := validated.fingerprint()
+	require.NoError(t, err)
+
+	backend := &imProjectBackend{imTestBackend: &imTestBackend{}}
+	backend.ensureFn = func(context.Context, string, bool) (string, error) { return "container", nil }
+	stopCalls := 0
+	backend.stopFn = func(context.Context, string, string) error {
+		stopCalls++
+		if stopCalls == 1 {
+			return errors.New("docker stop unconfirmed")
+		}
+		return nil
+	}
+	backend.inspectFn = func(context.Context, string, string) (sandbox.IMProjectSnapshot, error) {
+		return sandbox.IMProjectSnapshot{
+			Present: true, TotalBytes: 4, Digest: strings.Repeat("a", 64),
+			Files: []sandbox.IMProjectFile{{Path: "deck.txt", Size: 4, SHA256: digestOf("data")}},
+		}, nil
+	}
+	guard := &imGuardedSandbox{backend: backend, pinner: pinner, configFingerprint: fingerprint}
+	store, scope, err := EnsureIMWorkspaceProject(ctx, f.db, f.files, nil, f.admission())
+	require.NoError(t, err)
+	seed, err := store.BeginTurn(ctx, scope, workspaceRequest("", 16), workingFence, nil)
+	require.NoError(t, err)
+	baseEdit := workspaceEdit("A", "old")
+	baseEdit.Path = "deck.txt"
+	base, err := seed.Save(ctx, []WorkspaceDelta{baseEdit})
+	require.NoError(t, err)
+
+	barrier := types.NewIMSandboxTurnBarrier()
+	grant.TurnBarrier = barrier
+	ctx = types.WithIMSandboxGrant(ctx, grant)
+	track, done, err := barrier.BeginProjectWrite()
+	require.NoError(t, err)
+	track("container", func(stopCtx context.Context) error {
+		return backend.StopIMSession(stopCtx, actor.session, "container")
+	})
+	done()
+	require.NoError(t, barrier.BindProjectSandbox("container", func(context.Context) error { return nil }))
+
+	req := workspaceRequest(base.RevisionID, 0)
+	req.ReserveActualBytes = true
+	turn, err := store.BeginTurn(ctx, scope, req, workingFence, nil)
+	require.NoError(t, err)
+	projectTurn := &IMProjectTurn{
+		manager: nil, store: store, scope: scope, base: base, turn: turn,
+		guard: guard, grant: grant, reservationTTL: time.Minute,
+		renewCtx: context.WithoutCancel(ctx), renewStop: make(chan struct{}),
+	}
+	result, changed, finishErr := projectTurn.Finish(ctx)
+	require.ErrorContains(t, finishErr, "docker stop unconfirmed")
+	require.True(t, changed)
+	require.NotNil(t, result, "commit receipt must survive a stop failure")
+	require.Equal(t, 1, stopCalls)
+
+	// Retrying Finish must only retry the stop. The commit callback already ran
+	// and the durable receipt remains authoritative.
+	retryResult, retryChanged, retryErr := projectTurn.Finish(ctx)
+	require.NoError(t, retryErr)
+	require.True(t, retryChanged)
+	require.Equal(t, result.RevisionID, retryResult.RevisionID)
+	require.Equal(t, 2, stopCalls)
+
+	head, err := store.Read(ctx, scope, "")
+	require.NoError(t, err)
+	require.Equal(t, result.RevisionID, head.RevisionID)
+
+	// Rebuilding the turn from the advanced head with different request
+	// parameters must conflict. Reconciliation uses the explicit read-only
+	// committed-receipt lookup instead.
+	conflicting := workspaceRequest(result.RevisionID, 0)
+	conflicting.OperationID, conflicting.TurnID = turn.request.OperationID, turn.request.TurnID
+	_, err = store.BeginTurn(ctx, scope, conflicting, workingFence, nil)
+	require.ErrorIs(t, err, ErrWorkspaceConflict)
+	receipt, executed, err := store.CommittedTurn(ctx, scope, turn.request.OperationID, turn.request.TurnID)
+	require.NoError(t, err)
+	require.True(t, executed)
+	require.Equal(t, result.RevisionID, receipt.RevisionID)
+	reopenedBarrier := types.NewIMSandboxTurnBarrier()
+	reopenGrant := grant
+	reopenGrant.TurnBarrier = reopenedBarrier
+	reopened := &IMProjectTurn{
+		store: store, scope: scope, turn: turn, grant: reopenGrant,
+		replayed: receipt, reservationTTL: time.Minute,
+		renewCtx: context.WithoutCancel(ctx), renewStop: make(chan struct{}),
+	}
+	require.True(t, reopened.AlreadyExecuted())
+	reopenResult, reopenChanged, reopenErr := reopened.Finish(ctx)
+	require.NoError(t, reopenErr)
+	require.True(t, reopenChanged)
+	require.Equal(t, result.RevisionID, reopenResult.RevisionID)
+
+	var revisionCount int64
+	require.NoError(t, f.db.Model(&workspaceRevision{}).Where("operation_id=?", turn.request.OperationID).Count(&revisionCount).Error)
+	require.EqualValues(t, 1, revisionCount)
+
+	head, err = store.Read(ctx, scope, "")
+	require.NoError(t, err)
+	require.Equal(t, result.RevisionID, head.RevisionID)
+}
+
+func TestIMProjectTurnUnchangedContentCreatesNoRevision(t *testing.T) {
+	f := newIMWorkspaceTestFixture(t)
+	actor := f.addActor(t, imWorkspaceActorSpec{
+		Subject: "alice", ConversationID: "group-project", SessionID: "s-unchanged",
+		ProjectOnly: true,
+	})
+	ctx := actor.ctx
+	grant, ok := types.IMSandboxGrantFromContext(ctx)
+	require.True(t, ok)
+	require.True(t, grant.AllowProject)
+	require.False(t, grant.AllowShell)
+	require.False(t, grant.AllowSkills)
+	pinner := NewSessionSandboxPinner(f.db)
+	_, err := pinner.Pin(ctx, actor.session, SandboxPin{ConfigID: "cfg-7", TenantID: 7})
+	require.NoError(t, err)
+	validated, err := validateIMSandboxPin(ctx, pinner, actor.session, false)
+	require.NoError(t, err)
+	ctx, err = validated.withBaseline(ctx)
+	require.NoError(t, err)
+	fingerprint, err := validated.fingerprint()
+	require.NoError(t, err)
+
+	readCalls := 0
+	backend := &imProjectBackend{imTestBackend: &imTestBackend{}}
+	backend.ensureFn = func(context.Context, string, bool) (string, error) { return "container", nil }
+	backend.inspectFn = func(context.Context, string, string) (sandbox.IMProjectSnapshot, error) {
+		// The bounded inspector exposes content identity, never mtime. A
+		// touch-only change therefore has the same size and digest here.
+		return sandbox.IMProjectSnapshot{
+			Present: true, TotalBytes: 4, Digest: strings.Repeat("b", 64),
+			Files: []sandbox.IMProjectFile{{Path: "deck.txt", Size: 4, SHA256: digestOf("data")}},
+		}, nil
+	}
+	backend.readFn = func(context.Context, string, string, string, string, int64, int64) ([]byte, error) {
+		readCalls++
+		return []byte("data"), nil
+	}
+	guard := &imGuardedSandbox{backend: backend, pinner: pinner, configFingerprint: fingerprint}
+	store, scope, err := EnsureIMWorkspaceProject(ctx, f.db, f.files, nil, f.admission())
+	require.NoError(t, err)
+	seed, err := store.BeginTurn(ctx, scope, workspaceRequest("", 16), workingFence, nil)
+	require.NoError(t, err)
+	baseEdit := workspaceEdit("A", "data")
+	baseEdit.Path = "deck.txt"
+	base, err := seed.Save(ctx, []WorkspaceDelta{baseEdit})
+	require.NoError(t, err)
+
+	barrier := types.NewIMSandboxTurnBarrier()
+	grant.TurnBarrier = barrier
+	ctx = types.WithIMSandboxGrant(ctx, grant)
+	track, done, err := barrier.BeginProjectWrite()
+	require.NoError(t, err)
+	track("container", func(stopCtx context.Context) error {
+		return backend.StopIMSession(stopCtx, actor.session, "container")
+	})
+	done()
+	require.NoError(t, barrier.BindProjectSandbox("container", func(context.Context) error { return nil }))
+
+	req := workspaceRequest(base.RevisionID, 0, base.Files[0].FileID)
+	req.ReserveActualBytes = true
+	turn, err := store.BeginTurn(ctx, scope, req, workingFence, nil)
+	require.NoError(t, err)
+	projectTurn := &IMProjectTurn{
+		store: store, scope: scope, base: base, turn: turn, guard: guard, grant: grant,
+		reservationTTL: time.Minute, renewCtx: context.WithoutCancel(ctx), renewStop: make(chan struct{}),
+	}
+	result, changed, finishErr := projectTurn.Finish(ctx)
+	require.NoError(t, finishErr)
+	require.False(t, changed)
+	require.Nil(t, result)
+	require.Zero(t, readCalls, "unchanged digests must not be read or uploaded again")
+	require.Equal(t, int32(1), backend.stops.Load())
+
+	head, err := store.Read(ctx, scope, "")
+	require.NoError(t, err)
+	require.Equal(t, base.RevisionID, head.RevisionID)
+	var revisionCount int64
+	require.NoError(t, f.db.Model(&workspaceRevision{}).Where("operation_id=?", req.OperationID).Count(&revisionCount).Error)
+	require.Zero(t, revisionCount)
+}

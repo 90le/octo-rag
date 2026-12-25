@@ -71,6 +71,20 @@ func resolveIMSandboxForExecution(
 	if err != nil || winner.ConfigID != grant.ConfigID || winner.TenantOr(grant.TenantID) != grant.TenantID {
 		return nil, SandboxPin{}, types.ErrIMSandboxDenied
 	}
+	if winner.TenantID == 0 {
+		// Session pins written before sandbox_config_tenant_id existed have a
+		// zero owner, while workspace admission normalizes the owner to the
+		// session tenant. Persist the same owner once so both views bind the
+		// exact same physical config and legacy sessions stay usable.
+		if err := pinner.recordOwner(ctx, sessionID, grant.TenantID); err != nil {
+			return nil, SandboxPin{}, types.ErrIMSandboxDenied
+		}
+		owned, found, readErr := pinner.read(ctx, sessionID)
+		if readErr != nil || !found || owned.ConfigID != winner.ConfigID || owned.TenantID != grant.TenantID {
+			return nil, SandboxPin{}, types.ErrIMSandboxDenied
+		}
+		winner = owned
+	}
 	if _, err := ValidateIMSandboxPin(ctx, pinner, sessionID, false); err != nil {
 		return nil, SandboxPin{}, err
 	}
@@ -423,9 +437,26 @@ type imGuardedSandbox struct {
 	configFingerprint [32]byte
 }
 
+type imProjectSourceCheckKey struct{}
+
+// WithIMProjectSourceCheck installs the current project manifest verifier on
+// the turn context. Every guarded sandbox watch and final read calls it, so a
+// revoked document, chunk, Wiki page or original stops the running command.
+func WithIMProjectSourceCheck(ctx context.Context, check func(context.Context) error) context.Context {
+	if ctx == nil || check == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, imProjectSourceCheckKey{}, check)
+}
+
 func (m *imGuardedSandbox) revalidate(ctx context.Context, sessionID string) error {
 	if err := types.CheckOriginalInputs(ctx); err != nil {
 		return err
+	}
+	if check, ok := ctx.Value(imProjectSourceCheckKey{}).(func(context.Context) error); ok {
+		if err := check(ctx); err != nil {
+			return err
+		}
 	}
 	pin, err := validateIMSandboxPin(ctx, m.pinner, sessionID, false)
 	if err != nil {
@@ -480,6 +511,7 @@ func (m *imGuardedSandbox) guardKind(
 		done  func()
 		err   error
 	)
+	projectActive := grant.AllowProject
 	starter := false
 	switch kind {
 	case imGuardProjectWrite:
@@ -487,7 +519,15 @@ func (m *imGuardedSandbox) guardKind(
 	case imGuardProjectRead:
 		track, done, err = grant.TurnBarrier.BeginProjectRead()
 	default:
-		track, done, err = grant.TurnBarrier.Begin()
+		if projectActive {
+			// Shell/Skill operations during a project turn bind and fence the
+			// same working copy. In particular, the first general operation
+			// may start the container prepared for this turn, while all later
+			// operations require that exact container to stay running.
+			track, done, starter, err = grant.TurnBarrier.BeginProjectWriteStart(ctx)
+		} else {
+			track, done, err = grant.TurnBarrier.Begin()
+		}
 	}
 	if err != nil {
 		return nil, "", nil, err
@@ -502,8 +542,13 @@ func (m *imGuardedSandbox) guardKind(
 			done()
 			return nil, "", nil, types.ErrIMSandboxProjectUnbound
 		}
+		boundProjectID = frozenProjectID
 	case imGuardProjectWrite:
 		boundProjectID, projectBound = grant.TurnBarrier.ProjectSandboxID()
+	case imGuardGeneral:
+		if projectActive {
+			boundProjectID, projectBound = grant.TurnBarrier.ProjectSandboxID()
+		}
 	}
 	success := false
 	defer func() {
@@ -525,7 +570,7 @@ func (m *imGuardedSandbox) guardKind(
 		lookupCtx = sandbox.WithIMRequireRunning(
 			sandbox.WithIMExpectedSandbox(ctx, sessionID, frozenProjectID),
 		)
-	case kind == imGuardProjectWrite && projectBound:
+	case projectBound:
 		// Once the turn has bound one container, another project write may
 		// not create, restart or resume a replacement with a fresh tmpfs.
 		create = false
@@ -540,16 +585,16 @@ func (m *imGuardedSandbox) guardKind(
 	if kind == imGuardProjectRead && sandboxID != frozenProjectID {
 		return nil, "", nil, types.ErrIMSandboxProjectBinding
 	}
-	if kind == imGuardProjectWrite && projectBound && sandboxID != boundProjectID {
+	if projectBound && sandboxID != boundProjectID {
 		return nil, "", nil, types.ErrIMSandboxProjectBinding
 	}
 	safeBase := ctx
-	if kind == imGuardProjectRead || kind == imGuardProjectWrite {
+	if kind != imGuardGeneral || projectActive {
 		safeBase = sandbox.WithIMRequireRunning(ctx)
 	}
 	safe := sandbox.WithIMExpectedSandbox(safeBase, sessionID, sandboxID)
 	stop := func(context.Context) error { return m.backend.StopIMSession(safe, sessionID, sandboxID) }
-	if kind == imGuardProjectWrite {
+	if projectActive && kind != imGuardProjectRead {
 		verify := func(checkCtx context.Context) error {
 			if err := m.revalidate(checkCtx, sessionID); err != nil {
 				return err

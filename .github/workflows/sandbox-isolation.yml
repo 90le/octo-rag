@@ -9,10 +9,21 @@ on:
       - "internal/agent/collaboration/policy_baseline_test.go"
       - "internal/application/service/tenant_skill*.go"
       - "internal/application/service/workspace*.go"
+      - "internal/application/service/file/workspace*.go"
       - "internal/application/service/im_project*.go"
+      - "internal/application/service/im_project_turn*.go"
+      - "internal/application/service/artifact_collector*.go"
       - "internal/skills/skillruntime/**"
       - "internal/application/service/agent_kb_resources_test.go"
+      - "internal/im/artifacts.go"
       - "internal/im/artifacts_test.go"
+      - "internal/im/octo_workspace_turn*.go"
+      - "internal/im/octo_business.go"
+      - "internal/im/octo_channel_policy.go"
+      - "internal/im/octo_text_stage.go"
+      - "internal/im/service.go"
+      - "internal/im/octo/factory.go"
+      - "internal/im/octo/factory_test.go"
       - "docker/Dockerfile.sandbox"
       - "docker/sandbox-pty-prompt.sh"
       - "internal/sandbox/docker_im_isolation_integration_test.go"
@@ -105,8 +116,8 @@ jobs:
           set -euo pipefail
           results="$RUNNER_TEMP/project-core.jsonl"
           go test -json -p 2 -count=1 -tags sqlite_fts5 -timeout 5m \
-            -run '^Test(IMSandboxBarrier|SealIMSandboxTurn|IMProject|IMPolicyAdmitsProjectOnlyGrant|IMRequireRunningConnectDoesNotResumeStoppedContainer|IMDrainDoesNotSkipQuiescenceWithoutExplicitTurn|SandboxPreparationDoesNotDegradeWhenStopUnconfirmed|WorkspaceAccessLiveIdentity)' \
-            ./internal/types ./internal/sandbox ./internal/application/service ./internal/im | tee "$results"
+            -run '^Test(IMSandboxBarrier|SealIMSandboxTurn|IMProject|IMPolicyAdmitsProjectOnlyGrant|IMRequireRunningConnectDoesNotResumeStoppedContainer|IMDrainDoesNotSkipQuiescenceWithoutExplicitTurn|SandboxPreparationDoesNotDegradeWhenStopUnconfirmed|WorkspaceAccessLiveIdentity|ResolveIMProjectCapabilityUsesServerPolicyAndExplicitDelivery|RuntimePolicyProjectCapabilityIsServerIssued|WorkspaceTurnReservesActualChangedBytesAtSave|WorkspaceTurnRenewExtendsCleanupLeaseAndFences)' \
+            ./internal/types ./internal/sandbox ./internal/application/service ./internal/im ./internal/im/octo | tee "$results"
           required=(
             TestIMSandboxBarrierTwoPhaseProjectCloseWaitsAndOrders
             TestIMSandboxBarrierProjectQuiescenceFailureSkipsCommitAndStop
@@ -151,6 +162,20 @@ jobs:
             TestIMProjectRevocationAndCancellationStopContainer/{revocation,cancellation}
             TestIMDrainDoesNotSkipQuiescenceWithoutExplicitTurn/{nil-turn,stripped-grant}
             TestSandboxPreparationDoesNotDegradeWhenStopUnconfirmed
+            TestResolveIMProjectCapabilityUsesServerPolicyAndExplicitDelivery
+            TestRuntimePolicyProjectCapabilityIsServerIssued
+            TestWorkspaceTurnReservesActualChangedBytesAtSave
+            TestWorkspaceTurnRenewExtendsCleanupLeaseAndFences
+            TestIMProjectStartUsesExplicitIntentOnly
+            TestIMProjectMainPathFinishesBeforeExternalSend
+            TestIMProjectFailureAbortsAndPreservesOldRevision
+            TestIMProjectCommitFailureHasNoVisibleArtifacts
+            TestIMProjectCommittedStopFailureKeepsReceiptAndPersistsOutputs
+            TestIMProjectCommittedOutputFailureDoesNotFailSavedProject
+            TestIMProjectCommitSuccessPersistsThenAllowsResend
+            TestIMProjectReportSinkDoesNotSendBeforeCommit
+            TestIMProjectTurnKeepsCommittedRevisionWhenStopIsUnconfirmed
+            TestIMProjectTurnUnchangedContentCreatesNoRevision
           )
           for name in "${required[@]}"; do
             jq -es --arg name "$name" 'any(.[]; .Action == "pass" and .Test == $name)' "$results"
@@ -182,6 +207,17 @@ jobs:
           image_id=$(docker image inspect --format '{{.Id}}' "$DOCKER_INTEGRATION_IMAGE")
           [[ "$image_id" =~ ^sha256:[a-f0-9]{64}$ ]]
           echo "OCTO_IM_SANDBOX_CLEAN_IMAGE_ID=$image_id" >> "$GITHUB_ENV"
+      - name: Verify controlled project turns across a stopped Docker container
+        shell: bash
+        env:
+          WEKNORA_REQUIRE_INTEGRATION: "1"
+        run: |
+          set -euo pipefail
+          results="$RUNNER_TEMP/project-turn-results.jsonl"
+          go test -json -p 2 -count=1 -tags 'docker_integration sqlite_fts5' -timeout 10m \
+            -run '^TestDockerIMProjectTurnManagerIntegration$' ./internal/application/service | tee "$results"
+          jq -es 'any(.[]; .Action == "pass" and .Test == "TestDockerIMProjectTurnManagerIntegration")' "$results"
+          jq -es 'all(.[]; .Action != "skip")' "$results"
       - name: Verify both access orders, file digests, terminal and resume
         shell: bash
         env:
