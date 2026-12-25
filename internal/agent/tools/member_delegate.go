@@ -288,25 +288,30 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 			}
 			info["members"] = json.RawMessage(local.Output)
 		}
-		if m.remote == nil {
+		cards := m.directory()
+		if m.remote == nil || len(cards) == 0 {
 			meta, _ := ToolExecFromContext(ctx)
 			sessionID := ""
 			if meta != nil {
 				sessionID = meta.SessionID
 			}
 			reason, hint := ProductConsultationReasonFromContext(ctx, sessionID)
-			if reason == "" {
+			if reason == "" && m.remote == nil {
 				reason = ReasonNotIMChannel
 			}
-			info["external_reason"] = reason
-			if hint != "" {
-				info["external_hint"] = hint
+			if reason != "" {
+				info["external_reason"] = reason
+				if hint != "" {
+					info["external_hint"] = hint
+				}
 			}
 		}
 		var externalCount *int
-		if cards := m.directory(); cards != nil {
+		if cards != nil {
 			info["external_members"] = cards
-			info["usage"] = "members 仅显示内部任务。外部咨询用 action=assign，assignments 填本轮 ref、question、intent=consult；原样办理用 intent=request（单目标，可省略 question）；追问用 action=followup（continue_topic=true）。不得把 ref 当作 agent_id。有外部证据或附件后用 delegate_evidence。"
+			if len(cards) > 0 {
+				info["usage"] = "members 仅显示内部任务。外部咨询用 action=assign，assignments 填本轮 ref、question、intent=consult；原样办理用 intent=request（单目标，可省略 question）；追问用 action=followup（continue_topic=true）。不得把 ref 当作 agent_id。有外部证据或附件后用 delegate_evidence。"
+			}
 			count := len(cards)
 			externalCount = &count
 		}

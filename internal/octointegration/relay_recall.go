@@ -154,8 +154,8 @@ func relayRelevance(question, text string) int {
 
 func (c expertCapability) blocksRelayQuestion(original string) bool {
 	check := relayNormalized(original)
-	if explicitExpertRequest.MatchString(check) && !strings.HasPrefix(check, "请问") {
-		check = strings.TrimSpace(explicitExpertRequest.ReplaceAllString(check, ""))
+	if rest, _, _, ok := parseExplicitExpertPrefix(check); ok {
+		check = rest
 	}
 	// Clause boundaries can narrow disclosure, never prove intent. Keep the
 	// entire original question for the model, including punctuation and examples.
@@ -168,7 +168,7 @@ func (c expertCapability) blocksRelayQuestion(original string) bool {
 func recallRelay(in RelayRouteInput, role, strategy, group string, catalog []relayRuleRow) ([]relayCandidate, RelayDecision, error) {
 	var candidates []relayCandidate
 	question := relayNormalized(in.Question)
-	explicit := explicitExpertRequest.MatchString(question) && !strings.HasPrefix(question, "请问")
+	_, _, _, explicit := parseExplicitExpertPrefix(question)
 	var named int
 	var near bool
 	for _, row := range catalog {

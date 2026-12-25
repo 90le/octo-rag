@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/im"
@@ -256,37 +257,56 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		// Cards describe authorized responsibilities, never network destinations.
 		var cardsMu sync.Mutex
 		var cards []im.ProductCapability
+		var sameGroup, unavailable, originFailed, summaryFailed, summaryEmpty atomic.Int32
 		eg, egCtx := errgroup.WithContext(ctx)
 		eg.SetLimit(5)
 		originGroup := in.Message.Extra["octo_group_id"]
 		for _, target := range f.candidates {
 			if target.GroupID == originGroup {
+				sameGroup.Add(1)
 				continue
 			}
 			t := target
 			eg.Go(func() error {
 				usable, e := f.RelayAvailable(egCtx, t)
 				if e != nil || !usable {
+					unavailable.Add(1)
 					logger.Warnf(egCtx, "[Relay] discovery skipped unavailable target %s", t.ID)
 					return nil
 				}
 				if err := f.CheckRelayOrigin(egCtx, t, o); err != nil {
+					originFailed.Add(1)
 					logger.Warnf(egCtx, "[Relay] discovery skipped target %s (origin check failed)", t.ID)
 					return nil
 				}
 				summary, e := f.store.RelayCapabilitySummary(egCtx, t, strategy, original)
-				if e == nil && summary != "" {
-					cardsMu.Lock()
-					cards = append(cards, im.ProductCapability{Ref: uuid.NewString(), Summary: summary, Target: t})
-					cardsMu.Unlock()
+				if e != nil {
+					summaryFailed.Add(1)
+					logger.Warnf(egCtx, "[Relay] discovery skipped target %s (capability summary failed: strategy=%s err=%v)", t.ID, strategy, e)
+					return nil
 				}
+				if summary == "" {
+					summaryEmpty.Add(1)
+					logger.Warnf(egCtx, "[Relay] discovery skipped target %s (empty capability summary: strategy=%s)", t.ID, strategy)
+					return nil
+				}
+				cardsMu.Lock()
+				cards = append(cards, im.ProductCapability{Ref: uuid.NewString(), Summary: summary, Target: t})
+				cardsMu.Unlock()
 				return nil
 			})
 		}
 		_ = eg.Wait()
-		if len(cards) > 0 && f.recheck(ctx) == nil {
-			slices.SortFunc(cards, func(a, b im.ProductCapability) int { return strings.Compare(a.Summary, b.Summary) })
-			in.Discover(cards)
+		if len(cards) == 0 && len(f.candidates) > 0 {
+			logger.Warnf(ctx, "[Relay] discovery yielded 0 cards from %d candidate(s) (strategy=%s same_group=%d unavailable=%d origin_failed=%d summary_failed=%d summary_empty=%d)",
+				len(f.candidates), strategy, sameGroup.Load(), unavailable.Load(), originFailed.Load(), summaryFailed.Load(), summaryEmpty.Load())
+		} else if len(cards) > 0 {
+			if recheckErr := f.recheck(ctx); recheckErr != nil {
+				logger.Warnf(ctx, "[Relay] discovery dropped %d card(s) after recheck failed: %v", len(cards), recheckErr)
+			} else {
+				slices.SortFunc(cards, func(a, b im.ProductCapability) int { return strings.Compare(a.Summary, b.Summary) })
+				in.Discover(cards)
+			}
 		}
 		return false, nil
 	}

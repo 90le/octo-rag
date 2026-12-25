@@ -1,12 +1,18 @@
 package octo
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/im"
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 )
 
@@ -138,4 +144,110 @@ func TestRelayLeadContinuationUsesOnlyPriorAuthorizedMember(t *testing.T) {
 	require.EqualValues(t, 1, f.creates.Load())
 	require.EqualValues(t, 2, f.asks.Load())
 	require.EqualValues(t, 2, f.replies.Load())
+}
+
+type syncLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestRelayLeadDiscoveryDiagnostics(t *testing.T) {
+	f := newRelayFlow(t)
+	targetID := strings.TrimPrefix(f.activate(t, "Example", "expert_bot"), "/targets/")
+	ids, err := json.Marshal([]string{targetID})
+	require.NoError(t, err)
+	require.NoError(t, f.a.db.Exec(
+		"INSERT INTO octo_expert_policies(tenant_id,kind,owner_id,mode,target_ids,strategy,revision) VALUES (1,'agent','agent','selected',?,?,1)",
+		string(ids), "explicit",
+	).Error)
+
+	const secretQuestion = "Example 如何配置 SECRET_PHRASE_XYZ"
+	in := f.question(t, "42", "alice", secretQuestion)
+	in.Model = nil
+	var cards []im.ProductCapability
+	in.Discover = func(list []im.ProductCapability) { cards = list }
+
+	var buf syncLogBuffer
+	log := logrus.New()
+	log.SetOutput(&buf)
+	log.SetLevel(logrus.WarnLevel)
+	entry := logrus.NewEntry(log)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	ctx = context.WithValue(ctx, types.LoggerContextKey, entry)
+	ctx = types.WithChannelCollaboration(ctx, &types.ChannelCollaboration{
+		TenantID: in.TenantID, Platform: "octo", ChannelID: in.ChannelID,
+		SenderID: in.Message.UserID, ChatID: in.Message.ChatID, ThreadID: in.Message.ThreadID,
+		SessionID: in.SessionID, ScopeID: in.ScopeID, AccountID: in.AccountID, Reauthorize: in.Recheck,
+		Progress: func(types.ChannelCollaborationStatus) {},
+	})
+
+	handled, err := f.a.RunProductRelay(ctx, in)
+	require.NoError(t, err)
+	require.False(t, handled)
+	require.Empty(t, cards)
+
+	logs := buf.String()
+	require.Contains(t, logs, "[Relay] discovery skipped target "+targetID+" (capability summary failed: strategy=explicit")
+	require.Contains(t, logs, "[Relay] discovery yielded 0 cards from 1 candidate(s) (strategy=explicit same_group=0 unavailable=0 origin_failed=0 summary_failed=1 summary_empty=0)")
+	require.NotContains(t, logs, secretQuestion)
+	require.NotContains(t, logs, "SECRET_PHRASE_XYZ")
+	require.NotContains(t, logs, "expert_bot")
+}
+
+func TestRelayLeadDiscoveryExplicitMultiTargetAndPrefixed(t *testing.T) {
+	f := newRelayFlow(t)
+	f.additionalFlow = true
+	t1 := strings.TrimPrefix(f.activate(t, "ADM", "expert_bot"), "/targets/")
+	t2 := strings.TrimPrefix(f.activate(t, "魔方 Pro", "second_bot"), "/targets/")
+	t3 := strings.TrimPrefix(f.activate(t, "Mixreach", "third_bot"), "/targets/")
+	ids, err := json.Marshal([]string{t1, t2, t3})
+	require.NoError(t, err)
+	require.NoError(t, f.a.db.Exec(
+		"INSERT INTO octo_expert_policies(tenant_id,kind,owner_id,mode,target_ids,strategy,revision) VALUES (1,'agent','agent','selected',?,?,1)",
+		string(ids), "explicit",
+	).Error)
+
+	for _, tc := range []struct {
+		id, question string
+	}{
+		{"2101", "请分别咨询 ADM、魔方 Pro 和 Mixreach 的指标口径"},
+		{"2108", "使用delegate_agent工具，分别咨询 ADM、魔方 Pro 和 Mixreach 的指标口径"},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			in := f.question(t, tc.id, "alice", tc.question)
+			in.Model = nil
+			var cards []im.ProductCapability
+			in.Discover = func(list []im.ProductCapability) { cards = list }
+
+			handled, err := f.run(t, in)
+			require.NoError(t, err)
+			require.False(t, handled)
+			require.Len(t, cards, 3)
+
+			gotIDs := make(map[string]bool, 3)
+			for _, card := range cards {
+				gotIDs[card.Target.ID] = true
+				require.NotEmpty(t, card.Ref)
+				require.NotEmpty(t, card.Summary)
+				require.NotContains(t, card.Summary, card.Target.BotUID)
+			}
+			require.True(t, gotIDs[t1], "missing ADM target %s", t1)
+			require.True(t, gotIDs[t2], "missing 魔方 Pro target %s", t2)
+			require.True(t, gotIDs[t3], "missing Mixreach target %s", t3)
+		})
+	}
 }

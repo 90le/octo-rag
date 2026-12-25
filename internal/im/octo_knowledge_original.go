@@ -46,7 +46,12 @@ func (m *IncomingMessage) privateOriginal(scope *ExecutionScope) bool {
 			return true
 		}
 	}
-	for _, s := range []string{"原件", "原文件", "原檔", "附件", "original", "文件", "文档", "ppt", "word", "excel", "pdf", "演示稿", "表格", "幻灯片", "."} {
+	for _, s := range []string{
+		"原件", "原文件", "原檔", "附件", "original", "文件", "文档", "ppt", "word", "excel", "pdf", "演示稿", "表格", "幻灯片",
+		".doc", ".docx", ".xls", ".xlsx", ".csv", ".ppt", ".pptx", ".pdf",
+		".wps", ".et", ".dps", ".zip", ".rar", ".7z", ".txt", ".md",
+		".png", ".jpg", ".jpeg", ".webp", ".json", ".tsv", ".yaml", ".yml",
+	} {
 		if strings.Contains(text, s) && (strings.Contains(text, "私发") || strings.Contains(text, "私信") || strings.Contains(text, "私聊") || strings.Contains(text, "私發") || strings.Contains(text, "privately") || strings.Contains(text, "仅本人")) {
 			return true
 		}

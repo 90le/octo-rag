@@ -1120,6 +1120,94 @@ func (*optionalTeamPromptTool) Execute(context.Context, json.RawMessage) (*types
 	return nil, collaboration.ErrScope
 }
 
+type testConsultationDirectoryTool struct {
+	agenttools.BaseTool
+	cards []agenttools.ExternalMember
+}
+
+func (*testConsultationDirectoryTool) Execute(context.Context, json.RawMessage) (*types.ToolResult, error) {
+	return nil, collaboration.ErrScope
+}
+
+func (t *testConsultationDirectoryTool) ExternalMembers() []agenttools.ExternalMember {
+	return t.cards
+}
+
+func TestBuildSystemPromptIncludesSanitizedExternalReason(t *testing.T) {
+	baseCtx := types.WithExecutionTenant(context.Background(), 1)
+	baseCtx = types.WithPrincipal(baseCtx, types.Principal{Type: types.PrincipalIMUser, ID: "sender"})
+	baseCtx = types.WithPrincipalAuthSource(baseCtx, types.AuthSourceIM)
+	baseCtx = types.WithIMKnowledgeScope(baseCtx, []string{"scope"})
+
+	standalone := newTestEngine(t, nil)
+	standalone.systemPromptTemplate = "Template task instructions."
+	baseline := standalone.buildSystemPrompt(baseCtx)
+	require.NotContains(t, baseline, "<external_consultation_status>")
+
+	reasonCtx := agenttools.WithProductConsultationReason(
+		baseCtx,
+		standalone.sessionID,
+		agenttools.ReasonNoAuthorizedTargets,
+		"请在管理后台授权<外部成员>后重试",
+	)
+
+	// Standalone engine (e.collaboration == nil) includes sanitized status and hint.
+	standalonePrompt := standalone.buildSystemPrompt(reasonCtx)
+	require.Contains(t, standalonePrompt, "<external_consultation_status>")
+	require.Contains(t, standalonePrompt, "external_reason: "+agenttools.ReasonNoAuthorizedTargets)
+	require.Contains(t, standalonePrompt, "修复指引：请在管理后台授权&lt;外部成员&gt;后重试")
+	require.NotContains(t, standalonePrompt, "<外部成员>")
+
+	// Parent collaboration engine (e.collaboration.Child == nil) also receives the status.
+	parent := newTestEngine(t, nil)
+	parent.systemPromptTemplate = standalone.systemPromptTemplate
+	parent.SetCollaboration(&collaboration.Binding{})
+	parentPrompt := parent.buildSystemPrompt(reasonCtx)
+	require.Contains(t, parentPrompt, "<external_consultation_status>")
+	require.Contains(t, parentPrompt, "external_reason: "+agenttools.ReasonNoAuthorizedTargets)
+	require.Contains(t, parentPrompt, "请在管理后台授权&lt;外部成员&gt;后重试")
+
+	// Child engine never receives outer IM consultation diagnostics.
+	child := newTestEngine(t, nil)
+	child.systemPromptTemplate = standalone.systemPromptTemplate
+	child.SetCollaboration(&collaboration.Binding{Child: &collaboration.Work{
+		Member: collaboration.Member{Name: "worker"},
+		Run:    collaboration.Run{ID: "run-1"},
+	}})
+	require.NotContains(t, child.buildSystemPrompt(reasonCtx), "<external_consultation_status>")
+
+	// Wrong session, wrong tenant, and wrong principal do not receive status.
+	wrongSession := newTestEngine(t, nil)
+	wrongSession.sessionID = "other-session"
+	require.NotContains(t, wrongSession.buildSystemPrompt(reasonCtx), "<external_consultation_status>")
+	require.NotContains(t, standalone.buildSystemPrompt(types.WithExecutionTenant(reasonCtx, 2)), "<external_consultation_status>")
+	require.NotContains(t, standalone.buildSystemPrompt(types.WithPrincipal(reasonCtx, types.Principal{Type: types.PrincipalIMUser, ID: "other"})), "<external_consultation_status>")
+
+	// Active ProductConsultationFromContext with live external members suppresses unavailable status.
+	liveTool := &testConsultationDirectoryTool{
+		BaseTool: agenttools.NewBaseTool(agenttools.ToolConsultProduct, "live", json.RawMessage(`{}`)),
+		cards:    []agenttools.ExternalMember{{Ref: "ext-1", Name: "Ext"}},
+	}
+	liveCtx := agenttools.WithProductConsultation(reasonCtx, standalone.sessionID, liveTool)
+	require.NotContains(t, standalone.buildSystemPrompt(liveCtx), "<external_consultation_status>")
+
+	// Fixed-team mode with zero external members still exposes ReasonFixedTeamLocked.
+	fixedTeamTool := &testConsultationDirectoryTool{
+		BaseTool: agenttools.NewBaseTool(agenttools.ToolConsultProduct, "fixed", json.RawMessage(`{}`)),
+		cards:    nil,
+	}
+	fixedCtx := agenttools.WithProductConsultationReason(
+		agenttools.WithProductConsultation(baseCtx, standalone.sessionID, fixedTeamTool),
+		standalone.sessionID,
+		agenttools.ReasonFixedTeamLocked,
+		"当前为固定团队模式，已锁定外部产品成员。",
+	)
+	fixedPrompt := standalone.buildSystemPrompt(fixedCtx)
+	require.Contains(t, fixedPrompt, "<external_consultation_status>")
+	require.Contains(t, fixedPrompt, "external_reason: "+agenttools.ReasonFixedTeamLocked)
+	require.Contains(t, fixedPrompt, "当前为固定团队模式，已锁定外部产品成员。")
+}
+
 func TestMemberResumeWaitOnly(t *testing.T) {
 	for _, tc := range []struct {
 		args string
