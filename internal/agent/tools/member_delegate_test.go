@@ -47,7 +47,12 @@ func TestMemberDelegateLocalCommandsAndLeases(t *testing.T) {
 	r, b, ctx := collaborationTools(t)
 	r.RegisterMemberDelegation(nil)
 	schema := memberSchema(t, r)
-	require.Len(t, r.GetModelFunctionDefinitions(), len(CollaborationToolNames)+1)
+	require.Len(t, r.GetModelFunctionDefinitions(), 1)
+	require.Equal(t, ToolDelegateAgent, r.GetModelFunctionDefinitions()[0].Name)
+	for _, name := range CollaborationToolNames {
+		_, err := r.GetTool(name)
+		require.NoError(t, err, "legacy collaboration tool %s must remain executable", name)
+	}
 	input := `{"action":"assign","assignments":[{"ref":"internal:review","question":"verify","agent_id":"template"}]}`
 	var value any
 	require.NoError(t, json.Unmarshal([]byte(input), &value))
@@ -78,16 +83,31 @@ func TestMemberDelegateLocalCommandsAndLeases(t *testing.T) {
 	require.Len(t, group.Members[0].Mail, 1)
 	require.Equal(t, "guidance", group.Members[0].Mail[0].Content)
 	for _, raw := range []string{
-		`{"action":"assign","assignments":[{"ref":"internal:a","question":"one"},{"ref":"internal:b","question":"two"}]}`,
+		`{"action":"assign","assignments":[{"ref":"internal:a","question":"one"},{"ref":"internal:b","question":"two"},{"ref":"internal:c","question":"three"},{"ref":"internal:d","question":"four"},{"ref":"internal:e","question":"five"},{"ref":"internal:f","question":"six"},{"ref":"internal:g","question":"seven"},{"ref":"internal:h","question":"eight"},{"ref":"internal:i","question":"nine"}]}`,
+		`{"action":"assign","assignments":[{"ref":"internal:a","question":"one"},{"ref":"internal:a","question":"dup"}]}`,
 		`{"action":"wait","timeout_ms":60001}`,
 		`{"action":"wait","timeout_ms":1000,"timeout_ms":2000}`,
 		`{"action":"followup","assignments":[{"ref":"internal:a","question":"new","agent_id":"other"}]}`,
+		`{"action":"followup","assignments":[{"ref":"internal:a","question":"one"},{"ref":"internal:b","question":"two"}]}`,
 		`{"action":"send_message","target":"/root","message":"no"}`,
 	} {
 		result, err := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(raw))
 		require.NoError(t, err)
 		require.Equal(t, "invalid", result.Data["code"], raw)
+		require.NotEmpty(t, result.Data["reason"], raw)
 	}
+	// Multi-item internal assign executes atomically via SpawnBatchWithReceipts.
+	batchRes, err := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(`{"action":"assign","assignments":[{"ref":"internal:batch_one","question":"first task"},{"ref":"internal:batch_two","question":"second task"}]}`))
+	require.NoError(t, err)
+	require.True(t, batchRes.Success, batchRes.Error)
+	var batchOut struct {
+		Receipts []map[string]any `json:"receipts"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(batchRes.Output), &batchOut))
+	require.Len(t, batchOut.Receipts, 2)
+	group, err = b.Runtime.Store.Read(ctx, b.Scope)
+	require.NoError(t, err)
+	require.Len(t, group.Members, 3)
 	wait := &memberProbe{BaseTool: NewBaseTool("wait_agent", "", nil)}
 	r.tools["wait_agent"] = wait
 	result, err := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(`{"action":"wait","timeout_ms":1700}`))
@@ -184,34 +204,40 @@ func TestMemberDelegateMixedBatchIsolation(t *testing.T) {
 	require.Contains(t, res.Output, `"members":[]`)
 	require.NotContains(t, res.Output, "secret_config")
 	schema := memberSchema(t, r)
+	// Schema requires action and enforces no nested oneOf/anyOf/not; cross-field rules are enforced in Execute.
+	var emptyAction any
+	require.NoError(t, json.Unmarshal([]byte(`{"assignments":[{"ref":"a","question":"one"}]}`), &emptyAction))
+	require.Error(t, schema.Validate(emptyAction), "action must be required in schema")
 	for _, tc := range []struct {
 		raw string
 		ok  bool
 	}{
-		{`{"assignments":[{"ref":"external-a","question":"one","agent_id":"template"}]}`, false},
-		{`{"assignments":[{"ref":"external-a","question":"one"},{"ref":"internal:b","question":"two"}]}`, false},
-		{`{"assignments":[{"ref":"internal:a","question":"one"},{"ref":"internal:b","question":"two"}]}`, false},
-		{`{"assignments":[{"ref":"a"},{"ref":"b"},{"ref":"c"},{"ref":"d"}]}`, false},
-		{`{"assignments":[{"ref":"a","continue_topic":true},{"ref":"b"}]}`, false},
-		{`{"assignments":[{"ref":"a","agent_id":"untrusted"},{"ref":"b"}]}`, false},
-		{`{"assignments":[{"ref":"a","question":"one"},{"ref":"b","question":"two"},{"ref":"c","question":"three"}]}`, true},
+		{`{"action":"assign","assignments":[{"ref":"external-a","question":"one","agent_id":"template"}]}`, false},
+		{`{"action":"assign","assignments":[{"ref":"external-a","question":"one"},{"ref":"internal:b","question":"two"}]}`, false},
+		{`{"action":"assign","assignments":[{"ref":"a"},{"ref":"b"},{"ref":"c"},{"ref":"d"}]}`, false},
+		{`{"action":"assign","assignments":[{"ref":"a","continue_topic":true},{"ref":"b"}]}`, false},
+		{`{"action":"assign","assignments":[{"ref":"a","agent_id":"untrusted"},{"ref":"b"}]}`, false},
+		{`{"action":"assign","assignments":[{"ref":"a","question":"one"},{"ref":"b","question":"two"},{"ref":"c","question":"three"}]}`, true},
+		// Backward-compat: empty action still defaults to assign in Execute.
+		{`{"assignments":[{"ref":"alpha-bot","question":"one"}]}`, true},
 	} {
-		var value any
-		require.NoError(t, json.Unmarshal([]byte(tc.raw), &value))
-		require.Equal(t, tc.ok, schema.Validate(value) == nil, tc.raw)
 		res, err := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(tc.raw))
 		require.NoError(t, err)
 		require.Equal(t, tc.ok, res.Success, tc.raw)
+		if !tc.ok {
+			require.NotEmpty(t, res.Data["reason"], tc.raw)
+		}
 	}
 	for _, bad := range []string{
 		`{"action":"followup","assignments":[{"ref":"a","question":"one"},{"ref":"b","question":"two"}]}`,
-		`{"assignments":[{"ref":"a","question":"one","agent_id":"untrusted"}]}`,
+		`{"action":"assign","assignments":[{"ref":"a","question":"one","agent_id":"untrusted"}]}`,
 	} {
 		result, err := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(bad))
 		require.NoError(t, err)
 		require.Equal(t, "invalid", result.Data["code"])
+		require.NotEmpty(t, result.Data["reason"])
 	}
-	require.Len(t, remote.calls, 1)
+	require.Len(t, remote.calls, 2)
 	group, err := b.Runtime.Store.Read(ctx, b.Scope)
 	require.NoError(t, err)
 	require.Empty(t, group.Members)
@@ -255,4 +281,65 @@ func TestMemberDelegateKeepsOnlyPublicFailureDetails(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "budget", res.Data["code"])
 	require.NotEmpty(t, res.Data["reason"])
+}
+
+func TestMemberDelegateZeroCardFixedTeamSchema(t *testing.T) {
+	r := NewToolRegistry()
+	team := &memberProbe{BaseTool: NewBaseTool("consult_team", "team role", nil)}
+	r.RegisterTool(team)
+	remote := &directoryProbe{
+		memberProbe: &memberProbe{BaseTool: NewBaseTool(ToolConsultProduct, "empty directory", json.RawMessage(`{"type":"object"}`))},
+		cards:       nil,
+	}
+	r.RegisterMemberDelegation(remote)
+	defs := r.GetModelFunctionDefinitions()
+	require.Len(t, defs, 1)
+	require.Equal(t, ToolDelegateAgent, defs[0].Name)
+	var schema map[string]any
+	require.NoError(t, json.Unmarshal(defs[0].Parameters, &schema))
+	props := schema["properties"].(map[string]any)
+	_, hasAssignments := props["assignments"]
+	require.False(t, hasAssignments, "zero-card fixed team must not expose assignments")
+	actionEnum := props["action"].(map[string]any)["enum"].([]any)
+	require.Contains(t, actionEnum, "list")
+	require.Contains(t, actionEnum, "team")
+	require.NotContains(t, actionEnum, "assign")
+	require.NotContains(t, actionEnum, "followup")
+	require.Contains(t, actionEnum, "read_file")
+	require.Equal(t, []any{"action"}, schema["required"])
+}
+
+func TestMemberDelegateListExposesExternalReason(t *testing.T) {
+	r, _, ctx := collaborationTools(t)
+	r.RegisterMemberDelegation(nil)
+	ctx = WithToolExecContext(ctx, &ToolExecContext{SessionID: "sess-1", AssistantMessageID: "m", ToolCallID: "c"})
+
+	// Default fallback when reason is unset.
+	res, err := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(`{"action":"list"}`))
+	require.NoError(t, err)
+	require.True(t, res.Success, res.Error)
+	var body map[string]any
+	require.NoError(t, json.Unmarshal([]byte(res.Output), &body))
+	require.Equal(t, ReasonNotIMChannel, body["external_reason"])
+
+	// Sanitized reason propagates when attached for the same session.
+	reasonCtx := WithProductConsultationReason(ctx, "sess-1", ReasonNoAuthorizedTargets, "当前群未授权可用外部专家")
+	res, err = r.ExecuteTool(reasonCtx, ToolDelegateAgent, json.RawMessage(`{"action":"list"}`))
+	require.NoError(t, err)
+	require.True(t, res.Success, res.Error)
+	body = nil
+	require.NoError(t, json.Unmarshal([]byte(res.Output), &body))
+	require.Equal(t, ReasonNoAuthorizedTargets, body["external_reason"])
+	require.Equal(t, "当前群未授权可用外部专家", body["external_hint"])
+
+	// Wrong session does not receive another session's reason.
+	code, hint := ProductConsultationReasonFromContext(reasonCtx, "other-sess")
+	require.Empty(t, code)
+	require.Empty(t, hint)
+
+	// Unlisted reason codes are ignored.
+	badCtx := WithProductConsultationReason(ctx, "sess-1", "arbitrary_leak", "secret")
+	code, hint = ProductConsultationReasonFromContext(badCtx, "sess-1")
+	require.Empty(t, code)
+	require.Empty(t, hint)
 }

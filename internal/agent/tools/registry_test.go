@@ -184,3 +184,18 @@ func TestMemberEvidenceIsNotCutAtGenericToolLimit(t *testing.T) {
 		})
 	}
 }
+
+func TestRegistryValidationHintForDelegateAgentIsSafeAndSpecific(t *testing.T) {
+	r := NewToolRegistry()
+	r.RegisterTool(&mockTool{
+		name:       ToolDelegateAgent,
+		parameters: json.RawMessage(`{"type":"object","properties":{"action":{"type":"string","enum":["list","assign"]}},"required":["action"]}`),
+	})
+	res, err := r.ExecuteTool(t.Context(), ToolDelegateAgent, json.RawMessage(`{"action":"secret-user-value"}`))
+	require.NoError(t, err)
+	require.False(t, res.Success)
+	require.Equal(t, "invalid", res.Data["code"])
+	require.Equal(t, "none", res.Data["dispatch"])
+	require.Contains(t, res.Data["reason"], "action")
+	require.NotContains(t, res.Error, "secret-user-value")
+}

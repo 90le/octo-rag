@@ -510,3 +510,40 @@ func TestOperationDataChangeIsClientOnly(t *testing.T) {
 		t.Fatal("storage sanitization must not mutate the live result")
 	}
 }
+
+func TestProductConsultationPersistenceAllowlistAndSummary(t *testing.T) {
+	data := map[string]any{
+		"display_type":    "product_consultation",
+		"action":          "assign",
+		"targets":         []string{"alpha-bot", "beta-bot"},
+		"status":          "ok",
+		"source_count":    3,
+		"duration_ms":     420,
+		"code":            "ok",
+		"dispatch":        "sent",
+		"retryable":       false,
+		"next":            "none",
+		"external_reason": "policy_disabled",
+		"raw_answer":      "SENSITIVE_RAW_BODY",
+		"internal_token":  "SECRET_TOKEN",
+		"internal_id":     "INTERNAL_ID_123",
+	}
+	persisted := SanitizeToolDataForPersist(ToolDelegateAgent, data)
+	for _, forbidden := range []string{"raw_answer", "internal_token", "internal_id"} {
+		if _, exists := persisted[forbidden]; exists {
+			t.Fatalf("forbidden field %q leaked into persisted data", forbidden)
+		}
+	}
+	for _, allowed := range []string{"display_type", "action", "targets", "status", "source_count", "duration_ms", "code", "dispatch", "retryable", "next", "external_reason"} {
+		if _, exists := persisted[allowed]; !exists {
+			t.Fatalf("allowed summary field %q missing from persisted data", allowed)
+		}
+	}
+	summary := compactToolSummary(true, "", persisted)
+	if !strings.Contains(summary, "Product consultation") || !strings.Contains(summary, "targets=2") || !strings.Contains(summary, "sources=3") {
+		t.Fatalf("unexpected summary: %q", summary)
+	}
+	if strings.Contains(summary, "SENSITIVE_RAW_BODY") || strings.Contains(summary, "SECRET_TOKEN") {
+		t.Fatalf("sensitive value leaked into summary: %q", summary)
+	}
+}

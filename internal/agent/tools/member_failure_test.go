@@ -41,6 +41,32 @@ func TestMemberInvalidArgumentsReturnSafeFeedback(t *testing.T) {
 		res, e := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(a))
 		require.NoError(t, e)
 		require.Equal(t, "invalid", res.Data["code"])
+		require.NotEmpty(t, res.Data["reason"])
 		require.NotContains(t, res.Error, "never echo")
+	}
+}
+
+func TestMemberFailureKnownMappings(t *testing.T) {
+	for _, tc := range []struct {
+		msg      string
+		code     string
+		dispatch string
+		retry    bool
+	}{
+		{"only same-workspace reasoning agents without management privileges may be delegated", "denied", "none", false},
+		{"selected resource is outside the delegated scope or no longer available", "denied", "none", false},
+		{"delegated template identity changed", "denied", "none", false},
+		{"delegated template permissions changed; start a newly authorized turn", "denied", "none", false},
+		{"only child agents can address /root", "denied", "none", false},
+		{"expected 1 to 16 child agents", "invalid", "none", true},
+		{"SQLITE_BUSY: database is locked", "busy", "none", true},
+		{"ERROR: could not serialize access due to concurrent update", "busy", "none", true},
+	} {
+		result := MemberExecutionFailure(errors.New(tc.msg))
+		require.Equal(t, tc.code, result.Data["code"], tc.msg)
+		require.Equal(t, tc.dispatch, result.Data["dispatch"], tc.msg)
+		require.Equal(t, tc.retry, result.Data["retryable"], tc.msg)
+		require.NotEmpty(t, result.Data["reason"], tc.msg)
+		require.NotContains(t, result.Error, tc.msg)
 	}
 }

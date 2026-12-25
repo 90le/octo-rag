@@ -91,9 +91,36 @@ func wikiDataChange(action, kbID string) map[string]any {
 	}
 }
 
+// productConsultationAllowedFields keeps only sanitized public summary fields
+// for persisted and live tool metadata. Raw third-party answer bodies and
+// internal IDs/tokens are intentionally excluded.
+var productConsultationAllowedFields = map[string]bool{
+	"display_type":    true,
+	"action":          true,
+	"targets":         true,
+	"status":          true,
+	"source_count":    true,
+	"duration_ms":     true,
+	"code":            true,
+	"dispatch":        true,
+	"retryable":       true,
+	"next":            true,
+	"external_reason": true,
+}
+
 func sanitizeToolData(data map[string]interface{}, extraOmit []string) map[string]interface{} {
 	if data == nil {
 		return nil
+	}
+	displayType := stringField(data, "display_type")
+	if displayType == "product_consultation" {
+		out := make(map[string]interface{}, len(productConsultationAllowedFields))
+		for k, v := range data {
+			if productConsultationAllowedFields[k] {
+				out[k] = v
+			}
+		}
+		return out
 	}
 	out := make(map[string]interface{}, len(data))
 	for k, v := range data {
@@ -106,7 +133,6 @@ func sanitizeToolData(data map[string]interface{}, extraOmit []string) map[strin
 		}
 		out[k] = v
 	}
-	displayType := stringField(data, "display_type")
 	for _, key := range persistStripFields[displayType] {
 		delete(out, key)
 	}
@@ -406,11 +432,49 @@ func compactToolSummary(success bool, errMsg string, data map[string]interface{}
 		if parsed > 0 {
 			return fmt.Sprintf("Parsed %d attachment(s)", parsed)
 		}
+	case "product_consultation":
+		var parts []string
+		if action := stringField(data, "action"); action != "" {
+			parts = append(parts, action)
+		}
+		if status := stringField(data, "status"); status != "" {
+			parts = append(parts, "status="+status)
+		}
+		if targets := countTargetsField(data["targets"]); targets > 0 {
+			parts = append(parts, fmt.Sprintf("targets=%d", targets))
+		}
+		if sources := intField(data, "source_count"); sources > 0 {
+			parts = append(parts, fmt.Sprintf("sources=%d", sources))
+		}
+		if duration := intField(data, "duration_ms"); duration > 0 {
+			parts = append(parts, fmt.Sprintf("duration=%dms", duration))
+		}
+		if code := stringField(data, "code"); code != "" {
+			parts = append(parts, "code="+code)
+		}
+		if reason := stringField(data, "external_reason"); reason != "" {
+			parts = append(parts, "external_reason="+reason)
+		}
+		if len(parts) > 0 {
+			return "Product consultation (" + strings.Join(parts, ", ") + ")"
+		}
+		return "Product consultation completed (details omitted from history)"
 	}
 	if displayType := stringField(data, "display_type"); displayType != "" {
 		return fmt.Sprintf("Tool completed (%s; payload omitted from history)", displayType)
 	}
 	return "Tool completed (payload omitted from history)"
+}
+
+func countTargetsField(v interface{}) int {
+	switch t := v.(type) {
+	case []string:
+		return len(t)
+	case []any:
+		return len(t)
+	default:
+		return 0
+	}
 }
 
 func stringField(data map[string]interface{}, key string) string {

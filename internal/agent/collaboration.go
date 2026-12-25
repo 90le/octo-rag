@@ -284,14 +284,28 @@ func (e *AgentEngine) coordinationInstructions() string {
 			e.childRunLabel()) + collaborationMessageGuidance
 	}
 	if e.collaboration.RequireSelection {
+		if e.toolRegistry != nil {
+			if _, unified := e.toolRegistry.GetTool("delegate_agent"); unified == nil {
+				return "\n<agent_coordination>本轮必须协作。请使用 delegate_agent 按任务需要从已授权名单中选择至少一位合适的内部专家，明确分工并等待结果。只委派必要成员，不按名单顺序选人。未完成分派不能直接交付。由你核实证据并汇总答复。</agent_coordination>" + collaborationMessageGuidance
+			}
+		}
 		return "\n<agent_coordination>本轮必须协作。请按任务需要从已授权名单中选择至少一位合适的内部专家，明确分工并等待结果。只委派必要成员，不按名单顺序选人。未完成分派不能直接交付。由你核实证据并汇总答复。</agent_coordination>" + collaborationMessageGuidance
 	}
 	if e.toolRegistry != nil {
-		if _, legacy := e.toolRegistry.GetTool("consult_product"); legacy == nil {
-			if _, unified := e.toolRegistry.GetTool("delegate_agent"); unified == nil {
-				return "\n<agent_coordination>\nYou own final delivery. Use delegate_agent to list authorized members, assign work, follow up, or call a bound team. Choose capabilities based on the goal. " +
-					"Use internal:task_name for a local worker. Internal work is asynchronous; check and wait when needed. External assignments return evidence directly; preserve the source references you use. Do not retry uncertain actions.\n</agent_coordination>" + collaborationMessageGuidance
+		if _, unified := e.toolRegistry.GetTool("delegate_agent"); unified == nil {
+			var parts []string
+			parts = append(parts, "You own final delivery. Use delegate_agent to list authorized members, assign work, follow up, wait, send messages, interrupt, or call a bound team based on active capabilities.")
+			if _, localErr := e.toolRegistry.GetTool("spawn_agent"); localErr == nil {
+				parts = append(parts, "For internal tasks, pass ref as internal:task_name (up to 8 parallel items on assign; single item on followup). Internal work is asynchronous; use wait when needed.")
 			}
+			if _, remoteErr := e.toolRegistry.GetTool("consult_product"); remoteErr == nil {
+				parts = append(parts, "For external members, use only turn-scoped refs from list's external_members (never add internal: or agent_id). External assignments return evidence directly; preserve source references you use.")
+			}
+			if _, teamErr := e.toolRegistry.GetTool("consult_team"); teamErr == nil {
+				parts = append(parts, "Use action=team to consult the bound team when its expertise helps.")
+			}
+			parts = append(parts, "Do not retry uncertain actions.")
+			return "\n<agent_coordination>\n" + strings.Join(parts, " ") + "\n</agent_coordination>" + collaborationMessageGuidance
 		}
 		if _, err := e.toolRegistry.GetTool("consult_team"); err == nil {
 			return "\n<agent_coordination>\nYou own the final answer. The bound team is optional. Decide whether its expertise or independent review helps the employee's goal. Answer directly when appropriate. " +

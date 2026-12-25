@@ -286,7 +286,12 @@ func (r *ToolRegistry) execute(ctx context.Context, tool types.Tool, args json.R
 	}
 	if len(validationErrs) > 0 {
 		if name == ToolDelegateAgent || name == ToolConsultProduct {
-			return MemberFailure("invalid", "none"), nil
+			safeHint := SafeValidationHint(validationErrs)
+			common.PipelineWarn(ctx, "AgentTool", "validation_failed", map[string]interface{}{
+				"tool":   name,
+				"errors": safeHint,
+			})
+			return memberFailure("invalid", "none", safeHint), nil
 		}
 		errMsg := FormatValidationErrors(validationErrs)
 		if name == ToolCallMCPTool {
