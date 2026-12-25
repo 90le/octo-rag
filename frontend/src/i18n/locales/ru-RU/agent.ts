@@ -916,6 +916,9 @@ export default {
       followup_task: 'Продолжить задачу',
       interrupt_agent: 'Прервать агента',
       wait_agent: 'Ожидать агента',
+      delegate_agent: 'Делегировать задачу',
+      consult_product: 'Обратиться к помощнику',
+      consult_team: 'Обратиться к команде',
       openPage: 'Открыть страницу',
       viewPage: 'Просмотр страницы',
       searchWeKnoraDocs: 'Поиск в документации',
@@ -923,6 +926,38 @@ export default {
       readPage: 'Просмотр страницы',
       selectTab: 'Выбор вкладки',
       fillPage: 'Заполнение страницы'
+    },
+    delegateActions: {
+      list: 'Список участников',
+      assign: 'Назначить задачу',
+      followup: 'Уточнить задачу',
+      wait: 'Ожидать обновлений',
+      team: 'Работа команды',
+      deliver_files: 'Передать файлы',
+      save_files: 'Сохранить файлы',
+      read_file: 'Предпросмотр файла',
+      cite: 'Цитировать источники',
+      read_original: 'Открыть оригинал',
+      include_original: 'Включить оригинал',
+      send_message: 'Отправить сообщение',
+      interrupt: 'Запросить остановку'
+    },
+    memberFailure: {
+      title: 'Детали ошибки делегирования',
+      code: 'Код',
+      dispatch: 'Отправка',
+      retryable: 'Можно повторить',
+      yes: 'Да',
+      no: 'Нет',
+      reason: 'Причина',
+      next: 'Дальнейшие действия'
+    },
+    consultation: {
+      targets: 'Цели',
+      status: 'Статус',
+      sourceCount: 'Источники',
+      externalReason: 'Внешнее примечание',
+      historyOmitted: 'Подробности опущены в истории'
     },
     collaboration: {
       tabs: 'Вкладки задач',

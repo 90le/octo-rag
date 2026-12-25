@@ -73,8 +73,208 @@ export function collaborationTasks(snapshot: unknown): CollaborationTaskView[] {
     }
   })
 }
+export const DELEGATE_AGENT_ACTIONS = new Set([
+  'list',
+  'assign',
+  'followup',
+  'wait',
+  'team',
+  'deliver_files',
+  'save_files',
+  'read_file',
+  'cite',
+  'read_original',
+  'include_original',
+  'send_message',
+  'interrupt',
+])
+
+const SAFE_ERROR_CODE_RE = /^[a-z0-9_.-]{1,64}$/i
+const OMITTED_HISTORY_RE = /^Tool completed \((?:[^)]+;\s*)?payload omitted from history\)$/i
+
+export interface MemberFailureSummary {
+  code: string
+  dispatch?: string
+  retryable?: boolean
+  next?: string
+  reason?: string
+}
+
+export interface ProductConsultationTargetSummary {
+  label: string
+  status?: string
+}
+
+export interface ProductConsultationSummary {
+  targets: ProductConsultationTargetSummary[]
+  status?: string
+  sourceCount?: number
+  code?: string
+  dispatch?: string
+  retryable?: boolean
+  next?: string
+  reason?: string
+  externalReason?: string
+  hasStructuredData: boolean
+}
+
+function safeShortString(value: unknown, maxLength = 500): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (!trimmed) return undefined
+  return trimmed.length > maxLength ? trimmed.slice(0, maxLength) : trimmed
+}
+
+/** Extract only allow-listed action verbs for delegate_agent without leaking raw args. */
+export function delegateAgentAction(event: any): string | undefined {
+  if (event?.tool_name !== 'delegate_agent') return undefined
+  const raw = typeof event?.arguments?.action === 'string'
+    ? event.arguments.action
+    : typeof event?.tool_data?.action === 'string'
+      ? event.tool_data.action
+      : undefined
+  const action = raw?.trim()
+  return action && DELEGATE_AGENT_ACTIONS.has(action) ? action : undefined
+}
+
+/** Parse a MemberFailure JSON string or object using an explicit field allow-list. */
+export function parseMemberFailure(error: unknown): MemberFailureSummary | null {
+  let obj: Record<string, unknown> | null = null
+  if (typeof error === 'string') {
+    const trimmed = error.trim()
+    if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null
+    try {
+      const parsed = JSON.parse(trimmed)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        obj = parsed as Record<string, unknown>
+      }
+    } catch {
+      return null
+    }
+  } else if (error && typeof error === 'object' && !Array.isArray(error)) {
+    obj = error as Record<string, unknown>
+  }
+  if (!obj) return null
+  const code = safeShortString(obj.code, 64)
+  if (!code || !SAFE_ERROR_CODE_RE.test(code)) return null
+  return {
+    code,
+    dispatch: safeShortString(obj.dispatch, 64),
+    retryable: typeof obj.retryable === 'boolean' ? obj.retryable : undefined,
+    next: safeShortString(obj.next, 500),
+    reason: safeShortString(obj.reason, 500),
+  }
+}
+
+export function isOmittedHistoryPlaceholder(text: unknown): boolean {
+  return typeof text === 'string' && OMITTED_HISTORY_RE.test(text.trim())
+}
+
+/** Extract safe display fields for product_consultation / delegate_agent tool_data. */
+export function summarizeProductConsultation(data: unknown): ProductConsultationSummary {
+  const obj = data && typeof data === 'object' && !Array.isArray(data)
+    ? data as Record<string, unknown>
+    : {}
+  const targets: ProductConsultationTargetSummary[] = []
+  if (Array.isArray(obj.targets)) {
+    for (const item of obj.targets) {
+      if (typeof item === 'string') {
+        const label = safeShortString(item, 120)
+        if (label) targets.push({ label })
+      } else if (item && typeof item === 'object' && !Array.isArray(item)) {
+        const row = item as Record<string, unknown>
+        const label = safeShortString(row.display_name, 120)
+          || safeShortString(row.name, 120)
+          || safeShortString(row.ref, 120)
+        const status = safeShortString(row.status, 64)
+        if (label) targets.push(status ? { label, status } : { label })
+      }
+    }
+  }
+  const status = safeShortString(obj.status, 64)
+  const rawCount = obj.source_count
+  const sourceCount = typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount >= 0
+    ? Math.floor(rawCount)
+    : undefined
+  const codeRaw = safeShortString(obj.code, 64)
+  const code = codeRaw && SAFE_ERROR_CODE_RE.test(codeRaw) ? codeRaw : undefined
+  const dispatch = safeShortString(obj.dispatch, 64)
+  const retryable = typeof obj.retryable === 'boolean' ? obj.retryable : undefined
+  const next = safeShortString(obj.next, 500)
+  const reason = safeShortString(obj.reason, 500)
+  const externalReason = safeShortString(obj.external_reason, 500)
+  const hasStructuredData = Boolean(
+    targets.length > 0
+    || status
+    || sourceCount !== undefined
+    || code
+    || dispatch
+    || retryable !== undefined
+    || next
+    || reason
+    || externalReason,
+  )
+  return {
+    targets,
+    status,
+    sourceCount,
+    code,
+    dispatch,
+    retryable,
+    next,
+    reason,
+    externalReason,
+    hasStructuredData,
+  }
+}
+
+function isWaitToolCall(event: any): boolean {
+  if (event?.type !== 'tool_call') return false
+  if (event.tool_name === 'wait_agent') return true
+  return event.tool_name === 'delegate_agent' && delegateAgentAction(event) === 'wait'
+}
+
+function isListToolCall(event: any): boolean {
+  if (event?.type !== 'tool_call') return false
+  if (event.tool_name === 'list_agents') return true
+  return event.tool_name === 'delegate_agent' && delegateAgentAction(event) === 'list'
+}
+
+function internalDelegateRef(event: any): string | undefined {
+  const assignments = event?.arguments?.assignments
+  if (!Array.isArray(assignments) || assignments.length !== 1) return undefined
+  const ref = assignments[0]?.ref
+  if (typeof ref !== 'string' || !ref.startsWith('internal:')) return undefined
+  const name = ref.slice('internal:'.length).trim()
+  return name || undefined
+}
+
+function matchDelegatedTask(event: any, tasks: CollaborationTaskView[]): CollaborationTaskView | undefined {
+  if (event?.type !== 'tool_call') return undefined
+  if (event.tool_name === 'spawn_agent') {
+    return tasks.find(t => t.id === event.tool_data?.member_id
+      || t.name === event.arguments?.task_name || t.name === event.arguments?.name)
+  }
+  if (event.tool_name === 'followup_task' && event.success !== false && !event.canceled) {
+    const target = event.arguments?.target
+    return tasks.find(t => t.id === target || t.name === target || `/root/${t.name}` === target)
+  }
+  if (event.tool_name === 'delegate_agent') {
+    const action = delegateAgentAction(event)
+    const ref = internalDelegateRef(event)
+    if (!ref) return undefined
+    if (action === 'assign') {
+      return tasks.find(t => t.id === event.tool_data?.member_id || t.name === ref)
+    }
+    if (action === 'followup' && event.success !== false && !event.canceled) {
+      return tasks.find(t => t.id === ref || t.name === ref)
+    }
+  }
+  return undefined
+}
+
 export function collaborationWaitState(events: any[] = [], settled = false): 'waiting' | 'finished' | 'failed' | undefined {
-  const waits = events.filter(event => event?.type === 'tool_call' && event.tool_name === 'wait_agent')
+  const waits = events.filter(isWaitToolCall)
   if (!waits.length) return undefined
   if (!settled && waits.some(event => event.pending && !event.canceled)) return 'waiting'
   return waits[waits.length - 1].success === false ? 'failed' : 'finished'
@@ -89,7 +289,7 @@ export function collaborationActivity(events: any[], snapshot: unknown, settled 
 }
 /** All wait polls share the task panel; they must not multiply timeline rows. */
 export function withoutCollaborationWaits(events: any[]): any[] {
-  return events.filter(event => !(event?.type === 'tool_call' && event.tool_name === 'wait_agent'))
+  return events.filter(event => !isWaitToolCall(event))
 }
 
 export function isCollaborationTaskActive(status: string): boolean {
@@ -112,23 +312,16 @@ export function collaborationTimeline(events: any[], snapshot: unknown, settled 
   const seen = new Set<string>()
   const result: any[] = []
   const waitState = collaborationWaitState(events, settled)
-  const lastWait = events.filter(event => event?.type === 'tool_call' && event.tool_name === 'wait_agent').at(-1)
+  const lastWait = events.filter(isWaitToolCall).at(-1)
   for (const event of events) {
-    if (event.type === 'tool_call' && (event.tool_name === 'spawn_agent'
-      || (event.tool_name === 'followup_task' && event.success !== false && !event.canceled))) {
-      const target = event.arguments?.target
-      const task = tasks.find(t => event.tool_name === 'followup_task'
-        ? t.id === target || t.name === target || `/root/${t.name}` === target
-        : t.id === event.tool_data?.member_id
-          || t.name === event.arguments?.task_name || t.name === event.arguments?.name)
-      if (task) {
-        if (!panelMounted && !seen.has(task.id)) result.push({ type: 'child_task', event_id: `child-${task.id}`, task, timestamp: event.timestamp })
-        seen.add(task.id)
-        continue
-      }
+    const task = matchDelegatedTask(event, tasks)
+    if (task) {
+      if (!panelMounted && !seen.has(task.id)) result.push({ type: 'child_task', event_id: `child-${task.id}`, task, timestamp: event.timestamp })
+      seen.add(task.id)
+      continue
     }
-    if (tasks.length && event.type === 'tool_call' && event.tool_name === 'list_agents') continue
-    if (event.type === 'tool_call' && event.tool_name === 'wait_agent') {
+    if (tasks.length && isListToolCall(event)) continue
+    if (isWaitToolCall(event)) {
       // Successful polls (including timeouts) are plumbing, not milestones.
       // Preserve an actual failure in the normal tool row for inspection.
       if (event === lastWait && waitState === 'failed') result.push(event)
