@@ -470,7 +470,7 @@ func TestRelayBatchLeadDeliveryOwnsFinalBudget(t *testing.T) {
 				require.Len(t, turns, 2)
 				for _, turn := range turns {
 					require.Equal(t, cutoff.Unix(), turn.Deadline)
-					require.Equal(t, "delivering", turn.State)
+					require.Equal(t, "ready", turn.State)
 				}
 				switch mode {
 				case "stop":

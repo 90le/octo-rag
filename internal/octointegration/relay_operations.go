@@ -40,11 +40,16 @@ func targetTurns(db *gorm.DB, tenant uint64, target string) *gorm.DB {
 }
 
 // In-flight or ambiguous sends occupy a slot until the existing deadline.
+// Uncertain turns without a hard deadline expire after max(WaitSeconds, 600s)
+// so they cannot permanently exhaust a target's capacity.
 // A verified answer awaiting delivery does not occupy the product's reader.
 func activeRelayTurns(db *gorm.DB, tenant uint64, target string, revision, now int64) (int64, error) {
-	var rows []RelayTurn
+	var rows []struct {
+		RelayTurn
+		ThreadGeneration int64
+	}
 	err := targetTurns(db, tenant, target).
-		Select("r.tenant_id, r.id, r.thread_id, r.request_key, r.original_id, r.deadline, r.wait_seconds, r.confirmed_at, r.cursor_seq, r.state, r.question_id, r.answer_ref, r.receipt_id").
+		Select("r.tenant_id, r.id, r.thread_id, r.request_key, r.original_id, r.deadline, r.wait_seconds, r.confirmed_at, r.cursor_seq, r.state, r.question_id, r.answer_ref, r.receipt_id, t.generation AS thread_generation").
 		Where("t.target_revision = ?", revision).
 		Where("r.state IN ('asking','waiting') OR (r.state = 'unknown' AND r.question_id = '')").
 		Find(&rows).Error
@@ -54,7 +59,7 @@ func activeRelayTurns(db *gorm.DB, tenant uint64, target string, revision, now i
 	at := time.Unix(now, 0)
 	var n int64
 	for _, row := range rows {
-		deadline := row.DeadlineTime()
+		deadline := row.uncertainExpiry(row.ThreadGeneration)
 		if deadline.IsZero() || at.Before(deadline) {
 			n++
 		}

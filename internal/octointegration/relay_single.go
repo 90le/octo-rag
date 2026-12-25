@@ -262,6 +262,12 @@ func (s *RelayStore) ResumeSingleRelay(ctx context.Context, tenant uint64, o Rel
 	return s.resumeSingleRelay(ctx, tenant, o, id, nil)
 }
 
+// RelayClaimReconciler allows an adapter to perform a read-only check on the
+// durable claims ledger when resuming a turn stuck in "asking".
+type RelayClaimReconciler interface {
+	ReconcileAskingClaim(ctx context.Context, target RelayTarget, child, key string) (questionID string, seq uint32, confirmed bool, err error)
+}
+
 func (s *RelayStore) resumeSingleRelay(ctx context.Context, tenant uint64, o RelayOrigin, id string, member *RelayMemberReceipt) (SingleRelayStep, error) {
 	adapter, ok := s.auth.(SingleRelayAdapter)
 	if !ok {
@@ -284,7 +290,29 @@ func (s *RelayStore) resumeSingleRelay(ctx context.Context, tenant uint64, o Rel
 			return SingleRelayStep{}, err
 		}
 		return step, nil
-	case "asking", "delivering":
+	case "asking":
+		if err := s.authorize(ctx, thread); err != nil {
+			return SingleRelayStep{}, err
+		}
+		if reconciler, ok := adapter.(RelayClaimReconciler); ok {
+			target, tErr := s.Target(ctx, tenant, thread.TargetID)
+			if tErr == nil && target.Enabled && target.Revision == thread.TargetRevision {
+				key := singleRelayKey("question", tenant, o, turn.OriginalID)
+				qid, seq, confirmed, rErr := reconciler.ReconcileAskingClaim(ctx, target, thread.SubareaID, key)
+				if rErr == nil && !confirmed && turn.RequestKey != "" && turn.RequestKey != key {
+					qid, seq, confirmed, rErr = reconciler.ReconcileAskingClaim(ctx, target, thread.SubareaID, turn.RequestKey)
+				}
+				if rErr == nil && confirmed && validID(qid) && seq > 0 {
+					if aErr := s.advanceRelay(ctx, tenant, o, id, "waiting", qid, seq, "", false); aErr == nil {
+						step.Status = "waiting"
+						return step, nil
+					}
+				}
+			}
+		}
+		step.Status = "unknown"
+		return step, nil
+	case "delivering":
 		if err := s.authorize(ctx, thread); err != nil {
 			return SingleRelayStep{}, err
 		}
@@ -373,51 +401,44 @@ func (s *RelayStore) resumeSingleRelay(ctx context.Context, tenant uint64, o Rel
 		return step, ErrRelayDenied
 	}
 	// A live Lead can spend an existing root budget on synthesis once the
-	// remote evidence is sealed. A persisted or legacy receipt cannot
-	// acquire more time on restart. Unix-second truncation alone does not
-	// require an early delivery claim.
+	// remote evidence is sealed. Advance(ready -> delivering) is delayed until
+	// synthesis succeeds so a synthesis failure transitions cleanly to
+	// cancelled (ErrRelayNotSent) instead of poisoning the turn as unknown.
 	owner, liveLead := adapter.(interface{ LeadBatchReviewer() RelayAnswerReviewer })
 	root, bounded := parent.Deadline()
 	requestDeadline := turn.DeadlineTime()
 	sealed := liveLead && owner.LeadBatchReviewer() != nil && bounded &&
 		(requestDeadline.IsZero() || root.Unix() > requestDeadline.Unix())
-	attempted := false
+	reviewCtx := ctx
 	if sealed {
-		if err = s.Advance(ctx, tenant, o, id, "delivering", "", 0); err != nil {
-			return step, err
-		}
-		defer func() {
-			if !attempted {
-				_, _ = s.singleReceipt(parent, tenant, o, id, "unknown", "", ErrRelayDenied)
-			}
-		}()
-		if ctx.Err() != nil {
-			return step, ctx.Err()
-		}
-		ctx = parent
+		reviewCtx = parent
 	}
-	answer, err := reviewer.ReviewRelayAnswer(ctx, []RelaySummarySource{evidence})
-	if err != nil || strings.TrimSpace(answer) == "" {
-		return step, ErrRelayDenied
+	answer, err := reviewer.ReviewRelayAnswer(reviewCtx, []RelaySummarySource{evidence})
+	if err != nil || reviewCtx.Err() != nil || strings.TrimSpace(answer) == "" {
+		cancelCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer stop()
+		_ = s.advanceRelay(cancelCtx, tenant, o, id, "cancelled", "", 0, "", true)
+		step.Status = "cancelled"
+		if reviewCtx.Err() != nil {
+			return step, NewRelayNotSentCause(reviewCtx.Err())
+		}
+		return step, NewRelayNotSentCause(ErrRelayDenied)
 	}
 	if live, err := verify(); err != nil || live != question {
 		return step, ErrRelayDenied
 	}
-	if adapter.CheckRelayText(ctx, target, o, turn.OriginalID, "answer", answer) != nil {
+	if adapter.CheckRelayText(reviewCtx, target, o, turn.OriginalID, "answer", answer) != nil {
 		return step, ErrRelayDenied
 	}
-	if ctx.Err() != nil {
-		return step, ctx.Err()
+	if reviewCtx.Err() != nil {
+		return step, reviewCtx.Err()
 	}
-	if !sealed {
-		if err = s.Advance(ctx, tenant, o, id, "delivering", "", 0); err != nil {
-			return step, err
-		}
+	if err = s.Advance(reviewCtx, tenant, o, id, "delivering", "", 0); err != nil {
+		return step, err
 	}
-	attempted = true
 	key := singleRelayKey("answer", tenant, o, turn.OriginalID)
-	ack, sendErr := adapter.ReplyRelayOrigin(ctx, tenant, o, turn.OriginalID, key, answer)
-	return s.singleReceipt(ctx, tenant, o, id, "delivered", ack, sendErr)
+	ack, sendErr := adapter.ReplyRelayOrigin(reviewCtx, tenant, o, turn.OriginalID, key, answer)
+	return s.singleReceipt(reviewCtx, tenant, o, id, "delivered", ack, sendErr)
 }
 
 func (s *RelayStore) askSingleRelay(ctx context.Context, adapter SingleRelayAdapter, o RelayOrigin, turn RelayTurn, target RelayTarget, child, question string, additional bool) (SingleRelayStep, error) {

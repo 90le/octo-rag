@@ -12,6 +12,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/types"
+	"golang.org/x/sync/errgroup"
 )
 
 // RelayBatchInput is reconstructed by the authorized channel from one immutable
@@ -200,10 +201,25 @@ func (s *RelayStore) planRelayBatch(ctx context.Context, o RelayOrigin, original
 	if err = b.verify(ctx); err != nil {
 		return nil, err
 	}
+	jobs := make([]relayJob, len(in.Products))
+	eg, egCtx := errgroup.WithContext(ctx)
+	eg.SetLimit(4)
+	for i, q := range in.Products {
+		eg.Go(func() error {
+			job, err := b.resolve(egCtx, q)
+			if err != nil {
+				return ErrRelayDenied
+			}
+			jobs[i] = job
+			return nil
+		})
+	}
+	if err := eg.Wait(); err != nil {
+		return nil, ErrRelayDenied
+	}
 	seen := map[string]bool{}
-	for _, q := range in.Products {
-		job, err := b.resolve(ctx, q)
-		if err != nil || seen[job.target.ID] {
+	for _, job := range jobs {
+		if seen[job.target.ID] {
 			return nil, ErrRelayDenied
 		}
 		seen[job.target.ID] = true

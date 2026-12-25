@@ -14,9 +14,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
+	"github.com/Tencent/WeKnora/internal/logger"
 )
 
 var (
@@ -95,10 +97,11 @@ func (a *Adapter) relayThread(ctx context.Context, group, child, key string) (Re
 	}
 	path := "/v1/bot/groups/" + group + "/threads"
 	var err error
+	var title string
 	if child == "" {
 		// No invitations, source message, user identity or OBO fallback.
 		digest := sha256.Sum256([]byte(key))
-		title := fmt.Sprintf("知识转询-%x", digest[:8])
+		title = fmt.Sprintf("知识转询-%x", digest[:8])
 		err = a.api.post(ctx, path, map[string]string{"name": title}, &resp)
 	} else {
 		err = a.api.request(ctx, http.MethodGet, path+"/"+child, nil, &resp)
@@ -113,6 +116,13 @@ func (a *Adapter) relayThread(ctx context.Context, group, child, key string) (Re
 	}
 	if err != nil {
 		if child == "" {
+			// On write-uncertain error, perform a read-only GET /threads scan
+			// matching (creator_uid == a.uid, deterministic title, status == 1)
+			// before declaring ErrRelayWriteUnknown.
+			if info, ok := a.reconcileCreatedThread(ctx, group, title); ok {
+				logger.Infof(ctx, "[Relay] reconciled uncertain CreateRelayThread via read-only GET /threads")
+				return info, nil
+			}
 			return RelayThreadInfo{}, errors.Join(ErrRelayWriteUnknown, err)
 		}
 		return RelayThreadInfo{}, err
@@ -120,9 +130,50 @@ func (a *Adapter) relayThread(ctx context.Context, group, child, key string) (Re
 	return RelayThreadInfo{GroupID: group, SubareaID: resp.Child, Writable: resp.Status == 1, Archived: resp.Status == 2}, nil
 }
 
+func (a *Adapter) reconcileCreatedThread(ctx context.Context, group, title string) (RelayThreadInfo, bool) {
+	if ctx.Err() != nil || title == "" {
+		return RelayThreadInfo{}, false
+	}
+	var threads []struct {
+		Group   string `json:"group_no"`
+		Child   string `json:"short_id"`
+		Name    string `json:"name"`
+		Kind    int    `json:"channel_type"`
+		Channel string `json:"channel_id"`
+		Creator string `json:"creator_uid"`
+		Status  int    `json:"status"`
+	}
+	if err := a.api.request(ctx, http.MethodGet, "/v1/bot/groups/"+group+"/threads", nil, &threads); err != nil {
+		return RelayThreadInfo{}, false
+	}
+	var match *RelayThreadInfo
+	for _, t := range threads {
+		if t.Group != group || !relayChild(t.Child) || t.Kind != 5 || t.Channel != group+"____"+t.Child ||
+			t.Creator != a.uid || t.Name != title || t.Status != 1 {
+			continue
+		}
+		if match != nil {
+			// Ambiguous duplicate titles: fail closed.
+			return RelayThreadInfo{}, false
+		}
+		info := RelayThreadInfo{GroupID: group, SubareaID: t.Child, Writable: true}
+		match = &info
+	}
+	if match == nil {
+		return RelayThreadInfo{}, false
+	}
+	return *match, true
+}
+
 // SendRelayQuestion performs exactly one native send after caller-side checks
 // and reservation. The parent group is never used as a fallback destination.
 func (a *Adapter) SendRelayQuestion(ctx context.Context, group, child, botUID, text string) (RelayReceipt, error) {
+	return a.sendRelayQuestionFrom(ctx, group, child, botUID, text, 0)
+}
+
+var relaySeqReconcileBackoffs = []time.Duration{150 * time.Millisecond, 450 * time.Millisecond, 1200 * time.Millisecond}
+
+func (a *Adapter) sendRelayQuestionFrom(ctx context.Context, group, child, botUID, text string, startAfter uint32) (RelayReceipt, error) {
 	if !relayGroup.MatchString(group) || !relayChild(child) || !relayBot.MatchString(botUID) ||
 		a.api == nil || a.uid == "" || botUID == a.uid || strings.TrimSpace(text) == "" ||
 		!utf8.ValidString(text) || utf8.RuneCountInString(text) > 2000 {
@@ -162,24 +213,37 @@ func (a *Adapter) SendRelayQuestion(ctx context.Context, group, child, botUID, t
 		return RelayReceipt{ID: id, Seq: uint32(seq)}, nil
 	}
 	// Some deployments acknowledge the message ID before assigning its
-	// sequence. Inspect only this child; never retry the outbound write.
-	var cursor uint32
-	for range 10 {
-		page, err := a.ReadRelayPage(ctx, group, child, cursor)
-		if err != nil || len(page) == 0 {
-			break
-		}
-		for _, m := range page {
-			if m.ID == id {
-				if m.SenderID != a.uid || m.Type != 1 || !m.explicitMention || m.MentionUID != botUID || m.ambiguousRecipient || m.Text != label+" "+text {
-					return RelayReceipt{}, ErrRelayWriteUnknown
-				}
-				return RelayReceipt{ID: id, Seq: m.Seq}, nil
+	// sequence. Inspect only this child with backoff starting from startAfter;
+	// never retry the outbound write.
+	for attempt := 0; attempt <= len(relaySeqReconcileBackoffs); attempt++ {
+		if attempt > 0 {
+			timer := time.NewTimer(relaySeqReconcileBackoffs[attempt-1])
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return RelayReceipt{}, ErrRelayWriteUnknown
+			case <-timer.C:
 			}
-			cursor = m.Seq
 		}
-		if len(page) < relayPageSize {
-			break
+		cursor := startAfter
+		for range 10 {
+			page, err := a.ReadRelayPage(ctx, group, child, cursor)
+			if err != nil || len(page) == 0 {
+				break
+			}
+			for _, m := range page {
+				if m.ID == id {
+					if m.SenderID != a.uid || m.Type != 1 || !m.explicitMention || m.MentionUID != botUID || m.ambiguousRecipient || m.Text != label+" "+text {
+						return RelayReceipt{}, ErrRelayWriteUnknown
+					}
+					logger.Infof(ctx, "[Relay] reconciled missing message_seq via read-only ReadRelayPage")
+					return RelayReceipt{ID: id, Seq: m.Seq}, nil
+				}
+				cursor = m.Seq
+			}
+			if len(page) < relayPageSize {
+				break
+			}
 		}
 	}
 	return RelayReceipt{}, ErrRelayWriteUnknown
@@ -209,8 +273,13 @@ func (a *Adapter) ReadRelayPage(ctx context.Context, group, child string, after 
 	out := make([]RelayMessage, 0, len(page.Messages))
 	seen := make(map[string]RelayMessage, len(page.Messages))
 	for _, entry := range page.Messages {
-		if entry.Channel != channel || entry.Kind != 5 || entry.Sequence == 0 || entry.Sequence != after+1 {
+		if entry.Channel != channel || entry.Kind != 5 || entry.Sequence == 0 || entry.Sequence <= after {
 			return nil, errRelayProtocol
+		}
+		if entry.Sequence > after+1 {
+			// Tolerate non-fatal server sequence gaps (e.g., deleted/internal events)
+			// while still requiring strictly monotonic ordering and valid payloads.
+			logger.Warnf(ctx, "[Relay] tolerating non-fatal sequence gap %d -> %d in thread", after, entry.Sequence)
 		}
 		msg, err := decodeRelayMessage(entry)
 		if err != nil {

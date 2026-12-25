@@ -290,10 +290,9 @@ func (b *RelayBatch) deliverSelected(ctx, parent context.Context, states map[str
 			reviewer = owner.LeadBatchReviewer()
 		}
 	}
-	// Seal only verified responses before the original external cutoff.
-	// Once sealed, no polling or additional questions can use the parent
-	// delivery budget. Preserve cancellation and recheck every grant after
-	// synthesis. Legacy rendering and recovered attempts keep their deadline.
+	// Delay Advance(ready -> delivering) until synthesis succeeds so a
+	// synthesis failure transitions cleanly to cancelled (ErrRelayNotSent)
+	// instead of poisoning accepted turns as unknown.
 	sealed := reviewer != nil && parent != nil && len(accepted) > 0
 	if sealed {
 		_, sealed = parent.Deadline()
@@ -317,26 +316,35 @@ func (b *RelayBatch) deliverSelected(ctx, parent context.Context, states map[str
 		}
 		return nil
 	}
+	reviewCtx := ctx
+	if sealed {
+		reviewCtx = parent
+	}
+	var answer string
+	if reviewer != nil {
+		answer, err = reviewer.ReviewRelayAnswer(reviewCtx, evidence)
+		if err != nil || b.adapter.CheckRelaySummary(reviewCtx, tenant, b.origin, b.original, answer) != nil {
+			cancelCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer stop()
+			for _, i := range accepted {
+				_ = b.store.advanceRelay(cancelCtx, tenant, b.origin, b.jobs[i].turn.ID, "cancelled", "", 0, "", true)
+			}
+			return "", NewRelayNotSentCause(ErrRelayDenied)
+		}
+	} else {
+		answer, err = b.budgetRelaySummary(reviewCtx, lines)
+		if err != nil {
+			return "", err
+		}
+	}
 	if sealed {
 		if err = seal(); err != nil {
 			return "", err
 		}
-		if ctx.Err() != nil {
-			return "", ctx.Err()
+		if parent.Err() != nil {
+			return "", parent.Err()
 		}
 		ctx = parent
-	}
-	var answer string
-	if reviewer != nil {
-		answer, err = reviewer.ReviewRelayAnswer(ctx, evidence)
-		if err != nil || b.adapter.CheckRelaySummary(ctx, tenant, b.origin, b.original, answer) != nil {
-			return "", ErrRelayDenied
-		}
-	} else {
-		answer, err = b.budgetRelaySummary(ctx, lines)
-		if err != nil {
-			return "", err
-		}
 	}
 	key := singleRelayKey("answer", tenant, b.origin, b.original)
 	// Fence even a local-only failure report. Store no body in the request map.

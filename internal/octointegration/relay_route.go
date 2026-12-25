@@ -60,6 +60,10 @@ func localRelay(reason string) RelayDecision { return RelayDecision{Action: "loc
 
 var localRequest = regexp.MustCompile(`(?:只|仅)(?:限|在|从|使用|用|看|查|查询|搜|搜索|检索|根据|参考)*(?:本库|本地|本知识库|当前知识库|内部知识库)|(?:只由你回答|你自己回答|只问你|仅由你回答)|(?:不许|不|请勿|禁止|别|无需)(?:要|用|再|需要)?(?:使用多智能体|多智能体|委派|外询|委托|咨询其他|转给|转发|转询|发给|外发|外传|询问|问|联系|调用外部|调用产品|找其他|找产品|向外|对外|发到|发送)|(?:donot|dont|never)(?:ask|contact|send|relay|forward)`)
 
+// benignNoSendPhrase masks product-domain negative clauses like "不要发送邮件"
+// so they do not falsely trigger local_only routing for external questions.
+var benignNoSendPhrase = regexp.MustCompile(`(?:不许|不|请勿|禁止|别|无需)(?:要|再|需要)?(?:发送|发)(?:邮件|短信|通知|提醒)`)
+
 func relayLocalOnly(q string) bool {
 	// Evaluate only the current question. A refusal narrows this turn;
 	// an internal-only opt-out neither grants nor denies a product.
@@ -73,7 +77,8 @@ func relayLocalOnly(q string) bool {
 		}
 		return unicode.ToLower(c)
 	}, relayNormalized(q))
-	return localRequest.MatchString(text) || strings.Contains(text, "localonly") || strings.Contains(text, "onlylocal")
+	cleaned := benignNoSendPhrase.ReplaceAllString(text, "")
+	return localRequest.MatchString(cleaned) || strings.Contains(text, "localonly") || strings.Contains(text, "onlylocal")
 }
 
 // Treat short Latin names as tokens. For example "AI" cannot route "mail".

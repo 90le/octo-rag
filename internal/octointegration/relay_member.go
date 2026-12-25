@@ -124,7 +124,7 @@ func (s *RelayStore) ReadRelayMember(ctx context.Context, o RelayOrigin, ref Rel
 		if probe.observed == "" || probe.cursor == 0 {
 			return ref, ErrRelayDenied
 		}
-		if err := s.confirmRelayRead(ctx, o, row, "waiting"); err != nil {
+		if err := s.advanceRelay(ctx, ref.Target.TenantID, o, ref.TurnID, "ready", probe.observed, probe.cursor, "answered", false); err != nil {
 			return ref, err
 		}
 		ref.Digest, ref.Cursor = probe.observed, probe.cursor

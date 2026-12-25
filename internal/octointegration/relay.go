@@ -83,14 +83,34 @@ type RelayTurn struct {
 // TableName maps the turn to the versioned relay schema.
 func (RelayTurn) TableName() string { return "octo_relay_turns" }
 
+// minUncertainSlotTTLSeconds bounds how long an unconfirmed "asking" or
+// "unknown" turn can occupy a target's capacity slot when no explicit hard
+// deadline was persisted.
+const minUncertainSlotTTLSeconds int64 = 600
+
 // DeadlineTime is the effective hard boundary for this logical request.
 // Legacy rows have WaitSeconds=0 and retain their persisted absolute deadline.
 // New rows wait only after a trusted confirmation; a waiting/ready row with a
 // missing confirmation fails closed instead of starting a fresh clock.
+// For uncertain ("unknown" or crashed "asking") rows without a hard deadline,
+// a bounded expiry is derived from ConfirmedAt + max(WaitSeconds, 600s).
 func (r RelayTurn) DeadlineTime() time.Time {
 	var hard time.Time
 	if r.Deadline > 0 {
 		hard = time.Unix(r.Deadline, 0).UTC()
+	}
+	if r.State == "unknown" {
+		if !hard.IsZero() {
+			return hard
+		}
+		if r.ConfirmedAt > 0 {
+			ttl := max(r.WaitSeconds, minUncertainSlotTTLSeconds)
+			return time.Unix(r.ConfirmedAt+ttl, 0).UTC()
+		}
+		return time.Time{}
+	}
+	if r.State == "asking" && hard.IsZero() && r.ConfirmedAt > 0 && r.WaitSeconds <= 0 {
+		return time.Unix(r.ConfirmedAt+minUncertainSlotTTLSeconds, 0).UTC()
 	}
 	if r.WaitSeconds <= 0 {
 		return hard
@@ -106,6 +126,21 @@ func (r RelayTurn) DeadlineTime() time.Time {
 		return wait
 	}
 	return hard
+}
+
+// uncertainExpiry computes a bounded slot expiry for "unknown" or crashed
+// "asking" turns whose Deadline is 0 and ConfirmedAt is unset by falling back
+// to the parent thread's creation timestamp (generation in Unix nanoseconds).
+func (r RelayTurn) uncertainExpiry(threadGeneration int64) time.Time {
+	if d := r.DeadlineTime(); !d.IsZero() {
+		return d
+	}
+	const minUnixNano int64 = 1_000_000_000_000_000_000 // ~2001-09-09 UTC
+	if (r.State == "unknown" || r.State == "asking") && threadGeneration > minUnixNano {
+		ttl := max(r.WaitSeconds, minUncertainSlotTTLSeconds)
+		return time.Unix(0, threadGeneration).UTC().Add(time.Duration(ttl) * time.Second)
+	}
+	return time.Time{}
 }
 
 // WaitDeadline exposes only the per-request confirmation window for progress
