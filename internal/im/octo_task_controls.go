@@ -839,7 +839,8 @@ func (s *Service) acceptOctoTaskControl(
 		updates := map[string]any{
 			"control_version": ref.ControlVersion, "updated_at": now,
 		}
-		if input.Action == octoActionStop {
+		switch input.Action {
+		case octoActionStop:
 			ref.StopRequestedAt = &now
 			ref.State = octoTaskStateStopping
 			ref.Stage = octoStageStopping
@@ -848,7 +849,7 @@ func (s *Service) acceptOctoTaskControl(
 			updates["state"] = ref.State
 			updates["stage"] = ref.Stage
 			updates["blocked_reason"] = ""
-		} else if input.Action == octoActionClarifyStop {
+		case octoActionClarifyStop:
 			ref.FreezeRequestedAt = &now
 			ref.State = octoTaskStatePaused
 			ref.Stage = octoStagePaused

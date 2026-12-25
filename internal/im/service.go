@@ -405,6 +405,7 @@ type Service struct {
 	octoTaskLeaseTTL time.Duration
 	octoHeartbeatTTL time.Duration
 	octoRecoveryTTL  time.Duration
+	octoRecoveryOnce sync.Once
 
 	// qaQueue manages bounded queuing and worker-pool execution of QA requests,
 	// providing backpressure to protect downstream LLM resources.
@@ -1179,7 +1180,6 @@ func NewService(
 		go s.dedupCleanupLoop()
 	}
 	go s.rateLimiter.StartCleanup(s.stopCh)
-	go s.octoTaskRecoveryLoop()
 
 	if redisClient != nil {
 		globalInfo := "unlimited"
@@ -1505,6 +1505,9 @@ func (s *Service) startChannelInternal(channel *IMChannel, factory AdapterFactor
 		r.SetTeamRecoveryHandler(func(ctx context.Context, msg *IncomingMessage, id string) error {
 			return s.resumeOctoTeam(ctx, adapter, channel.ID, msg, id)
 		}, func(ctx context.Context, id string) bool { return s.teamLeaseReady(ctx, channel.TenantID, id) })
+	}
+	if channel.isOcto() {
+		s.octoRecoveryOnce.Do(func() { go s.octoTaskRecoveryLoop() })
 	}
 
 	return nil

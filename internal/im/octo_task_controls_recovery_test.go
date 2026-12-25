@@ -658,11 +658,11 @@ func TestOctoTaskExecutionClaimDatabaseErrorIsRetryableAndFenced(t *testing.T) {
 	var fail atomic.Bool
 	fail.Store(true)
 	injected := context.DeadlineExceeded
-	f.service.db.Callback().Query().Before("gorm:query").Register("test_octo_task_ref_failure", func(tx *gorm.DB) {
+	require.NoError(t, f.service.db.Callback().Query().Before("gorm:query").Register("test_octo_task_ref_failure", func(tx *gorm.DB) {
 		if fail.Load() && tx.Statement != nil && tx.Statement.Table == "octo_task_refs" {
-			tx.AddError(injected)
+			_ = tx.AddError(injected)
 		}
-	})
+	}))
 	run, stopped, err := f.service.beginOctoTaskExecution(context.Background(), req.octoBinding)
 	require.ErrorIs(t, err, injected)
 	require.False(t, run)
