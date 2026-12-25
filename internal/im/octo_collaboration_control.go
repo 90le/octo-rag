@@ -32,8 +32,6 @@ type octoTeamCommand struct {
 	fromCard            bool
 	nativeSlash         bool
 	nativeRevision      bool
-	natural             bool
-	structured          bool
 	controlRequestID    string
 	revision            *types.ChannelGoalRevision
 	revisionReply       string
@@ -87,8 +85,6 @@ func (c octoTeamCommand) valid() bool {
 		return c.nativeSlash && c.id != "" && c.content != ""
 	case teamAdd, teamAsk:
 		return c.id != "" && c.content != ""
-	case octoActionClarifyStop:
-		return c.content == ""
 	}
 	return false
 }
@@ -166,11 +162,6 @@ func (s *Service) handleOctoTeamCommand(ctx context.Context, c octoTeamCommand, 
 		logger.Warnf(ctx, "[IM] Octo task target lookup failed")
 		return nil, true, send("暂时无法核实任务记录，未执行操作。")
 	}
-	if target.BypassNatural {
-		// A natural phrase with no trusted reference and no active target is an
-		// ordinary question, not a control. Let it take the normal QA path.
-		return nil, false, nil
-	}
 	if target.ID != "" {
 		c.id = target.ID
 	}
@@ -245,8 +236,6 @@ func (s *Service) handleOctoTeamCommand(ctx context.Context, c octoTeamCommand, 
 	var reply string
 	var followup *octoTeamFollowup
 	switch {
-	case c.action == octoActionClarifyStop:
-		reply = "这次停止表达不够明确。已冻结新增操作和外发，请明确回复「暂停」还是「停止」。"
 	case c.nativeSlash && (c.action == teamDetails || c.action == teamStop):
 		reply = s.nativeRunCommand(ctx, c, b, scope, policy, mapping)
 	case c.action == teamStop || c.action == teamDetails || policy.Mode != types.CollaborationModeOff:
@@ -279,7 +268,7 @@ func (s *Service) handleOctoTeamCommand(ctx context.Context, c octoTeamCommand, 
 		case action == octoActionStop:
 			s.completeOctoTaskControl(ctx, b, b.msg.MessageID, action,
 				octoControlAccepted, octoOutcomeAccepted, decision.ResultVersion, "")
-		case action == octoActionList || action == octoActionStatus || action == octoActionClarifyStop:
+		case action == octoActionList || action == octoActionStatus:
 			s.completeOctoTaskControl(ctx, b, b.msg.MessageID, action,
 				octoControlApplied, octoOutcomeApplied, decision.ResultVersion, "")
 		case octoCommandReplyRejected(reply):
@@ -354,6 +343,9 @@ func (t *octoTeamTurn) controlTurn(ctx context.Context, c octoTeamCommand, b *oc
 	case teamDetails:
 		usage := teamUsageText(b, directTeamUsage(ctx, b, readUsage))
 		if len(status.Tasks) == 0 && status.StopReason != "no_progress" && c.nativeSlash && !closing {
+			if c.id != "" {
+				return "任务 " + c.id + " 主智能体正在执行，尚未分派子任务。" + usage
+			}
 			return "主智能体正在执行，尚未分派子任务。" + usage
 		}
 		policy.ShowNames = policy.ShowNames && t.policy.ShowNames

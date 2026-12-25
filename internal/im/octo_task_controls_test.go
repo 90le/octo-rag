@@ -169,12 +169,6 @@ func TestOctoTaskCandidatesFilterAuthorizationBeforeBoundedQuery(t *testing.T) {
 
 func TestOctoTaskQueryAndStopAreDurableDuringLongTool(t *testing.T) {
 	f := newBridgeFixture(t)
-	f.service.SetOctoTaskIntentResolver(func(_ context.Context, msg *IncomingMessage) (OctoTaskIntent, bool, error) {
-		if strings.TrimSpace(imQuestionText(msg)) == "做到哪了" {
-			return OctoTaskIntent{Action: OctoTaskIntentStatus}, true, nil
-		}
-		return OctoTaskIntent{}, false, nil
-	})
 	taskMsg := f.input(t, "owner", "group", "执行一个长工具")
 	f.send(t, taskMsg)
 	req := dequeueBridgeRequest(t, f)
@@ -219,7 +213,7 @@ func TestOctoTaskQueryAndStopAreDurableDuringLongTool(t *testing.T) {
 		return ref.State == octoTaskStateRunning
 	}, 5*time.Second, 10*time.Millisecond)
 
-	query := f.input(t, "owner", "group", "做到哪了")
+	query := f.input(t, "owner", "group", "/status "+taskID)
 	f.send(t, query)
 	require.Contains(t, f.reply(t, query), taskID)
 	statusControl := octoTaskControlByMessage(t, f, query.MessageID)
@@ -283,23 +277,8 @@ func TestOctoTaskQueryAndStopAreDurableDuringLongTool(t *testing.T) {
 	require.Equal(t, before.ControlVersion, after.ControlVersion)
 }
 
-func TestOctoNaturalLanguageAndTrustedReferenceResolution(t *testing.T) {
+func TestOctoTrustedReferenceExplicitAndUniqueTaskResolution(t *testing.T) {
 	f := newBridgeFixture(t)
-	f.service.SetOctoTaskIntentResolver(func(_ context.Context, msg *IncomingMessage) (OctoTaskIntent, bool, error) {
-		text := strings.TrimSpace(imQuestionText(msg))
-		switch {
-		case text == "做到哪了":
-			return OctoTaskIntent{Action: OctoTaskIntentStatus}, true, nil
-		case text == "停止":
-			return OctoTaskIntent{Action: OctoTaskIntentStop}, true, nil
-		case strings.HasPrefix(text, "任务 "):
-			fields := strings.Fields(text)
-			if len(fields) == 3 && fields[2] == "进度" {
-				return OctoTaskIntent{Action: OctoTaskIntentStatus, TaskID: fields[1]}, true, nil
-			}
-		}
-		return OctoTaskIntent{}, false, nil
-	})
 	msgA := f.input(t, "owner", "group", "任务A")
 	callA := f.run(t, msgA)
 	refA := octoTaskRefBySource(t, f, msgA.MessageID)
@@ -307,12 +286,19 @@ func TestOctoNaturalLanguageAndTrustedReferenceResolution(t *testing.T) {
 		return octoTaskRefByID(t, f, refA.TaskID).State == octoTaskStateRunning
 	}, 5*time.Second, 10*time.Millisecond)
 
-	statusQuery := f.input(t, "owner", "group", "做到哪了")
-	f.send(t, statusQuery)
-	require.Contains(t, f.reply(t, statusQuery), refA.TaskID)
-	unique := octoTaskControlByMessage(t, f, statusQuery.MessageID)
-	require.Equal(t, octoSourceUnique, unique.SourceKind)
-	require.Equal(t, refA.TaskID, unique.TaskID)
+	// Natural phrases are not a keyword-control surface in this slice. They
+	// enter ordinary QA and never create a task control or change the task.
+	plain := f.input(t, "owner", "group", "做到哪了")
+	f.send(t, plain)
+	plainReq := dequeueBridgeRequest(t, f)
+	plainReq.cancel()
+	f.service.finishOctoTaskRef(context.Background(), plainReq.octoBinding, ProcessingStopped)
+	var plainControls int64
+	require.NoError(t, f.service.db.Model(&OctoTaskControl{}).
+		Where("tenant_id = ? AND channel_id = ? AND request_message_id = ?", 7, "channel", plain.MessageID).
+		Count(&plainControls).Error)
+	require.Zero(t, plainControls)
+	require.Nil(t, octoTaskRefByID(t, f, refA.TaskID).StopRequestedAt)
 
 	msgB := f.input(t, "owner", "group", "任务B")
 	callB := f.run(t, msgB)
@@ -320,17 +306,6 @@ func TestOctoNaturalLanguageAndTrustedReferenceResolution(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return octoTaskRefByID(t, f, refB.TaskID).State == octoTaskStateRunning
 	}, 5*time.Second, 10*time.Millisecond)
-
-	ambiguous := f.input(t, "owner", "group", "做到哪了")
-	f.send(t, ambiguous)
-	require.Contains(t, f.reply(t, ambiguous), refA.TaskID)
-	require.Contains(t, f.reply(t, ambiguous), refB.TaskID)
-	require.Contains(t, f.reply(t, ambiguous), "多个任务")
-	var ambiguousControls int64
-	require.NoError(t, f.service.db.Model(&OctoTaskControl{}).
-		Where("tenant_id = ? AND channel_id = ? AND request_message_id = ?", 7, "channel", ambiguous.MessageID).
-		Count(&ambiguousControls).Error)
-	require.Zero(t, ambiguousControls)
 
 	quoteID := strings.TrimPrefix(msgA.MessageID, "octo:bot:")
 	quoted := f.input(t, "owner", "group", "/status")
@@ -351,9 +326,9 @@ func TestOctoNaturalLanguageAndTrustedReferenceResolution(t *testing.T) {
 		Count(&conflictControls).Error)
 	require.Zero(t, conflictControls)
 
-	explicit := f.input(t, "owner", "group", "任务 "+refB.TaskID+" 进度")
+	explicit := f.input(t, "owner", "group", "/status "+refB.TaskID)
 	f.send(t, explicit)
-	require.Contains(t, f.reply(t, explicit), refB.TaskID)
+	require.Contains(t, f.reply(t, explicit), "主智能体正在执行")
 	explicitControl := octoTaskControlByMessage(t, f, explicit.MessageID)
 	require.Equal(t, octoSourceExplicit, explicitControl.SourceKind)
 	require.Equal(t, refB.TaskID, explicitControl.TaskID)
@@ -363,18 +338,18 @@ func TestOctoNaturalLanguageAndTrustedReferenceResolution(t *testing.T) {
 	require.Equal(t, teamUnavailable, f.reply(t, denied))
 	require.NotContains(t, f.reply(t, denied), refA.TaskID)
 
-	stopAmbiguous := f.input(t, "owner", "group", "停止")
+	stopAmbiguous := f.input(t, "owner", "group", "/stop")
 	f.send(t, stopAmbiguous)
 	require.Contains(t, f.reply(t, stopAmbiguous), refA.TaskID)
 	require.Contains(t, f.reply(t, stopAmbiguous), refB.TaskID)
 	require.Nil(t, octoTaskRefByID(t, f, refA.TaskID).StopRequestedAt)
 	require.Nil(t, octoTaskRefByID(t, f, refB.TaskID).StopRequestedAt)
 
-	// Finish B, leaving A as the sole active task; the natural stop now takes
-	// exactly that target and leaves an auditable stop control.
+	// Finish B, leaving A as the sole active task; an unaddressed /stop now
+	// takes exactly that target and leaves an auditable stop control.
 	close(callB.release)
 	callB.wait(t)
-	stopA := f.input(t, "owner", "group", "停止")
+	stopA := f.input(t, "owner", "group", "/stop")
 	f.send(t, stopA)
 	callA.wait(t)
 	f.adapter.mu.Lock()

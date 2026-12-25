@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -537,19 +538,13 @@ func TestOctoTaskPendingControlsRecoverFromLedgerAfterRebuild(t *testing.T) {
 	rebuilt.markOctoTaskIsolationReleased(ctx, &b)
 }
 
-func TestOctoAdminNaturalStopRequiresExplicitTarget(t *testing.T) {
+func TestOctoAdminUnaddressedStopRequiresExplicitTarget(t *testing.T) {
 	f := newBridgeFixture(t)
-	f.service.SetOctoTaskIntentResolver(func(_ context.Context, msg *IncomingMessage) (OctoTaskIntent, bool, error) {
-		if strings.TrimSpace(imQuestionText(msg)) == "停止" {
-			return OctoTaskIntent{Action: OctoTaskIntentStop}, true, nil
-		}
-		return OctoTaskIntent{}, false, nil
-	})
 	ownerMsg := f.input(t, "owner", "area", "成员任务")
 	f.send(t, ownerMsg)
 	ref := octoTaskRefBySource(t, f, ownerMsg.MessageID)
 
-	managerStop := f.input(t, "manager", "area", "停止")
+	managerStop := f.input(t, "manager", "area", "/stop")
 	f.send(t, managerStop)
 	reply := f.reply(t, managerStop)
 	require.Contains(t, reply, "指定任务号")
@@ -561,7 +556,7 @@ func TestOctoAdminNaturalStopRequiresExplicitTarget(t *testing.T) {
 		Count(&controls).Error)
 	require.Zero(t, controls)
 
-	ownerStop := f.input(t, "owner", "area", "停止")
+	ownerStop := f.input(t, "owner", "area", "/stop")
 	f.send(t, ownerStop)
 	require.Contains(t, f.reply(t, ownerStop), "取消排队")
 	stopped := octoTaskRefByID(t, f, ref.TaskID)
@@ -569,82 +564,159 @@ func TestOctoAdminNaturalStopRequiresExplicitTarget(t *testing.T) {
 	require.Equal(t, octoTaskStateStopped, stopped.State)
 }
 
-func TestOctoTaskStructuredIntentFreezesAmbiguousStop(t *testing.T) {
-	t.Run("no keyword takeover without resolver", func(t *testing.T) {
-		f := newBridgeFixture(t)
-		msg := f.input(t, "owner", "group", "长期运行任务")
-		call := f.run(t, msg)
-		ref := octoTaskRefBySource(t, f, msg.MessageID)
-		for _, text := range []string{"停止", "先停一下", "停止一下", "先停止"} {
-			probe := f.input(t, "owner", "group", text)
-			f.send(t, probe)
-			require.Nil(t, octoTaskRefByID(t, f, ref.TaskID).StopRequestedAt)
-			require.Nil(t, octoTaskRefByID(t, f, ref.TaskID).FreezeRequestedAt)
-			var controls int64
-			require.NoError(t, f.service.db.Model(&OctoTaskControl{}).
-				Where("tenant_id = ? AND channel_id = ? AND request_message_id = ?", 7, "channel", probe.MessageID).
-				Count(&controls).Error)
-			require.Zero(t, controls)
-			queued := dequeueBridgeRequest(t, f)
-			queued.cancel()
-		}
-		close(call.release)
-		call.wait(t)
-	})
-
-	t.Run("structured clarify freezes but does not stop", func(t *testing.T) {
-		f := newBridgeFixture(t)
-		f.service.SetOctoTaskIntentResolver(func(_ context.Context, msg *IncomingMessage) (OctoTaskIntent, bool, error) {
-			switch strings.TrimSpace(imQuestionText(msg)) {
-			case "先停一下", "停止一下", "先停止":
-				return OctoTaskIntent{Action: OctoTaskIntentClarifyStop}, true, nil
-			}
-			return OctoTaskIntent{}, false, nil
+func TestOctoAdminControlAuthorizationIsActionSpecific(t *testing.T) {
+	f := newBridgeFixture(t)
+	managerMsg := f.input(t, "manager", "area", "准备")
+	f.send(t, managerMsg)
+	managerReq := dequeueBridgeRequest(t, f)
+	managerReq.cancel()
+	ownerMsg := f.input(t, "owner", "area", "管理员动作边界")
+	f.send(t, ownerMsg)
+	ref := octoTaskRefBySource(t, f, ownerMsg.MessageID)
+	policy := DefaultOctoTeamPolicy()
+	for _, action := range []string{
+		octoActionStatus, octoActionPause, octoActionResume, octoActionRetry,
+		octoActionRevise, octoActionSupplement,
+	} {
+		decision, err := f.service.acceptOctoTaskControl(
+			context.Background(), managerReq.octoBinding, managerReq.scope, policy,
+			octoTaskControlInput{
+				RequestMessageID: "octo:bot:admin-" + action, TaskID: ref.TaskID,
+				SourceKind: octoSourceExplicit, Action: action, ExpectedVersion: 0,
+			})
+		require.NoError(t, err, action)
+		require.False(t, decision.Accepted, action)
+		require.Equal(t, octoOutcomeDenied, decision.Outcome, action)
+		require.Equal(t, "admin_action_denied", decision.ErrorCode, action)
+	}
+	require.Zero(t, octoTaskRefByID(t, f, ref.TaskID).ControlVersion)
+	stop, err := f.service.acceptOctoTaskControl(
+		context.Background(), managerReq.octoBinding, managerReq.scope, policy,
+		octoTaskControlInput{
+			RequestMessageID: "octo:bot:admin-stop-allowed", TaskID: ref.TaskID,
+			SourceKind: octoSourceCard, Action: octoActionStop, ExpectedVersion: 0,
 		})
-		msg := f.input(t, "owner", "group", "长期运行任务")
-		call := f.run(t, msg)
+	require.NoError(t, err)
+	require.True(t, stop.Accepted)
+	require.EqualValues(t, 1, stop.ResultVersion)
+	require.Equal(t, octoTaskStateStopping, octoTaskRefByID(t, f, ref.TaskID).State)
+}
+
+func TestOctoRawNaturalLanguageIsNotKeywordControl(t *testing.T) {
+	f := newBridgeFixture(t)
+	msg := f.input(t, "owner", "group", "长期运行任务")
+	call := f.run(t, msg)
+	ref := octoTaskRefBySource(t, f, msg.MessageID)
+	for _, text := range []string{"停止", "先停一下", "停止一下", "先停止", "做到哪了"} {
+		probe := f.input(t, "owner", "group", text)
+		f.send(t, probe)
+		require.Nil(t, octoTaskRefByID(t, f, ref.TaskID).StopRequestedAt)
+		var controls int64
+		require.NoError(t, f.service.db.Model(&OctoTaskControl{}).
+			Where("tenant_id = ? AND channel_id = ? AND request_message_id = ?", 7, "channel", probe.MessageID).
+			Count(&controls).Error)
+		require.Zero(t, controls, text)
+		queued := dequeueBridgeRequest(t, f)
+		queued.cancel()
+		f.service.finishOctoTaskRef(context.Background(), queued.octoBinding, ProcessingStopped)
+	}
+	stop := f.input(t, "owner", "group", "/stop")
+	f.send(t, stop)
+	call.wait(t)
+	got := octoTaskRefByID(t, f, ref.TaskID)
+	require.NotNil(t, got.StopRequestedAt)
+	require.Equal(t, octoTaskStateStopped, got.State)
+	require.Equal(t, octoActionStop, octoTaskControlByMessage(t, f, stop.MessageID).Action)
+}
+
+func TestOctoStopRecoverySettlesWithoutLiveLeaseAndWaitsForLiveLease(t *testing.T) {
+	t.Run("no live lease settles synchronously", func(t *testing.T) {
+		f := newBridgeFixture(t)
+		msg := f.input(t, "owner", "group", "中断任务")
+		f.send(t, msg)
+		_ = dequeueBridgeRequest(t, f)
 		ref := octoTaskRefBySource(t, f, msg.MessageID)
-		clarify := f.input(t, "owner", "group", "先停一下")
-		f.send(t, clarify)
-		reply := f.reply(t, clarify)
-		require.Contains(t, reply, "已冻结新增操作和外发")
-		require.Contains(t, reply, "暂停")
-		require.Contains(t, reply, "停止")
-		call.wait(t)
+		require.NoError(t, f.service.db.Model(&OctoTaskRef{}).
+			Where("tenant_id = ? AND channel_id = ? AND bot_id = ? AND task_id = ?", 7, "channel", "bot", ref.TaskID).
+			Updates(map[string]any{
+				"state": octoTaskStateInterrupted, "stage": octoStageInterrupted,
+				"lease_owner": "", "lease_token": 4, "lease_expires_at": nil,
+				"delivery_state": octoDeliveryNeedsReconcile,
+			}).Error)
+		stop := f.input(t, "owner", "group", "/stop "+ref.TaskID)
+		f.send(t, stop)
+		require.Contains(t, f.reply(t, stop), "任务已停止")
 		got := octoTaskRefByID(t, f, ref.TaskID)
-		require.Equal(t, octoTaskStatePaused, got.State)
-		require.Equal(t, octoStagePaused, got.Stage)
-		require.Equal(t, "stop_clarification", got.BlockedReason)
-		require.Equal(t, octoDeliveryFrozen, got.DeliveryState)
-		require.Nil(t, got.StopRequestedAt)
-		require.NotNil(t, got.FreezeRequestedAt)
+		require.Equal(t, octoTaskStateStopped, got.State)
+		require.Empty(t, got.LeaseOwner)
 		require.NotNil(t, got.QuiescentAt)
 		require.NotNil(t, got.IsolationReleasedAt)
-		control := octoTaskControlByMessage(t, f, clarify.MessageID)
-		require.Equal(t, octoActionClarifyStop, control.Action)
-		require.Contains(t, []string{octoControlApplied, octoControlReleased}, control.State)
-		require.Equal(t, octoOutcomeApplied, control.Outcome)
-		require.NotNil(t, control.AppliedAt)
+		control := octoTaskControlByMessage(t, f, stop.MessageID)
+		require.Equal(t, octoControlReleased, control.State)
+		require.Equal(t, octoOutcomeStopped, control.Outcome)
 	})
 
-	t.Run("structured explicit stop is accepted", func(t *testing.T) {
+	t.Run("live lease reports stopping", func(t *testing.T) {
 		f := newBridgeFixture(t)
-		f.service.SetOctoTaskIntentResolver(func(_ context.Context, msg *IncomingMessage) (OctoTaskIntent, bool, error) {
-			if strings.TrimSpace(imQuestionText(msg)) == "停止" {
-				return OctoTaskIntent{Action: OctoTaskIntentStop}, true, nil
-			}
-			return OctoTaskIntent{}, false, nil
-		})
-		msg := f.input(t, "owner", "group", "长期运行任务")
-		call := f.run(t, msg)
+		msg := f.input(t, "owner", "group", "其他实例执行任务")
+		f.send(t, msg)
+		_ = dequeueBridgeRequest(t, f)
 		ref := octoTaskRefBySource(t, f, msg.MessageID)
-		stop := f.input(t, "owner", "group", "停止")
+		expires := time.Now().UTC().Add(time.Minute)
+		require.NoError(t, f.service.db.Model(&OctoTaskRef{}).
+			Where("tenant_id = ? AND channel_id = ? AND bot_id = ? AND task_id = ?", 7, "channel", "bot", ref.TaskID).
+			Updates(map[string]any{
+				"state": octoTaskStateRunning, "stage": octoStageExecuting,
+				"lease_owner": "other-instance", "lease_token": 4,
+				"lease_expires_at": expires,
+			}).Error)
+		stop := f.input(t, "owner", "group", "/stop "+ref.TaskID)
 		f.send(t, stop)
-		call.wait(t)
+		reply := f.reply(t, stop)
+		require.Contains(t, reply, "等待执行端确认")
+		require.NotContains(t, reply, "任务已停止")
 		got := octoTaskRefByID(t, f, ref.TaskID)
-		require.NotNil(t, got.StopRequestedAt)
-		require.Equal(t, octoTaskStateStopped, got.State)
-		require.Equal(t, octoActionStop, octoTaskControlByMessage(t, f, stop.MessageID).Action)
+		require.Equal(t, octoTaskStateStopping, got.State)
+		require.Equal(t, "other-instance", got.LeaseOwner)
+	})
+}
+
+func TestOctoCrossInstanceQueuedLeasePreventsFalseRecovery(t *testing.T) {
+	f := newBridgeFixture(t)
+	f.service.instanceID = "instance-a"
+	msg := f.input(t, "owner", "group", "跨实例排队任务")
+	f.send(t, msg)
+	ref := octoTaskRefBySource(t, f, msg.MessageID)
+	require.Equal(t, "instance-a", ref.LeaseOwner)
+	require.NotNil(t, ref.LeaseExpiresAt)
+	past := time.Now().UTC().Add(-time.Hour)
+	require.NoError(t, f.service.db.Model(&OctoTaskRef{}).
+		Where("tenant_id = ? AND channel_id = ? AND bot_id = ? AND task_id = ?", 7, "channel", "bot", ref.TaskID).
+		Updates(map[string]any{"updated_at": past}).Error)
+
+	other := restartBridgeService(t, f)
+	other.instanceID = "instance-b"
+	require.NoError(t, other.RecoverOctoTaskControls(context.Background()))
+	require.Equal(t, octoTaskStateQueued, octoTaskRefByID(t, f, ref.TaskID).State,
+		"a queued task with a live shared queue lease belongs to another instance")
+
+	require.NoError(t, f.service.db.Model(&OctoTaskRef{}).
+		Where("tenant_id = ? AND channel_id = ? AND bot_id = ? AND task_id = ?", 7, "channel", "bot", ref.TaskID).
+		Updates(map[string]any{"lease_expires_at": past, "updated_at": past}).Error)
+	require.NoError(t, other.RecoverOctoTaskControls(context.Background()))
+	require.Equal(t, octoTaskStateRecoverable, octoTaskRefByID(t, f, ref.TaskID).State)
+
+	t.Run("same instance claims its live queue lease", func(t *testing.T) {
+		local := newBridgeFixture(t)
+		local.service.instanceID = "instance-a"
+		localMsg := local.input(t, "owner", "group", "本实例排队任务")
+		local.send(t, localMsg)
+		localReq := dequeueBridgeRequest(t, local)
+		run, stopped, err := local.service.beginOctoTaskExecution(context.Background(), localReq.octoBinding)
+		require.NoError(t, err)
+		require.True(t, run)
+		require.False(t, stopped)
+		require.EqualValues(t, 2, localReq.octoBinding.octoLeaseToken)
 	})
 }
 
@@ -743,4 +815,179 @@ func TestOctoTaskRemoveQueuedAndCancelLocalRequireExactScope(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("exact local task was not cancelled")
 	}
+}
+
+func TestOctoProductionStartupRecoveryAndCallbackReplay(t *testing.T) {
+	f := newBridgeFixture(t)
+	calls := make(chan *bridgeCall, 4)
+	f.sessions.run = func(ctx context.Context, _ *types.QARequest, _ *event.EventBus) error {
+		call := &bridgeCall{ctx: ctx, release: make(chan struct{})}
+		calls <- call
+		// Simulate a worker that is blocked in a long tool and does not return
+		// until the test releases it, even after another instance fences it.
+		<-call.release
+		return ctx.Err()
+	}
+	channel := *f.service.channels["channel"].Channel
+	newOctoService := func() *Service {
+		s := NewService(f.service.db, f.sessions, f.service.messageService, f.service.tenantService,
+			f.service.agentService, f.service.knowledgeService, nil, f.service.streamManager,
+			nil, nil, nil, nil, nil, nil, nil, nil)
+		old := s.qaQueue
+		s.qaQueue = newQAQueue(0, 10, 10, 0, s.executeQARequest, nil)
+		old.Stop()
+		s.RegisterAdapterFactory("octo", func(
+			context.Context, *IMChannel, func(context.Context, *IncomingMessage) error,
+		) (Adapter, context.CancelFunc, error) {
+			return f.adapter, nil, nil
+		})
+		t.Cleanup(s.Stop)
+		require.NoError(t, s.StartChannel(&channel))
+		return s
+	}
+
+	prod := newOctoService()
+	inbox := &bridgeFixture{service: prod, adapter: f.adapter, sessions: f.sessions}
+	startTask := func(text string) (*IncomingMessage, *qaRequest, *bridgeCall, chan struct{}) {
+		msg := f.input(t, "owner", "group", text)
+		require.NoError(t, prod.HandleMessage(context.Background(), msg, "channel"))
+		req := dequeueBridgeRequest(t, inbox)
+		require.NotNil(t, req.octoBinding)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			prod.executeQARequest(req)
+		}()
+		var call *bridgeCall
+		select {
+		case call = <-calls:
+		case <-time.After(5 * time.Second):
+			t.Fatal("production worker did not reach the blocked tool")
+		}
+		ref := octoTaskRefBySource(t, f, msg.MessageID)
+		require.Eventually(t, func() bool {
+			return octoTaskRefByID(t, f, ref.TaskID).State == octoTaskStateRunning
+		}, 5*time.Second, 10*time.Millisecond)
+		return msg, req, call, done
+	}
+
+	stopMsg, stopReq, lateStopCall, stopDone := startTask("生产链路停止恢复任务")
+	stopRef := octoTaskRefBySource(t, f, stopMsg.MessageID)
+	require.Contains(t, stopRef.LeaseOwner, prod.instanceID+":")
+	oldStopToken := stopReq.octoBinding.octoLeaseToken
+
+	supplementMsg, supplementReq, lateSupplementCall, supplementDone := startTask("生产链路未完成控制任务")
+	supplementRef := octoTaskRefBySource(t, f, supplementMsg.MessageID)
+	policy := DefaultOctoTeamPolicy()
+	accepted, err := prod.acceptOctoTaskControl(context.Background(), supplementReq.octoBinding,
+		supplementReq.scope, policy, octoTaskControlInput{
+			RequestMessageID: "octo:bot:production-supplement", TaskID: supplementRef.TaskID,
+			SourceKind: octoSourceExplicit, Action: octoActionSupplement,
+			Content: "补充新的验收口径", ExpectedVersion: 0,
+		})
+	require.NoError(t, err)
+	require.True(t, accepted.Accepted)
+	require.EqualValues(t, 1, accepted.ResultVersion)
+
+	// A second production instance starts while both leases are live. Its
+	// startup reconciliation must leave live tasks alone, and an inbox /stop
+	// writes the durable barrier but cannot claim the foreign lease.
+	peer := newOctoService()
+	require.NoError(t, peer.RecoverOctoTaskControls(context.Background()))
+	require.Equal(t, octoTaskStateRunning, octoTaskRefByID(t, f, stopRef.TaskID).State)
+	require.Equal(t, octoTaskStateRunning, octoTaskRefByID(t, f, supplementRef.TaskID).State)
+	stopMsg2 := f.input(t, "owner", "group", "/stop "+stopRef.TaskID)
+	require.NoError(t, peer.HandleMessage(context.Background(), stopMsg2, "channel"))
+	require.Contains(t, f.reply(t, stopMsg2), "等待执行端确认")
+	stopping := octoTaskRefByID(t, f, stopRef.TaskID)
+	require.Equal(t, octoTaskStateStopping, stopping.State)
+	require.NotNil(t, stopping.StopRequestedAt)
+	require.NotNil(t, octoTaskControlByMessage(t, f, stopMsg2.MessageID).StopAt)
+
+	// Simulate a hard crash: the owning instance's leases expire, then a new
+	// production instance starts and its Octo recovery loop runs immediately.
+	past := time.Now().UTC().Add(-time.Hour)
+	require.NoError(t, f.service.db.Model(&OctoTaskRef{}).
+		Where("tenant_id = ? AND channel_id = ? AND bot_id = ? AND task_id IN ?",
+			7, "channel", "bot", []string{stopRef.TaskID, supplementRef.TaskID}).
+		Updates(map[string]any{
+			"lease_expires_at": past, "heartbeat_at": past, "updated_at": past,
+		}).Error)
+	restarted := newOctoService()
+	require.Eventually(t, func() bool {
+		return octoTaskRefByID(t, f, stopRef.TaskID).State == octoTaskStateStopped
+	}, 5*time.Second, 10*time.Millisecond)
+	require.Eventually(t, func() bool {
+		return octoTaskRefByID(t, f, supplementRef.TaskID).State == octoTaskStateInterrupted
+	}, 5*time.Second, 10*time.Millisecond)
+	stopped := octoTaskRefByID(t, f, stopRef.TaskID)
+	require.Empty(t, stopped.LeaseOwner)
+	require.NotNil(t, stopped.QuiescentAt)
+	require.NotNil(t, stopped.IsolationReleasedAt)
+	stopControl := octoTaskControlByMessage(t, f, stopMsg2.MessageID)
+	require.Equal(t, octoControlReleased, stopControl.State)
+	require.Equal(t, octoOutcomeStopped, stopControl.Outcome)
+	pending := octoTaskControlByMessage(t, f, "octo:bot:production-supplement")
+	require.Equal(t, octoControlAccepted, pending.State)
+	require.Nil(t, pending.AppliedAt)
+
+	// Late returns from the dead owner are fenced and cannot publish over the
+	// recovered state.
+	lateA := octoTaskRefByID(t, f, stopRef.TaskID)
+	require.Greater(t, lateA.LeaseToken, oldStopToken)
+
+	// A recovered execution binds the production callback surface. The turn's
+	// bind path launches applyPendingOctoTaskControls for the pending supplement.
+	recoveredBinding := *supplementReq.octoBinding
+	recoveredBinding.service = restarted
+	run, wasStopped, err := restarted.beginOctoTaskExecution(context.Background(), &recoveredBinding)
+	require.NoError(t, err)
+	require.True(t, run)
+	require.False(t, wasStopped)
+	state := revisionTestStatus()
+	turn := &octoTeamTurn{
+		id: recoveredBinding.teamID(), owner: recoveredBinding.ownerDigest(), room: recoveredBinding.room(),
+		assistantID: "team-production", status: state, guarded: true, binding: &recoveredBinding,
+		authorize: func(context.Context) error { return nil },
+	}
+	var mu sync.Mutex
+	var gotSupplement string
+	ctx := turn.attach(context.Background(), &recoveredBinding)
+	turn.bind(types.ChannelCollaborationControl{
+		Supplement: func(_ context.Context, requestID, content string) error {
+			mu.Lock()
+			defer mu.Unlock()
+			gotSupplement = requestID + ":" + content
+			return nil
+		},
+	})
+	require.Eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return octoTaskControlByMessage(t, f, "octo:bot:production-supplement").State == octoControlApplied
+	}, 5*time.Second, 10*time.Millisecond)
+	mu.Lock()
+	require.Equal(t, "octo:bot:production-supplement:补充新的验收口径", gotSupplement)
+	mu.Unlock()
+	require.EqualValues(t, 1, octoTaskRefByID(t, f, supplementRef.TaskID).AppliedControlVersion)
+	restarted.finishOctoTaskRef(ctx, &recoveredBinding, ProcessingCompleted)
+	restarted.markOctoTaskIsolationReleased(ctx, &recoveredBinding)
+	require.Equal(t, octoTaskStateCompleted, octoTaskRefByID(t, f, supplementRef.TaskID).State)
+
+	// Let the old owner's worker finally return. Its stale lease token must
+	// not overwrite either the stopped or completed recovery result.
+	close(lateStopCall.release)
+	close(lateSupplementCall.release)
+	select {
+	case <-stopDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stale stop worker did not return")
+	}
+	select {
+	case <-supplementDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stale supplement worker did not return")
+	}
+	require.Equal(t, octoTaskStateStopped, octoTaskRefByID(t, f, stopRef.TaskID).State)
+	require.Equal(t, octoTaskStateCompleted, octoTaskRefByID(t, f, supplementRef.TaskID).State)
 }

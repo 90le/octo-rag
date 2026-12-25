@@ -400,7 +400,6 @@ type Service struct {
 	localTurnLocks   imTurnLocks
 	sandboxDrains    atomic.Int32
 	quarantinedTurns sync.Map
-	octoTaskIntent   func(context.Context, *IncomingMessage) (OctoTaskIntent, bool, error)
 	octoTaskClock    func() time.Time
 	octoTaskLeaseTTL time.Duration
 	octoHeartbeatTTL time.Duration
@@ -2114,7 +2113,7 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 			commandText = ""
 		}
 	}
-	isCommand := s.cmdRegistry.IsRegistered(commandText) || (teamCommand.action == teamStop && teamCommand.valid() && !teamCommand.natural)
+	isCommand := s.cmdRegistry.IsRegistered(commandText) || (teamCommand.action == teamStop && teamCommand.valid())
 	if !isCommand {
 		rateLimitKey := makeUserKey(channelID, msg.UserID, msg.ChatID, threadID)
 		if !s.rateLimiter.Allow(ctx, rateLimitKey, s.rateLimitMax) {
@@ -2261,9 +2260,6 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 	var followup *octoTeamFollowup
 	if teamCommand.action == "" && binding != nil && len(contentRunes) <= maxContentLength {
 		teamCommand = s.quotedRevision(commandText, binding)
-	}
-	if teamCommand.action == "" && binding != nil && len(contentRunes) <= maxContentLength {
-		teamCommand, _ = s.resolveOctoTaskIntent(sessionCtx, msg)
 	}
 	if teamCommand.action != "" {
 		var handled bool

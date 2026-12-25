@@ -31,7 +31,6 @@ CREATE TABLE IF NOT EXISTS octo_task_refs (
     plan_revision INTEGER NOT NULL DEFAULT 0,
     admin_stop_allowed BOOLEAN NOT NULL DEFAULT 0,
     stop_requested_at DATETIME,
-    freeze_requested_at DATETIME,
     lease_owner TEXT NOT NULL DEFAULT '',
     lease_token INTEGER NOT NULL DEFAULT 0,
     lease_expires_at DATETIME,

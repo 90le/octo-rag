@@ -198,7 +198,7 @@ func (s *Service) nativeRunCommand(ctx context.Context, c octoTeamCommand, b *oc
 		removed := q.removeMatchingLocked(item.queued.userKey, item.queued)
 		q.mu.Unlock()
 		if removed {
-			s.finishQueuedOctoStop(ctx, b, c.id)
+			_ = s.finishQueuedOctoStop(ctx, b, c.id)
 			return "已取消排队中的任务。"
 		}
 		return noRun
@@ -218,7 +218,7 @@ func (s *Service) nativeRunCommand(ctx context.Context, c octoTeamCommand, b *oc
 				ownerDigest = item.durable.OwnerDigest
 			}
 			if s.removeQueuedOctoTask(b, c.id, ownerDigest, item.admin) {
-				s.finishQueuedOctoStop(ctx, b, c.id)
+				_ = s.finishQueuedOctoStop(ctx, b, c.id)
 				return "已取消排队中的任务。"
 			}
 			if s.cancelLocalOctoTask(b, c.id, ownerDigest, item.admin) {
@@ -231,8 +231,7 @@ func (s *Service) nativeRunCommand(ctx context.Context, c octoTeamCommand, b *oc
 				return "已提交停止请求，等待执行端确认。"
 			}
 			if item.durable != nil {
-				if item.durable.State == octoTaskStateStopping && item.durable.LeaseOwner == "" {
-					s.finishQueuedOctoStop(ctx, b, c.id)
+				if s.settleStoppedOctoTask(ctx, b, c.id, false) {
 					return "任务已停止。"
 				}
 				return "已提交停止请求，等待执行端确认。"

@@ -48,7 +48,6 @@ type OctoTaskRef struct {
 	PlanRevision          int64      `gorm:"not null;default:0"`
 	AdminStopAllowed      bool       `gorm:"not null;default:false"`
 	StopRequestedAt       *time.Time `gorm:"type:timestamp"`
-	FreezeRequestedAt     *time.Time `gorm:"type:timestamp"`
 	LeaseOwner            string     `gorm:"type:varchar(128);not null;default:''"`
 	LeaseToken            int64      `gorm:"not null;default:0"`
 	LeaseExpiresAt        *time.Time `gorm:"type:timestamp"`
@@ -136,15 +135,14 @@ const (
 	octoTaskStateFailed      = "failed"
 	octoTaskStateCancelled   = "cancelled"
 
-	octoActionList        = "list"
-	octoActionStatus      = "status"
-	octoActionStop        = "stop"
-	octoActionPause       = "pause"
-	octoActionResume      = "resume"
-	octoActionRetry       = "retry"
-	octoActionRevise      = "revise"
-	octoActionSupplement  = "supplement"
-	octoActionClarifyStop = "clarify_stop"
+	octoActionList       = "list"
+	octoActionStatus     = "status"
+	octoActionStop       = "stop"
+	octoActionPause      = "pause"
+	octoActionResume     = "resume"
+	octoActionRetry      = "retry"
+	octoActionRevise     = "revise"
+	octoActionSupplement = "supplement"
 
 	octoStageQueued      = "queued"
 	octoStageExecuting   = "executing"
@@ -159,7 +157,6 @@ const (
 	octoDeliveryPending        = "pending"
 	octoDeliveryNeedsReconcile = "needs_reconcile"
 	octoDeliveryNotRequested   = "not_requested"
-	octoDeliveryFrozen         = "frozen"
 
 	octoSourceCard     = "card"
 	octoSourceQuote    = "quote"
@@ -230,7 +227,6 @@ type octoTaskTarget struct {
 	SourceKind         string
 	Matched            bool
 	Ambiguous          bool
-	BypassNatural      bool
 	StorageUnavailable bool
 	Administrator      bool
 	Ref                *OctoTaskRef
@@ -385,8 +381,12 @@ func (s *Service) ensureOctoTaskRef(ctx context.Context, b *octoExecutionBinding
 	if !ValidTeamProgressID(taskID) {
 		return nil, errOctoTaskRefInvalid
 	}
-	now := time.Now().UTC()
+	now := s.octoTaskNow()
 	ref := b.octoTaskRef(taskID, policy, s.octoControlReceivedAt(ctx, b, b.msg.MessageID), now)
+	if owner, token, expires := s.octoTaskQueueLease(now); owner != "" {
+		ref.LeaseOwner, ref.LeaseToken, ref.LeaseExpiresAt = owner, token, expires
+		ref.HeartbeatAt = &now
+	}
 	result := s.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&ref)
 	if result.Error != nil {
 		if isOctoTaskStorageMissing(result.Error) {
@@ -728,12 +728,15 @@ func (s *Service) acceptOctoTaskControl(
 			}
 			return err
 		}
-		authorized, _ := b.authorizeOctoTaskRef(&ref, scope, policy)
-		if !authorized {
+		authorized, administrator := b.authorizeOctoTaskRef(&ref, scope, policy)
+		if !authorized || (administrator && input.Action != octoActionStop) {
 			decision.Accepted = false
 			decision.Outcome = octoOutcomeDenied
 			decision.State = octoControlRejected
 			decision.ErrorCode = "task_scope_denied"
+			if authorized && administrator {
+				decision.ErrorCode = "admin_action_denied"
+			}
 			return s.rejectOctoTaskControlTx(tx, b, input.RequestMessageID, decision.Outcome, decision.ErrorCode, 0, now)
 		}
 		terminal := octoTaskTerminal(ref.State)
@@ -815,22 +818,6 @@ func (s *Service) acceptOctoTaskControl(
 			decision.TaskRef = &ref
 			return s.rejectOctoTaskControlTx(tx, b, input.RequestMessageID, decision.Outcome, decision.ErrorCode, ref.ControlVersion, now)
 		}
-		if ref.FreezeRequestedAt != nil && input.Action != octoActionStop && input.Action != octoActionClarifyStop {
-			decision.Accepted = false
-			decision.Outcome = octoOutcomeStopped
-			decision.State = octoControlRejected
-			decision.ErrorCode = "stop_clarification_pending"
-			decision.ResultVersion = ref.ControlVersion
-			return s.rejectOctoTaskControlTx(tx, b, input.RequestMessageID, decision.Outcome, decision.ErrorCode, ref.ControlVersion, now)
-		}
-		if input.Action == octoActionClarifyStop && ref.FreezeRequestedAt != nil {
-			decision.Accepted = false
-			decision.Outcome = octoOutcomeStopped
-			decision.State = octoControlRejected
-			decision.ErrorCode = "stop_clarification_pending"
-			decision.ResultVersion = ref.ControlVersion
-			return s.rejectOctoTaskControlTx(tx, b, input.RequestMessageID, decision.Outcome, decision.ErrorCode, ref.ControlVersion, now)
-		}
 		oldVersion := ref.ControlVersion
 		ref.ControlVersion++
 		ref.UpdatedAt = now
@@ -849,17 +836,6 @@ func (s *Service) acceptOctoTaskControl(
 			updates["state"] = ref.State
 			updates["stage"] = ref.Stage
 			updates["blocked_reason"] = ""
-		case octoActionClarifyStop:
-			ref.FreezeRequestedAt = &now
-			ref.State = octoTaskStatePaused
-			ref.Stage = octoStagePaused
-			ref.BlockedReason = "stop_clarification"
-			ref.DeliveryState = octoDeliveryFrozen
-			updates["freeze_requested_at"] = now
-			updates["state"] = ref.State
-			updates["stage"] = ref.Stage
-			updates["blocked_reason"] = ref.BlockedReason
-			updates["delivery_state"] = ref.DeliveryState
 		}
 		updated := tx.Model(&OctoTaskRef{}).
 			Where("tenant_id = ? AND channel_id = ? AND bot_id = ? AND task_id = ? AND control_version = ?",
@@ -960,11 +936,7 @@ func octoTaskStatusText(ref *OctoTaskRef) string {
 	case octoTaskStateWaiting:
 		state = "当前任务正在等待。"
 	case octoTaskStatePaused:
-		if ref.BlockedReason == "stop_clarification" {
-			state = "已冻结新增操作和外发，请确认暂停还是停止。"
-		} else {
-			state = "当前任务已暂停。"
-		}
+		state = "当前任务已暂停。"
 	case octoTaskStateRecoverable:
 		state = "任务等待恢复。"
 	case octoTaskStateInterrupted:
@@ -985,8 +957,6 @@ func octoTaskStatusText(ref *OctoTaskRef) string {
 	switch ref.DeliveryState {
 	case octoDeliveryNeedsReconcile:
 		state += " 交付待核。"
-	case octoDeliveryFrozen:
-		state += " 交付已冻结。"
 	}
 	return "任务 " + ref.TaskID + " · " + state
 }
@@ -1053,8 +1023,6 @@ func octoTaskCommandAction(c octoTeamCommand) (string, bool) {
 		return octoActionRevise, true
 	case teamAdd:
 		return octoActionSupplement, true
-	case octoActionClarifyStop:
-		return octoActionClarifyStop, true
 	default:
 		return "", false
 	}
@@ -1136,9 +1104,6 @@ func octoControlReplyForDecision(c octoTeamCommand, decision octoTaskControlDeci
 	case octoOutcomeStopped:
 		if decision.ErrorCode == "duplicate_stop" {
 			return "任务正在结束，未重复停止。"
-		}
-		if decision.ErrorCode == "stop_clarification_pending" {
-			return "已收到模糊停止表达，请先明确暂停还是停止。"
 		}
 		return "任务正在停止或已停止，不再接收新的修改。"
 	case octoOutcomeStale:
@@ -1224,7 +1189,7 @@ func (s *Service) octoTaskTargetForCommand(
 		return resolveExplicit(c.id, octoSourceExplicit)
 	}
 	// Then the actor's unique active task in the exact room.
-	if c.action == teamDetails || c.action == teamStop || c.natural || c.action == octoActionClarifyStop {
+	if c.action == teamDetails || c.action == teamStop {
 		candidates, available, err := s.octoTaskCandidates(ctx, b, scope, policy, true)
 		if err != nil {
 			return target, err
@@ -1251,8 +1216,6 @@ func (s *Service) octoTaskTargetForCommand(
 				}
 				if c.nativeSlash && (c.action == teamDetails || c.action == teamStop) {
 					target.Matched, target.SourceKind = true, octoSourceUnique
-				} else if c.natural {
-					target.BypassNatural = true
 				} else {
 					target.Matched = true
 				}
