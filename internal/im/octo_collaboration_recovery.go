@@ -208,9 +208,11 @@ func (s *Service) resumeOctoTeam(ctx context.Context, source Adapter, channelID 
 	}
 	defer cleanup()
 	// The recovery worker installs the execution-state carrier on req.ctx.
-	// Keep the local path on that same context so failure causes survive to
-	// the final ledger settlement instead of collapsing into "interrupted".
-	ctx = req.ctx
+	// Copy only that carrier onto the local context, which also carries the
+	// completion-evidence and business values installed below it.
+	if state := octoTaskExecutionStateFromContext(req.ctx); state != nil {
+		ctx = withOctoTaskExecutionState(ctx, state)
+	}
 	if binding != nil {
 		ctx = withOctoTaskControlContext(ctx, s, binding)
 	}
