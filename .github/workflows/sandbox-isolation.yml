@@ -170,6 +170,7 @@ jobs:
             TestIMProjectFailureAbortsAndPreservesOldRevision
             TestIMProjectCommitFailureHasNoVisibleArtifacts
             TestIMProjectCommittedStopFailureKeepsReceiptAndPersistsOutputs
+            TestIMProjectCommittedOutputFailureDoesNotFailSavedProject
             TestIMProjectCommitSuccessPersistsThenAllowsResend
             TestIMProjectReportSinkDoesNotSendBeforeCommit
             TestIMProjectTurnKeepsCommittedRevisionWhenStopIsUnconfirmed

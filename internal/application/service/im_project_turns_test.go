@@ -45,8 +45,7 @@ func TestIMProjectTurnKeepsCommittedRevisionWhenStopIsUnconfirmed(t *testing.T) 
 		}, nil
 	}
 	guard := &imGuardedSandbox{backend: backend, pinner: pinner, configFingerprint: fingerprint}
-	f.fileDelivery = false
-	store, scope, err := OpenIMWorkspaceProject(ctx, f.db, f.files, nil, f.admission())
+	store, scope, err := EnsureIMWorkspaceProject(ctx, f.db, f.files, nil, f.admission())
 	require.NoError(t, err)
 	seed, err := store.BeginTurn(ctx, scope, workspaceRequest("", 16), workingFence, nil)
 	require.NoError(t, err)
@@ -169,7 +168,7 @@ func TestIMProjectTurnUnchangedContentCreatesNoRevision(t *testing.T) {
 		return []byte("data"), nil
 	}
 	guard := &imGuardedSandbox{backend: backend, pinner: pinner, configFingerprint: fingerprint}
-	store, scope, err := OpenIMWorkspaceProject(ctx, f.db, f.files, nil, f.admission())
+	store, scope, err := EnsureIMWorkspaceProject(ctx, f.db, f.files, nil, f.admission())
 	require.NoError(t, err)
 	seed, err := store.BeginTurn(ctx, scope, workspaceRequest("", 16), workingFence, nil)
 	require.NoError(t, err)

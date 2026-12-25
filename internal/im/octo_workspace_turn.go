@@ -236,7 +236,7 @@ func (s *Service) finishIMProjectTurn(
 }
 
 func imProjectArtifactSelector(
-	ctx context.Context, t *imArtifactTurn, answer string,
+	ctx context.Context, t *imArtifactTurn, _ string,
 ) func(string, bool) appservice.IMArtifactSelection {
 	alreadyDeliveredText := map[string]bool{}
 	if stage, _ := ctx.Value(textOutputKey{}).(*textOutputStage); stage != nil {

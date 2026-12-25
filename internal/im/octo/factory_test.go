@@ -411,7 +411,7 @@ func TestRuntimePolicyProjectCapabilityIsServerIssued(t *testing.T) {
 	require.NoError(t, err)
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
-	defer sqlDB.Close()
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
 	require.NoError(t, db.AutoMigrate(&octointegration.Connection{}))
 	for _, sql := range []string{
 		`CREATE TABLE im_channels (id TEXT, tenant_id INTEGER, enabled BOOLEAN, credentials TEXT, knowledge_base_id TEXT, agent_id TEXT, updated_at DATETIME, deleted_at DATETIME)`,

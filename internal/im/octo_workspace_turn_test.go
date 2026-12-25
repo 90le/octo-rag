@@ -233,6 +233,7 @@ type projectOutputCollector struct {
 	stageCalls    int
 	persistText   int
 	persistBinary int
+	persistErr    error
 }
 
 func (c *projectOutputCollector) StageIM(
@@ -247,6 +248,9 @@ func (c *projectOutputCollector) PersistIMStaged(
 	_ context.Context, _ *appservice.IMArtifactSnapshot, _ string, staged []appservice.StagedIMArtifact,
 ) (types.MessageArtifacts, error) {
 	c.persistBinary++
+	if c.persistErr != nil {
+		return nil, c.persistErr
+	}
 	out := make(types.MessageArtifacts, 0, len(staged))
 	for _, item := range staged {
 		out = append(out, makeTestArtifact(item.FileName, item.Data))
@@ -259,6 +263,9 @@ func (c *projectOutputCollector) PersistDeliveredText(
 	authorize func(context.Context) error,
 ) (types.MessageArtifact, error) {
 	c.persistText++
+	if c.persistErr != nil {
+		return types.MessageArtifact{}, c.persistErr
+	}
 	return c.deliveredIMArtifactCollector.PersistDeliveredText(ctx, sessionID, messageID, tenant, name, data, authorize)
 }
 
@@ -276,7 +283,9 @@ func projectOutputContext(t *testing.T, f *resendFixture) (context.Context, *qaR
 	}
 	f.service.artifactCollector = collector
 	f.files.files["draft.txt"] = []byte("hello")
-	ctx := f.service.businessContext(req.ctx, req, req.scope)
+	ctx := context.WithValue(req.ctx, outputBindingKey{}, req.octoBinding)
+	ctx = context.WithValue(ctx, textOutputKey{}, &textOutputStage{})
+	ctx = f.service.businessContext(ctx, req, req.scope)
 	ctx = f.service.beginIMArtifactTurn(ctx, req)
 	msg := &types.Message{ID: "answer", SessionID: req.session.ID, Role: "assistant"}
 	bindTextOutput(ctx, msg)
@@ -337,6 +346,49 @@ func TestIMProjectCommittedStopFailureKeepsReceiptAndPersistsOutputs(t *testing.
 	require.Len(t, rows, 2, "committed outputs remain visible and resendable")
 	_, err = req.octoBinding.findOutput(ctx, req.msg.MessageID)
 	require.NoError(t, err)
+}
+
+func TestIMProjectCommittedOutputFailureDoesNotFailSavedProject(t *testing.T) {
+	for _, stopUnconfirmed := range []bool{false, true} {
+		name := "artifact-failure"
+		if stopUnconfirmed {
+			name = "artifact-and-stop-failure"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newResendFixture(t)
+			ctx, req, msg, collector, log := projectOutputContext(t, f)
+			result, err := octobusiness.NewFileDeliveryTool().Execute(
+				ctx, json.RawMessage(`{"name":"draft.txt","content":"hello"}`),
+			)
+			require.NoError(t, err)
+			require.True(t, result.Success, result.Error)
+			collector.persistErr = errors.New("artifact registry unavailable")
+			session := &fakeProjectTurnSession{
+				log: log, finishReceipt: &appservice.WorkspaceManifest{RevisionID: "revision-saved"},
+				finishChanged: true,
+			}
+			if stopUnconfirmed {
+				session.finishErr = errors.New("docker stop unconfirmed")
+			}
+
+			ctx, answer, err := f.service.finishIMProjectTurn(ctx, session, msg, "done")
+			require.NoError(t, err, "a saved project must not be reported as a failed turn")
+			require.False(t, session.aborted, "a saved revision must never be aborted")
+			require.Contains(t, answer, "项目已保存")
+			require.Contains(t, answer, "成品登记未确认")
+			require.Contains(t, answer, "未发送附件")
+			if stopUnconfirmed {
+				require.Contains(t, answer, "沙箱停止未确认")
+			}
+			require.Equal(t, 1, collector.persistText)
+			require.Empty(t, f.transport.sent)
+			var rows []types.MessageArtifactRecord
+			require.NoError(t, f.service.db.Find(&rows).Error)
+			require.Empty(t, rows, "failed artifact registration must not publish partial visible outputs")
+			_, err = req.octoBinding.findOutput(ctx, req.msg.MessageID)
+			require.Error(t, err, "failed artifact registration must not create a resend pointer")
+		})
+	}
 }
 
 func TestIMProjectCommitSuccessPersistsThenAllowsResend(t *testing.T) {

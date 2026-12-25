@@ -38,6 +38,8 @@ type IMProjectTurnSession interface {
 	Abort(context.Context) error
 }
 
+// IMProjectTurnRuntime starts a server-bound project reservation for one
+// persisted assistant turn.
 type IMProjectTurnRuntime interface {
 	Begin(context.Context, IMProjectTurnStart) (IMProjectTurnSession, error)
 }
@@ -56,6 +58,8 @@ type IMProjectTurnManager struct {
 	skills          *TenantSkillService
 }
 
+// NewIMProjectTurnManager wires the production project turn runtime to the
+// existing pin, guarded Docker sandbox, workspace storage and Skill services.
 func NewIMProjectTurnManager(
 	db *gorm.DB,
 	files interfaces.FileService,

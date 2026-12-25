@@ -528,6 +528,7 @@ func (m *imGuardedSandbox) guardKind(
 			done()
 			return nil, "", nil, types.ErrIMSandboxProjectUnbound
 		}
+		boundProjectID = frozenProjectID
 	case imGuardProjectWrite:
 		boundProjectID, projectBound = grant.TurnBarrier.ProjectSandboxID()
 	case imGuardGeneral:
