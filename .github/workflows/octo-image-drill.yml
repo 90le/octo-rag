@@ -37,7 +37,7 @@ jobs:
       - name: Check clean checkout and handoff
         run: |
           test -z "$(git status --porcelain)"
-          python3 -B scripts/octo.py context --base HEAD^ --task T0704
+          python3 -B scripts/octo.py context --base HEAD^
           python3 -B scripts/octo.py impact --base HEAD^
           python3 -B scripts/octo.py modes --root .
           python3 -B scripts/check_docs.py

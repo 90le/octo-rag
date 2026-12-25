@@ -29,7 +29,7 @@ v1.4.0 规划包括[企业知识库原件与十个业务场景](roadmap/octo-rag
 - [交互与重复功能治理](roadmap/octo-rag/experience-and-consolidation.md)涵盖 Wiki、渠道与全站体验。
 - [全栈审计与修复解决方案](roadmap/octo-rag/audit-remediation.md)汇总 2026-12-19 六域静态审计的全部已核实问题、保护清单、并行批次与四层修复验证方案。
 
-执行 `python scripts/octo_roadmap.py next` 查看可接手任务。T0560 是主线隔离验收，正式条件明确后才恢复 T0709 容量与性能测试。规划中的能力和命令不代表当前版本已经提供。
+可接手任务与当前状态见[实施计划](roadmap/octo-rag/PLAN.md)与[进度账本](roadmap/octo-rag/progress.json)。T0560 是主线隔离验收，正式条件明确后才恢复 T0709 容量与性能测试。规划中的能力和命令不代表当前版本已经提供。
 
 ## 产品
 

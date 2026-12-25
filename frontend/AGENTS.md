@@ -29,8 +29,8 @@ npm run build         # vite build
 
 ## 3. 身份、国际化与文档同步守卫
 
-- **6 语言产品身份锁**：`src/i18n/locales/{zh-CN,zh-TW,en-US,ja-JP,ko-KR,ru-RU}.ts` 以及入口展开的全部业务模块受 `scripts/check_octo_identity.py` 强制校验。产品完整名称为「业问 Octo」，归属品牌为秒针。简中短名用「业问」，繁中用「業問」，外文用 Octo。登录、目录授权、CLI 和访客默认标题同步维护。
+- **6 语言产品身份锁**：`src/i18n/locales/{zh-CN,zh-TW,en-US,ja-JP,ko-KR,ru-RU}.ts` 及核心品牌标识受 `scripts/check_octo_identity.py` 与 `npm run check-i18n` 守卫。产品完整名称为「业问 Octo」，归属品牌为秒针。简中短名用「业问」，繁中用「業問」，外文用 Octo。登录、目录授权、CLI 和访客默认标题同步维护。
 - **产品入口**：新命令、品牌文字、SDK 脚本名和公共资源路径统一引用 `src/config/octoBrand.ts`。登录页和其他帮助链接使用 `docsUrl`，保留部署子路径。新示例使用 `octo`、`octo-widget.js` 和 `window.Octo`；保留旧脚本地址、全局对象、协议字段、用户数据、第三方标识与许可证。验证 `src/views/integrations/cliIntegration.test.ts`、`src/utils/docsUrl.test.ts` 和嵌入脚本的兼容测试。
-- **语言维护**：前台访客嵌入页使用 `src/i18n/locales/embed/<locale>.ts`，与主应用分开装载。新增访客界面文案时同步六种嵌入语言。主应用文案写入 `src/i18n/locales/<locale>/<domain>.ts`，保留语言入口的导入与展开顺序。新增顶层命名空间要在 `src/i18n/locales/domains.ts` 登记，Octo 专属内容放入 `octo` 域。协作的团队设置、渠道策略和运行面板分别归入 `agentTeam`、`channelTeam` 和 `teamActivity`。新增域时同步六个语言入口和身份检查的 `LOCALE_DOMAINS`。
-- **界面文案与文档双向核对**：`scripts/check_docs.py` 会逐字检查 `docs/product/configuration.md` 与 `docs/product/knowledge-ops.md` 中引用的中文按钮、页签和菜单名是否在源码中真实存在。修改界面文本后必须同步更新这两篇文档并跑 `python3 scripts/check_docs.py`。
+- **语言维护**：前台访客嵌入页使用 `src/i18n/locales/embed/<locale>.ts`，与主应用分开装载。新增访客界面文案时同步六种嵌入语言。主应用文案写入 `src/i18n/locales/<locale>/<domain>.ts`，保留语言入口的导入与展开顺序。新增顶层命名空间要在 `src/i18n/locales/domains.ts` 登记，Octo 专属内容放入 `octo` 域。协作的团队设置、渠道策略和运行面板分别归入 `agentTeam`、`channelTeam` 和 `teamActivity`。新增域时同步六个语言入口并运行 `npm run check-i18n` 校验键一致性。
+- **文档与界面同步**：修改核心界面入口、菜单或配置说明时，同步更新 `docs/product/configuration.md` 与 `docs/product/knowledge-ops.md`，并跑 `python3 scripts/check_docs.py` 检查断链与文档事实。
 - **版本号同步**：`frontend/package.json` 与 `frontend/package-lock.json` 版本号必须与根目录 `VERSION` 保持一致。
