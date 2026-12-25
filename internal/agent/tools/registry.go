@@ -284,6 +284,19 @@ func (r *ToolRegistry) execute(ctx context.Context, tool types.Tool, args json.R
 	} else {
 		validationErrs = ValidateParams(args, tool.Parameters())
 	}
+	// Preserve backward compatibility for legacy delegate_agent callers that
+	// omit action when supplying assignments; the advertised JSON Schema still
+	// marks action as required for model calls.
+	if name == ToolDelegateAgent && len(validationErrs) > 0 && hasLegacyDelegateAssignments(args) {
+		filtered := validationErrs[:0]
+		for _, ve := range validationErrs {
+			if ve.Param == "action" && strings.Contains(ve.Message, "is missing") {
+				continue
+			}
+			filtered = append(filtered, ve)
+		}
+		validationErrs = filtered
+	}
 	if len(validationErrs) > 0 {
 		if name == ToolDelegateAgent || name == ToolConsultProduct {
 			safeHint := SafeValidationHint(validationErrs)
@@ -445,4 +458,12 @@ func (r *ToolRegistry) Cleanup(ctx context.Context) {
 // SetExecutionGuard installs a runtime authority fence before any direct or deferred tool.
 func (r *ToolRegistry) SetExecutionGuard(guard func(context.Context, types.Tool) error) {
 	r.executionGuard = guard
+}
+
+func hasLegacyDelegateAssignments(args json.RawMessage) bool {
+	var probe struct {
+		Action      string            `json:"action"`
+		Assignments []json.RawMessage `json:"assignments"`
+	}
+	return json.Unmarshal(args, &probe) == nil && probe.Action == "" && len(probe.Assignments) > 0
 }
