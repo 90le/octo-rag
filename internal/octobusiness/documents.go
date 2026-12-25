@@ -193,6 +193,28 @@ func (s *Service) ValidateResumeSource(ctx context.Context, source types.ResumeS
 	return err == nil && digest == source.Digest
 }
 
+// RevalidateManagedDocumentResumeSource compares one ResultSourceProof
+// document source with the exact current row loaded by the seal-time
+// conversion. It prevents a proof validated just before the query from being
+// recorded against a document that changed between those two steps.
+func RevalidateManagedDocumentResumeSource(document *types.Knowledge, source types.ResumeSource) bool {
+	if document == nil || !types.IsCurrentReferenceDocument(document) ||
+		source.Kind != types.ResumeSourceKindDocument ||
+		source.KnowledgeBaseID != document.KnowledgeBaseID ||
+		source.KnowledgeID != document.ID || source.DocumentRevision == "" || source.Digest == "" {
+		return false
+	}
+	view, err := managedDocumentView(document, true)
+	if err != nil || view.Revision != source.DocumentRevision {
+		return false
+	}
+	if source.DocumentState != "" && source.DocumentState != managedDocumentState(view) {
+		return false
+	}
+	digest, err := types.ResumeDocumentDigest(view)
+	return err == nil && digest == source.Digest
+}
+
 func managedDocumentState(view ManagedDocument) string {
 	return view.PublicationStatus + "/" + view.EnableStatus + "/" + view.ParseStatus
 }

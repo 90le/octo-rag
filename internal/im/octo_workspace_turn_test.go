@@ -34,9 +34,14 @@ func (l *projectOrderLog) snapshot() []string {
 }
 
 type fakeProjectTurnRuntime struct {
-	log        *projectOrderLog
-	beginCalls int
-	session    *fakeProjectTurnSession
+	log            *projectOrderLog
+	beginCalls     int
+	verifyCalls    int
+	verifyRevision string
+	verifyMessage  string
+	verifyBound    bool
+	verifyErr      error
+	session        *fakeProjectTurnSession
 }
 
 func (r *fakeProjectTurnRuntime) Begin(context.Context, appservice.IMProjectTurnStart) (appservice.IMProjectTurnSession, error) {
@@ -48,17 +53,64 @@ func (r *fakeProjectTurnRuntime) Begin(context.Context, appservice.IMProjectTurn
 	return r.session, nil
 }
 
+func (r *fakeProjectTurnRuntime) VerifyRevision(_ context.Context, revisionID string) error {
+	r.verifyCalls++
+	r.verifyRevision = revisionID
+	return r.verifyErr
+}
+
+func (r *fakeProjectTurnRuntime) VerifyOutputRevision(
+	_ context.Context, revisionID, messageID string, projectBound bool,
+) error {
+	r.verifyCalls++
+	r.verifyRevision = revisionID
+	r.verifyMessage = messageID
+	r.verifyBound = projectBound
+	return r.verifyErr
+}
+
 type fakeProjectTurnSession struct {
-	log           *projectOrderLog
-	finishErr     error
-	finishReceipt *appservice.WorkspaceManifest
-	finishChanged bool
-	finished      bool
-	aborted       bool
-	executed      bool
+	log             *projectOrderLog
+	finishErr       error
+	finishReceipt   *appservice.WorkspaceManifest
+	finishChanged   bool
+	noChange        bool
+	headRevision    string
+	finished        bool
+	aborted         bool
+	executed        bool
+	bindCalls       int
+	bindErr         error
+	bindRecords     []projectBindRecord
+	verifyCalls     int
+	verifyErr       error
+	verifyRevisions []string
+}
+
+type projectBindRecord struct {
+	RevisionID, MessageID, Digest string
+	Index                         int
 }
 
 func (s *fakeProjectTurnSession) AlreadyExecuted() bool { return s.executed }
+
+func (s *fakeProjectTurnSession) HeadRevision() string { return s.headRevision }
+
+func (s *fakeProjectTurnSession) BindDelivery(
+	_ context.Context, revisionID, messageID string, index int, digest string,
+) error {
+	s.bindCalls++
+	s.bindRecords = append(s.bindRecords, projectBindRecord{
+		RevisionID: revisionID, MessageID: messageID, Index: index, Digest: digest,
+	})
+	return s.bindErr
+}
+
+func (s *fakeProjectTurnSession) VerifyDelivery(_ context.Context, revisionID string) error {
+	s.verifyCalls++
+	s.verifyRevisions = append(s.verifyRevisions, revisionID)
+	return s.verifyErr
+}
 
 func (s *fakeProjectTurnSession) Apply(ctx context.Context) context.Context {
 	s.log.add("project-apply")
@@ -71,6 +123,12 @@ func (s *fakeProjectTurnSession) Finish(context.Context) (*appservice.WorkspaceM
 		return s.finishReceipt, s.finishChanged, s.finishErr
 	}
 	s.finished = true
+	if s.noChange {
+		return nil, false, nil
+	}
+	if s.finishReceipt != nil {
+		return s.finishReceipt, s.finishChanged, nil
+	}
 	return &appservice.WorkspaceManifest{RevisionID: "revision-1"}, true, nil
 }
 
@@ -335,7 +393,17 @@ func (c *projectOutputCollector) PersistDeliveredText(
 
 func projectOutputContext(t *testing.T, f *resendFixture) (context.Context, *qaRequest, *types.Message, *projectOutputCollector, *projectOrderLog) {
 	t.Helper()
-	req := f.admit(t, "owner", "group", "创建文件，先不要发我", "")
+	return projectOutputContextFor(t, f, "创建文件，先不要发我")
+}
+
+func projectDeliveryContext(t *testing.T, f *resendFixture) (context.Context, *qaRequest, *types.Message, *projectOutputCollector, *projectOrderLog) {
+	t.Helper()
+	return projectOutputContextFor(t, f, "生成 report.pdf 并发送给我")
+}
+
+func projectOutputContextFor(t *testing.T, f *resendFixture, question string) (context.Context, *qaRequest, *types.Message, *projectOutputCollector, *projectOrderLog) {
+	t.Helper()
+	req := f.admit(t, "owner", "group", question, "")
 	require.NoError(t, f.service.db.AutoMigrate(&types.MessageArtifactRecord{}))
 	require.NoError(t, f.service.db.Exec("CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT, role TEXT, is_fallback BOOLEAN, deleted_at DATETIME)").Error)
 	reportHash := sha256.Sum256([]byte("report"))
@@ -348,6 +416,7 @@ func projectOutputContext(t *testing.T, f *resendFixture) (context.Context, *qaR
 	}
 	f.service.artifactCollector = collector
 	f.files.files["draft.txt"] = []byte("hello")
+	f.files.files["report.pdf"] = []byte("report")
 	ctx := context.WithValue(req.ctx, outputBindingKey{}, req.octoBinding)
 	ctx = context.WithValue(ctx, textOutputKey{}, &textOutputStage{})
 	ctx = f.service.businessContext(ctx, req, req.scope)
@@ -478,7 +547,7 @@ func TestIMProjectSandboxPersistenceFailureLeavesNoPointerOrRows(t *testing.T) {
 	// The main path would now finalize artifacts and index current outputs.
 	// Since registration never committed, neither the index nor a resend pointer
 	// may claim the prematurely persisted text artifact.
-	ctx = f.service.finalizeIMArtifacts(ctx, msg, answer, true)
+	answer = f.service.finalizeIMArtifacts(ctx, msg, answer, true)
 	msg.IsCompleted = true
 	textArtifacts := f.service.persistIMDeliveredText(ctx, msg)
 	recordOctoOutputs(ctx, msg, textArtifacts)
@@ -532,7 +601,7 @@ func TestIMProjectPartialStageFailureCommitsOnlyVerifiedOutputs(t *testing.T) {
 	var rows []types.MessageArtifactRecord
 	require.NoError(t, f.service.db.Find(&rows).Error)
 	require.Len(t, rows, 1)
-	ctx = f.service.finalizeIMArtifacts(ctx, msg, answer, true)
+	answer = f.service.finalizeIMArtifacts(ctx, msg, answer, true)
 	msg.IsCompleted = true
 	textArtifacts := f.service.persistIMDeliveredText(ctx, msg)
 	recordOctoOutputs(ctx, msg, textArtifacts)
@@ -555,6 +624,12 @@ func TestIMProjectCommitSuccessPersistsThenAllowsResend(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, collector.persistText)
 	require.Equal(t, 1, collector.persistBinary)
+	require.Zero(t, session.bindCalls, "save-only outputs must not be bound or sent")
+	require.Zero(t, session.verifyCalls)
+	staged, err := req.octoBinding.findOutput(ctx, req.msg.MessageID)
+	require.NoError(t, err)
+	require.Equal(t, "revision-1", staged.ProjectRevision,
+		"the output pointer must be bound to the committed project revision before finalization")
 	var rows []types.MessageArtifactRecord
 	require.NoError(t, f.service.db.Find(&rows).Error)
 	require.Len(t, rows, 2)
@@ -565,6 +640,277 @@ func TestIMProjectCommitSuccessPersistsThenAllowsResend(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, item.savedBatch(), "after finalization the saved project outputs are resendable")
 	require.False(t, item.Staged)
+	require.Equal(t, "revision-1", item.ProjectRevision)
+}
+
+func projectReportManifest(t *testing.T, messageID string) *appservice.WorkspaceManifest {
+	t.Helper()
+	hash := sha256.Sum256([]byte("report"))
+	return &appservice.WorkspaceManifest{
+		RevisionID: "revision-1",
+		WorkspaceCommit: appservice.WorkspaceCommit{
+			TurnID: messageID,
+			Files: []appservice.WorkspaceFile{{
+				FileID: "pf-report", Path: "report.pdf", Kind: "file",
+				Resource: "report.pdf", SHA256: hex.EncodeToString(hash[:]), Size: int64(len("report")),
+			}},
+		},
+	}
+}
+
+func TestIMProjectAutoDeliveryBindsExactMembersThenFinalizes(t *testing.T) {
+	f := newResendFixture(t)
+	ctx, req, msg, collector, log := projectDeliveryContext(t, f)
+	result, err := octobusiness.NewFileDeliveryTool().Execute(
+		ctx, json.RawMessage(`{"name":"draft.txt","content":"hello"}`),
+	)
+	require.NoError(t, err)
+	require.True(t, result.Success, result.Error)
+	manifest := projectReportManifest(t, msg.ID)
+	session := &fakeProjectTurnSession{
+		log: log, finishReceipt: manifest, finishChanged: true,
+	}
+
+	ctx, answer, err := f.service.finishIMProjectTurn(ctx, session, msg, "done")
+	require.NoError(t, err)
+	require.Equal(t, 1, collector.persistText)
+	require.Equal(t, 1, collector.persistBinary)
+	require.Equal(t, 1, session.bindCalls,
+		"only the exact revision member report.pdf may be bound")
+	require.Len(t, session.bindRecords, 1)
+	bind := session.bindRecords[0]
+	require.Equal(t, "revision-1", bind.RevisionID)
+	require.Equal(t, msg.ID, bind.MessageID)
+	require.Equal(t, 1, bind.Index, "text artifact precedes the sandbox artifact")
+	require.Equal(t, manifest.Files[0].SHA256, bind.Digest)
+	require.GreaterOrEqual(t, session.verifyCalls, 1)
+	require.Len(t, f.transport.sent, 2, "the exact member and the derived text both deliver")
+	require.Equal(t, []string{
+		req.msg.MessageID + "/draft.txt", req.msg.MessageID + "/report.pdf",
+	}, f.transport.target)
+	require.Contains(t, answer, "已发送文件")
+	require.Len(t, msg.Artifacts, 2)
+
+	staged, err := req.octoBinding.findOutput(ctx, req.msg.MessageID)
+	require.NoError(t, err)
+	require.True(t, staged.ProjectBound)
+	require.Equal(t, "revision-1", staged.ProjectRevision)
+	require.Equal(t, []string{"sent", "sent"}, staged.States)
+	require.True(t, staged.Staged)
+
+	finalized := f.service.finalizeIMArtifacts(ctx, msg, answer, true)
+	require.Equal(t, answer, finalized)
+	msg.IsCompleted = true
+	recordOctoOutputs(ctx, msg, nil)
+	item, err := req.octoBinding.findOutput(ctx, req.msg.MessageID)
+	require.NoError(t, err)
+	require.False(t, item.Staged)
+	require.False(t, item.Uncertain)
+	require.True(t, item.ProjectBound)
+	require.Equal(t, "revision-1", item.ProjectRevision)
+	require.Equal(t, []string{"sent", "sent"}, item.States)
+	require.Len(t, f.transport.sent, 2, "final message persistence must not resend")
+}
+
+func TestIMProjectStopUnconfirmedSuppressesAutoDelivery(t *testing.T) {
+	f := newResendFixture(t)
+	ctx, req, msg, collector, log := projectDeliveryContext(t, f)
+	result, err := octobusiness.NewFileDeliveryTool().Execute(
+		ctx, json.RawMessage(`{"name":"draft.txt","content":"hello"}`),
+	)
+	require.NoError(t, err)
+	require.True(t, result.Success, result.Error)
+	session := &fakeProjectTurnSession{
+		log: log, finishReceipt: projectReportManifest(t, msg.ID), finishChanged: true,
+		finishErr: errors.New("docker stop unconfirmed"),
+	}
+
+	ctx, answer, err := f.service.finishIMProjectTurn(ctx, session, msg, "done")
+	require.NoError(t, err)
+	require.Contains(t, answer, "项目已保存")
+	require.Contains(t, answer, "沙箱停止未确认")
+	require.Contains(t, answer, "未发送附件")
+	require.Zero(t, session.bindCalls)
+	require.Zero(t, session.verifyCalls)
+	require.Zero(t, f.transport.attempts)
+	require.Len(t, f.transport.sent, 0)
+	require.Equal(t, 1, collector.persistText)
+	require.Equal(t, 1, collector.persistBinary)
+
+	msg.IsCompleted = true
+	recordOctoOutputs(ctx, msg, nil)
+	item, err := req.octoBinding.findOutput(ctx, req.msg.MessageID)
+	require.NoError(t, err)
+	require.Equal(t, []string{"saved", "saved"}, item.States)
+	require.Equal(t, "revision-1", item.ProjectRevision)
+	require.True(t, item.savedBatch())
+}
+
+func TestIMProjectBindFailureBlocksAllAutoDelivery(t *testing.T) {
+	f := newResendFixture(t)
+	ctx, req, msg, _, log := projectDeliveryContext(t, f)
+	result, err := octobusiness.NewFileDeliveryTool().Execute(
+		ctx, json.RawMessage(`{"name":"draft.txt","content":"hello"}`),
+	)
+	require.NoError(t, err)
+	require.True(t, result.Success, result.Error)
+	session := &fakeProjectTurnSession{
+		log: log, finishReceipt: projectReportManifest(t, msg.ID), finishChanged: true,
+		bindErr: errors.New("delivery association unavailable"),
+	}
+
+	ctx, answer, err := f.service.finishIMProjectTurn(ctx, session, msg, "done")
+	require.NoError(t, err)
+	require.Contains(t, answer, "项目已保存")
+	require.Contains(t, answer, "未发送附件")
+	require.Equal(t, 1, session.bindCalls)
+	require.Zero(t, f.transport.attempts)
+	require.Empty(t, f.transport.sent)
+
+	msg.IsCompleted = true
+	recordOctoOutputs(ctx, msg, nil)
+	item, err := req.octoBinding.findOutput(ctx, req.msg.MessageID)
+	require.NoError(t, err)
+	require.Equal(t, []string{"saved", "saved"}, item.States)
+	require.True(t, item.savedBatch())
+}
+
+func TestIMProjectVerifyDeliveryFailureBlocksAllAutoDelivery(t *testing.T) {
+	f := newResendFixture(t)
+	ctx, req, msg, _, log := projectDeliveryContext(t, f)
+	result, err := octobusiness.NewFileDeliveryTool().Execute(
+		ctx, json.RawMessage(`{"name":"draft.txt","content":"hello"}`),
+	)
+	require.NoError(t, err)
+	require.True(t, result.Success, result.Error)
+	session := &fakeProjectTurnSession{
+		log: log, finishReceipt: projectReportManifest(t, msg.ID), finishChanged: true,
+		verifyErr: errors.New("project source revoked"),
+	}
+
+	ctx, answer, err := f.service.finishIMProjectTurn(ctx, session, msg, "done")
+	require.NoError(t, err)
+	require.Contains(t, answer, "复核未通过")
+	require.Contains(t, answer, "未发送附件")
+	require.Equal(t, 1, session.bindCalls)
+	require.GreaterOrEqual(t, session.verifyCalls, 1)
+	require.Zero(t, f.transport.attempts)
+	require.Empty(t, f.transport.sent)
+
+	msg.IsCompleted = true
+	recordOctoOutputs(ctx, msg, nil)
+	item, err := req.octoBinding.findOutput(ctx, req.msg.MessageID)
+	require.NoError(t, err)
+	require.Equal(t, []string{"saved", "saved"}, item.States)
+	require.True(t, item.savedBatch())
+}
+
+func TestIMProjectUnknownReceiptStopsAndNeverReplays(t *testing.T) {
+	f := newResendFixture(t)
+	ctx, req, msg, _, log := projectDeliveryContext(t, f)
+	result, err := octobusiness.NewFileDeliveryTool().Execute(
+		ctx, json.RawMessage(`{"name":"draft.txt","content":"hello"}`),
+	)
+	require.NoError(t, err)
+	require.True(t, result.Success, result.Error)
+	f.transport.sendErr = errors.New("network outcome unknown")
+	session := &fakeProjectTurnSession{
+		log: log, finishReceipt: projectReportManifest(t, msg.ID), finishChanged: true,
+	}
+
+	ctx, answer, err := f.service.finishIMProjectTurn(ctx, session, msg, "done")
+	require.NoError(t, err)
+	require.Contains(t, answer, "发送状态未知")
+	require.Equal(t, 1, f.transport.attempts, "an unknown receipt must stop the remaining batch")
+	require.Empty(t, f.transport.sent)
+
+	msg.IsCompleted = true
+	finalized := f.service.finalizeIMArtifacts(ctx, msg, answer, true)
+	require.Equal(t, answer, finalized)
+	recordOctoOutputs(ctx, msg, nil)
+	item, err := req.octoBinding.findOutput(ctx, req.msg.MessageID)
+	require.NoError(t, err)
+	require.True(t, item.Uncertain)
+	require.Equal(t, []string{"unknown", "saved"}, item.States)
+	require.False(t, item.savedBatch())
+
+	// Re-running finalization or output indexing after the unknown outcome
+	// must reconcile the durable pointer without producing another send.
+	f.service.finalizeIMArtifacts(ctx, msg, answer, true)
+	recordOctoOutputs(ctx, msg, nil)
+	require.Equal(t, 1, f.transport.attempts)
+	require.Empty(t, f.transport.sent)
+}
+
+func TestIMProjectNoChangeAssociatesDerivedOutputsWithCurrentHead(t *testing.T) {
+	f := newResendFixture(t)
+	ctx, req, msg, _, log := projectDeliveryContext(t, f)
+	result, err := octobusiness.NewFileDeliveryTool().Execute(
+		ctx, json.RawMessage(`{"name":"draft.txt","content":"hello"}`),
+	)
+	require.NoError(t, err)
+	require.True(t, result.Success, result.Error)
+	session := &fakeProjectTurnSession{
+		log: log, noChange: true, headRevision: "revision-head",
+	}
+
+	ctx, answer, err := f.service.finishIMProjectTurn(ctx, session, msg, "done")
+	require.NoError(t, err)
+	require.Zero(t, session.bindCalls, "no new revision means no new member binding")
+	require.GreaterOrEqual(t, session.verifyCalls, 1)
+	require.NotEmpty(t, session.verifyRevisions)
+	for _, revision := range session.verifyRevisions {
+		require.Equal(t, "revision-head", revision)
+	}
+	require.Len(t, f.transport.sent, 2)
+	require.Contains(t, answer, "已发送文件")
+
+	msg.IsCompleted = true
+	recordOctoOutputs(ctx, msg, nil)
+	item, err := req.octoBinding.findOutput(ctx, req.msg.MessageID)
+	require.NoError(t, err)
+	require.True(t, item.ProjectBound)
+	require.Equal(t, "revision-head", item.ProjectRevision)
+	require.Equal(t, []string{"sent", "sent"}, item.States)
+}
+
+func TestIMProjectNoRevisionOutputsExplicitlyRejectResend(t *testing.T) {
+	f := newResendFixture(t)
+	ctx, req, msg, _, log := projectOutputContext(t, f)
+	result, err := octobusiness.NewFileDeliveryTool().Execute(
+		ctx, json.RawMessage(`{"name":"draft.txt","content":"hello"}`),
+	)
+	require.NoError(t, err)
+	require.True(t, result.Success, result.Error)
+	session := &fakeProjectTurnSession{log: log, noChange: true, headRevision: ""}
+
+	ctx, _, err = f.service.finishIMProjectTurn(ctx, session, msg, "done")
+	require.NoError(t, err)
+	require.Empty(t, f.transport.sent)
+	msg.IsCompleted = true
+	recordOctoOutputs(ctx, msg, nil)
+	item, err := req.octoBinding.findOutput(ctx, req.msg.MessageID)
+	require.NoError(t, err)
+	require.True(t, item.ProjectBound)
+	require.Empty(t, item.ProjectRevision)
+	require.False(t, item.savedBatch(), "a project output with no provable head must not be resendable")
+	require.ErrorIs(t, f.service.verifyProjectOutputRevision(ctx, "", msg.ID, true), ErrScopeDenied)
+}
+
+func TestIMProjectLegacyPointerWithoutRevisionVerifiesOrBlocks(t *testing.T) {
+	log := &projectOrderLog{}
+	runtime := &fakeProjectTurnRuntime{log: log}
+	service := &Service{projectTurns: runtime}
+	ctx := projectMainContext()
+	require.NoError(t, service.verifyProjectOutputRevision(ctx, "", "assistant-old", false))
+	require.Equal(t, 1, runtime.verifyCalls)
+	require.Equal(t, "assistant-old", runtime.verifyMessage)
+	require.False(t, runtime.verifyBound)
+
+	runtime.verifyErr = errors.New("no committed project receipt")
+	require.ErrorIs(t, service.verifyProjectOutputRevision(ctx, "", "assistant-old", false), ErrScopeDenied)
+	require.ErrorIs(t, service.verifyProjectOutputRevision(ctx, "", "assistant-new", true), ErrScopeDenied)
+	require.True(t, runtime.verifyBound)
 }
 
 func TestIMProjectReportSinkDoesNotSendBeforeCommit(t *testing.T) {
@@ -587,12 +933,9 @@ func TestIMProjectReportSinkDoesNotSendBeforeCommit(t *testing.T) {
 			err := sink(ctx, &octobusiness.ReportArtifact{
 				Name: "issues.md", Content: "project report", ContentType: "text/markdown",
 			})
-			if saveOnly {
-				require.NoError(t, err)
-			} else {
-				var deferred teamFileDeferred
-				require.ErrorAs(t, err, &deferred)
-			}
+			var deferred teamFileDeferred
+			require.ErrorAs(t, err, &deferred,
+				"a project turn must not report a committed save before the revision exists")
 			require.Zero(t, directSends, "a project turn must not send a report before project save")
 			require.Empty(t, f.transport.sent)
 			require.Zero(t, collector.persistText)

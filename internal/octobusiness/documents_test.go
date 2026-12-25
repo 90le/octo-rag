@@ -211,16 +211,19 @@ func TestManagedDocumentToolAttachesVerifiableProofAndRevocationFails(t *testing
 	require.Equal(t, types.ResumeSourceKindDocument, proof.Kind)
 	require.Equal(t, "doc-a", proof.KnowledgeID)
 	require.True(t, s.ValidateResumeSource(ctx, proof))
+	require.True(t, RevalidateManagedDocumentResumeSource(row, proof))
 
 	// The exact body is part of the proof: a changed draft or publication
 	// state cannot inherit the old tool result.
 	row.Metadata, err = types.NewManualKnowledgeMetadata("Changed body", types.ManualKnowledgeStatusDraft, 1).ToJSON()
 	require.NoError(t, err)
 	require.False(t, s.ValidateResumeSource(ctx, proof))
+	require.False(t, RevalidateManagedDocumentResumeSource(row, proof))
 	row.Metadata, err = types.NewManualKnowledgeMetadata("Exact draft body", types.ManualKnowledgeStatusDraft, 1).ToJSON()
 	require.NoError(t, err)
 	row.UpdatedAt = row.UpdatedAt.Add(time.Second)
 	require.False(t, s.ValidateResumeSource(ctx, proof))
+	require.False(t, RevalidateManagedDocumentResumeSource(row, proof))
 
 	// Current management authority is mandatory; the persisted proof is not
 	// a capability to read after revocation.

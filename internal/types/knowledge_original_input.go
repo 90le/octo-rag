@@ -1,8 +1,10 @@
 package types
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"slices"
 )
 
 // CheckOriginalInputs revalidates the release identity of this turn's temporary inputs.
@@ -24,6 +26,43 @@ func CheckOriginalInputs(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// RegisteredOriginalInputs returns a deterministic copy of the server-verified
+// original inputs pinned by this turn. It revalidates every input before
+// returning and never exposes the turn-local opaque handles.
+func RegisteredOriginalInputs(ctx context.Context) ([]KnowledgeOriginalRef, error) {
+	if ctx == nil || CheckOriginalInputs(ctx) != nil {
+		return nil, errOriginalUnavailable
+	}
+	c := OriginalCatalog(ctx)
+	if c == nil {
+		return nil, nil
+	}
+	c.mu.Lock()
+	refs := make([]KnowledgeOriginalRef, 0, len(c.inputs))
+	for _, ref := range c.inputs {
+		refs = append(refs, ref)
+	}
+	c.mu.Unlock()
+	slices.SortFunc(refs, func(a, b KnowledgeOriginalRef) int {
+		return cmp.Or(
+			cmp.Compare(a.TenantID, b.TenantID),
+			cmp.Compare(a.KnowledgeBaseID, b.KnowledgeBaseID),
+			cmp.Compare(a.KnowledgeID, b.KnowledgeID),
+			cmp.Compare(a.ResourceID, b.ResourceID),
+			cmp.Compare(a.PolicyRevision, b.PolicyRevision),
+			cmp.Compare(a.SourceRevision, b.SourceRevision),
+			cmp.Compare(a.SourceSHA256, b.SourceSHA256),
+			cmp.Compare(a.SHA256, b.SHA256),
+			cmp.Compare(a.Name, b.Name),
+			cmp.Compare(a.Kind, b.Kind),
+			cmp.Compare(a.Version, b.Version),
+			cmp.Compare(a.ImageIndex, b.ImageIndex),
+			cmp.Compare(a.Size, b.Size),
+		)
+	})
+	return refs, nil
 }
 
 func validateOriginalInput(ctx context.Context, r KnowledgeOriginalRef) error {

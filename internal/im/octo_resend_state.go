@@ -72,6 +72,7 @@ func (b *octoExecutionBinding) changeResend(ctx context.Context, p *outputPointe
 			}
 			if next != nil || !b.ownerMatches(o.Owner) || o.Message != p.Message || o.Version != p.Version ||
 				o.Uncertain != p.Uncertain || o.Staged != p.Staged || o.Expires != p.Expires || o.Expires <= time.Now().Unix() ||
+				o.ProjectRevision != p.ProjectRevision || o.ProjectBound != p.ProjectBound ||
 				!slices.Equal(o.Hashes, p.Hashes) || !slices.Equal(o.States, p.States) || !slices.Equal(o.Resends, p.Resends) ||
 				!slices.Equal(o.Origins, p.Origins) || index < 0 || index >= len(o.Hashes) {
 				return ErrScopeDenied

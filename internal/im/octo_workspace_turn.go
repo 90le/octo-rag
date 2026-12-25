@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"mime"
 	"path"
 	"strings"
 	"sync"
@@ -23,6 +24,10 @@ type (
 	imProjectTurnRequestedKey    struct{}
 	imProjectOutputStageKey      struct{}
 	imProjectOutputCommittedKey  struct{}
+	projectOutputRevisionKey     struct{}
+	projectOutputPointerKey      struct{}
+	projectOutputReceiptStateKey struct{}
+	imProjectOutputUncertainKey  struct{}
 )
 
 type imProjectOutputStage struct {
@@ -71,6 +76,8 @@ type imArtifactDiscarder interface {
 
 type imProjectTurnRuntime interface {
 	Begin(context.Context, appservice.IMProjectTurnStart) (appservice.IMProjectTurnSession, error)
+	VerifyRevision(context.Context, string) error
+	VerifyOutputRevision(context.Context, string, string, bool) error
 }
 
 // ErrIMProjectTurnAlreadyExecuted means the assistant turn already owns a
@@ -133,6 +140,99 @@ func imProjectFence(check context.Context) error {
 	return grant.Revalidate(check)
 }
 
+func withIMProjectProofCheck(ctx context.Context) context.Context {
+	if proof := imSourceProofFromContext(ctx); proof != nil {
+		return appservice.WithIMProjectSourceCheck(ctx, proof.check)
+	}
+	return ctx
+}
+
+// imProjectResumeSourcesFromMessage reads only the server-generated
+// ResultSourceProof attached to the completed agent message. Model text and
+// client-supplied fields never enter this path. An incomplete or malformed
+// proof blocks the project commit instead of silently dropping provenance.
+func imProjectResumeSourcesFromMessage(msg *types.Message) ([]types.ResumeSource, error) {
+	if msg == nil || msg.ExecutionContext.ResultSourceProof == nil {
+		return nil, nil
+	}
+	proof := msg.ExecutionContext.ResultSourceProof
+	if proof.Version != types.ResultSourceProofVersion || !proof.Complete ||
+		proof.Authority != types.SourceProofAuthorityRuntime || len(proof.Sources) > 4096 {
+		return nil, ErrScopeDenied
+	}
+	return append([]types.ResumeSource(nil), proof.Sources...), nil
+}
+
+func (s *Service) validateIMProjectResumeSources(
+	ctx context.Context, sources []types.ResumeSource,
+) error {
+	if len(sources) == 0 {
+		return nil
+	}
+	if s == nil || s.sessionService == nil || ctx == nil || ctx.Err() != nil {
+		return ErrScopeDenied
+	}
+	validator, ok := s.sessionService.(interface {
+		ValidateResumeSources(context.Context, *types.QARequest, []types.ResumeSource) error
+	})
+	if !ok {
+		return ErrScopeDenied
+	}
+	turn, _ := ctx.Value(imArtifactTurnKey{}).(*imArtifactTurn)
+	if turn == nil || turn.req == nil || turn.req.scope == nil {
+		return ErrScopeDenied
+	}
+	scope := turn.req.scope
+	kbIDs := append([]string(nil), scope.KnowledgeBaseIDs...)
+	for _, group := range [][]string{scope.ManageKnowledgeBaseIDs, scope.ReadIssueKnowledgeBaseIDs} {
+		for _, id := range group {
+			if id != "" && !containsString(kbIDs, id) {
+				kbIDs = append(kbIDs, id)
+			}
+		}
+	}
+	req := &types.QARequest{
+		Session: turn.req.session, CustomAgent: turn.req.agent,
+		KnowledgeBaseIDs: kbIDs,
+	}
+	if err := validator.ValidateResumeSources(ctx, req, sources); err != nil {
+		return ErrScopeDenied
+	}
+	return nil
+}
+
+func containsString(values []string, want string) bool {
+	for _, value := range values {
+		if value == want {
+			return true
+		}
+	}
+	return false
+}
+
+// verifyProjectOutputRevision rechecks the exact committed project revision
+// before a saved project output (member or derived) is disclosed again. A
+// legacy pointer without ProjectRevision is resolved only through the durable
+// assistant-message-to-project-turn receipt; ambiguous or unprovable project
+// outputs fail closed while non-project legacy outputs remain unchanged.
+func (s *Service) verifyProjectOutputRevision(
+	ctx context.Context, revisionID, messageID string, projectBound bool,
+) error {
+	if s == nil || ctx == nil || ctx.Err() != nil {
+		return ErrScopeDenied
+	}
+	if s.projectTurns == nil {
+		if revisionID == "" && !projectBound {
+			return nil
+		}
+		return ErrScopeDenied
+	}
+	if err := s.projectTurns.VerifyOutputRevision(ctx, revisionID, messageID, projectBound); err != nil {
+		return ErrScopeDenied
+	}
+	return nil
+}
+
 // startIMProjectTurn is the single launch point used by both streaming and
 // blocking IM paths after the assistant message ID has been persisted and
 // before AgentQA. A legacy mapping without a server project keeps its previous
@@ -176,7 +276,7 @@ func (s *Service) startIMProjectTurn(
 	if turn.AlreadyExecuted() {
 		return ctx, nil, true, nil
 	}
-	ctx = turn.Apply(ctx)
+	ctx = withIMProjectProofCheck(turn.Apply(ctx))
 	ctx = context.WithValue(ctx, imProjectTurnActiveKey{}, true)
 	ctx = context.WithValue(ctx, imProjectDeferredDeliveryKey{}, true)
 	ctx = context.WithValue(ctx, imProjectOutputStageKey{}, &imProjectOutputStage{})
@@ -193,10 +293,11 @@ func withIMProjectOutputStage(base, project context.Context) context.Context {
 	return base
 }
 
-// finishIMProjectTurn first collects/persists outputs while the sandbox is
-// still open, then seals project writes, reads a frozen snapshot, commits the
-// project revision, and finally stops the container through SealProject. No
-// external file send occurs before the project commit.
+// finishIMProjectTurn first stages raw outputs while the sandbox is still
+// open, then seals project writes, reads a frozen snapshot, commits the
+// project revision, and finally stops the container through SealProject.
+// Visible artifact rows, delivery bindings and external sends happen only
+// after the project commit succeeds.
 func (s *Service) finishIMProjectTurn(
 	ctx context.Context,
 	turn appservice.IMProjectTurnSession,
@@ -205,6 +306,32 @@ func (s *Service) finishIMProjectTurn(
 ) (context.Context, string, error) {
 	if turn == nil {
 		return ctx, answer, nil
+	}
+	proof := imSourceProofFromContext(ctx)
+	if proof != nil {
+		if err := proof.check(ctx); err != nil {
+			s.abortIMProjectTurn(context.WithoutCancel(ctx), turn)
+			return ctx, answer, ErrScopeDenied
+		}
+	}
+	originals, err := types.RegisteredOriginalInputs(ctx)
+	if err != nil {
+		s.abortIMProjectTurn(context.WithoutCancel(ctx), turn)
+		return ctx, answer, ErrScopeDenied
+	}
+	resumeSources, err := imProjectResumeSourcesFromMessage(msg)
+	if err != nil || s.validateIMProjectResumeSources(ctx, resumeSources) != nil {
+		s.abortIMProjectTurn(context.WithoutCancel(ctx), turn)
+		return ctx, answer, ErrScopeDenied
+	}
+	if proof != nil || len(originals) > 0 || len(resumeSources) > 0 {
+		refs, quality := proof.snapshot()
+		ctx = appservice.WithIMProjectSourceEvidence(ctx, appservice.IMProjectSourceEvidence{
+			Originals: originals, References: refs, QualityJSON: quality, ResumeSources: resumeSources,
+			ValidateResumeSources: func(checkCtx context.Context, sources []types.ResumeSource) error {
+				return s.validateIMProjectResumeSources(checkCtx, sources)
+			},
+		})
 	}
 	stage, _ := ctx.Value(imProjectOutputStageKey{}).(*imProjectOutputStage)
 	s.stageIMProjectOutputs(ctx, msg, answer, stage)
@@ -221,6 +348,23 @@ func (s *Service) finishIMProjectTurn(
 		stopUnconfirmed = true
 	}
 	ctx = context.WithValue(ctx, imProjectTurnFinishedKey{}, true)
+	revisionID := ""
+	if changed && manifest != nil {
+		revisionID = manifest.RevisionID
+	}
+	if revisionID == "" {
+		revisionID = turn.HeadRevision()
+	}
+	if revisionID != "" {
+		ctx = context.WithValue(ctx, projectOutputRevisionKey{}, revisionID)
+	}
+	ctx = context.WithValue(ctx, projectOutputPointerKey{}, true)
+	autoDelivery := imProjectAutoDeliveryAllowed(ctx, stopUnconfirmed)
+	receiptState := "saved"
+	if autoDelivery {
+		receiptState = "unknown"
+	}
+	ctx = context.WithValue(ctx, projectOutputReceiptStateKey{}, receiptState)
 	if stage != nil && msg != nil {
 		artifacts, partial, err := s.commitIMProjectOutputs(ctx, msg, stage)
 		if err != nil {
@@ -237,24 +381,249 @@ func (s *Service) finishIMProjectTurn(
 			return ctx, answer, err
 		}
 		if len(artifacts) > 0 {
-			answer = savedOutputAnswer(ctx, msg, partial)
-			// The staged pointer is finalized after the assistant message is
-			// marked completed; keep the same saved-not-sent semantics.
-			ctx = context.WithValue(ctx, imSaveOnlyKey{}, true)
+			if autoDelivery {
+				ctx, answer = s.deliverIMProjectOutputs(ctx, turn, msg, manifest, artifacts, partial, answer)
+			} else {
+				answer = savedOutputAnswer(ctx, msg, partial)
+			}
 			ctx = context.WithValue(ctx, imProjectOutputCommittedKey{}, true)
 		} else if partial {
 			notice := savedOutputAnswer(ctx, msg, true)
-			if strings.TrimSpace(answer) == "" {
-				answer = notice
-			} else {
-				answer += "\n\n" + notice
-			}
+			answer = appendIMProjectAnswer(answer, notice)
 		}
 	}
 	if stopUnconfirmed {
-		answer += "\n\n项目已保存，但沙箱停止未确认；系统会隔离核验，且不会重放项目提交。"
+		answer = appendIMProjectAnswer(answer, "项目已保存，但沙箱停止未确认；系统会隔离核验，且不会重放项目提交。")
 	}
 	return ctx, answer, nil
+}
+
+func appendIMProjectAnswer(answer, notice string) string {
+	if strings.TrimSpace(notice) == "" {
+		return answer
+	}
+	if strings.TrimSpace(answer) == "" {
+		return notice
+	}
+	return answer + "\n\n" + notice
+}
+
+func imProjectAutoDeliveryAllowed(ctx context.Context, stopUnconfirmed bool) bool {
+	if ctx == nil || ctx.Err() != nil || stopUnconfirmed || event.CheckCompletionEvidence(ctx) != nil {
+		return false
+	}
+	if saveOnly, _ := ctx.Value(imSaveOnlyKey{}).(bool); saveOnly {
+		return false
+	}
+	binding, _ := ctx.Value(outputBindingKey{}).(*octoExecutionBinding)
+	if binding == nil || binding.adapter == nil {
+		return false
+	}
+	if _, ok := binding.adapter.(generatedFileSender); !ok {
+		return false
+	}
+	principal, ok := octobusiness.PrincipalFromContext(ctx)
+	return ok && principal.AllowFileDelivery
+}
+
+func imProjectRevisionMember(
+	manifest *appservice.WorkspaceManifest, messageID string, artifact types.MessageArtifact,
+) bool {
+	if manifest == nil || manifest.RevisionID == "" || manifest.TurnID != messageID {
+		return false
+	}
+	for _, file := range manifest.Files {
+		if file.Resource == artifact.URL && file.SHA256 == artifact.ContentHash && file.Size == artifact.FileSize {
+			return true
+		}
+	}
+	return false
+}
+
+func markIMProjectOutputUncertain(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.WithValue(context.Background(), imProjectOutputUncertainKey{}, true)
+	}
+	if turn, _ := ctx.Value(imArtifactTurnKey{}).(*imArtifactTurn); turn != nil {
+		turn.uncertain = true
+	}
+	return context.WithValue(ctx, imProjectOutputUncertainKey{}, true)
+}
+
+// markIMProjectOutputRange persists known delivery states for positions that
+// were not externally sent. It stops at the first durable receipt failure so
+// every remaining position stays unresolved instead of being guessed.
+func (s *Service) markIMProjectOutputRange(
+	ctx context.Context,
+	binding *octoExecutionBinding,
+	msg *types.Message,
+	artifacts types.MessageArtifacts,
+	from int,
+	state string,
+	names []string,
+) (context.Context, []string, bool) {
+	if binding == nil || msg == nil {
+		return markIMProjectOutputUncertain(ctx), names, true
+	}
+	for i := from; i < len(artifacts); i++ {
+		if err := binding.noteTeamReceipt(ctx, msg.ID, artifacts, i, state); err != nil {
+			return markIMProjectOutputUncertain(ctx), names, true
+		}
+		names = append(names, artifacts[i].FileName)
+	}
+	return ctx, names, false
+}
+
+func (s *Service) blockIMProjectOutputDelivery(
+	ctx context.Context,
+	binding *octoExecutionBinding,
+	msg *types.Message,
+	artifacts types.MessageArtifacts,
+	partial bool,
+	answer string,
+	notice string,
+) (context.Context, string) {
+	ctx, _, _ = s.markIMProjectOutputRange(ctx, binding, msg, artifacts, 0, "saved", nil)
+	answer = appendIMProjectAnswer(answer, savedOutputAnswer(ctx, msg, partial))
+	answer = appendIMProjectAnswer(answer, notice)
+	return ctx, answer
+}
+
+// deliverIMProjectOutputs is the only automatic project-output sender. Exact
+// revision members are bound and revalidated; derived or independent exports
+// keep their existing file-delivery authorization path without a false
+// revision association. Any binding or revision/source verification failure
+// blocks every automatic send. Each channel result is persisted before the
+// next send and an unknown result stops the batch for reconciliation only.
+func (s *Service) deliverIMProjectOutputs(
+	ctx context.Context,
+	turn appservice.IMProjectTurnSession,
+	msg *types.Message,
+	manifest *appservice.WorkspaceManifest,
+	artifacts types.MessageArtifacts,
+	partial bool,
+	answer string,
+) (context.Context, string) {
+	binding, _ := ctx.Value(outputBindingKey{}).(*octoExecutionBinding)
+	if binding == nil || msg == nil || turn == nil {
+		return s.blockIMProjectOutputDelivery(ctx, binding, msg, artifacts, partial, answer,
+			"项目已保存，但交付关联未确认，未发送附件。")
+	}
+	sender, ok := binding.adapter.(generatedFileSender)
+	if !ok {
+		return s.blockIMProjectOutputDelivery(ctx, binding, msg, artifacts, partial, answer,
+			"当前渠道不支持附件投递，未发送附件。")
+	}
+	revisionID, _ := ctx.Value(projectOutputRevisionKey{}).(string)
+	if revisionID == "" && manifest != nil {
+		revisionID = manifest.RevisionID
+	}
+	if revisionID != "" {
+		for index, artifact := range artifacts {
+			if !imProjectRevisionMember(manifest, msg.ID, artifact) {
+				continue
+			}
+			if err := turn.BindDelivery(ctx, revisionID, msg.ID, index, artifact.ContentHash); err != nil {
+				return s.blockIMProjectOutputDelivery(ctx, binding, msg, artifacts, partial, answer,
+					"项目已保存，但成品与当前修订的交付关联未确认，未发送附件。")
+			}
+		}
+		if err := turn.VerifyDelivery(ctx, revisionID); err != nil {
+			return s.blockIMProjectOutputDelivery(ctx, binding, msg, artifacts, partial, answer,
+				"项目来源、租约或交付授权复核未通过，未发送附件。")
+		}
+	}
+	check := func(checkCtx context.Context) error {
+		if checkCtx == nil || checkCtx.Err() != nil || event.CheckCompletionEvidence(checkCtx) != nil {
+			return ErrScopeDenied
+		}
+		if _, err := binding.recheck(checkCtx); err != nil {
+			return err
+		}
+		if revisionID != "" {
+			if err := turn.VerifyDelivery(checkCtx, revisionID); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	report := outputReceipts(ctx, len(artifacts))
+	var sent, failed, unknown []string
+	for i, artifact := range artifacts {
+		callCtx, err := octobusiness.WithCurrentFileDeliveryAuthority(
+			octobusiness.WithFileDeliveryExtraCheck(ctx, check), true,
+		)
+		if err != nil || octobusiness.ValidateFileDeliveryAuthority(callCtx) != nil {
+			from := i
+			ctx, failed, _ = s.markIMProjectOutputRange(ctx, binding, msg, artifacts, from, "failed", failed)
+			for j := from; j < len(artifacts); j++ {
+				report(j, "failed")
+			}
+			break
+		}
+		data, readErr := s.readIMArtifact(callCtx, artifact)
+		if readErr != nil || check(callCtx) != nil || octobusiness.ValidateFileDeliveryAuthority(callCtx) != nil {
+			report(i, "failed")
+			if receiptErr := binding.noteTeamReceipt(ctx, msg.ID, artifacts, i, "failed"); receiptErr != nil {
+				ctx = markIMProjectOutputUncertain(ctx)
+				break
+			}
+			failed = append(failed, artifact.FileName)
+			continue
+		}
+		contentType := mime.TypeByExtension(strings.ToLower(path.Ext(artifact.FileName)))
+		if contentType == "" {
+			contentType = "application/octet-stream"
+		}
+		var sendErr error
+		if reporting, ok := sender.(interface {
+			SendGeneratedFileWithResult(context.Context, *IncomingMessage, string, []byte, string) (string, error)
+		}); ok {
+			_, sendErr = reporting.SendGeneratedFileWithResult(callCtx, &binding.msg, artifact.FileName, data, contentType)
+		} else {
+			sendErr = sender.SendGeneratedFile(callCtx, &binding.msg, artifact.FileName, data, contentType)
+		}
+		state := outputDeliveryState(sendErr)
+		report(i, state)
+		if state == "sent" {
+			recordTeamFile(ctx)
+			sent = append(sent, artifact.FileName)
+		} else if state == "failed" {
+			failed = append(failed, artifact.FileName)
+		} else {
+			unknown = append(unknown, artifact.FileName)
+		}
+		if err := binding.noteTeamReceipt(ctx, msg.ID, artifacts, i, state); err != nil {
+			ctx = markIMProjectOutputUncertain(ctx)
+			break
+		}
+		if state == "unknown" {
+			ctx = markIMProjectOutputUncertain(ctx)
+			if len(artifacts) > i+1 {
+				ctx, _, _ = s.markIMProjectOutputRange(ctx, binding, msg, artifacts, i+1, "saved", nil)
+			}
+			break
+		}
+	}
+	if len(failed) > 0 || len(unknown) > 0 {
+		answer = imDeliveryClaim.ReplaceAllString(answer, "文件发送状态待确认")
+	}
+	if len(sent) > 0 {
+		answer = renderDeliveredArtifactNames(answer, sent)
+		answer = appendIMProjectAnswer(answer, "已发送文件："+strings.Join(sent, "、")+"。")
+	}
+	if len(failed) > 0 {
+		answer = renderIMArtifactAnswer(answer, failed, false)
+		answer = appendIMProjectAnswer(answer, "原件已保存，本次文件发送失败："+strings.Join(failed, "、")+"。")
+	}
+	if len(unknown) > 0 {
+		answer = renderIMArtifactAnswer(answer, unknown, false)
+		answer = appendIMProjectAnswer(answer, "原件已保存；文件发送状态未知，请先检查会话再重试："+strings.Join(unknown, "、")+"。")
+	}
+	if partial {
+		answer = appendIMProjectAnswer(answer, "部分成品未能确认保存。")
+	}
+	return ctx, answer
 }
 
 func imProjectArtifactSelector(
@@ -427,6 +796,7 @@ func (s *Service) commitIMProjectOutputs(
 	// Mutate turn-local collections only after visible rows and the resend
 	// pointer commit together. A later failure must leave the post-finalize
 	// output index empty rather than writing a pointer with no artifact rows.
+	msg.Artifacts = append(types.MessageArtifacts(nil), all...)
 	if len(textArtifacts) > 0 {
 		if textStage, _ := ctx.Value(textOutputKey{}).(*textOutputStage); textStage != nil {
 			textStage.mu.Lock()

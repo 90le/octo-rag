@@ -3869,7 +3869,7 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 	}
 	if projectTurn != nil {
 		qaCtx = projectCtx
-		ctx = projectTurn.Apply(ctx)
+		ctx = withIMProjectProofCheck(projectTurn.Apply(ctx))
 		ctx = withIMProjectOutputStage(ctx, projectCtx)
 		ctx = context.WithValue(ctx, imProjectTurnActiveKey{}, true)
 		ctx = context.WithValue(ctx, imProjectDeferredDeliveryKey{}, true)

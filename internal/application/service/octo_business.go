@@ -236,3 +236,28 @@ func checkCurrentIMWorkspaceSource(tx *gorm.DB, ref types.KnowledgeOriginalRef, 
 		current.KnowledgeBaseID == ref.KnowledgeBaseID && current.KnowledgeID == ref.KnowledgeID &&
 		current.SHA256 == ref.SourceSHA256
 }
+
+// Knowledge-service project provenance hooks stay in this adapter file, which
+// already owns the knowledge -> knowledge-ops integration boundary. The
+// project source implementation itself remains free of reverse module imports.
+func verifyIMProjectSourceEvidence(
+	ctx context.Context,
+	db *gorm.DB,
+	tenant uint64,
+	openOriginals string,
+	references types.References,
+	qualityJSON string,
+) error {
+	return octobusiness.VerifyIMSourceEvidence(ctx, db, octobusiness.SourceEvidenceCheck{
+		TenantID: tenant, OpenOriginals: openOriginals,
+		References: references, QualityJSON: qualityJSON,
+	})
+}
+
+func revalidateManagedDocumentResumeSource(document *types.Knowledge, source types.ResumeSource) bool {
+	return octobusiness.RevalidateManagedDocumentResumeSource(document, source)
+}
+
+func imProjectDistributionName(file imProjectOpenFile) string {
+	return octointegration.OpenFile{Name: file.Name}.DistributionName()
+}

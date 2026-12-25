@@ -18,10 +18,12 @@ import (
 
 type resendTestAdapter struct {
 	*bridgeAdapter
-	allow   bool
-	lookups int
-	sent    [][]byte
-	target  []string
+	allow    bool
+	lookups  int
+	sent     [][]byte
+	target   []string
+	sendErr  error
+	attempts int
 }
 
 func (a *resendTestAdapter) AuthorizeExecution(ctx context.Context, ch *IMChannel, m *IncomingMessage) (*ExecutionScope, error) {
@@ -45,6 +47,10 @@ func (a *resendTestAdapter) OriginalArtifactInput(_ context.Context, _ *Incoming
 func (a *resendTestAdapter) SendGeneratedFile(ctx context.Context, in *IncomingMessage, name string, data []byte, _ string) error {
 	if err := octobusiness.ValidateFileDeliveryAuthority(ctx); err != nil {
 		return err
+	}
+	a.attempts++
+	if a.sendErr != nil {
+		return a.sendErr
 	}
 	a.sent = append(a.sent, append([]byte(nil), data...))
 	a.target = append(a.target, in.MessageID+"/"+name)

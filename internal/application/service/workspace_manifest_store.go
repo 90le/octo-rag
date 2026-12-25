@@ -271,6 +271,17 @@ func (s *WorkspaceManifestStore) Head(ctx context.Context, scope WorkspaceScope)
 	return s.Read(ctx, scope, current)
 }
 
+// VerifyRevision reauthorizes one live revision and all of its recorded
+// original/document/chunk/Wiki sources without reserving a writer. Delivery
+// boundaries use it before binding or externally disclosing project outputs.
+func (s *WorkspaceManifestStore) VerifyRevision(ctx context.Context, scope WorkspaceScope, revisionID string) error {
+	if s == nil || !workspaceID(revisionID) {
+		return ErrWorkspaceUnavailable
+	}
+	_, err := s.Read(ctx, scope, revisionID)
+	return err
+}
+
 // CommittedTurn returns the durable receipt for one server-owned operation
 // and turn identity without reserving a writer or allowing different request
 // parameters to reuse the same operation ID. The lookup is read-only and

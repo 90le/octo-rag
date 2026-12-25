@@ -1,0 +1,351 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/octobusiness"
+	"github.com/Tencent/WeKnora/internal/octointegration"
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/stretchr/testify/require"
+)
+
+type imProjectSourceFixture struct {
+	*imWorkspaceTestFixture
+	ctx          context.Context
+	scope        WorkspaceScope
+	store        *WorkspaceManifestStore
+	originalBody []byte
+	originalSHA  string
+	handle       string
+	sources      []types.ResumeSource
+}
+
+func newIMProjectSourceFixture(t *testing.T) *imProjectSourceFixture {
+	t.Helper()
+	f := newIMWorkspaceTestFixture(t)
+	actor := f.addActor(t, imWorkspaceActorSpec{
+		Subject: "alice", ConversationID: "group-sources", SessionID: "s-sources", ProjectOnly: true,
+	})
+	kb := types.KnowledgeBase{
+		ID: "kb", TenantID: 7, Name: "source-kb", Type: "document",
+		IndexingStrategy: types.IndexingStrategy{VectorEnabled: true, WikiEnabled: true},
+	}
+	require.NoError(t, f.db.Create(&kb).Error)
+	baseTime := time.Now().UTC().Add(-3 * time.Hour).Truncate(time.Second)
+	document := types.Knowledge{
+		ID: "doc-1", TenantID: 7, KnowledgeBaseID: "kb", Title: "source",
+		FileName: "source.pdf", Type: "file", EnableStatus: "enabled",
+		FileHash: strings.Repeat("c", 64), UpdatedAt: baseTime,
+	}
+	require.NoError(t, f.db.Create(&document).Error)
+	var storedDocument types.Knowledge
+	require.NoError(t, f.db.Where("id = ? AND tenant_id = ?", "doc-1", 7).Take(&storedDocument).Error)
+	documentView := octobusiness.ManagedDocument{
+		KnowledgeBaseID: storedDocument.KnowledgeBaseID, KnowledgeID: storedDocument.ID,
+		Title: storedDocument.Title, Type: storedDocument.Type, PublicationStatus: "not_manual",
+		ParseStatus: storedDocument.ParseStatus, EnableStatus: storedDocument.EnableStatus,
+		Revision: storedDocument.UpdatedAt.UTC().Format(time.RFC3339Nano),
+		Notice:   "Only status is returned for imported files. Use the native document page for file editing; do not replace an imported file with guessed manual content.",
+	}
+	documentDigest, err := types.ResumeDocumentDigest(documentView)
+	require.NoError(t, err)
+	chunk := types.Chunk{
+		ID: "chunk-1", TenantID: 7, KnowledgeID: "doc-1", KnowledgeBaseID: "kb",
+		Content: "chunk body", ContentRevision: 2, IsEnabled: true,
+		IndexStatus: "ready", ChunkType: types.ChunkTypeText,
+	}
+	require.NoError(t, f.db.Create(&chunk).Error)
+	wiki := types.WikiPage{
+		ID: "wiki-1", TenantID: 7, KnowledgeBaseID: "kb", Slug: "guide", Title: "Guide",
+		PageType: "concept", Status: types.WikiPageStatusPublished, Content: "wiki body",
+		Version: 2, SourceRefs: types.StringArray{"doc-1|source"},
+		UpdatedAt: baseTime.Add(time.Hour),
+	}
+	require.NoError(t, f.db.Create(&wiki).Error)
+
+	body := []byte("original bytes")
+	sha := workspaceDigest(body)
+	handle := "abcdefghijklmnopqrstuv"
+	resource := types.StoredResource{
+		ID: "res-1", Handle: handle, TenantID: 7, Provider: "local",
+		PhysicalPath: "sources/source.pdf", LocationHash: strings.Repeat("d", 64),
+		Kind: "file", MimeType: "application/pdf", OriginalName: "source.pdf",
+		Size: int64(len(body)), ContentHash: sha, Lifecycle: types.ResourceLifecyclePersistent,
+		State: types.ResourceStateActive,
+	}
+	require.NoError(t, f.db.Create(&resource).Error)
+	require.NoError(t, f.db.Create(&types.ResourceBinding{
+		ID: "binding-1", ResourceID: resource.ID, TenantID: 7,
+		OwnerType: types.ResourceOwnerKnowledge, OwnerID: document.ID,
+		Relation: types.ResourceRelationSourceFile,
+	}).Error)
+	require.NoError(t, f.db.Create(&octointegration.OpenKnowledgePolicy{
+		TenantID: 7, Revision: "publish-1", Snapshot: "{}",
+	}).Error)
+	require.NoError(t, f.db.Exec(
+		"CREATE TABLE octo_open_knowledge_files (tenant_id BIGINT,policy_revision TEXT,knowledge_base_id TEXT,knowledge_id TEXT,name TEXT,sha256 TEXT,revision TEXT,resource_id TEXT)",
+	).Error)
+	require.NoError(t, f.db.Exec(
+		"INSERT INTO octo_open_knowledge_files VALUES (7,'publish-1','kb','doc-1','source.pdf',?,'source-v1','res-1')",
+		sha,
+	).Error)
+
+	ctx := types.WithIMOriginals(actor.ctx, "publish-1")
+	ctx = types.WithIMOriginalCheck(ctx, func(_ context.Context, kbID, docID, resourceID string) (string, error) {
+		if kbID != "kb" || docID != "doc-1" || resourceID != "res-1" {
+			return "", ErrWorkspaceUnavailable
+		}
+		return sha, nil
+	})
+	store, scope, err := EnsureIMWorkspaceProject(ctx, f.db, f.files, nil, f.admission())
+	require.NoError(t, err)
+	sources := []types.ResumeSource{
+		{
+			Kind: types.ResumeSourceKindChunk, KnowledgeBaseID: "kb", KnowledgeID: "doc-1",
+			ChunkID: "chunk-1", ContentRevision: 2, Digest: workspaceDigest([]byte("chunk body")),
+		},
+		{
+			Kind: types.ResumeSourceKindDocument, KnowledgeBaseID: "kb", KnowledgeID: "doc-1",
+			DocumentRevision: documentView.Revision,
+			DocumentState:    documentView.PublicationStatus + "/" + documentView.EnableStatus + "/" + documentView.ParseStatus,
+			Digest:           documentDigest,
+		},
+		{
+			Kind: types.ResumeSourceKindResource, KnowledgeBaseID: "kb", KnowledgeID: "doc-1",
+			ResourceRef: "resource://" + handle, ResourceID: "res-1", ResourceKind: "file",
+			ResourceRelation: types.ResourceRelationSourceFile,
+			Digest:           types.ResumeResourceDigest(sha, "", ""),
+		},
+		{
+			Kind: types.ResumeSourceKindResource, KnowledgeBaseID: "kb", KnowledgeID: "doc-1",
+			ResourceRef: "original://opaque", ResourceID: "res-1", ResourceKind: "original",
+			DocumentRevision: "source-v1", Digest: sha,
+		},
+	}
+	return &imProjectSourceFixture{
+		imWorkspaceTestFixture: f, ctx: ctx, scope: scope, store: store,
+		originalBody: body, originalSHA: sha, handle: handle, sources: sources,
+	}
+}
+
+func TestIMProjectResumeSourcesMapAllSourceKinds(t *testing.T) {
+	f := newIMProjectSourceFixture(t)
+	originals, refs, err := workspaceSourceRefsFromResumeSources(
+		f.ctx, f.db, f.scope, f.sources, nil, true,
+	)
+	require.NoError(t, err)
+	require.Len(t, originals, 1)
+	original := originals[0]
+	require.Equal(t, f.originalSHA, original.SourceSHA256)
+	require.Equal(t, f.originalSHA, original.SHA256)
+	require.Equal(t, int64(len(f.originalBody)), original.Size)
+	require.Zero(t, original.ImageIndex)
+	require.Equal(t, "original", original.Kind)
+	require.Equal(t, "source.pdf", original.Name)
+	require.Equal(t, "source-v1", original.SourceRevision)
+	require.Equal(t, "publish-1", original.PolicyRevision)
+
+	require.Contains(t, refs, types.WorkspaceSourceRef{
+		Kind: types.WorkspaceSourceChunk, TenantID: 7, KnowledgeBaseID: "kb", KnowledgeID: "doc-1",
+		ChunkID: "chunk-1", ContentRevision: 2, Digest: workspaceDigest([]byte("chunk body")),
+	})
+	documentRefs := 0
+	for _, ref := range refs {
+		if ref.Kind == types.WorkspaceSourceDocument {
+			documentRefs++
+		}
+	}
+	require.Equal(t, 1, documentRefs, "document and resource proofs deduplicate to one document ref")
+
+	// A persisted revision carrying these server-derived sources revalidates
+	// every original/resource/document/chunk constraint at save time.
+	turn, err := f.store.BeginTurn(f.ctx, f.scope, workspaceRequest("", 1<<20), workingFence, nil)
+	require.NoError(t, err)
+	edit := workspaceEdit("sourced-file", "body")
+	edit.Path = "sourced.txt"
+	edit.Sources = originals
+	edit.SourceRefs = refs
+	manifest, err := turn.Save(f.ctx, []WorkspaceDelta{edit})
+	require.NoError(t, err)
+	require.Equal(t, originals, manifest.Files[0].Sources)
+	require.Equal(t, refs, manifest.Files[0].SourceRefs)
+	require.True(t, slices.ContainsFunc(originals, func(ref types.KnowledgeOriginalRef) bool {
+		return ref.Size == int64(len(f.originalBody)) && ref.ImageIndex == 0 && ref.Kind == "original"
+	}))
+}
+
+func TestIMProjectWikiSourceProofCovered(t *testing.T) {
+	f := newIMProjectSourceFixture(t)
+	quality := octobusiness.QualityTurn{
+		Status: "answered",
+		Sources: []octobusiness.QualitySource{{
+			Library: "kb", WikiSlug: "guide", Version: 2, Digest: types.WikiContentDigest("wiki body"),
+		}},
+	}
+	raw, err := json.Marshal(quality)
+	require.NoError(t, err)
+	refs, err := workspaceSourceRefsFromEvidence(f.ctx, f.db, f.scope, nil, string(raw))
+	require.NoError(t, err)
+	require.Contains(t, refs, types.WorkspaceSourceRef{
+		Kind: types.WorkspaceSourceWiki, TenantID: 7, KnowledgeBaseID: "kb",
+		WikiSlug: "guide", WikiVersion: 2, Digest: types.WikiContentDigest("wiki body"),
+	})
+
+	quality.Sources[0].Version = 3
+	raw, _ = json.Marshal(quality)
+	_, err = workspaceSourceRefsFromEvidence(f.ctx, f.db, f.scope, nil, string(raw))
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+}
+
+func TestIMProjectResumeDocumentProofRejectsChangeAfterValidation(t *testing.T) {
+	f := newIMProjectSourceFixture(t)
+	// Simulate the server validator succeeding and then the managed document
+	// changing before conversion loads the current row at the seal boundary.
+	require.NoError(t, f.db.Model(&types.Knowledge{}).Where("id = ? AND tenant_id = ?", "doc-1", 7).
+		Updates(map[string]any{"title": "changed after validation", "updated_at": time.Now().UTC()}).Error)
+	_, _, err := workspaceSourceRefsFromResumeSources(
+		f.ctx, f.db, f.scope, f.sources, nil, true,
+	)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable,
+		"a document revision/state/digest changed after validation must not commit the old proof")
+}
+
+func TestIMProjectResumeSourceRejectsUnverifiedOrChangedProof(t *testing.T) {
+	f := newIMProjectSourceFixture(t)
+	_, _, err := workspaceSourceRefsFromResumeSources(
+		f.ctx, f.db, f.scope, f.sources, nil, false,
+	)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable, "an unvalidated proof must not become durable provenance")
+
+	badChunk := append([]types.ResumeSource(nil), f.sources...)
+	badChunk[0].ContentRevision = 3
+	_, _, err = workspaceSourceRefsFromResumeSources(f.ctx, f.db, f.scope, badChunk, nil, true)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+
+	badResource := append([]types.ResumeSource(nil), f.sources...)
+	badResource[2].Digest = strings.Repeat("e", 64)
+	_, _, err = workspaceSourceRefsFromResumeSources(f.ctx, f.db, f.scope, badResource, nil, true)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable, "changed resource ProofDigest must fail")
+
+	badOriginal := append([]types.ResumeSource(nil), f.sources...)
+	badOriginal[3].Digest = strings.Repeat("f", 64)
+	_, _, err = workspaceSourceRefsFromResumeSources(f.ctx, f.db, f.scope, badOriginal, nil, true)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+
+	badScope := f.scope
+	badScope.TenantID = 8
+	_, _, err = workspaceSourceRefsFromResumeSources(f.ctx, f.db, badScope, f.sources, nil, true)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable, "cross-tenant resume proof must fail")
+
+	require.NoError(t, f.db.Model(&types.ResourceBinding{}).
+		Where("id = ?", "binding-1").Update("relation", types.ResourceRelationAttachment).Error)
+	_, _, err = workspaceSourceRefsFromResumeSources(f.ctx, f.db, f.scope, f.sources, nil, true)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable, "resource revocation must fail closed")
+}
+
+func TestIMProjectRegisteredOriginalPreservesRealImageFields(t *testing.T) {
+	f := newIMProjectSourceFixture(t)
+	imageSHA := workspaceDigest([]byte("png-bytes"))
+	registered := types.KnowledgeOriginalRef{
+		TenantID: 7, KnowledgeBaseID: "kb", KnowledgeID: "doc-1", ResourceID: "res-1",
+		PolicyRevision: "publish-1", SourceRevision: "source-v1",
+		SourceSHA256: f.originalSHA, SHA256: imageSHA,
+		Size: int64(len("png-bytes")), Name: "image-2.png", Kind: "source_image",
+		Version: "source-v1", ImageIndex: 2,
+	}
+	source := types.ResumeSource{
+		Kind: types.ResumeSourceKindResource, KnowledgeBaseID: "kb", KnowledgeID: "doc-1",
+		ResourceRef: "original://opaque", ResourceID: "res-1", ResourceKind: "source_image",
+		DocumentRevision: "source-v1", Digest: f.originalSHA,
+	}
+	originals, _, err := workspaceSourceRefsFromResumeSources(
+		f.ctx, f.db, f.scope, []types.ResumeSource{source},
+		[]types.KnowledgeOriginalRef{registered}, true,
+	)
+	require.NoError(t, err)
+	require.Equal(t, []types.KnowledgeOriginalRef{registered}, originals,
+		"registered OriginalCatalog metadata must preserve image Size/ImageIndex")
+
+	changed := source
+	changed.Digest = strings.Repeat("f", 64)
+	_, _, err = workspaceSourceRefsFromResumeSources(
+		f.ctx, f.db, f.scope, []types.ResumeSource{changed},
+		[]types.KnowledgeOriginalRef{registered}, true,
+	)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+}
+
+func TestIMProjectProvenanceRevalidatesResumeProofAtSeal(t *testing.T) {
+	f := newIMProjectSourceFixture(t)
+	scope := f.scope
+	turn := &IMProjectTurn{
+		manager: &IMProjectTurnManager{db: f.db},
+		scope:   scope,
+	}
+	proof := []types.ResumeSource{{
+		Kind: types.ResumeSourceKindDocument, KnowledgeBaseID: "kb", KnowledgeID: "doc-1",
+		DocumentRevision: "document-rev-1", DocumentState: "published/enabled/ready",
+		Digest: workspaceDigest([]byte("managed document view")),
+	}}
+	for _, change := range []struct {
+		name string
+		err  error
+	}{
+		{name: "stale document revision", err: errors.New("revision changed")},
+		{name: "document state changed", err: errors.New("state changed")},
+		{name: "document digest changed", err: errors.New("digest changed")},
+		{name: "resource proof digest changed", err: errors.New("proof digest changed")},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			calls := 0
+			ctx := WithIMProjectSourceEvidence(f.ctx, IMProjectSourceEvidence{
+				ResumeSources: proof,
+				ValidateResumeSources: func(context.Context, []types.ResumeSource) error {
+					calls++
+					if calls == 1 {
+						return nil // preflight succeeded before the race
+					}
+					return change.err // seal-time revalidation observes the change
+				},
+			})
+			require.NoError(t, ctx.Value(imProjectSourceEvidenceKey{}).(IMProjectSourceEvidence).
+				ValidateResumeSources(ctx, proof))
+			_, err := turn.projectProvenance(ctx)
+			require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+			require.Equal(t, 2, calls, "seal callback must re-run the exact server validator")
+		})
+	}
+}
+
+func TestIMProjectVerifyRevisionWithoutSandboxPinOrContainer(t *testing.T) {
+	f := newIMProjectSourceFixture(t)
+	turn, err := f.store.BeginTurn(f.ctx, f.scope, workspaceRequest("", 1<<20), workingFence, nil)
+	require.NoError(t, err)
+	edit := workspaceEdit("verify-file", "body")
+	edit.Path = "verify.txt"
+	saved, err := turn.Save(f.ctx, []WorkspaceDelta{edit})
+	require.NoError(t, err)
+	require.NotEmpty(t, saved.RevisionID)
+
+	// Deliberately omit sandbox resolver/fallback and delete the pin row. A
+	// current channel grant plus the persisted project scope must still verify
+	// the exact revision without touching a container.
+	require.NoError(t, f.db.Model(&types.Session{}).Where("id = ?", f.scope.SessionID).
+		Updates(map[string]any{"sandbox_config_id": "", "sandbox_config_tenant_id": 0}).Error)
+	manager := &IMProjectTurnManager{db: f.db, files: f.files}
+	require.NoError(t, manager.VerifyRevision(f.ctx, saved.RevisionID))
+
+	// The same manager still fails closed on a revoked source or grant.
+	revoked := f.ctx
+	grant, ok := types.IMSandboxGrantFromContext(revoked)
+	require.True(t, ok)
+	grant.AllowProject = false
+	revoked = types.WithIMSandboxGrant(revoked, grant)
+	require.ErrorIs(t, manager.VerifyRevision(revoked, saved.RevisionID), ErrWorkspaceUnavailable)
+}
