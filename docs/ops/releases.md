@@ -256,3 +256,13 @@
 - **回查**　必查 9 项全部通过：后端健康 200、入口首页与新主脚本 200 且摘要与 frontend 一致、注册 403、未登录访问知识库 401、四个安全开关正确、`189|f`、有效知识库 13 个 / 文档 934 份 / 模型 11 个 / 启用 Octo 渠道 3 个与基线一致、运行二进制与挂载一致、`RestartCount=0` 且无异常断连或致命错误、3 个 Octo 渠道已接管在线、解析器 gRPC 探活与合成 Markdown 解析通过。
 - **清理**　预览核对后执行清理，`removed builders=0 containers=0 image_tags=1 volumes=8 work_dirs=0 temp_entries=0 db_dumps=0`，部署环境已用空间从 292 GB 降至 287 GB。清理后复查健康、入口、回滚镜像与备份摘要均正常。
 - **遗留**　未向真实群发送测试消息。真实 Octo 子区多目标并行转询、WS 推醒与失败恢复待实际测试验证，未完成验收项见[验收台账](acceptance.md)。
+
+### 2026-12-25（第二波临时测试部署）
+
+- **主线临时测试部署**　合入 PR [#876](https://github.com/90le/octo-rag/pull/876)（进展守卫动作级判定与无工具收尾、消除 `lead.pending` 静默丢回复与 `runQA` 竞态、错误码保真、`ready` 回复保护、批量内部任务幂等键与卡片文案）、[#877](https://github.com/90le/octo-rag/pull/877)（`turnAuthCache` 账号隔离/响应头重放/15 秒短有效期与失败驱逐、分页对账与跳号保护、全链路缓存透传、部分受限隔离与原因细分）、[#879](https://github.com/90le/octo-rag/pull/879)（单一持续等待窗口 WS 唤醒、`TickLocal` 空闲零写零冷表连接、`hotOnly` 体积守卫、`think.go` 持流与撤回保护、`ProductBotExecutor` 共享缓存与测试竞态修复）、[#878](https://github.com/90le/octo-rag/pull/878)（非粘性 `clarify`、`ResolveExternalAccess` 单一真相源、`delegate_agent` 瘦身并拆出动态挂载的 `delegate_evidence`、前端与设置页一致性修复、6+6 语言词条与文档汇总），合并提交 `5ffdb3150d5d4b37a7d5d5908c3e6e4bb0bc2b20`；主线合入后 CI 全部通过。版本保持 1.3.0，不打标签，不发布 GitHub 版本。
+- **镜像**　app `local/octo-weknora-app:rel-5ffdb3150-anydoc`（`sha256:d3ff65cb689db3a72cc441a838fb012632786eaf44e5401a7b8ba2c2dd7ea43b`，二进制 SHA-256 `1072ba1d5d1077bf2dd920051f68675ff53e5b9d8101dc61f3479ff15399ee13`），ui 与独立入口 `local/octo-weknora-ui:rel-5ffdb3150`（`sha256:73b0de0f891c318f54f4debf02b0792d163a4e6b11ece0a20df0ed23d17a09e4`）。解析器、向量适配器与独立沙箱沿用原镜像与配置。
+- **迁移**　无，数据库保持 `189|false`。
+- **隔离验证与切换**　隔离空库执行独立 `octo-migrate up` 迁至 `189|false`，后端健康 200、注册 403、未登录业务接口 401，前端首页及静态脚本 `/assets/main-DPbFC3MV.js` 200，无 panic 或 fatal。切换前后四条排空查询均为 0，已校验配置与 PostgreSQL 全量备份（`0600`）并保留上一版回滚镜像与旧入口容器；仅重建 app、frontend 与双网络独立入口容器。
+- **回查**　必查 9 项全部通过：后端健康 200、入口首页与新主脚本 200、注册 403、未登录访问知识库 401、四个安全开关正确、`189|false`、有效知识库 13 个 / 文档 935 份 / 模型 11 个 / 启用 Octo 渠道 3 个与基线一致、运行二进制 SHA-256 一致、`RestartCount=0` 且无异常断连或致命错误、3 个 Octo 渠道已接管在线、解析器 TCP 连通正常。
+- **清理**　预览核对后执行清理，`removed builders=0 containers=0 image_tags=1 volumes=10 work_dirs=0 temp_entries=0 db_dumps=0`，部署环境已用空间从 291 GB 降至 288 GB（宿主可用空间 665 GB 增至 669 GB）。清理后复查健康、入口、回滚镜像与备份摘要均正常。
+- **遗留**　未向真实群发送测试消息。三组真实场景回放（13 步长链路委派、未开外部开关清晰诊断、多目标并行转询与 WS 推醒）待获授权后在测试子区实测；未完成验收项见[验收台账](acceptance.md)。
