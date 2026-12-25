@@ -237,6 +237,8 @@ func teamFailureText(code string) string {
 		return "费用余量不足"
 	case "no_progress":
 		return "连续执行没有进展，已暂停该分支，请调整要求"
+	case "parent_no_progress":
+		return "主流程重复调用没有进展已暂停，已完成的子任务结果已保留"
 	case "model_token_bound":
 		return "模型声明不足，无法安全预留"
 	case "model_token_budget":
@@ -272,16 +274,32 @@ func TeamProgressSummary(taskID string, snapshot types.ChannelCollaborationStatu
 		return ""
 	}
 	v := NewTeamProgressView(snapshot.Tasks, policy)
+	first, stop := snapshot.FirstIssue, snapshot.StopReason
+	childStalled := false
+	for _, task := range snapshot.Tasks {
+		if task.Failure == "no_progress" {
+			childStalled = true
+			break
+		}
+	}
+	if !childStalled {
+		if first == "no_progress" {
+			first = "parent_no_progress"
+		}
+		if stop == "no_progress" {
+			stop = "parent_no_progress"
+		}
+	}
 	var out strings.Builder
 	fmt.Fprintf(&out, "协作任务 %s", taskID)
 	if len(v.Members) == 0 && snapshot.StopReason == "no_progress" {
-		return out.String() + TeamIncidentSummary(snapshot.FirstIssue, snapshot.StopReason)
+		return out.String() + TeamIncidentSummary(first, stop)
 	}
 	if len(v.Members) == 0 {
 		out.WriteString(" · 等待任务进度")
 		return out.String()
 	}
-	out.WriteString(" · " + v.Counts() + TeamIncidentSummary(snapshot.FirstIssue, snapshot.StopReason))
+	out.WriteString(" · " + v.Counts() + TeamIncidentSummary(first, stop))
 	for _, member := range v.Members {
 		fmt.Fprintf(&out, "\n%s  %s", member.Label, member.Stage)
 	}

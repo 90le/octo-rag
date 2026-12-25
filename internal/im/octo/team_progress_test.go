@@ -559,6 +559,19 @@ func TestTeamProgressRootStallWithoutDelegation(t *testing.T) {
 	data := card.frame("stable", "error", nil, false)
 	require.Equal(t, "等待调整要求", data["statusLabel"])
 	require.Contains(t, data["collapsedSummary"], "没有进展")
+	require.NotContains(t, data["collapsedSummary"], "已暂停该分支")
+}
+
+func TestTeamProgressParentStallWithCompletedChild(t *testing.T) {
+	card := &progressCard{message: &im.IncomingMessage{}, team: newTeamProgress(im.TeamProgressConfig{TaskID: teamCardTaskID, Policy: im.DefaultOctoTeamPolicy()}, time.Now())}
+	require.True(t, card.ReportTeamProgress(teamCardTaskID, types.ChannelCollaborationStatus{
+		GroupID: "root", Revision: 1, FirstIssue: "no_progress", StopReason: "no_progress",
+		Tasks: []types.ChannelCollaborationTask{{Status: "succeeded", Started: true}},
+	}))
+	data := card.frame("stable", "error", nil, false)
+	require.Equal(t, "主流程重复调用已暂停", data["errorTitle"])
+	require.Contains(t, data["errorMessage"], "已完成的子任务结果已保留")
+	require.NotContains(t, data["collapsedSummary"], "已暂停该分支")
 }
 
 func TestTeamProgressFirstIssueRoundTrip(t *testing.T) {

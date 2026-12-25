@@ -781,3 +781,25 @@ func TestDurableSinglePreflightControlBarrierCancelsWithoutNativeSend(t *testing
 		})
 	}
 }
+
+func TestRelayMemberExecutorPreservesReadyTurnOnSynthesisFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		state      string
+		err        error
+		wantCancel bool
+	}{
+		{"ready_synthesis_failed", "ready", oi.NewRelayNotSentCause(oi.ErrSynthesisFailed), false},
+		{"ready_wrapped_denied_not_sent", "ready", oi.NewRelayNotSentCause(oi.ErrRelayDenied), false},
+		{"ready_deadline", "ready", context.DeadlineExceeded, false},
+		{"ready_canceled", "ready", context.Canceled, false},
+		{"ready_real_revocation", "ready", oi.ErrRelayRevoked, true},
+		{"ready_bare_denied", "ready", oi.ErrRelayDenied, true},
+		{"waiting_deadline", "waiting", context.DeadlineExceeded, true},
+		{"waiting_revoked", "waiting", oi.ErrRelayRevoked, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.wantCancel, shouldCancelRelayTurnState(tc.state, tc.err))
+		})
+	}
+}

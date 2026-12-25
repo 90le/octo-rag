@@ -13,9 +13,10 @@ import (
 )
 
 const (
-	progressNudge  = "No new evidence for the current goal. Use the verified results already in context. If sufficient, finish now. Otherwise narrow the missing fact or change strategy."
-	progressBlock  = "This unproductive path is blocked. Do not reword the same request or rotate workers. Use an independent method, report the remaining gap or finish from existing evidence."
-	progressDenied = "Not executed: the current goal has not advanced on this path. Use another approach or report the gap."
+	progressNudge        = "No new evidence for the current goal. Use the verified results already in context. If sufficient, finish now. Otherwise narrow the missing fact or change strategy."
+	progressBlock        = "This unproductive path is blocked. Do not reword the same request or rotate workers. Use an independent method, report the remaining gap or finish from existing evidence."
+	progressDenied       = "Not executed: the current goal has not advanced on this path. Use another approach or report the gap."
+	progressWrapUpNotice = "Progress guard stopped further tool calls because recent actions did not add new evidence. Do not call any tools. Immediately summarize the completed results already in context and clearly state what stalled or remains unverified."
 )
 
 // Only hashes survive a round. The bounded history is rebuilt from the normal
@@ -242,9 +243,11 @@ func (g *progressGuard) advanced(call types.ToolCall) bool {
 		return false
 	}
 	switch call.Name {
-	case agenttools.ToolThinking, "spawn_agent", "followup_task", agenttools.ToolDelegateAgent, agenttools.ToolConsultProduct:
+	case agenttools.ToolThinking, "spawn_agent", "followup_task", agenttools.ToolConsultProduct:
 		// A delegation request alone is not a delivered result.
 		return false
+	case agenttools.ToolDelegateAgent:
+		return g.delegateActionAdvanced(call)
 	case agenttools.ToolSearchKnowledge:
 		if _, ok := r.Data["results"]; ok {
 			return g.searchProgress(r.Data)
@@ -262,6 +265,43 @@ func (g *progressGuard) advanced(call types.ToolCall) bool {
 		text = string(position) + text
 	}
 	return text != "" && g.remember(call.Name+"\x00"+text)
+}
+
+func (g *progressGuard) delegateActionAdvanced(call types.ToolCall) bool {
+	r := call.Result
+	action, _ := call.Args["action"].(string)
+	text := strings.Join(strings.Fields(r.Output), " ")
+	switch action {
+	case "", "assign", "followup":
+		// Only a synchronous external reply carrying evidence counts as progress.
+		// Internal assign/followup only enqueues work and must not reset the guard.
+		if r.Data["display_type"] != "product_consultation" || r.Data["status"] == "empty" || text == "" {
+			return false
+		}
+		return g.remember("delegate_agent:external\x00" + text)
+	case "list":
+		// First discovery with new content advances; repeated identical list calls do not.
+		return text != "" && g.remember("delegate_agent:list\x00"+text)
+	case "wait":
+		var out struct {
+			Updated bool `json:"updated"`
+		}
+		return json.Unmarshal([]byte(r.Output), &out) == nil && out.Updated
+	case "read_original":
+		if text == "" {
+			return false
+		}
+		position, _ := json.Marshal([]any{call.Args["refs"], call.Args["offset"], r.Data["next_offset"]})
+		return g.remember("delegate_agent:read_original\x00" + string(position) + text)
+	case "include_original", "read_file", "cite", "deliver_files", "save_files", "send_message", "interrupt":
+		if text == "" {
+			return false
+		}
+		argsKey, _ := json.Marshal(call.Args)
+		return g.remember("delegate_agent:" + action + "\x00" + string(argsKey) + "\x00" + text)
+	default:
+		return false
+	}
 }
 
 func (g *progressGuard) oscillating() bool {

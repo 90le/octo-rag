@@ -104,7 +104,7 @@ func TestSingleMemberContinuesBeyondLegacyCallCaps(t *testing.T) {
 
 func TestUnlimitedBudgetPreservesNoProgressGuard(t *testing.T) {
 	model := &mockChat{}
-	for i := range 7 {
+	for i := range 8 {
 		model.responses = append(model.responses, progressCall(i, "repeat", `{"key":"a"}`))
 	}
 	engine := newTestEngine(t, model, withMaxIterations(types.UnlimitedMaxIterations))
@@ -121,7 +121,7 @@ func TestUnlimitedBudgetPreservesNoProgressGuard(t *testing.T) {
 	require.NotNil(t, state)
 	require.False(t, state.IsComplete)
 	require.Equal(t, 6, tool.calls)
-	require.Len(t, model.calls, 7)
+	require.Len(t, model.calls, 8) // 7 tool calls + 1 failed tool-less wrap-up attempt
 }
 
 func TestTeamModelBudgetStopsOnPartialStream(t *testing.T) {

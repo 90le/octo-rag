@@ -3,12 +3,14 @@ package im
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
+	"github.com/Tencent/WeKnora/internal/event"
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
@@ -325,13 +327,161 @@ func TestLeadNoAnswerFeedback(t *testing.T) {
 	for _, tc := range []struct {
 		confirmed int32
 		state     string
-	}{{0, "unknown"}, {1, "partial"}, {2, "confirmed"}} {
+		code      string
+	}{{0, "none", "no_answer"}, {1, "partial", "delivery_failed"}, {2, "confirmed", "delivery_failed"}} {
 		l := &leadConsultation{ctx: t.Context(), done: make(chan struct{}), assignments: make([]ProductAssignment, 2)}
 		l.confirmed.Store(tc.confirmed)
 		close(l.done)
 		result, err := l.waitEvidence(t.Context())
 		require.NoError(t, err)
+		require.Equal(t, tc.code, result.Data["code"])
 		require.Equal(t, tc.state, result.Data["dispatch"])
 		require.Equal(t, false, result.Data["retryable"])
 	}
+}
+
+func TestLeadPendingErrorDeliversControlledReply(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		qaErr     error
+		stop      bool
+		wantReply bool
+		contains  string
+	}{
+		{"no_progress", types.ErrAgentNoProgress, false, true, "调整要求"},
+		{"model_budget", collaboration.ErrModelBudget, false, true, imErrorFallback},
+		{"inner_deadline", context.DeadlineExceeded, false, true, imCancelledFallback},
+		{"explicit_stop", context.Canceled, true, false, ""},
+		{"scope_denied", ErrScopeDenied, false, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, a := relayFixture(t)
+			msg := f.input(t, "owner", "group", "请查证标准并总结")
+			card := ProductCapability{
+				Ref:     "alpha-ref",
+				Summary: `{"name":"alpha-bot","responsibility":"查询"}`,
+				Target:  oi.RelayTarget{ID: "alpha", Enabled: true, Revision: 1},
+			}
+			a.run = func(ctx context.Context, in ProductRelayInput) (bool, error) {
+				if in.Discover != nil {
+					in.Discover([]ProductCapability{card})
+					return false, nil
+				}
+				if in.QuestionConfirmed != nil {
+					in.QuestionConfirmed()
+				}
+				if tc.stop {
+					in.WaitProgress(ProductWaitProgress{Phase: "stop", Total: 1})
+					return true, context.Canceled
+				}
+				answer, err := in.Review(ctx, "外部已答复")
+				if err != nil {
+					return true, err
+				}
+				return true, in.Reply(ctx, answer)
+			}
+			f.sessions.run = func(ctx context.Context, req *types.QARequest, bus *event.EventBus) error {
+				tool := tools.ProductConsultationFromContext(ctx, req.Session.ID)
+				require.NotNil(t, tool)
+				execCtx := tools.WithToolExecContext(ctx, &tools.ToolExecContext{SessionID: req.Session.ID})
+				args := json.RawMessage(`{"assignments":[{"ref":"alpha-ref","question":"请核对标准"}]}`)
+				if tc.stop {
+					_, err := tool.Execute(execCtx, args)
+					require.ErrorIs(t, err, context.Canceled)
+					_ = bus.Emit(ctx, event.Event{Type: event.EventAgentComplete, SessionID: req.Session.ID, Data: event.AgentCompleteData{Cancelled: true}})
+					return context.Canceled
+				}
+				res, err := tool.Execute(execCtx, args)
+				require.NoError(t, err)
+				require.True(t, res.Success, res.Error)
+				if errors.Is(tc.qaErr, ErrScopeDenied) {
+					a.revoked.Store(true)
+				}
+				_ = bus.Emit(ctx, event.Event{Type: event.EventAgentComplete, SessionID: req.Session.ID, Data: event.AgentCompleteData{Failed: true}})
+				return tc.qaErr
+			}
+			f.send(t, msg)
+			q := f.service.qaQueue
+			require.Len(t, q.queue, 1)
+			req := q.queue[0]
+			q.queue = nil
+			q.perUser[req.userKey]--
+			defer req.cancel()
+			f.service.executeQARequest(req)
+			if !tc.wantReply {
+				require.Empty(t, a.replies)
+				return
+			}
+			require.Len(t, a.replies, 1)
+			require.Contains(t, f.reply(t, msg), tc.contains)
+		})
+	}
+}
+
+func TestLeadAppendMemberDoesNotHaltOnNotSentAndOriginalTooLargeEnvelope(t *testing.T) {
+	ctx := t.Context()
+	cards := []ProductCapability{
+		{Ref: "alpha", Summary: "甲", Target: oi.RelayTarget{ID: "a", Enabled: true, Revision: 1}},
+		{Ref: "beta", Summary: "乙", Target: oi.RelayTarget{ID: "b", Enabled: true, Revision: 1}},
+		{Ref: "gamma", Summary: "丙", Target: oi.RelayTarget{ID: "c", Enabled: true, Revision: 1}},
+	}
+	attempts := 0
+	lead := &leadConsultation{
+		BaseTool: tools.NewBaseTool(tools.ToolConsultProduct, "", nil),
+		ctx:      ctx, cancel: func() {}, iterations: 0, original: "我想准备一份跨业务报告",
+		cards: cards, assignments: []ProductAssignment{{Target: oi.RelayTarget{ID: "seed", Enabled: true, Revision: 1}, Question: "种子"}},
+		started: true, done: make(chan struct{}),
+		appendMember: func(_ []ProductAssignment, task ProductAssignment) (string, error) {
+			attempts++
+			if attempts == 1 {
+				return "", oi.ErrRelayNotSent
+			}
+			if task.Target.ID == "b" && attempts == 2 {
+				return "beta reply", nil
+			}
+			return "", oi.ErrRelayRevoked
+		},
+	}
+	lead.pending.Store(true)
+	ctx = types.WithExecutionTenant(ctx, 1)
+	ctx = types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalIMUser, ID: "owner"})
+	ctx = types.WithPrincipalAuthSource(ctx, types.AuthSourceIM)
+	ctx = types.WithIMKnowledgeScope(ctx, []string{"scope"})
+	ctx = tools.WithProductConsultation(ctx, "s", lead)
+	ctx = tools.WithToolExecContext(ctx, &tools.ToolExecContext{SessionID: "s"})
+	ctx = context.WithValue(ctx, externalSourcesKey{}, &externalSources{})
+	lead.ctx = ctx
+
+	first, err := lead.Execute(ctx, json.RawMessage(`{"assignments":[{"ref":"alpha","question":"请说明对应业务的统计范围"}]}`))
+	require.NoError(t, err)
+	require.Equal(t, "unavailable", first.Data["code"])
+	require.Equal(t, "none", first.Data["dispatch"])
+	require.False(t, lead.halted, "ErrRelayNotSent must not permanently halt the turn")
+
+	second, err := lead.Execute(ctx, json.RawMessage(`{"assignments":[{"ref":"beta","question":"请说明对应业务的统计范围"}]}`))
+	require.NoError(t, err)
+	require.True(t, second.Success)
+	require.Contains(t, second.Output, "beta reply")
+
+	revoked, err := lead.Execute(ctx, json.RawMessage(`{"assignments":[{"ref":"gamma","question":"请说明对应业务的统计范围"}]}`))
+	require.NoError(t, err)
+	require.Equal(t, "denied", revoked.Data["code"])
+	require.Equal(t, "none", revoked.Data["dispatch"])
+	require.True(t, lead.halted)
+
+	// errOriginalTooLarge returns full machine-readable failure fields.
+	oversize := strings.Repeat("a", (256<<10)+1)
+	src := &externalSources{items: []externalSource{{
+		token: "ext-1", name: "alpha-bot", evidence: oversize,
+		check: func(context.Context) error { return nil },
+	}}}
+	bigCtx := context.WithValue(ctx, externalSourcesKey{}, src)
+	lead.ctx = bigCtx
+	bigRes, err := lead.Execute(bigCtx, json.RawMessage(`{"action":"include_original","refs":["ext-1"]}`))
+	require.NoError(t, err)
+	require.Equal(t, "budget", bigRes.Data["code"])
+	require.Equal(t, "none", bigRes.Data["dispatch"])
+	require.Equal(t, false, bigRes.Data["retryable"])
+	require.NotEmpty(t, bigRes.Data["next"])
+	require.NotEmpty(t, bigRes.Data["reason"])
 }

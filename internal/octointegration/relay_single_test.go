@@ -481,3 +481,47 @@ func TestRelaySingleLeadDeliveryOwnsFinalBudget(t *testing.T) {
 		})
 	}
 }
+
+type failingLeadReviewer struct {
+	*singleTransport
+	err   error
+	reply string
+}
+
+func (r *failingLeadReviewer) ReviewRelayAnswer(context.Context, []RelaySummarySource) (string, error) {
+	return r.reply, r.err
+}
+
+func TestRelaySingleSynthesisFailurePreservesReadyTurn(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		err         error
+		reply       string
+		wantRevoked bool
+	}{
+		{"review_returns_denied", ErrRelayDenied, "", false},
+		{"review_returns_empty", nil, "", false},
+		{"review_returns_revoked", ErrRelayRevoked, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, o := singleFixture(t)
+			ctx := t.Context()
+			first, err := s.StartSingleRelay(ctx, 1, o, "original", time.Now().Add(time.Minute))
+			require.NoError(t, err)
+			f.finish("已核实的外部答复")
+			s.auth = &failingLeadReviewer{singleTransport: f, err: tc.err, reply: tc.reply}
+			_, err = s.ResumeSingleRelay(ctx, 1, o, first.TurnID)
+			require.Error(t, err)
+			if tc.wantRevoked {
+				require.ErrorIs(t, err, ErrRelayRevoked)
+			} else {
+				require.ErrorIs(t, err, ErrSynthesisFailed)
+				require.NotErrorIs(t, err, ErrRelayDenied)
+			}
+			row, err := s.Turn(ctx, 1, o, first.TurnID)
+			require.NoError(t, err)
+			require.Equal(t, "ready", row.State, "synthesis failure must preserve ready turn")
+			require.Empty(t, f.deliveries)
+		})
+	}
+}

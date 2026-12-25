@@ -201,12 +201,33 @@ func (t *teamProgress) frame(id, state string, waiting, group bool) map[string]a
 	data["title"] = t.title() + " · " + t.TaskID
 	total := len(view.Members)
 	heading, tone := teamStage(view, state)
-	detail := teamCounts(view, active) + im.TeamIncidentSummary(t.FirstIssue, t.StopReason)
+	first, stop := t.FirstIssue, t.StopReason
+	childStalled := false
+	for _, task := range t.Tasks {
+		if task.Failure == "no_progress" {
+			childStalled = true
+			break
+		}
+	}
+	if !childStalled {
+		if first == "no_progress" {
+			first = "parent_no_progress"
+		}
+		if stop == "no_progress" {
+			stop = "parent_no_progress"
+		}
+	}
+	detail := teamCounts(view, active) + im.TeamIncidentSummary(first, stop)
 	if t.StopReason == "no_progress" {
-		data["statusLabel"], data["statusTone"] = "等待调整要求", "Warning"
-		data["errorTitle"], data["errorMessage"] = "执行没有进展", "请补充资料或调整要求。"
-		if total == 0 {
-			detail = "当前步骤没有进展，请补充资料或调整要求"
+		if childStalled {
+			data["statusLabel"], data["statusTone"] = "等待调整要求", "Warning"
+			data["errorTitle"], data["errorMessage"] = "子分支执行没有进展", "已暂停该分支，请补充资料或调整要求。"
+		} else {
+			data["statusLabel"], data["statusTone"] = "等待调整要求", "Warning"
+			data["errorTitle"], data["errorMessage"] = "主流程重复调用已暂停", "已完成的子任务结果已保留，请补充资料或调整要求。"
+			if total == 0 {
+				detail = "主流程当前步骤没有进展，请补充资料或调整要求"
+			}
 		}
 	} else if active {
 		data["statusLabel"], data["statusTone"], data["progressText"] = heading, tone, detail

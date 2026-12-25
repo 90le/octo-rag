@@ -524,6 +524,7 @@ func TestProductConsultationPersistenceAllowlistAndSummary(t *testing.T) {
 		"retryable":       false,
 		"next":            "none",
 		"external_reason": "policy_disabled",
+		"reason":          "fixed public reason",
 		"raw_answer":      "SENSITIVE_RAW_BODY",
 		"internal_token":  "SECRET_TOKEN",
 		"internal_id":     "INTERNAL_ID_123",
@@ -534,7 +535,7 @@ func TestProductConsultationPersistenceAllowlistAndSummary(t *testing.T) {
 			t.Fatalf("forbidden field %q leaked into persisted data", forbidden)
 		}
 	}
-	for _, allowed := range []string{"display_type", "action", "targets", "status", "source_count", "duration_ms", "code", "dispatch", "retryable", "next", "external_reason"} {
+	for _, allowed := range []string{"display_type", "action", "targets", "status", "source_count", "duration_ms", "code", "dispatch", "retryable", "next", "external_reason", "reason"} {
 		if _, exists := persisted[allowed]; !exists {
 			t.Fatalf("allowed summary field %q missing from persisted data", allowed)
 		}

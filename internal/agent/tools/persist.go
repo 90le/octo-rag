@@ -106,6 +106,7 @@ var productConsultationAllowedFields = map[string]bool{
 	"retryable":       true,
 	"next":            true,
 	"external_reason": true,
+	"reason":          true,
 }
 
 func sanitizeToolData(data map[string]interface{}, extraOmit []string) map[string]interface{} {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -86,13 +87,28 @@ var errMemberObserved = errors.New("product reply observed")
 
 type memberReplyReader struct {
 	RelayReplyReader
-	expected, observed string
-	cursor             uint32
+	expected, observed, event string
+	cursor                    uint32
+}
+
+func classifyRelayReplyEvent(result RelayReplyResult) string {
+	switch {
+	case result.Status == "clarification":
+		return "clarification"
+	case strings.TrimSpace(result.Text) == "":
+		return "file_only"
+	case result.Insufficient || RelayEvidenceNeed(result) == "evidence":
+		return "insufficient"
+	case RelayEvidenceNeed(result) == "employee":
+		return "clarification"
+	default:
+		return "answered"
+	}
 }
 
 func (r *memberReplyReader) ReviewRelayEvidence(ctx context.Context, target RelayTarget, turn RelayTurn, reply RelayReplyResult, digest string) (RelayReplyResult, string, error) {
 	if r.expected == "" {
-		r.observed, r.cursor = digest, reply.CursorSeq
+		r.observed, r.cursor, r.event = digest, reply.CursorSeq, classifyRelayReplyEvent(reply)
 		return reply, digest, errMemberObserved
 	}
 	if r.expected != digest || r.cursor != reply.CursorSeq {
@@ -124,7 +140,11 @@ func (s *RelayStore) ReadRelayMember(ctx context.Context, o RelayOrigin, ref Rel
 		if probe.observed == "" || probe.cursor == 0 {
 			return ref, ErrRelayDenied
 		}
-		if err := s.advanceRelay(ctx, ref.Target.TenantID, o, ref.TurnID, "ready", probe.observed, probe.cursor, "answered", false); err != nil {
+		event := probe.event
+		if event == "" {
+			event = "answered"
+		}
+		if err := s.advanceRelay(ctx, ref.Target.TenantID, o, ref.TurnID, "ready", probe.observed, probe.cursor, event, false); err != nil {
 			return ref, err
 		}
 		ref.Digest, ref.Cursor = probe.observed, probe.cursor

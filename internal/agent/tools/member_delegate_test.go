@@ -228,13 +228,13 @@ func TestMemberDelegateMixedBatchIsolation(t *testing.T) {
 			require.NotEmpty(t, res.Data["reason"], tc.raw)
 		}
 	}
-	for _, bad := range []string{
-		`{"action":"followup","assignments":[{"ref":"a","question":"one"},{"ref":"b","question":"two"}]}`,
-		`{"action":"assign","assignments":[{"ref":"a","question":"one","agent_id":"untrusted"}]}`,
+	for _, bad := range [][2]string{
+		{`{"action":"followup","assignments":[{"ref":"a","question":"one"},{"ref":"b","question":"two"}]}`, "invalid"},
+		{`{"action":"assign","assignments":[{"ref":"a","question":"one","agent_id":"untrusted"}]}`, "wrong_route"},
 	} {
-		result, err := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(bad))
+		result, err := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(bad[0]))
 		require.NoError(t, err)
-		require.Equal(t, "invalid", result.Data["code"])
+		require.Equal(t, bad[1], result.Data["code"])
 		require.NotEmpty(t, result.Data["reason"])
 	}
 	require.Len(t, remote.calls, 2)
@@ -342,4 +342,46 @@ func TestMemberDelegateListExposesExternalReason(t *testing.T) {
 	code, hint = ProductConsultationReasonFromContext(badCtx, "sess-1")
 	require.Empty(t, code)
 	require.Empty(t, hint)
+
+	// list populates sanitized Data metadata alongside Output.
+	res, err = r.ExecuteTool(reasonCtx, ToolDelegateAgent, json.RawMessage(`{"action":"list"}`))
+	require.NoError(t, err)
+	require.Equal(t, "product_consultation", res.Data["display_type"])
+	require.Equal(t, "list", res.Data["action"])
+	require.Equal(t, ReasonNoAuthorizedTargets, res.Data["external_reason"])
+	require.Equal(t, "当前群未授权可用外部专家", res.Data["external_hint"])
+}
+
+func TestMemberDelegatePreservesStructuredErrorAndScopeDenied(t *testing.T) {
+	r := NewToolRegistry()
+	team := &memberProbe{BaseTool: NewBaseTool("consult_team", "role", nil)}
+	r.RegisterTool(team)
+	r.RegisterMemberDelegation(nil)
+
+	// Structured result code must not be clobbered by err mapping.
+	team.result = MemberFailure("unavailable", "none")
+	team.err = errors.New("IM execution scope denied")
+	res, err := r.ExecuteTool(t.Context(), ToolDelegateAgent, json.RawMessage(`{"action":"team"}`))
+	require.NoError(t, err)
+	require.Equal(t, "unavailable", res.Data["code"])
+	require.Equal(t, "none", res.Data["dispatch"])
+
+	// Bare IM scope denied maps to denied/none instead of unknown/unknown.
+	team.result = nil
+	res, err = r.ExecuteTool(t.Context(), ToolDelegateAgent, json.RawMessage(`{"action":"team"}`))
+	require.NoError(t, err)
+	require.Equal(t, "denied", res.Data["code"])
+	require.Equal(t, "none", res.Data["dispatch"])
+}
+
+func TestMemberDelegateSpawnInternalBatchDistinctNames(t *testing.T) {
+	r, b, ctx := collaborationTools(t)
+	r.RegisterMemberDelegation(nil)
+	batch := json.RawMessage(`{"action":"assign","assignments":[{"ref":"internal:task_alpha","question":"same query","agent_id":"template"},{"ref":"internal:task_beta","question":"same query","agent_id":"template"}]}`)
+	res, err := r.ExecuteTool(ctx, ToolDelegateAgent, batch)
+	require.NoError(t, err)
+	require.True(t, res.Success, res.Error)
+	group, err := b.Runtime.Store.Read(ctx, b.Scope)
+	require.NoError(t, err)
+	require.Len(t, group.Members, 2)
 }
