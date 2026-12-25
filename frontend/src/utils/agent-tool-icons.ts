@@ -1,4 +1,14 @@
-const COLLABORATION_TOOLS = new Set(['spawn_agent', 'list_agents', 'send_message', 'followup_task', 'interrupt_agent', 'wait_agent'])
+const COLLABORATION_TOOLS = new Set([
+  'spawn_agent',
+  'list_agents',
+  'send_message',
+  'followup_task',
+  'interrupt_agent',
+  'wait_agent',
+  'delegate_agent',
+  'consult_product',
+  'consult_team',
+])
 
 /** Collaboration steps share the agent mark with child-task rows. */
 export function isCollaborationTool(toolName: string): boolean {

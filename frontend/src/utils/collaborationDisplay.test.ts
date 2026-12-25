@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { collaborationTimeline, collaborationTasks, collaborationWaitState, withoutCollaborationWaits } from './collaborationDisplay'
+import {
+  collaborationTimeline,
+  collaborationTasks,
+  collaborationWaitState,
+  withoutCollaborationWaits,
+  collaborationActivity,
+  delegateAgentAction,
+  parseMemberFailure,
+  summarizeProductConsultation,
+  isOmittedHistoryPlaceholder,
+} from './collaborationDisplay'
+import { isCollaborationTool, getAgentToolIconName } from './agent-tool-icons'
 
 test('parallel tasks retain separate identities and readable latest messages', () => {
   const tasks = collaborationTasks({ tasks: [
@@ -127,5 +138,109 @@ test('a continued child stays at its followup position in the new parent turn', 
     assert.equal(rows[1].timestamp, 'now')
     events[1].success = false
     assert.ok(collaborationTimeline(events, snapshot).some(row => row.tool_name === 'followup_task'), 'failed continuation remains visible')
+  }
+})
+
+test('parseMemberFailure extracts safe structured fields and drops unexpected secrets', () => {
+  const parsed = parseMemberFailure(JSON.stringify({
+    code: 'invalid',
+    dispatch: 'none',
+    retryable: true,
+    next: 'Check member ref and retry',
+    reason: 'Target missing from roster',
+    secret_token: 'should-never-surface',
+  }))
+  assert.deepEqual(parsed, {
+    code: 'invalid',
+    dispatch: 'none',
+    retryable: true,
+    next: 'Check member ref and retry',
+    reason: 'Target missing from roster',
+  })
+  assert.equal('secret_token' in parsed!, false)
+  assert.equal(parseMemberFailure('Plain error message'), null)
+  assert.equal(parseMemberFailure('{"not_a_failure":true}'), null)
+  assert.equal(parseMemberFailure('{invalid json'), null)
+})
+
+test('summarizeProductConsultation extracts safe summary data and hides omitted-history placeholder', () => {
+  const summary = summarizeProductConsultation({
+    display_type: 'product_consultation',
+    targets: [
+      { ref: 'ext-1', display_name: 'alpha-bot', status: 'succeeded' },
+      { ref: 'ext-2', name: 'beta-bot', status: 'failed' },
+      'gamma-bot',
+    ],
+    status: 'partial',
+    source_count: 3,
+    code: 'no_answer',
+    dispatch: 'sent',
+    retryable: false,
+    next: 'Explain unverified parts',
+    external_reason: 'beta-bot did not respond',
+    raw_payload: 'do-not-expose',
+  })
+  assert.equal(summary.hasStructuredData, true)
+  assert.deepEqual(summary.targets, [
+    { label: 'alpha-bot', status: 'succeeded' },
+    { label: 'beta-bot', status: 'failed' },
+    { label: 'gamma-bot' },
+  ])
+  assert.equal(summary.status, 'partial')
+  assert.equal(summary.sourceCount, 3)
+  assert.equal(summary.code, 'no_answer')
+  assert.equal(summary.dispatch, 'sent')
+  assert.equal(summary.retryable, false)
+  assert.equal(summary.next, 'Explain unverified parts')
+  assert.equal(summary.externalReason, 'beta-bot did not respond')
+  assert.equal('raw_payload' in summary, false)
+  assert.equal(isOmittedHistoryPlaceholder('Tool completed (product_consultation; payload omitted from history)'), true)
+  assert.equal(isOmittedHistoryPlaceholder('Tool completed (payload omitted from history)'), true)
+  assert.equal(isOmittedHistoryPlaceholder('Verified summary from alpha-bot'), false)
+  assert.equal(summarizeProductConsultation({}).hasStructuredData, false)
+})
+
+test('delegate_agent folds waits, lists, assigns, and followups and drives live wait state', () => {
+  const waitPending = { type: 'tool_call', tool_name: 'delegate_agent', arguments: { action: 'wait' }, pending: true }
+  const waitDone = { type: 'tool_call', tool_name: 'delegate_agent', arguments: { action: 'wait' }, pending: false, success: true }
+  const listCall = { type: 'tool_call', tool_name: 'delegate_agent', arguments: { action: 'list' }, pending: false, success: true }
+  const assignCall = {
+    type: 'tool_call',
+    tool_name: 'delegate_agent',
+    arguments: { action: 'assign', assignments: [{ ref: 'internal:alpha-bot', question: 'Check docs' }] },
+    pending: false,
+    success: true,
+  }
+  const followupCall = {
+    type: 'tool_call',
+    tool_name: 'delegate_agent',
+    arguments: { action: 'followup', assignments: [{ ref: 'internal:alpha-bot', question: 'Clarify findings' }] },
+    pending: false,
+    success: true,
+  }
+  const snapshot = { tasks: [{ id: 't-1', name: 'alpha-bot', display_name: 'Alpha Bot', session_id: 's-1', run_id: 'r-1', status: 'running' }] }
+  const events = [listCall, assignCall, waitDone, { type: 'progress', content: 'Working' }, followupCall, waitPending]
+
+  assert.equal(collaborationWaitState(events), 'waiting')
+  assert.equal(collaborationActivity(events, snapshot), 'waiting')
+  assert.equal(collaborationWaitState(events, true), 'finished')
+  assert.deepEqual(withoutCollaborationWaits([waitDone, listCall, waitPending]), [listCall])
+
+  const timeline = collaborationTimeline(events, snapshot)
+  assert.deepEqual(timeline.map(e => e.type), ['child_task', 'progress'])
+  assert.equal(timeline[0].task.displayName, 'Alpha Bot')
+
+  const failedWait = { ...waitDone, success: false, output: '', error: '{"code":"timeout","dispatch":"unknown","retryable":false,"next":"Check task"}' }
+  assert.equal(collaborationWaitState([failedWait], true), 'failed')
+  assert.deepEqual(collaborationTimeline([failedWait], snapshot, true, true), [failedWait])
+})
+
+test('delegateAgentAction allow-lists actions and collaboration tools share agent icon', () => {
+  assert.equal(delegateAgentAction({ tool_name: 'delegate_agent', arguments: { action: 'deliver_files', refs: ['secret-ref'] } }), 'deliver_files')
+  assert.equal(delegateAgentAction({ tool_name: 'delegate_agent', arguments: { action: 'unknown_secret_action' } }), undefined)
+  assert.equal(delegateAgentAction({ tool_name: 'spawn_agent', arguments: { action: 'assign' } }), undefined)
+  for (const name of ['delegate_agent', 'consult_product', 'consult_team']) {
+    assert.equal(isCollaborationTool(name), true)
+    assert.equal(getAgentToolIconName(name), 'agent')
   }
 })

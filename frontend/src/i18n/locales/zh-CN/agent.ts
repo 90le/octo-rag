@@ -916,6 +916,9 @@ export default {
       followup_task: '继续任务',
       interrupt_agent: '中断智能体',
       wait_agent: '等待智能体',
+      delegate_agent: '委派协同',
+      consult_product: '咨询产品助手',
+      consult_team: '咨询团队',
       openPage: '打开页面',
       viewPage: '查看页面',
       searchWeKnoraDocs: '搜索产品文档',
@@ -923,6 +926,38 @@ export default {
       readPage: '查看当前页面',
       selectTab: '切换标签',
       fillPage: '填写页面'
+    },
+    delegateActions: {
+      list: '查看成员',
+      assign: '分配任务',
+      followup: '追问任务',
+      wait: '等待更新',
+      team: '团队协同',
+      deliver_files: '交付文件',
+      save_files: '暂存文件',
+      read_file: '预览附件',
+      cite: '引用来源',
+      read_original: '查看原文',
+      include_original: '引用原文',
+      send_message: '发送消息',
+      interrupt: '请求停止'
+    },
+    memberFailure: {
+      title: '委派失败详情',
+      code: '错误码',
+      dispatch: '派发状态',
+      retryable: '可重试',
+      yes: '是',
+      no: '否',
+      reason: '原因',
+      next: '建议操作'
+    },
+    consultation: {
+      targets: '目标',
+      status: '状态',
+      sourceCount: '来源数',
+      externalReason: '外部说明',
+      historyOmitted: '历史记录已省略详情'
     },
     collaboration: {
       tabs: '任务标签页',
