@@ -78,7 +78,7 @@ func TestRelayAPIPureReadRetryAndZeroAuthRetry(t *testing.T) {
 
 	t.Run("zero retry on non-idempotent POST sendMessage", func(t *testing.T) {
 		var calls atomic.Int32
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			calls.Add(1)
 			w.WriteHeader(http.StatusBadGateway)
 		}))
