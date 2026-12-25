@@ -82,6 +82,38 @@ export default {
       "noKbForWiki": "無法識別關聯的知識庫，無法打開 Wiki",
       "notFound": "未找到內容"
     },
+    "delegateActions": {
+      "list": "查看成員",
+      "assign": "分配任務",
+      "followup": "追問任務",
+      "wait": "等待更新",
+      "team": "團隊協同",
+      "deliver_files": "交付檔案",
+      "save_files": "暫存檔案",
+      "read_file": "預覽附件",
+      "cite": "引用來源",
+      "read_original": "查看原文",
+      "include_original": "引用原文",
+      "send_message": "傳送訊息",
+      "interrupt": "請求停止"
+    },
+    "memberFailure": {
+      "title": "委派失敗詳情",
+      "code": "錯誤碼",
+      "dispatch": "派發狀態",
+      "retryable": "可重試",
+      "yes": "是",
+      "no": "否",
+      "reason": "原因",
+      "next": "建議操作"
+    },
+    "consultation": {
+      "targets": "目標",
+      "status": "狀態",
+      "sourceCount": "來源數",
+      "externalReason": "外部說明",
+      "historyOmitted": "歷史記錄已省略詳情"
+    },
     "collaboration": {
       "assignment": "任務說明",
       "phase": {
@@ -661,6 +693,9 @@ export default {
       "todoWrite": "計劃管理",
       "viewPage": "查看頁面",
       "wait_agent": "等待智慧體",
+      "delegate_agent": "委派協同",
+      "consult_product": "諮詢產品助手",
+      "consult_team": "諮詢團隊",
       "webFetch": "網頁抓取",
       "webSearch": "網路搜尋",
       "wikiReadSourceDoc": "精讀源文件",
