@@ -87,6 +87,9 @@ func (e *AgentEngine) streamEncodedLLM(
 	if e.modelBudget == nil {
 		defer func() { e.standaloneMeter.Observe(false, ctx.Value(businessRetryKey{}) == true, result.Usage) }()
 	}
+	if err := agenttools.CheckModelCallGuard(ctx); err != nil {
+		return nil, err
+	}
 	stream, callID, err := e.startModelStream(llmCtx, messages, opts)
 	if err != nil {
 		if ctx.Err() == nil && stalled.Load() {

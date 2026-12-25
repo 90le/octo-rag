@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 
+	"github.com/Tencent/WeKnora/internal/agent/executionguard"
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -79,6 +81,17 @@ func (s *employeeChatStub) Chat(_ context.Context, msg []chat.Message, _ *chat.C
 		s.revoke()
 	}
 	return &types.ChatResponse{Content: "approved answer", ReasoningContent: "private"}, nil
+}
+
+func TestEmployeeExpertModelCallGuardFailsClosedBeforeModelResolution(t *testing.T) {
+	denied := errors.New("task model authority lost")
+	ctx := executionguard.WithModelCallGuard(t.Context(), func(context.Context) error {
+		return denied
+	})
+	call := &employeeCall{}
+	answer, err := call.generate(ctx, "model", "research", "how?", "approved material", nil)
+	require.ErrorIs(t, err, denied)
+	require.Empty(t, answer)
 }
 
 func TestEmployeeExpertExecution(t *testing.T) {

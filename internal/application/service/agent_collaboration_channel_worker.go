@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
+	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/types"
 )
@@ -42,6 +43,9 @@ func (t *channelCollaborationTurn) workerContext(
 	worker = types.WithSessionID(worker, b.Child.Member.SessionID)
 	worker = types.WithIMKnowledgeScope(worker, ids)
 	worker = types.WithMCPOAuthNonInteractive(worker)
+	// Carry only the explicit request-scoped authority fences (task lease,
+	// tool, model and platform-write gates) across the cancellation root.
+	worker = agenttools.CarryExecutionGuards(worker, ctx)
 	return collaboration.WithBinding(worker, b), func() {
 		stop()
 		cancel()

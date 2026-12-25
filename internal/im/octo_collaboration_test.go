@@ -199,6 +199,7 @@ func newBridgeFixture(t *testing.T) *bridgeFixture {
 	} {
 		require.NoError(t, db.Exec(sql).Error)
 	}
+	require.NoError(t, db.AutoMigrate(&OctoTaskRef{}, &OctoTaskControl{}))
 	channel := &IMChannel{
 		ID: "channel", TenantID: 7, AgentID: "agent", Platform: "octo", Enabled: true,
 		Mode: "websocket", SessionMode: "user", OwnerIdentityGeneration: "v1",
@@ -465,7 +466,9 @@ func TestOctoCollaborationStopAndScopeRevocation(t *testing.T) {
 	require.Equal(t, ProcessingStopped, card.terminal)
 	require.False(t, card.cancelledEarly)
 	require.ErrorIs(t, call.ctx.Err(), context.Canceled)
-	require.Equal(t, imCancelledFallback, f.reply(t, msg))
+	f.adapter.mu.Lock()
+	require.Empty(t, f.adapter.replies[msg.MessageID], "a stopped worker must not send a fallback reply")
+	f.adapter.mu.Unlock()
 	require.Empty(t, f.adapter.replies[stop.MessageID])
 	require.Empty(t, f.adapter.replies[invalid.MessageID])
 	require.Empty(t, f.service.qaQueue.queue)
@@ -698,7 +701,9 @@ func TestOctoCollaborationOwnerStopWithoutCard(t *testing.T) {
 	stop := f.input(t, "owner", "group", "停止任务")
 	f.send(t, stop)
 	call.wait(t)
-	require.Equal(t, imCancelledFallback, f.reply(t, msg))
+	f.adapter.mu.Lock()
+	require.Empty(t, f.adapter.replies[msg.MessageID], "a stopped worker must not send a fallback reply")
+	f.adapter.mu.Unlock()
 	require.Empty(t, f.adapter.replies[stop.MessageID])
 }
 

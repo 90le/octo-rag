@@ -403,6 +403,11 @@ type Service struct {
 	localTurnLocks   imTurnLocks
 	sandboxDrains    atomic.Int32
 	quarantinedTurns sync.Map
+	octoTaskClock    func() time.Time
+	octoTaskLeaseTTL time.Duration
+	octoHeartbeatTTL time.Duration
+	octoRecoveryTTL  time.Duration
+	octoRecoveryOnce sync.Once
 
 	// qaQueue manages bounded queuing and worker-pool execution of QA requests,
 	// providing backpressure to protect downstream LLM resources.
@@ -823,6 +828,9 @@ func (s *Service) prepareIMAttachment(
 	attachmentCtx context.Context, msg *IncomingMessage, downloader FileDownloader, maxBytes int64,
 ) (types.MessageAttachment, []string, *imDownloadedAttachment, error) {
 	empty := types.MessageAttachment{}
+	if err := authorizeOctoTaskSideEffect(attachmentCtx); err != nil {
+		return empty, nil, nil, err
+	}
 	if msg.FileSize > maxBytes || maxBytes <= 0 {
 		return empty, nil, nil, fmt.Errorf("attachment exceeds the %d MiB limit", maxIMAttachmentBytes>>20)
 	}
@@ -853,11 +861,17 @@ func (s *Service) prepareIMAttachment(
 	var result *types.ReadResult
 	isImage := msg.MessageType == MessageTypeImage || docparser.IsImageFormat(ext)
 	if isImage && s.documentReader != nil {
+		if err := authorizeOctoTaskSideEffect(attachmentCtx); err != nil {
+			return empty, nil, nil, err
+		}
 		result, err = s.documentReader.Read(attachmentCtx, request)
 		if err != nil {
 			logger.Warnf(attachmentCtx, "[IM] image OCR/document parsing failed, continuing with vision input: %v", err)
 			result, err = nil, nil
 		}
+	}
+	if err := authorizeOctoTaskSideEffect(attachmentCtx); err != nil {
+		return empty, nil, nil, err
 	}
 	if result == nil && docparser.IsSimpleFormat(attachment.FileType) {
 		result, err = (&docparser.SimpleFormatReader{}).Read(attachmentCtx, request)
@@ -1502,6 +1516,9 @@ func (s *Service) startChannelInternal(channel *IMChannel, factory AdapterFactor
 		r.SetTeamRecoveryHandler(func(ctx context.Context, msg *IncomingMessage, id string) error {
 			return s.resumeOctoTeam(ctx, adapter, channel.ID, msg, id)
 		}, func(ctx context.Context, id string) bool { return s.teamLeaseReady(ctx, channel.TenantID, id) })
+	}
+	if channel.isOcto() {
+		s.octoRecoveryOnce.Do(func() { go s.octoTaskRecoveryLoop() })
 	}
 
 	return nil
@@ -2257,9 +2274,16 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 		teamCommand = s.quotedRevision(commandText, binding)
 	}
 	if teamCommand.action != "" {
-		followup, err = s.handleOctoTeamCommand(sessionCtx, teamCommand, binding, channelSession, scope, adapter, msg)
-		if err != nil || followup == nil {
+		var handled bool
+		followup, handled, err = s.handleOctoTeamCommand(sessionCtx, teamCommand, binding, channelSession, scope, adapter, msg)
+		if err != nil {
 			return err
+		}
+		if handled && followup == nil {
+			return nil
+		}
+		if !handled {
+			teamCommand = octoTeamCommand{}
 		}
 	}
 	sessionCtx = withBoundIMSandboxGrant(sessionCtx, binding, savedAgent, scope)
@@ -2316,16 +2340,44 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 		tenant:       tenant,
 		userKey:      userKey,
 	}
+	if binding != nil && binding.teamOrigin() {
+		policy := OctoTeamPolicyFor(channel)
+		if live, liveErr := binding.liveChannel(sessionCtx); liveErr == nil && live != nil {
+			policy = OctoTeamPolicyFor(live)
+		}
+		if _, refErr := s.ensureOctoTaskRef(sessionCtx, binding, policy); refErr != nil && !errors.Is(refErr, errOctoTaskStorageMissing) {
+			qaCancel()
+			logger.Warnf(ctx, "[IM] Unable to persist Octo task reference")
+			_ = adapter.SendReply(ctx, msg, &ReplyMessage{
+				Content: "暂时无法保存任务记录，请稍后重试。",
+				IsFinal: true,
+			})
+			return nil
+		}
+	}
 
 	pos, enqueueErr := s.qaQueue.Enqueue(req)
 	if enqueueErr != nil {
 		qaCancel()
+		suppressReply := false
+		if binding != nil {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(sessionCtx), 5*time.Second)
+			suppressReply = s.discardQueuedOctoTask(cleanup, binding, "enqueue_rejected")
+			cancel()
+		}
 		logger.Warnf(ctx, "[IM] Queue rejected: user=%s reason=%v", msg.UserID, enqueueErr)
-		_ = adapter.SendReply(ctx, msg, &ReplyMessage{
-			Content: "当前排队人数较多，请稍后再试。",
-			IsFinal: true,
-		})
+		if !suppressReply {
+			_ = adapter.SendReply(ctx, msg, &ReplyMessage{
+				Content: "当前排队人数较多，请稍后再试。",
+				IsFinal: true,
+			})
+		}
 		return nil
+	}
+	if binding != nil {
+		// Keep the handler-owned context: the worker installs task-scoped values
+		// on req.ctx as soon as it dequeues the request.
+		s.startQueuedOctoTaskHeartbeat(qaCtx, binding)
 	}
 
 	s.persistIMLastRequestState(sessionCtx, session.ID, lastState)
@@ -2390,6 +2442,21 @@ func (s *Service) persistIMLastRequestState(ctx context.Context, sessionID strin
 // It is called by qaQueue workers and must not block indefinitely.
 func (s *Service) executeQARequest(req *qaRequest) {
 	defer req.cancel()
+	trackedTask := req.octoBinding != nil && req.octoBinding.teamOrigin()
+	if req.octoBinding != nil {
+		cleanup, _, started, err := s.startOctoTaskExecution(req.ctx, req)
+		if err != nil {
+			logger.Warnf(req.ctx, "[IM] Unable to verify Octo task execution lease: %v", err)
+			return
+		}
+		if !started {
+			return
+		}
+		defer cleanup()
+		// Install the request-scoped authority gate before any branch below
+		// (including lock-failure notices and ExecutionFinished callbacks).
+		req.ctx = withOctoTaskControlContext(req.ctx, s, req.octoBinding)
+	}
 	if lifecycle, ok := req.adapter.(interface {
 		ExecutionFinished(context.Context, *IncomingMessage)
 	}); ok {
@@ -2401,13 +2468,47 @@ func (s *Service) executeQARequest(req *qaRequest) {
 	}
 	if req.needsSessionTurnLock() {
 		entered := false
-		err := s.runLockedIMTurn(req.ctx, req.session, func(lockedCtx context.Context, turn *context.Context) {
+		turnCtx := req.ctx
+		var drained chan error
+		if trackedTask {
+			drained = make(chan error, 1)
+			turnCtx = withIMTurnQuiescence(turnCtx, func(err error) {
+				select {
+				case drained <- err:
+				default:
+				}
+			})
+		}
+		err := s.runLockedIMTurn(turnCtx, req.session, func(lockedCtx context.Context, turn *context.Context) {
 			entered = true
 			locked := *req
 			locked.ctx = lockedCtx
 			s.executeQARequestCore(&locked, turn)
 			req.replayed = locked.replayed
 		})
+		if trackedTask && drained != nil {
+			if entered {
+				go s.completeOctoTaskIsolationWhenDrained(req.ctx, req.octoBinding, drained)
+			} else {
+				release, cancel := context.WithTimeout(context.WithoutCancel(req.ctx), 5*time.Second)
+				state := octoTaskExecutionStateFromContext(req.ctx)
+				result := ProcessingFailed
+				if state.stopped() {
+					result = ProcessingStopped
+				} else {
+					reason := "turn_lock_busy"
+					if err != nil && errors.Is(err, context.Canceled) {
+						reason = "interrupted"
+					}
+					state.observeFailure(reason)
+				}
+				s.finishOctoTaskRef(release, req.octoBinding, result)
+				// Lock acquisition failed before the turn began: no sandbox
+				// container was started for this request.
+				s.confirmOctoTaskIsolation(release, req.octoBinding, nil)
+				cancel()
+			}
+		}
 		if err != nil && req.ctx.Err() == nil {
 			logger.Warnf(req.ctx, "[IM] Unable to acquire or retain the session sandbox turn: %v", err)
 			if !entered {
@@ -2415,12 +2516,17 @@ func (s *Service) executeQARequest(req *qaRequest) {
 				if errors.Is(err, redislock.ErrLockBusy) {
 					message = "当前会话已有任务正在处理，请完成后重试。"
 				}
-				_ = req.adapter.SendReply(req.ctx, req.msg, &ReplyMessage{Content: message, IsFinal: true})
+				_ = sendIMFinalReply(req.ctx, req.adapter, req.msg, &ReplyMessage{Content: message, IsFinal: true})
 			}
 		}
 		return
 	}
 	s.executeQARequestCore(req, nil)
+	if trackedTask {
+		release, cancel := context.WithTimeout(context.WithoutCancel(req.ctx), 5*time.Second)
+		s.confirmOctoTaskIsolation(release, req.octoBinding, nil)
+		cancel()
+	}
 }
 
 func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Context) {
@@ -2428,6 +2534,24 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return
 	}
+	if req.octoBinding != nil {
+		ctx = withOctoTaskControlContext(ctx, s, req.octoBinding)
+	}
+	var team *octoTeamTurn
+	var display turnProgress
+	progressResult := ProcessingFailed
+	pendingTeamReply := false
+	defer func() {
+		if team != nil {
+			progressResult = team.finish(ctx, req.octoBinding, progressResult, pendingTeamReply)
+		}
+		display.finish(progressResult)
+		if req.octoBinding != nil {
+			finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			s.finishOctoTaskRef(finishCtx, req.octoBinding, progressResult)
+			cancel()
+		}
+	}()
 
 	// Track in-flight request so /stop can cancel it.
 	entry := &inflightEntry{cancel: req.cancel}
@@ -2435,7 +2559,10 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 		entry.sessionID = req.session.ID
 	}
 	if req.octoBinding.teamOrigin() {
-		entry.native = &nativeRun{owner: req.octoBinding.ownerDigest(), id: req.octoBinding.teamID()}
+		entry.native = &nativeRun{
+			owner: req.octoBinding.ownerDigest(), id: req.octoBinding.teamID(),
+			tenantID: req.octoBinding.tenantID, channelID: req.octoBinding.channelID,
+		}
 		if _, duplicate := s.inflight.LoadOrStore(*entry.native, entry); duplicate {
 			return
 		}
@@ -2449,6 +2576,10 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 	// Check if a pre-execution /stop was issued while this request was queued.
 	if entry.native == nil && s.checkAndClearStopMarker(ctx, req.userKey) {
 		logger.Infof(ctx, "[IM] Request cancelled by remote /stop before execution: %s", req.userKey)
+		return
+	}
+	if err := authorizeOctoTaskSideEffect(ctx); err != nil {
+		progressResult = s.octoTaskGateFailureResult(ctx, err)
 		return
 	}
 
@@ -2493,6 +2624,11 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 	ctx, _ = s.withIMSourceEvidenceProof(ctx, req)
 	defer octobusiness.ClearDeliveredTextFiles(ctx)
 	if s.handleOctoResend(ctx, req) {
+		if ctx.Err() != nil {
+			progressResult = ProcessingStopped
+		} else {
+			progressResult = ProcessingCompleted
+		}
 		return
 	}
 	if req.octoBinding != nil {
@@ -2503,6 +2639,11 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 		ctx = context.WithValue(ctx, externalSourcesKey{}, req.sources)
 	}
 	if s.handleProductRelay(ctx, req) {
+		if ctx.Err() != nil {
+			progressResult = ProcessingStopped
+		} else {
+			progressResult = ProcessingCompleted
+		}
 		return
 	}
 	if len(req.productCapabilities) > 0 {
@@ -2515,16 +2656,6 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 		ctx = context.WithValue(ctx, outputBindingKey{}, req.octoBinding)
 		ctx = context.WithValue(ctx, textOutputKey{}, &textOutputStage{})
 	}
-	var team *octoTeamTurn
-	var display turnProgress
-	progressResult := ProcessingFailed
-	pendingTeamReply := false
-	defer func() {
-		if team != nil {
-			progressResult = team.finish(ctx, req.octoBinding, progressResult, pendingTeamReply)
-		}
-		display.finish(progressResult)
-	}()
 	admit := func(files ...types.MessageAttachment) bool {
 		var admissionErr error
 		ctx, team, admissionErr = s.beginOctoTeam(ctx, req, kbIDs, files...)
@@ -2540,11 +2671,19 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 	if early && !admit() {
 		return
 	}
+	if err := authorizeOctoTaskSideEffect(ctx); err != nil {
+		progressResult = s.octoTaskGateFailureResult(ctx, err)
+		return
+	}
 	if early || singleFile {
 		display.start(&ctx, req, team)
 	}
 	if grant, ok := types.IMSandboxGrantFromContext(ctx); ok && (grant.AllowShell || grant.AllowSkills || grant.AllowProject) {
 		if sandboxTurn == nil {
+			return
+		}
+		if err := authorizeOctoTaskSideEffect(ctx); err != nil {
+			progressResult = s.octoTaskGateFailureResult(ctx, err)
 			return
 		}
 		preparer, ok := s.sessionService.(interface {
@@ -2618,6 +2757,10 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 		// sandbox cannot receive an execution grant, so keep only knowledge QA.
 		ctx = missingSandboxFallback(ctx, strings.TrimSpace(req.agent.Config.SandboxConfigID) == "")
 	}
+	if err := authorizeOctoTaskSideEffect(ctx); err != nil {
+		progressResult = s.octoTaskGateFailureResult(ctx, err)
+		return
+	}
 	ctx = s.beginIMArtifactTurn(ctx, req)
 	if hasFiles {
 		display.report("attachment")
@@ -2690,21 +2833,33 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 			// Full output still starts the platform stream so users immediately see
 			// its thinking placeholder. No intermediate reasoning/tool content is
 			// sent; the placeholder is replaced only after QA completes.
-			if err := s.handleMessageFullOutput(
+			err := s.handleMessageFullOutput(
 				ctx, req.msg, req.session, req.agent, kbIDs, attachments, imageURLs,
 				progressSender, req.adapter, req.userKey, req.tenant,
-			); err != nil {
+			)
+			if err != nil {
+				progressResult = ProcessingFailed
 				logger.Errorf(ctx, "[IM] Full-output QA failed: %v", err)
+			} else if ctx.Err() != nil {
+				progressResult = ProcessingStopped
+			} else {
+				progressResult = ProcessingCompleted
 			}
 			return
 		}
 	} else if streamer, ok := req.adapter.(StreamSender); ok && !teamReply {
 		// Stream mode sends intermediate reasoning and answer updates.
-		if err := s.handleMessageStream(
+		err := s.handleMessageStream(
 			ctx, req.msg, req.session, req.agent, kbIDs, attachments, imageURLs,
 			streamer, req.adapter, req.userKey, req.tenant,
-		); err != nil {
+		)
+		if err != nil {
+			progressResult = ProcessingFailed
 			logger.Errorf(ctx, "[IM] Stream QA failed: %v", err)
+		} else if ctx.Err() != nil {
+			progressResult = ProcessingStopped
+		} else {
+			progressResult = ProcessingCompleted
 		}
 		return
 	}
@@ -3908,7 +4063,9 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 		if req.QuotedContext != "" {
 			logger.Debugf(qaCtx, "[IM] QuotedContext set: length=%d", len(req.QuotedContext))
 		}
-		if useAgent {
+		if gateErr := authorizeOctoTaskSideEffect(qaCtx); gateErr != nil {
+			err = gateErr
+		} else if useAgent {
 			err = s.sessionService.AgentQA(qaCtx, req, eventBus)
 		} else {
 			err = s.sessionService.KnowledgeQA(qaCtx, req, eventBus)
@@ -4405,7 +4562,9 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 		if req.QuotedContext != "" {
 			logger.Debugf(ctx, "[IM] QuotedContext set: length=%d", len(req.QuotedContext))
 		}
-		if useAgent {
+		if gateErr := authorizeOctoTaskSideEffect(ctx); gateErr != nil {
+			err = gateErr
+		} else if useAgent {
 			err = s.sessionService.AgentQA(ctx, req, eventBus)
 		} else {
 			err = s.sessionService.KnowledgeQA(ctx, req, eventBus)

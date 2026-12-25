@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -98,6 +99,9 @@ func (p *PluginChatCompletionStream) OnEvent(ctx context.Context,
 	pipelineInfo(ctx, "Stream", "model_call", map[string]interface{}{
 		"chat_model": chatManage.ChatModelID,
 	})
+	if err := agenttools.CheckModelCallGuard(ctx); err != nil {
+		return ErrModelCall.WithError(err)
+	}
 	providerCtx, stopProvider := context.WithCancel(ctx)
 	responseChan, err := chatModel.ChatStream(providerCtx, chatMessages, opt)
 	if err != nil {

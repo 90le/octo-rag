@@ -3,6 +3,7 @@ package octo
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,8 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent/executionguard"
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
+	"github.com/stretchr/testify/require"
 )
 
 func TestConfirmationCardTerminalUpdateAndRetry(t *testing.T) {
@@ -73,6 +76,35 @@ func TestConfirmationCardTerminalUpdateAndRetry(t *testing.T) {
 		calls.Load() != 2 {
 		t.Fatalf("terminal card not reconciled once: state=%s calls=%d err=%v", card.State, calls.Load(), err)
 	}
+}
+
+func TestConfirmationCardTerminalEditHonorsTaskSideEffectGuard(t *testing.T) {
+	a, p, _ := confirmationFixture(t)
+	require.NoError(t, a.db.Model(&confirmationCard{}).
+		Where("channel_id = ? AND proposal_id = ?", a.channelID, p.ID).
+		Updates(map[string]any{
+			"client_msg_no": confirmationCardClientID(p.ID),
+			"updated_at":    time.Now().Add(-time.Minute),
+		}).Error)
+	require.NoError(t, a.db.Model(&octobusiness.Proposal{}).Where("id = ?", p.ID).
+		Updates(map[string]any{
+			"status": "cancelled", "updated_at": time.Now(),
+			"result": `{"action":"create_kb","name":"synthetic"}`,
+		}).Error)
+	var edits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		edits.Add(1)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer server.Close()
+	a.api.base = server.URL
+	denied := errors.New("task authority lost")
+	ctx := executionguard.WithSideEffectGuard(t.Context(), func(context.Context) error { return denied })
+	a.reconcileConfirmationCards(ctx)
+	require.Zero(t, edits.Load(), "a denied confirmation terminal card must not reach message/edit")
+	var card confirmationCard
+	require.NoError(t, a.db.Where("channel_id = ? AND proposal_id = ?", a.channelID, p.ID).First(&card).Error)
+	require.Equal(t, "sent", card.State)
 }
 
 func TestConfirmationCardTerminalRespectsExpiryAuthorizationAndHistory(t *testing.T) {

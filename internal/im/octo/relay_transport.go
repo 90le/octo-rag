@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
 	"github.com/Tencent/WeKnora/internal/logger"
 )
@@ -102,6 +103,9 @@ func (a *Adapter) relayThread(ctx context.Context, group, child, key string) (Re
 	var title string
 	if child == "" {
 		// No invitations, source message, user identity or OBO fallback.
+		if err := im.CheckPlatformWrite(ctx); err != nil {
+			return RelayThreadInfo{}, err
+		}
 		digest := sha256.Sum256([]byte(key))
 		title = fmt.Sprintf("知识转询-%x", digest[:8])
 		err = a.api.post(ctx, path, map[string]string{"name": title}, &resp)
@@ -229,6 +233,9 @@ func (a *Adapter) sendRelayQuestionFrom(ctx context.Context, group, child, botUI
 		return RelayReceipt{}, errRelayProtocol
 	}
 	if err := ctx.Err(); err != nil {
+		return RelayReceipt{}, err
+	}
+	if err := im.CheckPlatformWrite(ctx); err != nil {
 		return RelayReceipt{}, err
 	}
 	label := "@" + botUID

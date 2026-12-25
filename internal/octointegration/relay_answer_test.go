@@ -2,9 +2,11 @@ package octointegration
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/agent/executionguard"
 	"github.com/Tencent/WeKnora/internal/agent/relayplanner"
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -64,6 +66,30 @@ func TestRelayReviewRequiresAttributableEvidence(t *testing.T) {
 			require.Contains(t, answer, "暂时无法核实")
 		}
 	}
+}
+
+type countingRelayModel struct {
+	relayChatBackend
+	calls int
+}
+
+func (m *countingRelayModel) Chat(context.Context, []chat.Message, *chat.ChatOptions) (*types.ChatResponse, error) {
+	m.calls++
+	return &types.ChatResponse{Content: `{"answer":"不该调用模型","support":[{"source":1,"quote":"目录查询"}]}`}, nil
+}
+
+func TestRelayAnswerHonorsModelCallGuard(t *testing.T) {
+	denied := errors.New("task model authority lost")
+	ctx := executionguard.WithModelCallGuard(t.Context(), func(context.Context) error {
+		return denied
+	})
+	model := &countingRelayModel{}
+	answer, partial, err := SynthesizeRelayAnswer(ctx, model, "这份材料能给客户看吗？",
+		[]RelaySummarySource{{DisplayName: "资料助手", Text: "可在目录查询。"}})
+	require.ErrorIs(t, err, denied)
+	require.Empty(t, answer)
+	require.False(t, partial)
+	require.Zero(t, model.calls, "a guarded relay synthesis must not reach the model")
 }
 
 func TestRelayReviewActionDoesNotClaimReceipt(t *testing.T) {

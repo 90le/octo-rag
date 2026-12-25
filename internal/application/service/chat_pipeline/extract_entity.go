@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/config"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/models/chat"
@@ -239,6 +240,9 @@ func (e *Extractor) Extract(ctx context.Context, content string) (*types.GraphDa
 	// logger.Debugf(ctx, "chat user: %s", generator.User(ctx, content))
 
 	modelCtx := types.WithLLMCallMetadata(ctx, "entity_extraction", "")
+	if err := agenttools.CheckModelCallGuard(modelCtx); err != nil {
+		return nil, err
+	}
 	chatResponse, err := e.chat.Chat(modelCtx, generator.Render(ctx, content), e.chatOpt)
 	if err != nil {
 		logger.Errorf(ctx, "failed to chat: %v", err)

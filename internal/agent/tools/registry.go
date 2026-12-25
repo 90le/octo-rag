@@ -269,6 +269,14 @@ func (r *ToolRegistry) execute(ctx context.Context, tool types.Tool, args json.R
 			return &types.ToolResult{Success: false, Error: err.Error()}, err
 		}
 	}
+	if guard := toolExecutionGuardFromContext(ctx); guard != nil {
+		if err := guard(ctx, tool); err != nil {
+			if tool.Name() == ToolDelegateAgent || tool.Name() == ToolConsultProduct {
+				return MemberFailure("denied", "none"), nil
+			}
+			return &types.ToolResult{Success: false, Error: err.Error()}, err
+		}
+	}
 	name := tool.Name()
 	// Cast parameters to match expected schema types before execution.
 	// This handles common LLM quirks like returning "true" instead of true.

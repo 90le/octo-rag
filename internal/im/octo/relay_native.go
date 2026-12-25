@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
 )
@@ -180,6 +181,9 @@ func (n *RelayNative) ResolveRelayThread(ctx context.Context, t oi.RelayTarget, 
 		return empty, err
 	}
 	if currentID == "" {
+		if err := im.CheckPlatformWrite(ctx); err != nil {
+			return empty, oi.NewRelayNotSentCause(err)
+		}
 		id, seq, fresh, err := n.Claims.Claim(ctx, t, "thread", key, "")
 		if err != nil {
 			return empty, err
@@ -237,6 +241,9 @@ func (n *RelayNative) AskRelayProduct(ctx context.Context, t oi.RelayTarget, chi
 		return "", relayPreSendError(ctx, oi.ErrRelayDenied)
 	}
 	if err := n.verifyChild(withoutForceFresh(ctx), t, child); err != nil {
+		return "", relayPreSendError(ctx, err)
+	}
+	if err := im.CheckPlatformWrite(ctx); err != nil {
 		return "", relayPreSendError(ctx, err)
 	}
 	id, seq, fresh, err := n.Claims.Claim(ctx, t, "question", key, child)

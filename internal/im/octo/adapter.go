@@ -318,6 +318,9 @@ func (a *Adapter) SendReply(ctx context.Context, in *im.IncomingMessage, reply *
 }
 
 func (a *Adapter) sendReply(ctx context.Context, in *im.IncomingMessage, reply *im.ReplyMessage, cut int) error {
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return err
+	}
 	private := in.PrivateOriginalReply()
 	if private {
 		if reply != nil && reply.IsStreaming && !reply.IsFinal {
@@ -448,6 +451,9 @@ func (a *Adapter) sendText(ctx context.Context, in *im.IncomingMessage, text, su
 }
 
 func (a *Adapter) sendTextReceipt(ctx context.Context, in *im.IncomingMessage, text, suffix string, contacts bool) (string, error) {
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return "", err
+	}
 	kind, err := strconv.Atoi(in.Extra["octo_channel_type"])
 	if err != nil || (kind != 1 && kind != 2 && kind != 5) {
 		return "", errors.New("missing Octo reply target")
@@ -473,6 +479,9 @@ func (a *Adapter) sendTextReceipt(ctx context.Context, in *im.IncomingMessage, t
 			return "", errors.Join(im.ErrScopeDenied, withholdErr)
 		}
 		return "", im.ErrScopeDenied
+	}
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return "", err
 	}
 	// Models cannot redirect replies or inject mention-all through ReplyMessage.Extra.
 	var result struct {

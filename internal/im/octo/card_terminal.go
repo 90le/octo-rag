@@ -160,6 +160,9 @@ func (a *Adapter) finishConfirmationCard(ctx context.Context, card confirmationC
 	if err != nil {
 		return
 	}
+	if err := im.CheckPlatformWrite(callCtx); err != nil {
+		return
+	}
 	if a.api.post(callCtx, "/v1/bot/message/edit", map[string]any{
 		"message_id": card.MessageID, "channel_id": target, "channel_type": kind, "content_edit": string(payload),
 	}, nil) != nil {

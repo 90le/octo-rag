@@ -265,6 +265,10 @@ func (s *AgentCollaboration) attachChannel(
 		live = types.WithIMOriginals(live, "")
 		live = context.WithValue(live, evidenceReleaseKey{}, revision)
 	}
+	// Freeze only the opaque request-scoped authority fences into the turn's
+	// cancellation root. Worker scheduling rebuilds the remaining context, so
+	// the scheduler's own context cannot be the source of task authority.
+	live = tools.CarryExecutionGuards(live, ctx)
 	t := &channelCollaborationTurn{
 		capability: c, principal: p, language: types.LanguageFromContextOrDefault(ctx),
 		workers: workers, experts: experts, parent: b, recovered: b.Recovered, live: live, cancel: cancel, released: make(chan struct{}),

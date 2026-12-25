@@ -96,10 +96,42 @@ func (s *Service) withIMSessionTurnLock(
 // Saturation rejects new sandbox turns without queuing unrelated requests.
 const maxIMTurnOwners = 128
 
+var errIMTurnNotStarted = errors.New("im turn did not start")
+
+type imTurnQuiescenceKey struct{}
+
+// withIMTurnQuiescence reports whether the admitted turn reached a confirmed
+// quiescent state. A sandbox turn reports only after SealAndStop confirms every
+// affected container stopped; a turn without a sandbox reports lock release.
+func withIMTurnQuiescence(ctx context.Context, notify func(error)) context.Context {
+	if ctx == nil || notify == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, imTurnQuiescenceKey{}, notify)
+}
+
 // runLockedIMTurn keeps the original renewable lock callback alive throughout
 // cleanup. Only the request runs on the shared worker. The private channels
 // transfer ownership after all delivery, progress and inflight defers run.
-func (s *Service) runLockedIMTurn(ctx context.Context, session *types.Session, run func(context.Context, *context.Context)) error {
+func (s *Service) runLockedIMTurn(ctx context.Context, session *types.Session, run func(context.Context, *context.Context)) (err error) {
+	var notifyOnce sync.Once
+	notify := func(err error) {
+		notifyOnce.Do(func() {
+			if fn, _ := ctx.Value(imTurnQuiescenceKey{}).(func(error)); fn != nil {
+				fn(err)
+			}
+		})
+	}
+	launched := false
+	defer func() {
+		if r := recover(); r != nil {
+			notify(fmt.Errorf("im turn panic: %v", r))
+			panic(r)
+		}
+		if !launched {
+			notify(fmt.Errorf("%w: %v", errIMTurnNotStarted, err))
+		}
+	}()
 	if s.sandboxDrains.Add(1) > maxIMTurnOwners {
 		s.sandboxDrains.Add(-1)
 		return redislock.ErrLockBusy
@@ -108,16 +140,26 @@ func (s *Service) runLockedIMTurn(ctx context.Context, session *types.Session, r
 	drain := make(chan context.Context)
 	done := make(chan error, 1)
 	key := imTurnKey(session)
+	launched = true
 	go func() {
 		defer s.sandboxDrains.Add(-1)
+		acquired := false
 		err := s.withIMSessionTurnLock(ctx, session, func(locked context.Context) error {
+			acquired = true
 			ready <- locked
 			turn := <-drain
 			if turn == nil {
 				return nil
 			}
-			return s.waitForIMSandboxQuiescence(turn, key)
+			err := s.waitForIMSandboxQuiescence(turn, key)
+			notify(err)
+			return err
 		})
+		if acquired {
+			notify(err)
+		} else {
+			notify(fmt.Errorf("%w: %v", errIMTurnNotStarted, err))
+		}
 		if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, redislock.ErrLockBusy) {
 			logger.Warnf(ctx, "[IM] session turn lock or cleanup failed: %v", err)
 		}

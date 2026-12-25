@@ -24,6 +24,9 @@ type octoExecutionBinding struct {
 	accountID, scopeID, scopeDigest          string
 	stableIdentity, legacyScopeDigest        string
 	agentDigest                              [sha256.Size]byte
+	octoBot                                  string
+	octoLeaseOwner                           string
+	octoLeaseToken                           int64
 }
 
 // Transport callbacks may reuse their input after HandleMessage returns.
@@ -97,6 +100,7 @@ func (s *Service) bindOctoExecution(ctx context.Context, adapter Adapter, channe
 	if !ok || p != b.principal {
 		return nil
 	}
+	b.octoBot = b.octoBotID()
 	return b
 }
 

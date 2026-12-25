@@ -20,6 +20,9 @@ func authorizeIMPlatformWrite(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if err := authorizeOctoTaskSideEffect(ctx); err != nil {
+		return err
+	}
 	return authorizeIMSources(ctx)
 }
 

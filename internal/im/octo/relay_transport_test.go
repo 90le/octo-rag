@@ -12,6 +12,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
+	"github.com/Tencent/WeKnora/internal/im"
 )
 
 const (
@@ -25,6 +28,26 @@ func newRelayTransportTest(t *testing.T, h http.HandlerFunc) *Adapter {
 	s := httptest.NewServer(h)
 	t.Cleanup(s.Close)
 	return &Adapter{uid: "source_bot", api: &apiClient{base: s.URL, http: s.Client()}}
+}
+
+func TestRelayWritesRejectBlockedTaskGate(t *testing.T) {
+	var posts atomic.Int64
+	a := newRelayTransportTest(t, func(w http.ResponseWriter, _ *http.Request) {
+		posts.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	ctx := agenttools.WithSideEffectGuard(context.Background(), func(context.Context) error {
+		return im.ErrScopeDenied
+	})
+	if _, err := a.CreateRelayThread(ctx, testRelayGroup, "blocked"); !errors.Is(err, im.ErrScopeDenied) {
+		t.Fatalf("CreateRelayThread bypassed the task gate: %v", err)
+	}
+	if _, err := a.SendRelayQuestion(ctx, testRelayGroup, testRelayChild, "expert_bot", "ask"); !errors.Is(err, im.ErrScopeDenied) {
+		t.Fatalf("SendRelayQuestion bypassed the task gate: %v", err)
+	}
+	if posts.Load() != 0 {
+		t.Fatalf("blocked relay wrote %d POST requests", posts.Load())
+	}
 }
 
 func TestRelayTransportThread(t *testing.T) {
