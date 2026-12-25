@@ -20,4 +20,4 @@ description: "业问 Octo 代码审查、PR 审核与安全审计清单。在审
 5. **公开仓库 zero-leak 边界**：是否出现凭据、内网 IP、特定生产主机名/WSL 发行版/端口/服务器目录、内部测试 Bot 昵称或 `deploy/octo/compose.env`？
 6. **数据库迁移一致性**：PG 与 SQLite 是否成对递增？`expectedSQLiteMigrationVersion` 与 `docs/ops/runbook.md` 是否同步？`AUTO_MIGRATE=false` 与 `AUTO_RECOVER_DIRTY=false` 基线是否未被破坏？
 7. **Lint 与测试真实性**：Go 改动是否跑过 `golangci-lint run --new-from-merge-base=<base> ./...` 且注意了 CI `3/50` 条截断？是否有“为变绿而删测试或放宽阈值”的作弊行为？
-8. **文档、身份与四层汇报**：新增文案（`octo_brand.py`）、产品身份与 fork 守卫（`check_octo_identity.py`）、文档事实与界面名（`check_docs.py`）、`CHANGELOG.md` 是否按用户影响并入「未发布」？有无重复分类、批次标题和遗漏的升级前提？是否独立核对上游入口和实际行为，保留兼容、替代与回退证据？是否把源码检查、单测、隔离验收与真实验收分开汇报？
+8. **文档、身份与四层汇报**：新增文案（`octo_brand.py`）、产品身份与 fork 守卫（`check_octo_identity.py`）、断链/版本/密钥防泄漏与文档事实（`check_docs.py`）、`CHANGELOG.md` 是否按用户影响并入「未发布」？有无重复分类、批次标题和遗漏的升级前提？是否独立核对上游入口和实际行为，保留兼容、替代与回退证据？是否把源码检查、单测、隔离验收与真实验收分开汇报？

@@ -17,7 +17,7 @@
 
 ### 重构专项交接
 
-从 `python scripts/octo_roadmap.py status` 和 `next` 开始，用 `show T0001` 查看某一项的验收要求。检查 Git、PR 和 CI 后再恢复执行。PR 描述附任务号、验证证据、未验项和回退方式。批次交接只更新已核实的记录。提交前运行 `python scripts/octo_roadmap.py audit`，本地自检与 CI 的 Docs check 也会校验计划与账本。
+先核对[实施计划](../roadmap/octo-rag/PLAN.md)和[进度账本](../roadmap/octo-rag/progress.json)，或运行 `python3 scripts/ai_context.py --summary` 查看摘要。检查 Git、PR 和 CI 后再恢复执行。PR 描述附任务号、验证证据、未验项和回退方式。批次交接只更新已核实的记录。提交前运行 `python3 scripts/ai_verify.py`（或 `python scripts/octo.py verify`）。
 
 ### v1.4.0 冻结与证据
 
@@ -33,7 +33,7 @@
 
 - T0443 完成前固定脱敏合成样本清单，将清单原始字节的 SHA-256 小写十六进制写入 v140.sample_sha256。每个 M1～M6 记录 candidate（40 位完整候选 SHA）、sample_sha256、review（独立复审定位）和 evidence（逐项证据定位）。M5、M6 分别在 T0715、T0712 合并后对其合并提交复验，验收通过后另行更新账本。记录与当前候选不符时不得用旧验收认定新候选通过。
 - evidence 的键为本阶段 U 编号。M5、M6 各含全部十项和 sequence（连续回放），M6 另含 web 与 matrix（含 85 条逐项结论及旧三链）。定位使用无空格且唯一的归档标识加锚点，例如 `run-123#U02`。不同候选不得复用相同证据定位，同候选仅可复用同一用途的证据。复核者核实可访问、可重放、样本匹配、目标及实际结果。公开账本只存脱敏标识，不附内部链接或凭据。模拟 IM 只计 I。
-- `python scripts/octo_roadmap.py audit` 经现有 Docs check 校验编号、任务依赖、阶段顺序、样本和定位字段。v140.contracts 为 D、U、M、W、A、B、C、E、K 表格、56 项任务行（tasks）及十个有序回放步骤（sequence，先检查编号顺序并保留序号）按组规范化空白、逐行排序、以换行连接后计算的 UTF-8 SHA-256。它能提示意外删改，不能验证审批、签名、附件内容或收件事实。复审必须对比目标分支，检查规范正文、样本、摘要和检查器本身，不能凭同一 PR 提交的新摘要自动通过。
+- 样本清单与释放证据通过 `scripts/test_v140_fixtures.py` 与 `progress.json` 中的 `v140.sample_sha256`、`v140.releases` 核验，`python3 scripts/check_docs.py` 校验文档断链、版本与敏感信息。复审必须对比目标分支，检查规范正文、样本和实际结果，不能凭口头说明放行。
 - 确需变更时先列出原需求、差异、风险、迁移及旧反例并取得明确确认。保留旧记录和失败证据，由独立复审者复算摘要、审查前置和全部受影响的回放。样本切换须在同一受审修订中按新基线重验已放行阶段，不得仅替换旧证明的摘要。不得为绕开检查而改号、降低断言或删除失败样本。
 
 ### Graphify 代码导航
@@ -55,7 +55,7 @@
 | 子命令 | 用途 |
 |---|---|
 | `context --task T0001`、`impact`、`doctor` | 按任务查看规则与未验项，定位变更涉及的测试并核对本机工具。查询远端 PR 时加 `--online`，离线不得推断合并 |
-| `roadmap audit`、`verify`、`acceptance` | 分开核对账本、静态检查和隔离回放。保留原始测试证据 |
+| `verify`、`acceptance` | 分开核对静态检查和隔离回放。保留原始测试证据 |
 | `brand check`、`brand fix` | 对照 `config/octo_brand.json` 中的产品目标与兼容例外。预览后只修展示文案，检查差异并重复预览。不得覆盖旧命令、模块路径、许可证或真实第三方名称 |
 | `modes --tree HEAD` | 核对 Git 可执行位及构建资源。用 `--root` 指向完整 POSIX 解包目录检查实际权限，或 `--export` 输出新 tar，保留 Git 权限，不收录工作区未提交内容 |
 | `cleanup preview` | 只列清理候选。实际清理仍须核实提交、占用和本地资料 |
@@ -104,7 +104,7 @@ python3 scripts/octo_finish.py --branch "$branch" --expect "$head_sha" --apply
 - Git 钩子可选：`./scripts/install-git-hooks.sh`（pre-commit 对完整暂存的 Go 文件运行 `gofmt -w` 并重新暂存，对部分暂存的 Go 文件只检查暂存内容，并做空白、文案、文档和身份检查，本机装有 `golangci-lint` 时还会运行 lint；pre-push 按变动范围运行 `app`、`client/`、`cli/` 与 `frontend/` 检查）。哪些机器不该装，见 [上手指南](onboarding.md#git-钩子装不装)。
 - 产品文案沿用业问 Octo 和秒针。常规自检和 PR 均检查新增文案。核对受影响的文件和行号后，用 `python3 scripts/octo_brand.py --base origin/main --write` 自动处理新增行，再审阅差异，特别留意示例、翻译、第三方名称与旧版入口。只读全仓盘点用 `python3 scripts/octo_brand.py --all`。
 - 已安装项目钩子时，可运行 `git config --local octo.normalizeBrand true` 打开提交时自动规范化。仅重新暂存本次完整暂存的命中文件。遇到需要替换的部分暂存文件会停止，先分开处理草稿。关闭用 `git config --local --unset octo.normalizeBrand`。未安装钩子时可以手动运行 `python3 scripts/octo_brand.py --staged` 预览，加 `--write` 后应用。
-- 上游更新先固定两端提交号，按[差距复核](upstream.md#7-进度在哪里查)将引用证据和实际功能验收分开。涉及多个模块时运行 `scripts/upstream_gap.py --strict-paths --json` 检查未覆盖路径。
+- 上游更新先固定两端提交号，按[差距复核](upstream.md#7-进度在哪里查)将引用证据和实际功能验收分开，对照 `config/octo_port.json` 与 `git show` / `git diff` 核对影响路径。
 - `python3 scripts/ai_context.py --impact` 合并分析当前分支已提交、暂存、工作区和未跟踪文件。补交修复也能看到整份 PR 的验证范围。基线不可用时先更新远端引用，或通过 `--base` 指定已核实的提交。
 - 文档和身份：`python3 scripts/check_docs.py`、`python3 scripts/check_octo_identity.py`。装了 Git 钩子后，提交时会自动运行这两个检查（读取工作区）。
 
@@ -198,19 +198,14 @@ python3 scripts/check_docs.py
 
 #### 合并并行分支的日志
 
-两个分支都在「未发布」新增条目而引发 Git 冲突时，在手工编辑前运行 `python3 scripts/octo_changelog.py resolve` 预览差异。脚本读取共同基线、本分支和待合入分支的日志，按新增、改进、修复排列分类，保留各分支条目的相对顺序。并列的新条目按主题排序，完全相同的条目只保留一次。
-
-确认预览后再写入并复查。
+两个分支都在「未发布」新增条目而引发 Git 冲突时，按「新增 → 改进 → 修复」分类人工合并纯新增条目，保留各分支条目的相对顺序与主题归类，确认无重复或误删后暂存并运行文档检查：
 
 ```bash
-python3 scripts/octo_changelog.py resolve --write
 git diff --cc -- CHANGELOG.md
 python3 scripts/check_docs.py
 ```
 
-脚本只原子替换工作区的日志，核对结果后用 `git add CHANGELOG.md` 标记已解决。若要恢复 Git 最初的冲突标记，须确认没有后续手工修改、当前合并的 `AUTO_MERGE` 快照仍在，再运行 `git restore --source=AUTO_MERGE --worktree -- CHANGELOG.md`。
-
-若任一方改写、删除或调换原条目，变更版本导航、说明或历史版本，同名主题出现不同内容或归类，或日志格式不规范，脚本会停止。缺少 Git 三方索引或 `AUTO_MERGE` 快照、冲突文件已被编辑时，也会保留现场。此时逐项手工核对，再运行文档检查。
+若任一方改写、删除或调换原条目，或涉及版本导航、说明与历史版本变更，须逐项核对后再提交。
 
 ## 8. 本地环境注意事项（没有 C 编译器的 Windows 开发机）
 
@@ -222,7 +217,7 @@ python3 scripts/check_docs.py
 ## 9. 与上游的关系
 
 - 基线是上游 Tencent/WeKnora v0.8.3（2026-10-14）。此后没有再合入过上游的版本，模块路径保持 `github.com/Tencent/WeKnora` 不变。
-- 不做例行的上游全量合入，也不 `git merge upstream/main`。需要上游的某个修复或功能时，按 [从上游移植改动](upstream.md) 逐个提交移植，再按本文的流程走 PR。先用 `python3 scripts/upstream_touch.py <提交>` 看它会碰到 Octo 的哪些文件；Octo 改动过的区域见 [架构](../product/architecture.md) 的“代码分布”。
+- 不做例行的上游全量合入，也不 `git merge upstream/main`。需要上游的某个修复或功能时，按 [从上游移植改动](upstream.md) 逐个提交移植，再按本文的流程走 PR。先用 `git show --stat <提交>` 看它会碰到 Octo 的哪些文件；Octo 改动过的区域见 [架构](../product/architecture.md) 的“代码分布”。
 - 上游在 v0.8.3 之后新增的迁移，编号会和 Octo 的撞（Octo 从 PostgreSQL `000119`、SQLite `000037` 开始），移植时要重新编号。
 - 新增产品专用智能体工具时，先检查是否已有同用途的核心工具。知识范围内的单个读取工具通过 `AgentToolExtensions.knowledge` 注册，让核心完成过滤、审批和追踪。业务组单独核对每个工具的权限。投递能力取自当轮上下文。同步测试无扩展、空范围、撤权和重复注册。
 - 新增工作区 API 时，按[扩展说明](../product/architecture.md#渠道和工作区扩展)将专有路由接入 `workspaceRoutes`。同时验证扩展可独立装配、注册顺序不影响权限、缺少必需依赖会报错。职责落在现有上游接口的行为继续复用原实现。

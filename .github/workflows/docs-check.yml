@@ -2,14 +2,14 @@ name: Docs check
 
 # Runs scripts/check_docs.py: broken links, version drift, credential-like
 # strings, what the docs quote from the code (numbers, environment variable
-# names, interface labels, CI check names), and the file layout (no stray
-# notes, nothing from local-only directories). It is cheap, so it runs on
-# every PR and push to main instead of listing paths: the fact checks read
-# code files, and a path list would have to keep those in sync by hand.
+# names, migration files), and the file layout (no stray notes, nothing from
+# local-only directories). It is cheap, so it runs on every PR and push to main
+# instead of listing paths: the fact checks read code files, and a path list
+# would have to keep those in sync by hand.
 #
 # The same job runs the cheap gates that must hold wherever the docs check
-# is: `bash -n` over every tracked shell script and hook, the embedded guide index
-# and the app build recipe test.
+# is: `bash -n` over every tracked shell script and hook, the engineering/CI
+# tests, and the app build recipe test.
 on:
   pull_request:
   push:
@@ -35,11 +35,6 @@ jobs:
           persist-credentials: false
       - run: python3 scripts/test_octo_engineering.py
       - run: python3 scripts/octo.py modes --root .
-      - run: python3 scripts/test_octo_baseline.py
-      - run: python3 scripts/test_upstream_touch.py
-      - run: python3 scripts/test_upstream_gap.py
-      - run: python3 scripts/test_octo_port.py
-      - run: python3 scripts/test_octo_replay.py
       - run: python3 scripts/test_check_docs.py
       - name: Verify Git hook test coverage
         run: bash ./scripts/test-git-hooks.sh

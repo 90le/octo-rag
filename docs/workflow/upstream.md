@@ -29,30 +29,13 @@ CI 对比合并预览第一父提交。Go 和前端直接导入违反分层时�
 
 ### 迁移账本和批次
 
-统一入口为 `python scripts/octo.py upstream`，后接 `status`、`plan`、`preview`、`verify`、`report` 或 `duplicates`。例如 `python scripts/octo.py upstream preview --local origin/main --json <提交或范围>`。预演发现冲突、验证仍有未决项时均返回 1，必须读取结果核对冲突或未决原因。明确写入须使用 `plan --write`。
+`config/octo_port.json` 固定历史比较窗口与人工决策，按完整上游 SHA 去重；日常只读核对时，用 `git show`、`git diff` 与 `python scripts/octo.py product check --base origin/main --json` 对照上游改动与本仓现状，完成后运行 `python scripts/octo.py verify`。
 
-`config/octo_port.json` 固定比较窗口和人工决策，按完整上游 SHA 去重。首次获取所需 Git 对象后在仓库根目录执行。日常只读，换批次时显式传入新边界。三个命令使用相同的审计、模块归类和三方预演。默认查看账本保存的窗口，历史窗口不代表上游现况。
-
-```bash
-python scripts/octo_port.py status
-python scripts/octo_port.py plan --since <起点> --through upstream/main --local origin/main --json
-python scripts/octo_port.py report --json
-python scripts/octo_port.py duplicates frontend/src/views/knowledge/wiki/WikiBrowser.vue
-```
-
-查看 `commits` 的 `keep`、`retired`、`unknown`、`module_dependencies`、`candidate_prs` 和 `preview`。仅有退出路径可自动排除。混合提交不能整笔排除，逐项挑选共享修复并核对跨模块依赖。未知路径进入复核。只有相同提交或来源 SHA、可定位合入 PR、无审计缺口且预演文件树不变时才自动统计提交覆盖。路径候选与重复提示不授权删除，仍需对照实际调用、权限、失败恢复和兼容性。按模块及此前依赖、显式依赖和冲突安排批次。`batches` 每层可并行复核，`blocked` 需处理冲突、证据、依赖或人工取舍。范围外依赖不会被视为已完成，必要时扩大起点。
-
-人工结论用 JSON 数组，每项包含 `sha`、`status`、`reason`，其余字段参照账本示例。`depends_on` 填先决提交完整 SHA。`feature` 仅在确认同一功能后复用。先运行 `plan --decisions <文件> --json`，检查无误后同一命令追加 `--write` 原子更新。重新导入相同决策不会重复统计。修改已有记录须显式提供整条记录和 `--replace`。关闭项需要证据与复查条件，完整移植与适配还须提供目标版本已合入的 Octo PR；部分适配须填写剩余范围。缺证据的等效结论进入复核。
-
-`verify --json` 返回 0 表示窗口已闭合，1 表示仍有待决，2 表示输入或 Git 处理失败。`remaining` 统计未闭合提交，不能当作缺失功能数。功能数只含已人工归组的条目，未归组数、上游 PR 和关联 Octo PR 分开列出。工具不会自动生成补丁、创建 PR 或验证真实业务。
+仅有退出路径可自动排除。混合提交不能整笔排除，逐项挑选共享修复并核对跨模块依赖。未知路径进入复核。按模块依赖、显式依赖与冲突面安排顺序；核查实际调用、权限、失败恢复和兼容性，并在 PR 与 `config/octo_port.json` 中记录完整来源 SHA、处理结论、依据与剩余范围。
 
 ### 历史回放和双库迁移
 
-T0702 用两组互补样本。运行 `python scripts/test_octo_port.py MixedReplay` 在独立临时仓库创建四笔变更，覆盖新功能、混合修复、品牌和纯退出项。只提取保留路径，检查品牌修正、模块守卫与合入记录，重复规划应无待办。设置下述历史开关后，运行 `python scripts/test_octo_replay.py HistoricalReplay.test_mixed_product_boundary`，核对冻结的六笔上游变更。加密修复须保留共用代码并排除桌面入口，MCP 指南须规范产品名并保留协议字段。真实历史仅生成两次只读计划，冲突和部分适配保持待核，不回写现行账本。
-
-`python scripts/octo_replay.py hotspots` 对照两个已冻结批次的冲突热点，`python scripts/octo_replay.py replay` 复演增量窗口并检查重复、误跳和遗漏，`python scripts/octo_replay.py migration dacb9c2643 --local v1.0.1` 预览双库编号映射。命令输出 JSON，不直接改工作区或执行数据库操作。混合提交和缺失配对须人工拆分，禁止改写已发布迁移。
-
-历史用例需本地包含对应 Git 对象。设置 `OCTO_REPLAY_HISTORY=1` 后运行 `python scripts/test_octo_replay.py` 和 `python scripts/test_octo_replay_db.py`。后者默认用内存 SQLite，可另指定 `OCTO_REPLAY_PG_BIN` 为 PostgreSQL 工具目录来启动独立临时实例。仅验证固定哈希样本和最小租户表的升级，不替代实际数据备份和整库演练。
+历史移植账本与批次回放脚本已随 Wave 1 治理精简退役；当前按需使用 `git show`、`git diff` 对照上游提交，并在移植涉及数据库迁移时按第 4 节成对递增 PostgreSQL 与 SQLite 迁移编号、在隔离双库环境验证升级。
 
 ## 1. 拿到上游的对象
 
@@ -65,29 +48,15 @@ git fetch upstream --tags
 
 ## 2. 评估这一个提交
 
-先看源提交触及的文件。需要判断冲突时，加上 `--preview` 做只读三方预演。多个候选分别对照同一个本地提交，不会依次叠加。
+先看源提交触及的文件与改动内容，并与当前 `origin/main` 对比确认冲突面：
 
 ```bash
-python3 scripts/upstream_touch.py <提交>
-python3 scripts/upstream_touch.py --preview --local origin/main <提交1> <提交2>
-python3 scripts/upstream_touch.py --preview --json <起点>..<终点>
-git rev-list --no-merges <起点>..<终点> | python3 scripts/upstream_touch.py --stdin --preview --json
+git show --stat <提交>
+git show <提交>
+git diff --stat origin/main...<候选>
 ```
 
-- 单个提交以它的唯一父提交为三方基线。`A..B` 只预演从 A 到 B 的净变化。逐项复核长清单时，用 `--stdin` 每行读入一个提交或范围。移植了前置改动后，再对新目标重新预演。
-- `--local` 默认取 `HEAD`。`--baseline` 默认取 `v0.8.3`，只用于对照 Octo 路径变化。工具只读本地已有对象，在临时裸仓库中写入预演结果，不改工作区、暂存区、分支或原仓库对象库。
-- `--json` 保留完整的 `baseline`、`local_tip`、每项的 `sha`、`base`、路径分组 `groups` 和所选预演结果 `preview`。复查时用这些完整提交号替换分支名。文本模式用 `--quiet` 看计数和结论，用 `--all` 展开路径。
-
-| 预演状态 | 如何处理 |
-|---|---|
-| `clean` | 可直接合并，仍需核对依赖、守卫和行为测试 |
-| `unchanged` | 合并后的文件树与目标相同，结合第 6 节复核功能等效性 |
-| `conflict` | 按 `preview.conflicts` 检查实际冲突路径，结合下表处理 |
-| `unknown` | 查阅 `preview.reason`。多父提交须明确指定 `父提交..合并提交`，缺父提交或 Git 不支持显式合并基线时先补齐条件 |
-
-预演全部可合并或文件树不变时退出码为 `0`，有冲突为 `1`，存在无法判定项或输入错误为 `2`。无效引用会直接报错。预演采用 Git 内置合并行为，不运行本机自定义合并驱动。实际移植还需考虑工作区状态和项目配置。
-
-路径分类使用当前脚本配套的身份清单。即使预演没有冲突，也要保护产品身份、迁移编号和 CI 设置。
+只读核查本地已有对象，不改工作区、暂存区或分支。确认需要移植后，按第 1 节产品边界清单与下表分类逐项保护产品身份、迁移编号和 CI 设置。
 
 | 分类 | 含义 | 处理 |
 |---|---|---|
@@ -167,22 +136,19 @@ python3 scripts/check_docs.py            # 断链、版本号、文档引用的�
 
 ## 7. 进度在哪里查
 
-先同步两个远端，再固定两个提交号比较。默认不提供 `--through` 时会自动拉取上游，并用当前 `HEAD` 作为本地版本。要复现历史结果，使用两端的完整提交号替代下面的分支名。
+先同步两个远端，再固定两个提交号比较，结合 `config/octo_port.json` 中的历史结论按需复核候选提交：
 
 ```bash
 git fetch origin main
 git fetch upstream main
-python3 scripts/upstream_gap.py --through upstream/main --local origin/main --audit --list
-python3 scripts/upstream_gap.py --through upstream/main --local origin/main --strict-paths --json
+git log --oneline --no-merges <上次截止提交>..upstream/main
+git show --stat <候选提交>
 ```
 
-- 每次迁移用 `--since <上次的上游截止提交>` 缩小范围。只查看新提交不能发现旧移植中尚未接入的功能。定期对全部历史做一次复查。
-- 默认模式核对同一提交、可解析的来源提交号和两边唯一的标题。仅 PR 号相同、标题重名或缺少对应记录的提交都进入复核清单。
-- `--audit` 追加检查新增实现文件缺失、所引提交只碰到测试或没有重叠实现路径等情况。批量或跨模块移植用 `--strict-paths` 进一步检查未覆盖的现有源文件。文件移动、等效重写和保留的 Octo 实现也可能被列出。
-- `--list` 列出待复核的代码提交和本地证据。`--json` 还包含固定的起止点、空提交、文档与语言变动、涉及路径和各条复核理由。`uncovered_sources` 中的文件未被对应本地提交覆盖，且两端的最终内容或模式有差异。
-- 通过 `git show` 和 `scripts/upstream_touch.py` 检查候选，依第 6 节给出采用范围、实际入口与测试。提交号或路径重叠无法证明字段、条件分支和界面已完整接入。复核数与缺失功能数分开报告。
+- 每次核对用 `<上次截止提交>..upstream/main` 缩小范围，只关注对 Octo 有实际价值的修复或功能。
+- 通过 `git show`、`git diff` 和实际测试核实候选提交的入口、权限、边界与等效实现，依第 6 节给出采用范围、实际入口与测试。提交号或路径重叠无法证明字段、条件分支和界面已完整接入。
 
-例如，1.0.1 以 `ff44a4e2e` 为上游截止点，旧口径在 #384 时有 228 笔未匹配代码提交、#386 后有 226 笔。后续 108 个 PR 是当时的迁移记录。旧工具会把正文里顺带提及的 PR 号当作已移植，因此这些历史数字只用于定位批次。
+例如，1.0.1 以 `ff44a4e2e` 为上游截止点，旧口径在 #384 时有 228 笔未匹配代码提交、#386 后有 226 笔，后续 108 个 PR 为当时的迁移记录；历史数字只用于定位批次。
 
 ### 判断该不该跟
 
@@ -190,7 +156,7 @@ python3 scripts/upstream_gap.py --through upstream/main --local origin/main --st
 
 1. **它修的是不是我们会遇到的事。** 上游同时在修它自己新加的功能（例如只针对上游的发布或投稿流程），那类提交对没有那块功能的仓没有意义。
 2. **它要不要引一整套架构。** 一个提交如果依赖上游后来新增的子系统，就不适合单独搬；要么整块搬，要么不搬。
-3. **它碰的文件我们改过没有。** 用 `scripts/upstream_touch.py <提交>` 先看冲突面，见第 2 节。
+3. **它碰的文件我们改过没有。** 用 `git show --stat <提交>` 与 `git diff` 先看冲突面，见第 2 节。
 
 ## 身份清单在哪
 
@@ -200,8 +166,8 @@ python3 scripts/upstream_gap.py --through upstream/main --local origin/main --st
 
 复制下段，填入已在本地核对过的完整提交号。只有调查授权时止于预演。
 
-> 从 Tencent/WeKnora 向 90le/octo-rag 选择性移植。遵守 [任务边界与交接](../../AGENTS.md#任务边界与交接) 与 `octo-upstream-port`。只读执行 `python scripts/octo.py upstream plan --since <上次截止> --through <上游截止> --local <本仓主线> --json`，保留返回的 `window` 和完整来源 SHA。
+> 从 Tencent/WeKnora 向 90le/octo-rag 选择性移植。遵守 [任务边界与交接](../../AGENTS.md#任务边界与交接) 与 `octo-upstream-port`。只读执行 `git show <提交>`、`git diff origin/main...<候选>` 并对照 `config/octo_port.json` 与 `config/octo_modules.json`，保留完整来源 SHA。
 >
-> 对照产品清单和现有入口，核查业务行为、权限、依赖与恢复路径。纯退出项按清单排除，混合提交只提取共享修复，缺证据或有冲突的条目保留待核。按 `batches` 分工，各自声明写入范围；`blocked` 交主代理协调，不以标题相同或预演成功代替功能验收。
+> 对照产品清单和现有入口，核查业务行为、权限、依赖与恢复路径。纯退出项按清单排除，混合提交只提取共享修复，缺证据或有冲突的条目保留待核。并行时各自声明写入范围；冲突交主代理协调，不以标题相同或局部补丁代替功能验收。
 >
-> 获准实施后按主题开独立 PR，注明取舍、证据、剩余范围和复查条件。由独立审查者核对目标提交与测试，主代理复核后更新账本。在相同窗口用 `python scripts/octo.py upstream verify --json` 与 `python scripts/octo.py upstream report --json` 复查，窗口未保存时显式重传边界。分开报告提交、PR、功能和未验项。用户可见变化按功能合并到「未发布」，逐提交证据留在 Git、PR 与账本。任务不授予发布、部署、生产迁移或真实群外发权限。
+> 获准实施后按主题开独立 PR，注明取舍、证据、剩余范围和复查条件，并运行 `python scripts/octo.py verify`。由独立审查者核对目标提交与测试，主代理复核。分开报告提交、PR、功能和未验项。用户可见变化按功能合并到「未发布」，逐提交证据留在 Git 与 PR 中。任务不授予发布、部署、生产迁移或真实群外发权限。

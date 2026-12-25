@@ -60,7 +60,7 @@ python3 scripts/check_docs.py && python3 scripts/check_octo_identity.py
 |---|---|---|
 | 产品代码、测试、CI | 仓库 | `internal/`、`frontend/`、`.github/workflows/` |
 | 与环境无关的规则、流程、架构 | 仓库 | `AGENTS.md`、`docs/`、`.agents/skills/` |
-| 检查工具和钩子 | 仓库 | `scripts/check_docs.py`、`scripts/check_octo_identity.py`、`scripts/upstream_touch.py`、`scripts/git-hooks/` |
+| 检查工具和钩子 | 仓库 | `scripts/check_docs.py`、`scripts/check_octo_identity.py`、`scripts/octo_brand.py`、`scripts/octo_modules.py`、`scripts/git-hooks/` |
 | 变量的名字和含义 | 仓库 | `.env.example`、[上线流程](../ops/release-procedure.md)、[运维手册](../ops/runbook.md) 的私有资料对照表 |
 | 某一套环境的取值 | 本机 | 主机名、地址、访问方式、容器名、Compose 配置路径、镜像 tag |
 | 凭据 | 本机的凭据管理位置 | 密码、Token、密钥 |

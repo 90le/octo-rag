@@ -21,7 +21,7 @@
 
 ### Octo RAG 重构专项
 
-涉及专项或要求“继续重构”时，先核对[已确认目标](docs/roadmap/octo-rag/PRD.md)、[实施计划](docs/roadmap/octo-rag/PLAN.md)和[进度账本](docs/roadmap/octo-rag/progress.json)。用 `python scripts/octo_roadmap.py next` 选择可接手任务，核实 Git、PR、CI 及实际验收后再恢复。不得擅自删减已确认目标或把合并当成验收。并行时划清写入边界，由主代理统一更新账本，交接前运行 `python scripts/octo_roadmap.py audit`。计划中的外部操作仍按当次授权执行。
+涉及专项或要求“继续重构”时，先核对[已确认目标](docs/roadmap/octo-rag/PRD.md)、[实施计划](docs/roadmap/octo-rag/PLAN.md)和[进度账本](docs/roadmap/octo-rag/progress.json)，核实 Git、PR、CI 及实际验收后再恢复。不得擅自删减已确认目标或把合并当成验收。并行时划清写入边界，由主代理统一更新账本，交接前运行 `python3 scripts/ai_verify.py`。计划中的外部操作仍按当次授权执行。
 
 v1.4.0 开发前核对 [D01～D12](docs/roadmap/octo-rag/PRD.md#v140-冻结决策)、[M1～M6](docs/roadmap/octo-rag/PLAN.md#开发依赖与阶段放行) 和 [U01～U10](docs/roadmap/octo-rag/knowledge-originals.md#六业务场景与交付纪律)。按[冻结与证据规范](docs/workflow/development.md#v140-冻结与证据)登记正反例、连续回放和实际去向。涉及行为降级、验收范围、基准样本或冻结摘要的变更须先确认，不得自行更新摘要消除失败。独立复审有阻断项不得宣布完成。
 
@@ -48,14 +48,14 @@ v1.4.0 开发前核对 [D01～D12](docs/roadmap/octo-rag/PRD.md#v140-冻结决�
 | PR 审查与安全审计 | `octo-review` | [架构](docs/product/architecture.md)、[开发流程](docs/workflow/development.md) |
 | Octo IM 接入 / 插件 / 渠道技能更新 | `octo-dev` | [官方仓库与更新流程](internal/im/octo/README.md#官方仓库与更新流程)、[能力清单](internal/im/octo/CAPABILITIES.md)、[渠道规范](internal/im/octo/AGENTS.md) |
 | 产品边界 / 界面 / 渠道 / 沙箱 | `octo-dev` | [配置指南](docs/product/configuration.md)、[知识运营工作台](docs/product/knowledge-ops.md)、[数据源](docs/product/datasources.md)、[IM 沙箱](docs/product/im-sandbox.md) |
-| 上游差距复核与冲突预演（`scripts/upstream_gap.py --audit`、`scripts/upstream_touch.py --preview`） | `octo-upstream-port` | [从上游移植改动](docs/workflow/upstream.md) |
+| 上游选择性迁移与差距核对（`git show` / `git diff` 手动对照） | `octo-upstream-port` | [从上游移植改动](docs/workflow/upstream.md) |
 | 生产上线 / 回滚 | `octo-release` / `octo-rollback` | [上线流程](docs/ops/release-procedure.md)、[回滚流程](docs/ops/rollback.md)、[运维手册](docs/ops/runbook.md) |
 | 首次接手 / 换环境部署 | — | [上手指南](docs/workflow/onboarding.md)、[构建与部署](docs/ops/deploy.md) |
 
 ## 4. 子模块指导（改对应目录前必读）
 
 - [cli/AGENTS.md](cli/AGENTS.md)：`octo-rag` CLI（按需构建 `octo`、`weknora` 兼容入口，不覆盖已有命令）JSON/NDJSON 协议、exit-10 破坏性写确认门禁与 MCP 只读工具面。
-- [frontend/AGENTS.md](frontend/AGENTS.md)：Vue 3 / TDesign 路由出口约束、工作台结构、6 语言身份与界面标签字面守卫。
+- [frontend/AGENTS.md](frontend/AGENTS.md)：Vue 3 / TDesign 路由出口约束、工作台结构、6 语言键一致性（`npm run check-i18n`）与核心品牌身份守卫。
 - [docreader/AGENTS.md](docreader/AGENTS.md)：Python 3.13 / `uv` 锁定、非 root (`uid 10001`) 与 seccomp 转换隔离、压缩包限额、镜像重建与 gRPC 就绪检查。
 - [internal/im/octo/AGENTS.md](internal/im/octo/AGENTS.md)：Wukong WebSocket、收件幂等账本、7 个专用业务工具、IM 沙箱锁屏障与聚焦测试。改动 IM 技能暂存助手或调用方时，核对 Sandbox isolation 的真实容器用例。
 
@@ -94,7 +94,7 @@ v1.4.0 开发前核对 [D01～D12](docs/roadmap/octo-rag/PRD.md#v140-冻结决�
 
 ### 更新日志
 
-按[开发流程](docs/workflow/development.md#7-版本号)写「未发布」，每版依次使用新增、改进、修复，每类最多一次。同一功能合并为一条。过程、提交清单和测试细节留在 PR。仅重构或调整流程且不影响用户时，说明原因即可。运行 `python3 scripts/check_docs.py` 检查格式。并行新增条目冲突时先运行 `python3 scripts/octo_changelog.py resolve` 预览，仅在核对确属纯新增后使用 `--write`，复查再暂存。
+按[开发流程](docs/workflow/development.md#7-版本号)写「未发布」，每版依次使用新增、改进、修复，每类最多一次。同一功能合并为一条。过程、提交清单和测试细节留在 PR。仅重构或调整流程且不影响用户时，说明原因即可。运行 `python3 scripts/check_docs.py` 检查格式。并行新增条目冲突时先人工核对归类并确认纯新增条目后再暂存。
 
 ## 6. graphify（本机代码导航）
 

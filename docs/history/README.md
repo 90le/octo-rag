@@ -10,6 +10,7 @@
 |---|---|---|---|
 | [OCTO-STATUS.md](OCTO-STATUS.md) | 2026-09-15 至 2026-12-05 的逐次发布与验收记录，按日期倒序 | 2026-12-05 | 仓库根目录 |
 | [OCTO-PLAN.md](OCTO-PLAN.md) | 截至 2026-09-28 的实施计划与执行顺序 | 2026-12-05 | 仓库根目录 |
+| [roadmap-v1.x-archive.md](roadmap-v1.x-archive.md) | 从 `docs/roadmap/octo-rag/progress.json` 迁出的 198 项已完成（`completed`）历史任务记录（`T0000`–`T0710`） | 2026-12-25 | `docs/roadmap/octo-rag/progress.json` |
 | [CHANGELOG-upstream.md](CHANGELOG-upstream.md) | 上游 Tencent/WeKnora 截至 v0.8.3 的变更记录 | 2026-12-05 | 根目录 `CHANGELOG.md` |
 | [release-v0.8.3-audit.md](release-v0.8.3-audit.md) | 上游 v0.8.3 发布时的文档整理记录 | 2026-12-05 | `docs/` |
 | `prototypes/knowledge-ops-v2.html` | 知识运营工作台早期原型稿 | 2026-12-05 | `docs/prototypes/` |
