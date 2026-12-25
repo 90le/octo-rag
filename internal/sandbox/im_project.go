@@ -209,7 +209,8 @@ func imProjectRestoreDiagnostic(stderr string) string {
 		return ""
 	}
 	for i := 0; i < len(value); i++ {
-		if (value[i] < '0' || value[i] > '9') && value[i] != ':' {
+		ch := value[i]
+		if (ch < '0' || ch > '9') && (ch < 'a' || ch > 'z') && ch != ':' {
 			return ""
 		}
 	}

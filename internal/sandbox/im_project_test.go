@@ -12,6 +12,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestIMProjectRestoreDiagnosticAllowsOnlyFixedTokens(t *testing.T) {
+	require.Equal(t, "value:0:372", imProjectRestoreDiagnostic("octo-project-restore-diagnostic:value:0:372\n"))
+	require.Equal(t, "os:13:275", imProjectRestoreDiagnostic("octo-project-restore-diagnostic:os:13:275\n"))
+	require.Equal(t, "exists:0:12", imProjectRestoreDiagnostic("octo-project-restore-diagnostic:exists:0:12"))
+	for _, stderr := range []string{
+		"",
+		"value:0:372",
+		"octo-project-restore-diagnostic:/workspace/project",
+		"octo-project-restore-diagnostic:os:13:275 extra",
+	} {
+		require.Empty(t, imProjectRestoreDiagnostic(stderr), stderr)
+	}
+}
+
 func TestIMProjectRejectsWrongSandboxBinding(t *testing.T) {
 	f := newIMBindingFixture(t)
 	sid := f.key.SessionID
