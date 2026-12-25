@@ -160,7 +160,7 @@ IM 技能暂存助手与 Go 调用方共用 Sandbox isolation 检查。变更后
 
 - Dependabot 开的安全更新 PR 和普通 PR 一样处理：看清改了什么，等检查，用 merge commit 合并。安全更新按依赖清单分组，一个清单的修复合成一个 PR（见 `.github/dependabot.yml` 的 `groups`）；同一个锁文件还是有几个 PR 时一个一个合，其余的等它重新对齐主线（评论 `@dependabot rebase`）。
 - CI 不覆盖的目录（`scripts/wemm-transformers/`）里，检查通过只说明没碰坏别的东西，不说明那个目录自己还能用。合并前自己判断要不要在本机验证。
-- 修改[产品与 API 参考](../guides/README.md)时同步登记页面，运行 `python scripts/check_docs.py`、`go test ./internal/productdocs`，保留旧链接的工具读取兼容。
+- 修改[产品文档](../product/features-reference.md)（`docs/product/*.md`）时同步维护 `docs/octo_guides.go`，运行 `python scripts/check_docs.py`、`go test ./internal/productdocs`，保留旧链接的工具读取兼容。
 - `scripts/wemm-transformers/requirements.txt` 的版本与模型卡和验证过的服务环境对应。升级它要在目标环境用真实模型跑一遍 `smoke_test.py`，然后自己开 PR；它的 Dependabot PR 不要直接合。
 - 大版本升级（例如把前端的 mermaid 从 11 升到 12）不由 Dependabot 的 PR 决定：先确认它带来的行为变化有人验证（图表渲染），再合。
 - 文档解析器运行在 Python 3.13 上，基础镜像在 `docker/Dockerfile.docreader`，`docreader/pyproject.toml` 的 `requires-python` 和 `docreader/uv.lock` 与它保持一致。Pillow 这类库的修复版本只支持较新的 Python：`uv lock` 升不上去时先看这一项，而不是停在旧版本。

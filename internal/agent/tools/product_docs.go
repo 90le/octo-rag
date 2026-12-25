@@ -29,9 +29,9 @@ const (
 )
 
 const searchWeKnoraDocsDescription = "" +
-	"Search the Octo guides and upstream WeKnora reference: setup, configuration and environment " +
-	"variables, features and how they behave, API reference, clients, architecture and release notes. " +
-	"Archived upstream release notes require category 07-releases and do not describe current behavior. " +
+	"Search the Octo product documentation: getting started, configuration and environment " +
+	"variables, features and how they behave, knowledge operations, data sources, IM and sandbox, " +
+	"API reference, and clients/SDK. " +
 	"Use it for how-to and how-it-works questions about Octo itself; it does not show the state " +
 	"of this workspace (use operations for that). The documentation is written in Chinese, so search " +
 	"with Chinese terms plus any product or setting names (e.g. \"Wiki 抽取粒度\", \"MinerU\", " +
@@ -48,7 +48,7 @@ const searchWeKnoraDocsSchemaFormat = `{
     "category": {
       "type": "string",
       "enum": %s,
-      "description": "Optional category: product (Octo guides), getting started, architecture, features, API, clients, development, releases."
+      "description": "Optional category: product (Octo product guides)."
     },
     "limit": {
       "type": "integer",
@@ -73,7 +73,7 @@ const readWeKnoraDocSchema = `{
   "properties": {
     "path": {
       "type": "string",
-      "description": "Page path such as 03-features/14-wiki, or its url."
+      "description": "Page path such as product/configuration or product/features-reference, or its url."
     },
     "anchor": {
       "type": "string",

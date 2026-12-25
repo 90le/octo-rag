@@ -193,7 +193,7 @@
     "help": {
       "status": "core",
       "owner": "产品帮助",
-      "paths": ["website-docs/embed.go", "website-docs/01-getting-started/", "website-docs/02-architecture/", "website-docs/03-features/", "website-docs/04-api/", "website-docs/05-clients/", "website-docs/06-development/", "website-docs/07-releases/", "docs/guides/"],
+      "paths": ["website-docs/embed.go", "website-docs/01-getting-started/", "website-docs/02-architecture/", "website-docs/03-features/", "website-docs/04-api/", "website-docs/05-clients/", "website-docs/06-development/", "website-docs/07-releases/"],
       "depends_on": ["knowledge"],
       "alternative": "迁移有效指南后验证助手引用",
       "test": "go test ./internal/productdocs",

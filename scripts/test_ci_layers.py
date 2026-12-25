@@ -27,8 +27,7 @@ class CILayerTests(unittest.TestCase):
         self.assertIn("run: python3 scripts/test_ci_layers.py", docs)
 
     def test_runtime_assets_and_scope_checks(self):
-        guides = "website-docs" if (ROOT / "website-docs/embed.go").is_file() else "docs/guides"
-        for path in (f"{guides}/03-features/example.md", "docs/octo_guides.go", "config/config.yaml",
+        for path in ("docs/product/features-reference.md", "docs/octo_guides.go", "config/config.yaml",
                      "docs/product/im-sandbox.md", "internal/agent/tool.go", "scripts/docker-entrypoint.sh", "skills/executive-pptx/SKILL.md"):
             for event in ("pr", "main"): self.assertIn("app.yml", jobs(path, "config/octo_brand.json", event=event))
         for path in ("internal/im/service.go", "internal/agent/tools/read.go", "internal/sandbox/session.go", "internal/localsandbox/exec.go"):

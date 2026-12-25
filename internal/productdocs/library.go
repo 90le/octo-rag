@@ -16,19 +16,14 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/Tencent/WeKnora/docs/guides"
+	"github.com/Tencent/WeKnora/docs"
+	"github.com/Tencent/WeKnora/internal/brand"
 	"gopkg.in/yaml.v3"
 )
 
 // Categories lists the embedded reference sections in reading order.
 var Categories = []Category{
-	{Dir: "01-getting-started", Label: "快速开始"},
-	{Dir: "02-architecture", Label: "架构"},
-	{Dir: "03-features", Label: "功能模块"},
-	{Dir: "04-api", Label: "API 参考"},
-	{Dir: "05-clients", Label: "客户端"},
-	{Dir: "06-development", Label: "开发指南"},
-	{Dir: "07-releases", Label: "版本发布"},
+	{Dir: "product", Label: brand.ChineseName},
 }
 
 // Category is one sidebar group.
@@ -78,7 +73,7 @@ var (
 // As with Load, a non-nil library may come with an error naming the pages
 // left out.
 func Default() (*Library, error) {
-	defaultOnce.Do(func() { defaultLib, defaultErr = load(guides.Pages, AllCategories()) })
+	defaultOnce.Do(func() { defaultLib, defaultErr = load(docs.OctoGuides, AllCategories()) })
 	return defaultLib, defaultErr
 }
 
@@ -89,11 +84,10 @@ func Load(fsys fs.FS) (*Library, error) {
 	return load(fsys, Categories)
 }
 
-func load(source fs.FS, categories []Category) (*Library, error) {
+func load(fsys fs.FS, categories []Category) (*Library, error) {
 	lib := &Library{byPath: map[string]*Doc{}, df: map[string]int{}}
 	var pageErrs []error
 	for _, cat := range categories {
-		fsys := categoryPages(cat, source)
 		names, err := fs.Glob(fsys, cat.Dir+"/*.md")
 		if err != nil {
 			return nil, err
@@ -190,10 +184,6 @@ func (l *Library) Search(query, category string, limit int) []Hit {
 	n := float64(len(l.sections))
 	var hits []Hit
 	for _, s := range l.sections {
-		// Keep archived release notes available by explicit category or URL only.
-		if category == "" && inCategory(s.Doc, "07-releases") {
-			continue
-		}
 		if category != "" && !inCategory(s.Doc, category) {
 			continue
 		}
@@ -226,9 +216,10 @@ func inCategory(d *Doc, category string) bool {
 	return strings.HasPrefix(d.Path, category+"/") || d.Category == category
 }
 
-// normalizeRef accepts "03-features/14-wiki", "03-features/14-wiki.md",
-// "/docs/03-features/14-wiki" or the public URL, each with an optional
-// "#anchor" that may be percent-encoded as a browser copies it.
+// normalizeRef accepts "product/configuration", "product/configuration.md",
+// "/docs/product/configuration", legacy "guides/..." or "03-features/..." refs,
+// or the public URL, each with an optional "#anchor" that may be percent-encoded
+// as a browser copies it.
 func normalizeRef(ref string) (string, string) {
 	ref = strings.TrimSpace(ref)
 	ref, anchor, _ := strings.Cut(ref, "#")
@@ -236,7 +227,10 @@ func normalizeRef(ref string) (string, string) {
 	ref = strings.TrimPrefix(ref, legacyDocsURL)
 	ref = strings.TrimPrefix(ref, "http://"+strings.TrimPrefix(legacyDocsURL, "https://"))
 	ref = strings.TrimPrefix(ref, strings.TrimSuffix(octoDocsRoot, "docs/")+"website-docs/")
+	ref = strings.TrimPrefix(ref, octoDocsRoot+"guides/")
+	ref = strings.TrimPrefix(ref, "http://"+strings.TrimPrefix(octoDocsRoot+"guides/", "https://"))
 	ref = strings.TrimPrefix(ref, octoDocsRoot)
+	ref = strings.TrimPrefix(ref, "http://"+strings.TrimPrefix(octoDocsRoot, "https://"))
 	ref = strings.TrimPrefix(ref, PublicBaseURL)
 	ref = strings.TrimPrefix(ref, "http://"+strings.TrimPrefix(PublicBaseURL, "https://"))
 	ref = strings.TrimPrefix(ref, "/")
@@ -245,7 +239,36 @@ func normalizeRef(ref string) (string, string) {
 	ref = strings.TrimPrefix(ref, "website-docs/")
 	ref = strings.TrimSuffix(strings.TrimSuffix(ref, "/"), ".md")
 	ref = strings.TrimSuffix(ref, ".html")
-	return path.Clean(ref), UnescapeAnchor(anchor)
+	return mapLegacyRef(path.Clean(ref)), UnescapeAnchor(anchor)
+}
+
+var legacyGuideAliases = map[string]string{
+	"01-getting-started/04-configuration": "product/configuration",
+	"03-features/10-datasource":           "product/datasources",
+	"03-features/12-im-integration":       "product/im-sandbox",
+	"03-features/22-skills-sandbox":       "product/im-sandbox",
+	"03-features/24-feishu-drive":         "product/datasources",
+	"03-features/25-seafile":              "product/datasources",
+	"03-features/26-nextcloud":            "product/datasources",
+	"README":                              "product/getting-started",
+}
+
+func mapLegacyRef(cleaned string) string {
+	if target, ok := legacyGuideAliases[cleaned]; ok {
+		return target
+	}
+	switch {
+	case cleaned == "01-getting-started" || strings.HasPrefix(cleaned, "01-getting-started/"):
+		return "product/getting-started"
+	case cleaned == "03-features" || strings.HasPrefix(cleaned, "03-features/"):
+		return "product/features-reference"
+	case cleaned == "04-api" || strings.HasPrefix(cleaned, "04-api/"):
+		return "product/api-reference"
+	case cleaned == "05-clients" || strings.HasPrefix(cleaned, "05-clients/"):
+		return "product/clients-and-sdk"
+	default:
+		return cleaned
+	}
 }
 
 // UnescapeAnchor decodes a percent-encoded anchor, leaving one that is not

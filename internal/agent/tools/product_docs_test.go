@@ -17,10 +17,10 @@ func testDocsLibrary(t *testing.T) *productdocs.Library {
 	long := "# 配置详解\n\n开头。\n\n## 很长的一节\n\n" + strings.Repeat("长内容。", maxDocReadRunes) +
 		"\n\n### 子节\n\n子节内容。\n\n## 模型与推理\n\nOLLAMA_BASE_URL 指向 Ollama，例如 `http://a?x=1&y=<2>`。\n"
 	lib, err := productdocs.Load(fstest.MapFS{
-		"03-features/14-wiki.md": {Data: []byte("# Wiki 能力\n\n简介。\n\n## 开启 Wiki {#怎么开启}\n\n" +
-			"编辑知识库打开 Wiki，见[配置](../01-getting-started/04-configuration.md#模型与推理)。\n\n" +
+		"product/wiki.md": {Data: []byte("# Wiki 能力\n\n简介。\n\n## 开启 Wiki {#怎么开启}\n\n" +
+			"编辑知识库打开 Wiki，见[配置](configuration.md#模型与推理)。\n\n" +
 			"### 抽取粒度\n\n选择 focused。\n\n## 常见问题\n\n无。\n")},
-		"01-getting-started/04-configuration.md": {Data: []byte(long)},
+		"product/configuration.md": {Data: []byte(long)},
 	})
 	require.NoError(t, err)
 	return lib
@@ -58,11 +58,13 @@ func TestSearchWeKnoraDocsListsAndSearches(t *testing.T) {
 	pages := decodeDocsOutput(t, res.Output)["pages"].([]any)
 	assert.Len(t, pages, 2)
 
-	res, err = tool.Execute(ctx, json.RawMessage(`{"category":"03-features"}`))
+	res, err = tool.Execute(ctx, json.RawMessage(`{"category":"product"}`))
 	require.NoError(t, err)
+	require.True(t, res.Success)
 	pages = decodeDocsOutput(t, res.Output)["pages"].([]any)
-	require.Len(t, pages, 1)
-	assert.Equal(t, productdocs.PublicBaseURL+"03-features/14-wiki.md", pages[0].(map[string]any)["url"])
+	require.Len(t, pages, 2)
+	assert.Equal(t, productdocs.PublicBaseURL+"product/configuration.md", pages[0].(map[string]any)["url"])
+	assert.Equal(t, productdocs.PublicBaseURL+"product/wiki.md", pages[1].(map[string]any)["url"])
 
 	res, err = tool.Execute(ctx, json.RawMessage(`{"query":"Wiki 抽取粒度","limit":1}`))
 	require.NoError(t, err)
@@ -70,10 +72,10 @@ func TestSearchWeKnoraDocsListsAndSearches(t *testing.T) {
 	results := decodeDocsOutput(t, res.Output)["results"].([]any)
 	require.Len(t, results, 1)
 	hit := results[0].(map[string]any)
-	assert.Equal(t, "03-features/14-wiki", hit["path"])
+	assert.Equal(t, "product/wiki", hit["path"])
 	assert.Equal(t, "抽取粒度", hit["anchor"])
 	assert.Equal(t, "Wiki 能力 › 开启 Wiki › 抽取粒度", hit["section"])
-	assert.Equal(t, productdocs.PublicBaseURL+"03-features/14-wiki.md#抽取粒度", hit["url"])
+	assert.Equal(t, productdocs.PublicBaseURL+"product/wiki.md#抽取粒度", hit["url"])
 
 	res, err = tool.Execute(ctx, json.RawMessage(`{"query":"不存在的词汇组合"}`))
 	require.NoError(t, err)
@@ -88,7 +90,7 @@ func TestReadWeKnoraDocReturnsSectionsWithPublicLinks(t *testing.T) {
 	tool := NewReadWeKnoraDocTool(testDocsLibrary(t))
 	ctx := context.Background()
 
-	res, err := tool.Execute(ctx, json.RawMessage(`{"path":"03-features/14-wiki","anchor":"#怎么开启"}`))
+	res, err := tool.Execute(ctx, json.RawMessage(`{"path":"product/wiki","anchor":"#怎么开启"}`))
 	require.NoError(t, err)
 	require.True(t, res.Success)
 	out := decodeDocsOutput(t, res.Output)
@@ -96,17 +98,17 @@ func TestReadWeKnoraDocReturnsSectionsWithPublicLinks(t *testing.T) {
 	assert.True(t, strings.HasPrefix(content, "## 开启 Wiki"))
 	assert.Contains(t, content, "### 抽取粒度", "a section is read with its subsections")
 	assert.NotContains(t, content, "常见问题")
-	assert.Contains(t, content, "[配置]("+productdocs.PublicBaseURL+"01-getting-started/04-configuration.md#模型与推理)")
-	assert.Equal(t, productdocs.PublicBaseURL+"03-features/14-wiki.md#怎么开启", out["url"])
+	assert.Contains(t, content, "[配置]("+productdocs.PublicBaseURL+"product/configuration.md#模型与推理)")
+	assert.Equal(t, productdocs.PublicBaseURL+"product/wiki.md#怎么开启", out["url"])
 
 	// A url with a fragment selects the section, as search results give it.
 	res, err = tool.Execute(ctx,
-		json.RawMessage(`{"path":"`+productdocs.PublicBaseURL+`01-getting-started/04-configuration#模型与推理"}`))
+		json.RawMessage(`{"path":"`+productdocs.PublicBaseURL+`product/configuration#模型与推理"}`))
 	require.NoError(t, err)
 	require.True(t, res.Success)
 	assert.Contains(t, res.Output, "`http://a?x=1&y=<2>`", "Markdown is not HTML-escaped")
 
-	res, err = tool.Execute(ctx, json.RawMessage(`{"path":"03-features/14-wiki"}`))
+	res, err = tool.Execute(ctx, json.RawMessage(`{"path":"product/wiki"}`))
 	require.NoError(t, err)
 	out = decodeDocsOutput(t, res.Output)
 	assert.Contains(t, out["content"], "## 常见问题", "a short page is returned whole")
@@ -117,7 +119,7 @@ func TestReadWeKnoraDocBoundsLongPagesAndSections(t *testing.T) {
 	tool := NewReadWeKnoraDocTool(testDocsLibrary(t))
 	ctx := context.Background()
 
-	res, err := tool.Execute(ctx, json.RawMessage(`{"path":"01-getting-started/04-configuration"}`))
+	res, err := tool.Execute(ctx, json.RawMessage(`{"path":"product/configuration"}`))
 	require.NoError(t, err)
 	require.True(t, res.Success)
 	out := decodeDocsOutput(t, res.Output)
@@ -126,7 +128,7 @@ func TestReadWeKnoraDocBoundsLongPagesAndSections(t *testing.T) {
 	require.Len(t, outline, 3)
 	assert.Equal(t, "很长的一节", outline[0].(map[string]any)["anchor"])
 
-	res, err = tool.Execute(ctx, json.RawMessage(`{"path":"01-getting-started/04-configuration","anchor":"很长的一节"}`))
+	res, err = tool.Execute(ctx, json.RawMessage(`{"path":"product/configuration","anchor":"很长的一节"}`))
 	require.NoError(t, err)
 	out = decodeDocsOutput(t, res.Output)
 	assert.Equal(t, true, out["truncated"])
@@ -145,7 +147,7 @@ func TestReadWeKnoraDocPagesThroughALeafSection(t *testing.T) {
 	}
 	table := rows.String()
 	lib, err := productdocs.Load(fstest.MapFS{
-		"03-features/06-models.md": {Data: []byte("# 模型\n\n## 字段参考\n\n" + table + "\n")},
+		"product/models.md": {Data: []byte("# 模型\n\n## 字段参考\n\n" + table + "\n")},
 	})
 	require.NoError(t, err)
 	tool := NewReadWeKnoraDocTool(lib)
@@ -154,7 +156,7 @@ func TestReadWeKnoraDocPagesThroughALeafSection(t *testing.T) {
 	offset := 0
 	for reads := 0; ; reads++ {
 		require.Less(t, reads, 10)
-		args, _ := json.Marshal(map[string]any{"path": "03-features/06-models", "anchor": "字段参考", "offset": offset})
+		args, _ := json.Marshal(map[string]any{"path": "product/models", "anchor": "字段参考", "offset": offset})
 		res, err := tool.Execute(context.Background(), args)
 		require.NoError(t, err)
 		require.True(t, res.Success, res.Error)
@@ -174,7 +176,7 @@ func TestReadWeKnoraDocPagesThroughALeafSection(t *testing.T) {
 	assert.Equal(t, "## 字段参考\n\n"+table, strings.Join(got, ""))
 
 	res, err := tool.Execute(context.Background(),
-		json.RawMessage(`{"path":"03-features/06-models","anchor":"字段参考","offset":999999}`))
+		json.RawMessage(`{"path":"product/models","anchor":"字段参考","offset":999999}`))
 	require.NoError(t, err)
 	assert.False(t, res.Success)
 }
@@ -182,7 +184,7 @@ func TestReadWeKnoraDocPagesThroughALeafSection(t *testing.T) {
 func TestReadWeKnoraDocFollowsTheOutputBudget(t *testing.T) {
 	tool := NewReadWeKnoraDocTool(testDocsLibrary(t))
 	ctx := WithOutputBudget(context.Background(), 2500)
-	res, err := tool.Execute(ctx, json.RawMessage(`{"path":"01-getting-started/04-configuration","anchor":"很长的一节"}`))
+	res, err := tool.Execute(ctx, json.RawMessage(`{"path":"product/configuration","anchor":"很长的一节"}`))
 	require.NoError(t, err)
 	out := decodeDocsOutput(t, res.Output)
 	assert.Len(t, []rune(out["content"].(string)), 2000)
@@ -192,8 +194,8 @@ func TestReadWeKnoraDocFollowsTheOutputBudget(t *testing.T) {
 func TestReadWeKnoraDocAcceptsPercentEncodedAnchors(t *testing.T) {
 	tool := NewReadWeKnoraDocTool(testDocsLibrary(t))
 	for _, args := range []string{
-		`{"path":"03-features/14-wiki","anchor":"%E6%80%8E%E4%B9%88%E5%BC%80%E5%90%AF"}`,
-		`{"path":"` + productdocs.PublicBaseURL + `03-features/14-wiki#%E6%80%8E%E4%B9%88%E5%BC%80%E5%90%AF"}`,
+		`{"path":"product/wiki","anchor":"%E6%80%8E%E4%B9%88%E5%BC%80%E5%90%AF"}`,
+		`{"path":"` + productdocs.PublicBaseURL + `product/wiki#%E6%80%8E%E4%B9%88%E5%BC%80%E5%90%AF"}`,
 	} {
 		res, err := tool.Execute(context.Background(), json.RawMessage(args))
 		require.NoError(t, err)
@@ -206,13 +208,13 @@ func TestReadWeKnoraDocRejectsUnknownTargets(t *testing.T) {
 	tool := NewReadWeKnoraDocTool(testDocsLibrary(t))
 	ctx := context.Background()
 
-	for _, path := range []string{"03-features/missing", "../../etc/passwd", ""} {
+	for _, path := range []string{"product/missing", "../../etc/passwd", ""} {
 		res, err := tool.Execute(ctx, json.RawMessage(`{"path":"`+path+`"}`))
 		require.NoError(t, err)
 		assert.False(t, res.Success, path)
 	}
 
-	res, err := tool.Execute(ctx, json.RawMessage(`{"path":"03-features/14-wiki","anchor":"nope"}`))
+	res, err := tool.Execute(ctx, json.RawMessage(`{"path":"product/wiki","anchor":"nope"}`))
 	require.NoError(t, err)
 	assert.False(t, res.Success)
 	assert.Contains(t, res.Output, "怎么开启", "an unknown anchor returns the outline to pick from")

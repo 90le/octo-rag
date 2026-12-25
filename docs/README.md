@@ -1,6 +1,6 @@
 # 文档索引
 
-这里汇总业问 · Octo RAG 的产品、开发和运维文档。使用指南和 API 示例见[产品与 API 参考](guides/README.md)。新增或移动文档时更新本页。
+这里汇总业问 · Octo RAG 的产品、开发和运维文档。使用指南和 API 说明见[快速开始](product/getting-started.md)与[HTTP API 参考](product/api-reference.md)。新增或移动文档时更新本页。
 
 ## 每类信息只有一个去处
 
@@ -36,6 +36,10 @@ v1.4.0 规划包括[企业知识库原件与十个业务场景](roadmap/octo-rag
 | 文档 | 内容 |
 |---|---|
 | [架构](product/architecture.md) | 核心产品与安全不变量、业务链路、代码分布、改动导航与演进边界 |
+| [快速开始与部署](product/getting-started.md) | 本地运行、首次配置、环境变量、ParadeDB 升级与常见排障 |
+| [产品能力与功能参考](product/features-reference.md) | 租户与权限、解析与检索、模型、Agent/MCP、Wiki、嵌入与沙箱概览 |
+| [HTTP API 参考](product/api-reference.md) | 认证与 RBAC、响应与错误码、SSE 流、检索接口对比与端点分组 |
+| [客户端、CLI 与 SDK](product/clients-and-sdk.md) | Web 前端、`octo-rag` CLI、Go SDK、独立 MCP Server 与本机浏览器 |
 | [配置指南](product/configuration.md) | 管理员在页面上配置知识助理、群与子区、权限和日常操作 |
 | [数据源与来源读取](product/datasources.md) | GitHub 与服务器文件夹来源、同步语义、限额、只读接口 |
 | [知识运营工作台](product/knowledge-ops.md) | 问题处理、质量分析、运营报告的设计与界面入口 |
@@ -68,11 +72,11 @@ v1.4.0 规划包括[企业知识库原件与十个业务场景](roadmap/octo-rag
 
 ## 业问产品与 API 文档
 
-[产品与 API 参考](guides/README.md)与内置助手共用编号章节。已有工作区的成员可从[快速上手](guides/01-getting-started/03-quickstart.md)开始。升级和部署请以[构建与部署](ops/deploy.md)及[上线流程](ops/release-procedure.md)为准。
+产品指南通过 `docs/octo_guides.go` 随应用编译并供内置助手检索。已有工作区的成员可从[快速开始](product/getting-started.md)开始。升级和部署请以[构建与部署](ops/deploy.md)及[上线流程](ops/release-procedure.md)为准。
 
-- [常见问题与升级排障](guides/01-getting-started/05-troubleshooting.md)
-- [API 参考](guides/04-api/01-api-overview.md)
-- [开发环境](guides/06-development/01-dev-guide.md)与[仓库开发流程](workflow/development.md)
+- [产品能力与功能参考](product/features-reference.md)
+- [HTTP API 参考](product/api-reference.md)
+- [客户端、CLI 与 SDK](product/clients-and-sdk.md)与[仓库开发流程](workflow/development.md)
 
 ## 本目录里的工程资源
 

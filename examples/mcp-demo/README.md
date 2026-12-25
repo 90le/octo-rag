@@ -1,6 +1,6 @@
 # 业问 Octo 本地 MCP 演示
 
-本例运行一个独立的工具服务，供业问 Octo **作为 MCP 客户端**接入。要让外部客户端调用 Octo 知识库，请参阅[内置 MCP Server 与外部工具的区别](../../docs/guides/03-features/08-mcp.md)。
+本例运行一个独立的工具服务，供业问 Octo **作为 MCP 客户端**接入。要让外部客户端调用 Octo 知识库，请参阅[内置 MCP Server 与外部工具的区别](../../docs/product/features-reference.md#agent-and-mcp)。
 
 提供 6 个演示工具：
 
