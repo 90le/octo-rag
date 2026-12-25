@@ -32,26 +32,43 @@ func (t *octoTeamTurn) revise(ctx context.Context, c octoTeamCommand, b *octoExe
 	if !c.valid() || b.msg.MessageID == "" || b.msg.FileKey != "" || strings.HasSuffix(b.msg.UserID, "_bot") {
 		return stale
 	}
+	if c.revision != nil {
+		if !t.applyRevisionCommand(ctx, *c.revision, b) {
+			return stale
+		}
+		if c.revisionReply != "" {
+			return c.revisionReply
+		}
+		return "已更新目标，其他部分保持不变。"
+	}
 	t.mu.Lock()
-	state, update := t.status, t.control.Revise
-	if t.revising || t.sending || t.stopping || !t.guarded || update == nil || state.GroupID == "" || state.GroupID != t.assistantID {
-		t.mu.Unlock()
+	state := t.status
+	requestID := b.msg.MessageID
+	if c.controlRequestID != "" {
+		requestID = c.controlRequestID
+	}
+	t.mu.Unlock()
+	cmd, reply, ok := prepareRevisionCommand(c, t.id, state, requestID)
+	if !ok {
 		return stale
 	}
-	t.revising = true
-	t.mu.Unlock()
-	defer func() {
-		t.mu.Lock()
-		t.revising = false
-		t.mu.Unlock()
-	}()
-	cmd := types.ChannelGoalRevision{RequestID: b.msg.MessageID, Expected: state.PlanRevision}
-	goal, keep, redo, ok := revisionSelection(c, t.id, state)
-	if !ok {
-		return "尚未修改。请引用原题或进度卡，明确保留、去掉或重做的序号。例如「只要第一项，不发附件」「去掉第2项」「重做第2项」。分工见 /status " + t.id
+	if !t.applyRevisionCommand(ctx, cmd, b) {
+		return stale
 	}
-	cmd.Goal = goal
-	cmd.NoFiles = noRevisionFiles(goal)
+	return reply
+}
+
+func prepareRevisionCommand(
+	c octoTeamCommand,
+	id string,
+	state types.ChannelCollaborationStatus,
+	requestID string,
+) (types.ChannelGoalRevision, string, bool) {
+	goal, keep, redo, ok := revisionSelection(c, id, state)
+	if !ok {
+		return types.ChannelGoalRevision{}, "", false
+	}
+	cmd := types.ChannelGoalRevision{RequestID: requestID, Expected: state.PlanRevision, Goal: goal, NoFiles: noRevisionFiles(goal)}
 	var kept, removed, redone []string
 	for i, task := range state.Tasks {
 		if len(redo) > 0 {
@@ -59,7 +76,7 @@ func (t *octoTeamTurn) revise(ctx context.Context, c octoTeamCommand, b *octoExe
 				continue
 			}
 			if task.ID == "" || task.RunID == "" {
-				return stale
+				return types.ChannelGoalRevision{}, "", false
 			}
 			cmd.Affected = append(cmd.Affected, types.ChannelRunRef{TaskID: task.ID, RunID: task.RunID})
 			redone = append(redone, strconv.Itoa(i+1))
@@ -67,7 +84,7 @@ func (t *octoTeamTurn) revise(ctx context.Context, c octoTeamCommand, b *octoExe
 		}
 		if task.ID == "" || task.RunID == "" || task.Status == "cancelled" || task.Status == "cancelling" || task.Status == "interrupted" {
 			if keep[i+1] {
-				return stale
+				return types.ChannelGoalRevision{}, "", false
 			}
 			continue
 		}
@@ -79,27 +96,59 @@ func (t *octoTeamTurn) revise(ctx context.Context, c octoTeamCommand, b *octoExe
 		}
 	}
 	if len(redo) > 0 && len(cmd.Affected) == 0 || len(redo) == 0 && len(kept) == 0 {
-		return stale
+		return types.ChannelGoalRevision{}, "", false
 	}
-	if cmd.Goal == "" || utf8.RuneCountInString(cmd.Goal) > 2000 || t.authorize(ctx) != nil || update(ctx, cmd) != nil {
-		return stale
+	if cmd.Goal == "" || utf8.RuneCountInString(cmd.Goal) > 2000 {
+		return types.ChannelGoalRevision{}, "", false
+	}
+	notice := "附件沿用原有授权和限制。"
+	if cmd.NoFiles {
+		notice = "不再发送附件。"
+	}
+	if len(redone) > 0 {
+		return cmd, "已更新目标，重做第 " + strings.Join(redone, "、") + " 项，其他部分保留。" + notice + "已发出的请求或附件无法撤回。", true
+	}
+	if len(removed) > 0 {
+		notice = "第 " + strings.Join(removed, "、") + " 项已请求停止，不再采用其结果。" + notice
+	}
+	return cmd, "已更新目标，保留第 " + strings.Join(kept, "、") + " 项。" + notice + "已发出的请求或附件无法撤回。", true
+}
+
+func (t *octoTeamTurn) applyRevisionCommand(
+	ctx context.Context,
+	cmd types.ChannelGoalRevision,
+	b *octoExecutionBinding,
+) bool {
+	if t == nil || b == nil || cmd.RequestID == "" || cmd.Goal == "" || utf8.RuneCountInString(cmd.Goal) > 2000 {
+		return false
+	}
+	t.mu.Lock()
+	state, update := t.status, t.control.Revise
+	expected := cmd.Expected
+	if t.revising || t.sending || t.stopping || !t.guarded || update == nil || state.GroupID == "" ||
+		state.GroupID != t.assistantID || (expected > 0 && state.PlanRevision != expected) {
+		t.mu.Unlock()
+		return false
+	}
+	t.revising = true
+	t.mu.Unlock()
+	defer func() {
+		t.mu.Lock()
+		t.revising = false
+		t.mu.Unlock()
+	}()
+	if t.authorize(ctx) != nil || update(ctx, cmd) != nil {
+		return false
 	}
 	t.mu.Lock()
 	// Freeze any late progress from the old plan even when the runtime
 	// notification is delayed. No old revision may pass the delivery CAS.
 	t.status.PlanRevision = max(t.status.PlanRevision, cmd.Expected+1)
 	t.mu.Unlock()
-	notice := "附件沿用原有授权和限制。"
-	if cmd.NoFiles {
-		notice = "不再发送附件。"
+	if b.service != nil {
+		_ = b.service.updateOctoTaskGroup(ctx, b, t.id, "", cmd.Expected+1)
 	}
-	if len(redone) > 0 {
-		return "已更新目标，重做第 " + strings.Join(redone, "、") + " 项，其他部分保留。" + notice + "已发出的请求或附件无法撤回。"
-	}
-	if len(removed) > 0 {
-		notice = "第 " + strings.Join(removed, "、") + " 项已请求停止，不再采用其结果。" + notice
-	}
-	return "已更新目标，保留第 " + strings.Join(kept, "、") + " 项。" + notice + "已发出的请求或附件无法撤回。"
+	return true
 }
 
 // Only an explicit instruction in the current native text can revise a

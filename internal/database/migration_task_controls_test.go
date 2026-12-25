@@ -2,11 +2,16 @@ package database
 
 import (
 	"database/sql"
+	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/Tencent/WeKnora/migrations"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
@@ -38,8 +43,9 @@ func TestSQLiteTaskControlMigrationIsAdditiveAndIdempotent(t *testing.T) {
 	for _, index := range []string{
 		"octo_task_refs_source_unique", "octo_task_refs_owner_candidates",
 		"octo_task_refs_room_candidates", "octo_task_refs_source_lookup",
-		"octo_task_refs_progress_lookup", "octo_task_controls_task",
-		"octo_task_controls_actor", "octo_task_controls_pending",
+		"octo_task_refs_progress_lookup", "octo_task_refs_recovery",
+		"octo_task_controls_task", "octo_task_controls_actor",
+		"octo_task_controls_pending", "octo_task_controls_pending_apply",
 	} {
 		require.True(t, sqliteIndexExists(t, db, index), index)
 	}
@@ -56,6 +62,9 @@ func TestSQLiteTaskControlMigrationIsAdditiveAndIdempotent(t *testing.T) {
 	_, err = db.Exec(`INSERT INTO octo_task_refs(tenant_id,channel_id,bot_id,task_id,source_message_id)
 		VALUES(7,'channel','bot-b','task-b','message-a')`)
 	require.NoError(t, err, "the same source message is isolated per Bot identity")
+	_, err = db.Exec(`INSERT INTO octo_task_refs(tenant_id,channel_id,bot_id,task_id,source_message_id)
+		VALUES(7,'channel','bot-b','task-a','message-b')`)
+	require.NoError(t, err, "task reference primary key is isolated per Bot identity")
 	_, err = db.Exec(`INSERT INTO octo_task_refs(tenant_id,channel_id,bot_id,task_id,source_message_id)
 		VALUES(7,'channel','bot-b','task-c','message-a')`)
 	require.Error(t, err, "source message uniqueness must not depend on task_id")
@@ -125,9 +134,10 @@ func TestPostgresTaskControlMigrationIsAdditiveAndIdempotent(t *testing.T) {
 	var indexes int
 	require.NoError(t, tx.QueryRow(`SELECT COUNT(*) FROM pg_indexes WHERE schemaname = $1 AND indexname IN
 		('octo_task_refs_source_unique','octo_task_refs_owner_candidates','octo_task_refs_room_candidates',
-		 'octo_task_refs_source_lookup','octo_task_refs_progress_lookup','octo_task_controls_task',
-		 'octo_task_controls_actor','octo_task_controls_pending')`, schema).Scan(&indexes))
-	require.Equal(t, 8, indexes)
+		 'octo_task_refs_source_lookup','octo_task_refs_progress_lookup','octo_task_refs_recovery',
+		 'octo_task_controls_task','octo_task_controls_actor','octo_task_controls_pending',
+		 'octo_task_controls_pending_apply')`, schema).Scan(&indexes))
+	require.Equal(t, 10, indexes)
 
 	exec(`INSERT INTO octo_task_refs(tenant_id,channel_id,task_id,source_message_id)
 		VALUES(7,'channel','task-a','message-a')`)
@@ -139,6 +149,8 @@ func TestPostgresTaskControlMigrationIsAdditiveAndIdempotent(t *testing.T) {
 	exec(`RELEASE SAVEPOINT duplicate_task`)
 	exec(`INSERT INTO octo_task_refs(tenant_id,channel_id,bot_id,task_id,source_message_id)
 		VALUES(7,'channel','bot-b','task-b','message-a')`)
+	exec(`INSERT INTO octo_task_refs(tenant_id,channel_id,bot_id,task_id,source_message_id)
+		VALUES(7,'channel','bot-b','task-a','message-b')`)
 	exec(`SAVEPOINT duplicate_source`)
 	_, err = tx.Exec(`INSERT INTO octo_task_refs(tenant_id,channel_id,bot_id,task_id,source_message_id)
 		VALUES(7,'channel','bot-b','task-c','message-a')`)
@@ -162,4 +174,86 @@ func TestPostgresTaskControlMigrationIsAdditiveAndIdempotent(t *testing.T) {
 	require.Zero(t, count)
 	exec(up)
 	require.NoError(t, tx.Rollback())
+}
+
+func stagePostgresMigrationsUpTo(t *testing.T, maxVersion int) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "versioned_staged")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	entries, err := migrations.VersionedFS.ReadDir("versioned")
+	require.NoError(t, err)
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		prefix, _, ok := strings.Cut(entry.Name(), "_")
+		if !ok {
+			continue
+		}
+		version, err := strconv.Atoi(prefix)
+		if err != nil || version > maxVersion {
+			continue
+		}
+		data, err := migrations.VersionedFS.ReadFile("versioned/" + entry.Name())
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, entry.Name()), data, 0o600))
+	}
+	return dir
+}
+
+func TestPostgresTaskControlUpgradeFrom189PreservesLegacyData(t *testing.T) {
+	dsn := os.Getenv("WEKNORA_MIGRATION_TEST_POSTGRES_DSN")
+	if dsn == "" {
+		if os.Getenv("WEKNORA_REQUIRE_INTEGRATION") == "1" {
+			t.Fatal("missing isolated PostgreSQL migration DSN")
+		}
+		t.Skip("disposable PostgreSQL DSN not configured")
+	}
+	u, err := url.Parse(dsn)
+	require.NoError(t, err)
+	admin, err := sql.Open("postgres", dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, admin.Close()) })
+	name := fmt.Sprintf("weknora_task_control_upgrade_%d", time.Now().UnixNano())
+	_, err = admin.Exec("CREATE DATABASE " + name + " TEMPLATE template1")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, dropErr := admin.Exec("DROP DATABASE IF EXISTS " + name)
+		require.NoError(t, dropErr)
+	})
+	copyURL := *u
+	copyURL.Path = "/" + name
+	copyURL.RawPath = ""
+	target := copyURL.String()
+
+	opts := MigrationOptions{MigrationsDir: stagePostgresMigrationsUpTo(t, 189), StopOnMigrationError: true}
+	require.NoError(t, RunMigrationsWithOptions(target, opts))
+	db, err := sql.Open("postgres", target)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, db.Close()) }()
+	_, err = db.Exec(`INSERT INTO octo_message_inbox(channel_id,message_id,tenant_id,input,state)
+		VALUES ('channel','legacy-message',7,'{}','delivered')`)
+	require.NoError(t, err)
+	var exists bool
+	require.NoError(t, db.QueryRow(`SELECT to_regclass('octo_task_refs') IS NOT NULL OR to_regclass('octo_task_controls') IS NOT NULL`).Scan(&exists))
+	require.False(t, exists)
+
+	opts.MigrationsDir = stagePostgresMigrationsUpTo(t, 190)
+	require.NoError(t, RunMigrationsWithOptions(target, opts))
+	require.NoError(t, RunMigrationsWithOptions(target, opts))
+	var version int
+	var dirty bool
+	require.NoError(t, db.QueryRow(`SELECT version, dirty FROM schema_migrations`).Scan(&version, &dirty))
+	require.Equal(t, 190, version)
+	require.False(t, dirty)
+	var inboxCount int
+	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM octo_message_inbox WHERE channel_id='channel' AND message_id='legacy-message'`).Scan(&inboxCount))
+	require.Equal(t, 1, inboxCount)
+	_, err = db.Exec(`INSERT INTO octo_task_refs(tenant_id,channel_id,bot_id,task_id,source_message_id)
+		VALUES(7,'channel','bot-a','task-a','message-a'),
+		      (7,'channel','bot-b','task-a','message-a')`)
+	require.NoError(t, err, "the task reference key must isolate Bot identity")
+	_, err = db.Exec(`INSERT INTO octo_task_refs(tenant_id,channel_id,bot_id,task_id,source_message_id)
+		VALUES(7,'channel','bot-a','task-a','message-b')`)
+	require.Error(t, err)
 }

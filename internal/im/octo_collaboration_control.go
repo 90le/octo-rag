@@ -33,6 +33,10 @@ type octoTeamCommand struct {
 	nativeSlash         bool
 	nativeRevision      bool
 	natural             bool
+	structured          bool
+	controlRequestID    string
+	revision            *types.ChannelGoalRevision
+	revisionReply       string
 }
 
 func cutTeamField(s string) (string, string) {
@@ -83,6 +87,8 @@ func (c octoTeamCommand) valid() bool {
 		return c.nativeSlash && c.id != "" && c.content != ""
 	case teamAdd, teamAsk:
 		return c.id != "" && c.content != ""
+	case octoActionClarifyStop:
+		return c.content == ""
 	}
 	return false
 }
@@ -191,7 +197,8 @@ func (s *Service) handleOctoTeamCommand(ctx context.Context, c octoTeamCommand, 
 	liveTeam := s.activeOctoTeam(c.id, b)
 	needsLiveTeam := c.action == "pause" || c.action == "resume" || c.action == "retry" ||
 		c.action == teamRevise || c.action == teamAdd
-	canAcceptLive := !needsLiveTeam || (liveTeam != nil && policy.Mode != types.CollaborationModeOff)
+	runtimeTarget := s.octoCommandRuntimeFor(liveTeam, c, b)
+	canAcceptLive := !needsLiveTeam || (liveTeam != nil && policy.Mode != types.CollaborationModeOff && runtimeTarget.Ready)
 	decision := octoTaskControlDecision{}
 	enforced := false
 	if c.action != teamAsk && target.Ref != nil && !target.StorageUnavailable && canAcceptLive {
@@ -200,8 +207,11 @@ func (s *Service) handleOctoTeamCommand(ctx context.Context, c octoTeamCommand, 
 			decision, aerr = s.acceptOctoTaskControl(ctx, b, scope, policy, octoTaskControlInput{
 				RequestMessageID: b.msg.MessageID, TaskID: c.id,
 				SourceKind: target.SourceKind, Action: action, Content: c.content,
-				ExpectedVersion: octoCommandTargetVersion(target.Ref, liveTeam, c),
-				ReceivedAt:      s.octoControlReceivedAt(ctx, b, b.msg.MessageID),
+				ExpectedVersion: octoCommandExpectedVersion(target.Ref),
+				RuntimeVersion:  runtimeTarget.Version, RuntimePayload: runtimeTarget.Payload,
+				MemberTaskID: runtimeTarget.MemberTaskID, MemberRunID: runtimeTarget.MemberRunID,
+				NativeRevision: c.nativeRevision,
+				ReceivedAt:     s.octoControlReceivedAt(ctx, b, b.msg.MessageID),
 			})
 			if aerr != nil {
 				logger.Warnf(ctx, "[IM] Octo task control admission failed")
@@ -220,11 +230,23 @@ func (s *Service) handleOctoTeamCommand(ctx context.Context, c octoTeamCommand, 
 		if decision.Replayed && !readOnly {
 			return nil, true, send(octoControlReplyForDecision(c, decision))
 		}
+		if decision.Accepted {
+			c.controlRequestID = b.msg.MessageID
+			if c.action == teamRevise && runtimeTarget.Payload != "" {
+				var revision types.ChannelGoalRevision
+				if json.Unmarshal([]byte(runtimeTarget.Payload), &revision) == nil {
+					c.revision = &revision
+					c.revisionReply = runtimeTarget.Reply
+				}
+			}
+		}
 	}
 
 	var reply string
 	var followup *octoTeamFollowup
 	switch {
+	case c.action == octoActionClarifyStop:
+		reply = "这次停止表达不够明确。已冻结新增操作和外发，请明确回复「暂停」还是「停止」。"
 	case c.nativeSlash && (c.action == teamDetails || c.action == teamStop):
 		reply = s.nativeRunCommand(ctx, c, b, scope, policy, mapping)
 	case c.action == teamStop || c.action == teamDetails || policy.Mode != types.CollaborationModeOff:
@@ -257,7 +279,7 @@ func (s *Service) handleOctoTeamCommand(ctx context.Context, c octoTeamCommand, 
 		case action == octoActionStop:
 			s.completeOctoTaskControl(ctx, b, b.msg.MessageID, action,
 				octoControlAccepted, octoOutcomeAccepted, decision.ResultVersion, "")
-		case action == octoActionList || action == octoActionStatus:
+		case action == octoActionList || action == octoActionStatus || action == octoActionClarifyStop:
 			s.completeOctoTaskControl(ctx, b, b.msg.MessageID, action,
 				octoControlApplied, octoOutcomeApplied, decision.ResultVersion, "")
 		case octoCommandReplyRejected(reply):
@@ -350,12 +372,16 @@ func (t *octoTeamTurn) controlTurn(ctx context.Context, c octoTeamCommand, b *oc
 		if closing || control.Control == nil {
 			return teamUnavailable
 		}
-		return controlMember(ctx, t.id, c, status, control)
+		return controlMember(ctx, t.id, c, b.msg.MessageID, status, control)
 	case teamAdd:
 		if closing || control.Supplement == nil {
 			return "任务暂时无法接收补充，请查看详情或在完成后继续追问。"
 		}
-		if err := control.Supplement(ctx, b.msg.MessageID, c.content); err != nil {
+		requestID := c.controlRequestID
+		if requestID == "" {
+			requestID = b.msg.MessageID
+		}
+		if err := control.Supplement(ctx, requestID, c.content); err != nil {
 			return "未能确认补充指令已接收，请查看详情。"
 		}
 		return "已将补充指令交给主智能体。"

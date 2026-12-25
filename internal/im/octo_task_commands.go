@@ -112,7 +112,14 @@ func teamControlHints(id string, status types.ChannelCollaborationStatus) string
 	return out.String()
 }
 
-func controlMember(ctx context.Context, id string, c octoTeamCommand, status types.ChannelCollaborationStatus, control types.ChannelCollaborationControl) string {
+func controlMember(
+	ctx context.Context,
+	id string,
+	c octoTeamCommand,
+	requestID string,
+	status types.ChannelCollaborationStatus,
+	control types.ChannelCollaborationControl,
+) string {
 	const stale = "指令已失效或当前不可操作，请重新查看任务详情。"
 	var match *types.ChannelCollaborationTask
 	for i, t := range status.Tasks {
@@ -123,7 +130,18 @@ func controlMember(ctx context.Context, id string, c octoTeamCommand, status typ
 			match = &status.Tasks[i]
 		}
 	}
-	if match == nil || control.Control(ctx, match.ID, match.RunID, c.action, match.ControlVersion) != nil {
+	if match == nil {
+		return stale
+	}
+	var err error
+	if control.ControlWithRequestID != nil && requestID != "" {
+		err = control.ControlWithRequestID(ctx, requestID, match.ID, match.RunID, c.action, match.ControlVersion)
+	} else if control.Control != nil {
+		err = control.Control(ctx, match.ID, match.RunID, c.action, match.ControlVersion)
+	} else {
+		return stale
+	}
+	if err != nil {
 		return stale
 	}
 	switch c.action {

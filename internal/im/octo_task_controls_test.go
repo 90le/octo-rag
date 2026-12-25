@@ -169,6 +169,12 @@ func TestOctoTaskCandidatesFilterAuthorizationBeforeBoundedQuery(t *testing.T) {
 
 func TestOctoTaskQueryAndStopAreDurableDuringLongTool(t *testing.T) {
 	f := newBridgeFixture(t)
+	f.service.SetOctoTaskIntentResolver(func(_ context.Context, msg *IncomingMessage) (OctoTaskIntent, bool, error) {
+		if strings.TrimSpace(imQuestionText(msg)) == "做到哪了" {
+			return OctoTaskIntent{Action: OctoTaskIntentStatus}, true, nil
+		}
+		return OctoTaskIntent{}, false, nil
+	})
 	taskMsg := f.input(t, "owner", "group", "执行一个长工具")
 	f.send(t, taskMsg)
 	req := dequeueBridgeRequest(t, f)
@@ -279,6 +285,21 @@ func TestOctoTaskQueryAndStopAreDurableDuringLongTool(t *testing.T) {
 
 func TestOctoNaturalLanguageAndTrustedReferenceResolution(t *testing.T) {
 	f := newBridgeFixture(t)
+	f.service.SetOctoTaskIntentResolver(func(_ context.Context, msg *IncomingMessage) (OctoTaskIntent, bool, error) {
+		text := strings.TrimSpace(imQuestionText(msg))
+		switch {
+		case text == "做到哪了":
+			return OctoTaskIntent{Action: OctoTaskIntentStatus}, true, nil
+		case text == "停止":
+			return OctoTaskIntent{Action: OctoTaskIntentStop}, true, nil
+		case strings.HasPrefix(text, "任务 "):
+			fields := strings.Fields(text)
+			if len(fields) == 3 && fields[2] == "进度" {
+				return OctoTaskIntent{Action: OctoTaskIntentStatus, TaskID: fields[1]}, true, nil
+			}
+		}
+		return OctoTaskIntent{}, false, nil
+	})
 	msgA := f.input(t, "owner", "group", "任务A")
 	callA := f.run(t, msgA)
 	refA := octoTaskRefBySource(t, f, msgA.MessageID)
@@ -503,6 +524,7 @@ func TestOctoTaskControlLedgerIdempotencyStopPrecedenceAndTimes(t *testing.T) {
 
 	stop, err := f.service.acceptOctoTaskControl(context.Background(), req.octoBinding, req.scope, policy, octoTaskControlInput{
 		RequestMessageID: "octo:bot:stop-1", TaskID: ref.TaskID, SourceKind: octoSourceExplicit, Action: octoActionStop,
+		ExpectedVersion: 1,
 	})
 	require.NoError(t, err)
 	require.True(t, stop.Accepted)
@@ -512,6 +534,7 @@ func TestOctoTaskControlLedgerIdempotencyStopPrecedenceAndTimes(t *testing.T) {
 	require.NotNil(t, stopping.StopRequestedAt)
 	afterStop, err := f.service.acceptOctoTaskControl(context.Background(), req.octoBinding, req.scope, policy, octoTaskControlInput{
 		RequestMessageID: "octo:bot:resume-1", TaskID: ref.TaskID, SourceKind: octoSourceExplicit, Action: octoActionResume,
+		ExpectedVersion: 2,
 	})
 	require.NoError(t, err)
 	require.False(t, afterStop.Accepted)

@@ -400,6 +400,11 @@ type Service struct {
 	localTurnLocks   imTurnLocks
 	sandboxDrains    atomic.Int32
 	quarantinedTurns sync.Map
+	octoTaskIntent   func(context.Context, *IncomingMessage) (OctoTaskIntent, bool, error)
+	octoTaskClock    func() time.Time
+	octoTaskLeaseTTL time.Duration
+	octoHeartbeatTTL time.Duration
+	octoRecoveryTTL  time.Duration
 
 	// qaQueue manages bounded queuing and worker-pool execution of QA requests,
 	// providing backpressure to protect downstream LLM resources.
@@ -1174,6 +1179,7 @@ func NewService(
 		go s.dedupCleanupLoop()
 	}
 	go s.rateLimiter.StartCleanup(s.stopCh)
+	go s.octoTaskRecoveryLoop()
 
 	if redisClient != nil {
 		globalInfo := "unlimited"
@@ -2103,10 +2109,6 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 		} else if cmd := nativeFileCommand(commandText); cmd != "" && msg.FileKey == "" && teamCommand.action == "" {
 			msg.octoOutputCommand = cmd
 			commandText = ""
-		} else if teamCommand.action == "" {
-			if control, ok := naturalOctoTaskCommand(msg); ok {
-				teamCommand = control
-			}
 		}
 	}
 	isCommand := s.cmdRegistry.IsRegistered(commandText) || (teamCommand.action == teamStop && teamCommand.valid() && !teamCommand.natural)
@@ -2256,6 +2258,9 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 	var followup *octoTeamFollowup
 	if teamCommand.action == "" && binding != nil && len(contentRunes) <= maxContentLength {
 		teamCommand = s.quotedRevision(commandText, binding)
+	}
+	if teamCommand.action == "" && binding != nil && len(contentRunes) <= maxContentLength {
+		teamCommand, _ = s.resolveOctoTaskIntent(sessionCtx, msg)
 	}
 	if teamCommand.action != "" {
 		var handled bool
@@ -2420,20 +2425,15 @@ func (s *Service) persistIMLastRequestState(ctx context.Context, sessionID strin
 func (s *Service) executeQARequest(req *qaRequest) {
 	defer req.cancel()
 	if req.octoBinding != nil {
-		check, cancel := context.WithTimeout(context.WithoutCancel(req.ctx), 5*time.Second)
-		run, _ := s.beginOctoTaskExecution(check, req.octoBinding)
-		cancel()
-		if !run {
+		cleanup, _, started, err := s.startOctoTaskExecution(req.ctx, req)
+		if err != nil {
+			logger.Warnf(req.ctx, "[IM] Unable to verify Octo task execution lease: %v", err)
 			return
 		}
-		watchCtx, stopWatch := context.WithCancel(req.ctx)
-		go s.watchOctoTaskStop(watchCtx, req)
-		defer func() {
-			stopWatch()
-			release, releaseCancel := context.WithTimeout(context.WithoutCancel(req.ctx), 5*time.Second)
-			s.markOctoTaskIsolationReleased(release, req.octoBinding)
-			releaseCancel()
-		}()
+		if !started {
+			return
+		}
+		defer cleanup()
 	}
 	if lifecycle, ok := req.adapter.(interface {
 		ExecutionFinished(context.Context, *IncomingMessage)
@@ -2495,7 +2495,10 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 		entry.sessionID = req.session.ID
 	}
 	if req.octoBinding.teamOrigin() {
-		entry.native = &nativeRun{owner: req.octoBinding.ownerDigest(), id: req.octoBinding.teamID()}
+		entry.native = &nativeRun{
+			owner: req.octoBinding.ownerDigest(), id: req.octoBinding.teamID(),
+			tenantID: req.octoBinding.tenantID, channelID: req.octoBinding.channelID,
+		}
 		if _, duplicate := s.inflight.LoadOrStore(*entry.native, entry); duplicate {
 			return
 		}

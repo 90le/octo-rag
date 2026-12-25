@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -160,16 +161,28 @@ type octoTeamTurn struct {
 	assistantID                string
 	groupID                    string
 	binding                    *octoExecutionBinding
+	controlCtx                 context.Context
 	deliveryGap                string
 }
 
 func (t *octoTeamTurn) bind(control types.ChannelCollaborationControl) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
+	b, controlCtx := t.binding, t.controlCtx
 	if !t.stopping && !t.sending {
 		t.control = control
 		t.readUsage = control.ReadUsage
 		t.guarded = t.guarded || control.Revise != nil
+	}
+	t.mu.Unlock()
+	if b != nil && b.service != nil && controlCtx != nil {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(controlCtx), 10*time.Second)
+			defer cancel()
+			if err := b.service.applyPendingOctoTaskControls(ctx, b, t); err != nil &&
+				!errors.Is(err, errOctoTaskControlNotReady) && !errors.Is(err, errOctoTaskLeaseHeld) {
+				logger.Warnf(ctx, "[IM] Pending Octo task control recovery was not applied: %v", err)
+			}
+		}()
 	}
 }
 
@@ -191,14 +204,15 @@ func (t *octoTeamTurn) report(ctx context.Context, next types.ChannelCollaborati
 		return
 	}
 	groupChanged := next.GroupID != "" && t.groupID != next.GroupID
+	planRevisionChanged := next.PlanRevision > 0 && t.status.PlanRevision != next.PlanRevision
 	if next.GroupID != "" {
 		t.groupID = next.GroupID
 	}
 	t.status = next
 	binding := t.binding
 	t.mu.Unlock()
-	if groupChanged && binding != nil && binding.service != nil {
-		_ = binding.service.updateOctoTaskGroup(ctx, binding, t.id, next.GroupID)
+	if (groupChanged || planRevisionChanged) && binding != nil && binding.service != nil {
+		_ = binding.service.updateOctoTaskGroup(ctx, binding, t.id, next.GroupID, next.PlanRevision)
 	}
 	// The adapter coalesces edits and checks native membership again before
 	// sending an update. Never make an HTTP authorization call per tool event.
@@ -210,6 +224,7 @@ func (t *octoTeamTurn) report(ctx context.Context, next types.ChannelCollaborati
 func (t *octoTeamTurn) attach(ctx context.Context, b *octoExecutionBinding) context.Context {
 	t.mu.Lock()
 	t.binding = b
+	t.controlCtx = ctx
 	t.mu.Unlock()
 	ctx = context.WithValue(ctx, octoTeamTurnKey{}, t)
 	capability := &types.ChannelCollaboration{

@@ -199,6 +199,14 @@ func (s *Service) resumeOctoTeam(ctx context.Context, source Adapter, channelID 
 	ctx = event.WithCompletionEvidence(ctx)
 	ctx = s.businessContext(ctx, req, scope)
 	defer octobusiness.ClearDeliveredTextFiles(ctx)
+	cleanup, stopped, started, err := s.startOctoTaskRecoveryExecution(ctx, req)
+	if err != nil {
+		return ErrScopeDenied
+	}
+	if stopped || !started {
+		return adapter.SendReply(ctx, msg, &ReplyMessage{Content: "NO_REPLY", IsFinal: true})
+	}
+	defer cleanup()
 	verify := func(check context.Context) error {
 		active, live, ok := s.GetChannelAdapter(channelID)
 		if !ok || live == nil || active != source || s.stopped.Load() {
@@ -207,7 +215,16 @@ func (s *Service) resumeOctoTeam(ctx context.Context, source Adapter, channelID 
 		return receiver.VerifyTeamCheckpoint(check, msg, checkpointTeam, assistantID)
 	}
 	ctx = context.WithValue(ctx, resumingTeamKey{}, verify)
-	return s.withIMSessionTurnLock(ctx, session, func(locked context.Context) error {
+	result := ProcessingFailed
+	defer func() {
+		if ctx.Err() != nil && result == ProcessingFailed {
+			result = ProcessingStopped
+		}
+		finishCtx, finishCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		s.finishOctoTaskRef(finishCtx, binding, result)
+		finishCancel()
+	}()
+	err = s.withIMSessionTurnLock(ctx, session, func(locked context.Context) error {
 		if external, ok := source.(interface{ HasExternalWait(*IncomingMessage) bool }); ok && external.HasExternalWait(msg) {
 			if verify(locked) != nil {
 				return ErrScopeDenied
@@ -235,10 +252,16 @@ func (s *Service) resumeOctoTeam(ctx context.Context, source Adapter, channelID 
 			if write.Error != nil || write.RowsAffected != 1 {
 				return ErrScopeDenied
 			}
+			result = ProcessingCompleted
 			return nil
 		}
-		return s.resumeTeamAnswer(locked, req, &question, &answer)
+		if err := s.resumeTeamAnswer(locked, req, &question, &answer); err != nil {
+			return err
+		}
+		result = ProcessingCompleted
+		return nil
 	})
+	return err
 }
 
 // A subarea has an exact thread_id once written by the current release. Older

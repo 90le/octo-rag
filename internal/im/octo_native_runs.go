@@ -13,7 +13,11 @@ import (
 
 // Never replace an earlier turn's target. The owner digest already binds the
 // employee, exact room, session, role, agent version and live scope.
-type nativeRun struct{ owner, id string }
+type nativeRun struct {
+	owner, id string
+	tenantID  uint64
+	channelID string
+}
 
 func (r nativeRun) key() string                  { return "im:octo:runs:v1:" + r.owner }
 func (r nativeRun) member(message string) string { return r.id + ":" + message }
@@ -209,11 +213,15 @@ func (s *Service) nativeRunCommand(ctx context.Context, c octoTeamCommand, b *oc
 			}
 		}
 		if c.action == teamStop {
-			if s.removeQueuedOctoTask(c.id) {
+			ownerDigest := b.ownerDigest()
+			if item.durable != nil && item.durable.OwnerDigest != "" {
+				ownerDigest = item.durable.OwnerDigest
+			}
+			if s.removeQueuedOctoTask(b, c.id, ownerDigest, item.admin) {
 				s.finishQueuedOctoStop(ctx, b, c.id)
 				return "已取消排队中的任务。"
 			}
-			if s.cancelLocalOctoTask(c.id) {
+			if s.cancelLocalOctoTask(b, c.id, ownerDigest, item.admin) {
 				return "已请求中止当前回答。已发出的消息无法撤回。"
 			}
 			if item.remote != "" {
@@ -223,6 +231,10 @@ func (s *Service) nativeRunCommand(ctx context.Context, c octoTeamCommand, b *oc
 				return "已提交停止请求，等待执行端确认。"
 			}
 			if item.durable != nil {
+				if item.durable.State == octoTaskStateStopping && item.durable.LeaseOwner == "" {
+					s.finishQueuedOctoStop(ctx, b, c.id)
+					return "任务已停止。"
+				}
 				return "已提交停止请求，等待执行端确认。"
 			}
 		}
@@ -231,7 +243,9 @@ func (s *Service) nativeRunCommand(ctx context.Context, c octoTeamCommand, b *oc
 		if c.action == teamDetails {
 			return "当前任务正在执行。"
 		}
-		if live, _ := s.inflight.Load(nativeRun{owner: b.ownerDigest(), id: c.id}); live != item.local {
+		if live, _ := s.inflight.Load(nativeRun{
+			owner: b.ownerDigest(), id: c.id, tenantID: b.tenantID, channelID: b.channelID,
+		}); live != item.local {
 			return noRun
 		}
 		item.local.cancel()
@@ -249,15 +263,17 @@ func (s *Service) nativeRunCommand(ctx context.Context, c octoTeamCommand, b *oc
 	return "已提交停止请求，等待执行端确认。"
 }
 
-func (s *Service) removeQueuedOctoTask(taskID string) bool {
-	if s == nil || s.qaQueue == nil || taskID == "" {
+func (s *Service) removeQueuedOctoTask(b *octoExecutionBinding, taskID, ownerDigest string, administrator bool) bool {
+	if s == nil || s.qaQueue == nil || b == nil || taskID == "" || (!administrator && ownerDigest != b.ownerDigest()) {
 		return false
 	}
 	q := s.qaQueue
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	for _, req := range q.queue {
-		if req != nil && req.octoBinding != nil && req.octoBinding.teamID() == taskID {
+		if req != nil && req.octoBinding != nil &&
+			req.octoBinding.tenantID == b.tenantID && req.octoBinding.channelID == b.channelID &&
+			req.octoBinding.ownerDigest() == ownerDigest && req.octoBinding.teamID() == taskID {
 			if q.removeMatchingLocked(req.userKey, req) {
 				return true
 			}
@@ -266,14 +282,15 @@ func (s *Service) removeQueuedOctoTask(taskID string) bool {
 	return false
 }
 
-func (s *Service) cancelLocalOctoTask(taskID string) bool {
-	if s == nil || taskID == "" {
+func (s *Service) cancelLocalOctoTask(b *octoExecutionBinding, taskID, ownerDigest string, administrator bool) bool {
+	if s == nil || b == nil || taskID == "" || (!administrator && ownerDigest != b.ownerDigest()) {
 		return false
 	}
 	var target *inflightEntry
 	s.inflight.Range(func(key, value any) bool {
 		run, ok := key.(nativeRun)
-		if !ok || run.id != taskID {
+		if !ok || run.id != taskID || run.tenantID != b.tenantID || run.channelID != b.channelID ||
+			run.owner != ownerDigest {
 			return true
 		}
 		if entry, ok := value.(*inflightEntry); ok && entry != nil {
