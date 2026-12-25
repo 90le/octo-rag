@@ -633,7 +633,7 @@ func (s *Service) finishOctoTaskRefFor(ctx context.Context, b *octoExecutionBind
 				return nil
 			}
 			if ref.LeaseOwner != b.octoLeaseOwner &&
-				!(ref.LeaseOwner == "" && (ref.State == octoTaskStateStopping || ref.State == octoTaskStateCompleted)) {
+				(ref.LeaseOwner != "" || (ref.State != octoTaskStateStopping && ref.State != octoTaskStateCompleted)) {
 				return nil
 			}
 		} else if ref.LeaseToken > 0 {
@@ -644,9 +644,10 @@ func (s *Service) finishOctoTaskRefFor(ctx context.Context, b *octoExecutionBind
 		}
 		if ref.StopRequestedAt != nil || ref.State == octoTaskStateStopping {
 			delivery := ref.DeliveryState
-			if delivery == octoDeliveryPending {
+			switch delivery {
+			case octoDeliveryPending:
 				delivery = octoDeliveryNeedsReconcile
-			} else if delivery == "" || delivery == octoDeliveryNotStarted {
+			case "", octoDeliveryNotStarted:
 				delivery = octoDeliveryNotRequested
 			}
 			updates := map[string]any{
@@ -668,16 +669,12 @@ func (s *Service) finishOctoTaskRefFor(ctx context.Context, b *octoExecutionBind
 				Updates(map[string]any{"quiescent_at": now, "updated_at": now}).Error
 		}
 		state := octoTaskStateForProcessing(result)
-		stage := octoStageFailed
+		stage, delivery := octoStageFailed, octoDeliveryNeedsReconcile
 		blocked := ""
-		delivery := octoDeliveryNotStarted
-		switch state {
-		case octoTaskStateCompleted:
+		if state == octoTaskStateCompleted {
 			stage, delivery = octoStageCompleted, octoDeliveryPending
-		case octoTaskStateStopped:
+		} else if state == octoTaskStateStopped {
 			stage, delivery = octoStageStopped, octoDeliveryNotRequested
-		default:
-			stage, delivery = octoStageFailed, octoDeliveryNeedsReconcile
 		}
 		failureReason := octoTaskExecutionStateFromContext(ctx).failure()
 		if result == ProcessingStopped && ref.StopRequestedAt == nil && ref.State != octoTaskStateStopping {
@@ -952,8 +949,9 @@ func (s *Service) discardQueuedOctoTask(ctx context.Context, b *octoExecutionBin
 		if err != nil {
 			return err
 		}
-		if ref.State != octoTaskStateQueued && ref.State != octoTaskStateRecoverable &&
-			!(ref.State == octoTaskStateStopping && ref.StopRequestedAt != nil && ref.ExecutionStartedAt == nil) {
+		queuedOnly := ref.State == octoTaskStateQueued || ref.State == octoTaskStateRecoverable
+		stoppedBeforeStart := ref.State == octoTaskStateStopping && ref.StopRequestedAt != nil && ref.ExecutionStartedAt == nil
+		if !queuedOnly && !stoppedBeforeStart {
 			return nil
 		}
 		if ref.ExecutionStartedAt != nil {
