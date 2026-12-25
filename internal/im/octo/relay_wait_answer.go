@@ -31,7 +31,7 @@ func (f *relayChannel) LeadBatchReviewer() oi.RelayAnswerReviewer {
 // ReviewRelayAnswer is called only after replay of the observed digest and
 // bounded evidence checks. Check the owner again after a slow model call.
 func (f *relayChannel) ReviewRelayAnswer(ctx context.Context, sources []oi.RelaySummarySource) (string, error) {
-	if f.in.Reply == nil || len(f.selected) == 0 || f.in.Recheck(ctx) != nil {
+	if f.in.Reply == nil || len(f.selected) == 0 || f.recheck(ctx) != nil {
 		return "", oi.ErrRelayDenied
 	}
 	input, err := f.LoadRelayInput(ctx, f.in.TenantID, f.origin, f.original)

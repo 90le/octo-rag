@@ -234,7 +234,7 @@ func (f *relayChannel) recoverMembers(ctx context.Context, plan, snapshot relayC
 			return f.deliverRecoveredAnswerGap(ctx, plan, snapshot, original, control)
 		}
 	}
-	if f.in.Model == nil || (!hard.IsZero() && !time.Now().Before(hard)) || f.in.Recheck(ctx) != nil {
+	if f.in.Model == nil || (!hard.IsZero() && !time.Now().Before(hard)) || f.recheck(ctx) != nil {
 		return errMemberReconcile
 	}
 	var stop context.CancelFunc
@@ -328,7 +328,7 @@ func (f *relayChannel) recoverMembers(ctx context.Context, plan, snapshot relayC
 		}
 	}
 	live, readErr := f.source.relayPlan(ctx, f.original)
-	if readErr != nil || live != plan || f.in.Recheck(ctx) != nil || ctx.Err() != nil {
+	if readErr != nil || live != plan || f.recheck(ctx) != nil || ctx.Err() != nil {
 		return errMemberReconcile
 	}
 	if current, e := f.recoveredSelection(ctx, plan, snapshot); e != nil || current != selection {

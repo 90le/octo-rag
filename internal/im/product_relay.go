@@ -76,6 +76,28 @@ type ProductRelay interface {
 	RunProductRelay(context.Context, ProductRelayInput) (handled bool, err error)
 }
 
+type relayAuthCacheCarrierKey struct{}
+
+// WithRelayAuthCacheContext carries an opaque, adapter-owned turn-scoped auth
+// cache token across internal/im's principal-bound recheck context boundary.
+// Security isolation is preserved because derived recheck contexts still take
+// principal, tenant, session, and cancellation from the captured turn context.
+func WithRelayAuthCacheContext(ctx context.Context, v any) context.Context {
+	if ctx == nil || v == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, relayAuthCacheCarrierKey{}, v)
+}
+
+// RelayAuthCacheContext returns the opaque turn-scoped auth cache carrier
+// attached by WithRelayAuthCacheContext, if any.
+func RelayAuthCacheContext(ctx context.Context) any {
+	if ctx == nil {
+		return nil
+	}
+	return ctx.Value(relayAuthCacheCarrierKey{})
+}
+
 // productConsultationUnavailableReason returns a sanitized allowlisted reason
 // code explaining why req.productCapabilities is empty for this turn.
 func productConsultationUnavailableReason(req *qaRequest) (code, hint string) {
@@ -95,11 +117,8 @@ func productConsultationUnavailableReason(req *qaRequest) (code, hint string) {
 	if req.teamFollowup != nil {
 		return tools.ReasonTeamFollowupUnsupported, "团队追问轮次暂不支持发起新的外部产品转询。"
 	}
-	if req.agent != nil && req.agent.Config.Collaboration != nil && req.agent.Config.Collaboration.Mode == types.CollaborationModeOff {
-		return tools.ReasonPolicyDisabled, "当前智能体已关闭协同与外部转询策略。"
-	}
-	if req.scope == nil || len(req.scope.KnowledgeBaseIDs) == 0 {
-		return tools.ReasonNoAuthorizedTargets, "当前范围没有已授权的外部产品助手。"
+	if code, hint, ok := octoRelayUnavailableReason(req); ok {
+		return code, hint
 	}
 	return tools.ReasonNoAuthorizedTargets, "当前未发现可用于本轮转询的外部产品助手。"
 }
@@ -291,6 +310,9 @@ func (t *productRelayTurn) recheck(caller context.Context) error {
 	// original captured session is allowed to authorize this capability.
 	check, cancel := context.WithTimeout(t.ctx, 20*time.Second)
 	defer cancel()
+	if carrier := RelayAuthCacheContext(caller); carrier != nil {
+		check = WithRelayAuthCacheContext(check, carrier)
+	}
 	stop := context.AfterFunc(caller, cancel)
 	defer stop()
 	if verify, ok := t.ctx.Value(resumingTeamKey{}).(func(context.Context) error); ok && verify(check) != nil {

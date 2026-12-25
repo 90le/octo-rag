@@ -161,7 +161,7 @@ func (h relayHealth) record(ctx context.Context, now time.Time, outcome error) e
 // RelayAvailable filters a cooling target before preflight. It never acquires
 // a trial or reports a target outside the admitted question's scope.
 func (f *relayChannel) RelayAvailable(ctx context.Context, t oi.RelayTarget) (bool, error) {
-	if f.in.Recheck(ctx) != nil || f.candidates[t.ID] != t || f.verifyExpertAccess(ctx, t) != nil {
+	if f.recheck(ctx) != nil || f.candidates[t.ID] != t || f.verifyExpertAccess(ctx, t) != nil {
 		return false, oi.ErrRelayDenied
 	}
 	return (relayHealth{f.claims, t, f.healthOwner, f.healthSeen}).available(ctx, time.Now(), false)

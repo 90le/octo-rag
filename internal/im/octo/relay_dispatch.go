@@ -156,7 +156,9 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		return false, nil
 	}
 	o := oi.RelayOrigin{ChannelID: a.channelID, ScopeID: in.ScopeID, SessionID: in.SessionID, UserID: in.Message.UserID, Generation: receipt.CreatedAt.UnixNano()}
-	f := &relayChannel{healthOwner: uuid.NewString(), healthSeen: &sync.Map{}, relaySource: &relaySource{source: a, channel: in.Channel, msg: in.Message, scope: in.Scope, origin: o, original: in.Message.MessageID, authCache: newTurnAuthCache()}, in: in, claims: relayClaims{a.db}, store: oi.NewStore(a.db)}
+	cache := newTurnAuthCache()
+	ctx = withTurnAuthCache(ctx, cache, false)
+	f := &relayChannel{healthOwner: uuid.NewString(), healthSeen: &sync.Map{}, settledSyncs: newSettledSyncCache(), relaySource: &relaySource{source: a, channel: in.Channel, msg: in.Message, scope: in.Scope, origin: o, original: in.Message.MessageID, authCache: cache}, in: in, claims: relayClaims{a.db}, store: oi.NewStore(a.db)}
 	if !f.consultationEnabled(ctx) {
 		return false, nil
 	}
@@ -178,7 +180,11 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	if err != nil {
 		return false, nil
 	}
-	f.candidates, err = f.store.ExpertBindings(ctx, a.tenantID, o.ScopeID, role, permit, original)
+	var blocked []string
+	f.candidates, blocked, err = f.store.ExpertBindingsWithBlocked(ctx, a.tenantID, o.ScopeID, role, permit, original)
+	if len(blocked) > 0 && err == nil {
+		logger.Infof(ctx, "[Relay] isolated %d restricted target(s); continuing with %d authorized target(s)", len(blocked), len(f.candidates))
+	}
 	if err == nil && in.Fixed != nil {
 		in.Fixed.Filter(f.candidates)
 	}
@@ -194,7 +200,7 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 			return true, f.recoverMembers(ctx, prior, snapshot, original)
 		}
 		target, ok := f.candidates[prior.TargetID]
-		if !ok || target.Revision != prior.Revision || in.Recheck(ctx) != nil {
+		if !ok || target.Revision != prior.Revision || f.recheck(ctx) != nil {
 			return true, oi.ErrRelayDenied
 		}
 		turns, e := f.store.ExistingRelayTurns(ctx, a.tenantID, o, f.original)
@@ -329,7 +335,7 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 			d, err = split, nil
 		}
 	}
-	if err == nil && d.Reason == "cooldown" && claimed == 0 && in.Recheck(ctx) == nil {
+	if err == nil && d.Reason == "cooldown" && claimed == 0 && f.recheck(ctx) == nil {
 		if in.Fixed != nil {
 			return true, oi.ErrRelayDenied
 		}
@@ -339,7 +345,7 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		return false, nil
 	}
 	if d.Action == "clarify" && d.Reason != "compare" && d.Reason != "mixed_question" {
-		if claimed != 0 || in.Recheck(ctx) != nil {
+		if claimed != 0 || f.recheck(ctx) != nil {
 			return true, oi.ErrRelayDenied
 		}
 		return true, in.Reply(ctx, "请补充产品名称或业务场景，方便确认要核实的问题。")
@@ -508,7 +514,7 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 			}
 			if !ok {
 				logger.Warnf(ctx, "[Relay] target %s is currently cooling down", target.ID)
-				if in.Recheck(ctx) != nil || f.verifyExpertAccess(ctx, target) != nil {
+				if f.recheck(ctx) != nil || f.verifyExpertAccess(ctx, target) != nil {
 					return true, oi.ErrRelayDenied
 				}
 				if in.Fixed != nil {

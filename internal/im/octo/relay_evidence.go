@@ -11,7 +11,7 @@ import (
 
 // The initial poll never blocks on planning. Only replay old, committed receipts here.
 func (f *relayChannel) ReviewRelayEvidence(ctx context.Context, t oi.RelayTarget, row oi.RelayTurn, r oi.RelayReplyResult, digest string) (oi.RelayReplyResult, string, error) {
-	if !slices.Contains(f.selected, t) || row.OriginalID != f.original || row.TenantID != t.TenantID || row.ID == "" || digest == "" || f.in.Recheck(ctx) != nil ||
+	if !slices.Contains(f.selected, t) || row.OriginalID != f.original || row.TenantID != t.TenantID || row.ID == "" || digest == "" || f.recheck(ctx) != nil ||
 		(f.recoverTurn != "" && row.ID != f.recoverTurn) {
 		return r, digest, oi.ErrRelayDenied
 	}

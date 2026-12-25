@@ -93,7 +93,10 @@ func (a *Adapter) relayRoster(ctx context.Context, expectedUID, groupID string) 
 		ID     string `json:"group_no"`
 		Status int    `json:"status"`
 	}
-	if err := a.api.request(ctx, http.MethodGet, path, nil, &group); err != nil {
+	// Group metadata is cached for the short turn TTL (15s) even when a caller
+	// requests fresh membership verification; any error or fresh members failure
+	// evicts the group entry immediately.
+	if err := a.api.request(withoutForceFresh(ctx), http.MethodGet, path, nil, &group); err != nil {
 		return empty, err
 	}
 	if group.ID != groupID || group.Status != 1 {
@@ -101,6 +104,9 @@ func (a *Adapter) relayRoster(ctx context.Context, expectedUID, groupID string) 
 	}
 	var members []relayAudienceMember
 	if err := a.api.request(ctx, http.MethodGet, path+"/members", nil, &members); err != nil {
+		if cache, _ := turnAuthCacheFromContext(ctx); cache != nil {
+			cache.evictGroup(a.api.cacheIdentity(), groupID)
+		}
 		return empty, err
 	}
 	if err := ctx.Err(); err != nil {
