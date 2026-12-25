@@ -288,11 +288,13 @@ func TestIMProjectFailureAbortsAndPreservesOldRevision(t *testing.T) {
 
 type projectOutputCollector struct {
 	*deliveredIMArtifactCollector
-	stage         []appservice.StagedIMArtifact
-	stageCalls    int
-	persistText   int
-	persistBinary int
-	persistErr    error
+	stage             []appservice.StagedIMArtifact
+	stageCalls        int
+	persistText       int
+	persistBinary     int
+	persistErr        error
+	persistSandboxErr error
+	stageErr          error
 }
 
 func (c *projectOutputCollector) StageIM(
@@ -300,13 +302,16 @@ func (c *projectOutputCollector) StageIM(
 	_ func(string, bool) appservice.IMArtifactSelection,
 ) ([]appservice.StagedIMArtifact, error) {
 	c.stageCalls++
-	return append([]appservice.StagedIMArtifact(nil), c.stage...), nil
+	return append([]appservice.StagedIMArtifact(nil), c.stage...), c.stageErr
 }
 
 func (c *projectOutputCollector) PersistIMStaged(
 	_ context.Context, _ *appservice.IMArtifactSnapshot, _ string, staged []appservice.StagedIMArtifact,
 ) (types.MessageArtifacts, error) {
 	c.persistBinary++
+	if c.persistSandboxErr != nil {
+		return nil, c.persistSandboxErr
+	}
 	if c.persistErr != nil {
 		return nil, c.persistErr
 	}
@@ -450,6 +455,91 @@ func TestIMProjectCommittedOutputFailureDoesNotFailSavedProject(t *testing.T) {
 			require.Error(t, err, "failed artifact registration must not create a resend pointer")
 		})
 	}
+}
+
+func TestIMProjectSandboxPersistenceFailureLeavesNoPointerOrRows(t *testing.T) {
+	f := newResendFixture(t)
+	ctx, req, msg, collector, log := projectOutputContext(t, f)
+	result, err := octobusiness.NewFileDeliveryTool().Execute(
+		ctx, json.RawMessage(`{"name":"draft.txt","content":"hello"}`),
+	)
+	require.NoError(t, err)
+	require.True(t, result.Success, result.Error)
+	collector.persistSandboxErr = errors.New("sandbox artifact registry failed")
+	ctx, answer, err := f.service.finishIMProjectTurn(
+		ctx, &fakeProjectTurnSession{log: log}, msg, "done",
+	)
+	require.NoError(t, err)
+	require.Contains(t, answer, "项目已保存")
+	require.Contains(t, answer, "成品登记未确认")
+	require.Equal(t, 1, collector.persistText)
+	require.Equal(t, 1, collector.persistBinary)
+
+	// The main path would now finalize artifacts and index current outputs.
+	// Since registration never committed, neither the index nor a resend pointer
+	// may claim the prematurely persisted text artifact.
+	ctx = f.service.finalizeIMArtifacts(ctx, msg, answer, true)
+	msg.IsCompleted = true
+	textArtifacts := f.service.persistIMDeliveredText(ctx, msg)
+	recordOctoOutputs(ctx, msg, textArtifacts)
+
+	var rows []types.MessageArtifactRecord
+	require.NoError(t, f.service.db.Find(&rows).Error)
+	require.Empty(t, rows)
+	_, err = req.octoBinding.findOutput(ctx, req.msg.MessageID)
+	require.Error(t, err, "an uncommitted registration must not leave a resend pointer")
+	require.Empty(t, f.transport.sent)
+}
+
+func TestIMProjectStageFailureWithoutArtifactsNotifiesUser(t *testing.T) {
+	f := newResendFixture(t)
+	ctx, req, msg, collector, log := projectOutputContext(t, f)
+	collector.stage = nil
+	collector.stageErr = errors.New("sandbox stage failed")
+	ctx, answer, err := f.service.finishIMProjectTurn(
+		ctx, &fakeProjectTurnSession{log: log}, msg, "done",
+	)
+	require.NoError(t, err)
+	require.Equal(t, 1, collector.stageCalls)
+	require.Contains(t, answer, "未能确认本轮成品已安全保存")
+	require.Contains(t, answer, "未发送附件")
+
+	var rows []types.MessageArtifactRecord
+	require.NoError(t, f.service.db.Find(&rows).Error)
+	require.Empty(t, rows)
+	_, err = req.octoBinding.findOutput(ctx, req.msg.MessageID)
+	require.Error(t, err)
+	require.Empty(t, f.transport.sent)
+}
+
+func TestIMProjectPartialStageFailureCommitsOnlyVerifiedOutputs(t *testing.T) {
+	f := newResendFixture(t)
+	ctx, req, msg, collector, log := projectOutputContext(t, f)
+	result, err := octobusiness.NewFileDeliveryTool().Execute(
+		ctx, json.RawMessage(`{"name":"draft.txt","content":"hello"}`),
+	)
+	require.NoError(t, err)
+	require.True(t, result.Success, result.Error)
+	collector.stage = nil
+	collector.stageErr = errors.New("sandbox stage failed")
+	ctx, answer, err := f.service.finishIMProjectTurn(
+		ctx, &fakeProjectTurnSession{log: log}, msg, "done",
+	)
+	require.NoError(t, err)
+	require.Contains(t, answer, "已保存 1 份原件")
+	require.Contains(t, answer, "部分成品未能确认保存")
+
+	var rows []types.MessageArtifactRecord
+	require.NoError(t, f.service.db.Find(&rows).Error)
+	require.Len(t, rows, 1)
+	ctx = f.service.finalizeIMArtifacts(ctx, msg, answer, true)
+	msg.IsCompleted = true
+	textArtifacts := f.service.persistIMDeliveredText(ctx, msg)
+	recordOctoOutputs(ctx, msg, textArtifacts)
+	item, err := req.octoBinding.findOutput(ctx, req.msg.MessageID)
+	require.NoError(t, err)
+	require.True(t, item.savedBatch(), "only the verified text artifact becomes resendable")
+	require.Empty(t, f.transport.sent)
 }
 
 func TestIMProjectCommitSuccessPersistsThenAllowsResend(t *testing.T) {

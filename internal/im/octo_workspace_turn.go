@@ -65,6 +65,10 @@ type imStagedArtifactPersister interface {
 	PersistIMStaged(context.Context, *appservice.IMArtifactSnapshot, string, []appservice.StagedIMArtifact) (types.MessageArtifacts, error)
 }
 
+type imArtifactDiscarder interface {
+	DiscardDeliveredText(context.Context, string, types.MessageArtifact) error
+}
+
 type imProjectTurnRuntime interface {
 	Begin(context.Context, appservice.IMProjectTurnStart) (appservice.IMProjectTurnSession, error)
 }
@@ -238,6 +242,13 @@ func (s *Service) finishIMProjectTurn(
 			// marked completed; keep the same saved-not-sent semantics.
 			ctx = context.WithValue(ctx, imSaveOnlyKey{}, true)
 			ctx = context.WithValue(ctx, imProjectOutputCommittedKey{}, true)
+		} else if partial {
+			notice := savedOutputAnswer(ctx, msg, true)
+			if strings.TrimSpace(answer) == "" {
+				answer = notice
+			} else {
+				answer += "\n\n" + notice
+			}
 		}
 	}
 	if stopUnconfirmed {
@@ -354,6 +365,18 @@ func (s *Service) commitIMProjectOutputs(
 		_, err := binding.recheck(check)
 		return err
 	}
+	var persisted types.MessageArtifacts
+	discard := func(artifacts types.MessageArtifacts) {
+		cleaner, ok := s.artifactCollector.(imArtifactDiscarder)
+		if !ok || len(artifacts) == 0 {
+			return
+		}
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		for _, artifact := range artifacts {
+			_ = cleaner.DiscardDeliveredText(cleanup, msg.ID, artifact)
+		}
+	}
 	var textArtifacts types.MessageArtifacts
 	if len(texts) > 0 {
 		collector, ok := s.artifactCollector.(imDeliveredTextCollector)
@@ -366,41 +389,55 @@ func (s *Service) commitIMProjectOutputs(
 				ctx, binding.sessionID, msg.ID, binding.tenantID, file.Name, data, validate,
 			)
 			if err != nil {
+				discard(persisted)
 				return nil, true, err
 			}
+			persisted = append(persisted, artifact)
 			saved, err := s.readIMArtifact(ctx, artifact)
 			if err != nil || !bytes.Equal(saved, data) || artifact.FileName != file.Name {
+				discard(persisted)
 				return nil, true, errors.New("text artifact verification failed")
 			}
 			textArtifacts = append(textArtifacts, artifact)
-		}
-		if textStage, _ := ctx.Value(textOutputKey{}).(*textOutputStage); textStage != nil {
-			textStage.mu.Lock()
-			textStage.files = append(textStage.files, textArtifacts...)
-			textStage.mu.Unlock()
 		}
 	}
 	var sandboxArtifacts types.MessageArtifacts
 	if len(sandbox) > 0 {
 		persister, ok := s.artifactCollector.(imStagedArtifactPersister)
 		if !ok || snapshot == nil {
+			discard(persisted)
 			return nil, true, errors.New("staged artifact persistence unavailable")
 		}
 		artifacts, err := persister.PersistIMStaged(ctx, snapshot, msg.ID, sandbox)
 		if err != nil {
+			discard(persisted)
 			return nil, true, err
 		}
 		sandboxArtifacts = artifacts
+		persisted = append(persisted, sandboxArtifacts...)
 	}
 	all := append(append(types.MessageArtifacts(nil), textArtifacts...), sandboxArtifacts...)
 	if len(all) == 0 {
 		return nil, stageErr != nil, nil
 	}
-	if t, _ := ctx.Value(imArtifactTurnKey{}).(*imArtifactTurn); t != nil {
-		t.outputs = append(t.outputs, sandboxArtifacts...)
-	}
 	if err := binding.commitOutputBatch(ctx, msg, all, true, true, 0); err != nil {
+		discard(persisted)
 		return nil, true, err
+	}
+	// Mutate turn-local collections only after visible rows and the resend
+	// pointer commit together. A later failure must leave the post-finalize
+	// output index empty rather than writing a pointer with no artifact rows.
+	if len(textArtifacts) > 0 {
+		if textStage, _ := ctx.Value(textOutputKey{}).(*textOutputStage); textStage != nil {
+			textStage.mu.Lock()
+			textStage.files = append(textStage.files, textArtifacts...)
+			textStage.mu.Unlock()
+		}
+	}
+	if len(sandboxArtifacts) > 0 {
+		if t, _ := ctx.Value(imArtifactTurnKey{}).(*imArtifactTurn); t != nil {
+			t.outputs = append(t.outputs, sandboxArtifacts...)
+		}
 	}
 	return all, stageErr != nil, nil
 }
