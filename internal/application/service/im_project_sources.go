@@ -131,11 +131,7 @@ func (t *IMProjectTurn) projectProvenance(ctx context.Context) (imProjectProvena
 		return imProjectProvenance{}, err
 	}
 	originals := append([]types.KnowledgeOriginalRef(nil), evidence.Originals...)
-	for _, original := range resumeOriginals {
-		if !slices.Contains(originals, original) {
-			originals = append(originals, original)
-		}
-	}
+	originals = mergeProjectOriginalRefs(originals, resumeOriginals)
 	for _, ref := range resumeRefs {
 		if !slices.Contains(refs, ref) {
 			refs = append(refs, ref)
@@ -167,6 +163,50 @@ func sortProjectOriginalRefs(refs []types.KnowledgeOriginalRef) {
 			cmp.Compare(a.Size, b.Size),
 		)
 	})
+}
+
+type projectOriginalKey struct {
+	TenantID                     uint64
+	KnowledgeBaseID, KnowledgeID string
+	ResourceID, PolicyRevision   string
+	SourceRevision, SourceSHA256 string
+	Kind                         string
+	ImageIndex                   int
+}
+
+func projectOriginalKeyOf(ref types.KnowledgeOriginalRef) projectOriginalKey {
+	kind := ref.Kind
+	if kind == "" || kind == "file" {
+		kind = "original"
+	}
+	return projectOriginalKey{
+		TenantID: ref.TenantID, KnowledgeBaseID: ref.KnowledgeBaseID, KnowledgeID: ref.KnowledgeID,
+		ResourceID: ref.ResourceID, PolicyRevision: ref.PolicyRevision,
+		SourceRevision: ref.SourceRevision, SourceSHA256: ref.SourceSHA256,
+		Kind: kind, ImageIndex: ref.ImageIndex,
+	}
+}
+
+func mergeProjectOriginalRefs(existing, incoming []types.KnowledgeOriginalRef) []types.KnowledgeOriginalRef {
+	out := append([]types.KnowledgeOriginalRef(nil), existing...)
+	for _, ref := range incoming {
+		key := projectOriginalKeyOf(ref)
+		replaced := false
+		for i := range out {
+			if projectOriginalKeyOf(out[i]) != key {
+				continue
+			}
+			if out[i].Kind == "file" && ref.Kind == "original" {
+				out[i] = ref
+			}
+			replaced = true
+			break
+		}
+		if !replaced {
+			out = append(out, ref)
+		}
+	}
+	return out
 }
 
 func sortProjectSourceRefs(refs []types.WorkspaceSourceRef) {
@@ -413,9 +453,7 @@ func workspaceSourceRefsFromResumeSources(
 		if err != nil || digest != ref.SourceSHA256 {
 			return ErrWorkspaceUnavailable
 		}
-		if !slices.Contains(originals, ref) {
-			originals = append(originals, ref)
-		}
+		originals = mergeProjectOriginalRefs(originals, []types.KnowledgeOriginalRef{ref})
 		return nil
 	}
 	addDocument := func(knowledgeBaseID, knowledgeID string) (*types.Knowledge, error) {
@@ -478,7 +516,7 @@ func workspaceSourceRefsFromResumeSources(
 			// registered OriginalCatalog ref can supply those exact fields.
 			return types.KnowledgeOriginalRef{}, ErrWorkspaceUnavailable
 		}
-		size := int64(-1)
+		var size int64
 		version := approved.Revision
 		if document.OctoLifecycle != nil {
 			var lifecycle types.KnowledgeLifecycle
@@ -517,14 +555,9 @@ func workspaceSourceRefsFromResumeSources(
 				return types.KnowledgeOriginalRef{}, ErrWorkspaceUnavailable
 			}
 			size = resource.Size
-			if originalRef {
-				kind = "original"
-			} else {
-				kind = resource.Kind
-				if kind == "" {
-					kind = "original"
-				}
-			}
+			// Approved source-file resources are the durable original source,
+			// even when the generic resource reader labels them "file".
+			kind = "original"
 		}
 		if !originalRef && !document.IsManual() && resource != nil {
 			relation := source.ResourceRelation

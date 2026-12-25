@@ -585,12 +585,13 @@ func (s *Service) deliverIMProjectOutputs(
 		}
 		state := outputDeliveryState(sendErr)
 		report(i, state)
-		if state == "sent" {
+		switch state {
+		case "sent":
 			recordTeamFile(ctx)
 			sent = append(sent, artifact.FileName)
-		} else if state == "failed" {
+		case "failed":
 			failed = append(failed, artifact.FileName)
-		} else {
+		default:
 			unknown = append(unknown, artifact.FileName)
 		}
 		if err := binding.noteTeamReceipt(ctx, msg.ID, artifacts, i, state); err != nil {

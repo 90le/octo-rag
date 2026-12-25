@@ -74,6 +74,35 @@ func TestManagedDocumentsIncludeUnboundDraftOnlyWithNativeManagementGrant(t *tes
 	require.False(t, trace.succeeded, "management reads must not authorize a knowledge-gap registration")
 }
 
+func TestRevalidateManagedDocumentResumeSourceRejectsStaleView(t *testing.T) {
+	row := manualDocument(t, "doc-stale", "kb-a", "Exact draft body", types.ManualKnowledgeStatusDraft)
+	view, err := managedDocumentView(row, true)
+	require.NoError(t, err)
+	digest, err := types.ResumeDocumentDigest(view)
+	require.NoError(t, err)
+	source := types.ResumeSource{
+		Kind: types.ResumeSourceKindDocument, KnowledgeBaseID: row.KnowledgeBaseID,
+		KnowledgeID: row.ID, DocumentRevision: view.Revision,
+		DocumentState: managedDocumentState(view), Digest: digest,
+	}
+	require.True(t, RevalidateManagedDocumentResumeSource(row, source))
+
+	changedBody := *row
+	changedBody.Metadata, err = types.NewManualKnowledgeMetadata(
+		"Changed body", types.ManualKnowledgeStatusDraft, 1,
+	).ToJSON()
+	require.NoError(t, err)
+	require.False(t, RevalidateManagedDocumentResumeSource(&changedBody, source))
+
+	changedState := *row
+	changedState.ParseStatus = "ready"
+	require.False(t, RevalidateManagedDocumentResumeSource(&changedState, source))
+
+	changedRevision := *row
+	changedRevision.UpdatedAt = row.UpdatedAt.Add(time.Second)
+	require.False(t, RevalidateManagedDocumentResumeSource(&changedRevision, source))
+}
+
 func TestManagedDocumentsRejectQueryOnlyRevokedAndGuessedIDs(t *testing.T) {
 	s := testService(t)
 	calls := 0

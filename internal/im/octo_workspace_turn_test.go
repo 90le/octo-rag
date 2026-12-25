@@ -398,7 +398,7 @@ func projectOutputContext(t *testing.T, f *resendFixture) (context.Context, *qaR
 
 func projectDeliveryContext(t *testing.T, f *resendFixture) (context.Context, *qaRequest, *types.Message, *projectOutputCollector, *projectOrderLog) {
 	t.Helper()
-	return projectOutputContextFor(t, f, "生成 report.pdf 并发送给我")
+	return projectOutputContextFor(t, f, "生成 draft.txt 和 report.pdf 并发送给我")
 }
 
 func projectOutputContextFor(t *testing.T, f *resendFixture, question string) (context.Context, *qaRequest, *types.Message, *projectOutputCollector, *projectOrderLog) {
@@ -547,7 +547,7 @@ func TestIMProjectSandboxPersistenceFailureLeavesNoPointerOrRows(t *testing.T) {
 	// The main path would now finalize artifacts and index current outputs.
 	// Since registration never committed, neither the index nor a resend pointer
 	// may claim the prematurely persisted text artifact.
-	answer = f.service.finalizeIMArtifacts(ctx, msg, answer, true)
+	_ = f.service.finalizeIMArtifacts(ctx, msg, answer, true)
 	msg.IsCompleted = true
 	textArtifacts := f.service.persistIMDeliveredText(ctx, msg)
 	recordOctoOutputs(ctx, msg, textArtifacts)
@@ -601,7 +601,7 @@ func TestIMProjectPartialStageFailureCommitsOnlyVerifiedOutputs(t *testing.T) {
 	var rows []types.MessageArtifactRecord
 	require.NoError(t, f.service.db.Find(&rows).Error)
 	require.Len(t, rows, 1)
-	answer = f.service.finalizeIMArtifacts(ctx, msg, answer, true)
+	_ = f.service.finalizeIMArtifacts(ctx, msg, answer, true)
 	msg.IsCompleted = true
 	textArtifacts := f.service.persistIMDeliveredText(ctx, msg)
 	recordOctoOutputs(ctx, msg, textArtifacts)

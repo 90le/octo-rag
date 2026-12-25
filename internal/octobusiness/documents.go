@@ -198,7 +198,7 @@ func (s *Service) ValidateResumeSource(ctx context.Context, source types.ResumeS
 // conversion. It prevents a proof validated just before the query from being
 // recorded against a document that changed between those two steps.
 func RevalidateManagedDocumentResumeSource(document *types.Knowledge, source types.ResumeSource) bool {
-	if document == nil || !types.IsCurrentReferenceDocument(document) ||
+	if document == nil || document.DeletedAt.Valid ||
 		source.Kind != types.ResumeSourceKindDocument ||
 		source.KnowledgeBaseID != document.KnowledgeBaseID ||
 		source.KnowledgeID != document.ID || source.DocumentRevision == "" || source.Digest == "" {
