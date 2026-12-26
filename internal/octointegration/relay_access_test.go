@@ -117,15 +117,26 @@ func TestResolveExternalAccessCoversAllBlockersAndProtectsNames(t *testing.T) {
 	require.Equal(t, dOff.FixPath, simData["fix_path"])
 	channelOn = true
 
-	// agent_off_unapproved.
+	// Internal CollaborationModeOff no longer implicitly blocks external consultation
+	// when the entry agent is enabled and an authorized target exists.
 	agentOff := agent
 	agentOff.Config.Collaboration = &types.CollaborationConfig{Mode: types.CollaborationModeOff}
 	reqOff := baseReq()
 	reqOff.Agent = &agentOff
 	dAgentOff, err := store.ResolveExternalAccess(t.Context(), reqOff)
 	require.NoError(t, err)
-	require.Equal(t, AccessBlockerAgentOffUnapproved, dAgentOff.PrimaryBlocker)
-	require.NotEmpty(t, dAgentOff.FixPath)
+	require.True(t, dAgentOff.Enabled)
+	require.Equal(t, AccessBlockerNone, dAgentOff.PrimaryBlocker)
+	require.Empty(t, dAgentOff.FixPath)
+
+	// Explicit agent local_only policy blocks even when authorized target exists.
+	require.NoError(t, s.db.Create(&ExpertPolicy{TenantID: 1, Kind: "agent", OwnerID: agent.ID, Mode: "inherit", TargetIDs: "[]", Strategy: "local_only", Revision: 1}).Error)
+	dAgentLocal, err := store.ResolveExternalAccess(t.Context(), reqOff)
+	require.NoError(t, err)
+	require.False(t, dAgentLocal.Enabled)
+	require.Equal(t, AccessBlockerLocalOnly, dAgentLocal.PrimaryBlocker)
+	require.NotEmpty(t, dAgentLocal.FixPath)
+	require.NoError(t, s.db.Where("kind='agent' AND owner_id=?", agent.ID).Delete(&ExpertPolicy{}).Error)
 
 	// agent_policy_disabled.
 	require.NoError(t, s.db.Create(&ExpertPolicy{TenantID: 1, Kind: "agent", OwnerID: agent.ID, Mode: "disabled", TargetIDs: "[]", Strategy: "inherit", Revision: 1}).Error)

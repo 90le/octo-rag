@@ -18,23 +18,16 @@ func (h *Handler) WithRelayChannelPolicy(check func(map[string]any) bool) *Handl
 	return h
 }
 
-// ExternalChoiceAllowed preserves a legacy all-off setting, even if a
-// product policy existed before the independent external switch. Its
-// presence alone cannot prove that an administrator opted in.
+// ExternalChoiceAllowed evaluates external consultation eligibility via the
+// unified policy SSOT: authorized targets remain active by default (even when
+// internal CollaborationConfig.Mode == "off") unless explicitly disabled at the
+// agent external policy level or backed by an invalid config.
 func (s *Store) ExternalChoiceAllowed(ctx context.Context, tenant uint64, agentID string, policy *types.CollaborationConfig) bool {
-	if tenant == 0 || !validID(agentID) || ctx.Err() != nil {
+	if s == nil || s.db == nil || tenant == 0 || !validID(agentID) || ctx.Err() != nil {
 		return false
 	}
-	if policy == nil || policy.Mode != types.CollaborationModeOff {
-		return true
-	}
-	var p ExpertPolicy
-	err := s.db.WithContext(ctx).Where("tenant_id=? AND kind=? AND owner_id=?", tenant, "agent", agentID).Take(&p).Error
-	if err != nil || !p.approvedExternally() {
-		return false
-	}
-	view, err := p.view()
-	return err == nil && view.enabled()
+	eval, err := s.evaluateExternalPolicyRules(s.db.WithContext(ctx), tenant, agentID, "", policy)
+	return err == nil && eval.blocker == AccessBlockerNone
 }
 
 type previewAuthority struct {

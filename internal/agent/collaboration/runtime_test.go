@@ -947,3 +947,44 @@ func TestPublishOnlyDeliversSuccessfulArtifacts(t *testing.T) {
 		require.Len(t, r.Result.Artifacts, 1, "transcript records stay intact")
 	}
 }
+
+func TestSpawnBatchAllowsDynamicTasksOnlyForOptionalFixedTeam(t *testing.T) {
+	s, base := testStore(t)
+	ctx := t.Context()
+	scope := Scope{base.TenantID, "imc:optional-fixed", base.SessionID, "turn-optional-fixed"}
+	r := New(s, nil)
+	b, err := r.AcquireLocalParent(ctx, scope)
+	require.NoError(t, err)
+	require.NoError(t, r.ConfigureLocal(ctx, scope, b.ParentOwner, &types.CollaborationConfig{
+		Mode:    types.CollaborationModeAuto,
+		Members: []types.CollaborationMember{{Name: "fixed_seat"}},
+	}))
+
+	// Explicit non-fixed auto roster still rejects unknown dynamic task names.
+	_, err = r.SpawnBatchWithReceipts(b.Context(ctx), scope, []SpawnRequest{{
+		Key: "dyn-1", Name: "dynamic_worker", Config: "{}", Query: "do work",
+	}})
+	require.ErrorIs(t, err, ErrScope)
+
+	// Optional fixed team in auto mode allows dynamic task_name with empty AgentID
+	// before consult_team binds FixedTeam, while rejecting non-empty AgentID.
+	optCtx := WithFixedTeam(b.Context(ctx), &FixedTeamAdmission{RequireInternal: false})
+	_, err = r.SpawnBatchWithReceipts(optCtx, scope, []SpawnRequest{{
+		Key: "dyn-2", Name: "dynamic_worker", AgentID: "other", Config: "{}", Query: "do work",
+	}})
+	require.ErrorIs(t, err, ErrScope)
+
+	receipts, err := r.SpawnBatchWithReceipts(optCtx, scope, []SpawnRequest{{
+		Key: "dyn-3", Name: "dynamic_worker", Config: "{}", Query: "do work",
+	}})
+	require.NoError(t, err)
+	require.Len(t, receipts, 1)
+	require.Equal(t, "dynamic_worker", receipts[0].TaskName)
+
+	// Required fixed team admission does not bypass roster check.
+	reqCtx := WithFixedTeam(b.Context(ctx), &FixedTeamAdmission{RequireInternal: true})
+	_, err = r.SpawnBatchWithReceipts(reqCtx, scope, []SpawnRequest{{
+		Key: "dyn-4", Name: "dynamic_worker_2", Config: "{}", Query: "do work",
+	}})
+	require.ErrorIs(t, err, ErrScope)
+}

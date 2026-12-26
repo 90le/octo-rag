@@ -535,3 +535,35 @@ func TestOctoTeamPolicyExternalLimitsAllowlistAndResolution(t *testing.T) {
 	require.Equal(t, 5, batch)
 	require.Equal(t, 11, calls)
 }
+
+func TestOctoAgentPolicyMultiLayerSSOTDelegation(t *testing.T) {
+	ch := &IMChannel{
+		Platform: "octo", TenantID: 1, AgentID: "agent", Enabled: true,
+		Credentials: Credentials(`{"account_id":"a","bot_uid":"b","collaboration":{"policy_version":1,"mode":"auto","max_concurrency":4,"timeout_seconds":0,"external_max_batch":6,"external_max_turn_calls":24}}`),
+	}
+	agentCfg := &types.CollaborationConfig{
+		Mode: types.CollaborationModeAuto, PolicyVersion: types.CollaborationPolicyVersion,
+		MaxConcurrency: 2, TimeoutSeconds: 900, ExternalMaxBatch: 5, ExternalMaxTurnCalls: 20,
+		CostLimitMicros: 500, CostCurrency: "CNY",
+	}
+	teamCfg := &types.CollaborationConfig{
+		Mode: types.CollaborationModeRequired, // legacy v0 omitted timeout -> 600s + review
+	}
+	policy, resolution := resolveOctoAgentPolicy(ch, agentCfg, teamCfg)
+	require.Equal(t, types.CollaborationModeRequired, policy.Mode)
+	require.Equal(t, 2, policy.MaxConcurrency)
+	require.Equal(t, types.CollaborationLegacyTimeoutSeconds, policy.TimeoutSeconds)
+	require.Equal(t, 5, policy.ExternalMaxBatch)
+	require.Equal(t, 20, policy.ExternalMaxTurnCalls)
+	require.True(t, resolution.View.RequiresReview)
+
+	// Currency conflict across layers fails closed to off while preserving external limits.
+	conflictTeam := &types.CollaborationConfig{
+		Mode: types.CollaborationModeAuto, PolicyVersion: types.CollaborationPolicyVersion,
+		CostLimitMicros: 100, CostCurrency: "USD", ExternalMaxBatch: 4,
+	}
+	conflictPolicy, _ := resolveOctoAgentPolicy(ch, agentCfg, conflictTeam)
+	require.Equal(t, types.CollaborationModeOff, conflictPolicy.Mode)
+	require.Equal(t, 4, conflictPolicy.ExternalMaxBatch)
+	require.Equal(t, 20, conflictPolicy.ExternalMaxTurnCalls)
+}

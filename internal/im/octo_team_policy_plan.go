@@ -18,99 +18,48 @@ func resolveOctoAgentPolicy(
 ) (OctoTeamPolicy, types.CollaborationPolicyResolution) {
 	channelPolicy := OctoTeamPolicyFor(channel)
 	policy := channelPolicy
-	var agent *types.CollaborationConfig
-	anyLegacy := false
-	currencyConflict := false
-	agentOff := channelPolicy.Mode == types.CollaborationModeOff
+	in := types.CollaborationPolicyInput{
+		Surface: "im",
+		Channel: channelPolicy.CollaborationConfig(),
+	}
 	for _, cfg := range limits {
 		if cfg == nil {
 			continue
 		}
-		if err := cfg.Validate(); err != nil {
-			policy.Mode = types.CollaborationModeOff
-			resolution, _ := types.ResolveCollaborationPolicy(types.CollaborationPolicyInput{
-				Surface: "im", Channel: channelPolicy.CollaborationConfig(),
-				Agent: &types.CollaborationConfig{Mode: types.CollaborationModeOff},
-			})
-			if resolution.Config != nil {
-				policy.ExternalMaxBatch = resolution.Config.ExternalMaxBatch
-				policy.ExternalMaxTurnCalls = resolution.Config.ExternalMaxTurnCalls
-			}
-			return policy, resolution
-		}
-		if agent == nil {
-			agent = &types.CollaborationConfig{Mode: types.CollaborationModeAuto}
-		}
-		if cfg.ExternalMaxBatch > 0 {
-			if agent.ExternalMaxBatch == 0 || cfg.ExternalMaxBatch < agent.ExternalMaxBatch {
-				agent.ExternalMaxBatch = cfg.ExternalMaxBatch
-			}
-		}
-		if cfg.ExternalMaxTurnCalls > 0 {
-			if agent.ExternalMaxTurnCalls == 0 || cfg.ExternalMaxTurnCalls < agent.ExternalMaxTurnCalls {
-				agent.ExternalMaxTurnCalls = cfg.ExternalMaxTurnCalls
-			}
-		}
-		if cfg.Mode == types.CollaborationModeOff {
-			agentOff = true
-			continue
-		}
-		if agentOff {
-			continue
-		}
-		if cfg.Mode == types.CollaborationModeRequired {
-			agent.Mode = types.CollaborationModeRequired
-		}
-		if cfg.MaxConcurrency > 0 {
-			if agent.MaxConcurrency == 0 || cfg.MaxConcurrency < agent.MaxConcurrency {
-				agent.MaxConcurrency = cfg.MaxConcurrency
-			}
-		}
-		timeout := cfg.TimeoutSeconds
-		if cfg.PolicyVersion < types.CollaborationPolicyVersion {
-			anyLegacy = true
-			if timeout == 0 {
-				timeout = types.CollaborationLegacyTimeoutSeconds
-			}
-		}
-		if timeout > 0 && (agent.TimeoutSeconds == 0 || timeout < agent.TimeoutSeconds) {
-			agent.TimeoutSeconds = timeout
-		}
-		if cfg.ModelCallLimit > 0 && (agent.ModelCallLimit == 0 || cfg.ModelCallLimit < agent.ModelCallLimit) {
-			agent.ModelCallLimit = cfg.ModelCallLimit
-		}
-		if cfg.TokenLimit > 0 && (agent.TokenLimit == 0 || cfg.TokenLimit < agent.TokenLimit) {
-			agent.TokenLimit = cfg.TokenLimit
-		}
-		if cfg.CostLimitMicros > 0 && (agent.CostLimitMicros == 0 || cfg.CostLimitMicros < agent.CostLimitMicros) {
-			if agent.CostLimitMicros > 0 && agent.CostCurrency != cfg.CostCurrency {
-				currencyConflict = true
-			}
-			agent.CostLimitMicros, agent.CostCurrency = cfg.CostLimitMicros, cfg.CostCurrency
-		} else if cfg.CostLimitMicros > 0 && cfg.CostCurrency != agent.CostCurrency {
-			currencyConflict = true
-		}
-	}
-	if currencyConflict || agentOff {
-		if agent == nil {
-			agent = &types.CollaborationConfig{}
-		}
-		agent.Mode = types.CollaborationModeOff
-		policy.Mode = types.CollaborationModeOff
-	}
-	if agent != nil {
-		if anyLegacy {
-			agent.PolicyVersion = 0
+		if in.Agent == nil {
+			in.Agent = cfg
 		} else {
-			agent.PolicyVersion = types.CollaborationPolicyVersion
+			in.ExtraLayers = append(in.ExtraLayers, types.CollaborationPolicyLayer{
+				Source: types.PolicySourceAgent,
+				Config: cfg,
+			})
 		}
 	}
-	resolution, err := types.ResolveCollaborationPolicy(types.CollaborationPolicyInput{
-		Surface: "im", Agent: agent, Channel: channelPolicy.CollaborationConfig(),
-	})
+	resolution, err := types.ResolveCollaborationPolicy(in)
 	if err != nil {
 		policy.Mode = types.CollaborationModeOff
-		return policy, resolution
+		offAgent := &types.CollaborationConfig{Mode: types.CollaborationModeOff}
+		for _, cfg := range limits {
+			if cfg == nil || cfg.Validate() != nil {
+				continue
+			}
+			if cfg.ExternalMaxBatch > 0 && (offAgent.ExternalMaxBatch == 0 || cfg.ExternalMaxBatch < offAgent.ExternalMaxBatch) {
+				offAgent.ExternalMaxBatch = cfg.ExternalMaxBatch
+			}
+			if cfg.ExternalMaxTurnCalls > 0 && (offAgent.ExternalMaxTurnCalls == 0 || cfg.ExternalMaxTurnCalls < offAgent.ExternalMaxTurnCalls) {
+				offAgent.ExternalMaxTurnCalls = cfg.ExternalMaxTurnCalls
+			}
+		}
+		fallback, _ := types.ResolveCollaborationPolicy(types.CollaborationPolicyInput{
+			Surface: "im",
+			Channel: channelPolicy.CollaborationConfig(),
+			Agent:   offAgent,
+		})
+		if fallback.Config != nil {
+			policy.ExternalMaxBatch = fallback.Config.ExternalMaxBatch
+			policy.ExternalMaxTurnCalls = fallback.Config.ExternalMaxTurnCalls
+		}
+		return policy, fallback
 	}
 	policy.Mode = resolution.View.Mode.Mode
 	policy.MaxConcurrency = int(resolution.View.MaxConcurrency.Value)

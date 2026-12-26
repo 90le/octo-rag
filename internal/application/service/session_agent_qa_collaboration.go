@@ -47,24 +47,7 @@ func AgentCollaborationView(ctx context.Context, agent *types.CustomAgent) *type
 		return agent
 	}
 	view := *agent
-	policy := *agent.Config.Collaboration
-	if policy.PolicyVersion < types.CollaborationPolicyVersion &&
-		policy.TimeoutSeconds == 0 && policy.Mode != types.CollaborationModeOff {
-		// Do not show a legacy omitted timeout as unlimited in an editor:
-		// v1.3 executed it with the 600-second default.
-		policy.TimeoutSeconds = types.CollaborationLegacyTimeoutSeconds
-	}
-	if policy.PolicyVersion < types.CollaborationPolicyVersion &&
-		policy.MaxConcurrency == 0 && policy.Mode != types.CollaborationModeOff {
-		// Pre-v1.4 Web groups kept at most three children. Materialize that
-		// effective value so an editor confirming an unrelated mode change
-		// cannot silently widen the saved policy to four.
-		policy.MaxConcurrency = types.CollaborationWebLegacyConcurrency
-	}
-	if !editable {
-		policy.Members = nil
-	}
-	view.Config.Collaboration = &policy
+	view.Config.Collaboration = types.CollaborationViewConfig(agent.Config.Collaboration, editable)
 	return &view
 }
 
@@ -138,51 +121,8 @@ func ValidateCollaborationSelection(
 // CollaborationNeedsEditor allows viewers to narrow a turn, never to
 // require delegation, replace members or exceed the stored resource ceilings.
 func CollaborationNeedsEditor(stored, turn *types.CollaborationConfig) bool {
-	if turn == nil {
-		return false
-	}
-	if stored == nil {
-		stored = &types.CollaborationConfig{}
-	}
-	timeout := stored.TimeoutSeconds
-	concurrency := stored.MaxConcurrency
-	if concurrency == 0 {
-		concurrency = types.MaxCollaborationConcurrency
-		if stored.PolicyVersion < types.CollaborationPolicyVersion {
-			// Legacy Web groups kept at most three children.
-			concurrency = types.CollaborationWebLegacyConcurrency
-		}
-	}
-	if timeout == 0 && stored.PolicyVersion < types.CollaborationPolicyVersion &&
-		stored.Mode != types.CollaborationModeOff {
-		// A pre-v1.4 stored row that omitted the timeout ran with 600s. A
-		// viewer cannot widen it to an unlimited override.
-		timeout = types.CollaborationLegacyTimeoutSeconds
-	}
-	timeoutExpanded := timeout > 0 && turn.TimeoutSeconds > timeout
-	if timeout > 0 && turn.PolicyVersion >= types.CollaborationPolicyVersion &&
-		turn.HasExplicit(types.CollaborationFieldTimeoutSeconds) && turn.TimeoutSeconds == 0 {
-		timeoutExpanded = true
-	}
-	quotaWidened := func(field string, storedValue, turnValue int64) bool {
-		if storedValue <= 0 {
-			return false
-		}
-		if turnValue > storedValue {
-			return true
-		}
-		return turn.PolicyVersion >= types.CollaborationPolicyVersion &&
-			turn.HasExplicit(field) && turnValue == 0
-	}
-	return turn.Members != nil ||
-		(turn.Mode == types.CollaborationModeRequired && stored.Mode != types.CollaborationModeRequired) ||
-		(turn.Mode == types.CollaborationModeAuto && stored.Mode == types.CollaborationModeOff) ||
-		timeoutExpanded || turn.MaxConcurrency > concurrency ||
-		quotaWidened(types.CollaborationFieldModelCallLimit, int64(stored.ModelCallLimit), int64(turn.ModelCallLimit)) ||
-		quotaWidened(types.CollaborationFieldTokenLimit, stored.TokenLimit, turn.TokenLimit) ||
-		(stored.CostLimitMicros > 0 && turn.CostLimitMicros > 0 &&
-			(stored.CostCurrency != turn.CostCurrency || turn.CostLimitMicros > stored.CostLimitMicros)) ||
-		quotaWidened(types.CollaborationFieldCostLimit, stored.CostLimitMicros, turn.CostLimitMicros)
+	expands, err := types.CollaborationTurnExpandsCeiling("web", stored, turn)
+	return err != nil || expands
 }
 
 // resolveTurnCollaboration never trusts a request body as proof of a channel

@@ -325,7 +325,7 @@ func TestReportCountsScopeAndSafeArtifacts(t *testing.T) {
 
 func TestToolRejectsSpoofedIdentityArguments(t *testing.T) {
 	s := testService(t)
-	result, err := NewTool(s).Execute(principalContext(testPrincipal()), json.RawMessage(`{"operation":"list_issues","user_id":"another-user"}`))
+	result, err := focusedToolByName(t, s, ToolIssues).Execute(principalContext(testPrincipal()), json.RawMessage(`{"action":"list","user_id":"another-user"}`))
 	require.NoError(t, err)
 	require.False(t, result.Success)
 	require.True(t, strings.Contains(result.Error, "invalid"))

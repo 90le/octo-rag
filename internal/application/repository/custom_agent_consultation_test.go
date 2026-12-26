@@ -14,42 +14,54 @@ func TestCustomAgentConsultationDefaultsAndRollback(t *testing.T) {
 	ctx := t.Context()
 	repo := NewCustomAgentRepository(db)
 	store := octointegration.NewStore(db)
-	canConsult := func(tenant uint64, id string, expected bool) {
+	canConsult := func(tenant uint64, id string, expectedFirst, expectedSecond bool) {
 		t.Helper()
 		permit, _, err := store.ExpertRestrictions(ctx, tenant, id, "source")
 		require.NoError(t, err)
-		require.Equal(t, expected, permit("first"))
-		require.False(t, permit("second"))
+		require.Equal(t, expectedFirst, permit("first"))
+		require.Equal(t, expectedSecond, permit("second"))
 	}
+
+	// Non-builtin agent creation no longer implicitly writes disabled rows to octo_expert_policies.
 	newAgent := &types.CustomAgent{ID: "new", TenantID: 1, Name: "Example"}
 	require.NoError(t, repo.CreateAgent(ctx, newAgent))
-	canConsult(1, newAgent.ID, false)
-	// Use old storage writes to represent agents created before separate
-	// switches. Two tenants may have the same ID, name and selected list.
+	var policyCount int64
+	require.NoError(t, db.Model(&octointegration.ExpertPolicy{}).Where("tenant_id = 1 AND kind = 'agent' AND owner_id = ?", newAgent.ID).Count(&policyCount).Error)
+	require.Zero(t, policyCount)
+	canConsult(1, newAgent.ID, true, true)
+
+	// CollaborationModeOff on create/update must not implicitly write or mutate octo_expert_policies.
 	for _, tenant := range []uint64{1, 2} {
 		agent := &types.CustomAgent{ID: "same", TenantID: tenant, Name: "Example"}
 		if tenant == 1 {
 			agent.Config.Collaboration = &types.CollaborationConfig{Mode: types.CollaborationModeOff}
 		}
-		require.NoError(t, db.Create(agent).Error)
-		require.NoError(t, db.Create(&octointegration.ExpertPolicy{TenantID: tenant, Kind: "agent", OwnerID: "same", Mode: "selected", Strategy: "auto", TargetIDs: `["first"]`, Revision: 3}).Error)
+		require.NoError(t, repo.CreateAgent(ctx, agent))
+		require.NoError(t, db.Create(&octointegration.ExpertPolicy{
+			TenantID: tenant, Kind: "agent", OwnerID: "same", Mode: "selected", Strategy: "auto", TargetIDs: `["first"]`, Revision: 3,
+		}).Error)
 	}
-	canConsult(1, "same", false)
-	canConsult(2, "same", true)
+	canConsult(1, "same", true, false)
+	canConsult(2, "same", true, false)
+
 	agent, err := repo.GetAgentByID(ctx, "same", 1)
 	require.NoError(t, err)
 	agent.Config.Collaboration.Mode = types.CollaborationModeAuto
 	require.NoError(t, repo.UpdateAgent(ctx, agent, time.Time{}))
-	canConsult(1, "same", false)
-	canConsult(2, "same", true)
+	agent.Config.Collaboration.Mode = types.CollaborationModeOff
+	require.NoError(t, repo.UpdateAgent(ctx, agent, agent.UpdatedAt))
+
 	var policy octointegration.ExpertPolicy
 	require.NoError(t, db.Where("tenant_id=1 AND kind='agent' AND owner_id='same'").Take(&policy).Error)
-	require.Equal(t, "local_only", policy.Strategy)
+	require.Equal(t, "auto", policy.Strategy)
 	require.Equal(t, `["first"]`, policy.TargetIDs)
-	require.EqualValues(t, 4, policy.Revision)
-	require.NoError(t, db.Exec("CREATE TRIGGER reject_agent_policy BEFORE INSERT ON octo_expert_policies BEGIN SELECT RAISE(ABORT,'failure'); END").Error)
-	require.Error(t, repo.CreateAgent(ctx, &types.CustomAgent{ID: "failed", TenantID: 1, Name: "Example"}))
-	_, err = repo.GetAgentByID(ctx, "failed", 1)
-	require.ErrorIs(t, err, ErrCustomAgentNotFound)
-	canConsult(2, "same", true)
+	require.EqualValues(t, 3, policy.Revision)
+	canConsult(1, "same", true, false)
+	canConsult(2, "same", true, false)
+
+	// Explicit disabled policy blocks consultation cleanly.
+	require.NoError(t, db.Model(&octointegration.ExpertPolicy{}).Where("tenant_id=1 AND kind='agent' AND owner_id='same'").
+		Updates(map[string]any{"mode": "disabled", "target_ids": "[]", "revision": 4}).Error)
+	canConsult(1, "same", false, false)
+	canConsult(2, "same", true, false)
 }

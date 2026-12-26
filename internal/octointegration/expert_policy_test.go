@@ -177,31 +177,26 @@ func TestRelayExpertLegacyOffAndIndependentConsultation(t *testing.T) {
 		require.False(t, permit(second))
 		require.Equal(t, !allow, strategy == "local_only")
 	}
-	check(false)
+	// Internal CollaborationModeOff keeps authorized external consultation active by default.
+	check(true)
 	loaded := relayRequest(t, r, "GET", path, nil, false, 200)
 	require.Contains(t, loaded, first)
-	require.Contains(t, loaded, `"external_enabled":false`)
-	body := gin.H{"revision": 2, "mode": "selected", "strategy": "auto", "target_ids": []string{first}}
-	relayRequest(t, r, "PUT", path, body, false, 400)
-	body["external_enabled"] = true
-	relayRequest(t, r, "PUT", path, body, false, 200)
-	check(true)
-	// The independent opt-in belongs to exactly one revision. A previous
-	// client cannot reuse that bit after changing a policy.
-	require.NoError(t, s.db.Exec("UPDATE octo_expert_policies SET revision=revision+1 WHERE tenant_id=1 AND owner_id='custom' AND kind='agent'").Error)
-	check(false)
-	body["revision"] = 4
-	relayRequest(t, r, "PUT", path, body, false, 200)
-	check(true)
+	require.Contains(t, loaded, `"external_enabled":true`)
+	// Mismatched external_enabled is still rejected.
+	relayRequest(t, r, "PUT", path, gin.H{"revision": 2, "mode": "selected", "strategy": "auto", "target_ids": []string{first}, "external_enabled": false}, false, 400)
+	// Explicit disable at scope level blocks consultation.
 	relayRequest(t, r, "PUT", "/policies/scope/"+scope, gin.H{"revision": 0, "mode": "disabled", "strategy": "inherit", "target_ids": []string{}}, false, 200)
 	check(false)
-	relayRequest(t, r, "PUT", path, gin.H{"revision": 5, "mode": "disabled", "strategy": "inherit", "target_ids": []string{}, "external_enabled": false}, false, 200)
-	relayRequest(t, r, "PUT", path, body, false, 409)
+	// Re-enabling scope restores authorized access.
 	relayRequest(t, r, "PUT", "/policies/scope/"+scope, gin.H{"revision": 1, "mode": "inherit", "strategy": "inherit", "target_ids": []string{}}, false, 200)
+	check(true)
+	// Explicit disable at agent level blocks consultation, and explicit re-enable restores it.
+	relayRequest(t, r, "PUT", path, gin.H{"revision": 2, "mode": "disabled", "strategy": "inherit", "target_ids": []string{}, "external_enabled": false}, false, 200)
 	check(false)
-	body["revision"] = 6
-	delete(body, "external_enabled")
-	relayRequest(t, r, "PUT", path, body, false, 400)
+	relayRequest(t, r, "PUT", path, gin.H{"revision": 3, "mode": "selected", "strategy": "auto", "target_ids": []string{first}}, false, 200)
+	check(true)
+	// Explicit local_only at agent level blocks consultation.
+	relayRequest(t, r, "PUT", path, gin.H{"revision": 4, "mode": "selected", "strategy": "local_only", "target_ids": []string{first}, "external_enabled": false}, false, 200)
 	check(false)
 	permit, _, err := s.ExpertRestrictions(ctx, 2, "custom", scope)
 	require.Error(t, err)

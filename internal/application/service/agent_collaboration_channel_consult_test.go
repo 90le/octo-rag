@@ -54,7 +54,7 @@ func TestConsultTeamAutomaticBindingDefersCoordinator(t *testing.T) {
 			require.NotNil(t, turn)
 			defer turn.parent.End(false)
 			require.Contains(t, registry.ListTools(), "consult_team")
-			require.NotContains(t, registry.ListTools(), "spawn_agent")
+			require.Contains(t, registry.ListTools(), "spawn_agent")
 			g := f.group(t)
 			require.Empty(t, g.Members)
 			require.Nil(t, g.FixedTeam)
@@ -93,4 +93,89 @@ func TestConsultTeamExplicitIterationKeepsFiniteReservation(t *testing.T) {
 	require.Equal(t, (collaboration.FixedTeamTaskLimit+2)*5, g.ModelAccount.Limit)
 	require.Equal(t, collaboration.DefaultEntryReserve, g.EntryReserve)
 	require.Len(t, g.ModelAccount.Attempts, 1)
+}
+
+func TestConsultTeamOptionalAllowsDynamicSpawnAndHandlesPreDispatchFailure(t *testing.T) {
+	f := newChannelTestTurn(t)
+	f.cfg.Collaboration.Mode = types.CollaborationModeAuto
+	fixed := &collaboration.FixedTeamAdmission{
+		RequireInternal: false,
+		Team: collaboration.AdmittedTeam{
+			ID: "team-auto", Revision: 1, LeadAgentID: "agent",
+			Seats: []collaboration.TeamSeat{
+				{Name: "research", Kind: "local", Ref: "worker-research", Revision: 1},
+				{Name: "review", Kind: "local", Ref: "worker-review", Revision: 1},
+			},
+		},
+	}
+	ctx := collaboration.WithFixedTeam(f.ctx, fixed)
+	engine := &agent.AgentEngine{}
+	registry := tools.NewToolRegistry()
+	registry.RegisterTool(tools.NewTodoWriteTool())
+	require.NoError(t, f.service.attach(ctx, engine, registry, f.cfg, "parent", "message"))
+	turn := f.service.channelTurn(f.scope)
+	require.NotNil(t, turn)
+	defer turn.parent.End(false)
+
+	// Both consult_team and dynamic spawn_agent are exposed for optional fixed teams.
+	require.Contains(t, registry.ListTools(), "consult_team")
+	require.Contains(t, registry.ListTools(), "spawn_agent")
+
+	// Spawning a dynamic subagent works without triggering the fixed team.
+	callCtx := tools.WithToolExecContext(ctx, &tools.ToolExecContext{
+		SessionID: "parent", AssistantMessageID: "message", ToolCallID: "call-1",
+	})
+	res, err := registry.ExecuteTool(callCtx, "spawn_agent", json.RawMessage(`{"task_name":"editor_alpha","message":"revise draft"}`))
+	require.NoError(t, err)
+	require.True(t, res.Success, "%+v", res)
+	g := f.group(t)
+	require.Nil(t, g.FixedTeam)
+	require.Len(t, g.Members, 1)
+	require.Equal(t, "editor_alpha", g.Members[0].Name)
+
+	// Colliding with a fixed seat name or supplying an arbitrary agent_id fails closed.
+	badSeat, err := registry.ExecuteTool(callCtx, "spawn_agent", json.RawMessage(`{"task_name":"research","message":"bypass"}`))
+	require.NoError(t, err)
+	require.False(t, badSeat.Success)
+	badAgent, err := registry.ExecuteTool(callCtx, "spawn_agent", json.RawMessage(`{"task_name":"editor_beta","agent_id":"other","message":"bypass"}`))
+	require.NoError(t, err)
+	require.False(t, badAgent.Success)
+
+	// Calling consult_team pre-dispatch failure when optional returns a structured tool error
+	// instead of crashing the parent turn.
+	consultRes, err := registry.ExecuteTool(callCtx, "consult_team", json.RawMessage(`{}`))
+	require.NoError(t, err)
+	require.NotNil(t, consultRes)
+	require.False(t, consultRes.Success)
+	require.Equal(t, "team_unavailable", consultRes.Data["code"])
+}
+
+func TestCoordinateChannelTeamToleratesAlreadyConfiguredRuntime(t *testing.T) {
+	f := newChannelTestTurn(t)
+	f.cfg.Collaboration.Mode = types.CollaborationModeAuto
+	f.cfg.Collaboration.Members = []types.CollaborationMember{{Name: "research"}}
+	fixed := &collaboration.FixedTeamAdmission{
+		RequireInternal: false,
+		Team: collaboration.AdmittedTeam{
+			ID: "team-auto", Revision: 1, LeadAgentID: "a",
+			Seats: []collaboration.TeamSeat{
+				{Name: "research", Kind: "local", Ref: "a", Revision: 1},
+			},
+		},
+	}
+	ctx := collaboration.WithFixedTeam(f.ctx, fixed)
+	require.NoError(t, f.service.attach(ctx, &agent.AgentEngine{}, tools.NewToolRegistry(), f.cfg, "parent", "message"))
+	turn := f.service.channelTurn(f.scope)
+	require.NotNil(t, turn)
+	defer turn.parent.End(false)
+	budgetBefore := turn.parent.ModelBudget
+	require.NotNil(t, budgetBefore)
+	require.True(t, f.group(t).Configured)
+
+	// coordinateChannelTeam runs against the already-configured parent without failing on
+	// duplicate ConfigureLocal and preserves b.ModelBudget.
+	err := f.service.coordinateChannelTeam(ctx, turn, fixed, f.cfg)
+	require.Error(t, err) // stops at nil sessionService.modelService after ReadParent/ConfigureLocal check
+	require.NotContains(t, err.Error(), "configure")
+	require.Same(t, budgetBefore, turn.parent.ModelBudget)
 }

@@ -328,15 +328,23 @@ func TestRelayOldClientCannotReopenLegacyOff(t *testing.T) {
 	store, r, scope, first, _ := setupExpertPolicy(t)
 	config := types.CustomAgentConfig{Collaboration: &types.CollaborationConfig{Mode: types.CollaborationModeOff}}
 	require.NoError(t, store.db.Model(&types.CustomAgent{}).Where("tenant_id=1 AND id='custom'").UpdateColumn("config", config).Error)
-	old := gin.H{"revision": 0, "mode": "inherit", "strategy": "auto", "target_ids": []string{}}
-	const path = "/policies/agent/custom"
-	relayRequest(t, r, "PUT", path, old, false, 400)
+	// Internal CollaborationModeOff keeps authorized external consultation active by default.
 	allowed, strategy, err := store.ExpertRestrictions(t.Context(), 1, "custom", scope)
+	require.NoError(t, err)
+	require.True(t, allowed(first))
+	require.Equal(t, "inherit", strategy)
+
+	const path = "/policies/agent/custom"
+	// Explicit disable blocks consultation, and contradicting external_enabled=true is rejected.
+	relayRequest(t, r, "PUT", path, gin.H{"revision": 0, "mode": "disabled", "strategy": "inherit", "target_ids": []string{}, "external_enabled": true}, false, 400)
+	relayRequest(t, r, "PUT", path, gin.H{"revision": 0, "mode": "disabled", "strategy": "inherit", "target_ids": []string{}}, false, 200)
+	allowed, strategy, err = store.ExpertRestrictions(t.Context(), 1, "custom", scope)
 	require.NoError(t, err)
 	require.False(t, allowed(first))
 	require.Equal(t, "local_only", strategy)
-	old["external_enabled"] = true
-	relayRequest(t, r, "PUT", path, old, false, 200)
+
+	// Explicit enable restores consultation cleanly.
+	relayRequest(t, r, "PUT", path, gin.H{"revision": 1, "mode": "inherit", "strategy": "auto", "target_ids": []string{}, "external_enabled": true}, false, 200)
 	allowed, strategy, err = store.ExpertRestrictions(t.Context(), 1, "custom", scope)
 	require.NoError(t, err)
 	require.True(t, allowed(first))

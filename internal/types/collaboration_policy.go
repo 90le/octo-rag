@@ -153,6 +153,13 @@ type CollaborationPolicyView struct {
 	PolicyVersion             int                             `json:"policy_version,omitempty"`
 }
 
+// CollaborationPolicyLayer describes an additional policy layer (such as a
+// bound team template or secondary override) merged by ResolveCollaborationPolicy.
+type CollaborationPolicyLayer struct {
+	Source string
+	Config *CollaborationConfig
+}
+
 // CollaborationPolicyInput describes the server-owned layers for one
 // effective policy calculation. Turn is a per-turn narrower override.
 type CollaborationPolicyInput struct {
@@ -160,6 +167,7 @@ type CollaborationPolicyInput struct {
 	Agent                          *CollaborationConfig
 	Channel                        *CollaborationConfig
 	Turn                           *CollaborationConfig
+	ExtraLayers                    []CollaborationPolicyLayer
 	DeploymentModelCallLimit       int
 	DeploymentExternalMaxBatch     int
 	DeploymentExternalMaxTurnCalls int
@@ -231,6 +239,15 @@ func ResolveCollaborationPolicy(in CollaborationPolicyInput) (CollaborationPolic
 	if err := in.Turn.Validate(); err != nil {
 		return CollaborationPolicyResolution{}, err
 	}
+	extraLegacy := false
+	for _, layer := range in.ExtraLayers {
+		if err := layer.Config.Validate(); err != nil {
+			return CollaborationPolicyResolution{}, err
+		}
+		if layer.Config != nil && layer.Config.PolicyVersion < CollaborationPolicyVersion {
+			extraLegacy = true
+		}
+	}
 
 	agentLegacy := in.Agent != nil && in.Agent.PolicyVersion < CollaborationPolicyVersion
 	channelLegacy := in.Channel != nil && in.Channel.PolicyVersion < CollaborationPolicyVersion
@@ -238,7 +255,7 @@ func ResolveCollaborationPolicy(in CollaborationPolicyInput) (CollaborationPolic
 	storedLegacy := stored != nil && stored.PolicyVersion < CollaborationPolicyVersion
 	view := CollaborationPolicyView{
 		Surface:                   surface,
-		Legacy:                    agentLegacy || channelLegacy,
+		Legacy:                    agentLegacy || channelLegacy || extraLegacy,
 		ChildInheritsPolicy:       true,
 		ChildPermissionsIntersect: true,
 		PolicyVersion:             storedPolicyVersion(in),
@@ -273,11 +290,14 @@ func ResolveCollaborationPolicy(in CollaborationPolicyInput) (CollaborationPolic
 	concurrency := policyAccumulator{source: PolicySourceSystemDefault}
 	concurrency.add(maxConcurrencyCandidate(in.Channel, PolicySourceChannel))
 	concurrency.add(maxConcurrencyCandidate(in.Agent, PolicySourceAgent))
+	for _, layer := range in.ExtraLayers {
+		concurrency.add(maxConcurrencyCandidate(layer.Config, layerSource(layer)))
+	}
 	concurrency.add(maxConcurrencyCandidate(in.Turn, PolicySourceTurn))
 	concurrencyValue, concurrencyState, concurrencySource := defaultConcurrency, PolicyStateDefault, PolicySourceSystemDefault
 	if concurrency.limited {
 		concurrencyValue, concurrencyState, concurrencySource = concurrency.value, PolicyStateLimited, concurrency.source
-	} else if (agentLegacy || channelLegacy) && storedMaxConcurrency(in) == 0 {
+	} else if (agentLegacy || channelLegacy || extraLegacy) && storedMaxConcurrency(in) == 0 {
 		concurrencySource = PolicySourceLegacyAuto
 		concurrency.requiresReview = true
 	}
@@ -302,6 +322,11 @@ func ResolveCollaborationPolicy(in CollaborationPolicyInput) (CollaborationPolic
 	timeout := policyAccumulator{source: PolicySourceSystemDefault}
 	timeout.add(timeoutCandidate(in.Channel, PolicySourceChannel, channelLegacy))
 	timeout.add(timeoutCandidate(in.Agent, PolicySourceAgent, agentLegacy))
+	for _, layer := range in.ExtraLayers {
+		if layer.Config != nil {
+			timeout.add(timeoutCandidate(layer.Config, layerSource(layer), layer.Config.PolicyVersion < CollaborationPolicyVersion))
+		}
+	}
 	timeout.add(timeoutCandidate(in.Turn, PolicySourceTurn, false))
 	timeoutValue, timeoutState, timeoutSource := int64(0), PolicyStateUnlimited, PolicySourceSystemDefault
 	if timeout.limited {
@@ -398,6 +423,9 @@ func ResolveCollaborationPolicy(in CollaborationPolicyInput) (CollaborationPolic
 	}
 	batchAcc.add(externalMaxBatchCandidate(in.Channel, PolicySourceChannel))
 	batchAcc.add(externalMaxBatchCandidate(in.Agent, PolicySourceAgent))
+	for _, layer := range in.ExtraLayers {
+		batchAcc.add(externalMaxBatchCandidate(layer.Config, layerSource(layer)))
+	}
 	batchAcc.add(externalMaxBatchCandidate(in.Turn, PolicySourceTurn))
 	batchValue, batchState, batchSource := int64(DefaultExternalMaxBatch), PolicyStateDefault, PolicySourceSystemDefault
 	if batchAcc.limited {
@@ -426,6 +454,9 @@ func ResolveCollaborationPolicy(in CollaborationPolicyInput) (CollaborationPolic
 	}
 	turnCallsAcc.add(externalMaxTurnCallsCandidate(in.Channel, PolicySourceChannel))
 	turnCallsAcc.add(externalMaxTurnCallsCandidate(in.Agent, PolicySourceAgent))
+	for _, layer := range in.ExtraLayers {
+		turnCallsAcc.add(externalMaxTurnCallsCandidate(layer.Config, layerSource(layer)))
+	}
 	turnCallsAcc.add(externalMaxTurnCallsCandidate(in.Turn, PolicySourceTurn))
 	turnCallsValue, turnCallsState, turnCallsSource := int64(DefaultExternalMaxTurnCalls), PolicyStateDefault, PolicySourceSystemDefault
 	if turnCallsAcc.limited {
@@ -507,31 +538,44 @@ func resolveMode(in CollaborationPolicyInput, agentLegacy, channelLegacy bool) (
 			review = true
 		}
 	}
-	if in.Agent != nil && in.Agent.Mode != "" {
-		agentOff = in.Agent.Mode == CollaborationModeOff
-		agentRequired = in.Agent.Mode == CollaborationModeRequired
-		switch {
-		case agentOff || channelOff:
-			mode = CollaborationModeOff
-			if source == PolicySourceChannel && agentOff && channelOff {
-				source = "channel+agent"
-			} else if agentOff {
-				source = PolicySourceAgent
-			}
-			set = true
-		case agentRequired || channelRequired:
-			mode = CollaborationModeRequired
-			if source == PolicySourceChannel && agentRequired && channelRequired {
-				source = "channel+agent"
-			} else if agentRequired {
-				source = PolicySourceAgent
-			}
-			set = true
-		case !set:
-			mode, source, set = in.Agent.Mode, PolicySourceAgent, true
+	applyLayer := func(cfg *CollaborationConfig, layerSrc string, legacy bool) {
+		if cfg == nil {
+			return
 		}
-		if agentLegacy {
+		if cfg.Mode != "" {
+			layerOff := cfg.Mode == CollaborationModeOff
+			layerRequired := cfg.Mode == CollaborationModeRequired
+			switch {
+			case layerOff || channelOff || agentOff:
+				mode = CollaborationModeOff
+				if source == PolicySourceChannel && layerOff && channelOff {
+					source = "channel+" + layerSrc
+				} else if layerOff && !channelOff && !agentOff {
+					source = layerSrc
+				}
+				agentOff = agentOff || layerOff
+				set = true
+			case layerRequired || channelRequired || agentRequired:
+				mode = CollaborationModeRequired
+				if source == PolicySourceChannel && layerRequired && channelRequired {
+					source = "channel+" + layerSrc
+				} else if layerRequired && !channelRequired && !agentRequired {
+					source = layerSrc
+				}
+				agentRequired = agentRequired || layerRequired
+				set = true
+			case !set:
+				mode, source, set = cfg.Mode, layerSrc, true
+			}
+		}
+		if legacy {
 			review = true
+		}
+	}
+	applyLayer(in.Agent, PolicySourceAgent, agentLegacy)
+	for _, layer := range in.ExtraLayers {
+		if layer.Config != nil {
+			applyLayer(layer.Config, layerSource(layer), layer.Config.PolicyVersion < CollaborationPolicyVersion)
 		}
 	}
 	if in.Turn != nil && in.Turn.Mode != "" {
@@ -602,6 +646,11 @@ func resolveQuota(in CollaborationPolicyInput, field string, agentLegacy, channe
 	}
 	add(in.Channel, PolicySourceChannel, channelLegacy)
 	add(in.Agent, PolicySourceAgent, agentLegacy)
+	for _, layer := range in.ExtraLayers {
+		if layer.Config != nil {
+			add(layer.Config, layerSource(layer), layer.Config.PolicyVersion < CollaborationPolicyVersion)
+		}
+	}
 	add(in.Turn, PolicySourceTurn, false)
 	value, state, source := int64(0), PolicyStateDefault, PolicySourceSystemDefault
 	if acc.limited {
@@ -643,6 +692,13 @@ func resolveCost(in CollaborationPolicyInput, agentLegacy, channelLegacy bool) (
 	}
 	if err := add(in.Agent, PolicySourceAgent, agentLegacy); err != nil {
 		return 0, "", "", "", false, err
+	}
+	for _, layer := range in.ExtraLayers {
+		if layer.Config != nil {
+			if err := add(layer.Config, layerSource(layer), layer.Config.PolicyVersion < CollaborationPolicyVersion); err != nil {
+				return 0, "", "", "", false, err
+			}
+		}
 	}
 	if err := add(in.Turn, PolicySourceTurn, false); err != nil {
 		return 0, "", "", "", false, err
@@ -795,6 +851,9 @@ func externalWaitValue(in CollaborationPolicyInput) CollaborationPolicyValue {
 	}
 	consider(in.Channel, PolicySourceChannel)
 	consider(in.Agent, PolicySourceAgent)
+	for _, layer := range in.ExtraLayers {
+		consider(layer.Config, layerSource(layer))
+	}
 	if value <= 0 {
 		return CollaborationPolicyValue{Value: CollaborationExternalWaitSeconds, State: PolicyStateLimited, Source: PolicySourceLegacyFallback}
 	}
@@ -802,6 +861,111 @@ func externalWaitValue(in CollaborationPolicyInput) CollaborationPolicyValue {
 		value = MaxCollaborationTimeoutSeconds
 	}
 	return CollaborationPolicyValue{Value: value, State: PolicyStateLimited, Source: source}
+}
+
+func layerSource(layer CollaborationPolicyLayer) string {
+	if strings.TrimSpace(layer.Source) != "" {
+		return layer.Source
+	}
+	return PolicySourceAgent
+}
+
+// CollaborationViewConfig projects stored collaboration settings for UI/API
+// readback using ResolveCollaborationPolicy as the single authority for legacy
+// timeout (600s) and Web concurrency (3) materialization, stripping members when
+// the caller cannot edit the agent.
+func CollaborationViewConfig(stored *CollaborationConfig, editable bool) *CollaborationConfig {
+	if stored == nil {
+		return nil
+	}
+	view := stored.Clone()
+	if view.PolicyVersion < CollaborationPolicyVersion && view.Mode != CollaborationModeOff {
+		if resolution, err := ResolveCollaborationPolicy(CollaborationPolicyInput{
+			Surface: "web",
+			Agent:   view,
+		}); err == nil {
+			if view.TimeoutSeconds == 0 {
+				view.TimeoutSeconds = int(resolution.View.TimeoutSeconds.Value)
+			}
+			if view.MaxConcurrency == 0 {
+				view.MaxConcurrency = int(resolution.View.MaxConcurrency.Value)
+			}
+		}
+	}
+	if !editable {
+		view.Members = nil
+	}
+	return view
+}
+
+// CollaborationTurnExpandsCeiling reports whether a per-turn override attempts
+// to replace members, raise collaboration mode, or widen any stored resource
+// ceiling (including legacy 600s / Web concurrency 3 defaults) as resolved by
+// ResolveCollaborationPolicy.
+func CollaborationTurnExpandsCeiling(surface string, stored, turn *CollaborationConfig) (bool, error) {
+	if turn == nil {
+		return false, nil
+	}
+	if turn.Members != nil {
+		return true, nil
+	}
+	if stored == nil {
+		stored = &CollaborationConfig{}
+	}
+	storedRes, err := ResolveCollaborationPolicy(CollaborationPolicyInput{
+		Surface: surface,
+		Agent:   stored,
+	})
+	if err != nil {
+		return false, err
+	}
+	mergedRes, err := ResolveCollaborationPolicy(CollaborationPolicyInput{
+		Surface: surface,
+		Agent:   stored,
+		Turn:    turn,
+	})
+	if err != nil {
+		return false, err
+	}
+	storedMode := storedRes.View.Mode.Mode
+	if (mergedRes.View.Mode.Mode == CollaborationModeRequired && storedMode != CollaborationModeRequired) ||
+		(storedMode == CollaborationModeOff && turn.Mode != "" && turn.Mode != CollaborationModeOff) {
+		return true, nil
+	}
+	if turn.MaxConcurrency > int(storedRes.View.MaxConcurrency.Value) {
+		return true, nil
+	}
+	storedTimeout := storedRes.View.TimeoutSeconds.Value
+	timeoutExpanded := storedTimeout > 0 && int64(turn.TimeoutSeconds) > storedTimeout
+	if storedTimeout > 0 && turn.PolicyVersion >= CollaborationPolicyVersion &&
+		turn.HasExplicit(CollaborationFieldTimeoutSeconds) && turn.TimeoutSeconds == 0 {
+		timeoutExpanded = true
+	}
+	if timeoutExpanded {
+		return true, nil
+	}
+	quotaWidened := func(field string, storedValue, turnValue int64) bool {
+		if storedValue <= 0 {
+			return false
+		}
+		if turnValue > storedValue {
+			return true
+		}
+		return turn.PolicyVersion >= CollaborationPolicyVersion &&
+			turn.HasExplicit(field) && turnValue == 0
+	}
+	if quotaWidened(CollaborationFieldModelCallLimit, storedRes.View.ModelCallLimit.Value, int64(turn.ModelCallLimit)) ||
+		quotaWidened(CollaborationFieldTokenLimit, storedRes.View.TokenLimit.Value, turn.TokenLimit) ||
+		quotaWidened(CollaborationFieldCostLimit, storedRes.View.CostLimit.Value, turn.CostLimitMicros) {
+		return true, nil
+	}
+	if int64(turn.ExternalMaxBatch) > storedRes.View.ExternalMaxBatch.Value {
+		return true, nil
+	}
+	if int64(turn.ExternalMaxTurnCalls) > storedRes.View.ExternalMaxTurnCalls.Value {
+		return true, nil
+	}
+	return false, nil
 }
 
 func policyOrigin(view CollaborationPolicyView) string {

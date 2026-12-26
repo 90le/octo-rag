@@ -30,18 +30,7 @@ func NewCustomAgentRepository(db *gorm.DB) interfaces.CustomAgentRepository {
 
 // CreateAgent creates a new custom agent
 func (r *customAgentRepository) CreateAgent(ctx context.Context, agent *types.CustomAgent) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(agent).Error; err != nil {
-			return err
-		}
-		if !agent.IsBuiltin {
-			return restrictAgentConsultation(tx, agent.TenantID, agent.ID, true)
-		}
-		if collaborationOff(agent) {
-			return restrictAgentConsultation(tx, agent.TenantID, agent.ID, false)
-		}
-		return nil
-	})
+	return r.db.WithContext(ctx).Create(agent).Error
 }
 
 // GetAgentByID gets an agent by id and tenant
@@ -102,11 +91,6 @@ func (r *customAgentRepository) UpdateAgent(
 		if updatedAt.IsZero() || !updatedAt.After(previous.UpdatedAt.UTC()) {
 			updatedAt = previous.UpdatedAt.UTC().Truncate(time.Microsecond).Add(time.Microsecond)
 		}
-		if collaborationOff(&previous) || collaborationOff(agent) {
-			if err := restrictAgentConsultation(tx, agent.TenantID, agent.ID, false); err != nil {
-				return err
-			}
-		}
 		write := tx.Model(&types.CustomAgent{}).
 			Where("tenant_id = ? AND id = ? AND deleted_at IS NULL", agent.TenantID, agent.ID)
 		if !previous.UpdatedAt.IsZero() {
@@ -142,10 +126,6 @@ func (r *customAgentRepository) UpdateAgent(
 		agent.UpdatedAt = persistedUpdatedAt
 	}
 	return err
-}
-
-func collaborationOff(agent *types.CustomAgent) bool {
-	return agent.Config.Collaboration != nil && agent.Config.Collaboration.Mode == types.CollaborationModeOff
 }
 
 // DeleteAgent deletes an agent (soft delete)
@@ -228,20 +208,4 @@ func (r *customAgentRepository) ListNamesBySandboxConfigID(
 	query = scopeCustomAgentsBySandboxConfigID(query, configID)
 	err := query.Order("name ASC").Pluck("name", &names).Error
 	return names, err
-}
-
-// restrictAgentConsultation must run in the same transaction that creates a
-// custom agent or edits an old total-off config. Preserve the selected list,
-// the old revision fence and any independently approved consultation policy.
-func restrictAgentConsultation(tx *gorm.DB, tenant uint64, owner string, created bool) error {
-	disabled := types.ExpertPolicy{TenantID: tenant, Kind: "agent", OwnerID: owner, Mode: "disabled", Strategy: "inherit", TargetIDs: "[]", Revision: 1}
-	if created {
-		return tx.Create(&disabled).Error
-	}
-	if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&disabled).Error; err != nil {
-		return err
-	}
-	return tx.Model(&types.ExpertPolicy{}).Where("tenant_id=? AND kind=? AND owner_id=?", tenant, "agent", owner).
-		Where("mode <> ? AND strategy <> ? AND (external_revision IS NULL OR external_revision <> revision)", "disabled", "local_only").
-		UpdateColumns(map[string]any{"strategy": "local_only", "revision": gorm.Expr("revision+1"), "external_revision": nil}).Error
 }

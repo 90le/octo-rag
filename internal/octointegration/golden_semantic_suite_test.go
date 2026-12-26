@@ -170,19 +170,19 @@ func TestGoldenDeterministicOptOutsAndUnknownCommands(t *testing.T) {
 		target = publishPlannerRule(t, s, target, rule)
 		require.NoError(t, s.db.Create(&relayGrant{TenantID: 1, TargetID: target.ID, Revision: target.Revision, GrantDigest: "synthetic"}).Error)
 
-		// Unapproved CollaborationModeOff strictly blocks external consultation.
+		// Internal CollaborationModeOff keeps authorized external consultation active by default.
 		permit, strategy, err := store.ExpertRestrictions(t.Context(), 1, "agent", scope.ID)
 		require.NoError(t, err)
-		require.Equal(t, "local_only", strategy)
-		require.False(t, permit(target.ID))
+		require.Equal(t, "inherit", strategy)
+		require.True(t, permit(target.ID))
 
 		dOff, err := store.ResolveExternalAccess(t.Context(), ExternalAccessRequest{
 			TenantID: 1, AgentID: "agent", ScopeID: scope.ID, Role: "member", Question: "Demo 如何同步",
 			ChannelPolicyCheck: func(map[string]any) bool { return true },
 		})
 		require.NoError(t, err)
-		require.False(t, dOff.Enabled)
-		require.Equal(t, AccessBlockerAgentOffUnapproved, dOff.PrimaryBlocker)
+		require.True(t, dOff.Enabled)
+		require.Equal(t, AccessBlockerNone, dOff.PrimaryBlocker)
 
 		// Hard "local_only" policy overrides even when agent collaboration is enabled.
 		require.NoError(t, s.db.Create(&ExpertPolicy{

@@ -177,14 +177,6 @@ func TestPreviewRejectsInventedScopeAndAcceptsVerifiedConversation(t *testing.T)
 	require.Equal(t, "invalid_arguments", bad.Data["error_code"])
 	require.Contains(t, bad.Error, "Remove scope_id")
 	require.Zero(t, previewCalls, "an invented scope must not trigger a preview")
-	legacy, err := NewTool(service).Execute(ctx, json.RawMessage(
-		`{"operation":"propose","action":"create_kb","name":"synthetic","scope_id":"invented"}`,
-	))
-	require.NoError(t, err)
-	require.False(t, legacy.Success)
-	require.Equal(t, "invalid_arguments", legacy.Data["error_code"])
-	require.Contains(t, legacy.Error, "does not match this verified conversation")
-	require.Zero(t, previewCalls, "legacy callers cannot redirect a preview")
 	good, err := tool.Execute(ctx, json.RawMessage(`{"action":"create_kb","name":"synthetic"}`))
 	require.NoError(t, err)
 	require.True(t, good.Success, good.Error)
@@ -197,9 +189,23 @@ func TestPreviewRejectsInventedScopeAndAcceptsVerifiedConversation(t *testing.T)
 	require.Equal(t, p.ScopeID, stored.ScopeID)
 }
 
-func TestLegacyIssueContentAliasIsNotExposedByFocusedSchema(t *testing.T) {
+func TestFocusedIssueRejectsContentAliasAndUsesDescription(t *testing.T) {
 	service := testService(t)
-	result, err := NewTool(service).Execute(principalContext(testPrincipal()), json.RawMessage(`{"operation":"create_issue","kind":"suggestion","title":"改进提示","content":"用户希望按钮文案更清楚。"}`))
+	tool := focusedToolByName(t, service, ToolIssues)
+	var schema struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+	}
+	require.NoError(t, json.Unmarshal(tool.Parameters(), &schema))
+	require.NotContains(t, schema.Properties, "content")
+	require.Contains(t, schema.Properties, "description")
+
+	rejected, err := tool.Execute(principalContext(testPrincipal()), json.RawMessage(`{"action":"create","kind":"suggestion","title":"改进提示","content":"用户希望按钮文案更清楚。"}`))
+	require.NoError(t, err)
+	require.False(t, rejected.Success)
+	require.Equal(t, "invalid_arguments", rejected.Data["error_code"])
+	require.Contains(t, rejected.Error, "description")
+
+	result, err := tool.Execute(principalContext(testPrincipal()), json.RawMessage(`{"action":"create","kind":"suggestion","title":"改进提示","description":"用户希望按钮文案更清楚。"}`))
 	require.NoError(t, err)
 	require.True(t, result.Success, result.Error)
 	var proposal Proposal

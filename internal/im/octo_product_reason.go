@@ -18,8 +18,6 @@ func accessBlockerReasonCode(blocker string) string {
 		return tools.ReasonAttachmentRequestBlocked
 	case oi.AccessBlockerChannelOff:
 		return tools.ReasonChannelDisabled
-	case oi.AccessBlockerAgentOffUnapproved:
-		return tools.ReasonExternalChoiceDisabled
 	case oi.AccessBlockerAgentPolicyDisabled, oi.AccessBlockerScopePolicyDisabled:
 		return tools.ReasonPolicyDisabled
 	case oi.AccessBlockerLocalOnly:
@@ -92,9 +90,6 @@ func octoRelayUnavailableReason(req *qaRequest) (code, hint string, resolved boo
 	if !hasDB {
 		if decision.PrimaryBlocker != oi.AccessBlockerNone && decision.PrimaryBlocker != oi.AccessBlockerPreflightFailed {
 			return accessBlockerReasonCode(decision.PrimaryBlocker), decision.FixPath, true
-		}
-		if req.agent != nil && req.agent.Config.Collaboration != nil && req.agent.Config.Collaboration.Mode == types.CollaborationModeOff {
-			return tools.ReasonPolicyDisabled, oi.ExternalAccessFixPath(oi.AccessBlockerAgentPolicyDisabled), true
 		}
 		return "", "", false
 	}

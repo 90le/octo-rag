@@ -73,12 +73,18 @@ func (s *AgentCollaboration) coordinateChannelTeam(ctx context.Context, turn *ch
 		requireInternal: admission.RequireInternal, query: types.CollaborationQueryFromContext(ctx),
 		check: func(check context.Context) error { return s.authorizeChannel(check, turn) },
 	}
-	if err := b.Runtime.ConfigureLocal(ctx, b.Scope, b.ParentOwner, cfg.Collaboration); err != nil {
-		return err
-	}
 	group, err := b.Runtime.ReadParent(ctx, b.Scope, b.ParentOwner)
 	if err != nil {
 		return err
+	}
+	if !group.Configured {
+		if err := b.Runtime.ConfigureLocal(ctx, b.Scope, b.ParentOwner, cfg.Collaboration); err != nil {
+			return err
+		}
+		group, err = b.Runtime.ReadParent(ctx, b.Scope, b.ParentOwner)
+		if err != nil {
+			return err
+		}
 	}
 	if group.Config == nil || strings.TrimSpace(c.query) == "" {
 		return collaboration.ErrScope

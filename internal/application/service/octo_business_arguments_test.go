@@ -20,8 +20,14 @@ func TestOctoToolCreationPreviewNeedsScopeOptInNotTemplateManagement(t *testing.
 	principal.MessageText = "请创建新产品知识库，先给我预览。"
 	principal.Validate = func(context.Context) (octobusiness.Principal, error) { return principal, nil }
 	ctx = octobusiness.WithPrincipal(ctx, principal)
-	tool := octobusiness.NewTool(service)
-	payload := json.RawMessage(`{"operation":"propose","action":"create_kb","name":"新产品知识库"}`)
+	var tool types.Tool
+	for _, candidate := range octobusiness.NewTools(service) {
+		if candidate.Name() == octobusiness.ToolKnowledgePreview {
+			tool = candidate
+		}
+	}
+	require.NotNil(t, tool)
+	payload := json.RawMessage(`{"action":"create_kb","name":"新产品知识库"}`)
 	denied, err := tool.Execute(ctx, payload)
 	require.NoError(t, err)
 	require.False(t, denied.Success)
