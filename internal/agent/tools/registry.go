@@ -340,6 +340,8 @@ func (r *ToolRegistry) execute(ctx context.Context, tool types.Tool, args json.R
 			}
 			validationErrs = filtered
 		}
+	} else if name == ToolDelegateEvidence && len(validationErrs) > 0 && isDelegateAgentRouteAction(args) {
+		validationErrs = nil
 	}
 	if len(validationErrs) > 0 {
 		if name == ToolDelegateAgent || name == ToolDelegateEvidence || name == ToolConsultProduct {
@@ -517,4 +519,14 @@ func isLegacyDelegateEvidenceCall(args json.RawMessage) bool {
 		Action string `json:"action"`
 	}
 	return json.Unmarshal(args, &probe) == nil && isDelegateEvidenceAction(probe.Action)
+}
+
+func isDelegateAgentRouteAction(args json.RawMessage) bool {
+	var probe struct {
+		Action string `json:"action"`
+	}
+	if json.Unmarshal(args, &probe) != nil {
+		return false
+	}
+	return isDelegateAgentRouteActionName(probe.Action)
 }

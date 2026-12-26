@@ -86,20 +86,33 @@ func TestGoldenDelegateDynamicPolicyLimitsAndTokenCap(t *testing.T) {
 	maxItems := schema["properties"].(map[string]any)["assignments"].(map[string]any)["maxItems"].(float64)
 	require.EqualValues(t, 5, maxItems)
 
-	// Execute() also respects context CollaborationConfig override when remote has no explicit limits.
-	extCtx := types.WithExecutionTenant(ctx, 1)
-	extCtx = types.WithCollaborationConfig(extCtx, &types.CollaborationConfig{ExternalMaxBatch: 4, ExternalMaxTurnCalls: 12})
-	extCtx = WithProductConsultation(extCtx, "s-ctx", extRemote)
-	extCtx = WithToolExecContext(extCtx, &ToolExecContext{SessionID: "s-ctx", AssistantMessageID: "m", ToolCallID: "call"})
-	// Registry limit (5) applies because registry.externalMaxBatch takes precedence after remote;
-	// verify 5 succeeds and 6 fails against registry limit 5.
-	res5, err := extOnly.ExecuteTool(extCtx, ToolDelegateAgent, json.RawMessage(fmt.Sprintf(`{"action":"assign","assignments":[%s]}`, strings.Join(items6[:5], ","))))
+	// Without context CollaborationConfig, Execute() falls back to registry limit (5):
+	// 5 succeeds and 6 fails.
+	regCtx := types.WithExecutionTenant(ctx, 1)
+	regCtx = WithProductConsultation(regCtx, "s-reg", extRemote)
+	regCtx = WithToolExecContext(regCtx, &ToolExecContext{SessionID: "s-reg", AssistantMessageID: "m", ToolCallID: "call"})
+	res5, err := extOnly.ExecuteTool(regCtx, ToolDelegateAgent, json.RawMessage(fmt.Sprintf(`{"action":"assign","assignments":[%s]}`, strings.Join(items6[:5], ","))))
 	require.NoError(t, err)
 	require.True(t, res5.Success, res5.Error)
-	resOver, err := extOnly.ExecuteTool(extCtx, ToolDelegateAgent, json.RawMessage(fmt.Sprintf(`{"action":"assign","assignments":[%s]}`, strings.Join(items6, ","))))
+	res6Over, err := extOnly.ExecuteTool(regCtx, ToolDelegateAgent, json.RawMessage(fmt.Sprintf(`{"action":"assign","assignments":[%s]}`, strings.Join(items6, ","))))
 	require.NoError(t, err)
-	require.False(t, resOver.Success)
-	require.Equal(t, "invalid", resOver.Data["code"])
+	require.False(t, res6Over.Success)
+	require.Equal(t, "invalid", res6Over.Data["code"])
+	require.Contains(t, res6Over.Data["reason"], "at most 5")
+
+	// With context CollaborationConfig (ExternalMaxBatch=4), context overrides registry (5):
+	// 4 succeeds and 5 fails ("at most 4").
+	extCtx := types.WithCollaborationConfig(regCtx, &types.CollaborationConfig{ExternalMaxBatch: 4, ExternalMaxTurnCalls: 12})
+	extCtx = WithProductConsultation(extCtx, "s-ctx", extRemote)
+	extCtx = WithToolExecContext(extCtx, &ToolExecContext{SessionID: "s-ctx", AssistantMessageID: "m", ToolCallID: "call"})
+	res4, err := extOnly.ExecuteTool(extCtx, ToolDelegateAgent, json.RawMessage(fmt.Sprintf(`{"action":"assign","assignments":[%s]}`, strings.Join(items6[:4], ","))))
+	require.NoError(t, err)
+	require.True(t, res4.Success, res4.Error)
+	res5Over, err := extOnly.ExecuteTool(extCtx, ToolDelegateAgent, json.RawMessage(fmt.Sprintf(`{"action":"assign","assignments":[%s]}`, strings.Join(items6[:5], ","))))
+	require.NoError(t, err)
+	require.False(t, res5Over.Success)
+	require.Equal(t, "invalid", res5Over.Data["code"])
+	require.Contains(t, res5Over.Data["reason"], "at most 4")
 }
 
 func TestGoldenPollTimeoutCanonicalAndAliasWait(t *testing.T) {
