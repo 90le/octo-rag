@@ -462,13 +462,10 @@ func TestRelayChannelFlow(t *testing.T) {
 	f := newRelayFlow(t)
 	path := f.activate(t, "Example", "expert_bot")
 	for _, in := range []im.ProductRelayInput{
-		f.question(t, "40", "alice", "只查本地 Example 如何配置"),
+		f.question(t, "40", "alice", "/local Example 如何配置"),
 		f.question(t, "41", "bob", "Example 如何配置"),
-		f.question(t, "44", "alice", "只由你回答，Example 如何配置"),
-		f.question(t, "45", "alice", "Example 如何配置；禁止向外部产品咨询"),
-		f.question(t, "46", "alice", "不要多智能体，Example 如何配置"),
-		f.question(t, "47", "alice", "Example 如何配置，不要把这个问题转给产品助手"),
-		f.question(t, "48", "alice", "Example 如何配置，别转问其他人"),
+		f.question(t, "44", "alice", "/solo Example 如何配置"),
+		f.question(t, "45", "alice", "/no-external Example 如何配置"),
 	} {
 		handled, err := f.run(t, in)
 		require.NoError(t, err)

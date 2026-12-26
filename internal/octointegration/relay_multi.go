@@ -3,7 +3,6 @@ package octointegration
 import (
 	"context"
 	"errors"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -69,13 +68,8 @@ type relayJob struct {
 	child, question, name string
 }
 
-var (
-	relayCompareIntent  = regexp.MustCompile(`(?i)对比|比较|差异|异同|不同|区别|不一致|冲突|共同点|对照|\b(?:compare|comparison|differences?|vs)\b`)
-	relaySkipComparison = regexp.MustCompile(`(?i)(?:不用|无需|不必|不要|别|不需要) *(?:进行)?(?:对比|比较|对照)|\b(?:do not|don't|no need to) compare\b`)
-)
-
-func relayWantsComparison(question string) bool {
-	return relayCompareIntent.MatchString(question) && !relaySkipComparison.MatchString(question)
+func relayWantsComparison(string) bool {
+	return false
 }
 
 // RelayBatch is a parent-local capability. The scheduler persists only opaque

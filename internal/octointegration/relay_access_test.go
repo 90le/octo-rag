@@ -192,4 +192,59 @@ func TestResolveExternalAccessCoversAllBlockersAndProtectsNames(t *testing.T) {
 	require.Len(t, dAdminBlocked.BlockedTargets, 1)
 	require.Equal(t, target.ID, dAdminBlocked.BlockedTargets[0].ID)
 	require.Equal(t, rule.Name, dAdminBlocked.BlockedTargets[0].Name)
+
+	// Attachment + explicit text enables text-only consult mode cleanly.
+	attachTextReq := baseReq()
+	attachTextReq.HasAttachment = true
+	attachTextReq.HasExplicitText = true
+	dAttachText, err := store.ResolveExternalAccess(t.Context(), attachTextReq)
+	require.NoError(t, err)
+	require.True(t, dAttachText.Enabled)
+	require.Equal(t, AccessBlockerNone, dAttachText.PrimaryBlocker)
+	require.True(t, dAttachText.TextOnlyMode)
+	require.True(t, dAttachText.AttachmentsStripped)
+
+	// Attachment request blocker has a sanitized fix path.
+	require.NotEmpty(t, ExternalAccessFixPath(AccessBlockerAttachmentRequest))
+
+	// DM with AllowDM=true proceeds through normal policy/target resolution.
+	dmAllowedReq := baseReq()
+	dmAllowedReq.DM = true
+	dmAllowedReq.AllowDM = true
+	dDMAllowed, err := store.ResolveExternalAccess(t.Context(), dmAllowedReq)
+	require.NoError(t, err)
+	require.True(t, dDMAllowed.Enabled)
+	require.Equal(t, AccessBlockerNone, dDMAllowed.PrimaryBlocker)
+
+	// ConnectionRevision stability: UpdatedAt / Name touch preserves access, while BotUID/OwnerUID rotation or self-loop revokes.
+	require.NoError(t, s.db.Model(&Connection{}).Where("tenant_id = ? AND account_id = ?", 1, target.AccountID).Updates(map[string]any{
+		"updated_at":        time.Now().Add(time.Minute),
+		"verified_identity": `{"bot_uid":"sender","name":"Refreshed Bot"}`,
+	}).Error)
+	dAfterTouch, err := store.ResolveExternalAccess(t.Context(), baseReq())
+	require.NoError(t, err)
+	require.True(t, dAfterTouch.Enabled)
+
+	// Legacy UpdatedAt-based revision remains accepted until next re-enable.
+	var conn Connection
+	require.NoError(t, s.db.Where("tenant_id = ? AND account_id = ?", 1, target.AccountID).Take(&conn).Error)
+	legacyRev := relayDigest("sender", "", conn.UpdatedAt.UTC().Format(time.RFC3339Nano))
+	require.NoError(t, s.db.Model(&RelayTarget{}).Where("tenant_id = ? AND id = ?", 1, target.ID).Update("connection_revision", legacyRev).Error)
+	dLegacy, err := store.ResolveExternalAccess(t.Context(), baseReq())
+	require.NoError(t, err)
+	require.True(t, dLegacy.Enabled)
+
+	// OwnerUID rotation revokes immediately.
+	require.NoError(t, s.db.Model(&Connection{}).Where("tenant_id = ? AND account_id = ?", 1, target.AccountID).Update("verified_identity", `{"bot_uid":"sender","owner_uid":"new-owner"}`).Error)
+	dRotated, err := store.ResolveExternalAccess(t.Context(), baseReq())
+	require.NoError(t, err)
+	require.False(t, dRotated.Enabled)
+	require.Equal(t, AccessBlockerNoTargets, dRotated.PrimaryBlocker)
+
+	// Self-loop (identity.BotUID == target.BotUID) is rejected immediately.
+	require.NoError(t, s.db.Model(&Connection{}).Where("tenant_id = ? AND account_id = ?", 1, target.AccountID).Update("verified_identity", `{"bot_uid":"`+target.BotUID+`"}`).Error)
+	dSelfLoop, err := store.ResolveExternalAccess(t.Context(), baseReq())
+	require.NoError(t, err)
+	require.False(t, dSelfLoop.Enabled)
+	require.Equal(t, AccessBlockerNoTargets, dSelfLoop.PrimaryBlocker)
 }

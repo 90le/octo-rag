@@ -47,26 +47,34 @@ func TestRelayExpertPolicyIntersection(t *testing.T) {
 		require.JSONEq(t, result, relayRequest(t, r, http.MethodGet, path, nil, false, 200))
 		relayRequest(t, r, http.MethodPut, path, p, false, 409)
 	}
-	put(agentPath, agent)
-	expect(scope, "explicit", true, true)
+	// Legacy PUT payload with strategy="explicit" is accepted and normalized to "auto".
+	putExplicit := relayRequest(t, r, http.MethodPut, agentPath, expertPolicyView{Mode: "selected", TargetIDs: []string{first, second}, Strategy: "explicit"}, false, 200)
+	require.Contains(t, putExplicit, `"strategy":"auto"`)
+	agent.Strategy = "auto"
+	agent.Revision = 1
+	require.JSONEq(t, putExplicit, relayRequest(t, r, http.MethodGet, agentPath, nil, false, 200))
+	relayRequest(t, r, http.MethodPut, agentPath, expertPolicyView{Mode: "selected", TargetIDs: []string{first, second}, Strategy: "auto", Revision: 0}, false, 409)
+	expect(scope, "auto", true, true)
 	limit := expertPolicyView{Mode: "selected", TargetIDs: []string{second}, Strategy: "inherit"}
 	put(scopePath, limit)
-	expect(scope, "explicit", false, true)
-	agent.Revision = 1
+	expect(scope, "auto", false, true)
 	agent.TargetIDs = []string{first}
 	put(agentPath, agent)
-	expect(scope, "explicit", false, false)
-	expect("sibling", "explicit", true, false)
+	expect(scope, "auto", false, false)
+	expect("sibling", "auto", true, false)
 	put(scopePath, expertPolicyView{Mode: "disabled", TargetIDs: []string{}, Strategy: "inherit", Revision: 1})
 	expect(scope, "local_only", false, false)
-	expect("sibling", "explicit", true, false)
+	expect("sibling", "auto", true, false)
 	require.NoError(t, s.db.Create(&types.CustomAgent{TenantID: 2, ID: "custom", Name: "Sample"}).Error)
 	allowed, strategy, err := s.ExpertRestrictions(t.Context(), 2, "custom", scope)
 	require.NoError(t, err)
 	require.True(t, allowed(second))
 	require.Equal(t, "inherit", strategy)
 	put(scopePath, expertPolicyView{Mode: "inherit", TargetIDs: []string{}, Strategy: "inherit", Revision: 2})
-	expect(scope, "explicit", true, false)
+	expect(scope, "auto", true, false)
+	// Legacy stored rows with strategy='explicit' remain readable and normalize to 'auto'.
+	require.NoError(t, s.db.Exec("UPDATE octo_expert_policies SET strategy='explicit' WHERE tenant_id=1 AND kind='agent' AND owner_id='custom'").Error)
+	expect(scope, "auto", true, false)
 	var n int64
 	require.NoError(t, s.db.Model(&types.AuditLog{}).Where("tenant_id = ? AND action = ?", 1, "octo.relay.policy.saved").Count(&n).Error)
 	require.Equal(t, int64(5), n)

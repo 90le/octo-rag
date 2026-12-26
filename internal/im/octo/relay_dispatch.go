@@ -2,6 +2,7 @@ package octo
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strconv"
@@ -59,9 +60,38 @@ func (a *Adapter) canResumeExternal(in im.ProductRelayInput, prior relayClaim) b
 // RunProductRelay separates read-only discovery from execution by the Lead.
 // With no enabled target the original channel keeps all of its behavior.
 func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) (handled bool, resultErr error) {
-	if a.db == nil || a.api == nil || in.Message == nil || in.Channel == nil || in.Scope == nil || in.Message.ChatType != im.ChatTypeGroup ||
+	if a.db == nil || a.api == nil || in.Message == nil || in.Channel == nil || in.Scope == nil ||
 		in.Recheck == nil || (in.Reply == nil && in.Collect == nil) || in.TenantID != a.tenantID || in.ChannelID != a.channelID || in.AgentID != in.Channel.AgentID || in.AccountID != in.Scope.AccountID {
 		return false, nil
+	}
+	hasAttachment := im.OctoMessageHasAttachment(in.Message)
+	hasExplicitText := im.OctoMessageHasExplicitText(in.Message)
+	if hasAttachment && !hasExplicitText {
+		return false, nil
+	}
+	if in.Message.ChatType != im.ChatTypeGroup {
+		access, _ := oi.NewStore(a.db).ResolveExternalAccess(ctx, oi.ExternalAccessRequest{
+			TenantID:        in.TenantID,
+			ChannelID:       in.ChannelID,
+			AgentID:         in.AgentID,
+			ScopeID:         in.ScopeID,
+			DM:              true,
+			AllowDM:         in.AllowDM,
+			HasAttachment:   hasAttachment,
+			HasExplicitText: hasExplicitText,
+			SkipTargetScan:  true,
+		})
+		if !access.Enabled {
+			return false, nil
+		}
+	}
+	textOnly := (hasAttachment && hasExplicitText) || in.TextOnlyMode || in.AttachmentsStripped
+	if textOnly {
+		for _, choice := range in.Assignments {
+			if choice.Intent == oi.RelayRequest {
+				return true, oi.ErrRelayDenied
+			}
+		}
 	}
 	db := a.db.WithContext(ctx)
 	// A restart can race with a pause or a role change. Once claimed, the
@@ -290,8 +320,22 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 					logger.Warnf(egCtx, "[Relay] discovery skipped target %s (empty capability summary: strategy=%s)", t.ID, strategy)
 					return nil
 				}
+				if textOnly && strings.HasPrefix(strings.TrimSpace(summary), "{") {
+					var cardObj map[string]any
+					if json.Unmarshal([]byte(summary), &cardObj) == nil {
+						cardObj["text_only_mode"] = true
+						cardObj["attachments_stripped"] = true
+						if raw, marshalErr := json.Marshal(cardObj); marshalErr == nil {
+							summary = string(raw)
+						}
+					}
+				}
 				cardsMu.Lock()
-				cards = append(cards, im.ProductCapability{Ref: uuid.NewString(), Summary: summary, Target: t})
+				cards = append(cards, im.ProductCapability{
+					Ref:     uuid.NewString(),
+					Summary: summary,
+					Target:  t,
+				})
 				cardsMu.Unlock()
 				return nil
 			})
@@ -344,6 +388,9 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		}
 		o = f.origin
 		input.Origin, input.FollowupTurnID, input.FollowupGeneration = o, f.followup, f.previousGeneration
+	}
+	if len(in.Assignments) == 0 && textOnly && oi.RelayQuestionIntent(input.Question) == oi.RelayRequest {
+		return false, nil
 	}
 	s := f.store.Relay(f)
 	d, err := s.Route(ctx, a.tenantID, input)

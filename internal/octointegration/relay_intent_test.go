@@ -34,12 +34,16 @@ func TestRelayNaturalPurpose(t *testing.T) {
 		{"帮我导出项目甲的报表", RelayConsult},
 		{"帮我导出项目甲上周报表，然后说明如何下载。", RelayConsult},
 		{"如何下载？请导出项目甲上周报表", RelayConsult},
-		{"只问甲，别让其他人看到", ""},
+		{"只问甲，别让其他人看到", RelayConsult},
 		{"请代我审批并导出上周报表", ""},
 		{"请转发给 @someone", ""},
-		{"密码是临时的", ""},
+		{"密码是临时的", RelayConsult},
+		{"如何修改密码", RelayConsult},
+		{"验证码收不到", RelayConsult},
+		{"密码: secret123", ""},
 		{"执行命令有哪些注意事项？", RelayConsult},
-		{"只查本地资料，怎么导出月报", ""},
+		{"只查本地资料，怎么导出月报", RelayConsult},
+		{"/local 怎么导出月报", ""},
 		{"／clear", ""},
 		{"https://example.invalid", ""},
 		{"请核实用途后发给我 use751.txt，不含网址。", RelayConsult},
@@ -70,6 +74,39 @@ func TestRelayNaturalPurpose(t *testing.T) {
 	text, err := (productExpert{}).PrepareQuestion(strings.Repeat("长", 2000))
 	require.NoError(t, err)
 	require.Len(t, []rune(text), 2000)
+}
+
+func TestRelayNoInternalPrefixAndUnknownSlashRejection(t *testing.T) {
+	for _, q := range []string{
+		"/no-internal 请问产品定价是什么？",
+		"/no-internal@octo_bot 请问产品定价是什么？",
+		"／no-internal 请问产品定价是什么？",
+	} {
+		require.False(t, relayLocalOnly(q), q)
+		require.True(t, RelayDisclosureSafe(q, true), q)
+		require.Equal(t, RelayConsult, RelayQuestionIntent(q), q)
+		prepared, err := (productExpert{}).PrepareQuestion(q)
+		require.NoError(t, err, q)
+		require.Equal(t, "请问产品定价是什么？", prepared, q)
+		authorized, ok := AuthorizeLeadRelay(q, q, RelayConsult, "")
+		require.True(t, ok, q)
+		require.Equal(t, "请问产品定价是什么？", authorized, q)
+	}
+
+	for _, bad := range []string{
+		"/unknown foo",
+		"/help",
+		"/exec ls",
+		"/no-internal /help",
+		"/no-internal",
+	} {
+		require.False(t, RelayDisclosureSafe(bad, true), bad)
+		require.Equal(t, "", RelayQuestionIntent(bad), bad)
+		_, err := (productExpert{}).PrepareQuestion(bad)
+		require.ErrorIs(t, err, ErrRelayDenied, bad)
+	}
+	require.True(t, relayLocalOnly("/unknown foo"))
+	require.True(t, relayLocalOnly("/help"))
 }
 
 func TestRelayNaturalEvidence(t *testing.T) {

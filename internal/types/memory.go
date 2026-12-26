@@ -648,6 +648,28 @@ var sensitivePatterns = []*regexp.Regexp{
 	regexp.MustCompile(`\b[A-Za-z0-9_\-]{40,}\b`),
 }
 
+// relayDisclosurePatterns mirrors sensitivePatterns for outbound relay checks,
+// except CJK secret keywords require an explicit assignment delimiter ([:=＝：])
+// so ordinary prose such as "如何修改密码", "密码是临时的", and "验证码收不到"
+// is not falsely blocked.
+var relayDisclosurePatterns = []*regexp.Regexp{
+	regexp.MustCompile(`\bsk-[A-Za-z0-9_\-]{16,}`),
+	regexp.MustCompile(`\bsk_(live|test)_[A-Za-z0-9]{16,}`),
+	regexp.MustCompile(`\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}`),
+	regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{20,}`),
+	regexp.MustCompile(`\b(AKIA|ASIA)[0-9A-Z]{16}`),
+	regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9\-]{10,}`),
+	regexp.MustCompile(`\bAIza[0-9A-Za-z_\-]{35}`),
+	regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`),
+	regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|token|api[_\- ]?key|access[_\- ]?key)\b` +
+		`\s*[:=＝：]\s*[^\s，。、；：！？,;]+`),
+	regexp.MustCompile(`(密码|口令|密钥|秘钥)\s*[:=＝：]\s*[^\s，。、；：！？,;]+`),
+	regexp.MustCompile(`\b[1-9]\d{5}(19|20)\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\d{3}[\dXx]\b`),
+	regexp.MustCompile(`\b\d{4}[ \-]?\d{4}[ \-]?\d{4}[ \-]?\d{2,7}\b`),
+	regexp.MustCompile(`\b1[3-9]\d{9}\b`),
+	regexp.MustCompile(`\b[A-Za-z0-9_\-]{40,}\b`),
+}
+
 // RedactedMemoryPlaceholder replaces removed material. It is visible on purpose:
 // a user reading their memory list should be able to tell that something was
 // dropped rather than silently mangled.
@@ -658,6 +680,17 @@ const RedactedMemoryPlaceholder = "【已隐藏】"
 func RedactSensitive(content string) (string, bool) {
 	redacted := content
 	for _, pattern := range sensitivePatterns {
+		redacted = pattern.ReplaceAllString(redacted, RedactedMemoryPlaceholder)
+	}
+	return redacted, redacted != content
+}
+
+// RedactRelayDisclosure removes high-confidence credentials, PII, and explicit
+// secret assignments from outbound relay text without blocking ordinary prose
+// mentioning CJK terms like "如何修改密码" or "密码是临时的".
+func RedactRelayDisclosure(content string) (string, bool) {
+	redacted := content
+	for _, pattern := range relayDisclosurePatterns {
 		redacted = pattern.ReplaceAllString(redacted, RedactedMemoryPlaceholder)
 	}
 	return redacted, redacted != content

@@ -99,7 +99,7 @@ func TestRelayExpertMetricComparison(t *testing.T) {
 	activateExpert(t, f, "auto")
 	f.activate(t, "Sample", "second_bot")
 	observe := observeExpert(t, f, false)
-	in := f.question(t, "42", "alice", "Example 和 Sample 的曝光量为什么不一致？")
+	in := f.question(t, "42", "alice", "Example 的曝光量为什么不一致？；Sample 的曝光量为什么不一致？")
 	handled, err := f.run(t, in)
 	require.NoError(t, err)
 	require.True(t, handled)
@@ -144,7 +144,7 @@ func TestRelayExpertScopeIntersection(t *testing.T) {
 		send                     bool
 	}{
 		{"inherited", "inherit", "Example 如何配置", true},
-		{"explicit required", "explicit", "Example 如何配置", false},
+		{"explicit normalized", "explicit", "Example 如何配置", true},
 		{"explicit request", "explicit", "请咨询 Example 如何配置", true},
 		{"local hit", "local_first", "Example 如何配置", false},
 		{"local rule error", "inherit", "Example 如何配置", false},

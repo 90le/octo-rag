@@ -14,6 +14,8 @@ func accessBlockerReasonCode(blocker string) string {
 		return tools.ReasonDMNotSupported
 	case oi.AccessBlockerAttachmentTurn:
 		return tools.ReasonAttachmentTurnUnsupported
+	case oi.AccessBlockerAttachmentRequest:
+		return tools.ReasonAttachmentRequestBlocked
 	case oi.AccessBlockerChannelOff:
 		return tools.ReasonChannelDisabled
 	case oi.AccessBlockerAgentOffUnapproved:
@@ -31,12 +33,9 @@ func accessBlockerReasonCode(blocker string) string {
 	}
 }
 
-// octoRelayUnavailableReason delegates to octointegration.ResolveExternalAccess
-// so IM explanations share the exact same blocker verdict and fix path as UI
-// availability and simulation previews without leaking restricted target names.
-func octoRelayUnavailableReason(req *qaRequest) (code, hint string, resolved bool) {
+func octoRelayAccessDecision(req *qaRequest, allowDM, skipTargetScan bool) (oi.ExternalAccessDecision, error) {
 	if req == nil || req.octoBinding == nil {
-		return "", "", false
+		return oi.ExternalAccessDecision{}, nil
 	}
 	b := req.octoBinding
 	hasDB := b.service != nil && b.service.db != nil
@@ -55,32 +54,58 @@ func octoRelayUnavailableReason(req *qaRequest) (code, hint string, resolved boo
 			channelPolicyCheck = func(map[string]any) bool { return allowed }
 		}
 	}
-	if store == nil {
-		if req.agent != nil && req.agent.Config.Collaboration != nil && req.agent.Config.Collaboration.Mode == types.CollaborationModeOff {
-			return tools.ReasonPolicyDisabled, oi.ExternalAccessFixPath(oi.AccessBlockerAgentPolicyDisabled), true
-		}
-		return "", "", false
-	}
-	if req.scope == nil || len(req.scope.KnowledgeBaseIDs) == 0 {
-		return tools.ReasonNoAuthorizedTargets, oi.ExternalAccessFixPath(oi.AccessBlockerNoTargets), true
-	}
+	hasAttachment := OctoMessageHasAttachment(&b.msg)
+	hasExplicitText := OctoMessageHasExplicitText(&b.msg)
 	question := imQuestionText(&b.msg)
-	decision, err := store.ResolveExternalAccess(checkCtx, oi.ExternalAccessRequest{
+	if hasAttachment && !hasExplicitText {
+		question = ""
+	}
+	return store.ResolveExternalAccess(checkCtx, oi.ExternalAccessRequest{
 		TenantID:            b.tenantID,
 		ChannelID:           b.channelID,
 		AgentID:             b.agentID,
 		ScopeID:             b.scopeID,
 		Question:            question,
+		LocalOnly:           turnRestrictions(question).noExternal,
+		DM:                  b.msg.ChatType != ChatTypeGroup,
+		AllowDM:             allowDM,
+		HasAttachment:       hasAttachment,
+		HasExplicitText:     hasExplicitText,
 		ChannelOff:          channelOff,
 		ChannelPolicyCheck:  channelPolicyCheck,
 		Agent:               req.agent,
 		IncludeAdminTargets: false,
+		SkipTargetScan:      skipTargetScan,
 	})
-	if err != nil && decision.PrimaryBlocker == oi.AccessBlockerNone {
-		return tools.ReasonPreflightUnavailable, oi.ExternalAccessFixPath(oi.AccessBlockerPreflightFailed), true
-	}
-	if decision.PrimaryBlocker == oi.AccessBlockerNone {
+}
+
+// octoRelayUnavailableReason delegates to octointegration.ResolveExternalAccess
+// so IM explanations share the exact same blocker verdict and fix path as UI
+// availability and simulation previews without leaking restricted target names.
+func octoRelayUnavailableReason(req *qaRequest) (code, hint string, resolved bool) {
+	if req == nil || req.octoBinding == nil {
 		return "", "", false
 	}
-	return accessBlockerReasonCode(decision.PrimaryBlocker), decision.FixPath, true
+	b := req.octoBinding
+	hasDB := b.service != nil && b.service.db != nil
+	decision, err := octoRelayAccessDecision(req, false, false)
+	if !hasDB {
+		if decision.PrimaryBlocker != oi.AccessBlockerNone && decision.PrimaryBlocker != oi.AccessBlockerPreflightFailed {
+			return accessBlockerReasonCode(decision.PrimaryBlocker), decision.FixPath, true
+		}
+		if req.agent != nil && req.agent.Config.Collaboration != nil && req.agent.Config.Collaboration.Mode == types.CollaborationModeOff {
+			return tools.ReasonPolicyDisabled, oi.ExternalAccessFixPath(oi.AccessBlockerAgentPolicyDisabled), true
+		}
+		return "", "", false
+	}
+	if decision.PrimaryBlocker != oi.AccessBlockerNone {
+		return accessBlockerReasonCode(decision.PrimaryBlocker), decision.FixPath, true
+	}
+	if req.scope == nil || len(req.scope.KnowledgeBaseIDs) == 0 {
+		return tools.ReasonNoAuthorizedTargets, oi.ExternalAccessFixPath(oi.AccessBlockerNoTargets), true
+	}
+	if err != nil {
+		return tools.ReasonPreflightUnavailable, oi.ExternalAccessFixPath(oi.AccessBlockerPreflightFailed), true
+	}
+	return "", "", false
 }

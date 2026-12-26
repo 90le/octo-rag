@@ -196,14 +196,16 @@ func (g *productGrant) readFixed(ctx context.Context, h collaboration.ExecutionH
 
 func (g *productGrant) prepareFollowup(ctx context.Context, previous collaboration.ExecutionHandle, proposed string) (string, func(bool), error) {
 	f := g.f
-	if g.fixed == nil || len(f.in.Assignments) != 1 || (!g.deadline.IsZero() && !time.Now().Before(g.deadline)) ||
+	total, member := im.ExternalTurnBudget(f.in.MaxIterations)
+	if g.fixed == nil || len(f.in.Assignments) != 1 || total <= 1 || member <= 1 || !f.in.AllowsProductInquiry() ||
+		(!g.deadline.IsZero() && !time.Now().Before(g.deadline)) ||
 		(g.f.wait == 0 && !time.Now().Before(previous.Deadline)) || f.checkRelaySupplement(ctx) != nil {
 		return "", nil, collaboration.ErrScope
 	}
 	in, err := f.load(ctx)
 	task := f.in.Assignments[0]
 	q, ok := oi.LeadRelayQuestion(in.Question, proposed)
-	if err != nil || !ok || task.Target != f.selected[0] || oi.RelayQuestionIntent(in.Question) != oi.RelayConsult || oi.RelayQuestionIntent(task.Question) != oi.RelayConsult || oi.RelayQuestionIntent(q) != oi.RelayConsult || stopRelayFollowup.MatchString(in.Question) || sameRelayQuestion(task.Question, q) || sameRelayQuestion(in.Question, q) {
+	if err != nil || !ok || task.Target != f.selected[0] || oi.RelayQuestionIntent(in.Question) != oi.RelayConsult || oi.RelayQuestionIntent(task.Question) != oi.RelayConsult || oi.RelayQuestionIntent(q) != oi.RelayConsult || sameRelayQuestion(task.Question, q) || sameRelayQuestion(in.Question, q) {
 		return "", nil, collaboration.ErrScope
 	}
 	// Re-read the authenticated receipt before granting another question.
@@ -225,12 +227,14 @@ func (g *productGrant) prepareFollowup(ctx context.Context, previous collaborati
 	}
 	ticket := relayKey("fixed-follow", g.digest, previous.RunID, previous.Digest, prompt)
 	conflict := false
+	ticketCount := 0
 	g.fixed.tickets.Range(func(_, v any) bool {
+		ticketCount++
 		other := v.(*fixedQuestion)
 		conflict = sameRelayQuestion(q, other.question) || previous.RunID == other.previous.RunID
 		return !conflict
 	})
-	if conflict {
+	if conflict || ticketCount >= member-1 {
 		return "", nil, collaboration.ErrConflict
 	}
 	next := &fixedQuestion{previous: previous, child: rows[0].Child, question: q, prompt: prompt}

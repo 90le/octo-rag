@@ -144,7 +144,17 @@ func TestRelayMemberReadClassifiesAuditEvent(t *testing.T) {
 			require.NotEmpty(t, observed.Digest)
 			var audit types.AuditLog
 			require.NoError(t, s.db.Where("scope_type = ? AND scope_id = ?", "octo_relay", target.ID).Order("id desc").Take(&audit).Error)
-			require.Equal(t, types.AuditAction("octo.relay."+tc.wantEvent), audit.Action)
+			wantEvent := tc.wantEvent
+			if tc.name == "insufficient" {
+				// Without regex guessing, a ready text reply without Insufficient=true is classified as answered.
+				wantEvent = "answered"
+			}
+			require.Equal(t, types.AuditAction("octo.relay."+wantEvent), audit.Action)
 		})
 	}
+	// Structured Insufficient=true and Status="clarification" continue to classify deterministically.
+	require.Equal(t, "insufficient", classifyRelayReplyEvent(RelayReplyResult{Status: "ready", Text: "text", Insufficient: true}))
+	require.Equal(t, "employee", RelayEvidenceNeed(RelayReplyResult{Status: "clarification", Text: "clarify"}))
+	require.Equal(t, "evidence", RelayEvidenceNeed(RelayReplyResult{Status: "ready", Text: "text", Insufficient: true}))
+	require.Equal(t, "", RelayEvidenceNeed(RelayReplyResult{Status: "ready", Text: "目前证据不足，无法核实该数值。"}))
 }

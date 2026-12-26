@@ -29,6 +29,17 @@ type expertPolicyView struct {
 	ExternalEnabled *bool    `json:"external_enabled,omitempty"`
 }
 
+// NormalizeExpertStrategy maps retired legacy strategies (such as "explicit")
+// to canonical active routing modes while preserving "local_only" and "inherit".
+func NormalizeExpertStrategy(strategy string) string {
+	switch strings.TrimSpace(strategy) {
+	case "explicit":
+		return "auto"
+	default:
+		return strings.TrimSpace(strategy)
+	}
+}
+
 func (p expertPolicyView) valid(kind string) bool {
 	if p.TargetIDs == nil || !validRelayList(p.TargetIDs, 500, 128) {
 		return false
@@ -48,7 +59,7 @@ func (p expertPolicyView) valid(kind string) bool {
 	switch p.Strategy {
 	case "inherit":
 		return kind == "agent" || kind == "scope"
-	case "auto", "local_first", "joint", "explicit", "local_only":
+	case "auto", "local_first", "joint", "local_only":
 		return kind == "agent"
 	default:
 		return false
@@ -56,7 +67,7 @@ func (p expertPolicyView) valid(kind string) bool {
 }
 
 func (p ExpertPolicy) view() (expertPolicyView, error) {
-	v := expertPolicyView{Mode: p.Mode, Strategy: p.Strategy, Revision: p.Revision}
+	v := expertPolicyView{Mode: p.Mode, Strategy: NormalizeExpertStrategy(p.Strategy), Revision: p.Revision}
 	if p.Revision < 1 || json.Unmarshal([]byte(p.TargetIDs), &v.TargetIDs) != nil || !v.valid(p.Kind) {
 		return expertPolicyView{}, ErrRelayDenied
 	}
@@ -169,7 +180,7 @@ func (h *Handler) PutExpertPolicy(c *gin.Context) {
 		return
 	}
 	workspace, kind, owner := tenant(c), c.Param("kind"), c.Param("owner_id")
-	view := expertPolicyView{Mode: body.Mode, TargetIDs: body.TargetIDs, Strategy: body.Strategy}
+	view := expertPolicyView{Mode: body.Mode, TargetIDs: body.TargetIDs, Strategy: NormalizeExpertStrategy(body.Strategy)}
 	if body.Revision == nil || *body.Revision < 0 || *body.Revision == math.MaxInt64 || !view.valid(kind) ||
 		(body.ExternalEnabled != nil && (kind != "agent" || *body.ExternalEnabled != view.enabled())) {
 		respond(c, 0, nil, ErrInvalid)
@@ -268,7 +279,7 @@ func (s *Store) ExpertRestrictions(ctx context.Context, tenant uint64, agentID, 
 			return deny, "local_only", nil
 		}
 		if p.Kind == "agent" {
-			strategy = v.Strategy
+			strategy = NormalizeExpertStrategy(v.Strategy)
 			if p.approvedExternally() {
 				off = false
 			}

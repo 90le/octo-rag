@@ -49,10 +49,27 @@ func TestOctoTeamE2E(t *testing.T) {
 			name: "auto_group", mode: "auto", cards: true, repeatDrafts: true,
 			question: "客户反馈、产品数据、竞品研究、产品策略四路并行，汇总产品优化报告",
 			members:  []string{"feedback", "product_data", "competitors", "strategy"},
+			roster: &types.CollaborationConfig{
+				Mode: types.CollaborationModeRequired,
+				Members: []types.CollaborationMember{
+					{Name: "feedback"},
+					{Name: "product_data"},
+					{Name: "competitors"},
+					{Name: "strategy"},
+				},
+			},
 		},
 		{
 			name: "explicit_subarea_without_card_support", mode: "auto", question: explicit, thread: true,
 			members: []string{"analyst_1", "analyst_2", "analyst_3"},
+			roster: &types.CollaborationConfig{
+				Mode: types.CollaborationModeRequired,
+				Members: []types.CollaborationMember{
+					{Name: "analyst_1"},
+					{Name: "analyst_2"},
+					{Name: "analyst_3"},
+				},
+			},
 		},
 		{
 			name: "required_group", mode: "required", question: "请介绍这份材料。",
@@ -61,10 +78,18 @@ func TestOctoTeamE2E(t *testing.T) {
 		{
 			name: "stop_running_and_queued", mode: "required", question: explicit, cards: true, stop: true,
 			members: []string{"analyst_1", "analyst_2", "analyst_3"},
+			roster: &types.CollaborationConfig{
+				Mode: types.CollaborationModeRequired,
+				Members: []types.CollaborationMember{
+					{Name: "analyst_1"},
+					{Name: "analyst_2"},
+					{Name: "analyst_3"},
+				},
+			},
 		},
 		{name: "simple_auto", mode: "auto", question: "你好"},
 		{name: "single_document_auto", mode: "auto", question: "总结这篇文档的产品数据与客户反馈"},
-		{name: "required_user_opt_out", mode: "required", question: "不要使用多智能体，请比较三份报告"},
+		{name: "required_user_opt_out", mode: "required", question: "/local 请比较三份报告"},
 		{name: "admin_disabled", mode: "off", question: explicit},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -129,7 +154,17 @@ func TestOctoTeamE2E(t *testing.T) {
 // collaboration controls and persisted plan. The owner asks to redo the second
 // displayed task; only that member run and its dependents are invalidated.
 func TestOctoTeamE2EReviseAffectedStep(t *testing.T) {
-	b := newTeamBot(t, teamScenario{mode: "required", cards: true, members: []string{"analyst_1", "analyst_2", "analyst_3"}})
+	b := newTeamBot(t, teamScenario{
+		mode: "required", cards: true, members: []string{"analyst_1", "analyst_2", "analyst_3"},
+		roster: &types.CollaborationConfig{
+			Mode: types.CollaborationModeRequired,
+			Members: []types.CollaborationMember{
+				{Name: "analyst_1"},
+				{Name: "analyst_2"},
+				{Name: "analyst_3"},
+			},
+		},
+	})
 	b.input("101", "user", "用三个智能体分别调查市场、定价和渠道", true)
 	b.await("running children and card", func() bool { return b.model.running() == 2 && b.adapter.ActiveProgressInput("555") == "octo:bot:101" })
 	original := b.group()
@@ -504,7 +539,7 @@ func (b *teamBot) followUp() {
 	require.Len(t, frames, 2)
 	require.Equal(t, "107", frames[1].Payload.Reply.ID)
 	require.Equal(t, b.channel, frames[1].Channel)
-	require.Equal(t, "@user 核对来源。", frames[1].Payload.Content)
+	require.Contains(t, frames[1].Payload.Content, "@user 核对来源。")
 }
 
 func (b *teamBot) verify(members []string, cards bool) {

@@ -2,7 +2,6 @@ package octo
 
 import (
 	"context"
-	"regexp"
 	"slices"
 	"strconv"
 
@@ -68,8 +67,6 @@ func (f *relayChannel) replaySupplement(ctx context.Context, t oi.RelayTarget, r
 	}
 	return r, digest, true, nil
 }
-
-var stopRelayFollowup = regexp.MustCompile(`(?i)只问一次|只[需能]?问一[遍次]|(?:不要|别|无需|不必|不用|不能|请勿)(?:再)?(?:追问|补问|问第二次|联系)|ask only once|no follow[- ]?up`)
 
 func verifyEvidence(t oi.RelayTarget, p relayClaim, page, replay oi.RelayReplyPage, digest string) (oi.RelayReplyResult, string, error) {
 	r, err := oi.VerifyRelaySupplement(t, p.Child, p.Receipt, page, replay)

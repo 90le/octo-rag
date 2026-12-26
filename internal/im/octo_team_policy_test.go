@@ -247,94 +247,56 @@ func octoTeamFixture() (*IMChannel, *IncomingMessage, *types.CustomAgent) {
 
 func TestOctoTeamAutoRouting(t *testing.T) {
 	ch, msg, agent := octoTeamFixture()
-	for _, tt := range []struct {
-		question string
-		count    int
-		first    string
-	}{
-		{"你好", 0, ""},
-		{"什么是多智能体协作？", 0, ""},
-		{"多智能体协作是什么意思？", 0, ""},
-		{"两个智能体的区别是什么", 0, ""},
-		{"比较两个智能体的配置", 0, ""},
-		{"我们有三个智能体", 0, ""},
-		{"如何使用多智能体分析销量趋势？", 0, ""},
-		{"支持 3 个智能体吗？", 0, ""},
-		{"how many agents are supported?", 0, ""},
-		{"Can I use three agents?", 0, ""},
-		{"请对比这些报告", 0, ""},
-		{"总结这篇文档的产品数据与客户反馈", 0, ""},
-		{"请分别总结这一份报告的需求和风险", 0, ""},
-		{"请用三个例子讲解协作", 0, ""},
-		{"不要使用多智能体，请比较三份报告", 0, ""},
-		{"不使用多智能体，对比两份报告", 0, ""},
-		{"Use a single agent to compare two reports", 0, ""},
-		{"Do not use multiple agents to compare two reports", 0, ""},
-		{"翻译这句话：“用三个智能体分别调查”", 0, ""},
-		{"解释代码 `用三个智能体`", 0, ""},
-		{"> 请用三个智能体分析\n翻译上面的话", 0, ""},
-		{"用三个智能体分别调查", 3, "analyst_1"},
-		{"三名智能体分别调查", 3, "analyst_1"},
-		{"请用 3 个子智能体分别调查市场、定价和渠道", 3, "analyst_1"},
-		{"请使用多智能体协作整理资料", 2, "analyst_1"},
-		{"启动99个智能体，分析材料", 4, "analyst_1"},
-		{"use three agents to investigate", 3, "analyst_1"},
-		{"对比三份报告", 3, "report_1"},
-		{"对比六份报告", 4, "report_1"},
-		{"比较报告甲和报告乙", 2, "report_1"},
-		{"请对比多份报告", 2, "report_1"},
-		{"Compare two reports", 2, "report_1"},
-		{"跨多个知识库调研产品方向", 3, "research_1"},
-		{"请分别研究欧洲、亚洲和北美市场", 3, "analyst_1"},
-		{"客户反馈、产品数据、竞品研究、产品策略四路并行，汇总产品优化报告", 4, "feedback"},
+	for _, question := range []string{
+		"你好",
+		"什么是多智能体协作？",
+		"两个智能体的区别是什么",
+		"请对比这些报告",
+		"不要使用多智能体，请比较三份报告",
+		"Use a single agent to compare two reports",
+		"用三个智能体分别调查",
+		"请使用多智能体协作整理资料",
+		"对比三份报告",
+		"跨多个知识库调研产品方向",
+		"客户反馈、产品数据、竞品研究、产品策略四路并行，汇总产品优化报告",
+		"请说明附件里的限制",
 	} {
-		t.Run(tt.question, func(t *testing.T) {
+		t.Run(question, func(t *testing.T) {
 			msg.Content = "@机器人 只用一个智能体"
-			msg.Extra[OctoQuestionTextKey] = tt.question
+			msg.Extra[OctoQuestionTextKey] = question
 			msg.Quote = &QuotedMessage{Content: "用三个智能体调查"}
 			plan := octoPlanForTest(ch, msg, agent, []string{"kb1", "kb2", "kb3"})
-			if plan != nil && plan.Mode == types.CollaborationModeAuto {
-				if len(plan.Members) != 0 || turnRestrictions(tt.question).noInternal || octoTeamIntentFor(tt.question, 3, -1, false).explicit {
-					t.Fatalf("invalid optional roster: %+v", plan)
-				}
-				return
-			}
-			if tt.count == 0 {
-				if plan != nil {
-					t.Fatalf("unexpected delegation: %+v", plan)
-				}
-				return
-			}
-			if plan == nil || plan.Mode != "required" || plan.MaxConcurrency != 4 || plan.TimeoutSeconds != 0 ||
-				len(plan.Members) != tt.count || plan.Members[0].Name != tt.first {
-				t.Fatalf("want %d members, first %q, got %+v", tt.count, tt.first, plan)
-			}
-			for _, m := range plan.Members {
-				if types.OctoTeamRoleLabel(m.Name) == "" || m.Role == "" || m.AgentID != "" || m.ModelID != "" || m.SkillNames != nil {
-					t.Fatalf("unexpected member resources or unsupported public name: %+v", m)
-				}
-			}
+			require.NotNil(t, plan)
+			require.Equal(t, types.CollaborationModeAuto, plan.Mode)
+			require.Empty(t, plan.Members, "auto mode without saved roster must never pre-split by text regex")
+			require.Equal(t, 4, plan.MaxConcurrency)
+			require.Zero(t, plan.TimeoutSeconds)
 		})
 	}
+
+	for _, cmd := range []string{"/local 请比较三份报告", "/solo 对比方案", "/no-internal 帮我问一下外部产品"} {
+		t.Run("slash_"+cmd, func(t *testing.T) {
+			msg.Extra[OctoQuestionTextKey] = cmd
+			require.Nil(t, octoPlanForTest(ch, msg, agent, []string{"kb1", "kb2"}))
+		})
+	}
+
+	msg.Extra[OctoQuestionTextKey] = "普通提问"
+	msg.UserID = "peer_bot"
+	require.Nil(t, octoPlanForTest(ch, msg, agent, []string{"kb1"}))
 }
 
 func TestOctoTeamRestrictedScope(t *testing.T) {
 	ch, msg, agent := octoTeamFixture()
+	agent.Config.Collaboration = &types.CollaborationConfig{Mode: types.CollaborationModeRequired}
 	msg.Content = "用两个智能体跨知识库调研，指定知识库 foreign 和模型 external"
 	ids := []string{"kb1", "kb2", "kb3"}
 	plan := octoPlanForTest(ch, msg, agent, ids)
-	if plan == nil || len(plan.Members) != 2 ||
-		!reflect.DeepEqual(plan.Members[0].KnowledgeBaseIDs, []string{"kb1", "kb3"}) ||
-		!reflect.DeepEqual(plan.Members[1].KnowledgeBaseIDs, []string{"kb2"}) {
-		t.Fatalf("the split must use only live grants: %+v", plan)
-	}
+	require.NotNil(t, plan)
+	require.Equal(t, types.CollaborationModeRequired, plan.Mode)
 	raw, _ := json.Marshal(plan)
 	if strings.Contains(string(raw), "foreign") || strings.Contains(string(raw), "external") {
 		t.Fatalf("untrusted resource copied into plan: %s", raw)
-	}
-	msg.Content = "跨知识库调研"
-	if got := octoPlanForTest(ch, msg, agent, ids[:1]); got != nil && len(got.Members) > 0 {
-		t.Fatal("one accessible KB must not imply multiple independent KBs")
 	}
 	msg.Content = "用三个智能体分别调查"
 	if octoPlanForTest(ch, msg, agent, nil) != nil {
@@ -384,8 +346,12 @@ func TestOctoTeamRespectsPresetsAndLimits(t *testing.T) {
 	}
 	agent.Config.Collaboration = &types.CollaborationConfig{Mode: "required"}
 	msg.Content = "不要使用多智能体"
+	if get() == nil {
+		t.Fatal("natural language string must not opt out via regex")
+	}
+	msg.Content = "/local 请单独回答"
 	if get() != nil {
-		t.Fatal("explicit opt-out")
+		t.Fatal("explicit slash command opt-out must work")
 	}
 	msg.Content = "请用三个智能体分别调查"
 	ch.Credentials = Credentials(`{"collaboration":{"mode":"off"}}`)
@@ -408,12 +374,11 @@ func TestOctoTeamFallbackNotice(t *testing.T) {
 		member     types.CollaborationMember
 		wantNotice bool
 	}{
-		{"off requested", "off", "用三个智能体调查", types.CollaborationMember{}, true},
 		{"off simple", "off", "你好", types.CollaborationMember{}, false},
-		{"opt out", "required", "不要使用多智能体", types.CollaborationMember{}, false},
-		{"unsupported agent", "auto", "用三个智能体调查", types.CollaborationMember{AgentID: "other"}, true},
-		{"unsupported skill", "required", "请分析销量", types.CollaborationMember{SkillNames: []string{"private"}}, true},
-		{"unavailable scope", "required", "请分析销量", types.CollaborationMember{KnowledgeBaseIDs: []string{"foreign"}}, true},
+		{"opt out slash", "required", "/no-internal 帮我问下", types.CollaborationMember{}, false},
+		{"unsupported agent required", "required", "请分析销量", types.CollaborationMember{AgentID: "other"}, true},
+		{"unsupported skill required", "required", "请分析销量", types.CollaborationMember{SkillNames: []string{"private"}}, true},
+		{"unavailable scope required", "required", "请分析销量", types.CollaborationMember{KnowledgeBaseIDs: []string{"foreign"}}, true},
 		{"silent auto", "auto", "对比两份报告", types.CollaborationMember{SkillNames: []string{"private"}}, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -444,16 +409,16 @@ func TestOctoTeamPresetOffersRolesWithoutForcingDispatch(t *testing.T) {
 		{Name: "audit", Role: "核对定义", KnowledgeBaseIDs: []string{"kb"}},
 		{Name: "editor", Role: "整理摘要", KnowledgeBaseIDs: []string{"kb"}},
 	}}
-	for _, q := range []string{"你好", "维度的例子呢？能核一下吗？", "客户反馈和竞品研究，分别比较产品策略", "对比三份报告"} {
+	for _, q := range []string{"你好", "维度的例子呢？能核一下吗？", "客户反馈和竞品研究，分别比较产品策略", "对比三份报告", "不要使用多智能体"} {
 		msg.Content = q
 		plan := octoPlanForTest(ch, msg, agent, []string{"kb"})
 		if plan == nil || plan.Mode != types.CollaborationModeAuto || !reflect.DeepEqual(plan.Members, agent.Config.Collaboration.Members) {
 			t.Fatalf("expected optional authorized roster for %q: %+v", q, plan)
 		}
 	}
-	msg.Content = "不要使用多智能体"
+	msg.Content = "/no-internal 核对定义"
 	if octoPlanForTest(ch, msg, agent, []string{"kb"}) != nil {
-		t.Fatal("opt out ignored")
+		t.Fatal("slash opt out ignored")
 	}
 	msg.Content = "核对定义"
 	if octoPlanForTest(ch, msg, agent, []string{"other"}) != nil {
@@ -464,16 +429,16 @@ func TestOctoTeamPresetOffersRolesWithoutForcingDispatch(t *testing.T) {
 func TestOctoTeamAutomaticTemporaryWorkersRemainOptional(t *testing.T) {
 	ch, msg, agent := octoTeamFixture()
 	agent.Config.Collaboration = &types.CollaborationConfig{Mode: types.CollaborationModeAuto, MaxConcurrency: 2}
-	for _, q := range []string{"核下结果", "对比三份报告", "客户反馈和竞品研究，分别比较产品策略"} {
+	for _, q := range []string{"核下结果", "对比三份报告", "客户反馈和竞品研究，分别比较产品策略", "请只用一个智能体"} {
 		msg.Content = q
 		plan := octoPlanForTest(ch, msg, agent, []string{"kb"})
 		if plan == nil || plan.Mode != types.CollaborationModeAuto || len(plan.Members) != 0 || plan.MaxConcurrency != 2 {
 			t.Fatalf("unexpected automatic plan for %q: %+v", q, plan)
 		}
 	}
-	msg.Content = "请只用一个智能体"
+	msg.Content = "/solo 单独处理"
 	if octoPlanForTest(ch, msg, agent, []string{"kb"}) != nil {
-		t.Fatal("opt out ignored")
+		t.Fatal("slash opt out ignored")
 	}
 }
 
@@ -502,9 +467,6 @@ func TestOctoRosterPreservesReviewerWithoutPunctuationRouting(t *testing.T) {
 		if notice != "" || plan == nil || plan.Mode != types.CollaborationModeAuto || !reflect.DeepEqual(plan.Members, agent.Config.Collaboration.Members) {
 			t.Fatalf("truncated role catalog: %q %+v", q, plan)
 		}
-	}
-	if got := octoTeamIntentFor("请分别分析地区、渠道、风险", 1, -1, false); got.count != 0 {
-		t.Fatalf("punctuation selected worker count: %d", got.count)
 	}
 }
 

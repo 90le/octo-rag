@@ -29,27 +29,18 @@ func (e InternalExpert) capability() expertCapability {
 }
 
 func (rule expertCapability) match(question string) (bool, string) {
-	// Legacy previews have no model to distinguish a follow-up example
-	// from another request. Never use this heuristic to veto model recall.
-	if relaySecondRequest.MatchString(relayNormalized(question)) {
-		return false, "mixed_question"
-	}
 	return rule.matchTopic(question)
 }
 
 func (rule expertCapability) exclusion(question string) string {
 	lower := relayNormalized(question)
-	topic := relayTopicPhrase(question)
-	// An explicit product prefix must not bypass a blocked capability or
-	// negative example. Never strip this prefix for positive discovery.
-	withoutName := rule.relayUnprefixedTopic(topic)
 	for _, s := range rule.Exclusions {
-		if strings.Contains(lower, relayNormalized(s)) || relayEquivalentTopic(withoutName, rule.relayUnprefixedTopic(relayTopicPhrase(s))) {
+		if strings.Contains(lower, relayNormalized(s)) {
 			return "excluded"
 		}
 	}
 	for _, s := range rule.NegativeExamples {
-		if strings.EqualFold(question, s) || relayEquivalentTopic(withoutName, rule.relayUnprefixedTopic(relayTopicPhrase(s))) {
+		if strings.EqualFold(strings.TrimSpace(question), strings.TrimSpace(s)) {
 			return "negative_example"
 		}
 	}
@@ -61,15 +52,12 @@ func (rule expertCapability) matchTopic(question string) (bool, string) {
 		return false, reason
 	}
 	for _, s := range rule.PositiveExamples {
-		if strings.EqualFold(question, s) {
+		if strings.EqualFold(strings.TrimSpace(question), strings.TrimSpace(s)) {
 			return true, "positive_example"
 		}
 	}
 	if kind := rule.mention(question); kind != "" {
 		return true, kind
-	}
-	if rule.coversRelayTopic(relayTopicPhrase(question)) {
-		return true, "capability"
 	}
 	return false, "no_match"
 }

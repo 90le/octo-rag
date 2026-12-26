@@ -194,7 +194,11 @@ func TestRelayAdminPreviewIsLocal(t *testing.T) {
 	preview(true, "alias")
 	q["question"] = "demo 执行 SQL"
 	preview(true, "alias")
-	for _, unsafe := range []string{"demo 账号密码", "demo " + strings.Repeat("a", 1900) + " @actor"} {
+	for _, safe := range []string{"demo 如何修改密码", "demo 验证码收不到"} {
+		q["question"] = safe
+		preview(true, "alias")
+	}
+	for _, unsafe := range []string{"demo 密码: secret123", "demo " + strings.Repeat("a", 1900) + " @actor"} {
 		q["question"] = unsafe
 		preview(false, "unsafe_question")
 	}

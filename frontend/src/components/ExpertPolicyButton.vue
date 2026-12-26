@@ -6,7 +6,7 @@
     <p v-if="internalMode" class="policy-summary" role="status">
       <template v-if="saved && !failed && !loading">
         {{ tr('configuration') }} · {{ tr(saved.mode) }}
-        <template v-if="saved.mode !== 'disabled'"> · {{ tr(saved.strategy === 'inherit' ? 'defaultStrategy' : saved.strategy) }}</template>
+        <template v-if="saved.mode !== 'disabled'"> · {{ tr(strategyKey(saved.strategy)) }}</template>
         <br>{{ tr(collaborationSummary(internalMode, saved)) }}
         <template v-if="internalMode !== savedMode"><br>{{ tr('pendingMode') }}</template>
       </template>
@@ -39,7 +39,7 @@
           <template v-if="kind === 'agent' && draft.mode !== 'disabled'">
             <strong>{{ tr('strategy') }}</strong>
             <t-select v-model="draft.strategy" :disabled="loading || saving || failed">
-              <t-option v-for="key in strategies" :key="key" :value="key" :label="tr(key === 'inherit' ? 'defaultStrategy' : key)" />
+              <t-option v-for="key in strategies" :key="key" :value="key" :label="tr(strategyKey(key))" />
             </t-select>
           </template>
           <p v-if="draft.mode !== 'disabled' && draft.strategy === 'local_only'">{{ tr('localRestriction') }}</p>
@@ -62,11 +62,13 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { MessagePlugin } from 'tdesign-vue-next'
-import { readExpertPolicy, saveExpertPolicy, type ExpertPolicy, type PolicyOwner } from '@/api/expertPolicy'
+import {
+  readExpertPolicy, saveExpertPolicy, type ExpertPolicy, type LegacyExpertStrategy, type PolicyOwner,
+} from '@/api/expertPolicy'
 import { relayTargets, type RelayTarget } from '@/api/octoRelay'
 import type { CollaborationMode } from '@/api/chat/collaboration'
 import {
-  availablePolicyTargets, checkedPolicy, collaborationSummary, matchingPolicy, policyPayload,
+  availablePolicyTargets, checkedPolicy, collaborationSummary, matchingPolicy, normalizeExpertStrategy, policyPayload,
   policyModes as modes, policyStrategies as strategies,
 } from '@/utils/collaborationSummary'
 import { useAuthStore } from '@/stores/auth'
@@ -76,6 +78,10 @@ const emit = defineEmits<{ saved: [] }>()
 const props = defineProps<{ kind: PolicyOwner; ownerId: string; tenantId: string; label: string; disabled?: boolean; internalMode?: CollaborationMode; savedMode?: CollaborationMode }>()
 const { t } = useI18n()
 const tr = (key: string) => t('agentEditor.experts.' + key)
+const strategyKey = (strategy: LegacyExpertStrategy) => {
+  const normalized = normalizeExpertStrategy(strategy)
+  return normalized === 'inherit' ? 'defaultStrategy' : normalized
+}
 const auth = useAuthStore()
 const capabilities = useDeploymentCapabilitiesStore()
 const available = computed(() => !!props.ownerId && !!props.tenantId && String(auth.effectiveTenantId || '') === props.tenantId

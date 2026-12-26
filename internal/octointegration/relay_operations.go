@@ -185,8 +185,8 @@ func (s *RelayStore) operations(ctx context.Context, tenant uint64, id string) (
 			out.Access = "revoked"
 		}
 	}
-	rev, err := connectionRevision(db, t)
-	if errors.Is(err, ErrRelayRevoked) || errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && rev != t.ConnectionRevision) {
+	_, err = connectionRevisionMatches(db, t)
+	if errors.Is(err, ErrRelayRevoked) || errors.Is(err, gorm.ErrRecordNotFound) {
 		out.Access = "connection_changed"
 		return out, nil
 	}

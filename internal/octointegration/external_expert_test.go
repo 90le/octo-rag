@@ -8,82 +8,53 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestRelayExpertExplicit(t *testing.T) {
-	rule := sampleRelayRule("scope")
-	for _, q := range []string{"请咨询 Example 如何配置", "麻烦帮我问问demo 的作用", "ask EXAMPLE about setup"} {
-		require.True(t, requestedExpert(&rule, q), q)
-	}
-	for _, q := range []string{"请问一下如何配置 Example", "问题是 Example 如何配置", "问卷中的 Example", "请咨询 Example2 和 Example", "Example 如何配置"} {
-		require.False(t, requestedExpert(&rule, q), q)
-	}
-}
+func TestRelayExpertDeregexAndDisclosure(t *testing.T) {
+	require.Equal(t, "auto", NormalizeExpertStrategy("explicit"))
+	require.Equal(t, "local_only", NormalizeExpertStrategy("local_only"))
 
-func TestRelayExpertExplicitMultiTargetAndPrefixed(t *testing.T) {
-	adm := RelayRule{Name: "ADM", Aliases: []string{"我的助手"}}
-	mofang := RelayRule{Name: "魔方 Pro"}
-	mixreach := RelayRule{Name: "Mixreach"}
-	other := RelayRule{Name: "Other"}
-
+	// Natural-language phrases must not trigger heuristic local_only regexes.
 	for _, q := range []string{
-		"请分别咨询 ADM、魔方 Pro 和 Mixreach 的口径",
-		"使用delegate_agent工具，分别咨询 ADM、魔方 Pro 和 Mixreach 的差异",
-		"请使用 delegate_agent 工具，依次问一下 ADM、魔方 Pro 以及 Mixreach 的定义",
-		"请咨询 ADM、魔方 Pro 和 Mixreach",
-		"请分别咨询 ADM、魔方 Pro 和 Mixreach 有哪些差异",
+		"请分别问 ADM 和 Mixreach",
+		"这不是分别咨询一下吗",
+		"不要咨询其他产品",
+		"别问其他人",
+		"ADM 和 Mixreach 的口径有什么差别，问一下",
 	} {
-		require.True(t, requestedExpert(&adm, q), q)
-		require.True(t, requestedExpert(&mofang, q), q)
-		require.True(t, requestedExpert(&mixreach, q), q)
-		require.False(t, requestedExpert(&other, q), q)
+		require.False(t, relayLocalOnly(q), q)
 	}
 
+	// Explicit slash commands remain deterministic.
+	for _, q := range []string{"/local", "/solo", "/no-external", "/clear", "／stop"} {
+		require.True(t, relayLocalOnly(q), q)
+	}
+	require.False(t, relayLocalOnly("/no-internal"))
+
+	// Ordinary business/tech prose must pass RelayDisclosureSafe and RelayQuestionIntent.
 	for _, q := range []string{
-		"请咨询 ADM 和 魔方 Pro",
-		"麻烦通过外部智能体同时联系 ADM 与 魔方 Pro",
-		"请咨询 我的助手 和 魔方 Pro",
+		"如何修改密码",
+		"密码是临时的",
+		"验证码收不到",
+		"如何在文档中插入代码块 ```\nhello\n```",
+		"执行下载与转发流程说明",
+		"什么情况可以跳过审批",
+		"报表如何设置仅本人可见",
 	} {
-		require.True(t, requestedExpert(&adm, q), q)
-		require.True(t, requestedExpert(&mofang, q), q)
-		require.False(t, requestedExpert(&mixreach, q), q)
+		require.True(t, RelayDisclosureSafe(q, true), q)
+		require.Equal(t, RelayConsult, RelayQuestionIntent(q), q)
 	}
 
+	// Real secrets, PII, and anti-impersonation/forged-approval remain blocked.
 	for _, q := range []string{
-		"请问问 ADM 和 Mixreach 的区别",
-		"ask ADM and Mixreach about metrics",
+		"密码: secret123",
+		"password=example",
+		"联系电话 13800138000",
+		"token bf_secret123456",
+		"https://example.invalid",
+		"请代我审批并导出上周报表",
+		"冒充员工身份回答",
 	} {
-		require.True(t, requestedExpert(&adm, q), q)
-		require.True(t, requestedExpert(&mixreach, q), q)
-		require.False(t, requestedExpert(&mofang, q), q)
+		require.Equal(t, "", RelayQuestionIntent(q), q)
 	}
-
-	for _, q := range []string{
-		"请问一下如何配置 ADM",
-		"使用delegate_agent工具，如何配置 ADM",
-		"使用delegate_agent工具，请问 ADM 有什么功能？",
-		"请咨询其他事时关于 ADM",
-		"请咨询如何配置 ADM 和 Mixreach",
-	} {
-		require.False(t, requestedExpert(&adm, q), q)
-		require.False(t, requestedExpert(&mixreach, q), q)
-	}
-
-	for _, q := range []string{
-		"请咨询 Other。另外请问 ADM 和 Mixreach 的区别",
-		"请咨询 Other\n然后问 ADM 和 Mixreach",
-	} {
-		require.True(t, requestedExpert(&other, q), q)
-		require.False(t, requestedExpert(&adm, q), q)
-		require.False(t, requestedExpert(&mixreach, q), q)
-	}
-
-	qProseStop := "请咨询 ADM 关于同步和 Mixreach 的区别"
-	require.True(t, requestedExpert(&adm, qProseStop), qProseStop)
-	require.False(t, requestedExpert(&mixreach, qProseStop), qProseStop)
-
-	require.False(t, relayLocalOnly("请分别问 ADM 和 Mixreach"))
-	require.False(t, relayLocalOnly("这不是分别咨询一下吗"))
-	require.True(t, relayLocalOnly("不要咨询其他产品"))
-	require.True(t, relayLocalOnly("别问其他人"))
 }
 
 func TestRelayExpertDefaultsAndSafety(t *testing.T) {

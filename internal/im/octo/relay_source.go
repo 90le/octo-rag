@@ -416,9 +416,18 @@ func (s *relaySource) inspectLive(ctx context.Context) (string, string, error) {
 	var admitted im.ExecutionScope
 	if json.Unmarshal([]byte(row.Input), &in) != nil || json.Unmarshal([]byte(row.Authority), &admitted) != nil ||
 		relayScopeKey(admitted) != relayScopeKey(*s.scope) || in.MessageID != s.original || in.UserID != o.UserID ||
-		in.ChatType != im.ChatTypeGroup || !a.sameTeamConversation(&in, s.msg) ||
-		in.MessageType != im.MessageTypeText || in.FileKey != "" || in.FileName != "" || in.FileSize != 0 ||
+		!a.sameTeamConversation(&in, s.msg) ||
+		in.MessageType != s.msg.MessageType || in.FileKey != s.msg.FileKey || in.FileName != s.msg.FileName || in.FileSize != s.msg.FileSize ||
 		in.Extra["octo_addressed"] != "true" || in.Extra["octo_card_event_key"] != "" || in.Extra["raw_msgtype"] != "" {
+		return "", "", oi.ErrRelayDenied
+	}
+	if in.ChatType != im.ChatTypeGroup {
+		return "", "", oi.ErrRelayDenied
+	}
+	hasAttachment := im.OctoMessageHasAttachment(&in)
+	hasExplicitText := im.OctoMessageHasExplicitText(&in)
+	if (in.MessageType != im.MessageTypeText && in.MessageType != im.MessageTypeFile && in.MessageType != im.MessageTypeImage) ||
+		(hasAttachment && !hasExplicitText) {
 		return "", "", oi.ErrRelayDenied
 	}
 	id, group := in.Extra["octo_message_id"], in.Extra["octo_group_id"]
@@ -439,6 +448,12 @@ func (s *relaySource) inspectLive(ctx context.Context) (string, string, error) {
 	question, ok := types.OctoAddressedQuestion(in.Extra)
 	if !ok {
 		question = in.Content
+	}
+	if hasAttachment {
+		// Never synthesize or copy attachment filenames/keys into outbound text.
+		if !ok || strings.TrimSpace(question) == "" {
+			return "", "", oi.ErrRelayDenied
+		}
 	}
 	// Recheck the original employee instruction before selection and sending.
 	if oi.RelayQuestionIntent(question) == "" {

@@ -126,6 +126,8 @@ func TestOctoTeamOutputsRecoverOriginal(t *testing.T) {
 	require.NoError(t, err)
 	fresh, err := reopened.DB()
 	require.NoError(t, err)
+	fresh.SetMaxOpenConns(1)
+	require.NoError(t, reopened.Exec("PRAGMA busy_timeout = 5000").Error)
 	t.Cleanup(func() { require.NoError(t, fresh.Close()) })
 	// A new service receives the same durable mappings and object bytes, not
 	// any live team, message cache, sandbox or attachment collector.
@@ -277,6 +279,8 @@ func TestOctoTeamOutputsSameNamedChildFilesPartialResend(t *testing.T) {
 	require.NoError(t, err)
 	fresh, err := reopened.DB()
 	require.NoError(t, err)
+	fresh.SetMaxOpenConns(1)
+	require.NoError(t, reopened.Exec("PRAGMA busy_timeout = 5000").Error)
 	t.Cleanup(func() { _ = fresh.Close() })
 
 	f2 := newResendFixture(t)

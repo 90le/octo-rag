@@ -36,7 +36,7 @@ func TestOctoProductBotExecutorChannelFlow(t *testing.T) {
 	rt := registerTestProductExecutor(t, f)
 	f.activate(t, "Example", "expert_bot")
 	for _, in := range []struct{ id, user, text string }{
-		{"40", "alice", "只查本地 Example 如何配置"},
+		{"40", "alice", "/local Example 如何配置"},
 		{"41", "bob", "Example 如何配置"},
 	} {
 		handled, err := f.run(t, f.question(t, in.id, in.user, in.text))

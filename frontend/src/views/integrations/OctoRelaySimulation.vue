@@ -96,6 +96,7 @@ const resultHint = computed(() => {
     case 'local_first': return relay('localFirstMatch')
     case 'no_delegation': return relay('noDelegation')
     case 'ambiguous': return relay('clarify')
+    case 'explicit': return relay('modelMatch')
     case 'explicit_required': return relay('explicit')
     case 'model_unavailable': return relay('modelUnavailable')
     case 'unavailable': return fixPath.value || (unavailableReason.value ? t('agentEditor.experts.availability.' + unavailableReason.value) : relay('denied'))
@@ -201,12 +202,14 @@ async function simulate() {
           // An old server may not expose diagnostics. Keep the original denial in that case.
           const { data: items } = await relayAvailability(agentId.value, scope.value, role.value).catch(() => ({ data: [] }))
           if (!mounted || run !== generation) return
-          const item = Array.isArray(items) && items.find(row => row.id === props.target.id)
-          if (item && !['ready', 'explicit'].includes(item.reason)) unavailableReason.value = item.reason
+          const item = Array.isArray(items) ? items.find(row => row.id === props.target.id) : undefined
+          const availabilityReason = item?.reason === 'explicit' ? 'ready' : item?.reason
+          if (availabilityReason && availabilityReason !== 'ready') unavailableReason.value = availabilityReason
         }
       }
-      if (data.candidate && reason === 'model_choice' && data.action && ['delegate', 'compare', 'local_first'].includes(data.action)) {
-        result.value = data.action === 'delegate' ? reason : data.action
+      const normalizedReason = data.candidate && reason === 'explicit' ? 'model_choice' : reason
+      if (data.candidate && normalizedReason === 'model_choice' && data.action && ['delegate', 'compare', 'local_first'].includes(data.action)) {
+        result.value = data.action === 'delegate' ? normalizedReason : data.action
         assignmentValid.value = data.assignment_valid === true && data.action === 'delegate'
         proposed.value = proposedQuestion(data, true)
       } else {

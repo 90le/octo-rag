@@ -78,7 +78,7 @@ func TestRelayPlannerAdmissionAndDispatch(t *testing.T) {
 			f.activate(t, "Sample", "second_bot")
 			question := "Example 如何配置"
 			if scenario == "refused" {
-				question = "不要使用多智能体，Example 如何配置"
+				question = "/no-external Example 如何配置"
 			}
 			in := f.question(t, "42", "alice", question)
 			if scenario != "legacy_off" {

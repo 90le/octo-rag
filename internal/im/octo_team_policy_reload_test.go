@@ -53,7 +53,7 @@ func TestOctoTeamHotSaveAndPlan(t *testing.T) {
 	require.False(t, OctoTeamPolicyFor(enabled).ShowNames)
 	limited := octoPlanForTest(enabled, msg, agent, kbs)
 	require.NotNil(t, limited)
-	require.Len(t, limited.Members, 3)
+	require.Len(t, limited.Members, 2)
 	require.Equal(t, 1, limited.MaxConcurrency)
 	require.Equal(t, 40, limited.TimeoutSeconds)
 	// Policy-only changes must not invalidate an authorized user's history.

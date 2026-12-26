@@ -1,8 +1,16 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import type { ExpertPolicy } from '@/api/expertPolicy'
+import type { ExpertPolicy, ExpertPolicyInput } from '@/api/expertPolicy'
 import type { RelayTarget } from '@/api/octoRelay'
-import { availablePolicyTargets, checkedPolicy, collaborationSummary, matchingPolicy, policyPayload } from './collaborationSummary'
+import {
+  availablePolicyTargets,
+  checkedPolicy,
+  collaborationSummary,
+  matchingPolicy,
+  normalizeExpertStrategy,
+  policyPayload,
+  policyStrategies,
+} from './collaborationSummary'
 
 const selected: ExpertPolicy = { mode: 'selected', target_ids: ['product'], revision: 1, strategy: 'inherit' }
 
@@ -88,4 +96,55 @@ test('catalog preview excludes paused, unlinked and out-of-scope targets and nev
   assert.equal(availablePolicyTargets({ ...selected, mode: 'inherit', target_ids: [] }, rows), 2)
   assert.equal(availablePolicyTargets({ ...selected, external_enabled: false }, rows), 0)
   assert.equal(availablePolicyTargets({ ...selected, strategy: 'local_only' }, rows), 0)
+})
+
+test('explicit strategy is retired from selectable options while legacy backend records normalize cleanly', () => {
+  assert.deepEqual(policyStrategies, ['inherit', 'auto', 'local_first', 'joint', 'local_only'])
+  assert.equal((policyStrategies as readonly string[]).includes('explicit'), false)
+  assert.equal(policyStrategies.includes('local_only'), true)
+  assert.equal(normalizeExpertStrategy('explicit'), 'auto')
+  assert.equal(normalizeExpertStrategy('local_only'), 'local_only')
+
+  const legacyExplicit: ExpertPolicyInput = {
+    mode: 'selected',
+    target_ids: ['product'],
+    revision: 3,
+    strategy: 'explicit',
+    external_enabled: true,
+  }
+  const normalized = checkedPolicy('agent', { success: true, data: legacyExplicit })
+  assert.deepEqual(normalized, {
+    mode: 'selected',
+    target_ids: ['product'],
+    revision: 3,
+    strategy: 'auto',
+    external_enabled: true,
+  })
+  assert.deepEqual(policyPayload('agent', legacyExplicit), normalized)
+  assert.equal(collaborationSummary('off', legacyExplicit), 'directConsult')
+  assert.equal(collaborationSummary('auto', legacyExplicit), 'autoConsult')
+  assert.equal(collaborationSummary('required', legacyExplicit), 'requiredConsult')
+
+  const legacyDisabled = checkedPolicy('agent', {
+    success: true,
+    data: { mode: 'disabled', target_ids: [], revision: 4, strategy: 'explicit', external_enabled: false },
+  })
+  assert.equal(legacyDisabled.strategy, 'auto')
+  assert.equal(collaborationSummary('auto', legacyDisabled), 'autoLocal')
+
+  const target: RelayTarget = {
+    id: 'product', enabled: true, revision: 7, bot_uid: 'product-bot',
+    account_id: 'sender', group_id: 'group', scope_ids: ['source'],
+  }
+  assert.equal(availablePolicyTargets(legacyExplicit, [target]), 1)
+
+  assert.throws(() => checkedPolicy('scope', { success: true, data: { ...selected, strategy: 'explicit' } }))
+  assert.throws(() => checkedPolicy('agent', {
+    success: true,
+    data: { mode: 'selected', target_ids: ['product'], revision: 3, strategy: 'explicit', external_enabled: false },
+  }))
+  assert.throws(() => checkedPolicy('agent', {
+    success: true,
+    data: { ...selected, strategy: 'bogus' as ExpertPolicyInput['strategy'] },
+  }))
 })

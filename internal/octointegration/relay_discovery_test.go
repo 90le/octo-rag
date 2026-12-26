@@ -28,22 +28,25 @@ func TestRelayDiscoveryUsesAuthorizedCapabilities(t *testing.T) {
 	second, err := s.RegisterTarget(ctx, 1, "relay", "another-dedicated", "expert")
 	require.NoError(t, err)
 	second = configure(second, "Second")
-	for _, question := range []string{"请问，广告监测原理是什么？", "同步如何设置？", "请问什么是广告监测原理"} {
+	for _, question := range []string{"First 请说明", "同步怎么设置", "请问 First 原则是什么"} {
 		in.Question = question
 		d, err := s.Route(ctx, 1, in)
 		require.NoError(t, err)
-		require.Equal(t, RelayDecision{Action: "product", Reason: "capability", TargetID: first.ID, Revision: first.Revision}, d)
+		wantReason := "mention"
+		if question == "同步怎么设置" {
+			wantReason = "example"
+		}
+		require.Equal(t, RelayDecision{Action: "product", Reason: wantReason, TargetID: first.ID, Revision: first.Revision}, d)
 	}
 	for _, question := range []string{
-		"配置与使用", "如何设置", "投放效果计算？", "广告监测", "自己负责广告监测原理", "广告监测原理；其他事情",
-		"First 请勿询问别的助手", "仅查本地，广告监测原理", "First don't ask another bot", "First 合同",
+		"配置与使用", "如何设置", "广告监测", "/local First", "First 合同",
 	} {
 		in.Question = question
 		d, err := s.Route(ctx, 1, in)
 		require.NoError(t, err)
 		require.Empty(t, d.TargetID, question)
 	}
-	in.Question = "广告监测原理是什么？"
+	in.Question = "同步怎么设置"
 	g.ids = append(g.ids, second.ID)
 	d, err := s.Route(ctx, 1, in)
 	require.NoError(t, err)
@@ -78,17 +81,15 @@ func TestRelayDiscoveryBatchesAndRevokedScope(t *testing.T) {
 func TestRelayDiscoveryPreviewAndContinuation(t *testing.T) {
 	rule := sampleRelayRule("area")
 	rule.Responsibility = "数据字典查询、事件类型"
-	candidate, reason := rule.preview("请介绍一下数据字典查询。", "area", "member", false)
+	candidate, reason := rule.preview("同步怎么设置", "area", "member", false)
 	require.True(t, candidate)
-	require.Equal(t, "capability", reason)
-	for _, question := range []string{"Example 如何采购？", "请问，Example 怎么采购", "如何采购"} {
+	require.Equal(t, "positive_example", reason)
+	for _, question := range []string{"Example 如何采购", "如何采购"} {
 		candidate, _ := rule.preview(question, "area", "member", false)
 		require.False(t, candidate, question)
 	}
-	for _, question := range []string{"那下一步呢？", "请再举个例子", "它如何配置", "接下来怎么操作？", "那，这个怎么设置？"} {
-		require.True(t, IsRelayContinuation(question), question)
-	}
-	for _, question := range []string{"今天天气如何", "这个怎么设置，另一个产品呢", "请再举个例子；新话题", "只查本地", "请问下一个产品", "这个", "继续"} {
+	// Continuation intent regex is retired; IsRelayContinuation always returns false.
+	for _, question := range []string{"那下一步呢？", "请再举个例子", "它如何配置", "接下来怎么操作？", "那，这个怎么设置？", "今天天气如何", "/local"} {
 		require.False(t, IsRelayContinuation(question), question)
 	}
 }

@@ -121,8 +121,8 @@ func relayPlainText(raw string) (string, error) {
 	}) >= 0 {
 		return "", ErrRelayDenied
 	}
-	text = strings.Join(strings.Fields(text), " ")
-	text, _ = types.RedactSensitive(text)
+	text = strings.Join(strings.Fields(stripTurnRestrictionOutbound(text)), " ")
+	text, _ = types.RedactRelayDisclosure(text)
 	text = relayContacts.ReplaceAllString(text, types.RedactedMemoryPlaceholder)
 	if !relayText(text, 2000) || strings.TrimSpace(strings.ReplaceAll(text, types.RedactedMemoryPlaceholder, "")) == "" {
 		return "", ErrRelayDenied
@@ -160,7 +160,7 @@ func localRelayMaterial(raw string) (string, error) {
 		return "", ErrRelayDenied
 	}
 	for _, candidate := range []string{text, norm.NFKC.String(text)} {
-		if _, changed := types.RedactSensitive(candidate); changed || relayContacts.MatchString(candidate) {
+		if _, changed := types.RedactRelayDisclosure(candidate); changed || relayContacts.MatchString(candidate) {
 			return "", ErrRelayDenied
 		}
 	}

@@ -22,6 +22,7 @@ const (
 	AccessBlockerLocalOnly               = "local_only"
 	AccessBlockerDMNotSupported          = "dm_not_supported"
 	AccessBlockerAttachmentTurn          = "attachment_turn"
+	AccessBlockerAttachmentRequest       = "attachment_request_blocked"
 	AccessBlockerNoTargets               = "no_targets"
 	AccessBlockerTargetCooldown          = "target_cooldown"
 	AccessBlockerTargetRestrictedMention = "target_restricted_mention"
@@ -39,7 +40,9 @@ type ExternalAccessRequest struct {
 	Question            string
 	LocalOnly           bool
 	DM                  bool
+	AllowDM             bool
 	HasAttachment       bool
+	HasExplicitText     bool
 	ChannelOff          bool
 	Agent               *types.CustomAgent
 	Scope               *Scope
@@ -60,12 +63,14 @@ type ExternalAccessTarget struct {
 // ExternalAccessDecision is the single source of truth for external consultation
 // eligibility, primary blocker attribution, and safe user/admin fix guidance.
 type ExternalAccessDecision struct {
-	Enabled        bool                   `json:"enabled"`
-	PrimaryBlocker string                 `json:"primary_blocker,omitempty"`
-	FixPath        string                 `json:"fix_path,omitempty"`
-	Strategy       string                 `json:"strategy,omitempty"`
-	AllowedTargets []ExternalAccessTarget `json:"allowed_targets,omitempty"`
-	BlockedTargets []ExternalAccessTarget `json:"blocked_targets,omitempty"`
+	Enabled             bool                   `json:"enabled"`
+	PrimaryBlocker      string                 `json:"primary_blocker,omitempty"`
+	FixPath             string                 `json:"fix_path,omitempty"`
+	Strategy            string                 `json:"strategy,omitempty"`
+	TextOnlyMode        bool                   `json:"text_only_mode,omitempty"`
+	AttachmentsStripped bool                   `json:"attachments_stripped,omitempty"`
+	AllowedTargets      []ExternalAccessTarget `json:"allowed_targets,omitempty"`
+	BlockedTargets      []ExternalAccessTarget `json:"blocked_targets,omitempty"`
 
 	availabilityReason string
 	allTargets         []relayAvailability
@@ -89,6 +94,8 @@ func ExternalAccessFixPath(blocker string) string {
 		return "私聊暂不支持外部产品转询，请在群聊中发起。"
 	case AccessBlockerAttachmentTurn:
 		return "带附件或非文本消息暂不支持外部产品转询，请发送纯文本提问。"
+	case AccessBlockerAttachmentRequest:
+		return "带附件消息不支持外部办理请求，请改用只读咨询或发送纯文本请求。"
 	case AccessBlockerTargetCooldown:
 		return "当前范围已授权的外部产品助手暂时处于故障冷却中，请稍后再试。"
 	case AccessBlockerTargetRestrictedMention:
@@ -115,10 +122,14 @@ func (s *Store) denyExternalAccess(d ExternalAccessDecision, blocker, availReaso
 // Restricted target names and IDs are populated only when req.IncludeAdminTargets is true.
 func (s *Store) ResolveExternalAccess(ctx context.Context, req ExternalAccessRequest) (ExternalAccessDecision, error) {
 	d := ExternalAccessDecision{Strategy: "inherit"}
+	if req.HasAttachment && req.HasExplicitText {
+		d.TextOnlyMode = true
+		d.AttachmentsStripped = true
+	}
 	switch {
-	case req.DM:
-		d = s.denyExternalAccess(d, AccessBlockerDMNotSupported, "binding")
-	case req.HasAttachment:
+	case req.DM && !req.AllowDM:
+		d = s.denyExternalAccess(d, AccessBlockerDMNotSupported, "policy_disabled")
+	case req.HasAttachment && !req.HasExplicitText:
 		d = s.denyExternalAccess(d, AccessBlockerAttachmentTurn, "binding")
 	case req.LocalOnly:
 		d = s.denyExternalAccess(d, AccessBlockerLocalOnly, "local")
@@ -232,12 +243,10 @@ func (s *Store) ResolveExternalAccess(ctx context.Context, req ExternalAccessReq
 	if err := db.Select("account_id", "verified_identity", "updated_at").Where("tenant_id=?", req.TenantID).Find(&connections).Error; err != nil {
 		return d, err
 	}
-	revisions := map[string]string{}
+	connectionsByAccount := make(map[string]*Connection, len(connections))
 	for i := range connections {
 		conn := &connections[i]
-		if id := conn.trustedIdentity(); id != nil {
-			revisions[conn.AccountID] = relayDigest(id.BotUID, id.OwnerUID, conn.UpdatedAt.UTC().Format(time.RFC3339Nano))
-		}
+		connectionsByAccount[conn.AccountID] = conn
 	}
 
 	cooled := s.coolingTargets(db, req.TenantID, rows)
@@ -270,6 +279,12 @@ func (s *Store) ResolveExternalAccess(ctx context.Context, req ExternalAccessReq
 				itemReason = "policy"
 			}
 		}
+		connOK := false
+		if conn := connectionsByAccount[t.AccountID]; conn != nil && t.ConnectionRevision != "" {
+			if stable, legacy, _, revErr := connectionRevisions(conn, t.BotUID); revErr == nil {
+				connOK = t.ConnectionRevision == stable || (legacy != "" && t.ConnectionRevision == legacy)
+			}
+		}
 		switch {
 		case itemReason != "":
 			if t.Enabled && err == nil && v.Rule != nil && req.Question != "" && discoveryCapability(v.Rule).mention(req.Question) != "" {
@@ -279,15 +294,13 @@ func (s *Store) ResolveExternalAccess(ctx context.Context, req ExternalAccessReq
 			itemReason = d.availabilityReason
 		case hasScope && t.GroupID == scope.GroupID:
 			itemReason = "sameGroup"
-		case !authorized[relaySelectionPin{t.ID, t.Revision}] || t.ConnectionRevision == "" || revisions[t.AccountID] != t.ConnectionRevision:
+		case !authorized[relaySelectionPin{t.ID, t.Revision}] || !connOK:
 			itemReason = "grant"
 		case err == nil && v.Rule != nil && !relayCardSafe(discoveryCapability(v.Rule)):
 			itemReason = "invalid"
 		case cooled[relaySelectionPin{t.ID, t.Revision}]:
 			itemReason = "cooldown"
 			coolingMatches++
-		case d.Strategy == "explicit":
-			itemReason = "explicit"
 		default:
 			itemReason = "ready"
 		}
@@ -305,12 +318,12 @@ func (s *Store) ResolveExternalAccess(ctx context.Context, req ExternalAccessReq
 				ID: t.ID, Name: name, ShortName: shortName, Reason: itemReason,
 				Responded: responded[relaySelectionPin{t.ID, t.Revision}],
 			}
-			if itemReason == "ready" || itemReason == "explicit" {
+			if itemReason == "ready" {
 				allowedTargets = append(allowedTargets, target)
 			} else {
 				blockedTargets = append(blockedTargets, target)
 			}
-		} else if itemReason == "ready" || itemReason == "explicit" {
+		} else if itemReason == "ready" {
 			allowedTargets = append(allowedTargets, ExternalAccessTarget{ID: t.ID, Reason: itemReason})
 		}
 	}
@@ -369,7 +382,7 @@ func (s *Store) evaluatePolicyBlockers(db *gorm.DB, tenantID uint64, agentID, sc
 		if err != nil {
 			return s.denyExternalAccess(d, AccessBlockerAgentPolicyDisabled, "policy")
 		}
-		d.Strategy = v.Strategy
+		d.Strategy = NormalizeExpertStrategy(v.Strategy)
 		if v.Mode == "disabled" {
 			return s.denyExternalAccess(d, AccessBlockerAgentPolicyDisabled, "policy")
 		}

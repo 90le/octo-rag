@@ -168,3 +168,73 @@ func TestRelayActivationFences(t *testing.T) {
 		require.NotContains(t, string(event.Details), token)
 	}
 }
+
+func TestRelayConnectionRevisionLegacyAndSelfLoop(t *testing.T) {
+	t.Setenv("SYSTEM_AES_KEY", "01234567890123456789012345678901")
+	s, _, target, scope, r := relayAdminSetup(t)
+	ctx := t.Context()
+	db := s.db
+	store := NewStore(db)
+	relaySourceFixture(t, store, scope)
+	require.NoError(t, store.putConnection(ctx, 1, target.AccountID, "bf_fixture", &ConnectionIdentity{BotUID: "sender", OwnerUID: "owner-1"}))
+	rule := sampleRelayRule(scope.ID)
+	_, err := s.saveRule(ctx, 1, target.ID, 1, rule)
+	require.NoError(t, err)
+	digest := "private-digest"
+	h := NewHandler(db).WithRelayProbe(func(context.Context, string, string, string, string) (int, int, string, error) {
+		return 4, 2, digest, nil
+	})
+	r.Use(func(c *gin.Context) {
+		req := context.WithValue(c.Request.Context(), types.UserIDContextKey, "actor")
+		req = types.WithCaller(req, types.Caller{TenantID: tenant(c), UserID: "actor", Role: types.TenantRoleAdmin})
+		c.Request = c.Request.WithContext(req)
+	})
+	r.POST("/targets/:target_id/preflight", h.PreflightRelayTarget)
+	r.POST("/targets/:target_id/enable", h.EnableRelayTarget)
+
+	preflightRaw := relayRequest(t, r, "POST", "/targets/"+target.ID+"/preflight", gin.H{"revision": 2}, false, 200)
+	var pre struct {
+		Data struct {
+			Token string `json:"confirmation_token"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(preflightRaw), &pre))
+	relayRequest(t, r, "POST", "/targets/"+target.ID+"/enable", gin.H{
+		"revision": 2, "confirmation_token": pre.Data.Token, "confirm_readonly": true, "confirm_audience": true,
+	}, false, 200)
+
+	current, err := s.Target(ctx, 1, target.ID)
+	require.NoError(t, err)
+	require.NoError(t, store.CheckRelayAudience(ctx, current, RelayAudience{Digest: digest}))
+
+	// Legacy pre-upgrade UpdatedAt-based ConnectionRevision + matching grant continues passing CheckRelayAudience (editRevision == 0).
+	var conn Connection
+	require.NoError(t, db.Where("tenant_id = ? AND account_id = ?", 1, target.AccountID).Take(&conn).Error)
+	legacyRev := relayDigest("sender", "owner-1", conn.UpdatedAt.UTC().Format(time.RFC3339Nano))
+	require.NoError(t, db.Model(&RelayTarget{}).Where("tenant_id = ? AND id = ?", 1, current.ID).Update("connection_revision", legacyRev).Error)
+	current.ConnectionRevision = legacyRev
+	snap, err := loadRelaySnapshot(ctx, db, current, RelayAudience{Digest: digest}, 0, false)
+	require.NoError(t, err)
+	require.Equal(t, legacyRev, snap.connectionRevision)
+	require.NoError(t, db.Model(&relayGrant{}).Where("tenant_id = ? AND target_id = ? AND revision = ?", 1, current.ID, current.Revision).Update("grant_digest", snap.digest).Error)
+	require.NoError(t, store.CheckRelayAudience(ctx, current, RelayAudience{Digest: digest}))
+
+	// Display Name refresh alone does not invalidate legacy or stable grants.
+	require.NoError(t, db.Model(&Connection{}).Where("tenant_id = ? AND account_id = ?", 1, target.AccountID).
+		UpdateColumn("verified_identity", `{"bot_uid":"sender","owner_uid":"owner-1","name":"Refreshed"}`).Error)
+	require.NoError(t, store.CheckRelayAudience(ctx, current, RelayAudience{Digest: digest}))
+
+	// OwnerUID rotation immediately revokes via ErrRelayRevoked.
+	require.NoError(t, db.Model(&Connection{}).Where("tenant_id = ? AND account_id = ?", 1, target.AccountID).
+		UpdateColumn("verified_identity", `{"bot_uid":"sender","owner_uid":"owner-rotated"}`).Error)
+	require.ErrorIs(t, store.CheckRelayAudience(ctx, current, RelayAudience{Digest: digest}), ErrRelayRevoked)
+
+	// Self-loop (identity.BotUID == target.BotUID) is rejected across loadRelaySnapshot (editRevision==0 and >0) and CheckRelayAudience.
+	require.NoError(t, db.Model(&Connection{}).Where("tenant_id = ? AND account_id = ?", 1, target.AccountID).
+		UpdateColumn("verified_identity", `{"bot_uid":"`+current.BotUID+`","owner_uid":"owner-1"}`).Error)
+	_, err = loadRelaySnapshot(ctx, db, current, RelayAudience{Digest: digest}, 0, false)
+	require.ErrorIs(t, err, ErrRelayRevoked)
+	_, err = loadRelaySnapshot(ctx, db, current, RelayAudience{Digest: digest}, current.Revision, false)
+	require.ErrorIs(t, err, ErrRelayRevoked)
+	require.ErrorIs(t, store.CheckRelayAudience(ctx, current, RelayAudience{Digest: digest}), ErrRelayRevoked)
+}

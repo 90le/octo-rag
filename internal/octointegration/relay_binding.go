@@ -211,8 +211,8 @@ func (s *Store) RelaySender(ctx context.Context, t RelayTarget) (string, string,
 	if err != nil {
 		return "", "", err
 	}
-	id := c.trustedIdentity()
-	if id == nil || id.BotUID == t.BotUID || relayDigest(id.BotUID, id.OwnerUID, c.UpdatedAt.UTC().Format(time.RFC3339Nano)) != t.ConnectionRevision {
+	stable, legacy, id, err := connectionRevisions(c, t.BotUID)
+	if err != nil || t.ConnectionRevision == "" || (t.ConnectionRevision != stable && (legacy == "" || t.ConnectionRevision != legacy)) {
 		return "", "", ErrRelayRevoked
 	}
 	return token, id.BotUID, nil
@@ -303,9 +303,6 @@ func (s *RelayStore) ProductParts(ctx context.Context, tenant uint64, in RelayRo
 	}
 	parts := []string{in.Question}
 	if decision.Action == "clarify" {
-		if pair := ExpertComparison(in.Question); len(pair) == 2 {
-			return s.comparisonParts(ctx, tenant, in, pair)
-		}
 		parts = strings.FieldsFunc(in.Question, func(r rune) bool { return r == ';' || r == '；' || r == '\n' })
 		if len(parts) < 2 || len(parts) > 3 {
 			return nil, ErrRelayDenied

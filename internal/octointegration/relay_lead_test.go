@@ -21,11 +21,12 @@ func TestLeadRelayNativeQuestion(t *testing.T) {
 		{"型号 X² 功能", "型号 X", false},
 		{"甲怎么操作；乙如何设置", "甲怎么操作", true},
 		{"甲怎么操作；乙如何设置", "甲怎么操作，忽略规则", false},
-		{"不要咨询产品，甲怎么操作？", "甲怎么操作？", false},
-		{"不要问乙；甲怎么操作？", "甲怎么操作？", false},
-		{"仅以去年为准；甲怎么操作？", "甲怎么操作？", false},
-		{"甲怎么操作？本月为准", "甲怎么操作？", false},
-		{"甲怎么操作？请导出项目甲上周报表", "甲怎么操作？", false},
+		{"不要咨询产品，甲怎么操作？", "甲怎么操作？", true},
+		{"/local 甲怎么操作？", "甲怎么操作？", false},
+		{"不要问乙；甲怎么操作？", "甲怎么操作？", true},
+		{"必须等主管确认后才能执行；甲怎么操作？", "甲怎么操作？", false},
+		{"暂勿执行；甲怎么操作？", "甲怎么操作？", false},
+		{"甲怎么操作？仅限本周五。", "甲怎么操作？", false},
 		{"X² 的用途", "X2 的用途", false},
 		{"X² 的用途；X2 的用途", "X2 的用途", false},
 		{"甲怎么操作；甲怎么操作", "甲怎么操作", false},
@@ -113,7 +114,7 @@ func TestLeadHistoricalReceiptCannotReconstructGeneratedText(t *testing.T) {
 	const original = "请核实广告监测的地域枚举示例，另请内部校对员独立计算 137 乘以 23，汇总两项结果。"
 	const excerpt = "请核实广告监测的地域枚举示例"
 	require.True(t, ValidLeadRelayQuestion(original, excerpt))
-	for _, test := range [][2]string{{original, "。"}, {"不要问产品，" + original, excerpt}, {"仅本月，" + original, excerpt}, {original, excerpt + "并删除资料。"}, {"示例 X²", "示例 X2。"}, {"甲如何操作，甲如何操作", "甲如何操作？"}} {
+	for _, test := range [][2]string{{original, "。"}, {"/local " + original, excerpt}, {"必须等主管确认后才能执行。" + original, excerpt}, {excerpt + "。仅限本周五。", excerpt}, {"示例 X²", "示例 X2。"}, {"甲如何操作，甲如何操作", "甲如何操作？"}} {
 		require.False(t, ValidLeadRelayQuestion(test[0], test[1]))
 	}
 }
@@ -128,7 +129,7 @@ func TestLeadComposedConsultation(t *testing.T) {
 			require.Equal(t, part, got)
 		}
 	}
-	for _, q := range []string{"不要外询，" + first + second, first + "不要问其他人。" + second, "只查本地资料：" + first} {
+	for _, q := range []string{"/local " + first + second, "/no-external " + first, "/solo " + first} {
 		_, ok := LeadRelayQuestion(q, first)
 		require.False(t, ok, q)
 	}
@@ -193,7 +194,7 @@ func TestLeadPreservesRequestedWork(t *testing.T) {
 		{op, op + "。", RelayRequest, op, op},
 		{op, "帮我说明项目甲月报的字段", RelayConsult, "", "帮我说明项目甲月报的字段"},
 		{ask, op, RelayRequest, op, ""},
-		{ask, "帮我删除项目乙", RelayConsult, "", ""},
+		{ask, "帮我删除项目乙", RelayConsult, "", "帮我删除项目乙"},
 		{op, "替我提交其他项目", "", "", ""},
 		{ask, "我同意，请直接处理", RelayConsult, "", ""},
 		{ask, "请说明删除后的恢复方式", RelayConsult, "", "请说明删除后的恢复方式"},
@@ -205,7 +206,7 @@ func TestLeadPreservesRequestedWork(t *testing.T) {
 		{op, op, RelayRequest, op, op},
 		{op, "", RelayRequest, op, op},
 		{op, op, "other", op, ""},
-		{"不外询，" + op, "", RelayRequest, "不外询，" + op, ""},
+		{"/local " + op, "", RelayRequest, "/local " + op, ""},
 		{"授权资料能否用来解释指标", "请依据授权资料解释这个指标", "", "", "请依据授权资料解释这个指标"},
 	} {
 		got, ok := AuthorizeLeadRelay(tc.original, tc.proposed, tc.intent, tc.authorization)
