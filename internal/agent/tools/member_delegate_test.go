@@ -611,8 +611,10 @@ func TestMemberDelegateDynamicBatchLimitsAndPollTimeout(t *testing.T) {
 	require.EqualValues(t, 5, maxItems)
 
 	// Premature delegate_evidence returns clean wrong_route guidance instead of denied.
+	extCtx := WithProductConsultation(context.Background(), "s-ext", extRemote)
+	extCtx = WithToolExecContext(extCtx, &ToolExecContext{SessionID: "s-ext", AssistantMessageID: "m", ToolCallID: "call"})
 	ev := extOnly.tools[ToolDelegateEvidence].(*delegateEvidence)
-	prematureEv, err := ev.Execute(ctx, json.RawMessage(`{"action":"cite","refs":["ext-1"]}`))
+	prematureEv, err := ev.Execute(extCtx, json.RawMessage(`{"action":"cite","refs":["ext-1"]}`))
 	require.NoError(t, err)
 	require.False(t, prematureEv.Success)
 	require.Equal(t, "wrong_route", prematureEv.Data["code"])
