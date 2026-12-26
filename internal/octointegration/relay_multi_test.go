@@ -192,7 +192,7 @@ func TestMultiRelayBoundaries(t *testing.T) {
 			switch name {
 			case "local":
 				in := f.inputs["original"]
-				in.Question = "仅查本地"
+				in.Question = "/local"
 				f.inputs["original"] = in
 			case "roster":
 				f.grant.ids = f.grant.ids[:1]

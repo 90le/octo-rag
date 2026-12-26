@@ -75,12 +75,11 @@ func (s *RelayStore) openRelayTurn(ctx context.Context, tenant uint64, targetID 
 		return RelayTurn{}, "", ErrRelayDenied
 	}
 	db := s.db.WithContext(ctx)
-	current, err := connectionRevision(db, t)
-	if err != nil {
+	if _, err := connectionRevisionMatches(db, t); err != nil {
+		if errors.Is(err, ErrRelayRevoked) {
+			return RelayTurn{}, "", ErrRelayDenied
+		}
 		return RelayTurn{}, "", err
-	}
-	if current != t.ConnectionRevision {
-		return RelayTurn{}, "", ErrRelayDenied
 	}
 	if err = auth.CheckRelayOrigin(ctx, t, origin); err != nil {
 		if errors.Is(err, ErrRelayRevoked) {

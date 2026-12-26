@@ -95,10 +95,16 @@ func TestOctoExpertScopedSelection(t *testing.T) {
 			require.Equal(t, sel, got)
 		}
 		{
-			q := "不要使用多智能体，" + question
+			q := "/no-internal " + question
 			got, err := b.selectExperts(req.ctx, catalog, req.channel, req.agent, q, req.scope.KnowledgeBaseIDs, nil)
 			require.NoError(t, err)
 			require.Nil(t, got)
+		}
+		{
+			q := "不要使用多智能体，" + question
+			got, err := b.selectExperts(req.ctx, catalog, req.channel, req.agent, q, req.scope.KnowledgeBaseIDs, nil)
+			require.NoError(t, err)
+			require.NotNil(t, got)
 		}
 	}
 	other := admit("other", "group")

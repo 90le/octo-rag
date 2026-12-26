@@ -34,7 +34,7 @@ func relayComparison(sources []relayComparisonSource) string {
 	var keys []string
 	missing := false
 	for _, src := range sources {
-		if src.body == "" || relayStopEvidence.MatchString(src.body) || RelayEvidenceNeed(RelayReplyResult{Status: "ready", Text: src.body}) != "" {
+		if src.body == "" || RelayEvidenceNeed(RelayReplyResult{Status: "ready", Text: src.body}) != "" {
 			missing = true
 			continue
 		}

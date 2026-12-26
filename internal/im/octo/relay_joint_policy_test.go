@@ -25,10 +25,12 @@ func TestRelayJointPolicyAndEvidence(t *testing.T) {
 	handled, err := f.run(t, off)
 	require.NoError(t, err)
 	require.False(t, handled)
-	refuse := f.question(t, "43", "alice", "不要使用多智能体，"+question)
+	refuse := f.question(t, "43", "alice", "/no-internal "+question)
 	require.Equal(t, types.CollaborationModeOff, refuse.JointPolicy().Mode)
 	_, _ = f.run(t, refuse)
 	require.Empty(t, observe())
+	nlNoBlock := f.question(t, "44", "alice", "不要使用多智能体，"+question)
+	require.Equal(t, types.CollaborationModeAuto, nlNoBlock.JointPolicy().Mode)
 
 	delayed := newRelayFlow(t)
 	delayed.activate(t, "Example", "expert_bot")

@@ -10,15 +10,6 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-// Historical receipts contain only an excerpt digest. Do not broaden their
-// proof when recovering an interrupted task. New delegations skip this check.
-var (
-	relayOperation    = regexp.MustCompile(`(?i)导出|下载|上传|查数|取数|跑数|执行|运行|重试|发邮件|发送|发消息|重启|部署|删除|新建|创建|下单|办理|开通|关闭|启用|停用|审批|更新|写入|修改|提交|授权|支付|转账|清空|转发|注销|重置|删掉|代办|打款|生成(?:一份|文件|报告|报表|月报)|\b(?:execute|run|export|send|forward|upload|download|reboot|deploy|delete|truncate|drop|insert|update|select|create|submit|approve)\b`)
-	relayScopeProject = regexp.MustCompile(`(?i)(?:项目|账户|账号|客户)(?:(?:名|名称)?[：:为是][a-z0-9一-龥_-]+|[a-z0-9甲乙丙丁])|[a-z0-9甲乙丙丁][a-z0-9_-]{0,31}(?:项目|账户|客户)|[《「【][^》」】]{1,40}[》」】](?:项目|账户|客户)|\bproject\s+[\w-]+`)
-	relayPeriod       = regexp.MustCompile(`(?:本|上|下|这|今|昨|前|近|过往|过去|最近|\d+)(?:一|个|周|天|日|月|季|年)|[0-9]{4}-[0-9]{1,2}|(?i)\b(?:this|last) (?:week|month|year)\b`)
-)
-var leadQualifier = regexp.MustCompile(`(?i)不|别|勿|禁|无须|无需|除|仅|只|限|忽略|改为|而非|截至|截止|之前|之后|最新|当前|现在|目前|今天|明天|昨天|去年|今年|明年|\d{4}|\b(?:not|no|never|don't|only|except|exclude|before|after|today|yesterday|until|current|latest)\b`)
-
 // Map a model-selected interval back to native bytes. Refuse a cut through a
 // normalization segment (including a compatibility expansion) or identifier.
 // No sentence splitting: a task can span examples and need not end in a mark.
@@ -64,7 +55,7 @@ func nativeLeadInterval(original, full, folded string) (int, int, bool) {
 
 // ResolveLeadRelayQuestion restores the unique native text after the
 // transport's compatibility folding. Never send arbitrary generated text or
-// remove a condition, identity, time bound, refusal or action from a request.
+// strip a mandate precondition from a request.
 func ResolveLeadRelayQuestion(original, folded string) (string, bool) {
 	original = strings.TrimSpace(original)
 	intent := RelayQuestionIntent(original)
@@ -83,11 +74,8 @@ func ResolveLeadRelayQuestion(original, folded string) (string, bool) {
 	if !ok || canonical(original[start:end]) != folded {
 		return "", false
 	}
-	for _, omitted := range []string{canonical(original[:start]), canonical(original[end:])} {
-		if leadQualifier.MatchString(omitted) || relayPeriod.MatchString(omitted) ||
-			relayScopeProject.MatchString(omitted) || relayOperation.MatchString(omitted) {
-			return "", false
-		}
+	if RequiresIntactMandate(original, original[start:end]) {
+		return "", false
 	}
 	return original[start:end], true
 }
@@ -156,6 +144,7 @@ func AuthorizeLeadRelay(original, proposed, intent, authorization string) (strin
 		// The Lead may compose a task in its own voice, but cannot introduce
 		// a new first-person delegation as if it were quoted from the employee.
 		// Check agency, not business verbs, tool selection or punctuation.
+		proposed = strings.TrimSpace(stripTurnRestrictionOutbound(proposed))
 		if strings.Join(strings.Fields(original), "") != strings.Join(strings.Fields(proposed), "") && claimsEmployeeVoice(original, proposed) {
 			return "", false
 		}
@@ -188,15 +177,7 @@ func IndependentLeadTasks(original, a, intentA, b, intentB string) bool {
 	return body != "" && x != "" && y != "" && !strings.Contains(y, body)
 }
 
-func claimsEmployeeVoice(original, text string) bool {
-	compact := strings.Join(strings.Fields(strings.ToLower(norm.NFKC.String(text))), "")
-	// Honor the actual scope, irrespective of politeness or sentence style.
-	provided := strings.Join(strings.Fields(strings.ToLower(norm.NFKC.String(original))), "")
-	for _, target := range relayScopeProject.FindAllString(compact, -1) {
-		if !strings.Contains(provided, target) {
-			return true
-		}
-	}
+func claimsEmployeeVoice(_, text string) bool {
 	for _, line := range strings.FieldsFunc(text, func(r rune) bool { return r == '\n' || r == '\r' }) {
 		if employeeAssertion.MatchString(strings.Join(strings.Fields(strings.ToLower(norm.NFKC.String(line))), "")) {
 			return true
@@ -243,10 +224,10 @@ type leadRelayAssignment struct {
 // can remove a card, never elect a recipient on the basis of a lexical hit.
 func (c expertCapability) permitsLead(strategy, question string) bool {
 	_, excluded := c.named(question)
-	if excluded || strategy == "local_only" || !relayCardSafe(c) {
+	if excluded || NormalizeExpertStrategy(strategy) == "local_only" || !relayCardSafe(c) {
 		return false
 	}
-	return strategy != "explicit" || requestedExpert(&RelayRule{Name: c.Name, Aliases: c.Aliases}, question)
+	return true
 }
 
 // BindLeadRelay binds a single delegation using the same checks as a batch.

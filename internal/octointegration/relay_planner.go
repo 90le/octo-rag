@@ -131,8 +131,7 @@ func (s *RelayStore) planRelay(ctx context.Context, tenant uint64, in RelayRoute
 	byRef := map[string]relayCandidate{}
 	for _, candidate := range candidates {
 		target := candidate.target
-		revision, err := connectionRevision(s.db.WithContext(ctx), target)
-		if err != nil || revision != target.ConnectionRevision {
+		if _, err := connectionRevisionMatches(s.db.WithContext(ctx), target); err != nil {
 			if candidate.named {
 				return localRelay("unavailable"), nil
 			}
@@ -192,7 +191,7 @@ func (s *RelayStore) planRelay(ctx context.Context, tenant uint64, in RelayRoute
 	}
 	// Delegate describes a single business goal, not a single sentence.
 	// Never deliver a question naming multiple candidates to just one.
-	if !preview && single && (len(ExpertComparison(in.Question)) > 0 || len(candidates) > 1 && candidates[0].named) {
+	if !preview && single && len(candidates) > 1 && candidates[0].named {
 		return RelayDecision{Action: "clarify", Reason: "ambiguous"}, nil
 	}
 	decision := RelayDecision{Action: "clarify", Reason: "compare"}
@@ -222,11 +221,9 @@ func (s *RelayStore) planRelay(ctx context.Context, tenant uint64, in RelayRoute
 // Only deterministic, per-product text derived from the human request may
 // pass. A model cannot create a forwarding instruction or a new recipient.
 func (s *RelayStore) plannedParts(ctx context.Context, tenant uint64, in RelayRouteInput, decision RelayDecision) ([]RelayProductQuestion, error) {
-	parts := ExpertComparison(in.Question)
-	if len(parts) == 0 {
-		for _, text := range strings.FieldsFunc(in.Question, func(r rune) bool { return r == ';' || r == '；' || r == '\n' }) {
-			parts = append(parts, RelayProductQuestion{Question: strings.TrimSpace(text)})
-		}
+	var parts []RelayProductQuestion
+	for _, text := range strings.FieldsFunc(in.Question, func(r rune) bool { return r == ';' || r == '；' || r == '\n' }) {
+		parts = append(parts, RelayProductQuestion{Question: strings.TrimSpace(text)})
 	}
 	if len(parts) < 2 || len(parts) > len(decision.comparison) ||
 		(len(parts) == 2 && decision.comparison[2].id != "") {

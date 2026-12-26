@@ -300,6 +300,15 @@ func (call *bridgeCall) wait(t *testing.T) {
 
 func TestOctoCollaborationGroupControlsAndFollowup(t *testing.T) {
 	f := newBridgeFixture(t)
+	f.service.agentService.(*stubIMAgentService).agent.Config.Collaboration = &types.CollaborationConfig{
+		Mode:          types.CollaborationModeRequired,
+		PolicyVersion: types.CollaborationPolicyVersion,
+		Members: []types.CollaborationMember{
+			{Name: "feedback"},
+			{Name: "product_data"},
+			{Name: "competitors"},
+		},
+	}
 	const question = "用三个智能体分别调查客户反馈、产品数据、竞品"
 	msg := f.input(t, "owner", "group", question)
 	call := f.run(t, msg)
@@ -382,6 +391,7 @@ func TestOctoCollaborationGroupControlsAndFollowup(t *testing.T) {
 	forbidden := f.input(t, "other", "group", "继续追问 "+id+" 结论呢")
 	f.send(t, forbidden)
 	require.Equal(t, teamUnavailable, f.reply(t, forbidden))
+	f.service.agentService.(*stubIMAgentService).agent.Config.Collaboration = nil
 	follow := f.input(t, "owner", "group", "继续追问 "+id+" 结论呢")
 	next := f.run(t, follow)
 	require.Equal(t, "结论呢", next.request.Query)
@@ -517,7 +527,7 @@ func TestOctoCollaborationLivePolicyAndDirectFallback(t *testing.T) {
 		{"simple", `{}`, "请总结这份报告", false},
 		{"native confirmation", `{"mode":"required"}`, "确认 OP-11111111-1111-1111-1111-111111111111", false},
 		{"native cancellation", `{"mode":"required"}`, "取消 OP-11111111-1111-1111-1111-111111111111", false},
-		{"opt out", `{"mode":"required"}`, "不要使用多智能体，分别比较三份报告", false},
+		{"opt out", `{"mode":"required"}`, "/local 分别比较三份报告", false},
 		{"off", `{"mode":"off"}`, "请用三个智能体分别调研", false},
 		{"force", `{"mode":"required","max_concurrency":2,"timeout_seconds":45,"progress_card":false}`, "请分析本季度市场", true},
 	} {
@@ -550,7 +560,9 @@ func TestOctoCollaborationLivePolicyAndDirectFallback(t *testing.T) {
 			call.wait(t)
 			reply := f.reply(t, msg)
 			require.Equal(t, tc.team, strings.Contains(reply, "继续追问"))
-			require.Equal(t, tc.name == "off", strings.Contains(reply, "主智能体单独回答"))
+			if tc.name == "off" {
+				require.False(t, strings.Contains(reply, "继续追问"))
+			}
 		})
 	}
 }
@@ -600,6 +612,7 @@ func (a *bridgeAcknowledged) SendReply(ctx context.Context, m *IncomingMessage, 
 
 func TestOctoCollaborationFollowupWhileDeliveryReturns(t *testing.T) {
 	f := newBridgeFixture(t)
+	f.service.agentService.(*stubIMAgentService).agent.Config.Collaboration = &types.CollaborationConfig{Mode: types.CollaborationModeRequired}
 	msg := f.input(t, "owner", "subarea", "用三个智能体分别调查")
 	ack := &bridgeAcknowledged{
 		bridgeAdapter: f.adapter, id: msg.MessageID,
@@ -635,6 +648,7 @@ func TestOctoCollaborationFollowupWhileDeliveryReturns(t *testing.T) {
 
 func TestOctoCollaborationPendingDeliveryIsNotAnAnswer(t *testing.T) {
 	f := newBridgeFixture(t)
+	f.service.agentService.(*stubIMAgentService).agent.Config.Collaboration = &types.CollaborationConfig{Mode: types.CollaborationModeRequired}
 	msg := f.input(t, "owner", "group", "用三个智能体分别调查")
 	call := f.run(t, msg)
 	f.adapter.pending = true

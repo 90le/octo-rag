@@ -40,6 +40,10 @@ type ProductRelayInput struct {
 	Review                                            func(context.Context, string) (string, error)
 	TenantID                                          uint64
 	ChannelID, AgentID, SessionID, AccountID, ScopeID string
+	TurnRestrictions                                  types.TurnRestrictions
+	AllowDM                                           bool
+	TextOnlyMode                                      bool
+	AttachmentsStripped                               bool
 	Channel                                           *IMChannel
 	Scope                                             *ExecutionScope
 	Message                                           *IncomingMessage
@@ -61,7 +65,7 @@ type ProductRelayInput struct {
 // A product target's separate single-route grant is not a team grant.
 func (in ProductRelayInput) JointPolicy() OctoTeamPolicy {
 	p := octoAgentPolicy(in.Channel, in.AgentPolicy)
-	if in.Message == nil || turnRestrictions(imQuestionText(in.Message)).noInternal {
+	if in.Message == nil || turnRestrictions(imQuestionText(in.Message), in.TurnRestrictions).noInternal {
 		p.Mode = types.CollaborationModeOff
 	}
 	if p.Mode != types.CollaborationModeOff && in.expertPolicy != nil {
@@ -98,6 +102,38 @@ func RelayAuthCacheContext(ctx context.Context) any {
 	return ctx.Value(relayAuthCacheCarrierKey{})
 }
 
+// OctoMessageHasAttachment reports whether an Octo message carries or quotes
+// an attachment or non-text payload.
+func OctoMessageHasAttachment(msg *IncomingMessage) bool {
+	if msg == nil {
+		return false
+	}
+	return msg.MessageType != MessageTypeText || msg.FileKey != "" || msg.FileName != "" || msg.FileSize != 0 ||
+		(msg.Quote != nil && msg.Quote.FileKey != "") || msg.Extra["raw_msgtype"] != ""
+}
+
+// OctoMessageHasExplicitText reports whether an Octo message carries an
+// explicit, non-synthetic human question suitable for text-only consultation.
+func OctoMessageHasExplicitText(msg *IncomingMessage) bool {
+	if msg == nil || msg.Extra["octo_card_event_key"] != "" || msg.Extra["raw_msgtype"] != "" {
+		return false
+	}
+	if addressedQ, addressed := types.OctoAddressedQuestion(msg.Extra); addressed && strings.TrimSpace(addressedQ) == "" {
+		return false
+	}
+	q := strings.TrimSpace(imQuestionText(msg))
+	if q == "" || strings.TrimSpace(strings.ReplaceAll(q, "[图片]", "")) == "" {
+		return false
+	}
+	if (msg.MessageType != MessageTypeText || msg.FileKey != "" || msg.FileName != "" || msg.FileSize != 0) && q == fileOnlyQAContent(msg.FileName) {
+		return false
+	}
+	if msg.Quote != nil && msg.Quote.FileKey != "" && q == quotedFileOnlyQAContent(msg.Quote.FileName) {
+		return false
+	}
+	return true
+}
+
 // productConsultationUnavailableReason returns a sanitized allowlisted reason
 // code explaining why req.productCapabilities is empty for this turn.
 func productConsultationUnavailableReason(req *qaRequest) (code, hint string) {
@@ -106,13 +142,6 @@ func productConsultationUnavailableReason(req *qaRequest) (code, hint string) {
 	}
 	if _, ok := req.adapter.(ProductRelay); !ok || !req.octoBinding.teamOrigin() {
 		return tools.ReasonNotIMChannel, "当前会话不是支持外部产品转询的 IM 渠道。"
-	}
-	b := req.octoBinding
-	if b.msg.ChatType != ChatTypeGroup {
-		return tools.ReasonDMNotSupported, "私聊暂不支持外部产品转询，请在群聊中发起。"
-	}
-	if b.msg.MessageType != MessageTypeText || b.msg.FileKey != "" || (b.msg.Quote != nil && b.msg.Quote.FileKey != "") {
-		return tools.ReasonAttachmentTurnUnsupported, "带附件或非文本消息暂不支持外部产品转询。"
 	}
 	if req.teamFollowup != nil {
 		return tools.ReasonTeamFollowupUnsupported, "团队追问轮次暂不支持发起新的外部产品转询。"
@@ -134,11 +163,23 @@ func (s *Service) productRelay(ctx context.Context, req *qaRequest, lead *leadCo
 func (s *Service) runProductRelay(ctx context.Context, req *qaRequest, lead *leadConsultation, recovered *string) bool {
 	relay, ok := req.adapter.(ProductRelay)
 	b := req.octoBinding
-	if !ok || !b.teamOrigin() || b.msg.ChatType != ChatTypeGroup || b.msg.MessageType != MessageTypeText ||
-		b.msg.FileKey != "" || b.msg.Extra["octo_card_event_key"] != "" || req.teamFollowup != nil ||
-		strings.HasSuffix(b.msg.UserID, "_bot") || (b.msg.Quote != nil && b.msg.Quote.FileKey != "") ||
+	if !ok || !b.teamOrigin() || b.msg.Extra["octo_card_event_key"] != "" || req.teamFollowup != nil ||
+		strings.HasSuffix(b.msg.UserID, "_bot") ||
 		req.scope == nil || len(req.scope.KnowledgeBaseIDs) == 0 || req.agent == nil {
 		return false
+	}
+	hasAttachment := OctoMessageHasAttachment(&b.msg)
+	hasExplicitText := OctoMessageHasExplicitText(&b.msg)
+	if hasAttachment && !hasExplicitText {
+		return false
+	}
+	allowDM := false
+	if b.msg.ChatType != ChatTypeGroup {
+		decision, _ := octoRelayAccessDecision(req, false, true)
+		if !decision.Enabled {
+			return false
+		}
+		allowDM = true
 	}
 	if isOctoConfirmation(ctx) || octoSaveOnly(ctx, imQuestionText(&b.msg)) {
 		return false
@@ -171,11 +212,22 @@ func (s *Service) runProductRelay(ctx context.Context, req *qaRequest, lead *lea
 		policy := *scope.TeamPolicy
 		scope.TeamPolicy = &policy
 	}
+	textOnly := hasAttachment && hasExplicitText
 	msg := cloneOctoIncoming(&b.msg)
 	msg.executionScope = &scope
+	if textOnly {
+		if msg.Extra == nil {
+			msg.Extra = map[string]string{}
+		}
+		msg.Extra["octo_relay_text_only"] = "true"
+		msg.Extra["octo_relay_attachments_stripped"] = "true"
+	}
 	in := ProductRelayInput{
-		MaxIterations: req.agent.Config.MaxIterations,
-		TenantID:      b.tenantID, ChannelID: b.channelID, AgentID: b.agentID, SessionID: b.sessionID,
+		MaxIterations:       req.agent.Config.MaxIterations,
+		AllowDM:             allowDM,
+		TextOnlyMode:        textOnly,
+		AttachmentsStripped: textOnly,
+		TenantID:            b.tenantID, ChannelID: b.channelID, AgentID: b.agentID, SessionID: b.sessionID,
 		ScopeID: b.scopeID, AccountID: b.accountID, Channel: live, Scope: &scope, Message: &msg,
 		AgentPolicy: req.agent.Config.Collaboration.Clone(),
 		WaitOwner:   b.ownerDigest(), WaitProgress: turn.reportWait,
@@ -203,6 +255,11 @@ func (s *Service) runProductRelay(ctx context.Context, req *qaRequest, lead *lea
 		}
 	} else {
 		turn.lead = lead
+		if lead.textOnly {
+			textOnly = true
+			in.TextOnlyMode = true
+			in.AttachmentsStripped = true
+		}
 		in.ExternalSlots = lead.slots
 		in.QuestionConfirmed = func() { lead.confirmed.Add(1) }
 		turn.progress, _ = ctx.Value(processingProgressContextKey{}).(ProcessingProgress)

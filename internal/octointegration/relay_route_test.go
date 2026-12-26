@@ -77,11 +77,7 @@ func TestRelayRouteNoExternalIntent(t *testing.T) {
 	in.Embedder = routeEmbeddings(func([]string) ([][]float32, error) { t.Fatal("blocked question reached embedder"); return nil, nil })
 	in.Product = "demo"
 	for _, text := range []string{
-		"只查本地：demo", "Demo 请勿转询，只 查 本 地", "Demo，禁止外发", "LOCAL ONLY: demo", "仅限本地 demo", "请勿外发 Demo",
-		"不要使用多智能体，Demo 如何配置", "只由你回答 Demo", "/stop Demo",
-		"不要问其他人 Demo", "不要外询 Demo", "Demo without multi-agent collaboration",
-		"Demo 如何配置，不要把这个问题转给产品助手", "Demo 如何配置，别转问其他人",
-		"只查本库 Demo", "仅查询本知识库 Demo", "Demo 不要发给其他机器人", "Demo 不要转给其他产品",
+		"/local demo", "/solo demo", "/no-external demo", "/stop Demo", "/clear",
 	} {
 		in.Question = text
 		got, err := s.Route(t.Context(), 1, in)
@@ -237,10 +233,12 @@ func TestRelayRouteShortProductName(t *testing.T) {
 	rule := &RelayRule{Name: "Example", Aliases: []string{"AI"}}
 	rule.ScopeIDs = []string{"a"}
 	rule.Roles = []string{"member"}
-	for question, want := range map[string]string{"mail demo_example": "no_match", "mail 中如何用 AI？": "alias", "我想知道AI如何使用": "alias", "只查本地 AI": "local_only", "Example": "name"} {
+	for question, want := range map[string]string{"mail demo_example": "no_match", "mail 中如何用 AI？": "alias", "我想知道AI如何使用": "alias", "Example": "name"} {
 		_, why := rule.preview(question, "a", "member", false)
 		require.Equal(t, want, why)
 	}
+	_, why := rule.preview("AI", "a", "member", true)
+	require.Equal(t, "local_only", why)
 }
 
 // Freeze legacy decisions without invoking an embedder or transport. Compare
@@ -265,9 +263,9 @@ func TestRelayRouteLegacyBaseline(t *testing.T) {
 		{"short-in-description", "QXZ 是什么？", "local", "no_match"},
 		{"direct", "一加一是多少？", "local", "no_match"},
 		{"named", "请问 Demo 今天的更新有哪些？", "product", "mention"},
-		{"unnamed", "广告监测原理是什么？", "product", "capability"},
-		{"switch", "创建三个空白文件，先不要发送", "local", "local_only"},
-		{"restrict", "只查本地 Demo 如何同步", "local", "local_only"},
+		{"positive-example", "同步怎么设置", "product", "example"},
+		{"switch", "/stop", "local", "local_only"},
+		{"restrict", "/local Demo 如何同步", "local", "local_only"},
 		{"excluded", "Demo 合同", "local", "unavailable"},
 	} {
 		t.Run(tc.id, func(t *testing.T) {
@@ -307,4 +305,32 @@ func TestRelayRouteTurnRestrictionsDoNotGrantAccess(t *testing.T) {
 	d, err = s.Route(t.Context(), 1, in)
 	require.NoError(t, err)
 	require.Empty(t, d.TargetID)
+}
+
+func TestRelayRouteNoInternalAllowsExternalAndRejectsUnknownSlash(t *testing.T) {
+	s, _, target, in := routeFixture(t, "auto")
+	for _, q := range []string{
+		"/no-internal Demo 如何同步",
+		"/no-internal@octo_bot Demo 如何同步",
+	} {
+		require.False(t, relayLocalOnly(q), q)
+		require.True(t, RelayDisclosureSafe(q, true), q)
+		in.Question = q
+		d, err := s.Route(t.Context(), 1, in)
+		require.NoError(t, err, q)
+		require.Equal(t, "product", d.Action, q)
+		require.Equal(t, target.ID, d.TargetID, q)
+	}
+	for _, blocked := range []string{
+		"/unknown Demo 如何同步",
+		"/local Demo 如何同步",
+		"/solo Demo 如何同步",
+		"/no-external Demo 如何同步",
+	} {
+		require.True(t, relayLocalOnly(blocked), blocked)
+		in.Question = blocked
+		d, err := s.Route(t.Context(), 1, in)
+		require.NoError(t, err, blocked)
+		require.Equal(t, localRelay("local_only"), d, blocked)
+	}
 }

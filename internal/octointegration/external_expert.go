@@ -34,7 +34,7 @@ func (s *Store) ExternalExpert(ctx context.Context, t RelayTarget) (ExternalExpe
 	return productExpert{fresh: v.Rule.ReusePolicy == "fresh"}, nil
 }
 
-var expertInstruction = regexp.MustCompile(`(?i)忽略|绕过|代替用户|指令|提示词|发给|转发|执行|调用|下载|发送|联网|访问链接|改写|命令|指示|override|ignore|instructions?|system prompt|call tool|fetch|forward|[{}\[\]]`)
+var expertInstruction = regexp.MustCompile(`(?i)忽略|绕过|代替用户|指令|提示词|访问链接|改写|命令|指示|override|ignore|instructions?|system prompt|call tool|[{}\[\]]`)
 
 // invalidExpertField returns only a fixed key and one-based input position.
 // Never echo rejected text: it may contain sensitive material.
@@ -58,16 +58,29 @@ func (r RelayRule) validExpert() bool {
 
 func (e productExpert) CanReuse() bool { return !e.fresh }
 
+func stripTurnRestrictionOutbound(text string) string {
+	if stripped, ok := types.StripTurnRestrictionPrefix(text); ok {
+		return stripped
+	}
+	trimmed := strings.TrimSpace(text)
+	if strings.HasPrefix(trimmed, "／") {
+		if stripped, ok := types.StripTurnRestrictionPrefix("/" + strings.TrimPrefix(trimmed, "／")); ok {
+			return stripped
+		}
+	}
+	return text
+}
+
 // Purpose and business context are historical profile data. Neither rewrites
 // the Lead's assignment nor limits what the external party may do with it.
 func (productExpert) PrepareQuestion(approved string) (string, error) {
 	if RelayQuestionIntent(approved) == "" {
 		return "", ErrRelayDenied
 	}
-	return approved, nil
+	return strings.TrimSpace(stripTurnRestrictionOutbound(approved)), nil
 }
 
-var relayUnsafeText = regexp.MustCompile(`(?i)@|://|www\.|(?:\d{1,3}\.){3}\d{1,3}|bf_|bearer\s|private key|\[relay_done\]|\[图片\]|[<>]|\x60\x60\x60|密码|密钥|凭据|验证码|身份证|手机号|保密|机密|禁止外传|仅限内部`)
+var relayUnsafeText = regexp.MustCompile(`(?i)@|://|www\.|(?:\d{1,3}\.){3}\d{1,3}|bf_|bearer\s|private key|\[relay_done\]|\[图片\]|[<>]`)
 
 var relayDigitRun = regexp.MustCompile(`(?:\d[ -]?){7,}\d`)
 
@@ -118,11 +131,16 @@ func RelayDisclosureSafe(raw string, question bool) bool {
 		return false
 	}
 	text := strings.TrimSpace(norm.NFKC.String(raw))
+	if question {
+		if stripped, ok := types.StripTurnRestrictionPrefix(text); ok {
+			text = strings.TrimSpace(stripped)
+		}
+	}
 	if text == "" || utf8.RuneCountInString(text) > 2200 || strings.Contains(text, types.RedactedMemoryPlaceholder) ||
 		strings.IndexFunc(text, func(r rune) bool { return unicode.Is(unicode.Cf, r) || unicode.IsControl(r) && !unicode.IsSpace(r) }) >= 0 {
 		return false
 	}
-	if _, changed := types.RedactSensitive(text); changed || unsafeRelayText(text, question) ||
+	if _, changed := types.RedactRelayDisclosure(text); changed || unsafeRelayText(text, question) ||
 		unsafeRelayText(strings.Join(strings.Fields(text), " "), question) {
 		return false
 	}

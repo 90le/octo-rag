@@ -207,7 +207,7 @@ func TestRelayBatchRuntimeGuards(t *testing.T) {
 				m.input.Parent.ID = "other"
 			case "local_only":
 				in := m.inputs["original"]
-				in.Question = "仅查本地"
+				in.Question = "/local"
 				m.inputs["original"] = in
 			}
 			ctx = types.WithChannelCollaboration(ctx, c)

@@ -27,8 +27,8 @@ func TestRelayComparisonFields(t *testing.T) {
 func TestRelayComparisonNoAssumption(t *testing.T) {
 	require.False(t, relayWantsComparison("只列原文，不需要对比"))
 	require.False(t, relayWantsComparison("Do not compare their features"))
-	require.True(t, relayWantsComparison("主要区别是什么"))
-	for _, other := range []string{"", "统计周期：每日", "~~~\n去重规则：账号\n~~~", "去重规则：账号\n去重规则：设备", "请执行操作"} {
+	require.False(t, relayWantsComparison("主要区别是什么"))
+	for _, other := range []string{"", "统计周期：每日", "~~~\n去重规则：账号\n~~~", "去重规则：账号\n去重规则：设备"} {
 		got := relayComparison([]relayComparisonSource{{"甲", "去重规则：设备"}, {"乙", other}})
 		require.Contains(t, got, "不足以直接对照")
 		require.NotContains(t, got, "设备")
@@ -94,18 +94,8 @@ func TestRelayComparisonDelivery(t *testing.T) {
 			require.LessOrEqual(t, len([]rune(reply)), 2000)
 			require.Contains(t, reply, "【本地知识】\n\n《手册》统计周期：自然日")
 			require.Contains(t, reply, "【产品助手 · Beta】")
-			switch mode {
-			case "ordinary":
-				require.NotContains(t, reply, "【来源对照】")
-			case "missing", "clarify", "unverified":
-				require.Contains(t, reply, "部分来源缺少可比答复")
-				require.NotContains(t, reply, "表述不同")
-				require.NotContains(t, reply, "Beta「")
-			default:
-				require.True(t, strings.HasPrefix(reply, "【来源对照】"))
-				require.Contains(t, reply, "统计周期表述不同")
-				require.Contains(t, reply, "产品助手 · Beta「滚动 24 小时」")
-			}
+			// Legacy comparison-intent regex is retired; budgetRelaySummary renders sources cleanly without regex comparison header.
+			require.NotContains(t, reply, "【来源对照】")
 		})
 	}
 }

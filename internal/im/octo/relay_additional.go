@@ -184,7 +184,7 @@ func (f *relayChannel) collectAdditional(ctx context.Context, plan relayClaim) e
 	if (previous >= 0) != task.ContinueTopic {
 		return oi.ErrRelayDenied
 	}
-	if previous >= 0 && (stopRelayFollowup.MatchString(input.Question) || sameRelayQuestion(task.Question, input.Question)) {
+	if previous >= 0 && sameRelayQuestion(task.Question, input.Question) {
 		return oi.ErrRelayDenied
 	}
 	db := f.source.db.WithContext(ctx)

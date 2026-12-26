@@ -61,7 +61,7 @@ func TestRelayUncertainTurnsDoNotBrickCapacity(t *testing.T) {
 }
 
 func TestRelayDisclosureAndLocalOnlyRelaxation(t *testing.T) {
-	// Common harmless filenames should be allowed in outbound questions.
+	// Common harmless filenames and ordinary business prose should be allowed in outbound questions.
 	for _, q := range []string{
 		"请查一下 README.md 的部署说明",
 		"config.yaml 里有哪些参数",
@@ -71,6 +71,10 @@ func TestRelayDisclosureAndLocalOnlyRelaxation(t *testing.T) {
 		"report_20261225 怎么导出",
 		"请帮我确认 20261225 生效的策略",
 		"script.py 和 app.js 如何配置",
+		"如何修改密码",
+		"密码是临时的",
+		"验证码收不到",
+		"代码块 ```\nhello\n``` 如何渲染",
 	} {
 		require.True(t, RelayDisclosureSafe(q, true), "expected safe question: %s", q)
 	}
@@ -81,16 +85,20 @@ func TestRelayDisclosureAndLocalOnlyRelaxation(t *testing.T) {
 		"token bf_secret123456",
 		"打开 https://example.com/a",
 		"身份证号 110101199001011234",
+		"密码: secret123",
 	} {
 		require.False(t, RelayDisclosureSafe(q, true), "expected unsafe question: %s", q)
 	}
 
-	// Product questions saying "不要发送邮件" must not trigger local_only.
+	// Natural-language phrases must not trigger heuristic local_only regexes.
 	require.False(t, relayLocalOnly("告警规则配置时要求不要发送邮件，怎么设置"))
 	require.False(t, relayLocalOnly("请确认 alpha-bot 中如何设置无需发送通知"))
-	// Genuine local-only directives must still match.
-	require.True(t, relayLocalOnly("不要外发给外部助手"))
-	require.True(t, relayLocalOnly("只查本地知识库"))
+	require.False(t, relayLocalOnly("不要外发给外部助手"))
+	require.False(t, relayLocalOnly("只查本地知识库"))
+	// Explicit slash directives must deterministically disable external relay.
+	require.True(t, relayLocalOnly("/local"))
+	require.True(t, relayLocalOnly("/solo"))
+	require.True(t, relayLocalOnly("/no-external"))
 }
 
 func TestRelayDisabledAndCorruptTargetIsolation(t *testing.T) {

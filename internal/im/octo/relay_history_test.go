@@ -59,7 +59,7 @@ func TestRelayHistoryImplicitSameSession(t *testing.T) {
 	handled, err := f.run(t, f.question(t, "42", "alice", "Example 如何配置"))
 	require.NoError(t, err)
 	require.True(t, handled)
-	handled, err = f.run(t, f.question(t, "44", "alice", "那下一步呢"))
+	handled, err = f.run(t, f.question(t, "44", "alice", "那下一步呢", "900"))
 	require.NoError(t, err)
 	require.True(t, handled)
 	require.EqualValues(t, 1, f.creates.Load())
@@ -101,7 +101,7 @@ func TestRelayHistoryDeletedThread(t *testing.T) {
 	require.True(t, handled)
 	// An intervening short follow-up has no subject. Rebuilding must carry
 	// the original verified product question, not this context-free phrase.
-	handled, err = f.run(t, f.question(t, "44", "alice", "那下一步呢"))
+	handled, err = f.run(t, f.question(t, "44", "alice", "那下一步呢", "900"))
 	require.NoError(t, err)
 	require.True(t, handled)
 	platform := f.platform(t)

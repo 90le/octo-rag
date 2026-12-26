@@ -44,12 +44,10 @@ func (e InternalExpert) Excludes(question string) bool {
 	if len(e.NegativeExamples) == 0 {
 		return false
 	}
-	rule := e.capability()
 	excluded := func(q string) bool {
-		topic := rule.relayUnprefixedTopic(relayTopicPhrase(q))
+		trimmed := strings.TrimSpace(q)
 		for _, example := range e.NegativeExamples {
-			if strings.EqualFold(strings.TrimSpace(q), example) || (topic != "" &&
-				relayEquivalentTopic(topic, rule.relayUnprefixedTopic(relayTopicPhrase(example)))) {
+			if strings.EqualFold(trimmed, strings.TrimSpace(example)) {
 				return true
 			}
 		}

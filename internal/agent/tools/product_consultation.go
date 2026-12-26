@@ -16,6 +16,7 @@ const (
 	ReasonNotIMChannel              = "not_im_channel"
 	ReasonDMNotSupported            = "dm_not_supported"
 	ReasonAttachmentTurnUnsupported = "attachment_turn_unsupported"
+	ReasonAttachmentRequestBlocked  = "attachment_request_blocked"
 	ReasonPolicyDisabled            = "policy_disabled"
 	ReasonChannelDisabled           = "channel_disabled"
 	ReasonExternalChoiceDisabled    = "external_choice_disabled"
@@ -31,6 +32,7 @@ var allowedConsultationReasons = map[string]bool{
 	ReasonNotIMChannel:              true,
 	ReasonDMNotSupported:            true,
 	ReasonAttachmentTurnUnsupported: true,
+	ReasonAttachmentRequestBlocked:  true,
 	ReasonPolicyDisabled:            true,
 	ReasonChannelDisabled:           true,
 	ReasonExternalChoiceDisabled:    true,

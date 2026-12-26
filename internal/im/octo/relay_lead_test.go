@@ -165,7 +165,19 @@ func (b *syncLogBuffer) String() string {
 
 func TestRelayLeadDiscoveryDiagnostics(t *testing.T) {
 	f := newRelayFlow(t)
-	targetID := strings.TrimPrefix(f.activate(t, "Example", "expert_bot"), "/targets/")
+	path := f.activate(t, "Example", "expert_bot")
+	targetID := strings.TrimPrefix(path, "/targets/")
+	excludedRule := map[string]any{
+		"name":           "Example",
+		"responsibility": "请访问 https://unsafe.invalid",
+		"scope_ids":      []string{"scope"},
+		"roles":          []string{"member"},
+		"strategy":       "auto",
+	}
+	f.adminRequest(t, "PUT", path+"/rule", map[string]any{"revision": 3, "rule": excludedRule})
+	preflight := f.adminRequest(t, "POST", path+"/preflight", map[string]any{"revision": 4})
+	require.NotEmpty(t, preflight["confirmation_token"])
+	f.adminRequest(t, "POST", path+"/enable", map[string]any{"revision": 4, "confirmation_token": preflight["confirmation_token"], "confirm_readonly": true, "confirm_audience": true})
 	ids, err := json.Marshal([]string{targetID})
 	require.NoError(t, err)
 	require.NoError(t, f.a.db.Exec(
@@ -201,8 +213,8 @@ func TestRelayLeadDiscoveryDiagnostics(t *testing.T) {
 	require.Empty(t, cards)
 
 	logs := buf.String()
-	require.Contains(t, logs, "[Relay] discovery skipped target "+targetID+" (capability summary failed: strategy=explicit")
-	require.Contains(t, logs, "[Relay] discovery yielded 0 cards from 1 candidate(s) (strategy=explicit same_group=0 unavailable=0 origin_failed=0 summary_failed=1 summary_empty=0)")
+	require.Contains(t, logs, "[Relay] discovery skipped target "+targetID+" (capability summary failed: strategy=auto")
+	require.Contains(t, logs, "[Relay] discovery yielded 0 cards from 1 candidate(s) (strategy=auto same_group=0 unavailable=0 origin_failed=0 summary_failed=1 summary_empty=0)")
 	require.NotContains(t, logs, secretQuestion)
 	require.NotContains(t, logs, "SECRET_PHRASE_XYZ")
 	require.NotContains(t, logs, "expert_bot")

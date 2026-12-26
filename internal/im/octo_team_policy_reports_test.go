@@ -25,7 +25,7 @@ func TestOctoTeamReportShards(t *testing.T) {
 		workers  int
 	}{
 		{"请对比这些报告", 4},
-		{"用两个智能体对比这些报告", 2},
+		{"用两个智能体对比这些报告", 4},
 		{"Compare these reports", 4},
 	} {
 		msg.Content = tc.question
@@ -94,18 +94,24 @@ func TestOctoTeamReportAdmission(t *testing.T) {
 			t.Fatal("incomplete or duplicate material must not be delegated")
 		}
 	}
-	msg.Content = "不要使用多智能体，比较这些报告"
+	msg.Content = "/local 比较这些报告"
 	if got, notice := octoCollaborationPlan(ch, msg, agent, ids, pair...); got != nil || notice != "" {
-		t.Fatal("user opt-out must prevail")
+		t.Fatal("slash opt-out must prevail")
+	}
+	msg.Content = "不要使用多智能体，比较这些报告"
+	if got, _ := octoCollaborationPlan(ch, msg, agent, ids, pair...); got == nil {
+		t.Fatal("natural language string must not opt out via regex")
 	}
 	msg.Content = "用两个智能体比较这些报告"
-	if got, notice := octoCollaborationPlan(ch, msg, agent, ids, first); got != nil || notice == "" {
-		t.Fatal("an explicit request should explain the single-agent fallback")
+	if got, _ := octoCollaborationPlan(ch, msg, agent, ids, first); got != nil {
+		t.Fatal("a single attachment must stay single-agent")
 	}
 	big := types.MessageAttachments{
 		{Content: "A", TokenCount: types.AgentAttachmentInlineTokens},
 		{Content: "B"},
 		{Content: "C"},
+		{Content: "D"},
+		{Content: "E"},
 	}
 	if got, notice := octoCollaborationPlan(ch, msg, agent, ids, big...); got != nil || notice == "" ||
 		octoTeamReportAttachments(plan, big) != nil {

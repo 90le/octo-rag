@@ -15,13 +15,10 @@ import (
 const maxRelayCards = 12
 
 var (
-	relayParen      = regexp.MustCompile(`\(([^()]{1,100})\)`)
-	relayStandalone = regexp.MustCompile(`^[\p{Han}]{2,12}$`)
-	relayCode       = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{1,30}$`)
-	relayWord       = regexp.MustCompile(`[a-z][a-z0-9_-]+`)
-	// Carry a negation across a list, but stop before affirmative wording
-	// such as "排除 AXM，改用 TQV" or "不是 AXM 而是 TQV".
-	relayExclude       = regexp.MustCompile(`(?:不是|而非|排除|不含|不要用|除去|不包括|\bexcept\b|\bnot\b) *["'“「]*(?:[\p{L}\p{N}_-]+["'”」]* *(?:和|与|或|以及|及|、|,|/|&|\band\b|\bor\b) *["'“「]*)*$`)
+	relayParen         = regexp.MustCompile(`\(([^()]{1,100})\)`)
+	relayStandalone    = regexp.MustCompile(`^[\p{Han}]{2,12}$`)
+	relayCode          = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{1,30}$`)
+	relayWord          = regexp.MustCompile(`[a-z][a-z0-9_-]+`)
 	relayBotIdentifier = regexp.MustCompile(`(?i)[a-z0-9_-]+_bot\b`)
 )
 
@@ -31,7 +28,7 @@ func discoveryCapability(rule *RelayRule) expertCapability {
 	capability := rule.capability()
 	capability.Aliases = slices.Clone(capability.Aliases)
 	description := norm.NFKC.String(rule.Responsibility)
-	parts := relayTopicSeparator.Split(description, -1)
+	parts := splitRelayTopicSegments(description)
 	// Preserve an independently listed business name, including a long
 	// name immediately followed by a parenthesized abbreviation. Do not
 	// turn the whole sentence or a fragment into a destination.
@@ -39,7 +36,7 @@ func discoveryCapability(rule *RelayRule) expertCapability {
 		name, _, bracketed := strings.Cut(part, "(")
 		name = strings.TrimSpace(name)
 		listed := len(parts) > 1 || bracketed
-		if (relayCode.MatchString(name) || listed && relayStandalone.MatchString(name) && !relayGenericTopic.MatchString(name)) && !capability.namesProduct(name) {
+		if (relayCode.MatchString(name) || listed && relayStandalone.MatchString(name)) && !capability.namesProduct(name) {
 			capability.Aliases = append(capability.Aliases, name)
 		}
 	}
@@ -78,10 +75,6 @@ func (c expertCapability) named(question string) (bool, bool) {
 			if at > 0 && word(needle[0]) && word(text[at-1]) ||
 				end < len(text) && word(needle[len(needle)-1]) && word(text[end]) {
 				continue
-			}
-			// An explicit exclusion wins even after an earlier mention.
-			if relayExclude.MatchString(text[:at]) {
-				return false, true
 			}
 			named = true
 		}
@@ -154,9 +147,6 @@ func relayRelevance(question, text string) int {
 
 func (c expertCapability) blocksRelayQuestion(original string) bool {
 	check := relayNormalized(original)
-	if rest, _, _, ok := parseExplicitExpertPrefix(check); ok {
-		check = rest
-	}
 	// Clause boundaries can narrow disclosure, never prove intent. Keep the
 	// entire original question for the model, including punctuation and examples.
 	clauses := strings.FieldsFunc(original, func(r rune) bool { return strings.ContainsRune("？！?!。;；\r\n", r) })
@@ -168,7 +158,6 @@ func (c expertCapability) blocksRelayQuestion(original string) bool {
 func recallRelay(in RelayRouteInput, role, strategy, group string, catalog []relayRuleRow) ([]relayCandidate, RelayDecision, error) {
 	var candidates []relayCandidate
 	question := relayNormalized(in.Question)
-	_, _, _, explicit := parseExplicitExpertPrefix(question)
 	var named int
 	var near bool
 	for _, row := range catalog {
@@ -191,10 +180,8 @@ func recallRelay(in RelayRouteInput, role, strategy, group string, catalog []rel
 			}
 			mentioned = true
 		}
-		if strategy == "explicit" || explicit {
-			if !explicit || !requestedExpert(&RelayRule{Name: rule.Name, Aliases: capability.Aliases}, in.Question) {
-				continue
-			}
+		if NormalizeExpertStrategy(strategy) == "local_only" {
+			continue
 		}
 		if !view.Enabled || view.GroupID == group || rule.Strategy == "local_only" ||
 			!slices.Contains(rule.ScopeIDs, in.Origin.ScopeID) || !slices.Contains(rule.Roles, role) {
@@ -227,9 +214,6 @@ func recallRelay(in RelayRouteInput, role, strategy, group string, catalog []rel
 		candidates = append(candidates, relayCandidate{view, row.RelayTarget, capability, mentioned, score})
 	}
 	if len(candidates) == 0 {
-		if strategy == "explicit" || explicit {
-			return nil, localRelay("explicit_required"), nil
-		}
 		return nil, localRelay("no_match"), nil
 	}
 	ambiguous := RelayDecision{Action: "clarify", Reason: "ambiguous"}
@@ -238,7 +222,7 @@ func recallRelay(in RelayRouteInput, role, strategy, group string, catalog []rel
 	}
 	if named > 0 {
 		candidates = slices.DeleteFunc(candidates, func(c relayCandidate) bool { return !c.named })
-		if named > 3 || named > 1 && len(ExpertComparison(in.Question)) == 0 && !strings.ContainsAny(in.Question, ";；\n") {
+		if named > 3 || named > 1 && !strings.ContainsAny(in.Question, ";；\n") {
 			return nil, ambiguous, nil
 		}
 	}

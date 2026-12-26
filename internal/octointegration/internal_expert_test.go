@@ -122,7 +122,7 @@ func TestInternalExpertLifecycle(t *testing.T) {
 	ctx := t.Context()
 	member := types.Caller{TenantID: 1, UserID: "member", Role: types.TenantRoleViewer}
 	invalid := d
-	invalid.NegativeExamples = []string{"如何设置同步任务"}
+	invalid.NegativeExamples = []string{"同步任务怎么配置"}
 	internalExpertRequest(t, r, "admin", "POST", "/experts", gin.H{"draft": invalid}, 400)
 	invalid.KnowledgeBaseIDs = []string{"kb-b"}
 	invalid.NegativeExamples = d.NegativeExamples
@@ -144,7 +144,7 @@ func TestInternalExpertLifecycle(t *testing.T) {
 	var simulation struct {
 		Token string `json:"simulation_token"`
 	}
-	require.NoError(t, json.Unmarshal(internalExpertRequest(t, r, "publisher", "POST", path+"/simulate", gin.H{"revision": 1, "question": "如何设置同步任务"}, 200), &simulation))
+	require.NoError(t, json.Unmarshal(internalExpertRequest(t, r, "publisher", "POST", path+"/simulate", gin.H{"revision": 1, "question": d.PositiveExamples[0]}, 200), &simulation))
 	require.NotEmpty(t, simulation.Token)
 	publish := gin.H{"revision": 1, "simulation_token": simulation.Token}
 	internalExpertRequest(t, r, "admin", "POST", path+"/publish", publish, 409)

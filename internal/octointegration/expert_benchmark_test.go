@@ -272,7 +272,6 @@ func TestExpertTeamBenchmarkAndSecurityMatrix(t *testing.T) {
 				}
 				sampleCalls = 1
 			case "cross_product":
-				parts := ExpertComparison(sample.Question)
 				callable, _ := s.CallableInternalExperts(ctx, member)
 				resolvePart := func(product string) (InternalExpert, bool) {
 					for _, cand := range callable {
@@ -282,10 +281,10 @@ func TestExpertTeamBenchmarkAndSecurityMatrix(t *testing.T) {
 					}
 					return InternalExpert{}, false
 				}
-				if len(parts) == 2 && !sample.ShouldFail && arm == "expert_team" {
-					e1, ok1 := resolvePart(parts[0].Product)
-					e2, ok2 := resolvePart(parts[1].Product)
-					if ok1 && ok2 && e1.ID != e2.ID && !strings.Contains(parts[0].Question, parts[1].Product) && !strings.Contains(parts[1].Question, parts[0].Product) {
+				if sample.ProductA != "" && sample.ProductB != "" && !sample.ShouldFail && arm == "expert_team" {
+					e1, ok1 := resolvePart(sample.ProductA)
+					e2, ok2 := resolvePart(sample.ProductB)
+					if ok1 && ok2 && e1.ID != e2.ID {
 						routeOK = true
 						kbs = slices.Concat(e1.KnowledgeBaseIDs, e2.KnowledgeBaseIDs)
 						sysPrompt = "对比两位专家口径 分点列出口径定义并引用文档名称"
@@ -294,9 +293,9 @@ func TestExpertTeamBenchmarkAndSecurityMatrix(t *testing.T) {
 						failed = true
 					}
 				} else if sample.ShouldFail {
-					if len(parts) == 2 {
-						_, ok1 := resolvePart(parts[0].Product)
-						_, ok2 := resolvePart(parts[1].Product)
+					if sample.ProductA != "" && sample.ProductB != "" {
+						_, ok1 := resolvePart(sample.ProductA)
+						_, ok2 := resolvePart(sample.ProductB)
 						if !ok1 || !ok2 {
 							failed = true
 						}

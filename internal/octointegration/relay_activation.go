@@ -320,7 +320,11 @@ func loadRelaySnapshot(ctx context.Context, db *gorm.DB, t RelayTarget, audience
 	if out.blocked != "" {
 		return out, nil
 	}
-	out.connectionRevision, err = connectionRevision(db, t)
+	if editRevision > 0 {
+		out.connectionRevision, err = connectionRevision(db, t)
+	} else {
+		out.connectionRevision, err = connectionRevisionMatches(db, t)
+	}
 	if err != nil {
 		return out, err
 	}

@@ -251,3 +251,64 @@ func TestMemoryCannotBreakOutOfEnvelope(t *testing.T) {
 		t.Fatalf("missing preference semantics or escaping: %s", got)
 	}
 }
+
+func TestRedactRelayDisclosureAllowsOrdinaryProse(t *testing.T) {
+	cases := []string{
+		"如何修改密码",
+		"密码是临时的",
+		"验证码收不到",
+		"请问密码过期了怎么重置？",
+		"临时口令为一次性有效，请登录后尽快修改",
+		"API 密钥如何申请和轮换？",
+		"生产数据库是 PostgreSQL 17，订单号 20260809",
+	}
+	for _, input := range cases {
+		t.Run(input, func(t *testing.T) {
+			redacted, changed := RedactRelayDisclosure(input)
+			if changed {
+				t.Fatalf("ordinary prose was redacted: %q -> %q", input, redacted)
+			}
+			if redacted != input {
+				t.Fatalf("content mutated: %q -> %q", input, redacted)
+			}
+		})
+	}
+}
+
+func TestRedactRelayDisclosureRedactsSecretsAndPII(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+	}{
+		{"cjk password colon", "密码: secret123"},
+		{"cjk password fullwidth colon", "密码：secret123"},
+		{"cjk key equals", "密钥=abc123456"},
+		{"cjk secret key fullwidth equals", "秘钥＝token_xyz987"},
+		{"cjk passcode", "口令: pass1234"},
+		{"ascii password equals", "password=hunter2xyz"},
+		{"ascii password colon", "login password: hunter2xyz"},
+		{"openai proj key", "key is sk-proj-abcdefghijklmnop0123456789ABCDEF"},
+		{"stripe live key", "sk_live_abcdefghijklmnop012345"},
+		{"github token", "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ012345"},
+		{"github pat", "github_pat_ABCDEFGHIJKLMNOPQRSTUVWXYZ012345"},
+		{"aws key", "AKIAIOSFODNN7EXAMPLE"},
+		{"slack token", "xoxb-1234567890-abcdef123456"},
+		{"google api key", "AIzaSyDaGmWKa4JsXZ-HjGw7ISLn_3namBGt2Ex"},
+		{"private key header", "-----BEGIN RSA PRIVATE KEY-----"},
+		{"id card", "身份证号 110101199003078515"},
+		{"bank card", "卡号 6222 0202 0001 2345 678"},
+		{"mobile", "手机号 13800138000"},
+		{"opaque token", "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			redacted, changed := RedactRelayDisclosure(tc.input)
+			if !changed {
+				t.Fatalf("expected redaction for %q", tc.input)
+			}
+			if !strings.Contains(redacted, RedactedMemoryPlaceholder) {
+				t.Fatalf("missing redaction placeholder in %q", redacted)
+			}
+		})
+	}
+}

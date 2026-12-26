@@ -158,10 +158,51 @@ func TestRelayOperationsPauseAndRevocation(t *testing.T) {
 	for _, secret := range []string{"private-", "fresh-", "source-channel", "unusable", "dedicated", "expert", "sync", "Example", "demo"} {
 		require.NotContains(t, string(encoded)+revoked+paused, secret)
 	}
-	require.NoError(t, s.db.Model(&Connection{}).Where("tenant_id = ?", 1).Update("updated_at", time.Now().Add(time.Minute)).Error)
+	// Non-identity updates (UpdatedAt, display Name) must preserve connection revision.
+	require.NoError(t, s.db.Model(&Connection{}).Where("tenant_id = ?", 1).Updates(map[string]any{
+		"updated_at":        time.Now().Add(time.Minute),
+		"verified_identity": `{"bot_uid":"sender","name":"Refreshed Display Name"}`,
+	}).Error)
+	preserved, err := s.operations(ctx, 1, target.ID)
+	require.NoError(t, err)
+	require.Equal(t, "revoked", preserved.Access)
+
+	// Re-enable and verify an active target preserves "not_checked" across UpdatedAt/name refresh.
+	checker.err = nil
+	require.NoError(t, s.SetEnabled(ctx, 1, target.ID, 6, true))
+	require.NoError(t, s.db.Model(&Connection{}).Where("tenant_id = ?", 1).Updates(map[string]any{
+		"updated_at":        time.Now().Add(2 * time.Minute),
+		"verified_identity": `{"bot_uid":"sender","name":"Second Name Refresh"}`,
+	}).Error)
+	stillActive, err := s.operations(ctx, 1, target.ID)
+	require.NoError(t, err)
+	require.Equal(t, "not_checked", stillActive.Access)
+
+	// Substantive identity rotation (owner_uid or bot_uid) must report connection_changed.
+	require.NoError(t, s.db.Model(&Connection{}).Where("tenant_id = ?", 1).Update("verified_identity", `{"bot_uid":"sender","owner_uid":"rotated-owner"}`).Error)
 	changed, err := s.operations(ctx, 1, target.ID)
 	require.NoError(t, err)
 	require.Equal(t, "connection_changed", changed.Access)
+	require.NoError(t, s.db.Model(&Connection{}).Where("tenant_id = ?", 1).Update("verified_identity", `{"bot_uid":"rotated-bot","owner_uid":"rotated-owner"}`).Error)
+	changedBot, err := s.operations(ctx, 1, target.ID)
+	require.NoError(t, err)
+	require.Equal(t, "connection_changed", changedBot.Access)
+
+	// Self-loop (identity.BotUID == t.BotUID) must be rejected across connectionRevisionMatches, operations, and authorize.
+	live, err := s.Target(ctx, 1, target.ID)
+	require.NoError(t, err)
+	require.True(t, live.Enabled)
+	require.NoError(t, s.db.Model(&Connection{}).Where("tenant_id = ?", 1).Update("verified_identity", `{"bot_uid":"`+live.BotUID+`"}`).Error)
+	_, revErr := connectionRevisionMatches(s.db, live)
+	require.ErrorIs(t, revErr, ErrRelayRevoked)
+	selfLoopOps, err := s.operations(ctx, 1, target.ID)
+	require.NoError(t, err)
+	require.Equal(t, "connection_changed", selfLoopOps.Access)
+	require.ErrorIs(t, s.authorize(ctx, relayThread{TenantID: 1, TargetID: live.ID, TargetRevision: live.Revision, GroupID: live.GroupID, SubareaID: "child"}), ErrRelayRevoked)
+	disabledAfterLoop, err := s.Target(ctx, 1, target.ID)
+	require.NoError(t, err)
+	require.False(t, disabledAfterLoop.Enabled)
+
 	_, err = s.operations(ctx, 2, target.ID)
 	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 }

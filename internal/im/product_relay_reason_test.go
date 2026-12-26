@@ -5,8 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"path/filepath"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +26,12 @@ type stubProductRelayAdapter struct{ Adapter }
 
 func (stubProductRelayAdapter) RunProductRelay(context.Context, ProductRelayInput) (bool, error) {
 	return false, nil
+}
+
+type relayDownloaderAdapter struct{ *relayBridgeAdapter }
+
+func (a *relayDownloaderAdapter) DownloadFile(context.Context, *IncomingMessage) (io.ReadCloser, string, error) {
+	return io.NopCloser(strings.NewReader("附件正文示例")), "secret.txt", nil
 }
 
 func TestProductConsultationUnavailableReasonGranularity(t *testing.T) {
@@ -46,9 +55,7 @@ func TestProductConsultationUnavailableReasonGranularity(t *testing.T) {
 			VerifiedIdentity: types.JSON(`{"bot_uid":"source_bot","owner_uid":"owner_1"}`),
 			UpdatedAt:        verifiedAt,
 		}).Error)
-		var stored oi.Connection
-		require.NoError(t, db.Where("tenant_id=1 AND account_id='acc'").Take(&stored).Error)
-		sum := sha256.Sum256([]byte("source_bot\x00owner_1\x00" + stored.UpdatedAt.UTC().Format(time.RFC3339Nano)))
+		sum := sha256.Sum256([]byte("conn-rev/v2\x00acc\x00source_bot\x00owner_1"))
 		connRev := hex.EncodeToString(sum[:])
 		require.NoError(t, db.Create(&oi.Scope{
 			TenantID: 1, ID: "scope-1", AccountID: "acc", GroupID: "aaaabbbbccccdddd1111222233334444",
@@ -182,5 +189,113 @@ func TestProductConsultationUnavailableReasonGranularity(t *testing.T) {
 		require.NoError(t, db.Exec(`UPDATE octo_scopes SET member_questions_enabled = 0 WHERE id = 'scope-1'`).Error)
 		code, _ := productConsultationUnavailableReason(makeReq(db, &types.CollaborationConfig{Mode: types.CollaborationModeAuto}, ChatTypeGroup, MessageTypeText))
 		require.Equal(t, tools.ReasonPreflightUnavailable, code)
+	})
+
+	t.Run("attachment_synthetic_only_blocked", func(t *testing.T) {
+		db, _ := setupDB(t, types.CollaborationModeAuto)
+		req := makeReq(db, &types.CollaborationConfig{Mode: types.CollaborationModeAuto}, ChatTypeGroup, MessageTypeFile)
+		req.octoBinding.msg.FileKey = "https://cdn.invalid/report.pdf"
+		req.octoBinding.msg.FileName = "report.pdf"
+		req.octoBinding.msg.Content = fileOnlyQAContent("report.pdf")
+		code, _ := productConsultationUnavailableReason(req)
+		require.Equal(t, tools.ReasonAttachmentTurnUnsupported, code)
+
+		imgReq := makeReq(db, &types.CollaborationConfig{Mode: types.CollaborationModeAuto}, ChatTypeGroup, MessageTypeImage)
+		imgReq.octoBinding.msg.FileKey = "https://cdn.invalid/img.png"
+		imgReq.octoBinding.msg.Extra[OctoQuestionTextKey] = "[图片]"
+		code, _ = productConsultationUnavailableReason(imgReq)
+		require.Equal(t, tools.ReasonAttachmentTurnUnsupported, code)
+	})
+
+	t.Run("attachment_with_explicit_text_allows_text_only_consult", func(t *testing.T) {
+		db, connRev := setupDB(t, types.CollaborationModeAuto)
+		rule, err := json.Marshal(oi.RelayRule{
+			Name: "alpha-bot", ScopeIDs: []string{"scope-1"}, Roles: []string{"member"},
+			Strategy: "auto", Responsibility: "alpha help",
+		})
+		require.NoError(t, err)
+		require.NoError(t, db.Create(&oi.RelayTarget{
+			TenantID: 1, ID: "t1", AccountID: "acc", GroupID: "g1", BotUID: "alpha_bot",
+			ConnectionRevision: connRev, Enabled: true, Revision: 2,
+		}).Error)
+		require.NoError(t, db.Exec(`UPDATE octo_relay_targets SET rule_json = ? WHERE id = 't1'`, string(rule)).Error)
+		require.NoError(t, db.Exec(`INSERT INTO octo_relay_grants VALUES (1,'t1',2,'synthetic')`).Error)
+
+		// Touch Connection.UpdatedAt to confirm stable ConnectionRevision stays valid.
+		require.NoError(t, db.Exec(`UPDATE octo_connections SET updated_at = ? WHERE tenant_id = 1 AND account_id = 'acc'`, time.Now().Add(time.Hour)).Error)
+
+		req := makeReq(db, &types.CollaborationConfig{Mode: types.CollaborationModeAuto}, ChatTypeGroup, MessageTypeFile)
+		req.octoBinding.msg.FileKey = "https://cdn.invalid/secret.pdf"
+		req.octoBinding.msg.FileName = "secret.pdf"
+		req.octoBinding.msg.FileSize = 1024
+		req.octoBinding.msg.Extra[OctoQuestionTextKey] = "请核实产品甲的口径说明"
+
+		decision, err := octoRelayAccessDecision(req, false, false)
+		require.NoError(t, err)
+		require.True(t, decision.Enabled)
+		require.True(t, decision.TextOnlyMode)
+		require.True(t, decision.AttachmentsStripped)
+		require.Equal(t, oi.AccessBlockerNone, decision.PrimaryBlocker)
+	})
+
+	t.Run("attachment_request_blocker_mapping", func(t *testing.T) {
+		require.Equal(t, tools.ReasonAttachmentRequestBlocked, accessBlockerReasonCode(oi.AccessBlockerAttachmentRequest))
+	})
+
+	t.Run("attachment_request_blocked_allows_subsequent_consult", func(t *testing.T) {
+		f, a := relayFixture(t)
+		f.service.channels["channel"].Adapter = &relayDownloaderAdapter{relayBridgeAdapter: a}
+		target := oi.RelayTarget{ID: "private-target", Enabled: true, Revision: 3}
+		var dispatched atomic.Int32
+		var seenTextOnly atomic.Bool
+		a.run = func(ctx context.Context, in ProductRelayInput) (bool, error) {
+			if in.Discover != nil {
+				in.Discover([]ProductCapability{{Ref: "live-ref", Summary: "口径助手", Target: target}})
+				return false, nil
+			}
+			dispatched.Add(1)
+			seenTextOnly.Store(in.TextOnlyMode && in.AttachmentsStripped)
+			if len(in.Assignments) != 1 || in.Assignments[0].Intent == oi.RelayRequest {
+				return true, ErrScopeDenied
+			}
+			in.Progress()
+			answer, err := in.Review(ctx, "仅文本核实结果")
+			if err != nil {
+				return true, err
+			}
+			return true, in.Reply(ctx, answer)
+		}
+		msg := f.input(t, "owner", "group", "请核实产品甲的计费口径")
+		msg.MessageType = MessageTypeFile
+		msg.FileKey = "https://cdn.invalid/secret.pdf"
+		msg.FileName = "secret.pdf"
+		msg.FileSize = 1024
+
+		call := f.run(t, msg)
+		sid := call.request.Session.ID
+		tool := tools.ProductConsultationFromContext(call.ctx, sid)
+		require.NotNil(t, tool)
+		require.Contains(t, tool.Description(), "只读 consult")
+
+		execCtx := tools.WithToolExecContext(call.ctx, &tools.ToolExecContext{SessionID: sid})
+		reqRes, err := tool.Execute(execCtx, json.RawMessage(`{"assignments":[{"ref":"live-ref","question":"请核实产品甲的计费口径","intent":"request"}]}`))
+		require.NoError(t, err)
+		require.False(t, reqRes.Success)
+		require.Equal(t, "clarify", reqRes.Data["code"])
+		require.Equal(t, "none", reqRes.Data["dispatch"])
+		require.Equal(t, tools.ReasonAttachmentRequestBlocked, reqRes.Data["reason"])
+		require.Zero(t, dispatched.Load(), "blocked request must not spawn relay or latch l.started")
+
+		// Subsequent read-only consult on the exact same leadConsultation must succeed.
+		consultRes, err := tool.Execute(execCtx, json.RawMessage(`{"assignments":[{"ref":"live-ref","question":"请核实产品甲的计费口径","intent":"consult"}]}`))
+		require.NoError(t, err)
+		require.True(t, consultRes.Success)
+		require.Equal(t, "仅文本核实结果", consultRes.Output)
+		require.EqualValues(t, 1, dispatched.Load())
+		require.True(t, seenTextOnly.Load())
+
+		close(call.release)
+		call.wait(t)
+		require.Contains(t, f.reply(t, msg), "已汇总两份报告")
 	})
 }

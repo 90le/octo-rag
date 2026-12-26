@@ -188,17 +188,61 @@ func relayEndpointID(value string) bool {
 		value != "." && value != ".." && !strings.Contains(value, "____")
 }
 
+func stableConnectionRevision(accountID string, id ConnectionIdentity) string {
+	return relayDigest("conn-rev/v2", strings.TrimSpace(accountID), strings.TrimSpace(id.BotUID), strings.TrimSpace(id.OwnerUID))
+}
+
+func legacyConnectionRevision(c *Connection, id ConnectionIdentity) string {
+	if c == nil || c.UpdatedAt.IsZero() {
+		return ""
+	}
+	return relayDigest(id.BotUID, id.OwnerUID, c.UpdatedAt.UTC().Format(time.RFC3339Nano))
+}
+
+func connectionRevisions(c *Connection, targetBotUID string) (stable, legacy string, id *ConnectionIdentity, err error) {
+	if c == nil {
+		return "", "", nil, ErrRelayRevoked
+	}
+	var identity ConnectionIdentity
+	if json.Unmarshal(c.VerifiedIdentity, &identity) != nil || !validID(identity.BotUID) || identity.BotUID == targetBotUID {
+		return "", "", nil, ErrRelayRevoked
+	}
+	return stableConnectionRevision(c.AccountID, identity), legacyConnectionRevision(c, identity), &identity, nil
+}
+
 func connectionRevision(db *gorm.DB, t RelayTarget) (string, error) {
 	var c Connection
-	err := db.Select("verified_identity", "updated_at").Where("tenant_id = ? AND account_id = ?", t.TenantID, t.AccountID).Take(&c).Error
+	err := db.Select("account_id", "verified_identity", "updated_at").Where("tenant_id = ? AND account_id = ?", t.TenantID, t.AccountID).Take(&c).Error
 	if err != nil {
 		return "", err
 	}
-	var identity ConnectionIdentity
-	if json.Unmarshal(c.VerifiedIdentity, &identity) != nil || !validID(identity.BotUID) || identity.BotUID == t.BotUID || c.UpdatedAt.IsZero() {
+	if c.AccountID == "" {
+		c.AccountID = t.AccountID
+	}
+	stable, _, _, err := connectionRevisions(&c, t.BotUID)
+	return stable, err
+}
+
+func connectionRevisionMatches(db *gorm.DB, t RelayTarget) (string, error) {
+	if t.ConnectionRevision == "" {
 		return "", ErrRelayRevoked
 	}
-	return relayDigest(identity.BotUID, identity.OwnerUID, c.UpdatedAt.UTC().Format(time.RFC3339Nano)), nil
+	var c Connection
+	err := db.Select("account_id", "verified_identity", "updated_at").Where("tenant_id = ? AND account_id = ?", t.TenantID, t.AccountID).Take(&c).Error
+	if err != nil {
+		return "", err
+	}
+	if c.AccountID == "" {
+		c.AccountID = t.AccountID
+	}
+	stable, legacy, _, err := connectionRevisions(&c, t.BotUID)
+	if err != nil {
+		return "", err
+	}
+	if t.ConnectionRevision == stable || (legacy != "" && t.ConnectionRevision == legacy) {
+		return t.ConnectionRevision, nil
+	}
+	return "", ErrRelayRevoked
 }
 
 // RegisterTarget stores a disabled reference to an existing verified account.
@@ -301,10 +345,7 @@ func (s *RelayStore) authorize(ctx context.Context, thread relayThread) error {
 	if !t.Enabled || t.Revision != thread.TargetRevision || t.GroupID != thread.GroupID || s.auth == nil {
 		return ErrRelayDenied
 	}
-	rev, err := connectionRevision(s.db.WithContext(ctx), t)
-	if err == nil && rev != t.ConnectionRevision {
-		err = ErrRelayRevoked
-	}
+	_, err = connectionRevisionMatches(s.db.WithContext(ctx), t)
 	if err == nil {
 		err = s.auth.CheckRelay(ctx, t, &thread.RelayOrigin, thread.SubareaID)
 	}
@@ -328,12 +369,11 @@ func (s *RelayStore) withTarget(ctx context.Context, thread relayThread, fn func
 			Where("tenant_id = ? AND id = ? AND enabled = ? AND revision = ?", thread.TenantID, thread.TargetID, true, thread.TargetRevision).Take(&t).Error; err != nil {
 			return err
 		}
-		rev, err := connectionRevision(tx, t)
-		if err != nil {
+		if _, err := connectionRevisionMatches(tx, t); err != nil {
+			if errors.Is(err, ErrRelayRevoked) {
+				return ErrRelayDenied
+			}
 			return err
-		}
-		if rev != t.ConnectionRevision {
-			return ErrRelayDenied
 		}
 		return fn(tx)
 	})

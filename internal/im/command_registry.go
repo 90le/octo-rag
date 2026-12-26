@@ -1,6 +1,10 @@
 package im
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/Tencent/WeKnora/internal/types"
+)
 
 // Use only the authenticated adapter's leading mention span. A question
 // rewrite, quoted text or a file caption cannot become a slash command.
@@ -109,6 +113,9 @@ func LooksLikeCommand(content string) bool {
 	}
 	parts := strings.Fields(content[1:])
 	if len(parts) == 0 {
+		return false
+	}
+	if noInternal, noExternal := types.OctoTurnRestrictions(content); (noInternal || noExternal) && len(parts) > 1 {
 		return false
 	}
 	return !strings.Contains(parts[0], "/")

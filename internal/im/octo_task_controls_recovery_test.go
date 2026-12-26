@@ -239,6 +239,10 @@ func TestOctoTaskConcurrentStopAndTakeoverAcrossServices(t *testing.T) {
 
 func TestOctoTaskRevisionPlanFenceAndRuntimeCAS(t *testing.T) {
 	f := newBridgeFixture(t)
+	f.service.agentService.(*stubIMAgentService).agent.Config.Collaboration = &types.CollaborationConfig{
+		Mode:          types.CollaborationModeRequired,
+		PolicyVersion: types.CollaborationPolicyVersion,
+	}
 	msg := f.input(t, "owner", "group", "用三个智能体分别调查市场、定价和渠道")
 	call := f.run(t, msg)
 	capability := types.ChannelCollaborationFromContext(call.ctx)
@@ -251,6 +255,7 @@ func TestOctoTaskRevisionPlanFenceAndRuntimeCAS(t *testing.T) {
 	turn.status = state
 	turn.mu.Unlock()
 	revises := 0
+	turn.setSyncControlReplay()
 	capability.Bind(types.ChannelCollaborationControl{Revise: func(_ context.Context, _ types.ChannelGoalRevision) error {
 		revises++
 		return nil
