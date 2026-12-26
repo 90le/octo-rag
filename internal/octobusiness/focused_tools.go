@@ -121,10 +121,14 @@ var focusedToolSpecs = []focusedToolSpec{
 		},
 	},
 	{
-		name:        ToolKnowledgeConfirm,
-		description: "Confirm or cancel a previously returned knowledge preview only after the same user sends the exact confirmation_command or cancellation_command returned by the server in this conversation. The command includes its OP-ID. A bare confirmation such as 确认创建 is incomplete, not a permission denial: show the exact server command. Never confirm on behalf of the user; the existing server authorization and replay guards remain authoritative.",
-		fields:      []string{"proposal_id"},
-		required:    []string{"proposal_id", "decision"},
+		name: ToolKnowledgeConfirm,
+		description: "Confirm or cancel a previously returned knowledge preview only after the same user " +
+			"sends the exact confirmation_command or cancellation_command returned by the server in " +
+			"this conversation. The command includes its OP-ID. A bare confirmation such as 确认创建 " +
+			"is incomplete, not a permission denial: show the exact server command. Never confirm on " +
+			"behalf of the user; the existing server authorization and replay guards remain authoritative.",
+		fields:   []string{"proposal_id"},
+		required: []string{"proposal_id", "decision"},
 		overrides: map[string]any{
 			"decision": map[string]any{"type": "string", "enum": []string{"confirm", "cancel"}, "description": "The same user's explicit decision for this proposal."},
 		},

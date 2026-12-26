@@ -1158,6 +1158,9 @@ func (e *AgentEngine) toolDefinitionTokenBudget() int {
 // a bounded tool-schema/description payload budget without corrupting JSON
 // parameter schemas.
 func (e *AgentEngine) buildToolsForLLM() []chat.Tool {
+	if e == nil || e.toolRegistry == nil {
+		return nil
+	}
 	functionDefs := e.toolRegistry.GetModelFunctionDefinitions()
 	tools := make([]chat.Tool, 0, len(functionDefs))
 	for _, def := range functionDefs {
@@ -1170,9 +1173,11 @@ func (e *AgentEngine) buildToolsForLLM() []chat.Tool {
 			},
 		})
 	}
-
+	if e.modelContext == nil {
+		return tools
+	}
 	encoded := e.modelContext.EncodeTools(tools)
-	if e == nil || e.tokenEstimator == nil || len(encoded) == 0 {
+	if len(encoded) == 0 || e.tokenEstimator == nil {
 		return encoded
 	}
 	budget := e.toolDefinitionTokenBudget()

@@ -143,7 +143,7 @@ func (r *ToolRegistry) RegisterMemberDelegation(remote types.Tool) {
 		} else {
 			r.RegisterDeferredTool(ev)
 		}
-		effectiveMaxBatch, effectiveMaxTurnCalls := m.externalLimits(nil)
+		effectiveMaxBatch, effectiveMaxTurnCalls := m.externalLimits(context.Background())
 		desc += fmt.Sprintf("外部：ref 原样取自 list.external_members（勿加 internal: 或 agent_id），assign≤%d项，累计≤%d次，追问1项；consult 咨询，request 原样单目标办理。有证据后用 delegate_evidence。", effectiveMaxBatch, effectiveMaxTurnCalls) + remote.Description()
 	}
 	m.BaseTool = NewBaseTool(ToolDelegateAgent, desc, m.schema())
@@ -165,7 +165,7 @@ func (m *memberDelegate) schema() json.RawMessage {
 			"continue_topic": map[string]any{"type": "boolean"},
 		}
 		required := []string{"ref"}
-		effectiveMaxBatch, _ := m.externalLimits(nil)
+		effectiveMaxBatch, _ := m.externalLimits(context.Background())
 		limit := effectiveMaxBatch
 		if m.local && maxInternalAssignBatch > limit {
 			limit = maxInternalAssignBatch
