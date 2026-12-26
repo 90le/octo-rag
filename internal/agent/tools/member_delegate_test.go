@@ -620,6 +620,24 @@ func TestMemberDelegateDynamicBatchLimitsAndPollTimeout(t *testing.T) {
 	require.Equal(t, "wrong_route", prematureEv.Data["code"])
 	require.Contains(t, prematureEv.Data["reason"], "delegate_agent")
 
+	// ExecuteTool on delegate_evidence routes delegate_agent actions to wrong_route
+	// while still enforcing auth guards and strict schema on evidence actions.
+	routeAssign, err := extOnly.ExecuteTool(extCtx, ToolDelegateEvidence, json.RawMessage(`{"action":"assign","assignments":[{"ref":"ext-1","question":"q1"}]}`))
+	require.NoError(t, err)
+	require.False(t, routeAssign.Success)
+	require.Equal(t, "wrong_route", routeAssign.Data["code"])
+	require.Contains(t, routeAssign.Data["reason"], "delegate_agent")
+
+	unauthRoute, err := extOnly.ExecuteTool(context.Background(), ToolDelegateEvidence, json.RawMessage(`{"action":"assign","assignments":[{"ref":"ext-1","question":"q1"}]}`))
+	require.NoError(t, err)
+	require.False(t, unauthRoute.Success)
+	require.Equal(t, "denied", unauthRoute.Data["code"])
+
+	unknownEvidenceField, err := extOnly.ExecuteTool(extCtx, ToolDelegateEvidence, json.RawMessage(`{"action":"cite","refs":["ext-1"],"extra":1}`))
+	require.NoError(t, err)
+	require.False(t, unknownEvidenceField.Success)
+	require.Equal(t, "invalid", unknownEvidenceField.Data["code"])
+
 	// Unified sanitized unavailable slot drops unlisted reasons and redacts secrets.
 	unlisted := MemberUnavailableFailure("arbitrary_internal_reason", "token=sk-secret1234567890abcdef 请联系管理员")
 	require.Equal(t, "unavailable", unlisted.Data["code"])

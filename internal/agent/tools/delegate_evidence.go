@@ -77,7 +77,40 @@ func isDelegateEvidenceAction(action string) bool {
 	}
 }
 
+func isDelegateAgentRouteActionName(action string) bool {
+	switch action {
+	case "list", "assign", "followup", "wait", "team", "send_message", "interrupt":
+		return true
+	default:
+		return false
+	}
+}
+
 func (e *delegateEvidence) Execute(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
+	var rawObj map[string]json.RawMessage
+	probeDec := json.NewDecoder(bytes.NewReader(args))
+	if probeDec.Decode(&rawObj) != nil || rawObj == nil || probeDec.Decode(new(any)) != io.EOF {
+		return memberValidationFailure("args", "must be a single JSON object with known fields"), nil
+	}
+	var action string
+	if rawAction, ok := rawObj["action"]; ok {
+		_ = json.Unmarshal(rawAction, &action)
+	}
+	if b := collaboration.FromContext(ctx); b != nil && b.Child != nil {
+		return MemberFailure("denied", "none"), nil
+	}
+	meta, ok := ToolExecFromContext(ctx)
+	if !ok || meta == nil || e.remote == nil || ProductConsultationFromContext(ctx, meta.SessionID) != e.remote || e.registry.tools[ToolConsultProduct] != e.remote {
+		return MemberFailure("denied", "none"), nil
+	}
+	if isDelegateAgentRouteActionName(action) {
+		return memberFailureWithNext(
+			"wrong_route",
+			"none",
+			"委派与成员查询操作属于 delegate_agent，请改用 delegate_agent 调用。",
+			"请改用 delegate_agent 执行 list、assign、followup 或 wait 等委派操作。",
+		), nil
+	}
 	var op struct {
 		Action string   `json:"action"`
 		Refs   []string `json:"refs"`
@@ -88,25 +121,8 @@ func (e *delegateEvidence) Execute(ctx context.Context, args json.RawMessage) (*
 	if dec.Decode(&op) != nil || dec.Decode(new(any)) != io.EOF {
 		return memberValidationFailure("args", "must be a single JSON object with known fields"), nil
 	}
-	if b := collaboration.FromContext(ctx); b != nil && b.Child != nil {
-		return MemberFailure("denied", "none"), nil
-	}
-	meta, ok := ToolExecFromContext(ctx)
-	if !ok || meta == nil || e.remote == nil || ProductConsultationFromContext(ctx, meta.SessionID) != e.remote || e.registry.tools[ToolConsultProduct] != e.remote {
-		return MemberFailure("denied", "none"), nil
-	}
 	if !isDelegateEvidenceAction(op.Action) {
-		switch op.Action {
-		case "list", "assign", "followup", "wait", "team", "send_message", "interrupt":
-			return memberFailureWithNext(
-				"wrong_route",
-				"none",
-				"委派与成员查询操作属于 delegate_agent，请改用 delegate_agent 调用。",
-				"请改用 delegate_agent 执行 list、assign、followup 或 wait 等委派操作。",
-			), nil
-		default:
-			return memberValidationFailure("action", "unsupported evidence action"), nil
-		}
+		return memberValidationFailure("action", "unsupported evidence action"), nil
 	}
 	if !e.shouldExpose() {
 		return memberFailureWithNext(
