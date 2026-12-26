@@ -257,3 +257,92 @@ func TestReadFileSkillLongLineResumesOnRuneBoundaries(t *testing.T) {
 	input.LineOffset, input.Query = 3, "甲"
 	require.False(t, reader.readSkillResource(t.Context(), input).Success)
 }
+
+func TestReadFileActionableURIHintsDoNotHitSandbox(t *testing.T) {
+	source := &fakeSandboxFileSource{
+		stat: &sandbox.RemoteStatEntry{Type: sandbox.RemoteEntryFile, Size: 10},
+		data: []byte("workspace\n"),
+	}
+	reader := NewReadFileTool(source)
+	ctx := sandboxFileTestContext()
+
+	execRead := func(path string) *types.ToolResult {
+		t.Helper()
+		args, err := json.Marshal(ReadFileInput{Path: path})
+		require.NoError(t, err)
+		res, err := reader.Execute(ctx, args)
+		require.NoError(t, err)
+		return res
+	}
+
+	t.Run("summary wiki slug variants", func(t *testing.T) {
+		for _, tc := range []struct {
+			input    string
+			wantSlug string
+		}{
+			{input: "summary/07a20bb1-a662-47cf-9929-06fb5d5b5b5e", wantSlug: "summary/07a20bb1-a662-47cf-9929-06fb5d5b5b5e"},
+			{input: "/summary/07a20bb1-a662-47cf-9929-06fb5d5b5b5e", wantSlug: "summary/07a20bb1-a662-47cf-9929-06fb5d5b5b5e"},
+			{input: "  /Summary/abc-123  ", wantSlug: "summary/abc-123"},
+		} {
+			res := execRead(tc.input)
+			require.False(t, res.Success, tc.input)
+			require.Contains(t, res.Error, "Wiki page slug")
+			require.Contains(t, res.Error, fmt.Sprintf("wiki_read_page(slug=%q)", tc.wantSlug))
+		}
+	})
+
+	t.Run("weknora URI handles", func(t *testing.T) {
+		for _, uri := range []string{
+			"weknora://doc/123e4567-e89b-12d3-a456-426614174000",
+			"weknora://kb/kb-123",
+			"weknora://collection/alpha",
+			"  WeKnora://doc/abc  ",
+		} {
+			res := execRead(uri)
+			require.False(t, res.Success, uri)
+			require.Contains(t, res.Error, "knowledge-base handles")
+			require.Contains(t, res.Error, "read_document(id=...) or list_documents(...)")
+		}
+	})
+
+	t.Run("resource URI without kbResources or artifacts", func(t *testing.T) {
+		for _, r := range []*ReadFileTool{NewReadFileTool(nil), reader} {
+			args, err := json.Marshal(ReadFileInput{Path: "resource://AbCdEfGhIjKlMnOpQrStUv"})
+			require.NoError(t, err)
+			res, err := r.Execute(ctx, args)
+			require.NoError(t, err)
+			require.False(t, res.Success)
+			require.Contains(t, res.Error, "generated file access")
+			require.Contains(t, res.Error, "read_document")
+			require.Contains(t, res.Error, "list_documents")
+			require.Contains(t, res.Error, "wiki_read_page")
+		}
+	})
+
+	require.Zero(t, source.readCalls, "URI hints must return before calling sandbox workspace.read")
+
+	t.Run("wired kbResources and artifacts stay intact", func(t *testing.T) {
+		kbTool := NewReadFileTool(source).WithKnowledgeResources(&fakeKBResourceReader{
+			fn: func(_ context.Context, ref string, _ bool) (*KnowledgeResourceReadResult, error) {
+				return &KnowledgeResourceReadResult{
+					ResourceRef: ref, Kind: "text", MimeType: "text/plain",
+					OriginalName: "note.txt", Data: []byte("kb content\n"),
+				}, nil
+			},
+		})
+		res, err := kbTool.Execute(ctx, []byte(`{"path":"resource://AbCdEfGhIjKlMnOpQrStUv"}`))
+		require.NoError(t, err)
+		require.True(t, res.Success, res.Error)
+		require.Contains(t, res.Output, "kb content")
+
+		artTool := NewReadFileTool(source).WithArtifacts(&memoryWebPages{
+			pages: map[string]string{"resource://AbCdEfGhIjKlMnOpQrStUv": "artifact body\n"},
+		})
+		res, err = artTool.Execute(ctx, []byte(`{"path":"resource://AbCdEfGhIjKlMnOpQrStUv"}`))
+		require.NoError(t, err)
+		require.True(t, res.Success, res.Error)
+		require.Contains(t, res.Output, "artifact body")
+	})
+
+	require.Zero(t, source.readCalls, "wired resource:// reads must not fall back to sandbox")
+}

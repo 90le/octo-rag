@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -11,6 +12,67 @@ import (
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 )
+
+var skillPromptRefRE = regexp.MustCompile(`skill://([A-Za-z0-9_.-]+)`)
+
+// DetectSkillPromptDrift scans systemPrompt for skill://<name> references and
+// returns unique referenced skill names that are not permitted under
+// skillsSelectionMode and allowedSkills.
+//
+// When skillsSelectionMode is "all", no static save-time drift is reported
+// because all installed skills are allowed; runtime assembly callers with a
+// concrete skill inventory should pass "selected" along with the authorized
+// skill names.
+func DetectSkillPromptDrift(systemPrompt string, allowedSkills []string, skillsSelectionMode string) []string {
+	matches := skillPromptRefRE.FindAllStringSubmatch(systemPrompt, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+
+	seenRefs := make(map[string]struct{}, len(matches))
+	refs := make([]string, 0, len(matches))
+	for _, match := range matches {
+		if len(match) < 2 {
+			continue
+		}
+		name := match[1]
+		if name == "" {
+			continue
+		}
+		if _, ok := seenRefs[name]; ok {
+			continue
+		}
+		seenRefs[name] = struct{}{}
+		refs = append(refs, name)
+	}
+	if len(refs) == 0 {
+		return nil
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(skillsSelectionMode))
+	if mode == "all" {
+		return nil
+	}
+	if mode != "selected" {
+		return refs
+	}
+
+	allowedSet := make(map[string]struct{}, len(allowedSkills))
+	for _, s := range allowedSkills {
+		trimmed := strings.TrimSpace(s)
+		if trimmed != "" {
+			allowedSet[trimmed] = struct{}{}
+		}
+	}
+
+	var drifted []string
+	for _, ref := range refs {
+		if _, ok := allowedSet[ref]; !ok {
+			drifted = append(drifted, ref)
+		}
+	}
+	return drifted
+}
 
 // formatDocSummary cleans and truncates document summaries for table display
 func formatDocSummary(summary string, maxLen int) string {
@@ -639,6 +701,21 @@ func BuildSystemPromptSections(
 		names = options.SelectedTools
 	}
 	skillInstallMode := options != nil && options.SkillInstallMode
+	if options != nil && !skillInstallMode {
+		availableSkills := make([]string, 0, len(options.SkillsMetadata))
+		for _, skill := range options.SkillsMetadata {
+			if skill != nil && strings.TrimSpace(skill.Name) != "" {
+				availableSkills = append(availableSkills, skill.Name)
+			}
+		}
+		if drifted := DetectSkillPromptDrift(sections[0].Content, availableSkills, "selected"); len(drifted) > 0 {
+			sections[2].Content += fmt.Sprintf(
+				"\nNote: skill(s) [%s] referenced in instructions are not authorized or installed for this turn; "+
+					"do not call read_file/shell_exec on them. Use only the listed available skills.",
+				strings.Join(drifted, ", "),
+			)
+		}
+	}
 	var layout sandbox.WorkspaceLayout
 	desktop := false
 	if options != nil {

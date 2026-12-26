@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"io"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/datasource"
@@ -11,6 +12,14 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+type testAgentOriginalReader struct{}
+
+func (testAgentOriginalReader) CanShowCandidates() bool          { return true }
+func (testAgentOriginalReader) Revalidate(context.Context) error { return nil }
+func (testAgentOriginalReader) Read(context.Context, *types.Knowledge, int, io.Writer) (types.KnowledgeOriginalRef, error) {
+	return types.KnowledgeOriginalRef{}, nil
+}
 
 type capturedAgentTools struct {
 	visible, deferred []types.Tool
@@ -112,17 +121,67 @@ func TestOctoAgentToolExtensionDeliveryIsTurnLocal(t *testing.T) {
 	require.Equal(t, "deliver_text_file", turn.visible[0].Name())
 	require.Len(t, turn.deferred, 1)
 	require.Equal(t, "octo_send_markdown", turn.deferred[0].Name())
-	originalTurn := &capturedAgentTools{}
-	ctx := octobusiness.WithFileDeliverySink(t.Context(), send, validate)
-	ctx = octobusiness.WithSessionArtifacts(ctx, func(context.Context, string) (octobusiness.SessionArtifactResult, error) {
+	noPrincipalTurn := &capturedAgentTools{}
+	noPrincipalCtx := octobusiness.WithFileDeliverySink(t.Context(), send, validate)
+	noPrincipalCtx = octobusiness.WithSessionArtifactsTurn(noPrincipalCtx, func(context.Context, string) (octobusiness.SessionArtifactResult, error) {
 		t.Fatal("registration must not access saved files")
 		return octobusiness.SessionArtifactResult{}, nil
-	})
+	}, true)
+	ext.registerTurnTools(noPrincipalCtx, noPrincipalTurn)
+	require.Len(t, noPrincipalTurn.visible, 1)
+	require.Equal(t, "deliver_text_file", noPrincipalTurn.visible[0].Name())
+	require.Len(t, noPrincipalTurn.deferred, 1)
+
+	cannotListTurn := &capturedAgentTools{}
+	cannotListCtx := octobusiness.WithPrincipal(t.Context(), octobusiness.Principal{AllowFileDelivery: true})
+	cannotListCtx = octobusiness.WithFileDeliverySink(cannotListCtx, send, validate)
+	cannotListCtx = octobusiness.WithSessionArtifactsTurn(cannotListCtx, func(context.Context, string) (octobusiness.SessionArtifactResult, error) {
+		t.Fatal("registration must not access saved files")
+		return octobusiness.SessionArtifactResult{}, nil
+	}, false)
+	ext.registerTurnTools(cannotListCtx, cannotListTurn)
+	require.Len(t, cannotListTurn.visible, 1)
+	require.Equal(t, "deliver_text_file", cannotListTurn.visible[0].Name())
+	require.Len(t, cannotListTurn.deferred, 1)
+
+	originalTurn := &capturedAgentTools{}
+	ctx := octobusiness.WithPrincipal(t.Context(), octobusiness.Principal{AllowFileDelivery: true})
+	ctx = octobusiness.WithFileDeliverySink(ctx, send, validate)
+	ctx = octobusiness.WithSessionArtifactsTurn(ctx, func(context.Context, string) (octobusiness.SessionArtifactResult, error) {
+		t.Fatal("registration must not access saved files")
+		return octobusiness.SessionArtifactResult{}, nil
+	}, true)
 	ext.registerTurnTools(ctx, originalTurn)
 	require.Len(t, originalTurn.visible, 3)
+	require.Equal(t, "deliver_text_file", originalTurn.visible[0].Name())
 	require.Equal(t, "list_session_artifacts", originalTurn.visible[1].Name())
 	require.Equal(t, "deliver_artifact", originalTurn.visible[2].Name())
 	require.Len(t, originalTurn.deferred, 1)
+
+	originalOnlyTurn := &capturedAgentTools{}
+	originalOnlyCtx := octobusiness.WithPrincipal(t.Context(), octobusiness.Principal{AllowOriginalDelivery: true})
+	originalOnlyCtx = types.WithIMOriginals(originalOnlyCtx, "policy")
+	originalOnlyCtx = types.WithKnowledgeOriginals(originalOnlyCtx, testAgentOriginalReader{})
+	originalOnlyCtx = octobusiness.WithFileDeliverySink(originalOnlyCtx, send, validate)
+	originalOnlyCtx = octobusiness.WithSessionArtifacts(originalOnlyCtx, func(context.Context, string) (octobusiness.SessionArtifactResult, error) {
+		t.Fatal("registration must not access saved files")
+		return octobusiness.SessionArtifactResult{}, nil
+	})
+	ext.registerTurnTools(originalOnlyCtx, originalOnlyTurn)
+	require.Len(t, originalOnlyTurn.visible, 1)
+	require.Equal(t, "deliver_artifact", originalOnlyTurn.visible[0].Name())
+	require.Empty(t, originalOnlyTurn.deferred)
+
+	unauthorizedOriginalOnlyTurn := &capturedAgentTools{}
+	unauthorizedOriginalOnlyCtx := octobusiness.WithPrincipal(t.Context(), octobusiness.Principal{AllowOriginalDelivery: true})
+	unauthorizedOriginalOnlyCtx = octobusiness.WithFileDeliverySink(unauthorizedOriginalOnlyCtx, send, validate)
+	unauthorizedOriginalOnlyCtx = octobusiness.WithSessionArtifacts(unauthorizedOriginalOnlyCtx, func(context.Context, string) (octobusiness.SessionArtifactResult, error) {
+		t.Fatal("registration must not access saved files")
+		return octobusiness.SessionArtifactResult{}, nil
+	})
+	ext.registerTurnTools(unauthorizedOriginalOnlyCtx, unauthorizedOriginalOnlyTurn)
+	require.Empty(t, unauthorizedOriginalOnlyTurn.visible)
+	require.Empty(t, unauthorizedOriginalOnlyTurn.deferred)
 
 	for _, ctx := range []context.Context{
 		t.Context(),

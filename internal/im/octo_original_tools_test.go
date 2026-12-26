@@ -138,12 +138,15 @@ func TestOctoSessionArtifactToolsRecheck(t *testing.T) {
 }
 
 func TestOctoSessionArtifactToolsFailClosed(t *testing.T) {
-	for _, scenario := range []string{"other-owner", "other-room", "bad-quote", "disabled", "unknown"} {
+	for _, scenario := range []string{"other-owner", "other-room", "bad-quote", "disabled", "no-batches", "unknown"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newResendFixture(t)
-			if scenario == "disabled" {
+			switch scenario {
+			case "disabled":
 				f.transport.allow = false
-			} else {
+			case "no-batches":
+				// No prior output batch saved in this session.
+			default:
 				f.save(t, scenario == "unknown")
 			}
 			user, room, quote := "owner", "group", "1"
@@ -154,28 +157,60 @@ func TestOctoSessionArtifactToolsFailClosed(t *testing.T) {
 				room = "subarea"
 			case "bad-quote":
 				quote = "99"
+			case "no-batches":
+				quote = ""
 			}
 			req := f.admit(t, user, room, "把上次的文件发给我", quote)
 			ctx := f.service.businessContext(req.ctx, req, req.scope)
 			tools := octobusiness.SessionArtifactTools(ctx)
 			switch scenario {
-			case "disabled":
-				require.Empty(t, tools)
 			case "unknown":
 				_, listed := listNativeOriginals(ctx, t)
 				require.Empty(t, listed.Selection)
 				require.Equal(t, "unknown", listed.Files[0].State)
 			default:
-				require.Len(t, tools, 2)
-				result, err := tools[0].Execute(ctx, json.RawMessage("{}"))
-				require.NoError(t, err)
-				require.False(t, result.Success)
-				require.Empty(t, result.Output)
+				require.Empty(t, tools)
 			}
 			require.Empty(t, f.transport.sent)
 			require.Zero(t, f.files.reads)
 		})
 	}
+}
+
+type originalOnlyTestAdapter struct {
+	*resendTestAdapter
+}
+
+func (a *originalOnlyTestAdapter) AuthorizeExecution(ctx context.Context, ch *IMChannel, m *IncomingMessage) (*ExecutionScope, error) {
+	scope, err := a.resendTestAdapter.AuthorizeExecution(ctx, ch, m)
+	if err == nil {
+		scope.AllowOriginalDelivery = true
+		scope.OpenOriginals = "policy"
+	}
+	return scope, err
+}
+
+func TestOctoSessionArtifactToolsOriginalOnlyWithoutBatches(t *testing.T) {
+	f := newResendFixture(t)
+	adapter := &originalOnlyTestAdapter{resendTestAdapter: f.transport}
+	f.service.channels["channel"].Adapter = adapter
+	msg := f.input(t, "owner", "group", "把方案原件发我")
+	base, err := f.adapter.AuthorizeExecution(t.Context(), nil, msg)
+	require.NoError(t, err)
+	live, err := adapter.AuthorizeExecution(t.Context(), nil, msg)
+	require.NoError(t, err)
+	require.NoError(t, f.service.db.Exec("UPDATE im_channel_sessions SET metadata=? WHERE id=? AND metadata=?",
+		[]byte(sessionScopeMetadata(live)), "m-s-owner-group", []byte(sessionScopeMetadata(base))).Error)
+	f.send(t, msg)
+	require.Len(t, f.service.qaQueue.queue, 1)
+	req := f.service.qaQueue.dequeue()
+	t.Cleanup(req.cancel)
+	ctx := types.WithIMOriginals(req.ctx, req.scope.OpenOriginals)
+	ctx = types.WithKnowledgeOriginals(ctx, turnKnowledgeReader{binding: req.octoBinding})
+	ctx = f.service.businessContext(ctx, req, req.scope)
+	tools := octobusiness.SessionArtifactTools(ctx)
+	require.Len(t, tools, 1)
+	require.Equal(t, "deliver_artifact", tools[0].Name())
 }
 
 func TestOctoSessionArtifactToolsPartialRetry(t *testing.T) {

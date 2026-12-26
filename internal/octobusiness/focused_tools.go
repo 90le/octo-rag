@@ -20,13 +20,6 @@ const (
 	ToolReport             = "octo_report"
 )
 
-const issueDescription = "Review feedback and manage registered issues in this conversation. " +
-	"In Octo, create previews an issue. Prepare one when the user requests or accepts registration. " +
-	"Use confirmed facts from the user's description and quoted reply. Ask only for facts that change the issue. " +
-	"Show the preview and the exact confirmation_command and cancellation_command. " +
-	"A missing issue requires a completed relevant search with no answer. " +
-	"A service error or unresolved input is not a missing issue. Resolve issue IDs with list."
-
 const knowledgePreviewDescription = "Preview a knowledge change; action is required. To create a library " +
 	"use action=create_kb and name. An optional creation template needs read permission, not management " +
 	"permission; the server's preview decides current creation authorization. Do not infer denial from " +
@@ -78,28 +71,6 @@ var focusedToolSpecs = []focusedToolSpec{
 		required:    []string{},
 	},
 	{
-		name:        ToolIssues,
-		description: issueDescription,
-		fields: []string{
-			"knowledge_base_id", "issue_id", "kind", "title", "description", "expected", "steps",
-			"retrieval_status", "status", "note", "keyword", "from", "to", "page", "page_size",
-		},
-		required: []string{"action"},
-		overrides: map[string]any{
-			"action": map[string]any{
-				"type": "string", "enum": []string{"create", "list", "get", "update"},
-				"description": "create previews an issue using kind, title, description and knowledge_base_id " +
-					"(defaults for one readable KB). A bug also needs steps and expected behavior. " +
-					"get/update require issue_id. update also needs status.",
-			},
-			"input_clarifications_needed": map[string]any{
-				"type":        "array",
-				"items":       map[string]any{"type": "string"},
-				"description": "Only facts unclear in the user's own input, e.g. which product or reproduction steps. NOT the unknown answer. A clear question such as asking the price has no input ambiguity even when no price exists in the knowledge base; use [] and record the missing answer as kind=missing after verified retrieval.",
-			},
-		},
-	},
-	{
 		name:        ToolKnowledgePreview,
 		description: knowledgePreviewDescription,
 		fields:      []string{"action", "knowledge_base_id", "knowledge_id", "name", "content"},
@@ -148,8 +119,8 @@ var focusedToolSpecs = []focusedToolSpec{
 // idempotency, schema SSOT and confirmation handling.
 func NewTools(service *Service) []types.Tool {
 	sharedProps := knowledgeToolPropertySchemas()
-	out := make([]types.Tool, 0, len(focusedToolSpecs)+1)
-	out = append(out, newKnowledgeDocumentsTool(service))
+	out := make([]types.Tool, 0, len(focusedToolSpecs)+2)
+	out = append(out, newKnowledgeDocumentsTool(service), newIssuesTool(service))
 	for _, spec := range focusedToolSpecs {
 		required := spec.required
 		if required == nil {
@@ -202,26 +173,6 @@ type contactsToolInput struct {
 	KnowledgeBaseID string `json:"knowledge_base_id"`
 }
 
-type issuesToolInput struct {
-	Action                    string   `json:"action"`
-	KnowledgeBaseID           string   `json:"knowledge_base_id"`
-	IssueID                   string   `json:"issue_id"`
-	Kind                      string   `json:"kind"`
-	Title                     string   `json:"title"`
-	Description               string   `json:"description"`
-	Expected                  string   `json:"expected"`
-	Steps                     string   `json:"steps"`
-	InputClarificationsNeeded []string `json:"input_clarifications_needed"`
-	RetrievalStatus           string   `json:"retrieval_status"`
-	Status                    string   `json:"status"`
-	Note                      string   `json:"note"`
-	Keyword                   string   `json:"keyword"`
-	From                      string   `json:"from"`
-	To                        string   `json:"to"`
-	Page                      int      `json:"page"`
-	PageSize                  int      `json:"page_size"`
-}
-
 type knowledgePreviewInput struct {
 	Action          string `json:"action"`
 	KnowledgeBaseID string `json:"knowledge_base_id"`
@@ -269,12 +220,6 @@ func decodeFocusedObject(
 				detail = "Remove scope_id: the server uses the current verified conversation. " +
 					"If the user requested a different scope, explain that it cannot be changed from here."
 			}
-			if toolName == ToolIssues && field == "content" {
-				detail = "octo_issues uses description for verified issue facts, not content. Use octo_knowledge_preview for document content."
-			}
-			if toolName == ToolIssues && field == "missing_fields" {
-				detail = "Use input_clarifications_needed only for ambiguity in the user's input. A missing knowledge answer is not an input clarification."
-			}
 			return argumentError(detail)
 		}
 	}
@@ -311,8 +256,6 @@ func (t *focusedTool) Execute(ctx context.Context, args json.RawMessage) (*types
 		return toolResult(result, execErr)
 	case ToolContacts:
 		return t.executeContacts(ctx, args)
-	case ToolIssues:
-		return t.executeIssues(ctx, principal, args)
 	case ToolKnowledgePreview:
 		return t.executeKnowledgePreview(ctx, principal, args)
 	case ToolKnowledgeConfirm:
@@ -334,121 +277,6 @@ func (t *focusedTool) executeContacts(ctx context.Context, args json.RawMessage)
 	}
 	result, err := t.service.Contacts(ctx, in.KnowledgeBaseID)
 	return toolResult(result, err)
-}
-
-func (t *focusedTool) executeIssues(
-	ctx context.Context,
-	principal Principal,
-	args json.RawMessage,
-) (*types.ToolResult, error) {
-	var in issuesToolInput
-	if err := decodeTypedArgs(args, &in); err != nil {
-		return toolResult(nil, err)
-	}
-	switch in.Action {
-	case "create":
-		in.KnowledgeBaseID = defaultKnowledgeTarget(ToolIssues, in.Action, in.KnowledgeBaseID, principal)
-		if err := requireToolText("knowledge_base_id", in.KnowledgeBaseID, 128, kbResolutionHint); err != nil {
-			return toolResult(nil, err)
-		}
-		if err := validateIDField("knowledge_base_id", in.KnowledgeBaseID); err != nil {
-			return toolResult(nil, err)
-		}
-		if in.Kind != "missing" && in.Kind != "bug" && in.Kind != "suggestion" {
-			return toolResult(nil, argumentError("octo_issues action=create requires kind: missing, bug or suggestion. "+issueFactsHint))
-		}
-		if err := requireToolText("title", in.Title, 300, issueFactsHint); err != nil {
-			return toolResult(nil, err)
-		}
-		if err := requireToolText("description", in.Description, 12000, issueFactsHint); err != nil {
-			return toolResult(nil, err)
-		}
-		if in.Kind == "bug" {
-			if err := requireToolText("expected", in.Expected, 4000, issueFactsHint); err != nil {
-				return toolResult(nil, err)
-			}
-			if err := requireToolText("steps", in.Steps, 6000, issueFactsHint); err != nil {
-				return toolResult(nil, err)
-			}
-		}
-		if in.Kind == "missing" && in.RetrievalStatus != "no_answer" {
-			return toolResult(nil, argumentError("A missing-knowledge issue requires retrieval_status=no_answer after an actual successful search without an answer. Search first; service failures are not knowledge gaps."))
-		}
-		issueIn := IssueInput{
-			Kind:            in.Kind,
-			KnowledgeBaseID: in.KnowledgeBaseID,
-			Title:           in.Title,
-			Description:     in.Description,
-			Expected:        in.Expected,
-			Steps:           in.Steps,
-			MissingFields:   in.InputClarificationsNeeded,
-			RetrievalStatus: in.RetrievalStatus,
-		}
-		var result any
-		var err error
-		if principal.Console {
-			result, err = t.service.CreateIssue(ctx, issueIn)
-		} else {
-			result, err = t.service.ProposeIssue(ctx, issueIn)
-		}
-		res, toolErr := toolResult(result, err)
-		if toolErr != nil {
-			return nil, toolErr
-		}
-		if err := enrichProposalResult(res, true); err != nil {
-			return nil, err
-		}
-		return res, nil
-	case "get":
-		if err := requireToolText("issue_id", in.IssueID, 128, "Use octo_issues action=list to find the requested issue; do not ask the user for backend IDs."); err != nil {
-			return toolResult(nil, err)
-		}
-		if err := validateIDField("knowledge_base_id", in.KnowledgeBaseID); err != nil {
-			return toolResult(nil, err)
-		}
-		issue, events, err := t.service.GetIssue(ctx, in.IssueID)
-		return toolResult(map[string]any{"issue": issue, "events": events}, err)
-	case "update":
-		if err := requireToolText("issue_id", in.IssueID, 128, "Use octo_issues action=list to find the requested issue; do not ask the user for backend IDs."); err != nil {
-			return toolResult(nil, err)
-		}
-		if in.Status == "" {
-			return toolResult(nil, argumentError("octo_issues action=update requires status: open, inprogress, resolved or closed."))
-		}
-		if in.Status != "open" && in.Status != "inprogress" && in.Status != "resolved" && in.Status != "closed" {
-			return toolResult(nil, argumentError("status must be open, inprogress, resolved or closed."))
-		}
-		if len(in.Note) > 4000 {
-			return toolResult(nil, argumentError("note must be no longer than 4000 bytes."))
-		}
-		if err := validateIDField("knowledge_base_id", in.KnowledgeBaseID); err != nil {
-			return toolResult(nil, err)
-		}
-		result, err := t.service.UpdateIssue(ctx, in.IssueID, IssueUpdate{Status: in.Status, Note: in.Note})
-		return toolResult(result, err)
-	case "list":
-		fromTime, toTime, err := validateIssueFilterArgs(in.Kind, in.Status, in.Keyword, in.Page, in.PageSize, in.From, in.To)
-		if err != nil {
-			return toolResult(nil, err)
-		}
-		if err := validateIDField("knowledge_base_id", in.KnowledgeBaseID); err != nil {
-			return toolResult(nil, err)
-		}
-		f := IssueFilter{
-			KnowledgeBaseID: in.KnowledgeBaseID,
-			Kind:            in.Kind,
-			Status:          in.Status,
-			Keyword:         in.Keyword,
-			From:            fromTime,
-			To:              toTime,
-			Page:            in.Page,
-			PageSize:        in.PageSize,
-		}
-		result, err := t.service.ListIssues(ctx, f)
-		return toolResult(result, err)
-	default:
-		return toolResult(nil, argumentError("octo_issues action must be create, list, get or update."))
-	}
 }
 
 func (t *focusedTool) executeKnowledgePreview(

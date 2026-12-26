@@ -115,3 +115,81 @@ func TestSharedLayoutPromptNamesTheSessionDirectory(t *testing.T) {
 	require.Contains(t, text, "share this machine")
 	require.NotContains(t, text, "Session workspace: /workspace.")
 }
+
+func TestDetectSkillPromptDrift(t *testing.T) {
+	require.Nil(t, DetectSkillPromptDrift("Plain instructions without skill URIs.", []string{"a"}, "selected"))
+	require.Nil(t, DetectSkillPromptDrift("Use skill://<name>/SKILL.md placeholder only.", nil, "none"))
+	require.Nil(t, DetectSkillPromptDrift("Use skill://pdf-tools/SKILL.md.", nil, "all"))
+	require.Nil(t, DetectSkillPromptDrift(
+		"Read skill://pdf-tools/SKILL.md and skill://pdf-tools/scripts/run.py.",
+		[]string{"pdf-tools"},
+		"selected",
+	))
+
+	require.Equal(t,
+		[]string{"missing-one", "missing_two.v2"},
+		DetectSkillPromptDrift(
+			"Read skill://allowed/SKILL.md, skill://missing-one/SKILL.md, skill://missing-one/extra.md, and skill://missing_two.v2/run.py.",
+			[]string{"allowed"},
+			"selected",
+		),
+	)
+	require.Equal(t,
+		[]string{"alpha", "beta"},
+		DetectSkillPromptDrift("Use skill://alpha/SKILL.md then skill://beta/notes.md.", nil, "none"),
+	)
+	require.Equal(t,
+		[]string{"alpha"},
+		DetectSkillPromptDrift("Use skill://alpha/SKILL.md.", []string{"alpha"}, ""),
+	)
+}
+
+func TestBuildSystemPromptSectionsWarnsOnSkillPromptDrift(t *testing.T) {
+	findSection := func(sections []SystemPromptSection, name string) string {
+		for _, s := range sections {
+			if s.Name == name {
+				return s.Content
+			}
+		}
+		return ""
+	}
+
+	const promptWithRefs = "Always read skill://allowed-skill/SKILL.md and skill://missing-skill/SKILL.md."
+
+	t.Run("selected subset warns only about unauthorized skill", func(t *testing.T) {
+		sections := BuildSystemPromptSections(nil, false, &BuildSystemPromptOptions{
+			SelectedTools:  []string{"read_file", "shell_exec"},
+			SkillsMetadata: []*skills.SkillMetadata{{Name: "allowed-skill", Description: "Allowed"}},
+		}, promptWithRefs)
+		rc := findSection(sections, "runtime_contract")
+		require.Contains(t, rc, "Note: skill(s) [missing-skill] referenced in instructions are not authorized or installed for this turn; do not call read_file/shell_exec on them. Use only the listed available skills.")
+		require.NotContains(t, rc, "allowed-skill")
+	})
+
+	t.Run("empty skills metadata warns about all referenced skills", func(t *testing.T) {
+		sections := BuildSystemPromptSections(nil, false, &BuildSystemPromptOptions{
+			SelectedTools: []string{"read_file"},
+		}, "Read skill://disabled-skill/SKILL.md.")
+		rc := findSection(sections, "runtime_contract")
+		require.Contains(t, rc, "Note: skill(s) [disabled-skill] referenced in instructions are not authorized or installed for this turn; do not call read_file/shell_exec on them. Use only the listed available skills.")
+	})
+
+	t.Run("all referenced skills present produces no drift warning", func(t *testing.T) {
+		sections := BuildSystemPromptSections(nil, false, &BuildSystemPromptOptions{
+			SelectedTools:  []string{"read_file"},
+			SkillsMetadata: []*skills.SkillMetadata{{Name: "allowed-skill", Description: "Allowed"}},
+		}, "Read skill://allowed-skill/SKILL.md.")
+		rc := findSection(sections, "runtime_contract")
+		require.NotContains(t, rc, "not authorized or installed for this turn")
+	})
+
+	t.Run("install mode and nil options skip drift warning", func(t *testing.T) {
+		installSections := BuildSystemPromptSections(nil, false, &BuildSystemPromptOptions{
+			SkillInstallMode: true,
+		}, "Install skill://pending-skill/SKILL.md.")
+		require.NotContains(t, findSection(installSections, "runtime_contract"), "not authorized or installed for this turn")
+
+		nilOptSections := BuildSystemPromptSections(nil, false, nil, "Read skill://pending-skill/SKILL.md.")
+		require.NotContains(t, findSection(nilOptSections, "runtime_contract"), "not authorized or installed for this turn")
+	})
+}
