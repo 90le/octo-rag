@@ -280,18 +280,19 @@ func (e *AgentEngine) externalConsultationStatusPrompt(ctx context.Context) stri
 		}
 	}
 	code, hint := agenttools.ProductConsultationReasonFromContext(ctx, e.sessionID)
-	if code == "" {
+	slot, ok := agenttools.SanitizedUnavailableSlot(code, hint)
+	if !ok {
 		return ""
 	}
-	safeCode := consultationPromptEscaper.Replace(strings.TrimSpace(code))
-	safeHint := consultationPromptEscaper.Replace(strings.TrimSpace(hint))
+	safeCode := consultationPromptEscaper.Replace(slot.UnavailableReason)
+	safeHint := consultationPromptEscaper.Replace(slot.FixPath)
 	var b strings.Builder
 	b.WriteString("\n\n<external_consultation_status>\n")
-	b.WriteString("外部产品转询本轮不可用（external_reason: ")
+	b.WriteString("外部产品转询本轮不可用（unavailable_reason: ")
 	b.WriteString(safeCode)
 	b.WriteString("）。")
 	if safeHint != "" {
-		b.WriteString("修复指引：")
+		b.WriteString("修复指引（fix_path）：")
 		b.WriteString(safeHint)
 	}
 	b.WriteString("\n请勿虚构外部成员引用或绕过授权；若用户需要外部产品转询，请依据上述原因与指引如实说明限制。\n</external_consultation_status>")

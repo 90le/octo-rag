@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/im"
+	"github.com/Tencent/WeKnora/internal/types"
 )
 
 const (
@@ -63,7 +64,7 @@ func waitStage(phase string) int {
 }
 
 func validProductWait(v im.ProductWaitProgress) bool {
-	return waitStage(v.Phase) > 0 && !v.CollectBy.IsZero() && v.Total > 0 && v.Total <= 3 &&
+	return waitStage(v.Phase) > 0 && !v.CollectBy.IsZero() && v.Total > 0 && v.Total <= types.MaxExternalMaxBatch &&
 		v.Received >= 0 && v.Received <= v.Total
 }
 

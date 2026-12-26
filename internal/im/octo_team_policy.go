@@ -15,15 +15,17 @@ import (
 // billing visibility and access to tools or other scopes are never configurable
 // here. Mode "off" is explicit, even when the bound agent has a required team.
 type OctoTeamPolicy struct {
-	Mode           string   `json:"mode"`
-	MaxConcurrency int      `json:"max_concurrency"`
-	TimeoutSeconds int      `json:"timeout_seconds"`
-	PolicyVersion  int      `json:"policy_version,omitempty"`
-	PolicyExplicit []string `json:"policy_explicit,omitempty"`
-	ProgressCard   bool     `json:"progress_card"`
-	ShowNames      bool     `json:"show_names"`
-	ShowTools      bool     `json:"show_tools"`
-	AllowAdminStop bool     `json:"allow_admin_stop"`
+	Mode                 string   `json:"mode"`
+	MaxConcurrency       int      `json:"max_concurrency"`
+	TimeoutSeconds       int      `json:"timeout_seconds"`
+	ExternalMaxBatch     int      `json:"external_max_batch,omitempty"`
+	ExternalMaxTurnCalls int      `json:"external_max_turn_calls,omitempty"`
+	PolicyVersion        int      `json:"policy_version,omitempty"`
+	PolicyExplicit       []string `json:"policy_explicit,omitempty"`
+	ProgressCard         bool     `json:"progress_card"`
+	ShowNames            bool     `json:"show_names"`
+	ShowTools            bool     `json:"show_tools"`
+	AllowAdminStop       bool     `json:"allow_admin_stop"`
 	// Derived per-field sources for an in-memory effective policy. Never
 	// serialized into channel credentials or the public admin response.
 	PolicySources map[string]string `json:"-"`
@@ -98,8 +100,8 @@ func readOctoTeamPolicy(config map[string]any, allowMissing bool) (OctoTeamPolic
 		// json.Unmarshal accepts null and case-insensitive keys by default.
 		// Neither should silently override an administrator's explicit choice.
 		switch key {
-		case "mode", "max_concurrency", "timeout_seconds", "policy_version", "policy_explicit",
-			"progress_card", "show_names", "show_tools", "allow_admin_stop":
+		case "mode", "max_concurrency", "timeout_seconds", "external_max_batch", "external_max_turn_calls",
+			"policy_version", "policy_explicit", "progress_card", "show_names", "show_tools", "allow_admin_stop":
 			if value == nil {
 				return disabledOctoTeamPolicy(), errOctoTeamPolicy
 			}
@@ -134,7 +136,8 @@ func validOctoTeamPolicy(p OctoTeamPolicy) bool {
 		// the agent/turn policy and cannot be persisted through channel edits.
 		switch field {
 		case types.CollaborationFieldMode, types.CollaborationFieldMaxConcurrency,
-			types.CollaborationFieldTimeoutSeconds:
+			types.CollaborationFieldTimeoutSeconds,
+			types.CollaborationFieldExternalMaxBatch, types.CollaborationFieldExternalMaxTurnCalls:
 		default:
 			return false
 		}
@@ -150,6 +153,7 @@ func validOctoTeamPolicy(p OctoTeamPolicy) bool {
 	}
 	configured := types.CollaborationConfig{
 		Mode: p.Mode, MaxConcurrency: p.MaxConcurrency, TimeoutSeconds: p.TimeoutSeconds,
+		ExternalMaxBatch: p.ExternalMaxBatch, ExternalMaxTurnCalls: p.ExternalMaxTurnCalls,
 		PolicyVersion: p.PolicyVersion, PolicyExplicit: p.PolicyExplicit,
 	}
 	return p.Mode != "" && p.MaxConcurrency != 0 && configured.Validate() == nil
@@ -160,8 +164,18 @@ func validOctoTeamPolicy(p OctoTeamPolicy) bool {
 func (p OctoTeamPolicy) CollaborationConfig() *types.CollaborationConfig {
 	return &types.CollaborationConfig{
 		Mode: p.Mode, MaxConcurrency: p.MaxConcurrency, TimeoutSeconds: p.TimeoutSeconds,
+		ExternalMaxBatch: p.ExternalMaxBatch, ExternalMaxTurnCalls: p.ExternalMaxTurnCalls,
 		PolicyVersion: p.PolicyVersion, PolicyExplicit: append([]string(nil), p.PolicyExplicit...),
 	}
+}
+
+// ExternalPolicyLimits resolves the effective clamped (ExternalMaxBatch,
+// ExternalMaxTurnCalls) for a channel, agent policy, and max iterations.
+func ExternalPolicyLimits(channel *IMChannel, agent *types.CollaborationConfig, maxIterations int) (maxBatch, maxTurnCalls int) {
+	policy, _ := resolveOctoAgentPolicy(channel, agent)
+	maxBatch = types.NormalizeExternalMaxBatch(policy.ExternalMaxBatch)
+	maxTurnCalls = types.NormalizeExternalMaxTurnCalls(policy.ExternalMaxTurnCalls, maxIterations)
+	return maxBatch, maxTurnCalls
 }
 
 // AddExplicit records an intentionally set channel policy field once.
@@ -326,8 +340,8 @@ func applyOctoTeamPatch(policy OctoTeamPolicy, raw any, existing bool) (OctoTeam
 	}
 	for key, value := range fields {
 		switch key {
-		case "mode", "max_concurrency", "timeout_seconds", "policy_version", "policy_explicit",
-			"progress_card", "show_names", "show_tools", "allow_admin_stop":
+		case "mode", "max_concurrency", "timeout_seconds", "external_max_batch", "external_max_turn_calls",
+			"policy_version", "policy_explicit", "progress_card", "show_names", "show_tools", "allow_admin_stop":
 			if value == nil {
 				return disabledOctoTeamPolicy(), errOctoTeamPolicy
 			}
@@ -343,6 +357,7 @@ func applyOctoTeamPatch(policy OctoTeamPolicy, raw any, existing bool) (OctoTeam
 		for _, field := range []string{
 			types.CollaborationFieldMode, types.CollaborationFieldMaxConcurrency,
 			types.CollaborationFieldTimeoutSeconds,
+			types.CollaborationFieldExternalMaxBatch, types.CollaborationFieldExternalMaxTurnCalls,
 		} {
 			if _, present := fields[field]; present {
 				policy.AddExplicit(field)

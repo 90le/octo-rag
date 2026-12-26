@@ -57,6 +57,32 @@ func (a *Adapter) canResumeExternal(in im.ProductRelayInput, prior relayClaim) b
 	return !w.Closed && (w.PerRequest || time.Now().Before(w.HardBy))
 }
 
+type relayDropBuckets struct {
+	sameGroup      atomic.Int32
+	grantExpired   atomic.Int32
+	cooldown       atomic.Int32
+	cardInvalid    atomic.Int32
+	originFailed   atomic.Int32
+	policyDisabled atomic.Int32
+}
+
+func (b *relayDropBuckets) total() int32 {
+	return b.sameGroup.Load() + b.grantExpired.Load() + b.cooldown.Load() +
+		b.cardInvalid.Load() + b.originFailed.Load() + b.policyDisabled.Load()
+}
+
+func (b *relayDropBuckets) warn(ctx context.Context, stage, strategy string, candidates, delivered int) {
+	if b.total() == 0 {
+		return
+	}
+	logger.Warnf(ctx,
+		"[Relay] %s skipped/dropped targets (strategy=%s candidates=%d delivered=%d same_group=%d grant_expired=%d cooldown=%d card_invalid=%d origin_failed=%d policy_disabled=%d)",
+		stage, strategy, candidates, delivered,
+		b.sameGroup.Load(), b.grantExpired.Load(), b.cooldown.Load(),
+		b.cardInvalid.Load(), b.originFailed.Load(), b.policyDisabled.Load(),
+	)
+}
+
 // RunProductRelay separates read-only discovery from execution by the Lead.
 // With no enabled target the original channel keeps all of its behavior.
 func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) (handled bool, resultErr error) {
@@ -82,6 +108,9 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 			SkipTargetScan:  true,
 		})
 		if !access.Enabled {
+			var b relayDropBuckets
+			b.policyDisabled.Add(1)
+			b.warn(ctx, "dm_gate", access.Strategy, 0, 0)
 			return false, nil
 		}
 	}
@@ -133,14 +162,24 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		claimed = 0
 	}
 	recoverLead := claimed != 0 && strings.HasPrefix(prior.Child, "lead:")
-	total, _ := im.ExternalTurnBudget(in.MaxIterations)
-	if in.Fixed == nil && len(in.Assignments) > total {
+	maxBatch, maxTurnCalls := in.ExternalPolicyLimits()
+	total, _ := im.ExternalTurnBudget(in.MaxIterations, maxTurnCalls)
+	if in.Fixed == nil && (len(in.Assignments) > maxBatch || len(in.Assignments) > total) {
 		return true, oi.ErrRelayDenied
 	}
 	additional := in.Collect != nil
 	if additional {
-		if !recoverLead || in.Fixed != nil || in.Discover != nil || len(in.Assignments) != 1 || len(in.PriorTargets) < 1 || len(in.PriorTargets) >= total {
+		if !recoverLead || in.Fixed != nil || in.Discover != nil ||
+			len(in.Assignments) < 1 || len(in.Assignments) > maxBatch ||
+			len(in.PriorTargets) < 1 || len(in.PriorTargets)+len(in.Assignments) > total {
 			return true, oi.ErrRelayDenied
+		}
+		if len(in.Assignments) > 1 {
+			for _, choice := range in.Assignments {
+				if choice.ContinueTopic || choice.Intent == oi.RelayRequest {
+					return true, oi.ErrRelayDenied
+				}
+			}
 		}
 		recoverLead = false
 	} else if len(in.PriorTargets) > 0 {
@@ -212,14 +251,19 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		return false, nil
 	}
 	var blocked []string
+	var discoveryBuckets relayDropBuckets
 	f.candidates, blocked, err = f.store.ExpertBindingsWithBlocked(ctx, a.tenantID, o.ScopeID, role, permit, original)
 	if len(blocked) > 0 && err == nil {
+		discoveryBuckets.policyDisabled.Add(int32(len(blocked)))
 		logger.Infof(ctx, "[Relay] isolated %d restricted target(s); continuing with %d authorized target(s)", len(blocked), len(f.candidates))
 	}
 	if err == nil && in.Fixed != nil {
 		in.Fixed.Filter(f.candidates)
 	}
 	if err != nil || len(f.candidates) == 0 {
+		if err == nil && in.Discover != nil {
+			discoveryBuckets.warn(ctx, "discovery", strategy, len(blocked), 0)
+		}
 		return false, nil
 	}
 	if recoverLead {
@@ -287,37 +331,36 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		// Cards describe authorized responsibilities, never network destinations.
 		var cardsMu sync.Mutex
 		var cards []im.ProductCapability
-		var sameGroup, unavailable, originFailed, summaryFailed, summaryEmpty atomic.Int32
 		eg, egCtx := errgroup.WithContext(ctx)
 		eg.SetLimit(5)
 		originGroup := in.Message.Extra["octo_group_id"]
 		for _, target := range f.candidates {
 			if target.GroupID == originGroup {
-				sameGroup.Add(1)
+				discoveryBuckets.sameGroup.Add(1)
 				continue
 			}
 			t := target
 			eg.Go(func() error {
-				usable, e := f.RelayAvailable(egCtx, t)
+				if f.recheck(egCtx) != nil || f.candidates[t.ID] != t || f.verifyExpertAccess(egCtx, t) != nil {
+					discoveryBuckets.policyDisabled.Add(1)
+					return nil
+				}
+				usable, e := (relayHealth{f.claims, t, f.healthOwner, f.healthSeen}).available(egCtx, time.Now(), false)
 				if e != nil || !usable {
-					unavailable.Add(1)
-					logger.Warnf(egCtx, "[Relay] discovery skipped unavailable target %s", t.ID)
+					discoveryBuckets.cooldown.Add(1)
 					return nil
 				}
 				if err := f.CheckRelayOrigin(egCtx, t, o); err != nil {
-					originFailed.Add(1)
-					logger.Warnf(egCtx, "[Relay] discovery skipped target %s (origin check failed)", t.ID)
+					if errors.Is(err, oi.ErrRelayRevoked) {
+						discoveryBuckets.grantExpired.Add(1)
+					} else {
+						discoveryBuckets.originFailed.Add(1)
+					}
 					return nil
 				}
 				summary, e := f.store.RelayCapabilitySummary(egCtx, t, strategy, original)
-				if e != nil {
-					summaryFailed.Add(1)
-					logger.Warnf(egCtx, "[Relay] discovery skipped target %s (capability summary failed: strategy=%s err=%v)", t.ID, strategy, e)
-					return nil
-				}
-				if summary == "" {
-					summaryEmpty.Add(1)
-					logger.Warnf(egCtx, "[Relay] discovery skipped target %s (empty capability summary: strategy=%s)", t.ID, strategy)
+				if e != nil || summary == "" {
+					discoveryBuckets.cardInvalid.Add(1)
 					return nil
 				}
 				if textOnly && strings.HasPrefix(strings.TrimSpace(summary), "{") {
@@ -341,21 +384,23 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 			})
 		}
 		_ = eg.Wait()
-		if len(cards) == 0 && len(f.candidates) > 0 {
-			logger.Warnf(ctx, "[Relay] discovery yielded 0 cards from %d candidate(s) (strategy=%s same_group=%d unavailable=%d origin_failed=%d summary_failed=%d summary_empty=%d)",
-				len(f.candidates), strategy, sameGroup.Load(), unavailable.Load(), originFailed.Load(), summaryFailed.Load(), summaryEmpty.Load())
-		} else if len(cards) > 0 {
+		if len(cards) > 0 {
 			if recheckErr := f.recheck(ctx); recheckErr != nil {
-				logger.Warnf(ctx, "[Relay] discovery dropped %d card(s) after recheck failed: %v", len(cards), recheckErr)
+				discoveryBuckets.originFailed.Add(int32(len(cards)))
+				cards = nil
 			} else {
 				slices.SortFunc(cards, func(a, b im.ProductCapability) int { return strings.Compare(a.Summary, b.Summary) })
 				in.Discover(cards)
 			}
 		}
+		discoveryBuckets.warn(ctx, "discovery", strategy, len(f.candidates)+len(blocked), len(cards))
 		return false, nil
 	}
 	for _, choice := range in.Assignments {
 		if f.candidates[choice.Target.ID] != choice.Target {
+			var b relayDropBuckets
+			b.policyDisabled.Add(1)
+			b.warn(ctx, "dispatch", strategy, len(in.Assignments), 0)
 			return true, oi.ErrRelayDenied
 		}
 	}
@@ -462,8 +507,8 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	if d.Action == "clarify" && in.AgentPolicy != nil && in.AgentPolicy.Mode == types.CollaborationModeOff {
 		// Only after a verified, independent external grant. Compare the
 		// requested products concurrently without resolving any internal team.
-		if policy.MaxConcurrency < 3 {
-			policy.MaxConcurrency = min(3, types.MaxCollaborationMembers)
+		if policy.MaxConcurrency < maxBatch {
+			policy.MaxConcurrency = min(maxBatch, types.MaxCollaborationConcurrency)
 		}
 		if in.AgentPolicy.TimeoutSeconds > 0 {
 			if policy.TimeoutSeconds == 0 || in.AgentPolicy.TimeoutSeconds < policy.TimeoutSeconds {
@@ -554,7 +599,10 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		if in.ExternalSlots > 0 {
 			policy.MaxConcurrency = min(policy.MaxConcurrency, in.ExternalSlots)
 		}
-		ctx = types.WithCollaborationConfig(ctx, &types.CollaborationConfig{Mode: policy.Mode, MaxConcurrency: policy.MaxConcurrency, TimeoutSeconds: policy.TimeoutSeconds})
+		ctx = types.WithCollaborationConfig(ctx, &types.CollaborationConfig{
+			Mode: policy.Mode, MaxConcurrency: policy.MaxConcurrency, TimeoutSeconds: policy.TimeoutSeconds,
+			ExternalMaxBatch: maxBatch, ExternalMaxTurnCalls: total,
+		})
 	case "product", "product_first":
 		if !f.selectTarget(d) {
 			return true, oi.ErrRelayDenied
@@ -577,11 +625,19 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 			health := relayHealth{f.claims, target, f.healthOwner, f.healthSeen}
 			ok, e := health.available(ctx, time.Now(), false)
 			if e != nil {
+				var b relayDropBuckets
+				b.cooldown.Add(1)
+				b.warn(ctx, "dispatch", strategy, len(f.selected), 0)
 				return true, e
 			}
 			if !ok {
-				logger.Warnf(ctx, "[Relay] target %s is currently cooling down", target.ID)
+				var b relayDropBuckets
+				b.cooldown.Add(1)
+				b.warn(ctx, "dispatch", strategy, len(f.selected), 0)
 				if f.recheck(ctx) != nil || f.verifyExpertAccess(ctx, target) != nil {
+					var pb relayDropBuckets
+					pb.policyDisabled.Add(1)
+					pb.warn(ctx, "dispatch", strategy, len(f.selected), 0)
 					return true, oi.ErrRelayDenied
 				}
 				if in.Fixed != nil {

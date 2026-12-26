@@ -295,7 +295,7 @@ func TestOctoTeamRestrictedScope(t *testing.T) {
 	require.NotNil(t, plan)
 	require.Equal(t, types.CollaborationModeRequired, plan.Mode)
 	raw, _ := json.Marshal(plan)
-	if strings.Contains(string(raw), "foreign") || strings.Contains(string(raw), "external") {
+	if strings.Contains(string(raw), `"foreign"`) || strings.Contains(string(raw), `"external"`) {
 		t.Fatalf("untrusted resource copied into plan: %s", raw)
 	}
 	msg.Content = "用三个智能体分别调查"
@@ -488,4 +488,50 @@ func TestT0435SimpleRequestStaysDirectWhileRequiredAndOffArePreserved(t *testing
 
 	agent.Config.Collaboration.Mode = types.CollaborationModeOff
 	require.Nil(t, octoPlanForTest(ch, msg, agent, []string{"kb"}))
+}
+
+func TestOctoTeamPolicyExternalLimitsAllowlistAndResolution(t *testing.T) {
+	ch := &IMChannel{
+		Platform: "octo", TenantID: 1, AgentID: "agent", Enabled: true,
+		Credentials: Credentials(`{"account_id":"a","bot_uid":"b","collaboration":{"policy_version":1,"mode":"auto","max_concurrency":4,"timeout_seconds":0,"external_max_batch":6,"external_max_turn_calls":24}}`),
+	}
+	policy := OctoTeamPolicyFor(ch)
+	require.Equal(t, 6, policy.ExternalMaxBatch)
+	require.Equal(t, 24, policy.ExternalMaxTurnCalls)
+	require.Equal(t, 6, policy.CollaborationConfig().ExternalMaxBatch)
+	require.Equal(t, 24, policy.CollaborationConfig().ExternalMaxTurnCalls)
+
+	// Patch allowlist accepts external_max_batch (1..8) & external_max_turn_calls (1..32)
+	// and rejects out-of-range or null values.
+	preview, err := PreviewOctoTeamPolicy(ch, json.RawMessage(`{"external_max_batch":8,"external_max_turn_calls":32}`))
+	require.NoError(t, err)
+	require.Equal(t, 8, preview.ExternalMaxBatch)
+	require.Equal(t, 32, preview.ExternalMaxTurnCalls)
+	require.Contains(t, preview.PolicyExplicit, types.CollaborationFieldExternalMaxBatch)
+	require.Contains(t, preview.PolicyExplicit, types.CollaborationFieldExternalMaxTurnCalls)
+
+	for _, bad := range []string{
+		`{"external_max_batch":null}`,
+		`{"external_max_batch":9}`,
+		`{"external_max_turn_calls":null}`,
+		`{"external_max_turn_calls":33}`,
+	} {
+		_, err := PreviewOctoTeamPolicy(ch, json.RawMessage(bad))
+		require.Error(t, err, bad)
+	}
+
+	// Narrower agent override wins, and CollaborationModeOff preserves external limits.
+	agentCfg := &types.CollaborationConfig{
+		Mode: types.CollaborationModeOff, ExternalMaxBatch: 5, ExternalMaxTurnCalls: 20,
+	}
+	resolved, res := resolveOctoAgentPolicy(ch, agentCfg)
+	require.Equal(t, types.CollaborationModeOff, resolved.Mode)
+	require.Equal(t, 5, resolved.ExternalMaxBatch)
+	require.Equal(t, 20, resolved.ExternalMaxTurnCalls)
+	require.Equal(t, 5, res.Config.ExternalMaxBatch)
+	require.Equal(t, 20, res.Config.ExternalMaxTurnCalls)
+
+	batch, calls := ExternalPolicyLimits(ch, agentCfg, 12)
+	require.Equal(t, 5, batch)
+	require.Equal(t, 11, calls)
 }

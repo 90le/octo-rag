@@ -9,13 +9,15 @@ import (
 
 // Stable field names used by policy metadata and source maps.
 const (
-	CollaborationFieldMode           = "mode"
-	CollaborationFieldMaxConcurrency = "max_concurrency"
-	CollaborationFieldTimeoutSeconds = "timeout_seconds"
-	CollaborationFieldModelCallLimit = "model_call_limit"
-	CollaborationFieldTokenLimit     = "token_limit"
-	CollaborationFieldCostLimit      = "cost_limit"
-	CollaborationFieldCostCurrency   = "cost_currency"
+	CollaborationFieldMode                 = "mode"
+	CollaborationFieldMaxConcurrency       = "max_concurrency"
+	CollaborationFieldTimeoutSeconds       = "timeout_seconds"
+	CollaborationFieldModelCallLimit       = "model_call_limit"
+	CollaborationFieldTokenLimit           = "token_limit"
+	CollaborationFieldCostLimit            = "cost_limit"
+	CollaborationFieldCostCurrency         = "cost_currency"
+	CollaborationFieldExternalMaxBatch     = "external_max_batch"
+	CollaborationFieldExternalMaxTurnCalls = "external_max_turn_calls"
 )
 
 var collaborationPolicyFields = []string{
@@ -26,6 +28,8 @@ var collaborationPolicyFields = []string{
 	CollaborationFieldTokenLimit,
 	CollaborationFieldCostLimit,
 	CollaborationFieldCostCurrency,
+	CollaborationFieldExternalMaxBatch,
+	CollaborationFieldExternalMaxTurnCalls,
 }
 
 // Stable effective-policy sources. These are descriptive, never authority.
@@ -136,6 +140,8 @@ type CollaborationPolicyView struct {
 	Mode                      CollaborationPolicyValue        `json:"mode"`
 	MaxConcurrency            CollaborationPolicyValue        `json:"max_concurrency"`
 	TimeoutSeconds            CollaborationPolicyValue        `json:"timeout_seconds"`
+	ExternalMaxBatch          CollaborationPolicyValue        `json:"external_max_batch"`
+	ExternalMaxTurnCalls      CollaborationPolicyValue        `json:"external_max_turn_calls"`
 	ModelCallLimit            CollaborationPolicyValue        `json:"model_call_limit"`
 	TokenLimit                CollaborationPolicyValue        `json:"token_limit"`
 	CostLimit                 CollaborationPolicyValue        `json:"cost_limit"`
@@ -150,13 +156,16 @@ type CollaborationPolicyView struct {
 // CollaborationPolicyInput describes the server-owned layers for one
 // effective policy calculation. Turn is a per-turn narrower override.
 type CollaborationPolicyInput struct {
-	Surface                  string
-	Agent                    *CollaborationConfig
-	Channel                  *CollaborationConfig
-	Turn                     *CollaborationConfig
-	DeploymentModelCallLimit int
-	MainTaskDeadline         time.Time
-	MainTaskDeadlineSource   string
+	Surface                        string
+	Agent                          *CollaborationConfig
+	Channel                        *CollaborationConfig
+	Turn                           *CollaborationConfig
+	DeploymentModelCallLimit       int
+	DeploymentExternalMaxBatch     int
+	DeploymentExternalMaxTurnCalls int
+	MaxIterations                  int
+	MainTaskDeadline               time.Time
+	MainTaskDeadlineSource         string
 }
 
 // CollaborationPolicyResolution returns both the effective config used by the
@@ -383,6 +392,72 @@ func ResolveCollaborationPolicy(in CollaborationPolicyInput) (CollaborationPolic
 	view.MainTaskDeadline = mainDeadlineValue(in.MainTaskDeadline, in.MainTaskDeadlineSource)
 	view.ExternalReplyWait = externalWaitValue(in)
 
+	batchAcc := policyAccumulator{source: PolicySourceSystemDefault}
+	if in.DeploymentExternalMaxBatch > 0 {
+		batchAcc.add(policyCandidate{value: int64(NormalizeExternalMaxBatch(in.DeploymentExternalMaxBatch)), source: PolicySourceDeployment, explicit: true})
+	}
+	batchAcc.add(externalMaxBatchCandidate(in.Channel, PolicySourceChannel))
+	batchAcc.add(externalMaxBatchCandidate(in.Agent, PolicySourceAgent))
+	batchAcc.add(externalMaxBatchCandidate(in.Turn, PolicySourceTurn))
+	batchValue, batchState, batchSource := int64(DefaultExternalMaxBatch), PolicyStateDefault, PolicySourceSystemDefault
+	if batchAcc.limited {
+		batchValue, batchState, batchSource = batchAcc.value, PolicyStateLimited, batchAcc.source
+	}
+	view.ExternalMaxBatch = CollaborationPolicyValue{
+		Value: batchValue, State: batchState, Source: batchSource,
+	}
+	if stored != nil {
+		view.ExternalMaxBatch.StoredValue = int64(stored.ExternalMaxBatch)
+		view.ExternalMaxBatch.StoredState = storedNumberState(stored.ExternalMaxBatch > 0, storedLegacy, stored.HasExplicit(CollaborationFieldExternalMaxBatch))
+		if stored.ExternalMaxBatch > 0 && int64(stored.ExternalMaxBatch) != batchValue {
+			view.ExternalMaxBatch.Overridden = true
+			view.Differences = append(view.Differences, CollaborationPolicyDifference{
+				Field:     CollaborationFieldExternalMaxBatch,
+				Stored:    strconv.Itoa(stored.ExternalMaxBatch),
+				Effective: strconv.FormatInt(batchValue, 10),
+				Reason:    effectiveMinReason(batchSource),
+			})
+		}
+	}
+
+	turnCallsAcc := policyAccumulator{source: PolicySourceSystemDefault}
+	if in.DeploymentExternalMaxTurnCalls > 0 {
+		turnCallsAcc.add(policyCandidate{value: int64(NormalizeExternalMaxTurnCalls(in.DeploymentExternalMaxTurnCalls, 0)), source: PolicySourceDeployment, explicit: true})
+	}
+	turnCallsAcc.add(externalMaxTurnCallsCandidate(in.Channel, PolicySourceChannel))
+	turnCallsAcc.add(externalMaxTurnCallsCandidate(in.Agent, PolicySourceAgent))
+	turnCallsAcc.add(externalMaxTurnCallsCandidate(in.Turn, PolicySourceTurn))
+	turnCallsValue, turnCallsState, turnCallsSource := int64(DefaultExternalMaxTurnCalls), PolicyStateDefault, PolicySourceSystemDefault
+	if turnCallsAcc.limited {
+		turnCallsValue, turnCallsState, turnCallsSource = turnCallsAcc.value, PolicyStateLimited, turnCallsAcc.source
+	}
+	clampedTurnCalls := int64(NormalizeExternalMaxTurnCalls(int(turnCallsValue), in.MaxIterations))
+	turnCallsCappedByIter := clampedTurnCalls != turnCallsValue
+	if turnCallsCappedByIter {
+		turnCallsValue = clampedTurnCalls
+		turnCallsState = PolicyStateLimited
+	}
+	view.ExternalMaxTurnCalls = CollaborationPolicyValue{
+		Value: turnCallsValue, State: turnCallsState, Source: turnCallsSource,
+	}
+	if stored != nil {
+		view.ExternalMaxTurnCalls.StoredValue = int64(stored.ExternalMaxTurnCalls)
+		view.ExternalMaxTurnCalls.StoredState = storedNumberState(stored.ExternalMaxTurnCalls > 0, storedLegacy, stored.HasExplicit(CollaborationFieldExternalMaxTurnCalls))
+		if stored.ExternalMaxTurnCalls > 0 && int64(stored.ExternalMaxTurnCalls) != turnCallsValue {
+			reason := effectiveMinReason(turnCallsSource)
+			if turnCallsCappedByIter && int64(stored.ExternalMaxTurnCalls) > turnCallsValue && turnCallsSource == PolicySourceAgent {
+				reason = "max_iterations_cap"
+			}
+			view.ExternalMaxTurnCalls.Overridden = true
+			view.Differences = append(view.Differences, CollaborationPolicyDifference{
+				Field:     CollaborationFieldExternalMaxTurnCalls,
+				Stored:    strconv.Itoa(stored.ExternalMaxTurnCalls),
+				Effective: strconv.FormatInt(turnCallsValue, 10),
+				Reason:    reason,
+			})
+		}
+	}
+
 	if effective != nil {
 		effective.Mode = mode
 		if in.Turn != nil && in.Turn.Members != nil {
@@ -390,19 +465,32 @@ func ResolveCollaborationPolicy(in CollaborationPolicyInput) (CollaborationPolic
 		}
 		effective.MaxConcurrency = int(concurrencyValue)
 		effective.TimeoutSeconds = int(timeoutValue)
+		effective.ExternalMaxBatch = int(batchValue)
+		effective.ExternalMaxTurnCalls = int(turnCallsValue)
 		effective.ModelCallLimit = int(modelCalls)
 		effective.TokenLimit = tokens
 		effective.CostLimitMicros, effective.CostCurrency = cost, costCurrency
 		effective.PolicySources[CollaborationFieldMode] = modeSource
 		effective.PolicySources[CollaborationFieldMaxConcurrency] = concurrencySource
 		effective.PolicySources[CollaborationFieldTimeoutSeconds] = timeoutSource
+		effective.PolicySources[CollaborationFieldExternalMaxBatch] = batchSource
+		effective.PolicySources[CollaborationFieldExternalMaxTurnCalls] = turnCallsSource
 		effective.PolicySources[CollaborationFieldModelCallLimit] = modelSource
 		effective.PolicySources[CollaborationFieldTokenLimit] = tokenSource
 		effective.PolicySources[CollaborationFieldCostLimit] = costSource
 		effective.PolicyOrigin = policyOrigin(view)
 	}
 	if effective != nil && mode == CollaborationModeOff {
-		effective = &CollaborationConfig{Mode: CollaborationModeOff}
+		effective = &CollaborationConfig{
+			Mode:                 CollaborationModeOff,
+			ExternalMaxBatch:     int(batchValue),
+			ExternalMaxTurnCalls: int(turnCallsValue),
+			PolicySources: map[string]string{
+				CollaborationFieldMode:                 modeSource,
+				CollaborationFieldExternalMaxBatch:     batchSource,
+				CollaborationFieldExternalMaxTurnCalls: turnCallsSource,
+			},
+		}
 	}
 	return CollaborationPolicyResolution{Config: effective, View: view}, nil
 }
@@ -462,6 +550,20 @@ func maxConcurrencyCandidate(c *CollaborationConfig, source string) policyCandid
 		return policyCandidate{}
 	}
 	return policyCandidate{value: int64(c.MaxConcurrency), source: source, explicit: true}
+}
+
+func externalMaxBatchCandidate(c *CollaborationConfig, source string) policyCandidate {
+	if c == nil || c.ExternalMaxBatch <= 0 {
+		return policyCandidate{}
+	}
+	return policyCandidate{value: int64(NormalizeExternalMaxBatch(c.ExternalMaxBatch)), source: source, explicit: true}
+}
+
+func externalMaxTurnCallsCandidate(c *CollaborationConfig, source string) policyCandidate {
+	if c == nil || c.ExternalMaxTurnCalls <= 0 {
+		return policyCandidate{}
+	}
+	return policyCandidate{value: int64(NormalizeExternalMaxTurnCalls(c.ExternalMaxTurnCalls, 0)), source: source, explicit: true}
 }
 
 func timeoutCandidate(c *CollaborationConfig, source string, legacy bool) policyCandidate {

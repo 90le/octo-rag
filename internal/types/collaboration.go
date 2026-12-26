@@ -28,6 +28,12 @@ const (
 	CollaborationLegacyTimeoutSeconds = 600
 	CollaborationExternalWaitSeconds  = 600
 	CollaborationWebLegacyConcurrency = 3
+	MinExternalMaxBatch               = 1
+	DefaultExternalMaxBatch           = 3
+	MaxExternalMaxBatch               = 8
+	MinExternalMaxTurnCalls           = 1
+	DefaultExternalMaxTurnCalls       = 16
+	MaxExternalMaxTurnCalls           = 32
 )
 
 // CollaborationConfig is a requested policy. It never grants access to a resource
@@ -44,12 +50,49 @@ type CollaborationConfig struct {
 	PolicyVersion  int      `json:"policy_version,omitempty" yaml:"policy_version,omitempty"`
 	PolicyExplicit []string `json:"policy_explicit,omitempty" yaml:"policy_explicit,omitempty"`
 	// Derived at the authenticated merge boundary, never trusted from the caller.
-	PolicyOrigin   string                `json:"-" yaml:"-"`
-	PolicySources  map[string]string     `json:"-" yaml:"-"`
-	Mode           string                `json:"mode" yaml:"mode"`
-	MaxConcurrency int                   `json:"max_concurrency,omitempty" yaml:"max_concurrency,omitempty"`
-	TimeoutSeconds int                   `json:"timeout_seconds,omitempty" yaml:"timeout_seconds,omitempty"`
-	Members        []CollaborationMember `json:"members" yaml:"members"`
+	PolicyOrigin         string                `json:"-" yaml:"-"`
+	PolicySources        map[string]string     `json:"-" yaml:"-"`
+	Mode                 string                `json:"mode" yaml:"mode"`
+	MaxConcurrency       int                   `json:"max_concurrency,omitempty" yaml:"max_concurrency,omitempty"`
+	TimeoutSeconds       int                   `json:"timeout_seconds,omitempty" yaml:"timeout_seconds,omitempty"`
+	ExternalMaxBatch     int                   `json:"external_max_batch,omitempty" yaml:"external_max_batch,omitempty"`
+	ExternalMaxTurnCalls int                   `json:"external_max_turn_calls,omitempty" yaml:"external_max_turn_calls,omitempty"`
+	Members              []CollaborationMember `json:"members" yaml:"members"`
+}
+
+// NormalizeExternalMaxBatch returns ExternalMaxBatch normalized to 1..8,
+// defaulting 0 to DefaultExternalMaxBatch (3).
+func NormalizeExternalMaxBatch(v int) int {
+	if v == 0 {
+		return DefaultExternalMaxBatch
+	}
+	if v < MinExternalMaxBatch {
+		return MinExternalMaxBatch
+	}
+	if v > MaxExternalMaxBatch {
+		return MaxExternalMaxBatch
+	}
+	return v
+}
+
+// NormalizeExternalMaxTurnCalls returns ExternalMaxTurnCalls normalized to 1..32,
+// defaulting 0 to DefaultExternalMaxTurnCalls (16), and bounded by max(1, maxIterations-1)
+// when maxIterations > 1.
+func NormalizeExternalMaxTurnCalls(v, maxIterations int) int {
+	if v == 0 {
+		v = DefaultExternalMaxTurnCalls
+	} else if v < MinExternalMaxTurnCalls {
+		v = MinExternalMaxTurnCalls
+	} else if v > MaxExternalMaxTurnCalls {
+		v = MaxExternalMaxTurnCalls
+	}
+	if maxIterations > 1 {
+		limit := max(1, maxIterations-1)
+		if v > limit {
+			v = limit
+		}
+	}
+	return v
 }
 
 // CollaborationMember describes a named role. An absent resource list inherits
@@ -100,6 +143,12 @@ func (c *CollaborationConfig) Validate() error {
 	}
 	if c.MaxConcurrency < 0 || c.MaxConcurrency > MaxCollaborationConcurrency {
 		return fmt.Errorf("collaboration concurrency must be between 1 and %d", MaxCollaborationConcurrency)
+	}
+	if c.ExternalMaxBatch < 0 || c.ExternalMaxBatch > MaxExternalMaxBatch {
+		return fmt.Errorf("external max batch must be between %d and %d", MinExternalMaxBatch, MaxExternalMaxBatch)
+	}
+	if c.ExternalMaxTurnCalls < 0 || c.ExternalMaxTurnCalls > MaxExternalMaxTurnCalls {
+		return fmt.Errorf("external max turn calls must be between %d and %d", MinExternalMaxTurnCalls, MaxExternalMaxTurnCalls)
 	}
 	if n := c.TimeoutSeconds; n != 0 && (n < MinCollaborationTimeoutSeconds || n > MaxCollaborationTimeoutSeconds) {
 		return fmt.Errorf("collaboration timeout must be between %d and %d seconds",

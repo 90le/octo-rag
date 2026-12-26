@@ -42,6 +42,17 @@ func (g *Group) reserveTasks(count int) error {
 	return nil
 }
 
+func (g *Group) reserveExternalTasks(count, limit int) error {
+	if g.RootBudget == nil {
+		return nil
+	}
+	if count <= 0 || g.RootBudget.Used < 0 || count > limit-g.RootBudget.Used {
+		return ErrBudgetExceeded
+	}
+	g.RootBudget.Used += count
+	return nil
+}
+
 func (g *Group) externalSlots() int {
 	occupied := 0
 	if g.RootBudget != nil {
@@ -60,6 +71,16 @@ func (g *Group) externalSlots() int {
 // the channel retains its own existing budget. A slot bounds dispatch, so
 // callers can run a larger admitted batch serially, without blocking here.
 func ReserveExternal(ctx context.Context, key string, count int) (int, func(), error) {
+	if cfg := types.CollaborationConfigFromContext(ctx); cfg != nil && cfg.ExternalMaxTurnCalls > 0 {
+		return ReserveExternalWithLimit(ctx, key, count, cfg.ExternalMaxTurnCalls)
+	}
+	return ReserveExternalWithLimit(ctx, key, count, types.DefaultExternalMaxTurnCalls)
+}
+
+// ReserveExternalWithLimit admits a direct Lead call to a distinct remote
+// runtime while bounding cumulative turn reservations to maxTurnCalls (1..32,
+// defaulting to DefaultExternalMaxTurnCalls).
+func ReserveExternalWithLimit(ctx context.Context, key string, count, maxTurnCalls int) (int, func(), error) {
 	b, _ := ctx.Value(budgetOwnerKey{}).(*Binding)
 	if ctx.Err() != nil {
 		return 0, nil, ctx.Err()
@@ -73,6 +94,7 @@ func ReserveExternal(ctx context.Context, key string, count int) (int, func(), e
 	if b.Runtime == nil || b.Child != nil || b.ParentOwner == "" {
 		return 0, nil, ErrScope
 	}
+	limit := types.NormalizeExternalMaxTurnCalls(maxTurnCalls, 0)
 	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(key)))
 	owner := b.ParentOwner
 	r := b.Runtime
@@ -89,7 +111,7 @@ func ReserveExternal(ctx context.Context, key string, count int) (int, func(), e
 		if _, dup := budget.External[digest]; dup {
 			return ErrConflict
 		}
-		if err := g.reserveTasks(count); err != nil {
+		if err := g.reserveExternalTasks(count, limit); err != nil {
 			return err
 		}
 		available := r.groupLimit(g) - g.externalSlots() - g.activeMemberSlots()

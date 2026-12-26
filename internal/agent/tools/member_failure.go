@@ -31,6 +31,36 @@ func memberValidationFailure(field, reason string) *types.ToolResult {
 
 // detail is always a fixed public hint, never an error from the provider.
 func memberFailure(code, dispatch, detail string) *types.ToolResult {
+	return memberFailureWithNext(code, dispatch, detail, "")
+}
+
+// MemberUnavailableFailure reports a blocked or unavailable member/capability
+// using the unified sanitized unavailable_reason + fix_path slot backed by
+// allowedConsultationReasons (zero target or credential leakage).
+func MemberUnavailableFailure(reasonCode, fixPath string) *types.ToolResult {
+	slot, ok := SanitizedUnavailableSlot(reasonCode, fixPath)
+	if !ok {
+		slot = UnavailableSlot{
+			UnavailableReason: ReasonNoAuthorizedTargets,
+			FixPath:           SanitizeConsultationFixPath(fixPath),
+		}
+	}
+	if slot.FixPath == "" {
+		slot.FixPath = "目标不在本轮可用外部名单中，未发送。用 list 核对最新名片，勿猜测引用或改投其他目标。"
+	}
+	data := map[string]any{
+		"code":               "unavailable",
+		"dispatch":           "none",
+		"retryable":          false,
+		"next":               slot.FixPath,
+		"unavailable_reason": slot.UnavailableReason,
+		"fix_path":           slot.FixPath,
+	}
+	raw, _ := json.Marshal(data)
+	return &types.ToolResult{Error: string(raw), Data: data}
+}
+
+func memberFailureWithNext(code, dispatch, detail, nextOverride string) *types.ToolResult {
 	var next string
 	switch code {
 	case "invalid":
@@ -64,9 +94,16 @@ func memberFailure(code, dispatch, detail string) *types.ToolResult {
 		dispatch = "unknown"
 		next = "结果未确认，请核对原任务，不要重新执行。"
 	}
+	if strings.TrimSpace(nextOverride) != "" {
+		next = strings.TrimSpace(nextOverride)
+	}
 	data := map[string]any{"code": code, "dispatch": dispatch, "retryable": dispatch == "none" && (code == "invalid" || code == "busy" || code == "wrong_route"), "next": next}
 	if detail != "" {
 		data["reason"] = detail
+	}
+	if code == "unavailable" {
+		data["unavailable_reason"] = ReasonNoAuthorizedTargets
+		data["fix_path"] = next
 	}
 	raw, _ := json.Marshal(data)
 	return &types.ToolResult{Error: string(raw), Data: data}

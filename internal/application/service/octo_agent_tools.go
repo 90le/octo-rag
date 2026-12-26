@@ -41,7 +41,7 @@ func NewOctoAgentToolExtensions(
 			},
 		},
 		groups: map[string]func() []types.Tool{
-			"octo_knowledge_operations": func() []types.Tool {
+			octobusiness.ToolGroupKnowledgeOperations: func() []types.Tool {
 				// Do not inject the administrative singleton. The IM bridge
 				// configures report and manual-delivery callbacks on it.
 				return octobusiness.NewTools(NewOctoBusiness(db, kbs, knowledge))

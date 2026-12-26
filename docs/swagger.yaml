@@ -3123,6 +3123,10 @@ definitions:
         type: string
       cost_limit_micros:
         type: integer
+      external_max_batch:
+        type: integer
+      external_max_turn_calls:
+        type: integer
       max_concurrency:
         type: integer
       members:
@@ -3219,6 +3223,10 @@ definitions:
         items:
           $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.CollaborationPolicyDifference'
         type: array
+      external_max_batch:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.CollaborationPolicyValue'
+      external_max_turn_calls:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.CollaborationPolicyValue'
       external_reply_wait:
         $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.CollaborationPolicyValue'
       legacy:

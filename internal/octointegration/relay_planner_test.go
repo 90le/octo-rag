@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/models/chat"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -470,4 +473,133 @@ func TestRelayPlannerRenamedMemberInAnotherDomain(t *testing.T) {
 	got, err := s.Route(t.Context(), 1, in)
 	require.NoError(t, err)
 	require.Empty(t, got.TargetID)
+}
+
+func TestRelayPlannerDynamicBatchComparisonAndRecall(t *testing.T) {
+	ctx := t.Context()
+	s, a, first, in := plannerFixture(t)
+
+	// Publish 8 distinct targets with clear short names.
+	r1 := sampleRelayRule(in.Origin.ScopeID)
+	r1.Name = "Prod1"
+	r1.Aliases = nil
+	r1.Responsibility = "产品 1 能力"
+	first = publishPlannerRule(t, s, first, r1)
+	targets := []RelayTarget{first}
+	for i := 2; i <= types.MaxExternalMaxBatch; i++ {
+		reg, err := s.RegisterTarget(ctx, 1, "relay", fmt.Sprintf("peer-plan-%d", i), "expert")
+		require.NoError(t, err)
+		r := sampleRelayRule(in.Origin.ScopeID)
+		r.Name = fmt.Sprintf("Prod%d", i)
+		r.Aliases = nil
+		r.Responsibility = fmt.Sprintf("产品 %d 能力", i)
+		reg = publishPlannerRule(t, s, reg, r)
+		targets = append(targets, reg)
+		a.ids = append(a.ids, reg.ID)
+	}
+
+	makeMultiQuestion := func(n int) string {
+		clauses := make([]string, n)
+		for i := range n {
+			clauses[i] = fmt.Sprintf("Prod%d 如何同步", i+1)
+		}
+		return strings.Join(clauses, "；")
+	}
+
+	// Default (ExternalMaxBatch == 0) rejects 4 named targets in recallRelay / planRelay.
+	in.Question = makeMultiQuestion(4)
+	in.Planner = func(_ context.Context, _ string, cards []RelayCandidateCard) (RelayChoice, error) {
+		refs := make([]string, 0, len(cards))
+		for _, c := range cards {
+			refs = append(refs, c.Ref)
+		}
+		return RelayChoice{Action: "compare", Refs: refs}, nil
+	}
+	d, err := s.Route(ctx, 1, in)
+	require.NoError(t, err)
+	require.Equal(t, "clarify", d.Action)
+	require.Equal(t, "ambiguous", d.Reason)
+
+	// Dynamic batch sizes 6 and 8 succeed via context CollaborationConfig.
+	for _, size := range []int{6, 8} {
+		t.Run(fmt.Sprintf("compare_%d", size), func(t *testing.T) {
+			cfgCtx := types.WithCollaborationConfig(ctx, &types.CollaborationConfig{
+				Mode:             types.CollaborationModeAuto,
+				ExternalMaxBatch: size,
+			})
+			qIn := in
+			qIn.Question = makeMultiQuestion(size)
+			qIn.Planner = func(_ context.Context, _ string, cards []RelayCandidateCard) (RelayChoice, error) {
+				require.Len(t, cards, size)
+				byName := make(map[string]string, len(cards))
+				for _, c := range cards {
+					byName[c.Name] = c.Ref
+				}
+				refs := make([]string, size)
+				for i := range size {
+					refs[i] = byName[fmt.Sprintf("Prod%d", i+1)]
+				}
+				return RelayChoice{Action: "compare", Refs: refs}, nil
+			}
+			got, err := s.Route(cfgCtx, 1, qIn)
+			require.NoError(t, err)
+			require.Equal(t, "compare", got.Reason)
+			parts, err := s.ProductParts(cfgCtx, 1, qIn, got)
+			require.NoError(t, err)
+			require.Len(t, parts, size)
+			for i, p := range parts {
+				require.Equal(t, fmt.Sprintf("Prod%d", i+1), p.Product)
+				require.Equal(t, targets[i].ID, p.pin.id)
+			}
+
+			// Mismatched comparison pin count vs clauses fails closed (e.g. 3 clauses vs 4 pins).
+			badIn := qIn
+			badIn.Question = makeMultiQuestion(3)
+			_, err = s.plannedParts(cfgCtx, 1, badIn, got)
+			require.ErrorIs(t, err, ErrRelayDenied)
+		})
+	}
+}
+
+func TestRelayPlannerDynamicTurnCallBudget(t *testing.T) {
+	bot := &previewChat{}
+	resolver := func(context.Context) (chat.Chat, error) { return bot, nil }
+	cards := []RelayCandidateCard{{Ref: "c1", Name: "Example", Responsibility: "同步"}}
+
+	// Default (ExternalMaxTurnCalls == 0 -> 16): allows 1 original + 16 = 17 distinct queries, 18th denied.
+	defaultPlanner := NewRelayPlanner(resolver)
+	for i := range types.DefaultExternalMaxTurnCalls + 1 {
+		choice, err := defaultPlanner(t.Context(), fmt.Sprintf("问题 %d", i), cards)
+		require.NoError(t, err, "call %d", i)
+		require.Equal(t, "delegate", choice.Action)
+	}
+	_, err := defaultPlanner(t.Context(), "超出默认预算", cards)
+	require.ErrorIs(t, err, ErrRelayDenied)
+
+	// Configured ExternalMaxTurnCalls = 32: allows 1 original + 32 = 33 distinct queries, 34th denied.
+	maxCtx := types.WithCollaborationConfig(t.Context(), &types.CollaborationConfig{
+		Mode:                 types.CollaborationModeAuto,
+		ExternalMaxTurnCalls: types.MaxExternalMaxTurnCalls,
+	})
+	maxPlanner := NewRelayPlanner(resolver)
+	for i := range types.MaxExternalMaxTurnCalls + 1 {
+		choice, err := maxPlanner(maxCtx, fmt.Sprintf("上限问题 %d", i), cards)
+		require.NoError(t, err, "call %d", i)
+		require.Equal(t, "delegate", choice.Action)
+	}
+	_, err = maxPlanner(maxCtx, "超出32预算", cards)
+	require.ErrorIs(t, err, ErrRelayDenied)
+
+	// Narrowed ExternalMaxTurnCalls = 2: allows 1 + 2 = 3 distinct queries, 4th denied.
+	tightCtx := types.WithCollaborationConfig(t.Context(), &types.CollaborationConfig{
+		Mode:                 types.CollaborationModeAuto,
+		ExternalMaxTurnCalls: 2,
+	})
+	tightPlanner := NewRelayPlanner(resolver)
+	for i := range 3 {
+		_, err := tightPlanner(tightCtx, fmt.Sprintf("紧缩问题 %d", i), cards)
+		require.NoError(t, err, "call %d", i)
+	}
+	_, err = tightPlanner(tightCtx, "第4次超出", cards)
+	require.ErrorIs(t, err, ErrRelayDenied)
 }

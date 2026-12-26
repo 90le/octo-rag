@@ -37,7 +37,7 @@ func (s *RelayStore) RoutePart(ctx context.Context, tenant uint64, in RelayRoute
 		if q.lead.question != q.Question || q.pin.id != q.lead.target.ID || q.pin.revision != q.lead.target.Revision {
 			return RelayDecision{}, ErrRelayDenied
 		}
-		in.lead = [3]leadRelayAssignment{q.lead}
+		in.lead = [types.MaxExternalMaxBatch]leadRelayAssignment{q.lead}
 	} else if in.lead[0].target.ID != "" {
 		return RelayDecision{}, ErrRelayDenied
 	}
@@ -83,6 +83,7 @@ type RelayBatch struct {
 	original string
 	input    RelayBatchInput
 	agent    string
+	maxBatch int
 	compare  bool
 	jobs     []relayJob
 	mu       sync.Mutex
@@ -101,7 +102,8 @@ func (b *RelayBatch) verify(ctx context.Context) error {
 	if errors.Is(err, ErrRelayNotSent) {
 		return err
 	}
-	if err != nil || source.Origin != b.origin || source.AgentID != b.agent || source.LocalOnly || relayLocalOnly(source.Question) ||
+	maxBatch, ok := effectiveRelayMaxBatch(ctx, source.ExternalMaxBatch)
+	if err != nil || !ok || len(b.input.Products) > maxBatch || source.Origin != b.origin || source.AgentID != b.agent || source.LocalOnly || relayLocalOnly(source.Question) ||
 		relayWantsComparison(source.Question) != b.compare {
 		return ErrRelayDenied
 	}
@@ -125,7 +127,7 @@ func (b *RelayBatch) resolve(ctx context.Context, q RelayProductQuestion) (relay
 	if q.lead.target.ID == "" {
 		q.Question = text
 	}
-	d, err := b.store.RoutePart(ctx, tenant, RelayRouteInput{Origin: b.origin, AgentID: b.agent}, q)
+	d, err := b.store.RoutePart(ctx, tenant, RelayRouteInput{Origin: b.origin, AgentID: b.agent, ExternalMaxBatch: b.maxBatch}, q)
 	if err != nil || !d.allowsProductPart() {
 		return job, ErrRelayDenied
 	}
@@ -185,12 +187,16 @@ func (s *RelayStore) planRelayBatch(ctx context.Context, o RelayOrigin, original
 	if err != nil || source.Origin != o || source.LocalOnly || relayLocalOnly(source.Question) {
 		return nil, ErrRelayDenied
 	}
+	maxBatch, batchOK := effectiveRelayMaxBatch(ctx, source.ExternalMaxBatch)
+	if !batchOK {
+		return nil, ErrRelayDenied
+	}
 	in, err := a.LoadRelayBatch(ctx, c.TenantID, o, original)
-	if err != nil || len(in.Products) < 1 || len(in.Products) > 3 {
+	if err != nil || len(in.Products) < 1 || len(in.Products) > maxBatch {
 		return nil, ErrRelayDenied
 	}
 	in.Products = slices.Clone(in.Products)
-	b := &RelayBatch{store: s, adapter: a, binding: p, channel: c, origin: o, original: original, input: in, agent: source.AgentID, hard: deadline, wait: wait}
+	b := &RelayBatch{store: s, adapter: a, binding: p, channel: c, origin: o, original: original, input: in, agent: source.AgentID, maxBatch: maxBatch, hard: deadline, wait: wait}
 	b.compare = relayWantsComparison(source.Question)
 	if err = b.verify(ctx); err != nil {
 		return nil, err

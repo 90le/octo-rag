@@ -77,6 +77,17 @@ func (f *relayChannel) LoadRelayInput(ctx context.Context, tenant uint64, o oi.R
 	in.FollowupGeneration = f.previousGeneration
 	in.LocalInsufficient = f.localMiss
 	if len(f.in.Assignments) > 0 {
+		maxBatch, maxTurnCalls := f.in.ExternalPolicyLimits()
+		if cfg := types.CollaborationConfigFromContext(ctx); cfg != nil {
+			if cfg.ExternalMaxBatch > 0 && cfg.ExternalMaxBatch < maxBatch {
+				maxBatch = cfg.ExternalMaxBatch
+			}
+			if cfg.ExternalMaxTurnCalls > 0 && cfg.ExternalMaxTurnCalls < maxTurnCalls {
+				maxTurnCalls = cfg.ExternalMaxTurnCalls
+			}
+		}
+		in.ExternalMaxBatch = maxBatch
+		in.ExternalMaxTurnCalls = maxTurnCalls
 		var targets []oi.RelayTarget
 		var questions, intents, authorizations []string
 		for _, part := range f.in.Assignments {
@@ -309,7 +320,9 @@ func (f *relayChannel) native(ctx context.Context, t oi.RelayTarget) (*RelayNati
 		}
 		if err != nil {
 			_ = releaseOnError(err)
-			logger.Warnf(ctx, "[Relay] grant check denied for target %s", t.ID)
+			if f.in.Discover == nil {
+				logger.Warnf(ctx, "[Relay] grant check denied for target %s", t.ID)
+			}
 			return err
 		}
 		if err := f.verifyExpertAccess(ctx, t); err != nil {

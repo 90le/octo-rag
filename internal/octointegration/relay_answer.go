@@ -107,7 +107,8 @@ var (
 // turn a product assertion into proof of an operation or an attachment receipt.
 // The boolean records partial coverage for the same progress card.
 func SynthesizeRelayAnswer(ctx context.Context, model chat.Chat, question string, sources []RelaySummarySource) (string, bool, error) {
-	if ctx.Err() != nil || len(sources) == 0 || len(sources) > types.MaxCollaborationMembers || !RelayDisclosureSafe(question, true) {
+	maxSources := max(types.MaxCollaborationMembers, types.MaxExternalMaxTurnCalls)
+	if ctx.Err() != nil || len(sources) == 0 || len(sources) > maxSources || !RelayDisclosureSafe(question, true) {
 		return "", false, ErrRelayDenied
 	}
 	var labels, missing []string

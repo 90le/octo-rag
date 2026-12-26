@@ -4,14 +4,20 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/im"
+	oi "github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/gin-gonic/gin"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 )
@@ -213,8 +219,7 @@ func TestRelayLeadDiscoveryDiagnostics(t *testing.T) {
 	require.Empty(t, cards)
 
 	logs := buf.String()
-	require.Contains(t, logs, "[Relay] discovery skipped target "+targetID+" (capability summary failed: strategy=auto")
-	require.Contains(t, logs, "[Relay] discovery yielded 0 cards from 1 candidate(s) (strategy=auto same_group=0 unavailable=0 origin_failed=0 summary_failed=1 summary_empty=0)")
+	require.Contains(t, logs, "[Relay] discovery skipped/dropped targets (strategy=auto candidates=1 delivered=0 same_group=0 grant_expired=0 cooldown=0 card_invalid=1 origin_failed=0 policy_disabled=0)")
 	require.NotContains(t, logs, secretQuestion)
 	require.NotContains(t, logs, "SECRET_PHRASE_XYZ")
 	require.NotContains(t, logs, "expert_bot")
@@ -262,4 +267,417 @@ func TestRelayLeadDiscoveryExplicitMultiTargetAndPrefixed(t *testing.T) {
 			require.True(t, gotIDs[t3], "missing Mixreach target %s", t3)
 		})
 	}
+}
+
+func TestRelayLeadSixTargetsMultiBatchAndRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		maxBatch int
+	}{
+		{"two_concurrent_batches_3_plus_3", 3},
+		{"single_concurrent_batch_of_6", 6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRelayFlow(t)
+			const dest = "/v1/bot/groups/" + testRelayGroup
+			const source = "/v1/bot/groups/" + flowOrigin + "/members"
+			const threadTmpl = `{"group_no":"%s","short_id":"%s","channel_id":"%s","channel_type":5,"creator_uid":"sender_bot","status":1}`
+			var threadSeq atomic.Int32
+			var recipients sync.Map
+			var sentQuestions sync.Map
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				path := r.URL.Path
+				var request struct {
+					Channel string `json:"channel_id"`
+					Start   uint32 `json:"start_message_seq"`
+					Payload struct {
+						Content string `json:"content"`
+						Mention struct {
+							UIDs []string `json:"uids"`
+						} `json:"mention"`
+					} `json:"payload"`
+				}
+				if path == "/v1/bot/sendMessage" || path == "/v1/bot/messages/sync" {
+					_ = json.NewDecoder(r.Body).Decode(&request)
+				}
+				switch {
+				case path == "/v1/bot/groups/"+flowOrigin:
+					writeRelayFixture(t, w, `{"group_no":"%s","status":1}`, flowOrigin)
+				case path == source:
+					writeRelayFixture(t, w, "%s", `[{"uid":"alice","robot":0,"role":0}]`)
+				case path == dest:
+					writeRelayFixture(t, w, `{"group_no":"%s","status":1}`, testRelayGroup)
+				case path == dest+"/members":
+					writeRelayFixture(t, w, `[%s,
+						{"uid":"prod1_bot","role":0,"owner_uid":"o1","robot":1},
+						{"uid":"prod2_bot","role":0,"owner_uid":"o2","robot":1},
+						{"uid":"prod3_bot","role":0,"owner_uid":"o3","robot":1},
+						{"uid":"prod4_bot","role":0,"owner_uid":"o4","robot":1},
+						{"uid":"prod5_bot","role":0,"owner_uid":"o5","robot":1},
+						{"uid":"prod6_bot","role":0,"owner_uid":"o6","robot":1}
+					]`, relaySender)
+				case path == dest+"/threads":
+					idx := threadSeq.Add(1)
+					child := fmt.Sprintf("123456789012345%d", idx)
+					f.creates.Add(1)
+					writeRelayFixture(t, w, threadTmpl, testRelayGroup, child, testRelayGroup+"____"+child)
+				case strings.HasPrefix(path, dest+"/threads/"):
+					child := strings.TrimPrefix(path, dest+"/threads/")
+					writeRelayFixture(t, w, threadTmpl, testRelayGroup, child, testRelayGroup+"____"+child)
+				case path == "/v1/bot/sendMessage":
+					if request.Channel == flowOrigin {
+						f.replies.Add(1)
+						writeRelayFixture(t, w, "%s", `{"message_id":900}`)
+						return
+					}
+					f.asks.Add(1)
+					uid := request.Payload.Mention.UIDs[0]
+					recipients.Store(request.Channel, uid)
+					sentQuestions.Store(request.Channel, request.Payload.Content)
+					writeRelayFixture(t, w, "%s", `{"message_id":500,"message_seq":1}`)
+				case path == "/v1/bot/messages/sync":
+					if request.Start == 1 {
+						rawQ, _ := sentQuestions.Load(request.Channel)
+						qStr, _ := rawQ.(string)
+						data, _ := json.Marshal(qStr)
+						uid, _ := recipients.Load(request.Channel)
+						writeRelayFixture(t, w, `{"messages":[{"channel_id":"%s","channel_type":5,"message_id":500,"message_seq":1,"from_uid":"sender_bot","payload":{"type":1,"content":%s,"mention":{"uids":["%s"]}}}]}`, request.Channel, data, uid)
+						return
+					}
+					uid, _ := recipients.Load(request.Channel)
+					uidStr, _ := uid.(string)
+					writeRelayFixture(t, w, `{"messages":[{"channel_id":"%s","channel_type":5,"message_id":501,"message_seq":2,"from_uid":"%s","payload":{"type":17,"reply":{"message_id":500},"profile":"octo/v1","card_version":"1.5","card":{"type":"AdaptiveCard","version":"1.5","body":[{"type":"TextBlock","text":"来自%s的答复\n[RELAY_DONE]"}]}}}]}`, request.Channel, uidStr, uidStr)
+				default:
+					w.WriteHeader(404)
+				}
+			}))
+			t.Cleanup(srv.Close)
+			f.a.api.base = srv.URL
+			for i := 1; i <= 6; i++ {
+				f.activate(t, fmt.Sprintf("Prod%d", i), fmt.Sprintf("prod%d_bot", i))
+			}
+
+			in := f.question(t, "42", "alice", "请分别核实 Prod1 到 Prod6 的最新指标口径")
+			in.MaxIterations = 12
+			in.AgentPolicy = &types.CollaborationConfig{
+				Mode:                 types.CollaborationModeAuto,
+				ExternalMaxBatch:     tc.maxBatch,
+				ExternalMaxTurnCalls: 16,
+			}
+			var cards []im.ProductCapability
+			in.Discover = func(c []im.ProductCapability) { cards = c }
+			handled, err := f.run(t, in)
+			require.NoError(t, err)
+			require.False(t, handled)
+			require.Len(t, cards, 6)
+
+			byBot := map[string]im.ProductCapability{}
+			for _, c := range cards {
+				byBot[c.Target.BotUID] = c
+			}
+			var assignments []im.ProductAssignment
+			for i := 1; i <= 6; i++ {
+				assignments = append(assignments, im.ProductAssignment{
+					Target:   byBot[fmt.Sprintf("prod%d_bot", i)].Target,
+					Question: fmt.Sprintf("请说明 Prod%d 的指标口径", i),
+				})
+			}
+
+			in.Discover = nil
+			in.Assignments = assignments[:tc.maxBatch]
+			collected := ""
+			in.Review = func(_ context.Context, first string) (string, error) {
+				for i := 1; i <= tc.maxBatch; i++ {
+					require.Contains(t, first, fmt.Sprintf("来自prod%d_bot的答复", i))
+				}
+				if tc.maxBatch == 3 {
+					extra := in
+					extra.Reply, extra.Review = nil, nil
+					extra.PriorTargets = assignments[:3]
+					extra.Assignments = assignments[3:]
+					extra.Collect = func(raw string) error {
+						collected = raw
+						return nil
+					}
+					owned, e := f.run(t, extra)
+					require.True(t, owned)
+					require.NoError(t, e)
+					for i := 4; i <= 6; i++ {
+						require.Contains(t, collected, fmt.Sprintf("来自prod%d_bot的答复", i))
+					}
+				}
+				return "已汇总六个产品的最新指标口径", nil
+			}
+			f.wantReply = "已汇总六个产品的最新指标口径"
+			handled, err = f.run(t, in)
+			require.NoError(t, err)
+			require.True(t, handled)
+			require.EqualValues(t, 6, f.creates.Load())
+			require.EqualValues(t, 6, f.asks.Load())
+			require.EqualValues(t, 1, f.replies.Load())
+
+			// Verify dynamic batch window validation and recovery helper support BatchSize up to 6.
+			require.True(t, validProductWait(im.ProductWaitProgress{
+				Phase:     "summarize",
+				CollectBy: time.Now().Add(time.Minute),
+				Received:  6,
+				Total:     6,
+			}))
+		})
+	}
+}
+
+func TestRelayZeroSilentDropSixBucketsWarnf(t *testing.T) {
+	f := newRelayFlow(t)
+	f.additionalFlow = true
+
+	// 1. same_group target
+	sgTarget := f.adminRequest(t, "POST", "/targets", gin.H{"account_id": "outgoing", "group_id": flowOrigin, "bot_uid": "sg_bot"})
+	sgID := sgTarget["id"].(string)
+	require.NoError(t, f.a.db.Exec("UPDATE octo_relay_targets SET enabled = 1, revision = 2, rule_json = ? WHERE id = ?",
+		`{"name":"SameGroup","responsibility":"same","scope_ids":["scope"],"roles":["member"],"strategy":"auto"}`, sgID).Error)
+	require.NoError(t, f.a.db.Exec("INSERT INTO octo_relay_grants VALUES (1, ?, 2, 'ok')", sgID).Error)
+
+	// 2. grant_expired target (enabled + policy allowed, but grant_digest missing/mismatched)
+	gePath := f.activate(t, "GrantExpired", "expert_bot")
+	geID := strings.TrimPrefix(gePath, "/targets/")
+	require.NoError(t, f.a.db.Exec("DELETE FROM octo_relay_grants WHERE tenant_id = 1 AND target_id = ?", geID).Error)
+
+	// 3. cooldown target
+	cdPath := f.activate(t, "Cooldown", "second_bot")
+	cdID := strings.TrimPrefix(cdPath, "/targets/")
+	var cdTarget oi.RelayTarget
+	require.NoError(t, f.a.db.Where("tenant_id = 1 AND id = ?", cdID).Take(&cdTarget).Error)
+	h := relayHealth{claims: relayClaims{db: f.a.db}, target: cdTarget}
+	cdRow := h.row()
+	cdRow.Seq = 3
+	cdRow.Child = strconv.FormatInt(time.Now().Add(5*time.Minute).UnixNano(), 10)
+	require.NoError(t, f.a.db.Create(&cdRow).Error)
+
+	// 4. card_invalid target
+	ciPath := f.activate(t, "CardInvalid", "third_bot")
+	ciID := strings.TrimPrefix(ciPath, "/targets/")
+	f.adminRequest(t, "PUT", ciPath+"/rule", map[string]any{"revision": 3, "rule": map[string]any{
+		"name": "CardInvalid", "responsibility": "请访问 https://unsafe.invalid",
+		"scope_ids": []string{"scope"}, "roles": []string{"member"}, "strategy": "auto",
+	}})
+	preflight := f.adminRequest(t, "POST", ciPath+"/preflight", map[string]any{"revision": 4})
+	f.adminRequest(t, "POST", ciPath+"/enable", map[string]any{"revision": 4, "confirmation_token": preflight["confirmation_token"], "confirm_readonly": true, "confirm_audience": true})
+
+	// 5. origin_failed target (preflight fails because bot not in group)
+	ofTarget := f.adminRequest(t, "POST", "/targets", gin.H{"account_id": "outgoing", "group_id": testRelayGroup, "bot_uid": "missing_bot"})
+	ofID := ofTarget["id"].(string)
+	require.NoError(t, f.a.db.Exec("UPDATE octo_relay_targets SET enabled = 1, revision = 2, connection_revision = ?, rule_json = ? WHERE id = ?",
+		cdTarget.ConnectionRevision,
+		`{"name":"OriginFail","responsibility":"fail","scope_ids":["scope"],"roles":["member"],"strategy":"auto"}`, ofID).Error)
+	require.NoError(t, f.a.db.Exec("INSERT INTO octo_relay_grants VALUES (1, ?, 2, 'ok')", ofID).Error)
+
+	// 6. policy_disabled target (excluded by selected agent policy; must NEVER leak name/ID!)
+	pdTarget := f.adminRequest(t, "POST", "/targets", gin.H{"account_id": "outgoing", "group_id": testRelayGroup, "bot_uid": "secret_restricted_bot"})
+	pdID := pdTarget["id"].(string)
+	require.NoError(t, f.a.db.Exec("UPDATE octo_relay_targets SET enabled = 1, revision = 2, connection_revision = ?, rule_json = ? WHERE id = ?",
+		cdTarget.ConnectionRevision,
+		`{"name":"SECRET_RESTRICTED_NAME","responsibility":"restricted","scope_ids":["scope"],"roles":["member"],"strategy":"auto"}`, pdID).Error)
+	require.NoError(t, f.a.db.Exec("INSERT INTO octo_relay_grants VALUES (1, ?, 2, 'ok')", pdID).Error)
+	allowedIDs, err := json.Marshal([]string{sgID, geID, cdID, ciID, ofID})
+	require.NoError(t, err)
+	require.NoError(t, f.a.db.Exec(
+		"INSERT INTO octo_expert_policies(tenant_id,kind,owner_id,mode,target_ids,strategy,revision) VALUES (1,'agent','agent','selected',?,?,1)",
+		string(allowedIDs), "auto",
+	).Error)
+
+	var buf syncLogBuffer
+	log := logrus.New()
+	log.SetOutput(&buf)
+	log.SetLevel(logrus.WarnLevel)
+	entry := logrus.NewEntry(log)
+
+	const secretUserText = "SECRET_USER_QUESTION_PAYLOAD"
+	in := f.question(t, "42", "alice", secretUserText)
+	in.Model = nil
+	var cards []im.ProductCapability
+	in.Discover = func(c []im.ProductCapability) { cards = c }
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	ctx = context.WithValue(ctx, types.LoggerContextKey, entry)
+	ctx = types.WithChannelCollaboration(ctx, &types.ChannelCollaboration{
+		TenantID: in.TenantID, Platform: "octo", ChannelID: in.ChannelID,
+		SenderID: in.Message.UserID, ChatID: in.Message.ChatID, ThreadID: in.Message.ThreadID,
+		SessionID: in.SessionID, ScopeID: in.ScopeID, AccountID: in.AccountID, Reauthorize: in.Recheck,
+		Progress: func(types.ChannelCollaborationStatus) {},
+	})
+
+	handled, err := f.a.RunProductRelay(ctx, in)
+	require.NoError(t, err)
+	require.False(t, handled)
+	require.Empty(t, cards)
+
+	// Also exercise DM policy_disabled drop telemetry.
+	dmIn := f.question(t, "43", "alice", secretUserText)
+	dmIn.Message.ChatType = im.ChatTypeDirect
+	dmIn.AllowDM = false
+	handled, err = f.a.RunProductRelay(ctx, dmIn)
+	require.NoError(t, err)
+	require.False(t, handled)
+
+	logs := buf.String()
+	for _, want := range []string{
+		"same_group=1",
+		"grant_expired=1",
+		"cooldown=1",
+		"card_invalid=1",
+		"origin_failed=1",
+		"policy_disabled=1",
+	} {
+		require.Contains(t, logs, want, "missing bucket %s in logs:\n%s", want, logs)
+	}
+	for _, forbidden := range []string{
+		secretUserText,
+		"SECRET_RESTRICTED_NAME",
+		"secret_restricted_bot",
+		pdID,
+		"bf_fixture_",
+	} {
+		require.NotContains(t, logs, forbidden, "log leaked forbidden content %q", forbidden)
+	}
+}
+
+func TestRelayLeadEightTargetBatchAndNineRejected(t *testing.T) {
+	f := newRelayFlow(t)
+	const dest = "/v1/bot/groups/" + testRelayGroup
+	const source = "/v1/bot/groups/" + flowOrigin + "/members"
+	const threadTmpl = `{"group_no":"%s","short_id":"%s","channel_id":"%s","channel_type":5,"creator_uid":"sender_bot","status":1}`
+	var threadSeq atomic.Int32
+	var recipients sync.Map
+	var sentQuestions sync.Map
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := r.URL.Path
+		var request struct {
+			Channel string `json:"channel_id"`
+			Start   uint32 `json:"start_message_seq"`
+			Payload struct {
+				Content string `json:"content"`
+				Mention struct {
+					UIDs []string `json:"uids"`
+				} `json:"mention"`
+			} `json:"payload"`
+		}
+		if path == "/v1/bot/sendMessage" || path == "/v1/bot/messages/sync" {
+			_ = json.NewDecoder(r.Body).Decode(&request)
+		}
+		switch {
+		case path == "/v1/bot/groups/"+flowOrigin:
+			writeRelayFixture(t, w, `{"group_no":"%s","status":1}`, flowOrigin)
+		case path == source:
+			writeRelayFixture(t, w, "%s", `[{"uid":"alice","robot":0,"role":0}]`)
+		case path == dest:
+			writeRelayFixture(t, w, `{"group_no":"%s","status":1}`, testRelayGroup)
+		case path == dest+"/members":
+			writeRelayFixture(t, w, `[%s,
+				{"uid":"prod1_bot","role":0,"owner_uid":"o1","robot":1},
+				{"uid":"prod2_bot","role":0,"owner_uid":"o2","robot":1},
+				{"uid":"prod3_bot","role":0,"owner_uid":"o3","robot":1},
+				{"uid":"prod4_bot","role":0,"owner_uid":"o4","robot":1},
+				{"uid":"prod5_bot","role":0,"owner_uid":"o5","robot":1},
+				{"uid":"prod6_bot","role":0,"owner_uid":"o6","robot":1},
+				{"uid":"prod7_bot","role":0,"owner_uid":"o7","robot":1},
+				{"uid":"prod8_bot","role":0,"owner_uid":"o8","robot":1},
+				{"uid":"prod9_bot","role":0,"owner_uid":"o9","robot":1}
+			]`, relaySender)
+		case path == dest+"/threads":
+			idx := threadSeq.Add(1)
+			child := fmt.Sprintf("123456789012345%d", idx)
+			f.creates.Add(1)
+			writeRelayFixture(t, w, threadTmpl, testRelayGroup, child, testRelayGroup+"____"+child)
+		case strings.HasPrefix(path, dest+"/threads/"):
+			child := strings.TrimPrefix(path, dest+"/threads/")
+			writeRelayFixture(t, w, threadTmpl, testRelayGroup, child, testRelayGroup+"____"+child)
+		case path == "/v1/bot/sendMessage":
+			if request.Channel == flowOrigin {
+				f.replies.Add(1)
+				writeRelayFixture(t, w, "%s", `{"message_id":900}`)
+				return
+			}
+			f.asks.Add(1)
+			uid := request.Payload.Mention.UIDs[0]
+			recipients.Store(request.Channel, uid)
+			sentQuestions.Store(request.Channel, request.Payload.Content)
+			writeRelayFixture(t, w, "%s", `{"message_id":500,"message_seq":1}`)
+		case path == "/v1/bot/messages/sync":
+			if request.Start == 1 {
+				rawQ, _ := sentQuestions.Load(request.Channel)
+				qStr, _ := rawQ.(string)
+				data, _ := json.Marshal(qStr)
+				uid, _ := recipients.Load(request.Channel)
+				writeRelayFixture(t, w, `{"messages":[{"channel_id":"%s","channel_type":5,"message_id":500,"message_seq":1,"from_uid":"sender_bot","payload":{"type":1,"content":%s,"mention":{"uids":["%s"]}}}]}`, request.Channel, data, uid)
+				return
+			}
+			uid, _ := recipients.Load(request.Channel)
+			uidStr, _ := uid.(string)
+			writeRelayFixture(t, w, `{"messages":[{"channel_id":"%s","channel_type":5,"message_id":501,"message_seq":2,"from_uid":"%s","payload":{"type":17,"reply":{"message_id":500},"profile":"octo/v1","card_version":"1.5","card":{"type":"AdaptiveCard","version":"1.5","body":[{"type":"TextBlock","text":"来自%s的答复\n[RELAY_DONE]"}]}}}]}`, request.Channel, uidStr, uidStr)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	f.a.api.base = srv.URL
+	for i := 1; i <= 9; i++ {
+		f.activate(t, fmt.Sprintf("Prod%d", i), fmt.Sprintf("prod%d_bot", i))
+	}
+
+	in := f.question(t, "42", "alice", "请核实 Prod1 到 Prod9 的最新指标口径")
+	in.MaxIterations = 12
+	in.AgentPolicy = &types.CollaborationConfig{
+		Mode:                 types.CollaborationModeAuto,
+		ExternalMaxBatch:     8,
+		ExternalMaxTurnCalls: 16,
+	}
+	var cards []im.ProductCapability
+	in.Discover = func(c []im.ProductCapability) { cards = c }
+	handled, err := f.run(t, in)
+	require.NoError(t, err)
+	require.False(t, handled)
+	require.Len(t, cards, 9)
+
+	byBot := map[string]im.ProductCapability{}
+	for _, c := range cards {
+		byBot[c.Target.BotUID] = c
+	}
+	var assignments []im.ProductAssignment
+	for i := 1; i <= 9; i++ {
+		assignments = append(assignments, im.ProductAssignment{
+			Target:   byBot[fmt.Sprintf("prod%d_bot", i)].Target,
+			Question: fmt.Sprintf("请说明 Prod%d 的指标口径", i),
+		})
+	}
+
+	// 9-target batch must be rejected.
+	nine := in
+	nine.Discover = nil
+	nine.Assignments = assignments
+	nine.Review = func(context.Context, string) (string, error) { return "不应执行", nil }
+	handled, err = f.run(t, nine)
+	require.True(t, handled)
+	require.ErrorIs(t, err, oi.ErrRelayDenied)
+	require.Zero(t, f.asks.Load())
+
+	// 8-target batch succeeds.
+	in.Discover = nil
+	in.Assignments = assignments[:8]
+	in.Review = func(_ context.Context, first string) (string, error) {
+		for i := 1; i <= 8; i++ {
+			require.Contains(t, first, fmt.Sprintf("来自prod%d_bot的答复", i))
+		}
+		return "已汇总八个产品的最新指标口径", nil
+	}
+	f.wantReply = "已汇总八个产品的最新指标口径"
+	handled, err = f.run(t, in)
+	require.NoError(t, err)
+	require.True(t, handled)
+	require.EqualValues(t, 8, f.creates.Load())
+	require.EqualValues(t, 8, f.asks.Load())
+	require.EqualValues(t, 1, f.replies.Load())
 }

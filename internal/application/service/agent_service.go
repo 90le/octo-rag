@@ -503,6 +503,11 @@ func (s *agentService) CreateAgentEngine(
 	// Register after child grants are frozen. This capability is owned by
 	// one authenticated IM receipt and cannot be inherited by worker agents.
 	if !blocked && !applicationDelegationDenied(ctx) && collaboration.FromContext(ctx) == nil {
+		if collabCfg := types.CollaborationConfigFromContext(ctx); collabCfg != nil {
+			toolRegistry.SetExternalPolicyLimits(collabCfg.ExternalMaxBatch, collabCfg.ExternalMaxTurnCalls)
+		} else if config != nil && config.Collaboration != nil {
+			toolRegistry.SetExternalPolicyLimits(config.Collaboration.ExternalMaxBatch, config.Collaboration.ExternalMaxTurnCalls)
+		}
 		toolRegistry.RegisterMemberDelegation(tools.ProductConsultationFromContext(ctx, sessionID))
 	}
 	s.attachBackgroundWork(ctx, engine, toolRegistry, sessionID, assistantMessageID)

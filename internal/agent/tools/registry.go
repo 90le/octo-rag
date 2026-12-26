@@ -19,6 +19,11 @@ import (
 // JSON envelopes. Ordinary tools and diagnostic errors retain their own cap.
 const MemberResultChars = 1 << 20
 
+// maxModelToolDescriptionRunes caps any single non-catalog tool description
+// emitted in GetModelFunctionDefinitions. ToolDiscoverMCPTools has its own
+// 16 KiB byte budget in mcp_catalog.go.
+const maxModelToolDescriptionRunes = 4096
+
 // IsMemberResultTool covers both sides of nested delegation. Applying the
 // ordinary cap to either wrapper would clip the same evidence twice.
 func IsMemberResultTool(name string) bool {
@@ -31,14 +36,26 @@ func IsMemberResultTool(name string) bool {
 
 // ToolRegistry manages the registration and retrieval of tools
 type ToolRegistry struct {
-	executionGuard    func(context.Context, types.Tool) error
-	mcpCallGuard      MCPCallGuard
-	tools             map[string]types.Tool
-	deferred          map[string]bool
-	mcpDirect         bool // Full exposure is an explicit compatibility path.
-	mcpPrepared       bool
-	mcpPositions      map[string]mcpExposurePositions
-	maxToolOutputSize int // maximum chars for tool output (0 = use DefaultMaxToolOutput)
+	executionGuard       func(context.Context, types.Tool) error
+	mcpCallGuard         MCPCallGuard
+	tools                map[string]types.Tool
+	deferred             map[string]bool
+	mcpDirect            bool // Full exposure is an explicit compatibility path.
+	mcpPrepared          bool
+	mcpPositions         map[string]mcpExposurePositions
+	maxToolOutputSize    int // maximum chars for tool output (0 = use DefaultMaxToolOutput)
+	externalMaxBatch     int
+	externalMaxTurnCalls int
+}
+
+// SetExternalPolicyLimits records resolved external batch and turn-call
+// limits for delegate_agent when the remote tool does not supply them.
+func (r *ToolRegistry) SetExternalPolicyLimits(maxBatch, maxTurnCalls int) {
+	if r == nil {
+		return
+	}
+	r.externalMaxBatch = types.NormalizeExternalMaxBatch(maxBatch)
+	r.externalMaxTurnCalls = types.NormalizeExternalMaxTurnCalls(maxTurnCalls, 0)
 }
 
 // outputLimitProvider is implemented by tools that expose a caller-configurable
@@ -194,13 +211,28 @@ func (r *ToolRegistry) functionDefinitions(modelOnly bool) []types.FunctionDefin
 			continue
 		}
 		tool := r.tools[name]
+		desc := tool.Description()
+		if modelOnly && name != ToolDiscoverMCPTools {
+			desc = trimToolDescriptionRunes(desc, maxModelToolDescriptionRunes)
+		}
 		definitions = append(definitions, types.FunctionDefinition{
 			Name:        tool.Name(),
-			Description: tool.Description(),
+			Description: desc,
 			Parameters:  tool.Parameters(),
 		})
 	}
 	return definitions
+}
+
+func trimToolDescriptionRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	runes := []rune(s)
+	if maxRunes <= 3 {
+		return string(runes[:maxRunes])
+	}
+	return string(runes[:maxRunes-3]) + "..."
 }
 
 // ExecuteTool executes a tool by name with the given arguments
@@ -271,7 +303,7 @@ func (r *ToolRegistry) execute(ctx context.Context, tool types.Tool, args json.R
 	}
 	if guard := toolExecutionGuardFromContext(ctx); guard != nil {
 		if err := guard(ctx, tool); err != nil {
-			if tool.Name() == ToolDelegateAgent || tool.Name() == ToolConsultProduct {
+			if tool.Name() == ToolDelegateAgent || tool.Name() == ToolDelegateEvidence || tool.Name() == ToolConsultProduct {
 				return MemberFailure("denied", "none"), nil
 			}
 			return &types.ToolResult{Success: false, Error: err.Error()}, err

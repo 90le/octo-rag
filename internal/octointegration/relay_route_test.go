@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -333,4 +334,68 @@ func TestRelayRouteNoInternalAllowsExternalAndRejectsUnknownSlash(t *testing.T) 
 		require.NoError(t, err, blocked)
 		require.Equal(t, localRelay("local_only"), d, blocked)
 	}
+}
+
+func TestRelayRouteDynamicExternalPolicyBounds(t *testing.T) {
+	ctx := t.Context()
+
+	// Defaults when unconfigured: 3 batch / 16 turn calls.
+	batch, ok := effectiveRelayMaxBatch(ctx, 0)
+	require.True(t, ok)
+	require.Equal(t, types.DefaultExternalMaxBatch, batch)
+	calls, ok := effectiveRelayMaxTurnCalls(ctx, 0)
+	require.True(t, ok)
+	require.Equal(t, types.DefaultExternalMaxTurnCalls, calls)
+
+	// Explicit limits up to 8 / 32, clamped at MaxExternalMaxBatch / MaxExternalMaxTurnCalls.
+	batch, ok = effectiveRelayMaxBatch(ctx, 6)
+	require.True(t, ok)
+	require.Equal(t, 6, batch)
+	batch, ok = effectiveRelayMaxBatch(ctx, 10)
+	require.True(t, ok)
+	require.Equal(t, types.MaxExternalMaxBatch, batch)
+	calls, ok = effectiveRelayMaxTurnCalls(ctx, 32)
+	require.True(t, ok)
+	require.Equal(t, 32, calls)
+	calls, ok = effectiveRelayMaxTurnCalls(ctx, 48)
+	require.True(t, ok)
+	require.Equal(t, types.MaxExternalMaxTurnCalls, calls)
+
+	// Context CollaborationConfig can supply or narrow limits, never widen above explicit.
+	ctxCfg := types.WithCollaborationConfig(ctx, &types.CollaborationConfig{
+		Mode:                 types.CollaborationModeAuto,
+		ExternalMaxBatch:     6,
+		ExternalMaxTurnCalls: 24,
+	})
+	batch, ok = effectiveRelayMaxBatch(ctxCfg, 0)
+	require.True(t, ok)
+	require.Equal(t, 6, batch)
+	batch, ok = effectiveRelayMaxBatch(ctxCfg, 8)
+	require.True(t, ok)
+	require.Equal(t, 6, batch)
+	batch, ok = effectiveRelayMaxBatch(ctxCfg, 4)
+	require.True(t, ok)
+	require.Equal(t, 4, batch)
+
+	calls, ok = effectiveRelayMaxTurnCalls(ctxCfg, 0)
+	require.True(t, ok)
+	require.Equal(t, 24, calls)
+	calls, ok = effectiveRelayMaxTurnCalls(ctxCfg, 32)
+	require.True(t, ok)
+	require.Equal(t, 24, calls)
+
+	// Negative limits fail closed.
+	_, ok = effectiveRelayMaxBatch(ctx, -1)
+	require.False(t, ok)
+	_, ok = effectiveRelayMaxTurnCalls(ctx, -1)
+	require.False(t, ok)
+
+	s, _, _, in := routeFixture(t, "auto")
+	in.ExternalMaxBatch = -1
+	_, err := s.Route(ctx, 1, in)
+	require.ErrorIs(t, err, ErrInvalid)
+	in.ExternalMaxBatch = 0
+	in.ExternalMaxTurnCalls = -1
+	_, err = s.Route(ctx, 1, in)
+	require.ErrorIs(t, err, ErrInvalid)
 }

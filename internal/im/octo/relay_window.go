@@ -126,15 +126,27 @@ func (f *relayChannel) checkRelayAskControl(ctx context.Context) error {
 	if present {
 		if w.Choice == "stop" {
 			f.finishRelayStopNoReply(ctx)
+			var b relayDropBuckets
+			b.policyDisabled.Add(1)
+			b.warn(ctx, "ask_control", f.strategy, len(f.selected), 0)
 			return oi.NewRelayNotSent("stop")
 		}
 		if w.Choice == "answer" {
+			var b relayDropBuckets
+			b.originFailed.Add(1)
+			b.warn(ctx, "ask_control", f.strategy, len(f.selected), 0)
 			if state != "processing" {
 				return oi.ErrRelayDenied
 			}
 			return oi.NewRelayNotSent("answer")
 		}
-		if state != "processing" || w.Closed {
+		naturallyCompletedBatch := f.in.Collect != nil && w.Closed &&
+			w.BatchSize > 0 && w.Ready>>1 == (uint32(1)<<w.BatchSize)-1 &&
+			(w.PerRequest || time.Now().Before(w.CollectBy))
+		if state != "processing" || (w.Closed && !naturallyCompletedBatch) {
+			var b relayDropBuckets
+			b.originFailed.Add(1)
+			b.warn(ctx, "ask_control", f.strategy, len(f.selected), 0)
 			return oi.ErrRelayDenied
 		}
 	}
@@ -142,6 +154,9 @@ func (f *relayChannel) checkRelayAskControl(ctx context.Context) error {
 		return err
 	}
 	if present && !w.PerRequest && !time.Now().Before(w.HardBy) {
+		var b relayDropBuckets
+		b.originFailed.Add(1)
+		b.warn(ctx, "ask_control", f.strategy, len(f.selected), 0)
 		return oi.ErrRelayDenied
 	}
 	return nil
@@ -157,9 +172,15 @@ func (f *relayChannel) checkRelayDeliveryControl(ctx context.Context) error {
 	}
 	if w.Choice == "stop" {
 		f.finishRelayStopNoReply(ctx)
+		var b relayDropBuckets
+		b.policyDisabled.Add(1)
+		b.warn(ctx, "delivery_control", f.strategy, len(f.selected), 0)
 		return oi.NewRelayNotSent("stop")
 	}
 	if state != "processing" {
+		var b relayDropBuckets
+		b.originFailed.Add(1)
+		b.warn(ctx, "delivery_control", f.strategy, len(f.selected), 0)
 		return oi.ErrRelayDenied
 	}
 	return nil
@@ -532,6 +553,9 @@ func (f *relayChannel) checkRelayContinuation(ctx context.Context) error {
 	}
 	w, ok := readRelayWindow(raw)
 	if !ok || w.Choice == "answer" || w.Choice == "stop" || (f.in.WaitOwner != "" && w.Owner != f.in.WaitOwner) {
+		var b relayDropBuckets
+		b.originFailed.Add(1)
+		b.warn(ctx, "continuation_control", f.strategy, len(f.selected), 0)
 		if stopErr := f.terminalRelayStop(ctx); stopErr != nil {
 			return stopErr
 		}
@@ -543,6 +567,9 @@ func (f *relayChannel) checkRelayContinuation(ctx context.Context) error {
 	// Legacy receipts retain the old soft cutoff. Confirmed-send tasks keep
 	// running past the observer window and can still receive follow-up work.
 	if !w.PerRequest && !time.Now().Before(w.CollectBy) {
+		var b relayDropBuckets
+		b.originFailed.Add(1)
+		b.warn(ctx, "continuation_control", f.strategy, len(f.selected), 0)
 		return oi.ErrRelayDenied
 	}
 	return nil

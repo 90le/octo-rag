@@ -3,6 +3,7 @@ package octointegration
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -195,4 +196,26 @@ func TestRecoveredAnswerKeepsLongSelectedOriginal(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, partial)
 	require.Zero(t, budget)
+}
+
+func TestSynthesizeRelayAnswerSupports32Sources(t *testing.T) {
+	sources := make([]RelaySummarySource, types.MaxExternalMaxTurnCalls)
+	for i := range sources {
+		sources[i] = RelaySummarySource{
+			External:    true,
+			DisplayName: fmt.Sprintf("专家%d", i+1),
+			Text:        fmt.Sprintf("结论%d", i+1),
+		}
+	}
+	model := relayReviewModel{t: t, question: "汇总", result: `{"answer":"已汇总","support":[{"source":1},{"source":32}],"gap":""}`}
+	answer, partial, err := SynthesizeRelayAnswer(t.Context(), model, "汇总", sources)
+	require.NoError(t, err)
+	require.False(t, partial)
+	require.Contains(t, answer, "专家1")
+	require.Contains(t, answer, "专家32")
+
+	// 33 sources exceed MaxExternalMaxTurnCalls (32) and fail closed.
+	over := append(sources, RelaySummarySource{External: true, DisplayName: "专家33", Text: "结论33"})
+	_, _, err = SynthesizeRelayAnswer(t.Context(), model, "汇总", over)
+	require.ErrorIs(t, err, ErrRelayDenied)
 }

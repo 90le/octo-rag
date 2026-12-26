@@ -2,6 +2,7 @@ package octointegration
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -297,4 +298,60 @@ func TestRelayBatchClosePreservesReadyTurnsUnlessRevoked(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "cancelled", turn.State)
 	}
+}
+
+func TestMultiRelayDynamicBatchLimit(t *testing.T) {
+	ctx, s, m, o, p, runner := makeBatch(t)
+	for i := 3; i <= types.MaxExternalMaxBatch; i++ {
+		reg, err := s.RegisterTarget(ctx, 1, "relay", fmt.Sprintf("dedicated-%d", i), "expert")
+		require.NoError(t, err)
+		rule := sampleRelayRule(o.ScopeID)
+		rule.Name = fmt.Sprintf("Product%d", i)
+		rule.Aliases = nil
+		view, err := s.saveRule(ctx, 1, reg.ID, reg.Revision, rule)
+		require.NoError(t, err)
+		require.NoError(t, s.SetEnabled(ctx, 1, reg.ID, view.Revision, true))
+		m.grant.ids = append(m.grant.ids, reg.ID)
+		m.input.Products = append(m.input.Products, RelayProductQuestion{
+			Product:  rule.Name,
+			Question: fmt.Sprintf("查询例%d", i),
+		})
+	}
+	require.Len(t, m.input.Products, 8)
+
+	// Without ExternalMaxBatch in context, default ceiling 3 rejects 8 products.
+	_, err := s.PrepareRelayBatch(ctx, o, "original", time.Now().Add(time.Minute))
+	require.ErrorIs(t, err, ErrRelayDenied)
+	require.Empty(t, m.keys)
+
+	// With ExternalMaxBatch = 6, 8 products still exceed 6.
+	ctx6 := types.WithCollaborationConfig(ctx, &types.CollaborationConfig{
+		Mode:             types.CollaborationModeAuto,
+		ExternalMaxBatch: 6,
+	})
+	_, err = s.PrepareRelayBatch(ctx6, o, "original", time.Now().Add(time.Minute))
+	require.ErrorIs(t, err, ErrRelayDenied)
+
+	// With ExternalMaxBatch = 8, all 8 products prepare, spawn, complete, and deliver.
+	ctx8 := types.WithCollaborationConfig(ctx, &types.CollaborationConfig{
+		Mode:             types.CollaborationModeAuto,
+		ExternalMaxBatch: types.MaxExternalMaxBatch,
+	})
+	b, err := s.PrepareRelayBatch(ctx8, o, "original", time.Now().Add(time.Minute))
+	require.NoError(t, err)
+	*runner = b
+	t.Cleanup(func() { b.Close(ctx8) })
+	require.Len(t, b.jobs, 8)
+	require.NoError(t, b.Spawn(ctx8))
+	require.Eventually(t, func() bool {
+		p.Runtime.Tick(ctx8)
+		done, err := b.Progress(ctx8)
+		return err == nil && done
+	}, 10*time.Second, 20*time.Millisecond)
+	require.Len(t, m.keys, 8)
+	state, err := b.Deliver(ctx8)
+	require.NoError(t, err)
+	require.Equal(t, "delivered", state)
+	require.Len(t, m.deliveries, 1)
+	require.Contains(t, m.deliveries[0].text, "【产品助手 · Product8】")
 }

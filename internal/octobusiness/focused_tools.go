@@ -44,76 +44,146 @@ const knowledgePreviewDescription = "Preview a knowledge change; action is requi
 	"scope_id. If the user explicitly wants a different scope, explain it cannot be changed from here " +
 	"and do not propose a change to the current scope. Never publish automatically."
 
-// NewTools exposes focused model-facing signatures while reusing the same
-// principal validation, authorization, idempotency and confirmation executor.
-// octo_knowledge_operations remains the settings group and legacy entry point.
-func NewTools(service *Service) []types.Tool {
-	legacy := NewTool(service)
-	var schema struct {
-		Properties map[string]json.RawMessage `json:"properties"`
+// FocusedToolNames returns the 7 canonical focused tool names backed by the
+// ToolGroupKnowledgeOperations settings group.
+func FocusedToolNames() []string {
+	return []string{
+		ToolConfiguration,
+		ToolContacts,
+		ToolIssues,
+		ToolKnowledgePreview,
+		ToolKnowledgeConfirm,
+		ToolKnowledgeDocuments,
+		ToolReport,
 	}
-	// The legacy schema is a compile-time constant and is also covered by tests.
-	if err := json.Unmarshal(legacy.Parameters(), &schema); err != nil {
-		panic(err)
-	}
-	makeTool := func(name, description string, fields, required []string, overrides map[string]any) types.Tool {
-		// JSON Schema requires an array (or an omitted keyword), never null.
-		if required == nil {
-			required = []string{}
-		}
-		props := map[string]json.RawMessage{}
-		for _, field := range fields {
-			definition, ok := schema.Properties[field]
-			if !ok || len(definition) == 0 {
-				panic("unknown focused tool parameter: " + field)
-			}
-			props[field] = definition
-		}
-		for field, definition := range overrides {
-			props[field], _ = json.Marshal(definition)
-		}
-		params, _ := json.Marshal(map[string]any{"type": "object", "additionalProperties": false, "properties": props, "required": required})
-		return &focusedTool{name: name, description: description, parameters: params, fields: props, required: required, legacy: legacy}
-	}
-	return []types.Tool{
-		newKnowledgeDocumentsTool(service),
-		makeTool(ToolConfiguration, "Read the current verified Octo scope, readable/manageable knowledge bases and creation capability. Takes no arguments. Use the returned IDs to resolve the user's target; never ask users for backend IDs. An empty manageable list alone does not decide creation permission.", nil, []string{}, nil),
-		makeTool(ToolContacts, "Find responsible contacts for the currently authorized knowledge bases. Optional knowledge_base_id narrows the result. Display returned native contacts; do not notify or message them.", []string{"knowledge_base_id"}, []string{}, nil),
-		makeTool(ToolIssues, issueDescription, []string{
+}
+
+type focusedToolSpec struct {
+	name        string
+	description string
+	fields      []string
+	required    []string
+	overrides   map[string]any
+}
+
+var focusedToolSpecs = []focusedToolSpec{
+	{
+		name:        ToolConfiguration,
+		description: "Read the current verified Octo scope, readable/manageable knowledge bases and creation capability. Takes no arguments. Use the returned IDs to resolve the user's target; never ask users for backend IDs. An empty manageable list alone does not decide creation permission.",
+		required:    []string{},
+	},
+	{
+		name:        ToolContacts,
+		description: "Find responsible contacts for the currently authorized knowledge bases. Optional knowledge_base_id narrows the result. Display returned native contacts; do not notify or message them.",
+		fields:      []string{"knowledge_base_id"},
+		required:    []string{},
+	},
+	{
+		name:        ToolIssues,
+		description: issueDescription,
+		fields: []string{
 			"knowledge_base_id", "issue_id", "kind", "title", "description", "expected", "steps",
 			"retrieval_status", "status", "note", "keyword", "from", "to", "page", "page_size",
-		}, []string{"action"}, map[string]any{
+		},
+		required: []string{"action"},
+		overrides: map[string]any{
 			"action": map[string]any{
 				"type": "string", "enum": []string{"create", "list", "get", "update"},
 				"description": "create previews an issue using kind, title, description and knowledge_base_id " +
 					"(defaults for one readable KB). A bug also needs steps and expected behavior. " +
 					"get/update require issue_id. update also needs status.",
 			},
-			"input_clarifications_needed": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Only facts unclear in the user's own input, e.g. which product or reproduction steps. NOT the unknown answer. A clear question such as asking the price has no input ambiguity even when no price exists in the knowledge base; use [] and record the missing answer as kind=missing after verified retrieval."},
-		}),
-		makeTool(ToolKnowledgePreview, knowledgePreviewDescription,
-			[]string{"action", "knowledge_base_id", "knowledge_id", "name", "content"},
-			[]string{"action"}, map[string]any{
-				"action": map[string]any{
-					"type": "string",
-					"enum": []string{
-						"create_kb", "rename", "save_draft", "publish",
-						"delete_document", "bind", "unbind", "delete_kb",
-					},
-					"description": "Required. create_kb: name (template KB optional/readable); rename: name; " +
-						"save_draft: name+content; publish: knowledge_id+name+content; " +
-						"delete_document: knowledge_id. All except create_kb need an authorized target KB; " +
-						"rename/save_draft can default only the sole manageable KB. " +
-						"bind/unbind/delete_kb need an explicit resolved knowledge_base_id.",
+			"input_clarifications_needed": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "string"},
+				"description": "Only facts unclear in the user's own input, e.g. which product or reproduction steps. NOT the unknown answer. A clear question such as asking the price has no input ambiguity even when no price exists in the knowledge base; use [] and record the missing answer as kind=missing after verified retrieval.",
+			},
+		},
+	},
+	{
+		name:        ToolKnowledgePreview,
+		description: knowledgePreviewDescription,
+		fields:      []string{"action", "knowledge_base_id", "knowledge_id", "name", "content"},
+		required:    []string{"action"},
+		overrides: map[string]any{
+			"action": map[string]any{
+				"type": "string",
+				"enum": []string{
+					"create_kb", "rename", "save_draft", "publish",
+					"delete_document", "bind", "unbind", "delete_kb",
 				},
-			}),
-		makeTool(ToolKnowledgeConfirm, "Confirm or cancel a previously returned knowledge preview only after the same user sends the exact confirmation_command or cancellation_command returned by the server in this conversation. The command includes its OP-ID. A bare confirmation such as 确认创建 is incomplete, not a permission denial: show the exact server command. Never confirm on behalf of the user; the existing server authorization and replay guards remain authoritative.", []string{"proposal_id"}, []string{"proposal_id", "decision"}, map[string]any{
+				"description": "Required. create_kb: name (template KB optional/readable); rename: name; " +
+					"save_draft: name+content; publish: knowledge_id+name+content; " +
+					"delete_document: knowledge_id. All except create_kb need an authorized target KB; " +
+					"rename/save_draft can default only the sole manageable KB. " +
+					"bind/unbind/delete_kb need an explicit resolved knowledge_base_id.",
+			},
+		},
+	},
+	{
+		name: ToolKnowledgeConfirm,
+		description: "Confirm or cancel a previously returned knowledge preview only after the same user " +
+			"sends the exact confirmation_command or cancellation_command returned by the server in " +
+			"this conversation. The command includes its OP-ID. A bare confirmation such as 确认创建 " +
+			"is incomplete, not a permission denial: show the exact server command. Never confirm on " +
+			"behalf of the user; the existing server authorization and replay guards remain authoritative.",
+		fields:   []string{"proposal_id"},
+		required: []string{"proposal_id", "decision"},
+		overrides: map[string]any{
 			"decision": map[string]any{"type": "string", "enum": []string{"confirm", "cancel"}, "description": "The same user's explicit decision for this proposal."},
-		}),
-		makeTool(ToolReport, "Summarize registered issues in the currently authorized scope and requested period. Optional format is text, markdown, html or csv; choose a file format only when requested. Preserve scope, period, truncation and counting limitations. A report counts recorded issues, not every question or overall answer rate. Only claim file delivery when the tool confirms it.", []string{"knowledge_base_id", "kind", "status", "keyword", "from", "to", "page", "page_size"}, []string{}, map[string]any{
+		},
+	},
+	{
+		name:        ToolReport,
+		description: "Summarize registered issues in the currently authorized scope and requested period. Optional format is text, markdown, html or csv; choose a file format only when requested. Preserve scope, period, truncation and counting limitations. A report counts recorded issues, not every question or overall answer rate. Only claim file delivery when the tool confirms it.",
+		fields:      []string{"knowledge_base_id", "kind", "status", "keyword", "from", "to", "page", "page_size"},
+		required:    []string{},
+		overrides: map[string]any{
 			"format": map[string]any{"type": "string", "enum": []string{"text", "markdown", "html", "csv"}, "description": "Omit for text. Use html, csv or markdown for an explicitly requested report file."},
-		}),
+		},
+	},
+}
+
+// NewTools exposes focused model-facing signatures while reusing the same
+// principal validation, authorization, idempotency, schema SSOT and confirmation
+// executor. octo_knowledge_operations remains the settings group and legacy entry point.
+func NewTools(service *Service) []types.Tool {
+	legacy := NewTool(service)
+	sharedProps := knowledgeToolPropertySchemas()
+	out := make([]types.Tool, 0, len(focusedToolSpecs)+1)
+	out = append(out, newKnowledgeDocumentsTool(service))
+	for _, spec := range focusedToolSpecs {
+		required := spec.required
+		if required == nil {
+			required = []string{}
+		}
+		props := map[string]json.RawMessage{}
+		for _, field := range spec.fields {
+			definition, ok := sharedProps[field]
+			if !ok || len(definition) == 0 {
+				panic("unknown focused tool parameter: " + field)
+			}
+			props[field] = definition
+		}
+		for field, definition := range spec.overrides {
+			props[field], _ = json.Marshal(definition)
+		}
+		params, _ := json.Marshal(map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"properties":           props,
+			"required":             required,
+		})
+		out = append(out, &focusedTool{
+			name:        spec.name,
+			description: spec.description,
+			parameters:  params,
+			fields:      props,
+			required:    required,
+			legacy:      legacy,
+		})
 	}
+	return out
 }
 
 type focusedTool struct {

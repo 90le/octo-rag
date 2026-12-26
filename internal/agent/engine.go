@@ -497,14 +497,7 @@ func (e *AgentEngine) Execute(
 	if e.toolRegistry != nil {
 		e.toolRegistry.RememberMCPHistory(messages)
 		e.toolRegistry.RefreshMCPTools(ctx)
-		if evidence := e.prepareAnswerEvidencePreflight(ctx, state, query); evidence != "" {
-			if len(messages) > 0 && messages[0].Role == "system" {
-				messages[0].Content += "\n\n" + evidence
-			} else {
-				messages = append([]chat.Message{{Role: "system", Content: evidence}}, messages...)
-			}
-			logger.Infof(ctx, "[Agent] Added system-owned answer evidence preflight (%d chars)", len(evidence))
-		}
+		e.ensureAnswerEvidencePreflight(ctx, state, &messages, query)
 	}
 
 	// Get tool definitions for function calling
@@ -1286,6 +1279,7 @@ func (e *AgentEngine) runReActIteration(
 		len(response.ToolCalls) == 0 &&
 		answerevidence.NeedsEvidenceRetry(ctx, response.Content) {
 		if answerevidence.CanRetryEvidence(ctx) {
+			e.ensureAnswerEvidencePreflight(ctx, state, messagesPtr, query)
 			step.IntermediateAnswer = true
 			state.RoundSteps = append(state.RoundSteps, historyStep(step))
 			*messagesPtr = e.appendToolResults(*messagesPtr, step)

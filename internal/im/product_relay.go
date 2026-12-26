@@ -11,6 +11,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/agent/relayplanner"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/event"
+	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/models/chat"
 
 	"github.com/Tencent/WeKnora/internal/types"
@@ -72,6 +73,12 @@ func (in ProductRelayInput) JointPolicy() OctoTeamPolicy {
 		p = octoAgentPolicy(in.Channel, in.AgentPolicy, in.expertPolicy())
 	}
 	return p
+}
+
+// ExternalPolicyLimits returns the effective clamped (ExternalMaxBatch,
+// ExternalMaxTurnCalls) for this relay turn without scanning expert catalogs.
+func (in ProductRelayInput) ExternalPolicyLimits() (maxBatch, maxTurnCalls int) {
+	return ExternalPolicyLimits(in.Channel, in.AgentPolicy, in.MaxIterations)
 }
 
 // ProductRelay is optional. Decline before starting work to continue regular
@@ -171,12 +178,14 @@ func (s *Service) runProductRelay(ctx context.Context, req *qaRequest, lead *lea
 	hasAttachment := OctoMessageHasAttachment(&b.msg)
 	hasExplicitText := OctoMessageHasExplicitText(&b.msg)
 	if hasAttachment && !hasExplicitText {
+		logger.Warnf(ctx, "[Relay] external relay skipped before dispatch (stage=attachment_gate same_group=0 grant_expired=0 cooldown=0 card_invalid=0 origin_failed=0 policy_disabled=1)")
 		return false
 	}
 	allowDM := false
 	if b.msg.ChatType != ChatTypeGroup {
 		decision, _ := octoRelayAccessDecision(req, false, true)
 		if !decision.Enabled {
+			logger.Warnf(ctx, "[Relay] external relay skipped before dispatch (stage=dm_gate same_group=0 grant_expired=0 cooldown=0 card_invalid=0 origin_failed=0 policy_disabled=1)")
 			return false
 		}
 		allowDM = true

@@ -1,13 +1,16 @@
 package octo
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/im"
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -173,4 +176,50 @@ func TestRelayNaturalQuestionPreservesNativeSpelling(t *testing.T) {
 	question, ok = naturalRelayQuestion("产品甲口径？；产品乙口径？", "产品甲口径?")
 	require.True(t, ok)
 	require.Equal(t, "产品甲口径？", question)
+}
+
+func TestRelayMultiBatchRejectsSingleTargetOnlyModes(t *testing.T) {
+	f := newRelayFlow(t)
+	f.additionalFlow = true
+	f.activate(t, "Example", "expert_bot")
+	f.activate(t, "Sample", "second_bot")
+	f.activate(t, "Third", "third_bot")
+
+	in := f.question(t, "42", "alice", "请分别了解三个平台的说明")
+	in.AgentPolicy = &types.CollaborationConfig{Mode: types.CollaborationModeAuto, ExternalMaxBatch: 3, ExternalMaxTurnCalls: 16}
+	var cards []im.ProductCapability
+	in.Discover = func(c []im.ProductCapability) { cards = c }
+	_, err := f.run(t, in)
+	require.NoError(t, err)
+	require.Len(t, cards, 3)
+
+	in.Discover = nil
+	in.Assignments = []im.ProductAssignment{{Target: cards[0].Target, Question: "Example 如何配置"}}
+	in.Review = func(_ context.Context, _ string) (string, error) {
+		extra := in
+		extra.Reply, extra.Review = nil, nil
+		extra.PriorTargets = in.Assignments
+		extra.Collect = func(string) error { return nil }
+
+		// Multi-target batch with ContinueTopic must be rejected.
+		extra.Assignments = []im.ProductAssignment{
+			{Target: cards[1].Target, Question: "Sample 使用方法"},
+			{Target: cards[0].Target, Question: "Example 进一步解释", ContinueTopic: true},
+		}
+		_, e := f.run(t, extra)
+		require.ErrorIs(t, e, oi.ErrRelayDenied)
+
+		// Multi-target batch with intent=request must be rejected.
+		extra.Assignments = []im.ProductAssignment{
+			{Target: cards[1].Target, Question: "Sample 使用方法", Intent: oi.RelayRequest, Authorization: in.Message.Content},
+			{Target: cards[2].Target, Question: "Third 使用方法"},
+		}
+		_, e = f.run(t, extra)
+		require.ErrorIs(t, e, oi.ErrRelayDenied)
+		return "完成", nil
+	}
+	f.wantReply = "完成"
+	handled, err := f.run(t, in)
+	require.NoError(t, err)
+	require.True(t, handled)
 }

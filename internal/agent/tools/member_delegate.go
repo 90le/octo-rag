@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"slices"
 	"sort"
@@ -18,11 +19,8 @@ import (
 const ToolDelegateAgent = "delegate_agent"
 
 // maxInternalAssignBatch limits parallel internal assignments per call.
-// External assignments remain capped at maxExternalAssignBatch.
-const (
-	maxInternalAssignBatch = 8
-	maxExternalAssignBatch = 3
-)
+// External assignments track the turn's resolved ExternalMaxBatch (1..8).
+const maxInternalAssignBatch = 8
 
 // ExternalMember exposes only the public card and a turn-scoped reference.
 type ExternalMember struct {
@@ -36,11 +34,42 @@ type externalDirectory interface {
 	ExternalMembers() []ExternalMember
 }
 
+type externalPolicyLimits interface {
+	ExternalPolicyLimits() (maxBatch, maxTurnCalls int)
+}
+
 func (m *memberDelegate) directory() []ExternalMember {
 	if d, ok := m.remote.(externalDirectory); ok {
 		return d.ExternalMembers()
 	}
 	return nil
+}
+
+func (m *memberDelegate) externalLimits(ctx context.Context) (maxBatch, maxTurnCalls int) {
+	if m != nil && m.remote != nil {
+		if p, ok := m.remote.(externalPolicyLimits); ok {
+			maxBatch, maxTurnCalls = p.ExternalPolicyLimits()
+		}
+	}
+	if (maxBatch <= 0 || maxTurnCalls <= 0) && ctx != nil {
+		if cfg := types.CollaborationConfigFromContext(ctx); cfg != nil {
+			if maxBatch <= 0 {
+				maxBatch = cfg.ExternalMaxBatch
+			}
+			if maxTurnCalls <= 0 {
+				maxTurnCalls = cfg.ExternalMaxTurnCalls
+			}
+		}
+	}
+	if (maxBatch <= 0 || maxTurnCalls <= 0) && m != nil && m.registry != nil {
+		if maxBatch <= 0 {
+			maxBatch = m.registry.externalMaxBatch
+		}
+		if maxTurnCalls <= 0 {
+			maxTurnCalls = m.registry.externalMaxTurnCalls
+		}
+	}
+	return types.NormalizeExternalMaxBatch(maxBatch), types.NormalizeExternalMaxTurnCalls(maxTurnCalls, 0)
 }
 
 type memberDelegate struct {
@@ -114,7 +143,8 @@ func (r *ToolRegistry) RegisterMemberDelegation(remote types.Tool) {
 		} else {
 			r.RegisterDeferredTool(ev)
 		}
-		desc += "外部：ref 原样取自 list.external_members（勿加 internal: 或 agent_id），assign≤3项，追问1项；consult 咨询，request 原样单目标办理。有证据后用 delegate_evidence。" + remote.Description()
+		effectiveMaxBatch, effectiveMaxTurnCalls := m.externalLimits(context.Background())
+		desc += fmt.Sprintf("外部：ref 原样取自 list.external_members（勿加 internal: 或 agent_id），assign≤%d项，累计≤%d次，追问1项；consult 咨询，request 原样单目标办理。有证据后用 delegate_evidence。", effectiveMaxBatch, effectiveMaxTurnCalls) + remote.Description()
 	}
 	m.BaseTool = NewBaseTool(ToolDelegateAgent, desc, m.schema())
 	r.RegisterTool(m)
@@ -135,8 +165,9 @@ func (m *memberDelegate) schema() json.RawMessage {
 			"continue_topic": map[string]any{"type": "boolean"},
 		}
 		required := []string{"ref"}
-		limit := maxExternalAssignBatch
-		if m.local {
+		effectiveMaxBatch, _ := m.externalLimits(context.Background())
+		limit := effectiveMaxBatch
+		if m.local && maxInternalAssignBatch > limit {
 			limit = maxInternalAssignBatch
 		}
 		if m.remote != nil {
@@ -177,6 +208,10 @@ func (m *memberDelegate) schema() json.RawMessage {
 		for _, name := range []string{"target", "message", "expected_run_id"} {
 			props[name] = map[string]any{"type": "string"}
 		}
+		props["poll_timeout_ms"] = map[string]any{
+			"type": "integer", "minimum": 1000, "maximum": 60000, "default": 30000,
+			"description": "wait-slice polling window (1000-60000ms, default 30000ms)",
+		}
 		props["timeout_ms"] = map[string]any{
 			"type": "integer", "minimum": 1000, "maximum": 60000, "default": 30000,
 			"description": "wait-slice polling window only (1000-60000ms, default 30000ms), NOT task lifetime",
@@ -205,11 +240,12 @@ type memberOperation struct {
 		DependsOn []string `json:"depends_on,omitempty"`
 		ReviewOf  []string `json:"review_of,omitempty"`
 	} `json:"assignments,omitempty"`
-	Target   string   `json:"target,omitempty"`
-	Message  string   `json:"message,omitempty"`
-	Timeout  *int     `json:"timeout_ms,omitempty"`
-	Expected string   `json:"expected_run_id,omitempty"`
-	Refs     []string `json:"refs,omitempty"`
+	Target      string   `json:"target,omitempty"`
+	Message     string   `json:"message,omitempty"`
+	PollTimeout *int     `json:"poll_timeout_ms,omitempty"`
+	Timeout     *int     `json:"timeout_ms,omitempty"`
+	Expected    string   `json:"expected_run_id,omitempty"`
+	Refs        []string `json:"refs,omitempty"`
 }
 
 func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
@@ -222,8 +258,15 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 	if b := collaboration.FromContext(ctx); b != nil && b.Child != nil {
 		return MemberFailure("denied", "none"), nil
 	}
-	if op.Timeout != nil && op.Action != "wait" {
-		return memberValidationFailure("timeout_ms", "only allowed with action=wait"), nil
+	if op.PollTimeout != nil && op.Timeout != nil {
+		return memberValidationFailure("poll_timeout_ms", "cannot specify both poll_timeout_ms and timeout_ms"), nil
+	}
+	if (op.Timeout != nil || op.PollTimeout != nil) && op.Action != "wait" {
+		field := "poll_timeout_ms"
+		if op.Timeout != nil {
+			field = "timeout_ms"
+		}
+		return memberValidationFailure(field, "only allowed with action=wait"), nil
 	}
 	if op.Message != "" && op.Action != "send_message" {
 		return memberValidationFailure("message", "only allowed with action=send_message"), nil
@@ -299,10 +342,10 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 			if reason == "" && m.remote == nil {
 				reason = ReasonNotIMChannel
 			}
-			if reason != "" {
-				info["external_reason"] = reason
-				if hint != "" {
-					info["external_hint"] = hint
+			if slot, ok := SanitizedUnavailableSlot(reason, hint); ok {
+				info["unavailable_reason"] = slot.UnavailableReason
+				if slot.FixPath != "" {
+					info["fix_path"] = slot.FixPath
 				}
 			}
 		}
@@ -323,11 +366,11 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 			"display_type": "product_consultation",
 			"action":       "list",
 		}
-		if reason, ok := info["external_reason"].(string); ok && reason != "" {
-			data["external_reason"] = reason
+		if reason, ok := info["unavailable_reason"].(string); ok && reason != "" {
+			data["unavailable_reason"] = reason
 		}
-		if hint, ok := info["external_hint"].(string); ok && hint != "" {
-			data["external_hint"] = hint
+		if fixPath, ok := info["fix_path"].(string); ok && fixPath != "" {
+			data["fix_path"] = fixPath
 		}
 		if externalCount != nil {
 			data["source_count"] = *externalCount
@@ -346,11 +389,15 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 			return memberValidationFailure("action", "wait requires local collaboration"), nil
 		}
 		if !IsDelegateWait(args) {
-			return memberValidationFailure("wait", "only action=wait and optional timeout_ms (1000-60000) without duplicate keys are allowed"), nil
+			return memberValidationFailure("wait", "only action=wait and optional poll_timeout_ms/timeout_ms (1000-60000) without duplicate keys are allowed"), nil
+		}
+		waitTimeout := op.PollTimeout
+		if waitTimeout == nil {
+			waitTimeout = op.Timeout
 		}
 		return call("wait_agent", struct {
 			Timeout *int `json:"timeout_ms,omitempty"`
-		}{op.Timeout})
+		}{waitTimeout})
 	case "interrupt", "send_message":
 		if !m.local {
 			return memberValidationFailure("action", "requires local collaboration"), nil
@@ -467,8 +514,9 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 			}
 			return m.spawnInternalBatch(ctx, op, cards)
 		}
-		if len(op.Assignments) > maxExternalAssignBatch {
-			return memberValidationFailure("assignments", "external assign supports at most 3 items"), nil
+		effectiveMaxBatch, _ := m.externalLimits(ctx)
+		if len(op.Assignments) > effectiveMaxBatch {
+			return memberValidationFailure("assignments", fmt.Sprintf("external assign supports at most %d items", effectiveMaxBatch)), nil
 		}
 		for i, a := range op.Assignments {
 			if a.AgentID != "" {
@@ -496,7 +544,12 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 			return MemberFailure("denied", "none"), nil
 		}
 		if m.evidence == nil || !m.evidence.shouldExpose() {
-			return memberFailure("wrong_route", "none", "证据与附件操作已拆分为 delegate_evidence，请在取得外部证据后改用 delegate_evidence 调用。"), nil
+			return memberFailureWithNext(
+				"wrong_route",
+				"none",
+				"证据与附件操作已拆分为 delegate_evidence，请在取得外部证据后改用 delegate_evidence 调用。",
+				"请先通过 delegate_agent(action=\"assign\") 取得外部回复或附件，再使用 delegate_evidence 处理。",
+			), nil
 		}
 		if len(op.Assignments) > 0 {
 			return memberValidationFailure("assignments", "not allowed for this action"), nil
@@ -641,7 +694,7 @@ func IsDelegateWait(raw json.RawMessage) bool {
 				return false
 			}
 			action = true
-		case "timeout_ms":
+		case "poll_timeout_ms", "timeout_ms":
 			var value int
 			if timeout || d.Decode(&value) != nil || value < 1000 || value > 60000 {
 				return false
