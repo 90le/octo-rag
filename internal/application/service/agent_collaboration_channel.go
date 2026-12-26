@@ -519,10 +519,13 @@ type consultTeam struct {
 }
 
 func newConsultTeam(fixed *collaboration.FixedTeamAdmission, session, message string, run func(context.Context) error) *consultTeam {
-	roles := make([]string, 0, len(fixed.Team.Seats))
-	for _, seat := range fixed.Team.Seats {
-		if role := strings.TrimSpace(seat.Role); role != "" {
-			roles = append(roles, role)
+	var roles []string
+	if fixed != nil {
+		roles = make([]string, 0, len(fixed.Team.Seats))
+		for _, seat := range fixed.Team.Seats {
+			if role := strings.TrimSpace(seat.Role); role != "" {
+				roles = append(roles, role)
+			}
 		}
 	}
 	description := "需要团队分工、独立核验或综合多个专业领域时调用一次。可直接回答简单问题。团队按当前员工原题自主协作，结果以团队交回的消息为准。可用职责（仅作描述）：" + strings.Join(roles, "；")
