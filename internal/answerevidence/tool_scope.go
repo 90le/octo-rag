@@ -2,12 +2,40 @@ package answerevidence
 
 import "context"
 
-type unavailableToolsKey struct{}
+type (
+	unavailableToolsKey struct{}
+	subagentScopeKey    struct{}
+)
 
 // DocumentLookup uses the original turn, never attachments or a quoted answer.
 func DocumentLookup(ctx context.Context) bool {
 	lookup, _ := ctx.Value(classifiedNoneKey{}).(bool)
 	return lookup
+}
+
+// WithSubagentScope marks a child collaboration execution that lacks both
+// source-browsing and official release-lookup tools, so non-repository
+// workspace/document outputs are not overwritten by release/source fallbacks.
+func WithSubagentScope(ctx context.Context) context.Context {
+	return context.WithValue(ctx, subagentScopeKey{}, true)
+}
+
+func subagentScope(ctx context.Context) bool {
+	scoped, _ := ctx.Value(subagentScopeKey{}).(bool)
+	return scoped
+}
+
+func subagentNonRepoScope(ctx context.Context) bool {
+	if !subagentScope(ctx) {
+		return false
+	}
+	state := stateFrom(ctx)
+	if state == nil {
+		return false
+	}
+	state.mu.RLock()
+	defer state.mu.RUnlock()
+	return !state.hasRepoTarget && len(state.requiredReleases) == 0 && len(state.requiredRepos) == 0
 }
 
 // WithToolScope narrows the available proof paths for this execution without
@@ -48,7 +76,7 @@ func documentedAnswer(ctx context.Context) bool {
 }
 
 func unavailableProof(ctx context.Context) evidenceNeeds {
-	if documentedAnswer(ctx) {
+	if documentedAnswer(ctx) || subagentNonRepoScope(ctx) {
 		return 0
 	}
 	var missing evidenceNeeds

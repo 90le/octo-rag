@@ -54,12 +54,46 @@ func asksForSource(q string) bool {
 		containsAny(q, "如何实现", "怎么实现", "哪里实现", "在哪定义", "在哪里定义", "implemented", "implementation of"))
 }
 
+func isDocumentOrEditingClause(clause string) bool {
+	clause = strings.ToLower(clause)
+	if containsAny(clause,
+		"作为当前版本", "以当前版本", "基于当前版本",
+		"编辑", "修订", "改写", "复核", "草稿", "全文", "正文",
+		"/workspace", ".md", ".docx", ".xlsx", ".pdf",
+		"文件", "文档", "方案", "模板", "旧版", "v0.",
+	) {
+		return true
+	}
+	return containsAny(clause, "合同") && !containsAny(clause, "合同管理", "合同系统")
+}
+
+func splitLookupClauses(q string) []string {
+	return clauseBoundary.Split(q, -1)
+}
+
 func explicitRelease(q string) bool {
 	// A documented API call such as release() is not a publication.
 	q = strings.ReplaceAll(q, "release(", "(")
-	return containsAny(q, "版本更新", "更新日志", "更新了什么", "更新内容", "发布版本", "版本发布",
-		"发布记录", "发布说明", "发布日志", "发布了什么", "发行版本", "最新发布",
-		"最新官方发布", "最新的官方发布", "release", "changelog")
+	if containsAny(q, "release", "changelog", "官方发布", "发布记录", "发行版本", "版本发布", "发布了什么") {
+		return true
+	}
+	if repositoryTarget(q) {
+		return containsAny(q, "版本更新", "更新日志", "更新了什么", "更新内容", "发布版本",
+			"发布说明", "发行说明", "发布日志", "最新发布")
+	}
+	for _, clause := range splitLookupClauses(q) {
+		if isDocumentOrEditingClause(clause) {
+			continue
+		}
+		if containsAny(clause, "版本更新", "更新日志", "更新了什么", "发布版本",
+			"发布说明", "发行说明", "发布日志", "最新发布") {
+			return true
+		}
+		if containsAny(clause, "更新内容") && !containsAny(clause, "输出更新内容") {
+			return true
+		}
+	}
+	return false
 }
 
 func repositoryTarget(q string) bool {
@@ -73,16 +107,24 @@ func asksForRelease(q string, source bool) bool {
 	}
 	// A field in a manual is not a claim about the latest published build.
 	// A citation request in another clause cannot waive verification.
-	for _, clause := range clauseBoundary.Split(q, -1) {
-		if !containsAny(clause, "最新版", "当前版本", "版本号", "版本是什么", "版本是多少", "哪个版本",
-			"latest version", "current version") {
+	for _, clause := range splitLookupClauses(q) {
+		broadVersion := containsAny(clause, "最新版", "版本号", "版本是什么", "版本是多少", "哪个版本", "latest version")
+		currentVersion := containsAny(clause, "当前版本", "current version")
+		if !broadVersion && !currentVersion {
 			continue
 		}
-		// A request to locate a contract revision does not ask about the
-		// latest software release. Do not exempt a contract management app.
+		if source || repositoryTarget(q) {
+			return true
+		}
+		// A request to locate a contract revision or edit a workspace draft
+		// does not ask about the latest software release. Do not exempt a
+		// contract management app.
 		contractFile := documentLookup(clause) && containsAny(clause, "合同最新版", "合同的最新版", "合同版本号")
-		if source || repositoryTarget(q) || (!contractFile && !containsAny(clause, "知识库", "文档", "手册", "说明书", "版本号字段",
-			"查看版本号", "填写版本号", "documentation", "manual", "knowledge base")) {
+		if isDocumentOrEditingClause(clause) || contractFile || containsAny(clause, "知识库", "文档", "手册", "说明书", "版本号字段",
+			"查看版本号", "填写版本号", "documentation", "manual", "knowledge base") {
+			continue
+		}
+		if broadVersion || containsAny(clause, "当前版本是什么", "当前版本是多少", "what is the current version") {
 			return true
 		}
 	}
@@ -97,7 +139,7 @@ func locatesMentionOnly(q string) bool {
 	if !documentLookup(q) {
 		return false
 	}
-	for _, clause := range clauseBoundary.Split(q, -1) {
+	for _, clause := range splitLookupClauses(q) {
 		if claimNeeds(clause) == 0 {
 			continue
 		}

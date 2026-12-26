@@ -376,8 +376,9 @@ func MatchesRequestedArtifactType(text, name string) bool {
 			[]string{".ppt", ".pptx", ".pdf"},
 		},
 		{[]string{"html", "htm", "网页", "页面", "h5"}, []string{".html", ".htm"}},
-		{[]string{"markdown", ".md", "md文件", "md文档"}, []string{".md", ".markdown"}},
-		{[]string{"txt", "纯文本", "文本文件"}, []string{".txt", ".md"}},
+		{[]string{"markdown", ".md", "md", "md文件", "md文档"}, []string{".md", ".markdown"}},
+		{[]string{"txt", ".txt"}, []string{".txt"}},
+		{[]string{"纯文本", "文本文件"}, []string{".txt", ".md"}},
 		{[]string{"csv"}, []string{".csv"}},
 		{[]string{"json"}, []string{".json"}},
 		{[]string{"yaml", "yml"}, []string{".yaml", ".yml"}},
@@ -608,7 +609,7 @@ func hasFileKeyword(clause string) bool {
 	fileWords := []string{
 		"文件", "附件", "压缩包", "电子表格", "表格", "数据表", "演示文稿", "幻灯片", "文档", "报告",
 		"网页", "页面", "图片", "图表", "流程图", "脑图", "思维导图", "音频", "视频", "代码", "脚本", "清单",
-		"markdown", ".md", ".txt", ".csv", ".json", ".html", ".htm", ".zip", ".7z", ".rar", ".tar",
+		"markdown", ".md", "md", ".txt", "txt", ".csv", ".json", ".html", ".htm", ".zip", ".7z", ".rar", ".tar",
 		".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".mp3", ".wav", ".mp4",
 		".yaml", ".yml", ".xml", ".sql", ".py", ".js", ".ts",
 		"pdf", "docx", "xlsx", "pptx", "ppt", "html", "htm", "svg", "csv", "json", "yaml", "zip",
@@ -620,6 +621,30 @@ func hasFileKeyword(clause string) bool {
 				return true
 			}
 		} else if strings.Contains(clause, word) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasDeliverableDeliveryRequest(clause string) bool {
+	hasSend := false
+	for _, phrase := range []string{
+		"发给我", "发我", "发出来", "发到群", "传给我", "传我", "send me", "send it",
+	} {
+		if strings.Contains(clause, phrase) {
+			hasSend = true
+			break
+		}
+	}
+	if !hasSend {
+		return false
+	}
+	if hasFileKeyword(clause) {
+		return true
+	}
+	for _, noun := range []string{"结果", "汇总", "整理", "清单", "正文", "报告"} {
+		if strings.Contains(clause, noun) {
 			return true
 		}
 	}
@@ -648,6 +673,7 @@ func explicitlyRequestsFile(text string) bool {
 			hasRequest = hasRequest || strings.Contains(clause, word)
 		}
 		requested = requested || (hasFile && hasRequest) ||
+			hasDeliverableDeliveryRequest(clause) ||
 			strings.Contains(clause, "导出") || strings.Contains(clause, "export")
 	}
 	return requested
@@ -696,6 +722,15 @@ func (*fileDeliveryTool) Execute(ctx context.Context, args json.RawMessage) (*ty
 		return toolResult(nil, argumentError("In a group, request the file to send."))
 	}
 	ext := strings.ToLower(path.Ext(name))
+	switch ext {
+	case ".xlsx", ".xls", ".docx", ".doc", ".pptx", ".ppt", ".rtf", ".pdf",
+		".zip", ".tar", ".gz", ".tgz", ".7z", ".rar",
+		".png", ".jpg", ".jpeg", ".gif", ".webp",
+		".mp3", ".wav", ".m4a", ".ogg", ".flac",
+		".mp4", ".mov", ".webm", ".mkv",
+		".exe", ".bin":
+		return toolResult(nil, argumentError("This tool only produces text; generate binary files in the sandbox."))
+	}
 	contentType := mime.TypeByExtension(ext)
 	// Windows may register CSV as an Excel binary MIME type. These formats are
 	// still bounded UTF-8 text, regardless of the host's MIME registry.
