@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func testSessionArtifactSink(t *testing.T, ctx context.Context) context.Context {
+func testSessionArtifactSink(ctx context.Context, t *testing.T) context.Context {
 	t.Helper()
 	return WithFileDeliverySink(
 		ctx,
@@ -24,7 +24,7 @@ func TestSessionArtifactToolsGatedRegistration(t *testing.T) {
 	}
 
 	t.Run("missing_original_turn", func(t *testing.T) {
-		ctx := testSessionArtifactSink(t, WithPrincipal(t.Context(), Principal{AllowFileDelivery: true}))
+		ctx := testSessionArtifactSink(WithPrincipal(t.Context(), Principal{AllowFileDelivery: true}), t)
 		require.ErrorIs(t, ValidateSessionArtifactsAccess(ctx), ErrDenied)
 		require.Empty(t, SessionArtifactTools(ctx))
 		_, err := RunSessionArtifactTools(ctx)
@@ -37,12 +37,12 @@ func TestSessionArtifactToolsGatedRegistration(t *testing.T) {
 		require.ErrorIs(t, ValidateSessionArtifactsAccess(noSinkCtx), ErrDenied)
 		require.Empty(t, SessionArtifactTools(noSinkCtx))
 
-		turnCtx := testSessionArtifactSink(t, WithPrincipal(t.Context(), Principal{AllowFileDelivery: true}))
+		turnCtx := testSessionArtifactSink(WithPrincipal(t.Context(), Principal{AllowFileDelivery: true}), t)
 		turnCtx = WithSessionArtifactsTurn(turnCtx, noop, true)
 		require.NoError(t, ValidateSessionArtifactsAccess(turnCtx))
 
 		// Re-binding a different sink must fail closed.
-		swappedCtx := testSessionArtifactSink(t, turnCtx)
+		swappedCtx := testSessionArtifactSink(turnCtx, t)
 		require.ErrorIs(t, ValidateSessionArtifactsAccess(swappedCtx), ErrDenied)
 		require.Empty(t, SessionArtifactTools(swappedCtx))
 
@@ -53,14 +53,14 @@ func TestSessionArtifactToolsGatedRegistration(t *testing.T) {
 	})
 
 	t.Run("missing_principal", func(t *testing.T) {
-		ctx := testSessionArtifactSink(t, t.Context())
+		ctx := testSessionArtifactSink(t.Context(), t)
 		ctx = WithSessionArtifactsTurn(ctx, noop, true)
 		require.ErrorIs(t, ValidateSessionArtifactsAccess(ctx), ErrDenied)
 		require.Empty(t, SessionArtifactTools(ctx))
 	})
 
 	t.Run("can_list_false_without_knowledge_hides_both_tools", func(t *testing.T) {
-		ctx := testSessionArtifactSink(t, WithPrincipal(t.Context(), Principal{AllowFileDelivery: true}))
+		ctx := testSessionArtifactSink(WithPrincipal(t.Context(), Principal{AllowFileDelivery: true}), t)
 		ctx = WithSessionArtifactsTurn(ctx, noop, false)
 		require.ErrorIs(t, ValidateSessionArtifactsAccess(ctx), ErrDenied)
 		require.Empty(t, SessionArtifactTools(ctx))
@@ -73,13 +73,13 @@ func TestSessionArtifactToolsGatedRegistration(t *testing.T) {
 	})
 
 	t.Run("can_list_true_without_principal_file_delivery_hides_both_tools", func(t *testing.T) {
-		ctx := testSessionArtifactSink(t, WithPrincipal(t.Context(), Principal{AllowFileDelivery: false}))
+		ctx := testSessionArtifactSink(WithPrincipal(t.Context(), Principal{AllowFileDelivery: false}), t)
 		ctx = WithSessionArtifactsTurn(ctx, noop, true)
 		require.ErrorIs(t, ValidateSessionArtifactsAccess(ctx), ErrDenied)
 		require.Empty(t, SessionArtifactTools(ctx))
 
 		// If principal capability is dropped after turn attachment, tools stay hidden.
-		authCtx := testSessionArtifactSink(t, WithPrincipal(t.Context(), Principal{AllowFileDelivery: true}))
+		authCtx := testSessionArtifactSink(WithPrincipal(t.Context(), Principal{AllowFileDelivery: true}), t)
 		authCtx = WithSessionArtifactsTurn(authCtx, noop, true)
 		downgraded := WithPrincipal(authCtx, Principal{AllowFileDelivery: false})
 		require.ErrorIs(t, ValidateSessionArtifactsAccess(downgraded), ErrDenied)
@@ -88,7 +88,7 @@ func TestSessionArtifactToolsGatedRegistration(t *testing.T) {
 
 	t.Run("can_list_true_exposes_list_and_deliver", func(t *testing.T) {
 		calls := 0
-		ctx := testSessionArtifactSink(t, WithPrincipal(t.Context(), Principal{AllowFileDelivery: true}))
+		ctx := testSessionArtifactSink(WithPrincipal(t.Context(), Principal{AllowFileDelivery: true}), t)
 		ctx = WithSessionArtifactsTurn(ctx, func(_ context.Context, selection string) (SessionArtifactResult, error) {
 			calls++
 			if selection == "" {
@@ -114,7 +114,7 @@ func TestSessionArtifactToolsGatedRegistration(t *testing.T) {
 		ctx := WithPrincipal(t.Context(), Principal{AllowOriginalDelivery: true, AllowFileDelivery: false})
 		ctx = types.WithIMOriginals(ctx, "policy")
 		ctx = types.WithKnowledgeOriginals(ctx, testOriginalReader{})
-		ctx = testSessionArtifactSink(t, ctx)
+		ctx = testSessionArtifactSink(ctx, t)
 		ctx = WithSessionArtifacts(ctx, func(_ context.Context, selection string) (SessionArtifactResult, error) {
 			calls++
 			require.Equal(t, "original://doc-1", selection)
@@ -140,7 +140,7 @@ func TestSessionArtifactToolsGatedRegistration(t *testing.T) {
 		ctx := WithPrincipal(t.Context(), Principal{AllowOriginalDelivery: true, AllowFileDelivery: true})
 		ctx = types.WithIMOriginals(ctx, "policy")
 		ctx = types.WithKnowledgeOriginals(ctx, testOriginalReader{})
-		ctx = testSessionArtifactSink(t, ctx)
+		ctx = testSessionArtifactSink(ctx, t)
 		ctx = WithSessionArtifactsTurn(ctx, noop, false)
 		require.NoError(t, ValidateSessionArtifactsAccess(ctx))
 		tools := SessionArtifactTools(ctx)
@@ -154,7 +154,7 @@ func TestSessionArtifactToolsGatedRegistration(t *testing.T) {
 
 	t.Run("cancelled_context_fails_closed", func(t *testing.T) {
 		base, cancel := context.WithCancel(t.Context())
-		ctx := testSessionArtifactSink(t, WithPrincipal(base, Principal{AllowFileDelivery: true}))
+		ctx := testSessionArtifactSink(WithPrincipal(base, Principal{AllowFileDelivery: true}), t)
 		ctx = WithSessionArtifactsTurn(ctx, noop, true)
 		cancel()
 		require.ErrorIs(t, ValidateSessionArtifactsAccess(ctx), ErrDenied)
