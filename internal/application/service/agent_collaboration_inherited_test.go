@@ -20,7 +20,7 @@ import (
 func TestInheritedChildSnapshotKeepsEffectiveScopeWithoutSecrets(t *testing.T) {
 	_, agents, _, ctx := collaborationService(t)
 	agents.agent.Config.ModelID = "template-model"
-	ctx = context.WithValue(ctx, childSourceKey{}, childSource{Agent: agents.agent, ModelID: "input-model"})
+	ctx = withChildSource(ctx, childSource{Agent: agents.agent, ModelID: "input-model"})
 	cfg := &types.AgentConfig{
 		SystemPrompt: "effective instructions", ReasoningEffort: "high", MaxCompletionTokens: 24576,
 		MaxIterations: -1, AllowedTools: []string{tools.ToolWikiReadPage},
@@ -89,7 +89,7 @@ func TestInheritedChildSnapshotKeepsEffectiveScopeWithoutSecrets(t *testing.T) {
 
 func TestInheritedSpawnWorksWithoutTemplateIDAndSurvivesRestartFollowup(t *testing.T) {
 	s, agents, _, ctx := collaborationService(t)
-	ctx = context.WithValue(ctx, childSourceKey{}, childSource{Agent: agents.agent, ModelID: "chosen-model"})
+	ctx = withChildSource(ctx, childSource{Agent: agents.agent, ModelID: "chosen-model"})
 	registry := tools.NewToolRegistry()
 	require.NoError(t, s.attach(ctx, &agent.AgentEngine{}, registry, &types.AgentConfig{
 		SystemPrompt: "pinned prompt", AssistantAccess: types.AssistantAccessConfirm,
@@ -198,7 +198,7 @@ func TestInheritedSnapshotDoesNotAcceptUntrustedOrPrivilegedSource(t *testing.T)
 	_, agents, _, ctx := collaborationService(t)
 	_, err := inheritedChildSnapshot(ctx, &types.AgentConfig{}, nil)
 	require.Error(t, err)
-	ctx = context.WithValue(ctx, childSourceKey{}, childSource{Agent: agents.agent, ModelID: "model"})
+	ctx = withChildSource(ctx, childSource{Agent: agents.agent, ModelID: "model"})
 	_, err = inheritedChildSnapshot(ctx, &types.AgentConfig{SharedAgentReadOnly: true}, nil)
 	require.Error(t, err)
 	cfg := &types.AgentConfig{}

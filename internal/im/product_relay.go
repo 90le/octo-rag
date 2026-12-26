@@ -136,26 +136,33 @@ type ProductRelay interface {
 	RecoverPendingTurn(context.Context, ProductRecoverRequest) (handled bool, deliveredText string, err error)
 }
 
-type relayAuthCacheCarrierKey struct{}
-
-// WithRelayAuthCacheContext carries an opaque, adapter-owned turn-scoped auth
-// cache token across internal/im's principal-bound recheck context boundary.
-// Security isolation is preserved because derived recheck contexts still take
-// principal, tenant, session, and cancellation from the captured turn context.
-func WithRelayAuthCacheContext(ctx context.Context, v any) context.Context {
-	if ctx == nil || v == nil {
-		return ctx
-	}
-	return context.WithValue(ctx, relayAuthCacheCarrierKey{}, v)
+// RelayAuthCacheCarrier marks a strongly-typed, adapter-owned turn-scoped
+// auth cache token carried across internal/im's principal-bound recheck context
+// boundary.
+type RelayAuthCacheCarrier interface {
+	IsRelayAuthCache()
 }
 
-// RelayAuthCacheContext returns the opaque turn-scoped auth cache carrier
-// attached by WithRelayAuthCacheContext, if any.
-func RelayAuthCacheContext(ctx context.Context) any {
-	if ctx == nil {
-		return nil
+// WithRelayAuthCache attaches a typed, turn-scoped auth cache carrier to ctx.
+// Security isolation is preserved because derived recheck contexts still take
+// principal, tenant, session, and cancellation from the captured turn context.
+func WithRelayAuthCache(ctx context.Context, cache RelayAuthCacheCarrier) context.Context {
+	if ctx == nil || cache == nil {
+		return ctx
 	}
-	return ctx.Value(relayAuthCacheCarrierKey{})
+	return withIMTurnState(ctx, func(s *imTurnState) {
+		s.relayAuthCache = cache
+	})
+}
+
+// RelayAuthCacheFromContext returns the typed turn-scoped auth cache carrier
+// attached by WithRelayAuthCache, if any.
+func RelayAuthCacheFromContext(ctx context.Context) (RelayAuthCacheCarrier, bool) {
+	st := imTurnStateFromContext(ctx)
+	if st == nil || st.relayAuthCache == nil {
+		return nil, false
+	}
+	return st.relayAuthCache, true
 }
 
 // OctoMessageHasAttachment reports whether an Octo message carries or quotes
@@ -262,8 +269,8 @@ func (s *Service) dispatchProductRelay(ctx context.Context, req *qaRequest, lead
 }
 
 func (s *Service) recoverProductRelay(ctx context.Context, req *qaRequest) (string, bool) {
-	verify, ok := ctx.Value(resumingTeamKey{}).(func(context.Context) error)
-	if !ok || verify(ctx) != nil {
+	st := imTurnStateFromContext(ctx)
+	if st == nil || st.resumingTeam == nil || st.resumingTeam(ctx) != nil {
 		return "", true
 	}
 	var recovered string
@@ -370,7 +377,9 @@ func (s *Service) withProductRelayTurn(
 			base.TextOnlyMode = true
 			base.AttachmentsStripped = true
 		}
-		turn.progress, _ = ctx.Value(processingProgressContextKey{}).(ProcessingProgress)
+		if st := imTurnStateFromContext(ctx); st != nil {
+			turn.progress, _ = st.processingProgress.(ProcessingProgress)
+		}
 		if lead.collect != nil {
 			turn.ctx = ctx
 		}
@@ -459,12 +468,12 @@ func (t *productRelayTurn) recheck(caller context.Context) error {
 	// original captured session is allowed to authorize this capability.
 	check, cancel := context.WithTimeout(t.ctx, 20*time.Second)
 	defer cancel()
-	if carrier := RelayAuthCacheContext(caller); carrier != nil {
-		check = WithRelayAuthCacheContext(check, carrier)
+	if carrier, ok := RelayAuthCacheFromContext(caller); ok {
+		check = WithRelayAuthCache(check, carrier)
 	}
 	stop := context.AfterFunc(caller, cancel)
 	defer stop()
-	if verify, ok := t.ctx.Value(resumingTeamKey{}).(func(context.Context) error); ok && verify(check) != nil {
+	if st := imTurnStateFromContext(t.ctx); st != nil && st.resumingTeam != nil && st.resumingTeam(check) != nil {
 		return ErrScopeDenied
 	}
 	if live, err := t.binding.recheck(check); err != nil || caller.Err() != nil || !equalOctoTeamPolicy(OctoTeamPolicyFor(live), t.policy) {

@@ -113,7 +113,9 @@ func (msg *IncomingMessage) platformEmptyHint(rawType string) (string, bool) {
 // Both streaming and blocking replies must withhold unconfirmed file claims.
 func (s *Service) finalizeIMArtifacts(ctx context.Context, msg *types.Message, answer string, completed bool) string {
 	var notice string
-	if stage, _ := ctx.Value(textOutputKey{}).(*textOutputStage); stage != nil {
+	st := imTurnStateFromContext(ctx)
+	if st != nil && st.textOutput != nil {
+		stage := st.textOutput
 		stage.mu.Lock()
 		stage.closed = true
 		if stage.saveFailed {
@@ -124,22 +126,22 @@ func (s *Service) finalizeIMArtifacts(ctx context.Context, msg *types.Message, a
 		}
 		stage.mu.Unlock()
 	}
-	if active, _ := ctx.Value(imProjectTurnActiveKey{}).(bool); active {
+	if st != nil && st.projectTurnActive {
 		// A project turn performs its own ordered output collection before the
 		// project seal. Never run the generic sandbox collector or external
 		// sender again after that barrier has closed.
-		if finished, _ := ctx.Value(imProjectTurnFinishedKey{}).(bool); finished && completed {
-			if committed, _ := ctx.Value(imProjectOutputCommittedKey{}).(bool); committed {
+		if st.projectTurnFinished && completed {
+			if st.projectOutputCommitted {
 				return answer + notice
 			}
-			if guarded, _ := ctx.Value(imOctoArtifactGuardKey{}).(bool); guarded &&
+			if st.octoArtifactGuard &&
 				(imSandboxLink.MatchString(answer) || imBareSandboxLink.MatchString(answer) ||
 					octobusiness.HasDeliveredFile(ctx)) {
 				return imUnconfirmedArtifactAnswer(answer) + notice
 			}
 			return answer + notice
 		}
-		if guarded, _ := ctx.Value(imOctoArtifactGuardKey{}).(bool); guarded && completed {
+		if st.octoArtifactGuard && completed {
 			return imUnconfirmedArtifactAnswer(answer) + notice
 		}
 		return answer
@@ -151,7 +153,7 @@ func (s *Service) finalizeIMArtifacts(ctx context.Context, msg *types.Message, a
 		}
 		return imErrorFallback
 	}
-	if private, _ := ctx.Value(privateOriginalTurn{}).(bool); private {
+	if st != nil && st.privateOriginalTurn {
 		return PrivateOriginalNotice
 	}
 	if completed {
@@ -164,7 +166,10 @@ func (s *Service) finalizeIMArtifacts(ctx context.Context, msg *types.Message, a
 			if readErr != nil || msg == nil || plan.message != msg.ID {
 				return imUnconfirmedArtifactAnswer(answer)
 			}
-			stage, _ := ctx.Value(textOutputKey{}).(*textOutputStage)
+			var stage *textOutputStage
+			if st != nil {
+				stage = st.textOutput
+			}
 			if detail := s.flushGoalText(ctx, plan, stage, group.FilesAllowed()); detail != "" {
 				notice += detail
 				answer = imUnconfirmedArtifactAnswer(answer)
@@ -191,7 +196,7 @@ func (s *Service) finalizeIMArtifacts(ctx context.Context, msg *types.Message, a
 		}
 		return result + notice
 	}
-	if guarded, _ := ctx.Value(imOctoArtifactGuardKey{}).(bool); guarded {
+	if st != nil && st.octoArtifactGuard {
 		return imUnconfirmedArtifactAnswer(answer) + notice
 	}
 	return answer

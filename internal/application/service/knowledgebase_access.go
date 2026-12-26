@@ -113,5 +113,5 @@ func withKBWriteTenantInfo(
 	if tenant == nil || tenant.ID != kb.TenantID {
 		return ctx, apperrors.NewNotFoundError("知识库所属空间不存在")
 	}
-	return context.WithValue(ctx, types.TenantInfoContextKey, tenant), nil
+	return types.WithTenantScope(ctx, 0, tenant, ""), nil
 }

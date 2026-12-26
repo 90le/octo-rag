@@ -77,7 +77,7 @@ func TestDockerIMProjectTurnManagerIntegration(t *testing.T) {
 	ctx, err = validated.withBaseline(ctx)
 	require.NoError(t, err)
 	ctx = types.WithIMSandboxPolicy(ctx, strings.Repeat("a", 64))
-	ctx = context.WithValue(ctx, imSandboxFreshTurnKey{}, true)
+	ctx = withIMSandboxFreshTurn(ctx, true)
 
 	resolver, err := sandbox.NewTenantSandboxResolver(sandbox.TenantSandboxResolverDeps{
 		GlobalConfig: cfg, DefaultManager: sandbox.NewDisabledManager(),
@@ -146,7 +146,7 @@ func TestDockerIMProjectTurnManagerIntegration(t *testing.T) {
 	require.NoError(t, err)
 	ctx2, err = prepareIMSandboxBinding(ctx2, pinner, resolver, actor.session)
 	require.NoError(t, err)
-	ctx2 = context.WithValue(ctx2, imSandboxFreshTurnKey{}, true)
+	ctx2 = withIMSandboxFreshTurn(ctx2, true)
 
 	second, err := manager.Begin(ctx2, IMProjectTurnStart{
 		TurnID: "turn-2", LeaseID: "lease-2", Fence: projectDockerFence,
@@ -200,7 +200,7 @@ func TestDockerIMProjectTurnManagerIntegration(t *testing.T) {
 	require.NoError(t, err)
 	ctx3, err = prepareIMSandboxBinding(ctx3, pinner, resolver, actor.session)
 	require.NoError(t, err)
-	ctx3 = context.WithValue(ctx3, imSandboxFreshTurnKey{}, true)
+	ctx3 = withIMSandboxFreshTurn(ctx3, true)
 	third, err := manager.Begin(ctx3, IMProjectTurnStart{
 		TurnID: "turn-3", LeaseID: "lease-3", Fence: projectDockerFence,
 	})

@@ -131,8 +131,6 @@ func (b *octoExecutionBinding) legacyTeamIDForInput(input string) string {
 	return hex.EncodeToString(sum[:6])
 }
 
-type octoTeamTurnKey struct{}
-
 // Live capabilities stay on the executing instance. A terminal receipt keeps
 // only public progress and a reference to the original, delivered reply.
 type octoTeamTurn struct {
@@ -247,7 +245,9 @@ func (t *octoTeamTurn) attach(ctx context.Context, b *octoExecutionBinding) cont
 	t.binding = b
 	t.controlCtx = ctx
 	t.mu.Unlock()
-	ctx = context.WithValue(ctx, octoTeamTurnKey{}, t)
+	ctx = withIMTurnState(ctx, func(s *imTurnState) {
+		s.octoTeamTurn = t
+	})
 	capability := &types.ChannelCollaboration{
 		TenantID: b.tenantID, Platform: string(b.msg.Platform), ChannelID: b.channelID,
 		// Preserve the transport-native field for channel collaboration scope
@@ -455,7 +455,10 @@ func (s *Service) beginOctoTeam(ctx context.Context, req *qaRequest, kbIDs []str
 		plan = nil
 	}
 	req.teamNotice = notice
-	verifyReceiver, _ := ctx.Value(resumingTeamKey{}).(func(context.Context) error)
+	var verifyReceiver func(context.Context) error
+	if st := imTurnStateFromContext(ctx); st != nil {
+		verifyReceiver = st.resumingTeam
+	}
 	if verifyReceiver == nil && (plan != nil || req.teamFollowup != nil) {
 		if claimer, ok := req.adapter.(teamTurnClaimer); ok {
 			claimed, err := claimer.ClaimTeamTurn(ctx, req.msg, b.teamID())
@@ -552,7 +555,8 @@ func (t *octoTeamTurn) seal(ctx context.Context) (stopped, failed bool) {
 // Count verified, rendered sources and confirmed native deliveries only.
 // Retrieval hits, collected artifacts and unacknowledged sends do not count.
 func recordTeamSources(ctx context.Context, n int) {
-	if t, ok := ctx.Value(octoTeamTurnKey{}).(*octoTeamTurn); ok {
+	if st := imTurnStateFromContext(ctx); st != nil && st.octoTeamTurn != nil {
+		t := st.octoTeamTurn
 		t.mu.Lock()
 		t.references = n
 		t.mu.Unlock()
@@ -560,7 +564,8 @@ func recordTeamSources(ctx context.Context, n int) {
 }
 
 func recordTeamFile(ctx context.Context) {
-	if t, ok := ctx.Value(octoTeamTurnKey{}).(*octoTeamTurn); ok {
+	if st := imTurnStateFromContext(ctx); st != nil && st.octoTeamTurn != nil {
+		t := st.octoTeamTurn
 		t.mu.Lock()
 		t.files++
 		t.mu.Unlock()

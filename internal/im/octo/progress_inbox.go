@@ -225,16 +225,18 @@ func (a *Adapter) acknowledgedAssistantNeedsEvidenceCheck(
 	return false
 }
 
-type replyRetryProofKey struct{}
-
 type replyRetryProof struct {
 	messageID string
 	digest    [sha256.Size]byte
 }
 
 func hasReplyRetryProof(ctx context.Context, messageID, reply string) bool {
-	proof, ok := ctx.Value(replyRetryProofKey{}).(replyRetryProof)
-	return ok && proof.messageID == messageID && proof.digest == sha256.Sum256([]byte(reply))
+	st := octoTurnStateFromContext(ctx)
+	if st == nil || st.replyRetryProof == nil {
+		return false
+	}
+	proof := st.replyRetryProof
+	return proof.messageID == messageID && proof.digest == sha256.Sum256([]byte(reply))
 }
 
 // AuthorizePendingReplyRetry mints a process-local retry ticket only after a
@@ -264,7 +266,9 @@ func (a *Adapter) AuthorizePendingReplyRetry(
 		return nil, im.ErrScopeDenied
 	}
 	proof := replyRetryProof{messageID: in.MessageID, digest: sha256.Sum256([]byte(reply))}
-	return context.WithValue(ctx, replyRetryProofKey{}, proof), nil
+	return withOctoTurnState(ctx, func(s *octoTurnState) {
+		s.replyRetryProof = &proof
+	}), nil
 }
 
 func (a *Adapter) preparePlannedReply(ctx context.Context, in *im.IncomingMessage, saved Inbox, text, evidence string, cut int) (bool, error) {

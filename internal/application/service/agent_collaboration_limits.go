@@ -45,7 +45,7 @@ func (s *AgentCollaboration) authorizeMemberModel(ctx context.Context, id string
 // Reject fallback from a selected or inherited model before allowing the
 // child engine to run. An independent template may still select its own model.
 func pinChildModel(ctx context.Context, saved *delegatedConfig) error {
-	source, _ := ctx.Value(childSourceKey{}).(childSource)
+	source, _ := childSourceFromContext(ctx)
 	if expected := saved.modelID(); saved.Limits != nil && expected != "" && source.ModelID != expected {
 		return errors.New("the selected collaboration model is no longer available")
 	}
@@ -185,7 +185,7 @@ func (s *AgentCollaboration) snapshotMember(
 	limits := &delegatedLimits{
 		ModelID: member.ModelID, SkillNames: member.SkillNames, KnowledgeBaseIDs: member.KnowledgeBaseIDs,
 	}
-	if source, ok := ctx.Value(childSourceKey{}).(childSource); ok && source.Agent != nil {
+	if source, ok := childSourceFromContext(ctx); ok && source.Agent != nil {
 		if !source.Agent.Config.EntryEnabled() || !source.Agent.Config.TeamLeadEnabled() {
 			return "", errors.New("team lead unavailable")
 		}
@@ -232,7 +232,7 @@ func (s *AgentCollaboration) snapshotMember(
 		}
 		c.Collaboration = nil
 		parentSandbox := cfg.SandboxConfigID
-		if source, ok := ctx.Value(childSourceKey{}).(childSource); ok && source.SandboxConfigID != "" {
+		if source, ok := childSourceFromContext(ctx); ok && source.SandboxConfigID != "" {
 			parentSandbox = source.SandboxConfigID
 		}
 		if c.SandboxConfigID != "" && c.SandboxConfigID != parentSandbox {
@@ -240,7 +240,7 @@ func (s *AgentCollaboration) snapshotMember(
 		}
 		if session != nil && !delegatedSkillsProhibited(ctx) && (member.SkillNames == nil || len(member.SkillNames) > 0) &&
 			parentHasNoSkillSelection(ctx, cfg) && (c.SkillsSelectionMode == "selected" || c.SkillsSelectionMode == "all") {
-			source, _ := ctx.Value(childSourceKey{}).(childSource)
+			source, _ := childSourceFromContext(ctx)
 			allowSandbox := !sandboxDenied && parentSandbox != "" && cfg.SandboxConfigID == parentSandbox &&
 				source.Agent.Config.SandboxConfigID == parentSandbox && c.SandboxConfigID == parentSandbox
 			limits.SkillRefs, err = session.memberSkillRefs(ctx, a, allowSandbox)

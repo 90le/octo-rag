@@ -83,7 +83,9 @@ func TestOctoCitationsCollapseOnlyAdjacentSameAuthorizedSource(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			probe := &citationProgressProbe{}
-			ctx := context.WithValue(octoCitationContext(), processingProgressContextKey{}, probe)
+			ctx := withIMTurnState(octoCitationContext(), func(s *imTurnState) {
+				s.processingProgress = probe
+			})
 			answer := service.appendOctoSources(ctx, tc.input, refs)
 			want := 1
 			if tc.name == "different documents same title" {

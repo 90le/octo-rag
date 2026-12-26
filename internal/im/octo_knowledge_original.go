@@ -87,15 +87,11 @@ type knowledgeOriginalSender interface {
 	DeliverKnowledgeOriginal(context.Context, *IncomingMessage, string) (octobusiness.SessionArtifactResult, error)
 }
 
-type (
-	privateOriginalTurn    struct{}
-	knowledgeDeliveryKey   struct{}
-	knowledgeDeliveryState struct {
-		mu       sync.Mutex
-		terminal bool
-		message  string
-	}
-)
+type knowledgeDeliveryState struct {
+	mu       sync.Mutex
+	terminal bool
+	message  string
+}
 
 func (s *knowledgeDeliveryState) record(result octobusiness.SessionArtifactResult, err error) {
 	s.mu.Lock()

@@ -491,7 +491,9 @@ func TestIMSourcesRecheckedBeforeStreamAndFallback(t *testing.T) {
 		s, a, _, _ := newFullOutputHarness("private")
 		sources := &externalSources{}
 		sources.track("member", func(context.Context) error { return ErrScopeDenied })
-		ctx := context.WithValue(t.Context(), externalSourcesKey{}, sources)
+		ctx := withIMTurnState(t.Context(), func(s *imTurnState) {
+			s.externalSources = sources
+		})
 		msg, session := &IncomingMessage{Content: "q"}, &types.Session{ID: "s"}
 		var err error
 		switch mode {

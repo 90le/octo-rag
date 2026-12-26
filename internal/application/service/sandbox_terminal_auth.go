@@ -184,7 +184,7 @@ func sandboxTerminalAuthContext(parent context.Context, userID string, tenantID 
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	ctx = types.WithTenantScope(ctx, tenantID, nil, "")
 	ctx = context.WithValue(ctx, types.UserIDContextKey, userID)
-	ctx = context.WithValue(ctx, types.TenantIDContextKey, tenantID)
 	return types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalWebUser, ID: userID})
 }

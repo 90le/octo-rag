@@ -32,8 +32,10 @@ func TestIMCompletionEvidenceOnAgentReturn(t *testing.T) {
 func TestIMCompletionEvidenceBeforeTeamAndFileOutput(t *testing.T) {
 	ctx := event.WithCompletionEvidence(t.Context())
 	stage := &textOutputStage{}
-	ctx = context.WithValue(ctx, textOutputKey{}, stage)
-	ctx = context.WithValue(ctx, octoTeamTurnKey{}, &octoTeamTurn{})
+	ctx = withIMTurnState(ctx, func(s *imTurnState) {
+		s.textOutput = stage
+		s.octoTeamTurn = &octoTeamTurn{}
+	})
 	event.BindCompletionEvidence(ctx, event.AgentCompleteData{RequiresEvidence: true})
 	msg := &types.Message{ID: "m", Role: "assistant", Content: "private", KnowledgeReferences: types.References{{KnowledgeID: "secret"}}, Artifacts: types.MessageArtifacts{{FileName: "secret.md"}}}
 	answer := (&Service{}).finalizeIMArtifacts(ctx, msg, msg.Content, true)

@@ -136,7 +136,7 @@ func TestFixedTeamIndependentCoordinatorHandoff(t *testing.T) {
 
 func TestFixedTeamMemberIntersectsPublishedResources(t *testing.T) {
 	f := newChannelTestTurn(t)
-	source := f.ctx.Value(childSourceKey{}).(childSource)
+	source, _ := childSourceFromContext(f.ctx)
 	w, err := channelMemberGrant(f.ctx, f.cfg, source, nil, types.CollaborationMember{Name: "research"})
 	require.NoError(t, err)
 	w.specialist = "specialist"
@@ -310,7 +310,7 @@ func TestFixedTeamPublishedToolsFenceActualWorker(t *testing.T) {
 			workers := make(chan channelWorkerObservation, 1)
 			release := make(chan struct{})
 			f.service.Bind(&collaborationSessions{run: func(worker context.Context, req *types.QARequest, _ *event.EventBus) error {
-				worker = context.WithValue(worker, childSourceKey{}, childSource{Agent: req.CustomAgent, ModelID: req.SummaryModelID})
+				worker = withChildSource(worker, childSource{Agent: req.CustomAgent, ModelID: req.SummaryModelID})
 				snapshot, err := inheritedConfigFromBinding(worker)
 				if err != nil || snapshot == nil {
 					return collaboration.ErrScope

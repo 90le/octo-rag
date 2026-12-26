@@ -102,7 +102,9 @@ func relayRecoverDispatch(t *testing.T, f *bridgeFixture, msg *IncomingMessage) 
 	q.queue = nil
 	q.perUser[req.userKey]--
 	defer req.cancel()
-	ctx := context.WithValue(req.ctx, resumingTeamKey{}, func(context.Context) error { return nil })
+	ctx := withIMTurnState(req.ctx, func(s *imTurnState) {
+		s.resumingTeam = func(context.Context) error { return nil }
+	})
 	return f.service.recoverProductRelay(ctx, req)
 }
 
@@ -233,8 +235,10 @@ func TestOctoProductRelayStop(t *testing.T) {
 		}
 		f.service.inflight.Store(*entry.native, entry)
 		defer f.service.inflight.CompareAndDelete(*entry.native, entry)
-		ctx := context.WithValue(req.ctx, inflightContextKey{}, entry)
-		ctx = context.WithValue(ctx, resumingTeamKey{}, func(context.Context) error { return nil })
+		ctx := withIMTurnState(req.ctx, func(s *imTurnState) {
+			s.inflight = entry
+			s.resumingTeam = func(context.Context) error { return nil }
+		})
 		f.service.recoverProductRelay(ctx, req)
 		done <- req.ctx.Err()
 	}()

@@ -12,7 +12,6 @@ import (
 )
 
 type (
-	retrievalTraceKey struct{}
 	// RetrievalTrace tracks trusted retrieval outcomes for one request.
 	RetrievalTrace struct {
 		mu                sync.Mutex
@@ -42,7 +41,7 @@ type SourceCitation struct {
 }
 
 func SourceCitations(ctx context.Context) []SourceCitation {
-	trace, ok := ctx.Value(retrievalTraceKey{}).(*RetrievalTrace)
+	trace, ok := retrievalTraceFromContext(ctx)
 	if !ok {
 		return nil
 	}
@@ -54,13 +53,15 @@ func SourceCitations(ctx context.Context) []SourceCitation {
 // WithRetrievalTrace starts a turn-local trace. This is never persisted to chat
 // history and model text cannot mark a failed retrieval as successful.
 func WithRetrievalTrace(ctx context.Context) context.Context {
-	return context.WithValue(ctx, retrievalTraceKey{}, &RetrievalTrace{citationsEnabled: true})
+	return withTurnCarrier(ctx, func(c *TurnCarrier) {
+		c.retrievalTrace = &RetrievalTrace{citationsEnabled: true}
+	})
 }
 
 // EnsureRetrievalTrace preserves the trace opened by the request owner and
 // starts one only for a top-level turn that does not have it yet.
 func EnsureRetrievalTrace(ctx context.Context) context.Context {
-	if trace, ok := ctx.Value(retrievalTraceKey{}).(*RetrievalTrace); ok && trace != nil {
+	if _, ok := retrievalTraceFromContext(ctx); ok {
 		return ctx
 	}
 	return WithRetrievalTrace(ctx)
@@ -70,8 +71,8 @@ func EnsureRetrievalTrace(ctx context.Context) context.Context {
 // existing turn trace. IM owns the trace for the entire delivery lifecycle,
 // while AgentQA resolves the effective setting later in the pipeline.
 func SetCitationRenderingEnabled(ctx context.Context, enabled bool) {
-	trace, ok := ctx.Value(retrievalTraceKey{}).(*RetrievalTrace)
-	if !ok || trace == nil {
+	trace, ok := retrievalTraceFromContext(ctx)
+	if !ok {
 		return
 	}
 	trace.mu.Lock()
@@ -82,8 +83,8 @@ func SetCitationRenderingEnabled(ctx context.Context, enabled bool) {
 // CitationRenderingEnabled defaults to true to preserve existing Octo source
 // rendering for contexts that do not carry an IM retrieval trace.
 func CitationRenderingEnabled(ctx context.Context) bool {
-	trace, ok := ctx.Value(retrievalTraceKey{}).(*RetrievalTrace)
-	if !ok || trace == nil {
+	trace, ok := retrievalTraceFromContext(ctx)
+	if !ok {
 		return true
 	}
 	trace.mu.Lock()
@@ -92,7 +93,7 @@ func CitationRenderingEnabled(ctx context.Context) bool {
 }
 
 func retrievalReady(ctx context.Context) bool {
-	trace, ok := ctx.Value(retrievalTraceKey{}).(*RetrievalTrace)
+	trace, ok := retrievalTraceFromContext(ctx)
 	if !ok {
 		return false
 	}
@@ -136,8 +137,8 @@ func TrackRetrieval(tool types.Tool) types.Tool {
 // team evidence to the current turn trace. This keeps durable child reads in
 // QualityTurn even when the parent did not execute wiki_read_page itself.
 func RecordWikiEvidence(ctx context.Context, evidence []types.WikiReadEvidence) {
-	trace, ok := ctx.Value(retrievalTraceKey{}).(*RetrievalTrace)
-	if !ok || trace == nil {
+	trace, ok := retrievalTraceFromContext(ctx)
+	if !ok {
 		return
 	}
 	trace.mu.Lock()
@@ -163,7 +164,7 @@ func (t *trackedRetrieval) Cleanup(ctx context.Context) {
 }
 
 func (t *trackedRetrieval) Execute(ctx context.Context, args json.RawMessage) (result *types.ToolResult, err error) {
-	if trace, ok := ctx.Value(retrievalTraceKey{}).(*RetrievalTrace); ok {
+	if trace, ok := retrievalTraceFromContext(ctx); ok {
 		// If execution panics, the registry recovers it as a failed call.
 		// Record the missing result here without intercepting that recovery.
 		defer func() { t.record(trace, args, result, err) }()

@@ -154,7 +154,9 @@ func TestTeamProgressConfigIsTurnLocalAndOptional(t *testing.T) {
 	parsed.Policy.ProgressCard = false
 	require.False(t, parsed.Enabled())
 	probe := &teamProgressProbe{}
-	ctx = context.WithValue(ctx, processingProgressContextKey{}, probe)
+	ctx = withIMTurnState(ctx, func(s *imTurnState) {
+		s.processingProgress = probe
+	})
 	require.True(t, ReportTeamProgress(ctx, "012345abcdef", types.ChannelCollaborationStatus{}))
 	ReportTeamResult(ctx, 7, 0)
 	require.Equal(t, teamProgressProbe{1, 7, 0}, *probe)

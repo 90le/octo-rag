@@ -343,10 +343,7 @@ func (s *wikiIngestService) ProcessWikiIngest(ctx context.Context, t *asynq.Task
 	}()
 
 	// Inject context
-	ctx = context.WithValue(ctx, types.TenantIDContextKey, payload.TenantID)
-	if payload.Language != "" {
-		ctx = context.WithValue(ctx, types.LanguageContextKey, payload.Language)
-	}
+	ctx = types.WithTenantScope(ctx, payload.TenantID, nil, payload.Language)
 
 	// A soft-deleted tenant owns no reachable workspace anymore; its KBs and
 	// durable pending ops survive the deletion, so without this guard the
@@ -1351,10 +1348,7 @@ func (s *wikiIngestService) ProcessWikiFinalize(ctx context.Context, t *asynq.Ta
 	if err := json.Unmarshal(t.Payload(), &payload); err != nil {
 		return fmt.Errorf("wiki finalize: unmarshal payload: %w", err)
 	}
-	ctx = context.WithValue(ctx, types.TenantIDContextKey, payload.TenantID)
-	if payload.Language != "" {
-		ctx = context.WithValue(ctx, types.LanguageContextKey, payload.Language)
-	}
+	ctx = types.WithTenantScope(ctx, payload.TenantID, nil, payload.Language)
 	if s.pendingRepo == nil {
 		return nil
 	}
@@ -1685,7 +1679,7 @@ func (s *wikiIngestService) mapOneDocument(
 			s.tracker().SkipSpan(ctx, wikiSpan, "knowledge_unavailable")
 			return nil, nil, nil
 		}
-		ctx = context.WithValue(ctx, wikiRetryStreamKey{}, true)
+		ctx = withWikiRetryStream(ctx, true)
 	}
 
 	// Text chunks of a scanned PDF are image links. The readable prose lives on
@@ -2363,8 +2357,8 @@ func (s *wikiIngestService) reduceSlugUpdates(
 			batchCtx = s.wikiPageRetryContext(kbID, batchCtx)
 		}
 		commit := types.WikiPageProgressCommitFromContext(ctx)
-		correcting, _ := ctx.Value(wikiCorrectionKey{}).(bool)
-		if meter, ok := ctx.Value(wikiMeterKey{}).(wikiMeter); ok && commit != nil {
+		correcting := hasWikiCorrection(ctx)
+		if meter, ok := wikiMeterFromContext(ctx); ok && commit != nil {
 			reserveErr := meter.batch.repo.ReserveWikiPage(ctx, *commit, wikiPageConflictMaxAttempts, correcting)
 			if reserveErr != nil {
 				return false, "", false, false, reserveErr
@@ -2374,7 +2368,7 @@ func (s *wikiIngestService) reduceSlugUpdates(
 			ctx, chatModel, kbID, slug, updates, tenantID, batchCtx, &page)
 		if commit != nil && (updateDeferred || errors.Is(err, errWikiRewriteQuality)) &&
 			!correcting && attempt < wikiPageConflictMaxAttempts {
-			ctx = context.WithValue(ctx, wikiCorrectionKey{}, true)
+			ctx = withWikiCorrection(ctx, true)
 			continue
 		}
 		if !errors.Is(err, apprepo.ErrWikiPageConflict) || attempt >= wikiPageConflictMaxAttempts {
@@ -2398,7 +2392,7 @@ func (s *wikiIngestService) reduceSlugUpdatesOnce(
 	ctx context.Context, chatModel chat.Chat, kbID, slug string, updates []SlugUpdate,
 	tenantID uint64, batchCtx *WikiBatchContext, pageResult **types.WikiPage,
 ) (changed bool, affectedType string, additionFailed bool, updateDeferred bool, err error) {
-	readCtx := context.WithValue(ctx, wikiPageRawReadKey{}, true)
+	readCtx := withWikiPageRawRead(ctx, true)
 	page, err := s.wikiService.GetPageBySlug(readCtx, kbID, slug)
 	if ctx.Err() != nil {
 		return false, "", false, false, ctx.Err()

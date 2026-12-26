@@ -47,7 +47,7 @@ func (a *agentSessionAttachments) ReadImage(ctx context.Context, ref string) ([]
 	}
 	// Shared agents execute with their source tenant in the model context;
 	// attachment storage belongs to the conversation owner instead.
-	ctx = context.WithValue(ctx, types.TenantIDContextKey, a.tenantID)
+	ctx = types.WithTenantScope(ctx, a.tenantID, nil, "")
 	file, err := a.files.GetFile(ctx, ref)
 	if err != nil {
 		return nil, err
@@ -127,7 +127,7 @@ func (s *agentService) registerAttachmentReader(
 	}
 	source := attachment.NewReader(store, agentAttachmentParseWait(config), store.ReadImage)
 	if len(config.AttachmentSandboxCopies) > 0 {
-		ownerCtx := context.WithValue(ctx, types.TenantIDContextKey, tenantID)
+		ownerCtx := types.WithTenantScope(ctx, tenantID, nil, "")
 		inputStore, err := s.sessionSandboxInputStore(ownerCtx, sessionID, config.SandboxConfigID)
 		if err != nil {
 			logger.Warnf(ctx, "Attachment sandbox sync unavailable: %v", err)

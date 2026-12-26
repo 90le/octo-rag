@@ -126,7 +126,7 @@ func newIMProjectGuardFixture(t *testing.T) (
 	ctx = types.WithIMKnowledgeScope(ctx, []string{"kb"})
 	ctx = types.WithIMSandboxGrant(ctx, grant)
 	ctx = types.WithIMSandboxPolicy(ctx, "policy")
-	ctx = context.WithValue(ctx, imSandboxFreshTurnKey{}, true)
+	ctx = withIMSandboxFreshTurn(ctx, true)
 	validated, err := validateIMSandboxPin(ctx, pinner, "s-1", false)
 	require.NoError(t, err)
 	fingerprint, err := validated.fingerprint()
@@ -454,7 +454,7 @@ func TestIMProjectGuardChecksBoundLeaseFence(t *testing.T) {
 
 func TestIMProjectFirstWriteWithoutFreshTurnRequiresRunning(t *testing.T) {
 	ctx, guard, backend, _ := newIMProjectGuardFixture(t)
-	ctx = context.WithValue(ctx, imSandboxFreshTurnKey{}, false)
+	ctx = withIMSandboxFreshTurn(ctx, false)
 	backend.restoreFn = func(call context.Context, _ string, _ string, _ string, _ string, _ int64, _ io.Reader) error {
 		require.True(t, sandbox.IMRequireRunning(call), "without turn preparation a stopped container must not be resumed")
 		return nil

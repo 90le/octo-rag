@@ -141,8 +141,6 @@ func releaseWorkspaceUsage(tx *gorm.DB, scope WorkspaceScope, h workspaceHead, i
 	return adjustWorkspaceUsage(tx, scope, -freed)
 }
 
-type workspaceLandedKey struct{}
-
 // The reserved tenant-zero row is a transactional mutex, never a billable
 // bucket. Read free disk under it before making any new physical promise.
 func lockWorkspaceStorage(tx *gorm.DB) error {

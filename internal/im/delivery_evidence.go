@@ -74,17 +74,15 @@ func sendIMFinalReply(
 	return adapter.SendReply(ctx, incoming, reply)
 }
 
-type imCompletionStateKey struct{}
-
-type finalDeliveryCommitKey struct{}
-
 // withFinalDeliveryCommit installs a server-only persistence step that owns
 // the local completion transition after the platform acknowledges a reply.
 func withFinalDeliveryCommit(ctx context.Context, commit func(context.Context) error) context.Context {
 	if ctx == nil || commit == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, finalDeliveryCommitKey{}, commit)
+	return withIMTurnState(ctx, func(s *imTurnState) {
+		s.finalDeliveryCommit = commit
+	})
 }
 
 // CommitPlatformDelivery runs the server-installed post-acknowledgement
@@ -94,14 +92,14 @@ func CommitPlatformDelivery(ctx context.Context) error {
 	if ctx == nil {
 		return ErrScopeDenied
 	}
-	commit, _ := ctx.Value(finalDeliveryCommitKey{}).(func(context.Context) error)
-	if commit == nil {
+	st := imTurnStateFromContext(ctx)
+	if st == nil || st.finalDeliveryCommit == nil {
 		return nil
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return commit(ctx)
+	return st.finalDeliveryCommit(ctx)
 }
 
 // imCompletionState remembers the latest final assistant write made by runQA.
@@ -116,11 +114,13 @@ type imCompletionState struct {
 }
 
 func ensureIMCompletionState(ctx context.Context) (context.Context, *imCompletionState) {
-	if state, ok := ctx.Value(imCompletionStateKey{}).(*imCompletionState); ok && state != nil {
-		return ctx, state
+	if st := imTurnStateFromContext(ctx); st != nil && st.completionState != nil {
+		return ctx, st.completionState
 	}
 	state := &imCompletionState{}
-	return context.WithValue(ctx, imCompletionStateKey{}, state), state
+	return withIMTurnState(ctx, func(s *imTurnState) {
+		s.completionState = state
+	}), state
 }
 
 func (s *imCompletionState) record(msg *types.Message, files []types.MessageArtifact) {
@@ -144,10 +144,11 @@ func (s *Service) withholdIMCompletion(ctx context.Context) {
 	if s == nil || s.messageService == nil || ctx == nil {
 		return
 	}
-	state, _ := ctx.Value(imCompletionStateKey{}).(*imCompletionState)
-	if state == nil {
+	st := imTurnStateFromContext(ctx)
+	if st == nil || st.completionState == nil {
 		return
 	}
+	state := st.completionState
 	state.mu.Lock()
 	if state.withheld || state.message == nil {
 		state.mu.Unlock()

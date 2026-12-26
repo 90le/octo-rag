@@ -27,6 +27,8 @@ type turnAuthCacheCtx struct {
 	freshTargetOnly bool
 }
 
+func (turnAuthCacheCtx) IsRelayAuthCache() {}
+
 type cachedHTTPResponse struct {
 	status    int
 	headers   http.Header
@@ -108,14 +110,14 @@ func withTurnAuthCache(ctx context.Context, c *turnAuthCache, forceFresh bool) c
 	if c == nil {
 		return ctx
 	}
-	return im.WithRelayAuthCacheContext(ctx, turnAuthCacheCtx{cache: c, forceFresh: forceFresh})
+	return im.WithRelayAuthCache(ctx, turnAuthCacheCtx{cache: c, forceFresh: forceFresh})
 }
 
 func withFreshTargetOnly(ctx context.Context, c *turnAuthCache) context.Context {
 	if c == nil {
 		return ctx
 	}
-	return im.WithRelayAuthCacheContext(ctx, turnAuthCacheCtx{cache: c, freshTargetOnly: true})
+	return im.WithRelayAuthCache(ctx, turnAuthCacheCtx{cache: c, freshTargetOnly: true})
 }
 
 func withoutForceFresh(ctx context.Context) context.Context {
@@ -135,7 +137,11 @@ func withForceFresh(ctx context.Context) context.Context {
 }
 
 func turnAuthCacheFromContext(ctx context.Context) (*turnAuthCache, bool) {
-	v, ok := im.RelayAuthCacheContext(ctx).(turnAuthCacheCtx)
+	carrier, ok := im.RelayAuthCacheFromContext(ctx)
+	if !ok {
+		return nil, false
+	}
+	v, ok := carrier.(turnAuthCacheCtx)
 	if !ok || v.cache == nil {
 		return nil, false
 	}
@@ -143,7 +149,11 @@ func turnAuthCacheFromContext(ctx context.Context) (*turnAuthCache, bool) {
 }
 
 func isFreshTargetOnly(ctx context.Context) bool {
-	v, ok := im.RelayAuthCacheContext(ctx).(turnAuthCacheCtx)
+	carrier, ok := im.RelayAuthCacheFromContext(ctx)
+	if !ok {
+		return false
+	}
+	v, ok := carrier.(turnAuthCacheCtx)
 	return ok && v.cache != nil && v.freshTargetOnly
 }
 

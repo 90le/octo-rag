@@ -9,8 +9,6 @@ import (
 	"gorm.io/gorm/logger"
 )
 
-type batchObjectKey struct{}
-
 func (b *batchTransfer) key(hash string) string {
 	return batchDigest([]string{"octo.original.batch.v1", b.row.RootMessageID, hash})
 }

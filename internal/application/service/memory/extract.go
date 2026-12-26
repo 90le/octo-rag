@@ -267,10 +267,7 @@ func (s *Service) Handle(ctx context.Context, task *asynq.Task) error {
 	// Rebuild the request scope the worker never had. Tenant id is what every
 	// downstream repository filters on, and the model service reads it from
 	// the context to pick the workspace's model.
-	ctx = context.WithValue(ctx, types.TenantIDContextKey, payload.TenantID)
-	if payload.Language != "" {
-		ctx = context.WithValue(ctx, types.LanguageContextKey, payload.Language)
-	}
+	ctx = types.WithTenantScope(ctx, payload.TenantID, nil, payload.Language)
 
 	cfg := s.workspaceConfig(ctx, payload.TenantID)
 	if !cfg.AutoExtractEnabled() {

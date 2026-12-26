@@ -65,7 +65,7 @@ func ResolveIMProjectCapability(
 		sandbox.SandboxType(backend.Config.SandboxType) != sandbox.SandboxTypeDocker {
 		return false
 	}
-	checkCtx := context.WithValue(context.WithoutCancel(ctx), types.TenantIDContextKey, in.TenantID)
+	checkCtx := types.WithTenantScope(context.WithoutCancel(ctx), in.TenantID, nil, "")
 	checkCtx = context.WithValue(checkCtx, types.SessionTenantIDContextKey, in.TenantID)
 	decision, err := policy.ResolveWorkspacePolicy(checkCtx, WorkspacePolicyInput{
 		nativeWriter:  true,

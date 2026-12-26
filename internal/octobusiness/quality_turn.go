@@ -48,8 +48,8 @@ type QualityTurn struct {
 
 // RecordQualityTurn captures evidence from verified tool results and final citations.
 func RecordQualityTurn(ctx context.Context, refs []*types.SearchResult, failed bool) {
-	trace, _ := ctx.Value(retrievalTraceKey{}).(*RetrievalTrace)
-	if trace == nil {
+	trace, ok := retrievalTraceFromContext(ctx)
+	if !ok {
 		return
 	}
 	trace.mu.Lock()
@@ -106,8 +106,8 @@ func RecordQualityTurn(ctx context.Context, refs []*types.SearchResult, failed b
 // RecordDocumentEvidence adds server-verified physical document reads from
 // shared team evidence to this turn's trace.
 func RecordDocumentEvidence(ctx context.Context, evidence []types.DocumentReadEvidence) {
-	trace, ok := ctx.Value(retrievalTraceKey{}).(*RetrievalTrace)
-	if !ok || trace == nil {
+	trace, ok := retrievalTraceFromContext(ctx)
+	if !ok {
 		return
 	}
 	trace.mu.Lock()
@@ -188,8 +188,8 @@ func compactQualityTurn(turn *QualityTurn) {
 
 // EncodedQualityTurn returns optional server-produced inbox metadata.
 func EncodedQualityTurn(ctx context.Context) string {
-	trace, _ := ctx.Value(retrievalTraceKey{}).(*RetrievalTrace)
-	if trace == nil {
+	trace, ok := retrievalTraceFromContext(ctx)
+	if !ok {
 		return ""
 	}
 	trace.mu.Lock()

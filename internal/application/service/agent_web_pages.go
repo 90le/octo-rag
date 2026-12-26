@@ -130,7 +130,7 @@ func (s *agentService) registerWebPageFiles(
 	pages := &agentWebPages{
 		db: s.db, catalog: NewResourceCatalog(repository.NewResourceRepository(s.db)),
 		tenantID: tenantID, sessionID: sessionID, messageID: messageID,
-		ownerID: types.SessionOwnerIDFromContext(context.WithValue(ctx, types.TenantIDContextKey, tenantID)),
+		ownerID: types.SessionOwnerIDFromContext(types.WithTenantScope(ctx, tenantID, nil, "")),
 		files: func(ctx context.Context, backendID string) (interfaces.FileService, error) {
 			if s.storageResolver != nil {
 				fs, _, err := s.storageResolver.ResolveFileService(ctx, &types.Tenant{ID: tenantID}, backendID, "", "")

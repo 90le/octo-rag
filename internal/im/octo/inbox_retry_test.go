@@ -31,6 +31,7 @@ func TestInboxRetryExhaustionIsTerminalWithoutRestart(t *testing.T) {
 		}
 	}
 }
+
 func TestInboxExhaustionSweepIsScopedAndKeepsDeliveredRows(t *testing.T) {
 	a, msg := durableAdapter(t)
 	ctx := context.Background()

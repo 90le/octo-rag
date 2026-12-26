@@ -133,6 +133,9 @@ const (
 	// ChatParserEngineContextKey carries the resolved parser engine
 	// from the agent's ChatParserEngineRules for chat attachment processing.
 	ChatParserEngineContextKey ContextKey = "ChatParserEngine"
+	// TurnRequestContextKey carries consolidated per-turn execution metadata
+	// (session, tenant, sandbox tenant, run mode, access level, language).
+	TurnRequestContextKey ContextKey = "TurnRequestContext"
 )
 
 // String returns the string representation of the context key

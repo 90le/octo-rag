@@ -199,7 +199,7 @@ func (a workspaceAccess) check(ctx context.Context, tx *gorm.DB, scope Workspace
 	}
 	// Free storage is measured after the staged writes. Credit only this
 	// turn's synced bytes, never a client's estimate or another user's hold.
-	if credit, ok := ctx.Value(workspaceLandedKey{}).(int64); ok && in.StorageRemaining >= 0 {
+	if credit, ok := workspaceLandedFromContext(ctx); ok && in.StorageRemaining >= 0 {
 		in.StorageRemaining += min(credit, math.MaxInt64-in.StorageRemaining)
 	}
 	in.Channel, in.SessionTenant = scope.Channel, scope.TenantID

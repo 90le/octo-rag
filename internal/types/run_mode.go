@@ -42,8 +42,13 @@ func RunModeFromContext(ctx context.Context) RunMode {
 	if ctx == nil {
 		return RunModeUnattended
 	}
-	m, _ := ctx.Value(RunModeContextKey).(RunMode)
-	return m.Normalize()
+	if m, ok := ctx.Value(RunModeContextKey).(RunMode); ok {
+		return m.Normalize()
+	}
+	if turn, ok := TurnRequestContextFromContext(ctx); ok && turn.RunMode != "" {
+		return turn.RunMode.Normalize()
+	}
+	return RunModeUnattended
 }
 
 // WithAccessLevel records the run's effective access level.
@@ -55,8 +60,14 @@ func WithAccessLevel(ctx context.Context, level AssistantAccessLevel) context.Co
 // set one gets AssistantAccessAutoWrite, the level of an agent with no
 // configured ceiling.
 func AccessLevelFromContext(ctx context.Context) AssistantAccessLevel {
+	if ctx == nil {
+		return AssistantAccessAutoWrite
+	}
 	if level, ok := ctx.Value(AccessLevelContextKey).(AssistantAccessLevel); ok && level.Valid() {
 		return level
+	}
+	if turn, ok := TurnRequestContextFromContext(ctx); ok && turn.AccessLevel.Valid() {
+		return turn.AccessLevel
 	}
 	return AssistantAccessAutoWrite
 }

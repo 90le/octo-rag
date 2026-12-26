@@ -42,20 +42,24 @@ type Principal struct {
 	Validate                                                     func(context.Context) (Principal, error)
 }
 
-type principalKey struct{}
-
 func WithPrincipal(ctx context.Context, principal Principal) context.Context {
 	principal.KnowledgeBaseIDs = append([]string(nil), principal.KnowledgeBaseIDs...)
 	principal.ManageKnowledgeBaseIDs = append([]string(nil), principal.ManageKnowledgeBaseIDs...)
 	principal.ReadIssueScopeIDs = append([]string(nil), principal.ReadIssueScopeIDs...)
 	principal.ReadIssueKnowledgeBaseIDs = append([]string(nil), principal.ReadIssueKnowledgeBaseIDs...)
 	principal.Attachments = append([]Attachment(nil), principal.Attachments...)
-	return context.WithValue(ctx, principalKey{}, principal)
+	return withTurnCarrier(ctx, func(c *TurnCarrier) {
+		copyPrincipal := principal
+		c.principal = &copyPrincipal
+	})
 }
 
 func PrincipalFromContext(ctx context.Context) (Principal, bool) {
-	p, ok := ctx.Value(principalKey{}).(Principal)
-	return p, ok
+	c, ok := turnCarrierFromContext(ctx)
+	if !ok || c.principal == nil {
+		return Principal{}, false
+	}
+	return *c.principal, true
 }
 
 // ValidatedPrincipal refreshes the native authorization before an outbound

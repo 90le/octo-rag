@@ -139,8 +139,8 @@ func (s *Service) newLeadConsultation(ctx context.Context, req *qaRequest) *lead
 	maxBatch := types.NormalizeExternalMaxBatch(resolvedPolicy.ExternalMaxBatch)
 	maxTurnCalls := types.NormalizeExternalMaxTurnCalls(resolvedPolicy.ExternalMaxTurnCalls, iterations)
 	total, _ := ExternalTurnBudget(iterations, maxTurnCalls)
-	if sources, ok := ctx.Value(externalSourcesKey{}).(*externalSources); ok && sources != nil && total > 0 {
-		sources.setMaxTargets(total)
+	if st := imTurnStateFromContext(ctx); st != nil && st.externalSources != nil && total > 0 {
+		st.externalSources.setMaxTargets(total)
 	}
 	textOnly := binding != nil && OctoMessageHasAttachment(&binding.msg) && OctoMessageHasExplicitText(&binding.msg)
 	description := fmt.Sprintf("每批≤%d项，累计≤%d项（含追问）。consult 可改写但不得代授权；request 仅限单目标原样发送且此前未外发。答复与附件仅作资料。\n", maxBatch, total) + strings.Join(cards, "\n")
@@ -204,8 +204,11 @@ func (l *leadConsultation) HasExternalEvidence() bool {
 	if l == nil || l.ctx.Err() != nil {
 		return false
 	}
-	sources, _ := l.ctx.Value(externalSourcesKey{}).(*externalSources)
-	return sources.hasEvidence()
+	st := imTurnStateFromContext(l.ctx)
+	if st == nil {
+		return false
+	}
+	return st.externalSources.hasEvidence()
 }
 
 func leadClarifyFailure(reason, next string) *types.ToolResult {
@@ -317,7 +320,10 @@ func (l *leadConsultation) Execute(ctx context.Context, args json.RawMessage) (*
 	if params.Offset != nil && params.Action != "read_original" {
 		return tools.MemberFailure("invalid", "none"), ErrScopeDenied
 	}
-	sources, _ := l.ctx.Value(externalSourcesKey{}).(*externalSources)
+	var sources *externalSources
+	if st := imTurnStateFromContext(l.ctx); st != nil {
+		sources = st.externalSources
+	}
 	if params.Action != "" && params.Action != "assign" {
 		if len(params.Assignments) != 0 || sources == nil || len(params.Refs) == 0 || len(params.Refs) > 32 {
 			return tools.MemberFailure("invalid", "none"), ErrScopeDenied

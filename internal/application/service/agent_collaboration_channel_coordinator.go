@@ -56,7 +56,7 @@ func (s *AgentCollaboration) coordinateChannelTeam(ctx context.Context, turn *ch
 			runErr = coordinatorFailure{runErr}
 		}
 	}()
-	source, ok := ctx.Value(childSourceKey{}).(childSource)
+	source, ok := childSourceFromContext(ctx)
 	t := admission.Team
 	b := turn.parent
 	if !ok || source.Agent == nil || len(t.Seats) == 0 || source.Agent.ID != t.LeadAgentID ||
@@ -516,7 +516,7 @@ func (e coordinatorFailure) Unwrap() error { return e.cause }
 func (s *AgentCollaboration) fixedWorkerGrant(ctx context.Context, team collaboration.AdmittedTeam, seat collaboration.TeamSeat, w channelWorkerGrant, maxIterations int) (channelWorkerGrant, collaboration.FixedSeatLimits, []string, error) {
 	var limits collaboration.FixedSeatLimits
 	var saved delegatedConfig
-	source, ok := ctx.Value(childSourceKey{}).(childSource)
+	source, ok := childSourceFromContext(ctx)
 	if !ok || source.Agent == nil || team.LeadAgentID != source.Agent.ID || seat.Kind != "local" || team.Versions[seat.Name] != seat.Revision || seat.Revision <= 0 ||
 		w.ticket == "" || json.Unmarshal([]byte(w.snapshot), &saved) != nil || saved.Inherited == nil || saved.Limits == nil {
 		return channelWorkerGrant{}, limits, nil, collaboration.ErrScope

@@ -150,12 +150,12 @@ func TestSharedEvidenceIMParentWorkerAndFreshReview(t *testing.T) {
 	history := &agentHistoryEvidence{documents: &historyEvidenceDocuments{doc: doc}, chunks: sharedEvidenceChunks{repo: svc.chunkRepo}, targets: types.SearchTargets{{Type: types.SearchTargetTypeKnowledgeBase, TenantID: 1, KnowledgeBaseID: "kb"}}}
 	require.True(t, history.currentShared(ctx, refs))
 	// The worker can revalidate the same source but cannot read originals.
-	worker := context.WithValue(types.WithIMOriginals(ctx, ""), evidenceReleaseKey{}, "release-1")
+	worker := withEvidenceRelease(types.WithIMOriginals(ctx, ""), "release-1")
 	rev, ok := types.IMOriginalsFromContext(worker)
 	require.True(t, ok)
 	require.Empty(t, rev)
 	require.True(t, history.currentShared(worker, refs))
-	require.False(t, history.currentShared(context.WithValue(worker, evidenceReleaseKey{}, "release-2"), refs))
+	require.False(t, history.currentShared(withEvidenceRelease(worker, "release-2"), refs))
 	require.False(t, history.currentShared(types.WithIMOriginals(ctx, "release-2"), refs))
 	require.False(t, history.currentShared(types.WithIMKnowledgeScope(ctx, nil), refs))
 	doc.EnableStatus = "disabled"
@@ -390,7 +390,7 @@ func TestSharedEvidencePhysicalPDFDocumentVersionAndRevocation(t *testing.T) {
 
 	// A text-only worker has no raw-original authority but still checks the
 	// live document version, release and shared access.
-	worker := context.WithValue(types.WithIMOriginals(parentCtx, ""), evidenceReleaseKey{}, "release-1")
+	worker := withEvidenceRelease(types.WithIMOriginals(parentCtx, ""), "release-1")
 	require.True(t, h.currentShared(worker, refs))
 	require.False(t, h.currentShared(types.WithIMOriginals(parentCtx, "release-2"), refs))
 	require.False(t, h.currentShared(types.WithIMKnowledgeScope(parentCtx, []string{"other"}), refs))

@@ -12,15 +12,15 @@ import (
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
 )
 
-type relayReceiptKey struct{}
-
 const relayReplyClaim = "octo_relay_reply_claim"
 
 // The channel callback is synchronous. Only the native transport may supply
 // this ID, never the caller's nonce, a model or message metadata.
 func relayReceiptContext(ctx context.Context) (context.Context, *string) {
 	id := new(string)
-	return context.WithValue(ctx, relayReceiptKey{}, id), id
+	return withOctoTurnState(ctx, func(s *octoTurnState) {
+		s.relayReceipt = id
+	}), id
 }
 
 // Reserve the original inbox row before touching the transport. An interrupted

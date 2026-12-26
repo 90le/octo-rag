@@ -9,8 +9,6 @@ import (
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
 
-type knowledgeCleanupKey struct{}
-
 // Cleanup continues a previously admitted operation on exact persisted
 // references. It never grants general KB write access to a session owner.
 type knowledgeCleanupScope struct {
@@ -25,8 +23,12 @@ func withKnowledgeCleanup(ctx context.Context, tenant uint64, bindings map[strin
 	for id, kb := range bindings {
 		copyOfBindings[id] = kb
 	}
-	return context.WithValue(ctx, knowledgeCleanupKey{}, knowledgeCleanupScope{
+	scope := knowledgeCleanupScope{
 		caller: types.CallerFromContext(ctx), tenant: tenant, bindings: copyOfBindings,
+	}
+	return withServiceTurnState(ctx, func(s *serviceTurnState) {
+		s.knowledgeCleanup = scope
+		s.hasKnowledgeCleanup = true
 	})
 }
 
@@ -99,7 +101,7 @@ func (s *knowledgeService) planKnowledgeDelete(ctx context.Context, ids []string
 	if err != nil {
 		return nil, err
 	}
-	cleanup, isCleanup := ctx.Value(knowledgeCleanupKey{}).(knowledgeCleanupScope)
+	cleanup, isCleanup := knowledgeCleanupFromContext(ctx)
 	if isCleanup {
 		if cleanup.tenant != tenant || cleanup.caller != types.CallerFromContext(ctx) {
 			return nil, apperrors.NewForbiddenError("invalid cleanup scope")

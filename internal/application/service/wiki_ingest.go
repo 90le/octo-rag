@@ -2977,7 +2977,7 @@ func (s *wikiIngestService) generateWikiTemplate(ctx context.Context, chatModel 
 	}
 
 	prompt := buf.String()
-	correcting, _ := ctx.Value(wikiCorrectionKey{}).(bool)
+	correcting := hasWikiCorrection(ctx)
 	if correcting && promptTpl == agent.WikiPageModifyUserPrompt {
 		prompt += "\nThe previous rewrite failed validation. Return the complete page, " +
 			"preserving every existing table row and its identity. " +
@@ -3025,7 +3025,7 @@ func (s *wikiIngestService) generateWikiTemplate(ctx context.Context, chatModel 
 	ctx = types.WithLLMCallMetadata(ctx, purpose, prefixFingerprint)
 
 	tenantID, tenantScoped := types.TenantIDFromContext(ctx)
-	retryStream, _ := ctx.Value(wikiRetryStreamKey{}).(bool)
+	retryStream := hasWikiRetryStream(ctx)
 	requestJSON, _ := json.Marshal(struct {
 		Messages    []chat.Message    `json:"messages"`
 		Options     *chat.ChatOptions `json:"options"`
@@ -3038,7 +3038,7 @@ func (s *wikiIngestService) generateWikiTemplate(ctx context.Context, chatModel 
 		chat.FingerprintPromptPrefix(string(requestJSON)),
 	)
 
-	meter, _ := ctx.Value(wikiMeterKey{}).(wikiMeter)
+	meter, _ := wikiMeterFromContext(ctx)
 	execute := func() (interface{}, error) {
 		releaseWarmup := func() {}
 		if tenantScoped && promptTpl == agent.WikiPageModifyUserPrompt && strings.TrimSpace(maskedData["SharedSourceContexts"]) != "" {

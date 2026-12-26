@@ -290,11 +290,11 @@ func (a *Adapter) confirmationHandler(
 		if err := a.db.WithContext(ctx).Where("id = ?", a.tenantID).First(&tenant).Error; err != nil {
 			return err
 		}
-		ctx = context.WithValue(ctx, types.TenantIDContextKey, a.tenantID)
-		ctx = context.WithValue(ctx, types.TenantInfoContextKey, &tenant)
-		ctx = context.WithValue(ctx, types.LanguageContextKey, types.DefaultLanguage())
-		ctx = context.WithValue(ctx, types.UserIDContextKey, fmt.Sprintf("system-%d", a.tenantID))
-		ctx = context.WithValue(ctx, types.TenantRoleContextKey, types.TenantRoleViewer)
+		ctx = types.WithTenantScope(ctx, a.tenantID, &tenant, types.DefaultLanguage())
+		ctx = (types.TaskInitiator{
+			UserID: fmt.Sprintf("system-%d", a.tenantID),
+			Role:   types.TenantRoleViewer,
+		}).Apply(ctx)
 		ctx = types.WithPrincipal(
 			ctx,
 			types.Principal{

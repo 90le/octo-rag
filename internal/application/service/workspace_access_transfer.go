@@ -39,7 +39,7 @@ func (s *WorkspaceManifestStore) StageFile(ctx context.Context, scope WorkspaceS
 	if err != nil {
 		return fmt.Errorf("workspace stage load: %w", err)
 	}
-	source, err := s.files.GetFile(context.WithValue(ctx, workspaceObjectReadKey{}, obj.PhysicalPath), obj.PhysicalPath)
+	source, err := s.files.GetFile(withWorkspaceObjectRead(ctx, obj.PhysicalPath), obj.PhysicalPath)
 	if err != nil || source == nil {
 		return fmt.Errorf("workspace stage source: %w", ErrWorkspaceUnavailable)
 	}

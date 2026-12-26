@@ -180,9 +180,7 @@ func (s *KnowledgeBaseProfileService) Handle(ctx context.Context, task *asynq.Ta
 		return fmt.Errorf("unmarshal knowledge base profile payload: %w", err)
 	}
 	ctx = types.WithExecutionTenant(ctx, payload.TenantID)
-	if payload.Language != "" {
-		ctx = context.WithValue(ctx, types.LanguageContextKey, payload.Language)
-	}
+	ctx = types.WithTenantScope(ctx, 0, nil, payload.Language)
 	kb, err := s.kbRepo.GetKnowledgeBaseByIDAndTenant(ctx, payload.KnowledgeBaseID, payload.TenantID)
 	if err != nil {
 		if errors.Is(err, access.ErrNotFound) || strings.Contains(err.Error(), "not found") {

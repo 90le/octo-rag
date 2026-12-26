@@ -127,20 +127,17 @@ func equivalentManagedSandbox(base, candidate types.TenantSandboxConfig) bool {
 // A selection belongs to one session and one turn. HTTP send acquires the
 // lease before storing messages. AgentQA independently restores the guard on
 // its detached context before any staging, tools or direct caller's lease.
-type (
-	managedTurnKey struct{}
-	managedTurn    struct {
-		session string
-		tenant  uint64
-		id      string
-		check   func(context.Context) (string, error)
-	}
-)
+type managedTurn struct {
+	session string
+	tenant  uint64
+	id      string
+	check   func(context.Context) (string, error)
+}
 
 func managedTurnFor(ctx context.Context, session string) *managedTurn {
-	t, _ := ctx.Value(managedTurnKey{}).(*managedTurn)
-	if t != nil && t.session == session {
-		return t
+	s := serviceTurnStateFromContext(ctx)
+	if s != nil && s.managedTurn != nil && s.managedTurn.session == session {
+		return s.managedTurn
 	}
 	return nil
 }
@@ -166,10 +163,12 @@ func (s *sessionService) prepareManagedTurn(ctx context.Context, req *types.QARe
 	if !hasNamedSandboxConfig(id) {
 		// A stale managed selection with no primary must not enumerate skills
 		// or browser capabilities from a previous session pin.
-		ctx = context.WithValue(ctx, agentSandboxBlockedKey{}, true)
+		ctx = withAgentSandboxBlocked(ctx, true)
 	}
 	t := &managedTurn{session: req.Session.ID, tenant: tenant, id: id, check: check}
-	return context.WithValue(ctx, managedTurnKey{}, t), id, nil
+	return withServiceTurnState(ctx, func(s *serviceTurnState) {
+		s.managedTurn = t
+	}), id, nil
 }
 
 // HoldManagedSandboxTurn is the optional HTTP send hook for configured agents.

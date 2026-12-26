@@ -159,10 +159,10 @@ func (s *sessionService) withIMSkillsCheck(ctx context.Context, cfg *types.Agent
 	if err != nil {
 		return nil, err
 	}
-	if previous, ok := ctx.Value(imSkillFingerprintKey{}).([32]byte); ok && previous != fingerprint {
+	if previous, ok := imSkillFingerprintFromContext(ctx); ok && previous != fingerprint {
 		return nil, errors.New("octo sandbox: Skill authorization changed")
 	}
-	ctx = context.WithValue(ctx, imSkillFingerprintKey{}, fingerprint)
+	ctx = withIMSkillFingerprint(ctx, fingerprint)
 	return withIMSkillRevalidator(ctx, func(checkCtx context.Context, pin validatedIMPin) error {
 		if !pin.grant.AllowSkills || pin.grant.TenantID != grant.TenantID || pin.grant.ConfigID != grant.ConfigID ||
 			pin.grant.AgentID != grant.AgentID || pin.grant.SessionID != grant.SessionID {
@@ -191,7 +191,7 @@ func (s *agentService) authorizeIMSkillSource(ctx context.Context, sessionID str
 	if err != nil {
 		return err
 	}
-	check, ok := ctx.Value(imSkillRevalidatorKey{}).(imSkillRevalidator)
+	check, ok := imSkillRevalidatorFromContext(ctx)
 	if !ok || check == nil {
 		return errors.New("octo sandbox: Skill authorization unavailable")
 	}

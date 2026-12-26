@@ -177,8 +177,7 @@ type (
 		Target   string
 		Revision int64
 	}
-	externalFileOriginsKey struct{}
-	externalFileVerifier   interface {
+	externalFileVerifier interface {
 		CheckExternalOriginal(context.Context, string, string, string, string, string, int64) error
 	}
 )
@@ -204,7 +203,11 @@ func (b *octoExecutionBinding) checkExternalOriginals(ctx context.Context, p out
 }
 
 func (s *Service) deliverExternalFiles(ctx context.Context, msg *types.Message, plan *teamPlan) (string, bool) {
-	src, _ := ctx.Value(externalSourcesKey{}).(*externalSources)
+	st := imTurnStateFromContext(ctx)
+	var src *externalSources
+	if st != nil {
+		src = st.externalSources
+	}
 	if src == nil {
 		return "", false
 	}
@@ -222,8 +225,8 @@ func (s *Service) deliverExternalFiles(ctx context.Context, msg *types.Message, 
 	src.mu.Unlock()
 
 	const unavailable = "未能核实外部原件或交付授权，未发送附件。"
-	b, _ := ctx.Value(outputBindingKey{}).(*octoExecutionBinding)
-	stage, _ := ctx.Value(textOutputKey{}).(*textOutputStage)
+	b := st.outputBinding
+	stage := st.textOutput
 	collector, ok := s.artifactCollector.(*appservice.ArtifactCollector)
 	if !ok || b == nil || stage == nil || msg == nil || msg.Role != "assistant" || msg.IsFallback || msg.SessionID != b.sessionID || msg.ID == "" || (plan != nil && plan.revision > 0) {
 		return unavailable, true
@@ -293,7 +296,11 @@ func (s *Service) deliverExternalFiles(ctx context.Context, msg *types.Message, 
 		return unavailable, true
 	}
 	batch := append(slices.Clone(existing), added...)
-	if b.commitOutputBatch(context.WithValue(ctx, externalFileOriginsKey{}, origins), msg, batch, true, true, len(existing)) != nil {
+	commitCtx := withIMTurnState(ctx, func(s *imTurnState) {
+		s.externalFileOrigins = slices.Clone(origins)
+		s.hasExternalFileOrigins = true
+	})
+	if b.commitOutputBatch(commitCtx, msg, batch, true, true, len(existing)) != nil {
 		plan.markPartial()
 		return "外部原件登记未确认，未发送附件。", true
 	}

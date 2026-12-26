@@ -212,7 +212,7 @@ func TestIMPolicyFingerprintChangesWithSkillsAndAgent(t *testing.T) {
 		Revalidate:         func(context.Context) error { return nil },
 	}
 	ctx := types.WithIMSandboxGrant(context.Background(), grant)
-	ctx = context.WithValue(ctx, imSandboxConfigBaselineKey{}, [32]byte{1})
+	ctx = withIMSandboxConfigBaselineValue(ctx, [32]byte{1})
 	a, err := withIMSandboxPolicy(ctx)
 	require.NoError(t, err)
 	grant.AgentSandboxDigest = "changed"
@@ -222,10 +222,10 @@ func TestIMPolicyFingerprintChangesWithSkillsAndAgent(t *testing.T) {
 	grant.AllowSkills = true
 	_, err = withIMSandboxPolicy(types.WithIMSandboxGrant(ctx, grant))
 	require.Error(t, err)
-	c := context.WithValue(types.WithIMSandboxGrant(ctx, grant), imSkillFingerprintKey{}, [32]byte{2})
+	c := withIMSkillFingerprint(types.WithIMSandboxGrant(ctx, grant), [32]byte{2})
 	c, err = withIMSandboxPolicy(c)
 	require.NoError(t, err)
-	d := context.WithValue(types.WithIMSandboxGrant(ctx, grant), imSkillFingerprintKey{}, [32]byte{3})
+	d := withIMSkillFingerprint(types.WithIMSandboxGrant(ctx, grant), [32]byte{3})
 	d, err = withIMSandboxPolicy(d)
 	require.NoError(t, err)
 	require.NotEqual(t, types.IMSandboxPolicyFromContext(c), types.IMSandboxPolicyFromContext(d))
@@ -234,9 +234,8 @@ func TestIMPolicyFingerprintChangesWithSkillsAndAgent(t *testing.T) {
 		Revalidate: func(context.Context) error { return nil },
 	}
 	projectCtx := func(g types.IMSandboxGrant) context.Context {
-		return context.WithValue(
+		return withIMSandboxConfigBaselineValue(
 			types.WithIMSandboxGrant(context.Background(), g),
-			imSandboxConfigBaselineKey{},
 			[32]byte{1},
 		)
 	}
@@ -342,7 +341,7 @@ func TestIMSkillSelectionAndCredentialIsolation(t *testing.T) {
 	liveCtx, err := svc.withIMSkillsCheck(types.WithIMSandboxGrant(context.Background(), grant), runtimeConfig)
 	require.NoError(t, err)
 	require.Equal(t, []string{"alpha"}, runtimeConfig.AllowedSkills)
-	checker := liveCtx.Value(imSkillRevalidatorKey{}).(imSkillRevalidator)
+	checker, _ := imSkillRevalidatorFromContext(liveCtx)
 	pin := validatedIMPin{grant: grant, config: cfg}
 	require.NoError(t, checker(liveCtx, pin))
 	other := pin
@@ -380,7 +379,8 @@ func TestIMEnabledSkillCapabilityWithNoInstalledSkills(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, runtimeConfig.SkillsEnabled)
 	require.Empty(t, runtimeConfig.TenantSkills)
-	require.NoError(t, ctx.Value(imSkillRevalidatorKey{}).(imSkillRevalidator)(ctx, validatedIMPin{grant: grant, config: cfg}))
+	checker, _ := imSkillRevalidatorFromContext(ctx)
+	require.NoError(t, checker(ctx, validatedIMPin{grant: grant, config: cfg}))
 }
 
 func TestIMSkillArchiveRechecksAccessAfterIndexing(t *testing.T) {

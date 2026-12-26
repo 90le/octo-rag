@@ -1,8 +1,9 @@
 package octo
 
 import (
-	"github.com/Tencent/WeKnora/internal/im"
 	"testing"
+
+	"github.com/Tencent/WeKnora/internal/im"
 )
 
 func TestReplyAuthorityAllowsSuccessfulBindingButNotPartialRevocation(t *testing.T) {

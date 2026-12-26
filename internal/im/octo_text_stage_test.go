@@ -72,8 +72,10 @@ func TestOctoTextStage(t *testing.T) {
 			}
 			f.service.artifactCollector = collector
 			msg := &types.Message{ID: "answer", SessionID: req.session.ID, Role: "assistant"}
-			ctx := context.WithValue(req.ctx, outputBindingKey{}, req.octoBinding)
-			ctx = context.WithValue(ctx, textOutputKey{}, &textOutputStage{})
+			ctx := withIMTurnState(req.ctx, func(s *imTurnState) {
+				s.outputBinding = req.octoBinding
+				s.textOutput = &textOutputStage{}
+			})
 			ctx = f.service.businessContext(ctx, req, req.scope)
 			ctx = f.service.beginIMArtifactTurn(ctx, req)
 			bindTextOutput(ctx, msg)
@@ -115,7 +117,9 @@ func TestOctoTextStage(t *testing.T) {
 				if outcome == "tombstone" {
 					require.NoError(t, db.Exec("UPDATE message_artifacts SET deleted_at=CURRENT_TIMESTAMP").Error)
 				} else {
-					ctx = context.WithValue(ctx, textOutputKey{}, &textOutputStage{})
+					ctx = withIMTurnState(ctx, func(s *imTurnState) {
+						s.textOutput = &textOutputStage{}
+					})
 					bindTextOutput(ctx, msg)
 				}
 				require.False(t, send(ctx, "summary.txt", "second"))

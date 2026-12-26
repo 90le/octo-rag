@@ -17,20 +17,6 @@ import (
 	"github.com/google/uuid"
 )
 
-type (
-	imProjectTurnActiveKey       struct{}
-	imProjectTurnFinishedKey     struct{}
-	imProjectDeferredDeliveryKey struct{}
-	imProjectTurnRequestedKey    struct{}
-	imProjectOutputStageKey      struct{}
-	imProjectOutputCommittedKey  struct{}
-	projectOutputRevisionKey     struct{}
-	projectOutputPointerKey      struct{}
-	projectOutputHeadOnlyKey     struct{}
-	projectOutputReceiptStateKey struct{}
-	imProjectOutputUncertainKey  struct{}
-)
-
 type imProjectOutputStage struct {
 	mu       sync.Mutex
 	text     []octobusiness.ReportArtifact
@@ -102,23 +88,20 @@ func WithIMProjectTurnRequest(ctx context.Context) context.Context {
 	if ctx == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, imProjectTurnRequestedKey{}, true)
+	return withIMTurnState(ctx, func(s *imTurnState) {
+		s.projectTurnRequested = true
+	})
 }
 
 func imProjectTurnWanted(ctx context.Context) bool {
-	if requested, _ := ctx.Value(imProjectTurnRequestedKey{}).(bool); requested {
-		return true
-	}
-	if saveOnly, _ := ctx.Value(imSaveOnlyKey{}).(bool); saveOnly {
-		return true
-	}
-	if fileRequested, _ := ctx.Value(imFileRequestKey{}).(bool); fileRequested {
-		return true
+	st := imTurnStateFromContext(ctx)
+	if st == nil {
+		return false
 	}
 	// Ordinary questions do not take the project path. There is no fixed
 	// verb/noun classifier here; other callers must use an explicit
 	// server-owned request state instead.
-	return false
+	return st.projectTurnRequested || st.saveOnly || st.fileRequest
 }
 
 func imProjectFence(check context.Context) error {
@@ -173,7 +156,11 @@ func (s *Service) validateIMProjectResumeSources(
 	if s == nil || s.sessionService == nil || ctx == nil || ctx.Err() != nil {
 		return ErrScopeDenied
 	}
-	turn, _ := ctx.Value(imArtifactTurnKey{}).(*imArtifactTurn)
+	st := imTurnStateFromContext(ctx)
+	var turn *imArtifactTurn
+	if st != nil {
+		turn = st.artifactTurn
+	}
 	if turn == nil || turn.req == nil || turn.req.scope == nil {
 		return ErrScopeDenied
 	}
@@ -298,9 +285,11 @@ func (s *Service) startIMProjectTurn(
 		return ctx, nil, true, nil
 	}
 	ctx = withIMProjectProofCheck(turn.Apply(ctx))
-	ctx = context.WithValue(ctx, imProjectTurnActiveKey{}, true)
-	ctx = context.WithValue(ctx, imProjectDeferredDeliveryKey{}, true)
-	ctx = context.WithValue(ctx, imProjectOutputStageKey{}, &imProjectOutputStage{})
+	ctx = withIMTurnState(ctx, func(s *imTurnState) {
+		s.projectTurnActive = true
+		s.projectDeferredDelivery = true
+		s.projectOutputStage = &imProjectOutputStage{}
+	})
 	return ctx, turn, false, nil
 }
 
@@ -308,8 +297,11 @@ func withIMProjectOutputStage(base, project context.Context) context.Context {
 	if base == nil {
 		return project
 	}
-	if stage, ok := project.Value(imProjectOutputStageKey{}).(*imProjectOutputStage); ok {
-		base = context.WithValue(base, imProjectOutputStageKey{}, stage)
+	if st := imTurnStateFromContext(project); st != nil && st.projectOutputStage != nil {
+		stage := st.projectOutputStage
+		base = withIMTurnState(base, func(s *imTurnState) {
+			s.projectOutputStage = stage
+		})
 	}
 	return base
 }
@@ -354,7 +346,10 @@ func (s *Service) finishIMProjectTurn(
 			},
 		})
 	}
-	stage, _ := ctx.Value(imProjectOutputStageKey{}).(*imProjectOutputStage)
+	var stage *imProjectOutputStage
+	if st := imTurnStateFromContext(ctx); st != nil {
+		stage = st.projectOutputStage
+	}
 	s.stageIMProjectOutputs(ctx, msg, answer, stage)
 	manifest, changed, finishErr := turn.Finish(ctx)
 	stopUnconfirmed := false
@@ -368,7 +363,6 @@ func (s *Service) finishIMProjectTurn(
 		// retains/quarantines that stop and reconciles it.
 		stopUnconfirmed = true
 	}
-	ctx = context.WithValue(ctx, imProjectTurnFinishedKey{}, true)
 	revisionID := ""
 	if changed && manifest != nil {
 		revisionID = manifest.RevisionID
@@ -376,19 +370,22 @@ func (s *Service) finishIMProjectTurn(
 	if revisionID == "" {
 		revisionID = turn.HeadRevision()
 	}
-	if revisionID != "" {
-		ctx = context.WithValue(ctx, projectOutputRevisionKey{}, revisionID)
-	}
-	ctx = context.WithValue(ctx, projectOutputPointerKey{}, true)
-	if !changed {
-		ctx = context.WithValue(ctx, projectOutputHeadOnlyKey{}, true)
-	}
 	autoDelivery := imProjectAutoDeliveryAllowed(ctx, stopUnconfirmed)
 	receiptState := "saved"
 	if autoDelivery {
 		receiptState = "unknown"
 	}
-	ctx = context.WithValue(ctx, projectOutputReceiptStateKey{}, receiptState)
+	ctx = withIMTurnState(ctx, func(s *imTurnState) {
+		s.projectTurnFinished = true
+		if revisionID != "" {
+			s.projectOutputRevision = revisionID
+		}
+		s.projectOutputPointer = true
+		if !changed {
+			s.projectOutputHeadOnly = true
+		}
+		s.projectOutputReceipt = receiptState
+	})
 	if stage != nil && msg != nil {
 		artifacts, partial, err := s.commitIMProjectOutputs(ctx, msg, stage)
 		if err != nil {
@@ -410,7 +407,9 @@ func (s *Service) finishIMProjectTurn(
 			} else {
 				answer = savedOutputAnswer(ctx, msg, partial)
 			}
-			ctx = context.WithValue(ctx, imProjectOutputCommittedKey{}, true)
+			ctx = withIMTurnState(ctx, func(s *imTurnState) {
+				s.projectOutputCommitted = true
+			})
 		} else if partial {
 			notice := savedOutputAnswer(ctx, msg, true)
 			answer = appendIMProjectAnswer(answer, notice)
@@ -436,10 +435,14 @@ func imProjectAutoDeliveryAllowed(ctx context.Context, stopUnconfirmed bool) boo
 	if ctx == nil || ctx.Err() != nil || stopUnconfirmed || event.CheckCompletionEvidence(ctx) != nil {
 		return false
 	}
-	if saveOnly, _ := ctx.Value(imSaveOnlyKey{}).(bool); saveOnly {
+	st := imTurnStateFromContext(ctx)
+	if st != nil && st.saveOnly {
 		return false
 	}
-	binding, _ := ctx.Value(outputBindingKey{}).(*octoExecutionBinding)
+	var binding *octoExecutionBinding
+	if st != nil {
+		binding = st.outputBinding
+	}
 	if binding == nil || binding.adapter == nil {
 		return false
 	}
@@ -466,12 +469,16 @@ func imProjectRevisionMember(
 
 func markIMProjectOutputUncertain(ctx context.Context) context.Context {
 	if ctx == nil {
-		return context.WithValue(context.Background(), imProjectOutputUncertainKey{}, true)
+		return withIMTurnState(context.Background(), func(s *imTurnState) {
+			s.projectOutputUncertain = true
+		})
 	}
-	if turn, _ := ctx.Value(imArtifactTurnKey{}).(*imArtifactTurn); turn != nil {
-		turn.uncertain = true
+	if st := imTurnStateFromContext(ctx); st != nil && st.artifactTurn != nil {
+		st.artifactTurn.uncertain = true
 	}
-	return context.WithValue(ctx, imProjectOutputUncertainKey{}, true)
+	return withIMTurnState(ctx, func(s *imTurnState) {
+		s.projectOutputUncertain = true
+	})
 }
 
 // markIMProjectOutputRange persists known delivery states for positions that
@@ -528,7 +535,11 @@ func (s *Service) deliverIMProjectOutputs(
 	partial bool,
 	answer string,
 ) (context.Context, string) {
-	binding, _ := ctx.Value(outputBindingKey{}).(*octoExecutionBinding)
+	st := imTurnStateFromContext(ctx)
+	var binding *octoExecutionBinding
+	if st != nil {
+		binding = st.outputBinding
+	}
 	if binding == nil || msg == nil || turn == nil {
 		return s.blockIMProjectOutputDelivery(ctx, binding, msg, artifacts, partial, answer,
 			"项目已保存，但交付关联未确认，未发送附件。")
@@ -538,7 +549,10 @@ func (s *Service) deliverIMProjectOutputs(
 		return s.blockIMProjectOutputDelivery(ctx, binding, msg, artifacts, partial, answer,
 			"当前渠道不支持附件投递，未发送附件。")
 	}
-	revisionID, _ := ctx.Value(projectOutputRevisionKey{}).(string)
+	revisionID := ""
+	if st != nil {
+		revisionID = st.projectOutputRevision
+	}
 	if revisionID == "" && manifest != nil {
 		revisionID = manifest.RevisionID
 	}
@@ -655,7 +669,8 @@ func imProjectArtifactSelector(
 	ctx context.Context, t *imArtifactTurn, _ string,
 ) func(string, bool) appservice.IMArtifactSelection {
 	alreadyDeliveredText := map[string]bool{}
-	if stage, _ := ctx.Value(textOutputKey{}).(*textOutputStage); stage != nil {
+	if st := imTurnStateFromContext(ctx); st != nil && st.textOutput != nil {
+		stage := st.textOutput
 		stage.mu.Lock()
 		for _, name := range stage.attempted {
 			alreadyDeliveredText[name] = true
@@ -714,7 +729,11 @@ func (s *Service) stageIMProjectOutputs(
 	if stage == nil || msg == nil {
 		return
 	}
-	t, _ := ctx.Value(imArtifactTurnKey{}).(*imArtifactTurn)
+	st := imTurnStateFromContext(ctx)
+	var t *imArtifactTurn
+	if st != nil {
+		t = st.artifactTurn
+	}
 	if t == nil || t.snapshot == nil {
 		return
 	}
@@ -748,7 +767,11 @@ func (s *Service) commitIMProjectOutputs(
 	if len(texts) == 0 && len(sandbox) == 0 {
 		return nil, stageErr != nil, nil
 	}
-	binding, _ := ctx.Value(outputBindingKey{}).(*octoExecutionBinding)
+	st := imTurnStateFromContext(ctx)
+	var binding *octoExecutionBinding
+	if st != nil {
+		binding = st.outputBinding
+	}
 	if binding == nil {
 		return nil, stageErr != nil, ErrScopeDenied
 	}
@@ -822,17 +845,15 @@ func (s *Service) commitIMProjectOutputs(
 	// pointer commit together. A later failure must leave the post-finalize
 	// output index empty rather than writing a pointer with no artifact rows.
 	msg.Artifacts = append(types.MessageArtifacts(nil), all...)
-	if len(textArtifacts) > 0 {
-		if textStage, _ := ctx.Value(textOutputKey{}).(*textOutputStage); textStage != nil {
-			textStage.mu.Lock()
-			textStage.files = append(textStage.files, textArtifacts...)
-			textStage.mu.Unlock()
-		}
+	if len(textArtifacts) > 0 && st != nil && st.textOutput != nil {
+		textStage := st.textOutput
+		textStage.mu.Lock()
+		textStage.files = append(textStage.files, textArtifacts...)
+		textStage.mu.Unlock()
 	}
-	if len(sandboxArtifacts) > 0 {
-		if t, _ := ctx.Value(imArtifactTurnKey{}).(*imArtifactTurn); t != nil {
-			t.outputs = append(t.outputs, sandboxArtifacts...)
-		}
+	if len(sandboxArtifacts) > 0 && st != nil && st.artifactTurn != nil {
+		t := st.artifactTurn
+		t.outputs = append(t.outputs, sandboxArtifacts...)
 	}
 	return all, stageErr != nil, nil
 }

@@ -341,7 +341,7 @@ func (d *resolverForkSnapshotDeleter) DeleteForkSnapshot(
 	if d == nil {
 		return errors.New("fork snapshot deleter is nil")
 	}
-	ctx = context.WithValue(ctx, types.TenantIDContextKey, tenantID)
+	ctx = types.WithTenantScope(ctx, tenantID, nil, "")
 	mgr, err := resolveTenantSandboxForConfig(ctx, d.resolver, d.fallback, tenantID, sandboxConfigID, nil)
 	if err != nil {
 		return err

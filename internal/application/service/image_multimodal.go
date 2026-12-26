@@ -169,10 +169,7 @@ func (s *ImageMultimodalService) Handle(ctx context.Context, task *asynq.Task) (
 		"[ImageMultimodal] Processing image: chunk=%s, url=%s, attrs=%v",
 		payload.ChunkID, payload.ImageURL, payload.ImageAttrsEnabled)
 
-	ctx = context.WithValue(ctx, types.TenantIDContextKey, payload.TenantID)
-	if payload.Language != "" {
-		ctx = context.WithValue(ctx, types.LanguageContextKey, payload.Language)
-	}
+	ctx = types.WithTenantScope(ctx, payload.TenantID, nil, payload.Language)
 
 	// A reparse re-seeded the fan-in counter for its own images. Counting
 	// this stale image would drain a slot of the new run and finalize it
@@ -723,7 +720,7 @@ func (s *ImageMultimodalService) indexChunks(
 		return
 	}
 	// The factory's unbound path reads TenantInfo from ctx; make sure it's there.
-	ctx = context.WithValue(ctx, types.TenantInfoContextKey, tenantInfo)
+	ctx = types.WithTenantScope(ctx, 0, tenantInfo, "")
 
 	// Resolve engine via the factory using the KB's VectorStore binding
 	// (nil → tenant effective engines fallback; verified tenant ownership otherwise).

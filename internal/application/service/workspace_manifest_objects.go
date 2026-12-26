@@ -64,20 +64,17 @@ func workspaceObjectLocation(tx *gorm.DB, obj types.StoredResource) bool {
 	return true
 }
 
-type (
-	workspaceObjectReadKey struct{}
-	workspaceObject        struct {
-		ID, LocationHash, PhysicalPath, ContentHash string
-		Size                                        int64
-	}
-)
+type workspaceObject struct {
+	ID, LocationHash, PhysicalPath, ContentHash string
+	Size                                        int64
+}
 
 func (s *WorkspaceManifestStore) verifyBytes(ctx context.Context, objects map[string]workspaceObject) error {
 	for _, obj := range objects {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		reader, err := s.files.GetFile(context.WithValue(ctx, workspaceObjectReadKey{}, obj.PhysicalPath), obj.PhysicalPath)
+		reader, err := s.files.GetFile(withWorkspaceObjectRead(ctx, obj.PhysicalPath), obj.PhysicalPath)
 		if err != nil || reader == nil {
 			return ErrWorkspaceUnavailable
 		}

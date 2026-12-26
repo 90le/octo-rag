@@ -19,8 +19,6 @@ const (
 	maxChildRecallBytes   = 128 << 10
 )
 
-type childSearchScopeKey struct{}
-
 type childSearchScope struct {
 	targets [32]byte
 	owners  map[string]uint64
@@ -34,7 +32,17 @@ func withChildSearchScope(ctx context.Context, targets types.SearchTargets) cont
 	if err == nil && len(targets) > 0 {
 		scope = childSearchScope{sha256.Sum256(raw), targets.GetKBTenantMap()}
 	}
-	return context.WithValue(ctx, childSearchScopeKey{}, scope)
+	return withServiceTurnState(ctx, func(s *serviceTurnState) {
+		s.childSearchScope = scope
+		s.hasChildSearchScope = true
+	})
+}
+
+func childSearchScopeFromContext(ctx context.Context) (childSearchScope, bool) {
+	if s := serviceTurnStateFromContext(ctx); s != nil && s.hasChildSearchScope {
+		return s.childSearchScope, true
+	}
+	return childSearchScope{}, false
 }
 
 type childRecallCache struct {
@@ -55,7 +63,7 @@ type childRecallQuery struct {
 }
 
 func (s *knowledgeBaseService) childRecallQuery(ctx context.Context, kb *types.KnowledgeBase, params types.SearchParams, g *storeGroup) *childRecallQuery {
-	scope, ok := ctx.Value(childSearchScopeKey{}).(childSearchScope)
+	scope, ok := childSearchScopeFromContext(ctx)
 	if !ok || s.childRecall == nil || scope.owners[kb.ID] != kb.TenantID ||
 		kb.Type == types.KnowledgeBaseTypeFAQ || g.imageRecall() || types.RequiresCompleteRetrieval(ctx) {
 		return nil

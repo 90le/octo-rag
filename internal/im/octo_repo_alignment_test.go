@@ -2,11 +2,12 @@ package im
 
 import (
 	"context"
+	"strings"
+	"testing"
+
 	"github.com/Tencent/WeKnora/internal/answerevidence"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
-	"strings"
-	"testing"
 
 	"github.com/stretchr/testify/require"
 )

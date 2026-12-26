@@ -16,17 +16,14 @@ import (
 	"gorm.io/gorm"
 )
 
-type (
-	channelCheckpointKey struct{}
-	channelCheckpoint    struct {
-		origin        string
-		legacyOrigins []string
-		pin           func(context.Context, string) error
-		saved         []byte
-		recovered     *collaboration.Binding
-		scope         *collaboration.Scope
-	}
-)
+type channelCheckpoint struct {
+	origin        string
+	legacyOrigins []string
+	pin           func(context.Context, string) error
+	saved         []byte
+	recovered     *collaboration.Binding
+	scope         *collaboration.Scope
+}
 
 // WithChannelCheckpoint opts in an authenticated receiver only. The callback
 // pins a locator in the original inbox, not a reusable credential.
@@ -34,7 +31,9 @@ func WithChannelCheckpoint(ctx context.Context, origin string, pin func(context.
 	if origin == "" || pin == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, channelCheckpointKey{}, &channelCheckpoint{origin: origin, pin: pin})
+	return withServiceTurnState(ctx, func(s *serviceTurnState) {
+		s.channelCheckpoint = &channelCheckpoint{origin: origin, pin: pin}
+	})
 }
 
 // WithLegacyChannelCheckpointOrigins adds read-only lookup hints for a
@@ -56,12 +55,16 @@ func WithLegacyChannelCheckpointOrigins(ctx context.Context, origins ...string) 
 		seen[origin] = true
 		next.legacyOrigins = append(next.legacyOrigins, origin)
 	}
-	return context.WithValue(ctx, channelCheckpointKey{}, &next)
+	return withServiceTurnState(ctx, func(s *serviceTurnState) {
+		s.channelCheckpoint = &next
+	})
 }
 
 func channelCheckpointFrom(ctx context.Context) *channelCheckpoint {
-	c, _ := ctx.Value(channelCheckpointKey{}).(*channelCheckpoint)
-	return c
+	if s := serviceTurnStateFromContext(ctx); s != nil {
+		return s.channelCheckpoint
+	}
+	return nil
 }
 
 func channelCollaborationScopeForActivation(
@@ -149,7 +152,9 @@ func ChannelWaitResume(ctx context.Context, db *gorm.DB, req *types.QARequest) (
 	ref.saved = g.ParentWait.Snapshot
 	ref.scope = &scope
 	req.Resume = &types.AgentResume{Snapshot: slices.Clone(ref.saved)}
-	resumed := context.WithValue(ctx, channelCheckpointKey{}, &ref)
+	resumed := withServiceTurnState(ctx, func(s *serviceTurnState) {
+		s.channelCheckpoint = &ref
+	})
 	if legacyReplay {
 		resumed = agent.WithValidatedLegacyCollaborationReplay(resumed, g.ParentWait.After, legacyEvents)
 	}

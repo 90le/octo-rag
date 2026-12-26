@@ -520,19 +520,15 @@ func (s *knowledgeService) DeleteKnowledgeList(ctx context.Context, ids []string
 	return s.executeKnowledgeDelete(plan, false)
 }
 
-// deleteTaskRetriedKey marks a delete that the task queue is running. The queue
-// retries such a delete, and its dead-letter callback turns the rows that are
-// still marked deleting into failed ones once the retries run out. Every other
-// caller runs a delete once.
-type deleteTaskRetriedKey struct{}
-
 func withDeleteTaskRetried(ctx context.Context) context.Context {
-	return context.WithValue(ctx, deleteTaskRetriedKey{}, true)
+	return withServiceTurnState(ctx, func(s *serviceTurnState) {
+		s.deleteTaskRetried = true
+	})
 }
 
 func deleteTaskRetried(ctx context.Context) bool {
-	retried, _ := ctx.Value(deleteTaskRetriedKey{}).(bool)
-	return retried
+	s := serviceTurnStateFromContext(ctx)
+	return s != nil && s.deleteTaskRetried
 }
 
 // failedDeleteMessageLimit keeps the stored reason within the size the
@@ -948,9 +944,7 @@ func (s *knowledgeService) ProcessKnowledgeListDelete(ctx context.Context, t *as
 		return err
 	}
 	ctx = payload.Initiator.Apply(ctx)
-	if payload.Language != "" {
-		ctx = context.WithValue(ctx, types.LanguageContextKey, payload.Language)
-	}
+	ctx = types.WithTenantScope(ctx, 0, nil, payload.Language)
 	taskID, _ := asynq.GetTaskID(ctx)
 	ctx = withKBActivityTask(ctx, taskID, kbActivityTrigger(ctx))
 

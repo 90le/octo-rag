@@ -355,7 +355,7 @@ func (s *AutomationService) closeAbandonedMessage(ctx context.Context, run *type
 	if run.SessionID == "" || run.AssistantMessageID == "" || run.TenantID == 0 {
 		return
 	}
-	msgCtx := context.WithValue(context.WithoutCancel(ctx), types.TenantIDContextKey, run.TenantID)
+	msgCtx := types.WithTenantScope(context.WithoutCancel(ctx), run.TenantID, nil, "")
 	msg, err := s.messages.GetMessage(msgCtx, run.SessionID, run.AssistantMessageID)
 	if err != nil || msg == nil || msg.IsCompleted || msg.RunState == types.MessageRunStateAwaitingInput {
 		return

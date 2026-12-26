@@ -51,8 +51,7 @@ func (s *knowledgeService) ProcessKnowledgeListReembed(ctx context.Context, t *a
 		logger.Errorf(ctx, "Failed to get tenant %d: %v", payload.TenantID, err)
 		return err
 	}
-	ctx = context.WithValue(ctx, types.TenantIDContextKey, payload.TenantID)
-	ctx = context.WithValue(ctx, types.TenantInfoContextKey, tenant)
+	ctx = types.WithTenantScope(ctx, payload.TenantID, tenant, "")
 
 	failures := make([]error, 0)
 	for _, id := range ids {

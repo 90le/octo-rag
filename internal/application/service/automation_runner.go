@@ -200,10 +200,9 @@ func (s *AutomationService) ownerContext(ctx context.Context, a *types.Automatio
 	if tenant == nil {
 		return nil, fmt.Errorf("%w: the workspace is unavailable", errOwnerUnavailable)
 	}
-	ctx = context.WithValue(ctx, types.TenantIDContextKey, a.TenantID)
+	ctx = types.WithTenantScope(ctx, a.TenantID, tenant, "")
 	ctx = context.WithValue(ctx, types.UserIDContextKey, a.OwnerUserID)
 	ctx = context.WithValue(ctx, types.TenantRoleContextKey, membership.Role)
-	ctx = context.WithValue(ctx, types.TenantInfoContextKey, tenant)
 	ctx = context.WithValue(ctx, types.UserContextKey, user)
 	ctx = types.WithCaller(ctx, types.Caller{TenantID: a.TenantID, UserID: a.OwnerUserID, Role: membership.Role})
 	ctx = types.WithPrincipal(ctx, types.Principal{

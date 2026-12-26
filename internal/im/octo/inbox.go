@@ -430,7 +430,9 @@ func (a *Adapter) dispatch(ctx context.Context, msg *im.IncomingMessage, handler
 		}
 		return err
 	}
-	ctx = context.WithValue(ctx, fileDeliveryOwnerKey{}, uuid.NewString())
+	ctx = withOctoTurnState(ctx, func(s *octoTurnState) {
+		s.fileDeliveryOwner = uuid.NewString()
+	})
 	if err := handler(ctx, msg); err != nil {
 		if errors.Is(err, im.ErrScopeDenied) {
 			failErr := a.failRevokedInbox(context.WithoutCancel(ctx), msg.MessageID)

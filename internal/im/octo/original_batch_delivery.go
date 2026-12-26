@@ -106,8 +106,11 @@ func (b *batchTransfer) archive(ctx context.Context, objects []batchEntry) ([]by
 }
 
 func (a *Adapter) sendBatchObject(ctx context.Context, b *batchTransfer, key, name string, data []byte) error {
-	ctx = context.WithValue(ctx, batchObjectKey{}, key)
-	ctx = context.WithValue(ctx, frozenOriginalKey{}, b.row.ManifestHash)
+	ctx = withOctoTurnState(ctx, func(s *octoTurnState) {
+		s.batchObject = key
+		s.frozenOriginal = b.row.ManifestHash
+		s.hasFrozenOriginal = true
+	})
 	return a.sendGeneratedFile(ctx, b.target, name, data, "", func() error { return a.authorizeBatch(ctx, b) })
 }
 

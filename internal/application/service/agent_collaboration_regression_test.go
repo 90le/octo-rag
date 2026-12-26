@@ -104,7 +104,7 @@ func testChildWikiConfirmation(t *testing.T, name string, level types.AssistantA
 	require.NoError(t, s.Runtime.Store.Ensure(ctx, scope))
 	snapshot, err := s.resolve(ctx, "a", level)
 	if len(inherited) > 0 && inherited[0] {
-		ctx = context.WithValue(ctx, childSourceKey{}, childSource{Agent: agents.agent, ModelID: "model"})
+		ctx = withChildSource(ctx, childSource{Agent: agents.agent, ModelID: "model"})
 		snapshot, err = inheritedChildSnapshot(ctx, &types.AgentConfig{AssistantAccess: level}, []string{name})
 	}
 	require.NoError(t, err)

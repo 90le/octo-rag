@@ -15,7 +15,7 @@ import (
 
 func TestExternalEvidenceAttribution(t *testing.T) {
 	s := &externalSources{}
-	ctx := context.WithValue(t.Context(), externalSourcesKey{}, s)
+	ctx := withIMTurnState(t.Context(), func(st *imTurnState) { st.externalSources = s })
 	active := func(context.Context) error { return nil }
 	a := s.register("制度顾问（旅）", "差旅标准允许在申请之后再行补正。", "", active)
 	s.register("库存顾问", "库存", "", active)
@@ -32,7 +32,7 @@ func TestExternalReceiptCannotBePromoted(t *testing.T) {
 	for _, status := range []string{"已受理", "等待本人确认", "状态未知", "已完成", "拒绝", ""} {
 		s := &externalSources{}
 		s.expectReceipt()
-		ctx := context.WithValue(t.Context(), externalSourcesKey{}, s)
+		ctx := withIMTurnState(t.Context(), func(st *imTurnState) { st.externalSources = s })
 		text := status
 		if status != "" {
 			text += "\n获取方式见 https://example.invalid/help。"
@@ -52,7 +52,7 @@ func TestExternalReceiptCannotBePromoted(t *testing.T) {
 
 func TestExternalReceiptsStaySeparate(t *testing.T) {
 	s := &externalSources{}
-	ctx := context.WithValue(t.Context(), externalSourcesKey{}, s)
+	ctx := withIMTurnState(t.Context(), func(st *imTurnState) { st.externalSources = s })
 	for _, name := range []string{"甲", "乙", "丙"} {
 		s.expectReceipt()
 		if name != "丙" {
@@ -68,7 +68,7 @@ func TestExternalReceiptsStaySeparate(t *testing.T) {
 
 func TestBusinessSupportAndCitedTurn(t *testing.T) {
 	s := &externalSources{}
-	ctx := context.WithValue(t.Context(), externalSourcesKey{}, s)
+	ctx := withIMTurnState(t.Context(), func(st *imTurnState) { st.externalSources = s })
 	ctx = answerevidence.WithContract(ctx, "支持哪些城市？如何接入？")
 	require.False(t, answerevidence.NeedsEvidenceRetry(ctx, "当前覆盖三个城市。"))
 	ok := func(context.Context) error { return nil }
@@ -102,7 +102,7 @@ func TestUncitedMemberRevocationBlocksDelivery(t *testing.T) {
 
 func TestGeneratedStatusCannotReplaceOtherEvidence(t *testing.T) {
 	s := &externalSources{}
-	ctx := context.WithValue(t.Context(), externalSourcesKey{}, s)
+	ctx := withIMTurnState(t.Context(), func(st *imTurnState) { st.externalSources = s })
 	s.expectReceipt()
 	check := func(context.Context) error { return nil }
 	a := s.register("流程成员", "排队中", "已受理", check)
@@ -117,7 +117,7 @@ func TestGeneratedStatusCannotReplaceOtherEvidence(t *testing.T) {
 
 func TestExternalReceiptPreservesParaphrasedContext(t *testing.T) {
 	s := &externalSources{}
-	ctx := context.WithValue(t.Context(), externalSourcesKey{}, s)
+	ctx := withIMTurnState(t.Context(), func(st *imTurnState) { st.externalSources = s })
 	check := func(context.Context) error { return nil }
 	a := s.register("流程", "已受理", "受理，未确认完成", check)
 	b := s.register("说明", "下载路径为报表中心", "", check)
@@ -130,7 +130,7 @@ func TestExternalReceiptPreservesParaphrasedContext(t *testing.T) {
 
 func TestReceiptAdoptionDoesNotAuthorizeDraft(t *testing.T) {
 	s := &externalSources{}
-	ctx := context.WithValue(t.Context(), externalSourcesKey{}, s)
+	ctx := withIMTurnState(t.Context(), func(st *imTurnState) { st.externalSources = s })
 	ok := func(context.Context) error { return nil }
 	s.expectReceipt()
 	a := s.register("流程", "待确认", "待确认", ok)
@@ -147,7 +147,7 @@ func TestReceiptAdoptionDoesNotAuthorizeDraft(t *testing.T) {
 func TestReceiptLocalKnowledgeIsBoundToCurrentScope(t *testing.T) {
 	s := &externalSources{}
 	s.expectReceipt()
-	ctx := context.WithValue(t.Context(), externalSourcesKey{}, s)
+	ctx := withIMTurnState(t.Context(), func(st *imTurnState) { st.externalSources = s })
 	principal := octobusiness.Principal{TenantID: 1, UserID: "user", ChannelID: "group", KnowledgeBaseIDs: []string{"kb"}}
 	fresh := principal
 	principal.Validate = func(context.Context) (octobusiness.Principal, error) { return fresh, nil }
@@ -167,7 +167,7 @@ func TestReceiptLocalKnowledgeIsBoundToCurrentScope(t *testing.T) {
 
 func TestExternalSameNameUsesVerifiedMember(t *testing.T) {
 	s := &externalSources{}
-	ctx := context.WithValue(t.Context(), externalSourcesKey{}, s)
+	ctx := withIMTurnState(t.Context(), func(st *imTurnState) { st.externalSources = s })
 	check := func(context.Context) error { return nil }
 	const body = "这次核实的两份说明具有相同内容。"
 	a := s.register("顾问", body, "", check, "unique-first")
@@ -180,7 +180,7 @@ func TestExternalSameNameUsesVerifiedMember(t *testing.T) {
 
 func TestOriginalMemberEvidencePagesAndDelivery(t *testing.T) {
 	s := &externalSources{}
-	ctx := context.WithValue(t.Context(), externalSourcesKey{}, s)
+	ctx := withIMTurnState(t.Context(), func(st *imTurnState) { st.externalSources = s })
 	active := true
 	check := func(context.Context) error {
 		if !active {
@@ -226,7 +226,7 @@ func TestOriginalMemberEvidencePagesAndDelivery(t *testing.T) {
 
 func TestIncludeOriginalPreservesExactBodyAndAttribution(t *testing.T) {
 	s := &externalSources{}
-	ctx := context.WithValue(t.Context(), externalSourcesKey{}, s)
+	ctx := withIMTurnState(t.Context(), func(st *imTurnState) { st.externalSources = s })
 	active := true
 	check := func(context.Context) error {
 		if !active {

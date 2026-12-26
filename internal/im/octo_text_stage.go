@@ -13,10 +13,6 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
-type textOutputKey struct{}
-
-type turnAssistantBindingKey struct{}
-
 type turnAssistantBinder interface {
 	BindTurnAssistant(ctx context.Context, msg *IncomingMessage, sessionID, assistantID string) error
 }
@@ -25,7 +21,9 @@ func withTurnAssistantBinding(ctx context.Context, binding *octoExecutionBinding
 	if ctx == nil || binding == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, turnAssistantBindingKey{}, binding)
+	return withIMTurnState(ctx, func(s *imTurnState) {
+		s.turnAssistantBinding = binding
+	})
 }
 
 // persistTurnAssistant binds a created assistant row to the durable channel
@@ -35,10 +33,12 @@ func persistTurnAssistant(ctx context.Context, msg *types.Message) error {
 	if msg == nil || msg.Role != "assistant" || msg.ID == "" || msg.SessionID == "" {
 		return nil
 	}
-	binding, _ := ctx.Value(turnAssistantBindingKey{}).(*octoExecutionBinding)
-	if binding == nil {
-		if team, _ := ctx.Value(octoTeamTurnKey{}).(*octoTeamTurn); team != nil {
-			binding = team.binding
+	st := imTurnStateFromContext(ctx)
+	var binding *octoExecutionBinding
+	if st != nil {
+		binding = st.turnAssistantBinding
+		if binding == nil && st.octoTeamTurn != nil {
+			binding = st.octoTeamTurn.binding
 		}
 	}
 	if binding == nil || binding.adapter == nil {
@@ -67,12 +67,17 @@ type textOutputStage struct {
 }
 
 func bindTextOutput(ctx context.Context, msg *types.Message) {
-	if team, _ := ctx.Value(octoTeamTurnKey{}).(*octoTeamTurn); team != nil && msg != nil && msg.Role == "assistant" {
+	st := imTurnStateFromContext(ctx)
+	if st != nil && st.octoTeamTurn != nil && msg != nil && msg.Role == "assistant" {
+		team := st.octoTeamTurn
 		team.mu.Lock()
 		team.assistantID = msg.ID
 		team.mu.Unlock()
 	}
-	stage, _ := ctx.Value(textOutputKey{}).(*textOutputStage)
+	var stage *textOutputStage
+	if st != nil {
+		stage = st.textOutput
+	}
 	if stage == nil || msg == nil || msg.Role != "assistant" || msg.IsFallback || len(msg.Artifacts) != 0 {
 		return
 	}
@@ -84,10 +89,11 @@ func bindTextOutput(ctx context.Context, msg *types.Message) {
 }
 
 func textOutputSnapshot(ctx context.Context) (types.MessageArtifacts, bool) {
-	stage, _ := ctx.Value(textOutputKey{}).(*textOutputStage)
-	if stage == nil {
+	st := imTurnStateFromContext(ctx)
+	if st == nil || st.textOutput == nil {
 		return nil, false
 	}
+	stage := st.textOutput
 	stage.mu.Lock()
 	defer stage.mu.Unlock()
 	return slices.Clone(stage.files), stage.uncertain
@@ -97,9 +103,18 @@ func textOutputSnapshot(ctx context.Context) (types.MessageArtifacts, bool) {
 // original operation directly; DeliveredTextFiles would re-enter that mutex.
 func (s *Service) stageTextDelivery(send octobusiness.ReportSink) octobusiness.ReportSink {
 	return func(ctx context.Context, file *octobusiness.ReportArtifact) error {
-		stage, _ := ctx.Value(textOutputKey{}).(*textOutputStage)
-		saveOnly, _ := ctx.Value(imSaveOnlyKey{}).(bool)
-		deferDelivery, _ := ctx.Value(imProjectDeferredDeliveryKey{}).(bool)
+		st := imTurnStateFromContext(ctx)
+		var stage *textOutputStage
+		var saveOnly, deferDelivery bool
+		var b *octoExecutionBinding
+		var projectStage *imProjectOutputStage
+		if st != nil {
+			stage = st.textOutput
+			saveOnly = st.saveOnly
+			deferDelivery = st.projectDeferredDelivery
+			b = st.outputBinding
+			projectStage = st.projectOutputStage
+		}
 		plan, planErr := currentTeamPlan(ctx)
 		if planErr != nil {
 			return planErr
@@ -112,7 +127,6 @@ func (s *Service) stageTextDelivery(send octobusiness.ReportSink) octobusiness.R
 		}
 		stage.mu.Lock()
 		defer stage.mu.Unlock()
-		b, _ := ctx.Value(outputBindingKey{}).(*octoExecutionBinding)
 		collector, ok := s.artifactCollector.(imDeliveredTextCollector)
 		if stage.closed || !ok || file == nil || b == nil || stage.message.ID == "" ||
 			stage.message.SessionID != b.sessionID || ctx.Err() != nil {
@@ -139,7 +153,7 @@ func (s *Service) stageTextDelivery(send octobusiness.ReportSink) octobusiness.R
 		// A failed text request must not select a different sandbox file
 		// with the same name during finalization.
 		stage.attempted = append(stage.attempted, file.Name)
-		if projectStage, ok := ctx.Value(imProjectOutputStageKey{}).(*imProjectOutputStage); ok {
+		if projectStage != nil {
 			// Project visibility is gated by the sealed project commit. Keep
 			// only the raw bytes until turn.Finish succeeds. Even a save-only
 			// tool call stays explicitly deferred: the model must not receive

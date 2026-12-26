@@ -33,10 +33,6 @@ func stripWikiPageInlineChunkCitations(page *types.WikiPage) {
 	page.Summary = stripWikiInlineChunkCitations(page.Summary)
 }
 
-// wikiPageRawReadKey 仅供归并写入读取原始存储值；展示读取仍移除旧引用标记。
-// 快照必须与数据库原值一致，不能用展示层规范化后的正文作保存前提。
-type wikiPageRawReadKey struct{}
-
 // wikiPageService implements the WikiPageService interface
 type wikiPageService struct {
 	repo            interfaces.WikiPageRepository
@@ -441,8 +437,6 @@ func (s *wikiPageService) pruneRevisions(ctx context.Context, pageID string, cur
 // list), not a server fault, so handlers map it to 400.
 var ErrWikiRevertToCurrentVersion = errors.New("cannot revert to the current version")
 
-type wikiDraftReadKey struct{}
-
 type wikiDraftRead struct {
 	kbID   string
 	caller types.Caller
@@ -468,12 +462,16 @@ func WikiReadScope(ctx context.Context, kbID string, grant *access.KBAccess) (co
 			return ctx, false
 		}
 	}
-	return context.WithValue(ctx, wikiDraftReadKey{}, wikiDraftRead{kbID: kbID, caller: caller}), true
+	return withServiceTurnState(ctx, func(s *serviceTurnState) {
+		s.wikiDraftRead = wikiDraftRead{kbID: kbID, caller: caller}
+		s.hasWikiDraftRead = true
+	}), true
 }
 
 func wikiProjection(ctx context.Context, kbID string) (context.Context, bool) {
-	view, ok := ctx.Value(wikiDraftReadKey{}).(wikiDraftRead)
-	if ok && !repository.PublishedWikiRead(ctx) && view.kbID == kbID && view.caller == types.CallerFromContext(ctx) {
+	st := serviceTurnStateFromContext(ctx)
+	if st != nil && st.hasWikiDraftRead && !repository.PublishedWikiRead(ctx) &&
+		st.wikiDraftRead.kbID == kbID && st.wikiDraftRead.caller == types.CallerFromContext(ctx) {
 		return ctx, true
 	}
 	return repository.WithPublishedWikiRead(ctx), false
@@ -562,7 +560,7 @@ func (s *wikiPageService) GetPageBySlug(ctx context.Context, kbID string, slug s
 	if err != nil {
 		return nil, err
 	}
-	if raw, _ := ctx.Value(wikiPageRawReadKey{}).(bool); !raw {
+	if !wikiPageRawReadFromContext(ctx) {
 		stripWikiPageInlineChunkCitations(page)
 	}
 	return page, nil

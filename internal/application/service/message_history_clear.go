@@ -82,7 +82,7 @@ func (s *messageService) UpdateChatHistoryConfig(
 		if err != nil {
 			return err
 		}
-		ctx = context.WithValue(ctx, types.TenantInfoContextKey, tenant)
+		ctx = types.WithTenantScope(ctx, 0, tenant, "")
 		cfg = &types.ChatHistoryConfig{Enabled: req.Enabled, EmbeddingModelID: req.EmbeddingModelID}
 		if old := tenant.ChatHistoryConfig; old != nil && old.KnowledgeBaseID != "" {
 			kb, err := s.chatHistoryKB(ctx, tenantID, old.KnowledgeBaseID)
@@ -150,7 +150,7 @@ func (s *messageService) ClearChatHistoryIndex(
 		}
 		copyOfTenant := *tenant
 		copyOfTenant.ChatHistoryConfig = &cfg
-		ctx = context.WithValue(ctx, types.TenantInfoContextKey, &copyOfTenant)
+		ctx = types.WithTenantScope(ctx, 0, &copyOfTenant, "")
 		if err := s.deleteChatHistoryEntries(ctx, tenantID, cfg.KnowledgeBaseID); err != nil {
 			return err
 		}

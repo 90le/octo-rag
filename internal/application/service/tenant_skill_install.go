@@ -424,7 +424,7 @@ func (s *TenantSkillService) runInstall(
 		Metadata: map[string]interface{}{"tenant_id": tenantID, "sandbox_config_id": configID, "skill_id": skillID},
 	})
 	defer func() { span.Finish(nil, nil, err) }()
-	ctx = context.WithValue(ctx, types.TenantIDContextKey, tenantID)
+	ctx = types.WithTenantScope(ctx, tenantID, nil, "")
 	ctx = types.WithSandboxTenantID(ctx, tenantID)
 
 	// Cleanup runs on a context that cannot be cancelled by whatever it is

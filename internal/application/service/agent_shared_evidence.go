@@ -14,11 +14,9 @@ import (
 
 // The release discriminator is never a raw-original grant. IM workers
 // still have the empty text-only revision in their execution context.
-type evidenceReleaseKey struct{}
-
 func evidenceRelease(ctx context.Context) string {
-	if revision, ok := ctx.Value(evidenceReleaseKey{}).(string); ok {
-		return revision
+	if s := serviceTurnStateFromContext(ctx); s != nil && s.hasEvidenceRelease {
+		return s.evidenceRelease
 	}
 	revision, _ := types.IMOriginalsFromContext(ctx)
 	return revision
@@ -27,7 +25,7 @@ func evidenceRelease(ctx context.Context) string {
 // Use the hydrated versions, including enrichment and reranking, so a prior
 // candidate version or unreturned rank cannot stand in for the actual source.
 func rememberSharedEvidence(ctx context.Context, docs map[string]*types.Knowledge, chunks map[string]*types.Chunk) error {
-	scope, ok := ctx.Value(childSearchScopeKey{}).(childSearchScope)
+	scope, ok := childSearchScopeFromContext(ctx)
 	b, _ := collaboration.EvidenceBinding(ctx)
 	if !ok || b == nil || b.Runtime == nil || len(scope.owners) == 0 {
 		return nil
@@ -57,7 +55,7 @@ func (h *agentHistoryEvidence) rememberDocument(ctx context.Context, k *types.Kn
 		return nil
 	}
 	tenant, _ := types.TenantIDFromContext(ctx)
-	scope, ok := ctx.Value(childSearchScopeKey{}).(childSearchScope)
+	scope, ok := childSearchScopeFromContext(ctx)
 	if !ok || k == nil || tenant == 0 || k.TenantID == 0 || tenant != b.Scope.TenantID || scope.owners[k.KnowledgeBaseID] != k.TenantID || h.chunks == nil {
 		return collaboration.ErrScope
 	}
@@ -105,7 +103,7 @@ func (h *agentHistoryEvidence) rememberDocumentVersion(
 		return nil
 	}
 	tenant, _ := types.TenantIDFromContext(ctx)
-	scope, ok := ctx.Value(childSearchScopeKey{}).(childSearchScope)
+	scope, ok := childSearchScopeFromContext(ctx)
 	if !ok || k == nil || tenant == 0 || k.TenantID == 0 || tenant != b.Scope.TenantID ||
 		scope.owners[k.KnowledgeBaseID] != k.TenantID || h.documents == nil ||
 		expectedVersion == "" || len(expectedDigest) != 64 || !types.ValidateDocumentPages(pages) ||
@@ -161,7 +159,7 @@ func (h *agentHistoryEvidence) rememberWiki(
 		return nil
 	}
 	tenant, ok := types.TenantIDFromContext(ctx)
-	scope, scopedTargets := ctx.Value(childSearchScopeKey{}).(childSearchScope)
+	scope, scopedTargets := childSearchScopeFromContext(ctx)
 	if !ok || tenant == 0 || tenant != b.Scope.TenantID || !scopedTargets || h.wikiPages == nil ||
 		h.documents == nil || len(h.targets) == 0 {
 		return collaboration.ErrScope

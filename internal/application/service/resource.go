@@ -179,7 +179,7 @@ func (s *resourceCatalog) Resolve(ctx context.Context, reference string) (*types
 }
 
 func (s *resourceCatalog) ResolvePath(ctx context.Context, value string) (string, *types.StoredResource, error) {
-	if secutils.IsWorkspaceObjectPath(value) && ctx.Value(workspaceObjectReadKey{}) != value {
+	if secutils.IsWorkspaceObjectPath(value) && !hasWorkspaceObjectRead(ctx, value) {
 		return "", nil, ErrResourceNotFound
 	}
 	if _, ok := types.ParseResourcePath(value); !ok {

@@ -788,9 +788,7 @@ func (s *DataSourceService) ProcessSync(ctx context.Context, task *asynq.Task) e
 		return err
 	}
 	ctx = payload.Initiator.Apply(ctx)
-	if payload.Language != "" {
-		ctx = context.WithValue(ctx, types.LanguageContextKey, payload.Language)
-	}
+	ctx = types.WithTenantScope(ctx, 0, nil, payload.Language)
 	taskID, _ := asynq.GetTaskID(ctx)
 	ctx = withKBActivityTask(ctx, taskID, payload.Trigger)
 
@@ -1001,7 +999,7 @@ func (s *DataSourceService) ProcessSync(ctx context.Context, task *asynq.Task) e
 	}
 
 	// Set tenant context so KnowledgeService can resolve tenant info correctly
-	ctx = context.WithValue(ctx, types.TenantIDContextKey, ds.TenantID)
+	ctx = types.WithTenantScope(ctx, ds.TenantID, nil, "")
 
 	tenant, err := s.tenantRepo.GetTenantByID(ctx, ds.TenantID)
 	if err != nil {
@@ -1009,7 +1007,7 @@ func (s *DataSourceService) ProcessSync(ctx context.Context, task *asynq.Task) e
 		return s.failSyncRun(ctx, ds, syncLog, nil,
 			fmt.Sprintf("Failed to get tenant info: %v", err), wasPaused, err, true)
 	}
-	ctx = context.WithValue(ctx, types.TenantInfoContextKey, tenant)
+	ctx = types.WithTenantScope(ctx, 0, tenant, "")
 
 	// Auto-tag: find or create a tag for this data source so synced items are easily identifiable
 	autoTagIDs := s.resolveAutoTagIDs(ctx, ds)
@@ -1794,7 +1792,7 @@ func (s *DataSourceService) processSyncStreaming(
 	}
 	// Tenant + auto-tag setup must precede fetching because the stream ingests
 	// each item on the fly.
-	ctx = context.WithValue(ctx, types.TenantIDContextKey, ds.TenantID)
+	ctx = types.WithTenantScope(ctx, ds.TenantID, nil, "")
 	tenant, err := s.tenantRepo.GetTenantByID(ctx, ds.TenantID)
 	if err != nil {
 		logger.Errorf(ctx, "failed to get tenant info: %v", err)
@@ -1804,7 +1802,7 @@ func (s *DataSourceService) processSyncStreaming(
 		}
 		return err
 	}
-	ctx = context.WithValue(ctx, types.TenantInfoContextKey, tenant)
+	ctx = types.WithTenantScope(ctx, 0, tenant, "")
 
 	autoTagIDs := s.resolveAutoTagIDs(ctx, ds)
 

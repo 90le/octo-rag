@@ -1,7 +1,6 @@
 package im
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -39,7 +38,7 @@ func TestOctoOutputCommit(t *testing.T) {
 				collector.artifacts = append(collector.artifacts, makeTestArtifact("missing.pdf", f.data))
 			}
 			f.service.artifactCollector = collector
-			ctx := context.WithValue(req.ctx, outputBindingKey{}, req.octoBinding)
+			ctx := withIMTurnState(req.ctx, func(s *imTurnState) { s.outputBinding = req.octoBinding })
 			ctx = f.service.businessContext(ctx, req, req.scope)
 			ctx = f.service.beginIMArtifactTurn(ctx, req)
 			msg := &types.Message{ID: "answer", SessionID: req.session.ID, Role: "assistant"}
@@ -99,7 +98,7 @@ func TestOctoTextOutputCheckpoint(t *testing.T) {
 	require.NoError(t, db.Exec("CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT, role TEXT, is_fallback BOOLEAN, deleted_at DATETIME)").Error)
 	require.NoError(t, db.Exec("INSERT INTO messages VALUES ('text',?,'assistant',false,NULL)", req.session.ID).Error)
 	f.service.artifactCollector = &deliveredIMArtifactCollector{}
-	ctx := context.WithValue(req.ctx, outputBindingKey{}, req.octoBinding)
+	ctx := withIMTurnState(req.ctx, func(s *imTurnState) { s.outputBinding = req.octoBinding })
 	ctx = types.WithSessionID(ctx, req.session.ID)
 	ctx = f.service.businessContext(ctx, req, req.scope)
 	result, err := octobusiness.NewFileDeliveryTool().Execute(ctx, json.RawMessage(`{"name":"report.txt","content":"hello"}`))
@@ -158,7 +157,7 @@ func TestIMSaveOnly(t *testing.T) {
 			f.service.artifactCollector = collector
 			ctx := req.ctx
 			if mode != "missing_binding" {
-				ctx = context.WithValue(ctx, outputBindingKey{}, req.octoBinding)
+				ctx = withIMTurnState(ctx, func(s *imTurnState) { s.outputBinding = req.octoBinding })
 			}
 			ctx = f.service.beginIMArtifactTurn(f.service.businessContext(ctx, req, req.scope), req)
 			if mode == "revoked" {

@@ -12,7 +12,11 @@ type OutputProgress struct {
 }
 
 func reportOutput(ctx context.Context, change OutputProgress) {
-	if p, ok := ctx.Value(processingProgressContextKey{}).(interface{ ReportOutput(OutputProgress) }); ok {
+	st := imTurnStateFromContext(ctx)
+	if st == nil {
+		return
+	}
+	if p, ok := st.processingProgress.(interface{ ReportOutput(OutputProgress) }); ok {
 		p.ReportOutput(change)
 	}
 }

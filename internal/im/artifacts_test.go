@@ -48,12 +48,17 @@ func (f *resendFixture) saveDrafts(t *testing.T, texts, binaries int, corrupt st
 		ctx = types.WithoutIMSandboxExecution(ctx)
 	}
 	log := &receiptProgressLog{}
-	ctx = context.WithValue(ctx, processingProgressContextKey{}, log)
-	ctx = context.WithValue(ctx, outputBindingKey{}, req.octoBinding)
-	ctx = context.WithValue(ctx, textOutputKey{}, &textOutputStage{})
+	ctx = withIMTurnState(ctx, func(s *imTurnState) {
+		s.processingProgress = log
+		s.outputBinding = req.octoBinding
+		s.textOutput = &textOutputStage{}
+	})
 	ctx = f.service.businessContext(ctx, req, req.scope)
 	ctx = f.service.beginIMArtifactTurn(ctx, req)
-	instruction, _ := ctx.Value(executionContextKey{}).(string)
+	instruction := ""
+	if st := imTurnStateFromContext(ctx); st != nil {
+		instruction = st.executionContext
+	}
 	require.Contains(t, instruction, "暂存")
 	require.Contains(t, instruction, "禁止发送")
 	bindTextOutput(ctx, msg)
@@ -725,7 +730,10 @@ func TestIMPPTRequestCollectsAndDeliversRealOutput(t *testing.T) {
 				defaultFileSvc:    &memoryIMArtifactFiles{files: files},
 			}
 			ctx := s.beginIMArtifactTurn(imArtifactTestGrant(s.businessContext(context.Background(), req, scope)), req)
-			instruction, _ := ctx.Value(executionContextKey{}).(string)
+			instruction := ""
+			if st := imTurnStateFromContext(ctx); st != nil {
+				instruction = st.executionContext
+			}
 			require.Contains(t, instruction, "/workspace/output/")
 			result := s.finishIMArtifactTurn(ctx, &types.Message{ID: "answer"}, tc.answer)
 			require.Equal(t, 1, collector.snapshots)
@@ -751,7 +759,7 @@ func TestIMSaveOnlyLeavesOtherPlatformsAlone(t *testing.T) {
 	s := &Service{}
 	req := &qaRequest{channel: &IMChannel{Platform: "feishu"}, msg: &IncomingMessage{Content: "创建三个文件，暂不发"}}
 	ctx := s.beginIMArtifactTurn(context.Background(), req)
-	require.Nil(t, ctx.Value(imSaveOnlyKey{}))
+	require.Nil(t, imTurnStateFromContext(ctx))
 	require.Equal(t, "正常答复", s.finishIMArtifactTurn(ctx, &types.Message{}, "正常答复"))
 }
 

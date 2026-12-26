@@ -2141,7 +2141,7 @@ func (s *knowledgeService) ProcessFAQImport(ctx context.Context, t *asynq.Task) 
 		}
 		return fmt.Errorf("failed to get FAQ import tenant: %w", err)
 	}
-	ctx = context.WithValue(ctx, types.TenantInfoContextKey, tenantInfo)
+	ctx = types.WithTenantScope(ctx, 0, tenantInfo, "")
 
 	// 如果 entries 存储在对象存储中，先下载
 	if payload.EntriesURL != "" && len(payload.Entries) == 0 {

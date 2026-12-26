@@ -23,8 +23,6 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-type teamOutputOriginsKey struct{}
-
 func teamReceiptLabel(state string) string {
 	switch state {
 	case "saved":
@@ -118,9 +116,15 @@ func teamFileNameAllowed(question, name string) bool {
 }
 
 func (s *Service) deliverTeamOutputs(ctx context.Context, msg *types.Message) (string, bool) {
-	team, _ := ctx.Value(octoTeamTurnKey{}).(*octoTeamTurn)
-	b, _ := ctx.Value(outputBindingKey{}).(*octoExecutionBinding)
-	stage, _ := ctx.Value(textOutputKey{}).(*textOutputStage)
+	st := imTurnStateFromContext(ctx)
+	var team *octoTeamTurn
+	var b *octoExecutionBinding
+	var stage *textOutputStage
+	if st != nil {
+		team = st.octoTeamTurn
+		b = st.outputBinding
+		stage = st.textOutput
+	}
 	if team == nil || b == nil || stage == nil || msg == nil || msg.IsFallback || msg.Role != "assistant" || msg.SessionID != b.sessionID || msg.ID == "" || len(msg.Artifacts) != 0 || !team.mayExport(ctx) {
 		return "", false
 	}
@@ -236,7 +240,11 @@ func (s *Service) deliverTeamOutputs(ctx context.Context, msg *types.Message) (s
 	if len(files) == 0 {
 		return unavailable()
 	}
-	if validate(call) != nil || b.commitOutputBatch(context.WithValue(call, teamOutputOriginsKey{}, origins), msg, files, true, true, 0) != nil {
+	commitCtx := withIMTurnState(call, func(s *imTurnState) {
+		s.teamOutputOrigins = slices.Clone(origins)
+		s.hasTeamOutputOrigins = true
+	})
+	if validate(call) != nil || b.commitOutputBatch(commitCtx, msg, files, true, true, 0) != nil {
 		reportOutput(ctx, OutputProgress{SaveFailed: true})
 		return "协作成果登记未确认，未发送附件。", true
 	}

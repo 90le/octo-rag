@@ -306,7 +306,7 @@ func (r *kbResourceReader) ReadKnowledgeResource(
 	}
 
 	// Authorize against the exact SearchTargets scope (preserving IM published-only & @mention rules).
-	ownerCtx := context.WithValue(ctx, types.TenantIDContextKey, res.TenantID)
+	ownerCtx := types.WithTenantScope(ctx, res.TenantID, nil, "")
 	var authorizedKnowledge *types.Knowledge
 	var authorizedRelation string
 	for _, owner := range owners {

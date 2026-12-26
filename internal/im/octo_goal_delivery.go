@@ -31,10 +31,11 @@ type teamPlan struct {
 }
 
 func currentTeamPlan(ctx context.Context) (*teamPlan, error) {
-	t, _ := ctx.Value(octoTeamTurnKey{}).(*octoTeamTurn)
-	if t == nil {
+	st := imTurnStateFromContext(ctx)
+	if st == nil || st.octoTeamTurn == nil {
 		return nil, nil
 	}
+	t := st.octoTeamTurn
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if !t.guarded {
@@ -158,8 +159,10 @@ func (p *teamPlan) review(ctx context.Context, reply *ReplyMessage) error {
 		}
 		reply.Content += fmt.Sprintf("\n\n部分完成。已完成 %d/%d 项分工，未完成的任务或附件请查看进度和回执。", done, len(review.Items))
 	}
-	if card, ok := ctx.Value(processingProgressContextKey{}).(interface{ ReportGoalReview(bool) }); ok {
-		card.ReportGoalReview(partial)
+	if st := imTurnStateFromContext(ctx); st != nil {
+		if card, ok := st.processingProgress.(interface{ ReportGoalReview(bool) }); ok {
+			card.ReportGoalReview(partial)
+		}
 	}
 	return nil
 }

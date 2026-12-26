@@ -74,7 +74,7 @@ func restoreSummaryRefreshTenantInfo(
 	if tenant == nil {
 		return ctx, fmt.Errorf("tenant %d not found for summary refresh", tenantID)
 	}
-	return context.WithValue(ctx, types.TenantInfoContextKey, tenant), nil
+	return types.WithTenantScope(ctx, 0, tenant, ""), nil
 }
 
 // enqueueSummaryRefresh marks an existing summary as queued and enqueues an

@@ -275,12 +275,12 @@ func (s *DataSourceService) processGitHubDocumentRun(
 	if err := validateGitHubDocumentRunItems(plan, ds.SyncDeletions, items); err != nil {
 		return s.githubDocumentRunFailure(ctx, ds, syncLog, wasPaused, err)
 	}
-	ctx = context.WithValue(ctx, types.TenantIDContextKey, ds.TenantID)
+	ctx = types.WithTenantScope(ctx, ds.TenantID, nil, "")
 	tenant, err := s.tenantRepo.GetTenantByID(ctx, ds.TenantID)
 	if err != nil {
 		return s.githubDocumentRunFailure(ctx, ds, syncLog, wasPaused, err)
 	}
-	ctx = context.WithValue(ctx, types.TenantInfoContextKey, tenant)
+	ctx = types.WithTenantScope(ctx, 0, tenant, "")
 	tagIDs := s.resolveAutoTagIDs(ctx, ds)
 	return s.processGitHubDocumentChunk(ctx, connector, store, ds, cfg, syncLog, payload,
 		wasPaused, runGuard, accessGuard, run, leaseID, plan, items, tagIDs)

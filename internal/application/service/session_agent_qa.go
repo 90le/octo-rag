@@ -23,11 +23,9 @@ import (
 	secutils "github.com/Tencent/WeKnora/internal/utils"
 )
 
-// agentSandboxBlockedKey carries a denial only. A Web turn on an IM transcript
+// agentSandboxBlocked carries a denial only. A Web turn on an IM transcript
 // must not become an IM turn or inherit its grants. Durable attachments and
 // authorized knowledge resources remain available through their own readers.
-type agentSandboxBlockedKey struct{}
-
 func agentSandboxBlocked(ctx context.Context) bool {
 	switch types.PrincipalAuthSourceFromContext(ctx) {
 	case types.AuthSourceEmbed, types.AuthSourceMCPEndpoint:
@@ -38,8 +36,8 @@ func agentSandboxBlocked(ctx context.Context) bool {
 	case types.PrincipalEmbedChannel, types.PrincipalEmbedSession, types.PrincipalEmbedVisitor, types.PrincipalEmbedUser, types.PrincipalMCPEndpoint:
 		return true
 	}
-	blocked, _ := ctx.Value(agentSandboxBlockedKey{}).(bool)
-	return blocked
+	s := serviceTurnStateFromContext(ctx)
+	return s != nil && s.agentSandboxBlocked
 }
 
 func withAgentSandboxOrigin(
@@ -49,7 +47,7 @@ func withAgentSandboxOrigin(
 		return ctx
 	}
 	if (session != nil && !types.SessionAllowsWebSandbox(session)) || !canUseWebSandbox(ctx, pinner, sessionID) {
-		return context.WithValue(ctx, agentSandboxBlockedKey{}, true)
+		return withAgentSandboxBlocked(ctx, true)
 	}
 	return ctx
 }
@@ -414,7 +412,7 @@ func (s *sessionService) AgentQA(
 			if loadErr != nil {
 				return fmt.Errorf("load session attachments for sandbox staging: %w", loadErr)
 			}
-			stageCtx := context.WithValue(ctx, agentSetupSandboxKey{}, setup)
+			stageCtx := withAgentSetupSandbox(ctx, setup)
 			stagedAttachments, err = stager.stageSessionAttachments(
 				stageCtx, sessionID, agentConfig.SandboxConfigID, req.Session.TenantID, sessionAttachments, layout,
 			)
@@ -438,7 +436,7 @@ func (s *sessionService) AgentQA(
 		if err != nil {
 			return fmt.Errorf("read sandbox scope for child tasks: %w", err)
 		}
-		ctx = context.WithValue(ctx, childSourceKey{}, childSource{
+		ctx = withChildSource(ctx, childSource{
 			Agent: req.CustomAgent, ModelID: effectiveModelID, SandboxConfigID: pin.ConfigID,
 		})
 	}
@@ -447,7 +445,7 @@ func (s *sessionService) AgentQA(
 	logger.Info(ctx, "Creating agent engine")
 	engineCtx := s.skillEngineContext(ctx, req.CustomAgent, agentConfig, allowPromptGrants)
 	if setup != nil {
-		engineCtx = context.WithValue(engineCtx, agentSetupSandboxKey{}, setup)
+		engineCtx = withAgentSetupSandbox(engineCtx, setup)
 	}
 	engine, err := s.agentService.CreateAgentEngine(
 		engineCtx,

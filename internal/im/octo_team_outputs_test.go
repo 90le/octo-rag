@@ -63,8 +63,10 @@ func TestOctoTeamOutputsRecoverOriginal(t *testing.T) {
 	msg, err := msgs.CreateMessage(req.ctx, &types.Message{SessionID: req.session.ID, Role: "assistant", Content: "draft"})
 	require.NoError(t, err)
 	ctx := f.service.businessContext(req.ctx, req, req.scope)
-	ctx = context.WithValue(ctx, outputBindingKey{}, req.octoBinding)
-	ctx = context.WithValue(ctx, textOutputKey{}, &textOutputStage{})
+	ctx = withIMTurnState(ctx, func(s *imTurnState) {
+		s.outputBinding = req.octoBinding
+		s.textOutput = &textOutputStage{}
+	})
 	bindTextOutput(ctx, msg)
 	grant, ok := types.IMSandboxGrantFromContext(ctx)
 	require.True(t, ok)
@@ -180,8 +182,10 @@ func TestOctoTeamOutputsSameNamedChildFilesPartialResend(t *testing.T) {
 	msg, err := msgs.CreateMessage(req.ctx, &types.Message{SessionID: req.session.ID, Role: "assistant", Content: "draft"})
 	require.NoError(t, err)
 	ctx := f.service.businessContext(req.ctx, req, req.scope)
-	ctx = context.WithValue(ctx, outputBindingKey{}, req.octoBinding)
-	ctx = context.WithValue(ctx, textOutputKey{}, &textOutputStage{})
+	ctx = withIMTurnState(ctx, func(s *imTurnState) {
+		s.outputBinding = req.octoBinding
+		s.textOutput = &textOutputStage{}
+	})
 	team := &octoTeamTurn{guarded: true, authorize: func(context.Context) error { return nil }}
 	ctx = team.attach(ctx, req.octoBinding)
 	bindTextOutput(ctx, msg)
@@ -323,8 +327,10 @@ func TestOctoTeamOutputsUncertainAndReceiptFailureStopsRemaining(t *testing.T) {
 		msg, err := msgs.CreateMessage(req.ctx, &types.Message{SessionID: req.session.ID, Role: "assistant", Content: "draft"})
 		require.NoError(t, err)
 		ctx := f.service.businessContext(req.ctx, req, req.scope)
-		ctx = context.WithValue(ctx, outputBindingKey{}, req.octoBinding)
-		ctx = context.WithValue(ctx, textOutputKey{}, &textOutputStage{})
+		ctx = withIMTurnState(ctx, func(s *imTurnState) {
+			s.outputBinding = req.octoBinding
+			s.textOutput = &textOutputStage{}
+		})
 		bindTextOutput(ctx, msg)
 		team := &octoTeamTurn{authorize: func(context.Context) error { return nil }}
 		ctx = team.attach(ctx, req.octoBinding)
@@ -369,7 +375,7 @@ func TestOctoTeamOutputsUncertainAndReceiptFailureStopsRemaining(t *testing.T) {
 		ptr, err := req.octoBinding.findOutput(ctx, req.msg.MessageID)
 		require.NoError(t, err)
 		require.Equal(t, []string{"unknown", "sent"}, ptr.States)
-		team := ctx.Value(octoTeamTurnKey{}).(*octoTeamTurn)
+		team := imTurnStateFromContext(ctx).octoTeamTurn
 		require.Contains(t, team.checkedAnswer(answer), "渠道确认接受 1 份")
 
 		// Unconfirmed resend of uncertain #1 refuses to resend blindly.

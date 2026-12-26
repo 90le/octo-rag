@@ -334,7 +334,7 @@ func (s *DataSourceService) restartRecoveryWorkerContext(ctx context.Context, ds
 		return nil, fmt.Errorf("load recovery tenant: %w", err)
 	}
 	ctx = types.WithExecutionTenant(ctx, ds.TenantID)
-	ctx = context.WithValue(ctx, types.TenantInfoContextKey, tenant)
+	ctx = types.WithTenantScope(ctx, 0, tenant, "")
 	ctx, err = access.WithKBTaskWrite(ctx, kb, ds.TenantID)
 	if err != nil {
 		return nil, err
@@ -596,7 +596,7 @@ func (s *DataSourceService) restartRecoveryStoredFileReadable(
 		return false, errors.New("restart recovery tenant storage context is unavailable")
 	}
 	readCtx := types.WithExecutionTenant(ctx, ds.TenantID)
-	readCtx = context.WithValue(readCtx, types.TenantInfoContextKey, tenant)
+	readCtx = types.WithTenantScope(readCtx, 0, tenant, "")
 	file, _, err := s.knowledgeService.GetKnowledgeFile(readCtx, knowledgeID)
 	if err != nil || file == nil {
 		return false, err

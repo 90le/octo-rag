@@ -24,8 +24,16 @@ func DefaultLanguage() string {
 // Authorization should use CallerFromContext instead.
 // Returns (0, false) when the key is absent or the value is not uint64.
 func TenantIDFromContext(ctx context.Context) (uint64, bool) {
-	v, ok := ctx.Value(TenantIDContextKey).(uint64)
-	return v, ok
+	if ctx == nil {
+		return 0, false
+	}
+	if v, ok := ctx.Value(TenantIDContextKey).(uint64); ok {
+		return v, true
+	}
+	if turn, ok := TurnRequestContextFromContext(ctx); ok && turn.TenantID != 0 {
+		return turn.TenantID, true
+	}
+	return 0, false
 }
 
 // MustTenantIDFromContext extracts the tenant ID from ctx, panicking if missing.
@@ -271,8 +279,13 @@ func SessionIDFromContext(ctx context.Context) (string, bool) {
 	if ctx == nil {
 		return "", false
 	}
-	v, ok := ctx.Value(SessionIDContextKey).(string)
-	return v, ok && v != ""
+	if v, ok := ctx.Value(SessionIDContextKey).(string); ok && v != "" {
+		return v, true
+	}
+	if turn, ok := TurnRequestContextFromContext(ctx); ok && turn.SessionID != "" {
+		return turn.SessionID, true
+	}
+	return "", false
 }
 
 // WithSandboxTenantID records the session-owner tenant that session→sandbox
@@ -297,6 +310,9 @@ func SandboxTenantIDFromContext(ctx context.Context) (uint64, bool) {
 	if v, ok := ctx.Value(SandboxTenantIDContextKey).(uint64); ok && v != 0 {
 		return v, true
 	}
+	if turn, ok := TurnRequestContextFromContext(ctx); ok && turn.SandboxTenantID != 0 {
+		return turn.SandboxTenantID, true
+	}
 	return TenantIDFromContext(ctx)
 }
 
@@ -318,8 +334,13 @@ func IsMCPOAuthNonInteractive(ctx context.Context) bool {
 	if v, _ := ctx.Value(MCPOAuthNonInteractiveContextKey).(bool); v {
 		return true
 	}
-	m, set := ctx.Value(RunModeContextKey).(RunMode)
-	return set && !m.Attended()
+	if m, set := ctx.Value(RunModeContextKey).(RunMode); set {
+		return !m.Attended()
+	}
+	if turn, ok := TurnRequestContextFromContext(ctx); ok && turn.RunMode != "" {
+		return !turn.RunMode.Attended()
+	}
+	return false
 }
 
 // WithBackgroundTask marks ctx as originating from an asynq background worker
@@ -393,10 +414,20 @@ func LLMCallMetadataFromContext(ctx context.Context) (purpose, prefixFingerprint
 }
 
 // LanguageFromContext extracts the language locale string from ctx (e.g. "zh-CN", "en-US").
-// Returns ("zh-CN", false) when the key is absent.
+// Returns ("", false) when the key is absent.
 func LanguageFromContext(ctx context.Context) (string, bool) {
-	v, ok := ctx.Value(LanguageContextKey).(string)
-	return v, ok && v != ""
+	if ctx == nil {
+		return "", false
+	}
+	if v, ok := ctx.Value(LanguageContextKey).(string); ok && v != "" {
+		return v, true
+	}
+	if turn, ok := TurnRequestContextFromContext(ctx); ok {
+		if lang := strings.TrimSpace(turn.Language); lang != "" {
+			return lang, true
+		}
+	}
+	return "", false
 }
 
 // ResolveLanguage resolves the effective locale for work that may carry its own

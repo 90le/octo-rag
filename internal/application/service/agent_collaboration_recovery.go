@@ -252,9 +252,7 @@ func (s *AgentCollaboration) resumeParent(ctx context.Context, b *collaboration.
 		return err
 	}
 	ctx = collaboration.WithBinding(ctx, b)
-	if saved.Language != "" {
-		ctx = context.WithValue(ctx, types.LanguageContextKey, saved.Language)
-	}
+	ctx = types.WithTenantScope(ctx, 0, nil, saved.Language)
 	if err = s.Runtime.CheckParent(ctx, b.Scope, b.ParentOwner); err != nil {
 		return err
 	}

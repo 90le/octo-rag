@@ -19,13 +19,6 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
-type (
-	fileDeliverySinkKey       struct{}
-	fileDeliveryAuthorityKey  struct{}
-	fileDeliveryExtraCheckKey struct{}
-	legacyMarkdownCallKey     struct{}
-)
-
 type fileDeliveryAuthority struct {
 	knowledge   bool
 	fingerprint string
@@ -63,10 +56,11 @@ type deliveredTextFile struct {
 // It rechecks the original authority and any operation-specific check; callers
 // must retain the sink context and clear it when the turn ends.
 func DeliveredTextFiles(ctx context.Context) ([]ReportArtifact, error) {
-	state, ok := ctx.Value(fileDeliverySinkKey{}).(*fileDeliverySink)
-	if !ok || state == nil || ctx.Err() != nil {
+	c, ok := turnCarrierFromContext(ctx)
+	if !ok || c.fileDeliverySink == nil || ctx.Err() != nil {
 		return nil, ErrDenied
 	}
+	state := c.fileDeliverySink
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	if state.closed {
@@ -78,10 +72,13 @@ func DeliveredTextFiles(ctx context.Context) ([]ReportArtifact, error) {
 		if !present || principal.MessageID != item.messageID || principal.MessageText != item.message {
 			return nil, ErrDenied
 		}
-		checkCtx := context.WithValue(ctx, fileDeliveryAuthorityKey{}, item.authority)
-		if item.check != nil {
-			checkCtx = context.WithValue(checkCtx, fileDeliveryExtraCheckKey{}, item.check)
-		}
+		checkCtx := withTurnCarrier(ctx, func(next *TurnCarrier) {
+			auth := item.authority
+			next.fileDeliveryAuthority = &auth
+			if item.check != nil {
+				next.fileDeliveryExtraCheck = item.check
+			}
+		})
 		if ValidateFileDeliveryAuthority(checkCtx) != nil || checkCtx.Err() != nil {
 			return nil, ErrDenied
 		}
@@ -92,10 +89,11 @@ func DeliveredTextFiles(ctx context.Context) ([]ReportArtifact, error) {
 
 // ClearDeliveredTextFiles drops retained content when the turn is finished.
 func ClearDeliveredTextFiles(ctx context.Context) {
-	state, ok := ctx.Value(fileDeliverySinkKey{}).(*fileDeliverySink)
-	if !ok || state == nil {
+	c, ok := turnCarrierFromContext(ctx)
+	if !ok || c.fileDeliverySink == nil {
 		return
 	}
+	state := c.fileDeliverySink
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	clear(state.files)
@@ -108,18 +106,21 @@ func WithFileDeliverySink(ctx context.Context, sink ReportSink, validate func(co
 	if sink == nil || validate == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, fileDeliverySinkKey{}, &fileDeliverySink{
-		send: sink, validate: validate, attempts: map[string]bool{}, names: map[string]bool{},
-		unknown: map[string]bool{}, delivered: map[string]bool{},
+	return withTurnCarrier(ctx, func(c *TurnCarrier) {
+		c.fileDeliverySink = &fileDeliverySink{
+			send: sink, validate: validate, attempts: map[string]bool{}, names: map[string]bool{},
+			unknown: map[string]bool{}, delivered: map[string]bool{},
+		}
 	})
 }
 
 // HasDeliveredFile reports a confirmed successful tool delivery in this turn.
 func HasDeliveredFile(ctx context.Context) bool {
-	state, ok := ctx.Value(fileDeliverySinkKey{}).(*fileDeliverySink)
-	if !ok || state == nil {
+	c, ok := turnCarrierFromContext(ctx)
+	if !ok || c.fileDeliverySink == nil {
 		return false
 	}
+	state := c.fileDeliverySink
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	return len(state.delivered) > 0
@@ -127,16 +128,21 @@ func HasDeliveredFile(ctx context.Context) bool {
 
 // HasFileDeliverySink reports whether the native channel admitted delivery.
 func HasFileDeliverySink(ctx context.Context) bool {
-	sink, ok := ctx.Value(fileDeliverySinkKey{}).(*fileDeliverySink)
-	return ok && sink != nil && sink.send != nil && sink.validate != nil
+	c, ok := turnCarrierFromContext(ctx)
+	if !ok || c.fileDeliverySink == nil {
+		return false
+	}
+	sink := c.fileDeliverySink
+	return sink.send != nil && sink.validate != nil
 }
 
 // ValidateFileDeliveryAuthority is repeated before and after uploading a file.
 func ValidateFileDeliveryAuthority(ctx context.Context) error {
-	expected, ok := ctx.Value(fileDeliveryAuthorityKey{}).(fileDeliveryAuthority)
-	if !ok {
+	c, ok := turnCarrierFromContext(ctx)
+	if !ok || c.fileDeliveryAuthority == nil {
 		return nil
 	}
+	expected := *c.fileDeliveryAuthority
 	current, err := currentPrincipal(ctx)
 	allowed := fileDeliveryCapability(current, expected.general)
 	if expected.knowledge {
@@ -146,11 +152,11 @@ func ValidateFileDeliveryAuthority(ctx context.Context) error {
 		reportAuthority(current) != expected.fingerprint {
 		return ErrDenied
 	}
-	state, ok := ctx.Value(fileDeliverySinkKey{}).(*fileDeliverySink)
-	if !ok || state == nil || state.validate == nil || state.validate(ctx) != nil {
+	state := c.fileDeliverySink
+	if state == nil || state.validate == nil || state.validate(ctx) != nil {
 		return ErrDenied
 	}
-	if check, ok := ctx.Value(fileDeliveryExtraCheckKey{}).(func(context.Context) error); ok && check(ctx) != nil {
+	if c.fileDeliveryExtraCheck != nil && c.fileDeliveryExtraCheck(ctx) != nil {
 		return ErrDenied
 	}
 	return nil
@@ -162,7 +168,9 @@ func WithFileDeliveryExtraCheck(ctx context.Context, check func(context.Context)
 	if check == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, fileDeliveryExtraCheckKey{}, check)
+	return withTurnCarrier(ctx, func(c *TurnCarrier) {
+		c.fileDeliveryExtraCheck = check
+	})
 }
 
 // WithKnowledgeOriginalAuthority authorizes only a revalidated open original.
@@ -171,7 +179,9 @@ func WithKnowledgeOriginalAuthority(ctx context.Context) (context.Context, error
 	if err != nil || p.Console || !p.AllowOriginalDelivery || !HasFileDeliverySink(ctx) {
 		return ctx, ErrDenied
 	}
-	ctx = context.WithValue(ctx, fileDeliveryAuthorityKey{}, fileDeliveryAuthority{knowledge: true, fingerprint: reportAuthority(p)})
+	ctx = withTurnCarrier(ctx, func(c *TurnCarrier) {
+		c.fileDeliveryAuthority = &fileDeliveryAuthority{knowledge: true, fingerprint: reportAuthority(p)}
+	})
 	return ctx, ValidateFileDeliveryAuthority(ctx)
 }
 
@@ -183,11 +193,9 @@ func WithCurrentFileDeliveryAuthority(ctx context.Context, general bool) (contex
 	if err != nil || !fileDeliveryCapability(p, general) || !HasFileDeliverySink(ctx) {
 		return ctx, ErrDenied
 	}
-	ctx = context.WithValue(
-		ctx,
-		fileDeliveryAuthorityKey{},
-		fileDeliveryAuthority{fingerprint: reportAuthority(p), general: general},
-	)
+	ctx = withTurnCarrier(ctx, func(c *TurnCarrier) {
+		c.fileDeliveryAuthority = &fileDeliveryAuthority{fingerprint: reportAuthority(p), general: general}
+	})
 	return ctx, ValidateFileDeliveryAuthority(ctx)
 }
 
@@ -582,7 +590,9 @@ func (*legacyMarkdownFileTool) Execute(ctx context.Context, args json.RawMessage
 	if err != nil {
 		return toolResult(nil, err)
 	}
-	return (&fileDeliveryTool{}).Execute(context.WithValue(ctx, legacyMarkdownCallKey{}, true), forward)
+	return (&fileDeliveryTool{}).Execute(withTurnCarrier(ctx, func(c *TurnCarrier) {
+		c.legacyMarkdownCall = true
+	}), forward)
 }
 
 // NewFileDeliveryTool sends small text artifacts without requiring a sandbox.
@@ -684,7 +694,8 @@ func (*fileDeliveryTool) Execute(ctx context.Context, args json.RawMessage) (*ty
 	if err != nil || (!p.AllowGeneratedFiles && !p.AllowFileDelivery) || !HasFileDeliverySink(ctx) {
 		return toolResult(nil, ErrDenied)
 	}
-	legacyCall, _ := ctx.Value(legacyMarkdownCallKey{}).(bool)
+	carrier, carrierOK := turnCarrierFromContext(ctx)
+	legacyCall := carrierOK && carrier.legacyMarkdownCall
 	saveOnly := !legacyCall && WantsFileSaveOnly(p.MessageText)
 	if !saveOnly && !explicitlyRequestsFile(p.MessageText) {
 		return toolResult(nil, argumentError("The user must explicitly request a file or attachment."))
@@ -748,7 +759,7 @@ func (*fileDeliveryTool) Execute(ctx context.Context, args json.RawMessage) (*ty
 		!strings.Contains(contentType, "toml") {
 		return toolResult(nil, argumentError("This tool only produces text; generate binary files in the sandbox."))
 	}
-	state := ctx.Value(fileDeliverySinkKey{}).(*fileDeliverySink)
+	state := carrier.fileDeliverySink
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	hash := sha256.Sum256([]byte(input.Content))
@@ -795,8 +806,9 @@ func (*fileDeliveryTool) Execute(ctx context.Context, args json.RawMessage) (*ty
 		// The IM stage owns these bytes. Keep the confirmed delivery ledger empty.
 		return toolResult(map[string]any{"saved": true, "delivered": false, "name": file.Name}, nil)
 	}
-	authority := ctx.Value(fileDeliveryAuthorityKey{}).(fileDeliveryAuthority)
-	check, _ := ctx.Value(fileDeliveryExtraCheckKey{}).(func(context.Context) error)
+	authorityCarrier, _ := turnCarrierFromContext(ctx)
+	authority := *authorityCarrier.fileDeliveryAuthority
+	check := authorityCarrier.fileDeliveryExtraCheck
 	state.files = append(state.files, deliveredTextFile{
 		file:      ReportArtifact{Name: name, Content: input.Content, ContentType: contentType},
 		authority: authority, check: check,

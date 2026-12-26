@@ -15,14 +15,11 @@ import (
 
 // childSource is set only after AgentQA has resolved the actual model. It is
 // never accepted from an API or a model-supplied tool argument.
-type (
-	childSourceKey struct{}
-	childSource    struct {
-		Agent           *types.CustomAgent
-		ModelID         string
-		SandboxConfigID string
-	}
-)
+type childSource struct {
+	Agent           *types.CustomAgent
+	ModelID         string
+	SandboxConfigID string
+}
 
 // inheritedAgentConfig supplements AgentConfig's JSON with the authorized
 // runtime scope. Do not serialize credentials, skill environment values,
@@ -66,7 +63,7 @@ func inheritedChildSnapshot(ctx context.Context, cfg *types.AgentConfig, toolNam
 func inheritedChildConfig(
 	ctx context.Context, cfg *types.AgentConfig, toolNames []string,
 ) (*delegatedConfig, error) {
-	source, ok := ctx.Value(childSourceKey{}).(childSource)
+	source, ok := childSourceFromContext(ctx)
 	tenant, _ := types.TenantIDFromContext(ctx)
 	if !ok || tenant == 0 || source.Agent == nil || source.Agent.ID == "" || source.ModelID == "" ||
 		source.Agent.TenantID != tenant ||

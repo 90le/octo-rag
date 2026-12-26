@@ -274,7 +274,7 @@ func TestShellJobReplacedSandboxMustStopRenewing(t *testing.T) {
 
 func TestShellJobRotatedIncrementalReadMustNotSkipUnreadTail(t *testing.T) {
 	svc, _, index, _ := newRemoteServiceFixture(t)
-	ctx := context.WithValue(context.Background(), shellReadRunKey{}, "m1")
+	ctx := withShellReadScope(context.Background(), "m1", 0)
 	ref := interfaces.SessionRef{TenantID: 7, SessionID: "s"}
 	root := t.TempDir()
 	dir := filepath.Join(root, "sj_0123")

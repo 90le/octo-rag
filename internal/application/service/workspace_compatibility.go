@@ -86,7 +86,7 @@ func (s *TenantSkillService) workspaceCompatibility(ctx context.Context, scope W
 	}
 	// The bound backend, not the project's owning tenant, owns the archive.
 	// The caller's scope has already been authorized by OpenWorkspaceProject.
-	skillCtx := context.WithValue(ctx, types.TenantIDContextKey, provider)
+	skillCtx := types.WithTenantScope(ctx, provider, nil, "")
 	row, err := s.skills.GetSkill(skillCtx, provider, pin.ConfigID, r.SkillID)
 	if err != nil || row == nil {
 		return blocked

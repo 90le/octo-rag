@@ -66,8 +66,12 @@ func TestSessionArtifactToolsGatedRegistration(t *testing.T) {
 		require.Empty(t, SessionArtifactTools(ctx))
 
 		// Even a manually attached turn with canList=false must not expose tools.
-		sink, _ := ctx.Value(fileDeliverySinkKey{}).(*fileDeliverySink)
-		manual := context.WithValue(ctx, originalTurnKey{}, &originalTurn{sink: sink, access: noop, canList: false})
+		carrier, ok := turnCarrierFromContext(ctx)
+		require.True(t, ok)
+		sink := carrier.fileDeliverySink
+		manual := withTurnCarrier(ctx, func(c *TurnCarrier) {
+			c.originalTurn = &originalTurn{sink: sink, access: noop, canList: false}
+		})
 		require.ErrorIs(t, ValidateSessionArtifactsAccess(manual), ErrDenied)
 		require.Empty(t, SessionArtifactTools(manual))
 	})
@@ -160,4 +164,50 @@ func TestSessionArtifactToolsGatedRegistration(t *testing.T) {
 		require.ErrorIs(t, ValidateSessionArtifactsAccess(ctx), ErrDenied)
 		require.Empty(t, SessionArtifactTools(ctx))
 	})
+}
+
+func TestTurnCarrierCopyOnWriteIsolation(t *testing.T) {
+	noop := func(context.Context, string) (SessionArtifactResult, error) {
+		return SessionArtifactResult{}, nil
+	}
+	basePrincipal := Principal{
+		TenantID:          1,
+		ChannelID:         "ch-1",
+		UserID:            "user-1",
+		AllowFileDelivery: true,
+		Console:           true,
+	}
+	parent := WithPrincipal(t.Context(), basePrincipal)
+	parent = WithRetrievalTrace(parent)
+	parent = testSessionArtifactSink(parent, t)
+	parent = WithSessionArtifactsTurn(parent, noop, true)
+	parent = WithReportAuthority(parent, basePrincipal)
+
+	childPrincipal := basePrincipal
+	childPrincipal.UserID = "user-2"
+	child := WithPrincipal(parent, childPrincipal)
+	child = WithRetrievalTrace(child)
+	child = WithReportAuthority(child, childPrincipal)
+	child = testSessionArtifactSink(child, t)
+
+	gotParent, ok := PrincipalFromContext(parent)
+	require.True(t, ok)
+	require.Equal(t, "user-1", gotParent.UserID)
+
+	gotChild, ok := PrincipalFromContext(child)
+	require.True(t, ok)
+	require.Equal(t, "user-2", gotChild.UserID)
+
+	// Parent trace remains independent from child trace.
+	parentTrace, ok := retrievalTraceFromContext(parent)
+	require.True(t, ok)
+	childTrace, ok := retrievalTraceFromContext(child)
+	require.True(t, ok)
+	require.NotSame(t, parentTrace, childTrace)
+
+	// Parent report authority and session artifacts remain valid even after child overrides.
+	require.NoError(t, ValidateReportAuthority(parent))
+	require.NoError(t, ValidateSessionArtifactsAccess(parent))
+	// Child replaced the sink without re-attaching originalTurn, so it fails closed.
+	require.ErrorIs(t, ValidateSessionArtifactsAccess(child), ErrDenied)
 }

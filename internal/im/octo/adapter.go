@@ -329,8 +329,8 @@ func (a *Adapter) sendReply(ctx context.Context, in *im.IncomingMessage, reply *
 		reply = &im.ReplyMessage{Content: im.PrivateOriginalNotice, IsFinal: true}
 		cut = 0
 	}
-	if receipt, ok := ctx.Value(relayReceiptKey{}).(*string); ok {
-		return a.sendRelayReceipt(ctx, in, reply, cut, receipt)
+	if st := octoTurnStateFromContext(ctx); st != nil && st.relayReceipt != nil {
+		return a.sendRelayReceipt(ctx, in, reply, cut, st.relayReceipt)
 	}
 	if a.ignoresGroupMessage(in) {
 		return a.ignoreUnmentionedInbox(ctx, in)

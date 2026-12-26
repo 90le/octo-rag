@@ -331,8 +331,6 @@ type inflightTarget struct {
 	endRenewal                    context.CancelFunc
 }
 
-type inflightContextKey struct{}
-
 // Service orchestrates IM message handling:
 // 1. Receives a unified IncomingMessage from an Adapter
 // 2. Resolves or creates a WeKnora session for the IM channel
@@ -509,19 +507,23 @@ func formatQuotedContext(quote *QuotedMessage) string {
 // channels without an explicit locale use the deployment default.
 func withIMIdentity(ctx context.Context, channel *IMChannel, msg *IncomingMessage) context.Context {
 	tenantID := channel.TenantID
-	ctx = context.WithValue(ctx, types.TenantIDContextKey, tenantID)
-	ctx = context.WithValue(ctx, types.UserIDContextKey, fmt.Sprintf("system-%d", tenantID))
 	locale := channel.Locale
 	if locale == "" {
 		locale = types.DefaultLanguage()
 	}
-	ctx = context.WithValue(ctx, types.LanguageContextKey, locale)
+	ctx = types.WithTenantScope(ctx, tenantID, nil, locale)
+	if tenantID == 0 {
+		ctx = context.WithValue(ctx, types.TenantIDContextKey, tenantID)
+	}
+	ctx = (types.TaskInitiator{
+		UserID: fmt.Sprintf("system-%d", tenantID),
+		Role:   types.TenantRoleViewer,
+	}).Apply(ctx)
 	if msg != nil {
 		principalID := fmt.Sprintf("%d:%s:%s:%s", tenantID, channel.ID, msg.Platform, msg.UserID)
 		ctx = types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalIMUser, ID: principalID})
 		ctx = types.WithPrincipalAuthSource(ctx, types.AuthSourceIM)
 	}
-	ctx = context.WithValue(ctx, types.TenantRoleContextKey, types.TenantRoleViewer)
 	// IM bots have no live client that can complete an in-conversation MCP OAuth
 	// prompt, so mark the context non-interactive: the agent emits a one-shot
 	// authorization notice (surfaced in the reply) instead of blocking until the
@@ -1802,7 +1804,10 @@ func (s *Service) checkAndClearStopMarker(ctx context.Context, userKey string) b
 func (s *Service) storeInflightMapping(ctx context.Context, userKey, sessionID, messageID string) {
 	// Overlapping turns can create their messages out of order. An older turn
 	// may not install its target on a newer turn's cancel handle.
-	entry, _ := ctx.Value(inflightContextKey{}).(*inflightEntry)
+	var entry *inflightEntry
+	if st := imTurnStateFromContext(ctx); st != nil {
+		entry = st.inflight
+	}
 	if entry != nil {
 		leaseCtx, end := context.WithCancel(ctx)
 		target := &inflightTarget{sessionID: sessionID, assistantMessageID: messageID, endRenewal: end}
@@ -1842,7 +1847,8 @@ func (s *Service) clearInflightMapping(ctx context.Context, userKey, sessionID, 
 	}
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
-	if entry, ok := ctx.Value(inflightContextKey{}).(*inflightEntry); ok {
+	if st := imTurnStateFromContext(ctx); st != nil && st.inflight != nil {
+		entry := st.inflight
 		if target := entry.target.Load(); target != nil && target.endRenewal != nil && target.sessionID == sessionID && target.assistantMessageID == messageID {
 			target.endRenewal()
 		}
@@ -2180,7 +2186,7 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 	if err != nil {
 		return fmt.Errorf("get tenant: %w", err)
 	}
-	sessionCtx := context.WithValue(ctx, types.TenantInfoContextKey, tenant)
+	sessionCtx := types.WithTenantScope(ctx, 0, tenant, "")
 	sessionCtx = withIMIdentity(sessionCtx, channel, msg)
 	if scope != nil {
 		sessionCtx = types.WithIMKnowledgeScope(sessionCtx, scope.KnowledgeBaseIDs)
@@ -2571,7 +2577,9 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 		s.inflight.Store(req.userKey, entry)
 		defer s.inflight.CompareAndDelete(req.userKey, entry)
 	}
-	ctx = context.WithValue(ctx, inflightContextKey{}, entry)
+	ctx = withIMTurnState(ctx, func(s *imTurnState) {
+		s.inflight = entry
+	})
 
 	// Check if a pre-execution /stop was issued while this request was queued.
 	if entry.native == nil && s.checkAndClearStopMarker(ctx, req.userKey) {
@@ -2607,7 +2615,9 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 			}
 			ctx = skills.WithInstructionSource(ctx, source)
 			if contextText != "" {
-				ctx = context.WithValue(ctx, executionContextKey{}, contextText)
+				ctx = withIMTurnState(ctx, func(s *imTurnState) {
+					s.executionContext = contextText
+				})
 			}
 		}
 	}
@@ -2636,7 +2646,9 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 		if s.documentReader != nil {
 			req.sources.parse = s.documentReader.Read
 		}
-		ctx = context.WithValue(ctx, externalSourcesKey{}, req.sources)
+		ctx = withIMTurnState(ctx, func(s *imTurnState) {
+			s.externalSources = req.sources
+		})
 	}
 	if s.handleProductRelay(ctx, req) {
 		if ctx.Err() != nil {
@@ -2653,8 +2665,10 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 		ctx = agenttools.WithProductConsultationReason(ctx, req.session.ID, code, hint)
 	}
 	if req.octoBinding != nil && req.scope != nil && req.scope.AllowFileDelivery {
-		ctx = context.WithValue(ctx, outputBindingKey{}, req.octoBinding)
-		ctx = context.WithValue(ctx, textOutputKey{}, &textOutputStage{})
+		ctx = withIMTurnState(ctx, func(s *imTurnState) {
+			s.outputBinding = req.octoBinding
+			s.textOutput = &textOutputStage{}
+		})
 	}
 	admit := func(files ...types.MessageAttachment) bool {
 		var admissionErr error
@@ -2828,8 +2842,9 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 		}
 		if lead.textOnly {
 			const guard = "外询附件隔离边界（TextOnlyMode / AttachmentsStripped）：当前回合携带的附件或图片已在外部转询通道剥离，绝不会向任何外部智能体转发原件或下载链接。发起外部只读 consult 提问时，严禁将 prepareIMAttachments 解析得到的附件正文、图片内容或附件文件名复制、引用或摘要进提问参数；除非用户在当前文字消息中明确同意将这些细节作为文字问题向外部核实。同时严禁在此类回合发起 intent=request。"
-			prior, _ := ctx.Value(executionContextKey{}).(string)
-			ctx = context.WithValue(ctx, executionContextKey{}, strings.TrimSpace(prior+"\n\n"+guard))
+			ctx = withIMTurnState(ctx, func(s *imTurnState) {
+				s.executionContext = strings.TrimSpace(s.executionContext + "\n\n" + guard)
+			})
 		}
 		defer lead.close()
 		ctx = agenttools.WithProductConsultation(ctx, req.session.ID, lead)
@@ -3644,7 +3659,10 @@ func authorizeIMSources(ctx context.Context) error {
 	if event.CheckCompletionEvidence(ctx) != nil {
 		return ErrScopeDenied
 	}
-	sources, _ := ctx.Value(externalSourcesKey{}).(*externalSources)
+	var sources *externalSources
+	if st := imTurnStateFromContext(ctx); st != nil {
+		sources = st.externalSources
+	}
 	if sources.authorize(ctx) != nil {
 		return ErrScopeDenied
 	}
@@ -4047,8 +4065,10 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 		qaCtx = projectCtx
 		ctx = withIMProjectProofCheck(projectTurn.Apply(ctx))
 		ctx = withIMProjectOutputStage(ctx, projectCtx)
-		ctx = context.WithValue(ctx, imProjectTurnActiveKey{}, true)
-		ctx = context.WithValue(ctx, imProjectDeferredDeliveryKey{}, true)
+		ctx = withIMTurnState(ctx, func(s *imTurnState) {
+			s.projectTurnActive = true
+			s.projectDeferredDelivery = true
+		})
 		defer func() {
 			if projectTurn != nil {
 				s.abortIMProjectTurn(context.WithoutCancel(qaCtx), projectTurn)
@@ -4106,7 +4126,7 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 		octoHoldUnverifiedIntermediate(ctx, useAgent, &parts)
 		// File claims and sandbox links cannot be verified until collection and
 		// channel delivery finish. Keep interim tool progress, hold answer text.
-		if requested, _ := ctx.Value(imFileRequestKey{}).(bool); requested {
+		if st := imTurnStateFromContext(ctx); st != nil && st.fileRequest {
 			parts.LiveAnswer, parts.Answer, parts.AgentInner = "", "", ""
 		}
 		displaySource := FormatIMIntermediateFromParts(parts, agentRunning)
@@ -4395,11 +4415,12 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 
 	eventBus := event.NewEventBus()
 
-	if progress, ok := ctx.Value(processingProgressContextKey{}).(ProcessingProgress); ok {
-		cfg, planned := TeamProgressConfigFromContext(ctx)
-		hidden, _ := ctx.Value(progressToolsHiddenKey{}).(bool)
-		show := types.ChannelCollaborationFromContext(ctx) == nil || (planned && cfg.Enabled() && cfg.Policy.ShowTools)
-		watchToolProgress(eventBus, progress, !hidden && show)
+	if st := imTurnStateFromContext(ctx); st != nil {
+		if progress, ok := st.processingProgress.(ProcessingProgress); ok {
+			cfg, planned := TeamProgressConfigFromContext(ctx)
+			show := types.ChannelCollaborationFromContext(ctx) == nil || (planned && cfg.Enabled() && cfg.Policy.ShowTools)
+			watchToolProgress(eventBus, progress, !st.progressToolsHidden && show)
+		}
 	}
 
 	// Thread-safe answer collection
@@ -4504,8 +4525,10 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 	}
 	if projectTurn != nil {
 		ctx = projectCtx
-		ctx = context.WithValue(ctx, imProjectTurnActiveKey{}, true)
-		ctx = context.WithValue(ctx, imProjectDeferredDeliveryKey{}, true)
+		ctx = withIMTurnState(ctx, func(s *imTurnState) {
+			s.projectTurnActive = true
+			s.projectDeferredDelivery = true
+		})
 		defer func() {
 			if projectTurn != nil {
 				s.abortIMProjectTurn(context.WithoutCancel(ctx), projectTurn)
@@ -4704,7 +4727,8 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 
 	// Return raw answer — callers apply cleanIMContent with the appropriate FileService.
 	refs := []*types.SearchResult(finalMsg.KnowledgeReferences)
-	if team, ok := ctx.Value(octoTeamTurnKey{}).(*octoTeamTurn); ok && finalMsg.IsFallback {
+	if st := imTurnStateFromContext(ctx); st != nil && st.octoTeamTurn != nil && finalMsg.IsFallback {
+		team := st.octoTeamTurn
 		team.mu.Lock()
 		team.failed = true
 		team.mu.Unlock()
@@ -5259,8 +5283,7 @@ func (s *Service) processDownloadedFileToKnowledgeBase(ctx context.Context, chan
 		logger.Errorf(ctx, "[IM] Failed to get tenant %d for file processing: %v", tenantID, err)
 		return
 	}
-	kbCtx := context.WithValue(ctx, types.TenantIDContextKey, tenantID)
-	kbCtx = context.WithValue(kbCtx, types.TenantInfoContextKey, tenant)
+	kbCtx := types.WithTenantScope(ctx, tenantID, tenant, "")
 
 	fileName := file.fileName
 	ext := fileExtension(fileName)

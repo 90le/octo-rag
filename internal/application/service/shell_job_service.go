@@ -663,8 +663,7 @@ func (s *ShellJobService) Status(ctx context.Context, ref interfaces.SessionRef,
 	if s.remoteRead == nil {
 		return nil, fmt.Errorf("remote shell jobs are unavailable")
 	}
-	readCtx := context.WithValue(maintenanceCtx(ctx, ref), shellReadRunKey{}, opts.RunID)
-	readCtx = context.WithValue(readCtx, shellReadBudgetKey{}, opts.OutputBudget)
+	readCtx := withShellReadScope(maintenanceCtx(ctx, ref), opts.RunID, opts.OutputBudget)
 	snapshots, errs := s.remoteRead(readCtx, ref, ids, s.sandboxFor(ctx, ref, ids))
 	if len(snapshots) != len(ids) {
 		return nil, fmt.Errorf("shell job batch read returned %d of %d", len(snapshots), len(ids))
@@ -917,7 +916,10 @@ func (s *ShellJobService) batchReadViaPinned(ctx context.Context, ref interfaces
 			}
 			continue
 		}
-		budget, _ := ctx.Value(shellReadBudgetKey{}).(int)
+		budget := 0
+		if s := serviceTurnStateFromContext(ctx); s != nil {
+			budget = s.shellReadBudget
+		}
 		script := sandbox.ShellJobBatchReadScriptWithBudget(
 			sandboxID, groupIDs, s.cursorsFor(ctx, ref, groupIDs), budget,
 		)
@@ -1692,11 +1694,6 @@ func cursorKey(ref interfaces.SessionRef, runID, workID string) string {
 	return fmt.Sprintf("%d\x00%s\x00%s\x00%s", ref.TenantID, ref.SessionID, runID, workID)
 }
 
-type (
-	shellReadRunKey    struct{}
-	shellReadBudgetKey struct{}
-)
-
 func shellSandboxGone(err error) bool {
 	return errors.Is(err, sandbox.ErrBoundSandboxChanged) || errors.Is(err, sandbox.ErrSandboxSessionDeleted)
 }
@@ -1704,7 +1701,10 @@ func shellSandboxGone(err error) bool {
 func (s *ShellJobService) cursorsFor(
 	ctx context.Context, ref interfaces.SessionRef, ids []string,
 ) map[string]sandbox.ShellJobOffsets {
-	runID, _ := ctx.Value(shellReadRunKey{}).(string)
+	runID := ""
+	if st := serviceTurnStateFromContext(ctx); st != nil {
+		runID = st.shellReadRun
+	}
 	if s == nil || runID == "" || len(ids) == 0 {
 		return nil
 	}

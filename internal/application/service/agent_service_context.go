@@ -67,10 +67,7 @@ func (s *agentService) getKnowledgeBaseInfos(
 		// to the receiving tenant and would silently yield doc_count=0. The
 		// tenant comes from the SearchTarget that buildSearchTargets already
 		// authorized; this only widens the metadata query, never the KB set.
-		metaCtx := ctx
-		if scopeTenantID := kbTenantMap[kbID]; scopeTenantID != 0 {
-			metaCtx = context.WithValue(ctx, types.TenantIDContextKey, scopeTenantID)
-		}
+		metaCtx := types.WithTenantScope(ctx, kbTenantMap[kbID], nil, "")
 
 		listings.Go(func() error {
 			if err := ctx.Err(); err != nil {

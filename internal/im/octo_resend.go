@@ -21,8 +21,6 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-type outputBindingKey struct{}
-
 const outputPointersKey = "octo_output_pointers_v1"
 
 var errAmbiguousOutput = errors.New("multiple matching output batches")
@@ -157,15 +155,16 @@ func (b *octoExecutionBinding) commitOutputBatch(
 		return err
 	}
 	now := time.Now()
+	st := imTurnStateFromContext(ctx)
 	record := outputPointer{Owner: b.ownerDigest(), Input: b.msg.MessageID, Message: msg.ID, Expires: now.Add(time.Duration(types.ArtifactRetentionDays()) * 24 * time.Hour).Unix(), Uncertain: uncertain || stage, Staged: stage, Version: outputVersion(files)}
-	if revision, _ := ctx.Value(projectOutputRevisionKey{}).(string); revision != "" {
-		record.ProjectRevision = revision
+	if st != nil && st.projectOutputRevision != "" {
+		record.ProjectRevision = st.projectOutputRevision
 		record.ProjectBound = true
 	}
-	if bound, _ := ctx.Value(projectOutputPointerKey{}).(bool); bound {
+	if st != nil && st.projectOutputPointer {
 		record.ProjectBound = true
 	}
-	if headOnly, _ := ctx.Value(projectOutputHeadOnlyKey{}).(bool); headOnly {
+	if st != nil && st.projectOutputHeadOnly {
 		record.ProjectHeadOnly = true
 	}
 	plan, e := currentTeamPlan(ctx)
@@ -179,21 +178,24 @@ func (b *octoExecutionBinding) commitOutputBatch(
 		record.GoalDelivery = true
 		record.GoalVersion = plan.revision
 	}
-	if origins, ok := ctx.Value(teamOutputOriginsKey{}).([]string); ok {
+	if st != nil && st.hasTeamOutputOrigins {
+		origins := st.teamOutputOrigins
 		if !stage || prior != 0 || len(origins) != len(files) {
 			return ErrScopeDenied
 		}
-		record.Origins = origins
+		record.Origins = slices.Clone(origins)
 		for range origins {
 			record.States = append(record.States, "unknown")
 		}
 	}
-	if saveOnly, _ := ctx.Value(imSaveOnlyKey{}).(bool); record.GoalDelivery && !saveOnly && len(record.Origins) == 0 {
+	saveOnly := st != nil && st.saveOnly
+	if record.GoalDelivery && !saveOnly && len(record.Origins) == 0 {
 		for range files {
 			record.States = append(record.States, "unknown")
 		}
 	}
-	if origins, ok := ctx.Value(externalFileOriginsKey{}).([]externalFileOrigin); ok {
+	if st != nil && st.hasExternalFileOrigins {
+		origins := st.externalFileOrigins
 		if !stage || len(origins) != len(files)-prior {
 			return ErrScopeDenied
 		}
@@ -204,10 +206,10 @@ func (b *octoExecutionBinding) commitOutputBatch(
 		}
 	}
 	if len(record.States) == 0 {
-		if state, ok := ctx.Value(projectOutputReceiptStateKey{}).(string); ok && (state == "saved" || state == "unknown") {
+		if st != nil && (st.projectOutputReceipt == "saved" || st.projectOutputReceipt == "unknown") {
 			record.States = make([]string, len(files))
 			for i := range record.States {
-				record.States[i] = state
+				record.States[i] = st.projectOutputReceipt
 			}
 		}
 	}
@@ -227,7 +229,12 @@ func (b *octoExecutionBinding) commitOutputBatch(
 			return err
 		}
 		list := []outputPointer{record}
-		origin, editing := ctx.Value(outputEditOriginKey{}).(outputPointer)
+		var origin outputPointer
+		var editing bool
+		if st != nil && st.outputEditOrigin != nil {
+			origin = *st.outputEditOrigin
+			editing = true
+		}
 		matched := false
 		for _, o := range old {
 			if o.Input == record.Input {
@@ -291,7 +298,7 @@ func (b *octoExecutionBinding) commitOutputBatch(
 				list[0].GoalDelivery = o.GoalDelivery
 				list[0].GoalVersion = o.GoalVersion
 				list[0].Resends = o.Resends
-				if saveOnly, _ := ctx.Value(imSaveOnlyKey{}).(bool); saveOnly && !uncertain && len(o.States) == 0 && len(o.Origins) == 0 {
+				if st != nil && st.saveOnly && !uncertain && len(o.States) == 0 && len(o.Origins) == 0 {
 					for range files {
 						list[0].States = append(list[0].States, "saved")
 					}
@@ -322,7 +329,7 @@ func (b *octoExecutionBinding) commitOutputBatch(
 		}
 		// A save-only completion must finalize the exact checkpoint. Never
 		// recreate an evicted pointer from a stale in-memory snapshot.
-		if saveOnly, _ := ctx.Value(imSaveOnlyKey{}).(bool); saveOnly && !stage && !matched {
+		if st != nil && st.saveOnly && !stage && !matched {
 			return ErrScopeDenied
 		}
 		if stage {
@@ -678,16 +685,17 @@ func (s *Service) deliverOriginal(callCtx context.Context, incoming *IncomingMes
 }
 
 func currentOctoOutputs(ctx context.Context) (types.MessageArtifacts, bool) {
-	turn, _ := ctx.Value(imArtifactTurnKey{}).(*imArtifactTurn)
+	st := imTurnStateFromContext(ctx)
 	outputs, uncertain := textOutputSnapshot(ctx)
-	if turn != nil {
-		outputs = append(outputs, turn.outputs...)
-		uncertain = uncertain || turn.uncertain
+	if st != nil && st.artifactTurn != nil {
+		outputs = append(outputs, st.artifactTurn.outputs...)
+		uncertain = uncertain || st.artifactTurn.uncertain
 	}
-	if failed, _ := ctx.Value(imProjectOutputUncertainKey{}).(bool); failed {
+	if st != nil && st.projectOutputUncertain {
 		uncertain = true
 	}
-	if src, _ := ctx.Value(externalSourcesKey{}).(*externalSources); src != nil {
+	if st != nil && st.externalSources != nil {
+		src := st.externalSources
 		src.mu.Lock()
 		outputs = append(outputs, src.files.outputs...)
 		src.mu.Unlock()
@@ -701,10 +709,11 @@ func recordOctoOutputs(ctx context.Context, msg *types.Message, textFiles []type
 	if msg == nil || msg.IsFallback || !msg.IsCompleted {
 		return
 	}
-	binding, _ := ctx.Value(outputBindingKey{}).(*octoExecutionBinding)
-	if binding == nil {
+	st := imTurnStateFromContext(ctx)
+	if st == nil || st.outputBinding == nil {
 		return
 	}
+	binding := st.outputBinding
 	outputs, uncertain := currentOctoOutputs(ctx)
 	outputs = append(outputs, textFiles...)
 	if len(outputs) == 0 {

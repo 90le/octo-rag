@@ -84,7 +84,7 @@ func TestCollaborationMemberLimitsSurviveSelectionAndLiveReauthorization(t *test
 	agents.agent.Config.KnowledgeBases = []string{"limited", "unavailable"}
 	agents.agent.Config.SkillsSelectionMode = "selected"
 	agents.agent.Config.SelectedSkills = []string{"review", "disabled"}
-	ctx = context.WithValue(ctx, childSourceKey{}, childSource{Agent: agents.agent, ModelID: "default"})
+	ctx = withChildSource(ctx, childSource{Agent: agents.agent, ModelID: "default"})
 	models := &teamModelLookup{model: &types.Model{
 		ID: "approved", TenantID: 7, Type: types.ModelTypeKnowledgeQA, Status: types.ModelStatusActive,
 	}}
@@ -116,7 +116,7 @@ func TestCollaborationMemberLimitsSurviveSelectionAndLiveReauthorization(t *test
 			require.Equal(t, []string{"limited"}, saved.Agent.Config.KnowledgeBases)
 			require.Equal(t, []string{"review"}, saved.Agent.Config.SelectedSkills)
 			require.Error(t, pinChildModel(ctx, &saved), "an implicit fallback cannot override a chosen model")
-			child := context.WithValue(ctx, childSourceKey{}, childSource{ModelID: "approved"})
+			child := withChildSource(ctx, childSource{ModelID: "approved"})
 			require.NoError(t, pinChildModel(child, &saved))
 			live := teamParentScope()
 			if id == "" {
@@ -178,7 +178,7 @@ func TestCollaborationMemberLimitsSurviveSelectionAndLiveReauthorization(t *test
 func TestCollaborationMemberCannotExpandTemplateOrParentScope(t *testing.T) {
 	s, agents, _, ctx := collaborationService(t)
 	parent := teamParentScope()
-	ctx = context.WithValue(ctx, childSourceKey{}, childSource{Agent: agents.agent, ModelID: "default"})
+	ctx = withChildSource(ctx, childSource{Agent: agents.agent, ModelID: "default"})
 	agents.agent.Config.KBSelectionMode = "none"
 	agents.agent.Config.SkillsSelectionMode = "none"
 	for _, member := range []types.CollaborationMember{
@@ -213,7 +213,7 @@ func TestCollaborationMemberExplicitEmptyRevokesInsteadOfInheritingAll(t *testin
 	s, agents, _, ctx := collaborationService(t)
 	parent := teamParentScope()
 	parent.OperationsAgentID = types.BuiltinWeKnoraAssistantID
-	ctx = context.WithValue(ctx, childSourceKey{}, childSource{Agent: agents.agent, ModelID: "default"})
+	ctx = withChildSource(ctx, childSource{Agent: agents.agent, ModelID: "default"})
 	for _, id := range []string{"", "a"} {
 		raw, err := s.snapshotMember(ctx, parent, nil, types.CollaborationMember{
 			AgentID: id, SkillNames: []string{}, KnowledgeBaseIDs: []string{},

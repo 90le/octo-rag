@@ -92,8 +92,10 @@ func TestT0451QuotedRedoRevisionPassesAffectedRunsAndRejectsOthers(t *testing.T)
 	call := f.run(t, msg)
 	capability := types.ChannelCollaborationFromContext(call.ctx)
 	require.NotNil(t, capability)
-	turn, ok := call.ctx.Value(octoTeamTurnKey{}).(*octoTeamTurn)
-	require.True(t, ok)
+	st := imTurnStateFromContext(call.ctx)
+	require.NotNil(t, st)
+	require.NotNil(t, st.octoTeamTurn)
+	turn := st.octoTeamTurn
 	turn.mu.Lock()
 	turn.assistantID = "team-group"
 	turn.status = revisionTestStatus()

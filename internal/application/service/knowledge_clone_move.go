@@ -521,9 +521,7 @@ func (s *knowledgeService) ProcessKBClone(ctx context.Context, t *asynq.Task) er
 		return fmt.Errorf("failed to unmarshal KB clone payload: %w", err)
 	}
 	ctx = payload.Initiator.Apply(ctx)
-	if payload.Language != "" {
-		ctx = context.WithValue(ctx, types.LanguageContextKey, payload.Language)
-	}
+	ctx = types.WithTenantScope(ctx, 0, nil, payload.Language)
 	ctx = withKBActivityTask(ctx, payload.TaskID, kbActivityTrigger(ctx))
 
 	if payload.TenantID == 0 || payload.SourceID == "" || payload.TaskID == "" {
@@ -577,7 +575,7 @@ func (s *knowledgeService) ProcessKBClone(ctx context.Context, t *asynq.Task) er
 	if tenantInfo == nil || tenantInfo.ID != payload.TenantID {
 		return fmt.Errorf("invalid clone tenant: %w", asynq.SkipRetry)
 	}
-	ctx = context.WithValue(ctx, types.TenantInfoContextKey, tenantInfo)
+	ctx = types.WithTenantScope(ctx, 0, tenantInfo, "")
 
 	// Get source and target knowledge bases
 	srcKB, dstKB, err := s.kbService.CopyKnowledgeBase(ctx, payload.SourceID, payload.TargetID)
@@ -1366,9 +1364,7 @@ func (s *knowledgeService) ProcessKnowledgeMove(ctx context.Context, t *asynq.Ta
 		return fmt.Errorf("invalid move scope: %w", asynq.SkipRetry)
 	}
 	ctx = payload.Initiator.Apply(ctx)
-	if payload.Language != "" {
-		ctx = context.WithValue(ctx, types.LanguageContextKey, payload.Language)
-	}
+	ctx = types.WithTenantScope(ctx, 0, nil, payload.Language)
 	ctx = withKBActivityTask(ctx, payload.TaskID, kbActivityTrigger(ctx))
 	ctx = types.WithExecutionTenant(ctx, payload.TenantID)
 	sourceKB, err := s.kbService.GetKnowledgeBaseByID(ctx, payload.SourceKBID)
@@ -1401,7 +1397,7 @@ func (s *knowledgeService) ProcessKnowledgeMove(ctx context.Context, t *asynq.Ta
 	if tenant == nil || tenant.ID != payload.TenantID {
 		return fmt.Errorf("invalid move tenant: %w", asynq.SkipRetry)
 	}
-	ctx = context.WithValue(ctx, types.TenantInfoContextKey, tenant)
+	ctx = types.WithTenantScope(ctx, 0, tenant, "")
 	// No item is claimed and no failure callback can alter document state until
 	// every requested document and its children passed the same pair preflight.
 	retry, maxRetry := taskRetryState(ctx)

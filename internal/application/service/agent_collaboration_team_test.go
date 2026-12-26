@@ -59,7 +59,7 @@ func TestCollaborationLegacyFollowupRespectsCurrentTurnGrants(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, agents, _, ctx := collaborationService(t)
-			ctx = context.WithValue(ctx, childSourceKey{}, childSource{Agent: agents.agent, ModelID: "model"})
+			ctx = withChildSource(ctx, childSource{Agent: agents.agent, ModelID: "model"})
 			first := teamParentScope()
 			first.Collaboration = nil
 			scope := collaboration.Scope{TenantID: 7, UserID: "u", SessionID: "parent", ID: "previous"}
@@ -91,7 +91,7 @@ func TestCollaborationLegacyFollowupRespectsCurrentTurnGrants(t *testing.T) {
 
 func TestCollaborationRequiredDispatchesOnceBeforeAnyModelToolAndReportsUsage(t *testing.T) {
 	s, agents, _, ctx := collaborationService(t)
-	ctx = context.WithValue(ctx, childSourceKey{}, childSource{Agent: agents.agent, ModelID: "model"})
+	ctx = withChildSource(ctx, childSource{Agent: agents.agent, ModelID: "model"})
 	ctx = types.WithCollaborationQuery(ctx, "compare the documents")
 	cfg := &types.AgentConfig{Collaboration: &types.CollaborationConfig{
 		Mode: types.CollaborationModeRequired, MaxConcurrency: 2, TimeoutSeconds: 90,
@@ -213,7 +213,7 @@ func TestCollaborationRecoveryDoesNotReinstateRemovedGrants(t *testing.T) {
 
 func TestCollaborationRequiredRejectsInvalidMemberBeforeEnqueue(t *testing.T) {
 	s, agents, _, ctx := collaborationService(t)
-	ctx = context.WithValue(ctx, childSourceKey{}, childSource{Agent: agents.agent, ModelID: "model"})
+	ctx = withChildSource(ctx, childSource{Agent: agents.agent, ModelID: "model"})
 	ctx = types.WithCollaborationQuery(ctx, "question")
 	cfg := &types.AgentConfig{Collaboration: &types.CollaborationConfig{
 		Mode: types.CollaborationModeRequired,
@@ -233,7 +233,7 @@ func TestCollaborationRequiredRejectsInvalidMemberBeforeEnqueue(t *testing.T) {
 
 func TestCollaborationAutoUsesOnlyConfiguredMembersWhenCalled(t *testing.T) {
 	s, agents, _, ctx := collaborationService(t)
-	ctx = context.WithValue(ctx, childSourceKey{}, childSource{Agent: agents.agent, ModelID: "model"})
+	ctx = withChildSource(ctx, childSource{Agent: agents.agent, ModelID: "model"})
 	registry := tools.NewToolRegistry()
 	cfg := &types.AgentConfig{Collaboration: &types.CollaborationConfig{
 		Mode:    types.CollaborationModeAuto,
@@ -265,7 +265,7 @@ func TestCollaborationAutoUsesOnlyConfiguredMembersWhenCalled(t *testing.T) {
 
 func TestT0435SimpleRequestStaysDirectWhileRequiredAndOffRemainBound(t *testing.T) {
 	s, agents, _, ctx := collaborationService(t)
-	ctx = context.WithValue(ctx, childSourceKey{}, childSource{Agent: agents.agent, ModelID: "model"})
+	ctx = withChildSource(ctx, childSource{Agent: agents.agent, ModelID: "model"})
 
 	// Auto is on-demand: attaching exposes tools but creates no virtual members
 	// for a simple request, which can finish directly.
@@ -302,7 +302,7 @@ func TestT0435SimpleRequestStaysDirectWhileRequiredAndOffRemainBound(t *testing.
 
 func TestCollaborationInheritedChildDefaultsSufficientMaxIterations(t *testing.T) {
 	s, agents, _, ctx := collaborationService(t)
-	ctx = context.WithValue(ctx, childSourceKey{}, childSource{Agent: agents.agent, ModelID: "default"})
+	ctx = withChildSource(ctx, childSource{Agent: agents.agent, ModelID: "default"})
 
 	// When parent omits MaxIterations (0), inherited child must get >= 30 rather
 	// than letting ValidateConfig clamp 0 -> 5 or a low cap.

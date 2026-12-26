@@ -58,8 +58,6 @@ func RuntimeSandboxPreparationFailures() []SandboxPreparationFailureCount {
 	return result
 }
 
-type sandboxUnavailableKey struct{}
-
 const sandboxUnavailableNotice = "本轮未能启用沙箱，终端和 Skill 未执行；回答仅使用其他已授权能力。"
 
 // Only fixed diagnostic labels are logged; backend errors may contain paths,
@@ -94,7 +92,9 @@ func missingSandboxFallback(ctx context.Context, missingNamedSandbox bool) conte
 	if !missingNamedSandbox || granted || !types.HasIMKnowledgeScope(ctx) || (!requests.Shell && !requests.Skills) {
 		return ctx
 	}
-	return context.WithValue(types.WithoutIMSandboxExecution(ctx), sandboxUnavailableKey{}, true)
+	return withIMTurnState(types.WithoutIMSandboxExecution(ctx), func(s *imTurnState) {
+		s.sandboxUnavailable = true
+	})
 }
 
 // prepareSandboxOrContinue never broadens access: if preparation fails, the
@@ -139,12 +139,14 @@ func prepareSandboxOrContinue(
 	recordSandboxPreparationFailure(stage, reason)
 	logger.Warnf(ctx, "[IM] sandbox preparation failed: stage=%s reason=%s", stage, reason)
 	disabled := types.WithoutIMSandboxExecution(ctx)
-	return context.WithValue(disabled, sandboxUnavailableKey{}, true), false, nil
+	return withIMTurnState(disabled, func(s *imTurnState) {
+		s.sandboxUnavailable = true
+	}), false, nil
 }
 
 func appendSandboxUnavailableNotice(ctx context.Context, answer string) string {
-	unavailable, _ := ctx.Value(sandboxUnavailableKey{}).(bool)
-	if !unavailable || strings.Contains(answer, sandboxUnavailableNotice) {
+	st := imTurnStateFromContext(ctx)
+	if st == nil || !st.sandboxUnavailable || strings.Contains(answer, sandboxUnavailableNotice) {
 		return answer
 	}
 	if strings.TrimSpace(answer) == "" {
