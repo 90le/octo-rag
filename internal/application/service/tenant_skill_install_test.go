@@ -1934,10 +1934,10 @@ func (failingPlacer) Release(context.Context, string) (interfaces.RetiredSession
 }
 
 type maintenancePlacerStub struct {
-	placed          []sandboxalloc.PlaceRequest
-	released        []string
-	releaseContexts []context.Context
-	releaseErr      error
+	placed             []sandboxalloc.PlaceRequest
+	released           []string
+	releaseContextErrs []error
+	releaseErr         error
 }
 
 func (p *maintenancePlacerStub) Place(
@@ -1959,7 +1959,7 @@ func (p *maintenancePlacerStub) Release(
 	ctx context.Context, sessionID string,
 ) (interfaces.RetiredSession, error) {
 	p.released = append(p.released, sessionID)
-	p.releaseContexts = append(p.releaseContexts, ctx)
+	p.releaseContextErrs = append(p.releaseContextErrs, ctx.Err())
 	if p.releaseErr != nil {
 		return interfaces.RetiredSession{}, p.releaseErr
 	}
@@ -2099,8 +2099,7 @@ func TestRunInstallAndRemoveAlwaysReleaseMaintenanceAssignment(t *testing.T) {
 		cancel()
 		fx.svc.releaseSandbox(expiredCtx, nonDestroyerManager{}, "sess-1")
 		require.Equal(t, []string{"sess-1"}, placer.released)
-		require.Len(t, placer.releaseContexts, 1)
-		require.NoError(t, placer.releaseContexts[0].Err())
+		require.Equal(t, []error{nil}, placer.releaseContextErrs)
 	})
 }
 

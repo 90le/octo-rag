@@ -244,15 +244,6 @@ func (s *dockerIdleSweeper) ttlFor(summary RemoteSandboxSummary) time.Duration {
 	return s.ttl
 }
 
-// lastActivity returns when the container last ran a command, falling back to
-// when it started for a sandbox that has not executed anything yet.
-func (s *dockerIdleSweeper) lastActivity(
-	ctx context.Context,
-	summary RemoteSandboxSummary,
-) time.Time {
-	return s.client.containerLastActivity(ctx, summary, s.now())
-}
-
 // containerLastActivity returns when the container last ran a command, falling
 // back to when it started for a sandbox that has not executed anything yet.
 //

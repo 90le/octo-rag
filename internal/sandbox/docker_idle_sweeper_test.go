@@ -358,12 +358,10 @@ func (e *reaperTestEngine) ContainerTop(
 
 type recordingBindingStore struct {
 	*MemorySessionSandboxBindingStore
-	mu              sync.Mutex
-	lockCalls       []SessionSandboxKey
-	deleteCalls     []string
-	turnStateErr    error
-	overrideActive  *bool
-	turnStateCalled int
+	mu           sync.Mutex
+	lockCalls    []SessionSandboxKey
+	deleteCalls  []string
+	turnStateErr error
 }
 
 func newRecordingBindingStore() *recordingBindingStore {
@@ -390,15 +388,10 @@ func (s *recordingBindingStore) DeleteIfMatch(
 
 func (s *recordingBindingStore) TurnState(ctx context.Context, key SessionSandboxKey) (bool, bool, error) {
 	s.mu.Lock()
-	s.turnStateCalled++
 	err := s.turnStateErr
-	override := s.overrideActive
 	s.mu.Unlock()
 	if err != nil {
 		return false, false, err
-	}
-	if override != nil {
-		return *override, false, nil
 	}
 	return s.MemorySessionSandboxBindingStore.TurnState(ctx, key)
 }
