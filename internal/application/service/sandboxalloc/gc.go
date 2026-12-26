@@ -26,12 +26,14 @@ const (
 	gcLockLease            = 5 * time.Minute
 	gcBatch                = 200
 	gcMaxPerRun            = 2000
+	orphanMaintenanceGrace = 2 * time.Hour
 )
 
 // GCReport is one scan's outcome, logged as metrics.
 type GCReport struct {
 	Scanned, Reclaimed, Busy, Failed int
 	CleanupsDone, CleanupsFailed     int
+	OrphansRetired                   int
 	Skipped                          bool
 }
 
@@ -104,6 +106,9 @@ func (g *UserMachineGC) RunOnce(ctx context.Context) (GCReport, error) {
 
 func (g *UserMachineGC) scan(ctx context.Context) (GCReport, error) {
 	var report GCReport
+	if err := g.reapOrphanedAssignments(ctx, &report); err != nil {
+		return report, err
+	}
 	report.CleanupsDone, report.CleanupsFailed, _ = g.cleaner.RetryDue(ctx, gcBatch)
 
 	// Candidates only: the shortest window is one day, and every row is
@@ -133,9 +138,63 @@ func (g *UserMachineGC) scan(ctx context.Context) (GCReport, error) {
 		}
 	}
 	g.saveCursor(ctx, cursor)
-	logger.Infof(ctx, "[sandbox-gc] scanned=%d reclaimed=%d busy=%d failed=%d cleanups_done=%d cleanups_failed=%d",
-		report.Scanned, report.Reclaimed, report.Busy, report.Failed, report.CleanupsDone, report.CleanupsFailed)
+	if report.OrphansRetired > 0 {
+		logger.Infof(ctx, "[sandbox-gc] retired %d orphaned live assignment(s)", report.OrphansRetired)
+	}
+	logger.Infof(ctx, "[sandbox-gc] scanned=%d orphans_retired=%d reclaimed=%d busy=%d failed=%d cleanups_done=%d cleanups_failed=%d",
+		report.Scanned, report.OrphansRetired, report.Reclaimed, report.Busy, report.Failed, report.CleanupsDone, report.CleanupsFailed)
 	return report, nil
+}
+
+func (g *UserMachineGC) reapOrphanedAssignments(ctx context.Context, report *GCReport) error {
+	batch := g.batch
+	if batch <= 0 {
+		batch = gcBatch
+	}
+	maxOrphans := g.maxRun
+	if maxOrphans <= 0 {
+		maxOrphans = gcMaxPerRun
+	}
+	cutoff := g.now().Add(-orphanMaintenanceGrace)
+	processed := 0
+	for processed < maxOrphans {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		limit := batch
+		if rem := maxOrphans - processed; rem < limit {
+			limit = rem
+		}
+		ids, err := g.svc.repo.ListOrphanedLiveAssignments(ctx, cutoff, limit)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			logger.Warnf(ctx, "[sandbox-gc] list orphaned assignments: %v", err)
+			return nil
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		retired, err := g.svc.Retire(ctx, ids)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			logger.Warnf(ctx, "[sandbox-gc] retire %d orphaned assignments: %v", len(ids), err)
+			return nil
+		}
+		processed += len(ids)
+		for _, r := range retired {
+			if r.Assignment != nil && r.Assignment.ReleasedAt != nil {
+				report.OrphansRetired++
+			}
+		}
+		if len(ids) < limit {
+			return nil
+		}
+	}
+	return nil
 }
 
 func (g *UserMachineGC) reclaimCandidate(ctx context.Context, row *types.SandboxUserMachine, report *GCReport) {

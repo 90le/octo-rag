@@ -13,6 +13,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/sandbox/allocation"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
 
 type pinTestManager struct {
@@ -449,9 +450,10 @@ func (r configMapResolver) Resolve(_ context.Context, _ uint64, configID string)
 }
 
 type recordingPlacer struct {
-	calls  []sandboxalloc.PlaceRequest
-	answer func(sandboxalloc.PlaceRequest) allocation.Assignment
-	lookup map[string]allocation.Assignment
+	calls    []sandboxalloc.PlaceRequest
+	released []string
+	answer   func(sandboxalloc.PlaceRequest) allocation.Assignment
+	lookup   map[string]allocation.Assignment
 }
 
 func (r *recordingPlacer) Place(_ context.Context, req sandboxalloc.PlaceRequest) (allocation.Assignment, error) {
@@ -462,6 +464,11 @@ func (r *recordingPlacer) Place(_ context.Context, req sandboxalloc.PlaceRequest
 func (r *recordingPlacer) Lookup(_ context.Context, id string) (allocation.Assignment, bool, error) {
 	a, ok := r.lookup[id]
 	return a, ok, nil
+}
+
+func (r *recordingPlacer) Release(_ context.Context, sessionID string) (interfaces.RetiredSession, error) {
+	r.released = append(r.released, sessionID)
+	return interfaces.RetiredSession{SessionID: sessionID}, nil
 }
 
 func TestResolveSandboxForExecutionUsesTheAssignmentsConfig(t *testing.T) {

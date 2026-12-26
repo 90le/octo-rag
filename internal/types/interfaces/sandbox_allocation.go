@@ -124,6 +124,13 @@ type SandboxAllocationRepository interface {
 	// ListDueWorkspaceCleanups returns released assignments whose directory
 	// cleanup is due at now, oldest first.
 	ListDueWorkspaceCleanups(ctx context.Context, now time.Time, limit int) ([]*types.SessionSandboxAssignment, error)
+	// ListOrphanedLiveAssignments returns up to limit session IDs that still
+	// hold a live assignment (released_at IS NULL) while their session row is
+	// missing or soft-deleted, or is a skill_maintenance:% session whose
+	// updated_at is at or before maintenanceCutoff without an active
+	// installing/removing skill run on the same (config_tenant_id, config_id).
+	// Active non-deleted chat sessions must never be returned.
+	ListOrphanedLiveAssignments(ctx context.Context, maintenanceCutoff time.Time, limit int) ([]string, error)
 	CompleteWorkspaceCleanup(ctx context.Context, sessionID string) error
 	// RetryWorkspaceCleanup moves the session's next cleanup attempt to next.
 	RetryWorkspaceCleanup(ctx context.Context, sessionID string, next time.Time) error

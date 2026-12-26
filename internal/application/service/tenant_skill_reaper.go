@@ -578,13 +578,29 @@ func (s *TenantSkillService) pruneConfigSnapshots(
 		}
 		if err := deleter.DeleteSnapshot(ctx, row.SnapshotID); err != nil && !sandbox.IsRemoteNotFound(err) {
 			if sandbox.IsRemoteConflict(err) {
-				logger.Infof(ctx,
-					"[skill] snapshot %s still in use; leaving it until sandboxes release it: %s",
-					row.SnapshotID, sandbox.RemoteErrorDiagnostics(err))
+				if reaper, ok := deleter.(interface {
+					ReapStoppedContainersForSnapshot(context.Context, string) (int, error)
+				}); ok {
+					reaped, reapErr := reaper.ReapStoppedContainersForSnapshot(ctx, row.SnapshotID)
+					if reapErr != nil {
+						logger.Warnf(ctx, "[skill] reap stopped containers for snapshot %s failed: %v",
+							row.SnapshotID, reapErr)
+					}
+					if reaped > 0 {
+						err = deleter.DeleteSnapshot(ctx, row.SnapshotID)
+					}
+				}
+			}
+			if err != nil && !sandbox.IsRemoteNotFound(err) {
+				if sandbox.IsRemoteConflict(err) {
+					logger.Infof(ctx,
+						"[skill] snapshot %s still in use; leaving it until sandboxes release it: %s",
+						row.SnapshotID, sandbox.RemoteErrorDiagnostics(err))
+					continue
+				}
+				logger.Warnf(ctx, "[skill] delete superseded snapshot %s failed: %v", row.SnapshotID, err)
 				continue
 			}
-			logger.Warnf(ctx, "[skill] delete superseded snapshot %s failed: %v", row.SnapshotID, err)
-			continue
 		}
 		if err := s.skills.MarkSnapshotState(
 			ctx, cfg.TenantID, row.ID, types.SkillSnapshotStateDeleted, row.SnapshotID,
@@ -878,6 +894,16 @@ func (s *TenantSkillService) runDockerIdleReaper(ctx context.Context) {
 			cancel()
 			if err != nil {
 				logger.Warnf(ctx, "[sandbox] idle sweep for config %s failed: %v", cfg.ID, err)
+			}
+		}
+		if staleReaper, ok := mgr.(interface {
+			ReapStaleRunningContainers(context.Context, time.Duration) (int, error)
+		}); ok {
+			sweepCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+			_, err = staleReaper.ReapStaleRunningContainers(sweepCtx, 2*time.Hour)
+			cancel()
+			if err != nil {
+				logger.Warnf(ctx, "[sandbox] stale running container sweep for config %s failed: %v", cfg.ID, err)
 			}
 		}
 	}

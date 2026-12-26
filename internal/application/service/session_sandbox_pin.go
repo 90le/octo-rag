@@ -30,6 +30,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/sandbox/allocation"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
 
 // SandboxPin addresses the backend a session's live sandbox runs on.
@@ -67,11 +68,12 @@ func (p SandboxPin) TenantOr(sessionTenantID uint64) uint64 {
 	return sessionTenantID
 }
 
-// SessionPlacer records a session's placement and its pin on first use, and
-// reads it back without placing.
+// SessionPlacer records a session's placement and its pin on first use,
+// reads it back without placing, and releases retired assignments.
 type SessionPlacer interface {
 	Place(ctx context.Context, req sandboxalloc.PlaceRequest) (allocation.Assignment, error)
 	Lookup(ctx context.Context, sessionID string) (allocation.Assignment, bool, error)
+	Release(ctx context.Context, sessionID string) (interfaces.RetiredSession, error)
 }
 
 // SessionSandboxPinner is the only place session sandbox pins are read or

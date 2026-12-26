@@ -230,3 +230,189 @@ func TestGCRunsOnOneReplicaAtATime(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, report.Skipped)
 }
+
+func TestGCReapsDeletedAndMissingSessionOrphans(t *testing.T) {
+	enableUserMode(t)
+	softDeletedID := uuid.NewString()
+	activeChatID := uuid.NewString()
+	e := newEnv(t, fakeConfigs{"cfg-a": "user"}, webSession(softDeletedID), webSession(activeChatID))
+	e.place(t, softDeletedID, "cfg-a")
+	e.place(t, activeChatID, "cfg-a")
+	digest := e.digest(t, softDeletedID)
+
+	// Make activeChatID idle for 30 days: must never be retired.
+	require.NoError(t, e.db.Exec(
+		"UPDATE sessions SET updated_at = ? WHERE id = ?",
+		time.Now().UTC().Add(-30*24*time.Hour), activeChatID,
+	).Error)
+
+	// Soft-delete softDeletedID without retiring its assignment (simulates an
+	// out-of-band delete or crash), and insert an orphaned assignment with no session row.
+	require.NoError(t, e.db.Where("id = ?", softDeletedID).Delete(&types.Session{}).Error)
+	missingID := uuid.NewString()
+	require.NoError(t, e.db.Create(&types.SessionSandboxAssignment{
+		SessionID: missingID, ConfigTenantID: 7, ConfigID: "cfg-a",
+	}).Error)
+
+	// Add a second user-mode deleted session on its own shared machine to verify empty_since.
+	soleDeletedID := uuid.NewString()
+	soleSess := webSession(soleDeletedID)
+	soleSess.UserID = "u-sole"
+	e.addSession(t, soleSess)
+	e.place(t, soleDeletedID, "cfg-a")
+	soleDigest := e.digest(t, soleDeletedID)
+	require.NoError(t, e.db.Where("id = ?", soleDeletedID).Delete(&types.Session{}).Error)
+
+	ops := &reclaimRecorder{}
+	thirty := 30
+	gc := NewUserMachineGC(e.svc, NewWorkspaceCleaner(e.svc, fakeResolver{mgr: ops}),
+		retentionConfigs{days: &thirty}, nil)
+
+	report, err := gc.RunOnce(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 3, report.OrphansRetired)
+	require.Equal(t, 2, report.CleanupsDone, "both user-mode orphans had their workspace cleanups run immediately")
+
+	for _, id := range []string{softDeletedID, soleDeletedID} {
+		row, err := e.svc.repo.GetAssignment(context.Background(), id)
+		require.NoError(t, err)
+		require.NotNil(t, row.ReleasedAt)
+		require.Nil(t, row.CleanupDueAt, "cleanup already completed in the same scan")
+	}
+	missingRow, err := e.svc.repo.GetAssignment(context.Background(), missingID)
+	require.NoError(t, err)
+	require.NotNil(t, missingRow.ReleasedAt)
+	require.Nil(t, missingRow.CleanupDueAt)
+
+	// Shared machine with activeChatID still has a live session -> empty_since stays nil.
+	sharedMachine, err := e.svc.repo.GetUserMachine(context.Background(), digest)
+	require.NoError(t, err)
+	require.Nil(t, sharedMachine.EmptySince)
+
+	// Shared machine whose sole session was deleted now has empty_since set.
+	soleMachine, err := e.svc.repo.GetUserMachine(context.Background(), soleDigest)
+	require.NoError(t, err)
+	require.NotNil(t, soleMachine.EmptySince)
+
+	// Active Web chat session must remain live.
+	activeRow, err := e.svc.repo.GetAssignment(context.Background(), activeChatID)
+	require.NoError(t, err)
+	require.Nil(t, activeRow.ReleasedAt)
+}
+
+func TestGCReapsStaleMaintenanceRespectingActiveSkillInstall(t *testing.T) {
+	enableUserMode(t)
+	now := time.Now().UTC()
+	staleMaint := uuid.NewString()
+	activeInstallMaint := uuid.NewString()
+	activeRemoveMaint := uuid.NewString()
+	freshMaint := uuid.NewString()
+	activeChat := uuid.NewString()
+
+	mkMaint := func(id, op string) *types.Session {
+		s := webSession(id)
+		s.Description = types.SkillMaintenanceSessionMarker + op
+		return s
+	}
+	e := newEnv(t, fakeConfigs{
+		"cfg-stale": "session", "cfg-installing": "session",
+		"cfg-removing": "session", "cfg-fresh": "session", "cfg-chat": "session",
+	},
+		mkMaint(staleMaint, "install"),
+		mkMaint(activeInstallMaint, "install"),
+		mkMaint(activeRemoveMaint, "remove"),
+		mkMaint(freshMaint, "install"),
+		webSession(activeChat),
+	)
+	require.NoError(t, e.db.AutoMigrate(&types.TenantSkillEntity{}))
+
+	e.place(t, staleMaint, "cfg-stale")
+	e.place(t, activeInstallMaint, "cfg-installing")
+	e.place(t, activeRemoveMaint, "cfg-removing")
+	e.place(t, freshMaint, "cfg-fresh")
+	e.place(t, activeChat, "cfg-chat")
+
+	oldUpdated := now.Add(-3 * time.Hour)
+	for _, id := range []string{staleMaint, activeInstallMaint, activeRemoveMaint, activeChat} {
+		require.NoError(t, e.db.Exec("UPDATE sessions SET updated_at = ? WHERE id = ?", oldUpdated, id).Error)
+	}
+	require.NoError(t, e.db.Exec("UPDATE sessions SET updated_at = ? WHERE id = ?", now.Add(-30*time.Minute), freshMaint).Error)
+
+	freshHeartbeat := now.Add(-10 * time.Minute)
+	require.NoError(t, e.db.Create(&types.TenantSkillEntity{
+		ID: uuid.NewString(), TenantID: 7, SandboxConfigID: "cfg-installing",
+		Name: "long-install", Status: types.SkillStatusInstalling, InstallingSince: &freshHeartbeat,
+	}).Error)
+	require.NoError(t, e.db.Create(&types.TenantSkillEntity{
+		ID: uuid.NewString(), TenantID: 7, SandboxConfigID: "cfg-removing",
+		Name: "long-remove", Status: types.SkillStatusRemoving, InstallingSince: &freshHeartbeat,
+	}).Error)
+
+	gc := NewUserMachineGC(e.svc, NewWorkspaceCleaner(e.svc, fakeResolver{}), retentionConfigs{}, nil)
+	report, err := gc.RunOnce(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 1, report.OrphansRetired)
+
+	staleRow, err := e.svc.repo.GetAssignment(context.Background(), staleMaint)
+	require.NoError(t, err)
+	require.NotNil(t, staleRow.ReleasedAt)
+
+	for _, keepID := range []string{activeInstallMaint, activeRemoveMaint, freshMaint, activeChat} {
+		row, err := e.svc.repo.GetAssignment(context.Background(), keepID)
+		require.NoError(t, err)
+		require.Nil(t, row.ReleasedAt, "session %s must stay live", keepID)
+	}
+}
+
+func TestGCDrainsOrphansInBoundedBatchesWithoutStallingEmptyMachines(t *testing.T) {
+	enableUserMode(t)
+	dueID := uuid.NewString()
+	e := newEnv(t, fakeConfigs{"cfg-a": "user"}, webSession(dueID))
+	e.place(t, dueID, "cfg-a")
+	_, err := e.svc.Release(context.Background(), dueID)
+	require.NoError(t, err)
+
+	// Seed > gcBatch (205) orphaned live assignments without session rows.
+	const totalOrphans = gcBatch + 5
+	for i := 0; i < totalOrphans; i++ {
+		require.NoError(t, e.db.Create(&types.SessionSandboxAssignment{
+			SessionID: fmt.Sprintf("orphan-%03d", i), ConfigTenantID: 7, ConfigID: "cfg-a",
+		}).Error)
+	}
+
+	one := 1
+	ops := &reclaimRecorder{}
+	gc := NewUserMachineGC(e.svc, NewWorkspaceCleaner(e.svc, fakeResolver{mgr: ops}),
+		retentionConfigs{days: &one}, nil)
+	gc.now = func() time.Time { return time.Now().UTC().Add(48 * time.Hour) }
+
+	report, err := gc.RunOnce(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, totalOrphans, report.OrphansRetired)
+	require.Equal(t, 1, report.Reclaimed, "due empty user machine must still be reclaimed after draining >gcBatch orphans")
+
+	// Also verify the per-run cap (g.maxRun) bounds draining while still running ListEmptyUserMachines.
+	dueID2 := uuid.NewString()
+	s2 := webSession(dueID2)
+	s2.UserID = "u-2"
+	e.addSession(t, s2)
+	e.place(t, dueID2, "cfg-a")
+	_, err = e.svc.Release(context.Background(), dueID2)
+	require.NoError(t, err)
+
+	for i := 0; i < 5; i++ {
+		require.NoError(t, e.db.Create(&types.SessionSandboxAssignment{
+			SessionID: fmt.Sprintf("capped-orphan-%03d", i), ConfigTenantID: 7, ConfigID: "cfg-a",
+		}).Error)
+	}
+	gc.batch = 2
+	gc.maxRun = 3
+	first, err := gc.RunOnce(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 3, first.OrphansRetired)
+	require.Equal(t, 1, first.Reclaimed)
+
+	second, err := gc.RunOnce(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 2, second.OrphansRetired)
+}
