@@ -206,8 +206,15 @@ func (t *ReadFileTool) read(ctx context.Context, input ReadFileInput) (*types.To
 			Error:   "path is required; use a known sandbox path or a skill resource from the available skills list",
 		}, nil
 	}
+	if strings.HasPrefix(input.Path, types.ResourceScheme) && t.kbResources == nil && t.artifacts == nil {
+		return &types.ToolResult{
+			Success: false,
+			Error: "generated file access and knowledge base resource reading are unavailable in this session; " +
+				"use read_document, list_documents, or wiki_read_page for knowledge-base content instead",
+		}, nil
+	}
 	if strings.HasPrefix(input.Path, "sandbox:") ||
-		(strings.HasPrefix(input.Path, types.ResourceScheme) && (t.artifacts != nil || t.kbResources == nil)) {
+		(strings.HasPrefix(input.Path, types.ResourceScheme) && t.artifacts != nil) {
 		if result := t.readArtifact(ctx, input); result != nil {
 			return result, nil
 		}
@@ -234,6 +241,22 @@ func (t *ReadFileTool) read(ctx context.Context, input ReadFileInput) (*types.To
 	}
 	if strings.HasPrefix(input.Path, "skill://") {
 		return t.readSkillResource(ctx, input), nil
+	}
+	if trimmed := strings.TrimLeft(input.Path, "/"); strings.HasPrefix(strings.ToLower(trimmed), "summary/") {
+		slug := "summary/" + trimmed[len("summary/"):]
+		return &types.ToolResult{
+			Success: false,
+			Error: fmt.Sprintf(
+				"summary/... is a Wiki page slug, not a sandbox file path. Use wiki_read_page(slug=%q) instead.",
+				slug,
+			),
+		}, nil
+	}
+	if strings.HasPrefix(strings.ToLower(input.Path), "weknora://") {
+		return &types.ToolResult{
+			Success: false,
+			Error:   "weknora:// URIs are knowledge-base handles, not sandbox file paths. Use read_document(id=...) or list_documents(...) instead.",
+		}, nil
 	}
 	if input.LineOffset != 0 {
 		return &types.ToolResult{

@@ -138,10 +138,14 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 			}
 			ctx = octobusiness.WithFileDeliverySink(ctx, s.stageTextDelivery(sink), validate)
 			if (scope.AllowFileDelivery || scope.AllowOriginalDelivery) && req.teamFollowup == nil && hasOutputBinding(req) && s.messageService != nil {
-				turn := &sessionOriginals{service: s, req: req, sender: sender, blockSend: prohibitSend}
-				ctx = octobusiness.WithSessionArtifacts(ctx, turn.lookup)
-				if scope.OpenOriginals != "" && types.OriginalCatalog(ctx) != nil {
-					ctx = context.WithValue(ctx, knowledgeDeliveryKey{}, &knowledgeDeliveryState{})
+				canList := s.canListSessionArtifacts(ctx, req)
+				hasOriginals := scope.AllowOriginalDelivery && scope.OpenOriginals != "" && types.OriginalCatalog(ctx) != nil
+				if canList || hasOriginals {
+					turn := &sessionOriginals{service: s, req: req, sender: sender, blockSend: prohibitSend, canList: canList}
+					ctx = octobusiness.WithSessionArtifactsTurn(ctx, turn.lookup, canList)
+					if hasOriginals {
+						ctx = context.WithValue(ctx, knowledgeDeliveryKey{}, &knowledgeDeliveryState{})
+					}
 				}
 			}
 		}

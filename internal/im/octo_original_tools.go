@@ -83,12 +83,47 @@ type sessionOriginals struct {
 	req       *qaRequest
 	sender    generatedFileSender
 	blockSend bool
+	canList   bool
 	mu        sync.Mutex
 	item      outputPointer
 	selection outputSelection
 	token     string
 	until     time.Time
 	consumed  bool
+}
+
+// canListSessionArtifacts performs a non-mutating turn authorization and
+// output-batch eligibility check before exposing list_session_artifacts or
+// session-artifact deliver_artifact to the model.
+func (s *Service) canListSessionArtifacts(ctx context.Context, req *qaRequest) bool {
+	if s == nil || s.messageService == nil || ctx == nil || ctx.Err() != nil ||
+		req == nil || req.scope == nil || !req.scope.AllowFileDelivery ||
+		req.teamFollowup != nil || !hasOutputBinding(req) {
+		return false
+	}
+	// Quoted deterministic resend commands are intercepted by handleOctoResend
+	// before AgentQA and never consult LLM session-artifact tools; avoid a
+	// redundant OriginalArtifactInput lookup on those synchronous turns.
+	if req.msg.Quote != nil && resendCommand(req.msg) != "" {
+		return false
+	}
+	b := req.octoBinding
+	p, ok := octobusiness.PrincipalFromContext(ctx)
+	if !ok || !p.AllowFileDelivery ||
+		p.MessageID != b.msg.MessageID || p.UserID != b.msg.UserID || p.TenantID != b.tenantID ||
+		p.AccountID != b.accountID || p.ChannelID != b.channelID || p.ScopeID != b.scopeID {
+		return false
+	}
+	if _, err := b.recheck(ctx); err != nil {
+		return false
+	}
+	source, err := outputSource(ctx, req)
+	if err != nil {
+		return false
+	}
+	request := spokenOriginal(&b.msg)
+	_, err = b.findRequestedOutput(ctx, source, request.pick)
+	return err == nil || errors.Is(err, errAmbiguousOutput)
 }
 
 // The command path keeps its established quote and confirmation requirements.
@@ -145,7 +180,7 @@ func (t *sessionOriginals) lookup(ctx context.Context, token string) (octobusine
 	b := req.octoBinding
 	p, ok := octobusiness.PrincipalFromContext(ctx)
 	isOriginal := strings.HasPrefix(token, "original://")
-	if !hasOutputBinding(req) || ctx.Err() != nil || !ok || (!isOriginal && (!p.AllowFileDelivery || !req.scope.AllowFileDelivery)) ||
+	if !hasOutputBinding(req) || ctx.Err() != nil || !ok || (!isOriginal && (!t.canList || !p.AllowFileDelivery || !req.scope.AllowFileDelivery)) ||
 		p.MessageID != b.msg.MessageID || p.UserID != b.msg.UserID || p.TenantID != b.tenantID ||
 		p.AccountID != b.accountID || p.ChannelID != b.channelID || p.ScopeID != b.scopeID {
 		return result, ErrScopeDenied

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	agentpkg "github.com/Tencent/WeKnora/internal/agent"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/application/access"
 	"github.com/Tencent/WeKnora/internal/application/repository"
@@ -150,6 +151,10 @@ func (s *customAgentService) CreateAgent(ctx context.Context, agent *types.Custo
 	}
 	if err := agent.Config.QuestionSuggestions.Validate(); err != nil {
 		return nil, err
+	}
+	if drift := agentpkg.DetectSkillPromptDrift(agent.Config.SystemPrompt, agent.Config.SelectedSkills, agent.Config.SkillsSelectionMode); len(drift) > 0 {
+		logger.Warnf(ctx, "[CustomAgent] skill prompt drift detected on create: agent_id=%s tenant_id=%d mode=%s missing_skills=%v",
+			agent.ID, agent.TenantID, agent.Config.SkillsSelectionMode, drift)
 	}
 
 	logger.Infof(ctx, "Creating custom agent, ID: %s, tenant ID: %d, name: %s, agent_mode: %s",
@@ -463,6 +468,10 @@ func (s *customAgentService) UpdateAgent(
 	if err := existingAgent.Config.QuestionSuggestions.Validate(); err != nil {
 		return nil, err
 	}
+	if drift := agentpkg.DetectSkillPromptDrift(existingAgent.Config.SystemPrompt, existingAgent.Config.SelectedSkills, existingAgent.Config.SkillsSelectionMode); len(drift) > 0 {
+		logger.Warnf(ctx, "[CustomAgent] skill prompt drift detected on update: agent_id=%s tenant_id=%d mode=%s missing_skills=%v",
+			existingAgent.ID, tenantID, existingAgent.Config.SkillsSelectionMode, drift)
+	}
 
 	logger.Infof(ctx, "Updating custom agent, ID: %s, name: %s", agent.ID, agent.Name)
 
@@ -534,6 +543,10 @@ func (s *customAgentService) updateBuiltinAgent(
 		if err := existingAgent.Config.QuestionSuggestions.Validate(); err != nil {
 			return nil, err
 		}
+		if drift := agentpkg.DetectSkillPromptDrift(existingAgent.Config.SystemPrompt, existingAgent.Config.SelectedSkills, existingAgent.Config.SkillsSelectionMode); len(drift) > 0 {
+			logger.Warnf(ctx, "[CustomAgent] skill prompt drift detected on builtin update: agent_id=%s tenant_id=%d mode=%s missing_skills=%v",
+				existingAgent.ID, tenantID, existingAgent.Config.SkillsSelectionMode, drift)
+		}
 
 		logger.Infof(ctx, "Updating built-in agent config, ID: %s", agent.ID)
 
@@ -572,6 +585,10 @@ func (s *customAgentService) updateBuiltinAgent(
 	newAgent.EnsureDefaults()
 	if err := newAgent.Config.QuestionSuggestions.Validate(); err != nil {
 		return nil, err
+	}
+	if drift := agentpkg.DetectSkillPromptDrift(newAgent.Config.SystemPrompt, newAgent.Config.SelectedSkills, newAgent.Config.SkillsSelectionMode); len(drift) > 0 {
+		logger.Warnf(ctx, "[CustomAgent] skill prompt drift detected on builtin create: agent_id=%s tenant_id=%d mode=%s missing_skills=%v",
+			newAgent.ID, tenantID, newAgent.Config.SkillsSelectionMode, drift)
 	}
 
 	logger.Infof(ctx, "Creating built-in agent config record, ID: %s, tenant ID: %d", agent.ID, tenantID)

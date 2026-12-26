@@ -3,19 +3,39 @@ package octobusiness
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
 
+type testOriginalReader struct{}
+
+func (testOriginalReader) CanShowCandidates() bool          { return true }
+func (testOriginalReader) Revalidate(context.Context) error { return nil }
+func (testOriginalReader) Read(context.Context, *types.Knowledge, int, io.Writer) (types.KnowledgeOriginalRef, error) {
+	return types.KnowledgeOriginalRef{}, ErrDenied
+}
+
 func TestKnowledgeOriginalDeliveryTool(t *testing.T) {
 	calls := 0
-	ctx := WithFileDeliverySink(t.Context(), func(context.Context, *ReportArtifact) error { return ErrDenied }, func(context.Context) error { return nil })
-	ctx = WithSessionArtifacts(ctx, func(_ context.Context, selection string) (SessionArtifactResult, error) {
+	principal := Principal{
+		TenantID:              7,
+		ChannelID:             "verified",
+		UserID:                "employee",
+		AllowFileDelivery:     true,
+		AllowOriginalDelivery: true,
+	}
+	ctx := WithPrincipal(t.Context(), principal)
+	ctx = types.WithIMOriginals(ctx, "policy")
+	ctx = types.WithKnowledgeOriginals(ctx, testOriginalReader{})
+	ctx = WithFileDeliverySink(ctx, func(context.Context, *ReportArtifact) error { return ErrDenied }, func(context.Context) error { return nil })
+	ctx = WithSessionArtifactsTurn(ctx, func(_ context.Context, selection string) (SessionArtifactResult, error) {
 		calls++
 		require.Equal(t, "original://selected", selection)
 		return SessionArtifactResult{Accepted: true, Message: "accepted"}, nil
-	})
+	}, true)
 	tools := SessionArtifactTools(ctx)
 	require.Len(t, tools, 2)
 	tool := tools[1]
@@ -44,8 +64,14 @@ func TestKnowledgeOriginalDeliveryTool(t *testing.T) {
 func TestOpenOriginalAuthorityDoesNotGrantGeneratedFiles(t *testing.T) {
 	principal := Principal{TenantID: 7, ChannelID: "verified", UserID: "employee", AllowOriginalDelivery: true}
 	principal.Validate = func(context.Context) (Principal, error) { return principal, nil }
-	ctx := WithPrincipal(t.Context(), principal)
-	ctx = WithFileDeliverySink(ctx, func(context.Context, *ReportArtifact) error { return ErrDenied }, func(context.Context) error { return nil })
+	base := WithPrincipal(t.Context(), principal)
+	base = WithFileDeliverySink(base, func(context.Context, *ReportArtifact) error { return ErrDenied }, func(context.Context) error { return nil })
+	require.Empty(t, SessionArtifactTools(WithSessionArtifacts(base, func(context.Context, string) (SessionArtifactResult, error) {
+		return SessionArtifactResult{}, ErrDenied
+	})))
+
+	ctx := types.WithIMOriginals(base, "policy")
+	ctx = types.WithKnowledgeOriginals(ctx, testOriginalReader{})
 	ctx = WithSessionArtifacts(ctx, func(context.Context, string) (SessionArtifactResult, error) {
 		return SessionArtifactResult{}, ErrDenied
 	})
