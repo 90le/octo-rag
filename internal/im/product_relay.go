@@ -256,7 +256,6 @@ func (s *Service) runProductRelay(ctx context.Context, req *qaRequest, lead *lea
 	} else {
 		turn.lead = lead
 		if lead.textOnly {
-			textOnly = true
 			in.TextOnlyMode = true
 			in.AttachmentsStripped = true
 		}
