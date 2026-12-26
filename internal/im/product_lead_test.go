@@ -121,7 +121,7 @@ func TestFixedTeamProductRosterPrecedesCoordinatorAssignment(t *testing.T) {
 	turn := &octoTeamTurn{authorize: func(context.Context) error { return nil }}
 	parent := &collaboration.Binding{Scope: collaboration.Scope{TenantID: b.tenantID, SessionID: b.sessionID}}
 	assigned := 0
-	a.discover = func(_ context.Context, in ProductDiscoverRequest) (ProductDiscoveryResult, error) {
+	a.discover = func(context.Context, ProductDiscoverRequest) (ProductDiscoveryResult, error) {
 		return ProductDiscoveryResult{Capabilities: []ProductCapability{{Ref: "ephemeral", Summary: "指标口径", Target: target}}}, nil
 	}
 	a.fixed = func(_ context.Context, in ProductFixedSeatRequest) (bool, error) {
