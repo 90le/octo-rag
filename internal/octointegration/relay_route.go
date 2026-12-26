@@ -3,7 +3,6 @@ package octointegration
 import (
 	"context"
 	"errors"
-	"math"
 	"slices"
 	"strings"
 
@@ -41,10 +40,6 @@ type RelayRouteInput struct {
 	ExternalMaxTurnCalls int
 	pin                  relaySelectionPin
 	lead                 [types.MaxExternalMaxBatch]leadRelayAssignment
-	// Supply only a local, approved embedder. No model output is an address.
-	Embedder interface {
-		BatchEmbed(context.Context, []string) ([][]float32, error)
-	}
 }
 
 // RelayDecision carries only an opaque, revision-bound candidate. BeginTurn
@@ -358,12 +353,6 @@ func (s *RelayStore) Route(ctx context.Context, tenant uint64, in RelayRouteInpu
 		if len(examples) != 0 {
 			reason = "example"
 		}
-	case len(eligible) > 0 && in.Embedder != nil:
-		matches, err = semanticRelayCandidates(ctx, in, eligible)
-		if err != nil {
-			return localRelay("unavailable"), err
-		}
-		reason = "semantic"
 	}
 	if len(matches) == 0 {
 		return localRelay("no_match"), nil
@@ -449,49 +438,4 @@ func (s *RelayStore) routeDecision(ctx context.Context, tenant uint64, in RelayR
 		return localRelay("unavailable"), err
 	}
 	return RelayDecision{Action: action, TargetID: t.ID, Revision: t.Revision, Reason: reason}, nil
-}
-
-// Compare the responsibility and examples within one embedding space.
-// Fail closed on malformed vectors or missing results. Multiple plausible
-// candidates require clarification instead of a guessed top result.
-func semanticRelayCandidates(ctx context.Context, in RelayRouteInput, eligible []relayRuleView) ([]relayRuleView, error) {
-	const minimum = 0.8
-	var matches []relayRuleView
-	for _, candidate := range eligible {
-		rule := candidate.Rule.capability()
-		inputs := []string{in.Question, rule.Responsibility}
-		inputs = append(inputs, rule.PositiveExamples...)
-		positiveEnd := len(inputs)
-		inputs = append(inputs, rule.NegativeExamples...)
-		inputs = append(inputs, rule.Exclusions...)
-		vectors, err := in.Embedder.BatchEmbed(ctx, inputs)
-		if err != nil {
-			return nil, err
-		}
-		if len(vectors) != len(inputs) {
-			return nil, ErrInvalid
-		}
-		positive, negative := -1.0, -1.0
-		for i, v := range vectors {
-			if len(v) != len(vectors[0]) || types.CosineSimilarity(v, v) < 0.99 {
-				return nil, ErrInvalid
-			}
-			score := types.CosineSimilarity(vectors[0], v)
-			if math.IsNaN(score) || math.IsInf(score, 0) {
-				return nil, ErrInvalid
-			}
-			if i == 0 {
-				continue
-			}
-			if i < positiveEnd {
-				positive = max(positive, score)
-			} else {
-				negative = max(negative, score)
-			}
-		}
-		if positive >= minimum && negative < minimum {
-			matches = append(matches, candidate)
-		}
-	}
-	return matches, nil
 }

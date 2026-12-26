@@ -10,15 +10,38 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/models/chat"
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 )
+
+type relayInput struct {
+	im.ProductRelayTurnBase
+	UseFixedTeam      func(context.Context) bool
+	Discover          func([]im.ProductCapability)
+	ExternalSlots     int
+	QuestionConfirmed func()
+	RegisterFile      func(im.ExternalAgentFile) string
+	Track             func(string, func(context.Context) error)
+	Collect           func(string) error
+	PriorTargets      []im.ProductAssignment
+	Cite              func(string, string, string, func(context.Context) error, ...string) string
+	Assignments       []im.ProductAssignment
+	Review            func(context.Context, string) (string, error)
+	Fixed             *im.FixedProductPlan
+	Model             func(context.Context) (chat.Chat, error)
+	Local             func(context.Context) (string, error)
+	LocalGap          func(context.Context) bool
+	Reply             func(context.Context, string) error
+	recoverMode       bool
+}
 
 // relayChannel lives for one immutable source receipt. A target can use a
 // different sending account from the one on which the employee asked.
 type relayChannel struct {
 	*relaySource
-	in                 im.ProductRelayInput
+	in                 relayInput
+	discover           bool
 	store              *oi.Store
 	claims             relayClaims
 	settledSyncs       *settledSyncCache
@@ -261,15 +284,17 @@ func (f *relayChannel) native(ctx context.Context, t oi.RelayTarget) (*RelayNati
 		if f.verifyExpertAccess(ctx, t) != nil {
 			return oi.ErrRelayDenied
 		}
-		health := relayHealth{f.claims, t, f.healthOwner, f.healthSeen}
-		acquire := f.in.Discover == nil
-		if ok, e := health.available(ctx, time.Now(), acquire); e != nil || !ok {
-			return oi.ErrRelayDenied
+		if !f.discover {
+			health := relayHealth{f.claims, t, f.healthOwner, f.healthSeen}
+			if ok, e := health.available(ctx, time.Now(), true); e != nil || !ok {
+				return oi.ErrRelayDenied
+			}
 		}
 		releaseOnError := func(e error) error {
-			if f.in.Discover != nil {
+			if f.discover {
 				return e
 			}
+			health := relayHealth{f.claims, t, f.healthOwner, f.healthSeen}
 			if recErr := health.record(ctx, time.Now(), e); recErr != nil {
 				return recErr
 			}
@@ -296,7 +321,7 @@ func (f *relayChannel) native(ctx context.Context, t oi.RelayTarget) (*RelayNati
 			}
 		}
 		if err != nil {
-			if f.in.Discover != nil {
+			if f.discover {
 				return err
 			}
 			_ = releaseOnError(err)
@@ -320,7 +345,7 @@ func (f *relayChannel) native(ctx context.Context, t oi.RelayTarget) (*RelayNati
 		}
 		if err != nil {
 			_ = releaseOnError(err)
-			if f.in.Discover == nil {
+			if !f.discover {
 				logger.Warnf(ctx, "[Relay] grant check denied for target %s", t.ID)
 			}
 			return err

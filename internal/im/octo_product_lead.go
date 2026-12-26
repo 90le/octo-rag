@@ -65,7 +65,6 @@ type leadConsultation struct {
 	cancel       context.CancelFunc
 	run          func()
 	appendBatch  func([]ProductAssignment, []ProductAssignment) (string, error)
-	appendMember func([]ProductAssignment, ProductAssignment) (string, error)
 	prior        []ProductAssignment
 	collect      func(string) error
 	extra        []ProductAssignment
@@ -81,6 +80,7 @@ type leadConsultation struct {
 	receipt      string
 	original     string
 	cards        []ProductCapability
+	unavailable  []UnavailableProductMember
 	assignments  []ProductAssignment
 	approved     string
 	reviewed     bool // worker only
@@ -109,6 +109,7 @@ func (s *Service) newLeadConsultation(ctx context.Context, req *qaRequest) *lead
 	var (
 		cards        []string
 		capabilities []ProductCapability
+		unavailable  []UnavailableProductMember
 		channel      *IMChannel
 		iterations   int
 		agentCollab  *types.CollaborationConfig
@@ -118,6 +119,7 @@ func (s *Service) newLeadConsultation(ctx context.Context, req *qaRequest) *lead
 	)
 	if req != nil {
 		capabilities = req.productCapabilities
+		unavailable = slices.Clone(req.productUnavailable)
 		for _, card := range capabilities {
 			cards = append(cards, card.Ref+" "+card.Summary)
 		}
@@ -156,9 +158,9 @@ func (s *Service) newLeadConsultation(ctx context.Context, req *qaRequest) *lead
     },"additionalProperties":false}`, maxBatch)
 	l := &leadConsultation{
 		BaseTool: tools.NewBaseTool(tools.ToolConsultProduct, description, json.RawMessage(schema)),
-		receipt:  receipt, textOnly: textOnly, iterations: iterations, maxBatch: maxBatch, maxTurnCalls: maxTurnCalls, original: original, cards: capabilities, ctx: ctx, cancel: cancel, evidence: make(chan string), answer: make(chan string), done: make(chan struct{}),
+		receipt:  receipt, textOnly: textOnly, iterations: iterations, maxBatch: maxBatch, maxTurnCalls: maxTurnCalls, original: original, cards: capabilities, unavailable: unavailable, ctx: ctx, cancel: cancel, evidence: make(chan string), answer: make(chan string), done: make(chan struct{}),
 	}
-	l.run = func() { s.productRelay(ctx, req, l) }
+	l.run = func() { s.dispatchProductRelay(ctx, req, l) }
 	l.appendBatch = func(prior, tasks []ProductAssignment) (string, error) {
 		var result string
 		var collectErr error
@@ -170,7 +172,7 @@ func (s *Service) newLeadConsultation(ctx context.Context, req *qaRequest) *lead
 			result = raw
 			return nil
 		}}
-		handled := s.productRelay(ctx, req, next)
+		handled := s.dispatchProductRelay(ctx, req, next)
 		if result != "" && collectErr == nil {
 			return result, nil
 		}
@@ -192,9 +194,6 @@ func (s *Service) newLeadConsultation(ctx context.Context, req *qaRequest) *lead
 			return "", oi.ErrRelayNotSent
 		}
 		return "", ErrScopeDenied
-	}
-	l.appendMember = func(prior []ProductAssignment, task ProductAssignment) (string, error) {
-		return l.appendBatch(prior, []ProductAssignment{task})
 	}
 	return l
 }
@@ -244,6 +243,26 @@ func (l *leadConsultation) ExternalMembers() []tools.ExternalMember {
 			continue
 		}
 		out = append(out, tools.ExternalMember{Ref: c.Ref, Name: card.Name, Responsibility: card.Responsibility, Aliases: card.Aliases})
+	}
+	return out
+}
+
+// UnavailableExternalMembers exposes sanitized cooldown state only for
+// already-authorized targets. Never emit internal IDs or callable refs.
+func (l *leadConsultation) UnavailableExternalMembers() []tools.UnavailableExternalMember {
+	if l == nil || l.ctx.Err() != nil || len(l.unavailable) == 0 {
+		return nil
+	}
+	out := make([]tools.UnavailableExternalMember, 0, len(l.unavailable))
+	for _, u := range l.unavailable {
+		if strings.TrimSpace(u.Name) == "" || strings.TrimSpace(u.Status) == "" {
+			continue
+		}
+		out = append(out, tools.UnavailableExternalMember{
+			Name:        u.Name,
+			Status:      u.Status,
+			RetryAfterS: u.RetryAfterS,
+		})
 	}
 	return out
 }
@@ -410,7 +429,7 @@ func (l *leadConsultation) Execute(ctx context.Context, args json.RawMessage) (*
 				return tools.MemberFailure("waiting", "unknown"), nil
 			}
 		}
-		if l.appendBatch == nil && (len(assignments) != 1 || l.appendMember == nil) {
+		if l.appendBatch == nil {
 			return tools.MemberFailure("invalid", "none"), nil
 		}
 		prior := append(slices.Clone(l.assignments), l.extra...)
@@ -467,10 +486,7 @@ func (l *leadConsultation) Execute(ctx context.Context, args json.RawMessage) (*
 		raw, err := func() (string, error) {
 			l.mu.Unlock()
 			defer func() { l.mu.Lock(); l.adding = false }()
-			if l.appendBatch != nil {
-				return l.appendBatch(prior, assignments)
-			}
-			return l.appendMember(prior, assignments[0])
+			return l.appendBatch(prior, assignments)
 		}()
 		if err != nil {
 			if errors.Is(err, oi.ErrRelayNotSent) {
@@ -555,16 +571,26 @@ func leadEvidenceToolResult(evidence string) *types.ToolResult {
 	var refs []string
 	var targets []string
 	seenTarget := map[string]bool{}
+	refSource := map[string]string{}
 	var rows []struct {
 		Ref    string `json:"source_ref"`
 		Source string `json:"source"`
 	}
 	if json.Unmarshal([]byte(evidence), &rows) == nil {
 		for _, r := range rows {
+			name := strings.TrimSpace(r.Source)
 			if externalMarker.FindString(r.Ref) == r.Ref && r.Ref != "" {
-				refs = append(refs, r.Ref)
+				if prev, dup := refSource[r.Ref]; dup && name != "" && prev != "" && prev != name {
+					return tools.MemberFailure("denied", "none")
+				}
+				if _, seen := refSource[r.Ref]; !seen {
+					refs = append(refs, r.Ref)
+					refSource[r.Ref] = name
+				} else if name != "" && refSource[r.Ref] == "" {
+					refSource[r.Ref] = name
+				}
 			}
-			if name := strings.TrimSpace(r.Source); name != "" && !seenTarget[name] {
+			if name != "" && !seenTarget[name] {
 				seenTarget[name] = true
 				targets = append(targets, name)
 			}

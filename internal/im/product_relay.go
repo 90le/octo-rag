@@ -23,25 +23,29 @@ func (s *Service) ConfigureProductRelayModels(models interfaces.ModelService) {
 	s.relayModels = models
 }
 
-// ProductRelayInput is a capability for one authenticated text question.
-// Recheck before every external operation. Reply is single-use, even on
-// uncertain delivery. Discover never initiates an external question.
-type ProductRelayInput struct {
-	ExternalSlots int
-	// Report only confirmed native question writes, never child creation or progress.
-	QuestionConfirmed                                 func()
-	MaxIterations                                     int
-	RegisterFile                                      func(ExternalAgentFile) string
-	Track                                             func(string, func(context.Context) error)
-	Collect                                           func(string) error
-	PriorTargets                                      []ProductAssignment
-	Cite                                              func(string, string, string, func(context.Context) error, ...string) string
-	Discover                                          func([]ProductCapability)
-	Assignments                                       []ProductAssignment
-	Review                                            func(context.Context, string) (string, error)
+// UnavailableProductMember reports a sanitized, non-dispatchable state
+// (such as stepped cooldown) for an already-authorized external member.
+// Never include internal IDs, BotUIDs, GroupIDs, AccountIDs, or callable refs.
+type UnavailableProductMember struct {
+	Name        string `json:"name"`
+	Status      string `json:"status"`
+	RetryAfterS int64  `json:"retry_after_s"`
+}
+
+// ProductDiscoveryResult carries authorized capability cards alongside any
+// already-authorized targets currently in cooldown.
+type ProductDiscoveryResult struct {
+	Capabilities []ProductCapability
+	Unavailable  []UnavailableProductMember
+}
+
+// ProductRelayTurnBase carries the common turn identity, policy, and lifecycle
+// callbacks shared across all 4 ProductRelay operations.
+type ProductRelayTurnBase struct {
 	TenantID                                          uint64
 	ChannelID, AgentID, SessionID, AccountID, ScopeID string
 	TurnRestrictions                                  types.TurnRestrictions
+	MaxIterations                                     int
 	AllowDM                                           bool
 	TextOnlyMode                                      bool
 	AttachmentsStripped                               bool
@@ -49,42 +53,87 @@ type ProductRelayInput struct {
 	Scope                                             *ExecutionScope
 	Message                                           *IncomingMessage
 	AgentPolicy                                       *types.CollaborationConfig
-	Fixed                                             *FixedProductPlan
-	UseFixedTeam                                      func(context.Context) bool
-	expertPolicy                                      func() *types.CollaborationConfig
+	ExpertPolicy                                      func() *types.CollaborationConfig
 	Recheck                                           func(context.Context) error
-	Model                                             func(context.Context) (chat.Chat, error)
 	Progress                                          func()
 	WaitOwner                                         string
 	WaitProgress                                      func(ProductWaitProgress)
-	Local                                             func(context.Context) (string, error)
-	LocalGap                                          func(context.Context) bool
-	Reply                                             func(context.Context, string) error
 }
 
 // JointPolicy never promotes an Agent or user opt-out to a required team.
 // A product target's separate single-route grant is not a team grant.
-func (in ProductRelayInput) JointPolicy() OctoTeamPolicy {
-	p := octoAgentPolicy(in.Channel, in.AgentPolicy)
-	if in.Message == nil || turnRestrictions(imQuestionText(in.Message), in.TurnRestrictions).noInternal {
+func (b ProductRelayTurnBase) JointPolicy() OctoTeamPolicy {
+	p := octoAgentPolicy(b.Channel, b.AgentPolicy)
+	if b.Message == nil || turnRestrictions(imQuestionText(b.Message), b.TurnRestrictions).noInternal {
 		p.Mode = types.CollaborationModeOff
 	}
-	if p.Mode != types.CollaborationModeOff && in.expertPolicy != nil {
-		p = octoAgentPolicy(in.Channel, in.AgentPolicy, in.expertPolicy())
+	if p.Mode != types.CollaborationModeOff && b.ExpertPolicy != nil {
+		p = octoAgentPolicy(b.Channel, b.AgentPolicy, b.ExpertPolicy())
 	}
 	return p
 }
 
 // ExternalPolicyLimits returns the effective clamped (ExternalMaxBatch,
 // ExternalMaxTurnCalls) for this relay turn without scanning expert catalogs.
-func (in ProductRelayInput) ExternalPolicyLimits() (maxBatch, maxTurnCalls int) {
-	return ExternalPolicyLimits(in.Channel, in.AgentPolicy, in.MaxIterations)
+func (b ProductRelayTurnBase) ExternalPolicyLimits() (maxBatch, maxTurnCalls int) {
+	return ExternalPolicyLimits(b.Channel, b.AgentPolicy, b.MaxIterations)
+}
+
+// ProductDiscoverRequest performs read-only capability discovery for an
+// authenticated IM turn without initiating any external question.
+type ProductDiscoverRequest struct {
+	ProductRelayTurnBase
+	UseFixedTeam func(context.Context) bool
+}
+
+// ProductDispatchRequest executes Lead-assigned or planner-routed external
+// consultations for an authenticated IM turn.
+type ProductDispatchRequest struct {
+	ProductRelayTurnBase
+	ExternalSlots     int
+	QuestionConfirmed func()
+	RegisterFile      func(ExternalAgentFile) string
+	Track             func(string, func(context.Context) error)
+	Collect           func(string) error
+	PriorTargets      []ProductAssignment
+	Cite              func(string, string, string, func(context.Context) error, ...string) string
+	Assignments       []ProductAssignment
+	Review            func(context.Context, string) (string, error)
+	Model             func(context.Context) (chat.Chat, error)
+	Local             func(context.Context) (string, error)
+	LocalGap          func(context.Context) bool
+	Reply             func(context.Context, string) error
+}
+
+// ProductFixedSeatRequest binds approved external seats for a fixed team.
+type ProductFixedSeatRequest struct {
+	ProductRelayTurnBase
+	Fixed        *FixedProductPlan
+	Assignments  []ProductAssignment
+	RegisterFile func(ExternalAgentFile) string
+	Track        func(string, func(context.Context) error)
+	Cite         func(string, string, string, func(context.Context) error, ...string) string
+	Local        func(context.Context) (string, error)
+	LocalGap     func(context.Context) bool
+}
+
+// ProductRecoverRequest resumes or reconciles a previously claimed external
+// relay turn without starting a new question.
+type ProductRecoverRequest struct {
+	ProductRelayTurnBase
+	Model    func(context.Context) (chat.Chat, error)
+	Local    func(context.Context) (string, error)
+	LocalGap func(context.Context) bool
+	Reply    func(context.Context, string) error
 }
 
 // ProductRelay is optional. Decline before starting work to continue regular
 // QA. Once claimed, a turn must not fall back to a second reply or Agent run.
 type ProductRelay interface {
-	RunProductRelay(context.Context, ProductRelayInput) (handled bool, err error)
+	DiscoverCapabilities(context.Context, ProductDiscoverRequest) (ProductDiscoveryResult, error)
+	DispatchAssignments(context.Context, ProductDispatchRequest) (handled bool, err error)
+	DispatchFixedSeat(context.Context, ProductFixedSeatRequest) (handled bool, err error)
+	RecoverPendingTurn(context.Context, ProductRecoverRequest) (handled bool, deliveredText string, err error)
 }
 
 type relayAuthCacheCarrierKey struct{}
@@ -160,14 +209,87 @@ func productConsultationUnavailableReason(req *qaRequest) (code, hint string) {
 }
 
 func (s *Service) handleProductRelay(ctx context.Context, req *qaRequest) bool {
-	return s.productRelay(ctx, req, nil)
+	return s.withProductRelayTurn(ctx, req, nil, func(relay ProductRelay, dispatch, _ context.Context, _ *productRelayTurn, base ProductRelayTurnBase) (bool, error) {
+		discoverReq := ProductDiscoverRequest{ProductRelayTurnBase: base}
+		if req.agent.IsAgentMode() {
+			discoverReq.UseFixedTeam = func(check context.Context) bool {
+				if octoAgentPolicy(base.Channel, base.AgentPolicy).Mode == types.CollaborationModeOff {
+					return false
+				}
+				return s.useFixedTeam(check, req.octoBinding, base.Channel, base.AgentPolicy)
+			}
+		}
+		res, err := relay.DiscoverCapabilities(dispatch, discoverReq)
+		if err != nil {
+			return false, err
+		}
+		if req.agent.IsAgentMode() && req.agent.Config.EntryEnabled() {
+			req.productCapabilities = slices.Clone(res.Capabilities)
+			req.productUnavailable = slices.Clone(res.Unavailable)
+		}
+		return false, nil
+	})
 }
 
-func (s *Service) productRelay(ctx context.Context, req *qaRequest, lead *leadConsultation) bool {
-	return s.runProductRelay(ctx, req, lead, nil)
+func (s *Service) dispatchProductRelay(ctx context.Context, req *qaRequest, lead *leadConsultation) bool {
+	if lead == nil {
+		return false
+	}
+	return s.withProductRelayTurn(ctx, req, lead, func(relay ProductRelay, dispatch, _ context.Context, turn *productRelayTurn, base ProductRelayTurnBase) (bool, error) {
+		dispatchReq := ProductDispatchRequest{
+			ProductRelayTurnBase: base,
+			ExternalSlots:        lead.slots,
+			QuestionConfirmed:    func() { lead.confirmed.Add(1) },
+			Cite:                 req.sources.register,
+			RegisterFile:         req.sources.registerFile,
+			Track:                req.sources.track,
+			Review:               lead.review,
+			Assignments:          lead.assignments,
+			Reply:                turn.reply,
+			Local:                turn.local,
+			LocalGap:             turn.localGap,
+			Model:                turn.model,
+		}
+		if lead.collect != nil {
+			// The first worker alone owns the employee reply. Rechecks for
+			// additional evidence live until that parent turn is closed.
+			dispatchReq.Collect, dispatchReq.PriorTargets = lead.collect, lead.prior
+			dispatchReq.Review = nil
+			dispatchReq.Reply = func(context.Context, string) error { return ErrScopeDenied }
+		}
+		return relay.DispatchAssignments(dispatch, dispatchReq)
+	})
 }
 
-func (s *Service) runProductRelay(ctx context.Context, req *qaRequest, lead *leadConsultation, recovered *string) bool {
+func (s *Service) recoverProductRelay(ctx context.Context, req *qaRequest) (string, bool) {
+	verify, ok := ctx.Value(resumingTeamKey{}).(func(context.Context) error)
+	if !ok || verify(ctx) != nil {
+		return "", true
+	}
+	var recovered string
+	handled := s.withProductRelayTurn(ctx, req, nil, func(relay ProductRelay, dispatch, _ context.Context, turn *productRelayTurn, base ProductRelayTurnBase) (bool, error) {
+		recoverReq := ProductRecoverRequest{
+			ProductRelayTurnBase: base,
+			Reply:                turn.reply,
+			Model:                turn.model,
+			Local:                turn.local,
+			LocalGap:             turn.localGap,
+		}
+		okHandled, text, err := relay.RecoverPendingTurn(dispatch, recoverReq)
+		if err == nil && text != "" {
+			recovered = text
+		}
+		return okHandled, err
+	})
+	return recovered, handled
+}
+
+func (s *Service) withProductRelayTurn(
+	ctx context.Context,
+	req *qaRequest,
+	lead *leadConsultation,
+	fn func(relay ProductRelay, dispatch, turnCtx context.Context, turn *productRelayTurn, base ProductRelayTurnBase) (bool, error),
+) bool {
 	relay, ok := req.adapter.(ProductRelay)
 	b := req.octoBinding
 	if !ok || !b.teamOrigin() || b.msg.Extra["octo_card_event_key"] != "" || req.teamFollowup != nil ||
@@ -231,7 +353,7 @@ func (s *Service) runProductRelay(ctx context.Context, req *qaRequest, lead *lea
 		msg.Extra["octo_relay_text_only"] = "true"
 		msg.Extra["octo_relay_attachments_stripped"] = "true"
 	}
-	in := ProductRelayInput{
+	base := ProductRelayTurnBase{
 		MaxIterations:       req.agent.Config.MaxIterations,
 		AllowDM:             allowDM,
 		TextOnlyMode:        textOnly,
@@ -240,67 +362,29 @@ func (s *Service) runProductRelay(ctx context.Context, req *qaRequest, lead *lea
 		ScopeID: b.scopeID, AccountID: b.accountID, Channel: live, Scope: &scope, Message: &msg,
 		AgentPolicy: req.agent.Config.Collaboration.Clone(),
 		WaitOwner:   b.ownerDigest(), WaitProgress: turn.reportWait,
-		Recheck: turn.recheck, Model: turn.model, Progress: func() { turn.report("relay") },
-		Reply: turn.reply, Local: turn.local, LocalGap: turn.localGap,
+		Recheck: turn.recheck, Progress: func() { turn.report("relay") },
 	}
-	if recovered != nil {
-		verify, ok := ctx.Value(resumingTeamKey{}).(func(context.Context) error)
-		if !ok || lead != nil || verify(ctx) != nil {
-			return true
-		}
-		in.Reply = func(send context.Context, text string) error {
-			if err := turn.reply(send, text); err != nil {
-				return err
-			}
-			*recovered = text
-			return nil
-		}
-	}
-	if lead == nil {
-		in.Discover = func(cards []ProductCapability) {
-			if req.agent.IsAgentMode() && req.agent.Config.EntryEnabled() {
-				req.productCapabilities = slices.Clone(cards)
-			}
-		}
-	} else {
+	if lead != nil {
 		turn.lead = lead
 		if lead.textOnly {
-			in.TextOnlyMode = true
-			in.AttachmentsStripped = true
+			base.TextOnlyMode = true
+			base.AttachmentsStripped = true
 		}
-		in.ExternalSlots = lead.slots
-		in.QuestionConfirmed = func() { lead.confirmed.Add(1) }
 		turn.progress, _ = ctx.Value(processingProgressContextKey{}).(ProcessingProgress)
-		in.Cite = req.sources.register
-		in.RegisterFile = req.sources.registerFile
-		in.Track = req.sources.track
-		in.Review = lead.review
-		in.Assignments = lead.assignments
 		if lead.collect != nil {
-			// The first worker alone owns the employee reply. Rechecks for
-			// additional evidence live until that parent turn is closed.
-			in.Collect, in.PriorTargets = lead.collect, lead.prior
-			in.Review = nil
-			in.Reply = func(context.Context, string) error { return ErrScopeDenied }
 			turn.ctx = ctx
 		}
 	}
-	if in.AgentPolicy != nil {
-		if in.AgentPolicy.Validate() != nil {
-			in.AgentPolicy.Mode = types.CollaborationModeOff
+	if base.AgentPolicy != nil {
+		if base.AgentPolicy.Validate() != nil {
+			base.AgentPolicy.Mode = types.CollaborationModeOff
 		}
-		in.AgentPolicy.Members = nil
+		base.AgentPolicy.Members = nil
 	}
 	if req.agent.IsAgentMode() {
-		in.UseFixedTeam = func(check context.Context) bool {
-			if octoAgentPolicy(live, in.AgentPolicy).Mode == types.CollaborationModeOff {
-				return false
-			}
-			return s.useFixedTeam(check, b, live, in.AgentPolicy)
-		}
 		resolve := b.expertResolver(req, live, imQuestionText(&b.msg), scope.KnowledgeBaseIDs, nil)
 		// Do not scan the catalog for ordinary QA or a single-product reply.
-		in.expertPolicy = sync.OnceValue(func() *types.CollaborationConfig {
+		base.ExpertPolicy = sync.OnceValue(func() *types.CollaborationConfig {
 			selection, e := resolve(turnCtx)
 			if e != nil {
 				return &types.CollaborationConfig{Mode: types.CollaborationModeOff}
@@ -327,7 +411,7 @@ func (s *Service) runProductRelay(ctx context.Context, req *qaRequest, lead *lea
 	})
 	result := ProcessingFailed
 	defer func() { turn.finish(result) }()
-	handled, err := relay.RunProductRelay(dispatch, in)
+	handled, err := fn(relay, dispatch, turnCtx, turn, base)
 	turn.mu.Lock()
 	defer turn.mu.Unlock()
 	if err == nil && turn.delivered {

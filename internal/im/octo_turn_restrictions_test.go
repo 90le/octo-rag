@@ -32,7 +32,7 @@ func TestTurnNarrowingNaturalLanguageDoesNotTriggerRegexBlocks(t *testing.T) {
 			ch, msg, agent := octoTeamFixture()
 			msg.Content = "stale message"
 			msg.Extra[OctoQuestionTextKey] = q
-			in := ProductRelayInput{Channel: ch, Message: msg, AgentPolicy: &types.CollaborationConfig{Mode: types.CollaborationModeRequired}}
+			in := ProductRelayTurnBase{Channel: ch, Message: msg, AgentPolicy: &types.CollaborationConfig{Mode: types.CollaborationModeRequired}}
 			require.True(t, in.AllowsProductInquiry(), "NL string must not block external inquiry: %q", q)
 			require.Equal(t, types.CollaborationModeRequired, in.JointPolicy().Mode, "NL string must not disable internal team: %q", q)
 			agent.Config.Collaboration = in.AgentPolicy
@@ -61,7 +61,7 @@ func TestTurnNarrowingSlashCommandsAndStructuredFlags(t *testing.T) {
 			ch, msg, agent := octoTeamFixture()
 			msg.Content = "stale message"
 			msg.Extra[OctoQuestionTextKey] = tc.q
-			in := ProductRelayInput{
+			in := ProductRelayTurnBase{
 				Channel:          ch,
 				Message:          msg,
 				AgentPolicy:      &types.CollaborationConfig{Mode: types.CollaborationModeRequired},

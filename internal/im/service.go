@@ -2816,11 +2816,12 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 		// Fixed membership cannot be bypassed. The entry still owns files
 		// and source attribution from members chosen by the coordinator.
 		req.productCapabilities = nil
+		req.productUnavailable = nil
 		if req.session != nil {
 			ctx = agenttools.WithProductConsultationReason(ctx, req.session.ID, agenttools.ReasonFixedTeamLocked, "当前为固定团队模式，已锁定外部产品成员。")
 		}
 	}
-	if len(req.productCapabilities) > 0 || (fixedTeam != nil && req.sources != nil) {
+	if len(req.productCapabilities) > 0 || len(req.productUnavailable) > 0 || (fixedTeam != nil && req.sources != nil) {
 		lead = s.newLeadConsultation(ctx, req)
 		if (len(attachments) > 0 || len(imageURLs) > 0) && req.octoBinding != nil && OctoMessageHasExplicitText(&req.octoBinding.msg) {
 			lead.textOnly = true
@@ -3622,7 +3623,7 @@ func imRunMayCarryEvidence(ctx context.Context, req *qaRequest) bool {
 	if req.agent != nil && req.agent.IsAgentMode() {
 		return true
 	}
-	if req.teamFollowup != nil || req.teamNotice != "" || len(req.productCapabilities) > 0 {
+	if req.teamFollowup != nil || req.teamNotice != "" || len(req.productCapabilities) > 0 || len(req.productUnavailable) > 0 {
 		return true
 	}
 	return types.ChannelCollaborationFromContext(ctx) != nil

@@ -43,19 +43,16 @@ func TestFixedTeamProductTicketOnlyDispatchesOnce(t *testing.T) {
 	require.NoError(t, b.BindFixedTeam(ctx, collaboration.FixedTeamPlan{ID: "team", Revision: 1, Entry: "agent", Seats: map[string]collaboration.FixedSeat{"product": {Target: ref}}}))
 	in.Fixed = &im.FixedProductPlan{Parent: b, Team: oi.TeamTemplate{ID: "team", Revision: 1, LeadAgentID: "agent", FixedTeam: &oi.FixedTeam{Seats: []oi.TeamSeat{{Kind: oi.TeamProduct, Name: "product", Ref: id, Revision: target.Revision}}}}, Grants: map[string]collaboration.FixedProductGrant{}}
 	in.Model = nil
-	var cards []im.ProductCapability
-	in.Discover = func(list []im.ProductCapability) { cards = list }
-	handled, err := f.a.RunProductRelay(ctx, in)
+	res, err := f.a.DiscoverCapabilities(ctx, in.toDiscoverRequest())
 	require.NoError(t, err)
-	require.False(t, handled)
+	cards := res.Capabilities
 	require.Empty(t, in.Fixed.Grants)
 	require.Zero(t, f.asks.Load())
-	in.Discover = nil
 	fixedQuestions := []string{"Example 如何配置", "Sample 如何使用"}
 	for i, card := range cards {
 		in.Assignments = append(in.Assignments, im.ProductAssignment{Target: card.Target, Question: fixedQuestions[i]})
 	}
-	handled, err = f.a.RunProductRelay(ctx, in)
+	handled, err := f.a.DispatchFixedSeat(ctx, in.toFixedSeatRequest())
 	require.NoError(t, err)
 	require.True(t, handled)
 	require.Zero(t, f.asks.Load())
@@ -218,19 +215,16 @@ func runMixedTeam(t *testing.T, withFiles bool) {
 	require.NoError(t, b.BindFixedTeam(ctx, collaboration.FixedTeamPlan{ID: "team", Revision: 1, Entry: "agent", Seats: seats}))
 	in.Fixed = &im.FixedProductPlan{Parent: b, Team: oi.TeamTemplate{ID: "team", Revision: 1, LeadAgentID: "agent", FixedTeam: team}, Grants: map[string]collaboration.FixedProductGrant{}}
 	in.Model = nil
-	var cards []im.ProductCapability
-	in.Discover = func(list []im.ProductCapability) { cards = list }
-	handled, err := f.a.RunProductRelay(ctx, in)
+	res, err := f.a.DiscoverCapabilities(ctx, in.toDiscoverRequest())
 	require.NoError(t, err)
-	require.False(t, handled)
+	cards := res.Capabilities
 	require.Empty(t, in.Fixed.Grants)
 	require.Zero(t, f.asks.Load())
-	in.Discover = nil
 	fixedQuestions := []string{"Example 如何配置", "Sample 如何使用"}
 	for i, card := range cards {
 		in.Assignments = append(in.Assignments, im.ProductAssignment{Target: card.Target, Question: fixedQuestions[i]})
 	}
-	handled, err = f.a.RunProductRelay(ctx, in)
+	handled, err := f.a.DispatchFixedSeat(ctx, in.toFixedSeatRequest())
 	require.NoError(t, err)
 	require.True(t, handled)
 	require.Len(t, in.Fixed.Grants, 2)

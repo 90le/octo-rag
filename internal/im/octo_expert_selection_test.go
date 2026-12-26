@@ -165,7 +165,7 @@ func TestOctoExpertParentPolicy(t *testing.T) {
 	f, a := relayFixture(t)
 	agent := f.service.agentService.(*stubIMAgentService).agent
 	agent.Config.Collaboration = &types.CollaborationConfig{Mode: "auto", MaxConcurrency: 1, TimeoutSeconds: 30}
-	a.run = func(ctx context.Context, in ProductRelayInput) (bool, error) {
+	a.recover = func(ctx context.Context, in ProductRecoverRequest) (bool, string, error) {
 		p := in.JointPolicy()
 		require.Equal(t, 1, p.MaxConcurrency)
 		require.Equal(t, 30, p.TimeoutSeconds)
@@ -175,10 +175,11 @@ func TestOctoExpertParentPolicy(t *testing.T) {
 		callback.Progress(types.ChannelCollaborationStatus{Tasks: []types.ChannelCollaborationTask{{Name: "expert", Status: "succeeded"}}})
 		require.NoError(t, in.Reply(ctx, "按来源汇总"))
 		require.ErrorIs(t, in.Reply(ctx, "迟到的答复"), ErrScopeDenied)
-		return true, nil
+		return true, "按来源汇总", nil
 	}
 	msg := f.input(t, "owner", "group", "比较两套产品")
-	relayDispatch(t, f, msg)
+	_, handled := relayRecoverDispatch(t, f, msg)
+	require.True(t, handled)
 	require.Equal(t, 1, a.cards)
 	require.Equal(t, "按来源汇总", f.reply(t, msg))
 	require.Equal(t, []string{"relay", "relay", "answer"}, a.status)

@@ -24,13 +24,40 @@ import (
 // command. The product service, retrieval and network are isolated fakes.
 type relayBridgeAdapter struct {
 	*bridgeAdapter
-	run    func(context.Context, ProductRelayInput) (bool, error)
-	cards  int
-	status []string
+	discover func(context.Context, ProductDiscoverRequest) (ProductDiscoveryResult, error)
+	dispatch func(context.Context, ProductDispatchRequest) (bool, error)
+	fixed    func(context.Context, ProductFixedSeatRequest) (bool, error)
+	recover  func(context.Context, ProductRecoverRequest) (bool, string, error)
+	cards    int
+	status   []string
 }
 
-func (a *relayBridgeAdapter) RunProductRelay(ctx context.Context, in ProductRelayInput) (bool, error) {
-	return a.run(ctx, in)
+func (a *relayBridgeAdapter) DiscoverCapabilities(ctx context.Context, req ProductDiscoverRequest) (ProductDiscoveryResult, error) {
+	if a.discover != nil {
+		return a.discover(ctx, req)
+	}
+	return ProductDiscoveryResult{}, nil
+}
+
+func (a *relayBridgeAdapter) DispatchAssignments(ctx context.Context, req ProductDispatchRequest) (bool, error) {
+	if a.dispatch != nil {
+		return a.dispatch(ctx, req)
+	}
+	return false, nil
+}
+
+func (a *relayBridgeAdapter) DispatchFixedSeat(ctx context.Context, req ProductFixedSeatRequest) (bool, error) {
+	if a.fixed != nil {
+		return a.fixed(ctx, req)
+	}
+	return false, nil
+}
+
+func (a *relayBridgeAdapter) RecoverPendingTurn(ctx context.Context, req ProductRecoverRequest) (bool, string, error) {
+	if a.recover != nil {
+		return a.recover(ctx, req)
+	}
+	return false, "", nil
 }
 
 type relayBridgeCard struct {
@@ -66,6 +93,19 @@ func relayDispatch(t *testing.T, f *bridgeFixture, msg *IncomingMessage) {
 	require.Empty(t, f.sessions.calls)
 }
 
+func relayRecoverDispatch(t *testing.T, f *bridgeFixture, msg *IncomingMessage) (string, bool) {
+	t.Helper()
+	f.send(t, msg)
+	q := f.service.qaQueue
+	require.Len(t, q.queue, 1)
+	req := q.queue[0]
+	q.queue = nil
+	q.perUser[req.userKey]--
+	defer req.cancel()
+	ctx := context.WithValue(req.ctx, resumingTeamKey{}, func(context.Context) error { return nil })
+	return f.service.recoverProductRelay(ctx, req)
+}
+
 func TestOctoProductRelayOriginAndReceipt(t *testing.T) {
 	for _, tc := range []string{"success", "unknown", "revoked", "disabled-card"} {
 		t.Run(tc, func(t *testing.T) {
@@ -75,8 +115,8 @@ func TestOctoProductRelayOriginAndReceipt(t *testing.T) {
 			}
 			msg := f.input(t, "owner", "subarea", "Example 如何设置")
 			called := false
-			var expired ProductRelayInput
-			a.run = func(ctx context.Context, in ProductRelayInput) (bool, error) {
+			var expired ProductRecoverRequest
+			a.recover = func(ctx context.Context, in ProductRecoverRequest) (bool, string, error) {
 				called = true
 				expired = in
 				require.Equal(t, "scope:subarea", in.ScopeID)
@@ -103,9 +143,10 @@ func TestOctoProductRelayOriginAndReceipt(t *testing.T) {
 				} else {
 					require.NoError(t, err)
 				}
-				return false, err // claiming the reply is itself terminal
+				return false, "Answer", err // claiming the reply is itself terminal
 			}
-			relayDispatch(t, f, msg)
+			_, handled := relayRecoverDispatch(t, f, msg)
+			require.True(t, handled)
 			require.True(t, called)
 			require.ErrorIs(t, expired.Recheck(context.Background()), ErrScopeDenied)
 			require.Empty(t, a.replies["foreign"])
@@ -135,7 +176,10 @@ func TestOctoProductRelayDeclineAndBypass(t *testing.T) {
 		t.Run(tc, func(t *testing.T) {
 			f, a := relayFixture(t)
 			called := false
-			a.run = func(_ context.Context, _ ProductRelayInput) (bool, error) { called = true; return false, nil }
+			a.discover = func(_ context.Context, _ ProductDiscoverRequest) (ProductDiscoveryResult, error) {
+				called = true
+				return ProductDiscoveryResult{}, nil
+			}
 			user, room, text := "owner", "group", "ordinary"
 			switch tc {
 			case "private":
@@ -164,11 +208,11 @@ func TestOctoProductRelayStop(t *testing.T) {
 	original := f.input(t, "owner", "group", "Example")
 	started := make(chan struct{})
 	done := make(chan error, 1)
-	a.run = func(ctx context.Context, in ProductRelayInput) (bool, error) {
+	a.recover = func(ctx context.Context, in ProductRecoverRequest) (bool, string, error) {
 		in.Progress()
 		close(started)
 		<-ctx.Done()
-		return true, in.Reply(ctx, "late")
+		return true, "", in.Reply(ctx, "late")
 	}
 	f.send(t, original)
 	q := f.service.qaQueue
@@ -177,7 +221,21 @@ func TestOctoProductRelayStop(t *testing.T) {
 	q.perUser[req.userKey]--
 	defer req.cancel()
 	go func() {
-		f.service.executeQARequest(req)
+		entry := &inflightEntry{
+			cancel:    req.cancel,
+			sessionID: req.session.ID,
+			native: &nativeRun{
+				owner:     req.octoBinding.ownerDigest(),
+				id:        req.octoBinding.teamID(),
+				tenantID:  req.octoBinding.tenantID,
+				channelID: req.octoBinding.channelID,
+			},
+		}
+		f.service.inflight.Store(*entry.native, entry)
+		defer f.service.inflight.CompareAndDelete(*entry.native, entry)
+		ctx := context.WithValue(req.ctx, inflightContextKey{}, entry)
+		ctx = context.WithValue(ctx, resumingTeamKey{}, func(context.Context) error { return nil })
+		f.service.recoverProductRelay(ctx, req)
 		done <- req.ctx.Err()
 	}()
 	select {
@@ -220,15 +278,16 @@ func TestOctoProductRelayLocalSourceChange(t *testing.T) {
 	db := f.service.db
 	require.NoError(t, db.Exec("CREATE TABLE chunks (id TEXT PRIMARY KEY, tenant_id INTEGER, knowledge_base_id TEXT, knowledge_id TEXT, content TEXT, is_enabled BOOLEAN, deleted_at DATETIME)").Error)
 	require.NoError(t, db.Exec("INSERT INTO chunks VALUES ('part',7,'kb','used','authorized',true,null)").Error)
-	a.run = func(ctx context.Context, in ProductRelayInput) (bool, error) {
+	a.recover = func(ctx context.Context, in ProductRecoverRequest) (bool, string, error) {
 		local, err := in.Local(types.WithRequireCompleteRetrieval(ctx))
 		require.NoError(t, err)
 		require.Equal(t, "《调研摘要》authorized", local)
 		require.NoError(t, db.Exec("UPDATE chunks SET is_enabled=false").Error)
 		require.ErrorIs(t, in.Reply(ctx, local), ErrScopeDenied)
-		return true, ErrScopeDenied
+		return true, "", ErrScopeDenied
 	}
-	relayDispatch(t, f, msg)
+	_, handled := relayRecoverDispatch(t, f, msg)
+	require.True(t, handled)
 	require.Empty(t, a.replies)
 }
 
@@ -326,7 +385,7 @@ func TestOctoJointRelayRealLocalExpertSameCardAndOriginalResend(t *testing.T) {
 	}
 
 	msg := f.input(t, "owner", "group", "Example 如何配置")
-	a.run = func(ctx context.Context, in ProductRelayInput) (bool, error) {
+	a.recover = func(ctx context.Context, in ProductRecoverRequest) (bool, string, error) {
 		require.Equal(t, types.CollaborationModeAuto, in.JointPolicy().Mode)
 		local, err := in.Local(ctx)
 		require.NoError(t, err)
@@ -334,11 +393,13 @@ func TestOctoJointRelayRealLocalExpertSameCardAndOriginalResend(t *testing.T) {
 		in.Progress()
 		cb := types.ChannelCollaborationFromContext(ctx)
 		cb.Progress(types.ChannelCollaborationStatus{Tasks: []types.ChannelCollaborationTask{{Name: "local", Status: "succeeded"}}})
-		require.NoError(t, in.Reply(ctx, "汇总结果：\n- 内部结论："+local+"\n- 外部反馈：以新口径为准（已标注差异）"))
+		ans := "汇总结果：\n- 内部结论：" + local + "\n- 外部反馈：以新口径为准（已标注差异）"
+		require.NoError(t, in.Reply(ctx, ans))
 		require.ErrorIs(t, in.Reply(ctx, "重复提交"), ErrScopeDenied)
-		return true, nil
+		return true, ans, nil
 	}
-	relayDispatch(t, f, msg)
+	_, handled := relayRecoverDispatch(t, f, msg)
+	require.True(t, handled)
 	require.Equal(t, 1, a.cards)
 	require.Equal(t, []string{"relay", "answer"}, a.status)
 	reply := f.reply(t, msg)

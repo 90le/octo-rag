@@ -40,11 +40,10 @@ func TestProductLeadOwnsQuestionAndOnlyFinalDelivery(t *testing.T) {
 			msg := f.input(t, "owner", "group", question)
 			target := oi.RelayTarget{ID: "private-target", Enabled: true, Revision: 3}
 			var dispatched atomic.Int32
-			a.run = func(ctx context.Context, in ProductRelayInput) (bool, error) {
-				if in.Discover != nil {
-					in.Discover([]ProductCapability{{Ref: "live-ref", Summary: "标准维度咨询", Target: target}})
-					return false, nil
-				}
+			a.discover = func(context.Context, ProductDiscoverRequest) (ProductDiscoveryResult, error) {
+				return ProductDiscoveryResult{Capabilities: []ProductCapability{{Ref: "live-ref", Summary: "标准维度咨询", Target: target}}}, nil
+			}
+			a.dispatch = func(ctx context.Context, in ProductDispatchRequest) (bool, error) {
 				dispatched.Add(1)
 				if len(in.Assignments) != 1 || in.Assignments[0].Target != target || in.Assignments[0].Question != "按当前说明举例解释标准维度的配置方法。" || in.Review == nil {
 					return true, ErrScopeDenied
@@ -122,14 +121,11 @@ func TestFixedTeamProductRosterPrecedesCoordinatorAssignment(t *testing.T) {
 	turn := &octoTeamTurn{authorize: func(context.Context) error { return nil }}
 	parent := &collaboration.Binding{Scope: collaboration.Scope{TenantID: b.tenantID, SessionID: b.sessionID}}
 	assigned := 0
-	a.run = func(_ context.Context, in ProductRelayInput) (bool, error) {
-		require.Nil(t, in.Model)
+	a.discover = func(context.Context, ProductDiscoverRequest) (ProductDiscoveryResult, error) {
+		return ProductDiscoveryResult{Capabilities: []ProductCapability{{Ref: "ephemeral", Summary: "指标口径", Target: target}}}, nil
+	}
+	a.fixed = func(_ context.Context, in ProductFixedSeatRequest) (bool, error) {
 		require.NotNil(t, in.Fixed)
-		if in.Discover != nil {
-			require.Empty(t, in.Assignments)
-			in.Discover([]ProductCapability{{Ref: "ephemeral", Summary: "指标口径", Target: target}})
-			return false, nil
-		}
 		assigned++
 		require.Equal(t, []ProductAssignment{{Target: target, Question: "请说明指标统计范围和核对方法。"}}, in.Assignments)
 		in.Fixed.Grants["metrics"] = collaboration.FixedProductGrant{Ticket: "ticket", Close: func() {}}
@@ -168,11 +164,10 @@ func TestLeadInterleavesMembersUntilBudget(t *testing.T) {
 				cards = append(cards, ProductCapability{Ref: ref, Summary: "成员" + ref, Target: oi.RelayTarget{ID: ref, Enabled: true, Revision: 1}})
 			}
 			var calls atomic.Int32
-			a.run = func(ctx context.Context, in ProductRelayInput) (bool, error) {
-				if in.Discover != nil {
-					in.Discover(cards)
-					return false, nil
-				}
+			a.discover = func(context.Context, ProductDiscoverRequest) (ProductDiscoveryResult, error) {
+				return ProductDiscoveryResult{Capabilities: cards}, nil
+			}
+			a.dispatch = func(ctx context.Context, in ProductDispatchRequest) (bool, error) {
 				step := calls.Add(1)
 				if len(in.Assignments) != 1 || len(in.PriorTargets) != int(step)-1 {
 					return true, ErrScopeDenied
@@ -227,11 +222,10 @@ func TestLeadAddsOnlyNewMemberAfterEvidence(t *testing.T) {
 		{Ref: "two", Summary: "数据", Target: oi.RelayTarget{ID: "b", Enabled: true, Revision: 1}},
 	}
 	var extras atomic.Int32
-	a.run = func(ctx context.Context, in ProductRelayInput) (bool, error) {
-		if in.Discover != nil {
-			in.Discover(cards)
-			return false, nil
-		}
+	a.discover = func(context.Context, ProductDiscoverRequest) (ProductDiscoveryResult, error) {
+		return ProductDiscoveryResult{Capabilities: cards}, nil
+	}
+	a.dispatch = func(ctx context.Context, in ProductDispatchRequest) (bool, error) {
 		if in.Collect != nil {
 			if len(in.PriorTargets) != 1 || in.PriorTargets[0].Target != cards[0].Target || in.Assignments[0].Target != cards[1].Target {
 				return true, ErrScopeDenied
@@ -298,11 +292,10 @@ func TestExternalTurnBudget(t *testing.T) {
 func TestLeadRefusesPartialAuthorityAndRelabeling(t *testing.T) {
 	f, a := relayFixture(t)
 	var count atomic.Int32
-	a.run = func(_ context.Context, in ProductRelayInput) (bool, error) {
-		if in.Discover != nil {
-			in.Discover([]ProductCapability{{Ref: "A", Summary: "流程", Target: oi.RelayTarget{ID: "first", Enabled: true, Revision: 1}}})
-			return false, nil
-		}
+	a.discover = func(context.Context, ProductDiscoverRequest) (ProductDiscoveryResult, error) {
+		return ProductDiscoveryResult{Capabilities: []ProductCapability{{Ref: "A", Summary: "流程", Target: oi.RelayTarget{ID: "first", Enabled: true, Revision: 1}}}}, nil
+	}
+	a.dispatch = func(_ context.Context, _ ProductDispatchRequest) (bool, error) {
 		count.Add(1)
 		return true, ErrScopeDenied
 	}
@@ -327,11 +320,10 @@ func TestLeadRefusesPartialAuthorityAndRelabeling(t *testing.T) {
 func TestLeadClarifyIsNotStickyForSubsequentConsult(t *testing.T) {
 	f, a := relayFixture(t)
 	var dispatched atomic.Int32
-	a.run = func(ctx context.Context, in ProductRelayInput) (bool, error) {
-		if in.Discover != nil {
-			in.Discover([]ProductCapability{{Ref: "alpha", Summary: `{"name":"Alpha","responsibility":"查询状态与能力"}`, Target: oi.RelayTarget{ID: "first", Enabled: true, Revision: 1}}})
-			return false, nil
-		}
+	a.discover = func(context.Context, ProductDiscoverRequest) (ProductDiscoveryResult, error) {
+		return ProductDiscoveryResult{Capabilities: []ProductCapability{{Ref: "alpha", Summary: `{"name":"Alpha","responsibility":"查询状态与能力"}`, Target: oi.RelayTarget{ID: "first", Enabled: true, Revision: 1}}}}, nil
+	}
+	a.dispatch = func(ctx context.Context, in ProductDispatchRequest) (bool, error) {
 		dispatched.Add(1)
 		answer, err := in.Review(ctx, "Alpha 当前支持查询指标状态。")
 		if err != nil {
@@ -376,11 +368,10 @@ func TestLeadClarifyIsNotStickyForSubsequentConsult(t *testing.T) {
 
 func TestLeadStopSuppressesFallback(t *testing.T) {
 	f, a := relayFixture(t)
-	a.run = func(_ context.Context, in ProductRelayInput) (bool, error) {
-		if in.Discover != nil {
-			in.Discover([]ProductCapability{{Ref: "A", Summary: "流程", Target: oi.RelayTarget{ID: "first", Enabled: true, Revision: 1}}})
-			return false, nil
-		}
+	a.discover = func(context.Context, ProductDiscoverRequest) (ProductDiscoveryResult, error) {
+		return ProductDiscoveryResult{Capabilities: []ProductCapability{{Ref: "A", Summary: "流程", Target: oi.RelayTarget{ID: "first", Enabled: true, Revision: 1}}}}, nil
+	}
+	a.dispatch = func(_ context.Context, in ProductDispatchRequest) (bool, error) {
 		in.WaitProgress(ProductWaitProgress{Phase: "stop", Total: 2})
 		return true, context.Canceled
 	}
@@ -435,11 +426,10 @@ func TestLeadPendingErrorDeliversControlledReply(t *testing.T) {
 				Summary: `{"name":"alpha-bot","responsibility":"查询"}`,
 				Target:  oi.RelayTarget{ID: "alpha", Enabled: true, Revision: 1},
 			}
-			a.run = func(ctx context.Context, in ProductRelayInput) (bool, error) {
-				if in.Discover != nil {
-					in.Discover([]ProductCapability{card})
-					return false, nil
-				}
+			a.discover = func(context.Context, ProductDiscoverRequest) (ProductDiscoveryResult, error) {
+				return ProductDiscoveryResult{Capabilities: []ProductCapability{card}}, nil
+			}
+			a.dispatch = func(ctx context.Context, in ProductDispatchRequest) (bool, error) {
 				if in.QuestionConfirmed != nil {
 					in.QuestionConfirmed()
 				}
@@ -504,12 +494,12 @@ func TestLeadAppendMemberDoesNotHaltOnNotSentAndOriginalTooLargeEnvelope(t *test
 		ctx:      ctx, cancel: func() {}, iterations: 0, original: "我想准备一份跨业务报告",
 		cards: cards, assignments: []ProductAssignment{{Target: oi.RelayTarget{ID: "seed", Enabled: true, Revision: 1}, Question: "种子"}},
 		started: true, done: make(chan struct{}),
-		appendMember: func(_ []ProductAssignment, task ProductAssignment) (string, error) {
+		appendBatch: func(_ []ProductAssignment, tasks []ProductAssignment) (string, error) {
 			attempts++
 			if attempts == 1 {
 				return "", oi.ErrRelayNotSent
 			}
-			if task.Target.ID == "b" && attempts == 2 {
+			if len(tasks) == 1 && tasks[0].Target.ID == "b" && attempts == 2 {
 				return "beta reply", nil
 			}
 			return "", oi.ErrRelayRevoked
@@ -616,11 +606,10 @@ func TestLeadSixTargetsConcurrentBatchesAndBudget(t *testing.T) {
 			}
 
 			var dispatchedBatches [][]int
-			a.run = func(ctx context.Context, in ProductRelayInput) (bool, error) {
-				if in.Discover != nil {
-					in.Discover(cards)
-					return false, nil
-				}
+			a.discover = func(context.Context, ProductDiscoverRequest) (ProductDiscoveryResult, error) {
+				return ProductDiscoveryResult{Capabilities: cards}, nil
+			}
+			a.dispatch = func(ctx context.Context, in ProductDispatchRequest) (bool, error) {
 				dispatchedBatches = append(dispatchedBatches, []int{len(in.Assignments), len(in.PriorTargets)})
 				if in.Collect != nil {
 					return true, in.Collect("后续并发批结果")
@@ -700,11 +689,10 @@ func TestLeadTextOnlyAttachmentAntiExfiltrationGuard(t *testing.T) {
 	f, a := relayFixture(t)
 	f.service.channels["channel"].Adapter = &relayDownloaderAdapter{relayBridgeAdapter: a}
 	target := oi.RelayTarget{ID: "private-target", Enabled: true, Revision: 3}
-	a.run = func(ctx context.Context, in ProductRelayInput) (bool, error) {
-		if in.Discover != nil {
-			in.Discover([]ProductCapability{{Ref: "live-ref", Summary: "口径助手", Target: target}})
-			return false, nil
-		}
+	a.discover = func(context.Context, ProductDiscoverRequest) (ProductDiscoveryResult, error) {
+		return ProductDiscoveryResult{Capabilities: []ProductCapability{{Ref: "live-ref", Summary: "口径助手", Target: target}}}, nil
+	}
+	a.dispatch = func(ctx context.Context, in ProductDispatchRequest) (bool, error) {
 		answer, err := in.Review(ctx, "仅文本核实结果")
 		if err != nil {
 			return true, err
@@ -858,11 +846,10 @@ func TestLeadEightTargetBatchAndNineRejected(t *testing.T) {
 		})
 	}
 	var gotCount int
-	a.run = func(ctx context.Context, in ProductRelayInput) (bool, error) {
-		if in.Discover != nil {
-			in.Discover(cards)
-			return false, nil
-		}
+	a.discover = func(context.Context, ProductDiscoverRequest) (ProductDiscoveryResult, error) {
+		return ProductDiscoveryResult{Capabilities: cards}, nil
+	}
+	a.dispatch = func(ctx context.Context, in ProductDispatchRequest) (bool, error) {
 		gotCount = len(in.Assignments)
 		answer, err := in.Review(ctx, "8路结果")
 		if err != nil {
@@ -932,11 +919,10 @@ func TestLeadCollaborationModeOffDirectConsultPreservesExternalLimits(t *testing
 		})
 	}
 	var dispatched int
-	a.run = func(ctx context.Context, in ProductRelayInput) (bool, error) {
-		if in.Discover != nil {
-			in.Discover(cards)
-			return false, nil
-		}
+	a.discover = func(context.Context, ProductDiscoverRequest) (ProductDiscoveryResult, error) {
+		return ProductDiscoveryResult{Capabilities: cards}, nil
+	}
+	a.dispatch = func(ctx context.Context, in ProductDispatchRequest) (bool, error) {
 		dispatched = len(in.Assignments)
 		answer, err := in.Review(ctx, "直询6路结果")
 		if err != nil {
@@ -978,4 +964,58 @@ func TestLeadCollaborationModeOffDirectConsultPreservesExternalLimits(t *testing
 
 	close(call.release)
 	call.wait(t)
+}
+
+func TestLeadUnavailableExternalMembersAndExposure(t *testing.T) {
+	f, a := relayFixture(t)
+	a.discover = func(context.Context, ProductDiscoverRequest) (ProductDiscoveryResult, error) {
+		return ProductDiscoveryResult{
+			Unavailable: []UnavailableProductMember{{
+				Name:        "ExampleCool",
+				Status:      "cooldown",
+				RetryAfterS: 180,
+			}},
+		}, nil
+	}
+	msg := f.input(t, "owner", "group", "请核实 ExampleCool 的口径")
+	call := f.run(t, msg)
+	sid := call.request.Session.ID
+	tool := tools.ProductConsultationFromContext(call.ctx, sid)
+	require.NotNil(t, tool, "lead must be exposed when only unavailable cooling members exist")
+	leadTool := tool.(*leadConsultation)
+	require.Empty(t, leadTool.ExternalMembers())
+	require.Equal(t, []tools.UnavailableExternalMember{{
+		Name:        "ExampleCool",
+		Status:      "cooldown",
+		RetryAfterS: 180,
+	}}, leadTool.UnavailableExternalMembers())
+	// With zero active capabilities, completion evidence gate must NOT be required
+	// just because cooling members are surfaced for status reporting.
+	require.NoError(t, event.CheckCompletionEvidence(call.ctx))
+	close(call.release)
+	call.wait(t)
+}
+
+func TestLeadEvidenceToolResultAttributionConsistency(t *testing.T) {
+	// Distinct 1:1 sources preserve exact targets & source_count.
+	validRaw, err := json.Marshal([]map[string]any{
+		{"source": "Alpha", "source_ref": "〔外引-1111111111111〕", "text": "alpha answer"},
+		{"source": "Beta", "source_ref": "〔外引-2222222222222〕", "text": "beta answer"},
+		{"source": "Gamma", "source_ref": "〔外引-3333333333333〕", "text": "gamma answer"},
+	})
+	require.NoError(t, err)
+	res := leadEvidenceToolResult(string(validRaw))
+	require.True(t, res.Success)
+	require.Equal(t, 3, res.Data["source_count"])
+	require.Equal(t, []string{"Alpha", "Beta", "Gamma"}, res.Data["targets"])
+
+	// Swapped/conflicting source_ref across two different source names must fail closed.
+	conflictRaw, err := json.Marshal([]map[string]any{
+		{"source": "Alpha", "source_ref": "〔外引-1111111111111〕", "text": "alpha answer"},
+		{"source": "Beta", "source_ref": "〔外引-1111111111111〕", "text": "beta answer"},
+	})
+	require.NoError(t, err)
+	bad := leadEvidenceToolResult(string(conflictRaw))
+	require.False(t, bad.Success)
+	require.Equal(t, "denied", bad.Data["code"])
 }

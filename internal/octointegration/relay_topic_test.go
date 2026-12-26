@@ -57,10 +57,7 @@ func TestRelayTopicRoutePreviewParity(t *testing.T) {
 	reset(target, rule)
 	in := RelayRouteInput{
 		Origin:  RelayOrigin{ChannelID: "im", ScopeID: scope.ID, UserID: "employee", SessionID: "session", Generation: 1},
-		AgentID: grant.agent, Embedder: routeEmbeddings(func([]string) ([][]float32, error) {
-			t.Fatal("local match or exclusion unexpectedly invoked semantic adapter")
-			return nil, nil
-		}),
+		AgentID: grant.agent,
 	}
 	for q, want := range map[string]bool{
 		"如何计算指标？":        true,

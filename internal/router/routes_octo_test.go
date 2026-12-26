@@ -45,6 +45,7 @@ func TestOctoRejectsNonAdminEvenWithLegacyRBACDisabled(t *testing.T) {
 				{http.MethodGet, "/api/v1/octo/relay/targets/id/rule"},
 				{http.MethodPut, "/api/v1/octo/relay/targets/id/rule"},
 				{http.MethodPost, "/api/v1/octo/relay/targets/id/preview"},
+				{http.MethodPost, "/api/v1/octo/relay/targets/id/reset-cooldown"},
 				{http.MethodGet, "/api/v1/octo/directory/groups"},
 				{http.MethodGet, "/api/v1/octo/open-knowledge"},
 				{http.MethodPost, "/api/v1/octo/open-knowledge/preview"},
@@ -102,5 +103,23 @@ func TestOctoAdminRoutesAreNotEnabledForAPIKeys(t *testing.T) {
 		if _, ok := g.apiKeyAuthorizer.Lookup(route.Method, route.Path); ok {
 			t.Fatalf("unexpected API key access: %s %s", route.Method, route.Path)
 		}
+	}
+
+	// Verify API-key gate denies even full-access tenant API keys on admin cooldown reset.
+	gated := gin.New()
+	gatedGuards := &rbacGuards{apiKeyAuthorizer: middleware.NewAPIKeyRouteAuthorizer()}
+	v1 := gated.Group("/api/v1",
+		func(c *gin.Context) {
+			ctx := types.WithTenantAPIKeyScope(c.Request.Context(), types.TenantAPIKeyScope{FullAccess: true})
+			c.Request = c.Request.WithContext(ctx)
+			c.Set(types.TenantIDContextKey.String(), uint64(1))
+		},
+		gatedGuards.apiKeyAuthorizer.Middleware(),
+	)
+	RegisterOctoRoutes(v1, &octointegration.Handler{}, gatedGuards)
+	w := httptest.NewRecorder()
+	gated.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/octo/relay/targets/id/reset-cooldown", nil))
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected API key denial (403), got %d: %s", w.Code, w.Body.String())
 	}
 }

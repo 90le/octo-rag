@@ -33,7 +33,7 @@ func TestOctoProductRelayLocalGapUsesCurrentPublication(t *testing.T) {
 			db := f.service.db
 			require.NoError(t, db.Exec("CREATE TABLE chunks (id TEXT PRIMARY KEY, tenant_id INTEGER, knowledge_base_id TEXT, knowledge_id TEXT, content TEXT, is_enabled BOOLEAN, deleted_at DATETIME)").Error)
 			require.NoError(t, db.Exec("INSERT INTO chunks VALUES ('part',7,'kb','used','authorized',true,null)").Error)
-			adapter.run = func(ctx context.Context, in ProductRelayInput) (bool, error) {
+			adapter.recover = func(ctx context.Context, in ProductRecoverRequest) (bool, string, error) {
 				require.False(t, in.LocalGap(ctx))
 				found, err := in.Local(types.WithRequireCompleteRetrieval(ctx))
 				require.NoError(t, err)
@@ -43,9 +43,10 @@ func TestOctoProductRelayLocalGapUsesCurrentPublication(t *testing.T) {
 					document.Metadata = types.JSON(`{"effective_status":"active"}`)
 					require.ErrorIs(t, in.Recheck(ctx), ErrScopeDenied)
 				}
-				return true, nil
+				return true, "", nil
 			}
-			relayDispatch(t, f, msg)
+			_, handled := relayRecoverDispatch(t, f, msg)
+			require.True(t, handled)
 			require.Empty(t, adapter.replies)
 		})
 	}

@@ -30,8 +30,20 @@ type ExternalMember struct {
 	Aliases        []string `json:"aliases,omitempty"`
 }
 
+// UnavailableExternalMember describes an authorized external target currently in cooldown.
+// It carries no callable ref or internal identifiers and cannot be dispatched.
+type UnavailableExternalMember struct {
+	Name        string `json:"name"`
+	Status      string `json:"status"`
+	RetryAfterS int64  `json:"retry_after_s"`
+}
+
 type externalDirectory interface {
 	ExternalMembers() []ExternalMember
+}
+
+type externalUnavailableDirectory interface {
+	UnavailableExternalMembers() []UnavailableExternalMember
 }
 
 type externalPolicyLimits interface {
@@ -43,6 +55,66 @@ func (m *memberDelegate) directory() []ExternalMember {
 		return d.ExternalMembers()
 	}
 	return nil
+}
+
+func (m *memberDelegate) unavailableDirectory() []UnavailableExternalMember {
+	if m == nil || m.remote == nil {
+		return nil
+	}
+	d, ok := m.remote.(externalUnavailableDirectory)
+	if !ok {
+		return nil
+	}
+	raw := d.UnavailableExternalMembers()
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]UnavailableExternalMember, 0, len(raw))
+	for _, item := range raw {
+		name := SanitizeConsultationFixPath(item.Name)
+		if name == "" {
+			continue
+		}
+		status := SanitizeConsultationFixPath(item.Status)
+		if status == "" {
+			status = "cooldown"
+		}
+		retryAfter := item.RetryAfterS
+		if retryAfter < 0 {
+			retryAfter = 0
+		}
+		out = append(out, UnavailableExternalMember{
+			Name:        name,
+			Status:      status,
+			RetryAfterS: retryAfter,
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func hasExternalCard(cards []ExternalMember, ref string) bool {
+	for _, card := range cards {
+		if card.Ref == ref {
+			return true
+		}
+	}
+	return false
+}
+
+func isUnavailableExternalRef(unavailable []UnavailableExternalMember, ref string) bool {
+	trimmed := strings.TrimSpace(ref)
+	if trimmed == "" {
+		return false
+	}
+	for _, u := range unavailable {
+		if strings.EqualFold(trimmed, u.Name) {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *memberDelegate) externalLimits(ctx context.Context) (maxBatch, maxTurnCalls int) {
@@ -332,6 +404,7 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 			info["members"] = json.RawMessage(local.Output)
 		}
 		cards := m.directory()
+		unavailable := m.unavailableDirectory()
 		if m.remote == nil || len(cards) == 0 {
 			meta, _ := ToolExecFromContext(ctx)
 			sessionID := ""
@@ -341,6 +414,8 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 			reason, hint := ProductConsultationReasonFromContext(ctx, sessionID)
 			if reason == "" && m.remote == nil {
 				reason = ReasonNotIMChannel
+			} else if reason == "" && len(unavailable) > 0 {
+				reason = ReasonTargetCooldown
 			}
 			if slot, ok := SanitizedUnavailableSlot(reason, hint); ok {
 				info["unavailable_reason"] = slot.UnavailableReason
@@ -350,13 +425,20 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 			}
 		}
 		var externalCount *int
-		if cards != nil {
+		if cards != nil || len(unavailable) > 0 {
+			if cards == nil {
+				cards = []ExternalMember{}
+			}
 			info["external_members"] = cards
 			if len(cards) > 0 {
 				info["usage"] = "members 仅显示内部任务。外部咨询用 action=assign，assignments 填本轮 ref、question、intent=consult；原样办理用 intent=request（单目标，可省略 question）；追问用 action=followup（continue_topic=true）。不得把 ref 当作 agent_id。有外部证据或附件后用 delegate_evidence。"
 			}
 			count := len(cards)
 			externalCount = &count
+		}
+		if len(unavailable) > 0 {
+			info["unavailable_members"] = unavailable
+			info["unavailable_count"] = len(unavailable)
 		}
 		raw, err := json.Marshal(info)
 		if err != nil {
@@ -426,6 +508,7 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 			return memberValidationFailure("assignments", "followup requires exactly 1 item"), nil
 		}
 		cards := m.directory()
+		unavailable := m.unavailableDirectory()
 		internalCount := 0
 		externalCount := 0
 		for _, a := range op.Assignments {
@@ -456,6 +539,11 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 						return MemberFailure("wrong_route", "none"), nil
 					}
 				}
+				for _, u := range unavailable {
+					if a.AgentID == u.Name || name == u.Name {
+						return MemberFailure("wrong_route", "none"), nil
+					}
+				}
 				if name == "" || name == "/root" {
 					return memberValidationFailure("assignments.ref", "must be a valid child task name after internal:"), nil
 				}
@@ -478,6 +566,11 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 				name, _ := strings.CutPrefix(a.Ref, "internal:")
 				for _, card := range cards {
 					if a.AgentID == card.Ref || name == card.Ref {
+						return MemberFailure("wrong_route", "none"), nil
+					}
+				}
+				for _, u := range unavailable {
+					if a.AgentID == u.Name || name == u.Name {
 						return MemberFailure("wrong_route", "none"), nil
 					}
 				}
@@ -512,12 +605,13 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 				}
 				return res, err
 			}
-			return m.spawnInternalBatch(ctx, op, cards)
+			return m.spawnInternalBatch(ctx, op, cards, unavailable)
 		}
 		effectiveMaxBatch, _ := m.externalLimits(ctx)
 		if len(op.Assignments) > effectiveMaxBatch {
 			return memberValidationFailure("assignments", fmt.Sprintf("external assign supports at most %d items", effectiveMaxBatch)), nil
 		}
+		_, hasDir := m.remote.(externalDirectory)
 		for i, a := range op.Assignments {
 			if a.AgentID != "" {
 				return memberFailure("wrong_route", "none", "assignments.agent_id: external member cannot use agent_id"), nil
@@ -533,6 +627,17 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 			}
 			if a.Continue && len(op.Assignments) > 1 {
 				return memberValidationFailure("assignments.continue_topic", "only allowed on single-item external calls"), nil
+			}
+			if !hasExternalCard(cards, a.Ref) {
+				if isUnavailableExternalRef(unavailable, a.Ref) {
+					return MemberUnavailableFailure(ReasonTargetCooldown, "目标暂处于冷却中，本轮未发送，请勿以展示名称猜测引用或改投其他目标。"), nil
+				}
+				if hasDir {
+					if len(cards) == 0 && len(unavailable) > 0 {
+						return MemberUnavailableFailure(ReasonTargetCooldown, "当前授权外部目标均处于冷却中，本轮未发送，请稍后重试。"), nil
+					}
+					return MemberUnavailableFailure(ReasonNoAuthorizedTargets, ""), nil
+				}
 			}
 			if op.Action == "followup" {
 				op.Assignments[i].Continue = true
@@ -573,7 +678,7 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 	return res, err
 }
 
-func (m *memberDelegate) spawnInternalBatch(ctx context.Context, op memberOperation, cards []ExternalMember) (*types.ToolResult, error) {
+func (m *memberDelegate) spawnInternalBatch(ctx context.Context, op memberOperation, cards []ExternalMember, unavailable []UnavailableExternalMember) (*types.ToolResult, error) {
 	w := m.worker
 	if w == nil || w.binding == nil || w.resolve == nil {
 		return memberFailure("denied", "none", "当前会话未启用成员解析。"), nil
@@ -588,6 +693,11 @@ func (m *memberDelegate) spawnInternalBatch(ctx context.Context, op memberOperat
 		name, _ := strings.CutPrefix(a.Ref, "internal:")
 		for _, card := range cards {
 			if a.AgentID == card.Ref || name == card.Ref {
+				return MemberFailure("wrong_route", "none"), nil
+			}
+		}
+		for _, u := range unavailable {
+			if a.AgentID == u.Name || name == u.Name {
 				return MemberFailure("wrong_route", "none"), nil
 			}
 		}

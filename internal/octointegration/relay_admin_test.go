@@ -34,6 +34,7 @@ func relayAdminSetup(t *testing.T) (*RelayStore, *relayCheck, RelayTarget, *Scop
 	router.GET("/targets/:target_id/rule", h.RelayRule)
 	router.PUT("/targets/:target_id/rule", h.SaveRelayRule)
 	router.POST("/targets/:target_id/preview", h.PreviewRelayRule)
+	router.POST("/targets/:target_id/reset-cooldown", h.ResetRelayTargetCooldown)
 	return store, checker, target, parent, router
 }
 
@@ -247,4 +248,80 @@ func TestRelayCatalogPagingAndMalformedPolicy(t *testing.T) {
 	require.NotContains(t, result, "broken-secret")
 	next := relayRequest(t, router, http.MethodGet, path+"&offset=1", nil, false, 200)
 	require.Contains(t, next, `"data":[]`)
+}
+
+func TestRelayAdminResetCooldown(t *testing.T) {
+	s, _, target, _, router := relayAdminSetup(t)
+	ctx := t.Context()
+	second, err := s.RegisterTarget(ctx, 1, "relay", "dedicated-two", "expert")
+	require.NoError(t, err)
+
+	// Seed health claim for target, non-health claim for target, health claim for sibling target, and tenant 2 health claim.
+	require.NoError(t, s.db.Exec(
+		`INSERT INTO octo_relay_claims (tenant_id, kind, request_key, target_id, revision, child, seq) VALUES
+		(1, 'health', 'hk-1', ?, 1, '9999999999999', 4),
+		(1, 'question', 'qk-1', ?, 1, 'sub', 1),
+		(1, 'health', 'hk-2', ?, 1, '9999999999999', 3),
+		(2, 'health', 'hk-other', ?, 1, '9999999999999', 3)`,
+		target.ID, target.ID, second.ID, target.ID,
+	).Error)
+
+	// Cross-tenant target reset returns 404 and leaves tenant 1's claim intact.
+	relayRequest(t, router, http.MethodPost, "/targets/"+target.ID+"/reset-cooldown", nil, true, http.StatusNotFound)
+	relayRequest(t, router, http.MethodPost, "/targets/missing-target/reset-cooldown", nil, false, http.StatusNotFound)
+
+	// API-key principal is denied even if tenant matches.
+	apiRouter := gin.New()
+	h := NewHandler(s.db)
+	apiRouter.POST("/targets/:target_id/reset-cooldown", func(c *gin.Context) {
+		c.Set(types.TenantIDContextKey.String(), uint64(1))
+		c.Request = c.Request.WithContext(types.WithTenantAPIKeyScope(c.Request.Context(), types.TenantAPIKeyScope{FullAccess: true}))
+		h.ResetRelayTargetCooldown(c)
+	})
+	apiReq := httptest.NewRequest(http.MethodPost, "/targets/"+target.ID+"/reset-cooldown", nil)
+	apiW := httptest.NewRecorder()
+	apiRouter.ServeHTTP(apiW, apiReq)
+	require.Equal(t, http.StatusForbidden, apiW.Code)
+
+	// First reset clears only tenant 1 target health claim.
+	res1 := relayRequest(t, router, http.MethodPost, "/targets/"+target.ID+"/reset-cooldown", nil, false, http.StatusOK)
+	var body1 struct {
+		Success  bool   `json:"success"`
+		TargetID string `json:"target_id"`
+		Cleared  int64  `json:"cleared"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(res1), &body1))
+	require.True(t, body1.Success)
+	require.Equal(t, target.ID, body1.TargetID)
+	require.Equal(t, int64(1), body1.Cleared)
+
+	var remainingTargetHealth, remainingTargetQuestion, remainingSiblingHealth, remainingTenant2Health int64
+	require.NoError(t, s.db.Table("octo_relay_claims").Where("tenant_id = 1 AND kind = 'health' AND target_id = ?", target.ID).Count(&remainingTargetHealth).Error)
+	require.NoError(t, s.db.Table("octo_relay_claims").Where("tenant_id = 1 AND kind = 'question' AND target_id = ?", target.ID).Count(&remainingTargetQuestion).Error)
+	require.NoError(t, s.db.Table("octo_relay_claims").Where("tenant_id = 1 AND kind = 'health' AND target_id = ?", second.ID).Count(&remainingSiblingHealth).Error)
+	require.NoError(t, s.db.Table("octo_relay_claims").Where("tenant_id = 2 AND kind = 'health' AND target_id = ?", target.ID).Count(&remainingTenant2Health).Error)
+	require.Zero(t, remainingTargetHealth)
+	require.Equal(t, int64(1), remainingTargetQuestion)
+	require.Equal(t, int64(1), remainingSiblingHealth)
+	require.Equal(t, int64(1), remainingTenant2Health)
+
+	// Idempotent second reset returns cleared: 0 with 200 OK.
+	res2 := relayRequest(t, router, http.MethodPost, "/targets/"+target.ID+"/reset-cooldown", nil, false, http.StatusOK)
+	var body2 struct {
+		Success  bool   `json:"success"`
+		TargetID string `json:"target_id"`
+		Cleared  int64  `json:"cleared"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(res2), &body2))
+	require.True(t, body2.Success)
+	require.Equal(t, target.ID, body2.TargetID)
+	require.Zero(t, body2.Cleared)
+
+	// Audit event emitted for each reset.
+	var audits []types.AuditLog
+	require.NoError(t, s.db.Where("tenant_id = 1 AND action = ?", "octo.relay.cooldown.reset").Order("id ASC").Find(&audits).Error)
+	require.Len(t, audits, 2)
+	require.Contains(t, string(audits[0].Details), target.ID)
+	require.Contains(t, string(audits[0].Details), `"cleared":1`)
+	require.Contains(t, string(audits[1].Details), `"cleared":0`)
 }

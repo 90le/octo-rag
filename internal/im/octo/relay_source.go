@@ -34,7 +34,7 @@ type cachedHTTPResponse struct {
 	fetchedAt time.Time
 }
 
-// turnAuthCache is strictly turn-scoped (one qaRequest / RunProductRelay).
+// turnAuthCache is strictly turn-scoped (one qaRequest / ProductRelay call).
 // It is NEVER shared across turns or stored on Adapter. Entries expire after
 // a short TTL (15s), are keyed by bot credential fingerprint + method + path,
 // and are evicted immediately when a forceFresh check fails. External writes
@@ -595,4 +595,80 @@ func assignedRelayQuestion(original, folded string, t oi.RelayTarget, assignment
 		}
 	}
 	return "", false
+}
+
+// leadEvidenceForTargets strictly pairs each non-local RelaySummarySource 1:1
+// with its exact authorized RelayTarget so concurrent multi-target results can
+// never swap source display names or source_ref tokens.
+func (f *relayChannel) leadEvidenceForTargets(ctx context.Context, targets []oi.RelayTarget, sources []oi.RelaySummarySource) (string, error) {
+	type evidence struct {
+		Source    string `json:"source,omitempty"`
+		SourceRef string `json:"source_ref,omitempty"`
+		oi.RelaySummarySource
+		FilesOffered []attachmentOffer `json:"attachments,omitempty"`
+	}
+	data := make([]evidence, 0, len(sources))
+	targetRefs := make(map[string]string, len(targets))
+	showNames := im.OctoTeamPolicyFor(f.channel).ShowNames
+	index := 0
+	for _, source := range sources {
+		item := evidence{RelaySummarySource: source}
+		if !source.Local {
+			if index >= len(targets) {
+				return "", oi.ErrRelayDenied
+			}
+			target := targets[index]
+			if target.ID == "" || !target.Enabled {
+				return "", oi.ErrRelayDenied
+			}
+			index++
+			name, e := f.store.RelaySourceName(ctx, target)
+			if e != nil {
+				return "", e
+			}
+			if !showNames {
+				name = "外部智能体"
+			}
+			if source.External && source.DisplayName != "" && source.DisplayName != name {
+				return "", oi.ErrRelayDenied
+			}
+			item.Source = name
+			source.Intent = f.intentFor(target)
+			item.Intent = source.Intent
+			item.FilesOffered = f.attachmentOffers(ctx, target, source.Attachments)
+			if f.in.Track != nil {
+				f.in.Track(target.ID, func(c context.Context) error { return f.CheckRelayOrigin(c, target, f.origin) })
+			}
+			if f.in.Cite != nil && (source.Text != "" || len(item.FilesOffered) > 0) && (!source.Clarify || source.Intent == oi.RelayRequest) && !source.Insufficient {
+				// The transport does not assert delivery. The authorized output
+				// journal reports each selected file after the Lead finishes.
+				if len(item.FilesOffered) > 0 {
+					source.Files = 0
+					if source.Text == "" {
+						source.Text = "已收到外部原件：" + item.FilesOffered[0].Name
+					}
+				}
+				marker, e := f.citation(ctx, target, source)
+				if e != nil {
+					return "", e
+				}
+				if marker != "" {
+					if prevRef, dup := targetRefs[target.ID]; dup && prevRef != marker {
+						return "", oi.ErrRelayDenied
+					}
+					targetRefs[target.ID] = marker
+				}
+				item.SourceRef = marker
+			}
+		}
+		data = append(data, item)
+	}
+	if index != len(targets) {
+		return "", oi.ErrRelayDenied
+	}
+	raw, marshalErr := json.Marshal(data)
+	if marshalErr != nil {
+		return "", oi.ErrRelayDenied
+	}
+	return string(raw), nil
 }

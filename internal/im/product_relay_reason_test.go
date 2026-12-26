@@ -24,8 +24,20 @@ import (
 
 type stubProductRelayAdapter struct{ Adapter }
 
-func (stubProductRelayAdapter) RunProductRelay(context.Context, ProductRelayInput) (bool, error) {
+func (stubProductRelayAdapter) DiscoverCapabilities(context.Context, ProductDiscoverRequest) (ProductDiscoveryResult, error) {
+	return ProductDiscoveryResult{}, nil
+}
+
+func (stubProductRelayAdapter) DispatchAssignments(context.Context, ProductDispatchRequest) (bool, error) {
 	return false, nil
+}
+
+func (stubProductRelayAdapter) DispatchFixedSeat(context.Context, ProductFixedSeatRequest) (bool, error) {
+	return false, nil
+}
+
+func (stubProductRelayAdapter) RecoverPendingTurn(context.Context, ProductRecoverRequest) (bool, string, error) {
+	return false, "", nil
 }
 
 type relayDownloaderAdapter struct{ *relayBridgeAdapter }
@@ -248,11 +260,10 @@ func TestProductConsultationUnavailableReasonGranularity(t *testing.T) {
 		target := oi.RelayTarget{ID: "private-target", Enabled: true, Revision: 3}
 		var dispatched atomic.Int32
 		var seenTextOnly atomic.Bool
-		a.run = func(ctx context.Context, in ProductRelayInput) (bool, error) {
-			if in.Discover != nil {
-				in.Discover([]ProductCapability{{Ref: "live-ref", Summary: "口径助手", Target: target}})
-				return false, nil
-			}
+		a.discover = func(context.Context, ProductDiscoverRequest) (ProductDiscoveryResult, error) {
+			return ProductDiscoveryResult{Capabilities: []ProductCapability{{Ref: "live-ref", Summary: "口径助手", Target: target}}}, nil
+		}
+		a.dispatch = func(ctx context.Context, in ProductDispatchRequest) (bool, error) {
 			dispatched.Add(1)
 			seenTextOnly.Store(in.TextOnlyMode && in.AttachmentsStripped)
 			if len(in.Assignments) != 1 || in.Assignments[0].Intent == oi.RelayRequest {

@@ -248,8 +248,7 @@ func (s *Service) resumeOctoTeam(ctx context.Context, source Adapter, channelID 
 				threadID = msg.ThreadID
 			}
 			req.userKey = makeUserKey(channelID, msg.UserID, msg.ChatID, threadID)
-			var delivered string
-			s.runProductRelay(locked, req, nil, &delivered)
+			delivered, _ := s.recoverProductRelay(locked, req)
 			if delivered == "" {
 				return ErrScopeDenied
 			}

@@ -103,10 +103,6 @@ func TestGoldenSemanticNoFalsePositivesAndSecretRedaction(t *testing.T) {
 func TestGoldenDeterministicOptOutsAndUnknownCommands(t *testing.T) {
 	t.Run("slash_commands_and_unknown_commands", func(t *testing.T) {
 		s, g, _, in := routeFixture(t, "auto")
-		in.Embedder = routeEmbeddings(func([]string) ([][]float32, error) {
-			t.Fatal("slash command must not reach embedder")
-			return nil, nil
-		})
 
 		cases := []struct {
 			input       string
@@ -617,10 +613,6 @@ func TestGoldenWave25Questions(t *testing.T) {
 		localIn := baseIn
 		localIn.Question = nlQuestion
 		localIn.LocalOnly = true
-		localIn.Embedder = routeEmbeddings(func([]string) ([][]float32, error) {
-			t.Fatal("local-only turn must not reach embedder")
-			return nil, nil
-		})
 		decision, err := s.Route(t.Context(), 1, localIn)
 		require.NoError(t, err)
 		require.Equal(t, localRelay("local_only"), decision)

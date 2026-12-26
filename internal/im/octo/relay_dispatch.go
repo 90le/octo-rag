@@ -37,13 +37,13 @@ func (a *Adapter) ExternalWaitStopped(msg *im.IncomingMessage) bool {
 	return ok && w.Choice == "stop"
 }
 
-func (a *Adapter) validExternalWait(in im.ProductRelayInput, prior relayClaim, w relayWindow) bool {
+func (a *Adapter) validExternalWait(in relayInput, prior relayClaim, w relayWindow) bool {
 	return w.Owner == in.WaitOwner && w.Plan == prior.Child &&
 		strings.HasPrefix(prior.Child, "lead:") && a.productExecutor != nil &&
-		in.Discover != nil && in.Collect == nil && in.Fixed == nil && len(in.Assignments) == 0
+		(in.recoverMode || in.Discover != nil) && in.Collect == nil && in.Fixed == nil && len(in.Assignments) == 0
 }
 
-func (a *Adapter) canResumeExternal(in im.ProductRelayInput, prior relayClaim) bool {
+func (a *Adapter) canResumeExternal(in relayInput, prior relayClaim) bool {
 	w, ok := readRelayWindow(in.Message.Extra[relayWindowKey])
 	if !ok || !a.validExternalWait(in, prior, w) || w.Choice == "stop" {
 		return false
@@ -83,9 +83,292 @@ func (b *relayDropBuckets) warn(ctx context.Context, stage, strategy string, can
 	)
 }
 
-// RunProductRelay separates read-only discovery from execution by the Lead.
-// With no enabled target the original channel keeps all of its behavior.
-func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) (handled bool, resultErr error) {
+func discoveryCardName(summary string) string {
+	trimmed := strings.TrimSpace(summary)
+	if trimmed == "" {
+		return ""
+	}
+	var card oi.RelayCandidateCard
+	if json.Unmarshal([]byte(trimmed), &card) == nil {
+		return strings.TrimSpace(card.Name)
+	}
+	if strings.HasPrefix(trimmed, "{") {
+		return ""
+	}
+	return trimmed
+}
+
+var _ im.ProductRelay = (*Adapter)(nil)
+
+// DiscoverCapabilities performs read-only capability discovery for an
+// authenticated IM turn. Never initiates an external question or leaks
+// unauthorized targets.
+func (a *Adapter) DiscoverCapabilities(ctx context.Context, req im.ProductDiscoverRequest) (im.ProductDiscoveryResult, error) {
+	var empty im.ProductDiscoveryResult
+	if a.db == nil || a.api == nil || req.Message == nil || req.Channel == nil || req.Scope == nil ||
+		req.Recheck == nil || req.TenantID != a.tenantID || req.ChannelID != a.channelID || req.AgentID != req.Channel.AgentID || req.AccountID != req.Scope.AccountID {
+		return empty, nil
+	}
+	hasAttachment := im.OctoMessageHasAttachment(req.Message)
+	hasExplicitText := im.OctoMessageHasExplicitText(req.Message)
+	if hasAttachment && !hasExplicitText {
+		return empty, nil
+	}
+	if req.Message.ChatType != im.ChatTypeGroup {
+		access, _ := oi.NewStore(a.db).ResolveExternalAccess(ctx, oi.ExternalAccessRequest{
+			TenantID:        req.TenantID,
+			ChannelID:       req.ChannelID,
+			AgentID:         req.AgentID,
+			ScopeID:         req.ScopeID,
+			DM:              true,
+			AllowDM:         req.AllowDM,
+			HasAttachment:   hasAttachment,
+			HasExplicitText: hasExplicitText,
+			SkipTargetScan:  true,
+		})
+		if !access.Enabled {
+			var b relayDropBuckets
+			b.policyDisabled.Add(1)
+			b.warn(ctx, "dm_gate", access.Strategy, 0, 0)
+			return empty, nil
+		}
+	}
+	textOnly := (hasAttachment && hasExplicitText) || req.TextOnlyMode || req.AttachmentsStripped
+	db := a.db.WithContext(ctx)
+	var prior relayClaim
+	receiptQuery := db.Model(&relayClaim{}).Where("tenant_id = ? AND kind = 'plan' AND request_key = ?", a.tenantID,
+		relayKey(req.ChannelID, req.Message.MessageID)).Limit(1).Find(&prior)
+	if err := receiptQuery.Error; err != nil {
+		if relaySchemaAbsent(err) {
+			return empty, nil
+		}
+		return empty, err
+	}
+	if receiptQuery.RowsAffected != 0 || req.Message.Extra[teamEpochKey] != "" {
+		return empty, oi.ErrRelayDenied
+	}
+	if !req.AllowsProductInquiry() {
+		return empty, nil
+	}
+	if req.UseFixedTeam != nil && req.UseFixedTeam(ctx) {
+		return empty, nil
+	}
+	var enabled int64
+	if err := db.Model(&oi.RelayTarget{}).Where("tenant_id = ? AND enabled = ?", a.tenantID, true).Count(&enabled).Error; err != nil || enabled == 0 {
+		return empty, nil
+	}
+	var receipt Inbox
+	if err := a.inboxQuery(ctx, req.Message.MessageID).Take(&receipt).Error; err != nil || receipt.State != "processing" {
+		return empty, oi.ErrRelayDenied
+	}
+	if receipt.CreatedAt.IsZero() {
+		return empty, nil
+	}
+	o := oi.RelayOrigin{ChannelID: a.channelID, ScopeID: req.ScopeID, SessionID: req.SessionID, UserID: req.Message.UserID, Generation: receipt.CreatedAt.UnixNano()}
+	cache := newTurnAuthCache()
+	ctx = withTurnAuthCache(ctx, cache, false)
+	in := relayInput{ProductRelayTurnBase: req.ProductRelayTurnBase}
+	f := &relayChannel{
+		healthOwner:  uuid.NewString(),
+		healthSeen:   &sync.Map{},
+		settledSyncs: newSettledSyncCache(),
+		relaySource:  &relaySource{source: a, channel: req.Channel, msg: req.Message, scope: req.Scope, origin: o, original: req.Message.MessageID, authCache: cache},
+		in:           in,
+		discover:     true,
+		claims:       relayClaims{a.db},
+		store:        oi.NewStore(a.db),
+	}
+	if !f.consultationEnabled(ctx) {
+		return empty, nil
+	}
+	original, role, err := f.inspect(ctx)
+	if err != nil {
+		return empty, nil
+	}
+	permit, strategy, err := f.store.ExpertRestrictions(ctx, a.tenantID, req.AgentID, o.ScopeID)
+	if err != nil || strategy == "local_only" {
+		return empty, nil
+	}
+	f.strategy = strategy
+	if _, err := f.LoadRelayInput(ctx, a.tenantID, o, f.original); err != nil {
+		return empty, nil
+	}
+	var blocked []string
+	var discoveryBuckets relayDropBuckets
+	f.candidates, blocked, err = f.store.ExpertBindingsWithBlocked(ctx, a.tenantID, o.ScopeID, role, permit, original)
+	if len(blocked) > 0 && err == nil {
+		discoveryBuckets.policyDisabled.Add(int32(len(blocked)))
+		logger.Infof(ctx, "[Relay] isolated %d restricted target(s); continuing with %d authorized target(s)", len(blocked), len(f.candidates))
+	}
+	if err != nil || len(f.candidates) == 0 {
+		if err == nil {
+			discoveryBuckets.warn(ctx, "discovery", strategy, len(blocked), 0)
+		}
+		return empty, nil
+	}
+	// No model, local retrieval, plan, thread or external question in discovery.
+	// Cards describe authorized responsibilities, never network destinations.
+	var cardsMu sync.Mutex
+	var cards []im.ProductCapability
+	var unavailable []im.UnavailableProductMember
+	eg, egCtx := errgroup.WithContext(ctx)
+	eg.SetLimit(5)
+	originGroup := req.Message.Extra["octo_group_id"]
+	for _, target := range f.candidates {
+		if target.GroupID == originGroup {
+			discoveryBuckets.sameGroup.Add(1)
+			continue
+		}
+		t := target
+		eg.Go(func() error {
+			if f.recheck(egCtx) != nil || f.candidates[t.ID] != t || f.verifyExpertAccess(egCtx, t) != nil {
+				discoveryBuckets.policyDisabled.Add(1)
+				return nil
+			}
+			if err := f.CheckRelayOrigin(egCtx, t, o); err != nil {
+				if errors.Is(err, oi.ErrRelayRevoked) {
+					discoveryBuckets.grantExpired.Add(1)
+				} else {
+					discoveryBuckets.originFailed.Add(1)
+				}
+				return nil
+			}
+			summary, e := f.store.RelayCapabilitySummary(egCtx, t, strategy, original)
+			if e != nil || summary == "" {
+				discoveryBuckets.cardInvalid.Add(1)
+				return nil
+			}
+			cardName := discoveryCardName(summary)
+			if cardName == "" {
+				discoveryBuckets.cardInvalid.Add(1)
+				return nil
+			}
+			cooling, retryAfterS, e := (relayHealth{f.claims, t, f.healthOwner, f.healthSeen}).remainingCooldown(egCtx, time.Now())
+			if e != nil || cooling {
+				discoveryBuckets.cooldown.Add(1)
+				if e == nil && cooling {
+					cardsMu.Lock()
+					unavailable = append(unavailable, im.UnavailableProductMember{
+						Name:        cardName,
+						Status:      "cooldown",
+						RetryAfterS: retryAfterS,
+					})
+					cardsMu.Unlock()
+				}
+				return nil
+			}
+			if textOnly && strings.HasPrefix(strings.TrimSpace(summary), "{") {
+				var cardObj map[string]any
+				if json.Unmarshal([]byte(summary), &cardObj) == nil {
+					cardObj["text_only_mode"] = true
+					cardObj["attachments_stripped"] = true
+					if raw, marshalErr := json.Marshal(cardObj); marshalErr == nil {
+						summary = string(raw)
+					}
+				}
+			}
+			cardsMu.Lock()
+			cards = append(cards, im.ProductCapability{
+				Ref:     uuid.NewString(),
+				Summary: summary,
+				Target:  t,
+			})
+			cardsMu.Unlock()
+			return nil
+		})
+	}
+	_ = eg.Wait()
+	if len(cards) > 0 || len(unavailable) > 0 {
+		if recheckErr := f.recheck(ctx); recheckErr != nil {
+			discoveryBuckets.originFailed.Add(int32(len(cards) + len(unavailable)))
+			cards = nil
+			unavailable = nil
+		} else {
+			slices.SortFunc(cards, func(a, b im.ProductCapability) int { return strings.Compare(a.Summary, b.Summary) })
+			slices.SortFunc(unavailable, func(a, b im.UnavailableProductMember) int {
+				if cmp := strings.Compare(a.Name, b.Name); cmp != 0 {
+					return cmp
+				}
+				if a.RetryAfterS < b.RetryAfterS {
+					return -1
+				}
+				if a.RetryAfterS > b.RetryAfterS {
+					return 1
+				}
+				return 0
+			})
+		}
+	}
+	discoveryBuckets.warn(ctx, "discovery", strategy, len(f.candidates)+len(blocked), len(cards))
+	return im.ProductDiscoveryResult{Capabilities: cards, Unavailable: unavailable}, nil
+}
+
+// DispatchAssignments executes Lead-assigned or planner-routed external
+// consultations for an authenticated IM turn.
+func (a *Adapter) DispatchAssignments(ctx context.Context, req im.ProductDispatchRequest) (bool, error) {
+	in := relayInput{
+		ProductRelayTurnBase: req.ProductRelayTurnBase,
+		ExternalSlots:        req.ExternalSlots,
+		QuestionConfirmed:    req.QuestionConfirmed,
+		RegisterFile:         req.RegisterFile,
+		Track:                req.Track,
+		Collect:              req.Collect,
+		PriorTargets:         req.PriorTargets,
+		Cite:                 req.Cite,
+		Assignments:          req.Assignments,
+		Review:               req.Review,
+		Model:                req.Model,
+		Local:                req.Local,
+		LocalGap:             req.LocalGap,
+		Reply:                req.Reply,
+	}
+	return a.runRelayDispatch(ctx, in)
+}
+
+// DispatchFixedSeat binds approved external seats for a fixed team.
+func (a *Adapter) DispatchFixedSeat(ctx context.Context, req im.ProductFixedSeatRequest) (bool, error) {
+	if req.Fixed == nil || len(req.Assignments) == 0 {
+		return true, oi.ErrRelayDenied
+	}
+	in := relayInput{
+		ProductRelayTurnBase: req.ProductRelayTurnBase,
+		Fixed:                req.Fixed,
+		Assignments:          req.Assignments,
+		RegisterFile:         req.RegisterFile,
+		Track:                req.Track,
+		Cite:                 req.Cite,
+		Local:                req.Local,
+		LocalGap:             req.LocalGap,
+		Reply:                func(context.Context, string) error { return im.ErrScopeDenied },
+	}
+	return a.runRelayDispatch(ctx, in)
+}
+
+// RecoverPendingTurn resumes or reconciles a previously claimed external
+// relay turn without starting a new question.
+func (a *Adapter) RecoverPendingTurn(ctx context.Context, req im.ProductRecoverRequest) (bool, string, error) {
+	var deliveredText string
+	in := relayInput{
+		ProductRelayTurnBase: req.ProductRelayTurnBase,
+		Model:                req.Model,
+		Local:                req.Local,
+		LocalGap:             req.LocalGap,
+		recoverMode:          true,
+	}
+	if req.Reply != nil {
+		in.Reply = func(send context.Context, text string) error {
+			if err := req.Reply(send, text); err != nil {
+				return err
+			}
+			deliveredText = text
+			return nil
+		}
+	}
+	handled, err := a.runRelayDispatch(ctx, in)
+	return handled, deliveredText, err
+}
+
+func (a *Adapter) runRelayDispatch(ctx context.Context, in relayInput) (handled bool, resultErr error) {
 	if a.db == nil || a.api == nil || in.Message == nil || in.Channel == nil || in.Scope == nil ||
 		in.Recheck == nil || (in.Reply == nil && in.Collect == nil) || in.TenantID != a.tenantID || in.ChannelID != a.channelID || in.AgentID != in.Channel.AgentID || in.AccountID != in.Scope.AccountID {
 		return false, nil
@@ -135,6 +418,9 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 		}
 		return true, err
 	}
+	if in.recoverMode && claimed == 0 {
+		return true, oi.ErrRelayDenied
+	}
 	if in.Message.Extra[teamEpochKey] != "" {
 		window, valid := readRelayWindow(in.Message.Extra[relayWindowKey])
 		if !valid {
@@ -156,7 +442,7 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	// Only the same live fixed parent may add a new seat. Its original
 	// receipt stays fenced against every other parent and legacy replay.
 	if claimed != 0 && strings.HasPrefix(prior.Child, "fixed:") {
-		if in.Fixed == nil || in.Discover != nil || prior.Child != fixedParentKey(in.Fixed) {
+		if in.Fixed == nil || in.recoverMode || prior.Child != fixedParentKey(in.Fixed) {
 			return true, oi.ErrRelayDenied
 		}
 		claimed = 0
@@ -169,7 +455,7 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	}
 	additional := in.Collect != nil
 	if additional {
-		if !recoverLead || in.Fixed != nil || in.Discover != nil ||
+		if !recoverLead || in.Fixed != nil || in.recoverMode ||
 			len(in.Assignments) < 1 || len(in.Assignments) > maxBatch ||
 			len(in.PriorTargets) < 1 || len(in.PriorTargets)+len(in.Assignments) > total {
 			return true, oi.ErrRelayDenied
@@ -188,25 +474,24 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	if claimed != 0 {
 		// A Lead's interrupted receipt is not a legacy relay. Never invoke a
 		// fresh decision model or emit a second reply on this replay.
-		if recoverLead && (in.Discover == nil || in.Fixed != nil || len(in.Assignments) != 0) {
+		if recoverLead && (!in.recoverMode || in.Fixed != nil || len(in.Assignments) != 0) {
 			return true, oi.ErrRelayDenied
 		}
-		in.Discover = nil
 		defer func() {
 			if !handled {
 				handled, resultErr = true, oi.ErrRelayDenied
 			}
 		}()
 	}
-	// Check the whole turn before splitting or resolving a quoted follow-up.
+	// Check the whole turn before resolving a quoted follow-up.
 	// Previously claimed questions must still fail closed on replay.
 	if !in.AllowsProductInquiry() {
 		return false, nil
 	}
-	if !additional && len(in.Assignments) > 0 && (claimed != 0 || in.Discover != nil || (in.Fixed == nil && in.Review == nil)) {
+	if !additional && len(in.Assignments) > 0 && (claimed != 0 || in.recoverMode || (in.Fixed == nil && in.Review == nil)) {
 		return true, oi.ErrRelayDenied
 	}
-	if in.Fixed != nil && (claimed != 0 || (in.Discover == nil && len(in.Assignments) == 0)) {
+	if in.Fixed != nil && (claimed != 0 || len(in.Assignments) == 0) {
 		return true, oi.ErrRelayDenied
 	}
 	if in.Fixed == nil && claimed == 0 && in.UseFixedTeam != nil && in.UseFixedTeam(ctx) {
@@ -234,7 +519,7 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	}
 	// Pin one bounded decision cache to the receipt. Missing models fail
 	// closed inside the planner and cannot reactivate legacy rule dispatch.
-	if !recoverLead && in.Discover == nil && len(in.Assignments) == 0 {
+	if !recoverLead && len(in.Assignments) == 0 {
 		f.planner = oi.NewRelayPlanner(in.Model)
 	}
 	original, role, err := f.inspect(ctx)
@@ -250,20 +535,11 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	if err != nil {
 		return false, nil
 	}
-	var blocked []string
-	var discoveryBuckets relayDropBuckets
-	f.candidates, blocked, err = f.store.ExpertBindingsWithBlocked(ctx, a.tenantID, o.ScopeID, role, permit, original)
-	if len(blocked) > 0 && err == nil {
-		discoveryBuckets.policyDisabled.Add(int32(len(blocked)))
-		logger.Infof(ctx, "[Relay] isolated %d restricted target(s); continuing with %d authorized target(s)", len(blocked), len(f.candidates))
-	}
+	f.candidates, _, err = f.store.ExpertBindingsWithBlocked(ctx, a.tenantID, o.ScopeID, role, permit, original)
 	if err == nil && in.Fixed != nil {
 		in.Fixed.Filter(f.candidates)
 	}
 	if err != nil || len(f.candidates) == 0 {
-		if err == nil && in.Discover != nil {
-			discoveryBuckets.warn(ctx, "discovery", strategy, len(blocked), 0)
-		}
 		return false, nil
 	}
 	if recoverLead {
@@ -326,76 +602,6 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 			return true, oi.ErrRelayDenied
 		}
 	}
-	if in.Discover != nil && claimed == 0 {
-		// No model, local retrieval, plan, thread or external question in discovery.
-		// Cards describe authorized responsibilities, never network destinations.
-		var cardsMu sync.Mutex
-		var cards []im.ProductCapability
-		eg, egCtx := errgroup.WithContext(ctx)
-		eg.SetLimit(5)
-		originGroup := in.Message.Extra["octo_group_id"]
-		for _, target := range f.candidates {
-			if target.GroupID == originGroup {
-				discoveryBuckets.sameGroup.Add(1)
-				continue
-			}
-			t := target
-			eg.Go(func() error {
-				if f.recheck(egCtx) != nil || f.candidates[t.ID] != t || f.verifyExpertAccess(egCtx, t) != nil {
-					discoveryBuckets.policyDisabled.Add(1)
-					return nil
-				}
-				usable, e := (relayHealth{f.claims, t, f.healthOwner, f.healthSeen}).available(egCtx, time.Now(), false)
-				if e != nil || !usable {
-					discoveryBuckets.cooldown.Add(1)
-					return nil
-				}
-				if err := f.CheckRelayOrigin(egCtx, t, o); err != nil {
-					if errors.Is(err, oi.ErrRelayRevoked) {
-						discoveryBuckets.grantExpired.Add(1)
-					} else {
-						discoveryBuckets.originFailed.Add(1)
-					}
-					return nil
-				}
-				summary, e := f.store.RelayCapabilitySummary(egCtx, t, strategy, original)
-				if e != nil || summary == "" {
-					discoveryBuckets.cardInvalid.Add(1)
-					return nil
-				}
-				if textOnly && strings.HasPrefix(strings.TrimSpace(summary), "{") {
-					var cardObj map[string]any
-					if json.Unmarshal([]byte(summary), &cardObj) == nil {
-						cardObj["text_only_mode"] = true
-						cardObj["attachments_stripped"] = true
-						if raw, marshalErr := json.Marshal(cardObj); marshalErr == nil {
-							summary = string(raw)
-						}
-					}
-				}
-				cardsMu.Lock()
-				cards = append(cards, im.ProductCapability{
-					Ref:     uuid.NewString(),
-					Summary: summary,
-					Target:  t,
-				})
-				cardsMu.Unlock()
-				return nil
-			})
-		}
-		_ = eg.Wait()
-		if len(cards) > 0 {
-			if recheckErr := f.recheck(ctx); recheckErr != nil {
-				discoveryBuckets.originFailed.Add(int32(len(cards)))
-				cards = nil
-			} else {
-				slices.SortFunc(cards, func(a, b im.ProductCapability) int { return strings.Compare(a.Summary, b.Summary) })
-				in.Discover(cards)
-			}
-		}
-		discoveryBuckets.warn(ctx, "discovery", strategy, len(f.candidates)+len(blocked), len(cards))
-		return false, nil
-	}
 	for _, choice := range in.Assignments {
 		if f.candidates[choice.Target.ID] != choice.Target {
 			var b relayDropBuckets
@@ -439,14 +645,6 @@ func (a *Adapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) 
 	}
 	s := f.store.Relay(f)
 	d, err := s.Route(ctx, a.tenantID, input)
-	// Only compatibility requests can take the historical split path.
-	splitQuestion := err == nil && d.Reason == "mixed_question" || input.Planner == nil && errors.Is(err, oi.ErrInvalid) && strings.Contains(input.Question, "\n")
-	if len(in.Assignments) == 0 && splitQuestion && f.followup == "" && strings.ContainsAny(input.Question, ";；\n") {
-		split := oi.RelayDecision{Action: "clarify", Reason: "mixed_question"}
-		if _, e := s.ProductParts(ctx, a.tenantID, input, split); e == nil {
-			d, err = split, nil
-		}
-	}
 	if err == nil && d.Reason == "cooldown" && claimed == 0 && f.recheck(ctx) == nil {
 		if in.Fixed != nil {
 			return true, oi.ErrRelayDenied
