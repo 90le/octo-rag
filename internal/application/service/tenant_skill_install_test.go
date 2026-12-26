@@ -1909,6 +1909,16 @@ func TestStartMaintenanceSessionMarksAndScopesTheSession(t *testing.T) {
 	require.Equal(t, "Skill install", sess.Title)
 }
 
+var (
+	_ SessionPlacer            = failingPlacer{}
+	_ SessionPlacer            = (*maintenancePlacerStub)(nil)
+	_ sandbox.Manager          = (*failingDestroyManager)(nil)
+	_ sandbox.SessionDestroyer = (*failingDestroyManager)(nil)
+	_ sandbox.Manager          = (*panickingDestroyManager)(nil)
+	_ sandbox.SessionDestroyer = (*panickingDestroyManager)(nil)
+	_ sandbox.Manager          = nonDestroyerManager{}
+)
+
 type failingPlacer struct{}
 
 func (failingPlacer) Place(context.Context, sandboxalloc.PlaceRequest) (allocation.Assignment, error) {

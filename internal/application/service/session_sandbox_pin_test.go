@@ -449,6 +449,8 @@ func (r configMapResolver) Resolve(_ context.Context, _ uint64, configID string)
 	return m, nil
 }
 
+var _ SessionPlacer = (*recordingPlacer)(nil)
+
 type recordingPlacer struct {
 	calls    []sandboxalloc.PlaceRequest
 	released []string

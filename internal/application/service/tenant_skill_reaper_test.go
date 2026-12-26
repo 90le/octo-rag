@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
@@ -750,13 +751,20 @@ func (f *reaperFixture) live(snapshotID string) {
 }
 
 var (
-	_ skillReaperStore              = (*reaperSkillStore)(nil)
-	_ skillSnapshotLedger           = (*reaperSkillStore)(nil)
-	_ skillReaperConfigReader       = (*reaperConfigStore)(nil)
-	_ sandboxConfigEnumerator       = (*reaperConfigStore)(nil)
-	_ sandbox.TenantSandboxResolver = (*reaperSandboxResolver)(nil)
-	_ skillSnapshotLister           = (*reaperSnapshotProvider)(nil)
-	_ skillSnapshotDeleter          = (*reaperSnapshotProvider)(nil)
+	_ skillReaperStore                         = (*reaperSkillStore)(nil)
+	_ skillSnapshotLedger                      = (*reaperSkillStore)(nil)
+	_ skillReaperConfigReader                  = (*reaperConfigStore)(nil)
+	_ sandboxConfigEnumerator                  = (*reaperConfigStore)(nil)
+	_ repository.TenantSandboxConfigRepository = (*reaperConfigStore)(nil)
+	_ repository.TenantSandboxConfigRepository = (*multiConfigReaperStore)(nil)
+	_ sandboxConfigEnumerator                  = (*multiConfigReaperStore)(nil)
+	_ sandbox.TenantSandboxResolver            = (*reaperSandboxResolver)(nil)
+	_ sandbox.TenantSandboxResolver            = (*configRoutingResolver)(nil)
+	_ skillSnapshotLister                      = (*reaperSnapshotProvider)(nil)
+	_ skillSnapshotDeleter                     = (*reaperSnapshotProvider)(nil)
+	_ sandbox.Manager                          = (*reapableDockerProvider)(nil)
+	_ skillSnapshotDeleter                     = (*reapableDockerProvider)(nil)
+	_ skillSnapshotLister                      = (*reapableDockerProvider)(nil)
 )
 
 type reaperSkillStore struct {
@@ -1097,7 +1105,7 @@ type reapableDockerProvider struct {
 	staleSweepErr     error
 }
 
-func (p *reapableDockerProvider) DeleteSnapshot(_ context.Context, snapshotID string) error {
+func (p *reapableDockerProvider) DeleteSnapshot(ctx context.Context, snapshotID string) error {
 	p.deleteCalls++
 	if p.deleteHook != nil {
 		if err := p.deleteHook(snapshotID, p.deleteCalls); err != nil {
@@ -1106,7 +1114,7 @@ func (p *reapableDockerProvider) DeleteSnapshot(_ context.Context, snapshotID st
 		p.deleted = append(p.deleted, snapshotID)
 		return nil
 	}
-	return p.reaperSnapshotProvider.DeleteSnapshot(context.Background(), snapshotID)
+	return p.reaperSnapshotProvider.DeleteSnapshot(ctx, snapshotID)
 }
 
 func (p *reapableDockerProvider) ReapStoppedContainersForSnapshot(
@@ -1134,6 +1142,10 @@ type multiConfigReaperStore struct {
 	configs []*types.TenantSandboxConfigEntity
 }
 
+func (s *multiConfigReaperStore) Create(context.Context, *types.TenantSandboxConfigEntity) error {
+	panic("Create is outside the reaper surface")
+}
+
 func (s *multiConfigReaperStore) ListAll(context.Context) ([]*types.TenantSandboxConfigEntity, error) {
 	return s.configs, nil
 }
@@ -1147,6 +1159,34 @@ func (s *multiConfigReaperStore) GetByID(
 		}
 	}
 	return nil, nil
+}
+
+func (s *multiConfigReaperStore) ListByTenant(context.Context, uint64) ([]*types.TenantSandboxConfigEntity, error) {
+	panic("ListByTenant is outside the reaper surface")
+}
+
+func (s *multiConfigReaperStore) Update(context.Context, *types.TenantSandboxConfigEntity) error {
+	panic("Update is outside the reaper surface")
+}
+
+func (s *multiConfigReaperStore) SoftDelete(context.Context, uint64, string) error {
+	panic("SoftDelete is outside the reaper surface")
+}
+
+func (s *multiConfigReaperStore) SetCordon(context.Context, uint64, string, time.Time) error {
+	panic("SetCordon is outside the reaper surface")
+}
+
+func (s *multiConfigReaperStore) ClearCordon(context.Context, uint64, string) error {
+	panic("ClearCordon is outside the reaper surface")
+}
+
+func (s *multiConfigReaperStore) RefreshCordon(context.Context, uint64, string, time.Time, time.Time) error {
+	panic("RefreshCordon is outside the reaper surface")
+}
+
+func (s *multiConfigReaperStore) ClearCordonIf(context.Context, uint64, string, time.Time) error {
+	panic("ClearCordonIf is outside the reaper surface")
 }
 
 type configRoutingResolver struct {
