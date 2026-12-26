@@ -575,3 +575,89 @@ func TestFileDeliverySaveOnlyDeferredStaysPendingProjectCommit(t *testing.T) {
 	require.JSONEq(t, `{"saved":false,"delivered":false,"pending_project_commit":true,"name":"report.txt"}`, result.Output)
 	require.False(t, HasDeliveredFile(ctx))
 }
+
+func TestGoldenGQ08ConciseFileDeliveryAndDeliverableRequests(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		prompt   string
+		fileName string
+		content  string
+		wantText bool
+	}{
+		{name: "concise_md_no_space", prompt: "给我md", fileName: "summary.md", content: "# Summary\n", wantText: true},
+		{name: "concise_md_with_space", prompt: "给我 md", fileName: "summary.md", content: "# Summary\n", wantText: true},
+		{name: "concise_txt_with_space", prompt: "给我 txt", fileName: "notes.txt", content: "notes", wantText: true},
+		{name: "concise_xlsx_binary", prompt: "给我xlsx", fileName: "report.xlsx", content: "a,b\n1,2", wantText: false},
+		{name: "deliverable_result_send_me", prompt: "把结果发给我", fileName: "result.md", content: "# Result\n", wantText: true},
+		{name: "deliverable_summary_send_me_short", prompt: "把整理结果发我", fileName: "summary.md", content: "# Summary\n", wantText: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.False(t, ExplicitlyProhibitsFileDelivery(tc.prompt))
+			require.True(t, WantsFileDelivery(tc.prompt))
+			require.True(t, WantsExplicitFileSend(tc.prompt))
+			require.True(t, MatchesRequestedArtifactType(tc.prompt, tc.fileName))
+
+			p := testPrincipal()
+			p.AllowFileDelivery = true
+			p.IsDirect = false
+			p.MessageText = tc.prompt
+			var sent []string
+			ctx := WithFileDeliverySink(principalContext(p), func(_ context.Context, file *ReportArtifact) error {
+				sent = append(sent, file.Name)
+				return nil
+			}, allowMarkdownScope)
+			args, err := json.Marshal(map[string]string{"name": tc.fileName, "content": tc.content})
+			require.NoError(t, err)
+			result, err := NewFileDeliveryTool().Execute(ctx, args)
+			require.NoError(t, err)
+			require.NotContains(t, result.Error, "The user must explicitly request a file or attachment.")
+			if tc.wantText {
+				require.True(t, result.Success, result.Error)
+				require.True(t, HasDeliveredFile(ctx))
+				require.Equal(t, []string{tc.fileName}, sent)
+			} else {
+				require.False(t, result.Success)
+				require.Contains(t, result.Error, "generate binary files in the sandbox")
+				require.Empty(t, sent)
+			}
+		})
+	}
+
+	require.False(t, MatchesRequestedArtifactType("给我md", "summary.txt"))
+	require.False(t, MatchesRequestedArtifactType("给我 txt", "summary.md"))
+	require.True(t, MatchesRequestedArtifactType("给我纯文本", "summary.md"))
+	require.True(t, MatchesRequestedArtifactType("请把cmd参数发给我", "summary.txt"))
+	require.True(t, MatchesRequestedArtifactType("请把context内容发给我", "summary.md"))
+
+	for _, prompt := range []string{
+		"把报错信息发给我",
+		"把这个问题的原因发我",
+		"给我介绍一下产品",
+		"这个文件内容是什么？",
+		"请回答知识库问题",
+		"不要发送文件",
+		"只在沙箱生成文件，不要发到群里",
+		"先不要发我",
+		"请把cmd参数发给我",
+		"请把context内容发给我",
+	} {
+		t.Run("reject_"+prompt, func(t *testing.T) {
+			require.False(t, WantsFileDelivery(prompt))
+			require.False(t, WantsExplicitFileSend(prompt))
+
+			p := testPrincipal()
+			p.AllowFileDelivery = true
+			p.IsDirect = false
+			p.MessageText = prompt
+			calls := 0
+			ctx := WithFileDeliverySink(principalContext(p), func(context.Context, *ReportArtifact) error {
+				calls++
+				return nil
+			}, allowMarkdownScope)
+			result, err := NewFileDeliveryTool().Execute(ctx, json.RawMessage(`{"name":"summary.md","content":"blocked"}`))
+			require.NoError(t, err)
+			require.False(t, result.Success)
+			require.Zero(t, calls)
+		})
+	}
+}

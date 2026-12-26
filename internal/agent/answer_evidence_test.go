@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/answerevidence"
 	"github.com/Tencent/WeKnora/internal/event"
@@ -543,4 +544,189 @@ func TestExecuteLoopDeliversBusinessSupportWithoutTechnicalRetry(t *testing.T) {
 			require.Equal(t, answer, state.FinalAnswer)
 		})
 	}
+}
+
+func TestExecutePreservesGoldenNonRepositoryAndSubagentEditingOutputs(t *testing.T) {
+	t.Run("GQ-01 document citation lookup returns citation without source overwrite", func(t *testing.T) {
+		const query = "提到某竞品对比的是哪个文件？文件叫什么名字？"
+		require.Equal(t, answerevidence.IntentNone, answerevidence.Classify(query))
+		model := &mockChat{responses: []mockResponse{{chunks: []types.StreamResponse{{
+			ResponseType: types.ResponseTypeAnswer,
+			Content:      "提到该竞品对比的文件是《某竞品分析报告.pdf》（第 4 页）。",
+			Done:         true,
+			FinishReason: "stop",
+		}}}}}
+		engine := newTestEngine(t, model)
+		engine.toolRegistry = agenttools.NewToolRegistry()
+		ctx := answerevidence.WithContract(t.Context(), query)
+		require.True(t, answerevidence.DocumentLookup(ctx))
+		require.False(t, answerevidence.NeedsEvidenceRetry(ctx, "提到该竞品对比的文件是《某竞品分析报告.pdf》（第 4 页）。"))
+		require.Empty(t, answerevidence.FallbackReply(ctx))
+
+		state, err := engine.Execute(ctx, "session", "message", query, nil)
+		require.NoError(t, err)
+		require.True(t, state.IsComplete)
+		require.Equal(t, "提到该竞品对比的文件是《某竞品分析报告.pdf》（第 4 页）。", state.FinalAnswer)
+	})
+
+	t.Run("GQ-02 revision with current version preserves full v0.3 output", func(t *testing.T) {
+		const query = "请把 B 的 v0.2 版本作为当前版本，复核后继续编辑输出 v0.3 全文"
+		const answer = "# 方案 v0.3\n\n基于 v0.2 复核后的完整正文内容。"
+		require.Equal(t, answerevidence.IntentNone, answerevidence.Classify(query))
+		model := &mockChat{responses: []mockResponse{{chunks: []types.StreamResponse{{
+			ResponseType: types.ResponseTypeAnswer,
+			Content:      answer,
+			Done:         true,
+			FinishReason: "stop",
+		}}}}}
+		engine := newTestEngine(t, model)
+		engine.toolRegistry = agenttools.NewToolRegistry()
+		ctx := answerevidence.WithContract(t.Context(), query)
+		require.False(t, answerevidence.NeedsEvidenceRetry(ctx, answer))
+		require.Empty(t, answerevidence.FallbackReply(ctx))
+
+		state, err := engine.Execute(ctx, "session", "message", query, nil)
+		require.NoError(t, err)
+		require.True(t, state.IsComplete)
+		require.Equal(t, answer, state.FinalAnswer)
+	})
+
+	t.Run("GQ-03 GQ-06 GQ-23 ordinary and doc lookup turns preserve output", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			query  string
+			answer string
+			lookup bool
+		}{
+			{
+				name:   "GQ-03",
+				query:  "提到旧版某产品线（非 2.0 新版）的是哪份文档？",
+				answer: "提到旧版该产品线的是《产品线历史口径说明.docx》。",
+				lookup: true,
+			},
+			{
+				name:   "GQ-06",
+				query:  "帮我问问某监测产品助手：短视频平台的竞价广告和合约广告都可以监测吗？",
+				answer: "某监测产品助手反馈：支持竞价广告与合约广告监测，具体以平台口径为准。",
+			},
+			{
+				name:   "GQ-23",
+				query:  "配置外部智能体时出现某个未收录提示或区域开关置灰，是什么原因？",
+				answer: "未收录提示通常因连接未入库或当前工作区开关未启用，请检查外部连接配置。",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				require.Equal(t, answerevidence.IntentNone, answerevidence.Classify(tc.query))
+				model := &mockChat{responses: []mockResponse{{chunks: []types.StreamResponse{{
+					ResponseType: types.ResponseTypeAnswer,
+					Content:      tc.answer,
+					Done:         true,
+					FinishReason: "stop",
+				}}}}}
+				engine := newTestEngine(t, model)
+				engine.toolRegistry = agenttools.NewToolRegistry()
+				ctx := answerevidence.WithContract(t.Context(), tc.query)
+				require.Equal(t, tc.lookup, answerevidence.DocumentLookup(ctx))
+				require.False(t, answerevidence.NeedsEvidenceRetry(ctx, tc.answer))
+				require.Empty(t, answerevidence.FallbackReply(ctx))
+
+				state, err := engine.Execute(ctx, "session", "message", tc.query, nil)
+				require.NoError(t, err)
+				require.True(t, state.IsComplete)
+				require.Equal(t, tc.answer, state.FinalAnswer)
+			})
+		}
+	})
+
+	t.Run("GQ-22 subagent workspace revision without repo tools preserves edited output", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			query  string
+			answer string
+		}{
+			{
+				name:   "shared markdown current version edit",
+				query:  "修订 /workspace/collab/shared.md：把 B 的 v0.2 版本作为当前版本，复核后继续编辑输出 v0.3 全文",
+				answer: "# shared.md v0.3\n\n已完成复核与合并修订。",
+			},
+			{
+				name:   "subagent non-repo generic latest wording",
+				query:  "产品 X 的最新版本是什么？请整理当前工作区文档中的口径。",
+				answer: "根据当前工作区草稿整理的产品 X 口径如下。",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				r, b := engineCollaboration(t)
+				ctx, cancel := context.WithTimeout(b.Context(t.Context()), 5*time.Second)
+				defer cancel()
+				model := &mockChat{responses: []mockResponse{{chunks: []types.StreamResponse{{
+					ResponseType: types.ResponseTypeAnswer,
+					Content:      tc.answer,
+					Done:         true,
+					FinishReason: "stop",
+				}}}}}
+				type runResult struct {
+					state *types.AgentState
+					err   error
+				}
+				done := make(chan runResult, 1)
+				r.Run = func(runCtx context.Context, w collaboration.Work) (collaboration.Result, error) {
+					engine := newTestEngine(t, model)
+					engine.toolRegistry = agenttools.NewToolRegistry()
+					engine.SetCollaboration(&collaboration.Binding{Runtime: r, Scope: b.Scope, Child: &w})
+					state, err := engine.Execute(runCtx, "session", "message", tc.query, nil)
+					done <- runResult{state: state, err: err}
+					if err != nil {
+						return collaboration.Result{}, err
+					}
+					return collaboration.Result{Answer: state.FinalAnswer}, nil
+				}
+				_, err := r.Spawn(ctx, b.Scope, "spawn", "worker", "a", "{}", tc.query)
+				require.NoError(t, err)
+				r.Tick(ctx)
+				res := <-done
+				require.NoError(t, res.err)
+				require.True(t, res.state.IsComplete)
+				require.Equal(t, 1, model.callCount)
+				require.Equal(t, tc.answer, res.state.FinalAnswer)
+			})
+		}
+	})
+
+	t.Run("subagent without tools still blocks explicit repo or official release claims", func(t *testing.T) {
+		const query = "octo-android 最新版本是什么？"
+		r, b := engineCollaboration(t)
+		ctx, cancel := context.WithTimeout(b.Context(t.Context()), 5*time.Second)
+		defer cancel()
+		model := &mockChat{responses: []mockResponse{{chunks: []types.StreamResponse{{
+			ResponseType: types.ResponseTypeAnswer,
+			Content:      "最新版本是 v9.9.9。",
+			Done:         true,
+			FinishReason: "stop",
+		}}}}}
+		type runResult struct {
+			state *types.AgentState
+			err   error
+		}
+		done := make(chan runResult, 1)
+		r.Run = func(runCtx context.Context, w collaboration.Work) (collaboration.Result, error) {
+			engine := newTestEngine(t, model)
+			engine.toolRegistry = agenttools.NewToolRegistry()
+			engine.SetCollaboration(&collaboration.Binding{Runtime: r, Scope: b.Scope, Child: &w})
+			state, err := engine.Execute(runCtx, "session", "message", query, nil)
+			done <- runResult{state: state, err: err}
+			if err != nil {
+				return collaboration.Result{}, err
+			}
+			return collaboration.Result{Answer: state.FinalAnswer}, nil
+		}
+		_, err := r.Spawn(ctx, b.Scope, "spawn", "worker", "a", "{}", query)
+		require.NoError(t, err)
+		r.Tick(ctx)
+		res := <-done
+		require.NoError(t, res.err)
+		require.True(t, res.state.IsComplete)
+		require.Contains(t, res.state.FinalAnswer, "当前对话无法查询官方发布记录")
+		require.NotContains(t, res.state.FinalAnswer, "v9.9.9")
+	})
 }

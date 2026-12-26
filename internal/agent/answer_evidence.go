@@ -28,8 +28,12 @@ func TurnTools(ctx context.Context, registry *tools.ToolRegistry) *tools.ToolReg
 func (e *AgentEngine) bindEvidenceTools(ctx context.Context) (context.Context, func()) {
 	original := e.toolRegistry
 	e.toolRegistry = TurnTools(ctx, original)
-	ctx = answerevidence.WithToolScope(ctx, hasRegisteredTool(e, retrieval.ToolSourceBrowse),
-		hasRegisteredTool(e, retrieval.ToolGitHubReleaseLookup))
+	hasSource := hasRegisteredTool(e, retrieval.ToolSourceBrowse)
+	hasRelease := hasRegisteredTool(e, retrieval.ToolGitHubReleaseLookup)
+	ctx = answerevidence.WithToolScope(ctx, hasSource, hasRelease)
+	if e.collaboration != nil && e.collaboration.Child != nil && !hasSource && !hasRelease {
+		ctx = answerevidence.WithSubagentScope(ctx)
+	}
 	return ctx, func() { e.toolRegistry = original }
 }
 

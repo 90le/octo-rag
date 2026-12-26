@@ -179,3 +179,91 @@ func TestDocumentLookupKeepsDistinctProofObligations(t *testing.T) {
 		require.True(t, needs.has(IntentRelease))
 	}
 }
+
+func TestDocumentAndEditingClausesDoNotTriggerReleaseOverride(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		query          string
+		documentLookup bool
+	}{
+		{
+			name:           "GQ-01 competitor comparison file lookup",
+			query:          "提到某竞品对比的是哪个文件？文件叫什么名字？",
+			documentLookup: true,
+		},
+		{
+			name:  "GQ-02 revision with current version and full text",
+			query: "请把 B 的 v0.2 版本作为当前版本，复核后继续编辑输出 v0.3 全文",
+		},
+		{
+			name:           "GQ-03 old product line doc lookup",
+			query:          "提到旧版某产品线（非 2.0 新版）的是哪份文档？",
+			documentLookup: true,
+		},
+		{
+			name:  "GQ-06 single named external assistant business question",
+			query: "帮我问问某监测产品助手：短视频平台的竞价广告和合约广告都可以监测吗？",
+		},
+		{
+			name:  "GQ-22 workspace shared markdown collaboration revision",
+			query: "创建 2 个子智能体交替修订同一个 /workspace/collab/shared.md 文件，把 B 的 v0.2 版本作为当前版本，复核后继续编辑输出 v0.3 全文",
+		},
+		{
+			name:  "GQ-23 external agent config troubleshooting",
+			query: "配置外部智能体时出现某个未收录提示或区域开关置灰，是什么原因？",
+		},
+		{
+			name:  "bare current version without release question",
+			query: "请沿用当前版本并继续补充第三章正文",
+		},
+		{
+			name:  "pure revision output update text",
+			query: "输出更新内容",
+		},
+		{
+			name:  "editing markdown and output update text",
+			query: "编辑 report.md，输出更新内容",
+		},
+		{
+			name:  "draft template editing update summary",
+			query: "请基于旧版方案模板修订草稿并输出更新内容",
+		},
+		{
+			name:  "docx and xlsx revision with current version",
+			query: "以当前版本为基础编辑报告.docx 并同步更新附表.xlsx",
+		},
+		{
+			name:  "contract draft revision",
+			query: "将这份合同草稿作为当前版本继续修改",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, IntentNone, Classify(tc.query))
+			ctx := WithToolScope(WithContract(t.Context(), tc.query), false, false)
+			require.Equal(t, tc.documentLookup, DocumentLookup(ctx))
+			require.False(t, NeedsEvidenceRetry(ctx, "已完成处理，以下是完整结果。"))
+			require.False(t, NeedsSynthesisFallback(ctx))
+			require.Empty(t, FallbackReply(ctx))
+		})
+	}
+
+	for _, releaseQuery := range []string{
+		"产品 X 的最新版本是什么？",
+		"产品 X 的当前版本是什么？",
+		"产品 X 的当前版本是多少？",
+		"What is the current version of Product X?",
+		"合同管理系统最新版本是什么？",
+		"octo-android 当前版本是什么？",
+		"GitHub 最新版本更新内容是什么？",
+		"官方发布的更新内容是什么？",
+		"请查官方发布记录和版本发布日志",
+		"编辑 report.md，另外产品 X 的最新发布是什么？",
+		"编辑 report.md，另外产品 X 的更新日志是什么？",
+		"编辑 report.md，另外产品 X 的发行说明是什么？",
+		"编辑 report.md，另外产品 X 的 release notes 是什么？",
+	} {
+		t.Run("release/"+releaseQuery, func(t *testing.T) {
+			require.Equal(t, IntentRelease, Classify(releaseQuery))
+		})
+	}
+}

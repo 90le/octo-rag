@@ -521,3 +521,286 @@ func TestGoldenResolveExternalAccessAttachmentAndDM(t *testing.T) {
 		require.Equal(t, AccessBlockerAttachmentTurn, d.PrimaryBlocker)
 	})
 }
+
+func TestGoldenWave25Questions(t *testing.T) {
+	t.Run("GQ-04_multi_target_consultation_and_1_to_1_attribution", func(t *testing.T) {
+		ps, grant, first, baseIn := plannerFixture(t)
+		ctx := t.Context()
+
+		rA := sampleRelayRule(baseIn.Origin.ScopeID)
+		rA.Name = "产品助手 A"
+		rA.Responsibility = "产品 A 核心定位与差异"
+		tA := publishPlannerRule(t, ps, first, rA)
+
+		second, err := ps.RegisterTarget(ctx, 1, "relay", "peer-b", "expert")
+		require.NoError(t, err)
+		rB := sampleRelayRule(baseIn.Origin.ScopeID)
+		rB.Name = "产品助手 B"
+		rB.Responsibility = "产品 B 核心定位与差异"
+		tB := publishPlannerRule(t, ps, second, rB)
+
+		third, err := ps.RegisterTarget(ctx, 1, "relay", "peer-c", "expert")
+		require.NoError(t, err)
+		rC := sampleRelayRule(baseIn.Origin.ScopeID)
+		rC.Name = "产品助手 C"
+		rC.Responsibility = "产品 C 核心定位与差异"
+		tC := publishPlannerRule(t, ps, third, rC)
+
+		grant.ids = []string{tA.ID, tB.ID, tC.ID}
+		const q = "请分别咨询产品助手 A、产品助手 B 和产品助手 C，对比三款产品的核心定位与差异"
+
+		noInt, noExt := types.OctoTurnRestrictions(q)
+		require.False(t, noInt)
+		require.False(t, noExt)
+		require.False(t, relayLocalOnly(q))
+		require.True(t, RelayDisclosureSafe(q, true))
+		require.Equal(t, RelayConsult, RelayQuestionIntent(q))
+
+		store := NewStore(ps.db)
+		bindings, blocked, err := store.ExpertBindingsWithBlocked(ctx, 1, baseIn.Origin.ScopeID, "member", func(string) bool { return true }, q)
+		require.NoError(t, err)
+		require.Empty(t, blocked)
+		require.Len(t, bindings, 3)
+
+		for _, target := range []RelayTarget{tA, tB, tC} {
+			summary, sumErr := store.RelayCapabilitySummary(ctx, target, "auto", q)
+			require.NoError(t, sumErr)
+			require.NotEmpty(t, summary)
+		}
+
+		in := baseIn
+		in.Question = q
+		subQuestions := []string{
+			"请说明产品助手 A 的核心定位与差异",
+			"请说明产品助手 B 的核心定位与差异",
+			"请说明产品助手 C 的核心定位与差异",
+		}
+		require.NoError(t, in.BindLeadRelays([]RelayTarget{tA, tB, tC}, subQuestions))
+		decision, err := ps.Route(ctx, 1, in)
+		require.NoError(t, err)
+		require.Equal(t, "clarify", decision.Action)
+		require.Equal(t, "compare", decision.Reason)
+		require.Equal(t, relaySelectionPin{tA.ID, tA.Revision}, decision.comparison[0])
+		require.Equal(t, relaySelectionPin{tB.ID, tB.Revision}, decision.comparison[1])
+		require.Equal(t, relaySelectionPin{tC.ID, tC.Revision}, decision.comparison[2])
+	})
+
+	t.Run("GQ-05_local_only_explicit_restriction_and_deregex_contract", func(t *testing.T) {
+		t.Setenv("SYSTEM_AES_KEY", strings.Repeat("x", 32))
+		s, g, target, baseIn := routeFixture(t, "auto")
+		store := NewStore(s.db)
+		var scope Scope
+		require.NoError(t, s.db.Where("tenant_id = 1 AND id = ?", baseIn.Origin.ScopeID).Take(&scope).Error)
+		relaySourceFixture(t, store, &scope)
+		require.NoError(t, s.db.AutoMigrate(&types.CustomAgent{}))
+		require.NoError(t, s.db.Create(&types.CustomAgent{
+			TenantID: 1, ID: baseIn.AgentID, Name: "Entry",
+			Config: types.CustomAgentConfig{ModelID: "m", AgentMode: types.AgentModeSmartReasoning},
+		}).Error)
+		require.NoError(t, s.db.Create(&relayGrant{TenantID: 1, TargetID: target.ID, Revision: target.Revision, GrantDigest: "synthetic"}).Error)
+
+		const nlQuestion = "某指标怎么算？本轮先不要转询，你结合知识库自己答"
+		// 1. Pure NL phrasing does NOT trigger regex matchers in Wave 2.
+		nlParsed := types.ParseTurnRestrictions(nlQuestion)
+		require.Equal(t, types.TurnRestrictions{}, nlParsed)
+		noInt, noExt := types.ApplyTurnRestrictionFlags(nlParsed.NoInternal, nlParsed.NoExternal, false, false, false)
+		require.False(t, noInt)
+		require.False(t, noExt)
+		require.False(t, relayLocalOnly(nlQuestion))
+
+		// 2. Structured TurnRestrictions / LocalOnly flag blocks external relay & preserves local QA.
+		applied := nlParsed.Apply(true, false, false)
+		require.True(t, applied.NoInternal)
+		require.True(t, applied.NoExternal)
+
+		callsBefore := g.calls
+		localIn := baseIn
+		localIn.Question = nlQuestion
+		localIn.LocalOnly = true
+		localIn.Embedder = routeEmbeddings(func([]string) ([][]float32, error) {
+			t.Fatal("local-only turn must not reach embedder")
+			return nil, nil
+		})
+		decision, err := s.Route(t.Context(), 1, localIn)
+		require.NoError(t, err)
+		require.Equal(t, localRelay("local_only"), decision)
+		require.Empty(t, decision.TargetID)
+		require.Equal(t, callsBefore, g.calls)
+
+		accessLocal, err := store.ResolveExternalAccess(t.Context(), ExternalAccessRequest{
+			TenantID: 1, AgentID: baseIn.AgentID, ScopeID: scope.ID, Role: "member",
+			Question: nlQuestion, LocalOnly: true,
+			ChannelPolicyCheck: func(map[string]any) bool { return true },
+		})
+		require.NoError(t, err)
+		require.False(t, accessLocal.Enabled)
+		require.Equal(t, AccessBlockerLocalOnly, accessLocal.PrimaryBlocker)
+
+		// 3. Explicit slash prefix /no-external sets NoExternal deterministically & blocks relay.
+		const slashQuestion = "/no-external " + nlQuestion
+		slashParsed := types.ParseTurnRestrictions(slashQuestion)
+		require.False(t, slashParsed.NoInternal)
+		require.True(t, slashParsed.NoExternal)
+		slashInt, slashExt := types.ApplyTurnRestrictionFlags(slashParsed.NoInternal, slashParsed.NoExternal, false, false, false)
+		require.False(t, slashInt)
+		require.True(t, slashExt)
+		require.True(t, relayLocalOnly(slashQuestion))
+
+		slashIn := baseIn
+		slashIn.Question = slashQuestion
+		slashDecision, err := s.Route(t.Context(), 1, slashIn)
+		require.NoError(t, err)
+		require.Equal(t, localRelay("local_only"), slashDecision)
+		require.Empty(t, slashDecision.TargetID)
+		require.Equal(t, callsBefore, g.calls)
+	})
+
+	t.Run("GQ-06_single_named_target_consultation", func(t *testing.T) {
+		ps, _, first, baseIn := plannerFixture(t)
+		rule := sampleRelayRule(baseIn.Origin.ScopeID)
+		rule.Name = "某监测产品助手"
+		rule.Responsibility = "短视频平台竞价广告和合约广告监测能力"
+		target := publishPlannerRule(t, ps, first, rule)
+
+		const q = "帮我问问某监测产品助手：短视频平台的竞价广告和合约广告都可以监测吗？"
+		require.True(t, RelayDisclosureSafe(q, true))
+		require.Equal(t, RelayConsult, RelayQuestionIntent(q))
+		require.False(t, relayLocalOnly(q))
+
+		summary, err := NewStore(ps.db).RelayCapabilitySummary(t.Context(), target, "auto", q)
+		require.NoError(t, err)
+		require.NotEmpty(t, summary)
+
+		in := baseIn
+		in.Question = q
+		in.Planner = func(_ context.Context, _ string, cards []RelayCandidateCard) (RelayChoice, error) {
+			require.Len(t, cards, 1)
+			return RelayChoice{Action: "delegate", Refs: []string{cards[0].Ref}}, nil
+		}
+		decision, err := ps.Route(t.Context(), 1, in)
+		require.NoError(t, err)
+		require.Equal(t, "product", decision.Action)
+		require.Equal(t, target.ID, decision.TargetID)
+		require.Equal(t, target.Revision, decision.Revision)
+	})
+
+	t.Run("GQ-07_authorization_transparency_zero_leak", func(t *testing.T) {
+		t.Setenv("SYSTEM_AES_KEY", strings.Repeat("x", 32))
+		s, _, first, scope, _ := relayAdminSetup(t)
+		store := NewStore(s.db)
+		relaySourceFixture(t, store, scope)
+		require.NoError(t, s.db.AutoMigrate(&types.CustomAgent{}))
+		require.NoError(t, s.db.Create(&types.CustomAgent{
+			TenantID: 1, ID: "agent", Name: "Entry",
+			Config: types.CustomAgentConfig{ModelID: "m", AgentMode: types.AgentModeSmartReasoning},
+		}).Error)
+
+		// Target 1: authorized for member.
+		readyRule := sampleRelayRule(scope.ID)
+		readyRule.Name = "可用产品助手"
+		readyTarget := publishPlannerRule(t, s, first, readyRule)
+		require.NoError(t, s.db.Create(&relayGrant{TenantID: 1, TargetID: readyTarget.ID, Revision: readyTarget.Revision, GrantDigest: "synthetic"}).Error)
+
+		// Target 2: restricted to owner only (unauthorized for member).
+		restrictedReg, err := s.RegisterTarget(t.Context(), 1, "relay", "dedicated-vault", "expert")
+		require.NoError(t, err)
+		restrictedRule := sampleRelayRule(scope.ID)
+		restrictedRule.Name = "某受限助手"
+		restrictedRule.Roles = []string{"owner"}
+		restrictedTarget := publishPlannerRule(t, s, restrictedReg, restrictedRule)
+		require.NoError(t, s.db.Create(&relayGrant{TenantID: 1, TargetID: restrictedTarget.ID, Revision: restrictedTarget.Revision, GrantDigest: "synthetic"}).Error)
+
+		policyCheck := func(map[string]any) bool { return true }
+		// General inquiry returns enabled state without exposing target slices to non-admin callers.
+		const gq07 = "你现在可以咨询哪些外部智能体？为什么某助手不能问？"
+		generalDecision, err := store.ResolveExternalAccess(t.Context(), ExternalAccessRequest{
+			TenantID: 1, AgentID: "agent", ScopeID: scope.ID, Role: "member",
+			Question: gq07, ChannelPolicyCheck: policyCheck,
+		})
+		require.NoError(t, err)
+		require.True(t, generalDecision.Enabled)
+		require.Nil(t, generalDecision.AllowedTargets)
+		require.Nil(t, generalDecision.BlockedTargets)
+
+		// Admin view sees sanitized per-target breakdown (ready vs role-blocked).
+		adminDecision, err := store.ResolveExternalAccess(t.Context(), ExternalAccessRequest{
+			TenantID: 1, AgentID: "agent", ScopeID: scope.ID, Role: "member",
+			Question: gq07, ChannelPolicyCheck: policyCheck, IncludeAdminTargets: true,
+		})
+		require.NoError(t, err)
+		require.True(t, adminDecision.Enabled)
+		require.Len(t, adminDecision.AllowedTargets, 1)
+		require.Equal(t, readyTarget.ID, adminDecision.AllowedTargets[0].ID)
+		require.Len(t, adminDecision.BlockedTargets, 1)
+		require.Equal(t, restrictedTarget.ID, adminDecision.BlockedTargets[0].ID)
+		require.Equal(t, "role", adminDecision.BlockedTargets[0].Reason)
+
+		// When no ready target remains for the caller, asking about the restricted assistant returns
+		// AccessBlockerTargetRestrictedMention + sanitized fix_path with zero name/ID/BotUID leak.
+		require.NoError(t, s.db.Model(&RelayTarget{}).Where("tenant_id = 1 AND id = ?", readyTarget.ID).Update("enabled", false).Error)
+		restrictedDecision, err := store.ResolveExternalAccess(t.Context(), ExternalAccessRequest{
+			TenantID: 1, AgentID: "agent", ScopeID: scope.ID, Role: "member",
+			Question: "为什么某受限助手不能问？", ChannelPolicyCheck: policyCheck,
+		})
+		require.NoError(t, err)
+		require.False(t, restrictedDecision.Enabled)
+		require.Equal(t, AccessBlockerTargetRestrictedMention, restrictedDecision.PrimaryBlocker)
+		require.NotEmpty(t, restrictedDecision.FixPath)
+		require.Nil(t, restrictedDecision.AllowedTargets)
+		require.Nil(t, restrictedDecision.BlockedTargets)
+		for _, secret := range []string{restrictedRule.Name, restrictedTarget.ID, restrictedTarget.BotUID} {
+			require.NotContains(t, restrictedDecision.FixPath, secret)
+		}
+	})
+
+	t.Run("GQ-23_configuration_blocker_explanation_sanitized", func(t *testing.T) {
+		t.Setenv("SYSTEM_AES_KEY", strings.Repeat("x", 32))
+		s, _, target, scope, _ := relayAdminSetup(t)
+		store := NewStore(s.db)
+		relaySourceFixture(t, store, scope)
+		require.NoError(t, s.db.AutoMigrate(&types.CustomAgent{}))
+		require.NoError(t, s.db.Create(&types.CustomAgent{
+			TenantID: 1, ID: "agent", Name: "Entry",
+			Config: types.CustomAgentConfig{ModelID: "m", AgentMode: types.AgentModeSmartReasoning},
+		}).Error)
+
+		rule := sampleRelayRule(scope.ID)
+		rule.Name = "配置示例助手"
+		target = publishPlannerRule(t, s, target, rule)
+		require.NoError(t, s.db.Create(&relayGrant{TenantID: 1, TargetID: target.ID, Revision: target.Revision, GrantDigest: "synthetic"}).Error)
+
+		const gq23 = "配置外部智能体时出现某个未收录提示或区域开关置灰，是什么原因？"
+		require.True(t, RelayDisclosureSafe(gq23, true))
+		require.Equal(t, RelayConsult, RelayQuestionIntent(gq23))
+
+		// 1. Unverified / unrecorded scope blocker -> AccessBlockerPreflightFailed + sanitized fix_path.
+		require.NoError(t, s.db.Model(scope).Update("member_questions_enabled", false).Error)
+		dPreflight, err := store.ResolveExternalAccess(t.Context(), ExternalAccessRequest{
+			TenantID: 1, AgentID: "agent", ScopeID: scope.ID, Role: "member",
+			Question: gq23, ChannelPolicyCheck: func(map[string]any) bool { return true },
+		})
+		require.NoError(t, err)
+		require.False(t, dPreflight.Enabled)
+		require.Equal(t, AccessBlockerPreflightFailed, dPreflight.PrimaryBlocker)
+		require.NotEmpty(t, dPreflight.FixPath)
+		require.NotContains(t, dPreflight.FixPath, target.ID)
+		require.NotContains(t, dPreflight.FixPath, rule.Name)
+		require.NoError(t, s.db.Model(scope).Update("member_questions_enabled", true).Error)
+
+		// 2. Scope policy disabled ("区域开关置灰") -> AccessBlockerScopePolicyDisabled + sanitized fix_path.
+		require.NoError(t, s.db.Create(&ExpertPolicy{
+			TenantID: 1, Kind: "scope", OwnerID: scope.ID, Mode: "disabled",
+			TargetIDs: "[]", Strategy: "inherit", Revision: 1,
+		}).Error)
+		dScopeOff, err := store.ResolveExternalAccess(t.Context(), ExternalAccessRequest{
+			TenantID: 1, AgentID: "agent", ScopeID: scope.ID, Role: "member",
+			Question: gq23, ChannelPolicyCheck: func(map[string]any) bool { return true },
+		})
+		require.NoError(t, err)
+		require.False(t, dScopeOff.Enabled)
+		require.Equal(t, AccessBlockerScopePolicyDisabled, dScopeOff.PrimaryBlocker)
+		require.NotEmpty(t, dScopeOff.FixPath)
+		require.NotContains(t, dScopeOff.FixPath, target.ID)
+		require.NotContains(t, dScopeOff.FixPath, rule.Name)
+	})
+}

@@ -84,6 +84,7 @@ type State struct {
 	releaseTargets         map[string]string
 	releaseTargetConflicts map[string]bool
 	requiredRepos          []string
+	hasRepoTarget          bool
 	// postPreflightSourceBrowse is deliberately separate from the normal
 	// source-evidence ledger. It is enabled only after the system has already
 	// searched and read every explicitly named channel repository. At that
@@ -338,6 +339,7 @@ func WithContract(ctx context.Context, query string) context.Context {
 		documentAlternative: (intent == IntentSource || intent == IntentRelease) &&
 			!explicitSource(q) && !explicitRelease(q) && !repositoryTarget(q) &&
 			(!needs.has(IntentSource) || !needs.has(IntentRelease)),
+		hasRepoTarget:    repositoryTarget(q),
 		chinese:          containsHan(query),
 		requiredReleases: namedReleaseRepositories(query),
 		requiredRepos:    namedChannelRepositories(query),
@@ -885,7 +887,7 @@ func ShouldHoldStreamingAnswer(ctx context.Context) bool {
 // turn to request the concrete release or file body. The bound prevents loops
 // while allowing that normal two-step protocol to complete.
 func CanRetryEvidence(ctx context.Context) bool {
-	if documentOnlyScope(ctx) || unavailableProof(ctx) != 0 {
+	if documentOnlyScope(ctx) || subagentNonRepoScope(ctx) || unavailableProof(ctx) != 0 {
 		return false
 	}
 	state := stateFrom(ctx)
@@ -948,7 +950,7 @@ func isChinese(ctx context.Context) bool {
 // negative conclusion hidden behind short wording such as "yes" or a tag.
 func NeedsEvidenceRetry(ctx context.Context, answer string) bool {
 	answer = strings.TrimSpace(answer)
-	if answer == "" || documentedAnswer(ctx) {
+	if answer == "" || documentedAnswer(ctx) || subagentNonRepoScope(ctx) {
 		return false
 	}
 	if multipleNeeds(ctx) {
@@ -999,7 +1001,7 @@ func NeedsEvidenceRetry(ctx context.Context, answer string) bool {
 // NeedsSynthesisFallback prevents max-iteration synthesis from inventing a
 // conclusion after the run has already failed to obtain the required evidence.
 func NeedsSynthesisFallback(ctx context.Context) bool {
-	return !documentedAnswer(ctx) && !allRequiredEvidenceObserved(ctx)
+	return !documentedAnswer(ctx) && !subagentNonRepoScope(ctx) && !allRequiredEvidenceObserved(ctx)
 }
 
 // AllowsMissingIssue is the persistence-side gate for an automatic “missing
@@ -1204,6 +1206,9 @@ func isApprovedUncertaintyAnswer(answer string, approved ...string) bool {
 // source hard gate below is still authoritative; this prompt helps the model
 // choose the right tool before the gate needs to intervene.
 func Prompt(ctx context.Context) string {
+	if subagentNonRepoScope(ctx) {
+		return ""
+	}
 	if guidance := scopedGuidance(ctx); guidance != "" {
 		return "<answer_evidence_contract>\n" + guidance + "\n</answer_evidence_contract>"
 	}
@@ -1325,7 +1330,7 @@ func RetryNudge(ctx context.Context) string {
 }
 
 func FallbackReply(ctx context.Context) string {
-	if documentedAnswer(ctx) {
+	if documentedAnswer(ctx) || subagentNonRepoScope(ctx) {
 		return ""
 	}
 	if partial := partialReleaseReply(ctx); partial != "" {

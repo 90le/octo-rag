@@ -669,3 +669,47 @@ func TestBusinessQuestionsLeaveEvidenceDecisionsToLead(t *testing.T) {
 		})
 	}
 }
+
+func TestSubagentScopePreservesNonRepoAnswersAndEnforcesExplicitRepoTargets(t *testing.T) {
+	t.Run("subagent without repo target or tools keeps non-repo output", func(t *testing.T) {
+		for _, query := range []string{
+			"产品 X 的最新版本是什么？",
+			"请说明登录函数如何实现？",
+		} {
+			ctx := WithSubagentScope(WithToolScope(WithContract(t.Context(), query), false, false))
+			require.NotEqual(t, IntentNone, IntentFromContext(ctx))
+			require.Empty(t, Prompt(ctx))
+			require.Zero(t, unavailableProof(ctx))
+			require.False(t, CanRetryEvidence(ctx))
+			require.False(t, NeedsEvidenceRetry(ctx, "已根据工作区草稿整理完成完整正文。"))
+			require.False(t, NeedsSynthesisFallback(ctx))
+			require.False(t, ShouldHoldStreamingAnswer(ctx))
+			require.Empty(t, FallbackReply(ctx))
+		}
+	})
+
+	t.Run("subagent without tools still enforces explicit repo and official release targets", func(t *testing.T) {
+		for _, tc := range []struct {
+			query string
+			want  string
+		}{
+			{"请核实 GitHub 最新发布", "当前对话无法查询官方发布记录"},
+			{"octo-android 最新版本是什么？", "当前对话无法查询官方发布记录"},
+			{"codex-channel-octo 如何接入？", "当前对话无法查阅源码"},
+		} {
+			ctx := WithSubagentScope(WithToolScope(WithContract(t.Context(), tc.query), false, false))
+			require.NotZero(t, unavailableProof(ctx))
+			require.True(t, NeedsEvidenceRetry(ctx, "未经核验的结论"))
+			require.True(t, NeedsSynthesisFallback(ctx))
+			require.Contains(t, FallbackReply(ctx), tc.want)
+		}
+	})
+
+	t.Run("non-subagent turn without tools still blocks unverified product release claims", func(t *testing.T) {
+		ctx := WithToolScope(WithContract(t.Context(), "产品 X 的最新版本是什么？"), false, false)
+		require.NotZero(t, unavailableProof(ctx))
+		require.True(t, NeedsEvidenceRetry(ctx, "产品 X 最新版是 v9.0。"))
+		require.True(t, NeedsSynthesisFallback(ctx))
+		require.Contains(t, FallbackReply(ctx), "当前对话无法查询官方发布记录")
+	})
+}
