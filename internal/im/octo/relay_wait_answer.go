@@ -2,7 +2,6 @@ package octo
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"time"
 
@@ -187,48 +186,5 @@ func (f *relayChannel) citation(ctx context.Context, t oi.RelayTarget, source oi
 }
 
 func (f *relayChannel) leadEvidence(ctx context.Context, sources []oi.RelaySummarySource) (string, error) {
-	type evidence struct {
-		SourceRef string `json:"source_ref,omitempty"`
-		oi.RelaySummarySource
-		FilesOffered []attachmentOffer `json:"attachments,omitempty"`
-	}
-	data := make([]evidence, 0, len(sources))
-	index := 0
-	for _, source := range sources {
-		item := evidence{RelaySummarySource: source}
-		if !source.Local {
-			if index >= len(f.selected) {
-				return "", oi.ErrRelayDenied
-			}
-			target := f.selected[index]
-			source.Intent = f.intentFor(target)
-			item.Intent = source.Intent
-			item.FilesOffered = f.attachmentOffers(ctx, target, source.Attachments)
-			if f.in.Track != nil {
-				f.in.Track(target.ID, func(c context.Context) error { return f.CheckRelayOrigin(c, target, f.origin) })
-			}
-			index++
-			if f.in.Cite != nil && (source.Text != "" || len(item.FilesOffered) > 0) && (!source.Clarify || source.Intent == oi.RelayRequest) && !source.Insufficient {
-				// The transport does not assert delivery. The authorized output
-				// journal reports each selected file after the Lead finishes.
-				if len(item.FilesOffered) > 0 {
-					source.Files = 0
-					if source.Text == "" {
-						source.Text = "已收到外部原件：" + item.FilesOffered[0].Name
-					}
-				}
-				marker, e := f.citation(ctx, target, source)
-				if e != nil {
-					return "", e
-				}
-				item.SourceRef = marker
-			}
-		}
-		data = append(data, item)
-	}
-	raw, marshalErr := json.Marshal(data)
-	if marshalErr != nil {
-		return "", oi.ErrRelayDenied
-	}
-	return string(raw), nil
+	return f.leadEvidenceForTargets(ctx, f.selected, sources)
 }

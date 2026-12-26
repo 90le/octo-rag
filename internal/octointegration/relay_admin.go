@@ -12,7 +12,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Tencent/WeKnora/internal/application/access"
 	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -457,4 +459,36 @@ func (h *Handler) PreviewRelayRule(c *gin.Context) {
 		}
 	}
 	respond(c, http.StatusOK, gin.H{"candidate": match, "reason": reason, "strategy": view.Rule.Strategy, "revision": view.Revision, "dry_run": true, "sent": false}, err)
+}
+
+// ResetRelayTargetCooldown clears health cooldown claims for a single target in
+// this workspace and records an audit event.
+func (h *Handler) ResetRelayTargetCooldown(c *gin.Context) {
+	ctx, workspace, targetID := c.Request.Context(), tenant(c), c.Param("target_id")
+	if _, apiKey := types.TenantAPIKeyScopeFromContext(ctx); apiKey {
+		respond(c, 0, nil, access.ErrForbidden)
+		return
+	}
+	if workspace == 0 || !validID(targetID) {
+		respond(c, 0, nil, ErrInvalid)
+		return
+	}
+	var cleared int64
+	err := h.store.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var target RelayTarget
+		if err := tx.Where("tenant_id = ? AND id = ?", workspace, targetID).Take(&target).Error; err != nil {
+			return err
+		}
+		res := tx.Exec("DELETE FROM octo_relay_claims WHERE tenant_id = ? AND kind = ? AND target_id = ?", workspace, "health", targetID)
+		if res.Error != nil {
+			return res.Error
+		}
+		cleared = res.RowsAffected
+		return audit(tx, ctx, workspace, "", "octo.relay.cooldown.reset", map[string]any{"target_id": targetID, "cleared": cleared})
+	})
+	if err != nil {
+		respond(c, 0, nil, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "target_id": targetID, "cleared": cleared})
 }

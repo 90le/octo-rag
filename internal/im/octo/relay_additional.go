@@ -402,10 +402,29 @@ func (f *relayChannel) collectResults(ctx context.Context, tasks []im.ProductAss
 	if err := check(); err != nil {
 		return err
 	}
+	if len(tasks) == 0 || len(results) != len(tasks) || len(f.selected) != len(tasks) {
+		return oi.ErrRelayDenied
+	}
+	showNames := im.OctoTeamPolicyFor(f.channel).ShowNames
+	targets := make([]oi.RelayTarget, len(tasks))
 	sources := make([]oi.RelaySummarySource, len(tasks))
 	for i, task := range tasks {
+		if f.selected[i] != task.Target || task.Target.ID == "" {
+			return oi.ErrRelayDenied
+		}
+		name, err := f.store.RelaySourceName(ctx, task.Target)
+		if err != nil {
+			return err
+		}
+		if !showNames {
+			name = "外部智能体"
+		}
 		r := results[i]
+		targets[i] = task.Target
 		sources[i] = oi.RelaySummarySource{
+			External:       true,
+			DisplayName:    name,
+			Intent:         task.Intent,
 			Question:       task.Question,
 			Text:           r.Text,
 			Files:          len(r.Files),
@@ -415,7 +434,7 @@ func (f *relayChannel) collectResults(ctx context.Context, tasks []im.ProductAss
 			Insufficient:   r.Insufficient,
 		}
 	}
-	raw, e := f.leadEvidence(ctx, sources)
+	raw, e := f.leadEvidenceForTargets(ctx, targets, sources)
 	if e != nil {
 		return e
 	}

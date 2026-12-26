@@ -47,6 +47,7 @@ type qaRequest struct {
 	octoBinding         *octoExecutionBinding
 	teamFollowup        *octoTeamFollowup
 	productCapabilities []ProductCapability
+	productUnavailable  []UnavailableProductMember
 	teamNotice          string // fixed channel notice when requested collaboration is unavailable
 	replayed            bool   // a different worker already owns the durable input
 

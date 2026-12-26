@@ -194,7 +194,7 @@ func TestRelayCutoverIndependentExternalComparison(t *testing.T) {
 	require.EqualValues(t, 1, f.replies.Load())
 }
 
-func selectCutoverLead(t *testing.T, f *relayFlow, in im.ProductRelayInput) im.ProductRelayInput {
+func selectCutoverLead(t *testing.T, f *relayFlow, in relayInput) relayInput {
 	t.Helper()
 	var cards []im.ProductCapability
 	in.Discover = func(v []im.ProductCapability) { cards = v }

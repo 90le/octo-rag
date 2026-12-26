@@ -183,7 +183,7 @@ func TestRelayJointLocalExpertCancelAndLateArrival(t *testing.T) {
 		})
 		done := make(chan error, 1)
 		go func() {
-			_, runErr := f.a.RunProductRelay(cancelCtx, lateIn)
+			_, runErr := f.a.DispatchAssignments(cancelCtx, lateIn.toDispatchRequest())
 			done <- runErr
 		}()
 		select {

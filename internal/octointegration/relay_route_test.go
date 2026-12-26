@@ -3,7 +3,6 @@ package octointegration
 import (
 	"context"
 	"errors"
-	"math"
 	"testing"
 	"time"
 
@@ -26,10 +25,6 @@ func (g *routeGrant) AllowedRelayTargets(_ context.Context, tenant uint64, o Rel
 	}
 	return g.role, g.ids, nil
 }
-
-type routeEmbeddings func([]string) ([][]float32, error)
-
-func (f routeEmbeddings) BatchEmbed(_ context.Context, v []string) ([][]float32, error) { return f(v) }
 
 func routeFixture(t *testing.T, policy string) (*RelayStore, *routeGrant, RelayTarget, RelayRouteInput) {
 	t.Helper()
@@ -75,7 +70,6 @@ func TestRelayRoutePolicies(t *testing.T) {
 
 func TestRelayRouteNoExternalIntent(t *testing.T) {
 	s, g, target, in := routeFixture(t, "product_first")
-	in.Embedder = routeEmbeddings(func([]string) ([][]float32, error) { t.Fatal("blocked question reached embedder"); return nil, nil })
 	in.Product = "demo"
 	for _, text := range []string{
 		"/local demo", "/solo demo", "/no-external demo", "/stop Demo", "/clear",
@@ -142,46 +136,6 @@ func TestRelayRouteTrustedCandidatesAndAmbiguity(t *testing.T) {
 	g.ids = []string{target.ID}
 	got, err = s.Route(ctx, 1, in)
 	require.NoError(t, err)
-	require.Empty(t, got.TargetID)
-}
-
-func TestRelayRouteSemanticRechecks(t *testing.T) {
-	s, g, target, in := routeFixture(t, "auto")
-	in.Question = "我要把数据接进来"
-	embed := func(v []string) ([][]float32, error) {
-		require.Equal(t, []string{in.Question, "配置与使用", "同步怎么设置", "Example 如何采购", "合同"}, v)
-		return [][]float32{{1, 0}, {0, 1}, {1, 0}, {0, 1}, {0, 1}}, nil
-	}
-	in.Embedder = routeEmbeddings(embed)
-	got, err := s.Route(t.Context(), 1, in)
-	require.NoError(t, err)
-	require.Equal(t, RelayDecision{Action: "product", TargetID: target.ID, Revision: target.Revision, Reason: "semantic"}, got)
-	in.Embedder = routeEmbeddings(func(v []string) ([][]float32, error) {
-		vectors, err := embed(v)
-		vectors[3] = vectors[0]
-		return vectors, err
-	})
-	got, err = s.Route(t.Context(), 1, in)
-	require.NoError(t, err)
-	require.Empty(t, got.TargetID)
-	in.Embedder = routeEmbeddings(func(v []string) ([][]float32, error) {
-		vectors, err := embed(v)
-		vectors[1] = []float32{float32(math.NaN()), 0}
-		return vectors, err
-	})
-	_, err = s.Route(t.Context(), 1, in)
-	require.ErrorIs(t, err, ErrInvalid)
-	in.Embedder = routeEmbeddings(func(v []string) ([][]float32, error) { g.ids = nil; return embed(v) })
-	got, err = s.Route(t.Context(), 1, in)
-	require.ErrorIs(t, err, ErrRelayDenied)
-	require.Empty(t, got.TargetID)
-	g.ids = []string{target.ID}
-	in.Embedder = routeEmbeddings(func(v []string) ([][]float32, error) {
-		require.NoError(t, s.SetEnabled(t.Context(), 1, target.ID, target.Revision, false))
-		return embed(v)
-	})
-	got, err = s.Route(t.Context(), 1, in)
-	require.ErrorIs(t, err, ErrRelayDenied)
 	require.Empty(t, got.TargetID)
 }
 

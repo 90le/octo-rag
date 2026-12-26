@@ -50,7 +50,7 @@ func TestOctoProductRelayEntryModel(t *testing.T) {
 				models.row.Type = types.ModelTypeEmbedding
 			}
 			var resolver func(context.Context) (chat.Chat, error)
-			adapter.run = func(_ context.Context, in ProductRelayInput) (bool, error) {
+			adapter.recover = func(_ context.Context, in ProductRecoverRequest) (bool, string, error) {
 				require.Empty(t, models.tenants)
 				resolver = in.Model
 				// A worker cannot inject its own execution tenant.
@@ -76,9 +76,10 @@ func TestOctoProductRelayEntryModel(t *testing.T) {
 					require.Nil(t, model)
 					require.Empty(t, models.clients)
 				}
-				return true, nil
+				return true, "", nil
 			}
-			relayDispatch(t, f, f.input(t, "owner", "group", "产品如何配置"))
+			_, handled := relayRecoverDispatch(t, f, f.input(t, "owner", "group", "产品如何配置"))
+			require.True(t, handled)
 			require.NotNil(t, resolver)
 			_, err := resolver(t.Context())
 			require.ErrorIs(t, err, ErrScopeDenied)

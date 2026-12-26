@@ -649,3 +649,243 @@ func TestMemberDelegateDynamicBatchLimitsAndPollTimeout(t *testing.T) {
 	require.Equal(t, ReasonTargetCooldown, listed.Data["unavailable_reason"])
 	require.Equal(t, "目标暂处于冷却，请稍后重试。", listed.Data["fix_path"])
 }
+
+type cooldownDirectoryProbe struct {
+	*directoryProbe
+	unavailable []UnavailableExternalMember
+}
+
+func (p *cooldownDirectoryProbe) UnavailableExternalMembers() []UnavailableExternalMember {
+	return p.unavailable
+}
+
+func TestMemberDelegateListPartialCooldownAndDefensiveCopy(t *testing.T) {
+	r, _, ctx := collaborationTools(t)
+	remote := &cooldownDirectoryProbe{
+		directoryProbe: &directoryProbe{
+			memberProbe: &memberProbe{BaseTool: NewBaseTool(ToolConsultProduct, "partial cooldown", json.RawMessage(`{"type":"object"}`))},
+			cards: []ExternalMember{
+				{Ref: "ext-1", Name: "Alpha", Responsibility: "产品A口径"},
+				{Ref: "ext-2", Name: "Beta", Responsibility: "产品B口径"},
+			},
+		},
+		unavailable: []UnavailableExternalMember{
+			{Name: "Gamma\n", Status: "cooldown", RetryAfterS: 120},
+			{Name: "   ", Status: "cooldown", RetryAfterS: 30},
+		},
+	}
+	ctx = types.WithExecutionTenant(ctx, 1)
+	ctx = types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalIMUser, ID: "sender"})
+	ctx = types.WithPrincipalAuthSource(ctx, types.AuthSourceIM)
+	ctx = types.WithIMKnowledgeScope(ctx, []string{"scope"})
+	ctx = WithProductConsultation(ctx, "s-partial", remote)
+	ctx = WithToolExecContext(ctx, &ToolExecContext{SessionID: "s-partial", AssistantMessageID: "m", ToolCallID: "call"})
+	r.RegisterMemberDelegation(remote)
+
+	// Defensive copy & sanitization: mutating returned slice does not mutate probe state.
+	rawTool, err := r.GetTool(ToolDelegateAgent)
+	require.NoError(t, err)
+	delegate := rawTool.(*memberDelegate)
+	copied := delegate.unavailableDirectory()
+	require.Len(t, copied, 1)
+	require.Equal(t, UnavailableExternalMember{Name: "Gamma", Status: "cooldown", RetryAfterS: 120}, copied[0])
+	copied[0].Name = "mutated"
+	require.Equal(t, "Gamma\n", remote.unavailable[0].Name)
+
+	// list surfaces 2 healthy targets in external_members and 1 sanitized cooling target in unavailable_members.
+	res, err := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(`{"action":"list"}`))
+	require.NoError(t, err)
+	require.True(t, res.Success, res.Error)
+
+	var rawBody map[string]any
+	require.NoError(t, json.Unmarshal([]byte(res.Output), &rawBody))
+	_, hasUnavailableReason := rawBody["unavailable_reason"]
+	require.False(t, hasUnavailableReason, "partial degradation must not mark the whole turn unavailable")
+	require.EqualValues(t, 1, rawBody["unavailable_count"])
+	require.EqualValues(t, 2, res.Data["source_count"])
+
+	rawUnavailable, ok := rawBody["unavailable_members"].([]any)
+	require.True(t, ok)
+	require.Len(t, rawUnavailable, 1)
+	entry, ok := rawUnavailable[0].(map[string]any)
+	require.True(t, ok)
+	_, hasRef := entry["ref"]
+	require.False(t, hasRef, "unavailable_members entries must carry zero callable ref")
+	require.Equal(t, "Gamma", entry["name"])
+	require.Equal(t, "cooldown", entry["status"])
+	require.EqualValues(t, 120, entry["retry_after_s"])
+
+	var typedBody struct {
+		External    []ExternalMember            `json:"external_members"`
+		Unavailable []UnavailableExternalMember `json:"unavailable_members"`
+		Count       int                         `json:"unavailable_count"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(res.Output), &typedBody))
+	require.Equal(t, remote.cards, typedBody.External)
+	require.Equal(t, []UnavailableExternalMember{{Name: "Gamma", Status: "cooldown", RetryAfterS: 120}}, typedBody.Unavailable)
+	require.Equal(t, 1, typedBody.Count)
+
+	// Healthy targets remain dispatchable in parallel during partial degradation.
+	assignRes, err := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(`{"action":"assign","assignments":[{"ref":"ext-1","question":"查A口径","intent":"consult"},{"ref":"ext-2","question":"查B口径","intent":"consult"}]}`))
+	require.NoError(t, err)
+	require.True(t, assignRes.Success, assignRes.Error)
+	require.Len(t, remote.calls, 1)
+
+	// When all targets recover (unavailable empty), unavailable_members and unavailable_count are omitted.
+	remote.unavailable = nil
+	healthyRes, err := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(`{"action":"list"}`))
+	require.NoError(t, err)
+	require.True(t, healthyRes.Success, healthyRes.Error)
+	var healthyBody map[string]any
+	require.NoError(t, json.Unmarshal([]byte(healthyRes.Output), &healthyBody))
+	_, hasUnavailableMembers := healthyBody["unavailable_members"]
+	_, hasUnavailableCount := healthyBody["unavailable_count"]
+	require.False(t, hasUnavailableMembers)
+	require.False(t, hasUnavailableCount)
+}
+
+func TestMemberDelegateListAllExternalTargetsInCooldown(t *testing.T) {
+	for _, withLocal := range []bool{false, true} {
+		name := "external_only"
+		if withLocal {
+			name = "dual_mode"
+		}
+		t.Run(name, func(t *testing.T) {
+			var r *ToolRegistry
+			var ctx context.Context
+			if withLocal {
+				r, _, ctx = collaborationTools(t)
+			} else {
+				r = NewToolRegistry()
+				ctx = t.Context()
+			}
+			remote := &cooldownDirectoryProbe{
+				directoryProbe: &directoryProbe{
+					memberProbe: &memberProbe{BaseTool: NewBaseTool(ToolConsultProduct, "all cooldown", json.RawMessage(`{"type":"object"}`))},
+					cards:       nil,
+				},
+				unavailable: []UnavailableExternalMember{
+					{Name: "Alpha", Status: "cooldown", RetryAfterS: 60},
+					{Name: "Beta", Status: "", RetryAfterS: -5},
+				},
+			}
+			ctx = types.WithExecutionTenant(ctx, 1)
+			ctx = types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalIMUser, ID: "sender"})
+			ctx = types.WithPrincipalAuthSource(ctx, types.AuthSourceIM)
+			ctx = types.WithIMKnowledgeScope(ctx, []string{"scope"})
+			ctx = WithProductConsultation(ctx, "s-all-cool", remote)
+			ctx = WithToolExecContext(ctx, &ToolExecContext{SessionID: "s-all-cool", AssistantMessageID: "m", ToolCallID: "call"})
+			r.RegisterMemberDelegation(remote)
+
+			res, err := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(`{"action":"list"}`))
+			require.NoError(t, err)
+			require.True(t, res.Success, res.Error)
+			require.Equal(t, ReasonTargetCooldown, res.Data["unavailable_reason"])
+			require.EqualValues(t, 0, res.Data["source_count"])
+
+			var rawBody map[string]any
+			require.NoError(t, json.Unmarshal([]byte(res.Output), &rawBody))
+			extSlice, ok := rawBody["external_members"].([]any)
+			require.True(t, ok, "external_members must serialize as empty array")
+			require.Empty(t, extSlice)
+			require.Equal(t, ReasonTargetCooldown, rawBody["unavailable_reason"])
+			require.EqualValues(t, 2, rawBody["unavailable_count"])
+
+			var typedBody struct {
+				External    []ExternalMember            `json:"external_members"`
+				Unavailable []UnavailableExternalMember `json:"unavailable_members"`
+				Count       int                         `json:"unavailable_count"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(res.Output), &typedBody))
+			require.Empty(t, typedBody.External)
+			require.Equal(t, []UnavailableExternalMember{
+				{Name: "Alpha", Status: "cooldown", RetryAfterS: 60},
+				{Name: "Beta", Status: "cooldown", RetryAfterS: 0},
+			}, typedBody.Unavailable)
+			require.Equal(t, 2, typedBody.Count)
+		})
+	}
+}
+
+func TestMemberDelegateRejectsForgedAndCoolingTargetDispatch(t *testing.T) {
+	r, _, ctx := collaborationTools(t)
+	remote := &cooldownDirectoryProbe{
+		directoryProbe: &directoryProbe{
+			memberProbe: &memberProbe{BaseTool: NewBaseTool(ToolConsultProduct, "partial cooldown", json.RawMessage(`{"type":"object"}`))},
+			cards: []ExternalMember{
+				{Ref: "ext-1", Name: "Alpha", Responsibility: "产品A口径"},
+				{Ref: "ext-2", Name: "Beta", Responsibility: "产品B口径"},
+			},
+		},
+		unavailable: []UnavailableExternalMember{
+			{Name: "Gamma", Status: "cooldown", RetryAfterS: 90},
+		},
+	}
+	ctx = types.WithExecutionTenant(ctx, 1)
+	ctx = types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalIMUser, ID: "sender"})
+	ctx = types.WithPrincipalAuthSource(ctx, types.AuthSourceIM)
+	ctx = types.WithIMKnowledgeScope(ctx, []string{"scope"})
+	ctx = WithProductConsultation(ctx, "s-reject", remote)
+	ctx = WithToolExecContext(ctx, &ToolExecContext{SessionID: "s-reject", AssistantMessageID: "m", ToolCallID: "call"})
+	r.RegisterMemberDelegation(remote)
+
+	for _, tc := range []struct {
+		name              string
+		raw               string
+		wantCode          string
+		wantUnavailableBy string
+	}{
+		{
+			name:              "assign_display_name_of_cooling_target",
+			raw:               `{"action":"assign","assignments":[{"ref":"Gamma","question":"查询口径","intent":"consult"}]}`,
+			wantCode:          "unavailable",
+			wantUnavailableBy: ReasonTargetCooldown,
+		},
+		{
+			name:              "request_display_name_of_cooling_target",
+			raw:               `{"action":"assign","assignments":[{"ref":"Gamma","question":"原样发送","intent":"request"}]}`,
+			wantCode:          "unavailable",
+			wantUnavailableBy: ReasonTargetCooldown,
+		},
+		{
+			name:              "followup_display_name_of_cooling_target",
+			raw:               `{"action":"followup","assignments":[{"ref":"Gamma","question":"追问细节"}]}`,
+			wantCode:          "unavailable",
+			wantUnavailableBy: ReasonTargetCooldown,
+		},
+		{
+			name:              "batch_mixing_healthy_and_cooling_name",
+			raw:               `{"action":"assign","assignments":[{"ref":"ext-1","question":"查A"},{"ref":"Gamma","question":"查C"}]}`,
+			wantCode:          "unavailable",
+			wantUnavailableBy: ReasonTargetCooldown,
+		},
+		{
+			name:              "forged_unknown_ref",
+			raw:               `{"action":"assign","assignments":[{"ref":"forged-ref","question":"越权查询","intent":"consult"}]}`,
+			wantCode:          "unavailable",
+			wantUnavailableBy: ReasonNoAuthorizedTargets,
+		},
+		{
+			name:     "internal_prefix_impersonating_cooling_target",
+			raw:      `{"action":"assign","assignments":[{"ref":"internal:Gamma","question":"绕过冷却"}]}`,
+			wantCode: "wrong_route",
+		},
+		{
+			name:     "agent_id_impersonating_cooling_target",
+			raw:      `{"action":"assign","assignments":[{"ref":"internal:sub","agent_id":"Gamma","question":"绕过冷却"}]}`,
+			wantCode: "wrong_route",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(tc.raw))
+			require.NoError(t, err)
+			require.False(t, res.Success)
+			require.Equal(t, tc.wantCode, res.Data["code"])
+			require.Equal(t, "none", res.Data["dispatch"])
+			if tc.wantUnavailableBy != "" {
+				require.Equal(t, tc.wantUnavailableBy, res.Data["unavailable_reason"])
+			}
+		})
+	}
+	require.Empty(t, remote.calls, "rejected calls must never dispatch to remote")
+}

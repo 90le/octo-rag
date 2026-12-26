@@ -19,9 +19,9 @@ func turnRestrictionsWithFlags(question string, localOnly, noInternal, noExterna
 
 // AllowsProductInquiry is a veto only. The adapter must still authorize
 // the exact user, source, product and audience on each operation.
-func (in ProductRelayInput) AllowsProductInquiry() bool {
-	if in.Message == nil {
+func (b ProductRelayTurnBase) AllowsProductInquiry() bool {
+	if b.Message == nil {
 		return false
 	}
-	return !turnRestrictions(imQuestionText(in.Message), in.TurnRestrictions).noExternal
+	return !turnRestrictions(imQuestionText(b.Message), b.TurnRestrictions).noExternal
 }

@@ -283,7 +283,7 @@ type durableSingleHarness struct {
 	slot   productSlot
 	digest string
 	b      *collaboration.Binding
-	in     im.ProductRelayInput
+	in     relayInput
 	ctx    context.Context
 	window relayWindow
 	target oi.RelayTarget
@@ -414,7 +414,7 @@ func TestDurableSingleStopBeforeAskAndDelivery(t *testing.T) {
 		require.Equal(t, "cancelled", group.StatusView().Tasks[0].Status)
 		require.Zero(t, h.flow.asks.Load())
 		require.Zero(t, h.flow.replies.Load())
-		_, _ = h.flow.a.RunProductRelay(h.ctx, h.in)
+		_, _ = h.flow.a.DispatchAssignments(h.ctx, h.in.toDispatchRequest())
 		require.Zero(t, h.flow.asks.Load())
 		require.Zero(t, h.flow.replies.Load())
 	})

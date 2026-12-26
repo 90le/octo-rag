@@ -32,12 +32,15 @@ type nativeLeadAdapter struct {
 	probe *nativeLeadProbe
 }
 
-func (a *nativeLeadAdapter) RunProductRelay(ctx context.Context, in im.ProductRelayInput) (bool, error) {
+func (a *nativeLeadAdapter) DiscoverCapabilities(context.Context, im.ProductDiscoverRequest) (im.ProductDiscoveryResult, error) {
 	target := oi.RelayTarget{TenantID: 1, ID: "target", Enabled: true, Revision: 1}
-	if in.Discover != nil {
-		in.Discover([]im.ProductCapability{{Ref: "current-ref", Summary: "数据标准维度", Target: target}})
-		return false, nil
-	}
+	return im.ProductDiscoveryResult{
+		Capabilities: []im.ProductCapability{{Ref: "current-ref", Summary: "数据标准维度", Target: target}},
+	}, nil
+}
+
+func (a *nativeLeadAdapter) DispatchAssignments(ctx context.Context, in im.ProductDispatchRequest) (bool, error) {
+	target := oi.RelayTarget{TenantID: 1, ID: "target", Enabled: true, Revision: 1}
 	wantStep := int32(1)
 	if a.probe.correctRoute {
 		wantStep = 3
@@ -75,6 +78,14 @@ func (a *nativeLeadAdapter) RunProductRelay(ctx context.Context, in im.ProductRe
 		return true, err
 	}
 	return true, in.Reply(ctx, text)
+}
+
+func (a *nativeLeadAdapter) DispatchFixedSeat(context.Context, im.ProductFixedSeatRequest) (bool, error) {
+	return false, oi.ErrRelayDenied
+}
+
+func (a *nativeLeadAdapter) RecoverPendingTurn(context.Context, im.ProductRecoverRequest) (bool, string, error) {
+	return false, "", oi.ErrRelayDenied
 }
 
 func (m *nativeLeadProbe) ChatStream(ctx context.Context, msgs []chat.Message, opts *chat.ChatOptions) (<-chan types.StreamResponse, error) {

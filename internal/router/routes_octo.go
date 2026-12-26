@@ -66,6 +66,7 @@ func RegisterOctoRoutes(r *gin.RouterGroup, h *octointegration.Handler, g *rbacG
 	admin.POST("/relay/targets/:target_id/enable", h.EnableRelayTarget)
 	admin.GET("/relay/targets/:target_id/operations", h.RelayOperations)
 	admin.POST("/relay/targets/:target_id/pause", h.PauseRelayTarget)
+	admin.POST("/relay/targets/:target_id/reset-cooldown", h.ResetRelayTargetCooldown)
 	admin.GET("/connections", h.Connections)
 	admin.POST("/connections/probe", h.ProbeConnection)
 	admin.GET("/connections/:account_id/identity", h.ConnectionIdentity)

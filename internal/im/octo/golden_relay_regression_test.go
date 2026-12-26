@@ -381,13 +381,16 @@ func TestGoldenAttachmentTextOnlyConsultAndRequestGuard(t *testing.T) {
 		require.True(t, im.OctoMessageHasAttachment(msg))
 		require.True(t, im.OctoMessageHasExplicitText(msg))
 
-		baseIn := im.ProductRelayInput{
-			TenantID: 1, ChannelID: "channel", AgentID: "agent", SessionID: "session-alice", AccountID: "origin", ScopeID: "scope",
-			Channel: &f.channel, Scope: scope, Message: msg,
-			TextOnlyMode: true, AttachmentsStripped: true,
-			Recheck:  func(ctx context.Context) error { _, err := f.a.AuthorizeExecution(ctx, &f.channel, msg); return err },
-			Model:    func(context.Context) (chat.Chat, error) { return fixtureEvidenceModel{}, nil },
-			Progress: func() {}, Local: func(context.Context) (string, error) { return "本地参考", nil },
+		baseIn := relayInput{
+			ProductRelayTurnBase: im.ProductRelayTurnBase{
+				TenantID: 1, ChannelID: "channel", AgentID: "agent", SessionID: "session-alice", AccountID: "origin", ScopeID: "scope",
+				Channel: &f.channel, Scope: scope, Message: msg,
+				TextOnlyMode: true, AttachmentsStripped: true,
+				Recheck:  func(ctx context.Context) error { _, err := f.a.AuthorizeExecution(ctx, &f.channel, msg); return err },
+				Progress: func() {},
+			},
+			Model: func(context.Context) (chat.Chat, error) { return fixtureEvidenceModel{}, nil },
+			Local: func(context.Context) (string, error) { return "本地参考", nil },
 			Reply: func(ctx context.Context, text string) error {
 				return f.a.SendReply(ctx, msg, &im.ReplyMessage{Content: text, IsFinal: true})
 			},
@@ -466,11 +469,13 @@ func TestGoldenAttachmentTextOnlyConsultAndRequestGuard(t *testing.T) {
 				require.False(t, im.OctoMessageHasExplicitText(msg))
 
 				var cards []im.ProductCapability
-				in := im.ProductRelayInput{
-					TenantID: 1, ChannelID: "channel", AgentID: "agent", SessionID: "session-alice", AccountID: "origin", ScopeID: "scope",
-					Channel: &f.channel, Scope: scope, Message: msg,
+				in := relayInput{
+					ProductRelayTurnBase: im.ProductRelayTurnBase{
+						TenantID: 1, ChannelID: "channel", AgentID: "agent", SessionID: "session-alice", AccountID: "origin", ScopeID: "scope",
+						Channel: &f.channel, Scope: scope, Message: msg,
+						Recheck: func(ctx context.Context) error { _, err := f.a.AuthorizeExecution(ctx, &f.channel, msg); return err },
+					},
 					Discover: func(c []im.ProductCapability) { cards = c },
-					Recheck:  func(ctx context.Context) error { _, err := f.a.AuthorizeExecution(ctx, &f.channel, msg); return err },
 					Reply:    func(context.Context, string) error { return nil },
 				}
 				handled, err := f.run(t, in)
@@ -576,8 +581,6 @@ func TestGoldenZeroLeakAndSixDropBuckets(t *testing.T) {
 	const secretUserPayload = "TOP_SECRET_USER_QUESTION_9988"
 	in := f.question(t, "42", "alice", secretUserPayload)
 	in.Model = nil
-	var cards []im.ProductCapability
-	in.Discover = func(c []im.ProductCapability) { cards = c }
 
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
@@ -589,10 +592,9 @@ func TestGoldenZeroLeakAndSixDropBuckets(t *testing.T) {
 		Progress: func(types.ChannelCollaborationStatus) {},
 	})
 
-	handled, err := f.a.RunProductRelay(ctx, in)
+	res, err := f.a.DiscoverCapabilities(ctx, in.toDiscoverRequest())
 	require.NoError(t, err)
-	require.False(t, handled)
-	require.Empty(t, cards)
+	require.Empty(t, res.Capabilities)
 
 	// Also reject forged target assignment 100%.
 	forgedIn := in
@@ -602,7 +604,7 @@ func TestGoldenZeroLeakAndSixDropBuckets(t *testing.T) {
 		Question: "查询内容",
 	}}
 	forgedIn.Review = func(context.Context, string) (string, error) { return "不应执行", nil }
-	handled, err = f.a.RunProductRelay(ctx, forgedIn)
+	handled, err := f.a.DispatchAssignments(ctx, forgedIn.toDispatchRequest())
 	require.True(t, handled)
 	require.ErrorIs(t, err, oi.ErrRelayDenied)
 	require.Zero(t, f.asks.Load())
@@ -611,9 +613,9 @@ func TestGoldenZeroLeakAndSixDropBuckets(t *testing.T) {
 	dmIn := f.question(t, "43", "alice", secretUserPayload)
 	dmIn.Message.ChatType = im.ChatTypeDirect
 	dmIn.AllowDM = false
-	handled, err = f.a.RunProductRelay(ctx, dmIn)
+	dmRes, err := f.a.DiscoverCapabilities(ctx, dmIn.toDiscoverRequest())
 	require.NoError(t, err)
-	require.False(t, handled)
+	require.Empty(t, dmRes.Capabilities)
 
 	// Verify all 6 Warnf buckets & zero-leak across logs and non-admin access decision.
 	logs := buf.String()

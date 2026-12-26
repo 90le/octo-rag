@@ -492,7 +492,7 @@ func newRatchetSubareaFlow(t *testing.T, subarea bool) (*relayFlow, *countingRel
 	return f, counter
 }
 
-func subareaQuestion(t *testing.T, f *relayFlow, id, user, question string, subarea bool) im.ProductRelayInput {
+func subareaQuestion(t *testing.T, f *relayFlow, id, user, question string, subarea bool) relayInput {
 	t.Helper()
 	if !subarea {
 		return f.question(t, id, user, question)
@@ -509,12 +509,15 @@ func subareaQuestion(t *testing.T, f *relayFlow, id, user, question string, suba
 	data, err := json.Marshal(msg)
 	require.NoError(t, err)
 	require.NoError(t, f.a.db.Create(&Inbox{TenantID: 1, ChannelID: "channel", MessageID: msg.MessageID, State: "processing", Input: string(data), Authority: encodeAuthority(scope)}).Error)
-	return im.ProductRelayInput{
-		TenantID: 1, ChannelID: "channel", AgentID: "agent", SessionID: "session-" + user, AccountID: "origin", ScopeID: "scope",
-		Channel: &f.channel, Scope: scope, Message: msg,
-		Recheck:  func(ctx context.Context) error { _, err := f.a.AuthorizeExecution(ctx, &f.channel, msg); return err },
-		Model:    func(context.Context) (chat.Chat, error) { return fixtureEvidenceModel{}, nil },
-		Progress: func() {}, Local: func(context.Context) (string, error) { return "本地参考", nil },
+	return relayInput{
+		ProductRelayTurnBase: im.ProductRelayTurnBase{
+			TenantID: 1, ChannelID: "channel", AgentID: "agent", SessionID: "session-" + user, AccountID: "origin", ScopeID: "scope",
+			Channel: &f.channel, Scope: scope, Message: msg,
+			Recheck:  func(ctx context.Context) error { _, err := f.a.AuthorizeExecution(ctx, &f.channel, msg); return err },
+			Progress: func() {},
+		},
+		Model: func(context.Context) (chat.Chat, error) { return fixtureEvidenceModel{}, nil },
+		Local: func(context.Context) (string, error) { return "本地参考", nil },
 		Reply: func(ctx context.Context, text string) error {
 			return f.a.SendReply(ctx, msg, &im.ReplyMessage{Content: text, IsFinal: true})
 		},

@@ -388,7 +388,56 @@ func (f *relayFlow) setPreflightHook(hook func()) {
 	f.preflightMu.Unlock()
 }
 
-func (f *relayFlow) question(t *testing.T, id, user, question string, quote ...string) im.ProductRelayInput {
+func (in relayInput) toDiscoverRequest() im.ProductDiscoverRequest {
+	return im.ProductDiscoverRequest{
+		ProductRelayTurnBase: in.ProductRelayTurnBase,
+		UseFixedTeam:         in.UseFixedTeam,
+	}
+}
+
+func (in relayInput) toDispatchRequest() im.ProductDispatchRequest {
+	return im.ProductDispatchRequest{
+		ProductRelayTurnBase: in.ProductRelayTurnBase,
+		ExternalSlots:        in.ExternalSlots,
+		QuestionConfirmed:    in.QuestionConfirmed,
+		RegisterFile:         in.RegisterFile,
+		Track:                in.Track,
+		Collect:              in.Collect,
+		PriorTargets:         in.PriorTargets,
+		Cite:                 in.Cite,
+		Assignments:          in.Assignments,
+		Review:               in.Review,
+		Model:                in.Model,
+		Local:                in.Local,
+		LocalGap:             in.LocalGap,
+		Reply:                in.Reply,
+	}
+}
+
+func (in relayInput) toFixedSeatRequest() im.ProductFixedSeatRequest {
+	return im.ProductFixedSeatRequest{
+		ProductRelayTurnBase: in.ProductRelayTurnBase,
+		Fixed:                in.Fixed,
+		Assignments:          in.Assignments,
+		RegisterFile:         in.RegisterFile,
+		Track:                in.Track,
+		Cite:                 in.Cite,
+		Local:                in.Local,
+		LocalGap:             in.LocalGap,
+	}
+}
+
+func (in relayInput) toRecoverRequest() im.ProductRecoverRequest {
+	return im.ProductRecoverRequest{
+		ProductRelayTurnBase: in.ProductRelayTurnBase,
+		Model:                in.Model,
+		Local:                in.Local,
+		LocalGap:             in.LocalGap,
+		Reply:                in.Reply,
+	}
+}
+
+func (f *relayFlow) question(t *testing.T, id, user, question string, quote ...string) relayInput {
 	t.Helper()
 	payload := gin.H{"type": 1, "content": "@Help " + question, "mention": gin.H{"uids": []string{"source_bot"}, "entities": []gin.H{{"uid": "source_bot", "offset": 0, "length": 5}}}}
 	if len(quote) > 0 {
@@ -404,12 +453,15 @@ func (f *relayFlow) question(t *testing.T, id, user, question string, quote ...s
 	data, err := json.Marshal(msg)
 	require.NoError(t, err)
 	require.NoError(t, f.a.db.Create(&Inbox{TenantID: 1, ChannelID: "channel", MessageID: msg.MessageID, State: "processing", Input: string(data), Authority: encodeAuthority(scope)}).Error)
-	return im.ProductRelayInput{
-		TenantID: 1, ChannelID: "channel", AgentID: "agent", SessionID: "session-" + user, AccountID: "origin", ScopeID: "scope",
-		Channel: &f.channel, Scope: scope, Message: msg,
-		Recheck:  func(ctx context.Context) error { _, err := f.a.AuthorizeExecution(ctx, &f.channel, msg); return err },
-		Model:    func(context.Context) (chat.Chat, error) { return fixtureEvidenceModel{}, nil },
-		Progress: func() {}, Local: func(context.Context) (string, error) { return "本地参考", nil },
+	return relayInput{
+		ProductRelayTurnBase: im.ProductRelayTurnBase{
+			TenantID: 1, ChannelID: "channel", AgentID: "agent", SessionID: "session-" + user, AccountID: "origin", ScopeID: "scope",
+			Channel: &f.channel, Scope: scope, Message: msg,
+			Recheck:  func(ctx context.Context) error { _, err := f.a.AuthorizeExecution(ctx, &f.channel, msg); return err },
+			Progress: func() {},
+		},
+		Model: func(context.Context) (chat.Chat, error) { return fixtureEvidenceModel{}, nil },
+		Local: func(context.Context) (string, error) { return "本地参考", nil },
 		Reply: func(ctx context.Context, text string) error {
 			return f.a.SendReply(ctx, msg, &im.ReplyMessage{Content: text, IsFinal: true})
 		},
@@ -445,7 +497,7 @@ func (fixtureEvidenceModel) Chat(_ context.Context, msgs []chat.Message, opts *c
 	return &types.ChatResponse{Content: string(content)}, err
 }
 
-func (f *relayFlow) run(t *testing.T, in im.ProductRelayInput) (bool, error) {
+func (f *relayFlow) run(t *testing.T, in relayInput) (bool, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
@@ -455,13 +507,32 @@ func (f *relayFlow) run(t *testing.T, in im.ProductRelayInput) (bool, error) {
 		SessionID: in.SessionID, ScopeID: in.ScopeID, AccountID: in.AccountID, Reauthorize: in.Recheck,
 		Progress: func(types.ChannelCollaborationStatus) {},
 	})
-	return f.a.RunProductRelay(ctx, in)
+	if in.Fixed != nil {
+		return f.a.DispatchFixedSeat(ctx, in.toFixedSeatRequest())
+	}
+	if in.Collect == nil && len(in.Assignments) == 0 && f.a != nil && f.a.db != nil && in.Message != nil {
+		var count int64
+		if f.a.db.WithContext(ctx).Model(&relayClaim{}).
+			Where("tenant_id = ? AND kind = 'plan' AND request_key = ?", f.a.tenantID, relayKey(in.ChannelID, in.Message.MessageID)).
+			Count(&count).Error == nil && count > 0 {
+			handled, _, err := f.a.RecoverPendingTurn(ctx, in.toRecoverRequest())
+			return handled, err
+		}
+	}
+	if in.Discover != nil {
+		res, err := f.a.DiscoverCapabilities(ctx, in.toDiscoverRequest())
+		if err == nil && len(res.Capabilities) > 0 {
+			in.Discover(res.Capabilities)
+		}
+		return false, err
+	}
+	return f.a.DispatchAssignments(ctx, in.toDispatchRequest())
 }
 
 func TestRelayChannelFlow(t *testing.T) {
 	f := newRelayFlow(t)
 	path := f.activate(t, "Example", "expert_bot")
-	for _, in := range []im.ProductRelayInput{
+	for _, in := range []relayInput{
 		f.question(t, "40", "alice", "/local Example 如何配置"),
 		f.question(t, "41", "bob", "Example 如何配置"),
 		f.question(t, "44", "alice", "/solo Example 如何配置"),
@@ -651,7 +722,7 @@ func TestRelayLeadBatchPreflightControlBarrier(t *testing.T) {
 			}
 			done := make(chan result, 1)
 			go func() {
-				h, runErr := f.a.RunProductRelay(ctx, in)
+				h, runErr := f.a.DispatchAssignments(ctx, in.toDispatchRequest())
 				done <- result{h, runErr}
 			}()
 			waitForBarrier(t, reached, "all asking preflights")
