@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/agent/compaction"
 	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/answerevidence"
@@ -326,11 +327,34 @@ func (e *AgentEngine) handleMaxIterations(
 		common.PipelineError(ctx, "Agent", "final_answer_failed", map[string]interface{}{
 			"error_type": fmt.Sprintf("%T", err),
 		})
+		if ctx.Err() == nil && !e.withholdDerived(err) && strings.TrimSpace(state.FinalAnswer) == "" {
+			e.emitFallbackFinalAnswer(ctx, state, sessionID, maxIterationsFallback(ctx))
+		}
 		state.IsComplete = true
 		return fmt.Errorf("failed to synthesize final answer after max iterations: %w", err)
 	}
+	if ctx.Err() == nil && strings.TrimSpace(state.FinalAnswer) == "" {
+		e.emitFallbackFinalAnswer(ctx, state, sessionID, maxIterationsFallback(ctx))
+	}
 	state.IsComplete = true
 	return nil
+}
+
+func (e *AgentEngine) emitFallbackFinalAnswer(ctx context.Context, state *types.AgentState, sessionID, text string) {
+	state.FinalAnswer = text
+	if e.eventBus == nil {
+		return
+	}
+	_ = e.eventBus.Emit(ctx, event.Event{
+		ID:        generateEventID("answer"),
+		Type:      event.EventAgentFinalAnswer,
+		SessionID: sessionID,
+		Data: event.AgentFinalAnswerData{
+			Content:    state.FinalAnswer,
+			Done:       true,
+			IsFallback: true,
+		},
+	})
 }
 
 // emitCompletionEvent emits the EventAgentComplete event with execution summary.
@@ -388,6 +412,18 @@ func (e *AgentEngine) emitCompletionEvent(
 		data.AgentSteps = nil
 		data.KnowledgeRefs = nil
 		data.Failed = !data.Cancelled
+	} else if !data.Cancelled && state.Suspended == nil &&
+		!e.withholdDerived(loopErr) &&
+		!errors.Is(loopErr, collaboration.ErrExpertSelectionRequired) &&
+		(state.IsComplete || data.Failed) &&
+		strings.TrimSpace(data.FinalAnswer) == "" {
+		if e.collaborationOwnsFailure(ctx) {
+			data.FinalAnswer = e.collaborationFailureSummary(ctx, loopErr)
+		} else if errors.Is(loopErr, types.ErrAgentNoProgress) {
+			data.FinalAnswer = noProgressFallback(ctx)
+		} else {
+			data.FinalAnswer = finalAnswerSynthesisFallback
+		}
 	}
 	if !data.NoFiles {
 		data.Artifacts = e.collaborationArtifacts()

@@ -1405,13 +1405,15 @@ func (h *WikiPageHandler) RebuildLinks(c *gin.Context) {
 // @Description  Perform a comprehensive health check on the wiki
 // @Tags         Wiki
 // @Produce      json
-// @Param        kb_id  path  string  true  "Knowledge base ID"  extensions(x-agent=knowledge_base_id)
+// @Param        kb_id   path   string  true   "Knowledge base ID"  extensions(x-agent=knowledge_base_id)
+// @Param        limit   query  int     false  "Maximum number of issues to return (default 50 for agent calls, max 200)"  minimum(1)  maximum(200)  extensions(x-agent,x-agent-maximum=200)
+// @Param        offset  query  int     false  "Offset into the issues list for pagination"  default(0)  minimum(0)  extensions(x-agent)
 // @Success      200  {object}  service.WikiLintReport
 // @Failure      400  {object}  handler.WikiErrorResponse  "Not a Wiki knowledge base, or no access"
 // @Failure      500  {object}  handler.WikiErrorResponse
 // @Security     Bearer
-// @x-agent      {"id":"wiki.lint","risk":"read","root":"issues"}
-// @x-agent-hint "health_score is 0-100. auto_fixable issues are structural; fix content problems with the Wiki tools."
+// @x-agent      {"id":"wiki.lint","risk":"read","root":"issues","max_items":200}
+// @x-agent-hint "health_score is 0-100. auto_fixable issues are structural; fix content problems with the Wiki tools. Results are paginated; check truncated and next_offset to fetch additional pages."
 // @Router       /knowledgebase/{kb_id}/wiki/lint [get]
 func (h *WikiPageHandler) Lint(c *gin.Context) {
 	kbID, _, err := h.validateWikiKB(c)
@@ -1427,6 +1429,9 @@ func (h *WikiPageHandler) Lint(c *gin.Context) {
 		return
 	}
 
+	limit, offset := parseWikiLintPagination(ctx, c)
+	report.ApplyPagination(limit, offset)
+
 	if report.Stats != nil {
 		if _, err := h.wikiPageLinks(ctx, kbID, report.Stats.RecentUpdates, manage, false); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Wiki link lookup failed"})
@@ -1434,6 +1439,37 @@ func (h *WikiPageHandler) Lint(c *gin.Context) {
 		}
 	}
 	c.JSON(http.StatusOK, report)
+}
+
+func parseWikiLintPagination(ctx context.Context, c *gin.Context) (limit, offset int) {
+	_, isAgent := types.AuditAgentActionFromContext(ctx)
+	rawLimit, hasLimit := c.GetQuery("limit")
+	rawOffset, hasOffset := c.GetQuery("offset")
+
+	offsetPresent := hasOffset && strings.TrimSpace(rawOffset) != ""
+	if offsetPresent {
+		if parsed, err := strconv.Atoi(strings.TrimSpace(rawOffset)); err == nil && parsed > 0 {
+			offset = parsed
+		}
+	}
+
+	limitPresent := hasLimit && strings.TrimSpace(rawLimit) != ""
+	if limitPresent {
+		if parsed, err := strconv.Atoi(strings.TrimSpace(rawLimit)); err == nil && parsed > 0 {
+			limit = parsed
+			if limit > service.MaxWikiLintLimit {
+				limit = service.MaxWikiLintLimit
+			}
+		} else {
+			limit = service.DefaultWikiLintLimit
+		}
+		return limit, offset
+	}
+
+	if isAgent || offsetPresent {
+		return service.DefaultWikiLintLimit, offset
+	}
+	return 0, 0
 }
 
 // AutoFix godoc

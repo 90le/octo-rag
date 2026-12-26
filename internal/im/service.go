@@ -3681,7 +3681,7 @@ func (s *Service) failIMReply(ctx context.Context, msg *types.Message, err error
 		msg.KnowledgeReferences = nil
 		msg.Artifacts = nil
 	}
-	if msg.Content == "" {
+	if strings.TrimSpace(msg.Content) == "" {
 		msg.Content = imQAFailureReplyForContext(ctx, err)
 	}
 	finalizeIMAssistantMessage(msg, err)
@@ -4219,14 +4219,14 @@ loop:
 	parts.Answer = answer
 	finalDisplay := s.formatIMStreamFinal(outCtx, parts, []*types.SearchResult(finalMsg.KnowledgeReferences),
 		fileResolver)
-	if finalErr != nil || noVisibleContent || finalDisplay == "" {
+	if finalErr != nil || noVisibleContent || strings.TrimSpace(finalDisplay) == "" {
 		fallback := imNoAnswerFallback
 		if finalErr != nil {
 			fallback = imQAFailureReplyForContext(ctx, finalErr)
 		}
 		finalDisplay = fallback
 		finalMsg.IsFallback = true
-		if answer == "" {
+		if strings.TrimSpace(answer) == "" {
 			answer = fallback
 		}
 	}
@@ -4303,8 +4303,11 @@ loop:
 		}
 	}
 
-	if answer == "" {
+	if strings.TrimSpace(answer) == "" {
 		answer = imNoAnswerFallback
+		if finalErr != nil {
+			answer = imQAFailureReplyForContext(ctx, finalErr)
+		}
 		finalMsg.IsFallback = true
 	}
 
@@ -4313,6 +4316,13 @@ loop:
 	}
 	finalMsg.Content = answer
 	finalizeIMAssistantMessage(finalMsg, finalErr)
+	if strings.TrimSpace(finalMsg.Content) == "" {
+		finalMsg.Content = imNoAnswerFallback
+		if finalErr != nil {
+			finalMsg.Content = imQAFailureReplyForContext(ctx, finalErr)
+		}
+		finalMsg.IsFallback = true
+	}
 	textArtifacts := s.persistIMDeliveredText(outCtx, finalMsg)
 	if event.CheckCompletionEvidence(outCtx) != nil {
 		s.cleanupIMDeliveredText(ctx, finalMsg, textArtifacts)
@@ -4643,7 +4653,7 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 		finalMsg.Content = octoGuardStoredAnswer(ctx, answer, finalMsg)
 		return "", s.failIMReply(ctx, finalMsg, qaError)
 	}
-	if answer == "" {
+	if strings.TrimSpace(answer) == "" {
 		answer = imNoAnswerFallback
 		finalMsg.IsFallback = true
 	}
@@ -4668,6 +4678,10 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 
 	// Update assistant message with the full answer (including citation tags for web rendering).
 	answer = appendSandboxUnavailableNotice(ctx, answer)
+	if strings.TrimSpace(answer) == "" {
+		answer = imNoAnswerFallback
+		finalMsg.IsFallback = true
+	}
 	finalMsg.Content = answer
 	finalizeIMAssistantMessage(finalMsg, ctx.Err())
 	outCtx := imOutboundContext(ctx)

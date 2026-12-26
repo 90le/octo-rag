@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"sync"
 	"time"
@@ -97,7 +98,7 @@ func (d *HandlerDispatcher) Dispatch(ctx context.Context, identity Identity, cal
 	w := newCaptureWriter()
 	h.ServeHTTP(w, req)
 	if w.overflow {
-		return nil, ErrResponseTooLarge
+		return nil, fmt.Errorf("%w. Use smaller limit/offset/before_time pagination parameters", ErrResponseTooLarge)
 	}
 	return &Response{Status: w.status(), Body: w.body.Bytes()}, nil
 }

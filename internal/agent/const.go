@@ -99,6 +99,50 @@ const truncatedAnswerFallback = "Sorry, this answer kept hitting the model's per
 // and the round that tripped it produced no text.
 const stalledAnswerFallback = "I'm sorry, I was unable to generate a response. Please try again."
 
+func isChineseLanguageContext(ctx context.Context) bool {
+	return ctx == nil || strings.HasPrefix(types.LanguageNameFromContext(ctx), "Chinese")
+}
+
+func maxIterationsFallback(ctx context.Context) string {
+	if !isChineseLanguageContext(ctx) {
+		return "Reached the maximum execution round limit before completing all retrieval or reasoning steps. " +
+			"Please narrow the question or provide more details and try again."
+	}
+	return "已达到最大执行轮次限制，未能完成全部检索或推理，请缩小问题范围或补充条件后重试。"
+}
+
+func noProgressFallback(ctx context.Context) string {
+	if !isChineseLanguageContext(ctx) {
+		return "Stopped further attempts because recent actions did not yield new evidence. " +
+			"Please verify the existing information, provide additional clues, or narrow the question and try again."
+	}
+	return "连续检索或操作未能获得新证据，已停止继续尝试。请核对已有信息、补充线索或缩小问题范围后重试。"
+}
+
+func collaborationFailureFallback(ctx context.Context, reasonEn, reasonZh, deliveredSummary string) string {
+	summary := strings.TrimSpace(deliveredSummary)
+	if !isChineseLanguageContext(ctx) {
+		msg := "Delegated collaboration did not complete"
+		if reasonEn != "" {
+			msg += " (" + reasonEn + ")"
+		}
+		msg += "."
+		if summary != "" {
+			return msg + "\n\nPartial completed results:\n" + summary
+		}
+		return msg + " Please check completed task records or narrow the request and try again."
+	}
+	msg := "协作任务未能完成"
+	if reasonZh != "" {
+		msg += "（" + reasonZh + "）"
+	}
+	msg += "。"
+	if summary != "" {
+		return msg + "\n\n已完成的部分结果：\n" + summary
+	}
+	return msg + "请查看已完成的子任务记录或缩小范围后重试。"
+}
+
 // Empty model output is a runtime recovery condition, not new user steering.
 const emptyResponseRetryNotice = "<runtime_event>\n" +
 	"{\"source\":\"runtime\",\"type\":\"empty_response_retry\",\"message\":\"The" +

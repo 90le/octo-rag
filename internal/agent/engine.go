@@ -517,6 +517,9 @@ func (e *AgentEngine) Execute(
 		finishAgentSpan(agentSpan, state, err)
 		return nil, err
 	}
+	if ctx.Err() == nil && state.Suspended == nil && strings.TrimSpace(state.FinalAnswer) == "" {
+		state.FinalAnswer = stalledAnswerFallback
+	}
 
 	logger.Infof(ctx, "[Agent] Completed: %d rounds, %d steps, complete=%v",
 		state.CurrentRound, len(state.RoundSteps), state.IsComplete)
@@ -1040,7 +1043,13 @@ func (e *AgentEngine) runReActIteration(
 		if guards.progressWrapUpPending && ctx.Err() == nil {
 			guards.progressWrapUpPending = false
 			if holdErr := e.holdCollaborationForProgress(ctx); holdErr != nil {
+				if !e.collaborationOwnsFailure(ctx) && strings.TrimSpace(state.FinalAnswer) == "" {
+					state.FinalAnswer = noProgressFallback(ctx)
+				}
 				return iterOutcomeBreak, holdErr
+			}
+			if !e.collaborationOwnsFailure(ctx) && strings.TrimSpace(state.FinalAnswer) == "" {
+				state.FinalAnswer = noProgressFallback(ctx)
 			}
 			return iterOutcomeBreak, types.ErrAgentNoProgress
 		}
@@ -1335,7 +1344,13 @@ func (e *AgentEngine) runReActIteration(
 			strings.TrimSpace(agenttools.StripThinkBlocks(response.Content)) == "" {
 			guards.progressWrapUpPending = false
 			if err := e.holdCollaborationForProgress(ctx); err != nil {
+				if !e.collaborationOwnsFailure(ctx) && ctx.Err() == nil && strings.TrimSpace(state.FinalAnswer) == "" {
+					state.FinalAnswer = noProgressFallback(ctx)
+				}
 				return iterOutcomeBreak, err
+			}
+			if !e.collaborationOwnsFailure(ctx) && ctx.Err() == nil && strings.TrimSpace(state.FinalAnswer) == "" {
+				state.FinalAnswer = noProgressFallback(ctx)
 			}
 			return iterOutcomeBreak, types.ErrAgentNoProgress
 		}
@@ -1622,6 +1637,9 @@ func (e *AgentEngine) runReActIteration(
 			guards.pendingRuntimeNotice = progressWrapUpNotice
 			return iterOutcomeNext, nil
 		}
+		if !e.collaborationOwnsFailure(ctx) && ctx.Err() == nil && strings.TrimSpace(state.FinalAnswer) == "" {
+			state.FinalAnswer = noProgressFallback(ctx)
+		}
 		return iterOutcomeBreak, types.ErrAgentNoProgress
 	}
 	if notice != "" && (notice == progressBlock || failedToolName == "") {
@@ -1787,6 +1805,63 @@ func (e *AgentEngine) holdCollaborationForProgress(ctx context.Context) error {
 		return err
 	}
 	return nil
+}
+
+func (e *AgentEngine) collaborationFailureSummary(ctx context.Context, loopErr error) string {
+	var reasonEn, reasonZh string
+	switch {
+	case loopErr != nil && strings.Contains(loopErr.Error(), "parent iteration budget exhausted"):
+		reasonEn, reasonZh = "iteration budget exhausted", "达到最大迭代轮次预算"
+	case loopErr != nil && strings.Contains(loopErr.Error(), "repeated output truncation"):
+		reasonEn, reasonZh = "repeated output truncation", "输出连续被截断"
+	case loopErr != nil && strings.Contains(loopErr.Error(), "repeated responses without progress"):
+		reasonEn, reasonZh = "repeated responses without progress", "连续重复输出且无进展"
+	case loopErr != nil && strings.Contains(loopErr.Error(), "repeated empty answers"):
+		reasonEn, reasonZh = "repeated empty answers", "连续多次返回空内容"
+	case errors.Is(loopErr, types.ErrAgentNoProgress):
+		reasonEn, reasonZh = "no further progress", "未能获得新进展"
+	default:
+		reasonEn, reasonZh = "execution stopped early", "执行提前中止"
+	}
+
+	var delivered []string
+	totalRunes := 0
+	e.progress.mu.Lock()
+	for _, delivery := range e.progress.collaborationDeliveries {
+		for _, evt := range delivery.Events {
+			if evt.Kind != "succeeded" && evt.Kind != "taken_over" {
+				continue
+			}
+			var payload struct {
+				Result collaboration.Result `json:"result"`
+			}
+			if json.Unmarshal([]byte(evt.Content), &payload) != nil {
+				continue
+			}
+			text := strings.TrimSpace(agenttools.StripThinkBlocks(payload.Result.Answer))
+			if text == "" {
+				continue
+			}
+			snippet := truncateRunes(text, 240)
+			name := strings.TrimSpace(strings.TrimPrefix(evt.From, "/root/"))
+			name = strings.TrimPrefix(name, "/")
+			if name == "" {
+				name = "worker"
+			}
+			entry := fmt.Sprintf("- %s: %s", name, snippet)
+			totalRunes += len([]rune(entry))
+			if totalRunes > 900 {
+				break
+			}
+			delivered = append(delivered, entry)
+		}
+		if totalRunes > 900 {
+			break
+		}
+	}
+	e.progress.mu.Unlock()
+
+	return collaborationFailureFallback(ctx, reasonEn, reasonZh, strings.Join(delivered, "\n"))
 }
 
 func toolCallsSucceeded(calls []types.ToolCall) bool {

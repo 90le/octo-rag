@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"regexp"
+	"sort"
 	"strings"
 	"unicode"
 
@@ -16,7 +18,10 @@ const (
 	progressNudge        = "No new evidence for the current goal. Use the verified results already in context. If sufficient, finish now. Otherwise narrow the missing fact or change strategy."
 	progressBlock        = "This unproductive path is blocked. Do not reword the same request or rotate workers. Use an independent method, report the remaining gap or finish from existing evidence."
 	progressDenied       = "Not executed: the current goal has not advanced on this path. Use another approach or report the gap."
-	progressWrapUpNotice = "Progress guard stopped further tool calls because recent actions did not add new evidence. Do not call any tools. Immediately summarize the completed results already in context and clearly state what stalled or remains unverified."
+	progressWrapUpNotice = "Progress guard stopped further tool calls because recent actions did not add new evidence. Stop searching and do not call any tools. Immediately summarize what was checked and completed results already in context, clearly state what stalled or could not be found in the documentation/knowledge base, and never leave an empty reply."
+
+	maxConsecutiveDocSearchRounds = 8
+	maxUnproductiveSearchCalls    = 10
 )
 
 // Only hashes survive a round. The bounded history is rebuilt from the normal
@@ -24,14 +29,19 @@ const (
 type actionDigest [sha256.Size]byte
 
 type progressGuard struct {
-	goal      map[string]bool
-	verified  bool
-	freshOnly bool
-	positions map[actionDigest]int
-	evidence  []actionDigest
-	recent    []actionDigest
-	blocked   map[actionDigest]bool
-	misses    int
+	goal                    map[string]bool
+	verified                bool
+	freshOnly               bool
+	positions               map[actionDigest]int
+	evidence                []actionDigest
+	recent                  []actionDigest
+	blocked                 map[actionDigest]bool
+	misses                  int
+	docSearchCalls          map[string]int
+	seenSearchQueries       map[string]bool
+	seenSearchTokens        []map[string]bool
+	consecutiveDocSearches  int
+	unproductiveSearchCalls int
 }
 
 // Before the first revision, preflight evidence belongs to the same goal.
@@ -79,7 +89,11 @@ func (e *AgentEngine) restoreProgressGuard(query string, state *types.AgentState
 type blockedActionsKey struct{}
 
 func (g *progressGuard) reset(goal string) {
-	*g = progressGuard{goal: make(map[string]bool)}
+	*g = progressGuard{
+		goal:              make(map[string]bool),
+		docSearchCalls:    make(map[string]int),
+		seenSearchQueries: make(map[string]bool),
+	}
 	for _, word := range progressTerms(goal) {
 		g.goal[word] = true
 	}
@@ -237,7 +251,383 @@ func (g *progressGuard) searchProgress(data map[string]any) bool {
 	return advanced
 }
 
-func (g *progressGuard) advanced(call types.ToolCall) bool {
+func isReadOnlyDocSearchTool(name string) bool {
+	switch name {
+	case agenttools.ToolSearchWeKnoraDocs,
+		agenttools.ToolReadWeKnoraDoc,
+		agenttools.ToolSearchKnowledge,
+		agenttools.ToolWikiSearch:
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizeSearchQuery(query string) string {
+	return strings.ToLower(strings.Join(strings.Fields(query), " "))
+}
+
+func extractSearchQuery(call types.ToolCall) string {
+	if call.Args == nil {
+		return ""
+	}
+	if q, ok := call.Args["query"].(string); ok {
+		return normalizeSearchQuery(q)
+	}
+	var parts []string
+	for _, key := range []string{"query", "queries"} {
+		switch raw := call.Args[key].(type) {
+		case []string:
+			for _, item := range raw {
+				if norm := normalizeSearchQuery(item); norm != "" {
+					parts = append(parts, norm)
+				}
+			}
+		case []any:
+			for _, item := range raw {
+				if s, ok := item.(string); ok {
+					if norm := normalizeSearchQuery(s); norm != "" {
+						parts = append(parts, norm)
+					}
+				}
+			}
+		}
+		if len(parts) > 0 {
+			break
+		}
+	}
+	return normalizeSearchQuery(strings.Join(parts, " "))
+}
+
+func queryTokenSet(normalized string) map[string]bool {
+	fields := strings.Fields(normalized)
+	if len(fields) == 0 {
+		return nil
+	}
+	tokens := make(map[string]bool, len(fields))
+	for _, f := range fields {
+		tokens[f] = true
+	}
+	return tokens
+}
+
+func isTokenSubset(candidate, existing map[string]bool) bool {
+	if len(candidate) == 0 || len(candidate) > len(existing) {
+		return false
+	}
+	for tok := range candidate {
+		if !existing[tok] {
+			return false
+		}
+	}
+	return true
+}
+
+func (g *progressGuard) isRepeatedOrSubsetQuery(normalized string) bool {
+	if normalized == "" {
+		return false
+	}
+	if g.seenSearchQueries[normalized] {
+		return true
+	}
+	tokens := queryTokenSet(normalized)
+	if len(tokens) == 0 {
+		return false
+	}
+	for _, prior := range g.seenSearchTokens {
+		if isTokenSubset(tokens, prior) {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *progressGuard) recordSearchCall(toolName, normalized string) {
+	if g.docSearchCalls == nil {
+		g.docSearchCalls = make(map[string]int)
+	}
+	g.docSearchCalls[toolName]++
+	if normalized == "" {
+		return
+	}
+	if g.seenSearchQueries == nil {
+		g.seenSearchQueries = make(map[string]bool)
+	}
+	g.seenSearchQueries[normalized] = true
+	if tokens := queryTokenSet(normalized); len(tokens) > 0 {
+		if len(g.seenSearchTokens) >= 128 {
+			g.seenSearchTokens = g.seenSearchTokens[1:]
+		}
+		g.seenSearchTokens = append(g.seenSearchTokens, tokens)
+	}
+}
+
+func stringField(m map[string]any, key string) string {
+	s, _ := m[key].(string)
+	return strings.TrimSpace(s)
+}
+
+func intField(m map[string]any, key string) (int, bool) {
+	switch v := m[key].(type) {
+	case int:
+		return v, true
+	case int64:
+		return int(v), true
+	case float64:
+		n := int(v)
+		return n, float64(n) == v
+	default:
+		return 0, false
+	}
+}
+
+func positiveSearchCount(v any) bool {
+	switch count := v.(type) {
+	case int:
+		return count > 0
+	case int64:
+		return count > 0
+	case float64:
+		return count > 0
+	default:
+		return false
+	}
+}
+
+func decodeResultRows(raw any) ([]map[string]any, bool) {
+	switch found := raw.(type) {
+	case []map[string]any:
+		return found, true
+	case []any:
+		rows := make([]map[string]any, 0, len(found))
+		for _, value := range found {
+			if row, ok := value.(map[string]any); ok {
+				rows = append(rows, row)
+			}
+		}
+		return rows, true
+	default:
+		b, err := json.Marshal(raw)
+		if err != nil {
+			return nil, false
+		}
+		var rows []map[string]any
+		if json.Unmarshal(b, &rows) != nil {
+			return nil, false
+		}
+		return rows, true
+	}
+}
+
+func (g *progressGuard) searchWeKnoraDocsProgress(call types.ToolCall, repeatedOrSubset bool) bool {
+	r := call.Result
+	if r.Data != nil {
+		if raw, ok := r.Data["results"]; ok {
+			if rows, decoded := decodeResultRows(raw); decoded {
+				return g.rememberDocHits(rows)
+			}
+		}
+	}
+	var out struct {
+		Results []map[string]any `json:"results"`
+		Pages   []map[string]any `json:"pages"`
+	}
+	if json.Unmarshal([]byte(r.Output), &out) == nil && (out.Results != nil || out.Pages != nil) {
+		if out.Results != nil {
+			return g.rememberDocHits(out.Results)
+		}
+		if len(out.Pages) == 0 {
+			return false
+		}
+		advanced := false
+		for _, page := range out.Pages {
+			key, _ := json.Marshal([]any{
+				agenttools.ToolSearchWeKnoraDocs + ":page",
+				stringField(page, "path"),
+				stringField(page, "url"),
+				stringField(page, "title"),
+			})
+			advanced = g.remember(string(key)) || advanced
+		}
+		return advanced
+	}
+	text := strings.Join(strings.Fields(r.Output), " ")
+	if text == "" || repeatedOrSubset {
+		return false
+	}
+	return g.remember(call.Name + "\x00" + text)
+}
+
+func (g *progressGuard) rememberDocHits(rows []map[string]any) bool {
+	if len(rows) == 0 {
+		return false
+	}
+	advanced := false
+	for _, row := range rows {
+		path := stringField(row, "path")
+		anchor := stringField(row, "anchor")
+		section := stringField(row, "section")
+		url := stringField(row, "url")
+		snippet := strings.Join(strings.Fields(stringField(row, "snippet")+" "+stringField(row, "content")), " ")
+		if path != "" || anchor != "" || section != "" || url != "" {
+			key, _ := json.Marshal([]any{agenttools.ToolSearchWeKnoraDocs, path, anchor, section, url})
+			advanced = g.remember(string(key)) || advanced
+			continue
+		}
+		if snippet != "" {
+			key, _ := json.Marshal([]any{agenttools.ToolSearchWeKnoraDocs, snippet})
+			advanced = g.remember(string(key)) || advanced
+		}
+	}
+	return advanced
+}
+
+func (g *progressGuard) readWeKnoraDocProgress(call types.ToolCall) bool {
+	r := call.Result
+	var out struct {
+		Path       string `json:"path"`
+		Anchor     string `json:"anchor"`
+		Offset     int    `json:"offset"`
+		NextOffset int    `json:"next_offset"`
+		Content    string `json:"content"`
+		Outline    []any  `json:"outline"`
+	}
+	if json.Unmarshal([]byte(r.Output), &out) == nil && (out.Path != "" || out.Content != "" || len(out.Outline) > 0) {
+		normContent := strings.Join(strings.Fields(out.Content), " ")
+		if normContent == "" && len(out.Outline) == 0 {
+			return false
+		}
+		offset := out.Offset
+		if offset == 0 && call.Args != nil {
+			if n, ok := intField(call.Args, "offset"); ok {
+				offset = n
+			}
+		}
+		nextOffset := out.NextOffset
+		if nextOffset == 0 && r.Data != nil {
+			if n, ok := intField(r.Data, "next_offset"); ok {
+				nextOffset = n
+			}
+		}
+		key, _ := json.Marshal([]any{
+			agenttools.ToolReadWeKnoraDoc,
+			strings.TrimSpace(out.Path),
+			strings.TrimSpace(out.Anchor),
+			offset,
+			nextOffset,
+			normContent,
+			len(out.Outline),
+		})
+		return g.remember(string(key))
+	}
+	text := strings.Join(strings.Fields(r.Output), " ")
+	if text == "" {
+		return false
+	}
+	var pathArg, anchorArg any
+	var offsetArg, nextOffset any
+	if call.Args != nil {
+		pathArg = call.Args["path"]
+		anchorArg = call.Args["anchor"]
+		offsetArg = call.Args["offset"]
+	}
+	if r.Data != nil {
+		nextOffset = r.Data["next_offset"]
+	}
+	position, _ := json.Marshal([]any{pathArg, anchorArg, offsetArg, nextOffset})
+	return g.remember(call.Name + "\x00" + string(position) + text)
+}
+
+var wikiLinkPattern = regexp.MustCompile(`\[\[([^|\]]+)\|[^\]]*\]\]`)
+
+func (g *progressGuard) wikiSearchProgress(call types.ToolCall, repeatedOrSubset bool) bool {
+	r := call.Result
+	if r.Data != nil {
+		if raw, ok := r.Data["found_kbs"]; ok {
+			var found map[string][]string
+			switch typed := raw.(type) {
+			case map[string][]string:
+				found = typed
+			case map[string]any:
+				found = make(map[string][]string, len(typed))
+				for slug, v := range typed {
+					switch ids := v.(type) {
+					case []string:
+						found[slug] = ids
+					case []any:
+						for _, id := range ids {
+							if s, ok := id.(string); ok {
+								found[slug] = append(found[slug], s)
+							}
+						}
+					}
+				}
+			}
+			if found != nil {
+				if len(found) == 0 {
+					return false
+				}
+				slugs := make([]string, 0, len(found))
+				for slug := range found {
+					slugs = append(slugs, slug)
+				}
+				sort.Strings(slugs)
+				advanced := false
+				for _, slug := range slugs {
+					kbs := append([]string(nil), found[slug]...)
+					sort.Strings(kbs)
+					if len(kbs) == 0 {
+						advanced = g.remember(agenttools.ToolWikiSearch+"\x00"+slug) || advanced
+						continue
+					}
+					for _, kbID := range kbs {
+						advanced = g.remember(agenttools.ToolWikiSearch+"\x00"+kbID+"\x00"+slug) || advanced
+					}
+				}
+				return advanced
+			}
+		}
+	}
+	if strings.Contains(r.Output, `<search_results count="0"`) {
+		return false
+	}
+	if matches := wikiLinkPattern.FindAllStringSubmatch(r.Output, -1); len(matches) > 0 {
+		advanced := false
+		for _, m := range matches {
+			if len(m) > 1 && m[1] != "" {
+				advanced = g.remember(agenttools.ToolWikiSearch+"\x00"+m[1]) || advanced
+			}
+		}
+		return advanced
+	}
+	text := strings.Join(strings.Fields(r.Output), " ")
+	if text == "" || repeatedOrSubset {
+		return false
+	}
+	return g.remember(call.Name + "\x00" + text)
+}
+
+func (g *progressGuard) searchKnowledgeProgress(call types.ToolCall, repeatedOrSubset bool) bool {
+	r := call.Result
+	if r.Data != nil {
+		if _, ok := r.Data["results"]; ok {
+			return g.searchProgress(r.Data)
+		}
+		if count, hasCount := r.Data["count"]; hasCount && !positiveSearchCount(count) {
+			return false
+		}
+	}
+	if strings.Contains(r.Output, `<search_results count="0"`) {
+		return false
+	}
+	text := strings.Join(strings.Fields(r.Output), " ")
+	if text == "" || repeatedOrSubset {
+		return false
+	}
+	return g.remember(call.Name + "\x00" + text)
+}
+
+func (g *progressGuard) advancedWithSearchState(call types.ToolCall, repeatedOrSubset bool) bool {
 	r := call.Result
 	if r == nil || !r.Success || r.Suspend != nil {
 		return false
@@ -249,9 +639,13 @@ func (g *progressGuard) advanced(call types.ToolCall) bool {
 	case agenttools.ToolDelegateAgent, agenttools.ToolDelegateEvidence:
 		return g.delegateActionAdvanced(call)
 	case agenttools.ToolSearchKnowledge:
-		if _, ok := r.Data["results"]; ok {
-			return g.searchProgress(r.Data)
-		}
+		return g.searchKnowledgeProgress(call, repeatedOrSubset)
+	case agenttools.ToolSearchWeKnoraDocs:
+		return g.searchWeKnoraDocsProgress(call, repeatedOrSubset)
+	case agenttools.ToolReadWeKnoraDoc:
+		return g.readWeKnoraDocProgress(call)
+	case agenttools.ToolWikiSearch:
+		return g.wikiSearchProgress(call, repeatedOrSubset)
 	}
 	// Compare observed output, not call IDs, progress counters, or the
 	// model's changing narration. Inspect the bounded text returned to the
@@ -313,6 +707,10 @@ func (g *progressGuard) oscillating() bool {
 // order. A suspension has no completed call. No wall-clock time is charged.
 func (g *progressGuard) observe(calls []types.ToolCall) (notice string, hold bool) {
 	skipped, changed := 0, false
+	roundDocSearch := false
+	roundDocSearchAdvanced := false
+	roundNonSearchAdvanced := false
+	roundVerifiedEvidence := false
 	for _, call := range calls {
 		if call.Name == "" || call.Result == nil || call.Result.Suspend != nil {
 			continue
@@ -321,7 +719,12 @@ func (g *progressGuard) observe(calls []types.ToolCall) (notice string, hold boo
 			continue
 		}
 		key := actionKey(call.Name, call.Args)
+		isDocSearch := isReadOnlyDocSearchTool(call.Name)
 		if g.blocked[key] {
+			if isDocSearch {
+				roundDocSearch = true
+				g.unproductiveSearchCalls++
+			}
 			skipped++
 			continue
 		}
@@ -329,13 +732,32 @@ func (g *progressGuard) observe(calls []types.ToolCall) (notice string, hold boo
 			g.recent = g.recent[1:]
 		}
 		g.recent = append(g.recent, key)
-		if g.advanced(call) {
+
+		var normQuery string
+		repeatedOrSubset := false
+		if isDocSearch {
+			roundDocSearch = true
+			normQuery = extractSearchQuery(call)
+			repeatedOrSubset = g.isRepeatedOrSubsetQuery(normQuery)
+			g.recordSearchCall(call.Name, normQuery)
+		}
+
+		if g.advancedWithSearchState(call, repeatedOrSubset) {
 			if hasDocumentEvidence(call.Name, call.Result) {
 				g.verified = true
+				roundVerifiedEvidence = true
+			}
+			if isDocSearch {
+				roundDocSearchAdvanced = true
+			} else {
+				roundNonSearchAdvanced = true
 			}
 			g.misses = 0
 			changed = true
 			continue
+		}
+		if isDocSearch {
+			g.unproductiveSearchCalls++
 		}
 		g.misses++
 		switch {
@@ -352,5 +774,19 @@ func (g *progressGuard) observe(calls []types.ToolCall) (notice string, hold boo
 			notice = progressNudge
 		}
 	}
-	return notice, !changed && (hold || skipped > 0)
+	if roundVerifiedEvidence || roundNonSearchAdvanced || roundDocSearchAdvanced {
+		g.consecutiveDocSearches = 0
+	} else if roundDocSearch {
+		g.consecutiveDocSearches++
+	}
+	if !roundVerifiedEvidence && (g.consecutiveDocSearches >= maxConsecutiveDocSearchRounds || g.unproductiveSearchCalls >= maxUnproductiveSearchCalls) {
+		return progressWrapUpNotice, true
+	}
+	if !changed && (hold || skipped > 0) {
+		if roundDocSearch && notice == "" {
+			notice = progressWrapUpNotice
+		}
+		return notice, true
+	}
+	return notice, false
 }

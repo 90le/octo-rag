@@ -663,6 +663,12 @@ definitions:
     - LintIssueDuplicateSlug
   github_com_Tencent_WeKnora_internal_application_service.WikiLintReport:
     properties:
+      by_type_counts:
+        additionalProperties:
+          type: integer
+        type: object
+        x-agent: true
+        x-agent-keys: orphan_page|broken_link|stale_ref|missing_cross_ref|empty_content|duplicate_slug
       health_score:
         description: 0-100
         type: integer
@@ -673,10 +679,22 @@ definitions:
         type: array
       knowledge_base_id:
         type: string
+      next_offset:
+        type: integer
+        x-agent: true
+      returned_issues:
+        type: integer
+        x-agent: true
       stats:
         $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.WikiStats'
       summary:
         type: string
+        x-agent: true
+      total_issues:
+        type: integer
+        x-agent: true
+      truncated:
+        type: boolean
         x-agent: true
     type: object
   github_com_Tencent_WeKnora_internal_config.PromptTemplate:
@@ -24563,6 +24581,22 @@ paths:
         required: true
         type: string
         x-agent: knowledge_base_id
+      - description: Maximum number of issues to return (default 50 for agent calls,
+          max 200)
+        in: query
+        maximum: 200
+        minimum: 1
+        name: limit
+        type: integer
+        x-agent: true
+        x-agent-maximum: "200"
+      - default: 0
+        description: Offset into the issues list for pagination
+        in: query
+        minimum: 0
+        name: offset
+        type: integer
+        x-agent: true
       produces:
       - application/json
       responses:
@@ -24585,10 +24619,12 @@ paths:
       - Wiki
       x-agent:
         id: wiki.lint
+        max_items: 200
         risk: read
         root: issues
       x-agent-hint: health_score is 0-100. auto_fixable issues are structural; fix
-        content problems with the Wiki tools.
+        content problems with the Wiki tools. Results are paginated; check truncated
+        and next_offset to fetch additional pages.
   /knowledgebase/{kb_id}/wiki/move-page:
     put:
       consumes:

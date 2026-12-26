@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/agent/compaction"
 	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/event"
@@ -1227,8 +1228,10 @@ func TestExecuteLoop_TruncatedToolCallRetriesWithOneCompleteSmallCall(t *testing
 	model := &mockChat{responses: []mockResponse{
 		{chunks: []types.StreamResponse{toolCallChunk("length", `{"query":"`+secret)}},
 		{chunks: []types.StreamResponse{toolCallChunk("tool_calls", `{}`)}},
-		{chunks: []types.StreamResponse{{ResponseType: types.ResponseTypeAnswer,
-			Content: "The verified result is available.", Done: true, FinishReason: "stop"}}},
+		{chunks: []types.StreamResponse{{
+			ResponseType: types.ResponseTypeAnswer,
+			Content:      "The verified result is available.", Done: true, FinishReason: "stop",
+		}}},
 	}}
 	engine := newTestEngine(t, model)
 	engine.toolRegistry = agenttools.NewToolRegistry()
@@ -1301,8 +1304,10 @@ func TestExecuteLoop_ContentThenTruncatedToolCallEmitsSafeRetraction(t *testing.
 			toolCallChunk("length", `{"query":"partial`),
 		}},
 		{chunks: []types.StreamResponse{toolCallChunk("tool_calls", `{}`)}},
-		{chunks: []types.StreamResponse{{ResponseType: types.ResponseTypeAnswer,
-			Content: "final verified answer", Done: true, FinishReason: "stop"}}},
+		{chunks: []types.StreamResponse{{
+			ResponseType: types.ResponseTypeAnswer,
+			Content:      "final verified answer", Done: true, FinishReason: "stop",
+		}}},
 	}}
 	engine := newTestEngine(t, model)
 	engine.toolRegistry = agenttools.NewToolRegistry()
@@ -1350,8 +1355,10 @@ func TestExecuteLoop_PendingBeforeLatePreambleStillEmitsRefusalSignal(t *testing
 			{ResponseType: types.ResponseTypeAnswer, Content: "late preamble"},
 			toolCallChunk("length", `{"query":"partial`),
 		}},
-		{chunks: []types.StreamResponse{{ResponseType: types.ResponseTypeAnswer,
-			Content: "unsupported guess", Done: true, FinishReason: "stop"}}},
+		{chunks: []types.StreamResponse{{
+			ResponseType: types.ResponseTypeAnswer,
+			Content:      "unsupported guess", Done: true, FinishReason: "stop",
+		}}},
 	}}
 	engine := newTestEngine(t, model)
 	engine.toolRegistry = agenttools.NewToolRegistry()
@@ -1385,8 +1392,10 @@ func TestExecuteLoop_PendingBeforeLatePreambleStillEmitsRefusalSignal(t *testing
 func TestExecuteLoop_TruncatedToolRecoveryProseWithoutCallStaysHidden(t *testing.T) {
 	model := &mockChat{responses: []mockResponse{
 		{chunks: []types.StreamResponse{toolCallChunk("length", `{"query":"partial`)}},
-		{chunks: []types.StreamResponse{{ResponseType: types.ResponseTypeAnswer,
-			Content: "unsupported guess", Done: true, FinishReason: "stop"}}},
+		{chunks: []types.StreamResponse{{
+			ResponseType: types.ResponseTypeAnswer,
+			Content:      "unsupported guess", Done: true, FinishReason: "stop",
+		}}},
 	}}
 	engine := newTestEngine(t, model)
 	engine.toolRegistry = agenttools.NewToolRegistry()
@@ -1454,8 +1463,10 @@ func TestExecuteLoop_TruncatedToolRecoveryRejectsInvalidOrLargeCalls(t *testing.
 func TestExecuteLoop_TruncatedToolRecoveryModelErrorDoesNotRetryOrSynthesize(t *testing.T) {
 	model := &mockChat{responses: []mockResponse{
 		{chunks: []types.StreamResponse{toolCallChunk("length", `{"query":"partial`)}},
-		{chunks: []types.StreamResponse{{ResponseType: types.ResponseTypeError,
-			Content: "provider temporarily unavailable", Done: true, FinishReason: types.FinishReasonIncomplete}}},
+		{chunks: []types.StreamResponse{{
+			ResponseType: types.ResponseTypeError,
+			Content:      "provider temporarily unavailable", Done: true, FinishReason: types.FinishReasonIncomplete,
+		}}},
 	}}
 	engine := newTestEngine(t, model)
 	engine.toolRegistry = agenttools.NewToolRegistry()
@@ -1750,4 +1761,321 @@ func TestScopedIMActiveTurn(t *testing.T) {
 			require.Contains(t, sent[len(sent)-2].Content, "Earlier explanation")
 		})
 	}
+}
+
+type staticSearchSpinTool struct {
+	agenttools.BaseTool
+	calls  int
+	output string
+	data   map[string]any
+}
+
+func (t *staticSearchSpinTool) Execute(_ context.Context, _ json.RawMessage) (*types.ToolResult, error) {
+	t.calls++
+	return &types.ToolResult{
+		Success: true,
+		Output:  t.output,
+		Data:    t.data,
+	}, nil
+}
+
+type gq23SpinChat struct {
+	mu           sync.Mutex
+	toolName     string
+	calls        int
+	wrapUpCalls  int
+	ignoreWrapUp bool
+	wrapUpAnswer string
+	opts         []*chat.ChatOptions
+}
+
+func (m *gq23SpinChat) Chat(context.Context, []chat.Message, *chat.ChatOptions) (*types.ChatResponse, error) {
+	return nil, errors.New("not implemented")
+}
+func (m *gq23SpinChat) GetModelName() string { return "gq23-spin-model" }
+func (m *gq23SpinChat) GetModelID() string   { return "gq23-spin-id" }
+
+func (m *gq23SpinChat) ChatStream(
+	_ context.Context, _ []chat.Message, opts *chat.ChatOptions,
+) (<-chan types.StreamResponse, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls++
+	m.opts = append(m.opts, opts)
+	ch := make(chan types.StreamResponse, 1)
+	if len(opts.Tools) == 0 {
+		m.wrapUpCalls++
+		if m.ignoreWrapUp {
+			ch <- types.StreamResponse{
+				ResponseType: types.ResponseTypeAnswer,
+				Done:         true,
+				FinishReason: "tool_calls",
+				ToolCalls: []types.LLMToolCall{{
+					ID:       fmt.Sprintf("wrap-%d", m.calls),
+					Type:     "function",
+					Function: types.FunctionCall{Name: m.toolName, Arguments: `{"query":"retry anyway"}`},
+				}},
+			}
+		} else {
+			ch <- types.StreamResponse{
+				ResponseType: types.ResponseTypeAnswer,
+				Content:      m.wrapUpAnswer,
+				Done:         true,
+				FinishReason: "stop",
+			}
+		}
+		close(ch)
+		return ch, nil
+	}
+	ch <- types.StreamResponse{
+		ResponseType: types.ResponseTypeAnswer,
+		Done:         true,
+		FinishReason: "tool_calls",
+		ToolCalls: []types.LLMToolCall{{
+			ID:   fmt.Sprintf("spin-%d", m.calls),
+			Type: "function",
+			Function: types.FunctionCall{
+				Name:      m.toolName,
+				Arguments: fmt.Sprintf(`{"query":"deploy auth proxy variant %d"}`, m.calls),
+			},
+		}},
+	}
+	close(ch)
+	return ch, nil
+}
+
+func TestGQ23_AgentEngineSearchSpinWrapUp(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		toolName string
+		output   string
+		data     map[string]any
+	}{
+		{
+			name:     "search_weknora_docs_empty_results",
+			toolName: agenttools.ToolSearchWeKnoraDocs,
+			output:   `{"results":[]}`,
+			data:     map[string]any{"results": []map[string]any{}},
+		},
+		{
+			name:     "search_knowledge_non_advancing_hits",
+			toolName: agenttools.ToolSearchKnowledge,
+			output:   `<search_results count="1"><content>unrelated overview</content></search_results>`,
+			data: map[string]any{
+				"count": 1,
+				"results": []map[string]any{{
+					"knowledge_id": "doc-unrelated",
+					"chunk_id":     "chunk-1",
+					"chunk_index":  0,
+					"content":      "unrelated overview",
+				}},
+			},
+		},
+	} {
+		t.Run(tc.name+"/wraps_up", func(t *testing.T) {
+			model := &gq23SpinChat{
+				toolName:     tc.toolName,
+				wrapUpAnswer: "Checked available documentation; no matching specification was found.",
+			}
+			engine := newTestEngine(t, model, withMaxIterations(20))
+			tool := &staticSearchSpinTool{
+				BaseTool: agenttools.NewBaseTool(tc.toolName, "mock doc search", json.RawMessage(`{"type":"object"}`)),
+				output:   tc.output,
+				data:     tc.data,
+			}
+			engine.toolRegistry = agenttools.NewToolRegistry()
+			engine.toolRegistry.RegisterTool(tool)
+
+			var completed event.AgentCompleteData
+			var completeCount int
+			engine.eventBus.On(event.EventAgentComplete, func(_ context.Context, evt event.Event) error {
+				completed = evt.Data.(event.AgentCompleteData)
+				completeCount++
+				return nil
+			})
+
+			state, err := engine.Execute(t.Context(), "sess-gq23", "msg-gq23", "how to configure auth proxy", nil)
+			require.NoError(t, err)
+			require.True(t, state.IsComplete)
+			require.LessOrEqual(t, state.CurrentRound, 10)
+			require.LessOrEqual(t, tool.calls, 8)
+			require.Equal(t, 1, model.wrapUpCalls)
+			require.NotEmpty(t, strings.TrimSpace(state.FinalAnswer))
+			require.Equal(t, model.wrapUpAnswer, state.FinalAnswer)
+			require.Equal(t, 1, completeCount)
+			require.False(t, completed.Failed)
+			require.Equal(t, state.FinalAnswer, completed.FinalAnswer)
+		})
+
+		t.Run(tc.name+"/wrap_up_failure_keeps_fallback", func(t *testing.T) {
+			model := &gq23SpinChat{
+				toolName:     tc.toolName,
+				ignoreWrapUp: true,
+			}
+			engine := newTestEngine(t, model, withMaxIterations(20))
+			tool := &staticSearchSpinTool{
+				BaseTool: agenttools.NewBaseTool(tc.toolName, "mock doc search", json.RawMessage(`{"type":"object"}`)),
+				output:   tc.output,
+				data:     tc.data,
+			}
+			engine.toolRegistry = agenttools.NewToolRegistry()
+			engine.toolRegistry.RegisterTool(tool)
+
+			var completed event.AgentCompleteData
+			engine.eventBus.On(event.EventAgentComplete, func(_ context.Context, evt event.Event) error {
+				completed = evt.Data.(event.AgentCompleteData)
+				return nil
+			})
+
+			state := &types.AgentState{}
+			_, err := engine.executeLoop(t.Context(), state, "how to configure auth proxy",
+				emptyMessages(), engine.buildToolsForLLM(), "sess-gq23-fail", "msg-gq23-fail")
+			require.ErrorIs(t, err, types.ErrAgentNoProgress)
+			require.NotEmpty(t, strings.TrimSpace(state.FinalAnswer))
+			require.Equal(t, noProgressFallback(t.Context()), state.FinalAnswer)
+			require.Equal(t, state.FinalAnswer, completed.FinalAnswer)
+		})
+	}
+}
+
+func TestNonEmptyFinalAnswerFallbacks(t *testing.T) {
+	t.Run("max_iterations_protocol_artifact_sets_fallback", func(t *testing.T) {
+		engine := newTestEngine(t, &mockChat{responses: []mockResponse{artifactResponse()}}, withMaxIterations(1))
+		var emitted []event.AgentFinalAnswerData
+		engine.eventBus.On(event.EventAgentFinalAnswer, func(_ context.Context, evt event.Event) error {
+			emitted = append(emitted, evt.Data.(event.AgentFinalAnswerData))
+			return nil
+		})
+		state := &types.AgentState{CurrentRound: 1}
+		err := engine.handleMaxIterations(t.Context(), "Summarize", state, "sess-1", emptyMessages())
+		require.ErrorIs(t, err, agenttools.ErrProtocolArtifact)
+		require.True(t, state.IsComplete)
+		require.Equal(t, maxIterationsFallback(t.Context()), state.FinalAnswer)
+		require.NotEmpty(t, emitted)
+		last := emitted[len(emitted)-1]
+		require.True(t, last.Done)
+		require.True(t, last.IsFallback)
+		require.Equal(t, state.FinalAnswer, last.Content)
+	})
+
+	t.Run("no_progress_without_budget_populates_fallback", func(t *testing.T) {
+		model := &mockChat{}
+		for i := range 8 {
+			model.responses = append(model.responses, progressCall(i, "repeat", `{"key":"a"}`))
+		}
+		engine := newTestEngine(t, model, withMaxIterations(7))
+		tool := newCountingTool("repeat")
+		engine.toolRegistry = agenttools.NewToolRegistry()
+		engine.toolRegistry.RegisterTool(tool)
+
+		var completed event.AgentCompleteData
+		engine.eventBus.On(event.EventAgentComplete, func(_ context.Context, evt event.Event) error {
+			completed = evt.Data.(event.AgentCompleteData)
+			return nil
+		})
+
+		state := &types.AgentState{}
+		_, err := engine.executeLoop(t.Context(), state, "collect", emptyMessages(), emptyTools(), "sess-np", "msg-np")
+		require.ErrorIs(t, err, types.ErrAgentNoProgress)
+		require.Equal(t, noProgressFallback(t.Context()), state.FinalAnswer)
+		require.Equal(t, state.FinalAnswer, completed.FinalAnswer)
+	})
+
+	t.Run("consecutive_length_standalone_populates_fallback", func(t *testing.T) {
+		model := &mockChat{}
+		for range maxConsecutiveLengthRounds {
+			model.responses = append(model.responses, mockResponse{chunks: []types.StreamResponse{{
+				ResponseType: types.ResponseTypeAnswer,
+				Done:         true,
+				FinishReason: "length",
+			}}})
+		}
+		engine := newTestEngine(t, model, withMaxIterations(10))
+		state := &types.AgentState{}
+		_, err := engine.executeLoop(t.Context(), state, "draft", emptyMessages(), emptyTools(), "sess-len", "msg-len")
+		require.NoError(t, err)
+		require.True(t, state.IsComplete)
+		require.Equal(t, truncatedAnswerFallback, state.FinalAnswer)
+	})
+
+	t.Run("stuck_loop_standalone_populates_fallback", func(t *testing.T) {
+		model := &mockChat{}
+		for range maxRepeatedResponseRounds + 1 {
+			model.responses = append(model.responses, mockResponse{chunks: []types.StreamResponse{{
+				ResponseType: types.ResponseTypeAnswer,
+				Content:      "repeated non-stop line",
+				Done:         true,
+				FinishReason: "unknown_reason",
+			}}})
+		}
+		engine := newTestEngine(t, model, withMaxIterations(10))
+		state := &types.AgentState{}
+		_, err := engine.executeLoop(t.Context(), state, "draft", emptyMessages(), emptyTools(), "sess-stuck", "msg-stuck")
+		require.NoError(t, err)
+		require.True(t, state.IsComplete)
+		require.Equal(t, "repeated non-stop line", state.FinalAnswer)
+	})
+
+	t.Run("collaboration_budget_exhausted_preserves_delivered_findings_on_complete_event", func(t *testing.T) {
+		r, b := engineCollaboration(t)
+		_, err := r.Spawn(t.Context(), b.Scope, "spawn", "research", "a", "{}", "find specs")
+		require.NoError(t, err)
+		model := &mockChat{responses: []mockResponse{{chunks: []types.StreamResponse{{
+			ResponseType: types.ResponseTypeAnswer,
+			Done:         true,
+			FinishReason: "tool_calls",
+			ToolCalls: []types.LLMToolCall{{
+				ID:       "t1",
+				Type:     "function",
+				Function: types.FunctionCall{Name: "missing_tool", Arguments: `{}`},
+			}},
+		}}}}}
+		engine := newTestEngine(t, model, withMaxIterations(1))
+		engine.toolRegistry = agenttools.NewToolRegistry()
+		engine.SetCollaboration(b)
+
+		payload, err := json.Marshal(map[string]any{
+			"session_id": "child-sess",
+			"result":     collaboration.Result{Answer: "verified child summary"},
+		})
+		require.NoError(t, err)
+		engine.progress.collaborationDeliveries = []CollaborationDelivery{{
+			Events: []collaboration.Event{{
+				From:    "research",
+				Kind:    "succeeded",
+				Content: string(payload),
+			}},
+		}}
+
+		var completed event.AgentCompleteData
+		engine.eventBus.On(event.EventAgentComplete, func(_ context.Context, evt event.Event) error {
+			completed = evt.Data.(event.AgentCompleteData)
+			return nil
+		})
+
+		state := &types.AgentState{}
+		_, err = engine.executeLoop(t.Context(), state, "task", emptyMessages(), nil, "s", "m")
+		require.ErrorContains(t, err, "parent iteration budget exhausted")
+		require.False(t, state.IsComplete)
+		require.Empty(t, state.FinalAnswer)
+		require.True(t, completed.Failed)
+		require.Contains(t, completed.FinalAnswer, "verified child summary")
+	})
+
+	t.Run("cancelled_turn_keeps_empty_final_answer", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		engine := newTestEngine(t, &mockChat{})
+		var completed event.AgentCompleteData
+		engine.eventBus.On(event.EventAgentComplete, func(_ context.Context, evt event.Event) error {
+			completed = evt.Data.(event.AgentCompleteData)
+			return nil
+		})
+		state := &types.AgentState{}
+		_, err := engine.executeLoop(ctx, state, "q", emptyMessages(), nil, "s", "m")
+		require.ErrorIs(t, err, context.Canceled)
+		require.Empty(t, state.FinalAnswer)
+		require.True(t, completed.Cancelled)
+		require.Empty(t, completed.FinalAnswer)
+	})
 }

@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"strings"
@@ -963,6 +964,16 @@ func (h *AgentStreamHandler) handleComplete(ctx context.Context, evt event.Event
 	if msg != nil {
 		// A concurrent stop/error owns the terminal state, not this snapshot.
 		h.assistantMessage.SandboxCheckpoint = msg.SandboxCheckpoint
+		if !data.Cancelled &&
+			suspended == nil &&
+			msg.RunState != types.MessageRunStateCancelled &&
+			msg.RunState != types.MessageRunStateAwaitingInput &&
+			!errors.Is(context.Cause(h.ctx), context.Canceled) &&
+			strings.TrimSpace(msg.Content) == "" {
+			msg.Content = finalAnswerFallbackText
+			msg.IsFallback = true
+			h.assistantMessage.IsFallback = true
+		}
 		h.assistantMessage.Content = msg.Content
 		h.assistantMessage.Artifacts = msg.Artifacts
 	}
@@ -1098,6 +1109,18 @@ func (h *AgentStreamHandler) snapshotCompletion(data *event.AgentCompleteData, s
 		}
 
 		h.assistantMessage.Content += data.FinalAnswer
+		if !data.Cancelled &&
+			suspended == nil &&
+			h.assistantMessage.RunState != types.MessageRunStateCancelled &&
+			h.assistantMessage.RunState != types.MessageRunStateAwaitingInput &&
+			!errors.Is(context.Cause(h.ctx), context.Canceled) &&
+			strings.TrimSpace(h.assistantMessage.Content) == "" {
+			h.assistantMessage.Content = finalAnswerFallbackText
+			h.assistantMessage.IsFallback = true
+			if !h.aborted && !data.Failed {
+				data.FinalAnswer = finalAnswerFallbackText
+			}
+		}
 
 		// Update agent steps if provided
 		if data.AgentSteps != nil {

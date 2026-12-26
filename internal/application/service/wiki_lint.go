@@ -44,6 +44,15 @@ type WikiLintIssue struct {
 	AutoFixable bool   `json:"auto_fixable" extensions:"x-agent"`
 }
 
+const (
+	// DefaultWikiLintLimit is the default page size when wiki lint pagination
+	// is requested or invoked via run_operation.
+	DefaultWikiLintLimit = 50
+	// MaxWikiLintLimit caps the maximum number of issues returned in a single
+	// paginated wiki lint response so serialized payloads stay well below 2 MiB.
+	MaxWikiLintLimit = 200
+)
+
 // WikiLintReport is the complete lint report for a wiki KB
 type WikiLintReport struct {
 	KnowledgeBaseID string           `json:"knowledge_base_id"`
@@ -51,6 +60,61 @@ type WikiLintReport struct {
 	HealthScore     int              `json:"health_score" extensions:"x-agent"` // 0-100
 	Stats           *types.WikiStats `json:"stats"`
 	Summary         string           `json:"summary" extensions:"x-agent"`
+	TotalIssues     int              `json:"total_issues" extensions:"x-agent"`
+	ReturnedIssues  int              `json:"returned_issues" extensions:"x-agent"`
+	Truncated       bool             `json:"truncated" extensions:"x-agent"`
+	NextOffset      int              `json:"next_offset" extensions:"x-agent"`
+	ByTypeCounts    map[string]int   `json:"by_type_counts,omitempty" extensions:"x-agent,x-agent-keys=orphan_page|broken_link|stale_ref|missing_cross_ref|empty_content|duplicate_slug"`
+}
+
+// ApplyPagination slices r.Issues to [offset, offset+limit) while preserving
+// TotalIssues and ByTypeCounts computed over the full issue list. When limit
+// <= 0 no slicing occurs.
+func (r *WikiLintReport) ApplyPagination(limit, offset int) {
+	if r == nil {
+		return
+	}
+	if r.ByTypeCounts == nil {
+		r.ByTypeCounts = make(map[string]int)
+		for _, issue := range r.Issues {
+			r.ByTypeCounts[string(issue.Type)]++
+		}
+	}
+	total := len(r.Issues)
+	r.TotalIssues = total
+	if limit <= 0 {
+		r.ReturnedIssues = total
+		r.Truncated = false
+		r.NextOffset = 0
+		return
+	}
+	if limit > MaxWikiLintLimit {
+		limit = MaxWikiLintLimit
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	if offset >= total {
+		r.Issues = []WikiLintIssue{}
+		r.ReturnedIssues = 0
+		r.Truncated = false
+		r.NextOffset = 0
+		return
+	}
+	end := offset + limit
+	if end > total {
+		end = total
+	}
+	page := make([]WikiLintIssue, end-offset)
+	copy(page, r.Issues[offset:end])
+	r.Issues = page
+	r.ReturnedIssues = len(page)
+	r.Truncated = end < total
+	if r.Truncated {
+		r.NextOffset = end
+	} else {
+		r.NextOffset = 0
+	}
 }
 
 // WikiLintService provides wiki health checking capabilities
@@ -331,12 +395,20 @@ func (s *WikiLintService) RunLint(ctx context.Context, kbID string) (*WikiLintRe
 			len(issues), errorCount, warningCount, infoCount)
 	}
 
+	byTypeCounts := make(map[string]int)
+	for _, issue := range issues {
+		byTypeCounts[string(issue.Type)]++
+	}
+
 	report := &WikiLintReport{
 		KnowledgeBaseID: kbID,
 		Issues:          issues,
 		HealthScore:     healthScore,
 		Stats:           stats,
 		Summary:         summary.String(),
+		TotalIssues:     len(issues),
+		ReturnedIssues:  len(issues),
+		ByTypeCounts:    byTypeCounts,
 	}
 
 	logger.Infof(ctx, "wiki lint: KB %s — health score %d/100, %d issues", kbID, healthScore, len(issues))

@@ -214,9 +214,11 @@ func TestProgressGuardRewordingAndIrrelevantHits(t *testing.T) {
 			require.Equal(t, 11, tool.calls)
 		} else {
 			require.ErrorIs(t, err, types.ErrAgentNoProgress)
-			require.Equal(t, 10, tool.calls)
+			require.Equal(t, maxConsecutiveDocSearchRounds, tool.calls)
 			require.Contains(t, model.opts[3].RuntimeNotice, progressNudge)
 			require.Contains(t, model.opts[5].RuntimeNotice, progressBlock)
+			require.Contains(t, model.opts[8].RuntimeNotice, progressWrapUpNotice)
+			require.Empty(t, model.opts[8].Tools)
 		}
 	}
 }
@@ -394,4 +396,335 @@ func TestProgressGuardWaitsAndUsefulPages(t *testing.T) {
 			require.Equal(t, progressBlock, notice)
 		}
 	}
+}
+
+func TestProgressGuardGQ23SearchWeKnoraDocsAntiSpin(t *testing.T) {
+	t.Run("micro_tweaked_overlapping_and_empty_hits_trigger_wrap_up", func(t *testing.T) {
+		var g progressGuard
+		g.reset("Octo relay 超时配置")
+
+		// First hit on (product/configuration, relay) advances once.
+		first := types.ToolCall{
+			Name: agenttools.ToolSearchWeKnoraDocs,
+			Args: map[string]any{"query": "octo relay config"},
+			Result: &types.ToolResult{
+				Success: true,
+				Output:  `{"results":[{"path":"product/configuration","anchor":"relay","section":"Config > Relay","url":"/docs/product/configuration#relay","snippet":"relay config snippet A"}]}`,
+			},
+		}
+		notice, hold := g.observe([]types.ToolCall{first})
+		require.Empty(t, notice)
+		require.False(t, hold)
+		require.Zero(t, g.misses)
+		require.Zero(t, g.consecutiveDocSearches)
+		require.Zero(t, g.unproductiveSearchCalls)
+
+		// Subsequent micro-tweaked / token-subset / empty queries returning either
+		// overlapping snippets on the already-seen section or empty results must
+		// not reset misses and must hit wrap-up within maxConsecutiveDocSearchRounds.
+		unproductive := []types.ToolCall{
+			{
+				Name: agenttools.ToolSearchWeKnoraDocs,
+				Args: map[string]any{"query": "relay config"},
+				Result: &types.ToolResult{
+					Success: true,
+					Output:  `{"results":[{"path":"product/configuration","anchor":"relay","section":"Config > Relay","url":"/docs/product/configuration#relay","snippet":"relay config snippet B (overlapping)"}]}`,
+				},
+			},
+			{
+				Name: agenttools.ToolSearchWeKnoraDocs,
+				Args: map[string]any{"query": "config octo"},
+				Result: &types.ToolResult{
+					Success: true,
+					Output:  `{"results":[],"hint":"Nothing matched."}`,
+				},
+			},
+			{
+				Name: agenttools.ToolSearchWeKnoraDocs,
+				Args: map[string]any{"query": "  OCTO   relay   timeout "},
+				Result: &types.ToolResult{
+					Success: true,
+					Output:  `{"results":[{"path":"product/configuration","anchor":"relay","section":"Config > Relay","url":"/docs/product/configuration#relay","snippet":"timeout snippet C"}]}`,
+				},
+			},
+			{
+				Name:   agenttools.ToolSearchWeKnoraDocs,
+				Args:   map[string]any{"query": "relay timeout"},
+				Result: &types.ToolResult{Success: true, Output: `{"results":[]}`},
+			},
+			{
+				Name:   agenttools.ToolSearchWeKnoraDocs,
+				Args:   map[string]any{"query": "timeout octo"},
+				Result: &types.ToolResult{Success: true, Output: `{"results":[]}`},
+			},
+			{
+				Name:   agenttools.ToolSearchWeKnoraDocs,
+				Args:   map[string]any{"query": "octo relay backoff"},
+				Result: &types.ToolResult{Success: true, Output: `{"results":[]}`},
+			},
+			{
+				Name:   agenttools.ToolSearchWeKnoraDocs,
+				Args:   map[string]any{"query": "backoff relay"},
+				Result: &types.ToolResult{Success: true, Output: `{"results":[]}`},
+			},
+			{
+				Name:   agenttools.ToolSearchWeKnoraDocs,
+				Args:   map[string]any{"query": "relay"},
+				Result: &types.ToolResult{Success: true, Output: `{"results":[]}`},
+			},
+		}
+
+		var finalNotice string
+		var finalHold bool
+		var rounds int
+		for i, call := range unproductive {
+			rounds = i + 1
+			n, h := g.observe([]types.ToolCall{call})
+			if h {
+				finalNotice, finalHold = n, h
+				break
+			}
+		}
+		require.True(t, finalHold)
+		require.Equal(t, progressWrapUpNotice, finalNotice)
+		require.Equal(t, maxConsecutiveDocSearchRounds, rounds)
+		require.Equal(t, maxConsecutiveDocSearchRounds, g.consecutiveDocSearches)
+		require.Equal(t, maxConsecutiveDocSearchRounds, g.unproductiveSearchCalls)
+		require.Equal(t, 9, g.docSearchCalls[agenttools.ToolSearchWeKnoraDocs])
+		require.True(t, g.seenSearchQueries["octo relay timeout"])
+	})
+
+	t.Run("engine_forces_tool_free_wrap_up_with_honest_summary", func(t *testing.T) {
+		model := &mockChat{}
+		for i := range maxConsecutiveDocSearchRounds {
+			model.responses = append(model.responses, progressCall(
+				i,
+				agenttools.ToolSearchWeKnoraDocs,
+				fmt.Sprintf(`{"query":"不存在的配置项 %d"}`, i),
+			))
+		}
+		model.responses = append(model.responses, mockResponse{chunks: []types.StreamResponse{{
+			ResponseType: types.ResponseTypeAnswer,
+			Content:      "已检查产品文档，未找到该配置项的说明。",
+			Done:         true,
+			FinishReason: "stop",
+		}}})
+
+		engine := newTestEngine(t, model)
+		engine.config.MaxIterations = 20
+		tool := newScriptedPreflightTool(agenttools.ToolSearchWeKnoraDocs, func(map[string]any) *types.ToolResult {
+			return &types.ToolResult{
+				Success: true,
+				Output:  `{"results":[],"hint":"Nothing matched."}`,
+			}
+		})
+		engine.toolRegistry = agenttools.NewToolRegistry()
+		engine.toolRegistry.RegisterTool(tool)
+
+		state, err := engine.executeLoop(t.Context(), &types.AgentState{}, "查询不存在的配置项", emptyMessages(), emptyTools(), "session", "message")
+		require.NoError(t, err)
+		require.True(t, state.IsComplete)
+		require.NotEmpty(t, strings.TrimSpace(state.FinalAnswer))
+		require.Contains(t, state.FinalAnswer, "未找到")
+		require.Len(t, tool.calls, maxConsecutiveDocSearchRounds)
+		require.Len(t, model.calls, maxConsecutiveDocSearchRounds+1)
+		require.Empty(t, model.opts[maxConsecutiveDocSearchRounds].Tools)
+		require.Contains(t, model.opts[maxConsecutiveDocSearchRounds].RuntimeNotice, progressWrapUpNotice)
+
+		// Replay via restoreProgressGuard must reconstruct the exact search counters deterministically.
+		replayed := engine.restoreProgressGuard("查询不存在的配置项", state)
+		require.Equal(t, maxConsecutiveDocSearchRounds, replayed.progress.consecutiveDocSearches)
+		require.Equal(t, maxConsecutiveDocSearchRounds, replayed.progress.unproductiveSearchCalls)
+		require.Equal(t, maxConsecutiveDocSearchRounds, replayed.progress.docSearchCalls[agenttools.ToolSearchWeKnoraDocs])
+	})
+}
+
+func TestProgressGuardGQ23SearchKnowledgeTokenSubsetAndUnproductiveCap(t *testing.T) {
+	var g progressGuard
+	g.reset("octo relay config")
+
+	seenChunk := map[string]any{
+		"knowledge_id": "kb-doc-1",
+		"chunk_id":     "c1",
+		"chunk_index":  0,
+		"content":      "octo relay config uses stepped backoff",
+	}
+	hitResult := func() *types.ToolResult {
+		return &types.ToolResult{
+			Success: true,
+			Output:  "<content>octo relay config uses stepped backoff</content>",
+			Data:    map[string]any{"count": 1, "results": []map[string]any{seenChunk}},
+		}
+	}
+
+	// First search finds an unseen relevant chunk -> advances.
+	_, hold := g.observe([]types.ToolCall{{
+		Name:   agenttools.ToolSearchKnowledge,
+		Args:   map[string]any{"query": "octo relay config"},
+		Result: hitResult(),
+	}})
+	require.False(t, hold)
+	require.Zero(t, g.misses)
+	require.Zero(t, g.unproductiveSearchCalls)
+
+	// Interleave non-search advancement every few unproductive searches so consecutiveDocSearches
+	// stays below maxConsecutiveDocSearchRounds (8), exercising maxUnproductiveSearchCalls (10).
+	subsetQueries := []string{
+		"relay config",
+		"config octo",
+		"octo relay",
+		"relay",
+		"config",
+		"octo",
+		"relay config",
+		"config octo",
+		"octo relay",
+		"relay",
+	}
+	for i, q := range subsetQueries {
+		if i > 0 && i%4 == 0 {
+			n, h := g.observe([]types.ToolCall{{
+				Name:   agenttools.ToolTodoWrite,
+				Args:   map[string]any{"step": i},
+				Result: &types.ToolResult{Success: true, Output: fmt.Sprintf("plan step %d", i)},
+			}})
+			require.Empty(t, n)
+			require.False(t, h)
+			require.Zero(t, g.consecutiveDocSearches)
+		}
+		notice, hold := g.observe([]types.ToolCall{{
+			Name:   agenttools.ToolSearchKnowledge,
+			Args:   map[string]any{"query": q},
+			Result: hitResult(),
+		}})
+		require.Equal(t, i+1, g.unproductiveSearchCalls)
+		if i < maxUnproductiveSearchCalls-1 {
+			require.False(t, hold, "call %d prematurely held", i+1)
+			require.NotZero(t, g.misses+len(g.blocked), "unproductive subset query must not reset misses to 0 without advancing")
+		} else {
+			require.True(t, hold)
+			require.Equal(t, progressWrapUpNotice, notice)
+		}
+	}
+}
+
+func TestProgressGuardGQ23ForwardPaginationAndDistinctDocsDoNotTrip(t *testing.T) {
+	t.Run("search_knowledge_chunk_index_advancing", func(t *testing.T) {
+		var g progressGuard
+		g.reset("long manual review")
+		for i := range 15 {
+			_, hold := g.observe([]types.ToolCall{{
+				Name: agenttools.ToolSearchKnowledge,
+				Args: map[string]any{"query": fmt.Sprintf("manual section %d", i)},
+				Result: &types.ToolResult{
+					Success: true,
+					Output:  fmt.Sprintf("<content>manual chunk %d</content>", i),
+					Data: map[string]any{
+						"count": 1,
+						"results": []map[string]any{{
+							"knowledge_id": "manual-1",
+							"chunk_id":     fmt.Sprintf("chunk-%d", i),
+							"chunk_index":  i,
+							"content":      fmt.Sprintf("manual chunk %d", i),
+						}},
+					},
+				},
+			}})
+			require.False(t, hold, "forward chunk_index=%d falsely triggered hold", i)
+		}
+		require.Zero(t, g.consecutiveDocSearches)
+	})
+
+	t.Run("search_weknora_docs_distinct_unseen_sections", func(t *testing.T) {
+		var g progressGuard
+		g.reset("product features")
+		for i := range 12 {
+			_, hold := g.observe([]types.ToolCall{{
+				Name: agenttools.ToolSearchWeKnoraDocs,
+				Args: map[string]any{"query": fmt.Sprintf("feature %d", i)},
+				Result: &types.ToolResult{
+					Success: true,
+					Output:  fmt.Sprintf(`{"results":[{"path":"product/doc-%d","anchor":"sec-%d","section":"Sec %d","url":"/docs/product/doc-%d#sec-%d","snippet":"detail %d"}]}`, i, i, i, i, i, i),
+				},
+			}})
+			require.False(t, hold, "distinct doc hit %d falsely triggered hold", i)
+		}
+		require.Zero(t, g.consecutiveDocSearches)
+	})
+
+	t.Run("read_weknora_doc_offset_pagination_vs_repeated_read", func(t *testing.T) {
+		var g progressGuard
+		g.reset("read configuration")
+		for i := range 10 {
+			offset := i * 8000
+			_, hold := g.observe([]types.ToolCall{{
+				Name: agenttools.ToolReadWeKnoraDoc,
+				Args: map[string]any{"path": "product/configuration", "anchor": "env", "offset": offset},
+				Result: &types.ToolResult{
+					Success: true,
+					Output:  fmt.Sprintf(`{"path":"product/configuration","anchor":"env","offset":%d,"next_offset":%d,"content":"page %d content"}`, offset, offset+8000, i),
+				},
+			}})
+			require.False(t, hold, "forward offset=%d falsely triggered hold", offset)
+		}
+		require.Zero(t, g.consecutiveDocSearches)
+
+		// Repeating the exact same offset/content without progress must trigger wrap-up at 8 rounds.
+		var tripped bool
+		var gotNotice string
+		for range maxConsecutiveDocSearchRounds {
+			n, h := g.observe([]types.ToolCall{{
+				Name: agenttools.ToolReadWeKnoraDoc,
+				Args: map[string]any{"path": "product/configuration", "anchor": "env", "offset": 0},
+				Result: &types.ToolResult{
+					Success: true,
+					Output:  `{"path":"product/configuration","anchor":"env","offset":0,"next_offset":8000,"content":"page 0 content"}`,
+				},
+			}})
+			if h {
+				tripped = true
+				gotNotice = n
+				break
+			}
+		}
+		require.True(t, tripped)
+		require.Equal(t, progressWrapUpNotice, gotNotice)
+	})
+
+	t.Run("wiki_search_empty_and_seen_slugs_trip_wrap_up", func(t *testing.T) {
+		var g progressGuard
+		g.reset("wiki lookup")
+		_, hold := g.observe([]types.ToolCall{{
+			Name: agenttools.ToolWikiSearch,
+			Args: map[string]any{"query": "alpha"},
+			Result: &types.ToolResult{
+				Success: true,
+				Output:  "<search_results count=\"1\" query=\"alpha\">\n<page>\n<knowledge_base_id>kb-1</knowledge_base_id>\n<link>[[concept/alpha|Alpha]]</link>\n<summary>First summary</summary>\n</page>\n</search_results>",
+				Data:    map[string]any{"found_kbs": map[string][]string{"concept/alpha": {"kb-1"}}},
+			},
+		}})
+		require.False(t, hold)
+
+		// Repeated hits on already-seen slug (even when summary text changes) or empty hits must trip wrap-up.
+		var notice string
+		for i := range maxConsecutiveDocSearchRounds {
+			out := fmt.Sprintf("<search_results count=\"0\" query=\"alpha %d\" />", i)
+			found := map[string][]string{}
+			if i%2 == 0 {
+				out = fmt.Sprintf("<search_results count=\"1\" query=\"alpha %d\">\n<page>\n<knowledge_base_id>kb-1</knowledge_base_id>\n<link>[[concept/alpha|Alpha]]</link>\n<summary>(summary omitted, already seen in previous search)</summary>\n</page>\n</search_results>", i)
+				found = map[string][]string{"concept/alpha": {"kb-1"}}
+			}
+			n, h := g.observe([]types.ToolCall{{
+				Name:   agenttools.ToolWikiSearch,
+				Args:   map[string]any{"query": fmt.Sprintf("alpha %d", i)},
+				Result: &types.ToolResult{Success: true, Output: out, Data: map[string]any{"found_kbs": found}},
+			}})
+			if h {
+				notice, hold = n, h
+				break
+			}
+		}
+		require.True(t, hold)
+		require.Equal(t, progressWrapUpNotice, notice)
+	})
 }

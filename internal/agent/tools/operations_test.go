@@ -3,7 +3,9 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/agent/approval"
@@ -803,4 +805,122 @@ func TestOperationDataChangeSelectsOnlyResourceIDs(t *testing.T) {
 	create, ok := operations.Builtin().Get("agent.create")
 	require.True(t, ok)
 	assert.NotContains(t, operationDataChange(create, nil, operations.Projected{}), "ids")
+}
+
+type errDispatcher struct {
+	err error
+}
+
+func (d *errDispatcher) Dispatch(context.Context, operations.Identity, operations.Call) (*operations.Response, error) {
+	return nil, d.err
+}
+
+func TestRunOperationResponseTooLargeActionableHint(t *testing.T) {
+	const wantHint = "Use smaller limit/offset/before_time pagination parameters"
+
+	t.Run("real HandlerDispatcher overflow", func(t *testing.T) {
+		hd := operations.NewHandlerDispatcher()
+		hd.Bind(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(strings.Repeat("x", (2<<20)+10)))
+		}))
+		tool := NewRunOperationTool(OperationsRuntime{
+			Catalog:    operations.Builtin(),
+			Dispatcher: hd,
+			Identity: operations.Identity{
+				UserID: "u1", TenantID: 7, Agent: types.AuditAgentAction{AgentID: types.BuiltinWeKnoraAssistantID},
+			},
+		})
+		res, err := tool.Execute(interactiveCtx(), runArgs("message.list", map[string]any{"session_id": "s1"}))
+		require.NoError(t, err)
+		assert.False(t, res.Success)
+		assert.Contains(t, res.Error, wantHint)
+		assert.Equal(t, 1, strings.Count(res.Error, wantHint))
+	})
+
+	t.Run("sentinel ErrResponseTooLarge on read and target read", func(t *testing.T) {
+		tool := NewRunOperationTool(OperationsRuntime{
+			Catalog:    operations.Builtin(),
+			Dispatcher: &errDispatcher{err: operations.ErrResponseTooLarge},
+			Gate:       &fakeApprover{decision: approval.Decision{Approved: true, PendingID: "p1"}},
+			Identity: operations.Identity{
+				UserID: "u1", TenantID: 7, Agent: types.AuditAgentAction{AgentID: types.BuiltinWeKnoraAssistantID},
+			},
+		})
+		res, err := tool.Execute(interactiveCtx(), runArgs("wiki.lint", map[string]any{"knowledge_base_id": "kb1"}))
+		require.NoError(t, err)
+		assert.False(t, res.Success)
+		assert.True(t, errors.Is(operations.ErrResponseTooLarge, operations.ErrResponseTooLarge))
+		assert.Contains(t, res.Error, wantHint)
+
+		// Target read path in describeTarget/readTarget also surfaces the hint.
+		res, err = tool.Execute(interactiveCtx(), runArgs("knowledge.delete", map[string]any{"knowledge_id": "k1"}))
+		require.NoError(t, err)
+		assert.False(t, res.Success)
+		assert.Contains(t, res.Error, wantHint)
+	})
+}
+
+func TestRunOperationWikiLintAndMessageListGQ24(t *testing.T) {
+	d := &fakeDispatcher{responses: map[string]*operations.Response{
+		"GET /api/v1/knowledgebase/kb1/wiki/lint": {
+			Status: http.StatusOK,
+			Body: []byte(`{
+				"knowledge_base_id": "kb1",
+				"issues": [
+					{
+						"type": "orphan_page",
+						"severity": "warning",
+						"page_slug": "summary/p1",
+						"description": "Page 'P1' has no inbound links",
+						"auto_fixable": false
+					}
+				],
+				"health_score": 85,
+				"summary": "Found 120 issues.",
+				"total_issues": 120,
+				"returned_issues": 1,
+				"truncated": true,
+				"next_offset": 1,
+				"by_type_counts": {"orphan_page": 100, "broken_link": 20}
+			}`),
+		},
+		"GET /api/v1/messages/s1/load": {
+			Status: http.StatusOK,
+			Body: []byte(`{
+				"success": true,
+				"data": [
+					{
+						"id": "m1",
+						"session_id": "s1",
+						"request_id": "r1",
+						"role": "assistant",
+						"content": "Summary...[truncated]",
+						"created_at": "2026-10-15T08:00:00Z"
+					}
+				]
+			}`),
+		},
+	}}
+	tool := newRunTool(d, nil)
+
+	lintRes, err := tool.Execute(interactiveCtx(), runArgs("wiki.lint", map[string]any{
+		"knowledge_base_id": "kb1",
+		"limit":             50,
+		"offset":            0,
+	}))
+	require.NoError(t, err)
+	require.True(t, lintRes.Success, lintRes.Error)
+	assert.Contains(t, lintRes.Output, `"total_issues":120`)
+	assert.Contains(t, lintRes.Output, `"next_offset":1`)
+	assert.Contains(t, lintRes.Output, `"orphan_page":100`)
+
+	msgRes, err := tool.Execute(interactiveCtx(), runArgs("message.list", map[string]any{
+		"session_id": "s1",
+		"limit":      20,
+	}))
+	require.NoError(t, err)
+	require.True(t, msgRes.Success, msgRes.Error)
+	assert.Contains(t, msgRes.Output, `"message_id":"m1"`)
+	assert.Contains(t, msgRes.Output, `"created_at":"2026-10-15T08:00:00Z"`)
+	assert.Contains(t, msgRes.Output, `...[truncated]`)
 }
