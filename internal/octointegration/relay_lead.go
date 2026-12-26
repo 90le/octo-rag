@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/Tencent/WeKnora/internal/types"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -248,8 +249,12 @@ func (in *RelayRouteInput) BindLeadTasks(targets []RelayTarget, questions, inten
 	if len(intents) != len(targets) || len(authorizations) != len(targets) {
 		return ErrRelayDenied
 	}
-	var assignments [3]leadRelayAssignment
-	if in.LocalOnly || len(targets) == 0 || len(targets) > len(assignments) || len(targets) != len(questions) || in.lead[0].target.ID != "" {
+	maxBatch, ok := in.effectiveMaxBatch()
+	if !ok {
+		return ErrRelayDenied
+	}
+	var assignments [types.MaxExternalMaxBatch]leadRelayAssignment
+	if in.LocalOnly || len(targets) == 0 || len(targets) > maxBatch || len(targets) != len(questions) || in.lead[0].target.ID != "" {
 		return ErrRelayDenied
 	}
 	for i, t := range targets {
@@ -283,10 +288,17 @@ func (s *RelayStore) routeLead(ctx context.Context, tenant uint64, in RelayRoute
 	if !ok || group == "" || ctx.Err() != nil {
 		return localRelay("unavailable"), ErrRelayDenied
 	}
+	maxBatch, validBatch := effectiveRelayMaxBatch(ctx, in.ExternalMaxBatch)
+	if !validBatch {
+		return localRelay("unavailable"), ErrRelayDenied
+	}
 	decision := RelayDecision{Action: "clarify", Reason: "compare"}
 	for i, task := range in.lead {
 		if task.target.ID == "" {
 			break
+		}
+		if i >= maxBatch {
+			return localRelay("unavailable"), ErrRelayDenied
 		}
 		single := in.lead[1].target.ID == ""
 		if single && task.question != in.Question || !single && task.original != in.Question {

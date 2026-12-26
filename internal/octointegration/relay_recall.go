@@ -156,6 +156,10 @@ func (c expertCapability) blocksRelayQuestion(original string) bool {
 }
 
 func recallRelay(in RelayRouteInput, role, strategy, group string, catalog []relayRuleRow) ([]relayCandidate, RelayDecision, error) {
+	maxBatch, ok := in.effectiveMaxBatch()
+	if !ok {
+		return nil, localRelay("unavailable"), ErrRelayDenied
+	}
 	var candidates []relayCandidate
 	question := relayNormalized(in.Question)
 	var named int
@@ -222,7 +226,7 @@ func recallRelay(in RelayRouteInput, role, strategy, group string, catalog []rel
 	}
 	if named > 0 {
 		candidates = slices.DeleteFunc(candidates, func(c relayCandidate) bool { return !c.named })
-		if named > 3 || named > 1 && !strings.ContainsAny(in.Question, ";；\n") {
+		if named > maxBatch || named > 1 && !strings.ContainsAny(in.Question, ";；\n") {
 			return nil, ambiguous, nil
 		}
 	}

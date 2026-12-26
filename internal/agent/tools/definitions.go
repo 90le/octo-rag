@@ -13,6 +13,9 @@ const (
 	ToolCallMCPTool      = "call_mcp_tool"
 	ToolThinking         = "thinking"
 	ToolTodoWrite        = "todo_write"
+	// ToolOctoKnowledgeOperations is the settings group and legacy compat name
+	// preserved during Wave 2 for the 7 focused Octo knowledge tools.
+	ToolOctoKnowledgeOperations = "octo_knowledge_operations"
 	// ToolAskUser asks the user a question through a card and waits for the
 	// answer; the run may suspend until it arrives.
 	ToolAskUser = "ask_user"
@@ -120,7 +123,7 @@ type AvailableTool struct {
 func AvailableToolDefinitions() []AvailableTool {
 	return []AvailableTool{
 		{
-			Name: "octo_knowledge_operations", Label: "Octo 知识业务", Description: "当前获授权会话的知识维护、问题、联系人与报告能力",
+			Name: ToolOctoKnowledgeOperations, Label: "Octo 知识业务", Description: "当前获授权会话的知识维护、问题、联系人与报告能力",
 			Group: ToolGroupRAG,
 		},
 		{Name: ToolThinking, Label: "思考", Description: "动态和反思性的问题解决思考工具", Group: ToolGroupBase},

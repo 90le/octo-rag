@@ -11,6 +11,8 @@ import (
 
 	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/answerevidence"
+	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -80,17 +82,58 @@ type sourceTreePreflight struct {
 	} `json:"entries"`
 }
 
+// shouldRunAnswerEvidencePreflight reports whether on-demand answer-evidence
+// preflight should run for this turn. Ordinary chat turns, child collaboration
+// runs, already-verified turns, and turns without matching registered tools
+// return false immediately without blocking before first token.
+func (e *AgentEngine) shouldRunAnswerEvidencePreflight(ctx context.Context) bool {
+	if e == nil || e.toolRegistry == nil {
+		return false
+	}
+	if e.collaboration != nil && e.collaboration.Child != nil {
+		return false
+	}
+	if !answerevidence.ShouldPreflight(ctx) {
+		return false
+	}
+	if answerevidence.RequiresReleasePreflight(ctx) && hasRegisteredTool(e, agenttools.ToolGitHubReleaseLookup) {
+		return true
+	}
+	if answerevidence.RequiresIntegrationPreflight(ctx) && hasRegisteredTool(e, agenttools.ToolSourceBrowse) {
+		return true
+	}
+	return false
+}
+
+// ensureAnswerEvidencePreflight lazily executes and injects system-owned
+// evidence preflight when active answer-evidence policy requires it.
+func (e *AgentEngine) ensureAnswerEvidencePreflight(
+	ctx context.Context,
+	state *types.AgentState,
+	messages *[]chat.Message,
+	query string,
+) bool {
+	if !e.shouldRunAnswerEvidencePreflight(ctx) {
+		return false
+	}
+	evidence := e.prepareAnswerEvidencePreflight(ctx, state, query)
+	if evidence == "" {
+		return false
+	}
+	appendPreflightEvidence(messages, evidence)
+	logger.Infof(ctx, "[Agent] Added system-owned answer evidence preflight (%d chars)", len(evidence))
+	return true
+}
+
 // prepareAnswerEvidencePreflight obtains a narrow, system-owned evidence
 // context for explicitly named repositories. It never uses a model-provided
 // URL, KB ID, datasource ID, token, or filesystem path: the already-registered
 // tools own authorization and opaque source/release references.
 func (e *AgentEngine) prepareAnswerEvidencePreflight(ctx context.Context, state *types.AgentState, query string) string {
-	if e == nil || e.toolRegistry == nil || state == nil {
+	if !e.shouldRunAnswerEvidencePreflight(ctx) || state == nil {
 		return ""
 	}
-	if answerevidence.IntentFromContext(ctx) == answerevidence.IntentNone {
-		return ""
-	}
+	answerevidence.MarkPreflightAttempted(ctx)
 
 	preflightCtx, cancel := context.WithTimeout(ctx, answerEvidencePreflightTimeout)
 	defer cancel()
@@ -106,11 +149,10 @@ func (e *AgentEngine) prepareAnswerEvidencePreflight(ctx context.Context, state 
 		ToolCalls: make([]types.ToolCall, 0),
 	}}
 
-	if answerevidence.Requires(ctx, answerevidence.IntentRelease) {
+	if answerevidence.RequiresReleasePreflight(ctx) {
 		e.preflightNamedReleaseEvidence(preflightCtx, query, &preflight)
 	}
-	if answerevidence.Requires(ctx, answerevidence.IntentIntegration) &&
-		!answerevidence.Requires(ctx, answerevidence.IntentSource) {
+	if answerevidence.RequiresIntegrationPreflight(ctx) {
 		// Project-overview preflight reads a README. An explicit implementation
 		// question needs model-directed file search instead of that overview.
 		e.preflightNamedChannelEvidence(preflightCtx, query, &preflight)

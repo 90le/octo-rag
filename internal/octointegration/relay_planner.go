@@ -60,8 +60,12 @@ func NewRelayPlanner(model func(context.Context) (chat.Chat, error)) RelayPlanne
 				return choice, nil
 			}
 		}
-		// One original decision and at most three independent clauses.
-		if len(cache) >= 4 {
+		maxCalls, ok := effectiveRelayMaxTurnCalls(ctx, 0)
+		if !ok {
+			return RelayChoice{}, ErrRelayDenied
+		}
+		// One original decision and up to maxCalls independent clauses.
+		if len(cache) >= maxCalls+1 {
 			return RelayChoice{}, ErrRelayDenied
 		}
 		var choice RelayChoice
@@ -101,6 +105,11 @@ func (s *RelayStore) planRelay(ctx context.Context, tenant uint64, in RelayRoute
 	if RelayQuestionIntent(in.Question) == "" {
 		return localRelay("unsafe_question"), nil
 	}
+	maxBatch, batchOK := effectiveRelayMaxBatch(ctx, in.ExternalMaxBatch)
+	if !batchOK {
+		return localRelay("unavailable"), ErrRelayDenied
+	}
+	in.ExternalMaxBatch = maxBatch
 	var candidates []relayCandidate
 	_, preview := auth.(*previewAuthority)
 	if preview {
@@ -185,7 +194,7 @@ func (s *RelayStore) planRelay(ctx context.Context, tenant uint64, in RelayRoute
 		}
 	}
 	single := choice.Action == "delegate" && len(choice.Refs) == 1
-	comparison := choice.Action == "compare" && len(choice.Refs) >= 2 && len(choice.Refs) <= 3
+	comparison := choice.Action == "compare" && len(choice.Refs) >= 2 && len(choice.Refs) <= maxBatch
 	if !single && !comparison {
 		return localRelay("invalid_choice"), nil
 	}
@@ -221,12 +230,27 @@ func (s *RelayStore) planRelay(ctx context.Context, tenant uint64, in RelayRoute
 // Only deterministic, per-product text derived from the human request may
 // pass. A model cannot create a forwarding instruction or a new recipient.
 func (s *RelayStore) plannedParts(ctx context.Context, tenant uint64, in RelayRouteInput, decision RelayDecision) ([]RelayProductQuestion, error) {
+	maxBatch, batchOK := effectiveRelayMaxBatch(ctx, in.ExternalMaxBatch)
+	if !batchOK {
+		return nil, ErrRelayDenied
+	}
 	var parts []RelayProductQuestion
 	for _, text := range strings.FieldsFunc(in.Question, func(r rune) bool { return r == ';' || r == '；' || r == '\n' }) {
 		parts = append(parts, RelayProductQuestion{Question: strings.TrimSpace(text)})
 	}
-	if len(parts) < 2 || len(parts) > len(decision.comparison) ||
-		(len(parts) == 2 && decision.comparison[2].id != "") {
+	var comparisonCount int
+	for _, pin := range decision.comparison {
+		if pin.id == "" {
+			break
+		}
+		comparisonCount++
+	}
+	for _, pin := range decision.comparison[comparisonCount:] {
+		if pin.id != "" {
+			return nil, ErrRelayDenied
+		}
+	}
+	if len(parts) < 2 || len(parts) > maxBatch || comparisonCount != len(parts) {
 		return nil, ErrRelayDenied
 	}
 	for i, p := range parts {

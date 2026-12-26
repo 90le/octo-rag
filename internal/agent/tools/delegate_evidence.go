@@ -27,7 +27,7 @@ type delegateEvidence struct {
 }
 
 func newDelegateEvidence(r *ToolRegistry, remote types.Tool) *delegateEvidence {
-	desc := "处理本轮已返回的外部证据或附件。cite 登记采用的 source_ref；include_original 一次性附上原文；read_original 传单个 refs 和 offset 分页续读（done=true 停止）；read_file 预览单个附件；deliver_files 交付或 save_files 暂存附件。"
+	desc := "处理本轮已返回的外部证据或附件（委派/查询成员请用 delegate_agent）。cite 登记采用的 source_ref；include_original 一次性附上原文；read_original 传单个 refs 和 offset 分页续读（done=true 停止）；read_file 预览单个附件；deliver_files 交付或 save_files 暂存附件。"
 	schema := json.RawMessage(`{"type":"object","properties":{"action":{"type":"string","enum":["cite","read_original","include_original","read_file","deliver_files","save_files"]},"refs":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"string"}},"offset":{"type":"integer","minimum":0,"description":"read_original only"}},"required":["action","refs"],"additionalProperties":false}`)
 	return &delegateEvidence{
 		BaseTool: NewBaseTool(ToolDelegateEvidence, desc, schema),
@@ -96,7 +96,25 @@ func (e *delegateEvidence) Execute(ctx context.Context, args json.RawMessage) (*
 		return MemberFailure("denied", "none"), nil
 	}
 	if !isDelegateEvidenceAction(op.Action) {
-		return memberValidationFailure("action", "unsupported evidence action"), nil
+		switch op.Action {
+		case "list", "assign", "followup", "wait", "team", "send_message", "interrupt":
+			return memberFailureWithNext(
+				"wrong_route",
+				"none",
+				"委派与成员查询操作属于 delegate_agent，请改用 delegate_agent 调用。",
+				"请改用 delegate_agent 执行 list、assign、followup 或 wait 等委派操作。",
+			), nil
+		default:
+			return memberValidationFailure("action", "unsupported evidence action"), nil
+		}
+	}
+	if !e.shouldExpose() {
+		return memberFailureWithNext(
+			"wrong_route",
+			"none",
+			"本轮尚未取得外部证据或附件，请先用 delegate_agent 委派外部成员后再调用 delegate_evidence。",
+			"请先通过 delegate_agent(action=\"assign\") 取得外部回复或附件，再使用 delegate_evidence。",
+		), nil
 	}
 	if len(op.Refs) == 0 || len(op.Refs) > 32 {
 		return memberValidationFailure("refs", "must contain between 1 and 32 items"), nil

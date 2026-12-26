@@ -3,6 +3,7 @@ package octo
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,6 +12,8 @@ import (
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/im"
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
+	"github.com/Tencent/WeKnora/internal/types"
+	"golang.org/x/sync/errgroup"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -41,7 +44,7 @@ func pinnedExternalBudget(receipt string) (int64, int, int, error) {
 	if !configured {
 		return end, 5, 3, nil
 	} // Preserve historical caps on unversioned receipts.
-	total, member := im.ExternalTurnBudget(iterations)
+	total, member := im.ExternalTurnBudget(iterations, min(iterations-1, types.MaxExternalMaxTurnCalls))
 	return end, total, member, nil
 }
 
@@ -69,8 +72,9 @@ func (f *relayChannel) pinLeadMembers(ctx context.Context, plan relayClaim, end 
 	snapshot.Kind = "lead_members"
 	snapshot.Seq = uint32(len(f.in.Assignments))
 	snapshot.Child = f.snapshotDigest(plan, f.in.Assignments)
-	total, _ := im.ExternalTurnBudget(f.in.MaxIterations)
-	if len(f.in.Assignments) > total {
+	maxBatch, maxTurnCalls := f.in.ExternalPolicyLimits()
+	total, _ := im.ExternalTurnBudget(f.in.MaxIterations, maxTurnCalls)
+	if len(f.in.Assignments) > maxBatch || len(f.in.Assignments) > total {
 		return oi.ErrRelayDenied
 	}
 	if f.wait > 0 {
@@ -137,7 +141,7 @@ func pinnedRequestBudget(receipt string) (time.Duration, time.Time, int, int, er
 	if err != nil || iterations <= 1 {
 		return 0, time.Time{}, 0, 0, oi.ErrRelayDenied
 	}
-	total, member := im.ExternalTurnBudget(iterations)
+	total, member := im.ExternalTurnBudget(iterations, min(iterations-1, types.MaxExternalMaxTurnCalls))
 	var hard time.Time
 	if hardNanos > 0 {
 		hard = time.Unix(0, hardNanos)
@@ -149,23 +153,51 @@ func (f *relayChannel) collectAdditional(ctx context.Context, plan relayClaim) e
 	if err := f.checkRelayContinuation(ctx); err != nil {
 		return err
 	}
-	prior, task := f.in.PriorTargets, f.in.Assignments[0]
-	if prior[0].Target.ID != plan.TargetID || prior[0].Target.Revision != plan.Revision || f.in.Review != nil {
+	prior, tasks := f.in.PriorTargets, f.in.Assignments
+	if len(prior) == 0 || len(tasks) == 0 || prior[0].Target.ID != plan.TargetID || prior[0].Target.Revision != plan.Revision || f.in.Review != nil {
 		return oi.ErrRelayDenied
 	}
-	all := append(prior[:len(prior):len(prior)], task)
+	maxBatch, maxTurnCalls := f.in.ExternalPolicyLimits()
+	if len(tasks) > maxBatch {
+		return oi.ErrRelayDenied
+	}
+	if len(tasks) > 1 {
+		for _, t := range tasks {
+			if t.ContinueTopic || t.Intent == oi.RelayRequest {
+				return oi.ErrRelayDenied
+			}
+		}
+	}
+	all := append(slices.Clone(prior), tasks...)
 	input, err := f.load(ctx)
 	if err != nil {
 		return err
 	}
+	var buckets relayDropBuckets
 	var targets []oi.RelayTarget
-	previous, turns := -1, 0
-	for i, a := range all {
+	for _, a := range all {
 		approved, ok := oi.AuthorizeLeadRelay(input.Question, a.Question, a.Intent, a.Authorization)
 		if !ok || approved != a.Question || f.candidates[a.Target.ID] != a.Target {
+			buckets.policyDisabled.Add(1)
+			buckets.warn(ctx, "additional_dispatch", f.strategy, len(tasks), 0)
 			return oi.ErrRelayDenied
 		}
-		if i < len(prior) {
+		if !slices.Contains(targets, a.Target) {
+			targets = append(targets, a.Target)
+		}
+	}
+	previous := -1
+	priorTurns := make(map[string]int, len(prior))
+	for idx, task := range tasks {
+		for _, prev := range tasks[:idx] {
+			if prev.Target.ID == task.Target.ID ||
+				!oi.IndependentLeadTasks(input.Question, prev.Question, prev.Intent, task.Question, task.Intent) {
+				return oi.ErrRelayDenied
+			}
+		}
+		turns := 0
+		prevIdx := -1
+		for i, a := range prior {
 			if !oi.IndependentLeadTasks(input.Question, a.Question, a.Intent, task.Question, task.Intent) {
 				return oi.ErrRelayDenied
 			}
@@ -174,18 +206,19 @@ func (f *relayChannel) collectAdditional(ctx context.Context, plan relayClaim) e
 					return oi.ErrRelayDenied
 				}
 				turns++
-				previous = i
+				prevIdx = i
 			}
 		}
-		if !slices.Contains(targets, a.Target) {
-			targets = append(targets, a.Target)
+		if (prevIdx >= 0) != task.ContinueTopic {
+			return oi.ErrRelayDenied
 		}
-	}
-	if (previous >= 0) != task.ContinueTopic {
-		return oi.ErrRelayDenied
-	}
-	if previous >= 0 && sameRelayQuestion(task.Question, input.Question) {
-		return oi.ErrRelayDenied
+		if prevIdx >= 0 && sameRelayQuestion(task.Question, input.Question) {
+			return oi.ErrRelayDenied
+		}
+		priorTurns[task.Target.ID] = turns
+		if len(tasks) == 1 {
+			previous = prevIdx
+		}
 	}
 	db := f.source.db.WithContext(ctx)
 	var current relayClaim
@@ -216,9 +249,14 @@ func (f *relayChannel) collectAdditional(ctx context.Context, plan relayClaim) e
 			hard = time.Unix(0, nanos)
 		}
 	}
-	liveTotal, liveMember := im.ExternalTurnBudget(f.in.MaxIterations)
-	if err != nil || len(all) > min(total, liveTotal) || turns >= min(member, liveMember) {
+	liveTotal, liveMember := im.ExternalTurnBudget(f.in.MaxIterations, maxTurnCalls)
+	if err != nil || len(all) > min(total, liveTotal) {
 		return oi.ErrRelayDenied
+	}
+	for _, task := range tasks {
+		if priorTurns[task.Target.ID] >= min(member, liveMember) {
+			return oi.ErrRelayDenied
+		}
 	}
 	if !hard.IsZero() && !hard.After(time.Now()) {
 		return context.DeadlineExceeded
@@ -238,7 +276,13 @@ func (f *relayChannel) collectAdditional(ctx context.Context, plan relayClaim) e
 			return oi.ErrRelayDenied
 		}
 		for _, t := range targets {
-			if f.CheckRelayOrigin(ctx, t, f.origin) != nil {
+			if err := f.CheckRelayOrigin(ctx, t, f.origin); err != nil {
+				if errors.Is(err, oi.ErrRelayRevoked) {
+					buckets.grantExpired.Add(1)
+				} else {
+					buckets.originFailed.Add(1)
+				}
+				buckets.warn(ctx, "additional_dispatch", f.strategy, len(tasks), 0)
 				return oi.ErrRelayDenied
 			}
 		}
@@ -254,72 +298,124 @@ func (f *relayChannel) collectAdditional(ctx context.Context, plan relayClaim) e
 		if updated.Error != nil || updated.RowsAffected != 1 {
 			return oi.ErrRelayDenied
 		}
-		step := f.leadStep(plan, current.Receipt, input.Question, len(prior), task)
-		return tx.Create(&step).Error
+		for i, task := range tasks {
+			step := f.leadStep(plan, current.Receipt, input.Question, len(prior)+i, task)
+			if err := tx.Create(&step).Error; err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return err
 	}
-	f.selected = []oi.RelayTarget{task.Target}
-	if previous >= 0 {
-		result, e := f.askPriorMember(ctx, plan, previous, task, requestWait, hard)
+	batchTargets := make([]oi.RelayTarget, len(tasks))
+	for i, task := range tasks {
+		batchTargets[i] = task.Target
+	}
+	f.selected = batchTargets
+	if len(tasks) == 1 && previous >= 0 {
+		result, e := f.askPriorMember(ctx, plan, previous, tasks[0], requestWait, hard)
 		if e != nil {
 			return e
 		}
-		return f.collectResult(ctx, task, result, check)
+		return f.collectResults(ctx, tasks, []oi.RelayReplyResult{result}, check)
 	}
-	store := f.store.Relay(f)
-	var ref oi.RelayMemberReceipt
-	if requestWait > 0 {
-		ref, err = store.StartAdditionalRelayMemberWithWait(ctx, task.Target, f.origin, f.original, hard, requestWait)
-	} else {
-		ref, err = store.StartAdditionalRelayMember(ctx, task.Target, f.origin, f.original, hard)
+	results := make([]oi.RelayReplyResult, len(tasks))
+	eg, egCtx := errgroup.WithContext(ctx)
+	eg.SetLimit(len(tasks))
+	for i, task := range tasks {
+		i, task := i, task
+		eg.Go(func() error {
+			member := *f
+			member.in.Assignments = []im.ProductAssignment{task}
+			member.selected = []oi.RelayTarget{task.Target}
+			store := member.store.Relay(&member)
+			var ref oi.RelayMemberReceipt
+			var startErr error
+			if requestWait > 0 {
+				ref, startErr = store.StartAdditionalRelayMemberWithWait(egCtx, task.Target, f.origin, f.original, hard, requestWait)
+			} else {
+				ref, startErr = store.StartAdditionalRelayMember(egCtx, task.Target, f.origin, f.original, hard)
+			}
+			if startErr != nil {
+				if errors.Is(startErr, oi.ErrRelayRevoked) {
+					buckets.grantExpired.Add(1)
+				} else {
+					buckets.originFailed.Add(1)
+				}
+				return startErr
+			}
+			defer func() {
+				cleanup, stop := context.WithTimeout(context.WithoutCancel(egCtx), 5*time.Second)
+				defer stop()
+				// A member result is not an employee delivery receipt.
+				_ = store.Advance(cleanup, plan.TenantID, f.origin, ref.TurnID, "cancelled", "", 0)
+			}()
+			wakeTurn, unsubTurn := collaboration.SubscribeRemoteWakeup(ref.TurnID)
+			defer unsubTurn()
+			delay := 250 * time.Millisecond
+			for {
+				result, pollErr := store.PollReplies(egCtx, plan.TenantID, f.origin, ref.TurnID, &member)
+				if pollErr != nil {
+					if errors.Is(pollErr, oi.ErrRelayRevoked) {
+						buckets.grantExpired.Add(1)
+					} else {
+						buckets.originFailed.Add(1)
+					}
+					return pollErr
+				}
+				switch result.Status {
+				case "ready", "clarification":
+					results[i] = result
+					return nil
+				case "waiting", "unverified":
+				case "timeout":
+					buckets.originFailed.Add(1)
+					return context.DeadlineExceeded
+				default:
+					buckets.originFailed.Add(1)
+					return oi.ErrRelayDenied
+				}
+				timer := time.NewTimer(delay)
+				select {
+				case <-egCtx.Done():
+					timer.Stop()
+					return egCtx.Err()
+				case <-wakeTurn:
+					timer.Stop()
+					delay = 250 * time.Millisecond
+				case <-timer.C:
+					delay = min(4*time.Second, delay*2)
+				}
+			}
+		})
 	}
-	if err != nil {
+	if err := eg.Wait(); err != nil {
+		buckets.warn(ctx, "additional_dispatch", f.strategy, len(tasks), 0)
 		return err
 	}
-	defer func() {
-		cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer stop()
-		// A member result is not an employee delivery receipt.
-		_ = store.Advance(cleanup, plan.TenantID, f.origin, ref.TurnID, "cancelled", "", 0)
-	}()
-	wakeTurn, unsubTurn := collaboration.SubscribeRemoteWakeup(ref.TurnID)
-	defer unsubTurn()
-	delay := 250 * time.Millisecond
-	for {
-		result, e := store.PollReplies(ctx, plan.TenantID, f.origin, ref.TurnID, f)
-		if e != nil {
-			return e
-		}
-		switch result.Status {
-		case "ready", "clarification":
-			return f.collectResult(ctx, task, result, check)
-		case "waiting", "unverified":
-		case "timeout":
-			return context.DeadlineExceeded
-		default:
-			return oi.ErrRelayDenied
-		}
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-wakeTurn:
-			timer.Stop()
-			delay = 250 * time.Millisecond
-		case <-timer.C:
-			delay = min(4*time.Second, delay*2)
-		}
-	}
+	return f.collectResults(ctx, tasks, results, check)
 }
 
-func (f *relayChannel) collectResult(ctx context.Context, task im.ProductAssignment, result oi.RelayReplyResult, check func() error) error {
+func (f *relayChannel) collectResults(ctx context.Context, tasks []im.ProductAssignment, results []oi.RelayReplyResult, check func() error) error {
 	if err := check(); err != nil {
 		return err
 	}
-	raw, e := f.leadEvidence(ctx, []oi.RelaySummarySource{{Question: task.Question, Text: result.Text, Files: len(result.Files), Attachments: result.Attachments, FileMessageIDs: result.Files, Clarify: result.Status == "clarification", Insufficient: result.Insufficient}})
+	sources := make([]oi.RelaySummarySource, len(tasks))
+	for i, task := range tasks {
+		r := results[i]
+		sources[i] = oi.RelaySummarySource{
+			Question:       task.Question,
+			Text:           r.Text,
+			Files:          len(r.Files),
+			Attachments:    r.Attachments,
+			FileMessageIDs: r.Files,
+			Clarify:        r.Status == "clarification",
+			Insufficient:   r.Insufficient,
+		}
+	}
+	raw, e := f.leadEvidence(ctx, sources)
 	if e != nil {
 		return e
 	}

@@ -122,9 +122,9 @@ func (t *MCPTool) Name() string {
 func (t *MCPTool) Description() string {
 	serviceDesc := fmt.Sprintf("[MCP Service: %s (external)] ", t.service.Name)
 	if t.mcpTool.Description != "" {
-		return serviceDesc + t.mcpTool.Description
+		return trimToolDescriptionRunes(serviceDesc+t.mcpTool.Description, 2048)
 	}
-	return serviceDesc + t.mcpTool.Name
+	return trimToolDescriptionRunes(serviceDesc+t.mcpTool.Name, 2048)
 }
 
 // Parameters returns the JSON Schema for tool parameters

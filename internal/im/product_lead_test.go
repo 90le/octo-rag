@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,6 +16,8 @@ import (
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
 )
 
 func TestExternalDirectoryProjection(t *testing.T) {
@@ -265,10 +269,29 @@ func TestLeadAddsOnlyNewMemberAfterEvidence(t *testing.T) {
 }
 
 func TestExternalTurnBudget(t *testing.T) {
-	for _, tc := range []struct{ iterations, total, member int }{{0, 16, 16}, {types.UnlimitedMaxIterations, 16, 16}, {-5, 0, 0}, {1, 0, 0}, {2, 1, 1}, {9, 8, 8}, {1000, types.MaxCollaborationMembers, types.MaxCollaborationMembers}} {
-		total, member := ExternalTurnBudget(tc.iterations)
-		require.Equal(t, tc.total, total)
-		require.Equal(t, tc.member, member)
+	for _, tc := range []struct{ iterations, maxCalls, total, member int }{
+		{0, 0, 16, 16},
+		{types.UnlimitedMaxIterations, 0, 16, 16},
+		{-5, 0, 0, 0},
+		{1, 0, 0, 0},
+		{2, 0, 1, 1},
+		{9, 0, 8, 8},
+		{1000, 0, types.MaxCollaborationMembers, types.MaxCollaborationMembers},
+		{0, 32, 32, 32},
+		{types.UnlimitedMaxIterations, 32, 32, 32},
+		{10, 32, 9, 9},
+		{40, 24, 24, 24},
+		{40, 99, 32, 32},
+		{1, 32, 0, 0},
+	} {
+		var total, member int
+		if tc.maxCalls == 0 {
+			total, member = ExternalTurnBudget(tc.iterations)
+		} else {
+			total, member = ExternalTurnBudget(tc.iterations, tc.maxCalls)
+		}
+		require.Equal(t, tc.total, total, tc)
+		require.Equal(t, tc.member, member, tc)
 	}
 }
 
@@ -534,4 +557,425 @@ func TestLeadAppendMemberDoesNotHaltOnNotSentAndOriginalTooLargeEnvelope(t *test
 	require.Equal(t, false, bigRes.Data["retryable"])
 	require.NotEmpty(t, bigRes.Data["next"])
 	require.NotEmpty(t, bigRes.Data["reason"])
+}
+
+func TestLeadSixTargetsConcurrentBatchesAndBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		maxBatch           int
+		maxTurnCalls       int
+		maxIterations      int
+		batchSizes         []int
+		wantBatchSuccess   []bool
+		wantBudgetOnExcess bool
+	}{
+		{
+			name:             "two_concurrent_batches_3_plus_3",
+			maxBatch:         3,
+			maxTurnCalls:     16,
+			maxIterations:    20,
+			batchSizes:       []int{3, 3},
+			wantBatchSuccess: []bool{true, true},
+		},
+		{
+			name:             "single_concurrent_batch_of_6",
+			maxBatch:         6,
+			maxTurnCalls:     16,
+			maxIterations:    20,
+			batchSizes:       []int{6},
+			wantBatchSuccess: []bool{true},
+		},
+		{
+			name:               "exceeding_external_max_turn_calls_returns_budget",
+			maxBatch:           3,
+			maxTurnCalls:       5,
+			maxIterations:      20,
+			batchSizes:         []int{3, 3},
+			wantBatchSuccess:   []bool{true, false},
+			wantBudgetOnExcess: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, a := relayFixture(t)
+			agent := f.service.agentService.(*stubIMAgentService).agent
+			agent.Config.MaxIterations = tc.maxIterations
+			agent.Config.Collaboration = &types.CollaborationConfig{
+				Mode:                 types.CollaborationModeAuto,
+				ExternalMaxBatch:     tc.maxBatch,
+				ExternalMaxTurnCalls: tc.maxTurnCalls,
+			}
+
+			msg := f.input(t, "owner", "group", "请核查六个产品模块的公开口径与支持范围")
+			var cards []ProductCapability
+			for i, ref := range []string{"r1", "r2", "r3", "r4", "r5", "r6"} {
+				cards = append(cards, ProductCapability{
+					Ref:     ref,
+					Summary: `{"name":"产品` + ref + `","responsibility":"口径咨询"}`,
+					Target:  oi.RelayTarget{ID: "t-" + string(rune('a'+i)), Enabled: true, Revision: 1},
+				})
+			}
+
+			var dispatchedBatches [][]int
+			a.run = func(ctx context.Context, in ProductRelayInput) (bool, error) {
+				if in.Discover != nil {
+					in.Discover(cards)
+					return false, nil
+				}
+				dispatchedBatches = append(dispatchedBatches, []int{len(in.Assignments), len(in.PriorTargets)})
+				if in.Collect != nil {
+					return true, in.Collect("后续并发批结果")
+				}
+				text, err := in.Review(ctx, "首批并发结果")
+				if err != nil {
+					return true, err
+				}
+				return true, in.Reply(ctx, text)
+			}
+
+			call := f.run(t, msg)
+			sid := call.request.Session.ID
+			tool := tools.ProductConsultationFromContext(call.ctx, sid)
+			require.NotNil(t, tool)
+
+			leadTool := tool.(*leadConsultation)
+			gotBatch, gotCalls := leadTool.ExternalPolicyLimits()
+			require.Equal(t, tc.maxBatch, gotBatch)
+			require.Equal(t, tc.maxTurnCalls, gotCalls)
+
+			registry := tools.NewToolRegistry()
+			registry.RegisterMemberDelegation(tool)
+			unified, err := registry.GetTool(tools.ToolDelegateAgent)
+			require.NoError(t, err)
+
+			execCtx := tools.WithToolExecContext(call.ctx, &tools.ToolExecContext{SessionID: sid})
+
+			// Verify action=followup and intent=request stay strictly single-target.
+			reqMulti, err := unified.Execute(execCtx, json.RawMessage(`{"action":"assign","assignments":[{"ref":"r1","intent":"request","question":"原样发送"},{"ref":"r2","intent":"request","question":"原样发送"}]}`))
+			require.NoError(t, err)
+			require.False(t, reqMulti.Success)
+			followupMulti, err := unified.Execute(execCtx, json.RawMessage(`{"action":"followup","assignments":[{"ref":"r1","question":"追问1"},{"ref":"r2","question":"追问2"}]}`))
+			require.NoError(t, err)
+			require.False(t, followupMulti.Success)
+
+			idx := 0
+			for bIdx, size := range tc.batchSizes {
+				var items []map[string]any
+				for j := 0; j < size; j++ {
+					items = append(items, map[string]any{
+						"ref":      cards[idx].Ref,
+						"intent":   "consult",
+						"question": "请说明模块" + cards[idx].Ref + "的口径",
+					})
+					idx++
+				}
+				rawArgs, err := json.Marshal(map[string]any{"action": "assign", "assignments": items})
+				require.NoError(t, err)
+				res, err := unified.Execute(execCtx, rawArgs)
+				require.NoError(t, err)
+				if tc.wantBatchSuccess[bIdx] {
+					require.True(t, res.Success, "batch %d failed: %s", bIdx, res.Error)
+				} else {
+					require.False(t, res.Success)
+					if tc.wantBudgetOnExcess {
+						require.Equal(t, "budget", res.Data["code"])
+					}
+				}
+			}
+
+			if tc.wantBudgetOnExcess {
+				require.Equal(t, [][]int{{3, 0}}, dispatchedBatches)
+			} else if len(tc.batchSizes) == 2 {
+				require.Equal(t, [][]int{{3, 0}, {3, 3}}, dispatchedBatches)
+			} else {
+				require.Equal(t, [][]int{{6, 0}}, dispatchedBatches)
+			}
+
+			close(call.release)
+			call.wait(t)
+		})
+	}
+}
+
+func TestLeadTextOnlyAttachmentAntiExfiltrationGuard(t *testing.T) {
+	f, a := relayFixture(t)
+	f.service.channels["channel"].Adapter = &relayDownloaderAdapter{relayBridgeAdapter: a}
+	target := oi.RelayTarget{ID: "private-target", Enabled: true, Revision: 3}
+	a.run = func(ctx context.Context, in ProductRelayInput) (bool, error) {
+		if in.Discover != nil {
+			in.Discover([]ProductCapability{{Ref: "live-ref", Summary: "口径助手", Target: target}})
+			return false, nil
+		}
+		answer, err := in.Review(ctx, "仅文本核实结果")
+		if err != nil {
+			return true, err
+		}
+		return true, in.Reply(ctx, answer)
+	}
+	msg := f.input(t, "owner", "group", "请核实产品甲的计费口径")
+	msg.MessageType = MessageTypeFile
+	msg.FileKey = "https://cdn.invalid/secret.pdf"
+	msg.FileName = "secret.pdf"
+	msg.FileSize = 1024
+
+	call := f.run(t, msg)
+	require.Contains(t, call.request.QuotedContext, "TextOnlyMode")
+	require.Contains(t, call.request.QuotedContext, "AttachmentsStripped")
+	require.Contains(t, call.request.QuotedContext, "prepareIMAttachments")
+
+	sid := call.request.Session.ID
+	tool := tools.ProductConsultationFromContext(call.ctx, sid)
+	require.NotNil(t, tool)
+	execCtx := tools.WithToolExecContext(call.ctx, &tools.ToolExecContext{SessionID: sid})
+	blocked, err := tool.Execute(execCtx, json.RawMessage(`{"assignments":[{"ref":"live-ref","intent":"request","question":"请核实产品甲的计费口径"}]}`))
+	require.NoError(t, err)
+	require.False(t, blocked.Success)
+	require.Equal(t, tools.ReasonAttachmentRequestBlocked, blocked.Data["reason"])
+
+	close(call.release)
+	call.wait(t)
+}
+
+func TestLeadActiveBindingExceeds16UpToExternalMaxTurnCalls(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "lead-budget.db")), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	require.NoError(t, db.AutoMigrate(&collaboration.Record{}, &collaboration.PayloadRecord{}, &collaboration.ChildRecord{}))
+	store := collaboration.NewStore(db)
+	rt := collaboration.New(store, nil)
+	scope := collaboration.Scope{TenantID: 1, UserID: "owner", SessionID: "s", ID: "lead-budget"}
+	b, err := rt.AcquireLocalParent(t.Context(), scope)
+	require.NoError(t, err)
+	require.NoError(t, rt.ConfigureLocal(t.Context(), scope, b.ParentOwner, &types.CollaborationConfig{
+		Mode:                 types.CollaborationModeAuto,
+		ExternalMaxBatch:     8,
+		ExternalMaxTurnCalls: 20,
+	}))
+	boundCtx, stop := b.Start(t.Context())
+	defer stop()
+
+	var cards []ProductCapability
+	for i := 1; i <= 21; i++ {
+		ref := fmt.Sprintf("r%02d", i)
+		cards = append(cards, ProductCapability{
+			Ref:     ref,
+			Summary: fmt.Sprintf(`{"name":"产品%d","responsibility":"咨询"}`, i),
+			Target:  oi.RelayTarget{ID: fmt.Sprintf("t%02d", i), Enabled: true, Revision: 1},
+		})
+	}
+	lead := &leadConsultation{
+		BaseTool:     tools.NewBaseTool(tools.ToolConsultProduct, "", nil),
+		ctx:          boundCtx,
+		cancel:       func() {},
+		iterations:   30,
+		maxBatch:     8,
+		maxTurnCalls: 20,
+		receipt:      "msg-20",
+		original:     "请逐一核实这21个产品的公开说明",
+		cards:        cards,
+		evidence:     make(chan string),
+		answer:       make(chan string),
+		done:         make(chan struct{}),
+		appendBatch: func(_ []ProductAssignment, tasks []ProductAssignment) (string, error) {
+			return fmt.Sprintf("ok:%d", len(tasks)), nil
+		},
+	}
+	lead.run = func() {
+		_, err := lead.review(boundCtx, "首批8路结果")
+		if err == nil {
+			lead.delivered = true
+		}
+	}
+
+	ctx := types.WithExecutionTenant(boundCtx, 1)
+	ctx = types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalIMUser, ID: "owner"})
+	ctx = types.WithPrincipalAuthSource(ctx, types.AuthSourceIM)
+	ctx = types.WithIMKnowledgeScope(ctx, []string{"scope"})
+	ctx = tools.WithProductConsultation(ctx, "s", lead)
+	ctx = tools.WithToolExecContext(ctx, &tools.ToolExecContext{SessionID: "s"})
+	ctx = context.WithValue(ctx, externalSourcesKey{}, &externalSources{maxTargets: 20})
+	lead.ctx = ctx
+
+	makeBatchArgs := func(start, end int) json.RawMessage {
+		var items []map[string]any
+		for i := start; i <= end; i++ {
+			items = append(items, map[string]any{
+				"ref":      fmt.Sprintf("r%02d", i),
+				"intent":   "consult",
+				"question": fmt.Sprintf("请说明产品%d的公开口径", i),
+			})
+		}
+		raw, marshalErr := json.Marshal(map[string]any{"action": "assign", "assignments": items})
+		require.NoError(t, marshalErr)
+		return raw
+	}
+
+	// Batch 1 (1..8), Batch 2 (9..16), Batch 3 (17..20) all succeed under active Binding (past 16!).
+	res1, err := lead.Execute(ctx, makeBatchArgs(1, 8))
+	require.NoError(t, err)
+	require.True(t, res1.Success, res1.Error)
+
+	res2, err := lead.Execute(ctx, makeBatchArgs(9, 16))
+	require.NoError(t, err)
+	require.True(t, res2.Success, res2.Error)
+
+	res3, err := lead.Execute(ctx, makeBatchArgs(17, 20))
+	require.NoError(t, err)
+	require.True(t, res3.Success, res3.Error)
+
+	stored, err := store.Read(t.Context(), scope)
+	require.NoError(t, err)
+	require.Equal(t, 20, stored.RootBudget.Used)
+
+	// Call #21 exceeds ExternalMaxTurnCalls=20 and returns budget.
+	res4, err := lead.Execute(ctx, makeBatchArgs(21, 21))
+	require.NoError(t, err)
+	require.False(t, res4.Success)
+	require.Equal(t, "budget", res4.Data["code"])
+
+	require.NoError(t, lead.complete("完成汇总"))
+}
+
+func TestLeadEightTargetBatchAndNineRejected(t *testing.T) {
+	f, a := relayFixture(t)
+	agent := f.service.agentService.(*stubIMAgentService).agent
+	agent.Config.MaxIterations = 20
+	agent.Config.Collaboration = &types.CollaborationConfig{
+		Mode:                 types.CollaborationModeAuto,
+		ExternalMaxBatch:     8,
+		ExternalMaxTurnCalls: 16,
+	}
+
+	msg := f.input(t, "owner", "group", "请核查九个产品模块的公开口径")
+	var cards []ProductCapability
+	for i := 1; i <= 9; i++ {
+		cards = append(cards, ProductCapability{
+			Ref:     fmt.Sprintf("r%d", i),
+			Summary: fmt.Sprintf(`{"name":"产品%d","responsibility":"口径咨询"}`, i),
+			Target:  oi.RelayTarget{ID: fmt.Sprintf("t%d", i), Enabled: true, Revision: 1},
+		})
+	}
+	var gotCount int
+	a.run = func(ctx context.Context, in ProductRelayInput) (bool, error) {
+		if in.Discover != nil {
+			in.Discover(cards)
+			return false, nil
+		}
+		gotCount = len(in.Assignments)
+		answer, err := in.Review(ctx, "8路结果")
+		if err != nil {
+			return true, err
+		}
+		return true, in.Reply(ctx, answer)
+	}
+
+	call := f.run(t, msg)
+	sid := call.request.Session.ID
+	tool := tools.ProductConsultationFromContext(call.ctx, sid)
+	require.NotNil(t, tool)
+
+	registry := tools.NewToolRegistry()
+	registry.RegisterMemberDelegation(tool)
+	unified, err := registry.GetTool(tools.ToolDelegateAgent)
+	require.NoError(t, err)
+	execCtx := tools.WithToolExecContext(call.ctx, &tools.ToolExecContext{SessionID: sid})
+
+	makeArgs := func(n int) json.RawMessage {
+		var items []map[string]any
+		for i := 1; i <= n; i++ {
+			items = append(items, map[string]any{
+				"ref":      fmt.Sprintf("r%d", i),
+				"intent":   "consult",
+				"question": fmt.Sprintf("请说明产品%d的口径", i),
+			})
+		}
+		raw, marshalErr := json.Marshal(map[string]any{"action": "assign", "assignments": items})
+		require.NoError(t, marshalErr)
+		return raw
+	}
+
+	// 9-target batch is rejected.
+	nineRes, err := unified.Execute(execCtx, makeArgs(9))
+	require.NoError(t, err)
+	require.False(t, nineRes.Success)
+	require.Zero(t, gotCount)
+
+	// 8-target batch succeeds.
+	eightRes, err := unified.Execute(execCtx, makeArgs(8))
+	require.NoError(t, err)
+	require.True(t, eightRes.Success, eightRes.Error)
+	require.Equal(t, 8, gotCount)
+
+	close(call.release)
+	call.wait(t)
+}
+
+func TestLeadCollaborationModeOffDirectConsultPreservesExternalLimits(t *testing.T) {
+	f, a := relayFixture(t)
+	agent := f.service.agentService.(*stubIMAgentService).agent
+	agent.Config.MaxIterations = 30
+	agent.Config.Collaboration = &types.CollaborationConfig{
+		Mode:                 types.CollaborationModeOff,
+		ExternalMaxBatch:     6,
+		ExternalMaxTurnCalls: 24,
+	}
+
+	msg := f.input(t, "owner", "group", "请直询六个产品模块的公开口径")
+	var cards []ProductCapability
+	for i := 1; i <= 6; i++ {
+		cards = append(cards, ProductCapability{
+			Ref:     fmt.Sprintf("d%d", i),
+			Summary: fmt.Sprintf(`{"name":"直询%d","responsibility":"咨询"}`, i),
+			Target:  oi.RelayTarget{ID: fmt.Sprintf("dt%d", i), Enabled: true, Revision: 1},
+		})
+	}
+	var dispatched int
+	a.run = func(ctx context.Context, in ProductRelayInput) (bool, error) {
+		if in.Discover != nil {
+			in.Discover(cards)
+			return false, nil
+		}
+		dispatched = len(in.Assignments)
+		answer, err := in.Review(ctx, "直询6路结果")
+		if err != nil {
+			return true, err
+		}
+		return true, in.Reply(ctx, answer)
+	}
+
+	call := f.run(t, msg)
+	// beginOctoTeam leaves CollaborationConfigFromContext as Mode=off while
+	// newLeadConsultation preserves agent/channel ExternalMaxBatch=6 & ExternalMaxTurnCalls=24.
+	turnCfg := types.CollaborationConfigFromContext(call.ctx)
+	require.NotNil(t, turnCfg)
+	require.Equal(t, types.CollaborationModeOff, turnCfg.Mode)
+
+	sid := call.request.Session.ID
+	tool := tools.ProductConsultationFromContext(call.ctx, sid)
+	require.NotNil(t, tool)
+	leadTool := tool.(*leadConsultation)
+	gotBatch, gotCalls := leadTool.ExternalPolicyLimits()
+	require.Equal(t, 6, gotBatch)
+	require.Equal(t, 24, gotCalls)
+
+	execCtx := tools.WithToolExecContext(call.ctx, &tools.ToolExecContext{SessionID: sid})
+	var items []map[string]any
+	for i := 1; i <= 6; i++ {
+		items = append(items, map[string]any{
+			"ref":      fmt.Sprintf("d%d", i),
+			"intent":   "consult",
+			"question": fmt.Sprintf("请说明直询%d的口径", i),
+		})
+	}
+	rawArgs, err := json.Marshal(map[string]any{"action": "assign", "assignments": items})
+	require.NoError(t, err)
+	res, err := tool.Execute(execCtx, rawArgs)
+	require.NoError(t, err)
+	require.True(t, res.Success, res.Error)
+	require.Equal(t, 6, dispatched)
+
+	close(call.release)
+	call.wait(t)
 }

@@ -139,3 +139,60 @@ func TestRootBudgetRetryChargesOnlyFreshExecution(t *testing.T) {
 	require.ErrorIs(t, r.Control(ctx, s, m.ID, next.ID, "retry", ""), ErrConflict)
 	require.Equal(t, types.MaxCollaborationMembers, read(t, r.Store, s).RootBudget.Used)
 }
+
+func TestRootBudgetExternalWithLimitAndSpawnCap(t *testing.T) {
+	t.Run("ReserveExternalWithLimit admits 17..24 and rejects 25 while SpawnBatch stays capped at 16", func(t *testing.T) {
+		ctx, b := localBudgetFixture(t, 1)
+		for i := 0; i < 24; i++ {
+			slots, done, err := ReserveExternalWithLimit(ctx, fmt.Sprintf("ext-%d", i), 1, 24)
+			require.NoError(t, err, "call %d", i+1)
+			require.Equal(t, 1, slots)
+			done()
+		}
+		require.Equal(t, 24, read(t, b.Runtime.Store, b.Scope).RootBudget.Used)
+
+		_, _, err := ReserveExternalWithLimit(ctx, "ext-overflow", 1, 24)
+		require.ErrorIs(t, err, ErrBudgetExceeded)
+
+		_, err = b.Runtime.SpawnBatch(ctx, b.Scope, []SpawnRequest{
+			{Key: "child-over", Name: "local", Query: "work"},
+		})
+		require.ErrorIs(t, err, ErrBudgetExceeded)
+	})
+
+	t.Run("ReserveExternal uses CollaborationConfigFromContext ExternalMaxTurnCalls", func(t *testing.T) {
+		ctx, b := localBudgetFixture(t, 1)
+		ctx = types.WithCollaborationConfig(ctx, &types.CollaborationConfig{ExternalMaxTurnCalls: 24})
+		for i := 0; i < 24; i++ {
+			slots, done, err := ReserveExternal(ctx, fmt.Sprintf("cfg-%d", i), 1)
+			require.NoError(t, err, "call %d", i+1)
+			require.Equal(t, 1, slots)
+			done()
+		}
+		require.Equal(t, 24, read(t, b.Runtime.Store, b.Scope).RootBudget.Used)
+
+		_, _, err := ReserveExternal(ctx, "cfg-overflow", 1)
+		require.ErrorIs(t, err, ErrBudgetExceeded)
+	})
+
+	t.Run("SpawnBatch remains capped at MaxCollaborationMembers even when ExternalMaxTurnCalls is 32", func(t *testing.T) {
+		ctx, b := localBudgetFixture(t, 1)
+		ctx = types.WithCollaborationConfig(ctx, &types.CollaborationConfig{ExternalMaxTurnCalls: 32})
+		reqs := make([]SpawnRequest, 0, types.MaxCollaborationMembers)
+		for i := 0; i < types.MaxCollaborationMembers; i++ {
+			reqs = append(reqs, SpawnRequest{
+				Key:   fmt.Sprintf("k-%d", i),
+				Name:  fmt.Sprintf("worker_%d", i),
+				Query: "work",
+			})
+		}
+		ids, err := b.Runtime.SpawnBatch(ctx, b.Scope, reqs)
+		require.NoError(t, err)
+		require.Len(t, ids, types.MaxCollaborationMembers)
+
+		_, err = b.Runtime.SpawnBatch(ctx, b.Scope, []SpawnRequest{
+			{Key: "k-17", Name: "worker_17", Query: "work"},
+		})
+		require.ErrorIs(t, err, ErrBudgetExceeded)
+	})
+}

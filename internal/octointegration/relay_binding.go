@@ -11,6 +11,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
 	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/types"
 )
 
 // RelayBindings resolves eligible registrations by exact source and human
@@ -269,7 +270,7 @@ func (s *Store) originTurns(ctx context.Context, tenant uint64, o RelayOrigin) *
 // ExistingRelayTurns prevents a recovered receipt from becoming another send.
 func (s *Store) ExistingRelayTurns(ctx context.Context, tenant uint64, o RelayOrigin, original string) ([]RelayTurn, error) {
 	var rows []RelayTurn
-	err := s.originTurns(ctx, tenant, o).Select("r.*").Where("r.original_id = ?", original).Limit(4).Scan(&rows).Error
+	err := s.originTurns(ctx, tenant, o).Select("r.*").Where("r.original_id = ?", original).Limit(types.MaxExternalMaxTurnCalls + 1).Scan(&rows).Error
 	return rows, err
 }
 
@@ -303,8 +304,12 @@ func (s *RelayStore) ProductParts(ctx context.Context, tenant uint64, in RelayRo
 	}
 	parts := []string{in.Question}
 	if decision.Action == "clarify" {
+		maxBatch, ok := effectiveRelayMaxBatch(ctx, in.ExternalMaxBatch)
+		if !ok {
+			return nil, ErrRelayDenied
+		}
 		parts = strings.FieldsFunc(in.Question, func(r rune) bool { return r == ';' || r == '；' || r == '\n' })
-		if len(parts) < 2 || len(parts) > 3 {
+		if len(parts) < 2 || len(parts) > maxBatch {
 			return nil, ErrRelayDenied
 		}
 	} else if decision.Action != "joint" {

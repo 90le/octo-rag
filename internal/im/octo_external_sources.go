@@ -24,15 +24,16 @@ type (
 )
 
 type externalSources struct {
-	parse     func(context.Context, *types.ReadRequest) (*types.ReadResult, error)
-	files     externalFileSelection
-	originals map[string]bool
-	adopted   map[string]bool
-	checks    map[string]func(context.Context) error
-	mu        sync.Mutex
-	items     []externalSource
-	expected  int
-	targets   map[string]bool
+	parse      func(context.Context, *types.ReadRequest) (*types.ReadResult, error)
+	files      externalFileSelection
+	originals  map[string]bool
+	adopted    map[string]bool
+	checks     map[string]func(context.Context) error
+	mu         sync.Mutex
+	items      []externalSource
+	expected   int
+	maxTargets int
+	targets    map[string]bool
 }
 
 // Every returned member is checked at the transport boundary, including
@@ -94,9 +95,25 @@ func (s *externalSources) register(name, body, status string, check func(context
 	return token
 }
 
+func (s *externalSources) setMaxTargets(limit int) {
+	if s == nil || limit <= 0 {
+		return
+	}
+	if limit > types.MaxExternalMaxTurnCalls {
+		limit = types.MaxExternalMaxTurnCalls
+	}
+	s.mu.Lock()
+	s.maxTargets = limit
+	s.mu.Unlock()
+}
+
 // One receipt owns the combined budget for individual and team assignments.
 // Reserve atomically before a native write, even if its outcome is uncertain.
 func (s *externalSources) reserve(tasks []ProductAssignment) bool {
+	return s.reserveWithLimit(tasks, 0)
+}
+
+func (s *externalSources) reserveWithLimit(tasks []ProductAssignment, limit int) bool {
 	if s == nil {
 		return true
 	}
@@ -105,7 +122,17 @@ func (s *externalSources) reserve(tasks []ProductAssignment) bool {
 	if s.targets == nil {
 		s.targets = map[string]bool{}
 	}
-	if len(tasks) == 0 || len(tasks)+len(s.targets) > types.MaxCollaborationMembers {
+	effectiveLimit := limit
+	if effectiveLimit <= 0 {
+		effectiveLimit = s.maxTargets
+	}
+	if effectiveLimit <= 0 {
+		effectiveLimit = types.DefaultExternalMaxTurnCalls
+	}
+	if effectiveLimit > types.MaxExternalMaxTurnCalls {
+		effectiveLimit = types.MaxExternalMaxTurnCalls
+	}
+	if len(tasks) == 0 || len(tasks)+len(s.targets) > effectiveLimit {
 		return false
 	}
 	seen := map[string]bool{}

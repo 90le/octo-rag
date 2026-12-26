@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"strings"
+	"unicode"
 
 	"github.com/Tencent/WeKnora/internal/types"
 )
@@ -64,6 +65,61 @@ type productConsultationReason struct {
 	hint      string
 }
 
+// UnavailableSlot is the unified sanitized payload for unavailable or blocked
+// members and external capabilities. Only allowlisted reason codes and
+// redacted, bounded fix_path text are ever exposed.
+type UnavailableSlot struct {
+	UnavailableReason string `json:"unavailable_reason,omitempty"`
+	FixPath           string `json:"fix_path,omitempty"`
+}
+
+// IsAllowedConsultationReason reports whether code is in the sanitized
+// unavailability reason allowlist.
+func IsAllowedConsultationReason(code string) bool {
+	return allowedConsultationReasons[strings.TrimSpace(code)]
+}
+
+// SanitizeConsultationFixPath removes control characters and redacts any
+// credential/PII-like tokens from a fix_path string before it enters prompts,
+// tool payloads, or UI metadata.
+func SanitizeConsultationFixPath(fixPath string) string {
+	fixPath = strings.TrimSpace(fixPath)
+	if fixPath == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(fixPath))
+	for _, r := range fixPath {
+		if unicode.IsControl(r) {
+			b.WriteByte(' ')
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	cleaned := strings.TrimSpace(b.String())
+	if redacted, changed := types.RedactRelayDisclosure(cleaned); changed {
+		cleaned = redacted
+	}
+	runes := []rune(cleaned)
+	if len(runes) > 300 {
+		cleaned = strings.TrimSpace(string(runes[:300])) + "..."
+	}
+	return cleaned
+}
+
+// SanitizedUnavailableSlot normalizes a reason code and fix_path against
+// allowedConsultationReasons and strips unsafe characters/secrets.
+func SanitizedUnavailableSlot(reason, fixPath string) (UnavailableSlot, bool) {
+	code := strings.TrimSpace(reason)
+	if !allowedConsultationReasons[code] {
+		return UnavailableSlot{}, false
+	}
+	return UnavailableSlot{
+		UnavailableReason: code,
+		FixPath:           SanitizeConsultationFixPath(fixPath),
+	}, true
+}
+
 // WithProductConsultation carries a non-serializable capability for one live
 // IM receipt. There is intentionally no general product transport in the tool registry.
 func WithProductConsultation(ctx context.Context, session string, tool types.Tool) context.Context {
@@ -89,8 +145,8 @@ func ProductConsultationFromContext(ctx context.Context, session string) types.T
 // WithProductConsultationReason attaches a sanitized unavailability code and
 // optional public hint for one session, principal, and tenant.
 func WithProductConsultationReason(ctx context.Context, session, code, hint string) context.Context {
-	code = strings.TrimSpace(code)
-	if !allowedConsultationReasons[code] {
+	slot, ok := SanitizedUnavailableSlot(code, hint)
+	if !ok {
 		return ctx
 	}
 	principal, _ := types.PrincipalFromContext(ctx)
@@ -99,8 +155,8 @@ func WithProductConsultationReason(ctx context.Context, session, code, hint stri
 		tenant:    tenant,
 		principal: principal,
 		session:   session,
-		code:      code,
-		hint:      strings.TrimSpace(hint),
+		code:      slot.UnavailableReason,
+		hint:      slot.FixPath,
 	})
 }
 

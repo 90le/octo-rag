@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/answerevidence"
 	"github.com/Tencent/WeKnora/internal/models/chat"
@@ -559,4 +560,140 @@ func TestAnswerEvidencePreflightLeavesAmbiguousReleaseScopeForSafeUnknown(t *tes
 	require.False(t, answerevidence.ReleaseLookupObserved(ctx))
 	require.False(t, answerevidence.ReleaseEvidenceObserved(ctx))
 	require.Equal(t, []string{"list"}, releaseTool.actions())
+}
+
+func TestOrdinaryChatTurnSkipsAnswerEvidencePreflight(t *testing.T) {
+	for _, query := range []string{
+		"你好，请帮我整理今天会议的三个重点。",
+		"在 Node.js 环境如何安装 Octo CLI？请根据知识库回答。",
+		"帮我解释一下知识库",
+	} {
+		t.Run(query, func(t *testing.T) {
+			releaseTool := newScriptedPreflightTool(agenttools.ToolGitHubReleaseLookup, func(map[string]interface{}) *types.ToolResult {
+				t.Fatal("ordinary chat turn must not invoke release preflight")
+				return nil
+			})
+			sourceTool := newScriptedPreflightTool(agenttools.ToolSourceBrowse, func(map[string]interface{}) *types.ToolResult {
+				t.Fatal("ordinary chat turn must not invoke source preflight")
+				return nil
+			})
+			model := &mockChat{responses: []mockResponse{{chunks: []types.StreamResponse{{
+				ResponseType: types.ResponseTypeAnswer,
+				Content:      "好的，已直接回答。",
+				Done:         true,
+				FinishReason: "stop",
+			}}}}}
+			engine := newTestEngine(t, model)
+			engine.toolRegistry = agenttools.NewToolRegistry()
+			engine.toolRegistry.RegisterTool(releaseTool)
+			engine.toolRegistry.RegisterTool(sourceTool)
+
+			started := time.Now()
+			state, err := engine.Execute(context.Background(), "session", "message", query, nil)
+			elapsed := time.Since(started)
+			require.NoError(t, err)
+			require.True(t, state.IsComplete)
+			require.Less(t, elapsed, 2*time.Second)
+			require.Empty(t, releaseTool.actions())
+			require.Empty(t, sourceTool.actions())
+			require.NotContains(t, systemMessage(t, model.calls[0]), "<answer_evidence_preflight>")
+		})
+	}
+}
+
+func TestChildCollaborationSkipsEagerPreflight(t *testing.T) {
+	releaseTool := newScriptedPreflightTool(agenttools.ToolGitHubReleaseLookup, func(map[string]interface{}) *types.ToolResult {
+		t.Fatal("child collaboration task must not run eager outer preflight")
+		return nil
+	})
+	r, b := engineCollaboration(t)
+	ctx, cancel := context.WithTimeout(b.Context(context.Background()), 5*time.Second)
+	defer cancel()
+	model := &mockChat{responses: []mockResponse{
+		{chunks: []types.StreamResponse{{
+			ResponseType: types.ResponseTypeAnswer,
+			Content:      "child draft 1",
+			Done:         true,
+			FinishReason: "stop",
+		}}},
+		{chunks: []types.StreamResponse{{
+			ResponseType: types.ResponseTypeAnswer,
+			Content:      "child draft 2",
+			Done:         true,
+			FinishReason: "stop",
+		}}},
+		{chunks: []types.StreamResponse{{
+			ResponseType: types.ResponseTypeAnswer,
+			Content:      "child draft 3",
+			Done:         true,
+			FinishReason: "stop",
+		}}},
+	}}
+	type runResult struct {
+		state *types.AgentState
+		err   error
+	}
+	done := make(chan runResult, 1)
+	r.Run = func(runCtx context.Context, w collaboration.Work) (collaboration.Result, error) {
+		engine := newTestEngine(t, model)
+		engine.toolRegistry = agenttools.NewToolRegistry()
+		engine.toolRegistry.RegisterTool(releaseTool)
+		engine.SetCollaboration(&collaboration.Binding{Runtime: r, Scope: b.Scope, Child: &w})
+		runCtx = answerevidence.WithContract(runCtx, "Octo 安卓最新版本更新了什么？")
+		if engine.shouldRunAnswerEvidencePreflight(runCtx) {
+			done <- runResult{err: context.DeadlineExceeded}
+			return collaboration.Result{}, context.DeadlineExceeded
+		}
+		state, err := engine.Execute(runCtx, "session", "message", "Octo 安卓最新版本更新了什么？", nil)
+		done <- runResult{state: state, err: err}
+		if err != nil {
+			return collaboration.Result{}, err
+		}
+		return collaboration.Result{Answer: state.FinalAnswer}, nil
+	}
+	_, err := r.Spawn(ctx, b.Scope, "spawn", "worker", "a", "{}", "Octo 安卓最新版本更新了什么？")
+	require.NoError(t, err)
+	r.Tick(ctx)
+	res := <-done
+	require.NoError(t, res.err)
+	require.True(t, res.state.IsComplete)
+	require.Empty(t, releaseTool.actions())
+}
+
+func TestOnDemandPreflightRunsAtMostOncePerTurn(t *testing.T) {
+	checkedAt := time.Date(2026, time.September, 22, 10, 0, 0, 0, time.UTC)
+	releaseTool := newScriptedPreflightTool(agenttools.ToolGitHubReleaseLookup, func(args map[string]interface{}) *types.ToolResult {
+		switch args["action"] {
+		case "list":
+			return &types.ToolResult{Success: true, Output: `{"repositories":[{"release_ref":"r1","repository":"ExampleOrg/octo-android"}],"complete":true}`}
+		case "latest":
+			return &types.ToolResult{Success: true, Output: `{"repository":"ExampleOrg/octo-android","latest_stable":{"tag_name":"v9.1.0"}}`, Data: map[string]interface{}{
+				types.GitHubReleaseLookupDataKey:   types.GitHubReleaseLookupAudit{Repository: "ExampleOrg/octo-android"},
+				types.GitHubReleaseCitationDataKey: types.GitHubReleaseCitation{KnowledgeBaseID: "kb", DataSourceID: "ds", Repository: "ExampleOrg/octo-android", TagName: "v9.1.0", URL: "https://github.com/ExampleOrg/octo-android/releases/tag/v9.1.0", PublishedAt: checkedAt, CheckedAt: checkedAt},
+			}}
+		default:
+			return &types.ToolResult{Success: false, Error: "unexpected action"}
+		}
+	})
+	engine := newTestEngine(t, &mockChat{})
+	engine.toolRegistry = agenttools.NewToolRegistry()
+	query := "Octo 安卓最新版本更新了什么？"
+	ctx := answerevidence.WithContract(context.Background(), query)
+	state := &types.AgentState{}
+	msgs := []chat.Message{{Role: "system", Content: "base"}}
+
+	// Without tool registered, on-demand preflight skips without marking attempted.
+	require.False(t, engine.ensureAnswerEvidencePreflight(ctx, state, &msgs, query))
+	require.False(t, answerevidence.PreflightAttempted(ctx))
+
+	// Once tool becomes available, on-demand preflight runs once and injects evidence.
+	engine.toolRegistry.RegisterTool(releaseTool)
+	require.True(t, engine.ensureAnswerEvidencePreflight(ctx, state, &msgs, query))
+	require.True(t, answerevidence.PreflightAttempted(ctx))
+	require.Contains(t, msgs[0].Content, "<answer_evidence_preflight>")
+	require.Equal(t, []string{"list", "latest"}, releaseTool.actions())
+
+	// Second call is an idempotent no-op.
+	require.False(t, engine.ensureAnswerEvidencePreflight(ctx, state, &msgs, query))
+	require.Equal(t, []string{"list", "latest"}, releaseTool.actions())
 }

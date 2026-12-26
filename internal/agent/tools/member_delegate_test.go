@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"unicode/utf8"
 
@@ -327,7 +328,7 @@ func TestMemberDelegateListExposesExternalReason(t *testing.T) {
 	require.True(t, res.Success, res.Error)
 	var body map[string]any
 	require.NoError(t, json.Unmarshal([]byte(res.Output), &body))
-	require.Equal(t, ReasonNotIMChannel, body["external_reason"])
+	require.Equal(t, ReasonNotIMChannel, body["unavailable_reason"])
 
 	// Sanitized reason propagates when attached for the same session.
 	reasonCtx := WithProductConsultationReason(ctx, "sess-1", ReasonNoAuthorizedTargets, "当前群未授权可用外部专家")
@@ -336,8 +337,8 @@ func TestMemberDelegateListExposesExternalReason(t *testing.T) {
 	require.True(t, res.Success, res.Error)
 	body = nil
 	require.NoError(t, json.Unmarshal([]byte(res.Output), &body))
-	require.Equal(t, ReasonNoAuthorizedTargets, body["external_reason"])
-	require.Equal(t, "当前群未授权可用外部专家", body["external_hint"])
+	require.Equal(t, ReasonNoAuthorizedTargets, body["unavailable_reason"])
+	require.Equal(t, "当前群未授权可用外部专家", body["fix_path"])
 
 	// Wrong session does not receive another session's reason.
 	code, hint := ProductConsultationReasonFromContext(reasonCtx, "other-sess")
@@ -355,8 +356,8 @@ func TestMemberDelegateListExposesExternalReason(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "product_consultation", res.Data["display_type"])
 	require.Equal(t, "list", res.Data["action"])
-	require.Equal(t, ReasonNoAuthorizedTargets, res.Data["external_reason"])
-	require.Equal(t, "当前群未授权可用外部专家", res.Data["external_hint"])
+	require.Equal(t, ReasonNoAuthorizedTargets, res.Data["unavailable_reason"])
+	require.Equal(t, "当前群未授权可用外部专家", res.Data["fix_path"])
 
 	t.Run("fixed_team_remote_with_zero_cards_exposes_reason_and_hint", func(t *testing.T) {
 		r2, _, ctx2 := collaborationTools(t)
@@ -378,10 +379,10 @@ func TestMemberDelegateListExposesExternalReason(t *testing.T) {
 		require.True(t, res.Success, res.Error)
 		var body map[string]any
 		require.NoError(t, json.Unmarshal([]byte(res.Output), &body))
-		require.Equal(t, ReasonFixedTeamLocked, body["external_reason"])
-		require.Equal(t, "当前为固定团队模式，已锁定外部产品成员。", body["external_hint"])
-		require.Equal(t, ReasonFixedTeamLocked, res.Data["external_reason"])
-		require.Equal(t, "当前为固定团队模式，已锁定外部产品成员。", res.Data["external_hint"])
+		require.Equal(t, ReasonFixedTeamLocked, body["unavailable_reason"])
+		require.Equal(t, "当前为固定团队模式，已锁定外部产品成员。", body["fix_path"])
+		require.Equal(t, ReasonFixedTeamLocked, res.Data["unavailable_reason"])
+		require.Equal(t, "当前为固定团队模式，已锁定外部产品成员。", res.Data["fix_path"])
 	})
 }
 
@@ -467,10 +468,12 @@ func TestDelegateAgentSchemaTokenRatchetAndEvidenceSplit(t *testing.T) {
 	require.LessOrEqual(t, estTokens, 650, "delegate_agent definition exceeded 650 estimated tokens")
 	require.NotContains(t, defs[0].Description, types.MemberAnswerGuidance)
 
-	// Schema marks internal-only fields and documents timeout_ms wait-slice semantics.
+	// Schema marks internal-only fields and exposes poll_timeout_ms + timeout_ms alias.
 	var schema map[string]any
 	require.NoError(t, json.Unmarshal(defs[0].Parameters, &schema))
 	props := schema["properties"].(map[string]any)
+	pollTimeoutDesc := props["poll_timeout_ms"].(map[string]any)["description"].(string)
+	require.Contains(t, pollTimeoutDesc, "1000-60000ms")
 	timeoutDesc := props["timeout_ms"].(map[string]any)["description"].(string)
 	require.Contains(t, timeoutDesc, "wait-slice polling window only")
 	require.Contains(t, timeoutDesc, "NOT task lifetime")
@@ -523,4 +526,106 @@ func TestDelegateAgentSchemaTokenRatchetAndEvidenceSplit(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, compatRes.Success, compatRes.Error)
 	require.Len(t, remote.calls, 2)
+}
+
+type policyLimitsDirectoryProbe struct {
+	*directoryProbe
+	maxBatch, maxTurnCalls int
+}
+
+func (p *policyLimitsDirectoryProbe) ExternalPolicyLimits() (int, int) {
+	return p.maxBatch, p.maxTurnCalls
+}
+
+func TestMemberDelegateDynamicBatchLimitsAndPollTimeout(t *testing.T) {
+	r, _, ctx := collaborationTools(t)
+	cards := make([]ExternalMember, 0, 8)
+	var assignItems []string
+	for i := 0; i < 6; i++ {
+		ref := fmt.Sprintf("ext-%d", i+1)
+		cards = append(cards, ExternalMember{Ref: ref, Name: fmt.Sprintf("Ext%d", i+1), Responsibility: "查询"})
+		assignItems = append(assignItems, fmt.Sprintf(`{"ref":%q,"question":"q%d"}`, ref, i+1))
+	}
+	remote := &policyLimitsDirectoryProbe{
+		directoryProbe: &directoryProbe{
+			memberProbe: &memberProbe{BaseTool: NewBaseTool(ToolConsultProduct, "dynamic", json.RawMessage(`{"type":"object"}`))},
+			cards:       cards,
+		},
+		maxBatch:     6,
+		maxTurnCalls: 24,
+	}
+	ctx = types.WithExecutionTenant(ctx, 1)
+	ctx = types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalIMUser, ID: "sender"})
+	ctx = types.WithPrincipalAuthSource(ctx, types.AuthSourceIM)
+	ctx = types.WithIMKnowledgeScope(ctx, []string{"scope"})
+	ctx = WithProductConsultation(ctx, "s", remote)
+	ctx = WithToolExecContext(ctx, &ToolExecContext{SessionID: "s", AssistantMessageID: "m", ToolCallID: "call"})
+	r.RegisterMemberDelegation(remote)
+
+	defs := r.GetModelFunctionDefinitions()
+	require.Len(t, defs, 1)
+	require.Contains(t, defs[0].Description, "assign≤6项")
+	require.Contains(t, defs[0].Description, "累计≤24次")
+
+	// 6 external items succeed when ExternalMaxBatch=6, even in dual-mode.
+	batch6 := fmt.Sprintf(`{"action":"assign","assignments":[%s]}`, strings.Join(assignItems, ","))
+	res, err := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(batch6))
+	require.NoError(t, err)
+	require.True(t, res.Success, res.Error)
+
+	// 7 external items are rejected against effectiveMaxBatch=6.
+	batch7 := fmt.Sprintf(`{"action":"assign","assignments":[%s,{"ref":"ext-7","question":"q7"}]}`, strings.Join(assignItems, ","))
+	rejected, err := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(batch7))
+	require.NoError(t, err)
+	require.False(t, rejected.Success)
+	require.Equal(t, "invalid", rejected.Data["code"])
+	require.Contains(t, rejected.Data["reason"], "at most 6")
+
+	// poll_timeout_ms works canonically and forwards timeout_ms to wait_agent,
+	// while duplicate/mixed keys fail validation.
+	wait := &memberProbe{BaseTool: NewBaseTool("wait_agent", "", nil)}
+	r.tools["wait_agent"] = wait
+	waitRes, err := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(`{"action":"wait","poll_timeout_ms":2500}`))
+	require.NoError(t, err)
+	require.True(t, waitRes.Success, waitRes.Error)
+	require.Equal(t, []string{`{"timeout_ms":2500}`}, wait.calls)
+
+	bothRes, err := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(`{"action":"wait","poll_timeout_ms":2500,"timeout_ms":2500}`))
+	require.NoError(t, err)
+	require.False(t, bothRes.Success)
+	require.Equal(t, "invalid", bothRes.Data["code"])
+
+	// External-only registry uses effectiveMaxBatch as schema maxItems.
+	extOnly := NewToolRegistry()
+	extOnly.SetExternalPolicyLimits(5, 20)
+	extRemote := &directoryProbe{
+		memberProbe: &memberProbe{BaseTool: NewBaseTool(ToolConsultProduct, "ext-only", json.RawMessage(`{"type":"object"}`))},
+		cards:       cards,
+	}
+	extOnly.RegisterMemberDelegation(extRemote)
+	var schema map[string]any
+	d, err := extOnly.GetTool(ToolDelegateAgent)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(d.Parameters(), &schema))
+	maxItems := schema["properties"].(map[string]any)["assignments"].(map[string]any)["maxItems"].(float64)
+	require.EqualValues(t, 5, maxItems)
+
+	// Premature delegate_evidence returns clean wrong_route guidance instead of denied.
+	ev := extOnly.tools[ToolDelegateEvidence].(*delegateEvidence)
+	prematureEv, err := ev.Execute(ctx, json.RawMessage(`{"action":"cite","refs":["ext-1"]}`))
+	require.NoError(t, err)
+	require.False(t, prematureEv.Success)
+	require.Equal(t, "wrong_route", prematureEv.Data["code"])
+	require.Contains(t, prematureEv.Data["reason"], "delegate_agent")
+
+	// Unified sanitized unavailable slot drops unlisted reasons and redacts secrets.
+	unlisted := MemberUnavailableFailure("arbitrary_internal_reason", "token=sk-secret1234567890abcdef 请联系管理员")
+	require.Equal(t, "unavailable", unlisted.Data["code"])
+	require.Equal(t, ReasonNoAuthorizedTargets, unlisted.Data["unavailable_reason"])
+	require.NotContains(t, unlisted.Data["fix_path"], "sk-secret1234567890abcdef")
+	require.NotContains(t, unlisted.Error, "sk-secret1234567890abcdef")
+
+	listed := MemberUnavailableFailure(ReasonTargetCooldown, "目标暂处于冷却，请稍后重试。")
+	require.Equal(t, ReasonTargetCooldown, listed.Data["unavailable_reason"])
+	require.Equal(t, "目标暂处于冷却，请稍后重试。", listed.Data["fix_path"])
 }

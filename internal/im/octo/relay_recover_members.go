@@ -58,8 +58,8 @@ func (f *relayChannel) readMemberTurns(ctx context.Context) (map[string]observed
 	err := f.source.db.WithContext(ctx).Table("octo_relay_turns AS r").Select("r.*,h.subarea_id,h.generation,h.target_id,h.target_revision").
 		Joins("JOIN octo_relay_threads AS h ON h.tenant_id=r.tenant_id AND h.id=r.thread_id").
 		Where("r.tenant_id=? AND r.original_id=? AND h.channel_id=? AND h.scope_id=? AND h.session_id=? AND h.user_id=?", f.in.TenantID, f.original, o.ChannelID, o.ScopeID, o.SessionID, o.UserID).
-		Limit(types.MaxCollaborationMembers + 1).Find(&rows).Error
-	if err != nil || len(rows) < 1 || len(rows) > types.MaxCollaborationMembers {
+		Limit(types.MaxExternalMaxTurnCalls + 1).Find(&rows).Error
+	if err != nil || len(rows) < 1 || len(rows) > types.MaxExternalMaxTurnCalls {
 		return nil, errMemberReconcile
 	}
 	turns := map[string]observedMember{}
@@ -190,7 +190,8 @@ func (f *relayChannel) recoveredSelection(ctx context.Context, plan relayClaim, 
 	if batch {
 		// Sequence zero in the mask denotes optional local material. Without
 		// all initially selected external results we cannot replay a full batch.
-		if w.BatchSize < 1 || w.BatchSize > 3 || w.Ready>>1 != (uint32(1)<<w.BatchSize)-1 {
+		maxBatch, _ := f.in.ExternalPolicyLimits()
+		if w.BatchSize < 1 || w.BatchSize > maxBatch || w.Ready>>1 != (uint32(1)<<w.BatchSize)-1 {
 			return "", errMemberReconcile
 		}
 	}
@@ -370,7 +371,7 @@ func (f *relayChannel) recoverMembers(ctx context.Context, plan, snapshot relayC
 // branches are reported in one bounded answer under the normal single-delivery
 // key.
 func (f *relayChannel) deliverRecoveredAnswerGap(ctx context.Context, plan, snapshot relayClaim, original string, control relayWindow) error {
-	if control.BatchSize < 0 || control.BatchSize > int(snapshot.Seq) {
+	if control.BatchSize < 0 || control.BatchSize > types.MaxExternalMaxBatch || control.BatchSize > int(snapshot.Seq) {
 		return errMemberReconcile
 	}
 	var frozenAllowed uint32
@@ -387,8 +388,8 @@ func (f *relayChannel) deliverRecoveredAnswerGap(ctx context.Context, plan, snap
 		Joins("JOIN octo_relay_threads AS h ON h.tenant_id=r.tenant_id AND h.id=r.thread_id").
 		Where("r.tenant_id=? AND r.original_id=? AND h.channel_id=? AND h.scope_id=? AND h.session_id=? AND h.user_id=?",
 			plan.TenantID, f.original, o.ChannelID, o.ScopeID, o.SessionID, o.UserID).
-		Limit(types.MaxCollaborationMembers + 1).Find(&rows).Error
-	if err != nil || len(rows) > types.MaxCollaborationMembers {
+		Limit(types.MaxExternalMaxTurnCalls + 1).Find(&rows).Error
+	if err != nil || len(rows) > types.MaxExternalMaxTurnCalls {
 		return errMemberReconcile
 	}
 	ready := map[string]observedMember{}

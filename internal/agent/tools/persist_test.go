@@ -513,48 +513,61 @@ func TestOperationDataChangeIsClientOnly(t *testing.T) {
 
 func TestProductConsultationPersistenceAllowlistAndSummary(t *testing.T) {
 	data := map[string]any{
-		"display_type":    "product_consultation",
-		"action":          "assign",
-		"targets":         []string{"alpha-bot", "beta-bot"},
-		"status":          "ok",
-		"source_count":    3,
-		"duration_ms":     420,
-		"code":            "ok",
-		"dispatch":        "sent",
-		"retryable":       false,
-		"next":            "none",
-		"external_reason": "policy_disabled",
-		"external_hint":   "请联系管理员开启外部转询权限",
-		"reason":          "fixed public reason",
-		"raw_answer":      "SENSITIVE_RAW_BODY",
-		"internal_token":  "SECRET_TOKEN",
-		"internal_id":     "INTERNAL_ID_123",
+		"display_type":       "product_consultation",
+		"action":             "assign",
+		"targets":            []string{"alpha-bot", "beta-bot"},
+		"status":             "ok",
+		"source_count":       3,
+		"duration_ms":        420,
+		"code":               "ok",
+		"dispatch":           "sent",
+		"retryable":          false,
+		"next":               "none",
+		"external_reason":    "policy_disabled",
+		"external_hint":      "请联系管理员开启外部转询权限",
+		"unavailable_reason": "capability_disabled",
+		"fix_path":           "请管理员开启对应能力",
+		"reason":             "fixed public reason",
+		"raw_answer":         "SENSITIVE_RAW_BODY",
+		"raw_target_id":      "TARGET_SECRET_999",
+		"internal_token":     "SECRET_TOKEN",
+		"internal_id":        "INTERNAL_ID_123",
 	}
 	persisted := SanitizeToolDataForPersist(ToolDelegateAgent, data)
-	for _, forbidden := range []string{"raw_answer", "internal_token", "internal_id"} {
+	for _, forbidden := range []string{"raw_answer", "raw_target_id", "internal_token", "internal_id"} {
 		if _, exists := persisted[forbidden]; exists {
 			t.Fatalf("forbidden field %q leaked into persisted data", forbidden)
 		}
 	}
-	for _, allowed := range []string{"display_type", "action", "targets", "status", "source_count", "duration_ms", "code", "dispatch", "retryable", "next", "external_reason", "external_hint", "reason"} {
+	for _, allowed := range []string{"display_type", "action", "targets", "status", "source_count", "duration_ms", "code", "dispatch", "retryable", "next", "external_reason", "external_hint", "unavailable_reason", "fix_path", "reason"} {
 		if _, exists := persisted[allowed]; !exists {
 			t.Fatalf("allowed summary field %q missing from persisted data", allowed)
 		}
+	}
+	if persisted["unavailable_reason"] != "capability_disabled" || persisted["fix_path"] != "请管理员开启对应能力" {
+		t.Fatalf("unavailable slot mismatch in persisted data: %#v", persisted)
 	}
 	client := SanitizeToolDataForClient(ToolDelegateAgent, data)
 	if client["external_hint"] != "请联系管理员开启外部转询权限" {
 		t.Fatalf("external_hint missing from client data: %#v", client["external_hint"])
 	}
-	for _, forbidden := range []string{"raw_answer", "internal_token", "internal_id"} {
+	if client["unavailable_reason"] != "capability_disabled" || client["fix_path"] != "请管理员开启对应能力" {
+		t.Fatalf("unavailable slot mismatch in client data: %#v", client)
+	}
+	for _, forbidden := range []string{"raw_answer", "raw_target_id", "internal_token", "internal_id"} {
 		if _, exists := client[forbidden]; exists {
 			t.Fatalf("forbidden field %q leaked into client data", forbidden)
 		}
 	}
 	summary := compactToolSummary(true, "", persisted)
-	if !strings.Contains(summary, "Product consultation") || !strings.Contains(summary, "targets=2") || !strings.Contains(summary, "sources=3") {
+	if !strings.Contains(summary, "Product consultation") ||
+		!strings.Contains(summary, "targets=2") ||
+		!strings.Contains(summary, "sources=3") ||
+		!strings.Contains(summary, "unavailable_reason=capability_disabled") ||
+		!strings.Contains(summary, "external_reason=policy_disabled") {
 		t.Fatalf("unexpected summary: %q", summary)
 	}
-	if strings.Contains(summary, "SENSITIVE_RAW_BODY") || strings.Contains(summary, "SECRET_TOKEN") {
+	if strings.Contains(summary, "SENSITIVE_RAW_BODY") || strings.Contains(summary, "TARGET_SECRET_999") || strings.Contains(summary, "SECRET_TOKEN") {
 		t.Fatalf("sensitive value leaked into summary: %q", summary)
 	}
 }

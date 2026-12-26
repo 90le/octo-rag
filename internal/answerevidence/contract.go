@@ -92,6 +92,7 @@ type State struct {
 	// improving the proof requirement.
 	postPreflightSourceBrowseActive    bool
 	postPreflightSourceBrowseRemaining int
+	preflightAttempted                 bool
 	nudgeCount                         int
 }
 
@@ -638,6 +639,62 @@ func PostPreflightSourceBrowseBudget(ctx context.Context) (active bool, remainin
 	state.mu.RLock()
 	defer state.mu.RUnlock()
 	return state.postPreflightSourceBrowseActive, state.postPreflightSourceBrowseRemaining
+}
+
+// MarkPreflightAttempted records that preflight has been evaluated for this turn.
+// Returns true on the first call when a classified contract state exists.
+func MarkPreflightAttempted(ctx context.Context) bool {
+	state := stateFrom(ctx)
+	if state == nil {
+		return false
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.preflightAttempted {
+		return false
+	}
+	state.preflightAttempted = true
+	return true
+}
+
+// PreflightAttempted reports whether preflight already ran during this turn.
+func PreflightAttempted(ctx context.Context) bool {
+	state := stateFrom(ctx)
+	if state == nil {
+		return false
+	}
+	state.mu.RLock()
+	defer state.mu.RUnlock()
+	return state.preflightAttempted
+}
+
+// RequiresReleasePreflight reports whether this turn has unresolved named
+// release targets whose official release tool is not disabled by turn scope.
+func RequiresReleasePreflight(ctx context.Context) bool {
+	return Requires(ctx, IntentRelease) &&
+		len(RequiredReleaseRepositories(ctx)) > 0 &&
+		!ReleaseEvidenceObserved(ctx) &&
+		!ToolUnavailable(ctx, IntentRelease)
+}
+
+// RequiresIntegrationPreflight reports whether this turn has unresolved named
+// channel-repository overview targets eligible for source_browse preflight.
+func RequiresIntegrationPreflight(ctx context.Context) bool {
+	return Requires(ctx, IntentIntegration) &&
+		!Requires(ctx, IntentSource) &&
+		len(RequiredRepositories(ctx)) > 0 &&
+		!IntegrationEvidenceObserved(ctx) &&
+		!ToolUnavailable(ctx, IntentIntegration)
+}
+
+// ShouldPreflight reports whether on-demand answer-evidence preflight is
+// required for this turn and has not yet been attempted. Ordinary chat turns
+// return false without blocking.
+func ShouldPreflight(ctx context.Context) bool {
+	if PreflightAttempted(ctx) || stateFrom(ctx) == nil {
+		return false
+	}
+	return RequiresReleasePreflight(ctx) || RequiresIntegrationPreflight(ctx)
 }
 
 // MissingRequiredRepositories uses the same repository-identity gate as answer

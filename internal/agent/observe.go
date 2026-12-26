@@ -1141,7 +1141,22 @@ func mcpCatalogDescriptionLen(ts []chat.Tool) int {
 	return 0
 }
 
-// buildToolsForLLM builds the tools list for LLM function calling
+const (
+	defaultMaxToolSchemaTokens = 24576
+	minToolSchemaTokens        = 8192
+	minTrimmedToolDescRunes    = 160
+)
+
+func (e *AgentEngine) toolDefinitionTokenBudget() int {
+	if e == nil || e.config == nil || e.config.MaxContextTokens <= 0 {
+		return defaultMaxToolSchemaTokens
+	}
+	return max(minToolSchemaTokens, min(defaultMaxToolSchemaTokens, e.config.MaxContextTokens/4))
+}
+
+// buildToolsForLLM builds the tools list for LLM function calling and enforces
+// a bounded tool-schema/description payload budget without corrupting JSON
+// parameter schemas.
 func (e *AgentEngine) buildToolsForLLM() []chat.Tool {
 	functionDefs := e.toolRegistry.GetModelFunctionDefinitions()
 	tools := make([]chat.Tool, 0, len(functionDefs))
@@ -1156,7 +1171,58 @@ func (e *AgentEngine) buildToolsForLLM() []chat.Tool {
 		})
 	}
 
-	return e.modelContext.EncodeTools(tools)
+	encoded := e.modelContext.EncodeTools(tools)
+	if e == nil || e.tokenEstimator == nil || len(encoded) == 0 {
+		return encoded
+	}
+	budget := e.toolDefinitionTokenBudget()
+	if e.tokenEstimator.EstimateTools(encoded) <= budget {
+		return encoded
+	}
+
+	// Trim external/catalog descriptions first, then longest remaining
+	// descriptions down to a safe floor while keeping every JSON schema valid.
+	trimDesc := func(s string, maxRunes int) string {
+		r := []rune(s)
+		if len(r) <= maxRunes {
+			return s
+		}
+		if maxRunes <= 3 {
+			return string(r[:maxRunes])
+		}
+		return string(r[:maxRunes-3]) + "..."
+	}
+	for i := range encoded {
+		name := encoded[i].Function.Name
+		if name == agenttools.ToolDiscoverMCPTools || strings.HasPrefix(name, "mcp_") {
+			encoded[i].Function.Description = trimDesc(encoded[i].Function.Description, 512)
+		}
+	}
+	if e.tokenEstimator.EstimateTools(encoded) <= budget {
+		logger.Warnf(context.Background(), "[Agent] Trimmed MCP tool descriptions to fit %d-token tool budget", budget)
+		return encoded
+	}
+	for _, capRunes := range []int{1024, 512, 256, minTrimmedToolDescRunes} {
+		for i := range encoded {
+			encoded[i].Function.Description = trimDesc(encoded[i].Function.Description, capRunes)
+		}
+		if e.tokenEstimator.EstimateTools(encoded) <= budget {
+			break
+		}
+	}
+	logger.Warnf(context.Background(), "[Agent] Trimmed tool descriptions to fit %d-token tool budget (tools=%d)", budget, len(encoded))
+	return encoded
+}
+
+func appendPreflightEvidence(messages *[]chat.Message, evidence string) {
+	if messages == nil || strings.TrimSpace(evidence) == "" {
+		return
+	}
+	if len(*messages) > 0 && (*messages)[0].Role == "system" {
+		(*messages)[0].Content += "\n\n" + evidence
+		return
+	}
+	*messages = append([]chat.Message{{Role: "system", Content: evidence}}, *messages...)
 }
 
 // appendToolResults adds tool results to the in-turn message history following

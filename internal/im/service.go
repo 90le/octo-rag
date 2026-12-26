@@ -2822,6 +2822,14 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 	}
 	if len(req.productCapabilities) > 0 || (fixedTeam != nil && req.sources != nil) {
 		lead = s.newLeadConsultation(ctx, req)
+		if (len(attachments) > 0 || len(imageURLs) > 0) && req.octoBinding != nil && OctoMessageHasExplicitText(&req.octoBinding.msg) {
+			lead.textOnly = true
+		}
+		if lead.textOnly {
+			const guard = "外询附件隔离边界（TextOnlyMode / AttachmentsStripped）：当前回合携带的附件或图片已在外部转询通道剥离，绝不会向任何外部智能体转发原件或下载链接。发起外部只读 consult 提问时，严禁将 prepareIMAttachments 解析得到的附件正文、图片内容或附件文件名复制、引用或摘要进提问参数；除非用户在当前文字消息中明确同意将这些细节作为文字问题向外部核实。同时严禁在此类回合发起 intent=request。"
+			prior, _ := ctx.Value(executionContextKey{}).(string)
+			ctx = context.WithValue(ctx, executionContextKey{}, strings.TrimSpace(prior+"\n\n"+guard))
+		}
 		defer lead.close()
 		ctx = agenttools.WithProductConsultation(ctx, req.session.ID, lead)
 	}

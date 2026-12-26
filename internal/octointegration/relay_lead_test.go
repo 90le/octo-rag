@@ -2,8 +2,11 @@ package octointegration
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -305,4 +308,93 @@ func TestLeadConsultationDiscussesConsent(t *testing.T) {
 		_, ok := AuthorizeLeadRelay(q, forgery, RelayConsult, "")
 		require.False(t, ok, forgery)
 	}
+}
+
+func TestLeadRelayDynamicBatchLimits(t *testing.T) {
+	ctx := t.Context()
+	s, a, first, baseIn := plannerFixture(t)
+
+	targets := []RelayTarget{first}
+	for i := 2; i <= types.MaxExternalMaxBatch+1; i++ {
+		reg, err := s.RegisterTarget(ctx, 1, "relay", fmt.Sprintf("peer-batch-%d", i), "expert")
+		require.NoError(t, err)
+		rule := sampleRelayRule(baseIn.Origin.ScopeID)
+		rule.Name = fmt.Sprintf("Product%d", i)
+		rule.Aliases = nil
+		rule.Responsibility = fmt.Sprintf("负责第 %d 号产品说明", i)
+		reg = publishPlannerRule(t, s, reg, rule)
+		targets = append(targets, reg)
+		a.ids = append(a.ids, reg.ID)
+	}
+
+	makeQuestions := func(n int) (string, []string) {
+		qs := make([]string, n)
+		for i := range n {
+			qs[i] = fmt.Sprintf("请核实第 %d 项指标", i+1)
+		}
+		return strings.Join(qs, "；"), qs
+	}
+
+	// Default (ExternalMaxBatch == 0) preserves ceiling of 3.
+	defaultIn := baseIn
+	defaultIn.Question, _ = makeQuestions(4)
+	_, q4 := makeQuestions(4)
+	require.ErrorIs(t, defaultIn.BindLeadRelays(targets[:4], q4), ErrRelayDenied)
+	require.Empty(t, defaultIn.lead)
+
+	_, q3 := makeQuestions(3)
+	defaultIn.Question = strings.Join(q3, "；")
+	require.NoError(t, defaultIn.BindLeadRelays(targets[:3], q3))
+	d3, err := s.Route(ctx, 1, defaultIn)
+	require.NoError(t, err)
+	parts3, err := s.ProductParts(ctx, 1, defaultIn, d3)
+	require.NoError(t, err)
+	require.Len(t, parts3, 3)
+
+	// Dynamic batch sizes 6 and 8 succeed across BindLeadRelays -> Route -> ProductParts -> RoutePart.
+	for _, size := range []int{6, 8} {
+		t.Run(fmt.Sprintf("batch_%d", size), func(t *testing.T) {
+			in := baseIn
+			in.ExternalMaxBatch = size
+			var qs []string
+			in.Question, qs = makeQuestions(size)
+
+			// size+1 exceeds configured batch limit.
+			_, qsOver := makeQuestions(size + 1)
+			over := in
+			over.Question = strings.Join(qsOver, "；")
+			require.ErrorIs(t, over.BindLeadRelays(targets[:size+1], qsOver), ErrRelayDenied)
+
+			require.NoError(t, in.BindLeadRelays(targets[:size], qs))
+			d, err := s.Route(ctx, 1, in)
+			require.NoError(t, err)
+			require.Equal(t, "compare", d.Reason)
+			parts, err := s.ProductParts(ctx, 1, in, d)
+			require.NoError(t, err)
+			require.Len(t, parts, size)
+			for i, part := range parts {
+				require.Equal(t, qs[i], part.Question)
+				chosen, e := s.RoutePart(ctx, 1, RelayRouteInput{Origin: in.Origin, AgentID: in.AgentID, ExternalMaxBatch: size}, part)
+				require.NoError(t, e)
+				require.Equal(t, targets[i].ID, chosen.TargetID)
+			}
+		})
+	}
+
+	// Even with ExternalMaxBatch > 8, hard ceiling remains MaxExternalMaxBatch (8).
+	capped := baseIn
+	capped.ExternalMaxBatch = 10
+	var qs9 []string
+	capped.Question, qs9 = makeQuestions(9)
+	require.ErrorIs(t, capped.BindLeadRelays(targets[:9], qs9), ErrRelayDenied)
+
+	// Context CollaborationConfig tightening rejects 6 targets when context limits to 5.
+	in6 := baseIn
+	in6.ExternalMaxBatch = 8
+	var qs6 []string
+	in6.Question, qs6 = makeQuestions(6)
+	require.NoError(t, in6.BindLeadRelays(targets[:6], qs6))
+	tightCtx := types.WithCollaborationConfig(ctx, &types.CollaborationConfig{Mode: types.CollaborationModeAuto, ExternalMaxBatch: 5})
+	_, err = s.Route(tightCtx, 1, in6)
+	require.ErrorIs(t, err, ErrRelayDenied)
 }

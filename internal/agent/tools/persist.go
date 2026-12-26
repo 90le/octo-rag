@@ -95,19 +95,21 @@ func wikiDataChange(action, kbID string) map[string]any {
 // for persisted and live tool metadata. Raw third-party answer bodies and
 // internal IDs/tokens are intentionally excluded.
 var productConsultationAllowedFields = map[string]bool{
-	"display_type":    true,
-	"action":          true,
-	"targets":         true,
-	"status":          true,
-	"source_count":    true,
-	"duration_ms":     true,
-	"code":            true,
-	"dispatch":        true,
-	"retryable":       true,
-	"next":            true,
-	"external_reason": true,
-	"external_hint":   true,
-	"reason":          true,
+	"display_type":       true,
+	"action":             true,
+	"targets":            true,
+	"status":             true,
+	"source_count":       true,
+	"duration_ms":        true,
+	"code":               true,
+	"dispatch":           true,
+	"retryable":          true,
+	"next":               true,
+	"external_reason":    true,
+	"external_hint":      true,
+	"unavailable_reason": true,
+	"fix_path":           true,
+	"reason":             true,
 }
 
 func sanitizeToolData(data map[string]interface{}, extraOmit []string) map[string]interface{} {
@@ -453,6 +455,9 @@ func compactToolSummary(success bool, errMsg string, data map[string]interface{}
 		}
 		if code := stringField(data, "code"); code != "" {
 			parts = append(parts, "code="+code)
+		}
+		if reason := stringField(data, "unavailable_reason"); reason != "" {
+			parts = append(parts, "unavailable_reason="+reason)
 		}
 		if reason := stringField(data, "external_reason"); reason != "" {
 			parts = append(parts, "external_reason="+reason)

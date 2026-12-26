@@ -53,6 +53,10 @@ func TestCollaborationPolicyValidation(t *testing.T) {
 		{Mode: "force_all"},
 		{MaxConcurrency: -1},
 		{MaxConcurrency: 5},
+		{ExternalMaxBatch: -1},
+		{ExternalMaxBatch: 9},
+		{ExternalMaxTurnCalls: -1},
+		{ExternalMaxTurnCalls: 33},
 		{TimeoutSeconds: -1},
 		{TimeoutSeconds: 9},
 		{TimeoutSeconds: 3601},
@@ -74,6 +78,51 @@ func TestCollaborationPolicyValidation(t *testing.T) {
 	for _, seconds := range []int{0, 10, 3600} {
 		require.NoError(t, (&CollaborationConfig{MaxConcurrency: 1, TimeoutSeconds: seconds}).Validate())
 	}
+	for _, batch := range []int{0, MinExternalMaxBatch, DefaultExternalMaxBatch, MaxExternalMaxBatch} {
+		require.NoError(t, (&CollaborationConfig{ExternalMaxBatch: batch}).Validate())
+	}
+	for _, calls := range []int{0, MinExternalMaxTurnCalls, DefaultExternalMaxTurnCalls, MaxExternalMaxTurnCalls} {
+		require.NoError(t, (&CollaborationConfig{ExternalMaxTurnCalls: calls}).Validate())
+	}
+}
+
+func TestCollaborationExternalLimitsNormalizeCloneAndJSON(t *testing.T) {
+	require.Equal(t, DefaultExternalMaxBatch, NormalizeExternalMaxBatch(0))
+	require.Equal(t, MinExternalMaxBatch, NormalizeExternalMaxBatch(-2))
+	require.Equal(t, 5, NormalizeExternalMaxBatch(5))
+	require.Equal(t, MaxExternalMaxBatch, NormalizeExternalMaxBatch(99))
+
+	require.Equal(t, DefaultExternalMaxTurnCalls, NormalizeExternalMaxTurnCalls(0, 0))
+	require.Equal(t, DefaultExternalMaxTurnCalls, NormalizeExternalMaxTurnCalls(0, UnlimitedMaxIterations))
+	require.Equal(t, DefaultExternalMaxTurnCalls, NormalizeExternalMaxTurnCalls(0, 1))
+	require.Equal(t, 1, NormalizeExternalMaxTurnCalls(0, 2))
+	require.Equal(t, 9, NormalizeExternalMaxTurnCalls(0, 10))
+	require.Equal(t, 9, NormalizeExternalMaxTurnCalls(24, 10))
+	require.Equal(t, 24, NormalizeExternalMaxTurnCalls(24, 0))
+	require.Equal(t, MinExternalMaxTurnCalls, NormalizeExternalMaxTurnCalls(-1, 0))
+	require.Equal(t, MaxExternalMaxTurnCalls, NormalizeExternalMaxTurnCalls(99, 0))
+	require.Equal(t, MaxExternalMaxTurnCalls, NormalizeExternalMaxTurnCalls(99, 100))
+
+	zero := &CollaborationConfig{Mode: CollaborationModeAuto}
+	rawZero, err := json.Marshal(zero)
+	require.NoError(t, err)
+	require.NotContains(t, string(rawZero), "external_max_batch")
+	require.NotContains(t, string(rawZero), "external_max_turn_calls")
+
+	cfg := &CollaborationConfig{
+		Mode:                 CollaborationModeAuto,
+		ExternalMaxBatch:     6,
+		ExternalMaxTurnCalls: 24,
+	}
+	require.NoError(t, cfg.Validate())
+	cloned := cfg.Clone()
+	require.Equal(t, 6, cloned.ExternalMaxBatch)
+	require.Equal(t, 24, cloned.ExternalMaxTurnCalls)
+	raw, err := json.Marshal(cfg)
+	require.NoError(t, err)
+	var decoded CollaborationConfig
+	require.NoError(t, json.Unmarshal(raw, &decoded))
+	require.Equal(t, *cfg, decoded)
 }
 
 func TestCollaborationBuiltinPolicyYAML(t *testing.T) {

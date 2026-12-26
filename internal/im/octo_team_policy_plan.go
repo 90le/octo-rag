@@ -18,29 +18,45 @@ func resolveOctoAgentPolicy(
 ) (OctoTeamPolicy, types.CollaborationPolicyResolution) {
 	channelPolicy := OctoTeamPolicyFor(channel)
 	policy := channelPolicy
-	if channelPolicy.Mode == types.CollaborationModeOff {
-		resolution, _ := types.ResolveCollaborationPolicy(types.CollaborationPolicyInput{
-			Surface: "im", Channel: channelPolicy.CollaborationConfig(),
-		})
-		return policy, resolution
-	}
 	var agent *types.CollaborationConfig
 	anyLegacy := false
 	currencyConflict := false
+	agentOff := channelPolicy.Mode == types.CollaborationModeOff
 	for _, cfg := range limits {
 		if cfg == nil {
 			continue
 		}
-		if err := cfg.Validate(); err != nil || cfg.Mode == types.CollaborationModeOff {
+		if err := cfg.Validate(); err != nil {
 			policy.Mode = types.CollaborationModeOff
 			resolution, _ := types.ResolveCollaborationPolicy(types.CollaborationPolicyInput{
 				Surface: "im", Channel: channelPolicy.CollaborationConfig(),
 				Agent: &types.CollaborationConfig{Mode: types.CollaborationModeOff},
 			})
+			if resolution.Config != nil {
+				policy.ExternalMaxBatch = resolution.Config.ExternalMaxBatch
+				policy.ExternalMaxTurnCalls = resolution.Config.ExternalMaxTurnCalls
+			}
 			return policy, resolution
 		}
 		if agent == nil {
 			agent = &types.CollaborationConfig{Mode: types.CollaborationModeAuto}
+		}
+		if cfg.ExternalMaxBatch > 0 {
+			if agent.ExternalMaxBatch == 0 || cfg.ExternalMaxBatch < agent.ExternalMaxBatch {
+				agent.ExternalMaxBatch = cfg.ExternalMaxBatch
+			}
+		}
+		if cfg.ExternalMaxTurnCalls > 0 {
+			if agent.ExternalMaxTurnCalls == 0 || cfg.ExternalMaxTurnCalls < agent.ExternalMaxTurnCalls {
+				agent.ExternalMaxTurnCalls = cfg.ExternalMaxTurnCalls
+			}
+		}
+		if cfg.Mode == types.CollaborationModeOff {
+			agentOff = true
+			continue
+		}
+		if agentOff {
+			continue
 		}
 		if cfg.Mode == types.CollaborationModeRequired {
 			agent.Mode = types.CollaborationModeRequired
@@ -75,13 +91,12 @@ func resolveOctoAgentPolicy(
 			currencyConflict = true
 		}
 	}
-	if currencyConflict {
+	if currencyConflict || agentOff {
+		if agent == nil {
+			agent = &types.CollaborationConfig{}
+		}
+		agent.Mode = types.CollaborationModeOff
 		policy.Mode = types.CollaborationModeOff
-		resolution, _ := types.ResolveCollaborationPolicy(types.CollaborationPolicyInput{
-			Surface: "im", Channel: channelPolicy.CollaborationConfig(),
-			Agent: &types.CollaborationConfig{Mode: types.CollaborationModeOff},
-		})
-		return policy, resolution
 	}
 	if agent != nil {
 		if anyLegacy {
@@ -100,10 +115,14 @@ func resolveOctoAgentPolicy(
 	policy.Mode = resolution.View.Mode.Mode
 	policy.MaxConcurrency = int(resolution.View.MaxConcurrency.Value)
 	policy.TimeoutSeconds = int(resolution.View.TimeoutSeconds.Value)
+	policy.ExternalMaxBatch = int(resolution.View.ExternalMaxBatch.Value)
+	policy.ExternalMaxTurnCalls = int(resolution.View.ExternalMaxTurnCalls.Value)
 	policy.PolicySources = map[string]string{
-		types.CollaborationFieldMode:           resolution.View.Mode.Source,
-		types.CollaborationFieldMaxConcurrency: resolution.View.MaxConcurrency.Source,
-		types.CollaborationFieldTimeoutSeconds: resolution.View.TimeoutSeconds.Source,
+		types.CollaborationFieldMode:                 resolution.View.Mode.Source,
+		types.CollaborationFieldMaxConcurrency:       resolution.View.MaxConcurrency.Source,
+		types.CollaborationFieldTimeoutSeconds:       resolution.View.TimeoutSeconds.Source,
+		types.CollaborationFieldExternalMaxBatch:     resolution.View.ExternalMaxBatch.Source,
+		types.CollaborationFieldExternalMaxTurnCalls: resolution.View.ExternalMaxTurnCalls.Source,
 	}
 	return policy, resolution
 }
@@ -167,7 +186,9 @@ func octoCollaborationPlan(channel *IMChannel, msg *IncomingMessage, agent *type
 	}
 	cfg := &types.CollaborationConfig{
 		Mode: policy.Mode, MaxConcurrency: policy.MaxConcurrency,
-		TimeoutSeconds: policy.TimeoutSeconds, PolicySources: sources,
+		TimeoutSeconds:   policy.TimeoutSeconds,
+		ExternalMaxBatch: policy.ExternalMaxBatch, ExternalMaxTurnCalls: policy.ExternalMaxTurnCalls,
+		PolicySources:  sources,
 		ModelCallLimit: effective.ModelCallLimit, TokenLimit: effective.TokenLimit,
 		CostLimitMicros: effective.CostLimitMicros, CostCurrency: effective.CostCurrency,
 		PolicyVersion: effective.PolicyVersion, PolicyExplicit: effective.PolicyExplicit,

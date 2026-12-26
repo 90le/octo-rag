@@ -36,8 +36,11 @@ type RelayRouteInput struct {
 	// Planner is bound once per trusted receipt. A failed or unavailable
 	// decision never falls back to the legacy lexical dispatcher.
 	Planner RelayPlanner
-	pin     relaySelectionPin
-	lead    [3]leadRelayAssignment
+	// Policy-resolved external limits (0 uses package defaults 3 / 16).
+	ExternalMaxBatch     int
+	ExternalMaxTurnCalls int
+	pin                  relaySelectionPin
+	lead                 [types.MaxExternalMaxBatch]leadRelayAssignment
 	// Supply only a local, approved embedder. No model output is an address.
 	Embedder interface {
 		BatchEmbed(context.Context, []string) ([][]float32, error)
@@ -52,7 +55,67 @@ type RelayDecision struct {
 	TargetID string
 	Revision int64
 	// Only the route that selected a comparison can release its exact parts.
-	comparison [3]relaySelectionPin
+	comparison [types.MaxExternalMaxBatch]relaySelectionPin
+}
+
+func (in RelayRouteInput) effectiveMaxBatch() (int, bool) {
+	if in.ExternalMaxBatch < 0 {
+		return 0, false
+	}
+	if in.ExternalMaxBatch == 0 {
+		return types.DefaultExternalMaxBatch, true
+	}
+	return types.NormalizeExternalMaxBatch(in.ExternalMaxBatch), true
+}
+
+func effectiveRelayMaxBatch(ctx context.Context, explicit int) (int, bool) {
+	if explicit < 0 {
+		return 0, false
+	}
+	limit := 0
+	if explicit > 0 {
+		limit = types.NormalizeExternalMaxBatch(explicit)
+	}
+	if cfg := types.CollaborationConfigFromContext(ctx); cfg != nil {
+		if cfg.ExternalMaxBatch < 0 {
+			return 0, false
+		}
+		if cfg.ExternalMaxBatch > 0 {
+			cfgLimit := types.NormalizeExternalMaxBatch(cfg.ExternalMaxBatch)
+			if limit == 0 || cfgLimit < limit {
+				limit = cfgLimit
+			}
+		}
+	}
+	if limit == 0 {
+		limit = types.DefaultExternalMaxBatch
+	}
+	return limit, true
+}
+
+func effectiveRelayMaxTurnCalls(ctx context.Context, explicit int) (int, bool) {
+	if explicit < 0 {
+		return 0, false
+	}
+	limit := 0
+	if explicit > 0 {
+		limit = types.NormalizeExternalMaxTurnCalls(explicit, 0)
+	}
+	if cfg := types.CollaborationConfigFromContext(ctx); cfg != nil {
+		if cfg.ExternalMaxTurnCalls < 0 {
+			return 0, false
+		}
+		if cfg.ExternalMaxTurnCalls > 0 {
+			cfgLimit := types.NormalizeExternalMaxTurnCalls(cfg.ExternalMaxTurnCalls, 0)
+			if limit == 0 || cfgLimit < limit {
+				limit = cfgLimit
+			}
+		}
+	}
+	if limit == 0 {
+		limit = types.DefaultExternalMaxTurnCalls
+	}
+	return limit, true
 }
 
 func localRelay(reason string) RelayDecision { return RelayDecision{Action: "local", Reason: reason} }
@@ -122,7 +185,8 @@ func (s *RelayStore) Route(ctx context.Context, tenant uint64, in RelayRouteInpu
 	}
 	o := in.Origin
 	if tenant == 0 || !validID(o.ChannelID) || !validID(o.ScopeID) || !validID(o.SessionID) || !validID(o.UserID) || o.Generation <= 0 ||
-		!validID(in.AgentID) || !validRelayQuestion(in.Question, in.Planner != nil) || (in.FollowupTurnID != "" && !validID(in.FollowupTurnID)) || (in.Product != "" && !relayText(in.Product, 80)) {
+		!validID(in.AgentID) || !validRelayQuestion(in.Question, in.Planner != nil) || (in.FollowupTurnID != "" && !validID(in.FollowupTurnID)) || (in.Product != "" && !relayText(in.Product, 80)) ||
+		in.ExternalMaxBatch < 0 || in.ExternalMaxTurnCalls < 0 {
 		return localRelay("invalid"), ErrInvalid
 	}
 	auth, ok := s.auth.(RelayRouteAuthority)

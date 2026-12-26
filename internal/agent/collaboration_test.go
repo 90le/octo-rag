@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -1154,8 +1155,8 @@ func TestBuildSystemPromptIncludesSanitizedExternalReason(t *testing.T) {
 	// Standalone engine (e.collaboration == nil) includes sanitized status and hint.
 	standalonePrompt := standalone.buildSystemPrompt(reasonCtx)
 	require.Contains(t, standalonePrompt, "<external_consultation_status>")
-	require.Contains(t, standalonePrompt, "external_reason: "+agenttools.ReasonNoAuthorizedTargets)
-	require.Contains(t, standalonePrompt, "修复指引：请在管理后台授权&lt;外部成员&gt;后重试")
+	require.Contains(t, standalonePrompt, "unavailable_reason: "+agenttools.ReasonNoAuthorizedTargets)
+	require.Contains(t, standalonePrompt, "修复指引（fix_path）：请在管理后台授权&lt;外部成员&gt;后重试")
 	require.NotContains(t, standalonePrompt, "<外部成员>")
 
 	// Parent collaboration engine (e.collaboration.Child == nil) also receives the status.
@@ -1164,7 +1165,7 @@ func TestBuildSystemPromptIncludesSanitizedExternalReason(t *testing.T) {
 	parent.SetCollaboration(&collaboration.Binding{})
 	parentPrompt := parent.buildSystemPrompt(reasonCtx)
 	require.Contains(t, parentPrompt, "<external_consultation_status>")
-	require.Contains(t, parentPrompt, "external_reason: "+agenttools.ReasonNoAuthorizedTargets)
+	require.Contains(t, parentPrompt, "unavailable_reason: "+agenttools.ReasonNoAuthorizedTargets)
 	require.Contains(t, parentPrompt, "请在管理后台授权&lt;外部成员&gt;后重试")
 
 	// Child engine never receives outer IM consultation diagnostics.
@@ -1204,8 +1205,19 @@ func TestBuildSystemPromptIncludesSanitizedExternalReason(t *testing.T) {
 	)
 	fixedPrompt := standalone.buildSystemPrompt(fixedCtx)
 	require.Contains(t, fixedPrompt, "<external_consultation_status>")
-	require.Contains(t, fixedPrompt, "external_reason: "+agenttools.ReasonFixedTeamLocked)
+	require.Contains(t, fixedPrompt, "unavailable_reason: "+agenttools.ReasonFixedTeamLocked)
 	require.Contains(t, fixedPrompt, "当前为固定团队模式，已锁定外部产品成员。")
+
+	// Credential-like tokens in fix_path are redacted at storage/prompt boundary.
+	secretCtx := agenttools.WithProductConsultationReason(
+		baseCtx,
+		standalone.sessionID,
+		agenttools.ReasonPolicyDisabled,
+		"请联系管理员检查配置；token=sk-1234567890abcdefghijklmnop",
+	)
+	secretPrompt := standalone.buildSystemPrompt(secretCtx)
+	require.NotContains(t, secretPrompt, "sk-1234567890abcdefghijklmnop")
+	require.Contains(t, secretPrompt, "unavailable_reason: "+agenttools.ReasonPolicyDisabled)
 }
 
 func TestMemberResumeWaitOnly(t *testing.T) {
@@ -1216,6 +1228,13 @@ func TestMemberResumeWaitOnly(t *testing.T) {
 		{`{ "action": "wait" }`, true},
 		{`{"action":"wait","timeout_ms":1000}`, true},
 		{`{"timeout_ms":60000,"action":"wait"}`, true},
+		{`{"action":"wait","poll_timeout_ms":1000}`, true},
+		{`{"poll_timeout_ms":60000,"action":"wait"}`, true},
+		{`{"action":"wait","poll_timeout_ms":999}`, false},
+		{`{"action":"wait","poll_timeout_ms":60001}`, false},
+		{`{"action":"wait","poll_timeout_ms":null}`, false},
+		{`{"poll_timeout_ms":1000,"action":"wait","poll_timeout_ms":3000}`, false},
+		{`{"poll_timeout_ms":1000,"action":"wait","timeout_ms":1000}`, false},
 		{`{"action":"wait","timeout_ms":999}`, false},
 		{`{"action":"wait","timeout_ms":60001}`, false},
 		{`{"action":"wait","timeout_ms":null}`, false},
@@ -1229,5 +1248,23 @@ func TestMemberResumeWaitOnly(t *testing.T) {
 		if got := isMemberWait(PendingCall{Name: "delegate_agent", Arguments: tc.args}); got != tc.want {
 			t.Fatal(tc.args, got)
 		}
+	}
+}
+
+func TestBuildToolsForLLMEnforcesTokenBudget(t *testing.T) {
+	engine := newTestEngine(t, nil)
+	engine.config.MaxContextTokens = 32768
+	engine.toolRegistry = agenttools.NewToolRegistry()
+	for i := 0; i < 25; i++ {
+		name := fmt.Sprintf("mcp_svc_tool_%02d", i)
+		schema := json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}}}`)
+		desc := strings.Repeat("verbose external mcp tool description ", 120)
+		engine.toolRegistry.RegisterTool(&optionalTeamPromptTool{agenttools.NewBaseTool(name, desc, schema)})
+	}
+	tools := engine.buildToolsForLLM()
+	require.Len(t, tools, 25)
+	require.LessOrEqual(t, engine.tokenEstimator.EstimateTools(tools), engine.toolDefinitionTokenBudget())
+	for _, tool := range tools {
+		require.True(t, json.Valid(tool.Function.Parameters), "parameters JSON must remain valid")
 	}
 }
