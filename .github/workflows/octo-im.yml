@@ -12,8 +12,12 @@ on:
       - internal/sandbox/**
       - internal/localsandbox/**
       - internal/middleware/**
+      - internal/octointegration/**
       - internal/types/**
       - migrations/**
+      - frontend/src/utils/collaborationSummary.ts
+      - scripts/check_semantic_ratchet.py
+      - scripts/test_semantic_ratchet.py
       - go.mod
       - go.sum
       - .github/workflows/octo-im.yml
@@ -50,3 +54,16 @@ jobs:
           jq -es '[.[] | select(.Action == "pass" and (.Test // "" | startswith("TestOriginalDeliveryFromNativeQuestion/")))] | length == 2' "$results"
       - run: go test -race ./internal/im -run 'TestOctoExecution|TestScopedAgent' -count=1
       - run: go test ./internal/application/service -run 'TestInstallSkill(ReinstallsWhenTheLiveImageNoLongerCarriesTheSkill|RetriesAStaleInFlightInstallOfTheSameArchive)$' -count=20
+      - name: Verify static 0-intent-regex ratchet
+        run: |
+          python3 scripts/check_semantic_ratchet.py
+          python3 -m unittest scripts/test_semantic_ratchet.py
+      - name: Verify Golden Semantic Suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          results="$RUNNER_TEMP/golden-semantic.jsonl"
+          go test -json -race -count=1 -run '^TestGolden' ./internal/octointegration ./internal/im/octo ./internal/agent/tools | tee "$results"
+          for pkg in github.com/Tencent/WeKnora/internal/octointegration github.com/Tencent/WeKnora/internal/im/octo github.com/Tencent/WeKnora/internal/agent/tools; do
+            jq -es --arg pkg "$pkg" 'any(.[]; .Action == "pass" and .Package == $pkg and (.Test // "" | startswith("TestGolden")))' "$results"
+          done

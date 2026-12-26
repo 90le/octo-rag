@@ -100,7 +100,8 @@ def collect_checks(changed: list[str], env_info: dict, run_all: bool, run_tests:
     results.extend([_run_step("check_docs.py", [py, "scripts/check_docs.py"]), _run_step("test_check_docs.py", [py, "scripts/test_check_docs.py"]),
                     _run_step("octo_brand.py", [py, "scripts/octo_brand.py", "--base", base])])
     if run_all or set(changed) & {"scripts/octo_brand.py", "scripts/test_octo_brand.py", "scripts/git-hooks/common.sh"}: results.append(_run_step("test_octo_brand.py", [py, "scripts/test_octo_brand.py"]))
-    results.extend([_run_step("check_octo_identity.py", [py, "scripts/check_octo_identity.py"]), _run_step("test_octo_build_recipe.py", [py, "scripts/test_octo_build_recipe.py"])])
+    results.extend([_run_step("check_octo_identity.py", [py, "scripts/check_octo_identity.py"]), _run_step("test_octo_build_recipe.py", [py, "scripts/test_octo_build_recipe.py"]),
+                    _run_step("check_semantic_ratchet.py", [py, "scripts/check_semantic_ratchet.py"]), _run_step("test_semantic_ratchet.py", [py, "-m", "unittest", "scripts/test_semantic_ratchet.py"])])
     if os.environ.get("OCTO_AI_VERIFY_NO_RECURSE") != "1": results.append(_run_step("test_ai_tools.py", [py, "scripts/test_ai_tools.py"], extra_env={"OCTO_AI_VERIFY_NO_RECURSE": "1"}))
     if run_all or set(changed) & {"scripts/octo_finish.py", "scripts/test_octo_finish.py", "scripts/git-hooks/post-merge"}: results.append(_run_step("test_octo_finish.py", [py, "scripts/test_octo_finish.py"]))
     if run_all or any(p.startswith("deploy/octo/") for p in changed):

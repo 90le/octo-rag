@@ -63,12 +63,12 @@ func (s *Store) expertBindingsDetailed(ctx context.Context, tenant uint64, scope
 		}
 		var rule RelayRule
 		if t.RuleJSON == nil || json.Unmarshal([]byte(*t.RuleJSON), &rule) != nil || !rule.valid() {
-			logger.Warnf(ctx, "[Relay] skipping enabled target %s with invalid rule_json", t.ID)
+			logger.Warnf(ctx, "[Relay] skipping enabled target with invalid rule_json (scope=%s, bucket=card_invalid)", scope)
 			continue
 		}
 		if relayBindingReason(t.RelayTarget, &rule, scope, role, permit) != "" {
 			if question != "" && discoveryCapability(&rule).mention(question) != "" {
-				logger.Warnf(ctx, "[Relay] isolated restricted enabled target %s", t.ID)
+				logger.Warnf(ctx, "[Relay] isolated restricted enabled target (scope=%s, bucket=policy_disabled)", scope)
 				blocked = append(blocked, t.ID)
 			}
 			continue
