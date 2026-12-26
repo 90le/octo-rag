@@ -2269,6 +2269,8 @@ func (h *Handler) completeQuickAnswerTurn(
 // message, so the failed turn does not save an empty answer.
 const quickAnswerFailureContent = "Failed to generate the answer"
 
+const finalAnswerFallbackText = quickAnswerFailureContent
+
 // sessionTenantInfoContext makes the tenant info match the session owner (the
 // context's tenant here). The chat history KB is read from the tenant info,
 // and a shared agent's run carries the agent workspace's: the receiver's
@@ -2290,17 +2292,44 @@ func (h *Handler) sessionTenantInfoContext(ctx context.Context) (context.Context
 	return context.WithValue(ctx, types.TenantInfoContextKey, tenant), true
 }
 
+func streamTurnCancelled(streamCtx *sseStreamContext) bool {
+	if streamCtx == nil {
+		return false
+	}
+	if streamCtx.assistantMessage != nil && streamCtx.assistantMessage.RunState == types.MessageRunStateCancelled {
+		return true
+	}
+	if streamCtx.asyncCtx != nil && stderrors.Is(context.Cause(streamCtx.asyncCtx), context.Canceled) {
+		return true
+	}
+	if streamCtx.streamHandler != nil && streamCtx.streamHandler.ctx != nil &&
+		stderrors.Is(context.Cause(streamCtx.streamHandler.ctx), context.Canceled) {
+		return true
+	}
+	return false
+}
+
 // completeStreamAssistantMessage makes output readable before notifying clients
 // to perform their final image/artifact fetch. A failed write must not announce
 // a successful completion whose file authorization evidence is still missing.
 func (h *Handler) completeStreamAssistantMessage(
 	ctx context.Context, streamCtx *sseStreamContext, query, userMessageID string,
 ) {
+	if streamCtx == nil || streamCtx.assistantMessage == nil {
+		return
+	}
 	if streamCtx.streamHandler != nil {
 		if suspension := streamCtx.streamHandler.Suspension(); suspension != nil && suspension.Detached {
 			return
 		}
 		streamCtx.streamHandler.withholdRevokedCompletion()
+	}
+	if ctx.Err() == nil &&
+		!streamTurnCancelled(streamCtx) &&
+		streamCtx.assistantMessage.RunState != types.MessageRunStateAwaitingInput &&
+		strings.TrimSpace(streamCtx.assistantMessage.Content) == "" {
+		streamCtx.assistantMessage.Content = finalAnswerFallbackText
+		streamCtx.assistantMessage.IsFallback = true
 	}
 	persist := func() error {
 		return h.completeAssistantMessage(ctx, streamCtx.assistantMessage, query, userMessageID)

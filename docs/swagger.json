@@ -12763,6 +12763,25 @@
                         "name": "kb_id",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "maximum": 200,
+                        "minimum": 1,
+                        "type": "integer",
+                        "x-agent": true,
+                        "x-agent-maximum": "200",
+                        "description": "Maximum number of issues to return (default 50 for agent calls, max 200)",
+                        "name": "limit",
+                        "in": "query"
+                    },
+                    {
+                        "minimum": 0,
+                        "type": "integer",
+                        "default": 0,
+                        "x-agent": true,
+                        "description": "Offset into the issues list for pagination",
+                        "name": "offset",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -12792,10 +12811,11 @@
                 ],
                 "x-agent": {
                     "id": "wiki.lint",
+                    "max_items": 200,
                     "risk": "read",
                     "root": "issues"
                 },
-                "x-agent-hint": "health_score is 0-100. auto_fixable issues are structural; fix content problems with the Wiki tools."
+                "x-agent-hint": "health_score is 0-100. auto_fixable issues are structural; fix content problems with the Wiki tools. Results are paginated; check truncated and next_offset to fetch additional pages."
             }
         },
         "/knowledgebase/{kb_id}/wiki/move-page": {
@@ -28961,6 +28981,14 @@
         "github_com_Tencent_WeKnora_internal_application_service.WikiLintReport": {
             "type": "object",
             "properties": {
+                "by_type_counts": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "integer"
+                    },
+                    "x-agent": true,
+                    "x-agent-keys": "orphan_page|broken_link|stale_ref|missing_cross_ref|empty_content|duplicate_slug"
+                },
                 "health_score": {
                     "description": "0-100",
                     "type": "integer",
@@ -28975,11 +29003,27 @@
                 "knowledge_base_id": {
                     "type": "string"
                 },
+                "next_offset": {
+                    "type": "integer",
+                    "x-agent": true
+                },
+                "returned_issues": {
+                    "type": "integer",
+                    "x-agent": true
+                },
                 "stats": {
                     "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.WikiStats"
                 },
                 "summary": {
                     "type": "string",
+                    "x-agent": true
+                },
+                "total_issues": {
+                    "type": "integer",
+                    "x-agent": true
+                },
+                "truncated": {
+                    "type": "boolean",
                     "x-agent": true
                 }
             }

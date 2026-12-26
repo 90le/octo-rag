@@ -423,7 +423,7 @@ func (t *RunOperationTool) Execute(ctx context.Context, args json.RawMessage) (*
 	resp, err := t.rt.Dispatcher.Dispatch(ctx, identity, call)
 	if err != nil {
 		logger.Warnf(ctx, "[Tool][RunOperation] %s dispatch failed: %v", op.ID, err)
-		return operationFailure(fmt.Sprintf("%s could not be run: %v", op.ID, err)), nil
+		return formatDispatchFailure(op.ID, err), nil
 	}
 	if resp.Status < 200 || resp.Status >= 300 {
 		return operationFailure(fmt.Sprintf("%s failed (HTTP %d): %s",
@@ -705,7 +705,7 @@ func (t *RunOperationTool) readTarget(
 	}
 	resp, err := t.rt.Dispatcher.Dispatch(ctx, identity, call)
 	if err != nil {
-		return operations.Projected{}, operationFailure(fmt.Sprintf("%s could not be run: %v", op.ID, err))
+		return operations.Projected{}, formatDispatchFailure(op.ID, err)
 	}
 	if resp.Status < 200 || resp.Status >= 300 {
 		return operations.Projected{}, operationFailure(fmt.Sprintf("%s failed (HTTP %d): %s",
@@ -1239,6 +1239,15 @@ func excerpt(s string) string {
 
 func operationFailure(msg string) *types.ToolResult {
 	return &types.ToolResult{Success: false, Error: msg}
+}
+
+func formatDispatchFailure(opID string, err error) *types.ToolResult {
+	msg := fmt.Sprintf("%s could not be run: %v", opID, err)
+	if errors.Is(err, operations.ErrResponseTooLarge) &&
+		!strings.Contains(msg, "Use smaller limit/offset/before_time pagination parameters") {
+		msg += ". Use smaller limit/offset/before_time pagination parameters"
+	}
+	return operationFailure(msg)
 }
 
 // operationErrorMessage extracts the handler's error text. Handlers answer

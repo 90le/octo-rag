@@ -125,3 +125,88 @@ func TestBuiltinChatHistoryStats(t *testing.T) {
 		"knowledge_base_id":"kb-hidden","knowledge_base_name":"__chat_history__",
 		"indexed_message_count":12,"has_indexed_messages":true}}`))
 }
+
+func TestBuiltinWikiLintSchemaAndPagination(t *testing.T) {
+	op, ok := Builtin().Get("wiki.lint")
+	require.True(t, ok)
+	assert.Equal(t, RiskRead, op.Risk)
+	assert.Equal(t, "/api/v1/knowledgebase/:kb_id/wiki/lint", op.Route)
+	assert.ElementsMatch(t, []string{"knowledge_base_id", "limit", "offset"}, paramNames(op))
+	assert.Equal(t, 200, op.Result.MaxItems)
+
+	limitParam, ok := op.Param("limit")
+	require.True(t, ok)
+	assert.Equal(t, TypeInteger, limitParam.Type)
+	assert.Equal(t, 1, limitParam.Minimum)
+	assert.Equal(t, 200, limitParam.Maximum)
+
+	offsetParam, ok := op.Param("offset")
+	require.True(t, ok)
+	assert.Equal(t, TypeInteger, offsetParam.Type)
+	assert.Equal(t, 0, offsetParam.Minimum)
+
+	call, err := op.Build(map[string]json.RawMessage{
+		"knowledge_base_id": json.RawMessage(`"kb1"`),
+		"limit":             json.RawMessage(`50`),
+		"offset":            json.RawMessage(`100`),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, http.MethodGet, call.Method)
+	assert.Contains(t, call.URI(), "limit=50")
+	assert.Contains(t, call.URI(), "offset=100")
+
+	_, err = op.Build(map[string]json.RawMessage{
+		"knowledge_base_id": json.RawMessage(`"kb1"`),
+		"limit":             json.RawMessage(`201`),
+	})
+	require.Error(t, err, "limit > 200 must be rejected")
+
+	_, err = op.Build(map[string]json.RawMessage{
+		"knowledge_base_id": json.RawMessage(`"kb1"`),
+		"offset":            json.RawMessage(`-1`),
+	})
+	require.Error(t, err, "negative offset must be rejected")
+
+	assert.JSONEq(t, `{
+		"data": [
+			{
+				"type": "orphan_page",
+				"severity": "warning",
+				"slug": "summary/p1",
+				"description": "Orphan page",
+				"auto_fixable": false
+			}
+		],
+		"meta": {
+			"health_score": 72,
+			"summary": "Found 120 issues.",
+			"total_issues": 120,
+			"returned_issues": 1,
+			"truncated": true,
+			"next_offset": 1,
+			"orphan_page": 100,
+			"broken_link": 20
+		}
+	}`, projectJSON(t, op, `{
+		"knowledge_base_id": "kb1",
+		"issues": [
+			{
+				"type": "orphan_page",
+				"severity": "warning",
+				"page_slug": "summary/p1",
+				"description": "Orphan page",
+				"auto_fixable": false
+			}
+		],
+		"health_score": 72,
+		"summary": "Found 120 issues.",
+		"total_issues": 120,
+		"returned_issues": 1,
+		"truncated": true,
+		"next_offset": 1,
+		"by_type_counts": {
+			"orphan_page": 100,
+			"broken_link": 20
+		}
+	}`))
+}

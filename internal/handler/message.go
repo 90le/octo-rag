@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -30,6 +31,18 @@ const (
 	// arbitrarily large page; the search path additionally multiplies the
 	// forwarded value for a bounded over-fetch.
 	maxMessagesPageSize = 200
+
+	// maxAgentMessagesPageSize caps LoadMessages page size when called via
+	// run_operation so agent context and HTTP capture stay bounded.
+	maxAgentMessagesPageSize = 20
+	// maxAgentMessageContentBytes caps a single message's content bytes when
+	// projected for run_operation.
+	maxAgentMessageContentBytes = 16 * 1024
+	// maxAgentMessagesTotalBytes caps the total content bytes across all
+	// messages returned to run_operation, keeping the JSON payload well below
+	// operations.maxResponseBytes (2 MiB).
+	maxAgentMessagesTotalBytes = 512 * 1024
+	agentTruncatedSuffix       = "...[truncated]"
 )
 
 // clampMessagesPageSize bounds a client-supplied page size to
@@ -211,7 +224,12 @@ func (h *MessageHandler) LoadMessages(c *gin.Context) {
 		logger.Warnf(ctx, "Invalid limit value, using default value %d, input: %s", defaultMessagesPageSize, limit)
 		limitInt = defaultMessagesPageSize
 	}
+	_, isAgent := types.AuditAgentActionFromContext(ctx)
+
 	limitInt = clampMessagesPageSize(limitInt)
+	if isAgent && limitInt > maxAgentMessagesPageSize {
+		limitInt = maxAgentMessagesPageSize
+	}
 
 	// If no beforeTime is provided, retrieve the most recent messages
 	if beforeTimeStr == "" {
@@ -237,11 +255,7 @@ func (h *MessageHandler) LoadMessages(c *gin.Context) {
 			"Successfully retrieved recent messages, session ID: %s, message count: %d",
 			sessionID, len(messages),
 		)
-		h.attachPendingPrompts(ctx, sessionID, messages)
-		c.JSON(http.StatusOK, gin.H{
-			"success": true,
-			"data":    rewriter.RewriteMessagesResponse(ctx, messages),
-		})
+		h.respondLoadedMessages(c, ctx, rewriter, sessionID, messages, isAgent)
 		return
 	}
 
@@ -278,11 +292,86 @@ func (h *MessageHandler) LoadMessages(c *gin.Context) {
 		"Successfully retrieved messages before time, session ID: %s, message count: %d",
 		sessionID, len(messages),
 	)
-	h.attachPendingPrompts(ctx, sessionID, messages)
+	h.respondLoadedMessages(c, ctx, rewriter, sessionID, messages, isAgent)
+}
+
+func (h *MessageHandler) respondLoadedMessages(
+	c *gin.Context,
+	ctx context.Context,
+	rewriter *storageurl.Rewriter,
+	sessionID string,
+	messages []*types.Message,
+	isAgent bool,
+) {
+	if isAgent {
+		messages = projectMessagesForAgent(messages)
+	} else {
+		h.attachPendingPrompts(ctx, sessionID, messages)
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"data":    rewriter.RewriteMessagesResponse(ctx, messages),
 	})
+}
+
+// projectMessagesForAgent strips unprojected heavy fields and bounds message
+// content size so run_operation responses stay safely below the 2 MiB capture
+// limit while preserving pagination metadata (such as created_at).
+func projectMessagesForAgent(messages []*types.Message) []*types.Message {
+	if len(messages) == 0 {
+		return messages
+	}
+	remaining := maxAgentMessagesTotalBytes
+	out := make([]*types.Message, 0, len(messages))
+	for _, m := range messages {
+		if m == nil {
+			continue
+		}
+		cp := *m
+		cp.AgentSteps = nil
+		cp.KnowledgeReferences = nil
+		cp.Attachments = nil
+		cp.Images = nil
+		cp.Artifacts = nil
+		cp.MentionedItems = nil
+		cp.UsedMemories = nil
+		cp.SandboxCheckpoint = nil
+		cp.PromptHistory = nil
+		cp.DelegatedPrompts = nil
+		cp.CollaborationStatus = nil
+		cp.PendingPrompt = nil
+
+		budget := maxAgentMessageContentBytes
+		if remaining < budget {
+			budget = remaining
+		}
+		cp.Content = truncateAgentMessageContent(cp.Content, budget)
+		remaining -= len(cp.Content)
+		if remaining < 0 {
+			remaining = 0
+		}
+		out = append(out, &cp)
+	}
+	return out
+}
+
+func truncateAgentMessageContent(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	if maxBytes <= len(agentTruncatedSuffix) {
+		return agentTruncatedSuffix
+	}
+	keep := maxBytes - len(agentTruncatedSuffix)
+	cut := 0
+	for cut < len(s) {
+		_, size := utf8.DecodeRuneInString(s[cut:])
+		if size <= 0 || cut+size > keep {
+			break
+		}
+		cut += size
+	}
+	return s[:cut] + agentTruncatedSuffix
 }
 
 // DeleteMessage godoc
