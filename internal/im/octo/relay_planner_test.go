@@ -71,7 +71,7 @@ func chooseFixtureProducts(raw string) string {
 }
 
 func TestRelayPlannerAdmissionAndDispatch(t *testing.T) {
-	for _, scenario := range []string{"authorized", "legacy_with_policy_off", "legacy_off", "channel_off", "external_off", "refused", "no_model", "local", "invalid", "clarify", "required", "revoked", "roster_changed"} {
+	for _, scenario := range []string{"authorized", "internal_off_authorized", "internal_off_with_selected", "channel_off", "external_off", "scope_off", "refused", "no_model", "local", "invalid", "clarify", "required", "revoked", "roster_changed"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newRelayFlow(t)
 			id := strings.TrimPrefix(f.activate(t, "Example", "expert_bot"), "/targets/")
@@ -81,7 +81,7 @@ func TestRelayPlannerAdmissionAndDispatch(t *testing.T) {
 				question = "/no-external Example 如何配置"
 			}
 			in := f.question(t, "42", "alice", question)
-			if scenario != "legacy_off" {
+			if scenario != "internal_off_authorized" {
 				policy := oi.ExpertPolicy{TenantID: 1, Kind: "agent", OwnerID: "agent", Mode: "selected", Strategy: "auto", Revision: 1}
 				ids, err := json.Marshal([]string{id})
 				require.NoError(t, err)
@@ -91,8 +91,11 @@ func TestRelayPlannerAdmissionAndDispatch(t *testing.T) {
 				}
 				require.NoError(t, f.a.db.Create(&policy).Error)
 			}
+			if scenario == "scope_off" {
+				require.NoError(t, f.a.db.Create(&oi.ExpertPolicy{TenantID: 1, Kind: "scope", OwnerID: "scope", Mode: "disabled", TargetIDs: "[]", Strategy: "inherit", Revision: 1}).Error)
+			}
 			switch scenario {
-			case "legacy_with_policy_off", "legacy_off":
+			case "internal_off_authorized", "internal_off_with_selected":
 				in.AgentPolicy = &types.CollaborationConfig{Mode: types.CollaborationModeOff}
 			case "required", "clarify":
 				in.AgentPolicy = &types.CollaborationConfig{Mode: types.CollaborationModeRequired}
@@ -106,14 +109,18 @@ func TestRelayPlannerAdmissionAndDispatch(t *testing.T) {
 				return relayDecisionChat{choose: func(raw string) string {
 					if strings.Contains(raw, `"sources"`) {
 						reviews++
-						require.Equal(t, "authorized", scenario)
+						require.Contains(t, []string{"authorized", "internal_off_authorized", "internal_off_with_selected"}, scenario)
 						require.Contains(t, raw, "参考设置说明")
 						require.NotContains(t, raw, "expert_bot")
 						return `{"answer":"可参考设置说明核对配置。","support":[{"source":1,"quote":"参考设置说明"}],"gap":""}`
 					}
 					calls++
 					require.Contains(t, raw, "Example")
-					for _, private := range []string{"Sample", "expert_bot", "source_bot", testRelayGroup, "alice", id} {
+					privateFields := []string{"expert_bot", "source_bot", testRelayGroup, "alice", id}
+					if scenario != "internal_off_authorized" {
+						privateFields = append(privateFields, "Sample")
+					}
+					for _, private := range privateFields {
 						require.NotContains(t, raw, private)
 					}
 					switch scenario {
@@ -139,7 +146,7 @@ func TestRelayPlannerAdmissionAndDispatch(t *testing.T) {
 			handled, err := f.run(t, in)
 			require.NoError(t, err)
 			switch scenario {
-			case "authorized":
+			case "authorized", "internal_off_authorized", "internal_off_with_selected":
 				require.True(t, handled)
 				require.Equal(t, 1, reviews)
 				require.Equal(t, 1, calls, "permission rechecks must not repeat the decision")

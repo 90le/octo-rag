@@ -85,9 +85,11 @@ func TestRelayPlannerPreviewUsesBoundAgentWithoutSending(t *testing.T) {
 	agent := types.CustomAgent{TenantID: 1, ID: "agent", Name: "configured", Config: types.CustomAgentConfig{ModelID: "entry-model", AgentMode: types.AgentModeSmartReasoning}}
 	require.NoError(t, s.db.Create(&agent).Error)
 	policy := &types.CollaborationConfig{Mode: types.CollaborationModeOff}
-	require.False(t, store.ExternalChoiceAllowed(t.Context(), 1, agent.ID, policy))
-	require.NoError(t, s.db.Create(&ExpertPolicy{TenantID: 1, Kind: "agent", OwnerID: agent.ID, Mode: "inherit", TargetIDs: "[]", Strategy: "auto", Revision: 1}).Error)
-	require.False(t, store.ExternalChoiceAllowed(t.Context(), 1, agent.ID, policy), "an older product policy cannot override a legacy total stop")
+	require.True(t, store.ExternalChoiceAllowed(t.Context(), 1, agent.ID, policy))
+	require.NoError(t, s.db.Create(&ExpertPolicy{TenantID: 1, Kind: "agent", OwnerID: agent.ID, Mode: "disabled", TargetIDs: "[]", Strategy: "inherit", Revision: 1}).Error)
+	require.False(t, store.ExternalChoiceAllowed(t.Context(), 1, agent.ID, policy), "an explicit disabled policy blocks external consultation")
+	require.NoError(t, s.db.Model(&ExpertPolicy{}).Where("tenant_id = 1 AND kind = 'agent' AND owner_id = ?", agent.ID).Updates(map[string]any{"mode": "inherit", "strategy": "auto", "revision": 2}).Error)
+	require.True(t, store.ExternalChoiceAllowed(t.Context(), 1, agent.ID, policy))
 	rule := sampleRelayRule(scope.ID)
 	rule.Purpose, rule.BusinessContext = RelayConsult, "仅用于本地判断的背景"
 	target = publishPlannerRule(t, s, target, rule)

@@ -16,7 +16,6 @@ import (
 const (
 	AccessBlockerNone                    = ""
 	AccessBlockerChannelOff              = "channel_off"
-	AccessBlockerAgentOffUnapproved      = "agent_off_unapproved"
 	AccessBlockerAgentPolicyDisabled     = "agent_policy_disabled"
 	AccessBlockerScopePolicyDisabled     = "scope_policy_disabled"
 	AccessBlockerLocalOnly               = "local_only"
@@ -82,8 +81,6 @@ func ExternalAccessFixPath(blocker string) string {
 	switch blocker {
 	case AccessBlockerChannelOff:
 		return "请在【渠道设置 → 协作】开启当前 IM 渠道的协作模式并保存。"
-	case AccessBlockerAgentOffUnapproved:
-		return "请在【智能体 → 协作与专家】独立开启外部咨询授权并保存。"
 	case AccessBlockerAgentPolicyDisabled:
 		return "请在【智能体 → 协作与专家】启用外部咨询策略并保存。"
 	case AccessBlockerScopePolicyDisabled:
@@ -351,18 +348,37 @@ func (s *Store) ResolveExternalAccess(ctx context.Context, req ExternalAccessReq
 	return d, nil
 }
 
-func (s *Store) evaluatePolicyBlockers(db *gorm.DB, tenantID uint64, agentID, scopeID string, collab *types.CollaborationConfig, d ExternalAccessDecision) ExternalAccessDecision {
+type externalPolicyEvaluation struct {
+	permit   func(string) bool
+	strategy string
+	blocker  string
+	reason   string
+}
+
+func (s *Store) evaluateExternalPolicyRules(db *gorm.DB, tenantID uint64, agentID, scopeID string, collab *types.CollaborationConfig) (externalPolicyEvaluation, error) {
 	deny := func(string) bool { return false }
-	d.permit = deny
-	off := collab != nil && collab.Mode == types.CollaborationModeOff
+	out := externalPolicyEvaluation{permit: deny, strategy: "inherit"}
+	if s == nil || db == nil || tenantID == 0 || !validID(agentID) || (scopeID != "" && !validID(scopeID)) {
+		out.blocker = AccessBlockerPreflightFailed
+		out.reason = "policy"
+		return out, ErrRelayDenied
+	}
 	if collab != nil && collab.Validate() != nil {
-		return s.denyExternalAccess(d, AccessBlockerAgentPolicyDisabled, "policy")
+		out.blocker = AccessBlockerAgentPolicyDisabled
+		out.reason = "policy"
+		return out, ErrRelayDenied
 	}
 	var policies []ExpertPolicy
-	if err := db.Where("tenant_id = ?", tenantID).
-		Where("(kind = 'agent' AND owner_id = ?) OR (kind = 'scope' AND owner_id = ?)", agentID, scopeID).
-		Find(&policies).Error; err != nil {
-		return s.denyExternalAccess(d, AccessBlockerPreflightFailed, "policy")
+	q := db.Where("tenant_id = ?", tenantID)
+	if scopeID != "" {
+		q = q.Where("(kind = 'agent' AND owner_id = ?) OR (kind = 'scope' AND owner_id = ?)", agentID, scopeID)
+	} else {
+		q = q.Where("kind = 'agent' AND owner_id = ?", agentID)
+	}
+	if err := q.Find(&policies).Error; err != nil {
+		out.blocker = AccessBlockerPreflightFailed
+		out.reason = "policy"
+		return out, err
 	}
 	var agentPol, scopePol *ExpertPolicy
 	for i := range policies {
@@ -373,21 +389,24 @@ func (s *Store) evaluatePolicyBlockers(db *gorm.DB, tenantID uint64, agentID, sc
 			scopePol = &policies[i]
 		}
 	}
-	if off && (agentPol == nil || !agentPol.approvedExternally()) {
-		return s.denyExternalAccess(d, AccessBlockerAgentOffUnapproved, "policy")
-	}
 	var selected [][]string
 	if agentPol != nil {
 		v, err := agentPol.view()
 		if err != nil {
-			return s.denyExternalAccess(d, AccessBlockerAgentPolicyDisabled, "policy")
+			out.blocker = AccessBlockerAgentPolicyDisabled
+			out.reason = "policy"
+			return out, err
 		}
-		d.Strategy = NormalizeExpertStrategy(v.Strategy)
+		out.strategy = NormalizeExpertStrategy(v.Strategy)
 		if v.Mode == "disabled" {
-			return s.denyExternalAccess(d, AccessBlockerAgentPolicyDisabled, "policy")
+			out.blocker = AccessBlockerAgentPolicyDisabled
+			out.reason = "policy"
+			return out, nil
 		}
 		if v.Strategy == "local_only" {
-			return s.denyExternalAccess(d, AccessBlockerLocalOnly, "policy")
+			out.blocker = AccessBlockerLocalOnly
+			out.reason = "policy"
+			return out, nil
 		}
 		if v.Mode == "selected" {
 			selected = append(selected, v.TargetIDs)
@@ -396,25 +415,43 @@ func (s *Store) evaluatePolicyBlockers(db *gorm.DB, tenantID uint64, agentID, sc
 	if scopePol != nil {
 		v, err := scopePol.view()
 		if err != nil {
-			return s.denyExternalAccess(d, AccessBlockerScopePolicyDisabled, "policy")
+			out.blocker = AccessBlockerScopePolicyDisabled
+			out.reason = "policy"
+			return out, err
 		}
 		if v.Mode == "disabled" {
-			return s.denyExternalAccess(d, AccessBlockerScopePolicyDisabled, "policy")
+			out.blocker = AccessBlockerScopePolicyDisabled
+			out.reason = "policy"
+			return out, nil
 		}
 		if v.Strategy == "local_only" {
-			return s.denyExternalAccess(d, AccessBlockerLocalOnly, "policy")
+			out.blocker = AccessBlockerLocalOnly
+			out.reason = "policy"
+			return out, nil
 		}
 		if v.Mode == "selected" {
 			selected = append(selected, v.TargetIDs)
 		}
 	}
-	d.permit = func(id string) bool {
+	out.permit = func(id string) bool {
 		for _, list := range selected {
 			if !slices.Contains(list, id) {
 				return false
 			}
 		}
 		return validID(id)
+	}
+	return out, nil
+}
+
+func (s *Store) evaluatePolicyBlockers(db *gorm.DB, tenantID uint64, agentID, scopeID string, collab *types.CollaborationConfig, d ExternalAccessDecision) ExternalAccessDecision {
+	eval, _ := s.evaluateExternalPolicyRules(db, tenantID, agentID, scopeID, collab)
+	d.permit = eval.permit
+	if eval.strategy != "" {
+		d.Strategy = eval.strategy
+	}
+	if eval.blocker != AccessBlockerNone {
+		return s.denyExternalAccess(d, eval.blocker, eval.reason)
 	}
 	return d
 }

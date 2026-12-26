@@ -36,6 +36,7 @@ test('a missing policy cannot prove either access or revocation', () => {
     assert.equal(collaborationSummary(mode, legacy), 'unconfirmed')
     assert.equal(collaborationSummary(mode, { ...selected, revision: -1 }), 'unconfirmed')
   }
+  assert.equal(collaborationSummary('off', { ...legacy, external_enabled: true }), 'directConsult')
 })
 
 test('default denial and legacy restrictions require an explicit change, independent of internal mode', () => {

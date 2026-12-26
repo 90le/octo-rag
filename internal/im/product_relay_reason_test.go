@@ -144,9 +144,9 @@ func TestProductConsultationUnavailableReasonGranularity(t *testing.T) {
 		require.Equal(t, tools.ReasonAttachmentTurnUnsupported, code)
 	})
 
-	t.Run("policy_disabled_without_db", func(t *testing.T) {
+	t.Run("collaboration_off_without_db_returns_no_targets", func(t *testing.T) {
 		code, _ := productConsultationUnavailableReason(makeReq(nil, &types.CollaborationConfig{Mode: types.CollaborationModeOff}, ChatTypeGroup, MessageTypeText))
-		require.Equal(t, tools.ReasonPolicyDisabled, code)
+		require.Equal(t, tools.ReasonNoAuthorizedTargets, code)
 	})
 
 	t.Run("channel_off", func(t *testing.T) {
@@ -155,10 +155,20 @@ func TestProductConsultationUnavailableReasonGranularity(t *testing.T) {
 		require.Equal(t, tools.ReasonChannelDisabled, code)
 	})
 
-	t.Run("external_choice_disabled", func(t *testing.T) {
+	t.Run("agent_policy_disabled", func(t *testing.T) {
+		db, _ := setupDB(t, types.CollaborationModeAuto)
+		require.NoError(t, db.Create(&oi.ExpertPolicy{
+			TenantID: 1, Kind: "agent", OwnerID: "agent-1",
+			Mode: "disabled", TargetIDs: `[]`, Strategy: "inherit", Revision: 1,
+		}).Error)
+		code, _ := productConsultationUnavailableReason(makeReq(db, &types.CollaborationConfig{Mode: types.CollaborationModeOff}, ChatTypeGroup, MessageTypeText))
+		require.Equal(t, tools.ReasonPolicyDisabled, code)
+	})
+
+	t.Run("collaboration_off_with_no_targets", func(t *testing.T) {
 		db, _ := setupDB(t, types.CollaborationModeAuto)
 		code, _ := productConsultationUnavailableReason(makeReq(db, &types.CollaborationConfig{Mode: types.CollaborationModeOff}, ChatTypeGroup, MessageTypeText))
-		require.Equal(t, tools.ReasonExternalChoiceDisabled, code)
+		require.Equal(t, tools.ReasonNoAuthorizedTargets, code)
 	})
 
 	t.Run("local_only", func(t *testing.T) {

@@ -321,3 +321,145 @@ func TestEffectiveCollaborationExternalBatchAndTurnCalls(t *testing.T) {
 		}
 	})
 }
+
+func TestCollaborationViewConfigUsesResolvePolicySSOT(t *testing.T) {
+	require.Nil(t, CollaborationViewConfig(nil, true))
+
+	legacy := &CollaborationConfig{
+		Mode: CollaborationModeAuto,
+		Members: []CollaborationMember{
+			{Name: "writer", Role: "draft"},
+		},
+	}
+	editableView := CollaborationViewConfig(legacy, true)
+	require.NotSame(t, legacy, editableView)
+	require.Equal(t, CollaborationLegacyTimeoutSeconds, editableView.TimeoutSeconds)
+	require.Equal(t, CollaborationWebLegacyConcurrency, editableView.MaxConcurrency)
+	require.Len(t, editableView.Members, 1)
+	require.Zero(t, legacy.TimeoutSeconds)
+	require.Zero(t, legacy.MaxConcurrency)
+
+	viewerView := CollaborationViewConfig(legacy, false)
+	require.Nil(t, viewerView.Members)
+	require.Equal(t, CollaborationLegacyTimeoutSeconds, viewerView.TimeoutSeconds)
+	require.Equal(t, CollaborationWebLegacyConcurrency, viewerView.MaxConcurrency)
+
+	legacyOff := &CollaborationConfig{
+		Mode:    CollaborationModeOff,
+		Members: []CollaborationMember{{Name: "writer"}},
+	}
+	offView := CollaborationViewConfig(legacyOff, false)
+	require.Zero(t, offView.TimeoutSeconds)
+	require.Zero(t, offView.MaxConcurrency)
+	require.Nil(t, offView.Members)
+
+	v14 := &CollaborationConfig{
+		Mode:          CollaborationModeAuto,
+		PolicyVersion: CollaborationPolicyVersion,
+		Members:       []CollaborationMember{{Name: "writer"}},
+	}
+	v14View := CollaborationViewConfig(v14, true)
+	require.Zero(t, v14View.TimeoutSeconds)
+	require.Zero(t, v14View.MaxConcurrency)
+	require.Len(t, v14View.Members, 1)
+}
+
+func TestCollaborationTurnExpandsCeiling(t *testing.T) {
+	expands, err := CollaborationTurnExpandsCeiling("web", nil, nil)
+	require.NoError(t, err)
+	require.False(t, expands)
+
+	legacy := &CollaborationConfig{
+		Mode:           CollaborationModeAuto,
+		ModelCallLimit: 10,
+		TokenLimit:     1000,
+	}
+	for _, tc := range []struct {
+		name string
+		turn *CollaborationConfig
+		want bool
+	}{
+		{"narrower", &CollaborationConfig{Mode: CollaborationModeAuto, MaxConcurrency: 3, TimeoutSeconds: 600, ModelCallLimit: 5, TokenLimit: 500}, false},
+		{"off_override", &CollaborationConfig{Mode: CollaborationModeOff}, false},
+		{"members_override", &CollaborationConfig{Members: []CollaborationMember{}}, true},
+		{"mode_required", &CollaborationConfig{Mode: CollaborationModeRequired}, true},
+		{"concurrency_above_legacy_3", &CollaborationConfig{MaxConcurrency: 4}, true},
+		{"timeout_above_legacy_600", &CollaborationConfig{TimeoutSeconds: 601}, true},
+		{"explicit_unlimited_timeout", &CollaborationConfig{PolicyVersion: CollaborationPolicyVersion, PolicyExplicit: []string{CollaborationFieldTimeoutSeconds}}, true},
+		{"model_call_limit_widened", &CollaborationConfig{ModelCallLimit: 11}, true},
+		{"token_limit_cleared", &CollaborationConfig{PolicyVersion: CollaborationPolicyVersion, PolicyExplicit: []string{CollaborationFieldTokenLimit}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := CollaborationTurnExpandsCeiling("web", legacy, tc.turn)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+
+	offStored := &CollaborationConfig{Mode: CollaborationModeOff, PolicyVersion: CollaborationPolicyVersion}
+	got, err := CollaborationTurnExpandsCeiling("web", offStored, &CollaborationConfig{Mode: CollaborationModeAuto})
+	require.NoError(t, err)
+	require.True(t, got)
+
+	costStored := &CollaborationConfig{Mode: CollaborationModeAuto, PolicyVersion: CollaborationPolicyVersion, CostLimitMicros: 500, CostCurrency: "CNY"}
+	_, err = CollaborationTurnExpandsCeiling("web", costStored, &CollaborationConfig{CostLimitMicros: 100, CostCurrency: "USD"})
+	require.Error(t, err)
+}
+
+func TestResolveCollaborationPolicyExtraLayers(t *testing.T) {
+	res, err := ResolveCollaborationPolicy(CollaborationPolicyInput{
+		Surface: "im",
+		Channel: &CollaborationConfig{
+			Mode: CollaborationModeAuto, PolicyVersion: CollaborationPolicyVersion,
+			MaxConcurrency: 4, TimeoutSeconds: 900, ExternalMaxBatch: 6, ExternalMaxTurnCalls: 24,
+		},
+		Agent: &CollaborationConfig{
+			Mode: CollaborationModeAuto, PolicyVersion: CollaborationPolicyVersion,
+			MaxConcurrency: 3, TimeoutSeconds: 0, ExternalMaxBatch: 5, ExternalMaxTurnCalls: 20,
+		},
+		ExtraLayers: []CollaborationPolicyLayer{{
+			Source: PolicySourceAgent,
+			Config: &CollaborationConfig{
+				Mode: CollaborationModeRequired,
+			},
+		}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, CollaborationModeRequired, res.View.Mode.Mode)
+	require.Equal(t, int64(3), res.View.MaxConcurrency.Value)
+	require.Equal(t, int64(CollaborationLegacyTimeoutSeconds), res.View.TimeoutSeconds.Value)
+	require.True(t, res.View.RequiresReview)
+	require.Equal(t, 5, res.Config.ExternalMaxBatch)
+	require.Equal(t, 20, res.Config.ExternalMaxTurnCalls)
+}
+
+func TestCollaborationTurnExpandsCeilingRejectsWideningDefaultExternalLimits(t *testing.T) {
+	stored := &CollaborationConfig{
+		Mode:          CollaborationModeAuto,
+		PolicyVersion: CollaborationPolicyVersion,
+	}
+
+	// Stored zero-values default to ExternalMaxBatch=3 and ExternalMaxTurnCalls=16.
+	// A non-editor turn within those defaults must be allowed, while exceeding them
+	// must be flagged as expanding the stored ceiling.
+	withinDefault, err := CollaborationTurnExpandsCeiling("web", stored, &CollaborationConfig{
+		ExternalMaxBatch:     DefaultExternalMaxBatch,
+		ExternalMaxTurnCalls: DefaultExternalMaxTurnCalls,
+	})
+	require.NoError(t, err)
+	require.False(t, withinDefault)
+
+	for _, tc := range []struct {
+		name string
+		turn *CollaborationConfig
+	}{
+		{"widens_default_external_max_batch", &CollaborationConfig{ExternalMaxBatch: DefaultExternalMaxBatch + 1}},
+		{"widens_default_external_max_turn_calls", &CollaborationConfig{ExternalMaxTurnCalls: DefaultExternalMaxTurnCalls + 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			expands, err := CollaborationTurnExpandsCeiling("web", stored, tc.turn)
+			require.NoError(t, err)
+			require.True(t, expands)
+		})
+	}
+}

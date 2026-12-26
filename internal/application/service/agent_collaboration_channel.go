@@ -208,10 +208,26 @@ func (s *AgentCollaboration) attachChannel(
 	if err != nil {
 		return true, collaboration.ErrScope
 	}
+	fixed := collaboration.FixedTeamFromContext(ctx)
+	optional := fixed != nil && cfg.Collaboration != nil && cfg.Collaboration.Mode == types.CollaborationModeAuto && !fixed.RequireInternal
 	registered := registry.ListTools()
-	workers, err := channelWorkerGrants(ctx, cfg, registered)
+	workerCfg := *cfg
+	if workerCfg.MaxIterations == 0 {
+		workerCfg.MaxIterations = agent.DefaultAgentMaxIterations
+	}
+	workers, err := channelWorkerGrants(ctx, &workerCfg, registered)
 	if err != nil {
 		return true, err
+	}
+	if optional {
+		if _, hasDynamic := workers[""]; !hasDynamic {
+			source, _ := ctx.Value(childSourceKey{}).(childSource)
+			anon, grantErr := channelMemberGrant(ctx, &workerCfg, source, registered, types.CollaborationMember{})
+			if grantErr != nil {
+				return true, grantErr
+			}
+			workers[""] = anon
+		}
 	}
 	experts, roster, err := newChannelExpertWorkers(ctx, c, cfg, workers[""])
 	if err != nil {
@@ -230,8 +246,6 @@ func (s *AgentCollaboration) attachChannel(
 		return true, err
 	}
 	b.RequireSelection = experts != nil && cfg.Collaboration.Mode == types.CollaborationModeRequired
-	fixed := collaboration.FixedTeamFromContext(ctx)
-	optional := fixed != nil && cfg.Collaboration != nil && cfg.Collaboration.Mode == types.CollaborationModeAuto && !fixed.RequireInternal
 	if fixed != nil {
 		if b.Recovered {
 			// Reapply the published specialist's tools and limits before any
@@ -332,6 +346,30 @@ func (s *AgentCollaboration) attachChannel(
 				return true, err
 			}
 			registry.RegisterTool(newConsultTeam(fixed, sessionID, messageID, run))
+			// Also expose dynamic internal subagent spawning alongside the
+			// optional fixed team so dynamic subagent requests do not falsely
+			// hijack into the bound team template, without re-calling ConfigureLocal.
+			resolveDynamic := func(ctx context.Context, name, id string) (string, error) {
+				if id != "" || ctx.Err() != nil || t.live.Err() != nil {
+					return "", collaboration.ErrScope
+				}
+				if _, preset := t.workers[name]; preset && name != "" {
+					return "", collaboration.ErrScope
+				}
+				if slices.ContainsFunc(fixed.Team.Seats, func(seat collaboration.TeamSeat) bool {
+					return seat.Name == name
+				}) {
+					return "", collaboration.ErrScope
+				}
+				grant, ok := t.workers[""]
+				if !ok {
+					return "", collaboration.ErrScope
+				}
+				return grant.ticket, nil
+			}
+			for _, tool := range tools.NewTeamCollaborationTools(b, resolveDynamic) {
+				registry.RegisterTool(tool)
+			}
 		} else if err := run(ctx); err != nil {
 			b.End(false)
 			return true, err
@@ -474,20 +512,31 @@ func (s *AgentCollaboration) attachChannelWorker(
 type consultTeam struct {
 	tools.BaseTool
 	admission        *collaboration.FixedTeamAdmission
+	optional         bool
 	session, message string
 	used             atomic.Bool
 	run              func(context.Context) error
 }
 
 func newConsultTeam(fixed *collaboration.FixedTeamAdmission, session, message string, run func(context.Context) error) *consultTeam {
-	roles := make([]string, 0, len(fixed.Team.Seats))
-	for _, seat := range fixed.Team.Seats {
-		if role := strings.TrimSpace(seat.Role); role != "" {
-			roles = append(roles, role)
+	var roles []string
+	if fixed != nil {
+		roles = make([]string, 0, len(fixed.Team.Seats))
+		for _, seat := range fixed.Team.Seats {
+			if role := strings.TrimSpace(seat.Role); role != "" {
+				roles = append(roles, role)
+			}
 		}
 	}
 	description := "需要团队分工、独立核验或综合多个专业领域时调用一次。可直接回答简单问题。团队按当前员工原题自主协作，结果以团队交回的消息为准。可用职责（仅作描述）：" + strings.Join(roles, "；")
-	return &consultTeam{BaseTool: tools.NewBaseTool("consult_team", description, json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`)), admission: fixed, session: session, message: message, run: run}
+	return &consultTeam{
+		BaseTool:  tools.NewBaseTool("consult_team", description, json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`)),
+		admission: fixed,
+		optional:  fixed != nil && !fixed.RequireInternal,
+		session:   session,
+		message:   message,
+		run:       run,
+	}
 }
 
 func (t *consultTeam) Execute(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
@@ -499,6 +548,16 @@ func (t *consultTeam) Execute(ctx context.Context, args json.RawMessage) (*types
 		return nil, collaboration.ErrScope
 	}
 	if err := t.run(ctx); err != nil {
+		if t.optional && ctx.Err() == nil {
+			return &types.ToolResult{
+				Success: false,
+				Error:   err.Error(),
+				Data: map[string]any{
+					"code":     "team_unavailable",
+					"dispatch": "none",
+				},
+			}, nil
+		}
 		return nil, err
 	}
 	// ReturnFixedTeam already posted the verified handoff on the parent queue.

@@ -1,11 +1,15 @@
 package im
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -14,11 +18,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/event"
+	oi "github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/ratelimit"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/alicebob/miniredis/v2"
+	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
@@ -1003,4 +1010,133 @@ func TestNativeExactQueueAndLegacyPointer(t *testing.T) {
 	require.NoError(t, first.ctx.Err())
 	require.Contains(t, send("/stop "+first.octoBinding.teamID()), "取消排队")
 	require.Empty(t, q.queue)
+}
+
+func TestOctoCollaborationOptionalFixedTeamAllowsDynamicSubagents(t *testing.T) {
+	t.Setenv("SYSTEM_AES_KEY", "01234567890123456789012345678901")
+	f := newBridgeFixture(t)
+	db := f.service.db
+	ctx := t.Context()
+	require.NoError(t, db.AutoMigrate(&types.AuditLog{}, &types.CustomAgent{}, &types.TenantMember{}, &types.Model{}, &types.TenantSkillEntity{}))
+	for _, script := range []string{
+		"000037_octo_scopes", "000038_octo_connections", "000043_octo_knowledge_grants",
+		"000045_octo_verified_identity", "000048_octo_scope_public_web", "000056_octo_member_questions",
+		"000091_octo_internal_experts", "000092_octo_team_templates",
+	} {
+		raw, err := os.ReadFile("../../migrations/sqlite/" + script + ".up.sql")
+		require.NoError(t, err)
+		require.NoError(t, db.Exec(string(raw)).Error)
+	}
+	require.NoError(t, db.Exec(`
+		CREATE TABLE knowledge_bases (id TEXT PRIMARY KEY, tenant_id INTEGER, deleted_at DATETIME);
+		CREATE TABLE users (id TEXT PRIMARY KEY, is_active BOOLEAN, deleted_at DATETIME);
+		CREATE TABLE organizations (id TEXT PRIMARY KEY, deleted_at DATETIME);
+		CREATE TABLE organization_tenant_members (organization_id TEXT, tenant_id INTEGER, role TEXT);
+		INSERT INTO knowledge_bases VALUES ('kb', 7, NULL);
+		INSERT INTO users VALUES ('admin', true, NULL);
+	`).Error)
+	require.NoError(t, db.Create(&types.TenantMember{UserID: "admin", TenantID: 7, Role: types.TenantRoleAdmin, Status: types.TenantMemberStatusActive}).Error)
+	require.NoError(t, db.Create(&types.CustomAgent{ID: "agent", TenantID: 7, CreatedBy: "admin", Name: "主助手", Config: types.CustomAgentConfig{
+		AgentMode: types.AgentModeSmartReasoning, KBSelectionMode: "selected", KnowledgeBases: []string{"kb"},
+	}}).Error)
+	for _, id := range []string{"worker-alpha", "worker-beta"} {
+		require.NoError(t, db.Create(&types.CustomAgent{ID: id, TenantID: 7, CreatedBy: "admin", Name: id, Config: types.CustomAgentConfig{
+			AgentMode: types.AgentModeSmartReasoning, KBSelectionMode: "selected", KnowledgeBases: []string{"kb"},
+		}}).Error)
+	}
+	now := time.Now().UTC()
+	require.NoError(t, db.Exec(`INSERT INTO octo_connections (tenant_id, account_id, token, verified_identity, updated_at) VALUES (7, 'account', 'enc', '{"bot_uid":"bot"}', ?)`, now).Error)
+	require.NoError(t, db.Exec(`INSERT INTO octo_scopes (id, tenant_id, account_id, group_id, subarea_id, display_name, name_source, sync_status, verified_at, member_questions_enabled, created_at, updated_at) VALUES
+		('scope:group', 7, 'account', 'group', '', '主群', 'octo', 'verified', ?, true, ?, ?)`, now, now, now).Error)
+
+	// Publish two specialists and bind an AUTO fixed team in scope:group via the real HTTP handlers.
+	h := oi.NewHandler(db)
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		reqCtx := types.WithCaller(context.WithValue(c.Request.Context(), types.UserIDContextKey, "admin"), types.Caller{TenantID: 7, UserID: "admin", Role: types.TenantRoleAdmin})
+		c.Request = c.Request.WithContext(reqCtx)
+		c.Set(types.TenantIDContextKey.String(), uint64(7))
+		c.Next()
+	})
+	router.POST("/experts", h.CreateInternalExpert)
+	router.POST("/experts/:id/simulate", h.SimulateInternalExpert)
+	router.POST("/experts/:id/publish", h.PublishInternalExpert)
+	router.POST("/teams", h.SaveTeamTemplate)
+	srv := httptest.NewServer(router)
+	defer srv.Close()
+
+	postJSON := func(path string, body any) json.RawMessage {
+		raw, err := json.Marshal(body)
+		require.NoError(t, err)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+path, bytes.NewReader(raw))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := srv.Client().Do(req)
+		require.NoError(t, err)
+		defer func() { _ = resp.Body.Close() }()
+		var env struct {
+			Data json.RawMessage `json:"data"`
+		}
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&env))
+		require.Equal(t, http.StatusOK, resp.StatusCode, string(env.Data))
+		return env.Data
+	}
+	publishExpert := func(agentID, name, resp, pos string) {
+		var created struct {
+			ID       string `json:"id"`
+			Revision int64  `json:"revision"`
+		}
+		require.NoError(t, json.Unmarshal(postJSON("/experts", map[string]any{"draft": map[string]any{
+			"agent_id": agentID, "name": name, "responsibility": resp, "allow_delegation": true,
+			"positive_examples": []string{pos}, "negative_examples": []string{"禁止删除操作"},
+			"knowledge_base_ids": []string{"kb"},
+			"im_grants":          []map[string]string{{"account_id": "account", "scope_id": "scope:group", "user_id": "owner"}},
+		}}), &created))
+		var sim struct {
+			Token string `json:"simulation_token"`
+		}
+		require.NoError(t, json.Unmarshal(postJSON("/experts/"+created.ID+"/simulate", map[string]any{"revision": created.Revision, "question": pos}), &sim))
+		postJSON("/experts/"+created.ID+"/publish", map[string]any{"revision": created.Revision, "simulation_token": sim.Token})
+	}
+	publishExpert("worker-alpha", "专家A", "产品调研", "产品调研怎么做")
+	publishExpert("worker-beta", "专家B", "合规复核", "合规复核怎么查")
+	postJSON("/teams", map[string]any{
+		"name": "主群可选固定团队", "lead_agent_id": "agent", "shared": true,
+		"im_grants": []map[string]string{{"account_id": "account", "scope_id": "scope:group", "user_id": "owner"}},
+		"config": map[string]any{
+			"mode": "auto", "max_concurrency": 2, "timeout_seconds": 60,
+			"members": []map[string]any{
+				{"name": "alpha", "agent_id": "worker-alpha", "knowledge_base_ids": []string{"kb"}},
+				{"name": "beta", "agent_id": "worker-beta", "knowledge_base_ids": []string{"kb"}},
+			},
+		},
+		"fixed_team": map[string]any{
+			"instructions": "按需协作",
+			"seats": []map[string]any{
+				{"name": "alpha", "kind": "local", "ref": "worker-alpha", "role": "产品调研", "revision": 0},
+				{"name": "beta", "kind": "local", "ref": "worker-beta", "role": "合规复核", "revision": 0},
+			},
+		},
+	})
+
+	// Synthetic GQ-22 prompt asking for 2 dynamic subagents to edit a shared file.
+	msg := f.input(t, "owner", "group", "创建 2 个子智能体交替修订同一个 /workspace/collab/shared.md 文件")
+	f.send(t, msg)
+	req := f.service.qaQueue.dequeue()
+	require.NotNil(t, req)
+	defer req.cancel()
+
+	teamCtx, turn, err := f.service.beginOctoTeam(req.ctx, req, req.scope.KnowledgeBaseIDs)
+	require.NoError(t, err)
+	require.NotNil(t, turn)
+	defer func() {
+		f.service.octoTeams.CompareAndDelete(turn.id, turn)
+	}()
+
+	cfg := types.CollaborationConfigFromContext(teamCtx)
+	require.NotNil(t, cfg)
+	require.Equal(t, types.CollaborationModeAuto, cfg.Mode)
+	fixed := collaboration.FixedTeamFromContext(teamCtx)
+	require.NotNil(t, fixed)
+	require.False(t, fixed.RequireInternal, "auto mode bound fixed team must remain optional so dynamic subagents are not forced into the fixed roster")
 }

@@ -97,38 +97,29 @@ func checkExpertOwner(db *gorm.DB, tenantID uint64, kind, owner string) error {
 	return db.Select("id").Where("tenant_id = ? AND id = ?", tenantID, owner).Take(model).Error
 }
 
-func (p ExpertPolicy) approvedExternally() bool {
-	return p.Kind == "agent" && p.Revision > 0 && p.ExternalRevision != nil && *p.ExternalRevision == p.Revision
-}
-
 func (p expertPolicyView) enabled() bool { return p.Mode != "disabled" && p.Strategy != "local_only" }
 
-// An old total-off configuration has no independent opt-in. Only a matching,
-// explicitly reviewed policy revision can keep consultation on in this mode.
-func agentTotalOff(db *gorm.DB, tenant uint64, agentID string, lock bool) (bool, error) {
+func agentCollaborationConfig(db *gorm.DB, tenant uint64, agentID string, lock bool) (*types.CollaborationConfig, error) {
 	if lock {
 		db = db.Clauses(clause.Locking{Strength: "UPDATE"})
 	}
 	var agent types.CustomAgent
 	err := db.Select("config").Where("tenant_id=? AND id=?", tenant, agentID).Take(&agent).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) && slices.Contains(types.GetBuiltinAgentIDs(), agentID) {
-		return false, nil
+		return nil, nil
 	}
 	if err != nil {
-		return true, err
+		return nil, err
 	}
 	if err := agent.Config.Collaboration.Validate(); err != nil {
-		return true, ErrRelayDenied
+		return nil, ErrRelayDenied
 	}
-	return agent.Config.Collaboration != nil && agent.Config.Collaboration.Mode == types.CollaborationModeOff, nil
+	return agent.Config.Collaboration, nil
 }
 
 func policyView(db *gorm.DB, tenant uint64, kind, owner string, lock bool) (expertPolicyView, error) {
-	off := false
-	var err error
 	if kind == "agent" {
-		off, err = agentTotalOff(db, tenant, owner, lock)
-		if err != nil {
+		if _, err := agentCollaborationConfig(db, tenant, owner, lock); err != nil {
 			return expertPolicyView{}, err
 		}
 	}
@@ -136,7 +127,7 @@ func policyView(db *gorm.DB, tenant uint64, kind, owner string, lock bool) (expe
 		db = db.Clauses(clause.Locking{Strength: "UPDATE"})
 	}
 	var p ExpertPolicy
-	err = db.Where("tenant_id=? AND kind=? AND owner_id=?", tenant, kind, owner).Take(&p).Error
+	err := db.Where("tenant_id=? AND kind=? AND owner_id=?", tenant, kind, owner).Take(&p).Error
 	var view expertPolicyView
 	switch {
 	case errors.Is(err, gorm.ErrRecordNotFound):
@@ -145,9 +136,6 @@ func policyView(db *gorm.DB, tenant uint64, kind, owner string, lock bool) (expe
 		view, err = p.view()
 	}
 	if err == nil && kind == "agent" {
-		if off && !p.approvedExternally() && view.enabled() {
-			view.Strategy = "local_only"
-		}
 		enabled := view.enabled()
 		view.ExternalEnabled = &enabled
 	}
@@ -200,9 +188,6 @@ func (h *Handler) PutExpertPolicy(c *gin.Context) {
 			if previous.Revision != *body.Revision {
 				return errStalePreview
 			}
-			if view.enabled() && body.ExternalEnabled == nil && !previous.enabled() {
-				return ErrInvalid
-			}
 			enabled := view.enabled()
 			view.ExternalEnabled = &enabled
 		}
@@ -223,7 +208,7 @@ func (h *Handler) PutExpertPolicy(c *gin.Context) {
 			TenantID: workspace, Kind: kind, OwnerID: owner, Mode: view.Mode,
 			Strategy: view.Strategy, TargetIDs: string(ids), Revision: view.Revision,
 		}
-		if body.ExternalEnabled != nil && *body.ExternalEnabled {
+		if kind == "agent" && view.enabled() {
 			p.ExternalRevision = &view.Revision
 		}
 		var result *gorm.DB
@@ -249,54 +234,26 @@ func (h *Handler) PutExpertPolicy(c *gin.Context) {
 	respond(c, http.StatusOK, view, err)
 }
 
-// ExpertRestrictions intersects live agent and exact source restrictions.
-// Missing rows preserve legacy source grants. Missing schema, invalid JSON or
-// query failures must never fall back to that compatibility behavior.
+// ExpertRestrictions intersects live agent and exact source restrictions using
+// the unified external policy SSOT. Missing rows preserve active-by-default
+// access; explicit disables ("disabled" / "local_only"), missing schema,
+// invalid JSON, or query failures fail closed.
 func (s *Store) ExpertRestrictions(ctx context.Context, tenant uint64, agentID, scopeID string) (func(string) bool, string, error) {
 	deny := func(string) bool { return false }
-	if tenant == 0 || !validID(agentID) || !validID(scopeID) {
+	if s == nil || s.db == nil || tenant == 0 || !validID(agentID) || !validID(scopeID) {
 		return deny, "local_only", ErrRelayDenied
 	}
-	off, err := agentTotalOff(s.db.WithContext(ctx), tenant, agentID, false)
+	db := s.db.WithContext(ctx)
+	collab, err := agentCollaborationConfig(db, tenant, agentID, false)
 	if err != nil {
 		return deny, "local_only", err
 	}
-	var policies []ExpertPolicy
-	err = s.db.WithContext(ctx).Where("tenant_id = ?", tenant).
-		Where("(kind = 'agent' AND owner_id = ?) OR (kind = 'scope' AND owner_id = ?)", agentID, scopeID).
-		Find(&policies).Error
+	eval, err := s.evaluateExternalPolicyRules(db, tenant, agentID, scopeID, collab)
 	if err != nil {
 		return deny, "local_only", err
 	}
-	strategy := "inherit"
-	var selected [][]string
-	for _, p := range policies {
-		v, err := p.view()
-		if err != nil {
-			return deny, "local_only", err
-		}
-		if v.Mode == "disabled" || v.Strategy == "local_only" {
-			return deny, "local_only", nil
-		}
-		if p.Kind == "agent" {
-			strategy = NormalizeExpertStrategy(v.Strategy)
-			if p.approvedExternally() {
-				off = false
-			}
-		}
-		if v.Mode == "selected" {
-			selected = append(selected, v.TargetIDs)
-		}
-	}
-	if off {
+	if eval.blocker != AccessBlockerNone {
 		return deny, "local_only", nil
 	}
-	return func(id string) bool {
-		for _, list := range selected {
-			if !slices.Contains(list, id) {
-				return false
-			}
-		}
-		return validID(id)
-	}, strategy, nil
+	return eval.permit, eval.strategy, nil
 }

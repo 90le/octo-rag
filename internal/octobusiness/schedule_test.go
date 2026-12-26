@@ -19,12 +19,14 @@ func (q *capturingQueue) Enqueue(task *asynq.Task, _ ...asynq.Option) (*asynq.Ta
 	q.tasks = append(q.tasks, task)
 	return nil, q.err
 }
+
 func consoleTestContext() context.Context {
 	p := testPrincipal()
 	p.Console = true
 	p.ChannelID = "console"
 	return principalContext(p)
 }
+
 func TestChildAggregationIsReadOnlyAndOptIn(t *testing.T) {
 	s := testService(t)
 	p := testPrincipal()
@@ -51,6 +53,7 @@ func TestChildAggregationIsReadOnlyAndOptIn(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, without.Total)
 }
+
 func TestWeeklyScheduleUsesRequestedTimezone(t *testing.T) {
 	after := time.Date(2026, 9, 20, 1, 0, 0, 0, time.UTC) // Sunday 09:00 Shanghai
 	next, err := nextWeekly(ReportSchedule{Weekday: 1, Hour: 9, Minute: 30, Timezone: "Asia/Shanghai"}, after)
@@ -61,6 +64,7 @@ func TestWeeklyScheduleUsesRequestedTimezone(t *testing.T) {
 	_, err = nextWeekly(ReportSchedule{Timezone: "not/a/timezone"}, after)
 	require.ErrorIs(t, err, ErrInvalid)
 }
+
 func TestScheduleNativeTargetChecksAndDeduplicatedDelivery(t *testing.T) {
 	s := testService(t)
 	p := testPrincipal()
@@ -104,6 +108,7 @@ func TestScheduleNativeTargetChecksAndDeduplicatedDelivery(t *testing.T) {
 	require.Len(t, schedules, 1)
 	require.Equal(t, "sent", schedules[0].LastStatus)
 }
+
 func TestRevokedReportTargetFailsWithoutSendAndQueueFailureRetainsDue(t *testing.T) {
 	s := testService(t)
 	native := principalContext(testPrincipal())
@@ -138,15 +143,17 @@ func TestRevokedReportTargetFailsWithoutSendAndQueueFailureRetainsDue(t *testing
 	require.NoError(t, s.db.First(&stored, "id = ?", row.ID).Error)
 	require.Equal(t, "failed", stored.LastStatus)
 }
+
 func TestReportFileToolSendsOnlyThroughTrustedSink(t *testing.T) {
 	s := testService(t)
 	ctx := principalContext(testPrincipal())
-	result, err := NewTool(s).Execute(ctx, []byte(`{"operation":"report","report_format":"html"}`))
+	tool := focusedToolByName(t, s, ToolReport)
+	result, err := tool.Execute(ctx, []byte(`{"format":"html"}`))
 	require.NoError(t, err)
 	require.False(t, result.Success)
 	calls := 0
 	ctx = WithReportSink(ctx, func(context.Context, *ReportArtifact) error { calls++; return nil })
-	result, err = NewTool(s).Execute(ctx, []byte(`{"operation":"report","report_format":"html"}`))
+	result, err = tool.Execute(ctx, []byte(`{"format":"html"}`))
 	require.NoError(t, err)
 	require.True(t, result.Success)
 	require.Equal(t, 1, calls)

@@ -128,9 +128,10 @@ func (f *relayChannel) LoadRelayInput(ctx context.Context, tenant uint64, o oi.R
 	return in, err
 }
 
-// A legacy all-off configuration is not permission to consult a product.
-// ExternalChoiceAllowed verifies whether an independent choice exists.
-// ExpertRestrictions still intersects that policy with the source and role.
+// consultationEnabled shares the unified ResolveExternalAccess policy SSOT:
+// channel collaboration off blocks external relay, whereas internal agent
+// CollaborationConfig.Mode == "off" does not unless explicitly disabled in
+// octo_expert_policies. ExpertRestrictions intersects with the scope and role.
 func (f *relayChannel) consultationEnabled(ctx context.Context) bool {
 	return im.OctoTeamPolicyFor(f.in.Channel).Mode != types.CollaborationModeOff && f.in.AgentPolicy.Validate() == nil &&
 		f.store.ExternalChoiceAllowed(ctx, f.in.TenantID, f.in.AgentID, f.in.AgentPolicy)

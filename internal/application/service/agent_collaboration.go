@@ -869,8 +869,8 @@ func (s *AgentCollaboration) run(ctx context.Context, w collaboration.Work) (col
 	result.Usage = delegatedUsage(answer.Usage)
 	answer.IsCompleted = !suspended
 	answer.UpdatedAt = time.Now()
-	if err != nil && answer.Content == "" {
-		answer.Content = err.Error()
+	if err != nil && strings.TrimSpace(answer.Content) == "" {
+		answer.Content = summarizePartialChildOutcome(answer, err)
 	}
 	// Persist the complete transcript before the scheduler publishes completion.
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -946,6 +946,61 @@ func (s *AgentCollaboration) run(ctx context.Context, w collaboration.Work) (col
 	}
 	result.Evidence = evidence.String()
 	return result, err
+}
+
+// summarizePartialChildOutcome ensures a failed or step-capped child run
+// surfaces a structured summary of completed steps/references rather than an
+// empty string, while preserving bare startup errors when no steps or
+// references were recorded.
+func summarizePartialChildOutcome(answer *types.Message, cause error) string {
+	if cause != nil && (answer == nil || (len(answer.AgentSteps) == 0 && len(answer.KnowledgeReferences) == 0)) {
+		return cause.Error()
+	}
+	var b strings.Builder
+	if cause != nil {
+		fmt.Fprintf(&b, "子任务未完成（%s）。", cause.Error())
+	} else {
+		b.WriteString("子任务未完成。")
+	}
+	if answer == nil {
+		return b.String()
+	}
+	toolCalls := 0
+	var lastThought string
+	for _, step := range answer.AgentSteps {
+		toolCalls += len(step.ToolCalls)
+		if t := strings.TrimSpace(step.Thought); t != "" {
+			lastThought = t
+		}
+	}
+	if len(answer.AgentSteps) > 0 {
+		fmt.Fprintf(&b, "\n已执行 %d 轮（%d 次工具调用）。", len(answer.AgentSteps), toolCalls)
+	}
+	if lastThought != "" {
+		runes := []rune(lastThought)
+		if len(runes) > 400 {
+			lastThought = string(runes[:400]) + "..."
+		}
+		fmt.Fprintf(&b, "\n阶段性记录：%s", lastThought)
+	}
+	if len(answer.KnowledgeReferences) > 0 {
+		var titles []string
+		seen := make(map[string]bool)
+		for _, ref := range answer.KnowledgeReferences {
+			if ref == nil || ref.KnowledgeTitle == "" || seen[ref.KnowledgeTitle] {
+				continue
+			}
+			seen[ref.KnowledgeTitle] = true
+			titles = append(titles, ref.KnowledgeTitle)
+			if len(titles) >= 5 {
+				break
+			}
+		}
+		if len(titles) > 0 {
+			fmt.Fprintf(&b, "\n涉及资料：%s", strings.Join(titles, "、"))
+		}
+	}
+	return b.String()
 }
 
 // StopOwned closes work for a broker-owned prompt. Do not assume a user stop.

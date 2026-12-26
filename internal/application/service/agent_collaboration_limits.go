@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/Tencent/WeKnora/internal/agent"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/types"
 )
@@ -214,6 +215,9 @@ func (s *AgentCollaboration) snapshotMember(
 		if err != nil {
 			return "", err
 		}
+		if inherited.Inherited != nil && inherited.Inherited.Config.MaxIterations == 0 {
+			inherited.Inherited.Config.MaxIterations = agent.DefaultAgentMaxIterations
+		}
 		saved = inherited
 	} else {
 		a, err := s.delegatedAgent(ctx, member.AgentID)
@@ -223,6 +227,9 @@ func (s *AgentCollaboration) snapshotMember(
 		saved = &delegatedConfig{Agent: *a, Access: cfg.AssistantAccess, AssistantParent: cfg.OperationsAgentID != ""}
 		saved.captureExecution(ctx)
 		c := &saved.Agent.Config
+		if c.MaxIterations == 0 {
+			c.MaxIterations = agent.DefaultAgentMaxIterations
+		}
 		c.Collaboration = nil
 		parentSandbox := cfg.SandboxConfigID
 		if source, ok := ctx.Value(childSourceKey{}).(childSource); ok && source.SandboxConfigID != "" {

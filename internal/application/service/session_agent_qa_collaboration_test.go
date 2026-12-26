@@ -430,3 +430,33 @@ func TestCollaborationWebDefaultsLegacyViewAndViewerGuard(t *testing.T) {
 	require.Equal(t, 2, effective.MaxConcurrency)
 	require.Equal(t, 30, effective.TimeoutSeconds)
 }
+
+func TestCollaborationViewAndNeedsEditorDelegateToSSOT(t *testing.T) {
+	ctx := teamPolicyContext("creator", types.TenantRoleContributor)
+	viewer := teamPolicyContext("reader", types.TenantRoleViewer)
+	agent := teamPolicyAgent()
+	agent.Config.Collaboration = &types.CollaborationConfig{
+		Mode:    types.CollaborationModeAuto,
+		Members: []types.CollaborationMember{{Name: "review", Role: "check"}},
+	}
+
+	view := AgentCollaborationView(ctx, agent)
+	want := types.CollaborationViewConfig(agent.Config.Collaboration, true)
+	require.Equal(t, want, view.Config.Collaboration)
+
+	viewerView := AgentCollaborationView(viewer, agent)
+	wantViewer := types.CollaborationViewConfig(agent.Config.Collaboration, false)
+	require.Equal(t, wantViewer, viewerView.Config.Collaboration)
+
+	for _, turn := range []*types.CollaborationConfig{
+		nil,
+		{Mode: types.CollaborationModeAuto, MaxConcurrency: 3, TimeoutSeconds: 600},
+		{Mode: types.CollaborationModeAuto, MaxConcurrency: 4},
+		{Mode: types.CollaborationModeRequired},
+		{PolicyVersion: types.CollaborationPolicyVersion, PolicyExplicit: []string{types.CollaborationFieldTimeoutSeconds}},
+		{CostLimitMicros: 100, CostCurrency: "USD"},
+	} {
+		expands, err := types.CollaborationTurnExpandsCeiling("web", agent.Config.Collaboration, turn)
+		require.Equal(t, err != nil || expands, CollaborationNeedsEditor(agent.Config.Collaboration, turn))
+	}
+}

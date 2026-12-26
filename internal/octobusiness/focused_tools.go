@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"io"
 	"strings"
-	"time"
 
 	"github.com/Tencent/WeKnora/internal/types"
 )
@@ -144,11 +143,10 @@ var focusedToolSpecs = []focusedToolSpec{
 	},
 }
 
-// NewTools exposes focused model-facing signatures while reusing the same
-// principal validation, authorization, idempotency, schema SSOT and confirmation
-// executor. octo_knowledge_operations remains the settings group and legacy entry point.
+// NewTools exposes the 7 focused model-facing tools backed directly by
+// Service methods with shared principal validation, authorization,
+// idempotency, schema SSOT and confirmation handling.
 func NewTools(service *Service) []types.Tool {
-	legacy := NewTool(service)
 	sharedProps := knowledgeToolPropertySchemas()
 	out := make([]types.Tool, 0, len(focusedToolSpecs)+1)
 	out = append(out, newKnowledgeDocumentsTool(service))
@@ -180,7 +178,7 @@ func NewTools(service *Service) []types.Tool {
 			parameters:  params,
 			fields:      props,
 			required:    required,
-			legacy:      legacy,
+			service:     service,
 		})
 	}
 	return out
@@ -191,7 +189,7 @@ type focusedTool struct {
 	parameters        json.RawMessage
 	fields            map[string]json.RawMessage
 	required          []string
-	legacy            *Tool
+	service           *Service
 }
 
 func (t *focusedTool) Name() string        { return t.name }
@@ -200,108 +198,364 @@ func (t *focusedTool) Parameters() json.RawMessage {
 	return append(json.RawMessage(nil), t.parameters...)
 }
 
-func (t *focusedTool) Execute(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
-	if _, err := currentPrincipal(ctx); err != nil {
-		return toolResult(nil, err)
-	}
+type contactsToolInput struct {
+	KnowledgeBaseID string `json:"knowledge_base_id"`
+}
+
+type issuesToolInput struct {
+	Action                    string   `json:"action"`
+	KnowledgeBaseID           string   `json:"knowledge_base_id"`
+	IssueID                   string   `json:"issue_id"`
+	Kind                      string   `json:"kind"`
+	Title                     string   `json:"title"`
+	Description               string   `json:"description"`
+	Expected                  string   `json:"expected"`
+	Steps                     string   `json:"steps"`
+	InputClarificationsNeeded []string `json:"input_clarifications_needed"`
+	RetrievalStatus           string   `json:"retrieval_status"`
+	Status                    string   `json:"status"`
+	Note                      string   `json:"note"`
+	Keyword                   string   `json:"keyword"`
+	From                      string   `json:"from"`
+	To                        string   `json:"to"`
+	Page                      int      `json:"page"`
+	PageSize                  int      `json:"page_size"`
+}
+
+type knowledgePreviewInput struct {
+	Action          string `json:"action"`
+	KnowledgeBaseID string `json:"knowledge_base_id"`
+	KnowledgeID     string `json:"knowledge_id"`
+	Name            string `json:"name"`
+	Content         string `json:"content"`
+}
+
+type knowledgeConfirmInput struct {
+	ProposalID string `json:"proposal_id"`
+	Decision   string `json:"decision"`
+}
+
+type reportToolInput struct {
+	KnowledgeBaseID string `json:"knowledge_base_id"`
+	Kind            string `json:"kind"`
+	Status          string `json:"status"`
+	Keyword         string `json:"keyword"`
+	From            string `json:"from"`
+	To              string `json:"to"`
+	Page            int    `json:"page"`
+	PageSize        int    `json:"page_size"`
+	Format          string `json:"format"`
+}
+
+func decodeFocusedObject(
+	args json.RawMessage,
+	toolName string,
+	fields map[string]json.RawMessage,
+	required []string,
+) error {
 	var input map[string]json.RawMessage
 	decoder := json.NewDecoder(bytes.NewReader(args))
 	if decoder.Decode(&input) != nil || input == nil {
-		return toolResult(nil, argumentError("Supply one JSON object matching this focused tool's parameters."))
+		return argumentError("Supply one JSON object matching this focused tool's parameters.")
 	}
 	var extra any
 	if err := decoder.Decode(&extra); err != io.EOF {
-		return toolResult(nil, argumentError("Supply exactly one JSON object."))
+		return argumentError("Supply exactly one JSON object.")
 	}
 	for field := range input {
-		if _, ok := t.fields[field]; !ok {
+		if _, ok := fields[field]; !ok {
 			detail := "Use only this focused tool's declared fields; do not supply operation, identity or fields belonging to another tool."
-			if t.name == ToolKnowledgePreview && field == "scope_id" {
+			if toolName == ToolKnowledgePreview && field == "scope_id" {
 				detail = "Remove scope_id: the server uses the current verified conversation. " +
 					"If the user requested a different scope, explain that it cannot be changed from here."
 			}
-			if t.name == ToolIssues && field == "content" {
+			if toolName == ToolIssues && field == "content" {
 				detail = "octo_issues uses description for verified issue facts, not content. Use octo_knowledge_preview for document content."
 			}
-			if t.name == ToolIssues && field == "missing_fields" {
+			if toolName == ToolIssues && field == "missing_fields" {
 				detail = "Use input_clarifications_needed only for ambiguity in the user's input. A missing knowledge answer is not an input clarification."
 			}
-			return toolResult(nil, argumentError(detail))
+			return argumentError(detail)
 		}
 	}
-	for _, field := range t.required {
+	for _, field := range required {
 		var value string
 		if json.Unmarshal(input[field], &value) != nil || strings.TrimSpace(value) == "" {
-			return toolResult(nil, argumentError(t.name+" requires "+field+". Use the values described in this tool's parameters; do not report this as a permission denial."))
+			if toolName == ToolKnowledgePreview && field == "action" {
+				return argumentError("octo_knowledge_preview requires action (for example action=create_kb with name). Use the values described in this tool's parameters; do not report this as a permission denial.")
+			}
+			return argumentError(toolName + " requires " + field + ". Use the values described in this tool's parameters; do not report this as a permission denial.")
 		}
 	}
-	operation := ""
+	return nil
+}
+
+func decodeTypedArgs(args json.RawMessage, dst any) error {
+	if err := json.Unmarshal(args, dst); err != nil {
+		return argumentError("Use one JSON object with the declared parameter types and fields. Correct the tool arguments instead of reporting a permission denial.")
+	}
+	return nil
+}
+
+func (t *focusedTool) Execute(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
+	principal, err := currentPrincipal(ctx)
+	if err != nil {
+		return toolResult(nil, err)
+	}
+	if err := decodeFocusedObject(args, t.name, t.fields, t.required); err != nil {
+		return toolResult(nil, err)
+	}
 	switch t.name {
 	case ToolConfiguration:
-		operation = "configuration"
+		result, execErr := t.service.Configuration(ctx)
+		return toolResult(result, execErr)
 	case ToolContacts:
-		operation = "contacts"
+		return t.executeContacts(ctx, args)
 	case ToolIssues:
-		var action string
-		_ = json.Unmarshal(input["action"], &action)
-		operation = map[string]string{"create": "create_issue", "list": "list_issues", "get": "get_issue", "update": "update_issue"}[action]
-		if operation == "" {
-			return toolResult(nil, argumentError("octo_issues action must be create, list, get or update."))
-		}
-		delete(input, "action")
-		if value, ok := input["input_clarifications_needed"]; ok {
-			input["missing_fields"] = value
-			delete(input, "input_clarifications_needed")
-		}
+		return t.executeIssues(ctx, principal, args)
 	case ToolKnowledgePreview:
-		operation = "propose"
+		return t.executeKnowledgePreview(ctx, principal, args)
 	case ToolKnowledgeConfirm:
-		var decision string
-		_ = json.Unmarshal(input["decision"], &decision)
-		if decision != "confirm" && decision != "cancel" {
-			return toolResult(nil, argumentError("decision must be confirm or cancel, matching the same user's actual decision."))
-		}
-		operation = decision
-		delete(input, "decision")
+		return t.executeKnowledgeConfirm(ctx, args)
 	case ToolReport:
-		operation = "report"
-		if value, ok := input["format"]; ok {
-			input["report_format"] = value
-			delete(input, "format")
+		return t.executeReport(ctx, args)
+	default:
+		return toolResult(nil, ErrInvalid)
+	}
+}
+
+func (t *focusedTool) executeContacts(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
+	var in contactsToolInput
+	if err := decodeTypedArgs(args, &in); err != nil {
+		return toolResult(nil, err)
+	}
+	if err := validateIDField("knowledge_base_id", in.KnowledgeBaseID); err != nil {
+		return toolResult(nil, err)
+	}
+	result, err := t.service.Contacts(ctx, in.KnowledgeBaseID)
+	return toolResult(result, err)
+}
+
+func (t *focusedTool) executeIssues(
+	ctx context.Context,
+	principal Principal,
+	args json.RawMessage,
+) (*types.ToolResult, error) {
+	var in issuesToolInput
+	if err := decodeTypedArgs(args, &in); err != nil {
+		return toolResult(nil, err)
+	}
+	switch in.Action {
+	case "create":
+		in.KnowledgeBaseID = defaultKnowledgeTarget(ToolIssues, in.Action, in.KnowledgeBaseID, principal)
+		if err := requireToolText("knowledge_base_id", in.KnowledgeBaseID, 128, kbResolutionHint); err != nil {
+			return toolResult(nil, err)
 		}
-	}
-	input["operation"], _ = json.Marshal(operation)
-	payload, err := json.Marshal(input)
-	if err != nil {
-		return nil, err
-	}
-	result, err := t.legacy.Execute(ctx, payload)
-	isPreview := t.name == ToolKnowledgePreview || operation == "create_issue"
-	if err == nil && result != nil && result.Success && (isPreview || t.name == ToolKnowledgeConfirm) {
-		var row map[string]any
-		if json.Unmarshal([]byte(result.Output), &row) == nil {
-			if id, ok := row["id"].(string); ok && strings.HasPrefix(id, "OP-") {
-				row["proposal_id"] = id
-				if isPreview {
-					if expiry, ok := row["expires_at"].(string); ok {
-						if at, parseErr := time.Parse(time.RFC3339Nano, expiry); parseErr == nil {
-							local := at.In(time.FixedZone("北京时间", 8*60*60))
-							row["expires_at"] = local.Format(time.RFC3339Nano)
-							row["expires_at_display"] = local.Format("2006-01-02 15:04:05") + "（北京时间）"
-						}
-					}
-				}
-				encoded, e := json.Marshal(row)
-				if e != nil {
-					return nil, e
-				}
-				result.Output = string(encoded)
-				if result.Data == nil {
-					result.Data = map[string]any{}
-				}
-				result.Data["result"] = row
+		if err := validateIDField("knowledge_base_id", in.KnowledgeBaseID); err != nil {
+			return toolResult(nil, err)
+		}
+		if in.Kind != "missing" && in.Kind != "bug" && in.Kind != "suggestion" {
+			return toolResult(nil, argumentError("octo_issues action=create requires kind: missing, bug or suggestion. "+issueFactsHint))
+		}
+		if err := requireToolText("title", in.Title, 300, issueFactsHint); err != nil {
+			return toolResult(nil, err)
+		}
+		if err := requireToolText("description", in.Description, 12000, issueFactsHint); err != nil {
+			return toolResult(nil, err)
+		}
+		if in.Kind == "bug" {
+			if err := requireToolText("expected", in.Expected, 4000, issueFactsHint); err != nil {
+				return toolResult(nil, err)
+			}
+			if err := requireToolText("steps", in.Steps, 6000, issueFactsHint); err != nil {
+				return toolResult(nil, err)
 			}
 		}
+		if in.Kind == "missing" && in.RetrievalStatus != "no_answer" {
+			return toolResult(nil, argumentError("A missing-knowledge issue requires retrieval_status=no_answer after an actual successful search without an answer. Search first; service failures are not knowledge gaps."))
+		}
+		issueIn := IssueInput{
+			Kind:            in.Kind,
+			KnowledgeBaseID: in.KnowledgeBaseID,
+			Title:           in.Title,
+			Description:     in.Description,
+			Expected:        in.Expected,
+			Steps:           in.Steps,
+			MissingFields:   in.InputClarificationsNeeded,
+			RetrievalStatus: in.RetrievalStatus,
+		}
+		var result any
+		var err error
+		if principal.Console {
+			result, err = t.service.CreateIssue(ctx, issueIn)
+		} else {
+			result, err = t.service.ProposeIssue(ctx, issueIn)
+		}
+		res, toolErr := toolResult(result, err)
+		if toolErr != nil {
+			return nil, toolErr
+		}
+		if err := enrichProposalResult(res, true); err != nil {
+			return nil, err
+		}
+		return res, nil
+	case "get":
+		if err := requireToolText("issue_id", in.IssueID, 128, "Use octo_issues action=list to find the requested issue; do not ask the user for backend IDs."); err != nil {
+			return toolResult(nil, err)
+		}
+		if err := validateIDField("knowledge_base_id", in.KnowledgeBaseID); err != nil {
+			return toolResult(nil, err)
+		}
+		issue, events, err := t.service.GetIssue(ctx, in.IssueID)
+		return toolResult(map[string]any{"issue": issue, "events": events}, err)
+	case "update":
+		if err := requireToolText("issue_id", in.IssueID, 128, "Use octo_issues action=list to find the requested issue; do not ask the user for backend IDs."); err != nil {
+			return toolResult(nil, err)
+		}
+		if in.Status == "" {
+			return toolResult(nil, argumentError("octo_issues action=update requires status: open, inprogress, resolved or closed."))
+		}
+		if in.Status != "open" && in.Status != "inprogress" && in.Status != "resolved" && in.Status != "closed" {
+			return toolResult(nil, argumentError("status must be open, inprogress, resolved or closed."))
+		}
+		if len(in.Note) > 4000 {
+			return toolResult(nil, argumentError("note must be no longer than 4000 bytes."))
+		}
+		if err := validateIDField("knowledge_base_id", in.KnowledgeBaseID); err != nil {
+			return toolResult(nil, err)
+		}
+		result, err := t.service.UpdateIssue(ctx, in.IssueID, IssueUpdate{Status: in.Status, Note: in.Note})
+		return toolResult(result, err)
+	case "list":
+		fromTime, toTime, err := validateIssueFilterArgs(in.Kind, in.Status, in.Keyword, in.Page, in.PageSize, in.From, in.To)
+		if err != nil {
+			return toolResult(nil, err)
+		}
+		if err := validateIDField("knowledge_base_id", in.KnowledgeBaseID); err != nil {
+			return toolResult(nil, err)
+		}
+		f := IssueFilter{
+			KnowledgeBaseID: in.KnowledgeBaseID,
+			Kind:            in.Kind,
+			Status:          in.Status,
+			Keyword:         in.Keyword,
+			From:            fromTime,
+			To:              toTime,
+			Page:            in.Page,
+			PageSize:        in.PageSize,
+		}
+		result, err := t.service.ListIssues(ctx, f)
+		return toolResult(result, err)
+	default:
+		return toolResult(nil, argumentError("octo_issues action must be create, list, get or update."))
 	}
-	return result, err
+}
+
+func (t *focusedTool) executeKnowledgePreview(
+	ctx context.Context,
+	principal Principal,
+	args json.RawMessage,
+) (*types.ToolResult, error) {
+	var in knowledgePreviewInput
+	if err := decodeTypedArgs(args, &in); err != nil {
+		return toolResult(nil, err)
+	}
+	in.KnowledgeBaseID = defaultKnowledgeTarget(ToolKnowledgePreview, in.Action, in.KnowledgeBaseID, principal)
+	switch in.Action {
+	case "create_kb", "rename", "save_draft", "publish", "delete_document", "bind", "unbind", "delete_kb":
+	default:
+		return toolResult(nil, argumentError("octo_knowledge_preview requires action. Choose one of: "+managementActions+". To create a knowledge base send action=create_kb and name. Resolve IDs using octo_configuration, not by asking the user for internal fields."))
+	}
+	if in.Action != "create_kb" {
+		if err := requireToolText("knowledge_base_id", in.KnowledgeBaseID, 128, kbResolutionHint); err != nil {
+			return toolResult(nil, err)
+		}
+	}
+	if in.Action == "create_kb" || in.Action == "rename" || in.Action == "save_draft" || in.Action == "publish" {
+		if err := requireToolText("name", in.Name, 300, "Use the knowledge base or document name from the user's intent; name is separate from an issue title."); err != nil {
+			return toolResult(nil, err)
+		}
+	}
+	if in.Action == "save_draft" || in.Action == "publish" {
+		if err := requireToolText("content", in.Content, 200000, "Use the exact document content. Retrieve existing content before publication; clarify missing material instead of inventing it."); err != nil {
+			return toolResult(nil, err)
+		}
+	}
+	if in.Action == "publish" || in.Action == "delete_document" {
+		if err := requireToolText("knowledge_id", in.KnowledgeID, 128, "Resolve the intended document using octo_knowledge_documents; do not ask the user for backend IDs."); err != nil {
+			return toolResult(nil, err)
+		}
+	}
+	if err := validateIDField("knowledge_base_id", in.KnowledgeBaseID); err != nil {
+		return toolResult(nil, err)
+	}
+	if err := validateIDField("knowledge_id", in.KnowledgeID); err != nil {
+		return toolResult(nil, err)
+	}
+	result, err := t.service.Propose(ctx, ManagementInput{
+		Action:          in.Action,
+		KnowledgeBaseID: in.KnowledgeBaseID,
+		KnowledgeID:     in.KnowledgeID,
+		Name:            in.Name,
+		Content:         in.Content,
+	})
+	res, toolErr := toolResult(result, err)
+	if toolErr != nil {
+		return nil, toolErr
+	}
+	if err := enrichProposalResult(res, true); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+func (t *focusedTool) executeKnowledgeConfirm(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
+	var in knowledgeConfirmInput
+	if err := decodeTypedArgs(args, &in); err != nil {
+		return toolResult(nil, err)
+	}
+	if in.Decision != "confirm" && in.Decision != "cancel" {
+		return toolResult(nil, argumentError("decision must be confirm or cancel, matching the same user's actual decision."))
+	}
+	if err := requireToolText("proposal_id", in.ProposalID, 128, "Use the OP-ID returned by octo_knowledge_preview. Confirmation must come from the same user's actual message in this conversation."); err != nil {
+		return toolResult(nil, err)
+	}
+	result, err := t.service.Confirm(ctx, in.ProposalID, in.Decision == "cancel")
+	res, toolErr := toolResult(result, err)
+	if toolErr != nil {
+		return nil, toolErr
+	}
+	if err := enrichProposalResult(res, false); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+func (t *focusedTool) executeReport(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
+	var in reportToolInput
+	if err := decodeTypedArgs(args, &in); err != nil {
+		return toolResult(nil, err)
+	}
+	if in.Format != "" && in.Format != "text" && in.Format != "markdown" && in.Format != "html" && in.Format != "csv" {
+		return toolResult(nil, argumentError("format must be text, markdown, html or csv."))
+	}
+	fromTime, toTime, err := validateIssueFilterArgs(in.Kind, in.Status, in.Keyword, in.Page, in.PageSize, in.From, in.To)
+	if err != nil {
+		return toolResult(nil, err)
+	}
+	if err := validateIDField("knowledge_base_id", in.KnowledgeBaseID); err != nil {
+		return toolResult(nil, err)
+	}
+	f := IssueFilter{
+		KnowledgeBaseID: in.KnowledgeBaseID,
+		Kind:            in.Kind,
+		Status:          in.Status,
+		Keyword:         in.Keyword,
+		From:            fromTime,
+		To:              toTime,
+		Page:            in.Page,
+		PageSize:        in.PageSize,
+	}
+	result, err := deliverReportArtifact(ctx, t.service, f, in.Format)
+	return toolResult(result, err)
 }

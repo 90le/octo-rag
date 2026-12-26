@@ -412,9 +412,15 @@ func (r *Runtime) SpawnBatchWithReceipts(ctx context.Context, s Scope, requests 
 				return err
 			}
 			if g.Config != nil && len(g.Config.Members) > 0 {
-				profile := g.profile(req.Name)
-				if profile.Name != req.Name || profile.AgentID != req.AgentID {
-					return ErrScope
+				fixed := FixedTeamFromContext(ctx)
+				allowOptionalDynamic := fixed != nil && !fixed.RequireInternal &&
+					g.FixedTeam == nil && g.Config.Mode == types.CollaborationModeAuto &&
+					req.Name != "" && req.AgentID == ""
+				if !allowOptionalDynamic {
+					profile := g.profile(req.Name)
+					if profile.Name != req.Name || profile.AgentID != req.AgentID {
+						return ErrScope
+					}
 				}
 			}
 			_, keyExists := g.Requests[req.Key]

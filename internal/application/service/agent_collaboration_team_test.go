@@ -299,3 +299,62 @@ func TestT0435SimpleRequestStaysDirectWhileRequiredAndOffRemainBound(t *testing.
 	require.Len(t, requiredGroup.Members, 2)
 	require.Equal(t, types.CollaborationModeRequired, requiredGroup.Config.Mode)
 }
+
+func TestCollaborationInheritedChildDefaultsSufficientMaxIterations(t *testing.T) {
+	s, agents, _, ctx := collaborationService(t)
+	ctx = context.WithValue(ctx, childSourceKey{}, childSource{Agent: agents.agent, ModelID: "default"})
+
+	// When parent omits MaxIterations (0), inherited child must get >= 30 rather
+	// than letting ValidateConfig clamp 0 -> 5 or a low cap.
+	parent := teamParentScope()
+	parent.MaxIterations = 0
+	raw, err := s.snapshotMember(ctx, parent, nil, types.CollaborationMember{Name: "worker"})
+	require.NoError(t, err)
+	var saved delegatedConfig
+	require.NoError(t, json.Unmarshal([]byte(raw), &saved))
+	require.NotNil(t, saved.Inherited)
+	require.GreaterOrEqual(t, saved.Inherited.Config.MaxIterations, agent.DefaultAgentMaxIterations)
+
+	// Explicit UnlimitedMaxIterations (-1) is preserved.
+	parent.MaxIterations = types.UnlimitedMaxIterations
+	rawUnlimited, err := s.snapshotMember(ctx, parent, nil, types.CollaborationMember{Name: "worker"})
+	require.NoError(t, err)
+	var savedUnlimited delegatedConfig
+	require.NoError(t, json.Unmarshal([]byte(rawUnlimited), &savedUnlimited))
+	require.Equal(t, types.UnlimitedMaxIterations, savedUnlimited.Inherited.Config.MaxIterations)
+
+	// Template child with unset MaxIterations (0) also defaults to >= 30.
+	agents.agent.Config.MaxIterations = 0
+	rawTpl, err := s.snapshotMember(ctx, parent, nil, types.CollaborationMember{Name: "tpl", AgentID: "a", SkillNames: []string{}, KnowledgeBaseIDs: []string{}})
+	require.NoError(t, err)
+	var savedTpl delegatedConfig
+	require.NoError(t, json.Unmarshal([]byte(rawTpl), &savedTpl))
+	require.GreaterOrEqual(t, savedTpl.Agent.Config.MaxIterations, agent.DefaultAgentMaxIterations)
+}
+
+func TestCollaborationChildFailureSynthesizesPartialSummary(t *testing.T) {
+	// Zero-step / zero-reference startup failures preserve cause.Error() verbatim.
+	require.Equal(t, "executor unavailable", summarizePartialChildOutcome(nil, errors.New("executor unavailable")))
+	require.Equal(t, "executor unavailable", summarizePartialChildOutcome(&types.Message{}, errors.New("executor unavailable")))
+
+	answer := &types.Message{
+		AgentSteps: []types.AgentStep{
+			{
+				Iteration: 1,
+				Thought:   "已核对产品手册第3章，基础指标口径一致。",
+				ToolCalls: []types.ToolCall{
+					{Name: "search_knowledge", Result: &types.ToolResult{Success: true}},
+				},
+			},
+		},
+		KnowledgeReferences: []*types.SearchResult{
+			{KnowledgeID: "doc-1", KnowledgeTitle: "产品口径白皮书"},
+		},
+	}
+	summary := summarizePartialChildOutcome(answer, errors.New("parent iteration budget exhausted"))
+	require.NotEmpty(t, summary)
+	require.Contains(t, summary, "已执行 1 轮（1 次工具调用）")
+	require.Contains(t, summary, "已核对产品手册第3章")
+	require.Contains(t, summary, "产品口径白皮书")
+	require.Contains(t, summary, "parent iteration budget exhausted")
+}

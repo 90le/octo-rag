@@ -20,11 +20,28 @@ func TestRelayJointPolicyAndEvidence(t *testing.T) {
 	f.activate(t, "Sample", "second_bot")
 	observe := observeExpert(t, f, false)
 	const question = "Example 如何配置；Sample 如何使用"
-	off := f.question(t, "45", "alice", question)
-	off.AgentPolicy = &types.CollaborationConfig{Mode: types.CollaborationModeOff}
-	handled, err := f.run(t, off)
+	// Explicit external disable blocks even when authorized targets exist;
+	// internal CollaborationModeOff alone permits external comparison.
+	offFlow := newRelayFlow(t)
+	offFlow.activate(t, "Example", "expert_bot")
+	offFlow.activate(t, "Sample", "second_bot")
+	offObserve := observeExpert(t, offFlow, false)
+	require.NoError(t, offFlow.a.db.Create(&oi.ExpertPolicy{TenantID: 1, Kind: "agent", OwnerID: "agent", Mode: "disabled", TargetIDs: "[]", Strategy: "inherit", Revision: 1}).Error)
+	explicitOff := offFlow.question(t, "45", "alice", question)
+	explicitOff.AgentPolicy = &types.CollaborationConfig{Mode: types.CollaborationModeOff}
+	handled, err := offFlow.run(t, explicitOff)
 	require.NoError(t, err)
 	require.False(t, handled)
+	require.Empty(t, offObserve())
+
+	require.NoError(t, offFlow.a.db.Where("tenant_id = 1 AND kind = 'agent' AND owner_id = 'agent'").Delete(&oi.ExpertPolicy{}).Error)
+	internalOff := offFlow.question(t, "42", "alice", question)
+	internalOff.AgentPolicy = &types.CollaborationConfig{Mode: types.CollaborationModeOff}
+	handled, err = offFlow.run(t, internalOff)
+	require.NoError(t, err)
+	require.True(t, handled)
+	require.Len(t, offObserve(), 3)
+
 	refuse := f.question(t, "43", "alice", "/no-internal "+question)
 	require.Equal(t, types.CollaborationModeOff, refuse.JointPolicy().Mode)
 	_, _ = f.run(t, refuse)
