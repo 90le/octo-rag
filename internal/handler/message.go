@@ -255,7 +255,7 @@ func (h *MessageHandler) LoadMessages(c *gin.Context) {
 			"Successfully retrieved recent messages, session ID: %s, message count: %d",
 			sessionID, len(messages),
 		)
-		h.respondLoadedMessages(c, ctx, rewriter, sessionID, messages, isAgent)
+		h.respondLoadedMessages(ctx, c, rewriter, sessionID, messages, isAgent)
 		return
 	}
 
@@ -292,12 +292,12 @@ func (h *MessageHandler) LoadMessages(c *gin.Context) {
 		"Successfully retrieved messages before time, session ID: %s, message count: %d",
 		sessionID, len(messages),
 	)
-	h.respondLoadedMessages(c, ctx, rewriter, sessionID, messages, isAgent)
+	h.respondLoadedMessages(ctx, c, rewriter, sessionID, messages, isAgent)
 }
 
 func (h *MessageHandler) respondLoadedMessages(
-	c *gin.Context,
 	ctx context.Context,
+	c *gin.Context,
 	rewriter *storageurl.Rewriter,
 	sessionID string,
 	messages []*types.Message,

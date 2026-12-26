@@ -1429,7 +1429,7 @@ func (h *WikiPageHandler) Lint(c *gin.Context) {
 		return
 	}
 
-	limit, offset := parseWikiLintPagination(c, ctx)
+	limit, offset := parseWikiLintPagination(ctx, c)
 	report.ApplyPagination(limit, offset)
 
 	if report.Stats != nil {
@@ -1441,7 +1441,7 @@ func (h *WikiPageHandler) Lint(c *gin.Context) {
 	c.JSON(http.StatusOK, report)
 }
 
-func parseWikiLintPagination(c *gin.Context, ctx context.Context) (limit, offset int) {
+func parseWikiLintPagination(ctx context.Context, c *gin.Context) (limit, offset int) {
 	_, isAgent := types.AuditAgentActionFromContext(ctx)
 	rawLimit, hasLimit := c.GetQuery("limit")
 	rawOffset, hasOffset := c.GetQuery("offset")
