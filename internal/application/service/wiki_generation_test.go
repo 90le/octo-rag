@@ -48,7 +48,7 @@ func (m *wikiRetrySummaryModel) ChatStream(
 }
 
 func TestWikiGenerationRetryUsesCompleteStreams(t *testing.T) {
-	ctx := context.WithValue(context.Background(), wikiRetryStreamKey{}, true)
+	ctx := withWikiRetryStream(context.Background(), true)
 	worker := &wikiIngestService{}
 	model := &wikiRetrySummaryModel{finishReason: "stop"}
 	result, err := worker.generateWithTemplateResult(ctx, model, agent.WikiSummaryPrompt, map[string]string{

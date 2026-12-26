@@ -234,7 +234,7 @@ func (s *ChunkExtractService) Handle(ctx context.Context, t *asynq.Task) error {
 	}
 	ctx = logger.WithRequestID(ctx, uuid.New().String())
 	ctx = logger.WithField(ctx, "extract", p.ChunkID)
-	ctx = context.WithValue(ctx, types.TenantIDContextKey, p.TenantID)
+	ctx = types.WithTenantScope(ctx, p.TenantID, nil, "")
 
 	// A newer attempt (re-upload / edit / reparse) has superseded this one:
 	// skip before opening the span or registering the FinalizeSubtask defer.
@@ -516,7 +516,7 @@ func (s *DataTableSummaryService) Handle(ctx context.Context, t *asynq.Task) err
 	if err != nil {
 		return err
 	}
-	ctx = context.WithValue(ctx, types.TenantInfoContextKey, resources.tenant)
+	ctx = types.WithTenantScope(ctx, 0, resources.tenant, "")
 
 	// 3. 加载表格数据并生成摘要
 	chunks, err := s.processTableData(ctx, resources)
@@ -594,7 +594,7 @@ func (s *DataTableSummaryService) prepareResources(
 	}
 
 	// The factory's unbound path reads TenantInfo from ctx.
-	ctx = context.WithValue(ctx, types.TenantInfoContextKey, tenantInfo)
+	ctx = types.WithTenantScope(ctx, 0, tenantInfo, "")
 
 	// Resolve the engine via the factory using the KB's VectorStore binding
 	// (nil -> tenant effective engines fallback; verified tenant ownership otherwise).

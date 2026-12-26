@@ -16,14 +16,13 @@ import (
 // that expands to the 7 focused Octo knowledge tools.
 const ToolGroupKnowledgeOperations = "octo_knowledge_operations"
 
-type (
-	reportSinkKey struct{}
-	// ReportSink delivers a generated report through the current conversation.
-	ReportSink func(context.Context, *ReportArtifact) error
-)
+// ReportSink delivers a generated report through the current conversation.
+type ReportSink func(context.Context, *ReportArtifact) error
 
 func WithReportSink(ctx context.Context, sink ReportSink) context.Context {
-	return context.WithValue(ctx, reportSinkKey{}, sink)
+	return withTurnCarrier(ctx, func(c *TurnCarrier) {
+		c.reportSink = sink
+	})
 }
 
 var (
@@ -229,11 +228,11 @@ func deliverReportArtifact(ctx context.Context, service *Service, filter IssueFi
 	if err != nil {
 		return nil, err
 	}
-	sink, ok := ctx.Value(reportSinkKey{}).(ReportSink)
-	if !ok || sink == nil {
+	carrier, ok := turnCarrierFromContext(ctx)
+	if !ok || carrier.reportSink == nil {
 		return nil, errors.New("file delivery is unavailable in this conversation")
 	}
-	if err = sink(ctx, file); err != nil {
+	if err = carrier.reportSink(ctx, file); err != nil {
 		return nil, errors.New("report delivery failed; the file was not confirmed sent")
 	}
 	return map[string]any{

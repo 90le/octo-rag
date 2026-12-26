@@ -114,6 +114,10 @@ var contextCloneAcrossDetach = map[ContextKey]bool{
 	// Where the run's grants live. Dropping it only asks again.
 	GrantScopeContextKey:         true,
 	StandingGrantScopeContextKey: true,
+	// Consolidated per-turn execution metadata (session, tenant, sandbox tenant,
+	// run mode, access level, language). Background detach preserves the same
+	// turn scope as the individual keys above.
+	TurnRequestContextKey: true,
 
 	// ---- Deliberately does not survive a detach ----
 	//

@@ -29,7 +29,7 @@ func TestAutomationDelegatedExecutionKeepsIdentity(t *testing.T) {
 			var snapshot string
 			var err error
 			if inherited {
-				parent = context.WithValue(parent, childSourceKey{}, childSource{Agent: agents.agent, ModelID: "model"})
+				parent = withChildSource(parent, childSource{Agent: agents.agent, ModelID: "model"})
 				snapshot, err = inheritedChildSnapshot(
 					parent,
 					&types.AgentConfig{AssistantAccess: types.AssistantAccessAutoWrite},

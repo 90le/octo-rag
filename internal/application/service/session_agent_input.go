@@ -104,26 +104,29 @@ func (s *sessionService) agentChatModel(ctx context.Context, id string) (chat.Ch
 	return model, info, nil
 }
 
-type (
-	agentImageAnalysisKey struct{}
-	agentImageAnalysis    struct {
-		request  *types.QARequest
-		describe func() string
-	}
-)
+type agentImageAnalysis struct {
+	request  *types.QARequest
+	describe func() string
+}
 
 // WithAgentImageAnalysis lets the HTTP handler delay question-specific image
 // analysis until AgentQA knows the actual chat model (including overrides).
 // A nested or delegated request must never inherit the caller's images.
 func WithAgentImageAnalysis(ctx context.Context, req *types.QARequest, describe func() string) context.Context {
-	return context.WithValue(ctx, agentImageAnalysisKey{}, agentImageAnalysis{request: req, describe: describe})
+	return withServiceTurnState(ctx, func(s *serviceTurnState) {
+		s.agentImageAnalysis = agentImageAnalysis{request: req, describe: describe}
+	})
 }
 
 func analyzeAgentImages(ctx context.Context, req *types.QARequest, vision bool) {
 	if vision || ctx.Err() != nil {
 		return
 	}
-	pending, _ := ctx.Value(agentImageAnalysisKey{}).(agentImageAnalysis)
+	s := serviceTurnStateFromContext(ctx)
+	if s == nil {
+		return
+	}
+	pending := s.agentImageAnalysis
 	if pending.request == req && pending.describe != nil {
 		req.ImageDescription = pending.describe()
 	}

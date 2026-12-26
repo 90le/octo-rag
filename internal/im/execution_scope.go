@@ -18,14 +18,11 @@ import (
 
 var ErrScopeDenied = errors.New("IM execution scope denied")
 
-type executionContextKey struct{}
-
 // Native QA keeps QuotedContext out of retrieval/rewrite input and appends it
 // only at the LLM prompt stage. Channel documents use that same context path.
 func addExecutionContext(ctx context.Context, request *types.QARequest) {
-	text, _ := ctx.Value(executionContextKey{}).(string)
-	if text != "" {
-		request.QuotedContext += "\n\n" + text
+	if st := imTurnStateFromContext(ctx); st != nil && st.executionContext != "" {
+		request.QuotedContext += "\n\n" + st.executionContext
 	}
 }
 

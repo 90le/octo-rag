@@ -166,7 +166,7 @@ func (s *historyClearKnowledgeService) DeleteKnowledgeList(ctx context.Context, 
 		s.repo.mu.Unlock()
 		return errors.New("vector store cleanup failed")
 	}
-	scope, ok := ctx.Value(knowledgeCleanupKey{}).(knowledgeCleanupScope)
+	scope, ok := knowledgeCleanupFromContext(ctx)
 	if !ok || scope.tenant != types.MustTenantIDFromContext(ctx) {
 		return errors.New("cleanup must use persisted tenant-scoped bindings")
 	}

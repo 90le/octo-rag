@@ -62,8 +62,6 @@ type IMProjectSourceEvidence struct {
 	ValidateResumeSources func(context.Context, []types.ResumeSource) error
 }
 
-type imProjectSourceEvidenceKey struct{}
-
 // WithIMProjectSourceEvidence carries trusted source evidence to the project
 // commit boundary. The evidence is revalidated before any file records it.
 func WithIMProjectSourceEvidence(ctx context.Context, evidence IMProjectSourceEvidence) context.Context {
@@ -73,15 +71,17 @@ func WithIMProjectSourceEvidence(ctx context.Context, evidence IMProjectSourceEv
 	evidence.Originals = append([]types.KnowledgeOriginalRef(nil), evidence.Originals...)
 	evidence.References = append(types.References(nil), evidence.References...)
 	evidence.ResumeSources = append([]types.ResumeSource(nil), evidence.ResumeSources...)
-	return context.WithValue(ctx, imProjectSourceEvidenceKey{}, evidence)
+	return withServiceTurnState(ctx, func(s *serviceTurnState) {
+		s.imProjectSourceEvidence = evidence
+		s.hasIMProjectSourceEvidence = true
+	})
 }
 
 func imProjectSourceEvidenceFromContext(ctx context.Context) (IMProjectSourceEvidence, bool) {
-	if ctx == nil {
-		return IMProjectSourceEvidence{}, false
+	if s := serviceTurnStateFromContext(ctx); s != nil && s.hasIMProjectSourceEvidence {
+		return s.imProjectSourceEvidence, true
 	}
-	evidence, ok := ctx.Value(imProjectSourceEvidenceKey{}).(IMProjectSourceEvidence)
-	return evidence, ok
+	return IMProjectSourceEvidence{}, false
 }
 
 type imProjectProvenance struct {

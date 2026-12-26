@@ -42,7 +42,7 @@ func (t *channelCollaborationTurn) worker(name, agentID string) (channelWorkerGr
 func channelWorkerGrants(
 	ctx context.Context, cfg *types.AgentConfig, registered []string,
 ) (map[string]channelWorkerGrant, error) {
-	source, ok := ctx.Value(childSourceKey{}).(childSource)
+	source, ok := childSourceFromContext(ctx)
 	tenant, _ := types.TenantIDFromContext(ctx)
 	if !ok || source.Agent == nil || source.Agent.TenantID != tenant || source.ModelID == "" ||
 		!source.Agent.IsAgentMode() || !source.Agent.Config.EntryEnabled() || !source.Agent.Config.TeamLeadEnabled() || !types.HasIMKnowledgeScope(ctx) || cfg.SkillInstallMode() ||

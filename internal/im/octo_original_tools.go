@@ -189,7 +189,10 @@ func (t *sessionOriginals) lookup(ctx context.Context, token string) (octobusine
 		return result, ErrScopeDenied
 	}
 	if isOriginal {
-		state, _ := ctx.Value(knowledgeDeliveryKey{}).(*knowledgeDeliveryState)
+		var state *knowledgeDeliveryState
+		if st := imTurnStateFromContext(ctx); st != nil {
+			state = st.knowledgeDelivery
+		}
 		if state == nil {
 			return result, ErrScopeDenied
 		}

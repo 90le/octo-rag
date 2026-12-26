@@ -377,7 +377,7 @@ func TestSkillCenterHistoryAndScopeIsolation(t *testing.T) {
 	svc := sessionService{tenantSkillRepo: s.skills}
 
 	// Historical IM workspace blocked context refuses prompt & sandbox grants.
-	blockedCtx := context.WithValue(ctx, agentSandboxBlockedKey{}, true)
+	blockedCtx := withAgentSandboxBlocked(ctx, true)
 	cfg := &types.AgentConfig{SkillsEnabled: true, TenantSkills: []*types.TenantSkillEntity{{TenantID: 7, CatalogID: c.ID, Name: c.Name, BundleSHA256: c.BundleSHA256}}}
 	require.Nil(t, skills.InstructionSourceFromContext(svc.skillEngineContext(blockedCtx, agent, cfg, true)))
 	require.Len(t, cfg.TenantSkills, 1, "blocked context must exit before mutating pinned history")
@@ -417,7 +417,7 @@ func TestSkillCenterWebMidTurnScriptRevocation(t *testing.T) {
 		TenantSkills:  []*types.TenantSkillEntity{installed},
 	}
 	turnCtx := svc.skillEngineContext(ctx, &types.CustomAgent{TenantID: 7, ID: "alpha", Config: agentCfg}, cfg, true)
-	guard, ok := turnCtx.Value(skillTurnGuardKey{}).(skillTurnGuard)
+	guard, ok := skillTurnGuardFromContext(turnCtx)
 	require.True(t, ok)
 	require.True(t, guard())
 

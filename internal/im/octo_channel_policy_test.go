@@ -70,7 +70,9 @@ func TestOctoExecutionReplyPolicy(t *testing.T) {
 	const claim = "已生成并发送文件"
 	ctx := context.Background()
 	require.Equal(t, claim, svc.finalizeIMArtifacts(ctx, nil, claim, false))
-	guarded := context.WithValue(ctx, imOctoArtifactGuardKey{}, true)
+	guarded := withIMTurnState(ctx, func(s *imTurnState) {
+		s.octoArtifactGuard = true
+	})
 	require.Contains(t, svc.finalizeIMArtifacts(guarded, nil, claim, false), "生成和发送状态未确认")
 }
 

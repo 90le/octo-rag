@@ -10,12 +10,13 @@ import (
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
 )
 
-type relayWindowContextKey struct{}
-
 // The execution handle is private to the native parent. Workers cannot use
 // their read capability to construct an employee answer.
 func withRelayWindow(ctx context.Context, w relayWindow) context.Context {
-	return context.WithValue(ctx, relayWindowContextKey{}, w)
+	return withOctoTurnState(ctx, func(s *octoTurnState) {
+		copyW := w
+		s.relayWindow = &copyW
+	})
 }
 
 // LeadBatchReviewer allows a native runtime batch to return verified evidence
@@ -37,7 +38,12 @@ func (f *relayChannel) ReviewRelayAnswer(ctx context.Context, sources []oi.Relay
 	if err != nil {
 		return "", err
 	}
-	window, single := ctx.Value(relayWindowContextKey{}).(relayWindow)
+	var window relayWindow
+	single := false
+	if st := octoTurnStateFromContext(ctx); st != nil && st.relayWindow != nil {
+		window = *st.relayWindow
+		single = true
+	}
 	if single {
 		if len(f.selected) != 1 || len(sources) != 1 {
 			return "", oi.ErrRelayDenied

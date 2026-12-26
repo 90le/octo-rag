@@ -19,23 +19,21 @@ type kbActivityTaskMetadata struct {
 	Trigger string
 }
 
-type kbActivityTaskContextKey struct{}
-type kbActivitySuppressedContextKey struct{}
-
 // withKBActivityTask annotates a worker context with stable correlation fields
 // that recordKBActivity will add to each event produced by that task.
 func withKBActivityTask(ctx context.Context, taskID, trigger string) context.Context {
 	if taskID == "" && trigger == "" {
 		return ctx
 	}
-	return context.WithValue(ctx, kbActivityTaskContextKey{}, kbActivityTaskMetadata{
-		TaskID: taskID, Trigger: trigger,
+	return withServiceTurnState(ctx, func(s *serviceTurnState) {
+		s.kbActivityTask = kbActivityTaskMetadata{TaskID: taskID, Trigger: trigger}
+		s.hasKBActivityTask = true
 	})
 }
 
 func kbActivityTrigger(ctx context.Context) string {
-	if task, ok := ctx.Value(kbActivityTaskContextKey{}).(kbActivityTaskMetadata); ok && task.Trigger != "" {
-		return task.Trigger
+	if s := serviceTurnStateFromContext(ctx); s != nil && s.hasKBActivityTask && s.kbActivityTask.Trigger != "" {
+		return s.kbActivityTask.Trigger
 	}
 	if userID, ok := types.UserIDFromContext(ctx); ok && !types.IsSyntheticUserID(userID) {
 		return "user"
@@ -95,7 +93,9 @@ func kbActivityAppendSampleTitles(details map[string]any, titles ...string) {
 // composite task. The task's bounded summary event remains visible, while one
 // sync run cannot flood the audit table with thousands of per-item rows.
 func withKBActivitySuppressed(ctx context.Context) context.Context {
-	return context.WithValue(ctx, kbActivitySuppressedContextKey{}, true)
+	return withServiceTurnState(ctx, func(s *serviceTurnState) {
+		s.kbActivitySuppressed = true
+	})
 }
 
 // recordKBActivity appends one bounded, non-secret activity summary to the
@@ -113,7 +113,7 @@ func recordKBActivity(
 	outcome types.AuditOutcome,
 	details map[string]any,
 ) {
-	if suppressed, _ := ctx.Value(kbActivitySuppressedContextKey{}).(bool); suppressed {
+	if s := serviceTurnStateFromContext(ctx); s != nil && s.kbActivitySuppressed {
 		return
 	}
 	if audit == nil || kbID == "" || action == "" {
@@ -159,7 +159,8 @@ func recordKBActivity(
 			activityDetails["agent_acting_via"] = via
 		}
 	}
-	if task, ok := ctx.Value(kbActivityTaskContextKey{}).(kbActivityTaskMetadata); ok {
+	if s := serviceTurnStateFromContext(ctx); s != nil && s.hasKBActivityTask {
+		task := s.kbActivityTask
 		if task.TaskID != "" {
 			if _, exists := activityDetails["task_id"]; !exists {
 				activityDetails["task_id"] = task.TaskID

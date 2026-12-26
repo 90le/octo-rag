@@ -152,10 +152,11 @@ func runA06SyntheticIM(
 		if cfg := types.CollaborationConfigFromContext(ctx); cfg == nil || cfg.Mode != types.CollaborationModeAuto || cfg.TimeoutSeconds != 300 {
 			return fmt.Errorf("unexpected automatic collaboration policy: %+v", cfg)
 		}
-		turn, ok := ctx.Value(octoTeamTurnKey{}).(*octoTeamTurn)
-		if !ok || turn == nil {
+		st := imTurnStateFromContext(ctx)
+		if st == nil || st.octoTeamTurn == nil {
 			return fmt.Errorf("automatic collaboration turn was not admitted")
 		}
+		turn := st.octoTeamTurn
 		turn.mu.Lock()
 		delegated := len(turn.status.Tasks)
 		turn.mu.Unlock()

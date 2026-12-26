@@ -199,11 +199,13 @@ func TestOctoResendProjectOriginalRechecksRevisionWithoutModel(t *testing.T) {
 				IsCompleted: true, Artifacts: types.MessageArtifacts{file}, CreatedAt: time.Now(),
 			}
 			f.messages.saved = msg
-			ctx := context.WithValue(seed.ctx, projectOutputRevisionKey{}, "revision-0")
-			ctx = context.WithValue(ctx, projectOutputPointerKey{}, true)
-			if headOnly {
-				ctx = context.WithValue(ctx, projectOutputHeadOnlyKey{}, true)
-			}
+			ctx := withIMTurnState(seed.ctx, func(s *imTurnState) {
+				s.projectOutputRevision = "revision-0"
+				s.projectOutputPointer = true
+				if headOnly {
+					s.projectOutputHeadOnly = true
+				}
+			})
 			require.NoError(t, seed.octoBinding.rememberOutputs(ctx, msg, msg.Artifacts, false))
 			seed.cancel()
 
@@ -242,7 +244,9 @@ func TestOctoResendOralSavedTimeline(t *testing.T) {
 				f.save(t, false)
 				for _, question := range []string{"创建文件失败", "产品有哪些功能？"} {
 					req := f.admit(t, "owner", "group", question, "")
-					ctx := context.WithValue(req.ctx, outputBindingKey{}, req.octoBinding)
+					ctx := withIMTurnState(req.ctx, func(s *imTurnState) {
+						s.outputBinding = req.octoBinding
+					})
 					recordOctoOutputs(ctx, &types.Message{
 						ID: req.msg.MessageID, SessionID: req.session.ID,
 						Role: "assistant", IsCompleted: true, IsFallback: question == "创建文件失败",
@@ -508,5 +512,56 @@ func TestOctoSlashOriginals(t *testing.T) {
 	}
 	for _, text := range []string{"/send", "/send all now", "/send 1,2", "/send -1", "/send confirm", "/files all", "请 /send all"} {
 		require.Empty(t, nativeFileCommand(text))
+	}
+}
+
+func TestCommitOutputBatchGoalDeliveryStatesAndSaveOnly(t *testing.T) {
+	for _, saveOnly := range []bool{false, true} {
+		name := "normal-goal-delivery"
+		if saveOnly {
+			name = "save-only-goal-delivery"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newResendFixture(t)
+			require.NoError(t, f.service.db.AutoMigrate(&types.MessageArtifactRecord{}))
+			require.NoError(t, f.service.db.Exec("CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, session_id TEXT, role TEXT, is_fallback BOOLEAN, deleted_at DATETIME)").Error)
+			req := f.admit(t, "owner", "group", "生成并发送报告", "")
+			defer req.cancel()
+			msg := &types.Message{ID: "goal-answer", SessionID: req.session.ID, Role: "assistant"}
+			require.NoError(t, f.service.db.Exec("INSERT INTO messages VALUES (?,?,'assistant',false,NULL)", msg.ID, msg.SessionID).Error)
+
+			team := &octoTeamTurn{
+				guarded:     true,
+				assistantID: msg.ID,
+				binding:     req.octoBinding,
+				authorize:   func(context.Context) error { return nil },
+			}
+			ctx := withIMTurnState(req.ctx, func(s *imTurnState) {
+				s.octoTeamTurn = team
+				s.saveOnly = saveOnly
+				s.hasSaveOnly = true
+			})
+			files := types.MessageArtifacts{makeTestArtifact("report.pdf", f.data)}
+			require.NoError(t, req.octoBinding.commitOutputBatch(ctx, msg, files, true, true, 0))
+
+			staged, err := req.octoBinding.findOutput(ctx, req.msg.MessageID)
+			require.NoError(t, err)
+			require.True(t, staged.GoalDelivery)
+			require.Empty(t, staged.Origins)
+			if saveOnly {
+				require.Empty(t, staged.States, "save-only GoalDelivery staged batch must leave States empty")
+				msg.IsCompleted = true
+				require.NoError(t, req.octoBinding.rememberOutputs(ctx, msg, files, false))
+				finalPtr, err := req.octoBinding.findOutput(ctx, req.msg.MessageID)
+				require.NoError(t, err)
+				require.Equal(t, []string{"saved"}, finalPtr.States)
+			} else {
+				require.Equal(t, []string{"unknown"}, staged.States, "normal GoalDelivery staged batch must initialize States to unknown")
+				require.NoError(t, req.octoBinding.noteTeamReceipt(ctx, msg.ID, files, 0, "sent"))
+				updated, err := req.octoBinding.findOutput(ctx, req.msg.MessageID)
+				require.NoError(t, err)
+				require.Equal(t, []string{"sent"}, updated.States)
+			}
+		})
 	}
 }

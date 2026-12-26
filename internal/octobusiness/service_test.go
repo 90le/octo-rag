@@ -62,7 +62,7 @@ func principalContext(p Principal) context.Context {
 	ctx := types.WithCaller(context.Background(), types.Caller{TenantID: p.TenantID, UserID: p.UserID, Role: types.TenantRoleViewer})
 	ctx = types.WithExecutionTenant(ctx, p.TenantID)
 	ctx = WithRetrievalTrace(ctx)
-	trace := ctx.Value(retrievalTraceKey{}).(*RetrievalTrace)
+	trace, _ := retrievalTraceFromContext(ctx)
 	trace.succeeded = true // This fixture represents a verified successful search.
 	return WithPrincipal(ctx, p)
 }

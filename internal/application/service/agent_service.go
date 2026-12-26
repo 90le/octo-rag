@@ -867,7 +867,7 @@ func (s *agentService) initializeSkillsManager(
 	}
 
 	skillsManager := skills.NewManager(skillsConfig, sandboxMgr)
-	if guard, ok := ctx.Value(skillTurnGuardKey{}).(skillTurnGuard); ok {
+	if guard, ok := skillTurnGuardFromContext(ctx); ok {
 		skillsManager.WithApprovalCheck(guard)
 	}
 	if s.hostDesktop && s.hostSkillsRoot != "" {

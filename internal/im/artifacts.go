@@ -44,13 +44,6 @@ type imArtifactCollector interface {
 	ValidateIM(context.Context, *appservice.IMArtifactSnapshot, bool) error
 }
 
-type (
-	imArtifactTurnKey      struct{}
-	imOctoArtifactGuardKey struct{}
-	imFileRequestKey       struct{}
-	imSaveOnlyKey          struct{}
-)
-
 type imDeliveredTextCollector interface {
 	PersistDeliveredText(
 		context.Context, string, string, uint64, string, []byte, func(context.Context) error,
@@ -64,12 +57,13 @@ func (s *Service) persistIMDeliveredText(ctx context.Context, msg *types.Message
 	if err := authorizeOctoTaskSideEffect(ctx); err != nil {
 		return nil
 	}
-	if _, staged := ctx.Value(textOutputKey{}).(*textOutputStage); staged {
+	st := imTurnStateFromContext(ctx)
+	if st != nil && st.textOutput != nil {
 		// The text sink already persisted the original bytes. A nil return
 		// keeps post-send cleanup from reclaiming committed objects.
 		if files, _ := textOutputSnapshot(ctx); len(files) > 0 && msg != nil {
 			// Even an empty non-nil slice would delete all checkpointed rows.
-			if committed, _ := ctx.Value(imProjectOutputCommittedKey{}).(bool); !committed {
+			if !st.projectOutputCommitted {
 				msg.Artifacts = nil
 			}
 		}
@@ -120,8 +114,8 @@ func (s *Service) persistIMDeliveredText(ctx context.Context, msg *types.Message
 	// exports before the normal assistant update so losing that update does not
 	// also lose the only link to the delivered file.
 	if len(persisted) > 0 && len(persisted) == len(msg.Artifacts) && !msg.IsFallback && msg.Role == "assistant" {
-		if binding, _ := ctx.Value(outputBindingKey{}).(*octoExecutionBinding); binding != nil {
-			if err := binding.commitOutputs(ctx, msg, persisted, true, true); err != nil {
+		if st != nil && st.outputBinding != nil {
+			if err := st.outputBinding.commitOutputs(ctx, msg, persisted, true, true); err != nil {
 				logger.Warnf(ctx, "[IM] Text output checkpoint unavailable; falling back to final message persistence")
 			}
 		}
@@ -212,31 +206,41 @@ func (s *Service) beginIMArtifactTurn(ctx context.Context, req *qaRequest) conte
 	if req == nil || req.channel == nil || req.channel.Platform != "octo" {
 		return ctx
 	}
-	ctx = context.WithValue(ctx, imOctoArtifactGuardKey{}, true)
 	if req.msg == nil {
-		return ctx
+		return withIMTurnState(ctx, func(s *imTurnState) {
+			s.octoArtifactGuard = true
+		})
 	}
 	requestText := imPPTRequest.ReplaceAllString(imQuestionText(req.msg), "pptx")
 	prohibited := octobusiness.ExplicitlyProhibitsFileDelivery(requestText)
 	saveOnly := octobusiness.WantsFileSaveOnly(requestText)
 	explicitRequest := saveOnly || octobusiness.WantsFileDelivery(requestText)
-	ctx = context.WithValue(ctx, imSaveOnlyKey{}, saveOnly)
-	ctx = context.WithValue(ctx, imFileRequestKey{}, explicitRequest)
 	if req.scope == nil || !req.scope.AllowFileDelivery || req.session == nil ||
 		req.agent == nil || (prohibited && !saveOnly) {
-		return ctx
+		return withIMTurnState(ctx, func(s *imTurnState) {
+			s.octoArtifactGuard = true
+			s.saveOnly = saveOnly
+			s.hasSaveOnly = true
+			s.fileRequest = explicitRequest
+		})
 	}
 	grant, ok := types.IMSandboxGrantFromContext(ctx)
 	hasSandbox := ok && grant.SessionID == req.session.ID && grant.TenantID == req.session.TenantID
 	if !hasSandbox && !saveOnly {
 		// Text delivery does not require a sandbox; do not turn a successful
 		// text export into a misleading sandbox error when no grant exists.
-		return ctx
+		return withIMTurnState(ctx, func(s *imTurnState) {
+			s.octoArtifactGuard = true
+			s.saveOnly = saveOnly
+			s.hasSaveOnly = true
+			s.fileRequest = explicitRequest
+		})
 	}
+	var instruction string
 	// Tell the model how the unified channel collector works whenever file
 	// creation is requested; all finished deliverables belong in /workspace/output/.
 	if explicitRequest {
-		instruction := "文件请求：使用已授权的工具实际生成全部用户要求的文件，所有成品文件统一放入 /workspace/output/（不要留在 /workspace 根目录或 /tmp）；" +
+		instruction = "文件请求：使用已授权的工具实际生成全部用户要求的文件，所有成品文件统一放入 /workspace/output/（不要留在 /workspace 根目录或 /tmp）；" +
 			"若需要生成多个文件或复杂文档（如 HTML + PPTX），优先编写生成脚本通过 shell_exec 一次性产出，并在结束前核对 /workspace/output/ 中每个成品均存在且非空。" +
 			"在最终答复中列出准确文件名。系统将在本轮按授权自动收集并投递（Octo 服务端不直接支持的格式会自动打包为 ZIP 投递），sandbox: 链接不是 Octo 下载地址。" +
 			"不得把计划、命令或未确认的投递说成成功；如生成失败请说明实际工具结果。"
@@ -246,8 +250,6 @@ func (s *Service) beginIMArtifactTurn(ctx context.Context, req *qaRequest) conte
 				instruction += "沙箱生成的成品放入 /workspace/output/ 并核对文件非空，不要重复生成已暂存的文件。"
 			}
 		}
-		prior, _ := ctx.Value(executionContextKey{}).(string)
-		ctx = context.WithValue(ctx, executionContextKey{}, strings.TrimSpace(prior+"\n\n"+instruction))
 	}
 	t := &imArtifactTurn{
 		collector:       s.artifactCollector,
@@ -256,25 +258,31 @@ func (s *Service) beginIMArtifactTurn(ctx context.Context, req *qaRequest) conte
 		explicitRequest: explicitRequest,
 		saveOnly:        saveOnly,
 	}
-	if !hasSandbox {
-		return context.WithValue(ctx, imArtifactTurnKey{}, t)
+	if hasSandbox {
+		if t.collector == nil {
+			t.startErr = errors.New("artifact collection unavailable")
+		} else if err := t.authorize(ctx); err != nil {
+			t.startErr = err
+		} else {
+			t.snapshot, t.startErr = t.collector.SnapshotIM(
+				ctx, req.session.ID, grant.ConfigID, req.session.TenantID, grant.TenantID,
+				func(relative string) bool {
+					return octobusiness.MentionsArtifactName(req.msg.Content, relative) ||
+						octobusiness.MentionsArtifactName(req.msg.Content, path.Base(relative))
+				},
+			)
+		}
 	}
-	if t.collector == nil {
-		t.startErr = errors.New("artifact collection unavailable")
-		return context.WithValue(ctx, imArtifactTurnKey{}, t)
-	}
-	if err := t.authorize(ctx); err != nil {
-		t.startErr = err
-		return context.WithValue(ctx, imArtifactTurnKey{}, t)
-	}
-	t.snapshot, t.startErr = t.collector.SnapshotIM(
-		ctx, req.session.ID, grant.ConfigID, req.session.TenantID, grant.TenantID,
-		func(relative string) bool {
-			return octobusiness.MentionsArtifactName(req.msg.Content, relative) ||
-				octobusiness.MentionsArtifactName(req.msg.Content, path.Base(relative))
-		},
-	)
-	return context.WithValue(ctx, imArtifactTurnKey{}, t)
+	return withIMTurnState(ctx, func(s *imTurnState) {
+		s.octoArtifactGuard = true
+		s.saveOnly = saveOnly
+		s.hasSaveOnly = true
+		s.fileRequest = explicitRequest
+		if instruction != "" {
+			s.executionContext = strings.TrimSpace(s.executionContext + "\n\n" + instruction)
+		}
+		s.artifactTurn = t
+	})
 }
 
 func (t *imArtifactTurn) authorize(ctx context.Context) error {
@@ -302,7 +310,11 @@ func savedOutputAnswer(ctx context.Context, msg *types.Message, partial bool, un
 		reportOutput(ctx, OutputProgress{SaveFailed: true})
 		return "未能确认本轮成品已安全保存，未发送附件。"
 	}
-	b, _ := ctx.Value(outputBindingKey{}).(*octoExecutionBinding)
+	st := imTurnStateFromContext(ctx)
+	var b *octoExecutionBinding
+	if st != nil {
+		b = st.outputBinding
+	}
 	files, uncertain := currentOctoOutputs(ctx)
 	if b == nil || msg == nil || msg.SessionID != b.sessionID || msg.IsFallback || msg.Role != "assistant" ||
 		uncertain || len(files) == 0 {
@@ -321,14 +333,15 @@ func savedOutputAnswer(ctx context.Context, msg *types.Message, partial bool, un
 	}
 	result := fmt.Sprintf("已保存 %d 份原件，按要求未发送附件：%s。原会话取件期限至%s。",
 		len(files), strings.Join(names, "、"), time.Unix(item.Expires, 0).UTC().Format("2006-01-02 15:04 UTC"))
-	if deferred, _ := ctx.Value(imProjectDeferredDeliveryKey{}).(bool); deferred {
-		if saveOnly, _ := ctx.Value(imSaveOnlyKey{}).(bool); !saveOnly {
+	if st != nil && st.projectDeferredDelivery {
+		if !st.saveOnly {
 			result = fmt.Sprintf("项目已保存；本轮暂未外发 %d 份成品原件：%s。原会话取件期限至%s。",
 				len(files), strings.Join(names, "、"), time.Unix(item.Expires, 0).UTC().Format("2006-01-02 15:04 UTC"))
 		}
 		result += "如需发送，请回复“重发文件”。"
 	}
-	if stage, _ := ctx.Value(textOutputKey{}).(*textOutputStage); stage != nil {
+	if st != nil && st.textOutput != nil {
+		stage := st.textOutput
 		stage.mu.Lock()
 		unverified = append(unverified, stage.unverified...)
 		stage.mu.Unlock()
@@ -346,30 +359,39 @@ func savedOutputAnswer(ctx context.Context, msg *types.Message, partial bool, un
 
 // finishIMArtifactTurn delivers selected files verified as changed during this turn.
 func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, answer string) string {
-	if state, _ := ctx.Value(knowledgeDeliveryKey{}).(*knowledgeDeliveryState); state != nil {
-		if status := state.status(); status != "" {
+	st := imTurnStateFromContext(ctx)
+	if st != nil && st.knowledgeDelivery != nil {
+		if status := st.knowledgeDelivery.status(); status != "" {
 			return status
 		}
 	}
-	t, ok := ctx.Value(imArtifactTurnKey{}).(*imArtifactTurn)
-	saveOnly, _ := ctx.Value(imSaveOnlyKey{}).(bool)
+	var t *imArtifactTurn
+	var saveOnly bool
+	if st != nil {
+		t = st.artifactTurn
+		saveOnly = st.saveOnly
+	}
+	ok := t != nil
 	if ctx.Err() != nil && !saveOnly {
 		return answer
 	}
 	if saveOnly {
-		binding, _ := ctx.Value(outputBindingKey{}).(*octoExecutionBinding)
+		var binding *octoExecutionBinding
+		if st != nil {
+			binding = st.outputBinding
+		}
 		if ctx.Err() != nil || t == nil || t.snapshot == nil || msg == nil || binding == nil {
 			return savedOutputAnswer(ctx, msg, t != nil && t.startErr != nil)
 		}
 	}
 	if !ok || t == nil || msg == nil {
-		if guarded, _ := ctx.Value(imOctoArtifactGuardKey{}).(bool); !guarded {
+		if st == nil || !st.octoArtifactGuard {
 			return answer
 		}
 		if octobusiness.HasDeliveredFile(ctx) {
 			return renderConfirmedTextDelivery(ctx, answer)
 		}
-		requested, _ := ctx.Value(imFileRequestKey{}).(bool)
+		requested := st != nil && st.fileRequest
 		if imSandboxLink.MatchString(answer) || imBareSandboxLink.MatchString(answer) ||
 			(requested && (imDeliveryClaim.MatchString(answer) || imGenerationClaim.MatchString(answer))) {
 			reportMissingSandboxOutput(ctx)
@@ -379,7 +401,8 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 	}
 	textFiles, _ := textOutputSnapshot(ctx)
 	alreadyDeliveredText := map[string]bool{}
-	if stage, _ := ctx.Value(textOutputKey{}).(*textOutputStage); stage != nil {
+	if st != nil && st.textOutput != nil {
+		stage := st.textOutput
 		stage.mu.Lock()
 		for _, name := range stage.attempted {
 			alreadyDeliveredText[name] = true
@@ -500,7 +523,8 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 	var unverified []string
 	// Before the first network send, checkpoint a verified version together
 	// with its original question. A crash leaves a confirmation-only pointer.
-	if binding, _ := ctx.Value(outputBindingKey{}).(*octoExecutionBinding); binding != nil {
+	if st != nil && st.outputBinding != nil {
+		binding := st.outputBinding
 		const failed = "\n\n原件保存未确认，本次未发送沙箱附件。"
 		verified := make(types.MessageArtifacts, 0, len(artifacts))
 		for _, file := range artifacts {
@@ -881,8 +905,9 @@ func outputDeliveryState(err error) string {
 // A missing parent output is expected when child originals are selected
 // during the following team handoff.
 func reportMissingSandboxOutput(ctx context.Context) {
-	if team, _ := ctx.Value(octoTeamTurnKey{}).(*octoTeamTurn); team != nil {
-		b, _ := ctx.Value(outputBindingKey{}).(*octoExecutionBinding)
+	if st := imTurnStateFromContext(ctx); st != nil && st.octoTeamTurn != nil {
+		team := st.octoTeamTurn
+		b := st.outputBinding
 		if b != nil && wantsTeamOutputs(imQuestionText(&b.msg)) && team.mayExport(ctx) {
 			return
 		}

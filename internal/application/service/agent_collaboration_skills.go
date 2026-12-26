@@ -70,7 +70,7 @@ func withoutDelegatedSandboxTools(names []string) []string {
 // an unselected picker permits an independent lookup. Never reinterpret a
 // missing grant, a narrowed whitelist or an unknown legacy mode as consent.
 func parentHasNoSkillSelection(ctx context.Context, cfg *types.AgentConfig) bool {
-	source, ok := ctx.Value(childSourceKey{}).(childSource)
+	source, ok := childSourceFromContext(ctx)
 	tenant, _ := types.TenantIDFromContext(ctx)
 	if !ok || source.Agent == nil || source.Agent.TenantID != tenant || !source.Agent.IsAgentMode() ||
 		cfg.SkillsEnabled || len(cfg.AllowedSkills) != 0 || len(cfg.PinnedSkillNames) != 0 || !source.Agent.Config.TeamLeadEnabled() {

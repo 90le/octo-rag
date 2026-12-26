@@ -74,9 +74,11 @@ func TestExternalFileOriginalsAndReceipts(t *testing.T) {
 	stage := &textOutputStage{}
 	src := &externalSources{}
 	ctx := f.service.businessContext(req.ctx, req, req.scope)
-	ctx = context.WithValue(ctx, externalSourcesKey{}, src)
-	ctx = context.WithValue(ctx, outputBindingKey{}, req.octoBinding)
-	ctx = context.WithValue(ctx, textOutputKey{}, stage)
+	ctx = withIMTurnState(ctx, func(s *imTurnState) {
+		s.externalSources = src
+		s.outputBinding = req.octoBinding
+		s.textOutput = stage
+	})
 	bindTextOutput(ctx, msg)
 	allow := func(context.Context) error { return nil }
 	local, err := collector.PersistDeliveredText(ctx, msg.SessionID, msg.ID, req.octoBinding.tenantID, "local.txt", []byte("local"), allow)

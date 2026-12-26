@@ -445,7 +445,7 @@ func (s *messageService) IndexMessageToKB(
 		if !cfg.IsConfigured() {
 			return nil
 		}
-		ctx = context.WithValue(ctx, types.TenantInfoContextKey, tenant)
+		ctx = types.WithTenantScope(ctx, 0, tenant, "")
 		passage := fmt.Sprintf("[Session: %s]\nQ: %s\nA: %s", sessionID, userQuery, assistantAnswer)
 		knowledge, err := s.knowService.CreateKnowledgeFromPassage(ctx, cfg.KnowledgeBaseID, []string{passage}, "")
 		if err != nil {

@@ -22,9 +22,11 @@ type managedDocumentService struct {
 func (s *managedDocumentService) ListPagedKnowledgeByKnowledgeBaseID(ctx context.Context, kb string, page *types.Pagination, filter types.KnowledgeListFilter) (*types.PageResult, error) {
 	return s.list(ctx, kb, page, filter)
 }
+
 func (s *managedDocumentService) GetKnowledgeByID(ctx context.Context, id string) (*types.Knowledge, error) {
 	return s.get(ctx, id)
 }
+
 func manualDocument(t *testing.T, id, kb, body, status string) *types.Knowledge {
 	t.Helper()
 	metadata, err := types.NewManualKnowledgeMetadata(body, status, 1).ToJSON()
@@ -70,7 +72,8 @@ func TestManagedDocumentsIncludeUnboundDraftOnlyWithNativeManagementGrant(t *tes
 	require.NoError(t, err)
 	require.NotContains(t, string(encoded), "/private/")
 	require.NotContains(t, string(encoded), "metadata")
-	trace := ctx.Value(retrievalTraceKey{}).(*RetrievalTrace)
+	trace, ok := retrievalTraceFromContext(ctx)
+	require.True(t, ok)
 	require.False(t, trace.succeeded, "management reads must not authorize a knowledge-gap registration")
 }
 

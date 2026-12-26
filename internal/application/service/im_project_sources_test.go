@@ -420,8 +420,8 @@ func TestIMProjectProvenanceRevalidatesResumeProofAtSeal(t *testing.T) {
 					return change.err // seal-time revalidation observes the change
 				},
 			})
-			require.NoError(t, ctx.Value(imProjectSourceEvidenceKey{}).(IMProjectSourceEvidence).
-				ValidateResumeSources(ctx, proof))
+			ev, _ := imProjectSourceEvidenceFromContext(ctx)
+			require.NoError(t, ev.ValidateResumeSources(ctx, proof))
 			_, err := turn.projectProvenance(ctx)
 			require.ErrorIs(t, err, ErrWorkspaceUnavailable)
 			require.Equal(t, 2, calls, "seal callback must re-run the exact server validator")

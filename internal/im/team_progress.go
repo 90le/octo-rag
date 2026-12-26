@@ -28,8 +28,6 @@ func ValidTeamProgressID(id string) bool {
 	return teamProgressID.MatchString(id)
 }
 
-type teamProgressKey struct{}
-
 // TeamProgressConfig is a turn-local display preference, never proof of access.
 // Bind it before StartProcessingProgress, only for a planned team.
 type TeamProgressConfig struct {
@@ -42,16 +40,24 @@ var teamProgressID = regexp.MustCompile("^[0-9a-f]{12}$")
 
 // WithTeamProgressConfig binds a task and its channel display policy to the turn.
 func WithTeamProgressConfig(ctx context.Context, taskID string, cfg OctoTeamPolicy, plannedNames ...string) context.Context {
-	return context.WithValue(ctx, teamProgressKey{}, TeamProgressConfig{
-		TaskID: taskID, Policy: cfg, PlannedNames: append([]string(nil), plannedNames...),
+	return withIMTurnState(ctx, func(s *imTurnState) {
+		s.teamProgress = &TeamProgressConfig{
+			TaskID:       taskID,
+			Policy:       cfg,
+			PlannedNames: append([]string(nil), plannedNames...),
+		}
 	})
 }
 
 // TeamProgressConfigFromContext returns the policy captured for this turn.
 func TeamProgressConfigFromContext(ctx context.Context) (TeamProgressConfig, bool) {
-	cfg, ok := ctx.Value(teamProgressKey{}).(TeamProgressConfig)
+	st := imTurnStateFromContext(ctx)
+	if st == nil || st.teamProgress == nil {
+		return TeamProgressConfig{}, false
+	}
+	cfg := *st.teamProgress
 	cfg.PlannedNames = append([]string(nil), cfg.PlannedNames...)
-	return cfg, ok
+	return cfg, true
 }
 
 // Enabled reports whether this turn can publish a team progress card.
@@ -63,7 +69,11 @@ func (cfg TeamProgressConfig) Enabled() bool {
 
 // ReportTeamProgress forwards a task update to the current channel adapter.
 func ReportTeamProgress(ctx context.Context, taskID string, snapshot types.ChannelCollaborationStatus) bool {
-	display, ok := ctx.Value(processingProgressContextKey{}).(TeamProgress)
+	st := imTurnStateFromContext(ctx)
+	if st == nil {
+		return false
+	}
+	display, ok := st.processingProgress.(TeamProgress)
 	return ok && display.ReportTeamProgress(taskID, snapshot)
 }
 
@@ -71,7 +81,11 @@ func ReportTeamProgress(ctx context.Context, taskID string, snapshot types.Chann
 // unknown and must not be presented as zero.
 // ReportTeamResult records the citation and attachment counts of the final response.
 func ReportTeamResult(ctx context.Context, references, attachments int) {
-	if display, ok := ctx.Value(processingProgressContextKey{}).(TeamProgress); ok {
+	st := imTurnStateFromContext(ctx)
+	if st == nil {
+		return
+	}
+	if display, ok := st.processingProgress.(TeamProgress); ok {
 		display.ReportTeamResult(references, attachments)
 	}
 }

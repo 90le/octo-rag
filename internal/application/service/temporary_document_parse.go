@@ -96,10 +96,11 @@ func (s *temporaryDocumentService) Process(ctx context.Context, task *asynq.Task
 	if json.Unmarshal(document.ProcessingOptions, &options) == nil && options.ResourceTenantID != 0 {
 		resourceTenantID = options.ResourceTenantID
 	}
-	ctx = context.WithValue(ctx, types.TenantIDContextKey, resourceTenantID)
-	if tenant, tenantErr := s.tenantService.GetTenantByID(ctx, resourceTenantID); tenantErr == nil && tenant != nil {
-		ctx = context.WithValue(ctx, types.TenantInfoContextKey, tenant)
+	var tenantInfo *types.Tenant
+	if tenant, tenantErr := s.tenantService.GetTenantByID(types.WithTenantScope(ctx, resourceTenantID, nil, ""), resourceTenantID); tenantErr == nil && tenant != nil {
+		tenantInfo = tenant
 	}
+	ctx = types.WithTenantScope(ctx, resourceTenantID, tenantInfo, "")
 	content, images, metadata, parseErr := s.parse(ctx, document)
 	if parseErr != nil {
 		retryCount, hasRetryCount := asynq.GetRetryCount(ctx)

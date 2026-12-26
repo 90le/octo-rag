@@ -67,7 +67,7 @@ func TestTurnSetupSharesManagerPinAndLayoutOnlyWithinTurn(t *testing.T) {
 	ctx := types.WithExecutionTenant(t.Context(), 7)
 	staged := s.prepareAgentSandbox(ctx, "session", cfg)
 	require.NoError(t, staged.err)
-	setup := s.engineSandboxContext(context.WithValue(ctx, agentSetupSandboxKey{}, staged), "session", cfg)
+	setup := s.engineSandboxContext(withAgentSetupSandbox(ctx, staged), "session", cfg)
 	for range 4 {
 		manager, pin, err := s.registrationSandbox(setup, "session", cfg)
 		require.NoError(t, err)

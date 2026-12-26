@@ -221,7 +221,7 @@ func (s *AgentCollaboration) attachChannel(
 	}
 	if optional {
 		if _, hasDynamic := workers[""]; !hasDynamic {
-			source, _ := ctx.Value(childSourceKey{}).(childSource)
+			source, _ := childSourceFromContext(ctx)
 			anon, grantErr := channelMemberGrant(ctx, &workerCfg, source, registered, types.CollaborationMember{})
 			if grantErr != nil {
 				return true, grantErr
@@ -277,7 +277,7 @@ func (s *AgentCollaboration) attachChannel(
 		// Members receive the selected text scope only. Never inherit the
 		// parent's authority to read raw originals through a fresh background context.
 		live = types.WithIMOriginals(live, "")
-		live = context.WithValue(live, evidenceReleaseKey{}, revision)
+		live = withEvidenceRelease(live, revision)
 	}
 	// Freeze only the opaque request-scoped authority fences into the turn's
 	// cancellation root. Worker scheduling rebuilds the remaining context, so

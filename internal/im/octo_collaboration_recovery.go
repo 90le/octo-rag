@@ -27,8 +27,6 @@ type teamRecoveryReceiver interface {
 	VerifyTeamCheckpoint(context.Context, *IncomingMessage, string, string) error
 }
 
-type resumingTeamKey struct{}
-
 // A stale inbox heartbeat alone does not revoke a live parent. This is only
 // a delay hint: adoption still requires a fresh identity and ownership CAS.
 func (s *Service) teamLeaseReady(ctx context.Context, tenant uint64, id string) bool {
@@ -82,7 +80,7 @@ func (s *Service) resumeOctoTeam(ctx context.Context, source Adapter, channelID 
 	if err != nil || tenant == nil || tenant.ID != channel.TenantID {
 		return ErrScopeDenied
 	}
-	ctx = context.WithValue(ctx, types.TenantInfoContextKey, tenant)
+	ctx = types.WithTenantScope(ctx, 0, tenant, "")
 	// Read an existing mapping only. resolveSession could retire it and create
 	// an unrelated conversation, which is never appropriate during recovery.
 	expected, err := validOctoOwnerIdentity(msg.octoIdentity)
@@ -223,7 +221,9 @@ func (s *Service) resumeOctoTeam(ctx context.Context, source Adapter, channelID 
 		}
 		return receiver.VerifyTeamCheckpoint(check, msg, checkpointTeam, assistantID)
 	}
-	ctx = context.WithValue(ctx, resumingTeamKey{}, verify)
+	ctx = withIMTurnState(ctx, func(s *imTurnState) {
+		s.resumingTeam = verify
+	})
 	result := ProcessingFailed
 	defer func() {
 		if ctx.Err() != nil && result == ProcessingFailed {

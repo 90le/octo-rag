@@ -508,10 +508,9 @@ func (s *AgentCollaboration) workerContext(ctx context.Context, scope collaborat
 	if tenant == nil {
 		return nil, errors.New("delegating workspace is unavailable")
 	}
-	ctx = context.WithValue(ctx, types.TenantIDContextKey, scope.TenantID)
+	ctx = types.WithTenantScope(ctx, scope.TenantID, tenant, "")
 	ctx = context.WithValue(ctx, types.UserIDContextKey, scope.UserID)
 	ctx = context.WithValue(ctx, types.TenantRoleContextKey, membership.Role)
-	ctx = context.WithValue(ctx, types.TenantInfoContextKey, tenant)
 	ctx = types.WithCaller(ctx, types.Caller{TenantID: scope.TenantID, UserID: scope.UserID, Role: membership.Role})
 	principal := types.Principal{Type: types.PrincipalWebUser, ID: scope.UserID}
 	if previous, ok := types.PrincipalFromContext(ctx); ok && previous.ID == scope.UserID {

@@ -9,18 +9,18 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
-type (
-	originalDeliveryKey  struct{}
-	originalDeliveryPlan struct {
-		source                 *im.IncomingMessage
-		ref                    types.KnowledgeOriginalRef
-		attachmentOnly, pickup bool
-	}
-)
+type originalDeliveryPlan struct {
+	source                 *im.IncomingMessage
+	ref                    types.KnowledgeOriginalRef
+	attachmentOnly, pickup bool
+}
 
 func originalPlan(ctx context.Context) *originalDeliveryPlan {
-	p, _ := ctx.Value(originalDeliveryKey{}).(*originalDeliveryPlan)
-	return p
+	st := octoTurnStateFromContext(ctx)
+	if st == nil {
+		return nil
+	}
+	return st.originalDelivery
 }
 
 func (p *originalDeliveryPlan) unsupported(err error) bool {

@@ -19,8 +19,6 @@ import (
 
 const outputEditHelp = "请引用自己的原提问，回复「修改文件 2 追加 内容」或「修改文件 2 替换 原文 => 新文」。将另存并发送新版，原件保留。"
 
-type outputEditOriginKey struct{}
-
 // Only literal operations on one numbered version. Do not hand a rejected
 // command, quoted payload or original bytes to the model or a sandbox.
 type outputEdit struct {
@@ -157,9 +155,12 @@ func (s *Service) editSelectedOutput(ctx context.Context, req *qaRequest, sender
 		reply(unavailable)
 		return
 	}
-	ctx = context.WithValue(ctx, outputBindingKey{}, b)
-	ctx = context.WithValue(ctx, outputEditOriginKey{}, item)
-	ctx = context.WithValue(ctx, textOutputKey{}, &textOutputStage{})
+	originCopy := item
+	ctx = withIMTurnState(ctx, func(s *imTurnState) {
+		s.outputBinding = b
+		s.outputEditOrigin = &originCopy
+		s.textOutput = &textOutputStage{}
+	})
 	bindTextOutput(ctx, msg)
 	send := s.stageTextDelivery(func(sendCtx context.Context, revised *octobusiness.ReportArtifact) error {
 		return sender.SendGeneratedFile(sendCtx, req.msg, revised.Name, []byte(revised.Content), revised.ContentType)

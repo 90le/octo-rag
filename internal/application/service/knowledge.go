@@ -173,27 +173,23 @@ func (s *knowledgeService) tracker() SpanTracker {
 	return s.spanTracker
 }
 
-// attemptCtxKey scopes the per-task attempt number to a single execution.
-// Set once at the start of ProcessDocument / ProcessManualUpdate /
-// KnowledgePostProcess so every nested tracker call within the same task
-// can locate the right attempt without threading it through signatures.
-type attemptCtxKey struct{}
-
 // withAttempt returns a child ctx tagged with the given attempt number.
 // Pass through every call site that may invoke the tracker.
 func withAttempt(ctx context.Context, attempt int) context.Context {
 	if attempt <= 0 {
 		return ctx
 	}
-	return context.WithValue(ctx, attemptCtxKey{}, attempt)
+	return withServiceTurnState(ctx, func(s *serviceTurnState) {
+		s.attempt = attempt
+	})
 }
 
 // attemptFromCtx extracts the attempt number stored by withAttempt;
 // returns 0 when missing (legacy paths or tests). Tracker call sites
 // treat 0 as "skip recording" since we have no attempt to anchor under.
 func attemptFromCtx(ctx context.Context) int {
-	if v, ok := ctx.Value(attemptCtxKey{}).(int); ok {
-		return v
+	if s := serviceTurnStateFromContext(ctx); s != nil {
+		return s.attempt
 	}
 	return 0
 }

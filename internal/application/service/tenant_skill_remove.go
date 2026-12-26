@@ -64,7 +64,7 @@ func (s *TenantSkillService) runRemove(
 		Metadata: map[string]interface{}{"tenant_id": tenantID, "sandbox_config_id": configID, "skill_id": skillID},
 	})
 	defer func() { span.Finish(nil, nil, err) }()
-	ctx = context.WithValue(ctx, types.TenantIDContextKey, tenantID)
+	ctx = types.WithTenantScope(ctx, tenantID, nil, "")
 	ctx = types.WithSandboxTenantID(ctx, tenantID)
 
 	// An empty id never names a row; refusing here keeps the later GetSkill

@@ -84,7 +84,7 @@ func TestAssistantPageContextDoesNotSelectKnowledgeScope(t *testing.T) {
 
 			// An all-KB assistant with a narrowed turn must pass that resolved
 			// scope to temporary children, including after durable restoration.
-			ctx = context.WithValue(ctx, childSourceKey{}, childSource{Agent: agent, ModelID: "model"})
+			ctx = withChildSource(ctx, childSource{Agent: agent, ModelID: "model"})
 			raw, err := inheritedChildSnapshot(ctx, cfg, cfg.AllowedTools)
 			require.NoError(t, err)
 			var saved delegatedConfig

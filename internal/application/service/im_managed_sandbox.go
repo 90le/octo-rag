@@ -225,7 +225,7 @@ func (s *TenantSkillService) SelectIMEnvironment(ctx context.Context, pinner *Se
 	}
 	bound := types.WithIMSandboxGrant(ctx, grant)
 	if grant.AllowSkills {
-		bound = context.WithValue(bound, imSkillFingerprintKey{}, fingerprint)
+		bound = withIMSkillFingerprint(bound, fingerprint)
 	}
 	if _, err := ValidateIMSandboxPin(bound, pinner, session, true); err != nil {
 		return nil, types.ErrIMSandboxDenied

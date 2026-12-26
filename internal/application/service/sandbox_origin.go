@@ -22,7 +22,7 @@ func OwnedWebSandboxSession(ctx context.Context, sessions interfaces.SessionServ
 	if !ok || tenant == 0 {
 		return nil, apperrors.ErrSessionNotFound
 	}
-	s, err := sessions.GetOwnedSession(context.WithValue(ctx, webSandboxReadKey{}, true), sessionID)
+	s, err := sessions.GetOwnedSession(withWebSandboxRead(ctx, true), sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -35,8 +35,6 @@ func OwnedWebSandboxSession(ctx context.Context, sessions interfaces.SessionServ
 	return s, nil
 }
 
-type webSandboxReadKey struct{}
-
 // attachWebSandboxOrigin never relies on the client's current channel or
 // agent. GetIMPlatform deliberately includes mappings retired by /clear.
 func (s *sessionService) attachWebSandboxOrigin(ctx context.Context, session *types.Session) error {
@@ -44,7 +42,7 @@ func (s *sessionService) attachWebSandboxOrigin(ctx context.Context, session *ty
 		return apperrors.ErrSessionNotFound
 	}
 	var err error
-	strict, _ := ctx.Value(webSandboxReadKey{}).(bool)
+	strict := isWebSandboxRead(ctx)
 	if session.IMPlatform == "" || strict {
 		platform, lookupErr := s.sessionRepo.GetIMPlatform(ctx, session.TenantID, session.ID)
 		err = lookupErr

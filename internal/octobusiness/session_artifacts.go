@@ -29,8 +29,6 @@ type SessionArtifactResult struct {
 	Message        string            `json:"message,omitempty"`
 }
 
-type originalTurnKey struct{}
-
 type originalTurn struct {
 	knowledge *types.KnowledgeOriginalCatalog
 	canList   bool
@@ -53,8 +51,8 @@ func WithSessionArtifactsTurn(
 	access func(context.Context, string) (SessionArtifactResult, error),
 	canList bool,
 ) context.Context {
-	sink, _ := ctx.Value(fileDeliverySinkKey{}).(*fileDeliverySink)
-	if sink == nil || access == nil || !HasFileDeliverySink(ctx) {
+	c, ok := turnCarrierFromContext(ctx)
+	if !ok || c.fileDeliverySink == nil || access == nil || !HasFileDeliverySink(ctx) {
 		return ctx
 	}
 	p, ok := PrincipalFromContext(ctx)
@@ -69,11 +67,14 @@ func WithSessionArtifactsTurn(
 	if !allowList && knowledge == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, originalTurnKey{}, &originalTurn{
-		knowledge: knowledge,
-		canList:   allowList,
-		sink:      sink,
-		access:    access,
+	sink := c.fileDeliverySink
+	return withTurnCarrier(ctx, func(next *TurnCarrier) {
+		next.originalTurn = &originalTurn{
+			knowledge: knowledge,
+			canList:   allowList,
+			sink:      sink,
+			access:    access,
+		}
 	})
 }
 
@@ -84,11 +85,12 @@ func ValidateSessionArtifactsAccess(ctx context.Context) error {
 	if ctx == nil || ctx.Err() != nil {
 		return ErrDenied
 	}
-	turn, _ := ctx.Value(originalTurnKey{}).(*originalTurn)
-	if turn == nil || turn.access == nil || turn.sink == nil {
+	c, ok := turnCarrierFromContext(ctx)
+	if !ok || c.originalTurn == nil || c.originalTurn.access == nil || c.originalTurn.sink == nil {
 		return ErrDenied
 	}
-	sink, _ := ctx.Value(fileDeliverySinkKey{}).(*fileDeliverySink)
+	turn := c.originalTurn
+	sink := c.fileDeliverySink
 	if sink != turn.sink || sink.send == nil || sink.validate == nil {
 		return ErrDenied
 	}
@@ -116,7 +118,8 @@ func SessionArtifactTools(ctx context.Context) []types.Tool {
 	if ValidateSessionArtifactsAccess(ctx) != nil {
 		return nil
 	}
-	turn := ctx.Value(originalTurnKey{}).(*originalTurn)
+	c, _ := turnCarrierFromContext(ctx)
+	turn := c.originalTurn
 	p, _ := PrincipalFromContext(ctx)
 	allowList := p.AllowFileDelivery && turn.canList
 	allowOriginal := p.AllowOriginalDelivery && turn.knowledge != nil && types.OriginalCatalog(ctx) == turn.knowledge
@@ -163,7 +166,8 @@ func accessSessionArtifacts(ctx context.Context, selection string) (SessionArtif
 	if ValidateSessionArtifactsAccess(ctx) != nil {
 		return SessionArtifactResult{}, ErrDenied
 	}
-	turn := ctx.Value(originalTurnKey{}).(*originalTurn)
+	c, _ := turnCarrierFromContext(ctx)
+	turn := c.originalTurn
 	p, _ := PrincipalFromContext(ctx)
 	isOriginal := strings.HasPrefix(selection, "original://")
 	if selection == "" {
@@ -212,7 +216,8 @@ func (t *originalTool) Parameters() json.RawMessage {
 }
 
 func (t *originalTool) Execute(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
-	if ctx.Value(originalTurnKey{}) != t.turn {
+	c, ok := turnCarrierFromContext(ctx)
+	if !ok || c.originalTurn != t.turn {
 		return toolResult(nil, ErrDenied)
 	}
 	var fields map[string]string

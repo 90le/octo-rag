@@ -221,8 +221,6 @@ type ProcessingProgressNotifier interface {
 	StartProcessingProgress(ctx context.Context, incoming *IncomingMessage) ProcessingProgress
 }
 
-type processingProgressContextKey struct{}
-
 // safeProgressToolStage maps only known tool identities to public, fixed
 // descriptions. Tool arguments, model thoughts and outputs never enter cards.
 func safeProgressToolStage(name string) string {

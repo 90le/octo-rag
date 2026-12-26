@@ -11,9 +11,11 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
-var octoRepoHeadingRE = regexp.MustCompile("^(#{1,6})[ \t]+(.+)$")
-var octoRepoListPrefixRE = regexp.MustCompile(`^(?:[-*][ \t]+|[0-9]+[.)][ \t]+)`)
-var octoReferenceCodeLinkRE = regexp.MustCompile(`(?i)^\s{0,3}\[[^\]\r\n]{1,100}\]:\s*<?https://github\.com/[^>\s]+/blob/[^>\s]+`)
+var (
+	octoRepoHeadingRE       = regexp.MustCompile("^(#{1,6})[ \t]+(.+)$")
+	octoRepoListPrefixRE    = regexp.MustCompile(`^(?:[-*][ \t]+|[0-9]+[.)][ \t]+)`)
+	octoReferenceCodeLinkRE = regexp.MustCompile(`(?i)^\s{0,3}\[[^\]\r\n]{1,100}\]:\s*<?https://github\.com/[^>\s]+/blob/[^>\s]+`)
+)
 
 type octoRepoHeading struct {
 	level int

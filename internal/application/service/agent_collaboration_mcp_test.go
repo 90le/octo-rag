@@ -180,7 +180,7 @@ func testCollaborationMCPApproval(t *testing.T, inherited bool) {
 			id := "a"
 			if inherited {
 				id = ""
-				ctx = context.WithValue(ctx, childSourceKey{}, childSource{
+				ctx = withChildSource(ctx, childSource{
 					Agent: agents.agent, ModelID: "selected-model",
 				})
 				name := tools.NewMCPTool(svc, &types.MCPTool{Name: "write"}, manager, gate, 0).Name()

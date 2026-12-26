@@ -160,13 +160,11 @@ func (b *octoExecutionBinding) checkOpenOriginal(ctx context.Context, kbID, docI
 	return octointegration.NewStore(b.service.db).CheckOpenOriginal(ctx, b.tenantID, revision, kbID, docID, resID)
 }
 
-type liveOctoChannelKey struct{}
-
 // IsLiveOctoRecheck recognizes only the exact row just selected by recheck.
 // Callers cannot supply an admission snapshot as a substitute for a fresh row.
 func IsLiveOctoRecheck(ctx context.Context, channel *IMChannel) bool {
-	live, _ := ctx.Value(liveOctoChannelKey{}).(*IMChannel)
-	return channel != nil && live == channel && ctx.Err() == nil
+	st := imTurnStateFromContext(ctx)
+	return channel != nil && st != nil && st.liveOctoChannel == channel && ctx.Err() == nil
 }
 
 // recheck reads the durable channel, current native membership, the exact
@@ -184,7 +182,9 @@ func (b *octoExecutionBinding) recheck(ctx context.Context) (*IMChannel, error) 
 		if err != nil {
 			return err
 		}
-		checkCtx := context.WithValue(attempt, liveOctoChannelKey{}, fresh)
+		checkCtx := withIMTurnState(attempt, func(s *imTurnState) {
+			s.liveOctoChannel = fresh
+		})
 		current, err = authorizeExecution(checkCtx, b.adapter, fresh, &b.msg)
 		return err
 	})

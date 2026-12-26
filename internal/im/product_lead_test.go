@@ -512,7 +512,7 @@ func TestLeadAppendMemberDoesNotHaltOnNotSentAndOriginalTooLargeEnvelope(t *test
 	ctx = types.WithIMKnowledgeScope(ctx, []string{"scope"})
 	ctx = tools.WithProductConsultation(ctx, "s", lead)
 	ctx = tools.WithToolExecContext(ctx, &tools.ToolExecContext{SessionID: "s"})
-	ctx = context.WithValue(ctx, externalSourcesKey{}, &externalSources{})
+	ctx = withIMTurnState(ctx, func(s *imTurnState) { s.externalSources = &externalSources{} })
 	lead.ctx = ctx
 
 	first, err := lead.Execute(ctx, json.RawMessage(`{"assignments":[{"ref":"alpha","question":"请说明对应业务的统计范围"}]}`))
@@ -538,7 +538,7 @@ func TestLeadAppendMemberDoesNotHaltOnNotSentAndOriginalTooLargeEnvelope(t *test
 		token: "ext-1", name: "alpha-bot", evidence: oversize,
 		check: func(context.Context) error { return nil },
 	}}}
-	bigCtx := context.WithValue(ctx, externalSourcesKey{}, src)
+	bigCtx := withIMTurnState(ctx, func(s *imTurnState) { s.externalSources = src })
 	lead.ctx = bigCtx
 	bigRes, err := lead.Execute(bigCtx, json.RawMessage(`{"action":"include_original","refs":["ext-1"]}`))
 	require.NoError(t, err)
@@ -783,7 +783,7 @@ func TestLeadActiveBindingExceeds16UpToExternalMaxTurnCalls(t *testing.T) {
 	ctx = types.WithIMKnowledgeScope(ctx, []string{"scope"})
 	ctx = tools.WithProductConsultation(ctx, "s", lead)
 	ctx = tools.WithToolExecContext(ctx, &tools.ToolExecContext{SessionID: "s"})
-	ctx = context.WithValue(ctx, externalSourcesKey{}, &externalSources{maxTargets: 20})
+	ctx = withIMTurnState(ctx, func(s *imTurnState) { s.externalSources = &externalSources{maxTargets: 20} })
 	lead.ctx = ctx
 
 	makeBatchArgs := func(start, end int) json.RawMessage {

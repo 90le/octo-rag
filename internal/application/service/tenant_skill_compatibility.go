@@ -187,7 +187,7 @@ func (s *TenantSkillService) skillRuntimeTargets(ctx context.Context, tenant uin
 // approve exactly this installation, its agent, channel and probe receipt.
 func (s *TenantSkillService) liveManagedRuntime(ctx context.Context, a *types.CustomAgent, env skillruntime.Environment) bool {
 	grant, ok := types.IMSandboxGrantFromContext(ctx)
-	fingerprint, verified := ctx.Value(imSkillFingerprintKey{}).([32]byte)
+	fingerprint, verified := imSkillFingerprintFromContext(ctx)
 	if !ok || !verified || !grant.ManagedRequired || !grant.ManagedSelected || !grant.AllowSkills || grant.Revalidate == nil ||
 		grant.ConfigID != env.ConfigID || grant.TenantID != env.Tenant || grant.AgentID != a.ID {
 		return false

@@ -61,7 +61,7 @@ func newWorkspaceManifestStore(db *gorm.DB, files interfaces.FileService, author
 
 func (s *WorkspaceManifestStore) permit(ctx context.Context, tx *gorm.DB, scope WorkspaceScope, action string, m *WorkspaceManifest) (WorkspaceDecision, error) {
 	if action == "commit" && s.turn != nil && s.turn.scope == scope {
-		ctx = context.WithValue(ctx, workspaceLandedKey{}, s.turn.landed)
+		ctx = withWorkspaceLanded(ctx, s.turn.landed)
 	}
 	d, err := s.authorize(ctx, tx, scope, action, m)
 	if err != nil || d.OwnerTenant != scope.TenantID || !d.CanRead || ((action == "commit" || action == "bind") && !d.CanWrite) ||

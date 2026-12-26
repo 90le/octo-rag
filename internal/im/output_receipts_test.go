@@ -13,7 +13,9 @@ func (l *receiptProgressLog) ReportOutput(o OutputProgress) { l.events = append(
 
 func TestOutputReceiptsCountEachOriginalOnce(t *testing.T) {
 	log := &receiptProgressLog{}
-	ctx := context.WithValue(context.Background(), processingProgressContextKey{}, log)
+	ctx := withIMTurnState(context.Background(), func(s *imTurnState) {
+		s.processingProgress = log
+	})
 	receipt := outputReceipts(ctx, 3)
 	receipt(-1, "sent")
 	receipt(3, "sent")

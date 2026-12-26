@@ -42,7 +42,7 @@ func resolveIMSandboxForExecution(
 	if err != nil {
 		return nil, SandboxPin{}, err
 	}
-	baseline, ok := ctx.Value(imSandboxConfigBaselineKey{}).([32]byte)
+	baseline, ok := imSandboxConfigBaselineFromContext(ctx)
 	if !ok {
 		return nil, SandboxPin{}, errors.New("octo sandbox: configuration baseline unavailable")
 	}
@@ -99,11 +99,6 @@ func (pin validatedIMPin) fingerprint() ([32]byte, error) {
 	return sha256.Sum256(raw), nil
 }
 
-type (
-	imSandboxConfigBaselineKey struct{}
-	imSandboxFreshTurnKey      struct{}
-)
-
 // imSandboxPreparationError exposes a fixed stage for safe diagnostics while
 // preserving the original error for errors.Is/As and authorization checks.
 type imSandboxPreparationError struct {
@@ -125,8 +120,8 @@ func sandboxPreparationError(stage string, err error) error {
 // IsIMSandboxFreshTurn reports that the lock holder stopped the previous
 // session container before beginning this turn.
 func IsIMSandboxFreshTurn(ctx context.Context) bool {
-	fresh, _ := ctx.Value(imSandboxFreshTurnKey{}).(bool)
-	return fresh
+	s := serviceTurnStateFromContext(ctx)
+	return s != nil && s.imSandboxFreshTurn
 }
 
 // PrepareIMSandboxTurn must run while holding the IM session turn lock.
@@ -141,7 +136,7 @@ func (s *sessionService) PrepareIMSandboxTurn(ctx context.Context) (context.Cont
 	if err != nil {
 		return nil, sandboxPreparationError("reconcile", err)
 	}
-	return context.WithValue(prepared, imSandboxFreshTurnKey{}, true), nil
+	return withIMSandboxFreshTurn(prepared, true), nil
 }
 
 func withIMSandboxConfigBaseline(ctx context.Context, pinner *SessionSandboxPinner) (context.Context, error) {
@@ -161,29 +156,27 @@ func (pin validatedIMPin) withBaseline(ctx context.Context) (context.Context, er
 	if err != nil {
 		return nil, err
 	}
-	if previous, ok := ctx.Value(imSandboxConfigBaselineKey{}).([32]byte); ok && previous != fingerprint {
+	if previous, ok := imSandboxConfigBaselineFromContext(ctx); ok && previous != fingerprint {
 		return nil, types.ErrIMSandboxDenied
 	}
-	return context.WithValue(ctx, imSandboxConfigBaselineKey{}, fingerprint), nil
+	return withIMSandboxConfigBaselineValue(ctx, fingerprint), nil
 }
 
 // The workspace policy identifies the allowed sandbox/Skill state. The native
 // grant separately rechecks the complete configuration for the running turn.
-type imSkillFingerprintKey struct{}
-
 func withIMSandboxPolicy(ctx context.Context) (context.Context, error) {
 	grant, ok := types.IMSandboxGrantFromContext(ctx)
 	if !ok || (!grant.AllowShell && !grant.AllowSkills && !grant.AllowProject) {
 		return ctx, nil
 	}
-	config, ok := ctx.Value(imSandboxConfigBaselineKey{}).([32]byte)
+	config, ok := imSandboxConfigBaselineFromContext(ctx)
 	if !ok || grant.AgentSandboxDigest == "" {
 		return nil, types.ErrIMSandboxDenied
 	}
 	var skills [32]byte
 	if grant.AllowSkills {
 		var hasSkills bool
-		skills, hasSkills = ctx.Value(imSkillFingerprintKey{}).([32]byte)
+		skills, hasSkills = imSkillFingerprintFromContext(ctx)
 		if !hasSkills {
 			return nil, types.ErrIMSandboxDenied
 		}
@@ -404,13 +397,12 @@ func ValidateIMSandboxEmptyBaseline(
 	return err
 }
 
-type (
-	imSkillRevalidatorKey struct{}
-	imSkillRevalidator    func(context.Context, validatedIMPin) error
-)
+type imSkillRevalidator func(context.Context, validatedIMPin) error
 
 func withIMSkillRevalidator(ctx context.Context, check imSkillRevalidator) context.Context {
-	return context.WithValue(ctx, imSkillRevalidatorKey{}, check)
+	return withServiceTurnState(ctx, func(s *serviceTurnState) {
+		s.imSkillRevalidator = check
+	})
 }
 
 type imSandboxBackend interface {
@@ -437,8 +429,6 @@ type imGuardedSandbox struct {
 	configFingerprint [32]byte
 }
 
-type imProjectSourceCheckKey struct{}
-
 // WithIMProjectSourceCheck installs the current project manifest verifier on
 // the turn context. Every guarded sandbox watch and final read calls it, so a
 // revoked document, chunk, Wiki page or original stops the running command.
@@ -446,15 +436,18 @@ func WithIMProjectSourceCheck(ctx context.Context, check func(context.Context) e
 	if ctx == nil || check == nil {
 		return ctx
 	}
-	if existing, ok := ctx.Value(imProjectSourceCheckKey{}).(func(context.Context) error); ok && existing != nil {
-		return context.WithValue(ctx, imProjectSourceCheckKey{}, func(call context.Context) error {
-			if err := existing(call); err != nil {
-				return err
+	return withServiceTurnState(ctx, func(s *serviceTurnState) {
+		if existing := s.imProjectSourceCheck; existing != nil {
+			s.imProjectSourceCheck = func(call context.Context) error {
+				if err := existing(call); err != nil {
+					return err
+				}
+				return check(call)
 			}
-			return check(call)
-		})
-	}
-	return context.WithValue(ctx, imProjectSourceCheckKey{}, check)
+			return
+		}
+		s.imProjectSourceCheck = check
+	})
 }
 
 // CheckIMProjectSources runs the current turn's composed server source checks
@@ -463,19 +456,19 @@ func CheckIMProjectSources(ctx context.Context) error {
 	if ctx == nil {
 		return types.ErrIMSandboxDenied
 	}
-	check, _ := ctx.Value(imProjectSourceCheckKey{}).(func(context.Context) error)
-	if check == nil {
+	s := serviceTurnStateFromContext(ctx)
+	if s == nil || s.imProjectSourceCheck == nil {
 		return nil
 	}
-	return check(ctx)
+	return s.imProjectSourceCheck(ctx)
 }
 
 func (m *imGuardedSandbox) revalidate(ctx context.Context, sessionID string) error {
 	if err := types.CheckOriginalInputs(ctx); err != nil {
 		return err
 	}
-	if check, ok := ctx.Value(imProjectSourceCheckKey{}).(func(context.Context) error); ok {
-		if err := check(ctx); err != nil {
+	if s := serviceTurnStateFromContext(ctx); s != nil && s.imProjectSourceCheck != nil {
+		if err := s.imProjectSourceCheck(ctx); err != nil {
 			return err
 		}
 	}
@@ -488,7 +481,7 @@ func (m *imGuardedSandbox) revalidate(ctx context.Context, sessionID string) err
 		return types.ErrIMSandboxDenied
 	}
 	if pin.grant.AllowSkills {
-		verifier, ok := ctx.Value(imSkillRevalidatorKey{}).(imSkillRevalidator)
+		verifier, ok := imSkillRevalidatorFromContext(ctx)
 		if !ok || verifier == nil {
 			return errors.New("octo sandbox: Skill authorization unavailable")
 		}

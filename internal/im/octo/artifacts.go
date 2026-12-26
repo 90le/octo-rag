@@ -276,23 +276,27 @@ func (a *Adapter) sendGeneratedFile(
 		},
 	)
 	fileKeyHash := sha256.Sum256(identity)
-	if source, ok := ctx.Value(frozenOriginalKey{}).(string); ok {
+	octoState := octoTurnStateFromContext(ctx)
+	if octoState != nil && octoState.hasFrozenOriginal {
 		// A user message can authorize one direct original. The action key
 		// stays fixed across retry; the receipt identity pins the actual release.
 		fileKeyHash = sha256.Sum256([]byte("octo.original.v1"))
-		identity = append(identity, source...)
+		identity = append(identity, octoState.frozenOriginal...)
 	}
 	clientMessageID := uuid.NewSHA1(uuid.NameSpaceOID, identity).String()
 	fileKey := hex.EncodeToString(fileKeyHash[:])
-	if key, ok := ctx.Value(batchObjectKey{}).(string); ok && key != "" {
-		fileKey = key
+	if octoState != nil && octoState.batchObject != "" {
+		fileKey = octoState.batchObject
 	}
 	turn := fileTurn{tenant: a.tenantID, channel: a.channelID, source: in.MessageID}
 	journal := a.fileDeliveryStore()
 	if journal == nil {
 		return a.fileFailure(ctx, in, "journal_unavailable", nil)
 	}
-	owner, _ := ctx.Value(fileDeliveryOwnerKey{}).(string)
+	owner := ""
+	if octoState != nil {
+		owner = octoState.fileDeliveryOwner
+	}
 	if err := journal.start(ctx, turn, owner); err != nil {
 		if errors.Is(err, errFileDeliveryUncertain) || errors.Is(err, errFileDeliveryFenced) {
 			return a.fileFailure(ctx, in, "delivery_uncertain", nil)

@@ -196,7 +196,7 @@ func TestSkillActivationScriptRequiresVerifiedInstallationAndLiveSelection(t *te
 	turn := svc.skillEngineContext(ctx, activationAgent(t, db, "alpha"), &types.AgentConfig{
 		SkillsEnabled: true, TenantSkills: []*types.TenantSkillEntity{row},
 	}, true)
-	guard, ok := turn.Value(skillTurnGuardKey{}).(skillTurnGuard)
+	guard, ok := skillTurnGuardFromContext(turn)
 	require.True(t, ok && guard())
 	b.Action = "deselect"
 	require.NoError(t, s.ChangeSkillGrants(ctx, 7, b))

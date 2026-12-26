@@ -74,7 +74,7 @@ func newChannelTestTurn(t *testing.T) *channelTestTurn {
 	ctx = types.WithIMKnowledgeScope(ctx, []string{"kb", "other"})
 	ctx = types.WithChannelCollaboration(ctx, f.capability)
 	ctx = types.WithCollaborationQuery(ctx, "compare two reports")
-	f.ctx = context.WithValue(ctx, childSourceKey{}, childSource{
+	f.ctx = withChildSource(ctx, childSource{
 		Agent: agents.agent, ModelID: "chat", SandboxConfigID: "parent-pin",
 	})
 	f.cfg = &types.AgentConfig{
@@ -301,7 +301,7 @@ type channelWorkerObservation struct {
 }
 
 func (f *channelTestTurn) observe(ctx context.Context, req *types.QARequest) channelWorkerObservation {
-	ctx = context.WithValue(ctx, childSourceKey{}, childSource{Agent: req.CustomAgent, ModelID: req.SummaryModelID})
+	ctx = withChildSource(ctx, childSource{Agent: req.CustomAgent, ModelID: req.SummaryModelID})
 	toolsForWorker := tools.NewToolRegistry()
 	toolsForWorker.RegisterTool(tools.NewTodoWriteTool())
 	toolsForWorker.RegisterTool(tools.NewReadFileTool(nil))
@@ -560,14 +560,15 @@ func TestChannelCollaborationGroupRevocationIsLocalAndSharedWorkersStayReadOnly(
 	second.capability.ChatID, second.capability.ScopeID = "room-2", "scope-2"
 	second.capability.SessionID = "parent-2"
 	second.ctx = types.WithChannelCollaboration(second.ctx, second.capability)
-	second.ctx = context.WithValue(second.ctx, childSourceKey{}, first.ctx.Value(childSourceKey{}))
+	firstSource, _ := childSourceFromContext(first.ctx)
+	second.ctx = withChildSource(second.ctx, firstSource)
 	var err error
 	second.scope, err = channelCollaborationScope(second.ctx, second.capability, "parent-2", "turn-2")
 	require.NoError(t, err)
 	s := first.service
 	observations := make(chan channelWorkerObservation, 2)
 	s.Bind(&collaborationSessions{run: func(ctx context.Context, req *types.QARequest, _ *event.EventBus) error {
-		ctx = context.WithValue(ctx, childSourceKey{}, childSource{Agent: req.CustomAgent, ModelID: req.SummaryModelID})
+		ctx = withChildSource(ctx, childSource{Agent: req.CustomAgent, ModelID: req.SummaryModelID})
 		saved, err := inheritedConfigFromBinding(ctx)
 		if err != nil || saved == nil {
 			return collaboration.ErrScope
@@ -934,7 +935,7 @@ func TestMemberDirectWhileDelegated(t *testing.T) {
 	require.Equal(t, "a", got.req.CustomAgent.ID)
 	require.Len(t, got.req.Attachments, 1)
 	require.Equal(t, "im-only.txt", got.req.Attachments[0].FileName)
-	source := f.ctx.Value(childSourceKey{}).(childSource)
+	source, _ := childSourceFromContext(f.ctx)
 	require.Equal(t, source.Agent.ID, got.req.CustomAgent.ID)
 	require.True(t, source.Agent.Config.EntryEnabled())
 	req := &types.QARequest{CustomAgent: source.Agent, Query: "compare two reports", Session: &types.Session{ID: "web-direct", TenantID: 7, UserID: "u"}}

@@ -185,8 +185,10 @@ func TestOctoArtifactE2EFaultInjection(t *testing.T) {
 		collector := appservice.NewArtifactCollector(nil, files, nil, nil, appservice.ArtifactCollectorConfig{})
 		req := f.admit(t, "owner", "group", "请生成并发送 report.txt", "")
 		ctx := f.service.businessContext(req.ctx, req, req.scope)
-		ctx = context.WithValue(ctx, outputBindingKey{}, req.octoBinding)
-		ctx = context.WithValue(ctx, textOutputKey{}, &textOutputStage{})
+		ctx = withIMTurnState(ctx, func(s *imTurnState) {
+			s.outputBinding = req.octoBinding
+			s.textOutput = &textOutputStage{}
+		})
 		msg := &types.Message{ID: "msg-storage-fail", SessionID: req.session.ID, Role: "assistant"}
 		bindTextOutput(ctx, msg)
 		f.service.artifactCollector = collector

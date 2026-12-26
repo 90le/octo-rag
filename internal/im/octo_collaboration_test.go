@@ -807,8 +807,8 @@ func TestOctoCollaborationStopTargetCannotCrossTurns(t *testing.T) {
 	newer := &inflightEntry{cancel: cancel}
 	s.inflight.Store(key, older)
 	s.inflight.Store(key, newer)
-	s.storeInflightMapping(context.WithValue(ctx, inflightContextKey{}, newer), key, "s", "new")
-	s.storeInflightMapping(context.WithValue(ctx, inflightContextKey{}, older), key, "s", "old")
+	s.storeInflightMapping(withIMTurnState(ctx, func(s *imTurnState) { s.inflight = newer }), key, "s", "new")
+	s.storeInflightMapping(withIMTurnState(ctx, func(s *imTurnState) { s.inflight = older }), key, "s", "old")
 	s.clearInflightMapping(ctx, key, "s", "old")
 	_, messageID, ok := s.loadInflightMapping(ctx, key)
 	require.True(t, ok)
@@ -824,7 +824,9 @@ func TestOctoCollaborationStopTargetCannotCrossTurns(t *testing.T) {
 
 func TestOctoCollaborationCountsOnlyPublishedCitations(t *testing.T) {
 	turn := &octoTeamTurn{}
-	ctx := context.WithValue(octoCitationContext(), octoTeamTurnKey{}, turn)
+	ctx := withIMTurnState(octoCitationContext(), func(s *imTurnState) {
+		s.octoTeamTurn = turn
+	})
 	service := &Service{knowledgeService: &octoCitationKnowledge{rows: map[string]*types.Knowledge{
 		"one":   {ID: "one", TenantID: 1, KnowledgeBaseID: "kb", Title: "同名报告", EnableStatus: "enabled"},
 		"two":   {ID: "two", TenantID: 1, KnowledgeBaseID: "kb", Title: "同名报告", EnableStatus: "enabled"},
@@ -868,9 +870,10 @@ func TestOctoOwnerUsageRequiresSamePrivateConversation(t *testing.T) {
 	call := f.run(t, f.input(t, "owner", "", "请分析本季度市场"))
 	capability := types.ChannelCollaborationFromContext(call.ctx)
 	require.NotNil(t, capability)
-	turn, ok := call.ctx.Value(octoTeamTurnKey{}).(*octoTeamTurn)
-	require.True(t, ok)
-	id := turn.id
+	st := imTurnStateFromContext(call.ctx)
+	require.NotNil(t, st)
+	require.NotNil(t, st.octoTeamTurn)
+	id := st.octoTeamTurn.id
 	capability.Bind(types.ChannelCollaborationControl{ReadUsage: func(context.Context) *types.CollaborationUsage {
 		return &types.CollaborationUsage{
 			Summary: types.AttemptTotals{Calls: 1, TotalTokens: 378},

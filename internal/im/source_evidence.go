@@ -19,8 +19,6 @@ type sourceEvidenceCheck struct {
 	RequireSources        bool
 }
 
-type imSourceProofKey struct{}
-
 type imSourceProof struct {
 	mu      sync.Mutex
 	refs    types.References
@@ -32,15 +30,17 @@ func withIMSourceProof(
 	ctx context.Context, verify func(context.Context, types.References, string) error,
 ) (context.Context, *imSourceProof) {
 	proof := &imSourceProof{verify: verify}
-	return context.WithValue(ctx, imSourceProofKey{}, proof), proof
+	return withIMTurnState(ctx, func(s *imTurnState) {
+		s.sourceProof = proof
+	}), proof
 }
 
 func imSourceProofFromContext(ctx context.Context) *imSourceProof {
-	if ctx == nil {
+	st := imTurnStateFromContext(ctx)
+	if st == nil {
 		return nil
 	}
-	proof, _ := ctx.Value(imSourceProofKey{}).(*imSourceProof)
-	return proof
+	return st.sourceProof
 }
 
 func (p *imSourceProof) record(refs []*types.SearchResult, quality string) {

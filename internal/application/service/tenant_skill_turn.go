@@ -59,10 +59,7 @@ func filterSkillGrants(ctx context.Context, repo repository.TenantSkillRepositor
 	}), nil
 }
 
-type (
-	skillTurnGuardKey struct{}
-	skillTurnGuard    func() bool
-)
+type skillTurnGuard func() bool
 
 // Attach the read-only source only to this engine. Do not inherit a
 // parent's extra grants in a delegated engine or expose shared workspaces.
@@ -86,10 +83,12 @@ func (s *sessionService) skillEngineContext(ctx context.Context, a *types.Custom
 		if len(filtered) == 0 && !types.HasIMKnowledgeScope(ctx) {
 			cfg.SkillsEnabled = false
 		}
-		ctx = context.WithValue(ctx, skillTurnGuardKey{}, skillTurnGuard(func() bool {
-			fresh, err := current()
-			return err == nil && slices.Equal(filtered, fresh)
-		}))
+		ctx = withServiceTurnState(ctx, func(s *serviceTurnState) {
+			s.skillTurnGuard = skillTurnGuard(func() bool {
+				fresh, err := current()
+				return err == nil && slices.Equal(filtered, fresh)
+			})
+		})
 	}
 	if !allowPrompts || a.TenantID != tenant || cfg.SharedAgentReadOnly || cfg.SkillInstallMode() || (a.Config.SkillsSelectionMode != "all" && a.Config.SkillsSelectionMode != "selected") {
 		return ctx

@@ -45,8 +45,6 @@ func preparedFileFinalizingWaitTimeout(core time.Duration) time.Duration {
 // KB-wide content hash. Keep this authority in a private context value: file
 // upload callers can provide metadata and a channel label, but cannot request
 // the duplicate-content exception by supplying either of them.
-type preparedFileImportContextKey struct{}
-
 var errPreparedFileOwnedByAnotherSource = errors.New("document duplicates another source; existing document was preserved")
 
 type preparedFileImportScope struct {
@@ -61,14 +59,21 @@ func withPreparedFileImport(ctx context.Context, ds *types.DataSource, candidate
 		(ds.Type != types.ConnectorTypeGitHub && ds.Type != localfolder.Type) {
 		return ctx
 	}
-	return context.WithValue(ctx, preparedFileImportContextKey{}, preparedFileImportScope{
-		tenantID: ds.TenantID, kbID: ds.KnowledgeBaseID, sourceID: ds.ID, candidate: candidate,
+	return withServiceTurnState(ctx, func(s *serviceTurnState) {
+		s.preparedFileImport = preparedFileImportScope{
+			tenantID: ds.TenantID, kbID: ds.KnowledgeBaseID, sourceID: ds.ID, candidate: candidate,
+		}
+		s.hasPreparedFileImport = true
 	})
 }
 
 func isPreparedFileImport(ctx context.Context, tenantID uint64, kbID string, metadata map[string]string) bool {
-	scope, ok := ctx.Value(preparedFileImportContextKey{}).(preparedFileImportScope)
-	return ok && metadata != nil && scope.tenantID == tenantID && scope.kbID == kbID &&
+	st := serviceTurnStateFromContext(ctx)
+	if st == nil || !st.hasPreparedFileImport || metadata == nil {
+		return false
+	}
+	scope := st.preparedFileImport
+	return scope.tenantID == tenantID && scope.kbID == kbID &&
 		scope.sourceID != "" && scope.candidate != "" &&
 		metadata["datasource_id"] == scope.sourceID && metadata["external_id"] == scope.candidate
 }

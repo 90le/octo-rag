@@ -27,20 +27,19 @@ var (
 	errWikiRewriteQuality = errors.New("wiki rewrite failed quality checks")
 )
 
-type (
-	wikiCorrectionKey struct{}
-	wikiMeterKey      struct{}
-	wikiMeter         struct {
-		batch  *wikiProgressBatch
-		claims []types.WikiProgressClaim
-	}
-)
+type wikiMeter struct {
+	batch  *wikiProgressBatch
+	claims []types.WikiProgressClaim
+}
 
 func (b *wikiProgressBatch) meter(ctx context.Context, claims ...types.WikiProgressClaim) context.Context {
 	if b == nil || len(claims) == 0 {
 		return ctx
 	}
-	return context.WithValue(ctx, wikiMeterKey{}, wikiMeter{b, claims})
+	return withServiceTurnState(ctx, func(s *serviceTurnState) {
+		s.wikiMeter = wikiMeter{b, claims}
+		s.hasWikiMeter = true
+	})
 }
 
 func (m wikiMeter) record(ctx context.Context, calls, tokens int) error {

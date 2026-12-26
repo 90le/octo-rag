@@ -1,0 +1,100 @@
+package im
+
+import (
+	"context"
+	"slices"
+)
+
+// imTurnStateKey is unexported and deliberately NOT registered in
+// types.ContextKeysClonedAcrossDetach so logger.CloneContext never leaks
+// request-scoped IM turn state across detached clones.
+type imTurnStateKey struct{}
+
+// imTurnState consolidates private per-turn IM execution, delivery, progress,
+// and collaboration state behind a single copy-on-write context carrier.
+type imTurnState struct {
+	artifactTurn            *imArtifactTurn
+	octoArtifactGuard       bool
+	fileRequest             bool
+	saveOnly                bool
+	hasSaveOnly             bool
+	completionState         *imCompletionState
+	finalDeliveryCommit     func(context.Context) error
+	executionContext        string
+	octoTeamTurn            *octoTeamTurn
+	resumingTeam            func(context.Context) error
+	liveOctoChannel         *IMChannel
+	externalFileOrigins     []externalFileOrigin
+	hasExternalFileOrigins  bool
+	externalSources         *externalSources
+	privateOriginalTurn     bool
+	knowledgeDelivery       *knowledgeDeliveryState
+	outputEditOrigin        *outputPointer
+	outputBinding           *octoExecutionBinding
+	octoTaskExecutionState  *octoTaskExecutionState
+	octoTaskTerminalWrite   octoTaskTerminalWriteKind
+	teamOutputOrigins       []string
+	hasTeamOutputOrigins    bool
+	textOutput              *textOutputStage
+	turnAssistantBinding    *octoExecutionBinding
+	projectTurnActive       bool
+	projectTurnFinished     bool
+	projectDeferredDelivery bool
+	projectTurnRequested    bool
+	projectOutputStage      *imProjectOutputStage
+	projectOutputCommitted  bool
+	projectOutputRevision   string
+	projectOutputPointer    bool
+	projectOutputHeadOnly   bool
+	projectOutputReceipt    string
+	projectOutputUncertain  bool
+	relayAuthCache          RelayAuthCacheCarrier
+	sandboxUnavailable      bool
+	inflight                *inflightEntry
+	sourceProof             *imSourceProof
+	teamProgress            *TeamProgressConfig
+	turnQuiescence          func(error)
+	processingProgress      any
+	progressToolsHidden     bool
+}
+
+func (s *imTurnState) clone() *imTurnState {
+	if s == nil {
+		return &imTurnState{}
+	}
+	copied := *s
+	if s.hasExternalFileOrigins {
+		copied.externalFileOrigins = slices.Clone(s.externalFileOrigins)
+	}
+	if s.hasTeamOutputOrigins {
+		copied.teamOutputOrigins = slices.Clone(s.teamOutputOrigins)
+	}
+	if s.teamProgress != nil {
+		tp := *s.teamProgress
+		tp.PlannedNames = slices.Clone(s.teamProgress.PlannedNames)
+		copied.teamProgress = &tp
+	}
+	return &copied
+}
+
+func imTurnStateFromContext(ctx context.Context) *imTurnState {
+	if ctx == nil {
+		return nil
+	}
+	state, _ := ctx.Value(imTurnStateKey{}).(*imTurnState)
+	return state
+}
+
+// withIMTurnState shallow-copies the parent *imTurnState (and clones any owned
+// slices or sub-configs) before invoking mutate so derived or sibling contexts
+// never mutate parent state in-place.
+func withIMTurnState(ctx context.Context, mutate func(*imTurnState)) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	next := imTurnStateFromContext(ctx).clone()
+	if mutate != nil {
+		mutate(next)
+	}
+	return context.WithValue(ctx, imTurnStateKey{}, next)
+}

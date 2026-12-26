@@ -18,8 +18,6 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
-type frozenOriginalKey struct{}
-
 type originalStage struct{ bytes.Buffer }
 
 func (s *originalStage) Write(data []byte) (int, error) {
@@ -297,9 +295,12 @@ func (a *Adapter) DeliverKnowledgeOriginal(ctx context.Context, in *im.IncomingM
 		return denied, nil
 	}
 	frozen, _ := json.Marshal([]any{ref.PolicyRevision, ref.KnowledgeBaseID, ref.KnowledgeID, ref.ResourceID, ref.SourceRevision, ref.SourceSHA256, in.UserID})
-	ctx = context.WithValue(ctx, frozenOriginalKey{}, string(frozen))
 	plan := &originalDeliveryPlan{source: in, ref: ref, attachmentOnly: order.attachmentOnly, pickup: ref.Size > maxGeneratedFileBytes}
-	ctx = context.WithValue(ctx, originalDeliveryKey{}, plan)
+	ctx = withOctoTurnState(ctx, func(s *octoTurnState) {
+		s.frozenOriginal = string(frozen)
+		s.hasFrozenOriginal = true
+		s.originalDelivery = plan
+	})
 	err = a.sendGeneratedFile(ctx, target, ref.Name, stage.Bytes(), "", func() error { return a.verifyOriginalOrder(ctx, in, target, text, order, ref) })
 	if err != nil {
 		var failure *fileFailure

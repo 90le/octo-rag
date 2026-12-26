@@ -30,7 +30,9 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 		return answerevidence.WithContract(ctx, imQuestionText(req.msg))
 	}
 	if req.msg.PrivateOriginalReply() {
-		ctx = context.WithValue(ctx, privateOriginalTurn{}, true)
+		ctx = withIMTurnState(ctx, func(s *imTurnState) {
+			s.privateOriginalTurn = true
+		})
 	}
 	principal := func(current *ExecutionScope) octobusiness.Principal {
 		text := req.msg.Content
@@ -92,7 +94,10 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 		// The report sink and any unstaged fallback must never upload a draft.
 		prohibitSend := octobusiness.ExplicitlyProhibitsFileDelivery(question) ||
 			octobusiness.ExplicitlyProhibitsFileDelivery(p.MessageText)
-		ctx = context.WithValue(ctx, imSaveOnlyKey{}, octobusiness.WantsFileSaveOnly(question))
+		ctx = withIMTurnState(ctx, func(s *imTurnState) {
+			s.saveOnly = octobusiness.WantsFileSaveOnly(question)
+			s.hasSaveOnly = true
+		})
 		sink := func(callCtx context.Context, file *octobusiness.ReportArtifact) error {
 			if prohibitSend || req.msg.PrivateOriginalReply() {
 				return octobusiness.ErrDenied
@@ -144,7 +149,9 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 					turn := &sessionOriginals{service: s, req: req, sender: sender, blockSend: prohibitSend, canList: canList}
 					ctx = octobusiness.WithSessionArtifactsTurn(ctx, turn.lookup, canList)
 					if hasOriginals {
-						ctx = context.WithValue(ctx, knowledgeDeliveryKey{}, &knowledgeDeliveryState{})
+						ctx = withIMTurnState(ctx, func(s *imTurnState) {
+							s.knowledgeDelivery = &knowledgeDeliveryState{}
+						})
 					}
 				}
 			}
@@ -158,7 +165,7 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 func (s *Service) projectAwareReportSink(direct octobusiness.ReportSink) octobusiness.ReportSink {
 	staged := s.stageTextDelivery(direct)
 	return func(callCtx context.Context, file *octobusiness.ReportArtifact) error {
-		if projectStage, _ := callCtx.Value(imProjectOutputStageKey{}).(*imProjectOutputStage); projectStage != nil {
+		if st := imTurnStateFromContext(callCtx); st != nil && st.projectOutputStage != nil {
 			return staged(callCtx, file)
 		}
 		return direct(callCtx, file)
@@ -175,6 +182,6 @@ func GetStringFromChannel(channel *IMChannel, key string) string {
 
 // An explicit save-only request must stay local even before artifact setup.
 func octoSaveOnly(ctx context.Context, question string) bool {
-	saveOnly, _ := ctx.Value(imSaveOnlyKey{}).(bool)
-	return saveOnly || octobusiness.WantsFileSaveOnly(question)
+	st := imTurnStateFromContext(ctx)
+	return (st != nil && st.saveOnly) || octobusiness.WantsFileSaveOnly(question)
 }

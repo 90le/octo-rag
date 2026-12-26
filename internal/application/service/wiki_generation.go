@@ -24,8 +24,6 @@ const wikiGenerationPageSize = 50
 // WikiGenerationRetryLimit is the maximum number of documents per request.
 const WikiGenerationRetryLimit = 20
 
-type wikiRetryStreamKey struct{}
-
 // collectWikiRetryStream buffers the stream and accepts only a complete
 // answer. A dropped connection must not publish incomplete Wiki content.
 func collectWikiRetryStream(

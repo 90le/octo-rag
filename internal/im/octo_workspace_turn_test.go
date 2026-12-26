@@ -174,11 +174,18 @@ func TestIMProjectStartUsesExplicitIntentOnly(t *testing.T) {
 			if tc.marker {
 				ctx = WithIMProjectTurnRequest(ctx)
 			}
-			if tc.saveOnly {
-				ctx = context.WithValue(ctx, imSaveOnlyKey{}, true)
-			}
-			if tc.fileRequest {
-				ctx = context.WithValue(ctx, imFileRequestKey{}, true)
+			if tc.saveOnly || tc.fileRequest {
+				saveOnly := tc.saveOnly
+				fileReq := tc.fileRequest
+				ctx = withIMTurnState(ctx, func(s *imTurnState) {
+					if saveOnly {
+						s.saveOnly = true
+						s.hasSaveOnly = true
+					}
+					if fileReq {
+						s.fileRequest = true
+					}
+				})
 			}
 			_, turn, executed, err := service.startIMProjectTurn(ctx, "assistant-1")
 			require.NoError(t, err)
@@ -419,16 +426,20 @@ func projectOutputContextFor(t *testing.T, f *resendFixture, question string) (c
 	f.service.artifactCollector = collector
 	f.files.files["draft.txt"] = []byte("hello")
 	f.files.files["report.pdf"] = []byte("report")
-	ctx := context.WithValue(req.ctx, outputBindingKey{}, req.octoBinding)
-	ctx = context.WithValue(ctx, textOutputKey{}, &textOutputStage{})
+	ctx := withIMTurnState(req.ctx, func(s *imTurnState) {
+		s.outputBinding = req.octoBinding
+		s.textOutput = &textOutputStage{}
+	})
 	ctx = f.service.businessContext(ctx, req, req.scope)
 	ctx = f.service.beginIMArtifactTurn(ctx, req)
 	msg := &types.Message{ID: "answer", SessionID: req.session.ID, Role: "assistant"}
 	require.NoError(t, f.service.db.Exec("INSERT INTO messages VALUES (?,?,'assistant',false,NULL)", msg.ID, msg.SessionID).Error)
 	bindTextOutput(ctx, msg)
-	ctx = context.WithValue(ctx, imProjectOutputStageKey{}, &imProjectOutputStage{})
-	ctx = context.WithValue(ctx, imProjectDeferredDeliveryKey{}, true)
-	ctx = context.WithValue(ctx, imProjectTurnActiveKey{}, true)
+	ctx = withIMTurnState(ctx, func(s *imTurnState) {
+		s.projectOutputStage = &imProjectOutputStage{}
+		s.projectDeferredDelivery = true
+		s.projectTurnActive = true
+	})
 	log := &projectOrderLog{}
 	t.Cleanup(req.cancel)
 	return ctx, req, msg, collector, log
@@ -928,7 +939,10 @@ func TestIMProjectReportSinkDoesNotSendBeforeCommit(t *testing.T) {
 			f := newResendFixture(t)
 			ctx, _, _, collector, _ := projectOutputContext(t, f)
 			if !saveOnly {
-				ctx = context.WithValue(ctx, imSaveOnlyKey{}, false)
+				ctx = withIMTurnState(ctx, func(s *imTurnState) {
+					s.saveOnly = false
+					s.hasSaveOnly = true
+				})
 			}
 			directSends := 0
 			sink := f.service.projectAwareReportSink(func(context.Context, *octobusiness.ReportArtifact) error {
@@ -946,7 +960,10 @@ func TestIMProjectReportSinkDoesNotSendBeforeCommit(t *testing.T) {
 			require.Zero(t, collector.persistText)
 			require.Zero(t, collector.persistBinary)
 
-			stage, _ := ctx.Value(imProjectOutputStageKey{}).(*imProjectOutputStage)
+			var stage *imProjectOutputStage
+			if st := imTurnStateFromContext(ctx); st != nil {
+				stage = st.projectOutputStage
+			}
 			require.NotNil(t, stage)
 			stage.mu.Lock()
 			require.Len(t, stage.text, 1)

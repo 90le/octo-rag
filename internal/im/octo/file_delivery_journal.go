@@ -81,8 +81,6 @@ func (a *Adapter) fileDeliveryStore() fileDeliveryJournal {
 	return &dbFileDeliveryJournal{db: a.db}
 }
 
-type fileDeliveryOwnerKey struct{}
-
 func (a *Adapter) startFileDeliveryTurn(ctx context.Context, source string) (context.Context, error) {
 	journal := a.fileDeliveryStore()
 	turn := fileTurn{tenant: a.tenantID, channel: a.channelID, source: source}
@@ -91,7 +89,9 @@ func (a *Adapter) startFileDeliveryTurn(ctx context.Context, source string) (con
 	}
 	// The owner is shared by this execution's context. The turn row is created
 	// lazily by the first file attempt, not by ordinary text messages.
-	return context.WithValue(ctx, fileDeliveryOwnerKey{}, uuid.NewString()), nil
+	return withOctoTurnState(ctx, func(s *octoTurnState) {
+		s.fileDeliveryOwner = uuid.NewString()
+	}), nil
 }
 
 func (j *dbFileDeliveryJournal) lockTurn(tx *gorm.DB, t fileTurn) (fileDeliveryEntry, error) {
@@ -210,7 +210,7 @@ func (j *dbFileDeliveryJournal) reserve(
 			return lookup.Error
 		}
 		if lookup.RowsAffected == 1 {
-			if _, frozen := ctx.Value(frozenOriginalKey{}).(string); frozen && (existing.ClientMsgNo != entry.ClientMsgNo || existing.ContentHash != entry.ContentHash || existing.FileName != entry.FileName) {
+			if st := octoTurnStateFromContext(ctx); st != nil && st.hasFrozenOriginal && (existing.ClientMsgNo != entry.ClientMsgNo || existing.ContentHash != entry.ContentHash || existing.FileName != entry.FileName) {
 				return errFileDeliveryFenced
 			}
 			switch existing.State {

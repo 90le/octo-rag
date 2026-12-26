@@ -7,8 +7,6 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
-type agentSetupSandboxKey struct{}
-
 // agentSetupSandbox belongs only to synchronous attachment staging and tool
 // registration. Do not put it on the execution context: child turns, tool
 // operations, recovery and cleanup must perform their own live checks.
@@ -42,7 +40,7 @@ func (s *agentService) prepareAgentSandbox(ctx context.Context, session string, 
 }
 
 func (s *agentService) setupSandbox(ctx context.Context, session, config string, install bool) *agentSetupSandbox {
-	r, _ := ctx.Value(agentSetupSandboxKey{}).(*agentSetupSandbox)
+	r := agentSetupSandboxFromContext(ctx)
 	tenant, _ := types.TenantIDFromContext(ctx)
 	if r == nil || r.service != s || r.session != session || r.config != config || r.tenant != tenant ||
 		r.install != install || r.im != types.HasIMKnowledgeScope(ctx) || agentSandboxBlocked(ctx) || ctx.Err() != nil {
@@ -65,7 +63,7 @@ func (s *agentService) engineSandboxContext(ctx context.Context, session string,
 		denied.layout = fallbackSessionWorkspaceLayout(s.hostSandbox, r.config)
 		r = &denied
 	}
-	return context.WithValue(ctx, agentSetupSandboxKey{}, r)
+	return withAgentSetupSandbox(ctx, r)
 }
 
 func (s *agentService) registrationSandbox(ctx context.Context, session string, cfg *types.AgentConfig) (sandbox.Manager, SandboxPin, error) {

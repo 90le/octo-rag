@@ -313,7 +313,7 @@ func (s *sessionService) GetOwnedSession(ctx context.Context, id string) (*types
 	tenantID := types.MustTenantIDFromContext(ctx)
 	userID := sessionUserIDFromContext(ctx)
 	session, err := s.sessionRepo.Get(ctx, tenantID, userID, id)
-	if strict, _ := ctx.Value(webSandboxReadKey{}).(bool); err == nil && strict {
+	if err == nil && isWebSandboxRead(ctx) {
 		if err := s.attachWebSandboxOrigin(ctx, session); err != nil {
 			return nil, err
 		}
@@ -1209,27 +1209,13 @@ func (s *sessionService) GenerateTitleAsync(
 ) {
 	// Use context tenant (effective tenant when using shared agent) so ListModels/GetChatModel find the agent's model.
 	// The session row itself is still updated by its persisted tenant/user owner scope.
-	tenantID := ctx.Value(types.TenantIDContextKey)
-	requestID := ctx.Value(types.RequestIDContextKey)
-	language := ctx.Value(types.LanguageContextKey)
-	// Keep the Langfuse trace handle so the async title generation shows up
-	// as a child of the same trace as the originating chat request.
-	langfuseTrace := ctx.Value(types.LangfuseTraceContextKey)
+	// Keep request ID, language, and Langfuse trace handle so the async title
+	// generation appears as a child of the originating chat request trace.
+	bgCtx := context.Background()
+	if ctx != nil {
+		bgCtx = logger.CloneContext(ctx)
+	}
 	go func() {
-		bgCtx := context.Background()
-		if tenantID != nil {
-			bgCtx = context.WithValue(bgCtx, types.TenantIDContextKey, tenantID)
-		}
-		if requestID != nil {
-			bgCtx = context.WithValue(bgCtx, types.RequestIDContextKey, requestID)
-		}
-		if language != nil {
-			bgCtx = context.WithValue(bgCtx, types.LanguageContextKey, language)
-		}
-		if langfuseTrace != nil {
-			bgCtx = context.WithValue(bgCtx, types.LangfuseTraceContextKey, langfuseTrace)
-		}
-
 		// Skip if title already exists
 		if session.Title != "" {
 			return

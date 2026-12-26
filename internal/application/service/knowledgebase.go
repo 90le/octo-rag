@@ -1090,7 +1090,7 @@ func (s *knowledgeBaseService) ProcessKBDelete(ctx context.Context, t *asynq.Tas
 	var knowledgeIDs []string
 
 	// Set tenant context for downstream services
-	ctx = context.WithValue(ctx, types.TenantIDContextKey, tenantID)
+	ctx = types.WithTenantScope(ctx, tenantID, nil, "")
 	defer func() {
 		// Wiki rows are independent of the vector engine. Run this on every
 		// return path — including SkipRetry — with its own timeout so a slow

@@ -46,7 +46,7 @@ func TestCollaborationEmptyKBRoleReuse(t *testing.T) {
 	require.Equal(t, a.Config.Collaboration.Members, policy.Members)
 	require.Equal(t, types.PolicySourceLegacyAuto, policy.PolicySources[types.CollaborationFieldTimeoutSeconds])
 	require.Equal(t, types.PolicySourceLegacyAuto, policy.PolicySources[types.CollaborationFieldMaxConcurrency])
-	lead := context.WithValue(ctx, childSourceKey{}, childSource{Agent: a, ModelID: "chat"})
+	lead := withChildSource(ctx, childSource{Agent: a, ModelID: "chat"})
 	lead = types.WithCollaborationQuery(lead, "format this answer")
 	require.NoError(t, s.attach(lead, &agent.AgentEngine{}, tools.NewToolRegistry(),
 		&types.AgentConfig{Collaboration: policy}, "lead", "lead-turn"))
@@ -70,7 +70,7 @@ func TestCollaborationEmptyKBRoleReuse(t *testing.T) {
 			if tc.id != "" {
 				host := *a
 				host.ID = "other-lead"
-				source = context.WithValue(ctx, childSourceKey{}, childSource{Agent: &host, ModelID: "chat"})
+				source = withChildSource(ctx, childSource{Agent: &host, ModelID: "chat"})
 			}
 			member := types.CollaborationMember{Name: "layout", AgentID: tc.id}
 			raw, err := s.snapshotMember(source, parent, []string{tools.ToolSearchKnowledge}, member)
@@ -144,7 +144,7 @@ func TestCollaborationSpecialistSkillRevocationAndRegrant(t *testing.T) {
 		AgentMode: types.AgentModeSmartReasoning, SandboxConfigID: "cfg", SkillsSelectionMode: "none",
 	}}
 	agents.lead = host
-	ctx = context.WithValue(ctx, childSourceKey{}, childSource{Agent: host, ModelID: "chat"})
+	ctx = withChildSource(ctx, childSource{Agent: host, ModelID: "chat"})
 	parent := &types.AgentConfig{SandboxConfigID: "cfg", AssistantAccess: types.AssistantAccessConfirm, WebSearchProviderID: "unused"}
 	member := types.CollaborationMember{Name: "layout", AgentID: a.ID, SkillNames: []string{c.Name}}
 	snapshot := func(turn context.Context, m types.CollaborationMember) (string, error) {
@@ -185,7 +185,7 @@ func TestCollaborationSpecialistSkillRevocationAndRegrant(t *testing.T) {
 	_, err = snapshot(ctx, types.CollaborationMember{Name: "copy", SkillNames: member.SkillNames})
 	require.Error(t, err, "an inherited worker cannot borrow a specialist grant")
 	for _, denied := range []context.Context{
-		context.WithValue(ctx, agentSandboxBlockedKey{}, true),
+		withAgentSandboxBlocked(ctx, true),
 		types.WithCollaborationQuery(ctx, "不要使用技能，直接排版"),
 		types.WithCollaborationQuery(ctx, "禁止使用沙箱"),
 		types.WithIMSandboxGrant(ctx, types.IMSandboxGrant{
@@ -311,7 +311,7 @@ func TestCollaborationMemberInstructionsWithoutSandbox(t *testing.T) {
 	s.Bind(session)
 	host := &types.CustomAgent{ID: "lead", TenantID: 7, Config: types.CustomAgentConfig{AgentMode: types.AgentModeSmartReasoning, SkillsSelectionMode: "none"}}
 	agents.lead = host
-	ctx = context.WithValue(ctx, childSourceKey{}, childSource{Agent: host, ModelID: "chat"})
+	ctx = withChildSource(ctx, childSource{Agent: host, ModelID: "chat"})
 	_, err = s.snapshotMember(ctx, &types.AgentConfig{}, nil, member)
 	require.Error(t, err, "legacy member receives no new independent permission")
 	yes := true

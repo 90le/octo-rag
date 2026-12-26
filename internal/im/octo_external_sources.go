@@ -15,13 +15,10 @@ import (
 	"github.com/google/uuid"
 )
 
-type (
-	externalSourcesKey struct{}
-	externalSource     struct {
-		token, name, evidence, status, member string
-		check                                 func(context.Context) error
-	}
-)
+type externalSource struct {
+	token, name, evidence, status, member string
+	check                                 func(context.Context) error
+}
 
 type externalSources struct {
 	parse      func(context.Context, *types.ReadRequest) (*types.ReadResult, error)
@@ -268,7 +265,11 @@ func (s *externalSources) cite(refs []string) error {
 }
 
 func renderExternalSources(ctx context.Context, answer string, local ...*types.SearchResult) string {
-	s, _ := ctx.Value(externalSourcesKey{}).(*externalSources)
+	st := imTurnStateFromContext(ctx)
+	var s *externalSources
+	if st != nil {
+		s = st.externalSources
+	}
 	if s == nil || strings.TrimSpace(answer) == "NO_REPLY" {
 		return answer
 	}

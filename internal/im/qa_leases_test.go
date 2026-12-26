@@ -1,7 +1,6 @@
 package im
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -86,7 +85,7 @@ func TestLeaseStopTargets(t *testing.T) {
 	svc.clearInflightMapping(ctx, "person", "session", "answer")
 	require.Equal(t, "session:next", client.Get(ctx, plain).Val())
 	require.Equal(t, time.Minute, s.TTL(plain))
-	svc.clearInflightMapping(context.WithValue(ctx, inflightContextKey{}, &inflightEntry{native: &run}), "person", "session", "answer")
+	svc.clearInflightMapping(withIMTurnState(ctx, func(s *imTurnState) { s.inflight = &inflightEntry{native: &run} }), "person", "session", "answer")
 	renew(run.key(), msg, "native", 0)
 	require.False(t, s.Exists(run.key()))
 }

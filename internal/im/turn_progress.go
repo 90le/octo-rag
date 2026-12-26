@@ -30,8 +30,6 @@ func octoPreparationRoute(req *qaRequest) (early, singleFile, hasFiles bool) {
 	return true, false, false
 }
 
-type progressToolsHiddenKey struct{}
-
 type turnProgress struct {
 	card      ProcessingProgress
 	started   bool
@@ -65,10 +63,13 @@ func (d *turnProgress) start(ctx *context.Context, req *qaRequest, team *octoTea
 	msg := cloneOctoIncoming(req.msg)
 	d.card = notifier.StartProcessingProgress(cardCtx, &msg)
 	if d.card != nil {
-		*ctx = context.WithValue(*ctx, processingProgressContextKey{}, d.card)
-		if !d.showTools {
-			*ctx = context.WithValue(*ctx, progressToolsHiddenKey{}, true)
-		}
+		hideTools := !d.showTools
+		*ctx = withIMTurnState(*ctx, func(s *imTurnState) {
+			s.processingProgress = d.card
+			if hideTools {
+				s.progressToolsHidden = true
+			}
+		})
 		for _, stage := range d.pending {
 			d.report(stage)
 		}

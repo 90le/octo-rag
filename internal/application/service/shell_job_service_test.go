@@ -954,7 +954,7 @@ func TestShellJobCursorIsSharedAcrossReplicas(t *testing.T) {
 		opts = gotOpts
 		return &sandbox.ExecuteResult{ExitCode: 0, Stdout: `{"meta":{"work_id":"sj_0123"},"missing":true}`}, nil
 	}
-	readCtx := context.WithValue(context.Background(), shellReadRunKey{}, "m1")
+	readCtx := withShellReadScope(context.Background(), "m1", 0)
 	_, errs := svcB.batchReadViaPinned(readCtx, ref, []string{id}, map[string]string{id: "sbx1"})
 	require.Empty(t, errs)
 	require.Contains(t, script, "SF='5'", "the other replica must resume at the cursor this one stored")

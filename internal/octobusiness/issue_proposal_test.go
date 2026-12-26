@@ -82,7 +82,9 @@ func TestIssueConfirmationStoresOriginalFeedbackOnce(t *testing.T) {
 func TestIssuePreviewRejectsUnverifiedGap(t *testing.T) {
 	service := testService(t)
 	ctx := principalContext(testPrincipal())
-	ctx.Value(retrievalTraceKey{}).(*RetrievalTrace).failed = true
+	trace, ok := retrievalTraceFromContext(ctx)
+	require.True(t, ok)
+	trace.failed = true
 	_, err := service.ProposeIssue(ctx, gapInput())
 	require.ErrorIs(t, err, ErrInvalid)
 	var count int64

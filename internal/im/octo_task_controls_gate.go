@@ -60,8 +60,6 @@ func (s *octoTaskExecutionState) failure() string {
 	return s.failureReason
 }
 
-type octoTaskExecutionStateKey struct{}
-
 type octoTaskTerminalWriteKind string
 
 const (
@@ -69,8 +67,6 @@ const (
 	octoTaskTerminalWriteProgressStopped octoTaskTerminalWriteKind = "progress_stopped"
 	octoTaskTerminalWriteConfirmation    octoTaskTerminalWriteKind = "confirmation"
 )
-
-type octoTaskTerminalWriteKey struct{}
 
 // WithOctoTaskProgressTerminalWrite marks a fixed terminal progress-card edit.
 // The gate still requires the same execution generation, matching owner and
@@ -80,7 +76,9 @@ func WithOctoTaskProgressTerminalWrite(ctx context.Context) context.Context {
 	if ctx == nil {
 		return nil
 	}
-	return context.WithValue(ctx, octoTaskTerminalWriteKey{}, octoTaskTerminalWriteProgress)
+	return withIMTurnState(ctx, func(s *imTurnState) {
+		s.octoTaskTerminalWrite = octoTaskTerminalWriteProgress
+	})
 }
 
 // WithOctoTaskProgressStoppedWrite marks the fixed stopped-state progress card
@@ -90,7 +88,9 @@ func WithOctoTaskProgressStoppedWrite(ctx context.Context) context.Context {
 	if ctx == nil {
 		return nil
 	}
-	return context.WithValue(ctx, octoTaskTerminalWriteKey{}, octoTaskTerminalWriteProgressStopped)
+	return withIMTurnState(ctx, func(s *imTurnState) {
+		s.octoTaskTerminalWrite = octoTaskTerminalWriteProgressStopped
+	})
 }
 
 // WithOctoTaskConfirmationAuxiliaryWrite marks the fixed auxiliary
@@ -101,30 +101,34 @@ func WithOctoTaskConfirmationAuxiliaryWrite(ctx context.Context) context.Context
 	if ctx == nil {
 		return nil
 	}
-	return context.WithValue(ctx, octoTaskTerminalWriteKey{}, octoTaskTerminalWriteConfirmation)
+	return withIMTurnState(ctx, func(s *imTurnState) {
+		s.octoTaskTerminalWrite = octoTaskTerminalWriteConfirmation
+	})
 }
 
 func octoTaskTerminalWriteFromContext(ctx context.Context) octoTaskTerminalWriteKind {
-	if ctx == nil {
+	st := imTurnStateFromContext(ctx)
+	if st == nil {
 		return ""
 	}
-	kind, _ := ctx.Value(octoTaskTerminalWriteKey{}).(octoTaskTerminalWriteKind)
-	return kind
+	return st.octoTaskTerminalWrite
 }
 
 func withOctoTaskExecutionState(ctx context.Context, state *octoTaskExecutionState) context.Context {
 	if ctx == nil || state == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, octoTaskExecutionStateKey{}, state)
+	return withIMTurnState(ctx, func(s *imTurnState) {
+		s.octoTaskExecutionState = state
+	})
 }
 
 func octoTaskExecutionStateFromContext(ctx context.Context) *octoTaskExecutionState {
-	if ctx == nil {
+	st := imTurnStateFromContext(ctx)
+	if st == nil {
 		return nil
 	}
-	state, _ := ctx.Value(octoTaskExecutionStateKey{}).(*octoTaskExecutionState)
-	return state
+	return st.octoTaskExecutionState
 }
 
 // octoTaskGate is the last server-side authority fence before any side effect

@@ -478,7 +478,10 @@ func TestFileDeliveryFencesAnOlderExecution(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		owner, _ := newCtx.Value(fileDeliveryOwnerKey{}).(string)
+		owner := ""
+		if st := octoTurnStateFromContext(newCtx); st != nil {
+			owner = st.fileDeliveryOwner
+		}
 		turn := fileTurn{tenant: a.tenantID, channel: a.channelID, source: msg.MessageID}
 		if err := (&dbFileDeliveryJournal{db: a.db}).start(newCtx, turn, owner); err != nil {
 			t.Fatal(err)

@@ -98,8 +98,6 @@ const maxIMTurnOwners = 128
 
 var errIMTurnNotStarted = errors.New("im turn did not start")
 
-type imTurnQuiescenceKey struct{}
-
 // withIMTurnQuiescence reports whether the admitted turn reached a confirmed
 // quiescent state. A sandbox turn reports only after SealAndStop confirms every
 // affected container stopped; a turn without a sandbox reports lock release.
@@ -107,7 +105,9 @@ func withIMTurnQuiescence(ctx context.Context, notify func(error)) context.Conte
 	if ctx == nil || notify == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, imTurnQuiescenceKey{}, notify)
+	return withIMTurnState(ctx, func(s *imTurnState) {
+		s.turnQuiescence = notify
+	})
 }
 
 // runLockedIMTurn keeps the original renewable lock callback alive throughout
@@ -117,8 +117,8 @@ func (s *Service) runLockedIMTurn(ctx context.Context, session *types.Session, r
 	var notifyOnce sync.Once
 	notify := func(err error) {
 		notifyOnce.Do(func() {
-			if fn, _ := ctx.Value(imTurnQuiescenceKey{}).(func(error)); fn != nil {
-				fn(err)
+			if st := imTurnStateFromContext(ctx); st != nil && st.turnQuiescence != nil {
+				st.turnQuiescence(err)
 			}
 		})
 	}
