@@ -1909,6 +1909,16 @@ func TestStartMaintenanceSessionMarksAndScopesTheSession(t *testing.T) {
 	require.Equal(t, "Skill install", sess.Title)
 }
 
+var (
+	_ SessionPlacer            = failingPlacer{}
+	_ SessionPlacer            = (*maintenancePlacerStub)(nil)
+	_ sandbox.Manager          = (*failingDestroyManager)(nil)
+	_ sandbox.SessionDestroyer = (*failingDestroyManager)(nil)
+	_ sandbox.Manager          = (*panickingDestroyManager)(nil)
+	_ sandbox.SessionDestroyer = (*panickingDestroyManager)(nil)
+	_ sandbox.Manager          = nonDestroyerManager{}
+)
+
 type failingPlacer struct{}
 
 func (failingPlacer) Place(context.Context, sandboxalloc.PlaceRequest) (allocation.Assignment, error) {
@@ -1918,6 +1928,69 @@ func (failingPlacer) Place(context.Context, sandboxalloc.PlaceRequest) (allocati
 func (failingPlacer) Lookup(context.Context, string) (allocation.Assignment, bool, error) {
 	return allocation.Assignment{}, false, nil
 }
+
+func (failingPlacer) Release(context.Context, string) (interfaces.RetiredSession, error) {
+	return interfaces.RetiredSession{}, nil
+}
+
+type maintenancePlacerStub struct {
+	placed             []sandboxalloc.PlaceRequest
+	released           []string
+	releaseContextErrs []error
+	releaseErr         error
+}
+
+func (p *maintenancePlacerStub) Place(
+	_ context.Context, req sandboxalloc.PlaceRequest,
+) (allocation.Assignment, error) {
+	p.placed = append(p.placed, req)
+	return allocation.Assignment{
+		SessionID:      req.SessionID,
+		ConfigTenantID: req.ConfigTenantID,
+		ConfigID:       req.ConfigID,
+	}, nil
+}
+
+func (p *maintenancePlacerStub) Lookup(context.Context, string) (allocation.Assignment, bool, error) {
+	return allocation.Assignment{}, false, nil
+}
+
+func (p *maintenancePlacerStub) Release(
+	ctx context.Context, sessionID string,
+) (interfaces.RetiredSession, error) {
+	p.released = append(p.released, sessionID)
+	p.releaseContextErrs = append(p.releaseContextErrs, ctx.Err())
+	if p.releaseErr != nil {
+		return interfaces.RetiredSession{}, p.releaseErr
+	}
+	return interfaces.RetiredSession{SessionID: sessionID}, nil
+}
+
+type failingDestroyManager struct {
+	installSandboxManager
+	destroyErr error
+}
+
+func (m *failingDestroyManager) DestroySession(context.Context, string) error {
+	return m.destroyErr
+}
+
+type panickingDestroyManager struct {
+	installSandboxManager
+}
+
+func (m *panickingDestroyManager) DestroySession(context.Context, string) error {
+	panic("destroy boom")
+}
+
+type nonDestroyerManager struct{}
+
+func (nonDestroyerManager) Execute(context.Context, *sandbox.ExecuteConfig) (*sandbox.ExecuteResult, error) {
+	return &sandbox.ExecuteResult{ExitCode: 0}, nil
+}
+func (nonDestroyerManager) Cleanup(context.Context) error { return nil }
+func (nonDestroyerManager) GetSandbox() sandbox.Sandbox   { return nil }
+func (nonDestroyerManager) GetType() sandbox.SandboxType  { return sandbox.SandboxTypeE2B }
 
 // A placement failure aborts the operation and must not leave the hidden
 // maintenance session row behind.
@@ -1929,6 +2002,105 @@ func TestStartMaintenanceSessionRemovesTheSessionWhenPlacementFails(t *testing.T
 	_, _, err := fx.svc.startMaintenanceSession(ctx, 7, "cfg-1", "install")
 	require.ErrorContains(t, err, "record install sandbox placement")
 	require.Equal(t, []string{"CreateSession", "DeleteSession"}, fx.sessionCalls)
+}
+
+func TestRunInstallAndRemoveAlwaysReleaseMaintenanceAssignment(t *testing.T) {
+	t.Run("install success releases assignment and keeps session", func(t *testing.T) {
+		fx := newInstallFixture(t)
+		placer := &maintenancePlacerStub{}
+		fx.svc.WithPlacer(placer)
+
+		err := fx.svc.runInstall(context.Background(), 7, "cfg-1", "sk-1", fx.bundle)
+		require.NoError(t, err)
+		require.Len(t, placer.placed, 1)
+		require.Equal(t, allocation.PurposeMaintenance, placer.placed[0].Purpose)
+		require.Equal(t, []string{"sess-1"}, placer.released)
+		require.Equal(t, []string{"CreateSession"}, fx.sessionCalls,
+			"releasing the maintenance assignment must preserve the session transcript")
+	})
+
+	t.Run("install failure still releases assignment", func(t *testing.T) {
+		fx := newInstallFixture(t)
+		fx.agentErr = errAgentBoom
+		placer := &maintenancePlacerStub{}
+		fx.svc.WithPlacer(placer)
+
+		err := fx.svc.runInstall(context.Background(), 7, "cfg-1", "sk-1", fx.bundle)
+		require.Error(t, err)
+		require.Equal(t, []string{"sess-1"}, placer.released)
+		require.Equal(t, []string{"CreateSession"}, fx.sessionCalls)
+	})
+
+	t.Run("remove success releases assignment and keeps session", func(t *testing.T) {
+		fx := newInstallFixture(t)
+		fx.seedInstalledSkill("sk-1", "snap-old", 2)
+		fx.seedInstalledSkill("sk-2", "snap-old", 2)
+		placer := &maintenancePlacerStub{}
+		fx.svc.WithPlacer(placer)
+
+		err := fx.svc.runRemove(context.Background(), 7, "cfg-1", "sk-1")
+		require.NoError(t, err)
+		require.Len(t, placer.placed, 1)
+		require.Equal(t, allocation.PurposeMaintenance, placer.placed[0].Purpose)
+		require.Equal(t, []string{"sess-1"}, placer.released)
+		require.Equal(t, []string{"CreateSession"}, fx.sessionCalls)
+	})
+
+	t.Run("releaseSandbox still calls Release when DestroySession fails", func(t *testing.T) {
+		fx := newInstallFixture(t)
+		placer := &maintenancePlacerStub{}
+		fx.svc.WithPlacer(placer)
+
+		mgr := &failingDestroyManager{destroyErr: errors.New("destroy failed")}
+		fx.svc.releaseSandbox(context.Background(), mgr, "sess-1")
+		require.Equal(t, []string{"sess-1"}, placer.released)
+	})
+
+	t.Run("releaseSandbox still calls Release when DestroySession panics", func(t *testing.T) {
+		fx := newInstallFixture(t)
+		placer := &maintenancePlacerStub{}
+		fx.svc.WithPlacer(placer)
+
+		mgr := &panickingDestroyManager{}
+		require.PanicsWithValue(t, "destroy boom", func() {
+			fx.svc.releaseSandbox(context.Background(), mgr, "sess-1")
+		})
+		require.Equal(t, []string{"sess-1"}, placer.released)
+	})
+
+	t.Run("releaseSandbox still calls Release when mgr lacks SessionDestroyer", func(t *testing.T) {
+		fx := newInstallFixture(t)
+		placer := &maintenancePlacerStub{}
+		fx.svc.WithPlacer(placer)
+
+		fx.svc.releaseSandbox(context.Background(), nonDestroyerManager{}, "sess-1")
+		require.Equal(t, []string{"sess-1"}, placer.released)
+	})
+
+	t.Run("releaseSandbox treats Release error as best-effort", func(t *testing.T) {
+		fx := newInstallFixture(t)
+		placer := &maintenancePlacerStub{releaseErr: errors.New("db unavailable")}
+		fx.svc.WithPlacer(placer)
+
+		require.NotPanics(t, func() {
+			fx.svc.releaseSandbox(context.Background(), fx.sandboxMgr, "sess-1")
+		})
+		require.Equal(t, []string{"sess-1"}, placer.released)
+		require.Equal(t, []string{"sess-1"}, fx.destroyedSandboxes)
+		require.Empty(t, fx.sessionCalls)
+	})
+
+	t.Run("releaseSandbox refreshes expired context before calling Release", func(t *testing.T) {
+		fx := newInstallFixture(t)
+		placer := &maintenancePlacerStub{}
+		fx.svc.WithPlacer(placer)
+
+		expiredCtx, cancel := context.WithCancel(context.Background())
+		cancel()
+		fx.svc.releaseSandbox(expiredCtx, nonDestroyerManager{}, "sess-1")
+		require.Equal(t, []string{"sess-1"}, placer.released)
+		require.Equal(t, []error{nil}, placer.releaseContextErrs)
+	})
 }
 
 const installSkillDir = "/opt/weknora/tenant/skills/pdf-tools"

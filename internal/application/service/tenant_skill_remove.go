@@ -197,8 +197,8 @@ func (s *TenantSkillService) runRemove(
 	if err != nil {
 		return err
 	}
-	// Only the sandbox is released; the session and its messages stay, the
-	// same way an install keeps its transcript.
+	// Only the sandbox and its placement assignment are released; the session
+	// and its messages stay, the same way an install keeps its transcript.
 	defer func() {
 		releaseCtx, cancelRelease := s.cleanupContext(cleanupBase)
 		defer cancelRelease()

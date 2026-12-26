@@ -24,11 +24,21 @@ var errWebUserDeleted = errors.New("repository: web user is deleted")
 // clear the hook with t.Cleanup.
 var afterWebUserLock func(tx *gorm.DB)
 
-type sandboxAllocationRepository struct{ db *gorm.DB }
+// skillInstallStuckTTL mirrors service.skillInstallStuckTTL (60m) without
+// importing internal/application/service (forbidden by config/octo_modules.json).
+const skillInstallStuckTTL = 60 * time.Minute
+
+type sandboxAllocationRepository struct {
+	db  *gorm.DB
+	now func() time.Time
+}
 
 // NewSandboxAllocationRepository builds the allocation repository.
 func NewSandboxAllocationRepository(db *gorm.DB) interfaces.SandboxAllocationRepository {
-	return &sandboxAllocationRepository{db: db}
+	return &sandboxAllocationRepository{
+		db:  db,
+		now: func() time.Time { return time.Now().UTC() },
+	}
 }
 
 // forUpdate adds a row lock on PostgreSQL. SQLite serializes writers already.
@@ -662,6 +672,49 @@ func (r *sandboxAllocationRepository) ListDueWorkspaceCleanups(
 	err := r.db.WithContext(ctx).Where("cleanup_due_at IS NOT NULL AND cleanup_due_at <= ?", now.UTC()).
 		Order("cleanup_due_at").Order("session_id").Limit(limit).Find(&rows).Error
 	return rows, err
+}
+
+func (r *sandboxAllocationRepository) ListOrphanedLiveAssignments(
+	ctx context.Context, maintenanceCutoff time.Time, limit int,
+) ([]string, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	now := time.Now().UTC()
+	if r.now != nil {
+		now = r.now().UTC()
+	}
+	stuckCutoff := now.Add(-skillInstallStuckTTL)
+	maintenancePattern := "skill!_maintenance:%"
+
+	db := r.db.WithContext(ctx)
+	maintCond := "COALESCE(s.description, '') LIKE ? ESCAPE '!' AND s.updated_at <= ?"
+	args := []any{maintenancePattern, maintenanceCutoff.UTC()}
+	if db.Migrator().HasTable(&types.TenantSkillEntity{}) {
+		maintCond += ` AND NOT EXISTS (
+			SELECT 1 FROM tenant_skills ts
+			WHERE ts.tenant_id = a.config_tenant_id
+			  AND ts.sandbox_config_id = a.config_id
+			  AND ts.deleted_at IS NULL
+			  AND ts.status IN (?, ?)
+			  AND ts.installing_since IS NOT NULL
+			  AND ts.installing_since > ?
+		)`
+		args = append(args, types.SkillStatusInstalling, types.SkillStatusRemoving, stuckCutoff)
+	}
+
+	var ids []string
+	err := db.Table("session_sandbox_assignments AS a").
+		Joins("LEFT JOIN sessions AS s ON s.id = a.session_id").
+		Where("a.released_at IS NULL").
+		Where("(s.id IS NULL OR s.deleted_at IS NOT NULL OR ("+maintCond+"))", args...).
+		Order("a.session_id").
+		Limit(limit).
+		Pluck("a.session_id", &ids).Error
+	if err != nil {
+		return nil, err
+	}
+	return ids, nil
 }
 
 func (r *sandboxAllocationRepository) CompleteWorkspaceCleanup(ctx context.Context, sessionID string) error {

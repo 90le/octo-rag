@@ -342,6 +342,53 @@ func (m *SessionBoundManager) ReapIdleDocker(ctx context.Context) (int, error) {
 	return s.sweep(ctx)
 }
 
+func (m *SessionBoundManager) dockerReaperScope() map[string]string {
+	scope := make(map[string]string, 2)
+	if m.lifecycle != nil && m.lifecycle.configTenantID != 0 {
+		scope[remoteMetadataTenantID] = strconv.FormatUint(m.lifecycle.configTenantID, 10)
+	}
+	if cfgID := strings.TrimSpace(m.configID); cfgID != "" {
+		scope[remoteMetadataConfigID] = cfgID
+	}
+	return scope
+}
+
+// ReapStoppedContainersForSnapshot removes exited Web session containers pinned
+// to snapshotID once they have been stopped longer than the config's idle TTL.
+// It never removes created, paused, running, IM, or shared user containers, and
+// serializes keyed removal under the session's lifecycle lock.
+func (m *SessionBoundManager) ReapStoppedContainersForSnapshot(
+	ctx context.Context,
+	snapshotID string,
+) (int, error) {
+	if m == nil || m.remoteDisabled() || m.dockerClient == nil || m.lifecycle == nil || strings.TrimSpace(snapshotID) == "" {
+		return 0, nil
+	}
+	nowFn := m.lifecycle.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	return m.dockerClient.reapStoppedContainersForSnapshot(ctx, m.dockerReaperScope(), snapshotID, m.bindings, nowFn)
+}
+
+// ReapStaleRunningContainers non-destructively stops orphaned IM containers and
+// long-idle zombie Web containers (including those with detached subprocesses)
+// while skipping any session with active turn leases, background work, or live
+// Docker execs.
+func (m *SessionBoundManager) ReapStaleRunningContainers(
+	ctx context.Context,
+	zombieCutoff time.Duration,
+) (int, error) {
+	if m == nil || m.remoteDisabled() || m.dockerClient == nil || m.lifecycle == nil {
+		return 0, nil
+	}
+	nowFn := m.lifecycle.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	return m.dockerClient.reapStaleRunningContainers(ctx, m.dockerReaperScope(), zombieCutoff, m.bindings, nowFn)
+}
+
 // GetType reports the current effective sandbox type.
 func (m *SessionBoundManager) GetType() SandboxType {
 	if m == nil {

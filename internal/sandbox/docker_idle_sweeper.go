@@ -21,6 +21,7 @@ package sandbox
 import (
 	"context"
 	"log"
+	"math"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -229,17 +230,7 @@ func dockerOnlyIdleProcesses(top client.ContainerTopResult) bool {
 // isIdle decides whether one container has gone unused for longer than the
 // TTL it was created with.
 func (s *dockerIdleSweeper) isIdle(ctx context.Context, summary RemoteSandboxSummary) bool {
-	ttl := s.ttlFor(summary)
-	if ttl <= 0 {
-		return false
-	}
-	lastUsed := s.lastActivity(ctx, summary)
-	if lastUsed.IsZero() {
-		// Neither a marker nor a creation timestamp: treating that as idle
-		// would risk deleting a sandbox that is merely unreadable right now.
-		return false
-	}
-	return s.now().UTC().Sub(lastUsed) > ttl
+	return s.client.isIdleOlderThan(ctx, summary, s.ttlFor(summary), s.now())
 }
 
 // ttlFor prefers the TTL stamped on the container at creation over this
@@ -253,18 +244,19 @@ func (s *dockerIdleSweeper) ttlFor(summary RemoteSandboxSummary) time.Duration {
 	return s.ttl
 }
 
-// lastActivity returns when the container last ran a command, falling back to
-// when it started for a sandbox that has not executed anything yet.
+// containerLastActivity returns when the container last ran a command, falling
+// back to when it started for a sandbox that has not executed anything yet.
 //
 // The marker lives inside the container and has to be writable by the account
 // the execs run as, so its mtime is attacker-influenced: a script can
 // `touch -d` it. A marker too far in the future or an unreadable marker is
 // treated as unknown activity, so a possibly live session is not stopped.
-func (s *dockerIdleSweeper) lastActivity(
+func (c *DockerRemoteClient) containerLastActivity(
 	ctx context.Context,
 	summary RemoteSandboxSummary,
+	now time.Time,
 ) time.Time {
-	stat, err := s.client.api.ContainerStatPath(ctx, summary.ID,
+	stat, err := c.api.ContainerStatPath(ctx, summary.ID,
 		client.ContainerStatPathOptions{Path: dockerActivityMarker})
 	if err != nil && !cerrdefs.IsNotFound(err) {
 		return time.Time{}
@@ -274,13 +266,389 @@ func (s *dockerIdleSweeper) lastActivity(
 			return time.Time{}
 		}
 		marker := stat.Stat.Mtime.UTC()
-		if marker.After(s.now().UTC().Add(dockerActivityClockSkew)) {
+		if marker.After(now.UTC().Add(dockerActivityClockSkew)) {
 			return time.Time{}
-		} else {
-			return marker
 		}
+		return marker
 	}
 	return summary.StartedAt.UTC()
+}
+
+func (c *DockerRemoteClient) isIdleOlderThan(
+	ctx context.Context,
+	summary RemoteSandboxSummary,
+	ttl time.Duration,
+	now time.Time,
+) bool {
+	if ttl <= 0 {
+		return false
+	}
+	lastUsed := c.containerLastActivity(ctx, summary, now)
+	if lastUsed.IsZero() {
+		// Neither a marker nor a creation timestamp: treating that as idle
+		// would risk deleting a sandbox that is merely unreadable right now.
+		return false
+	}
+	return now.UTC().Sub(lastUsed) > ttl
+}
+
+func (c *DockerRemoteClient) effectiveDefaultIdleTTL() time.Duration {
+	if c != nil && c.settings.IdleTTL > 0 {
+		return c.settings.IdleTTL
+	}
+	return DefaultDockerIdleTTL
+}
+
+func (c *DockerRemoteClient) containerIdleTTL(summary RemoteSandboxSummary, fallback time.Duration) time.Duration {
+	if raw, ok := summary.Metadata[dockerIdleTTLLabel]; ok {
+		if seconds, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && seconds > 0 {
+			return time.Duration(seconds) * time.Second
+		}
+	}
+	if fallback > 0 {
+		return fallback
+	}
+	return c.effectiveDefaultIdleTTL()
+}
+
+const minOrphanIMIdleCutoff = 30 * time.Minute
+
+func dockerSnapshotMatches(candidate, target string) bool {
+	c := strings.TrimSpace(candidate)
+	t := strings.TrimSpace(target)
+	if c == "" || t == "" {
+		return false
+	}
+	return c == t || dockerCanonicalSnapshotID(c) == dockerCanonicalSnapshotID(t)
+}
+
+func sessionKeyFromMetadata(metadata map[string]string) (SessionSandboxKey, bool) {
+	rawTenant := strings.TrimSpace(metadata[remoteMetadataTenantID])
+	rawSession := strings.TrimSpace(metadata[remoteMetadataSessionID])
+	if rawTenant == "" || rawSession == "" {
+		return SessionSandboxKey{}, false
+	}
+	tenantID, err := strconv.ParseUint(rawTenant, 10, 64)
+	if err != nil || tenantID == 0 {
+		return SessionSandboxKey{}, false
+	}
+	key := SessionSandboxKey{TenantID: tenantID, SessionID: rawSession}
+	if err := key.Validate(); err != nil {
+		return SessionSandboxKey{}, false
+	}
+	return key, true
+}
+
+// reapStoppedContainersForSnapshot removes exited Web session containers
+// pinned to snapshotID once their exit timestamp is strictly older than the
+// container's idle TTL. It deliberately ignores created, paused, running, IM,
+// and shared user-machine containers.
+func (c *DockerRemoteClient) reapStoppedContainersForSnapshot(
+	ctx context.Context,
+	scope map[string]string,
+	snapshotID string,
+	bindings SessionSandboxBindingStore,
+	now func() time.Time,
+) (int, error) {
+	targetSnapshot := strings.TrimSpace(snapshotID)
+	if c == nil || targetSnapshot == "" {
+		return 0, nil
+	}
+	if now == nil {
+		now = time.Now
+	}
+	summaries, err := c.List(ctx, RemoteListFilter{Metadata: scope})
+	if err != nil {
+		return 0, err
+	}
+	baseIdleTTL := c.effectiveDefaultIdleTTL()
+	reaped := 0
+	for _, summary := range summaries {
+		select {
+		case <-ctx.Done():
+			return reaped, ctx.Err()
+		default:
+		}
+		if summary.ID == "" || !metadataMatches(summary.Metadata, scope) {
+			continue
+		}
+		if !dockerSnapshotMatches(summary.TemplateID, targetSnapshot) {
+			continue
+		}
+		if IsIMSandboxMetadata(summary.Metadata) || summary.Metadata[remoteMetadataAllocation] == MetadataAllocationUser {
+			continue
+		}
+		if summary.State == RemoteStateRunning {
+			continue
+		}
+
+		key, hasKey := sessionKeyFromMetadata(summary.Metadata)
+		reapOne := func(workCtx context.Context) (bool, error) {
+			release, ok := c.tryReapContainer(summary.ID)
+			if !ok {
+				return false, nil
+			}
+			defer release()
+
+			inspected, err := c.api.ContainerInspect(workCtx, summary.ID, client.ContainerInspectOptions{})
+			if err != nil {
+				if cerrdefs.IsNotFound(err) {
+					return false, nil
+				}
+				return false, err
+			}
+			if inspected.Container.Config != nil {
+				labels := inspected.Container.Config.Labels
+				if IsIMSandboxMetadata(labels) || labels[remoteMetadataAllocation] == MetadataAllocationUser {
+					return false, nil
+				}
+				if !metadataMatches(dockerSandboxMetadata(labels), scope) {
+					return false, nil
+				}
+				if img := strings.TrimSpace(inspected.Container.Config.Image); img != "" && !dockerSnapshotMatches(img, targetSnapshot) {
+					return false, nil
+				}
+			}
+			state := inspected.Container.State
+			if state == nil || !strings.EqualFold(string(state.Status), "exited") {
+				return false, nil
+			}
+			if len(inspected.Container.ExecIDs) != 0 {
+				return false, nil
+			}
+			finishedAt, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(state.FinishedAt))
+			if err != nil || finishedAt.IsZero() || finishedAt.Year() <= 1 {
+				return false, nil
+			}
+			ttl := c.containerIdleTTL(summary, baseIdleTTL)
+			if now().UTC().Sub(finishedAt.UTC()) <= ttl {
+				return false, nil
+			}
+			if _, err := c.api.ContainerRemove(workCtx, summary.ID, client.ContainerRemoveOptions{
+				Force:         false,
+				RemoveVolumes: true,
+			}); err != nil {
+				if cerrdefs.IsNotFound(err) {
+					return false, nil
+				}
+				return false, err
+			}
+			if hasKey && bindings != nil {
+				if _, delErr := bindings.DeleteIfMatch(workCtx, key, SandboxTypeDocker, summary.ID); delErr != nil {
+					log.Printf("[sandbox] delete binding for reaped container %s (%s): %v", summary.ID, key, delErr)
+				}
+			}
+			return true, nil
+		}
+
+		var (
+			removed bool
+			reapErr error
+		)
+		if hasKey && bindings != nil {
+			reapErr = bindings.WithLifecycleLock(ctx, key, func(lockCtx context.Context) error {
+				var err error
+				removed, err = reapOne(lockCtx)
+				return err
+			})
+		} else {
+			removed, reapErr = reapOne(ctx)
+		}
+		if reapErr != nil {
+			log.Printf("[sandbox] reap stopped container %s for snapshot %s: %v", summary.ID, targetSnapshot, reapErr)
+			continue
+		}
+		if removed {
+			reaped++
+		}
+	}
+	return reaped, nil
+}
+
+// reapStaleRunningContainers non-destructively stops orphaned IM containers
+// and long-idle zombie Web containers (including those holding detached
+// subprocesses) when no active turn or background activity exists.
+func (c *DockerRemoteClient) reapStaleRunningContainers(
+	ctx context.Context,
+	scope map[string]string,
+	zombieCutoff time.Duration,
+	bindings SessionSandboxBindingStore,
+	now func() time.Time,
+) (int, error) {
+	if c == nil {
+		return 0, nil
+	}
+	if now == nil {
+		now = time.Now
+	}
+	summaries, err := c.List(ctx, RemoteListFilter{
+		Metadata: scope,
+		States:   []RemoteSandboxState{RemoteStateRunning},
+	})
+	if err != nil {
+		return 0, err
+	}
+	baseIdleTTL := c.effectiveDefaultIdleTTL()
+	reclaimed := 0
+	for _, summary := range summaries {
+		select {
+		case <-ctx.Done():
+			return reclaimed, ctx.Err()
+		default:
+		}
+		if summary.ID == "" || summary.State != RemoteStateRunning || !metadataMatches(summary.Metadata, scope) {
+			continue
+		}
+		if summary.Metadata[remoteMetadataAllocation] == MetadataAllocationUser {
+			continue
+		}
+
+		ttl := c.containerIdleTTL(summary, baseIdleTTL)
+		var (
+			stopped bool
+			stopErr error
+		)
+		if IsIMSandboxMetadata(summary.Metadata) {
+			cutoff := ttl
+			if cutoff < minOrphanIMIdleCutoff {
+				cutoff = minOrphanIMIdleCutoff
+			}
+			stopped, stopErr = c.stopOrphanIMIfIdle(ctx, summary, scope, cutoff, now)
+		} else {
+			cutoff := zombieCutoff
+			fourTTL := time.Duration(math.MaxInt64)
+			if ttl <= math.MaxInt64/4 {
+				fourTTL = 4 * ttl
+			}
+			if fourTTL > cutoff {
+				cutoff = fourTTL
+			}
+			stopped, stopErr = c.stopZombieWebIfIdle(ctx, summary, scope, cutoff, bindings, now)
+		}
+		if stopErr != nil {
+			log.Printf("[sandbox] reap stale running container %s: %v", summary.ID, stopErr)
+			continue
+		}
+		if stopped {
+			reclaimed++
+		}
+	}
+	return reclaimed, nil
+}
+
+func (c *DockerRemoteClient) stopOrphanIMIfIdle(
+	ctx context.Context,
+	summary RemoteSandboxSummary,
+	scope map[string]string,
+	cutoff time.Duration,
+	now func() time.Time,
+) (bool, error) {
+	// IM containers carry a hashed imPhysicalKey in remoteMetadataSessionID, so
+	// WithLifecycleLock on that hash would not exclude an active IM turn lock.
+	// Guard with tryReapContainer + inspect + idle process tree + re-check.
+	release, ok := c.tryReapContainer(summary.ID)
+	if !ok {
+		return false, nil
+	}
+	defer release()
+
+	if !c.isIdleOlderThan(ctx, summary, cutoff, now()) {
+		return false, nil
+	}
+	inspected, err := c.api.ContainerInspect(ctx, summary.ID, client.ContainerInspectOptions{})
+	if err != nil {
+		if cerrdefs.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	if inspected.Container.State == nil || !strings.EqualFold(string(inspected.Container.State.Status), "running") {
+		return false, nil
+	}
+	if len(inspected.Container.ExecIDs) != 0 {
+		return false, nil
+	}
+	if inspected.Container.Config != nil {
+		labels := inspected.Container.Config.Labels
+		if !IsIMSandboxMetadata(labels) || labels[remoteMetadataAllocation] == MetadataAllocationUser ||
+			!metadataMatches(dockerSandboxMetadata(labels), scope) {
+			return false, nil
+		}
+	}
+	top, err := c.api.ContainerTop(ctx, summary.ID, client.ContainerTopOptions{
+		Arguments: []string{"-eo", "pid,ppid,comm"},
+	})
+	if err != nil {
+		return false, err
+	}
+	if !dockerOnlyIdleProcesses(top) {
+		return false, nil
+	}
+	if !c.isIdleOlderThan(ctx, summary, cutoff, now()) {
+		return false, nil
+	}
+	_, err = c.api.ContainerStop(ctx, summary.ID, client.ContainerStopOptions{})
+	return err == nil, err
+}
+
+func (c *DockerRemoteClient) stopZombieWebIfIdle(
+	ctx context.Context,
+	summary RemoteSandboxSummary,
+	scope map[string]string,
+	cutoff time.Duration,
+	bindings SessionSandboxBindingStore,
+	now func() time.Time,
+) (bool, error) {
+	leaser, ok := bindings.(sessionTurnLeaseStore)
+	if !ok || bindings == nil {
+		return false, nil
+	}
+	key, ok := sessionKeyFromMetadata(summary.Metadata)
+	if !ok {
+		return false, nil
+	}
+	release, ok := c.tryReapContainer(summary.ID)
+	if !ok {
+		return false, nil
+	}
+	defer release()
+
+	if !c.isIdleOlderThan(ctx, summary, cutoff, now()) {
+		return false, nil
+	}
+	active, _, err := leaser.TurnState(ctx, key)
+	if err != nil || active {
+		return false, nil
+	}
+	inspected, err := c.api.ContainerInspect(ctx, summary.ID, client.ContainerInspectOptions{})
+	if err != nil {
+		if cerrdefs.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	if inspected.Container.State == nil || !strings.EqualFold(string(inspected.Container.State.Status), "running") {
+		return false, nil
+	}
+	if len(inspected.Container.ExecIDs) != 0 {
+		return false, nil
+	}
+	if inspected.Container.Config != nil {
+		labels := inspected.Container.Config.Labels
+		if IsIMSandboxMetadata(labels) || labels[remoteMetadataAllocation] == MetadataAllocationUser ||
+			!metadataMatches(dockerSandboxMetadata(labels), scope) {
+			return false, nil
+		}
+	}
+	if !c.isIdleOlderThan(ctx, summary, cutoff, now()) {
+		return false, nil
+	}
+	active, _, err = leaser.TurnState(ctx, key)
+	if err != nil || active {
+		return false, nil
+	}
+	_, err = c.api.ContainerStop(ctx, summary.ID, client.ContainerStopOptions{})
+	return err == nil, err
 }
 
 // dockerActivityClockSkew is how far ahead of WeKnora the daemon's clock may

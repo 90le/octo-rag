@@ -534,8 +534,9 @@ func (s *TenantSkillService) runInstall(
 	if err != nil {
 		return err
 	}
-	// Only the sandbox is released. The session and its messages stay so the
-	// agent's install transcript can be read back when something goes wrong.
+	// Only the sandbox and its placement assignment are released. The session
+	// and its messages stay so the agent's install transcript can be read back
+	// when something goes wrong.
 	defer func() {
 		releaseCtx, cancelRelease := s.cleanupContext(cleanupBase)
 		defer cancelRelease()
@@ -1705,12 +1706,26 @@ func (s *TenantSkillService) startMaintenanceSession(
 }
 
 func (s *TenantSkillService) releaseSandbox(ctx context.Context, mgr sandbox.Manager, sessionID string) {
-	destroyer, ok := mgr.(sandbox.SessionDestroyer)
-	if !ok {
-		return
+	if s != nil && s.placer != nil && strings.TrimSpace(sessionID) != "" {
+		defer func() {
+			releaseCtx := ctx
+			if releaseCtx == nil {
+				releaseCtx = context.Background()
+			}
+			if releaseCtx.Err() != nil {
+				var cancel context.CancelFunc
+				releaseCtx, cancel = s.cleanupContext(context.WithoutCancel(releaseCtx))
+				defer cancel()
+			}
+			if _, err := s.placer.Release(releaseCtx, sessionID); err != nil {
+				logger.Warnf(releaseCtx, "[skill] release maintenance assignment for session %s failed: %v", sessionID, err)
+			}
+		}()
 	}
-	if err := destroyer.DestroySession(ctx, sessionID); err != nil {
-		logger.Warnf(ctx, "[skill] destroy install sandbox for session %s failed: %v", sessionID, err)
+	if destroyer, ok := mgr.(sandbox.SessionDestroyer); ok {
+		if err := destroyer.DestroySession(ctx, sessionID); err != nil {
+			logger.Warnf(ctx, "[skill] destroy install sandbox for session %s failed: %v", sessionID, err)
+		}
 	}
 }
 

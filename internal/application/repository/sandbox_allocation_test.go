@@ -37,7 +37,8 @@ func newAllocationRepo(t *testing.T) (*sandboxAllocationRepository, *gorm.DB) {
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(1)
 	require.NoError(t, db.AutoMigrate(
-		&types.Session{}, &types.SessionSandboxAssignment{}, &types.SandboxUserMachine{}, &types.Message{},
+		&types.Session{}, &types.SessionSandboxAssignment{}, &types.SandboxUserMachine{},
+		&types.Message{}, &types.TenantSkillEntity{},
 	))
 	return NewSandboxAllocationRepository(db).(*sandboxAllocationRepository), db
 }
@@ -75,7 +76,8 @@ func allocationBackends(t *testing.T, fn func(t *testing.T, repo *sandboxAllocat
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = sqlDB.Close() })
 		require.NoError(t, db.AutoMigrate(
-			&types.Session{}, &types.SessionSandboxAssignment{}, &types.SandboxUserMachine{}, &types.Message{},
+			&types.Session{}, &types.SessionSandboxAssignment{}, &types.SandboxUserMachine{},
+			&types.Message{}, &types.TenantSkillEntity{},
 		))
 		fn(t, NewSandboxAllocationRepository(db).(*sandboxAllocationRepository), db)
 	})
@@ -783,6 +785,23 @@ func TestSandboxAllocationOnTheMigratedSQLiteSchema(t *testing.T) {
 	deleted, err := repo.DeleteUserMachineIfEmptySince(ctx, "d-1", *m.EmptySince)
 	require.NoError(t, err)
 	require.True(t, deleted)
+
+	// Verify ListOrphanedLiveAssignments against the real migrated SQLite schema.
+	require.NoError(t, db.Exec(
+		"INSERT INTO sessions (id, tenant_id, user_id, owner_auth_source, description) VALUES (?, 7, 'u-1', 'web', 'skill_maintenance:install')",
+		"s-maint-migrated",
+	).Error)
+	_, err = claim(ctx, repo, &types.SessionSandboxAssignment{
+		SessionID: "s-maint-migrated", ConfigTenantID: 7, ConfigID: "cfg",
+	}, interfaces.PlacementPin{})
+	require.NoError(t, err)
+	require.NoError(t, db.Exec(
+		"UPDATE sessions SET updated_at = ? WHERE id = ?",
+		time.Now().UTC().Add(-3*time.Hour), "s-maint-migrated",
+	).Error)
+	orphans, err := repo.ListOrphanedLiveAssignments(ctx, time.Now().UTC().Add(-2*time.Hour), 10)
+	require.NoError(t, err)
+	require.Equal(t, []string{"s-maint-migrated"}, orphans)
 }
 
 func TestPostgresRetireRacingFirstPlacementNeverLeavesALiveAssignment(t *testing.T) {
@@ -873,4 +892,201 @@ func TestDeleteUserMachinesAndSandboxConfigRollsBackWhenTheConfigIsGone(t *testi
 	require.Zero(t, n)
 	var cfg types.TenantSandboxConfigEntity
 	require.ErrorIs(t, db.Where("id = ?", "cfg-a").Take(&cfg).Error, gorm.ErrRecordNotFound)
+}
+
+func TestListOrphanedLiveAssignments(t *testing.T) {
+	allocationBackends(t, func(t *testing.T, repo *sandboxAllocationRepository, db *gorm.DB) {
+		ctx := context.Background()
+		fixedNow := time.Now().UTC().Truncate(time.Second)
+		repo.now = func() time.Time { return fixedNow }
+		maintCutoff := fixedNow.Add(-2 * time.Hour)
+		runTag := uuid.NewString()[:8]
+		cfgA := "cfg-a-" + runTag
+		cfgFresh := "cfg-fresh-" + runTag
+		cfgIdle := "cfg-idle-" + runTag
+		cfgInstalling := "cfg-installing-" + runTag
+		cfgRemoving := "cfg-removing-" + runTag
+		cfgStuck := "cfg-stuck-" + runTag
+		cfgReady := "cfg-ready-" + runTag
+
+		setUpdatedAt := func(id string, at time.Time) {
+			require.NoError(t, db.Session(&gorm.Session{SkipHooks: true}).
+				Model(&types.Session{}).Where("id = ?", id).UpdateColumn("updated_at", at).Error)
+		}
+		shortID := func(prefix string) string {
+			return prefix + uuid.NewString()[:36-len(prefix)]
+		}
+
+		// 1. Missing session row (hard-deleted or never created).
+		missingID := shortID("o01-")
+		require.NoError(t, db.Create(&types.SessionSandboxAssignment{
+			SessionID: missingID, ConfigTenantID: 7, ConfigID: cfgA,
+		}).Error)
+
+		// 2. Soft-deleted Web chat session on a shared user machine.
+		softDeletedID := shortID("o02-")
+		digest := "d-" + uuid.NewString()
+		seedSession(t, db, softDeletedID, interfaces.PlacementPin{})
+		_, err := claim(ctx, repo, userAssignment(softDeletedID, digest), interfaces.PlacementPin{})
+		require.NoError(t, err)
+		require.NoError(t, db.Where("id = ?", softDeletedID).Delete(&types.Session{}).Error)
+
+		// 3. Already-retired assignment must not be returned again.
+		alreadyRetiredID := shortID("o03-")
+		require.NoError(t, db.Create(&types.SessionSandboxAssignment{
+			SessionID: alreadyRetiredID, ConfigTenantID: 7, ConfigID: cfgA, ReleasedAt: &fixedNow,
+		}).Error)
+
+		// 4. Active non-deleted Web chat session idle > 2h (30 days) must NEVER be selected (C15).
+		activeChatID := shortID("o04-")
+		require.NoError(t, db.Session(&gorm.Session{SkipHooks: true}).Create(&types.Session{
+			ID: activeChatID, TenantID: 7, UserID: "u-1", Description: "normal chat",
+		}).Error)
+		_, err = claim(ctx, repo, &types.SessionSandboxAssignment{
+			SessionID: activeChatID, ConfigTenantID: 7, ConfigID: cfgA,
+		}, interfaces.PlacementPin{})
+		require.NoError(t, err)
+		setUpdatedAt(activeChatID, fixedNow.Add(-30*24*time.Hour))
+
+		// 5. Fresh skill_maintenance session (< 2h) must not be selected.
+		freshMaintID := shortID("o05-")
+		require.NoError(t, db.Session(&gorm.Session{SkipHooks: true}).Create(&types.Session{
+			ID: freshMaintID, TenantID: 7, UserID: "u-1",
+			Description: types.SkillMaintenanceSessionMarker + "install",
+		}).Error)
+		_, err = claim(ctx, repo, &types.SessionSandboxAssignment{
+			SessionID: freshMaintID, ConfigTenantID: 7, ConfigID: cfgFresh,
+		}, interfaces.PlacementPin{})
+		require.NoError(t, err)
+		setUpdatedAt(freshMaintID, fixedNow.Add(-30*time.Minute))
+
+		// 6. Stale skill_maintenance session (> 2h) with no active skill run -> selected.
+		staleMaintID := shortID("o06-")
+		require.NoError(t, db.Session(&gorm.Session{SkipHooks: true}).Create(&types.Session{
+			ID: staleMaintID, TenantID: 7, UserID: "u-1",
+			Description: types.SkillMaintenanceSessionMarker + "install",
+		}).Error)
+		_, err = claim(ctx, repo, &types.SessionSandboxAssignment{
+			SessionID: staleMaintID, ConfigTenantID: 7, ConfigID: cfgIdle,
+		}, interfaces.PlacementPin{})
+		require.NoError(t, err)
+		setUpdatedAt(staleMaintID, fixedNow.Add(-3*time.Hour))
+
+		// 7. Stale skill_maintenance session with active installing skill (fresh heartbeat) -> excluded.
+		activeInstallMaintID := shortID("o07-")
+		require.NoError(t, db.Session(&gorm.Session{SkipHooks: true}).Create(&types.Session{
+			ID: activeInstallMaintID, TenantID: 7, UserID: "u-1",
+			Description: types.SkillMaintenanceSessionMarker + "install",
+		}).Error)
+		_, err = claim(ctx, repo, &types.SessionSandboxAssignment{
+			SessionID: activeInstallMaintID, ConfigTenantID: 7, ConfigID: cfgInstalling,
+		}, interfaces.PlacementPin{})
+		require.NoError(t, err)
+		setUpdatedAt(activeInstallMaintID, fixedNow.Add(-3*time.Hour))
+		freshHeartbeat := fixedNow.Add(-10 * time.Minute)
+		require.NoError(t, db.Create(&types.TenantSkillEntity{
+			ID: uuid.NewString(), TenantID: 7, SandboxConfigID: cfgInstalling,
+			Name: "long-skill", Status: types.SkillStatusInstalling, InstallingSince: &freshHeartbeat,
+		}).Error)
+
+		// 8. Stale skill_maintenance session with active removing skill (fresh heartbeat) -> excluded.
+		activeRemoveMaintID := shortID("o08-")
+		require.NoError(t, db.Session(&gorm.Session{SkipHooks: true}).Create(&types.Session{
+			ID: activeRemoveMaintID, TenantID: 7, UserID: "u-1",
+			Description: types.SkillMaintenanceSessionMarker + "remove",
+		}).Error)
+		_, err = claim(ctx, repo, &types.SessionSandboxAssignment{
+			SessionID: activeRemoveMaintID, ConfigTenantID: 7, ConfigID: cfgRemoving,
+		}, interfaces.PlacementPin{})
+		require.NoError(t, err)
+		setUpdatedAt(activeRemoveMaintID, fixedNow.Add(-3*time.Hour))
+		require.NoError(t, db.Create(&types.TenantSkillEntity{
+			ID: uuid.NewString(), TenantID: 7, SandboxConfigID: cfgRemoving,
+			Name: "removing-skill", Status: types.SkillStatusRemoving, InstallingSince: &freshHeartbeat,
+		}).Error)
+
+		// 9. Stale skill_maintenance session whose installing row has a stale heartbeat (> 60m) -> selected.
+		stuckMaintID := shortID("o09-")
+		require.NoError(t, db.Session(&gorm.Session{SkipHooks: true}).Create(&types.Session{
+			ID: stuckMaintID, TenantID: 7, UserID: "u-1",
+			Description: types.SkillMaintenanceSessionMarker + "install",
+		}).Error)
+		_, err = claim(ctx, repo, &types.SessionSandboxAssignment{
+			SessionID: stuckMaintID, ConfigTenantID: 7, ConfigID: cfgStuck,
+		}, interfaces.PlacementPin{})
+		require.NoError(t, err)
+		setUpdatedAt(stuckMaintID, fixedNow.Add(-3*time.Hour))
+		staleHeartbeat := fixedNow.Add(-skillInstallStuckTTL - time.Minute)
+		require.NoError(t, db.Create(&types.TenantSkillEntity{
+			ID: uuid.NewString(), TenantID: 7, SandboxConfigID: cfgStuck,
+			Name: "stuck-skill", Status: types.SkillStatusInstalling, InstallingSince: &staleHeartbeat,
+		}).Error)
+
+		// 10. Stale skill_maintenance session where skill is already ready/soft-deleted -> selected.
+		readyMaintID := shortID("o10-")
+		require.NoError(t, db.Session(&gorm.Session{SkipHooks: true}).Create(&types.Session{
+			ID: readyMaintID, TenantID: 7, UserID: "u-1",
+			Description: types.SkillMaintenanceSessionMarker + "install",
+		}).Error)
+		_, err = claim(ctx, repo, &types.SessionSandboxAssignment{
+			SessionID: readyMaintID, ConfigTenantID: 7, ConfigID: cfgReady,
+		}, interfaces.PlacementPin{})
+		require.NoError(t, err)
+		setUpdatedAt(readyMaintID, fixedNow.Add(-3*time.Hour))
+		require.NoError(t, db.Create(&types.TenantSkillEntity{
+			ID: uuid.NewString(), TenantID: 7, SandboxConfigID: cfgReady,
+			Name: "ready-skill", Status: types.SkillStatusReady, InstallingSince: &freshHeartbeat,
+		}).Error)
+
+		t.Cleanup(func() {
+			allIDs := []string{
+				missingID, softDeletedID, alreadyRetiredID, activeChatID, freshMaintID,
+				staleMaintID, activeInstallMaintID, activeRemoveMaintID, stuckMaintID, readyMaintID,
+			}
+			_ = db.Unscoped().Where("session_id IN ?", allIDs).Delete(&types.SessionSandboxAssignment{}).Error
+			_ = db.Unscoped().Where("id IN ?", allIDs).Delete(&types.Session{}).Error
+			_ = db.Unscoped().Where("machine_digest = ?", digest).Delete(&types.SandboxUserMachine{}).Error
+			_ = db.Unscoped().Where("sandbox_config_id IN ?", []string{
+				cfgInstalling, cfgRemoving, cfgStuck, cfgReady,
+			}).Delete(&types.TenantSkillEntity{}).Error
+		})
+
+		// Zero limit returns empty.
+		empty, err := repo.ListOrphanedLiveAssignments(ctx, maintCutoff, 0)
+		require.NoError(t, err)
+		require.Empty(t, empty)
+
+		// Limit caps the result set.
+		limited, err := repo.ListOrphanedLiveAssignments(ctx, maintCutoff, 2)
+		require.NoError(t, err)
+		require.Len(t, limited, 2)
+
+		got, err := repo.ListOrphanedLiveAssignments(ctx, maintCutoff, 100)
+		require.NoError(t, err)
+		require.ElementsMatch(t, []string{
+			missingID, softDeletedID, staleMaintID, stuckMaintID, readyMaintID,
+		}, got)
+
+		// Retiring the returned orphans sets cleanup_due_at and empty_since on the shared machine.
+		retired, err := repo.RetireSessions(ctx, got, fixedNow)
+		require.NoError(t, err)
+		require.Len(t, retired, len(got))
+		deletedRow, err := repo.GetAssignment(ctx, softDeletedID)
+		require.NoError(t, err)
+		require.NotNil(t, deletedRow.ReleasedAt)
+		require.NotNil(t, deletedRow.CleanupDueAt)
+		m, err := repo.GetUserMachine(ctx, digest)
+		require.NoError(t, err)
+		require.NotNil(t, m.EmptySince)
+
+		// Active Web chat session stays untouched.
+		chatRow, err := repo.GetAssignment(ctx, activeChatID)
+		require.NoError(t, err)
+		require.Nil(t, chatRow.ReleasedAt)
+
+		// Subsequent call returns nothing.
+		after, err := repo.ListOrphanedLiveAssignments(ctx, maintCutoff, 100)
+		require.NoError(t, err)
+		require.Empty(t, after)
+	})
 }

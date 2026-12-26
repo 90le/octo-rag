@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
@@ -750,13 +751,20 @@ func (f *reaperFixture) live(snapshotID string) {
 }
 
 var (
-	_ skillReaperStore              = (*reaperSkillStore)(nil)
-	_ skillSnapshotLedger           = (*reaperSkillStore)(nil)
-	_ skillReaperConfigReader       = (*reaperConfigStore)(nil)
-	_ sandboxConfigEnumerator       = (*reaperConfigStore)(nil)
-	_ sandbox.TenantSandboxResolver = (*reaperSandboxResolver)(nil)
-	_ skillSnapshotLister           = (*reaperSnapshotProvider)(nil)
-	_ skillSnapshotDeleter          = (*reaperSnapshotProvider)(nil)
+	_ skillReaperStore                         = (*reaperSkillStore)(nil)
+	_ skillSnapshotLedger                      = (*reaperSkillStore)(nil)
+	_ skillReaperConfigReader                  = (*reaperConfigStore)(nil)
+	_ sandboxConfigEnumerator                  = (*reaperConfigStore)(nil)
+	_ repository.TenantSandboxConfigRepository = (*reaperConfigStore)(nil)
+	_ repository.TenantSandboxConfigRepository = (*multiConfigReaperStore)(nil)
+	_ sandboxConfigEnumerator                  = (*multiConfigReaperStore)(nil)
+	_ sandbox.TenantSandboxResolver            = (*reaperSandboxResolver)(nil)
+	_ sandbox.TenantSandboxResolver            = (*configRoutingResolver)(nil)
+	_ skillSnapshotLister                      = (*reaperSnapshotProvider)(nil)
+	_ skillSnapshotDeleter                     = (*reaperSnapshotProvider)(nil)
+	_ sandbox.Manager                          = (*reapableDockerProvider)(nil)
+	_ skillSnapshotDeleter                     = (*reapableDockerProvider)(nil)
+	_ skillSnapshotLister                      = (*reapableDockerProvider)(nil)
 )
 
 type reaperSkillStore struct {
@@ -920,24 +928,29 @@ func (r *reaperSkillStore) ListSkillsByTenant(
 	}
 	return out, nil
 }
+
 func (r *reaperSkillStore) ListUserEnvVars(
 	context.Context, uint64, types.Principal, string, string,
 ) ([]*types.TenantUserEnvVar, error) {
 	panic("ListUserEnvVars is outside the reaper surface")
 }
+
 func (r *reaperSkillStore) ListUserEnvVarsByConfig(
 	context.Context, uint64, types.Principal, string,
 ) ([]*types.TenantUserEnvVar, error) {
 	panic("ListUserEnvVarsByConfig is outside the reaper surface")
 }
+
 func (r *reaperSkillStore) UpsertUserEnvVar(context.Context, *types.TenantUserEnvVar) error {
 	panic("UpsertUserEnvVar is outside the reaper surface")
 }
+
 func (r *reaperSkillStore) DeleteUserEnvVar(
 	context.Context, uint64, types.Principal, string, string, string,
 ) error {
 	panic("DeleteUserEnvVar is outside the reaper surface")
 }
+
 func (r *reaperSkillStore) DeleteUserEnvVarsByConfig(context.Context, uint64, string) error {
 	panic("DeleteUserEnvVarsByConfig is outside the reaper surface")
 }
@@ -945,12 +958,15 @@ func (r *reaperSkillStore) DeleteUserEnvVarsByConfig(context.Context, uint64, st
 func (r *reaperSkillStore) CreateCatalog(context.Context, *types.TenantSkillCatalogEntity) error {
 	panic("CreateCatalog is outside the reaper surface")
 }
+
 func (r *reaperSkillStore) GetCatalog(context.Context, uint64, string) (*types.TenantSkillCatalogEntity, error) {
 	panic("GetCatalog is outside the reaper surface")
 }
+
 func (r *reaperSkillStore) GetCatalogByName(context.Context, uint64, string) (*types.TenantSkillCatalogEntity, error) {
 	panic("GetCatalogByName is outside the reaper surface")
 }
+
 func (r *reaperSkillStore) ListCatalogsByTenant(
 	_ context.Context, tenantID uint64,
 ) ([]*types.TenantSkillCatalogEntity, error) {
@@ -963,12 +979,15 @@ func (r *reaperSkillStore) ListCatalogsByTenant(
 	}
 	return out, nil
 }
+
 func (r *reaperSkillStore) UpdateCatalog(context.Context, *types.TenantSkillCatalogEntity) error {
 	panic("UpdateCatalog is outside the reaper surface")
 }
+
 func (r *reaperSkillStore) DeleteCatalog(context.Context, uint64, string) error {
 	panic("DeleteCatalog is outside the reaper surface")
 }
+
 func (r *reaperSkillStore) ListSkillsByCatalog(context.Context, uint64, string) ([]*types.TenantSkillEntity, error) {
 	panic("ListSkillsByCatalog is outside the reaper surface")
 }
@@ -1073,3 +1092,215 @@ func (p *reaperSnapshotProvider) Execute(context.Context, *sandbox.ExecuteConfig
 func (p *reaperSnapshotProvider) Cleanup(context.Context) error { return nil }
 func (p *reaperSnapshotProvider) GetSandbox() sandbox.Sandbox   { return nil }
 func (p *reaperSnapshotProvider) GetType() sandbox.SandboxType  { return sandbox.SandboxTypeE2B }
+
+type reapableDockerProvider struct {
+	*reaperSnapshotProvider
+	deleteCalls       int
+	deleteHook        func(snapshotID string, attempt int) error
+	reapStoppedCalls  []string
+	reapStoppedCount  int
+	reapStoppedErr    error
+	idleSweepCalls    int
+	staleSweepCutoffs []time.Duration
+	staleSweepErr     error
+}
+
+func (p *reapableDockerProvider) DeleteSnapshot(ctx context.Context, snapshotID string) error {
+	p.deleteCalls++
+	if p.deleteHook != nil {
+		if err := p.deleteHook(snapshotID, p.deleteCalls); err != nil {
+			return err
+		}
+		p.deleted = append(p.deleted, snapshotID)
+		return nil
+	}
+	return p.reaperSnapshotProvider.DeleteSnapshot(ctx, snapshotID)
+}
+
+func (p *reapableDockerProvider) ReapStoppedContainersForSnapshot(
+	_ context.Context, snapshotID string,
+) (int, error) {
+	p.reapStoppedCalls = append(p.reapStoppedCalls, snapshotID)
+	return p.reapStoppedCount, p.reapStoppedErr
+}
+
+func (p *reapableDockerProvider) ReapIdleDocker(context.Context) (int, error) {
+	p.idleSweepCalls++
+	return 0, nil
+}
+
+func (p *reapableDockerProvider) ReapStaleRunningContainers(
+	_ context.Context, zombieCutoff time.Duration,
+) (int, error) {
+	p.staleSweepCutoffs = append(p.staleSweepCutoffs, zombieCutoff)
+	return 0, p.staleSweepErr
+}
+
+func (p *reapableDockerProvider) GetType() sandbox.SandboxType { return sandbox.SandboxTypeDocker }
+
+type multiConfigReaperStore struct {
+	configs []*types.TenantSandboxConfigEntity
+}
+
+func (s *multiConfigReaperStore) Create(context.Context, *types.TenantSandboxConfigEntity) error {
+	panic("Create is outside the reaper surface")
+}
+
+func (s *multiConfigReaperStore) ListAll(context.Context) ([]*types.TenantSandboxConfigEntity, error) {
+	return s.configs, nil
+}
+
+func (s *multiConfigReaperStore) GetByID(
+	_ context.Context, tenantID uint64, id string,
+) (*types.TenantSandboxConfigEntity, error) {
+	for _, cfg := range s.configs {
+		if cfg != nil && cfg.TenantID == tenantID && cfg.ID == id {
+			return cfg, nil
+		}
+	}
+	return nil, nil
+}
+
+func (s *multiConfigReaperStore) ListByTenant(context.Context, uint64) ([]*types.TenantSandboxConfigEntity, error) {
+	panic("ListByTenant is outside the reaper surface")
+}
+
+func (s *multiConfigReaperStore) Update(context.Context, *types.TenantSandboxConfigEntity) error {
+	panic("Update is outside the reaper surface")
+}
+
+func (s *multiConfigReaperStore) SoftDelete(context.Context, uint64, string) error {
+	panic("SoftDelete is outside the reaper surface")
+}
+
+func (s *multiConfigReaperStore) SetCordon(context.Context, uint64, string, time.Time) error {
+	panic("SetCordon is outside the reaper surface")
+}
+
+func (s *multiConfigReaperStore) ClearCordon(context.Context, uint64, string) error {
+	panic("ClearCordon is outside the reaper surface")
+}
+
+func (s *multiConfigReaperStore) RefreshCordon(context.Context, uint64, string, time.Time, time.Time) error {
+	panic("RefreshCordon is outside the reaper surface")
+}
+
+func (s *multiConfigReaperStore) ClearCordonIf(context.Context, uint64, string, time.Time) error {
+	panic("ClearCordonIf is outside the reaper surface")
+}
+
+type configRoutingResolver struct {
+	byID     map[string]sandbox.Manager
+	resolved []string
+}
+
+func (r *configRoutingResolver) Resolve(
+	_ context.Context, _ uint64, configID string,
+) (sandbox.Manager, error) {
+	r.resolved = append(r.resolved, configID)
+	return r.byID[configID], nil
+}
+
+func TestPruneSupersededSnapshotsReapsStoppedContainersAndRetriesOnConflict(t *testing.T) {
+	fx := newReaperFixture(t)
+	old := fx.now.Add(-2 * time.Hour)
+	fx.svc.snapshotRetention = time.Hour
+	fx.live("snap-live")
+	fx.superseded("sk-1", "snap-old", "", old)
+
+	dockerProvider := &reapableDockerProvider{
+		reaperSnapshotProvider: fx.provider,
+		reapStoppedCount:       2,
+		deleteHook: func(_ string, attempt int) error {
+			if attempt == 1 {
+				return sandbox.NewRemoteError(
+					sandbox.SandboxTypeDocker, "DeleteSnapshot", sandbox.RemoteErrorKindConflict,
+					"image is being used by stopped container", nil,
+				)
+			}
+			return nil
+		},
+	}
+	fx.svc.sandboxes = &configRoutingResolver{byID: map[string]sandbox.Manager{"cfg-1": dockerProvider}}
+
+	n, err := fx.svc.PruneSupersededSnapshots(context.Background())
+
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	require.Equal(t, []string{"snap-old"}, dockerProvider.reapStoppedCalls)
+	require.Equal(t, 2, dockerProvider.deleteCalls)
+	require.Equal(t, []string{"snap-old"}, dockerProvider.deleted)
+	rows, err := fx.skills.ListSnapshotsByConfig(context.Background(), 7, "cfg-1")
+	require.NoError(t, err)
+	require.Equal(t, types.SkillSnapshotStateDeleted, rows[0].State)
+}
+
+func TestPruneSupersededSnapshotsSkipsRetryWhenNoStoppedContainersReaped(t *testing.T) {
+	fx := newReaperFixture(t)
+	old := fx.now.Add(-2 * time.Hour)
+	fx.svc.snapshotRetention = time.Hour
+	fx.live("snap-live")
+	fx.superseded("sk-1", "snap-old", "", old)
+
+	dockerProvider := &reapableDockerProvider{
+		reaperSnapshotProvider: fx.provider,
+		reapStoppedCount:       0,
+		deleteHook: func(_ string, _ int) error {
+			return sandbox.NewRemoteError(
+				sandbox.SandboxTypeDocker, "DeleteSnapshot", sandbox.RemoteErrorKindConflict,
+				"image is being used by running container", nil,
+			)
+		},
+	}
+	fx.svc.sandboxes = &configRoutingResolver{byID: map[string]sandbox.Manager{"cfg-1": dockerProvider}}
+
+	n, err := fx.svc.PruneSupersededSnapshots(context.Background())
+
+	require.NoError(t, err)
+	require.Zero(t, n)
+	require.Equal(t, []string{"snap-old"}, dockerProvider.reapStoppedCalls)
+	require.Equal(t, 1, dockerProvider.deleteCalls, "no containers reaped means retry would fail identically")
+	require.Empty(t, dockerProvider.deleted)
+	rows, err := fx.skills.ListSnapshotsByConfig(context.Background(), 7, "cfg-1")
+	require.NoError(t, err)
+	require.Equal(t, types.SkillSnapshotStateSuperseded, rows[0].State)
+}
+
+func TestRunDockerIdleReaperInvokesReapStaleRunningContainers(t *testing.T) {
+	now := time.Now()
+	activeDocker := &reapableDockerProvider{reaperSnapshotProvider: &reaperSnapshotProvider{}}
+	cordonedDocker := &reapableDockerProvider{reaperSnapshotProvider: &reaperSnapshotProvider{}}
+	policyDocker := &reapableDockerProvider{reaperSnapshotProvider: &reaperSnapshotProvider{}}
+	e2bProvider := &reaperSnapshotProvider{}
+
+	configs := &multiConfigReaperStore{
+		configs: []*types.TenantSandboxConfigEntity{
+			{ID: "cfg-docker", TenantID: 7, Name: "docker", SandboxType: string(sandbox.SandboxTypeDocker)},
+			{ID: "cfg-cordoned", TenantID: 7, Name: "cordoned", SandboxType: string(sandbox.SandboxTypeDocker), CordonedAt: &now},
+			{ID: "cfg-policy", TenantID: 7, Name: types.SandboxWorkspacePolicyConfigName, SandboxType: string(sandbox.SandboxTypeDocker)},
+			{ID: "cfg-e2b", TenantID: 7, Name: "e2b", SandboxType: string(sandbox.SandboxTypeE2B)},
+		},
+	}
+	resolver := &configRoutingResolver{
+		byID: map[string]sandbox.Manager{
+			"cfg-docker":   activeDocker,
+			"cfg-cordoned": cordonedDocker,
+			"cfg-policy":   policyDocker,
+			"cfg-e2b":      e2bProvider,
+		},
+	}
+	svc := NewTenantSkillService(
+		nil, configs, nil, resolver,
+		nil, nil, nil, nil, nil, nil, nil, nil, HostSandboxManager{},
+	)
+
+	svc.runDockerIdleReaper(context.Background())
+
+	require.Equal(t, []string{"cfg-docker"}, resolver.resolved)
+	require.Equal(t, 1, activeDocker.idleSweepCalls)
+	require.Equal(t, []time.Duration{2 * time.Hour}, activeDocker.staleSweepCutoffs)
+	require.Zero(t, cordonedDocker.idleSweepCalls)
+	require.Empty(t, cordonedDocker.staleSweepCutoffs)
+	require.Zero(t, policyDocker.idleSweepCalls)
+	require.Empty(t, policyDocker.staleSweepCutoffs)
+}
