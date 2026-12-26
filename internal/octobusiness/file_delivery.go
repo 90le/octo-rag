@@ -722,6 +722,15 @@ func (*fileDeliveryTool) Execute(ctx context.Context, args json.RawMessage) (*ty
 		return toolResult(nil, argumentError("In a group, request the file to send."))
 	}
 	ext := strings.ToLower(path.Ext(name))
+	switch ext {
+	case ".xlsx", ".xls", ".docx", ".doc", ".pptx", ".ppt", ".rtf", ".pdf",
+		".zip", ".tar", ".gz", ".tgz", ".7z", ".rar",
+		".png", ".jpg", ".jpeg", ".gif", ".webp",
+		".mp3", ".wav", ".m4a", ".ogg", ".flac",
+		".mp4", ".mov", ".webm", ".mkv",
+		".exe", ".bin":
+		return toolResult(nil, argumentError("This tool only produces text; generate binary files in the sandbox."))
+	}
 	contentType := mime.TypeByExtension(ext)
 	// Windows may register CSV as an Excel binary MIME type. These formats are
 	// still bounded UTF-8 text, regardless of the host's MIME registry.
