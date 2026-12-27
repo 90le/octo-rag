@@ -26,7 +26,7 @@ func syntheticProductTable(first, last int, crlf bool, withRefHandle bool) strin
 		if withRefHandle && i == 1 {
 			ref = "[[summary/07a20bb1-a662-47cf-9929-06fb5d5b5b5e|Catalog Overview]]"
 		}
-		b.WriteString(fmt.Sprintf("| SKU-%03d | Synthetic Item %03d | Category-%d | %s |", i, i, i%5, ref))
+		fmt.Fprintf(&b, "| SKU-%03d | Synthetic Item %03d | Category-%d | %s |", i, i, i%5, ref)
 		if i < last {
 			b.WriteString(eol)
 		}
@@ -427,10 +427,10 @@ func TestRewriteWikiPageSplitsPure200RowTableBelow16KBFloor(t *testing.T) {
 	tableBuilder.WriteString("| SKU | Product Name | Category | Specification Notes |\n")
 	tableBuilder.WriteString("| --- | --- | --- | --- |\n")
 	for i := 1; i <= 200; i++ {
-		tableBuilder.WriteString(fmt.Sprintf(
+		fmt.Fprintf(&tableBuilder,
 			"| SKU-%03d | Synthetic Item %03d | Category-%d | Detailed synthetic specification attributes %03d |",
 			i, i, i%5, i,
-		))
+		)
 		if i < 200 {
 			tableBuilder.WriteByte('\n')
 		}

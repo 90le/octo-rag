@@ -41,7 +41,21 @@ func isExcelStylesError(err error) bool {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "styles.xml") || strings.Contains(msg, "invalid xf entry")
+	for _, pattern := range []string{
+		"styles.xml",
+		"invalid xf entry",
+		"invalid xf",
+		"xml parse error",
+		"unclosed token",
+		"mismatched tag",
+		"numfmt",
+		"cellxf",
+	} {
+		if strings.Contains(msg, pattern) {
+			return true
+		}
+	}
+	return false
 }
 
 // sanitizeExcelStylesCopy builds a clean temporary .xlsx with valid styles.xml

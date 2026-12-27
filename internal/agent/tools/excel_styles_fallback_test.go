@@ -18,6 +18,7 @@ import (
 func TestIsExcelStylesError(t *testing.T) {
 	require.True(t, isExcelStylesError(errors.New("Invalid Input Error: Invalid xf entry in styles.xml")))
 	require.True(t, isExcelStylesError(errors.New("failed reading xl/styles.xml")))
+	require.True(t, isExcelStylesError(errors.New("IO Error: XML parse error at line 1, column 97: unclosed token")))
 	require.False(t, isExcelStylesError(errors.New("file not found")))
 	require.False(t, isExcelStylesError(nil))
 }
