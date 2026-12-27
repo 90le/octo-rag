@@ -20,11 +20,11 @@ import (
 )
 
 type testIMExperts struct {
-	grants map[string][]oi.InternalExpert
-	team   *oi.TeamTemplate
+	grants map[string][]OctoInternalExpert
+	team   *OctoTeamTemplate
 }
 
-func (d testIMExperts) BoundIMTeam(_ context.Context, tenant uint64, account, scope, user, lead string) (*oi.TeamTemplate, error) {
+func (d testIMExperts) BoundIMTeam(_ context.Context, tenant uint64, account, scope, user, lead string) (*OctoTeamTemplate, error) {
 	if tenant != 7 || account != "account" || user != "owner" || lead != "agent" || scope != "scope:group" || d.team == nil {
 		return nil, nil
 	}
@@ -32,29 +32,29 @@ func (d testIMExperts) BoundIMTeam(_ context.Context, tenant uint64, account, sc
 	return &v, nil
 }
 
-func (d testIMExperts) CallableIMExperts(_ context.Context, tenant uint64, account, scope, user string) ([]oi.InternalExpert, error) {
+func (d testIMExperts) CallableIMExperts(_ context.Context, tenant uint64, account, scope, user string) ([]OctoInternalExpert, error) {
 	if tenant != 7 || account != "account" || user != "owner" {
 		return nil, nil
 	}
 	return d.grants[scope], nil
 }
 
-func (d testIMExperts) ResolveIMExpert(ctx context.Context, tenant uint64, account, scope, user, id string, version int64) (oi.InternalExpert, error) {
+func (d testIMExperts) ResolveIMExpert(ctx context.Context, tenant uint64, account, scope, user, id string, version int64) (OctoInternalExpert, error) {
 	list, _ := d.CallableIMExperts(ctx, tenant, account, scope, user)
 	for _, e := range list {
 		if e.ID == id && e.Revision == version {
 			return e, nil
 		}
 	}
-	return oi.InternalExpert{}, ErrScopeDenied
+	return OctoInternalExpert{}, ErrScopeDenied
 }
 
 func TestOctoExpertScopedSelection(t *testing.T) {
 	f := newBridgeFixture(t)
-	catalog := testIMExperts{grants: map[string][]oi.InternalExpert{}}
+	catalog := testIMExperts{grants: map[string][]OctoInternalExpert{}}
 	const question = "如何配置同步任务"
 	for _, scope := range []string{"scope:group", "scope:subarea", ""} {
-		catalog.grants[scope] = []oi.InternalExpert{{
+		catalog.grants[scope] = []OctoInternalExpert{{
 			ID: "expert-" + scope, AgentID: "worker", Name: "助手", Revision: 1,
 			Responsibility: "仅核实文档", PositiveExamples: []string{question}, NegativeExamples: []string{"删除同步任务"},
 			KnowledgeBaseIDs: []string{"other", "kb"}, AllowDelegation: true,
@@ -113,12 +113,12 @@ func TestOctoExpertScopedSelection(t *testing.T) {
 	require.Nil(t, denied)
 	req := admit("owner", "group")
 	b := req.octoBinding
-	catalog.team = &oi.TeamTemplate{
+	catalog.team = &OctoTeamTemplate{
 		ID: "template", Revision: 2, LeadAgentID: "agent", Config: types.CollaborationConfig{
 			Mode: "required", MaxConcurrency: 2, TimeoutSeconds: 40,
 			Members: []types.CollaborationMember{{Name: "review", AgentID: "worker", KnowledgeBaseIDs: []string{"kb"}}},
 		},
-		Experts: map[string]oi.TeamExpertRef{"review": {ID: "expert-scope:group", Revision: 1}},
+		Experts: map[string]OctoTeamExpertRef{"review": {ID: "expert-scope:group", Revision: 1}},
 	}
 	req.agent.Config.Collaboration = &types.CollaborationConfig{Mode: "auto", MaxConcurrency: 1, TimeoutSeconds: 60}
 	resolve := func(ctx context.Context) (*octoExpertSelection, error) {
@@ -217,13 +217,13 @@ func TestOctoExpertReportDestinationDoesNotLimitSubjects(t *testing.T) {
 	f.send(t, f.input(t, "owner", "group", q))
 	req := f.service.qaQueue.dequeue()
 	defer req.cancel()
-	catalog := testIMExperts{grants: map[string][]oi.InternalExpert{}, team: &oi.TeamTemplate{
-		ID: "review", Revision: 1, LeadAgentID: "agent", Config: types.CollaborationConfig{Mode: "auto"}, Experts: map[string]oi.TeamExpertRef{},
+	catalog := testIMExperts{grants: map[string][]OctoInternalExpert{}, team: &OctoTeamTemplate{
+		ID: "review", Revision: 1, LeadAgentID: "agent", Config: types.CollaborationConfig{Mode: "auto"}, Experts: map[string]OctoTeamExpertRef{},
 	}}
 	for name, topic := range map[string]string{"media": "渠道投放", "feedback": "客户反馈", "unrelated": "商品目录"} {
-		e := oi.InternalExpert{ID: name, AgentID: "worker-" + name, Revision: 1, Responsibility: topic, Name: "助手" + name, KnowledgeBaseIDs: []string{"other", "kb"}, AllowDelegation: true}
+		e := OctoInternalExpert{ID: name, AgentID: "worker-" + name, Revision: 1, Responsibility: topic, Name: "助手" + name, KnowledgeBaseIDs: []string{"other", "kb"}, AllowDelegation: true}
 		catalog.grants["scope:group"] = append(catalog.grants["scope:group"], e)
-		catalog.team.Experts[name] = oi.TeamExpertRef{ID: name, Revision: 1}
+		catalog.team.Experts[name] = OctoTeamExpertRef{ID: name, Revision: 1}
 		catalog.team.Config.Members = append(catalog.team.Config.Members, types.CollaborationMember{Name: name, AgentID: e.AgentID})
 	}
 	resolve := func(text string) *octoExpertSelection {
@@ -260,14 +260,14 @@ func TestOctoExpertFixedTeamUsesGrantsWithoutQuestionShapeGate(t *testing.T) {
 	req := f.service.qaQueue.dequeue()
 	require.NotNil(t, req)
 	t.Cleanup(req.cancel)
-	catalog := testIMExperts{grants: map[string][]oi.InternalExpert{"scope:group": {{
+	catalog := testIMExperts{grants: map[string][]OctoInternalExpert{"scope:group": {{
 		ID: "cost", Revision: 2, AgentID: "worker", AllowDelegation: true, KnowledgeBaseIDs: []string{"kb"},
 		Responsibility: "成本", PositiveExamples: []string{"成本是多少"}, NegativeExamples: []string{"删除成本记录"},
-	}}}, team: &oi.TeamTemplate{
+	}}}, team: &OctoTeamTemplate{
 		ID: "review", Revision: 1, LeadAgentID: "agent",
 		Config:    types.CollaborationConfig{Mode: types.CollaborationModeAuto, Members: []types.CollaborationMember{{Name: "review", AgentID: "worker"}}},
-		Experts:   map[string]oi.TeamExpertRef{"review": {ID: "cost", Revision: 2}},
-		FixedTeam: &oi.FixedTeam{Seats: []oi.TeamSeat{{Name: "review", Kind: oi.TeamLocal}}},
+		Experts:   map[string]OctoTeamExpertRef{"review": {ID: "cost", Revision: 2}},
+		FixedTeam: &OctoFixedTeam{Seats: []OctoTeamSeat{{Name: "review", Kind: OctoTeamLocal}}},
 	}}
 	resolve := func(text string) (*octoExpertSelection, error) {
 		return req.octoBinding.selectExperts(req.ctx, catalog, req.channel, req.agent, text, req.scope.KnowledgeBaseIDs, nil)
@@ -300,7 +300,7 @@ func TestOctoExpertFixedTeamUsesGrantsWithoutQuestionShapeGate(t *testing.T) {
 
 func TestOctoExpertUnboundTemporaryCollaboration(t *testing.T) {
 	f := newBridgeFixture(t)
-	catalog := testIMExperts{grants: map[string][]oi.InternalExpert{
+	catalog := testIMExperts{grants: map[string][]OctoInternalExpert{
 		"scope:group": {
 			{
 				ID: "exp-media", AgentID: "worker-media", Name: "投放专家", Revision: 1,
@@ -367,7 +367,7 @@ func TestOctoExpertUnboundTemporaryCollaboration(t *testing.T) {
 	require.Equal(t, sel.candidates, selSimple.candidates)
 
 	// When more specialists match than temporary slots, refuse DB-order truncation.
-	catalog.grants["scope:group"] = append(catalog.grants["scope:group"], oi.InternalExpert{
+	catalog.grants["scope:group"] = append(catalog.grants["scope:group"], OctoInternalExpert{
 		ID: "exp-extra", AgentID: "worker-extra", Name: "补充专家", Revision: 1,
 		Responsibility: "投放与反馈核对", PositiveExamples: []string{tempQ}, NegativeExamples: []string{"删除账户"},
 		KnowledgeBaseIDs: []string{"kb"}, AllowDelegation: true,
@@ -627,10 +627,10 @@ func TestOctoExpertDirectoryHasStablePrivateHandlesAndSelectedRechecks(t *testin
 	require.NotNil(t, req)
 	defer req.cancel()
 	const scope = "scope:group"
-	catalog := testIMExperts{grants: map[string][]oi.InternalExpert{}}
+	catalog := testIMExperts{grants: map[string][]OctoInternalExpert{}}
 	for i := range 20 {
 		id := fmt.Sprintf("private-%d", i)
-		catalog.grants[scope] = append(catalog.grants[scope], oi.InternalExpert{ID: id, AgentID: "worker-" + id, Name: "expert " + id, Revision: 1, AllowDelegation: true, KnowledgeBaseIDs: []string{"kb"}})
+		catalog.grants[scope] = append(catalog.grants[scope], OctoInternalExpert{ID: id, AgentID: "worker-" + id, Name: "expert " + id, Revision: 1, AllowDelegation: true, KnowledgeBaseIDs: []string{"kb"}})
 	}
 	b := req.octoBinding
 	resolve := func() *octoExpertSelection {

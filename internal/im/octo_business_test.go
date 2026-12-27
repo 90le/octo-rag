@@ -40,7 +40,7 @@ func TestBusinessTextFileReportsActualAttachment(t *testing.T) {
 		},
 		channelID: "channel", channel: &IMChannel{TenantID: 1, Platform: "octo"}, adapter: adapter,
 	}
-	ctx := (&Service{}).businessContext(context.Background(), req, scope)
+	ctx := (&Service{octoBusiness: newTestOctoBusinessPort(nil), octoIntegration: newTestOctoIntegrationPort(nil, nil)}).businessContext(context.Background(), req, scope)
 	result, err := octobusiness.NewFileDeliveryTool().Execute(
 		ctx, json.RawMessage(`{"name":"diagram.svg","content":"<svg/>"}`),
 	)
@@ -69,7 +69,7 @@ func TestBusinessMarkdownCapabilityFollowsFullCurrentScope(t *testing.T) {
 		msg:       &IncomingMessage{UserID: "user", MessageID: "message", Content: "请发送文件", Extra: map[string]string{}},
 		channelID: "channel", channel: &IMChannel{TenantID: 1, Platform: "octo"}, adapter: baselineAdapter,
 	}
-	baselineCtx := (&Service{}).businessContext(context.Background(), baselineReq, base)
+	baselineCtx := (&Service{octoBusiness: newTestOctoBusinessPort(nil), octoIntegration: newTestOctoIntegrationPort(nil, nil)}).businessContext(context.Background(), baselineReq, base)
 	baselineResult, baselineErr := octobusiness.NewFileDeliveryTool().Execute(
 		baselineCtx, json.RawMessage(`{"name":"test.md","content":"test"}`),
 	)
@@ -93,7 +93,7 @@ func TestBusinessMarkdownCapabilityFollowsFullCurrentScope(t *testing.T) {
 		req := &qaRequest{
 			msg: msg, channelID: "channel", channel: &IMChannel{TenantID: 1, Platform: "octo"}, adapter: adapter,
 		}
-		ctx := (&Service{}).businessContext(context.Background(), req, base)
+		ctx := (&Service{octoBusiness: newTestOctoBusinessPort(nil), octoIntegration: newTestOctoIntegrationPort(nil, nil)}).businessContext(context.Background(), req, base)
 		if !octobusiness.HasFileDeliverySink(ctx) {
 			t.Fatal("explicitly enabled file capability missing")
 		}
@@ -110,7 +110,7 @@ func TestBusinessMarkdownCapabilityFollowsFullCurrentScope(t *testing.T) {
 	req := &qaRequest{
 		msg: &IncomingMessage{Extra: map[string]string{}}, channel: &IMChannel{Platform: "octo"}, adapter: adapter,
 	}
-	if octobusiness.HasFileDeliverySink((&Service{}).businessContext(context.Background(), req, &disabled)) {
+	if octobusiness.HasFileDeliverySink((&Service{octoBusiness: newTestOctoBusinessPort(nil), octoIntegration: newTestOctoIntegrationPort(nil, nil)}).businessContext(context.Background(), req, &disabled)) {
 		t.Fatal("disabled capability exposed a file sink")
 	}
 }
@@ -120,7 +120,7 @@ func TestBusinessConfirmationUsesNativeCommandNotRenamableChannelLabel(t *testin
 	msg := &IncomingMessage{Platform: "octo", UserID: "real-user", MessageID: "native-message", Content: "@实际机器人名字 " + command, ChatType: ChatTypeGroup, Extra: map[string]string{"octo_addressed": "true", "octo_command_text": command, "octo_group_id": "group"}}
 	scope := &ExecutionScope{AccountID: "account", ScopeID: "scope", KnowledgeBaseIDs: []string{"kb"}, Revision: "r"}
 	req := &qaRequest{msg: msg, scope: scope, channelID: "channel", channel: &IMChannel{ID: "channel", TenantID: 1, Platform: "octo", Name: "用户随意起的本地渠道名"}, adapter: &scopeTestAdapter{scope: scope}}
-	ctx := (&Service{}).businessContext(context.Background(), req, scope)
+	ctx := (&Service{octoBusiness: newTestOctoBusinessPort(nil), octoIntegration: newTestOctoIntegrationPort(nil, nil)}).businessContext(context.Background(), req, scope)
 	p, ok := octobusiness.PrincipalFromContext(ctx)
 	if !ok || p.MessageText != command || p.UserID != "real-user" {
 		t.Fatalf("trusted confirmation lost: %+v", p)
@@ -133,7 +133,7 @@ func TestBusinessConfirmationUsesNativeCommandNotRenamableChannelLabel(t *testin
 func TestBusinessContextAddsEvidenceContractForScopedAndDirectOctoTurns(t *testing.T) {
 	msg := &IncomingMessage{Platform: "octo", Content: "https://github.com/example/plugin 支持接入 Octo IM Bot 吗？", ChatType: ChatTypeDirect}
 	req := &qaRequest{msg: msg, channel: &IMChannel{Platform: "octo"}}
-	direct := (&Service{}).businessContext(context.Background(), req, nil)
+	direct := (&Service{octoBusiness: newTestOctoBusinessPort(nil), octoIntegration: newTestOctoIntegrationPort(nil, nil)}).businessContext(context.Background(), req, nil)
 	if got := answerevidence.IntentFromContext(direct); got != answerevidence.IntentIntegration {
 		t.Fatalf("direct intent = %q, want integration", got)
 	}
@@ -142,7 +142,7 @@ func TestBusinessContextAddsEvidenceContractForScopedAndDirectOctoTurns(t *testi
 	scopedMsg := &IncomingMessage{Platform: "octo", Content: "@机器人 " + command, Extra: map[string]string{"octo_addressed": "true", "octo_command_text": command}}
 	scope := &ExecutionScope{KnowledgeBaseIDs: []string{"kb"}}
 	scopedReq := &qaRequest{msg: scopedMsg, scope: scope, channelID: "channel", channel: &IMChannel{TenantID: 1, Platform: "octo", Name: "机器人"}, adapter: &scopeTestAdapter{scope: scope}}
-	scoped := (&Service{}).businessContext(context.Background(), scopedReq, scope)
+	scoped := (&Service{octoBusiness: newTestOctoBusinessPort(nil), octoIntegration: newTestOctoIntegrationPort(nil, nil)}).businessContext(context.Background(), scopedReq, scope)
 	if got := answerevidence.IntentFromContext(scoped); got != answerevidence.IntentSource {
 		t.Fatalf("scoped intent = %q, want source", got)
 	}
@@ -153,7 +153,7 @@ func TestBusinessContextKeepsOrdinaryGroupQuestionWhenGroupRulesMentionReleases(
 	msg := &IncomingMessage{Platform: "octo", Content: "@机器人 " + command, Extra: map[string]string{"octo_addressed": "true", "octo_command_text": command}}
 	scope := &ExecutionScope{KnowledgeBaseIDs: []string{"kb"}}
 	req := &qaRequest{msg: msg, scope: scope, channelID: "channel", channel: &IMChannel{TenantID: 1, Platform: "octo", Name: "机器人"}, adapter: &scopeTestAdapter{scope: scope}}
-	ctx := (&Service{}).businessContext(context.Background(), req, scope)
+	ctx := (&Service{octoBusiness: newTestOctoBusinessPort(nil), octoIntegration: newTestOctoIntegrationPort(nil, nil)}).businessContext(context.Background(), req, scope)
 	if got := answerevidence.IntentFromContext(ctx); got != answerevidence.IntentNone {
 		t.Fatalf("original question intent = %q, want ordinary", got)
 	}

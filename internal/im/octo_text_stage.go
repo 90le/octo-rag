@@ -9,7 +9,6 @@ import (
 	"sync"
 
 	"github.com/Tencent/WeKnora/internal/event"
-	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -101,8 +100,8 @@ func textOutputSnapshot(ctx context.Context) (types.MessageArtifacts, bool) {
 
 // The file tool holds its own mutex until the sink returns. Validate the
 // original operation directly; DeliveredTextFiles would re-enter that mutex.
-func (s *Service) stageTextDelivery(send octobusiness.ReportSink) octobusiness.ReportSink {
-	return func(ctx context.Context, file *octobusiness.ReportArtifact) error {
+func (s *Service) stageTextDelivery(send OctoReportSink) OctoReportSink {
+	return func(ctx context.Context, file *OctoReportArtifact) error {
 		st := imTurnStateFromContext(ctx)
 		var stage *textOutputStage
 		var saveOnly, deferDelivery bool
@@ -132,16 +131,17 @@ func (s *Service) stageTextDelivery(send octobusiness.ReportSink) octobusiness.R
 			stage.message.SessionID != b.sessionID || ctx.Err() != nil {
 			return ErrScopeDenied
 		}
+		port := s.businessPort()
 		if saveOnly {
-			p, ok := octobusiness.PrincipalFromContext(ctx)
+			p, ok := port.PrincipalFromContext(ctx)
 			if !ok || p.TenantID != b.tenantID || p.UserID != b.msg.UserID || p.MessageID != b.msg.MessageID ||
-				!octobusiness.WantsFileSaveOnly(p.MessageText) {
+				!types.WantsFileSaveOnly(p.MessageText) {
 				return ErrScopeDenied
 			}
 		}
 		validate := func(check context.Context) error {
 			if check.Err() != nil || event.CheckCompletionEvidence(check) != nil ||
-				octobusiness.ValidateFileDeliveryAuthority(check) != nil {
+				port.ValidateFileDeliveryAuthority(check) != nil {
 				return ErrScopeDenied
 			}
 			_, err := b.recheck(check)

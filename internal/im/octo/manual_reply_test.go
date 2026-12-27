@@ -10,7 +10,6 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
-	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/stretchr/testify/require"
 )
 
@@ -56,17 +55,17 @@ func TestManualDirectReplyChecksCurrentPolicyAfterPreview(t *testing.T) {
 	defer server.Close()
 	a.api.base = server.URL
 	a.api.http = server.Client()
-	target := octobusiness.ManualReplyTarget{
+	target := im.OctoManualReplyTarget{
 		TenantID: a.tenantID, ChannelID: a.channelID, AccountID: scope.AccountID, ScopeID: scope.ScopeID,
 		InboxID: id, LibraryID: "kb", IsDirect: true,
-		SourceDigest: octobusiness.ManualSourceDigest(entry.Input, entry.Authority),
+		SourceDigest: im.OctoManualSourceDigest(entry.Input, entry.Authority),
 	}
 	_, err = a.ManualReplyRecipientName(ctx, target)
 	require.NoError(t, err)
 	require.Empty(t, requests)
 	allowed = false
 	_, err = a.DeliverManualReply(ctx, target, "claim", "Reply")
-	require.ErrorIs(t, err, octobusiness.ErrDenied)
+	require.ErrorIs(t, err, im.ErrOctoDenied)
 	require.Empty(t, requests)
 	allowed = true
 	receipt, err := a.DeliverManualReply(ctx, target, "claim", "Reply")
@@ -86,9 +85,9 @@ func TestManualDirectReplyChecksCurrentPolicyAfterPreview(t *testing.T) {
 		changed, err := json.Marshal(m)
 		require.NoError(t, err)
 		require.NoError(t, a.inboxQuery(ctx, id).Update("input", string(changed)).Error)
-		target.SourceDigest = octobusiness.ManualSourceDigest(string(changed), entry.Authority)
+		target.SourceDigest = im.OctoManualSourceDigest(string(changed), entry.Authority)
 		_, err = a.DeliverManualReply(ctx, target, "claim", "Reply")
-		require.ErrorIs(t, err, octobusiness.ErrDenied)
+		require.ErrorIs(t, err, im.ErrOctoDenied)
 		require.Empty(t, requests)
 	}
 }
@@ -127,10 +126,10 @@ func TestManualGroupReplyRecipientName(t *testing.T) {
 				require.Equal(t, uid, in.UserID)
 				return &scope, nil
 			}
-			target := octobusiness.ManualReplyTarget{
+			target := im.OctoManualReplyTarget{
 				TenantID: a.tenantID, ChannelID: a.channelID, AccountID: scope.AccountID, ScopeID: scope.ScopeID,
 				InboxID: row.MessageID, LibraryID: "kb",
-				SourceDigest: octobusiness.ManualSourceDigest(row.Input, row.Authority),
+				SourceDigest: im.OctoManualSourceDigest(row.Input, row.Authority),
 			}
 			sent := make(chan wire.Payload, 1)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

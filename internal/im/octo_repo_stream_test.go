@@ -62,9 +62,9 @@ func TestOctoRevokedPrincipalAndRepositoryFallbackHaveNoTailSource(t *testing.T)
 	p.Validate = func(context.Context) (octobusiness.Principal, error) {
 		return octobusiness.Principal{}, errors.New("revoked")
 	}
-	revoked := octobusiness.WithPrincipal(context.Background(), p)
+	revoked := withTestOctoPorts(octobusiness.WithPrincipal(context.Background(), p), nil, nil)
 	require.True(t, octoRepositoryAlignmentMismatch(revoked, "任何答案"))
-	require.Equal(t, imRepositoryMismatchFallback, (&Service{}).appendOctoSources(revoked, "任何答案", nil))
+	require.Equal(t, imRepositoryMismatchFallback, wireTestOctoService(&Service{}).appendOctoSources(revoked, "任何答案", nil))
 	normal := octobusiness.WithRetrievalTrace(octoCitationContext())
 	// A verified official release must not be appended to an attribution fallback.
 	url := "https://github.com/example/repo/releases/tag/v1"
@@ -75,7 +75,7 @@ func TestOctoRevokedPrincipalAndRepositoryFallbackHaveNoTailSource(t *testing.T)
 		},
 	}}).Execute(normal, []byte("{\"action\":\"latest\",\"release_ref\":\"r1\"}"))
 	require.NoError(t, err)
-	visible := (&Service{}).appendOctoSources(normal, strings.TrimSpace(imRepositoryMismatchFallback), nil)
+	visible := wireTestOctoService(&Service{}).appendOctoSources(normal, strings.TrimSpace(imRepositoryMismatchFallback), nil)
 	require.Equal(t, imRepositoryMismatchFallback, visible)
 	require.NotContains(t, visible, url)
 }

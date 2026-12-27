@@ -10,7 +10,6 @@ import (
 	"sync"
 	"unicode"
 
-	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/google/uuid"
 )
@@ -372,7 +371,7 @@ func quotedExternal(answer, body string) bool {
 func receiptWithContext(ctx context.Context, draft string, items []externalSource, receipts []string, adopted map[string]bool, local []*types.SearchResult) string {
 	var docs []*types.SearchResult
 	if len(local) > 0 {
-		if p, err := octobusiness.ValidatedPrincipal(ctx); err == nil {
+		if p, err := resolveOctoBusinessPortFromContext(ctx).ValidatedPrincipal(ctx); err == nil {
 			for _, ref := range local {
 				if ref != nil && ref.KnowledgeID != "" && octoAllowedKB(p, ref.KnowledgeBaseID) {
 					docs = append(docs, ref)

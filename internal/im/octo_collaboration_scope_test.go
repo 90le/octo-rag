@@ -3,7 +3,6 @@ package im
 import (
 	"testing"
 
-	oi "github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
@@ -11,12 +10,12 @@ import (
 func TestOctoCollaborationSameLeadIndependentGroupGrants(t *testing.T) {
 	f := newBridgeFixture(t)
 	const question = "如何配置同步任务"
-	member := oi.InternalExpert{
+	member := OctoInternalExpert{
 		ID: "expert", Revision: 1, AgentID: "worker", AllowDelegation: true,
 		Responsibility: "仅核实文档", PositiveExamples: []string{question},
 		KnowledgeBaseIDs: []string{"kb", "outside"},
 	}
-	catalog := testIMExperts{grants: map[string][]oi.InternalExpert{
+	catalog := testIMExperts{grants: map[string][]OctoInternalExpert{
 		"scope:group": {member}, "scope:foreign": {member},
 	}}
 	admit := func(room string) func() error {
@@ -55,7 +54,7 @@ func TestOctoCollaborationSameLeadIndependentGroupGrants(t *testing.T) {
 	require.ErrorIs(t, first(), ErrScopeDenied)
 	require.NoError(t, second())
 	member.Revision++
-	catalog.grants["scope:group"] = []oi.InternalExpert{member}
+	catalog.grants["scope:group"] = []OctoInternalExpert{member}
 	require.ErrorIs(t, first(), ErrScopeDenied, "a new revision cannot resume the old assignment")
 	require.NoError(t, second())
 }
@@ -67,14 +66,14 @@ func TestOctoCollaborationPinsOnlyExplicitMemberPrompt(t *testing.T) {
 	req := f.service.qaQueue.dequeue()
 	require.NotNil(t, req)
 	t.Cleanup(req.cancel)
-	catalog := testIMExperts{grants: map[string][]oi.InternalExpert{"scope:group": {{
+	catalog := testIMExperts{grants: map[string][]OctoInternalExpert{"scope:group": {{
 		ID: "expert", Revision: 1, AgentID: "worker", AllowDelegation: true, KnowledgeBaseIDs: []string{"kb"},
 		Responsibility: "核对", Skills: []string{"guide", "other"}, PositiveExamples: []string{question},
-	}}}, team: &oi.TeamTemplate{
+	}}}, team: &OctoTeamTemplate{
 		ID: "team", Revision: 1, LeadAgentID: "agent", Config: types.CollaborationConfig{Mode: "required", Members: []types.CollaborationMember{
 			{Name: "review", AgentID: "worker", KnowledgeBaseIDs: []string{"kb"}, SkillNames: []string{"guide"}},
 		}},
-		Experts: map[string]oi.TeamExpertRef{"review": {ID: "expert", Revision: 1}},
+		Experts: map[string]OctoTeamExpertRef{"review": {ID: "expert", Revision: 1}},
 	}}
 	resolve := func() (*octoExpertSelection, error) {
 		return req.octoBinding.selectExperts(req.ctx, catalog, req.channel, req.agent, question, req.scope.KnowledgeBaseIDs, nil)

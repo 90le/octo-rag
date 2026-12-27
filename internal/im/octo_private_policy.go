@@ -9,9 +9,6 @@ import (
 	"slices"
 	"strings"
 	"unicode"
-
-	"github.com/Tencent/WeKnora/internal/octointegration"
-	"github.com/Tencent/WeKnora/internal/utils"
 )
 
 var (
@@ -102,7 +99,7 @@ func ReadOctoPrivatePolicy(ch *IMChannel, cfg map[string]any) (OctoPrivatePolicy
 			*dest = ids
 		}
 	}
-	if _, exists := cfg["dm_knowledge_base_ids"]; !exists && ch.KnowledgeBaseID != "" {
+	if _, exists := cfg["dm_knowledge_base_ids"]; !exists && ch != nil && ch.KnowledgeBaseID != "" {
 		p.KnowledgeIDs = []string{ch.KnowledgeBaseID}
 	}
 	tools := cfg
@@ -219,24 +216,20 @@ func (p OctoPrivatePolicy) summary() OctoPrivateSummary {
 func (s *Service) OctoPrivatePolicyPreview(
 	ctx context.Context, current, proposed *IMChannel, uid string,
 ) (OctoPrivatePreview, error) {
-	return s.previewOctoPrivatePolicy(ctx, current, proposed, uid, previewDMFriend)
+	return s.previewOctoPrivatePolicy(ctx, current, proposed, uid, s.previewDMFriend)
 }
 
-func previewDMFriend(ctx context.Context, conn octointegration.Connection, uid string) (bool, error) {
-	if !strings.HasPrefix(conn.Token, utils.EncPrefix) {
-		return false, octointegration.ErrEncryption
-	}
-	token, err := utils.DecryptStoredSecret(conn.Token)
-	if err != nil {
-		return false, octointegration.ErrEncryption
-	}
-	return octointegration.CheckDMFriend(ctx, token, uid, nil)
+func (s *Service) previewDMFriend(ctx context.Context, conn OctoConnectionInfo, uid string) (bool, error) {
+	return s.integrationPort().CheckDMFriend(ctx, conn, uid)
 }
 
 func (s *Service) previewOctoPrivatePolicy(
 	ctx context.Context, current, proposed *IMChannel, uid string,
-	checkFriend func(context.Context, octointegration.Connection, string) (bool, error),
+	checkFriend func(context.Context, OctoConnectionInfo, string) (bool, error),
 ) (OctoPrivatePreview, error) {
+	if s == nil || proposed == nil {
+		return OctoPrivatePreview{}, ErrOctoPrivateInvalid
+	}
 	cfg, err := ParseCredentials(proposed.Credentials)
 	if err != nil {
 		return OctoPrivatePreview{}, ErrOctoPrivateInvalid
@@ -258,14 +251,14 @@ func (s *Service) previewOctoPrivatePolicy(
 	if account == "" || bot == "" {
 		return out, ErrOctoPrivateInvalid
 	}
-	var conn octointegration.Connection
-	if err := s.db.WithContext(ctx).Where("tenant_id = ? AND account_id = ?", proposed.TenantID, account).
-		First(&conn).Error; err != nil {
+	connPtr, err := s.integrationPort().GetConnection(ctx, proposed.TenantID, account)
+	if err != nil || connPtr == nil {
 		return out, err
 	}
+	conn := *connPtr
 	originalPolicy := p
 	out.OwnerUID = conn.VerifiedOwnerUID(bot)
-	open, err := octointegration.NewStore(s.db).ResolveOpenScope(ctx, conn, proposed.ID, proposed.AgentID, bot, "", true)
+	open, err := s.integrationPort().ResolveOpenScope(ctx, conn, proposed.ID, proposed.AgentID, bot, "", true)
 	if err != nil {
 		return out, err
 	}
@@ -280,6 +273,9 @@ func (s *Service) previewOctoPrivatePolicy(
 		(p.needsVerifiedCreator() || (p.Mode == octoPrivateList && len(p.AllowedUIDs) > 0)):
 		out.Problem = "no_knowledge"
 	case len(originalPolicy.KnowledgeIDs) > 0 && (p.Mode != octoPrivateDisabled || open != nil):
+		if s.db == nil {
+			return out, ErrOctoPrivateInvalid
+		}
 		var count int64
 		if err := s.db.WithContext(ctx).Table("knowledge_bases").
 			Where("tenant_id = ? AND id IN ? AND deleted_at IS NULL", proposed.TenantID, originalPolicy.KnowledgeIDs).
@@ -293,7 +289,7 @@ func (s *Service) previewOctoPrivatePolicy(
 	if uid != "" {
 		out.Decision = p.Decision(uid, out.OwnerUID, func() (bool, error) {
 			if out.Problem != "" {
-				return false, octointegration.ErrPlatform
+				return false, ErrOctoPlatform
 			}
 			return checkFriend(ctx, conn, uid)
 		})

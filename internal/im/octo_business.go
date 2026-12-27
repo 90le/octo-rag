@@ -6,7 +6,6 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/answerevidence"
 	"github.com/Tencent/WeKnora/internal/event"
-	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -17,6 +16,10 @@ type generatedFileSender interface {
 // Business identity is built from adapter-verified native facts, never tool
 // arguments. Every operation resolves current scope and membership again.
 func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *ExecutionScope) context.Context {
+	if s != nil {
+		ctx = withOctoBusinessPort(ctx, s.businessPort())
+		ctx = withOctoIntegrationPort(ctx, s.integrationPort())
+	}
 	if req == nil || req.channel == nil || req.channel.Platform != "octo" {
 		return ctx
 	}
@@ -34,7 +37,7 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 			s.privateOriginalTurn = true
 		})
 	}
-	principal := func(current *ExecutionScope) octobusiness.Principal {
+	principal := func(current *ExecutionScope) OctoPrincipal {
 		text := req.msg.Content
 		// A mention label is display text only. Removing the exact Bot label
 		// cannot grant a role; confirmation remains tied to the native sender.
@@ -49,7 +52,7 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 			}
 		}
 		subarea, _ := octoCanonicalSubarea(req.msg)
-		p := octobusiness.Principal{
+		p := OctoPrincipal{
 			CanCreateKnowledgeBase: current.AllowKnowledgeCreation, AllowGeneratedFiles: current.AllowGeneratedFiles,
 			AllowOriginalDelivery: current.AllowOriginalDelivery,
 			AllowFileDelivery:     current.AllowFileDelivery,
@@ -62,7 +65,7 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 			ReadIssueKnowledgeBaseIDs: current.ReadIssueKnowledgeBaseIDs,
 		}
 		if req.msg.FileKey != "" {
-			p.Attachments = []octobusiness.Attachment{{Name: req.msg.FileName, URL: req.msg.FileKey, Type: string(req.msg.MessageType)}}
+			p.Attachments = []OctoAttachment{{Name: req.msg.FileName, URL: req.msg.FileKey, Type: string(req.msg.MessageType)}}
 		}
 		if quote := req.msg.Quote; quote != nil && quote.IsBotMessage {
 			p.QuotedReplyID = quote.MessageID
@@ -80,32 +83,33 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 		intentText = req.teamFollowup.question
 	}
 	ctx = answerevidence.WithContract(ctx, intentText)
-	p.Validate = func(callCtx context.Context) (octobusiness.Principal, error) {
+	p.Validate = func(callCtx context.Context) (OctoPrincipal, error) {
 		current, err := authorizeExecution(callCtx, req.adapter, req.channel, req.msg)
 		if err != nil {
-			return octobusiness.Principal{}, err
+			return OctoPrincipal{}, err
 		}
 		return principal(current), nil
 	}
-	ctx = octobusiness.WithPrincipal(ctx, p)
-	ctx = octobusiness.WithRetrievalTrace(ctx)
+	port := s.businessPort()
+	ctx = port.WithPrincipal(ctx, p)
+	ctx = port.WithRetrievalTrace(ctx)
 	if sender, ok := req.adapter.(generatedFileSender); ok {
 		question := imQuestionText(req.msg)
 		// The report sink and any unstaged fallback must never upload a draft.
-		prohibitSend := octobusiness.ExplicitlyProhibitsFileDelivery(question) ||
-			octobusiness.ExplicitlyProhibitsFileDelivery(p.MessageText)
+		prohibitSend := types.ExplicitlyProhibitsFileDelivery(question) ||
+			types.ExplicitlyProhibitsFileDelivery(p.MessageText)
 		ctx = withIMTurnState(ctx, func(s *imTurnState) {
-			s.saveOnly = octobusiness.WantsFileSaveOnly(question)
+			s.saveOnly = types.WantsFileSaveOnly(question)
 			s.hasSaveOnly = true
 		})
-		sink := func(callCtx context.Context, file *octobusiness.ReportArtifact) error {
+		sink := func(callCtx context.Context, file *OctoReportArtifact) error {
 			if prohibitSend || req.msg.PrivateOriginalReply() {
-				return octobusiness.ErrDenied
+				return ErrOctoDenied
 			}
 			if plan, err := currentTeamPlan(callCtx); err != nil || plan != nil {
 				// The immediate report sink has no versioned original. A
 				// collaboration must use the staged file tool instead.
-				return octobusiness.ErrDenied
+				return ErrOctoDenied
 			}
 			if reporting, ok := sender.(interface {
 				SendGeneratedFileWithResult(context.Context, *IncomingMessage, string, []byte, string) (string, error)
@@ -127,7 +131,7 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 			}
 			return err
 		}
-		ctx = octobusiness.WithReportSink(ctx, s.projectAwareReportSink(sink))
+		ctx = port.WithReportSink(ctx, s.projectAwareReportSink(sink))
 		if scope.AllowGeneratedFiles || scope.AllowFileDelivery || scope.AllowOriginalDelivery {
 			expected := scopeFingerprint(scope)
 			validate := func(callCtx context.Context) error {
@@ -141,13 +145,13 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 				}
 				return nil
 			}
-			ctx = octobusiness.WithFileDeliverySink(ctx, s.stageTextDelivery(sink), validate)
+			ctx = port.WithFileDeliverySink(ctx, s.stageTextDelivery(sink), validate)
 			if (scope.AllowFileDelivery || scope.AllowOriginalDelivery) && req.teamFollowup == nil && hasOutputBinding(req) && s.messageService != nil {
 				canList := s.canListSessionArtifacts(ctx, req)
 				hasOriginals := scope.AllowOriginalDelivery && scope.OpenOriginals != "" && types.OriginalCatalog(ctx) != nil
 				if canList || hasOriginals {
 					turn := &sessionOriginals{service: s, req: req, sender: sender, blockSend: prohibitSend, canList: canList}
-					ctx = octobusiness.WithSessionArtifactsTurn(ctx, turn.lookup, canList)
+					ctx = port.WithSessionArtifactsTurn(ctx, turn.lookup, canList)
 					if hasOriginals {
 						ctx = withIMTurnState(ctx, func(s *imTurnState) {
 							s.knowledgeDelivery = &knowledgeDeliveryState{}
@@ -162,9 +166,9 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 
 // projectAwareReportSink keeps direct report-file delivery behind the project
 // commit gate while leaving every non-project conversation on its old path.
-func (s *Service) projectAwareReportSink(direct octobusiness.ReportSink) octobusiness.ReportSink {
+func (s *Service) projectAwareReportSink(direct OctoReportSink) OctoReportSink {
 	staged := s.stageTextDelivery(direct)
-	return func(callCtx context.Context, file *octobusiness.ReportArtifact) error {
+	return func(callCtx context.Context, file *OctoReportArtifact) error {
 		if st := imTurnStateFromContext(callCtx); st != nil && st.projectOutputStage != nil {
 			return staged(callCtx, file)
 		}
@@ -183,5 +187,5 @@ func GetStringFromChannel(channel *IMChannel, key string) string {
 // An explicit save-only request must stay local even before artifact setup.
 func octoSaveOnly(ctx context.Context, question string) bool {
 	st := imTurnStateFromContext(ctx)
-	return (st != nil && st.saveOnly) || octobusiness.WantsFileSaveOnly(question)
+	return (st != nil && st.saveOnly) || types.WantsFileSaveOnly(question)
 }

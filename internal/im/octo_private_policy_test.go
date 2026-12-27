@@ -96,7 +96,7 @@ func TestOctoPrivatePreviewAndHotSave(t *testing.T) {
 	var calls int
 	var isFriend bool
 	var lookupErr error
-	checker := func(_ context.Context, connection octointegration.Connection, uid string) (bool, error) {
+	checker := func(_ context.Context, connection OctoConnectionInfo, uid string) (bool, error) {
 		calls++
 		require.Equal(t, "account", connection.AccountID)
 		require.Equal(t, "outside-list", uid)

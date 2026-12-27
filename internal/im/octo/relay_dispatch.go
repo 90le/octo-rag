@@ -271,7 +271,7 @@ func (a *Adapter) DiscoverCapabilities(ctx context.Context, req im.ProductDiscov
 			cards = append(cards, im.ProductCapability{
 				Ref:     uuid.NewString(),
 				Summary: summary,
-				Target:  t,
+				Target:  toIMRelayTarget(t),
 			})
 			cardsMu.Unlock()
 			return nil
@@ -537,7 +537,13 @@ func (a *Adapter) runRelayDispatch(ctx context.Context, in relayInput) (handled 
 	}
 	f.candidates, _, err = f.store.ExpertBindingsWithBlocked(ctx, a.tenantID, o.ScopeID, role, permit, original)
 	if err == nil && in.Fixed != nil {
-		in.Fixed.Filter(f.candidates)
+		imTargets := toIMRelayTargetMap(f.candidates)
+		in.Fixed.Filter(imTargets)
+		for id := range f.candidates {
+			if _, ok := imTargets[id]; !ok {
+				delete(f.candidates, id)
+			}
+		}
 	}
 	if err != nil || len(f.candidates) == 0 {
 		return false, nil
@@ -589,7 +595,7 @@ func (a *Adapter) runRelayDispatch(ctx context.Context, in relayInput) (handled 
 				f.hard = time.Unix(turns[0].Deadline, 0).UTC()
 			}
 		}
-		in.Assignments = []im.ProductAssignment{{Target: target, Question: question}}
+		in.Assignments = []im.ProductAssignment{{Target: toIMRelayTarget(target), Question: question}}
 		if strings.HasPrefix(snapshot.Child, "request:") {
 			if approved, ok := oi.AuthorizeLeadRelay(original, question, oi.RelayRequest, original); !ok || approved != question {
 				return true, oi.ErrRelayDenied
@@ -603,7 +609,7 @@ func (a *Adapter) runRelayDispatch(ctx context.Context, in relayInput) (handled 
 		}
 	}
 	for _, choice := range in.Assignments {
-		if f.candidates[choice.Target.ID] != choice.Target {
+		if f.candidates[choice.Target.ID] != toOIRelayTarget(choice.Target) {
 			var b relayDropBuckets
 			b.policyDisabled.Add(1)
 			b.warn(ctx, "dispatch", strategy, len(in.Assignments), 0)
@@ -813,7 +819,7 @@ func (a *Adapter) runRelayDispatch(ctx context.Context, in relayInput) (handled 
 			return true, oi.ErrRelayDenied
 		}
 		for i, choice := range in.Assignments {
-			if choice.Target != f.selected[i] {
+			if toOIRelayTarget(choice.Target) != f.selected[i] {
 				return true, oi.ErrRelayDenied
 			}
 		}

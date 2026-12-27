@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent/tools"
-	"github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -68,11 +67,12 @@ func (s *Service) PreviewOctoPermissions(ctx context.Context, id, scopeID, uid s
 		return OctoPermissionPreview{}, ErrOctoPrivateInvalid
 	}
 	db := s.db.WithContext(ctx)
-	var area octointegration.Scope
+	var area *OctoScopeInfo
 	msg := &IncomingMessage{Platform: platformOcto, UserID: uid, ChatType: ChatTypeDirect, MessageType: MessageTypeText}
 	expected := "dm:" + uid
 	if !private {
-		if err = db.Where("id = ? AND tenant_id = ?", scopeID, tenant).Take(&area).Error; err != nil {
+		area, err = s.integrationPort().GetScope(ctx, tenant, scopeID)
+		if err != nil || area == nil {
 			return unknown, nil
 		}
 		if !validPreviewID(area.AccountID) || !validPreviewID(area.GroupID) || area.SubareaID != "" && !validPreviewID(area.SubareaID) ||
@@ -187,7 +187,7 @@ func (s *Service) PreviewOctoPermissions(ctx context.Context, id, scopeID, uid s
 			out.restrict("relay", "denied", "unsupported")
 		} else if _, ok := adapter.(ProductRelay); !ok {
 			out.restrict("relay", "denied", "adapter_unavailable")
-		} else if _, strategy, err := octointegration.NewStore(s.db).ExpertRestrictions(ctx, tenant, channel.AgentID, scopeID); err == nil && strategy == "local_only" {
+		} else if _, strategy, err := s.integrationPort().ExpertRestrictions(ctx, tenant, channel.AgentID, scopeID); err == nil && strategy == "local_only" {
 			out.restrict("relay", "denied", "policy_disabled")
 		}
 	}
@@ -203,8 +203,8 @@ func (s *Service) PreviewOctoPermissions(ctx context.Context, id, scopeID, uid s
 		return unknown, nil
 	}
 	if !private {
-		var fresh octointegration.Scope
-		if db.Where("tenant_id=? AND id=?", tenant, area.ID).Take(&fresh).Error != nil || fresh.AccountID != area.AccountID ||
+		fresh, err := s.integrationPort().GetScope(ctx, tenant, area.ID)
+		if err != nil || fresh == nil || fresh.AccountID != area.AccountID ||
 			fresh.GroupID != area.GroupID || fresh.SubareaID != area.SubareaID || !fresh.MemberQuestionsEnabled || fresh.SyncStatus != "verified" ||
 			fresh.VerifiedAt == nil || fresh.NameSource != "octo" || fresh.AllowPublicWeb != scope.AllowPublicWeb || !fresh.UpdatedAt.Equal(area.UpdatedAt) {
 			return unknown, nil

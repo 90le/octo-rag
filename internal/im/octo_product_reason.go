@@ -4,45 +4,42 @@ import (
 	"context"
 
 	"github.com/Tencent/WeKnora/internal/agent/tools"
-	oi "github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
 func accessBlockerReasonCode(blocker string) string {
 	switch blocker {
-	case oi.AccessBlockerDMNotSupported:
+	case OctoAccessBlockerDMNotSupported:
 		return tools.ReasonDMNotSupported
-	case oi.AccessBlockerAttachmentTurn:
+	case OctoAccessBlockerAttachmentTurn:
 		return tools.ReasonAttachmentTurnUnsupported
-	case oi.AccessBlockerAttachmentRequest:
+	case OctoAccessBlockerAttachmentRequest:
 		return tools.ReasonAttachmentRequestBlocked
-	case oi.AccessBlockerChannelOff:
+	case OctoAccessBlockerChannelOff:
 		return tools.ReasonChannelDisabled
-	case oi.AccessBlockerAgentPolicyDisabled, oi.AccessBlockerScopePolicyDisabled:
+	case OctoAccessBlockerAgentPolicyDisabled, OctoAccessBlockerScopePolicyDisabled:
 		return tools.ReasonPolicyDisabled
-	case oi.AccessBlockerLocalOnly:
+	case OctoAccessBlockerLocalOnly:
 		return tools.ReasonLocalOnly
-	case oi.AccessBlockerTargetCooldown:
+	case OctoAccessBlockerTargetCooldown:
 		return tools.ReasonTargetCooldown
-	case oi.AccessBlockerPreflightFailed:
+	case OctoAccessBlockerPreflightFailed:
 		return tools.ReasonPreflightUnavailable
 	default:
 		return tools.ReasonNoAuthorizedTargets
 	}
 }
 
-func octoRelayAccessDecision(req *qaRequest, allowDM, skipTargetScan bool) (oi.ExternalAccessDecision, error) {
+func octoRelayAccessDecision(req *qaRequest, allowDM, skipTargetScan bool) (OctoExternalAccessDecision, error) {
 	if req == nil || req.octoBinding == nil {
-		return oi.ExternalAccessDecision{}, nil
+		return OctoExternalAccessDecision{}, nil
 	}
 	b := req.octoBinding
 	hasDB := b.service != nil && b.service.db != nil
 	checkCtx := context.Background()
 	channelOff := false
 	var channelPolicyCheck func(map[string]any) bool
-	var store *oi.Store
 	if hasDB {
-		store = oi.NewStore(b.service.db)
 		var ch IMChannel
 		if err := b.service.db.WithContext(checkCtx).
 			Where("id = ? AND tenant_id = ? AND platform = ? AND enabled = ?", b.channelID, b.tenantID, string(platformOcto), true).
@@ -58,7 +55,13 @@ func octoRelayAccessDecision(req *qaRequest, allowDM, skipTargetScan bool) (oi.E
 	if hasAttachment && !hasExplicitText {
 		question = ""
 	}
-	return store.ResolveExternalAccess(checkCtx, oi.ExternalAccessRequest{
+	port := b.service.integrationPort()
+	if b.service == nil || b.service.octoIntegration == nil {
+		if ctxPort := octoIntegrationPortFromContext(req.ctx); ctxPort != nil {
+			port = ctxPort
+		}
+	}
+	return port.ResolveExternalAccess(checkCtx, OctoExternalAccessRequest{
 		TenantID:            b.tenantID,
 		ChannelID:           b.channelID,
 		AgentID:             b.agentID,
@@ -77,7 +80,7 @@ func octoRelayAccessDecision(req *qaRequest, allowDM, skipTargetScan bool) (oi.E
 	})
 }
 
-// octoRelayUnavailableReason delegates to octointegration.ResolveExternalAccess
+// octoRelayUnavailableReason delegates to OctoIntegrationPort.ResolveExternalAccess
 // so IM explanations share the exact same blocker verdict and fix path as UI
 // availability and simulation previews without leaking restricted target names.
 func octoRelayUnavailableReason(req *qaRequest) (code, hint string, resolved bool) {
@@ -88,19 +91,22 @@ func octoRelayUnavailableReason(req *qaRequest) (code, hint string, resolved boo
 	hasDB := b.service != nil && b.service.db != nil
 	decision, err := octoRelayAccessDecision(req, false, false)
 	if !hasDB {
-		if decision.PrimaryBlocker != oi.AccessBlockerNone && decision.PrimaryBlocker != oi.AccessBlockerPreflightFailed {
+		if decision.PrimaryBlocker != OctoAccessBlockerNone && decision.PrimaryBlocker != OctoAccessBlockerPreflightFailed {
 			return accessBlockerReasonCode(decision.PrimaryBlocker), decision.FixPath, true
+		}
+		if err != nil {
+			return tools.ReasonPreflightUnavailable, OctoExternalAccessFixPath(OctoAccessBlockerPreflightFailed), true
 		}
 		return "", "", false
 	}
-	if decision.PrimaryBlocker != oi.AccessBlockerNone {
+	if decision.PrimaryBlocker != OctoAccessBlockerNone {
 		return accessBlockerReasonCode(decision.PrimaryBlocker), decision.FixPath, true
 	}
 	if req.scope == nil || len(req.scope.KnowledgeBaseIDs) == 0 {
-		return tools.ReasonNoAuthorizedTargets, oi.ExternalAccessFixPath(oi.AccessBlockerNoTargets), true
+		return tools.ReasonNoAuthorizedTargets, OctoExternalAccessFixPath(OctoAccessBlockerNoTargets), true
 	}
 	if err != nil {
-		return tools.ReasonPreflightUnavailable, oi.ExternalAccessFixPath(oi.AccessBlockerPreflightFailed), true
+		return tools.ReasonPreflightUnavailable, OctoExternalAccessFixPath(OctoAccessBlockerPreflightFailed), true
 	}
 	return "", "", false
 }

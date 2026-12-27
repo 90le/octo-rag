@@ -6,8 +6,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/Tencent/WeKnora/internal/octobusiness"
-	"github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -76,15 +74,14 @@ func (r turnKnowledgeReader) Revalidate(ctx context.Context) error {
 }
 
 func (r turnKnowledgeReader) Read(ctx context.Context, k *types.Knowledge, index int, stage io.Writer) (types.KnowledgeOriginalRef, error) {
-	if r.binding == nil || k == nil || r.binding.tenantID != k.TenantID {
+	if r.binding == nil || r.binding.service == nil || k == nil || r.binding.tenantID != k.TenantID {
 		return types.KnowledgeOriginalRef{}, ErrScopeDenied
 	}
-	svc := r.binding.service
-	return octointegration.NewStore(svc.db).ReadOriginal(ctx, svc.knowledgeService, k, index, stage)
+	return r.binding.service.integrationPort().ReadOriginal(ctx, k, index, stage)
 }
 
 type knowledgeOriginalSender interface {
-	DeliverKnowledgeOriginal(context.Context, *IncomingMessage, string) (octobusiness.SessionArtifactResult, error)
+	DeliverKnowledgeOriginal(context.Context, *IncomingMessage, string) (OctoSessionArtifactResult, error)
 }
 
 type knowledgeDeliveryState struct {
@@ -93,7 +90,7 @@ type knowledgeDeliveryState struct {
 	message  string
 }
 
-func (s *knowledgeDeliveryState) record(result octobusiness.SessionArtifactResult, err error) {
+func (s *knowledgeDeliveryState) record(result OctoSessionArtifactResult, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.terminal {

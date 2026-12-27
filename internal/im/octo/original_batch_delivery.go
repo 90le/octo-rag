@@ -114,15 +114,15 @@ func (a *Adapter) sendBatchObject(ctx context.Context, b *batchTransfer, key, na
 	return a.sendGeneratedFile(ctx, b.target, name, data, "", func() error { return a.authorizeBatch(ctx, b) })
 }
 
-func batchFailure(err error, summary string) octobusiness.SessionArtifactResult {
+func batchFailure(err error, summary string) im.OctoSessionArtifactResult {
 	var failure *fileFailure
 	if errors.Is(err, errBatchUncertain) || (errors.As(err, &failure) && failure.DeliveryOutcome() == "unknown") {
-		return octobusiness.SessionArtifactResult{Uncertain: true, Message: summary + "存在待核对的投递回执，已停止。请先核对平台收件记录，未自动重发。"}
+		return im.OctoSessionArtifactResult{Uncertain: true, Message: summary + "存在待核对的投递回执，已停止。请先核对平台收件记录，未自动重发。"}
 	}
-	return octobusiness.SessionArtifactResult{Message: summary + "本批未完整交付。请核对文件范围、版本和授权，检查附件限制。仅在确认允许部分交付时引用原始请求继续。"}
+	return im.OctoSessionArtifactResult{Message: summary + "本批未完整交付。请核对文件范围、版本和授权，检查附件限制。仅在确认允许部分交付时引用原始请求继续。"}
 }
 
-func (a *Adapter) deliverOriginalBatch(ctx context.Context, in *im.IncomingMessage, text string, selection types.OriginalBatch) octobusiness.SessionArtifactResult {
+func (a *Adapter) deliverOriginalBatch(ctx context.Context, in *im.IncomingMessage, text string, selection types.OriginalBatch) im.OctoSessionArtifactResult {
 	live, err := octobusiness.WithKnowledgeOriginalAuthority(ctx)
 	if err != nil || a.db == nil {
 		return batchFailure(errBatchUnavailable, "")
@@ -144,7 +144,7 @@ func (a *Adapter) deliverOriginalBatch(ctx context.Context, in *im.IncomingMessa
 		if !b.sent[key] {
 			data, err := b.archive(live, objects)
 			if errors.Is(err, io.ErrShortBuffer) {
-				return octobusiness.SessionArtifactResult{Message: summary + "完整归档超出附件容量，未发送。可缩小范围或明确要求按类别逐件发送并允许部分交付。"}
+				return im.OctoSessionArtifactResult{Message: summary + "完整归档超出附件容量，未发送。可缩小范围或明确要求按类别逐件发送并允许部分交付。"}
 			}
 			if err != nil {
 				return batchFailure(err, summary)
@@ -153,7 +153,7 @@ func (a *Adapter) deliverOriginalBatch(ctx context.Context, in *im.IncomingMessa
 				return batchFailure(err, summary)
 			}
 		}
-		return octobusiness.SessionArtifactResult{Accepted: true, Message: summary + "平台已接受附清单的完整归档，尚未确认下载。"}
+		return im.OctoSessionArtifactResult{Accepted: true, Message: summary + "平台已接受附清单的完整归档，尚未确认下载。"}
 	}
 	confirmed, oversized := 0, 0
 	for _, item := range objects {
@@ -180,5 +180,5 @@ func (a *Adapter) deliverOriginalBatch(ctx context.Context, in *im.IncomingMessa
 	if oversized != 0 {
 		summary += fmt.Sprintf("%d 个超限未发送，请单独申请内部取件。", oversized)
 	}
-	return octobusiness.SessionArtifactResult{Accepted: b.list.Omitted == 0 && confirmed == len(objects), Message: summary}
+	return im.OctoSessionArtifactResult{Accepted: b.list.Omitted == 0 && confirmed == len(objects), Message: summary}
 }

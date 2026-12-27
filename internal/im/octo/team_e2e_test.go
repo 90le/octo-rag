@@ -1096,6 +1096,13 @@ func newTeamBot(t *testing.T, tc teamScenario) *teamBot {
 	teams.BindRecovery(nil, nil, streams)
 	service := im.NewService(db, sessions, messages, tenants, agents, docs, kbs, streams,
 		tc.files, nil, nil, nil, cfg, nil, nil, nil)
+	service.ConfigureOctoPorts(
+		newTestOctoBusinessPort(db, b.adapter.business),
+		newTestOctoIntegrationPort(db, docs),
+	)
+	if b.adapter.business != nil {
+		service.ConfigureOctoReports()
+	}
 	b.bridge, b.sessions = service, sessions
 	service.RegisterAdapterFactory("octo", func(
 		_ context.Context, _ *im.IMChannel, handler func(context.Context, *im.IncomingMessage) error,

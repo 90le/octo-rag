@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/event"
-	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 	"gorm.io/gorm"
 )
@@ -136,7 +135,7 @@ func (s *Service) finalizeIMArtifacts(ctx context.Context, msg *types.Message, a
 			}
 			if st.octoArtifactGuard &&
 				(imSandboxLink.MatchString(answer) || imBareSandboxLink.MatchString(answer) ||
-					octobusiness.HasDeliveredFile(ctx)) {
+					s.businessPort().HasDeliveredFile(ctx)) {
 				return imUnconfirmedArtifactAnswer(answer) + notice
 			}
 			return answer + notice

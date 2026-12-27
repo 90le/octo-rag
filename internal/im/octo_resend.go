@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/logger"
-	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -625,7 +624,8 @@ func (s *Service) handleOctoResend(ctx context.Context, req *qaRequest) bool {
 		}
 		return nil
 	}
-	callCtx, err := octobusiness.WithCurrentFileDeliveryAuthority(octobusiness.WithFileDeliveryExtraCheck(ctx, check), true)
+	port := s.businessPort()
+	callCtx, err := port.WithCurrentFileDeliveryAuthority(port.WithFileDeliveryExtraCheck(ctx, check), true)
 	if err != nil {
 		reply(unavailable)
 		return true
@@ -667,7 +667,7 @@ func originalDeliveryText(result originalDelivery) string {
 
 func (s *Service) deliverOriginal(callCtx context.Context, incoming *IncomingMessage, sender generatedFileSender, file types.MessageArtifact) originalDelivery {
 	data, err := s.readIMArtifact(callCtx, file)
-	if err != nil || octobusiness.ValidateFileDeliveryAuthority(callCtx) != nil {
+	if err != nil || s.businessPort().ValidateFileDeliveryAuthority(callCtx) != nil {
 		return originalUnavailable
 	}
 	contentType := mime.TypeByExtension(strings.ToLower(path.Ext(file.FileName)))

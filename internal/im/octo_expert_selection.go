@@ -9,21 +9,20 @@ import (
 	"strings"
 	"sync"
 
-	oi "github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
 // The directory receives the native account, room and human, never a Web
 // system user or a caller-supplied scope. A direct chat has no group scope.
 type octoExpertDirectory interface {
-	BoundIMTeam(context.Context, uint64, string, string, string, string) (*oi.TeamTemplate, error)
-	CallableIMExperts(context.Context, uint64, string, string, string) ([]oi.InternalExpert, error)
-	ResolveIMExpert(context.Context, uint64, string, string, string, string, int64) (oi.InternalExpert, error)
+	BoundIMTeam(context.Context, uint64, string, string, string, string) (*OctoTeamTemplate, error)
+	CallableIMExperts(context.Context, uint64, string, string, string) ([]OctoInternalExpert, error)
+	ResolveIMExpert(context.Context, uint64, string, string, string, string, int64) (OctoInternalExpert, error)
 }
 
 type octoExpertSelection struct {
-	team       *oi.TeamTemplate
-	experts    []oi.InternalExpert
+	team       *OctoTeamTemplate
+	experts    []OctoInternalExpert
 	plan       *types.CollaborationConfig
 	prompts    map[string]types.CollaborationMember
 	candidates []types.CollaborationMember
@@ -173,7 +172,7 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 			return nil, ErrScopeDenied
 		}
 		for _, seat := range team.FixedTeam.Seats {
-			if seat.Kind == oi.TeamProduct {
+			if seat.Kind == OctoTeamProduct {
 				// Expose only a slot. Native authorization and the disclosed
 				// question are bound later, inside the admitted parent.
 				plan.Members = append(plan.Members, types.CollaborationMember{
@@ -205,7 +204,7 @@ func (b *octoExecutionBinding) selectExperts(ctx context.Context, catalog octoEx
 
 // The opaque handle is independent of directory order. Pin the publication
 // and authority so a restarted process cannot substitute a different revision.
-func expertHandle(e oi.InternalExpert) string {
+func expertHandle(e OctoInternalExpert) string {
 	raw, _ := json.Marshal([]any{e.ID, e.Revision, e.AgentID, e.AgentVersion, e.AllowDelegation, e.Name, e.Responsibility, e.ModelID, e.KnowledgeBaseIDs, e.Skills})
 	sum := sha256.Sum256(raw)
 	return fmt.Sprintf("expert_%x", sum[:16])
@@ -245,9 +244,9 @@ func (s *octoExpertSelection) current(next *octoExpertSelection, err error) erro
 // Dynamic turns keep only selected handles under continuous review. A new
 // binding of a team to the lead also invalidates the unbound turn.
 func (b *octoExecutionBinding) expertChecks(catalog octoExpertDirectory, s *octoExpertSelection) (func(context.Context, string) error, func(context.Context) error) {
-	refs := make(map[string]oi.TeamExpertRef, len(s.experts))
+	refs := make(map[string]OctoTeamExpertRef, len(s.experts))
 	for _, e := range s.experts {
-		refs[expertHandle(e)] = oi.TeamExpertRef{ID: e.ID, Revision: e.Revision}
+		refs[expertHandle(e)] = OctoTeamExpertRef{ID: e.ID, Revision: e.Revision}
 	}
 	var selected sync.Map
 	check := func(ctx context.Context, name string) error {
@@ -285,7 +284,7 @@ func (b *octoExecutionBinding) expertResolver(req *qaRequest, channel *IMChannel
 	agent := *req.agent
 	agent.Config.Collaboration = req.agent.Config.Collaboration.Clone()
 	kbs := slices.Clone(kbIDs)
-	catalog := oi.NewStore(b.service.db)
+	catalog := b.service.integrationPort()
 	return func(check context.Context) (*octoExpertSelection, error) {
 		return b.selectExperts(check, catalog, channel, &agent, question, kbs, temporary)
 	}

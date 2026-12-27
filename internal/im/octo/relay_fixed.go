@@ -92,7 +92,7 @@ func (f *relayChannel) bindFixedProducts(ctx context.Context, deadline time.Time
 		// A follow-up or evidence check belongs to this seat alone. Never
 		// rebuild its question from the complete multi-product receipt.
 		if len(f.in.Assignments) > 0 {
-			if i >= len(f.in.Assignments) || f.in.Assignments[i].Target != t {
+			if i >= len(f.in.Assignments) || toOIRelayTarget(f.in.Assignments[i].Target) != t {
 				return collaboration.ErrScope
 			}
 			member.in.Assignments = f.in.Assignments[i : i+1 : i+1]
@@ -205,14 +205,14 @@ func (g *productGrant) prepareFollowup(ctx context.Context, previous collaborati
 	in, err := f.load(ctx)
 	task := f.in.Assignments[0]
 	q, ok := oi.LeadRelayQuestion(in.Question, proposed)
-	if err != nil || !ok || task.Target != f.selected[0] || oi.RelayQuestionIntent(in.Question) != oi.RelayConsult || oi.RelayQuestionIntent(task.Question) != oi.RelayConsult || oi.RelayQuestionIntent(q) != oi.RelayConsult || sameRelayQuestion(task.Question, q) || sameRelayQuestion(in.Question, q) {
+	if err != nil || !ok || toOIRelayTarget(task.Target) != f.selected[0] || oi.RelayQuestionIntent(in.Question) != oi.RelayConsult || oi.RelayQuestionIntent(task.Question) != oi.RelayConsult || oi.RelayQuestionIntent(q) != oi.RelayConsult || sameRelayQuestion(task.Question, q) || sameRelayQuestion(in.Question, q) {
 		return "", nil, collaboration.ErrScope
 	}
 	// Re-read the authenticated receipt before granting another question.
 	if _, _, err = g.readFixed(ctx, previous); err != nil {
 		return "", nil, err
 	}
-	target := task.Target
+	target := toOIRelayTarget(task.Target)
 	var rows []relayClaim
 	if f.source.db.WithContext(ctx).Where("tenant_id=? AND kind='question' AND target_id=? AND revision=? AND receipt=?", target.TenantID, target.ID, target.Revision, previous.Receipt).Limit(2).Find(&rows).Error != nil || len(rows) != 1 || !relayChild(rows[0].Child) || rows[0].Seq == 0 || rows[0].Seq >= previous.Cursor {
 		return "", nil, collaboration.ErrScope

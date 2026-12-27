@@ -84,12 +84,13 @@ func newOctoIMExtension(db *gorm.DB, business *octobusiness.Service, queue inter
 	policy *service.TenantSandboxConfigService, skills *service.TenantSkillService,
 	files interfaces.FileService, storageResolver interfaces.StorageBackendResolver,
 	pinner *service.SessionSandboxPinner, sandboxResolver sandbox.TenantSandboxResolver,
-	sandboxMgr sandbox.Manager,
+	sandboxMgr sandbox.Manager, knowledge interfaces.KnowledgeService,
 ) imExtension {
 	executor := octoIM.NewOctoProductBotExecutor(collab.Runtime)
 	must(collab.Runtime.RegisterExecutor(executor))
 	return imExtension{
 		register: func(s *im.Service) {
+			s.ConfigureOctoPorts(newOctoBusinessPort(db, business), newOctoIntegrationPort(db, knowledge))
 			s.ConfigureProductRelayModels(models)
 			sessions.SetOctoSessionBridge(s.OctoSessionBridge())
 			s.ConfigureIMProjectTurns(service.NewIMProjectTurnManager(
@@ -103,7 +104,7 @@ func newOctoIMExtension(db *gorm.DB, business *octobusiness.Service, queue inter
 			s.RegisterAdapterFactory("octo", octoIM.NewFactoryWithProductExecutorAndProject(db, executor, project, business))
 		},
 		start: func(s *im.Service) {
-			s.ConfigureOctoReports(business)
+			s.ConfigureOctoReports()
 			if err := business.StartReports(context.Background(), queue, models); err != nil {
 				logger.Errorf(context.Background(), "Octo reports unavailable: %v", err)
 			}

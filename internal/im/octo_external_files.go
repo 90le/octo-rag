@@ -15,7 +15,6 @@ import (
 
 	appservice "github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/event"
-	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/google/uuid"
 )
@@ -48,7 +47,7 @@ func externalOriginalNameAllowed(q, name string) bool {
 			return false
 		}
 	}
-	return !octobusiness.HasNamedArtifact(q) || octobusiness.MentionsArtifactName(q, name)
+	return !types.HasNamedArtifact(q) || types.MentionsArtifactName(q, name)
 }
 
 func (s *externalSources) registerFile(file ExternalAgentFile) string {
@@ -231,17 +230,18 @@ func (s *Service) deliverExternalFiles(ctx context.Context, msg *types.Message, 
 	if !ok || b == nil || stage == nil || msg == nil || msg.Role != "assistant" || msg.IsFallback || msg.SessionID != b.sessionID || msg.ID == "" || (plan != nil && plan.revision > 0) {
 		return unavailable, true
 	}
+	port := s.businessPort()
 	sender, ok := b.adapter.(generatedFileSender)
-	principal, valid := octobusiness.PrincipalFromContext(ctx)
+	principal, valid := port.PrincipalFromContext(ctx)
 	if !ok || !valid || principal.TenantID != b.tenantID || principal.UserID != b.msg.UserID || principal.MessageID != b.msg.MessageID || !principal.AllowFileDelivery {
 		return unavailable, true
 	}
 	q := principal.MessageText
-	hold := octobusiness.WantsFileSaveOnly(q)
+	hold := types.WantsFileSaveOnly(q)
 	if hold {
 		saveOnly = true
 	}
-	if !hold && !octobusiness.WantsExplicitFileSend(q) {
+	if !hold && !types.WantsExplicitFileSend(q) {
 		return unavailable, true
 	}
 	existing, _ := currentOctoOutputs(ctx)
@@ -257,7 +257,7 @@ func (s *Service) deliverExternalFiles(ctx context.Context, msg *types.Message, 
 	var checks []func(context.Context) error
 	var notes []string
 	for _, candidate := range candidates {
-		if len(existing)+len(added) >= maxDirectIMArtifactFiles || !externalOriginalNameAllowed(q, candidate.Name) || !octobusiness.MatchesRequestedArtifactType(q, candidate.Name) || candidate.Size > maxIMBundleZipBytes-total {
+		if len(existing)+len(added) >= maxDirectIMArtifactFiles || !externalOriginalNameAllowed(q, candidate.Name) || !types.MatchesRequestedArtifactType(q, candidate.Name) || candidate.Size > maxIMBundleZipBytes-total {
 			continue
 		}
 		check := func(c context.Context) error {
@@ -269,15 +269,15 @@ func (s *Service) deliverExternalFiles(ctx context.Context, msg *types.Message, 
 			}
 			return candidate.Check(c)
 		}
-		call, err := octobusiness.WithCurrentFileDeliveryAuthority(octobusiness.WithFileDeliveryExtraCheck(ctx, check), true)
-		if err != nil || octobusiness.ValidateFileDeliveryAuthority(call) != nil {
+		call, err := port.WithCurrentFileDeliveryAuthority(port.WithFileDeliveryExtraCheck(ctx, check), true)
+		if err != nil || port.ValidateFileDeliveryAuthority(call) != nil {
 			continue
 		}
 		data, err := candidate.bytes(call)
 		if err != nil || int64(len(data)) > maxIMBundleZipBytes-total {
 			continue
 		}
-		file, err := collector.PersistExternalOriginal(call, msg.SessionID, msg.ID, b.tenantID, candidate.Name, data, octobusiness.ValidateFileDeliveryAuthority)
+		file, err := collector.PersistExternalOriginal(call, msg.SessionID, msg.ID, b.tenantID, candidate.Name, data, port.ValidateFileDeliveryAuthority)
 		if err != nil {
 			continue
 		}
@@ -319,11 +319,11 @@ func (s *Service) deliverExternalFiles(ctx context.Context, msg *types.Message, 
 		state := "saved"
 		if !saveOnly {
 			state = "failed"
-			call, err := octobusiness.WithCurrentFileDeliveryAuthority(octobusiness.WithFileDeliveryExtraCheck(ctx, checks[j]), true)
-			if err == nil && octobusiness.ValidateFileDeliveryAuthority(call) == nil {
+			call, err := port.WithCurrentFileDeliveryAuthority(port.WithFileDeliveryExtraCheck(ctx, checks[j]), true)
+			if err == nil && port.ValidateFileDeliveryAuthority(call) == nil {
 				if data, e := s.readIMArtifact(call, file); e == nil {
 					sendErr := plan.sendFiles(call, originalReceipts(i, batch[i:i+1]), func() error {
-						if e := octobusiness.ValidateFileDeliveryAuthority(call); e != nil {
+						if e := port.ValidateFileDeliveryAuthority(call); e != nil {
 							return e
 						}
 						return sender.SendGeneratedFile(call, &b.msg, file.FileName, data, mime.TypeByExtension(path.Ext(file.FileName)))

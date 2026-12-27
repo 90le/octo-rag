@@ -600,7 +600,7 @@ func TestGoldenZeroLeakAndSixDropBuckets(t *testing.T) {
 	forgedIn := in
 	forgedIn.Discover = nil
 	forgedIn.Assignments = []im.ProductAssignment{{
-		Target:   oi.RelayTarget{ID: pdID, TenantID: 1, AccountID: "outgoing", GroupID: testRelayGroup, BotUID: "restricted_secret_bot", Enabled: true, Revision: 2},
+		Target:   im.OctoRelayTarget{ID: pdID, TenantID: 1, AccountID: "outgoing", GroupID: testRelayGroup, BotUID: "restricted_secret_bot", Enabled: true, Revision: 2},
 		Question: "查询内容",
 	}}
 	forgedIn.Review = func(context.Context, string) (string, error) { return "不应执行", nil }

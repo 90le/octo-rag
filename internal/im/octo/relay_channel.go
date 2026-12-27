@@ -114,7 +114,7 @@ func (f *relayChannel) LoadRelayInput(ctx context.Context, tenant uint64, o oi.R
 		var targets []oi.RelayTarget
 		var questions, intents, authorizations []string
 		for _, part := range f.in.Assignments {
-			targets = append(targets, part.Target)
+			targets = append(targets, toOIRelayTarget(part.Target))
 			questions = append(questions, part.Question)
 			intents = append(intents, part.Intent)
 			authorizations = append(authorizations, part.Authorization)
@@ -574,4 +574,38 @@ func (f *relayChannel) ReplyRelayOrigin(ctx context.Context, tenant uint64, o oi
 		return "", ErrRelayWriteUnknown
 	}
 	return *id, nil
+}
+
+func toIMRelayTarget(t oi.RelayTarget) im.OctoRelayTarget {
+	return im.OctoRelayTarget{
+		TenantID:           t.TenantID,
+		ID:                 t.ID,
+		AccountID:          t.AccountID,
+		GroupID:            t.GroupID,
+		BotUID:             t.BotUID,
+		ConnectionRevision: t.ConnectionRevision,
+		Enabled:            t.Enabled,
+		Revision:           t.Revision,
+	}
+}
+
+func toOIRelayTarget(t im.OctoRelayTarget) oi.RelayTarget {
+	return oi.RelayTarget{
+		TenantID:           t.TenantID,
+		ID:                 t.ID,
+		AccountID:          t.AccountID,
+		GroupID:            t.GroupID,
+		BotUID:             t.BotUID,
+		ConnectionRevision: t.ConnectionRevision,
+		Enabled:            t.Enabled,
+		Revision:           t.Revision,
+	}
+}
+
+func toIMRelayTargetMap(in map[string]oi.RelayTarget) map[string]im.OctoRelayTarget {
+	out := make(map[string]im.OctoRelayTarget, len(in))
+	for k, v := range in {
+		out[k] = toIMRelayTarget(v)
+	}
+	return out
 }

@@ -12,7 +12,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/google/uuid"
 )
@@ -33,7 +32,7 @@ func isOutputEdit(text string) bool {
 
 func parseOutputEdit(text string) outputSelection {
 	invalid := outputSelection{number: -1}
-	if utf8.RuneCountInString(text) >= maxContentLength || octobusiness.ExplicitlyProhibitsFileDelivery(text) {
+	if utf8.RuneCountInString(text) >= maxContentLength || types.ExplicitlyProhibitsFileDelivery(text) {
 		return invalid
 	}
 	raw, operation, ok := strings.Cut(strings.TrimSpace(strings.TrimPrefix(text, "修改文件")), " ")
@@ -133,7 +132,7 @@ func (s *Service) editSelectedOutput(ctx context.Context, req *qaRequest, sender
 		return
 	}
 	data, err := s.readIMArtifact(ctx, file)
-	if err != nil || octobusiness.ValidateFileDeliveryAuthority(ctx) != nil {
+	if err != nil || s.businessPort().ValidateFileDeliveryAuthority(ctx) != nil {
 		reply(unavailable)
 		return
 	}
@@ -162,10 +161,10 @@ func (s *Service) editSelectedOutput(ctx context.Context, req *qaRequest, sender
 		s.textOutput = &textOutputStage{}
 	})
 	bindTextOutput(ctx, msg)
-	send := s.stageTextDelivery(func(sendCtx context.Context, revised *octobusiness.ReportArtifact) error {
+	send := s.stageTextDelivery(func(sendCtx context.Context, revised *OctoReportArtifact) error {
 		return sender.SendGeneratedFile(sendCtx, req.msg, revised.Name, []byte(revised.Content), revised.ContentType)
 	})
-	err = send(ctx, &octobusiness.ReportArtifact{
+	err = send(ctx, &OctoReportArtifact{
 		Name: "修订版-" + requestID[:8] + ext, Content: next,
 		ContentType: map[string]string{".txt": "text/plain", ".md": "text/markdown", ".csv": "text/csv"}[ext] + "; charset=utf-8",
 	})

@@ -9,7 +9,6 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -102,7 +101,8 @@ func (s *Service) outputManifest(
 		}
 		return nil
 	}
-	callCtx, err := octobusiness.WithCurrentFileDeliveryAuthority(octobusiness.WithFileDeliveryExtraCheck(ctx, check), true)
+	port := s.businessPort()
+	callCtx, err := port.WithCurrentFileDeliveryAuthority(port.WithFileDeliveryExtraCheck(ctx, check), true)
 	if err != nil || len(files) == 0 || callCtx.Err() != nil {
 		return ctx, nil, ErrScopeDenied
 	}
@@ -153,7 +153,7 @@ func (s *Service) handleOutputSelection(
 			if (selection.failedOnly && states[i] != "failed") || ((partial || selection.unsentOnly) && states[i] == "sent") {
 				continue
 			}
-			if octobusiness.ValidateFileDeliveryAuthority(callCtx) != nil {
+			if s.businessPort().ValidateFileDeliveryAuthority(callCtx) != nil {
 				return false
 			}
 			result := s.resendOne(callCtx, req, sender, item, i, file)

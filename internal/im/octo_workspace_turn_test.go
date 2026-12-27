@@ -945,11 +945,11 @@ func TestIMProjectReportSinkDoesNotSendBeforeCommit(t *testing.T) {
 				})
 			}
 			directSends := 0
-			sink := f.service.projectAwareReportSink(func(context.Context, *octobusiness.ReportArtifact) error {
+			sink := f.service.projectAwareReportSink(func(context.Context, *OctoReportArtifact) error {
 				directSends++
 				return nil
 			})
-			err := sink(ctx, &octobusiness.ReportArtifact{
+			err := sink(ctx, &OctoReportArtifact{
 				Name: "issues.md", Content: "project report", ContentType: "text/markdown",
 			})
 			var deferred teamFileDeferred

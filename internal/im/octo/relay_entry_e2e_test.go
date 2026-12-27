@@ -33,14 +33,14 @@ type nativeLeadAdapter struct {
 }
 
 func (a *nativeLeadAdapter) DiscoverCapabilities(context.Context, im.ProductDiscoverRequest) (im.ProductDiscoveryResult, error) {
-	target := oi.RelayTarget{TenantID: 1, ID: "target", Enabled: true, Revision: 1}
+	target := im.OctoRelayTarget{TenantID: 1, ID: "target", Enabled: true, Revision: 1}
 	return im.ProductDiscoveryResult{
 		Capabilities: []im.ProductCapability{{Ref: "current-ref", Summary: "数据标准维度", Target: target}},
 	}, nil
 }
 
 func (a *nativeLeadAdapter) DispatchAssignments(ctx context.Context, in im.ProductDispatchRequest) (bool, error) {
-	target := oi.RelayTarget{TenantID: 1, ID: "target", Enabled: true, Revision: 1}
+	target := im.OctoRelayTarget{TenantID: 1, ID: "target", Enabled: true, Revision: 1}
 	wantStep := int32(1)
 	if a.probe.correctRoute {
 		wantStep = 3

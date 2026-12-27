@@ -167,7 +167,7 @@ func (f *relayChannel) finishRelayNotSent(ctx context.Context) error {
 
 func (f *relayChannel) intentFor(t oi.RelayTarget) string {
 	for _, part := range f.in.Assignments {
-		if part.Target == t {
+		if toOIRelayTarget(part.Target) == t {
 			return part.Intent
 		}
 	}

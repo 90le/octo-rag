@@ -9,7 +9,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/Tencent/WeKnora/internal/logger"
-	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -186,7 +185,7 @@ func revisionIntent(text string) bool {
 func noRevisionFiles(goal string) bool {
 	return strings.Contains(goal, "不发文件") || strings.Contains(goal, "不发附件") ||
 		strings.Contains(goal, "别发文件") || strings.Contains(goal, "别发附件") ||
-		octobusiness.ExplicitlyProhibitsFileDelivery(goal)
+		types.ExplicitlyProhibitsFileDelivery(goal)
 }
 
 // Native replies use the current, server-projected member order. Ambiguous

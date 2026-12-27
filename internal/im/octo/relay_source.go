@@ -596,7 +596,7 @@ func assignedRelayQuestion(original, folded string, t oi.RelayTarget, assignment
 		return naturalRelayQuestion(original, folded)
 	}
 	for _, a := range assignments {
-		if a.Target != t {
+		if toOIRelayTarget(a.Target) != t {
 			continue
 		}
 		native, ok := oi.AuthorizeLeadRelay(original, a.Question, a.Intent, a.Authorization)

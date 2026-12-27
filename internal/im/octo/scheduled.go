@@ -19,21 +19,21 @@ import (
 	"github.com/google/uuid"
 )
 
-func (a *Adapter) reportPrincipal(ctx context.Context, s octobusiness.ReportSchedule) (octobusiness.Principal, error) {
-	p := octobusiness.Principal{}
+func (a *Adapter) reportPrincipal(ctx context.Context, s im.OctoReportSchedule) (im.OctoPrincipal, error) {
+	p := im.OctoPrincipal{}
 	if a.db == nil || s.TenantID != a.tenantID || s.ChannelID != a.channelID {
-		return p, octobusiness.ReportAccessError("channel")
+		return p, im.ReportAccessError("channel")
 	}
 	var channel im.IMChannel
 	if a.db.WithContext(ctx).
 		Where("id = ? AND tenant_id = ? AND enabled = ?", s.ChannelID, s.TenantID, true).
 		First(&channel).
 		Error != nil {
-		return p, octobusiness.ReportAccessError("channel")
+		return p, im.ReportAccessError("channel")
 	}
 	config, err := im.ParseCredentials(channel.Credentials)
 	if err != nil || im.GetString(config, "bot_uid") != a.uid {
-		return p, octobusiness.ReportAccessError("connection")
+		return p, im.ReportAccessError("connection")
 	}
 	var connection octointegration.Connection
 	account := im.GetString(config, "account_id")
@@ -41,16 +41,16 @@ func (a *Adapter) reportPrincipal(ctx context.Context, s octobusiness.ReportSche
 		Where("tenant_id = ? AND account_id = ?", s.TenantID, account).
 		First(&connection).
 		Error != nil {
-		return p, octobusiness.ReportAccessError("connection")
+		return p, im.ReportAccessError("connection")
 	}
 	secret, err := utils.DecryptStoredSecret(connection.Token)
 	if err != nil || secret != a.api.token {
-		return p, octobusiness.ReportAccessError("connection")
+		return p, im.ReportAccessError("connection")
 	}
 	scope, err := octointegration.NewStore(a.db).Get(ctx, s.TenantID, s.ScopeID)
 	if err != nil || scope.AccountID != account || scope.SyncStatus != "verified" ||
 		scope.VerifiedAt == nil || scope.NameSource != "octo" {
-		return p, octobusiness.ReportAccessError("scope")
+		return p, im.ReportAccessError("scope")
 	}
 	endpoint := "/v1/bot/groups/" + scope.GroupID
 	if scope.SubareaID != "" {
@@ -65,7 +65,7 @@ func (a *Adapter) reportPrincipal(ctx context.Context, s octobusiness.ReportSche
 		current.Group != scope.GroupID ||
 		current.Thread != scope.SubareaID ||
 		current.Status != 1 {
-		return p, octobusiness.ReportAccessError("scope_live")
+		return p, im.ReportAccessError("scope_live")
 	}
 	if s.RecipientType == "private" {
 		dm, policyErr := im.ReadOctoPrivatePolicy(&channel, config)
@@ -75,7 +75,7 @@ func (a *Adapter) reportPrincipal(ctx context.Context, s octobusiness.ReportSche
 			dm.AudienceDecision(s.RecipientUID, connection.VerifiedOwnerUID(a.uid), func() (bool, error) {
 				return octointegration.CheckDMFriend(ctx, a.api.token, s.RecipientUID, a.api.http)
 			}) != "allowed" {
-			return p, octobusiness.ReportAccessError("recipient_policy")
+			return p, im.ReportAccessError("recipient_policy")
 		}
 		memberPaths := []string{"/v1/bot/groups/" + scope.GroupID + "/members"}
 		if scope.SubareaID != "" {
@@ -86,7 +86,7 @@ func (a *Adapter) reportPrincipal(ctx context.Context, s octobusiness.ReportSche
 				UID string `json:"uid"`
 			}
 			if a.api.request(ctx, http.MethodGet, memberPath, nil, &members) != nil {
-				return p, octobusiness.ReportAccessError("recipient_membership")
+				return p, im.ReportAccessError("recipient_membership")
 			}
 			found := false
 			for _, m := range members {
@@ -95,17 +95,17 @@ func (a *Adapter) reportPrincipal(ctx context.Context, s octobusiness.ReportSche
 				}
 			}
 			if !found {
-				return p, octobusiness.ReportAccessError("recipient_membership")
+				return p, im.ReportAccessError("recipient_membership")
 			}
 		}
 	} else if s.RecipientType != "source" {
-		return p, octobusiness.ReportAccessError("recipient_policy")
+		return p, im.ReportAccessError("recipient_policy")
 	}
 	bindings, err := octointegration.NewStore(a.db).Effective(ctx, s.TenantID, scope.ID)
 	if err != nil || len(bindings) == 0 {
-		return p, octobusiness.ReportAccessError("binding")
+		return p, im.ReportAccessError("binding")
 	}
-	p = octobusiness.Principal{
+	p = im.OctoPrincipal{
 		TenantID:          s.TenantID,
 		AccountID:         account,
 		ChannelID:         s.ChannelID,
@@ -140,22 +140,22 @@ func (a *Adapter) reportPrincipal(ctx context.Context, s octobusiness.ReportSche
 }
 
 // ReportContext resolves the schedule's principal and returns a context that carries it.
-func (a *Adapter) ReportContext(ctx context.Context, s octobusiness.ReportSchedule) (context.Context, error) {
+func (a *Adapter) ReportContext(ctx context.Context, s im.OctoReportSchedule) (context.Context, error) {
 	p, err := a.reportPrincipal(ctx, s)
 	if err != nil {
 		return nil, err
 	}
-	p.Validate = func(c context.Context) (octobusiness.Principal, error) { return a.reportPrincipal(c, s) }
-	return octobusiness.WithPrincipal(ctx, p), nil
+	p.Validate = func(c context.Context) (im.OctoPrincipal, error) { return a.reportPrincipal(c, s) }
+	return octobusiness.WithPrincipal(ctx, toBusinessPrincipal(p)), nil
 }
 
 // DeliverReport sends the rendered report and its file to the schedule's bound
 // group, subarea or private recipient through this adapter's channel.
 func (a *Adapter) DeliverReport(
 	ctx context.Context,
-	s octobusiness.ReportSchedule,
-	report *octobusiness.Report,
-	file *octobusiness.ReportArtifact,
+	s im.OctoReportSchedule,
+	report *im.OctoReport,
+	file *im.OctoReportArtifact,
 ) error {
 	p, err := a.reportPrincipal(ctx, s)
 	if err != nil {
@@ -193,7 +193,7 @@ func (a *Adapter) DeliverReport(
 		)
 	}
 	// The report generator includes explicit period, scope and count limits.
-	markdown, err := octobusiness.ReportFile(report, "markdown")
+	markdown, err := renderOctoReportMarkdown(report)
 	if err != nil {
 		return err
 	}
@@ -325,14 +325,14 @@ func (a *Adapter) FindCachedUIDsByNickname(tenant uint64, keyword string) []stri
 func (a *Adapter) ListBotDeliveryTargets(
 	ctx context.Context,
 	tenant uint64,
-) (*octobusiness.BotDeliveryTargetsResponse, error) {
+) (*im.OctoBotDeliveryTargetsResponse, error) {
 	if a.db == nil || tenant != a.tenantID {
-		return nil, octobusiness.ErrDenied
+		return nil, im.ErrOctoDenied
 	}
 	var ch im.IMChannel
 	if err := a.db.WithContext(ctx).Where("id = ? AND tenant_id = ? AND enabled = ?",
 		a.channelID, tenant, true).First(&ch).Error; err != nil {
-		return nil, octobusiness.ReportAccessError("channel")
+		return nil, im.ReportAccessError("channel")
 	}
 	cfg, _ := im.ParseCredentials(ch.Credentials)
 	accountID := im.GetString(cfg, "account_id")
@@ -354,7 +354,7 @@ func (a *Adapter) ListBotDeliveryTargets(
 		GroupNo string `json:"group_no"`
 		Name    string `json:"name"`
 	}
-	groups := []octobusiness.BotDeliveryGroup{}
+	groups := []im.OctoBotDeliveryGroup{}
 	seen := map[string]bool{}
 	if err := a.api.request(ctx, http.MethodGet, "/v1/bot/groups?page=1&page_size=100", nil, &apiGroups); err == nil {
 		for _, g := range apiGroups {
@@ -372,7 +372,7 @@ func (a *Adapter) ListBotDeliveryTargets(
 			}
 			key := "group:" + g.GroupNo
 			seen[key] = true
-			groups = append(groups, octobusiness.BotDeliveryGroup{
+			groups = append(groups, im.OctoBotDeliveryGroup{
 				Key:          key,
 				GroupID:      g.GroupNo,
 				Kind:         "主群",
@@ -402,7 +402,7 @@ func (a *Adapter) ListBotDeliveryTargets(
 					}
 					tKey := "group:" + g.GroupNo + ":" + th.ShortID
 					seen[tKey] = true
-					groups = append(groups, octobusiness.BotDeliveryGroup{
+					groups = append(groups, im.OctoBotDeliveryGroup{
 						Key:          tKey,
 						GroupID:      g.GroupNo,
 						SubareaID:    th.ShortID,
@@ -427,7 +427,7 @@ func (a *Adapter) ListBotDeliveryTargets(
 			continue
 		}
 		k := sc.GroupID + ":" + sc.SubareaID
-		groups = append(groups, octobusiness.BotDeliveryGroup{
+		groups = append(groups, im.OctoBotDeliveryGroup{
 			Key:          key,
 			GroupID:      sc.GroupID,
 			SubareaID:    sc.SubareaID,
@@ -438,18 +438,18 @@ func (a *Adapter) ListBotDeliveryTargets(
 		})
 	}
 
-	var dmCandidates []octobusiness.BotDMCandidate
+	var dmCandidates []im.OctoBotDMCandidate
 	var conn octointegration.Connection
 	if a.db.WithContext(ctx).Where("tenant_id = ? AND account_id = ?", tenant, accountID).First(&conn).Error == nil {
 		if owner := conn.VerifiedOwnerUID(a.uid); owner != "" {
-			dmCandidates = append(dmCandidates, octobusiness.BotDMCandidate{
+			dmCandidates = append(dmCandidates, im.OctoBotDMCandidate{
 				UID:    owner,
 				Name:   firstString(a.profileDisplayName(ctx, owner), owner),
 				Source: "creator",
 			})
 		}
 	}
-	return &octobusiness.BotDeliveryTargetsResponse{
+	return &im.OctoBotDeliveryTargetsResponse{
 		ChannelID:    a.channelID,
 		AccountID:    accountID,
 		BotName:      ch.Name,
@@ -463,14 +463,14 @@ func (a *Adapter) VerifyBotFriend(
 	ctx context.Context,
 	tenant uint64,
 	uid string,
-) (*octobusiness.BotFriendVerifyResult, error) {
+) (*im.OctoBotFriendVerifyResult, error) {
 	if a.db == nil || tenant != a.tenantID {
-		return nil, octobusiness.ErrDenied
+		return nil, im.ErrOctoDenied
 	}
 	var ch im.IMChannel
 	if err := a.db.WithContext(ctx).Where("id = ? AND tenant_id = ? AND enabled = ?",
 		a.channelID, tenant, true).First(&ch).Error; err != nil {
-		return nil, octobusiness.ReportAccessError("channel")
+		return nil, im.ReportAccessError("channel")
 	}
 	cfg, _ := im.ParseCredentials(ch.Credentials)
 	accountID := im.GetString(cfg, "account_id")
@@ -481,7 +481,7 @@ func (a *Adapter) VerifyBotFriend(
 	}
 	name := a.profileDisplayName(ctx, uid)
 	if owner != "" && uid == owner {
-		return &octobusiness.BotFriendVerifyResult{
+		return &im.OctoBotFriendVerifyResult{
 			OK:        true,
 			UID:       uid,
 			Name:      firstString(name, uid),
@@ -490,7 +490,7 @@ func (a *Adapter) VerifyBotFriend(
 	}
 	isFriend, err := octointegration.CheckDMFriend(ctx, a.api.token, uid, a.api.http)
 	if err != nil {
-		return &octobusiness.BotFriendVerifyResult{
+		return &im.OctoBotFriendVerifyResult{
 			OK:            false,
 			UID:           uid,
 			Name:          name,
@@ -499,7 +499,7 @@ func (a *Adapter) VerifyBotFriend(
 		}, nil
 	}
 	if !isFriend {
-		return &octobusiness.BotFriendVerifyResult{
+		return &im.OctoBotFriendVerifyResult{
 			OK:            false,
 			UID:           uid,
 			Name:          name,
@@ -507,7 +507,7 @@ func (a *Adapter) VerifyBotFriend(
 			ReasonMessage: fmt.Sprintf("UID %s 不是「%s」的好友，无法私聊投递", uid, ch.Name),
 		}, nil
 	}
-	return &octobusiness.BotFriendVerifyResult{
+	return &im.OctoBotFriendVerifyResult{
 		OK:   true,
 		UID:  uid,
 		Name: firstString(name, uid),
@@ -519,13 +519,13 @@ func (a *Adapter) VerifyBotFriend(
 func (a *Adapter) DeliverReportToTarget(
 	ctx context.Context,
 	tenant uint64,
-	target octobusiness.DeliveryTarget,
+	target im.OctoDeliveryTarget,
 	runKey string,
-	report *octobusiness.Report,
-	file *octobusiness.ReportArtifact,
+	report *im.OctoReport,
+	file *im.OctoReportArtifact,
 ) (string, error) {
 	if a.db == nil || tenant != a.tenantID {
-		return "", octobusiness.ReportAccessError("channel")
+		return "", im.ReportAccessError("channel")
 	}
 	var dest string
 	var kind int
@@ -533,7 +533,7 @@ func (a *Adapter) DeliverReportToTarget(
 	case "dm":
 		ver, err := a.VerifyBotFriend(ctx, tenant, target.UID)
 		if err != nil || ver == nil || !ver.OK {
-			return "", octobusiness.ReportAccessError("recipient_policy")
+			return "", im.ReportAccessError("recipient_policy")
 		}
 		dest, kind = target.UID, 1
 	case "group":
@@ -553,13 +553,13 @@ func (a *Adapter) DeliverReportToTarget(
 			live.Group != target.GroupID ||
 			live.Thread != target.SubareaID ||
 			live.Status != 1 {
-			return "", octobusiness.ReportAccessError("scope_live")
+			return "", im.ReportAccessError("scope_live")
 		}
 	default:
-		return "", octobusiness.ErrInvalid
+		return "", im.ErrOctoInvalid
 	}
 	if _, err := wire.ParseScope(dest, byte(kind)); err != nil {
-		return "", octobusiness.ErrInvalid
+		return "", im.ErrOctoInvalid
 	}
 	if file != nil {
 		msg := &im.IncomingMessage{
@@ -577,7 +577,7 @@ func (a *Adapter) DeliverReportToTarget(
 		}
 		return "file:" + runKey, nil
 	}
-	markdown, err := octobusiness.ReportFile(report, "markdown")
+	markdown, err := renderOctoReportMarkdown(report)
 	if err != nil {
 		return "", err
 	}
@@ -598,6 +598,69 @@ func (a *Adapter) DeliverReportToTarget(
 		return "", fmt.Errorf("scheduled report delivery not acknowledged")
 	}
 	return rcpt, nil
+}
+
+func renderOctoReportMarkdown(report *im.OctoReport) (*octobusiness.ReportArtifact, error) {
+	if report == nil {
+		return nil, im.ErrOctoInvalid
+	}
+	if orig, ok := report.Opaque.(*octobusiness.Report); ok && orig != nil {
+		return octobusiness.ReportFile(orig, "markdown")
+	}
+	return octobusiness.ReportFile(&octobusiness.Report{
+		Counts:      report.Counts,
+		Total:       report.Total,
+		Truncated:   report.Truncated,
+		From:        report.From,
+		To:          report.To,
+		GeneratedAt: report.GeneratedAt,
+		Scope:       report.Scope,
+		Notice:      report.Notice,
+	}, "markdown")
+}
+
+func toBusinessPrincipal(p im.OctoPrincipal) octobusiness.Principal {
+	attachments := make([]octobusiness.Attachment, len(p.Attachments))
+	for i, att := range p.Attachments {
+		attachments[i] = octobusiness.Attachment{Name: att.Name, URL: att.URL, Type: att.Type}
+	}
+	out := octobusiness.Principal{
+		AllowOriginalDelivery:     p.AllowOriginalDelivery,
+		CanCreateKnowledgeBase:    p.CanCreateKnowledgeBase,
+		AllowGeneratedFiles:       p.AllowGeneratedFiles,
+		AllowFileDelivery:         p.AllowFileDelivery,
+		TenantID:                  p.TenantID,
+		AccountID:                 p.AccountID,
+		ChannelID:                 p.ChannelID,
+		ScopeID:                   p.ScopeID,
+		ScopeName:                 p.ScopeName,
+		GroupID:                   p.GroupID,
+		SubareaID:                 p.SubareaID,
+		UserID:                    p.UserID,
+		UserName:                  p.UserName,
+		MessageID:                 p.MessageID,
+		MessageText:               p.MessageText,
+		QuotedReplyID:             p.QuotedReplyID,
+		Attachments:               attachments,
+		KnowledgeBaseIDs:          slices.Clone(p.KnowledgeBaseIDs),
+		ManageKnowledgeBaseIDs:    slices.Clone(p.ManageKnowledgeBaseIDs),
+		ReadIssueScopeIDs:         slices.Clone(p.ReadIssueScopeIDs),
+		ReadIssueKnowledgeBaseIDs: slices.Clone(p.ReadIssueKnowledgeBaseIDs),
+		CanManageScope:            p.CanManageScope,
+		IsDirect:                  p.IsDirect,
+		Console:                   p.Console,
+	}
+	if p.Validate != nil {
+		validate := p.Validate
+		out.Validate = func(ctx context.Context) (octobusiness.Principal, error) {
+			fresh, err := validate(ctx)
+			if err != nil {
+				return octobusiness.Principal{}, err
+			}
+			return toBusinessPrincipal(fresh), nil
+		}
+	}
+	return out
 }
 
 func firstString(a, b string) string {

@@ -115,7 +115,7 @@ func TestOctoRepositoryAlignmentFallbackUsesCurrentTurnReadOwnership(t *testing.
 	require.Equal(t, imRepositoryMismatchFallback, octoGuardStoredAnswer(ctx, wrong, assistant))
 	require.True(t, assistant.IsFallback)
 	require.Nil(t, assistant.KnowledgeReferences)
-	service := &Service{}
+	service := wireTestOctoService(&Service{})
 	require.Equal(t, imRepositoryMismatchFallback, service.appendOctoSources(ctx, wrong, nil))
 	require.Equal(t, imRepositoryMismatchFallback, strings.TrimSpace(service.formatIMStreamFinal(ctx, IMStreamParts{Mode: IMStreamModeAgent, Answer: wrong}, nil, nil)))
 	good := "## cc-channel-octo\n保存。<web url=\"" + cc + "\" />\n\n## codex-channel-octo\n恢复。<web url=\"" + codex + "\" />"

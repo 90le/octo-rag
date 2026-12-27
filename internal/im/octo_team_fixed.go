@@ -6,7 +6,6 @@ import (
 	"sync"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
-	oi "github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -14,22 +13,22 @@ import (
 // the native adapter. No callback can deliver an answer or accept an address.
 type FixedProductPlan struct {
 	Parent *collaboration.Binding
-	Team   oi.TeamTemplate
+	Team   OctoTeamTemplate
 	Grants map[string]collaboration.FixedProductGrant
 }
 
 // Filter intersects approved products with the fixed team.
-func (p *FixedProductPlan) Filter(available map[string]oi.RelayTarget) {
+func (p *FixedProductPlan) Filter(available map[string]OctoRelayTarget) {
 	for id, target := range available {
-		if p == nil || p.Team.FixedTeam == nil || target.ID != id || !target.Enabled || !slices.ContainsFunc(p.Team.FixedTeam.Seats, func(seat oi.TeamSeat) bool {
-			return seat.Kind == oi.TeamProduct && seat.Ref == id && seat.Revision == target.Revision
+		if p == nil || p.Team.FixedTeam == nil || target.ID != id || !target.Enabled || !slices.ContainsFunc(p.Team.FixedTeam.Seats, func(seat OctoTeamSeat) bool {
+			return seat.Kind == OctoTeamProduct && seat.Ref == id && seat.Revision == target.Revision
 		}) {
 			delete(available, id)
 		}
 	}
 }
 
-func (s *Service) fixedTeamAdmission(parent context.Context, req *qaRequest, live *IMChannel, turn *octoTeamTurn, team *oi.TeamTemplate) *collaboration.FixedTeamAdmission {
+func (s *Service) fixedTeamAdmission(parent context.Context, req *qaRequest, live *IMChannel, turn *octoTeamTurn, team *OctoTeamTemplate) *collaboration.FixedTeamAdmission {
 	policy := octoAgentPolicy(live, req.agent.Config.Collaboration, &team.Config)
 	versions := map[string]int64{}
 	for name, expert := range team.Experts {
@@ -43,7 +42,7 @@ func (s *Service) fixedTeamAdmission(parent context.Context, req *qaRequest, liv
 	relay, ok := req.adapter.(ProductRelay)
 	b := req.octoBinding
 	if !ok || b.msg.ChatType != ChatTypeGroup || req.scope == nil || b.msg.MessageType != MessageTypeText ||
-		!slices.ContainsFunc(team.FixedTeam.Seats, func(seat oi.TeamSeat) bool { return seat.Kind == oi.TeamProduct }) {
+		!slices.ContainsFunc(team.FixedTeam.Seats, func(seat OctoTeamSeat) bool { return seat.Kind == OctoTeamProduct }) {
 		return admission
 	}
 	prepare := func(ctx context.Context, binding *collaboration.Binding) (ProductRelayTurnBase, *productRelayTurn, error) {
@@ -80,7 +79,7 @@ func (s *Service) fixedTeamAdmission(parent context.Context, req *qaRequest, liv
 	// present in this parent snapshot. Recheck every target on assignment.
 	var mu sync.Mutex
 	var owner *collaboration.Binding
-	var targets map[string]oi.RelayTarget
+	var targets map[string]OctoRelayTarget
 	admission.ProductRoster = func(ctx context.Context, binding *collaboration.Binding) (map[string]string, error) {
 		base, _, err := prepare(ctx, binding)
 		if err != nil {
@@ -91,9 +90,9 @@ func (s *Service) fixedTeamAdmission(parent context.Context, req *qaRequest, liv
 			return nil, ErrScopeDenied
 		}
 		roster := map[string]string{}
-		available := map[string]oi.RelayTarget{}
+		available := map[string]OctoRelayTarget{}
 		for _, seat := range admitted.Seats {
-			if seat.Kind != oi.TeamProduct {
+			if seat.Kind != OctoTeamProduct {
 				continue
 			}
 			for _, card := range res.Capabilities {
@@ -129,7 +128,7 @@ func (s *Service) fixedTeamAdmission(parent context.Context, req *qaRequest, liv
 				continue
 			}
 			target, ok := targets[seat.Name]
-			native, valid := oi.LeadRelayQuestion(imQuestionText(&b.msg), question)
+			native, valid := s.integrationPort().LeadRelayQuestion(imQuestionText(&b.msg), question)
 			if !ok || !valid {
 				return nil, ErrScopeDenied
 			}
@@ -164,6 +163,6 @@ func (s *Service) fixedTeamAdmission(parent context.Context, req *qaRequest, liv
 }
 
 func (s *Service) useFixedTeam(check context.Context, b *octoExecutionBinding, live *IMChannel, limits *types.CollaborationConfig) bool {
-	team, err := oi.NewStore(s.db).BoundIMTeam(check, b.tenantID, b.accountID, b.expertScope(), b.msg.UserID, b.agentID)
+	team, err := s.integrationPort().BoundIMTeam(check, b.tenantID, b.accountID, b.expertScope(), b.msg.UserID, b.agentID)
 	return err != nil || team != nil && team.FixedTeam != nil && octoAgentPolicy(live, limits, &team.Config).Mode == types.CollaborationModeRequired
 }

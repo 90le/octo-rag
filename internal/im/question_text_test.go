@@ -19,7 +19,7 @@ func TestOctoQuestionDoesNotChangeConfirmationText(t *testing.T) {
 	}
 	scope := &ExecutionScope{KnowledgeBaseIDs: []string{"kb"}}
 	req := &qaRequest{msg: msg, channel: &IMChannel{Platform: "octo", Name: "Octo 小丘"}}
-	ctx := (&Service{}).businessContext(context.Background(), req, scope)
+	ctx := wireTestOctoService(&Service{}).businessContext(context.Background(), req, scope)
 	principal, ok := octobusiness.PrincipalFromContext(ctx)
 	require.True(t, ok)
 	require.Equal(t, command+" @Octo 小丘", principal.MessageText)

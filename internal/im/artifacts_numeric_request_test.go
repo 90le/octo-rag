@@ -41,10 +41,10 @@ func TestIMArtifactNumericRequest(t *testing.T) {
 			temp := makeTestArtifact("draft.pdf", []byte("draft"))
 			temp.SourcePath = "/workspace/output/tmp/draft.pdf"
 			collector := &fakeIMArtifactCollector{artifacts: types.MessageArtifacts{report, temp}}
-			s := &Service{
+			s := wireTestOctoService(&Service{
 				artifactCollector: collector,
 				defaultFileSvc:    &memoryIMArtifactFiles{files: map[string][]byte{report.URL: data, temp.URL: []byte("draft")}},
-			}
+			})
 			ctx := imArtifactTestGrant(s.businessContext(context.Background(), req, scope))
 			ctx = s.beginIMArtifactTurn(ctx, req)
 			msg := &types.Message{ID: "answer"}

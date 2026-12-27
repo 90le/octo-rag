@@ -209,7 +209,7 @@ func TestIMRecordsConfirmedTextWithoutSandbox(t *testing.T) {
 		},
 		channel: &IMChannel{TenantID: 7, Platform: "octo"}, channelID: "channel", adapter: adapter,
 	}
-	s := &Service{artifactCollector: &deliveredIMArtifactCollector{}}
+	s := wireTestOctoService(&Service{artifactCollector: &deliveredIMArtifactCollector{}})
 	ctx := context.WithValue(context.Background(), types.TenantIDContextKey, uint64(7))
 	ctx = types.WithSessionID(ctx, "session")
 	ctx = s.businessContext(ctx, req, scope)
@@ -374,12 +374,12 @@ func TestIMArtifactTurnDeliversBoundedBinaryAndReportsPartialFailure(t *testing.
 		session: &types.Session{ID: "session", TenantID: 7}, agent: agent, adapter: adapter, scope: scope,
 	}
 	collector := &fakeIMArtifactCollector{artifacts: types.MessageArtifacts{first, second, private}}
-	s := &Service{
+	s := wireTestOctoService(&Service{
 		artifactCollector: collector,
 		defaultFileSvc: &memoryIMArtifactFiles{
 			files: map[string][]byte{first.URL: data, second.URL: []byte("hello")},
 		},
-	}
+	})
 	ctx := s.businessContext(context.Background(), req, scope)
 	ctx = imArtifactTestGrant(ctx)
 	ctx = s.beginIMArtifactTurn(ctx, req)
@@ -449,7 +449,7 @@ func TestIMGroupCreationWithoutSendDoesNotStartCapture(t *testing.T) {
 			TenantID: 7,
 		}, agent: &types.CustomAgent{TenantID: 7}, adapter: adapter, scope: scope,
 	}
-	s := &Service{artifactCollector: collector}
+	s := wireTestOctoService(&Service{artifactCollector: collector})
 	ctx := imArtifactTestGrant(s.businessContext(context.Background(), req, scope))
 	ctx = s.beginIMArtifactTurn(ctx, req)
 	_ = s.finishIMArtifactTurn(ctx, &types.Message{ID: "answer"}, "[报告](sandbox:report.pdf)")
@@ -481,9 +481,9 @@ func TestIMArtifactTurnRechecksScopeAndContent(t *testing.T) {
 	}
 	file := makeTestArtifact("file.txt", []byte("expected"))
 	collector := &fakeIMArtifactCollector{artifacts: types.MessageArtifacts{file}}
-	s := &Service{artifactCollector: collector, defaultFileSvc: &memoryIMArtifactFiles{
+	s := wireTestOctoService(&Service{artifactCollector: collector, defaultFileSvc: &memoryIMArtifactFiles{
 		files: map[string][]byte{file.URL: []byte("modified")},
-	}}
+	}})
 	ctx := s.businessContext(context.Background(), req, scope)
 	ctx = imArtifactTestGrant(ctx)
 	ctx = s.beginIMArtifactTurn(ctx, req)
@@ -522,7 +522,7 @@ func TestIMFullOutputConnectsAgentCompletionToFileDelivery(t *testing.T) {
 		session: &types.Session{ID: "session", TenantID: 7}, agent: agent, adapter: adapter, scope: scope,
 	}
 	messages := &fullOutputMessageService{}
-	s := &Service{
+	s := wireTestOctoService(&Service{
 		artifactCollector: &fakeIMArtifactCollector{artifacts: types.MessageArtifacts{file}},
 		defaultFileSvc:    &memoryIMArtifactFiles{files: map[string][]byte{file.URL: data}},
 		messageService:    messages,
@@ -533,7 +533,7 @@ func TestIMFullOutputConnectsAgentCompletionToFileDelivery(t *testing.T) {
 				Data: event.AgentCompleteData{FinalAnswer: "已生成 [报告](sandbox:sample.pdf)"},
 			})
 		}},
-	}
+	})
 	ctx := imArtifactTestGrant(s.businessContext(context.Background(), req, scope))
 	ctx = s.beginIMArtifactTurn(ctx, req)
 	answer, err := s.runQA(ctx, req.session, req.msg.Content, agent, nil, nil, nil, "user", nil)
@@ -575,12 +575,12 @@ func TestIMGroupNaturalRequestUsesReferencedFiles(t *testing.T) {
 			TenantID: 7,
 		}, agent: &types.CustomAgent{TenantID: 7}, adapter: adapter, scope: scope,
 	}
-	s := &Service{
+	s := wireTestOctoService(&Service{
 		artifactCollector: collector,
 		defaultFileSvc: &memoryIMArtifactFiles{
 			files: map[string][]byte{report.URL: []byte("report"), private.URL: []byte("private")},
 		},
-	}
+	})
 	ctx := imArtifactTestGrant(s.businessContext(context.Background(), req, scope))
 	ctx = s.beginIMArtifactTurn(ctx, req)
 	answer := s.finishIMArtifactTurn(
@@ -631,12 +631,12 @@ func TestIMGroupTemporaryAndAmbiguousNamesFailClosed(t *testing.T) {
 			TenantID: 7,
 		}, agent: &types.CustomAgent{TenantID: 7}, adapter: adapter, scope: scope,
 	}
-	s := &Service{
+	s := wireTestOctoService(&Service{
 		artifactCollector: collector,
 		defaultFileSvc: &memoryIMArtifactFiles{
 			files: map[string][]byte{"one": []byte("one"), "two": []byte("two"), temp.URL: []byte("tmp")},
 		},
-	}
+	})
 	ctx := imArtifactTestGrant(s.businessContext(context.Background(), req, scope))
 	ctx = s.beginIMArtifactTurn(ctx, req)
 	_ = s.finishIMArtifactTurn(ctx, &types.Message{ID: "first"}, "答复")
@@ -684,12 +684,12 @@ func TestIMGroupAmbiguousRootNeedsAnExplicitRelativePath(t *testing.T) {
 			TenantID: 7,
 		}, agent: &types.CustomAgent{TenantID: 7}, adapter: adapter, scope: scope,
 	}
-	s := &Service{
+	s := wireTestOctoService(&Service{
 		artifactCollector: &fakeIMArtifactCollector{artifacts: types.MessageArtifacts{root, nested}},
 		defaultFileSvc: &memoryIMArtifactFiles{
 			files: map[string][]byte{"root": []byte("root"), "nested": []byte("nested")},
 		},
-	}
+	})
 	ctx := imArtifactTestGrant(s.businessContext(context.Background(), req, scope))
 	ctx = s.beginIMArtifactTurn(ctx, req)
 	_ = s.finishIMArtifactTurn(ctx, &types.Message{ID: "first"}, "答复")
@@ -725,10 +725,10 @@ func TestIMPPTRequestCollectsAndDeliversRealOutput(t *testing.T) {
 				adapter: adapter, scope: scope,
 			}
 			files := map[string][]byte{file.URL: []byte("real presentation")}
-			s := &Service{
+			s := wireTestOctoService(&Service{
 				artifactCollector: collector,
 				defaultFileSvc:    &memoryIMArtifactFiles{files: files},
-			}
+			})
 			ctx := s.beginIMArtifactTurn(imArtifactTestGrant(s.businessContext(context.Background(), req, scope)), req)
 			instruction := ""
 			if st := imTurnStateFromContext(ctx); st != nil {
@@ -794,7 +794,7 @@ func TestIMPPTGroupAdmissionKeepsSendAndPermissionBoundaries(t *testing.T) {
 				session: &types.Session{ID: "session", TenantID: 7}, agent: &types.CustomAgent{TenantID: 7},
 				adapter: adapter, scope: scope,
 			}
-			s := &Service{artifactCollector: collector}
+			s := wireTestOctoService(&Service{artifactCollector: collector})
 			_ = s.beginIMArtifactTurn(imArtifactTestGrant(s.businessContext(context.Background(), req, scope)), req)
 			require.Equal(t, tc.want, collector.snapshots)
 		})
@@ -821,7 +821,7 @@ func TestIMMultiFileHTMLAndPPTXDeliversBothWithoutLiteralAnswerNames(t *testing.
 		session: &types.Session{ID: "session", TenantID: 7}, agent: &types.CustomAgent{TenantID: 7},
 		adapter: adapter, scope: scope,
 	}
-	s := &Service{
+	s := wireTestOctoService(&Service{
 		artifactCollector: collector,
 		defaultFileSvc: &memoryIMArtifactFiles{
 			files: map[string][]byte{
@@ -829,7 +829,7 @@ func TestIMMultiFileHTMLAndPPTXDeliversBothWithoutLiteralAnswerNames(t *testing.
 				pptxFile.URL: []byte("PKpptx"),
 			},
 		},
-	}
+	})
 	ctx := s.beginIMArtifactTurn(imArtifactTestGrant(s.businessContext(context.Background(), req, scope)), req)
 	msg := &types.Message{ID: "answer"}
 	// Model summarizes with friendly labels instead of repeating exact filenames.
@@ -863,10 +863,10 @@ func TestIMMoreThanFiveFilesBundlesIntoSingleZip(t *testing.T) {
 		session: &types.Session{ID: "session", TenantID: 7}, agent: &types.CustomAgent{TenantID: 7},
 		adapter: adapter, scope: scope,
 	}
-	s := &Service{
+	s := wireTestOctoService(&Service{
 		artifactCollector: &fakeIMArtifactCollector{artifacts: artifacts},
 		defaultFileSvc:    &memoryIMArtifactFiles{files: fileMap},
-	}
+	})
 	ctx := s.beginIMArtifactTurn(imArtifactTestGrant(s.businessContext(context.Background(), req, scope)), req)
 	result := s.finishIMArtifactTurn(ctx, &types.Message{ID: "answer"}, "已生成 6 张图表。")
 	require.Equal(t, []string{"outputs-bundle.zip"}, adapter.sent)
@@ -905,10 +905,10 @@ func TestIMOpenEndedFifteenFileTypesDeliversAllFifteenInBundleZip(t *testing.T) 
 		session: &types.Session{ID: "session", TenantID: 7}, agent: &types.CustomAgent{TenantID: 7},
 		adapter: adapter, scope: scope,
 	}
-	s := &Service{
+	s := wireTestOctoService(&Service{
 		artifactCollector: &fakeIMArtifactCollector{artifacts: artifacts},
 		defaultFileSvc:    &memoryIMArtifactFiles{files: fileMap},
-	}
+	})
 	ctx := s.beginIMArtifactTurn(imArtifactTestGrant(s.businessContext(context.Background(), req, scope)), req)
 	msg := &types.Message{ID: "answer"}
 	result := s.finishIMArtifactTurn(ctx, msg, "15种格式已全部生成。")

@@ -320,8 +320,7 @@
     },
     {
       "from": ["internal/application/service/", "internal/agent/", "internal/im/*.go"],
-      "forbid": ["internal/octobusiness", "internal/octointegration", "internal/im/octo"],
-      "exclude": ["octo-im"]
+      "forbid": ["internal/octobusiness", "internal/octointegration", "internal/im/octo"]
     },
     {
       "from": ["frontend/src/api/", "frontend/src/types/", "frontend/src/utils/"],
@@ -334,8 +333,6 @@
     "internal/application/service/octo_agent_tools.go": ["internal/octobusiness"],
     "internal/application/service/session_agent_qa.go": ["internal/octobusiness"],
     "internal/agent/engine.go": ["internal/octobusiness"],
-    "internal/im/artifacts.go": ["internal/octobusiness"],
-    "internal/im/service.go": ["internal/octobusiness"],
     "frontend/src/utils/agentTeam.ts": ["frontend/src/components/collaborationLimits"],
     "frontend/src/utils/markdownPreviewImages.ts": ["frontend/src/views/knowledge/folderTree.ts"]
   },

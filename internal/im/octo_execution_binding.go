@@ -8,7 +8,6 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -105,7 +104,7 @@ func (s *Service) bindOctoExecution(ctx context.Context, adapter Adapter, channe
 }
 
 func (b *octoExecutionBinding) liveChannel(ctx context.Context) (*IMChannel, error) {
-	if b == nil || ctx.Err() != nil {
+	if b == nil || b.service == nil || b.service.db == nil || ctx.Err() != nil {
 		return nil, ErrScopeDenied
 	}
 	p, ok := types.PrincipalFromContext(ctx)
@@ -157,7 +156,7 @@ func (b *octoExecutionBinding) checkOpenOriginal(ctx context.Context, kbID, docI
 	if _, err := b.recheck(ctx); err != nil {
 		return "", err
 	}
-	return octointegration.NewStore(b.service.db).CheckOpenOriginal(ctx, b.tenantID, revision, kbID, docID, resID)
+	return b.service.integrationPort().CheckOpenOriginal(ctx, b.tenantID, revision, kbID, docID, resID)
 }
 
 // IsLiveOctoRecheck recognizes only the exact row just selected by recheck.
