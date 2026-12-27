@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -9,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/browserskill"
+	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/middleware"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -170,4 +173,134 @@ func TestBrowserAccountRequiresUser(t *testing.T) {
 	c.Request = httptest.NewRequest("GET", "/api/v1/me/browser", nil)
 	h.BrowserSkillAccount(c)
 	require.Equal(t, 401, response.Code)
+}
+
+func TestBrowserSkillExtensionLogNoiseAndUpgradeGuard(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	var captured bytes.Buffer
+	logger.SetOutput(&captured)
+	t.Cleanup(logger.ConfigureFromEnv)
+
+	t.Setenv("BROWSERSKILL_BINARY", "/configured/bsk")
+	t.Setenv("BROWSERSKILL_PUBLIC_URL", "")
+
+	nilHandler := &Handler{}
+	mgrHandler := &Handler{browserSkill: browserskill.NewManager()}
+
+	for _, tc := range []struct {
+		name    string
+		handler *Handler
+		method  string
+		headers map[string]string
+		want    int
+	}{
+		{name: "nil manager GET non-WS returns 426", handler: nilHandler, method: http.MethodGet, want: http.StatusUpgradeRequired},
+		{name: "nil manager HEAD non-WS returns 426", handler: nilHandler, method: http.MethodHead, want: http.StatusUpgradeRequired},
+		{
+			name:    "nil manager WS upgrade returns 503",
+			handler: nilHandler,
+			method:  http.MethodGet,
+			headers: map[string]string{"Connection": "Upgrade", "Upgrade": "websocket"},
+			want:    http.StatusServiceUnavailable,
+		},
+		{name: "configured manager GET non-WS returns 426", handler: mgrHandler, method: http.MethodGet, want: http.StatusUpgradeRequired},
+		{name: "configured manager HEAD non-WS returns 426", handler: mgrHandler, method: http.MethodHead, want: http.StatusUpgradeRequired},
+		{
+			name:    "configured manager WS bad origin returns 403",
+			handler: mgrHandler,
+			method:  http.MethodGet,
+			headers: map[string]string{"Connection": "Upgrade", "Upgrade": "websocket", "Origin": "https://evil.example"},
+			want:    http.StatusForbidden,
+		},
+		{
+			name:    "configured manager WS missing auth returns 401",
+			handler: mgrHandler,
+			method:  http.MethodGet,
+			headers: map[string]string{
+				"Connection": "Upgrade",
+				"Upgrade":    "websocket",
+				"Origin":     "chrome-extension://" + strings.Repeat("a", 32),
+			},
+			want: http.StatusUnauthorized,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := gin.New()
+			r.GET("/api/v1/local-browser/extension", tc.handler.BrowserSkillExtension)
+			r.HEAD("/api/v1/local-browser/extension", tc.handler.BrowserSkillExtension)
+			req := httptest.NewRequest(tc.method, "/api/v1/local-browser/extension", nil)
+			for k, v := range tc.headers {
+				req.Header.Set(k, v)
+			}
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			require.Equal(t, tc.want, w.Code)
+			if tc.want == http.StatusUpgradeRequired {
+				require.Equal(t, "websocket", w.Header().Get("Upgrade"))
+				require.Equal(t, "Upgrade", w.Header().Get("Connection"))
+				require.NotEmpty(t, w.Header().Get("Retry-After"))
+			}
+		})
+	}
+
+	// Verify middleware.Logger() suppresses high-frequency 426/401/403 floods on /api/v1/local-browser/extension
+	// while still logging >= 500 errors and normal routes.
+	captured.Reset()
+	r := gin.New()
+	r.Use(middleware.RequestID(), middleware.Logger())
+	r.GET("/api/v1/local-browser/extension", mgrHandler.BrowserSkillExtension)
+	r.HEAD("/api/v1/local-browser/extension", mgrHandler.BrowserSkillExtension)
+	r.POST("/api/v1/local-browser/extension/authorize", mgrHandler.BrowserSkillAuthorize)
+	r.GET("/api/v1/other", func(c *gin.Context) { c.Status(http.StatusOK) })
+
+	for range 80 {
+		wGet := httptest.NewRecorder()
+		r.ServeHTTP(wGet, httptest.NewRequest(http.MethodGet, "/api/v1/local-browser/extension", nil))
+		require.Equal(t, http.StatusUpgradeRequired, wGet.Code)
+
+		wHead := httptest.NewRecorder()
+		r.ServeHTTP(wHead, httptest.NewRequest(http.MethodHead, "/api/v1/local-browser/extension", nil))
+		require.Equal(t, http.StatusUpgradeRequired, wHead.Code)
+	}
+	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/v1/local-browser/extension/authorize", nil))
+	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/other", nil))
+
+	var extCount, authCount, otherCount int
+	for _, line := range strings.Split(strings.TrimSpace(captured.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		switch {
+		case strings.Contains(line, "path=/api/v1/local-browser/extension "):
+			extCount++
+		case strings.Contains(line, "path=/api/v1/local-browser/extension/authorize "):
+			authCount++
+		case strings.Contains(line, "path=/api/v1/other "):
+			otherCount++
+		}
+	}
+	require.Equal(t, 1, extCount, "expected 1 sampled access log line across 160 extension probes:\n%s", captured.String())
+	require.Equal(t, 1, authCount, "expected /authorize to log normally")
+	require.Equal(t, 1, otherCount, "expected other API routes to log normally")
+
+	// Confirm 503 on nil browserSkill WebSocket upgrade still emits a >= 500 error log on /api/v1/local-browser/extension.
+	captured.Reset()
+	rErr := gin.New()
+	rErr.Use(middleware.RequestID(), middleware.Logger())
+	rErr.GET("/api/v1/local-browser/extension", nilHandler.BrowserSkillExtension)
+	for range 2 {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/local-browser/extension", nil)
+		req.Header.Set("Connection", "Upgrade")
+		req.Header.Set("Upgrade", "websocket")
+		w := httptest.NewRecorder()
+		rErr.ServeHTTP(w, req)
+		require.Equal(t, http.StatusServiceUnavailable, w.Code)
+	}
+	var errCount int
+	for _, line := range strings.Split(strings.TrimSpace(captured.String()), "\n") {
+		if line != "" && strings.Contains(line, "status_code=503") {
+			errCount++
+		}
+	}
+	require.Equal(t, 2, errCount, "expected every >= 500 response to log without suppression:\n%s", captured.String())
 }

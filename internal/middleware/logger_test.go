@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Tencent/WeKnora/internal/logger"
@@ -379,5 +380,112 @@ func TestReadRequestBodyTruncatesOnARuneBoundary(t *testing.T) {
 	// Backing off must only drop the character that was cut, not more.
 	if want := maxBodySize - maxBodySize%3; len(body) != want {
 		t.Fatalf("logged body is %d bytes, want %d (the full characters inside the budget)", len(body), want)
+	}
+}
+
+func TestBrowserSkillExtensionLogNoiseAndUpgradeGuard(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	var captured bytes.Buffer
+	logger.SetOutput(&captured)
+	t.Cleanup(logger.ConfigureFromEnv)
+
+	r := gin.New()
+	r.Use(RequestID(), Logger())
+	r.GET("/api/v1/local-browser/extension", func(c *gin.Context) {
+		if c.GetHeader("X-Test-Force-Error") == "1" {
+			c.Status(http.StatusServiceUnavailable)
+			return
+		}
+		if c.GetHeader("Connection") == "Upgrade" && c.GetHeader("Upgrade") == "websocket" {
+			c.Status(http.StatusOK)
+			return
+		}
+		c.Header("Upgrade", "websocket")
+		c.Header("Connection", "Upgrade")
+		c.Header("Retry-After", "60")
+		c.String(http.StatusUpgradeRequired, "websocket upgrade required")
+	})
+	r.POST("/api/v1/local-browser/extension/authorize", func(c *gin.Context) {
+		c.Status(http.StatusOK)
+	})
+	r.GET("/api/v1/health", func(c *gin.Context) {
+		c.Status(http.StatusOK)
+	})
+
+	// High-frequency repeated non-5xx requests (both 426 and 200) must not flood the access log.
+	const burst = 120
+	for i := range burst {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/local-browser/extension", nil)
+		if i%2 == 1 {
+			req.Header.Set("Connection", "Upgrade")
+			req.Header.Set("Upgrade", "websocket")
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if i%2 == 0 && w.Code != http.StatusUpgradeRequired {
+			t.Fatalf("probe %d got status %d, want 426", i, w.Code)
+		}
+	}
+
+	extLines := 0
+	for _, line := range strings.Split(strings.TrimSpace(captured.String()), "\n") {
+		if line != "" && strings.Contains(line, "/api/v1/local-browser/extension") {
+			extLines++
+		}
+	}
+	if extLines != 1 {
+		t.Fatalf("expected 1 sampled access log line for %d burst extension requests, got %d:\n%s", burst, extLines, captured.String())
+	}
+
+	// >= 500 errors on /api/v1/local-browser/extension must NEVER be suppressed.
+	captured.Reset()
+	for i := range 3 {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/local-browser/extension", nil)
+		req.Header.Set("X-Test-Force-Error", "1")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusServiceUnavailable {
+			t.Fatalf("error request %d got status %d, want 503", i, w.Code)
+		}
+	}
+	errLines := 0
+	for _, line := range strings.Split(strings.TrimSpace(captured.String()), "\n") {
+		if line != "" && strings.Contains(line, "status_code=503") {
+			errLines++
+		}
+	}
+	if errLines != 3 {
+		t.Fatalf("expected all 3 5xx extension error logs to be emitted, got %d:\n%s", errLines, captured.String())
+	}
+
+	// Other routes (including /authorize and ordinary API routes) must continue logging every request.
+	captured.Reset()
+	for range 3 {
+		r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/v1/local-browser/extension/authorize", nil))
+		r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/health", nil))
+	}
+	otherLines := 0
+	for _, line := range strings.Split(strings.TrimSpace(captured.String()), "\n") {
+		if line != "" {
+			otherLines++
+		}
+	}
+	if otherLines != 6 {
+		t.Fatalf("expected 6 normal access log lines for non-extension routes, got %d:\n%s", otherLines, captured.String())
+	}
+
+	// Verify limiter emits summary count once the sample interval elapses.
+	limiter := &extensionAccessLogLimiter{}
+	base := time.Now()
+	if allowed, suppressed := limiter.allow(base); !allowed || suppressed != 0 {
+		t.Fatalf("first allow() = (%v, %d), want (true, 0)", allowed, suppressed)
+	}
+	for i := 1; i <= 50; i++ {
+		if allowed, _ := limiter.allow(base.Add(time.Duration(i) * 10 * time.Millisecond)); allowed {
+			t.Fatalf("request %d within sample window should be suppressed", i)
+		}
+	}
+	if allowed, suppressed := limiter.allow(base.Add(extensionAccessLogSampleInterval)); !allowed || suppressed != 50 {
+		t.Fatalf("post-window allow() = (%v, %d), want (true, 50)", allowed, suppressed)
 	}
 }

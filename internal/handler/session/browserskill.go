@@ -213,6 +213,19 @@ func (h *Handler) BrowserSkillConnection(c *gin.Context) {
 
 // BrowserSkillExtension upgrades a device-authenticated extension connection.
 func (h *Handler) BrowserSkillExtension(c *gin.Context) {
+	if c == nil || c.Request == nil {
+		return
+	}
+	if h == nil || h.browserSkill == nil {
+		if !browserskill.IsWebSocketUpgradeRequest(c.Request) {
+			browserskill.WriteUpgradeRequired(c.Writer)
+			return
+		}
+		c.Header("Cache-Control", "no-store")
+		c.Header("Retry-After", "10")
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "local browser is unavailable"})
+		return
+	}
 	h.browserSkill.ServeHTTP(c.Writer, c.Request)
 }
 

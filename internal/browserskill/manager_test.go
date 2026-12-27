@@ -3,10 +3,13 @@ package browserskill
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -104,6 +107,8 @@ func TestRejectUnauthenticatedExtension(t *testing.T) {
 	m.publicURL = "wss://example.com"
 	for _, origin := range []string{"https://evil.example", "chrome-extension://" + strings.Repeat("a", 32)} {
 		r := httptest.NewRequest("GET", "http://localhost/extension", nil)
+		r.Header.Set("Connection", "Upgrade")
+		r.Header.Set("Upgrade", "websocket")
 		r.Header.Set("Origin", origin)
 		w := httptest.NewRecorder()
 		m.ServeHTTP(w, r)
@@ -114,6 +119,150 @@ func TestRejectUnauthenticatedExtension(t *testing.T) {
 	if (*Manager)(nil).Status(Scope{1, "a"}, "chat").Enabled {
 		t.Fatal("nil manager enabled")
 	}
+}
+
+func TestBrowserSkillExtensionLogNoiseAndUpgradeGuard(t *testing.T) {
+	store := testStore(t)
+	m := NewManager(store)
+	m.binary = "bsk"
+	m.clusterSecret = strings.Repeat("cluster-secret-", 3)
+
+	// 1. Non-WebSocket GET/HEAD probes to /api/v1/local-browser/extension must return 426 Upgrade Required
+	// with upgrade/backoff headers, even before origin/auth checks or when manager is disabled/nil.
+	for _, tc := range []struct {
+		name    string
+		mgr     *Manager
+		method  string
+		headers map[string]string
+	}{
+		{name: "plain GET", mgr: m, method: http.MethodGet},
+		{name: "GET with Connection upgrade only", mgr: m, method: http.MethodGet, headers: map[string]string{"Connection": "upgrade"}},
+		{name: "HEAD without upgrade", mgr: m, method: http.MethodHead},
+		{name: "HEAD with spoofed upgrade", mgr: m, method: http.MethodHead, headers: map[string]string{"Connection": "Upgrade", "Upgrade": "websocket"}},
+		{name: "GET with valid origin but no upgrade", mgr: m, method: http.MethodGet, headers: map[string]string{"Origin": "chrome-extension://" + strings.Repeat("a", 32)}},
+		{name: "disabled manager GET probe", mgr: &Manager{}, method: http.MethodGet},
+		{name: "nil manager GET probe", mgr: nil, method: http.MethodGet},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(tc.method, "http://localhost/api/v1/local-browser/extension", nil)
+			for k, v := range tc.headers {
+				r.Header.Set(k, v)
+			}
+			w := httptest.NewRecorder()
+			tc.mgr.ServeHTTP(w, r)
+			require.Equal(t, http.StatusUpgradeRequired, w.Code)
+			require.Equal(t, "websocket", w.Header().Get("Upgrade"))
+			require.Equal(t, "Upgrade", w.Header().Get("Connection"))
+			require.NotEmpty(t, w.Header().Get("Retry-After"))
+		})
+	}
+
+	// 2. Existing guards remain intact for WebSocket upgrade requests and /authorize, /internal routes.
+	wsReq := func(origin, protocol string) *http.Request {
+		r := httptest.NewRequest(http.MethodGet, "http://localhost/api/v1/local-browser/extension", nil)
+		r.Header.Set("Connection", "Upgrade")
+		r.Header.Set("Upgrade", "websocket")
+		if origin != "" {
+			r.Header.Set("Origin", origin)
+		}
+		if protocol != "" {
+			r.Header.Set("Sec-WebSocket-Protocol", protocol)
+		}
+		return r
+	}
+	extOrigin := "chrome-extension://" + strings.Repeat("a", 32)
+
+	wBadOrigin := httptest.NewRecorder()
+	m.ServeHTTP(wBadOrigin, wsReq("https://evil.example", ""))
+	require.Equal(t, http.StatusForbidden, wBadOrigin.Code)
+
+	wMissingAuth := httptest.NewRecorder()
+	m.ServeHTTP(wMissingAuth, wsReq(extOrigin, ""))
+	require.Equal(t, http.StatusUnauthorized, wMissingAuth.Code)
+
+	wDisabled := httptest.NewRecorder()
+	(&Manager{}).ServeHTTP(wDisabled, wsReq(extOrigin, ""))
+	require.Equal(t, http.StatusServiceUnavailable, wDisabled.Code)
+
+	// /authorize and /internal must not be blocked by the WebSocket upgrade guard.
+	wAuth := httptest.NewRecorder()
+	m.ServeHTTP(wAuth, httptest.NewRequest(http.MethodGet, "http://localhost/api/v1/local-browser/extension/authorize", nil))
+	require.Equal(t, http.StatusForbidden, wAuth.Code)
+
+	wInternal := httptest.NewRecorder()
+	m.ServeHTTP(wInternal, httptest.NewRequest(http.MethodPost, "http://localhost"+internalPath, nil))
+	require.Equal(t, http.StatusUnauthorized, wInternal.Code)
+
+	// 3. Valid WebSocket handshake still upgrades cleanly and reaches Ready state.
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		var req struct {
+			ID string `json:"id"`
+		}
+		if conn.ReadJSON(&req) != nil {
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{
+			"id":     req.ID,
+			"result": map[string]any{"protocol_version": "1.1"},
+		})
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}))
+	defer upstream.Close()
+	parsedUpstream, err := url.Parse(upstream.URL)
+	require.NoError(t, err)
+	_, portStr, err := net.SplitHostPort(parsedUpstream.Host)
+	require.NoError(t, err)
+	port, err := strconv.Atoi(portStr)
+	require.NoError(t, err)
+
+	m.daemon = &daemon{port: port, done: make(chan struct{})}
+	defer func() {
+		m.mu.Lock()
+		m.daemon = nil
+		m.mu.Unlock()
+	}()
+
+	server := httptest.NewServer(m)
+	defer server.Close()
+	m.publicURL = "ws" + strings.TrimPrefix(server.URL, "http") + "/api/v1/local-browser/extension"
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	scope := Scope{1, "ws-upgrade-guard"}
+	link, err := m.Pair(ctx, scope, "")
+	require.NoError(t, err)
+	link = redeemTestPair(ctx, t, m, link)
+	parts := strings.Split(link, "#")
+
+	dialer := websocket.Dialer{Subprotocols: []string{AuthProtocol + parts[1]}}
+	ws, resp, err := dialer.Dial(parts[0], http.Header{"Origin": []string{extOrigin}})
+	require.NoError(t, err)
+	require.Equal(t, http.StatusSwitchingProtocols, resp.StatusCode)
+	defer func() { _ = ws.Close() }()
+
+	require.NoError(t, ws.WriteJSON(map[string]any{
+		"id":     "hs-1",
+		"method": "system.handshake",
+		"params": map[string]any{
+			"client":           "browser-skill-extension",
+			"version":          "0.4.1",
+			"protocol_version": "1.1",
+		},
+	}))
+	var reply map[string]any
+	require.NoError(t, ws.ReadJSON(&reply))
+	require.Equal(t, "hs-1", reply["id"])
+	require.True(t, m.Status(scope, "").Connected)
 }
 
 // Uses the released native daemon with a protocol fixture, not a real Chrome.

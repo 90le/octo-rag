@@ -888,3 +888,125 @@ func TestMemberDelegateRejectsForgedAndCoolingTargetDispatch(t *testing.T) {
 	}
 	require.Empty(t, remote.calls, "rejected calls must never dispatch to remote")
 }
+
+func TestDelegateAgentListExplainsDynamicSubtasksWhenMembersEmpty(t *testing.T) {
+	t.Run("internal_enabled_empty_members", func(t *testing.T) {
+		r, _, ctx := collaborationTools(t)
+		r.RegisterMemberDelegation(nil)
+
+		res, err := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(`{"action":"list"}`))
+		require.NoError(t, err)
+		require.True(t, res.Success, res.Error)
+
+		var body map[string]any
+		require.NoError(t, json.Unmarshal([]byte(res.Output), &body))
+		require.Equal(t, true, body["internal"])
+		require.Equal(t, false, body["external"])
+		members, ok := body["members"].([]any)
+		require.True(t, ok, "members must be an array")
+		require.Empty(t, members)
+		require.Equal(t, true, body["dynamic_internal_subtasks"])
+		dynUsage, ok := body["dynamic_internal_usage"].(string)
+		require.True(t, ok, "dynamic_internal_usage must be a string when internal=true")
+		require.Contains(t, dynUsage, `ref="internal:<任务名>"`)
+		require.Contains(t, dynUsage, "8")
+		require.Contains(t, dynUsage, "members")
+
+		// Dynamic subtask dispatch succeeds immediately even though initial members was [].
+		assignRes, err := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(`{"action":"assign","assignments":[{"ref":"internal:dynamic_check","question":"核对指标口径"}]}`))
+		require.NoError(t, err)
+		require.True(t, assignRes.Success, assignRes.Error)
+	})
+
+	t.Run("internal_enabled_with_external_preserves_both_usages", func(t *testing.T) {
+		r, _, ctx := collaborationTools(t)
+		remote := &directoryProbe{
+			memberProbe: &memberProbe{BaseTool: NewBaseTool(ToolConsultProduct, "directory", json.RawMessage(`{"type":"object"}`))},
+			cards:       []ExternalMember{{Ref: "ext_1", Name: "TargetA", Responsibility: "查询口径"}},
+		}
+		ctx = types.WithExecutionTenant(ctx, 1)
+		ctx = types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalIMUser, ID: "sender"})
+		ctx = types.WithPrincipalAuthSource(ctx, types.AuthSourceIM)
+		ctx = types.WithIMKnowledgeScope(ctx, []string{"scope"})
+		ctx = WithProductConsultation(ctx, "s-dyn-ext", remote)
+		ctx = WithToolExecContext(ctx, &ToolExecContext{SessionID: "s-dyn-ext", AssistantMessageID: "m", ToolCallID: "call"})
+		r.RegisterMemberDelegation(remote)
+
+		res, err := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(`{"action":"list"}`))
+		require.NoError(t, err)
+		require.True(t, res.Success, res.Error)
+
+		var body map[string]any
+		require.NoError(t, json.Unmarshal([]byte(res.Output), &body))
+		require.Equal(t, true, body["internal"])
+		require.Equal(t, true, body["external"])
+		require.Empty(t, body["members"])
+		require.Equal(t, true, body["dynamic_internal_subtasks"])
+		dynUsage, ok := body["dynamic_internal_usage"].(string)
+		require.True(t, ok)
+		require.Contains(t, dynUsage, `ref="internal:<任务名>"`)
+		extUsage, ok := body["usage"].(string)
+		require.True(t, ok)
+		require.Contains(t, extUsage, "intent=request")
+	})
+
+	t.Run("internal_disabled_fail_closed", func(t *testing.T) {
+		r := NewToolRegistry()
+		remote := &directoryProbe{
+			memberProbe: &memberProbe{BaseTool: NewBaseTool(ToolConsultProduct, "directory", json.RawMessage(`{"type":"object"}`))},
+			cards:       []ExternalMember{{Ref: "ext_1", Name: "TargetA", Responsibility: "查询口径"}},
+		}
+		ctx := types.WithExecutionTenant(t.Context(), 1)
+		ctx = types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalIMUser, ID: "sender"})
+		ctx = types.WithPrincipalAuthSource(ctx, types.AuthSourceIM)
+		ctx = types.WithIMKnowledgeScope(ctx, []string{"scope"})
+		ctx = WithProductConsultation(ctx, "s-ext-only", remote)
+		ctx = WithToolExecContext(ctx, &ToolExecContext{SessionID: "s-ext-only", AssistantMessageID: "m", ToolCallID: "call"})
+		r.RegisterMemberDelegation(remote)
+
+		res, err := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(`{"action":"list"}`))
+		require.NoError(t, err)
+		require.True(t, res.Success, res.Error)
+
+		var body map[string]any
+		require.NoError(t, json.Unmarshal([]byte(res.Output), &body))
+		require.Equal(t, false, body["internal"])
+		require.Equal(t, true, body["external"])
+		if dyn, exists := body["dynamic_internal_subtasks"]; exists {
+			require.Equal(t, false, dyn, "dynamic_internal_subtasks must be false or omitted when internal=false")
+		}
+		_, hasDynUsage := body["dynamic_internal_usage"]
+		require.False(t, hasDynUsage, "internal usage hint must never be emitted when internal=false")
+		_, hasInternalUsage := body["internal_usage"]
+		require.False(t, hasInternalUsage, "internal usage hint must never be emitted when internal=false")
+		if usage, ok := body["usage"].(string); ok {
+			require.NotContains(t, usage, "internal:<")
+			require.NotContains(t, usage, "动态子任务")
+		}
+	})
+
+	t.Run("fixed_roster_disables_dynamic_internal_subtasks", func(t *testing.T) {
+		r, b, ctx := collaborationTools(t)
+		for _, tool := range NewTeamCollaborationTools(
+			b,
+			func(context.Context, string, string) (string, error) { return `{}`, nil },
+			types.CollaborationMember{Name: "analyst_1", Role: "指标核对", AgentID: "tpl-1"},
+		) {
+			r.tools[tool.Name()] = tool
+		}
+		r.RegisterMemberDelegation(nil)
+
+		res, err := r.ExecuteTool(ctx, ToolDelegateAgent, json.RawMessage(`{"action":"list"}`))
+		require.NoError(t, err)
+		require.True(t, res.Success, res.Error)
+
+		var body map[string]any
+		require.NoError(t, json.Unmarshal([]byte(res.Output), &body))
+		require.Equal(t, true, body["internal"])
+		if dyn, exists := body["dynamic_internal_subtasks"]; exists {
+			require.Equal(t, false, dyn)
+		}
+		_, hasDynUsage := body["dynamic_internal_usage"]
+		require.False(t, hasDynUsage)
+	})
+}
