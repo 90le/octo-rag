@@ -332,3 +332,96 @@ func TestChartPromptDoesNotReuseLegacyUnstructuredObservation(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, calls, "reuse the new observation, not the legacy OCR list")
 }
+
+type multiAttachmentTestStore struct {
+	attachments types.MessageAttachments
+	docs        map[string]*types.TemporaryDocument
+}
+
+func (s *multiAttachmentTestStore) SessionAttachments(context.Context) (types.MessageAttachments, error) {
+	return s.attachments, nil
+}
+
+func (s *multiAttachmentTestStore) TemporaryDocument(_ context.Context, id string) (*types.TemporaryDocument, error) {
+	return s.docs[id], nil
+}
+
+func TestReaderOrdinalResolutionAndLiteralFilenamePriority(t *testing.T) {
+	_, imgData := imageFixture(t)
+	doc1 := &types.TemporaryDocument{
+		ID: "doc-first", FileName: "first.md", FileType: ".md",
+		Status: types.TemporaryDocumentStatusReady, Content: "# First Doc",
+		ResourceRef: "local://tenant/first.png", MimeType: "image/png",
+		ImageRefs: types.JSON(`[{"url":"local://tenant/first.png","mime_type":"image/png"}]`),
+	}
+	doc2 := &types.TemporaryDocument{
+		ID: "doc-second", FileName: "second.md", FileType: ".md",
+		Status: types.TemporaryDocumentStatusReady, Content: "# Second Doc",
+	}
+	store := &multiAttachmentTestStore{
+		attachments: types.MessageAttachments{
+			{ID: doc1.ID, FileName: doc1.FileName},
+			{ID: doc2.ID, FileName: doc2.FileName},
+		},
+		docs: map[string]*types.TemporaryDocument{
+			doc1.ID: doc1,
+			doc2.ID: doc2,
+		},
+	}
+	reader := NewReader(store, 0, func(context.Context, string) ([]byte, error) { return imgData, nil })
+	ctx := context.Background()
+
+	// Ordinal "1" and "2" resolve in chronological inventory order.
+	got1, err := reader.Resolve(ctx, "1", false)
+	require.NoError(t, err)
+	require.Equal(t, doc1.ID, got1.Document.ID)
+	require.Equal(t, "# First Doc", got1.Document.Content)
+
+	got2, err := reader.Resolve(ctx, "2", false)
+	require.NoError(t, err)
+	require.Equal(t, doc2.ID, got2.Document.ID)
+	require.Equal(t, "# Second Doc", got2.Document.Content)
+
+	// ReadImages resolves via ordinal "1", while image index 0 is out of range.
+	reads, err := reader.ReadImages(ctx, "1", []int{1, 0}, "brief", "")
+	require.NoError(t, err)
+	require.Len(t, reads, 2)
+	require.NoError(t, reads[0].Err)
+	require.NotEmpty(t, reads[0].Image.DataURI)
+	require.Error(t, reads[1].Err)
+
+	// Invalid or out-of-range ordinals fail with ErrAttachmentNotFound.
+	for _, bad := range []string{"0", "-1", "+1", "01", "3"} {
+		_, err := reader.Resolve(ctx, bad, false)
+		require.ErrorIs(t, err, interfaces.ErrAttachmentNotFound, "ref=%q", bad)
+	}
+
+	// Literal filename "1" on the second attachment must NEVER be shadowed by ordinal "1".
+	literalDoc := &types.TemporaryDocument{
+		ID: "doc-literal", FileName: "1", FileType: "",
+		Status: types.TemporaryDocumentStatusReady, Content: "literal one content",
+	}
+	store.attachments = append(store.attachments, types.MessageAttachment{ID: literalDoc.ID, FileName: "1"})
+	store.docs[literalDoc.ID] = literalDoc
+
+	gotLiteral, err := reader.Resolve(ctx, "1", false)
+	require.NoError(t, err)
+	require.Equal(t, literalDoc.ID, gotLiteral.Document.ID)
+	require.Equal(t, "literal one content", gotLiteral.Document.Content)
+
+	// Literal ID "1" also wins over ordinal "1".
+	idOneDoc := &types.TemporaryDocument{
+		ID: "1", FileName: "other.md", FileType: ".md",
+		Status: types.TemporaryDocumentStatusReady, Content: "id one content",
+	}
+	store.attachments = types.MessageAttachments{
+		{ID: doc1.ID, FileName: doc1.FileName},
+		{ID: idOneDoc.ID, FileName: idOneDoc.FileName},
+	}
+	store.docs[idOneDoc.ID] = idOneDoc
+
+	gotIDOne, err := reader.Resolve(ctx, "1", false)
+	require.NoError(t, err)
+	require.Equal(t, idOneDoc.ID, gotIDOne.Document.ID)
+	require.Equal(t, "id one content", gotIDOne.Document.Content)
+}

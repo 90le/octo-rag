@@ -46,18 +46,55 @@ func (a *Adapter) stableDeviceID() string {
 	return hex.EncodeToString(sum[:16]) + "W"
 }
 
+const maxKickRecoverInterval = 5 * time.Minute
+
+func kickRecoverBackoff(base time.Duration, rapidKicks int) time.Duration {
+	if base <= 0 {
+		base = 15 * time.Second
+	}
+	if rapidKicks <= 2 {
+		return base
+	}
+	wait := base
+	for range rapidKicks - 2 {
+		if wait >= maxKickRecoverInterval/2 {
+			wait = maxKickRecoverInterval
+			break
+		}
+		wait *= 2
+	}
+	if wait < base {
+		return base
+	}
+	return wait
+}
+
 func (a *Adapter) run(
 	ctx context.Context,
 	accept func(context.Context, *im.IncomingMessage) error,
 	connect connectionRunner,
 	wait func(context.Context, time.Duration) error,
+) error {
+	return a.runWithClock(ctx, accept, connect, wait, time.Now)
+}
+
+func (a *Adapter) runWithClock(
+	ctx context.Context,
+	accept func(context.Context, *im.IncomingMessage) error,
+	connect connectionRunner,
+	wait func(context.Context, time.Duration) error,
+	nowFn func() time.Time,
 ) (runErr error) {
+	if nowFn == nil {
+		nowFn = time.Now
+	}
 	a.setRuntimeStatus("starting", nil)
 	defer func() { a.setRuntimeStatus("stopped", runErr) }()
 	if accept == nil {
 		return errors.New("Octo requires an authorized inbound dispatcher")
 	}
 	delay := time.Second
+	consecutiveRapidKicks := 0
 	var outageStartedAt time.Time
 	var lastReasonCode string
 	deviceID := a.stableDeviceID()
@@ -95,7 +132,8 @@ func (a *Adapter) run(
 				}
 			}
 		}()
-		started := time.Now()
+		started := nowFn()
+		var onlineAt time.Time
 		err = connect(
 			connectionCtx,
 			wire.Credentials{UID: reg.UID, Token: reg.Token, URL: reg.WS, DeviceID: deviceID},
@@ -110,9 +148,12 @@ func (a *Adapter) run(
 				return accept(callCtx, msg)
 			},
 			func() {
+				if onlineAt.IsZero() {
+					onlineAt = nowFn()
+				}
 				a.setRuntimeStatus("online", nil)
 				if !outageStartedAt.IsZero() {
-					downtime := int64(math.Round(time.Since(outageStartedAt).Seconds()))
+					downtime := int64(math.Round(nowFn().Sub(outageStartedAt).Seconds()))
 					if downtime < 1 {
 						downtime = 1
 					}
@@ -132,21 +173,32 @@ func (a *Adapter) run(
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		uptime := nowFn().Sub(started)
+		if !onlineAt.IsZero() {
+			uptime = nowFn().Sub(onlineAt)
+			if uptime >= time.Minute {
+				consecutiveRapidKicks = 0
+			}
+		}
 		if isKickDisconnect(err) {
 			policy := a.currentRecoveryPolicy(ctx)
 			if policy.AutoRecoverOnKick {
-				secs := int(policy.KickRecoverInterval / time.Second)
+				if onlineAt.IsZero() || uptime < time.Minute {
+					consecutiveRapidKicks++
+				}
+				waitDelay := kickRecoverBackoff(policy.KickRecoverInterval, consecutiveRapidKicks)
+				secs := int(waitDelay / time.Second)
 				if outageStartedAt.IsZero() {
-					outageStartedAt = time.Now()
+					outageStartedAt = nowFn()
 				}
 				lastReasonCode = "server_disconnect_12"
 				a.recordRuntimeEvent(ctx, im.RuntimeEventKicked, "server_disconnect_12",
-					fmt.Sprintf("服务端断开连接（原因码 12，本次在线 %d 秒），%d 秒后自动恢复", int64(time.Since(started).Seconds()), secs), 0)
-				logger.Warnf(ctx, "[IM] Octo channel %s kicked by server (reason=12, uptime=%v), auto-recovering in %v",
-					a.channelID, time.Since(started).Round(time.Second), policy.KickRecoverInterval)
-				a.setKickReconnectingStatus(policy.KickRecoverInterval)
+					fmt.Sprintf("服务端断开连接（原因码 12，本次在线 %d 秒），%d 秒后自动恢复", int64(uptime.Seconds()), secs), 0)
+				logger.Warnf(ctx, "[IM] Octo channel %s kicked by server (reason=12, uptime=%v, rapid_kicks=%d), auto-recovering in %v",
+					a.channelID, uptime.Round(time.Second), consecutiveRapidKicks, waitDelay)
+				a.setKickReconnectingStatus(waitDelay)
 				delay = time.Second
-				if err = wait(ctx, policy.KickRecoverInterval); err != nil {
+				if err = wait(ctx, waitDelay); err != nil {
 					return err
 				}
 				continue
@@ -170,7 +222,7 @@ func (a *Adapter) run(
 			return err
 		}
 		if outageStartedAt.IsZero() {
-			outageStartedAt = time.Now()
+			outageStartedAt = nowFn()
 			reasonCode, msg := "transport_unavailable", "连接中断，正在自动重连"
 			var disconnect *wire.DisconnectError
 			if errors.As(err, &disconnect) {
@@ -182,7 +234,7 @@ func (a *Adapter) run(
 		}
 		logger.Warnf(ctx, "[IM] Octo transport reconnecting: %v", err)
 		a.setRuntimeStatus("reconnecting", err)
-		if time.Since(started) > time.Minute {
+		if uptime > time.Minute {
 			delay = time.Second
 		}
 		if err = wait(ctx, delay); err != nil {

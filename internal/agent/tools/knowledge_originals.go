@@ -42,6 +42,12 @@ type originalMatch struct {
 	Size       int64               `json:"bytes,omitempty"`
 }
 
+// SupportsKnowledgeOriginals reports whether this tool is bound to an active
+// original catalog for the current turn.
+func (t *ListDocumentsTool) SupportsKnowledgeOriginals() bool {
+	return t != nil && t.catalog != nil
+}
+
 // ForOriginals exposes the locator only to a live release-bound tool.
 func (t *ListDocumentsTool) ForOriginals(ctx context.Context) *ListDocumentsTool {
 	catalog := types.OriginalCatalog(ctx)
@@ -49,7 +55,7 @@ func (t *ListDocumentsTool) ForOriginals(ctx context.Context) *ListDocumentsTool
 		return t
 	}
 	t.catalog = catalog
-	t.description += " For published knowledge originals always pass original:{} or narrow with source, folder, version, knowledge_id or image_index. For an entire explicit folder, set original:{folder:'exact folder',batch:true} without keyword, filters or pagination. " +
+	t.description += " For published knowledge originals always pass original:{} (stripping surrounding 《》/quotes from keyword) or narrow with source, folder, version, knowledge_id or image_index. For an entire explicit folder, set original:{folder:'exact folder',batch:true} without keyword, filters or pagination. " +
 		"A reference authorizes no delivery. Clarify ambiguous matches, never recreate or claim a file was sent. For batch_verification_incomplete, do not send; explain verification failed and retry the full folder later. " +
 		"For continue_in_verified_dm reply only 请在私聊继续. Never print opaque handles or infer names from them."
 	t.schema = json.RawMessage(strings.Replace(string(t.schema), `"properties": {`, `"properties": {
@@ -85,6 +91,97 @@ func cleanOriginalLabel(s string) string {
 		}
 		return c
 	}, s)
+}
+
+var originalKeywordWrapperPairs = [][2]string{
+	{"《", "》"},
+	{"〈", "〉"},
+	{"「", "」"},
+	{"『", "』"},
+	{"【", "】"},
+	{"“", "”"},
+	{"‘", "’"},
+	{`"`, `"`},
+	{`'`, `'`},
+	{"`", "`"},
+}
+
+// normalizeOriginalKeyword strips whitespace and surrounding title marks or
+// quotes (such as 《...》, 「...」, "...", '...') from a user-supplied lookup
+// keyword. Callers must only invoke it after scope/catalog authorization passes.
+func normalizeOriginalKeyword(raw string) string {
+	s := cleanOriginalLabel(strings.TrimSpace(raw))
+	for s != "" {
+		trimmed := strings.TrimSpace(s)
+		if trimmed != s {
+			s = trimmed
+			continue
+		}
+		unwrapped := s
+		for _, pair := range originalKeywordWrapperPairs {
+			if strings.HasPrefix(s, pair[0]) && strings.HasSuffix(s, pair[1]) && len(s) >= len(pair[0])+len(pair[1]) {
+				unwrapped = s[len(pair[0]) : len(s)-len(pair[1])]
+				break
+			}
+		}
+		if unwrapped == s {
+			break
+		}
+		s = unwrapped
+	}
+	return strings.TrimSpace(s)
+}
+
+func splitOptionalFileExtension(keyword string) (string, string) {
+	dot := strings.LastIndexByte(keyword, '.')
+	if dot <= 0 || dot >= len(keyword)-1 {
+		return "", ""
+	}
+	ext := keyword[dot+1:]
+	if len(ext) == 0 || len(ext) > 10 {
+		return "", ""
+	}
+	hasLetter := false
+	for i := 0; i < len(ext); i++ {
+		c := ext[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z':
+			hasLetter = true
+		case c >= '0' && c <= '9':
+		default:
+			return "", ""
+		}
+	}
+	if !hasLetter {
+		return "", ""
+	}
+	stem := strings.TrimSpace(keyword[:dot])
+	if stem == "" {
+		return "", ""
+	}
+	return stem, ext
+}
+
+func knowledgeMatchesOriginalStem(k *types.Knowledge, stem, ext string) bool {
+	if k == nil || !knowledgeMatchesKeyword(k, stem) {
+		return false
+	}
+	var declared []string
+	if ft := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(k.FileType)), "."); ft != "" && ft != "manual" && ft != "url" {
+		declared = append(declared, ft)
+	}
+	if _, fnExt := splitOptionalFileExtension(strings.TrimSpace(k.FileName)); fnExt != "" {
+		declared = append(declared, strings.ToLower(fnExt))
+	}
+	if len(declared) == 0 {
+		if _, titleExt := splitOptionalFileExtension(strings.TrimSpace(k.Title)); titleExt != "" {
+			declared = append(declared, strings.ToLower(titleExt))
+		}
+	}
+	if len(declared) == 0 {
+		return true
+	}
+	return slices.Contains(declared, strings.ToLower(ext))
 }
 
 func matchOriginal(k *types.Knowledge, f OriginalFilter) (originalCandidate, bool) {
@@ -149,27 +246,59 @@ func (t *ListDocumentsTool) locateOriginal(ctx context.Context, kbID, keyword st
 		}
 		return t.locateBatch(ctx, kbID, filter.Folder)
 	}
-	var rows []originalCandidate
-	seen := map[string]bool{}
-	// Resolve ambiguity across pages before issuing a selection. Even a single
-	// match on the first page must not silently win against later candidates.
-	docs, total, err := t.listScoped(ctx, kbID, keyword, 1, listDocumentsScopeCap)
+	normKeyword := normalizeOriginalKeyword(keyword)
+	collectCandidates := func(queryKeyword string, matches func(*types.Knowledge) bool) ([]originalCandidate, bool, error) {
+		// Resolve ambiguity across pages before issuing a selection. Even a single
+		// match on the first page must not silently win against later candidates.
+		docs, total, err := t.listScoped(ctx, kbID, queryKeyword, 1, listDocumentsScopeCap)
+		if err != nil {
+			return nil, false, err
+		}
+		if int64(len(docs)) < total || len(docs) > listDocumentsScopeCap {
+			return nil, true, nil
+		}
+		var out []originalCandidate
+		seen := map[string]bool{}
+		for _, k := range docs {
+			if !currentIMDocument(ctx, k) || k.KnowledgeBaseID != kbID || seen[k.ID] || !matches(k) {
+				continue
+			}
+			if _, err := authorizeLoadedKnowledge(ctx, t.searchTargets, k, t.knowledgeService); err != nil {
+				continue
+			}
+			seen[k.ID] = true
+			if item, ok := matchOriginal(k, filter); ok {
+				out = append(out, item)
+			}
+		}
+		return out, false, nil
+	}
+	matchDoc := func(k *types.Knowledge) bool {
+		return knowledgeMatchesKeyword(k, normKeyword)
+	}
+	rows, truncated, err := collectCandidates(normKeyword, matchDoc)
 	if err != nil {
 		return unavailable()
 	}
-	if int64(len(docs)) < total || len(docs) > listDocumentsScopeCap {
+	if truncated {
 		return t.originalResult(originalMatch{Status: "narrow_query"})
 	}
-	for _, k := range docs {
-		if !currentIMDocument(ctx, k) || k.KnowledgeBaseID != kbID || seen[k.ID] || !knowledgeMatchesKeyword(k, keyword) {
-			continue
-		}
-		if _, err := authorizeLoadedKnowledge(ctx, t.searchTargets, k, t.knowledgeService); err != nil {
-			continue
-		}
-		seen[k.ID] = true
-		if item, ok := matchOriginal(k, filter); ok {
-			rows = append(rows, item)
+	if len(rows) == 0 && normKeyword != "" {
+		if stem, ext := splitOptionalFileExtension(normKeyword); stem != "" && ext != "" {
+			stemMatch := func(k *types.Knowledge) bool {
+				return knowledgeMatchesOriginalStem(k, stem, ext)
+			}
+			stemRows, stemTruncated, stemErr := collectCandidates(stem, stemMatch)
+			if stemErr != nil {
+				return unavailable()
+			}
+			if stemTruncated {
+				return t.originalResult(originalMatch{Status: "narrow_query"})
+			}
+			if len(stemRows) > 0 {
+				rows = stemRows
+				matchDoc = stemMatch
+			}
 		}
 	}
 	if filter.Version == "latest" {
@@ -198,7 +327,7 @@ func (t *ListDocumentsTool) locateOriginal(ctx context.Context, kbID, keyword st
 		if err != nil || !currentIMDocument(ctx, k) || k.KnowledgeBaseID != kbID || types.KnowledgeDistributionFingerprint(k) != item.fingerprint {
 			return nil, types.ErrIncompleteRetrieval
 		}
-		if current, ok := matchOriginal(k, filter); !ok || current != item || !knowledgeMatchesKeyword(k, keyword) {
+		if current, ok := matchOriginal(k, filter); !ok || current != item || !matchDoc(k) {
 			return nil, types.ErrIncompleteRetrieval
 		}
 		return authorizeLoadedKnowledge(ctx, t.searchTargets, k, t.knowledgeService)

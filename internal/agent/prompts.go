@@ -443,6 +443,12 @@ func sandboxDesktopGuidance() string {
 func formatToolGuidanceWithDesktop(
 	names []string, skillInstallMode bool, layout sandbox.WorkspaceLayout, desktop bool,
 ) string {
+	return formatToolGuidanceWithOptions(names, skillInstallMode, layout, desktop, false)
+}
+
+func formatToolGuidanceWithOptions(
+	names []string, skillInstallMode bool, layout sandbox.WorkspaceLayout, desktop bool, originalCatalogEnabled bool,
+) string {
 	if len(names) == 0 {
 		return ""
 	}
@@ -536,6 +542,15 @@ func formatToolGuidanceWithDesktop(
 			"observation, pause/resume and human help. Do not bypass a pause or browser challenge " +
 			"through another tool.\n")
 	}
+	if !skillInstallMode && originalCatalogEnabled && has("deliver_artifact") && has("list_documents") {
+		b.WriteString("Knowledge-base original delivery: when the user explicitly asks to send an " +
+			"original/raw knowledge-base file (e.g., \"把《...》原件发给我\"), immediately call " +
+			"list_documents(knowledge_base_id=..., keyword=..., original:{}) with surrounding " +
+			"《》/quotes stripped from keyword, and then call deliver_artifact(selection=\"original://<uuid>\") " +
+			"directly without calling search_knowledge, read_document, read_file, or shell_exec. " +
+			"If list_documents reports unavailable, no_original, or original_unavailable, explain clearly " +
+			"without recreating files; for continue_in_verified_dm, reply only 请在私聊继续.\n")
+	}
 
 	return b.String()
 }
@@ -613,6 +628,10 @@ type BuildSystemPromptOptions struct {
 	WorkspaceLayout  sandbox.WorkspaceLayout
 	// DesktopEnabled mirrors the sandbox configuration's desktop switch.
 	DesktopEnabled bool
+	// OriginalCatalogEnabled is true only when this turn holds a live, validated
+	// knowledge original catalog and both list_documents(original) and deliver_artifact
+	// are authorized for KB original delivery.
+	OriginalCatalogEnabled bool
 }
 
 // BuildSystemPrompt builds the progressive RAG system prompt
@@ -718,9 +737,11 @@ func BuildSystemPromptSections(
 	}
 	var layout sandbox.WorkspaceLayout
 	desktop := false
+	originalCatalogEnabled := false
 	if options != nil {
 		layout = options.WorkspaceLayout
 		desktop = options.DesktopEnabled
+		originalCatalogEnabled = options.OriginalCatalogEnabled
 	}
 	sources := formatGroundingGuidance(names)
 	if skillInstallMode {
@@ -730,7 +751,7 @@ func BuildSystemPromptSections(
 			"as part of installation."
 	}
 	sections = append(sections, SystemPromptSection{"sources", sources},
-		SystemPromptSection{"tools", formatToolGuidanceWithDesktop(names, skillInstallMode, layout, desktop)},
+		SystemPromptSection{"tools", formatToolGuidanceWithOptions(names, skillInstallMode, layout, desktop, originalCatalogEnabled)},
 		SystemPromptSection{"output", types.SourcedAnswerOutputPrompt})
 	if options != nil {
 		if !skillInstallMode && slices.Contains(names, "read_file") && len(options.SkillsMetadata) > 0 {

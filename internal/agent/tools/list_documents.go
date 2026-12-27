@@ -121,6 +121,7 @@ func (t *ListDocumentsTool) Execute(ctx context.Context, args json.RawMessage) (
 	if t.catalog != nil && !t.catalog.CanShowCandidates() {
 		return t.originalResult(originalMatch{Status: "continue_in_verified_dm"})
 	}
+	keyword = normalizeOriginalKeyword(keyword)
 	filtered, total, err := t.listScoped(ctx, kbID, keyword, page, pageSize)
 	if err != nil {
 		return &types.ToolResult{Success: false, Error: fmt.Sprintf("failed to list documents: %v", err)}, err

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"path"
-	"sort"
 	"strings"
 	"time"
 
@@ -255,7 +254,7 @@ func (s *agentService) stageSessionAttachments(
 		}
 	}
 
-	sort.SliceStable(staged, func(i, j int) bool { return staged[i].Path < staged[j].Path })
+	// Preserve inventory() chronological order so slot 1 matches attachment://1.
 	return staged, nil
 }
 
@@ -466,10 +465,14 @@ func deduplicateSessionAttachments(attachments types.MessageAttachments) types.M
 		if url == "" {
 			continue
 		}
-		if _, exists := seen[url]; exists {
+		key := "url:" + url
+		if id := strings.TrimSpace(attachment.ID); id != "" {
+			key = "id:" + id
+		}
+		if _, exists := seen[key]; exists {
 			continue
 		}
-		seen[url] = struct{}{}
+		seen[key] = struct{}{}
 		out = append(out, attachment)
 	}
 	return out
@@ -501,6 +504,7 @@ func buildSandboxAttachmentsPrompt(attachments []stagedSessionAttachment, layout
 	var b strings.Builder
 	fmt.Fprintf(&b, "\n\n<sandbox_attachments root=\"%s\">\n", escapeAttachmentXML(inputDir))
 	hasParsed, hasStored := false, false
+	ordinal := 0
 	for _, attachment := range attachments {
 		parsed := ""
 		if attachment.ParsedPath != "" {
@@ -509,7 +513,9 @@ func buildSandboxAttachmentsPrompt(attachments []stagedSessionAttachment, layout
 		}
 		if attachment.AttachmentPath != "" {
 			hasStored = true
-			parsed += fmt.Sprintf(" attachment_path=\"%s\"", escapeAttachmentXML(attachment.AttachmentPath))
+			ordinal++
+			parsed += fmt.Sprintf(" attachment_path=\"%s\" attachment_ordinal=\"attachment://%d\"",
+				escapeAttachmentXML(attachment.AttachmentPath), ordinal)
 		}
 		fmt.Fprintf(
 			&b,
@@ -528,7 +534,7 @@ func buildSandboxAttachmentsPrompt(attachments []stagedSessionAttachment, layout
 	b.WriteString("  <instruction>These are the user's files at the absolute paths above; " +
 		"do not write into " + escapeAttachmentXML(inputDir) + ".")
 	if hasStored {
-		b.WriteString(" Use read_file at attachment_path for parsed text and images. " +
+		b.WriteString(" Use read_file at attachment_path (or attachment_ordinal such as attachment://1 in chronological order) for parsed text and images. " +
 			"Use path when a program needs the original bytes.")
 	}
 	if hasParsed {

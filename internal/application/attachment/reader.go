@@ -5,6 +5,7 @@ package attachment
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -135,6 +136,9 @@ func findAttachment(inventory types.MessageAttachments, ref string) (types.Messa
 	}
 	if len(byName) > 0 {
 		return byName[len(byName)-1], nil
+	}
+	if idx, err := strconv.Atoi(ref); err == nil && idx >= 1 && strconv.Itoa(idx) == ref && idx <= len(inventory) {
+		return inventory[idx-1], nil
 	}
 	paths := make([]string, 0, len(inventory))
 	for _, attachment := range inventory {

@@ -226,6 +226,10 @@ func (e *AgentEngine) SetDesktopEnabled(enabled bool) {
 	e.desktopEnabled = enabled
 }
 
+type knowledgeOriginalCapable interface {
+	SupportsKnowledgeOriginals() bool
+}
+
 func (e *AgentEngine) systemPromptOptions(ctx context.Context) *BuildSystemPromptOptions {
 	opts := &BuildSystemPromptOptions{
 		Language:         types.LanguageNameFromContext(ctx),
@@ -252,6 +256,16 @@ func (e *AgentEngine) systemPromptOptions(ctx context.Context) *BuildSystemPromp
 		}
 		_, err := e.toolRegistry.GetTool(agenttools.ToolShellExec)
 		opts.ShellExecEnabled = err == nil
+		if catalog := types.OriginalCatalog(ctx); catalog != nil && catalog.Check(ctx) == nil {
+			listTool, listErr := e.toolRegistry.GetTool(agenttools.ToolListDocuments)
+			deliverTool, deliverErr := e.toolRegistry.GetTool("deliver_artifact")
+			if listErr == nil && deliverErr == nil {
+				listCap, okList := listTool.(knowledgeOriginalCapable)
+				deliverCap, okDeliver := deliverTool.(knowledgeOriginalCapable)
+				opts.OriginalCatalogEnabled = okList && listCap.SupportsKnowledgeOriginals() &&
+					okDeliver && deliverCap.SupportsKnowledgeOriginals()
+			}
+		}
 	}
 	return opts
 }
