@@ -74,7 +74,7 @@ func TestManagedDocumentsIncludeUnboundDraftOnlyWithNativeManagementGrant(t *tes
 	require.NotContains(t, string(encoded), "metadata")
 	trace, ok := retrievalTraceFromContext(ctx)
 	require.True(t, ok)
-	require.False(t, trace.succeeded, "management reads must not authorize a knowledge-gap registration")
+	require.False(t, trace.Succeeded(), "management reads must not authorize a knowledge-gap registration")
 }
 
 func TestRevalidateManagedDocumentResumeSourceRejectsStaleView(t *testing.T) {

@@ -29,6 +29,7 @@ func TestConfigurationListsUnboundManagedTargetsWithoutWideningRetrieval(t *test
 	require.NoError(t, err)
 	require.Empty(t, configuration.ManageableKnowledgeBases)
 }
+
 func TestConfigurationWithNoGrantedIDsDoesNotListWorkspaceAssets(t *testing.T) {
 	service := testService(t)
 	p := testPrincipal()

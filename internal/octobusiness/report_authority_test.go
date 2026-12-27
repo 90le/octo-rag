@@ -27,6 +27,7 @@ func TestReportAuthorityRejectsPartialKBAndChildRevocation(t *testing.T) {
 	require.ErrorIs(t, ValidateReportAuthority(ctx), ErrDenied)
 	require.NoError(t, ValidateReportAuthority(context.Background()), "ordinary non-report content has its own native authorization")
 }
+
 func TestReportArtifactsDisplayActualTimeRange(t *testing.T) {
 	from := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
 	to := from.AddDate(0, 0, 7)

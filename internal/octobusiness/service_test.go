@@ -63,7 +63,7 @@ func principalContext(p Principal) context.Context {
 	ctx = types.WithExecutionTenant(ctx, p.TenantID)
 	ctx = WithRetrievalTrace(ctx)
 	trace, _ := retrievalTraceFromContext(ctx)
-	trace.succeeded = true // This fixture represents a verified successful search.
+	trace.SetSucceeded(true) // This fixture represents a verified successful search.
 	return WithPrincipal(ctx, p)
 }
 

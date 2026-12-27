@@ -16,6 +16,7 @@ func reportScheduleFixture(t *testing.T, s *Service) *ReportSchedule {
 	require.NoError(t, err)
 	return row
 }
+
 func dueReportTask(t *testing.T, s *Service, row *ReportSchedule) *asynq.Task {
 	t.Helper()
 	due := time.Now().UTC()
@@ -25,6 +26,7 @@ func dueReportTask(t *testing.T, s *Service, row *ReportSchedule) *asynq.Task {
 	require.Len(t, queue.tasks, 1)
 	return queue.tasks[0]
 }
+
 func TestScheduledReportRechecksRevisionAndEnabledBeforeDelivery(t *testing.T) {
 	for _, change := range []string{"disabled", "recipient_changed", "deleted"} {
 		t.Run(change, func(t *testing.T) {
@@ -60,6 +62,7 @@ func TestScheduledReportRechecksRevisionAndEnabledBeforeDelivery(t *testing.T) {
 		})
 	}
 }
+
 func TestScheduledReportRevisionGuardSurvivesFileUpload(t *testing.T) {
 	s := testService(t)
 	native := principalContext(testPrincipal())
@@ -79,6 +82,7 @@ func TestScheduledReportRevisionGuardSurvivesFileUpload(t *testing.T) {
 	require.Error(t, s.ProcessReportTask(context.Background(), dueReportTask(t, s, row)))
 	require.Zero(t, sent)
 }
+
 func TestInterruptedReportRunBecomesVisibleWithoutResendingAfterRestart(t *testing.T) {
 	s := testService(t)
 	native := principalContext(testPrincipal())
@@ -108,6 +112,7 @@ func TestInterruptedReportRunBecomesVisibleWithoutResendingAfterRestart(t *testi
 	require.NoError(t, restarted.ProcessReportTask(context.Background(), asynq.NewTask(TypeReportSend, payload)))
 	require.Zero(t, sent, "the existing claim must remain, even if a queue replays the interrupted task")
 }
+
 func TestReportRecoveryDoesNotOverwriteNewerOutcomeOrActiveSend(t *testing.T) {
 	s := testService(t)
 	native := principalContext(testPrincipal())

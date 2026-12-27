@@ -17,7 +17,6 @@ import (
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/models/rerank"
 	modelruntime "github.com/Tencent/WeKnora/internal/models/runtime"
-	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 	secutils "github.com/Tencent/WeKnora/internal/utils"
@@ -227,6 +226,9 @@ func (s *sessionService) AgentQA(
 			}
 		}
 	}
+	if _, err = scopedWebSearchEnabled(ctx, req.CustomAgent, req.CustomAgent.Config.WebSearchEnabled && req.WebSearchEnabled); err != nil {
+		return err
+	}
 	agentConfig.WebSearchEnabled, err = scopedWebSearchEnabled(ctx, req.CustomAgent, agentConfig.WebSearchEnabled)
 	if err != nil {
 		return err
@@ -235,7 +237,7 @@ func (s *sessionService) AgentQA(
 	// resolves the custom agent. Store the effective citation preference on that
 	// trace so IM can append trusted system-owned release links without bypassing
 	// an explicit citations-disabled configuration.
-	octobusiness.SetCitationRenderingEnabled(ctx, agentConfig.CitationsEnabled())
+	setTurnCitationRenderingEnabled(ctx, agentConfig.CitationsEnabled())
 
 	// Set VLM model ID for tool result image analysis (runtime-only field)
 	if req.CustomAgent != nil && req.CustomAgent.Config.VLMModelID != "" {
@@ -471,12 +473,12 @@ func (s *sessionService) AgentQA(
 	if recorder, ok := engine.(interface {
 		SetWikiEvidenceRecorder(func(context.Context, []types.WikiReadEvidence))
 	}); ok {
-		recorder.SetWikiEvidenceRecorder(octobusiness.RecordWikiEvidence)
+		recorder.SetWikiEvidenceRecorder(recordTurnWikiEvidence)
 	}
 	if recorder, ok := engine.(interface {
 		SetDocumentEvidenceRecorder(func(context.Context, []types.DocumentReadEvidence))
 	}); ok {
-		recorder.SetDocumentEvidenceRecorder(octobusiness.RecordDocumentEvidence)
+		recorder.SetDocumentEvidenceRecorder(recordTurnDocumentEvidence)
 	}
 
 	// Recall long-term memory for this turn. Like the RAG path this is a
@@ -727,9 +729,33 @@ func (s *sessionService) buildAgentConfig(
 	applyPerRequestSkillScope(ctx, agentConfig, customAgent.Config.SkillsSelectionMode, req.SkillNames)
 	applyPerRequestMCPScope(ctx, agentConfig, customAgent.Config.MCPServices, isSharedAgent, req.MCPServiceIDs)
 
+	// Evaluate the shared capability SSOT so buildAgentConfig and preview agree
+	// on channel restrictions, MCP, web search, sandbox/skills, and built-in grants.
+	hasKnowledge := len(agentConfig.KnowledgeBases) > 0 || len(agentConfig.KnowledgeIDs) > 0 || len(req.TagScopes) > 0
+	caps := s.resolveTurnCapabilities(ctx, req, blocked, hasKnowledge)
+	agentConfig.WebSearchEnabled = caps.WebSearchEnabled
+	if !caps.LocalBrowserEnabled {
+		agentConfig.LocalBrowserEnabled = false
+	}
+	if !caps.MCPEnabled {
+		agentConfig.MCPSelectionMode = "none"
+		agentConfig.MCPServices = nil
+		agentConfig.PinnedMCPServiceIDs = nil
+	}
+	if !types.HasIMKnowledgeScope(ctx) {
+		if !caps.SandboxEnabled {
+			agentConfig.SandboxConfigID = ""
+		}
+		if !caps.SkillsEnabled {
+			agentConfig.SkillsEnabled = false
+			agentConfig.AllowedSkills = nil
+			agentConfig.PinnedSkillNames = nil
+		}
+	}
+
 	// An endpoint grants retrieval and answering only. Apply the intersection
 	// after expanding defaults and normalizing legacy tool names.
-	if types.PrincipalAuthSourceFromContext(ctx) == types.AuthSourceMCPEndpoint {
+	if caps.ReadOnlyRetrievalOnly {
 		allowed := make([]string, 0, len(agentConfig.AllowedTools))
 		for _, name := range agentConfig.AllowedTools {
 			switch name {
@@ -739,10 +765,6 @@ func (s *sessionService) buildAgentConfig(
 			}
 		}
 		agentConfig.AllowedTools = allowed
-		agentConfig.MCPSelectionMode = "none"
-		agentConfig.MCPServices = nil
-		agentConfig.PinnedMCPServiceIDs = nil
-		agentConfig.WebSearchEnabled = false
 	}
 
 	// Use custom agent's system prompt if specified
@@ -792,7 +814,7 @@ func (s *sessionService) buildAgentConfig(
 	if !req.SharedAgentReadOnly {
 		roleEnforced := s.cfg != nil && s.cfg.Tenant.IsRBACEnforced()
 		agentConfig.WritableKBIDs = kbWritableIDs(ctx, s.kbShareService, searchTargets, roleEnforced)
-		if types.GrantsOperationCatalog(req.CustomAgent) {
+		if caps.OperationCatalogEnabled {
 			agentConfig.OperationsAgentID = req.CustomAgent.ID
 			agentConfig.AssistantAccess = tenantInfo.AssistantConfig.EffectiveAccessLevel(req.AssistantAccess)
 			if cfg := tenantInfo.AssistantConfig; cfg != nil {
@@ -806,7 +828,7 @@ func (s *sessionService) buildAgentConfig(
 	}
 	agentConfig.QuestionOrigin = questionOriginInTargets(ctx, req.QuestionOrigin, searchTargets)
 	agentConfig.PageContext = pageContextInTargets(ctx, req.PageContext, searchTargets)
-	agentConfig.ProductDocs = types.GrantsProductDocs(req.CustomAgent)
+	agentConfig.ProductDocs = caps.ProductDocsEnabled
 	// Document tags are stored in knowledge_tag_relations, so document-KB tag
 	// scopes are resolved to concrete knowledge IDs before retrieval. Preserve
 	// those resolved IDs as this turn's pinned documents as well: otherwise the
@@ -825,6 +847,42 @@ func (s *sessionService) buildAgentConfig(
 	// from the resolved model's declared window, which is not known yet.
 
 	return agentConfig, nil
+}
+
+func (s *sessionService) resolveTurnCapabilities(
+	ctx context.Context,
+	req *types.QARequest,
+	blocked bool,
+	hasKnowledge bool,
+) types.EffectiveCapabilities {
+	channel, unscopedIM := resolveRuntimeCapabilityChannel(ctx, req.Session)
+	grant, hasGrant := types.IMSandboxGrantFromContext(ctx)
+	customAgent := req.CustomAgent
+	activePromptSkill := false
+	if !blocked && customAgent != nil {
+		mode := customAgent.Config.SkillsSelectionMode
+		activePromptSkill = mode == "all" || (mode == "selected" && len(customAgent.Config.SelectedSkills) > 0)
+	}
+	in := types.EffectiveCapabilityInput{
+		Agent:                 customAgent,
+		Channel:               channel,
+		SharedAgentReadOnly:   req.SharedAgentReadOnly,
+		UnscopedIM:            unscopedIM,
+		IMAllowSandboxShell:   hasGrant && grant.AllowShell,
+		IMAllowSandboxSkills:  hasGrant && grant.AllowSkills,
+		IMAllowProject:        hasGrant && grant.AllowProject,
+		IMAllowWebSearch:      types.IMPublicWebAuthorizer(ctx) != nil,
+		ActivePromptSkill:     activePromptSkill,
+		HasRuntimeTurnState:   true,
+		RequestWebSearch:      req.WebSearchEnabled,
+		IMPublicWebAuthorized: types.IMPublicWebAuthorizer(ctx) != nil,
+		IsMCPEndpoint:         isMCPEndpointRequest(ctx),
+		SandboxBlocked:        blocked,
+		HostDesktop:           s.hostDesktop || s.hostSandbox != nil,
+		HasKnowledgeScope:     hasKnowledge,
+		HasOriginalCatalog:    types.OriginalCatalog(ctx) != nil,
+	}
+	return types.ResolveEffectiveCapabilities(in)
 }
 
 func mergeResolvedTagKnowledgeIDs(

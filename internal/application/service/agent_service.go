@@ -366,7 +366,12 @@ func (s *agentService) CreateAgentEngine(
 		return nil, fmt.Errorf("chat model is nil after initialization")
 	}
 
-	if config.LocalBrowserEnabled && (!s.browserSkill.Enabled() || config.SkillInstallMode()) {
+	if config == nil {
+		return nil, fmt.Errorf("invalid agent config: %w", s.ValidateConfig(config))
+	}
+	caps, facts := s.resolveEngineCapabilities(ctx, config, nil)
+
+	if config.LocalBrowserEnabled && (!caps.LocalBrowserEnabled || !s.browserSkill.Enabled()) {
 		return nil, fmt.Errorf("local browser is unavailable for this turn; " +
 			"enable the browser integration or update the input-bar selection")
 	}
@@ -377,6 +382,7 @@ func (s *agentService) CreateAgentEngine(
 	kbSnapshot := loadAgentKnowledgeBaseSnapshot(
 		ctx, s.knowledgeBaseService, agentKnowledgeBaseIDsForEngine(config),
 	)
+	caps, facts = s.resolveEngineCapabilities(ctx, config, kbSnapshot)
 
 	if !blocked {
 		ctx = s.engineSandboxContext(ctx, sessionID, config)
@@ -387,12 +393,20 @@ func (s *agentService) CreateAgentEngine(
 	if config.MaxToolOutputChars > 0 {
 		toolRegistry.SetMaxToolOutputSize(config.MaxToolOutputChars)
 	}
-	if err := s.registerTools(ctx, toolRegistry, config, rerankModel, chatModel, sessionID, kbSnapshot); err != nil {
+	if err := s.registerToolsWithCapabilities(ctx, toolRegistry, config, rerankModel, chatModel, sessionID, caps, facts); err != nil {
 		return nil, fmt.Errorf("failed to register tools: %w", err)
 	}
-	s.registerMCPTools(ctx, toolRegistry, config)
-	s.registerOperationTools(ctx, toolRegistry, config)
-	registerProductDocTools(ctx, toolRegistry, config)
+	if caps.MCPEnabled {
+		s.registerMCPTools(ctx, toolRegistry, config)
+	} else {
+		config.MCPSelectionMode, config.MCPServices, config.PinnedMCPServiceIDs = "none", nil, nil
+	}
+	if caps.OperationCatalogEnabled {
+		s.registerOperationTools(ctx, toolRegistry, config)
+	}
+	if caps.ProductDocsEnabled {
+		registerProductDocTools(ctx, toolRegistry, config)
+	}
 
 	// Register the shell first: file discovery needs a separate tool only
 	// when no shell is available. File access still follows the sandbox
@@ -468,13 +482,13 @@ func (s *agentService) CreateAgentEngine(
 	// the installed-skill list and the read_file / shell_exec environment. A sandbox whose skills are still installing —
 	// or that simply has none yet — therefore gets a shell without an
 	// empty skills manager or skill tools that cannot succeed.
-	offerSkills := config.SkillsEnabled &&
+	offerSkills := caps.SkillsEnabled &&
 		(len(config.SkillDirs) > 0 || len(config.TenantSkills) > 0)
 	offerSkills = offerSkills || skills.InstructionSourceFromContext(ctx) != nil
 	if !blocked && offerSkills {
 		skillsManager, err := s.initializeSkillsManager(ctx, sessionID, config, toolRegistry)
 		if err != nil {
-			if types.HasIMKnowledgeScope(ctx) && config.SkillsEnabled {
+			if types.HasIMKnowledgeScope(ctx) && caps.SkillsEnabled {
 				return nil, fmt.Errorf("octo sandbox: initialize Skills: %w", err)
 			}
 			logger.Warnf(ctx, "Failed to initialize skills manager: %v", err)
@@ -486,7 +500,7 @@ func (s *agentService) CreateAgentEngine(
 	}
 
 	// Browser operations are native BrowserSkill RPCs, independent of shell and sandbox setup.
-	if config.LocalBrowserEnabled && s.browserSkill.Enabled() && !config.SkillInstallMode() {
+	if caps.LocalBrowserEnabled && config.LocalBrowserEnabled && s.browserSkill.Enabled() {
 		scope := tools.BrowserSkillScope(ctx)
 		instructions, err := s.browserSearchInstructions(ctx)
 		if err != nil {
@@ -1238,7 +1252,8 @@ func (s *agentService) registerSandboxShellTool(
 	}
 }
 
-// registerTools registers tools based on the agent configuration
+// registerTools resolves effective runtime capabilities and registers all
+// permitted built-in and extension tools from the declarative descriptor table.
 func (s *agentService) registerTools(
 	ctx context.Context,
 	registry *tools.ToolRegistry,
@@ -1253,125 +1268,32 @@ func (s *agentService) registerTools(
 			service: s.knowledgeBaseService, byID: make(map[string]*types.KnowledgeBase), fallback: true,
 		}
 	}
-	// Source of truth policy:
-	//   - `config.AllowedTools` is the explicit, user-editable whitelist —
-	//     populated by the agent-type preset on create and freely editable
-	//     afterwards.
-	//   - We never silently *inject* tools the user didn't pick.
-	//   - We still *filter out* tools whose capability prerequisites are missing
-	//     (no KB in scope, no Wiki-capable KB, etc.) so the LLM can't call tools
-	//     that would error at runtime.
-	//   - Agents whose AllowedTools was never set fall back to
-	//     DefaultAllowedTools(); an empty list means no built-in tools.
-	//     tools.EffectiveAllowedTools also rewrites retired names.
+	caps, facts := s.resolveEngineCapabilities(ctx, config, snapshot)
+	return s.registerToolsWithCapabilities(ctx, registry, config, rerankModel, chatModel, sessionID, caps, facts)
+}
+
+func (s *agentService) registerToolsWithCapabilities(
+	ctx context.Context,
+	registry *tools.ToolRegistry,
+	config *types.AgentConfig,
+	rerankModel rerank.Reranker,
+	chatModel chat.Chat,
+	sessionID string,
+	caps types.EffectiveCapabilities,
+	facts kbCapabilityFacts,
+) error {
 	allowedTools := tools.EffectiveAllowedTools(config.AllowedTools)
 	logger.Infof(ctx, "Using allowed tools: %v (set in config: %v)", allowedTools, config.AllowedTools != nil)
-	if config.SharedAgentReadOnly {
-		allowedTools = withoutWikiWriteTools(allowedTools)
-	}
 
-	// ---- Capability detection from SearchTargets ----
-	var hasVectorKB bool
-	var hasGraphKB bool
-	var wikiKBIDs []string
-	wikiKBTenantIDs := make(map[string]uint64)
-	wikiRoutes := tools.NewWikiRouteResolver()
-	for _, target := range config.SearchTargets {
-		if target == nil || target.KnowledgeBaseID == "" {
-			continue
-		}
-		kb, err := snapshot.resolve(ctx, target.KnowledgeBaseID, false)
-		if err != nil {
-			continue
-		}
-		if kb.IsVectorEnabled() || kb.IsKeywordEnabled() {
-			hasVectorKB = true
-		}
-		if kb.IsGraphEnabled() {
-			hasGraphKB = true
-		}
-		if kb.IsWikiEnabled() {
-			wikiKBIDs = append(wikiKBIDs, kb.ID)
-			if kb.TenantID != 0 {
-				wikiKBTenantIDs[kb.ID] = kb.TenantID
-			}
-		}
-	}
-	wikiKBIDs = dedupStrings(wikiKBIDs)
-	wikiScopes := tools.NewWikiScopesFromSearchTargets(config.SearchTargets, wikiKBIDs)
-	// Narrow to the KBs that survived scope resolution. Build a fresh slice
-	// rather than truncating in place, so the argument passed above can never
-	// be overwritten through a shared backing array.
-	scopedWikiKBIDs := make([]string, 0, len(wikiScopes))
-	for _, scope := range wikiScopes {
-		scopedWikiKBIDs = append(scopedWikiKBIDs, scope.KnowledgeBaseID)
-	}
-	wikiKBIDs = scopedWikiKBIDs
-	hasWikiKB := len(wikiKBIDs) > 0
-	// Search targets only need read access. Wiki mutations stay on the KBs the
-	// caller may edit, so a viewer share (or the caller's own agent pointed at
-	// one) cannot become a write path into another workspace's wiki.
-	writableWikiKBIDs := intersectStrings(wikiKBIDs, config.WritableKBIDs)
-	writableWikiKBTenantIDs := make(map[string]uint64, len(writableWikiKBIDs))
-	for _, kbID := range writableWikiKBIDs {
-		if tenantID := wikiKBTenantIDs[kbID]; tenantID != 0 {
-			writableWikiKBTenantIDs[kbID] = tenantID
-		}
-	}
-	if len(writableWikiKBIDs) == 0 {
-		allowedTools = withoutWikiWriteTools(allowedTools)
-	}
-
-	// Filter out knowledge base tools if no knowledge scope is configured for this turn.
-	hasKnowledge := agentHasKnowledgeScope(config)
-	if !hasKnowledge {
-		filteredTools := make([]string, 0)
-		kbTools := map[string]bool{
-			tools.ToolSearchKnowledge:     true,
-			tools.ToolReadDocument:        true,
-			tools.ToolListDocuments:       true,
-			tools.ToolQueryKnowledgeGraph: true,
-			tools.ToolDatabaseQuery:       true,
-			tools.ToolDataAnalysis:        true,
-			tools.ToolDataSchema:          true,
-			// Wiki tools also require at least one KB in scope.
-			tools.ToolWikiReadPage:    true,
-			tools.ToolWikiSearch:      true,
-			tools.ToolWikiFlagIssue:   true,
-			tools.ToolWikiWritePage:   true,
-			tools.ToolWikiReplaceText: true,
-			tools.ToolWikiRenamePage:  true,
-			tools.ToolWikiDeletePage:  true,
-			tools.ToolWikiReadIssue:   true,
-			tools.ToolWikiUpdateIssue: true,
-		}
-
-		// If no knowledge and no web search, also disable todo_write (not useful for simple chat)
-		if !config.WebSearchEnabled {
-			kbTools[tools.ToolTodoWrite] = true
-		}
-
-		for _, toolName := range allowedTools {
-			if !kbTools[toolName] && s.productTools.knowledge[toolName] == nil {
-				filteredTools = append(filteredTools, toolName)
-			}
-		}
-		allowedTools = filteredTools
-		logger.Infof(ctx, "Pure Agent Mode: Knowledge base tools filtered out, remaining: %v", allowedTools)
-	}
-
-	// Web capabilities follow the runtime switch even if a saved allowlist names them.
+	// Web and memory tools follow the resolved runtime capability flags rather
+	// than stale checkboxes in a saved allowlist.
 	allowedTools = withoutString(allowedTools, tools.ToolWebSearch)
 	allowedTools = withoutString(allowedTools, tools.ToolWebFetch)
-	// If web search is enabled, add web_search to allowedTools
+	allowedTools = withoutString(allowedTools, tools.ToolSearchMemory)
+
 	var webClient interfaces.WebClient
-	// A direct engine call may have a saved web switch without the
-	// authorized question that AgentQA binds for this exact turn.
-	if config.WebSearchEnabled && (!types.HasIMKnowledgeScope(ctx) ||
-		(types.IMPublicWebAuthorizer(ctx) != nil && tools.WebEgressGuardFromContext(ctx) != nil)) {
-		allowedTools = append(allowedTools, tools.ToolWebSearch)
-		allowedTools = append(allowedTools, tools.ToolWebFetch)
-		// The provider type selects the web_search schema and the web_fetch reader for this run.
+	if caps.WebSearchEnabled {
+		allowedTools = append(allowedTools, tools.ToolWebSearch, tools.ToolWebFetch)
 		if s.webSearchService != nil {
 			client, err := s.webSearchService.Resolve(ctx, config.WebSearchProviderID)
 			if err != nil {
@@ -1381,246 +1303,65 @@ func (s *agentService) registerTools(
 			}
 		}
 	}
-
-	// Long-term memory search follows the memory switches, not the tool list.
-	// Being able to read memory is already a decision the workspace, the user
-	// and the agent each get a say in; asking for it a fourth time as a tool
-	// checkbox would only produce configurations where memory is on but the
-	// agent cannot reach past what each turn injects for it.
-	//
-	// The tool is dropped before it is re-added so that an allowlist which
-	// still names it — a preset, an API caller, or a config saved while memory
-	// was on — cannot outlive the switch being turned off.
-	allowedTools = withoutString(allowedTools, tools.ToolSearchMemory)
-	if s.memoryService != nil &&
-		s.memoryService.MemoryAvailable(types.ApplyAgentMemoryPreference(ctx, config.MemoryEnabled)) {
+	if caps.MemorySearchEnabled {
 		allowedTools = append(allowedTools, tools.ToolSearchMemory)
 	} else {
 		logger.Infof(ctx, "search_memory not registered: long-term memory is off for this request")
 	}
 
-	// Tool capability sets — used by the hard safety nets below to drop tools
-	// whose runtime prerequisite (a matching KB surface) is missing.
-	//
-	// NOTE: ragToolSet must stay in sync with frontend `knowledgeBaseTools`
-	// in AgentEditorModal.vue. These are *all* tools that retrieve/inspect
-	// content from RAG-style knowledge bases.
-	ragToolSet := map[string]bool{
-		tools.ToolSearchKnowledge:     true,
-		tools.ToolQueryKnowledgeGraph: true,
-		tools.ToolDatabaseQuery:       true,
-	}
-	// Document readers work on stored chunks, which every KB writes whatever
-	// its indexing strategy, so a wiki-only scope keeps them: they are how a
-	// wiki reader checks the source documents a page cites.
-	documentToolSet := map[string]bool{
-		tools.ToolReadDocument:  true,
-		tools.ToolListDocuments: true,
-	}
-	allWikiToolSet := map[string]bool{
-		tools.ToolWikiReadPage:    true,
-		tools.ToolWikiSearch:      true,
-		tools.ToolWikiFlagIssue:   true,
-		tools.ToolWikiWritePage:   true,
-		tools.ToolWikiReplaceText: true,
-		tools.ToolWikiRenamePage:  true,
-		tools.ToolWikiDeletePage:  true,
-		tools.ToolWikiReadIssue:   true,
-		tools.ToolWikiUpdateIssue: true,
+	asker, _ := s.toolApprovalGate.(approval.UserAsker)
+	gate, _ := s.toolApprovalGate.(approval.BuiltinApproval)
+	confirms := config.OperationsAgentID != "" || config.AssistantAccess != types.AssistantAccessAutoWrite
+	regCtx := ToolRegistrationContext{
+		Ctx:                 ctx,
+		Config:              config,
+		Capabilities:        caps,
+		RerankModel:         rerankModel,
+		ChatModel:           chatModel,
+		SessionID:           sessionID,
+		WikiKBIDs:           facts.wikiKBIDs,
+		WikiScopes:          facts.wikiScopes,
+		WikiRoutes:          tools.NewWikiRouteResolver(),
+		WritableWikiKBIDs:   facts.writableWikiKBIDs,
+		WritableWikiTenants: facts.writableWikiTenants,
+		WebClient:           webClient,
+		UserAsker:           asker,
 	}
 
-	// Hard safety nets: drop tools whose runtime prerequisite is missing.
-	// This guards against stale configs where e.g. the user ticked wiki tools
-	// earlier but later swapped in a non-wiki KB (or vice versa for RAG).
-	if !hasWikiKB {
-		filtered := make([]string, 0, len(allowedTools))
-		dropped := make([]string, 0)
-		for _, t := range allowedTools {
-			if allWikiToolSet[t] {
-				dropped = append(dropped, t)
-				continue
-			}
-			filtered = append(filtered, t)
-		}
-		allowedTools = filtered
-		if len(dropped) > 0 {
-			logger.Warnf(ctx, "Dropped wiki tools %v because no wiki-capable KB is in scope", dropped)
-		}
-	}
-	if !hasVectorKB {
-		filtered := make([]string, 0, len(allowedTools))
-		dropped := make([]string, 0)
-		for _, t := range allowedTools {
-			if (ragToolSet[t] || (documentToolSet[t] && !hasWikiKB)) && (!documentToolSet[t] || types.OriginalCatalog(ctx) == nil) {
-				dropped = append(dropped, t)
-				continue
-			}
-			filtered = append(filtered, t)
-		}
-		allowedTools = filtered
-		if len(dropped) > 0 {
-			logger.Warnf(ctx, "Dropped RAG tools %v because no RAG-capable KB is in scope", dropped)
-		}
-	}
-	// The graph tool only answers on graph-enabled bases; offering it on a
-	// scope without one produced degraded plain-search results and a tool
-	// the model kept trying. It follows the graph capability instead.
-	if !hasGraphKB {
-		if trimmed := withoutString(allowedTools, tools.ToolQueryKnowledgeGraph); len(trimmed) != len(allowedTools) {
-			allowedTools = trimmed
-			logger.Infof(ctx, "Dropped query_knowledge_graph because no graph-enabled KB is in scope")
-		}
-	}
-
-	// Deduplicate while preserving original order.
-	allowedTools = dedupStrings(allowedTools)
-
-	// logger.Infof(ctx, "Registering tools: %v, webSearchEnabled: %v", allowedTools, config.WebSearchEnabled)
-	// Register each allowed tool
-	for _, toolName := range allowedTools {
+	for _, toolName := range dedupStrings(allowedTools) {
 		var toolToRegister types.Tool
-
-		switch toolName {
-		case tools.ToolThinking:
-			toolToRegister = tools.NewSequentialThinkingTool()
-		case tools.ToolTodoWrite:
-			toolToRegister = tools.NewTodoWriteTool()
-		case tools.ToolAskUser:
-			asker, ok := s.toolApprovalGate.(approval.UserAsker)
-			if !ok || asker == nil {
+		spec, known := builtinToolRegistrationByName[toolName]
+		switch {
+		case known:
+			if spec.HandledSeparately || (spec.Requires != nil && !spec.Requires(regCtx)) {
 				continue
 			}
-			toolToRegister = tools.NewAskUserTool(asker)
-		case tools.ToolSearchKnowledge:
-			toolToRegister = tools.NewSearchKnowledgeTool(
-				s.knowledgeBaseService,
-				s.knowledgeService,
-				s.chunkService,
-				config.SearchTargets,
-				rerankModel,
-				s.cfg,
-			).WithContextImages(config.ChatModelSupportsVision).
-				WithImageResourceMetaLookup(newKBImageResourceMetaLookup(s.db, config.SearchTargets))
-		case tools.ToolReadDocument:
-			history := &agentHistoryEvidence{documents: s.knowledgeService, chunks: s.chunkService, targets: config.SearchTargets}
-			toolToRegister = tools.NewReadDocumentTool(s.knowledgeService, s.chunkService, config.SearchTargets).ForOriginals(ctx).
-				WithEvidenceRecorder(history.rememberDocument).WithDocumentEvidenceRecorder(history.rememberDocumentVersion)
-		case tools.ToolListDocuments:
-			toolToRegister = tools.NewListDocumentsTool(s.knowledgeService, config.SearchTargets).ForOriginals(ctx)
-		case tools.ToolQueryKnowledgeGraph:
-			var chunkRepo interfaces.ChunkRepository
-			if s.chunkService != nil {
-				chunkRepo = s.chunkService.GetRepository()
+			toolToRegister = spec.Build(s, regCtx)
+		case s.productTools.knowledge[toolName] != nil:
+			if caps.KnowledgeScopeEnabled && !caps.ReadOnlyRetrievalOnly {
+				toolToRegister = s.productTools.knowledge[toolName](config.SearchTargets)
 			}
-			toolToRegister = tools.NewQueryKnowledgeGraphTool(s.knowledgeBaseService, config.SearchTargets).
-				WithKnowledgeScope(s.knowledgeService).
-				WithGraph(s.graphRepo, chunkRepo)
-		case tools.ToolSearchConversations:
-			// The owner is captured from the caller's identity here, not read
-			// from the model's arguments, so no prompt can redirect the search
-			// at somebody else's conversations.
-			toolToRegister = tools.NewSearchConversationsTool(
-				s.messageService, types.SessionOwnerIDFromContext(ctx), sessionID)
-		case tools.ToolSearchMemory:
-			// Reaching this case means the memory switches were already
-			// checked above, where the tool is injected. Which memory space is
-			// read is resolved from the request context inside the service, so
-			// this tool needs no owner argument and none can be supplied.
-			toolToRegister = tools.NewSearchMemoryTool(s.memoryService)
-		case tools.ToolDatabaseQuery:
-			toolToRegister = tools.NewDatabaseQueryTool(s.db, config.SearchTargets)
-		case tools.ToolWebSearch:
-			search := tools.NewWebSearchTool(webClient, config.WebSearchMaxResults)
-			if guard := tools.WebEgressGuardFromContext(ctx); guard != nil {
-				search.WithEgressGuard(guard)
-			}
-			toolToRegister = search
-			logger.Infof(ctx, "Registered web_search tool for session: %s, maxResults: %d, providerID: %s", sessionID, config.WebSearchMaxResults, config.WebSearchProviderID)
-
-		case tools.ToolWebFetch:
-			fetch := tools.NewWebFetchTool(webClient)
-			if guard := tools.WebEgressGuardFromContext(ctx); guard != nil {
-				fetch.WithEgressGuard(guard)
-			}
-			toolToRegister = fetch
-			logger.Infof(ctx, "Registered web_fetch tool for session: %s", sessionID)
-
-		case tools.ToolDataAnalysis:
-			toolToRegister = tools.NewDataAnalysisTool(s.knowledgeBaseService, s.knowledgeService, s.tenantService, s.fileService, s.duckdb, sessionID, s.storageResolver).
-				WithSearchTargets(config.SearchTargets)
-			logger.Infof(ctx, "Registered data_analysis tool for session: %s", sessionID)
-
-		case tools.ToolDataSchema:
-			toolToRegister = tools.NewDataSchemaTool(s.knowledgeService, s.chunkService.GetRepository()).
-				WithSearchTargets(config.SearchTargets)
-			logger.Infof(ctx, "Registered data_schema tool")
-
-		// Wiki tools — only registered when wiki KBs are detected
-		case tools.ToolWikiReadPage:
-			readTool := tools.NewWikiReadPageTool(s.wikiPageService, s.knowledgeService, wikiScopes, wikiRoutes)
-			if s.wikiPageService != nil && s.knowledgeService != nil {
-				history := &agentHistoryEvidence{
-					documents: s.knowledgeService, chunks: s.chunkService,
-					wikiPages: s.wikiPageService, targets: config.SearchTargets,
-				}
-				readTool = tools.WithWikiReadEvidenceRecorder(readTool, history.rememberWiki)
-			}
-			toolToRegister = readTool
-		case tools.ToolWikiSearch:
-			toolToRegister = tools.NewWikiSearchTool(s.wikiPageService, s.knowledgeService, wikiScopes, wikiRoutes)
-		case tools.ToolWikiFlagIssue:
-			toolToRegister = tools.NewWikiFlagIssueTool(s.wikiPageService, writableWikiKBIDs, wikiRoutes).
-				WithKnowledgeScope(s.knowledgeService, config.SearchTargets)
-		case tools.ToolWikiReadIssue:
-			toolToRegister = tools.NewWikiReadIssueTool(s.wikiPageService, wikiKBIDs)
-		case tools.ToolWikiUpdateIssue:
-			toolToRegister = tools.NewWikiUpdateIssueTool(s.wikiPageService, writableWikiKBIDs)
-		case tools.ToolWikiWritePage:
-			toolToRegister = tools.NewWikiWritePageTool(
-				s.wikiPageService, writableWikiKBIDs, s.knowledgeService, wikiRoutes,
-			).WithKnowledgeBaseTenants(writableWikiKBTenantIDs).
-				WithSearchTargets(config.SearchTargets)
-		case tools.ToolWikiReplaceText:
-			toolToRegister = tools.NewWikiReplaceTextTool(
-				s.wikiPageService, writableWikiKBIDs, s.knowledgeService, wikiRoutes,
-			).WithSearchTargets(config.SearchTargets)
-		case tools.ToolWikiRenamePage:
-			toolToRegister = tools.NewWikiRenamePageTool(s.wikiPageService, writableWikiKBIDs, wikiRoutes)
-		case tools.ToolWikiDeletePage:
-			toolToRegister = tools.NewWikiDeletePageTool(s.wikiPageService, writableWikiKBIDs, wikiRoutes)
-
-		case tools.ToolShellExec, tools.ToolReadFile, tools.LegacyToolReadSkill, tools.LegacyToolExecuteSkillScript,
-			tools.ToolListSandboxFiles, tools.LegacyToolReadSandboxFile, tools.ToolWriteSandboxFile,
-			tools.ToolEditSandboxFile:
-			// Bound to the resolved sandbox manager in registerSandboxFileTools
-			// / registerSandboxShellIfAllowed / initializeSkillsManager.
-			// Listing them here would warn "Unknown tool: shell_exec" on every
-			// skill install, then register the real tool a few lines later.
+		case !caps.ReadOnlyRetrievalOnly && s.productTools.registerGroup(registry, toolName):
 			continue
-
 		default:
-			if build := s.productTools.knowledge[toolName]; build != nil {
-				toolToRegister = build(config.SearchTargets)
-			} else if !s.productTools.registerGroup(registry, toolName) {
-				logger.Warnf(ctx, "Unknown tool: %s", toolName)
-			}
+			logger.Warnf(ctx, "Unknown tool: %s", toolName)
 		}
-
-		if toolToRegister != nil {
-			if toolToRegister.Name() != toolName {
-				logger.Warnf(ctx, "Tool name mismatch: expected %s, got %s", toolName, toolToRegister.Name())
-			}
-			confirms := config.OperationsAgentID != "" || config.AssistantAccess != types.AssistantAccessAutoWrite
-			if risk, writes := assistantWriteToolRisk[toolName]; writes && confirms {
-				gate, _ := s.toolApprovalGate.(approval.BuiltinApproval)
-				toolToRegister = tools.NewConfirmedTool(toolToRegister, risk,
-					operations.Access{Level: config.AssistantAccess}, gate)
-			}
-			registry.RegisterTool(s.productTools.decorateBuiltin(toolToRegister))
+		if toolToRegister == nil {
+			continue
 		}
+		if toolToRegister.Name() != toolName {
+			logger.Warnf(ctx, "Tool name mismatch: expected %s, got %s", toolName, toolToRegister.Name())
+		}
+		if known && spec.WriteRisk != nil && confirms {
+			toolToRegister = tools.NewConfirmedTool(toolToRegister, *spec.WriteRisk,
+				operations.Access{Level: config.AssistantAccess}, gate)
+		}
+		registry.RegisterTool(s.productTools.decorateBuiltin(toolToRegister))
 	}
 
-	s.productTools.registerTurnTools(ctx, registry)
+	if !caps.ReadOnlyRetrievalOnly {
+		s.productTools.registerTurnTools(ctx, registry)
+	}
 	logger.Infof(ctx, "Registered %d tools", len(registry.ListTools()))
 	return nil
 }

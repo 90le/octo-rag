@@ -2,15 +2,15 @@ package octobusiness
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"math"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/octobusiness/quality"
+	"github.com/Tencent/WeKnora/internal/octobusiness/shared"
 	"github.com/Tencent/WeKnora/internal/octointegration"
-	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 )
@@ -121,46 +121,17 @@ type workbenchSummary struct {
 	ActionStream []workbenchActionItem  `json:"action_stream"`
 	KBHealth     []kbHealthSummary      `json:"kb_health"`
 	HotQuestions []workbenchHotQuestion `json:"hot_questions"`
-	Topics       []qualityBucket        `json:"topics"`
-	Similar      []qualityPair          `json:"similar"`
+	Topics       []shared.QualityBucket `json:"topics"`
+	Similar      []shared.QualityPair   `json:"similar"`
 	PendingQA    int                    `json:"pending_qa"`
 	OpenIssues   int                    `json:"open_issues"`
 }
 
-// WorkbenchSummary aggregates multi-signal alerts, equal-window KPIs, daily
-// trend, closed-loop buckets, unified action stream, KB sync/Wiki health
-// matrix, and top asks/topics/similar candidates across all matching records.
-func (h *Handler) WorkbenchSummary(c *gin.Context) {
-	ctx, err := ConsoleContext(c)
-	if err != nil {
-		respond(c, nil, err)
-		return
-	}
-	filter := qualityFilterV3{
-		qualityFilter: qualityFilter{
-			LibraryID: c.Query("knowledge_base_id"),
-			Keyword:   c.Query("keyword"),
-		},
-		SourceType: c.Query("source_type"),
-		ChannelID:  c.Query("channel_id"),
-		IncludeDM:  true,
-	}
-	for key, dst := range map[string]*time.Time{"from": &filter.From, "to": &filter.To} {
-		if raw := c.Query(key); raw != "" {
-			if *dst, err = time.Parse(time.RFC3339, raw); err != nil {
-				respond(c, nil, ErrInvalid)
-				return
-			}
-		}
-	}
-	out, err := h.service.workbenchSummary(ctx, c.Query("scope_id"), filter)
-	respond(c, out, err)
-}
-
 func (s *Service) workbenchSummary(
-	ctx context.Context, scopeID string, f qualityFilterV3,
+	ctx context.Context, scopeID string, f shared.QualityFilterV3,
 ) (*workbenchSummary, error) {
-	p, err := currentPrincipal(ctx)
+	s.ensureInit()
+	p, err := shared.CurrentPrincipal(ctx)
 	if err != nil || !p.Console {
 		return nil, ErrDenied
 	}
@@ -172,43 +143,41 @@ func (s *Service) workbenchSummary(
 	}
 	f.Outcome = "all"
 
-	allRows, libraries, truncated, fromAt, toAt, err := s.loadQualityRowsV3(ctx, scopeID, f)
+	allRows, libraries, truncated, fromAt, toAt, err := s.qualitySvc.LoadQualityRowsV3(ctx, scopeID, f)
 	if err != nil {
 		return nil, err
 	}
 	f.From, f.To = fromAt, toAt
 
-	// Apply keyword filter consistently on full row set (not truncated to 100!).
 	keyword := strings.ToLower(strings.TrimSpace(f.Keyword))
 	rows := allRows
 	if keyword != "" {
-		rows = make([]qualityRow, 0, len(allRows))
+		rows = make([]shared.QualityRow, 0, len(allRows))
 		for _, r := range allRows {
 			if strings.Contains(
-				strings.ToLower(r.Question+"\n"+r.Answer+"\n"+r.ScopeName+"\n"+r.AskerName+"\n"+r.userID),
+				strings.ToLower(r.Question+"\n"+r.Answer+"\n"+r.ScopeName+"\n"+r.AskerName+"\n"+r.UserID),
 				keyword,
 			) {
 				rows = append(rows, r)
 			}
 		}
 	}
-	qStats := qualityStats(rows)
+	qStats := quality.QualityStats(rows)
 
-	// Equal-length previous window for fair period-over-period trend & delta.
 	span := f.To.Sub(f.From)
 	prevFilter := f
 	prevFilter.From = f.From.Add(-span)
 	prevFilter.To = f.From
-	prevRows, _, prevTruncated, _, _, err := s.loadQualityRowsV3(ctx, scopeID, prevFilter)
+	prevRows, _, prevTruncated, _, _, err := s.qualitySvc.LoadQualityRowsV3(ctx, scopeID, prevFilter)
 	if err != nil {
 		return nil, err
 	}
 	truncated = truncated || prevTruncated
 	if keyword != "" && len(prevRows) > 0 {
-		matched := make([]qualityRow, 0, len(prevRows))
+		matched := make([]shared.QualityRow, 0, len(prevRows))
 		for _, r := range prevRows {
 			if strings.Contains(
-				strings.ToLower(r.Question+"\n"+r.Answer+"\n"+r.ScopeName+"\n"+r.AskerName+"\n"+r.userID),
+				strings.ToLower(r.Question+"\n"+r.Answer+"\n"+r.ScopeName+"\n"+r.AskerName+"\n"+r.UserID),
 				keyword,
 			) {
 				matched = append(matched, r)
@@ -217,7 +186,6 @@ func (s *Service) workbenchSummary(
 		prevRows = matched
 	}
 
-	// Load active + window issues (enriched with remediation/retest/reply hints).
 	issueFilter := IssueFilter{
 		ScopeID:         scopeID,
 		KnowledgeBaseID: f.LibraryID,
@@ -228,7 +196,7 @@ func (s *Service) workbenchSummary(
 		Page:            1,
 		PageSize:        200,
 	}
-	issueQuery := s.issueQuery(ctx, p, issueFilter).Select("id,knowledge_base_id,channel_id,scope_id,scope_name,is_direct,subarea_id,title,status,kind,message_id,owner_uid,archive_state,created_at,updated_at")
+	issueQuery := s.base.IssueQuery(ctx, p, issueFilter).Select("id,knowledge_base_id,channel_id,scope_id,scope_name,is_direct,subarea_id,title,status,kind,message_id,owner_uid,archive_state,created_at,updated_at")
 
 	kbNames := map[string]string{}
 	for _, lib := range libraries {
@@ -237,7 +205,7 @@ func (s *Service) workbenchSummary(
 	unreadableByKB := map[string]int{}
 	for _, r := range rows {
 		if r.UnavailableSources > 0 {
-			for _, lib := range r.libraries {
+			for _, lib := range r.Libraries {
 				unreadableByKB[lib]++
 			}
 		}
@@ -279,10 +247,10 @@ func (s *Service) workbenchSummary(
 		Similar:      qStats.Similar,
 	}
 	if summary.Topics == nil {
-		summary.Topics = []qualityBucket{}
+		summary.Topics = []shared.QualityBucket{}
 	}
 	if summary.Similar == nil {
-		summary.Similar = []qualityPair{}
+		summary.Similar = []shared.QualityPair{}
 	}
 
 	for _, kb := range kbHealth {
@@ -297,20 +265,17 @@ func (s *Service) workbenchSummary(
 
 	var totalTurns, pendingQA, aiProc, aiConv, interrupted, failedAI, analyzed, repeated, unreadable int
 	for _, row := range rows {
-		if isQualityDeleted(row) || isQualityTrashed(row) || isQualityArchived(row) {
+		if quality.IsQualityDeleted(row) || quality.IsQualityTrashed(row) || quality.IsQualityArchived(row) {
 			continue
 		}
 		totalTurns++
 		if row.Review != nil && row.Review.State == "done" {
 			analyzed++
 		}
-		if isQualityLinked(row) {
+		if quality.IsQualityLinked(row) {
 			aiConv++
 		}
-		// Only active (un-triaged) rows count toward actionable alerts, backlog KPIs,
-		// and the priority action stream; dismissed / seen / watched / linked / archived /
-		// trashed rows never leak back into pending counters or alerts.
-		if !isQualityActive(row) {
+		if !quality.IsQualityActive(row) {
 			continue
 		}
 		if row.Review != nil && row.Review.State == "failed" {
@@ -325,15 +290,14 @@ func (s *Service) workbenchSummary(
 		if row.UnavailableSources > 0 || row.Outcome == "retrieval_warning" {
 			unreadable++
 		}
-		if qualityMatches(row, "attention") {
+		if quality.QualityMatches(row, "attention") {
 			pendingQA++
 		}
 		if row.Interrupted || row.Outcome == "failed" || row.Outcome == "retrieval_warning" ||
 			(row.Review != nil && row.Review.Suggestion == "process") {
 			aiProc++
 			badge, tone, prio := "AI·建议处理", "warn", 2
-			// R06: technical/parse/retrieval failures must default to "bug", never "missing".
-			suggestedKind := row.suggestedIssueKind()
+			suggestedKind := quality.SuggestedIssueKind(row)
 			if suggestedKind == "bug" {
 				badge, tone, prio = "故障/不可读", "err", 1
 				if row.Interrupted || row.Outcome == "failed" {
@@ -343,10 +307,10 @@ func (s *Service) workbenchSummary(
 			kbID := ""
 			if row.Review != nil && row.Review.LibraryID != "" {
 				kbID = row.Review.LibraryID
-			} else if len(row.libraries) > 0 {
-				kbID = row.libraries[0]
+			} else if len(row.Libraries) > 0 {
+				kbID = row.Libraries[0]
 			}
-			kbName := firstNonEmpty(kbNames[kbID], kbID)
+			kbName := shared.FirstNonEmpty(kbNames[kbID], kbID)
 			cta := "一键转问题"
 			if suggestedKind == "bug" {
 				cta = "按故障排查"
@@ -355,7 +319,7 @@ func (s *Service) workbenchSummary(
 				Kind:          "qa",
 				Priority:      prio,
 				ID:            row.ID,
-				Title:         limitQualityText(row.Question, 72),
+				Title:         shared.LimitQualityText(row.Question, 72),
 				Badge:         badge,
 				BadgeTone:     tone,
 				SourceType:    sourceTypeLabel(row.SourceType),
@@ -381,7 +345,7 @@ func (s *Service) workbenchSummary(
 		if err := issueQuery.Session(&gorm.Session{}).Order("created_at DESC, id").Offset(offset).Limit(issueFilter.PageSize).Find(&batch).Error; err != nil {
 			return nil, err
 		}
-		if err := s.enrichIssuesOps(ctx, p.TenantID, batch); err != nil {
+		if err := s.issuesSvc.EnrichIssuesOps(ctx, p.TenantID, batch); err != nil {
 			return nil, err
 		}
 		for _, iss := range batch {
@@ -421,9 +385,9 @@ func (s *Service) workbenchSummary(
 			} else if iss.SubareaID != "" {
 				stType = "子区"
 			}
-			place := firstNonEmpty(iss.ScopeName, scopeNames[iss.ScopeID])
-			kbName := firstNonEmpty(kbNames[iss.KnowledgeBaseID], iss.KnowledgeBaseID)
-			metaTop, cta, prio := firstNonEmpty(iss.DerivedHintLabel, "待处理"), "进入处理", 3
+			place := shared.FirstNonEmpty(iss.ScopeName, scopeNames[iss.ScopeID])
+			kbName := shared.FirstNonEmpty(kbNames[iss.KnowledgeBaseID], iss.KnowledgeBaseID)
+			metaTop, cta, prio := shared.FirstNonEmpty(iss.DerivedHintLabel, "待处理"), "进入处理", 3
 			badgeTone := "brand"
 			switch iss.DerivedHint {
 			case "blocked":
@@ -440,7 +404,7 @@ func (s *Service) workbenchSummary(
 				Priority:   prio,
 				ID:         iss.ID,
 				Title:      iss.Title,
-				Badge:      firstNonEmpty(kbName, "工单"),
+				Badge:      shared.FirstNonEmpty(kbName, "工单"),
 				BadgeTone:  badgeTone,
 				SourceType: stType,
 				Place:      place,
@@ -461,10 +425,9 @@ func (s *Service) workbenchSummary(
 			break
 		}
 	}
-	// Count unconfirmed and expired claims even before the scheduler sweeps.
 	var reportUncertain int64
 	if err := s.db.WithContext(ctx).Table("octo_report_run_deliveries").
-		Where("tenant_id = ? AND (status = 'uncertain' OR (status='sending' AND updated_at < ?))", p.TenantID, time.Now().UTC().Add(-reportTaskTimeout-reportRecoveryGrace)).
+		Where("tenant_id = ? AND (status = 'uncertain' OR (status='sending' AND updated_at < ?))", p.TenantID, time.Now().UTC().Add(-shared.ReportTaskTimeout-shared.ReportRecoveryGrace)).
 		Count(&reportUncertain).Error; err != nil {
 		return nil, err
 	}
@@ -490,8 +453,8 @@ func (s *Service) workbenchSummary(
 			break
 		}
 		kbName := ""
-		if len(g.libraries) > 0 {
-			kbName = kbNames[g.libraries[0]]
+		if len(g.Libraries) > 0 {
+			kbName = kbNames[g.Libraries[0]]
 		}
 		st := "群聊"
 		if strings.HasPrefix(g.ID, "dm:") {
@@ -510,7 +473,7 @@ func (s *Service) workbenchSummary(
 
 	prevCount := 0
 	for _, r := range prevRows {
-		if !isQualityDeleted(r) && !isQualityTrashed(r) && !isQualityArchived(r) {
+		if !quality.IsQualityDeleted(r) && !quality.IsQualityTrashed(r) && !quality.IsQualityArchived(r) {
 			prevCount++
 		}
 	}
@@ -560,7 +523,7 @@ func trimWorkbenchStream(summary *workbenchSummary) {
 	}
 }
 
-func buildWorkbenchDays(from, to time.Time, curRows, prevRows []qualityRow, loc *time.Location) []workbenchDayBucket {
+func buildWorkbenchDays(from, to time.Time, curRows, prevRows []shared.QualityRow, loc *time.Location) []workbenchDayBucket {
 	spanDays := int(math.Ceil(to.Sub(from).Hours() / 24))
 	if spanDays < 1 {
 		spanDays = 1
@@ -581,20 +544,20 @@ func buildWorkbenchDays(from, to time.Time, curRows, prevRows []qualityRow, loc 
 		buckets[i] = workbenchDayBucket{Label: d.Format("01/02")}
 	}
 	for _, r := range curRows {
-		if isQualityDeleted(r) || isQualityTrashed(r) || isQualityArchived(r) {
+		if quality.IsQualityDeleted(r) || quality.IsQualityTrashed(r) || quality.IsQualityArchived(r) {
 			continue
 		}
 		key := r.CreatedAt.In(loc).Format("2006-01-02")
 		if idx, ok := indexByKey[key]; ok {
 			buckets[idx].Count++
-			if qualityMatches(r, "attention") {
+			if quality.QualityMatches(r, "attention") {
 				buckets[idx].Attention++
 			}
 		}
 	}
 	span := to.Sub(from)
 	for _, r := range prevRows {
-		if isQualityDeleted(r) || isQualityTrashed(r) || isQualityArchived(r) {
+		if quality.IsQualityDeleted(r) || quality.IsQualityTrashed(r) || quality.IsQualityArchived(r) {
 			continue
 		}
 		shifted := r.CreatedAt.Add(span).In(loc).Format("2006-01-02")
@@ -786,28 +749,4 @@ func joinNonEmpty(sep string, parts ...string) string {
 		}
 	}
 	return strings.Join(out, sep)
-}
-
-func parseAgentTraceSummary(raw string) []string {
-	if strings.TrimSpace(raw) == "" {
-		return nil
-	}
-	var steps []struct {
-		ToolCalls []struct {
-			Name string `json:"name"`
-		} `json:"tool_calls"`
-		Thought string `json:"thought"`
-	}
-	if json.Unmarshal([]byte(raw), &steps) != nil {
-		return nil
-	}
-	out := []string{}
-	for _, st := range steps {
-		for _, tc := range st.ToolCalls {
-			if tc.Name != "" && len(out) < 8 {
-				out = append(out, tc.Name)
-			}
-		}
-	}
-	return out
 }

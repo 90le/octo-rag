@@ -16,7 +16,6 @@ import (
 	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/models/chat"
-	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
@@ -439,7 +438,7 @@ func historicalCheckpointSummary(summary string) string {
 	paragraphs := strings.Split(summary, "\n\n")
 	kept := paragraphs[:0]
 	for _, paragraph := range paragraphs {
-		if !octobusiness.HasHistoricalPreviewCommand(paragraph) && !types.IsIMFallbackAnswer(paragraph) {
+		if !types.HasHistoricalPreviewCommand(paragraph) && !types.IsIMFallbackAnswer(paragraph) {
 			kept = append(kept, paragraph)
 		}
 	}
@@ -485,13 +484,13 @@ func (p historyPolicy) turnMessages(users []*types.Message, assistant *types.Mes
 		return nil
 	}
 	for _, user := range users {
-		if octobusiness.HasHistoricalPreviewCommand(user.Content) {
+		if types.HasHistoricalPreviewCommand(user.Content) {
 			return nil
 		}
 	}
 	final := finalAnswerHistoryMessage(assistant)
 	if assistant.IsFallback || final == nil || types.IsIMFallbackAnswer(final.Content) ||
-		octobusiness.HasHistoricalPreviewCommand(final.Content) {
+		types.HasHistoricalPreviewCommand(final.Content) {
 		if !p.retry && !p.unknownQuery {
 			return nil
 		}

@@ -603,7 +603,7 @@ func TestRuntimeAndChannelContracts(t *testing.T) {
 			if issueSource.Type != "string" {
 				t.Error("issue policy_source must be a bounded provenance label")
 			}
-			for _, name := range []string{"internal_octobusiness.ReportRunViewV3", "internal_octobusiness.ReportRunDelivery"} {
+			for _, name := range []string{"internal_octobusiness.ReportRunViewV3", "github_com_Tencent_WeKnora_internal_octobusiness_shared.ReportRunDelivery"} {
 				fields := spec.Definitions[name].Properties
 				if fields["status"].Type != "string" {
 					t.Errorf("%s must include status", name)

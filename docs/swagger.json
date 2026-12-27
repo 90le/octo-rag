@@ -30466,6 +30466,179 @@
                 }
             }
         },
+        "github_com_Tencent_WeKnora_internal_octobusiness_shared.Issue": {
+            "type": "object",
+            "properties": {
+                "account_id": {
+                    "type": "string"
+                },
+                "archive_state": {
+                    "type": "string"
+                },
+                "attachments": {
+                    "type": "array",
+                    "items": {
+                        "type": "object"
+                    }
+                },
+                "channel_id": {
+                    "type": "string"
+                },
+                "coordinator_name": {
+                    "type": "string"
+                },
+                "coordinator_uid": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "derived_hint": {
+                    "type": "string"
+                },
+                "derived_hint_label": {
+                    "type": "string"
+                },
+                "derived_hint_tone": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "expected": {
+                    "type": "string"
+                },
+                "group_id": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "is_direct": {
+                    "type": "boolean"
+                },
+                "kind": {
+                    "type": "string"
+                },
+                "knowledge_base_id": {
+                    "type": "string"
+                },
+                "message_id": {
+                    "type": "string"
+                },
+                "original_message": {
+                    "type": "string"
+                },
+                "owner_name": {
+                    "type": "string"
+                },
+                "owner_uid": {
+                    "type": "string"
+                },
+                "remediation_state": {
+                    "type": "string"
+                },
+                "reply_sent": {
+                    "type": "integer"
+                },
+                "reply_uncertain": {
+                    "type": "integer"
+                },
+                "reporter_name": {
+                    "type": "string"
+                },
+                "reporter_uid": {
+                    "type": "string"
+                },
+                "retest_pending": {
+                    "type": "integer"
+                },
+                "retest_total": {
+                    "type": "integer"
+                },
+                "retest_verified": {
+                    "type": "integer"
+                },
+                "scope_id": {
+                    "type": "string"
+                },
+                "scope_name": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "steps": {
+                    "type": "string"
+                },
+                "strict_passed": {
+                    "type": "integer"
+                },
+                "subarea_id": {
+                    "type": "string"
+                },
+                "title": {
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "string"
+                },
+                "verification_mode": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_octobusiness_shared.ReportRunDelivery": {
+            "type": "object",
+            "properties": {
+                "attempt_count": {
+                    "type": "integer"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "error_code": {
+                    "type": "string"
+                },
+                "error_message": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "receipt": {
+                    "type": "string"
+                },
+                "run_id": {
+                    "type": "string"
+                },
+                "schedule_id": {
+                    "type": "string"
+                },
+                "sender_channel": {
+                    "type": "string"
+                },
+                "sent_at": {
+                    "type": "string"
+                },
+                "status": {
+                    "description": "pending | sending | sent | failed | uncertain",
+                    "type": "string"
+                },
+                "target_key": {
+                    "type": "string"
+                },
+                "target_kind": {
+                    "type": "string"
+                },
+                "target_label": {
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
         "github_com_Tencent_WeKnora_internal_types.APIKeyScopeType": {
             "type": "string",
             "enum": [
@@ -49144,128 +49317,6 @@
                 }
             }
         },
-        "internal_octobusiness.Issue": {
-            "type": "object",
-            "properties": {
-                "account_id": {
-                    "type": "string"
-                },
-                "archive_state": {
-                    "type": "string"
-                },
-                "attachments": {
-                    "type": "array",
-                    "items": {
-                        "type": "object"
-                    }
-                },
-                "channel_id": {
-                    "type": "string"
-                },
-                "coordinator_name": {
-                    "type": "string"
-                },
-                "coordinator_uid": {
-                    "type": "string"
-                },
-                "created_at": {
-                    "type": "string"
-                },
-                "derived_hint": {
-                    "type": "string"
-                },
-                "derived_hint_label": {
-                    "type": "string"
-                },
-                "derived_hint_tone": {
-                    "type": "string"
-                },
-                "description": {
-                    "type": "string"
-                },
-                "expected": {
-                    "type": "string"
-                },
-                "group_id": {
-                    "type": "string"
-                },
-                "id": {
-                    "type": "string"
-                },
-                "is_direct": {
-                    "type": "boolean"
-                },
-                "kind": {
-                    "type": "string"
-                },
-                "knowledge_base_id": {
-                    "type": "string"
-                },
-                "message_id": {
-                    "type": "string"
-                },
-                "original_message": {
-                    "type": "string"
-                },
-                "owner_name": {
-                    "type": "string"
-                },
-                "owner_uid": {
-                    "type": "string"
-                },
-                "remediation_state": {
-                    "type": "string"
-                },
-                "reply_sent": {
-                    "type": "integer"
-                },
-                "reply_uncertain": {
-                    "type": "integer"
-                },
-                "reporter_name": {
-                    "type": "string"
-                },
-                "reporter_uid": {
-                    "type": "string"
-                },
-                "retest_pending": {
-                    "type": "integer"
-                },
-                "retest_total": {
-                    "type": "integer"
-                },
-                "retest_verified": {
-                    "type": "integer"
-                },
-                "scope_id": {
-                    "type": "string"
-                },
-                "scope_name": {
-                    "type": "string"
-                },
-                "status": {
-                    "type": "string"
-                },
-                "steps": {
-                    "type": "string"
-                },
-                "strict_passed": {
-                    "type": "integer"
-                },
-                "subarea_id": {
-                    "type": "string"
-                },
-                "title": {
-                    "type": "string"
-                },
-                "updated_at": {
-                    "type": "string"
-                },
-                "verification_mode": {
-                    "type": "string"
-                }
-            }
-        },
         "internal_octobusiness.IssuePage": {
             "type": "object",
             "properties": {
@@ -49279,7 +49330,7 @@
                 "items": {
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/internal_octobusiness.Issue"
+                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_octobusiness_shared.Issue"
                     }
                 },
                 "page": {
@@ -49293,57 +49344,6 @@
                 }
             }
         },
-        "internal_octobusiness.ReportRunDelivery": {
-            "type": "object",
-            "properties": {
-                "attempt_count": {
-                    "type": "integer"
-                },
-                "created_at": {
-                    "type": "string"
-                },
-                "error_code": {
-                    "type": "string"
-                },
-                "error_message": {
-                    "type": "string"
-                },
-                "id": {
-                    "type": "string"
-                },
-                "receipt": {
-                    "type": "string"
-                },
-                "run_id": {
-                    "type": "string"
-                },
-                "schedule_id": {
-                    "type": "string"
-                },
-                "sender_channel": {
-                    "type": "string"
-                },
-                "sent_at": {
-                    "type": "string"
-                },
-                "status": {
-                    "description": "pending | sending | sent | failed | uncertain",
-                    "type": "string"
-                },
-                "target_key": {
-                    "type": "string"
-                },
-                "target_kind": {
-                    "type": "string"
-                },
-                "target_label": {
-                    "type": "string"
-                },
-                "updated_at": {
-                    "type": "string"
-                }
-            }
-        },
         "internal_octobusiness.ReportRunViewV3": {
             "type": "object",
             "properties": {
@@ -49353,7 +49353,7 @@
                 "deliveries": {
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/internal_octobusiness.ReportRunDelivery"
+                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_octobusiness_shared.ReportRunDelivery"
                     }
                 },
                 "due_at": {
