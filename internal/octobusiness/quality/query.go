@@ -58,14 +58,14 @@ func (s *Service) QualityScope(ctx context.Context, scopeID string) (*shared.Qua
 	return out, nil
 }
 
-// QualityInboxRow represents QualityInboxRow data.
-type QualityInboxRow struct {
+// InboxRow represents InboxRow data.
+type InboxRow struct {
 	MessageID, Input, Authority, Reply, State string
 	CreatedAt                                 time.Time
 }
 
-// Row executes the Row operation on QualityInboxRow.
-func (entry QualityInboxRow) Row(scope *shared.QualityScope) (shared.QualityRow, bool) {
+// Row executes the Row operation on InboxRow.
+func (entry InboxRow) Row(scope *shared.QualityScope) (shared.QualityRow, bool) {
 	var input struct {
 		MessageType, UserID, UserName, Content, ChatType string
 		Extra                                            map[string]string
@@ -99,7 +99,7 @@ func (entry QualityInboxRow) Row(scope *shared.QualityScope) (shared.QualityRow,
 	_ = json.Unmarshal([]byte(input.Extra[shared.QualityTurnKey]), &evidence)
 	row := shared.QualityRow{
 		ID: entry.MessageID, Question: shared.LimitQualityText(question, 4000), Answer: shared.LimitQualityText(entry.Reply, 8000),
-		Outcome: QualityOutcome(entry, evidence), CreatedAt: entry.CreatedAt,
+		Outcome: Outcome(entry, evidence), CreatedAt: entry.CreatedAt,
 		UserID: input.UserID, Name: input.UserName,
 		Libraries: authority.KnowledgeBaseIDs,
 	}
@@ -115,8 +115,8 @@ func (entry QualityInboxRow) Row(scope *shared.QualityScope) (shared.QualityRow,
 	return row, true
 }
 
-// QualityOutcome implements the QualityOutcome operation.
-func QualityOutcome(entry QualityInboxRow, evidence shared.QualityTurn) string {
+// Outcome implements the Outcome operation.
+func Outcome(entry InboxRow, evidence shared.QualityTurn) string {
 	if entry.State != "delivered" || evidence.Status == "failed" {
 		return "failed"
 	}
@@ -137,8 +137,8 @@ func QualityOutcome(entry QualityInboxRow, evidence shared.QualityTurn) string {
 	return "answered"
 }
 
-// QualityQuestionKey implements the QualityQuestionKey operation.
-func QualityQuestionKey(question string) string {
+// QuestionKey implements the QuestionKey operation.
+func QuestionKey(question string) string {
 	question = strings.TrimRight(strings.TrimSpace(question), "?？。!！")
 	return strings.ToLower(strings.Join(strings.Fields(question), " "))
 }

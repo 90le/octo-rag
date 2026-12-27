@@ -1,3 +1,5 @@
+// Package delivery implements Octo configuration, managed documents, proposals,
+// artifact delivery, retrieval tracking, and source evidence verification.
 package delivery
 
 import (

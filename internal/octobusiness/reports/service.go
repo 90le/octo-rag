@@ -1,3 +1,4 @@
+// Package reports implements operational reports, schedules, and multi-target deliveries.
 package reports
 
 import (

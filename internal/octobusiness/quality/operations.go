@@ -21,7 +21,7 @@ var qualityRunNowGuard sync.Map // map[uint64]bool
 
 // QualityOperationRow executes the QualityOperationRow operation on Service.
 func (s *Service) QualityOperationRow(ctx context.Context, scope *shared.QualityScope, id string) (shared.QualityRow, error) {
-	var entry QualityInboxRow
+	var entry InboxRow
 	if !shared.ValidText(id, 255) {
 		return shared.QualityRow{}, shared.ErrInvalid
 	}
@@ -32,7 +32,7 @@ func (s *Service) QualityOperationRow(ctx context.Context, scope *shared.Quality
 	if !ok {
 		return shared.QualityRow{}, shared.ErrDenied
 	}
-	row.GroupKey = QualityGroupKey(scope, row)
+	row.GroupKey = GroupKey(scope, row)
 	return row, nil
 }
 
@@ -209,8 +209,8 @@ func (s *Service) EnqueueQualityReview(
 	return nil
 }
 
-// QualityDefaults implements the QualityDefaults operation.
-func QualityDefaults(tenant uint64) shared.QualitySettings {
+// Defaults implements the Defaults operation.
+func Defaults(tenant uint64) shared.QualitySettings {
 	return shared.QualitySettings{TenantID: tenant, PerRun: 4, DailyLimit: 24, SamplePercent: 10}
 }
 
@@ -219,7 +219,7 @@ func (s *Service) ReadQualitySettings(ctx context.Context, tenant uint64) (share
 	var settings shared.QualitySettings
 	err := s.DB.WithContext(ctx).Where("tenant_id = ?", tenant).Take(&settings).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return QualityDefaults(tenant), nil
+		return Defaults(tenant), nil
 	}
 	return settings, err
 }
@@ -274,8 +274,8 @@ func qualityAdvice(category string) string {
 	}
 }
 
-// QualityFindingFields implements the QualityFindingFields operation.
-func QualityFindingFields(model string, finding shared.QualityFinding, signature string) map[string]any {
+// FindingFields implements the FindingFields operation.
+func FindingFields(model string, finding shared.QualityFinding, signature string) map[string]any {
 	body, _ := json.Marshal(finding)
 	return map[string]any{
 		"state": "done", "suggestion": qualityAdvice(finding.Category), "model_id": model,
@@ -292,7 +292,7 @@ func (s *Service) RecordQualityFinding(
 	if err := s.WriteQualityReview(ctx, review, []string{"updated_at"}); err != nil {
 		return err
 	}
-	fields := QualityFindingFields(model, finding, signature)
+	fields := FindingFields(model, finding, signature)
 	fields["library_id"] = review.LibraryID
 	fields["topic"] = gorm.Expr("CASE WHEN topic = '' THEN ? ELSE topic END", shared.LimitQualityText(finding.Topic, 120))
 	return s.DB.Session(&gorm.Session{Logger: gormlogger.Discard}).WithContext(ctx).Model(&shared.QualityReview{}).

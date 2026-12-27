@@ -1,3 +1,5 @@
+// Package shared defines common models, errors, authorization principals,
+// turn carriers, and persistence helpers shared across octobusiness domains.
 package shared
 
 import (
@@ -126,8 +128,8 @@ func Digest(parts ...string) string {
 }
 
 // ValidText implements the ValidText operation.
-func ValidText(s string, max int) bool {
-	return strings.TrimSpace(s) != "" && len(s) <= max && !strings.ContainsRune(s, 0)
+func ValidText(s string, maxLen int) bool {
+	return strings.TrimSpace(s) != "" && len(s) <= maxLen && !strings.ContainsRune(s, 0)
 }
 
 // FmtTenant implements the FmtTenant operation.
@@ -707,8 +709,8 @@ func DecodeTypedArgs(args json.RawMessage, dst any) error {
 }
 
 // RequireToolText implements the RequireToolText operation.
-func RequireToolText(field, value string, max int, guidance string) error {
-	if !ValidText(value, max) {
+func RequireToolText(field, value string, maxLen int, guidance string) error {
+	if !ValidText(value, maxLen) {
 		return ArgumentError(field + " is required, must not be blank, and must fit the field length limit. " + guidance)
 	}
 	return nil

@@ -227,7 +227,7 @@ func (h *Handler) ConfirmQuality(c *gin.Context) {
 		respond(c, nil, err)
 		return
 	}
-	input := quality.QualityConfirmation{}
+	input := quality.Confirmation{}
 	if c.ShouldBindJSON(&input) != nil {
 		respond(c, nil, ErrInvalid)
 		return

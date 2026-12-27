@@ -30,7 +30,7 @@ func (s *Service) LoadQualityRows(
 			return nil, shared.ErrInvalid
 		}
 		seen[id] = true
-		var entry QualityInboxRow
+		var entry InboxRow
 		if err := s.QualityInbox(ctx, scope).Where("message_id = ?", id).Take(&entry).Error; err != nil {
 			return nil, err
 		}
@@ -38,7 +38,7 @@ func (s *Service) LoadQualityRows(
 		if !allowed || !shared.Contains(row.Libraries, input.LibraryID) {
 			return nil, shared.ErrDenied
 		}
-		if len(rows) > 0 && QualityQuestionKey(row.Question) != QualityQuestionKey(rows[0].Question) {
+		if len(rows) > 0 && QuestionKey(row.Question) != QuestionKey(rows[0].Question) {
 			return nil, shared.ErrInvalid
 		}
 		rows = append(rows, row)
@@ -211,7 +211,7 @@ func (s *Service) AnalyzeQuality(
 		err = s.QualityReviewQuery(ctx, scope).Where("message_id = ? AND state = ?", rows[0].ID, "done").
 			Take(&saved).Error
 		if err != nil || len(rows) != 1 || saved.LibraryID != input.LibraryID ||
-			saved.EvidenceSignature != QualitySignature(excerpts) ||
+			saved.EvidenceSignature != Signature(excerpts) ||
 			json.Unmarshal([]byte(saved.Finding), &finding) != nil || !ValidQualityFinding(finding, excerpts) {
 			return nil, shared.ErrConflict
 		}
@@ -234,8 +234,8 @@ func (s *Service) AnalyzeQuality(
 	if err != nil {
 		return nil, err
 	}
-	signature := QualitySignature(excerpts)
-	if QualitySignature(freshExcerpts) != signature {
+	signature := Signature(excerpts)
+	if Signature(freshExcerpts) != signature {
 		return nil, shared.ErrConflict
 	}
 	if len(rows) == 1 && !input.UseReview {
@@ -250,7 +250,7 @@ func (s *Service) AnalyzeQuality(
 	if finding.Category == "adequate" || finding.Category == "uncertain" || finding.Category == "watch" {
 		return out, nil
 	}
-	author := QualityAuthor(p, fresh, rows[0])
+	author := Author(p, fresh, rows[0])
 	proposal := shared.QualityProposal{RunID: uuid.NewString(), Input: input, Finding: finding, Signature: signature}
 	reviewBase := s.WithDB(s.DB.Session(&gorm.Session{Logger: gormlogger.Discard}))
 	saved, err := reviewBase.SaveProposal(ctx, author, shared.QualityAction, input.LibraryID, proposal, map[string]any{})
@@ -493,8 +493,8 @@ func ValidQualityFinding(f shared.QualityFinding, excerpts []shared.QualityExcer
 	return true
 }
 
-// QualitySignature implements the QualitySignature operation.
-func QualitySignature(excerpts []shared.QualityExcerpt) string {
+// Signature implements the Signature operation.
+func Signature(excerpts []shared.QualityExcerpt) string {
 	payload, _ := json.Marshal(excerpts)
 	return shared.Digest("octo-quality-evidence", string(payload))
 }

@@ -18,15 +18,15 @@ func (s *Service) QualityReviewQuery(ctx context.Context, scope *shared.QualityS
 		Where("tenant_id = ? AND channel_id = ? AND scope_id = ?", scope.TenantID, scope.ChannelID, scope.ID)
 }
 
-// QualityGroupKey implements the QualityGroupKey operation.
-func QualityGroupKey(scope *shared.QualityScope, row shared.QualityRow) string {
+// GroupKey implements the GroupKey operation.
+func GroupKey(scope *shared.QualityScope, row shared.QualityRow) string {
 	libraries := slices.Clone(row.Libraries)
 	sort.Strings(libraries)
-	return shared.Digest(scope.ID, scope.ChannelID, QualityQuestionKey(row.Question), strings.Join(libraries, ","))
+	return shared.Digest(scope.ID, scope.ChannelID, QuestionKey(row.Question), strings.Join(libraries, ","))
 }
 
-// QualityBigrams implements the QualityBigrams operation.
-func QualityBigrams(s string) map[string]bool {
+// Bigrams implements the Bigrams operation.
+func Bigrams(s string) map[string]bool {
 	runes := make([]rune, 0, len(s))
 	for _, r := range strings.ToLower(s) {
 		if unicode.IsLetter(r) || unicode.IsNumber(r) {
@@ -45,7 +45,7 @@ func SimilarQualityGroups(groups []shared.QualityGroup) []shared.QualityPair {
 	pairs := []shared.QualityPair{}
 	features := make([]map[string]bool, len(groups))
 	for i, group := range groups {
-		features[i] = QualityBigrams(group.Question)
+		features[i] = Bigrams(group.Question)
 	}
 	for i, a := range groups {
 		seen := features[i]
@@ -71,8 +71,8 @@ func SimilarQualityGroups(groups []shared.QualityGroup) []shared.QualityPair {
 	return pairs
 }
 
-// QualityBuckets implements the QualityBuckets operation.
-func QualityBuckets(counts map[string]int, chronologic bool) []shared.QualityBucket {
+// Buckets implements the Buckets operation.
+func Buckets(counts map[string]int, chronologic bool) []shared.QualityBucket {
 	rows := make([]shared.QualityBucket, 0, len(counts))
 	for key, value := range counts {
 		rows = append(rows, shared.QualityBucket{Label: key, Count: value})
@@ -144,8 +144,8 @@ func IsQualityActive(row shared.QualityRow) bool {
 	return true
 }
 
-// QualityCategoryCounts implements the QualityCategoryCounts operation.
-func QualityCategoryCounts(rows []shared.QualityRow) map[string]int {
+// CategoryCounts implements the CategoryCounts operation.
+func CategoryCounts(rows []shared.QualityRow) map[string]int {
 	counts := map[string]int{
 		"attention":   0,
 		"all":         0,
@@ -195,36 +195,36 @@ func QualityCategoryCounts(rows []shared.QualityRow) map[string]int {
 		if row.SourceType == "dm" {
 			counts["dm"]++
 		}
-		if QualityMatchesV3(row, "attention") {
+		if MatchesV3(row, "attention") {
 			counts["attention"]++
 		}
-		if QualityMatchesV3(row, "process") {
+		if MatchesV3(row, "process") {
 			counts["process"]++
 		}
-		if QualityMatchesV3(row, "repeated") {
+		if MatchesV3(row, "repeated") {
 			counts["repeated"]++
 		}
-		if QualityMatchesV3(row, "abnormal") {
+		if MatchesV3(row, "abnormal") {
 			counts["abnormal"]++
 		}
-		if QualityMatchesV3(row, "unavailable") {
+		if MatchesV3(row, "unavailable") {
 			counts["unavailable"]++
 		}
-		if QualityMatchesV3(row, "watch") {
+		if MatchesV3(row, "watch") {
 			counts["watch"]++
 		}
-		if QualityMatchesV3(row, "dismiss") {
+		if MatchesV3(row, "dismiss") {
 			counts["dismiss"]++
 		}
-		if QualityMatchesV3(row, "uncertain") {
+		if MatchesV3(row, "uncertain") {
 			counts["uncertain"]++
 		}
 	}
 	return counts
 }
 
-// QualityStats implements the QualityStats operation.
-func QualityStats(rows []shared.QualityRow) shared.QualityStatistics {
+// Stats implements the Stats operation.
+func Stats(rows []shared.QualityRow) shared.QualityStatistics {
 	stats := shared.QualityStatistics{Groups: []shared.QualityGroup{}}
 	people := map[string]bool{}
 	topics, days := map[string]int{}, map[string]int{}
@@ -262,7 +262,7 @@ func QualityStats(rows []shared.QualityRow) shared.QualityStatistics {
 		if row.UnavailableSources > 0 {
 			stats.Unavailable++
 		}
-		if QualityMatches(row, "attention") {
+		if Matches(row, "attention") {
 			stats.NeedsReview++
 		}
 		if row.Review != nil && row.Review.Topic != "" {
@@ -281,14 +281,14 @@ func QualityStats(rows []shared.QualityRow) shared.QualityStatistics {
 		return a.Count > b.Count
 	})
 	stats.Users = len(people)
-	stats.Topics, stats.Days = QualityBuckets(topics, false), QualityBuckets(days, true)
+	stats.Topics, stats.Days = Buckets(topics, false), Buckets(days, true)
 	stats.Groups = stats.Groups[:min(len(stats.Groups), 80)]
 	stats.Similar = SimilarQualityGroups(stats.Groups[:min(len(stats.Groups), 48)])
 	return stats
 }
 
-// QualityMatches implements the QualityMatches operation.
-func QualityMatches(row shared.QualityRow, outcome string) bool {
+// Matches implements the Matches operation.
+func Matches(row shared.QualityRow, outcome string) bool {
 	if IsQualityDeleted(row) {
 		return false
 	}
@@ -366,12 +366,12 @@ func (s *Service) CollectQuality(
 		if count == candidateLimit {
 			return rows, true, nil
 		}
-		var entry QualityInboxRow
+		var entry InboxRow
 		if err := s.DB.ScanRows(cursor, &entry); err != nil {
 			return nil, false, err
 		}
 		if row, ok := entry.Row(scope); ok {
-			row.GroupKey = QualityGroupKey(scope, row)
+			row.GroupKey = GroupKey(scope, row)
 			rows = append(rows, row)
 		}
 	}

@@ -8,13 +8,13 @@ import (
 )
 
 func TestQualityDefaultsAndQuestionKey(t *testing.T) {
-	cfg := QualityDefaults(9)
+	cfg := Defaults(9)
 	require.Equal(t, uint64(9), cfg.TenantID)
 	require.Equal(t, 4, cfg.PerRun)
 	require.Equal(t, 24, cfg.DailyLimit)
 	require.Equal(t, 10, cfg.SamplePercent)
-	require.Equal(t, QualityQuestionKey("GEO v1.2?"), QualityQuestionKey("geo  v1.2!"))
-	require.NotEqual(t, QualityQuestionKey("GEO v1.2"), QualityQuestionKey("GEO v12"))
+	require.Equal(t, QuestionKey("GEO v1.2?"), QuestionKey("geo  v1.2!"))
+	require.NotEqual(t, QuestionKey("GEO v1.2"), QuestionKey("GEO v12"))
 }
 
 func TestQualityServiceRequiresConsolePrincipal(t *testing.T) {

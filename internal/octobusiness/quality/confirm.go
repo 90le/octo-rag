@@ -14,15 +14,15 @@ import (
 	gormlogger "gorm.io/gorm/logger"
 )
 
-// QualityConfirmation represents QualityConfirmation data.
-type QualityConfirmation struct {
+// Confirmation represents Confirmation data.
+type Confirmation struct {
 	Title     string `json:"title"`
 	Note      string `json:"note"`
 	ContactID string `json:"contact_id"`
 }
 
-// QualityAuthor implements the QualityAuthor operation.
-func QualityAuthor(p shared.Principal, scope *shared.QualityScope, row shared.QualityRow) shared.Principal {
+// Author implements the Author operation.
+func Author(p shared.Principal, scope *shared.QualityScope, row shared.QualityRow) shared.Principal {
 	p.AccountID, p.ChannelID, p.ScopeID = scope.AccountID, scope.ChannelID, scope.ID
 	p.ScopeName, p.GroupID, p.SubareaID = scope.DisplayName, scope.GroupID, scope.SubareaID
 	p.MessageID = row.ID
@@ -31,7 +31,7 @@ func QualityAuthor(p shared.Principal, scope *shared.QualityScope, row shared.Qu
 
 // ConfirmQuality executes the ConfirmQuality operation on Service.
 func (s *Service) ConfirmQuality(
-	ctx context.Context, id string, input QualityConfirmation,
+	ctx context.Context, id string, input Confirmation,
 ) (*shared.Issue, error) {
 	p, err := shared.CurrentPrincipal(ctx)
 	if err != nil || !p.Console {
@@ -88,7 +88,7 @@ func (s *Service) ConfirmQuality(
 		if err != nil {
 			return err
 		}
-		if QualitySignature(excerpts) != proposal.Signature {
+		if Signature(excerpts) != proposal.Signature {
 			return shared.ErrConflict
 		}
 		// Older pending proposals may predate technical-signal normalization.
@@ -118,7 +118,7 @@ func (s *Service) ConfirmQuality(
 // CreateReviewedIssue implements the CreateReviewedIssue operation.
 func CreateReviewedIssue(
 	ctx context.Context, db *gorm.DB, p shared.Principal, scope *shared.QualityScope, proposal shared.Proposal,
-	input QualityConfirmation, finding shared.QualityFinding, source shared.QualityRow,
+	input Confirmation, finding shared.QualityFinding, source shared.QualityRow,
 ) (*shared.Issue, error) {
 	kind := "suggestion"
 	switch finding.Category {
@@ -132,7 +132,7 @@ func CreateReviewedIssue(
 	for _, item := range finding.Evidence {
 		notes = append(notes, item.Ref+" "+item.Quote)
 	}
-	author := QualityAuthor(p, scope, source)
+	author := Author(p, scope, source)
 	issue := &shared.Issue{
 		TenantID: p.TenantID, ChannelID: scope.ChannelID, AccountID: scope.AccountID,
 		ScopeID: scope.ID, ScopeName: scope.DisplayName, GroupID: scope.GroupID, SubareaID: scope.SubareaID,

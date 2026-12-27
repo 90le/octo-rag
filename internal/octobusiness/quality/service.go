@@ -1,3 +1,4 @@
+// Package quality implements QA quality review, background analysis, and triage.
 package quality
 
 import (

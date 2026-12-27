@@ -162,7 +162,7 @@ func (s *Service) workbenchSummary(
 			}
 		}
 	}
-	qStats := quality.QualityStats(rows)
+	qStats := quality.Stats(rows)
 
 	span := f.To.Sub(f.From)
 	prevFilter := f
@@ -290,7 +290,7 @@ func (s *Service) workbenchSummary(
 		if row.UnavailableSources > 0 || row.Outcome == "retrieval_warning" {
 			unreadable++
 		}
-		if quality.QualityMatches(row, "attention") {
+		if quality.Matches(row, "attention") {
 			pendingQA++
 		}
 		if row.Interrupted || row.Outcome == "failed" || row.Outcome == "retrieval_warning" ||
@@ -550,7 +550,7 @@ func buildWorkbenchDays(from, to time.Time, curRows, prevRows []shared.QualityRo
 		key := r.CreatedAt.In(loc).Format("2006-01-02")
 		if idx, ok := indexByKey[key]; ok {
 			buckets[idx].Count++
-			if quality.QualityMatches(r, "attention") {
+			if quality.Matches(r, "attention") {
 				buckets[idx].Attention++
 			}
 		}

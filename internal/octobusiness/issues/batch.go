@@ -1,3 +1,5 @@
+// Package issues implements Octo issue lifecycle, contacts, remediation plans,
+// retests, and manual replies.
 package issues
 
 import (

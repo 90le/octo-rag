@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"time"
-	_ "time/tzdata"
+	_ "time/tzdata" // Embed IANA timezone database for report schedules.
 
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/octobusiness/shared"

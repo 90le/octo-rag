@@ -257,14 +257,14 @@ func (s *Service) QueryQualityV3(
 	}
 	filtered := make([]shared.QualityRow, 0, len(scopedRows))
 	for _, row := range scopedRows {
-		if !QualityMatchesV3(row, f.Outcome) {
+		if !MatchesV3(row, f.Outcome) {
 			continue
 		}
 		filtered = append(filtered, row)
 	}
 
-	stats := QualityStats(scopedRows)
-	stats.Counts = QualityCategoryCounts(scopedRows)
+	stats := Stats(scopedRows)
+	stats.Counts = CategoryCounts(scopedRows)
 	page := &shared.QualityPage{
 		Rows:       []shared.QualityRow{},
 		Libraries:  libraries,
@@ -360,7 +360,7 @@ func ParseQualityInboxV3(
 	}
 	evidence := shared.QualityTurn{}
 	_ = json.Unmarshal([]byte(input.Extra[shared.QualityTurnKey]), &evidence)
-	inbox := QualityInboxRow{
+	inbox := InboxRow{
 		MessageID: messageID,
 		Input:     rawInput,
 		Authority: rawAuthority,
@@ -372,7 +372,7 @@ func ParseQualityInboxV3(
 		ID:          messageID,
 		Question:    shared.LimitQualityText(question, 4000),
 		Answer:      shared.LimitQualityText(reply, 8000),
-		Outcome:     QualityOutcome(inbox, evidence),
+		Outcome:     Outcome(inbox, evidence),
 		CreatedAt:   createdAt,
 		SourceType:  srcType,
 		ScopeID:     authority.ScopeID,
@@ -401,12 +401,12 @@ func ParseQualityInboxV3(
 			"dm",
 			channelID,
 			input.UserID,
-			QualityQuestionKey(row.Question),
+			QuestionKey(row.Question),
 			strings.Join(sortedLibs, ","),
 		)
 	} else {
 		row.GroupKey = shared.Digest(authority.ScopeID, channelID,
-			QualityQuestionKey(row.Question), strings.Join(sortedLibs, ","))
+			QuestionKey(row.Question), strings.Join(sortedLibs, ","))
 	}
 	return row, true
 }
@@ -482,9 +482,9 @@ func (s *Service) EnrichQualityV3(ctx context.Context, tenant uint64, rows []sha
 	return nil
 }
 
-// QualityMatchesV3 implements the QualityMatchesV3 operation.
-func QualityMatchesV3(row shared.QualityRow, outcome string) bool {
-	return QualityMatches(row, outcome)
+// MatchesV3 implements the MatchesV3 operation.
+func MatchesV3(row shared.QualityRow, outcome string) bool {
+	return Matches(row, outcome)
 }
 
 func qualityStateRank(state string) int {
@@ -837,7 +837,7 @@ func (s *Service) AnalyzeQualityDM(
 	if err != nil {
 		return nil, err
 	}
-	signature := QualitySignature(excerpts)
+	signature := Signature(excerpts)
 	review := shared.QualityReview{
 		TenantID:  p.TenantID,
 		ChannelID: entry.ChannelID,
@@ -929,7 +929,7 @@ func (s *Service) RunQualityReviewsForTenant(ctx context.Context, tenant uint64,
 		return shared.ErrInvalid
 	}
 	now := time.Now().UTC()
-	tenantCtx := QualityWorkerContext(ctx, tenant)
+	tenantCtx := WorkerContext(ctx, tenant)
 	setting, err := s.ReadQualitySettings(tenantCtx, tenant)
 	if err != nil {
 		return err
@@ -943,8 +943,8 @@ func (s *Service) RunQualityReviewsForTenant(ctx context.Context, tenant uint64,
 	return errors.Join(discoveryErr, s.DispatchQualityReviews(tenantCtx, models, now, tenant))
 }
 
-// QualityWorkerContext implements the QualityWorkerContext operation.
-func QualityWorkerContext(ctx context.Context, tenant uint64) context.Context {
+// WorkerContext implements the WorkerContext operation.
+func WorkerContext(ctx context.Context, tenant uint64) context.Context {
 	const worker = "octo-quality-worker"
 	ctx = types.WithCaller(ctx, types.Caller{TenantID: tenant, UserID: worker, Role: types.TenantRoleAdmin})
 	ctx = types.WithExecutionTenant(ctx, tenant)
@@ -992,7 +992,7 @@ func (s *Service) DiscoverQualityReviews(ctx context.Context, now time.Time, sch
 			return errors.Join(discoveryErr, err)
 		}
 		s.QualityDiscoveryCursor.Store(setting.TenantID)
-		if err := schedule(QualityWorkerContext(discovery, setting.TenantID), setting, now); err != nil {
+		if err := schedule(WorkerContext(discovery, setting.TenantID), setting, now); err != nil {
 			discoveryErr = errors.Join(discoveryErr, err)
 		}
 	}
@@ -1016,7 +1016,7 @@ func (s *Service) PendingQualityReviews(ctx context.Context, now time.Time, tena
 		items = items.Where("tenant_id = ?", tenant)
 		usage = usage.Where("tenant_id = ?", tenant)
 	}
-	defaults := QualityDefaults(0)
+	defaults := Defaults(0)
 	var pending []shared.QualityReview
 	err := db.Table("(?) AS jobs", items).Select("jobs.*").
 		Joins("LEFT JOIN octo_quality_settings cfg ON cfg.tenant_id = jobs.tenant_id").
@@ -1038,7 +1038,7 @@ func (s *Service) DispatchQualityReviews(ctx context.Context, models shared.Qual
 	for _, item := range pending {
 		if _, seen := byTenant[item.TenantID]; !seen {
 			ids = append(ids, item.TenantID)
-			byTenant[item.TenantID] = QualityDefaults(item.TenantID)
+			byTenant[item.TenantID] = Defaults(item.TenantID)
 		}
 	}
 	var settings []shared.QualitySettings
@@ -1068,7 +1068,7 @@ dispatch:
 			break dispatch
 		case sem <- struct{}{}:
 		}
-		tenantCtx := QualityWorkerContext(ctx, item.TenantID)
+		tenantCtx := WorkerContext(ctx, item.TenantID)
 		setting := byTenant[item.TenantID]
 		if err := s.ReserveQualityAttempt(tenantCtx, item, setting); err != nil {
 			<-sem
@@ -1363,8 +1363,8 @@ func (s *Service) runQualityFindingInbox(
 	if err != nil {
 		return nil, err
 	}
-	signature := QualitySignature(excerpts)
-	fields := QualityFindingFields(model, finding, signature)
+	signature := Signature(excerpts)
+	fields := FindingFields(model, finding, signature)
 	fields["library_id"] = libraryID
 	fields["topic"] = gorm.Expr("CASE WHEN topic = '' THEN ? ELSE topic END", shared.LimitQualityText(finding.Topic, 120))
 	return fields, nil
@@ -1399,11 +1399,11 @@ func (s *Service) runQualityFinding(
 		return nil, err
 	}
 	current, err := s.QualityMaterials(ctx, fresh, input.LibraryID, freshRows)
-	signature := QualitySignature(excerpts)
-	if err != nil || signature != QualitySignature(current) {
+	signature := Signature(excerpts)
+	if err != nil || signature != Signature(current) {
 		return nil, shared.ErrConflict
 	}
-	fields := QualityFindingFields(model, finding, signature)
+	fields := FindingFields(model, finding, signature)
 	fields["topic"] = gorm.Expr("CASE WHEN topic = '' THEN ? ELSE topic END", shared.LimitQualityText(finding.Topic, 120))
 	return fields, nil
 }
@@ -1469,7 +1469,7 @@ func (s *Service) PreviewAgentTriageWithIssues(
 	matchersByKB := map[string][]issueMatcher{}
 	if openIssues != nil {
 		for _, iss := range openIssues.Items {
-			feat := QualityBigrams(iss.Title + " " + iss.OriginalMessage)
+			feat := Bigrams(iss.Title + " " + iss.OriginalMessage)
 			if len(feat) >= 2 {
 				matchersByKB[iss.KnowledgeBaseID] = append(matchersByKB[iss.KnowledgeBaseID], issueMatcher{
 					issue:    iss,
@@ -1566,7 +1566,7 @@ func (s *Service) PreviewAgentTriageWithIssues(
 			continue
 		}
 
-		qFeat := QualityBigrams(row.Question)
+		qFeat := Bigrams(row.Question)
 		bestSim := 0.0
 		var bestIssue *shared.Issue
 		if len(qFeat) >= 3 {
@@ -1652,11 +1652,11 @@ func (s *Service) SummarizeForOperationsReport(
 		if rows[i].Outcome == "suspected_gap" && rows[i].Repeats > 1 {
 			repeated++
 		}
-		if QualityMatches(rows[i], "attention") {
+		if Matches(rows[i], "attention") {
 			attentionPeople[rows[i].UserID] = true
 		}
 	}
-	stats := QualityStats(rows)
+	stats := Stats(rows)
 	summary := &shared.OperationalReportQualitySummary{
 		Stats:           stats,
 		Repeated:        repeated,
@@ -1672,7 +1672,7 @@ func (s *Service) SummarizeForOperationsReport(
 			if err = s.EnrichQuality(ctx, scope, previous); err != nil {
 				return nil, err
 			}
-			old := QualityStats(previous)
+			old := Stats(previous)
 			summary.Previous = map[string]int64{
 				"questions": int64(old.Questions), "people": int64(old.Users),
 				"unavailable": int64(old.Unavailable), "failed": int64(old.Failed),
@@ -1693,6 +1693,6 @@ func (s *Service) LoadOverviewForRichReport(
 	if len(rows) == 0 {
 		return nil, false, nil
 	}
-	stats := QualityStats(rows)
+	stats := Stats(rows)
 	return &stats, true, nil
 }
