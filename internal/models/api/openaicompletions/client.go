@@ -358,15 +358,19 @@ func (c *Client) decodeToolCalls(
 		} else if tc.Index != nil {
 			idx = *tc.Index
 		}
+		args := tc.Function.Arguments
+		if sanitized, changed := sanitizeDSMLInToolCallArguments(args); changed {
+			args = sanitized
+		}
 		call := types.LLMToolCall{
 			ID:       tc.ID,
 			Type:     orDefault(tc.Type, "function"),
-			Function: types.FunctionCall{Name: tc.Function.Name, Arguments: tc.Function.Arguments},
+			Function: types.FunctionCall{Name: tc.Function.Name, Arguments: args},
 		}
 		call.ProviderMetadata = c.extractToolCallMetadata(raw)
 		calls = append(calls, call)
 		deltas = append(deltas, api.ToolCallDelta{
-			Index: idx, ID: tc.ID, Type: tc.Type, Name: tc.Function.Name, Arguments: tc.Function.Arguments,
+			Index: idx, ID: tc.ID, Type: tc.Type, Name: tc.Function.Name, Arguments: args,
 		})
 	}
 	return calls, deltas, nil
@@ -502,6 +506,11 @@ func (c *Client) processStream(
 				assembler.LastFinishReason = "tool_calls"
 			}
 		}
+		if calls := assembler.OrderedToolCalls(); len(calls) > 0 {
+			if sanitized, changed := sanitizeDSMLInToolCalls(calls); changed {
+				assembler.ReplaceToolCalls(sanitized)
+			}
+		}
 		if len(reasoningDetails) > 0 {
 			merged, _ := json.Marshal(reasoningDetails)
 			assembler.ReasoningMetadata = types.ProviderMetadata{metadataReasoningDetails: merged}
@@ -591,6 +600,17 @@ func (c *Client) processStream(
 		}
 		if delta.FinishReason != "" {
 			flushDSML(&delta)
+			if len(delta.ToolCalls) > 0 {
+				d := delta
+				d.FinishReason = ""
+				assembler.Process(ch, d)
+				delta = api.Delta{FinishReason: delta.FinishReason}
+			}
+			if calls := assembler.OrderedToolCalls(); len(calls) > 0 {
+				if sanitized, changed := sanitizeDSMLInToolCalls(calls); changed {
+					assembler.ReplaceToolCalls(sanitized)
+				}
+			}
 		}
 		assembler.Process(ch, delta)
 	}

@@ -7,21 +7,26 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"mime/multipart"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 
+	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/brand"
+	"github.com/Tencent/WeKnora/internal/common"
 	"github.com/Tencent/WeKnora/internal/infrastructure/docparser"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/storageurl"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/Tencent/WeKnora/internal/utils"
+	"github.com/google/uuid"
 )
 
 // imCitationTagRe matches inline citation tags produced by the agent pipeline.
@@ -147,11 +152,51 @@ func imQAFailureReply(err error) string {
 	return imErrorFallback
 }
 
+func isIMSandboxToolCall(toolName string, args map[string]interface{}) bool {
+	if isIMSandboxWriteTool(toolName) || isIMSandboxOutputWriteArgs(toolName, args) {
+		return true
+	}
+	name := strings.ToLower(strings.TrimSpace(toolName))
+	if name == "" {
+		return false
+	}
+	if strings.HasPrefix(name, "sandbox_") {
+		return true
+	}
+	switch name {
+	case agenttools.ToolListSandboxFiles,
+		agenttools.LegacyToolReadSandboxFile,
+		agenttools.ToolWriteSkillFile,
+		agenttools.ToolEditSkillFile,
+		agenttools.ToolWorkWait,
+		agenttools.ToolWorkCancel,
+		"write_script",
+		"apply_patch",
+		"local_browser",
+		"shell":
+		return true
+	default:
+		return false
+	}
+}
+
+func markIMSandboxToolUsed(ctx context.Context, toolName string, args map[string]interface{}) {
+	if !isIMSandboxToolCall(toolName, args) {
+		return
+	}
+	if st := imTurnStateFromContext(ctx); st != nil && st.sandboxUsed != nil {
+		st.sandboxUsed.Store(true)
+	}
+}
+
 func imQAFailureReplyForContext(ctx context.Context, err error) string {
 	answer := imQAFailureReply(err)
 	grant, ok := types.IMSandboxGrantFromContext(ctx)
 	if ok && (grant.AllowShell || grant.AllowSkills || grant.AllowProject) &&
 		(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+		if st := imTurnStateFromContext(ctx); st != nil && st.sandboxUsed != nil && !st.sandboxUsed.Load() {
+			return answer
+		}
 		return answer + "\n未完成的沙箱临时文件可能丢失；已交付的文件不受影响。"
 	}
 	return answer
@@ -358,11 +403,178 @@ type imDownloadedAttachment struct {
 	content  []byte
 }
 
+type imPreparedAttachment struct {
+	attachment    types.MessageAttachment
+	content       []byte
+	parsedContent string
+	parsed        bool
+	mimeType      string
+}
+
+const imTemporaryAttachmentTTL = 24 * time.Hour
+
+func effectiveIMAttachmentMaxBytes() int64 {
+	limit := int64(maxIMAttachmentBytes)
+	if cfgMax := utils.GetMaxFileSizeMB() * 1024 * 1024; cfgMax > 0 && cfgMax < limit {
+		return cfgMax
+	}
+	return limit
+}
+
+func (s *Service) resolveIMAttachmentFileService(
+	ctx context.Context, tenant *types.Tenant, tenantID uint64,
+) interfaces.FileService {
+	if tenant == nil && tenantID != 0 {
+		if s.tenantService != nil {
+			if loaded, err := s.tenantService.GetTenantByID(ctx, tenantID); err == nil && loaded != nil {
+				tenant = loaded
+			}
+		}
+		if tenant == nil {
+			tenant = &types.Tenant{ID: tenantID}
+		}
+	}
+	resolver := newIMFileServiceResolver(tenant, s.defaultFileSvc, s.storageResolver).WithContext(ctx)
+	if svc := resolver.ResolveFileService(""); svc != nil {
+		return svc
+	}
+	if s.storageResolver != nil && tenant != nil {
+		if svc, _, err := s.storageResolver.ResolveFileService(
+			ctx, tenant, "", "", storageurl.LocalStorageBaseDir(),
+		); err == nil && svc != nil {
+			return svc
+		}
+	}
+	return s.defaultFileSvc
+}
+
+func (s *Service) persistPreparedIMAttachments(
+	ctx context.Context,
+	session *types.Session,
+	tenant *types.Tenant,
+	prepared []imPreparedAttachment,
+) (types.MessageAttachments, error) {
+	out := make(types.MessageAttachments, len(prepared))
+	for i := range prepared {
+		out[i] = prepared[i].attachment
+	}
+	if s.db == nil || (s.defaultFileSvc == nil && s.storageResolver == nil) ||
+		session == nil || session.TenantID == 0 || strings.TrimSpace(session.ID) == "" || len(prepared) == 0 {
+		return out, nil
+	}
+	fileSvc := s.resolveIMAttachmentFileService(ctx, tenant, session.TenantID)
+	if fileSvc == nil {
+		return out, nil
+	}
+	maxBytes := effectiveIMAttachmentMaxBytes()
+	for i := range prepared {
+		item := &prepared[i]
+		safeName, err := utils.SafeFileName(item.attachment.FileName)
+		if err != nil {
+			return nil, fmt.Errorf("unsafe attachment filename: %w", err)
+		}
+		if int64(len(item.content)) <= 0 || int64(len(item.content)) > maxBytes {
+			return nil, fmt.Errorf("attachment exceeds the %d-byte limit", maxBytes)
+		}
+		storageName := fmt.Sprintf("chat_attachment_%s%s", uuid.NewString()[:12], item.attachment.FileType)
+		resourceRef, err := fileSvc.SaveBytes(ctx, item.content, session.TenantID, storageName, false)
+		if err != nil {
+			logger.Warnf(ctx, "[IM] failed to store IM attachment bytes for %q: %v", safeName, err)
+			continue
+		}
+		now := time.Now()
+		doc := &types.TemporaryDocument{
+			ID:          uuid.NewString(),
+			TenantID:    session.TenantID,
+			SessionID:   session.ID,
+			ResourceRef: resourceRef,
+			FileName:    safeName,
+			FileType:    item.attachment.FileType,
+			MimeType:    item.mimeType,
+			FileSize:    int64(len(item.content)),
+			Status:      types.TemporaryDocumentStatusUploaded,
+			ExpiresAt:   now.Add(imTemporaryAttachmentTTL),
+		}
+		if item.parsed {
+			cleanText := common.CleanInvalidUTF8(item.parsedContent)
+			doc.Status = types.TemporaryDocumentStatusReady
+			doc.Content = cleanText
+			doc.TokenCount = utf8.RuneCountInString(cleanText) / 2
+			doc.ReadyAt = &now
+		}
+		if err := s.db.WithContext(ctx).Create(doc).Error; err != nil {
+			logger.Warnf(ctx, "[IM] failed to persist TemporaryDocument for %q: %v", safeName, err)
+			if delErr := fileSvc.DeleteFile(context.WithoutCancel(ctx), resourceRef); delErr != nil {
+				logger.Warnf(ctx, "[IM] rollback DeleteFile failed for %q: %v", resourceRef, delErr)
+			}
+			continue
+		}
+		if _, isRes := types.ParseResourcePath(resourceRef); isRes && s.resourceCatalog != nil {
+			if bindErr := s.resourceCatalog.Bind(
+				ctx, resourceRef, types.ResourceOwnerTemporaryDocument, doc.ID, types.ResourceRelationSourceFile,
+			); bindErr != nil {
+				logger.Warnf(ctx, "[IM] failed to bind TemporaryDocument resource for %q: %v", safeName, bindErr)
+				_ = s.db.WithContext(context.WithoutCancel(ctx)).
+					Where("id = ? AND tenant_id = ? AND session_id = ?", doc.ID, session.TenantID, session.ID).
+					Delete(&types.TemporaryDocument{}).Error
+				_ = fileSvc.DeleteFile(context.WithoutCancel(ctx), resourceRef)
+				continue
+			}
+		}
+		out[i].ID = doc.ID
+		out[i].URL = doc.ResourceRef
+		out[i].FileName = safeName
+		if doc.Status == types.TemporaryDocumentStatusReady && out[i].Content != "" {
+			out[i].TokenCount = doc.TokenCount
+			if out[i].IsTruncated {
+				out[i].ContentMode = types.AttachmentContentModeOnDemand
+			} else {
+				out[i].ContentMode = types.AttachmentContentModeFull
+			}
+		}
+	}
+	return out, nil
+}
+
+// prepareIMAttachmentsForSession downloads, parses, and durably persists IM
+// attachments (when db and file storage are configured) for the admitted session.
+func (s *Service) prepareIMAttachmentsForSession(
+	ctx context.Context,
+	session *types.Session,
+	tenant *types.Tenant,
+	msg *IncomingMessage,
+	adapter Adapter,
+) (types.MessageAttachments, []string, *imDownloadedAttachment, error) {
+	prepared, images, downloaded, err := s.prepareIMAttachmentsRaw(ctx, msg, adapter)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	attachments, err := s.persistPreparedIMAttachments(ctx, session, tenant, prepared)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return attachments, images, downloaded, nil
+}
+
 // prepareIMAttachments downloads an IM attachment and exposes its parsed text
 // (and, for images, a bounded data URI) to the QA pipeline. This is separate
 // from the optional background knowledge-base save.
 func (s *Service) prepareIMAttachments(ctx context.Context, msg *IncomingMessage, adapter Adapter) (types.MessageAttachments, []string, *imDownloadedAttachment, error) {
-	attachments, images, downloaded, err := s.prepareIMOwnAttachments(ctx, msg, adapter)
+	prepared, images, downloaded, err := s.prepareIMAttachmentsRaw(ctx, msg, adapter)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	attachments := make(types.MessageAttachments, len(prepared))
+	for i := range prepared {
+		attachments[i] = prepared[i].attachment
+	}
+	return attachments, images, downloaded, nil
+}
+
+func (s *Service) prepareIMAttachmentsRaw(
+	ctx context.Context, msg *IncomingMessage, adapter Adapter,
+) ([]imPreparedAttachment, []string, *imDownloadedAttachment, error) {
+	prepared, images, downloaded, err := s.prepareIMOwnAttachments(ctx, msg, adapter)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -370,14 +582,14 @@ func (s *Service) prepareIMAttachments(ctx context.Context, msg *IncomingMessage
 	// this admitted turn, shares the same total budget, never replaces a failed
 	// turn, and is never saved to a knowledge base.
 	used := int64(0)
-	for _, attachment := range attachments {
-		used += attachment.FileSize
+	for _, item := range prepared {
+		used += item.attachment.FileSize
 	}
-	if quoted, urls, ok := s.prepareIMQuotedAttachment(ctx, msg, adapter, int64(maxIMAttachmentBytes)-used); ok {
-		attachments = append(attachments, quoted)
+	if quoted, urls, ok := s.prepareIMQuotedAttachment(ctx, msg, adapter, effectiveIMAttachmentMaxBytes()-used); ok {
+		prepared = append(prepared, quoted)
 		images = append(images, urls...)
 	}
-	return attachments, images, downloaded, nil
+	return prepared, images, downloaded, nil
 }
 
 // quotedAttachmentMessage returns the quoted file as a downloadable message.
@@ -397,10 +609,10 @@ func quotedAttachmentMessage(msg *IncomingMessage) *IncomingMessage {
 
 func (s *Service) prepareIMQuotedAttachment(
 	ctx context.Context, msg *IncomingMessage, adapter Adapter, remaining int64,
-) (types.MessageAttachment, []string, bool) {
+) (imPreparedAttachment, []string, bool) {
 	item := quotedAttachmentMessage(msg)
 	if item == nil {
-		return types.MessageAttachment{}, nil, false
+		return imPreparedAttachment{}, nil, false
 	}
 	// Do not mutate the shared quote value: persisted input and retries keep the original.
 	quote := *msg.Quote
@@ -408,35 +620,35 @@ func (s *Service) prepareIMQuotedAttachment(
 	downloader, ok := adapter.(FileDownloader)
 	if !ok {
 		quote.AttachmentError = "当前渠道不支持读取引用附件"
-		return types.MessageAttachment{}, nil, false
+		return imPreparedAttachment{}, nil, false
 	}
 	if item.FileSize < 0 {
 		quote.AttachmentError = "文件大小无效"
-		return types.MessageAttachment{}, nil, false
+		return imPreparedAttachment{}, nil, false
 	}
 	if item.FileSize > remaining || remaining <= 0 {
 		quote.AttachmentError = "文件超过大小限制"
-		return types.MessageAttachment{}, nil, false
+		return imPreparedAttachment{}, nil, false
 	}
 	attachmentCtx, cancel := context.WithTimeout(ctx, imAttachmentReadTimeout)
 	defer cancel()
-	attachment, urls, _, err := s.prepareIMAttachment(attachmentCtx, item, downloader, remaining)
+	prepared, urls, _, err := s.prepareIMAttachment(attachmentCtx, item, downloader, remaining)
 	if err != nil {
 		logger.Warnf(ctx, "[IM] quoted attachment unavailable: %v", err)
 		quote.AttachmentError = "下载或解析失败"
-		return types.MessageAttachment{}, nil, false
+		return imPreparedAttachment{}, nil, false
 	}
-	if strings.TrimSpace(attachment.Content) == "" && len(urls) == 0 {
+	if strings.TrimSpace(prepared.attachment.Content) == "" && len(urls) == 0 {
 		quote.AttachmentError = "格式暂不支持或未能提取内容"
-		return types.MessageAttachment{}, nil, false
+		return imPreparedAttachment{}, nil, false
 	}
 	quote.AttachmentReady = true
-	return attachment, urls, true
+	return prepared, urls, true
 }
 
 func (s *Service) prepareIMOwnAttachments(
 	ctx context.Context, msg *IncomingMessage, adapter Adapter,
-) (types.MessageAttachments, []string, *imDownloadedAttachment, error) {
+) ([]imPreparedAttachment, []string, *imDownloadedAttachment, error) {
 	var items []*IncomingMessage
 	standalone := msg.MessageType == MessageTypeFile || msg.MessageType == MessageTypeImage
 	if standalone {
@@ -460,10 +672,10 @@ func (s *Service) prepareIMOwnAttachments(
 	}
 	attachmentCtx, cancel := context.WithTimeout(ctx, imAttachmentReadTimeout)
 	defer cancel()
-	var attachments types.MessageAttachments
+	var preparedList []imPreparedAttachment
 	var images []string
 	var downloaded *imDownloadedAttachment
-	remaining := int64(maxIMAttachmentBytes)
+	remaining := effectiveIMAttachmentMaxBytes()
 	for _, item := range items {
 		if item == nil {
 			return nil, nil, nil, fmt.Errorf("invalid inline attachment")
@@ -471,7 +683,7 @@ func (s *Service) prepareIMOwnAttachments(
 		if !standalone && item.FileSize > maxIMVisionAttachmentBytes {
 			return nil, nil, nil, fmt.Errorf("inline image exceeds the vision size limit")
 		}
-		attachment, urls, file, err := s.prepareIMAttachment(attachmentCtx, item, downloader, remaining)
+		prepared, urls, file, err := s.prepareIMAttachment(attachmentCtx, item, downloader, remaining)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -481,19 +693,19 @@ func (s *Service) prepareIMOwnAttachments(
 			return nil, nil, nil, fmt.Errorf("inline image unavailable for vision")
 		}
 		remaining -= int64(len(file.content))
-		attachments = append(attachments, attachment)
+		preparedList = append(preparedList, prepared)
 		images = append(images, urls...)
 		if standalone {
 			downloaded = file
 		}
 	}
-	return attachments, images, downloaded, nil
+	return preparedList, images, downloaded, nil
 }
 
 func (s *Service) prepareIMAttachment(
 	attachmentCtx context.Context, msg *IncomingMessage, downloader FileDownloader, maxBytes int64,
-) (types.MessageAttachment, []string, *imDownloadedAttachment, error) {
-	empty := types.MessageAttachment{}
+) (imPreparedAttachment, []string, *imDownloadedAttachment, error) {
+	var empty imPreparedAttachment
 	if err := authorizeOctoTaskSideEffect(attachmentCtx); err != nil {
 		return empty, nil, nil, err
 	}
@@ -547,21 +759,37 @@ func (s *Service) prepareIMAttachment(
 	if err != nil {
 		logger.Warnf(attachmentCtx, "[IM] attachment parsing failed, continuing with attachment metadata: %v", err)
 	}
+	var (
+		parsed        bool
+		parsedContent string
+	)
 	if result != nil {
 		applyIMAttachmentTruncation(result.MarkdownContent, &attachment)
+		if result.Error == "" && (strings.TrimSpace(result.MarkdownContent) != "" || docparser.IsSimpleFormat(attachment.FileType)) {
+			parsed = true
+			parsedContent = result.MarkdownContent
+		}
 	}
+	mimeType := mime.TypeByExtension(attachment.FileType)
 	var imageURLs []string
 	if isImage && len(content) <= maxIMVisionAttachmentBytes {
 		mediaType := http.DetectContentType(content)
 		if !strings.HasPrefix(mediaType, "image/") {
 			return empty, nil, nil, fmt.Errorf("invalid image content type: %s", mediaType)
 		}
+		mimeType = mediaType
 		imageURLs = []string{"data:" + mediaType + ";base64," + base64.StdEncoding.EncodeToString(content)}
 	} else if isImage {
 		logger.Warnf(attachmentCtx, "[IM] image is too large for direct vision input: size=%d limit=%d",
 			len(content), maxIMVisionAttachmentBytes)
 	}
-	return attachment, imageURLs, &imDownloadedAttachment{fileName: fileName, content: content}, nil
+	return imPreparedAttachment{
+		attachment:    attachment,
+		content:       content,
+		parsedContent: parsedContent,
+		parsed:        parsed,
+		mimeType:      mimeType,
+	}, imageURLs, &imDownloadedAttachment{fileName: fileName, content: content}, nil
 }
 
 func applyIMAttachmentTruncation(content string, attachment *types.MessageAttachment) {

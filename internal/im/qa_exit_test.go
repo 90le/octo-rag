@@ -212,6 +212,149 @@ func TestIMQACompleteBeforeError(t *testing.T) {
 	}
 }
 
+func TestIMZeroStepNormalChatCancelSkipsSandboxWarning(t *testing.T) {
+	newGrantCtx := func(base context.Context) context.Context {
+		return types.WithIMSandboxGrant(base, types.IMSandboxGrant{
+			SessionID:  "session",
+			TenantID:   7,
+			ConfigID:   "cfg",
+			AllowShell: true,
+			Revalidate: func(context.Context) error { return nil },
+		})
+	}
+
+	for _, stream := range []bool{true, false} {
+		mode := "runQA"
+		if stream {
+			mode = "stream"
+		}
+
+		t.Run(mode+"/zero_step_cancel_skips_warning", func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(newGrantCtx(context.Background()))
+				defer cancel()
+
+				messages := &fullOutputMessageService{}
+				sender := &recordingStreamSender{}
+				service := &Service{
+					sessionService: &exitSessionService{run: func(runCtx context.Context, bus *event.EventBus) error {
+						// Non-sandbox tools like thinking must NOT flip sandboxUsed.
+						_ = bus.Emit(runCtx, event.Event{
+							Type: event.EventAgentToolCall,
+							Data: event.AgentToolCallData{ToolCallID: "tc-think", ToolName: "thinking"},
+						})
+						<-runCtx.Done()
+						return runCtx.Err()
+					}},
+					messageService: messages,
+					streamManager:  &fullOutputStreamManager{},
+				}
+
+				customAgent := &types.CustomAgent{Config: types.CustomAgentConfig{AgentMode: types.AgentModeSmartReasoning}}
+				session := &types.Session{ID: "session", TenantID: 7}
+				done := make(chan qaExitResult, 1)
+				go func() {
+					if stream {
+						err := service.handleMessageStream(
+							ctx,
+							&IncomingMessage{Platform: PlatformFeishu, UserID: "user", Content: "你好"},
+							session, customAgent, nil, nil, nil, sender, nil, "user", nil,
+						)
+						_, final, _ := sender.snapshot()
+						done <- qaExitResult{answer: final, err: err}
+						return
+					}
+					answer, err := service.runQA(ctx, session, "你好", customAgent, nil, nil, nil, "user", nil)
+					done <- qaExitResult{answer: answer, err: err}
+				}()
+
+				synctest.Wait()
+				cancel()
+				synctest.Wait()
+
+				got := <-done
+				if stream {
+					require.NoError(t, got.err)
+					require.Equal(t, imCancelledFallback, got.answer)
+					require.NotContains(t, got.answer, "未完成的沙箱临时文件可能丢失")
+				} else {
+					require.ErrorIs(t, got.err, context.Canceled)
+				}
+				stored := messages.latestUpdate()
+				require.NotNil(t, stored)
+				require.Equal(t, imCancelledFallback, stored.Content)
+				require.NotContains(t, stored.Content, "未完成的沙箱临时文件可能丢失")
+			})
+		})
+
+		for _, toolName := range []string{
+			"shell_exec",
+			"write_sandbox_file",
+			"edit_sandbox_file",
+			"write_script",
+			"apply_patch",
+			"sandbox_ls",
+			"local_browser",
+		} {
+			t.Run(mode+"/sandbox_used_cancel_keeps_warning/"+toolName, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					ctx, cancel := context.WithCancel(newGrantCtx(context.Background()))
+					defer cancel()
+
+					messages := &fullOutputMessageService{}
+					sender := &recordingStreamSender{}
+					service := &Service{
+						sessionService: &exitSessionService{run: func(runCtx context.Context, bus *event.EventBus) error {
+							require.NoError(t, bus.EmitAndWait(runCtx, event.Event{
+								Type: event.EventAgentToolCall,
+								Data: event.AgentToolCallData{ToolCallID: "tc-sandbox", ToolName: toolName},
+							}))
+							<-runCtx.Done()
+							return runCtx.Err()
+						}},
+						messageService: messages,
+						streamManager:  &fullOutputStreamManager{},
+					}
+
+					customAgent := &types.CustomAgent{Config: types.CustomAgentConfig{AgentMode: types.AgentModeSmartReasoning}}
+					session := &types.Session{ID: "session", TenantID: 7}
+					done := make(chan qaExitResult, 1)
+					go func() {
+						if stream {
+							err := service.handleMessageStream(
+								ctx,
+								&IncomingMessage{Platform: PlatformFeishu, UserID: "user", Content: "执行沙箱任务"},
+								session, customAgent, nil, nil, nil, sender, nil, "user", nil,
+							)
+							_, final, _ := sender.snapshot()
+							done <- qaExitResult{answer: final, err: err}
+							return
+						}
+						answer, err := service.runQA(ctx, session, "执行沙箱任务", customAgent, nil, nil, nil, "user", nil)
+						done <- qaExitResult{answer: answer, err: err}
+					}()
+
+					synctest.Wait()
+					cancel()
+					synctest.Wait()
+
+					got := <-done
+					if stream {
+						require.NoError(t, got.err)
+						require.Contains(t, got.answer, imCancelledFallback)
+						require.Contains(t, got.answer, "未完成的沙箱临时文件可能丢失")
+					} else {
+						require.ErrorIs(t, got.err, context.Canceled)
+					}
+					stored := messages.latestUpdate()
+					require.NotNil(t, stored)
+					require.Contains(t, stored.Content, "未完成的沙箱临时文件可能丢失")
+				})
+			})
+		}
+	}
+}
+
 func TestIMQAWaitsForPendingEvents(t *testing.T) {
 	for _, stream := range []bool{true, false} {
 		mode := "runQA"

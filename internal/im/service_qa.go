@@ -426,6 +426,7 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 	ctx = withIMTurnState(ctx, func(s *imTurnState) {
 		s.inflight = entry
 	})
+	ctx = ensureIMSandboxUsedState(ctx)
 
 	// Check if a pre-execution /stop was issued while this request was queued.
 	if entry.native == nil && s.checkAndClearStopMarker(ctx, req.userKey) {
@@ -626,7 +627,7 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 	if hasFiles {
 		display.report("attachment")
 	}
-	attachments, imageURLs, downloaded, err := s.prepareIMAttachments(ctx, req.msg, req.adapter)
+	attachments, imageURLs, downloaded, err := s.prepareIMAttachmentsForSession(ctx, req.session, req.tenant, req.msg, req.adapter)
 	if hasFiles {
 		if err != nil || len(attachments) == 0 || (req.msg.Quote != nil && req.msg.Quote.AttachmentError != "") {
 			display.report("attachment:failed")
@@ -891,6 +892,7 @@ func (s *Service) handleMessageFullOutput(
 	userKey string,
 	tenant *types.Tenant,
 ) error {
+	ctx = ensureIMSandboxUsedState(ctx)
 	ctx = withOctoBusinessPort(ctx, s.octoBusiness)
 	ctx = event.EnsureCompletionEvidence(ctx)
 	ctx, _ = ensureIMCompletionState(ctx)
@@ -1151,6 +1153,7 @@ func (s *Service) failIMReply(ctx context.Context, msg *types.Message, err error
 // to avoid API rate-limiting.
 func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage, session *types.Session, customAgent *types.CustomAgent, kbIDs []string, attachments types.MessageAttachments, imageURLs []string, streamer StreamSender, adapter Adapter, userKey string, tenant *types.Tenant) error {
 	// Start the stream on the IM platform (e.g., create Feishu streaming card)
+	ctx = ensureIMSandboxUsedState(ctx)
 	ctx = withOctoBusinessPort(ctx, s.octoBusiness)
 	ctx = event.EnsureCompletionEvidence(ctx)
 	streamID, err := streamer.StartStream(ctx, msg)
@@ -1371,6 +1374,7 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 			return nil
 		}
 		markIMSandboxWriteToolCall(ctx, data.ToolName, data.Arguments)
+		markIMSandboxToolUsed(ctx, data.ToolName, data.Arguments)
 		bufMu.Lock()
 		// The provider may announce a call before it streams a preamble, then
 		// send a second event with the same ID when the cut-off call is refused.
@@ -1809,6 +1813,7 @@ loop:
 
 // fallbackNonStream is used when streaming initialization fails.
 func (s *Service) fallbackNonStream(ctx context.Context, msg *IncomingMessage, session *types.Session, customAgent *types.CustomAgent, kbIDs []string, attachments types.MessageAttachments, imageURLs []string, adapter Adapter, userKey string, tenant *types.Tenant) error {
+	ctx = ensureIMSandboxUsedState(ctx)
 	ctx = withOctoBusinessPort(ctx, s.octoBusiness)
 	ctx = event.EnsureCompletionEvidence(ctx)
 	ctx, _ = ensureIMCompletionState(ctx)
@@ -1848,6 +1853,7 @@ func (s *Service) fallbackNonStream(ctx context.Context, msg *IncomingMessage, s
 // runQA executes the WeKnora QA pipeline and returns the full answer text.
 func (s *Service) runQA(ctx context.Context, session *types.Session, query string, customAgent *types.CustomAgent, kbIDs []string, attachments types.MessageAttachments, imageURLs []string, userKey string, quote *QuotedMessage) (string, error) {
 	useAgent := customAgent != nil && customAgent.IsAgentMode()
+	ctx = ensureIMSandboxUsedState(ctx)
 	ctx = withOctoBusinessPort(ctx, s.octoBusiness)
 	ctx = event.EnsureCompletionEvidence(ctx)
 	ctx = s.businessPort().EnsureRetrievalTrace(ctx)
@@ -1859,6 +1865,7 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 	eventBus.On(event.EventAgentToolCall, func(_ context.Context, evt event.Event) error {
 		if data, ok := evt.Data.(event.AgentToolCallData); ok {
 			markIMSandboxWriteToolCall(ctx, data.ToolName, data.Arguments)
+			markIMSandboxToolUsed(ctx, data.ToolName, data.Arguments)
 		}
 		return nil
 	})

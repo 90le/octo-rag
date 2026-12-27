@@ -81,6 +81,8 @@ func agentAttachmentParseWait(config *types.AgentConfig) time.Duration {
 // registerAttachmentReader adds attachment:// to read_file when the session
 // has at least one stored attachment. It follows the session's content rather
 // than the tool allowlist: a file the user sent must stay readable.
+// SessionAttachments returns attachments in creation order, matching
+// stageSessionAttachments so attachment://1 aligns with the first staged slot.
 func (s *agentService) registerAttachmentReader(
 	ctx context.Context, registry *tools.ToolRegistry, config *types.AgentConfig, sessionID string,
 ) *attachment.Reader {

@@ -2,12 +2,15 @@ package im
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"reflect"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -16,6 +19,111 @@ import (
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 )
+
+const redisKeyOctoBotLeader = "im:ws:octo:bot:"
+
+var (
+	octoBotReservationsMu sync.Mutex
+	octoBotReservations   = make(map[*Service]map[string]string)
+)
+
+func octoBotLeaderKey(ch *IMChannel) (string, bool) {
+	if ch == nil || !ch.isOcto() {
+		return "", false
+	}
+	cfg, err := ParseCredentials(ch.Credentials)
+	if err != nil {
+		return "", false
+	}
+	accountID := strings.TrimSpace(GetString(cfg, "account_id"))
+	botUID := strings.TrimSpace(GetString(cfg, "bot_uid"))
+	if accountID == "" || botUID == "" {
+		return "", false
+	}
+	sum := sha256.Sum256([]byte(accountID + "\x00" + botUID))
+	return hex.EncodeToString(sum[:16]), true
+}
+
+func (s *Service) octoBotLeaderToken(channelID string) string {
+	return s.instanceID + ":" + channelID
+}
+
+func (s *Service) reserveOctoBotInProcess(channel *IMChannel) (string, string) {
+	botHash, ok := octoBotLeaderKey(channel)
+	if !ok {
+		return "", ""
+	}
+	s.mu.RLock()
+	for id, cs := range s.channels {
+		if id == channel.ID || cs == nil {
+			continue
+		}
+		if otherHash, otherOK := octoBotLeaderKey(cs.Channel); otherOK && otherHash == botHash {
+			s.mu.RUnlock()
+			return botHash, id
+		}
+	}
+	s.mu.RUnlock()
+
+	octoBotReservationsMu.Lock()
+	defer octoBotReservationsMu.Unlock()
+	byBot := octoBotReservations[s]
+	if byBot == nil {
+		byBot = make(map[string]string)
+		octoBotReservations[s] = byBot
+	}
+	if owner, exists := byBot[botHash]; exists && owner != "" && owner != channel.ID {
+		return botHash, owner
+	}
+	byBot[botHash] = channel.ID
+	return botHash, ""
+}
+
+func (s *Service) releaseOctoBotInProcess(channelID, botHash string) {
+	octoBotReservationsMu.Lock()
+	defer octoBotReservationsMu.Unlock()
+	byBot := octoBotReservations[s]
+	if byBot == nil {
+		return
+	}
+	if botHash != "" {
+		if owner, ok := byBot[botHash]; ok && owner == channelID {
+			delete(byBot, botHash)
+		}
+	} else {
+		for k, owner := range byBot {
+			if owner == channelID {
+				delete(byBot, k)
+			}
+		}
+	}
+	if len(byBot) == 0 {
+		delete(octoBotReservations, s)
+	}
+}
+
+func (s *Service) tryAcquireOctoBotLeader(botHash, channelID string) bool {
+	if s.redis == nil || botHash == "" {
+		return true
+	}
+	key := redisKeyOctoBotLeader + botHash
+	ok, err := s.redis.SetNX(context.Background(), key, s.octoBotLeaderToken(channelID), wsLeaderTTL).Result()
+	if err != nil {
+		logger.Warnf(context.Background(), "[IM] Redis Octo bot leader election failed for channel %s: %v", channelID, err)
+		return false
+	}
+	return ok
+}
+
+func (s *Service) releaseOctoBotLeader(botHash, channelID string) {
+	if s.redis == nil || botHash == "" {
+		return
+	}
+	key := redisKeyOctoBotLeader + botHash
+	if _, err := redislock.Release(context.Background(), s.redis, key, s.octoBotLeaderToken(channelID)); err != nil {
+		logger.Warnf(context.Background(), "[IM] Octo bot leader release failed for channel %s: %v", channelID, err)
+	}
+}
 
 // dedupCleanupLoop periodically cleans up expired entries from the dedup map.
 func (s *Service) dedupCleanupLoop() {
@@ -199,14 +307,35 @@ func (s *Service) StartChannel(channel *IMChannel) error {
 		s.finalizeChannelStop(channel.ID, existing, true)
 	}
 
+	// Reserve per-(account_id, bot_uid) in-process ownership so two enabled
+	// Octo channel rows sharing the same bot cannot start simultaneous
+	// Wukong connections and trigger server_disconnect_12 kick loops.
+	botHash, conflictChannelID := s.reserveOctoBotInProcess(channel)
+	if conflictChannelID != "" {
+		logger.Warnf(context.Background(),
+			"[IM] Octo channel %s blocked: (account_id, bot_uid) already active on channel %s",
+			channel.ID, conflictChannelID)
+		return fmt.Errorf("octo channel %s blocked: (account_id, bot_uid) already active on channel %s",
+			channel.ID, conflictChannelID)
+	}
+
 	// For WebSocket / long-poll channels, try leader election to avoid
 	// duplicate connections. Only one instance should actively poll or
 	// maintain a persistent connection for each channel.
 	if (channel.Mode == "websocket" || channel.Mode == "longpoll") && s.redis != nil {
 		acquired := s.tryAcquireWSLeader(channel.ID)
 		if !acquired {
+			s.releaseOctoBotInProcess(channel.ID, botHash)
 			logger.Infof(context.Background(),
 				"[IM] Channel %s %s owned by another instance, will retry", channel.ID, channel.Mode)
+			s.scheduleWSLeaderRetry(channel)
+			return nil
+		}
+		if botHash != "" && !s.tryAcquireOctoBotLeader(botHash, channel.ID) {
+			s.releaseWSLeader(channel.ID)
+			s.releaseOctoBotInProcess(channel.ID, botHash)
+			logger.Infof(context.Background(),
+				"[IM] Octo channel %s (account_id, bot_uid) owned by another active channel/instance, will retry", channel.ID)
 			s.scheduleWSLeaderRetry(channel)
 			return nil
 		}
@@ -217,10 +346,13 @@ func (s *Service) StartChannel(channel *IMChannel) error {
 
 // startChannelInternal does the actual adapter creation and registration.
 func (s *Service) startChannelInternal(channel *IMChannel, factory AdapterFactory) error {
+	botHash, _ := octoBotLeaderKey(channel)
 	// During a leadership retry the durable channel can have switched to
 	// a platform with no local extension. Do not strand the acquired lease.
 	if factory == nil {
 		s.releaseWSLeader(channel.ID)
+		s.releaseOctoBotLeader(botHash, channel.ID)
+		s.releaseOctoBotInProcess(channel.ID, botHash)
 		return fmt.Errorf("no adapter factory for platform: %s", channel.Platform)
 	}
 	// Build the message handler that delegates to HandleMessage with this channel's config
@@ -241,6 +373,8 @@ func (s *Service) startChannelInternal(channel *IMChannel, factory AdapterFactor
 	}
 	if err != nil {
 		s.releaseWSLeader(channel.ID) // release lock on failure
+		s.releaseOctoBotLeader(botHash, channel.ID)
+		s.releaseOctoBotInProcess(channel.ID, botHash)
 		return fmt.Errorf("create adapter: %w", err)
 	}
 	if setter, ok := adapter.(interface {
@@ -254,7 +388,7 @@ func (s *Service) startChannelInternal(channel *IMChannel, factory AdapterFactor
 	if (channel.Mode == "websocket" || channel.Mode == "longpoll") && s.redis != nil {
 		leaderCtx, lCancel := context.WithCancel(context.Background())
 		leaderCancel = lCancel
-		go s.wsLeaderRenewLoop(leaderCtx, channel.ID)
+		go s.wsLeaderRenewLoop(leaderCtx, channel.ID, botHash)
 	}
 
 	s.mu.Lock()
@@ -270,6 +404,8 @@ func (s *Service) startChannelInternal(channel *IMChannel, factory AdapterFactor
 			cancelFn()
 		}
 		s.releaseWSLeader(channel.ID)
+		s.releaseOctoBotLeader(botHash, channel.ID)
+		s.releaseOctoBotInProcess(channel.ID, botHash)
 		return fmt.Errorf("im service is stopped")
 	}
 	// Idempotency: another goroutine may have started this channel while
@@ -340,6 +476,8 @@ func (s *Service) finalizeChannelStop(channelID string, cs *channelState, releas
 	if !releaseLeader {
 		return
 	}
+	botHash, _ := octoBotLeaderKey(cs.Channel)
+	s.releaseOctoBotInProcess(channelID, botHash)
 	// For long-poll channels, do NOT release the leader lock immediately.
 	// Let it expire naturally via TTL so the old poll goroutine has time to
 	// fully drain before another instance takes over. This prevents a brief
@@ -350,6 +488,7 @@ func (s *Service) finalizeChannelStop(channelID string, cs *channelState, releas
 		logger.Infof(context.Background(), "[IM] Stopped longpoll channel: id=%s (leader lock will expire via TTL)", channelID)
 	} else {
 		s.releaseWSLeader(channelID)
+		s.releaseOctoBotLeader(botHash, channelID)
 		logger.Infof(context.Background(), "[IM] Stopped channel: id=%s", channelID)
 	}
 }
@@ -386,7 +525,7 @@ func (s *Service) releaseWSLeader(channelID string) {
 
 // wsLeaderRenewLoop periodically refreshes the leader lock TTL.
 // Stops when ctx is cancelled (channel stopped) or if the lock is lost.
-func (s *Service) wsLeaderRenewLoop(ctx context.Context, channelID string) {
+func (s *Service) wsLeaderRenewLoop(ctx context.Context, channelID, botHash string) {
 	key := RedisKeyLeader + channelID
 	ticker := time.NewTicker(wsLeaderRenewInterval)
 	defer ticker.Stop()
@@ -396,6 +535,9 @@ func (s *Service) wsLeaderRenewLoop(ctx context.Context, channelID string) {
 		case <-ticker.C:
 			// Compare ownership and renew atomically using the shared Lua script.
 			renewed, err := redislock.Renew(ctx, s.redis, key, s.instanceID, wsLeaderTTL)
+			if err == nil && renewed && botHash != "" {
+				renewed, err = redislock.Renew(ctx, s.redis, redisKeyOctoBotLeader+botHash, s.octoBotLeaderToken(channelID), wsLeaderTTL)
+			}
 			if err != nil || !renewed {
 				logger.Warnf(context.Background(),
 					"[IM] Lost leadership for channel %s, stopping adapter and scheduling recovery", channelID)
@@ -533,6 +675,19 @@ func (s *Service) wsLeaderRetryLoop(ctx context.Context, channel *IMChannel, sta
 					return
 				}
 				channel = fresh // use latest config (credentials/mode may have changed)
+				botHash, conflictChannelID := s.reserveOctoBotInProcess(channel)
+				if conflictChannelID != "" {
+					s.releaseWSLeader(channel.ID)
+					logger.Warnf(context.Background(),
+						"[IM] Octo channel %s retry skipped: (account_id, bot_uid) already active on channel %s",
+						channel.ID, conflictChannelID)
+					continue
+				}
+				if botHash != "" && !s.tryAcquireOctoBotLeader(botHash, channel.ID) {
+					s.releaseWSLeader(channel.ID)
+					s.releaseOctoBotInProcess(channel.ID, botHash)
+					continue
+				}
 				logger.Infof(context.Background(),
 					"[IM] Acquired leadership for channel %s, starting adapter", channel.ID)
 				s.mu.RLock()

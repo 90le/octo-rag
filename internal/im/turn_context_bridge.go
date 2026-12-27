@@ -3,6 +3,7 @@ package im
 import (
 	"context"
 	"slices"
+	"sync/atomic"
 )
 
 // imTurnStateKey is unexported and deliberately NOT registered in
@@ -50,6 +51,7 @@ type imTurnState struct {
 	projectOutputUncertain  bool
 	relayAuthCache          RelayAuthCacheCarrier
 	sandboxUnavailable      bool
+	sandboxUsed             *atomic.Bool
 	inflight                *inflightEntry
 	sourceProof             *imSourceProof
 	teamProgress            *TeamProgressConfig
@@ -97,4 +99,18 @@ func withIMTurnState(ctx context.Context, mutate func(*imTurnState)) context.Con
 		mutate(next)
 	}
 	return context.WithValue(ctx, imTurnStateKey{}, next)
+}
+
+// ensureIMSandboxUsedState ensures the context carries an imTurnState with a
+// shared atomic sandbox-usage tracker so EventAgentToolCall and final failure
+// rendering observe the same per-turn state across child contexts.
+func ensureIMSandboxUsedState(ctx context.Context) context.Context {
+	if st := imTurnStateFromContext(ctx); st != nil && st.sandboxUsed != nil {
+		return ctx
+	}
+	return withIMTurnState(ctx, func(s *imTurnState) {
+		if s.sandboxUsed == nil {
+			s.sandboxUsed = &atomic.Bool{}
+		}
+	})
 }

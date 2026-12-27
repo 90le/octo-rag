@@ -1,14 +1,18 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"runtime/debug"
 	"sort"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/answerevidence"
@@ -570,6 +574,18 @@ func (e *AgentEngine) runToolCallAnswered(
 		}
 	}
 
+	if sanitizedRaw, changed := sanitizeDSMLToolArguments(tc.Function.Arguments); changed {
+		if tc.ModelArguments == "" {
+			tc.ModelArguments = tc.Function.Arguments
+		}
+		var cleanedArgs map[string]any
+		if json.Unmarshal([]byte(sanitizedRaw), &cleanedArgs) == nil && cleanedArgs != nil {
+			tc.Function.Arguments = sanitizedRaw
+			args = cleanedArgs
+			logger.Warnf(ctx, "%s Sanitized leaked DSML protocol fragment from tool arguments", toolTag)
+		}
+	}
+
 	// A named channel-project question has already received one authenticated
 	// source read per repository from the system-owned preflight. Prevent a
 	// model from spending the rest of the same turn repeatedly searching those
@@ -776,4 +792,404 @@ func webFetchValidatesReferences(tc types.LLMToolCall) bool {
 		}
 	}
 	return true
+}
+
+type agentDSMLTagSpan struct {
+	start   int
+	end     int
+	closing bool
+	name    string
+}
+
+func scanAgentDSMLTagsOutsideCode(s string) []agentDSMLTagSpan {
+	var tags []agentDSMLTagSpan
+	inFence := false
+	var fenceChar byte
+	fenceLen := 0
+	inlineTicks := 0
+
+	offset := 0
+	for offset < len(s) {
+		nl := strings.IndexByte(s[offset:], '\n')
+		lineStart := offset
+		var line string
+		if nl < 0 {
+			line = s[offset:]
+			offset = len(s)
+		} else {
+			line = s[offset : offset+nl]
+			offset += nl + 1
+		}
+		line = strings.TrimSuffix(line, "\r")
+
+		lead := 0
+		for lead < 3 && lead < len(line) && line[lead] == ' ' {
+			lead++
+		}
+		scanFrom := 0
+		if inFence {
+			if lead < len(line) && line[lead] == fenceChar {
+				run := 0
+				for lead+run < len(line) && line[lead+run] == fenceChar {
+					run++
+				}
+				if run >= fenceLen {
+					rest := line[lead+run:]
+					if strings.Trim(rest, " \t") == "" {
+						inFence = false
+						fenceChar = 0
+						fenceLen = 0
+						continue
+					}
+					if tag, ok := parseAgentDSMLTagAt(line, lead+run); ok && tag.closing {
+						inFence = false
+						fenceChar = 0
+						fenceLen = 0
+						scanFrom = lead + run
+					}
+				}
+			}
+			if inFence {
+				continue
+			}
+		} else if inlineTicks == 0 && lead < len(line) && (line[lead] == '`' || line[lead] == '~') {
+			ch := line[lead]
+			run := 0
+			for lead+run < len(line) && line[lead+run] == ch {
+				run++
+			}
+			if run >= 3 && (ch == '~' || !strings.ContainsRune(line[lead+run:], '`')) {
+				inFence = true
+				fenceChar = ch
+				fenceLen = run
+				continue
+			}
+		}
+		if strings.TrimSpace(line[scanFrom:]) == "" {
+			inlineTicks = 0
+			continue
+		}
+		for i := scanFrom; i < len(line); {
+			if inlineTicks == 0 && line[i] == '\\' && i+1 < len(line) && line[i+1] == '`' {
+				i += 2
+				continue
+			}
+			if line[i] == '`' {
+				run := 0
+				for i+run < len(line) && line[i+run] == '`' {
+					run++
+				}
+				if inlineTicks == 0 {
+					inlineTicks = run
+				} else if run == inlineTicks {
+					inlineTicks = 0
+				}
+				i += run
+				continue
+			}
+			if inlineTicks == 0 && line[i] == '<' {
+				if tag, ok := parseAgentDSMLTagAt(s, lineStart+i); ok {
+					tags = append(tags, tag)
+					if tag.end > lineStart+len(line) {
+						offset = tag.end
+						break
+					}
+					i = tag.end - lineStart
+					continue
+				}
+			}
+			i++
+		}
+	}
+	return tags
+}
+
+func skipAgentDSMLPad(s string, i int) int {
+	for i < len(s) {
+		r, w := utf8.DecodeRuneInString(s[i:])
+		if r == ' ' || r == '\t' || r == '\u200b' {
+			i += w
+			continue
+		}
+		break
+	}
+	return i
+}
+
+func scanAgentDSMLBars(s string, i int) (int, int) {
+	count := 0
+	for count < 2 {
+		i = skipAgentDSMLPad(s, i)
+		if strings.HasPrefix(s[i:], "｜") {
+			i += len("｜")
+			count++
+			continue
+		}
+		if i < len(s) && s[i] == '|' {
+			i++
+			count++
+			continue
+		}
+		break
+	}
+	return i, count
+}
+
+func parseAgentDSMLTagAt(s string, pos int) (agentDSMLTagSpan, bool) {
+	if pos < 0 || pos >= len(s) || s[pos] != '<' {
+		return agentDSMLTagSpan{}, false
+	}
+	i := skipAgentDSMLPad(s, pos+1)
+	closing := false
+	if i < len(s) && s[i] == '/' {
+		closing = true
+		i = skipAgentDSMLPad(s, i+1)
+	}
+	var bars int
+	i, bars = scanAgentDSMLBars(s, i)
+	if bars < 1 {
+		return agentDSMLTagSpan{}, false
+	}
+	i = skipAgentDSMLPad(s, i)
+	if !strings.HasPrefix(s[i:], "DSML") {
+		return agentDSMLTagSpan{}, false
+	}
+	i += len("DSML")
+	i, bars = scanAgentDSMLBars(s, i)
+	if bars < 1 {
+		return agentDSMLTagSpan{}, false
+	}
+	i = skipAgentDSMLPad(s, i)
+
+	var name string
+	switch {
+	case strings.HasPrefix(s[i:], "function_calls"):
+		name = "function_calls"
+		i += len("function_calls")
+	case strings.HasPrefix(s[i:], "calls"):
+		name = "function_calls"
+		i += len("calls")
+	case strings.HasPrefix(s[i:], "invoke"):
+		name = "invoke"
+		i += len("invoke")
+	case strings.HasPrefix(s[i:], "parameter"):
+		name = "parameter"
+		i += len("parameter")
+	default:
+		return agentDSMLTagSpan{}, false
+	}
+	if i >= len(s) {
+		return agentDSMLTagSpan{}, false
+	}
+	r, _ := utf8.DecodeRuneInString(s[i:])
+	if r != '>' && r != ' ' && r != '\t' && r != '\r' && r != '\n' && r != '\u200b' {
+		return agentDSMLTagSpan{}, false
+	}
+	if closing {
+		i = skipAgentDSMLPad(s, i)
+		for i < len(s) && (s[i] == '\r' || s[i] == '\n') {
+			i++
+		}
+		i = skipAgentDSMLPad(s, i)
+		if i >= len(s) || s[i] != '>' {
+			return agentDSMLTagSpan{}, false
+		}
+		return agentDSMLTagSpan{start: pos, end: i + 1, closing: true, name: name}, true
+	}
+	inQuote := byte(0)
+	for i < len(s) {
+		ch := s[i]
+		if inQuote != 0 {
+			if ch == '\\' && i+1 < len(s) {
+				i += 2
+				continue
+			}
+			if ch == inQuote {
+				inQuote = 0
+			}
+			i++
+			continue
+		}
+		if ch == '"' || ch == '\'' {
+			inQuote = ch
+			i++
+			continue
+		}
+		if ch == '<' {
+			return agentDSMLTagSpan{}, false
+		}
+		if ch == '>' {
+			return agentDSMLTagSpan{start: pos, end: i + 1, closing: false, name: name}, true
+		}
+		i++
+	}
+	return agentDSMLTagSpan{}, false
+}
+
+func stripLeakedAgentDSMLTail(s string) (string, bool) {
+	if !strings.Contains(s, "DSML") {
+		return s, false
+	}
+	tags := scanAgentDSMLTagsOutsideCode(s)
+	if len(tags) == 0 {
+		return s, false
+	}
+
+	var stack []int
+	matchedOpener := make([]int, len(tags))
+	for i := range matchedOpener {
+		matchedOpener[i] = -1
+	}
+	firstUnmatchedClose := -1
+	for i, tag := range tags {
+		if !tag.closing {
+			stack = append(stack, i)
+			continue
+		}
+		matchPos := -1
+		for k := len(stack) - 1; k >= 0; k-- {
+			if tags[stack[k]].name == tag.name {
+				matchPos = k
+				break
+			}
+		}
+		if matchPos < 0 {
+			if firstUnmatchedClose < 0 {
+				firstUnmatchedClose = i
+			}
+			continue
+		}
+		matchedOpener[i] = stack[matchPos]
+		stack = stack[:matchPos]
+	}
+
+	validProtocolTail := func(fromIdx int) bool {
+		last := tags[len(tags)-1]
+		if (last.closing || last.name != "parameter") && strings.TrimSpace(s[last.end:]) != "" {
+			return false
+		}
+		for k := fromIdx; k+1 < len(tags); k++ {
+			cur, next := tags[k], tags[k+1]
+			if !cur.closing && cur.name == "parameter" && (next.name == "parameter" || next.closing) {
+				continue
+			}
+			if strings.TrimSpace(s[cur.end:next.start]) != "" {
+				return false
+			}
+		}
+		return true
+	}
+
+	walkBackBareParams := func(idx int) int {
+		for idx > 0 {
+			prev := idx - 1
+			if !tags[prev].closing {
+				if tags[prev].name == "parameter" {
+					idx = prev
+					continue
+				}
+				break
+			}
+			opener := matchedOpener[prev]
+			if opener < 0 || tags[opener].name == "function_calls" {
+				break
+			}
+			if strings.TrimSpace(s[tags[prev].end:tags[idx].start]) != "" {
+				break
+			}
+			idx = opener
+		}
+		return idx
+	}
+
+	cutIdx := -1
+	switch {
+	case firstUnmatchedClose >= 0:
+		if !validProtocolTail(firstUnmatchedClose) {
+			return s, false
+		}
+		cutIdx = walkBackBareParams(firstUnmatchedClose)
+	case len(stack) > 0:
+		top := stack[0]
+		if tags[top].name != "parameter" || !validProtocolTail(top) {
+			return s, false
+		}
+		cutIdx = walkBackBareParams(top)
+	default:
+		if tags[0].name == "parameter" && !tags[0].closing &&
+			len(tags) == 2 && tags[1].closing && tags[1].name == "parameter" &&
+			strings.TrimSpace(s[tags[1].end:]) == "" && tags[0].start > 0 {
+			r, _ := utf8.DecodeLastRuneInString(s[:tags[0].start])
+			if !unicode.IsSpace(r) {
+				cutIdx = 0
+			}
+		}
+	}
+
+	if cutIdx < 0 {
+		return s, false
+	}
+	trimmed := s[:tags[cutIdx].start]
+	if tags[cutIdx].name != "parameter" && !strings.Contains(strings.TrimRight(trimmed, "\r\n"), "\n") {
+		trimmed = strings.TrimRight(trimmed, "\r\n")
+	}
+	return trimmed, true
+}
+
+func sanitizeAgentDSMLValue(v any) (any, bool) {
+	switch val := v.(type) {
+	case string:
+		cleaned, changed := stripLeakedAgentDSMLTail(val)
+		if !changed {
+			return v, false
+		}
+		return cleaned, true
+	case map[string]any:
+		changed := false
+		for k, child := range val {
+			if cleaned, childChanged := sanitizeAgentDSMLValue(child); childChanged {
+				val[k] = cleaned
+				changed = true
+			}
+		}
+		return val, changed
+	case []any:
+		changed := false
+		for i, elem := range val {
+			if cleaned, elemChanged := sanitizeAgentDSMLValue(elem); elemChanged {
+				val[i] = cleaned
+				changed = true
+			}
+		}
+		return val, changed
+	default:
+		return v, false
+	}
+}
+
+func sanitizeDSMLToolArguments(args string) (string, bool) {
+	if !strings.Contains(args, "DSML") {
+		return args, false
+	}
+	dec := json.NewDecoder(strings.NewReader(args))
+	dec.UseNumber()
+	var obj map[string]any
+	if err := dec.Decode(&obj); err != nil || obj == nil {
+		return args, false
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err == nil {
+		return args, false
+	}
+	cleaned, changed := sanitizeAgentDSMLValue(obj)
+	if !changed {
+		return args, false
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(cleaned); err != nil {
+		return args, false
+	}
+	return strings.TrimSuffix(buf.String(), "\n"), true
 }
