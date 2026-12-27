@@ -2,8 +2,13 @@ package service
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
+	"fmt"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/yuin/goldmark"
@@ -196,4 +201,501 @@ func wikiWriteDroppedRowExamples(missing []string) []string {
 		return missing[:wikiWriteGuardLogLimit]
 	}
 	return missing
+}
+
+const (
+	wikiTablePreserveMinDataRows = 10
+	wikiTablePreserveMinBytes    = 2048
+	wikiTablePreservePrefix      = "<!-- WIKI_TABLE_PRESERVE:"
+	wikiTablePreserveSuffix      = " -->"
+	wikiTablePreserveRuleComment = "<!-- wiki_table_preserve_rule: keep every WIKI_TABLE_PRESERVE comment verbatim on its own line in order; emit only new or updated rows in a table right below the matching comment -->"
+)
+
+type markdownSegment struct {
+	text    string
+	isTable bool
+}
+
+// splitMarkdownTablesAndProse splits content into alternating prose and large
+// Markdown table segments using Goldmark's GFM table AST, normalizing CRLF first
+// and skipping tables inside fenced/indented code blocks or blockquotes.
+func splitMarkdownTablesAndProse(content string) []markdownSegment {
+	return splitMarkdownTablesAndProseWithMin(content, wikiTablePreserveMinDataRows, wikiTablePreserveMinBytes)
+}
+
+func splitMarkdownTablesAndProseWithMin(content string, minDataRows, minBytes int) []markdownSegment {
+	normalized := strings.ReplaceAll(content, "\r\n", "\n")
+	if normalized == "" {
+		return nil
+	}
+	source := []byte(normalized)
+	document := goldmark.New(goldmark.WithExtensions(extension.Table)).Parser().Parse(text.NewReader(source))
+
+	type tableSpan struct {
+		start, end int
+	}
+	var spans []tableSpan
+	lastEnd := 0
+
+	_ = ast.Walk(document, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		switch node.Kind() {
+		case ast.KindBlockquote, ast.KindFencedCodeBlock, ast.KindCodeBlock:
+			return ast.WalkSkipChildren, nil
+		case tableast.KindTable:
+			header := node.FirstChild()
+			if header == nil || header.Kind() != tableast.KindTableHeader {
+				return ast.WalkSkipChildren, nil
+			}
+			headerPos := header.Pos()
+			if headerPos < 0 || headerPos >= len(source) {
+				return ast.WalkSkipChildren, nil
+			}
+			lineStart := bytes.LastIndexByte(source[:headerPos], '\n') + 1
+			headerEndRel := bytes.IndexByte(source[lineStart:], '\n')
+			var headerLine []byte
+			if headerEndRel < 0 {
+				headerLine = source[lineStart:]
+			} else {
+				headerLine = source[lineStart : lineStart+headerEndRel]
+			}
+			if wikiWriteHeaderWidth(headerLine) != header.ChildCount() {
+				return ast.WalkSkipChildren, nil
+			}
+
+			var tableEnd int
+			dataRows := node.ChildCount() - 1
+			lastChild := node.LastChild()
+			if lastChild == nil || lastChild == header {
+				delimStart := lineStart + len(headerLine)
+				if delimStart < len(source) && source[delimStart] == '\n' {
+					delimStart++
+				}
+				delimEndRel := bytes.IndexByte(source[delimStart:], '\n')
+				if delimEndRel < 0 {
+					tableEnd = len(source)
+				} else {
+					tableEnd = delimStart + delimEndRel
+				}
+			} else {
+				lastPos := lastChild.Pos()
+				if lastPos < lineStart || lastPos >= len(source) {
+					return ast.WalkSkipChildren, nil
+				}
+				lastEndRel := bytes.IndexByte(source[lastPos:], '\n')
+				if lastEndRel < 0 {
+					tableEnd = len(source)
+				} else {
+					tableEnd = lastPos + lastEndRel
+				}
+			}
+
+			tableBytes := tableEnd - lineStart
+			qualifies := (minDataRows > 0 && dataRows >= minDataRows) || (minBytes > 0 && tableBytes >= minBytes)
+			if dataRows == 0 && minBytes == 0 {
+				qualifies = false
+			}
+			if !qualifies || lineStart < lastEnd {
+				return ast.WalkSkipChildren, nil
+			}
+			spans = append(spans, tableSpan{start: lineStart, end: tableEnd})
+			lastEnd = tableEnd
+			return ast.WalkSkipChildren, nil
+		}
+		return ast.WalkContinue, nil
+	})
+
+	if len(spans) == 0 {
+		return []markdownSegment{{text: normalized, isTable: false}}
+	}
+
+	segments := make([]markdownSegment, 0, len(spans)*2+1)
+	cursor := 0
+	for _, span := range spans {
+		if span.start > cursor {
+			segments = append(segments, markdownSegment{text: normalized[cursor:span.start], isTable: false})
+		}
+		segments = append(segments, markdownSegment{text: normalized[span.start:span.end], isTable: true})
+		cursor = span.end
+	}
+	if cursor < len(normalized) {
+		segments = append(segments, markdownSegment{text: normalized[cursor:], isTable: false})
+	}
+	return segments
+}
+
+func newWikiTablePreserveNonce(existing, newContent string) (string, error) {
+	var raw [16]byte
+	for range 16 {
+		if _, err := rand.Read(raw[:]); err != nil {
+			return "", fmt.Errorf("generate wiki table preserve nonce: %w", err)
+		}
+		nonce := hex.EncodeToString(raw[:])
+		markerPrefix := wikiTablePreservePrefix + nonce + ":"
+		if !strings.Contains(existing, markerPrefix) && !strings.Contains(newContent, markerPrefix) {
+			return nonce, nil
+		}
+	}
+	return "", errors.New("could not allocate unique wiki table preserve nonce")
+}
+
+func wikiTablePreserveMarker(nonce string, idx int) string {
+	return fmt.Sprintf("%s%s:%d%s", wikiTablePreservePrefix, nonce, idx, wikiTablePreserveSuffix)
+}
+
+func withWikiTablePreserveRule(content string) string {
+	if content == "" || strings.Contains(content, wikiTablePreserveRuleComment) {
+		return content
+	}
+	return wikiTablePreserveRuleComment + "\n\n" + content
+}
+
+func stripWikiTablePreserveRule(content string) string {
+	content = strings.ReplaceAll(content, wikiTablePreserveRuleComment+"\r\n\r\n", "")
+	content = strings.ReplaceAll(content, wikiTablePreserveRuleComment+"\n\n", "")
+	content = strings.ReplaceAll(content, wikiTablePreserveRuleComment+"\r\n", "")
+	content = strings.ReplaceAll(content, wikiTablePreserveRuleComment+"\n", "")
+	return strings.ReplaceAll(content, wikiTablePreserveRuleComment, "")
+}
+
+func extractWikiTablePlaceholders(
+	content, nonce string, startIdx, minDataRows, minBytes int,
+) (string, []string) {
+	segments := splitMarkdownTablesAndProseWithMin(content, minDataRows, minBytes)
+	if len(segments) == 0 {
+		return "", nil
+	}
+	var out strings.Builder
+	var extracted []string
+	for _, seg := range segments {
+		if seg.isTable {
+			out.WriteString(wikiTablePreserveMarker(nonce, startIdx+len(extracted)))
+			extracted = append(extracted, seg.text)
+		} else {
+			out.WriteString(seg.text)
+		}
+	}
+	return out.String(), extracted
+}
+
+type markdownTableRow struct {
+	identity  string
+	normCells []string
+	rawLine   string
+}
+
+func parseMarkdownTableRows(table string) (headerLine, delimLine string, headerWidth int, rows []markdownTableRow, ok bool) {
+	normalized := strings.ReplaceAll(table, "\r\n", "\n")
+	normalized = strings.TrimSuffix(normalized, "\n")
+	lines := strings.Split(normalized, "\n")
+	if len(lines) < 2 {
+		return "", "", 0, nil, false
+	}
+	headerWidth = wikiWriteHeaderWidth([]byte(lines[0]))
+	source := []byte(normalized)
+	document := goldmark.New(goldmark.WithExtensions(extension.Table)).Parser().Parse(text.NewReader(source))
+
+	var tableNode ast.Node
+	_ = ast.Walk(document, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		if entering && node.Kind() == tableast.KindTable {
+			tableNode = node
+			return ast.WalkStop, nil
+		}
+		return ast.WalkContinue, nil
+	})
+	if tableNode == nil {
+		return "", "", 0, nil, false
+	}
+	header := tableNode.FirstChild()
+	if header == nil || header.Kind() != tableast.KindTableHeader || header.ChildCount() != headerWidth {
+		return "", "", 0, nil, false
+	}
+	for row := header.NextSibling(); row != nil; row = row.NextSibling() {
+		if row.Kind() != tableast.KindTableRow {
+			continue
+		}
+		pos := row.Pos()
+		if pos < 0 || pos > len(source) {
+			return "", "", 0, nil, false
+		}
+		lineIdx := bytes.Count(source[:pos], []byte{'\n'})
+		if lineIdx < 2 || lineIdx >= len(lines) {
+			return "", "", 0, nil, false
+		}
+		normCells := make([]string, 0, row.ChildCount())
+		identity := ""
+		for cell := row.FirstChild(); cell != nil; cell = cell.NextSibling() {
+			norm := normalizeWikiWriteCell(string(cell.Lines().Value(source)))
+			if identity == "" && norm != "" {
+				identity = norm
+			}
+			normCells = append(normCells, norm)
+		}
+		rows = append(rows, markdownTableRow{
+			identity:  identity,
+			normCells: normCells,
+			rawLine:   lines[lineIdx],
+		})
+	}
+	return lines[0], lines[1], headerWidth, rows, true
+}
+
+func mergeMarkdownTableRows(baseTable, deltaTable string) (string, bool) {
+	headerLine, delimLine, baseWidth, baseRows, ok := parseMarkdownTableRows(baseTable)
+	if !ok {
+		return "", false
+	}
+	_, _, deltaWidth, deltaRows, ok := parseMarkdownTableRows(deltaTable)
+	if !ok || deltaWidth != baseWidth {
+		return "", false
+	}
+	if len(deltaRows) == 0 {
+		return baseTable, true
+	}
+
+	rowIndexByIdentity := make(map[string]int, len(baseRows))
+	for i, row := range baseRows {
+		if row.identity != "" {
+			if _, exists := rowIndexByIdentity[row.identity]; !exists {
+				rowIndexByIdentity[row.identity] = i
+			}
+		}
+	}
+
+	for _, dRow := range deltaRows {
+		if dRow.identity == "" {
+			if strings.TrimSpace(dRow.rawLine) != "" {
+				baseRows = append(baseRows, dRow)
+			}
+			continue
+		}
+		if idx, exists := rowIndexByIdentity[dRow.identity]; exists {
+			if !slices.Equal(baseRows[idx].normCells, dRow.normCells) {
+				baseRows[idx].rawLine = dRow.rawLine
+				baseRows[idx].normCells = dRow.normCells
+			}
+			continue
+		}
+		rowIndexByIdentity[dRow.identity] = len(baseRows)
+		baseRows = append(baseRows, dRow)
+	}
+
+	var out strings.Builder
+	out.WriteString(headerLine)
+	out.WriteByte('\n')
+	out.WriteString(delimLine)
+	for _, row := range baseRows {
+		out.WriteByte('\n')
+		out.WriteString(row.rawLine)
+	}
+	return out.String(), true
+}
+
+func validateAndRestoreWikiTablePlaceholders(
+	answer, nonce string, preservedTables []string, restore bool,
+) (string, []string, error) {
+	if len(preservedTables) == 0 {
+		return answer, nil, nil
+	}
+	normalized := strings.ReplaceAll(answer, "\r\n", "\n")
+	markerPrefix := wikiTablePreservePrefix + nonce + ":"
+	summaryLine, _ := splitSummaryLine(normalized)
+	if strings.Contains(summaryLine, markerPrefix) {
+		return "", nil, fmt.Errorf("%w: table preserve placeholder placed in summary line", errWikiRewriteQuality)
+	}
+
+	type placeholderMatch struct {
+		idx, start, end int
+	}
+	var matches []placeholderMatch
+	seen := make([]bool, len(preservedTables))
+	searchFrom := 0
+	for {
+		rel := strings.Index(normalized[searchFrom:], markerPrefix)
+		if rel < 0 {
+			break
+		}
+		start := searchFrom + rel
+		afterPrefix := start + len(markerPrefix)
+		endRel := strings.Index(normalized[afterPrefix:], wikiTablePreserveSuffix)
+		if endRel < 0 {
+			return "", nil, fmt.Errorf("%w: malformed table preserve placeholder", errWikiRewriteQuality)
+		}
+		idxStr := normalized[afterPrefix : afterPrefix+endRel]
+		idx, err := strconv.Atoi(idxStr)
+		if err != nil || idx < 0 || idx >= len(preservedTables) {
+			return "", nil, fmt.Errorf("%w: invalid table preserve placeholder index %q", errWikiRewriteQuality, idxStr)
+		}
+		if seen[idx] {
+			return "", nil, fmt.Errorf("%w: duplicate table preserve placeholder %d", errWikiRewriteQuality, idx)
+		}
+		seen[idx] = true
+		end := afterPrefix + endRel + len(wikiTablePreserveSuffix)
+		matches = append(matches, placeholderMatch{idx: idx, start: start, end: end})
+		searchFrom = end
+	}
+
+	if len(matches) < len(preservedTables) {
+		return "", nil, fmt.Errorf(
+			"%w: missing %d of %d preserved table placeholders",
+			ErrWikiWriteDroppedTableRows, len(preservedTables)-len(matches), len(preservedTables),
+		)
+	}
+	for i, m := range matches {
+		if m.idx != i {
+			return "", nil, fmt.Errorf(
+				"%w: reordered table preserve placeholder (got %d at position %d)",
+				errWikiRewriteQuality, m.idx, i,
+			)
+		}
+	}
+
+	updatedTables := slices.Clone(preservedTables)
+	var out strings.Builder
+	cursor := 0
+	for i, m := range matches {
+		segment := normalized[cursor:m.start]
+		if restore {
+			segment = trimTrailingHorizontalSpaceBeforeBlock(out.String(), segment)
+		}
+		out.WriteString(segment)
+		nextBoundary := len(normalized)
+		if i+1 < len(matches) {
+			nextBoundary = matches[i+1].start
+		}
+		tail := normalized[m.end:nextBoundary]
+		wsLen := 0
+		for wsLen < len(tail) && (tail[wsLen] == ' ' || tail[wsLen] == '\t' || tail[wsLen] == '\n') {
+			wsLen++
+		}
+		nextCursor := m.end
+		if wsLen < len(tail) && strings.ContainsRune(tail[:wsLen], '\n') {
+			segs := splitMarkdownTablesAndProseWithMin(tail[wsLen:], 1, 0)
+			if len(segs) > 0 && segs[0].isTable {
+				if merged, ok := mergeMarkdownTableRows(updatedTables[m.idx], segs[0].text); ok {
+					updatedTables[m.idx] = merged
+					nextCursor = m.end + wsLen + len(segs[0].text)
+				}
+			}
+		}
+		if restore {
+			ensureBlankLineBeforeTable(&out)
+			out.WriteString(updatedTables[m.idx])
+			nextCursor = ensureBlankLineAfterTable(&out, normalized, nextCursor)
+		} else {
+			out.WriteString(normalized[m.start:m.end])
+		}
+		cursor = nextCursor
+	}
+	out.WriteString(normalized[cursor:])
+	return out.String(), updatedTables, nil
+}
+
+func trimTrailingHorizontalSpaceBeforeBlock(prior, segment string) string {
+	combined := prior + segment
+	if combined == "" || strings.HasSuffix(combined, "\n") {
+		return segment
+	}
+	return strings.TrimRight(segment, " \t")
+}
+
+func ensureBlankLineBeforeTable(out *strings.Builder) {
+	s := out.String()
+	if s == "" || strings.HasSuffix(s, "\n\n") {
+		return
+	}
+	if strings.HasSuffix(s, "\n") {
+		if len(s) > 1 {
+			out.WriteByte('\n')
+		}
+		return
+	}
+	out.WriteString("\n\n")
+}
+
+func ensureBlankLineAfterTable(out *strings.Builder, normalized string, nextCursor int) int {
+	if nextCursor >= len(normalized) {
+		return nextCursor
+	}
+	suffix := normalized[nextCursor:]
+	if strings.HasPrefix(suffix, "\n\n") {
+		return nextCursor
+	}
+	if strings.HasPrefix(suffix, "\n") {
+		if len(suffix) > 1 {
+			out.WriteByte('\n')
+		}
+		return nextCursor
+	}
+	for nextCursor < len(normalized) && (normalized[nextCursor] == ' ' || normalized[nextCursor] == '\t') {
+		nextCursor++
+	}
+	if nextCursor >= len(normalized) {
+		return nextCursor
+	}
+	suffix = normalized[nextCursor:]
+	if strings.HasPrefix(suffix, "\n\n") {
+		return nextCursor
+	}
+	if strings.HasPrefix(suffix, "\n") {
+		if len(suffix) > 1 {
+			out.WriteByte('\n')
+		}
+		return nextCursor
+	}
+	out.WriteString("\n\n")
+	return nextCursor
+}
+
+func mergePreservedNewTables(content string, newTables []string) string {
+	if len(newTables) == 0 || content == "" {
+		return content
+	}
+	normalized := strings.ReplaceAll(content, "\r\n", "\n")
+	for _, nt := range newTables {
+		if len(wikiWriteMissingRowIdentities(nt, normalized)) == 0 {
+			continue
+		}
+		_, _, ntWidth, ntRows, ok := parseMarkdownTableRows(nt)
+		if !ok || len(ntRows) == 0 {
+			continue
+		}
+		ntSet := make(map[string]struct{}, len(ntRows))
+		for _, r := range ntRows {
+			if r.identity != "" {
+				ntSet[r.identity] = struct{}{}
+			}
+		}
+		segments := splitMarkdownTablesAndProseWithMin(normalized, 1, 0)
+		var out strings.Builder
+		replaced := false
+		for _, seg := range segments {
+			if !replaced && seg.isTable {
+				_, _, segWidth, segRows, segOK := parseMarkdownTableRows(seg.text)
+				if segOK && segWidth == ntWidth {
+					overlap := false
+					for _, sr := range segRows {
+						if _, exists := ntSet[sr.identity]; exists {
+							overlap = true
+							break
+						}
+					}
+					if overlap {
+						if merged, mergedOK := mergeMarkdownTableRows(nt, seg.text); mergedOK {
+							out.WriteString(merged)
+							replaced = true
+							continue
+						}
+					}
+				}
+			}
+			out.WriteString(seg.text)
+		}
+		if replaced {
+			normalized = out.String()
+		}
+	}
+	return normalized
 }

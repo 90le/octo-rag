@@ -1138,8 +1138,13 @@ func (s *knowledgeService) processChunks(ctx context.Context,
 // what the profile can say.
 const defaultMaxInputChars = 1024 * 8
 
-// defaultSummaryMaxTokens bounds the JSON profile reply; every field is short.
-const defaultSummaryMaxTokens = 1024
+// defaultSummaryMaxTokens bounds the JSON profile reply so verbose or
+// reasoning-heavy models have enough headroom without truncating mid-JSON.
+const defaultSummaryMaxTokens = 4096
+
+// plainTextSummaryFallbackMaxTokens bounds the single plain-text fallback call
+// attempted when structured JSON summary output is truncated or unparsable.
+const plainTextSummaryFallbackMaxTokens = 1024
 
 // documentSummaryResult is what one profiling call yields: the short summary
 // stored in knowledge.Description plus the structured profile, when the model
@@ -1579,17 +1584,81 @@ func (s *knowledgeService) getSummary(ctx context.Context,
 		return nil, err
 	}
 	content, err := validateStructuredSummaryDocument(summary)
+	if err == nil {
+		var result *documentSummaryResult
+		result, err = parseDocumentSummaryOutput(content)
+		if err == nil {
+			logger.GetLogger(ctx).WithField("summary", result.Summary).
+				WithField("has_profile", result.Profile != nil).Infof("GetSummary success")
+			return result, nil
+		}
+	}
+	if errors.Is(err, errSummaryOutputTruncated) || errors.Is(err, errSummaryOutputNotParsable) {
+		logger.GetLogger(ctx).WithField("error", err).Warnf("GetSummary structured output unusable, attempting plain-text fallback")
+		result, fbErr := s.retryPlainTextSummaryFallback(ctx, summaryModel, contentWithMetadata, maxTokens, err)
+		if fbErr != nil {
+			return nil, fbErr
+		}
+		logger.GetLogger(ctx).WithField("summary", result.Summary).
+			WithField("has_profile", result.Profile != nil).Infof("GetSummary plain-text fallback success")
+		return result, nil
+	}
+	logger.GetLogger(ctx).WithField("error", err).Warnf("GetSummary returned unusable content")
+	return nil, err
+}
+
+func (s *knowledgeService) retryPlainTextSummaryFallback(
+	ctx context.Context,
+	summaryModel chat.Chat,
+	contentWithMetadata string,
+	maxTokens int,
+	cause error,
+) (*documentSummaryResult, error) {
+	if ctx.Err() != nil {
+		return nil, cause
+	}
+	fallbackMaxTokens := maxTokens
+	if fallbackMaxTokens <= 0 || fallbackMaxTokens > plainTextSummaryFallbackMaxTokens {
+		fallbackMaxTokens = plainTextSummaryFallbackMaxTokens
+	}
+	lang := types.LanguageNameFromContext(ctx)
+	fallbackPrompt := fmt.Sprintf(
+		"Summarize the following document concisely in %s. Output plain text only: no JSON, no markdown code blocks, and no preamble.",
+		lang,
+	)
+	thinking := false
+	modelCtx := types.WithLLMCallMetadata(ctx, "document_summary_plaintext_fallback", "")
+	resp, err := summaryModel.Chat(modelCtx, []chat.Message{
+		{
+			Role:    "system",
+			Content: fallbackPrompt,
+		},
+		{
+			Role:    "user",
+			Content: contentWithMetadata,
+		},
+	}, &chat.ChatOptions{
+		Temperature: 0.3,
+		MaxTokens:   fallbackMaxTokens,
+		Thinking:    &thinking,
+	})
 	if err != nil {
-		logger.GetLogger(ctx).WithField("error", err).Warnf("GetSummary returned no usable content")
+		logger.GetLogger(ctx).WithField("error", err).Warnf("GetSummary plain-text fallback call failed")
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, err
+		}
+		return nil, cause
+	}
+	content, err := validateStructuredSummaryDocument(resp)
+	if err != nil {
+		logger.GetLogger(ctx).WithField("error", err).Warnf("GetSummary plain-text fallback returned no usable content")
 		return nil, err
 	}
 	result, err := parseDocumentSummaryOutput(content)
 	if err != nil {
-		logger.GetLogger(ctx).WithField("error", err).Warnf("GetSummary returned unusable content")
+		logger.GetLogger(ctx).WithField("error", err).Warnf("GetSummary plain-text fallback returned unusable content")
 		return nil, err
 	}
-	logger.GetLogger(ctx).WithField("summary", result.Summary).
-		WithField("has_profile", result.Profile != nil).Infof("GetSummary success")
 	return result, nil
 }
 
@@ -1736,8 +1805,8 @@ func (s *knowledgeService) ProcessSummaryGeneration(ctx context.Context, t *asyn
 	profileKB = kb
 
 	if kb.SummaryModelID == "" {
-		logger.Warn(ctx, "Knowledge base summary model ID is empty, skipping summary generation")
-		_ = s.repo.UpdateKnowledgeColumn(ctx, payload.KnowledgeID, "summary_status", types.SummaryStatusFailed)
+		logger.Infof(ctx, "Knowledge base summary model ID is empty, skipping summary generation")
+		_ = s.repo.UpdateKnowledgeColumn(ctx, payload.KnowledgeID, "summary_status", types.SummaryStatusNone)
 		summaryOut["skipped"] = "no_summary_model"
 		return nil
 	}
@@ -1758,6 +1827,13 @@ func (s *knowledgeService) ProcessSummaryGeneration(ctx context.Context, t *asyn
 			summaryOut["skipped"] = "knowledge_" + knowledge.ParseStatus
 			return nil
 		}
+	}
+
+	isDataTable := knowledge != nil && isDataTableFileType(knowledge.FileType)
+	if isDataTable && knowledge.SummaryStatus == types.SummaryStatusCompleted && strings.TrimSpace(knowledge.Description) != "" {
+		logger.Infof(ctx, "Summary generation: data table %s already completed summary, skipping", payload.KnowledgeID)
+		summaryOut["skipped"] = "datatable_already_completed"
+		return nil
 	}
 
 	// Update summary status to processing
@@ -1796,6 +1872,18 @@ func (s *knowledgeService) ProcessSummaryGeneration(ctx context.Context, t *asyn
 
 	if len(textChunks) == 0 {
 		logger.Infof(ctx, "No text chunks found for knowledge: %s", payload.KnowledgeID)
+		if isDataTable {
+			completed, recErr := s.reconcileDataTableSummaryState(ctx, payload.TenantID, knowledge)
+			if recErr != nil {
+				logger.Warnf(ctx, "Failed to reconcile summary status for data table without text chunks: %v", recErr)
+			}
+			if completed {
+				summaryOut["skipped"] = "datatable_already_completed"
+			} else {
+				summaryOut["skipped"] = "datatable_no_text_chunks"
+			}
+			return nil
+		}
 		knowledge.Description = ""
 		knowledge.Profile = nil
 		knowledge.SummaryStatus = types.SummaryStatusFailed
@@ -1885,6 +1973,20 @@ func (s *knowledgeService) ProcessSummaryGeneration(ctx context.Context, t *asyn
 		// since that chunk is typically just a bare markdown image reference
 		// and surfacing it in the description is misleading.
 		if errors.Is(err, errInsufficientSummaryContent) {
+			if isDataTable {
+				completed, recErr := s.reconcileDataTableSummaryState(ctx, payload.TenantID, knowledge)
+				if recErr != nil {
+					logger.Errorf(ctx, "Failed to reconcile summary status for data table: %v", recErr)
+					summaryErr = recErr
+					return fmt.Errorf("failed to update knowledge: %w", recErr)
+				}
+				if completed {
+					summaryOut["skipped"] = "datatable_already_completed"
+				} else {
+					summaryOut["skipped"] = "datatable_insufficient_text"
+				}
+				return nil
+			}
 			knowledge.Description = ""
 			knowledge.Profile = nil
 			knowledge.SummaryStatus = types.SummaryStatusFailed
@@ -2022,6 +2124,59 @@ func (s *knowledgeService) ProcessSummaryGeneration(ctx context.Context, t *asyn
 	logger.Infof(ctx, "Successfully generated summary for knowledge: %s", payload.KnowledgeID)
 	summaryOut["status"] = "completed"
 	return nil
+}
+
+// reconcileDataTableSummaryState prevents ProcessSummaryGeneration from
+// clobbering an out-of-band DataTableSummaryService result when a spreadsheet
+// has no text chunks or insufficient raw text. If the DB row is already
+// completed, or a non-empty ChunkTypeTableSummary chunk already exists, it
+// promotes/preserves SummaryStatusCompleted instead of resetting to none.
+func (s *knowledgeService) reconcileDataTableSummaryState(
+	ctx context.Context,
+	tenantID uint64,
+	knowledge *types.Knowledge,
+) (bool, error) {
+	latest, getErr := s.repo.GetKnowledgeByID(ctx, tenantID, knowledge.ID)
+	if getErr == nil && latest != nil {
+		if latest.SummaryStatus == types.SummaryStatusCompleted {
+			return true, nil
+		}
+		if strings.TrimSpace(latest.Description) != "" {
+			knowledge.Description = latest.Description
+			knowledge.Profile = latest.Profile
+		}
+	}
+	if s.chunkRepo != nil {
+		tableChunks, chunkErr := s.chunkRepo.ListChunksByKnowledgeIDAndTypes(
+			ctx, tenantID, knowledge.ID, []types.ChunkType{types.ChunkTypeTableSummary},
+		)
+		if chunkErr == nil {
+			for _, tc := range tableChunks {
+				if tc == nil || strings.TrimSpace(tc.Content) == "" {
+					continue
+				}
+				if strings.TrimSpace(knowledge.Description) == "" {
+					summary := extractUserFacingTableSummary(tc.Content)
+					if summary == "" {
+						summary = strings.TrimSpace(tc.Content)
+					}
+					knowledge.Description = summary
+				}
+				knowledge.SummaryStatus = types.SummaryStatusCompleted
+				knowledge.UpdatedAt = time.Now()
+				if saveErr := s.saveSummaryState(ctx, knowledge); saveErr != nil {
+					return false, saveErr
+				}
+				return true, nil
+			}
+		}
+	}
+	knowledge.SummaryStatus = types.SummaryStatusNone
+	knowledge.UpdatedAt = time.Now()
+	if saveErr := s.saveSummaryState(ctx, knowledge); saveErr != nil {
+		return false, saveErr
+	}
+	return false, nil
 }
 
 // ProcessQuestionGeneration handles async question generation task. It

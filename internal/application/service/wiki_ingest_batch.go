@@ -2699,6 +2699,9 @@ func (s *wikiIngestService) reduceSlugUpdatesOnce(
 		if ctx.Err() != nil {
 			return false, "", false, false, ctx.Err()
 		}
+		if errors.Is(err, ErrWikiWriteDroppedTableRows) {
+			return false, affectedType, false, true, nil
+		}
 
 		// 持久回执不能把模型失败或空输出当作已完成，否则重启后将永远跳过此页。
 		if types.WikiPageProgressCommitFromContext(ctx) != nil &&

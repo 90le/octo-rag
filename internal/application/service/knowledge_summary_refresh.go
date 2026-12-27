@@ -106,8 +106,10 @@ func enqueueSummaryRefresh(
 		return err
 	}
 	if kb.SummaryModelID == "" {
-		markFailed()
-		return fmt.Errorf("summary model is not configured")
+		if repo != nil {
+			_ = repo.UpdateKnowledgeColumn(ctx, knowledge.ID, "summary_status", types.SummaryStatusNone)
+		}
+		return nil
 	}
 	if tracker == nil {
 		tracker = noopSpanTracker{}
