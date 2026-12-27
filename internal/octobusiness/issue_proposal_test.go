@@ -84,7 +84,7 @@ func TestIssuePreviewRejectsUnverifiedGap(t *testing.T) {
 	ctx := principalContext(testPrincipal())
 	trace, ok := retrievalTraceFromContext(ctx)
 	require.True(t, ok)
-	trace.failed = true
+	trace.SetFailed(true)
 	_, err := service.ProposeIssue(ctx, gapInput())
 	require.ErrorIs(t, err, ErrInvalid)
 	var count int64

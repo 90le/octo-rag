@@ -88,7 +88,7 @@ func TestReviewCorrectionProtectsMissingClassification(t *testing.T) {
 		normalizeQualityFinding(&f, []qualityExcerpt{{ID: "A1", Text: "sample", Status: tc.status}})
 		require.Equal(t, tc.want, f.IssueKind)
 		row := qualityRow{Review: &qualityReviewView{Category: "missing", RootCause: tc.cause}, Outcome: tc.status}
-		require.Equal(t, tc.want, row.suggestedIssueKind())
+		require.Equal(t, tc.want, suggestedIssueKind(row))
 		seedV3ScopesAndInbox(t, s)
 		scope, err := octointegration.NewStore(s.db).Get(ctx, p.TenantID, "scope-g1")
 		require.NoError(t, err)

@@ -35,6 +35,7 @@ func ParseCapabilityChannel(raw string) (CapabilityChannel, bool) {
 // agent's effective runtime capabilities.
 type EffectiveCapabilityInput struct {
 	Agent               *CustomAgent
+	RuntimeConfig       *AgentConfig
 	Channel             CapabilityChannel
 	SharedAgentReadOnly bool
 
@@ -45,12 +46,31 @@ type EffectiveCapabilityInput struct {
 	IMAllowSandboxSkills bool
 	IMAllowFileDelivery  bool
 	IMAllowWebSearch     bool
+	IMAllowProject       bool
 
 	// Server facts, never copied from request parameters.
 	ActivePromptSkill         bool
 	SandboxScriptsDisabled    bool
 	ManagedSandboxUnavailable bool
 	WebCollaborationDenied    bool
+
+	// Optional runtime-turn inputs. When HasRuntimeTurnState is false, these
+	// fields are ignored so static capability previews remain unchanged.
+	HasRuntimeTurnState   bool
+	RequestWebSearch      bool
+	IMPublicWebAuthorized bool
+	IsMCPEndpoint         bool
+	SandboxBlocked        bool
+	SkillInstallMode      bool
+	HostDesktop           bool
+	MemoryAvailable       bool
+	HasKnowledgeScope     bool
+	HasVectorKB           bool
+	HasGraphKB            bool
+	HasWikiKB             bool
+	HasWritableWikiKB     bool
+	HasOriginalCatalog    bool
+	HasUserAsker          bool
 }
 
 // CapabilityRestriction explains why a configured or requested capability is
@@ -79,6 +99,19 @@ type EffectiveCapabilities struct {
 	OperationCatalogEnabled bool                    `json:"operation_catalog_enabled"`
 	ProductDocsEnabled      bool                    `json:"product_docs_enabled"`
 	Restrictions            []CapabilityRestriction `json:"restrictions"`
+
+	// Runtime-only tool/surface predicates (omitted from HTTP preview JSON).
+	ReadOnlyRetrievalOnly bool `json:"-"`
+	MemorySearchEnabled   bool `json:"-"`
+	KnowledgeScopeEnabled bool `json:"-"`
+	VectorSearchEnabled   bool `json:"-"`
+	GraphSearchEnabled    bool `json:"-"`
+	WikiReadEnabled       bool `json:"-"`
+	WikiWriteEnabled      bool `json:"-"`
+	DocumentReadEnabled   bool `json:"-"`
+	TodoWriteEnabled      bool `json:"-"`
+	AskUserEnabled        bool `json:"-"`
+	LocalBrowserEnabled   bool `json:"-"`
 }
 
 // AgentCanCoordinate is the common role prerequisite for an entry to lead
@@ -99,42 +132,80 @@ func ResolveEffectiveCapabilities(in EffectiveCapabilityInput) EffectiveCapabili
 		Channel:      channel,
 		Restrictions: []CapabilityRestriction{},
 	}
-	if in.Agent == nil {
+	if in.Agent == nil && in.RuntimeConfig == nil {
 		return res
 	}
 
-	cfg := in.Agent.Config
-	mode := cfg.AgentMode
-	if mode == "" {
-		mode = AgentModeQuickAnswer
+	var cfg CustomAgentConfig
+	var mode string
+	var kbMode string
+	if in.Agent != nil {
+		cfg = in.Agent.Config
+		mode = cfg.AgentMode
+		if mode == "" {
+			if in.HasRuntimeTurnState {
+				mode = AgentModeSmartReasoning
+			} else {
+				mode = AgentModeQuickAnswer
+			}
+		}
+		kbMode = cfg.KBSelectionMode
+		res.AgentID = in.Agent.ID
+	} else {
+		mode = AgentModeSmartReasoning
+		cfg = runtimeConfigAsCustomAgentConfig(in.RuntimeConfig)
+		if in.HasKnowledgeScope {
+			kbMode = "selected"
+		}
 	}
-	isSmart := in.Agent.IsAgentMode()
+	if kbMode == "" {
+		kbMode = "none"
+	}
+	isSmart := mode == AgentModeSmartReasoning
 	scopedIM := channel == CapabilityChannelIM && !in.UnscopedIM
 	mcpMode := NormalizeMCPSelectionMode(cfg.MCPSelectionMode)
+	skillInstallMode := in.HasRuntimeTurnState && in.SkillInstallMode
 
-	res.AgentID = in.Agent.ID
 	res.AgentMode = mode
-	res.KnowledgeBaseMode = cfg.KBSelectionMode
-	if res.KnowledgeBaseMode == "" {
-		res.KnowledgeBaseMode = "none"
-	}
+	res.KnowledgeBaseMode = kbMode
 
 	// Role switches narrow eligibility; nil keeps legacy default eligibility.
-	res.CanActAsEntry = cfg.EntryEnabled()
-	res.CanActAsSubagent = cfg.SubagentEnabled()
-	res.CanActAsTeamLead = cfg.TeamLeadEnabled()
-	if !res.CanActAsEntry {
-		res.Restrictions = append(res.Restrictions, CapabilityRestriction{
-			Capability: "entry",
-			ReasonCode: "disabled_by_role_switch",
-		})
+	if in.Agent != nil {
+		res.CanActAsEntry = cfg.EntryEnabled()
+		res.CanActAsSubagent = cfg.SubagentEnabled()
+		res.CanActAsTeamLead = cfg.TeamLeadEnabled()
+		if !res.CanActAsEntry {
+			res.Restrictions = append(res.Restrictions, CapabilityRestriction{
+				Capability: "entry",
+				ReasonCode: "disabled_by_role_switch",
+			})
+		}
 	}
 
 	// Built-in profiles (always verified via IsBuiltin).
-	if profile, ok := LookupBuiltinProfile(in.Agent); ok {
-		res.ProductDocsEnabled = profile.GrantsProductDocs
-		if profile.GrantsOperationCatalog {
-			if channel != CapabilityChannelWeb {
+	if in.Agent != nil {
+		if profile, ok := LookupBuiltinProfile(in.Agent); ok {
+			res.ProductDocsEnabled = profile.GrantsProductDocs
+			if profile.GrantsOperationCatalog {
+				if channel != CapabilityChannelWeb || in.IsMCPEndpoint {
+					res.Restrictions = append(res.Restrictions, CapabilityRestriction{
+						Capability: "operation_catalog",
+						ReasonCode: "disabled_by_channel_policy",
+					})
+				} else if in.SharedAgentReadOnly {
+					res.Restrictions = append(res.Restrictions, CapabilityRestriction{
+						Capability: "operation_catalog",
+						ReasonCode: "read_only_shared_agent",
+					})
+				} else {
+					res.OperationCatalogEnabled = true
+				}
+			}
+		}
+	} else if in.RuntimeConfig != nil {
+		res.ProductDocsEnabled = in.RuntimeConfig.ProductDocs
+		if in.RuntimeConfig.OperationsAgentID != "" {
+			if channel != CapabilityChannelWeb || in.IsMCPEndpoint {
 				res.Restrictions = append(res.Restrictions, CapabilityRestriction{
 					Capability: "operation_catalog",
 					ReasonCode: "disabled_by_channel_policy",
@@ -152,16 +223,21 @@ func ResolveEffectiveCapabilities(in EffectiveCapabilityInput) EffectiveCapabili
 
 	// Web search.
 	if cfg.WebSearchEnabled {
-		if channel == CapabilityChannelEmbed {
+		switch {
+		case in.IsMCPEndpoint:
+			res.Restrictions = append(res.Restrictions, CapabilityRestriction{Capability: "web_search", ReasonCode: "disabled_by_channel_policy"})
+		case in.HasRuntimeTurnState && !in.RequestWebSearch:
+			res.Restrictions = append(res.Restrictions, CapabilityRestriction{Capability: "web_search", ReasonCode: "disabled_by_request"})
+		case channel == CapabilityChannelEmbed && !in.HasRuntimeTurnState:
 			// Without a specific embedded channel neither its grant nor the
 			// visitor's opt-in is known. Never infer them from the agent.
 			res.Restrictions = append(res.Restrictions, CapabilityRestriction{Capability: "web_search", ReasonCode: "disabled_by_channel_policy"})
-		} else if scopedIM && !in.IMAllowWebSearch {
+		case scopedIM && !in.IMAllowWebSearch && (!in.HasRuntimeTurnState || !in.IMPublicWebAuthorized):
 			res.Restrictions = append(res.Restrictions, CapabilityRestriction{
 				Capability: "web_search",
 				ReasonCode: "disabled_by_im_policy",
 			})
-		} else {
+		default:
 			res.WebSearchEnabled = true
 		}
 	}
@@ -185,7 +261,7 @@ func ResolveEffectiveCapabilities(in EffectiveCapabilityInput) EffectiveCapabili
 	// Only scoped Octo turns pass through RestrictIMAgentConfig. Other IM
 	// adapters can resolve selected MCP services using their own identity.
 	if mcpMode == "all" || (mcpMode == "selected" && len(cfg.MCPServices) > 0) {
-		if scopedIM {
+		if scopedIM || in.IsMCPEndpoint {
 			res.Restrictions = append(res.Restrictions, CapabilityRestriction{Capability: "mcp", ReasonCode: "disabled_by_channel_policy"})
 		} else {
 			res.MCPEnabled = true
@@ -194,18 +270,21 @@ func ResolveEffectiveCapabilities(in EffectiveCapabilityInput) EffectiveCapabili
 
 	sandboxID := strings.TrimSpace(cfg.SandboxConfigID)
 	named := sandboxID != "" && sandboxID != SandboxConfigIDGlobalDefault && sandboxID != "host"
+	hasSandboxBackend := named || (in.HasRuntimeTurnState && in.HostDesktop)
 	skills := cfg.SkillsSelectionMode == "all" || (cfg.SkillsSelectionMode == "selected" && len(cfg.SelectedSkills) > 0)
 	// Managed selection narrows the configured primary. It cannot authorize
 	// execution on its own, nor can prompt grants enable a shell.
 	switch {
-	case channel == CapabilityChannelEmbed:
-		if named || skills {
+	case channel == CapabilityChannelEmbed || in.SandboxBlocked || in.IsMCPEndpoint:
+		if channel == CapabilityChannelEmbed && (named || skills) {
+			res.Restrictions = append(res.Restrictions, CapabilityRestriction{Capability: "sandbox_skills", ReasonCode: "disabled_by_channel_policy"})
+		} else if (in.SandboxBlocked || in.IsMCPEndpoint) && (named || skills || (in.HasRuntimeTurnState && in.HostDesktop)) {
 			res.Restrictions = append(res.Restrictions, CapabilityRestriction{Capability: "sandbox_skills", ReasonCode: "disabled_by_channel_policy"})
 		}
 	case scopedIM:
-		res.SandboxEnabled = named && (in.IMAllowSandboxShell || in.IMAllowSandboxSkills)
-		res.SkillsEnabled = skills && res.SandboxEnabled && in.IMAllowSandboxSkills
-		res.FileDeliveryEnabled = in.IMAllowFileDelivery
+		res.SandboxEnabled = named && (in.IMAllowSandboxShell || in.IMAllowSandboxSkills || in.IMAllowProject)
+		res.SkillsEnabled = skills && !skillInstallMode && res.SandboxEnabled && in.IMAllowSandboxSkills
+		res.FileDeliveryEnabled = in.IMAllowFileDelivery && !skillInstallMode
 		if named && !res.SandboxEnabled {
 			res.Restrictions = append(res.Restrictions, CapabilityRestriction{Capability: "sandbox", ReasonCode: "disabled_by_im_policy"})
 		}
@@ -220,9 +299,9 @@ func ResolveEffectiveCapabilities(in EffectiveCapabilityInput) EffectiveCapabili
 			res.Restrictions = append(res.Restrictions, CapabilityRestriction{Capability: "sandbox", ReasonCode: "read_only_shared_agent"})
 		}
 	default:
-		res.SandboxEnabled = named && !in.SandboxScriptsDisabled && !in.ManagedSandboxUnavailable
-		res.SkillsEnabled = skills && !in.ManagedSandboxUnavailable && (res.SandboxEnabled || in.ActivePromptSkill)
-		res.FileDeliveryEnabled = channel != CapabilityChannelIM && res.SandboxEnabled
+		res.SandboxEnabled = (hasSandboxBackend && !in.SandboxScriptsDisabled && !in.ManagedSandboxUnavailable) || skillInstallMode
+		res.SkillsEnabled = skills && !skillInstallMode && !in.ManagedSandboxUnavailable && (res.SandboxEnabled || in.ActivePromptSkill)
+		res.FileDeliveryEnabled = channel != CapabilityChannelIM && res.SandboxEnabled && !skillInstallMode
 		if named && in.SandboxScriptsDisabled {
 			res.Restrictions = append(res.Restrictions, CapabilityRestriction{Capability: "sandbox", ReasonCode: "disabled_by_channel_policy"})
 		} else if !res.SandboxEnabled && (cfg.ManagedSandbox != nil || (skills && !res.SkillsEnabled)) {
@@ -233,20 +312,65 @@ func ResolveEffectiveCapabilities(in EffectiveCapabilityInput) EffectiveCapabili
 	// An absent Web policy means automatic delegation for eligible entries.
 	// Channel collaboration requires a separate live binding, absent here.
 	if cfg.Collaboration == nil || cfg.Collaboration.Mode != CollaborationModeOff {
+		canCoordinate := in.Agent == nil || AgentCanCoordinate(in.Agent)
 		switch {
-		case !AgentCanCoordinate(in.Agent):
+		case !canCoordinate:
 			if cfg.Collaboration != nil {
 				res.Restrictions = append(res.Restrictions, CapabilityRestriction{Capability: "collaboration", ReasonCode: "disabled_by_role_switch"})
 			}
 		case in.SharedAgentReadOnly:
 			res.Restrictions = append(res.Restrictions, CapabilityRestriction{Capability: "collaboration", ReasonCode: "read_only_shared_agent"})
-		case channel != CapabilityChannelWeb || in.WebCollaborationDenied:
+		case in.IsMCPEndpoint:
 			if cfg.Collaboration != nil {
+				res.Restrictions = append(res.Restrictions, CapabilityRestriction{Capability: "collaboration", ReasonCode: "disabled_by_channel_policy"})
+			}
+		case channel != CapabilityChannelWeb || in.WebCollaborationDenied:
+			if in.HasRuntimeTurnState && scopedIM && cfg.Collaboration != nil {
+				res.CollaborationEnabled = true
+			} else if cfg.Collaboration != nil {
 				res.Restrictions = append(res.Restrictions, CapabilityRestriction{Capability: "collaboration", ReasonCode: "disabled_by_channel_policy"})
 			}
 		default:
 			res.CollaborationEnabled = true
 		}
 	}
+
+	if in.HasRuntimeTurnState {
+		res.ReadOnlyRetrievalOnly = in.IsMCPEndpoint
+		res.MemorySearchEnabled = !in.IsMCPEndpoint && in.MemoryAvailable
+		res.KnowledgeScopeEnabled = in.HasKnowledgeScope
+		res.VectorSearchEnabled = in.HasKnowledgeScope && in.HasVectorKB
+		res.GraphSearchEnabled = in.HasKnowledgeScope && in.HasVectorKB && in.HasGraphKB
+		res.WikiReadEnabled = in.HasKnowledgeScope && in.HasWikiKB
+		res.WikiWriteEnabled = in.HasKnowledgeScope && in.HasWikiKB && in.HasWritableWikiKB && !in.SharedAgentReadOnly && !in.IsMCPEndpoint
+		res.DocumentReadEnabled = in.HasKnowledgeScope && (in.HasVectorKB || in.HasWikiKB || in.HasOriginalCatalog)
+		res.TodoWriteEnabled = !in.IsMCPEndpoint && (in.HasKnowledgeScope || res.WebSearchEnabled)
+		res.AskUserEnabled = !in.IsMCPEndpoint && in.HasUserAsker
+		res.LocalBrowserEnabled = !in.IsMCPEndpoint && !in.SandboxBlocked && !skillInstallMode && channel != CapabilityChannelEmbed && !scopedIM
+	}
 	return res
+}
+
+func runtimeConfigAsCustomAgentConfig(cfg *AgentConfig) CustomAgentConfig {
+	if cfg == nil {
+		return CustomAgentConfig{}
+	}
+	skillsMode := "none"
+	if cfg.SkillsEnabled {
+		if len(cfg.AllowedSkills) > 0 {
+			skillsMode = "selected"
+		} else {
+			skillsMode = "all"
+		}
+	}
+	return CustomAgentConfig{
+		AgentMode:           AgentModeSmartReasoning,
+		WebSearchEnabled:    cfg.WebSearchEnabled,
+		MCPSelectionMode:    cfg.MCPSelectionMode,
+		MCPServices:         cfg.MCPServices,
+		SandboxConfigID:     cfg.SandboxConfigID,
+		SkillsSelectionMode: skillsMode,
+		SelectedSkills:      cfg.AllowedSkills,
+		Collaboration:       cfg.Collaboration,
+	}
 }

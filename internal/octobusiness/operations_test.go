@@ -120,11 +120,11 @@ func TestWorkspaceAdminCanOrganizeIssuesAfterLibraryDeletion(t *testing.T) {
 func TestSimilarQuestionSuggestionsRespectHistoricLibraries(t *testing.T) {
 	scope := &qualityScope{}
 	rows := []qualityRow{
-		{ID: "a", GroupKey: "a", Question: "如何查看广告投放报表", libraries: []string{"A"}},
-		{ID: "b", GroupKey: "b", Question: "在哪里查看广告投放报表", libraries: []string{"A"}},
-		{ID: "c", GroupKey: "c", Question: "如何查看广告投放报表", libraries: []string{"B"}},
+		{ID: "a", GroupKey: "a", Question: "如何查看广告投放报表", Libraries: []string{"A"}},
+		{ID: "b", GroupKey: "b", Question: "在哪里查看广告投放报表", Libraries: []string{"A"}},
+		{ID: "c", GroupKey: "c", Question: "如何查看广告投放报表", Libraries: []string{"B"}},
 	}
-	require.False(t, scope.permits("A"))
+	require.False(t, scope.Permits("A"))
 	stats := qualityStats(rows)
 	require.Len(t, stats.Similar, 1)
 	require.Equal(t, "a", stats.Similar[0].A.Example)

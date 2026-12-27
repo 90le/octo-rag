@@ -23,7 +23,6 @@ import (
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/modelcontext"
 	"github.com/Tencent/WeKnora/internal/models/chat"
-	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/tracing/langfuse"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -271,11 +270,11 @@ func (e *AgentEngine) buildSystemPrompt(ctx context.Context) string {
 	if contract := answerevidence.Prompt(ctx); contract != "" {
 		prompt += "\n\n" + contract
 	}
-	if principal, ok := octobusiness.PrincipalFromContext(ctx); ok && !principal.Console {
-		prompt += "\n\n" + octobusiness.DialogueGuidance
+	if types.HasOctoDialogueTurn(ctx) {
+		prompt += "\n\n" + types.OctoDialogueGuidance
 	}
 	if types.HasIMKnowledgeScope(ctx) {
-		prompt += "\n\n" + octobusiness.IMCurrentTurnGuidance
+		prompt += "\n\n" + types.IMCurrentTurnGuidance
 	}
 	if e.runNote != "" {
 		prompt += "\n\n" + e.runNote

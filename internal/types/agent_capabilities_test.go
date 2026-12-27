@@ -157,3 +157,74 @@ func TestEffectiveCapabilitiesHonorSurfaceAndSelection(t *testing.T) {
 		t.Fatal("explicit off ignored")
 	}
 }
+
+func TestResolveEffectiveCapabilities_RuntimeTurnState(t *testing.T) {
+	runtimeCfg := &AgentConfig{
+		WebSearchEnabled:    true,
+		MCPSelectionMode:    "all",
+		SandboxConfigID:     "sb-1",
+		SkillsEnabled:       true,
+		OperationsAgentID:   BuiltinWeKnoraAssistantID,
+		ProductDocs:         true,
+		Collaboration:       &CollaborationConfig{Mode: CollaborationModeAuto},
+		SharedAgentReadOnly: false,
+	}
+
+	web := ResolveEffectiveCapabilities(EffectiveCapabilityInput{
+		RuntimeConfig:       runtimeCfg,
+		Channel:             CapabilityChannelWeb,
+		HasRuntimeTurnState: true,
+		RequestWebSearch:    true,
+		MemoryAvailable:     true,
+		HasKnowledgeScope:   true,
+		HasVectorKB:         true,
+		HasGraphKB:          true,
+		HasWikiKB:           true,
+		HasWritableWikiKB:   true,
+		HasUserAsker:        true,
+	})
+	if !web.WebSearchEnabled || !web.MCPEnabled || !web.SandboxEnabled || !web.SkillsEnabled ||
+		!web.OperationCatalogEnabled || !web.ProductDocsEnabled || !web.MemorySearchEnabled ||
+		!web.VectorSearchEnabled || !web.GraphSearchEnabled || !web.WikiReadEnabled ||
+		!web.WikiWriteEnabled || !web.DocumentReadEnabled || !web.TodoWriteEnabled ||
+		!web.AskUserEnabled || !web.LocalBrowserEnabled {
+		t.Fatalf("expected full runtime capabilities on web, got %+v", web)
+	}
+
+	mcpEndpoint := ResolveEffectiveCapabilities(EffectiveCapabilityInput{
+		RuntimeConfig:       runtimeCfg,
+		Channel:             CapabilityChannelAPI,
+		HasRuntimeTurnState: true,
+		RequestWebSearch:    true,
+		IsMCPEndpoint:       true,
+		MemoryAvailable:     true,
+		HasKnowledgeScope:   true,
+		HasVectorKB:         true,
+		HasGraphKB:          true,
+		HasWikiKB:           true,
+		HasWritableWikiKB:   true,
+		HasUserAsker:        true,
+	})
+	if !mcpEndpoint.ReadOnlyRetrievalOnly || mcpEndpoint.WebSearchEnabled || mcpEndpoint.MCPEnabled ||
+		mcpEndpoint.SandboxEnabled || mcpEndpoint.SkillsEnabled || mcpEndpoint.WikiWriteEnabled ||
+		mcpEndpoint.MemorySearchEnabled || mcpEndpoint.TodoWriteEnabled || mcpEndpoint.AskUserEnabled ||
+		mcpEndpoint.LocalBrowserEnabled || mcpEndpoint.OperationCatalogEnabled || mcpEndpoint.CollaborationEnabled {
+		t.Fatalf("MCP endpoint must restrict to read-only retrieval, got %+v", mcpEndpoint)
+	}
+	if !mcpEndpoint.VectorSearchEnabled || !mcpEndpoint.GraphSearchEnabled || !mcpEndpoint.WikiReadEnabled || !mcpEndpoint.DocumentReadEnabled {
+		t.Fatalf("MCP endpoint must retain read-only KB capabilities, got %+v", mcpEndpoint)
+	}
+
+	embedRuntime := ResolveEffectiveCapabilities(EffectiveCapabilityInput{
+		RuntimeConfig:       runtimeCfg,
+		Channel:             CapabilityChannelEmbed,
+		HasRuntimeTurnState: true,
+		RequestWebSearch:    true,
+		HasKnowledgeScope:   true,
+		HasOriginalCatalog:  true,
+	})
+	if !embedRuntime.WebSearchEnabled || embedRuntime.SandboxEnabled || embedRuntime.SkillsEnabled ||
+		embedRuntime.LocalBrowserEnabled || !embedRuntime.DocumentReadEnabled {
+		t.Fatalf("embed runtime should honor channel web opt-in and original catalog while blocking sandbox, got %+v", embedRuntime)
+	}
+}

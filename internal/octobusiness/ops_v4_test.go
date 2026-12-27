@@ -68,7 +68,7 @@ func TestQualityBatchV3CrossScopeAndPrivateDMDisposition(t *testing.T) {
 
 	// Verify both DM and group turns now have disposition='dismiss'.
 	page, err := s.queryQualityV3(ctx, "", qualityFilterV3{
-		qualityFilter: qualityFilter{Outcome: "done"},
+		QualityFilter: qualityFilter{Outcome: "done"},
 		IncludeDM:     true,
 	})
 	require.NoError(t, err)

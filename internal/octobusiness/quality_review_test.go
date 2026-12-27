@@ -159,20 +159,20 @@ func TestQualityInboxRequiresExactChannelAuthorityAndLibraries(t *testing.T) {
 			`"Extra":{"octo_group_id":"group","octo_subarea_id":"sub"}}`,
 		Authority: `{"AccountID":"bot","ScopeID":"scope","KnowledgeBaseIDs":["kb"]}`,
 	}
-	row, ok := entry.row(scope)
+	row, ok := entry.Row(scope)
 	require.True(t, ok)
 	require.Equal(t, "suspected_gap", row.Outcome)
 	entry.State = "failed"
-	row, ok = entry.row(scope)
+	row, ok = entry.Row(scope)
 	require.True(t, ok)
 	require.Empty(t, row.Answer)
 	require.Equal(t, "failed", row.Outcome)
 	scope.SubareaID = "other"
-	_, ok = entry.row(scope)
+	_, ok = entry.Row(scope)
 	require.False(t, ok)
 	scope.SubareaID = "sub"
 	scope.Libraries = nil
-	_, ok = entry.row(scope)
+	_, ok = entry.Row(scope)
 	require.False(t, ok)
 }
 
@@ -199,7 +199,7 @@ func TestQualityReviewKeepsDocumentOnlySourcesAndAvailability(t *testing.T) {
 	entry := qualityInbox{
 		MessageID: "msg", State: "delivered", Reply: "answer", Input: string(input), Authority: string(authority),
 	}
-	row, ok := entry.row(scope)
+	row, ok := entry.Row(scope)
 	require.True(t, ok)
 	require.Len(t, row.Sources, 1, "document-only PDF sources must be surfaced for review")
 	require.Equal(t, "doc-pdf", row.Sources[0].DocumentID)
@@ -216,7 +216,7 @@ func TestQualityReviewKeepsDocumentOnlySourcesAndAvailability(t *testing.T) {
 	require.Zero(t, rows[0].UnavailableSources)
 
 	require.NoError(t, service.db.Model(&types.Knowledge{}).Where("id = ?", doc.ID).Update("enable_status", "disabled").Error)
-	row, ok = entry.row(scope)
+	row, ok = entry.Row(scope)
 	require.True(t, ok)
 	rows = []qualityRow{row}
 	require.NoError(t, service.markUnavailableQualitySources(t.Context(), 1, rows))

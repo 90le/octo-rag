@@ -49,7 +49,7 @@ func TestQualityMutualExclusionAndLifecycle(t *testing.T) {
 		SourceType:         "group",
 		CreatedAt:          time.Now().UTC(),
 		GroupKey:           "g1",
-		userID:             "u1",
+		UserID:             "u1",
 		Review: &qualityReviewView{
 			State:      "done",
 			Suggestion: "process",
@@ -183,7 +183,7 @@ func TestQualityBatchArchiveTrashDeleteAndLinkClearsDismiss(t *testing.T) {
 	trashPage, err := s.queryQualityV3(
 		ctx,
 		"",
-		qualityFilterV3{qualityFilter: qualityFilter{Outcome: "trash"}, IncludeDM: true},
+		qualityFilterV3{QualityFilter: qualityFilter{Outcome: "trash"}, IncludeDM: true},
 	)
 	require.NoError(t, err)
 	require.Equal(t, 1, trashPage.Total)
@@ -195,7 +195,7 @@ func TestQualityBatchArchiveTrashDeleteAndLinkClearsDismiss(t *testing.T) {
 	trashAfter, err := s.queryQualityV3(
 		ctx,
 		"",
-		qualityFilterV3{qualityFilter: qualityFilter{Outcome: "trash"}, IncludeDM: true},
+		qualityFilterV3{QualityFilter: qualityFilter{Outcome: "trash"}, IncludeDM: true},
 	)
 	require.NoError(t, err)
 	require.Equal(t, 0, trashAfter.Total)
@@ -324,7 +324,7 @@ func TestBackgroundWorkerReviewsPrivateDMAndAgentTriageEndToEnd(t *testing.T) {
 	require.Equal(t, "done", dmRev.State)
 	require.Equal(t, "process", dmRev.Suggestion)
 	require.Equal(t, "MixReach 报价", dmRev.Topic)
-	view := dmRev.view()
+	view := dmRev.View()
 	require.Equal(t, "high", view.Confidence)
 	require.Equal(t, "missing", view.IssueKind)
 	require.NotEmpty(t, view.SuggestedReply)
@@ -373,21 +373,8 @@ func TestBackgroundWorkerReviewsPrivateDMAndAgentTriageEndToEnd(t *testing.T) {
 	applied, err := s.applyAgentTriage(ctx, models, agentTriageApplyInput{
 		DismissIDs: []string{"triage-ok"},
 		WatchIDs:   []string{"triage-watch"},
-		Links: []struct {
-			MessageID string `json:"message_id"`
-			IssueID   string `json:"issue_id"`
-		}{{MessageID: "dm-auto-1", IssueID: existingIss.ID}},
-		CreateIssues: []struct {
-			MessageID       string `json:"message_id"`
-			ScopeID         string `json:"scope_id"`
-			ChannelID       string `json:"channel_id"`
-			IsDirect        bool   `json:"is_direct"`
-			Title           string `json:"title"`
-			KnowledgeBaseID string `json:"knowledge_base_id"`
-			Kind            string `json:"kind"`
-			Note            string `json:"note"`
-			Topic           string `json:"topic"`
-		}{{
+		Links:      []agentTriageLinkInput{{MessageID: "dm-auto-1", IssueID: existingIss.ID}},
+		CreateIssues: []agentTriageCreateIssueInput{{
 			MessageID: "triage-bug", ChannelID: "ch-1", IsDirect: true,
 			Title: "私有化部署升级报错 502", KnowledgeBaseID: "kb-a", Kind: "bug",
 			Note: "中断故障", Topic: "系统故障",
@@ -404,7 +391,7 @@ func TestBackgroundWorkerReviewsPrivateDMAndAgentTriageEndToEnd(t *testing.T) {
 	attPage, err := s.queryQualityV3(
 		ctx,
 		"",
-		qualityFilterV3{qualityFilter: qualityFilter{Outcome: "attention"}, IncludeDM: true},
+		qualityFilterV3{QualityFilter: qualityFilter{Outcome: "attention"}, IncludeDM: true},
 	)
 	require.NoError(t, err)
 	require.Equal(t, 0, attPage.Total)

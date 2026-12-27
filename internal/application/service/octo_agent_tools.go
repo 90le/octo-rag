@@ -71,3 +71,15 @@ func NewOctoAgentToolExtensions(
 		},
 	}, nil
 }
+
+func setTurnCitationRenderingEnabled(ctx context.Context, enabled bool) {
+	octobusiness.SetCitationRenderingEnabled(ctx, enabled)
+}
+
+func recordTurnWikiEvidence(ctx context.Context, evidence []types.WikiReadEvidence) {
+	octobusiness.RecordWikiEvidence(ctx, evidence)
+}
+
+func recordTurnDocumentEvidence(ctx context.Context, evidence []types.DocumentReadEvidence) {
+	octobusiness.RecordDocumentEvidence(ctx, evidence)
+}
