@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Tencent/WeKnora/internal/types"
 	"gorm.io/gorm/clause"
@@ -32,6 +33,13 @@ func (c *Connector) RecordFileState(
 	state.ObservedAt = time.Now().UTC()
 	if state.Status == "failed" && state.Reason == CorruptArchive {
 		state.Reason = archiveFailureReason(state.Path)
+	}
+	if len(state.Reason) > 64 {
+		cut := 64
+		for cut > 0 && !utf8.RuneStart(state.Reason[cut]) {
+			cut--
+		}
+		state.Reason = state.Reason[:cut]
 	}
 	return c.registry.db.WithContext(ctx).Clauses(clause.OnConflict{
 		Columns: []clause.Column{

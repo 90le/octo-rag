@@ -114,6 +114,15 @@ type OutcomeStreamHandler interface {
 	KnownStates(context.Context, string) ([]types.LocalSourceFileState, error)
 }
 
+// QuarantineStreamHandler is an optional extension for OutcomeStreamHandler
+// used by localfolder to obey scheduled backoff/quarantine and record skipped
+// quarantined files without incrementing generic Skipped/Failed counters.
+type QuarantineStreamHandler interface {
+	IsScheduledSync() bool
+	IsForceFullSync() bool
+	RecordQuarantinedItem(ctx context.Context, itemPath, reason string, quarantined bool) error
+}
+
 // StreamingConnector is an optional interface. Connectors that implement it let
 // the service interleave fetch→ingest→checkpoint so a large sync persists
 // incrementally and resumes after a timeout, rather than holding every item in

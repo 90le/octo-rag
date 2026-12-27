@@ -110,12 +110,20 @@ func TestLocalArchiveSyncRechecksOnlyOnExplicitRetry(t *testing.T) {
 				types.DataSourceSyncPayload{Trigger: tc.trigger, ForceFull: tc.full}, false, nil)
 			require.NoError(t, err)
 			require.Equal(t, tc.retry, len(ks.r.events) > 0)
-			require.Equal(t, types.SyncLogStatusPartial, f.log.Status)
 			require.Equal(t, types.DataSourceStatusActive, f.ds.Status)
-			require.Equal(t, 1, f.log.ItemsTotal)
-			require.Equal(t, 1, f.log.ItemsFailed)
 			require.Zero(t, f.log.ItemsSkipped)
 			require.Contains(t, string(f.log.Result), localfolder.CorruptArchive)
+			if tc.name == "incremental" {
+				require.Equal(t, types.SyncLogStatusSuccess, f.log.Status)
+				require.Zero(t, f.log.ItemsFailed)
+				res, parseErr := f.log.ParseResult()
+				require.NoError(t, parseErr)
+				require.Equal(t, 1, res.QuarantinedCount)
+			} else {
+				require.Equal(t, types.SyncLogStatusPartial, f.log.Status)
+				require.Equal(t, 1, f.log.ItemsTotal)
+				require.Equal(t, 1, f.log.ItemsFailed)
+			}
 		})
 	}
 }

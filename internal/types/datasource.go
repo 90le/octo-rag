@@ -523,8 +523,112 @@ type SyncResult struct {
 	// Per-item source-deletion samples (capped), shown in the sync-log UI.
 	DeletedItems []SyncDeletedItem `json:"deleted_items,omitempty"`
 
+	// Local document sources track files skipped due to active backoff or
+	// persistent quarantine separately from Failed and Skipped.
+	QuarantinedCount   int             `json:"quarantined_count,omitempty"`
+	QuarantinedSamples []SyncItemError `json:"quarantined_samples,omitempty"`
+
 	// Updated cursor for next incremental sync
 	NextCursor *SyncCursor `json:"next_cursor,omitempty"`
+}
+
+const (
+	// LocalQuarantineCursorKey is the SyncCursor.ConnectorCursor key storing
+	// per-file backoff and quarantine entries for local folder datasources.
+	LocalQuarantineCursorKey = "quarantine"
+	// MaxLocalFileRetryBeforeQuarantine is the failure threshold at which a
+	// local file enters persistent quarantine until modified or unquarantined.
+	MaxLocalFileRetryBeforeQuarantine = 3
+	// MaxLocalQuarantineEntries bounds stored quarantine entries per selection.
+	MaxLocalQuarantineEntries = 500
+)
+
+// LocalFileQuarantineEntry tracks persistent failure backoff and quarantine
+// state for a single local folder relative path inside SyncCursor.ConnectorCursor.
+type LocalFileQuarantineEntry struct {
+	Path          string    `json:"path"`
+	SourceVersion string    `json:"source_version"`
+	Reason        string    `json:"reason,omitempty"`
+	FailCount     int       `json:"fail_count"`
+	FirstFailedAt time.Time `json:"first_failed_at"`
+	LastFailedAt  time.Time `json:"last_failed_at"`
+	NextRetryAt   time.Time `json:"next_retry_at"`
+	Quarantined   bool      `json:"quarantined"`
+}
+
+// ParseLocalQuarantine extracts a defensive copy of the local folder
+// quarantine map stored under ConnectorCursor[LocalQuarantineCursorKey].
+func ParseLocalQuarantine(cursor *SyncCursor) map[string]LocalFileQuarantineEntry {
+	out := map[string]LocalFileQuarantineEntry{}
+	if cursor == nil || cursor.ConnectorCursor == nil {
+		return out
+	}
+	raw, ok := cursor.ConnectorCursor[LocalQuarantineCursorKey]
+	if !ok || raw == nil {
+		return out
+	}
+	if typed, ok := raw.(map[string]LocalFileQuarantineEntry); ok {
+		for k, v := range typed {
+			if k == "" {
+				continue
+			}
+			if v.Path == "" {
+				v.Path = k
+			}
+			out[k] = v
+		}
+		return out
+	}
+	data, err := json.Marshal(raw)
+	if err != nil {
+		return out
+	}
+	var parsed map[string]LocalFileQuarantineEntry
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return out
+	}
+	for k, v := range parsed {
+		if k == "" {
+			continue
+		}
+		if v.Path == "" {
+			v.Path = k
+		}
+		out[k] = v
+	}
+	return out
+}
+
+// SetLocalQuarantine stores a defensive copy of entries under
+// ConnectorCursor[LocalQuarantineCursorKey]. Passing an empty map removes the key.
+func SetLocalQuarantine(cursor *SyncCursor, entries map[string]LocalFileQuarantineEntry) {
+	if cursor == nil {
+		return
+	}
+	if len(entries) == 0 {
+		if cursor.ConnectorCursor != nil {
+			delete(cursor.ConnectorCursor, LocalQuarantineCursorKey)
+		}
+		return
+	}
+	if cursor.ConnectorCursor == nil {
+		cursor.ConnectorCursor = map[string]interface{}{}
+	}
+	cloned := make(map[string]LocalFileQuarantineEntry, len(entries))
+	for k, v := range entries {
+		if k == "" {
+			continue
+		}
+		if v.Path == "" {
+			v.Path = k
+		}
+		cloned[k] = v
+	}
+	if len(cloned) == 0 {
+		delete(cursor.ConnectorCursor, LocalQuarantineCursorKey)
+		return
+	}
+	cursor.ConnectorCursor[LocalQuarantineCursorKey] = cloned
 }
 
 // LocalSourceFileState is an observation from the last scan that touched this
@@ -550,6 +654,11 @@ type LocalSourceFileState struct {
 	// OCRFailedImages is computed from the current indexed document's latest
 	// image OCR spans. A zero value does not imply OCR was enabled.
 	OCRFailedImages int64 `json:"ocr_failed_images,omitempty" gorm:"-"`
+	// Quarantine metadata populated from SyncCursor.ConnectorCursor["quarantine"]
+	// at query time (not persisted as SQL columns).
+	Quarantined bool       `json:"quarantined,omitempty" gorm:"-"`
+	FailCount   int        `json:"fail_count,omitempty" gorm:"-"`
+	NextRetryAt *time.Time `json:"next_retry_at,omitempty" gorm:"-"`
 }
 
 // TableName returns the persistent table for source file observations.

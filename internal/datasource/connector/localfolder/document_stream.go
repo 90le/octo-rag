@@ -173,11 +173,15 @@ func (c *Connector) streamDocuments(
 	if old != nil {
 		oldSelection, _ = old.ConnectorCursor["selection"].(string)
 	}
+	var quarantine map[string]types.LocalFileQuarantineEntry
 	if old != nil && oldSelection == selection {
 		b, _ := json.Marshal(old.ConnectorCursor["files"])
 		if err := json.Unmarshal(b, &files); err != nil {
 			return nil, errors.New("invalid local folder sync cursor")
 		}
+		quarantine = types.ParseLocalQuarantine(old)
+	} else {
+		quarantine = map[string]types.LocalFileQuarantineEntry{}
 	}
 	if files == nil {
 		files = map[string]string{}
@@ -195,12 +199,13 @@ func (c *Connector) streamDocuments(
 	observations := map[string]recentlyWrittenSample{}
 	unreadable := map[string]string{}
 	archiveHandler, _ := h.(archiveFailureHandler)
+	qh, hasQuarantine := h.(datasource.QuarantineStreamHandler)
 	known, err := outcomes.KnownStates(ctx, selection)
 	if err != nil {
 		return nil, err
 	}
 	for _, state := range known {
-		if !full && archiveHandler != nil && state.Status == "failed" && state.Reason == archiveFailureReason(state.Path) {
+		if !full && (hasQuarantine || archiveHandler != nil) && state.Status == "failed" && state.Reason == archiveFailureReason(state.Path) {
 			unreadable[state.Path] = state.SourceVersion
 		}
 		if state.SyncedVersion != "" {
@@ -222,6 +227,12 @@ func (c *Connector) streamDocuments(
 		}
 	}
 	cursor := &types.SyncCursor{ConnectorCursor: map[string]interface{}{"selection": selection, "files": files}}
+	if old != nil && oldSelection == selection {
+		if dr, ok := old.ConnectorCursor["deletion_review"]; ok && dr != nil {
+			cursor.ConnectorCursor["deletion_review"] = dr
+		}
+	}
+	types.SetLocalQuarantine(cursor, quarantine)
 	seen := map[string]bool{}
 	complete := true
 	var stateMu sync.Mutex
@@ -280,20 +291,33 @@ func (c *Connector) streamDocuments(
 				return nil
 			}
 		}
+		boundQuarantineLocked(quarantine, types.MaxLocalQuarantineEntries)
 		filesCopy := make(map[string]string, len(files))
 		for k, v := range files {
 			filesCopy[k] = v
 		}
+		quarantineCopy := make(map[string]types.LocalFileQuarantineEntry, len(quarantine))
+		for k, v := range quarantine {
+			quarantineCopy[k] = v
+		}
+		deletionReviewCopy := cursor.ConnectorCursor["deletion_review"]
 		pending = 0
 		lastCheckpoint = time.Now()
 		stateMu.Unlock()
 		snap := &types.SyncCursor{ConnectorCursor: map[string]interface{}{"selection": selection, "files": filesCopy}}
+		if deletionReviewCopy != nil {
+			snap.ConnectorCursor["deletion_review"] = deletionReviewCopy
+		}
+		types.SetLocalQuarantine(snap, quarantineCopy)
 		return h.Checkpoint(ctx, snap)
 	}
-	failed := func(p, code, message string) error {
+	failedWithVersion := func(p, code, message, sourceVersion string, size int64, trackQuarantine bool) error {
 		stateMu.Lock()
 		complete = false
 		hasPrev := files[p] != ""
+		if trackQuarantine && p != "" && sourceVersion != "" {
+			recordQuarantineFailureLocked(quarantine, p, sourceVersion, code, quarantineClock())
+		}
 		stateMu.Unlock()
 		_, _, err := outcomes.EmitWithOutcome(ctx, types.FetchedItem{
 			ExternalID: "local:" + s.RootID + ":" + p, Title: p,
@@ -307,7 +331,10 @@ func (c *Connector) streamDocuments(
 		if err != nil || p == "" {
 			return err
 		}
-		return record(p, "failed", code, 0, "", hasPrev)
+		return record(p, "failed", code, size, sourceVersion, hasPrev)
+	}
+	failed := func(p, code, message string) error {
+		return failedWithVersion(p, code, message, "", 0, false)
 	}
 	concurrency := localFolderSyncConcurrency()
 	var (
@@ -357,6 +384,7 @@ func (c *Connector) streamDocuments(
 			}
 			stateMu.Lock()
 			files[p] = version
+			delete(quarantine, p)
 			stateMu.Unlock()
 			return checkpoint(false)
 		}
@@ -365,6 +393,7 @@ func (c *Connector) streamDocuments(
 		}
 		stateMu.Lock()
 		complete = false
+		recordQuarantineFailureLocked(quarantine, p, version, reason, quarantineClock())
 		stateMu.Unlock()
 		return record(p, "failed", reason, size, version, hasPrev)
 	}
@@ -432,9 +461,26 @@ func (c *Connector) streamDocuments(
 				// An inaccessible replacement of a formerly indexed file is not a
 				// confirmed deletion, and a symlink subtree is never traversed.
 				seen[p] = true
-				if err := failed(
+				statVersion := preHashSourceVersion(before.Size(), before.ModTime())
+				if hasQuarantine {
+					stateMu.Lock()
+					qEntry, qOK := checkQuarantineEntryLocked(quarantine, p, statVersion)
+					hasPrev := files[p] != ""
+					stateMu.Unlock()
+					if qOK && shouldSkipQuarantined(qh, qEntry, quarantineClock()) {
+						if err := qh.RecordQuarantinedItem(ctx, p, qEntry.Reason, qEntry.Quarantined); err != nil {
+							return err
+						}
+						if err := record(p, "failed", qEntry.Reason, before.Size(), statVersion, hasPrev); err != nil {
+							return err
+						}
+						continue
+					}
+				}
+				if err := failedWithVersion(
 					p, "local_unsafe_file",
 					"symbolic links and special files are not read; deletion reconciliation was skipped",
+					statVersion, before.Size(), true,
 				); err != nil {
 					return err
 				}
@@ -460,6 +506,9 @@ func (c *Connector) streamDocuments(
 			knownVersion := files[p]
 			stateMu.Unlock()
 			if officeLock {
+				stateMu.Lock()
+				delete(quarantine, p)
+				stateMu.Unlock()
 				if err := record(p, "ignored", "office_lock_file", before.Size(), "", knownVersion != ""); err != nil {
 					return err
 				}
@@ -469,6 +518,9 @@ func (c *Connector) streamDocuments(
 				// Unsupported files are intentionally ignored, rather than breaking
 				// an otherwise complete scan. A previous entry at this exact path
 				// remains present in seen and cannot be inferred as deleted.
+				stateMu.Lock()
+				delete(quarantine, p)
+				stateMu.Unlock()
 				if err := h.Emit(ctx, types.FetchedItem{
 					Title: p, Metadata: map[string]string{"local_unsupported": "true"},
 				}); err != nil {
@@ -479,16 +531,38 @@ func (c *Connector) streamDocuments(
 				}
 				continue
 			}
+			statVersion := preHashSourceVersion(before.Size(), before.ModTime())
 			if unstable[p] {
 				// The second sample after the settle pause differed: a writer was
 				// still active, so this pass skips the file instead of uploading a
 				// partial copy. It stays eligible for the next pass.
-				if err := failed(
+				if err := failedWithVersion(
 					p, "local_changed", "source document was still being written; it will be retried",
+					statVersion, before.Size(), true,
 				); err != nil {
 					return err
 				}
 				continue
+			}
+			if hasQuarantine {
+				stateMu.Lock()
+				qEntry, qOK := quarantine[p]
+				preHashEntry := qOK && strings.HasPrefix(qEntry.SourceVersion, "stat:")
+				if preHashEntry && qEntry.SourceVersion != statVersion {
+					delete(quarantine, p)
+					qOK = false
+					preHashEntry = false
+				}
+				stateMu.Unlock()
+				if preHashEntry && shouldSkipQuarantined(qh, qEntry, quarantineClock()) {
+					if err := qh.RecordQuarantinedItem(ctx, p, qEntry.Reason, qEntry.Quarantined); err != nil {
+						return err
+					}
+					if err := record(p, "failed", qEntry.Reason, before.Size(), statVersion, knownVersion != ""); err != nil {
+						return err
+					}
+					continue
+				}
 			}
 			// Fast path: size and modification time still match what the last
 			// successful observation recorded, so the bytes cannot have changed
@@ -508,6 +582,9 @@ func (c *Connector) streamDocuments(
 				if prev, ok := observations[p]; ok &&
 					prev.size == before.Size() && sameModTime(prev.modTime, before.ModTime()) &&
 					knownVersion != "" {
+					stateMu.Lock()
+					delete(quarantine, p)
+					stateMu.Unlock()
 					if err := h.Emit(ctx, types.FetchedItem{
 						Title: p, Metadata: map[string]string{"local_unchanged": "true"},
 					}); err != nil {
@@ -525,7 +602,7 @@ func (c *Connector) streamDocuments(
 				message := fmt.Sprintf(
 					"source document is empty or exceeds the configured %d MiB limit", utils.GetMaxFileSizeMB(),
 				)
-				if err := failed(p, "local_size", message); err != nil {
+				if err := failedWithVersion(p, "local_size", message, statVersion, before.Size(), true); err != nil {
 					return err
 				}
 				continue
@@ -607,7 +684,35 @@ func (c *Connector) streamDocuments(
 				}
 				// A recent write can have the same size and mtime as the failed
 				// observation. Only reuse the failure after verifying every byte.
-				if archiveHandler != nil && unreadable[p] == version {
+				if hasQuarantine {
+					stateMu.Lock()
+					qEntry, qOK := checkQuarantineEntryLocked(quarantine, p, version)
+					if !qOK && unreadable[p] == version && qh.IsScheduledSync() && !qh.IsForceFullSync() {
+						now := quarantineClock()
+						qEntry = types.LocalFileQuarantineEntry{
+							Path:          p,
+							SourceVersion: version,
+							Reason:        archiveFailureReason(p),
+							FailCount:     types.MaxLocalFileRetryBeforeQuarantine,
+							FirstFailedAt: now,
+							LastFailedAt:  now,
+							Quarantined:   true,
+						}
+						quarantine[p] = qEntry
+						qOK = true
+					}
+					stateMu.Unlock()
+					if qOK && shouldSkipQuarantined(qh, qEntry, quarantineClock()) {
+						_ = f.Close()
+						if err := qh.RecordQuarantinedItem(ctx, p, qEntry.Reason, qEntry.Quarantined); err != nil {
+							return err
+						}
+						if err := record(p, "failed", qEntry.Reason, before.Size(), version, knownVersion != ""); err != nil {
+							return err
+						}
+						continue nextEntry
+					}
+				} else if archiveHandler != nil && unreadable[p] == version {
 					retain, err := archiveHandler.RetainArchiveFailure(ctx, p)
 					if err != nil {
 						_ = f.Close()
@@ -668,6 +773,9 @@ func (c *Connector) streamDocuments(
 				break
 			}
 			if unchanged {
+				stateMu.Lock()
+				delete(quarantine, p)
+				stateMu.Unlock()
 				if err := h.Emit(ctx, types.FetchedItem{
 					Title: p, Metadata: map[string]string{"local_unchanged": "true"},
 				}); err != nil {
@@ -683,7 +791,8 @@ func (c *Connector) streamDocuments(
 				continue
 			}
 			if failCode != "" {
-				if err := failed(p, failCode, failMsg); err != nil {
+				failVersion := preHashSourceVersion(before.Size(), before.ModTime())
+				if err := failedWithVersion(p, failCode, failMsg, failVersion, before.Size(), true); err != nil {
 					return err
 				}
 				continue
@@ -773,7 +882,9 @@ func (c *Connector) streamDocuments(
 			review := deletionReview(selection, files, missing)
 			approved := approval != "" && approval == review.Digest
 			if !approved {
+				stateMu.Lock()
 				cursor.ConnectorCursor["deletion_review"] = review
+				stateMu.Unlock()
 				for _, p := range missing {
 					if err := record(p, "pending_delete", "local_deletion_guard", 0, files[p], true); err != nil {
 						return nil, err
@@ -785,7 +896,15 @@ func (c *Connector) streamDocuments(
 				if err := failed("", "local_deletion_guard", message); err != nil {
 					return nil, err
 				}
+			} else {
+				stateMu.Lock()
+				delete(cursor.ConnectorCursor, "deletion_review")
+				stateMu.Unlock()
 			}
+		} else if complete {
+			stateMu.Lock()
+			delete(cursor.ConnectorCursor, "deletion_review")
+			stateMu.Unlock()
 		}
 	}
 	if complete {
@@ -839,6 +958,10 @@ func (c *Connector) streamDocuments(
 			}
 		}
 	}
+	stateMu.Lock()
+	pruneQuarantineLocked(quarantine, seen, types.MaxLocalQuarantineEntries)
+	types.SetLocalQuarantine(cursor, quarantine)
+	stateMu.Unlock()
 	if err := checkpoint(true); err != nil {
 		return nil, err
 	}

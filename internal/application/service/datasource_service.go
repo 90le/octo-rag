@@ -1573,7 +1573,9 @@ const maxConsecutiveIsolatedIngestFailures = 10
 // Emit ingests each item as it arrives (bounding memory) and Checkpoint persists
 // the connector cursor plus live progress counts at page boundaries.
 type streamSyncHandler struct {
+	scheduledSync             bool
 	scheduledIncremental      bool
+	forceFull                 bool
 	unchangedItems            int
 	isolateItemFailures       bool
 	consecutiveIngestFailures int
@@ -1606,6 +1608,13 @@ func mergeSyncResult(dst, delta *types.SyncResult) {
 	dst.Skipped += delta.Skipped
 	dst.Failed += delta.Failed
 	dst.DeletionFailed += delta.DeletionFailed
+	dst.QuarantinedCount += delta.QuarantinedCount
+	for _, sample := range delta.QuarantinedSamples {
+		if len(dst.QuarantinedSamples) >= maxSyncResultErrors {
+			break
+		}
+		dst.QuarantinedSamples = append(dst.QuarantinedSamples, sample)
+	}
 	if len(delta.FailureCodes) > 0 {
 		if dst.FailureCodes == nil {
 			dst.FailureCodes = map[string]int{}
@@ -1827,7 +1836,9 @@ func (s *DataSourceService) processSyncStreaming(
 	result := &types.SyncResult{}
 	guard := &syncAccessGuard{svc: s, ds: ds, config: config, allowPaused: wasPaused && payload.Trigger == "manual"}
 	handler := &streamSyncHandler{
+		scheduledSync:        payload.Trigger == "schedule",
 		scheduledIncremental: payload.Trigger == "schedule" && !forceFull,
+		forceFull:            payload.ForceFull,
 		svc:                  s,
 		ds:                   ds,
 		tagIDs:               autoTagIDs,
@@ -1898,6 +1909,19 @@ func (s *DataSourceService) processSyncStreaming(
 	}
 
 	resultJSON, _ := result.ToJSON()
+	// A deletion review requires a human decision; queue retries cannot
+	// resolve it and would keep the source locked in "running" state. Keep
+	// local_deletion_guard classified as failed/non-retryable regardless of
+	// unchanged or quarantined item counts.
+	if guardMsg, hasGuard := localDeletionGuardFailure(ds.Type, result); hasGuard {
+		reconcileStreamingCursorMetadata(ds, nextCursor)
+		logger.Errorf(ctx, "streaming sync halted by local deletion guard: %s", guardMsg)
+		if updateErr := s.updateSyncRunResult(ctx, ds, syncLog, result, resultJSON,
+			types.SyncLogStatusFailed, guardMsg, wasPaused, false); updateErr != nil {
+			return updateErr
+		}
+		return fmt.Errorf("%w: %s", asynq.SkipRetry, guardMsg)
+	}
 	// A damaged archive alone should neither trigger queue retries nor disable
 	// future scans for repaired files. Count it as a partial run even if alone.
 	archivesOnly := ds.Type == localfolder.Type && result.Failed > 0 &&
@@ -1906,12 +1930,6 @@ func (s *DataSourceService) processSyncStreaming(
 		handler.unchangedItems == 0 && (ds.Type == localfolder.Type || hasRetryableSyncFailures(result)) {
 		logger.Errorf(ctx, "streaming sync failed while processing fetched items: %v", err)
 		retryable := allFetchedItemsRetryable(ds.Type, result)
-		// A deletion review requires a human decision; queue retries cannot
-		// resolve it and would keep the source locked in "running" state.
-		if ds.Type == localfolder.Type && result.Failed == 1 && len(result.Errors) == 1 &&
-			result.Errors[0].Code == "local_deletion_guard" {
-			retryable = false
-		}
 		if updateErr := s.updateSyncRunResult(ctx, ds, syncLog, result, resultJSON,
 			types.SyncLogStatusFailed, err.Error(), wasPaused, retryable); updateErr != nil {
 			return updateErr
@@ -1923,11 +1941,7 @@ func (s *DataSourceService) processSyncStreaming(
 	}
 
 	// Persist the final cursor for the next incremental sync.
-	if nextCursor != nil {
-		if cursorJSON, cerr := nextCursor.ToJSON(); cerr == nil {
-			ds.LastSyncCursor = cursorJSON
-		}
-	}
+	reconcileStreamingCursorMetadata(ds, nextCursor)
 	ds.LastSyncAt = timePtr(time.Now().UTC())
 
 	// Surface per-document failures as a partial sync (not silent success), so
@@ -2185,6 +2199,31 @@ func (s *DataSourceService) failSyncRun(
 		return fmt.Errorf("%w: %w", asynq.SkipRetry, cause)
 	}
 	return cause
+}
+
+func localDeletionGuardFailure(dsType string, result *types.SyncResult) (string, bool) {
+	if dsType != localfolder.Type || result == nil {
+		return "", false
+	}
+	for _, itemErr := range result.Errors {
+		if itemErr.Code == "local_deletion_guard" {
+			msg := strings.TrimSpace(itemErr.Display())
+			if msg == "" {
+				msg = "deletion reconciliation requires review"
+			}
+			return msg, true
+		}
+	}
+	return "", false
+}
+
+func reconcileStreamingCursorMetadata(ds *types.DataSource, nextCursor *types.SyncCursor) {
+	if ds == nil || nextCursor == nil {
+		return
+	}
+	if cursorJSON, err := nextCursor.ToJSON(); err == nil {
+		ds.LastSyncCursor = cursorJSON
+	}
 }
 
 func allFetchedItemsFailedError(result *types.SyncResult) error {
