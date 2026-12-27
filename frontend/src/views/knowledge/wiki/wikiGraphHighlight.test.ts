@@ -4,7 +4,7 @@ import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 
-const source = readFileSync(new URL('./WikiBrowser.vue', import.meta.url), 'utf8')
+const source = readFileSync(new URL('./useWikiForceGraph.ts', import.meta.url), 'utf8')
 const start = source.indexOf('// ─── Hover Highlight ───')
 const end = source.indexOf('// graphSearchOptions drives', start)
 const positionStart = source.indexOf('function createGraphPositionWriter(')

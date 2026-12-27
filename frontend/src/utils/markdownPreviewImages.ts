@@ -1,6 +1,6 @@
 import { marked } from 'marked'
 
-import { normalizeFolderPath } from '../views/knowledge/folderTree.ts'
+import { normalizeFolderPath } from './folderPath.ts'
 import { isSafePreviewImageHref } from './documentPreviewMarkdown.ts'
 
 /** Knowledge list pages used to find a sibling image. The public list API is queried at this size. */

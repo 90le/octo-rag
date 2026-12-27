@@ -13,6 +13,9 @@ import { rewindableMessageIds } from '../views/chat/rewindView.ts'
 import * as thinkBlocks from '../utils/thinkBlocks.ts'
 import * as dataChange from '../utils/assistantDataChange.ts'
 import * as hostApproval from '../views/chat/components/hostApproval.ts'
+import * as streamChunkBuffer from './chatStream/streamChunkBuffer.ts'
+import * as historyRebuilder from './chatStream/historyRebuilder.ts'
+import * as eventHandlers from './chatStream/eventHandlers.ts'
 import { useProtectedImageRecovery } from './useProtectedImageRecovery.ts'
 import { clearProtectedFileFailureCache, hydrateProtectedFileImages } from '../utils/security.ts'
 import { setDefaultProtectedFileAccess } from '../utils/protectedFileAccess.ts'
@@ -34,6 +37,9 @@ const modules: Record<string, unknown> = {
   '@/utils/thinkBlocks': thinkBlocks,
   '@/utils/assistantDataChange': dataChange,
   '@/views/chat/components/hostApproval': hostApproval,
+  './chatStream/streamChunkBuffer.ts': streamChunkBuffer,
+  './chatStream/historyRebuilder.ts': historyRebuilder,
+  './chatStream/eventHandlers.ts': eventHandlers,
 }
 const exports: { useChatStreamHandler?: typeof StreamHandler } = {}
 vm.runInNewContext(compiled, {

@@ -5,6 +5,9 @@ import { parse, compileStyle } from '@vue/compiler-sfc'
 
 const botMessage = readFileSync(new URL('./botmsg.vue', import.meta.url), 'utf8')
 const agentStream = readFileSync(new URL('./AgentStreamDisplay.vue', import.meta.url), 'utf8')
+const agentToolbar = readFileSync(new URL('./agentStream/AgentAnswerToolbar.vue', import.meta.url), 'utf8')
+const agentArtifacts = readFileSync(new URL('./agentStream/useStreamArtifacts.ts', import.meta.url), 'utf8')
+const agentMarkdown = readFileSync(new URL('./agentStream/useStreamMarkdown.ts', import.meta.url), 'utf8')
 const chatView = readFileSync(new URL('../index.vue', import.meta.url), 'utf8')
 const embedChat = readFileSync(new URL('../../embed/EmbedChatCore.vue', import.meta.url), 'utf8')
 const sharedStyles = readFileSync(
@@ -43,61 +46,61 @@ test('non-agent actions wait for the typewriter buffer to finish', () => {
 })
 
 test('agent actions reuse the fully-rendered answer state', () => {
-  assert.match(agentStream, /const answerFullyRendered = computed/)
-  assert.match(agentStream, /typedAnswer\.value\.length >= activeAnswerMarkdown\.value\.length/)
-  assert.match(agentStream, /v-if="answerFullyRendered && event\.done/)
+  assert.match(agentMarkdown, /const answerFullyRendered = computed/)
+  assert.match(agentMarkdown, /typedAnswer\.value\.length >= activeAnswerMarkdown\.value\.length/)
+  assert.match(agentStream, /<AgentAnswerToolbar\s+v-if="answerFullyRendered && event\.done/)
 })
 
 test('artifact count is a top-right overlay instead of t-badge', () => {
   assert.match(botMessage, /class="answer-toolbar__artifact"/)
-  assert.match(agentStream, /class="answer-toolbar__artifact"/)
+  assert.match(agentToolbar, /class="answer-toolbar__artifact"/)
   assert.match(botMessage, /class="answer-toolbar__artifact-count"/)
-  assert.match(agentStream, /class="answer-toolbar__artifact-count"/)
+  assert.match(agentToolbar, /class="answer-toolbar__artifact-count"/)
   assert.match(sharedStyles, /answer-toolbar__artifact-count/)
   assert.match(sharedStyles, /position: absolute/)
   assert.match(sharedStyles, /td-brand-color/)
   assert.match(sharedStyles, /artifact-toolbar-arrive/)
   assert.match(botMessage, /is-arrived': artifactArrived/)
-  assert.match(agentStream, /is-arrived': artifactArrived/)
+  assert.match(agentToolbar, /is-arrived': artifactArrived/)
   assert.match(botMessage, /useArtifactArriveMotion/)
-  assert.match(agentStream, /useArtifactArriveMotion/)
+  assert.match(agentArtifacts, /useArtifactArriveMotion/)
   assert.doesNotMatch(botMessage, /<t-badge/)
-  assert.doesNotMatch(agentStream, /<t-badge/)
+  assert.doesNotMatch(agentToolbar, /<t-badge/)
 })
 
 test('artifact toolbar supports the sandbox panel and session-local drawer', () => {
-  assert.match(botMessage, /sandboxPanel.open\('artifacts'/)
-  assert.match(agentStream, /sandboxPanel.open\('artifacts'/)
+  assert.match(botMessage, /sandboxPanel\.open\('artifacts'/)
+  assert.match(agentArtifacts, /sandboxPanel\.open\('artifacts'/)
   assert.match(botMessage, /v-if="hasArtifacts && \(embeddedMode \|\| readOnly \|\| channelArtifact\)"/)
   // Child and standalone viewers also need a drawer. Routing behavior and
   // child session identity are covered by AgentStreamDisplay.artifacts.test.
   assert.match(agentStream, /v-if="hasArtifacts && useArtifactDrawer/)
-  assert.match(agentStream, /if \(sandboxPanel && !useArtifactDrawer\.value\)/)
+  assert.match(agentArtifacts, /if \(sandboxPanel && !useArtifactDrawer\.value\)/)
   for (const component of [botMessage, agentStream]) {
     assert.match(component, /:channel-artifact="channelArtifact \|\| readOnly"/)
   }
-    assert.match(botMessage, /!props\.readOnly && !props\.channelArtifact/)
-  assert.match(agentStream, /props\.readOnly \|\| props\.channelArtifact/)
+  assert.match(botMessage, /!props\.readOnly && !props\.channelArtifact/)
+  assert.match(agentArtifacts, /props\.readOnly \|\| props\.channelArtifact/)
 })
 
 test('artifact toolbar uses a folder icon and replaces it while collecting', () => {
   assert.match(botMessage, /answer-toolbar__artifact[\s\S]{0,800}name="folder"/)
-  assert.match(agentStream, /answer-toolbar__artifact[\s\S]{0,800}name="folder"/)
+  assert.match(agentToolbar, /answer-toolbar__artifact[\s\S]{0,800}name="folder"/)
   assert.match(botMessage, /class="answer-toolbar__artifact-spinner"/)
-  assert.match(agentStream, /class="answer-toolbar__artifact-spinner"/)
+  assert.match(agentToolbar, /class="answer-toolbar__artifact-spinner"/)
   // 旋转动画统一为 theme.css 里的全局 wk-spin
   assert.match(sharedStyles, /answer-toolbar__artifact-spinner[\s\S]{0,400}animation: wk-spin/)
   assert.doesNotMatch(botMessage, /answer-toolbar__artifact[\s\S]{0,800}:loading=/)
-  assert.doesNotMatch(agentStream, /answer-toolbar__artifact[\s\S]{0,800}:loading=/)
+  assert.doesNotMatch(agentToolbar, /answer-toolbar__artifact[\s\S]{0,800}:loading=/)
 })
 
 test('follow-up loading is shown compactly inside both answer toolbars', () => {
   assert.match(chatView, /:follow-up-loading="Boolean\(session\.suggestionLoading/)
   assert.match(botMessage, /class="answer-toolbar__follow-up-loading"/)
-  assert.match(agentStream, /class="answer-toolbar__follow-up-loading"/)
+  assert.match(agentToolbar, /class="answer-toolbar__follow-up-loading"/)
   assert.match(botMessage, /class="answer-toolbar__follow-up-label"/)
   assert.match(botMessage, /transition name="follow-up-toolbar-loading"/)
-  assert.match(agentStream, /transition name="follow-up-toolbar-loading"/)
+  assert.match(agentToolbar, /transition name="follow-up-toolbar-loading"/)
   assert.match(sharedStyles, /border-left: 1px solid/)
   assert.match(sharedStyles, /font-size: (?:12px|var\(--app-text-sm\))/)
   assert.match(sharedStyles, /followUpToolbarShimmer 1\.5s linear infinite/)

@@ -8,11 +8,12 @@ import { computed, reactive, ref } from 'vue'
 import { persistedAssistantId } from '../../../utils/steerStreamFork.ts'
 
 const source = readFileSync(new URL('./AgentStreamDisplay.vue', import.meta.url), 'utf8')
+const artifactsSource = readFileSync(new URL('./agentStream/useStreamArtifacts.ts', import.meta.url), 'utf8')
 const child = parse(readFileSync(new URL('./ChildAgentStream.vue', import.meta.url), 'utf8')).descriptor
-const start = source.indexOf('const showArtifactDrawer = ')
-const end = source.indexOf('\nconst artifactRefContext = ', start)
+const start = artifactsSource.indexOf('const showArtifactDrawer = ')
+const end = artifactsSource.indexOf('\n  const artifactRefContext = ', start)
 assert.ok(start >= 0 && end > start)
-const code = ts.transpile(source.slice(start, end))
+const code = ts.transpile(artifactsSource.slice(start, end))
 
 function setup(overrides = {}, withPanel = true) {
   const calls = []

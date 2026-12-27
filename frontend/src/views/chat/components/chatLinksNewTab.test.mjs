@@ -8,6 +8,10 @@ const referenceDrawer = readFileSync(
 )
 const legacyReferences = readFileSync(new URL('./docInfo.vue', import.meta.url), 'utf8')
 const agentStream = readFileSync(new URL('./AgentStreamDisplay.vue', import.meta.url), 'utf8')
+const agentWikiDrawer = readFileSync(new URL('./agentStream/AgentWikiDrawer.vue', import.meta.url), 'utf8')
+const agentPresentation = readFileSync(new URL('./agentStream/useAgentStreamPresentation.ts', import.meta.url), 'utf8')
+const agentToolDisplay = readFileSync(new URL('./agentStream/toolDisplay.ts', import.meta.url), 'utf8')
+const agentMarkdown = readFileSync(new URL('./agentStream/useStreamMarkdown.ts', import.meta.url), 'utf8')
 const chatView = readFileSync(new URL('../index.vue', import.meta.url), 'utf8')
 
 test('reference document links open in a new tab', () => {
@@ -23,55 +27,63 @@ test('reference document links open in a new tab', () => {
 
 test('wiki drawer navigation and citation fallbacks open in a new tab', () => {
   assert.match(
-    agentStream,
-    /:href="wikiGraphHref"[\s\S]*?target="_blank"[\s\S]*?rel="noopener noreferrer"/,
+    agentWikiDrawer,
+    /:href="graphHref"[\s\S]*?target="_blank"[\s\S]*?rel="noopener noreferrer"/,
   )
-  assert.match(agentStream, /window\.open\(href, '_blank', 'noopener,noreferrer'\)/)
-  assert.doesNotMatch(agentStream, /router\.push\(/)
+  assert.match(agentPresentation, /window\.open\(href, '_blank', 'noopener,noreferrer'\)/)
+  assert.doesNotMatch(agentStream + agentPresentation + agentWikiDrawer, /router\.push\(/)
 })
 
 test('agent citations recover drawer references from retrieval tool events', () => {
   assert.match(
-    agentStream,
-    /const getReferencesForDrawer = \([\s\S]*?props\.session\?\.knowledge_references[\s\S]*?props\.session\?\.agentEventStream[\s\S]*?getToolReferenceItems\(event\)/,
+    agentPresentation,
+    /const getReferencesForDrawer = \([\s\S]*?options\.props\.session\?\.knowledge_references[\s\S]*?fallbackReferences\.value/,
   )
   assert.match(
-    agentStream,
+    agentPresentation,
+    /options\.props\.session\?\.agentEventStream[\s\S]*?getToolReferenceItems\(event\)/,
+  )
+  assert.match(
+    agentPresentation,
     /const refs = getReferencesForDrawer\(refsOverride\)[\s\S]*?referencesDrawer\.open\(/,
   )
   assert.match(
-    agentStream,
+    agentToolDisplay,
     /chunk_ids: group\.chunks\.map\(\(chunk\) => chunk\.chunk_id\)\.filter\(Boolean\)/,
   )
   assert.equal(
-    agentStream.match(/knowledgeReferences: getReferencesForDrawer\(\)|getReferencesForDrawer\(\),/g)?.length,
-    3,
+    agentPresentation.match(/getReferencesForDrawer\(\),/g)?.length,
+    2,
+  )
+  assert.equal(
+    agentMarkdown.match(/knowledgeReferences: options\.getReferencesForDrawer\(\),/g)?.length,
+    2,
   )
   assert.match(
     referenceDrawer,
     /watch\(highlight,[\s\S]*?scrollToHighlight\(\)/,
   )
   assert.equal(
-    agentStream.match(/documentTitle: title,[\s\S]*?knowledgeBaseId: kbId,/g)?.length,
+    agentPresentation.match(/documentTitle: title,[\s\S]*?knowledgeBaseId: kbId,/g)?.length,
     2,
   )
 })
 
 test('wiki tool results use the right-side references drawer', () => {
   assert.match(
-    agentStream,
+    agentToolDisplay,
     /toolName === 'wiki_search' \|\| toolName === 'wiki_read_page'[\s\S]*?parseWikiToolReferences/,
   )
   assert.match(
-    agentStream,
+    agentToolDisplay,
     /toolName === 'list_knowledge_chunks' \|\| toolName === 'wiki_read_source_doc'/,
   )
   assert.match(
-    agentStream,
-    /const isReferenceDrawerTool =[\s\S]*?toolName === 'wiki_search'[\s\S]*?toolName === 'wiki_read_page'[\s\S]*?toolName === 'wiki_read_source_doc'/,
+    agentToolDisplay,
+    /export const isReferenceDrawerTool =[\s\S]*?toolName === 'wiki_search'[\s\S]*?toolName === 'wiki_read_page'[\s\S]*?toolName === 'wiki_read_source_doc'/,
   )
-  assert.match(agentStream, /WIKI_EDIT_TOOL_NAMES\.has\(String\(toolName \|\| ''\)\)/)
-  assert.match(agentStream, /WIKI_ISSUE_TOOL_NAMES\.has\(String\(toolName \|\| ''\)\)/)
+  assert.match(agentToolDisplay, /WIKI_EDIT_TOOL_NAMES\.has\(String\(toolName \|\| ''\)\)/)
+  assert.match(agentToolDisplay, /WIKI_ISSUE_TOOL_NAMES\.has\(String\(toolName \|\| ''\)\)/)
 })
 
 test('citation highlighting waits for drawer entry and only scrolls its own body', () => {

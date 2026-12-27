@@ -7,10 +7,12 @@ import { computed, reactive, ref } from 'vue'
 import { chatSubmitShortcut } from '../utils/chatSubmitShortcut.ts'
 
 const inputField = readFileSync(new URL('./Input-field.vue', import.meta.url), 'utf8')
+const agentStateSource = readFileSync(new URL('./inputField/useInputAgentState.ts', import.meta.url), 'utf8')
+const steerQueueSource = readFileSync(new URL('./inputField/InputSteerQueue.vue', import.meta.url), 'utf8')
 const settingsStore = readFileSync(new URL('../stores/settings.ts', import.meta.url), 'utf8')
 
 test('composer shortcuts queue Enter, inject drafts, and promote the first queued message when empty', () => {
-  const code = inputField.slice(inputField.indexOf('const steerShortcutLabel ='), inputField.indexOf('const onPaste ='))
+  const code = inputField.slice(inputField.indexOf('const steerShortcutLabel ='), inputField.indexOf('const handleStop ='))
   const sends = [], promotes = []
   const query = ref('draft')
   const composing = ref(false)
@@ -45,9 +47,9 @@ test('selecting an agent leaves web search off until the user enables it', () =>
   assert.notEqual(getSelectedAgentStart, -1)
   assert.match(selectAgentAction, /this\.settings\.webSearchEnabled = false/)
 
-  const handleSelectAgentStart = inputField.indexOf('const handleSelectAgent = async')
-  const handleSelectAgentEnd = inputField.indexOf('const clearvalue', handleSelectAgentStart)
-  const handleSelectAgent = inputField.slice(handleSelectAgentStart, handleSelectAgentEnd)
+  const handleSelectAgentStart = agentStateSource.indexOf('const handleSelectAgent = async')
+  const handleSelectAgentEnd = agentStateSource.indexOf('const handleGoToWebSearchSettings =', handleSelectAgentStart)
+  const handleSelectAgent = agentStateSource.slice(handleSelectAgentStart, handleSelectAgentEnd)
 
   assert.notEqual(handleSelectAgentStart, -1)
   assert.notEqual(handleSelectAgentEnd, -1)
@@ -57,9 +59,9 @@ test('selecting an agent leaves web search off until the user enables it', () =>
 })
 
 test('shared-agent web search button waits for source readiness metadata', () => {
-  const showWebSearchStart = inputField.indexOf('const showWebSearchButton = computed')
-  const showWebSearchEnd = inputField.indexOf('const showImageUploadButton', showWebSearchStart)
-  const showWebSearchButton = inputField.slice(showWebSearchStart, showWebSearchEnd)
+  const showWebSearchStart = agentStateSource.indexOf('const showWebSearchButton = computed')
+  const showWebSearchEnd = agentStateSource.indexOf('const showImageUploadButton', showWebSearchStart)
+  const showWebSearchButton = agentStateSource.slice(showWebSearchStart, showWebSearchEnd)
 
   assert.notEqual(showWebSearchStart, -1)
   assert.notEqual(showWebSearchEnd, -1)
@@ -75,7 +77,7 @@ test('stop stays left of send for an agent draft and remains independent of subm
   assert.doesNotMatch(inputField, /setSteerDelivery/)
   assert.match(inputField, /emit\('steer-msg', val\.trim\(\), steerMentions, delivery\)/)
   assert.match(controls, /v-if="isReplying"[\s\S]*handleStop[\s\S]*v-if="!isReplying \|\| \(canSteer && query\.trim\(\)\)"[\s\S]*createSession\(query\)[\s\S]*send-btn/)
-  const code = inputField.slice(inputField.indexOf('const handleStop ='), inputField.indexOf('onBeforeRouteUpdate((to'))
+  const code = inputField.slice(inputField.indexOf('const handleStop ='), inputField.indexOf('let resizeHandler'))
   const calls = []
   const query = ref('keep my draft')
   const stop = vm.runInNewContext(ts.transpile(code + '\nhandleStop'), {
@@ -100,7 +102,7 @@ test('mid-run send is limited to agent sessions', () => {
   assert.match(chatView, /:canSteer="isAgentStreamSession\(\)"/)
 
   const fnStart = inputField.indexOf('const createSession = async')
-  const fnEnd = inputField.indexOf('const updateAgentModeDropdownPosition =', fnStart)
+  const fnEnd = inputField.indexOf('const steerShortcutLabel =', fnStart)
   const fn = inputField.slice(fnStart, fnEnd)
   assert.notEqual(fnStart, -1)
   assert.ok(fnEnd > fnStart)
@@ -114,14 +116,14 @@ test('mid-run send is limited to agent sessions', () => {
 })
 
 test('queued follow-ups sit in one block with send-now and remove', () => {
-  assert.match(inputField, /class="steer-queue"/)
-  assert.match(inputField, /queuedSteers/)
-  assert.match(inputField, /emit\('promote-steer', item\.steer_id\)/)
-  assert.match(inputField, /emit\('remove-steer', item\.steer_id\)/)
-  assert.match(inputField, /class="steer-queue-action steer-queue-remove"/)
-  assert.match(inputField, /\$t\('input\.steerQueueSendNow'\)/)
-  assert.match(inputField, /:disabled="item\.promoting \|\| item\.pending"/)
-  assert.match(inputField, /\.steer-queue-item \+ \.steer-queue-item/)
+  assert.match(steerQueueSource, /class="steer-queue"/)
+  assert.match(steerQueueSource, /queuedSteers/)
+  assert.match(steerQueueSource, /emit\('promote-steer', item\.steer_id\)/)
+  assert.match(steerQueueSource, /emit\('remove-steer', item\.steer_id\)/)
+  assert.match(steerQueueSource, /class="steer-queue-action steer-queue-remove"/)
+  assert.match(steerQueueSource, /\$t\('input\.steerQueueSendNow'\)/)
+  assert.match(steerQueueSource, /:disabled="item\.promoting \|\| item\.pending"/)
+  assert.match(steerQueueSource, /\.steer-queue-item \+ \.steer-queue-item/)
 })
 
 test('mid-run send refuses attachments that have already uploaded', () => {
@@ -134,7 +136,7 @@ test('mid-run send refuses attachments that have already uploaded', () => {
 
 test('stop waits for the API before confirming discard', () => {
   const fnStart = inputField.indexOf('const handleStop = async')
-  const fnEnd = inputField.indexOf('onBeforeRouteUpdate', fnStart)
+  const fnEnd = inputField.indexOf('let resizeHandler', fnStart)
   assert.notEqual(fnStart, -1)
   assert.notEqual(fnEnd, -1)
   const fn = inputField.slice(fnStart, fnEnd)

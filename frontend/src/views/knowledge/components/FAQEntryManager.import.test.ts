@@ -53,6 +53,8 @@ function fixture() {
       if (id === '@/stores/ui') return { useUIStore: () => ({ clearSelectedTagIds() {} }) }
       if (id.includes('useConfirmDelete')) return { useConfirmDelete: () => ({}) }
       if (id.includes('assistantDataChange')) return { useAssistantDataChange() {} }
+      if (id.endsWith('.vue')) return { default: {} }
+      if (id.startsWith('./') || id.startsWith('../')) return require(id)
       return { default: {} }
     },
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },

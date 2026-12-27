@@ -111,28 +111,35 @@ test('failed promotion restores the after queue and removes only its optimistic 
   assert.equal(h.state.messagesList.length, 0)
 })
 
-const streamSource = readFileSync(new URL('../../composables/useChatStreamHandler.ts', import.meta.url), 'utf8')
-const receiptStart = streamSource.indexOf("case 'user_message_injected': {")
-const receiptEnd = streamSource.indexOf("case 'complete':", receiptStart)
-assert.ok(receiptStart >= 0 && receiptEnd > receiptStart)
-const consolidation = streamSource.slice(streamSource.indexOf('const consolidateCollaborationStatus ='), streamSource.indexOf('const reconstructEventStreamFromSteps ='))
-const receipt = ts.transpile(`() => { ${consolidation}
-switch ('user_message_injected') {
-  ${streamSource.slice(receiptStart, receiptEnd)}
-} }`)
+const historySource = readFileSync(new URL('../../composables/chatStream/historyRebuilder.ts', import.meta.url), 'utf8')
+const eventHandlersSource = readFileSync(new URL('../../composables/chatStream/eventHandlers.ts', import.meta.url), 'utf8')
+const consolidation = historySource.slice(
+  historySource.indexOf('export function consolidateCollaborationStatus('),
+  historySource.indexOf('export function reconstructEventStreamFromSteps('),
+).replace('export function ', 'function ')
+const injectedFn = eventHandlersSource.slice(
+  eventHandlersSource.indexOf('export function applyInjectedUserMessage('),
+  eventHandlersSource.indexOf('export function applyAgentCompleteChunk('),
+).replace('export function ', 'function ')
+assert.ok(consolidation.length > 0 && injectedFn.length > 0)
+const receipt = ts.transpile(`(ctx) => { ${consolidation}\n${injectedFn}\napplyInjectedUserMessage(ctx.message, ctx.data, { ...ctx, consolidateCollaborationStatus: () => consolidateCollaborationStatus(ctx.messagesList) }) }`)
 
 function receiveInjection(h, steerId, userId) {
   vm.runInNewContext(receipt, {
+    persistedAssistantId,
+    forkAfterInjectedUser,
+    applyMessageCreatedAt() {},
+  })({
     messagesList: h.state.messagesList,
     message: h.state.messagesList.findLast(m => m.role === 'assistant'),
-    data: { response_type: 'user_message_injected', data: { steer_id: steerId, user_message_id: userId, content: '写到Docx' } },
-    dataId: 'request', replaySegments: new Map(),
-    forkAfterInjectedUser, persistedAssistantId, log() {}, emitMessageCreated() {}, onAgentChunkBound() {},
+    data: { id: 'request', response_type: 'user_message_injected', data: { steer_id: steerId, user_message_id: userId, content: '写到Docx' } },
+    replaySegments: new Map(),
+    forkAfterInjectedUser, persistedAssistantId, applyMessageCreatedAt() {}, log() {}, emitMessageCreated() {}, onAgentChunkBound() {},
     onUserMessageInjected(id) {
       const index = h.state.steerQueue.value.findIndex(item => item.steer_id === id)
       if (index >= 0) h.state.steerQueue.value.splice(index, 1)
     },
-  })()
+  })
 }
 
 for (const receiptFirst of [false, true]) {

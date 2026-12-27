@@ -10,6 +10,7 @@ import zhCN from '../../../i18n/locales/zh-CN.ts'
 import zhTW from '../../../i18n/locales/zh-TW.ts'
 
 const manager = readFileSync(new URL('./FAQEntryManager.vue', import.meta.url), 'utf8')
+const batchOps = readFileSync(new URL('./faq/useFaqBatchOperations.ts', import.meta.url), 'utf8')
 const batchBar = readFileSync(new URL('./FAQBatchBar.vue', import.meta.url), 'utf8')
 const locales = [zhCN, zhTW, enUS, koKR, jaJP, ruRU]
 
@@ -28,7 +29,7 @@ test('批量操作条根据选择状态和权限展示有效操作', () => {
   assert.match(batchBar, /v-if="canEdit && enabledCount > 0"/)
   assert.match(batchBar, /<t-popconfirm v-if="canManage"/)
   assert.match(manager, /const canSelectEntries = computed\(\(\) => canEdit\.value \|\| canManage\.value\)/)
-  assert.match(manager, /if \(!canSelectEntries\.value \|\| batchActionLoading\.value\) return/)
+  assert.match(batchOps, /if \(!canSelectEntries\.value \|\| batchActionLoading\.value\) return/)
   assert.match(batchBar, /v-if="\(visible \|\| count > 0\) && \(canEdit \|\| canManage\)"/)
 })
 
@@ -36,12 +37,12 @@ test('危险操作需要确认，所有批量请求都防止重复提交', () =>
   assert.match(batchBar, /confirmBatchDelete/)
   assert.match(batchBar, /@confirm="emit\('delete'\)"/)
   assert.match(batchBar, /const actionLoading = computed/)
-  assert.match(manager, /const batchDeleteLoading = ref\(false\)/)
-  assert.match(manager, /const batchTagLoading = ref\(false\)/)
-  assert.match(manager, /const batchStatusAction = ref<'enable' \| 'disable' \| null>\(null\)/)
-  assert.match(manager, /finally \{\s*batchDeleteLoading\.value = false\s*\}/)
-  assert.match(manager, /finally \{\s*batchTagLoading\.value = false\s*\}/)
-  assert.match(manager, /finally \{\s*batchStatusAction\.value = null\s*\}/)
+  assert.match(batchOps, /const batchDeleteLoading = ref\(false\)/)
+  assert.match(batchOps, /const batchTagLoading = ref\(false\)/)
+  assert.match(batchOps, /const batchStatusAction = ref<'enable' \| 'disable' \| null>\(null\)/)
+  assert.match(batchOps, /finally \{\s*batchDeleteLoading\.value = false\s*\}/)
+  assert.match(batchOps, /finally \{\s*batchTagLoading\.value = false\s*\}/)
+  assert.match(batchOps, /finally \{\s*batchStatusAction\.value = null\s*\}/)
 })
 
 test('所有支持的语言都包含 FAQ 批量操作文案', () => {

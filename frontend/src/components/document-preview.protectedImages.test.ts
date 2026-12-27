@@ -493,11 +493,15 @@ test('AgentStreamDisplay wiki drawer uses KB-scoped proxy, re-hydrates on reopen
     return new Response(new Blob(['png'], { type: 'image/png' }), { status: 200 })
   }))
 
-  const streamSource = readFileSync(new URL('../views/chat/components/AgentStreamDisplay.vue', import.meta.url), 'utf8')
-  const start = streamSource.indexOf('// Wiki Drawer 状态')
-  const end = streamSource.indexOf('\nconst wikiGraphHref = ', start)
+  const wikiDrawerSource = readFileSync(new URL('../views/chat/components/agentStream/useAgentWikiDrawer.ts', import.meta.url), 'utf8')
+  const start = wikiDrawerSource.indexOf('const wikiDrawerVisible = ref(false)')
+  const end = wikiDrawerSource.indexOf('\n  const wikiGraphHref = ', start)
   assert.ok(start >= 0 && end > start)
-  const code = ts.transpile(streamSource.slice(start, end))
+  const code = ts.transpile(
+    wikiDrawerSource.slice(start, end)
+      .replaceAll('options.t(', 't(')
+      .replaceAll('options.protectedFileAccess', 'protectedFileAccess'),
+  )
 
   const reqA = deferred<any>()
   const reqB = deferred<any>()

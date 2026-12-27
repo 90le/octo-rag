@@ -6,6 +6,9 @@ import ts from 'typescript'
 import { resetSteerTurnForReplay } from '../utils/steerStreamFork.ts'
 
 const source = readFileSync(new URL('./useChatStreamHandler.ts', import.meta.url), 'utf8')
+const typesSource = readFileSync(new URL('./chatStream/types.ts', import.meta.url), 'utf8')
+const historySource = readFileSync(new URL('./chatStream/historyRebuilder.ts', import.meta.url), 'utf8')
+const eventHandlersSource = readFileSync(new URL('./chatStream/eventHandlers.ts', import.meta.url), 'utf8')
 
 test('command output updates only its pending tool and cannot replace a final result', () => {
   const start = source.indexOf("case 'command_output': {")
@@ -43,6 +46,7 @@ test('replaying agent_query binds the first segment and preserves distinct row I
   const replaySegments = new Map()
   const process = vm.runInNewContext(ts.transpile(`(data) => { ${block} }`), {
     messagesList, replaySegments, resetSteerTurnForReplay,
+    chunkBuffer: { flush() {} },
     currentAssistantMessageId: { value: 'a' },
     getTrailingIncompleteAssistant: () => [...messagesList].reverse().find(m => m.role === 'assistant' && !m.is_completed),
     findLastMessage: fn => [...messagesList].reverse().find(fn),
@@ -54,16 +58,16 @@ test('replaying agent_query binds the first segment and preserves distinct row I
 })
 
 test('failed tool results keep stdout/output instead of replacing it with the short error', () => {
-  assert.match(source, /toolCallEvent\.output = dataPayload\.output \|\| data\.content/)
+  assert.match(eventHandlersSource, /toolCallEvent\.output = dataPayload\.output \|\| data\.content/)
   assert.doesNotMatch(
-    source,
+    eventHandlersSource,
     /toolCallEvent\.output = success\s*\?[\s\S]*dataPayload\.error/,
   )
 })
 
 test('later tool_call events merge arguments onto the same pending card', () => {
-  assert.match(source, /function mergeToolCallArguments/)
-  assert.match(source, /toolCallEvent\.arguments = mergeToolCallArguments\(toolCallEvent\.arguments, incomingArguments\)/)
+  assert.match(eventHandlersSource, /export function mergeToolCallArguments/)
+  assert.match(eventHandlersSource, /toolCallEvent\.arguments = mergeToolCallArguments\(toolCallEvent\.arguments, incomingArguments\)/)
 })
 
 test('agent chunks bind only to the in-flight assistant after a queued user message', () => {
@@ -77,9 +81,9 @@ test('agent chunks bind only to the in-flight assistant after a queued user mess
 })
 
 test('incomplete assistant is found even when a later user message is the list tail', () => {
-  const fnStart = source.indexOf('const getTrailingIncompleteAssistant = ')
-  const fnEnd = source.indexOf('const markAssistantStopped = ', fnStart)
-  const fn = source.slice(fnStart, fnEnd)
+  const fnStart = eventHandlersSource.indexOf('export function getTrailingIncompleteAssistantInList(')
+  const fnEnd = eventHandlersSource.indexOf('export function markAssistantStopped(', fnStart)
+  const fn = eventHandlersSource.slice(fnStart, fnEnd)
   assert.notEqual(fnStart, -1)
   assert.notEqual(fnEnd, -1)
   assert.match(fn, /item\?\.role === 'assistant'/)
@@ -87,9 +91,9 @@ test('incomplete assistant is found even when a later user message is the list t
 })
 
 test('global typing indicator stays hidden while an in-flight agent assistant exists', () => {
-  const fnStart = source.indexOf('const shouldShowGlobalTypingIndicator = ')
-  const fnEnd = source.indexOf('const restoreQuickAnswerFlags = ', fnStart)
-  const fn = source.slice(fnStart, fnEnd)
+  const fnStart = historySource.indexOf('export function shouldShowGlobalTypingIndicator(')
+  const fnEnd = historySource.indexOf('export function recomposeAgentAnswer(', fnStart)
+  const fn = historySource.slice(fnStart, fnEnd)
   assert.notEqual(fnStart, -1)
   assert.notEqual(fnEnd, -1)
   assert.match(fn, /messages\.some\(/)
@@ -101,9 +105,9 @@ test('global typing indicator stays hidden while an in-flight agent assistant ex
 // Splitting a turn around an injected message can leave one segment holding
 // the answer text and no timeline events. Hiding that row loses the reply.
 test('completed agent messages with content but no events still render', () => {
-  const fnStart = source.indexOf('const shouldRenderAssistantMessage = ')
-  const fnEnd = source.indexOf('const shouldShowGlobalTypingIndicator = ', fnStart)
-  const fn = source.slice(fnStart, fnEnd)
+  const fnStart = historySource.indexOf('export function shouldRenderAssistantMessage(')
+  const fnEnd = historySource.indexOf('export function shouldShowGlobalTypingIndicator(', fnStart)
+  const fn = historySource.slice(fnStart, fnEnd)
   assert.notEqual(fnStart, -1)
   assert.notEqual(fnEnd, -1)
   assert.match(fn, /session\.content/)
@@ -134,23 +138,23 @@ test('answer.done never marks the session idle before persisted completion', () 
 // this event arrives for a message history has already loaded. Synthesizing a
 // bubble unconditionally puts the same message on screen twice.
 test('a replayed injection reuses the persisted row instead of duplicating it', () => {
-  const chunkStart = source.indexOf("case 'user_message_injected'")
-  const chunkEnd = source.indexOf("case 'complete'", chunkStart)
-  const chunk = source.slice(chunkStart, chunkEnd)
-  assert.notEqual(chunkStart, -1)
-  assert.notEqual(chunkEnd, -1)
+  const fnStart = eventHandlersSource.indexOf('export function applyInjectedUserMessage(')
+  const fnEnd = eventHandlersSource.indexOf('export function applyAgentCompleteChunk(', fnStart)
+  const chunk = eventHandlersSource.slice(fnStart, fnEnd)
+  assert.notEqual(fnStart, -1)
+  assert.notEqual(fnEnd, -1)
 
   assert.match(chunk, /messagesList\.find\(/)
   assert.match(chunk, /item\.id === injectedId/)
   assert.match(chunk, /alreadyInList/)
-  assert.match(chunk, /if \(!alreadyInList\) emitMessageCreated\(injectedUser\)/)
+  assert.match(chunk, /if \(!alreadyInList\) ctx\.emitMessageCreated\(injectedUser\)/)
 })
 
 // Remote stop used to mark the assistant done and leave the overlay chips
 // in place. The parent owns steerQueue, so the stream handler has to say
 // the generation stopped.
 test('agent and non-agent stop notify onGenerationStopped', () => {
-  assert.match(source, /onGenerationStopped\?: \(\) => void/)
+  assert.match(typesSource, /onGenerationStopped\?: \(\) => void/)
 
   const agent = source.indexOf("log('[Stop Event] Generation stopped')")
   assert.notEqual(agent, -1)
@@ -181,6 +185,7 @@ const runAnswerCase = () => {
     {
       ...state,
       recomposeAgentAnswer: recompose,
+      isBufferedTextDelta: false,
       log() {},
       onAgentAnswerDone() { state.doneCount++ },
       isAgentStreamSession: () => true,
@@ -241,13 +246,14 @@ test('a superseded prior round does not block or re-seed the new round', () => {
 // answer event has to carry the flag forward or a reloaded half-written answer
 // looks finished.
 const buildReconstruct = () => {
-  const helperStart = source.indexOf('const agentStepsAreTruncated =')
-  const start = source.indexOf('const reconstructEventStreamFromSteps = (')
-  const end = source.indexOf('const handleMsgList = async (', start)
-  const block = source.slice(helperStart, end)
+  const helperStart = historySource.indexOf('export const agentStepsAreTruncated =')
+  const end = historySource.indexOf('/** Quick-answer sessions:', helperStart)
+  const block = historySource.slice(helperStart, end)
+    .replaceAll('export const ', 'const ')
+    .replaceAll('export function ', 'function ')
   return vm.runInNewContext(
     ts.transpile(`(() => { ${block}; return reconstructEventStreamFromSteps })()`),
-    { markRaw: (v) => v, steerStepEvents: () => [] },
+    { markRaw: (v) => v, steerStepEvents: () => [], approvalEventFromRecord: () => ({}) },
   )
 }
 
@@ -282,6 +288,7 @@ test('the live answer path carries truncated onto the event and the message', ()
       ...state,
       recomposeAgentAnswer: (m) =>
         (m.agentEventStream || []).filter((e) => e.type === 'answer' && !e.superseded).map((e) => e.content || '').join(''),
+      isBufferedTextDelta: false,
       log() {},
       onAgentAnswerDone() {},
       isAgentStreamSession: () => true,

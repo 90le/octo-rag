@@ -6,12 +6,15 @@ import { effectScope, nextTick, ref, watch } from 'vue'
 import { agentRequiresRerankModel } from '../../utils/agent-readiness.ts'
 
 const source = readFileSync(new URL('./AgentEditorModal.vue', import.meta.url), 'utf8')
+const defaultsSource = readFileSync(new URL('./editor/agentEditorDefaults.ts', import.meta.url), 'utf8')
+const promptsComposableSource = readFileSync(new URL('./editor/useAgentPrompts.ts', import.meta.url), 'utf8')
+const skillsComposableSource = readFileSync(new URL('./editor/useAgentSkillBindings.ts', import.meta.url), 'utf8')
 const promptsSource = readFileSync(new URL('./editor/sections/PromptsSection.vue', import.meta.url), 'utf8')
 const conversationSource = readFileSync(new URL('./editor/sections/ConversationSection.vue', import.meta.url), 'utf8')
 const skillsSource = readFileSync(new URL('./editor/sections/SkillsSandboxSection.vue', import.meta.url), 'utf8')
 const retrievalSource = readFileSync(new URL('./editor/sections/RetrievalSection.vue', import.meta.url), 'utf8')
 const sharedStyles = readFileSync(new URL('./editor/agent-editor-shared.less', import.meta.url), 'utf8')
-const fullEditorSource = [source, promptsSource, conversationSource, skillsSource, retrievalSource, sharedStyles].join('\n')
+const fullEditorSource = [source, defaultsSource, promptsComposableSource, skillsComposableSource, promptsSource, conversationSource, skillsSource, retrievalSource, sharedStyles].join('\n')
 
 test('prompt actions are inline outside the editor text', () => {
   const selectors = promptsSource.match(/<PromptTemplateSelector\b[^>]*>/g)
@@ -128,7 +131,7 @@ test('query rewrite stays hidden in smart-reasoning mode', () => {
 
 test('the section description matches what the mode actually shows', () => {
   // The default copy mentions query rewriting, which agent mode does not show.
-  assert.match(source, /isAgentMode\.value\s*\?\s*t\('agentEditor\.desc\.conversationSectionAgent'\)/)
+  assert.match(promptsComposableSource, /isAgentMode\.value\s*\?\s*t\('agentEditor\.desc\.conversationSectionAgent'\)/)
   assert.match(conversationSource, /<p class="section-description">\{\{ conversationSectionDesc \}\}<\/p>/)
 })
 
@@ -160,7 +163,7 @@ test('skills and sandbox share one editor section', () => {
 
   assert.match(skillsSource, /v-show="currentSection === 'skills' && isAgentMode"/)
   assert.doesNotMatch(fullEditorSource, /currentSection === 'sandbox' && isAgentMode/)
-  assert.match(source, /sandbox: 'skills'/)
+  assert.match(defaultsSource, /sandbox: 'skills'/)
   assert.match(skillsSource, /formData\.config\.sandbox_config_id/)
   assert.match(skillsSource, /:disabled="!canEnableSkills"/)
   assert.match(skillsSource, /sandbox-option/)
@@ -172,11 +175,11 @@ test('skills and sandbox share one editor section', () => {
 })
 
 test('agent skill picker uses the catalog and only enables ready installs', () => {
-  assert.match(source, /function autoBindSoleSandbox\(/)
+  assert.match(skillsComposableSource, /function autoBindSoleSandbox\(/)
   assert.match(fullEditorSource, /canEnableSkills/)
   assert.match(fullEditorSource, /catalogSkillRows/)
   assert.match(fullEditorSource, /showCatalogSkillList/)
-  assert.match(source, /skillsSelectionMode\.value !== 'none'/)
+  assert.match(skillsComposableSource, /skillsSelectionMode\.value !== 'none'/)
   assert.match(skillsSource, /:disabled="readOnly \|\| !skill\.selectable"/)
   assert.match(fullEditorSource, /catalogSkillGroups/)
   assert.match(fullEditorSource, /installPartial/)
@@ -201,9 +204,9 @@ test('agent skill picker uses the catalog and only enables ready installs', () =
 })
 
 test('agent skill picker offers upgrades to admins only and keeps upgrading skills selected', () => {
-  assert.match(source, /from '@\/utils\/skillUpgrade'/)
-  assert.match(source, /const upgradable = Boolean\(inst && installUpgradable\(item, inst\)\)/)
-  assert.match(source, /canInstallSkills\.value && hasSandboxSelected\.value && skill\.upgradable/)
+  assert.match(skillsComposableSource, /skillUpgrade'/)
+  assert.match(skillsComposableSource, /const upgradable = Boolean\(inst && installUpgradable\(item, inst\)\)/)
+  assert.match(skillsComposableSource, /canInstallSkills\.value && hasSandboxSelected\.value && skill\.upgradable/)
   assert.match(skillsSource, /v-if="canUpgradeSkillRow\(skill\)"/)
   assert.match(skillsSource, /v-else-if="canUpgradeSkillRow\(skill\)"/)
   assert.match(skillsSource, /agent\.editor\.upgradeOnThisSandbox/)
@@ -213,11 +216,11 @@ test('agent skill picker offers upgrades to admins only and keeps upgrading skil
 })
 
 test('a skill whose previous version still runs stays selectable during and after an upgrade', () => {
-  assert.match(source, /installEnabled && \(installStatus === 'ready' \|\| Boolean\(servedNote\)\)/)
+  assert.match(skillsComposableSource, /installEnabled && \(installStatus === 'ready' \|\| Boolean\(servedNote\)\)/)
   assert.match(skillsSource, /v-if="skill\.selectable && skill\.servedNote"/)
   // Installing the catalog version over a failed upgrade is the upgrade retried.
+  assert.match(skillsComposableSource, /return skill\.upgradable \|\| Boolean\(skill\.servedNote\)/)
   assert.match(skillsSource, /installsAnUpgrade\(skill\) \? \$t\('settings\.skills\.upgrade'\) : \$t\('agent\.editor\.installShort'\)/)
-  assert.match(source, /return skill\.upgradable \|\| Boolean\(skill\.servedNote\)/)
 })
 
 test('retrieval strategy settings are hidden in agent mode, where search_knowledge ignores them', () => {

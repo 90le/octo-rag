@@ -11,6 +11,9 @@ import * as thinkBlocks from '../utils/thinkBlocks.ts'
 import * as steering from '../utils/steerStreamFork.ts'
 import * as dataChange from '../utils/assistantDataChange.ts'
 import * as hostApproval from '../views/chat/components/hostApproval.ts'
+import * as streamChunkBuffer from './chatStream/streamChunkBuffer.ts'
+import * as historyRebuilder from './chatStream/historyRebuilder.ts'
+import * as eventHandlers from './chatStream/eventHandlers.ts'
 import type { useChatStreamHandler as StreamHandler } from './useChatStreamHandler.ts'
 
 const source = readFileSync(new URL('./useChatStreamHandler.ts', import.meta.url), 'utf8')
@@ -26,6 +29,9 @@ const modules: Record<string, unknown> = {
   '@/utils/thinkBlocks': thinkBlocks,
   '@/utils/assistantDataChange': dataChange,
   '@/views/chat/components/hostApproval': hostApproval,
+  './chatStream/streamChunkBuffer.ts': streamChunkBuffer,
+  './chatStream/historyRebuilder.ts': historyRebuilder,
+  './chatStream/eventHandlers.ts': eventHandlers,
 }
 const exports: { useChatStreamHandler?: typeof StreamHandler } = {}
 vm.runInNewContext(compiled, {

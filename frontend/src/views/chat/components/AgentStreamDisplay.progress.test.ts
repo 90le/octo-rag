@@ -8,10 +8,18 @@ import { useDeferredTimelineCompletion } from '../../../composables/useChatScrol
 import { foldProgressIntoThinking } from '../../../utils/agentTimelinePresentation'
 
 const source = readFileSync(new URL('./AgentStreamDisplay.vue', import.meta.url), 'utf8')
+const timelineSource = readFileSync(new URL('./agentStream/useStreamTimeline.ts', import.meta.url), 'utf8')
 
 test('delegated work keeps progress and approvals in one chronological stream and restores the completed steps fold without duplicating child entry points', () => {
-  const collapse = source.slice(source.indexOf('const shouldShowCollapsedSteps ='), source.indexOf('// Once the steps collapse'))
-  const display = source.slice(source.indexOf('const displayEvents ='), source.indexOf('const isPageLinkEvent ='))
+  const collapse = timelineSource.slice(
+    timelineSource.indexOf('const shouldShowCollapsedSteps ='),
+    timelineSource.indexOf('\n  const displayEvents ='),
+  ).replaceAll('options.ragMode()', 'props.ragMode')
+  const display = timelineSource.slice(
+    timelineSource.indexOf('const displayEvents ='),
+    timelineSource.indexOf('\n  const timelineEvents ='),
+  ).replaceAll('options.ragMode()', 'props.ragMode')
+    .replaceAll('options.hideApprovalFromTimeline(', 'hideApprovalFromTimeline(')
   const done = ref(false)
   const delegated = ref(false)
   const expanded = ref(false)
@@ -88,7 +96,10 @@ test('live child waiting uses the timeline tail icon and existing pending shimme
 })
 
 test('thinking resumes after child waiting and resolved approval', () => {
-  const snippet = source.slice(source.indexOf('const hasPendingStreamingActivity ='), source.indexOf('const isStreamingTimelineEvent ='))
+  const snippet = timelineSource.slice(
+    timelineSource.indexOf('const hasPendingStreamingActivity ='),
+    timelineSource.indexOf('const isStreamingTimelineEvent ='),
+  ).replaceAll('options.ragMode()', 'props.ragMode')
   const events = ref<any[]>([]), done = ref(false), wait = ref('finished'), answering = ref(false)
   const code = ts.transpileModule(`${snippet}\n({ showAgentActivityIndicator })`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },

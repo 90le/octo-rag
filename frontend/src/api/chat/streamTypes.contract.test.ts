@@ -21,6 +21,9 @@ import * as timestamps from '../../utils/messageTimestamp.ts'
 import * as steering from '../../utils/steerStreamFork.ts'
 import * as dataChange from '../../utils/assistantDataChange.ts'
 import * as thinkBlocks from '../../utils/thinkBlocks.ts'
+import * as streamChunkBuffer from '../../composables/chatStream/streamChunkBuffer.ts'
+import * as historyRebuilder from '../../composables/chatStream/historyRebuilder.ts'
+import * as eventHandlers from '../../composables/chatStream/eventHandlers.ts'
 import type { useChatStreamHandler as StreamHandler } from '../../composables/useChatStreamHandler.ts'
 
 const repoRootDir = fileURLToPath(new URL('../../../../', import.meta.url))
@@ -210,6 +213,9 @@ const handlerModules: Record<string, unknown> = {
   '@/utils/steerStreamFork': steering,
   '@/utils/assistantDataChange': dataChange,
   '@/utils/thinkBlocks': thinkBlocks,
+  './chatStream/streamChunkBuffer.ts': streamChunkBuffer,
+  './chatStream/historyRebuilder.ts': historyRebuilder,
+  './chatStream/eventHandlers.ts': eventHandlers,
 }
 const handlerExports: { useChatStreamHandler?: typeof StreamHandler } = {}
 vm.runInNewContext(compiledHandler, {
