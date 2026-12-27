@@ -1879,7 +1879,7 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 	defer closeDone()
 	closeComplete := func() { completeOnce.Do(func() { close(completeDone) }) }
 
-	eventBus.On(event.EventAgentFinalAnswer, func(ctx context.Context, evt event.Event) error {
+	eventBus.On(event.EventAgentFinalAnswer, func(_ context.Context, evt event.Event) error {
 		data, ok := evt.Data.(event.AgentFinalAnswerData)
 		if !ok {
 			return nil
@@ -2189,14 +2189,7 @@ func verifyIMSourceEvidence(ctx context.Context, _ *gorm.DB, check sourceEvidenc
 	if port == nil {
 		return ErrScopeDenied
 	}
-	if port.VerifyIMSourceEvidence(ctx, OctoSourceEvidenceCheck{
-		TenantID:              check.TenantID,
-		AllowedKnowledgeBases: check.AllowedKnowledgeBases,
-		OpenOriginals:         check.OpenOriginals,
-		References:            check.References,
-		QualityJSON:           check.QualityJSON,
-		RequireSources:        check.RequireSources,
-	}) != nil {
+	if port.VerifyIMSourceEvidence(ctx, OctoSourceEvidenceCheck(check)) != nil {
 		return ErrScopeDenied
 	}
 	return nil

@@ -21,8 +21,8 @@ import (
 var (
 	ErrOctoDenied       = errors.New("operation is not authorized in this conversation")
 	ErrOctoInvalid      = errors.New("invalid knowledge operation")
-	ErrOctoPlatform     = errors.New("Octo platform verification failed")
-	ErrOctoEncryption   = errors.New("Octo credential encryption unavailable")
+	ErrOctoPlatform     = errors.New("octo platform verification failed")
+	ErrOctoEncryption   = errors.New("octo credential encryption unavailable")
 	ErrOctoRelayDenied  = errors.New("relay disabled or unavailable")
 	ErrOctoRelayRevoked = errors.New("relay delegation revoked")
 	ErrOctoRelayNotSent = errors.New("relay question was not sent")

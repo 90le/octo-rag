@@ -776,7 +776,7 @@ func renderConfirmedTextDelivery(ctx context.Context, answer string) string {
 func renderConfirmedTextDeliveryWithPort(ctx context.Context, port OctoBusinessPort, answer string) string {
 	var (
 		files []OctoReportArtifact
-		err   error = ErrOctoDenied
+		err   = ErrOctoDenied
 	)
 	if port != nil {
 		files, err = port.DeliveredTextFiles(ctx)

@@ -446,13 +446,6 @@ func fromBusinessArtifact(a *octobusiness.ReportArtifact) *OctoReportArtifact {
 	return &OctoReportArtifact{Name: a.Name, Content: a.Content, ContentType: a.ContentType}
 }
 
-func toBusinessArtifact(a *OctoReportArtifact) *octobusiness.ReportArtifact {
-	if a == nil {
-		return nil
-	}
-	return &octobusiness.ReportArtifact{Name: a.Name, Content: a.Content, ContentType: a.ContentType}
-}
-
 func (p *testOctoBusinessPort) BindReportHost(host OctoReportHost) {
 	if p.service == nil || host == nil {
 		return
