@@ -355,44 +355,84 @@ func (m *Manager) disconnectScope(s Scope) {
 	}
 }
 
+// IsWebSocketUpgradeRequest reports whether r is a GET request carrying valid
+// WebSocket upgrade negotiation headers.
+func IsWebSocketUpgradeRequest(r *http.Request) bool {
+	return r != nil && r.Method == http.MethodGet && websocket.IsWebSocketUpgrade(r)
+}
+
+// WriteUpgradeRequired rejects non-WebSocket probes with RFC-compliant upgrade
+// and backoff headers so misconfigured or polling clients do not spin in tight
+// reconnect loops.
+func WriteUpgradeRequired(w http.ResponseWriter) {
+	if w == nil {
+		return
+	}
+	w.Header().Set("Upgrade", "websocket")
+	w.Header().Set("Connection", "Upgrade")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Retry-After", "60")
+	http.Error(w, "websocket upgrade required", http.StatusUpgradeRequired)
+}
+
 // ServeHTTP authenticates each extension before dialing the shared daemon.
 // Only the handshake identity is rewritten; browser execution stays upstream.
 func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r == nil || r.URL == nil {
+		WriteUpgradeRequired(w)
+		return
+	}
 	if strings.HasSuffix(r.URL.Path, "/authorize") {
 		m.AuthorizeHTTP(w, r)
 		return
 	}
 	if r.URL.Path == internalPath {
+		if m == nil {
+			http.Error(w, "unavailable", http.StatusNotFound)
+			return
+		}
 		m.InternalHTTP(w, r)
 		return
 	}
+	if !IsWebSocketUpgradeRequest(r) {
+		WriteUpgradeRequired(w)
+		return
+	}
 	if !m.Enabled() {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Retry-After", "10")
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	origin := r.Header.Get("Origin")
 	if !validExtensionOrigin(origin) {
+		w.Header().Set("Cache-Control", "no-store")
 		http.Error(w, "invalid extension origin", http.StatusForbidden)
 		return
 	}
 	protocols := websocket.Subprotocols(r)
 	if len(protocols) != 1 || !strings.HasPrefix(protocols[0], AuthProtocol) {
+		w.Header().Set("Cache-Control", "no-store")
 		http.Error(w, "authentication required", http.StatusUnauthorized)
 		return
 	}
 	token := strings.TrimPrefix(protocols[0], AuthProtocol)
 	if len(token) != 43 {
+		w.Header().Set("Cache-Control", "no-store")
 		http.Error(w, "invalid pairing", http.StatusUnauthorized)
 		return
 	}
 	authCtx, authCancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer authCancel()
 	if m.store == nil {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Retry-After", "10")
 		http.Error(w, "authorization unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	record, err := m.store.authenticate(authCtx, tokenHash(token))
 	if err != nil {
+		w.Header().Set("Cache-Control", "no-store")
 		http.Error(w, "device authorization invalid; pair again", http.StatusUnauthorized)
 		return
 	}

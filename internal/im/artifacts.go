@@ -16,9 +16,11 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 
+	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
 	appservice "github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/logger"
@@ -170,11 +172,11 @@ var (
 	imBareSandboxLink    = regexp.MustCompile(`(?i)sandbox:[^\s<>()]+`)
 	imAnswerFileName     = regexp.MustCompile(`[\p{L}\p{N}_-][\p{L}\p{N}_.-]*\.[\p{L}\p{N}]{1,16}`)
 	imPPTRequest         = regexp.MustCompile(`(?i)\bppt\b|幻灯片`)
-	imCompoundClaim      = regexp.MustCompile(`(?:已经|已)(?:成功)?(?:生成|制作|完成)(?:并|后)?(?:已|成功)?(?:发送|投递)(?:了)?(?:文件|附件)?`)
-	imGenerationClaim    = regexp.MustCompile(`(?:(?:已经|已)(?:成功)?(?:生成|制作|完成|做好)|(?:生成|制作)(?:成功|完成)|成功(?:生成|制作))`)
+	imCompoundClaim      = regexp.MustCompile(`(?:已经|已)(?:为您|为你|帮您|帮你|给您|给你)?(?:成功)?(?:生成|制作|完成)(?:并|后)?(?:已|成功)?(?:为您|为你|帮您|帮你|给您|给你)?(?:发送|投递)(?:了)?(?:文件|附件)?`)
+	imGenerationClaim    = regexp.MustCompile(`(?:(?:已经|已)(?:为您|为你|帮您|帮你|给您|给你)?(?:成功)?(?:生成|制作|完成|做好)|(?:生成|制作)(?:成功|完成)|成功(?:为您|为你|帮您|帮你|给您|给你)?(?:生成|制作))`)
 	imDownloadBeforeLink = regexp.MustCompile(`(?:请)?点击(?:下方|这里|此处|以下)?(?:链接)?下载[：: ]*$`)
-	imDeliveryClaim      = regexp.MustCompile(`(?:文件|附件)(?:(?:已经|已)(?:成功)?(?:发送|投递)(?:成功|完成)?|` +
-		`(?:发送|投递)(?:成功|完成)|成功(?:发送|投递))|(?:(?:已经|已)(?:成功)?|成功)(?:发送|投递)(?:了)?(?:文件|附件)`)
+	imDeliveryClaim      = regexp.MustCompile(`(?:文件|附件)(?:(?:已经|已)(?:为您|为你|帮您|帮你|给您|给你)?(?:成功)?(?:发送|投递)(?:成功|完成)?|` +
+		`(?:发送|投递)(?:成功|完成)|成功(?:为您|为你|帮您|帮你|给您|给你)?(?:发送|投递))|(?:(?:已经|已)(?:为您|为你|帮您|帮你|给您|给你)?(?:成功)?|成功)(?:为您|为你|帮您|帮你|给您|给你)?(?:发送|投递)(?:了)?(?:文件|附件)`)
 )
 
 const (
@@ -183,15 +185,86 @@ const (
 )
 
 type imArtifactTurn struct {
-	outputs         types.MessageArtifacts
-	uncertain       bool
-	collector       imArtifactCollector
-	snapshot        *appservice.IMArtifactSnapshot
-	req             *qaRequest
-	fingerprint     string
-	explicitRequest bool
-	saveOnly        bool
-	startErr        error
+	outputs                   types.MessageArtifacts
+	uncertain                 bool
+	collector                 imArtifactCollector
+	snapshot                  *appservice.IMArtifactSnapshot
+	req                       *qaRequest
+	fingerprint               string
+	explicitRequest           bool
+	saveOnly                  bool
+	sandboxWriteInvoked       atomic.Bool
+	sandboxOutputWriteInvoked atomic.Bool
+	startErr                  error
+}
+
+func isIMSandboxWriteTool(toolName string) bool {
+	switch toolName {
+	case agenttools.ToolWriteSandboxFile,
+		agenttools.ToolEditSandboxFile,
+		agenttools.ToolShellExec,
+		agenttools.ToolShellExecAsync,
+		agenttools.ToolExecuteApprovedSkill:
+		return true
+	default:
+		return false
+	}
+}
+
+func isIMSandboxOutputWriteArgs(toolName string, args map[string]interface{}) bool {
+	switch toolName {
+	case agenttools.ToolWriteSandboxFile, agenttools.ToolEditSandboxFile:
+		rawPath, _ := args["path"].(string)
+		if rawPath == "" {
+			return false
+		}
+		clean := path.Clean(strings.TrimSpace(rawPath))
+		return clean == "/workspace/output" || strings.HasPrefix(clean, "/workspace/output/") ||
+			clean == "output" || strings.HasPrefix(clean, "output/")
+	case agenttools.ToolShellExec, agenttools.ToolShellExecAsync:
+		cmd, _ := args["command"].(string)
+		if cmd == "" {
+			return false
+		}
+		return strings.Contains(cmd, "/workspace/output") ||
+			strings.Contains(cmd, " output/") ||
+			strings.Contains(cmd, ">output/") ||
+			strings.Contains(cmd, "./output/") ||
+			strings.HasPrefix(strings.TrimSpace(cmd), "output/")
+	default:
+		return false
+	}
+}
+
+func hasIMSandboxWriteToolStep(steps types.AgentSteps) (sandboxWrite, sandboxOutputWrite bool) {
+	for _, step := range steps {
+		for _, tc := range step.ToolCalls {
+			name := tc.ExecutionName()
+			if isIMSandboxWriteTool(name) {
+				sandboxWrite = true
+			}
+			if isIMSandboxOutputWriteArgs(name, tc.ExecutionArgs()) {
+				sandboxOutputWrite = true
+			}
+		}
+	}
+	return sandboxWrite, sandboxOutputWrite
+}
+
+func markIMSandboxWriteToolCall(ctx context.Context, toolName string, args map[string]interface{}) {
+	write := isIMSandboxWriteTool(toolName)
+	outputWrite := isIMSandboxOutputWriteArgs(toolName, args)
+	if !write && !outputWrite {
+		return
+	}
+	if st := imTurnStateFromContext(ctx); st != nil && st.artifactTurn != nil {
+		if write {
+			st.artifactTurn.sandboxWriteInvoked.Store(true)
+		}
+		if outputWrite {
+			st.artifactTurn.sandboxOutputWriteInvoked.Store(true)
+		}
+	}
 }
 
 // ConfigureArtifactCollector is called before channels start. The collector is
@@ -426,7 +499,9 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 		if port.HasDeliveredFile(ctx) {
 			return s.renderConfirmedTextDelivery(ctx, answer)
 		}
-		if !t.explicitRequest && !imSandboxLink.MatchString(answer) && !imBareSandboxLink.MatchString(answer) {
+		hasSandboxLink := imSandboxLink.MatchString(answer) || imBareSandboxLink.MatchString(answer)
+		hasDeliveryClaim := imCompoundClaim.MatchString(answer) || imDeliveryClaim.MatchString(answer)
+		if !t.explicitRequest && !hasSandboxLink && !hasDeliveryClaim {
 			return answer
 		}
 		reportMissingSandboxOutput(ctx)
@@ -492,7 +567,12 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 		if port.HasDeliveredFile(ctx) {
 			return s.renderConfirmedTextDelivery(ctx, answer)
 		}
-		if !t.explicitRequest && !imSandboxLink.MatchString(answer) && !imBareSandboxLink.MatchString(answer) {
+		hasSandboxLink := imSandboxLink.MatchString(answer) || imBareSandboxLink.MatchString(answer)
+		hasDeliveryClaim := imCompoundClaim.MatchString(answer) || imDeliveryClaim.MatchString(answer)
+		stepWrite, stepOutputWrite := hasIMSandboxWriteToolStep(msg.AgentSteps)
+		sandboxInvoked := (t.explicitRequest && (t.sandboxWriteInvoked.Load() || stepWrite)) ||
+			t.sandboxOutputWriteInvoked.Load() || stepOutputWrite
+		if collectErr == nil && !hasSandboxLink && !hasDeliveryClaim && !sandboxInvoked {
 			return answer
 		}
 		reportMissingSandboxOutput(ctx)

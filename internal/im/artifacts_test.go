@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
 	appservice "github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
@@ -917,4 +918,219 @@ func TestIMOpenEndedFifteenFileTypesDeliversAllFifteenInBundleZip(t *testing.T) 
 	for _, name := range names {
 		require.Contains(t, result, name)
 	}
+}
+
+func TestArtifactMissingFooterSkippedOnPureTextClarification(t *testing.T) {
+	newSetup := func(query string, collectorErr error) (*Service, *qaRequest, *artifactTestAdapter, context.Context) {
+		scope := &ExecutionScope{
+			AccountID: "a", ScopeID: "s", Revision: "r",
+			KnowledgeBaseIDs: []string{"kb"}, AllowFileDelivery: true,
+		}
+		adapter := &artifactTestAdapter{scopeTestAdapter: &scopeTestAdapter{scope: scope}}
+		agent := &types.CustomAgent{
+			TenantID: 7,
+			Config:   types.CustomAgentConfig{AgentMode: types.AgentModeSmartReasoning, SandboxConfigID: "cfg"},
+		}
+		req := &qaRequest{
+			msg: &IncomingMessage{
+				UserID: "u", MessageID: "m", Content: query, ChatType: ChatTypeDirect, Extra: map[string]string{},
+			},
+			channel: &IMChannel{TenantID: 7, Platform: "octo"}, channelID: "channel",
+			session: &types.Session{ID: "session", TenantID: 7}, agent: agent, adapter: adapter, scope: scope,
+		}
+		collector := &fakeIMArtifactCollector{err: collectorErr}
+		s := wireTestOctoService(&Service{
+			artifactCollector: collector,
+			messageService:    &fullOutputMessageService{},
+			streamManager:     &fullOutputStreamManager{},
+		})
+		ctx := imArtifactTestGrant(s.businessContext(context.Background(), req, scope))
+		ctx = s.beginIMArtifactTurn(ctx, req)
+		return s, req, adapter, ctx
+	}
+
+	const fileQuery = "请帮我整理这份文档并生成 .md 文件发送给我"
+
+	t.Run("pure text clarification skips missing-file footer", func(t *testing.T) {
+		s, _, adapter, ctx := newSetup(fileQuery, nil)
+		reply := "我已经完成了背景梳理，请先说明需要整理哪部分内容后再生成 .md 文件。"
+		got := s.finishIMArtifactTurn(ctx, &types.Message{ID: "answer"}, reply)
+		require.Equal(t, reply, got)
+		require.NotContains(t, got, "未发送文件")
+		require.NotContains(t, got, "未找到可确认属于本轮的目标文件")
+		require.Empty(t, adapter.sent)
+	})
+
+	t.Run("read-only tools on WantsFileDelivery skip missing-file footer in runQA and stream", func(t *testing.T) {
+		for _, stream := range []bool{false, true} {
+			s, req, _, ctx := newSetup(fileQuery, nil)
+			reply := "已查阅知识库和工作区列表，请问需要输出哪一章节的 Markdown？"
+			s.sessionService = &exitSessionService{run: func(runCtx context.Context, bus *event.EventBus) error {
+				for _, toolName := range []string{agenttools.ToolSearchKnowledge, agenttools.ToolListSandboxFiles, agenttools.ToolReadFile} {
+					require.NoError(t, bus.EmitAndWait(runCtx, event.Event{
+						Type: event.EventAgentToolCall,
+						Data: event.AgentToolCallData{ToolCallID: "call-" + toolName, ToolName: toolName},
+					}))
+					require.NoError(t, bus.EmitAndWait(runCtx, event.Event{
+						Type: event.EventAgentToolResult,
+						Data: event.AgentToolResultData{ToolCallID: "call-" + toolName, ToolName: toolName, Success: true},
+					}))
+				}
+				require.NoError(t, bus.Emit(runCtx, event.Event{
+					Type: event.EventAgentFinalAnswer,
+					Data: event.AgentFinalAnswerData{Content: reply, Done: true},
+				}))
+				return bus.EmitAndWait(runCtx, event.Event{
+					Type: event.EventAgentComplete,
+					Data: event.AgentCompleteData{FinalAnswer: reply},
+				})
+			}}
+			if stream {
+				streamAdapter := &struct {
+					*fullOutputAdapter
+					*artifactTestAdapter
+				}{
+					fullOutputAdapter:   &fullOutputAdapter{order: &fullOutputOrder{}},
+					artifactTestAdapter: req.adapter.(*artifactTestAdapter),
+				}
+				err := s.handleMessageStream(
+					ctx, req.msg, req.session, req.agent, nil, nil, nil, streamAdapter, streamAdapter, "u", nil,
+				)
+				require.NoError(t, err)
+				require.Equal(t, reply, streamAdapter.finalContent)
+				require.NotContains(t, streamAdapter.finalContent, "未发送文件")
+			} else {
+				got, err := s.runQA(ctx, req.session, req.msg.Content, req.agent, nil, nil, nil, "u", nil)
+				require.NoError(t, err)
+				require.Equal(t, reply, got)
+				require.NotContains(t, got, "未发送文件")
+			}
+		}
+	})
+
+	t.Run("trigger a: sandbox link preserves missing-file footer", func(t *testing.T) {
+		for _, reply := range []string{
+			"整理完成，请点击下载：[报告](sandbox:report.md)",
+			"整理完成，文件地址：sandbox:report.md",
+		} {
+			s, _, _, ctx := newSetup(fileQuery, nil)
+			got := s.finishIMArtifactTurn(ctx, &types.Message{ID: "answer"}, reply)
+			require.Contains(t, got, "未发送文件：未找到可确认属于本轮的目标文件")
+			require.NotContains(t, got, "sandbox:")
+		}
+	})
+
+	t.Run("trigger b: generated or sent claim preserves missing-file footer", func(t *testing.T) {
+		for _, reply := range []string{
+			"已经生成并发送了报告文件。",
+			"文件已发送，请查收。",
+			"已发送文件 report.md。",
+		} {
+			s, _, _, ctx := newSetup(fileQuery, nil)
+			got := s.finishIMArtifactTurn(ctx, &types.Message{ID: "answer"}, reply)
+			require.Contains(t, got, "未发送文件：未找到可确认属于本轮的目标文件")
+			require.NotContains(t, got, "已发送")
+		}
+	})
+
+	t.Run("trigger c: sandbox write tool invoked with empty output preserves missing-file footer", func(t *testing.T) {
+		for _, toolName := range []string{
+			agenttools.ToolWriteSandboxFile,
+			agenttools.ToolEditSandboxFile,
+			agenttools.ToolShellExec,
+			agenttools.ToolShellExecAsync,
+			agenttools.ToolExecuteApprovedSkill,
+		} {
+			for _, stream := range []bool{false, true} {
+				s, req, _, ctx := newSetup(fileQuery, nil)
+				reply := "脚本已执行完毕。"
+				s.sessionService = &exitSessionService{run: func(runCtx context.Context, bus *event.EventBus) error {
+					require.NoError(t, bus.EmitAndWait(runCtx, event.Event{
+						Type: event.EventAgentToolCall,
+						Data: event.AgentToolCallData{ToolCallID: "call-1", ToolName: toolName},
+					}))
+					require.NoError(t, bus.Emit(runCtx, event.Event{
+						Type: event.EventAgentFinalAnswer,
+						Data: event.AgentFinalAnswerData{Content: reply, Done: true},
+					}))
+					return bus.EmitAndWait(runCtx, event.Event{
+						Type: event.EventAgentComplete,
+						Data: event.AgentCompleteData{FinalAnswer: reply},
+					})
+				}}
+				if stream {
+					streamAdapter := &struct {
+						*fullOutputAdapter
+						*artifactTestAdapter
+					}{
+						fullOutputAdapter:   &fullOutputAdapter{order: &fullOutputOrder{}},
+						artifactTestAdapter: req.adapter.(*artifactTestAdapter),
+					}
+					err := s.handleMessageStream(
+						ctx, req.msg, req.session, req.agent, nil, nil, nil, streamAdapter, streamAdapter, "u", nil,
+					)
+					require.NoError(t, err)
+					require.Contains(t, streamAdapter.finalContent, "未发送文件：未找到可确认属于本轮的目标文件", toolName)
+				} else {
+					got, err := s.runQA(ctx, req.session, req.msg.Content, req.agent, nil, nil, nil, "u", nil)
+					require.NoError(t, err)
+					require.Contains(t, got, "未发送文件：未找到可确认属于本轮的目标文件", toolName)
+				}
+			}
+
+			// Also verify AgentSteps fallback when EventAgentComplete carries steps directly.
+			s, _, _, ctx := newSetup(fileQuery, nil)
+			msg := &types.Message{
+				ID: "answer",
+				AgentSteps: types.AgentSteps{{
+					ToolCalls: []types.ToolCall{{ID: "tc-1", Name: toolName}},
+				}},
+			}
+			got := s.finishIMArtifactTurn(ctx, msg, "脚本已执行完毕。")
+			require.Contains(t, got, "未发送文件：未找到可确认属于本轮的目标文件", toolName)
+		}
+
+		// Non-file-delivery shell_exec stays clean, while direct write to /workspace/output/ warns.
+		s, req, _, ctx := newSetup("帮我检查沙箱 python 版本", nil)
+		s.sessionService = &exitSessionService{run: func(runCtx context.Context, bus *event.EventBus) error {
+			require.NoError(t, bus.EmitAndWait(runCtx, event.Event{
+				Type: event.EventAgentToolCall,
+				Data: event.AgentToolCallData{ToolCallID: "call-1", ToolName: agenttools.ToolShellExec},
+			}))
+			return bus.EmitAndWait(runCtx, event.Event{
+				Type: event.EventAgentComplete,
+				Data: event.AgentCompleteData{FinalAnswer: "Python 3.13"},
+			})
+		}}
+		got, err := s.runQA(ctx, req.session, req.msg.Content, req.agent, nil, nil, nil, "u", nil)
+		require.NoError(t, err)
+		require.Equal(t, "Python 3.13", got)
+
+		s2, req2, _, ctx2 := newSetup("帮我检查沙箱 python 版本", nil)
+		s2.sessionService = &exitSessionService{run: func(runCtx context.Context, bus *event.EventBus) error {
+			require.NoError(t, bus.EmitAndWait(runCtx, event.Event{
+				Type: event.EventAgentToolCall,
+				Data: event.AgentToolCallData{
+					ToolCallID: "call-1",
+					ToolName:   agenttools.ToolWriteSandboxFile,
+					Arguments:  map[string]any{"path": "/workspace/output/summary.md"},
+				},
+			}))
+			return bus.EmitAndWait(runCtx, event.Event{
+				Type: event.EventAgentComplete,
+				Data: event.AgentCompleteData{FinalAnswer: "已处理完成。"},
+			})
+		}}
+		got2, err := s2.runQA(ctx2, req2.session, req2.msg.Content, req2.agent, nil, nil, nil, "u", nil)
+		require.NoError(t, err)
+		require.Contains(t, got2, "未发送文件：未找到可确认属于本轮的目标文件")
+	})
+
+	t.Run("trigger d: collectErr preserves error footer", func(t *testing.T) {
+		for _, query := range []string{fileQuery, "普通问题"} {
+			s, _, _, ctx := newSetup(query, errors.New("sandbox collect failed"))
+			got := s.finishIMArtifactTurn(ctx, &types.Message{ID: "answer"}, "说明文字。")
+			require.Contains(t, got, "文件未能收集，请检查文件大小或沙箱状态后重试。")
+		}
+	})
 }

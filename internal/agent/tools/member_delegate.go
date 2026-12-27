@@ -395,13 +395,25 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 		}
 		// Preserve the legacy live internal list. External cards are separate
 		// so an empty internal list never implies an empty external directory.
-		info := map[string]any{"internal": m.local, "external": m.remote != nil, "team": m.team}
+		dynamicInternal := m.local && !m.fixedRoster
+		info := map[string]any{
+			"internal":                  m.local,
+			"external":                  m.remote != nil,
+			"team":                      m.team,
+			"dynamic_internal_subtasks": dynamicInternal,
+		}
 		if m.local {
 			local, err := call("list_agents", struct{}{})
 			if err != nil || local == nil || !local.Success {
 				return local, err
 			}
 			info["members"] = json.RawMessage(local.Output)
+			if dynamicInternal {
+				info["dynamic_internal_usage"] = fmt.Sprintf(
+					"内部动态子任务已开启：members 仅显示已派发的内部任务；即使 members 为空（[]），也可直接通过 action=assign 填 ref=\"internal:<任务名>\" 与完整 question 并行委派最多 %d 项内部动态子任务。",
+					maxInternalAssignBatch,
+				)
+			}
 		}
 		cards := m.directory()
 		unavailable := m.unavailableDirectory()

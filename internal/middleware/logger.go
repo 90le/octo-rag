@@ -5,9 +5,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/common"
@@ -22,7 +24,33 @@ const (
 	maxBodySize = 1024 * 10 // 最大记录10KB的body内容
 	// bodyTruncatedMarker 是日志里跟在被截断的 body 后面的标记。
 	bodyTruncatedMarker = "... [内容过长，已截断]"
+
+	browserExtensionPath             = "/api/v1/local-browser/extension"
+	extensionAccessLogSampleInterval = 30 * time.Second
 )
+
+type extensionAccessLogLimiter struct {
+	mu         sync.Mutex
+	lastLogged time.Time
+	suppressed uint64
+}
+
+func (l *extensionAccessLogLimiter) allow(now time.Time) (bool, uint64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.lastLogged.IsZero() || now.Sub(l.lastLogged) >= extensionAccessLogSampleInterval {
+		suppressed := l.suppressed
+		l.lastLogged = now
+		l.suppressed = 0
+		return true, suppressed
+	}
+	l.suppressed++
+	return false, 0
+}
+
+func isBrowserExtensionAccessLogPath(requestPath string) bool {
+	return strings.TrimRight(requestPath, "/") == browserExtensionPath
+}
 
 // replayedBody 把日志窥探消费掉的字节还给 handler，让它读到的 body 与没有这层
 // 中间件时完全一致；Close 仍然关闭原始 body，连接得以释放。
@@ -162,6 +190,7 @@ func RequestID() gin.HandlerFunc {
 // never read, replay, or retain request/response bodies: ordinary QA payloads
 // contain user questions, quoted messages, attachments, and generated answers.
 func Logger() gin.HandlerFunc {
+	extLimiter := &extensionAccessLogLimiter{}
 	return func(c *gin.Context) {
 		start := time.Now()
 		requestPath := c.Request.URL.Path
@@ -180,7 +209,17 @@ func Logger() gin.HandlerFunc {
 			path = "[unmatched route]"
 		}
 		statusCode := c.Writer.Status()
-		logMsg := logger.GetLogger(c).WithFields(map[string]interface{}{
+
+		var suppressedExtensionLogs uint64
+		if isBrowserExtensionAccessLogPath(requestPath) && statusCode < http.StatusInternalServerError {
+			allowed, suppressed := extLimiter.allow(time.Now())
+			if !allowed {
+				return
+			}
+			suppressedExtensionLogs = suppressed
+		}
+
+		fields := map[string]interface{}{
 			"request_id_sha256": secutils.HashRequestIDForLog(c.GetString(types.RequestIDContextKey.String())),
 			"method":            secutils.SanitizeForLog(c.Request.Method),
 			"path":              path,
@@ -191,7 +230,11 @@ func Logger() gin.HandlerFunc {
 			"client_ip":         secutils.SanitizeForLog(c.ClientIP()),
 			"has_query":         c.Request.URL.RawQuery != "",
 			"error_count":       len(c.Errors),
-		})
+		}
+		if suppressedExtensionLogs > 0 {
+			fields["suppressed_count"] = suppressedExtensionLogs
+		}
+		logMsg := logger.GetLogger(c).WithFields(fields)
 		// Do not append c.Errors.Last().Err: parser/provider errors can contain
 		// original request or response fragments.
 		switch {

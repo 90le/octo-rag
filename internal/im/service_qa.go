@@ -1370,6 +1370,7 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 		if !ok {
 			return nil
 		}
+		markIMSandboxWriteToolCall(ctx, data.ToolName, data.Arguments)
 		bufMu.Lock()
 		// The provider may announce a call before it streams a preamble, then
 		// send a second event with the same ID when the cut-off call is refused.
@@ -1420,6 +1421,7 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 		if !ok {
 			return nil
 		}
+		markIMSandboxWriteToolCall(ctx, data.ToolName, nil)
 		if !isToolVisibleToUser(data.ToolName) {
 			return nil
 		}
@@ -1854,6 +1856,18 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 	defer cancel()
 
 	eventBus := event.NewEventBus()
+	eventBus.On(event.EventAgentToolCall, func(_ context.Context, evt event.Event) error {
+		if data, ok := evt.Data.(event.AgentToolCallData); ok {
+			markIMSandboxWriteToolCall(ctx, data.ToolName, data.Arguments)
+		}
+		return nil
+	})
+	eventBus.On(event.EventAgentToolResult, func(_ context.Context, evt event.Event) error {
+		if data, ok := evt.Data.(event.AgentToolResultData); ok {
+			markIMSandboxWriteToolCall(ctx, data.ToolName, nil)
+		}
+		return nil
+	})
 
 	if st := imTurnStateFromContext(ctx); st != nil {
 		if progress, ok := st.processingProgress.(ProcessingProgress); ok {
