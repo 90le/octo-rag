@@ -550,7 +550,6 @@ func (c *Connector) streamDocuments(
 				preHashEntry := qOK && strings.HasPrefix(qEntry.SourceVersion, "stat:")
 				if preHashEntry && qEntry.SourceVersion != statVersion {
 					delete(quarantine, p)
-					qOK = false
 					preHashEntry = false
 				}
 				stateMu.Unlock()
