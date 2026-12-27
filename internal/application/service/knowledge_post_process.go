@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/application/access"
@@ -317,6 +318,16 @@ func (s *KnowledgePostProcessService) Handle(ctx context.Context, task *asynq.Ta
 			s.tracker().FinalizeAttempt(ctx, payload.KnowledgeID, attempt, types.SpanStatusDone, output, "", "")
 			return nil
 		}
+		// Data table summary runs out-of-band; if it completed concurrently
+		// (even after our initial read), restore its completed summary_status.
+		if s.dataTableSummaryCompleted(ctx, knowledge) {
+			if err := s.knowledgeRepo.UpdateKnowledgeColumn(
+				ctx, payload.KnowledgeID, "summary_status", types.SummaryStatusCompleted,
+			); err != nil {
+				logger.Warnf(ctx, "[KnowledgePostProcess] Failed to preserve completed data table summary_status for %s: %v",
+					payload.KnowledgeID, err)
+			}
+		}
 	default:
 		// Flip processing to finalizing before fan-out so a parallel
 		// cancel/delete cannot race us into completed.
@@ -357,7 +368,9 @@ func (s *KnowledgePostProcessService) Handle(ctx context.Context, task *asynq.Ta
 			// Reflect summary status separately so the UI shows the
 			// summary as queued for users who already had it visible.
 			summaryStatus := types.SummaryStatusNone
-			if willSpawnSummary {
+			if s.dataTableSummaryCompleted(ctx, knowledge) {
+				summaryStatus = types.SummaryStatusCompleted
+			} else if willSpawnSummary {
 				summaryStatus = types.SummaryStatusPending
 			}
 			if err := s.knowledgeRepo.UpdateKnowledgeColumn(ctx,
@@ -398,7 +411,7 @@ func (s *KnowledgePostProcessService) Handle(ctx context.Context, task *asynq.Ta
 	enqueuedQuestionCount := 0
 	if willSpawnSummary {
 		enqueuedSummary = s.enqueueSummaryGenerationTask(ctx, payload, attempt)
-		if !enqueuedSummary {
+		if !enqueuedSummary && !s.dataTableSummaryCompleted(ctx, knowledge) {
 			_ = s.knowledgeRepo.UpdateKnowledgeColumn(
 				ctx, payload.KnowledgeID, "summary_status", types.SummaryStatusFailed,
 			)
@@ -742,6 +755,34 @@ func selectGraphChunks(chunks []*types.Chunk) []*types.Chunk {
 		}
 	}
 	return out
+}
+
+// dataTableSummaryCompleted re-reads the row (and table_summary chunks if
+// needed) so out-of-band DataTableSummaryService completions are preserved even
+// if they finished after KnowledgePostProcess's initial row read.
+func (s *KnowledgePostProcessService) dataTableSummaryCompleted(
+	ctx context.Context,
+	knowledge *types.Knowledge,
+) bool {
+	if knowledge == nil || !isDataTableFileType(knowledge.FileType) {
+		return false
+	}
+	latest, err := s.knowledgeRepo.GetKnowledgeByIDOnly(ctx, knowledge.ID)
+	if err != nil || latest == nil {
+		latest = knowledge
+	}
+	if latest.SummaryStatus == types.SummaryStatusCompleted {
+		return true
+	}
+	if strings.TrimSpace(latest.Description) != "" && s.chunkRepo != nil {
+		tableChunks, chunkErr := s.chunkRepo.ListChunksByKnowledgeIDAndTypes(
+			ctx, knowledge.TenantID, knowledge.ID, []types.ChunkType{types.ChunkTypeTableSummary},
+		)
+		if chunkErr == nil && len(tableChunks) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // chunkHasExtractableText reports whether a chunk still contains prose once

@@ -505,6 +505,14 @@ func (s *DataTableSummaryService) Handle(ctx context.Context, t *asynq.Task) err
 		logger.Errorf(ctx, "failed to get knowledge: %v", err)
 		return err
 	}
+	if knowledge != nil && knowledge.ID == payload.KnowledgeID && knowledge.TenantID == payload.TenantID &&
+		(knowledge.ParseStatus == types.ParseStatusCancelled ||
+			knowledge.ParseStatus == types.ParseStatusDeleting ||
+			knowledge.DeletedAt.Valid) {
+		logger.Infof(ctx, "Skipping table summary task for aborted/deleted knowledge %s (%s)",
+			payload.KnowledgeID, knowledge.ParseStatus)
+		return nil
+	}
 
 	// 2. 准备所有必需的资源（知识、模型、引擎等）
 	resources, err := s.prepareResources(ctx, payload, knowledge)
@@ -529,6 +537,8 @@ func (s *DataTableSummaryService) Handle(ctx context.Context, t *asynq.Task) err
 		s.cleanupOnFailure(ctx, resources, chunks, err)
 		return err
 	}
+
+	s.promoteKnowledgeSummaryFromTable(ctx, payload.TenantID, payload.KnowledgeID, chunks)
 
 	logger.Infof(ctx, "Table extraction completed for knowledge: %s", payload.KnowledgeID)
 	return nil
@@ -562,7 +572,7 @@ func (s *DataTableSummaryService) prepareResources(
 
 	// 验证文件类型
 	fileType := strings.ToLower(knowledge.FileType)
-	if fileType != "csv" && fileType != "xlsx" && fileType != "xls" {
+	if fileType != "csv" && fileType != "xlsx" && fileType != "xlsm" && fileType != "xls" {
 		logger.Warnf(ctx, "knowledge %s is not a CSV or Excel file, skipping table summary", payload.KnowledgeID)
 		return nil, fmt.Errorf("unsupported file type: %s", fileType)
 	}
@@ -665,7 +675,12 @@ func (s *DataTableSummaryService) processTableData(ctx context.Context, resource
 	tableSchema, err := duckdbTool.LoadFromKnowledge(ctx, resources.knowledge)
 	if err != nil {
 		logger.Errorf(ctx, "failed to load data into DuckDB: %v", err)
-		return nil, err
+		return nil, fmt.Errorf("failed to load data table %q (%s): %w",
+			resources.knowledge.FileName, resources.knowledge.FileType, err)
+	}
+	if tableSchema == nil || len(tableSchema.Columns) == 0 {
+		return nil, fmt.Errorf("data table %q (%s) contains no readable columns",
+			resources.knowledge.FileName, resources.knowledge.FileType)
 	}
 
 	logger.Infof(ctx, "Loaded table %s with %d columns and %d rows", tableSchema.TableName, len(tableSchema.Columns), tableSchema.RowCount)
@@ -953,4 +968,85 @@ func (s *DataTableSummaryService) buildSampleDataDescription(ctx context.Context
 	}
 
 	return builder.String()
+}
+
+func (s *DataTableSummaryService) promoteKnowledgeSummaryFromTable(
+	ctx context.Context,
+	tenantID uint64,
+	knowledgeID string,
+	chunks []*types.Chunk,
+) {
+	if s.knowledgeService == nil || s.knowledgeService.GetRepository() == nil {
+		return
+	}
+	var tableDescription string
+	for _, chunk := range chunks {
+		if chunk != nil && chunk.ChunkType == types.ChunkTypeTableSummary {
+			tableDescription = chunk.Content
+			break
+		}
+	}
+	summary := extractUserFacingTableSummary(tableDescription)
+	if summary == "" {
+		return
+	}
+
+	repo := s.knowledgeService.GetRepository()
+	latest, err := repo.GetKnowledgeByID(ctx, tenantID, knowledgeID)
+	if err != nil {
+		if !errors.Is(err, repository.ErrKnowledgeNotFound) {
+			logger.Warnf(ctx, "Table summary promotion skipped for %s: %v", knowledgeID, err)
+		}
+		return
+	}
+	if latest == nil || latest.DeletedAt.Valid {
+		return
+	}
+	if latest.ParseStatus == types.ParseStatusCancelled || latest.ParseStatus == types.ParseStatusDeleting {
+		return
+	}
+	if !shouldPromoteTableSummary(latest) {
+		return
+	}
+	if err := repo.UpdateKnowledgeColumns(ctx, latest.ID, map[string]interface{}{
+		"description":    summary,
+		"summary_status": types.SummaryStatusCompleted,
+		"updated_at":     time.Now(),
+	}); err != nil {
+		logger.Warnf(ctx, "Failed to promote summary status for table knowledge %s: %v", latest.ID, err)
+	}
+}
+
+func shouldPromoteTableSummary(k *types.Knowledge) bool {
+	if k == nil || strings.TrimSpace(k.Description) != "" {
+		return false
+	}
+	switch k.SummaryStatus {
+	case "", types.SummaryStatusNone, types.SummaryStatusPending, types.SummaryStatusFailed:
+		return true
+	case types.SummaryStatusProcessing:
+		return isDataTableKnowledge(k)
+	default:
+		return false
+	}
+}
+
+func isDataTableKnowledge(k *types.Knowledge) bool {
+	if k == nil {
+		return false
+	}
+	ft := normalizeFileExtension(k.FileType)
+	if ft == "" && k.FileName != "" {
+		ft = getFileType(k.FileName)
+	}
+	return isDataTableFileType(ft) || ft == "xlsm"
+}
+
+func extractUserFacingTableSummary(tableDescription string) string {
+	s := strings.TrimSpace(tableDescription)
+	prefix := fmt.Sprintf("# Table Summary\n\nTable name: %s", tools.DataAnalysisTableName)
+	if strings.HasPrefix(s, prefix) {
+		s = strings.TrimSpace(strings.TrimPrefix(s, prefix))
+	}
+	return s
 }

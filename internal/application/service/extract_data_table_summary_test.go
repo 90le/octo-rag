@@ -1,10 +1,12 @@
 package service
 
 import (
+	"archive/zip"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -355,4 +357,259 @@ func TestDataTableSummaryHandleMergedHeaderExcel(t *testing.T) {
 		require.NotContains(t, prompt, "2026 年度销售统计")
 		require.Contains(t, prompt, `"地区":"华东"`)
 	}
+}
+
+func TestExcelStylesFallbackStripsBrokenStylesAndFallsBackToCSV(t *testing.T) {
+	db, err := sql.Open("duckdb", ":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	for _, ext := range []string{"spatial", "excel"} {
+		if _, err := db.Exec("INSTALL " + ext + "; LOAD " + ext + ";"); err != nil {
+			t.Skipf("cannot install/load duckdb %s extension: %v", ext, err)
+		}
+	}
+
+	for _, fileType := range []string{"xlsx", "xlsm"} {
+		t.Run(fileType, func(t *testing.T) {
+			f := newDocumentWriteFixture(t)
+			dir := t.TempDir()
+			basePath := filepath.Join(dir, "base.xlsx")
+			brokenPath := filepath.Join(dir, "broken_styles."+fileType)
+
+			wb := excelize.NewFile()
+			require.NoError(t, wb.SetSheetName("Sheet1", "Sales"))
+			require.NoError(t, wb.SetCellValue("Sales", "A1", "2026 Synthetic Revenue Banner"))
+			require.NoError(t, wb.MergeCell("Sales", "A1", "C1"))
+			require.NoError(t, wb.SetSheetRow("Sales", "A2", &[]interface{}{"Region", "Units", "Total"}))
+			require.NoError(t, wb.SetSheetRow("Sales", "A3", &[]interface{}{"North", 10, 100}))
+			require.NoError(t, wb.SetSheetRow("Sales", "A4", &[]interface{}{"South", 20}))
+			_, err := wb.NewSheet("HeadersOnly")
+			require.NoError(t, err)
+			require.NoError(t, wb.SetSheetRow("HeadersOnly", "A1", &[]interface{}{"Note", "Owner"}))
+			require.NoError(t, wb.SaveAs(basePath))
+			require.NoError(t, wb.Close())
+
+			salesXML := `<?xml version="1.0" encoding="UTF-8"?>` +
+				`<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+				`<mergeCells count="1"><mergeCell ref="A1:C1"/></mergeCells>` +
+				`<sheetData>` +
+				`<row r="1"><c r="A1" t="inlineStr"><is><t>2026 Synthetic Revenue Banner</t></is></c></row>` +
+				`<row r="2"><c r="A2" t="inlineStr"><is><t>Region</t></is></c><c r="B2" t="inlineStr"><is><t>Units</t></is></c><c r="C2" t="inlineStr"><is><t>Total</t></is></c></row>` +
+				`<row r="3"><c r="A3" t="inlineStr"><is><t>North</t></is></c><c r="B3"><v>10</v></c><c r="C3"><f>B3*10</f><v>100</v></c></row>` +
+				`<row r="4"><c r="A4" t="inlineStr"><is><t>South</t></is></c><c r="B4"><v>20</v></c></row>` +
+				`</sheetData></worksheet>`
+			badStyles := []byte(`<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cellXfs count="1"><xf numFmtId="bad" broken=`)
+
+			zr, err := zip.OpenReader(basePath)
+			require.NoError(t, err)
+			out, err := os.Create(brokenPath)
+			require.NoError(t, err)
+			zw := zip.NewWriter(out)
+			for _, entry := range zr.File {
+				hdr := entry.FileHeader
+				w, createErr := zw.CreateHeader(&hdr)
+				require.NoError(t, createErr)
+				switch strings.ToLower(entry.Name) {
+				case "xl/styles.xml":
+					_, writeErr := w.Write(badStyles)
+					require.NoError(t, writeErr)
+					continue
+				case "xl/worksheets/sheet1.xml":
+					_, writeErr := w.Write([]byte(salesXML))
+					require.NoError(t, writeErr)
+					continue
+				}
+				rc, openErr := entry.Open()
+				require.NoError(t, openErr)
+				_, copyErr := io.Copy(w, rc)
+				require.NoError(t, copyErr)
+				require.NoError(t, rc.Close())
+			}
+			require.NoError(t, zw.Close())
+			require.NoError(t, out.Close())
+			require.NoError(t, zr.Close())
+
+			require.NoError(t, f.db.Model(&types.Knowledge{}).Where("id = ?", "doc").Updates(map[string]any{
+				"file_type": fileType, "file_name": "broken_styles." + fileType,
+				"file_path": brokenPath, "parse_status": types.ParseStatusCompleted,
+				"summary_status": types.SummaryStatusFailed, "description": "",
+				"pending_subtasks_count": 3,
+			}).Error)
+
+			model := &tableSummaryChat{results: []tableSummaryChatResult{
+				{response: &types.ChatResponse{Content: "Synthetic regional sales table."}},
+				{response: &types.ChatResponse{Content: "- Region\n- Units\n- Total\n- Note\n- Owner"}},
+			}}
+			index := &tableSummaryIndex{}
+			svc := &DataTableSummaryService{
+				knowledgeService: f.svc, knowledgeBaseService: f.kbs, chunkService: f.chunks,
+				modelService: tableSummaryModelService{model: model}, tenantService: tableSummaryTenantService{},
+				fileService: filesvc.NewLocalFileService(dir, ""), sqlDB: db,
+				retrieveEngine: tableSummaryRegistry{index: index},
+			}
+			payload, err := json.Marshal(DataTableSummaryPayload{TenantID: 7, KnowledgeID: "doc"})
+			require.NoError(t, err)
+			require.NoError(t, svc.Handle(context.Background(), asynq.NewTask(types.TypeDataTableSummary, payload)))
+			require.Len(t, model.prompts, 2)
+			for _, prompt := range model.prompts {
+				require.Contains(t, prompt, "- Region (VARCHAR)")
+				require.Contains(t, prompt, "- Units (VARCHAR)")
+				require.Contains(t, prompt, "- Total (VARCHAR)")
+				require.Contains(t, prompt, "- Note (VARCHAR)")
+				require.Contains(t, prompt, "- Owner (VARCHAR)")
+				require.NotContains(t, prompt, "2026 Synthetic Revenue Banner")
+			}
+			require.Contains(t, model.prompts[0], `"Total":"100"`)
+			require.Len(t, index.indexed, 2)
+
+			updated, err := f.svc.GetKnowledgeByID(f.ctx, "doc")
+			require.NoError(t, err)
+			require.Equal(t, types.SummaryStatusCompleted, updated.SummaryStatus)
+			require.Equal(t, "Synthetic regional sales table.", updated.Description)
+			require.Equal(t, 3, updated.PendingSubtasksCount)
+		})
+	}
+}
+
+func TestDataTableSummaryPromotesSummaryStatusFromNonePendingFailed(t *testing.T) {
+	for _, initialStatus := range []string{
+		"",
+		types.SummaryStatusNone,
+		types.SummaryStatusPending,
+		types.SummaryStatusFailed,
+		types.SummaryStatusProcessing,
+	} {
+		label := initialStatus
+		if label == "" {
+			label = "empty"
+		}
+		t.Run(label, func(t *testing.T) {
+			svc, task, f, _, _ := newTableSummaryOutputFixture(t,
+				tableSummaryChatResult{response: &types.ChatResponse{Content: "  Synthetic sales ledger summary  "}},
+				tableSummaryChatResult{response: &types.ChatResponse{Content: "- product\n- quantity"}},
+			)
+			require.NoError(t, f.db.Model(&types.Knowledge{}).Where("id = ?", "doc").Updates(map[string]any{
+				"summary_status":         initialStatus,
+				"description":            "",
+				"pending_subtasks_count": 2,
+			}).Error)
+
+			require.NoError(t, svc.Handle(context.Background(), task))
+
+			got, err := f.svc.GetKnowledgeByID(f.ctx, "doc")
+			require.NoError(t, err)
+			require.Equal(t, types.SummaryStatusCompleted, got.SummaryStatus)
+			require.Equal(t, "Synthetic sales ledger summary", got.Description)
+			require.Equal(t, 2, got.PendingSubtasksCount)
+		})
+	}
+}
+
+func TestDataTableSummaryNeverOverwritesCompletedOrAbortedRows(t *testing.T) {
+	t.Run("preserves completed summary and existing description", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			status string
+			desc   string
+		}{
+			{name: "completed status", status: types.SummaryStatusCompleted, desc: ""},
+			{name: "existing description", status: types.SummaryStatusPending, desc: "Existing curated summary"},
+			{name: "processing with existing description", status: types.SummaryStatusProcessing, desc: "Existing curated summary"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				svc, task, f, _, _ := newTableSummaryOutputFixture(t,
+					tableSummaryChatResult{response: &types.ChatResponse{Content: "New table summary"}},
+					tableSummaryChatResult{response: &types.ChatResponse{Content: "- product\n- quantity"}},
+				)
+				require.NoError(t, f.db.Model(&types.Knowledge{}).Where("id = ?", "doc").Updates(map[string]any{
+					"summary_status": tc.status,
+					"description":    tc.desc,
+				}).Error)
+
+				require.NoError(t, svc.Handle(context.Background(), task))
+
+				got, err := f.svc.GetKnowledgeByID(f.ctx, "doc")
+				require.NoError(t, err)
+				require.Equal(t, tc.status, got.SummaryStatus)
+				require.Equal(t, tc.desc, got.Description)
+			})
+		}
+	})
+
+	t.Run("processing gate requires data table file type", func(t *testing.T) {
+		require.True(t, shouldPromoteTableSummary(&types.Knowledge{
+			FileType: "xlsx", SummaryStatus: types.SummaryStatusProcessing,
+		}))
+		require.True(t, shouldPromoteTableSummary(&types.Knowledge{
+			FileType: "xlsm", SummaryStatus: types.SummaryStatusProcessing,
+		}))
+		require.False(t, shouldPromoteTableSummary(&types.Knowledge{
+			FileType: "pdf", SummaryStatus: types.SummaryStatusProcessing,
+		}))
+		require.False(t, shouldPromoteTableSummary(&types.Knowledge{
+			FileType: "csv", SummaryStatus: types.SummaryStatusCompleted,
+		}))
+	})
+
+	t.Run("skips cancelled and deleting rows", func(t *testing.T) {
+		for _, parseStatus := range []string{types.ParseStatusCancelled, types.ParseStatusDeleting} {
+			t.Run(parseStatus, func(t *testing.T) {
+				svc, task, f, model, index := newTableSummaryOutputFixture(t,
+					tableSummaryChatResult{response: &types.ChatResponse{Content: "Should not run"}},
+				)
+				require.NoError(t, f.db.Model(&types.Knowledge{}).Where("id = ?", "doc").Updates(map[string]any{
+					"parse_status":   parseStatus,
+					"summary_status": types.SummaryStatusNone,
+					"description":    "",
+				}).Error)
+
+				require.NoError(t, svc.Handle(context.Background(), task))
+				require.Equal(t, 0, model.calls)
+				require.Empty(t, index.indexed)
+
+				got, err := f.svc.GetKnowledgeByID(f.ctx, "doc")
+				require.NoError(t, err)
+				require.Equal(t, types.SummaryStatusNone, got.SummaryStatus)
+				require.Equal(t, "", got.Description)
+			})
+		}
+	})
+}
+
+func TestDataTableSummarySurfacesStructuredErrorOnCorruptSpreadsheet(t *testing.T) {
+	f := newDocumentWriteFixture(t)
+	dir := t.TempDir()
+	corruptPath := filepath.Join(dir, "corrupt.xlsx")
+	require.NoError(t, os.WriteFile(corruptPath, []byte("not-a-valid-zip-workbook"), 0o600))
+	require.NoError(t, f.db.Model(&types.Knowledge{}).Where("id = ?", "doc").Updates(map[string]any{
+		"file_type": "xlsx", "file_name": "corrupt.xlsx",
+		"file_path": corruptPath, "parse_status": types.ParseStatusCompleted,
+		"summary_status": types.SummaryStatusNone, "description": "",
+	}).Error)
+
+	db, err := sql.Open("duckdb", ":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+
+	model := &tableSummaryChat{}
+	index := &tableSummaryIndex{}
+	svc := &DataTableSummaryService{
+		knowledgeService: f.svc, knowledgeBaseService: f.kbs, chunkService: f.chunks,
+		modelService: tableSummaryModelService{model: model}, tenantService: tableSummaryTenantService{},
+		fileService: filesvc.NewLocalFileService(dir, ""), sqlDB: db,
+		retrieveEngine: tableSummaryRegistry{index: index},
+	}
+	payload, err := json.Marshal(DataTableSummaryPayload{TenantID: 7, KnowledgeID: "doc"})
+	require.NoError(t, err)
+
+	err = svc.Handle(context.Background(), asynq.NewTask(types.TypeDataTableSummary, payload))
+	require.Error(t, err)
+	require.ErrorContains(t, err, "corrupt.xlsx")
+	require.ErrorContains(t, err, "xlsx")
+	require.Equal(t, 0, model.calls)
+	require.Empty(t, index.indexed)
+
+	got, getErr := f.svc.GetKnowledgeByID(f.ctx, "doc")
+	require.NoError(t, getErr)
+	require.Equal(t, types.SummaryStatusNone, got.SummaryStatus)
 }

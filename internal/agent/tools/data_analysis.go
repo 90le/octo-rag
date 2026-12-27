@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -660,7 +659,7 @@ func (t *DataAnalysisTool) LoadFromExcel(ctx context.Context, filename string, t
 		if enumErr != nil {
 			return nil, fmt.Errorf("failed to enumerate Excel worksheets: %w", enumErr)
 		}
-		if len(sheetNames) > 0 && strings.EqualFold(filepath.Ext(filename), ".xlsx") {
+		if len(sheetNames) > 0 && isOOXMLExcelExt(filename) {
 			filtered, err := filterEmptyExcelSheets(ctx, filename, sheetNames)
 			switch {
 			case err != nil && ctx.Err() != nil:
@@ -697,7 +696,7 @@ func (t *DataAnalysisTool) LoadFromExcel(ctx context.Context, filename string, t
 		createTableSQL := buildExcelCreateTableSQLWithRanges(tableName, filename, sheetNames, sheetRanges)
 
 		if _, err := t.db.ExecContext(ctx, createTableSQL); err != nil {
-			if strings.EqualFold(filepath.Ext(filename), ".xlsx") && isExcelStylesError(err) {
+			if isOOXMLExcelExt(filename) && isExcelStylesError(err) {
 				logger.Warnf(ctx,
 					"[Tool][DataAnalysis] DuckDB read_xlsx rejected styles.xml for '%s' (sheets=%v): %v; "+
 						"retrying with sanitized copy",
@@ -706,17 +705,30 @@ func (t *DataAnalysisTool) LoadFromExcel(ctx context.Context, filename string, t
 				cleanPath, cleanErr := sanitizeExcelStylesCopy(ctx, filename, sheetNames)
 				if cleanErr == nil {
 					defer func() { _ = os.Remove(cleanPath) }()
-					fallbackSQL := buildExcelCreateTableSQL(tableName, cleanPath, sheetNames)
+					fallbackSQL := buildExcelCreateTableSQLWithRanges(tableName, cleanPath, sheetNames, sheetRanges)
 					if _, retryErr := t.db.ExecContext(ctx, fallbackSQL); retryErr == nil {
 						err = nil
 					} else {
 						err = retryErr
+						logger.Warnf(ctx,
+							"[Tool][DataAnalysis] Sanitized Excel read_xlsx retry failed for '%s': %v; "+
+								"falling back to CSV materialization",
+							filename, retryErr,
+						)
 					}
 				} else {
 					logger.Warnf(ctx,
-						"[Tool][DataAnalysis] Failed to build sanitized Excel copy for '%s': %v",
+						"[Tool][DataAnalysis] Failed to build sanitized Excel copy for '%s': %v; "+
+							"falling back to CSV materialization",
 						filename, cleanErr,
 					)
+				}
+				if err != nil {
+					if csvErr := t.loadExcelViaCSVs(ctx, tableName, filename, sheetNames, sheetRanges); csvErr == nil {
+						err = nil
+					} else {
+						err = fmt.Errorf("styles fallback failed (%v); CSV fallback failed: %w", err, csvErr)
+					}
 				}
 			}
 			if err != nil {
@@ -869,6 +881,49 @@ func buildExcelReadXLSXCall(escFile, escSheet, cellRange string) string {
 	return fmt.Sprintf("read_xlsx(%s)", strings.Join(args, ", "))
 }
 
+func (t *DataAnalysisTool) loadExcelViaCSVs(
+	ctx context.Context, tableName, filename string, sheetNames []string, sheetRanges map[string]string,
+) error {
+	sheetCSVs, cleanup, err := sanitizeExcelToCSVs(ctx, filename, sheetNames, sheetRanges)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	csvSQL := buildExcelCSVCreateTableSQL(tableName, sheetCSVs)
+	if _, err := t.db.ExecContext(ctx, csvSQL); err != nil {
+		return err
+	}
+	return nil
+}
+
+func buildExcelCSVCreateTableSQL(tableName string, sheetCSVs []excelSheetCSV) string {
+	if len(sheetCSVs) == 1 {
+		sheet := sheetCSVs[0]
+		escSheet := sqlSingleQuoteEscape(sheet.sheetName)
+		escFile := sqlSingleQuoteEscape(sheet.csvPath)
+		return fmt.Sprintf(
+			"CREATE TABLE \"%s\" AS SELECT *, '%s' AS %s FROM read_csv_auto('%s', header=true, all_varchar=true)",
+			tableName, escSheet, excelSheetNameColumn, escFile,
+		)
+	}
+
+	parts := make([]string, 0, len(sheetCSVs))
+	for _, sheet := range sheetCSVs {
+		escSheet := sqlSingleQuoteEscape(sheet.sheetName)
+		escFile := sqlSingleQuoteEscape(sheet.csvPath)
+		parts = append(parts, fmt.Sprintf(
+			"SELECT *, '%s' AS %s FROM read_csv_auto('%s', header=true, all_varchar=true)",
+			escSheet, excelSheetNameColumn, escFile,
+		))
+	}
+	return fmt.Sprintf(
+		"CREATE TABLE \"%s\" AS %s",
+		tableName,
+		strings.Join(parts, "\nUNION ALL BY NAME\n"),
+	)
+}
+
 // LoadFromKnowledge loads data from a Knowledge entity into a DuckDB table and returns the table schema.
 // It automatically determines the file type and calls the appropriate loading method.
 //
@@ -905,12 +960,12 @@ func (t *DataAnalysisTool) LoadFromKnowledge(ctx context.Context, knowledge *typ
 	switch fileType {
 	case "csv":
 		return t.LoadFromCSV(ctx, localPath, tableName)
-	case "xlsx", "xls":
+	case "xlsx", "xlsm", "xls":
 		return t.LoadFromExcel(ctx, localPath, tableName)
 	default:
 		logger.Warnf(ctx, "[Tool][DataAnalysis] Unsupported file type '%s' for knowledge '%s' in session %s",
 			fileType, knowledge.ID, t.sessionID)
-		return nil, fmt.Errorf("unsupported file type: %s (supported types: csv, xlsx, xls)", fileType)
+		return nil, fmt.Errorf("unsupported file type: %s (supported types: csv, xlsx, xlsm, xls)", fileType)
 	}
 }
 
