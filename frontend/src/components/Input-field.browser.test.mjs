@@ -5,6 +5,8 @@ import { runInNewContext } from 'node:vm'
 import { computed, effectScope, nextTick, reactive, watch } from 'vue'
 
 const inputField = readFileSync(new URL('./Input-field.vue', import.meta.url), 'utf8')
+const inputFieldLess = readFileSync(new URL('./inputField/input-field.less', import.meta.url), 'utf8')
+const agentStateSource = readFileSync(new URL('./inputField/useInputAgentState.ts', import.meta.url), 'utf8')
 const chatPage = readFileSync(new URL('../views/chat/index.vue', import.meta.url), 'utf8')
 
 test('composer browser button is disabled and opens settings when the extension is offline', () => {
@@ -15,14 +17,14 @@ test('composer browser button is disabled and opens settings when the extension 
   assert.match(button, /disabled: browserConnection\.knownOffline/)
   assert.match(button, /active: settingsStore\.isLocalBrowserEnabled && browserConnection\.online/)
   assert.match(button, /:aria-disabled="browserConnection\.knownOffline"/)
-  assert.match(inputField, /if \(browserConnection\.knownOffline\) \{\s*openBrowserConnectionSettings\(\)/)
-  assert.match(inputField, /router\.push\(toolboxLocation\('browserconnection'\)\)/)
+  assert.match(agentStateSource, /if \(browserConnection\.knownOffline\) \{\s*openBrowserConnectionSettings\(\)/)
+  assert.match(agentStateSource, /router\.push\(toolboxLocation\('browserconnection'\)\)/)
   assert.match(inputField, /browserConnection\.watchStatus\(\)/)
   assert.match(inputField, /\$t\('localBrowser\.reconnectHint'\)|\$t\(browserSourceUnavailableHint\)/)
 })
 
 test('mention button matches icon controls and leaves the count to the selected chips', () => {
-  const css = inputField.slice(inputField.indexOf('.kb-btn {'), inputField.indexOf('.kb-btn-text'))
+  const css = inputFieldLess.slice(inputFieldLess.indexOf('.kb-btn {'), inputFieldLess.indexOf('.kb-btn-text'))
   assert.match(css, /width: 28px/)
   assert.match(css, /&:hover:not\(\.disabled\):not\(\.active\)/)
   assert.doesNotMatch(css, /box-shadow: inset/)
@@ -30,7 +32,7 @@ test('mention button matches icon controls and leaves the count to the selected 
 })
 
 test('a selected browser source keeps brand color on hover', () => {
-  const css = inputField.slice(inputField.indexOf('.browser-source-btn {'))
+  const css = inputFieldLess.slice(inputFieldLess.indexOf('.browser-source-btn {'))
   assert.match(css, /&:hover:not\(\.disabled\):not\(\.active\)/)
   assert.match(css, /&\.active \{[\s\S]*&:hover \{[\s\S]*color: var\(--td-brand-color\)/)
   assert.doesNotMatch(css.slice(0, css.indexOf('&.active')), /&:hover:not\(\.disabled\) \{/)

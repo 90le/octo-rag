@@ -14,6 +14,7 @@ function agentQuery(messagesList) {
   const currentAssistantMessageId = { value: '' }
   const process = vm.runInNewContext(ts.transpile(`(data) => { ${block} }`), {
     messagesList, replaySegments: new Map(), resetSteerTurnForReplay, currentAssistantMessageId,
+    chunkBuffer: { flush() {} },
     getTrailingIncompleteAssistant: () => [...messagesList].reverse().find(m => m.role === 'assistant' && !m.is_completed),
     findLastMessage: fn => [...messagesList].reverse().find(fn),
     isAgentStreamSession: () => true, loading: { value: true },

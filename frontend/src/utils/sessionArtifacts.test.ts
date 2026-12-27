@@ -90,10 +90,12 @@ test('history-split artifacts keep their persisted download address after refres
 })
 
 test('both answer renderers resolve the persisted artifact owner for inline previews and folder entry', () => {
-  for (const file of ['botmsg.vue', 'AgentStreamDisplay.vue']) {
+  for (const file of ['botmsg.vue', 'agentStream/useStreamArtifacts.ts']) {
     const source = readFileSync(new URL(`../views/chat/components/${file}`, import.meta.url), 'utf8')
     const start = source.indexOf('const messageIdForArtifacts = computed(')
-    const end = source.indexOf('// Set when the drawer', start)
+    const end = file.endsWith('.vue')
+      ? source.indexOf('// Set when the drawer', start)
+      : source.indexOf('const artifactPreviewIndex =', start)
     assert.ok(start >= 0 && end > start)
     assert.match(source.slice(start, end), /persistedAssistantId\(props\.session\)/)
   }

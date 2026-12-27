@@ -6,7 +6,7 @@ import ts from 'typescript'
 import { effectScope, nextTick, reactive, ref, watch } from 'vue'
 import { selectInitialModelId } from '../utils/modelDefaults.ts'
 
-const source = readFileSync(new URL('./Input-field.vue', import.meta.url), 'utf8')
+const source = readFileSync(new URL('./inputField/useInputModelState.ts', import.meta.url), 'utf8')
 const selection = source.slice(source.indexOf('const initChatModelSelection ='), source.indexOf('const handleGoToConversationModels ='))
 const script = ts.transpileModule(selection, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
 

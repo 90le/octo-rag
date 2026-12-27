@@ -6,7 +6,7 @@ import ts from 'typescript'
 import { computed, effectScope, reactive, ref, watch } from 'vue'
 import { supportedLevels, levelLabelKey, levelFromLegacy, clampLevel } from '../utils/reasoningEffort'
 
-const source = readFileSync(new URL('./Input-field.vue', import.meta.url), 'utf8')
+const source = readFileSync(new URL('./inputField/useInputModelState.ts', import.meta.url), 'utf8')
 const start = source.indexOf('const selectedModel = computed(')
 const end = source.indexOf('// 模型展示名', start)
 assert.ok(start > 0 && end > start)

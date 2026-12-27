@@ -1,7 +1,7 @@
 import type { CustomAgent } from '@/api/agent'
 import type { CollaborationConfig, CollaborationMember, CollaborationPricing } from '@/api/chat/collaboration'
 import type { ModelConfig } from '@/api/model'
-import { maxSubtaskSeconds, validCollaborationLimits } from '../components/collaborationLimits'
+import { maxSubtaskSeconds, validCollaborationLimits } from './collaborationLimits.ts'
 import { policyExplicitFields } from './collaborationPolicy'
 
 export const MAX_TEAM_MEMBERS = 16

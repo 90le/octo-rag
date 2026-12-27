@@ -8,10 +8,11 @@ import ts from 'typescript'
 
 // Exercise the production context watcher with Vue's actual synchronous
 // scheduler, without mounting the unrelated model/attachment menus.
-const source = readFileSync(new URL('./Input-field.vue', import.meta.url), 'utf8')
-const script = parse(source).descriptor.scriptSetup!.content
-const ast = ts.createSourceFile('Input-field.ts', script, ts.ScriptTarget.Latest)
-const watchers = ast.statements.filter(node =>
+const source = readFileSync(new URL('./inputField/useInputVoice.ts', import.meta.url), 'utf8')
+const ast = ts.createSourceFile('useInputVoice.ts', source, ts.ScriptTarget.Latest)
+const fn = ast.statements.find((node): node is ts.FunctionDeclaration =>
+  ts.isFunctionDeclaration(node) && node.name?.text === 'useInputVoice')
+const watchers = (fn?.body?.statements ?? []).filter(node =>
   ts.isExpressionStatement(node) && ts.isCallExpression(node.expression)
   && node.expression.expression.getText(ast) === 'watch' && node.getText(ast).includes('voiceInput.cancel()'))
 assert.equal(watchers.length, 1, 'one voice context watcher exists')

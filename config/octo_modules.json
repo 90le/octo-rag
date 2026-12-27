@@ -329,9 +329,7 @@
   ],
   "exceptions": {
     "internal/application/service/octo_business.go": ["internal/octobusiness", "internal/octointegration"],
-    "internal/application/service/octo_agent_tools.go": ["internal/octobusiness"],
-    "frontend/src/utils/agentTeam.ts": ["frontend/src/components/collaborationLimits"],
-    "frontend/src/utils/markdownPreviewImages.ts": ["frontend/src/views/knowledge/folderTree.ts"]
+    "internal/application/service/octo_agent_tools.go": ["internal/octobusiness"]
   },
   "retired_references": {
     "desktop": ["github.com/wailsapp/", "@wailsio/", "wailsjs/", "cmd/desktop", "wails build", "wails dev", "package-mac-app", "build-desktop-app", "weknora-lite-app_"],

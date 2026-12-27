@@ -1,0 +1,932 @@
+@import (reference) '@/components/css/chat-timeline-theme.less';
+
+
+@import '../../../../components/css/chat-markdown.less';
+@import '../../../../components/css/chat-message-shared.less';
+@import '../../../../components/css/chat-citations.less';
+@import '../../../../components/css/chat-timeline-loading.less';
+
+.agent-stream-display {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin-bottom: 10px;
+  position: relative;
+  .chat-timeline-theme();
+  --stream-brand-2: color-mix(in srgb, var(--td-brand-color) 2%, transparent);
+  --stream-brand-3: color-mix(in srgb, var(--td-brand-color) 3%, transparent);
+  --stream-brand-4: color-mix(in srgb, var(--td-brand-color) 4%, transparent);
+  --stream-brand-5: color-mix(in srgb, var(--td-brand-color) 5%, transparent);
+  --stream-brand-6: color-mix(in srgb, var(--td-brand-color) 6%, transparent);
+  --stream-brand-8: color-mix(in srgb, var(--td-brand-color) 8%, transparent);
+  --stream-brand-10: color-mix(in srgb, var(--td-brand-color) 10%, transparent);
+  --stream-brand-12: color-mix(in srgb, var(--td-brand-color) 12%, transparent);
+  --stream-brand-15: color-mix(in srgb, var(--td-brand-color) 15%, transparent);
+  --stream-brand-20: color-mix(in srgb, var(--td-brand-color) 20%, transparent);
+
+  &.is-steer-prefix {
+    margin-bottom: 0;
+    .tree-container { margin-bottom: 0; }
+  }
+
+  &.is-rag-mode {
+    margin-top: 0;
+  }
+
+  &.is-embedded {
+    margin-bottom: 0;
+  }
+}
+
+// Keep one outer scroll viewport through reasoning, progress and answer phases.
+// A height cap here would release on the first answer token and jump the page.
+.streaming-steps-container {
+  position: relative;
+
+  &.is-streaming-timeline {
+    margin-top: 8px;
+  }
+}
+
+// Event items (flat, no timeline)
+.event-item {
+  position: relative;
+  margin-bottom: 8px;
+
+  &.event-answer {
+    // answer 事件无特殊左侧装饰
+  }
+}
+
+// While streaming, the last timeline step is `tree-child-last` (margin-bottom: 0)
+// and the answer streams in directly beneath it. Give the answer breathing room
+// so it does not collide with the final tool row.
+.event-item.tree-child + .event-item.event-answer {
+  margin-top: 16px;
+}
+
+// ============ Tree View ============
+.tree-container {
+  margin: 0 0 16px;
+  position: relative;
+}
+
+.tree-root {
+  cursor: pointer;
+  color: var(--td-text-color-secondary);
+  margin-bottom: 0;
+}
+
+.tree-root-summary {
+  :deep(strong) {
+    font-weight: 600;
+    color: var(--td-text-color-primary);
+  }
+}
+
+
+.tree-children {
+  position: relative;
+  padding-left: 0;
+  margin-top: 14px;
+  margin-left: 10px;
+  max-height: none;
+  overflow-y: visible;
+  border-left: 0;
+}
+
+.tree-child {
+  position: relative;
+  padding-left: 42px;
+  padding-bottom: 0;
+  margin-bottom: 14px;
+
+  // vertical trunk line (continues for non-last children)
+  // Extend the line through the 14px gap between sibling steps.
+  &::before {
+    content: '';
+    position: absolute;
+    left: 9px;
+    top: 22px;
+    bottom: -14px;
+    width: 0;
+    border-left: 1px solid var(--agent-step-line-color);
+  }
+
+  // Narration has no icon, so its trunk must cover the usual icon gap.
+  &.tree-child-progress::before { top: 0; }
+
+  // horizontal branch connector
+  .tree-branch {
+    display: none;
+  }
+
+  // last child: vertical line only goes to the branch, then stops
+  &.tree-child-last {
+    margin-bottom: 0;
+
+    &::before {
+      content: none;
+    }
+  }
+}
+
+.tree-child-content {
+  // child content area
+}
+
+// Thinking detail content (inside action-details)
+.thinking-detail-content {
+  padding: 7px 0 0 30px;
+  font-size: var(--agent-step-summary-size);
+  color: var(--td-text-color-secondary);
+  line-height: 1.6;
+  max-height: none;
+  overflow-y: visible;
+
+  &.markdown-content {
+    // Compact thinking-panel Markdown is intentionally not the chat answer body.
+    // Answer Markdown typography belongs to chat-markdown.less. Images still need
+    // the shared size caps: thinking renders model-authored Markdown through the
+    // same pipeline, and a native-size <img> would blow out the step panel.
+    .chat-citation-pills();
+    .chat-markdown-images();
+  }
+}
+
+// Answer Event - 无边框，直接显示内容
+.answer-event {
+  animation: fadeInUp 0.25s ease-out;
+  min-height: 20px;
+
+  .fallback-icon-btn {
+    color: var(--td-text-color-disabled) !important;
+    border-color: var(--td-component-stroke) !important;
+
+    &:hover {
+      color: var(--td-text-color-placeholder) !important;
+      border-color: var(--td-component-border) !important;
+    }
+  }
+
+  .answer-content {
+    &.markdown-content {
+      // Chat Markdown visual styles are centralized in chat-markdown.less.
+      // Do not add element-level Markdown rules here; update the shared mixin.
+      .chat-markdown-typography();
+      .chat-citation-pills();
+
+      :deep(img) {
+        background-color: var(--td-bg-color-secondarycontainer);
+        /* 加载时的占位背景色 */
+      }
+    }
+  }
+
+  .answer-toolbar {
+    margin-top: 10px;
+  }
+
+  .answer-page-links {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 12px;
+
+    :deep(.open-page-card) {
+      margin-top: 0;
+    }
+  }
+}
+
+// Tool Event
+.tool-event {
+  animation: fadeInUp 0.25s ease-out;
+
+  .action-card {
+    background: transparent;
+    border-radius: 0;
+    border: 0;
+    border-left: 0;
+    overflow: visible;
+    position: relative;
+    transition: border-color var(--app-motion-base) ease;
+    box-shadow: none;
+
+    >* {
+      position: relative;
+      z-index: 1;
+    }
+
+    &:hover {
+      background: transparent;
+    }
+
+    &.reference-trigger {
+      cursor: pointer;
+
+      &:hover {
+        .action-name,
+        .results-summary-text {
+          color: var(--td-text-color-primary);
+        }
+      }
+    }
+
+    &.action-error {
+      color: var(--td-error-color);
+    }
+
+    &.action-pending {
+      opacity: 1;
+      box-shadow: none;
+      background: transparent;
+    }
+  }
+
+  .tool-summary {
+    padding: 6px 12px;
+    font-size: var(--app-text-sm);
+    color: var(--td-text-color-primary);
+    background: var(--td-bg-color-container);
+    border-top: 1px solid var(--td-component-stroke);
+    line-height: 1.6;
+    font-weight: 500;
+    animation: slideIn 0.2s ease-out;
+
+    .tool-summary-markdown {
+      // Compact tool summaries have local spacing by design; full chat answer
+      // Markdown typography belongs to chat-markdown.less.
+      font-weight: 400;
+      line-height: 1.6;
+      color: var(--td-text-color-primary);
+
+      :deep(p) {
+        margin: 3px 0;
+        color: var(--td-text-color-primary);
+      }
+
+      :deep(ul),
+      :deep(ol) {
+        margin: 3px 0;
+        padding-left: 18px;
+      }
+
+      :deep(code) {
+        background: var(--td-bg-color-secondarycontainer);
+        padding: 2px 5px;
+        border-radius: 3px;
+        font-size: var(--app-text-xs);
+        color: var(--td-brand-color);
+        font-weight: 500;
+      }
+
+      :deep(strong) {
+        font-weight: 600;
+        color: var(--td-text-color-primary);
+      }
+    }
+  }
+}
+
+.action-header {
+  display: flex;
+  align-items: center;
+  padding: 0;
+  color: var(--td-text-color-primary);
+  font-weight: 400;
+  min-height: 24px;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color var(--app-motion-fast) ease;
+
+  &:hover {
+    background-color: transparent;
+  }
+
+  &.no-results {
+    cursor: default;
+
+    &:hover {
+      background-color: transparent;
+    }
+  }
+}
+
+.action-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  position: relative;
+  flex: 1;
+  min-width: 0;
+
+  .action-title-icon {
+    flex-shrink: 0;
+  }
+
+  :deep(.t-tooltip) {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+
+  .action-show-icon {
+    flex-shrink: 0;
+    margin-left: 2px;
+  }
+
+  .action-name {
+    white-space: nowrap;
+    font-size: var(--agent-step-text-size);
+    line-height: 1.55;
+    font-weight: 400;
+    color: var(--td-text-color-secondary);
+  }
+
+  // Retracted preamble used as the card title: allow it to wrap to its full
+  // text (it carries meaning) and use primary text color, while the reasoning
+  // body stays in the collapsible details.
+  .action-preamble-title {
+    white-space: normal;
+    word-break: break-word;
+    font-size: var(--agent-step-text-size);
+    line-height: 1.55;
+    color: var(--td-text-color-secondary);
+  }
+
+  .action-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 6px;
+    height: 18px;
+    border-radius: 9px;
+    background: var(--stream-brand-10);
+    color: color-mix(in srgb, var(--td-brand-color) 80%, var(--td-text-color-secondary));
+    font-size: var(--app-text-xs);
+    font-weight: 500;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .action-summary {
+    color: var(--td-text-color-secondary);
+    font-size: var(--agent-step-summary-size);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex-shrink: 1;
+  }
+}
+
+
+@keyframes fadeInUp {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes slideIn {
+  from {
+    opacity: 0;
+    transform: translateX(-6px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.action-name {
+  font-size: var(--agent-step-text-size);
+  font-weight: 400;
+  color: var(--td-text-color-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: middle;
+}
+
+.sandbox-diff-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 4px;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--app-text-sm);
+  font-weight: 600;
+  flex-shrink: 0;
+  letter-spacing: 0.02em;
+
+  .diff-add {
+    color: var(--td-success-color);
+  }
+
+  .diff-del {
+    color: var(--td-error-color);
+  }
+}
+
+.action-reasoning-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  margin-left: -6px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--app-radius-sm);
+  background: transparent;
+  cursor: pointer;
+  opacity: 0.6;
+  transition: opacity var(--app-motion-fast) ease, background-color var(--app-motion-fast) ease;
+
+  &:hover,
+  &:focus-visible,
+  &.is-open {
+    opacity: 1;
+    background: var(--td-bg-color-container-hover);
+  }
+}
+
+.action-reasoning {
+  padding-top: 2px;
+  user-select: text;
+  cursor: text;
+}
+
+.earlier-steps-node .action-header {
+  cursor: pointer;
+
+  &:hover .action-name {
+    color: var(--td-text-color-primary);
+  }
+}
+
+.sandbox-file-preview {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  font-family: var(--app-font-family-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: var(--app-text-sm);
+  line-height: 1.5;
+  color: var(--td-text-color-secondary);
+  background: var(--td-bg-color-secondarycontainer);
+  border-radius: var(--app-radius-sm);
+
+  pre {
+    margin: 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 180px;
+    overflow: hidden;
+  }
+}
+
+.sandbox-file-preview-more {
+  margin-top: 4px;
+  font-size: var(--app-text-sm);
+  color: var(--td-text-color-placeholder);
+}
+
+.action-show-icon {
+  font-size: var(--app-text-sm);
+  padding: 0 2px;
+  color: var(--td-text-color-placeholder);
+  flex-shrink: 0;
+}
+
+.action-details {
+  padding: 0;
+  border-top: 0;
+  background: transparent;
+  display: flex;
+  flex-direction: column;
+}
+
+.tool-result-wrapper {
+  margin: 0;
+}
+
+.search-results-summary-fixed {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 2px 0 0 0;
+  background: transparent;
+  border-top: 0;
+
+  .results-summary-text {
+    font-size: var(--agent-step-summary-size);
+    font-weight: 400;
+    color: var(--td-text-color-secondary);
+    line-height: 1.5;
+
+    :deep(strong) {
+      color: var(--td-text-color-secondary);
+      font-weight: 500;
+    }
+  }
+}
+
+.plan-status-summary-fixed {
+  padding: 2px 0 0 0;
+  background: transparent;
+  border-top: 0;
+
+  .plan-status-text {
+    font-size: var(--agent-step-summary-size);
+    font-weight: 400;
+    color: var(--td-text-color-secondary);
+    line-height: 1.5;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+
+    .status-icon {
+      font-size: var(--app-text-base);
+      flex-shrink: 0;
+
+      &.in-progress {
+        color: var(--td-brand-color);
+      }
+
+      &.pending {
+        color: var(--td-warning-color);
+      }
+
+      &.completed {
+        color: var(--td-brand-color);
+      }
+    }
+
+    .separator {
+      color: var(--td-text-color-placeholder);
+      margin: 0 4px;
+    }
+
+    span:not(.separator) {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+  }
+}
+
+.plan-task-change-event {
+  min-height: 24px;
+
+  .plan-task-change-card {
+    padding: 0;
+    background: transparent;
+    border-radius: 0;
+    border: 0;
+    font-size: var(--agent-step-text-size);
+    color: var(--td-text-color-secondary);
+    line-height: 1.55;
+
+    .plan-task-change-content {
+      strong {
+        color: var(--td-text-color-secondary);
+        font-weight: 400;
+        margin-right: 6px;
+      }
+    }
+  }
+}
+
+.tool-output-wrapper {
+  margin: 10px 0;
+  padding: 0 8px;
+
+  .fallback-header {
+    display: flex;
+    align-items: center;
+    margin-bottom: 8px;
+    padding: 0 4px;
+
+    .fallback-label {
+      font-size: var(--app-text-xs);
+      color: var(--td-text-color-secondary);
+      font-weight: 500;
+      line-height: 1.5;
+    }
+  }
+
+  .detail-output-wrapper {
+    position: relative;
+    background: var(--td-bg-color-secondarycontainer);
+    border: 1px solid var(--td-component-stroke);
+    border-radius: var(--app-radius-sm);
+    overflow: hidden;
+    margin: 0;
+    padding: 0;
+
+    .detail-output {
+      font-family: var(--app-font-family-mono);
+      font-size: var(--app-text-xs);
+      color: var(--td-text-color-primary);
+      padding: 12px;
+      margin: 0;
+      white-space: pre-wrap;
+      word-break: break-word;
+      line-height: 1.6;
+      max-height: 400px;
+      overflow-y: auto;
+      overflow-x: auto;
+      background: var(--td-bg-color-container);
+      display: block;
+
+      &::-webkit-scrollbar {
+        width: 6px;
+        height: 6px;
+      }
+
+      &::-webkit-scrollbar-track {
+        background: var(--td-bg-color-secondarycontainer);
+        border-radius: 3px;
+      }
+
+      &::-webkit-scrollbar-thumb {
+        background: var(--td-bg-color-component-disabled);
+        border-radius: 3px;
+
+        &:hover {
+          background: var(--td-bg-color-component-disabled);
+        }
+      }
+    }
+  }
+}
+
+.tool-error-wrapper {
+  margin: 10px 0;
+  padding: 0 8px;
+
+  .tool-error-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 6px;
+    padding: 0 4px;
+  }
+
+  .tool-error-label {
+    font-size: var(--app-text-xs);
+    color: var(--td-error-color);
+    font-weight: 500;
+  }
+
+  .tool-error-code {
+    font-family: var(--app-font-family-mono);
+    font-size: var(--app-text-xs);
+    color: var(--td-error-color);
+    background: var(--td-error-color-1);
+    padding: 1px 6px;
+    border-radius: var(--app-radius-xs);
+  }
+
+  .tool-error-fields {
+    margin: 0;
+    padding: 10px 12px;
+    background: var(--td-bg-color-container);
+    border: 1px solid var(--td-error-color-3);
+    border-radius: var(--app-radius-sm);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .tool-error-field {
+    display: flex;
+    gap: 8px;
+    font-size: var(--app-text-xs);
+    line-height: 1.5;
+
+    dt {
+      flex: 0 0 auto;
+      min-width: 68px;
+      color: var(--td-text-color-secondary);
+      font-weight: 500;
+    }
+
+    dd {
+      margin: 0;
+      color: var(--td-text-color-primary);
+      word-break: break-word;
+    }
+  }
+}
+
+.tool-arguments-wrapper {
+  margin-top: 8px;
+  padding: 0 10px;
+  margin-bottom: 8px;
+
+  .arguments-header {
+    margin-bottom: 6px;
+
+    .arguments-label {
+      font-size: var(--app-text-sm);
+      font-weight: 600;
+      color: var(--td-text-color-secondary);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+  }
+
+  .detail-code {
+    font-size: var(--app-text-sm);
+    background: var(--td-bg-color-container);
+    padding: 10px;
+    border-radius: var(--app-radius-sm);
+    font-family: var(--app-font-family-mono);
+    color: var(--td-text-color-primary);
+    margin: 0;
+    overflow-x: auto;
+    border: 1px solid var(--td-component-stroke);
+    line-height: 1.5;
+  }
+}
+
+// Final step layout override: keep agent reasoning/tool output visually close to
+// Claude's compact timeline instead of boxed cards.
+.agent-stream-display {
+  .tool-event {
+    .action-card {
+      background: transparent;
+      border: 0;
+      border-left: 0;
+      border-radius: 0;
+      box-shadow: none;
+      overflow: visible;
+
+      &:hover {
+        background: transparent;
+      }
+
+      &.action-error {
+        color: var(--td-error-color);
+      }
+
+      &.action-pending {
+        background: transparent;
+      }
+    }
+
+    .action-header {
+      padding: 0;
+
+      &:hover {
+        background: transparent;
+      }
+    }
+  }
+
+  .action-details {
+    border-top: 0;
+    background: transparent;
+  }
+
+  .thinking-detail-content {
+    padding: 7px 0 0 0;
+    font-size: var(--agent-step-summary-size);
+    color: var(--agent-step-color);
+    max-height: none;
+    overflow-y: visible;
+  }
+
+  .thinking-inline-title {
+    align-items: flex-start;
+  }
+
+  // Anchor the bulb to the fixed header instead of the variable-height title.
+  // Otherwise expanding inline reasoning shifts the icon along the timeline.
+  .tree-child .thinking-event-card .action-title {
+    position: static;
+  }
+
+  .thinking-inline-content {
+    flex: 1;
+    min-width: 0;
+    color: var(--agent-step-color);
+    font-size: var(--agent-step-summary-size);
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+    user-select: text;
+    // Same rationale as .thinking-detail-content: bare <img> from model
+    // Markdown must not escape the inline reasoning row.
+    .chat-markdown-images();
+
+    :deep(.thinking-inline-markdown > :first-child) {
+      margin-top: 0;
+    }
+
+    :deep(.thinking-inline-markdown > :last-child) {
+      margin-bottom: 0;
+    }
+  }
+
+  // Bottom-aligned so the newest reasoning stays visible as older lines clip.
+  .thinking-inline-content.thinking-live-window,
+  .thinking-detail-content.thinking-live-window {
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    max-height: calc(1.6em * 5);
+    overflow: hidden;
+
+    &.is-overflowing {
+      mask-image: linear-gradient(to bottom, transparent, #000 1.6em);
+      -webkit-mask-image: linear-gradient(to bottom, transparent, #000 1.6em);
+    }
+  }
+
+  .search-results-summary-fixed,
+  .plan-status-summary-fixed {
+    padding: 2px 0 0 0;
+    background: transparent;
+    border-top: 0;
+  }
+
+  .search-results-summary-fixed .results-summary-text,
+  .plan-status-summary-fixed .plan-status-text {
+    font-size: var(--agent-step-summary-size);
+    font-weight: 400;
+    color: var(--agent-step-color);
+  }
+
+  .search-results-summary-fixed .results-summary-text :deep(strong) {
+    color: var(--agent-step-color);
+    font-weight: 500;
+  }
+
+  .action-title {
+    gap: 12px;
+    position: relative;
+  }
+
+  .tree-root .action-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+
+  .tree-root .action-title-icon {
+    display: none;
+  }
+
+
+  .action-title .action-title-icon {
+    color: var(--agent-step-icon-color);
+    width: 18px;
+    height: 18px;
+  }
+
+  .tree-child .action-title-icon {
+    position: absolute;
+    left: -42px;
+    top: 3px;
+  }
+
+  .action-title .action-name,
+  .action-name,
+  .action-preamble-title {
+    font-size: var(--agent-step-text-size);
+    font-weight: 400;
+    line-height: 1.55;
+    color: var(--agent-step-color);
+  }
+
+  .tree-root .action-name {
+    font-size: var(--app-text-base);
+    color: var(--agent-step-color);
+  }
+
+  .action-summary {
+    font-size: var(--agent-step-summary-size);
+    color: var(--agent-step-color);
+  }
+
+  .plan-task-change-card {
+    padding: 0;
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    font-size: var(--agent-step-text-size);
+    color: var(--agent-step-color);
+  }
+}

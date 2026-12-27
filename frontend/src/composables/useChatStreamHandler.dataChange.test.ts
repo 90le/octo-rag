@@ -8,6 +8,9 @@ import * as timestamps from '../utils/messageTimestamp.ts'
 import * as thinkBlocks from '../utils/thinkBlocks.ts'
 import * as steering from '../utils/steerStreamFork.ts'
 import * as hostApproval from '../views/chat/components/hostApproval.ts'
+import * as streamChunkBuffer from './chatStream/streamChunkBuffer.ts'
+import * as historyRebuilder from './chatStream/historyRebuilder.ts'
+import * as eventHandlers from './chatStream/eventHandlers.ts'
 import { change, fixture } from '../test-utils/vueFixture.ts'
 
 function setup(t: TestContext) {
@@ -23,6 +26,9 @@ function setup(t: TestContext) {
     '@/utils/thinkBlocks': thinkBlocks,
     '@/utils/assistantDataChange': f.dataChange,
     '@/views/chat/components/hostApproval': hostApproval,
+    './chatStream/streamChunkBuffer.ts': streamChunkBuffer,
+    './chatStream/historyRebuilder.ts': historyRebuilder,
+    './chatStream/eventHandlers.ts': eventHandlers,
   })
   const handler = useChatStreamHandler({
     messagesList: vue.reactive([]), loading: vue.ref(false), isReplying: vue.ref(false),

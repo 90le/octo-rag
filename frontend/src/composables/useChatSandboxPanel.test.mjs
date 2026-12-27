@@ -75,7 +75,7 @@ test('inline preview requests stay open even when repeated; folder click closes 
 })
 
 test('both answer renderers toggle folders while retaining explicit preview opening', () => {
-  for (const file of ['botmsg.vue', 'AgentStreamDisplay.vue']) {
+  for (const file of ['botmsg.vue', 'agentStream/useStreamArtifacts.ts']) {
     const component = readFileSync(new URL(`../views/chat/components/${file}`, import.meta.url), 'utf8')
     assert.match(component, /if \(previewIndex == null\)\s*\{\s*sandboxPanel\.toggleArtifacts\(messageIdForArtifacts\.value\)/)
     assert.match(component, /else\s*\{\s*sandboxPanel\.open\('artifacts',/)
