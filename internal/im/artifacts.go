@@ -22,7 +22,6 @@ import (
 	appservice "github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/logger"
-	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -76,12 +75,13 @@ func (s *Service) persistIMDeliveredText(ctx context.Context, msg *types.Message
 	if !ok {
 		return nil
 	}
-	principal, ok := octobusiness.PrincipalFromContext(ctx)
+	port := s.businessPort()
+	principal, ok := port.PrincipalFromContext(ctx)
 	sessionID, sessionOK := types.SessionIDFromContext(ctx)
 	if !ok || !sessionOK || sessionID != msg.SessionID || principal.TenantID == 0 {
 		return nil
 	}
-	files, err := octobusiness.DeliveredTextFiles(ctx)
+	files, err := port.DeliveredTextFiles(ctx)
 	if err != nil {
 		return nil
 	}
@@ -89,7 +89,7 @@ func (s *Service) persistIMDeliveredText(ctx context.Context, msg *types.Message
 	for _, file := range files {
 		name, content := file.Name, file.Content
 		authorize := func(checkCtx context.Context) error {
-			current, err := octobusiness.DeliveredTextFiles(checkCtx)
+			current, err := port.DeliveredTextFiles(checkCtx)
 			if err != nil {
 				return err
 			}
@@ -203,6 +203,7 @@ func (s *Service) ConfigureArtifactCollector(collector *appservice.ArtifactColle
 }
 
 func (s *Service) beginIMArtifactTurn(ctx context.Context, req *qaRequest) context.Context {
+	ctx = withOctoBusinessPort(ctx, s.octoBusiness)
 	if req == nil || req.channel == nil || req.channel.Platform != "octo" {
 		return ctx
 	}
@@ -212,9 +213,9 @@ func (s *Service) beginIMArtifactTurn(ctx context.Context, req *qaRequest) conte
 		})
 	}
 	requestText := imPPTRequest.ReplaceAllString(imQuestionText(req.msg), "pptx")
-	prohibited := octobusiness.ExplicitlyProhibitsFileDelivery(requestText)
-	saveOnly := octobusiness.WantsFileSaveOnly(requestText)
-	explicitRequest := saveOnly || octobusiness.WantsFileDelivery(requestText)
+	prohibited := types.ExplicitlyProhibitsFileDelivery(requestText)
+	saveOnly := types.WantsFileSaveOnly(requestText)
+	explicitRequest := saveOnly || types.WantsFileDelivery(requestText)
 	if req.scope == nil || !req.scope.AllowFileDelivery || req.session == nil ||
 		req.agent == nil || (prohibited && !saveOnly) {
 		return withIMTurnState(ctx, func(s *imTurnState) {
@@ -267,8 +268,8 @@ func (s *Service) beginIMArtifactTurn(ctx context.Context, req *qaRequest) conte
 			t.snapshot, t.startErr = t.collector.SnapshotIM(
 				ctx, req.session.ID, grant.ConfigID, req.session.TenantID, grant.TenantID,
 				func(relative string) bool {
-					return octobusiness.MentionsArtifactName(req.msg.Content, relative) ||
-						octobusiness.MentionsArtifactName(req.msg.Content, path.Base(relative))
+					return types.MentionsArtifactName(req.msg.Content, relative) ||
+						types.MentionsArtifactName(req.msg.Content, path.Base(relative))
 				},
 			)
 		}
@@ -384,12 +385,13 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 			return savedOutputAnswer(ctx, msg, t != nil && t.startErr != nil)
 		}
 	}
+	port := s.businessPort()
 	if !ok || t == nil || msg == nil {
 		if st == nil || !st.octoArtifactGuard {
 			return answer
 		}
-		if octobusiness.HasDeliveredFile(ctx) {
-			return renderConfirmedTextDelivery(ctx, answer)
+		if port.HasDeliveredFile(ctx) {
+			return s.renderConfirmedTextDelivery(ctx, answer)
 		}
 		requested := st != nil && st.fileRequest
 		if imSandboxLink.MatchString(answer) || imBareSandboxLink.MatchString(answer) ||
@@ -409,8 +411,8 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 		}
 		stage.mu.Unlock()
 	}
-	if octobusiness.HasDeliveredFile(ctx) {
-		if deliveredFiles, err := octobusiness.DeliveredTextFiles(ctx); err == nil {
+	if port.HasDeliveredFile(ctx) {
+		if deliveredFiles, err := port.DeliveredTextFiles(ctx); err == nil {
 			for _, f := range deliveredFiles {
 				alreadyDeliveredText[f.Name] = true
 			}
@@ -421,8 +423,8 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 			return savedOutputAnswer(ctx, msg, true)
 		}
 
-		if octobusiness.HasDeliveredFile(ctx) {
-			return renderConfirmedTextDelivery(ctx, answer)
+		if port.HasDeliveredFile(ctx) {
+			return s.renderConfirmedTextDelivery(ctx, answer)
 		}
 		if !t.explicitRequest && !imSandboxLink.MatchString(answer) && !imBareSandboxLink.MatchString(answer) {
 			return answer
@@ -430,14 +432,14 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 		reportMissingSandboxOutput(ctx)
 		return imUnconfirmedArtifactAnswer(answer) + "\n\n文件发送未完成：无法安全读取本次会话的产物。"
 	}
-	callCtx := octobusiness.WithFileDeliveryExtraCheck(ctx, func(checkCtx context.Context) error {
+	callCtx := port.WithFileDeliveryExtraCheck(ctx, func(checkCtx context.Context) error {
 		if err := t.authorize(checkCtx); err != nil {
 			return err
 		}
 		return t.collector.ValidateIM(checkCtx, t.snapshot, false)
 	})
 	text := t.req.msg.Content
-	if principal, ok := octobusiness.PrincipalFromContext(ctx); ok {
+	if principal, ok := port.PrincipalFromContext(ctx); ok {
 		text = principal.MessageText
 	}
 	candidates := imArtifactLinkNames(answer)
@@ -446,9 +448,9 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 		if alreadyDeliveredText[name] {
 			return appservice.IMArtifactNotSelected
 		}
-		explicit := octobusiness.MentionsArtifactName(text, relative)
+		explicit := types.MentionsArtifactName(text, relative)
 		if ambiguous && !strings.Contains(relative, "/") {
-			explicit = octobusiness.MentionsArtifactName(text, "./"+relative)
+			explicit = types.MentionsArtifactName(text, "./"+relative)
 		}
 		if imTemporaryArtifact(relative) {
 			// A basename alone must not select a file in a temporary location.
@@ -457,20 +459,20 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 				if !explicit {
 					return appservice.IMArtifactNotSelected
 				}
-			} else if !octobusiness.MentionsArtifactName(text, "./"+relative) {
+			} else if !types.MentionsArtifactName(text, "./"+relative) {
 				return appservice.IMArtifactNotSelected
 			}
 		}
 		if ambiguous && !explicit {
 			return appservice.IMArtifactNotSelected
 		}
-		if explicit || (!ambiguous && octobusiness.MentionsArtifactName(text, name)) {
+		if explicit || (!ambiguous && types.MentionsArtifactName(text, name)) {
 			return appservice.IMArtifactCurrentTurn
 		}
 		if ambiguous || imTemporaryArtifact(relative) {
 			return appservice.IMArtifactNotSelected
 		}
-		if octobusiness.HasNamedArtifact(text) && !octobusiness.IsOpenEndedMultiFileRequest(text) {
+		if types.HasNamedArtifact(text) && !types.IsOpenEndedMultiFileRequest(text) {
 			return appservice.IMArtifactNotSelected
 		}
 		// Any non-temporary file created or modified in /workspace/output/ during
@@ -487,8 +489,8 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 			return savedOutputAnswer(ctx, msg, collectErr != nil)
 		}
 
-		if octobusiness.HasDeliveredFile(ctx) {
-			return renderConfirmedTextDelivery(ctx, answer)
+		if port.HasDeliveredFile(ctx) {
+			return s.renderConfirmedTextDelivery(ctx, answer)
 		}
 		if !t.explicitRequest && !imSandboxLink.MatchString(answer) && !imBareSandboxLink.MatchString(answer) {
 			return answer
@@ -510,7 +512,7 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 	}
 	answer = imCompoundClaim.ReplaceAllString(answer, "文件已收集，发送状态待确认")
 	answer = imDeliveryClaim.ReplaceAllString(answer, "文件发送状态待确认")
-	callCtx, err := octobusiness.WithCurrentFileDeliveryAuthority(callCtx, true)
+	callCtx, err := port.WithCurrentFileDeliveryAuthority(callCtx, true)
 	if err != nil {
 		if t.saveOnly {
 			return savedOutputAnswer(ctx, msg, true)
@@ -543,7 +545,7 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 		}
 		artifacts = verified
 		if len(artifacts) == 0 || len(msg.Artifacts) != 0 || msg.IsFallback || msg.Role != "assistant" ||
-			octobusiness.ValidateFileDeliveryAuthority(callCtx) != nil ||
+			port.ValidateFileDeliveryAuthority(callCtx) != nil ||
 			binding.commitOutputBatch(callCtx, msg, append(textFiles, artifacts...), true, true, len(textFiles)) != nil {
 			if t.saveOnly {
 				return savedOutputAnswer(ctx, msg, true, unverified...)
@@ -598,7 +600,7 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 	deliver := func(i int, files types.MessageArtifacts, name string, data []byte, contentType string) (string, error) {
 		var display string
 		err := plan.sendFiles(callCtx, originalReceipts(len(textFiles)+i, files), func() error {
-			if t.authorize(callCtx) != nil || octobusiness.ValidateFileDeliveryAuthority(callCtx) != nil {
+			if t.authorize(callCtx) != nil || port.ValidateFileDeliveryAuthority(callCtx) != nil {
 				return ErrScopeDenied
 			}
 			var err error
@@ -642,7 +644,7 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 				failed = append(failed, artifact.FileName+"（超出单次直发上限）")
 				continue
 			}
-			if t.authorize(callCtx) != nil || octobusiness.ValidateFileDeliveryAuthority(callCtx) != nil {
+			if t.authorize(callCtx) != nil || port.ValidateFileDeliveryAuthority(callCtx) != nil {
 				receipt(idx, "failed")
 				failed = append(failed, artifact.FileName)
 				continue
@@ -720,7 +722,7 @@ func (s *Service) buildIMArtifactBundleZip(
 	usedNames := map[string]int{}
 	memberNames := make([]string, 0, len(artifacts))
 	for _, artifact := range artifacts {
-		if t.authorize(callCtx) != nil || octobusiness.ValidateFileDeliveryAuthority(callCtx) != nil {
+		if t.authorize(callCtx) != nil || s.businessPort().ValidateFileDeliveryAuthority(callCtx) != nil {
 			_ = zw.Close()
 			return nil, nil, ErrScopeDenied
 		}
@@ -757,8 +759,28 @@ func (s *Service) buildIMArtifactBundleZip(
 }
 
 // One successful text delivery cannot confirm other file names in the answer.
+func (s *Service) renderConfirmedTextDelivery(ctx context.Context, answer string) string {
+	var port OctoBusinessPort
+	if s != nil && s.octoBusiness != nil {
+		port = s.octoBusiness
+	} else {
+		port = octoBusinessPortFromContext(ctx)
+	}
+	return renderConfirmedTextDeliveryWithPort(ctx, port, answer)
+}
+
 func renderConfirmedTextDelivery(ctx context.Context, answer string) string {
-	files, err := octobusiness.DeliveredTextFiles(ctx)
+	return renderConfirmedTextDeliveryWithPort(ctx, octoBusinessPortFromContext(ctx), answer)
+}
+
+func renderConfirmedTextDeliveryWithPort(ctx context.Context, port OctoBusinessPort, answer string) string {
+	var (
+		files []OctoReportArtifact
+		err   = ErrOctoDenied
+	)
+	if port != nil {
+		files, err = port.DeliveredTextFiles(ctx)
+	}
 	remaining := answer
 	for _, file := range files {
 		remaining = strings.ReplaceAll(remaining, file.Name, "")

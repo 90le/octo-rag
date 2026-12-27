@@ -253,8 +253,8 @@ func (a *Adapter) uniqueOriginal(ctx context.Context, source *im.ExecutionScope,
 
 // DeliverKnowledgeOriginal uses the existing native upload, delivery journal
 // and receipt flow. The caller can only pass a turn-bound opaque reference.
-func (a *Adapter) DeliverKnowledgeOriginal(ctx context.Context, in *im.IncomingMessage, selection string) (octobusiness.SessionArtifactResult, error) {
-	denied := octobusiness.SessionArtifactResult{Message: "未发送。请核对唯一的文件名、版本和内部收件范围。其他群需指定已授权的内部群[群ID]，不能按群名转发。"}
+func (a *Adapter) DeliverKnowledgeOriginal(ctx context.Context, in *im.IncomingMessage, selection string) (im.OctoSessionArtifactResult, error) {
+	denied := im.OctoSessionArtifactResult{Message: "未发送。请核对唯一的文件名、版本和内部收件范围。其他群需指定已授权的内部群[群ID]，不能按群名转发。"}
 	p, ok := octobusiness.PrincipalFromContext(ctx)
 	if !ok || in == nil || !p.AllowOriginalDelivery || p.Console || in.Platform != Platform || p.Validate == nil || p.MessageID != in.MessageID || p.UserID != in.UserID || p.ChannelID != a.channelID || p.TenantID != a.tenantID || in.MessageType != im.MessageTypeText {
 		return denied, nil
@@ -306,20 +306,20 @@ func (a *Adapter) DeliverKnowledgeOriginal(ctx context.Context, in *im.IncomingM
 		var failure *fileFailure
 		if errors.As(err, &failure) && failure.DeliveryOutcome() == "unknown" {
 			if plan.pickup {
-				return octobusiness.SessionArtifactResult{Uncertain: true, Message: "内部取件入口的投递回执未知，未自动重发。"}, nil
+				return im.OctoSessionArtifactResult{Uncertain: true, Message: "内部取件入口的投递回执未知，未自动重发。"}, nil
 			}
-			return octobusiness.SessionArtifactResult{Uncertain: true, Message: "原件投递结果待核对，未自动重发。"}, nil
+			return im.OctoSessionArtifactResult{Uncertain: true, Message: "原件投递结果待核对，未自动重发。"}, nil
 		}
 		if plan.pickup {
 			if plan.attachmentOnly {
-				return octobusiness.SessionArtifactResult{Message: "当前渠道无法按要求发送此原始附件，未发送链接。可改为申请内部取件。"}, nil
+				return im.OctoSessionArtifactResult{Message: "当前渠道无法按要求发送此原始附件，未发送链接。可改为申请内部取件。"}, nil
 			}
-			return octobusiness.SessionArtifactResult{Message: "未发送附件。内部取件不可用，请核对当前会话、身份绑定、文件大小和授权。"}, nil
+			return im.OctoSessionArtifactResult{Message: "未发送附件。内部取件不可用，请核对当前会话、身份绑定、文件大小和授权。"}, nil
 		}
 		return denied, nil
 	}
 	if plan.pickup {
-		return octobusiness.SessionArtifactResult{Accepted: true, Message: "平台已接受内部取件入口消息，尚未确认取件。未发送原始附件。"}, nil
+		return im.OctoSessionArtifactResult{Accepted: true, Message: "平台已接受内部取件入口消息，尚未确认取件。未发送原始附件。"}, nil
 	}
-	return octobusiness.SessionArtifactResult{Accepted: true, Message: "平台已接受原件消息，尚未确认收件人下载。"}, nil
+	return im.OctoSessionArtifactResult{Accepted: true, Message: "平台已接受原件消息，尚未确认收件人下载。"}, nil
 }

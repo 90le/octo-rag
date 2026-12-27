@@ -15,7 +15,6 @@ import (
 	"gorm.io/gorm/clause"
 	"gorm.io/gorm/logger"
 
-	"github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -233,6 +232,9 @@ func (s *Service) OpenOriginalPickup(ctx context.Context, id string) (*OriginalP
 // Check validates current source and target membership. The caller must still
 // belong to the frozen audience as well as the live native group.
 func (p *OriginalPickup) Check(ctx context.Context) error {
+	if p == nil || p.service == nil || p.service.db == nil {
+		return ErrScopeDenied
+	}
 	ref := p.snap.Ref
 	db := pickupDB(ctx, p.service.db)
 	caller, ok := types.PrincipalFromContext(ctx)
@@ -263,8 +265,7 @@ func (p *OriginalPickup) Check(ctx context.Context) error {
 			}
 		}
 	}
-	store := octointegration.NewStore(db)
-	sum, err := store.CheckOpenOriginal(ctx, tenant, ref.PolicyRevision, ref.KnowledgeBaseID, ref.KnowledgeID, ref.ResourceID)
+	sum, err := p.service.integrationPort().CheckOpenOriginal(ctx, tenant, ref.PolicyRevision, ref.KnowledgeBaseID, ref.KnowledgeID, ref.ResourceID)
 	if err != nil || sum != ref.SHA256 {
 		return ErrScopeDenied
 	}

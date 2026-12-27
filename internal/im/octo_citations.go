@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -46,15 +45,16 @@ type octoCitedSource struct{ title, url, knowledgeID string }
 // This checks provenance, not whether the adjacent claim is semantically
 // supported by the excerpt.
 func sanitizeOctoGitHubLineLinks(ctx context.Context, answer string) string {
-	if _, ok := octobusiness.PrincipalFromContext(ctx); !ok {
+	port := resolveOctoBusinessPortFromContext(ctx)
+	if _, ok := port.PrincipalFromContext(ctx); !ok {
 		return answer
 	}
-	p, err := octobusiness.ValidatedPrincipal(ctx)
+	p, err := port.ValidatedPrincipal(ctx)
 	if err != nil {
 		return answer
 	}
 	allowed := make(map[string]bool)
-	for _, source := range octobusiness.SourceCitations(ctx) {
+	for _, source := range port.SourceCitations(ctx) {
 		if octoAllowedKB(p, source.KnowledgeBaseID) && source.Path != "" && source.Revision != "" {
 			if valid := trustedOctoSourceURL(source); valid != "" {
 				if isPinnedOctoGitHubLineURL(valid) {
@@ -154,7 +154,7 @@ func isPinnedOctoGitHubLineURL(raw string) bool {
 // Source browse's private marker, not the model's <web/> tag or Markdown URL,
 // establishes which repository and exact read may be cited. Release citations
 // have their own trusted marker and are deliberately outside this code rule.
-func trustedOctoSourceURL(source octobusiness.SourceCitation) string {
+func trustedOctoSourceURL(source OctoSourceCitation) string {
 	valid := safeOctoSourceURL(source.URL)
 	if valid == "" {
 		return ""
@@ -200,7 +200,7 @@ func octoCitationAttrs(raw string) map[string]string {
 	return attrs
 }
 
-func octoAllowedKB(p octobusiness.Principal, id string) bool {
+func octoAllowedKB(p OctoPrincipal, id string) bool {
 	for _, kb := range p.KnowledgeBaseIDs {
 		if kb == id {
 			return true
@@ -339,10 +339,18 @@ func (s *Service) appendOctoSources(ctx context.Context, answer string, refs []*
 	if display != nil {
 		display.ReportVisibleSources(0)
 	}
-	if _, ok := octobusiness.PrincipalFromContext(ctx); !ok {
+	port := s.businessPort()
+	if s == nil || s.octoBusiness == nil {
+		if ctxPort := octoBusinessPortFromContext(ctx); ctxPort != nil {
+			port = ctxPort
+		}
+	} else {
+		ctx = withOctoBusinessPort(ctx, port)
+	}
+	if _, ok := port.PrincipalFromContext(ctx); !ok {
 		return answer
 	}
-	p, err := octobusiness.ValidatedPrincipal(ctx)
+	p, err := port.ValidatedPrincipal(ctx)
 	if err != nil {
 		return imRepositoryMismatchFallback
 	}
@@ -353,7 +361,7 @@ func (s *Service) appendOctoSources(ctx context.Context, answer string, refs []*
 		return imRepositoryMismatchFallback
 	}
 	answer = sanitizeOctoGitHubLineLinks(ctx, answer)
-	if !octobusiness.CitationRenderingEnabled(ctx) {
+	if !port.CitationRenderingEnabled(ctx) {
 		return stripIMCitationTags(answer)
 	}
 	cited := map[string]*types.SearchResult{}
@@ -364,9 +372,9 @@ func (s *Service) appendOctoSources(ctx context.Context, answer string, refs []*
 			ordered = append(ordered, ref.KnowledgeID)
 		}
 	}
-	rawSources := map[string]octobusiness.SourceCitation{}
+	rawSources := map[string]OctoSourceCitation{}
 	officialReleaseSources := []octoCitedSource{}
-	for _, source := range octobusiness.SourceCitations(ctx) {
+	for _, source := range port.SourceCitations(ctx) {
 		if octoAllowedKB(p, source.KnowledgeBaseID) {
 			if valid := trustedOctoSourceURL(source); valid != "" {
 				if isOctoGitHubLineURL(valid) && !isPinnedOctoGitHubLineURL(valid) {
@@ -379,7 +387,7 @@ func (s *Service) appendOctoSources(ctx context.Context, answer string, refs []*
 				// answer cannot lose its official source merely because the model
 				// omitted a <ref/> handle. Ordinary source_browse reads keep the
 				// existing explicit-tag rule below.
-				if source.OfficialRelease && octobusiness.CitationRenderingEnabled(ctx) && strings.TrimSpace(source.Title) != "" {
+				if source.OfficialRelease && port.CitationRenderingEnabled(ctx) && strings.TrimSpace(source.Title) != "" {
 					officialReleaseSources = append(officialReleaseSources, octoCitedSource{title: source.Title, url: valid})
 				}
 			}

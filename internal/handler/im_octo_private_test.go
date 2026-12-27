@@ -3,25 +3,167 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/utils"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
 
+type testHandlerOctoIntegrationPort struct {
+	db *gorm.DB
+}
+
+func (p *testHandlerOctoIntegrationPort) BoundIMTeam(
+	context.Context, uint64, string, string, string, string,
+) (*im.OctoTeamTemplate, error) {
+	return nil, im.ErrOctoDenied
+}
+
+func (p *testHandlerOctoIntegrationPort) CallableIMExperts(
+	context.Context, uint64, string, string, string,
+) ([]im.OctoInternalExpert, error) {
+	return nil, im.ErrOctoDenied
+}
+
+func (p *testHandlerOctoIntegrationPort) ResolveIMExpert(
+	context.Context, uint64, string, string, string, string, int64,
+) (im.OctoInternalExpert, error) {
+	return im.OctoInternalExpert{}, im.ErrOctoDenied
+}
+
+func (p *testHandlerOctoIntegrationPort) ExpertRestrictions(
+	context.Context, uint64, string, string,
+) (func(string) bool, string, error) {
+	return func(string) bool { return false }, "local_only", im.ErrOctoRelayDenied
+}
+
+func (p *testHandlerOctoIntegrationPort) GetScope(context.Context, uint64, string) (*im.OctoScopeInfo, error) {
+	return nil, im.ErrOctoDenied
+}
+
+func (p *testHandlerOctoIntegrationPort) ListScopesByAccount(
+	context.Context, uint64, string,
+) ([]im.OctoScopeInfo, error) {
+	return nil, im.ErrOctoDenied
+}
+
+func (p *testHandlerOctoIntegrationPort) EffectiveBindings(
+	context.Context, uint64, string,
+) ([]im.OctoEffectiveBinding, error) {
+	return nil, im.ErrOctoDenied
+}
+
+func (p *testHandlerOctoIntegrationPort) GetConnection(
+	ctx context.Context, tenant uint64, accountID string,
+) (*im.OctoConnectionInfo, error) {
+	var conn octointegration.Connection
+	if err := p.db.WithContext(ctx).
+		Where("tenant_id = ? AND account_id = ?", tenant, accountID).
+		First(&conn).Error; err != nil {
+		return nil, err
+	}
+	return &im.OctoConnectionInfo{
+		TenantID:              conn.TenantID,
+		VerifiedIdentity:      slices.Clone(conn.VerifiedIdentity),
+		OpenKnowledgeRevision: conn.OpenKnowledgeRevision,
+		AccountID:             conn.AccountID,
+		Token:                 conn.Token,
+		UpdatedAt:             conn.UpdatedAt,
+	}, nil
+}
+
+func (p *testHandlerOctoIntegrationPort) ResolveOpenScope(
+	ctx context.Context, conn im.OctoConnectionInfo, channelID, agentID, bot, scopeID string, private bool,
+) (*im.OctoOpenScope, error) {
+	open, err := octointegration.NewStore(p.db).ResolveOpenScope(ctx, octointegration.Connection{
+		TenantID:              conn.TenantID,
+		VerifiedIdentity:      slices.Clone(conn.VerifiedIdentity),
+		OpenKnowledgeRevision: conn.OpenKnowledgeRevision,
+		AccountID:             conn.AccountID,
+		Token:                 conn.Token,
+		UpdatedAt:             conn.UpdatedAt,
+	}, channelID, agentID, bot, scopeID, private)
+	if err != nil || open == nil {
+		return nil, err
+	}
+	return &im.OctoOpenScope{
+		Channel: im.OctoOpenChannel{
+			AllowOriginalDelivery: open.Channel.AllowOriginalDelivery,
+			ChannelID:             open.Channel.ChannelID,
+			AgentID:               open.Channel.AgentID,
+			AccountID:             open.Channel.AccountID,
+			BotUID:                open.Channel.BotUID,
+			EmployeeUIDs:          slices.Clone(open.Channel.EmployeeUIDs),
+			ScopeIDs:              slices.Clone(open.Channel.ScopeIDs),
+			Private:               open.Channel.Private,
+		},
+		Revision:     open.Revision,
+		KnowledgeIDs: slices.Clone(open.KnowledgeIDs),
+	}, nil
+}
+
+func (p *testHandlerOctoIntegrationPort) CheckDMFriend(
+	ctx context.Context, conn im.OctoConnectionInfo, uid string,
+) (bool, error) {
+	if !strings.HasPrefix(conn.Token, utils.EncPrefix) {
+		return false, im.ErrOctoEncryption
+	}
+	token, err := utils.DecryptStoredSecret(conn.Token)
+	if err != nil {
+		return false, im.ErrOctoEncryption
+	}
+	return octointegration.CheckDMFriend(ctx, token, uid, nil)
+}
+
+func (p *testHandlerOctoIntegrationPort) CheckOpenOriginal(
+	context.Context, uint64, string, string, string, string,
+) (string, error) {
+	return "", im.ErrOctoDenied
+}
+
+func (p *testHandlerOctoIntegrationPort) ReadOriginal(
+	context.Context, *types.Knowledge, int, io.Writer,
+) (types.KnowledgeOriginalRef, error) {
+	return types.KnowledgeOriginalRef{}, im.ErrOctoDenied
+}
+
+func (p *testHandlerOctoIntegrationPort) ResolveExternalAccess(
+	context.Context, im.OctoExternalAccessRequest,
+) (im.OctoExternalAccessDecision, error) {
+	return im.OctoExternalAccessDecision{}, im.ErrOctoRelayDenied
+}
+
+func (p *testHandlerOctoIntegrationPort) LeadRelayQuestion(string, string) (string, bool) {
+	return "", false
+}
+
+func (p *testHandlerOctoIntegrationPort) RequiresIntactMandate(string, string) bool {
+	return true
+}
+
+func (p *testHandlerOctoIntegrationPort) IndependentLeadTasks(string, string, string, string, string) bool {
+	return false
+}
+
 func TestOctoPrivateSaveRepairsKnowledgeWhenLegacyBindingWasDeleted(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "private.db")), &gorm.Config{})
 	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sqlDB.Close() })
 	require.NoError(t, db.AutoMigrate(&octointegration.Connection{}))
 	for _, sql := range []string{
 		`CREATE TABLE im_channels (id TEXT PRIMARY KEY, tenant_id INTEGER, agent_id TEXT, platform TEXT, name TEXT,
@@ -47,6 +189,7 @@ func TestOctoPrivateSaveRepairsKnowledgeWhenLegacyBindingWasDeleted(t *testing.T
 		db, nil, nil, nil, nil, nil, nil, nil,
 		nil, nil, nil, nil, nil, nil, nil, nil,
 	)
+	service.ConfigureOctoPorts(nil, &testHandlerOctoIntegrationPort{db: db})
 	t.Cleanup(service.Stop)
 	handler := NewIMHandler(service)
 	r := gin.New()

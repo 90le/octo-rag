@@ -13,7 +13,6 @@ import (
 	app "github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/logger"
-	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -42,7 +41,7 @@ func withTeamCheckpoint(ctx context.Context, b *octoExecutionBinding) context.Co
 	receiver, ok := b.adapter.(teamRecoveryReceiver)
 	q := imQuestionText(&b.msg)
 	if !ok || b.msg.MessageType != MessageTypeText || b.msg.Quote != nil || b.msg.FileKey != "" || strings.TrimSpace(q) == "" ||
-		octobusiness.WantsFileSaveOnly(q) || octobusiness.WantsFileDelivery(q) {
+		types.WantsFileSaveOnly(q) || types.WantsFileDelivery(q) {
 		return ctx
 	}
 	// ownerDigest covers stable native ownership, exact mapping, session and
@@ -196,7 +195,7 @@ func (s *Service) resumeOctoTeam(ctx context.Context, source Adapter, channelID 
 	req := &qaRequest{ctx: ctx, cancel: cancel, msg: msg, session: session, agent: agent, adapter: adapter, channel: channel, channelID: channelID, scope: scope, octoBinding: binding, tenant: tenant}
 	ctx = event.WithCompletionEvidence(ctx)
 	ctx = s.businessContext(ctx, req, scope)
-	defer octobusiness.ClearDeliveredTextFiles(ctx)
+	defer s.businessPort().ClearDeliveredTextFiles(ctx)
 	cleanup, stopped, started, err := s.startOctoTaskRecoveryExecution(ctx, req)
 	if err != nil {
 		return ErrScopeDenied
@@ -357,7 +356,7 @@ func (s *Service) resumeTeamAnswer(ctx context.Context, req *qaRequest, question
 		return ErrScopeDenied
 	}
 	team.stageFollowup(ctx, b)
-	octobusiness.RecordQualityTurn(ctx, refs, false)
+	s.businessPort().RecordQualityTurn(ctx, refs, false)
 	liveAuthorize := team.authorizeLive
 	if liveAuthorize == nil {
 		liveAuthorize = team.authorize

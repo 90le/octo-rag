@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/answerevidence"
-	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -315,16 +314,17 @@ const imRepositoryMismatchFallback = "这次跨仓回答的源码引用与所属
 // final repository ownership check. A model-written URL never becomes a
 // trusted repository merely by appearing in answer text.
 func octoRepositoryAlignmentMismatch(ctx context.Context, answer string) bool {
-	if _, ok := octobusiness.PrincipalFromContext(ctx); !ok {
+	port := resolveOctoBusinessPortFromContext(ctx)
+	if _, ok := port.PrincipalFromContext(ctx); !ok {
 		return false
 	}
-	p, err := octobusiness.ValidatedPrincipal(ctx)
+	p, err := port.ValidatedPrincipal(ctx)
 	if err != nil {
 		return true // Revoked or unverifiable Octo scope cannot publish a reply.
 	}
 	trusted := map[string]string{}
 	known := []string{}
-	for _, source := range octobusiness.SourceCitations(ctx) {
+	for _, source := range port.SourceCitations(ctx) {
 		if !octoAllowedKB(p, source.KnowledgeBaseID) {
 			continue
 		}
@@ -367,7 +367,7 @@ func octoHoldUnverifiedIntermediate(ctx context.Context, useAgent bool, parts *I
 	if !useAgent || parts == nil || !answerevidence.ShouldHoldStreamingAnswer(ctx) {
 		return
 	}
-	if _, ok := octobusiness.PrincipalFromContext(ctx); !ok {
+	if _, ok := resolveOctoBusinessPortFromContext(ctx).PrincipalFromContext(ctx); !ok {
 		return
 	}
 	parts.LiveAnswer = ""

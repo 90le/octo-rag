@@ -215,6 +215,9 @@ func (s *Service) withIMSourceEvidenceProof(
 		if checkCtx == nil || checkCtx.Err() != nil {
 			return ErrScopeDenied
 		}
+		if octoBusinessPortFromContext(checkCtx) == nil && s.octoBusiness != nil {
+			checkCtx = withOctoBusinessPort(checkCtx, s.octoBusiness)
+		}
 		if req.scope != nil {
 			if req.adapter == nil || req.msg == nil || req.channel == nil {
 				return ErrScopeDenied

@@ -151,7 +151,7 @@ func TestReceiptLocalKnowledgeIsBoundToCurrentScope(t *testing.T) {
 	principal := octobusiness.Principal{TenantID: 1, UserID: "user", ChannelID: "group", KnowledgeBaseIDs: []string{"kb"}}
 	fresh := principal
 	principal.Validate = func(context.Context) (octobusiness.Principal, error) { return fresh, nil }
-	ctx = octobusiness.WithPrincipal(ctx, principal)
+	ctx = withTestOctoPorts(octobusiness.WithPrincipal(ctx, principal), nil, nil)
 	ref := &types.SearchResult{ID: "fragment", KnowledgeBaseID: "kb", KnowledgeID: "doc", Content: "材料清单：申请表、回执编号。"}
 	hidden := &types.SearchResult{ID: "stale", KnowledgeBaseID: "other", KnowledgeID: "doc2", Content: "其他材料。"}
 	got := renderExternalSources(ctx, "办理已完成。\n材料清单：申请表、回执编号。\n请留存编号。<kb chunk_id=\"fragment\"/>\n虚构结果。<kb chunk_id=\"missing\"/>\n其他材料。\n越权。<kb chunk_id=\"stale\"/>", ref, hidden)

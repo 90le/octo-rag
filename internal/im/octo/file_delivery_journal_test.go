@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/im"
-	"github.com/Tencent/WeKnora/internal/octobusiness"
 )
 
 type journalNetwork struct {
@@ -570,12 +569,12 @@ func TestScheduledReportFileUsesDurableJournal(t *testing.T) {
 		}
 		return network.RoundTrip(r)
 	})
-	file := &octobusiness.ReportArtifact{Name: "report.csv", Content: "data", ContentType: "text/csv"}
-	if err := a.DeliverReport(context.Background(), schedule, &octobusiness.Report{}, file); err != nil {
+	file := &im.OctoReportArtifact{Name: "report.csv", Content: "data", ContentType: "text/csv"}
+	if err := a.DeliverReport(context.Background(), schedule, &im.OctoReport{}, file); err != nil {
 		t.Fatal(err)
 	}
 	file.Content = "changed"
-	err := a.DeliverReport(context.Background(), schedule, &octobusiness.Report{}, file)
+	err := a.DeliverReport(context.Background(), schedule, &im.OctoReport{}, file)
 	var failure *fileFailure
 	if !errors.As(err, &failure) || failure.DeliveryOutcome() != "unknown" || network.sends != 1 {
 		t.Fatalf("scheduled report repeated for same run: err=%v sends=%d", err, network.sends)

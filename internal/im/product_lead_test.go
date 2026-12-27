@@ -13,7 +13,6 @@ import (
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/event"
-	oi "github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
@@ -24,7 +23,7 @@ func TestExternalDirectoryProjection(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	lead := &leadConsultation{ctx: ctx, cards: []ProductCapability{
-		{Ref: "current", Summary: `{"name":"示例","responsibility":"指标查询","aliases":["示例助手"],"private":"secret"}`, Target: oi.RelayTarget{Enabled: true, ID: "secret-id"}},
+		{Ref: "current", Summary: `{"name":"示例","responsibility":"指标查询","aliases":["示例助手"],"private":"secret"}`, Target: OctoRelayTarget{Enabled: true, ID: "secret-id"}},
 		{Ref: "disabled", Summary: "hidden"},
 	}}
 	require.Equal(t, []tools.ExternalMember{{Ref: "current", Name: "示例", Responsibility: "指标查询", Aliases: []string{"示例助手"}}}, lead.ExternalMembers())
@@ -38,7 +37,7 @@ func TestProductLeadOwnsQuestionAndOnlyFinalDelivery(t *testing.T) {
 			f, a := relayFixture(t)
 			question := "标准维度如何配置？能举个例子吗？"
 			msg := f.input(t, "owner", "group", question)
-			target := oi.RelayTarget{ID: "private-target", Enabled: true, Revision: 3}
+			target := OctoRelayTarget{ID: "private-target", Enabled: true, Revision: 3}
 			var dispatched atomic.Int32
 			a.discover = func(context.Context, ProductDiscoverRequest) (ProductDiscoveryResult, error) {
 				return ProductDiscoveryResult{Capabilities: []ProductCapability{{Ref: "live-ref", Summary: "标准维度咨询", Target: target}}}, nil
@@ -113,10 +112,10 @@ func TestFixedTeamProductRosterPrecedesCoordinatorAssignment(t *testing.T) {
 	req := f.service.qaQueue.dequeue()
 	defer req.cancel()
 	b := req.octoBinding
-	target := oi.RelayTarget{ID: "private", TenantID: b.tenantID, Revision: 2, Enabled: true}
-	team := &oi.TeamTemplate{FixedTeam: &oi.FixedTeam{Seats: []oi.TeamSeat{
-		{Kind: oi.TeamProduct, Name: "metrics", Ref: target.ID, Revision: 2},
-		{Kind: oi.TeamProduct, Name: "stale", Ref: target.ID, Revision: 1},
+	target := OctoRelayTarget{ID: "private", TenantID: b.tenantID, Revision: 2, Enabled: true}
+	team := &OctoTeamTemplate{FixedTeam: &OctoFixedTeam{Seats: []OctoTeamSeat{
+		{Kind: OctoTeamProduct, Name: "metrics", Ref: target.ID, Revision: 2},
+		{Kind: OctoTeamProduct, Name: "stale", Ref: target.ID, Revision: 1},
 	}}}
 	turn := &octoTeamTurn{authorize: func(context.Context) error { return nil }}
 	parent := &collaboration.Binding{Scope: collaboration.Scope{TenantID: b.tenantID, SessionID: b.sessionID}}
@@ -161,7 +160,7 @@ func TestLeadInterleavesMembersUntilBudget(t *testing.T) {
 			msg := f.input(t, "owner", "group", "请调查三个业务方向的分工和依据")
 			var cards []ProductCapability
 			for _, ref := range []string{"A", "B", "C", "D"} {
-				cards = append(cards, ProductCapability{Ref: ref, Summary: "成员" + ref, Target: oi.RelayTarget{ID: ref, Enabled: true, Revision: 1}})
+				cards = append(cards, ProductCapability{Ref: ref, Summary: "成员" + ref, Target: OctoRelayTarget{ID: ref, Enabled: true, Revision: 1}})
 			}
 			var calls atomic.Int32
 			a.discover = func(context.Context, ProductDiscoverRequest) (ProductDiscoveryResult, error) {
@@ -218,8 +217,8 @@ func TestLeadAddsOnlyNewMemberAfterEvidence(t *testing.T) {
 	f, a := relayFixture(t)
 	msg := f.input(t, "owner", "group", "我想准备一份跨业务报告")
 	cards := []ProductCapability{
-		{Ref: "one", Summary: "口径", Target: oi.RelayTarget{ID: "a", Enabled: true, Revision: 1}},
-		{Ref: "two", Summary: "数据", Target: oi.RelayTarget{ID: "b", Enabled: true, Revision: 1}},
+		{Ref: "one", Summary: "口径", Target: OctoRelayTarget{ID: "a", Enabled: true, Revision: 1}},
+		{Ref: "two", Summary: "数据", Target: OctoRelayTarget{ID: "b", Enabled: true, Revision: 1}},
 	}
 	var extras atomic.Int32
 	a.discover = func(context.Context, ProductDiscoverRequest) (ProductDiscoveryResult, error) {
@@ -293,7 +292,7 @@ func TestLeadRefusesPartialAuthorityAndRelabeling(t *testing.T) {
 	f, a := relayFixture(t)
 	var count atomic.Int32
 	a.discover = func(context.Context, ProductDiscoverRequest) (ProductDiscoveryResult, error) {
-		return ProductDiscoveryResult{Capabilities: []ProductCapability{{Ref: "A", Summary: "流程", Target: oi.RelayTarget{ID: "first", Enabled: true, Revision: 1}}}}, nil
+		return ProductDiscoveryResult{Capabilities: []ProductCapability{{Ref: "A", Summary: "流程", Target: OctoRelayTarget{ID: "first", Enabled: true, Revision: 1}}}}, nil
 	}
 	a.dispatch = func(_ context.Context, _ ProductDispatchRequest) (bool, error) {
 		count.Add(1)
@@ -321,7 +320,7 @@ func TestLeadClarifyIsNotStickyForSubsequentConsult(t *testing.T) {
 	f, a := relayFixture(t)
 	var dispatched atomic.Int32
 	a.discover = func(context.Context, ProductDiscoverRequest) (ProductDiscoveryResult, error) {
-		return ProductDiscoveryResult{Capabilities: []ProductCapability{{Ref: "alpha", Summary: `{"name":"Alpha","responsibility":"查询状态与能力"}`, Target: oi.RelayTarget{ID: "first", Enabled: true, Revision: 1}}}}, nil
+		return ProductDiscoveryResult{Capabilities: []ProductCapability{{Ref: "alpha", Summary: `{"name":"Alpha","responsibility":"查询状态与能力"}`, Target: OctoRelayTarget{ID: "first", Enabled: true, Revision: 1}}}}, nil
 	}
 	a.dispatch = func(ctx context.Context, in ProductDispatchRequest) (bool, error) {
 		dispatched.Add(1)
@@ -369,7 +368,7 @@ func TestLeadClarifyIsNotStickyForSubsequentConsult(t *testing.T) {
 func TestLeadStopSuppressesFallback(t *testing.T) {
 	f, a := relayFixture(t)
 	a.discover = func(context.Context, ProductDiscoverRequest) (ProductDiscoveryResult, error) {
-		return ProductDiscoveryResult{Capabilities: []ProductCapability{{Ref: "A", Summary: "流程", Target: oi.RelayTarget{ID: "first", Enabled: true, Revision: 1}}}}, nil
+		return ProductDiscoveryResult{Capabilities: []ProductCapability{{Ref: "A", Summary: "流程", Target: OctoRelayTarget{ID: "first", Enabled: true, Revision: 1}}}}, nil
 	}
 	a.dispatch = func(_ context.Context, in ProductDispatchRequest) (bool, error) {
 		in.WaitProgress(ProductWaitProgress{Phase: "stop", Total: 2})
@@ -424,7 +423,7 @@ func TestLeadPendingErrorDeliversControlledReply(t *testing.T) {
 			card := ProductCapability{
 				Ref:     "alpha-ref",
 				Summary: `{"name":"alpha-bot","responsibility":"查询"}`,
-				Target:  oi.RelayTarget{ID: "alpha", Enabled: true, Revision: 1},
+				Target:  OctoRelayTarget{ID: "alpha", Enabled: true, Revision: 1},
 			}
 			a.discover = func(context.Context, ProductDiscoverRequest) (ProductDiscoveryResult, error) {
 				return ProductDiscoveryResult{Capabilities: []ProductCapability{card}}, nil
@@ -484,25 +483,26 @@ func TestLeadPendingErrorDeliversControlledReply(t *testing.T) {
 func TestLeadAppendMemberDoesNotHaltOnNotSentAndOriginalTooLargeEnvelope(t *testing.T) {
 	ctx := t.Context()
 	cards := []ProductCapability{
-		{Ref: "alpha", Summary: "甲", Target: oi.RelayTarget{ID: "a", Enabled: true, Revision: 1}},
-		{Ref: "beta", Summary: "乙", Target: oi.RelayTarget{ID: "b", Enabled: true, Revision: 1}},
-		{Ref: "gamma", Summary: "丙", Target: oi.RelayTarget{ID: "c", Enabled: true, Revision: 1}},
+		{Ref: "alpha", Summary: "甲", Target: OctoRelayTarget{ID: "a", Enabled: true, Revision: 1}},
+		{Ref: "beta", Summary: "乙", Target: OctoRelayTarget{ID: "b", Enabled: true, Revision: 1}},
+		{Ref: "gamma", Summary: "丙", Target: OctoRelayTarget{ID: "c", Enabled: true, Revision: 1}},
 	}
 	attempts := 0
 	lead := &leadConsultation{
-		BaseTool: tools.NewBaseTool(tools.ToolConsultProduct, "", nil),
-		ctx:      ctx, cancel: func() {}, iterations: 0, original: "我想准备一份跨业务报告",
-		cards: cards, assignments: []ProductAssignment{{Target: oi.RelayTarget{ID: "seed", Enabled: true, Revision: 1}, Question: "种子"}},
+		BaseTool:    tools.NewBaseTool(tools.ToolConsultProduct, "", nil),
+		integration: newTestOctoIntegrationPort(nil, nil),
+		ctx:         ctx, cancel: func() {}, iterations: 0, original: "我想准备一份跨业务报告",
+		cards: cards, assignments: []ProductAssignment{{Target: OctoRelayTarget{ID: "seed", Enabled: true, Revision: 1}, Question: "种子"}},
 		started: true, done: make(chan struct{}),
 		appendBatch: func(_ []ProductAssignment, tasks []ProductAssignment) (string, error) {
 			attempts++
 			if attempts == 1 {
-				return "", oi.ErrRelayNotSent
+				return "", ErrOctoRelayNotSent
 			}
 			if len(tasks) == 1 && tasks[0].Target.ID == "b" && attempts == 2 {
 				return "beta reply", nil
 			}
-			return "", oi.ErrRelayRevoked
+			return "", ErrOctoRelayRevoked
 		},
 	}
 	lead.pending.Store(true)
@@ -601,7 +601,7 @@ func TestLeadSixTargetsConcurrentBatchesAndBudget(t *testing.T) {
 				cards = append(cards, ProductCapability{
 					Ref:     ref,
 					Summary: `{"name":"产品` + ref + `","responsibility":"口径咨询"}`,
-					Target:  oi.RelayTarget{ID: "t-" + string(rune('a'+i)), Enabled: true, Revision: 1},
+					Target:  OctoRelayTarget{ID: "t-" + string(rune('a'+i)), Enabled: true, Revision: 1},
 				})
 			}
 
@@ -688,7 +688,7 @@ func TestLeadSixTargetsConcurrentBatchesAndBudget(t *testing.T) {
 func TestLeadTextOnlyAttachmentAntiExfiltrationGuard(t *testing.T) {
 	f, a := relayFixture(t)
 	f.service.channels["channel"].Adapter = &relayDownloaderAdapter{relayBridgeAdapter: a}
-	target := oi.RelayTarget{ID: "private-target", Enabled: true, Revision: 3}
+	target := OctoRelayTarget{ID: "private-target", Enabled: true, Revision: 3}
 	a.discover = func(context.Context, ProductDiscoverRequest) (ProductDiscoveryResult, error) {
 		return ProductDiscoveryResult{Capabilities: []ProductCapability{{Ref: "live-ref", Summary: "口径助手", Target: target}}}, nil
 	}
@@ -750,11 +750,12 @@ func TestLeadActiveBindingExceeds16UpToExternalMaxTurnCalls(t *testing.T) {
 		cards = append(cards, ProductCapability{
 			Ref:     ref,
 			Summary: fmt.Sprintf(`{"name":"产品%d","responsibility":"咨询"}`, i),
-			Target:  oi.RelayTarget{ID: fmt.Sprintf("t%02d", i), Enabled: true, Revision: 1},
+			Target:  OctoRelayTarget{ID: fmt.Sprintf("t%02d", i), Enabled: true, Revision: 1},
 		})
 	}
 	lead := &leadConsultation{
 		BaseTool:     tools.NewBaseTool(tools.ToolConsultProduct, "", nil),
+		integration:  newTestOctoIntegrationPort(nil, nil),
 		ctx:          boundCtx,
 		cancel:       func() {},
 		iterations:   30,
@@ -842,7 +843,7 @@ func TestLeadEightTargetBatchAndNineRejected(t *testing.T) {
 		cards = append(cards, ProductCapability{
 			Ref:     fmt.Sprintf("r%d", i),
 			Summary: fmt.Sprintf(`{"name":"产品%d","responsibility":"口径咨询"}`, i),
-			Target:  oi.RelayTarget{ID: fmt.Sprintf("t%d", i), Enabled: true, Revision: 1},
+			Target:  OctoRelayTarget{ID: fmt.Sprintf("t%d", i), Enabled: true, Revision: 1},
 		})
 	}
 	var gotCount int
@@ -915,7 +916,7 @@ func TestLeadCollaborationModeOffDirectConsultPreservesExternalLimits(t *testing
 		cards = append(cards, ProductCapability{
 			Ref:     fmt.Sprintf("d%d", i),
 			Summary: fmt.Sprintf(`{"name":"直询%d","responsibility":"咨询"}`, i),
-			Target:  oi.RelayTarget{ID: fmt.Sprintf("dt%d", i), Enabled: true, Revision: 1},
+			Target:  OctoRelayTarget{ID: fmt.Sprintf("dt%d", i), Enabled: true, Revision: 1},
 		})
 	}
 	var dispatched int

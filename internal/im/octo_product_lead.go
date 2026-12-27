@@ -16,7 +16,6 @@ import (
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/logger"
-	oi "github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -25,12 +24,12 @@ import (
 type ProductCapability struct {
 	Ref     string
 	Summary string
-	Target  oi.RelayTarget `json:"-"`
+	Target  OctoRelayTarget `json:"-"`
 }
 
 // ProductAssignment pins one verified member to its own task.
 type ProductAssignment struct {
-	Target        oi.RelayTarget `json:"-"`
+	Target        OctoRelayTarget `json:"-"`
 	Question      string
 	ContinueTopic bool
 	Intent        string
@@ -63,6 +62,7 @@ type leadConsultation struct {
 	tools.BaseTool
 	ctx          context.Context
 	cancel       context.CancelFunc
+	integration  OctoIntegrationPort
 	run          func()
 	appendBatch  func([]ProductAssignment, []ProductAssignment) (string, error)
 	prior        []ProductAssignment
@@ -157,14 +157,15 @@ func (s *Service) newLeadConsultation(ctx context.Context, req *qaRequest) *lead
     "assignments":{"type":"array","minItems":1,"maxItems":%d,"items":{"type":"object","properties":{"ref":{"type":"string"},"question":{"type":"string"},"intent":{"type":"string","enum":["consult","request"]},"continue_topic":{"type":"boolean"}},"required":["ref"],"additionalProperties":false}}
     },"additionalProperties":false}`, maxBatch)
 	l := &leadConsultation{
-		BaseTool: tools.NewBaseTool(tools.ToolConsultProduct, description, json.RawMessage(schema)),
-		receipt:  receipt, textOnly: textOnly, iterations: iterations, maxBatch: maxBatch, maxTurnCalls: maxTurnCalls, original: original, cards: capabilities, unavailable: unavailable, ctx: ctx, cancel: cancel, evidence: make(chan string), answer: make(chan string), done: make(chan struct{}),
+		BaseTool:    tools.NewBaseTool(tools.ToolConsultProduct, description, json.RawMessage(schema)),
+		integration: s.integrationPort(),
+		receipt:     receipt, textOnly: textOnly, iterations: iterations, maxBatch: maxBatch, maxTurnCalls: maxTurnCalls, original: original, cards: capabilities, unavailable: unavailable, ctx: ctx, cancel: cancel, evidence: make(chan string), answer: make(chan string), done: make(chan struct{}),
 	}
 	l.run = func() { s.dispatchProductRelay(ctx, req, l) }
 	l.appendBatch = func(prior, tasks []ProductAssignment) (string, error) {
 		var result string
 		var collectErr error
-		next := &leadConsultation{ctx: ctx, cancel: cancel, textOnly: l.textOnly, prior: prior, assignments: tasks, collect: func(raw string) error {
+		next := &leadConsultation{ctx: ctx, cancel: cancel, integration: l.integration, textOnly: l.textOnly, prior: prior, assignments: tasks, collect: func(raw string) error {
 			if result != "" || raw == "" {
 				collectErr = ErrScopeDenied
 				return ErrScopeDenied
@@ -183,7 +184,7 @@ func (s *Service) newLeadConsultation(ctx context.Context, req *qaRequest) *lead
 			return "", context.Canceled
 		}
 		if !handled {
-			return "", oi.ErrRelayNotSent
+			return "", ErrOctoRelayNotSent
 		}
 		if next.confirmed.Load() == 0 {
 			if err := ctx.Err(); err != nil {
@@ -191,7 +192,7 @@ func (s *Service) newLeadConsultation(ctx context.Context, req *qaRequest) *lead
 			}
 			// Durable turn state guards against resending an ambiguous row for the
 			// same target, while avoiding poisoning the whole turn with l.halted.
-			return "", oi.ErrRelayNotSent
+			return "", ErrOctoRelayNotSent
 		}
 		return "", ErrScopeDenied
 	}
@@ -234,13 +235,13 @@ func (l *leadConsultation) ExternalMembers() []tools.ExternalMember {
 		if !c.Target.Enabled || c.Ref == "" {
 			continue
 		}
-		var card oi.RelayCandidateCard
+		var card OctoRelayCandidateCard
 		if json.Unmarshal([]byte(c.Summary), &card) != nil {
 			// Older adapters supplied a plain display label.
 			if strings.HasPrefix(strings.TrimSpace(c.Summary), "{") {
 				continue
 			}
-			card = oi.RelayCandidateCard{Name: c.Summary}
+			card = OctoRelayCandidateCard{Name: c.Summary}
 		}
 		if strings.TrimSpace(card.Name) == "" {
 			continue
@@ -301,13 +302,59 @@ func (l *leadConsultation) failure(code string) *types.ToolResult {
 	return tools.MemberFailure(code, delivery)
 }
 
+func (l *leadConsultation) integrationPort(ctx context.Context) OctoIntegrationPort {
+	if l != nil && l.integration != nil {
+		return l.integration
+	}
+	if port := octoIntegrationPortFromContext(ctx); port != nil {
+		return port
+	}
+	if l != nil {
+		if port := octoIntegrationPortFromContext(l.ctx); port != nil {
+			return port
+		}
+	}
+	return noopOctoIntegrationPort{}
+}
+
+func prepareOctoLeadAssignment(port OctoIntegrationPort, part OctoLeadToolAssignment, original, authorization string) (string, bool) {
+	if strings.TrimSpace(part.Ref) == "" || strings.HasPrefix(part.Ref, "internal:") || (part.Intent == OctoRelayRequest && part.ContinueTopic) {
+		return "", false
+	}
+	if part.Intent == OctoRelayRequest {
+		original = strings.TrimSpace(original)
+		proposed := strings.TrimSpace(part.Question)
+		if strings.TrimSpace(authorization) != original {
+			return "", false
+		}
+		if _, ok := port.LeadRelayQuestion(original, original); !ok {
+			return "", false
+		}
+		if proposed == "" || sameOctoRequestText(original, proposed) {
+			return original, true
+		}
+		return "", false
+	}
+	if authorization != "" {
+		return "", false
+	}
+	return port.LeadRelayQuestion(original, part.Question)
+}
+
+func sameOctoRequestText(original, echo string) bool {
+	normalize := func(s string) string {
+		return strings.TrimRight(strings.Join(strings.Fields(s), " "), "。！？!?")
+	}
+	return normalize(original) == normalize(echo)
+}
+
 func (l *leadConsultation) Execute(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
 	meta, ok := tools.ToolExecFromContext(ctx)
 	var params struct {
-		Offset      *int                    `json:"offset"`
-		Action      string                  `json:"action"`
-		Refs        []string                `json:"refs"`
-		Assignments []oi.LeadToolAssignment `json:"assignments"`
+		Offset      *int                     `json:"offset"`
+		Action      string                   `json:"action"`
+		Refs        []string                 `json:"refs"`
+		Assignments []OctoLeadToolAssignment `json:"assignments"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(args))
 	decoder.DisallowUnknownFields()
@@ -374,14 +421,15 @@ func (l *leadConsultation) Execute(ctx context.Context, args json.RawMessage) (*
 	// entire turn so subsequent valid read-only consult calls can still proceed.
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	integration := l.integrationPort(ctx)
 	for _, part := range params.Assignments {
-		if part.Intent == oi.RelayRequest && l.textOnly {
+		if part.Intent == OctoRelayRequest && l.textOnly {
 			return leadClarifyFailure(
 				tools.ReasonAttachmentRequestBlocked,
-				oi.ExternalAccessFixPath(oi.AccessBlockerAttachmentRequest)+" 本轮仍可继续发起只读 consult 咨询。",
+				OctoExternalAccessFixPath(OctoAccessBlockerAttachmentRequest)+" 本轮仍可继续发起只读 consult 咨询。",
 			), nil
 		}
-		if part.Intent == oi.RelayRequest && (len(params.Assignments) != 1 || part.ContinueTopic || l.started) {
+		if part.Intent == OctoRelayRequest && (len(params.Assignments) != 1 || part.ContinueTopic || l.started) {
 			return leadClarifyFailure(
 				"request must send the employee's exact message to a single target without prior external sends",
 				"向员工展示待原样转发的完整句子与唯一目标，确认后再单独发送；本轮仍可继续发起只读 consult 咨询。",
@@ -396,14 +444,14 @@ func (l *leadConsultation) Execute(ctx context.Context, args json.RawMessage) (*
 		}
 		seen[part.Ref] = true
 		auth := ""
-		if part.Intent == oi.RelayRequest {
+		if part.Intent == OctoRelayRequest {
 			if part.ContinueTopic {
 				return tools.MemberFailure("invalid", "none"), ErrScopeDenied
 			}
 			auth = l.original
 		}
-		q, valid := part.Prepare(l.original, auth)
-		if !valid && (part.Intent == oi.RelayRequest || oi.RequiresIntactMandate(l.original, part.Question)) {
+		q, valid := prepareOctoLeadAssignment(integration, part, l.original, auth)
+		if !valid && (part.Intent == OctoRelayRequest || integration.RequiresIntactMandate(l.original, part.Question)) {
 			return leadClarifyFailure(
 				"request must send the employee's exact message and preserve all conditions without omission",
 				"向员工展示待原样转发的完整句子与唯一目标，确认后再单独发送；若只需查状态或口径，可改用 consult 且不得删减前置条件。",
@@ -440,7 +488,7 @@ func (l *leadConsultation) Execute(ctx context.Context, args json.RawMessage) (*
 		}
 		prior := append(slices.Clone(l.assignments), l.extra...)
 		for _, a := range prior {
-			if a.Intent == oi.RelayRequest {
+			if a.Intent == OctoRelayRequest {
 				return tools.MemberFailure("closed", "none"), nil
 			}
 		}
@@ -450,13 +498,13 @@ func (l *leadConsultation) Execute(ctx context.Context, args json.RawMessage) (*
 		var newTargets []ProductAssignment
 		for i, task := range assignments {
 			for _, prev := range assignments[:i] {
-				if prev.Target.ID == task.Target.ID || !oi.IndependentLeadTasks(l.original, prev.Question, prev.Intent, task.Question, task.Intent) {
+				if prev.Target.ID == task.Target.ID || !integration.IndependentLeadTasks(l.original, prev.Question, prev.Intent, task.Question, task.Intent) {
 					return tools.MemberFailure("invalid", "none"), ErrScopeDenied
 				}
 			}
 			var turns int
 			for _, a := range prior {
-				if !oi.IndependentLeadTasks(l.original, a.Question, a.Intent, task.Question, task.Intent) {
+				if !integration.IndependentLeadTasks(l.original, a.Question, a.Intent, task.Question, task.Intent) {
 					return tools.MemberFailure("invalid", "none"), ErrScopeDenied
 				}
 				if a.Target.ID != task.Target.ID {
@@ -485,7 +533,7 @@ func (l *leadConsultation) Execute(ctx context.Context, args json.RawMessage) (*
 		if len(newTargets) > 0 && !sources.reserveWithLimit(newTargets, total) {
 			return tools.MemberFailure("invalid", "none"), ErrScopeDenied
 		}
-		if len(assignments) == 1 && assignments[0].Intent == oi.RelayRequest {
+		if len(assignments) == 1 && assignments[0].Intent == OctoRelayRequest {
 			sources.expectReceipt()
 		}
 		l.adding = true
@@ -495,11 +543,11 @@ func (l *leadConsultation) Execute(ctx context.Context, args json.RawMessage) (*
 			return l.appendBatch(prior, assignments)
 		}()
 		if err != nil {
-			if errors.Is(err, oi.ErrRelayNotSent) {
+			if errors.Is(err, ErrOctoRelayNotSent) {
 				logger.Warnf(ctx, "[IM] Product consultation appendBatch aborted before send")
 				return tools.MemberFailure("unavailable", "none"), nil
 			}
-			if errors.Is(err, oi.ErrRelayRevoked) {
+			if errors.Is(err, ErrOctoRelayRevoked) {
 				l.halted = true
 				return tools.MemberFailure("denied", "none"), nil
 			}
@@ -514,7 +562,7 @@ func (l *leadConsultation) Execute(ctx context.Context, args json.RawMessage) (*
 	}
 	for i, task := range assignments {
 		for _, first := range assignments[:i] {
-			if first.Target.ID == task.Target.ID || !oi.IndependentLeadTasks(l.original, first.Question, first.Intent, task.Question, task.Intent) {
+			if first.Target.ID == task.Target.ID || !integration.IndependentLeadTasks(l.original, first.Question, first.Intent, task.Question, task.Intent) {
 				return tools.MemberFailure("invalid", "none"), ErrScopeDenied
 			}
 		}
@@ -528,7 +576,7 @@ func (l *leadConsultation) Execute(ctx context.Context, args json.RawMessage) (*
 		return tools.MemberFailure("duplicate", "none"), nil
 	}
 	for _, task := range assignments {
-		if task.Intent == oi.RelayRequest {
+		if task.Intent == OctoRelayRequest {
 			sources.expectReceipt()
 		}
 	}

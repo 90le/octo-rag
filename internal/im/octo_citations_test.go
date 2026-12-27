@@ -34,7 +34,7 @@ func octoCitationContext() context.Context {
 	p := octobusiness.Principal{TenantID: 1, AccountID: "bot", ChannelID: "group", ScopeID: "scope", UserID: "native", KnowledgeBaseIDs: []string{"kb"}}
 	fresh := p
 	p.Validate = func(context.Context) (octobusiness.Principal, error) { return fresh, nil }
-	return octobusiness.WithPrincipal(context.Background(), p)
+	return withTestOctoPorts(octobusiness.WithPrincipal(context.Background(), p), nil, nil)
 }
 
 func TestOctoCitationsOnlyLinkExplicitlyUsedAuthorizedReferences(t *testing.T) {
@@ -44,7 +44,7 @@ func TestOctoCitationsOnlyLinkExplicitlyUsedAuthorizedReferences(t *testing.T) {
 		"used":   {ID: "used", TenantID: 1, KnowledgeBaseID: "kb", Title: "Octo CLI README", Source: link, EnableStatus: "enabled"},
 		"unused": {ID: "unused", TenantID: 1, KnowledgeBaseID: "kb", Title: "Unrelated documentation", Source: "https://example.org/irrelevant", EnableStatus: "enabled"},
 	}}
-	service := &Service{knowledgeService: knowledge}
+	service := wireTestOctoService(&Service{knowledgeService: knowledge})
 	refs := []*types.SearchResult{{ID: "chunk-used", KnowledgeID: "used", KnowledgeBaseID: "kb", KnowledgeTitle: "Octo CLI README"}, {ID: "chunk-unused", KnowledgeID: "unused", KnowledgeBaseID: "kb", KnowledgeTitle: "Unrelated documentation"}}
 	answer := service.appendOctoSources(octoCitationContext(), `安装 npm 包。<kb doc="Octo CLI README" chunk_id="chunk-used" kb_id="kb"/>`, refs)
 	require.Contains(t, answer, link)
@@ -71,7 +71,7 @@ func TestOctoCitationsCollapseOnlyAdjacentSameAuthorizedSource(t *testing.T) {
 		{ID: "c", KnowledgeID: "two", KnowledgeBaseID: "kb"},
 		{ID: "d", KnowledgeID: "draft", KnowledgeBaseID: "kb"},
 	}
-	service := &Service{knowledgeService: knowledge}
+	service := wireTestOctoService(&Service{knowledgeService: knowledge})
 	tests := []struct{ name, input, body string }{
 		{"adjacent chunks", `结论。<kb chunk_id="a"/><kb chunk_id="b"/><kb chunk_id="a"/>`, "结论。（来源：同名文档）"},
 		{"separate positions", `甲。<kb chunk_id="a"/>乙。<kb chunk_id="b"/>`, "甲。（来源：同名文档）乙。（来源：同名文档）"},
@@ -109,7 +109,7 @@ func TestOctoAgentCitationSurvivesOutboundCleanup(t *testing.T) {
 	registry := modelcontext.NewRegistry(true)
 	registry.RegisterChunk(modelcontext.ChunkReference{ChunkID: "chunk", KnowledgeID: "doc", KnowledgeBaseID: "kb", DocumentTitle: "Octo CLI README"})
 	answer := registry.DecodeOutputText(`Octo CLI 可安装。<ref id="c1"/>`)
-	service := &Service{knowledgeService: knowledge}
+	service := wireTestOctoService(&Service{knowledgeService: knowledge})
 	prepared := service.appendOctoSources(octoCitationContext(), answer, registry.CitedKnowledgeReferences(answer))
 	visible := formatIMOutboundAnswer(context.Background(), prepared, nil)
 	require.NotContains(t, visible, "<kb")
@@ -133,7 +133,7 @@ func TestOctoStreamingFinalKeepsTrustedKBAndSourceLinksBesideTheirClaims(t *test
 		types.SourceBrowseCitationDataKey: types.SourceBrowseCitation{KnowledgeBaseID: "kb", Repository: "example/code", URL: codeURL, Path: "src/socket.go", Revision: commit, Citable: true},
 	}}).Execute(ctx, []byte(`{"action":"read","source_ref":"s1"}`))
 	require.NoError(t, err)
-	service := &Service{knowledgeService: knowledge}
+	service := wireTestOctoService(&Service{knowledgeService: knowledge})
 	parts := IMStreamParts{Mode: IMStreamModeAgent, Answer: `文档说明可以安装。<kb doc="产品说明" chunk_id="chunk" kb_id="kb"/> 源码在这里建连接。<web title="伪造标题" url="` + codeURL + `"/> 请分别核对。`}
 	final := service.formatIMStreamFinal(ctx, parts, refs, nil)
 	require.NotContains(t, final, "<kb")
@@ -162,7 +162,7 @@ func TestOctoNonStreamInlineSourceRejectsForgedDraftAndCrossKBTags(t *testing.T)
 		{ID: "draft-chunk", KnowledgeID: "draft", KnowledgeBaseID: "kb", KnowledgeTitle: "未发布"},
 		{ID: "other-chunk", KnowledgeID: "other", KnowledgeBaseID: "other-kb", KnowledgeTitle: "异库资料"},
 	}
-	service := &Service{knowledgeService: knowledge}
+	service := wireTestOctoService(&Service{knowledgeService: knowledge})
 	answer := `结论一。<kb chunk_id="valid-chunk"/> 结论二。<kb chunk_id="draft-chunk" kb_id="kb"/> 结论三。<kb chunk_id="other-chunk" kb_id="other-kb"/> <web url="https://example.org/private?token=secret"/>`
 	visible := stripIMCitationTags(service.appendOctoSources(octoCitationContext(), answer, refs))
 	require.Contains(t, visible, "结论一。 [来源：有效指南](<"+validURL+">)")
@@ -183,7 +183,7 @@ func TestOctoCitationSettingOffRemovesInlineTagsAndDoesNotAppendSources(t *testi
 		"doc": {ID: "doc", TenantID: 1, KnowledgeBaseID: "kb", Title: "文档", Source: url, EnableStatus: "enabled"},
 	}}
 	refs := []*types.SearchResult{{ID: "chunk", KnowledgeID: "doc", KnowledgeBaseID: "kb", KnowledgeTitle: "文档"}}
-	service := &Service{knowledgeService: knowledge}
+	service := wireTestOctoService(&Service{knowledgeService: knowledge})
 	answer := `答案。<kb chunk_id="chunk" kb_id="kb"/>`
 	octobusiness.SetCitationRenderingEnabled(ctx, false)
 	direct := service.appendOctoSources(ctx, answer, refs)
@@ -198,7 +198,7 @@ func TestOctoInlinePrivateTitleNeverRevealsLocalPathOrToken(t *testing.T) {
 	knowledge := &octoCitationKnowledge{rows: map[string]*types.Knowledge{
 		"doc": {ID: "doc", TenantID: 1, KnowledgeBaseID: "kb", Title: `C:\private\token=secret\ops.md`, Source: "file:///private/ops.md", EnableStatus: "enabled"},
 	}}
-	service := &Service{knowledgeService: knowledge}
+	service := wireTestOctoService(&Service{knowledgeService: knowledge})
 	refs := []*types.SearchResult{{ID: "chunk", KnowledgeID: "doc", KnowledgeBaseID: "kb", KnowledgeTitle: `C:\private\token=secret\ops.md`}}
 	answer := service.appendOctoSources(octoCitationContext(), `答案。<kb chunk_id="chunk" kb_id="kb"/>`, refs)
 	require.Contains(t, answer, "（来源：知识库资料）")
@@ -220,7 +220,7 @@ func TestOctoCitedPrivateDocumentKeepsSourceTitleWithoutInventedLink(t *testing.
 	knowledge := &octoCitationKnowledge{rows: map[string]*types.Knowledge{
 		"doc": {ID: "doc", TenantID: 1, KnowledgeBaseID: "kb", Title: "内部运维指南", Source: "file:///private/ops.md", EnableStatus: "enabled"},
 	}}
-	service := &Service{knowledgeService: knowledge}
+	service := wireTestOctoService(&Service{knowledgeService: knowledge})
 	refs := []*types.SearchResult{{ID: "chunk", KnowledgeID: "doc", KnowledgeBaseID: "kb", KnowledgeTitle: "内部运维指南"}}
 	answer := service.appendOctoSources(octoCitationContext(), `根据内部运维指南，操作如下。<kb doc="内部运维指南" chunk_id="chunk" kb_id="kb"/>`, refs)
 	visible := stripIMCitationTags(answer)
@@ -233,7 +233,7 @@ func TestOctoCitedPrivateDocumentKeepsSourceTitleWithoutInventedLink(t *testing.
 
 func TestOctoPlainSourceTitleMustBeUniqueAndExplicit(t *testing.T) {
 	knowledge := &octoCitationKnowledge{rows: map[string]*types.Knowledge{"one": {ID: "one", TenantID: 1, KnowledgeBaseID: "kb", Title: "Octo CLI README", EnableStatus: "enabled", Source: "https://example.org/guide"}}}
-	service := &Service{knowledgeService: knowledge}
+	service := wireTestOctoService(&Service{knowledgeService: knowledge})
 	refs := []*types.SearchResult{{ID: "c1", KnowledgeID: "one", KnowledgeBaseID: "kb", KnowledgeTitle: "Octo CLI README"}}
 	answer := service.appendOctoSources(octoCitationContext(), "请查看 Octo CLI README。", refs)
 	require.NotContains(t, answer, "https://")
@@ -248,7 +248,7 @@ func TestOctoCitationsRejectDraftsWrongKBAndChangedCommit(t *testing.T) {
 	commit := strings.Repeat("a", 40)
 	metadata, _ := json.Marshal(map[string]string{"github_url": "https://github.com/test/project/blob/" + strings.Repeat("b", 40) + "/README.md", "github_commit": commit})
 	knowledge := &octoCitationKnowledge{rows: map[string]*types.Knowledge{"doc": {ID: "doc", TenantID: 1, KnowledgeBaseID: "kb", Title: "Readme", EnableStatus: "enabled", Metadata: metadata}}}
-	service := &Service{knowledgeService: knowledge}
+	service := wireTestOctoService(&Service{knowledgeService: knowledge})
 	refs := []*types.SearchResult{{ID: "chunk", KnowledgeID: "doc", KnowledgeBaseID: "kb", KnowledgeTitle: "Readme"}}
 	answer := service.appendOctoSources(octoCitationContext(), `answer <kb chunk_id="chunk"/>`, refs)
 	require.NotContains(t, answer, "github.com")
@@ -289,7 +289,7 @@ func TestOctoRawSourceCitationRequiresObservedReadURL(t *testing.T) {
 	result, _ := json.Marshal(types.SourceRead{Path: "main.go", SourceURL: url, Revision: strings.Repeat("c", 40)})
 	_, err := octobusiness.TrackRetrieval(&octoCitationSourceTool{output: string(result), data: map[string]interface{}{types.SourceBrowseCitationDataKey: types.SourceBrowseCitation{KnowledgeBaseID: "kb", Repository: "test/code", URL: url, Path: "main.go", Revision: strings.Repeat("c", 40), Citable: true}}}).Execute(ctx, []byte(`{"action":"read","source_ref":"s1"}`))
 	require.NoError(t, err)
-	service := &Service{}
+	service := wireTestOctoService(&Service{})
 	answer := service.appendOctoSources(ctx, `answer <web title="main.go" url="`+url+`"/>`, nil)
 	require.Contains(t, stripIMCitationTags(answer), url)
 	duplicate := service.appendOctoSources(ctx, `answer <web url="`+url+`"/><web url="`+url+`"/>`, nil)
@@ -311,7 +311,7 @@ func TestOctoCodeLinksRequireNarrowReadAndTrustedRepository(t *testing.T) {
 		require.NoError(t, err)
 	}
 	track(types.SourceBrowseCitation{KnowledgeBaseID: "kb", Repository: "test/code", URL: wideURL, Path: "src/main.go", Revision: revision, Citable: false})
-	service := &Service{}
+	service := wireTestOctoService(&Service{})
 	wide := service.appendOctoSources(ctx, `宽读说明。<web url="`+wideURL+`"/> [看第4行](`+shortURL+`)`, nil)
 	require.NotContains(t, wide, wideURL, "a 35-line exploratory read cannot become a clickable web source")
 	require.NotContains(t, wide, shortURL, "nor can a handwritten subset borrow its provenance")
@@ -398,7 +398,7 @@ func TestOctoStreamingFinalRendersOnlyObservedCodeLineSource(t *testing.T) {
 		types.SourceBrowseCitationDataKey: types.SourceBrowseCitation{KnowledgeBaseID: "kb", Repository: "test/code", URL: readURL, Path: "main.go", Revision: revision, Citable: true},
 	}}).Execute(ctx, []byte(`{"action":"read","source_ref":"s1"}`))
 	require.NoError(t, err)
-	service := &Service{}
+	service := wireTestOctoService(&Service{})
 	parts := IMStreamParts{Mode: IMStreamModeAgent, Answer: "结论。<web title=\"main.go\" url=\"" + readURL + "\"/> [错误引用](" + wrongURL + ")"}
 	final := service.formatIMStreamFinal(ctx, parts, nil, nil)
 	require.Contains(t, final, "结论。")
@@ -416,7 +416,7 @@ func TestOctoBranchLineURLIsNotAStableSourceEvenWhenRead(t *testing.T) {
 		types.SourceBrowseCitationDataKey: types.SourceBrowseCitation{KnowledgeBaseID: "kb", Repository: "test/code", URL: branchURL, Path: "main.go", Revision: "snapshot:current", Citable: true},
 	}}).Execute(ctx, []byte(`{"action":"read","source_ref":"s1"}`))
 	require.NoError(t, err)
-	answer := (&Service{}).appendOctoSources(ctx, "结论。<web title=\"main.go\" url=\""+branchURL+"\"/> [源码]("+branchURL+")", nil)
+	answer := wireTestOctoService(&Service{}).appendOctoSources(ctx, "结论。<web title=\"main.go\" url=\""+branchURL+"\"/> [源码]("+branchURL+")", nil)
 	require.NotContains(t, answer, branchURL)
 	require.Contains(t, answer, "源码（源码行号未核验）")
 	require.Empty(t, persistedOctoSource(&types.Knowledge{Source: branchURL}))
@@ -432,7 +432,7 @@ func TestOctoOfficialReleaseCitationIsAppendedWithoutModelRefAndRespectsSetting(
 		},
 	}}).Execute(ctx, []byte(`{"action":"latest","release_ref":"r1"}`))
 	require.NoError(t, err)
-	service := &Service{}
+	service := wireTestOctoService(&Service{})
 	answer := service.appendOctoSources(ctx, "Web 客户端已发布 v1.2.3。", nil)
 	require.Contains(t, answer, url)
 	require.Contains(t, answer, "test/octo-web · v1.2.3")
@@ -470,7 +470,7 @@ func TestOctoActualSourceHeadingAndQuotedTitlesUseOnlyExactRetrievedWork(t *test
 		"one":    {ID: "one", TenantID: 1, KnowledgeBaseID: "kb", Title: "Octo CLI README", EnableStatus: "enabled", Source: "https://example.org/readme"},
 		"unused": {ID: "unused", TenantID: 1, KnowledgeBaseID: "kb", Title: "Other retrieved guide", EnableStatus: "enabled", Source: "https://example.org/unused"},
 	}}
-	service := &Service{knowledgeService: knowledge}
+	service := wireTestOctoService(&Service{knowledgeService: knowledge})
 	refs := []*types.SearchResult{
 		{ID: "chunk-one", KnowledgeID: "one", KnowledgeBaseID: "kb", KnowledgeTitle: "Octo CLI README"},
 		{ID: "chunk-unused", KnowledgeID: "unused", KnowledgeBaseID: "kb", KnowledgeTitle: "Other retrieved guide"},

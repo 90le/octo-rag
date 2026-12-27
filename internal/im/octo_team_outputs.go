@@ -17,7 +17,6 @@ import (
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	appservice "github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/event"
-	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -39,7 +38,7 @@ func teamReceiptLabel(state string) string {
 // An explicit per-member file request authorizes the parent to export final
 // results. It never turns an ordinary team answer into a file or a child grant.
 func wantsTeamOutputs(text string) bool {
-	if !octobusiness.WantsExplicitFileSend(text) {
+	if !types.WantsExplicitFileSend(text) {
 		return false
 	}
 	for _, token := range []string{"合并成", "汇总成", "汇总为", "合并为", "只发一份", "一份总报告", "不要分别", "不分别"} {
@@ -85,7 +84,7 @@ func teamTextResult(question, text string) (string, []byte) {
 			return "", nil
 		}
 	}
-	if octobusiness.HasNamedArtifact(question) && !octobusiness.MentionsArtifactName(question, name) {
+	if types.HasNamedArtifact(question) && !types.MentionsArtifactName(question, name) {
 		return "", nil
 	}
 	text, _ = types.RedactSensitive(stripIMCitationTags(StripThinkBlocks(text)))
@@ -105,7 +104,7 @@ func teamFileNameAllowed(question, name string) bool {
 			return false
 		}
 	}
-	if octobusiness.HasNamedArtifact(question) && !octobusiness.MentionsArtifactName(question, name) {
+	if types.HasNamedArtifact(question) && !types.MentionsArtifactName(question, name) {
 		return false
 	}
 	switch strings.ToLower(path.Ext(name)) {
@@ -183,7 +182,8 @@ func (s *Service) deliverTeamOutputs(ctx context.Context, msg *types.Message) (s
 		}
 		return nil
 	}
-	call, err := octobusiness.WithCurrentFileDeliveryAuthority(octobusiness.WithFileDeliveryExtraCheck(ctx, check), true)
+	port := s.businessPort()
+	call, err := port.WithCurrentFileDeliveryAuthority(port.WithFileDeliveryExtraCheck(ctx, check), true)
 	if err != nil {
 		return unavailable()
 	}
@@ -192,7 +192,7 @@ func (s *Service) deliverTeamOutputs(ctx context.Context, msg *types.Message) (s
 	var receipts []collaboration.GoalReceipt
 	var missing bool
 	var total int64
-	validate := octobusiness.ValidateFileDeliveryAuthority
+	validate := port.ValidateFileDeliveryAuthority
 	for _, output := range outputs {
 		for j := 0; j < max(1, len(output.Files)); j++ {
 			if len(files) >= maxDirectIMArtifactFiles || validate(call) != nil {

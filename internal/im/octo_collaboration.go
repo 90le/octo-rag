@@ -14,8 +14,6 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/logger"
-	"github.com/Tencent/WeKnora/internal/octobusiness"
-	oi "github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 	"golang.org/x/sync/singleflight"
 )
@@ -397,7 +395,7 @@ func (s *Service) beginOctoTeam(ctx context.Context, req *qaRequest, kbIDs []str
 	var verifyExperts func(context.Context) error
 	var expertRoster func() []types.CollaborationMember
 	var selectExpert func(context.Context, string) error
-	var fixed *oi.TeamTemplate
+	var fixed *OctoTeamTemplate
 	var memberPrompts func(string) (string, []string)
 	// Resolve the binding even on quoted or file-bearing turns. Only
 	// the human's addressed text may be passed to a named team. Inline
@@ -443,7 +441,7 @@ func (s *Service) beginOctoTeam(ctx context.Context, req *qaRequest, kbIDs []str
 				expertRoster = func() []types.CollaborationMember {
 					return (&types.CollaborationConfig{Members: selection.candidates}).Clone().Members
 				}
-				selectExpert, verifyExperts = b.expertChecks(oi.NewStore(b.service.db), selection)
+				selectExpert, verifyExperts = b.expertChecks(b.service.integrationPort(), selection)
 			} else {
 				verifyExperts = func(check context.Context) error { return selection.current(resolve(check)) }
 			}
@@ -630,10 +628,9 @@ func (req *qaRequest) teamQuestion() (string, *QuotedMessage) {
 
 // isOctoConfirmation keeps operator-only decisions out of all delegation paths.
 func isOctoConfirmation(ctx context.Context) bool {
-	p, ok := octobusiness.PrincipalFromContext(ctx)
+	p, ok := resolveOctoBusinessPortFromContext(ctx).PrincipalFromContext(ctx)
 	if !ok {
 		return false
 	}
-	_, _, confirmed := octobusiness.Confirmation(p.MessageText)
-	return confirmed
+	return ParseOctoConfirmation(p.MessageText).OK
 }

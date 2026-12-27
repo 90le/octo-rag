@@ -8,14 +8,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/octobusiness"
+	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/utils"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
 
-func scheduledAdapter(t *testing.T) (*Adapter, octobusiness.ReportSchedule) {
+func scheduledAdapter(t *testing.T) (*Adapter, im.OctoReportSchedule) {
 	t.Helper()
 	t.Setenv("SYSTEM_AES_KEY", "01234567890123456789012345678901")
 	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "schedule-policy.db")), &gorm.Config{})
@@ -53,7 +53,7 @@ func scheduledAdapter(t *testing.T) (*Adapter, octobusiness.ReportSchedule) {
 		t.Fatal(err)
 	}
 	a.db, a.channelID, a.tenantID = db, "channel", 1
-	return a, octobusiness.ReportSchedule{ID: "schedule", TenantID: 1, ChannelID: "channel", ScopeID: "child", RecipientType: "source", RunKey: "run-1"}
+	return a, im.OctoReportSchedule{ID: "schedule", TenantID: 1, ChannelID: "channel", ScopeID: "child", RecipientType: "source", RunKey: "run-1"}
 }
 
 func TestScheduledChildScopeUsesNativeShortID(t *testing.T) {
@@ -90,7 +90,7 @@ func TestScheduledPrivateChildRequiresCurrentParentMembership(t *testing.T) {
 	}))
 	defer server.Close()
 	a.api.base = server.URL
-	if err := a.DeliverReport(context.Background(), schedule, &octobusiness.Report{GeneratedAt: time.Now()}, nil); err == nil {
+	if err := a.DeliverReport(context.Background(), schedule, &im.OctoReport{GeneratedAt: time.Now()}, nil); err == nil {
 		t.Fatal("removed parent member received child report")
 	}
 }
@@ -113,7 +113,7 @@ func TestScheduledDeliveryDeniesDifferentTenantAndDisabledChannel(t *testing.T) 
 	if err := a.db.Exec("UPDATE im_channels SET enabled=0").Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := a.DeliverReport(context.Background(), schedule, &octobusiness.Report{}, nil); err == nil {
+	if err := a.DeliverReport(context.Background(), schedule, &im.OctoReport{}, nil); err == nil {
 		t.Fatal("disabled channel sent report")
 	}
 }

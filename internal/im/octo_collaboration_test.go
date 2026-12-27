@@ -227,6 +227,7 @@ func newBridgeFixture(t *testing.T) *bridgeFixture {
 		rateLimiter: ratelimit.New(nil, "bridge", time.Minute, "test"), rateLimitMax: 100,
 	}
 	service.qaQueue = newQAQueue(0, 10, 10, 0, service.executeQARequest, nil)
+	wireTestOctoService(service)
 	return &bridgeFixture{service: service, adapter: adapter, sessions: sessions}
 }
 

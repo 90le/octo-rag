@@ -156,7 +156,7 @@ func TestRelaySourceRequiresLeadProofForNativeExcerpt(t *testing.T) {
 	original := "甲如何配置？乙如何使用？"
 	a := oi.RelayTarget{ID: "a", Revision: 1}
 	b := oi.RelayTarget{ID: "b", Revision: 1}
-	assigned := []im.ProductAssignment{{Target: a, Question: "甲如何配置？"}, {Target: b, Question: "乙如何使用？"}}
+	assigned := []im.ProductAssignment{{Target: toIMRelayTarget(a), Question: "甲如何配置？"}, {Target: toIMRelayTarget(b), Question: "乙如何使用？"}}
 	v, ok := assignedRelayQuestion(original, "甲如何配置?", a, assigned)
 	require.True(t, ok)
 	require.Equal(t, assigned[0].Question, v)

@@ -154,7 +154,7 @@ func TestNewLifecycleTestDBClosesItsConnection(t *testing.T) {
 }
 
 func newLifecycleTestService(db *gorm.DB, redisClient *redis.Client, instanceID string) *Service {
-	return &Service{
+	return wireTestOctoService(&Service{
 		db:               db,
 		channels:         make(map[string]*channelState),
 		leaderRetries:    make(map[string]*leaderRetryState),
@@ -162,7 +162,7 @@ func newLifecycleTestService(db *gorm.DB, redisClient *redis.Client, instanceID 
 		redis:            redisClient,
 		instanceID:       instanceID,
 		stopCh:           make(chan struct{}),
-	}
+	})
 }
 
 func createLifecycleChannel(t *testing.T, db *gorm.DB, id, agentID string) *IMChannel {

@@ -613,7 +613,7 @@ func TestRelayHTTPRatchetSingleAndThreeWayBatch(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, handled)
 		require.Len(t, cards, 3)
-		byBot := map[string]oi.RelayTarget{}
+		byBot := map[string]im.OctoRelayTarget{}
 		for _, c := range cards {
 			byBot[c.Target.BotUID] = c.Target
 		}

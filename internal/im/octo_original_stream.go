@@ -6,7 +6,6 @@ import (
 	"os"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -14,11 +13,10 @@ import (
 // Range requests. No download can splice unverified object-store bytes into
 // a previous version.
 func (p *OriginalPickup) Stage(ctx context.Context) (*os.File, func(), error) {
-	ref := p.snap.Ref
-	if p.service.knowledgeService == nil || p.Check(ctx) != nil {
+	if p == nil || p.service == nil || p.service.knowledgeService == nil || p.Check(ctx) != nil {
 		return nil, nil, ErrScopeDenied
 	}
-	store := octointegration.NewStore(pickupDB(ctx, p.service.db))
+	ref := p.snap.Ref
 	ctx = types.WithIMKnowledgeScope(ctx, []string{ref.KnowledgeBaseID})
 	ctx = types.WithIMOriginals(ctx, ref.PolicyRevision)
 	ctx = types.WithIMOriginalCheck(ctx, func(ctx context.Context, kb, id, resource string) (string, error) {
@@ -33,7 +31,7 @@ func (p *OriginalPickup) Stage(ctx context.Context) (*os.File, func(), error) {
 	}
 	return types.StageVerifiedOriginal(ctx, ref, maxPickupBytes, func(w io.Writer) error {
 		gate := &pickupGuard{ctx: ctx, w: w, check: p.Check, expires: p.row.ExpiresAt}
-		verified, err := store.ReadOriginal(ctx, p.service.knowledgeService, k, 0, gate)
+		verified, err := p.service.integrationPort().ReadOriginal(ctx, k, 0, gate)
 		if err != nil || verified != ref {
 			return ErrScopeDenied
 		}
@@ -68,7 +66,7 @@ func (g *pickupGuard) Write(b []byte) (int, error) {
 // Stream sends one range from a staged copy with a bounded working set and
 // periodic membership checks. An authorization failure truncates the response.
 func (p *OriginalPickup) Stream(ctx context.Context, w io.Writer, f *os.File, start, end int64) error {
-	if start < 0 || start >= end || end > p.Size {
+	if p == nil || p.service == nil || p.service.db == nil || f == nil || start < 0 || start >= end || end > p.Size {
 		return ErrScopeDenied
 	}
 	gate := &pickupGuard{ctx: ctx, w: w, check: p.Check, expires: p.row.ExpiresAt}

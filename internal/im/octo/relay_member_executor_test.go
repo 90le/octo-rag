@@ -211,7 +211,7 @@ func TestOctoProductBotExecutorRestartsFromReceipt(t *testing.T) {
 				if mode == "composed" || mode == "edited" {
 					question = "Example 的设置步骤有哪些？"
 				}
-				f.in.Assignments = []im.ProductAssignment{{Target: target, Question: question}}
+				f.in.Assignments = []im.ProductAssignment{{Target: toIMRelayTarget(target), Question: question}}
 				in.Discover = func([]im.ProductCapability) { t.Fatal("rediscovery on recovery") }
 			}
 			durable, err := f.pinPlan(ctx)

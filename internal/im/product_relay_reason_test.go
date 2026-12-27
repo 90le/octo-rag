@@ -85,10 +85,8 @@ func TestProductConsultationUnavailableReasonGranularity(t *testing.T) {
 	}
 
 	makeReq := func(db *gorm.DB, agentPolicy *types.CollaborationConfig, chatType ChatType, msgType MessageType) *qaRequest {
-		var svc *Service
-		if db != nil {
-			svc = &Service{db: db}
-		}
+		svc := &Service{db: db}
+		wireTestOctoService(svc)
 		chatID := "aaaabbbbccccdddd1111222233334444"
 		scopeID := "scope-1"
 		extra := map[string]string{
@@ -257,17 +255,17 @@ func TestProductConsultationUnavailableReasonGranularity(t *testing.T) {
 		require.True(t, decision.Enabled)
 		require.True(t, decision.TextOnlyMode)
 		require.True(t, decision.AttachmentsStripped)
-		require.Equal(t, oi.AccessBlockerNone, decision.PrimaryBlocker)
+		require.Equal(t, OctoAccessBlockerNone, decision.PrimaryBlocker)
 	})
 
 	t.Run("attachment_request_blocker_mapping", func(t *testing.T) {
-		require.Equal(t, tools.ReasonAttachmentRequestBlocked, accessBlockerReasonCode(oi.AccessBlockerAttachmentRequest))
+		require.Equal(t, tools.ReasonAttachmentRequestBlocked, accessBlockerReasonCode(OctoAccessBlockerAttachmentRequest))
 	})
 
 	t.Run("attachment_request_blocked_allows_subsequent_consult", func(t *testing.T) {
 		f, a := relayFixture(t)
 		f.service.channels["channel"].Adapter = &relayDownloaderAdapter{relayBridgeAdapter: a}
-		target := oi.RelayTarget{ID: "private-target", Enabled: true, Revision: 3}
+		target := OctoRelayTarget{ID: "private-target", Enabled: true, Revision: 3}
 		var dispatched atomic.Int32
 		var seenTextOnly atomic.Bool
 		a.discover = func(context.Context, ProductDiscoverRequest) (ProductDiscoveryResult, error) {
@@ -276,7 +274,7 @@ func TestProductConsultationUnavailableReasonGranularity(t *testing.T) {
 		a.dispatch = func(ctx context.Context, in ProductDispatchRequest) (bool, error) {
 			dispatched.Add(1)
 			seenTextOnly.Store(in.TextOnlyMode && in.AttachmentsStripped)
-			if len(in.Assignments) != 1 || in.Assignments[0].Intent == oi.RelayRequest {
+			if len(in.Assignments) != 1 || in.Assignments[0].Intent == OctoRelayRequest {
 				return true, ErrScopeDenied
 			}
 			in.Progress()

@@ -79,7 +79,7 @@ func TestLeadCollectAcrossMembersAndFollowups(t *testing.T) {
 	}
 	in := f.question(t, "42", "alice", "请分别了解三个平台的使用说明。")
 	in.MaxIterations = 6 // five requests and one final synthesis
-	targets := map[string]oi.RelayTarget{}
+	targets := map[string]im.OctoRelayTarget{}
 	in.Discover = func(cards []im.ProductCapability) {
 		for _, c := range cards {
 			targets[c.Target.BotUID] = c.Target

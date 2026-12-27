@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -108,7 +107,7 @@ func (s *Service) canListSessionArtifacts(ctx context.Context, req *qaRequest) b
 		return false
 	}
 	b := req.octoBinding
-	p, ok := octobusiness.PrincipalFromContext(ctx)
+	p, ok := s.businessPort().PrincipalFromContext(ctx)
 	if !ok || !p.AllowFileDelivery ||
 		p.MessageID != b.msg.MessageID || p.UserID != b.msg.UserID || p.TenantID != b.tenantID ||
 		p.AccountID != b.accountID || p.ChannelID != b.channelID || p.ScopeID != b.scopeID {
@@ -172,13 +171,14 @@ func permittedOriginal(msg *IncomingMessage, item outputPointer) (outputSelectio
 	return pick, pick.number > 0 && pick.number <= len(states) && knownOutputState(states[pick.number-1])
 }
 
-func (t *sessionOriginals) lookup(ctx context.Context, token string) (octobusiness.SessionArtifactResult, error) {
+func (t *sessionOriginals) lookup(ctx context.Context, token string) (OctoSessionArtifactResult, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	var result octobusiness.SessionArtifactResult
+	var result OctoSessionArtifactResult
 	req := t.req
 	b := req.octoBinding
-	p, ok := octobusiness.PrincipalFromContext(ctx)
+	port := t.service.businessPort()
+	p, ok := port.PrincipalFromContext(ctx)
 	isOriginal := strings.HasPrefix(token, "original://")
 	if !hasOutputBinding(req) || ctx.Err() != nil || !ok || (!isOriginal && (!t.canList || !p.AllowFileDelivery || !req.scope.AllowFileDelivery)) ||
 		p.MessageID != b.msg.MessageID || p.UserID != b.msg.UserID || p.TenantID != b.tenantID ||
@@ -204,7 +204,7 @@ func (t *sessionOriginals) lookup(ctx context.Context, token string) (octobusine
 		if !ok {
 			return result, ErrScopeDenied
 		}
-		ctx = octobusiness.WithFileDeliveryExtraCheck(ctx, func(check context.Context) error {
+		ctx = port.WithFileDeliveryExtraCheck(ctx, func(check context.Context) error {
 			plan, err := currentTeamPlan(check)
 			if err != nil || plan != nil && plan.revision != 0 {
 				return ErrScopeDenied
@@ -217,7 +217,7 @@ func (t *sessionOriginals) lookup(ctx context.Context, token string) (octobusine
 			}
 			return nil
 		})
-		live, err := octobusiness.WithKnowledgeOriginalAuthority(ctx)
+		live, err := port.WithKnowledgeOriginalAuthority(ctx)
 		if err != nil {
 			return result, err
 		}
@@ -232,7 +232,7 @@ func (t *sessionOriginals) lookup(ctx context.Context, token string) (octobusine
 	request := spokenOriginal(&b.msg)
 	item, err := b.findRequestedOutput(ctx, source, request.pick)
 	if token == "" && errors.Is(err, errAmbiguousOutput) {
-		return octobusiness.SessionArtifactResult{Message: "有多批文件可选，请引用原提问并回复「查看文件」确认清单。未发送附件。"}, nil
+		return OctoSessionArtifactResult{Message: "有多批文件可选，请引用原提问并回复「查看文件」确认清单。未发送附件。"}, nil
 	}
 	if err != nil {
 		return result, err
@@ -252,17 +252,17 @@ func (t *sessionOriginals) lookup(ctx context.Context, token string) (octobusine
 		item = t.item
 		result.Accepted = t.service.handleOutputSelection(ctx, req, t.sender, &item, t.selection, func(text string) { result.Message = text })
 		if result.Message == "" {
-			return octobusiness.SessionArtifactResult{}, ErrScopeDenied
+			return OctoSessionArtifactResult{}, ErrScopeDenied
 		}
 	}
 	_, files, err := t.service.outputManifest(ctx, req, &item, outputSelection{})
 	if err != nil {
-		return octobusiness.SessionArtifactResult{}, ErrScopeDenied
+		return OctoSessionArtifactResult{}, ErrScopeDenied
 	}
 	result.ExpiresAt = item.Expires
 	states := item.deliveryStates()
 	for i, file := range files {
-		row := octobusiness.SessionArtifact{Number: i + 1, State: states[i]}
+		row := OctoSessionArtifact{Number: i + 1, State: states[i]}
 		if file.Deleted() {
 			row.State = "deleted"
 		} else {
@@ -295,7 +295,7 @@ func (t *sessionOriginals) lookup(ctx context.Context, token string) (octobusine
 // A complete, unambiguous oral request uses the same two operations as the
 // tool extension before any sandbox, knowledge search or product dispatch.
 func handleSpokenOriginal(ctx context.Context, reply func(string)) {
-	result, err := octobusiness.RunSessionArtifactTools(ctx)
+	result, err := resolveOctoBusinessPortFromContext(ctx).RunSessionArtifactTools(ctx)
 	if err != nil || result.Message == "" {
 		reply("无法确认原件或投递状态。请先检查会话，引用原提问查看文件清单。未重新生成。")
 		return

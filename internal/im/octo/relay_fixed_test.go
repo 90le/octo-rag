@@ -41,7 +41,7 @@ func TestFixedTeamProductTicketOnlyDispatchesOnce(t *testing.T) {
 	cfg := &types.CollaborationConfig{Mode: types.CollaborationModeAuto, Members: []types.CollaborationMember{{Name: "product"}}}
 	require.NoError(t, rt.ConfigureLocal(ctx, b.Scope, b.ParentOwner, cfg))
 	require.NoError(t, b.BindFixedTeam(ctx, collaboration.FixedTeamPlan{ID: "team", Revision: 1, Entry: "agent", Seats: map[string]collaboration.FixedSeat{"product": {Target: ref}}}))
-	in.Fixed = &im.FixedProductPlan{Parent: b, Team: oi.TeamTemplate{ID: "team", Revision: 1, LeadAgentID: "agent", FixedTeam: &oi.FixedTeam{Seats: []oi.TeamSeat{{Kind: oi.TeamProduct, Name: "product", Ref: id, Revision: target.Revision}}}}, Grants: map[string]collaboration.FixedProductGrant{}}
+	in.Fixed = &im.FixedProductPlan{Parent: b, Team: im.OctoTeamTemplate{ID: "team", Revision: 1, LeadAgentID: "agent", FixedTeam: &im.OctoFixedTeam{Seats: []im.OctoTeamSeat{{Kind: im.OctoTeamProduct, Name: "product", Ref: id, Revision: target.Revision}}}}, Grants: map[string]collaboration.FixedProductGrant{}}
 	in.Model = nil
 	res, err := f.a.DiscoverCapabilities(ctx, in.toDiscoverRequest())
 	require.NoError(t, err)
@@ -134,16 +134,16 @@ func TestFixedTeamProductTicketOnlyDispatchesOnce(t *testing.T) {
 }
 
 func TestFixedTeamOnlyAdmitsApprovedProductRevisions(t *testing.T) {
-	p := im.FixedProductPlan{Team: oi.TeamTemplate{FixedTeam: &oi.FixedTeam{Seats: []oi.TeamSeat{
-		{Kind: oi.TeamProduct, Ref: "current", Revision: 1},
-		{Kind: oi.TeamProduct, Ref: "changed", Revision: 2},
-		{Kind: oi.TeamProduct, Ref: "disabled", Revision: 1},
-		{Kind: oi.TeamProduct, Ref: "alias", Revision: 1},
-		{Kind: oi.TeamLocal, Ref: "internal", Revision: 1},
+	p := im.FixedProductPlan{Team: im.OctoTeamTemplate{FixedTeam: &im.OctoFixedTeam{Seats: []im.OctoTeamSeat{
+		{Kind: im.OctoTeamProduct, Ref: "current", Revision: 1},
+		{Kind: im.OctoTeamProduct, Ref: "changed", Revision: 2},
+		{Kind: im.OctoTeamProduct, Ref: "disabled", Revision: 1},
+		{Kind: im.OctoTeamProduct, Ref: "alias", Revision: 1},
+		{Kind: im.OctoTeamLocal, Ref: "internal", Revision: 1},
 	}}}}
-	candidates := map[string]oi.RelayTarget{}
+	candidates := map[string]im.OctoRelayTarget{}
 	for _, id := range []string{"current", "changed", "disabled", "internal", "unknown"} {
-		candidates[id] = oi.RelayTarget{ID: id, Enabled: id != "disabled", Revision: 1}
+		candidates[id] = im.OctoRelayTarget{ID: id, Enabled: id != "disabled", Revision: 1}
 	}
 	candidates["alias"] = candidates["unknown"]
 	p.Filter(candidates)
@@ -201,19 +201,19 @@ func runMixedTeam(t *testing.T, withFiles bool) {
 	defer stop()
 
 	seats := map[string]collaboration.FixedSeat{"local": {Target: collaboration.MemberRef{Kind: collaboration.MemberLocal, Ref: "internal", Version: 1}}}
-	team := &oi.FixedTeam{Seats: []oi.TeamSeat{{Kind: oi.TeamLocal, Name: "local", Ref: "internal", Revision: 1}}}
+	team := &im.OctoFixedTeam{Seats: []im.OctoTeamSeat{{Kind: im.OctoTeamLocal, Name: "local", Ref: "internal", Revision: 1}}}
 	members := []types.CollaborationMember{{Name: "local", AgentID: "internal"}}
 	for i, name := range []string{"first", "second"} {
 		target, e := oi.NewStore(f.a.db).Relay(nil).Target(ctx, 1, ids[i])
 		require.NoError(t, e)
 		ref := collaboration.MemberRef{Kind: collaboration.MemberOctoProduct, Ref: target.ID, Version: target.Revision}
 		seats[name] = collaboration.FixedSeat{Target: ref}
-		team.Seats = append(team.Seats, oi.TeamSeat{Kind: oi.TeamProduct, Name: name, Ref: ref.Ref, Revision: ref.Version})
+		team.Seats = append(team.Seats, im.OctoTeamSeat{Kind: im.OctoTeamProduct, Name: name, Ref: ref.Ref, Revision: ref.Version})
 		members = append(members, types.CollaborationMember{Name: name})
 	}
 	require.NoError(t, rt.ConfigureLocal(ctx, b.Scope, b.ParentOwner, &types.CollaborationConfig{Mode: types.CollaborationModeAuto, Members: members}))
 	require.NoError(t, b.BindFixedTeam(ctx, collaboration.FixedTeamPlan{ID: "team", Revision: 1, Entry: "agent", Seats: seats}))
-	in.Fixed = &im.FixedProductPlan{Parent: b, Team: oi.TeamTemplate{ID: "team", Revision: 1, LeadAgentID: "agent", FixedTeam: team}, Grants: map[string]collaboration.FixedProductGrant{}}
+	in.Fixed = &im.FixedProductPlan{Parent: b, Team: im.OctoTeamTemplate{ID: "team", Revision: 1, LeadAgentID: "agent", FixedTeam: team}, Grants: map[string]collaboration.FixedProductGrant{}}
 	in.Model = nil
 	res, err := f.a.DiscoverCapabilities(ctx, in.toDiscoverRequest())
 	require.NoError(t, err)

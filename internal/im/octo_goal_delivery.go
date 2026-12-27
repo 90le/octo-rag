@@ -14,7 +14,6 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	appservice "github.com/Tencent/WeKnora/internal/application/service"
-	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -194,7 +193,8 @@ func (s *Service) flushGoalText(ctx context.Context, p *teamPlan, stage *textOut
 		return "\n\n未能核对文本附件版本，未发送。"
 	}
 	b := p.binding
-	call, authErr := octobusiness.WithCurrentFileDeliveryAuthority(ctx, true)
+	port := s.businessPort()
+	call, authErr := port.WithCurrentFileDeliveryAuthority(ctx, true)
 	sender, ok := b.adapter.(generatedFileSender)
 	report := outputReceipts(ctx, len(files))
 	var notes []string
@@ -202,7 +202,7 @@ func (s *Service) flushGoalText(ctx context.Context, p *teamPlan, stage *textOut
 		state := "saved"
 		if allowed && versions[i] == p.revision {
 			state = "failed"
-			if authErr == nil && ok && octobusiness.ValidateFileDeliveryAuthority(call) == nil {
+			if authErr == nil && ok && port.ValidateFileDeliveryAuthority(call) == nil {
 				if data, err := s.readIMArtifact(call, file); err == nil {
 					sentErr := p.sendFiles(call, originalReceipts(i, files[i:i+1]), func() error {
 						return sender.SendGeneratedFile(call, &b.msg, file.FileName, data, mime.TypeByExtension(path.Ext(file.FileName)))

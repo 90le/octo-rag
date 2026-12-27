@@ -232,11 +232,11 @@ func TestIMFirstWriteSourceVerifierBlocksRevocation(t *testing.T) {
 			if tc.direct {
 				msg.ChatType = ChatTypeDirect
 			}
-			service := &Service{
+			service := wireTestOctoService(&Service{
 				db:             fixture.db,
 				messageService: &fullOutputMessageService{},
 				streamManager:  &fullOutputStreamManager{},
-			}
+			})
 			service.sessionService = &exitSessionService{run: func(ctx context.Context, bus *event.EventBus) error {
 				switch tc.sourceKind {
 				case "chunk":

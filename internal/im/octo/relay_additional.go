@@ -177,13 +177,14 @@ func (f *relayChannel) collectAdditional(ctx context.Context, plan relayClaim) e
 	var targets []oi.RelayTarget
 	for _, a := range all {
 		approved, ok := oi.AuthorizeLeadRelay(input.Question, a.Question, a.Intent, a.Authorization)
-		if !ok || approved != a.Question || f.candidates[a.Target.ID] != a.Target {
+		target := toOIRelayTarget(a.Target)
+		if !ok || approved != a.Question || f.candidates[a.Target.ID] != target {
 			buckets.policyDisabled.Add(1)
 			buckets.warn(ctx, "additional_dispatch", f.strategy, len(tasks), 0)
 			return oi.ErrRelayDenied
 		}
-		if !slices.Contains(targets, a.Target) {
-			targets = append(targets, a.Target)
+		if !slices.Contains(targets, target) {
+			targets = append(targets, target)
 		}
 	}
 	previous := -1
@@ -311,7 +312,7 @@ func (f *relayChannel) collectAdditional(ctx context.Context, plan relayClaim) e
 	}
 	batchTargets := make([]oi.RelayTarget, len(tasks))
 	for i, task := range tasks {
-		batchTargets[i] = task.Target
+		batchTargets[i] = toOIRelayTarget(task.Target)
 	}
 	f.selected = batchTargets
 	if len(tasks) == 1 && previous >= 0 {
@@ -329,14 +330,15 @@ func (f *relayChannel) collectAdditional(ctx context.Context, plan relayClaim) e
 		eg.Go(func() error {
 			member := *f
 			member.in.Assignments = []im.ProductAssignment{task}
-			member.selected = []oi.RelayTarget{task.Target}
+			target := toOIRelayTarget(task.Target)
+			member.selected = []oi.RelayTarget{target}
 			store := member.store.Relay(&member)
 			var ref oi.RelayMemberReceipt
 			var startErr error
 			if requestWait > 0 {
-				ref, startErr = store.StartAdditionalRelayMemberWithWait(egCtx, task.Target, f.origin, f.original, hard, requestWait)
+				ref, startErr = store.StartAdditionalRelayMemberWithWait(egCtx, target, f.origin, f.original, hard, requestWait)
 			} else {
-				ref, startErr = store.StartAdditionalRelayMember(egCtx, task.Target, f.origin, f.original, hard)
+				ref, startErr = store.StartAdditionalRelayMember(egCtx, target, f.origin, f.original, hard)
 			}
 			if startErr != nil {
 				if errors.Is(startErr, oi.ErrRelayRevoked) {
@@ -409,10 +411,11 @@ func (f *relayChannel) collectResults(ctx context.Context, tasks []im.ProductAss
 	targets := make([]oi.RelayTarget, len(tasks))
 	sources := make([]oi.RelaySummarySource, len(tasks))
 	for i, task := range tasks {
-		if f.selected[i] != task.Target || task.Target.ID == "" {
+		target := toOIRelayTarget(task.Target)
+		if f.selected[i] != target || task.Target.ID == "" {
 			return oi.ErrRelayDenied
 		}
-		name, err := f.store.RelaySourceName(ctx, task.Target)
+		name, err := f.store.RelaySourceName(ctx, target)
 		if err != nil {
 			return err
 		}
@@ -420,7 +423,7 @@ func (f *relayChannel) collectResults(ctx context.Context, tasks []im.ProductAss
 			name = "外部智能体"
 		}
 		r := results[i]
-		targets[i] = task.Target
+		targets[i] = target
 		sources[i] = oi.RelaySummarySource{
 			External:       true,
 			DisplayName:    name,
@@ -446,7 +449,7 @@ func (f *relayChannel) collectResults(ctx context.Context, tasks []im.ProductAss
 // rather than creating a second in-flight turn for that thread.
 func (f *relayChannel) askPriorMember(ctx context.Context, plan relayClaim, index int, task im.ProductAssignment, requestWait time.Duration, hard time.Time) (oi.RelayReplyResult, error) {
 	var empty oi.RelayReplyResult
-	t := task.Target
+	t := toOIRelayTarget(task.Target)
 	db := f.source.db.WithContext(ctx)
 	var history []struct {
 		oi.RelayTurn
@@ -471,7 +474,7 @@ func (f *relayChannel) askPriorMember(ctx context.Context, plan relayClaim, inde
 	child, previous, cursor := row.SubareaID, row.QuestionID, row.CursorSeq
 	var proof relayClaim
 	for _, a := range f.in.PriorTargets[:index] {
-		if a.Target != t {
+		if a.Target != task.Target {
 			continue
 		}
 		key := f.memberDigest(plan, f.in.PriorTargets[:index+1])

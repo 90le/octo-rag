@@ -2,184 +2,213 @@ package im
 
 import (
 	"context"
-
-	"github.com/Tencent/WeKnora/internal/octobusiness"
 )
 
 type reportSender interface {
-	ReportContext(context.Context, octobusiness.ReportSchedule) (context.Context, error)
+	ReportContext(context.Context, OctoReportSchedule) (context.Context, error)
 	DeliverReport(
 		context.Context,
-		octobusiness.ReportSchedule,
-		*octobusiness.Report,
-		*octobusiness.ReportArtifact,
+		OctoReportSchedule,
+		*OctoReport,
+		*OctoReportArtifact,
 	) error
 }
 
 type multiTargetReportSender interface {
-	ListBotDeliveryTargets(context.Context, uint64) (*octobusiness.BotDeliveryTargetsResponse, error)
-	VerifyBotFriend(context.Context, uint64, string) (*octobusiness.BotFriendVerifyResult, error)
+	ListBotDeliveryTargets(context.Context, uint64) (*OctoBotDeliveryTargetsResponse, error)
+	VerifyBotFriend(context.Context, uint64, string) (*OctoBotFriendVerifyResult, error)
 	DeliverReportToTarget(
 		context.Context,
 		uint64,
-		octobusiness.DeliveryTarget,
+		OctoDeliveryTarget,
 		string,
-		*octobusiness.Report,
-		*octobusiness.ReportArtifact,
+		*OctoReport,
+		*OctoReportArtifact,
 	) (string, error)
 	ResolveUserNames(context.Context, uint64, []string) map[string]string
 	FindCachedUIDsByNickname(uint64, string) []string
 }
 
 type manualReplySender interface {
-	ManualReplyRecipientName(context.Context, octobusiness.ManualReplyTarget) (string, error)
-	DeliverManualReply(context.Context, octobusiness.ManualReplyTarget, string, string) (string, error)
+	ManualReplyRecipientName(context.Context, OctoManualReplyTarget) (string, error)
+	DeliverManualReply(context.Context, OctoManualReplyTarget, string, string) (string, error)
 }
 
-func (s *Service) ConfigureOctoReports(business *octobusiness.Service) {
-	lookup := func(schedule octobusiness.ReportSchedule) (reportSender, error) {
-		a, ch, ok := s.GetChannelAdapter(schedule.ChannelID)
-		if !ok || ch.TenantID != schedule.TenantID || ch.Platform != "octo" || !ch.Enabled {
-			return nil, octobusiness.ReportAccessError("channel")
-		}
-		r, ok := a.(reportSender)
-		if !ok {
-			return nil, octobusiness.ReportAccessError("channel")
-		}
-		return r, nil
+type octoReportHost struct {
+	service *Service
+}
+
+// ConfigureOctoReports binds this Service as the IM report delivery host on the
+// configured OctoBusinessPort.
+func (s *Service) ConfigureOctoReports() {
+	if s == nil {
+		return
 	}
-	business.ReportPrincipal = func(ctx context.Context,
-		schedule octobusiness.ReportSchedule,
-	) (context.Context, error) {
-		r, err := lookup(schedule)
-		if err != nil {
-			return nil, err
-		}
-		return r.ReportContext(ctx, schedule)
+	s.businessPort().BindReportHost(&octoReportHost{service: s})
+}
+
+func (h *octoReportHost) lookup(schedule OctoReportSchedule) (reportSender, error) {
+	if h == nil || h.service == nil {
+		return nil, ReportAccessError("channel")
 	}
-	business.ReportDelivery = func(ctx context.Context, schedule octobusiness.ReportSchedule,
-		report *octobusiness.Report, file *octobusiness.ReportArtifact,
-	) error {
-		r, err := lookup(schedule)
-		if err != nil {
-			return err
-		}
-		return r.DeliverReport(ctx, schedule, report, file)
+	a, ch, ok := h.service.GetChannelAdapter(schedule.ChannelID)
+	if !ok || ch.TenantID != schedule.TenantID || ch.Platform != "octo" || !ch.Enabled {
+		return nil, ReportAccessError("channel")
 	}
-	lookupMulti := func(tenant uint64, channelID string) (multiTargetReportSender, error) {
-		a, ch, ok := s.GetChannelAdapter(channelID)
-		if !ok || ch.TenantID != tenant || ch.Platform != "octo" || !ch.Enabled {
-			return nil, octobusiness.ReportAccessError("channel")
-		}
-		m, ok := a.(multiTargetReportSender)
-		if !ok {
-			return nil, octobusiness.ReportAccessError("channel")
-		}
-		return m, nil
+	r, ok := a.(reportSender)
+	if !ok {
+		return nil, ReportAccessError("channel")
 	}
-	business.BotDeliveryTargets = func(ctx context.Context, tenant uint64,
-		channelID string,
-	) (*octobusiness.BotDeliveryTargetsResponse, error) {
-		m, err := lookupMulti(tenant, channelID)
-		if err != nil {
-			return nil, err
-		}
-		return m.ListBotDeliveryTargets(ctx, tenant)
+	return r, nil
+}
+
+func (h *octoReportHost) lookupMulti(tenant uint64, channelID string) (multiTargetReportSender, error) {
+	if h == nil || h.service == nil {
+		return nil, ReportAccessError("channel")
 	}
-	business.BotVerifyFriend = func(ctx context.Context, tenant uint64,
-		channelID, uid string,
-	) (*octobusiness.BotFriendVerifyResult, error) {
-		m, err := lookupMulti(tenant, channelID)
-		if err != nil {
-			return nil, err
-		}
-		return m.VerifyBotFriend(ctx, tenant, uid)
+	a, ch, ok := h.service.GetChannelAdapter(channelID)
+	if !ok || ch.TenantID != tenant || ch.Platform != "octo" || !ch.Enabled {
+		return nil, ReportAccessError("channel")
 	}
-	business.MultiTargetDelivery = func(ctx context.Context,
-		tenant uint64, channelID string,
-		target octobusiness.DeliveryTarget, runKey string, report *octobusiness.Report,
-		file *octobusiness.ReportArtifact,
-	) (string, error) {
-		m, err := lookupMulti(tenant, channelID)
-		if err != nil {
-			return "", err
-		}
-		return m.DeliverReportToTarget(ctx, tenant, target, runKey, report, file)
+	m, ok := a.(multiTargetReportSender)
+	if !ok {
+		return nil, ReportAccessError("channel")
 	}
-	business.ResolveOctoUserNames = func(ctx context.Context,
-		tenant uint64, channelID string, uids []string,
-	) map[string]string {
-		if len(uids) == 0 {
-			return nil
-		}
-		if channelID != "" {
-			if m, err := lookupMulti(tenant, channelID); err == nil {
-				return m.ResolveUserNames(ctx, tenant, uids)
-			}
-		}
-		channels, err := s.ListChannelsByTenant(ctx, tenant)
-		if err != nil {
-			return nil
-		}
-		for _, ch := range channels {
-			if ch.Platform != "octo" || !ch.Enabled {
-				continue
-			}
-			if m, err := lookupMulti(tenant, ch.ID); err == nil {
-				return m.ResolveUserNames(ctx, tenant, uids)
-			}
-		}
+	return m, nil
+}
+
+func (h *octoReportHost) findManualSender(target OctoManualReplyTarget) (manualReplySender, error) {
+	if h == nil || h.service == nil {
+		return nil, ErrOctoDenied
+	}
+	a, ch, ok := h.service.GetChannelAdapter(target.ChannelID)
+	if !ok || ch.TenantID != target.TenantID || ch.Platform != "octo" || !ch.Enabled {
+		return nil, ErrOctoDenied
+	}
+	sender, ok := a.(manualReplySender)
+	if !ok {
+		return nil, ErrOctoDenied
+	}
+	return sender, nil
+}
+
+func (h *octoReportHost) ReportPrincipal(ctx context.Context, schedule OctoReportSchedule) (context.Context, error) {
+	r, err := h.lookup(schedule)
+	if err != nil {
+		return nil, err
+	}
+	return r.ReportContext(ctx, schedule)
+}
+
+func (h *octoReportHost) ReportDelivery(
+	ctx context.Context, schedule OctoReportSchedule, report *OctoReport, file *OctoReportArtifact,
+) error {
+	r, err := h.lookup(schedule)
+	if err != nil {
+		return err
+	}
+	return r.DeliverReport(ctx, schedule, report, file)
+}
+
+func (h *octoReportHost) BotDeliveryTargets(
+	ctx context.Context, tenant uint64, channelID string,
+) (*OctoBotDeliveryTargetsResponse, error) {
+	m, err := h.lookupMulti(tenant, channelID)
+	if err != nil {
+		return nil, err
+	}
+	return m.ListBotDeliveryTargets(ctx, tenant)
+}
+
+func (h *octoReportHost) BotVerifyFriend(
+	ctx context.Context, tenant uint64, channelID, uid string,
+) (*OctoBotFriendVerifyResult, error) {
+	m, err := h.lookupMulti(tenant, channelID)
+	if err != nil {
+		return nil, err
+	}
+	return m.VerifyBotFriend(ctx, tenant, uid)
+}
+
+func (h *octoReportHost) MultiTargetDelivery(
+	ctx context.Context, tenant uint64, channelID string, target OctoDeliveryTarget,
+	runKey string, report *OctoReport, file *OctoReportArtifact,
+) (string, error) {
+	m, err := h.lookupMulti(tenant, channelID)
+	if err != nil {
+		return "", err
+	}
+	return m.DeliverReportToTarget(ctx, tenant, target, runKey, report, file)
+}
+
+func (h *octoReportHost) ResolveOctoUserNames(
+	ctx context.Context, tenant uint64, channelID string, uids []string,
+) map[string]string {
+	if h == nil || h.service == nil || h.service.db == nil || len(uids) == 0 {
 		return nil
 	}
-	business.FindOctoUIDsByNickname = func(tenant uint64, keyword string) []string {
-		channels, err := s.ListChannelsByTenant(context.Background(), tenant)
-		if err != nil {
-			return nil
+	if channelID != "" {
+		if m, err := h.lookupMulti(tenant, channelID); err == nil {
+			return m.ResolveUserNames(ctx, tenant, uids)
 		}
-		seen := map[string]bool{}
-		var out []string
-		for _, ch := range channels {
-			if ch.Platform != "octo" || !ch.Enabled {
-				continue
-			}
-			if m, err := lookupMulti(tenant, ch.ID); err == nil {
-				for _, uid := range m.FindCachedUIDsByNickname(tenant, keyword) {
-					if !seen[uid] {
-						seen[uid] = true
-						out = append(out, uid)
-					}
+	}
+	channels, err := h.service.ListChannelsByTenant(ctx, tenant)
+	if err != nil {
+		return nil
+	}
+	for _, ch := range channels {
+		if ch.Platform != "octo" || !ch.Enabled {
+			continue
+		}
+		if m, err := h.lookupMulti(tenant, ch.ID); err == nil {
+			return m.ResolveUserNames(ctx, tenant, uids)
+		}
+	}
+	return nil
+}
+
+func (h *octoReportHost) FindOctoUIDsByNickname(tenant uint64, keyword string) []string {
+	if h == nil || h.service == nil || h.service.db == nil {
+		return nil
+	}
+	channels, err := h.service.ListChannelsByTenant(context.Background(), tenant)
+	if err != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, ch := range channels {
+		if ch.Platform != "octo" || !ch.Enabled {
+			continue
+		}
+		if m, err := h.lookupMulti(tenant, ch.ID); err == nil {
+			for _, uid := range m.FindCachedUIDsByNickname(tenant, keyword) {
+				if !seen[uid] {
+					seen[uid] = true
+					out = append(out, uid)
 				}
 			}
 		}
-		return out
 	}
-	findManualSender := func(target octobusiness.ManualReplyTarget) (manualReplySender, error) {
-		a, ch, ok := s.GetChannelAdapter(target.ChannelID)
-		if !ok || ch.TenantID != target.TenantID || ch.Platform != "octo" || !ch.Enabled {
-			return nil, octobusiness.ErrDenied
-		}
-		sender, ok := a.(manualReplySender)
-		if !ok {
-			return nil, octobusiness.ErrDenied
-		}
-		return sender, nil
+	return out
+}
+
+func (h *octoReportHost) ManualReplyRecipientName(
+	ctx context.Context, target OctoManualReplyTarget,
+) (string, error) {
+	sender, err := h.findManualSender(target)
+	if err != nil {
+		return "", err
 	}
-	business.ManualReplyRecipientName = func(
-		ctx context.Context, target octobusiness.ManualReplyTarget,
-	) (string, error) {
-		sender, err := findManualSender(target)
-		if err != nil {
-			return "", err
-		}
-		return sender.ManualReplyRecipientName(ctx, target)
+	return sender.ManualReplyRecipientName(ctx, target)
+}
+
+func (h *octoReportHost) DeliverManualReply(
+	ctx context.Context, target OctoManualReplyTarget, id, body string,
+) (string, error) {
+	sender, err := h.findManualSender(target)
+	if err != nil {
+		return "", err
 	}
-	business.ManualReplyDelivery = func(
-		ctx context.Context, target octobusiness.ManualReplyTarget, id, body string,
-	) (string, error) {
-		sender, err := findManualSender(target)
-		if err != nil {
-			return "", err
-		}
-		return sender.DeliverManualReply(ctx, target, id, body)
-	}
+	return sender.DeliverManualReply(ctx, target, id, body)
 }

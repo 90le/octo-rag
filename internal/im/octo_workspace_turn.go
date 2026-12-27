@@ -12,20 +12,19 @@ import (
 
 	appservice "github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/event"
-	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/google/uuid"
 )
 
 type imProjectOutputStage struct {
 	mu       sync.Mutex
-	text     []octobusiness.ReportArtifact
+	text     []OctoReportArtifact
 	sandbox  []appservice.StagedIMArtifact
 	snapshot *appservice.IMArtifactSnapshot
 	stageErr error
 }
 
-func (s *imProjectOutputStage) addText(file octobusiness.ReportArtifact) {
+func (s *imProjectOutputStage) addText(file OctoReportArtifact) {
 	if s == nil {
 		return
 	}
@@ -36,7 +35,7 @@ func (s *imProjectOutputStage) addText(file octobusiness.ReportArtifact) {
 }
 
 func (s *imProjectOutputStage) snapshotOutputs() (
-	[]octobusiness.ReportArtifact, []appservice.StagedIMArtifact,
+	[]OctoReportArtifact, []appservice.StagedIMArtifact,
 	*appservice.IMArtifactSnapshot, error,
 ) {
 	if s == nil {
@@ -44,7 +43,7 @@ func (s *imProjectOutputStage) snapshotOutputs() (
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]octobusiness.ReportArtifact(nil), s.text...),
+	return append([]OctoReportArtifact(nil), s.text...),
 		append([]appservice.StagedIMArtifact(nil), s.sandbox...),
 		s.snapshot, s.stageErr
 }
@@ -449,7 +448,7 @@ func imProjectAutoDeliveryAllowed(ctx context.Context, stopUnconfirmed bool) boo
 	if _, ok := binding.adapter.(generatedFileSender); !ok {
 		return false
 	}
-	principal, ok := octobusiness.PrincipalFromContext(ctx)
+	principal, ok := resolveOctoBusinessPortFromContext(ctx).PrincipalFromContext(ctx)
 	return ok && principal.AllowFileDelivery
 }
 
@@ -585,13 +584,14 @@ func (s *Service) deliverIMProjectOutputs(
 		}
 		return nil
 	}
+	port := s.businessPort()
 	report := outputReceipts(ctx, len(artifacts))
 	var sent, failed, unknown []string
 	for i, artifact := range artifacts {
-		callCtx, err := octobusiness.WithCurrentFileDeliveryAuthority(
-			octobusiness.WithFileDeliveryExtraCheck(ctx, check), true,
+		callCtx, err := port.WithCurrentFileDeliveryAuthority(
+			port.WithFileDeliveryExtraCheck(ctx, check), true,
 		)
-		if err != nil || octobusiness.ValidateFileDeliveryAuthority(callCtx) != nil {
+		if err != nil || port.ValidateFileDeliveryAuthority(callCtx) != nil {
 			from := i
 			ctx, failed, _ = s.markIMProjectOutputRange(ctx, binding, msg, artifacts, from, "failed", failed)
 			for j := from; j < len(artifacts); j++ {
@@ -600,7 +600,7 @@ func (s *Service) deliverIMProjectOutputs(
 			break
 		}
 		data, readErr := s.readIMArtifact(callCtx, artifact)
-		if readErr != nil || check(callCtx) != nil || octobusiness.ValidateFileDeliveryAuthority(callCtx) != nil {
+		if readErr != nil || check(callCtx) != nil || port.ValidateFileDeliveryAuthority(callCtx) != nil {
 			report(i, "failed")
 			if receiptErr := binding.noteTeamReceipt(ctx, msg.ID, artifacts, i, "failed"); receiptErr != nil {
 				ctx = markIMProjectOutputUncertain(ctx)
@@ -665,7 +665,7 @@ func (s *Service) deliverIMProjectOutputs(
 	return ctx, answer
 }
 
-func imProjectArtifactSelector(
+func (s *Service) imProjectArtifactSelector(
 	ctx context.Context, t *imArtifactTurn, _ string,
 ) func(string, bool) appservice.IMArtifactSelection {
 	alreadyDeliveredText := map[string]bool{}
@@ -677,13 +677,14 @@ func imProjectArtifactSelector(
 		}
 		stage.mu.Unlock()
 	}
-	if deliveredFiles, err := octobusiness.DeliveredTextFiles(ctx); err == nil {
+	port := s.businessPort()
+	if deliveredFiles, err := port.DeliveredTextFiles(ctx); err == nil {
 		for _, f := range deliveredFiles {
 			alreadyDeliveredText[f.Name] = true
 		}
 	}
 	text := t.req.msg.Content
-	if principal, ok := octobusiness.PrincipalFromContext(ctx); ok {
+	if principal, ok := port.PrincipalFromContext(ctx); ok {
 		text = principal.MessageText
 	}
 	return func(relative string, ambiguous bool) appservice.IMArtifactSelection {
@@ -691,29 +692,29 @@ func imProjectArtifactSelector(
 		if alreadyDeliveredText[name] {
 			return appservice.IMArtifactNotSelected
 		}
-		explicit := octobusiness.MentionsArtifactName(text, relative)
+		explicit := types.MentionsArtifactName(text, relative)
 		if ambiguous && !strings.Contains(relative, "/") {
-			explicit = octobusiness.MentionsArtifactName(text, "./"+relative)
+			explicit = types.MentionsArtifactName(text, "./"+relative)
 		}
 		if imTemporaryArtifact(relative) {
 			if strings.Contains(relative, "/") {
 				if !explicit {
 					return appservice.IMArtifactNotSelected
 				}
-			} else if !octobusiness.MentionsArtifactName(text, "./"+relative) {
+			} else if !types.MentionsArtifactName(text, "./"+relative) {
 				return appservice.IMArtifactNotSelected
 			}
 		}
 		if ambiguous && !explicit {
 			return appservice.IMArtifactNotSelected
 		}
-		if explicit || (!ambiguous && octobusiness.MentionsArtifactName(text, name)) {
+		if explicit || (!ambiguous && types.MentionsArtifactName(text, name)) {
 			return appservice.IMArtifactCurrentTurn
 		}
 		if ambiguous || imTemporaryArtifact(relative) {
 			return appservice.IMArtifactNotSelected
 		}
-		if octobusiness.HasNamedArtifact(text) && !octobusiness.IsOpenEndedMultiFileRequest(text) {
+		if types.HasNamedArtifact(text) && !types.IsOpenEndedMultiFileRequest(text) {
 			return appservice.IMArtifactNotSelected
 		}
 		return appservice.IMArtifactCurrentTurn
@@ -747,7 +748,7 @@ func (s *Service) stageIMProjectOutputs(
 	if !ok {
 		return
 	}
-	staged, err := stager.StageIM(ctx, t.snapshot, msg.ID, imProjectArtifactSelector(ctx, t, answer))
+	staged, err := stager.StageIM(ctx, t.snapshot, msg.ID, s.imProjectArtifactSelector(ctx, t, answer))
 	stage.mu.Lock()
 	stage.sandbox = staged
 	stage.snapshot = t.snapshot

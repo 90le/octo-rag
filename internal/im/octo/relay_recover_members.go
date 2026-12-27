@@ -26,7 +26,7 @@ func stepKey(plan relayClaim, index int) string {
 // Bind the question, deadline and transport identity by digest. Never store
 // a message body or address in a recovery record.
 func (f *relayChannel) leadStep(plan relayClaim, end, original string, index int, a im.ProductAssignment) relayClaim {
-	t := a.Target
+	t := toOIRelayTarget(a.Target)
 	var flags uint32
 	if a.ContinueTopic {
 		flags |= 1
@@ -94,7 +94,7 @@ func (f *relayChannel) readMemberStep(ctx context.Context, plan, snapshot relayC
 	child := row.SubareaID
 	// A follow-up is indexed by the complete ordered member digest. Its native
 	// question key and response are also pinned per step.
-	task.Target = t
+	task.Target = toIMRelayTarget(t)
 	task.ContinueTopic = step.Seq&1 != 0
 	if step.Seq&4 != 0 {
 		task.Intent = oi.RelayRequest
@@ -277,7 +277,7 @@ func (f *relayChannel) recoverMembers(ctx context.Context, plan, snapshot relayC
 		}
 		tasks = append(tasks, task)
 		if counts[task.Target.ID] == 1 {
-			f.selected = append(f.selected, task.Target)
+			f.selected = append(f.selected, toOIRelayTarget(task.Target))
 		}
 		if task.Intent == oi.RelayRequest {
 			receipts = append(receipts, source.DisplayName+"："+oi.RelayReceiptText(source))
