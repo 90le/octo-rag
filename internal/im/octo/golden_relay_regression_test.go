@@ -527,7 +527,7 @@ func TestGoldenZeroLeakAndSixDropBuckets(t *testing.T) {
 	ciPath := f.activate(t, "CardInvalidBot", "third_bot")
 	ciID := strings.TrimPrefix(ciPath, "/targets/")
 	f.adminRequest(t, "PUT", ciPath+"/rule", map[string]any{"revision": 3, "rule": map[string]any{
-		"name": "CardInvalidBot", "responsibility": "请访问 https://unsafe.invalid",
+		"name": "CardInvalidBot", "responsibility": "请使用 Bearer invalid_token_123",
 		"scope_ids": []string{"scope"}, "roles": []string{"member"}, "strategy": "auto",
 	}})
 	preflight := f.adminRequest(t, "POST", ciPath+"/preflight", map[string]any{"revision": 4})

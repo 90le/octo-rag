@@ -12,11 +12,13 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unicode"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
+	"golang.org/x/text/unicode/norm"
 )
 
 // ProductCapability keeps the destination server-side, pinned to the
@@ -60,37 +62,39 @@ func ExternalTurnBudget(iterations int, externalMaxTurnCalls ...int) (total, mem
 // a synthetic acknowledgement for an intermediate tool result.
 type leadConsultation struct {
 	tools.BaseTool
-	ctx          context.Context
-	cancel       context.CancelFunc
-	integration  OctoIntegrationPort
-	run          func()
-	appendBatch  func([]ProductAssignment, []ProductAssignment) (string, error)
-	prior        []ProductAssignment
-	collect      func(string) error
-	extra        []ProductAssignment
-	adding       bool
-	mu           sync.Mutex
-	started      bool
-	textOnly     bool
-	iterations   int
-	maxBatch     int
-	maxTurnCalls int
-	slots        int
-	confirmed    atomic.Int32
-	receipt      string
-	original     string
-	cards        []ProductCapability
-	unavailable  []UnavailableProductMember
-	assignments  []ProductAssignment
-	approved     string
-	reviewed     bool // worker only
-	evidence     chan string
-	pending      atomic.Bool
-	stopped      atomic.Bool
-	halted       bool
-	answer       chan string
-	done         chan struct{}
-	delivered    bool // read only after done
+	ctx            context.Context
+	cancel         context.CancelFunc
+	integration    OctoIntegrationPort
+	run            func()
+	appendBatch    func([]ProductAssignment, []ProductAssignment) (string, error)
+	prior          []ProductAssignment
+	collect        func(string) error
+	extra          []ProductAssignment
+	adding         bool
+	mu             sync.Mutex
+	started        bool
+	textOnly       bool
+	iterations     int
+	maxBatch       int
+	maxTurnCalls   int
+	slots          int
+	confirmed      atomic.Int32
+	receipt        string
+	original       string
+	cards          []ProductCapability
+	unavailable    []UnavailableProductMember
+	blockedReason  string
+	blockedFixPath string
+	assignments    []ProductAssignment
+	approved       string
+	reviewed       bool // worker only
+	evidence       chan string
+	pending        atomic.Bool
+	stopped        atomic.Bool
+	halted         bool
+	answer         chan string
+	done           chan struct{}
+	delivered      bool // read only after done
 }
 
 // ExternalPolicyLimits returns the turn's effective clamped (ExternalMaxBatch,
@@ -107,19 +111,24 @@ func (l *leadConsultation) ExternalPolicyLimits() (maxBatch, maxTurnCalls int) {
 func (s *Service) newLeadConsultation(ctx context.Context, req *qaRequest) *leadConsultation {
 	ctx, cancel := context.WithCancel(ctx)
 	var (
-		cards        []string
-		capabilities []ProductCapability
-		unavailable  []UnavailableProductMember
-		channel      *IMChannel
-		iterations   int
-		agentCollab  *types.CollaborationConfig
-		binding      *octoExecutionBinding
-		receipt      string
-		original     string
+		cards          []string
+		capabilities   []ProductCapability
+		unavailable    []UnavailableProductMember
+		blockedReason  string
+		blockedFixPath string
+		channel        *IMChannel
+		iterations     int
+		agentCollab    *types.CollaborationConfig
+		binding        *octoExecutionBinding
+		receipt        string
+		original       string
 	)
 	if req != nil {
 		capabilities = req.productCapabilities
 		unavailable = slices.Clone(req.productUnavailable)
+		if req.sources != nil {
+			blockedReason, blockedFixPath = req.sources.discoveryBlocked()
+		}
 		for _, card := range capabilities {
 			cards = append(cards, card.Ref+" "+card.Summary)
 		}
@@ -159,20 +168,35 @@ func (s *Service) newLeadConsultation(ctx context.Context, req *qaRequest) *lead
 	l := &leadConsultation{
 		BaseTool:    tools.NewBaseTool(tools.ToolConsultProduct, description, json.RawMessage(schema)),
 		integration: s.integrationPort(),
-		receipt:     receipt, textOnly: textOnly, iterations: iterations, maxBatch: maxBatch, maxTurnCalls: maxTurnCalls, original: original, cards: capabilities, unavailable: unavailable, ctx: ctx, cancel: cancel, evidence: make(chan string), answer: make(chan string), done: make(chan struct{}),
+		receipt:     receipt, textOnly: textOnly, iterations: iterations, maxBatch: maxBatch, maxTurnCalls: maxTurnCalls, original: original, cards: capabilities, unavailable: unavailable, blockedReason: blockedReason, blockedFixPath: blockedFixPath, ctx: ctx, cancel: cancel, evidence: make(chan string), answer: make(chan string), done: make(chan struct{}),
 	}
 	l.run = func() { s.dispatchProductRelay(ctx, req, l) }
 	l.appendBatch = func(prior, tasks []ProductAssignment) (string, error) {
 		var result string
 		var collectErr error
-		next := &leadConsultation{ctx: ctx, cancel: cancel, integration: l.integration, textOnly: l.textOnly, prior: prior, assignments: tasks, collect: func(raw string) error {
-			if result != "" || raw == "" {
-				collectErr = ErrScopeDenied
-				return ErrScopeDenied
-			}
-			result = raw
-			return nil
-		}}
+		l.mu.Lock()
+		slots := l.slots
+		l.mu.Unlock()
+		next := &leadConsultation{
+			ctx:          ctx,
+			cancel:       cancel,
+			integration:  l.integration,
+			textOnly:     l.textOnly,
+			iterations:   l.iterations,
+			maxBatch:     l.maxBatch,
+			maxTurnCalls: l.maxTurnCalls,
+			slots:        slots,
+			prior:        prior,
+			assignments:  tasks,
+			collect: func(raw string) error {
+				if result != "" || raw == "" {
+					collectErr = ErrScopeDenied
+					return ErrScopeDenied
+				}
+				result = raw
+				return nil
+			},
+		}
 		handled := s.dispatchProductRelay(ctx, req, next)
 		if result != "" && collectErr == nil {
 			return result, nil
@@ -341,6 +365,33 @@ func prepareOctoLeadAssignment(port OctoIntegrationPort, part OctoLeadToolAssign
 	return port.LeadRelayQuestion(original, part.Question)
 }
 
+func leadBroadcastKey(text string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) || unicode.IsPunct(r) {
+			return -1
+		}
+		return unicode.ToLower(r)
+	}, norm.NFKC.String(text))
+}
+
+func leadQuestionBroadcastsOriginal(original, question string) bool {
+	origKey := leadBroadcastKey(original)
+	qKey := leadBroadcastKey(question)
+	return origKey != "" && qKey != "" && strings.Contains(qKey, origKey)
+}
+
+func leadBlockedDiscoveryFailure(reason, fixPath string) *types.ToolResult {
+	code := strings.TrimSpace(reason)
+	if !tools.IsAllowedConsultationReason(code) {
+		code = tools.ReasonPreflightUnavailable
+	}
+	hint := strings.TrimSpace(fixPath)
+	if hint == "" {
+		hint = "提问未通过外部转询前置安全校验，已拦截外部派发；请调整提问内容后重试。"
+	}
+	return tools.MemberUnavailableFailure(code, hint)
+}
+
 func sameOctoRequestText(original, echo string) bool {
 	normalize := func(s string) string {
 		return strings.TrimRight(strings.Join(strings.Fields(s), " "), "。！？!?")
@@ -439,10 +490,49 @@ func (l *leadConsultation) Execute(ctx context.Context, args json.RawMessage) (*
 	var assignments []ProductAssignment
 	seen := map[string]bool{}
 	for _, part := range params.Assignments {
-		if part.Ref == "" || seen[part.Ref] || len(params.Assignments) != 1 && part.ContinueTopic {
-			return tools.MemberFailure("invalid", "none"), ErrScopeDenied
+		if part.Ref == "" {
+			return tools.MemberFailureWithGuidance(
+				"invalid", "none",
+				"target ref must not be empty",
+				"请调用 list 查看本轮可用的外部成员 ext_* 引用编号后重试。",
+			), ErrScopeDenied
+		}
+		if seen[part.Ref] {
+			return tools.MemberFailureWithGuidance(
+				"invalid", "none",
+				"duplicate target in assignments",
+				"同一批不能对同一外部目标重复派发任务，请合并问题或拆分为单目标调用。",
+			), ErrScopeDenied
+		}
+		if len(params.Assignments) != 1 && part.ContinueTopic {
+			return tools.MemberFailureWithGuidance(
+				"invalid", "none",
+				"continue_topic requires a single assignment",
+				"追问仅支持单目标调用，请仅保留 1 项任务或改用 action=followup。",
+			), ErrScopeDenied
+		}
+		if !l.started && part.ContinueTopic {
+			return tools.MemberFailureWithGuidance(
+				"invalid", "none",
+				"continue_topic requires a prior dispatched turn",
+				"首次向目标提问请勿设置 continue_topic=true，请先发起首轮 consult 咨询。",
+			), ErrScopeDenied
 		}
 		seen[part.Ref] = true
+		var matched *ProductCapability
+		for i := range l.cards {
+			c := &l.cards[i]
+			if c.Ref == part.Ref && c.Target.Enabled {
+				matched = c
+				break
+			}
+		}
+		if matched == nil {
+			if len(l.cards) == 0 && (l.blockedReason != "" || l.blockedFixPath != "") {
+				return leadBlockedDiscoveryFailure(l.blockedReason, l.blockedFixPath), ErrScopeDenied
+			}
+			return tools.MemberFailure("invalid_ref", "none"), ErrScopeDenied
+		}
 		auth := ""
 		if part.Intent == OctoRelayRequest {
 			if part.ContinueTopic {
@@ -457,19 +547,27 @@ func (l *leadConsultation) Execute(ctx context.Context, args json.RawMessage) (*
 				"向员工展示待原样转发的完整句子与唯一目标，确认后再单独发送；若只需查状态或口径，可改用 consult 且不得删减前置条件。",
 			), nil
 		}
-		if !valid || (len(params.Assignments) > 1 && strings.TrimSpace(q) == strings.TrimSpace(l.original)) {
-			return tools.MemberFailure("invalid", "none"), ErrScopeDenied
+		if !valid {
+			return tools.MemberFailureWithGuidance(
+				"invalid", "none",
+				"invalid question for external consultation",
+				"请为每个外部目标编写独立、明确的问题后再重试。",
+			), ErrScopeDenied
 		}
-		for _, c := range l.cards {
-			if c.Ref == part.Ref && c.Target.Enabled {
-				task := ProductAssignment{Target: c.Target, Question: q, ContinueTopic: part.ContinueTopic, Intent: part.Intent, Authorization: auth}
-				assignments = append(assignments, task)
-				break
-			}
+		if len(params.Assignments) > 1 && (strings.TrimSpace(q) == strings.TrimSpace(l.original) || leadQuestionBroadcastsOriginal(l.original, q)) {
+			return tools.MemberFailureWithGuidance(
+				"invalid", "none",
+				"cannot broadcast full original question across multiple targets",
+				"不能把包含多个产品的完整原问题原样群发给多个外部目标；请按各目标职责拆分为独立子问题，或改为单目标提问。",
+			), ErrScopeDenied
 		}
-	}
-	if len(assignments) != len(params.Assignments) {
-		return tools.MemberFailure("unavailable", "none"), ErrScopeDenied
+		assignments = append(assignments, ProductAssignment{
+			Target:        matched.Target,
+			Question:      q,
+			ContinueTopic: part.ContinueTopic,
+			Intent:        part.Intent,
+			Authorization: auth,
+		})
 	}
 	if l.started {
 		if l.halted {
@@ -498,14 +596,29 @@ func (l *leadConsultation) Execute(ctx context.Context, args json.RawMessage) (*
 		var newTargets []ProductAssignment
 		for i, task := range assignments {
 			for _, prev := range assignments[:i] {
-				if prev.Target.ID == task.Target.ID || !integration.IndependentLeadTasks(l.original, prev.Question, prev.Intent, task.Question, task.Intent) {
-					return tools.MemberFailure("invalid", "none"), ErrScopeDenied
+				if prev.Target.ID == task.Target.ID {
+					return tools.MemberFailureWithGuidance(
+						"invalid", "none",
+						"duplicate target in assignments",
+						"同一批不能对同一外部目标重复派发任务，请合并问题或拆分为单目标调用。",
+					), ErrScopeDenied
+				}
+				if !integration.IndependentLeadTasks(l.original, prev.Question, prev.Intent, task.Question, task.Intent) {
+					return tools.MemberFailureWithGuidance(
+						"invalid", "none",
+						"cannot broadcast full original question or conflicting tasks across targets",
+						"不能将完整原问题原样群发给多个外部目标，请按各目标职责拆分为独立子问题后重试。",
+					), ErrScopeDenied
 				}
 			}
 			var turns int
 			for _, a := range prior {
 				if !integration.IndependentLeadTasks(l.original, a.Question, a.Intent, task.Question, task.Intent) {
-					return tools.MemberFailure("invalid", "none"), ErrScopeDenied
+					return tools.MemberFailureWithGuidance(
+						"invalid", "none",
+						"cannot broadcast full original question or conflicting tasks across targets",
+						"不能将完整原问题原样群发给多个外部目标，请按各目标职责拆分为独立子问题后重试。",
+					), ErrScopeDenied
 				}
 				if a.Target.ID != task.Target.ID {
 					continue
@@ -544,6 +657,7 @@ func (l *leadConsultation) Execute(ctx context.Context, args json.RawMessage) (*
 		}()
 		if err != nil {
 			if errors.Is(err, ErrOctoRelayNotSent) {
+				sources.releaseTargets(newTargets)
 				logger.Warnf(ctx, "[IM] Product consultation appendBatch aborted before send")
 				return tools.MemberFailure("unavailable", "none"), nil
 			}
@@ -562,8 +676,19 @@ func (l *leadConsultation) Execute(ctx context.Context, args json.RawMessage) (*
 	}
 	for i, task := range assignments {
 		for _, first := range assignments[:i] {
-			if first.Target.ID == task.Target.ID || !integration.IndependentLeadTasks(l.original, first.Question, first.Intent, task.Question, task.Intent) {
-				return tools.MemberFailure("invalid", "none"), ErrScopeDenied
+			if first.Target.ID == task.Target.ID {
+				return tools.MemberFailureWithGuidance(
+					"invalid", "none",
+					"duplicate target in assignments",
+					"同一批不能对同一外部目标重复派发任务，请合并问题或拆分为单目标调用。",
+				), ErrScopeDenied
+			}
+			if !integration.IndependentLeadTasks(l.original, first.Question, first.Intent, task.Question, task.Intent) {
+				return tools.MemberFailureWithGuidance(
+					"invalid", "none",
+					"cannot broadcast full original question or conflicting tasks across targets",
+					"不能将完整原问题原样群发给多个外部目标，请按各目标职责拆分为独立子问题后重试。",
+				), ErrScopeDenied
 			}
 		}
 	}

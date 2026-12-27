@@ -17,6 +17,12 @@ func MemberFailure(code, dispatch string) *types.ToolResult {
 	return memberFailure(code, dispatch, "")
 }
 
+// MemberFailureWithGuidance reports a structured member/consultation failure
+// with explicit public reason and next-step guidance.
+func MemberFailureWithGuidance(code, dispatch, reason, next string) *types.ToolResult {
+	return memberFailureWithNext(code, dispatch, reason, next)
+}
+
 // memberValidationFailure reports a fixed public field/action validation hint
 // without ever echoing untrusted caller values.
 func memberValidationFailure(field, reason string) *types.ToolResult {
@@ -65,6 +71,8 @@ func memberFailureWithNext(code, dispatch, detail, nextOverride string) *types.T
 	switch code {
 	case "invalid":
 		next = "检查本轮成员引用、操作和参数，修正后再调用。"
+	case "invalid_ref":
+		next = "目标引用编号不在本轮可用清单中，请调用 list 核对最新 ext_* 编号后重试，勿猜测或编造引用。"
 	case "wrong_route":
 		next = "内部和外部参数混用，未发送。用 list 核对 external_members，外部目标只传本轮 ref，不加 internal:，不填 agent_id。保留原意和办理条件，目标不明确时先询问。"
 	case "unavailable":
@@ -97,7 +105,7 @@ func memberFailureWithNext(code, dispatch, detail, nextOverride string) *types.T
 	if strings.TrimSpace(nextOverride) != "" {
 		next = strings.TrimSpace(nextOverride)
 	}
-	data := map[string]any{"code": code, "dispatch": dispatch, "retryable": dispatch == "none" && (code == "invalid" || code == "busy" || code == "wrong_route"), "next": next}
+	data := map[string]any{"code": code, "dispatch": dispatch, "retryable": dispatch == "none" && (code == "invalid" || code == "invalid_ref" || code == "busy" || code == "wrong_route"), "next": next}
 	if detail != "" {
 		data["reason"] = detail
 	}

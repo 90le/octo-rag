@@ -85,3 +85,91 @@ func TestOctoQuestionKeepsRichTextImageWhileRemovingRoutingMention(t *testing.T)
 	require.Len(t, images, 1)
 	require.Equal(t, "image.png", images[0].FileName)
 }
+
+func TestQuestionWithoutBotMentionAndCommandTrailingSpace(t *testing.T) {
+	a, err := NewAdapter("bf_test", "bot_uid_a")
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name        string
+		content     string
+		entity      wire.Entity
+		extra       []wire.Entity
+		wantQ       string
+		wantCmd     string
+		wantHasCmd  bool
+		wantChanged bool
+	}{
+		{
+			name:        "command_entity_length_5_no_trailing_space",
+			content:     "@BotA /new",
+			entity:      wire.Entity{UID: a.uid, Offset: 0, Length: 5},
+			wantQ:       "/new",
+			wantCmd:     "/new",
+			wantHasCmd:  true,
+			wantChanged: true,
+		},
+		{
+			name:        "command_entity_length_6_with_trailing_space",
+			content:     "@BotA /new",
+			entity:      wire.Entity{UID: a.uid, Offset: 0, Length: 6},
+			wantQ:       "/new",
+			wantCmd:     "/new",
+			wantHasCmd:  true,
+			wantChanged: true,
+		},
+		{
+			name:        "consult_entity_length_6_with_trailing_space",
+			content:     "@BotA 咨询 TargetA",
+			entity:      wire.Entity{UID: a.uid, Offset: 0, Length: 6},
+			wantQ:       "咨询 TargetA",
+			wantCmd:     "咨询 TargetA",
+			wantHasCmd:  true,
+			wantChanged: true,
+		},
+		{
+			name:        "non_self_bot_uid_preserved",
+			content:     "@BotB /new",
+			entity:      wire.Entity{UID: "other_bot_uid", Offset: 0, Length: 6},
+			wantQ:       "",
+			wantCmd:     "",
+			wantHasCmd:  false,
+			wantChanged: false,
+		},
+		{
+			name:        "overlapping_entities_rejected_for_stripping",
+			content:     "@BotA /new",
+			entity:      wire.Entity{UID: a.uid, Offset: 0, Length: 6},
+			extra:       []wire.Entity{{UID: "other_uid", Offset: 0, Length: 5}},
+			wantQ:       "",
+			wantCmd:     "",
+			wantHasCmd:  false,
+			wantChanged: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entities := append([]wire.Entity{tc.entity}, tc.extra...)
+			body, err := json.Marshal(map[string]any{
+				"type":    1,
+				"content": tc.content,
+				"mention": wire.Mention{UIDs: []string{a.uid}, Entities: entities},
+			})
+			require.NoError(t, err)
+			msg, err := a.Normalize(&wire.Message{
+				ID: "12345", Sender: "alice", Channel: "group", ChannelType: 2, Payload: body,
+			})
+			require.NoError(t, err)
+			require.NotNil(t, msg)
+			gotQ, hasQ := msg.Extra[im.OctoQuestionTextKey]
+			require.Equal(t, tc.wantChanged, hasQ)
+			if tc.wantChanged {
+				require.Equal(t, tc.wantQ, gotQ)
+			}
+			gotCmd, hasCmd := msg.Extra["octo_command_text"]
+			require.Equal(t, tc.wantHasCmd, hasCmd)
+			if tc.wantHasCmd {
+				require.Equal(t, tc.wantCmd, gotCmd)
+			}
+		})
+	}
+}

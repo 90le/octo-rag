@@ -70,9 +70,11 @@ func TestProductLeadOwnsQuestionAndOnlyFinalDelivery(t *testing.T) {
 				for _, bad := range []string{`{}`, `{"assignments":[{"ref":"old-ref","question":"test"}]}`, `{"assignments":[{"ref":"live-ref","question":"test","channel":"other"}]}`, `{"assignments":[{"ref":"live-ref","question":"test"},{"ref":"live-ref","question":"again"}]}`} {
 					failure, err := tool.Execute(ctx, json.RawMessage(bad))
 					if strings.Contains(bad, "old-ref") {
-						require.Equal(t, "unavailable", failure.Data["code"])
+						require.Equal(t, "invalid_ref", failure.Data["code"])
 						require.Equal(t, "none", failure.Data["dispatch"])
-						require.Equal(t, false, failure.Data["retryable"])
+						require.Equal(t, true, failure.Data["retryable"])
+						require.Contains(t, failure.Data["next"], "list")
+						require.Contains(t, failure.Data["next"], "ext_")
 					}
 					require.ErrorIs(t, err, ErrScopeDenied)
 				}
@@ -1019,4 +1021,462 @@ func TestLeadEvidenceToolResultAttributionConsistency(t *testing.T) {
 	bad := leadEvidenceToolResult(string(conflictRaw))
 	require.False(t, bad.Success)
 	require.Equal(t, "denied", bad.Data["code"])
+}
+
+func TestAppendBatchNotSentReleasesSourceReservation(t *testing.T) {
+	t.Run("releaseTargets_preserves_prior_and_evidenced_targets", func(t *testing.T) {
+		targetA := OctoRelayTarget{ID: "TargetA", Enabled: true, Revision: 1}
+		targetB := OctoRelayTarget{ID: "TargetB", Enabled: true, Revision: 1}
+		targetC := OctoRelayTarget{ID: "TargetC", Enabled: true, Revision: 1}
+		src := &externalSources{}
+		require.True(t, src.reserveWithLimit([]ProductAssignment{{Target: targetA}}, 4))
+		require.True(t, src.reserveWithLimit([]ProductAssignment{{Target: targetB}, {Target: targetC}}, 4))
+
+		// TargetC already has recorded external evidence via track; TargetB has none.
+		src.track(targetC.ID, func(context.Context) error { return nil })
+		src.releaseTargets([]ProductAssignment{{Target: targetB}, {Target: targetC}})
+
+		require.True(t, src.targets[targetA.ID], "prior target must stay reserved")
+		require.True(t, src.targets[targetC.ID], "target with recorded evidence must not be released")
+		require.False(t, src.targets[targetB.ID], "un-dispatched new target must be released")
+
+		// TargetB can now be reserved again.
+		require.True(t, src.reserveWithLimit([]ProductAssignment{{Target: targetB}}, 4))
+	})
+
+	t.Run("appendBatch_not_sent_releases_and_copies_next_fields_while_confirmed_stays_reserved", func(t *testing.T) {
+		f, a := relayFixture(t)
+		agent := f.service.agentService.(*stubIMAgentService).agent
+		agent.Config.MaxIterations = 12
+		agent.Config.Collaboration = &types.CollaborationConfig{
+			Mode:                 types.CollaborationModeAuto,
+			ExternalMaxBatch:     4,
+			ExternalMaxTurnCalls: 10,
+		}
+		targetA := OctoRelayTarget{ID: "TargetA", Enabled: true, Revision: 1}
+		targetB := OctoRelayTarget{ID: "TargetB", Enabled: true, Revision: 1}
+		targetC := OctoRelayTarget{ID: "TargetC", Enabled: true, Revision: 1}
+		targetD := OctoRelayTarget{ID: "TargetD", Enabled: true, Revision: 1}
+		cards := []ProductCapability{
+			{Ref: "ext_1", Summary: `{"name":"TargetA","responsibility":"能力A"}`, Target: targetA},
+			{Ref: "ext_2", Summary: `{"name":"TargetB","responsibility":"能力B"}`, Target: targetB},
+			{Ref: "ext_3", Summary: `{"name":"TargetC","responsibility":"能力C"}`, Target: targetC},
+			{Ref: "ext_4", Summary: `{"name":"TargetD","responsibility":"能力D"}`, Target: targetD},
+		}
+
+		var batchCall atomic.Int32
+		var observedSlots int
+		var observedBatch int
+		var observedCalls int
+		a.discover = func(context.Context, ProductDiscoverRequest) (ProductDiscoveryResult, error) {
+			return ProductDiscoveryResult{Capabilities: cards}, nil
+		}
+		a.dispatch = func(ctx context.Context, in ProductDispatchRequest) (bool, error) {
+			callNo := batchCall.Add(1)
+			if callNo == 1 {
+				answer, err := in.Review(ctx, "TargetA 首轮结果")
+				if err != nil {
+					return true, err
+				}
+				return true, in.Reply(ctx, answer)
+			}
+			if callNo == 2 {
+				// Simulate pre-send abort before any platform dispatch (ErrOctoRelayNotSent).
+				observedSlots = in.ExternalSlots
+				observedBatch, observedCalls = in.ExternalPolicyLimits()
+				return false, nil
+			}
+			if callNo == 3 {
+				// Retry of TargetB + TargetC succeeds after reservation rollback.
+				return true, in.Collect("TargetB 与 TargetC 重试成功")
+			}
+			// callNo == 4: Simulate confirmed platform send followed by delivery failure (ErrScopeDenied, NOT ErrOctoRelayNotSent).
+			if in.QuestionConfirmed != nil {
+				in.QuestionConfirmed()
+			}
+			return true, ErrScopeDenied
+		}
+
+		msg := f.input(t, "owner", "group", "请分别询问 TargetA、TargetB、TargetC 和 TargetD 的支持范围")
+		call := f.run(t, msg)
+		sid := call.request.Session.ID
+		tool := tools.ProductConsultationFromContext(call.ctx, sid)
+		require.NotNil(t, tool)
+		execCtx := tools.WithToolExecContext(call.ctx, &tools.ToolExecContext{SessionID: sid})
+
+		// Batch 1: TargetA succeeds.
+		res1, err := tool.Execute(execCtx, json.RawMessage(`{"assignments":[{"ref":"ext_1","intent":"consult","question":"请说明 TargetA 的支持范围"}]}`))
+		require.NoError(t, err)
+		require.True(t, res1.Success, res1.Error)
+
+		// Batch 2: TargetB + TargetC aborts pre-send (ErrOctoRelayNotSent).
+		res2, err := tool.Execute(execCtx, json.RawMessage(`{"assignments":[{"ref":"ext_2","intent":"consult","question":"请说明 TargetB 的支持范围"},{"ref":"ext_3","intent":"consult","question":"请说明 TargetC 的支持范围"}]}`))
+		require.NoError(t, err)
+		require.False(t, res2.Success)
+		require.Equal(t, "unavailable", res2.Data["code"])
+		require.Equal(t, "none", res2.Data["dispatch"])
+		require.Equal(t, 4, observedBatch)
+		require.Equal(t, 10, observedCalls)
+		require.Equal(t, tool.(*leadConsultation).slots, observedSlots)
+
+		// Retry of TargetB + TargetC in the same turn must succeed (no invalid reservation leak).
+		res3, err := tool.Execute(execCtx, json.RawMessage(`{"assignments":[{"ref":"ext_2","intent":"consult","question":"请说明 TargetB 的支持范围"},{"ref":"ext_3","intent":"consult","question":"请说明 TargetC 的支持范围"}]}`))
+		require.NoError(t, err)
+		require.True(t, res3.Success, res3.Error)
+		require.Contains(t, res3.Output, "TargetB 与 TargetC 重试成功")
+
+		// Batch 4: TargetD confirms send then errors -> TargetD must NOT be released.
+		res4, err := tool.Execute(execCtx, json.RawMessage(`{"assignments":[{"ref":"ext_4","intent":"consult","question":"请说明 TargetD 的支持范围"}]}`))
+		require.NoError(t, err)
+		require.False(t, res4.Success)
+		require.Equal(t, "unknown", res4.Data["code"])
+
+		st := imTurnStateFromContext(call.ctx)
+		require.NotNil(t, st)
+		require.NotNil(t, st.externalSources)
+		st.externalSources.mu.Lock()
+		reservedD := st.externalSources.targets[targetD.ID]
+		st.externalSources.mu.Unlock()
+		require.True(t, reservedD, "confirmed send must never release target reservation")
+
+		close(call.release)
+		call.wait(t)
+	})
+}
+
+func TestLeadPreSendValidationReturnsInvalidNotNoAnswer(t *testing.T) {
+	t.Run("sync_pre_send_rejects_duplicates_and_broadcasts_with_invalid", func(t *testing.T) {
+		f, a := relayFixture(t)
+		targetA := OctoRelayTarget{ID: "TargetA", Enabled: true, Revision: 1}
+		targetB := OctoRelayTarget{ID: "TargetB", Enabled: true, Revision: 1}
+		targetC := OctoRelayTarget{ID: "TargetC", Enabled: true, Revision: 1}
+		cards := []ProductCapability{
+			{Ref: "ext_1", Summary: `{"name":"TargetA","responsibility":"能力A"}`, Target: targetA},
+			{Ref: "ext_2", Summary: `{"name":"TargetB","responsibility":"能力B"}`, Target: targetB},
+			{Ref: "ext_3", Summary: `{"name":"TargetA-alias","responsibility":"能力A别名"}`, Target: targetA},
+			{Ref: "ext_4", Summary: `{"name":"TargetC","responsibility":"能力C"}`, Target: targetC},
+		}
+		var dispatched atomic.Int32
+		a.discover = func(context.Context, ProductDiscoverRequest) (ProductDiscoveryResult, error) {
+			return ProductDiscoveryResult{Capabilities: cards}, nil
+		}
+		a.dispatch = func(ctx context.Context, in ProductDispatchRequest) (bool, error) {
+			dispatched.Add(1)
+			answer, err := in.Review(ctx, "TargetA/TargetB/TargetC 并行短问句回复")
+			if err != nil {
+				return true, err
+			}
+			return true, in.Reply(ctx, answer)
+		}
+
+		original := "请同时向 TargetA、TargetB 和 TargetC 问好并核实支持情况？"
+		msg := f.input(t, "owner", "group", original)
+		call := f.run(t, msg)
+		sid := call.request.Session.ID
+		tool := tools.ProductConsultationFromContext(call.ctx, sid)
+		require.NotNil(t, tool)
+		execCtx := tools.WithToolExecContext(call.ctx, &tools.ToolExecContext{SessionID: sid})
+
+		for _, tc := range []struct {
+			name string
+			args string
+		}{
+			{
+				name: "duplicate_ref",
+				args: `{"assignments":[{"ref":"ext_1","intent":"consult","question":"TargetA 支持哪些能力？"},{"ref":"ext_1","intent":"consult","question":"TargetA 还有什么能力？"}]}`,
+			},
+			{
+				name: "duplicate_target_via_distinct_refs",
+				args: `{"assignments":[{"ref":"ext_1","intent":"consult","question":"TargetA 支持哪些能力？"},{"ref":"ext_3","intent":"consult","question":"TargetA 的计费口径？"}]}`,
+			},
+			{
+				name: "whole_question_broadcast_exact",
+				args: fmt.Sprintf(`{"assignments":[{"ref":"ext_1","intent":"consult","question":%q},{"ref":"ext_2","intent":"consult","question":"TargetB 支持什么？"}]}`, original),
+			},
+			{
+				name: "whole_question_broadcast_punctuation_variant",
+				args: `{"assignments":[{"ref":"ext_1","intent":"consult","question":"请同时向 TargetA、TargetB 和 TargetC 问好并核实支持情况"},{"ref":"ext_2","intent":"consult","question":"TargetB 支持什么？"}]}`,
+			},
+			{
+				name: "continue_topic_on_initial_batch",
+				args: `{"assignments":[{"ref":"ext_1","intent":"consult","question":"TargetA 支持什么？","continue_topic":true}]}`,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				res, err := tool.Execute(execCtx, json.RawMessage(tc.args))
+				require.ErrorIs(t, err, ErrScopeDenied)
+				require.False(t, res.Success)
+				require.Equal(t, "invalid", res.Data["code"])
+				require.NotEqual(t, "no_answer", res.Data["code"])
+				require.Equal(t, "none", res.Data["dispatch"])
+				require.Equal(t, true, res.Data["retryable"])
+				require.NotEmpty(t, res.Data["reason"])
+				require.NotEmpty(t, res.Data["next"])
+				require.Zero(t, dispatched.Load(), "pre-send validation must abort before spawning l.run()")
+			})
+		}
+
+		// Valid short identical sub-question across distinct targets passes pre-send validation and dispatches.
+		okRes, err := tool.Execute(execCtx, json.RawMessage(`{"assignments":[{"ref":"ext_1","intent":"consult","question":"你好"},{"ref":"ext_2","intent":"consult","question":"你好"},{"ref":"ext_4","intent":"consult","question":"你好"}]}`))
+		require.NoError(t, err)
+		require.True(t, okRes.Success, okRes.Error)
+		require.EqualValues(t, 1, dispatched.Load())
+
+		close(call.release)
+		call.wait(t)
+	})
+
+	t.Run("discovery_blocked_reason_propagates_instead_of_no_authorized_targets", func(t *testing.T) {
+		f, a := relayFixture(t)
+		const blockedFix = "检测到消息中包含敏感凭据或受限控制标记，外部转询已拦截；请移除密钥、Token 或控制标记后重试。"
+		a.discover = func(context.Context, ProductDiscoverRequest) (ProductDiscoveryResult, error) {
+			return ProductDiscoveryResult{
+				BlockedReason:  tools.ReasonPolicyDisabled,
+				BlockedFixPath: blockedFix,
+			}, nil
+		}
+		msg := f.input(t, "owner", "group", "请帮我用 sk-synthetic-blocked-test 查一下口径")
+		call := f.run(t, msg)
+		sid := call.request.Session.ID
+		code, hint := tools.ProductConsultationReasonFromContext(call.ctx, sid)
+		require.Equal(t, tools.ReasonPolicyDisabled, code)
+		require.NotEqual(t, tools.ReasonNoAuthorizedTargets, code)
+		require.Equal(t, blockedFix, hint)
+
+		// Also verify non-allowlisted BlockedReason never drops back to no_authorized_targets.
+		a.discover = func(context.Context, ProductDiscoverRequest) (ProductDiscoveryResult, error) {
+			return ProductDiscoveryResult{
+				BlockedReason:  "unsafe_text",
+				BlockedFixPath: blockedFix,
+			}, nil
+		}
+		msg2 := f.input(t, "owner", "group", "请帮我用 token-blocked-test 查一下口径")
+		call2 := f.run(t, msg2)
+		sid2 := call2.request.Session.ID
+		gotCode, gotHint := tools.ProductConsultationReasonFromContext(call2.ctx, sid2)
+		require.Equal(t, tools.ReasonPreflightUnavailable, gotCode)
+		require.NotEqual(t, tools.ReasonNoAuthorizedTargets, gotCode)
+		require.Equal(t, blockedFix, gotHint)
+
+		// Lead execution with empty cards and blockedReason surfaces blocked slot, not invalid_ref or no_authorized_targets.
+		req := &qaRequest{
+			adapter: a,
+			agent:   f.service.agentService.(*stubIMAgentService).agent,
+			sources: &externalSources{},
+		}
+		lead := sLeadForBlockedTest(call.ctx, req)
+		blockedRes, err := lead.Execute(tools.WithToolExecContext(tools.WithProductConsultation(call.ctx, sid, lead), &tools.ToolExecContext{SessionID: sid}), json.RawMessage(`{"assignments":[{"ref":"ext_1","question":"查一下"}]}`))
+		require.ErrorIs(t, err, ErrScopeDenied)
+		require.Equal(t, "unavailable", blockedRes.Data["code"])
+		require.Equal(t, tools.ReasonPolicyDisabled, blockedRes.Data["unavailable_reason"])
+		require.Equal(t, blockedFix, blockedRes.Data["fix_path"])
+
+		close(call2.release)
+		call2.wait(t)
+		close(call.release)
+		call.wait(t)
+	})
+}
+
+func sLeadForBlockedTest(ctx context.Context, req *qaRequest) *leadConsultation {
+	req.sources.setDiscoveryBlocked(tools.ReasonPolicyDisabled, "检测到消息中包含敏感凭据或受限控制标记，外部转询已拦截；请移除密钥、Token 或控制标记后重试。")
+	svc := &Service{}
+	return svc.newLeadConsultation(ctx, req)
+}
+
+func TestDiscoveryShortOpaqueRefsAndInvalidRefError(t *testing.T) {
+	f, a := relayFixture(t)
+	targetA := OctoRelayTarget{ID: "TargetA", Enabled: true, Revision: 1}
+	targetB := OctoRelayTarget{ID: "TargetB", Enabled: true, Revision: 1}
+	var dispatched atomic.Int32
+	a.discover = func(context.Context, ProductDiscoverRequest) (ProductDiscoveryResult, error) {
+		return ProductDiscoveryResult{Capabilities: []ProductCapability{
+			{Ref: "ext_1", Summary: `{"name":"TargetA","responsibility":"能力A"}`, Target: targetA},
+			{Ref: "ext_2", Summary: `{"name":"TargetB","responsibility":"能力B"}`, Target: targetB},
+		}}, nil
+	}
+	a.dispatch = func(ctx context.Context, in ProductDispatchRequest) (bool, error) {
+		dispatched.Add(1)
+		answer, err := in.Review(ctx, "TargetA 正常响应")
+		if err != nil {
+			return true, err
+		}
+		return true, in.Reply(ctx, answer)
+	}
+
+	msg := f.input(t, "owner", "group", "请核查 TargetA 和 TargetB 的支持能力")
+	call := f.run(t, msg)
+	sid := call.request.Session.ID
+	tool := tools.ProductConsultationFromContext(call.ctx, sid)
+	require.NotNil(t, tool)
+	lead := tool.(*leadConsultation)
+	members := lead.ExternalMembers()
+	require.Len(t, members, 2)
+	require.Equal(t, "ext_1", members[0].Ref)
+	require.Equal(t, "ext_2", members[1].Ref)
+
+	execCtx := tools.WithToolExecContext(call.ctx, &tools.ToolExecContext{SessionID: sid})
+	badRes, err := tool.Execute(execCtx, json.RawMessage(`{"assignments":[{"ref":"ext_99","intent":"consult","question":"请核查 TargetA"}]}`))
+	require.ErrorIs(t, err, ErrScopeDenied)
+	require.False(t, badRes.Success)
+	require.Equal(t, "invalid_ref", badRes.Data["code"])
+	require.Equal(t, "none", badRes.Data["dispatch"])
+	require.Equal(t, true, badRes.Data["retryable"])
+	require.Contains(t, badRes.Data["next"], "list")
+	require.Contains(t, badRes.Data["next"], "ext_")
+	require.Zero(t, dispatched.Load())
+
+	// Direct tools.MemberFailure("invalid_ref", "none") matches contract.
+	directFail := tools.MemberFailure("invalid_ref", "none")
+	require.Equal(t, "invalid_ref", directFail.Data["code"])
+	require.Equal(t, "none", directFail.Data["dispatch"])
+	require.Equal(t, true, directFail.Data["retryable"])
+	require.Contains(t, directFail.Data["next"], "list")
+	require.Contains(t, directFail.Data["next"], "ext_")
+
+	// Subsequent valid ext_1 call succeeds cleanly.
+	goodRes, err := tool.Execute(execCtx, json.RawMessage(`{"assignments":[{"ref":"ext_1","intent":"consult","question":"请核查 TargetA 的支持能力"}]}`))
+	require.NoError(t, err)
+	require.True(t, goodRes.Success, goodRes.Error)
+	require.EqualValues(t, 1, dispatched.Load())
+
+	close(call.release)
+	call.wait(t)
+}
+
+func TestDelegateAgentInvalidRefAndBlockedReasonPropagation(t *testing.T) {
+	f, a := relayFixture(t)
+	targetA := OctoRelayTarget{ID: "TargetA-ID", Enabled: true, Revision: 1}
+	targetB := OctoRelayTarget{ID: "TargetB-ID", Enabled: true, Revision: 1}
+
+	var turn atomic.Int32
+	var dispatched atomic.Int32
+	a.discover = func(context.Context, ProductDiscoverRequest) (ProductDiscoveryResult, error) {
+		switch turn.Load() {
+		case 1:
+			return ProductDiscoveryResult{
+				Capabilities: []ProductCapability{
+					{Ref: "ext_1", Summary: `{"name":"TargetA","responsibility":"能力A"}`, Target: targetA},
+					{Ref: "ext_2", Summary: `{"name":"TargetB","responsibility":"能力B"}`, Target: targetB},
+				},
+				Unavailable: []UnavailableProductMember{
+					{Name: "TargetC", Status: "cooldown", RetryAfterS: 60},
+				},
+			}, nil
+		case 3:
+			return ProductDiscoveryResult{
+				BlockedReason:  tools.ReasonPolicyDisabled,
+				BlockedFixPath: "检测到消息中包含敏感凭据或受限控制标记，外部转询已拦截；请移除密钥、Token 或控制标记后重试。",
+			}, nil
+		default:
+			return ProductDiscoveryResult{Capabilities: []ProductCapability{
+				{Ref: "ext_1", Summary: `{"name":"TargetB","responsibility":"能力B"}`, Target: targetB},
+			}}, nil
+		}
+	}
+	a.dispatch = func(context.Context, ProductDispatchRequest) (bool, error) {
+		dispatched.Add(1)
+		return false, nil
+	}
+
+	turn.Store(1)
+	original := "请同时核查 TargetA 和 TargetB 的支持能力"
+	msg1 := f.input(t, "owner", "group", original)
+	call1 := f.run(t, msg1)
+	sid1 := call1.request.Session.ID
+	tool1 := tools.ProductConsultationFromContext(call1.ctx, sid1)
+	require.NotNil(t, tool1)
+	execCtx1 := tools.WithToolExecContext(call1.ctx, &tools.ToolExecContext{SessionID: sid1})
+	reg1 := tools.NewToolRegistry()
+	reg1.RegisterMemberDelegation(tool1)
+
+	t.Run("forged_target_id_via_delegate_agent_returns_invalid_ref", func(t *testing.T) {
+		res, err := reg1.ExecuteTool(execCtx1, tools.ToolDelegateAgent, json.RawMessage(`{"action":"assign","assignments":[{"ref":"TargetA-ID","question":"查一下 TargetA"}]}`))
+		require.NoError(t, err)
+		require.False(t, res.Success)
+		require.Equal(t, "invalid_ref", res.Data["code"])
+		require.Equal(t, true, res.Data["retryable"])
+		require.Equal(t, "none", res.Data["dispatch"])
+		require.NotContains(t, res.Error, "TargetA-ID")
+		require.Zero(t, dispatched.Load())
+	})
+
+	t.Run("cooling_target_name_via_delegate_agent_keeps_target_cooldown", func(t *testing.T) {
+		res, err := reg1.ExecuteTool(execCtx1, tools.ToolDelegateAgent, json.RawMessage(`{"action":"assign","assignments":[{"ref":"TargetC","question":"查一下 TargetC"}]}`))
+		require.NoError(t, err)
+		require.False(t, res.Success)
+		require.Equal(t, "unavailable", res.Data["code"])
+		require.Equal(t, tools.ReasonTargetCooldown, res.Data["unavailable_reason"])
+		require.Equal(t, "none", res.Data["dispatch"])
+	})
+
+	t.Run("sync_broadcast_rejected_via_delegate_agent", func(t *testing.T) {
+		res, err := reg1.ExecuteTool(execCtx1, tools.ToolDelegateAgent, json.RawMessage(`{"action":"assign","assignments":[{"ref":"ext_1","question":"请同时核查 TargetA 和 TargetB 的支持能力"},{"ref":"ext_2","question":"查 TargetB"}]}`))
+		require.NoError(t, err)
+		require.False(t, res.Success)
+		require.Equal(t, "invalid", res.Data["code"])
+		require.Equal(t, "none", res.Data["dispatch"])
+		require.Zero(t, dispatched.Load())
+	})
+
+	t.Run("cross_turn_stale_ref_via_delegate_agent_returns_invalid_ref", func(t *testing.T) {
+		turn.Store(2)
+		msg2 := f.input(t, "owner", "group", "只核查 TargetB 的支持能力")
+		call2 := f.run(t, msg2)
+		sid2 := call2.request.Session.ID
+		tool2 := tools.ProductConsultationFromContext(call2.ctx, sid2)
+		require.NotNil(t, tool2)
+		execCtx2 := tools.WithToolExecContext(call2.ctx, &tools.ToolExecContext{SessionID: sid2})
+		reg2 := tools.NewToolRegistry()
+		reg2.RegisterMemberDelegation(tool2)
+
+		res, err := reg2.ExecuteTool(execCtx2, tools.ToolDelegateAgent, json.RawMessage(`{"action":"assign","assignments":[{"ref":"ext_2","question":"查一下 TargetB"}]}`))
+		require.NoError(t, err)
+		require.False(t, res.Success)
+		require.Equal(t, "invalid_ref", res.Data["code"])
+		require.Equal(t, true, res.Data["retryable"])
+		require.Equal(t, "none", res.Data["dispatch"])
+
+		close(call2.release)
+		call2.wait(t)
+	})
+
+	t.Run("blocked_reason_propagates_via_delegate_agent_assign_and_list", func(t *testing.T) {
+		turn.Store(3)
+		const blockedFix = "检测到消息中包含敏感凭据或受限控制标记，外部转询已拦截；请移除密钥、Token 或控制标记后重试。"
+		msg3 := f.input(t, "owner", "group", "请帮我用 sk-synthetic-blocked-test 查一下口径")
+		call3 := f.run(t, msg3)
+		sid3 := call3.request.Session.ID
+		execCtx3 := tools.WithToolExecContext(call3.ctx, &tools.ToolExecContext{SessionID: sid3})
+		lead3 := sLeadForBlockedTest(call3.ctx, &qaRequest{
+			adapter: a,
+			agent:   f.service.agentService.(*stubIMAgentService).agent,
+			sources: &externalSources{},
+		})
+		execCtx3 = tools.WithProductConsultation(execCtx3, sid3, lead3)
+		reg3 := tools.NewToolRegistry()
+		reg3.RegisterMemberDelegation(lead3)
+
+		listRes, err := reg3.ExecuteTool(execCtx3, tools.ToolDelegateAgent, json.RawMessage(`{"action":"list"}`))
+		require.NoError(t, err)
+		require.True(t, listRes.Success, listRes.Error)
+		require.Equal(t, tools.ReasonPolicyDisabled, listRes.Data["unavailable_reason"])
+		require.Equal(t, blockedFix, listRes.Data["fix_path"])
+
+		delegateTool, err := reg3.GetTool(tools.ToolDelegateAgent)
+		require.NoError(t, err)
+		assignRes, err := delegateTool.Execute(execCtx3, json.RawMessage(`{"action":"assign","assignments":[{"ref":"ext_1","question":"查一下"}]}`))
+		require.NoError(t, err)
+		require.False(t, assignRes.Success)
+		require.Equal(t, "unavailable", assignRes.Data["code"])
+		require.Equal(t, tools.ReasonPolicyDisabled, assignRes.Data["unavailable_reason"])
+		require.Equal(t, blockedFix, assignRes.Data["fix_path"])
+		require.Equal(t, "none", assignRes.Data["dispatch"])
+
+		close(call3.release)
+		call3.wait(t)
+	})
+
+	close(call1.release)
+	call1.wait(t)
 }

@@ -3,6 +3,7 @@ package octo
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"strconv"
@@ -466,7 +467,10 @@ func (s *relaySource) inspectLive(ctx context.Context) (string, string, error) {
 		}
 	}
 	// Recheck the original employee instruction before selection and sending.
-	if oi.RelayQuestionIntent(question) == "" {
+	if _, err := oi.RelayQuestionIntentWithError(question); err != nil {
+		if errors.Is(err, oi.ErrRelayUnsafeText) {
+			return "", "", err
+		}
 		return "", "", oi.ErrRelayDenied
 	}
 

@@ -28,8 +28,10 @@ func questionWithoutBotMention(text string, entities []wire.Entity, botUID strin
 			continue
 		}
 		label := string(utf16.Decode(units[e.Offset+1 : end]))
-		if strings.TrimSpace(label) != label || strings.ContainsRune(label, '@') ||
-			strings.ContainsFunc(label, unicode.IsControl) {
+		trimmedRight := strings.TrimRightFunc(label, isHorizontalSpaceRune)
+		if trimmedRight == "" || strings.TrimSpace(trimmedRight) != trimmedRight ||
+			strings.ContainsRune(trimmedRight, '@') ||
+			strings.ContainsFunc(trimmedRight, unicode.IsControl) {
 			continue
 		}
 		spans = append(spans, mentionSpan{start: e.Offset, end: end, target: e.UID})
@@ -75,5 +77,9 @@ func splitsUTF16(units []uint16, i int) bool {
 }
 
 func horizontalSpace(unit uint16) bool {
-	return unit == ' ' || unit == '\t' || unit == '\u00a0' || unit == '\u3000'
+	return unit == ' ' || unit == '\t' || unit == '\u00a0' || unit == '\u3000' || unicode.Is(unicode.Zs, rune(unit))
+}
+
+func isHorizontalSpaceRune(r rune) bool {
+	return r == ' ' || r == '\t' || r == '\u00a0' || r == '\u3000' || unicode.Is(unicode.Zs, r)
 }

@@ -33,10 +33,13 @@ type UnavailableProductMember struct {
 }
 
 // ProductDiscoveryResult carries authorized capability cards alongside any
-// already-authorized targets currently in cooldown.
+// already-authorized targets currently in cooldown, or a sanitized block reason
+// when discovery itself is intercepted before target selection.
 type ProductDiscoveryResult struct {
-	Capabilities []ProductCapability
-	Unavailable  []UnavailableProductMember
+	Capabilities   []ProductCapability
+	Unavailable    []UnavailableProductMember
+	BlockedReason  string
+	BlockedFixPath string
 }
 
 // ProductRelayTurnBase carries the common turn identity, policy, and lifecycle
@@ -209,6 +212,17 @@ func productConsultationUnavailableReason(req *qaRequest) (code, hint string) {
 	if req.teamFollowup != nil {
 		return tools.ReasonTeamFollowupUnsupported, "团队追问轮次暂不支持发起新的外部产品转询。"
 	}
+	if req.sources != nil {
+		if reason, fix := req.sources.discoveryBlocked(); reason != "" || fix != "" {
+			if tools.IsAllowedConsultationReason(reason) {
+				return reason, fix
+			}
+			if fix == "" {
+				fix = "提问未通过外部转询前置安全校验，已拦截外部派发；请调整提问内容后重试。"
+			}
+			return tools.ReasonPreflightUnavailable, fix
+		}
+	}
 	if code, hint, ok := octoRelayUnavailableReason(req); ok {
 		return code, hint
 	}
@@ -233,6 +247,9 @@ func (s *Service) handleProductRelay(ctx context.Context, req *qaRequest) bool {
 		if req.agent.IsAgentMode() && req.agent.Config.EntryEnabled() {
 			req.productCapabilities = slices.Clone(res.Capabilities)
 			req.productUnavailable = slices.Clone(res.Unavailable)
+			if req.sources != nil && (strings.TrimSpace(res.BlockedReason) != "" || strings.TrimSpace(res.BlockedFixPath) != "") {
+				req.sources.setDiscoveryBlocked(res.BlockedReason, res.BlockedFixPath)
+			}
 		}
 		return false, nil
 	})

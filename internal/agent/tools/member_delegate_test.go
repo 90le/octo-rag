@@ -860,10 +860,9 @@ func TestMemberDelegateRejectsForgedAndCoolingTargetDispatch(t *testing.T) {
 			wantUnavailableBy: ReasonTargetCooldown,
 		},
 		{
-			name:              "forged_unknown_ref",
-			raw:               `{"action":"assign","assignments":[{"ref":"forged-ref","question":"越权查询","intent":"consult"}]}`,
-			wantCode:          "unavailable",
-			wantUnavailableBy: ReasonNoAuthorizedTargets,
+			name:     "forged_unknown_ref",
+			raw:      `{"action":"assign","assignments":[{"ref":"forged-ref","question":"越权查询","intent":"consult"}]}`,
+			wantCode: "invalid_ref",
 		},
 		{
 			name:     "internal_prefix_impersonating_cooling_target",

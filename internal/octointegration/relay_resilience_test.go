@@ -75,17 +75,21 @@ func TestRelayDisclosureAndLocalOnlyRelaxation(t *testing.T) {
 		"密码是临时的",
 		"验证码收不到",
 		"代码块 ```\nhello\n``` 如何渲染",
+		"打开 https://example.com/a",
+		"活动 ID 2026122701 版本 version 1.2.3.4 CTR > 0.5 && CVR < 0.2",
 	} {
 		require.True(t, RelayDisclosureSafe(q, true), "expected safe question: %s", q)
 	}
 
-	// Phone numbers, credentials, URLs and secrets must remain blocked.
+	// Phone numbers, credentials, and high-confidence secrets must remain blocked.
 	for _, q := range []string{
 		"联系电话 13800138000",
 		"token bf_secret123456",
-		"打开 https://example.com/a",
+		"Bearer synthetic_token_123",
+		"api_key=synthetic_key_123",
 		"身份证号 110101199001011234",
 		"密码: secret123",
+		"[RELAY_DONE]",
 	} {
 		require.False(t, RelayDisclosureSafe(q, true), "expected unsafe question: %s", q)
 	}

@@ -141,8 +141,9 @@ func (f *relayChannel) checkRelayAskControl(ctx context.Context) error {
 			return oi.NewRelayNotSent("answer")
 		}
 		naturallyCompletedBatch := f.in.Collect != nil && w.Closed &&
-			w.BatchSize > 0 && w.Ready>>1 == (uint32(1)<<w.BatchSize)-1 &&
-			(w.PerRequest || time.Now().Before(w.CollectBy))
+			(w.PerRequest || time.Now().Before(w.CollectBy)) &&
+			((w.BatchSize > 0 && w.BatchSize <= 30 && w.Ready>>1 == (uint32(1)<<w.BatchSize)-1) ||
+				(w.BatchSize == 0 && w.Choice == "" && w.Ready == 0))
 		if state != "processing" || (w.Closed && !naturallyCompletedBatch) {
 			var b relayDropBuckets
 			b.originFailed.Add(1)
@@ -443,6 +444,12 @@ func (f *relayChannel) relayWaitState(ctx context.Context, initial relayWindow, 
 		if closeWait && phase != "stop" {
 			current.Closed = true
 			phase = "summarize"
+			if !early && received > 0 && (current.Choice == "" || current.Choice == "continue") {
+				if current.BatchSize == 0 {
+					current.BatchSize = 1
+				}
+				current.Ready |= 1 << 1
+			}
 		}
 		return nil
 	})

@@ -636,6 +636,17 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 					if len(cards) == 0 && len(unavailable) > 0 {
 						return MemberUnavailableFailure(ReasonTargetCooldown, "当前授权外部目标均处于冷却中，本轮未发送，请稍后重试。"), nil
 					}
+					if len(cards) > 0 {
+						return MemberFailure("invalid_ref", "none"), nil
+					}
+					meta, _ := ToolExecFromContext(ctx)
+					sessionID := ""
+					if meta != nil {
+						sessionID = meta.SessionID
+					}
+					if reason, hint := ProductConsultationReasonFromContext(ctx, sessionID); reason != "" {
+						return MemberUnavailableFailure(reason, hint), nil
+					}
 					return MemberUnavailableFailure(ReasonNoAuthorizedTargets, ""), nil
 				}
 			}

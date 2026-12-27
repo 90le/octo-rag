@@ -651,7 +651,7 @@ var sensitivePatterns = []*regexp.Regexp{
 // relayDisclosurePatterns mirrors sensitivePatterns for outbound relay checks,
 // except CJK secret keywords require an explicit assignment delimiter ([:=＝：])
 // so ordinary prose such as "如何修改密码", "密码是临时的", and "验证码收不到"
-// is not falsely blocked.
+// is not falsely blocked, and generic 40+ char IDs/SHAs are permitted.
 var relayDisclosurePatterns = []*regexp.Regexp{
 	regexp.MustCompile(`\bsk-[A-Za-z0-9_\-]{16,}`),
 	regexp.MustCompile(`\bsk_(live|test)_[A-Za-z0-9]{16,}`),
@@ -661,13 +661,14 @@ var relayDisclosurePatterns = []*regexp.Regexp{
 	regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9\-]{10,}`),
 	regexp.MustCompile(`\bAIza[0-9A-Za-z_\-]{35}`),
 	regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`),
+	regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._\-+/=]+`),
+	regexp.MustCompile(`\bbf_[A-Za-z0-9_\-]+`),
 	regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|token|api[_\- ]?key|access[_\- ]?key)\b` +
 		`\s*[:=＝：]\s*[^\s，。、；：！？,;]+`),
 	regexp.MustCompile(`(密码|口令|密钥|秘钥)\s*[:=＝：]\s*[^\s，。、；：！？,;]+`),
 	regexp.MustCompile(`\b[1-9]\d{5}(19|20)\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\d{3}[\dXx]\b`),
 	regexp.MustCompile(`\b\d{4}[ \-]?\d{4}[ \-]?\d{4}[ \-]?\d{2,7}\b`),
 	regexp.MustCompile(`\b1[3-9]\d{9}\b`),
-	regexp.MustCompile(`\b[A-Za-z0-9_\-]{40,}\b`),
 }
 
 // RedactedMemoryPlaceholder replaces removed material. It is visible on purpose:
