@@ -69,6 +69,8 @@ export interface SyncResultDetail {
   skipped_unsupported?: number
   unsupported_samples?: string[]
   failed?: number
+  quarantined_count?: number
+  quarantined_samples?: SyncItemError[]
   /** Per-item failure samples (capped); localised in the sync-log drawer. */
   errors?: SyncItemError[]
   /** Per-item source-deletion samples (capped); shown in the sync-log drawer. */
@@ -526,6 +528,9 @@ export interface LocalSourceFileState {
   has_previous: boolean
   observed_at: string
   ocr_failed_images?: number
+  quarantined?: boolean
+  fail_count?: number
+  next_retry_at?: string
 }
 export interface LocalSourceFilePage {
   items: LocalSourceFileState[]
@@ -535,6 +540,13 @@ export interface LocalSourceFilePage {
 }
 export function getLocalSourceFiles(id: string, status = '', offset = 0) {
   return get(`/api/v1/datasource/${encodeURIComponent(id)}/local-files`, { params: { status, offset } })
+}
+
+export function unquarantineLocalSourceFiles(id: string, paths?: string[]) {
+  return post<{ unquarantined: number }>(
+    `/api/v1/datasource/${encodeURIComponent(id)}/local-files/unquarantine`,
+    { paths: paths ?? [] },
+  )
 }
 
 export function pauseDataSource(id: string) {

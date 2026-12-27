@@ -193,6 +193,7 @@ func TestOctoWorkspaceExtensionsRetainRoutePolicies(t *testing.T) {
 			"GET /datasource/:id/local-deletion-review",
 			"POST /datasource/:id/local-deletion-review/confirm",
 			"GET /datasource/:id/local-files",
+			"POST /datasource/:id/local-files/unquarantine",
 		},
 	}
 	got := make(map[types.APIKeyCapability][]string)
@@ -232,7 +233,7 @@ func TestOctoWorkspaceExtensionsRetainRoutePolicies(t *testing.T) {
 	// containing a static segment next to the native /:id routes.
 	for _, path := range []string{
 		"/im-channels/octo-private-preview", "/im-channels/id/octo-permissions", "/datasource/github/discover",
-		"/datasource/id/delete", "/datasource/id/restart-recovery",
+		"/datasource/id/delete", "/datasource/id/restart-recovery", "/datasource/id/local-files/unquarantine",
 	} {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPost, "/api/v1"+path, nil)

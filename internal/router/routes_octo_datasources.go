@@ -46,5 +46,6 @@ func NewOctoDataSourceRoutes(h *handler.DataSourceHandler, roots *handler.LocalR
 		ds.GET("/:id/local-deletion-review", g.Admin(), h.LocalDeletionReview)
 		ds.POST("/:id/local-deletion-review/confirm", g.Admin(), h.ConfirmLocalDeletionReview)
 		ds.GET("/:id/local-files", g.Viewer(), h.LocalFileStates)
+		ds.POST("/:id/local-files/unquarantine", g.Admin(), h.LocalUnquarantineFiles)
 	}, nil
 }

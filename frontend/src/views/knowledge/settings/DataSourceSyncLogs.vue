@@ -148,7 +148,17 @@ function duration(log: SyncLog) {
 }
 
 function hasPills(log: SyncLog) {
-  return log.items_created > 0 || log.items_updated > 0 || log.items_deleted > 0 || log.items_skipped > 0 || log.items_failed > 0
+  return log.items_created > 0 || log.items_updated > 0 || log.items_deleted > 0 || log.items_skipped > 0 || log.items_failed > 0 || quarantinedCount(log) > 0
+}
+
+function quarantinedCount(log: SyncLog): number {
+  const count = log.result?.quarantined_count ?? 0
+  const sampleLen = log.result?.quarantined_samples?.length ?? 0
+  return Math.max(count, sampleLen)
+}
+
+function quarantinedItems(log: SyncLog): SyncItemError[] {
+  return (log.result?.quarantined_samples || []).slice(0, FAILED_ITEMS_CAP)
 }
 
 // Cap the per-item failure list so a sync that failed thousands of documents
@@ -314,6 +324,7 @@ const groupedLogs = computed(() => {
                 <span v-if="log.items_deleted > 0" class="pill deleted">-{{ log.items_deleted }}</span>
                 <span v-if="log.items_skipped > 0" class="pill skipped">{{ log.items_skipped }} {{ t('datasource.logMetric.skipped') }}</span>
                 <span v-if="log.items_failed > 0" class="pill failed">{{ log.items_failed }} {{ t('datasource.logMetric.failed') }}</span>
+                <span v-if="quarantinedCount(log) > 0" class="pill quarantined">{{ quarantinedCount(log) }} {{ t('storageSpaces.quarantinedShort') }}</span>
               </div>
 
               <div
@@ -402,6 +413,24 @@ const groupedLogs = computed(() => {
                   <div v-for="name in log.result.unsupported_samples || []" :key="name" class="tl-failed-item">{{ name }}</div>
                   <div v-if="log.result.skipped_unsupported > (log.result.unsupported_samples?.length || 0)" class="tl-failed-more">{{ t('storageSpaces.ignoredMore') }}</div>
                 </div>
+                <div v-if="quarantinedCount(log) > 0" class="tl-quarantined">
+                  <div class="tl-quarantined-header">
+                    <t-tag size="small" theme="warning" variant="light">
+                      {{ t('storageSpaces.quarantinedCount', { count: quarantinedCount(log) }) }}
+                    </t-tag>
+                  </div>
+                  <div
+                    v-for="(e, i) in quarantinedItems(log)"
+                    :key="i"
+                    class="tl-quarantined-item"
+                    :title="formatSyncError(e)"
+                  >
+                    {{ formatSyncError(e) }}
+                  </div>
+                  <div v-if="quarantinedCount(log) > quarantinedItems(log).length" class="tl-quarantined-more">
+                    {{ t('storageSpaces.quarantinedMore', { n: quarantinedCount(log) - quarantinedItems(log).length }) }}
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -424,7 +453,7 @@ const groupedLogs = computed(() => {
   </t-drawer>
 </template>
 
-<style scoped>
+<style scoped lang="less">
 .logs-empty {
   display: flex;
   flex-direction: column;
@@ -625,6 +654,7 @@ const groupedLogs = computed(() => {
 .pill.deleted { background: var(--td-warning-color-1); color: var(--td-warning-color); }
 .pill.skipped { background: var(--td-bg-color-component); color: var(--td-text-color-placeholder); }
 .pill.failed { background: var(--td-error-color-1); color: var(--td-error-color); }
+.pill.quarantined { background: var(--td-warning-color-1); color: var(--td-warning-color-7); }
 
 /* --- Expanded detail --- */
 .tl-detail {
@@ -712,6 +742,41 @@ const groupedLogs = computed(() => {
   font-size: var(--app-text-xs);
   color: var(--td-text-color-placeholder);
   padding: 2px 8px;
+}
+
+.tl-quarantined {
+  margin-top: var(--app-space-2);
+  padding: var(--app-space-2) var(--app-space-3);
+  border-radius: var(--app-radius-sm);
+  border: 1px solid var(--td-warning-color-3);
+  background: var(--td-warning-color-1);
+  display: flex;
+  flex-direction: column;
+  gap: var(--app-space-1);
+}
+
+.tl-quarantined-header {
+  display: flex;
+  align-items: center;
+  gap: var(--app-space-2);
+}
+
+.tl-quarantined-item {
+  font-size: var(--app-text-xs);
+  line-height: 1.5;
+  color: var(--td-text-color-secondary);
+  padding: 2px var(--app-space-2);
+  border-left: 2px solid var(--td-warning-color-4);
+  background: var(--td-bg-color-container);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tl-quarantined-more {
+  font-size: var(--app-text-xs);
+  color: var(--td-text-color-placeholder);
+  padding: 2px var(--app-space-2);
 }
 
 /* --- Drawer header --- */

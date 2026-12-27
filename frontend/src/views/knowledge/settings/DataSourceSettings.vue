@@ -141,6 +141,11 @@ function openLogs(ds: DataSource) {
   logsVisible.value = true
 }
 
+function openLocalFiles(ds: DataSource) {
+  localFilesSource.value = ds
+  localFilesVisible.value = true
+}
+
 function openDeleteDialog(ds: DataSource) {
   deletingDs.value = ds
   deleteVisible.value = true
@@ -282,6 +287,11 @@ function skippedCount(source?: SourceSummary) {
   return Object.values(source?.skipped || {}).reduce((total, count) => total + count, 0)
 }
 
+function quarantinedCount(ds: DataSource): number {
+  const count = ds.latest_sync_log?.result?.quarantined_count ?? ds.last_sync_result?.quarantined_count ?? 0
+  return typeof count === 'number' && count > 0 ? count : 0
+}
+
 function onEditorSaved() {
   editorVisible.value = false
   loadList()
@@ -363,7 +373,7 @@ onBeforeUnmount(stopPolling)
                       <t-dropdown-item @click="openLogs(ds)">
                         <t-icon name="root-list" /> {{ t('datasource.logs') }}
                       </t-dropdown-item>
-                      <t-dropdown-item v-if="ds.type === 'local_folder' && ds.config?.settings?.mode !== 'source'" @click="localFilesSource = ds; localFilesVisible = true">
+                      <t-dropdown-item v-if="ds.type === 'local_folder' && ds.config?.settings?.mode !== 'source'" @click="openLocalFiles(ds)">
                         <t-icon name="file" /> {{ t('storageSpaces.fileStatusTitle') }}
                       </t-dropdown-item>
                       <t-dropdown-item v-if="canManageDataSource && ds.type === 'local_folder' && ds.sync_deletions" @click="deletionReviewSource = ds; deletionReviewVisible = true">
@@ -446,6 +456,15 @@ onBeforeUnmount(stopPolling)
               <t-icon name="error-circle-filled" size="14px" />
               <span>{{ ds.error_message }}</span>
             </div>
+            <button
+              v-if="ds.type === 'local_folder' && quarantinedCount(ds) > 0"
+              type="button"
+              class="ds-card__quarantine"
+              @click.stop="openLocalFiles(ds)"
+            >
+              <t-icon name="error-circle-filled" size="14px" />
+              <span>{{ t('storageSpaces.quarantinedBanner', { count: quarantinedCount(ds) }) }}</span>
+            </button>
             <div v-if="ds.type === 'local_folder' && ds.config?.settings?.mode === 'source'" class="ds-card__snapshot" @click.stop>
               <template v-if="sourceSummaries[ds.id]?.snapshot_id">
                 <span>{{ t('datasource.source.indexedCount', { count: sourceSummaries[ds.id].file_count }) }}</span>
@@ -455,7 +474,7 @@ onBeforeUnmount(stopPolling)
               <t-button variant="text" size="small" @click.stop="sourceId=ds.id;sourceVisible=true">{{ t('datasource.source.browse') }}</t-button>
             </div>
             <div v-if="ds.type === 'local_folder'" class="ds-card__quick-actions" @click.stop>
-              <t-button v-if="ds.config?.settings?.mode !== 'source'" variant="text" size="small" @click.stop="localFilesSource = ds; localFilesVisible = true">{{ t('storageSpaces.fileStatusTitle') }}</t-button>
+              <t-button v-if="ds.config?.settings?.mode !== 'source'" variant="text" size="small" @click.stop="openLocalFiles(ds)">{{ t('storageSpaces.fileStatusTitle') }}</t-button>
               <t-button variant="text" size="small" @click.stop="openLogs(ds)">{{ t('datasource.logs') }}</t-button>
             </div>
           </div>
@@ -527,7 +546,13 @@ onBeforeUnmount(stopPolling)
       :data-source-name="logsDsName"
     />
     <LocalDeletionReviewDialog v-model:visible="deletionReviewVisible" :source="deletionReviewSource" @completed="loadList(true)" />
-    <LocalSourceFilesDrawer v-model:visible="localFilesVisible" :source="localFilesSource" :can-manage="canManageDataSource" @sync="handleSync" />
+    <LocalSourceFilesDrawer
+      v-model:visible="localFilesVisible"
+      :source="localFilesSource"
+      :can-manage="canManageDataSource"
+      @sync="handleSync"
+      @unquarantined="loadList(true)"
+    />
   </div>
   <SourceBrowserDrawer v-model:visible="sourceVisible" :kb-id="kbId" :initial-source-id="sourceId" />
   <DataSourceDeleteDialog
@@ -876,6 +901,43 @@ onBeforeUnmount(stopPolling)
     font-size: var(--app-text-sm);
     line-height: 1.45;
     text-align: left;
+
+    span {
+      min-width: 0;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+  }
+
+  &__quarantine {
+    display: flex;
+    align-items: center;
+    gap: var(--app-space-2);
+    width: 100%;
+    min-width: 0;
+    margin-top: var(--app-space-2);
+    padding: var(--app-space-2) var(--app-space-3);
+    border: 1px solid var(--td-warning-color-3);
+    border-radius: var(--app-radius-sm);
+    background: var(--td-warning-color-1);
+    color: var(--td-warning-color-7);
+    font: inherit;
+    font-size: var(--app-text-sm);
+    line-height: 1.45;
+    text-align: left;
+    cursor: pointer;
+    transition: background var(--app-motion-fast) ease, border-color var(--app-motion-fast) ease;
+
+    &:hover,
+    &:focus-visible {
+      background: var(--td-warning-color-2);
+      border-color: var(--td-warning-color-4);
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--td-warning-color);
+      outline-offset: 2px;
+    }
 
     span {
       min-width: 0;

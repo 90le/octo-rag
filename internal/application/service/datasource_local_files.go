@@ -5,12 +5,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
+	"strings"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/datasource"
 	"github.com/Tencent/WeKnora/internal/datasource/connector/localfolder"
 	"github.com/Tencent/WeKnora/internal/datasource/snapshot"
 	"github.com/Tencent/WeKnora/internal/types"
 )
+
+// ErrLocalUnquarantineSyncRunning is returned when an operator attempts to clear
+// local file quarantine state while a sync is actively running on that source.
+var ErrLocalUnquarantineSyncRunning = errors.New("cannot unquarantine local files while a sync is running")
 
 // Folder access is required for snapshots too. It must not depend on the
 // document connector's ability to persist per-file observations.
@@ -58,7 +65,10 @@ type localDocumentHandler struct {
 	selection string
 }
 
-var _ datasource.OutcomeStreamHandler = (*localDocumentHandler)(nil)
+var (
+	_ datasource.OutcomeStreamHandler    = (*localDocumentHandler)(nil)
+	_ datasource.QuarantineStreamHandler = (*localDocumentHandler)(nil)
+)
 
 func (h *streamSyncHandler) forConnector(sc datasource.StreamingConnector) (datasource.StreamHandler, error) {
 	if h.ds.Type != localfolder.Type {
@@ -129,6 +139,59 @@ func (h *localDocumentHandler) IsCurrent(ctx context.Context, externalID, versio
 }
 
 func (h *localDocumentHandler) DeletionsEnabled() bool { return h.ds.SyncDeletions }
+
+func (h *localDocumentHandler) IsScheduledSync() bool { return h.scheduledSync }
+
+func (h *localDocumentHandler) IsForceFullSync() bool { return h.forceFull }
+
+// RecordQuarantinedItem records a local file skipped due to active backoff or
+// persistent quarantine without inflating generic Skipped/Failed/Total counts.
+func (h *localDocumentHandler) RecordQuarantinedItem(
+	ctx context.Context,
+	itemPath, reason string,
+	quarantined bool,
+) error {
+	if err := h.checkAccess(ctx); err != nil {
+		return err
+	}
+	code := strings.TrimSpace(reason)
+	if code == "" {
+		code = "ingest_failed"
+	}
+	title := sanitizeLocalQuarantineTitle(itemPath)
+	msg := "File temporarily deferred for retry backoff"
+	if quarantined {
+		msg = "File quarantined after repeated failures; replace file or unquarantine to retry"
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.result.QuarantinedCount++
+	if len(h.result.QuarantinedSamples) < maxSyncResultErrors {
+		h.result.QuarantinedSamples = append(h.result.QuarantinedSamples, types.SyncItemError{
+			Title:   title,
+			Code:    code,
+			Message: msg,
+		})
+	}
+	return nil
+}
+
+func sanitizeLocalQuarantineTitle(itemPath string) string {
+	normalized := normalizeLocalRelativePath(itemPath)
+	if normalized == "" {
+		return path.Base(strings.ReplaceAll(strings.TrimSpace(itemPath), "\\", "/"))
+	}
+	return normalized
+}
+
+func normalizeLocalRelativePath(raw string) string {
+	cleaned := path.Clean(strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/"))
+	cleaned = strings.TrimPrefix(cleaned, "./")
+	if cleaned == "" || cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || path.IsAbs(cleaned) {
+		return ""
+	}
+	return cleaned
+}
 
 const corruptArchiveMessage = "Incomplete archive or CRC mismatch. Replace the file or run a manual sync."
 
@@ -224,5 +287,128 @@ func (s *DataSourceService) ListLocalFileStates(
 	if err != nil {
 		return nil, err
 	}
-	return local.ListFileStates(ctx, tenant, ds.ID, snapshot.Selection(config), status, offset)
+	page, err := local.ListFileStates(ctx, tenant, ds.ID, snapshot.Selection(config), status, offset)
+	if err != nil {
+		return nil, err
+	}
+	if page != nil && len(page.Items) > 0 {
+		if cursor, cursorErr := ds.ParseSyncCursor(); cursorErr == nil && cursor != nil {
+			q := types.ParseLocalQuarantine(cursor)
+			if len(q) > 0 {
+				for i := range page.Items {
+					entry, ok := q[page.Items[i].Path]
+					if !ok {
+						if norm := normalizeLocalRelativePath(page.Items[i].Path); norm != "" {
+							entry, ok = q[norm]
+						}
+					}
+					if !ok {
+						continue
+					}
+					if entry.Quarantined || !entry.NextRetryAt.IsZero() {
+						page.Items[i].Quarantined = entry.Quarantined
+						page.Items[i].FailCount = entry.FailCount
+						if !entry.NextRetryAt.IsZero() {
+							retryAt := entry.NextRetryAt.UTC()
+							page.Items[i].NextRetryAt = &retryAt
+						}
+					}
+				}
+			}
+		}
+	}
+	return page, nil
+}
+
+// UnquarantineLocalFiles clears persisted backoff/quarantine entries for all
+// (when paths is empty) or selected relative paths of a local folder document source.
+func (s *DataSourceService) UnquarantineLocalFiles(
+	ctx context.Context,
+	sourceID string,
+	paths []string,
+) (int, error) {
+	tenant, ok := types.TenantIDFromContext(ctx)
+	if !ok || tenant == 0 {
+		return 0, errors.New("workspace context missing")
+	}
+	ds, err := s.GetDataSource(ctx, sourceID)
+	if err != nil || ds == nil || ds.ID != sourceID || ds.TenantID != tenant || ds.Type != localfolder.Type {
+		return 0, errors.New("source unavailable")
+	}
+	config, err := ds.ParseConfig()
+	if err != nil || config == nil || snapshot.IsSource(config) {
+		return 0, errors.New("document source unavailable")
+	}
+	if s.syncLogRepo != nil {
+		running, runErr := s.syncLogRepo.HasRunningSync(ctx, ds.ID)
+		if runErr != nil {
+			return 0, fmt.Errorf("cannot verify active sync state: %w", runErr)
+		}
+		if running {
+			return 0, ErrLocalUnquarantineSyncRunning
+		}
+	}
+	cursor, err := ds.ParseSyncCursor()
+	if err != nil {
+		return 0, fmt.Errorf("invalid source cursor: %w", err)
+	}
+	if cursor == nil {
+		return 0, nil
+	}
+	q := types.ParseLocalQuarantine(cursor)
+	if len(q) == 0 {
+		return 0, nil
+	}
+
+	count := 0
+	resetEntry := func(key string, entry types.LocalFileQuarantineEntry) {
+		if !entry.Quarantined && entry.FailCount == 0 && entry.NextRetryAt.IsZero() {
+			return
+		}
+		if entry.Path == "" {
+			entry.Path = key
+		}
+		entry.Quarantined = false
+		entry.FailCount = 0
+		entry.NextRetryAt = time.Time{}
+		entry.Reason = ""
+		q[key] = entry
+		count++
+	}
+	if len(paths) == 0 {
+		for key, entry := range q {
+			resetEntry(key, entry)
+		}
+	} else {
+		targets := make(map[string]bool, len(paths))
+		for _, raw := range paths {
+			if norm := normalizeLocalRelativePath(raw); norm != "" {
+				targets[norm] = true
+			}
+		}
+		if len(targets) == 0 {
+			return 0, nil
+		}
+		for key, entry := range q {
+			normKey := normalizeLocalRelativePath(key)
+			if !targets[key] && (normKey == "" || !targets[normKey]) {
+				continue
+			}
+			resetEntry(key, entry)
+		}
+	}
+	if count == 0 {
+		return 0, nil
+	}
+
+	types.SetLocalQuarantine(cursor, q)
+	cursorJSON, err := cursor.ToJSON()
+	if err != nil {
+		return 0, fmt.Errorf("encode source cursor: %w", err)
+	}
+	ds.LastSyncCursor = cursorJSON
+	if err := s.dsRepo.UpdateSyncState(ctx, ds); err != nil {
+		return 0, fmt.Errorf("persist unquarantine cursor: %w", err)
+	}
+	return count, nil
 }
