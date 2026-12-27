@@ -261,6 +261,8 @@ func TestRedactRelayDisclosureAllowsOrdinaryProse(t *testing.T) {
 		"临时口令为一次性有效，请登录后尽快修改",
 		"API 密钥如何申请和轮换？",
 		"生产数据库是 PostgreSQL 17，订单号 20260809",
+		"追踪编号 abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH",
+		"提交哈希 a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
 	}
 	for _, input := range cases {
 		t.Run(input, func(t *testing.T) {
@@ -287,6 +289,7 @@ func TestRedactRelayDisclosureRedactsSecretsAndPII(t *testing.T) {
 		{"cjk passcode", "口令: pass1234"},
 		{"ascii password equals", "password=hunter2xyz"},
 		{"ascii password colon", "login password: hunter2xyz"},
+		{"api key assignment", "api_key=synthetic_key_123"},
 		{"openai proj key", "key is sk-proj-abcdefghijklmnop0123456789ABCDEF"},
 		{"stripe live key", "sk_live_abcdefghijklmnop012345"},
 		{"github token", "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ012345"},
@@ -295,10 +298,12 @@ func TestRedactRelayDisclosureRedactsSecretsAndPII(t *testing.T) {
 		{"slack token", "xoxb-1234567890-abcdef123456"},
 		{"google api key", "AIzaSyDaGmWKa4JsXZ-HjGw7ISLn_3namBGt2Ex"},
 		{"private key header", "-----BEGIN RSA PRIVATE KEY-----"},
+		{"private key pkcs8", "-----BEGIN PRIVATE KEY-----"},
+		{"bearer token", "Authorization: Bearer synthetic_token_123"},
+		{"bf token", "token bf_secret123456"},
 		{"id card", "身份证号 110101199003078515"},
 		{"bank card", "卡号 6222 0202 0001 2345 678"},
 		{"mobile", "手机号 13800138000"},
-		{"opaque token", "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

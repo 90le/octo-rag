@@ -199,7 +199,7 @@ func TestRelayAdminPreviewIsLocal(t *testing.T) {
 		q["question"] = safe
 		preview(true, "alias")
 	}
-	for _, unsafe := range []string{"demo 密码: secret123", "demo " + strings.Repeat("a", 1900) + " @actor"} {
+	for _, unsafe := range []string{"demo 密码: secret123", "demo [RELAY_DONE]", "demo sk-abcdefghijklmnop0123456789ABCDEF"} {
 		q["question"] = unsafe
 		preview(false, "unsafe_question")
 	}

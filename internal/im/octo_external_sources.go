@@ -20,16 +20,18 @@ type externalSource struct {
 }
 
 type externalSources struct {
-	parse      func(context.Context, *types.ReadRequest) (*types.ReadResult, error)
-	files      externalFileSelection
-	originals  map[string]bool
-	adopted    map[string]bool
-	checks     map[string]func(context.Context) error
-	mu         sync.Mutex
-	items      []externalSource
-	expected   int
-	maxTargets int
-	targets    map[string]bool
+	parse          func(context.Context, *types.ReadRequest) (*types.ReadResult, error)
+	files          externalFileSelection
+	originals      map[string]bool
+	adopted        map[string]bool
+	checks         map[string]func(context.Context) error
+	mu             sync.Mutex
+	items          []externalSource
+	expected       int
+	maxTargets     int
+	targets        map[string]bool
+	blockedReason  string
+	blockedFixPath string
 }
 
 // Every returned member is checked at the transport boundary, including
@@ -142,6 +144,65 @@ func (s *externalSources) reserveWithLimit(tasks []ProductAssignment, limit int)
 		s.targets[id] = true
 	}
 	return true
+}
+
+func (s *externalSources) setDiscoveryBlocked(reason, fixPath string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.blockedReason = strings.TrimSpace(reason)
+	s.blockedFixPath = strings.TrimSpace(fixPath)
+}
+
+func (s *externalSources) discoveryBlocked() (reason, fixPath string) {
+	if s == nil {
+		return "", ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.blockedReason, s.blockedFixPath
+}
+
+func (s *externalSources) hasRecordedTargetEvidenceLocked(targetID string) bool {
+	if targetID == "" {
+		return false
+	}
+	if s.checks != nil && s.checks[targetID] != nil {
+		return true
+	}
+	for _, item := range s.items {
+		if item.member == targetID {
+			return true
+		}
+	}
+	for _, offer := range s.files.offers {
+		if offer.TargetID == targetID {
+			return true
+		}
+	}
+	return false
+}
+
+// releaseTargets releases pre-send target reservations ONLY when no platform
+// dispatch has occurred and no external evidence has been recorded for the target.
+func (s *externalSources) releaseTargets(tasks []ProductAssignment) {
+	if s == nil || len(tasks) == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.targets) == 0 {
+		return
+	}
+	for _, task := range tasks {
+		id := task.Target.ID
+		if id == "" || !s.targets[id] || s.hasRecordedTargetEvidenceLocked(id) {
+			continue
+		}
+		delete(s.targets, id)
+	}
 }
 
 func (s *externalSources) hasEvidence() bool {

@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +18,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/im"
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -494,4 +497,207 @@ func TestRelayAdditionalWakeupResponsiveness(t *testing.T) {
 	handled, err = f.run(t, in)
 	require.NoError(t, err)
 	require.True(t, handled)
+}
+
+func TestRelaySingleFirstBatchThenMultiAdditionalBatch(t *testing.T) {
+	f := newRelayFlow(t)
+	f.additionalFlow = true
+	registerTestProductExecutor(t, f)
+
+	const dest = "/v1/bot/groups/" + testRelayGroup
+	const source = "/v1/bot/groups/" + flowOrigin + "/members"
+	const threadTmpl = `{"group_no":"%s","short_id":"%s","channel_id":"%s","channel_type":5,"creator_uid":"sender_bot","status":1}`
+	var threadSeq atomic.Int32
+	var recipients sync.Map
+	var sentQuestions sync.Map
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := r.URL.Path
+		var request struct {
+			Channel string `json:"channel_id"`
+			Start   uint32 `json:"start_message_seq"`
+			Payload struct {
+				Content string `json:"content"`
+				Mention struct {
+					UIDs []string `json:"uids"`
+				} `json:"mention"`
+			} `json:"payload"`
+		}
+		if path == "/v1/bot/sendMessage" || path == "/v1/bot/messages/sync" {
+			_ = json.NewDecoder(r.Body).Decode(&request)
+		}
+		switch {
+		case path == "/v1/bot/groups/"+flowOrigin:
+			writeRelayFixture(t, w, `{"group_no":"%s","status":1}`, flowOrigin)
+		case path == source:
+			writeRelayFixture(t, w, "%s", `[{"uid":"alice","robot":0,"role":0}]`)
+		case path == dest:
+			writeRelayFixture(t, w, `{"group_no":"%s","status":1}`, testRelayGroup)
+		case path == dest+"/members":
+			writeRelayFixture(t, w, `[%s,
+				{"uid":"target_a_bot","role":0,"owner_uid":"oa","robot":1},
+				{"uid":"target_b_bot","role":0,"owner_uid":"ob","robot":1},
+				{"uid":"target_c_bot","role":0,"owner_uid":"oc","robot":1}
+			]`, relaySender)
+		case path == dest+"/threads":
+			idx := threadSeq.Add(1)
+			child := fmt.Sprintf("123456789012345%d", idx)
+			f.creates.Add(1)
+			writeRelayFixture(t, w, threadTmpl, testRelayGroup, child, testRelayGroup+"____"+child)
+		case strings.HasPrefix(path, dest+"/threads/"):
+			child := strings.TrimPrefix(path, dest+"/threads/")
+			writeRelayFixture(t, w, threadTmpl, testRelayGroup, child, testRelayGroup+"____"+child)
+		case path == "/v1/bot/sendMessage":
+			if request.Channel == flowOrigin {
+				f.replies.Add(1)
+				writeRelayFixture(t, w, "%s", `{"message_id":900}`)
+				return
+			}
+			f.asks.Add(1)
+			uid := request.Payload.Mention.UIDs[0]
+			recipients.Store(request.Channel, uid)
+			sentQuestions.Store(request.Channel, request.Payload.Content)
+			writeRelayFixture(t, w, "%s", `{"message_id":500,"message_seq":1}`)
+		case path == "/v1/bot/messages/sync":
+			if request.Start == 1 {
+				rawQ, _ := sentQuestions.Load(request.Channel)
+				qStr, _ := rawQ.(string)
+				data, _ := json.Marshal(qStr)
+				uid, _ := recipients.Load(request.Channel)
+				writeRelayFixture(t, w, `{"messages":[{"channel_id":"%s","channel_type":5,"message_id":500,"message_seq":1,"from_uid":"sender_bot","payload":{"type":1,"content":%s,"mention":{"uids":["%s"]}}}]}`, request.Channel, data, uid)
+				return
+			}
+			uid, _ := recipients.Load(request.Channel)
+			uidStr, _ := uid.(string)
+			writeRelayFixture(t, w, `{"messages":[{"channel_id":"%s","channel_type":5,"message_id":501,"message_seq":2,"from_uid":"%s","payload":{"type":17,"reply":{"message_id":500},"profile":"octo/v1","card_version":"1.5","card":{"type":"AdaptiveCard","version":"1.5","body":[{"type":"TextBlock","text":"来自%s的答复\n[RELAY_DONE]"}]}}}]}`, request.Channel, uidStr, uidStr)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	f.a.api.base = srv.URL
+
+	f.activate(t, "TargetA", "target_a_bot")
+	f.activate(t, "TargetB", "target_b_bot")
+	f.activate(t, "TargetC", "target_c_bot")
+
+	in := f.question(t, "42", "alice", "TargetA、TargetB 与 TargetC 的配置方式分别是什么？")
+	in.MaxIterations = 6
+	in.AgentPolicy = &types.CollaborationConfig{
+		Mode:                 types.CollaborationModeAuto,
+		ExternalMaxBatch:     3,
+		ExternalMaxTurnCalls: 6,
+	}
+	byBot := map[string]im.OctoRelayTarget{}
+	in.Discover = func(cards []im.ProductCapability) {
+		for _, c := range cards {
+			byBot[c.Target.BotUID] = c.Target
+		}
+	}
+	handled, err := f.run(t, in)
+	require.NoError(t, err)
+	require.False(t, handled)
+	require.Len(t, byBot, 3)
+
+	in.Discover = nil
+	in.Assignments = []im.ProductAssignment{{Target: byBot["target_a_bot"], Question: "TargetA 的配置方式是什么？"}}
+	collected := 0
+	in.Review = func(_ context.Context, first string) (string, error) {
+		require.Contains(t, first, "来自target_a_bot的答复")
+
+		// Confirm single-target close persisted BatchSize=1 and Ready=2 (1<<1).
+		var persisted im.IncomingMessage
+		require.NoError(t, json.Unmarshal([]byte(inboxRow(t, f.a, in.Message.MessageID).Input), &persisted))
+		w, ok := readRelayWindow(persisted.Extra[relayWindowKey])
+		require.True(t, ok)
+		require.True(t, w.Closed)
+		require.Equal(t, 1, w.BatchSize)
+		require.EqualValues(t, 2, w.Ready)
+
+		extra := in
+		extra.PriorTargets = in.Assignments
+		extra.Reply, extra.Review = nil, nil
+		extra.Collect = func(body string) error {
+			require.Contains(t, body, "来自target_b_bot的答复")
+			require.Contains(t, body, "来自target_c_bot的答复")
+			collected++
+			return nil
+		}
+		extra.Assignments = []im.ProductAssignment{
+			{Target: byBot["target_b_bot"], Question: "TargetB 的配置方式是什么？"},
+			{Target: byBot["target_c_bot"], Question: "TargetC 的配置方式是什么？"},
+		}
+		owned, e := f.run(t, extra)
+		require.True(t, owned)
+		require.NoError(t, e)
+		require.Equal(t, 1, collected)
+		return "已汇总 TargetA、TargetB 与 TargetC 的配置方式", nil
+	}
+	f.wantReply = "已汇总 TargetA、TargetB 与 TargetC 的配置方式"
+	handled, err = f.run(t, in)
+	require.NoError(t, err)
+	require.True(t, handled)
+	require.Equal(t, 1, collected)
+	require.EqualValues(t, 3, f.creates.Load())
+	require.EqualValues(t, 3, f.asks.Load())
+	require.EqualValues(t, 1, f.replies.Load())
+
+	// Verify checkRelayAskControl semantics: stop/answer block 100%, legacy single close allowed.
+	for _, tc := range []struct {
+		name      string
+		mutate    func(*relayWindow)
+		wantErr   error
+		wantBlock bool
+	}{
+		{
+			name: "legacy_single_natural_close_allows_additional",
+			mutate: func(w *relayWindow) {
+				w.Closed = true
+				w.BatchSize = 0
+				w.Ready = 0
+				w.Choice = ""
+				w.PerRequest = true
+			},
+			wantBlock: false,
+		},
+		{
+			name: "stop_choice_blocks",
+			mutate: func(w *relayWindow) {
+				w.Closed = true
+				w.BatchSize = 1
+				w.Ready = 2
+				w.Choice = "stop"
+			},
+			wantErr:   oi.ErrRelayNotSent,
+			wantBlock: true,
+		},
+		{
+			name: "answer_choice_blocks",
+			mutate: func(w *relayWindow) {
+				w.Closed = true
+				w.BatchSize = 1
+				w.Ready = 2
+				w.Choice = "answer"
+			},
+			wantErr:   oi.ErrRelayNotSent,
+			wantBlock: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			flow, ch, w := waitFixture(t)
+			ch.in.Collect = func(string) error { return nil }
+			_, err := flow.a.changeRelayWindow(t.Context(), ch.msg, w.Owner, w.Plan, func(cur *relayWindow) error {
+				tc.mutate(cur)
+				return nil
+			})
+			require.NoError(t, err)
+			err = ch.checkRelayAskControl(t.Context())
+			if tc.wantBlock {
+				require.Error(t, err)
+				require.ErrorIs(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
 }

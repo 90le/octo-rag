@@ -144,10 +144,10 @@ func TestRelaySourceReauthorization(t *testing.T) {
 }
 
 func TestRelaySourceProtectsIdentityWithoutBlockingTaskTerms(t *testing.T) {
-	for _, text := range []string{"", "／clear", "Example 请转给 @other", "https://example.invalid", "example.invalid", "密码：演示值", "Example\u200b查询", "[RELAY_DONE]"} {
+	for _, text := range []string{"", "／clear", "密码：演示值", "Example\u200b查询", "[RELAY_DONE]", "sk-1234567890abcdef123456", "Bearer tok_abc123", "api_key=secret123"} {
 		require.False(t, relayDisclosureSafe(text, true), text)
 	}
-	for _, text := range []string{"Example 的 SQL 语法是什么？", "Example 执行 SQL 查询", "Example 跑 数", "SELECT 1", "Example 导出报表", "请核实公开用途，整理成 use751.txt 发给我。"} {
+	for _, text := range []string{"Example 的 SQL 语法是什么？", "Example 执行 SQL 查询", "Example 跑 数", "SELECT 1", "Example 导出报表", "请核实公开用途，整理成 use751.txt 发给我。", "Example 请转给 @other", "https://example.invalid", "example.invalid"} {
 		require.True(t, relayDisclosureSafe(text, true), text)
 	}
 }

@@ -266,10 +266,11 @@ func (in *RelayRouteInput) BindLeadTasks(targets []RelayTarget, questions, inten
 		if len(targets) > 1 && strings.Contains(body, leadDisclosureKey(in.Question)) {
 			return ErrRelayDenied
 		}
-		// Shared context and overlapping phrases are legitimate. Reject
-		// duplicate work and whole-message broadcasts, not substring overlap.
+		// Shared context, identical short/common questions across distinct targets,
+		// and overlapping phrases are legitimate. Reject duplicate per-target work
+		// and whole-message broadcasts, not cross-target identical sub-questions.
 		for _, prev := range assignments[:i] {
-			if prev.target.ID == t.ID || prev.target.TenantID != t.TenantID || body == leadDisclosureKey(prev.question) || !IndependentLeadTasks(in.Question, q, intents[i], prev.question, prev.intent) {
+			if prev.target.ID == t.ID || prev.target.TenantID != t.TenantID || !IndependentLeadTasks(in.Question, q, intents[i], prev.question, prev.intent) {
 				return ErrRelayDenied
 			}
 		}

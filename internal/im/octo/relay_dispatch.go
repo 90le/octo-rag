@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/logger"
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
@@ -183,6 +184,14 @@ func (a *Adapter) DiscoverCapabilities(ctx context.Context, req im.ProductDiscov
 	}
 	original, role, err := f.inspect(ctx)
 	if err != nil {
+		if errors.Is(err, oi.ErrRelayUnsafeText) {
+			logger.Warnf(ctx, "[Relay] discovery blocked before target scan (stage=inspect reason=unsafe_text)")
+			return im.ProductDiscoveryResult{
+				BlockedReason:  agenttools.ReasonPolicyDisabled,
+				BlockedFixPath: "检测到消息中包含敏感凭据或受限控制标记，外部转询已拦截；请移除密钥、Token 或控制标记后重试。",
+			}, nil
+		}
+		logger.Warnf(ctx, "[Relay] discovery inspect failed (stage=inspect reason=inspect_denied)")
 		return empty, nil
 	}
 	permit, strategy, err := f.store.ExpertRestrictions(ctx, a.tenantID, req.AgentID, o.ScopeID)
@@ -269,7 +278,6 @@ func (a *Adapter) DiscoverCapabilities(ctx context.Context, req im.ProductDiscov
 			}
 			cardsMu.Lock()
 			cards = append(cards, im.ProductCapability{
-				Ref:     uuid.NewString(),
 				Summary: summary,
 				Target:  toIMRelayTarget(t),
 			})
@@ -284,7 +292,15 @@ func (a *Adapter) DiscoverCapabilities(ctx context.Context, req im.ProductDiscov
 			cards = nil
 			unavailable = nil
 		} else {
-			slices.SortFunc(cards, func(a, b im.ProductCapability) int { return strings.Compare(a.Summary, b.Summary) })
+			slices.SortFunc(cards, func(a, b im.ProductCapability) int {
+				if cmp := strings.Compare(a.Summary, b.Summary); cmp != 0 {
+					return cmp
+				}
+				return strings.Compare(a.Target.ID, b.Target.ID)
+			})
+			for i := range cards {
+				cards[i].Ref = "ext_" + strconv.Itoa(i+1)
+			}
 			slices.SortFunc(unavailable, func(a, b im.UnavailableProductMember) int {
 				if cmp := strings.Compare(a.Name, b.Name); cmp != 0 {
 					return cmp
@@ -524,6 +540,9 @@ func (a *Adapter) runRelayDispatch(ctx context.Context, in relayInput) (handled 
 	}
 	original, role, err := f.inspect(ctx)
 	if err != nil {
+		if errors.Is(err, oi.ErrRelayUnsafeText) {
+			logger.Warnf(ctx, "[Relay] dispatch blocked before target scan (stage=inspect reason=unsafe_text)")
+		}
 		return false, nil
 	}
 	permit, strategy, err := f.store.ExpertRestrictions(ctx, a.tenantID, in.AgentID, o.ScopeID)

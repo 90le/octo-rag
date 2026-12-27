@@ -154,7 +154,7 @@ func TestLeadRewrittenBatchDoesNotBroadcast(t *testing.T) {
 	targets := []RelayTarget{first, second}
 	parts := []string{"城市覆盖如何确认？", "如何判断监测数据差异的原因？"}
 	require.ErrorIs(t, in.BindLeadRelays(targets, []string{"请确认：" + in.Question, parts[1]}), ErrRelayDenied)
-	require.ErrorIs(t, in.BindLeadRelays(targets, []string{parts[0], parts[0]}), ErrRelayDenied)
+	require.ErrorIs(t, in.BindLeadRelays([]RelayTarget{first, first}, parts), ErrRelayDenied)
 	require.NoError(t, in.BindLeadRelays(targets, parts))
 	d, err := s.Route(t.Context(), 1, in)
 	require.NoError(t, err)
@@ -397,4 +397,95 @@ func TestLeadRelayDynamicBatchLimits(t *testing.T) {
 	tightCtx := types.WithCollaborationConfig(ctx, &types.CollaborationConfig{Mode: types.CollaborationModeAuto, ExternalMaxBatch: 5})
 	_, err = s.Route(tightCtx, 1, in6)
 	require.ErrorIs(t, err, ErrRelayDenied)
+}
+
+func TestBindLeadTasksIdenticalShortQuestionAcrossDistinctTargets(t *testing.T) {
+	ctx := t.Context()
+	s, a, targetA, baseIn := plannerFixture(t)
+
+	regTarget := func(group, name string) RelayTarget {
+		t.Helper()
+		reg, err := s.RegisterTarget(ctx, 1, "relay", group, "expert")
+		require.NoError(t, err)
+		r := sampleRelayRule(baseIn.Origin.ScopeID)
+		r.Name = name
+		r.Aliases = nil
+		r.Responsibility = name + " 咨询与口径说明"
+		reg = publishPlannerRule(t, s, reg, r)
+		a.ids = append(a.ids, reg.ID)
+		return reg
+	}
+	targetB := regTarget("group-b", "TargetB")
+	targetC := regTarget("group-c", "TargetC")
+	targets := []RelayTarget{targetA, targetB, targetC}
+
+	for _, tc := range []struct {
+		name     string
+		original string
+		subQ     string
+	}{
+		{
+			name:     "short_greeting",
+			original: "请分别向 TargetA、TargetB 和 TargetC 打招呼",
+			subQ:     "你好",
+		},
+		{
+			name:     "common_metric_question",
+			original: "请分别询问 TargetA、TargetB 和 TargetC：你们的监测数据更新频率是多少？",
+			subQ:     "你们的监测数据更新频率是多少？",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := baseIn
+			in.Question = tc.original
+			questions := []string{tc.subQ, tc.subQ, tc.subQ}
+			intents := []string{RelayConsult, RelayConsult, RelayConsult}
+			auths := []string{"", "", ""}
+
+			require.NoError(t, in.BindLeadTasks(targets, questions, intents, auths))
+			d, err := s.Route(ctx, 1, in)
+			require.NoError(t, err)
+			require.Equal(t, "compare", d.Reason)
+
+			parts, err := s.ProductParts(ctx, 1, in, d)
+			require.NoError(t, err)
+			require.Len(t, parts, 3)
+			for i, part := range parts {
+				require.Equal(t, tc.subQ, part.Question)
+				chosen, routeErr := s.RoutePart(ctx, 1, RelayRouteInput{Origin: in.Origin, AgentID: in.AgentID}, part)
+				require.NoError(t, routeErr)
+				require.Equal(t, targets[i].ID, chosen.TargetID)
+			}
+		})
+	}
+
+	// Same target twice with identical short question must still be rejected.
+	dupIn := baseIn
+	dupIn.Question = "请向 TargetA 问好"
+	require.ErrorIs(t, dupIn.BindLeadTasks(
+		[]RelayTarget{targetA, targetA},
+		[]string{"你好", "你好"},
+		[]string{RelayConsult, RelayConsult},
+		[]string{"", ""},
+	), ErrRelayDenied)
+
+	// Whole-question multi-target broadcast must still be rejected.
+	broadcastIn := baseIn
+	broadcastIn.Question = "请分别向 TargetA、TargetB 和 TargetC 核实指标"
+	require.ErrorIs(t, broadcastIn.BindLeadTasks(
+		targets,
+		[]string{broadcastIn.Question, "你好", "你好"},
+		[]string{RelayConsult, RelayConsult, RelayConsult},
+		[]string{"", "", ""},
+	), ErrRelayDenied)
+
+	// RelayRequest cannot be fanned out across targets even with distinct/same consult text.
+	reqIn := baseIn
+	reqIn.Question = "请提交申请"
+	require.ErrorIs(t, reqIn.BindLeadTasks(
+		[]RelayTarget{targetA, targetB},
+		[]string{reqIn.Question, "你好"},
+		[]string{RelayRequest, RelayConsult},
+		[]string{reqIn.Question, ""},
+	), ErrRelayDenied)
 }

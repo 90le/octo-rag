@@ -2,6 +2,7 @@ package octointegration
 
 import (
 	"context"
+	"errors"
 	"regexp"
 	"strings"
 	"unicode"
@@ -10,6 +11,10 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 	"golang.org/x/text/unicode/norm"
 )
+
+// ErrRelayUnsafeText indicates that outbound relay text was blocked by
+// high-confidence credential, secret, control-character, length, or framing checks.
+var ErrRelayUnsafeText = errors.New("unsafe relay text")
 
 // ExternalExpert is the transport binding for a specific enabled revision.
 // It never exposes an endpoint, token or general tool invocation. Transports
@@ -80,55 +85,18 @@ func (productExpert) PrepareQuestion(approved string) (string, error) {
 	return strings.TrimSpace(stripTurnRestrictionOutbound(approved)), nil
 }
 
-var relayUnsafeText = regexp.MustCompile(`(?i)@|://|www\.|(?:\d{1,3}\.){3}\d{1,3}|bf_|bearer\s|private key|\[relay_done\]|\[图片\]|[<>]`)
+var relayUnsafeText = regexp.MustCompile(`(?i)\bbf_|bearer\s+[A-Za-z0-9._\-+/=]+|private key|\[relay_done\]`)
 
-var relayDigitRun = regexp.MustCompile(`(?:\d[ -]?){7,}\d`)
-
-var relayISODateCompact = regexp.MustCompile(`^(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$`)
-
-var relayBareHost = regexp.MustCompile(`(?i)\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\b`)
-
-var relayAddressSuffix = regexp.MustCompile(`^(?:[/\\]|[:#?][a-zA-Z0-9_])`)
-
-func hasUnsafeDigitRun(text string) bool {
-	for _, match := range relayDigitRun.FindAllString(text, -1) {
-		if relayISODateCompact.MatchString(match) {
-			continue
-		}
-		return true
-	}
-	return false
+// Keep only high-confidence credential and framing boundary checks; allow
+// ordinary enterprise URLs, emails, campaign/ticket IDs, IPs, versions,
+// comparison operators, and image placeholders in outbound questions.
+func unsafeRelayText(text string, _ bool) bool {
+	return relayUnsafeText.MatchString(text)
 }
 
-// A filename in delivery instructions must not hide the external directory.
-// Exempt only plain file labels. Check protocols, credentials, and other
-// addresses separately on the complete text.
-func unsafeRelayText(text string, question bool) bool {
-	if relayUnsafeText.MatchString(text) || hasUnsafeDigitRun(text) {
-		return true
-	}
-	for _, span := range relayBareHost.FindAllStringIndex(text, -1) {
-		if !question {
-			return true
-		}
-		_, suffix, _ := strings.Cut(text[span[0]:span[1]], ".")
-		switch strings.ToLower(suffix) {
-		case "txt", "csv", "tsv", "json", "jsonl", "pdf", "docx", "doc", "xls", "xlsx", "ppt", "pptx", "png", "jpg", "jpeg", "webp",
-			"md", "yaml", "yml", "sql", "log", "go", "py", "js", "ts", "zip":
-		default:
-			return true
-		}
-		if relayAddressSuffix.MatchString(text[span[1]:]) {
-			return true
-		}
-	}
-	return false
-}
-
-// RelayDisclosureSafe validates outbound questions and configuration fields.
-func RelayDisclosureSafe(raw string, question bool) bool {
+func checkRelayDisclosure(raw string, question bool) error {
 	if len(raw) > 64<<10 || !utf8.ValidString(raw) {
-		return false
+		return ErrRelayUnsafeText
 	}
 	text := strings.TrimSpace(norm.NFKC.String(raw))
 	if question {
@@ -136,16 +104,51 @@ func RelayDisclosureSafe(raw string, question bool) bool {
 			text = strings.TrimSpace(stripped)
 		}
 	}
-	if text == "" || utf8.RuneCountInString(text) > 2200 || strings.Contains(text, types.RedactedMemoryPlaceholder) ||
+	if text == "" {
+		return ErrRelayDenied
+	}
+	if utf8.RuneCountInString(text) > 2200 || strings.Contains(text, types.RedactedMemoryPlaceholder) ||
 		strings.IndexFunc(text, func(r rune) bool { return unicode.Is(unicode.Cf, r) || unicode.IsControl(r) && !unicode.IsSpace(r) }) >= 0 {
-		return false
+		return ErrRelayUnsafeText
 	}
 	if _, changed := types.RedactRelayDisclosure(text); changed || unsafeRelayText(text, question) ||
 		unsafeRelayText(strings.Join(strings.Fields(text), " "), question) {
-		return false
+		return ErrRelayUnsafeText
 	}
-	if question {
-		return !strings.HasPrefix(text, "/")
+	if question && strings.HasPrefix(text, "/") {
+		return ErrRelayDenied
 	}
-	return true
+	return nil
+}
+
+// CheckRelayDisclosure validates an outbound relay question and returns
+// ErrRelayUnsafeText when blocked by high-confidence credential, secret,
+// control-character, length, or framing checks.
+func CheckRelayDisclosure(raw string) error {
+	return checkRelayDisclosure(raw, true)
+}
+
+// RelayQuestionIntentWithError checks outbound relay admissibility and returns
+// ErrRelayUnsafeText when blocked by disclosure, framing, or length checks, or
+// ErrRelayDenied for local-only directives, empty prompts, or prohibited framing.
+func RelayQuestionIntentWithError(raw string) (string, error) {
+	if relayLocalOnly(raw) {
+		return "", ErrRelayDenied
+	}
+	if err := CheckRelayDisclosure(raw); err != nil {
+		return "", err
+	}
+	if utf8.RuneCountInString(raw) > 2000 {
+		return "", ErrRelayUnsafeText
+	}
+	text := strings.TrimSpace(stripTurnRestrictionOutbound(norm.NFKC.String(raw)))
+	if relayProhibited.MatchString(text) || relayProhibited.MatchString(strings.Join(strings.Fields(text), "")) {
+		return "", ErrRelayDenied
+	}
+	return RelayConsult, nil
+}
+
+// RelayDisclosureSafe validates outbound questions and configuration fields.
+func RelayDisclosureSafe(raw string, question bool) bool {
+	return checkRelayDisclosure(raw, question) == nil
 }

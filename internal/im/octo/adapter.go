@@ -292,25 +292,59 @@ func describeQuotedAttachment(q *im.QuotedMessage, p *wire.Payload) {
 // leading entity for this exact Bot UID and leave the retrieval text intact.
 func leadingNativeCommandText(text string, entities []wire.Entity, uid string) (string, bool) {
 	units := utf16.Encode([]rune(text))
-	for _, entity := range entities {
-		if entity.UID != uid || entity.Offset != 0 || entity.Length <= 0 || entity.Length > len(units) {
+	for i, entity := range entities {
+		if entity.UID != uid || entity.Offset < 0 || entity.Offset >= len(units) || entity.Length < 2 || entity.Length > len(units)-entity.Offset {
 			continue
 		}
-		end := entity.Length
-		if splitsUTF16(units, end) {
+		end := entity.Offset + entity.Length
+		if units[entity.Offset] != '@' || splitsUTF16(units, end) {
 			continue
 		}
-		label := string(utf16.Decode(units[:end]))
-		if !strings.HasPrefix(label, "@") || strings.ContainsAny(label, "\r\n\t") {
+		if entity.Offset > 0 {
+			prefix := string(utf16.Decode(units[:entity.Offset]))
+			if strings.TrimSpace(prefix) != "" {
+				continue
+			}
+		}
+		if hasOverlappingEntity(entities, i, entity.Offset, end, len(units)) {
 			continue
 		}
+		label := string(utf16.Decode(units[entity.Offset:end]))
+		name := strings.TrimPrefix(label, "@")
+		trimmedRight := strings.TrimRightFunc(name, isHorizontalSpaceRune)
+		if trimmedRight == "" || strings.TrimSpace(trimmedRight) != trimmedRight ||
+			strings.ContainsRune(trimmedRight, '@') ||
+			strings.ContainsFunc(trimmedRight, unicode.IsControl) {
+			continue
+		}
+		hasTrailingSpace := len(trimmedRight) < len(name)
 		rest := []rune(string(utf16.Decode(units[end:])))
-		if len(rest) > 0 && !unicode.IsSpace(rest[0]) {
+		if !hasTrailingSpace && len(rest) > 0 && !unicode.IsSpace(rest[0]) {
 			continue
 		}
 		return strings.TrimSpace(string(rest)), true
 	}
 	return "", false
+}
+
+func hasOverlappingEntity(entities []wire.Entity, selfIdx, start, end, unitLen int) bool {
+	self := entities[selfIdx]
+	for i, other := range entities {
+		if i == selfIdx {
+			continue
+		}
+		if other.Offset < 0 || other.Length <= 0 || other.Offset >= unitLen || other.Length > unitLen-other.Offset {
+			continue
+		}
+		otherEnd := other.Offset + other.Length
+		if other.Offset < end && start < otherEnd {
+			if other.UID == self.UID && other.Offset == start && otherEnd == end {
+				continue
+			}
+			return true
+		}
+	}
+	return false
 }
 
 func (a *Adapter) SendReply(ctx context.Context, in *im.IncomingMessage, reply *im.ReplyMessage) error {

@@ -70,3 +70,25 @@ func TestMemberFailureKnownMappings(t *testing.T) {
 		require.NotContains(t, result.Error, tc.msg)
 	}
 }
+
+func TestMemberFailureInvalidRefAndGuidance(t *testing.T) {
+	fail := MemberFailure("invalid_ref", "none")
+	var body map[string]any
+	require.NoError(t, json.Unmarshal([]byte(fail.Error), &body))
+	require.False(t, fail.Success)
+	require.Equal(t, fail.Data, body)
+	require.Equal(t, "invalid_ref", body["code"])
+	require.Equal(t, "none", body["dispatch"])
+	require.Equal(t, true, body["retryable"])
+	require.Contains(t, body["next"], "list")
+	require.Contains(t, body["next"], "ext_")
+
+	guided := MemberFailureWithGuidance("invalid", "none", "duplicate target", "请拆分为单目标调用")
+	var guidedBody map[string]any
+	require.NoError(t, json.Unmarshal([]byte(guided.Error), &guidedBody))
+	require.Equal(t, "invalid", guidedBody["code"])
+	require.Equal(t, "none", guidedBody["dispatch"])
+	require.Equal(t, true, guidedBody["retryable"])
+	require.Equal(t, "duplicate target", guidedBody["reason"])
+	require.Equal(t, "请拆分为单目标调用", guidedBody["next"])
+}
