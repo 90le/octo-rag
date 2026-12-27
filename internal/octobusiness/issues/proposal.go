@@ -36,6 +36,7 @@ func (s *Service) ProposeIssue(ctx context.Context, in shared.IssueInput) (*shar
 	return proposal, err
 }
 
+// ConfirmIssue executes the ConfirmIssue operation on Service.
 func (s *Service) ConfirmIssue(ctx context.Context, p shared.Principal, proposal *shared.Proposal, cancel bool) error {
 	if p.MessageID == "" || proposal.SourceMessageID == p.MessageID {
 		return shared.ErrDenied

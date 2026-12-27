@@ -19,6 +19,7 @@ import (
 
 var qualityRunNowGuard sync.Map // map[uint64]bool
 
+// QualityOperationRow executes the QualityOperationRow operation on Service.
 func (s *Service) QualityOperationRow(ctx context.Context, scope *shared.QualityScope, id string) (shared.QualityRow, error) {
 	var entry QualityInboxRow
 	if !shared.ValidText(id, 255) {
@@ -35,6 +36,7 @@ func (s *Service) QualityOperationRow(ctx context.Context, scope *shared.Quality
 	return row, nil
 }
 
+// QualityBatch executes the QualityBatch operation on Service.
 func (s *Service) QualityBatch(
 	ctx context.Context, in shared.QualityBatchInput,
 ) ([]shared.OperationResult, error) {
@@ -176,6 +178,7 @@ func (s *Service) QualityBatch(
 	return results, nil
 }
 
+// SameQualityLibraries implements the SameQualityLibraries operation.
 func SameQualityLibraries(a, b []string) bool {
 	if len(a) != len(b) {
 		return false
@@ -186,6 +189,7 @@ func SameQualityLibraries(a, b []string) bool {
 	return slices.Equal(a, b)
 }
 
+// EnqueueQualityReview executes the EnqueueQualityReview operation on Service.
 func (s *Service) EnqueueQualityReview(
 	ctx context.Context, scope *shared.QualityScope, review shared.QualityReview, library string,
 ) error {
@@ -205,10 +209,12 @@ func (s *Service) EnqueueQualityReview(
 	return nil
 }
 
+// QualityDefaults implements the QualityDefaults operation.
 func QualityDefaults(tenant uint64) shared.QualitySettings {
 	return shared.QualitySettings{TenantID: tenant, PerRun: 4, DailyLimit: 24, SamplePercent: 10}
 }
 
+// ReadQualitySettings executes the ReadQualitySettings operation on Service.
 func (s *Service) ReadQualitySettings(ctx context.Context, tenant uint64) (shared.QualitySettings, error) {
 	var settings shared.QualitySettings
 	err := s.DB.WithContext(ctx).Where("tenant_id = ?", tenant).Take(&settings).Error
@@ -218,6 +224,7 @@ func (s *Service) ReadQualitySettings(ctx context.Context, tenant uint64) (share
 	return settings, err
 }
 
+// WriteQualitySettings executes the WriteQualitySettings operation on Service.
 func (s *Service) WriteQualitySettings(
 	ctx context.Context, models shared.QualityModelResolver, settings shared.QualitySettings,
 ) (shared.QualitySettings, error) {
@@ -243,6 +250,7 @@ func (s *Service) WriteQualitySettings(
 	return settings, err
 }
 
+// WriteQualityReview executes the WriteQualityReview operation on Service.
 func (s *Service) WriteQualityReview(ctx context.Context, review shared.QualityReview, columns []string) error {
 	return s.DB.Session(&gorm.Session{Logger: gormlogger.Discard}).WithContext(ctx).
 		Clauses(clause.OnConflict{
@@ -266,6 +274,7 @@ func qualityAdvice(category string) string {
 	}
 }
 
+// QualityFindingFields implements the QualityFindingFields operation.
 func QualityFindingFields(model string, finding shared.QualityFinding, signature string) map[string]any {
 	body, _ := json.Marshal(finding)
 	return map[string]any{
@@ -275,6 +284,7 @@ func QualityFindingFields(model string, finding shared.QualityFinding, signature
 	}
 }
 
+// RecordQualityFinding executes the RecordQualityFinding operation on Service.
 func (s *Service) RecordQualityFinding(
 	ctx context.Context, review shared.QualityReview, model string, finding shared.QualityFinding, signature string,
 ) error {

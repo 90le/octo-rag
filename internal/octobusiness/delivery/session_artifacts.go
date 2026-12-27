@@ -170,6 +170,7 @@ type originalTool struct {
 	deliver bool
 }
 
+// Name returns the tool identifier.
 func (t *originalTool) Name() string {
 	if t.deliver {
 		return "deliver_artifact"
@@ -177,6 +178,7 @@ func (t *originalTool) Name() string {
 	return "list_session_artifacts"
 }
 
+// Description returns the tool description for the model.
 func (t *originalTool) Description() string {
 	if t.deliver {
 		if t.turn != nil && t.turn.knowledge != nil {
@@ -189,6 +191,7 @@ func (t *originalTool) Description() string {
 	return "Inspect saved files from this conversation without sending them. A native quote takes priority. Use this for earlier originals, not search, generation or sandbox tools. If no selection was issued, do not deliver or recreate anything; ask the user to clarify."
 }
 
+// Parameters returns the JSON schema for tool arguments.
 func (t *originalTool) Parameters() json.RawMessage {
 	if t.deliver {
 		return json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"selection":{"type":"string","minLength":1,"maxLength":128}},"required":["selection"]}`)
@@ -196,6 +199,7 @@ func (t *originalTool) Parameters() json.RawMessage {
 	return json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{}}`)
 }
 
+// Execute runs the tool with the supplied arguments.
 func (t *originalTool) Execute(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
 	c, ok := shared.TurnCarrierFromContext(ctx)
 	if !ok || c == nil {

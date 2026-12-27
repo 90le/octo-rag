@@ -70,6 +70,7 @@ type issuesToolInput struct {
 	PageSize                  int      `json:"page_size"`
 }
 
+// NewIssuesTool constructs a new IssuesTool instance.
 func NewIssuesTool(service *Service) types.Tool {
 	sharedProps := shared.KnowledgeToolPropertySchemas()
 	props := make(map[string]json.RawMessage, len(issuesToolFieldNames)+2)
@@ -140,12 +141,18 @@ func NewIssuesTool(service *Service) types.Tool {
 	}
 }
 
-func (t *issuesTool) Name() string        { return shared.ToolIssues }
+// Name returns the tool identifier.
+func (t *issuesTool) Name() string { return shared.ToolIssues }
+
+// Description returns the tool description for the model.
 func (t *issuesTool) Description() string { return t.description }
+
+// Parameters returns the JSON schema for tool arguments.
 func (t *issuesTool) Parameters() json.RawMessage {
 	return append(json.RawMessage(nil), t.parameters...)
 }
 
+// Execute runs the tool with the supplied arguments.
 func (t *issuesTool) Execute(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
 	principal, err := shared.CurrentPrincipal(ctx)
 	if err != nil {

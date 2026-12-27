@@ -366,10 +366,7 @@ func (s *agentService) CreateAgentEngine(
 		return nil, fmt.Errorf("chat model is nil after initialization")
 	}
 
-	if config == nil {
-		return nil, fmt.Errorf("invalid agent config: %w", s.ValidateConfig(config))
-	}
-	caps, facts := s.resolveEngineCapabilities(ctx, config, nil)
+	caps, _ := s.resolveEngineCapabilities(ctx, config, nil)
 
 	if config.LocalBrowserEnabled && (!caps.LocalBrowserEnabled || !s.browserSkill.Enabled()) {
 		return nil, fmt.Errorf("local browser is unavailable for this turn; " +
@@ -382,7 +379,7 @@ func (s *agentService) CreateAgentEngine(
 	kbSnapshot := loadAgentKnowledgeBaseSnapshot(
 		ctx, s.knowledgeBaseService, agentKnowledgeBaseIDsForEngine(config),
 	)
-	caps, facts = s.resolveEngineCapabilities(ctx, config, kbSnapshot)
+	caps, facts := s.resolveEngineCapabilities(ctx, config, kbSnapshot)
 
 	if !blocked {
 		ctx = s.engineSandboxContext(ctx, sessionID, config)

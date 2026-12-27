@@ -13,11 +13,13 @@ import (
 	gormlogger "gorm.io/gorm/logger"
 )
 
+// RetestRows executes the RetestRows operation on Service.
 func (s *Service) RetestRows(ctx context.Context, issue *shared.Issue) *gorm.DB {
 	return s.DB.Session(&gorm.Session{Logger: gormlogger.Discard}).WithContext(ctx).Model(&shared.RetestRecord{}).
 		Where("tenant_id = ? AND issue_id = ?", issue.TenantID, issue.ID)
 }
 
+// RetestAdminIssue executes the RetestAdminIssue operation on Service.
 func (s *Service) RetestAdminIssue(ctx context.Context, id string) (shared.Principal, *shared.Issue, error) {
 	p, err := shared.CurrentPrincipal(ctx)
 	if err != nil || !p.Console {
@@ -31,6 +33,7 @@ func (s *Service) RetestAdminIssue(ctx context.Context, id string) (shared.Princ
 	return p, issue, err
 }
 
+// BeginIssueRetest executes the BeginIssueRetest operation on Service.
 func (s *Service) BeginIssueRetest(
 	ctx context.Context, p shared.Principal, issue *shared.Issue, questionID string, now time.Time, run *shared.RetestRecord,
 ) (*shared.RetestRecord, error) {
@@ -49,6 +52,7 @@ func (s *Service) BeginIssueRetest(
 	return run, nil
 }
 
+// FinishIssueRetest executes the FinishIssueRetest operation on Service.
 func (s *Service) FinishIssueRetest(
 	ctx context.Context, issue *shared.Issue, run *shared.RetestRecord, result *shared.IssueRetest, runErr error,
 ) error {
@@ -79,6 +83,7 @@ func (s *Service) FinishIssueRetest(
 	return nil
 }
 
+// ListIssueRetests executes the ListIssueRetests operation on Service.
 func (s *Service) ListIssueRetests(ctx context.Context, issue *shared.Issue) ([]shared.RetestRecord, error) {
 	rows := []shared.RetestRecord{}
 	err := s.RetestRows(ctx, issue).Order("created_at DESC, id").Limit(30).Find(&rows).Error
@@ -90,6 +95,7 @@ func (s *Service) ListIssueRetests(ctx context.Context, issue *shared.Issue) ([]
 	return rows, err
 }
 
+// ReviewIssueRetest executes the ReviewIssueRetest operation on Service.
 func (s *Service) ReviewIssueRetest(
 	ctx context.Context, p shared.Principal, issue *shared.Issue, id string, input shared.RetestReview,
 ) (*shared.RetestRecord, error) {

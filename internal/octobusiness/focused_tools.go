@@ -163,8 +163,13 @@ type focusedTool struct {
 	service           *Service
 }
 
-func (t *focusedTool) Name() string        { return t.name }
+// Name returns the tool identifier.
+func (t *focusedTool) Name() string { return t.name }
+
+// Description returns the tool description for the model.
 func (t *focusedTool) Description() string { return t.description }
+
+// Parameters returns the JSON schema for tool arguments.
 func (t *focusedTool) Parameters() json.RawMessage {
 	return append(json.RawMessage(nil), t.parameters...)
 }
@@ -235,6 +240,7 @@ func decodeFocusedObject(
 	return nil
 }
 
+// Execute runs the tool with the supplied arguments.
 func (t *focusedTool) Execute(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
 	principal, err := shared.CurrentPrincipal(ctx)
 	if err != nil {

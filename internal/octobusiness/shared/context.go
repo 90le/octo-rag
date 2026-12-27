@@ -33,6 +33,7 @@ type TurnCarrier struct {
 	RetrievalTrace         *RetrievalTrace
 }
 
+// TurnCarrierFromContext implements the TurnCarrierFromContext operation.
 func TurnCarrierFromContext(ctx context.Context) (*TurnCarrier, bool) {
 	if ctx == nil {
 		return nil, false
@@ -41,6 +42,7 @@ func TurnCarrierFromContext(ctx context.Context) (*TurnCarrier, bool) {
 	return c, ok && c != nil
 }
 
+// WithTurnCarrier implements the WithTurnCarrier operation.
 func WithTurnCarrier(ctx context.Context, fn func(*TurnCarrier)) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
@@ -55,6 +57,7 @@ func WithTurnCarrier(ctx context.Context, fn func(*TurnCarrier)) context.Context
 	return context.WithValue(ctx, turnCarrierKey{}, &next)
 }
 
+// WithPrincipal implements the WithPrincipal operation.
 func WithPrincipal(ctx context.Context, principal Principal) context.Context {
 	principal.KnowledgeBaseIDs = append([]string(nil), principal.KnowledgeBaseIDs...)
 	principal.ManageKnowledgeBaseIDs = append([]string(nil), principal.ManageKnowledgeBaseIDs...)
@@ -68,6 +71,7 @@ func WithPrincipal(ctx context.Context, principal Principal) context.Context {
 	})
 }
 
+// PrincipalFromContext implements the PrincipalFromContext operation.
 func PrincipalFromContext(ctx context.Context) (Principal, bool) {
 	c, ok := TurnCarrierFromContext(ctx)
 	if !ok || c.Principal == nil {
@@ -80,6 +84,7 @@ func PrincipalFromContext(ctx context.Context) (Principal, bool) {
 // integration uses scoped metadata such as citation links.
 func ValidatedPrincipal(ctx context.Context) (Principal, error) { return CurrentPrincipal(ctx) }
 
+// CurrentPrincipal implements the CurrentPrincipal operation.
 func CurrentPrincipal(ctx context.Context) (Principal, error) {
 	p, ok := PrincipalFromContext(ctx)
 	if !ok || p.TenantID == 0 || p.UserID == "" || p.ChannelID == "" {
@@ -101,6 +106,7 @@ func CurrentPrincipal(ctx context.Context) (Principal, error) {
 	return p, nil
 }
 
+// ReportAuthority implements the ReportAuthority operation.
 func ReportAuthority(p Principal) string {
 	ids := append([]string(nil), p.KnowledgeBaseIDs...)
 	ids = append(ids, p.ReadIssueKnowledgeBaseIDs...)
@@ -119,6 +125,7 @@ func WithReportAuthority(ctx context.Context, p Principal) context.Context {
 	})
 }
 
+// ValidateReportAuthority implements the ValidateReportAuthority operation.
 func ValidateReportAuthority(ctx context.Context) error {
 	c, ok := TurnCarrierFromContext(ctx)
 	if !ok || !c.HasReportAuthority {
@@ -131,6 +138,7 @@ func ValidateReportAuthority(ctx context.Context) error {
 	return nil
 }
 
+// WithReportSink implements the WithReportSink operation.
 func WithReportSink(ctx context.Context, sink ReportSink) context.Context {
 	return WithTurnCarrier(ctx, func(c *TurnCarrier) {
 		c.ReportSink = sink
@@ -149,11 +157,11 @@ func Confirmation(text string) (id string, cancel bool, ok bool) {
 	return m[2], strings.HasPrefix(m[1], "取消") || strings.EqualFold(m[1], "cancel"), true
 }
 
+// QualityTurnMaxBytes and QualityTurnMaxSources keep durable inbox evidence
+// aligned with the bounded model-visible transcript/read budgets. Chunk
+// citations remain verifiable through the assistant message references; Wiki and
+// document-only proofs are kept first-class and overflow fails closed through Truncated.
 const (
-	// Keep durable inbox evidence aligned with the bounded model-visible
-	// transcript/read budgets. Chunk citations remain verifiable through the
-	// assistant message references; Wiki and document-only proofs are kept
-	// first-class and overflow fails closed through Truncated.
 	QualityTurnMaxBytes   = 64 << 10
 	QualityTurnMaxSources = 512
 )
@@ -169,6 +177,7 @@ type RetrievalTrace struct {
 	documentRead      []QualitySource
 }
 
+// RetrievalTraceFromContext implements the RetrievalTraceFromContext operation.
 func RetrievalTraceFromContext(ctx context.Context) (*RetrievalTrace, bool) {
 	c, ok := TurnCarrierFromContext(ctx)
 	if !ok || c.RetrievalTrace == nil {
@@ -177,6 +186,7 @@ func RetrievalTraceFromContext(ctx context.Context) (*RetrievalTrace, bool) {
 	return c.RetrievalTrace, true
 }
 
+// SourceCitations implements the SourceCitations operation.
 func SourceCitations(ctx context.Context) []SourceCitation {
 	trace, ok := RetrievalTraceFromContext(ctx)
 	if !ok {
@@ -229,6 +239,7 @@ func CitationRenderingEnabled(ctx context.Context) bool {
 	return trace.citationsEnabled
 }
 
+// RetrievalReady implements the RetrievalReady operation.
 func RetrievalReady(ctx context.Context) bool {
 	trace, ok := RetrievalTraceFromContext(ctx)
 	if !ok {
@@ -239,24 +250,28 @@ func RetrievalReady(ctx context.Context) bool {
 	return trace.succeeded && !trace.failed
 }
 
+// Succeeded executes the Succeeded operation on RetrievalTrace.
 func (t *RetrievalTrace) Succeeded() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.succeeded
 }
 
+// SetSucceeded executes the SetSucceeded operation on RetrievalTrace.
 func (t *RetrievalTrace) SetSucceeded(v bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.succeeded = v
 }
 
+// SetFailed executes the SetFailed operation on RetrievalTrace.
 func (t *RetrievalTrace) SetFailed(v bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.failed = v
 }
 
+// RecordOutcome executes the RecordOutcome operation on RetrievalTrace.
 func (t *RetrievalTrace) RecordOutcome(succeeded, failed, countsAsSearch bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -268,18 +283,21 @@ func (t *RetrievalTrace) RecordOutcome(succeeded, failed, countsAsSearch bool) {
 	}
 }
 
+// AddWikiRead executes the AddWikiRead operation on RetrievalTrace.
 func (t *RetrievalTrace) AddWikiRead(item QualitySource) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	recordWikiQualitySource(&t.wikiRead, item)
 }
 
+// AddDocumentRead executes the AddDocumentRead operation on RetrievalTrace.
 func (t *RetrievalTrace) AddDocumentRead(item QualitySource) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	recordDocumentQualitySource(&t.documentRead, item)
 }
 
+// AddSourceCitation executes the AddSourceCitation operation on RetrievalTrace.
 func (t *RetrievalTrace) AddSourceCitation(item SourceCitation) {
 	t.mu.Lock()
 	defer t.mu.Unlock()

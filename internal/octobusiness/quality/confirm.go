@@ -14,12 +14,14 @@ import (
 	gormlogger "gorm.io/gorm/logger"
 )
 
+// QualityConfirmation represents QualityConfirmation data.
 type QualityConfirmation struct {
 	Title     string `json:"title"`
 	Note      string `json:"note"`
 	ContactID string `json:"contact_id"`
 }
 
+// QualityAuthor implements the QualityAuthor operation.
 func QualityAuthor(p shared.Principal, scope *shared.QualityScope, row shared.QualityRow) shared.Principal {
 	p.AccountID, p.ChannelID, p.ScopeID = scope.AccountID, scope.ChannelID, scope.ID
 	p.ScopeName, p.GroupID, p.SubareaID = scope.DisplayName, scope.GroupID, scope.SubareaID
@@ -27,6 +29,7 @@ func QualityAuthor(p shared.Principal, scope *shared.QualityScope, row shared.Qu
 	return p
 }
 
+// ConfirmQuality executes the ConfirmQuality operation on Service.
 func (s *Service) ConfirmQuality(
 	ctx context.Context, id string, input QualityConfirmation,
 ) (*shared.Issue, error) {
@@ -112,6 +115,7 @@ func (s *Service) ConfirmQuality(
 	return row, err
 }
 
+// CreateReviewedIssue implements the CreateReviewedIssue operation.
 func CreateReviewedIssue(
 	ctx context.Context, db *gorm.DB, p shared.Principal, scope *shared.QualityScope, proposal shared.Proposal,
 	input QualityConfirmation, finding shared.QualityFinding, source shared.QualityRow,

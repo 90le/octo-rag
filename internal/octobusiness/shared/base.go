@@ -23,6 +23,7 @@ import (
 	gormlogger "gorm.io/gorm/logger"
 )
 
+// Prompt and action guidance constants for tool definitions.
 const (
 	ManagementActions = "create_kb, rename, save_draft, publish, delete_document, bind, unbind, delete_kb"
 	KBResolutionHint  = "Call octo_configuration to resolve the intended knowledge base name/ID; do not ask the user for backend IDs."
@@ -57,6 +58,7 @@ type Base struct {
 	QualityDiscoveryCursor *atomic.Uint64
 }
 
+// NewBase constructs a new Base instance.
 func NewBase(db *gorm.DB, kb interfaces.KnowledgeBaseService, knowledge interfaces.KnowledgeService, provider func() Callbacks) *Base {
 	return &Base{
 		DB:                     db,
@@ -67,6 +69,7 @@ func NewBase(db *gorm.DB, kb interfaces.KnowledgeBaseService, knowledge interfac
 	}
 }
 
+// WithDB executes the WithDB operation on Base.
 func (b *Base) WithDB(tx *gorm.DB) *Base {
 	if b == nil {
 		return &Base{DB: tx, QualityDiscoveryCursor: new(atomic.Uint64)}
@@ -76,6 +79,7 @@ func (b *Base) WithDB(tx *gorm.DB) *Base {
 	return &cp
 }
 
+// Callbacks executes the Callbacks operation on Base.
 func (b *Base) Callbacks() Callbacks {
 	if b == nil || b.CallbacksProvider == nil {
 		return Callbacks{}
@@ -83,6 +87,7 @@ func (b *Base) Callbacks() Callbacks {
 	return b.CallbacksProvider()
 }
 
+// KBService executes the KBService operation on Base.
 func (b *Base) KBService() interfaces.KnowledgeBaseService {
 	if cb := b.Callbacks(); cb.KB != nil {
 		return cb.KB
@@ -93,6 +98,7 @@ func (b *Base) KBService() interfaces.KnowledgeBaseService {
 	return b.KB
 }
 
+// KnowledgeService executes the KnowledgeService operation on Base.
 func (b *Base) KnowledgeService() interfaces.KnowledgeService {
 	if cb := b.Callbacks(); cb.Knowledge != nil {
 		return cb.Knowledge
@@ -103,6 +109,7 @@ func (b *Base) KnowledgeService() interfaces.KnowledgeService {
 	return b.Knowledge
 }
 
+// Contains implements the Contains operation.
 func Contains(ids []string, id string) bool {
 	for _, item := range ids {
 		if item == id {
@@ -112,17 +119,21 @@ func Contains(ids []string, id string) bool {
 	return false
 }
 
+// Digest implements the Digest operation.
 func Digest(parts ...string) string {
 	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
 	return hex.EncodeToString(sum[:])
 }
 
+// ValidText implements the ValidText operation.
 func ValidText(s string, max int) bool {
 	return strings.TrimSpace(s) != "" && len(s) <= max && !strings.ContainsRune(s, 0)
 }
 
+// FmtTenant implements the FmtTenant operation.
 func FmtTenant(tenant uint64) string { return strconv.FormatUint(tenant, 10) }
 
+// FirstNonEmpty implements the FirstNonEmpty operation.
 func FirstNonEmpty(a, b string) string {
 	if strings.TrimSpace(a) != "" {
 		return a
@@ -130,6 +141,7 @@ func FirstNonEmpty(a, b string) string {
 	return b
 }
 
+// BoolStr implements the BoolStr operation.
 func BoolStr(v bool) string {
 	if v {
 		return "true"
@@ -137,6 +149,7 @@ func BoolStr(v bool) string {
 	return "false"
 }
 
+// LimitQualityText implements the LimitQualityText operation.
 func LimitQualityText(value string, size int) string {
 	runes := []rune(value)
 	if len(runes) > size {
@@ -145,6 +158,7 @@ func LimitQualityText(value string, size int) string {
 	return value
 }
 
+// DecimalNativeID implements the DecimalNativeID operation.
 func DecimalNativeID(raw json.RawMessage) string {
 	value := strings.Trim(string(raw), "\"")
 	nonDecimal := strings.IndexFunc(value, func(r rune) bool { return r < '0' || r > '9' }) >= 0
@@ -154,11 +168,13 @@ func DecimalNativeID(raw json.RawMessage) string {
 	return value
 }
 
+// QualityIssueKey implements the QualityIssueKey operation.
 func QualityIssueKey(issue *Issue) string {
 	return Digest(QualityAction, FmtTenant(issue.TenantID), issue.ChannelID, issue.ScopeID,
 		issue.KnowledgeBaseID, issue.MessageID, issue.Kind)
 }
 
+// OperationState implements the OperationState operation.
 func OperationState(err error) string {
 	switch {
 	case err == nil:
@@ -176,6 +192,7 @@ func OperationState(err error) string {
 	}
 }
 
+// CheckKB executes the CheckKB operation on Base.
 func (b *Base) CheckKB(ctx context.Context, p Principal, id string, write bool) (*types.KnowledgeBase, error) {
 	if !ValidText(id, 128) || (!p.Console && !write && !Contains(p.KnowledgeBaseIDs, id)) ||
 		(write && !p.Console && !Contains(p.ManageKnowledgeBaseIDs, id)) {
@@ -191,6 +208,7 @@ func (b *Base) CheckKB(ctx context.Context, p Principal, id string, write bool) 
 	return &kb, nil
 }
 
+// Audit implements the Audit operation.
 func Audit(tx *gorm.DB, p Principal, action types.AuditAction, id string, details any) error {
 	b, err := json.Marshal(details)
 	if err != nil {
@@ -210,6 +228,7 @@ func Audit(tx *gorm.DB, p Principal, action types.AuditAction, id string, detail
 	).Error
 }
 
+// InsertIssue implements the InsertIssue operation.
 func InsertIssue(tx *gorm.DB, p Principal, row *Issue) error {
 	key := row.IdempotencyKey
 	if key == "" {
@@ -230,6 +249,7 @@ func InsertIssue(tx *gorm.DB, p Principal, row *Issue) error {
 	return Audit(tx, p, "octo.issue.created", row.ID, map[string]string{"kind": row.Kind, "scope_id": row.ScopeID})
 }
 
+// SaveProposal executes the SaveProposal operation on Base.
 func (b *Base) SaveProposal(
 	ctx context.Context, p Principal, action, kbID string, input any, preview map[string]any,
 ) (*Proposal, error) {
@@ -267,6 +287,7 @@ func (b *Base) SaveProposal(
 	return &row, err
 }
 
+// IssueQuery executes the IssueQuery operation on Base.
 func (b *Base) IssueQuery(ctx context.Context, p Principal, f IssueFilter) *gorm.DB {
 	q := b.DB.WithContext(ctx).Model(&Issue{}).Where("tenant_id = ?", p.TenantID)
 	if !p.Console {
@@ -421,6 +442,7 @@ func OctoChannelAccountID(credentials string) string {
 	return plain
 }
 
+// ResolveOctoNicknames executes the ResolveOctoNicknames operation on Base.
 func (b *Base) ResolveOctoNicknames(
 	ctx context.Context,
 	tenant uint64,
@@ -434,6 +456,7 @@ func (b *Base) ResolveOctoNicknames(
 	return cb.ResolveOctoUserNames(ctx, tenant, channelID, uids)
 }
 
+// FindUIDsByNickname executes the FindUIDsByNickname operation on Base.
 func (b *Base) FindUIDsByNickname(ctx context.Context, tenant uint64, keyword string) []string {
 	kw := strings.ToLower(strings.TrimSpace(keyword))
 	if kw == "" {
@@ -469,6 +492,7 @@ func (b *Base) FindUIDsByNickname(ctx context.Context, tenant uint64, keyword st
 	return out
 }
 
+// ResolveConsoleUserNames executes the ResolveConsoleUserNames operation on Base.
 func (b *Base) ResolveConsoleUserNames(ctx context.Context, userIDs []string) map[string]string {
 	out := map[string]string{}
 	if b.DB == nil || len(userIDs) == 0 {
@@ -507,6 +531,7 @@ func (b *Base) ResolveConsoleUserNames(ctx context.Context, userIDs []string) ma
 	return out
 }
 
+// ResolveConsoleUserName executes the ResolveConsoleUserName operation on Base.
 func (b *Base) ResolveConsoleUserName(ctx context.Context, userID, fallback string) string {
 	if userID == "" {
 		return fallback
@@ -520,11 +545,13 @@ func (b *Base) ResolveConsoleUserName(ctx context.Context, userID, fallback stri
 	return userID
 }
 
+// ExpireIssueRetests implements the ExpireIssueRetests operation.
 func ExpireIssueRetests(query *gorm.DB, now time.Time) error {
 	return query.Where("state = 'running' AND created_at < ?", now.Add(-IssueRetestLease)).
 		Updates(map[string]any{"state": "interrupted", "finished_at": now, "error_code": "interrupted"}).Error
 }
 
+// AddReportRetests executes the AddReportRetests operation on Base.
 func (b *Base) AddReportRetests(
 	ctx context.Context, issueIDs *gorm.DB, tenant uint64, from, to time.Time, metrics map[string]int64,
 ) error {
@@ -648,6 +675,7 @@ func KnowledgeToolPropertySchemas() map[string]json.RawMessage {
 	return maps.Clone(knowledgePropSchemas)
 }
 
+// ToolResult implements the ToolResult operation.
 func ToolResult(result any, err error) (*types.ToolResult, error) {
 	if err != nil {
 		result := &types.ToolResult{Success: false, Error: err.Error()}
@@ -670,6 +698,7 @@ func ToolResult(result any, err error) (*types.ToolResult, error) {
 	return &types.ToolResult{Success: true, Output: string(b), Data: data}, nil
 }
 
+// DecodeTypedArgs implements the DecodeTypedArgs operation.
 func DecodeTypedArgs(args json.RawMessage, dst any) error {
 	if err := json.Unmarshal(args, dst); err != nil {
 		return ArgumentError("Use one JSON object with the declared parameter types and fields. Correct the tool arguments instead of reporting a permission denial.")
@@ -677,6 +706,7 @@ func DecodeTypedArgs(args json.RawMessage, dst any) error {
 	return nil
 }
 
+// RequireToolText implements the RequireToolText operation.
 func RequireToolText(field, value string, max int, guidance string) error {
 	if !ValidText(value, max) {
 		return ArgumentError(field + " is required, must not be blank, and must fit the field length limit. " + guidance)
@@ -684,6 +714,7 @@ func RequireToolText(field, value string, max int, guidance string) error {
 	return nil
 }
 
+// ValidateIDField implements the ValidateIDField operation.
 func ValidateIDField(name, value string) error {
 	if value != "" && (!ValidText(value, 128) || strings.TrimSpace(value) != value) {
 		return ArgumentError(name + " must be a nonblank ID from configuration or lookup results, not a display name or an arbitrary value.")
@@ -691,6 +722,7 @@ func ValidateIDField(name, value string) error {
 	return nil
 }
 
+// ValidateIssueFilterArgs implements the ValidateIssueFilterArgs operation.
 func ValidateIssueFilterArgs(kind, status, keyword string, page, pageSize int, fromStr, toStr string) (*time.Time, *time.Time, error) {
 	if kind != "" && kind != "missing" && kind != "bug" && kind != "suggestion" {
 		return nil, nil, ArgumentError("kind must be missing, bug or suggestion, or omitted when no filter is needed.")
@@ -707,6 +739,7 @@ func ValidateIssueFilterArgs(kind, status, keyword string, page, pageSize int, f
 	return ParseRFC3339Range(fromStr, toStr)
 }
 
+// ParseRFC3339Range implements the ParseRFC3339Range operation.
 func ParseRFC3339Range(fromStr, toStr string) (*time.Time, *time.Time, error) {
 	var fromTime, toTime *time.Time
 	if fromStr != "" {
@@ -729,6 +762,7 @@ func ParseRFC3339Range(fromStr, toStr string) (*time.Time, *time.Time, error) {
 	return fromTime, toTime, nil
 }
 
+// DefaultKnowledgeTarget implements the DefaultKnowledgeTarget operation.
 func DefaultKnowledgeTarget(toolName, action, explicit string, principal Principal) string {
 	if strings.TrimSpace(explicit) != "" {
 		return explicit
@@ -742,6 +776,7 @@ func DefaultKnowledgeTarget(toolName, action, explicit string, principal Princip
 	return explicit
 }
 
+// EnrichProposalResult implements the EnrichProposalResult operation.
 func EnrichProposalResult(result *types.ToolResult, isPreview bool) error {
 	if result == nil || !result.Success {
 		return nil

@@ -27,9 +27,10 @@ func NewService(base *shared.Base) *Service {
 }
 
 func (s *Service) withDB(tx *gorm.DB) *Service {
-	return &Service{Base: s.Base.WithDB(tx), PurgeIssue: s.PurgeIssue}
+	return &Service{Base: s.WithDB(tx), PurgeIssue: s.PurgeIssue}
 }
 
+// Contacts executes the Contacts operation on Service.
 func (s *Service) Contacts(ctx context.Context, kb string) ([]shared.Contact, error) {
 	p, err := shared.CurrentPrincipal(ctx)
 	if err != nil {
@@ -49,6 +50,7 @@ func (s *Service) Contacts(ctx context.Context, kb string) ([]shared.Contact, er
 	return rows, err
 }
 
+// PutContact executes the PutContact operation on Service.
 func (s *Service) PutContact(ctx context.Context, input shared.Contact) (*shared.Contact, error) {
 	p, err := shared.CurrentPrincipal(ctx)
 	if err != nil {
@@ -94,6 +96,7 @@ func (s *Service) PutContact(ctx context.Context, input shared.Contact) (*shared
 	return &input, err
 }
 
+// DeleteContact executes the DeleteContact operation on Service.
 func (s *Service) DeleteContact(ctx context.Context, id string) error {
 	p, err := shared.CurrentPrincipal(ctx)
 	if err != nil {
@@ -114,6 +117,7 @@ func (s *Service) DeleteContact(ctx context.Context, id string) error {
 	})
 }
 
+// CreateIssue executes the CreateIssue operation on Service.
 func (s *Service) CreateIssue(ctx context.Context, in shared.IssueInput) (*shared.Issue, error) {
 	p, err := shared.CurrentPrincipal(ctx)
 	if err != nil {
@@ -129,6 +133,7 @@ func (s *Service) CreateIssue(ctx context.Context, in shared.IssueInput) (*share
 	return row, err
 }
 
+// PrepareIssue executes the PrepareIssue operation on Service.
 func (s *Service) PrepareIssue(ctx context.Context, p shared.Principal, in shared.IssueInput) (*shared.Issue, string, error) {
 	if p.MessageID == "" || p.MessageText == "" || (!p.IsDirect && p.ScopeID == "") {
 		return nil, "", shared.ErrDenied
@@ -175,6 +180,7 @@ func (s *Service) PrepareIssue(ctx context.Context, p shared.Principal, in share
 	return row, kb.Name, nil
 }
 
+// ListIssues executes the ListIssues operation on Service.
 func (s *Service) ListIssues(ctx context.Context, f shared.IssueFilter) (*shared.IssuePage, error) {
 	p, err := shared.CurrentPrincipal(ctx)
 	if err != nil {
@@ -217,6 +223,7 @@ func (s *Service) ListIssues(ctx context.Context, f shared.IssueFilter) (*shared
 	return result, err
 }
 
+// GetIssue executes the GetIssue operation on Service.
 func (s *Service) GetIssue(ctx context.Context, id string) (*shared.Issue, []shared.IssueEvent, error) {
 	p, err := shared.CurrentPrincipal(ctx)
 	if err != nil {
@@ -248,6 +255,7 @@ func (s *Service) GetIssue(ctx context.Context, id string) (*shared.Issue, []sha
 	return &row, events, err
 }
 
+// UpdateIssue executes the UpdateIssue operation on Service.
 func (s *Service) UpdateIssue(ctx context.Context, id string, in shared.IssueUpdate) (*shared.Issue, error) {
 	p, err := shared.CurrentPrincipal(ctx)
 	if err != nil {
@@ -381,6 +389,7 @@ func (s *Service) UpdateIssue(ctx context.Context, id string, in shared.IssueUpd
 	return &row, err
 }
 
+// RetestAgent executes the RetestAgent operation on Service.
 func (s *Service) RetestAgent(ctx context.Context, issue *shared.Issue) (*types.CustomAgent, error) {
 	if issue.IsDirect || (issue.ChannelID == "console" && issue.ScopeID == "") {
 		var kb types.KnowledgeBase

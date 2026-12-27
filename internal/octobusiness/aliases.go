@@ -46,51 +46,92 @@ var (
 
 // Re-exported Go type aliases (preserving exact type identity across callers).
 type (
-	Attachment                 = shared.Attachment
-	BotDMCandidate             = shared.BotDMCandidate
-	BotDeliveryGroup           = shared.BotDeliveryGroup
+	// Attachment aliases shared.Attachment.
+	Attachment = shared.Attachment
+	// BotDMCandidate aliases shared.BotDMCandidate.
+	BotDMCandidate = shared.BotDMCandidate
+	// BotDeliveryGroup aliases shared.BotDeliveryGroup.
+	BotDeliveryGroup = shared.BotDeliveryGroup
+	// BotDeliveryTargetsResponse aliases shared.BotDeliveryTargetsResponse.
 	BotDeliveryTargetsResponse = shared.BotDeliveryTargetsResponse
-	BotFriendVerifyResult      = shared.BotFriendVerifyResult
-	Configuration              = shared.Configuration
-	Contact                    = shared.Contact
-	DeliveryTarget             = shared.DeliveryTarget
-	Issue                      = shared.Issue
-	IssueEvent                 = shared.IssueEvent
-	IssueFilter                = shared.IssueFilter
-	IssueInput                 = shared.IssueInput
-	IssuePage                  = shared.IssuePage
-	IssueUpdate                = shared.IssueUpdate
-	KnowledgeTarget            = shared.KnowledgeTarget
-	ManagedDocument            = shared.ManagedDocument
-	ManagedDocumentPage        = shared.ManagedDocumentPage
-	ManagedDocumentQuery       = shared.ManagedDocumentQuery
-	ManagementExecutor         = shared.ManagementExecutor
-	ManagementInput            = shared.ManagementInput
-	ManualReplyTarget          = shared.ManualReplyTarget
-	Principal                  = shared.Principal
-	Proposal                   = shared.Proposal
-	QualitySource              = shared.QualitySource
-	QualityTurn                = shared.QualityTurn
-	Report                     = shared.Report
-	ReportArtifact             = shared.ReportArtifact
-	ReportRun                  = shared.ReportRun
-	ReportRunDelivery          = shared.ReportRunDelivery
-	ReportRunViewV3            = shared.ReportRunViewV3
-	ReportSchedule             = shared.ReportSchedule
-	ReportSink                 = shared.ReportSink
-	RetrievalTrace             = shared.RetrievalTrace
-	SessionArtifact            = shared.SessionArtifact
-	SessionArtifactResult      = shared.SessionArtifactResult
-	SourceCitation             = shared.SourceCitation
-	SourceEvidenceCheck        = shared.SourceEvidenceCheck
-	TurnCarrier                = shared.TurnCarrier
+	// BotFriendVerifyResult aliases shared.BotFriendVerifyResult.
+	BotFriendVerifyResult = shared.BotFriendVerifyResult
+	// Configuration aliases shared.Configuration.
+	Configuration = shared.Configuration
+	// Contact aliases shared.Contact.
+	Contact = shared.Contact
+	// DeliveryTarget aliases shared.DeliveryTarget.
+	DeliveryTarget = shared.DeliveryTarget
+	// Issue aliases shared.Issue.
+	Issue = shared.Issue
+	// IssueEvent aliases shared.IssueEvent.
+	IssueEvent = shared.IssueEvent
+	// IssueFilter aliases shared.IssueFilter.
+	IssueFilter = shared.IssueFilter
+	// IssueInput aliases shared.IssueInput.
+	IssueInput = shared.IssueInput
+	// IssuePage aliases shared.IssuePage.
+	IssuePage = shared.IssuePage
+	// IssueUpdate aliases shared.IssueUpdate.
+	IssueUpdate = shared.IssueUpdate
+	// KnowledgeTarget aliases shared.KnowledgeTarget.
+	KnowledgeTarget = shared.KnowledgeTarget
+	// ManagedDocument aliases shared.ManagedDocument.
+	ManagedDocument = shared.ManagedDocument
+	// ManagedDocumentPage aliases shared.ManagedDocumentPage.
+	ManagedDocumentPage = shared.ManagedDocumentPage
+	// ManagedDocumentQuery aliases shared.ManagedDocumentQuery.
+	ManagedDocumentQuery = shared.ManagedDocumentQuery
+	// ManagementExecutor aliases shared.ManagementExecutor.
+	ManagementExecutor = shared.ManagementExecutor
+	// ManagementInput aliases shared.ManagementInput.
+	ManagementInput = shared.ManagementInput
+	// ManualReplyTarget aliases shared.ManualReplyTarget.
+	ManualReplyTarget = shared.ManualReplyTarget
+	// Principal aliases shared.Principal.
+	Principal = shared.Principal
+	// Proposal aliases shared.Proposal.
+	Proposal = shared.Proposal
+	// QualitySource aliases shared.QualitySource.
+	QualitySource = shared.QualitySource
+	// QualityTurn aliases shared.QualityTurn.
+	QualityTurn = shared.QualityTurn
+	// Report aliases shared.Report.
+	Report = shared.Report
+	// ReportArtifact aliases shared.ReportArtifact.
+	ReportArtifact = shared.ReportArtifact
+	// ReportRun aliases shared.ReportRun.
+	ReportRun = shared.ReportRun
+	// ReportRunDelivery aliases shared.ReportRunDelivery.
+	ReportRunDelivery = shared.ReportRunDelivery
+	// ReportRunViewV3 aliases shared.ReportRunViewV3.
+	ReportRunViewV3 = shared.ReportRunViewV3
+	// ReportSchedule aliases shared.ReportSchedule.
+	ReportSchedule = shared.ReportSchedule
+	// ReportSink aliases shared.ReportSink.
+	ReportSink = shared.ReportSink
+	// RetrievalTrace aliases shared.RetrievalTrace.
+	RetrievalTrace = shared.RetrievalTrace
+	// SessionArtifact aliases shared.SessionArtifact.
+	SessionArtifact = shared.SessionArtifact
+	// SessionArtifactResult aliases shared.SessionArtifactResult.
+	SessionArtifactResult = shared.SessionArtifactResult
+	// SourceCitation aliases shared.SourceCitation.
+	SourceCitation = shared.SourceCitation
+	// SourceEvidenceCheck aliases shared.SourceEvidenceCheck.
+	SourceEvidenceCheck = shared.SourceEvidenceCheck
+	// TurnCarrier aliases shared.TurnCarrier.
+	TurnCarrier = shared.TurnCarrier
 )
 
 // Principal & turn context helpers.
+
+// WithPrincipal delegates to the underlying domain implementation.
 func WithPrincipal(ctx context.Context, principal Principal) context.Context {
 	return shared.WithPrincipal(ctx, principal)
 }
 
+// PrincipalFromContext delegates to the underlying domain implementation.
 func PrincipalFromContext(ctx context.Context) (Principal, bool) {
 	return shared.PrincipalFromContext(ctx)
 }
@@ -101,14 +142,17 @@ func ValidatedPrincipal(ctx context.Context) (Principal, error) {
 	return shared.ValidatedPrincipal(ctx)
 }
 
+// WithReportAuthority delegates to the underlying domain implementation.
 func WithReportAuthority(ctx context.Context, p Principal) context.Context {
 	return shared.WithReportAuthority(ctx, p)
 }
 
+// ValidateReportAuthority delegates to the underlying domain implementation.
 func ValidateReportAuthority(ctx context.Context) error {
 	return shared.ValidateReportAuthority(ctx)
 }
 
+// WithReportSink delegates to the underlying domain implementation.
 func WithReportSink(ctx context.Context, sink ReportSink) context.Context {
 	return shared.WithReportSink(ctx, sink)
 }
@@ -119,42 +163,53 @@ func Confirmation(text string) (id string, cancel bool, ok bool) {
 }
 
 // Retrieval trace & evidence helpers.
+
+// SourceCitations delegates to the underlying domain implementation.
 func SourceCitations(ctx context.Context) []SourceCitation {
 	return shared.SourceCitations(ctx)
 }
 
+// WithRetrievalTrace delegates to the underlying domain implementation.
 func WithRetrievalTrace(ctx context.Context) context.Context {
 	return shared.WithRetrievalTrace(ctx)
 }
 
+// EnsureRetrievalTrace delegates to the underlying domain implementation.
 func EnsureRetrievalTrace(ctx context.Context) context.Context {
 	return shared.EnsureRetrievalTrace(ctx)
 }
 
+// SetCitationRenderingEnabled delegates to the underlying domain implementation.
 func SetCitationRenderingEnabled(ctx context.Context, enabled bool) {
 	shared.SetCitationRenderingEnabled(ctx, enabled)
 }
 
+// CitationRenderingEnabled delegates to the underlying domain implementation.
 func CitationRenderingEnabled(ctx context.Context) bool {
 	return shared.CitationRenderingEnabled(ctx)
 }
 
+// TrackRetrieval delegates to the underlying domain implementation.
 func TrackRetrieval(tool types.Tool) types.Tool {
 	return delivery.TrackRetrieval(tool)
 }
 
+// RecordWikiEvidence delegates to the underlying domain implementation.
 func RecordWikiEvidence(ctx context.Context, evidence []types.WikiReadEvidence) {
 	shared.RecordWikiEvidence(ctx, evidence)
 }
 
+// RecordQualityTurn delegates to the underlying domain implementation.
 func RecordQualityTurn(ctx context.Context, refs []*types.SearchResult, failed bool) {
 	shared.RecordQualityTurn(ctx, refs, failed)
 }
 
+// RecordDocumentEvidence delegates to the underlying domain implementation.
 func RecordDocumentEvidence(ctx context.Context, evidence []types.DocumentReadEvidence) {
 	shared.RecordDocumentEvidence(ctx, evidence)
 }
 
+// EncodedQualityTurn delegates to the underlying domain implementation.
 func EncodedQualityTurn(ctx context.Context) string {
 	return shared.EncodedQualityTurn(ctx)
 }
@@ -165,108 +220,137 @@ func VerifyIMSourceEvidence(ctx context.Context, db *gorm.DB, check SourceEviden
 }
 
 // Report & file delivery helpers.
+
+// ReportAccessError delegates to the underlying domain implementation.
 func ReportAccessError(code string) error {
 	return shared.ReportAccessError(code)
 }
 
+// ReportFile delegates to the underlying domain implementation.
 func ReportFile(r *Report, format string) (*ReportArtifact, error) {
 	return reports.ReportFile(r, format)
 }
 
+// ManualSourceDigest delegates to the underlying domain implementation.
 func ManualSourceDigest(input, authority string) string {
 	return issues.ManualSourceDigest(input, authority)
 }
 
+// RevalidateManagedDocumentResumeSource delegates to the underlying domain implementation.
 func RevalidateManagedDocumentResumeSource(document *types.Knowledge, source types.ResumeSource) bool {
 	return delivery.RevalidateManagedDocumentResumeSource(document, source)
 }
 
+// DeliveredTextFiles delegates to the underlying domain implementation.
 func DeliveredTextFiles(ctx context.Context) ([]ReportArtifact, error) {
 	return delivery.DeliveredTextFiles(ctx)
 }
 
+// ClearDeliveredTextFiles delegates to the underlying domain implementation.
 func ClearDeliveredTextFiles(ctx context.Context) {
 	delivery.ClearDeliveredTextFiles(ctx)
 }
 
+// WithFileDeliverySink delegates to the underlying domain implementation.
 func WithFileDeliverySink(ctx context.Context, sink ReportSink, validate func(context.Context) error) context.Context {
 	return delivery.WithFileDeliverySink(ctx, sink, validate)
 }
 
+// HasDeliveredFile delegates to the underlying domain implementation.
 func HasDeliveredFile(ctx context.Context) bool {
 	return delivery.HasDeliveredFile(ctx)
 }
 
+// HasFileDeliverySink delegates to the underlying domain implementation.
 func HasFileDeliverySink(ctx context.Context) bool {
 	return delivery.HasFileDeliverySink(ctx)
 }
 
+// ValidateFileDeliveryAuthority delegates to the underlying domain implementation.
 func ValidateFileDeliveryAuthority(ctx context.Context) error {
 	return delivery.ValidateFileDeliveryAuthority(ctx)
 }
 
+// WithFileDeliveryExtraCheck delegates to the underlying domain implementation.
 func WithFileDeliveryExtraCheck(ctx context.Context, check func(context.Context) error) context.Context {
 	return delivery.WithFileDeliveryExtraCheck(ctx, check)
 }
 
+// WithKnowledgeOriginalAuthority delegates to the underlying domain implementation.
 func WithKnowledgeOriginalAuthority(ctx context.Context) (context.Context, error) {
 	return delivery.WithKnowledgeOriginalAuthority(ctx)
 }
 
+// WithCurrentFileDeliveryAuthority delegates to the underlying domain implementation.
 func WithCurrentFileDeliveryAuthority(ctx context.Context, general bool) (context.Context, error) {
 	return delivery.WithCurrentFileDeliveryAuthority(ctx, general)
 }
 
+// NewLegacyMarkdownFileTool delegates to the underlying domain implementation.
 func NewLegacyMarkdownFileTool() types.Tool {
 	return delivery.NewLegacyMarkdownFileTool()
 }
 
+// NewFileDeliveryTool delegates to the underlying domain implementation.
 func NewFileDeliveryTool() types.Tool {
 	return delivery.NewFileDeliveryTool()
 }
 
 // Pure file-delivery intent helpers delegated to internal/types.
+
+// ExplicitlyProhibitsFileDelivery delegates to the underlying domain implementation.
 func ExplicitlyProhibitsFileDelivery(text string) bool {
 	return types.ExplicitlyProhibitsFileDelivery(text)
 }
 
+// WantsFileDelivery delegates to the underlying domain implementation.
 func WantsFileDelivery(text string) bool {
 	return types.WantsFileDelivery(text)
 }
 
+// WantsFileSaveOnly delegates to the underlying domain implementation.
 func WantsFileSaveOnly(text string) bool {
 	return types.WantsFileSaveOnly(text)
 }
 
+// WantsExplicitFileSend delegates to the underlying domain implementation.
 func WantsExplicitFileSend(text string) bool {
 	return types.WantsExplicitFileSend(text)
 }
 
+// HasNamedArtifact delegates to the underlying domain implementation.
 func HasNamedArtifact(text string) bool {
 	return types.HasNamedArtifact(text)
 }
 
+// WantsAllFiles delegates to the underlying domain implementation.
 func WantsAllFiles(text string) bool {
 	return types.WantsAllFiles(text)
 }
 
+// IsOpenEndedMultiFileRequest delegates to the underlying domain implementation.
 func IsOpenEndedMultiFileRequest(text string) bool {
 	return types.IsOpenEndedMultiFileRequest(text)
 }
 
+// MatchesRequestedArtifactType delegates to the underlying domain implementation.
 func MatchesRequestedArtifactType(text, name string) bool {
 	return types.MatchesRequestedArtifactType(text, name)
 }
 
+// MentionsArtifactName delegates to the underlying domain implementation.
 func MentionsArtifactName(text, name string) bool {
 	return types.MentionsArtifactName(text, name)
 }
 
 // Session artifacts helpers.
+
+// WithSessionArtifacts delegates to the underlying domain implementation.
 func WithSessionArtifacts(ctx context.Context, access func(context.Context, string) (SessionArtifactResult, error)) context.Context {
 	return delivery.WithSessionArtifacts(ctx, access)
 }
 
+// WithSessionArtifactsTurn delegates to the underlying domain implementation.
 func WithSessionArtifactsTurn(
 	ctx context.Context,
 	access func(context.Context, string) (SessionArtifactResult, error),
@@ -275,14 +359,17 @@ func WithSessionArtifactsTurn(
 	return delivery.WithSessionArtifactsTurn(ctx, access, canList)
 }
 
+// ValidateSessionArtifactsAccess delegates to the underlying domain implementation.
 func ValidateSessionArtifactsAccess(ctx context.Context) error {
 	return delivery.ValidateSessionArtifactsAccess(ctx)
 }
 
+// SessionArtifactTools delegates to the underlying domain implementation.
 func SessionArtifactTools(ctx context.Context) []types.Tool {
 	return delivery.SessionArtifactTools(ctx)
 }
 
+// RunSessionArtifactTools delegates to the underlying domain implementation.
 func RunSessionArtifactTools(ctx context.Context) (SessionArtifactResult, error) {
 	return delivery.RunSessionArtifactTools(ctx)
 }

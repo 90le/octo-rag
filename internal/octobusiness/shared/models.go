@@ -11,6 +11,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
+// Exported tool names, action keys, queue task types, and operational timeouts.
 const (
 	// ToolGroupKnowledgeOperations is the settings group and allowlist preset alias
 	// that expands to the 7 focused Octo knowledge tools.
@@ -38,6 +39,7 @@ const (
 	UnconfirmedReportMessage = "平台送达未获确认，严禁自动重发，请先核对原会话"
 )
 
+// Attachment represents Attachment data.
 type Attachment struct {
 	Name string `json:"name"`
 	URL  string `json:"url"`
@@ -63,6 +65,7 @@ type Principal struct {
 	Validate                                                     func(context.Context) (Principal, error)
 }
 
+// Issue represents Issue data.
 type Issue struct {
 	ID               string     `json:"id" gorm:"primaryKey"`
 	TenantID         uint64     `json:"-"`
@@ -106,8 +109,10 @@ type Issue struct {
 	DerivedHintTone  string     `json:"derived_hint_tone,omitempty" gorm:"-"`
 }
 
+// TableName returns the GORM database table name for Issue.
 func (Issue) TableName() string { return "octo_knowledge_issues" }
 
+// IssueEvent represents IssueEvent data.
 type IssueEvent struct {
 	ID             string    `json:"id" gorm:"primaryKey"`
 	TenantID       uint64    `json:"-"`
@@ -120,8 +125,10 @@ type IssueEvent struct {
 	CreatedAt      time.Time `json:"created_at"`
 }
 
+// TableName returns the GORM database table name for IssueEvent.
 func (IssueEvent) TableName() string { return "octo_knowledge_issue_events" }
 
+// Contact represents Contact data.
 type Contact struct {
 	ID              string    `json:"id" gorm:"primaryKey"`
 	TenantID        uint64    `json:"-"`
@@ -135,8 +142,10 @@ type Contact struct {
 	UpdatedAt       time.Time `json:"updated_at"`
 }
 
+// TableName returns the GORM database table name for Contact.
 func (Contact) TableName() string { return "octo_knowledge_contacts" }
 
+// Proposal represents Proposal data.
 type Proposal struct {
 	ID                  string     `json:"id" gorm:"primaryKey"`
 	TenantID            uint64     `json:"-"`
@@ -158,8 +167,10 @@ type Proposal struct {
 	CancellationCommand string     `json:"cancellation_command,omitempty" gorm:"-"`
 }
 
+// TableName returns the GORM database table name for Proposal.
 func (Proposal) TableName() string { return "octo_knowledge_proposals" }
 
+// IssueInput represents IssueInput data.
 type IssueInput struct {
 	Kind            string `json:"kind"`
 	KnowledgeBaseID string `json:"knowledge_base_id"`
@@ -173,6 +184,7 @@ type IssueInput struct {
 	RetrievalStatus string   `json:"retrieval_status"`
 }
 
+// IssueFilter represents IssueFilter data.
 type IssueFilter struct {
 	ScopeID, KnowledgeBaseID, Kind, Status, Keyword string
 	OwnerUID, Visibility                            string
@@ -183,6 +195,7 @@ type IssueFilter struct {
 	Page, PageSize                                  int
 }
 
+// IssuePage represents IssuePage data.
 type IssuePage struct {
 	Items    []Issue          `json:"items"`
 	Total    int64            `json:"total"`
@@ -191,6 +204,7 @@ type IssuePage struct {
 	Counts   map[string]int64 `json:"counts,omitempty"`
 }
 
+// IssueUpdate represents IssueUpdate data.
 type IssueUpdate struct {
 	Status         string  `json:"status"`
 	OwnerUID       *string `json:"owner_uid"`
@@ -204,11 +218,13 @@ type IssueUpdate struct {
 	AutoArchive    bool    `json:"auto_archive,omitempty"`
 }
 
+// IssueBatchTarget represents IssueBatchTarget data.
 type IssueBatchTarget struct {
 	ID        string    `json:"id"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
+// IssueBatchInput represents IssueBatchInput data.
 type IssueBatchInput struct {
 	Targets   []IssueBatchTarget `json:"targets"`
 	Action    string             `json:"action"`
@@ -217,6 +233,7 @@ type IssueBatchInput struct {
 	Note      string             `json:"note"`
 }
 
+// ConsoleIssueInput represents ConsoleIssueInput data.
 type ConsoleIssueInput struct {
 	Kind            string `json:"kind"`
 	KnowledgeBaseID string `json:"knowledge_base_id"`
@@ -230,16 +247,19 @@ type ConsoleIssueInput struct {
 	ClaimSelf       *bool  `json:"claim_self"`
 }
 
+// OperationResult represents OperationResult data.
 type OperationResult struct {
 	ID    string `json:"id"`
 	State string `json:"state"`
 }
 
+// IssueProposalPayload represents IssueProposalPayload data.
 type IssueProposalPayload struct {
 	Issue         Issue  `json:"issue"`
 	QuotedReplyID string `json:"quoted_reply_id,omitempty"`
 }
 
+// RemediationRecord stores remediation state and verification metadata for an issue.
 // The console coordinator and the business contact on Issue belong to different identity domains.
 type RemediationRecord struct {
 	IssueID          string          `gorm:"primaryKey" json:"-"`
@@ -251,8 +271,10 @@ type RemediationRecord struct {
 	UpdatedAt        time.Time       `json:"updated_at"`
 }
 
+// TableName returns the GORM database table name for RemediationRecord.
 func (RemediationRecord) TableName() string { return "octo_issue_remediations" }
 
+// RemediationPlan represents RemediationPlan data.
 type RemediationPlan struct {
 	Cause          string        `json:"cause"`
 	Acceptance     string        `json:"acceptance"`
@@ -262,6 +284,7 @@ type RemediationPlan struct {
 	Source         *RepairSource `json:"source,omitempty"`
 }
 
+// RepairSource represents RepairSource data.
 type RepairSource struct {
 	DocumentID string `json:"document_id"`
 	Version    string `json:"version"`
@@ -270,12 +293,14 @@ type RepairSource struct {
 	ExternalID string `json:"external_id"`
 }
 
+// RemediationView represents RemediationView data.
 type RemediationView struct {
 	RemediationRecord
 	State     string        `json:"state"`
 	Published *RepairSource `json:"published,omitempty"`
 }
 
+// RemediationInput represents RemediationInput data.
 type RemediationInput struct {
 	Revision       int    `json:"revision"`
 	Cause          string `json:"cause"`
@@ -286,6 +311,7 @@ type RemediationInput struct {
 	WaitForUpdate  bool   `json:"wait_for_update"`
 }
 
+// RetestRecord represents RetestRecord data.
 type RetestRecord struct {
 	ID                string     `gorm:"primaryKey" json:"id"`
 	TenantID          uint64     `json:"-"`
@@ -311,13 +337,16 @@ type RetestRecord struct {
 	CreatedAt         time.Time  `json:"created_at"`
 }
 
+// TableName returns the GORM database table name for RetestRecord.
 func (RetestRecord) TableName() string { return "octo_issue_retests" }
 
+// RetestReview represents RetestReview data.
 type RetestReview struct {
 	State string `json:"state"`
 	Note  string `json:"note"`
 }
 
+// IssueRetest represents IssueRetest data.
 type IssueRetest struct {
 	CitedDocuments []string
 	ID             string   `json:"id"`
@@ -326,6 +355,7 @@ type IssueRetest struct {
 	Sources        []string `json:"sources"`
 }
 
+// IssueEvidence represents IssueEvidence data.
 type IssueEvidence struct {
 	Referenced        []QualitySource
 	Materials         []QualityExcerpt `json:"materials,omitempty"`
@@ -335,10 +365,12 @@ type IssueEvidence struct {
 	AnswerMessageID   string           `json:"answer_message_id,omitempty"`
 }
 
+// EvidenceInbox represents EvidenceInbox data.
 type EvidenceInbox struct {
 	Input, Authority, Reply, State string
 }
 
+// EvidenceMessage represents EvidenceMessage data.
 type EvidenceMessage struct {
 	MessageType, UserID, UserName, Content string
 	Extra                                  map[string]string
@@ -348,6 +380,7 @@ type EvidenceMessage struct {
 	}
 }
 
+// SourcesFor executes the SourcesFor operation on EvidenceMessage.
 func (m EvidenceMessage) SourcesFor(library string) []QualitySource {
 	var turn QualityTurn
 	if json.Unmarshal([]byte(m.Extra[QualityTurnKey]), &turn) != nil {
@@ -368,6 +401,7 @@ func (m EvidenceMessage) SourcesFor(library string) []QualitySource {
 	return result
 }
 
+// Message executes the Message operation on EvidenceInbox.
 func (r EvidenceInbox) Message(issue *Issue) *EvidenceMessage {
 	var input EvidenceMessage
 	var auth struct {
@@ -392,6 +426,7 @@ func (r EvidenceInbox) Message(issue *Issue) *EvidenceMessage {
 	return &input
 }
 
+// OriginalQuestionID executes the OriginalQuestionID operation on EvidenceMessage.
 func (m EvidenceMessage) OriginalQuestionID() string {
 	id, user := m.OriginalQuestionAnchor()
 	if user != m.UserID {
@@ -400,6 +435,7 @@ func (m EvidenceMessage) OriginalQuestionID() string {
 	return id
 }
 
+// OriginalQuestionAnchor executes the OriginalQuestionAnchor operation on EvidenceMessage.
 func (m EvidenceMessage) OriginalQuestionAnchor() (string, string) {
 	var payload struct {
 		Reply struct {
@@ -427,6 +463,7 @@ type ManualReplyTarget struct {
 	IsDirect                                 bool
 }
 
+// ManualReply represents ManualReply data.
 type ManualReply struct {
 	ID        string    `json:"id" gorm:"primaryKey"`
 	TenantID  uint64    `json:"-"`
@@ -446,8 +483,10 @@ type ManualReply struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
+// TableName returns the GORM database table name for ManualReply.
 func (ManualReply) TableName() string { return "octo_issue_replies" }
 
+// ManagementInput represents ManagementInput data.
 type ManagementInput struct {
 	Action          string `json:"action"`
 	KnowledgeBaseID string `json:"knowledge_base_id"`
@@ -464,11 +503,13 @@ type ManagementInput struct {
 // current native permissions. Return a concise impact preview when dry-running.
 type ManagementExecutor func(context.Context, Principal, ManagementInput, bool) (map[string]any, error)
 
+// KnowledgeTarget represents KnowledgeTarget data.
 type KnowledgeTarget struct {
 	KnowledgeBaseID string `json:"knowledge_base_id"`
 	Name            string `json:"name"`
 }
 
+// Configuration represents Configuration data.
 type Configuration struct {
 	CanCreateKnowledgeBase   bool              `json:"can_create_knowledge_base"`
 	ScopeID                  string            `json:"scope_id"`
@@ -481,6 +522,7 @@ type Configuration struct {
 	ManageableKnowledgeBases []KnowledgeTarget `json:"manageable_knowledge_bases"`
 }
 
+// ManagedDocumentQuery represents ManagedDocumentQuery data.
 type ManagedDocumentQuery struct {
 	Action          string `json:"action"`
 	KnowledgeBaseID string `json:"knowledge_base_id"`
@@ -490,6 +532,7 @@ type ManagedDocumentQuery struct {
 	PageSize        int    `json:"page_size"`
 }
 
+// ManagedDocument represents ManagedDocument data.
 type ManagedDocument struct {
 	KnowledgeBaseID   string `json:"knowledge_base_id"`
 	KnowledgeID       string `json:"knowledge_id"`
@@ -504,6 +547,7 @@ type ManagedDocument struct {
 	Notice            string `json:"notice,omitempty"`
 }
 
+// ManagedDocumentPage represents ManagedDocumentPage data.
 type ManagedDocumentPage struct {
 	KnowledgeBaseID string            `json:"knowledge_base_id"`
 	Items           []ManagedDocument `json:"items"`
@@ -585,16 +629,19 @@ type QualityTurn struct {
 	Truncated bool            `json:"truncated,omitempty"`
 }
 
+// QualityModelResolver defines the QualityModelResolver contract.
 type QualityModelResolver interface {
 	GetChatModel(context.Context, string) (chat.Chat, error)
 }
 
+// QualityFilter represents QualityFilter data.
 type QualityFilter struct {
 	LibraryID, Keyword, Outcome, Topic, Group string
 	From, To                                  time.Time
 	Page, PageSize                            int
 }
 
+// QualityFilterV3 represents QualityFilterV3 data.
 type QualityFilterV3 struct {
 	QualityFilter
 	SourceType string // "" | "group" | "subarea" | "dm"
@@ -602,6 +649,7 @@ type QualityFilterV3 struct {
 	IncludeDM  bool
 }
 
+// ConvertQualityInput represents ConvertQualityInput data.
 type ConvertQualityInput struct {
 	ScopeID         string `json:"scope_id"`
 	ChannelID       string `json:"channel_id"`
@@ -613,6 +661,7 @@ type ConvertQualityInput struct {
 	ContactID       string `json:"contact_id"`
 }
 
+// QualityReview represents QualityReview data.
 type QualityReview struct {
 	TenantID          uint64
 	ChannelID         string
@@ -633,8 +682,10 @@ type QualityReview struct {
 	UpdatedAt         time.Time
 }
 
+// TableName returns the GORM database table name for QualityReview.
 func (QualityReview) TableName() string { return "octo_quality_reviews" }
 
+// QualityReviewView represents QualityReviewView data.
 type QualityReviewView struct {
 	State          string         `json:"state"`
 	Suggestion     string         `json:"suggestion"`
@@ -655,6 +706,7 @@ type QualityReviewView struct {
 	UpdatedAt      *time.Time     `json:"updated_at,omitempty"`
 }
 
+// View executes the View operation on QualityReview.
 func (review QualityReview) View() QualityReviewView {
 	var finding QualityFinding
 	_ = json.Unmarshal([]byte(review.Finding), &finding)
@@ -684,6 +736,7 @@ func (review QualityReview) View() QualityReviewView {
 	}
 }
 
+// QualityAttempt represents QualityAttempt data.
 type QualityAttempt struct {
 	ID        string
 	TenantID  uint64
@@ -693,8 +746,10 @@ type QualityAttempt struct {
 	StartedAt time.Time
 }
 
+// TableName returns the GORM database table name for QualityAttempt.
 func (QualityAttempt) TableName() string { return "octo_quality_attempts" }
 
+// QualitySettings represents QualitySettings data.
 type QualitySettings struct {
 	TenantID      uint64    `json:"-" gorm:"primaryKey"`
 	Enabled       bool      `json:"enabled"`
@@ -705,8 +760,10 @@ type QualitySettings struct {
 	UpdatedAt     time.Time `json:"updated_at"`
 }
 
+// TableName returns the GORM database table name for QualitySettings.
 func (QualitySettings) TableName() string { return "octo_quality_settings" }
 
+// QualityScope represents QualityScope data.
 type QualityScope struct {
 	*octointegration.Scope
 	ChannelID string
@@ -714,6 +771,7 @@ type QualityScope struct {
 	Libraries []QualityLibrary
 }
 
+// Permits executes the Permits operation on QualityScope.
 func (q *QualityScope) Permits(id string) bool {
 	for _, library := range q.Libraries {
 		if library.ID == id {
@@ -723,11 +781,13 @@ func (q *QualityScope) Permits(id string) bool {
 	return false
 }
 
+// QualityLibrary represents QualityLibrary data.
 type QualityLibrary struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 }
 
+// QualityRow represents QualityRow data.
 type QualityRow struct {
 	ID                 string             `json:"id"`
 	Question           string             `json:"question"`
@@ -752,6 +812,7 @@ type QualityRow struct {
 	Libraries          []string           `json:"-"`
 }
 
+// QualityPage represents QualityPage data.
 type QualityPage struct {
 	Rows       []QualityRow      `json:"rows"`
 	Libraries  []QualityLibrary  `json:"libraries"`
@@ -763,6 +824,7 @@ type QualityPage struct {
 	Stats      QualityStatistics `json:"stats"`
 }
 
+// QualityStatistics represents QualityStatistics data.
 type QualityStatistics struct {
 	Questions   int             `json:"questions"`
 	Users       int             `json:"users"`
@@ -777,11 +839,13 @@ type QualityStatistics struct {
 	Counts      map[string]int  `json:"counts,omitempty"`
 }
 
+// QualityBucket represents QualityBucket data.
 type QualityBucket struct {
 	Label string `json:"label"`
 	Count int    `json:"count"`
 }
 
+// QualityGroup represents QualityGroup data.
 type QualityGroup struct {
 	ID        string          `json:"id"`
 	Question  string          `json:"question"`
@@ -793,11 +857,13 @@ type QualityGroup struct {
 	Libraries []string        `json:"-"`
 }
 
+// QualityPair represents QualityPair data.
 type QualityPair struct {
 	A QualityGroup `json:"a"`
 	B QualityGroup `json:"b"`
 }
 
+// QualityExcerpt represents QualityExcerpt data.
 type QualityExcerpt struct {
 	Path    string `json:"path,omitempty"`
 	Version string `json:"version,omitempty"`
@@ -807,6 +873,7 @@ type QualityExcerpt struct {
 	Status  string `json:"status,omitempty"`
 }
 
+// QualityFinding represents QualityFinding data.
 type QualityFinding struct {
 	Topic          string         `json:"topic,omitempty"`
 	Category       string         `json:"category"`
@@ -820,11 +887,13 @@ type QualityFinding struct {
 	Evidence       []QualityQuote `json:"evidence"`
 }
 
+// QualityQuote represents QualityQuote data.
 type QualityQuote struct {
 	Ref   string `json:"ref"`
 	Quote string `json:"quote"`
 }
 
+// QualityDraft represents QualityDraft data.
 type QualityDraft struct {
 	ID        string           `json:"id,omitempty"`
 	ExpiresAt *time.Time       `json:"expires_at,omitempty"`
@@ -832,6 +901,7 @@ type QualityDraft struct {
 	Excerpts  []QualityExcerpt `json:"excerpts"`
 }
 
+// QualityAnalysisInput represents QualityAnalysisInput data.
 type QualityAnalysisInput struct {
 	ScopeID   string   `json:"scope_id"`
 	LibraryID string   `json:"library_id"`
@@ -839,6 +909,7 @@ type QualityAnalysisInput struct {
 	UseReview bool     `json:"use_review"`
 }
 
+// QualityProposal represents QualityProposal data.
 type QualityProposal struct {
 	RunID     string               `json:"run_id"`
 	Input     QualityAnalysisInput `json:"input"`
@@ -846,6 +917,7 @@ type QualityProposal struct {
 	Signature string               `json:"signature"`
 }
 
+// QualityBatchInput represents QualityBatchInput data.
 type QualityBatchInput struct {
 	ScopeID   string   `json:"scope_id"`
 	LibraryID string   `json:"library_id"`
@@ -854,6 +926,7 @@ type QualityBatchInput struct {
 	Value     string   `json:"value"`
 }
 
+// QualityStatusView represents QualityStatusView data.
 type QualityStatusView struct {
 	Enabled       bool   `json:"enabled"`
 	ModelID       string `json:"model_id"`
@@ -869,6 +942,7 @@ type QualityStatusView struct {
 	RunningNow    bool   `json:"running_now"`
 }
 
+// AgentTriageFilterInput represents AgentTriageFilterInput data.
 type AgentTriageFilterInput struct {
 	ScopeID         string `json:"scope_id"`
 	SourceType      string `json:"source_type"`
@@ -879,6 +953,7 @@ type AgentTriageFilterInput struct {
 	To              string `json:"to"`
 }
 
+// AgentTriageItem represents AgentTriageItem data.
 type AgentTriageItem struct {
 	MessageID         string  `json:"message_id"`
 	Question          string  `json:"question"`
@@ -898,6 +973,7 @@ type AgentTriageItem struct {
 	Similarity        float64 `json:"similarity,omitempty"`
 }
 
+// AgentTriagePreview represents AgentTriagePreview data.
 type AgentTriagePreview struct {
 	ActiveTotal    int               `json:"active_total"`
 	AutoDismiss    []AgentTriageItem `json:"auto_dismiss"`
@@ -909,11 +985,13 @@ type AgentTriagePreview struct {
 	ExistingTopics []string          `json:"existing_topics"`
 }
 
+// AgentTriageLinkInput represents AgentTriageLinkInput data.
 type AgentTriageLinkInput struct {
 	MessageID string `json:"message_id"`
 	IssueID   string `json:"issue_id"`
 }
 
+// AgentTriageCreateIssueInput represents AgentTriageCreateIssueInput data.
 type AgentTriageCreateIssueInput struct {
 	MessageID       string `json:"message_id"`
 	ScopeID         string `json:"scope_id"`
@@ -926,6 +1004,7 @@ type AgentTriageCreateIssueInput struct {
 	Topic           string `json:"topic"`
 }
 
+// AgentTriageApplyInput represents AgentTriageApplyInput data.
 type AgentTriageApplyInput struct {
 	DismissIDs       []string                      `json:"dismiss_ids"`
 	WatchIDs         []string                      `json:"watch_ids"`
@@ -937,6 +1016,7 @@ type AgentTriageApplyInput struct {
 	RunAINow         bool                          `json:"run_ai_now"`
 }
 
+// AgentTriageApplyResult represents AgentTriageApplyResult data.
 type AgentTriageApplyResult struct {
 	Dismissed      int  `json:"dismissed"`
 	Watched        int  `json:"watched"`
@@ -948,6 +1028,7 @@ type AgentTriageApplyResult struct {
 	Skipped        int  `json:"skipped"`
 }
 
+// OperationalReport represents OperationalReport data.
 type OperationalReport struct {
 	Template string           `json:"template"`
 	Metrics  map[string]int64 `json:"metrics"`
@@ -958,6 +1039,7 @@ type OperationalReport struct {
 	Previous map[string]int64 `json:"previous,omitempty"`
 }
 
+// Report represents Report data.
 type Report struct {
 	Counts      map[string]int64   `json:"counts"`
 	Items       []Issue            `json:"items"`
@@ -995,6 +1077,7 @@ type DeliveryTarget struct {
 	Inherited    bool   `json:"inherited"`
 }
 
+// ReportSchedule represents ReportSchedule data.
 type ReportSchedule struct {
 	ID                  string           `json:"id" gorm:"primaryKey"`
 	TenantID            uint64           `json:"-"`
@@ -1039,8 +1122,10 @@ type ReportSchedule struct {
 	Manual              bool             `json:"-" gorm:"-"`
 }
 
+// TableName returns the GORM database table name for ReportSchedule.
 func (ReportSchedule) TableName() string { return "octo_report_schedules" }
 
+// ValidationSource executes the ValidationSource operation on ReportSchedule.
 func (s ReportSchedule) ValidationSource() ReportSchedule {
 	if s.Mode == "generate" {
 		s.RecipientType, s.RecipientUID = "source", ""
@@ -1048,6 +1133,7 @@ func (s ReportSchedule) ValidationSource() ReportSchedule {
 	return s
 }
 
+// ReportRun represents ReportRun data.
 type ReportRun struct {
 	ID          string     `json:"id" gorm:"primaryKey"`
 	TenantID    uint64     `json:"-"`
@@ -1067,8 +1153,10 @@ type ReportRun struct {
 	Summary     string     `json:"summary" gorm:"-"`
 }
 
+// TableName returns the GORM database table name for ReportRun.
 func (ReportRun) TableName() string { return "octo_report_runs" }
 
+// ReportTask represents ReportTask data.
 type ReportTask struct {
 	TenantID   uint64    `json:"tenant_id"`
 	ScheduleID string    `json:"schedule_id"`
@@ -1076,6 +1164,7 @@ type ReportTask struct {
 	Revision   time.Time `json:"revision"`
 }
 
+// ReportDates represents ReportDates data.
 type ReportDates struct {
 	From *time.Time `json:"from"`
 	To   *time.Time `json:"to"`

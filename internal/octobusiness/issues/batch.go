@@ -11,6 +11,7 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+// BatchIssues executes the BatchIssues operation on Service.
 func (s *Service) BatchIssues(ctx context.Context, in shared.IssueBatchInput) ([]shared.OperationResult, error) {
 	p, err := shared.CurrentPrincipal(ctx)
 	if err != nil || !p.Console {
@@ -102,6 +103,7 @@ func (s *Service) applyIssueBatch(
 		map[string]string{"archive_state": row.ArchiveState})
 }
 
+// DeleteTrashedIssue executes the DeleteTrashedIssue operation on Service.
 func (s *Service) DeleteTrashedIssue(ctx context.Context, id string) error {
 	p, err := shared.CurrentPrincipal(ctx)
 	if err != nil || !p.Console || !shared.ValidText(id, 128) {

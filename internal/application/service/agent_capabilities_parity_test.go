@@ -52,28 +52,6 @@ func (parityChunkService) GetRepository() interfaces.ChunkRepository {
 	return nil
 }
 
-type parityMCPService struct {
-	interfaces.MCPServiceService
-	interfaces.MCPMetadataService
-	services []*types.MCPService
-}
-
-func (m parityMCPService) ListMCPServices(context.Context, uint64) ([]*types.MCPService, error) {
-	return m.services, nil
-}
-
-func (m parityMCPService) ListMCPServicesByIDs(context.Context, uint64, []string) ([]*types.MCPService, error) {
-	return m.services, nil
-}
-
-func (m parityMCPService) GetMCPMetadata(context.Context, uint64, string) (*types.MCPMetadata, error) {
-	return nil, nil
-}
-
-func (m parityMCPService) PersistMCPMetadata(context.Context, uint64, string, *types.MCPMetadata) error {
-	return nil
-}
-
 func TestBuiltinToolRegistrationSpecsMatchAssistantWriteRisk(t *testing.T) {
 	for name, risk := range assistantWriteToolRisk {
 		spec, ok := builtinToolRegistrationByName[name]

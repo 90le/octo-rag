@@ -2,6 +2,7 @@ package shared
 
 import "errors"
 
+// Exported sentinel errors for authorization, conflicts, and operational states.
 var (
 	ErrDenied   = errors.New("operation is not authorized in this conversation")
 	ErrInvalid  = errors.New("invalid knowledge operation")
@@ -21,15 +22,21 @@ var (
 // by the calling model without masking real authorization denials.
 type ToolArgumentError struct{ Detail string }
 
+// Error implements error.
 func (e *ToolArgumentError) Error() string { return "invalid tool arguments: " + e.Detail }
-func (*ToolArgumentError) Unwrap() error   { return ErrInvalid }
+
+// Unwrap exposes ErrInvalid as the underlying cause.
+func (*ToolArgumentError) Unwrap() error { return ErrInvalid }
 
 // ArgumentError wraps detail as an ErrInvalid-compatible ToolArgumentError.
 func ArgumentError(detail string) error { return &ToolArgumentError{Detail: detail} }
 
 type reportAccessError string
 
+// Error executes the Error operation on reportAccessError.
 func (e reportAccessError) Error() string { return string(e) }
+
+// Unwrap executes the Unwrap operation on reportAccessError.
 func (e reportAccessError) Unwrap() error { return ErrDenied }
 
 // ReportAccessError gives operators a field-specific, safe diagnosis.

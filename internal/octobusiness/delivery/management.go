@@ -11,6 +11,7 @@ import (
 	"gorm.io/gorm"
 )
 
+// Management executes the Management operation on Service.
 func (s *Service) Management(ctx context.Context, p shared.Principal, in shared.ManagementInput, preview bool) (map[string]any, error) {
 	if len(in.Content) > 200000 || len(in.Name) > 300 {
 		return nil, shared.ErrInvalid
@@ -110,6 +111,7 @@ func (s *Service) Management(ctx context.Context, p shared.Principal, in shared.
 	return map[string]any{"knowledge_id": saved.ID, "title": in.Name, "status": status}, nil
 }
 
+// Propose executes the Propose operation on Service.
 func (s *Service) Propose(ctx context.Context, in shared.ManagementInput) (*shared.Proposal, error) {
 	p, err := shared.CurrentPrincipal(ctx)
 	if err != nil {
@@ -128,6 +130,7 @@ func (s *Service) Propose(ctx context.Context, in shared.ManagementInput) (*shar
 	return s.SaveProposal(ctx, p, in.Action, in.KnowledgeBaseID, in, preview)
 }
 
+// Confirm executes the Confirm operation on Service.
 func (s *Service) Confirm(ctx context.Context, id string, cancel bool) (*shared.Proposal, error) {
 	p, err := shared.CurrentPrincipal(ctx)
 	if err != nil {

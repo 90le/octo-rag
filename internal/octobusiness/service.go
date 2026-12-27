@@ -16,6 +16,7 @@ import (
 	"gorm.io/gorm"
 )
 
+// Service represents Service data.
 type Service struct {
 	db        *gorm.DB
 	kb        interfaces.KnowledgeBaseService
@@ -42,6 +43,7 @@ type Service struct {
 	deliverySvc *delivery.Service
 }
 
+// NewService constructs a new Service instance.
 func NewService(db *gorm.DB, kb interfaces.KnowledgeBaseService, knowledge interfaces.KnowledgeService) *Service {
 	s := &Service{db: db, kb: kb, knowledge: knowledge}
 	s.ensureInit()
@@ -80,41 +82,49 @@ func (s *Service) ensureInit() {
 	})
 }
 
+// Contacts executes the Contacts operation on Service.
 func (s *Service) Contacts(ctx context.Context, kb string) ([]Contact, error) {
 	s.ensureInit()
 	return s.issuesSvc.Contacts(ctx, kb)
 }
 
+// PutContact executes the PutContact operation on Service.
 func (s *Service) PutContact(ctx context.Context, input Contact) (*Contact, error) {
 	s.ensureInit()
 	return s.issuesSvc.PutContact(ctx, input)
 }
 
+// DeleteContact executes the DeleteContact operation on Service.
 func (s *Service) DeleteContact(ctx context.Context, id string) error {
 	s.ensureInit()
 	return s.issuesSvc.DeleteContact(ctx, id)
 }
 
+// CreateIssue executes the CreateIssue operation on Service.
 func (s *Service) CreateIssue(ctx context.Context, in IssueInput) (*Issue, error) {
 	s.ensureInit()
 	return s.issuesSvc.CreateIssue(ctx, in)
 }
 
+// ListIssues executes the ListIssues operation on Service.
 func (s *Service) ListIssues(ctx context.Context, f IssueFilter) (*IssuePage, error) {
 	s.ensureInit()
 	return s.issuesSvc.ListIssues(ctx, f)
 }
 
+// GetIssue executes the GetIssue operation on Service.
 func (s *Service) GetIssue(ctx context.Context, id string) (*Issue, []IssueEvent, error) {
 	s.ensureInit()
 	return s.issuesSvc.GetIssue(ctx, id)
 }
 
+// UpdateIssue executes the UpdateIssue operation on Service.
 func (s *Service) UpdateIssue(ctx context.Context, id string, in IssueUpdate) (*Issue, error) {
 	s.ensureInit()
 	return s.issuesSvc.UpdateIssue(ctx, id, in)
 }
 
+// ProposeIssue executes the ProposeIssue operation on Service.
 func (s *Service) ProposeIssue(ctx context.Context, in IssueInput) (*Proposal, error) {
 	s.ensureInit()
 	return s.issuesSvc.ProposeIssue(ctx, in)
@@ -127,6 +137,7 @@ func (s *Service) Configuration(ctx context.Context) (*Configuration, error) {
 	return s.deliverySvc.Configuration(ctx)
 }
 
+// Documents executes the Documents operation on Service.
 func (s *Service) Documents(ctx context.Context, in ManagedDocumentQuery) (any, error) {
 	s.ensureInit()
 	return s.deliverySvc.Documents(ctx, in)
@@ -142,31 +153,37 @@ func (s *Service) ValidateResumeSource(ctx context.Context, source types.ResumeS
 	return s.deliverySvc.ValidateResumeSource(ctx, source)
 }
 
+// Propose executes the Propose operation on Service.
 func (s *Service) Propose(ctx context.Context, in ManagementInput) (*Proposal, error) {
 	s.ensureInit()
 	return s.deliverySvc.Propose(ctx, in)
 }
 
+// Confirm executes the Confirm operation on Service.
 func (s *Service) Confirm(ctx context.Context, id string, cancel bool) (*Proposal, error) {
 	s.ensureInit()
 	return s.deliverySvc.Confirm(ctx, id, cancel)
 }
 
+// Report executes the Report operation on Service.
 func (s *Service) Report(ctx context.Context, f IssueFilter) (*Report, error) {
 	s.ensureInit()
 	return s.reportsSvc.Report(ctx, f)
 }
 
+// ListReportSchedules executes the ListReportSchedules operation on Service.
 func (s *Service) ListReportSchedules(ctx context.Context) ([]ReportSchedule, error) {
 	s.ensureInit()
 	return s.reportsSvc.ListReportSchedules(ctx)
 }
 
+// PutReportSchedule executes the PutReportSchedule operation on Service.
 func (s *Service) PutReportSchedule(ctx context.Context, input ReportSchedule) (*ReportSchedule, error) {
 	s.ensureInit()
 	return s.reportsSvc.PutReportSchedule(ctx, input)
 }
 
+// DeleteReportSchedule executes the DeleteReportSchedule operation on Service.
 func (s *Service) DeleteReportSchedule(ctx context.Context, id string) error {
 	s.ensureInit()
 	return s.reportsSvc.DeleteReportSchedule(ctx, id)
@@ -178,16 +195,19 @@ func (s *Service) StartReports(ctx context.Context, queue interfaces.TaskEnqueue
 	return s.reportsSvc.StartReports(ctx, queue, models)
 }
 
+// StopReports executes the StopReports operation on Service.
 func (s *Service) StopReports() {
 	s.ensureInit()
 	s.reportsSvc.StopReports()
 }
 
+// EnqueueDueReports executes the EnqueueDueReports operation on Service.
 func (s *Service) EnqueueDueReports(ctx context.Context, queue interfaces.TaskEnqueuer, now time.Time) error {
 	s.ensureInit()
 	return s.reportsSvc.EnqueueDueReports(ctx, queue, now)
 }
 
+// ProcessReportTask executes the ProcessReportTask operation on Service.
 func (s *Service) ProcessReportTask(ctx context.Context, task *asynq.Task) error {
 	s.ensureInit()
 	return s.reportsSvc.ProcessReportTask(ctx, task)

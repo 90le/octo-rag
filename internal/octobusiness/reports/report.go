@@ -11,6 +11,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/octobusiness/shared"
 )
 
+// Report executes the Report operation on Service.
 func (s *Service) Report(ctx context.Context, f shared.IssueFilter) (*shared.Report, error) {
 	p, err := shared.CurrentPrincipal(ctx)
 	if err != nil {
@@ -53,6 +54,7 @@ func (s *Service) Report(ctx context.Context, f shared.IssueFilter) (*shared.Rep
 	return r, err
 }
 
+// ReportFile implements the ReportFile operation.
 func ReportFile(r *shared.Report, format string) (*shared.ReportArtifact, error) {
 	if r == nil {
 		return nil, shared.ErrInvalid

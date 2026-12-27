@@ -33,9 +33,11 @@ class CatalogTests(unittest.TestCase):
     def test_go_and_web_boundaries(self):
         old = 'import "github.com/Tencent/WeKnora/internal/octobusiness"'
         new = 'import (\n  route "github.com/Tencent/WeKnora/internal/router"\n)'
-        self.assertFalse(self.check("internal/agent/engine.go", old, old))
+        self.assertFalse(self.check("internal/application/service/octo_agent_tools.go", old, old))
+        self.assertTrue(self.check("internal/application/service/octo_agent_tools.go", old))
+        self.assertTrue(self.check("internal/agent/engine.go", old, old))
         self.assertTrue(self.check("internal/agent/engine.go", old))
-        self.assertEqual(self.check("internal/agent/engine.go", old + "\n" + new, old), ["reverse dependency: internal/router"])
+        self.assertEqual(self.check("internal/agent/engine.go", old + "\n" + new, old), ["reverse dependency: internal/octobusiness", "reverse dependency: internal/router"])
         self.assertFalse(self.check("internal/container/product_extensions.go", old))
         self.assertFalse(self.check("internal/types/example_test.go", new))
         for stmt in ("import { x } from '@/components/x'", "const f = import('../views/detail')"):

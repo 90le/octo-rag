@@ -217,12 +217,17 @@ type fileDeliveryTool struct{}
 type legacyMarkdownFileTool struct{}
 
 // NewLegacyMarkdownFileTool returns the compatibility alias for Markdown file delivery.
-func NewLegacyMarkdownFileTool() types.Tool  { return &legacyMarkdownFileTool{} }
+func NewLegacyMarkdownFileTool() types.Tool { return &legacyMarkdownFileTool{} }
+
+// Name returns the tool identifier.
 func (*legacyMarkdownFileTool) Name() string { return "octo_send_markdown" }
+
+// Description returns the tool description for the model.
 func (*legacyMarkdownFileTool) Description() string {
 	return "Compatibility alias for older Markdown tool calls."
 }
 
+// Parameters returns the JSON schema for tool arguments.
 func (*legacyMarkdownFileTool) Parameters() json.RawMessage {
 	return json.RawMessage(
 		`{"type":"object","additionalProperties":false,"properties":{"content":{"type":"string"}},"re` +
@@ -230,6 +235,7 @@ func (*legacyMarkdownFileTool) Parameters() json.RawMessage {
 	)
 }
 
+// Execute runs the tool with the supplied arguments.
 func (*legacyMarkdownFileTool) Execute(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
 	var input struct {
 		Content string `json:"content"`
@@ -256,8 +262,10 @@ func (*legacyMarkdownFileTool) Execute(ctx context.Context, args json.RawMessage
 // Binary artifacts come from the session sandbox's collected output instead.
 func NewFileDeliveryTool() types.Tool { return &fileDeliveryTool{} }
 
+// Name returns the tool identifier.
 func (*fileDeliveryTool) Name() string { return "deliver_text_file" }
 
+// Description returns the tool description for the model.
 func (*fileDeliveryTool) Description() string {
 	return "Create a small UTF-8 text file only when explicitly requested. A save-only request stages it without sending. " +
 		"Use the requested filename and complete text with relevant source references. For binary files, " +
@@ -265,6 +273,7 @@ func (*fileDeliveryTool) Description() string {
 		"read a server path. Only claim delivery after success."
 }
 
+// Parameters returns the JSON schema for tool arguments.
 func (*fileDeliveryTool) Parameters() json.RawMessage {
 	return json.RawMessage(`{"type":"object","additionalProperties":false,"properties":` +
 		`{"name":{"type":"string","minLength":1,"description":"File name with extension, without a path."},` +
@@ -272,6 +281,7 @@ func (*fileDeliveryTool) Parameters() json.RawMessage {
 		`"required":["name","content"]}`)
 }
 
+// Execute runs the tool with the supplied arguments.
 func (*fileDeliveryTool) Execute(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
 	p, err := shared.CurrentPrincipal(ctx)
 	if err != nil || (!p.AllowGeneratedFiles && !p.AllowFileDelivery) || !HasFileDeliverySink(ctx) {

@@ -11,6 +11,7 @@ import (
 	"gorm.io/gorm"
 )
 
+// ManualReplyTarget executes the ManualReplyTarget operation on Service.
 func (s *Service) ManualReplyTarget(
 	ctx context.Context, issue *shared.Issue, target string,
 ) (shared.ManualReplyTarget, *shared.EvidenceMessage, error) {
@@ -80,6 +81,7 @@ func (s *Service) ManualReplyTarget(
 // ManualSourceDigest binds a prepared reply to the evidence loaded by Octo's adapter.
 func ManualSourceDigest(input, authority string) string { return shared.Digest(input, authority) }
 
+// PreviewIssueReply executes the PreviewIssueReply operation on Service.
 func (s *Service) PreviewIssueReply(ctx context.Context, issueID, targetKind, body string) (*shared.ManualReply, error) {
 	if !shared.Contains([]string{"question", "feedback"}, targetKind) || !shared.ValidText(body, 2500) {
 		return nil, shared.ErrInvalid
@@ -110,6 +112,7 @@ func (s *Service) PreviewIssueReply(ctx context.Context, issueID, targetKind, bo
 	return &reply, err
 }
 
+// SendIssueReply executes the SendIssueReply operation on Service.
 func (s *Service) SendIssueReply(ctx context.Context, issueID, id string) (*shared.ManualReply, error) {
 	p, err := shared.CurrentPrincipal(ctx)
 	if err != nil || !p.Console {
@@ -168,6 +171,7 @@ func (s *Service) SendIssueReply(ctx context.Context, issueID, id string) (*shar
 	return &reply, err
 }
 
+// IssueReplies executes the IssueReplies operation on Service.
 func (s *Service) IssueReplies(ctx context.Context, issueID string) ([]shared.ManualReply, error) {
 	issue, _, err := s.GetIssue(ctx, issueID)
 	if err != nil {

@@ -13,8 +13,10 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
+// ManagedDocumentContentLimit defines ManagedDocumentContentLimit.
 const ManagedDocumentContentLimit = 200000
 
+// ManagedDocumentView implements the ManagedDocumentView operation.
 func ManagedDocumentView(k *types.Knowledge, includeContent bool) (shared.ManagedDocument, error) {
 	view := shared.ManagedDocument{
 		KnowledgeBaseID:   k.KnowledgeBaseID,
@@ -53,6 +55,7 @@ func ManagedDocumentView(k *types.Knowledge, includeContent bool) (shared.Manage
 	return view, nil
 }
 
+// Documents executes the Documents operation on Service.
 func (s *Service) Documents(ctx context.Context, in shared.ManagedDocumentQuery) (any, error) {
 	intake, ok := shared.PrincipalFromContext(ctx)
 	if !ok || !intake.CanManageScope {
@@ -193,18 +196,22 @@ func RevalidateManagedDocumentResumeSource(document *types.Knowledge, source typ
 	return err == nil && digest == source.Digest
 }
 
+// ManagedDocumentState implements the ManagedDocumentState operation.
 func ManagedDocumentState(view shared.ManagedDocument) string {
 	return view.PublicationStatus + "/" + view.EnableStatus + "/" + view.ParseStatus
 }
 
 type knowledgeDocumentsTool struct{ service *Service }
 
+// NewKnowledgeDocumentsTool constructs a new KnowledgeDocumentsTool instance.
 func NewKnowledgeDocumentsTool(service *Service) types.Tool {
 	return &knowledgeDocumentsTool{service: service}
 }
 
+// Name returns the tool identifier.
 func (*knowledgeDocumentsTool) Name() string { return shared.ToolKnowledgeDocuments }
 
+// Description returns the tool description for the model.
 func (*knowledgeDocumentsTool) Description() string {
 	return "List or get documents, draft publication state and the exact manual body in currently manageable " +
 		"knowledge bases. Requires fresh group management permission and an explicit asset-management grant; " +
@@ -216,6 +223,7 @@ func (*knowledgeDocumentsTool) Description() string {
 		"octo_knowledge_preview; do not publish when content_available=false. This tool does not mutate or publish."
 }
 
+// Parameters returns the JSON schema for tool arguments.
 func (*knowledgeDocumentsTool) Parameters() json.RawMessage {
 	return json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{` +
 		`"action":{"type":"string","enum":["list","get"]},` +
@@ -227,6 +235,7 @@ func (*knowledgeDocumentsTool) Parameters() json.RawMessage {
 		`},"required":["action"]}`)
 }
 
+// Execute runs the tool with the supplied arguments.
 func (t *knowledgeDocumentsTool) Execute(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
 	p, err := shared.CurrentPrincipal(ctx)
 	if err != nil || !p.CanManageScope {

@@ -12,17 +12,20 @@ import (
 	"gorm.io/gorm"
 )
 
+// QualityReviewQuery executes the QualityReviewQuery operation on Service.
 func (s *Service) QualityReviewQuery(ctx context.Context, scope *shared.QualityScope) *gorm.DB {
 	return s.DB.WithContext(ctx).Model(&shared.QualityReview{}).
 		Where("tenant_id = ? AND channel_id = ? AND scope_id = ?", scope.TenantID, scope.ChannelID, scope.ID)
 }
 
+// QualityGroupKey implements the QualityGroupKey operation.
 func QualityGroupKey(scope *shared.QualityScope, row shared.QualityRow) string {
 	libraries := slices.Clone(row.Libraries)
 	sort.Strings(libraries)
 	return shared.Digest(scope.ID, scope.ChannelID, QualityQuestionKey(row.Question), strings.Join(libraries, ","))
 }
 
+// QualityBigrams implements the QualityBigrams operation.
 func QualityBigrams(s string) map[string]bool {
 	runes := make([]rune, 0, len(s))
 	for _, r := range strings.ToLower(s) {
@@ -37,6 +40,7 @@ func QualityBigrams(s string) map[string]bool {
 	return out
 }
 
+// SimilarQualityGroups implements the SimilarQualityGroups operation.
 func SimilarQualityGroups(groups []shared.QualityGroup) []shared.QualityPair {
 	pairs := []shared.QualityPair{}
 	features := make([]map[string]bool, len(groups))
@@ -67,6 +71,7 @@ func SimilarQualityGroups(groups []shared.QualityGroup) []shared.QualityPair {
 	return pairs
 }
 
+// QualityBuckets implements the QualityBuckets operation.
 func QualityBuckets(counts map[string]int, chronologic bool) []shared.QualityBucket {
 	rows := make([]shared.QualityBucket, 0, len(counts))
 	for key, value := range counts {
@@ -88,21 +93,31 @@ func qualityDisposition(row shared.QualityRow) string {
 	return row.Review.Disposition
 }
 
-func IsQualityDeleted(row shared.QualityRow) bool  { return qualityDisposition(row) == "deleted" }
-func IsQualityTrashed(row shared.QualityRow) bool  { return qualityDisposition(row) == "trash" }
+// IsQualityDeleted implements the IsQualityDeleted operation.
+func IsQualityDeleted(row shared.QualityRow) bool { return qualityDisposition(row) == "deleted" }
+
+// IsQualityTrashed implements the IsQualityTrashed operation.
+func IsQualityTrashed(row shared.QualityRow) bool { return qualityDisposition(row) == "trash" }
+
+// IsQualityArchived implements the IsQualityArchived operation.
 func IsQualityArchived(row shared.QualityRow) bool { return qualityDisposition(row) == "archived" }
+
+// IsQualityDismissed implements the IsQualityDismissed operation.
 func IsQualityDismissed(row shared.QualityRow) bool {
 	return qualityDisposition(row) == "dismiss" && (row.Review == nil || row.Review.IssueID == "")
 }
 
+// IsQualityWatching implements the IsQualityWatching operation.
 func IsQualityWatching(row shared.QualityRow) bool {
 	return qualityDisposition(row) == "watch" && (row.Review == nil || row.Review.IssueID == "")
 }
 
+// IsQualitySeen implements the IsQualitySeen operation.
 func IsQualitySeen(row shared.QualityRow) bool {
 	return qualityDisposition(row) == "seen" && (row.Review == nil || row.Review.IssueID == "")
 }
 
+// IsQualityLinked implements the IsQualityLinked operation.
 func IsQualityLinked(row shared.QualityRow) bool {
 	if IsQualityDeleted(row) || IsQualityTrashed(row) || IsQualityArchived(row) {
 		return false
@@ -110,6 +125,7 @@ func IsQualityLinked(row shared.QualityRow) bool {
 	return row.Review != nil && row.Review.IssueID != ""
 }
 
+// IsQualityDone implements the IsQualityDone operation.
 func IsQualityDone(row shared.QualityRow) bool {
 	if IsQualityDeleted(row) || IsQualityTrashed(row) || IsQualityArchived(row) {
 		return false
@@ -117,6 +133,7 @@ func IsQualityDone(row shared.QualityRow) bool {
 	return IsQualityLinked(row) || IsQualitySeen(row) || IsQualityDismissed(row)
 }
 
+// IsQualityActive implements the IsQualityActive operation.
 func IsQualityActive(row shared.QualityRow) bool {
 	if IsQualityDeleted(row) || IsQualityTrashed(row) || IsQualityArchived(row) {
 		return false
@@ -127,6 +144,7 @@ func IsQualityActive(row shared.QualityRow) bool {
 	return true
 }
 
+// QualityCategoryCounts implements the QualityCategoryCounts operation.
 func QualityCategoryCounts(rows []shared.QualityRow) map[string]int {
 	counts := map[string]int{
 		"attention":   0,
@@ -205,6 +223,7 @@ func QualityCategoryCounts(rows []shared.QualityRow) map[string]int {
 	return counts
 }
 
+// QualityStats implements the QualityStats operation.
 func QualityStats(rows []shared.QualityRow) shared.QualityStatistics {
 	stats := shared.QualityStatistics{Groups: []shared.QualityGroup{}}
 	people := map[string]bool{}
@@ -268,6 +287,7 @@ func QualityStats(rows []shared.QualityRow) shared.QualityStatistics {
 	return stats
 }
 
+// QualityMatches implements the QualityMatches operation.
 func QualityMatches(row shared.QualityRow, outcome string) bool {
 	if IsQualityDeleted(row) {
 		return false
@@ -328,6 +348,7 @@ func QualityMatches(row shared.QualityRow, outcome string) bool {
 	}
 }
 
+// CollectQuality executes the CollectQuality operation on Service.
 func (s *Service) CollectQuality(
 	ctx context.Context, scope *shared.QualityScope, from, to time.Time,
 ) ([]shared.QualityRow, bool, error) {
@@ -357,6 +378,7 @@ func (s *Service) CollectQuality(
 	return rows, false, cursor.Err()
 }
 
+// EnrichQuality executes the EnrichQuality operation on Service.
 func (s *Service) EnrichQuality(ctx context.Context, scope *shared.QualityScope, rows []shared.QualityRow) error {
 	for i := 0; i < len(rows); i += 80 {
 		window := rows[i:min(i+80, len(rows))]

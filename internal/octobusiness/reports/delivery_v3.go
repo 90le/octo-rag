@@ -19,6 +19,7 @@ import (
 	gormlogger "gorm.io/gorm/logger"
 )
 
+// HydrateScheduleTargets implements the HydrateScheduleTargets operation.
 func HydrateScheduleTargets(s *shared.ReportSchedule) {
 	if s == nil {
 		return
@@ -36,6 +37,7 @@ func HydrateScheduleTargets(s *shared.ReportSchedule) {
 	s.DeliveryTargets = []shared.DeliveryTarget{}
 }
 
+// SerializeScheduleTargets implements the SerializeScheduleTargets operation.
 func SerializeScheduleTargets(s *shared.ReportSchedule) error {
 	if s == nil {
 		return nil
@@ -91,6 +93,7 @@ func SerializeScheduleTargets(s *shared.ReportSchedule) error {
 	return nil
 }
 
+// BotDeliveryTargets executes the BotDeliveryTargets operation on Service.
 func (s *Service) BotDeliveryTargets(ctx context.Context, tenant uint64, channelID string) (*shared.BotDeliveryTargetsResponse, error) {
 	if !shared.ValidText(channelID, 128) {
 		return nil, shared.ErrInvalid
@@ -109,6 +112,7 @@ func (s *Service) BotDeliveryTargets(ctx context.Context, tenant uint64, channel
 	return out, err
 }
 
+// VerifyBotFriend executes the VerifyBotFriend operation on Service.
 func (s *Service) VerifyBotFriend(ctx context.Context, tenant uint64, channelID, uid string) (*shared.BotFriendVerifyResult, error) {
 	if !shared.ValidText(channelID, 128) || !shared.ValidText(uid, 128) {
 		return nil, shared.ErrInvalid
@@ -125,6 +129,7 @@ func (s *Service) VerifyBotFriend(ctx context.Context, tenant uint64, channelID,
 	return cb.BotVerifyFriend(ctx, tenant, channelID, strings.TrimSpace(uid))
 }
 
+// FallbackBotDeliveryTargets executes the FallbackBotDeliveryTargets operation on Service.
 func (s *Service) FallbackBotDeliveryTargets(
 	ctx context.Context,
 	tenant uint64,
@@ -184,6 +189,7 @@ func (s *Service) FallbackBotDeliveryTargets(
 	}, nil
 }
 
+// CollectDMCandidates executes the CollectDMCandidates operation on Service.
 func (s *Service) CollectDMCandidates(
 	ctx context.Context,
 	tenant uint64,
@@ -268,6 +274,7 @@ func (s *Service) CollectDMCandidates(
 	return out, nil
 }
 
+// AdhocReportInput represents AdhocReportInput data.
 type AdhocReportInput struct {
 	Title           string                  `json:"title"`
 	SenderChannelID string                  `json:"sender_channel_id"`
@@ -280,6 +287,7 @@ type AdhocReportInput struct {
 	To              *time.Time              `json:"to"`
 }
 
+// CreateAdhocReportRun executes the CreateAdhocReportRun operation on Service.
 func (s *Service) CreateAdhocReportRun(ctx context.Context, in AdhocReportInput) (*shared.ReportRunViewV3, error) {
 	p, _ := shared.CurrentPrincipal(ctx)
 	if !shared.ValidText(in.SenderChannelID, 128) || len(in.DeliveryTargets) == 0 || len(in.CustomNote) > 2000 {
@@ -379,6 +387,7 @@ func (s *Service) CreateAdhocReportRun(ctx context.Context, in AdhocReportInput)
 	}, nil
 }
 
+// ListAllReportRuns executes the ListAllReportRuns operation on Service.
 func (s *Service) ListAllReportRuns(
 	ctx context.Context, status, scheduleID string, offset, limit int,
 ) (out []shared.ReportRunViewV3, total, attention int64, err error) {
@@ -425,6 +434,7 @@ func (s *Service) ListAllReportRuns(
 	return out, totals.Total, totals.Attention, err
 }
 
+// ReportRunViews implements the ReportRunViews operation.
 func ReportRunViews(db *gorm.DB, p shared.Principal, runs []shared.ReportRun, now time.Time) ([]shared.ReportRunViewV3, error) {
 	schedMap := map[string]shared.ReportSchedule{}
 	runIDs := make([]string, 0, len(runs))
@@ -485,6 +495,7 @@ func ReportRunViews(db *gorm.DB, p shared.Principal, runs []shared.ReportRun, no
 	return out, nil
 }
 
+// DeliverMultiTargetRun executes the DeliverMultiTargetRun operation on Service.
 func (s *Service) DeliverMultiTargetRun(
 	ctx context.Context,
 	p shared.Principal,
@@ -575,6 +586,7 @@ func (s *Service) DeliverMultiTargetRun(
 	}, nil
 }
 
+// DeliveryTargetFromRow implements the DeliveryTargetFromRow operation.
 func DeliveryTargetFromRow(d shared.ReportRunDelivery) shared.DeliveryTarget {
 	t := shared.DeliveryTarget{
 		Key:   d.TargetKey,
@@ -595,6 +607,7 @@ func DeliveryTargetFromRow(d shared.ReportRunDelivery) shared.DeliveryTarget {
 	return t
 }
 
+// SaveReportDelivery executes the SaveReportDelivery operation on Service.
 func (s *Service) SaveReportDelivery(
 	ctx context.Context, p shared.Principal, run *shared.ReportRun, d shared.ReportRunDelivery, previous string, attempt int, staleAt *time.Time,
 ) ([]shared.ReportRunDelivery, error) {
@@ -651,6 +664,7 @@ func (s *Service) SaveReportDelivery(
 	return rows, err
 }
 
+// ProjectInterruptedReportDeliveries implements the ProjectInterruptedReportDeliveries operation.
 func ProjectInterruptedReportDeliveries(run *shared.ReportRun, rows []shared.ReportRunDelivery, now time.Time) {
 	cutoff := now.Add(-shared.ReportTaskTimeout - shared.ReportRecoveryGrace)
 	for i := range rows {
@@ -662,6 +676,7 @@ func ProjectInterruptedReportDeliveries(run *shared.ReportRun, rows []shared.Rep
 	}
 }
 
+// RecoverReportDelivery executes the RecoverReportDelivery operation on Service.
 func (s *Service) RecoverReportDelivery(
 	ctx context.Context, p shared.Principal, run *shared.ReportRun, d shared.ReportRunDelivery, cutoff time.Time,
 ) ([]shared.ReportRunDelivery, error) {
@@ -672,6 +687,7 @@ func (s *Service) RecoverReportDelivery(
 	return s.SaveReportDelivery(ctx, p, run, d, "sending", d.AttemptCount, &d.UpdatedAt)
 }
 
+// RecoverInterruptedReportDeliveries executes the RecoverInterruptedReportDeliveries operation on Service.
 func (s *Service) RecoverInterruptedReportDeliveries(ctx context.Context, cutoff time.Time) error {
 	var stale []shared.ReportRunDelivery
 	if err := s.DB.WithContext(ctx).Where("status = ? AND updated_at < ?", "sending", cutoff).
@@ -689,6 +705,7 @@ func (s *Service) RecoverInterruptedReportDeliveries(ctx context.Context, cutoff
 	return nil
 }
 
+// ReportDeliveryStatus implements the ReportDeliveryStatus operation.
 func ReportDeliveryStatus(rows []shared.ReportRunDelivery) string {
 	status := "sent"
 	for _, d := range rows {
@@ -706,6 +723,7 @@ func ReportDeliveryStatus(rows []shared.ReportRunDelivery) string {
 	return status
 }
 
+// GetReportRunV3 executes the GetReportRunV3 operation on Service.
 func (s *Service) GetReportRunV3(ctx context.Context, runID string) (*shared.ReportRunViewV3, error) {
 	p, _ := shared.CurrentPrincipal(ctx)
 	if !shared.ValidText(runID, 128) {
@@ -758,6 +776,7 @@ func (s *Service) GetReportRunV3(ctx context.Context, runID string) (*shared.Rep
 	}, nil
 }
 
+// ResolveUncertainReportDelivery executes the ResolveUncertainReportDelivery operation on Service.
 func (s *Service) ResolveUncertainReportDelivery(
 	ctx context.Context, p shared.Principal, runID, deliveryID, resolution, note string,
 ) (*shared.ReportRunViewV3, error) {
@@ -832,6 +851,7 @@ func (s *Service) ResolveUncertainReportDelivery(
 	}, nil
 }
 
+// BuildRichReportMarkdown executes the BuildRichReportMarkdown operation on Service.
 func (s *Service) BuildRichReportMarkdown(
 	ctx context.Context,
 	p shared.Principal,

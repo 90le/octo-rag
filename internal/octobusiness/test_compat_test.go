@@ -23,9 +23,6 @@ const (
 var (
 	errReplySource        = shared.ErrReplySource
 	errRemediationChanged = shared.ErrRemediationChanged
-	errRetestUnavailable  = shared.ErrRetestUnavailable
-	errRetestIncomplete   = shared.ErrRetestIncomplete
-	errQualityAnalysis    = shared.ErrQualityAnalysis
 )
 
 type (
@@ -50,14 +47,11 @@ type (
 	qualityScope                = shared.QualityScope
 	qualityRow                  = shared.QualityRow
 	qualityBatchInput           = shared.QualityBatchInput
-	qualityAnalysisInput        = shared.QualityAnalysisInput
 	qualityConfirmation         = quality.QualityConfirmation
 	qualityFinding              = shared.QualityFinding
 	qualityExcerpt              = shared.QualityExcerpt
 	qualityQuote                = shared.QualityQuote
 	qualityLibrary              = shared.QualityLibrary
-	qualityStatistics           = shared.QualityStatistics
-	qualityModelResolver        = shared.QualityModelResolver
 	qualityInbox                = quality.QualityInboxRow
 	operationalReport           = shared.OperationalReport
 	issueBatchInput             = shared.IssueBatchInput
@@ -96,16 +90,10 @@ var (
 	projectInterruptedReportDeliveries = reports.ProjectInterruptedReportDeliveries
 	defaultKnowledgeTarget             = shared.DefaultKnowledgeTarget
 	createReviewedIssue                = func(
-		ctx context.Context, s *Service, p Principal, scope *qualityScope, proposal Proposal,
+		ctx context.Context, s *Service, p Principal, scope *shared.QualityScope, proposal Proposal,
 		input qualityConfirmation, finding qualityFinding, source qualityRow,
 	) (*Issue, error) {
 		return quality.CreateReviewedIssue(ctx, s.db, p, scope, proposal, input, finding, source)
-	}
-	guardQualityGap = quality.GuardQualityGap
-	assessQuality   = func(
-		ctx context.Context, models qualityModelResolver, modelID string, excerpts []qualityExcerpt,
-	) (qualityFinding, error) {
-		return quality.AssessQualityWithTopics(ctx, models, modelID, excerpts, nil)
 	}
 )
 
@@ -139,12 +127,12 @@ func (s *Service) discoverQualityReviews(ctx context.Context, now time.Time, sch
 	return s.qualitySvc.DiscoverQualityReviews(ctx, now, schedule)
 }
 
-func (s *Service) runQualityReviews(ctx context.Context, models qualityModelResolver) error {
+func (s *Service) runQualityReviews(ctx context.Context, models shared.QualityModelResolver) error {
 	s.ensureInit()
 	return s.qualitySvc.RunQualityReviews(ctx, models)
 }
 
-func (s *Service) runQualityReviewsForTenant(ctx context.Context, tenant uint64, models qualityModelResolver) error {
+func (s *Service) runQualityReviewsForTenant(ctx context.Context, tenant uint64, models shared.QualityModelResolver) error {
 	s.ensureInit()
 	return s.qualitySvc.RunQualityReviewsForTenant(ctx, tenant, models)
 }
@@ -219,7 +207,7 @@ func (s *Service) deleteTrashedIssue(ctx context.Context, id string) error {
 	return s.issuesSvc.DeleteTrashedIssue(ctx, id)
 }
 
-func (s *Service) writeQualitySettings(ctx context.Context, models qualityModelResolver, settings qualitySettings) (qualitySettings, error) {
+func (s *Service) writeQualitySettings(ctx context.Context, models shared.QualityModelResolver, settings qualitySettings) (qualitySettings, error) {
 	s.ensureInit()
 	return s.qualitySvc.WriteQualitySettings(ctx, models, settings)
 }
@@ -269,37 +257,12 @@ func (s *Service) addReportRetests(ctx context.Context, issueIDs *gorm.DB, tenan
 	return s.base.AddReportRetests(ctx, issueIDs, tenant, from, to, metrics)
 }
 
-func (s *Service) analyzeQuality(ctx context.Context, models qualityModelResolver, input qualityAnalysisInput) (*shared.QualityDraft, error) {
-	s.ensureInit()
-	return s.qualitySvc.AnalyzeQuality(ctx, models, input)
-}
-
-func (s *Service) confirmQuality(ctx context.Context, id string, input qualityConfirmation) (*Issue, error) {
-	s.ensureInit()
-	return s.qualitySvc.ConfirmQuality(ctx, id, input)
-}
-
-func (s *Service) qualityScope(ctx context.Context, scopeID string) (*qualityScope, error) {
-	s.ensureInit()
-	return s.qualitySvc.QualityScope(ctx, scopeID)
-}
-
 func (s *Service) markUnavailableQualitySources(ctx context.Context, tenant uint64, rows []qualityRow) error {
 	s.ensureInit()
 	return s.qualitySvc.MarkUnavailableQualitySources(ctx, tenant, rows)
 }
 
-func (s *Service) readQualitySettings(ctx context.Context, tenant uint64) (qualitySettings, error) {
-	s.ensureInit()
-	return s.qualitySvc.ReadQualitySettings(ctx, tenant)
-}
-
 func (s *Service) prepareRun(ctx context.Context, issue *Issue, original, scenario string, revision int) (*retestRecord, error) {
 	s.ensureInit()
 	return s.issuesSvc.PrepareRun(ctx, issue, original, scenario, revision)
-}
-
-func (s *Service) issueQuery(ctx context.Context, p Principal, f IssueFilter) *gorm.DB {
-	s.ensureInit()
-	return s.base.IssueQuery(ctx, p, f)
 }

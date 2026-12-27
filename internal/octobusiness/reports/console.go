@@ -11,6 +11,7 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+// PreviewReportSchedule executes the PreviewReportSchedule operation on Service.
 func (s *Service) PreviewReportSchedule(
 	ctx context.Context, plan shared.ReportSchedule, dates shared.ReportDates,
 ) (next, from, to time.Time, err error) {
@@ -33,6 +34,7 @@ func (s *Service) PreviewReportSchedule(
 	return next, from, to, err
 }
 
+// ReportContext executes the ReportContext operation on Service.
 func (s *Service) ReportContext(ctx context.Context, plan shared.ReportSchedule) (context.Context, error) {
 	cb := s.Callbacks()
 	if cb.ReportPrincipal == nil {
@@ -41,6 +43,7 @@ func (s *Service) ReportContext(ctx context.Context, plan shared.ReportSchedule)
 	return cb.ReportPrincipal(ctx, plan)
 }
 
+// ConsolePlan executes the ConsolePlan operation on Service.
 func (s *Service) ConsolePlan(ctx context.Context, id string) (shared.ReportSchedule, error) {
 	var plan shared.ReportSchedule
 	p, err := shared.CurrentPrincipal(ctx)
@@ -51,6 +54,7 @@ func (s *Service) ConsolePlan(ctx context.Context, id string) (shared.ReportSche
 	return plan, err
 }
 
+// ReportHistory executes the ReportHistory operation on Service.
 func (s *Service) ReportHistory(ctx context.Context, plan shared.ReportSchedule) ([]shared.ReportRun, error) {
 	rows := []shared.ReportRun{}
 	err := s.DB.WithContext(ctx).Omit("snapshot").
@@ -59,6 +63,7 @@ func (s *Service) ReportHistory(ctx context.Context, plan shared.ReportSchedule)
 	return rows, err
 }
 
+// GenerateConsoleReport executes the GenerateConsoleReport operation on Service.
 func (s *Service) GenerateConsoleReport(
 	ctx context.Context, plan shared.ReportSchedule, input shared.ReportDates,
 ) (*shared.ReportRun, error) {
@@ -126,11 +131,13 @@ func (s *Service) GenerateConsoleReport(
 	return &run, err
 }
 
+// ReportRunQuery executes the ReportRunQuery operation on Service.
 func (s *Service) ReportRunQuery(ctx context.Context, plan shared.ReportSchedule, id string) *gorm.DB {
 	return s.DB.WithContext(ctx).Model(&shared.ReportRun{}).
 		Where("tenant_id = ? AND schedule_id = ? AND id = ?", plan.TenantID, plan.ID, id)
 }
 
+// LoadReportRun executes the LoadReportRun operation on Service.
 func (s *Service) LoadReportRun(
 	ctx context.Context, plan shared.ReportSchedule, id string,
 ) (*shared.ReportRun, context.Context, error) {
@@ -159,6 +166,7 @@ func (s *Service) LoadReportRun(
 	return &run, shared.WithReportAuthority(reportCtx, p), nil
 }
 
+// SendReportRun executes the SendReportRun operation on Service.
 func (s *Service) SendReportRun(ctx context.Context, plan shared.ReportSchedule, id string) (*shared.ReportRun, error) {
 	ctx, cancel := context.WithTimeout(ctx, shared.ReportTaskTimeout)
 	defer cancel()

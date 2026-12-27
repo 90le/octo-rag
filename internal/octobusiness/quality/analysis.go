@@ -16,6 +16,7 @@ import (
 	gormlogger "gorm.io/gorm/logger"
 )
 
+// LoadQualityRows executes the LoadQualityRows operation on Service.
 func (s *Service) LoadQualityRows(
 	ctx context.Context, scope *shared.QualityScope, input shared.QualityAnalysisInput,
 ) ([]shared.QualityRow, error) {
@@ -45,6 +46,7 @@ func (s *Service) LoadQualityRows(
 	return rows, nil
 }
 
+// QualityMaterials executes the QualityMaterials operation on Service.
 func (s *Service) QualityMaterials(
 	ctx context.Context, scope *shared.QualityScope, library string, rows []shared.QualityRow,
 ) ([]shared.QualityExcerpt, error) {
@@ -76,6 +78,7 @@ func (s *Service) QualityMaterials(
 	return excerpts, nil
 }
 
+// QualitySourceExcerpt executes the QualitySourceExcerpt operation on Service.
 func (s *Service) QualitySourceExcerpt(ctx context.Context, tenant uint64, src shared.QualitySource) (shared.QualityExcerpt, error) {
 	if src.WikiSlug != "" {
 		item := shared.QualityExcerpt{Label: src.WikiSlug, Status: "unavailable"}
@@ -114,6 +117,7 @@ func (s *Service) QualitySourceExcerpt(ctx context.Context, tenant uint64, src s
 	return item, err
 }
 
+// ReadableQualityChunks executes the ReadableQualityChunks operation on Service.
 func (s *Service) ReadableQualityChunks(ctx context.Context, tenant uint64) *gorm.DB {
 	return s.DB.WithContext(ctx).Table("chunks AS c").
 		Joins("JOIN knowledges k ON k.id = c.knowledge_id AND k.tenant_id = c.tenant_id").
@@ -143,6 +147,7 @@ const qualityPrompt = `你负责内部知识问答质量复核与智能分流。
 - evidence 至少一项。每项用 {"ref":"Q1或A1或S1","quote":"对应原文连续片段"}，ref 必须是输入 excerpts 中存在的 ID。
 - 不得猜测不存在的证据，也不要提出已登记、已分派或已通知的说法。`
 
+// LoadTenantTopTopics executes the LoadTenantTopTopics operation on Service.
 func (s *Service) LoadTenantTopTopics(ctx context.Context, tenant uint64) []string {
 	if s.DB == nil || tenant == 0 {
 		return nil
@@ -169,6 +174,7 @@ func (s *Service) LoadTenantTopTopics(ctx context.Context, tenant uint64) []stri
 	return out
 }
 
+// AnalyzeQuality executes the AnalyzeQuality operation on Service.
 func (s *Service) AnalyzeQuality(
 	ctx context.Context, models shared.QualityModelResolver, input shared.QualityAnalysisInput,
 ) (*shared.QualityDraft, error) {
@@ -246,7 +252,7 @@ func (s *Service) AnalyzeQuality(
 	}
 	author := QualityAuthor(p, fresh, rows[0])
 	proposal := shared.QualityProposal{RunID: uuid.NewString(), Input: input, Finding: finding, Signature: signature}
-	reviewBase := s.Base.WithDB(s.DB.Session(&gorm.Session{Logger: gormlogger.Discard}))
+	reviewBase := s.WithDB(s.DB.Session(&gorm.Session{Logger: gormlogger.Discard}))
 	saved, err := reviewBase.SaveProposal(ctx, author, shared.QualityAction, input.LibraryID, proposal, map[string]any{})
 	if err != nil {
 		return nil, err
@@ -257,6 +263,7 @@ func (s *Service) AnalyzeQuality(
 	return out, nil
 }
 
+// AssessQualityWithTopics implements the AssessQualityWithTopics operation.
 func AssessQualityWithTopics(
 	ctx context.Context,
 	models shared.QualityModelResolver,
@@ -394,6 +401,7 @@ func sanitizeQualityEvidence(f *shared.QualityFinding, excerpts []shared.Quality
 	}
 }
 
+// GuardQualityGap implements the GuardQualityGap operation.
 func GuardQualityGap(kind string, finding shared.QualityFinding, failed bool) string {
 	if kind != "missing" {
 		return kind
@@ -411,6 +419,7 @@ func GuardQualityGap(kind string, finding shared.QualityFinding, failed bool) st
 	}
 }
 
+// SuggestedIssueKind implements the SuggestedIssueKind operation.
 func SuggestedIssueKind(row shared.QualityRow) string {
 	var finding shared.QualityFinding
 	if review := row.Review; review != nil {
@@ -420,6 +429,7 @@ func SuggestedIssueKind(row shared.QualityRow) string {
 		row.Outcome == "retrieval_warning" || row.UnavailableSources > 0)
 }
 
+// NormalizeQualityFinding implements the NormalizeQualityFinding operation.
 func NormalizeQualityFinding(f *shared.QualityFinding, excerpts []shared.QualityExcerpt) {
 	f.Topic = shared.LimitQualityText(strings.TrimSpace(f.Topic), 40)
 	f.Title = shared.LimitQualityText(strings.TrimSpace(f.Title), 280)
@@ -462,6 +472,7 @@ func NormalizeQualityFinding(f *shared.QualityFinding, excerpts []shared.Quality
 	f.IssueKind = GuardQualityGap(f.IssueKind, *f, hasTechnicalSignal)
 }
 
+// ValidQualityFinding implements the ValidQualityFinding operation.
 func ValidQualityFinding(f shared.QualityFinding, excerpts []shared.QualityExcerpt) bool {
 	categories := []string{"missing", "citation", "outdated", "technical", "adequate", "watch", "uncertain"}
 	if !shared.Contains(categories, f.Category) ||
@@ -482,6 +493,7 @@ func ValidQualityFinding(f shared.QualityFinding, excerpts []shared.QualityExcer
 	return true
 }
 
+// QualitySignature implements the QualitySignature operation.
 func QualitySignature(excerpts []shared.QualityExcerpt) string {
 	payload, _ := json.Marshal(excerpts)
 	return shared.Digest("octo-quality-evidence", string(payload))

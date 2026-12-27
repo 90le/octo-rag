@@ -16,5 +16,5 @@ func NewService(base *shared.Base) *Service {
 }
 
 func (s *Service) withDB(tx *gorm.DB) *Service {
-	return &Service{Base: s.Base.WithDB(tx)}
+	return &Service{Base: s.WithDB(tx)}
 }

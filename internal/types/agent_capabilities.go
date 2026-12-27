@@ -232,7 +232,7 @@ func ResolveEffectiveCapabilities(in EffectiveCapabilityInput) EffectiveCapabili
 			// Without a specific embedded channel neither its grant nor the
 			// visitor's opt-in is known. Never infer them from the agent.
 			res.Restrictions = append(res.Restrictions, CapabilityRestriction{Capability: "web_search", ReasonCode: "disabled_by_channel_policy"})
-		case scopedIM && !(in.IMAllowWebSearch || (in.HasRuntimeTurnState && in.IMPublicWebAuthorized)):
+		case scopedIM && !in.IMAllowWebSearch && (!in.HasRuntimeTurnState || !in.IMPublicWebAuthorized):
 			res.Restrictions = append(res.Restrictions, CapabilityRestriction{
 				Capability: "web_search",
 				ReasonCode: "disabled_by_im_policy",

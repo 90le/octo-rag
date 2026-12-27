@@ -19,6 +19,7 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+// NextWeekly implements the NextWeekly operation.
 func NextWeekly(s shared.ReportSchedule, after time.Time) (time.Time, error) {
 	if s.Weekday < 0 || s.Weekday > 6 || s.Hour < 0 || s.Hour > 23 || s.Minute < 0 || s.Minute > 59 {
 		return time.Time{}, shared.ErrInvalid
@@ -38,6 +39,7 @@ func NextWeekly(s shared.ReportSchedule, after time.Time) (time.Time, error) {
 	return time.Time{}, shared.ErrInvalid
 }
 
+// ListReportSchedules executes the ListReportSchedules operation on Service.
 func (s *Service) ListReportSchedules(ctx context.Context) ([]shared.ReportSchedule, error) {
 	p, err := shared.CurrentPrincipal(ctx)
 	if err != nil || !p.Console {
@@ -51,6 +53,7 @@ func (s *Service) ListReportSchedules(ctx context.Context) ([]shared.ReportSched
 	return rows, err
 }
 
+// PutReportSchedule executes the PutReportSchedule operation on Service.
 func (s *Service) PutReportSchedule(ctx context.Context, input shared.ReportSchedule) (*shared.ReportSchedule, error) {
 	p, err := shared.CurrentPrincipal(ctx)
 	if err != nil || !p.Console {
@@ -106,6 +109,7 @@ func (s *Service) PutReportSchedule(ctx context.Context, input shared.ReportSche
 	return &input, err
 }
 
+// DeleteReportSchedule executes the DeleteReportSchedule operation on Service.
 func (s *Service) DeleteReportSchedule(ctx context.Context, id string) error {
 	p, err := shared.CurrentPrincipal(ctx)
 	if err != nil || !p.Console {
@@ -123,6 +127,7 @@ func (s *Service) DeleteReportSchedule(ctx context.Context, id string) error {
 	})
 }
 
+// StartReports executes the StartReports operation on Service.
 func (s *Service) StartReports(ctx context.Context, queue interfaces.TaskEnqueuer, models shared.QualityModelResolver) error {
 	if queue == nil || s.ReportCron != nil {
 		return shared.ErrInvalid
@@ -154,6 +159,7 @@ func (s *Service) StartReports(ctx context.Context, queue interfaces.TaskEnqueue
 	return nil
 }
 
+// StopReports executes the StopReports operation on Service.
 func (s *Service) StopReports() {
 	if s.ReportCron != nil {
 		stopped := s.ReportCron.Stop()
@@ -161,6 +167,7 @@ func (s *Service) StopReports() {
 	}
 }
 
+// EnqueueDueReports executes the EnqueueDueReports operation on Service.
 func (s *Service) EnqueueDueReports(ctx context.Context, queue interfaces.TaskEnqueuer, now time.Time) error {
 	if err := shared.ExpireIssueRetests(s.DB.WithContext(ctx).Model(&shared.RetestRecord{}), now); err != nil {
 		return err
@@ -196,6 +203,7 @@ func (s *Service) EnqueueDueReports(ctx context.Context, queue interfaces.TaskEn
 	return nil
 }
 
+// ProcessReportTask executes the ProcessReportTask operation on Service.
 func (s *Service) ProcessReportTask(ctx context.Context, task *asynq.Task) error {
 	ctx, cancel := context.WithTimeout(ctx, shared.ReportTaskTimeout)
 	defer cancel()
@@ -319,6 +327,7 @@ func (s *Service) ProcessReportTask(ctx context.Context, task *asynq.Task) error
 	return nil
 }
 
+// EnsureReportScheduleCurrent executes the EnsureReportScheduleCurrent operation on Service.
 func (s *Service) EnsureReportScheduleCurrent(ctx context.Context, schedule shared.ReportSchedule) error {
 	var count int64
 	query := s.DB.WithContext(ctx).Model(&shared.ReportSchedule{}).
@@ -335,6 +344,7 @@ func (s *Service) EnsureReportScheduleCurrent(ctx context.Context, schedule shar
 	return nil
 }
 
+// GuardReportSchedule executes the GuardReportSchedule operation on Service.
 func (s *Service) GuardReportSchedule(ctx context.Context, schedule shared.ReportSchedule) (context.Context, error) {
 	if err := s.EnsureReportScheduleCurrent(ctx, schedule); err != nil {
 		return nil, err
@@ -357,6 +367,7 @@ func (s *Service) GuardReportSchedule(ctx context.Context, schedule shared.Repor
 	return shared.WithPrincipal(ctx, principal), nil
 }
 
+// RecoverInterruptedReports executes the RecoverInterruptedReports operation on Service.
 func (s *Service) RecoverInterruptedReports(ctx context.Context, now time.Time) error {
 	cutoff := now.Add(-shared.ReportTaskTimeout - shared.ReportRecoveryGrace)
 	generate := s.DB.WithContext(ctx).Model(&shared.ReportRun{}).

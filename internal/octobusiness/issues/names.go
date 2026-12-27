@@ -6,6 +6,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/octobusiness/shared"
 )
 
+// EnrichIssuesNames executes the EnrichIssuesNames operation on Service.
 func (s *Service) EnrichIssuesNames(ctx context.Context, tenant uint64, issues []shared.Issue) {
 	if len(issues) == 0 {
 		return
@@ -38,6 +39,7 @@ func (s *Service) EnrichIssuesNames(ctx context.Context, tenant uint64, issues [
 	}
 }
 
+// EnrichIssueEventsNames executes the EnrichIssueEventsNames operation on Service.
 func (s *Service) EnrichIssueEventsNames(ctx context.Context, tenant uint64, channelID string, events []shared.IssueEvent) {
 	if len(events) == 0 {
 		return

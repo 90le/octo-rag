@@ -14,6 +14,7 @@ import (
 	"gorm.io/gorm"
 )
 
+// NormalizeReportSchedule implements the NormalizeReportSchedule operation.
 func NormalizeReportSchedule(s *shared.ReportSchedule, now time.Time) (time.Time, error) {
 	periods := []string{"", "last_days", "yesterday", "previous_week", "previous_month", "since_last", "custom"}
 	hasMulti := len(s.DeliveryTargets) > 0 ||
@@ -45,6 +46,7 @@ func NormalizeReportSchedule(s *shared.ReportSchedule, now time.Time) (time.Time
 	return NextReportTime(*s, now)
 }
 
+// NextReportTime implements the NextReportTime operation.
 func NextReportTime(s shared.ReportSchedule, after time.Time) (time.Time, error) {
 	if s.Frequency == "" || s.Frequency == "weekly" {
 		return NextWeekly(s, after)
@@ -88,6 +90,7 @@ func NextReportTime(s shared.ReportSchedule, after time.Time) (time.Time, error)
 	return time.Time{}, shared.ErrInvalid
 }
 
+// ReportWindow implements the ReportWindow operation.
 func ReportWindow(s shared.ReportSchedule, due time.Time, start, end *time.Time) (time.Time, time.Time, error) {
 	loc, err := time.LoadLocation(s.Timezone)
 	if err != nil {
@@ -118,6 +121,7 @@ func ReportWindow(s shared.ReportSchedule, due time.Time, start, end *time.Time)
 	return t.AddDate(0, 0, -n).UTC(), due.UTC(), nil
 }
 
+// ReportPeriod executes the ReportPeriod operation on Service.
 func (s *Service) ReportPeriod(
 	ctx context.Context, plan shared.ReportSchedule, due time.Time, start, end *time.Time,
 ) (time.Time, time.Time, error) {
@@ -162,6 +166,7 @@ var reportMetricNames = []struct{ key, label string }{
 	{"repair_needing_work", "期内核验未修复或依据不足的问题数"},
 }
 
+// PrepareReport executes the PrepareReport operation on Service.
 func (s *Service) PrepareReport(
 	ctx context.Context, p shared.Principal, plan shared.ReportSchedule, run *shared.ReportRun, start, end *time.Time,
 ) (*shared.Report, error) {
@@ -217,6 +222,7 @@ func (s *Service) PrepareReport(
 	return report, err
 }
 
+// SummarizeOperations executes the SummarizeOperations operation on Service.
 func (s *Service) SummarizeOperations(
 	ctx context.Context, p shared.Principal, plan shared.ReportSchedule, report *shared.Report, from, to time.Time,
 ) (*shared.OperationalReport, error) {
@@ -293,6 +299,7 @@ func (s *Service) readQualityModelID(ctx context.Context, tenant uint64) (string
 	return settings.ModelID, err
 }
 
+// ReportAdvice executes the ReportAdvice operation on Service.
 func (s *Service) ReportAdvice(ctx context.Context, tenant uint64, out *shared.OperationalReport, instruction string) {
 	if s.ReportModels == nil {
 		return
@@ -357,6 +364,7 @@ func (s *Service) ReportAdvice(ctx context.Context, tenant uint64, out *shared.O
 	out.Analysis, out.Advice = "ready", advice
 }
 
+// ReportShouldSkip executes the ReportShouldSkip operation on Service.
 func (s *Service) ReportShouldSkip(
 	ctx context.Context, plan shared.ReportSchedule, report *shared.Report, run shared.ReportRun,
 ) (string, error) {
@@ -413,6 +421,7 @@ func (s *Service) ReportShouldSkip(
 	return "", nil
 }
 
+// InReportQuietHours implements the InReportQuietHours operation.
 func InReportQuietHours(hour, starts, ends int) bool {
 	if starts == ends {
 		return false
@@ -423,6 +432,7 @@ func InReportQuietHours(hour, starts, ends int) bool {
 	return hour >= starts || hour < ends
 }
 
+// OperationalReportMarkdown implements the OperationalReportMarkdown operation.
 func OperationalReportMarkdown(r *shared.OperationalReport, report *shared.Report) string {
 	names := map[string]string{"maintenance": "维护待办", "quality": "知识质量回顾", "topic": "专题报告", "anomaly": "异常提醒"}
 	var out strings.Builder

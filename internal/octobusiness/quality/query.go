@@ -13,6 +13,7 @@ import (
 	gormlogger "gorm.io/gorm/logger"
 )
 
+// QualityScope executes the QualityScope operation on Service.
 func (s *Service) QualityScope(ctx context.Context, scopeID string) (*shared.QualityScope, error) {
 	p, err := shared.CurrentPrincipal(ctx)
 	if err != nil || !p.Console || !shared.ValidText(scopeID, 128) {
@@ -57,11 +58,13 @@ func (s *Service) QualityScope(ctx context.Context, scopeID string) (*shared.Qua
 	return out, nil
 }
 
+// QualityInboxRow represents QualityInboxRow data.
 type QualityInboxRow struct {
 	MessageID, Input, Authority, Reply, State string
 	CreatedAt                                 time.Time
 }
 
+// Row executes the Row operation on QualityInboxRow.
 func (entry QualityInboxRow) Row(scope *shared.QualityScope) (shared.QualityRow, bool) {
 	var input struct {
 		MessageType, UserID, UserName, Content, ChatType string
@@ -112,6 +115,7 @@ func (entry QualityInboxRow) Row(scope *shared.QualityScope) (shared.QualityRow,
 	return row, true
 }
 
+// QualityOutcome implements the QualityOutcome operation.
 func QualityOutcome(entry QualityInboxRow, evidence shared.QualityTurn) string {
 	if entry.State != "delivered" || evidence.Status == "failed" {
 		return "failed"
@@ -133,17 +137,20 @@ func QualityOutcome(entry QualityInboxRow, evidence shared.QualityTurn) string {
 	return "answered"
 }
 
+// QualityQuestionKey implements the QualityQuestionKey operation.
 func QualityQuestionKey(question string) string {
 	question = strings.TrimRight(strings.TrimSpace(question), "?？。!！")
 	return strings.ToLower(strings.Join(strings.Fields(question), " "))
 }
 
+// QualityInbox executes the QualityInbox operation on Service.
 func (s *Service) QualityInbox(ctx context.Context, scope *shared.QualityScope) *gorm.DB {
 	return s.DB.Session(&gorm.Session{Logger: gormlogger.Discard}).WithContext(ctx).
 		Table("octo_message_inbox").Where("tenant_id = ? AND channel_id = ?", scope.TenantID, scope.ChannelID).
 		Where("state IN ?", []string{"delivered", "failed"})
 }
 
+// MarkUnavailableQualitySources executes the MarkUnavailableQualitySources operation on Service.
 func (s *Service) MarkUnavailableQualitySources(ctx context.Context, tenant uint64, rows []shared.QualityRow) error {
 	seen := map[shared.QualitySource]bool{}
 	sourceKey := func(src shared.QualitySource) shared.QualitySource {

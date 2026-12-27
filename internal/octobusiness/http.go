@@ -213,6 +213,7 @@ func (h *Handler) BatchIssues(c *gin.Context) {
 	respond(c, result, err)
 }
 
+// GetIssue executes the GetIssue operation on Handler.
 func (h *Handler) GetIssue(c *gin.Context) {
 	ctx, err := ConsoleContext(c)
 	if err != nil {
@@ -259,6 +260,7 @@ func (h *Handler) RetestIssue(c *gin.Context) {
 	respond(c, result, err)
 }
 
+// UpdateIssue executes the UpdateIssue operation on Handler.
 func (h *Handler) UpdateIssue(c *gin.Context) {
 	ctx, err := ConsoleContext(c)
 	if err != nil {
@@ -473,6 +475,7 @@ func (h *Handler) ResolveUncertainReply(c *gin.Context) {
 	respond(c, reply, err)
 }
 
+// Contacts executes the Contacts operation on Handler.
 func (h *Handler) Contacts(c *gin.Context) {
 	ctx, err := ConsoleContext(c)
 	if err != nil {
@@ -483,6 +486,7 @@ func (h *Handler) Contacts(c *gin.Context) {
 	respond(c, rows, err)
 }
 
+// PutContact executes the PutContact operation on Handler.
 func (h *Handler) PutContact(c *gin.Context) {
 	ctx, err := ConsoleContext(c)
 	if err != nil {
@@ -498,6 +502,7 @@ func (h *Handler) PutContact(c *gin.Context) {
 	respond(c, row, err)
 }
 
+// DeleteContact executes the DeleteContact operation on Handler.
 func (h *Handler) DeleteContact(c *gin.Context) {
 	ctx, err := ConsoleContext(c)
 	if err != nil {
@@ -541,6 +546,7 @@ func (h *Handler) VerifyBotFriend(c *gin.Context) {
 	respond(c, res, err)
 }
 
+// Report executes the Report operation on Handler.
 func (h *Handler) Report(c *gin.Context) {
 	ctx, err := ConsoleContext(c)
 	if err != nil {
@@ -696,6 +702,7 @@ func (h *Handler) ResolveUncertainReportDelivery(c *gin.Context) {
 	respond(c, out, err)
 }
 
+// ReportSchedules executes the ReportSchedules operation on Handler.
 func (h *Handler) ReportSchedules(c *gin.Context) {
 	ctx, err := ConsoleContext(c)
 	if err != nil {
@@ -734,6 +741,7 @@ func (h *Handler) PreviewReportSchedule(c *gin.Context) {
 	respond(c, gin.H{"next": next, "from": from, "to": to, "authorized": err == nil, "code": shared.ReportErrorCode(err)}, nil)
 }
 
+// PutReportSchedule executes the PutReportSchedule operation on Handler.
 func (h *Handler) PutReportSchedule(c *gin.Context) {
 	ctx, err := ConsoleContext(c)
 	if err != nil {
@@ -750,6 +758,7 @@ func (h *Handler) PutReportSchedule(c *gin.Context) {
 	respond(c, row, err)
 }
 
+// DeleteReportSchedule executes the DeleteReportSchedule operation on Handler.
 func (h *Handler) DeleteReportSchedule(c *gin.Context) {
 	ctx, err := ConsoleContext(c)
 	if err != nil {

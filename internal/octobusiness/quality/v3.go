@@ -21,6 +21,7 @@ import (
 	gormlogger "gorm.io/gorm/logger"
 )
 
+// RetryFailedQualityReviews executes the RetryFailedQualityReviews operation on Service.
 func (s *Service) RetryFailedQualityReviews(ctx context.Context, scopeID, messageID string) (int64, error) {
 	p, err := shared.CurrentPrincipal(ctx)
 	if err != nil || !p.Console {
@@ -43,6 +44,7 @@ func (s *Service) RetryFailedQualityReviews(ctx context.Context, scopeID, messag
 	return res.RowsAffected, res.Error
 }
 
+// LoadQualityRowsV3 executes the LoadQualityRowsV3 operation on Service.
 func (s *Service) LoadQualityRowsV3(
 	ctx context.Context, scopeID string, f shared.QualityFilterV3,
 ) ([]shared.QualityRow, []shared.QualityLibrary, bool, time.Time, time.Time, error) {
@@ -196,6 +198,7 @@ func (s *Service) LoadQualityRowsV3(
 	return rows, libraries, truncated, f.From, f.To, nil
 }
 
+// QueryQualityV3 executes the QueryQualityV3 operation on Service.
 func (s *Service) QueryQualityV3(
 	ctx context.Context, scopeID string, f shared.QualityFilterV3,
 ) (*shared.QualityPage, error) {
@@ -301,6 +304,7 @@ func (s *Service) QueryQualityV3(
 	return page, nil
 }
 
+// ParseQualityInboxV3 implements the ParseQualityInboxV3 operation.
 func ParseQualityInboxV3(
 	channelID, messageID, rawInput, rawAuthority, reply, state string,
 	createdAt time.Time,
@@ -407,6 +411,7 @@ func ParseQualityInboxV3(
 	return row, true
 }
 
+// EnrichQualityV3 executes the EnrichQualityV3 operation on Service.
 func (s *Service) EnrichQualityV3(ctx context.Context, tenant uint64, rows []shared.QualityRow) error {
 	if len(rows) == 0 {
 		return nil
@@ -477,6 +482,7 @@ func (s *Service) EnrichQualityV3(ctx context.Context, tenant uint64, rows []sha
 	return nil
 }
 
+// QualityMatchesV3 implements the QualityMatchesV3 operation.
 func QualityMatchesV3(row shared.QualityRow, outcome string) bool {
 	return QualityMatches(row, outcome)
 }
@@ -496,6 +502,7 @@ func qualityStateRank(state string) int {
 	}
 }
 
+// MergeQualityReviewRows implements the MergeQualityReviewRows operation.
 func MergeQualityReviewRows(a, b shared.QualityReview) shared.QualityReview {
 	out := a
 	other := b
@@ -521,6 +528,7 @@ func MergeQualityReviewRows(a, b shared.QualityReview) shared.QualityReview {
 	return out
 }
 
+// ParseAgentTraceSummary implements the ParseAgentTraceSummary operation.
 func ParseAgentTraceSummary(raw string) []string {
 	if strings.TrimSpace(raw) == "" {
 		return nil
@@ -545,6 +553,7 @@ func ParseAgentTraceSummary(raw string) []string {
 	return out
 }
 
+// QualityBatchV3 executes the QualityBatchV3 operation on Service.
 func (s *Service) QualityBatchV3(ctx context.Context, p shared.Principal, in shared.QualityBatchInput) ([]shared.OperationResult, error) {
 	quiet := s.DB.Session(&gorm.Session{Logger: gormlogger.Discard}).WithContext(ctx)
 	var scopes []octointegration.Scope
@@ -766,6 +775,7 @@ func (s *Service) QualityBatchV3(ctx context.Context, p shared.Principal, in sha
 	return results, nil
 }
 
+// AnalyzeQualityDM executes the AnalyzeQualityDM operation on Service.
 func (s *Service) AnalyzeQualityDM(
 	ctx context.Context, models shared.QualityModelResolver, p shared.Principal, input shared.QualityAnalysisInput,
 ) (*shared.QualityDraft, error) {
@@ -841,6 +851,7 @@ func (s *Service) AnalyzeQualityDM(
 	return &shared.QualityDraft{Finding: finding, Excerpts: excerpts}, nil
 }
 
+// ReadQualityStatus executes the ReadQualityStatus operation on Service.
 func (s *Service) ReadQualityStatus(ctx context.Context, tenant uint64) (*shared.QualityStatusView, error) {
 	settings, err := s.ReadQualitySettings(ctx, tenant)
 	if err != nil {
@@ -893,6 +904,7 @@ func (s *Service) ReadQualityStatus(ctx context.Context, tenant uint64) (*shared
 	return out, nil
 }
 
+// TriggerTenantQualityRunAsync executes the TriggerTenantQualityRunAsync operation on Service.
 func (s *Service) TriggerTenantQualityRunAsync(tenant uint64, models shared.QualityModelResolver) bool {
 	if models == nil {
 		return false
@@ -911,6 +923,7 @@ func (s *Service) TriggerTenantQualityRunAsync(tenant uint64, models shared.Qual
 	return true
 }
 
+// RunQualityReviewsForTenant executes the RunQualityReviewsForTenant operation on Service.
 func (s *Service) RunQualityReviewsForTenant(ctx context.Context, tenant uint64, models shared.QualityModelResolver) error {
 	if models == nil || tenant == 0 {
 		return shared.ErrInvalid
@@ -930,6 +943,7 @@ func (s *Service) RunQualityReviewsForTenant(ctx context.Context, tenant uint64,
 	return errors.Join(discoveryErr, s.DispatchQualityReviews(tenantCtx, models, now, tenant))
 }
 
+// QualityWorkerContext implements the QualityWorkerContext operation.
 func QualityWorkerContext(ctx context.Context, tenant uint64) context.Context {
 	const worker = "octo-quality-worker"
 	ctx = types.WithCaller(ctx, types.Caller{TenantID: tenant, UserID: worker, Role: types.TenantRoleAdmin})
@@ -937,6 +951,7 @@ func QualityWorkerContext(ctx context.Context, tenant uint64) context.Context {
 	return shared.WithPrincipal(ctx, shared.Principal{TenantID: tenant, UserID: worker, Console: true, ChannelID: "console"})
 }
 
+// RunQualityReviews executes the RunQualityReviews operation on Service.
 func (s *Service) RunQualityReviews(ctx context.Context, models shared.QualityModelResolver) error {
 	if models == nil {
 		return nil
@@ -951,6 +966,7 @@ func (s *Service) RunQualityReviews(ctx context.Context, models shared.QualityMo
 	return errors.Join(discoveryErr, s.DispatchQualityReviews(ctx, models, time.Now().UTC(), 0))
 }
 
+// DiscoverQualityReviews executes the DiscoverQualityReviews operation on Service.
 func (s *Service) DiscoverQualityReviews(ctx context.Context, now time.Time, schedule func(context.Context, shared.QualitySettings, time.Time) error) error {
 	budget := time.Minute
 	if deadline, ok := ctx.Deadline(); ok {
@@ -988,6 +1004,7 @@ func qualityBudgetStart(now time.Time) time.Time {
 	return time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, day.Location()).UTC()
 }
 
+// PendingQualityReviews executes the PendingQualityReviews operation on Service.
 func (s *Service) PendingQualityReviews(ctx context.Context, now time.Time, tenant uint64) ([]shared.QualityReview, error) {
 	db := s.DB.WithContext(ctx)
 	items := db.Model(&shared.QualityReview{}).
@@ -1010,6 +1027,7 @@ func (s *Service) PendingQualityReviews(ctx context.Context, now time.Time, tena
 	return pending, err
 }
 
+// DispatchQualityReviews executes the DispatchQualityReviews operation on Service.
 func (s *Service) DispatchQualityReviews(ctx context.Context, models shared.QualityModelResolver, now time.Time, tenant uint64) error {
 	pending, err := s.PendingQualityReviews(ctx, now, tenant)
 	if err != nil || len(pending) == 0 {
@@ -1069,6 +1087,7 @@ dispatch:
 	return errors.Join(ctx.Err(), errors.Join(errs...))
 }
 
+// ReserveQualityAttempt executes the ReserveQualityAttempt operation on Service.
 func (s *Service) ReserveQualityAttempt(ctx context.Context, item shared.QualityReview, settings shared.QualitySettings) error {
 	now := time.Now().UTC()
 	return s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -1112,6 +1131,7 @@ func (s *Service) ReserveQualityAttempt(ctx context.Context, item shared.Quality
 	})
 }
 
+// ScheduleQualityCandidates executes the ScheduleQualityCandidates operation on Service.
 func (s *Service) ScheduleQualityCandidates(ctx context.Context, setting shared.QualitySettings, now time.Time) error {
 	var scopes []octointegration.Scope
 	if err := s.DB.WithContext(ctx).Select("id").
@@ -1220,6 +1240,7 @@ func (s *Service) ScheduleQualityCandidates(ctx context.Context, setting shared.
 	return nil
 }
 
+// ExecuteQualityReview executes the ExecuteQualityReview operation on Service.
 func (s *Service) ExecuteQualityReview(
 	ctx context.Context, models shared.QualityModelResolver, item shared.QualityReview, setting shared.QualitySettings,
 ) error {
@@ -1387,6 +1408,7 @@ func (s *Service) runQualityFinding(
 	return fields, nil
 }
 
+// BigramJaccard implements the BigramJaccard operation.
 func BigramJaccard(a, b map[string]bool) float64 {
 	if len(a) == 0 || len(b) == 0 {
 		return 0
@@ -1404,6 +1426,7 @@ func BigramJaccard(a, b map[string]bool) float64 {
 	return float64(sharedCount) / float64(union)
 }
 
+// PreviewAgentTriageWithIssues executes the PreviewAgentTriageWithIssues operation on Service.
 func (s *Service) PreviewAgentTriageWithIssues(
 	ctx context.Context, in shared.AgentTriageFilterInput, openIssues *shared.IssuePage,
 ) (*shared.AgentTriagePreview, error) {

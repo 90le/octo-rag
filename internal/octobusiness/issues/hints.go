@@ -9,6 +9,7 @@ import (
 	"gorm.io/gorm"
 )
 
+// BlockedRepairIDs returns issue IDs whose remediation plans block resolution.
 // Check only strict plans in the authorized result set. The lifecycle fence
 // includes a content fingerprint and cannot be reduced to a SQL status flag.
 func (s *Service) BlockedRepairIDs(ctx context.Context, tenant uint64, scope *gorm.DB) ([]string, error) {
@@ -59,6 +60,7 @@ func (s *Service) BlockedRepairIDs(ctx context.Context, tenant uint64, scope *go
 	return blocked, nil
 }
 
+// FilterIssueHint filters the authorized issue query according to the derived hint.
 // Keep the priority order in DeriveIssueHint. Count and paginate after the
 // filter, using only the authorized issue projection, never full issue bodies.
 func (s *Service) FilterIssueHint(ctx context.Context, tenant uint64, scope *gorm.DB, hint string) (*gorm.DB, error) {

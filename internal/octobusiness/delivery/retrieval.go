@@ -15,6 +15,7 @@ type trackedRetrieval struct {
 	kind string
 }
 
+// OutputLimitChars executes the OutputLimitChars operation on trackedRetrieval.
 func (t *trackedRetrieval) OutputLimitChars(args json.RawMessage) int {
 	if provider, ok := t.Tool.(interface{ OutputLimitChars(json.RawMessage) int }); ok {
 		return provider.OutputLimitChars(args)
@@ -22,6 +23,7 @@ func (t *trackedRetrieval) OutputLimitChars(args json.RawMessage) int {
 	return 0
 }
 
+// TrackRetrieval implements the TrackRetrieval operation.
 func TrackRetrieval(tool types.Tool) types.Tool {
 	if tool == nil {
 		return nil
@@ -36,12 +38,14 @@ func TrackRetrieval(tool types.Tool) types.Tool {
 	}
 }
 
+// Cleanup executes the Cleanup operation on trackedRetrieval.
 func (t *trackedRetrieval) Cleanup(ctx context.Context) {
 	if cleanable, ok := t.Tool.(types.Cleanable); ok {
 		cleanable.Cleanup(ctx)
 	}
 }
 
+// Execute runs the tool with the supplied arguments.
 func (t *trackedRetrieval) Execute(ctx context.Context, args json.RawMessage) (result *types.ToolResult, err error) {
 	if trace, ok := shared.RetrievalTraceFromContext(ctx); ok {
 		defer func() { t.record(trace, args, result, err) }()

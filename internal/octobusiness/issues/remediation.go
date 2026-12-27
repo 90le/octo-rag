@@ -13,6 +13,7 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+// PublishedSource implements the PublishedSource operation.
 func PublishedSource(doc *types.Knowledge) *shared.RepairSource {
 	if doc == nil || doc.Channel != "local_folder" || doc.ParseStatus != types.ParseStatusCompleted ||
 		doc.ProcessedAt == nil || !types.IsPublishedKnowledgeForAnswer(doc) {
@@ -36,6 +37,7 @@ func PublishedSource(doc *types.Knowledge) *shared.RepairSource {
 	}
 }
 
+// Remediation executes the Remediation operation on Service.
 func (s *Service) Remediation(ctx context.Context, issue *shared.Issue) (*shared.RemediationView, error) {
 	view := &shared.RemediationView{State: "unclaimed"}
 	view.VerificationMode = "lightweight"
@@ -75,6 +77,7 @@ func (s *Service) Remediation(ctx context.Context, issue *shared.Issue) (*shared
 	return view, nil
 }
 
+// SaveRemediation executes the SaveRemediation operation on Service.
 func (s *Service) SaveRemediation(ctx context.Context, p shared.Principal, issue *shared.Issue, in shared.RemediationInput) error {
 	if !p.Console || issue.TenantID != p.TenantID {
 		return shared.ErrDenied
@@ -151,6 +154,7 @@ func (s *Service) SaveRemediation(ctx context.Context, p shared.Principal, issue
 	})
 }
 
+// SetRemediationMode executes the SetRemediationMode operation on Service.
 func (s *Service) SetRemediationMode(ctx context.Context, p shared.Principal, issue *shared.Issue, mode, reason string) error {
 	if !p.Console || issue.TenantID != p.TenantID {
 		return shared.ErrDenied
@@ -218,6 +222,7 @@ func (s *Service) SetRemediationMode(ctx context.Context, p shared.Principal, is
 	})
 }
 
+// RequireVerifiedRepair executes the RequireVerifiedRepair operation on Service.
 func (s *Service) RequireVerifiedRepair(ctx context.Context, issue *shared.Issue) error {
 	v, err := s.Remediation(ctx, issue)
 	if err != nil || v.Revision == 0 || v.VerificationMode == "lightweight" {
@@ -251,6 +256,7 @@ func (s *Service) RequireVerifiedRepair(ctx context.Context, issue *shared.Issue
 	return nil
 }
 
+// PrepareRun executes the PrepareRun operation on Service.
 func (s *Service) PrepareRun(
 	ctx context.Context,
 	issue *shared.Issue,
@@ -286,6 +292,7 @@ func (s *Service) PrepareRun(
 	return run, nil
 }
 
+// ValidateRunVersion executes the ValidateRunVersion operation on Service.
 func (s *Service) ValidateRunVersion(ctx context.Context, issue *shared.Issue, run *shared.RetestRecord) error {
 	current, err := s.PrepareRun(ctx, issue, run.Question, run.Scenario, run.PlanRevision)
 	if err != nil {

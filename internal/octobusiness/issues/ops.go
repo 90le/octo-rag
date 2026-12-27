@@ -71,6 +71,7 @@ func DeriveIssueHint(iss *shared.Issue) (key, label, tone string) {
 	return "verify", "跟进处理中", "brand"
 }
 
+// RemediationStates executes the RemediationStates operation on Service.
 func (s *Service) RemediationStates(ctx context.Context, tenant uint64, issues []shared.Issue, rems map[string]shared.RemediationRecord) (map[string]string, error) {
 	type sourceKey struct{ library, source, external string }
 	states := make(map[string]string)
@@ -123,6 +124,7 @@ func (s *Service) RemediationStates(ctx context.Context, tenant uint64, issues [
 	return states, nil
 }
 
+// EnrichIssuesOps executes the EnrichIssuesOps operation on Service.
 func (s *Service) EnrichIssuesOps(ctx context.Context, tenant uint64, issues []shared.Issue) error {
 	if len(issues) == 0 {
 		return nil
@@ -251,6 +253,7 @@ func (s *Service) EnrichIssuesOps(ctx context.Context, tenant uint64, issues []s
 	return nil
 }
 
+// IssueQueueCounts executes the IssueQueueCounts operation on Service.
 func (s *Service) IssueQueueCounts(ctx context.Context, p shared.Principal, base shared.IssueFilter) (map[string]int64, error) {
 	base.Status, base.Hint, base.Visibility = "", "", "detail"
 	rows := s.IssueQuery(ctx, p, base).Select("id,status,archive_state")
@@ -265,6 +268,7 @@ func (s *Service) IssueQueueCounts(ctx context.Context, p shared.Principal, base
 	return map[string]int64{"open": counts.OpenCount, "mine": counts.Mine, "done": counts.Done, "archive": counts.Archive, "trash": counts.Trash}, err
 }
 
+// CreateConsoleIssue executes the CreateConsoleIssue operation on Service.
 func (s *Service) CreateConsoleIssue(ctx context.Context, in shared.ConsoleIssueInput) (*shared.Issue, error) {
 	p, err := shared.CurrentPrincipal(ctx)
 	if err != nil || !p.Console {
@@ -381,6 +385,7 @@ func (s *Service) CreateConsoleIssue(ctx context.Context, in shared.ConsoleIssue
 	return &one[0], nil
 }
 
+// ClaimIssueCoordinator executes the ClaimIssueCoordinator operation on Service.
 func (s *Service) ClaimIssueCoordinator(ctx context.Context, p shared.Principal, issue *shared.Issue) error {
 	if !p.Console || issue.TenantID != p.TenantID {
 		return shared.ErrDenied
@@ -432,6 +437,7 @@ func (s *Service) ClaimIssueCoordinator(ctx context.Context, p shared.Principal,
 	})
 }
 
+// ResolveUncertainReply executes the ResolveUncertainReply operation on Service.
 func (s *Service) ResolveUncertainReply(
 	ctx context.Context,
 	issueID, replyID, resolution, note string,
