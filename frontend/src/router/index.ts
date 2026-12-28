@@ -294,7 +294,7 @@ async function hydrateSessionFromToken(authStore: ReturnType<typeof useAuthStore
 
   // /auth/me 的落库逻辑只在 auth store 里维护一份（user / tenant / memberships /
   // capabilities），这里只负责先把 token 放进 store。请求本身与启动、侧栏共用去重。
-  return authStore.refreshFromAuthMe()
+  return authStore.ensureAuthMe()
 }
 
 let autoSetupAttempted = false
@@ -318,6 +318,18 @@ router.beforeEach(async (to, from, next) => {
   if (hasPendingOIDCCallback()) {
     next()
     return
+  }
+
+  // Login.vue decides whether to redeem an invitation on mount. Recover a
+  // token-only session first and leave invitation URLs for the component.
+  if (to.path === '/login' || to.path === '/register') {
+    if (!authStore.isLoggedIn && localStorage.getItem('weknora_token')) {
+      await hydrateSessionFromToken(authStore)
+    }
+    if (String(to.query.token || '').trim()) {
+      next()
+      return
+    }
   }
 
   if (to.name === 'originalPickup') {
@@ -366,6 +378,9 @@ router.beforeEach(async (to, from, next) => {
         next('/login')
         return
       }
+    }
+    if (!authStore.hasValidTenant) {
+      await authStore.ensureAuthMe()
     }
     if (authStore.hasValidTenant) {
       next('/platform/knowledge-bases')
@@ -419,7 +434,15 @@ router.beforeEach(async (to, from, next) => {
     }
   }
 
-  if (to.meta.requiresTenant !== false && !authStore.hasValidTenant) {
+  // Keep ordinary cached entries fast. An absent workspace or a role gate
+  // needs the current membership before we can decide to drop a deep link.
+  const requiresTenant = to.meta.requiresTenant !== false
+  if ((requiresTenant && !authStore.hasValidTenant)
+    || to.meta.requiresSystemAdmin === true || to.meta.requiresWorkspaceAdmin === true) {
+    await authStore.ensureAuthMe()
+  }
+
+  if (requiresTenant && !authStore.hasValidTenant) {
     next('/onboarding/workspace')
     return
   }
@@ -452,15 +475,25 @@ function roleAllowsWorkspace(to: RouteLocationNormalized, auth: ReturnType<typeo
   return to.meta.requiresWorkspaceAdmin !== true || auth.hasRole('admin') || auth.canAccessAllTenants
 }
 
-// A role change or a capability refresh can revoke access without navigation.
-// Read Pinia only after entering a workspace, never while creating the router.
+// Watch both the active route and calibration so a response that arrives
+// during initial navigation is handled even before the first route commits.
 watch(() => {
   const to = router.currentRoute.value
-  if (to.meta.knowledgeOperations !== true) return true
+  if (!to.matched.length || to.meta.requiresAuth === false || hasPendingOIDCCallback()) return
+  const auth = useAuthStore()
+  if (to.meta.requiresTenant !== false && auth.authMeSynced && auth.isLoggedIn && !auth.hasValidTenant) {
+    return '/onboarding/workspace'
+  }
+  if (to.path === '/onboarding/workspace' && auth.authMeSynced && auth.isLoggedIn && auth.hasValidTenant) {
+    return '/platform/knowledge-bases'
+  }
+  if (to.meta.knowledgeOperations !== true) return
   const key = to.meta.requiredCapability as DeploymentCapabilityKey | undefined
-  return roleAllowsWorkspace(to, useAuthStore()) && (!key || useDeploymentCapabilitiesStore().isSupported(key))
-}, allowed => {
-  if (!allowed) void router.replace('/platform/knowledge-bases')
+  if (!roleAllowsWorkspace(to, auth) || (key && !useDeploymentCapabilitiesStore().isSupported(key))) {
+    return '/platform/knowledge-bases'
+  }
+}, target => {
+  if (target) void router.replace(target)
 })
 
 router.beforeResolve((to, from) => {

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/application/access"
+	"github.com/Tencent/WeKnora/internal/octocontract"
 	"github.com/Tencent/WeKnora/internal/types"
 	"gorm.io/gorm"
 )
@@ -26,10 +27,7 @@ type TeamTemplateRecord struct {
 func (TeamTemplateRecord) TableName() string { return "octo_team_templates" }
 
 // TeamExpertRef pins a published expert rather than borrowing the editor's authority.
-type TeamExpertRef struct {
-	ID       string `json:"id"`
-	Revision int64  `json:"revision"`
-}
+type TeamExpertRef = octocontract.OctoTeamExpertRef
 
 // TeamIMGrant names an exact verified account, native user and group/subarea.
 // The empty scope represents a private conversation with that individual.

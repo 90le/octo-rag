@@ -13,7 +13,7 @@ import { useChatResourcesStore } from '@/stores/chatResources'
 import { useEditorResourcesStore } from '@/stores/editorResources'
 import { useOrganizationStore } from '@/stores/organization'
 import { createSequencedRefresh } from '@/stores/sequencedRefresh'
-import { invalidateAuthRefresh } from '@/utils/authRefresh'
+import { captureAuthSession, invalidateAuthRefresh } from '@/utils/authRefresh'
 import { clearProtectedFileCache } from '@/utils/security'
 
 /** 登出时丢弃 Pinia 内的空间级资源缓存，避免 SPA 重登复用上一账号数据。 */
@@ -192,6 +192,11 @@ export const useAuthStore = defineStore('auth', () => {
 
   // 操作方法
   const setUser = (userData: UserInfo) => {
+    if (user.value?.id !== userData.id) invalidateAuthMe()
+    persistUser(userData)
+  }
+
+  const persistUser = (userData: UserInfo) => {
     const previousId = user.value?.id
     user.value = userData
     // 保存到localStorage
@@ -202,6 +207,11 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   const setTenant = (tenantData: TenantInfo | null) => {
+    if (tenant.value?.id !== tenantData?.id) invalidateAuthMe()
+    persistTenant(tenantData)
+  }
+
+  const persistTenant = (tenantData: TenantInfo | null) => {
     tenant.value = tenantData
     if (tenantData) {
       localStorage.setItem('weknora_tenant', JSON.stringify(tenantData))
@@ -212,6 +222,7 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   const setToken = (tokenValue: string) => {
+    if (token.value !== tokenValue) invalidateAuthMe()
     token.value = tokenValue
     localStorage.setItem('weknora_token', tokenValue)
   }
@@ -351,28 +362,50 @@ export const useAuthStore = defineStore('auth', () => {
   //
   // 请求排序：refreshFromAuthMe 是「刷新」，结果必须来自本次调用之后发出的请求
   // （接受邀请 / 建空间 / 改空间信息之后调用，不能吃到侧栏悬停早先发出的那次响应）；
-  // ensureAuthMe 是「首屏共用」，有请求在飞行就直接复用。登出会作废飞行中的请求，
-  // 迟到的响应不再把会话写回来。
+  // ensureAuthMe 是「首屏共用」，有请求在飞行就直接复用。
   // 本次会话是否已经用 /auth/me 校准过。登录响应 / 自动初始化只写入登录时的快照，
   // 之后第一次进入平台布局仍需校准一次；此后由写操作显式 refresh。
-  let authMeSynced = false
+  const authMeSynced = ref(false)
 
-  const authMeRequest = createSequencedRefresh<boolean>(async (isCurrent) => {
-    try {
-      const { getCurrentUser } = await import('@/api/auth')
-      const response = await getCurrentUser()
-      if (!isCurrent()) return false
-      return applyAuthMeResponse(response)
-    } catch {
-      return false
-    }
-  })
+  // 新会话不能复用旧请求，也不能让旧会话排队中的刷新在新身份下执行。
+  function createAuthMeRequest() {
+    const queue = createSequencedRefresh<boolean>(async (isCurrent) => {
+      try {
+        if (queue !== authMeRequest) return false
+        const sessionToken = captureAuthSession()
+        const { getCurrentUser } = await import('@/api/auth')
+        if (!isCurrent() || !sessionToken()) return false
+        const response = await getCurrentUser()
+        const currentToken = sessionToken()
+        if (!isCurrent() || !currentToken) return false
+        // A 401 retry may have renewed both tokens without replacing the login.
+        if (token.value !== currentToken) {
+          token.value = currentToken
+          refreshToken.value = localStorage.getItem('weknora_refresh_token') ?? ''
+        }
+        return applyAuthMeResponse(response)
+      } catch {
+        return false
+      }
+    })
+    return queue
+  }
+
+  let authMeRequest = createAuthMeRequest()
+  function invalidateAuthMe() {
+    invalidateAuthRefresh()
+    authMeRequest.invalidate()
+    authMeRequest = createAuthMeRequest()
+    authMeSynced.value = false
+    canCreateTenant.value = false
+    autoAcceptInvitation.value = false
+  }
 
   const refreshFromAuthMe = (): Promise<boolean> => authMeRequest.refresh()
 
   /** 会话内已校准过就直接返回，否则复用飞行中的 /auth/me，没有就拉一次。 */
   const ensureAuthMe = (): Promise<boolean> => {
-    if (authMeSynced) return Promise.resolve(true)
+    if (authMeSynced.value) return Promise.resolve(true)
     return authMeRequest.share()
   }
 
@@ -381,11 +414,13 @@ export const useAuthStore = defineStore('auth', () => {
     const u = response.data?.user
     if (!response.success || !u) return false
 
-    setUser(userInfoFromApi(u, response.data?.tenant?.id))
+    // This response already passed the session checks. Persist its snapshot
+    // without invalidating subsequent refreshes queued for the same login.
+    persistUser(userInfoFromApi(u, response.data?.tenant?.id))
 
     const tenantSnapshot = response.data?.tenant
     if (tenantSnapshot) {
-      setTenant({
+      persistTenant({
         id: String(tenantSnapshot.id) || '',
         name: tenantSnapshot.name || '',
         owner_id: tenantSnapshot.owner_id || u.id || '',
@@ -398,7 +433,7 @@ export const useAuthStore = defineStore('auth', () => {
         updated_at: tenantSnapshot.updated_at || new Date().toISOString(),
       })
     } else {
-      setTenant(null)
+      persistTenant(null)
     }
 
     const list = response.data?.memberships
@@ -413,7 +448,7 @@ export const useAuthStore = defineStore('auth', () => {
 
     setAutoAcceptInvitation(response.data?.capabilities?.auto_accept_invitation === true)
 
-    authMeSynced = true
+    authMeSynced.value = true
     return true
   }
 
@@ -453,7 +488,7 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   const logout = () => {
-    invalidateAuthRefresh()
+    invalidateAuthMe()
     // 清空状态
     user.value = null
     tenant.value = null
@@ -466,11 +501,6 @@ export const useAuthStore = defineStore('auth', () => {
     allTenants.value = []
     memberships.value = []
     pendingInvitationCount.value = 0
-    canCreateTenant.value = false
-    autoAcceptInvitation.value = false
-    authMeSynced = false
-    // 飞行中的 /auth/me 作废：登出之后才返回的响应不能再 setUser / setTenant。
-    authMeRequest.invalidate()
     clearSessionResourceCaches()
 
     // 清空localStorage
@@ -595,6 +625,7 @@ export const useAuthStore = defineStore('auth', () => {
     pendingInvitationCount,
     canCreateTenant,
     autoAcceptInvitation,
+    authMeSynced,
 
     // 计算属性
     isLoggedIn,

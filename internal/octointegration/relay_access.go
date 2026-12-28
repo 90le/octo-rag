@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/octocontract"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/utils"
 	"gorm.io/gorm"
@@ -125,13 +126,7 @@ type ExternalAccessRequest struct {
 }
 
 // ExternalAccessTarget describes one configured target for admin diagnostics only.
-type ExternalAccessTarget struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	ShortName string `json:"short_name,omitempty"`
-	Reason    string `json:"reason"`
-	Responded bool   `json:"responded"`
-}
+type ExternalAccessTarget = octocontract.OctoExternalAccessTarget
 
 // ExternalAccessDecision is the single source of truth for external consultation
 // eligibility, primary blocker attribution, and safe user/admin fix guidance.
