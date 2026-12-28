@@ -33,7 +33,7 @@ func TestInstallerAgentGetsTheRootShellWithTheSkillsRoot(t *testing.T) {
 	privileged := &stubInstallShellExecutor{}
 	ordinary := &stubShellExecutor{}
 	mgr := &capableManager{
-		typ:          sandbox.SandboxTypeE2B,
+		typ:          sandbox.SandboxTypeDocker,
 		shell:        ordinary,
 		installShell: privileged,
 	}
@@ -63,7 +63,7 @@ func TestOrdinaryAgentUsesSessionShellForSandboxPaths(t *testing.T) {
 			installer := &stubInstallShellExecutor{}
 			ordinary := &stubShellExecutor{}
 			mgr := &capableManager{
-				typ:          sandbox.SandboxTypeE2B,
+				typ:          sandbox.SandboxTypeDocker,
 				shell:        ordinary,
 				installShell: installer,
 			}

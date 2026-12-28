@@ -10,7 +10,7 @@ import (
 )
 
 func TestWrapLangfuseRemoteClientPreservesSnapshotCapability(t *testing.T) {
-	inner := newFakeRemoteClient(SandboxTypeCube)
+	inner := newFakeRemoteClient(SandboxTypeDocker)
 	inner.capabilities.SupportsSnapshots = true
 
 	wrapped := wrapLangfuseRemoteClient(inner)
@@ -24,7 +24,7 @@ func TestWrapLangfuseRemoteClientPreservesSnapshotCapability(t *testing.T) {
 }
 
 func TestWrapLangfuseRemoteClientPreservesForkSnapshotCapability(t *testing.T) {
-	inner := newFakeRemoteClient(SandboxTypeCube)
+	inner := newFakeRemoteClient(SandboxTypeDocker)
 	inner.capabilities.SupportsSnapshots = true
 	client := &recordingForkSnapshotClient{fakeRemoteClient: inner}
 
@@ -70,7 +70,7 @@ func TestWrapLangfuseRemoteClientExecForwards(t *testing.T) {
 }
 
 func TestWrapLangfuseRemoteClientPreservesTerminalCapability(t *testing.T) {
-	inner := &terminalFakeClient{fakeRemoteClient: newFakeRemoteClient(SandboxTypeCube)}
+	inner := &terminalFakeClient{fakeRemoteClient: newFakeRemoteClient(SandboxTypeDocker)}
 	inner.capabilities.SupportsTerminals = true
 
 	wrapped := wrapLangfuseRemoteClient(inner)
@@ -81,31 +81,6 @@ func TestWrapLangfuseRemoteClientPreservesTerminalCapability(t *testing.T) {
 	session, err := mgr.OpenTerminal(context.Background(), nil, RemoteTerminalOptions{Cols: 80, Rows: 24})
 	require.NoError(t, err)
 	require.NotNil(t, session)
-}
-
-func TestWrapLangfuseRemoteClientPreservesDesktopCapability(t *testing.T) {
-	inner := &desktopFakeClient{fakeRemoteClient: newFakeRemoteClient(SandboxTypeCube)}
-	inner.capabilities.SupportsDesktop = true
-
-	wrapped := wrapLangfuseRemoteClient(inner)
-	mgr, ok := DesktopManagerFrom(wrapped)
-	require.True(t, ok, "wrapping must not hide RemoteDesktopManager from DesktopManagerFrom")
-	require.NotNil(t, mgr)
-
-	_, err := mgr.DialDesktop(context.Background(), nil, RemoteDesktopOptions{})
-	require.NoError(t, err)
-	require.True(t, inner.dialed, "the decorator must delegate, not short-circuit")
-}
-
-func TestWrapLangfuseRemoteClientPreservesDesktopTTLRefresh(t *testing.T) {
-	inner := &desktopFakeClient{fakeRemoteClient: newFakeRemoteClient(SandboxTypeCube)}
-	inner.capabilities.SupportsTimeoutRefresh = true
-
-	wrapped := wrapLangfuseRemoteClient(inner)
-	refresher, ok := DesktopTTLRefresherFrom(wrapped)
-	require.True(t, ok, "wrapping must not hide RemoteDesktopTTLRefresher")
-	refresher.StartDesktopTTLRefresh(context.Background(), nil)
-	require.Equal(t, 1, inner.ttlStarted)
 }
 
 func TestWrapLangfuseRemoteClientDoesNotInventTerminalSupport(t *testing.T) {
@@ -149,14 +124,14 @@ func TestTruncateSandboxPreview(t *testing.T) {
 
 func TestSnapshotDeleteSpanResultDefersConflict(t *testing.T) {
 	out, spanErr := snapshotDeleteSpanResult(NewRemoteError(
-		SandboxTypeE2B, "DeleteSnapshot", RemoteErrorKindConflict,
+		SandboxTypeDocker, "DeleteSnapshot", RemoteErrorKindConflict,
 		"paused sandboxes using it", nil,
 	))
 	require.NoError(t, spanErr, "in-use must not mark the Langfuse span ERROR")
 	require.Equal(t, true, out["deferred"])
 	require.Equal(t, "in_use", out["reason"])
 
-	boom := NewRemoteError(SandboxTypeE2B, "DeleteSnapshot", RemoteErrorKindInternal, "boom", nil)
+	boom := NewRemoteError(SandboxTypeDocker, "DeleteSnapshot", RemoteErrorKindInternal, "boom", nil)
 	out, spanErr = snapshotDeleteSpanResult(boom)
 	require.Equal(t, boom, spanErr)
 	require.Nil(t, out)

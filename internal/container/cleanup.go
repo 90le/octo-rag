@@ -71,9 +71,7 @@ func (c *ResourceCleaner) register(name string, cleanup types.CleanupFunc) {
 }
 
 // Promote moves every callback registered under name to the end of the list.
-// Cleanup runs in reverse, so the promoted callbacks run first. BrowserSkill
-// is registered during early container wiring and would otherwise run last,
-// after hooks that wait on in-flight jobs.
+// Cleanup runs in reverse, so the promoted callbacks run first.
 func (c *ResourceCleaner) Promote(name string) {
 	if name == "" {
 		return
@@ -97,7 +95,7 @@ func (c *ResourceCleaner) Promote(name string) {
 // Cleanup executes all cleanup functions.
 // A cancelled or expired context does not skip remaining functions: the
 // deadline used to return on the first select and drop every later hook,
-// including ones registered earliest (BrowserSkill). Context errors are not
+// including ones registered earliest. Context errors are not
 // reported as hook failures when the hooks themselves still ran.
 func (c *ResourceCleaner) Cleanup(ctx context.Context) (errs []error) {
 	c.mu.Lock()

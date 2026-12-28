@@ -356,17 +356,7 @@ export function useAgentSkillBindings({
     type ? t(`settings.sandbox.backends.${type}`) : t('common.error');
 
   function sandboxTargetLine(cfg: SandboxConfigRecord): string {
-    if (cfg.sandbox_type === 'docker') {
       return cfg.config?.docker?.image?.trim() || '';
-    }
-    const remote = cfg.config?.e2b || cfg.config?.cube;
-    const raw = remote?.api_url?.trim() || '';
-    if (!raw) return '';
-    try {
-      return new URL(raw).host;
-    } catch {
-      return raw;
-    }
   }
 
   const selectedSandboxSummary = computed(() => {

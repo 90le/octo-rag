@@ -24,7 +24,7 @@ func TestSessionSandboxInputStoreUsesNamedConfigNotDeploymentDefault(t *testing.
 		disableFiles: true,
 	}
 	// The workspace's named config does advertise one.
-	named := &stagingSandboxManager{sandboxType: sandbox.SandboxTypeCube}
+	named := &stagingSandboxManager{sandboxType: sandbox.SandboxTypeDocker}
 
 	svc := &agentService{
 		sandboxMgr:      deploymentDefault,

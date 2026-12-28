@@ -792,7 +792,6 @@ export default {
         automation: 'I can turn repeated work into scheduled tasks, review run results and adjust schedules.',
         skills: 'Tell me your task. I can help find and add skills, then enable them for the right agent.',
         mcp: 'I can help find and connect MCP services, explain their tools and configure them for your agents.',
-        browser: 'I can guide you through connecting a browser, suitable automation tasks and the permissions they need.',
         model: 'I can help connect models, compare their uses and check whether a configuration suits your task.',
         chat: 'I can summarize what this conversation asked and produced, check the latest answer, and suggest what to ask next.',
         organizations: 'I can show what knowledge bases and agents each shared space makes available, and how to create, join or invite people.',
@@ -953,7 +952,6 @@ export default {
       detachedTip: 'Click to include the current page: {path}'
     },
     starters: {
-      browserReconnect: "How do I reconnect when the browser shows as offline?",
       artifactRecent: "Which files were generated recently?",
       artifactSources: "Which conversation did each of these files come from?",
       artifactCreate: "How do I have an agent save its results as files?",
@@ -987,9 +985,6 @@ export default {
       mcpUsage: "Show an example of how to use this service’s tools",
       modelFit: "Which tasks is this model best suited for?",
       modelTypes: "How should I choose chat, embedding and reranking models?",
-      browserConnect: "How do I connect a browser for an agent to use?",
-      browserTasks: "Which web tasks can the browser automate?",
-      browserSafety: "What should I consider when signing in or submitting forms?",
       messageReuse: "Turn this answer into steps I can follow",
       chatSummary: 'What was asked in this conversation, and what came out of it?',
       chatCheck: 'Did the latest answer miss or get anything wrong?',

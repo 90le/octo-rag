@@ -32,7 +32,7 @@ func TestOfficeEnvironmentEvidence(t *testing.T) {
 	s.configs = repository.NewTenantSandboxConfigRepository(db)
 	config := usableSkillImageConfig("cfg", 7)
 	config.SandboxType, config.Config.SandboxType = "docker", "docker"
-	config.Config.E2B = nil
+
 	config.Config.Docker = &types.DockerSandboxConfig{Host: "unix:///var/run/docker.sock", Image: "office:latest"}
 	config.Config.ManagedProfile = "office"
 	config.Config.SkillImage.OwnerFingerprint = sandbox.SkillOwnerFingerprint(config.Config)
@@ -141,7 +141,7 @@ func TestOfficeCandidateRegression(t *testing.T) {
 		fx := newInstallFixture(t)
 		cfg := fx.configRepo.entity
 		cfg.SandboxType, cfg.Config.SandboxType = "docker", "docker"
-		cfg.Config.E2B = nil
+
 		cfg.Config.ManagedProfile = "office"
 		cfg.Config.Docker = &types.DockerSandboxConfig{Image: "office:latest", Host: "unix:///var/run/docker.sock"}
 		fx.fingerprint = sandbox.SkillOwnerFingerprint(cfg.Config)

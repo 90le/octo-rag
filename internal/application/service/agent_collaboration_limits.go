@@ -297,7 +297,6 @@ func (s *AgentCollaboration) snapshotMember(
 		if sandboxDenied {
 			clearAgentSandboxCapabilities(&inherited.Config)
 			inherited.SandboxConfigID = ""
-			inherited.LocalBrowserEnabled = false
 		}
 		if member.KnowledgeBaseIDs != nil {
 			inherited.SearchTargets = targets

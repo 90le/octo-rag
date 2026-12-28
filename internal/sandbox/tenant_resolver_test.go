@@ -26,13 +26,11 @@ func newTestResolver(t *testing.T, loader TenantSandboxConfigLoader) (TenantSand
 	fallback := NewDisabledManager()
 	resolver, err := NewTenantSandboxResolver(TenantSandboxResolverDeps{
 		GlobalConfig: &Config{
-			Type:           SandboxTypeE2B,
-			DefaultTimeout: 60 * time.Second,
-			E2BAPIKey:      "global-key",
-			E2BAPIURL:      "https://203.0.113.30",
-			E2BTemplate:    "global-template",
-			E2BSandboxTTL:  time.Minute,
-			E2BHTTPTimeout: 30 * time.Second,
+			Type:              SandboxTypeDocker,
+			DefaultTimeout:    60 * time.Second,
+			DockerImage:       "global-template",
+			DockerIdleTTL:     time.Minute,
+			DockerHTTPTimeout: 30 * time.Second,
 		},
 		DefaultManager: fallback,
 		Loader:         loader,
@@ -76,29 +74,6 @@ func TestResolveRefusesMissingConfig(t *testing.T) {
 
 	require.Nil(t, mgr)
 	require.ErrorIs(t, err, ErrSandboxConfigNotFound)
-}
-
-// Construction must not perform a Health round-trip (it happens per request).
-// A tenant that chose E2B must fail at first use if that backend is unreachable,
-// rather than substituting a different execution environment.
-func TestResolveBuildsRemoteManagerWithoutHealthProbe(t *testing.T) {
-	resolver, fallback := newTestResolver(t, &stubTenantConfigLoader{
-		result: ResolvedTenantSandboxConfig{
-			Config: &types.TenantSandboxConfig{
-				SandboxType: "e2b",
-				E2B: &types.E2BSandboxConfig{
-					APIKey: "tenant-key", TemplateID: "tenant-template",
-				},
-			},
-			Found: true,
-		},
-	})
-
-	mgr, err := resolver.Resolve(context.Background(), 42, "cfg-a")
-
-	require.NoError(t, err)
-	require.NotSame(t, fallback, mgr)
-	require.Equal(t, SandboxTypeE2B, mgr.GetType())
 }
 
 // Docker is a session-scoped backend like the MicroVM ones: it must resolve to
@@ -196,13 +171,13 @@ func TestResolveRefusesStoredLocalConfig(t *testing.T) {
 // No caching: the loader is consulted on every Resolve, which is what makes a
 // config change take effect on the next request with no invalidation step.
 func TestResolveBuildsFreshManagerEveryCall(t *testing.T) {
+	t.Setenv("DOCKER_HOST", "unix:///var/run/docker.sock")
+	t.Setenv(DockerBackendEnabledEnv, "true")
 	loader := &stubTenantConfigLoader{
 		result: ResolvedTenantSandboxConfig{
 			Config: &types.TenantSandboxConfig{
-				SandboxType: "e2b",
-				E2B: &types.E2BSandboxConfig{
-					APIKey: "tenant-key", TemplateID: "tenant-template",
-				},
+				SandboxType: "docker",
+				Docker:      &types.DockerSandboxConfig{Image: "test"},
 			},
 			Found: true,
 		},

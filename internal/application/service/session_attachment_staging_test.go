@@ -140,7 +140,7 @@ func TestStageSessionAttachmentsReconcilesAndSkipsExisting(t *testing.T) {
 	require.NoError(t, err)
 	stalePath := sandbox.SessionInputRoot + "/stale/old.txt"
 	manager := &stagingSandboxManager{
-		sandboxType: sandbox.SandboxTypeCube,
+		sandboxType: sandbox.SandboxTypeDocker,
 		files:       map[string][]byte{stalePath: []byte("old")},
 	}
 	fileService := &stagingFileService{
@@ -243,7 +243,7 @@ func TestStageSessionAttachmentsResolvesURLFromTemporaryDocument(t *testing.T) {
 	}, sandbox.RemoteWorkspaceLayout().InputDir)
 	require.NoError(t, err)
 
-	manager := &stagingSandboxManager{sandboxType: sandbox.SandboxTypeCube}
+	manager := &stagingSandboxManager{sandboxType: sandbox.SandboxTypeDocker}
 	fileService := &stagingFileService{
 		files: map[string][]byte{resourceRef: []byte("content")},
 	}
@@ -298,7 +298,7 @@ func TestStageSessionAttachmentsResolvesURLFromParentSessionDocument(t *testing.
 	}, sandbox.RemoteWorkspaceLayout().InputDir)
 	require.NoError(t, err)
 
-	manager := &stagingSandboxManager{sandboxType: sandbox.SandboxTypeCube}
+	manager := &stagingSandboxManager{sandboxType: sandbox.SandboxTypeDocker}
 	fileService := &stagingFileService{
 		files: map[string][]byte{resourceRef: []byte("content")},
 	}
@@ -327,7 +327,7 @@ func TestStageSessionAttachmentsResolvesURLFromParentSessionDocument(t *testing.
 
 func TestStageSessionAttachmentsSkipsMissingTemporaryDocument(t *testing.T) {
 	db := stagingTempDocDB(t)
-	manager := &stagingSandboxManager{sandboxType: sandbox.SandboxTypeCube}
+	manager := &stagingSandboxManager{sandboxType: sandbox.SandboxTypeDocker}
 	fileService := &stagingFileService{files: map[string][]byte{}}
 	service := &agentService{
 		db:              db,
@@ -368,7 +368,7 @@ func TestStageSessionAttachmentsIgnoresWrongTenant(t *testing.T) {
 		ExpiresAt:   time.Now().Add(time.Hour),
 	}).Error)
 
-	manager := &stagingSandboxManager{sandboxType: sandbox.SandboxTypeCube}
+	manager := &stagingSandboxManager{sandboxType: sandbox.SandboxTypeDocker}
 	fileService := &stagingFileService{
 		files: map[string][]byte{resourceRef: []byte("content")},
 	}
@@ -418,7 +418,7 @@ func TestStageSessionAttachmentsKeepsExistingURL(t *testing.T) {
 		ExpiresAt:   time.Now().Add(time.Hour),
 	}).Error)
 
-	manager := &stagingSandboxManager{sandboxType: sandbox.SandboxTypeCube}
+	manager := &stagingSandboxManager{sandboxType: sandbox.SandboxTypeDocker}
 	fileService := &stagingFileService{
 		files: map[string][]byte{attachment.URL: []byte("keep")},
 	}
@@ -461,7 +461,7 @@ type fakeInputStore struct {
 
 func newFakeInputStore() *fakeInputStore {
 	return &fakeInputStore{
-		stagingSandboxManager: stagingSandboxManager{sandboxType: sandbox.SandboxTypeCube},
+		stagingSandboxManager: stagingSandboxManager{sandboxType: sandbox.SandboxTypeDocker},
 	}
 }
 
@@ -799,7 +799,7 @@ func TestStageSessionAttachmentsRestoresReusedInputsAfterRebind(t *testing.T) {
 	store := &rebindingInputStore{
 		slowPath: remoteSecond,
 		stagingSandboxManager: stagingSandboxManager{
-			sandboxType: sandbox.SandboxTypeCube,
+			sandboxType: sandbox.SandboxTypeDocker,
 			files:       map[string][]byte{remoteFirst: []byte("content-first")},
 		},
 	}

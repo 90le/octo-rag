@@ -46,7 +46,7 @@ func exerciseWorkspaceRuntime(t *testing.T, channel string) {
 	config.Config.ManagedProfile = "office"
 	config.SandboxType = "docker"
 	config.Config.SandboxType = "docker"
-	config.Config.E2B = nil
+
 	config.Config.Docker = &types.DockerSandboxConfig{Image: "example:base", Host: "unix:///var/run/docker.sock", NetworkMode: "none"}
 	config.Config.SkillImage.OwnerFingerprint = sandbox.SkillOwnerFingerprint(config.Config)
 	require.NoError(t, skills.configs.Update(ctx, config))

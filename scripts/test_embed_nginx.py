@@ -103,7 +103,7 @@ def check(image, verify_license):
             if verify_license:
                 for path, marker in (
                     (LICENSE_PATH, b"Permission is hereby granted"),
-                    (NPM_LICENSE_PATH, b"@novnc/novnc"),
+                    (NPM_LICENSE_PATH, b"## tdesign-vue-next - "),
                 ):
                     with request("/" + path) as response:
                         assert response.status == 200, (path, response.status)

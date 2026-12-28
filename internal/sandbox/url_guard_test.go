@@ -113,7 +113,7 @@ func TestPolicyAllowsPublicLiteralAddresses(t *testing.T) {
 }
 
 func TestPolicyAllowsPublicHostname(t *testing.T) {
-	const host = "api.e2b.dev"
+	const host = "registry-1.docker.io"
 	if _, err := net.LookupIP(host); err != nil {
 		t.Skipf("no DNS available in this environment: %v", err)
 	}

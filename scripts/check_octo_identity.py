@@ -39,7 +39,6 @@ def rules():
         yield Rule("identity", "助手产品身份", f"internal/{p}", "contains", ["brand.ChineseName", "brand.Name", "brand.ChineseVendor", "brand.Vendor"])
     yield Rule("identity", "MCP 客户端与服务端", "internal/mcp/client.go", "contains", ["Name: brand.Name", "SetClientInfo(clientImplementation())"])
     yield Rule("identity", "MCP 服务端展示名", "internal/mcpserver/server.go", "contains", ["server.WithTitle(brand.Name)", 'brand.Name + " knowledge workspace.'])
-    yield Rule("identity", "浏览器扩展与 Webhook", "internal/browserskill/authorization.go", "contains", ['"service_name": brand.Name', 'filename="browser-skill-octo.zip"'])
     yield Rule("identity", "Webhook 签名头", "internal/application/service/embed_webhook.go", "contains", ['brand.Name+"-Embed-Webhook/1.0"', 'Set("X-WeKnora-Signature",'])
     yield Rule("identity", "记忆导出与审核入口", "internal/handler/memory.go", "contains", ['filename="octo-memories.json"'])
     yield Rule("identity", "Lite 本机审核入口", "internal/handler/session/host_approval_mode.go", "contains", ["only available in Octo Lite", "types.CanManageHostApprovals(ctx)"])

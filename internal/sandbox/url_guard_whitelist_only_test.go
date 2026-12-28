@@ -76,31 +76,3 @@ func TestGuardedDialContextRefusesNonWhitelistedName(t *testing.T) {
 		t.Fatalf("with the mode off nothing is refused for being off-whitelist, got %v", err)
 	}
 }
-
-// The HTTP data plane dials the gateway the same way the websocket one does,
-// so whitelist-only mode has to reach it too (#3378).
-func TestGatewayDataTransportRefusesNonWhitelistedGateway(t *testing.T) {
-	whitelistOnly(t, "gateway.internal", "true")
-
-	transport := newGatewayDataTransportWithPolicy("outside.invalid:443", denyPrivate)
-	_, err := transport.DialContext(context.Background(), "tcp", "ignored.example:443")
-
-	if !errors.Is(err, utils.ErrSSRFHostNotWhitelisted) {
-		t.Fatalf("expected the whitelist refusal, got %v", err)
-	}
-
-	// The SDK's authority is ignored, so a whitelisted authority cannot be
-	// used to smuggle a non-whitelisted gateway past the check.
-	_, err = newGatewayDataTransportWithPolicy("outside.invalid:443", denyPrivate).
-		DialContext(context.Background(), "tcp", "gateway.internal:443")
-	if !errors.Is(err, utils.ErrSSRFHostNotWhitelisted) {
-		t.Fatalf("the target, not the authority, must be judged; got %v", err)
-	}
-
-	whitelistOnly(t, "gateway.internal", "false")
-	_, err = newGatewayDataTransportWithPolicy("outside.invalid:443", denyPrivate).
-		DialContext(context.Background(), "tcp", "ignored.example:443")
-	if errors.Is(err, utils.ErrSSRFHostNotWhitelisted) {
-		t.Fatalf("with the mode off nothing is refused for being off-whitelist, got %v", err)
-	}
-}

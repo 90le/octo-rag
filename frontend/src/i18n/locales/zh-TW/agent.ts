@@ -1671,7 +1671,6 @@ export default {
       automation: '我可以把重複工作安排成排程任務，也能檢視執行結果、調整執行計畫。',
       skills: '告訴我任務目標，我可以幫你尋找、新增技能，並設定到合適的智慧代理。',
       mcp: '我可以幫你尋找和接入 MCP 服務，了解可用工具，並設定給智慧代理使用。',
-      browser: '我可以引導你連接瀏覽器，了解適合自動操作的任務和所需授權。',
       model: '我可以幫你接入模型、比較用途，檢查設定是否適合目前任務。',
       chat: '我可以概括這次對話做了什麼，核對最後一輪回答，並幫你想好還能接著問什麼。',
       organizations: '我可以幫你看清各共享空間裡有哪些知識庫和智慧代理，以及怎樣建立、加入或邀請成員。',
@@ -1832,7 +1831,6 @@ export default {
       }
     },
     starters: {
-      browserReconnect: "瀏覽器顯示離線時，要怎麼重新連線？",
       artifactRecent: "最近產生了哪些檔案？",
       artifactSources: "這些檔案分別來自哪次對話？",
       artifactCreate: "怎樣讓智慧代理把結果儲存成檔案？",
@@ -1866,9 +1864,6 @@ export default {
       mcpUsage: "這個服務的工具怎麼用？舉個例子",
       modelFit: "這個模型更適合處理哪些任務？",
       modelTypes: "對話、向量和重排模型分別怎麼選？",
-      browserConnect: "怎樣將瀏覽器連接給智慧代理使用？",
-      browserTasks: "用瀏覽器可以自動完成哪些網頁操作？",
-      browserSafety: "登入帳號和送出表單時，需要注意什麼？",
       messageReuse: "把這個回答整理成可以照著做的步驟",
       chatSummary: '這次對話主要問了什麼、得到了哪些結果？',
       chatCheck: '最後一輪回答有沒有漏掉或說錯的地方？',

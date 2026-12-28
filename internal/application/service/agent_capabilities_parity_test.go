@@ -135,7 +135,7 @@ func TestResolveEffectiveCapabilities_RuntimeParityMatrix(t *testing.T) {
 			toolApprovalGate:     parityApprovalGate{},
 			operationDispatcher:  parityOperationDispatcher{},
 			sandboxResolver: stubSandboxResolver{mgr: &capableManager{
-				typ:          sandbox.SandboxTypeCube,
+				typ:          sandbox.SandboxTypeDocker,
 				shell:        &stubShellExecutor{},
 				files:        stubSessionFileStore{},
 				installShell: &stubInstallShellExecutor{},
@@ -413,7 +413,6 @@ func TestResolveEffectiveCapabilities_RuntimeParityMatrix(t *testing.T) {
 		installCaps, _ := agentSvc.resolveEngineCapabilities(webBaseCtx(), installCfg, nil)
 		require.True(t, installCaps.SandboxEnabled)
 		require.False(t, installCaps.SkillsEnabled)
-		require.False(t, installCaps.LocalBrowserEnabled)
 
 		// Pure agent without KB scope: drops KB/source-browse tools, keeps todo_write iff WebSearchEnabled, keeps group extensions.
 		ext, err := NewOctoAgentToolExtensions(&gorm.DB{}, agentSvc.knowledgeBaseService, agentSvc.knowledgeService, datasource.NewConnectorRegistry())

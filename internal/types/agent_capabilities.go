@@ -111,7 +111,6 @@ type EffectiveCapabilities struct {
 	DocumentReadEnabled   bool `json:"-"`
 	TodoWriteEnabled      bool `json:"-"`
 	AskUserEnabled        bool `json:"-"`
-	LocalBrowserEnabled   bool `json:"-"`
 }
 
 // AgentCanCoordinate is the common role prerequisite for an entry to lead
@@ -346,7 +345,6 @@ func ResolveEffectiveCapabilities(in EffectiveCapabilityInput) EffectiveCapabili
 		res.DocumentReadEnabled = in.HasKnowledgeScope && (in.HasVectorKB || in.HasWikiKB || in.HasOriginalCatalog)
 		res.TodoWriteEnabled = !in.IsMCPEndpoint && (in.HasKnowledgeScope || res.WebSearchEnabled)
 		res.AskUserEnabled = !in.IsMCPEndpoint && in.HasUserAsker
-		res.LocalBrowserEnabled = !in.IsMCPEndpoint && !in.SandboxBlocked && !skillInstallMode && channel != CapabilityChannelEmbed && !scopedIM
 	}
 	return res
 }

@@ -30,29 +30,6 @@ func TestToolGuidanceUsesActualCapabilities(t *testing.T) {
 	require.NotContains(t, formatToolGuidance([]string{"read_file"}), "execute_skill_script")
 	require.Empty(t, formatToolGuidance(nil))
 	require.NotContains(t, formatToolGuidance([]string{"execute_skill_script"}), "execute_skill_script is available")
-	require.NotContains(t, shell, "Browser source:")
-	require.Contains(t, formatToolGuidance([]string{"local_browser"}), "requires no shell command")
-}
-
-func TestToolGuidanceDescribesTheDesktopOnlyWhenEnabled(t *testing.T) {
-	names := []string{"shell_exec", "read_file", "write_sandbox_file"}
-	remote := sandbox.RemoteWorkspaceLayout()
-	on := formatToolGuidanceWithDesktop(names, false, remote, true)
-	for _, want := range []string{
-		"Desktop tab", "1280x800", "scrot", "xdotool", "xwininfo", "xprop", "xdpyinfo",
-		`wk-display claim "$WEKNORA_SESSION_ID"`, "claim one only when you must",
-		"Never set DISPLAY yourself",
-	} {
-		require.Contains(t, on, want)
-	}
-	require.NotContains(t, on, "points DISPLAY and WK_SEAT")
-
-	require.NotContains(t, formatToolGuidanceWithDesktop(names, false, remote, false), "Desktop tab")
-	require.NotContains(t, formatToolGuidanceForMode(names, false, remote), "Desktop tab")
-	require.NotContains(t, formatToolGuidanceWithDesktop([]string{"read_file"}, false, remote, true), "Desktop tab")
-	require.NotContains(t, formatToolGuidanceWithDesktop(names, true, remote, true), "Desktop tab")
-	host := sandbox.WorkspaceLayout{Origin: sandbox.WorkspaceOriginHost, Root: "/Users/dev/p"}
-	require.NotContains(t, formatToolGuidanceWithDesktop(names, false, host, true), "Desktop tab")
 }
 
 func TestToolGuidanceForHostUsesActualWorkspace(t *testing.T) {

@@ -110,7 +110,6 @@ type AgentEngine struct {
 	// at the same two boundaries as steer. Nil disables them.
 	backgroundRun   BackgroundRun
 	workspaceLayout sandbox.WorkspaceLayout
-	desktopEnabled  bool
 	// suspendable lets a user prompt end the run so it can be resumed later;
 	// suspendRequest is saved with the run for that (see EnableSuspension).
 	suspendable    bool
@@ -217,15 +216,6 @@ func (e *AgentEngine) SetWorkspaceLayout(layout sandbox.WorkspaceLayout) {
 	e.workspaceLayout = layout
 }
 
-// SetDesktopEnabled tells the system prompt that the session's sandbox has a
-// graphical desktop the user can watch.
-func (e *AgentEngine) SetDesktopEnabled(enabled bool) {
-	if e == nil {
-		return
-	}
-	e.desktopEnabled = enabled
-}
-
 type knowledgeOriginalCapable interface {
 	SupportsKnowledgeOriginals() bool
 }
@@ -238,22 +228,12 @@ func (e *AgentEngine) systemPromptOptions(ctx context.Context) *BuildSystemPromp
 		MemoryPrompt:     e.memoryPrompt,
 		ProtocolPrompt:   e.modelContext.ProtocolPrompt(),
 		WorkspaceLayout:  e.workspaceLayout,
-		DesktopEnabled:   e.desktopEnabled,
 	}
 	if e.skillsManager != nil && e.skillsManager.IsEnabled() {
 		opts.SkillsMetadata = e.skillsManager.GetAllMetadata()
 	}
 	if e.toolRegistry != nil {
 		opts.SelectedTools = e.toolRegistry.ListTools()
-		if _, err := e.toolRegistry.GetTool("local_browser"); err == nil {
-			metadata := make([]*skills.SkillMetadata, 0, len(opts.SkillsMetadata))
-			for _, item := range opts.SkillsMetadata {
-				if item != nil && item.Name != "browser" && item.Name != "browser-skill" {
-					metadata = append(metadata, item)
-				}
-			}
-			opts.SkillsMetadata = metadata
-		}
 		_, err := e.toolRegistry.GetTool(agenttools.ToolShellExec)
 		opts.ShellExecEnabled = err == nil
 		if catalog := types.OriginalCatalog(ctx); catalog != nil && catalog.Check(ctx) == nil {

@@ -17,7 +17,6 @@ import (
 	"github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/application/attachment"
 	"github.com/Tencent/WeKnora/internal/application/repository"
-	"github.com/Tencent/WeKnora/internal/browserskill"
 	"github.com/Tencent/WeKnora/internal/config"
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/logger"
@@ -194,7 +193,6 @@ func (s *agentKnowledgeBaseSnapshot) resolve(
 type agentService struct {
 	background            *BackgroundWork
 	shellJobs             shellJobSource
-	browserSkill          *browserskill.Manager
 	userRepo              interfaces.UserRepository
 	graphRepo             interfaces.RetrieveGraphRepository
 	cfg                   *config.Config
@@ -261,7 +259,6 @@ func NewAgentService(
 	sandboxPinner *SessionSandboxPinner,
 	sandboxPolicy WorkspaceSandboxPolicy,
 	hostSandbox HostSandboxManager,
-	browserSkill *browserskill.Manager,
 	userRepo interfaces.UserRepository,
 	graphRepo interfaces.RetrieveGraphRepository,
 	backgroundWork *BackgroundWork,
@@ -302,7 +299,6 @@ func NewAgentService(
 			SandboxPinner:       sandboxPinner,
 			SandboxPolicy:       sandboxPolicy,
 			HostSandbox:         hostSandbox,
-			BrowserSkill:        browserSkill,
 			BackgroundWork:      backgroundWork,
 			ShellJobs:           shellJobs,
 			OperationDispatcher: operationDispatcher,
@@ -324,7 +320,7 @@ func WithAgentToolExtensions(base interfaces.AgentService, extensions AgentToolE
 
 // clearAgentSandboxCapabilities applies to the per-turn copy, never the
 // stored preset. Disabling just the backend still leaves skill resources,
-// pinned names and a browser attached to the host.
+// and pinned names attached to the host.
 func clearAgentSandboxCapabilities(config *types.AgentConfig) {
 	config.SandboxConfigID = ""
 	config.SkillsEnabled = false
@@ -333,7 +329,6 @@ func clearAgentSandboxCapabilities(config *types.AgentConfig) {
 	config.TenantSkills = nil
 	config.PinnedSkillNames = nil
 	config.AttachmentSandboxCopies = nil
-	config.LocalBrowserEnabled = false
 }
 
 // CreateAgentEngine creates an agent engine with the given configuration and EventBus.
@@ -367,11 +362,6 @@ func (s *agentService) CreateAgentEngine(
 	}
 
 	caps, _ := s.resolveEngineCapabilities(ctx, config, nil)
-
-	if config.LocalBrowserEnabled && (!caps.LocalBrowserEnabled || !s.browserSkill.Enabled()) {
-		return nil, fmt.Errorf("local browser is unavailable for this turn; " +
-			"enable the browser integration or update the input-bar selection")
-	}
 
 	// Load KB metadata once per engine. Tool capability detection and prompt
 	// construction ask about the same scope; batching here also removes the
@@ -496,16 +486,6 @@ func (s *agentService) CreateAgentEngine(
 		}
 	}
 
-	// Browser operations are native BrowserSkill RPCs, independent of shell and sandbox setup.
-	if caps.LocalBrowserEnabled && config.LocalBrowserEnabled && s.browserSkill.Enabled() {
-		scope := tools.BrowserSkillScope(ctx)
-		instructions, err := s.browserSearchInstructions(ctx)
-		if err != nil {
-			return nil, err
-		}
-		toolRegistry.RegisterTool(tools.NewBrowserSkillTool(s.browserSkill, scope, sessionID, instructions))
-	}
-
 	if !blocked && s.collaboration != nil {
 		if err := s.collaboration.attach(ctx, engine, toolRegistry, config, sessionID, assistantMessageID); err != nil {
 			return nil, err
@@ -535,7 +515,6 @@ func (s *agentService) CreateAgentEngine(
 		engine.SetWorkspaceLayout(s.lookupSessionWorkspaceLayout(ctx, sessionID, config))
 	}
 	if !blocked && !types.HasIMKnowledgeScope(ctx) {
-		engine.SetDesktopEnabled(s.lookupSessionDesktopEnabled(ctx, sessionID, config))
 	}
 
 	return engine, nil
@@ -770,22 +749,6 @@ func (s *agentService) lookupSessionWorkspaceLayout(
 	}
 	mgr, err := s.resolveWorkspaceSandbox(ctx, sessionID, config)
 	return sessionWorkspaceLayout(ctx, sessionID, mgr, err, s.hostSandbox, configID)
-}
-
-// lookupSessionDesktopEnabled reports whether the session's sandbox
-// configuration has the desktop switched on. A failed or empty resolution
-// means no desktop section in the prompt.
-func (s *agentService) lookupSessionDesktopEnabled(
-	ctx context.Context,
-	sessionID string,
-	config *types.AgentConfig,
-) bool {
-	mgr, err := s.resolveWorkspaceSandbox(ctx, sessionID, config)
-	if err != nil || mgr == nil {
-		return false
-	}
-	reporter, ok := mgr.(sandbox.SessionDesktopPromptReporter)
-	return ok && reporter.DesktopEnabledForPrompt()
 }
 
 // sessionWorkspaceLayout is the layout prompts and attachment staging share.

@@ -131,9 +131,6 @@ func (h *SystemHandler) CheckSandboxConfig(c *gin.Context) {
 			incoming = stored
 		}
 	}
-	if !req.Deep {
-		incoming = sandboxConnectionCheckConfig(incoming)
-	}
 	merged, err := service.SanitizeSandboxConfig(incoming, stored)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"code": 1, "msg": err.Error()})
@@ -187,37 +184,6 @@ func (h *SystemHandler) CheckSandboxConfig(c *gin.Context) {
 
 	h.runDeepSandboxCheck(ctx, client, effective, result)
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": result})
-}
-
-// sandboxConnectionCheckConfig supplies a private template placeholder for a
-// shallow remote probe. Connectivity is deliberately checked before template
-// discovery in the settings wizard, and Health never uses this value.
-func sandboxConnectionCheckConfig(cfg *types.TenantSandboxConfig) *types.TenantSandboxConfig {
-	if cfg == nil {
-		return nil
-	}
-	copy := *cfg
-	switch sandbox.SandboxType(copy.SandboxType) {
-	case sandbox.SandboxTypeCube:
-		cube := types.CubeSandboxConfig{}
-		if copy.Cube != nil {
-			cube = *copy.Cube
-		}
-		if strings.TrimSpace(cube.TemplateID) == "" {
-			cube.TemplateID = "__connection_check__"
-		}
-		copy.Cube = &cube
-	case sandbox.SandboxTypeE2B:
-		e2b := types.E2BSandboxConfig{}
-		if copy.E2B != nil {
-			e2b = *copy.E2B
-		}
-		if strings.TrimSpace(e2b.TemplateID) == "" {
-			e2b.TemplateID = "__connection_check__"
-		}
-		copy.E2B = &e2b
-	}
-	return &copy
 }
 
 // describeProbeMismatch reports why the probe script did not print its marker.
@@ -445,13 +411,6 @@ func reportEgressProbe(
 
 // explainSandboxCreateFailure turns a failed sandbox creation into a cause the
 // operator can act on.
-//
-// A 404 from the provider is not proof that the template is gone: the E2B SDK
-// discards the response body of any 404 on the create endpoint and substitutes
-// a fixed "template not found" sentence, so the message alone cannot tell a
-// deleted template apart from one whose build cannot boot yet. The catalog is
-// the only place that distinction exists, so it is consulted before blaming the
-// template ID the admin just picked from a list.
 func explainSandboxCreateFailure(
 	ctx context.Context,
 	client sandbox.RemoteSandboxClient,
@@ -483,13 +442,6 @@ func explainSandboxCreateFailure(
 	for _, tpl := range templates {
 		if tpl.ID != templateID && !strings.EqualFold(tpl.Name, templateID) {
 			continue
-		}
-		if tpl.Status == sandbox.TemplateStatusUntagged {
-			return fmt.Sprintf(
-				"模板 %s 的构建已完成，但没有一个构建带上 %q 标签，创建沙箱时无法解析；"+
-					"请重新构建该模板（删除后由 "+brand.ChineseName+" 重新创建即可）",
-				templateID, sandbox.DefaultE2BTemplateTag,
-			)
 		}
 		if tpl.Status == "ready" || tpl.Status == "" {
 			return fmt.Sprintf(

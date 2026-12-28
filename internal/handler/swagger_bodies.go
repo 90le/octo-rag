@@ -310,7 +310,6 @@ type SuggestedQuestionsData struct {
 
 // PreferenceDefaults is the preference_defaults object on GET /auth/me.
 type PreferenceDefaults struct {
-	BrowserSearchInstructions string `json:"browser_search_instructions"`
 }
 
 // CurrentUserCapabilities is the capabilities object on GET /auth/me.

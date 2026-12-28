@@ -6,7 +6,7 @@ import ts from 'typescript'
 import { effectScope, ref } from 'vue'
 import * as access from './useSandboxConnection.ts'
 
-type Surface = 'Terminal' | 'Desktop'
+type Surface = 'Terminal'
 const flush = () => new Promise<void>(resolve => setImmediate(resolve))
 function fixture(surface: Surface, granted = true) {
   const scope = effectScope()
@@ -33,11 +33,6 @@ function fixture(surface: Surface, granted = true) {
           reject: status => no({ $httpStatus: status }) })
       }),
     },
-    '@novnc/novnc': { default: class {
-      addEventListener() {}
-      removeEventListener() {}
-      disconnect() { closes++ }
-    } },
   }
   const exports = {} as Record<string, (...args: unknown[]) => any>
   runInNewContext(compiled, {
@@ -62,7 +57,7 @@ function fixture(surface: Surface, granted = true) {
     ptyReads: () => storedPtyReads, closes: () => closes, close: () => { dispose(); scope.stop() } }
 }
 
-for (const surface of ['Terminal', 'Desktop'] as const) {
+for (const surface of ['Terminal'] as const) {
   test(surface + ' never probes, provisions, restores a PTY or reports activity when access is denied', async t => {
     const f = fixture(surface, false)
     t.after(f.close)

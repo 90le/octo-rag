@@ -89,7 +89,7 @@ func TestSkillVersionRuntimeDeclaration(t *testing.T) {
 	docker := usableSkillImageConfig("cfg", 7)
 	docker.SandboxType = "docker"
 	docker.Config.SandboxType = "docker"
-	docker.Config.E2B = nil
+
 	docker.Config.Docker = &types.DockerSandboxConfig{Image: "example:base", Host: "unix:///var/run/docker.sock", NetworkMode: "bridge"}
 	docker.Config.SkillImage.OwnerFingerprint = sandbox.SkillOwnerFingerprint(docker.Config)
 	require.NoError(t, s.configs.Update(ctx, docker))

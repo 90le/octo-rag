@@ -346,34 +346,22 @@ func TestShellExecAsyncNeverUsesTurnScopedIMGrant(t *testing.T) {
 	require.Empty(t, submitter.requests)
 }
 
-type asyncDesktopExecutor struct {
-	*fakeShellExecutor
-	enabled bool
-}
-
-func (e *asyncDesktopExecutor) DesktopEnabledForPrompt() bool { return e.enabled }
-
-func TestShellExecAsyncPinsOnlyEnabledRemoteDesktop(t *testing.T) {
-	for _, enabled := range []bool{false, true} {
-		for _, stdin := range []string{"", "hello"} {
-			submitter := &fakeSubmitter{}
-			exec := &asyncDesktopExecutor{fakeShellExecutor: &fakeShellExecutor{}, enabled: enabled}
-			tool := NewShellExecAsyncTool(submitter, exec, nil)
-			raw, err := json.Marshal(ShellExecAsyncInput{Command: "cat", Stdin: stdin})
-			require.NoError(t, err)
-			_, err = tool.Execute(asyncTestCtx(), raw)
-			require.NoError(t, err)
-			require.Len(t, submitter.requests, 1)
-			command := "cat"
-			if stdin != "" {
-				command = "printf %s " + sandbox.ShellQuote(base64.StdEncoding.EncodeToString([]byte(stdin))) +
-					" | base64 -d | /bin/bash --noprofile --norc -c " + sandbox.ShellQuote(command)
-			}
-			if enabled {
-				command = sandbox.WithSessionDisplay(command)
-			}
-			require.Equal(t, commandInWorkDir(sandbox.SessionWorkspaceRoot, command), submitter.requests[0].Command)
-			require.Equal(t, "cat", submitter.requests[0].DisplayCommand)
+func TestShellExecAsyncPreservesStdin(t *testing.T) {
+	for _, stdin := range []string{"", "hello"} {
+		submitter := &fakeSubmitter{}
+		exec := &fakeShellExecutor{}
+		tool := NewShellExecAsyncTool(submitter, exec, nil)
+		raw, err := json.Marshal(ShellExecAsyncInput{Command: "cat", Stdin: stdin})
+		require.NoError(t, err)
+		_, err = tool.Execute(asyncTestCtx(), raw)
+		require.NoError(t, err)
+		require.Len(t, submitter.requests, 1)
+		command := "cat"
+		if stdin != "" {
+			command = "printf %s " + sandbox.ShellQuote(base64.StdEncoding.EncodeToString([]byte(stdin))) +
+				" | base64 -d | /bin/bash --noprofile --norc -c " + sandbox.ShellQuote(command)
 		}
+		require.Equal(t, commandInWorkDir(sandbox.SessionWorkspaceRoot, command), submitter.requests[0].Command)
+		require.Equal(t, "cat", submitter.requests[0].DisplayCommand)
 	}
 }

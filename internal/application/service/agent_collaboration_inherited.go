@@ -35,7 +35,6 @@ type inheritedAgentConfig struct {
 	OperationsAgentID             string              `json:"operations_agent_id"`
 	AssistantName                 string              `json:"assistant_name"`
 	ProductDocs                   bool                `json:"product_docs"`
-	LocalBrowserEnabled           bool                `json:"local_browser_enabled"`
 	AttachmentParseWaitTimeoutSec int                 `json:"attachment_parse_wait_timeout_sec"`
 	PinnedMCPServiceIDs           []string            `json:"pinned_mcp_service_ids"`
 	PinnedSkillNames              []string            `json:"pinned_skill_names"`
@@ -74,7 +73,7 @@ func inheritedChildConfig(
 		Config: *cfg, ModelID: source.ModelID, ToolNames: toolNames, SearchTargets: cfg.SearchTargets,
 		WritableKBIDs: cfg.WritableKBIDs, SandboxConfigID: cfg.SandboxConfigID,
 		OperationsAgentID: cfg.OperationsAgentID, AssistantName: cfg.AssistantName,
-		ProductDocs: cfg.ProductDocs, LocalBrowserEnabled: cfg.LocalBrowserEnabled,
+		ProductDocs:                   cfg.ProductDocs,
 		AttachmentParseWaitTimeoutSec: cfg.AttachmentParseWaitTimeoutSec,
 		PinnedMCPServiceIDs:           cfg.PinnedMCPServiceIDs, PinnedSkillNames: cfg.PinnedSkillNames,
 	}
@@ -147,7 +146,6 @@ func (s *sessionService) restoreInheritedConfig(
 	cfg.AssistantName = snapshot.AssistantName
 	cfg.AssistantAccess = saved.level(tenant)
 	cfg.ProductDocs = snapshot.ProductDocs
-	cfg.LocalBrowserEnabled = snapshot.LocalBrowserEnabled
 	cfg.AttachmentParseWaitTimeoutSec = snapshot.AttachmentParseWaitTimeoutSec
 	cfg.MCPSelectionMode = types.NormalizeMCPSelectionMode(cfg.MCPSelectionMode)
 	cfg.PinnedMCPServiceIDs = snapshot.PinnedMCPServiceIDs

@@ -1,5 +1,4 @@
 // Package sandbox provides isolated execution environments for running untrusted scripts.
-// It supports Docker containers and remote MicroVM backends (CubeSandbox, E2B).
 package sandbox
 
 import (
@@ -14,17 +13,11 @@ type SandboxType string
 
 const (
 	// SandboxTypeDocker runs each session in its own long-lived Docker
-	// container, driven through the Docker Engine API. Like the MicroVM
-	// backends it keeps session state between executions; unlike them it
-	// shares the host kernel and lives on a single daemon.
+	// container, driven through the Docker Engine API.
 	SandboxTypeDocker SandboxType = "docker"
-	// SandboxTypeCube uses Tencent CubeSandbox (E2B-compatible) MicroVM for isolation.
-	// Like Docker and E2B it keeps session-scoped persistent sandboxes: multiple
-	// executions bound to the same SessionID share one instance and preserve
-	// installed packages, created files, running services, etc.
+	// Legacy binding identifiers remain for the session store. Neither can be configured.
 	SandboxTypeCube SandboxType = "cube"
-	// SandboxTypeE2B uses E2B's hosted MicroVM sandbox service.
-	SandboxTypeE2B SandboxType = "e2b"
+	SandboxTypeE2B  SandboxType = "e2b"
 	// SandboxTypeHost runs commands on the user's own machine under
 	// OS-enforced restrictions (macOS Seatbelt, Windows restricted token).
 	// It is deliberately not named "local": the removed Local backend ran
@@ -41,7 +34,7 @@ const (
 // resolveSandboxForExecution.
 func IsNamedSandboxBackendType(raw string) bool {
 	switch SandboxType(raw) {
-	case SandboxTypeCube, SandboxTypeE2B, SandboxTypeDocker:
+	case SandboxTypeDocker:
 		return true
 	default:
 		return false
@@ -59,88 +52,6 @@ const (
 	// sandbox account — a sandbox built from it cannot write its own artifact
 	// directory. Point this back at latest once a release ships that fix.
 	DefaultDockerImage = "wechatopenai/weknora-sandbox:main"
-
-	// DefaultCubeTemplateImage is the same environment with Cube's envd daemon
-	// baked in (target "cube" of docker/Dockerfile.sandbox).
-	//
-	// Cube turns an OCI image into a template directly and gates the build on
-	// GET :49983/health, which only envd answers. Building a Cube template from
-	// DefaultDockerImage therefore always fails the probe with "connection
-	// refused" — E2B gets away with that image because its own builder injects
-	// envd, and the Docker backend never needs one.
-	DefaultCubeTemplateImage = "wechatopenai/weknora-sandbox:main-cube"
-
-	// DefaultDesktopDockerImage is the XFCE/x11vnc/websockify variant of
-	// DefaultDockerImage (target "desktop" of docker/Dockerfile.sandbox).
-	// E2B desktop templates are built from it. The Docker backend does not
-	// consume this tag yet.
-	DefaultDesktopDockerImage = "wechatopenai/weknora-sandbox:main-desktop"
-
-	// DefaultCubeDesktopTemplateImage is DefaultDesktopDockerImage plus Cube
-	// envd (target "desktop-cube").
-	DefaultCubeDesktopTemplateImage = "wechatopenai/weknora-sandbox:main-desktop-cube"
-
-	// DesktopWebsockifyPort is websockify inside the sandbox. WeKnora dials
-	// it through the provider gateway (Host "{port}-{id}.{domain}"), not by
-	// publishing the port on the host NIC. x11vnc stays on 127.0.0.1:5900
-	// with no RFB password; the Basic-auth check lives on websockify.
-	DesktopWebsockifyPort = 6080
-
-	// DesktopWebsockifyPath is websockify's WebSocket endpoint. The image
-	// hosts no HTML UI, so GET / answers 405 by design.
-	DesktopWebsockifyPath = "/websockify"
-
-	// DesktopStartScript is the idempotent lazy-start entry point baked into
-	// the desktop images. It is re-run on every desktop connect: that is what
-	// heals a sandbox after pause/resume.
-	DesktopStartScript = "/usr/local/bin/start-desktop.sh"
-
-	// DesktopSecretPath holds the per-sandbox websockify Basic-auth password.
-	// It is read by the backend and never sent to the browser.
-	DesktopSecretPath = "/run/desktop/secret"
-
-	// DesktopBasicAuthUser is the fixed username half of that credential.
-	DesktopBasicAuthUser = "weknora"
-
-	// The two commands the backend Execs around DesktopStartScript live in
-	// desktop_scripts.go as embedded .sh files:
-	// DesktopEnsureCmd and DesktopResetListenersCmd.
-
-	// CubeEnvdPort is the port envd listens on inside a Cube sandbox. It carries
-	// the readiness probe as well as every exec and filesystem call, and the
-	// data plane addresses sandboxes as "49983-{id}.{domain}".
-	CubeEnvdPort = 49983
-
-	// CubeEnvdHealthPath is the envd endpoint Cube probes to decide whether a
-	// template build succeeded.
-	CubeEnvdHealthPath = "/health"
-
-	// DefaultCubeAPIURL is retained for SDK tests and explicit local helpers;
-	// workspace configs must still provide their endpoint.
-	DefaultCubeAPIURL = "http://127.0.0.1:33000"
-	// DefaultCubeProxyURL is the default CubeProxy endpoint (HTTP, port 80) used
-	// to reach the in-sandbox envd via host-header routing.
-	DefaultCubeProxyURL = "http://127.0.0.1:80"
-	// DefaultCubeSandboxDomain is the sandbox routing domain configured on
-	// CubeProxy (matches CUBE_API_SANDBOX_DOMAIN in the Cube deployment).
-	DefaultCubeSandboxDomain = "cube.app"
-	// DefaultCubeSandboxTTL is the Cube-side sandbox lifetime hint (in seconds)
-	// requested at creation; the sandbox is torn down by CubeMaster if the
-	// client goes silent for longer than this value.
-	DefaultCubeSandboxTTL = 30 * time.Minute
-	// DefaultCubeHTTPTimeout bounds a single HTTP call to the CubeAPI
-	// (excluding user script execution which has its own per-call timeout).
-	DefaultCubeHTTPTimeout = 30 * time.Second
-
-	// DefaultE2BSandboxTTL matches the E2B SDK's built-in default so an
-	// unset E2BSandboxTTL still yields a valid sandbox lifetime.
-	DefaultE2BSandboxTTL = 5 * time.Minute
-	// DefaultE2BHTTPTimeout bounds a single HTTP call to the E2B API.
-	DefaultE2BHTTPTimeout = 30 * time.Second
-	// DefaultE2BSandboxDomain is go-e2b's built-in sandbox routing domain.
-	// Named E2B configs may omit sandbox_domain (config_required.go); envd
-	// then uses this value, and DialDesktop must too.
-	DefaultE2BSandboxDomain = "e2b.app"
 )
 
 // Common errors
@@ -259,7 +170,7 @@ type ExecuteConfig struct {
 	ScriptContent string
 
 	// SessionID scopes the execution to a per-session persistent sandbox.
-	// Honoured by Cube, E2B and Docker. When empty, those backends fall back
+	// When empty, Docker falls back
 	// to an ephemeral (one-shot) sandbox created and torn down inside the
 	// single Execute call.
 	SessionID string
@@ -318,17 +229,14 @@ type Config struct {
 	// is treated as DefaultTerminalIdleDisconnect at use time.
 	TerminalIdleDisconnect time.Duration
 
-	// DesktopEnabled mirrors TenantSandboxConfig.DesktopEnabled: this
-	// config's template is a desktop image. The desktop endpoint refuses
-	// with DESKTOP_UNSUPPORTED when it is false, before touching a sandbox.
+	// Legacy session capability. No Docker client advertises it.
 	DesktopEnabled bool
 
 	// AllowPrivateEndpoints is the per-workspace outbound policy for this
 	// connection. Link-local addresses are blocked regardless.
 	AllowPrivateEndpoints bool
 
-	// DockerImage is the image every sandbox container is created from. It
-	// plays the same role as a Cube/E2B template ID.
+	// DockerImage is the image every sandbox container is created from.
 	DockerImage string
 
 	// DockerHost is the daemon endpoint, in DOCKER_HOST form
@@ -380,90 +288,18 @@ type Config struct {
 	// which expose inbound traffic publicly.
 	Network RemoteNetworkPolicy
 
-	// CubeAPIURL is the base URL of the CubeAPI (E2B-compatible) endpoint.
-	// Only used when Type == SandboxTypeCube. Example: "http://127.0.0.1:33000".
-	CubeAPIURL string
-
-	// CubeProxyURL is the base URL of the CubeProxy HTTP endpoint through which
-	// in-sandbox envd traffic is routed via host-header rewriting. Example:
-	// "http://127.0.0.1:80".
-	CubeProxyURL string
-
-	// CubeSandboxDomain matches CubeAPI's CUBE_API_SANDBOX_DOMAIN. It is used to
-	// build the Host header "<port>-<sandboxID>.<domain>" that CubeProxy relies
-	// on to route requests into the correct MicroVM.
-	CubeSandboxDomain string
-
-	// CubeAPIKey is the API key sent via X-API-Key. Leave empty when the Cube
-	// deployment does not enforce authentication.
-	CubeAPIKey string
-
-	// CubeTemplate is the default template ID used when creating sandboxes.
-	CubeTemplate string
-
-	// CubeSandboxTTL is the Cube-side lifetime hint (passed as `timeout` when
-	// creating a sandbox). CubeMaster will reap the MicroVM if the client stops
-	// touching it for longer than this duration.
-	CubeSandboxTTL time.Duration
-
-	// CubeHTTPTimeout bounds each HTTP call to CubeAPI. Zero uses the default.
-	CubeHTTPTimeout time.Duration
-
-	// CubeDNSServers are nameserver IPs included when WeKnora builds the
-	// standard Cube template. Empty omits the field so Cubelet uses its
-	// cluster default.
-	CubeDNSServers []string
-
-	// E2BAPIKey is the E2B API key sent via X-API-Key. Only used when
-	// Type == SandboxTypeE2B.
-	E2BAPIKey string
-
-	// E2BAPIURL is the E2B control-plane endpoint. Empty defaults to
-	E2BAPIURL string
-
-	// E2BSandboxDomain is the domain envd traffic is routed through, e.g.
-	// "e2b.app". Empty defaults to the SDK's built-in.
-	E2BSandboxDomain string
-
-	// E2BProxyURL is the data-plane gateway that fronts envd for self-hosted
-	// E2B-compatible control planes. Empty keeps the SDK's behaviour of
-	// resolving the sandbox authority through DNS over TLS, which is what E2B
-	// Cloud expects. See types.E2BSandboxConfig.ProxyURL.
-	E2BProxyURL string
-
-	// E2BTemplate is the E2B template ID used at sandbox creation.
-	E2BTemplate string
-
-	// TemplateFromSnapshot reports that the boot target (E2BTemplate or
-	// CubeTemplate) was replaced by a skill snapshot. The env baked into that
-	// snapshot must not be sent again: Aliyun Agent Sandbox returns 400
-	// "creating from a snapshot does not allow envVars or function config
-	// overrides".
 	TemplateFromSnapshot bool
-
-	// E2BSandboxTTL is the E2B-side idle timeout hint.
-	E2BSandboxTTL time.Duration
-
-	// E2BHTTPTimeout bounds ordinary E2B HTTP calls, including response bodies.
-	// Command streams use their execution timeout instead.
-	E2BHTTPTimeout time.Duration
 }
 
 // DefaultConfig returns a default sandbox configuration.
-//
-// It deliberately carries no Cube or E2B endpoint, credential or template:
-// those belong to a named workspace config. Presetting them here once meant an
-// incomplete workspace config could silently dial localhost.
 func DefaultConfig() *Config {
 	return &Config{
-		Type:            SandboxTypeDisabled,
-		DefaultTimeout:  DefaultTimeout,
-		DockerImage:     DefaultDockerImage,
-		MaxMemory:       DefaultMemoryLimit,
-		MaxCPU:          DefaultCPULimit,
-		CubeSandboxTTL:  DefaultCubeSandboxTTL,
-		CubeHTTPTimeout: DefaultCubeHTTPTimeout,
-		Network:         resolveNetworkPolicy(nil),
+		Type:           SandboxTypeDisabled,
+		DefaultTimeout: DefaultTimeout,
+		DockerImage:    DefaultDockerImage,
+		MaxMemory:      DefaultMemoryLimit,
+		MaxCPU:         DefaultCPULimit,
+		Network:        resolveNetworkPolicy(nil),
 	}
 }
 
@@ -474,7 +310,7 @@ func ValidateConfig(config *Config) error {
 	}
 
 	switch config.Type {
-	case SandboxTypeDocker, SandboxTypeCube, SandboxTypeE2B, SandboxTypeHost, SandboxTypeDisabled:
+	case SandboxTypeDocker, SandboxTypeHost, SandboxTypeDisabled:
 		// Valid types
 	default:
 		return errors.New("invalid sandbox type")

@@ -50,7 +50,7 @@ func newSharedActivityManagers(
 	other, err := NewRedisSessionSandboxBindingStore(client, store.namespace)
 	require.NoError(t, err)
 	allocs := newFakeAllocations(userAssignmentFor(userSessionA), userAssignmentFor(userSessionB))
-	remote := newFakeRemoteClient(SandboxTypeCube)
+	remote := newFakeRemoteClient(SandboxTypeDocker)
 	h1 := newUserManagerHarnessWithDirectory(t, remote, store,
 		admission.NewRedis(client, "weknora:sandbox:user:"), allocs, store.namespace)
 	h2 := newUserManagerHarnessWithDirectory(t, remote, other,

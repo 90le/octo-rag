@@ -5,7 +5,6 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/agent/approval"
 	"github.com/Tencent/WeKnora/internal/agent/operations"
-	"github.com/Tencent/WeKnora/internal/browserskill"
 	"github.com/Tencent/WeKnora/internal/config"
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/mcp"
@@ -57,7 +56,6 @@ type AgentExecutionDeps struct {
 	SandboxPinner       *SessionSandboxPinner
 	SandboxPolicy       WorkspaceSandboxPolicy
 	HostSandbox         HostSandboxManager
-	BrowserSkill        *browserskill.Manager
 	BackgroundWork      *BackgroundWork
 	ShellJobs           *ShellJobService
 	OperationDispatcher *operations.HandlerDispatcher
@@ -80,7 +78,6 @@ func NewAgentServiceFromDeps(deps AgentServiceDeps) interfaces.AgentService {
 		operationDispatcher:  deps.Execution.OperationDispatcher,
 		background:           deps.Execution.BackgroundWork,
 		shellJobs:            deps.Execution.ShellJobs,
-		browserSkill:         deps.Execution.BrowserSkill,
 		userRepo:             deps.Core.UserRepo,
 		graphRepo:            deps.Knowledge.GraphRepo,
 		cfg:                  deps.Core.Cfg,

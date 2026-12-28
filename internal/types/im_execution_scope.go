@@ -83,7 +83,6 @@ func RestrictIMAgentConfig(ctx context.Context, config *AgentConfig) *AgentConfi
 			out.SearchTargets = append(out.SearchTargets, target)
 		}
 	}
-	out.LocalBrowserEnabled = false
 	// A saved Agent switch alone never grants a public IM channel network access.
 	// The trusted channel must also attach an exact-scope reauthorizer.
 	out.WebSearchEnabled = out.WebSearchEnabled && IMPublicWebAuthorizer(ctx) != nil

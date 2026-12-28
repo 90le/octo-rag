@@ -82,7 +82,6 @@ export interface StreamStartParams {
   agent_id?: string
   agent_source_tenant_id?: string | number
   web_search_enabled?: boolean
-  local_browser_enabled?: boolean
   summary_model_id?: string
   reasoning_effort?: string
   mcp_service_ids?: string[]
@@ -113,7 +112,6 @@ interface StreamPostBody extends Record<string, unknown> {
   agent_id?: string
   agent_source_tenant_id?: number
   web_search_enabled?: boolean
-  local_browser_enabled?: boolean
   summary_model_id?: string
   reasoning_effort?: string
   mcp_service_ids?: string[]
@@ -233,9 +231,6 @@ export function useStream() {
         postBody.web_search_enabled = params.web_search_enabled;
       }
       // Preserve the explicit browser choice when rebuilding the HTTP body.
-      if (params.local_browser_enabled !== undefined) {
-        postBody.local_browser_enabled = params.local_browser_enabled;
-      }
       // Include summary_model_id if provided (for non-Agent mode)
       if (params.summary_model_id) {
         postBody.summary_model_id = params.summary_model_id;

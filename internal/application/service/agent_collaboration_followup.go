@@ -60,7 +60,6 @@ func canContinueDelegation(previous, next string) bool {
 	}
 	if a, b := old.Inherited, fresh.Inherited; a != nil && b != nil {
 		return a.SandboxConfigID == b.SandboxConfigID && a.OperationsAgentID == b.OperationsAgentID &&
-			(!a.LocalBrowserEnabled || b.LocalBrowserEnabled) &&
 			(!a.Config.WebSearchEnabled || (b.Config.WebSearchEnabled &&
 				a.Config.WebSearchProviderID == b.Config.WebSearchProviderID)) &&
 			memberSubset(a.Config.MCPServices, b.Config.MCPServices) && memberSubset(a.SkillNames, b.SkillNames) &&

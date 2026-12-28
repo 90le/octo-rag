@@ -1,14 +1,14 @@
 // Package tools — shell_exec.
 //
 // General shell command execution primitive for the agent. The LLM can freely
-// explore and operate inside its session-scoped Cube MicroVM: inspect files,
+// explore and operate inside its session-scoped Docker container: inspect files,
 // transform data, run programs, install dependencies, and prepare or verify
 // skill outputs.
 //
 // Design notes:
 //
 //   - Session-sandbox capability: registration is feature-gated on the
-//     sandbox backend exposing SandboxCommandExecutor (Cube, E2B, Docker).
+//     sandbox backend exposing SandboxCommandExecutor (Docker).
 //     Remote sessions never run on the Octo host. Host layouts clamp
 //     work_dir to the layout's writable roots; the OS sandbox is the
 //     process perimeter.
@@ -93,7 +93,7 @@ const (
 )
 
 // Blacklist patterns. These are cheap sanity checks, not a security
-// perimeter — the Cube MicroVM session isolation is the real perimeter.
+// perimeter — the Docker container session isolation is the real perimeter.
 // The intent is to prevent the LLM from bricking its own session with a
 // hallucinated one-liner (e.g. `rm -rf /`).
 //
@@ -343,7 +343,7 @@ type SkillEnvCapture func(ctx context.Context, skillName string, pairs map[strin
 
 // NewShellExecTool constructs the tool. `executor` MUST NOT be nil:
 // callers should feature-gate registration when the sandbox backend
-// does not support ad-hoc shell execution (i.e. is not Cube).
+// does not support ad-hoc shell execution.
 func NewShellExecTool(executor SandboxCommandExecutor, envResolver skills.SkillEnvResolver) *ShellExecTool {
 	return &ShellExecTool{
 		BaseTool: BaseTool{
@@ -681,12 +681,6 @@ func (t *ShellExecTool) Execute(ctx context.Context, args json.RawMessage) (*typ
 		// Encoding keeps data out of shell syntax and preserves trailing newlines.
 		execCommand = "printf %s " + sandbox.ShellQuote(base64.StdEncoding.EncodeToString([]byte(input.Stdin))) +
 			" | base64 -d | /bin/bash --noprofile --norc -c " + sandbox.ShellQuote(execCommand)
-	}
-	// After stdin wrapping so the child shell inherits the seat, and before
-	// the command text, which may itself assign DISPLAY.
-	if desktop, ok := t.executor.(sandbox.SessionDesktopPromptReporter); ok &&
-		!types.HasIMKnowledgeScope(ctx) && desktop.DesktopEnabledForPrompt() {
-		execCommand = sandbox.WithSessionDisplay(execCommand)
 	}
 	output, finishOutput := shellCommandOutput(ctx, command)
 	defer finishOutput()

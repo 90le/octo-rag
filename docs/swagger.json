@@ -32743,96 +32743,6 @@
                 }
             }
         },
-        "github_com_Tencent_WeKnora_internal_types.CubeEgressRule": {
-            "type": "object",
-            "properties": {
-                "audit": {
-                    "description": "Audit is none | metadata | full. Empty uses the server default.",
-                    "type": "string"
-                },
-                "deny": {
-                    "description": "Deny inverts the action, which defaults to allow. A deny rule still\nneeds Host or SNI: the target has to reach CubeEgress for it to answer\nwith a request-level 403 instead of the network layer dropping it.",
-                    "type": "boolean"
-                },
-                "host": {
-                    "type": "string"
-                },
-                "inject": {
-                    "description": "Inject adds credential headers on allowed HTTPS requests.",
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.CubeHeaderInject"
-                    }
-                },
-                "methods": {
-                    "type": "array",
-                    "items": {
-                        "type": "string"
-                    }
-                },
-                "name": {
-                    "type": "string"
-                },
-                "path": {
-                    "type": "string"
-                },
-                "scheme": {
-                    "type": "string"
-                },
-                "sni": {
-                    "type": "string"
-                }
-            }
-        },
-        "github_com_Tencent_WeKnora_internal_types.CubeHeaderInject": {
-            "type": "object",
-            "properties": {
-                "format": {
-                    "type": "string"
-                },
-                "header": {
-                    "type": "string"
-                },
-                "secret": {
-                    "type": "string"
-                }
-            }
-        },
-        "github_com_Tencent_WeKnora_internal_types.CubeSandboxConfig": {
-            "type": "object",
-            "properties": {
-                "api_key": {
-                    "description": "加密",
-                    "type": "string"
-                },
-                "api_url": {
-                    "type": "string"
-                },
-                "cube_sandbox_ttl_seconds": {
-                    "type": "integer"
-                },
-                "dns_servers": {
-                    "description": "DNSServers are Cube template nameserver IPs. Empty uses Cubelet's default.",
-                    "type": "array",
-                    "items": {
-                        "type": "string"
-                    }
-                },
-                "http_timeout_sec": {
-                    "description": "HTTPTimeoutSec bounds each HTTP call to the sandbox control plane.\n0 means use the built-in default (30s), never the deployment's value.",
-                    "type": "integer"
-                },
-                "proxy_url": {
-                    "type": "string"
-                },
-                "sandbox_domain": {
-                    "type": "string"
-                },
-                "template_id": {
-                    "type": "string"
-                }
-            }
-        },
         "github_com_Tencent_WeKnora_internal_types.CustomAgent": {
             "type": "object",
             "properties": {
@@ -33524,50 +33434,6 @@
                 },
                 "tls_cert_path": {
                     "description": "TLSCertPath is a directory on the Octo host containing ca.pem,\ncert.pem and key.pem. Required when Host is a TCP endpoint.",
-                    "type": "string"
-                }
-            }
-        },
-        "github_com_Tencent_WeKnora_internal_types.E2BHostRule": {
-            "type": "object",
-            "properties": {
-                "headers": {
-                    "description": "Headers values are credentials and are encrypted at rest; names stay\nreadable so operators can see which headers are injected.",
-                    "type": "object",
-                    "additionalProperties": {
-                        "type": "string"
-                    }
-                },
-                "host": {
-                    "type": "string"
-                }
-            }
-        },
-        "github_com_Tencent_WeKnora_internal_types.E2BSandboxConfig": {
-            "type": "object",
-            "properties": {
-                "api_key": {
-                    "description": "加密",
-                    "type": "string"
-                },
-                "api_url": {
-                    "type": "string"
-                },
-                "e2b_sandbox_ttl_seconds": {
-                    "type": "integer"
-                },
-                "http_timeout_sec": {
-                    "description": "HTTPTimeoutSec bounds each HTTP call to the sandbox control plane.\n0 means use the built-in default (30s), never the deployment's value.",
-                    "type": "integer"
-                },
-                "proxy_url": {
-                    "description": "ProxyURL is the data-plane gateway that fronts envd. E2B Cloud resolves\n\"\u003cport\u003e-\u003csandboxID\u003e.\u003csandbox_domain\u003e\" through public DNS and TLS, so it\nneeds no value here. Self-hosted E2B-compatible control planes usually\nserve every sandbox from one gateway address and expect the sandbox\nauthority in the Host header; setting this makes Octo dial the\ngateway directly instead of requiring wildcard DNS and a certificate\nfor the sandbox domain. An \"http://\" gateway also downgrades the\ndata-plane scheme, which the E2B SDK otherwise pins to https.",
-                    "type": "string"
-                },
-                "sandbox_domain": {
-                    "type": "string"
-                },
-                "template_id": {
                     "type": "string"
                 }
             }
@@ -39447,13 +39313,6 @@
                     "description": "AllowPublicInbound is accepted on the wire for old payloads and then\ncleared. Inbound is always credential-required; a true value has no\nruntime effect.",
                     "type": "boolean"
                 },
-                "cube_rules": {
-                    "description": "CubeRules are validated whenever present and consumed only by the Cube\nprovider adapter.",
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.CubeEgressRule"
-                    }
-                },
                 "deny_egress_by_default": {
                     "description": "DenyEgressByDefault installs a 0.0.0.0/0 deny-all, after which only\nAllowOut (and L7 rule targets) can reach the network. false allows\npublic egress, which is what skill installs need.",
                     "type": "boolean"
@@ -39463,13 +39322,6 @@
                     "type": "array",
                     "items": {
                         "type": "string"
-                    }
-                },
-                "e2b_host_rules": {
-                    "description": "E2BHostRules are validated whenever present and consumed only by the E2B\nprovider adapter.",
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.E2BHostRule"
                     }
                 }
             }
@@ -39895,9 +39747,6 @@
                     "items": {
                         "type": "string"
                     }
-                },
-                "local_browser_enabled": {
-                    "type": "boolean"
                 },
                 "mcp_service_ids": {
                     "type": "array",
@@ -41131,22 +40980,12 @@
                     "description": "AllowPrivateEndpoints permits this workspace config to reach RFC1918 or\nloopback cluster endpoints. Link-local/cloud-metadata addresses remain\nblocked. It is explicit in the UI instead of hidden in process env.",
                     "type": "boolean"
                 },
-                "cube": {
-                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.CubeSandboxConfig"
-                },
                 "default_timeout_sec": {
                     "description": "DefaultTimeoutSec is the per-execution timeout in seconds. 0 uses the\nprogram's built-in default.",
                     "type": "integer"
                 },
-                "desktop_enabled": {
-                    "description": "DesktopEnabled declares that this config's base template is a desktop\nimage (XFCE + x11vnc + websockify). It is NOT a second template: a\nconfig has exactly one boot target, and skill snapshots stack on top of\nthis base generation after generation. Flipping it changes the base, so\nany installed skills must be rebuilt from the new one.",
-                    "type": "boolean"
-                },
                 "docker": {
                     "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.DockerSandboxConfig"
-                },
-                "e2b": {
-                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.E2BSandboxConfig"
                 },
                 "env_vars": {
                     "description": "EnvVars are additional environment variables injected into every\nsandbox created for this tenant. 🔒 Values are encrypted at rest.\nThese become visible to all scripts running in the tenant's\nsandboxes — do not place secrets here that scripts must not access.",
@@ -41168,7 +41007,7 @@
                     ]
                 },
                 "sandbox_type": {
-                    "description": "SandboxType is cube, e2b, or docker; disabled is the hidden policy row.",
+                    "description": "SandboxType is docker; disabled is the hidden policy row.",
                     "type": "string"
                 },
                 "skill_image": {
@@ -41184,7 +41023,7 @@
                     "type": "string"
                 },
                 "terminal_idle_disconnect_sec": {
-                    "description": "TerminalIdleDisconnectSec is how long an interactive terminal or\ndesktop may go without user activity before Octo closes the\nconnection so the sandbox can pause on its provider TTL. Terminal\ncounts keystrokes and PTY output; desktop counts mouse and keyboard.\n0 uses the built-in default (15 minutes). Not an identity field.",
+                    "description": "TerminalIdleDisconnectSec bounds an idle interactive terminal.\n0 uses the built-in default (15 minutes). Not an identity field.",
                     "type": "integer"
                 },
                 "user_sandbox_empty_retention_days": {
@@ -41584,10 +41423,6 @@
         "github_com_Tencent_WeKnora_internal_types.UserPreferences": {
             "type": "object",
             "properties": {
-                "browser_search_instructions": {
-                    "description": "BrowserSearchInstructions customizes browser search for this user. Nil/empty uses the platform default.",
-                    "type": "string"
-                },
                 "gallery": {
                     "description": "Gallery holds the user's image-gallery UI state: the search\nactivation mode and the per-attribute search-field toggles. Written\nby the gallery's mode / checkbox interactions via the preferences\nPUT; read back by GET /knowledge-bases/:id/gallery-config so the\ngallery renders the same activation state on every device. Nil = the\nuser never touched the gallery controls (mode defaults to \"all\").",
                     "allOf": [
@@ -41803,7 +41638,7 @@
                     "type": "string"
                 },
                 "provider": {
-                    "description": "Provider identifies the volume backend. Currently \"e2b\" or \"cube\".",
+                    "description": "Provider identifies the legacy volume backend.",
                     "type": "string"
                 },
                 "volume_id": {
@@ -46262,9 +46097,6 @@
         "internal_handler.PreferenceDefaults": {
             "type": "object",
             "properties": {
-                "browser_search_instructions": {
-                    "type": "string"
-                }
             }
         },
         "internal_handler.PreviewChunkResult": {
@@ -48725,10 +48557,6 @@
         "internal_handler.updateMyPreferencesRequest": {
             "type": "object",
             "properties": {
-                "browser_search_instructions": {
-                    "type": "string",
-                    "maxLength": 4000
-                },
                 "last_active_tenant_id": {
                     "description": "LastActiveTenantID lets clients persist \"after a fresh login,\ndrop me back into this workspace\" across devices. The SPA sends\nthis after every tenant switch; POST /auth/switch-tenant records\nthe same preference server-side. Send a positive workspace id to\nset / replace, or 0 to clear. Membership is validated at next\nlogin, not here. Nil = field omitted from the PATCH and stays\nuntouched.",
                     "type": "integer"
@@ -48903,10 +48731,6 @@
                     "items": {
                         "type": "string"
                     }
-                },
-                "local_browser_enabled": {
-                    "description": "Browser source",
-                    "type": "boolean"
                 },
                 "mcp_service_ids": {
                     "description": "Per-request MCP services selected via @mention",

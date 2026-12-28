@@ -61,7 +61,7 @@ test('every tool icon family has a semantic motion, including the unknown-tool f
   const tools = [
     'thinking', 'search_knowledge', 'wiki_search', 'web_search', 'web_fetch', 'read_document',
     'todo_write', 'attachment_parsing', 'call_mcp_tool', 'shell_exec', 'list_sandbox_files',
-    'read_file', 'write_sandbox_file', 'execute_skill_script', 'spawn_agent', 'local_browser',
+    'read_file', 'write_sandbox_file', 'execute_skill_script', 'spawn_agent',
     'open_page', 'unknown_tool',
   ]
   const names = new Set([...tools.map(tool => getAgentToolIconName(tool)), ...iconNames])

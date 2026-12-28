@@ -64,12 +64,10 @@ func TestExecutionOutputDir(t *testing.T) {
 }
 
 func TestSessionBoundManagerExecuteEnsuresOutputDir(t *testing.T) {
-	client := newFakeRemoteClient(SandboxTypeCube)
+	client := newFakeRemoteClient(SandboxTypeDocker)
 	checker := &fakeSessionExistenceChecker{exists: true}
-	// DefaultConfig carries no Cube template on purpose; the deployment baseline
-	// or the named config supplies it.
 	cfg := DefaultConfig()
-	cfg.CubeTemplate = "tpl-test"
+	cfg.DockerImage = "tpl-test"
 	mgr, err := NewSessionBoundManager(SessionBoundManagerConfig{
 		Config:          cfg,
 		Client:          client,
@@ -118,9 +116,9 @@ func TestWorkspaceBootstrapPreservesExistingData(t *testing.T) {
 // The agent can delete /workspace/output between turns. Preparing only once
 // per process would leave later writes failing until WeKnora restarted.
 func TestSessionBoundManagerPreparesWorkspaceOnEveryCall(t *testing.T) {
-	client := newFakeRemoteClient(SandboxTypeCube)
+	client := newFakeRemoteClient(SandboxTypeDocker)
 	cfg := DefaultConfig()
-	cfg.CubeTemplate = "tpl-test"
+	cfg.DockerImage = "tpl-test"
 	mgr, err := NewSessionBoundManager(SessionBoundManagerConfig{
 		Config:          cfg,
 		Client:          client,
@@ -155,9 +153,9 @@ func TestSessionBoundManagerPreparesWorkspaceOnEveryCall(t *testing.T) {
 // answers "as whom does model-authored input run" without having to trust that
 // all three adapters agree on what a blank user means.
 func TestSessionBoundManagerShellExecRunsAsSandboxUser(t *testing.T) {
-	client := newFakeRemoteClient(SandboxTypeCube)
+	client := newFakeRemoteClient(SandboxTypeDocker)
 	cfg := DefaultConfig()
-	cfg.CubeTemplate = "tpl-test"
+	cfg.DockerImage = "tpl-test"
 	mgr, err := NewSessionBoundManager(SessionBoundManagerConfig{
 		Config:          cfg,
 		Client:          client,
@@ -245,7 +243,7 @@ func TestExecShellCommandSkipWorkspacePrepOmitsBootstrap(t *testing.T) {
 	client.mu.Lock()
 	execs := append([]RemoteExecRequest(nil), client.execRequests...)
 	client.mu.Unlock()
-	require.Len(t, execs, 1, "desktop-style exec must not mkdir /workspace first")
+	require.Len(t, execs, 1, "exec with SkipWorkspacePrep must not mkdir /workspace first")
 	require.Equal(t, "echo hi", execs[0].Command)
 	require.Equal(t, SessionWorkspaceRoot, execs[0].WorkDir)
 	require.Equal(t, DefaultSandboxExecUser, execs[0].User)
@@ -332,10 +330,10 @@ func TestExecShellCommandAllowsTemporaryWorkDir(t *testing.T) {
 // it, not only through the lifecycle it wraps.
 func TestSessionBoundManagerInvalidateConfigSandboxesRebuildsOnNextUse(t *testing.T) {
 	ctx := context.WithValue(context.Background(), types.TenantIDContextKey, uint64(10000))
-	client := newFakeRemoteClient(SandboxTypeCube)
+	client := newFakeRemoteClient(SandboxTypeDocker)
 	store := NewMemorySessionSandboxBindingStore()
 	cfg := DefaultConfig()
-	cfg.CubeTemplate = "tpl-test"
+	cfg.DockerImage = "tpl-test"
 	mgr, err := NewSessionBoundManager(SessionBoundManagerConfig{
 		Config:          cfg,
 		Client:          client,
@@ -369,10 +367,10 @@ func TestSessionBoundManagerEndSessionTurnIgnoresCancel(t *testing.T) {
 	ctx := context.WithValue(context.Background(), types.TenantIDContextKey, uint64(10000))
 	store := NewMemorySessionSandboxBindingStore()
 	cfg := DefaultConfig()
-	cfg.CubeTemplate = "tpl-test"
+	cfg.DockerImage = "tpl-test"
 	mgr, err := NewSessionBoundManager(SessionBoundManagerConfig{
 		Config:          cfg,
-		Client:          newFakeRemoteClient(SandboxTypeCube),
+		Client:          newFakeRemoteClient(SandboxTypeDocker),
 		Store:           store,
 		Checker:         &fakeSessionExistenceChecker{exists: true},
 		SkipHealthProbe: true,
@@ -499,8 +497,6 @@ func TestWriteSessionFileSucceedsWhenInstallDirectoryAlreadyExists(t *testing.T)
 func TestBuildSessionCreateRequestCarriesNetworkPolicy(t *testing.T) {
 	denied := false
 	cfg := DefaultConfig()
-	cfg.CubeTemplate = "tpl-1"
-	cfg.E2BTemplate = "tpl-1"
 	cfg.DockerImage = "img-1"
 	cfg.Network = RemoteNetworkPolicy{
 		AllowInternetAccess: &denied,
@@ -509,7 +505,7 @@ func TestBuildSessionCreateRequestCarriesNetworkPolicy(t *testing.T) {
 	}
 
 	for _, provider := range []RemoteProvider{
-		SandboxTypeCube, SandboxTypeE2B, SandboxTypeDocker,
+		SandboxTypeDocker,
 	} {
 		request, err := buildSessionCreateRequest(provider, cfg)
 		require.NoError(t, err, "provider %s", provider)
@@ -522,27 +518,12 @@ func TestBuildSessionCreateRequestCarriesNetworkPolicy(t *testing.T) {
 	}
 }
 
-func TestBuildSessionCreateRequestMarksSkillSnapshot(t *testing.T) {
-	cfg := DefaultConfig()
-	cfg.Type = SandboxTypeE2B
-	cfg.E2BTemplate = "snap-1"
-	cfg.TemplateFromSnapshot = true
-	cfg.EnvVars = map[string]string{"HF_TOKEN": "secret"}
-
-	request, err := buildSessionCreateRequest(SandboxTypeE2B, cfg)
-
-	require.NoError(t, err)
-	require.True(t, request.FromSnapshot)
-	require.Equal(t, "secret", request.EnvVars["HF_TOKEN"])
-	require.NotEmpty(t, request.EnvVars["WEKNORA_SKILL_OUTPUT_DIR"])
-}
-
 func newSessionManagerExecTestHarness(t *testing.T) (*SessionBoundManager, *fakeRemoteClient) {
 	t.Helper()
 
-	client := newFakeRemoteClient(SandboxTypeCube)
+	client := newFakeRemoteClient(SandboxTypeDocker)
 	cfg := DefaultConfig()
-	cfg.CubeTemplate = "tpl-test"
+	cfg.DockerImage = "tpl-test"
 	mgr, err := NewSessionBoundManager(SessionBoundManagerConfig{
 		Config:          cfg,
 		Client:          client,
@@ -574,25 +555,11 @@ func TestSessionBoundManagerOpenSessionTerminalUnsupportedBackend(t *testing.T) 
 	require.NotErrorIs(t, err, ErrNoLiveSessionSandbox)
 }
 
-func TestSessionDesktopManagerNilWhenBackendLacksCapability(t *testing.T) {
-	// A backend that cannot relay desktops must not advertise the capability;
-	// the frontend greys the tab out from this signal alone, before any
-	// sandbox exists.
-	mgr, _ := newSessionManagerExecTestHarness(t)
-	require.Nil(t, mgr.SessionDesktopManager())
-}
-
-func TestOpenSessionDesktopUnsupportedBackend(t *testing.T) {
-	mgr, _ := newSessionManagerExecTestHarness(t)
-	_, err := mgr.OpenSessionDesktop(context.Background(), "sess-1", RemoteDesktopOptions{})
-	require.ErrorIs(t, err, ErrDesktopUnsupported)
-}
-
 func TestBoundSandboxIDReadsBindingWithoutConnect(t *testing.T) {
-	client := newFakeRemoteClient(SandboxTypeCube)
+	client := newFakeRemoteClient(SandboxTypeDocker)
 	store := NewMemorySessionSandboxBindingStore()
 	cfg := DefaultConfig()
-	cfg.CubeTemplate = "tpl-test"
+	cfg.DockerImage = "tpl-test"
 	mgr, err := NewSessionBoundManager(SessionBoundManagerConfig{
 		Config:          cfg,
 		Client:          client,
@@ -604,7 +571,9 @@ func TestBoundSandboxIDReadsBindingWithoutConnect(t *testing.T) {
 
 	ctx := context.WithValue(context.Background(), types.TenantIDContextKey, uint64(10000))
 	key := SessionSandboxKey{TenantID: 10000, SessionID: "session-a"}
-	created, err := store.Create(ctx, key, validSessionSandboxBinding(key, "sbx-existing"))
+	binding := validSessionSandboxBinding(key, "sbx-existing")
+	binding.Provider = client.Provider()
+	created, err := store.Create(ctx, key, binding)
 	require.NoError(t, err)
 	require.True(t, created)
 
@@ -636,10 +605,10 @@ func TestHasActiveTurnReportsLeaseState(t *testing.T) {
 	ctx := context.WithValue(context.Background(), types.TenantIDContextKey, uint64(10000))
 	store := NewMemorySessionSandboxBindingStore()
 	cfg := DefaultConfig()
-	cfg.CubeTemplate = "tpl-test"
+	cfg.DockerImage = "tpl-test"
 	mgr, err := NewSessionBoundManager(SessionBoundManagerConfig{
 		Config:          cfg,
-		Client:          newFakeRemoteClient(SandboxTypeCube),
+		Client:          newFakeRemoteClient(SandboxTypeDocker),
 		Store:           store,
 		Checker:         &fakeSessionExistenceChecker{exists: true},
 		SkipHealthProbe: true,
@@ -662,10 +631,10 @@ func TestTryLockRewindIsExclusive(t *testing.T) {
 	ctx := context.WithValue(context.Background(), types.TenantIDContextKey, uint64(10000))
 	store := NewMemorySessionSandboxBindingStore()
 	cfg := DefaultConfig()
-	cfg.CubeTemplate = "tpl-test"
+	cfg.DockerImage = "tpl-test"
 	mgr, err := NewSessionBoundManager(SessionBoundManagerConfig{
 		Config:          cfg,
-		Client:          newFakeRemoteClient(SandboxTypeCube),
+		Client:          newFakeRemoteClient(SandboxTypeDocker),
 		Store:           store,
 		Checker:         &fakeSessionExistenceChecker{exists: true},
 		SkipHealthProbe: true,
@@ -683,10 +652,10 @@ func TestBeginSessionTurnFailsWhenRewindLocked(t *testing.T) {
 	ctx := context.WithValue(context.Background(), types.TenantIDContextKey, uint64(10000))
 	store := NewMemorySessionSandboxBindingStore()
 	cfg := DefaultConfig()
-	cfg.CubeTemplate = "tpl-test"
+	cfg.DockerImage = "tpl-test"
 	mgr, err := NewSessionBoundManager(SessionBoundManagerConfig{
 		Config:          cfg,
-		Client:          newFakeRemoteClient(SandboxTypeCube),
+		Client:          newFakeRemoteClient(SandboxTypeDocker),
 		Store:           store,
 		Checker:         &fakeSessionExistenceChecker{exists: true},
 		SkipHealthProbe: true,
@@ -710,10 +679,10 @@ func TestTryLockRewindFailsWhenTurnActive(t *testing.T) {
 	ctx := context.WithValue(context.Background(), types.TenantIDContextKey, uint64(10000))
 	store := NewMemorySessionSandboxBindingStore()
 	cfg := DefaultConfig()
-	cfg.CubeTemplate = "tpl-test"
+	cfg.DockerImage = "tpl-test"
 	mgr, err := NewSessionBoundManager(SessionBoundManagerConfig{
 		Config:          cfg,
-		Client:          newFakeRemoteClient(SandboxTypeCube),
+		Client:          newFakeRemoteClient(SandboxTypeDocker),
 		Store:           store,
 		Checker:         &fakeSessionExistenceChecker{exists: true},
 		SkipHealthProbe: true,
@@ -734,10 +703,10 @@ func TestHasActiveTurnWithoutLeaseStoreIsNotBusy(t *testing.T) {
 	ctx := context.WithValue(context.Background(), types.TenantIDContextKey, uint64(10000))
 	store := leaseFreeBindingStore{SessionSandboxBindingStore: NewMemorySessionSandboxBindingStore()}
 	cfg := DefaultConfig()
-	cfg.CubeTemplate = "tpl-test"
+	cfg.DockerImage = "tpl-test"
 	mgr, err := NewSessionBoundManager(SessionBoundManagerConfig{
 		Config:          cfg,
-		Client:          newFakeRemoteClient(SandboxTypeCube),
+		Client:          newFakeRemoteClient(SandboxTypeDocker),
 		Store:           store,
 		Checker:         &fakeSessionExistenceChecker{exists: true},
 		SkipHealthProbe: true,
@@ -750,11 +719,11 @@ func TestHasActiveTurnWithoutLeaseStoreIsNotBusy(t *testing.T) {
 }
 
 func TestCreateForkSnapshotSnapshotsBoundSandboxWithoutProvisioning(t *testing.T) {
-	client := newFakeRemoteClient(SandboxTypeCube)
+	client := newFakeRemoteClient(SandboxTypeDocker)
 	client.capabilities.SupportsSnapshots = true
 	store := NewMemorySessionSandboxBindingStore()
 	cfg := DefaultConfig()
-	cfg.CubeTemplate = "tpl-test"
+	cfg.DockerImage = "tpl-test"
 	mgr, err := NewSessionBoundManager(SessionBoundManagerConfig{
 		Config:          cfg,
 		Client:          client,
@@ -766,7 +735,9 @@ func TestCreateForkSnapshotSnapshotsBoundSandboxWithoutProvisioning(t *testing.T
 
 	ctx := context.WithValue(context.Background(), types.TenantIDContextKey, uint64(10000))
 	key := SessionSandboxKey{TenantID: 10000, SessionID: "session-a"}
-	created, err := store.Create(ctx, key, validSessionSandboxBinding(key, "sbx-existing"))
+	binding := validSessionSandboxBinding(key, "sbx-existing")
+	binding.Provider = client.Provider()
+	created, err := store.Create(ctx, key, binding)
 	require.NoError(t, err)
 	require.True(t, created)
 
@@ -784,10 +755,10 @@ func TestCreateForkSnapshotSnapshotsBoundSandboxWithoutProvisioning(t *testing.T
 }
 
 func TestCreateForkSnapshotErrorsWhenUnbound(t *testing.T) {
-	client := newFakeRemoteClient(SandboxTypeCube)
+	client := newFakeRemoteClient(SandboxTypeDocker)
 	client.capabilities.SupportsSnapshots = true
 	cfg := DefaultConfig()
-	cfg.CubeTemplate = "tpl-test"
+	cfg.DockerImage = "tpl-test"
 	mgr, err := NewSessionBoundManager(SessionBoundManagerConfig{
 		Config:          cfg,
 		Client:          client,
@@ -807,10 +778,10 @@ func TestCreateForkSnapshotErrorsWhenUnbound(t *testing.T) {
 }
 
 func TestCreateForkSnapshotErrorsWhenUnsupported(t *testing.T) {
-	client := newFakeRemoteClient(SandboxTypeCube)
+	client := newFakeRemoteClient(SandboxTypeDocker)
 	store := NewMemorySessionSandboxBindingStore()
 	cfg := DefaultConfig()
-	cfg.CubeTemplate = "tpl-test"
+	cfg.DockerImage = "tpl-test"
 	mgr, err := NewSessionBoundManager(SessionBoundManagerConfig{
 		Config:          cfg,
 		Client:          client,
@@ -822,7 +793,9 @@ func TestCreateForkSnapshotErrorsWhenUnsupported(t *testing.T) {
 
 	ctx := context.WithValue(context.Background(), types.TenantIDContextKey, uint64(10000))
 	key := SessionSandboxKey{TenantID: 10000, SessionID: "session-a"}
-	created, err := store.Create(ctx, key, validSessionSandboxBinding(key, "sbx-existing"))
+	binding := validSessionSandboxBinding(key, "sbx-existing")
+	binding.Provider = client.Provider()
+	created, err := store.Create(ctx, key, binding)
 	require.NoError(t, err)
 	require.True(t, created)
 
@@ -851,12 +824,12 @@ func (c *recordingForkSnapshotClient) CreateForkSnapshot(
 }
 
 func TestCreateForkSnapshotPrefersClientCreateForkSnapshot(t *testing.T) {
-	inner := newFakeRemoteClient(SandboxTypeCube)
+	inner := newFakeRemoteClient(SandboxTypeDocker)
 	inner.capabilities.SupportsSnapshots = true
 	client := &recordingForkSnapshotClient{fakeRemoteClient: inner}
 	store := NewMemorySessionSandboxBindingStore()
 	cfg := DefaultConfig()
-	cfg.CubeTemplate = "tpl-test"
+	cfg.DockerImage = "tpl-test"
 	mgr, err := NewSessionBoundManager(SessionBoundManagerConfig{
 		Config:          cfg,
 		Client:          client,
@@ -868,7 +841,9 @@ func TestCreateForkSnapshotPrefersClientCreateForkSnapshot(t *testing.T) {
 
 	ctx := context.WithValue(context.Background(), types.TenantIDContextKey, uint64(10000))
 	key := SessionSandboxKey{TenantID: 10000, SessionID: "session-a"}
-	created, err := store.Create(ctx, key, validSessionSandboxBinding(key, "sbx-existing"))
+	binding := validSessionSandboxBinding(key, "sbx-existing")
+	binding.Provider = client.Provider()
+	created, err := store.Create(ctx, key, binding)
 	require.NoError(t, err)
 	require.True(t, created)
 
@@ -936,11 +911,11 @@ var _ SessionBootstrapper = (*clientBoundRecordingBootstrapper)(nil)
 var _ SessionBootstrapperWithClient = (*clientBoundRecordingBootstrapper)(nil)
 
 func TestNewSessionBoundManagerBindsBootstrapperToClient(t *testing.T) {
-	client := newFakeRemoteClient(SandboxTypeCube)
+	client := newFakeRemoteClient(SandboxTypeDocker)
 	state := &clientBoundRecordingState{}
 	boot := &clientBoundRecordingBootstrapper{state: state}
 	cfg := DefaultConfig()
-	cfg.CubeTemplate = "tpl-test"
+	cfg.DockerImage = "tpl-test"
 	mgr, err := NewSessionBoundManager(SessionBoundManagerConfig{
 		Config:          cfg,
 		Client:          client,
@@ -1066,7 +1041,7 @@ type userHarness struct {
 
 func newUserManagerHarness(t *testing.T, assignments ...allocation.Assignment) *userHarness {
 	t.Helper()
-	client := newFakeRemoteClient(SandboxTypeCube)
+	client := newFakeRemoteClient(SandboxTypeDocker)
 	// The shared fake does not advertise PTYs; session-mode tests rely on that.
 	// User-mode terminal coverage needs the flag without changing those tests.
 	client.capabilities.SupportsTerminals = true
@@ -1099,7 +1074,7 @@ func newUserManagerHarnessWithDirectory(
 ) *userHarness {
 	t.Helper()
 	cfg := DefaultConfig()
-	cfg.CubeTemplate = "tpl-test"
+	cfg.DockerImage = "tpl-test"
 	mgr, err := NewSessionBoundManager(SessionBoundManagerConfig{
 		Config: cfg, Client: client, Store: store,
 		Checker: &fakeSessionExistenceChecker{exists: true}, SkipHealthProbe: true,
@@ -1139,7 +1114,7 @@ func multiReplicaPair(
 		redisAddr = miniredis.RunT(t).Addr()
 	}
 	ns := "weknora-it-" + uuid.NewString()[:8]
-	client := newFakeRemoteClient(SandboxTypeCube)
+	client := newFakeRemoteClient(SandboxTypeDocker)
 	allocs := newFakeAllocations(assignments...)
 	replica := func() *userHarness {
 		rc := redis.NewClient(&redis.Options{Addr: redisAddr})
@@ -1383,7 +1358,7 @@ func TestTerminalIsClosedWhenItsLeaseIsLost(t *testing.T) {
 func TestLostLeaseCancelsTheOperation(t *testing.T) {
 	h := newUserManagerHarness(t, userAssignmentFor(userSessionA))
 	ctx := ownerCtx()
-	opCtx, release, err := h.mgr.HoldSessionOperation(ctx, userSessionA, "desktop")
+	opCtx, release, err := h.mgr.HoldSessionOperation(ctx, userSessionA, "terminal")
 	require.NoError(t, err)
 	defer release()
 	members := admissionExemptFrom(opCtx)
@@ -1511,7 +1486,7 @@ func TestUploadedScriptsStayInTheSessionDirectory(t *testing.T) {
 		h.client.writeFiles[len(h.client.writeFiles)-1].path)
 }
 
-func TestMultiReplicaSharedMachineSurvivesDesktopDisconnect(t *testing.T) {
+func TestMultiReplicaSharedMachineSurvivesTerminalDisconnect(t *testing.T) {
 	r1, r2, _ := multiReplicaPair(t, "",
 		userAssignmentFor(userSessionA), userAssignmentFor(userSessionB))
 	ctx := ownerCtx()
@@ -1520,7 +1495,7 @@ func TestMultiReplicaSharedMachineSurvivesDesktopDisconnect(t *testing.T) {
 	require.NoError(t, err)
 	first, _ := r1.mgr.BoundSandboxID(ctx, userSessionA)
 
-	_, release, err := r2.mgr.HoldSessionOperation(ctx, userSessionB, "desktop")
+	_, release, err := r2.mgr.HoldSessionOperation(ctx, userSessionB, "terminal")
 	require.NoError(t, err)
 	m, _ := userAssignmentFor(userSessionA).UserMachine()
 	_, err = r1.mgr.InvalidateConfigSandboxesForMachines(ctx, "cfg-1", []allocation.UserMachine{m})
@@ -1529,7 +1504,7 @@ func TestMultiReplicaSharedMachineSurvivesDesktopDisconnect(t *testing.T) {
 	_, err = r1.mgr.ExecShellCommand(ctx, userSessionA, "true", "", time.Second, nil)
 	require.NoError(t, err)
 	kept, _ := r1.mgr.BoundSandboxID(ctx, userSessionA)
-	require.Equal(t, first, kept, "a skill image change keeps the machine while another replica uses its desktop")
+	require.Equal(t, first, kept, "a skill image change keeps the machine while another replica uses its terminal")
 
 	release()
 	_, err = r1.mgr.ExecShellCommand(ctx, userSessionA, "true", "", time.Second, nil)
@@ -1836,7 +1811,7 @@ func TestMultiReplicaRealRedisLostLeaseStopsTheHolderAndFreesTheMachine(t *testi
 	require.NoError(t, err)
 	m, _ := userAssignmentFor(userSessionA).UserMachine()
 
-	opCtx, release, err := r2.mgr.HoldSessionOperation(ctx, userSessionB, "desktop")
+	opCtx, release, err := r2.mgr.HoldSessionOperation(ctx, userSessionB, "terminal")
 	require.NoError(t, err)
 	defer release()
 
@@ -1895,7 +1870,7 @@ func TestUserSessionExecGetsItsOwnBrowserEnv(t *testing.T) {
 	require.Equal(t, "/var/lib/weknora/sessions/"+userSessionB+".browser", req.Env["WEKNORA_BROWSER_ROOT"])
 }
 
-func TestDesktopEnsureStyleExecCarriesTheSessionIdentity(t *testing.T) {
+func TestSkipWorkspacePrepCarriesTheSessionIdentity(t *testing.T) {
 	h := newUserManagerHarness(t, userAssignmentFor(userSessionB))
 	_, err := h.mgr.ExecShellCommandWithOptions(ownerCtx(), userSessionB, "true", ShellExecOptions{
 		Timeout: time.Second, SkipWorkspacePrep: true,
@@ -1903,48 +1878,46 @@ func TestDesktopEnsureStyleExecCarriesTheSessionIdentity(t *testing.T) {
 	require.NoError(t, err)
 	req := lastExecRequest(t, h.client)
 	require.Equal(t, userSessionB, req.Env["WEKNORA_SESSION_ID"],
-		"ensure.sh reads it to choose this session's workspace")
+		"workspace selection requires the session identity")
 }
 
-func TestIMNeverReceivesADesktopOrBrowserRoot(t *testing.T) {
+func TestIMNeverReceivesABrowserRoot(t *testing.T) {
 	ctx := types.WithIMKnowledgeScope(ownerCtx(), nil)
 	env := map[string]string{"KEEP": "1"}
-	mgr, client := newSessionManagerDesktopTestHarness(t)
+	mgr, _ := newSessionManagerExecTestHarness(t)
 	require.Equal(t, env, mgr.browserEnvForSession(ctx, env, userSessionA, RemoteWorkspaceLayout()))
-	_, err := mgr.OpenSessionDesktop(ctx, userSessionA, RemoteDesktopOptions{Token: "3"})
-	require.ErrorIs(t, err, ErrDesktopUnsupported)
-	require.False(t, client.dialed)
 }
 
-func TestSharedMachineCannotFallBackToALegacyDesktop(t *testing.T) {
-	h := newUserManagerHarness(t, userAssignmentFor(userSessionA))
-	client := &desktopFakeClient{fakeRemoteClient: h.client}
-	client.capabilities.SupportsDesktop = true
-	h.mgr.client = client
-	h.mgr.config.DesktopEnabled = true
-	require.NotNil(t, h.mgr.SessionDesktopManager())
-	for _, token := range []string{"", "0", "00", "100"} {
-		_, err := h.mgr.OpenSessionDesktop(ownerCtx(), userSessionA, RemoteDesktopOptions{Token: token})
-		require.ErrorIs(t, err, ErrDesktopUnsupported)
-		require.False(t, client.dialed)
-	}
+func TestRequireRunningSessionSandboxRefusesPausedWithoutConnect(t *testing.T) {
+	ctx := terminalTestContext()
+	mgr, inner := newSessionManagerExecTestHarness(t)
+
+	_, err := mgr.ExecShellCommand(ctx, "sess-paused", "true", "", time.Second, nil)
+	require.NoError(t, err)
+	pauseAllFakeSandboxes(t, inner)
+	connectsBefore := fakeConnectCount(t, inner)
+
+	err = mgr.RequireRunningSessionSandbox(ctx, "sess-paused")
+	require.ErrorIs(t, err, ErrSandboxPaused)
+	require.Equal(t, connectsBefore, fakeConnectCount(t, inner),
+		"lookup-only access must List a paused sandbox instead of Connect, which would resume it")
 }
 
-func TestDesktopBrowserSocketBelongsToOnlyOneSession(t *testing.T) {
-	mgr, _ := newSessionManagerDesktopTestHarness(t)
-	ctx := ownerCtx()
-	a, err := UserWorkspaceLayout(userSessionA)
+func TestRequireRunningSessionSandboxAcceptsRunning(t *testing.T) {
+	ctx := terminalTestContext()
+	mgr, _ := newSessionManagerExecTestHarness(t)
+
+	_, err := mgr.ExecShellCommand(ctx, "sess-live", "true", "", time.Second, nil)
 	require.NoError(t, err)
-	b, err := UserWorkspaceLayout(userSessionB)
-	require.NoError(t, err)
-	given := map[string]string{"AGENT_BROWSER_SOCKET_DIR": "/tmp/other", "AGENT_BROWSER_SESSION": "other"}
-	first := mgr.browserEnvForSession(ctx, given, userSessionA, a)
-	second := mgr.browserEnvForSession(ctx, given, userSessionB, b)
-	require.Equal(t, a.BrowserRoot+"/run", first["AGENT_BROWSER_SOCKET_DIR"])
-	require.Equal(t, b.BrowserRoot+"/run", second["AGENT_BROWSER_SOCKET_DIR"])
-	require.NotEqual(t, first["AGENT_BROWSER_SOCKET_DIR"], second["AGENT_BROWSER_SOCKET_DIR"])
-	require.Equal(t, "main", first["AGENT_BROWSER_SESSION"])
-	require.Equal(t, "/tmp/other", given["AGENT_BROWSER_SOCKET_DIR"])
-	off, _ := newSessionManagerDesktopHarness(t, false)
-	require.NotContains(t, off.browserEnvForSession(ctx, nil, userSessionA, a), "AGENT_BROWSER_SOCKET_DIR")
+
+	require.NoError(t, mgr.RequireRunningSessionSandbox(ctx, "sess-live"))
+}
+
+func TestRequireRunningSessionSandboxNoBindingIsNotPaused(t *testing.T) {
+	ctx := terminalTestContext()
+	mgr, _ := newSessionManagerExecTestHarness(t)
+
+	err := mgr.RequireRunningSessionSandbox(ctx, "sess-missing")
+	require.ErrorIs(t, err, ErrNoLiveSessionSandbox)
+	require.NotErrorIs(t, err, ErrSandboxPaused)
 }

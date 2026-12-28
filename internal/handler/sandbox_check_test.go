@@ -9,18 +9,6 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
-func TestSandboxConnectionCheckConfigAllowsTemplateDiscoveryAfterConnection(t *testing.T) {
-	incoming := &types.TenantSandboxConfig{
-		SandboxType: "e2b",
-		E2B:         &types.E2BSandboxConfig{APIKey: "key"},
-	}
-
-	got := sandboxConnectionCheckConfig(incoming)
-
-	require.Equal(t, "__connection_check__", got.E2B.TemplateID)
-	require.Empty(t, incoming.E2B.TemplateID, "the submitted form must not be mutated")
-}
-
 func TestSandboxCheckReasonDockerUnavailableIncludesHost(t *testing.T) {
 	msg := sandboxCheckReason(&sandbox.RemoteError{
 		Kind:     sandbox.RemoteErrorKindUnavailable,
@@ -45,15 +33,7 @@ func TestRunStatelessSandboxCheckRemovedWithLocalBackend(t *testing.T) {
 // default allows egress.
 func TestDeepSandboxCheckUsesConfiguredNetworkPolicy(t *testing.T) {
 	incoming := &types.TenantSandboxConfig{
-		SandboxType: "cube",
-		Cube: &types.CubeSandboxConfig{
-			APIURL: "https://203.0.113.20", ProxyURL: "https://203.0.113.20",
-			SandboxDomain: "cube.app", TemplateID: "tpl-1",
-		},
-		Network: &types.SandboxNetworkPolicy{
-			DenyEgressByDefault: true,
-			AllowOut:            []string{"api.example.com"},
-		},
+		SandboxType: "docker", Docker: &types.DockerSandboxConfig{Image: "test", NetworkMode: "none", Host: "unix:///var/run/docker.sock"},
 	}
 
 	effective, err := sandbox.ResolveEffectiveConfig(incoming, sandbox.DefaultConfig())
@@ -61,13 +41,12 @@ func TestDeepSandboxCheckUsesConfiguredNetworkPolicy(t *testing.T) {
 
 	require.NotNil(t, effective.Network.AllowInternetAccess)
 	require.False(t, *effective.Network.AllowInternetAccess)
-	require.Equal(t, []string{"api.example.com"}, effective.Network.AllowOut)
 }
 
 // Under a deny-by-default policy a blocked probe is the policy working, not a
 // misconfiguration, so it must not be reported as a failure.
 func TestDeepSandboxCheckReportsEgressRestrictedRatherThanFailed(t *testing.T) {
-	result := &SandboxCheckResponse{OK: true, Provider: "cube"}
+	result := &SandboxCheckResponse{OK: true, Provider: "docker"}
 	denied := false
 
 	reportEgressProbe(result, sandbox.RemoteNetworkPolicy{
@@ -89,7 +68,7 @@ func TestDeepSandboxCheckReportsEgressRestrictedRatherThanFailed(t *testing.T) {
 // designed when the probe is blocked, so reporting a hard failure would cry
 // wolf over a correct configuration.
 func TestDeepSandboxCheckReportsEgressRestrictedForDenyOutSpelling(t *testing.T) {
-	result := &SandboxCheckResponse{OK: true, Provider: "cube"}
+	result := &SandboxCheckResponse{OK: true, Provider: "docker"}
 	allowed := true
 
 	reportEgressProbe(result, sandbox.RemoteNetworkPolicy{
@@ -109,7 +88,7 @@ func TestDeepSandboxCheckReportsEgressRestrictedForDenyOutSpelling(t *testing.T)
 // A deny list that does not cover everything leaves the probe target reachable
 // by default, so a blocked probe there is a genuine failure.
 func TestDeepSandboxCheckStillFailsEgressWhenDenyListIsPartial(t *testing.T) {
-	result := &SandboxCheckResponse{OK: true, Provider: "cube"}
+	result := &SandboxCheckResponse{OK: true, Provider: "docker"}
 	allowed := true
 
 	reportEgressProbe(result, sandbox.RemoteNetworkPolicy{
@@ -124,7 +103,7 @@ func TestDeepSandboxCheckStillFailsEgressWhenDenyListIsPartial(t *testing.T) {
 }
 
 func TestDeepSandboxCheckStillFailsEgressWhenPolicyAllowsAll(t *testing.T) {
-	result := &SandboxCheckResponse{OK: true, Provider: "cube"}
+	result := &SandboxCheckResponse{OK: true, Provider: "docker"}
 	allowed := true
 
 	reportEgressProbe(result, sandbox.RemoteNetworkPolicy{

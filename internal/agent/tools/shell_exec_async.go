@@ -242,12 +242,6 @@ func (t *ShellExecAsyncTool) Execute(ctx context.Context, args json.RawMessage) 
 	// itself is wrapped in its own cd, and the exec cwd is the session layout
 	// root the manager picks (never "/"; shared machines reject that).
 	// A brace group keeps a later ";" (skill PATH setup) from running when cd fails.
-	// Pin a display inside the cd group only for an enabled remote desktop.
-	// IM grants were rejected before resolving the command or its environment.
-	if desktop, ok := t.executor.(sandbox.SessionDesktopPromptReporter); ok &&
-		!layout.IsHost() && desktop.DesktopEnabledForPrompt() {
-		execCommand = sandbox.WithSessionDisplay(execCommand)
-	}
 	execCommand = commandInWorkDir(workDir, execCommand)
 
 	request := ShellJobSubmitRequest{

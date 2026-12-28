@@ -12,7 +12,7 @@ case "$1" in
   app)
     recipe=docker/Dockerfile.app
     args+=(--build-arg WITH_ANYDOC=1 --build-arg GOPROXY_ARG=https://proxy.golang.org,direct)
-    sha256sum go.mod go.sum scripts/browserskill-release.json ;;
+    sha256sum go.mod go.sum ;;
   frontend)
     recipe=frontend/Dockerfile
     context=frontend

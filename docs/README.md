@@ -23,7 +23,7 @@
 | [快速开始与部署](product/getting-started.md) | 本地运行、首次配置、环境变量、ParadeDB 升级与常见排障 |
 | [产品能力与功能参考](product/features-reference.md) | 租户权限、解析检索、模型、Agent/MCP、Wiki、嵌入与沙箱概览 |
 | [HTTP API 参考](product/api-reference.md) | 认证与 RBAC、响应与错误码、SSE 流、检索对比与端点分组 |
-| [客户端、CLI 与 SDK](product/clients-and-sdk.md) | Web 前端、`octo-rag` CLI、Go SDK、独立 MCP Server 与本机浏览器 |
+| [客户端、CLI 与 SDK](product/clients-and-sdk.md) | Web 前端、`octo-rag` CLI、Go SDK、独立 MCP Server 与网页剪藏扩展 |
 | [配置指南](product/configuration.md) | 管理员配置知识助理、群与子区、外询授权、技能与日常操作 |
 | [数据源与来源读取](product/datasources.md) | GitHub 与服务器文件夹来源、同步语义、限额与只读接口 |
 | [知识运营工作台](product/knowledge-ops.md) | 问题处理、质量分析、运营报告的设计与界面入口 |

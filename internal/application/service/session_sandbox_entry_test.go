@@ -33,7 +33,7 @@ func (m *artifactFallbackManager) Execute(context.Context, *sandbox.ExecuteConfi
 func (m *artifactFallbackManager) Cleanup(context.Context) error { return nil }
 func (m *artifactFallbackManager) GetSandbox() sandbox.Sandbox   { return nil }
 func (m *artifactFallbackManager) GetType() sandbox.SandboxType {
-	return sandbox.SandboxTypeCube
+	return sandbox.SandboxTypeDocker
 }
 
 func (m *artifactFallbackManager) ListSessionFiles(ctx context.Context, sessionID, dir string) ([]sandbox.RemoteDirEntry, error) {

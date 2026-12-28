@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,7 +12,6 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/agent/compaction"
 	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
-	"github.com/Tencent/WeKnora/internal/browserskill"
 	webfetch "github.com/Tencent/WeKnora/internal/infrastructure/web_fetch"
 	"github.com/Tencent/WeKnora/internal/models/api"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -151,14 +149,6 @@ const emptyResponseRetryNotice = "<runtime_event>\n" +
 	"provide a final response when the task is ready to conclude.\"}\n</runtime_event>"
 
 func toolExecutionTimeout(toolName string, arguments ...string) time.Duration {
-	if toolName == "local_browser" && len(arguments) > 0 {
-		var input struct {
-			Method string `json:"method"`
-		}
-		if json.Unmarshal([]byte(arguments[0]), &input) == nil && browserskill.IsHumanStep(input.Method) {
-			return browserskill.HumanStepTimeout
-		}
-	}
 	if toolName == agenttools.ToolWorkWait {
 		raw := ""
 		if len(arguments) > 0 {

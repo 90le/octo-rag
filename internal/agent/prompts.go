@@ -410,44 +410,11 @@ func formatToolGuidance(names []string) string {
 }
 
 func formatToolGuidanceForMode(names []string, skillInstallMode bool, layout sandbox.WorkspaceLayout) string {
-	return formatToolGuidanceWithDesktop(names, skillInstallMode, layout, false)
-}
-
-// sandboxDesktopGuidance describes the graphical desktop of a sandbox whose
-// configuration enables it. The screen number is only known inside the
-// sandbox, so the text teaches the model to look at DISPLAY instead of naming
-// one, and to claim a screen only when it needs to see or drive one: a held
-// screen costs one of a few seats on the machine.
-func sandboxDesktopGuidance() string {
-	return "Desktop: this machine has a graphical desktop that the user can watch and operate in " +
-		"the Desktop tab, so they may see or touch the screen while you work. The screen is " +
-		"1280x800. Shell commands get DISPLAY only while this session holds a screen; without " +
-		"one, X tools fail rather than touch another session's screen. Screens are limited, so " +
-		"claim one only when you must see or drive a window: run " +
-		"`wk-display claim \"$WEKNORA_SESSION_ID\"` and use DISPLAY from the next command on. " +
-		"Work that needs no screen stays headless.\n" +
-		"  - `scrot <file.png>` captures the screen; view the PNG with your image reading. " +
-		"Keep captures in the session workspace outside the output directory unless the user " +
-		"asks for them.\n" +
-		"  - `xdotool` clicks, types and presses keys (`mousemove X Y click 1`, `type`, `key`). " +
-		"Coordinates are screen pixels of a fresh capture. `xdotool search --name <title> " +
-		"getwindowgeometry` finds a window's id, position and size.\n" +
-		"  - `xwininfo -root -tree` lists windows, `xprop -id <id>` shows a window's properties " +
-		"and state, `xdpyinfo` reports the screen.\n" +
-		"  - Use only tools explicitly authorized for this session. " +
-		"Re-capture after every action before the next click.\n" +
-		"  - Never set DISPLAY yourself or target :0, and never kill other processes. A captcha, " +
-		"2FA code or password is for the user to type on the desktop, not for xdotool or the chat.\n"
-}
-
-func formatToolGuidanceWithDesktop(
-	names []string, skillInstallMode bool, layout sandbox.WorkspaceLayout, desktop bool,
-) string {
-	return formatToolGuidanceWithOptions(names, skillInstallMode, layout, desktop, false)
+	return formatToolGuidanceWithOptions(names, skillInstallMode, layout, false)
 }
 
 func formatToolGuidanceWithOptions(
-	names []string, skillInstallMode bool, layout sandbox.WorkspaceLayout, desktop bool, originalCatalogEnabled bool,
+	names []string, skillInstallMode bool, layout sandbox.WorkspaceLayout, originalCatalogEnabled bool,
 ) string {
 	if len(names) == 0 {
 		return ""
@@ -519,9 +486,6 @@ func formatToolGuidanceWithOptions(
 			b.WriteString(sandboxArtifactReferenceGuidance())
 		}
 	}
-	if desktop && !skillInstallMode && has("shell_exec") && !layout.IsHost() {
-		b.WriteString(sandboxDesktopGuidance())
-	}
 	if !skillInstallMode && has("shell_exec") && has("read_file") {
 		b.WriteString("For listed skills, run bundled scripts and your own scripts with " +
 			"shell_exec(skill_name=..., command=...). This selects an installed skill's runtime " +
@@ -535,12 +499,6 @@ func formatToolGuidanceWithOptions(
 			"relevant listed server, describe the exact tool, and wait for its definition before making " +
 			"a dependent call. Use the returned tool_ref with call_mcp_tool only when that function is " +
 			"offered; never guess tool names, server IDs, arguments, or references.\n")
-	}
-	if has("local_browser") {
-		b.WriteString("Use local_browser directly for the connected browser; it requires no shell " +
-			"command or browser skill installation. Follow its tool definition for task windows, " +
-			"observation, pause/resume and human help. Do not bypass a pause or browser challenge " +
-			"through another tool.\n")
 	}
 	if !skillInstallMode && originalCatalogEnabled && has("deliver_artifact") && has("list_documents") {
 		b.WriteString("Knowledge-base original delivery: when the user explicitly asks to send an " +
@@ -626,8 +584,6 @@ type BuildSystemPromptOptions struct {
 	MemoryPrompt     string
 	ProtocolPrompt   string
 	WorkspaceLayout  sandbox.WorkspaceLayout
-	// DesktopEnabled mirrors the sandbox configuration's desktop switch.
-	DesktopEnabled bool
 	// OriginalCatalogEnabled is true only when this turn holds a live, validated
 	// knowledge original catalog and both list_documents(original) and deliver_artifact
 	// are authorized for KB original delivery.
@@ -736,11 +692,9 @@ func BuildSystemPromptSections(
 		}
 	}
 	var layout sandbox.WorkspaceLayout
-	desktop := false
 	originalCatalogEnabled := false
 	if options != nil {
 		layout = options.WorkspaceLayout
-		desktop = options.DesktopEnabled
 		originalCatalogEnabled = options.OriginalCatalogEnabled
 	}
 	sources := formatGroundingGuidance(names)
@@ -751,7 +705,7 @@ func BuildSystemPromptSections(
 			"as part of installation."
 	}
 	sections = append(sections, SystemPromptSection{"sources", sources},
-		SystemPromptSection{"tools", formatToolGuidanceWithOptions(names, skillInstallMode, layout, desktop, originalCatalogEnabled)},
+		SystemPromptSection{"tools", formatToolGuidanceWithOptions(names, skillInstallMode, layout, originalCatalogEnabled)},
 		SystemPromptSection{"output", types.SourcedAnswerOutputPrompt})
 	if options != nil {
 		if !skillInstallMode && slices.Contains(names, "read_file") && len(options.SkillsMetadata) > 0 {

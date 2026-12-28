@@ -26,7 +26,7 @@ func TestInheritedChildSnapshotKeepsEffectiveScopeWithoutSecrets(t *testing.T) {
 		MaxIterations: -1, AllowedTools: []string{tools.ToolWikiReadPage},
 		MCPSelectionMode: "selected", MCPServices: []string{"selected-mcp"},
 		SkillsEnabled: true, AllowedSkills: []string{"selected-skill"},
-		SandboxConfigID: "sandbox", LocalBrowserEnabled: true,
+		SandboxConfigID: "sandbox",
 		AssistantAccess: types.AssistantAccessAutoWrite,
 		KnowledgeBases:  []string{"kb"}, KnowledgeIDs: []string{"doc"},
 		SearchTargets: types.SearchTargets{
@@ -75,7 +75,6 @@ func TestInheritedChildSnapshotKeepsEffectiveScopeWithoutSecrets(t *testing.T) {
 	require.Equal(t, 24576, restored.MaxCompletionTokens)
 	require.Equal(t, -1, restored.MaxIterations)
 	require.Equal(t, "sandbox", restored.SandboxConfigID)
-	require.True(t, restored.LocalBrowserEnabled)
 	require.True(t, restored.MultiTurnEnabled)
 	require.Empty(t, restored.TenantSkills, "unavailable installed skills must not be restored from stale bodies")
 	tenant.AssistantConfig.MaxAccessLevel = types.AssistantAccessReadOnly

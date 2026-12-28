@@ -16,7 +16,7 @@ func SkillWebNetwork(cfg *types.TenantSandboxConfig) (offline bool, identity str
 	if cfg == nil || types.ValidateSandboxNetworkPolicy(cfg) != nil {
 		return false, ""
 	}
-	clean := cfg.Network.CloneWithSecrets(func(string) string { return "" })
+	clean := cfg.Network
 	effective := Config{Network: resolveNetworkPolicy(clean)}
 	switch SandboxType(cfg.SandboxType) {
 	case SandboxTypeDocker:
@@ -25,14 +25,6 @@ func SkillWebNetwork(cfg *types.TenantSandboxConfig) (offline bool, identity str
 		}
 		effective.DockerNetworkMode = cfg.Docker.NetworkMode
 		applyDockerNetworkPolicy(&effective)
-	case SandboxTypeCube:
-		if cfg.Cube == nil {
-			return false, ""
-		}
-	case SandboxTypeE2B:
-		if cfg.E2B == nil {
-			return false, ""
-		}
 	default:
 		return false, ""
 	}

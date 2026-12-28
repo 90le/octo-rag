@@ -1,26 +1,3 @@
-// Package service: sandbox backend config management.
-//
-// The load-bearing rule: some fields decide whether a config can still OPERATE
-// the sandboxes it already created. Overwriting them in place while sandboxes
-// are alive breaks those sandboxes in one of two ways, and both are bad enough
-// to refuse the save.
-//
-// Losing the control plane (provider, API URL, API key) means the new
-// credentials have no authority over the old sandboxes, so they can no longer be
-// listed or deleted. Session sandboxes are created with onTimeout=pause, so the
-// provider TTL never reclaims them either - the leak is permanent and it bills.
-// A paused sandbox is also what a session expects to RESUME, so conversations
-// break on top.
-//
-// Losing the data plane (E2B sandbox domain; Cube proxy URL and sandbox domain)
-// keeps cleanup possible, but every envd request now goes to the wrong host.
-// Every live session on this config fails at once - skill execution, attachment
-// staging, artifact collection - while the sandboxes stay alive and keep billing
-// until their sessions are deleted.
-//
-// Hence both groups are refused while sandboxes exist. The admin ends the owning
-// sessions or creates a second config and re-points agents; both keep the old
-// values intact, which is what keeps cleanup possible.
 package service
 
 import (
@@ -79,42 +56,19 @@ func configHasSkillSnapshot(cfg *types.TenantSandboxConfig) bool {
 	return cfg != nil && cfg.SkillImage != nil && strings.TrimSpace(cfg.SkillImage.SnapshotID) != ""
 }
 
-// skillRetargetWouldChange reports edits that would retarget the environment
-// a skill snapshot is built from: identity, spawn template, Cube DNS, or the
-// desktop/CLI base bit. Flipping DesktopEnabled changes the image generation
-// skills were stacked on, so installed skills must be rebuilt.
 func skillRetargetWouldChange(stored, merged *types.TenantSandboxConfig) bool {
 	if SandboxIdentityChanged(stored, merged) {
 		return true
 	}
-	if spawnTemplateID(stored) != spawnTemplateID(merged) {
-		return true
-	}
-	if desktopEnabledOf(stored) != desktopEnabledOf(merged) {
-		return true
-	}
-	return !sameStrings(cubeDNSServers(stored), cubeDNSServers(merged))
-}
-
-func desktopEnabledOf(cfg *types.TenantSandboxConfig) bool {
-	return cfg != nil && cfg.DesktopEnabled
+	return spawnTemplateID(stored) != spawnTemplateID(merged)
 }
 
 // spawnTemplateID is the template/image this config would boot without a
-// skill snapshot. Cube and E2B store it as template_id; Docker as the image.
 func spawnTemplateID(cfg *types.TenantSandboxConfig) string {
 	if cfg == nil {
 		return ""
 	}
 	switch sandbox.SandboxType(cfg.SandboxType) {
-	case sandbox.SandboxTypeCube:
-		if cfg.Cube != nil {
-			return strings.TrimSpace(cfg.Cube.TemplateID)
-		}
-	case sandbox.SandboxTypeE2B:
-		if cfg.E2B != nil {
-			return strings.TrimSpace(cfg.E2B.TemplateID)
-		}
 	case sandbox.SandboxTypeDocker:
 		if cfg.Docker != nil {
 			return strings.TrimSpace(cfg.Docker.Image)
@@ -123,28 +77,6 @@ func spawnTemplateID(cfg *types.TenantSandboxConfig) string {
 	return ""
 }
 
-func cubeDNSServers(cfg *types.TenantSandboxConfig) []string {
-	if cfg == nil || cfg.Cube == nil {
-		return nil
-	}
-	return cfg.Cube.DNSServers
-}
-
-func sameStrings(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
-
-// skillSnapshotBlocksConnectionChange reports edits that would retarget the
-// environment a skill snapshot was built from: identity, spawn template, or
-// Cube DNS (which only applies if the template is rebuilt).
 func skillSnapshotBlocksConnectionChange(stored, merged *types.TenantSandboxConfig) bool {
 	return configHasSkillSnapshot(stored) && skillRetargetWouldChange(stored, merged)
 }
@@ -184,7 +116,7 @@ var ErrSandboxConfigNameRequired = stderrors.New("sandbox config name is require
 // ErrNamedSandboxBackendUnsupported marks a sandbox type that cannot be stored
 // as a user-facing named backend config.
 var ErrNamedSandboxBackendUnsupported = stderrors.New(
-	"named sandbox configs only support cube, e2b and docker backends",
+	"named sandbox configs only support the Docker backend",
 )
 
 // ErrSkillSnapshotBlocksTemplateChange is returned when this config already
@@ -293,14 +225,11 @@ type SandboxTemplateQueryInput struct {
 	ConfigID        string
 	EnsureStandard  bool
 	ReplaceStandard bool
-	EnsureDesktop   bool
-	ReplaceDesktop  bool
 }
 
 type SandboxTemplateCatalog struct {
 	Templates          []sandbox.RemoteTemplate `json:"templates"`
 	StandardTemplateID string                   `json:"standard_template_id,omitempty"`
-	DesktopTemplateID  string                   `json:"desktop_template_id,omitempty"`
 	Provisioned        bool                     `json:"provisioned"`
 }
 
@@ -506,24 +435,10 @@ func SanitizeSandboxConfig(
 			return nil, err
 		}
 	}
-	if merged.Cube != nil {
-		dns, err := sandbox.NormalizeCubeDNSServers(merged.Cube.DNSServers)
-		if err != nil {
-			return nil, apperrors.NewBadRequestError(err.Error())
-		}
-		merged.Cube.DNSServers = dns
-	}
 	// Rejected here rather than at sandbox-create time: the provider's own
 	// error arrives minutes later, on a screen the admin has already left.
 	if err := types.ValidateSandboxNetworkPolicy(merged); err != nil {
 		return nil, apperrors.NewBadRequestError(err.Error())
-	}
-	for _, endpoint := range sandboxConfigEndpoints(merged) {
-		if err := sandbox.ValidateOutboundURLWithPolicy(endpoint, sandbox.OutboundURLPolicy{
-			AllowPrivate: merged.AllowPrivateEndpoints,
-		}); err != nil {
-			return nil, err
-		}
 	}
 	// Without an AES key the Value() hook would persist these secrets in
 	// plaintext. Refuse instead of silently downgrading storage security.
@@ -718,19 +633,14 @@ func (s *TenantSandboxConfigService) Get(
 	return entity, nil
 }
 
-// QueryTemplates reads the provider's template catalog and, when asked,
-// installs the published WeKnora CLI and desktop images if that cluster has
-// none. Credentials come from the workspace connection, not env vars.
+// QueryTemplates lists Docker images and can prefetch the configured image.
+// Image pulls must never retarget other configurations on the daemon.
 func (s *TenantSandboxConfigService) QueryTemplates(
 	ctx context.Context, tenantID uint64, in SandboxTemplateQueryInput,
 ) (*SandboxTemplateCatalog, error) {
 	if in.ReplaceStandard && strings.TrimSpace(in.ConfigID) == "" {
 		return nil, apperrors.NewBadRequestError(
 			"config_id is required to rebuild the standard template")
-	}
-	if in.ReplaceDesktop && strings.TrimSpace(in.ConfigID) == "" {
-		return nil, apperrors.NewBadRequestError(
-			"config_id is required to rebuild the desktop template")
 	}
 	var existing *types.TenantSandboxConfig
 	if strings.TrimSpace(in.ConfigID) != "" {
@@ -754,7 +664,7 @@ func (s *TenantSandboxConfigService) QueryTemplates(
 	if merged == nil {
 		return nil, apperrors.NewBadRequestError("sandbox config is required")
 	}
-	if in.ReplaceStandard || in.ReplaceDesktop {
+	if in.ReplaceStandard {
 		if err := s.refuseClusterSkillTemplateReplace(ctx, tenantID, merged); err != nil {
 			return nil, err
 		}
@@ -765,20 +675,6 @@ func (s *TenantSandboxConfigService) QueryTemplates(
 	// validation protect every other required field without weakening runtime
 	// validation.
 	switch merged.SandboxType {
-	case string(sandbox.SandboxTypeCube):
-		if merged.Cube == nil {
-			merged.Cube = &types.CubeSandboxConfig{}
-		}
-		if strings.TrimSpace(merged.Cube.TemplateID) == "" {
-			merged.Cube.TemplateID = "__catalog__"
-		}
-	case string(sandbox.SandboxTypeE2B):
-		if merged.E2B == nil {
-			merged.E2B = &types.E2BSandboxConfig{}
-		}
-		if strings.TrimSpace(merged.E2B.TemplateID) == "" {
-			merged.E2B.TemplateID = "__catalog__"
-		}
 	case string(sandbox.SandboxTypeDocker):
 		if err := sandbox.EnsureDockerBackendAllowed(sandbox.SandboxTypeDocker); err != nil {
 			return nil, err
@@ -794,16 +690,9 @@ func (s *TenantSandboxConfigService) QueryTemplates(
 		}
 	default:
 		return nil, apperrors.NewBadRequestError(
-			"sandbox template catalog only supports cube, e2b and docker backends")
+			"sandbox template catalog only supports the Docker backend")
 	}
 
-	for _, endpoint := range sandboxConfigEndpoints(merged) {
-		if err := sandbox.ValidateOutboundURLWithPolicy(endpoint, sandbox.OutboundURLPolicy{
-			AllowPrivate: merged.AllowPrivateEndpoints,
-		}); err != nil {
-			return nil, err
-		}
-	}
 	effective, err := sandbox.ResolveEffectiveConfig(merged, sandbox.DefaultConfig())
 	if err != nil {
 		return nil, err
@@ -825,12 +714,6 @@ func (s *TenantSandboxConfigService) QueryTemplates(
 	if usable != nil {
 		result.StandardTemplateID = usable.ID
 	}
-	oldStandardIDs := standardTemplateIDs(result.Templates)
-	// Missing first-party templates are filled from the published Hub images
-	// (ensure_standard / ensure_desktop). That is idempotent while a usable
-	// template already exists, so a catalog refresh cannot apply a new DNS or
-	// image spec — replace_standard / replace_desktop remains the explicit
-	// rebuild.
 	wantStandard := in.ReplaceStandard || (in.EnsureStandard && usable == nil)
 	if wantStandard {
 		op := "ensure"
@@ -854,19 +737,7 @@ func (s *TenantSandboxConfigService) QueryTemplates(
 		result.Templates = deduplicateSandboxTemplates(append(result.Templates, *standard))
 		if sandbox.IsTemplateReady(standard.Status) {
 			result.Provisioned = true
-			if in.ReplaceStandard {
-				persistErr := s.persistSpawnTemplateID(ctx, tenantID, merged, standard.ID, oldStandardIDs)
-				if persistErr != nil {
-					logger.Warnf(ctx, "[sandbox] persist rebuilt template id: %v; keeping previous templates",
-						persistErr)
-				} else {
-					result.StandardTemplateID = standard.ID
-					result.Templates = hideSupersededStandardTemplates(result.Templates, standard.ID)
-					s.deleteSupersededStandardTemplates(ctx, catalog, standard.ID)
-				}
-			} else {
-				result.StandardTemplateID = standard.ID
-			}
+			result.StandardTemplateID = standard.ID
 		} else if !sandbox.IsTemplateBuildFailed(standard.Status) {
 			result.Provisioned = true
 			if result.StandardTemplateID == "" {
@@ -874,129 +745,13 @@ func (s *TenantSandboxConfigService) QueryTemplates(
 			}
 		}
 	}
-	usableDesktop := pickDesktopTemplate(result.Templates)
-	if usableDesktop != nil {
-		result.DesktopTemplateID = usableDesktop.ID
-	}
-	oldDesktopIDs := desktopTemplateIDs(result.Templates)
-	wantDesktop := in.ReplaceDesktop || (in.EnsureDesktop && usableDesktop == nil)
-	if wantDesktop {
-		desktopCatalog, ok := any(client).(sandbox.RemoteDesktopTemplateCatalog)
-		if !ok {
-			if in.ReplaceDesktop {
-				return nil, fmt.Errorf("sandbox: provider %q does not expose desktop templates", effective.Type)
-			}
-		} else {
-			op := "ensure-desktop"
-			if in.ReplaceDesktop {
-				op = "replace-desktop"
-			}
-			key := op + ":" + ensureTemplateKey(tenantID, sandbox.IdentityOf(merged))
-			ensured, ensureErr, _ := s.ensureTemplate.Do(key, func() (any, error) {
-				if in.ReplaceDesktop {
-					return desktopCatalog.ReplaceDesktopTemplate(ctx)
-				}
-				return desktopCatalog.EnsureDesktopTemplate(ctx)
-			})
-			if ensureErr != nil {
-				if in.ReplaceDesktop {
-					return nil, ensureErr
-				}
-				logger.Warnf(ctx, "[sandbox] ensure desktop template: %v", ensureErr)
-			} else {
-				desktop, ok := ensured.(*sandbox.RemoteTemplate)
-				if !ok || desktop == nil {
-					if in.ReplaceDesktop {
-						return nil, fmt.Errorf("sandbox: provider %q returned no desktop template", effective.Type)
-					}
-					logger.Warnf(ctx, "[sandbox] ensure desktop template: provider %q returned no desktop template",
-						effective.Type)
-				} else {
-					result.Templates = deduplicateSandboxTemplates(append(result.Templates, *desktop))
-					if sandbox.IsTemplateReady(desktop.Status) {
-						result.Provisioned = true
-						if in.ReplaceDesktop {
-							persistErr := s.persistSpawnTemplateID(ctx, tenantID, merged, desktop.ID, oldDesktopIDs)
-							if persistErr != nil {
-								logger.Warnf(ctx,
-									"[sandbox] persist rebuilt desktop template id: %v; keeping previous templates",
-									persistErr)
-							} else {
-								result.DesktopTemplateID = desktop.ID
-								result.Templates = hideSupersededDesktopTemplates(result.Templates, desktop.ID)
-								s.deleteSupersededDesktopTemplates(ctx, desktopCatalog, desktop.ID)
-							}
-						} else {
-							result.DesktopTemplateID = desktop.ID
-						}
-					} else if !sandbox.IsTemplateBuildFailed(desktop.Status) {
-						result.Provisioned = true
-						if result.DesktopTemplateID == "" {
-							result.DesktopTemplateID = desktop.ID
-						}
-					}
-				}
-			}
-		}
-	}
 	sort.SliceStable(result.Templates, func(i, j int) bool {
 		if result.Templates[i].Standard != result.Templates[j].Standard {
 			return result.Templates[i].Standard
 		}
-		if result.Templates[i].Desktop != result.Templates[j].Desktop {
-			return result.Templates[i].Desktop
-		}
 		return strings.ToLower(result.Templates[i].Name) < strings.ToLower(result.Templates[j].Name)
 	})
 	return result, nil
-}
-
-func hideSupersededStandardTemplates(items []sandbox.RemoteTemplate, keepID string) []sandbox.RemoteTemplate {
-	keepID = strings.TrimSpace(keepID)
-	kept := make([]sandbox.RemoteTemplate, 0, len(items))
-	for _, item := range items {
-		if item.Standard && strings.TrimSpace(item.ID) != keepID {
-			continue
-		}
-		kept = append(kept, item)
-	}
-	return kept
-}
-
-func standardTemplateIDs(items []sandbox.RemoteTemplate) []string {
-	out := make([]string, 0, len(items))
-	for _, item := range items {
-		if item.Standard {
-			if id := strings.TrimSpace(item.ID); id != "" {
-				out = append(out, id)
-			}
-		}
-	}
-	return out
-}
-
-func desktopTemplateIDs(items []sandbox.RemoteTemplate) []string {
-	out := make([]string, 0, len(items))
-	for _, item := range items {
-		if item.Desktop {
-			if id := strings.TrimSpace(item.ID); id != "" {
-				out = append(out, id)
-			}
-		}
-	}
-	return out
-}
-
-func hideSupersededDesktopTemplates(items []sandbox.RemoteTemplate, keepID string) []sandbox.RemoteTemplate {
-	keepID = strings.TrimSpace(keepID)
-	kept := make([]sandbox.RemoteTemplate, 0, len(items))
-	for _, item := range items {
-		if item.Desktop && strings.TrimSpace(item.ID) != keepID {
-			continue
-		}
-		kept = append(kept, item)
-	}
-	return kept
 }
 
 func (s *TenantSandboxConfigService) refuseClusterSkillTemplateReplace(
@@ -1046,116 +801,12 @@ func (s *TenantSandboxConfigService) configHasInFlightSkill(
 	return false
 }
 
-func (s *TenantSandboxConfigService) persistSpawnTemplateID(
-	ctx context.Context,
-	tenantID uint64,
-	merged *types.TenantSandboxConfig,
-	newID string,
-	oldIDs []string,
-) error {
-	newID = strings.TrimSpace(newID)
-	if newID == "" || s == nil || s.repo == nil {
-		return nil
-	}
-	old := make(map[string]struct{}, len(oldIDs))
-	for _, id := range oldIDs {
-		if id = strings.TrimSpace(id); id != "" {
-			old[id] = struct{}{}
-		}
-	}
-	identity := sandbox.IdentityOf(merged)
-	list, err := s.repo.ListByTenant(ctx, tenantID)
-	if err != nil {
-		return fmt.Errorf("list configs: %w", err)
-	}
-	var persistErr error
-	for _, entity := range list {
-		if entity == nil || entity.Config == nil || types.IsSandboxWorkspacePolicyRow(entity) {
-			continue
-		}
-		if sandbox.IdentityOf(entity.Config) != identity {
-			continue
-		}
-		current := spawnTemplateID(entity.Config)
-		if current == newID {
-			continue
-		}
-		if current != "" {
-			if _, pointedAtOld := old[current]; !pointedAtOld {
-				continue
-			}
-		}
-		previous := current
-		setSpawnTemplateID(entity.Config, newID)
-		if err := s.repo.Update(ctx, entity); err != nil {
-			setSpawnTemplateID(entity.Config, previous)
-			logger.Warnf(ctx, "[sandbox] persist rebuilt template id on config %s: %v", entity.ID, err)
-			persistErr = err
-			continue
-		}
-		logger.Infof(ctx, "[sandbox] config %s spawn template is now %s after rebuild", entity.ID, newID)
-	}
-	return persistErr
-}
-
-func (s *TenantSandboxConfigService) deleteSupersededStandardTemplates(
-	ctx context.Context, catalog sandbox.RemoteTemplateCatalog, keepID string,
-) {
-	if catalog == nil || strings.TrimSpace(keepID) == "" {
-		return
-	}
-	if err := catalog.DeleteSupersededStandardTemplates(ctx, keepID); err != nil {
-		logger.Warnf(ctx, "[sandbox] delete superseded standard templates failed: %v", err)
-	}
-}
-
-func (s *TenantSandboxConfigService) deleteSupersededDesktopTemplates(
-	ctx context.Context, catalog sandbox.RemoteDesktopTemplateCatalog, keepID string,
-) {
-	if catalog == nil || strings.TrimSpace(keepID) == "" {
-		return
-	}
-	if err := catalog.DeleteSupersededDesktopTemplates(ctx, keepID); err != nil {
-		logger.Warnf(ctx, "[sandbox] delete superseded desktop templates failed: %v", err)
-	}
-}
-
-func setSpawnTemplateID(cfg *types.TenantSandboxConfig, id string) {
-	if cfg == nil {
-		return
-	}
-	switch sandbox.SandboxType(cfg.SandboxType) {
-	case sandbox.SandboxTypeCube:
-		if cfg.Cube != nil {
-			cfg.Cube.TemplateID = id
-		}
-	case sandbox.SandboxTypeE2B:
-		if cfg.E2B != nil {
-			cfg.E2B.TemplateID = id
-		}
-	}
-}
-
-// pickStandardTemplate returns the WeKnora template the UI should preselect, or
 // nil when the cluster has none that could ever spawn a sandbox. A failed build
 // is skipped so the caller can reprovision instead of offering it.
 func pickStandardTemplate(items []sandbox.RemoteTemplate) *sandbox.RemoteTemplate {
 	var best *sandbox.RemoteTemplate
 	for i := range items {
 		if !items[i].Standard || sandbox.IsTemplateBuildFailed(items[i].Status) {
-			continue
-		}
-		if best == nil || templateStatusRank(items[i].Status) > templateStatusRank(best.Status) {
-			best = &items[i]
-		}
-	}
-	return best
-}
-
-func pickDesktopTemplate(items []sandbox.RemoteTemplate) *sandbox.RemoteTemplate {
-	var best *sandbox.RemoteTemplate
-	for i := range items {
-		if !items[i].Desktop || sandbox.IsTemplateBuildFailed(items[i].Status) {
 			continue
 		}
 		if best == nil || templateStatusRank(items[i].Status) > templateStatusRank(best.Status) {
@@ -1194,7 +845,6 @@ func deduplicateSandboxTemplates(items []sandbox.RemoteTemplate) []sandbox.Remot
 		}
 		current := &result[idx]
 		current.Standard = current.Standard || item.Standard
-		current.Desktop = current.Desktop || item.Desktop
 		if templateStatusRank(item.Status) > templateStatusRank(current.Status) {
 			current.Status = item.Status
 			current.Version = item.Version
@@ -1875,7 +1525,7 @@ func (s *TenantSandboxConfigService) clientFor(
 		return nil, err
 	}
 	switch effective.Type {
-	case sandbox.SandboxTypeCube, sandbox.SandboxTypeE2B, sandbox.SandboxTypeDocker:
+	case sandbox.SandboxTypeDocker:
 		return s.newClient(effective)
 	default:
 		return nil, nil
@@ -1969,56 +1619,15 @@ func (s *TenantSandboxConfigService) sweepAfterWrite(
 	}
 }
 
-// sandboxConfigEndpoints returns every non-empty tenant-supplied URL.
-func sandboxConfigEndpoints(cfg *types.TenantSandboxConfig) []string {
-	if cfg == nil {
-		return nil
-	}
-	var endpoints []string
-	if cfg.Cube != nil {
-		for _, raw := range []string{cfg.Cube.APIURL, cfg.Cube.ProxyURL} {
-			if raw != "" {
-				endpoints = append(endpoints, raw)
-			}
-		}
-	}
-	if cfg.E2B != nil && cfg.E2B.APIURL != "" {
-		endpoints = append(endpoints, cfg.E2B.APIURL)
-	}
-	return endpoints
-}
-
 // sandboxConfigHasSecrets reports whether cfg carries any value that must be
 // encrypted at rest.
 func sandboxConfigHasSecrets(cfg *types.TenantSandboxConfig) bool {
 	if cfg == nil {
 		return false
 	}
-	if cfg.Cube != nil && cfg.Cube.APIKey != "" {
-		return true
-	}
-	if cfg.E2B != nil && cfg.E2B.APIKey != "" {
-		return true
-	}
 	for _, value := range cfg.EnvVars {
 		if value != "" {
 			return true
-		}
-	}
-	if cfg.Network != nil {
-		for _, rule := range cfg.Network.CubeRules {
-			for _, inject := range rule.Inject {
-				if inject.Secret != "" {
-					return true
-				}
-			}
-		}
-		for _, rule := range cfg.Network.E2BHostRules {
-			for _, value := range rule.Headers {
-				if value != "" {
-					return true
-				}
-			}
 		}
 	}
 	return false

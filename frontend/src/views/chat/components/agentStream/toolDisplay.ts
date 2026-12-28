@@ -16,7 +16,6 @@ import {
 } from '../../../../utils/skillToolDisplay.ts';
 import { previewShellCommand } from '../../../../utils/shellExecResult.ts';
 import { parseWikiToolReferences } from '../../../../utils/wikiToolReferences.ts';
-import { browserToolTitle } from '../../../../utils/browserToolDisplay.ts';
 import { delegateAgentAction } from '../../../../utils/collaborationDisplay.ts';
 import type { DisplayType } from '../../../../types/tool-results.ts';
 
@@ -64,7 +63,6 @@ export const TOOL_NAME_KEYS: Record<string, string> = {
   edit_sandbox_file: 'agentStream.tools.editSandboxFile',
   shell_exec: 'agentStream.tools.shellExec',
   shell_exec_async: 'agentStream.tools.shellExec',
-  local_browser: 'localBrowser.local',
   data_analysis: 'agentStream.tools.dataAnalysis',
   data_schema: 'agentStream.tools.dataSchema',
   database_query: 'agentStream.tools.databaseQuery',
@@ -613,7 +611,6 @@ export const skillScriptCommandLabel = (event: any): string => {
 };
 
 export const getToolDescription = (t: Translator, event: any): string => {
-  if (event.tool_name === 'local_browser') return browserToolTitle(t as any, event);
   if (event.pending) {
     if (event.tool_name === 'image_analysis') return t('agentStream.toolStatus.imageAnalyzing');
     if (event.tool_name === 'attachment_parsing') return t('agentStream.toolStatus.attachmentParsing');
@@ -677,7 +674,6 @@ export const getToolDescription = (t: Translator, event: any): string => {
 };
 
 export const getToolTitle = (t: Translator, event: any): string => {
-  if (event.tool_name === 'local_browser') return browserToolTitle(t as any, event);
   const mcpTitle = getMcpToolTitle(t as any, event);
   if (mcpTitle) return mcpTitle;
   const catalogTitle = getCatalogToolTitle(t as any, event);

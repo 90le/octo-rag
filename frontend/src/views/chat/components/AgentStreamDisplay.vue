@@ -234,8 +234,7 @@
 
                   <div v-if="isEventExpanded(event.tool_call_id) && !event.pending && hasExpandableResults(event)"
                     class="action-details">
-                    <BrowserToolDetails v-if="event.tool_name === 'local_browser'" :event="event" />
-                    <div v-else-if="resolveToolDisplayType(event)" class="tool-result-wrapper">
+                    <div v-if="resolveToolDisplayType(event)" class="tool-result-wrapper">
                       <ToolResultRenderer :display-type="resolveToolDisplayType(event)" :tool-data="event.tool_data"
                         :output="toolResultOutput(event)" :arguments="event.arguments" :success="event.success" />
                     </div>
@@ -589,8 +588,7 @@
 
                 <div v-if="isEventExpanded(event.tool_call_id) && !event.pending && hasExpandableResults(event)"
                   class="action-details">
-                  <BrowserToolDetails v-if="event.tool_name === 'local_browser'" :event="event" />
-                  <div v-else-if="resolveToolDisplayType(event)" class="tool-result-wrapper">
+                  <div v-if="resolveToolDisplayType(event)" class="tool-result-wrapper">
                     <ToolResultRenderer :display-type="resolveToolDisplayType(event)" :tool-data="event.tool_data"
                       :output="toolResultOutput(event)" :arguments="event.arguments" :success="event.success" />
                   </div>
@@ -726,7 +724,6 @@ import ChatCitationFloat from '@/components/ChatCitationFloat.vue';
 import picturePreview from '@/components/picture-preview.vue';
 import ChatArtifactsDrawer from './ChatArtifactsDrawer.vue';
 import ChatMemoryStep from './ChatMemoryStep.vue';
-import BrowserToolDetails from './BrowserToolDetails.vue';
 
 import MarkdownBlockList from './agentStream/MarkdownBlockList.vue';
 import AgentAnswerToolbar from './agentStream/AgentAnswerToolbar.vue';

@@ -102,9 +102,8 @@ var SystemSettingsPanels = map[string]openPageSection{
 
 // ToolboxSections are the toolbox's tools.
 var ToolboxSections = map[string]openPageSection{
-	"skills":            {"技能管理", "Skill Management"},
-	"mcp":               {"MCP 服务", "MCP services"},
-	"browserconnection": {"浏览器连接", "Browser connection"},
+	"skills": {"技能管理", "Skill Management"},
+	"mcp":    {"MCP 服务", "MCP services"},
 }
 
 func sectionKeys(sections map[string]openPageSection) string {

@@ -33,7 +33,7 @@ export default {
   toolbox: {
     unavailable: 'No tools are available in the current workspace.',
     title: 'Toolbox',
-    description: 'Manage skills, external tools, and browser connections for your agents.'
+    description: 'Manage skills and external tools for your agents.'
   },
   resourceSort: {
     title: 'Sort',

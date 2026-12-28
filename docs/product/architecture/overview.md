@@ -14,7 +14,7 @@
 6. **来源用途与源码只读边界**：源码默认不向量化、不自动执行；旧版 Office 按文件魔数内容识别并在无网隔离下转换（隔离不可用即失败，不降级无保护转换）。
 7. **删除失败保持可见可重试**：单次删除中途失败须回到「失败」状态并写明原因，不得永久滞留「删除中」；删除数据源或知识库绝不删除原始宿主机目录或远端仓库。
 8. **会话产物与投递统一通道**：Octo 明确创建且暂不发送时，仅在原授权下登记本轮沙箱成品，禁止发送。明确仅留沙箱时不登记。文本与二进制产物走同一登记与投递链，严禁按文件格式新增独立工具或开关；会话成品投递目标固定为原会话。仅获准的企业开放知识原件可按独立授权向经复验的内部目标发送，不继承项目和会话附件。结果不确定时禁止自动重发导致重复投递。
-9. **沙箱与能力独立授权**：`allow_sandbox_shell`、`allow_sandbox_skills`、`allow_file_delivery`、联网、MCP 与本机浏览器各自独立布尔授权；Skill 只提供流程不是权限；旧 `allow_generated_files` 迁移不得自动扩权。沙箱私网端点需要部署与租户双方授权，保存配置和查询模板时只允许在原目标及请求范围内复用脱敏值。
+9. **沙箱与能力独立授权**：`allow_sandbox_shell`、`allow_sandbox_skills`、`allow_file_delivery`、联网与 MCP各自独立布尔授权；Skill 只提供流程不是权限；旧 `allow_generated_files` 迁移不得自动扩权。沙箱私网端点需要部署与租户双方授权，保存配置和查询模板时只允许在原目标及请求范围内复用脱敏值。
 10. **工具收敛与变更确认底线**：移除既有工具前须提供替代覆盖、兼容、迁移与回滚证据；群内维护变更须经原发起人预览确认且绑定操作编号、版本与过期时间。
 11. **回复与运营幂等审计**：IM 消息先入 `octo_message_inbox` 再执行，发送重试不重跑模型；人工回复与运营报告外发须重验当前权限并留审计回执。
 12. **四层验收严格分离**：源码检查、自动化测试、隔离环境验收与真实环境验收必须分开汇报，严禁以 `HTTP 200` 或单测通过替代真实端到端验收。
@@ -38,7 +38,7 @@ Octo 基于 Tencent/WeKnora v0.8.3（Go 模块路径保持 `github.com/Tencent/W
 | `internal/octointegration/` | 群/子区范围、Bot 连接、目录授权、好友校验与外部转询持久层 | Octo 新增 |
 | `internal/application/service/`、`repository/` | 业务服务、工作区策略、项目存储与智能体按 `dig.In` 分域装配 | 上游核心 + Octo 扩展 |
 | `internal/agent/`、`internal/answerevidence/` | 智能体引擎、策略（`policy/`）、HITL（`hitl/`）、协作（`collaboration/`）与证据契约 | 上游核心 + Octo 扩展 |
-| `internal/sandbox/` | Docker/Cube/E2B 沙箱执行、`im_policy.go`、`im_binding.go`、`skill_paths.go` | 上游核心 + Octo 隔离 |
+| `internal/sandbox/` | Docker 沙箱执行、`im_policy.go`、`im_binding.go`、`skill_paths.go` | 上游核心 + Octo 隔离 |
 | `internal/datasource/`、`internal/sourceloc/` | GitHub 私有缓存与源码快照、服务器资料空间、Nextcloud/Feishu/Confluence | 上游核心 + Octo 扩展 |
 | `internal/brand/`、`internal/productdocs/` | 品牌常量与内置产品文档索引（`docs/octo_guides.go`） | Octo 新增 |
 | `frontend/src/views/integrations/`、`agent/editor/` | 渠道接入、知识运营工作台、智能体分域编辑器与聊天交互卡片 | Octo 新增/重构 |

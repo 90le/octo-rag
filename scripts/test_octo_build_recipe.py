@@ -28,11 +28,10 @@ class RenderAndAnchors(unittest.TestCase):
     def test_stages_and_cache_parser_render(self):
         before, final_b = split_stages(self.source)
         after, final_a = split_stages(rendered := recipe.render(self.source))
-        self.assertEqual(sorted(before), ["browserskill", "builder"]); self.assertEqual(sorted(after), sorted(before))
-        for name in ("browserskill", "builder"):
-            lines = after[name]; idx = [i for i, l in enumerate(lines) if l == ANCHOR]
-            self.assertEqual(len(idx), 1); self.assertEqual(lines[idx[0] + 1], RUST_MIRRORS)
-            self.assertTrue(lines[idx[0] + 2].startswith("RUN mkdir -p /usr/local/cargo && printf "))
+        self.assertEqual(sorted(before), ["builder"]); self.assertEqual(sorted(after), sorted(before))
+        lines = after["builder"]; idx = [i for i, l in enumerate(lines) if l == ANCHOR]
+        self.assertEqual(len(idx), 1); self.assertEqual(lines[idx[0] + 1], RUST_MIRRORS)
+        self.assertTrue(lines[idx[0] + 2].startswith("RUN mkdir -p /usr/local/cargo && printf "))
         self.assertNotIn(RUST_MIRRORS, final_a)
         self.assertEqual([l.replace(APT_MIRROR, "apt-get update") for l in final_a], final_b)
         self.assertEqual(rendered.count("apt-get update"), rendered.count(APT_MIRROR))
@@ -42,8 +41,8 @@ class RenderAndAnchors(unittest.TestCase):
 
     def test_synthetic_anchors(self):
         syn = lambda n: "FROM base\nRUN apt-get update\n" + (ANCHOR + "\nRUN true\n") * n
-        self.assertEqual(recipe.render(syn(2)).count(RUST_MIRRORS), 2)
-        for bad in (0, 1, 3):
+        self.assertEqual(recipe.render(syn(1)).count(RUST_MIRRORS), 1)
+        for bad in (0, 2, 3):
             with self.assertRaises(ValueError): recipe.render(syn(bad))
 
 

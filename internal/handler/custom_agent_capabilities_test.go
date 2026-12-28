@@ -10,6 +10,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/middleware"
+	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -28,6 +29,7 @@ func (p *previewWorkspacePolicy) WorkspaceScriptsDisabled(_ context.Context, ten
 }
 
 func TestAgentCapabilityPreviewReadsOnlyVerifiedGrants(t *testing.T) {
+	t.Setenv(sandbox.DockerBackendEnabledEnv, "true")
 	a := &types.CustomAgent{ID: "entry", CreatedBy: "owner", TenantID: 7, Config: types.CustomAgentConfig{
 		AgentMode: types.AgentModeSmartReasoning, MCPSelectionMode: "all", WebSearchEnabled: true,
 		SkillsSelectionMode: "selected", SelectedSkills: []string{"brief"},
@@ -89,7 +91,7 @@ func TestAgentCapabilityPreviewReadsOnlyVerifiedGrants(t *testing.T) {
 	a.Config.ManagedSandbox = &types.ManagedSandboxSelection{Profile: "data", CandidateIDs: []string{"candidate"}}
 	require.False(t, preview("channel=web", http.StatusOK).SandboxEnabled)
 	for _, id := range []string{"base", "candidate"} {
-		backends[id] = &types.TenantSandboxConfigEntity{TenantID: 7, ID: id, SandboxType: "e2b", Config: &types.TenantSandboxConfig{SandboxType: "e2b", ManagedProfile: "data", E2B: &types.E2BSandboxConfig{TemplateID: "approved"}}}
+		backends[id] = &types.TenantSandboxConfigEntity{TenantID: 7, ID: id, SandboxType: "docker", Config: &types.TenantSandboxConfig{SandboxType: "docker", ManagedProfile: "data", Docker: &types.DockerSandboxConfig{Image: "approved@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}
 	}
 	require.True(t, preview("channel=web", http.StatusOK).SandboxEnabled)
 	backends["candidate"].TenantID = 8

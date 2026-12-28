@@ -18,10 +18,6 @@ export function resolveWidgetRequest(url, base = '/') {
   return prefix + widgetPath + url.slice(path.length)
 }
 
-const novncName = '@novnc/novnc'
-const novncSource = 'https://github.com/novnc/noVNC/archive/refs/tags/v1.7.0.tar.gz'
-const novncPackage = 'https://registry.npmjs.org/@novnc/novnc/-/novnc-1.7.0.tgz'
-
 function readText(file) {
   const text = readFileSync(file, 'utf8').replaceAll('\r\n', '\n')
   if (!text.trim()) throw new Error(`Empty license input or build output: ${file}`)
@@ -55,24 +51,6 @@ export function projectLicenseBanner() {
   )
 }
 
-function readNovncNotices() {
-  const packageDir = join(frontend, 'node_modules', novncName)
-  const { version } = JSON.parse(readText(join(packageDir, 'package.json')))
-  if (version !== '1.7.0') {
-    throw new Error(`Review the noVNC license and matching source link before bundling ${novncName}@${version}`)
-  }
-  const files = ['LICENSE.txt', 'AUTHORS', 'vendor/pako/LICENSE',
-    ...readdirSync(join(packageDir, 'docs'))
-      .filter((name) => name.startsWith('LICENSE.')).sort().map((name) => `docs/${name}`),
-  ]
-  return [
-    `${novncName} ${version} (MPL-2.0 and accompanying licenses)`,
-    `Corresponding source for the unmodified noVNC code: ${novncSource}`,
-    `Exact npm package used for this build: ${novncPackage}`,
-    ...files.map((file) => `${file}\n${readText(join(packageDir, file)).trim()}`),
-  ].join('\n\n')
-}
-
 export function distributionLicenses() {
   return {
     name: 'weknora-distribution-licenses',
@@ -84,13 +62,10 @@ export function distributionLicenses() {
         throw new Error('The vendored TDesign icon sprite changed. Review its source and license before bundling it.')
       }
       const spriteLicense = readText(join(frontend, 'licenses/TDesign-Icons-MIT.txt')).trim()
-      const browserSkill = readText(join(frontend, 'src/assets/browserskill/LICENSE')).trim()
       const projectNotices = [
         `WeKnora (MIT)\n\n${readProjectLicense()}`,
-        `BrowserSkill logo\n\n${browserSkill}`,
         `TDesign Icons 0.4.1 static sprite\n` +
         `Source: https://tdesign.gtimg.com/icon/0.4.1/fonts/index.js\n\n${spriteLicense}`,
-        readNovncNotices(),
         ...readPackageNotices(bundle),
         `Licenses of bundled npm packages: /${npmNoticePath}`,
       ].join('\n\n')
@@ -121,9 +96,7 @@ function readPackageNotices(bundle) {
       const relative = path.slice(position + marker.length)
       const [scopeOrName, name] = relative.split('/')
       const packageName = scopeOrName.startsWith('@') ? `${scopeOrName}/${name}` : scopeOrName
-      if (packageName !== novncName) {
-        roots.add(path.slice(0, position + marker.length) + packageName)
-      }
+      roots.add(path.slice(0, position + marker.length) + packageName)
     }
   }
   return [...roots].sort().flatMap((root) => {
@@ -139,10 +112,8 @@ function readPackageNotices(bundle) {
 export function verifyDistributionLicenses(directory = join(frontend, 'dist')) {
   const report = readText(join(directory, projectNoticePath))
   const npmReport = readText(join(directory, npmNoticePath))
-  if (!report.includes(readProjectLicense()) || !report.includes('BrowserSkill logo') ||
-      !report.includes('TDesign Icons 0.4.1') || !report.includes(novncSource) ||
-      !report.includes('Mozilla Public License Version 2.0') ||
-      !npmReport.includes('## @novnc/novnc - 1.7.0 (MPL-2.0)')) {
+  if (!report.includes('WeKnora (MIT)') || !report.includes(readProjectLicense()) ||
+      !report.includes('TDesign Icons 0.4.1') || !npmReport.includes('## tdesign-vue-next - ')) {
     throw new Error(`Incomplete browser license bundle in ${directory}`)
   }
   const banner = projectLicenseBanner().trimEnd()

@@ -341,7 +341,7 @@ func TestPruneSupersededSnapshotsSkipsAConfigBuiltByAnotherAccount(t *testing.T)
 	old := fx.now.Add(-2 * time.Hour)
 	fx.live("snap-live")
 	fx.superseded("sk-1", "snap-old", "", old)
-	fx.configs.entity.Config.E2B.APIKey = "rotated-key"
+	fx.configs.entity.Config.Docker.TLSCertPath = "rotated-key"
 
 	n, err := fx.svc.PruneSupersededSnapshots(context.Background())
 
@@ -398,7 +398,7 @@ func TestPruneSupersededSnapshotsRetriesWhenSnapshotStillInUse(t *testing.T) {
 	fx.live("snap-live")
 	fx.superseded("sk-1", "snap-old", "", old)
 	fx.provider.deleteErr = sandbox.NewRemoteError(
-		sandbox.SandboxTypeE2B, "DeleteSnapshot", sandbox.RemoteErrorKindConflict,
+		sandbox.SandboxTypeDocker, "DeleteSnapshot", sandbox.RemoteErrorKindConflict,
 		"cannot delete template because there are paused sandboxes using it", nil,
 	)
 
@@ -436,7 +436,7 @@ func TestPruneSupersededSnapshotsTreatsMissingProviderSnapshotAsDeleted(t *testi
 func TestPruneSupersededSnapshotsHonoursALongerConfiguredSandboxTTL(t *testing.T) {
 	fx := newReaperFixture(t)
 	fx.svc.snapshotRetention = time.Hour
-	fx.configs.entity.Config.E2B.E2BSandboxTTLSeconds = int((48 * time.Hour).Seconds())
+	fx.configs.entity.Config.Docker.IdleTTLSeconds = int((48 * time.Hour).Seconds())
 	young := fx.now.Add(-25 * time.Hour)
 	old := fx.now.Add(-50 * time.Hour)
 	fx.live("snap-live")
@@ -660,17 +660,15 @@ type reaperFixture struct {
 func newReaperFixture(t *testing.T) *reaperFixture {
 	t.Helper()
 	now := time.Date(2026, 8, 20, 12, 0, 0, 0, time.UTC)
-	fingerprint := sandbox.SkillImageFingerprint("e2b", "key-1", "https://e2b.example")
+	fingerprint := sandbox.SkillImageFingerprint("docker", "key-1", "unix:///var/run/docker.sock")
 	skills := &reaperSkillStore{rows: map[string]*types.TenantSkillEntity{}}
 	configs := &reaperConfigStore{
 		entity: &types.TenantSandboxConfigEntity{
 			ID: "cfg-1", TenantID: 7,
-			SandboxType: string(sandbox.SandboxTypeE2B),
+			SandboxType: string(sandbox.SandboxTypeDocker),
 			Config: &types.TenantSandboxConfig{
-				SandboxType: string(sandbox.SandboxTypeE2B),
-				E2B: &types.E2BSandboxConfig{
-					APIURL: "https://e2b.example", APIKey: "key-1", TemplateID: "base-template",
-				},
+				SandboxType: string(sandbox.SandboxTypeDocker),
+				Docker:      &types.DockerSandboxConfig{Host: "unix:///var/run/docker.sock", TLSCertPath: "key-1", Image: "base-template"},
 				SkillImage: &types.SkillImageConfig{
 					SnapshotID: "snap-other", OwnerFingerprint: fingerprint,
 				},
@@ -1091,7 +1089,7 @@ func (p *reaperSnapshotProvider) Execute(context.Context, *sandbox.ExecuteConfig
 }
 func (p *reaperSnapshotProvider) Cleanup(context.Context) error { return nil }
 func (p *reaperSnapshotProvider) GetSandbox() sandbox.Sandbox   { return nil }
-func (p *reaperSnapshotProvider) GetType() sandbox.SandboxType  { return sandbox.SandboxTypeE2B }
+func (p *reaperSnapshotProvider) GetType() sandbox.SandboxType  { return sandbox.SandboxTypeDocker }
 
 type reapableDockerProvider struct {
 	*reaperSnapshotProvider
@@ -1271,14 +1269,14 @@ func TestRunDockerIdleReaperInvokesReapStaleRunningContainers(t *testing.T) {
 	activeDocker := &reapableDockerProvider{reaperSnapshotProvider: &reaperSnapshotProvider{}}
 	cordonedDocker := &reapableDockerProvider{reaperSnapshotProvider: &reaperSnapshotProvider{}}
 	policyDocker := &reapableDockerProvider{reaperSnapshotProvider: &reaperSnapshotProvider{}}
-	e2bProvider := &reaperSnapshotProvider{}
+	disabledProvider := &reaperSnapshotProvider{}
 
 	configs := &multiConfigReaperStore{
 		configs: []*types.TenantSandboxConfigEntity{
 			{ID: "cfg-docker", TenantID: 7, Name: "docker", SandboxType: string(sandbox.SandboxTypeDocker)},
 			{ID: "cfg-cordoned", TenantID: 7, Name: "cordoned", SandboxType: string(sandbox.SandboxTypeDocker), CordonedAt: &now},
 			{ID: "cfg-policy", TenantID: 7, Name: types.SandboxWorkspacePolicyConfigName, SandboxType: string(sandbox.SandboxTypeDocker)},
-			{ID: "cfg-e2b", TenantID: 7, Name: "e2b", SandboxType: string(sandbox.SandboxTypeE2B)},
+			{ID: "cfg-disabled", TenantID: 7, Name: "disabled", SandboxType: string(sandbox.SandboxTypeDisabled)},
 		},
 	}
 	resolver := &configRoutingResolver{
@@ -1286,7 +1284,7 @@ func TestRunDockerIdleReaperInvokesReapStaleRunningContainers(t *testing.T) {
 			"cfg-docker":   activeDocker,
 			"cfg-cordoned": cordonedDocker,
 			"cfg-policy":   policyDocker,
-			"cfg-e2b":      e2bProvider,
+			"cfg-disabled": disabledProvider,
 		},
 	}
 	svc := NewTenantSkillService(
