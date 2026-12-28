@@ -38,6 +38,24 @@ func TestSandboxPreparationDiagnosticUsesOnlySafeLabels(t *testing.T) {
 	}
 }
 
+func checkSandboxFallbackGuidance(ctx context.Context, t *testing.T) {
+	t.Helper()
+	st := imTurnStateFromContext(ctx)
+	if st == nil || !st.sandboxUnavailable || strings.Count(st.executionContext, sandboxUnavailableGuidance) != 1 {
+		t.Fatal("expected one internal sandbox degradation instruction")
+	}
+	for _, answer := range []string{"知识答案", "  请补充信息。\n", "本轮无法执行终端命令。"} {
+		if got := appendSandboxUnavailableNotice(ctx, answer); got != answer {
+			t.Fatalf("non-empty answer changed: %q", got)
+		}
+	}
+	for _, answer := range []string{"", " \n\t", " " + imNoAnswerFallback + "\n"} {
+		if got := appendSandboxUnavailableNotice(ctx, answer); got != sandboxUnavailableNotice {
+			t.Fatalf("empty answer missing fallback: %q", got)
+		}
+	}
+}
+
 func TestMissingNamedSandboxFallsBackWithoutGrant(t *testing.T) {
 	for _, request := range []types.IMSandboxRequests{{Shell: true}, {Skills: true}, {Shell: true, Skills: true}} {
 		ctx := types.WithIMKnowledgeScope(context.Background(), []string{"allowed-kb"})
@@ -56,9 +74,7 @@ func TestMissingNamedSandboxFallsBackWithoutGrant(t *testing.T) {
 			config.SandboxConfigID != "" || config.SkillsEnabled {
 			t.Fatalf("unexpected authority after fallback: %+v", config)
 		}
-		if !strings.Contains(appendSandboxUnavailableNotice(degraded, "知识答案"), sandboxUnavailableNotice) {
-			t.Fatal("fallback notice missing")
-		}
+		checkSandboxFallbackGuidance(degraded, t)
 		if missingSandboxFallback(ctx, false) != ctx {
 			t.Fatal("fallback masked a missing grant for a named sandbox")
 		}
@@ -94,11 +110,8 @@ func TestSandboxPreparationFailureRetainsOnlyKnowledgeAuthority(t *testing.T) {
 		config.SkillsEnabled {
 		t.Fatalf("unexpected degraded config: %+v", config)
 	}
-	answer := appendSandboxUnavailableNotice(degraded, "知识答案")
-	if !strings.Contains(answer, "知识答案") || !strings.Contains(answer, sandboxUnavailableNotice) ||
-		appendSandboxUnavailableNotice(degraded, answer) != answer {
-		t.Fatalf("incorrect notice: %q", answer)
-	}
+	checkSandboxFallbackGuidance(degraded, t)
+	checkSandboxFallbackGuidance(withIMTurnState(degraded, markSandboxUnavailable), t)
 	if _, ok := types.IMSandboxGrantFromContext(ctx); !ok {
 		t.Fatal("parent context was changed")
 	}
@@ -137,7 +150,17 @@ func TestSandboxFallbackDeliversKnowledgeAnswerInBothOutputModes(t *testing.T) {
 					event.Event{Type: event.EventAgentComplete, Data: event.AgentCompleteData{FinalAnswer: "知识答案"}},
 				)
 			})
-			checkQAExitResult(t, result, stream, false, "知识答案\n\n"+sandboxUnavailableNotice)
+			checkQAExitResult(t, result, stream, false, "知识答案")
+			empty := startQAExitHandler(ctx, stream, true, func(context.Context, *event.EventBus) error {
+				return nil
+			})
+			checkQAExitResult(t, empty, stream, false, sandboxUnavailableNotice)
+			if got := formatIMOutboundAnswerOrFallback(ctx, "", nil); got != sandboxUnavailableNotice {
+				t.Fatalf("unexpected empty outbound answer: %q", got)
+			}
+			if got := formatIMOutboundAnswerOrFallback(ctx, "知识答案", nil); got != "知识答案" {
+				t.Fatalf("outbound answer changed: %q", got)
+			}
 		})
 	}
 }
@@ -184,7 +207,7 @@ func TestSandboxPreparationSuccessPreservesGrant(t *testing.T) {
 		t.Fatalf("successful preparation failed: %v", err)
 	}
 	if _, ok := types.IMSandboxGrantFromContext(prepared); !ok ||
-		appendSandboxUnavailableNotice(prepared, "ok") != "ok" {
+		appendSandboxUnavailableNotice(prepared, "ok") != "ok" || appendSandboxUnavailableNotice(prepared, "") != "" {
 		t.Fatal("successful preparation changed authority or added a notice")
 	}
 }

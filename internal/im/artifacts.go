@@ -385,6 +385,8 @@ func (s *Service) beginIMArtifactTurn(ctx context.Context, req *qaRequest) conte
 				instruction += "沙箱生成的成品放入 /workspace/output/ 并核对文件非空，不要重复生成已暂存的文件。"
 			}
 		}
+	} else if hasSandbox {
+		instruction = "若本轮经多轮上下文确认需生成文件交付，请将成品统一放入 /workspace/output/ 并在结束前核对非空，切勿虚报投递结果。"
 	}
 	t := &imArtifactTurn{
 		collector:       s.artifactCollector,
@@ -505,6 +507,18 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 	if st != nil {
 		t = st.artifactTurn
 		saveOnly = st.saveOnly
+		if stage := st.textOutput; stage != nil && !saveOnly {
+			stage.mu.Lock()
+			held := stage.heldByTool
+			stage.mu.Unlock()
+			if held {
+				saveOnly = true
+				if t != nil {
+					t.saveOnly = true
+				}
+				ctx = withHeldOutputReceipt(ctx)
+			}
+		}
 	}
 	scope := imTurnClaimScope(st != nil && st.fileRequest)
 	if t != nil {

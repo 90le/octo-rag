@@ -36,7 +36,6 @@ type fileDeliverySink struct {
 	send      shared.ReportSink
 	validate  func(context.Context) error
 	attempts  map[string]bool
-	names     map[string]bool
 	unknown   map[string]bool
 	delivered map[string]bool
 	files     []deliveredTextFile
@@ -113,7 +112,7 @@ func WithFileDeliverySink(ctx context.Context, sink shared.ReportSink, validate 
 	}
 	return shared.WithTurnCarrier(ctx, func(c *shared.TurnCarrier) {
 		c.FileDeliverySink = &fileDeliverySink{
-			send: sink, validate: validate, attempts: map[string]bool{}, names: map[string]bool{},
+			send: sink, validate: validate, attempts: map[string]bool{},
 			unknown: map[string]bool{}, delivered: map[string]bool{},
 		}
 	})
@@ -242,7 +241,7 @@ func (*legacyMarkdownFileTool) Execute(ctx context.Context, args json.RawMessage
 	}
 	decoder := json.NewDecoder(bytes.NewReader(args))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&input) != nil {
+	if !utf8.Valid(args) || decoder.Decode(&input) != nil {
 		return shared.ToolResult(nil, shared.ArgumentError("Invalid legacy file arguments."))
 	}
 	var extra any
@@ -267,8 +266,11 @@ func (*fileDeliveryTool) Name() string { return "deliver_text_file" }
 
 // Description returns the tool description for the model.
 func (*fileDeliveryTool) Description() string {
-	return "Create a small UTF-8 text file only when explicitly requested. A save-only request stages it without sending. " +
-		"Use the requested filename and complete text with relevant source references. For binary files, " +
+	return "Use when the user wants a small UTF-8 text file created, saved, or delivered in this conversation, " +
+		"including multi-turn follow-ups. Do not call for ordinary Q&A when no file was requested. " +
+		"Honor the user's filename, format, save-only and do-not-send instructions. Set save_only=true to stage " +
+		"without sending whenever the user asked to save only, including in an earlier turn of this conversation. " +
+		"Provide complete text with relevant source references. For binary files, " +
 		"generate them in the session sandbox output directory instead. Do not choose a recipient or " +
 		"read a server path. Only claim delivery after success."
 }
@@ -277,7 +279,8 @@ func (*fileDeliveryTool) Description() string {
 func (*fileDeliveryTool) Parameters() json.RawMessage {
 	return json.RawMessage(`{"type":"object","additionalProperties":false,"properties":` +
 		`{"name":{"type":"string","minLength":1,"description":"File name with extension, without a path."},` +
-		`"content":{"type":"string","minLength":1,"description":"Complete UTF-8 text content."}},` +
+		`"content":{"type":"string","minLength":1,"description":"Complete UTF-8 text content."},` +
+		`"save_only":{"type":"boolean","description":"Set true to stage the file without sending whenever the user asked to save only (including in an earlier turn of this conversation)."}},` +
 		`"required":["name","content"]}`)
 }
 
@@ -289,23 +292,27 @@ func (*fileDeliveryTool) Execute(ctx context.Context, args json.RawMessage) (*ty
 	}
 	carrier, carrierOK := shared.TurnCarrierFromContext(ctx)
 	legacyCall := carrierOK && carrier.LegacyMarkdownCall
-	saveOnly := !legacyCall && types.WantsFileSaveOnly(p.MessageText)
-	if !saveOnly && !types.ExplicitlyRequestsFile(p.MessageText) {
-		return shared.ToolResult(nil, shared.ArgumentError("The user must explicitly request a file or attachment."))
+	if types.ExplicitlyProhibitsPersistence(p.MessageText) {
+		return shared.ToolResult(nil, shared.ArgumentError("The user prohibited saving files for this message."))
+	}
+	promptSaveOnly := !legacyCall && types.WantsFileSaveOnly(p.MessageText)
+	if !promptSaveOnly && types.ExplicitlyProhibitsFileDelivery(p.MessageText) {
+		return shared.ToolResult(nil, shared.ArgumentError("The user prohibited file delivery for this message."))
 	}
 	var input struct {
-		Name    string `json:"name"`
-		Content string `json:"content"`
+		Name     string `json:"name"`
+		Content  string `json:"content"`
+		SaveOnly bool   `json:"save_only"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(args))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&input) != nil {
+	if !utf8.Valid(args) || decoder.Decode(&input) != nil {
 		return shared.ToolResult(nil, shared.ArgumentError("Supply exactly one object with a file name and text content."))
 	}
 	var extra any
 	name := strings.TrimSpace(input.Name)
 	if decoder.Decode(&extra) != io.EOF || name == "" || name == "." || name != path.Base(name) ||
-		strings.ContainsAny(name, "\\\r\n\x00") || path.Ext(name) == "" || len(name) > 255 ||
+		strings.ContainsAny(input.Name, "\\\r\n\x00") || strings.Contains(name, "..") || path.Ext(name) == "" || len(name) > 255 ||
 		!utf8.ValidString(name) || !utf8.ValidString(input.Content) ||
 		strings.ContainsRune(input.Content, 0) || strings.TrimSpace(input.Content) == "" || len(input.Content) > 1<<20 {
 		return shared.ToolResult(
@@ -313,16 +320,23 @@ func (*fileDeliveryTool) Execute(ctx context.Context, args json.RawMessage) (*ty
 			shared.ArgumentError("Use a plain file name with extension and nonempty UTF-8 content up to 1 MiB."),
 		)
 	}
+	saveOnly := !legacyCall && (promptSaveOnly || input.SaveOnly)
 	legacyMode := p.AllowGeneratedFiles && strings.EqualFold(path.Ext(name), ".md") &&
-		(!p.AllowFileDelivery || legacyCall || (!saveOnly && !p.IsDirect && !types.MentionsArtifactName(p.MessageText, name) &&
-			!types.NamedArtifactInText.MatchString(p.MessageText)))
+		(!p.AllowFileDelivery || legacyCall)
 	if legacyMode {
+		if !saveOnly && !types.ExplicitlyRequestsFile(p.MessageText) {
+			return shared.ToolResult(nil, shared.ArgumentError("The user must explicitly request a file or attachment."))
+		}
 		name = "knowledge-summary.md"
 	} else if !p.AllowFileDelivery {
 		return shared.ToolResult(nil, shared.ErrDenied)
-	} else if !p.IsDirect && ((!saveOnly && !types.WantsExplicitFileSend(p.MessageText)) || (types.HasNamedArtifact(p.MessageText) &&
-		!types.MentionsArtifactName(p.MessageText, name)) || !types.MatchesRequestedArtifactType(p.MessageText, name)) {
-		return shared.ToolResult(nil, shared.ArgumentError("In a group, request the file to send."))
+	}
+	if !legacyMode && !p.IsDirect {
+		target := types.FileDeliveryTargetText(p.MessageText)
+		if (types.HasNamedDeliveryTarget(p.MessageText) && !types.MentionsArtifactName(target, name)) ||
+			!types.MatchesRequestedArtifactType(target, name) {
+			return shared.ToolResult(nil, shared.ArgumentError("Use the filename and format selected by the user."))
+		}
 	}
 	ext := strings.ToLower(path.Ext(name))
 	switch ext {
@@ -355,8 +369,7 @@ func (*fileDeliveryTool) Execute(ctx context.Context, args json.RawMessage) (*ty
 	hash := sha256.Sum256([]byte(input.Content))
 	attempt := name + "\x00" + hex.EncodeToString(hash[:])
 	if state.closed || state.attempts[attempt] || state.unknown[name] || len(state.attempts) >= 5 ||
-		(legacyMode && len(state.attempts) != 0) ||
-		(state.names[name] && !types.RequestsMultipleVersions(p.MessageText)) {
+		(legacyMode && len(state.attempts) != 0) {
 		return shared.ToolResult(nil, errors.New("this file was already attempted or the per-message limit was reached"))
 	}
 	ctx, err = WithCurrentFileDeliveryAuthority(ctx, !legacyMode)
@@ -364,8 +377,10 @@ func (*fileDeliveryTool) Execute(ctx context.Context, args json.RawMessage) (*ty
 		return shared.ToolResult(nil, err)
 	}
 	state.attempts[attempt] = true
-	state.names[name] = true
-	file := &shared.ReportArtifact{Name: name, Content: input.Content, ContentType: contentType}
+	file := &shared.ReportArtifact{Name: name, Content: input.Content, ContentType: contentType, SaveOnly: saveOnly}
+	if file.SaveOnly {
+		ctx = types.WithFileSaveOnly(ctx)
+	}
 	if err := state.send(ctx, file); err != nil {
 		if outcome, ok := err.(interface{ DeliveryOutcome() string }); ok &&
 			outcome.DeliveryOutcome() == "deferred" && ctx.Err() == nil &&
