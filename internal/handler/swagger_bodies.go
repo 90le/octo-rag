@@ -309,8 +309,7 @@ type SuggestedQuestionsData struct {
 }
 
 // PreferenceDefaults is the preference_defaults object on GET /auth/me.
-type PreferenceDefaults struct {
-}
+type PreferenceDefaults struct{}
 
 // CurrentUserCapabilities is the capabilities object on GET /auth/me.
 type CurrentUserCapabilities struct {

@@ -736,7 +736,7 @@ export default {
       deleteFailed: '删除失败',
       deleted: '已删除',
       forceDeleteTitle: '无法核实沙箱占用',
-      forceDeleteConfirm: '无法连接该后端核实是否仍有沙箱。若该后端已废弃，可强制删除这份配置；若只是暂时不可达，强制删除会让残留沙箱无人回收。仍要强制删除吗？',
+      forceDeleteConfirm: '请先在原服务商处清理全部实例、快照和存储。强制删除只会移除本地配置、会话绑定和技能安装记录，无法停止外部计费。确认已清理外部资源并删除配置吗？',
       forceDelete: '强制删除',
       disableScripts: '禁用沙箱执行',
       enableScripts: '启用沙箱执行',

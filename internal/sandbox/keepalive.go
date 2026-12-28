@@ -34,9 +34,7 @@ func keepAliverFrom(client RemoteSandboxClient) (RemoteSandboxKeepAliver, bool) 
 	return keeper, ok
 }
 
-var (
-	_ RemoteSandboxKeepAliver = (*DockerRemoteClient)(nil)
-)
+var _ RemoteSandboxKeepAliver = (*DockerRemoteClient)(nil)
 
 // keepAliveRefreshDivisor sets how often a caller refreshes: every TTL/3
 // (shared design §5), so two missed refreshes still land before expiry.

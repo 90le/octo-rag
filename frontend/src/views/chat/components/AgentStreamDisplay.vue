@@ -132,7 +132,7 @@
               />
 
               <!-- Tool Call Event (non-thinking) -->
-              <div v-else-if="event.type === 'tool_call'" class="tool-event">
+              <div v-else-if="event.type === 'tool_call' && event.tool_name !== 'local_browser'" class="tool-event">
                 <div class="action-card" :class="{
                   'action-pending': event.pending,
                   'action-error': event.success === false,
@@ -485,7 +485,7 @@
             </div>
 
             <!-- Tool Call Event (non-thinking) -->
-            <div v-else-if="event.type === 'tool_call'" class="tool-event">
+            <div v-else-if="event.type === 'tool_call' && event.tool_name !== 'local_browser'" class="tool-event">
               <div class="action-card" :class="{
                 'action-pending': event.pending,
                 'action-error': event.success === false,

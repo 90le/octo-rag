@@ -12,6 +12,8 @@ import (
 
 	"github.com/google/uuid"
 	"golang.org/x/sync/singleflight"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/Tencent/WeKnora/internal/application/repository"
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
@@ -102,10 +104,7 @@ func (e *SandboxesStillLiveError) Unwrap() error {
 // ErrSandboxInventoryUnverifiable is returned when the provider cannot be
 // reached to answer "does this config still own sandboxes?".
 //
-// It is deliberately distinct from ErrSandboxesStillLive: one means "there ARE
-// sandboxes, deal with them", the other means "we cannot tell". The second is
-// the only case a force delete may override, because an endpoint whose DNS
-// record is gone would otherwise make its config permanently undeletable.
+// For supported providers an unknown inventory blocks even a forced delete.
 var ErrSandboxInventoryUnverifiable = stderrors.New(
 	"cannot verify whether the sandbox config still owns sandboxes")
 
@@ -1018,12 +1017,8 @@ func (s *TenantSandboxConfigService) Update(
 // snapshots on its ledger cannot be destroyed. Agent references are permanent
 // state and are surfaced as warnings by callers, not blockers.
 //
-// force covers a skill snapshot that could not be destroyed. It does not
-// cover an inventory we could not list: an unreachable provider is not the
-// same as an empty one, and dropping the user-machine registry would make
-// directory cleanup treat those machines as already gone. Sandboxes we can
-// actually see, including user machines, still have to be dealt with through
-// their sessions.
+// For retired providers force attests that the administrator already cleaned
+// up external resources. For Docker it never overrides the inventory check.
 func (s *TenantSandboxConfigService) Delete(
 	ctx context.Context, tenantID uint64, id string, force bool,
 ) error {
@@ -1039,7 +1034,18 @@ func (s *TenantSandboxConfigService) Delete(
 	if types.IsSandboxWorkspacePolicyRow(entity) {
 		return apperrors.NewBadRequestError("workspace policy cannot be deleted here")
 	}
-	lease := &cordonLease{at: s.now()}
+	retired := entity.SandboxType == "cube" || entity.SandboxType == "e2b"
+	if retired {
+		if !force {
+			return fmt.Errorf("%w: %s is retired; confirm external cleanup of instances and snapshots before force=true",
+				ErrSandboxInventoryUnverifiable, entity.SandboxType)
+		}
+		if !matchesRetiredConfig(entity, entity.SandboxType) {
+			return ErrSandboxInventoryUnverifiable
+		}
+	}
+	// SetCordon persists UTC. Keep the same stamp for refresh, cleanup and deletion.
+	lease := &cordonLease{at: s.now().UTC()}
 	if err := s.repo.SetCordon(ctx, tenantID, id, lease.at); err != nil {
 		return err
 	}
@@ -1070,6 +1076,20 @@ func (s *TenantSandboxConfigService) Delete(
 
 	if err := s.keepCordon(ctx, tenantID, id, lease); err != nil {
 		return fail(err)
+	}
+	if retired {
+		if barrier != nil {
+			if err := barrier.Check(); err != nil {
+				return fail(err)
+			}
+		}
+		if err := s.deleteRetiredConfig(ctx, tenantID, id, entity.SandboxType, lease.at); err != nil {
+			return fail(err)
+		}
+		if barrier != nil {
+			barrier.Seal()
+		}
+		return nil
 	}
 	summaries, listErr := s.listSandboxes(ctx, entity.Config, tenantID, id)
 	if listErr != nil {
@@ -1105,6 +1125,83 @@ func (s *TenantSandboxConfigService) Delete(
 	if barrier != nil {
 		barrier.Seal()
 	}
+	return nil
+}
+
+// The indexed type and stored payload must not contradict each other.
+func matchesRetiredConfig(row *types.TenantSandboxConfigEntity, provider string) bool {
+	return row.SandboxType == provider && !types.IsSandboxWorkspacePolicyRow(row) &&
+		(row.Config == nil || row.Config.SandboxType == "" || row.Config.SandboxType == provider)
+}
+
+// deleteRetiredConfig never contacts a provider. The row lock and cordon check
+// prevent an edit or another lease from turning this into a Docker deletion.
+func (s *TenantSandboxConfigService) deleteRetiredConfig(
+	ctx context.Context, tenantID uint64, id, provider string, cordonedAt time.Time,
+) error {
+	db := repository.GormDB(s.repo)
+	if db == nil {
+		// In-memory repositories have no SQL session pins.
+		if s.skills != nil {
+			s.cleanupSkillMetadata(ctx, tenantID, id)
+		}
+		return s.dropMachinesAndDelete(ctx, tenantID, id)
+	}
+
+	var bundles []string
+	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var current types.TenantSandboxConfigEntity
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("tenant_id = ? AND id = ? AND cordoned_at = ?", tenantID, id, cordonedAt).
+			First(&current).Error; err != nil {
+			return err
+		}
+		if !matchesRetiredConfig(&current, provider) {
+			return ErrSandboxInventoryUnverifiable
+		}
+
+		// A zero owner denotes the session's own workspace. Explicit owners
+		// include sessions borrowing a shared agent from this workspace.
+		if err := tx.Unscoped().Model(&types.Session{}).
+			Where("sandbox_config_id = ?", id).
+			Where("sandbox_config_tenant_id = ? OR (COALESCE(sandbox_config_tenant_id, 0) = 0 AND tenant_id = ?)",
+				tenantID, tenantID).
+			UpdateColumns(map[string]any{
+				"sandbox_config_id": nil, "sandbox_config_tenant_id": 0, "fork_bootstrap": nil,
+			}).Error; err != nil {
+			return err
+		}
+		// Released sessions must remain retired even after the config disappears.
+		assignments := tx.Where("config_tenant_id = ? AND config_id = ?", tenantID, id).Session(&gorm.Session{})
+		if err := assignments.Where("released_at IS NULL").Delete(&types.SessionSandboxAssignment{}).Error; err != nil {
+			return err
+		}
+		if err := assignments.Model(&types.SessionSandboxAssignment{}).
+			Where("released_at IS NOT NULL").UpdateColumns(map[string]any{
+			"config_id": "", "config_tenant_id": 0, "machine_digest": "", "cleanup_due_at": nil,
+		}).Error; err != nil {
+			return err
+		}
+
+		const scope = "tenant_id = ? AND sandbox_config_id = ?"
+		if err := tx.Model(&types.TenantSkillEntity{}).Where(scope, tenantID, id).
+			Where("bundle_ref <> ''").Distinct().Pluck("bundle_ref", &bundles).Error; err != nil {
+			return err
+		}
+		for _, row := range []any{
+			&types.TenantUserEnvVar{}, &types.TenantSkillEntity{},
+			&types.TenantSkillSnapshotEntity{}, &types.ForkSnapshotLease{},
+		} {
+			if err := tx.Where(scope, tenantID, id).Delete(row).Error; err != nil {
+				return err
+			}
+		}
+		return repository.DeleteUserMachinesAndSandboxConfig(ctx, tx, tenantID, id)
+	})
+	if err != nil {
+		return err
+	}
+	s.releasePinnedBundles(ctx, tenantID, bundles)
 	return nil
 }
 
@@ -1145,7 +1242,7 @@ func (s *TenantSandboxConfigService) keepCordon(
 	if lease == nil || lease.abandoned {
 		return nil
 	}
-	now := s.now()
+	now := s.now().UTC()
 	if now.Sub(lease.at) < types.SandboxCordonLease/2 {
 		return nil
 	}

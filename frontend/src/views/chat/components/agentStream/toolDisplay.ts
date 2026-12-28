@@ -461,7 +461,7 @@ export const hasResults = (event: any): boolean => {
 };
 
 export const hasExpandableResults = (event: any): boolean => {
-  if (isReferenceDrawerTool(event?.tool_name)) return false;
+  if (event?.tool_name === 'local_browser' || isReferenceDrawerTool(event?.tool_name)) return false;
   if (typeof event?.error === 'string' && event.error.trim()) return true;
   if ((event?.tool_name === 'open_page' || event?.tool_name === 'view_page') && event.success !== false) return false;
   if (event?.tool_name === 'fill_page' && event.success !== false) return false;

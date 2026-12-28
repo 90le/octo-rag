@@ -895,6 +895,113 @@ func TestUpdateClearsCordonWhenRequestContextCancelled(t *testing.T) {
 	require.NoError(t, repo.clearCordonCtxErr, "cordon release must survive request cancellation")
 }
 
+func TestRetiredSandboxConfigRejectsMismatchedDockerPayload(t *testing.T) {
+	repo := &fakeConfigRepo{entity: &types.TenantSandboxConfigEntity{
+		ID: "old", TenantID: 7, SandboxType: "cube", Config: testDockerCfg("", "image", 0),
+	}}
+	svc := newTestConfigService(t, repo, nil, stubAgentRepo{})
+	require.ErrorIs(t, svc.Delete(t.Context(), 7, "old", true), ErrSandboxInventoryUnverifiable)
+	require.False(t, repo.deleted)
+}
+
+func TestRetiredSandboxConfigDelete(t *testing.T) {
+	for _, provider := range []string{"cube", "e2b"} {
+		t.Run(provider, func(t *testing.T) {
+			ctx := context.Background()
+			db := newPinTestDB(t)
+			require.NoError(t, db.AutoMigrate(&types.TenantSandboxConfigEntity{}, &types.SandboxUserMachine{},
+				&types.SessionSandboxAssignment{}, &types.TenantSkillEntity{}, &types.TenantSkillSnapshotEntity{},
+				&types.TenantUserEnvVar{}, &types.ForkSnapshotLease{}))
+			require.NoError(t, db.Exec("CREATE UNIQUE INDEX uq_tenant_sandbox_configs_tenant_name "+
+				"ON tenant_sandbox_configs(tenant_id, name) WHERE deleted_at IS NULL").Error)
+			repo := repository.NewTenantSandboxConfigRepository(db)
+			svc := NewTenantSandboxConfigService(repo, nil, sandbox.DefaultConfig(), repository.NewTenantSkillRepository(db), nil).
+				WithAdmission(admission.NewMemory())
+			svc.newClient = func(*sandbox.Config) (sandbox.ConfigSandboxClient, error) {
+				t.Fatal("retired provider must never be contacted")
+				return nil, nil
+			}
+			const id = "old"
+			require.NoError(t, repo.Create(ctx, &types.TenantSandboxConfigEntity{
+				ID: id, TenantID: 7, Name: "reuse", SandboxType: provider,
+				Config: &types.TenantSandboxConfig{SandboxType: provider},
+			}))
+			// Zero owner is a local pin. Explicit owners include shared-agent borrowers.
+			for _, p := range []struct {
+				session       string
+				tenant, owner uint64
+			}{
+				{"local", 7, 0}, {"borrower", 8, 7}, {"other", 8, 0}, {"foreign", 7, 8},
+			} {
+				require.NoError(t, db.Model(&types.Session{}).Create(map[string]any{
+					"id": p.session, "tenant_id": p.tenant, "sandbox_config_id": id, "sandbox_config_tenant_id": p.owner,
+				}).Error)
+			}
+			now := time.Now().UTC()
+			for _, row := range []any{
+				&types.SandboxUserMachine{MachineDigest: "machine", ConfigTenantID: 7, ConfigID: id},
+				&types.SessionSandboxAssignment{SessionID: "local", ConfigTenantID: 7, ConfigID: id, MachineDigest: "machine"},
+				&types.SessionSandboxAssignment{SessionID: "other", ConfigTenantID: 8, ConfigID: id},
+				&types.SessionSandboxAssignment{
+					SessionID: "released", ConfigTenantID: 7, ConfigID: id,
+					MachineDigest: "machine", ReleasedAt: &now, CleanupDueAt: &now,
+				},
+				&types.TenantSkillEntity{ID: "skill", TenantID: 7, SandboxConfigID: id, Name: "test"},
+				&types.TenantSkillSnapshotEntity{ID: "snapshot", TenantID: 7, SandboxConfigID: id},
+				&types.TenantUserEnvVar{ID: "variable", TenantID: 7, SandboxConfigID: id, Name: "test"},
+				&types.ForkSnapshotLease{SnapshotID: "fork", TenantID: 7, SandboxConfigID: id},
+			} {
+				require.NoError(t, db.Create(row).Error)
+			}
+			count := func(row any, where string, want int64) {
+				t.Helper()
+				var n int64
+				require.NoError(t, db.Model(row).Where(where, id).Count(&n).Error)
+				require.Equal(t, want, n, "%T: %s", row, where)
+			}
+			checkBindings := func(want int64) {
+				t.Helper()
+				count(&types.Session{}, "id IN ('local','borrower') AND sandbox_config_id = ?", 2*want)
+				count(&types.Session{}, "id IN ('other','foreign') AND sandbox_config_id = ?", 2)
+				count(&types.SessionSandboxAssignment{}, "config_tenant_id=7 AND config_id=?", 2*want)
+				count(&types.SessionSandboxAssignment{}, "config_tenant_id=8 AND config_id=?", 1)
+				count(&types.SandboxUserMachine{}, "config_tenant_id=7 AND config_id=?", want)
+				for _, row := range []any{
+					&types.TenantSkillEntity{}, &types.TenantSkillSnapshotEntity{},
+					&types.TenantUserEnvVar{}, &types.ForkSnapshotLease{},
+				} {
+					count(row, "tenant_id=7 AND sandbox_config_id=?", want)
+				}
+				count(&types.TenantSandboxConfigEntity{}, "tenant_id=7 AND id=?", want)
+			}
+
+			require.Error(t, svc.Delete(ctx, 8, id, true))
+			err := svc.Delete(ctx, 7, id, false)
+			require.ErrorIs(t, err, ErrSandboxInventoryUnverifiable)
+			require.ErrorContains(t, err, "force=true")
+			checkBindings(1)
+
+			// Failure at the final soft delete must roll back all the preceding cleanup.
+			require.NoError(t, db.Exec("CREATE TRIGGER stop_delete BEFORE UPDATE OF deleted_at "+
+				"ON tenant_sandbox_configs BEGIN SELECT RAISE(ABORT, 'fixture rollback'); END").Error)
+			require.ErrorContains(t, svc.Delete(ctx, 7, id, true), "fixture rollback")
+			checkBindings(1)
+			require.NoError(t, db.Exec("DROP TRIGGER stop_delete").Error)
+			require.NoError(t, svc.Delete(ctx, 7, id, true))
+			checkBindings(0)
+			var tombstone types.SessionSandboxAssignment
+			require.NoError(t, db.First(&tombstone, "session_id = ?", "released").Error)
+			require.True(t, tombstone.IsTombstone())
+			require.Nil(t, tombstone.CleanupDueAt)
+			require.Empty(t, tombstone.MachineDigest)
+			require.NoError(t, repo.Create(ctx, &types.TenantSandboxConfigEntity{
+				ID: "new", TenantID: 7, Name: "reuse", SandboxType: "docker",
+				Config: testDockerCfg("", "weknora-sandbox:test", 0),
+			}))
+		})
+	}
+}
+
 func TestDeleteRefusesWhileSandboxesLive(t *testing.T) {
 	repo := &fakeConfigRepo{entity: &types.TenantSandboxConfigEntity{
 		ID:          "cfg-a",
@@ -1173,7 +1280,9 @@ func TestSanitizeSandboxConfigRejectsUnsafeURL(t *testing.T) {
 	t.Setenv("SYSTEM_AES_KEY", strings.Repeat("k", 32))
 	incoming := &types.TenantSandboxConfig{
 		SandboxType: "docker",
-		Docker:      &types.DockerSandboxConfig{Image: "", Host: "tcp://169.254.169.254:2376", TLSCertPath: "certs"},
+		Docker: &types.DockerSandboxConfig{
+			Image: "weknora-sandbox:test", Host: "tcp://169.254.169.254:2376", TLSCertPath: "certs",
+		},
 	}
 
 	_, err := SanitizeSandboxConfig(incoming, nil)

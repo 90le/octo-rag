@@ -39,6 +39,7 @@ func (m *artifactFallbackManager) GetType() sandbox.SandboxType {
 func (m *artifactFallbackManager) ListSessionFiles(ctx context.Context, sessionID, dir string) ([]sandbox.RemoteDirEntry, error) {
 	return m.source.ListSessionFiles(ctx, sessionID, dir)
 }
+
 func (m *artifactFallbackManager) ReadSessionFile(ctx context.Context, sessionID, path string) ([]byte, error) {
 	return m.source.ReadSessionFile(ctx, sessionID, path)
 }

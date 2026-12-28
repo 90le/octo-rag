@@ -159,7 +159,7 @@ export default {
       deleteFailed: 'Failed to delete',
       deleted: 'Deleted',
       forceDeleteTitle: 'Sandbox usage cannot be verified',
-      forceDeleteConfirm: 'The backend cannot be reached to verify whether sandboxes remain. If it is gone for good you can force-delete this config; if it is only temporarily unreachable, forcing it leaves any remaining sandboxes with nobody to reclaim them. Force delete anyway?',
+      forceDeleteConfirm: 'Remove all instances, snapshots and storage at the former provider first. Force deletion removes only local configuration, session bindings and skill installations. It cannot stop external billing. Confirm external cleanup and delete?',
       forceDelete: 'Force delete',
       disableScripts: 'Disable sandbox execution',
       enableScripts: 'Enable sandbox execution',

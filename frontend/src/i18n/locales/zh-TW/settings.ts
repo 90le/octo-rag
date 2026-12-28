@@ -736,7 +736,7 @@ export default {
       deleteFailed: '刪除失敗',
       deleted: '已刪除',
       forceDeleteTitle: '無法核實沙箱佔用',
-      forceDeleteConfirm: '無法連結該後端核實是否仍有沙箱。若該後端已廢棄，可強制刪除這份設定；若只是暫時不可達，強制刪除會讓殘留沙箱無人回收。仍要強制刪除嗎？',
+      forceDeleteConfirm: '請先在原服務商處清理所有執行個體、快照和儲存空間。強制刪除只會移除本機設定、工作階段繫結和技能安裝記錄，無法停止外部計費。確認已清理外部資源並刪除設定嗎？',
       forceDelete: '強制刪除',
       disableScripts: '停用沙箱執行',
       enableScripts: '啟用沙箱執行',

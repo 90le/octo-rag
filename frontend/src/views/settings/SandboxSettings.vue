@@ -162,7 +162,7 @@
       width="400px"
       :resizable="false"
       storage-key="setting-drawer:width:sandbox-inventory"
-      :hide-footer="inventoryNotice !== 'unverifiable'"
+      :hide-footer="!canForceRemove"
     >
       <t-loading :loading="inventoryLoading" size="small">
         <div v-if="inventoryNotice === 'blocked'" class="inventory-banner">
@@ -228,12 +228,7 @@
         </section>
       </t-loading>
 
-      <!--
-        Force delete only surfaces where its justification is on screen: the
-        occupancy could not be verified, so the admin decides with the
-        unverifiable warning above the button.
-      -->
-      <template v-if="inventoryNotice === 'unverifiable' && inventoryRecord" #footer-right>
+      <template v-if="canForceRemove && inventoryRecord" #footer-right>
         <t-popconfirm theme="warning" :content="$t('settings.sandbox.forceDeleteConfirm')"
           :confirm-btn="{ content: $t('settings.sandbox.forceDelete'), theme: 'danger' }"
           :cancel-btn="{ content: $t('common.cancel') }" placement="top"
@@ -331,6 +326,9 @@ const inventory = ref<SandboxInventory | null>(null)
 const inventoryRecord = ref<SandboxConfigRecord | null>(null)
 // Why the drawer is open: a plain look, or a delete the server refused.
 const inventoryNotice = ref<'' | 'blocked' | 'unverifiable'>('')
+// Only retired providers permit local-only cleanup after external confirmation.
+const canForceRemove = computed(() => inventoryNotice.value === 'unverifiable'
+  && ['cube', 'e2b'].includes(inventoryRecord.value?.sandbox_type ?? ''))
 // Agent names per config, filled in when a delete confirmation opens.
 const deleteAgents = ref<Record<string, string[]>>({})
 

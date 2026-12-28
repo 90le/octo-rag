@@ -736,7 +736,7 @@ export default {
       deleteFailed: 'Failed to delete',
       deleted: 'Deleted',
       forceDeleteTitle: 'Sandbox usage cannot be verified',
-      forceDeleteConfirm: 'The backend cannot be reached to verify whether sandboxes remain. If it is gone for good you can force-delete this config; if it is only temporarily unreachable, forcing it leaves any remaining sandboxes with nobody to reclaim them. Force delete anyway?',
+      forceDeleteConfirm: '먼저 기존 제공업체에서 모든 인스턴스, 스냅샷 및 저장소를 삭제하세요. 강제 삭제는 로컬 설정, 세션 연결 및 스킬 설치 기록만 제거하며 외부 요금 청구를 중지할 수 없습니다. 외부 리소스 정리를 확인하고 설정을 삭제하시겠습니까?',
       forceDelete: 'Force delete',
       disableScripts: 'Disable sandbox execution',
       enableScripts: 'Enable sandbox execution',

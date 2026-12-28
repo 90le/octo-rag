@@ -12,7 +12,7 @@ import (
 func TestWorkspaceBootstrapDoesNotRemoveOrMoveFiles(t *testing.T) {
 	root := t.TempDir()
 	blocked := filepath.Join(root, "existing-file")
-	require.NoError(t, os.WriteFile(blocked, []byte("keep this"), 0600))
+	require.NoError(t, os.WriteFile(blocked, []byte("keep this"), 0o600))
 	cmd := exec.Command("sh", "-c", workspaceBootstrapCommand(filepath.ToSlash(blocked)))
 	require.Error(t, cmd.Run())
 	content, err := os.ReadFile(blocked)
