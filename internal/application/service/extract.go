@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -130,7 +131,7 @@ func NewChunkExtractTask(
 	return true, nil
 }
 
-// NewTableExtractTask creates a new table extract task
+// NewDataTableSummaryTask enqueues a table summary task.
 func NewDataTableSummaryTask(
 	ctx context.Context,
 	client interfaces.TaskEnqueuer,
@@ -357,6 +358,7 @@ func (s *ChunkExtractService) Handle(ctx context.Context, t *asynq.Task) error {
 		},
 	}
 	extractor := chatpipeline.NewExtractor(chatModel, template)
+	extractedRevision := chunk.ContentRevision
 	graph, err := extractor.Extract(ctx, chunk.Content)
 	if errors.Is(err, chatpipeline.ErrModelDeclined) {
 		// The model answered in prose (e.g. declined a table-of-contents
@@ -387,13 +389,33 @@ func (s *ChunkExtractService) Handle(ctx context.Context, t *asynq.Task) error {
 		return nil
 	}
 
+	if chunk.ContentRevision != extractedRevision {
+		logger.Warnf(ctx, "graph extraction skipped for revised chunk %s", p.ChunkID)
+		graphOut["skipped"] = "chunk_revised"
+		return nil
+	}
 	for _, node := range graph.Node {
 		node.Chunks = []string{chunk.ID}
 	}
-	if err = s.graphEngine.AddGraph(ctx,
-		types.NameSpace{KnowledgeBase: chunk.KnowledgeBaseID, Knowledge: chunk.KnowledgeID},
-		[]*types.GraphData{graph},
-	); err != nil {
+	// SQL adapters can also check the revision in the write transaction,
+	// covering an edit between the second read and AddGraph.
+	if writer, ok := s.graphEngine.(interface {
+		AddGraphForChunk(context.Context, *types.Chunk, *types.GraphData) (bool, error)
+	}); ok {
+		var current bool
+		current, err = writer.AddGraphForChunk(ctx, chunk, graph)
+		if err == nil && !current {
+			logger.Warnf(ctx, "graph write skipped for revised chunk %s", p.ChunkID)
+			graphOut["skipped"] = "chunk_revised"
+			return nil
+		}
+	} else {
+		err = s.graphEngine.AddGraph(ctx,
+			types.NameSpace{KnowledgeBase: chunk.KnowledgeBaseID, Knowledge: chunk.KnowledgeID},
+			[]*types.GraphData{graph},
+		)
+	}
+	if err != nil {
 		logger.Errorf(ctx, "failed to add graph: %v", err)
 		handleErr = err
 		return err
@@ -429,7 +451,7 @@ func (s *ChunkExtractService) Handle(ctx context.Context, t *asynq.Task) error {
 	return nil
 }
 
-// DataTableExtractPayload represents the table extract task payload
+// DataTableSummaryPayload holds the inputs for a table summary task.
 type DataTableSummaryPayload struct {
 	types.TracingContext
 	TenantID       uint64 `json:"tenant_id"`
@@ -924,7 +946,7 @@ func (s *DataTableSummaryService) generateColumnDescriptions(ctx context.Context
 // buildSampleDataDescription builds a formatted sample data description
 func (s *DataTableSummaryService) buildSampleDataDescription(ctx context.Context, sampleData *types.ToolResult, maxRows int) string {
 	var builder strings.Builder
-	builder.WriteString(fmt.Sprintf("Sample data (first %d rows):\n", maxRows))
+	builder.WriteString("Sample data (first " + strconv.Itoa(maxRows) + " rows):\n")
 
 	if sampleData == nil || sampleData.Data == nil {
 		return builder.String()

@@ -125,6 +125,15 @@ docker build --network=host \
 
 嵌入授权缓存使用签名并检查到期时间。所有实例应同时升级且使用相同的 `SYSTEM_SIGNING_KEY`，未单独配置时使用有效的 `SYSTEM_AES_KEY`。升级或轮换密钥后，宿主应重新交换短期授权。旧版未签名记录不再接受。
 
+### 图谱切换准备
+
+第 2 次生产发布窗口切换前，在 `compose.env` 中显式设置 `GRAPH_ENGINE=neo4j`，保留原 URI、认证、APOC 和卷。变更后须按发布流程重建 app 容器并检查进程环境，单纯重启旧容器不会更新变量。未配置引擎时，仅当 `NEO4J_ENABLE=true` 且 `NEO4J_URI` 非空才沿用 Neo4j，其他情况默认走业务数据库。设置 `GRAPH_ENGINE=disabled` 可停用图谱。容器启动时会为旧抽取入口同步进程内的 `NEO4J_ENABLE`。系统信息显示 PostgreSQL、SQLite、Neo4j 或 Not Enabled，实际可用性仍须通过入库和查询验证。
+
+1. 先保全一致恢复点，在隔离副本演练。保持 `AUTO_MIGRATE=false` 和 `AUTO_RECOVER_DIRTY=false`。获授权后独立迁移并回读 `schema_migrations`，确认 PostgreSQL 192 或 SQLite 108 且 dirty 为 false。新增四张表及索引，兼容 v1.3.0，PG 已安装且可见的 pg_trgm 使用 GIN，否则使用 B-tree。
+2. 单独构建 `go build -o neo4j-to-pg ./cmd/neo4j-to-pg`。通过受控环境传入目标 `DB_URL` 和源 `NEO4J_URI`、`NEO4J_USERNAME`、`NEO4J_PASSWORD`，使用只读源账号。暂停图谱写入和相关删除，等待任务排空。用 `neo4j-to-pg --dry-run --kb <知识库ID>` 预览，去掉 `--kb` 会遍历所有未软删除的目标知识库。缺失及已删除库跳过。
+3. 获回填授权后运行 `neo4j-to-pg --verify --kb <知识库ID>`。按文档事务写入，中断可重跑。仅导入有分块引用的节点和两端有引用的同文档关系。单分块节点的属性随分块保存，多分块属性和旧关系用空分块 ID 记录文档级来源。多分块属性额外计一条提及，关系按每份文档一条证据计数。相关实体在该文档中的全部真实分块均可见时，才返回文档级属性或关系。用 `--dry-run --verify` 只读复核归一化后的实体、提及、关系、证据四项数量。数量不符会非零退出，工具不会删除目标多余数据。试用过按交集推断关系分块的旧工具时，请用干净的隔离副本重新验证。计数相同仍需抽检证据、方向、草稿过滤、共享实体和权限范围内的两跳结果。
+4. 逐库通过并单独获切换授权后，所有实例同步改为 `GRAPH_ENGINE=postgres` 并重启，验证新入库、查询、停用和删除。没有双写。恢复写入前可切回保留的 Neo4j，已有新增写入时须先核对差异和一致恢复点，禁止以 down 脚本回滚生产。
+
 ### 检索切换准备
 
 保留 `deploy/octo/` 中的 Milvus 服务、卷和 `RETRIEVE_DRIVER=milvus`。保持 `AUTO_MIGRATE=false`、`AUTO_RECOVER_DIRTY=false`。PG `000191` 只加索引，SQLite `000107` 为空操作，兼容 v1.3.0 读写。先在隔离恢复库演练，生产迁移与切流分别授权。

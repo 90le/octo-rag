@@ -15,11 +15,82 @@ type stubGraphRepo struct {
 	interfaces.RetrieveGraphRepository
 	graph *types.GraphData
 	terms []string
+	scope types.GraphSearchScope
 }
 
-func (s *stubGraphRepo) SearchNode(_ context.Context, _ types.NameSpace, nodes []string) (*types.GraphData, error) {
+type cappedGraphRepo struct{ *stubGraphRepo }
+
+func (r cappedGraphRepo) SearchNodeWithMetadata(context.Context, types.NameSpace, []string) (*types.GraphSearchCandidates, error) {
+	return &types.GraphSearchCandidates{Graph: r.graph, TruncationReasons: []string{"candidate_relations"}}, nil
+}
+
+func TestQueryKnowledgeGraphBackendCap(t *testing.T) {
+	for _, empty := range []bool{true, false} {
+		graph := &types.GraphData{}
+		if !empty {
+			graph.Node = []*types.GraphNode{
+				{ID: "a", Name: "Alpha", Chunks: []string{"chunk"}},
+				{ID: "b", Name: "Beta", Chunks: []string{"chunk"}},
+			}
+			graph.Relation = []*types.GraphRelation{{SourceID: "a", TargetID: "b", Node1: "Alpha", Node2: "Beta", Type: "link"}}
+		}
+		tool := NewQueryKnowledgeGraphTool(&stubKnowledgeBaseService{kb: &types.KnowledgeBase{
+			ID: "kb-1", ExtractConfig: &types.ExtractConfig{Enabled: true, Nodes: []*types.GraphNode{{Name: "test"}}},
+		}}).WithGraph(cappedGraphRepo{&stubGraphRepo{graph: graph}}, &stubGraphChunkRepo{chunks: map[string]*types.Chunk{
+			"chunk": {ID: "chunk", KnowledgeID: "doc", KnowledgeBaseID: "kb-1", IsEnabled: true, Content: "evidence"},
+		}}).WithKnowledgeScope(liveGraphEvidenceDocuments())
+		args, err := json.Marshal(QueryKnowledgeGraphInput{KnowledgeBaseIDs: []string{"kb-1"}, Query: "Alpha"})
+		require.NoError(t, err)
+		result, err := tool.Execute(t.Context(), args)
+		require.NoError(t, err)
+		require.Contains(t, result.Output, "=== ⚠️ Truncated ===")
+		require.Contains(t, result.Output, "graph backend stopped at its candidate cap")
+		if !empty {
+			require.Contains(t, result.Output, "at least 1 supported relations")
+		}
+		require.Equal(t, true, result.Data["graph_backend_truncated"])
+		require.Equal(t, true, result.Data["relations_total_is_lower_bound"])
+		require.Equal(t, true, result.Data["graph_chunks_total_is_lower_bound"])
+		require.NotContains(t, result.Data, "graph_validation_truncated")
+	}
+}
+
+func (s *stubGraphRepo) SearchNode(ctx context.Context, _ types.NameSpace, nodes []string) (*types.GraphData, error) {
 	s.terms = nodes
+	s.scope, _ = types.GraphSearchScopeFromContext(ctx)
 	return s.graph, nil
+}
+
+func TestQueryGraphScopesBeforeTraversal(t *testing.T) {
+	doc := &types.SearchTarget{Type: types.SearchTargetTypeKnowledge, KnowledgeBaseID: "kb", KnowledgeIDs: []string{"allowed"}, ScopeTagIDs: []string{"resolved"}}
+	tag := &types.SearchTarget{Type: types.SearchTargetTypeKnowledgeBase, KnowledgeBaseID: "kb", TagIDs: []string{"physical"}, ScopeTagIDs: []string{"logical"}}
+	all := &types.SearchTarget{Type: types.SearchTargetTypeKnowledgeBase, KnowledgeBaseID: "kb"}
+	other := &types.SearchTarget{Type: types.SearchTargetTypeKnowledgeBase, KnowledgeBaseID: "other"}
+	for _, tc := range []struct {
+		name               string
+		targets            types.SearchTargets
+		called, restricted bool
+	}{
+		{"empty", nil, false, false},
+		{"wrong KB", types.SearchTargets{nil, other}, false, false},
+		{"empty document list", types.SearchTargets{{Type: types.SearchTargetTypeKnowledge, KnowledgeBaseID: "kb"}}, false, false},
+		{"restricted", types.SearchTargets{doc, other, tag, doc}, true, true},
+		{"whole KB", types.SearchTargets{doc, all}, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &stubGraphRepo{}
+			tool := NewQueryKnowledgeGraphTool(nil, tc.targets)
+			tool.graphRepo = repo
+			_, err := tool.queryGraph(t.Context(), "kb", []string{"Secret"})
+			require.NoError(t, err)
+			require.Equal(t, tc.called, repo.terms != nil)
+			require.Equal(t, tc.restricted, repo.scope.Restricted)
+			if tc.restricted {
+				require.Equal(t, []string{"allowed"}, repo.scope.KnowledgeIDs)
+				require.ElementsMatch(t, []string{"physical", "logical"}, repo.scope.TagIDs)
+			}
+		})
+	}
 }
 
 type stubGraphChunkRepo struct {

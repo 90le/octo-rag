@@ -88,8 +88,9 @@ func (p *PluginSearchParallel) ActivationEvents() []types.EventType {
 
 // OnEvent handles parallel search events - runs chunk search and entity search concurrently
 func (p *PluginSearchParallel) OnEvent(ctx context.Context,
-	eventType types.EventType, chatManage *types.ChatManage, next func() *PluginError,
+	_ types.EventType, chatManage *types.ChatManage, next func() *PluginError,
 ) *PluginError {
+	chatManage.GraphResult = nil
 	// Intent-based skip: query-understand step determined KB retrieval is unnecessary
 	if !chatManage.NeedsRetrieval() {
 		pipelineInfo(ctx, "SearchParallel", "skip", map[string]interface{}{
@@ -160,6 +161,9 @@ func (p *PluginSearchParallel) OnEvent(ctx context.Context,
 
 	// Merge results from both searches
 	chatManage.SearchResult = append(chunkCM.SearchResult, entityCM.SearchResult...)
+	if entityCM.GraphResult != nil && len(entityCM.GraphResult.Node) > 0 {
+		chatManage.GraphResult = entityCM.GraphResult
+	}
 	chatManage.SearchResult = removeDuplicateResults(chatManage.SearchResult)
 
 	for name, err := range errs {

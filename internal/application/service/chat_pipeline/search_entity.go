@@ -12,7 +12,7 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-// PluginSearch implements search functionality for chat pipeline
+// PluginSearchEntity resolves graph hits against live document evidence.
 type PluginSearchEntity struct {
 	graphRepo     interfaces.RetrieveGraphRepository
 	chunkRepo     interfaces.ChunkRepository
@@ -42,8 +42,9 @@ func (p *PluginSearchEntity) ActivationEvents() []types.EventType {
 
 // OnEvent processes triggered events
 func (p *PluginSearchEntity) OnEvent(ctx context.Context,
-	eventType types.EventType, chatManage *types.ChatManage, next func() *PluginError,
+	_ types.EventType, chatManage *types.ChatManage, next func() *PluginError,
 ) *PluginError {
+	chatManage.GraphResult = nil
 	entity := chatManage.Entity
 	if len(entity) == 0 {
 		logger.Infof(ctx, "No entity found")
@@ -56,22 +57,7 @@ func (p *PluginSearchEntity) OnEvent(ctx context.Context,
 	for _, kbID := range chatManage.EntityKBIDs {
 		enabledKBs[kbID] = true
 	}
-	namespaces := make(map[types.NameSpace]bool)
-	for _, target := range chatManage.SearchTargets {
-		if target == nil || target.KnowledgeBaseID == "" || !enabledKBs[target.KnowledgeBaseID] {
-			continue
-		}
-		switch target.Type {
-		case types.SearchTargetTypeKnowledgeBase:
-			namespaces[types.NameSpace{KnowledgeBase: target.KnowledgeBaseID}] = true
-		case types.SearchTargetTypeKnowledge:
-			for _, knowledgeID := range target.KnowledgeIDs {
-				if knowledgeID != "" {
-					namespaces[types.NameSpace{KnowledgeBase: target.KnowledgeBaseID, Knowledge: knowledgeID}] = true
-				}
-			}
-		}
-	}
+	namespaces := entityNamespaces(chatManage.SearchTargets, enabledKBs)
 	if len(namespaces) == 0 {
 		logger.Debugf(ctx, "No graph-enabled search targets")
 		return next()
@@ -82,16 +68,24 @@ func (p *PluginSearchEntity) OnEvent(ctx context.Context,
 	// A tag can resolve to many files; bound the graph-store fan-out.
 	group.SetLimit(4)
 	var mu sync.Mutex
-	var allNodes []*types.GraphNode
-	var allRelations []*types.GraphRelation
+	var candidates []*types.GraphNode
+	var graphs []entityGraphHit
 
-	for namespace := range namespaces {
+	for namespace, tags := range namespaces {
 		// A whole-KB query already includes its explicitly selected files.
-		if namespace.Knowledge != "" && namespaces[types.NameSpace{KnowledgeBase: namespace.KnowledgeBase}] {
+		if kbTags, ok := namespaces[types.NameSpace{KnowledgeBase: namespace.KnowledgeBase}]; namespace.Knowledge != "" && ok && len(kbTags) == 0 {
 			continue
 		}
 		group.Go(func() error {
-			graph, err := p.graphRepo.SearchNode(ctx, namespace, entity)
+			scoped := ctx
+			if len(tags) > 0 {
+				// The document, if any, is pinned by the namespace. Adding it
+				// to the tag grant would turn an intersection into a union.
+				scoped = types.WithGraphSearchScope(ctx, types.GraphSearchScope{Restricted: true, TagIDs: tags})
+			} else if namespace.Knowledge != "" {
+				scoped = types.WithGraphSearchScope(ctx, types.GraphSearchScope{Restricted: true, KnowledgeIDs: []string{namespace.Knowledge}})
+			}
+			graph, err := p.graphRepo.SearchNode(scoped, namespace, entity)
 			if err != nil {
 				logger.Errorf(
 					ctx,
@@ -106,8 +100,8 @@ func (p *PluginSearchEntity) OnEvent(ctx context.Context,
 				return nil
 			}
 			mu.Lock()
-			allNodes = append(allNodes, graph.Node...)
-			allRelations = append(allRelations, graph.Relation...)
+			candidates = append(candidates, graph.Node...)
+			graphs = append(graphs, entityGraphHit{namespace, graph})
 			mu.Unlock()
 			return nil
 		})
@@ -115,14 +109,7 @@ func (p *PluginSearchEntity) OnEvent(ctx context.Context,
 
 	_ = group.Wait()
 
-	// Merge graph data
-	chatManage.GraphResult = &types.GraphData{
-		Node:     allNodes,
-		Relation: allRelations,
-	}
-	logger.Infof(ctx, "Total entity search result: %d nodes, %d relations", len(allNodes), len(allRelations))
-
-	chunkIDs := filterSeenChunk(ctx, chatManage.GraphResult, chatManage.SearchResult)
+	chunkIDs := filterSeenChunk(ctx, &types.GraphData{Node: candidates}, chatManage.SearchResult)
 	if len(chunkIDs) == 0 {
 		logger.Infof(ctx, "No new chunk found")
 		return next()
@@ -139,11 +126,18 @@ func (p *PluginSearchEntity) OnEvent(ctx context.Context,
 	chunks := make([]*types.Chunk, 0, len(listed))
 	knowledgeIDs := []string{}
 	for _, chunk := range listed {
-		if chunk == nil || !enabledKBs[chunk.KnowledgeBaseID] || !entityChunkInScope(chunk, chatManage.SearchTargets) {
+		if chunk == nil || chunk.DeletedAt.Valid || !chunk.IsEnabled || (chunk.IndexStatus != "" && chunk.IndexStatus != "ready") ||
+			!slices.Contains(chunkIDs, chunk.ID) || !enabledKBs[chunk.KnowledgeBaseID] || !entityChunkInScope(chunk, chatManage.SearchTargets) {
 			continue
 		}
 		chunks = append(chunks, chunk)
 		knowledgeIDs = append(knowledgeIDs, chunk.KnowledgeID)
+	}
+	if len(chunks) == 0 {
+		if len(chatManage.SearchResult) == 0 {
+			return ErrSearchNothing
+		}
+		return next()
 	}
 	knowledges, err := p.knowledgeRepo.GetKnowledgeBatchByIDOnly(ctx, knowledgeIDs)
 	if err != nil {
@@ -158,15 +152,20 @@ func (p *PluginSearchEntity) OnEvent(ctx context.Context,
 		}
 	}
 	var entityResults []*types.SearchResult
+	valid := make(map[string]*types.Chunk)
 	for _, chunk := range chunks {
 		// A chunk can outlive its soft-deleted document, and a disabled
 		// chunk must not come back through the graph either.
 		knowledge := knowledgeMap[chunk.KnowledgeID]
-		if knowledge == nil || !chunk.IsEnabled || !types.IsPublishedKnowledgeForAnswer(knowledge) {
+		if knowledge == nil || knowledge.DeletedAt.Valid || knowledge.KnowledgeBaseID != chunk.KnowledgeBaseID ||
+			(knowledge.TenantID != 0 && knowledge.TenantID != chunk.TenantID) ||
+			(knowledge.ParseStatus != "" && knowledge.ParseStatus != types.ParseStatusCompleted) || !types.IsPublishedKnowledgeForAnswer(knowledge) {
 			continue
 		}
+		valid[chunk.ID] = chunk
 		entityResults = append(entityResults, chunk2SearchResult(chunk, knowledge))
 	}
+	chatManage.GraphResult = validatedEntityGraph(graphs, valid)
 	searchutil.EnrichSearchResultsImageInfoOnly(ctx, p.chunkRepo, entityResults)
 	chatManage.SearchResult = append(chatManage.SearchResult, entityResults...)
 	// remove duplicate results
@@ -184,21 +183,126 @@ func (p *PluginSearchEntity) OnEvent(ctx context.Context,
 	return next()
 }
 
+// Merge tag alternatives within a namespace, retaining unrestricted grants.
+func entityNamespaces(targets types.SearchTargets, enabled map[string]bool) map[types.NameSpace][]string {
+	result := map[types.NameSpace][]string{}
+	add := func(ns types.NameSpace, tags []string) {
+		old, ok := result[ns]
+		if ok && len(old) == 0 {
+			return
+		}
+		if len(tags) == 0 {
+			result[ns] = nil
+			return
+		}
+		result[ns] = append(old, tags...)
+	}
+	for _, t := range targets {
+		if t == nil || t.KnowledgeBaseID == "" || !enabled[t.KnowledgeBaseID] {
+			continue
+		}
+		if t.Type == types.SearchTargetTypeKnowledgeBase && len(t.KnowledgeIDs) == 0 {
+			add(types.NameSpace{KnowledgeBase: t.KnowledgeBaseID}, entityTargetTags(t))
+		} else if t.Type == types.SearchTargetTypeKnowledge || t.Type == types.SearchTargetTypeKnowledgeBase {
+			for _, id := range t.KnowledgeIDs {
+				if id != "" {
+					add(types.NameSpace{KnowledgeBase: t.KnowledgeBaseID, Knowledge: id}, t.TagIDs)
+				}
+			}
+		}
+	}
+	return result
+}
+
+func entityTargetTags(t *types.SearchTarget) []string {
+	if len(t.TagIDs) == 0 && len(t.KnowledgeIDs) == 0 {
+		return t.ScopeTagIDs
+	}
+	return t.TagIDs
+}
+
+type entityGraphHit struct {
+	ns    types.NameSpace
+	graph *types.GraphData
+}
+
+// IDs are local to an individual graph lookup. Never let a same-name hit in
+// another namespace (or a failed endpoint with a different ID) back a triple.
+func validatedEntityGraph(hits []entityGraphHit, valid map[string]*types.Chunk) *types.GraphData {
+	out := &types.GraphData{}
+	for _, hit := range hits {
+		byID := map[string]*types.GraphNode{}
+		byName := map[string]*types.GraphNode{}
+		for _, n := range hit.graph.Node {
+			if n == nil {
+				continue
+			}
+			node := *n
+			node.Chunks = nil
+			for _, id := range n.Chunks {
+				c := valid[id]
+				if c != nil && c.KnowledgeBaseID == hit.ns.KnowledgeBase &&
+					(hit.ns.Knowledge == "" || c.KnowledgeID == hit.ns.Knowledge) &&
+					(n.KnowledgeID == "" || c.KnowledgeID == n.KnowledgeID) {
+					node.Chunks = append(node.Chunks, id)
+				}
+			}
+			// Without IDs, an ambiguous name cannot establish which
+			// document supplied the endpoint, even if one match was rejected.
+			if node.Name != "" {
+				if _, exists := byName[node.Name]; exists || len(node.Chunks) == 0 {
+					byName[node.Name] = nil
+				} else {
+					byName[node.Name] = &node
+				}
+			}
+			if len(node.Chunks) == 0 {
+				continue
+			}
+			if len(node.Chunks) != len(n.Chunks) {
+				node.Attributes = nil
+			}
+			out.Node = append(out.Node, &node)
+			if node.ID != "" {
+				byID[node.ID] = &node
+			}
+		}
+		endpoint := func(id, name string) *types.GraphNode {
+			if id != "" {
+				return byID[id]
+			}
+			return byName[name]
+		}
+		for _, rel := range hit.graph.Relation {
+			if rel == nil {
+				continue
+			}
+			src, dst := endpoint(rel.SourceID, rel.Node1), endpoint(rel.TargetID, rel.Node2)
+			if src != nil && dst != nil {
+				edge := *rel
+				edge.Node1, edge.Node2 = src.Name, dst.Name
+				out.Relation = append(out.Relation, &edge)
+			}
+		}
+	}
+	if len(out.Node) == 0 {
+		return nil
+	}
+	return out
+}
+
 func entityChunkInScope(chunk *types.Chunk, targets types.SearchTargets) bool {
 	for _, target := range targets {
 		if target == nil || target.KnowledgeBaseID != chunk.KnowledgeBaseID {
 			continue
 		}
-		switch target.Type {
-		case types.SearchTargetTypeKnowledgeBase:
-		case types.SearchTargetTypeKnowledge:
-			if !slices.Contains(target.KnowledgeIDs, chunk.KnowledgeID) {
-				continue
-			}
-		default:
+		if target.Type != types.SearchTargetTypeKnowledgeBase && target.Type != types.SearchTargetTypeKnowledge {
 			continue
 		}
-		if len(target.TagIDs) == 0 || slices.Contains(target.TagIDs, chunk.TagID) {
+		if (target.Type == types.SearchTargetTypeKnowledge || len(target.KnowledgeIDs) > 0) && !slices.Contains(target.KnowledgeIDs, chunk.KnowledgeID) {
+			continue
+		}
+		if tags := entityTargetTags(target); len(tags) == 0 || slices.Contains(tags, chunk.TagID) {
 			return true
 		}
 	}
@@ -218,6 +322,9 @@ func filterSeenChunk(ctx context.Context, graph *types.GraphData, searchResult [
 
 	chunkIDs := []string{}
 	for _, node := range graph.Node {
+		if node == nil {
+			continue
+		}
 		for _, chunkID := range node.Chunks {
 			// Every chunk of every matched node was fetched and passed on;
 			// entity search runs on an empty result list, so nothing was
@@ -225,7 +332,7 @@ func filterSeenChunk(ctx context.Context, graph *types.GraphData, searchResult [
 			if len(chunkIDs) >= maxEntityChunks {
 				break
 			}
-			if seen[chunkID] {
+			if chunkID == "" || seen[chunkID] {
 				continue
 			}
 			seen[chunkID] = true

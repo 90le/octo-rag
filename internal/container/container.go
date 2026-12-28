@@ -18,7 +18,7 @@ import (
 
 	modelruntime "github.com/Tencent/WeKnora/internal/models/runtime"
 
-	_ "github.com/duckdb/duckdb-go/v2"
+	_ "github.com/duckdb/duckdb-go/v2" // Register the database/sql driver used by NewDuckDB.
 	"github.com/hibiken/asynq"
 	"github.com/milvus-io/milvus/client/v2/milvusclient"
 	"github.com/neo4j/neo4j-go-driver/v6/neo4j"
@@ -34,7 +34,6 @@ import (
 	"github.com/Tencent/WeKnora/internal/agent/operations"
 	"github.com/Tencent/WeKnora/internal/application/repository"
 	milvusRepo "github.com/Tencent/WeKnora/internal/application/repository/retriever/milvus"
-	neo4jRepo "github.com/Tencent/WeKnora/internal/application/repository/retriever/neo4j"
 	postgresRepo "github.com/Tencent/WeKnora/internal/application/repository/retriever/postgres"
 	sqliteRetrieverRepo "github.com/Tencent/WeKnora/internal/application/repository/retriever/sqlite"
 	"github.com/Tencent/WeKnora/internal/application/service"
@@ -122,6 +121,7 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Invoke(registerDocReaderCleanup))
 	must(container.Provide(docparser.NewImageResolver))
 	must(container.Provide(initOllamaService))
+	must(container.Provide(configureGraphEngine))
 	must(container.Provide(initNeo4jClient))
 	must(container.Invoke(registerNeo4jCleanup))
 	must(container.Provide(stream.NewStreamManagerWithRedis))
@@ -151,8 +151,7 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(repository.NewAuthTokenRepository))
 	must(container.Provide(repository.NewSystemSettingRepository))
 	must(container.Provide(repository.NewModelCatalogRepository))
-	must(container.Provide(neo4jRepo.NewNeo4jRepository))
-	must(container.Provide(neo4jRepo.NewGraphSearchRepository))
+	must(container.Provide(graphRepositories))
 	must(container.Provide(repository.NewGraphSearchEvidenceRepository))
 	must(container.Provide(repository.NewMCPServiceRepository))
 	must(container.Provide(repository.NewMCPToolApprovalRepository))
@@ -990,7 +989,7 @@ func initRedisClient() (*redis.Client, error) {
 // Returns:
 //   - Configured database connection
 //   - Error if connection fails
-func initDatabase(cfg *config.Config) (*gorm.DB, error) {
+func initDatabase(_ *config.Config) (*gorm.DB, error) {
 	gormCfg := &gorm.Config{
 		NowFunc: func() time.Time {
 			return time.Now().UTC()
@@ -1533,7 +1532,7 @@ func loadDBStoresIntoRegistry(
 // Returns:
 //   - Configured goroutine pool
 //   - Error if initialization fails
-func initAntsPool(cfg *config.Config) (*ants.Pool, error) {
+func initAntsPool(_ *config.Config) (*ants.Pool, error) {
 	// Default to 5 if not specified in config
 	poolSize := os.Getenv("CONCURRENCY_POOL_SIZE")
 	if poolSize == "" {
@@ -1664,7 +1663,7 @@ func registerMCPCleanup(mgr *mcp.MCPManager, cleaner interfaces.ResourceCleaner)
 }
 
 // initDocReaderClient initializes the DocumentReader client (lightweight API).
-func initDocReaderClient(cfg *config.Config) (interfaces.DocumentReader, error) {
+func initDocReaderClient(_ *config.Config) (interfaces.DocumentReader, error) {
 	addr := strings.TrimSpace(os.Getenv("DOCREADER_ADDR"))
 	transport := strings.TrimSpace(os.Getenv("DOCREADER_TRANSPORT"))
 	if transport == "" {
@@ -1698,13 +1697,15 @@ func initOllamaService() (*ollama.OllamaService, error) {
 	return ollama.GetOllamaService()
 }
 
-func initNeo4jClient() (neo4j.Driver, error) {
+func initNeo4jClient(engine graphEngine) (neo4j.Driver, error) {
 	ctx := context.Background()
-	if strings.ToLower(os.Getenv("NEO4J_ENABLE")) != "true" {
-		logger.Debugf(ctx, "NOT SUPPORT RETRIEVE GRAPH")
+	if engine != graphNeo4j {
 		return nil, nil
 	}
-	uri := os.Getenv("NEO4J_URI")
+	uri := strings.TrimSpace(os.Getenv("NEO4J_URI"))
+	if uri == "" {
+		return nil, fmt.Errorf("missing NEO4J_URI for GRAPH_ENGINE=neo4j")
+	}
 	username := os.Getenv("NEO4J_USERNAME")
 	password := os.Getenv("NEO4J_PASSWORD")
 

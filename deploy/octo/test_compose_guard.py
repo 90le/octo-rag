@@ -8,7 +8,10 @@ import subprocess
 import textwrap
 import unittest
 
-import compose_guard as guard
+if __package__:
+    from . import compose_guard as guard
+else:
+    import compose_guard as guard
 
 
 def fixture(name):
@@ -42,6 +45,15 @@ class GuardTests(unittest.TestCase):
     def test_image_change_preserves_legacy_mounts(self):
         self.candidate["services"]["app"]["image"] = "new-build"
         self.verify()
+
+    def test_app_forwards_graph_engine_and_keeps_legacy_default(self):
+        source = Path(__file__).with_name("compose.yaml").read_text(encoding="utf-8")
+        app = source.split("\n  app:\n", 1)[1].split("\n  migrate:\n", 1)[0]
+        env = app.split("\n    environment:\n", 1)[1]
+        entries = re.findall(r"^      - (GRAPH_ENGINE=.*)$", env, re.MULTILINE)
+        self.assertEqual(entries, ["GRAPH_ENGINE=${GRAPH_ENGINE:-}"])
+        self.assertIn("      - NEO4J_ENABLE=true\n", env)
+        self.assertIn("      - NEO4J_URI=bolt://neo4j:7687\n", env)
 
     def test_refuse_new_volume_or_project(self):
         self.candidate["volumes"]["postgres"]["name"] = "new-volume"

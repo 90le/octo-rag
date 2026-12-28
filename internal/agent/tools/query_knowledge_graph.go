@@ -85,13 +85,14 @@ type graphTruncation struct {
 	chunksTotal              int
 	termsMatched             int
 	termsTotal               int
+	graphTruncated           bool
 	validationLimited        bool
 	candidatesValidatedTotal int
 }
 
 // truncated reports whether any cap fired.
 func (tr graphTruncation) truncated() bool {
-	return tr.validationLimited || tr.relationsTotal > tr.relationsShown || tr.chunksTotal > tr.chunksShown ||
+	return tr.graphTruncated || tr.validationLimited || tr.relationsTotal > tr.relationsShown || tr.chunksTotal > tr.chunksShown ||
 		tr.termsTotal > tr.termsMatched
 }
 
@@ -104,6 +105,11 @@ func (tr graphTruncation) statement() string {
 	var b strings.Builder
 	b.WriteString("=== ⚠️ Truncated ===\n")
 	qualifier := ""
+	if tr.graphTruncated {
+		qualifier = "at least "
+		b.WriteString("  - The graph backend stopped at its candidate cap. Relation and graph evidence counts are lower bounds. " +
+			"Narrow the query before concluding that a relation is absent.\n")
+	}
 	if tr.validationLimited {
 		qualifier = "at least "
 		fmt.Fprintf(&b, "  - Graph evidence validation stopped with unchecked candidates remaining "+
@@ -136,11 +142,11 @@ func (tr graphTruncation) statement() string {
 // fired: an absent key means nothing was dropped. The model reads a view
 // rebuilt from these keys, so the marker has to travel here too.
 func (tr graphTruncation) addToData(data map[string]interface{}) {
-	if tr.relationsTotal > tr.relationsShown || tr.validationLimited {
+	if tr.relationsTotal > tr.relationsShown || tr.validationLimited || tr.graphTruncated {
 		data["relations_total"] = tr.relationsTotal
 		data["relations_omitted"] = tr.relationsTotal - tr.relationsShown
 	}
-	if tr.chunksTotal > tr.chunksShown || tr.validationLimited {
+	if tr.chunksTotal > tr.chunksShown || tr.validationLimited || tr.graphTruncated {
 		data["graph_chunks_total"] = tr.chunksTotal
 		data["graph_chunks_omitted"] = tr.chunksTotal - tr.chunksShown
 	}
@@ -148,6 +154,11 @@ func (tr graphTruncation) addToData(data map[string]interface{}) {
 		data["graph_validation_truncated"] = true
 		data["graph_candidates_validated_total"] = tr.candidatesValidatedTotal
 		data["graph_validation_limit_per_kb"] = graphQueryMaxEvidenceCandidates
+	}
+	if tr.graphTruncated {
+		data["graph_backend_truncated"] = true
+	}
+	if tr.graphTruncated || tr.validationLimited {
 		data["graph_chunks_total_is_lower_bound"] = true
 		data["relations_total_is_lower_bound"] = true
 	}
@@ -198,8 +209,7 @@ func graphSearchTerms(query string) (terms []string, dropped int) {
 }
 
 // WithKnowledgeScope supplies document existence/access checks for graph
-// evidence, as well as document/tag-level filtering for Agent calls. The graph
-// backend queries by KB, so narrower SearchTargets must be enforced here.
+// evidence. Revalidate results even when the backend scopes traversal itself.
 func (t *QueryKnowledgeGraphTool) WithKnowledgeScope(
 	knowledgeService interfaces.KnowledgeService,
 ) *QueryKnowledgeGraphTool {
@@ -284,6 +294,7 @@ func (t *QueryKnowledgeGraphTool) Execute(ctx context.Context, args json.RawMess
 		relations           []*types.GraphRelation
 		chunksShown         int // valid evidence chunks selected for display
 		chunksTotal         int // valid in-scope evidence before the display cap
+		graphTruncated      bool
 		validationLimited   bool
 		candidatesValidated int
 		warnings            []string // failures of one source while the other returned results
@@ -344,6 +355,7 @@ func (t *QueryKnowledgeGraphTool) Execute(ctx context.Context, args json.RawMess
 			}
 			graphResults, graph := lookup.chunks, lookup.graph
 			res.chunksShown, res.chunksTotal = lookup.chunksShown, lookup.chunksTotal
+			res.graphTruncated = lookup.graphTruncated
 			res.validationLimited, res.candidatesValidated = lookup.validationLimited, lookup.candidatesValidated
 			var relations []*types.GraphRelation
 			if graph != nil {
@@ -387,9 +399,11 @@ func (t *QueryKnowledgeGraphTool) Execute(ctx context.Context, args json.RawMess
 	relationsTotal := 0
 	chunksShown, chunksTotal := 0, 0
 	validationLimited, candidatesValidatedTotal := false, 0
+	graphTruncated := false
 
 	for _, kbID := range input.KnowledgeBaseIDs {
 		result := kbResults[kbID]
+		graphTruncated = graphTruncated || result.graphTruncated
 		if result.err != nil {
 			errs = append(errs, fmt.Sprintf("KB %s: %v", kbID, result.err))
 			continue
@@ -442,6 +456,7 @@ func (t *QueryKnowledgeGraphTool) Execute(ctx context.Context, args json.RawMess
 		chunksTotal:              chunksTotal,
 		termsMatched:             len(terms),
 		termsTotal:               len(terms) + termsDropped,
+		graphTruncated:           graphTruncated,
 		validationLimited:        validationLimited,
 		candidatesValidatedTotal: candidatesValidatedTotal,
 	}
@@ -491,7 +506,7 @@ func (t *QueryKnowledgeGraphTool) Execute(ctx context.Context, args json.RawMess
 	output := "=== Knowledge Graph Query ===\n\n"
 	output += fmt.Sprintf("📊 Query: %s\n", query)
 	output += fmt.Sprintf("🎯 Target Knowledge Bases: %v\n", input.KnowledgeBaseIDs)
-	if truncation.validationLimited {
+	if truncation.validationLimited || truncation.graphTruncated {
 		output += fmt.Sprintf("✓ Found at least %d supported relations; showing %d relations and %d relevant chunks "+
 			"(deduplicated)\n\n", truncation.relationsTotal, len(relations), len(allResults))
 	} else if truncation.relationsTotal > truncation.relationsShown {
@@ -625,11 +640,32 @@ func (t *QueryKnowledgeGraphTool) Execute(ctx context.Context, args json.RawMess
 // They are lower bounds when the candidate validation limit stopped the scan.
 type graphLookup struct {
 	graph               *types.GraphData
+	graphTruncated      bool
 	chunks              []*types.SearchResult
 	chunksShown         int
 	chunksTotal         int
 	validationLimited   bool
 	candidatesValidated int
+}
+
+// Use the same per-target resolution as filterSearchResultsInSearchTargets.
+// A resolved document list must never expand back into the original tag.
+func graphScopeForKB(targets types.SearchTargets, kbID string) types.GraphSearchScope {
+	scope := types.GraphSearchScope{Restricted: true}
+	for _, target := range targets {
+		if target == nil || target.KnowledgeBaseID != kbID {
+			continue
+		}
+		if searchTargetIsWholeKB(target) {
+			return types.GraphSearchScope{}
+		}
+		docs, tags := searchTargetScope(target)
+		scope.KnowledgeIDs = append(scope.KnowledgeIDs, docs...)
+		scope.TagIDs = append(scope.TagIDs, tags...)
+	}
+	scope.KnowledgeIDs = dedupNonEmptyStrings(scope.KnowledgeIDs)
+	scope.TagIDs = dedupNonEmptyStrings(scope.TagIDs)
+	return scope
 }
 
 // queryGraph looks the query's entity terms up in kbID's graph and returns
@@ -642,12 +678,32 @@ func (t *QueryKnowledgeGraphTool) queryGraph(
 	if t.graphRepo == nil || len(terms) == 0 {
 		return graphLookup{}, nil
 	}
-	graph, err := t.graphRepo.SearchNode(ctx, types.NameSpace{KnowledgeBase: kbID}, terms)
-	if err != nil {
-		return graphLookup{}, err
+	if t.scopeEnforced {
+		scope := graphScopeForKB(t.searchTargets, kbID)
+		if scope.Restricted && len(scope.KnowledgeIDs) == 0 && len(scope.TagIDs) == 0 {
+			return graphLookup{}, nil
+		}
+		ctx = types.WithGraphSearchScope(ctx, scope)
+	}
+	ns := types.NameSpace{KnowledgeBase: kbID}
+	var graph *types.GraphData
+	var lookup graphLookup
+	if repo, ok := t.graphRepo.(types.GraphTraversalRepository); ok {
+		candidates, err := repo.SearchNodeWithMetadata(ctx, ns, terms)
+		if err != nil || candidates == nil {
+			return lookup, err
+		}
+		graph = candidates.Graph
+		lookup.graphTruncated = len(candidates.TruncationReasons) > 0
+	} else {
+		var err error
+		graph, err = t.graphRepo.SearchNode(ctx, ns, terms)
+		if err != nil {
+			return lookup, err
+		}
 	}
 	if graph == nil {
-		return graphLookup{}, nil
+		return lookup, nil
 	}
 	chunkIDs := make([]string, 0, graphQueryMaxEvidenceCandidates)
 	seen := make(map[string]bool)
@@ -669,10 +725,11 @@ candidateLoop:
 		}
 	}
 	if len(chunkIDs) == 0 {
-		return graphLookup{graph: &types.GraphData{Node: graph.Node}}, nil
+		lookup.graph = &types.GraphData{Node: graph.Node}
+		return lookup, nil
 	}
 	if t.chunkRepo == nil {
-		return graphLookup{}, fmt.Errorf("chunk repository is unavailable for graph evidence validation")
+		return lookup, fmt.Errorf("chunk repository is unavailable for graph evidence validation")
 	}
 	// Validate a bounded prefix before limiting displayed text. Evidence beyond
 	// the tenth candidate can support an edge, but unchecked evidence never can.
@@ -684,7 +741,7 @@ candidateLoop:
 		batch, err := t.graphEvidenceBatch(ctx, kbID, chunkIDs[start:end])
 		if err != nil {
 			// Never return an unchecked graph, including after a later batch fails.
-			return graphLookup{}, err
+			return lookup, err
 		}
 		for _, result := range batch {
 			evidence = append(evidence, &types.SearchResult{ID: result.ID})
@@ -695,7 +752,7 @@ candidateLoop:
 	}
 	results, err := t.graphEvidenceResults(ctx, kbID, selected)
 	if err != nil {
-		return graphLookup{}, err
+		return lookup, err
 	}
 	// A selected chunk can disappear or become disabled between metadata and
 	// content reads. Remove it from endpoint evidence as well as the display.
@@ -717,10 +774,10 @@ candidateLoop:
 	}
 	validated := *graph
 	validated.Relation = relationsBackedBy(graph, evidence)
-	return graphLookup{
-		graph: &validated, chunks: results, chunksShown: len(results), chunksTotal: len(evidence),
-		validationLimited: validationLimited, candidatesValidated: len(chunkIDs),
-	}, nil
+	lookup.graph, lookup.chunks = &validated, results
+	lookup.chunksShown, lookup.chunksTotal = len(results), len(evidence)
+	lookup.validationLimited, lookup.candidatesValidated = validationLimited, len(chunkIDs)
+	return lookup, nil
 }
 
 // graphEvidenceBatch resolves live, enabled, accessible evidence in candidate
