@@ -148,7 +148,7 @@ func (t *ListSandboxFilesTool) Execute(ctx context.Context, args json.RawMessage
 
 	// Resolve session ID from tool exec context (preferred) or the
 	// ambient context helper (fallback for direct unit tests).
-	sessionID := resolveSessionID(ctx)
+	sessionID := resolveSandboxSessionID(ctx)
 	if sessionID == "" {
 		return &types.ToolResult{
 			Success: false,

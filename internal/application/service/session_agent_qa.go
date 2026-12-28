@@ -60,6 +60,10 @@ func (s *sessionService) AgentQA(
 	eventBus *event.EventBus,
 ) error {
 	sessionID := req.Session.ID
+	sandboxSessionID := sessionID
+	if parent := types.SharedSandboxSessionIDFromContext(ctx); parent != "" {
+		sandboxSessionID = parent
+	}
 	// A scheduler-owned child is authorized by the binding and lease below,
 	// never by applying the public entry switch to a preview.
 	if req.Session.Kind != types.SessionKindAgentDelegated && req.CustomAgent != nil && !req.CustomAgent.Config.EntryEnabled() {
@@ -93,10 +97,10 @@ func (s *sessionService) AgentQA(
 
 	if answer, ok := productIdentityReply(ctx, req); ok {
 		if !req.TurnLeaseHeld {
-			if err := s.RejectSendIfRewinding(ctx, sessionID); err != nil {
+			if err := s.RejectSendIfRewinding(ctx, sandboxSessionID); err != nil {
 				return err
 			}
-			turnCtx, release, err := s.holdSandboxTurn(ctx, sessionID, turnConfigID)
+			turnCtx, release, err := s.holdSandboxTurn(ctx, sandboxSessionID, turnConfigID)
 			if err != nil {
 				return err
 			}
@@ -378,7 +382,12 @@ func (s *sessionService) AgentQA(
 	// where the new image is picked up. HTTP send already holds the lease it
 	// took before persisting the turn, so only direct callers take one here.
 	if !req.TurnLeaseHeld {
-		turnCtx, releaseTurn, err := s.holdSandboxTurn(ctx, sessionID, agentConfig.SandboxConfigID)
+		if sandboxSessionID != sessionID && !types.IsIMSandboxTurn(ctx) {
+			if err := s.RejectSendIfRewinding(ctx, sandboxSessionID); err != nil {
+				return err
+			}
+		}
+		turnCtx, releaseTurn, err := s.holdSandboxTurn(ctx, sandboxSessionID, agentConfig.SandboxConfigID)
 		if err != nil {
 			return err
 		}
@@ -403,13 +412,15 @@ func (s *sessionService) AgentQA(
 		// process-wide manager instead could inspect a different backend than the
 		// named workspace config selected by this agent.
 		// Staging never opts in to the privileged host skill installer.
-		setup = stager.prepareAgentSandbox(ctx, sessionID, &types.AgentConfig{SandboxConfigID: agentConfig.SandboxConfigID})
+		setup = stager.prepareAgentSandbox(ctx, sandboxSessionID, &types.AgentConfig{SandboxConfigID: agentConfig.SandboxConfigID})
 		if setup.err != nil {
 			return fmt.Errorf("resolve sandbox file store for session %s: %w", sessionID, setup.err)
 		}
 		inputStore := sessionSandboxFileStore(setup.manager)
 		layout = setup.layout
-		if inputStore != nil && strings.TrimSpace(layout.InputDir) != "" {
+		// Shared children use the already staged parent workspace. Never
+		// copy a child's private attachment history into the parent's inputs.
+		if sandboxSessionID == sessionID && inputStore != nil && strings.TrimSpace(layout.InputDir) != "" {
 			sessionAttachments, loadErr := s.messageRepo.GetSessionAttachments(ctx, sessionID)
 			if loadErr != nil {
 				return fmt.Errorf("load session attachments for sandbox staging: %w", loadErr)
@@ -434,7 +445,7 @@ func (s *sessionService) AgentQA(
 			}
 		}
 
-		pin, err := sandboxConfigForExistingSandbox(ctx, s.sandboxPinner, sessionID)
+		pin, err := sandboxConfigForExistingSandbox(ctx, s.sandboxPinner, sandboxSessionID)
 		if err != nil {
 			return fmt.Errorf("read sandbox scope for child tasks: %w", err)
 		}

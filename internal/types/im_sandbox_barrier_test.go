@@ -393,3 +393,60 @@ func TestIMSandboxBarrierSealProjectRechecksLeaseAfterFrozen(t *testing.T) {
 	require.Equal(t, int32(2), checks.Load())
 	require.Zero(t, commits.Load())
 }
+
+func TestIMSandboxProjectDrainBeforeWorkerStop(t *testing.T) {
+	for _, mode := range []string{"drain", "timeout", "abort"} {
+		t.Run(mode, func(t *testing.T) {
+			barrier := NewIMSandboxTurnBarrier()
+			stop := barrier.WorkerStop()
+			var verified, stopped atomic.Bool
+			require.NoError(t, barrier.BindProjectSandbox("box", func(context.Context) error {
+				if stopped.Load() || stop.Err() == nil {
+					return errors.New("incorrect verification order")
+				}
+				verified.Store(true)
+				return nil
+			}))
+			track, done, err := barrier.BeginProjectWrite()
+			require.NoError(t, err)
+			defer done()
+			track("box", func(context.Context) error { stopped.Store(true); return nil })
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			result := make(chan error, 1)
+			go func() {
+				if mode == "abort" {
+					result <- barrier.SealAndStop(ctx)
+					return
+				}
+				result <- barrier.SealProjectWrites(ctx)
+			}()
+			require.Eventually(t, func() bool {
+				_, release, err := barrier.Begin()
+				if err == nil {
+					release()
+				}
+				return err != nil
+			}, time.Second, time.Millisecond)
+			_, _, err = barrier.BeginProjectWrite()
+			require.Error(t, err)
+			switch mode {
+			case "drain":
+				require.NoError(t, stop.Err())
+				done()
+				require.NoError(t, <-result)
+				require.True(t, verified.Load())
+				require.False(t, stopped.Load())
+			case "timeout":
+				cancel()
+				require.ErrorIs(t, <-result, context.Canceled)
+			case "abort":
+				require.ErrorIs(t, stop.Err(), context.Canceled)
+				done()
+				require.NoError(t, <-result)
+				require.True(t, stopped.Load())
+			}
+			require.ErrorIs(t, stop.Err(), context.Canceled)
+		})
+	}
+}

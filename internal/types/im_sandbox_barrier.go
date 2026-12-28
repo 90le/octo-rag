@@ -28,6 +28,8 @@ type IMSandboxTurnBarrier struct {
 	closeMu          sync.Mutex
 	waitMu           sync.Mutex
 	projectWaitMu    sync.Mutex
+	workerStop       context.Context
+	cancelWorkers    context.CancelFunc
 	sealed           bool
 	projectSealed    bool
 	projectQuiesced  bool
@@ -336,15 +338,21 @@ func (b *IMSandboxTurnBarrier) sealProjectWrites(ctx context.Context) error {
 		b.mu.Unlock()
 		return nil
 	}
+	// Close admission first. Cancelling a live helper would stop the
+	// container whose working copy we still need to verify.
 	b.projectSealed = true
 	idle := b.idle
 	b.mu.Unlock()
 	select {
 	case <-idle:
 	case <-ctx.Done():
+		b.mu.Lock()
+		b.stopWorkersLocked()
+		b.mu.Unlock()
 		return ctx.Err()
 	}
 	b.mu.Lock()
+	b.stopWorkersLocked()
 	if b.active != 0 {
 		b.mu.Unlock()
 		return errors.New("IM project operations did not quiesce")
@@ -421,6 +429,7 @@ func (b *IMSandboxTurnBarrier) sealAndStop(ctx context.Context) error {
 	b.mu.Lock()
 	b.sealed = true
 	b.projectSealed = true
+	b.stopWorkersLocked()
 	idle := b.idle
 	b.mu.Unlock()
 	select {
@@ -456,4 +465,22 @@ func SealIMSandboxTurn(ctx context.Context) error {
 		return nil
 	}
 	return grant.TurnBarrier.SealAndStop(ctx)
+}
+
+func (b *IMSandboxTurnBarrier) stopWorkersLocked() {
+	if b.workerStop == nil {
+		b.workerStop, b.cancelWorkers = context.WithCancel(context.Background())
+	}
+	b.cancelWorkers()
+}
+
+// WorkerStop signals after a project drain, or immediately on abort or timeout.
+// Existing backend Begin/done accounting still fences the actual drain.
+func (b *IMSandboxTurnBarrier) WorkerStop() context.Context {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.workerStop == nil {
+		b.workerStop, b.cancelWorkers = context.WithCancel(context.Background())
+	}
+	return b.workerStop
 }

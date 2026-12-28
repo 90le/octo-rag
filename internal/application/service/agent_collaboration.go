@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -211,8 +212,9 @@ func (s *AgentCollaboration) prune(ctx context.Context) error {
 }
 
 type delegatedConfig struct {
-	Agent  types.CustomAgent          `json:"agent"`
-	Access types.AssistantAccessLevel `json:"access"`
+	SharedSandbox bool                       `json:"shared_sandbox,omitempty"`
+	Agent         types.CustomAgent          `json:"agent"`
+	Access        types.AssistantAccessLevel `json:"access"`
 	// Durable execution identity follows children across scheduler instances
 	// and approval resumes; it must not turn an automation into a human turn.
 	ActingVia string        `json:"acting_via,omitempty"`
@@ -225,6 +227,7 @@ type delegatedConfig struct {
 }
 
 func (d *delegatedConfig) captureExecution(ctx context.Context) {
+	d.SharedSandbox = !agentSandboxBlocked(ctx) && !delegationVeto(ctx, prohibitDelegatedSandbox)
 	d.ActingVia = types.ActingViaFromContext(ctx)
 	d.Mode = types.RunModeAttended
 	if mode, ok := ctx.Value(types.RunModeContextKey).(types.RunMode); ok {
@@ -407,6 +410,25 @@ func (s *AgentCollaboration) attach(
 		} else if pinned.Limits != nil {
 			registry.RestrictTools(append(pinned.Limits.ToolNames, "send_message"))
 		}
+		allowed := registry.ListTools()
+		shared := types.SharedSandboxSessionIDFromContext(ctx) != ""
+		if parent := types.SharedSandboxSessionIDFromContext(ctx); parent != "" {
+			if parent != b.Scope.SessionID || !canUseWebSandbox(ctx, s.sandboxPinner, parent) {
+				return collaboration.ErrScope
+			}
+			// A stale child pin must never select another backend for the parent ID.
+			if setup := agentSetupSandboxFromContext(ctx); setup != nil && !setup.pin.IsZero() && s.sandboxPinner != nil {
+				pin, err := s.sandboxPinner.Read(ctx, parent)
+				if err != nil || pin.ConfigID != setup.pin.ConfigID || pin.TenantOr(b.Scope.TenantID) != setup.pin.TenantOr(b.Scope.TenantID) {
+					return collaboration.ErrScope
+				}
+			}
+
+		}
+		registry.RestrictTools(slices.DeleteFunc(allowed, func(name string) bool {
+			return name == "deliver_artifact" || name == "deliver_text_file" || (shared && name == tools.ToolShellExecAsync)
+		}))
+
 		if pinned.Limits != nil && len(pinned.Limits.SkillRefs) > 0 {
 			if _, err := registry.GetTool(tools.ToolReadFile); err != nil && engine.GetSkillsManager() != nil {
 				registry.RegisterTool(tools.NewReadFileTool(nil).WithSkills(engine.GetSkillsManager(), false))
@@ -631,6 +653,13 @@ func (s *AgentCollaboration) run(ctx context.Context, w collaboration.Work) (col
 	session, err = s.ownedWebSession(ctx, w.Scope, session.ID)
 	if err != nil {
 		return result, err
+	}
+	// ownedWebSession has checked owner, tenant, native provenance and
+	// canUseWebSandbox for both conversations. Keep the transcript on the child.
+	// Snapshots issued before shared workspaces must resume on their original target.
+	ctx = types.WithSharedSandboxSessionID(ctx, "")
+	if saved.SharedSandbox && !agentSandboxBlocked(ctx) && !delegationVeto(ctx, prohibitDelegatedSandbox) {
+		ctx = types.WithSharedSandboxSessionID(ctx, w.Scope.SessionID)
 	}
 	var userMsg, answer *types.Message
 	var resume *types.AgentResume

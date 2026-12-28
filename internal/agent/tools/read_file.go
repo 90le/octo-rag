@@ -279,7 +279,24 @@ func (t *ReadFileTool) read(ctx context.Context, input ReadFileInput) (*types.To
 				"only listed skill resources, saved web:// pages or attachment:// files can be read",
 		}, nil
 	}
-	result, err := t.workspace.read(ctx, input)
+	// Keep a per-call reference to the exact full download used for
+	// this page. A parallel read may evict the shared cache before return.
+	source := t.workspace
+	source.mu.Lock()
+	reader := workspaceFileReader{source: source.source, cached: source.cached}
+	source.mu.Unlock()
+	result, err := reader.read(SandboxFileContext(ctx), input)
+	if err == nil && result != nil && result.Success && reader.cached != nil {
+		source.mu.Lock()
+		source.cached = reader.cached
+		source.mu.Unlock()
+		digest := sandboxSHA256(reader.cached.data)
+		if result.Data == nil {
+			result.Data = map[string]any{}
+		}
+		result.Data["sha256"] = digest
+		result.Output += "\nsha256=" + digest + "\n"
+	}
 	if result != nil && !result.Success && t.attachments != nil &&
 		(input.Path == "/images" || strings.HasPrefix(input.Path, "/images/")) {
 		// Keep genuine sandbox paths usable; guide only failed bare-image reads.

@@ -285,6 +285,8 @@ func TestPlanReviewNeverStartsAfterBadInputsOrReplacement(t *testing.T) {
 			reviewRun := current(reviewMember)
 			require.Equal(t, review[0].RunID, reviewRun.ID)
 			require.Equal(t, "cancelled", reviewRun.State)
+			require.Contains(t, reviewRun.Result.Error, "prerequisite product failed")
+			require.Contains(t, g.Events[len(g.Events)-1].Content, reviewRun.Result.Error)
 			require.Zero(t, reviewRun.Attempt, "a dependent step must never be claimed")
 			require.False(t, g.ReviewGoals(nil).Complete)
 		})

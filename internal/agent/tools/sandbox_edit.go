@@ -20,6 +20,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
 	"sort"
@@ -96,12 +97,14 @@ func (l *sandboxEditList) UnmarshalJSON(data []byte) error {
 // attaches to. Every replacement goes in edits[], and a single-element array is
 // the ordinary way to change one thing.
 type EditSandboxFileInput struct {
-	Path  string          `json:"path" jsonschema:"Absolute or /workspace-relative sandbox path of an existing text file (not /workspace/input)."`                                                                                                                                                                             //nolint:lll // one-line struct tag
-	Edits sandboxEditList `json:"edits" jsonschema:"Replacements to apply, as an array even for a single change. Each old_string is matched against the original file, not against the result of earlier edits, so they must not overlap. Send every change to one file in one call rather than calling the tool repeatedly."` //nolint:lll // one-line struct tag
+	ExpectedSHA256 string          `json:"expected_sha256,omitempty" jsonschema:"Require this current file SHA-256 from read_file."`
+	Path           string          `json:"path" jsonschema:"Absolute or /workspace-relative sandbox path of an existing text file (not /workspace/input)."` //nolint:lll // one-line struct tag
+	Edits          sandboxEditList `json:"edits" jsonschema:"Array of non-overlapping replacements against the original file. Send all edits in one call."` //nolint:lll // one-line struct tag
 }
 
 // EditSandboxFileTool applies an exact string replacement to a sandbox file.
 type EditSandboxFileTool struct {
+	mutations *fileMutationQueue
 	BaseTool
 	sessionBound
 	editor    SandboxFileEditor
@@ -178,7 +181,7 @@ func (t *EditSandboxFileTool) Execute(ctx context.Context, args json.RawMessage)
 		}, nil
 	}
 
-	sessionID := resolveSessionID(ctx)
+	sessionID := resolveSandboxSessionID(ctx)
 	if sessionID == "" {
 		return &types.ToolResult{
 			Success: false,
@@ -244,94 +247,123 @@ func (t *EditSandboxFileTool) Execute(ctx context.Context, args json.RawMessage)
 
 	// This tool is read-modify-write, so it has to hold the path against
 	// concurrent siblings for the whole span, not just the write.
-	defer lockSandboxFile(sessionID, clean)()
+	release := t.mutations.lockSession(ctx, sessionID, clean)
+	if release == nil {
+		return &types.ToolResult{Error: ctx.Err().Error()}, nil
+	}
+	defer release()
+	var raw, content []byte
+	var updated string
+	var replacements int
+	for attempt := 1; ; attempt++ {
+		if err := sharedMutationAllowed(ctx, sessionID); err != nil {
+			return &types.ToolResult{Error: err.Error()}, nil
+		}
 
-	stat, err := editor.StatSessionFile(ctx, sessionID, clean)
-	if err != nil {
-		return &types.ToolResult{
-			Success: false,
-			Error:   fmt.Sprintf("failed to stat %s: %v", clean, err),
-		}, nil
-	}
-	if stat != nil && stat.Type == sandbox.RemoteEntryDir {
-		return &types.ToolResult{
-			Success: false,
-			Error:   fmt.Sprintf("%s is a directory; edit_sandbox_file only edits files", clean),
-		}, nil
-	}
-	if stat != nil && stat.Size > int64(maxWriteSandboxBytes) {
-		return &types.ToolResult{
-			Success: false,
-			Error: fmt.Sprintf(
-				"file too large to edit (%d bytes; max %d). Split the work or rewrite a smaller file with write_sandbox_file",
-				stat.Size, maxWriteSandboxBytes,
-			),
-		}, nil
-	}
+		stat, err := editor.StatSessionFile(ctx, sessionID, clean)
+		if err != nil {
+			return &types.ToolResult{
+				Success: false,
+				Error:   fmt.Sprintf("failed to stat %s: %v", clean, err),
+			}, nil
+		}
+		if stat != nil && stat.Type == sandbox.RemoteEntryDir {
+			return &types.ToolResult{
+				Success: false,
+				Error:   fmt.Sprintf("%s is a directory; edit_sandbox_file only edits files", clean),
+			}, nil
+		}
+		if stat != nil && stat.Size > int64(maxWriteSandboxBytes) {
+			return &types.ToolResult{
+				Success: false,
+				Error: fmt.Sprintf(
+					"file too large to edit (%d bytes; max %d). Split the work or rewrite a smaller file with write_sandbox_file",
+					stat.Size, maxWriteSandboxBytes,
+				),
+			}, nil
+		}
 
-	raw, err := editor.ReadSessionFile(ctx, sessionID, clean)
-	if err != nil {
-		return &types.ToolResult{
-			Success: false,
-			Error:   fmt.Sprintf("failed to read %s: %v", clean, err),
-		}, nil
-	}
-	if len(raw) > maxWriteSandboxBytes {
-		return &types.ToolResult{
-			Success: false,
-			Error: fmt.Sprintf(
-				"file too large to edit (%d bytes; max %d)",
-				len(raw), maxWriteSandboxBytes,
-			),
-		}, nil
-	}
-	if isBinaryShellOutput(string(raw)) {
-		return &types.ToolResult{
-			Success: false,
-			Error: "binary files cannot be edited; write a text script and have it produce binary artifacts under " +
-				modelSafeLayoutPath(layout.OutputDir, "the artifact output directory"),
-		}, nil
-	}
+		raw, err = editor.ReadSessionFile(ctx, sessionID, clean)
+		if err != nil {
+			return &types.ToolResult{
+				Success: false,
+				Error:   fmt.Sprintf("failed to read %s: %v", clean, err),
+			}, nil
+		}
+		if len(raw) > maxWriteSandboxBytes {
+			return &types.ToolResult{
+				Success: false,
+				Error: fmt.Sprintf(
+					"file too large to edit (%d bytes; max %d)",
+					len(raw), maxWriteSandboxBytes,
+				),
+			}, nil
+		}
+		if conflict := sandboxConflict(input.ExpectedSHA256, raw); conflict != nil {
+			return conflict, nil
+		}
+		if isBinaryShellOutput(string(raw)) {
+			return &types.ToolResult{
+				Success: false,
+				Error: "binary files cannot be edited; write a text script and have it produce binary artifacts under " +
+					modelSafeLayoutPath(layout.OutputDir, "the artifact output directory"),
+			}, nil
+		}
 
-	updated, replacements, err := applySandboxEdits(string(raw), input.Edits)
-	if err != nil {
-		return &types.ToolResult{
-			Success: false,
-			Error:   err.Error(),
-		}, nil
-	}
+		updated, replacements, err = applySandboxEdits(string(raw), input.Edits)
+		if err != nil {
+			return &types.ToolResult{
+				Success: false,
+				Error:   err.Error(),
+			}, nil
+		}
 
-	content := []byte(updated)
-	if len(content) > maxWriteSandboxBytes {
-		return &types.ToolResult{
-			Success: false,
-			Error: fmt.Sprintf(
-				"result too large (%d bytes; max %d). Shrink new_string or split the file",
-				len(content), maxWriteSandboxBytes,
-			),
-		}, nil
-	}
-	if isBinaryShellOutput(updated) {
-		return &types.ToolResult{
-			Success: false,
-			Error:   "replacement would introduce binary content, which is not accepted",
-		}, nil
-	}
+		content = []byte(updated)
+		previous := sandboxSHA256(raw)
+		if len(content) > maxWriteSandboxBytes {
+			return &types.ToolResult{
+				Success: false,
+				Error: fmt.Sprintf(
+					"result too large (%d bytes; max %d). Shrink new_string or split the file",
+					len(content), maxWriteSandboxBytes,
+				),
+			}, nil
+		}
+		if isBinaryShellOutput(updated) {
+			return &types.ToolResult{
+				Success: false,
+				Error:   "replacement would introduce binary content, which is not accepted",
+			}, nil
+		}
 
-	if err := editor.WriteSessionWorkspaceFile(ctx, sessionID, clean, content); err != nil {
-		logger.Warnf(ctx, "[Tool][EditSandboxFile] write failed: session=%s path=%s err=%v",
-			sessionID, clean, err)
-		return &types.ToolResult{
-			Success: false,
-			Error:   fmt.Sprintf("failed to write %s: %v", clean, err),
-		}, nil
-	}
+		if err := sharedMutationAllowed(ctx, sessionID); err != nil {
+			return &types.ToolResult{Error: err.Error()}, nil
+		}
+		err = writeSandboxVersion(ctx, editor, sessionID, clean, content, previous, input.ExpectedSHA256 != "")
+		if errors.Is(err, sandbox.ErrSandboxFileConflict) {
+			if input.ExpectedSHA256 != "" || attempt == sandboxMutationAttempts {
+				return currentSandboxConflict(ctx, editor, sessionID, clean), nil
+			}
+			resetSandboxVersion(editor)
+			continue
+		}
+		if err != nil {
+			logger.Warnf(ctx, "[Tool][EditSandboxFile] write failed: session=%s path=%s err=%v",
+				sessionID, clean, err)
+			return &types.ToolResult{
+				Success: false,
+				Error:   fmt.Sprintf("failed to write %s: %v", clean, err),
+			}, nil
+		}
 
+		break
+	}
 	logger.Infof(ctx, "[Tool][EditSandboxFile] session=%s path=%s replacements=%d bytes=%d",
 		sessionID, clean, replacements, len(content))
 
 	added, removed := sandboxEditDiffStats(string(raw), input.Edits)
 
+	digest := sandboxSHA256(content)
 	if hint := pythonScriptSyntaxHint(clean, updated, ToolEditSandboxFile); hint != "" {
 		data := map[string]interface{}{
 			"display_type": ToolEditSandboxFile,
@@ -340,6 +372,7 @@ func (t *EditSandboxFileTool) Execute(ctx context.Context, args json.RawMessage)
 			"root":         rootDir,
 			"name":         path.Base(clean),
 			"size":         len(content),
+			"sha256":       digest,
 			"replacements": replacements,
 			"syntax_error": true,
 		}
@@ -367,12 +400,13 @@ func (t *EditSandboxFileTool) Execute(ctx context.Context, args json.RawMessage)
 		"root":         rootDir,
 		"name":         path.Base(clean),
 		"size":         len(content),
+		"sha256":       digest,
 		"replacements": replacements,
 	}
 	attachSandboxDiffStats(data, added, removed)
 	return &types.ToolResult{
 		Success:     true,
-		Output:      output,
+		Output:      output + "sha256=" + digest + "\n",
 		OutputFiles: sandboxOutputLinksIn(layoutOutputDir(layout), clean),
 		Data:        data,
 	}, nil

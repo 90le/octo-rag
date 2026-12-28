@@ -69,6 +69,9 @@ func TestDelegatedApprovalRecoveryAndLateAnswerCancellation(t *testing.T) {
 			var effects atomic.Int32
 			s.Bind(
 				&collaborationSessions{run: func(ctx context.Context, req *types.QARequest, bus *event.EventBus) error {
+					if types.SharedSandboxSessionIDFromContext(ctx) != "" {
+						return errors.New("legacy prompt changed sandbox")
+					}
 					var decision approval.Decision
 					if req.Resume != nil {
 						decision = gate.ResumeDecision(ctx, req.Resume.Prompt, bus)
@@ -120,7 +123,14 @@ func TestDelegatedApprovalRecoveryAndLateAnswerCancellation(t *testing.T) {
 			)
 			config, err := s.resolve(ctx, "a", types.AssistantAccessReadOnly)
 			require.NoError(t, err)
-			_, err = s.Runtime.Spawn(ctx, scope, "spawn", "writer", "a", config, "write with approval")
+			var legacy delegatedConfig
+			require.NoError(t, json.Unmarshal([]byte(config), &legacy))
+			require.True(t, legacy.SharedSandbox)
+			legacy.SharedSandbox = false
+			raw, err := json.Marshal(legacy)
+			require.NoError(t, err)
+			require.NotContains(t, string(raw), "shared_sandbox")
+			_, err = s.Runtime.Spawn(ctx, scope, "spawn", "writer", "a", string(raw), "write with approval")
 			require.NoError(t, err)
 			startCollaborationTestRuntime(ctx, t, s.Runtime)
 			require.Eventually(t, func() bool {

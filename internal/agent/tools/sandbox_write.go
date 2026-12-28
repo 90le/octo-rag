@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
 	"strings"
@@ -183,13 +184,15 @@ Binary content is not accepted. The result reports the absolute path and total s
 // depends on the agent's per-round token budget and is stated in the tool
 // description, which is built per session.
 type WriteSandboxFileInput struct {
-	Path    string `json:"path" jsonschema:"Absolute or /workspace-relative sandbox path to write, excluding /workspace/input. Use the artifact output directory for finished deliverables only; intermediate files belong elsewhere."`                                 //nolint:lll // JSON schema tags must remain on one line.
-	Content string `json:"content" jsonschema:"Text to write. In overwrite mode this is the full file; in append mode it is only the next chunk. Keep near the per-call size stated in the tool description so the response is not cut off. Do not send binary bytes."` //nolint:lll // one-line struct tag
-	Mode    string `json:"mode,omitempty" jsonschema:"How to apply content: 'overwrite' (default) replaces the file, 'append' adds to the end of an existing file. Use append to build a large file across several calls."`                                             //nolint:lll // one-line struct tag
+	ExpectedSHA256 string `json:"expected_sha256,omitempty" jsonschema:"Require this current file SHA-256 from read_file."`
+	Path           string `json:"path" jsonschema:"Absolute or /workspace-relative sandbox path to write, excluding /workspace/input. Use the artifact output directory for finished deliverables only; intermediate files belong elsewhere."` //nolint:lll // JSON schema tags must remain on one line.
+	Content        string `json:"content" jsonschema:"Full text for overwrite or only the next chunk for append. Respect the per-call budget."`                                                                                                //nolint:lll // one-line struct tag
+	Mode           string `json:"mode,omitempty" jsonschema:"How to apply content: 'overwrite' (default) replaces the file, 'append' adds to the end of an existing file. Use append to build a large file across several calls."`             //nolint:lll // one-line struct tag
 }
 
 // WriteSandboxFileTool writes a text file into the session sandbox.
 type WriteSandboxFileTool struct {
+	mutations *fileMutationQueue
 	BaseTool
 	sessionBound
 	sink            SandboxFileSink
@@ -320,7 +323,7 @@ func (t *WriteSandboxFileTool) Execute(ctx context.Context, args json.RawMessage
 		}, nil
 	}
 
-	sessionID := resolveSessionID(ctx)
+	sessionID := resolveSandboxSessionID(ctx)
 	if sessionID == "" {
 		return &types.ToolResult{
 			Success: false,
@@ -416,37 +419,78 @@ func (t *WriteSandboxFileTool) Execute(ctx context.Context, args json.RawMessage
 
 	// Held across the read and the write: an append that reads its base while
 	// a sibling call is mid-write appends to bytes that no longer exist.
-	defer lockSandboxFile(sessionID, clean)()
-
-	content := chunk
-	if mode == writeModeAppend {
-		existing, appendErr := readForAppend(ctx, sink, sessionID, clean, len(chunk))
-		if appendErr != "" {
-			return &types.ToolResult{Success: false, Error: appendErr}, nil
+	release := t.mutations.lockSession(ctx, sessionID, clean)
+	if release == nil {
+		return &types.ToolResult{Error: ctx.Err().Error()}, nil
+	}
+	defer release()
+	var content []byte
+	for attempt := 1; ; attempt++ {
+		if err := sharedMutationAllowed(ctx, sessionID); err != nil {
+			return &types.ToolResult{Error: err.Error()}, nil
 		}
-		if len(existing)+len(chunk) > maxSandboxFileBytes {
+
+		content = chunk
+		previous := ""
+		if mode == writeModeOverwrite && input.ExpectedSHA256 != "" {
+			stat, err := sink.StatSessionFile(ctx, sessionID, clean)
+			if err != nil || stat == nil || stat.Type != sandbox.RemoteEntryFile || stat.Size > maxSandboxFileBytes {
+				return &types.ToolResult{Error: "cannot verify expected_sha256: current file missing, inaccessible or too large; re-read before retrying"}, nil
+			}
+			current, err := sink.ReadSessionFile(ctx, sessionID, clean)
+			if err != nil || len(current) > maxSandboxFileBytes {
+				return &types.ToolResult{Error: "cannot verify expected_sha256: current file unreadable or too large"}, nil
+			}
+			previous = sandboxSHA256(current)
+			if conflict := sandboxConflict(input.ExpectedSHA256, current); conflict != nil {
+				return conflict, nil
+			}
+		}
+		if mode == writeModeAppend {
+			existing, appendErr := readForAppend(ctx, sink, sessionID, clean, len(chunk))
+			if appendErr != "" {
+				return &types.ToolResult{Success: false, Error: appendErr}, nil
+			}
+			previous = sandboxSHA256(existing)
+			if conflict := sandboxConflict(input.ExpectedSHA256, existing); conflict != nil {
+				return conflict, nil
+			}
+			if len(existing)+len(chunk) > maxSandboxFileBytes {
+				return &types.ToolResult{
+					Success: false,
+					Error: fmt.Sprintf(
+						"appending %d bytes would take %s past the %d-byte file limit (currently %d)",
+						len(chunk), clean, maxSandboxFileBytes, len(existing),
+					),
+				}, nil
+			}
+			content = make([]byte, 0, len(existing)+len(chunk))
+			content = append(content, existing...)
+			content = append(content, chunk...)
+		}
+
+		if err := sharedMutationAllowed(ctx, sessionID); err != nil {
+			return &types.ToolResult{Error: err.Error()}, nil
+		}
+		err = writeSandboxVersion(ctx, sink, sessionID, clean, content, previous, input.ExpectedSHA256 != "")
+		if errors.Is(err, sandbox.ErrSandboxFileConflict) {
+			if input.ExpectedSHA256 != "" || attempt == sandboxMutationAttempts {
+				return currentSandboxConflict(ctx, sink, sessionID, clean), nil
+			}
+			resetSandboxVersion(sink)
+			continue
+		}
+		if err != nil {
+			logger.Warnf(ctx, "[Tool][WriteSandboxFile] write failed: session=%s path=%s err=%v",
+				sessionID, clean, err)
 			return &types.ToolResult{
 				Success: false,
-				Error: fmt.Sprintf(
-					"appending %d bytes would take %s past the %d-byte file limit (currently %d)",
-					len(chunk), clean, maxSandboxFileBytes, len(existing),
-				),
+				Error:   fmt.Sprintf("failed to write %s: %v", clean, err),
 			}, nil
 		}
-		content = make([]byte, 0, len(existing)+len(chunk))
-		content = append(content, existing...)
-		content = append(content, chunk...)
-	}
 
-	if err := sink.WriteSessionWorkspaceFile(ctx, sessionID, clean, content); err != nil {
-		logger.Warnf(ctx, "[Tool][WriteSandboxFile] write failed: session=%s path=%s err=%v",
-			sessionID, clean, err)
-		return &types.ToolResult{
-			Success: false,
-			Error:   fmt.Sprintf("failed to write %s: %v", clean, err),
-		}, nil
+		break
 	}
-
 	logger.Infof(ctx, "[Tool][WriteSandboxFile] session=%s path=%s mode=%s chunk_bytes=%d total_bytes=%d",
 		sessionID, clean, mode, len(chunk), len(content))
 
@@ -454,6 +498,7 @@ func (t *WriteSandboxFileTool) Execute(ctx context.Context, args json.RawMessage
 	// middle of the source, so only the assembled result can be judged.
 	added := CountContentLines(string(chunk))
 
+	digest := sandboxSHA256(content)
 	if hint := pythonScriptSyntaxHint(clean, string(content), ToolEditSandboxFile); hint != "" {
 		data := map[string]interface{}{
 			"display_type": ToolWriteSandboxFile,
@@ -462,6 +507,7 @@ func (t *WriteSandboxFileTool) Execute(ctx context.Context, args json.RawMessage
 			"root":         rootDir,
 			"name":         path.Base(clean),
 			"size":         len(content),
+			"sha256":       digest,
 			"mode":         mode,
 			"syntax_error": true,
 		}
@@ -494,7 +540,7 @@ func (t *WriteSandboxFileTool) Execute(ctx context.Context, args json.RawMessage
 		outBuilder.WriteString(warn)
 		outBuilder.WriteString("\n")
 	}
-	output := outBuilder.String()
+	output := outBuilder.String() + "sha256=" + digest + "\n"
 	data := map[string]interface{}{
 		"display_type": ToolWriteSandboxFile,
 		"session_id":   sessionID,
@@ -502,6 +548,7 @@ func (t *WriteSandboxFileTool) Execute(ctx context.Context, args json.RawMessage
 		"root":         rootDir,
 		"name":         path.Base(clean),
 		"size":         len(content),
+		"sha256":       digest,
 		"mode":         mode,
 		"appended":     len(chunk),
 	}

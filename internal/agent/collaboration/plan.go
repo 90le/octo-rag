@@ -740,7 +740,7 @@ func (g *Group) replacePlanKeep(m *Member, v *Run) {
 	g.Goals.Keep[m.ID] = retainedRun{RunID: v.ID, Input: g.inputDigest(m, v)}
 }
 
-func (g *Group) cancelPlanStep(step *PlanStep, now time.Time) bool {
+func (g *Group) cancelPlanStep(step *PlanStep, now time.Time, reason string) bool {
 	if step == nil || !g.stepActive(step) {
 		return false
 	}
@@ -755,6 +755,7 @@ func (g *Group) cancelPlanStep(step *PlanStep, now time.Time) bool {
 	v.PendingRemote = nil
 	v.Paused = false
 	v.CancelRequested = true
+	v.Result.Error = reason
 	if v.State == "queued" || v.State == "waiting" {
 		v.State = "cancelled"
 		m.closeLogicalClock("cancelled", now)
@@ -770,6 +771,11 @@ func (g *Group) failPlanDependents(rootStepID string, now time.Time) {
 	if rootStepID == "" || len(g.PlanSteps) == 0 {
 		return
 	}
+	prerequisite := rootStepID
+	if step := g.PlanSteps[rootStepID]; step != nil && step.Name != "" {
+		prerequisite = step.Name
+	}
+	reason := "cancelled because prerequisite " + prerequisite + " failed to complete successfully"
 	seen := map[string]bool{rootStepID: true}
 	queue := []string{rootStepID}
 	for len(queue) > 0 {
@@ -781,7 +787,7 @@ func (g *Group) failPlanDependents(rootStepID string, now time.Time) {
 			}
 			seen[id] = true
 			queue = append(queue, id)
-			g.cancelPlanStep(step, now)
+			g.cancelPlanStep(step, now, reason)
 		}
 	}
 }

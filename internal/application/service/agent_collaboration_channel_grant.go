@@ -18,6 +18,7 @@ import (
 type channelWorkerGrant struct {
 	ticket, agentID, snapshot string
 	tools                     []string
+	sandboxKBs                []string
 	specialist                string
 	prompts                   map[string]delegatedSkillRef
 }
@@ -118,9 +119,29 @@ func channelMemberGrant(
 			return channelWorkerGrant{}, collaboration.ErrScope
 		}
 	}
+	shared, _ := ctx.Value(workerSandboxKey{}).(*types.IMSandboxGrant)
+	narrowedKB := len(targets) < len(cfg.SearchTargets)
+	if narrowedKB && shared != nil {
+		_, originals := types.IMOriginalsFromContext(ctx)
+		inputs, err := types.RegisteredOriginalInputs(ctx)
+		if hasWorkerProject(ctx, shared) || originals || types.OriginalCatalog(ctx) != nil || err != nil || len(inputs) > 0 {
+			shared = nil
+		}
+	}
 	allowed := make([]string, 0, len(registered))
+	configID := ""
 	for _, name := range registered {
 		switch name {
+		case tools.ToolReadFile, tools.ToolListSandboxFiles, tools.ToolWriteSandboxFile, tools.ToolEditSandboxFile:
+			if shared == nil {
+				continue
+			}
+
+			if (name == tools.ToolWriteSandboxFile || name == tools.ToolEditSandboxFile) && !shared.AllowShell && !shared.AllowProject {
+				continue
+			}
+			configID = shared.ConfigID
+			allowed = append(allowed, name)
 		case tools.ToolThinking, tools.ToolTodoWrite:
 			allowed = append(allowed, name)
 		case tools.ToolSearchKnowledge, tools.ToolReadDocument, tools.ToolListDocuments,
@@ -130,15 +151,22 @@ func channelMemberGrant(
 			}
 		}
 	}
+	// The Lead's shell replaces listing in its registry. Members have no
+	// shell, so derive the bounded listing capability from workspace access.
+	if shared != nil && !slices.Contains(allowed, tools.ToolListSandboxFiles) &&
+		(slices.ContainsFunc(registered, delegatedSandboxName) || slices.Contains(registered, tools.ToolShellExec)) {
+		allowed = append(allowed, tools.ToolListSandboxFiles)
+		configID = shared.ConfigID
+	}
 	kbMode := "selected"
 	if len(ids) == 0 {
 		kbMode = "none"
 	}
 	off := false
-	// Build an allowlisted view rather than copying sandbox pins, MCP
+	// Build an allowlisted view with only the admitted sandbox pin. Exclude MCP
 	// integrations, delivery handles, attachments, memory or operation grants.
 	child := types.AgentConfig{
-		AllowedTools: allowed, KnowledgeBases: ids, MCPSelectionMode: "none", MemoryEnabled: &off,
+		SandboxConfigID: configID, AllowedTools: allowed, KnowledgeBases: ids, MCPSelectionMode: "none", MemoryEnabled: &off,
 		MaxIterations: cfg.MaxIterations, Temperature: cfg.Temperature, SystemPrompt: cfg.SystemPrompt,
 		UseCustomSystemPrompt: cfg.UseCustomSystemPrompt, Thinking: cfg.Thinking, ReasoningEffort: cfg.ReasoningEffort,
 		CitationEnabled: cfg.CitationEnabled, RetrieveKBOnlyWhenMentioned: cfg.RetrieveKBOnlyWhenMentioned,
@@ -160,7 +188,7 @@ func channelMemberGrant(
 		Mode: types.RunModeUnattended, Access: types.AssistantAccessReadOnly,
 		Limits: &delegatedLimits{ModelID: modelID, KnowledgeBaseIDs: ids, SkillNames: []string{}},
 		Inherited: &inheritedAgentConfig{
-			Config: child, ToolNames: allowed, ModelID: modelID, SearchTargets: targets,
+			Config: child, SandboxConfigID: configID, ToolNames: allowed, ModelID: modelID, SearchTargets: targets,
 		},
 	}
 	data, err := json.Marshal(saved)
@@ -168,7 +196,7 @@ func channelMemberGrant(
 		return channelWorkerGrant{}, err
 	}
 	return channelWorkerGrant{
-		ticket: uuid.NewString(), agentID: member.AgentID, snapshot: string(data), tools: allowed,
+		ticket: uuid.NewString(), agentID: member.AgentID, snapshot: string(data), tools: allowed, sandboxKBs: slices.Clone(ids),
 	}, nil
 }
 
@@ -245,4 +273,10 @@ func (d *channelExpertWorkers) restore(ctx context.Context, b *collaboration.Bin
 		roster = append(roster, d.offers[m.Name])
 	}
 	return roster, nil
+}
+
+// Restored files may contain sources from any of the parent's targets.
+func hasWorkerProject(ctx context.Context, grant *types.IMSandboxGrant) bool {
+	identity, ok := types.IMWorkspaceIdentityFromContext(ctx)
+	return (grant != nil && grant.AllowProject) || (ok && identity.Project) || ctx.Value(activeIMProjectKey{}) != nil
 }

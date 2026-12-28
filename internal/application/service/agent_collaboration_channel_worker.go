@@ -19,17 +19,21 @@ import (
 var errChannelWorker = errors.New("channel worker could not complete the assignment")
 
 // Build from the turn's empty cancellation root, not the parent request or
-// scheduler context. In particular there is no channel sender, sandbox grant,
+// scheduler context. In particular there is no channel sender,
 // browser, approval, Web identity or inherited tool callback on this context.
 func (t *channelCollaborationTurn) workerContext(
 	ctx context.Context, b *collaboration.Binding, ids []string,
 ) (context.Context, context.CancelFunc) {
 	var worker context.Context
 	var cancel context.CancelFunc
+	root := t.live
+	if t.parentDone != nil {
+		root = t.parentDone
+	}
 	if deadline, ok := ctx.Deadline(); ok {
-		worker, cancel = context.WithDeadline(t.live, deadline)
+		worker, cancel = context.WithDeadline(root, deadline)
 	} else {
-		worker, cancel = context.WithCancel(t.live)
+		worker, cancel = context.WithCancel(root)
 	}
 	stop := context.AfterFunc(ctx, cancel)
 	worker = b.WithWorkerSlot(worker, ctx)
@@ -42,6 +46,15 @@ func (t *channelCollaborationTurn) workerContext(
 	worker = types.WithSessionID(worker, b.Child.Member.SessionID)
 	worker = types.WithIMKnowledgeScope(worker, ids)
 	worker = types.WithMCPOAuthNonInteractive(worker)
+	if grant := t.parentSandboxGrant; grant != nil && grant.SessionID == b.Scope.SessionID && grant.TenantID == b.Scope.TenantID {
+		child := *grant
+		child.AllowFileDelivery = false
+		worker = types.WithIMSandboxGrant(worker, child)
+		worker = types.WithSharedSandboxSessionID(worker, b.Scope.SessionID)
+		if t.parentSandboxCtx != nil {
+			worker = carryWorkerSandbox(worker, t.parentSandboxCtx)
+		}
+	}
 	// Carry only the explicit request-scoped authority fences (task lease,
 	// tool, model and platform-write gates) across the cancellation root.
 	worker = agenttools.CarryExecutionGuards(worker, ctx)
@@ -155,12 +168,27 @@ func (s *AgentCollaboration) executeChannelWorker(
 	bus := event.NewEventBus()
 	s.trackProgress(b, bus)
 	var mu sync.Mutex
-	var completed, failed bool
+	var completed bool
+	var eventError, failure string
 	var references types.MessageArtifacts
 	result := collaboration.Result{ModelID: saved.modelID()}
-	bus.On(event.EventError, func(context.Context, event.Event) error {
+	bus.On(event.EventError, func(_ context.Context, e event.Event) error {
 		mu.Lock()
-		failed = true
+		if eventError == "" {
+			eventError = "event_error"
+			switch data := e.Data.(type) {
+			case event.ErrorData:
+				eventError += ": " + channelWorkerDetail(data.ErrorCode, data.Error)
+			case *event.ErrorData:
+				if data != nil {
+					eventError += ": " + channelWorkerDetail(data.ErrorCode, data.Error)
+				}
+			case error:
+				eventError += ": " + channelWorkerDetail("", data.Error())
+			case string:
+				eventError += ": " + channelWorkerDetail("", data)
+			}
+		}
 		mu.Unlock()
 		return nil
 	})
@@ -177,14 +205,16 @@ func (s *AgentCollaboration) executeChannelWorker(
 		event.BindCompletionEvidence(ctx, data)
 		completed = true
 		if files, ok := data.Artifacts.(types.MessageArtifacts); ok && len(files) > 0 {
-			if data.SessionID != session.ID || len(files) > 5 {
-				failed = true
+			if data.SessionID != session.ID {
+				failure = "artifact_session_mismatch"
+			} else if len(files) > 5 {
+				failure = "artifact_limit_exceeded"
 			} else {
 				references = append(types.MessageArtifacts(nil), files...)
 			}
 		}
 		if suspension, ok := data.Suspended.(*types.PromptSuspension); ok && suspension != nil {
-			failed = true
+			failure = "suspended_not_allowed"
 		}
 		result.Answer = data.FinalAnswer
 		if proof, ok := data.SourceProof.(*types.ResultSourceProof); ok {
@@ -206,14 +236,39 @@ func (s *AgentCollaboration) executeChannelWorker(
 		}
 		return nil
 	})
-	err := s.sessions.AgentQA(ctx, req, bus)
+	// AgentQA owns the child transcript. It must never pin a second IM
+	// sandbox, stage attachments or collect the parent's outputs automatically.
+	// attachChannelWorker binds only the selected tools to the admitted pin.
+	modelCtx := ctx
+	if types.SharedSandboxSessionIDFromContext(ctx) != "" {
+		modelCtx = types.WithoutIMSandboxExecution(ctx)
+	}
+	err := s.sessions.AgentQA(modelCtx, req, bus)
 	mu.Lock()
 	defer mu.Unlock()
 	if ctx.Err() != nil {
 		return collaboration.Result{}, ctx.Err()
 	}
-	if err != nil || failed || !completed || strings.TrimSpace(result.Answer) == "" || event.CheckCompletionEvidence(ctx) != nil {
-		return collaboration.Result{Usage: result.Usage, ModelID: result.ModelID}, errChannelWorker
+	fail := func(reason string) (collaboration.Result, error) {
+		return collaboration.Result{Usage: result.Usage, ModelID: result.ModelID}, fmt.Errorf("%w: %s", errChannelWorker, reason)
+	}
+	switch {
+	case err != nil:
+		detail := "agent_qa_error: " + channelWorkerDetail("", err.Error())
+		if eventError != "" {
+			detail += " (" + eventError + ")"
+		}
+		return fail(detail)
+	case eventError != "":
+		return fail(eventError)
+	case failure != "":
+		return fail(failure)
+	case !completed:
+		return fail("not_completed")
+	case strings.TrimSpace(result.Answer) == "":
+		return fail("empty_answer")
+	case event.CheckCompletionEvidence(ctx) != nil:
+		return fail("completion_evidence_failed")
 	}
 	result.ConsumedSequence = b.Seen
 	if len(references) != 0 {
@@ -222,7 +277,7 @@ func (s *AgentCollaboration) executeChannelWorker(
 			return collaboration.Result{}, err
 		}
 		if event.CheckCompletionEvidence(ctx) != nil {
-			return collaboration.Result{Usage: result.Usage, ModelID: result.ModelID}, errChannelWorker
+			return fail("completion_evidence_failed")
 		}
 		result.Artifacts = files
 		result.MessageID = w.Run.ID
@@ -249,4 +304,26 @@ func channelEvidence(refs []any, targets types.SearchTargets) string {
 		}
 	}
 	return evidence.String()
+}
+
+// Worker errors enter the Lead's mailbox and history. Only emit known
+// diagnostic fragments, never provider payloads, tool arguments or traces.
+func channelWorkerDetail(code, message string) string {
+	if issue := types.PublicTeamIssue(code); issue != "" {
+		return issue
+	}
+	message = strings.ToLower(message[:min(len(message), 512)])
+	for _, cause := range []string{
+		"回答生成失败", "context deadline exceeded", "context canceled", "rate limit exceeded", "rate limit", "quota exceeded",
+		"model unavailable", "model not found", "model timeout", "model failed", "provider unavailable",
+		"permission denied", "access denied", "authorization failed", "unauthorized", "forbidden",
+		"invalid api key", "connection refused", "connection reset", "timed out", "timeout",
+		"service unavailable", "context length exceeded", "token limit", "tool execution failed",
+		"concurrent", "sandbox", "evidence", "budget", "output limit",
+	} {
+		if strings.Contains(message, cause) {
+			return cause
+		}
+	}
+	return "execution failed"
 }
