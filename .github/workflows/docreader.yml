@@ -12,7 +12,6 @@ on:
       - "LICENSE"
       - "docker/Dockerfile.docreader"
       - "docker/docreader-imagemagick-policy.xml"
-      - "docker/Dockerfile.odl-hybrid"
       - ".github/workflows/docreader.yml"
   pull_request:
     paths:
@@ -24,7 +23,6 @@ on:
       - "LICENSE"
       - "docker/Dockerfile.docreader"
       - "docker/docreader-imagemagick-policy.xml"
-      - "docker/Dockerfile.odl-hybrid"
       - ".github/workflows/docreader.yml"
   workflow_dispatch:
 

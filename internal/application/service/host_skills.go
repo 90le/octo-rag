@@ -7,7 +7,6 @@ import (
 )
 
 // HostSkillTree is the on-disk skill version tree used by Lite local installs.
-// Implemented by internal/localsandbox/skilltree.Tree.
 type HostSkillTree interface {
 	Root() string
 	VersionsRoot() string

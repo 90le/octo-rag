@@ -30,11 +30,22 @@ class CILayerTests(unittest.TestCase):
         for path in ("docs/product/features-reference.md", "docs/octo_guides.go", "config/config.yaml",
                      "docs/product/im-sandbox.md", "internal/agent/tool.go", "scripts/docker-entrypoint.sh", "skills/executive-pptx/SKILL.md"):
             for event in ("pr", "main"): self.assertIn("app.yml", jobs(path, "config/octo_brand.json", event=event))
-        for path in ("internal/im/service.go", "internal/agent/tools/read.go", "internal/sandbox/session.go", "internal/localsandbox/exec.go"):
+        for path in ("internal/im/service.go", "internal/agent/tools/read.go", "internal/sandbox/session.go"):
             self.assertLessEqual(BASE | {"app.yml", "octo-scopes.yml", "octo-im.yml"}, jobs(path))
         self.assertIn("octo-draft-guard.yml", jobs("internal/application/service/knowledgebase_search.go"))
         for d in ("versioned", "sqlite"):
             self.assertLessEqual(BASE | {"app.yml", "octo-scopes.yml", "octo-draft-guard.yml", "octo-compose.yml", "octo-im.yml"}, jobs(f"migrations/{d}/000001_t.up.sql"))
+
+    def test_app_shards_run_in_parallel(self):
+        app = (WORKFLOWS / "app.yml").read_text(encoding="utf-8").split("\njobs:\n", 1)[1]
+        sections = re.split(r"(?m)^  ([\w-]+):$", app)
+        self.assertCountEqual(sections[1::2], ("unit-fast", "pg-integration", "race-runtime", "build-smoke"))
+        for name, job in zip(sections[1::2], sections[2::2]):
+            with self.subTest(job=name):
+                self.assertNotRegex(job, r"(?m)^    needs:")
+                self.assertIn("uses: actions/checkout@v6", job)
+                self.assertIn("uses: actions/setup-go@v6", job)
+                self.assertIn("cache: true", job)
 
     def test_independent_modules_and_version_tags(self):
         for p, wf in (("frontend/src/views/chat.vue", "frontend.yml"), ("cli/cmd/root.go", "cli.yml"), ("docreader/__main__.py", "docreader.yml"), ("client/resource.go", "client.yml")):

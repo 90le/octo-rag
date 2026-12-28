@@ -1,4 +1,4 @@
-.PHONY: help build run test clean docker-build-app docker-build-docreader docker-build-frontend docker-build-all docker-run migrate-up migrate-down docker-restart docker-stop start-all stop-all start-ollama stop-ollama build-images build-images-app build-images-docreader build-images-frontend clean-images check-env list-containers pull-images show-platform dev-start dev-stop dev-restart dev-logs dev-status dev-app dev-frontend docs docs-check install-swagger build-lite run-lite package-lite anydoc-lib build-anydoc
+.PHONY: help build run test clean docker-build-app docker-build-docreader docker-build-frontend docker-build-all docker-run migrate-up migrate-down docker-restart docker-stop start-all stop-all start-ollama stop-ollama build-images build-images-app build-images-docreader build-images-frontend clean-images check-env list-containers pull-images show-platform dev-start dev-stop dev-restart dev-logs dev-status dev-app dev-frontend docs docs-check install-swagger build-lite run-lite anydoc-lib build-anydoc
 
 # Show help
 help:
@@ -70,7 +70,6 @@ help:
 	@echo "Lite 模式（零外部依赖）:"
 	@echo "  build-lite        构建 Lite 版本（先构建前端到 web/，再构建 Go；SKIP_FRONTEND=1 跳过前端）"
 	@echo "  run-lite          构建并启动 Lite 版本"
-	@echo "  package-lite      构建并打包 Lite 发行包（tarball）"
 
 # Go related variables
 BINARY_NAME=WeKnora
@@ -252,14 +251,6 @@ migrate-goto:
 	./scripts/migrate.sh goto $(version)
 
 # Generate API documentation (Swagger)
-#
-# internal/localsandbox is excluded because cmd/server does not depend on it
-# and it is not part of API registration. Without the exclude,
-# swag walks into the directory, follows its `const X = core.X` aliases and
-# loads internal/localsandbox/core a second time through go/loader; that
-# second load re-registers every model under its short name without enum
-# values, so definitions lose their package-qualified names and
-# docs/swagger_contract_test.go fails.
 docs:
 	@echo "生成 Swagger API 文档..."
 	go run ./scripts/swagger-gen -o ./docs
@@ -328,10 +319,6 @@ build-lite:
 run-lite: build-lite
 	@if [ ! -f .env.lite ]; then echo "Error: .env.lite not found"; exit 1; fi
 	@set -a && . ./.env.lite && set +a && ./$(BINARY_NAME)-lite
-
-# Package Lite version into distributable tarball
-package-lite:
-	./scripts/package-lite.sh
 
 .PHONY: download_spatial clean-db
 download_spatial:

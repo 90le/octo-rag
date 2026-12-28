@@ -92,12 +92,12 @@
       "review": "文件隔离或执行环境变化"
     },
     "local-sandbox": {
-      "status": "review",
+      "status": "retired",
       "owner": "本地执行",
       "paths": ["internal/localsandbox/"],
       "depends_on": ["sandbox"],
-      "alternative": "独立沙箱执行，保留跨平台兼容与隔离测试",
-      "test": "go test ./internal/localsandbox/...",
+      "alternative": "使用独立沙箱，服务端不链接本地执行模块",
+      "test": "go test -tags desktop,sqlite_fts5 -run LocalSandbox ./internal/container",
       "review": "宿主权限或跨平台隔离边界变化"
     },
     "channels": {
@@ -287,9 +287,9 @@
       "review": "检查入口或贡献规则变化"
     },
     "distribution": {
-      "status": "review",
+      "status": "retired",
       "owner": "可选分发",
-      "paths": ["Formula/", "helm/", "deploy/weknora-lite.service", ".env.lite.example", ".github/workflows/release-lite.yml", "scripts/test-homebrew.sh", "scripts/update-homebrew-formula.sh"],
+      "paths": ["Formula/", "helm/", "deploy/weknora-lite.service", ".env.lite.example", ".github/workflows/release-lite.yml", "scripts/test-homebrew.sh", "scripts/update-homebrew-formula.sh", "scripts/package-lite.sh", ".github/workflows/helm.yml", "scripts/wemm-transformers/", "docker/Dockerfile.odl-hybrid", "docker/searxng/"],
       "depends_on": ["ops"],
       "alternative": "核对客户端和部署使用方",
       "test": "python scripts/ai_context.py --impact",
@@ -332,6 +332,7 @@
     "internal/application/service/octo_agent_tools.go": ["internal/octobusiness"]
   },
   "retired_references": {
+    "local-sandbox": ["internal/localsandbox"],
     "desktop": ["github.com/wailsapp/", "@wailsio/", "wailsjs/", "cmd/desktop", "wails build", "wails dev", "package-mac-app", "build-desktop-app", "weknora-lite-app_"],
     "miniprogram": ["miniprogram/", "miniprogram-ci", "miniprogram-api-typings", "miniprogram-simulate", "miniprogram_npm"],
     "dsh-plugin": ["dsh-weknora", "dsh-octo", "dsh-plugin", "deepseek-harness", "@deepseek/dsh", "@deepseek-ai/dsh"],

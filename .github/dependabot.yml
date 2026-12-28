@@ -116,18 +116,6 @@ updates:
         applies-to: security-updates
         patterns: ["*"]
 
-  # scripts/wemm-transformers pins the releases the WeMM model was validated
-  # with. Taking a newer one needs a run of smoke_test.py against the real
-  # model first (docs/workflow/development.md, "依赖安全更新"), so Dependabot
-  # is told to leave this file alone.
-  - package-ecosystem: pip
-    directory: "/scripts/wemm-transformers"
-    schedule:
-      interval: monthly
-    open-pull-requests-limit: 0
-    ignore:
-      - dependency-name: "*"
-
   # ─── GitHub Actions ───
   - package-ecosystem: github-actions
     directory: "/"

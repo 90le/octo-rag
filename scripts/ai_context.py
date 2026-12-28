@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 OCTO_DIRS = ["internal/im/octo", "internal/octobusiness", "internal/octointegration", "deploy/octo", "cmd/octo-mount-broker", "deploy/octo-mount-broker", "patches/octo", "tests/octo-agent-eval", ".agents/skills"]
 SUBSYSTEM_GUIDES = [("root", "AGENTS.md"), ("cli", "cli/AGENTS.md"), ("frontend", "frontend/AGENTS.md"), ("docreader", "docreader/AGENTS.md"), ("octo-im", "internal/im/octo/AGENTS.md")]
-UPSTREAM_ONLY_WORKFLOWS = {"docker-image.yml", "release-lite.yml"}
+UPSTREAM_ONLY_WORKFLOWS = {"docker-image.yml"}
 PAUSED_STATUSES, ACTIVE_STATUSES = {"blocked", "deferred", "waiting"}, {"pending", "in_progress", "ci_pending", "merged"}
 IMPACT_ROUTES = (
     (("docs/roadmap/octo-rag/",), (), ("docs/roadmap/octo-rag/PRD.md", "docs/roadmap/octo-rag/PLAN.md"), ("docs/roadmap/octo-rag/progress.json",), (), "前置依赖与验收证据须匹配，已合并不等于已验收"),

@@ -19,9 +19,7 @@ func (h *Handler) approvedDirs() []string {
 // MatchApprovedDir reports whether raw names a directory the user approved
 // through the native picker, returning it cleaned.
 //
-// This is the authorization boundary for host workspaces, so it lives here
-// rather than in localsandbox: session create runs in every edition, and the
-// desktop-only sandbox must not be imported by cmd/server.
+// Session creation enforces this authorization boundary for host workspaces in every edition.
 //
 // Matching is exact after Clean. A subdirectory of an approved directory is
 // not approved: the user picked a root, and honouring children would let a

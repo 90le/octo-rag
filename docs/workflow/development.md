@@ -52,7 +52,7 @@ python3 scripts/octo_finish.py --branch "$branch" --expect "$head_sha" --apply
 
 ### 依赖安全更新
 
-- Dependabot 安全 PR 按依赖清单分组检查，合并前须核对行为变化与锁文件兼容性（`scripts/wemm-transformers/requirements.txt` 与前端大版本升级须人工实测，不盲合）。
+- Dependabot 安全 PR 按依赖清单分组检查，合并前须核对行为变化与锁文件兼容性（前端大版本升级须人工实测，不盲合）。
 - 修改 `docs/product/*.md` 内置指南时同步维护 `docs/octo_guides.go`，运行 `python scripts/check_docs.py` 与 `go test ./internal/productdocs/...` 保持旧链接兼容。
 - `docreader` 运行于 Python 3.13（`docker/Dockerfile.docreader` 与 `docreader/uv.lock` 保持同步）。
 
@@ -62,7 +62,7 @@ python3 scripts/octo_finish.py --branch "$branch" --expect "$head_sha" --apply
 
 ## 7. 版本号
 
-- 根 `VERSION` 是唯一版本源，须与 `frontend/package.json`、`frontend/package-lock.json` 及 `helm/Chart.yaml`（`version` / `appVersion`）保持一致；日常合并与上线不修改 `VERSION`，仅正式发版时由维护者或授权代理打 `v<版本号>` annotated tag（推 tag 不自动构建，镜像按部署文档在目标网络手动构建）。
+- 根 `VERSION` 是唯一版本源，须与 `frontend/package.json` 和 `frontend/package-lock.json` 保持一致；日常合并与上线不修改 `VERSION`，仅正式发版时由维护者或授权代理打 `v<版本号>` annotated tag（推 tag 不自动构建，镜像按部署文档在目标网络手动构建）。
 
 ### 维护更新日志
 

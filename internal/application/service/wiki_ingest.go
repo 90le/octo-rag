@@ -2684,8 +2684,7 @@ func xmlEscape(s string) string {
 // surface-form Jaccard" path that scaled O(P × N) on large KBs.
 //
 // The KB-id-keyed query relies on idx_wiki_pages_title_trgm (added in
-// migration 000041); pg_search environments load pg_trgm in the same
-// init step (see migrations/paradedb/00-init-db.sql).
+// migration 000041).
 func (s *wikiIngestService) deduplicateExtractedBatch(
 	ctx context.Context,
 	chatModel chat.Chat,

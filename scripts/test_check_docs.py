@@ -44,7 +44,7 @@ class EnvSecretsAndVersions(unittest.TestCase):
     def test_env_names_and_scope(self):
         self.assertEqual(check_docs.env_names_in("设置 `AUTO_MIGRATE`；`graphify-out/X.md` 与 `SKIP_HOOKS=1` 不算。"), {"AUTO_MIGRATE"})
         octo = {p.relative_to(check_docs.ROOT).as_posix() for p in check_docs.doc_files()}
-        self.assertNotIn("docreader/README.md", octo); self.assertNotIn("helm/README.md", octo)
+        self.assertNotIn("docreader/README.md", octo); self.assertNotIn("client/README.md", octo)
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "doc.md"; p.write_text("`MISSING_ENV_VAR_XYZ`\n", encoding="utf-8"); f = check_docs.Findings()
             with patch.object(check_docs, "env_names_defined_outside_markdown", return_value=set()): check_docs.check_env_names([p], f)

@@ -10,7 +10,6 @@ on:
       - internal/application/service/session_agent*.go
       - internal/application/service/tenant_skill*
       - internal/sandbox/**
-      - internal/localsandbox/**
       - internal/middleware/**
       - internal/octointegration/**
       - internal/types/**

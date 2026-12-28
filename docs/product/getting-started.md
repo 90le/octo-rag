@@ -48,7 +48,7 @@ cd frontend && npm ci && npm run dev
 - **核心密钥**：`SYSTEM_AES_KEY`（32 字节）用于加密存储模型、数据源及凭据；`SYSTEM_SIGNING_KEY` 用于嵌入渠道与文件授权签名（未设置时回退到 `SYSTEM_AES_KEY`，多副本部署须一致，切勿为签名为由随意更换 `SYSTEM_AES_KEY` 导致历史密文失效）。
 - **外部访问地址**：`APP_EXTERNAL_URL` 用于生成 `/r/:token` 短时资源直链及 MCP OAuth 回调；`FRONTEND_BASE_URL` 用于 OIDC 回调与内部原件取件；`WEKNORA_WEB_DIR` 可在标准版进程内托管已构建的前端静态产物。
 - **出站 SSRF 防护**：开启 `SSRF_DNS_WHITELIST_ONLY` 时，仅允许白名单主机出站；需将内部模型或数据源主机加入 `SSRF_WHITELIST` 或 `SSRF_WHITELIST_EXTRA` 后重建 `app` 与 `docreader` 容器。
-- **Lite 模式**：复制 `.env.lite.example` 为 `.env.lite`，按需配置后执行 `make run-lite` 或 `make package-lite`，详见 [Lite 说明](../LITE.md)。
+- **Lite 模式**：在仓库根目录创建并配置 `.env.lite` 后执行 `make run-lite`，详见 [Lite 说明](../LITE.md)。
 
 ## ParadeDB 存量库升级 <a id="paradedb-upgrade"></a>
 

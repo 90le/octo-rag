@@ -6,7 +6,6 @@ on:
       - internal/octobusiness/**
       - internal/im/**
       - internal/sandbox/**
-      - internal/localsandbox/**
       - internal/agent/**
       - internal/types/**
       - internal/application/access/**

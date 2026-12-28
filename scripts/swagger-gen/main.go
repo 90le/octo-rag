@@ -25,7 +25,6 @@ func main() {
 
 	err := gen.New().Build(&gen.Config{
 		SearchDir:          "./",
-		Excludes:           "./internal/localsandbox",
 		MainAPIFile:        "./cmd/server/main.go",
 		PropNamingStrategy: swag.CamelCase,
 		OutputDir:          *outputDir,

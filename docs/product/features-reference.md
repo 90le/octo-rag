@@ -27,7 +27,7 @@
 
 - **凭据隔离**：模型 API Key 与密文参数使用 `SYSTEM_AES_KEY`（AES-256-GCM）加密落库，保存后仅通过独立 `/credentials` 子资源更新，响应结构永不回传明文密钥。
 - **内置模型与目录叠加**：支持通过 `config/builtin_models.yaml` 声明式托管内置模型（支持环境变量插值），并通过 `config/models.json` 或系统管理「模型目录」覆盖厂商地址、协议、思考等级与 `compat` 兼容字段。
-- **协议与兼容覆盖（compat JSON）**：按厂商与模型自动选择 `openai-completions`、`openai-responses`、`anthropic-messages` 或 `google-generative-ai`；自建 vLLM / SGLang / 网关可通过行级 `spec.compat` 覆盖 `max_tokens_field`、`thinking_format`、`supports_temperature`、`text_as_messages`、`score_scale`（`probability` vs `logit`）等参数。多模态向量模型已内置 `qwen3-vl-embedding` 与 `WeMM-Embedding` 预设（配套脚本见 `scripts/wemm-transformers/`）。
+- **协议与兼容覆盖（compat JSON）**：按厂商与模型自动选择 `openai-completions`、`openai-responses`、`anthropic-messages` 或 `google-generative-ai`；自建 vLLM / SGLang / 网关可通过行级 `spec.compat` 覆盖 `max_tokens_field`、`thinking_format`、`supports_temperature`、`text_as_messages`、`score_scale`（`probability` vs `logit`）等参数。多模态向量模型已内置 `qwen3-vl-embedding` 与 `WeMM-Embedding` 预设。
 - **并发闸门**：后台异步任务（摘要、图谱、Wiki、多模态增强）受分布式 Redis/本地按模型并发闸门控制，交互式对话永不被后台任务队列阻塞。
 
 ### Runcrate <a id="runcrate"></a>
