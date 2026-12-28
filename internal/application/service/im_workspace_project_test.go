@@ -12,9 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/application/repository"
 	filesvc "github.com/Tencent/WeKnora/internal/application/service/file"
 	"github.com/Tencent/WeKnora/internal/octointegration"
+	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/stretchr/testify/require"
@@ -196,7 +198,7 @@ func (f *imWorkspaceTestFixture) addActor(t *testing.T, spec imWorkspaceActorSpe
 		"owner_auth_source": types.AuthSourceIM, "created_at": time.Now().UTC(),
 	}).Error)
 	metadata := map[string]string{
-		"version": "2", "stable_identity": spec.StableIdentity,
+		"version": "2", "stable_identity": spec.StableIdentity, "mapping_origin": "v2_native",
 		"execution_scope": workspaceDigest([]byte("execution-" + spec.MappingID)),
 	}
 	if spec.LegacyMetadata {
@@ -276,6 +278,230 @@ func seedIMWorkspace(ctx context.Context, t *testing.T, store *WorkspaceManifest
 	manifest, err := turn.Save(ctx, []WorkspaceDelta{edit})
 	require.NoError(t, err)
 	return manifest
+}
+
+// Only container storage is synthetic. Each stop destroys its working copy.
+// The guard, tools, SQLite ledger, file storage and turn lifecycle are real.
+type projectTurnTestContainer struct {
+	*imProjectBackend
+	body string
+}
+
+func (b *projectTurnTestContainer) ReadWorkingProjectFile(_ context.Context, _, file string, limit int64) ([]byte, error) {
+	if file != "/workspace/project/report.md" || int64(len(b.body)) > limit || b.body == "" {
+		return nil, sandbox.ErrIMProjectInvalid
+	}
+	return []byte(b.body), nil
+}
+
+func (b *projectTurnTestContainer) WriteWorkingProjectFile(_ context.Context, _, file string, data []byte, previous string) error {
+	if file != "/workspace/project/report.md" || (previous != "" && previous != digestOf(b.body)) {
+		return sandbox.ErrIMProjectInvalid
+	}
+	b.body = string(data)
+	return nil
+}
+
+func TestIMWorkspaceProjectUnmarkedHistoricalMapping(t *testing.T) {
+	f := newIMWorkspaceTestFixture(t)
+	a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
+	_, scope, err := EnsureIMWorkspaceProject(a.ctx, f.db, f.files, nil, f.admission())
+	require.NoError(t, err)
+	meta, _ := readIMWorkspaceMetadata(t, f.db, a.mapping)
+	delete(meta, "mapping_origin")
+	meta["legacy_checkpoint_scope"] = meta["execution_scope"]
+	writeIMWorkspaceMetadata(t, f.db, a.mapping, meta)
+	_, restored, err := EnsureIMWorkspaceProject(a.ctx, f.db, f.files, nil, f.admission())
+	require.NoError(t, err)
+	require.Equal(t, scope.ProjectID, restored.ProjectID)
+	delete(meta, imWorkspaceProjectsKey)
+	writeIMWorkspaceMetadata(t, f.db, a.mapping, meta)
+	_, _, err = EnsureIMWorkspaceProject(a.ctx, f.db, f.files, nil, f.admission())
+	require.ErrorIs(t, err, ErrWorkspaceNoProject)
+	meta["stable_identity"] = workspaceDigest([]byte("other owner"))
+	writeIMWorkspaceMetadata(t, f.db, a.mapping, meta)
+	_, err = ResolveIMWorkspaceProject(a.ctx, f.db)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+}
+
+// Exercise the real empty-base reservation, seal and source verifier. No
+// container operation is needed for a text-only export.
+func independentProjectExport(t *testing.T, f *imProjectSourceFixture, sources []types.ResumeSource) (*IMProjectTurnManager, IMProjectOutputProof) {
+	t.Helper()
+	grant, ok := types.IMSandboxGrantFromContext(f.ctx)
+	require.True(t, ok)
+	manager := &IMProjectTurnManager{db: f.db, files: f.files}
+	pin := SandboxPin{TenantID: grant.TenantID, ConfigID: grant.ConfigID}
+	turn, err := manager.beginGuarded(f.ctx, IMProjectTurnStart{TurnID: "export", Fence: workingFence}, nil, grant, pin)
+	require.NoError(t, err)
+	ctx := WithIMProjectSourceEvidence(turn.Apply(f.ctx), IMProjectSourceEvidence{
+		RequireSourceRevalidation: true, ResumeSources: sources,
+		ValidateResumeSources: func(context.Context, []types.ResumeSource) error { return nil },
+	})
+	manifest, changed, err := turn.Finish(ctx)
+	require.NoError(t, err)
+	require.False(t, changed)
+	require.Nil(t, manifest)
+	proof := turn.UnchangedProvenance()
+	require.True(t, proof.Valid())
+	raw, err := json.Marshal(proof)
+	require.NoError(t, err)
+	var persisted IMProjectOutputProof
+	require.NoError(t, json.Unmarshal(raw, &persisted))
+	require.NoError(t, manager.VerifyOutputRevision(f.ctx, "", "export", false, false, persisted))
+	return manager, persisted
+}
+
+func TestIMProjectIndependentExportProvenance(t *testing.T) {
+	f := newIMProjectSourceFixture(t)
+	manager, proof := independentProjectExport(t, f, f.sources)
+	require.NotEmpty(t, proof.ProjectSourceRefs)
+	require.NotEmpty(t, proof.ProjectSources)
+	verify := func(ctx context.Context, p IMProjectOutputProof) error {
+		return manager.VerifyOutputRevision(ctx, "", "export", false, false, p)
+	}
+	stripped := proof
+	stripped.ProjectSourceRefs = nil
+	require.ErrorIs(t, verify(f.ctx, stripped), ErrWorkspaceUnavailable)
+	stripped.ProjectSources = nil
+	require.ErrorIs(t, verify(f.ctx, stripped), ErrWorkspaceUnavailable)
+	require.ErrorIs(t, verify(f.ctx, IMProjectOutputProof{}), ErrWorkspaceUnavailable)
+	forged := proof
+	forged.ProjectSourceDigest = workspaceDigest([]byte("unverified"))
+	require.ErrorIs(t, verify(f.ctx, forged), ErrWorkspaceUnavailable)
+	require.ErrorIs(t, verify(types.WithIMKnowledgeScope(f.ctx, []string{"other"}), proof), ErrWorkspaceUnavailable)
+	revoked := types.WithIMOriginalCheck(f.ctx, func(context.Context, string, string, string) (string, error) { return "", ErrWorkspaceUnavailable })
+	require.ErrorIs(t, verify(revoked, proof), ErrWorkspaceUnavailable)
+	require.NoError(t, verify(f.ctx, proof))
+	require.NoError(t, f.db.Model(&types.Knowledge{}).Where("id = ?", "doc-1").UpdateColumn("enable_status", "disabled").Error)
+	require.ErrorIs(t, verify(f.ctx, proof), ErrWorkspaceUnavailable)
+}
+
+func TestIMProjectBeginLeavesLegacyMappingUnbound(t *testing.T) {
+	f := newIMWorkspaceTestFixture(t)
+	actor := f.addActor(t, imWorkspaceActorSpec{
+		Subject: "legacy", ConversationID: "group-project", ProjectOnly: true, LegacyMetadata: true,
+	})
+	manager := &IMProjectTurnManager{db: f.db, files: f.files}
+	_, err := manager.Begin(actor.ctx, IMProjectTurnStart{TurnID: "assistant", Fence: workingFence})
+	require.ErrorIs(t, err, ErrWorkspaceNoProject)
+	_, err = ResolveIMWorkspaceProject(actor.ctx, f.db)
+	require.ErrorIs(t, err, ErrWorkspaceNoProject)
+}
+
+func TestIMProjectAutomaticWorkingCopyAcrossStops(t *testing.T) {
+	f := newIMWorkspaceTestFixture(t)
+	actor := f.addActor(t, imWorkspaceActorSpec{Subject: "alice", ConversationID: "group-project", ProjectOnly: true})
+	pinner := NewSessionSandboxPinner(f.db)
+	// Mirror resolveIMSandboxForExecution's normalization of a legacy pin.
+	require.NoError(t, pinner.recordOwner(actor.ctx, actor.session, 7))
+	pin, found, err := pinner.read(actor.ctx, actor.session)
+	require.NoError(t, err)
+	require.True(t, found)
+	manager := &IMProjectTurnManager{db: f.db, files: f.files, pinner: pinner}
+	_, err = ResolveIMWorkspaceProject(actor.ctx, f.db)
+	require.ErrorIs(t, err, ErrWorkspaceNoProject)
+	var exportProof IMProjectOutputProof
+	for round := 0; round <= 5; round++ {
+		grant, _ := types.IMSandboxGrantFromContext(actor.ctx)
+		grant.TurnBarrier = types.NewIMSandboxTurnBarrier()
+		ctx := types.WithIMSandboxGrant(actor.ctx, grant)
+		validated, err := validateIMSandboxPin(ctx, pinner, actor.session, false)
+		require.NoError(t, err)
+		ctx, err = validated.withBaseline(ctx)
+		require.NoError(t, err)
+		fingerprint, err := validated.fingerprint()
+		require.NoError(t, err)
+		b := &projectTurnTestContainer{imProjectBackend: &imProjectBackend{imTestBackend: &imTestBackend{}}}
+		b.ensureFn = func(context.Context, string, bool) (string, error) { return fmt.Sprintf("container-%d", round), nil }
+		b.stopFn = func(context.Context, string, string) error { b.body = ""; return nil }
+		b.restoreFn = func(_ context.Context, _, _, rel, sha string, size int64, in io.Reader) error {
+			data, err := io.ReadAll(in)
+			if err != nil || rel != "report.md" || b.body != "" || int64(len(data)) != size || digestOf(string(data)) != sha {
+				return sandbox.ErrIMProjectInvalid
+			}
+			b.body = string(data)
+			return nil
+		}
+		b.inspectFn = func(context.Context, string, string) (sandbox.IMProjectSnapshot, error) {
+			size := int64(len(b.body))
+			return sandbox.IMProjectSnapshot{Present: true, TotalBytes: size, Files: []sandbox.IMProjectFile{
+				{Path: "report.md", Size: size, SHA256: digestOf(b.body)},
+			}}, nil
+		}
+		b.readFn = func(context.Context, string, string, string, string, int64, int64) ([]byte, error) {
+			return []byte(b.body), nil
+		}
+		guard := &imGuardedSandbox{backend: b, pinner: pinner, configFingerprint: fingerprint}
+		start := IMProjectTurnStart{TurnID: fmt.Sprintf("assistant-%d", round), Fence: workingFence}
+		turn, err := manager.beginGuarded(ctx, start, guard, grant, pin)
+		require.NoError(t, err)
+		ctx = tools.WithToolExecContext(turn.Apply(ctx), &tools.ToolExecContext{SessionID: actor.session})
+		switch round {
+		case 0:
+			// Independent text export: no Docker access or empty revision.
+			ctx = WithIMProjectSourceEvidence(ctx, IMProjectSourceEvidence{RequireSourceRevalidation: true})
+		case 1:
+			write, err := tools.NewWriteSandboxFileTool(guard, 0).Execute(ctx,
+				[]byte(`{"path":"/workspace/project/report.md","content":"one"}`))
+			require.NoError(t, err)
+			require.True(t, write.Success, write.Error)
+		case 2:
+			require.Equal(t, "one", b.body)
+			edit, err := tools.NewEditSandboxFileTool(guard).Execute(ctx,
+				[]byte(`{"path":"/workspace/project/report.md","edits":[{"old_string":"one","new_string":"two"}]}`))
+			require.NoError(t, err)
+			require.True(t, edit.Success, edit.Error)
+		case 3:
+			require.Equal(t, "two", b.body)
+			read, err := tools.NewReadFileTool(imProjectToolReader{guard}).Execute(ctx,
+				[]byte(`{"path":"/workspace/project/report.md"}`))
+			require.NoError(t, err)
+			require.True(t, read.Success, read.Error)
+			require.Contains(t, read.Output, "two")
+		case 4:
+			require.NoError(t, guard.WriteWorkingProjectFile(ctx, actor.session, "/workspace/project/report.md", []byte("draft"), ""))
+		}
+		// The same ineligible source is harmless to an unchanged working
+		// copy but must invalidate a proposed revision at the seal.
+		checks := 0
+		if round >= 3 {
+			ctx = WithIMProjectSourceEvidence(ctx, IMProjectSourceEvidence{
+				RequireSourceRevalidation: round == 5,
+				ResumeSources:             []types.ResumeSource{{Kind: types.ResumeSourceKindDocument, DocumentState: "draft"}},
+				ValidateResumeSources:     func(context.Context, []types.ResumeSource) error { checks++; return ErrWorkspaceUnavailable },
+			})
+		}
+		manifest, changed, err := turn.Finish(ctx)
+		if round >= 4 {
+			require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+			require.Equal(t, 1, checks)
+		} else {
+			require.Zero(t, checks)
+			require.NoError(t, err)
+		}
+		require.Equal(t, round == 1 || round == 2, changed)
+		if !changed {
+			require.Nil(t, manifest)
+		}
+		require.Empty(t, b.body)
+		require.EqualValues(t, min(round, 1), b.stops.Load())
+		require.Error(t, guard.WriteWorkingProjectFile(ctx, actor.session, "/workspace/project/report.md", []byte("late"), ""))
+		var revisions int64
+		require.NoError(t, f.db.Model(&workspaceRevision{}).Count(&revisions).Error)
+		require.EqualValues(t, min(round, 2), revisions)
+		if round == 0 {
+			exportProof = turn.UnchangedProvenance()
+		}
+		require.NoError(t, manager.VerifyOutputRevision(ctx, "", "assistant-0", false, false, exportProof))
+		require.ErrorIs(t, manager.VerifyOutputRevision(ctx, "", "assistant-0", false, false), ErrWorkspaceUnavailable)
+		if round > 0 {
+			require.ErrorIs(t, manager.VerifyOutputRevision(ctx, "", "assistant-1", false, false, exportProof), ErrWorkspaceUnavailable)
+		}
+		if round >= 3 {
+			require.ErrorIs(t, manager.VerifyOutputRevision(ctx, "", "assistant-3", false, false, exportProof), ErrWorkspaceUnavailable)
+		}
+	}
 }
 
 func TestIMWorkspaceProjectServerAllocationAndIsolation(t *testing.T) {

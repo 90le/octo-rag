@@ -99,6 +99,7 @@ func newOctoIMExtension(db *gorm.DB, business *octobusiness.Service, queue inter
 			project := func(ctx context.Context, tenant uint64, channelID, agentID string, fileDelivery bool) bool {
 				return service.ResolveIMProjectCapability(ctx, db, policy, service.IMProjectCapabilityInput{
 					TenantID: tenant, ChannelID: channelID, AgentID: agentID, FileDelivery: fileDelivery,
+					Files: files, StorageResolver: storageResolver,
 				})
 			}
 			s.RegisterAdapterFactory("octo", octoIM.NewFactoryWithProductExecutorAndProject(db, executor, project, business))

@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
+	"github.com/Tencent/WeKnora/internal/application/repository"
 	appservice "github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
@@ -34,15 +36,18 @@ func (l *projectOrderLog) snapshot() []string {
 }
 
 type fakeProjectTurnRuntime struct {
-	log            *projectOrderLog
-	beginCalls     int
-	verifyCalls    int
-	verifyRevision string
-	verifyMessage  string
-	verifyBound    bool
-	verifyHeadOnly bool
-	verifyErr      error
-	session        *fakeProjectTurnSession
+	log               *projectOrderLog
+	beginCalls        int
+	verifyCalls       int
+	verifyRevision    string
+	verifyMessage     string
+	verifyBound       bool
+	verifyHeadOnly    bool
+	verifyIndependent bool
+	verifiedProof     appservice.IMProjectOutputProof
+	checkProof        func(context.Context, appservice.IMProjectOutputProof) error
+	verifyErr         error
+	session           *fakeProjectTurnSession
 }
 
 func (r *fakeProjectTurnRuntime) Begin(context.Context, appservice.IMProjectTurnStart) (appservice.IMProjectTurnSession, error) {
@@ -61,17 +66,28 @@ func (r *fakeProjectTurnRuntime) VerifyRevision(_ context.Context, revisionID st
 }
 
 func (r *fakeProjectTurnRuntime) VerifyOutputRevision(
-	_ context.Context, revisionID, messageID string, projectBound, headOnly bool,
+	ctx context.Context, revisionID, messageID string, projectBound, headOnly bool, proofs ...appservice.IMProjectOutputProof,
 ) error {
+	r.verifyIndependent = len(proofs) == 1 && !headOnly
+	if len(proofs) == 1 {
+		r.verifiedProof = proofs[0]
+	}
 	r.verifyCalls++
 	r.verifyRevision = revisionID
 	r.verifyMessage = messageID
 	r.verifyBound = projectBound
 	r.verifyHeadOnly = headOnly
+	if r.checkProof != nil {
+		if len(proofs) != 1 {
+			return ErrScopeDenied
+		}
+		return r.checkProof(ctx, proofs[0])
+	}
 	return r.verifyErr
 }
 
 type fakeProjectTurnSession struct {
+	proof           appservice.IMProjectOutputProof
 	log             *projectOrderLog
 	finishErr       error
 	finishReceipt   *appservice.WorkspaceManifest
@@ -95,6 +111,10 @@ type projectBindRecord struct {
 }
 
 func (s *fakeProjectTurnSession) AlreadyExecuted() bool { return s.executed }
+
+func (s *fakeProjectTurnSession) UnchangedProvenance() appservice.IMProjectOutputProof {
+	return s.proof
+}
 
 func (s *fakeProjectTurnSession) HeadRevision() string { return s.headRevision }
 
@@ -149,6 +169,423 @@ func projectMainContext() context.Context {
 	return types.WithIMWorkspaceIdentity(ctx, types.IMWorkspaceIdentity{
 		TenantID: 7, SessionID: "session", AgentID: "agent", Project: true, Delivery: true,
 	})
+}
+
+func projectNativeContext(ctx context.Context) context.Context {
+	grant, _ := types.IMSandboxGrantFromContext(ctx)
+	grant.AllowProject = true
+	ctx = types.WithIMSandboxGrant(ctx, grant)
+	stable := goalDigest([]byte("native"))
+	return types.WithIMWorkspaceIdentity(ctx, types.IMWorkspaceIdentity{
+		TenantID: grant.TenantID, SessionID: grant.SessionID, AgentID: "agent", Subject: "owner",
+		ConnectionID: "channel", MappingID: "native", AccountID: "bot", BotGeneration: "generation",
+		ConversationKind: "group", ConversationID: "group", ScopeID: "scope", Revision: stable,
+		StableIdentity: stable, Delivery: true, Project: true,
+	})
+}
+
+func TestIMProjectProhibitPersistenceAndDelivery(t *testing.T) {
+	for _, question := range []string{"只在沙箱操作，不要持久化", "只在沙箱操作", "不落盘", "DO NOT PERSIST", "修改 report.md，但不要保存文件", "只给结论，不要发送附件"} {
+		t.Run(question, func(t *testing.T) {
+			f := newResendFixture(t)
+			ctx, _, msg, collector, log := projectOutputContextFor(t, f, question)
+			ctx = projectNativeContext(ctx)
+			runtime := &fakeProjectTurnRuntime{log: log}
+			f.service.projectTurns = runtime
+			ctx, turn, _, err := f.service.startIMProjectTurn(ctx, msg.ID)
+			require.NoError(t, err)
+			if question != "只给结论，不要发送附件" {
+				require.Zero(t, runtime.beginCalls)
+				require.Nil(t, turn)
+				return
+			}
+			require.NotNil(t, turn)
+			sink := f.service.projectAwareReportSink(func(context.Context, *OctoReportArtifact) error {
+				t.Fatal("direct send")
+				return nil
+			})
+			require.ErrorIs(t, sink(ctx, &OctoReportArtifact{Name: "report.pdf", Content: "report"}), ErrOctoDenied)
+			_, _, err = f.service.finishIMProjectTurn(ctx, turn, msg, "done")
+			require.NoError(t, err)
+			require.True(t, runtime.session.finished)
+			require.Empty(t, f.transport.sent)
+			require.Zero(t, collector.stageCalls)
+			require.Empty(t, msg.Artifacts)
+		})
+	}
+}
+
+func TestIMProjectFinalizesAuthorizedOriginals(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		revision          int64
+		noFiles, external bool
+	}{
+		{name: "member"},
+		{name: "retained", revision: 1},
+		{name: "external", external: true},
+		{name: "no-files", revision: 1, noFiles: true, external: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newResendFixture(t)
+			db := f.service.db
+			require.NoError(t, db.AutoMigrate(&types.Message{}, &types.MessageArtifactRecord{}, &collaboration.Record{}, &collaboration.PayloadRecord{}, &collaboration.ChildRecord{}))
+			files := &editObjects{resendFiles: f.files}
+			f.service.defaultFileSvc = files
+			f.service.ConfigureArtifactCollector(appservice.NewArtifactCollector(nil, files, nil, nil, appservice.ArtifactCollectorConfig{}))
+			msgs := &editMessages{MessageService: f.service.messageService, repo: repository.NewMessageRepository(db)}
+			f.service.messageService = msgs
+			question := "请各位专家分别生成并发送报告文件"
+			if tc.external && !tc.noFiles {
+				question = "请发送文件 report.txt"
+			}
+			req := f.admit(t, "owner", "group", question, "")
+			msg, err := msgs.CreateMessage(req.ctx, &types.Message{SessionID: req.session.ID, Role: "assistant", Content: "draft"})
+			require.NoError(t, err)
+			ctx := projectNativeContext(f.service.businessContext(req.ctx, req, req.scope))
+			ctx = withIMTurnState(ctx, func(st *imTurnState) {
+				st.outputBinding = req.octoBinding
+				st.textOutput = &textOutputStage{}
+				st.externalSources = &externalSources{}
+			})
+			bindTextOutput(ctx, msg)
+			allow := func(context.Context) error { return nil }
+			if tc.external {
+				req.octoBinding.adapter = &externalFileTestAdapter{&stageTestAdapter{f.transport, func(string) error { return nil }}, true}
+				src := imTurnStateFromContext(ctx).externalSources
+				ref := src.registerFile(ExternalAgentFile{
+					Name: "report.txt", TargetID: "approved", Revision: 3, Proof: "external", Check: allow,
+					Read: func(context.Context) ([]byte, error) { return []byte("external"), nil },
+				})
+				require.NotEmpty(t, ref)
+				require.NoError(t, src.SelectFiles([]string{ref}, false))
+			}
+			if !tc.external || tc.noFiles {
+				team := &octoTeamTurn{guarded: true, assistantID: msg.ID, authorize: allow}
+				team.status.PlanRevision = tc.revision
+				ctx = team.attach(ctx, req.octoBinding)
+				c := types.ChannelCollaborationFromContext(ctx)
+				p, _ := types.PrincipalFromContext(ctx)
+				raw, err := json.Marshal([]string{p.ID, c.Platform, c.ChannelID, c.SenderID, c.AccountID, c.ChatID, c.SubareaID, c.ScopeID, c.SessionID, msg.ID})
+				require.NoError(t, err)
+				scope := collaboration.Scope{TenantID: 7, UserID: "imc:" + goalDigest(raw)[:32], SessionID: c.SessionID, ID: msg.ID}
+				run := &collaboration.Run{ID: "run", State: "succeeded", AcceptedPlanRevision: tc.revision}
+				member := &collaboration.Member{ID: "worker", Name: "worker", SessionID: "child", Runs: []*collaboration.Run{run}}
+				g := collaboration.Group{
+					Scope: scope, Status: "completed", LocalOwner: "worker", PlanRevision: tc.revision, NextSequence: 1,
+					Members: []*collaboration.Member{member}, Events: []collaboration.Event{{
+						Sequence: 1, From: member.Name, RunID: run.ID, Kind: "succeeded", Content: `{"session_id":"child","result":{"answer":"retained text"}}`,
+					}},
+				}
+				if tc.revision > 0 {
+					// Persist the retained input fingerprint exactly as the goal store does.
+					input, err := json.Marshal([]any{
+						scope, g.OriginDigest, member.ID, member.Name, member.AgentID, member.Target,
+						member.SessionID,
+						types.CollaborationMember{},
+						run.ID, run.Query, run.InputRuns,
+					})
+					require.NoError(t, err)
+					goals, err := json.Marshal(map[string]any{"no_files": tc.noFiles, "keep": map[string]any{
+						member.ID: map[string]string{"RunID": run.ID, "Input": goalDigest(input)},
+					}})
+					require.NoError(t, err)
+					require.NoError(t, json.Unmarshal(goals, &g.Goals))
+					require.True(t, g.AcceptsRun(member.ID, run.ID))
+				}
+				row, err := json.Marshal(g)
+				require.NoError(t, err)
+				require.NoError(t, db.Create(&collaboration.Record{ID: msg.ID, TenantID: 7, UserID: scope.UserID, SessionID: c.SessionID, Data: string(row), Status: g.Status, Version: 1}).Error)
+			}
+			log := &projectOrderLog{}
+			f.service.projectTurns = &fakeProjectTurnRuntime{log: log, session: &fakeProjectTurnSession{
+				log: log, noChange: true,
+				proof: appservice.IMProjectOutputProof{ProjectSourceDigest: goalDigest([]byte("proof"))},
+			}}
+			ctx, turn, _, err := f.service.startIMProjectTurn(ctx, msg.ID)
+			require.NoError(t, err)
+			require.NotNil(t, turn)
+			ctx, answer, err := f.service.finishIMProjectTurn(ctx, turn, msg, "result")
+			require.NoError(t, err)
+			require.Empty(t, f.transport.sent)
+			answer = f.service.finalizeIMArtifacts(ctx, msg, answer, true)
+			if tc.noFiles {
+				require.Empty(t, f.transport.sent)
+				require.Zero(t, files.writes)
+				return
+			}
+			expected := "retained text"
+			if tc.external {
+				expected = "external"
+			}
+			require.Equal(t, [][]byte{[]byte(expected)}, f.transport.sent, answer)
+			item, err := req.octoBinding.findOutput(ctx, req.msg.MessageID)
+			require.NoError(t, err)
+			require.True(t, item.ProjectIndependent)
+			require.Equal(t, []string{"sent"}, item.States)
+			f.service.finalizeIMArtifacts(ctx, msg, answer, true)
+			require.Len(t, f.transport.sent, 1)
+		})
+	}
+}
+
+func TestIMProjectTeamGoalsFenceOutputs(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		revision int64
+		noFiles  bool
+	}{{"forbidden", 1, true}, {"revised", 1, false}, {"original", 0, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newResendFixture(t)
+			ctx, req, msg, collector, log := projectDeliveryContext(t, f)
+			team := &octoTeamTurn{guarded: true, assistantID: msg.ID, authorize: func(context.Context) error { return nil }}
+			team.status.PlanRevision = tc.revision
+			ctx = team.attach(ctx, req.octoBinding)
+			c := types.ChannelCollaborationFromContext(ctx)
+			p, ok := types.PrincipalFromContext(ctx)
+			require.True(t, ok)
+			raw, err := json.Marshal([]string{p.ID, c.Platform, c.ChannelID, c.SenderID, c.AccountID, c.ChatID, c.SubareaID, c.ScopeID, c.SessionID, msg.ID})
+			require.NoError(t, err)
+			scope := collaboration.Scope{ID: msg.ID, SessionID: c.SessionID, TenantID: c.TenantID, UserID: "imc:" + goalDigest(raw)[:32]}
+			db := f.service.db
+			require.NoError(t, db.AutoMigrate(&collaboration.Record{}, &collaboration.PayloadRecord{}, &collaboration.ChildRecord{}))
+			store := collaboration.NewStore(db)
+			require.NoError(t, store.Ensure(ctx, scope))
+			require.NoError(t, store.Change(ctx, scope, func(g *collaboration.Group) error {
+				g.LocalOwner, g.Status = "owner", "completed"
+				g.PlanRevision = tc.revision
+				g.Goals = &collaboration.GoalPlan{NoFiles: tc.noFiles}
+				return nil
+			}))
+			plan, allowed, err := projectOutputPlan(ctx, msg)
+			require.NoError(t, err)
+			require.NotNil(t, plan)
+			require.Equal(t, tc.revision == 0, allowed)
+			session := &fakeProjectTurnSession{log: log}
+			ctx, answer, err := f.service.finishIMProjectTurn(ctx, session, msg, "已发送文件 [report](sandbox:/workspace/output/report.pdf)")
+			require.NoError(t, err)
+			require.True(t, session.finished)
+			group, err := plan.read(ctx)
+			require.NoError(t, err)
+			if tc.revision == 0 {
+				require.Len(t, f.transport.sent, 1)
+				require.Len(t, group.Goals.Delivery, 1)
+				require.Equal(t, "sent", group.Goals.Delivery[0].State)
+			} else {
+				require.Zero(t, collector.stageCalls)
+				require.Empty(t, msg.Artifacts)
+				require.Empty(t, f.transport.sent)
+				require.NotContains(t, answer, "sandbox:")
+			}
+		})
+	}
+}
+
+func TestIMProjectIndependentPointerRequiresBoundedEvidence(t *testing.T) {
+	runtime := &fakeProjectTurnRuntime{}
+	s := &Service{projectTurns: runtime}
+	pointer := outputPointer{ProjectIndependent: true, Message: "export"}
+	require.ErrorIs(t, s.verifyProjectOutputPointer(t.Context(), pointer), ErrScopeDenied)
+	pointer.ProjectSourceDigest = goalDigest([]byte("proof"))
+	pointer.ProjectSourceRefs = make([]types.WorkspaceSourceRef, 65)
+	require.ErrorIs(t, s.verifyProjectOutputPointer(t.Context(), pointer), ErrScopeDenied)
+	pointer.ProjectSourceRefs = nil
+	pointer.ProjectSources = []types.KnowledgeOriginalRef{{Name: string(make([]byte, 65537))}}
+	require.ErrorIs(t, s.verifyProjectOutputPointer(t.Context(), pointer), ErrScopeDenied)
+	pointer.ProjectSources = nil
+	pointer.ProjectBound = true
+	require.ErrorIs(t, s.verifyProjectOutputPointer(t.Context(), pointer), ErrScopeDenied)
+	pointer.ProjectBound = false
+	pointer.ProjectHeadOnly = true
+	require.ErrorIs(t, s.verifyProjectOutputPointer(t.Context(), pointer), ErrScopeDenied)
+	pointer.ProjectHeadOnly = false
+	pointer.ProjectRevision = "other"
+	require.ErrorIs(t, s.verifyProjectOutputPointer(t.Context(), pointer), ErrScopeDenied)
+	require.Zero(t, runtime.verifyCalls)
+}
+
+func TestIMProjectIndependentDocumentAcrossRetrievalPaths(t *testing.T) {
+	db := newResolutionService(t).db
+	require.NoError(t, db.Create(&types.KnowledgeBase{ID: "kb", TenantID: 7, Name: "reports", Type: "document"}).Error)
+	published, err := types.NewManualKnowledgeMetadata("source", types.ManualKnowledgeStatusPublish, 1).ToJSON()
+	require.NoError(t, err)
+	draft, err := types.NewManualKnowledgeMetadata("source", types.ManualKnowledgeStatusDraft, 2).ToJSON()
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&types.Knowledge{
+		ID: "doc", TenantID: 7, KnowledgeBaseID: "kb",
+		Type: types.KnowledgeTypeManual, Title: "source", Metadata: published, EnableStatus: "enabled",
+	}).Error)
+	for _, path := range []string{"command", "spoken", "tools", "head-only"} {
+		for _, revoked := range []bool{false, true} {
+			name := path + "/published"
+			if revoked {
+				name = path + "/withdrawn"
+			}
+			t.Run(name, func(t *testing.T) {
+				setState := func(meta types.JSON) {
+					require.NoError(t, db.Model(&types.Knowledge{}).Where("id=?", "doc").UpdateColumn("metadata", meta).Error)
+				}
+				setState(published)
+				var doc types.Knowledge
+				require.NoError(t, db.Where("id=?", "doc").Take(&doc).Error)
+				ref := types.WorkspaceSourceRef{
+					TenantID: 7, KnowledgeBaseID: "kb", KnowledgeID: "doc",
+					Kind: types.WorkspaceSourceDocument, Version: types.KnowledgeDistributionFingerprint(&doc), Digest: types.KnowledgeFingerprint(&doc),
+				}
+				proof := appservice.IMProjectOutputProof{ProjectSourceRefs: []types.WorkspaceSourceRef{ref}, ProjectSourceDigest: goalDigest([]byte("sealed"))}
+				f := newResendFixture(t)
+				ctx, req, msg, collector, log := projectOutputContextFor(t, f, "生成报告并保存，不要发送文件")
+				ctx = projectNativeContext(ctx)
+				grant, _ := types.IMSandboxGrantFromContext(ctx)
+				grant.AllowShell, grant.AllowSkills = false, false
+				ctx = types.WithIMSandboxGrant(ctx, grant)
+				require.True(t, imTurnStateFromContext(ctx).saveOnly)
+				collector.stageErr = errors.New("project-only turn must not list output")
+				session := &fakeProjectTurnSession{log: log, noChange: true, proof: proof}
+				headOnly := path == "head-only"
+				if headOnly {
+					session.headRevision = "revision-1"
+				}
+				scope := appservice.WorkspaceScope{
+					Channel: "im", TenantID: 7, SessionID: req.session.ID, ProjectID: "project", Subject: "owner",
+					AgentID: "agent", Generation: "generation", ConnectionID: "channel", BotID: "bot", BotGeneration: "generation",
+					ConversationKind: "group", ConversationID: "group",
+				}
+				runtime := &fakeProjectTurnRuntime{session: session, log: log, checkProof: func(call context.Context, p appservice.IMProjectOutputProof) error {
+					if len(p.ProjectSourceRefs) != 1 || p.ProjectSourceDigest != proof.ProjectSourceDigest {
+						return ErrScopeDenied
+					}
+					return appservice.VerifyWorkspaceSource(call, db, scope, p.ProjectSourceRefs[0])
+				}}
+				f.service.projectTurns = runtime
+				ctx, turn, _, err := f.service.startIMProjectTurn(ctx, msg.ID)
+				require.NoError(t, err)
+				require.Same(t, session, turn)
+				result, err := octobusiness.NewFileDeliveryTool().Execute(ctx, json.RawMessage(`{"name":"draft.txt","content":"hello"}`))
+				require.NoError(t, err)
+				require.True(t, result.Success, result.Error)
+				ctx, answer, err := f.service.finishIMProjectTurn(ctx, turn, msg, "done")
+				require.NoError(t, err)
+				require.Zero(t, collector.stageCalls)
+				_, _, _, stageErr := imTurnStateFromContext(ctx).projectOutputStage.snapshotOutputs()
+				require.NoError(t, stageErr)
+				require.Contains(t, answer, "已保存 1 份原件")
+				require.NotContains(t, answer, "部分成品未能确认保存")
+				require.Empty(t, f.transport.sent)
+				msg.IsCompleted = true
+				recordOctoOutputs(ctx, msg, nil)
+				item, err := req.octoBinding.findOutput(ctx, req.msg.MessageID)
+				require.NoError(t, err)
+				require.Equal(t, !headOnly, item.ProjectIndependent)
+				require.Equal(t, headOnly, item.ProjectHeadOnly)
+				require.Equal(t, session.headRevision, item.ProjectRevision)
+				require.Equal(t, proof, item.IMProjectOutputProof)
+				f.messages.saved = msg
+				runtime.verifyIndependent = false
+				runtime.verifiedProof = appservice.IMProjectOutputProof{}
+				req.cancel()
+				question := "把上次的文件发给我"
+				if path == "command" || headOnly {
+					question = "重发文件"
+				}
+				next := f.admit(t, "owner", "group", question, "1")
+				if path == "tools" {
+					call := f.service.businessContext(next.ctx, next, next.scope)
+					tools, listed := listNativeOriginals(call, t)
+					require.NotEmpty(t, listed.Selection)
+					if revoked {
+						setState(draft)
+					}
+					got, err := tools[1].Execute(call, originalSelectionArgs(t, listed.Selection))
+					require.NoError(t, err)
+					require.Equal(t, !revoked, got.Success, got.Error)
+					if revoked {
+						require.False(t, f.service.canListSessionArtifacts(call, next))
+					}
+				} else {
+					if revoked {
+						setState(draft)
+					}
+					f.service.executeQARequest(next)
+				}
+				require.Equal(t, !headOnly, runtime.verifyIndependent)
+				require.Equal(t, headOnly, runtime.verifyHeadOnly)
+				require.Equal(t, proof, runtime.verifiedProof)
+				if revoked {
+					require.Zero(t, f.transport.attempts)
+				} else {
+					require.Equal(t, [][]byte{[]byte("hello")}, f.transport.sent)
+				}
+			})
+		}
+	}
+}
+
+func TestIMProjectIndependentOutputResend(t *testing.T) {
+	f := newResendFixture(t)
+	ctx, req, msg, _, log := projectOutputContext(t, f)
+	runtime := &fakeProjectTurnRuntime{log: log}
+	f.service.projectTurns = runtime
+	result, err := octobusiness.NewFileDeliveryTool().Execute(ctx, json.RawMessage(`{"name":"draft.txt","content":"hello"}`))
+	require.NoError(t, err)
+	require.True(t, result.Success)
+	ctx, _, err = f.service.finishIMProjectTurn(ctx, &fakeProjectTurnSession{
+		log: log, noChange: true,
+		proof: appservice.IMProjectOutputProof{ProjectSourceDigest: goalDigest([]byte("proof"))},
+	}, msg, "done")
+	require.NoError(t, err)
+	msg.IsCompleted = true
+	recordOctoOutputs(ctx, msg, nil)
+	item, err := req.octoBinding.findOutput(ctx, req.msg.MessageID)
+	require.NoError(t, err)
+	require.True(t, item.ProjectIndependent)
+	require.False(t, item.ProjectBound || item.ProjectHeadOnly)
+	require.True(t, item.savedBatch())
+	require.Empty(t, f.transport.sent)
+	f.messages.saved = msg
+	req.cancel()
+	next := f.admit(t, "owner", "group", "重发文件", "1")
+	f.service.executeQARequest(next)
+	require.True(t, runtime.verifyIndependent)
+	require.Len(t, f.transport.sent, 2)
+}
+
+func TestIMProjectAutomaticQuestionDoesNotAddNotice(t *testing.T) {
+	log := &projectOrderLog{}
+	session := &fakeProjectTurnSession{log: log, noChange: true}
+	runtime := &fakeProjectTurnRuntime{log: log, session: session}
+	s := &Service{projectTurns: runtime}
+	ctx := projectMainContext()
+	identity, _ := types.IMWorkspaceIdentityFromContext(ctx)
+	grant, _ := types.IMSandboxGrantFromContext(ctx)
+	grant.AllowShell = true
+	ctx = types.WithIMSandboxGrant(ctx, grant)
+	identity.MappingID = "native"
+	identity.StableIdentity = hex.EncodeToString(make([]byte, sha256.Size))
+	ctx = types.WithIMWorkspaceIdentity(ctx, identity)
+	ctx, turn, replay, err := s.startIMProjectTurn(ctx, "assistant-1")
+	require.NoError(t, err)
+	require.False(t, replay)
+	require.Same(t, session, turn)
+	// An available collector must not probe a never-started container.
+	// A probe here would also expose the deliberately injected staging error.
+	ctx = withIMTurnState(ctx, func(st *imTurnState) {
+		st.artifactTurn = &imArtifactTurn{
+			snapshot: &appservice.IMArtifactSnapshot{}, startErr: errors.New("unexpected staging"),
+		}
+		st.octoArtifactGuard = true
+	})
+	const answer = "Just a text answer."
+	msg := &types.Message{ID: "assistant-1", Content: answer}
+	ctx, got, err := s.finishIMProjectTurn(ctx, turn, msg, answer)
+	require.NoError(t, err)
+	require.True(t, session.finished)
+	require.Equal(t, answer, got)
+	require.Empty(t, msg.Artifacts)
+	require.Empty(t, imTurnStateFromContext(ctx).projectOutputRevision)
+	_, _, _, stageErr := imTurnStateFromContext(ctx).projectOutputStage.snapshotOutputs()
+	require.NoError(t, stageErr)
+	require.Zero(t, session.verifyCalls)
 }
 
 func TestIMProjectStartUsesExplicitIntentOnly(t *testing.T) {
@@ -865,7 +1302,13 @@ func TestIMProjectNoChangeAssociatesDerivedOutputsWithCurrentHead(t *testing.T) 
 	require.True(t, result.Success, result.Error)
 	session := &fakeProjectTurnSession{
 		log: log, noChange: true, headRevision: "revision-head",
+		proof: appservice.IMProjectOutputProof{
+			ProjectSourceDigest: goalDigest([]byte("turn-2")),
+			ProjectSourceRefs:   []types.WorkspaceSourceRef{{KnowledgeID: "new-doc"}},
+		},
 	}
+	runtime := &fakeProjectTurnRuntime{log: log}
+	f.service.projectTurns = runtime
 
 	ctx, answer, err := f.service.finishIMProjectTurn(ctx, session, msg, "done")
 	require.NoError(t, err)
@@ -885,6 +1328,11 @@ func TestIMProjectNoChangeAssociatesDerivedOutputsWithCurrentHead(t *testing.T) 
 	require.True(t, item.ProjectBound)
 	require.Equal(t, "revision-head", item.ProjectRevision)
 	require.True(t, item.ProjectHeadOnly)
+	require.Equal(t, session.proof, item.IMProjectOutputProof)
+	require.NoError(t, f.service.verifyProjectOutputPointer(ctx, item))
+	require.Equal(t, session.proof, runtime.verifiedProof)
+	item.ProjectSourceDigest = ""
+	require.ErrorIs(t, f.service.verifyProjectOutputPointer(ctx, item), ErrScopeDenied)
 	require.Equal(t, []string{"sent", "sent"}, item.States)
 }
 
@@ -937,13 +1385,11 @@ func TestIMProjectReportSinkDoesNotSendBeforeCommit(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			f := newResendFixture(t)
-			ctx, _, _, collector, _ := projectOutputContext(t, f)
-			if !saveOnly {
-				ctx = withIMTurnState(ctx, func(s *imTurnState) {
-					s.saveOnly = false
-					s.hasSaveOnly = true
-				})
+			setup := projectDeliveryContext
+			if saveOnly {
+				setup = projectOutputContext
 			}
+			ctx, _, _, collector, _ := setup(t, f)
 			directSends := 0
 			sink := f.service.projectAwareReportSink(func(context.Context, *OctoReportArtifact) error {
 				directSends++

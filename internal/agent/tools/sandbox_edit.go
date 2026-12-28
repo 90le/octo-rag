@@ -203,6 +203,10 @@ func (t *EditSandboxFileTool) Execute(ctx context.Context, args json.RawMessage)
 	}
 
 	clean := resolveIn(layout, trimmed)
+	editor, err := sandboxWriteTarget(ctx, t.editor, layout, sessionID, input.Path, clean, maxWriteSandboxBytes)
+	if err != nil {
+		return &types.ToolResult{Error: err.Error()}, nil
+	}
 	rootDir, inScope := writableRootIn(layout, clean)
 	if !inScope && !layout.IsHost() {
 		return &types.ToolResult{
@@ -242,7 +246,7 @@ func (t *EditSandboxFileTool) Execute(ctx context.Context, args json.RawMessage)
 	// concurrent siblings for the whole span, not just the write.
 	defer lockSandboxFile(sessionID, clean)()
 
-	stat, err := t.editor.StatSessionFile(ctx, sessionID, clean)
+	stat, err := editor.StatSessionFile(ctx, sessionID, clean)
 	if err != nil {
 		return &types.ToolResult{
 			Success: false,
@@ -265,7 +269,7 @@ func (t *EditSandboxFileTool) Execute(ctx context.Context, args json.RawMessage)
 		}, nil
 	}
 
-	raw, err := t.editor.ReadSessionFile(ctx, sessionID, clean)
+	raw, err := editor.ReadSessionFile(ctx, sessionID, clean)
 	if err != nil {
 		return &types.ToolResult{
 			Success: false,
@@ -314,7 +318,7 @@ func (t *EditSandboxFileTool) Execute(ctx context.Context, args json.RawMessage)
 		}, nil
 	}
 
-	if err := t.editor.WriteSessionWorkspaceFile(ctx, sessionID, clean, content); err != nil {
+	if err := editor.WriteSessionWorkspaceFile(ctx, sessionID, clean, content); err != nil {
 		logger.Warnf(ctx, "[Tool][EditSandboxFile] write failed: session=%s path=%s err=%v",
 			sessionID, clean, err)
 		return &types.ToolResult{

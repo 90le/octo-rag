@@ -142,7 +142,7 @@ func checkNativeWorkspaceAdmission(t *testing.T, kind ChatType) {
 	stable, err := octoStableMappingIdentity(msg, 7, id, ch.ID, owner)
 	require.NoError(t, err)
 	metadata, err := json.Marshal(map[string]string{
-		"version": "2", "stable_identity": stable, "execution_scope": scopeFingerprint(scope),
+		"version": "2", "stable_identity": stable, "execution_scope": scopeFingerprint(scope), "mapping_origin": "v2_native",
 	})
 	require.NoError(t, err)
 	mapping := &ChannelSession{ID: uuid.NewString(), SessionID: session.ID}

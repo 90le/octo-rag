@@ -48,6 +48,11 @@ func (f *editObjects) SaveBytes(_ context.Context, data []byte, tenant uint64, k
 
 func newOutputEditFixture(t *testing.T) (*resendFixture, *editObjects, *types.Message) {
 	t.Helper()
+	return newOutputEditFixtureWithOrigin(t, nil)
+}
+
+func newOutputEditFixtureWithOrigin(t *testing.T, set func(*imTurnState)) (*resendFixture, *editObjects, *types.Message) {
+	t.Helper()
 	f := newResendFixture(t)
 	db := f.service.db
 	require.NoError(t, db.AutoMigrate(&types.Message{}, &types.MessageArtifactRecord{}))
@@ -71,8 +76,80 @@ func newOutputEditFixture(t *testing.T) (*resendFixture, *editObjects, *types.Me
 		},
 	})
 	require.NoError(t, err)
-	require.NoError(t, req.octoBinding.rememberOutputs(req.ctx, msg, msg.Artifacts, false))
+	ctx := req.ctx
+	if set != nil {
+		ctx = withIMTurnState(ctx, set)
+	}
+	require.NoError(t, req.octoBinding.rememberOutputs(ctx, msg, msg.Artifacts, false))
 	return f, files, msg
+}
+
+type editQuoteAdapter struct{ *resendTestAdapter }
+
+func (a *editQuoteAdapter) OriginalArtifactInput(_ context.Context, _ *IncomingMessage, id string) (string, error) {
+	switch id {
+	case "1", "2", "3":
+		return "octo:bot:" + id, nil
+	}
+	return "", ErrScopeDenied
+}
+
+func TestIMProjectChainedOutputEdits(t *testing.T) {
+	for _, kind := range []string{"independent", "head", "committed"} {
+		t.Run(kind, func(t *testing.T) {
+			proof := appservice.IMProjectOutputProof{
+				ProjectSourceDigest: goalDigest([]byte("proof")),
+				ProjectSourceRefs:   []types.WorkspaceSourceRef{{KnowledgeID: "published"}},
+			}
+			f, files, original := newOutputEditFixtureWithOrigin(t, func(st *imTurnState) {
+				st.projectOutputIndependent = kind == "independent"
+				st.projectOutputHeadOnly = kind == "head"
+				if kind != "independent" {
+					st.projectOutputRevision = "revision"
+				}
+				if kind != "committed" {
+					st.projectOutputProof = proof
+				}
+			})
+			runtime := &fakeProjectTurnRuntime{}
+			f.service.projectTurns = runtime
+			command := func(text, quote string) *qaRequest {
+				req := f.admit(t, "owner", "group", text, quote)
+				req.adapter = &editQuoteAdapter{f.transport}
+				f.service.executeQARequest(req)
+				return req
+			}
+			for i, text := range []string{"修改文件 2 追加 第一次", "修改文件 1 追加 第二次"} {
+				req := command(text, []string{"1", "2"}[i])
+				require.Contains(t, f.reply(t, req.msg), "新版已保存并发送")
+				item, err := req.octoBinding.findOutput(t.Context(), req.msg.MessageID)
+				require.NoError(t, err)
+				require.Equal(t, original.ID, item.ProjectSourceMessage)
+				require.Equal(t, kind == "independent", item.ProjectIndependent)
+				require.Equal(t, kind == "head", item.ProjectHeadOnly)
+				if kind != "committed" {
+					require.Equal(t, proof, item.IMProjectOutputProof)
+				}
+				root, err := req.octoBinding.findOutput(t.Context(), "octo:bot:1")
+				require.NoError(t, err)
+				item.ProjectSourceMessage = "forged"
+				require.False(t, item.matchesProjectOrigin([]outputPointer{root}, time.Now().Unix()))
+			}
+			list := command("查看文件", "3")
+			require.Contains(t, f.reply(t, list.msg), "修订版-")
+			command("重发文件", "3")
+			require.Equal(t, original.ID, runtime.verifyMessage)
+			require.Len(t, f.transport.sent, 3)
+			require.Equal(t, "旧标题\n正文\n第一次\n第二次", string(f.transport.sent[2]))
+			runtime.verifyErr = errors.New("origin unpublished")
+			denied := command("查看文件", "3")
+			require.NotContains(t, f.reply(t, denied.msg), "修订版-")
+			command("重发文件", "3")
+			command("修改文件 1 追加 第三次", "3")
+			require.Len(t, f.transport.sent, 3)
+			require.Equal(t, 2, files.writes)
+		})
+	}
 }
 
 func TestOctoOutputEditDelivery(t *testing.T) {

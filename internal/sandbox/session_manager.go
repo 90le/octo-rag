@@ -976,6 +976,86 @@ func (m *SessionBoundManager) ListSessionFiles(
 	return m.walkSessionFiles(ctx, handle, dir)
 }
 
+// workingProjectRequest never falls back to provider file APIs. IM uses the
+// exact running container admitted by the turn guard. Web Docker uses its
+// own bound session layout and user-machine admission lease.
+func (m *SessionBoundManager) workingProjectRequest(
+	ctx context.Context, sid, file string, build func(string, string) RemoteExecRequest,
+) (string, error) {
+	if m.remoteDisabled() || m.GetType() != SandboxTypeDocker || sid == "" {
+		return "", ErrIMProjectInvalid
+	}
+	sc, err := m.scope(ctx, sid)
+	if err != nil {
+		return "", err
+	}
+	root := sc.layout.ProjectDir
+	if !path.IsAbs(file) {
+		file = root + "/" + file
+	}
+	relative, ok := strings.CutPrefix(file, root+"/")
+	rel, err := workspace.CleanProjectRelativePathIn(sc.layout, relative)
+	if !ok || err != nil || strings.Count(rel, "/") > IMMaxProjectDepth {
+		return "", ErrIMProjectInvalid
+	}
+	ctx, release, err := m.admitUser(ctx, sc, "file")
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	req := build(root, rel)
+	var result *ExecuteResult
+	if types.IsIMSandboxTurn(ctx) {
+		id, err := expectedIMSandbox(ctx, sid)
+		identity, native := types.IMWorkspaceIdentityFromContext(ctx)
+		if err != nil || root != SessionProjectRoot || !requiresIMRunning(ctx) || !native ||
+			!identity.Project || identity.SessionID != sid || identity.TenantID != sc.key.TenantID {
+			return "", types.ErrIMSandboxDenied
+		}
+		grant, err := validateIMProjectContext(ctx, sid, id)
+		if err != nil {
+			return "", err
+		}
+		if bound, ok := grant.TurnBarrier.ProjectSandboxID(); !ok || bound != id {
+			return "", types.ErrIMSandboxDenied
+		}
+		if req.MaxOutputBytes > 0 {
+			ctx, err = WithIMDockerOutputLimit(ctx, req.MaxOutputBytes)
+			if err != nil {
+				return "", err
+			}
+		}
+		result, err = m.execIMRequest(ctx, sid, id, req)
+		if err != nil {
+			return "", err
+		}
+		if grant.Revalidate(ctx) != nil {
+			return "", types.ErrIMSandboxDenied
+		}
+	} else {
+		handle, err := m.resolveScope(ctx, sc)
+		if err != nil {
+			return "", err
+		}
+		if err := m.prepareSessionDirs(ctx, handle, DefaultSandboxExecUser, sc.layout.InputDir, sc.layout.OutputDir); err != nil {
+			return "", err
+		}
+		req.User = DefaultSandboxExecUser
+		res, err := m.client.Exec(ctx, handle, req)
+		if err != nil || res == nil || res.Killed {
+			return "", ErrIMProjectInvalid
+		}
+		result = remoteExecuteResult(res, nil, res.Duration)
+	}
+	if err := imProjectResultError(result); err != nil {
+		return "", err
+	}
+	if result.Stderr != "" {
+		return "", ErrIMProjectInvalid
+	}
+	return result.Stdout, nil
+}
+
 // StatSessionFile returns metadata for a single file without downloading
 // contents. Returns an error when no sandbox is bound: callers of this
 // method already hold a path from a prior ListSessionFiles call and should
@@ -1019,6 +1099,9 @@ func (m *SessionBoundManager) ReadSessionFile(
 	if strings.TrimSpace(filePath) == "" {
 		return nil, errors.New("sandbox: path required for ReadSessionFile")
 	}
+	if types.IsIMSandboxTurn(ctx) && IsIMProjectPath(filePath) {
+		return m.ReadWorkingProjectFile(ctx, sessionID, filePath, IMMaxProjectFileBytes)
+	}
 	if m.remoteDisabled() || strings.TrimSpace(sessionID) == "" {
 		return nil, fmt.Errorf("sandbox: no live sandbox for session %s", sessionID)
 	}
@@ -1051,6 +1134,9 @@ func (m *SessionBoundManager) ReadSessionFileBounded(
 ) ([]byte, error) {
 	if strings.TrimSpace(filePath) == "" || limit <= 0 {
 		return nil, errors.New("sandbox: invalid bounded read")
+	}
+	if types.IsIMSandboxTurn(ctx) && IsIMProjectPath(filePath) {
+		return m.ReadWorkingProjectFile(ctx, sessionID, filePath, limit)
 	}
 	handle, ok, err := m.lookupSessionHandle(ctx, sessionID)
 	if err != nil {

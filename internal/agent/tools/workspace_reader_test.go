@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -46,6 +47,39 @@ func (f *fakeSandboxFileSource) ReadSessionFile(_ context.Context, sessionID, pa
 	f.readCalls++
 	f.readSession, f.readPath = sessionID, path
 	return f.data, f.readErr
+}
+
+type digestReaderFixture struct{ fakeSandboxFileSource }
+
+func (f *digestReaderFixture) StatSessionFileWithDigest(ctx context.Context, sid, file string) (*sandbox.RemoteStatEntry, string, []byte, error) {
+	stat, err := f.StatSessionFile(ctx, sid, file)
+	return stat, fmt.Sprintf("%x", sha256.Sum256(f.data)), nil, err
+}
+
+func TestWorkspaceReaderProjectDigestAndRevocation(t *testing.T) {
+	f := &digestReaderFixture{}
+	f.data = []byte("abc\ndef\nghi")
+	f.stat = &sandbox.RemoteStatEntry{Type: sandbox.RemoteEntryFile, Size: int64(len(f.data))}
+	reader := NewReadFileTool(f)
+	page := func(n int) bool {
+		args, err := json.Marshal(ReadFileInput{Path: "/workspace/project/doc.md", Offset: n, Limit: 1})
+		require.NoError(t, err)
+		got, err := reader.Execute(sandboxFileTestContext(), args)
+		require.NoError(t, err)
+		return got.Success
+	}
+	for i := 1; i <= 3; i++ {
+		require.True(t, page(i))
+	}
+	require.Equal(t, 3, f.statCalls)
+	require.Equal(t, 1, f.readCalls)
+	f.data = []byte("xyz\ndef\nghi")
+	require.True(t, page(1))
+	require.Equal(t, 2, f.readCalls)
+	f.statErr = fmt.Errorf("revoked")
+	require.False(t, page(2))
+	require.Equal(t, 5, f.statCalls)
+	require.Equal(t, 2, f.readCalls)
 }
 
 func sandboxFileTestContext() context.Context {

@@ -342,7 +342,12 @@ func (s *Service) beginIMArtifactTurn(ctx context.Context, req *qaRequest) conte
 		})
 	}
 	requestText := imPPTRequest.ReplaceAllString(imQuestionText(req.msg), "pptx")
-	prohibited := types.ExplicitlyProhibitsFileDelivery(requestText)
+	prohibited := types.ExplicitlyProhibitsFileDelivery(requestText) || req.msg.PrivateOriginalReply()
+	ctx = withIMTurnState(ctx, func(st *imTurnState) {
+		st.hasProhibitPersistence = true
+		st.prohibitPersistence = st.prohibitPersistence || types.ExplicitlyProhibitsPersistence(requestText)
+		st.prohibitFileDelivery = st.prohibitFileDelivery || prohibited
+	})
 	saveOnly := types.WantsFileSaveOnly(requestText)
 	explicitRequest := saveOnly || types.WantsFileDelivery(requestText)
 	if req.scope == nil || !req.scope.AllowFileDelivery || req.session == nil ||

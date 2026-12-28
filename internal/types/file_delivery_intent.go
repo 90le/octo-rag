@@ -100,16 +100,37 @@ func ExplicitlyProhibitsFileDelivery(text string) bool {
 // publication. It is deliberately conservative about negative requests.
 func WantsFileDelivery(text string) bool { return ExplicitlyRequestsFile(text) }
 
+// ExplicitlyProhibitsPersistence separates ephemeral work from saving a
+// deliverable for later. A request to withhold sending alone is not enough.
+func ExplicitlyProhibitsPersistence(text string) bool {
+	// Avoid interpreting the last character of “分别保存” as “别保存”.
+	text = strings.NewReplacer("分别保存", "保存", "按类别保存", "保存", "特别保存", "保存").Replace(strings.ToLower(text))
+	for _, token := range []string{
+		"只在沙箱", "仅在沙箱", "保存在沙箱", "只留在沙箱", "仅留在沙箱", "仅限沙箱", "只存在沙箱", "只放在沙箱",
+		"不要持久化", "不持久化", "禁止持久化", "不要落盘", "不落盘", "only save in sandbox", "keep in sandbox",
+		"do not persist", "don't persist", "no persistence",
+		"不要保存", "不用保存", "不需要保存", "无需保存", "不保存", "别保存", "请勿保存", "切勿保存", "禁止保存",
+		"不要留存", "不留存", "不要存储", "不存储", "do not save", "don't save", "no save",
+	} {
+		if strings.Contains(text, token) {
+			return true
+		}
+	}
+	return false
+}
+
 // WantsFileSaveOnly separates a request to keep new deliverables for later
 // from an explicit sandbox-only or no-generation request. It grants no access.
 func WantsFileSaveOnly(text string) bool {
 	text = strings.ToLower(text)
-	if !ExplicitlyProhibitsFileDelivery(text) || !HasFileKeyword(text) {
+	if ExplicitlyProhibitsPersistence(text) || !ExplicitlyProhibitsFileDelivery(text) {
+		return false
+	}
+	if !HasFileKeyword(text) && !strings.Contains(text, "保存") && !strings.Contains(text, "暂存") {
 		return false
 	}
 	for _, token := range []string{
-		"只在沙箱", "仅在沙箱", "保存在沙箱", "只留在沙箱", "仅留在沙箱", "不要持久化", "仅限沙箱", "只存在沙箱", "只放在沙箱", "不落盘",
-		"only save in sandbox", "keep in sandbox", "do not create", "do not generate", "do not save", "don't create", "don't generate", "don't save",
+		"do not create", "do not generate", "do not save", "don't create", "don't generate", "don't save",
 	} {
 		if strings.Contains(text, token) {
 			return false

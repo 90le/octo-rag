@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	appservice "github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"gorm.io/gorm"
@@ -33,10 +34,14 @@ type outputPointer struct {
 	// ProjectRevision binds this output batch to the committed controlled
 	// project revision so old-version resend can recheck live sources.
 	ProjectRevision string `json:",omitempty"`
+	// Edits retain the first verified assistant turn across the entire chain.
+	ProjectSourceMessage string `json:",omitempty"`
 	// ProjectBound distinguishes outputs produced by a controlled project turn
 	// even when that turn had no project revision yet. Legacy non-project
 	// pointers omit it.
-	ProjectBound bool `json:",omitempty"`
+	ProjectBound       bool `json:",omitempty"`
+	ProjectIndependent bool `json:",omitempty"`
+	appservice.IMProjectOutputProof
 	// ProjectHeadOnly marks derived outputs from a no-change turn verified
 	// against the existing project head rather than a new member revision.
 	ProjectHeadOnly bool `json:",omitempty"`
@@ -160,11 +165,18 @@ func (b *octoExecutionBinding) commitOutputBatch(
 		record.ProjectRevision = st.projectOutputRevision
 		record.ProjectBound = true
 	}
-	if st != nil && st.projectOutputPointer {
-		record.ProjectBound = true
+	if st != nil {
+		record.ProjectBound = record.ProjectBound || st.projectOutputPointer
+		record.ProjectHeadOnly = st.projectOutputHeadOnly
+		record.ProjectIndependent = st.projectOutputIndependent
+		record.IMProjectOutputProof = st.projectOutputProof
+		if origin := st.outputEditOrigin; origin != nil && origin.hasProject() {
+			record.copyProject(*origin)
+			record.ProjectSourceMessage = origin.projectProofMessage()
+		}
 	}
-	if st != nil && st.projectOutputHeadOnly {
-		record.ProjectHeadOnly = true
+	if !record.validProjectProof() {
+		return ErrScopeDenied
 	}
 	plan, e := currentTeamPlan(ctx)
 	if e != nil {
@@ -244,6 +256,10 @@ func (b *octoExecutionBinding) commitOutputBatch(
 					return ErrScopeDenied
 				}
 				matched = true
+				if (record.hasProject() && !sameProjectProof(record, o)) || !o.validProjectProof() {
+					return ErrScopeDenied
+				}
+				list[0].copyProject(o)
 				if stage {
 					if prior == 0 || !o.Staged || !o.Uncertain || o.Version != outputVersion(files[:prior]) ||
 						!slices.Equal(o.Hashes, record.Hashes[:prior]) {
@@ -289,11 +305,6 @@ func (b *octoExecutionBinding) commitOutputBatch(
 				}
 				list[0].External = o.External
 				list[0].States, list[0].Origins = o.States, o.Origins
-				if list[0].ProjectRevision == "" {
-					list[0].ProjectRevision = o.ProjectRevision
-				}
-				list[0].ProjectBound = list[0].ProjectBound || o.ProjectBound
-				list[0].ProjectHeadOnly = list[0].ProjectHeadOnly || o.ProjectHeadOnly
 				list[0].GoalDelivery = o.GoalDelivery
 				list[0].GoalVersion = o.GoalVersion
 				list[0].Resends = o.Resends
@@ -321,10 +332,13 @@ func (b *octoExecutionBinding) commitOutputBatch(
 			// An old version must remain accessible for its remaining lifetime.
 			if !slices.ContainsFunc(list[1:], func(o outputPointer) bool {
 				return o.Input == origin.Input && o.Owner == origin.Owner && o.Message == origin.Message &&
-					o.Version == origin.Version && o.Expires == origin.Expires && !o.Staged
+					o.Version == origin.Version && o.Expires == origin.Expires && !o.Staged && sameProjectProof(o, origin)
 			}) {
 				return ErrScopeDenied
 			}
+		}
+		if !list[0].matchesProjectOrigin(list, now.Unix()) {
+			return ErrScopeDenied
 		}
 		// A save-only completion must finalize the exact checkpoint. Never
 		// recreate an evicted pointer from a stale in-memory snapshot.
@@ -347,6 +361,9 @@ func (b *octoExecutionBinding) commitOutputBatch(
 		encoded, err := json.Marshal(metadata)
 		if err != nil {
 			return err
+		}
+		if list[0].hasProject() && (len(encoded) > 1<<20 || !list[0].validProjectProof()) {
+			return ErrScopeDenied
 		}
 		written := b.outputMapping(tx.Model(&mapping)).UpdateColumn("metadata", types.JSON(encoded))
 		if written.Error != nil {
@@ -401,10 +418,13 @@ func (b *octoExecutionBinding) findRequestedOutput(ctx context.Context, source s
 	}
 	switch {
 	case unsent == 1:
-		return saved, b.checkExternalOriginals(ctx, saved)
+		match = saved
 	case source == "" && matches > 1:
 		return outputPointer{}, errAmbiguousOutput
 	case matches != 1:
+		return outputPointer{}, ErrScopeDenied
+	}
+	if !match.matchesProjectOrigin(list, now) {
 		return outputPointer{}, ErrScopeDenied
 	}
 	return match, b.checkExternalOriginals(ctx, match)
@@ -451,8 +471,73 @@ func originalCount(number string) int {
 	return 10*tensDigit + units
 }
 
+func (p outputPointer) hasProject() bool {
+	return p.ProjectIndependent || p.ProjectBound || p.ProjectRevision != ""
+}
+
+func (p outputPointer) projectProofMessage() string {
+	if p.ProjectSourceMessage != "" {
+		return p.ProjectSourceMessage
+	}
+	return p.Message
+}
+
+func (p *outputPointer) copyProject(source outputPointer) {
+	p.ProjectSourceMessage = source.ProjectSourceMessage
+	p.ProjectBound, p.ProjectHeadOnly = source.ProjectBound, source.ProjectHeadOnly
+	p.ProjectIndependent, p.ProjectRevision = source.ProjectIndependent, source.ProjectRevision
+	p.IMProjectOutputProof = source.IMProjectOutputProof
+}
+
+// Resolve the chain to exactly one retained, verified root pointer. Neither
+// a client-supplied message ID nor a different source proof can stand in.
+func (p outputPointer) matchesProjectOrigin(list []outputPointer, now int64) bool {
+	if p.ProjectSourceMessage == "" {
+		return true
+	}
+	if !p.validProjectProof() {
+		return false
+	}
+	expected := p
+	expected.ProjectSourceMessage = ""
+	found := false
+	for _, root := range list {
+		if root.Message != p.ProjectSourceMessage {
+			continue
+		}
+		if found || root.Staged || root.Owner != p.Owner || root.Expires <= now || !sameProjectProof(root, expected) {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
+func (p outputPointer) validProjectProof() bool {
+	if id := p.ProjectSourceMessage; id != "" && (!p.hasProject() || id == p.Message || len(id) > 128 || strings.TrimSpace(id) != id || !validOutputText(id) || strings.ContainsAny(id, "\r\n\t")) {
+		return false
+	}
+	if p.ProjectIndependent {
+		return !p.ProjectBound && !p.ProjectHeadOnly && p.ProjectRevision == "" && p.IMProjectOutputProof.Valid()
+	}
+	if p.ProjectHeadOnly {
+		return p.ProjectBound && p.ProjectRevision != "" && p.IMProjectOutputProof.Valid()
+	}
+	return p.ProjectSourceDigest == "" && len(p.ProjectSources) == 0 && len(p.ProjectSourceRefs) == 0
+}
+
+func sameProjectProof(a, b outputPointer) bool {
+	return a.ProjectSourceMessage == b.ProjectSourceMessage && a.ProjectIndependent == b.ProjectIndependent && a.ProjectBound == b.ProjectBound &&
+		a.ProjectHeadOnly == b.ProjectHeadOnly && a.ProjectRevision == b.ProjectRevision &&
+		a.ProjectSourceDigest == b.ProjectSourceDigest && slices.Equal(a.ProjectSources, b.ProjectSources) &&
+		slices.Equal(a.ProjectSourceRefs, b.ProjectSourceRefs)
+}
+
 func (p outputPointer) savedBatch() bool {
 	if p.Staged || p.Uncertain || len(p.Resends) != 0 || len(p.States) != len(p.Hashes) || len(p.Hashes) == 0 {
+		return false
+	}
+	if !p.validProjectProof() {
 		return false
 	}
 	if p.ProjectBound && p.ProjectRevision == "" {
@@ -581,6 +666,7 @@ func (s *Service) handleOctoResend(ctx context.Context, req *qaRequest) bool {
 		reply(unavailable)
 		return true
 	}
+	ctx = withOutputVerification(ctx, b, item)
 	if selected {
 		if unquotedDrafts {
 			if !hasUnsentOutputs(item.deliveryStates()) {

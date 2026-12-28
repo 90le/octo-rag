@@ -5,7 +5,9 @@ import (
 	"testing"
 	"time"
 
+	filesvc "github.com/Tencent/WeKnora/internal/application/service/file"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/stretchr/testify/require"
 )
 
@@ -22,6 +24,40 @@ func imProjectCapabilityFixture(t *testing.T) (*imWorkspaceTestFixture, IMProjec
 	return f, IMProjectCapabilityInput{
 		TenantID: 7, ChannelID: "channel-7", AgentID: "agent-a", FileDelivery: true,
 	}
+}
+
+type projectStorageResolver struct {
+	interfaces.StorageBackendResolver
+	files interfaces.FileService
+}
+
+func (r projectStorageResolver) ResolveFileService(_ context.Context, tenant *types.Tenant, id, provider, base string) (interfaces.FileService, string, error) {
+	if tenant.ID != 7 || id != "" || provider != "" || base != "" {
+		return nil, "", ErrWorkspaceUnavailable
+	}
+	return r.files, "", nil
+}
+
+func TestIMProjectCapabilityChecksActiveStorage(t *testing.T) {
+	f, in := imProjectCapabilityFixture(t)
+	ctx := t.Context()
+	in.Files = f.files
+	require.True(t, ResolveIMProjectCapability(ctx, f.db, f.policy, in))
+	actor := f.addActor(t, imWorkspaceActorSpec{Subject: "alice", ConversationID: "group", ProjectOnly: true})
+	for _, backend := range []interfaces.FileService{
+		nonWorkspaceFileService{f.files}, filesvc.NewBackendScopedFileService("named", filesvc.NewLocalFileService(t.TempDir(), "")),
+	} {
+		in.StorageResolver = projectStorageResolver{files: backend}
+		require.False(t, ResolveIMProjectCapability(ctx, f.db, f.policy, in))
+	}
+	_, err := ResolveIMWorkspaceProject(actor.ctx, f.db)
+	require.ErrorIs(t, err, ErrWorkspaceNoProject)
+	in.StorageResolver = projectStorageResolver{files: f.files}
+	require.True(t, ResolveIMProjectCapability(ctx, f.db, f.policy, in))
+	_, _, err = EnsureIMWorkspaceProject(actor.ctx, f.db, f.files, nil, f.admission())
+	require.NoError(t, err)
+	_, _, err = EnsureIMWorkspaceProject(actor.ctx, f.db, nonWorkspaceFileService{f.files}, nil, f.admission())
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
 }
 
 func TestResolveIMProjectCapabilityUsesServerPolicyAndExplicitDelivery(t *testing.T) {

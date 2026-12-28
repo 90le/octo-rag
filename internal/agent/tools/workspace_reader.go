@@ -21,6 +21,7 @@ package tools
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"net/http"
 	"path"
@@ -74,6 +75,7 @@ type readCacheEntry struct {
 	path      string
 	size      int64
 	modTime   time.Time
+	digest    string
 	epoch     uint64
 	data      []byte
 }
@@ -92,7 +94,7 @@ type readCacheEntry struct {
 // what is held to one file instead of to every file the turn happened to read.
 // The tool instance lives for one agent run, so nothing outlives the turn.
 func (t *workspaceFileReader) readWithCache(
-	ctx context.Context, sessionID, filePath string, stat *sandbox.RemoteStatEntry,
+	ctx context.Context, sessionID, filePath string, stat *sandbox.RemoteStatEntry, digest string, inline []byte,
 ) ([]byte, error) {
 	epoch := sandboxMutationEpoch()
 
@@ -101,13 +103,21 @@ func (t *workspaceFileReader) readWithCache(
 	t.mu.Unlock()
 
 	if hit != nil && hit.sessionID == sessionID && hit.path == filePath &&
-		hit.size == stat.Size && hit.modTime.Equal(stat.ModTime) && hit.epoch == epoch {
+		hit.size == stat.Size && hit.epoch == epoch && hit.digest == digest &&
+		(digest != "" || hit.modTime.Equal(stat.ModTime)) {
 		return hit.data, nil
 	}
 
-	data, err := t.source.ReadSessionFile(ctx, sessionID, filePath)
-	if err != nil {
-		return nil, err
+	data := inline
+	if data == nil {
+		var err error
+		data, err = t.source.ReadSessionFile(ctx, sessionID, filePath)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if digest != "" && (int64(len(data)) != stat.Size || fmt.Sprintf("%x", sha256.Sum256(data)) != digest) {
+		return nil, sandbox.ErrIMProjectInvalid
 	}
 
 	t.mu.Lock()
@@ -116,6 +126,7 @@ func (t *workspaceFileReader) readWithCache(
 		path:      filePath,
 		size:      stat.Size,
 		modTime:   stat.ModTime,
+		digest:    digest,
 		epoch:     epoch,
 		data:      data,
 	}
@@ -165,7 +176,17 @@ func (t *workspaceFileReader) read(ctx context.Context, input ReadFileInput) (*t
 	}
 
 	ctx = sandbox.WithSessionFileOperation(ctx)
-	stat, err := t.source.StatSessionFile(ctx, sessionID, clean)
+	var stat *sandbox.RemoteStatEntry
+	var digest string
+	var inline []byte
+	var err error
+	if source, ok := t.source.(interface {
+		StatSessionFileWithDigest(context.Context, string, string) (*sandbox.RemoteStatEntry, string, []byte, error)
+	}); ok {
+		stat, digest, inline, err = source.StatSessionFileWithDigest(ctx, sessionID, clean)
+	} else {
+		stat, err = t.source.StatSessionFile(ctx, sessionID, clean)
+	}
 	if err != nil {
 		logger.Warnf(ctx, "[Tool][ReadSandboxFile] stat failed: session=%s path=%s err=%v",
 			sessionID, clean, err)
@@ -201,7 +222,7 @@ func (t *workspaceFileReader) read(ctx context.Context, input ReadFileInput) (*t
 		return oversizedSandboxFileResult(sessionID, clean, rootDir, stat.Size), nil
 	}
 
-	data, err := t.readWithCache(ctx, sessionID, clean, stat)
+	data, err := t.readWithCache(ctx, sessionID, clean, stat, digest, inline)
 	if err != nil {
 		logger.Warnf(ctx, "[Tool][ReadSandboxFile] read failed: session=%s path=%s err=%v",
 			sessionID, clean, err)

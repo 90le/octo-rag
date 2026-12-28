@@ -3,6 +3,7 @@ package service
 import (
 	"cmp"
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -49,9 +50,10 @@ type imProjectQualityTurn struct {
 // It is populated only from the live OriginalCatalog and server-observed source
 // proof; model output and attachment text are never accepted as provenance.
 type IMProjectSourceEvidence struct {
-	Originals   []types.KnowledgeOriginalRef
-	References  types.References
-	QualityJSON string
+	RequireSourceRevalidation bool
+	Originals                 []types.KnowledgeOriginalRef
+	References                types.References
+	QualityJSON               string
 	// ResumeSources is the server-validated ResultSourceProof source set for
 	// this turn. It covers resource and managed-document reads that never
 	// appear in KnowledgeReferences or QualityJSON.
@@ -82,6 +84,43 @@ func imProjectSourceEvidenceFromContext(ctx context.Context) (IMProjectSourceEvi
 		return s.imProjectSourceEvidence, true
 	}
 	return IMProjectSourceEvidence{}, false
+}
+
+// IMProjectOutputProof is the sealed, content-free source set for an
+// unchanged project turn. Even a source-free export requires a valid digest.
+type IMProjectOutputProof struct {
+	ProjectSources      []types.KnowledgeOriginalRef `json:",omitempty"`
+	ProjectSourceRefs   []types.WorkspaceSourceRef   `json:",omitempty"`
+	ProjectSourceDigest string                       `json:",omitempty"`
+}
+
+func (p IMProjectOutputProof) Valid() bool {
+	if len(p.ProjectSources)+len(p.ProjectSourceRefs) > 64 || !workspaceHash.MatchString(p.ProjectSourceDigest) {
+		return false
+	}
+	raw, err := json.Marshal(p)
+	return err == nil && len(raw) <= 64<<10
+}
+
+// The server-generated per-turn lease fingerprint stays in the write
+// ledger. Bind the proof to its exact project and operation so changing
+// the pointer alone cannot substitute another turn or strip its sources.
+func (p IMProjectOutputProof) digest(w workspaceWrite) string {
+	p.ProjectSourceDigest = ""
+	mac := hmac.New(sha256.New, []byte(w.LeaseID))
+	if json.NewEncoder(mac).Encode([]any{"im-output-proof-v1", w.ScopeKey, w.OperationID, p}) != nil {
+		return ""
+	}
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func (t *IMProjectTurn) UnchangedProvenance() IMProjectOutputProof {
+	t.finishMu.Lock()
+	defer t.finishMu.Unlock()
+	proof := t.unchangedProof
+	proof.ProjectSources = slices.Clone(proof.ProjectSources)
+	proof.ProjectSourceRefs = slices.Clone(proof.ProjectSourceRefs)
+	return proof
 }
 
 type imProjectProvenance struct {

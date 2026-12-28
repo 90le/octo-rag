@@ -93,11 +93,16 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 	port := s.businessPort()
 	ctx = port.WithPrincipal(ctx, p)
 	ctx = port.WithRetrievalTrace(ctx)
+	question := imQuestionText(req.msg)
+	prohibitSend := types.ExplicitlyProhibitsFileDelivery(question) ||
+		types.ExplicitlyProhibitsFileDelivery(p.MessageText) || req.msg.PrivateOriginalReply()
+	ctx = withIMTurnState(ctx, func(st *imTurnState) {
+		st.hasProhibitPersistence = true
+		st.prohibitPersistence = st.prohibitPersistence || types.ExplicitlyProhibitsPersistence(question) ||
+			types.ExplicitlyProhibitsPersistence(p.MessageText) || types.ExplicitlyProhibitsPersistence(intentText)
+		st.prohibitFileDelivery = st.prohibitFileDelivery || prohibitSend
+	})
 	if sender, ok := req.adapter.(generatedFileSender); ok {
-		question := imQuestionText(req.msg)
-		// The report sink and any unstaged fallback must never upload a draft.
-		prohibitSend := types.ExplicitlyProhibitsFileDelivery(question) ||
-			types.ExplicitlyProhibitsFileDelivery(p.MessageText)
 		ctx = withIMTurnState(ctx, func(s *imTurnState) {
 			s.saveOnly = types.WantsFileSaveOnly(question)
 			s.hasSaveOnly = true
@@ -131,7 +136,13 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 			}
 			return err
 		}
-		ctx = port.WithReportSink(ctx, s.projectAwareReportSink(sink))
+		report := s.projectAwareReportSink(sink)
+		ctx = port.WithReportSink(ctx, func(callCtx context.Context, file *OctoReportArtifact) error {
+			if prohibitSend || req.msg.PrivateOriginalReply() {
+				return ErrOctoDenied
+			}
+			return report(callCtx, file)
+		})
 		if scope.AllowGeneratedFiles || scope.AllowFileDelivery || scope.AllowOriginalDelivery {
 			expected := scopeFingerprint(scope)
 			validate := func(callCtx context.Context) error {
@@ -169,7 +180,13 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 func (s *Service) projectAwareReportSink(direct OctoReportSink) OctoReportSink {
 	staged := s.stageTextDelivery(direct)
 	return func(callCtx context.Context, file *OctoReportArtifact) error {
+		if plan, err := currentTeamPlan(callCtx); err != nil || plan != nil {
+			return ErrOctoDenied
+		}
 		if st := imTurnStateFromContext(callCtx); st != nil && st.projectOutputStage != nil {
+			if st.privateOriginalTurn || (st.prohibitFileDelivery && !st.saveOnly) {
+				return ErrOctoDenied
+			}
 			return staged(callCtx, file)
 		}
 		return direct(callCtx, file)

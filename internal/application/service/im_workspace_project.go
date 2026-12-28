@@ -178,6 +178,21 @@ func imWorkspaceStableIdentity(metadata map[string]json.RawMessage) (stable stri
 		json.Unmarshal(recorded, &stable) != nil || !workspaceHash.MatchString(stable) {
 		return "", false, ErrWorkspaceUnavailable
 	}
+	if origin, ok := metadata["legacy_mapping_origin"]; ok {
+		var marker string
+		if json.Unmarshal(origin, &marker) != nil || marker != "1" {
+			return "", false, ErrWorkspaceUnavailable
+		}
+		return stable, true, nil
+	}
+	// Older releases upgraded v1 rows in place without recording their
+	// origin. Existing explicit bindings remain subject to full validation.
+	if _, bound := metadata[imWorkspaceProjectsKey]; !bound {
+		var origin string
+		if json.Unmarshal(metadata["mapping_origin"], &origin) != nil || origin != "v2_native" {
+			return stable, true, nil
+		}
+	}
 	return stable, false, nil
 }
 
@@ -279,7 +294,7 @@ func loadIMWorkspaceBindingState(ctx context.Context, db *gorm.DB, identity type
 		return nil, false, err
 	}
 	stable, legacy, err := imWorkspaceStableIdentity(metadata)
-	if err != nil || !legacy && stable != identity.StableIdentity {
+	if err != nil || stable != "" && stable != identity.StableIdentity {
 		return nil, false, ErrWorkspaceUnavailable
 	}
 	return metadata, legacy, nil

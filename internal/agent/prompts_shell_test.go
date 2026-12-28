@@ -4,9 +4,21 @@ import (
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/agent/skills"
+	"github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/stretchr/testify/require"
 )
+
+func TestIMProjectToolGuidance(t *testing.T) {
+	writer := tools.NewWriteSandboxFileTool(nil, 0)
+	require.NotContains(t, writer.Description(), "/workspace/project")
+	writer.WithProjectGuidance(IMProjectGuidance)
+	guidance := writer.Description()
+	require.Contains(t, guidance, "/workspace/project")
+	require.Contains(t, guidance, "persist automatically across turns")
+	require.Contains(t, guidance, "/workspace/output")
+	require.NotContains(t, guidance, "prj_")
+}
 
 func TestToolGuidanceUsesActualCapabilities(t *testing.T) {
 	metadata := []*skills.SkillMetadata{{Name: "demo", Description: "demo skill"}}

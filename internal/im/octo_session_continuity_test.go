@@ -1,18 +1,187 @@
 package im
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/application/repository"
+	appservice "github.com/Tencent/WeKnora/internal/application/service"
+	filesvc "github.com/Tencent/WeKnora/internal/application/service/file"
+	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+type projectResolutionConfig struct{}
+
+func (projectResolutionConfig) SessionExists(context.Context, sandbox.SessionSandboxKey) (bool, error) {
+	return false, fmt.Errorf("text-only turns must not provision a container")
+}
+
+func (projectResolutionConfig) Load(_ context.Context, tenant uint64, id string) (sandbox.ResolvedTenantSandboxConfig, error) {
+	return sandbox.ResolvedTenantSandboxConfig{
+		Found:  tenant == 7 && id == "cfg",
+		Config: &types.TenantSandboxConfig{SandboxType: "docker", Docker: &types.DockerSandboxConfig{Image: "test"}},
+	}, nil
+}
+
+func TestOctoSessionProjectOriginAcrossIdentityResolution(t *testing.T) {
+	svc := newResolutionService(t)
+	db := svc.db
+	credentials := Credentials(`{"account_id":"account","bot_uid":"bot"}`)
+	require.NoError(t, db.Exec(`INSERT INTO im_channels(id,tenant_id,agent_id,platform,enabled,mode,session_mode,credentials)
+		VALUES('channel',7,'agent','octo',true,'websocket','user',?)`, []byte(credentials)).Error)
+	var generation string
+	require.NoError(t, db.Table("im_channels").Select("owner_identity_generation").Where("id = ?", "channel").Scan(&generation).Error)
+	require.NoError(t, db.Create(&types.TenantSandboxConfigEntity{
+		ID: "cfg", TenantID: 7, Name: "office", SandboxType: "docker",
+		Config: &types.TenantSandboxConfig{SandboxType: "docker", Docker: &types.DockerSandboxConfig{Image: "test"}},
+	}).Error)
+	require.NoError(t, db.Create(&types.CustomAgent{
+		ID: "agent", TenantID: 7, Name: "assistant",
+		Config: types.CustomAgentConfig{AgentMode: "smart-reasoning", SandboxConfigID: "cfg"},
+	}).Error)
+	policy := appservice.NewTenantSandboxConfigService(repository.NewTenantSandboxConfigRepository(db), nil, nil, nil, nil)
+	base := context.WithValue(t.Context(), types.TenantIDContextKey, uint64(7))
+	admin := context.WithValue(context.WithValue(base, types.UserIDContextKey, "operator"), types.TenantRoleContextKey, types.TenantRoleAdmin)
+	rev := int64(0)
+	_, err := policy.WorkspacePolicySettings(admin, 7, "", &appservice.WorkspacePolicyEdit{
+		Revision: &rev, Patch: json.RawMessage(`{"enabled":true,"im":true}`), Reason: "test update",
+	})
+	require.NoError(t, err)
+	files := filesvc.NewLocalFileService(t.TempDir(), "")
+	admit := func(context.Context, *gorm.DB, appservice.WorkspaceScope, string, *appservice.WorkspaceManifest) (appservice.WorkspacePolicyInput, error) {
+		return appservice.WorkspacePolicyInput{
+			Pin:       appservice.SandboxPin{TenantID: 7, ConfigID: "cfg"},
+			Supported: true, Isolated: true, Authorized: true, Writable: true, Project: true, StorageRemaining: 10 << 20,
+		}, nil
+	}
+	t.Setenv(sandbox.DockerBackendEnabledEnv, "true")
+	t.Setenv(sandbox.IMTrustedImageEnv, "sha256:"+strings.Repeat("a", 64))
+	resolver, err := sandbox.NewTenantSandboxResolver(sandbox.TenantSandboxResolverDeps{
+		GlobalConfig: sandbox.DefaultConfig(), Store: sandbox.NewMemorySessionSandboxBindingStore(),
+		Checker: projectResolutionConfig{}, Loader: projectResolutionConfig{},
+	})
+	require.NoError(t, err)
+	pinner := appservice.NewSessionSandboxPinner(db)
+	manager := appservice.NewIMProjectTurnManager(db, files, nil, pinner, resolver, nil, policy, nil)
+	preparer := appservice.NewSessionService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
+		nil, resolver, pinner, policy, appservice.HostSandboxManager{}, nil, nil, nil, nil, nil).(interface {
+		PrepareIMSandboxContext(context.Context, bool) (context.Context, error)
+	})
+	for _, user := range []string{"legacy", "prior-upgrade", "native"} {
+		scope := &ExecutionScope{AccountID: "account", ScopeID: "dm:" + user, AllowProject: true, Revision: "membership"}
+		msg := &IncomingMessage{
+			Platform: "octo", UserID: user, ChatType: ChatTypeDirect, octoIdentity: []byte(credentials),
+			octoIdentityGeneration: generation, executionScope: scope,
+		}
+		if user != "native" {
+			session := &types.Session{TenantID: 7, OwnerAuthSource: types.AuthSourceIM}
+			require.NoError(t, db.Create(session).Error)
+			metadata := sessionScopeMetadata(scope)
+			if user == "prior-upgrade" {
+				expected, err := validOctoOwnerIdentity(msg.octoIdentity)
+				require.NoError(t, err)
+				stable, err := octoStableMappingIdentity(msg, 7, "agent", "channel", expected)
+				require.NoError(t, err)
+				raw, err := json.Marshal(map[string]string{
+					"version": "2", "stable_identity": stable, "execution_scope": scopeFingerprint(scope),
+					"legacy_checkpoint_scope": scopeFingerprint(scope),
+				})
+				require.NoError(t, err)
+				metadata = types.JSON(raw)
+			}
+			require.NoError(t, db.Create(&ChannelSession{
+				Platform: "octo", UserID: user, SessionID: session.ID, TenantID: 7,
+				AgentID: "agent", IMChannelID: "channel", Metadata: metadata,
+			}).Error)
+		}
+		var project string
+		for round := 0; round < 2; round++ {
+			row, err := svc.resolveOctoIdentitySession(base, msg, 7, "agent", "channel")
+			require.NoError(t, err)
+			var meta map[string]string
+			require.NoError(t, json.Unmarshal(row.Metadata, &meta))
+			require.Equal(t, "2", meta["version"])
+			require.NoError(t, db.Model(&types.Session{}).Where("id=?", row.SessionID).Updates(map[string]any{
+				"owner_auth_source": types.AuthSourceIM, "sandbox_config_id": "cfg", "sandbox_config_tenant_id": 7,
+			}).Error)
+			ctx := context.WithValue(context.WithValue(base, types.UserIDContextKey, "system-7"), types.TenantRoleContextKey, types.TenantRoleViewer)
+			ctx = types.WithSessionID(ctx, row.SessionID)
+			ctx = types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalIMUser, ID: "7:channel:octo:" + user})
+			ctx = types.WithPrincipalAuthSource(ctx, types.AuthSourceIM)
+			ctx = types.WithIMKnowledgeScope(ctx, []string{"kb"})
+			ctx = types.WithIMSandboxGrant(ctx, types.IMSandboxGrant{
+				TenantID: 7, SessionID: row.SessionID,
+				AgentID: "agent", ConfigID: "cfg", AgentSandboxDigest: goalDigest([]byte("agent")), AllowProject: true, Revalidate: func(context.Context) error { return nil },
+			})
+			ctx = types.WithIMWorkspaceIdentity(ctx, types.IMWorkspaceIdentity{
+				TenantID: 7, SessionID: row.SessionID,
+				AgentID: "agent", Subject: user, ConnectionID: "channel", MappingID: row.ID, AccountID: "account", BotGeneration: generation,
+				ConversationKind: "private", ConversationID: user, ScopeID: scope.ScopeID, Project: true,
+				StableIdentity: meta["stable_identity"], Revision: meta["stable_identity"],
+			})
+			unsupported := filesvc.NewBackendScopedFileService("named", files)
+			if user == "native" && round == 0 {
+				input := appservice.IMProjectCapabilityInput{
+					TenantID: 7, ChannelID: "channel", AgentID: "agent", FileDelivery: true, Files: unsupported,
+				}
+				grant, _ := types.IMSandboxGrantFromContext(ctx)
+				grant.AllowProject = appservice.ResolveIMProjectCapability(ctx, db, policy, input)
+				require.False(t, grant.AllowProject)
+				ordinary := types.WithIMSandboxGrant(ctx, grant)
+				_, skipped, replay, err := svc.startIMProjectTurn(ordinary, "ordinary")
+				require.NoError(t, err)
+				require.False(t, replay)
+				require.Nil(t, skipped)
+				_, err = appservice.ResolveIMWorkspaceProject(ctx, db)
+				require.ErrorIs(t, err, appservice.ErrWorkspaceNoProject)
+			}
+			ctx, err = preparer.PrepareIMSandboxContext(ctx, false)
+			require.NoError(t, err)
+			turn, err := manager.Begin(ctx, appservice.IMProjectTurnStart{TurnID: fmt.Sprintf("assistant-%d", round), Fence: imProjectFence})
+			if user != "native" {
+				require.NotContains(t, meta, "mapping_origin")
+				require.NotContains(t, meta, "octo_workspace_projects_v1")
+				if user == "legacy" {
+					require.Equal(t, "1", meta["legacy_mapping_origin"])
+				} else {
+					require.NotContains(t, meta, "legacy_mapping_origin")
+				}
+				require.ErrorIs(t, err, appservice.ErrWorkspaceNoProject)
+				_, _, err = appservice.EnsureIMWorkspaceProject(ctx, db, files, nil, admit)
+				require.ErrorIs(t, err, appservice.ErrWorkspaceNoProject)
+				_, err = appservice.ResolveIMWorkspaceProject(ctx, db)
+				require.ErrorIs(t, err, appservice.ErrWorkspaceNoProject)
+			} else {
+				require.NotContains(t, meta, "legacy_mapping_origin")
+				require.Equal(t, "v2_native", meta["mapping_origin"])
+				require.NoError(t, err)
+				_, changed, finishErr := turn.Finish(turn.Apply(ctx))
+				require.NoError(t, finishErr)
+				require.False(t, changed)
+				_, bound, err := appservice.OpenIMWorkspaceProject(ctx, db, files, nil, admit)
+				require.NoError(t, err)
+				if round == 0 {
+					project = bound.ProjectID
+				}
+				require.NotEmpty(t, project)
+				require.Equal(t, project, bound.ProjectID)
+				lost := appservice.NewIMProjectTurnManager(db, unsupported, nil, pinner, resolver, nil, policy, nil)
+				_, err = lost.Begin(ctx, appservice.IMProjectTurnStart{TurnID: "lost", Fence: imProjectFence})
+				require.ErrorIs(t, err, appservice.ErrWorkspaceUnavailable)
+			}
+		}
+	}
+}
 
 func TestOctoIdentitySessionKeepsMappingAcrossMutableAuthorization(t *testing.T) {
 	svc := newResolutionService(t)
