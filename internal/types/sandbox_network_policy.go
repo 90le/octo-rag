@@ -40,6 +40,7 @@ type SandboxNetworkPolicy struct {
 	DenyOut []string `json:"deny_out,omitempty"`
 }
 
+// Clone returns a deep copy of the sandbox network policy.
 func (p *SandboxNetworkPolicy) Clone() *SandboxNetworkPolicy {
 	if p == nil {
 		return nil

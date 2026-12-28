@@ -15,9 +15,10 @@ const (
 	// SandboxTypeDocker runs each session in its own long-lived Docker
 	// container, driven through the Docker Engine API.
 	SandboxTypeDocker SandboxType = "docker"
-	// Legacy binding identifiers remain for the session store. Neither can be configured.
+	// SandboxTypeCube is a retired binding identifier retained for reading legacy session store rows.
 	SandboxTypeCube SandboxType = "cube"
-	SandboxTypeE2B  SandboxType = "e2b"
+	// SandboxTypeE2B is a retired binding identifier retained for reading legacy session store rows.
+	SandboxTypeE2B SandboxType = "e2b"
 	// SandboxTypeHost runs commands on the user's own machine under
 	// OS-enforced restrictions (macOS Seatbelt, Windows restricted token).
 	// It is deliberately not named "local": the removed Local backend ran
