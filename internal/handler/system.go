@@ -130,7 +130,7 @@ type platformAPIKeyCreateRequest struct {
 func (h *SystemHandler) ListPlatformAPIKeys(c *gin.Context) {
 	keys, err := h.apiKeySvc.ListPlatformAPIKeys(c.Request.Context())
 	if err != nil {
-		c.Error(apperrors.NewInternalServerError("Failed to list platform API keys").WithDetails(err.Error()))
+		_ = c.Error(apperrors.NewInternalServerError("Failed to list platform API keys").WithDetails(err.Error()))
 		return
 	}
 	response := make([]tenantAPIKeyResponse, 0, len(keys))
@@ -155,23 +155,23 @@ func (h *SystemHandler) ListPlatformAPIKeys(c *gin.Context) {
 func (h *SystemHandler) CreatePlatformAPIKey(c *gin.Context) {
 	var req platformAPIKeyCreateRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.Error(apperrors.NewValidationError("Invalid request data").WithDetails(err.Error()))
+		_ = c.Error(apperrors.NewValidationError("Invalid request data").WithDetails(err.Error()))
 		return
 	}
 	if strings.TrimSpace(req.Name) == "" {
-		c.Error(apperrors.NewValidationError("name is required"))
+		_ = c.Error(apperrors.NewValidationError("name is required"))
 		return
 	}
 	capabilities := types.NormalizeAPIKeyCapabilities(types.StringArray(req.Capabilities))
 	if len(capabilities) == 0 || len(capabilities) != len(req.Capabilities) {
-		c.Error(apperrors.NewValidationError("valid capabilities are required"))
+		_ = c.Error(apperrors.NewValidationError("valid capabilities are required"))
 		return
 	}
 	var expiresAt *time.Time
 	if req.ExpiresAt != nil {
 		value := time.Unix(*req.ExpiresAt, 0).UTC()
 		if !value.After(time.Now().UTC()) {
-			c.Error(apperrors.NewValidationError("expires_at_unix must be in the future"))
+			_ = c.Error(apperrors.NewValidationError("expires_at_unix must be in the future"))
 			return
 		}
 		expiresAt = &value
@@ -183,7 +183,7 @@ func (h *SystemHandler) CreatePlatformAPIKey(c *gin.Context) {
 		ExpiresAt:    expiresAt,
 	})
 	if err != nil {
-		c.Error(apperrors.NewInternalServerError("Failed to create platform API key").WithDetails(err.Error()))
+		_ = c.Error(apperrors.NewInternalServerError("Failed to create platform API key").WithDetails(err.Error()))
 		return
 	}
 	item := tenantAPIKeyForResponse(result.APIKey)
@@ -207,11 +207,11 @@ func (h *SystemHandler) CreatePlatformAPIKey(c *gin.Context) {
 func (h *SystemHandler) DeletePlatformAPIKey(c *gin.Context) {
 	id, err := strconv.ParseUint(c.Param("key_id"), 10, 64)
 	if err != nil || id == 0 {
-		c.Error(apperrors.NewBadRequestError("Invalid API key ID"))
+		_ = c.Error(apperrors.NewBadRequestError("Invalid API key ID"))
 		return
 	}
 	if err := h.apiKeySvc.RevokePlatformAPIKey(c.Request.Context(), id); err != nil {
-		c.Error(apperrors.NewNotFoundError("Platform API key not found"))
+		_ = c.Error(apperrors.NewNotFoundError("Platform API key not found"))
 		return
 	}
 	h.emitAPIKeyAudit(c.Request.Context(), types.AuditActionSystemAPIKeyRevoked, &types.TenantAPIKey{ID: id})
@@ -344,7 +344,7 @@ func (h *SystemHandler) GetSystemInfo(c *gin.Context) {
 	// Get vector store engine from config or RETRIEVE_DRIVER
 	vectorStoreEngine := h.getVectorStoreEngine()
 
-	// Get graph database engine from NEO4J_ENABLE
+	// Report the configured graph backend, including the shared SQL database.
 	graphDatabaseEngine := h.getGraphDatabaseEngine()
 
 	dbMigrationErr := database.CachedMigrationError()
@@ -707,10 +707,26 @@ func (h *SystemHandler) getVectorStoreEngine() string {
 
 // getGraphDatabaseEngine returns the graph database engine name
 func (h *SystemHandler) getGraphDatabaseEngine() string {
-	if h.neo4jDriver == nil {
-		return "Not Enabled"
+	engine := strings.ToLower(strings.TrimSpace(os.Getenv("GRAPH_ENGINE")))
+	if engine == "" && strings.EqualFold(strings.TrimSpace(os.Getenv("NEO4J_ENABLE")), "true") && h.neo4jDriver != nil {
+		engine = "neo4j"
 	}
-	return "Neo4j"
+	switch engine {
+	case "neo4j":
+		if h.neo4jDriver != nil {
+			return "Neo4j"
+		}
+	case "", "postgres":
+		dialect := strings.TrimSpace(os.Getenv("DB_DRIVER"))
+		if h.runtimeDB != nil && h.runtimeDB.Dialector != nil {
+			dialect = h.runtimeDB.Name()
+		}
+		if strings.EqualFold(dialect, database.DialectSQLite) {
+			return "SQLite"
+		}
+		return "PostgreSQL"
+	}
+	return "Not Enabled"
 }
 
 // supportsRetrieverType checks if a driver supports a specific retriever type
@@ -901,7 +917,7 @@ func (h *SystemHandler) CheckStorageEngine(c *gin.Context) {
 
 	switch req.Provider {
 	case "s3":
-		h.checkS3(c, ctx, req.S3)
+		h.checkS3(ctx, c, req.S3)
 	case "local":
 		c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: true, Message: "本地存储无需检测"}})
 	}
@@ -917,7 +933,7 @@ func (h *SystemHandler) isS3Configured(c *gin.Context) bool {
 	return false
 }
 
-func (h *SystemHandler) checkS3(c *gin.Context, ctx context.Context, cfg *types.S3EngineConfig) {
+func (h *SystemHandler) checkS3(ctx context.Context, c *gin.Context, cfg *types.S3EngineConfig) {
 	if cfg == nil {
 		c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: "未提供 S3 配置"}})
 		return

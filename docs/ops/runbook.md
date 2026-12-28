@@ -22,12 +22,13 @@
 
 ## 数据库与迁移
 
-- 生产 PostgreSQL：版本化迁移位于 `migrations/versioned/`，当前仓库最新迁移版本为 **191**（各环境实际已应用版本以库内 `schema_migrations` 为准）。
+- 生产 PostgreSQL：版本化迁移位于 `migrations/versioned/`，当前仓库最新迁移版本为 **192**（各环境实际已应用版本以库内 `schema_migrations` 为准）。
 - 生产必备环境变量：`AUTO_MIGRATE=false`、`AUTO_RECOVER_DIRTY=false`、`DISABLE_REGISTRATION=true`。
 - `OCTO_PRESERVE_DELETING_KNOWLEDGE=false`（2026-12-07 起）：设为 `false` 后，运维巡检会把超过约 1 小时仍未推进的“删除中”文档改判为失败，并在错误信息里注明是巡检回收的；设为 `true` 会保留这些行不动，历史上它们会一直留在列表里。
 - Wiki 改写优先使用系统设置。未覆盖时读取 `WEKNORA_WIKI_REWRITE_MAX_INPUT_BYTES`（0 仅关闭字节限制）与 `WEKNORA_WIKI_REWRITE_AUTO_BATCH`（默认开启）。模型窗口和分批规则见 [Wiki 说明](../product/features-reference.md#wiki)。
 - 独立 `octo-migrate up` 与 Lite 内置升级器将 PG 180/181 和 SQLite 96/97 各自成批，版本与两份 DDL 同事务。拒绝半批迁移、历史中间版本或 dirty，失败后先核对真实结构和版本。不要用原生迁移 CLI 代替，详见 [构建与部署](deploy.md)。
-- SQLite（Lite 服务与测试用）：版本常量在 `internal/database/migration_sqlite_versioned_schema_test.go`，当前是 107。
+- SQLite（Lite 服务与测试用）：版本常量在 `internal/database/migration_sqlite_versioned_schema_test.go`，当前是 108。
+- PostgreSQL `000192` 与 SQLite `000108` 仅新增四张图谱表及索引，兼容 v1.3.0。按[图谱切换准备](deploy.md#图谱切换准备)核对版本、dirty、逐库回填与验证，切换前保留 Neo4j 和一致恢复点。
 - PostgreSQL `000191` 与 SQLite `000107` 为纯新增索引及配对空操作，兼容 v1.3.0 读写。缺表或缺扩展时可能跳过建索引。按[检索切换准备](deploy.md#检索切换准备)核对索引、回填及逐库对比结果，未通过前继续使用 Milvus。保留一致恢复点，禁止用 down 脚本回滚生产。
 - PostgreSQL 188 与 SQLite 104 新增工作区用量、写入租约与预留记录及索引，不回填或改写存量项目。租户首次写入时从存量有效引用核对用量。已落盘字节不可超过预留量。首次获准写入在本地存储根创建私有卷标文件 `.octo-workspace-volume`。将它与同一卷的对象和数据库共同备份，限制服务账号以外的访问。恢复前核对挂载源、卷标、权限和暂存清单，禁止把卷标单独复制到空目录或并行副本。缺挂载、卷标缺失或不符时保留原卷记录待核，先恢复原挂载及对应卷标再重试，不能根据新目录为空推断旧对象已删除。目录迁移前先排空在途写入并核对待回收记录。`WEKNORA_HOUSEKEEPING_ENABLED=false` 同时关闭五分钟后台巡检和过期暂存自动回收，期间监控未清理记录和实际占用，恢复巡检后按卷复核积压。升级前排空项目写入并保全数据库和文件对象，新旧写入端不能混用。旧版可读取原结构但无法维护新账，恢复需核对修订、租约、配额、暂存对象和投递记录，旧持有者不得继续提交。仅隔离验证使用降级脚本，不作为生产回退。
 - PostgreSQL 189 与 SQLite 105 为第三方转询新增逐请求计时列及索引。新任务仅在可信确认发送成功后写入首次确认时间，重试、恢复、接管和重复回执不刷新；旧记录默认值为 0，继续按升级前保存的绝对截止执行，不能按升级时间重新起算。升级前仍须排空已受理转询并保全数据库，旧镜像可忽略新增列只读存量，但新旧镜像不得同时领取同一转询。仅隔离验证使用降级脚本，不作为生产回退。

@@ -19,6 +19,7 @@ import (
 // 000063 knowledge multi-tags, 000093 browser authorization, 000103 message
 // artifacts.
 var versionedSQLiteTables = []string{
+	"graph_entities", "graph_entity_mentions", "graph_relations", "graph_relation_evidence",
 	"octo_workspace_heads", "octo_workspace_revisions", "octo_workspace_claims", "octo_workspace_deliveries",
 	"octo_workspace_usage", "octo_workspace_writes",
 	"local_source_spaces", "local_source_roots", "local_source_registry_state", "local_source_file_states",
@@ -73,7 +74,8 @@ var versionedSQLiteTables = []string{
 // versionedSQLiteColumns maps each existing table to the columns that the
 // versioned migrations add and the SQLite baseline was missing.
 var versionedSQLiteColumns = map[string][]string{
-	"agent_collaborations": {"parent_message_id", "runtime_data", "compacted"},
+	"graph_entity_mentions": {"entity_name", "chunk_content_revision"}, // 000108
+	"agent_collaborations":  {"parent_message_id", "runtime_data", "compacted"},
 	// 000078: durable Wiki plans, page receipts and the worker fencing token.
 	"wiki_ingest_results": {"checkpoint", "model_calls", "reported_calls", "tokens"},
 	"wiki_ingest_plans":   {"source_attempt", "payload", "lock_waits"},
@@ -130,7 +132,7 @@ var versionedSQLiteColumns = map[string][]string{
 	"octo_report_schedules":   {"sender_channel_id", "delivery_targets_json", "scope_filter_json"},
 }
 
-const expectedSQLiteMigrationVersion = 107
+const expectedSQLiteMigrationVersion = 108
 
 func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 	repoRoot := sqliteRepoRoot(t)
