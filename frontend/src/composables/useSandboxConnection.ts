@@ -1,6 +1,6 @@
 import { watch, type Ref } from 'vue'
 
-/** Bind each terminal/desktop instance to its original session. A synchronous
+/** Bind each terminal instance to its original session. A synchronous
  * revocation also catches a same-tick A → B → A route change before Vue has
  * replaced the DOM. Aborting a ticket is best effort, so recheck after await. */
 export function useSandboxConnection(

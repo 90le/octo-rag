@@ -195,9 +195,8 @@ func SanitizeAgentStepsForStorage(steps []types.AgentStep) []types.AgentStep {
 				continue
 			}
 			result := *tc.Result
-			if tc.Name == "local_browser" || tc.Name == ToolSearchKnowledge || tc.Name == ToolReadFile {
-				// Screenshot bytes already live in Data for the result card;
-				// knowledge and file images are read again from storage.
+			if tc.Name == ToolSearchKnowledge || tc.Name == ToolReadFile {
+				// Knowledge and file images are read again from storage.
 				result.Images = nil
 			}
 			if isSandboxContentTool(tc.Name) {

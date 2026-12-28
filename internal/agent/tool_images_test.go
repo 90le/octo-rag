@@ -19,10 +19,10 @@ import (
 
 func TestToolImagesReachNextModelTurnAfterAllReplies(t *testing.T) {
 	step := types.AgentStep{ToolCalls: []types.ToolCall{
-		{ID: "shot", Name: "local_browser", Result: &types.ToolResult{
+		{ID: "shot", Name: "image_tool", Result: &types.ToolResult{
 			Success: true, Output: `{"width":1}`, Images: []string{"data:image/png;base64,YQ=="},
 		}},
-		{ID: "read", Name: "local_browser", Result: &types.ToolResult{Success: true, Output: "page text"}},
+		{ID: "read", Name: "image_tool", Result: &types.ToolResult{Success: true, Output: "page text"}},
 	}}
 	for _, vision := range []bool{true, false} {
 		engine := &AgentEngine{config: &types.AgentConfig{ChatModelSupportsVision: vision}}

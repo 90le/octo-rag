@@ -792,27 +792,6 @@ export interface SandboxVolumeMountConfig {
   volume_owner_fingerprint?: string
 }
 
-export interface SandboxCubeConfig {
-  api_url?: string
-  proxy_url?: string
-  sandbox_domain?: string
-  api_key?: string
-  template_id?: string
-  http_timeout_sec?: number
-  cube_sandbox_ttl_seconds?: number
-  dns_servers?: string[]
-}
-
-export interface SandboxE2BConfig {
-  api_url?: string
-  proxy_url?: string
-  sandbox_domain?: string
-  api_key?: string
-  template_id?: string
-  http_timeout_sec?: number
-  e2b_sandbox_ttl_seconds?: number
-}
-
 export interface SandboxSkillImage {
   snapshot_id?: string
   generation?: number
@@ -825,7 +804,6 @@ export interface SandboxConfig {
   sandbox_type?: string
   default_timeout_sec?: number
   terminal_idle_disconnect_sec?: number
-  desktop_enabled?: boolean
   allow_private_endpoints?: boolean
   env_vars?: Record<string, string>
   volume_mount?: SandboxVolumeMountConfig
@@ -834,8 +812,6 @@ export interface SandboxConfig {
   allocation_mode?: 'session' | 'user'
   user_sandbox_empty_retention_days?: number
   network?: SandboxNetworkPolicy
-  cube?: SandboxCubeConfig
-  e2b?: SandboxE2BConfig
   docker?: SandboxDockerConfig
 }
 
@@ -853,36 +829,6 @@ export interface SandboxDockerConfig {
   http_timeout_sec?: number
 }
 
-/** One injected credential header on a Cube L7 rule. */
-export interface SandboxCubeHeaderInject {
-  header: string
-  /** Masked as '***' in responses; send the placeholder back to keep it. */
-  secret?: string
-  /** Defaults to '${SECRET}' server-side. */
-  format?: string
-}
-
-/** One CubeEgress L7 rule. Match fields are AND-ed; methods are OR-ed. */
-export interface SandboxCubeEgressRule {
-  name: string
-  scheme?: string
-  sni?: string
-  host?: string
-  methods?: string[]
-  path?: string
-  /** Absent means allow. A deny rule still needs host or sni. */
-  deny?: boolean
-  audit?: string
-  inject?: SandboxCubeHeaderInject[]
-}
-
-/** One E2B per-host request transform. host must also be in allow_out. */
-export interface SandboxE2BHostRule {
-  host: string
-  /** Values are masked as '***' in responses. */
-  headers?: Record<string, string>
-}
-
 /**
  * Network policy for every sandbox created from this config. Absent fields
  * mean egress allowed. Inbound is always credential-required:
@@ -894,8 +840,6 @@ export interface SandboxNetworkPolicy {
   allow_public_inbound?: boolean
   allow_out?: string[]
   deny_out?: string[]
-  cube_rules?: SandboxCubeEgressRule[]
-  e2b_host_rules?: SandboxE2BHostRule[]
 }
 
 /** `ok: null` means the probe was not executed in this run. */
@@ -925,7 +869,6 @@ export interface SandboxTemplate {
   updated_at?: string
   standard: boolean
   /** XFCE sibling of `standard`. The admin picks one ID as this config's boot target. */
-  desktop?: boolean
   /** The provider's own explanation for a failed build, when it reports one. */
   error?: string
   instance_type?: string
@@ -936,7 +879,6 @@ export interface SandboxTemplate {
 export interface SandboxTemplateCatalog {
   templates: SandboxTemplate[]
   standard_template_id?: string
-  desktop_template_id?: string
   provisioned: boolean
 }
 
@@ -985,7 +927,7 @@ export interface UserSandbox {
 }
 
 /** Sandbox backends managed as named workspace configurations. */
-export const NAMED_SANDBOX_BACKEND_TYPES = ['cube', 'e2b', 'docker'] as const
+export const NAMED_SANDBOX_BACKEND_TYPES = ['docker'] as const
 
 export function isNamedSandboxBackend(type: string): boolean {
   return (NAMED_SANDBOX_BACKEND_TYPES as readonly string[]).includes(type)
@@ -1057,23 +999,12 @@ export function releaseUserSandbox(configId: string, digest: string) {
   return post<{ success: boolean }>(`/api/v1/sandbox-configs/${configId}/user-sandboxes/${digest}/release`)
 }
 
-/**
- * Fetch templates using the connection currently entered in the drawer.
- * `ensure_standard` starts a provider-side CLI build when that WeKnora
- * template is missing. `ensure_desktop` does the same for the XFCE image, but
- * the settings UI only sends it when the admin clicks Create — listing must
- * not provision a desktop template as a side effect. `replace_standard` /
- * `replace_desktop` rebuild the matching template so a new spec (DNS, image)
- * can take effect; they require `config_id`. The returned building item can
- * be polled through the same endpoint.
- */
+/** List images or prefetch the configured Docker image. */
 export function querySandboxTemplates(payload: {
   config: SandboxConfig
   config_id?: string
   ensure_standard?: boolean
   replace_standard?: boolean
-  ensure_desktop?: boolean
-  replace_desktop?: boolean
 }): Promise<{ data: SandboxTemplateCatalog }> {
   return post('/api/v1/sandbox-configs/templates/query', payload) as unknown as Promise<{
     data: SandboxTemplateCatalog
@@ -1087,7 +1018,7 @@ export function querySandboxTemplates(payload: {
  * stored config as-is.
  *
  * `deep` additionally creates and destroys one sandbox, which is the only way
- * to validate the template ID, Cube's proxy data plane and outbound egress.
+ * to validate the image and outbound egress.
  * It consumes real sandbox time.
  */
 export function checkSandboxConfig(payload: {

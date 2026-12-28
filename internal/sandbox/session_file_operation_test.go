@@ -68,7 +68,7 @@ func TestSessionFileOperationDoesNotCacheFailures(t *testing.T) {
 	handle, err := mgr.resolveSession(ctx, "s1")
 	require.NoError(t, err)
 	scope := WithSessionFileOperation(ctx)
-	client.connectErrs[handle.ID()] = NewRemoteError(SandboxTypeCube, "Connect",
+	client.connectErrs[handle.ID()] = NewRemoteError(SandboxTypeDocker, "Connect",
 		RemoteErrorKindUnavailable, "offline", nil)
 	_, err = mgr.ReadSessionFile(scope, "s1", "/tmp/file")
 	require.Error(t, err)

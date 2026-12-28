@@ -1,37 +1,3 @@
-# Build extension and daemon from the same pinned source on the runtime architecture.
-FROM --platform=$TARGETPLATFORM node:24-bookworm-slim@sha256:ba849c60be29959425b8734d57b8b4b7d56f98edd9504c9af091d5281095a71e AS browserskill
-WORKDIR /build
-# Use the same optional Debian mirror as the Go builder and runtime stages.
-ARG APK_MIRROR_ARG
-# This base image has no CA certificates. Install them from the original HTTP
-# Debian source before swapping in a mirror: mirrors.tencent.com redirects
-# apt to HTTPS, and that handshake fails without a trust store.
-RUN if [ -n "$APK_MIRROR_ARG" ]; then \
-        apt-get update && \
-        apt-get install -y --no-install-recommends ca-certificates && \
-        rm -rf /var/lib/apt/lists/* && \
-        sed -i "s@deb.debian.org@${APK_MIRROR_ARG}@g" /etc/apt/sources.list.d/debian.sources; \
-    fi && \
-    apt-get update && \
-    apt-get install -y --no-install-recommends git python3 ca-certificates curl build-essential cmake pkg-config && \
-    rm -rf /var/lib/apt/lists/*
-ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo
-ENV PATH=/usr/local/cargo/bin:$PATH
-# Optional rustup mirror for build networks where static.rust-lang.org is
-# unreachable or throttled. Empty by default, so Hub and CI builds keep
-# installing from the official distribution.
-ARG RUSTUP_DIST_SERVER_ARG
-ARG RUSTUP_UPDATE_ROOT_ARG
-RUN if [ -n "${RUSTUP_DIST_SERVER_ARG}" ]; then \
-        export RUSTUP_DIST_SERVER="${RUSTUP_DIST_SERVER_ARG}" \
-               RUSTUP_UPDATE_ROOT="${RUSTUP_UPDATE_ROOT_ARG}"; \
-    fi && \
-    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
-COPY scripts/build_browserskill.sh scripts/browserskill-release.json ./scripts/
-ARG TARGETOS
-ARG TARGETARCH
-RUN bash scripts/build_browserskill.sh /opt/weknora/browserskill "${TARGETOS}/${TARGETARCH}"
-
 # Build stage
 FROM golang:1.26-bookworm AS builder
 
@@ -124,11 +90,6 @@ FROM debian:12.12-slim
 WORKDIR /app
 
 ARG APK_MIRROR_ARG
-
-# Pairing derives the gateway URL from the user's page origin by default.
-ENV BROWSERSKILL_BINARY=/opt/weknora/browserskill/bsk \
-    BROWSERSKILL_EXTENSION_PATH=/opt/weknora/browserskill/browser-skill-weknora-0.4.1.zip
-COPY --from=browserskill /opt/weknora/browserskill /opt/weknora/browserskill
 
 # Create a non-root user first
 RUN useradd -m -s /bin/bash appuser

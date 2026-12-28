@@ -60,7 +60,6 @@ type CreateKnowledgeQARequest struct {
 	// Optional disambiguator; backend still verifies the share relation
 	AgentSourceTenantID uint64 `json:"agent_source_tenant_id,omitempty"`
 	// Browser source
-	LocalBrowserEnabled bool `json:"local_browser_enabled"`
 	// Whether web search is enabled for this request
 	WebSearchEnabled bool `json:"web_search_enabled"`
 	// Optional summary model ID for this request (overrides session default)

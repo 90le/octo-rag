@@ -187,7 +187,7 @@ func TestResolveEffectiveCapabilities_RuntimeTurnState(t *testing.T) {
 		!web.OperationCatalogEnabled || !web.ProductDocsEnabled || !web.MemorySearchEnabled ||
 		!web.VectorSearchEnabled || !web.GraphSearchEnabled || !web.WikiReadEnabled ||
 		!web.WikiWriteEnabled || !web.DocumentReadEnabled || !web.TodoWriteEnabled ||
-		!web.AskUserEnabled || !web.LocalBrowserEnabled {
+		!web.AskUserEnabled {
 		t.Fatalf("expected full runtime capabilities on web, got %+v", web)
 	}
 
@@ -208,7 +208,7 @@ func TestResolveEffectiveCapabilities_RuntimeTurnState(t *testing.T) {
 	if !mcpEndpoint.ReadOnlyRetrievalOnly || mcpEndpoint.WebSearchEnabled || mcpEndpoint.MCPEnabled ||
 		mcpEndpoint.SandboxEnabled || mcpEndpoint.SkillsEnabled || mcpEndpoint.WikiWriteEnabled ||
 		mcpEndpoint.MemorySearchEnabled || mcpEndpoint.TodoWriteEnabled || mcpEndpoint.AskUserEnabled ||
-		mcpEndpoint.LocalBrowserEnabled || mcpEndpoint.OperationCatalogEnabled || mcpEndpoint.CollaborationEnabled {
+		mcpEndpoint.OperationCatalogEnabled || mcpEndpoint.CollaborationEnabled {
 		t.Fatalf("MCP endpoint must restrict to read-only retrieval, got %+v", mcpEndpoint)
 	}
 	if !mcpEndpoint.VectorSearchEnabled || !mcpEndpoint.GraphSearchEnabled || !mcpEndpoint.WikiReadEnabled || !mcpEndpoint.DocumentReadEnabled {
@@ -224,7 +224,7 @@ func TestResolveEffectiveCapabilities_RuntimeTurnState(t *testing.T) {
 		HasOriginalCatalog:  true,
 	})
 	if !embedRuntime.WebSearchEnabled || embedRuntime.SandboxEnabled || embedRuntime.SkillsEnabled ||
-		embedRuntime.LocalBrowserEnabled || !embedRuntime.DocumentReadEnabled {
+		!embedRuntime.DocumentReadEnabled {
 		t.Fatalf("embed runtime should honor channel web opt-in and original catalog while blocking sandbox, got %+v", embedRuntime)
 	}
 }

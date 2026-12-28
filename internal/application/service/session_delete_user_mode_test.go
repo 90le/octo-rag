@@ -43,7 +43,7 @@ func (m *recordingUserMachine) Execute(context.Context, *sandbox.ExecuteConfig) 
 }
 func (m *recordingUserMachine) Cleanup(context.Context) error { return nil }
 func (m *recordingUserMachine) GetSandbox() sandbox.Sandbox   { return nil }
-func (m *recordingUserMachine) GetType() sandbox.SandboxType  { return sandbox.SandboxTypeCube }
+func (m *recordingUserMachine) GetType() sandbox.SandboxType  { return sandbox.SandboxTypeDocker }
 
 func (m *recordingUserMachine) DestroySession(_ context.Context, id string) error {
 	m.mu.Lock()
@@ -280,8 +280,8 @@ func TestUserMachineReclaimCommitsWithRealManagerAndRepository(t *testing.T) {
 			f.place(t, userDeleteSessionID)
 			client := &reclaimLifecycleClient{}
 			cfg := sandbox.DefaultConfig()
-			cfg.Type = sandbox.SandboxTypeCube
-			cfg.CubeTemplate = "tpl-test"
+			cfg.Type = sandbox.SandboxTypeDocker
+			cfg.DockerImage = "tpl-test"
 			mgr, err := sandbox.NewSessionBoundManager(sandbox.SessionBoundManagerConfig{
 				Config: cfg, Client: client, Store: sandbox.NewMemorySessionSandboxBindingStore(),
 				Checker: alwaysExistsChecker{}, SkipHealthProbe: true,

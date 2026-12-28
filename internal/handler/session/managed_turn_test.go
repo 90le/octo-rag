@@ -27,8 +27,8 @@ func (b *managedSendBackend) GetByID(_ context.Context, tenant uint64, id string
 	if id == "B" {
 		profile = "data"
 	}
-	return &types.TenantSandboxConfigEntity{ID: id, TenantID: tenant, SandboxType: "e2b", Config: &types.TenantSandboxConfig{
-		SandboxType: "e2b", ManagedProfile: profile, E2B: &types.E2BSandboxConfig{TemplateID: "approved"},
+	return &types.TenantSandboxConfigEntity{ID: id, TenantID: tenant, SandboxType: "docker", Config: &types.TenantSandboxConfig{
+		SandboxType: "docker", ManagedProfile: profile, Docker: &types.DockerSandboxConfig{Image: "approved@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
 	}}, nil
 }
 
@@ -40,13 +40,14 @@ func (b *managedSendBackend) Resolve(_ context.Context, _ uint64, id string) (sa
 func (*managedSendBackend) WorkspaceScriptsDisabled(context.Context, uint64) (bool, error) {
 	return false, nil
 }
-func (*managedSendBackend) GetType() sandbox.SandboxType { return sandbox.SandboxTypeE2B }
+func (*managedSendBackend) GetType() sandbox.SandboxType { return sandbox.SandboxTypeDocker }
 func (b *managedSendBackend) BeginSessionTurn(ctx context.Context, _ string) (context.Context, func(), error) {
 	b.holds++
 	return ctx, func() { b.releases++ }, nil
 }
 
 func TestManagedSandboxHTTPSendLease(t *testing.T) {
+	t.Setenv(sandbox.DockerBackendEnabledEnv, "true")
 	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
 	require.NoError(t, err)
 	pool, err := db.DB()

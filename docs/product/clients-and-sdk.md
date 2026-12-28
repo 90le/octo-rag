@@ -35,9 +35,8 @@ Go SDK 位于独立模块 `client/`（模块路径保持 `github.com/Tencent/WeK
 - 连接变量优先读取 `OCTO_MCP_BASE_URL`、`OCTO_MCP_API_KEY`（未设置新组时回退 `WEKNORA_*`），上传目录可通过 `MCP_ALLOWED_UPLOAD_DIRS` 限定。
 - 若只需纯检索与问答且支持 Streamable HTTP，优先使用工作区内置端点 `/mcp/:endpoint_id`，无需维护额外进程。
 
-## 本机浏览器（BrowserSkill）与扩展 <a id="local-browser"></a>
+## 浏览器扩展
 
-- **BrowserSkill 本机浏览器**：在智能推理对话开启「本机浏览器」后，通过服务端 `bsk` daemon 与 Chrome/Edge 扩展（0.4.1+）协同执行网页任务。用户在「工具箱 → 浏览器连接」完成一次配对（令牌 90 天有效，设备授权按空间+用户隔离），运行中通过 `tab_borrow` / `request_help` 支持人机协同接管。单实例通过 `BROWSERSKILL_BINARY`、`BROWSERSKILL_EXTENSION_PATH` 配置，多副本集群需共享数据库并配置 `BROWSERSKILL_INTERNAL_URL` 与 `BROWSERSKILL_CLUSTER_SECRET`，且入口代理须屏蔽公共访问 `/api/v1/local-browser/internal`。
 - **Chrome 知识管理扩展**：用于网页剪藏与侧边栏快速检索，配合工作区账户使用。
 
 ## 退出维护的客户端与迁移 <a id="desktop-migration"></a>

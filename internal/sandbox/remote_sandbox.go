@@ -1,7 +1,7 @@
 // Package sandbox: provider-neutral remote Sandbox implementation.
 //
 // RemoteSandbox is the concrete Sandbox that speaks any RemoteSandboxClient
-// backend. It contains no Cube- or E2B-specific logic; every operation is
+// backend. Every operation is
 // expressed against the RemoteSandboxClient contract and a RemoteSandboxHandle.
 //
 // SessionBoundManager uses it in two shapes:
@@ -27,8 +27,7 @@ import (
 )
 
 // remoteScriptDir is the absolute directory inside every remote sandbox where
-// WeKnora uploads scripts before execution. Kept identical to the historical
-// Cube path so existing tenant scripts continue to reference /workspace files.
+// WeKnora uploads scripts before execution.
 const remoteScriptDir = "/workspace"
 
 // RemoteSandbox implements Sandbox on top of a RemoteSandboxClient. It is

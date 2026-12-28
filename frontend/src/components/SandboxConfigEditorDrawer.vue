@@ -9,7 +9,7 @@
     :min-width="560"
     :max-width="920"
     storage-key="setting-drawer:width:sandbox-config-v2"
-    :confirm-loading="saving || checking || templatesLoading"
+    :confirm-loading="saving || checking"
     :confirm-disabled="primaryDisabled"
     :confirm-text="primaryText"
     @confirm="handlePrimaryAction"
@@ -119,100 +119,7 @@
         </t-form-item>
       </section>
 
-      <section v-if="currentStepKey === 'connection' && isRemoteBackend" class="setting-drawer__section">
-        <h4 class="setting-drawer__section-title">{{ $t('settings.sandbox.sectionConnection') }}</h4>
-        <t-alert v-if="hasSkillSnapshot" theme="info" class="identity-hint compact-alert"
-          :message="$t('settings.sandbox.connectionLockedBySkills')" />
-        <t-alert v-else-if="hasInFlightSkill" theme="info" class="identity-hint compact-alert"
-          :message="$t('settings.sandbox.connectionLockedByInFlight')" />
-        <t-alert v-else-if="record" theme="info" class="identity-hint compact-alert"
-          :message="$t('settings.sandbox.identityFieldHint')" />
-
-        <template v-if="backend === 'cube'">
-          <t-form-item :label="requiredLabel('apiUrl')" :status="fieldStatus('api_url')" :tips="fieldTip('api_url')">
-            <t-input v-model="cube.api_url" placeholder="http://cube.example.com:33000"
-              :disabled="retargetFrozen" @input="onConnectionInput('api_url')" />
-          </t-form-item>
-          <div class="form-grid form-grid--two">
-            <t-form-item :label="requiredLabel('proxyUrl')" :status="fieldStatus('proxy_url')"
-              :tips="fieldTip('proxy_url')">
-              <t-input v-model="cube.proxy_url" placeholder="http://cube.example.com:80"
-                :disabled="retargetFrozen" @input="onConnectionInput('proxy_url')" />
-            </t-form-item>
-            <t-form-item :label="requiredLabel('sandboxDomain')" :status="fieldStatus('sandbox_domain')"
-              :tips="fieldTip('sandbox_domain')">
-              <t-input v-model="cube.sandbox_domain" placeholder="cube.app"
-                :disabled="retargetFrozen" @input="onConnectionInput('sandbox_domain')" />
-            </t-form-item>
-          </div>
-          <t-form-item :label="$t('settings.sandbox.apiKey')">
-            <t-input v-model="cube.api_key" type="password" :placeholder="secretInputPlaceholder('cube')"
-              :disabled="retargetFrozen" @input="invalidateConnection" />
-            <div class="field-hints">
-              <p class="section-help">
-                {{ storedSecrets.cube
-                  ? $t('settings.sandbox.secretConfigured')
-                  : $t('settings.sandbox.cubeApiKeyOptional') }}
-              </p>
-              <a class="inline-guide-link" :href="clusterGuideUrl" target="_blank" rel="noopener noreferrer">
-                <t-icon name="link" />
-                {{ $t('settings.sandbox.cubeApiKeyWhere') }}
-              </a>
-            </div>
-          </t-form-item>
-          <t-form-item :label="$t('settings.sandbox.cubeDnsServers')"
-            :help="$t('settings.sandbox.cubeDnsServersHelp')">
-            <t-tag-input v-model="cube.dns_servers" :placeholder="$t('settings.sandbox.cubeDnsServersPlaceholder')"
-              :disabled="retargetFrozen" clearable @change="invalidateConnection" />
-          </t-form-item>
-        </template>
-
-        <template v-else-if="backend === 'e2b'">
-          <t-form-item :label="requiredLabel('apiKey')" :status="fieldStatus('api_key')"
-            :tips="fieldTip('api_key')">
-            <t-input v-model="e2b.api_key" type="password" :placeholder="secretInputPlaceholder('e2b')"
-              :disabled="retargetFrozen" @input="onConnectionInput('api_key')" />
-            <div class="field-hints">
-              <p class="section-help">
-                {{ storedSecrets.e2b
-                  ? $t('settings.sandbox.secretConfigured')
-                  : $t('settings.sandbox.e2bApiKeyHelp') }}
-              </p>
-              <a class="inline-guide-link" :href="e2bApiKeysUrl" target="_blank" rel="noopener noreferrer">
-                <t-icon name="link" />
-                {{ $t('settings.sandbox.e2bApiKeyWhere') }}
-              </a>
-            </div>
-          </t-form-item>
-          <div class="form-grid form-grid--two">
-            <t-form-item :label="$t('settings.sandbox.apiUrl')" :help="$t('settings.sandbox.e2bApiUrlOptional')">
-              <t-input v-model="e2b.api_url" placeholder="https://api.e2b.app"
-                :disabled="retargetFrozen" @input="invalidateConnection" />
-            </t-form-item>
-            <t-form-item :label="$t('settings.sandbox.sandboxDomain')" :help="$t('settings.sandbox.e2bDomainOptional')">
-              <t-input v-model="e2b.sandbox_domain" placeholder="e2b.app"
-                :disabled="retargetFrozen" @input="invalidateConnection" />
-            </t-form-item>
-          </div>
-          <t-form-item :label="$t('settings.sandbox.proxyUrl')" :help="$t('settings.sandbox.e2bProxyUrlOptional')">
-            <t-input v-model="e2b.proxy_url" placeholder="http://sandbox-gateway.example.com"
-              :disabled="retargetFrozen" @input="invalidateConnection" />
-          </t-form-item>
-        </template>
-        <div class="private-endpoint-row">
-          <div>
-            <p class="private-endpoint-row__title">{{ $t('settings.sandbox.allowPrivateEndpoints') }}</p>
-            <p class="section-help">{{ $t('settings.sandbox.allowPrivateEndpointsHint') }}</p>
-          </div>
-          <t-switch
-            v-model="allowPrivateEndpoints"
-            :disabled="retargetFrozen"
-            @change="invalidateConnection"
-          />
-        </div>
-      </section>
-
-      <section v-if="currentStepKey === 'connection' && !isRemoteBackend" class="setting-drawer__section">
+      <section v-if="currentStepKey === 'connection'" class="setting-drawer__section">
         <h4 class="setting-drawer__section-title">{{ $t('settings.sandbox.sectionRuntimeEnvironment') }}</h4>
         <div class="weknora-template-card is-active">
           <SandboxBackendBadge type="docker" />
@@ -257,133 +164,6 @@
         </div>
       </section>
 
-      <section v-if="currentStepKey === 'template'" class="setting-drawer__section">
-        <div class="section-title-row">
-          <h4 class="setting-drawer__section-title">{{ $t('settings.sandbox.sectionTemplate') }}</h4>
-          <t-button variant="text" size="small" :loading="templatesLoading" @click="loadTemplates()">
-            <template #icon><t-icon name="refresh" /></template>
-            {{ $t('settings.sandbox.refreshTemplates') }}
-          </t-button>
-        </div>
-        <t-alert v-if="hasSkillSnapshot" theme="info" class="compact-alert"
-          :message="$t('settings.sandbox.templateLockedBySkills')" />
-        <t-alert v-else-if="hasInFlightSkill" theme="info" class="compact-alert"
-          :message="$t('settings.sandbox.templateLockedByInFlight')" />
-        <div v-if="templatesLoading && !templatesLoaded" class="template-loading">
-          <t-loading size="small" />
-          <span>{{ $t('settings.sandbox.loadingTemplates') }}</span>
-        </div>
-        <div v-else class="template-list" role="radiogroup" :aria-label="$t('settings.sandbox.sectionTemplate')">
-          <div v-if="canCreateStandard" class="template-row template-row--offer">
-            <div class="template-row__main">
-              <div class="template-row__head">
-                <span class="template-row__title">{{ $t('settings.sandbox.weknoraStandardTemplate') }}</span>
-                <t-tag theme="primary" variant="outline" size="small">
-                  {{ $t('settings.sandbox.recommendedTag') }}
-                </t-tag>
-                <span class="template-row__spacer" />
-                <t-button theme="primary" variant="outline" size="small" :loading="templatesLoading"
-                  @click="createStandardTemplate">
-                  {{ $t('settings.sandbox.createStandardTemplate') }}
-                </t-button>
-              </div>
-              <p class="template-row__hint">{{ $t('settings.sandbox.createStandardTemplateHint') }}</p>
-            </div>
-          </div>
-          <div v-if="canCreateDesktop" class="template-row template-row--offer">
-            <div class="template-row__main">
-              <div class="template-row__head">
-                <span class="template-row__title">{{ $t('settings.sandbox.weknoraDesktopTemplate') }}</span>
-                <t-tag theme="warning" variant="outline" size="small">
-                  {{ $t('settings.sandbox.desktopTemplateTag') }}
-                </t-tag>
-                <span class="template-row__spacer" />
-                <t-button theme="primary" variant="outline" size="small" :loading="templatesLoading"
-                  @click="createDesktopTemplate">
-                  {{ $t('settings.sandbox.createDesktopTemplate') }}
-                </t-button>
-              </div>
-              <p class="template-row__hint">{{ $t('settings.sandbox.createDesktopTemplateHint') }}</p>
-            </div>
-          </div>
-          <div
-            v-for="item in templates"
-            :key="item.id"
-            class="template-row"
-            :class="{
-              'is-active': currentTemplateId === item.id,
-              'is-pending': isTemplatePending(item),
-              'is-disabled': !isTemplateSelectable(item) || (retargetFrozen && currentTemplateId !== item.id),
-            }"
-            role="radio"
-            :aria-checked="currentTemplateId === item.id"
-            :aria-disabled="!isTemplateSelectable(item) || (retargetFrozen && currentTemplateId !== item.id)"
-            :tabindex="isTemplateSelectable(item) && !(retargetFrozen && currentTemplateId !== item.id) ? 0 : -1"
-            @click="onTemplateCardClick(item)"
-            @keydown.enter.prevent="onTemplateCardClick(item)"
-            @keydown.space.prevent="onTemplateCardClick(item)"
-          >
-            <span class="template-row__marker" aria-hidden="true" />
-            <div class="template-row__main">
-              <div class="template-row__head">
-                <span class="template-row__title" :title="templateDisplayName(item)">
-                  {{ templateDisplayName(item) }}
-                </span>
-                <t-tag v-if="item.standard" theme="primary" variant="outline" size="small">
-                  {{ $t('settings.sandbox.recommendedTag') }}
-                </t-tag>
-                <t-tag v-else-if="item.desktop" theme="warning" variant="outline" size="small">
-                  {{ $t('settings.sandbox.desktopTemplateTag') }}
-                </t-tag>
-                <span class="template-row__spacer" />
-                <t-tag :theme="templateStatusTheme(item)" variant="outline" size="small">
-                  {{ templateStatusLabel(item) }}
-                </t-tag>
-                <span v-if="canRebuildTemplate(item)" class="template-row__rebuild" @click.stop>
-                  <t-popconfirm
-                    theme="warning"
-                    :content="item.desktop
-                      ? $t('settings.sandbox.replaceDesktopTemplateConfirm')
-                      : $t('settings.sandbox.replaceStandardTemplateConfirm')"
-                    @confirm="replaceFirstPartyTemplate(item)"
-                  >
-                    <t-button variant="text" size="small" :loading="templatesLoading">
-                      {{ $t('settings.sandbox.replaceStandardTemplate') }}
-                    </t-button>
-                  </t-popconfirm>
-                </span>
-              </div>
-              <dl v-if="templateFieldRows(item).length" class="template-row__fields">
-                <div v-for="field in templateFieldRows(item)" :key="field.key" class="template-row__field">
-                  <dt>{{ field.label }}</dt>
-                  <dd :class="{ 'is-mono': field.mono }" :title="field.value">{{ field.value }}</dd>
-                </div>
-              </dl>
-              <p v-if="isTemplateUntagged(item)" class="template-row__hint template-row__hint--error">
-                {{ $t('settings.sandbox.templateUntaggedHint') }}
-              </p>
-              <p v-else-if="templateFailureReason(item)" class="template-row__hint template-row__hint--error">
-                {{ templateFailureReason(item) }}
-              </p>
-              <p v-else-if="isTemplatePending(item) && (item.standard || item.desktop)" class="template-row__hint">
-                {{ $t('settings.sandbox.templateBuildingHint') }}
-              </p>
-            </div>
-          </div>
-          <div
-            v-if="templatesLoaded && !templates.length && !canCreateStandard && !templatesError"
-            class="env-empty"
-          >
-            {{ $t('settings.sandbox.noTemplates') }}
-          </div>
-        </div>
-        <t-alert v-if="templatesError" theme="warning" class="compact-alert" :message="templatesError" />
-        <a class="inline-guide-link" :href="clusterGuideUrl" target="_blank" rel="noopener noreferrer">
-          <t-icon name="link" />
-          {{ $t('settings.sandbox.howToBuildTemplate') }}
-        </a>
-      </section>
-
       <section v-if="currentStepKey === 'runtime'" class="setting-drawer__section">
         <h4 class="setting-drawer__section-title">{{ $t('settings.sandbox.sectionRuntime') }}</h4>
         <div class="runtime-fields">
@@ -394,22 +174,6 @@
             field's own tips keeps that fixed while halving the height.
           -->
           <div class="form-grid form-grid--two">
-            <template v-if="isRemoteBackend">
-              <t-form-item :label="$t('settings.sandbox.httpTimeout')"
-                :tips="$t('settings.sandbox.httpTimeoutHelp')">
-                <t-input-number v-if="backend === 'cube'" v-model="cube.http_timeout_sec" :min="0"
-                  theme="column" placeholder="30" />
-                <t-input-number v-else v-model="e2b.http_timeout_sec" :min="0" theme="column"
-                  placeholder="30" />
-              </t-form-item>
-              <t-form-item :label="$t('settings.sandbox.sandboxTtl')"
-                :tips="$t('settings.sandbox.sandboxTtlHelp')">
-                <t-input-number v-if="backend === 'cube'" v-model="cube.cube_sandbox_ttl_seconds"
-                  :min="0" theme="column" placeholder="1800" />
-                <t-input-number v-else v-model="e2b.e2b_sandbox_ttl_seconds" :min="0"
-                  theme="column" placeholder="300" />
-              </t-form-item>
-            </template>
             <!--
               Docker has no provider-side timeout at all: an abandoned container
               keeps its memory and CPU share on the daemon host until Octo
@@ -457,16 +221,6 @@
           {{ $t('settings.sandbox.networkHint') }}
         </p>
 
-        <template v-if="backend !== 'docker'">
-          <t-form-item :label="$t('settings.sandbox.egressDefault')"
-            :tips="$t('settings.sandbox.egressPrecedence')">
-            <t-radio-group v-model="denyEgressByDefault">
-              <t-radio :value="false">{{ $t('settings.sandbox.egressAllowAll') }}</t-radio>
-              <t-radio :value="true">{{ $t('settings.sandbox.egressDenyAll') }}</t-radio>
-            </t-radio-group>
-          </t-form-item>
-        </template>
-
         <template v-if="backend === 'docker'">
           <t-form-item :label="$t('settings.sandbox.dockerNetworkMode')"
             :tips="$t('settings.sandbox.dockerNetworkModeHelp')">
@@ -477,223 +231,6 @@
             </t-select>
           </t-form-item>
         </template>
-
-        <template v-else>
-          <div class="net-list">
-            <div class="section-title-row">
-              <span class="net-list__title">{{ $t('settings.sandbox.allowOut') }}</span>
-              <t-button variant="text" size="small" @click="allowOutRows.push('')">
-                <template #icon><t-icon name="add" /></template>
-                {{ $t('settings.sandbox.addTarget') }}
-              </t-button>
-            </div>
-            <div v-for="(_, index) in allowOutRows" :key="`allow-${index}`" class="net-row">
-              <t-input v-model="allowOutRows[index]"
-                :placeholder="$t('settings.sandbox.allowOutPlaceholder')" />
-              <t-button variant="text" shape="square" size="small"
-                :aria-label="$t('common.delete')" @click="allowOutRows.splice(index, 1)">
-                <t-icon name="close" />
-              </t-button>
-            </div>
-            <p class="section-help">{{ $t('settings.sandbox.allowOutHelp') }}</p>
-            <t-alert v-if="domainAllowNeedsDenyAll" theme="warning" class="compact-alert"
-              :message="$t('settings.sandbox.domainAllowNeedsDenyAll')" />
-          </div>
-
-          <div class="net-list">
-            <div class="section-title-row">
-              <span class="net-list__title">{{ $t('settings.sandbox.denyOut') }}</span>
-              <t-button variant="text" size="small" @click="denyOutRows.push('')">
-                <template #icon><t-icon name="add" /></template>
-                {{ $t('settings.sandbox.addTarget') }}
-              </t-button>
-            </div>
-            <div v-for="(_, index) in denyOutRows" :key="`deny-${index}`" class="net-row">
-              <t-input v-model="denyOutRows[index]"
-                :placeholder="$t('settings.sandbox.denyOutPlaceholder')" />
-              <t-button variant="text" shape="square" size="small"
-                :aria-label="$t('common.delete')" @click="denyOutRows.splice(index, 1)">
-                <t-icon name="close" />
-              </t-button>
-            </div>
-            <p class="section-help">{{ $t('settings.sandbox.denyOutHelp') }}</p>
-          </div>
-        </template>
-
-        <div v-if="backend === 'cube'" class="net-list">
-          <div class="section-title-row">
-            <span class="net-list__title">{{ $t('settings.sandbox.cubeL7Rules') }}</span>
-            <t-button variant="text" size="small" @click="addCubeRule()">
-              <template #icon><t-icon name="add" /></template>
-              {{ $t('settings.sandbox.addRule') }}
-            </t-button>
-          </div>
-          <p class="section-help">{{ $t('settings.sandbox.cubeL7RulesHelp') }}</p>
-          <div v-for="(rule, index) in cubeRules" :key="rule.key"
-            class="net-rule net-rule--collapsible" :class="{ 'is-open': rule.expanded }">
-            <div class="net-rule__bar">
-              <button
-                type="button"
-                class="net-rule__toggle"
-                :aria-expanded="rule.expanded"
-                :aria-label="rule.expanded
-                  ? $t('settings.sandbox.collapseRule')
-                  : $t('settings.sandbox.expandRule')"
-                @click="rule.expanded = !rule.expanded"
-              >
-                <t-icon :name="rule.expanded ? 'chevron-down' : 'chevron-right'" size="14px" />
-                <span class="net-rule__name" :class="{ 'is-empty': !rule.name.trim() }">
-                  {{ rule.name.trim() || $t('settings.sandbox.ruleUntitled') }}
-                </span>
-              </button>
-              <div class="net-rule__actions">
-                <button type="button" class="net-rule__move"
-                  :disabled="index === 0"
-                  :aria-label="$t('settings.sandbox.moveRuleUp')"
-                  @click="moveCubeRule(index, -1)">
-                  <t-icon name="chevron-up" size="14px" />
-                </button>
-                <button type="button" class="net-rule__move"
-                  :disabled="index === cubeRules.length - 1"
-                  :aria-label="$t('settings.sandbox.moveRuleDown')"
-                  @click="moveCubeRule(index, 1)">
-                  <t-icon name="chevron-down" size="14px" />
-                </button>
-                <button type="button" class="net-rule__remove"
-                  :aria-label="$t('common.delete')" @click="cubeRules.splice(index, 1)">
-                  <t-icon name="close" size="14px" />
-                </button>
-              </div>
-            </div>
-            <div v-if="rule.expanded" class="net-rule__body">
-              <div class="form-grid form-grid--two">
-                <t-form-item :label="$t('settings.sandbox.ruleName')">
-                  <t-input v-model="rule.name" placeholder="allow-payment-api" />
-                </t-form-item>
-                <t-form-item :label="$t('settings.sandbox.ruleScheme')">
-                  <t-select v-model="rule.scheme" clearable>
-                    <t-option value="https" label="https" />
-                    <t-option value="http" label="http" />
-                  </t-select>
-                </t-form-item>
-                <t-form-item :label="$t('settings.sandbox.ruleSni')">
-                  <t-input v-model="rule.sni" placeholder="api.example.com" />
-                </t-form-item>
-                <t-form-item :label="$t('settings.sandbox.ruleHost')">
-                  <t-input v-model="rule.host" placeholder="api.example.com" />
-                </t-form-item>
-                <t-form-item :label="$t('settings.sandbox.ruleMethods')">
-                  <t-input v-model="rule.methodsText" placeholder="POST, GET" />
-                </t-form-item>
-                <t-form-item :label="$t('settings.sandbox.rulePath')">
-                  <t-input v-model="rule.path" placeholder="/v1/*" />
-                </t-form-item>
-                <t-form-item :label="$t('settings.sandbox.ruleAction')">
-                  <t-select v-model="rule.deny">
-                    <t-option :value="false" :label="$t('settings.sandbox.ruleAllow')" />
-                    <t-option :value="true" :label="$t('settings.sandbox.ruleDeny')" />
-                  </t-select>
-                </t-form-item>
-                <t-form-item :label="$t('settings.sandbox.ruleAudit')">
-                  <t-select v-model="rule.audit" clearable>
-                    <t-option value="metadata" label="metadata" />
-                    <t-option value="full" label="full" />
-                    <t-option value="none" label="none" />
-                  </t-select>
-                </t-form-item>
-              </div>
-              <div v-if="!rule.deny" class="net-inject">
-                <span class="net-list__title">{{ $t('settings.sandbox.ruleInject') }}</span>
-                <div v-for="(inject, injectIndex) in rule.inject" :key="`inject-${injectIndex}`"
-                  class="net-row net-row--triple">
-                  <t-input v-model="inject.header" :placeholder="$t('settings.sandbox.headerName')" />
-                  <t-input v-model="inject.secret" type="password"
-                    :placeholder="isStoredNetworkSecretRecoverable(
-                      inject,
-                      inject.originalRuleName,
-                      inject.originalHeader,
-                      rule.name,
-                      inject.header,
-                    )
-                      ? $t('settings.sandbox.secretKeepHint')
-                      : $t('settings.sandbox.headerValue')" />
-                  <t-input v-model="inject.format" placeholder="Bearer ${SECRET}" />
-                  <t-button variant="text" shape="square" size="small"
-                    :aria-label="$t('common.delete')" @click="rule.inject.splice(injectIndex, 1)">
-                    <t-icon name="close" />
-                  </t-button>
-                </div>
-                <t-button variant="text" size="small"
-                  @click="rule.inject.push({ header: '', secret: '', format: '' })">
-                  <template #icon><t-icon name="add" /></template>
-                  {{ $t('settings.sandbox.addHeader') }}
-                </t-button>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div v-if="backend === 'e2b'" class="net-list">
-          <div class="section-title-row">
-            <span class="net-list__title">{{ $t('settings.sandbox.e2bHostRules') }}</span>
-            <t-button variant="text" size="small" @click="addE2BHostRule()">
-              <template #icon><t-icon name="add" /></template>
-              {{ $t('settings.sandbox.addRule') }}
-            </t-button>
-          </div>
-          <p class="section-help">{{ $t('settings.sandbox.e2bHostRulesHelp') }}</p>
-          <div v-for="(rule, index) in e2bHostRules" :key="`e2b-rule-${index}`"
-            class="net-rule net-rule--collapsible" :class="{ 'is-open': rule.expanded }">
-            <div class="net-rule__bar">
-              <button
-                type="button"
-                class="net-rule__toggle"
-                :aria-expanded="rule.expanded"
-                :aria-label="rule.expanded
-                  ? $t('settings.sandbox.collapseRule')
-                  : $t('settings.sandbox.expandRule')"
-                @click="rule.expanded = !rule.expanded"
-              >
-                <t-icon :name="rule.expanded ? 'chevron-down' : 'chevron-right'" size="14px" />
-                <span class="net-rule__name" :class="{ 'is-empty': !rule.host.trim() }">
-                  {{ rule.host.trim() || $t('settings.sandbox.ruleUntitled') }}
-                </span>
-              </button>
-              <button type="button" class="net-rule__remove"
-                :aria-label="$t('common.delete')" @click="e2bHostRules.splice(index, 1)">
-                <t-icon name="close" size="14px" />
-              </button>
-            </div>
-            <div v-if="rule.expanded" class="net-rule__body">
-              <t-form-item :label="$t('settings.sandbox.ruleHost')">
-                <t-input v-model="rule.host" placeholder="api.example.com" />
-              </t-form-item>
-              <div v-for="(header, headerIndex) in rule.headers" :key="`header-${headerIndex}`"
-                class="net-row net-row--double">
-                <t-input v-model="header.name" :placeholder="$t('settings.sandbox.headerName')" />
-                <t-input v-model="header.value" type="password"
-                  :placeholder="isStoredNetworkSecretRecoverable(
-                    header,
-                    header.originalHost,
-                    header.originalName,
-                    rule.host,
-                    header.name,
-                  )
-                    ? $t('settings.sandbox.secretKeepHint')
-                    : $t('settings.sandbox.headerValue')" />
-                <t-button variant="text" shape="square" size="small"
-                  :aria-label="$t('common.delete')" @click="rule.headers.splice(headerIndex, 1)">
-                  <t-icon name="close" />
-                </t-button>
-              </div>
-              <t-button variant="text" size="small"
-                @click="rule.headers.push({ name: '', value: '' })">
-                <template #icon><t-icon name="add" /></template>
-                {{ $t('settings.sandbox.addHeader') }}
-              </t-button>
-            </div>
-          </div>
-        </div>
       </section>
 
       <section v-if="currentStepKey === 'runtime'" class="setting-drawer__section">
@@ -781,14 +318,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { useI18n } from 'vue-i18n'
 import WorkspacePolicyEditor from '@/components/settings/WorkspacePolicyEditor.vue'
 import SettingDrawer from '@/components/settings/SettingDrawer.vue'
 import SandboxBackendBadge from '@/components/settings/SandboxBackendBadge.vue'
 import { useDeploymentCapabilitiesStore } from '@/stores/deploymentCapabilities'
-import { docsUrl } from '@/utils/docsUrl'
 import {
   checkSandboxConfig,
   createSandboxConfig,
@@ -801,16 +337,12 @@ import {
   type SandboxConfig,
   type SandboxConfigRecord,
   type SandboxConflict,
-  type SandboxCubeConfig,
-  type SandboxE2BConfig,
   type SandboxDockerConfig,
-  type SandboxNetworkPolicy,
-  type SandboxTemplate,
   isNamedSandboxBackend,
   NAMED_SANDBOX_BACKEND_TYPES,
 } from '@/api/system'
 
-type SandboxStepKey = 'connection' | 'template' | 'runtime'
+type SandboxStepKey = 'connection' | 'runtime'
 
 const props = defineProps<{
   visible: boolean
@@ -845,9 +377,6 @@ const isMaskedSecret = (value?: string) => value === secretPlaceholder
 // the sandbox account cannot write.
 const defaultDockerImage = 'wechatopenai/weknora-sandbox:main'
 
-const clusterGuideUrl = docsUrl('sandboxDeployment')
-const e2bApiKeysUrl = 'https://e2b.dev/dashboard?tab=keys'
-
 const backendOptions = computed(() => {
   const types = [...NAMED_SANDBOX_BACKEND_TYPES]
   if (dockerBackendEnabled.value || backend.value === 'docker') return types
@@ -872,12 +401,7 @@ const backend = ref('')
 const defaultTimeoutSec = ref<number | undefined>(undefined)
 const terminalIdleDisconnectSec = ref<number | undefined>(undefined)
 const allowPrivateEndpoints = ref(false)
-const cube = reactive<SandboxCubeConfig>({})
-const e2b = reactive<SandboxE2BConfig>({})
 const docker = reactive<SandboxDockerConfig>({})
-// Tracks which secrets the tenant already has stored, so an empty input can
-// mean "keep the saved key" instead of "no key configured".
-const storedSecrets = reactive({ cube: false, e2b: false })
 const envRows = ref<{ key: string; value: string; stored?: boolean }[]>([])
 const skillRollout = ref<'next_turn' | 'new_session'>('next_turn')
 const allocationMode = ref<'session' | 'user'>('session')
@@ -894,137 +418,12 @@ watch(allocationMode, (mode, previous) => {
   })
 })
 const userSandboxRetentionDays = ref<number>(7)
-// Both defaults are the zero value on the server too: egress allowed, inbound
-// requiring the per-sandbox credential. Inbound is not editable in this form.
-const denyEgressByDefault = ref(false)
-const allowOutRows = ref<string[]>([])
-const denyOutRows = ref<string[]>([])
-
-type CubeRuleForm = {
-  key: string
-  name: string
-  scheme?: string
-  sni?: string
-  host?: string
-  methodsText: string
-  path?: string
-  deny: boolean
-  audit?: string
-  expanded: boolean
-  inject: {
-    header: string
-    secret: string
-    format: string
-    stored?: boolean
-    originalRuleName?: string
-    originalHeader?: string
-  }[]
-}
-type E2BRuleForm = {
-  host: string
-  expanded: boolean
-  headers: {
-    name: string
-    value: string
-    stored?: boolean
-    originalHost?: string
-    originalName?: string
-  }[]
-}
-const cubeRules = ref<CubeRuleForm[]>([])
-const e2bHostRules = ref<E2BRuleForm[]>([])
-let cubeRuleKeySeq = 0
-
-function newCubeRuleKey(): string {
-  cubeRuleKeySeq += 1
-  return `cube-rule-${cubeRuleKeySeq}`
-}
-
-function isStoredNetworkSecretRecoverable(
-  row: { stored?: boolean },
-  originalParentIdentity: string | undefined,
-  originalChildIdentity: string | undefined,
-  currentParentIdentity: string,
-  currentChildIdentity: string,
-): boolean {
-  return row.stored === true
-    && originalParentIdentity === currentParentIdentity.trim()
-    && originalChildIdentity === currentChildIdentity.trim()
-}
-
-function addCubeRule() {
-  for (const rule of cubeRules.value) rule.expanded = false
-  cubeRules.value.push({
-    key: newCubeRuleKey(),
-    name: '', scheme: 'https', sni: '', host: '',
-    methodsText: '', path: '', deny: false, audit: '', expanded: true, inject: [],
-  })
-}
-
-function moveCubeRule(index: number, delta: number) {
-  const next = index + delta
-  if (next < 0 || next >= cubeRules.value.length) return
-  const [row] = cubeRules.value.splice(index, 1)
-  cubeRules.value.splice(next, 0, row)
-}
-
-function addE2BHostRule() {
-  for (const rule of e2bHostRules.value) rule.expanded = false
-  e2bHostRules.value.push({ host: '', expanded: true, headers: [] })
-}
-
-// Both providers refuse a domain allow-list without a deny-all fallback, and
-// for a good reason: destinations never resolved through the sandbox's DNS
-// stay reachable, so the list would be decorative. Warn here rather than
-// letting the save round-trip fail.
-const domainAllowNeedsDenyAll = computed(() => {
-  if (denyEgressByDefault.value) return false
-  if (denyOutRows.value.some((row) => denyOutRowCoversAllIPv4(row))) return false
-  return allowOutRows.value.some((row) => {
-    const value = row.trim()
-    if (!value) return false
-    return !/^[0-9./]+$/.test(value)
-  })
-})
-
-// Mirrors types.DenyOutCoversAllIPv4: net.ParseCIDR collapses any IPv4 /0
-// onto 0.0.0.0/0, so 1.2.3.4/0 is a real deny-all, not a false warning.
-function denyOutRowCoversAllIPv4(row: string): boolean {
-  const value = row.trim()
-  if (value === '0.0.0.0/0') return true
-  return /^\d{1,3}(?:\.\d{1,3}){3}\/0$/.test(value)
-}
 const inFlightFromSkills = ref(false)
-const templates = ref<SandboxTemplate[]>([])
-const templatesLoading = ref(false)
-const templatesLoaded = ref(false)
-const templatesError = ref('')
 const wizardStep = ref(0)
-let templatePollTimer: ReturnType<typeof setTimeout> | undefined
-
-// Remote backends additionally expose a template catalog and control-plane
-// settings. Cube, E2B and Docker still share the same save/check API.
-const isRemoteBackend = computed(() => backend.value === 'cube' || backend.value === 'e2b')
-const hasImageCatalog = computed(() => isRemoteBackend.value || backend.value === 'docker')
-const currentTemplateId = computed(() => (
-  backend.value === 'cube' ? cube.template_id : backend.value === 'e2b' ? e2b.template_id : ''
-)?.trim() || '')
-const selectedTemplate = computed(() => templates.value.find((item) => item.id === currentTemplateId.value))
-const clusterStandardTemplate = computed(() => templates.value.find((item) => item.standard && item.id))
-const clusterDesktopTemplate = computed(() => templates.value.find((item) => item.desktop && item.id))
-const canCreateStandard = computed(() => (
-  isRemoteBackend.value && templatesLoaded.value && !clusterStandardTemplate.value && !retargetFrozen.value
-))
-const canCreateDesktop = computed(() => (
-  isRemoteBackend.value && templatesLoaded.value && !clusterDesktopTemplate.value && !retargetFrozen.value
-))
 const wizardSteps = computed<Array<{ key: SandboxStepKey; title: string }>>(() => {
   const steps: Array<{ key: SandboxStepKey; title: string }> = [
     { key: 'connection', title: t('settings.sandbox.stepConnection') },
   ]
-  if (isRemoteBackend.value) {
-    steps.push({ key: 'template', title: t('settings.sandbox.stepTemplate') })
-  }
   steps.push({ key: 'runtime', title: t('settings.sandbox.stepRuntime') })
   return steps
 })
@@ -1032,25 +431,14 @@ const currentStepKey = computed<SandboxStepKey>(() => wizardSteps.value[wizardSt
 const stepDescription = computed(() => t(`settings.sandbox.stepDescriptions.${currentStepKey.value}`))
 const primaryText = computed(() => {
   if (currentStepKey.value === 'connection') return t('settings.sandbox.connectAndContinue')
-  if (currentStepKey.value === 'template') return t('common.next')
   return t('common.save')
 })
-// Deep check needs the fields that actually get probed. Docker collects
-// the image on the connection step; Cube/E2B still have an empty template_id
-// there, so the action waits until the template step.
 const canDeepCheck = computed(() => {
   if (backend.value === 'docker' && !dockerBackendEnabled.value) return false
-  if (currentStepKey.value === 'template') return true
-  return currentStepKey.value === 'connection' && !isRemoteBackend.value
+  return currentStepKey.value === 'connection'
 })
 const showCheckResult = computed(() => canDeepCheck.value)
-const primaryDisabled = computed(() => (
-  (backend.value === 'docker' && !dockerBackendEnabled.value)
-  || (
-    currentStepKey.value === 'template'
-    && (!selectedTemplate.value || !isTemplateSelectable(selectedTemplate.value))
-  )
-))
+const primaryDisabled = computed(() => !dockerBackendEnabled.value)
 
 // savedRecord is the config this drawer is editing, including one it just
 // created: a second press of save must update that config rather than create
@@ -1063,11 +451,7 @@ const hasSkillSnapshot = computed(() => (
 const hasInFlightSkill = computed(() => inFlightFromSkills.value)
 const retargetFrozen = computed(() => hasSkillSnapshot.value || hasInFlightSkill.value)
 
-// Jumping is what separates editing from creating. A config that does not exist
-// yet has to be built in order — its connection has to check out before there
-// are templates to choose from. Once it exists, every step is just a page of
-// its settings, so all of them open directly; steps already visited stay
-// clickable during creation so the rail works as a way back.
+// Existing configurations may be edited in any order. Creation requires a connection check first.
 function canJumpTo(index: number): boolean {
   if (index === wizardStep.value) return false
   return Boolean(effectiveRecord.value) || index < wizardStep.value
@@ -1076,17 +460,7 @@ function canJumpTo(index: number): boolean {
 function goToStep(index: number) {
   if (!canJumpTo(index)) return
   wizardStep.value = index
-  if (currentStepKey.value !== 'template') {
-    stopTemplatePolling()
-    return
-  }
-  // Landing on the template step without having passed through the connection
-  // step still has to ask the cluster what it offers; a step already loaded
-  // just resumes its poll, as walking back through it always has.
-  if (templatesLoaded.value) scheduleTemplatePolling()
-  else void loadTemplates()
 }
-const hasPendingTemplates = computed(() => templates.value.some(isTemplatePending))
 
 const backendLabel = (value: string) => t(`settings.sandbox.backends.${value}`)
 const checkLabel = (probe: string) => t(`settings.sandbox.checks.${probe}`, probe)
@@ -1122,16 +496,10 @@ function checkDetail(item: SandboxCheckItem): string {
   if (!item.reason) return ''
   return t(`settings.sandbox.skipReasons.${item.reason}`, item.reason)
 }
-const secretInputPlaceholder = (target: 'cube' | 'e2b') => (
-  storedSecrets[target] ? t('settings.sandbox.secretKeepHint') : t('settings.sandbox.apiKeyPlaceholder')
-)
-
 // Mirrors sandbox.MissingRequiredFields on the server. Duplicated on purpose:
 // the server stays the authority, this only spares the admin a round-trip and
 // points at the offending input instead of showing one combined message.
 const REQUIRED_FIELDS: Record<string, string[]> = {
-  cube: ['api_url', 'proxy_url', 'sandbox_domain', 'template_id'],
-  e2b: ['api_key', 'template_id'],
   docker: ['image'],
 }
 
@@ -1154,16 +522,12 @@ function onConnectionInput(field: string) {
   invalidateConnection()
 }
 
-// Snapshot of the active backend block as it will be submitted, so a secret the
-// admin left blank on purpose still counts as filled in.
 function submittedBackendValues(): Record<string, unknown> {
-  if (backend.value === 'cube') return withStoredSecret({ ...cube }, storedSecrets.cube)
-  if (backend.value === 'e2b') return withStoredSecret({ ...e2b }, storedSecrets.e2b)
   return { ...docker }
 }
 
-function validateRequiredFields(includeTemplate = true): boolean {
-  const required = (REQUIRED_FIELDS[backend.value] || []).filter((field) => includeTemplate || field !== 'template_id')
+function validateRequiredFields(): boolean {
+  const required = REQUIRED_FIELDS[backend.value] || []
   const values = submittedBackendValues()
   const errors: Record<string, string> = {}
   for (const field of required) {
@@ -1181,11 +545,10 @@ const affectedSessionCount = computed(() => conflict.value?.inventory?.session_i
 function defaultBackendType(): string {
   const fromRecord = props.record?.config?.sandbox_type || props.presetType || ''
   if (isNamedSandboxBackend(fromRecord)) return fromRecord
-  return 'cube'
+  return 'docker'
 }
 
 function reset() {
-  stopTemplatePolling()
   const cfg: SandboxConfig = props.record?.config || {}
   name.value = props.record?.name || ''
   description.value = props.record?.description || ''
@@ -1197,20 +560,11 @@ function reset() {
   allowPrivateEndpoints.value = cfg.allow_private_endpoints === true
   // Replace rather than merge: a reused reactive object would otherwise carry
   // the previously edited config's fields into the next one opened.
-  Object.keys(cube).forEach((key) => delete (cube as Record<string, unknown>)[key])
-  Object.keys(e2b).forEach((key) => delete (e2b as Record<string, unknown>)[key])
   Object.keys(docker).forEach((key) => delete (docker as Record<string, unknown>)[key])
-  Object.assign(cube, cfg.cube || {})
-  Object.assign(e2b, cfg.e2b || {})
   Object.assign(docker, cfg.docker || {})
-  if (!Array.isArray(cube.dns_servers)) cube.dns_servers = []
   if (backend.value === 'docker' && !docker.image) {
     docker.image = defaultDockerImage
   }
-  storedSecrets.cube = isMaskedSecret(cube.api_key)
-  storedSecrets.e2b = isMaskedSecret(e2b.api_key)
-  if (storedSecrets.cube) cube.api_key = ''
-  if (storedSecrets.e2b) e2b.api_key = ''
   envRows.value = Object.entries(cfg.env_vars || {}).map(([key, value]) => (
     isMaskedSecret(value) ? { key, value: '', stored: true } : { key, value }
   ))
@@ -1219,50 +573,10 @@ function reset() {
   // Stored 0 means "use the default". The merge treats 0 as omitted, so the
   // editor shows and sends 7 when the admin wants that default.
   userSandboxRetentionDays.value = cfg.user_sandbox_empty_retention_days || 7
-  const net = cfg.network || {}
-  denyEgressByDefault.value = net.deny_egress_by_default === true
-  allowOutRows.value = [...(net.allow_out || [])]
-  denyOutRows.value = [...(net.deny_out || [])]
-  cubeRules.value = (net.cube_rules || []).map((rule) => ({
-    key: newCubeRuleKey(),
-    name: rule.name || '',
-    scheme: rule.scheme || '',
-    sni: rule.sni || '',
-    host: rule.host || '',
-    methodsText: (rule.methods || []).join(', '),
-    path: rule.path || '',
-    deny: rule.deny === true,
-    audit: rule.audit || '',
-    expanded: false,
-    inject: (rule.inject || []).map((inject) => ({
-      header: inject.header || '',
-      // A stored secret arrives masked; keep the input empty and say
-      // "configured", exactly like the env var rows do.
-      secret: isMaskedSecret(inject.secret) ? '' : (inject.secret || ''),
-      format: inject.format || '',
-      stored: isMaskedSecret(inject.secret),
-      originalRuleName: rule.name?.trim() || '',
-      originalHeader: inject.header?.trim() || '',
-    })),
-  }))
-  e2bHostRules.value = (net.e2b_host_rules || []).map((rule) => ({
-    host: rule.host || '',
-    expanded: false,
-    headers: Object.entries(rule.headers || {}).map(([name, value]) => ({
-      name,
-      value: isMaskedSecret(value) ? '' : value,
-      stored: isMaskedSecret(value),
-      originalHost: rule.host?.trim() || '',
-      originalName: name.trim(),
-    })),
-  }))
   checkResult.value = null
   conflict.value = null
   nameError.value = ''
   fieldErrors.value = {}
-  templates.value = []
-  templatesLoaded.value = false
-  templatesError.value = ''
   savedRecord.value = null
   wizardStep.value = 0
 }
@@ -1298,286 +612,9 @@ watch(() => props.visible, (open) => {
     reset()
     void refreshInFlightSkill()
   } else {
-    stopTemplatePolling()
     inFlightFromSkills.value = false
   }
 })
-
-function connectionReady(): boolean {
-  if (!isRemoteBackend.value) return true
-  const required = backend.value === 'cube'
-    ? ['api_url', 'proxy_url', 'sandbox_domain']
-    : ['api_key']
-  const values = submittedBackendValues()
-  const errors: Record<string, string> = {}
-  for (const field of required) {
-    if (typeof values[field] !== 'string' || String(values[field]).trim() === '') {
-      errors[field] = t('settings.sandbox.fieldRequired')
-    }
-  }
-  fieldErrors.value = { ...fieldErrors.value, ...errors }
-  return Object.keys(errors).length === 0
-}
-
-function selectTemplate(value: string | number) {
-  if (backend.value === 'cube') cube.template_id = String(value)
-  else e2b.template_id = String(value)
-  onFieldInput('template_id')
-}
-
-function clearTemplateSelection() {
-  if (backend.value === 'cube') cube.template_id = ''
-  if (backend.value === 'e2b') e2b.template_id = ''
-  delete fieldErrors.value.template_id
-}
-
-function onTemplateCardClick(item: SandboxTemplate) {
-  if (retargetFrozen.value && item.id !== currentTemplateId.value) return
-  if (!isTemplateSelectable(item)) return
-  selectTemplate(item.id)
-}
-
-function canRebuildTemplate(item: SandboxTemplate): boolean {
-  return Boolean((item.standard || item.desktop) && item.id) && !isTemplatePending(item) && !retargetFrozen.value
-}
-
-function templateDisplayName(item: SandboxTemplate): string {
-  if (item.standard) return t('settings.sandbox.weknoraStandardTemplate')
-  const name = item.name?.trim() || ''
-  const id = item.id?.trim() || ''
-  if (!name || name === id) return t('settings.sandbox.templateUnnamed')
-  return name
-}
-
-function formatTemplateTime(value?: string): string {
-  const raw = value?.trim()
-  if (!raw) return ''
-  const ms = Date.parse(raw)
-  if (Number.isNaN(ms)) return raw
-  return new Date(ms).toLocaleString()
-}
-
-function templateFieldRows(item: SandboxTemplate): Array<{ key: string; label: string; value: string; mono?: boolean }> {
-  const rows: Array<{ key: string; label: string; value: string; mono?: boolean }> = []
-  const image = item.image?.trim()
-  if (image) {
-    rows.push({ key: 'image', label: t('settings.sandbox.templateFieldImage'), value: image, mono: true })
-  }
-  const version = item.version?.trim()
-  if (version) {
-    rows.push({ key: 'version', label: t('settings.sandbox.templateFieldVersion'), value: version })
-  }
-  const id = item.id?.trim()
-  if (id) {
-    rows.push({ key: 'id', label: t('settings.sandbox.templateFieldId'), value: id, mono: true })
-  }
-  const created = formatTemplateTime(item.created_at)
-  if (created) {
-    rows.push({ key: 'created', label: t('settings.sandbox.templateFieldCreated'), value: created })
-  }
-  const instanceType = item.instance_type?.trim()
-  if (instanceType) {
-    rows.push({ key: 'instance', label: t('settings.sandbox.templateFieldInstance'), value: instanceType })
-  }
-  const networkType = item.network_type?.trim()
-  if (networkType) {
-    rows.push({ key: 'network', label: t('settings.sandbox.templateFieldNetwork'), value: networkType })
-  }
-  if (item.allow_internet_access === true) {
-    rows.push({
-      key: 'internet',
-      label: t('settings.sandbox.templateFieldInternet'),
-      value: t('settings.sandbox.templateInternetOn'),
-    })
-  } else if (item.allow_internet_access === false) {
-    rows.push({
-      key: 'internet',
-      label: t('settings.sandbox.templateFieldInternet'),
-      value: t('settings.sandbox.templateInternetOff'),
-    })
-  }
-  return rows
-}
-
-function isTemplateSelectable(item: SandboxTemplate): boolean {
-  const status = item.status?.trim().toLowerCase()
-  if (!status) return true
-  return ['ready', 'available', 'complete', 'completed', 'success', 'succeeded'].includes(status)
-}
-
-function isTemplatePending(item: SandboxTemplate): boolean {
-  const status = item.status?.trim().toLowerCase()
-  return ['building', 'waiting', 'pending', 'queued', 'processing', 'running'].includes(status || '')
-}
-
-// The backend reports this when a template's builds finished without the tag
-// sandbox creation resolves, so it can never be spawned as it stands.
-function isTemplateUntagged(item: SandboxTemplate): boolean {
-  return item.status?.trim().toLowerCase() === 'untagged'
-}
-
-function isTemplateFailed(item: SandboxTemplate): boolean {
-  const status = item.status?.trim().toLowerCase()
-  return ['failed', 'failure', 'error', 'cancelled', 'canceled'].includes(status || '')
-}
-
-// A red "failed" badge on its own leaves no way to tell a registry credential
-// problem from a node that ran out of disk, so the provider's own message is
-// shown verbatim when it sends one.
-function templateFailureReason(item: SandboxTemplate): string {
-  if (!isTemplateFailed(item)) return ''
-  const reason = item.error?.trim()
-  return reason ? t('settings.sandbox.templateFailedReason', { reason }) : ''
-}
-
-function templateStatusTheme(item: SandboxTemplate): 'success' | 'warning' | 'danger' | 'default' {
-  if (isTemplateSelectable(item)) return 'success'
-  if (isTemplateUntagged(item)) return 'danger'
-  if (isTemplatePending(item)) return 'warning'
-  if (isTemplateFailed(item)) return 'danger'
-  return 'default'
-}
-
-function templateStatusLabel(item: SandboxTemplate): string {
-  if (isTemplateSelectable(item)) return t('settings.sandbox.templateStatuses.ready')
-  if (isTemplateUntagged(item)) return t('settings.sandbox.templateStatuses.untagged')
-  if (isTemplatePending(item)) return t('settings.sandbox.templateStatuses.building')
-  if (isTemplateFailed(item)) return t('settings.sandbox.templateStatuses.failed')
-  return t('settings.sandbox.templateStatuses.unknown')
-}
-
-function stopTemplatePolling() {
-  if (templatePollTimer) clearTimeout(templatePollTimer)
-  templatePollTimer = undefined
-}
-
-function scheduleTemplatePolling() {
-  stopTemplatePolling()
-  if (!props.visible || currentStepKey.value !== 'template' || !hasPendingTemplates.value) return
-  templatePollTimer = setTimeout(() => {
-    void loadTemplates({ silent: true })
-  }, 3000)
-}
-
-async function loadTemplates(opts: {
-  ensureStandard?: boolean
-  ensureDesktop?: boolean
-  silent?: boolean
-  replaceStandard?: boolean
-  replaceDesktop?: boolean
-} = {}): Promise<boolean> {
-  if (!hasImageCatalog.value) return true
-  if (!connectionReady()) return false
-  if (!opts.silent) templatesLoading.value = true
-  templatesError.value = ''
-  try {
-    // Cube/E2B: listing ensures the published CLI image when it is missing.
-    // Desktop is opt-in: XFCE images are much heavier, so they are created
-    // only when the admin clicks the desktop offer row.
-    const ensureFirstParty = isRemoteBackend.value
-    const res = await querySandboxTemplates({
-      config: collectPayload(),
-      config_id: effectiveRecord.value?.id,
-      ensure_standard: opts.ensureStandard || (ensureFirstParty && !opts.replaceStandard && !opts.replaceDesktop && !opts.ensureDesktop),
-      ensure_desktop: Boolean(opts.ensureDesktop),
-      replace_standard: opts.replaceStandard,
-      replace_desktop: opts.replaceDesktop,
-    })
-    templates.value = res.data?.templates || []
-    templatesLoaded.value = true
-    const standardID = res.data?.standard_template_id
-    const desktopID = res.data?.desktop_template_id
-    const current = templates.value.find((item) => item.id === currentTemplateId.value)
-    if (opts.replaceDesktop && desktopID) {
-      selectTemplate(desktopID)
-    } else if (opts.replaceStandard && standardID) {
-      selectTemplate(standardID)
-    } else if (opts.ensureDesktop && desktopID) {
-      const next = templates.value.find((item) => item.id === desktopID)
-      if (next && (isTemplateSelectable(next) || isTemplatePending(next))) {
-        selectTemplate(desktopID)
-      }
-    } else if (opts.ensureStandard && standardID) {
-      const next = templates.value.find((item) => item.id === standardID)
-      if (next && (isTemplateSelectable(next) || isTemplatePending(next))) {
-        selectTemplate(standardID)
-      }
-    } else if (
-      currentTemplateId.value
-      && (!current || (!isTemplateSelectable(current) && !isTemplatePending(current)))
-      && !retargetFrozen.value
-    ) {
-      clearTemplateSelection()
-    }
-    if (!currentTemplateId.value && !retargetFrozen.value) {
-      const firstPartyReady = templates.value.filter((item) => (
-        (item.standard || item.desktop) && isTemplateSelectable(item)
-      ))
-      if (firstPartyReady.length === 1) selectTemplate(firstPartyReady[0].id)
-    }
-    if (res.data?.provisioned && !opts.silent && (
-      opts.replaceDesktop || opts.replaceStandard || opts.ensureStandard || opts.ensureDesktop
-    )) {
-      MessagePlugin.info(provisionedTemplateMessage(opts))
-    }
-    scheduleTemplatePolling()
-    return true
-  } catch (e: any) {
-    templatesError.value = e?.message || t('settings.sandbox.templateLoadFailed')
-    return false
-  } finally {
-    if (!opts.silent) templatesLoading.value = false
-  }
-}
-
-function provisionedTemplateMessage(opts: {
-  ensureStandard?: boolean
-  ensureDesktop?: boolean
-  replaceStandard?: boolean
-  replaceDesktop?: boolean
-}): string {
-  if (opts.replaceDesktop) return t('settings.sandbox.desktopTemplateReplaced')
-  if (opts.ensureDesktop) return t('settings.sandbox.desktopTemplateProvisioning')
-  if (opts.replaceStandard) return t('settings.sandbox.standardTemplateReplaced')
-  return t('settings.sandbox.standardTemplateProvisioning')
-}
-
-function createStandardTemplate() {
-  return loadTemplates({ ensureStandard: true })
-}
-
-function createDesktopTemplate() {
-  return loadTemplates({ ensureDesktop: true })
-}
-
-function replaceFirstPartyTemplate(item: SandboxTemplate) {
-  if (retargetFrozen.value) return
-  if (item.desktop) return loadTemplates({ replaceDesktop: true })
-  return loadTemplates({ replaceStandard: true })
-}
-
-// Re-attaches the redaction placeholder to a secret the admin left untouched:
-// the server reads it as "preserve the stored value".
-function withStoredSecret<T extends { api_key?: string }>(block: T, stored: boolean): T {
-  if (stored && !block.api_key?.trim()) block.api_key = secretPlaceholder
-  return block
-}
-
-function collectedDesktopEnabled(): boolean | undefined {
-  if (selectedTemplate.value) {
-    // Persist false when the CLI card is selected; omitempty on the
-    // server would otherwise keep a stale true from a previous desktop save.
-    return Boolean(selectedTemplate.value.desktop)
-  }
-  // Skill snapshots replace template_id with a UUID that is not in the
-  // catalog. Keep the stored bit. If the catalog loaded and this ID is
-  // simply unmatched, do not keep a stale true that could disagree with
-  // template_id.
-  if (templatesLoaded.value && !retargetFrozen.value) {
-    return false
-  }
-  return effectiveRecord.value?.config?.desktop_enabled || undefined
-}
 
 function collectPayload(): SandboxConfig {
   const envVars: Record<string, string> = {}
@@ -1591,100 +628,17 @@ function collectPayload(): SandboxConfig {
     default_timeout_sec: defaultTimeoutSec.value || undefined,
     terminal_idle_disconnect_sec: terminalIdleDisconnectSec.value || undefined,
     allow_private_endpoints: allowPrivateEndpoints.value || undefined,
-    desktop_enabled: collectedDesktopEnabled(),
     env_vars: envVars,
     skill_rollout: skillRollout.value,
     allocation_mode: allocationMode.value,
     user_sandbox_empty_retention_days:
       allocationMode.value === 'user' ? (userSandboxRetentionDays.value || 7) : undefined,
-    network: collectNetworkPolicy(),
   }
-  // Send only the selected backend's block so an unused one cannot fail
-  // validation (e.g. a stale private URL left in the other tab).
-  if (backend.value === 'cube') payload.cube = withStoredSecret({ ...cube }, storedSecrets.cube)
-  if (backend.value === 'e2b') payload.e2b = withStoredSecret({ ...e2b }, storedSecrets.e2b)
   if (backend.value === 'docker') payload.docker = { ...docker }
   return payload
 }
 
-// Sends the policy as its own block. Empty lists are dropped so a config the
-// admin never touched serializes to the same thing as a fresh default.
-function collectNetworkPolicy(): SandboxNetworkPolicy {
-  const policy: SandboxNetworkPolicy = {}
-  // Docker can only honour network_mode on the docker block.
-  if (backend.value === 'docker') {
-    return policy
-  }
-  if (denyEgressByDefault.value) policy.deny_egress_by_default = true
-  // Inbound stays the zero value: require the per-sandbox credential.
-
-  if (backend.value !== 'docker') {
-    const allowOut = allowOutRows.value.map((row) => row.trim()).filter(Boolean)
-    const denyOut = denyOutRows.value.map((row) => row.trim()).filter(Boolean)
-    if (allowOut.length) policy.allow_out = allowOut
-    if (denyOut.length) policy.deny_out = denyOut
-  }
-
-  if (backend.value === 'cube' && cubeRules.value.length) {
-    policy.cube_rules = cubeRules.value.map((rule) => ({
-      name: rule.name.trim(),
-      scheme: rule.scheme || undefined,
-      sni: rule.sni?.trim() || undefined,
-      host: rule.host?.trim() || undefined,
-      methods: rule.methodsText
-        .split(',')
-        .map((method) => method.trim().toUpperCase())
-        .filter(Boolean),
-      path: rule.path?.trim() || undefined,
-      deny: rule.deny || undefined,
-      audit: rule.audit || undefined,
-      inject: rule.deny
-        ? undefined
-        : rule.inject
-          .filter((inject) => inject.header.trim())
-          .map((inject) => ({
-            header: inject.header.trim(),
-            // Re-attach the placeholder only while the server-side lookup key
-            // remains the identity under which this credential was loaded.
-            secret: isStoredNetworkSecretRecoverable(
-              inject,
-              inject.originalRuleName,
-              inject.originalHeader,
-              rule.name,
-              inject.header,
-            )
-              && inject.secret === ''
-              ? secretPlaceholder
-              : inject.secret,
-            format: inject.format?.trim() || undefined,
-          })),
-    }))
-  }
-  if (backend.value === 'e2b' && e2bHostRules.value.length) {
-    policy.e2b_host_rules = e2bHostRules.value.map((rule) => {
-      const headers: Record<string, string> = {}
-      for (const header of rule.headers) {
-        const name = header.name.trim()
-        if (!name) continue
-        headers[name] = isStoredNetworkSecretRecoverable(
-          header,
-          header.originalHost,
-          header.originalName,
-          rule.host,
-          header.name,
-        )
-          && header.value === ''
-          ? secretPlaceholder
-          : header.value
-      }
-      return { host: rule.host.trim(), headers }
-    })
-  }
-  return policy
-}
-
 function close() {
-  stopTemplatePolling()
   emit('update:visible', false)
 }
 
@@ -1700,29 +654,18 @@ function validateName(): boolean {
 async function handlePrimaryAction() {
   if (backend.value === 'docker' && !dockerBackendEnabled.value) return
   if (currentStepKey.value === 'connection') {
-    if (!validateName() || !validateRequiredFields(false)) return
+    if (!validateName() || !validateRequiredFields()) return
     if (!(await runCheck(false))) return
-    if (isRemoteBackend.value) {
-      invalidateCheck()
-      wizardStep.value += 1
-      await loadTemplates()
-      return
-    }
     // Docker's template is the image typed on this step. Kick a background
     // pull so the first session does not block on a cold registry fetch.
     if (backend.value === 'docker') {
-      void loadTemplates({ ensureStandard: true })
+      void querySandboxTemplates({
+        config: collectPayload(),
+        config_id: effectiveRecord.value?.id,
+        ensure_standard: true,
+      }).catch(() => MessagePlugin.warning(t('settings.sandbox.templateLoadFailed')))
     }
     invalidateCheck()
-    wizardStep.value += 1
-    return
-  }
-  if (currentStepKey.value === 'template') {
-    if (!selectedTemplate.value || !isTemplateSelectable(selectedTemplate.value)) {
-      fieldErrors.value.template_id = t('settings.sandbox.templateNotReady')
-      return
-    }
-    stopTemplatePolling()
     wizardStep.value += 1
     return
   }
@@ -1732,18 +675,12 @@ async function handlePrimaryAction() {
 function previousStep() {
   if (wizardStep.value <= 0) return
   wizardStep.value -= 1
-  if (currentStepKey.value === 'template') scheduleTemplatePolling()
-  else stopTemplatePolling()
 }
 
 async function save() {
   const trimmed = name.value.trim()
   if (!validateName()) return
   if (!validateRequiredFields()) return
-  if (isRemoteBackend.value && selectedTemplate.value && !isTemplateSelectable(selectedTemplate.value)) {
-    fieldErrors.value.template_id = t('settings.sandbox.templateNotReady')
-    return
-  }
   saving.value = true
   conflict.value = null
   try {
@@ -1778,7 +715,7 @@ async function save() {
 async function runCheck(deep: boolean): Promise<boolean> {
   // The probe builds a real client, so an incomplete config would come back as
   // a generic client_build failure instead of naming the empty field.
-  if (!validateRequiredFields(deep)) return false
+  if (!validateRequiredFields()) return false
   checking.value = true
   checkResult.value = null
   try {
@@ -1810,12 +747,7 @@ function invalidateCheck() {
 }
 
 function invalidateConnection() {
-  stopTemplatePolling()
   invalidateCheck()
-  templates.value = []
-  templatesLoaded.value = false
-  templatesError.value = ''
-  clearTemplateSelection()
 }
 
 // The two backends require different fields, so carrying errors across a switch
@@ -1825,7 +757,6 @@ function onBackendChange() {
   invalidateConnection()
 }
 
-onUnmounted(stopTemplatePolling)
 </script>
 
 <style lang="less" scoped>
@@ -2096,356 +1027,12 @@ onUnmounted(stopTemplatePolling)
   font-weight: 600;
 }
 
-.template-loading {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  width: 100%;
-  min-height: 88px;
-  border: 1px dashed var(--td-component-stroke);
-  border-radius: var(--app-radius-md);
-  color: var(--td-text-color-secondary);
-  font-size: var(--app-text-sm);
-}
-
-.template-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  width: 100%;
-  min-width: 0;
-  max-width: 100%;
-  overflow-x: hidden;
-}
-
-.template-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  box-sizing: border-box;
-  width: 100%;
-  max-width: 100%;
-  min-width: 0;
-  padding: 10px 12px;
-  overflow: hidden;
-  border: 1px solid var(--td-component-stroke);
-  border-radius: var(--app-radius-md);
-  background: var(--td-bg-color-container);
-  color: var(--td-text-color-primary);
-  text-align: left;
-  cursor: pointer;
-  transition: border-color var(--app-motion-fast) ease, box-shadow var(--app-motion-fast) ease;
-
-  &:hover:not(.is-disabled):not(.template-row--offer) {
-    border-color: var(--td-brand-color-3);
-  }
-
-  &.is-active {
-    border-color: var(--td-brand-color);
-  }
-
-  &:focus-visible {
-    outline: 2px solid var(--td-brand-color);
-    outline-offset: 2px;
-  }
-
-  &.is-disabled {
-    cursor: default;
-  }
-}
-
-.template-row--offer {
-  cursor: default;
-  border-style: dashed;
-}
-
-.template-row__marker {
-  flex-shrink: 0;
-  width: 14px;
-  height: 14px;
-  margin-top: 3px;
-  box-sizing: border-box;
-  border: 1.5px solid var(--td-border-level-2-color);
-  border-radius: 50%;
-  background: var(--td-bg-color-container);
-
-  .is-active & {
-    border-color: var(--td-brand-color);
-    box-shadow: inset 0 0 0 3.5px var(--td-brand-color);
-  }
-
-  .is-disabled & {
-    opacity: 0.45;
-  }
-}
-
-.template-row__main {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-  max-width: 100%;
-}
-
-.template-row__head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  max-width: 100%;
-
-  :deep(.t-tag) {
-    flex-shrink: 0;
-  }
-}
-
-.template-row__title {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  font-size: var(--app-text-md);
-  font-weight: 600;
-  line-height: 22px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.template-row__spacer {
-  flex: 1 1 8px;
-  min-width: 8px;
-}
-
-.template-row__rebuild {
-  flex-shrink: 0;
-
-  :deep(.t-button) {
-    color: var(--td-text-color-secondary);
-    padding-left: 4px;
-    padding-right: 4px;
-
-    &:hover {
-      color: var(--td-text-color-primary);
-    }
-  }
-}
-
-.template-row__fields {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 4px 16px;
-  margin: 0;
-  min-width: 0;
-}
-
-.template-row__field {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: baseline;
-  gap: 8px;
-  min-width: 0;
-
-  dt {
-    color: var(--td-text-color-placeholder);
-    font-size: var(--app-text-xs);
-    line-height: 18px;
-    white-space: nowrap;
-  }
-
-  dd {
-    margin: 0;
-    min-width: 0;
-    overflow: hidden;
-    color: var(--td-text-color-secondary);
-    font-size: var(--app-text-sm);
-    line-height: 18px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-
-    &.is-mono {
-      font-family: var(--td-font-family-mono);
-      font-size: var(--app-text-xs);
-    }
-  }
-}
-
-.template-row__hint {
-  margin: 0;
-  overflow-wrap: anywhere;
-  color: var(--td-text-color-placeholder);
-  font-size: var(--app-text-sm);
-  line-height: 1.5;
-
-  &--error {
-    color: var(--td-error-color);
-  }
-}
-
-.field-hints {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  margin-top: 6px;
-
-  .inline-guide-link {
-    margin-top: 0;
-  }
-}
-
-.inline-guide-link {
-  display: inline-flex;
-  align-items: center;
-  align-self: flex-start;
-  gap: 5px;
-  margin-top: -4px;
-  color: var(--td-brand-color);
-  font-size: var(--app-text-sm);
-  text-decoration: none;
-
-  &:hover {
-    color: var(--td-brand-color-hover);
-  }
-}
-
 .runtime-fields :deep(.t-form__item) {
   margin-bottom: 0;
 }
 
 .runtime-fields :deep(.t-input-number) {
   width: 100%;
-}
-
-.net-list {
-  margin-top: 16px;
-}
-
-.net-list__title {
-  font-size: var(--app-text-md);
-  font-weight: 600;
-  color: var(--td-text-color-primary);
-}
-
-.net-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 32px;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-
-.net-row--double {
-  grid-template-columns: minmax(140px, 0.7fr) minmax(160px, 1.3fr) 32px;
-}
-
-.net-row--triple {
-  grid-template-columns: minmax(120px, 0.6fr) minmax(140px, 1fr) minmax(120px, 0.8fr) 32px;
-}
-
-.net-rule {
-  border: 1px solid var(--td-component-border);
-  border-radius: var(--app-radius-sm);
-  padding: 12px;
-  margin-bottom: 12px;
-}
-
-.net-rule--collapsible {
-  padding: 0;
-  margin-bottom: 2px;
-  border: 0;
-  border-radius: var(--app-radius-xs);
-}
-
-.net-rule--collapsible.is-open {
-  margin-bottom: 6px;
-  border: 1px solid var(--td-component-border);
-}
-
-.net-rule__bar {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  min-height: 26px;
-  padding: 0 2px;
-}
-
-.net-rule__actions {
-  display: flex;
-  align-items: center;
-}
-
-.net-rule__toggle {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  height: 26px;
-  padding: 0 4px;
-  border: 0;
-  background: transparent;
-  color: var(--td-text-color-secondary);
-  cursor: pointer;
-  border-radius: var(--app-radius-xs);
-  text-align: left;
-}
-
-.net-rule__toggle:hover {
-  background: var(--td-bg-color-container-hover);
-  color: var(--td-text-color-primary);
-}
-
-.net-rule__name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--app-text-sm);
-  line-height: 18px;
-  color: var(--td-text-color-primary);
-}
-
-.net-rule__name.is-empty {
-  color: var(--td-text-color-placeholder);
-}
-
-.net-rule__move,
-.net-rule__remove {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--td-text-color-placeholder);
-  cursor: pointer;
-  border-radius: var(--app-radius-xs);
-}
-
-.net-rule__move:hover:not(:disabled) {
-  color: var(--td-text-color-primary);
-  background: var(--td-bg-color-container-hover);
-}
-
-.net-rule__move:disabled {
-  opacity: 0.35;
-  cursor: default;
-}
-
-.net-rule__remove:hover {
-  color: var(--td-error-color);
-  background: var(--td-bg-color-container-hover);
-}
-
-.net-rule__body {
-  padding: 8px 10px 10px;
-  border-top: 1px solid var(--td-component-border);
-}
-
-.net-inject {
-  margin-top: 8px;
 }
 
 .env-rows {
@@ -2604,9 +1191,6 @@ onUnmounted(stopTemplatePolling)
     font-size: var(--app-text-sm);
   }
 
-  .template-row__fields {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 </style>
 

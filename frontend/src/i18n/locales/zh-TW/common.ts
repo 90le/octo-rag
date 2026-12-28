@@ -32,7 +32,7 @@ export default {
   },
   toolbox: {
     title: '工具箱',
-    description: '管理智慧代理可用的技能、外部工具和瀏覽器連結。',
+    description: '管理智慧代理可用的技能和外部工具。',
     unavailable: '當前空間暫無可用的工具。'
   },
   resourceSort: {

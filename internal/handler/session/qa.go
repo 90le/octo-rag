@@ -76,7 +76,6 @@ type qaRequestContext struct {
 	skillNames            []string
 	summaryModelID        string
 	reasoningEffort       string
-	localBrowserEnabled   bool
 	webSearchEnabled      bool
 	mentionedItems        types.MentionedItems
 	effectiveTenantID     uint64                   // when using shared agent, tenant ID for model/KB/MCP resolution; 0 = use context tenant
@@ -160,7 +159,6 @@ func (rc *qaRequestContext) buildQARequest() *types.QARequest {
 		ImageDescription:    imageDescription,
 		UserMessageID:       rc.userMessageID,
 		WebSearchEnabled:    rc.webSearchEnabled,
-		LocalBrowserEnabled: rc.localBrowserEnabled,
 		Attachments:         rc.attachments,
 		QuestionOrigin:      rc.questionOrigin,
 		PageContext:         rc.pageContext,
@@ -285,16 +283,7 @@ func (h *Handler) parseQARequest(c *gin.Context, logPrefix string) (*qaRequestCo
 	// owner scope: a tenant admin may read an API-key session but must not be
 	// able to post messages to it (which would otherwise fail later at message
 	// creation with a 500 instead of a clean not-found).
-	// Check the original authenticated request before capturing browser access
-	// in the execution snapshot. IM history may still allow text follow-ups.
-	var session *types.Session
-	if request.LocalBrowserEnabled {
-		session = h.ownedBrowserSession(c.Request.Context(), sessionID)
-		request.LocalBrowserEnabled = session != nil
-	}
-	if session == nil {
-		session, err = h.sessionService.GetOwnedSession(ctx, sessionID)
-	}
+	session, err := h.sessionService.GetOwnedSession(ctx, sessionID)
 	if err != nil {
 		if caller := types.CallerFromContext(ctx); caller.Role.HasPermission(types.TenantRoleAdmin) {
 			if adminSess, adminErr := h.sessionService.GetSession(ctx, sessionID); adminErr == nil &&
@@ -368,10 +357,6 @@ func (h *Handler) parseQARequest(c *gin.Context, logPrefix string) (*qaRequestCo
 			return nil, nil, errors.NewBadRequestError(err.Error())
 		}
 	}
-	if request.LocalBrowserEnabled && (customAgent == nil || !customAgent.IsAgentMode()) {
-		return nil, nil, errors.NewBadRequestError("Local browser requires an agent with tool calling enabled")
-	}
-
 	// Log merge results for debugging
 	logger.Infof(ctx, "[%s] @mention merge: requested_kbs=%d, mentioned_items=%d, merged_kbs=%d, merged_knowledge=%d",
 		logPrefix, len(request.KnowledgeBaseIDs), len(request.MentionedItems), len(kbIDs), len(knowledgeIDs))
@@ -538,8 +523,6 @@ func (h *Handler) parseQARequest(c *gin.Context, logPrefix string) (*qaRequestCo
 		request.WebSearchEnabled,
 	)
 
-	executionContext.LocalBrowserEnabled = request.LocalBrowserEnabled
-
 	// Build request context
 	reqCtx := &qaRequestContext{
 		ctx:         ctx,
@@ -571,7 +554,6 @@ func (h *Handler) parseQARequest(c *gin.Context, logPrefix string) (*qaRequestCo
 		summaryModelID:        secutils.SanitizeForLog(request.SummaryModelID),
 		reasoningEffort:       request.ReasoningEffort,
 		webSearchEnabled:      request.WebSearchEnabled,
-		localBrowserEnabled:   request.LocalBrowserEnabled,
 		mentionedItems:        convertMentionedItems(request.MentionedItems),
 		effectiveTenantID:     effectiveTenantID,
 		sharedAgentReadOnly:   sharedAgentReadOnly,
@@ -1230,10 +1212,6 @@ func (h *Handler) KnowledgeQA(c *gin.Context) {
 	}
 
 	// Execute normal mode QA, generate title unless disabled
-	if request.LocalBrowserEnabled {
-		_ = c.Error(errors.NewBadRequestError("Local browser requests must use the agent endpoint"))
-		return
-	}
 	h.executeQA(reqCtx, qaModeNormal, !request.DisableTitle)
 }
 
@@ -2198,18 +2176,17 @@ func (h *Handler) persistLastRequestState(parentCtx context.Context, reqCtx *qaR
 	}
 
 	state := &types.SessionLastRequestState{
-		AgentID:             reqCtx.reqAgentID,
-		AgentEnabled:        agentEnabled,
-		ModelID:             reqCtx.summaryModelID,
-		ReasoningEffort:     reqCtx.reasoningEffort,
-		KnowledgeBaseIDs:    reqCtx.knowledgeBaseIDs,
-		KnowledgeIDs:        reqCtx.knowledgeIDs,
-		TagIDs:              reqCtx.tagIDs,
-		MCPServiceIDs:       reqCtx.mcpServiceIDs,
-		SkillNames:          reqCtx.skillNames,
-		MentionedItems:      reqCtx.mentionedItems,
-		WebSearchEnabled:    reqCtx.webSearchEnabled,
-		LocalBrowserEnabled: reqCtx.localBrowserEnabled,
+		AgentID:          reqCtx.reqAgentID,
+		AgentEnabled:     agentEnabled,
+		ModelID:          reqCtx.summaryModelID,
+		ReasoningEffort:  reqCtx.reasoningEffort,
+		KnowledgeBaseIDs: reqCtx.knowledgeBaseIDs,
+		KnowledgeIDs:     reqCtx.knowledgeIDs,
+		TagIDs:           reqCtx.tagIDs,
+		MCPServiceIDs:    reqCtx.mcpServiceIDs,
+		SkillNames:       reqCtx.skillNames,
+		MentionedItems:   reqCtx.mentionedItems,
+		WebSearchEnabled: reqCtx.webSearchEnabled,
 	}
 
 	if err := h.sessionService.UpdateSessionLastRequestState(ctx, reqCtx.sessionID, state); err != nil {

@@ -14,24 +14,15 @@
 //     either way.
 //   - SessionBoundManager.mu guards only the Cleanup idempotency flag.
 //   - No handles are held across requests: Execute re-Connects every time.
-//
-// That left the construction-time Health probe as the only real cost, which
-// SkipHealthProbe removes. Connection reuse is preserved by sharing one
-// http.Transport across tenants (Cube additionally routes its data plane
-// through SandboxGatewayTransportPool; see gateway_transport.go). The upshot: no cache, no
-// eviction, no invalidation plumbing, and a config change takes effect on the
-// next request.
 package sandbox
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/Tencent/WeKnora/internal/sandbox/admission"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -100,21 +91,10 @@ type TenantSandboxResolverDeps struct {
 	Allocations AllocationDirectory
 	Admission   admission.Registry
 	Namespace   string
-
-	// SharedTransport is reused by every tenant's HTTP client. Optional; a
-	// guarded transport is installed when nil.
-	SharedTransport *http.Transport
 }
 
 type tenantSandboxResolver struct {
-	deps             TenantSandboxResolverDeps
-	transport        *http.Transport
-	privateTransport *http.Transport
-
-	// gatewayTransports must outlive the per-request clients it serves, which is
-	// the whole point of holding it here rather than building it per Resolve.
-	gatewayTransports        *SandboxGatewayTransportPool
-	privateGatewayTransports *SandboxGatewayTransportPool
+	deps TenantSandboxResolverDeps
 }
 
 // NewTenantSandboxResolver validates the wiring and returns a resolver.
@@ -131,33 +111,9 @@ func NewTenantSandboxResolver(deps TenantSandboxResolverDeps) (TenantSandboxReso
 	if deps.Checker == nil {
 		return nil, errors.New("sandbox: tenant resolver requires a session checker")
 	}
-	transport := deps.SharedTransport
-	if transport == nil {
-		transport = NewGuardedTransport()
-	}
 	return &tenantSandboxResolver{
-		deps:                     deps,
-		transport:                transport,
-		privateTransport:         NewGuardedTransportWithPolicy(OutboundURLPolicy{AllowPrivate: true}),
-		gatewayTransports:        NewSandboxGatewayTransportPool(transport),
-		privateGatewayTransports: NewSandboxGatewayTransportPoolWithPolicy(nil, OutboundURLPolicy{AllowPrivate: true}),
+		deps: deps,
 	}, nil
-}
-
-// NewGuardedTransport returns an http.Transport whose dialer refuses addresses
-// the outbound policy forbids. This closes the DNS-rebinding window that
-// save-time URL validation cannot cover.
-func NewGuardedTransport() *http.Transport {
-	return NewGuardedTransportWithPolicy(DefaultOutboundURLPolicy())
-}
-
-func NewGuardedTransportWithPolicy(policy OutboundURLPolicy) *http.Transport {
-	return &http.Transport{
-		DialContext:         GuardedDialContext(policy),
-		MaxIdleConns:        100,
-		MaxIdleConnsPerHost: 4,
-		IdleConnTimeout:     90 * time.Second,
-	}
 }
 
 // Resolve builds the manager from the selected config's current settings.
@@ -197,7 +153,7 @@ func (r *tenantSandboxResolver) Resolve(
 	switch effective.Type {
 	case SandboxTypeDisabled:
 		return NewDisabledManager(), nil
-	case SandboxTypeCube, SandboxTypeE2B, SandboxTypeDocker:
+	case SandboxTypeDocker:
 		client, err := r.buildClient(effective)
 		if err != nil {
 			return nil, err
@@ -248,28 +204,10 @@ func (r *tenantSandboxResolver) Resolve(
 	}
 }
 
-// buildClient constructs the provider adapter for this tenant, injecting the
-// shared transport so pooling survives per-request construction.
+// buildClient constructs a client for the selected Docker daemon.
 func (r *tenantSandboxResolver) buildClient(cfg *Config) (RemoteSandboxClient, error) {
 	switch cfg.Type {
-	case SandboxTypeCube:
-		if cfg.AllowPrivateEndpoints {
-			return NewCubeRemoteClientWithPool(cfg, r.privateGatewayTransports)
-		}
-		return NewCubeRemoteClientWithPool(cfg, r.gatewayTransports)
-	case SandboxTypeE2B:
-		// The gateway pool is used even without a gateway URL: it then keeps
-		// every request on the shared control transport, which is exactly what
-		// a plain E2B Cloud config wants.
-		if cfg.AllowPrivateEndpoints {
-			return NewE2BRemoteClientWithPool(cfg, r.privateGatewayTransports)
-		}
-		return NewE2BRemoteClientWithPool(cfg, r.gatewayTransports)
 	case SandboxTypeDocker:
-		// The docker client keeps its own pooled connection per daemon
-		// endpoint rather than using the transports above: the Engine API is
-		// reached over a unix socket as often as over TCP. It installs the
-		// same guarded dialer for TCP endpoints (see newDockerEngineClient).
 		return NewDockerRemoteClient(cfg)
 	default:
 		return nil, fmt.Errorf("sandbox: provider %q has no remote client", cfg.Type)
@@ -279,7 +217,7 @@ func (r *tenantSandboxResolver) buildClient(cfg *Config) (RemoteSandboxClient, e
 // NewRemoteClientForCheck builds a throwaway client for connectivity probes.
 // It is never cached and never handed to a manager.
 //
-// Both providers get a guarded transport. The endpoints being probed come
+// Docker enforces the outbound policy when dialing TCP endpoints. The endpoints being probed come
 // straight off an admin's unsaved form, so save-time ValidateOutboundURL has
 // not necessarily run against the address this client will actually dial, and
 // even when it has, a hostname can resolve to a public address during
@@ -289,15 +227,6 @@ func NewRemoteClientForCheck(cfg *Config) (RemoteSandboxClient, error) {
 		return nil, errors.New("sandbox: config is required")
 	}
 	switch cfg.Type {
-	case SandboxTypeCube:
-		return NewCubeRemoteClientWithPool(cfg, NewSandboxGatewayTransportPoolWithPolicy(nil,
-			OutboundURLPolicy{AllowPrivate: cfg.AllowPrivateEndpoints}))
-	case SandboxTypeE2B:
-		// Probing through the gateway pool is what makes the check meaningful
-		// for a self-hosted control plane: it exercises the same data-plane
-		// routing the resolved manager will use.
-		return NewE2BRemoteClientWithPool(cfg, NewSandboxGatewayTransportPoolWithPolicy(nil,
-			OutboundURLPolicy{AllowPrivate: cfg.AllowPrivateEndpoints}))
 	case SandboxTypeDocker:
 		if err := EnsureDockerBackendAllowed(SandboxTypeDocker); err != nil {
 			return nil, err

@@ -2,7 +2,6 @@ package types
 
 import (
 	"errors"
-	"slices"
 	"strings"
 )
 
@@ -284,20 +283,6 @@ func SandboxConfigForResponse(cfg *TenantSandboxConfig, maskSecrets bool) *Tenan
 	if !maskSecrets {
 		return &out
 	}
-	if out.Cube != nil {
-		cube := *out.Cube
-		if cube.APIKey != "" {
-			cube.APIKey = RedactedSecretPlaceholder
-		}
-		out.Cube = &cube
-	}
-	if out.E2B != nil {
-		e2b := *out.E2B
-		if e2b.APIKey != "" {
-			e2b.APIKey = RedactedSecretPlaceholder
-		}
-		out.E2B = &e2b
-	}
 	// EnvVars values are encrypted at rest and may hold credentials, so they
 	// are masked as a class rather than by name.
 	if len(out.EnvVars) > 0 {
@@ -310,37 +295,17 @@ func SandboxConfigForResponse(cfg *TenantSandboxConfig, maskSecrets bool) *Tenan
 		}
 		out.EnvVars = envVars
 	}
-	// Injected headers carry credentials, so they are masked as a class the
-	// same way EnvVars values are.
-	if out.Network != nil {
-		out.Network = out.Network.CloneWithSecrets(func(value string) string {
-			if value == "" {
-				return ""
-			}
-			return RedactedSecretPlaceholder
-		})
-	}
 	return &out
 }
 
-// Include inactive providers too. Switching one on later must never revive
-// a key copied to a different destination while that provider was inactive.
 type sandboxDestinations struct {
-	backend                        string
-	cubeAPI, cubeProxy, cubeDomain string
-	e2bAPI, e2bProxy, e2bDomain    string
-	dockerHost, dockerTLS          string
-	private                        bool
+	backend               string
+	dockerHost, dockerTLS string
+	private               bool
 }
 
 func destinationsOf(c *TenantSandboxConfig) sandboxDestinations {
 	d := sandboxDestinations{backend: c.SandboxType, private: c.AllowPrivateEndpoints}
-	if v := c.Cube; v != nil {
-		d.cubeAPI, d.cubeProxy, d.cubeDomain = v.APIURL, v.ProxyURL, v.SandboxDomain
-	}
-	if v := c.E2B; v != nil {
-		d.e2bAPI, d.e2bProxy, d.e2bDomain = v.APIURL, v.ProxyURL, v.SandboxDomain
-	}
 	if v := c.Docker; v != nil {
 		d.dockerHost, d.dockerTLS = v.Host, v.TLSCertPath
 	}
@@ -371,24 +336,6 @@ func MergeSandboxConfigForUpdate(incoming, existing *TenantSandboxConfig) (*Tena
 		return prev
 	}
 
-	if out.Cube != nil {
-		cube := *out.Cube
-		var prev CubeSandboxConfig
-		if existing != nil && existing.Cube != nil {
-			prev = *existing.Cube
-		}
-		cube.APIKey = resolve(cube.APIKey, prev.APIKey)
-		out.Cube = &cube
-	}
-	if out.E2B != nil {
-		e2b := *out.E2B
-		var prev E2BSandboxConfig
-		if existing != nil && existing.E2B != nil {
-			prev = *existing.E2B
-		}
-		e2b.APIKey = resolve(e2b.APIKey, prev.APIKey)
-		out.E2B = &e2b
-	}
 	// Only keys present in incoming survive: deleting a row in the UI must
 	// actually remove the variable rather than silently restore it.
 	if len(out.EnvVars) > 0 {
@@ -403,17 +350,10 @@ func MergeSandboxConfigForUpdate(incoming, existing *TenantSandboxConfig) (*Tena
 		out.EnvVars = envVars
 	}
 
-	// Network is an editor-owned field, so incoming decides its shape; only
-	// the credential values fall back to what is stored. Unlike SkillImage,
-	// omitting it clears it — the admin deleting every rule must stick.
 	if out.Network != nil {
-		var prev *SandboxNetworkPolicy
-		if existing != nil {
-			prev = existing.Network
-		}
-		out.Network = mergeNetworkPolicyForUpdate(out.Network, prev, resolve)
+		out.Network = out.Network.Clone()
+		out.Network.AllowPublicInbound = false
 	}
-
 	if mergeErr != nil {
 		return nil, mergeErr
 	}
@@ -455,57 +395,4 @@ func MergeSandboxConfigForUpdate(incoming, existing *TenantSandboxConfig) (*Tena
 	}
 
 	return &out, nil
-}
-
-// Only carry injected secrets across identical request scopes. In particular,
-// a rule name can be kept while changing its host or broadening its path.
-func mergeNetworkPolicyForUpdate(
-	incoming, existing *SandboxNetworkPolicy,
-	resolve func(string, string) string,
-) *SandboxNetworkPolicy {
-	out := incoming.CloneWithSecrets(func(value string) string { return value })
-	out.AllowPublicInbound = false
-	if existing == nil {
-		existing = &SandboxNetworkPolicy{}
-	}
-	for i, rule := range out.CubeRules {
-		for j, inject := range rule.Inject {
-			prev := ""
-			for _, old := range existing.CubeRules {
-				if old.Host != rule.Host || old.SNI != rule.SNI || old.Path != rule.Path ||
-					old.Scheme != rule.Scheme || old.Deny != rule.Deny || old.Audit != rule.Audit ||
-					!slices.Equal(old.Methods, rule.Methods) {
-					continue
-				}
-				for _, h := range old.Inject {
-					if h.Format == inject.Format &&
-						networkSecretKey(old.Name, h.Header) == networkSecretKey(rule.Name, inject.Header) {
-						prev = h.Secret
-					}
-				}
-			}
-			out.CubeRules[i].Inject[j].Secret = resolve(inject.Secret, prev)
-		}
-	}
-	storedE2B := make(map[string]string)
-	for _, rule := range existing.E2BHostRules {
-		for name, value := range rule.Headers {
-			storedE2B[networkSecretKey(rule.Host, name)] = value
-		}
-	}
-	for i, rule := range out.E2BHostRules {
-		for name, value := range rule.Headers {
-			prev := storedE2B[networkSecretKey(rule.Host, name)]
-			out.E2BHostRules[i].Headers[name] = resolve(value, prev)
-		}
-	}
-	return out
-}
-
-// networkSecretKey is the identity the merge uses for one injected header.
-// Parent (rule name / host) and child (header name) are trimmed and folded so
-// a whitespace or HTTP-header case change is not treated as a rename that
-// drops the stored secret.
-func networkSecretKey(parent, child string) string {
-	return strings.ToLower(strings.TrimSpace(parent)) + "\x00" + strings.ToLower(strings.TrimSpace(child))
 }

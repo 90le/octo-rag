@@ -5,9 +5,7 @@ import { useRoute, useRouter, onBeforeRouteUpdate } from 'vue-router';
 import { MessagePlugin } from "tdesign-vue-next";
 import type { SendMessageOptions } from '@/utils/questionOrigin';
 import { useSettingsStore } from '@/stores/settings';
-import { useBrowserConnectionStore } from '@/stores/browserConnection';
 import { useUIStore } from '@/stores/ui';
-import BrowserIcon from '@/components/icons/BrowserIcon.vue';
 import { useMenuStore } from '@/stores/menu';
 import { stopSession } from '@/api/chat';
 import type { SteerQueueItem } from '@/api/chat/steer';
@@ -44,7 +42,6 @@ const route = useRoute();
 const router = useRouter();
 const settingsStore = useSettingsStore();
 const mentionAuth = useAuthStore();
-const browserConnection = useBrowserConnectionStore();
 const uiStore = useUIStore();
 const orgStore = useOrganizationStore();
 const menuStore = useMenuStore();
@@ -115,14 +112,14 @@ const {
   agentMode, agentMCPSelectionMode, agentSkillsSelectionMode, isMCPAllowedByAgent, isSkillAllowedByAgent,
   isKbCompatibleWithAgent, isImageUploadEnabledByAgent, isWebSearchConfigured,
   isWebSearchReadinessKnown, showWebSearchButton, showImageUploadButton, isModelLockedByAgent,
-  isAgentEnabled, browserSourceUnavailableHint, openBrowserConnectionSettings,
-  toggleBrowserSource: toggleBrowserSourceCore, loadWebSearchConfig, loadAgents, enabledAgents,
+  isAgentEnabled,
+  loadWebSearchConfig, loadAgents, enabledAgents,
   updateAgentModeDropdownPosition, toggleAgentModeSelector: toggleAgentModeSelectorCore,
   closeAgentModeSelector, collectAgentNotReadyReasons, showAgentNotReadyMessage,
   handleAgentNotReady, handleSelectAgent: handleSelectAgentCore, handleGoToAgentSettings,
   toggleWebSearch: toggleWebSearchCore,
 } = useInputAgentState({
-  props, route, router, settingsStore, orgStore, uiStore, browserConnection,
+  props, route, router, settingsStore, orgStore, uiStore,
   chatResources, editorResources, agents, disabledOwnAgentIds, allModels, webSearchProviders,
   locale, t, MessagePlugin,
 });
@@ -233,7 +230,6 @@ const closeOtherPopups = () => {
   showModelSelector.value = false;
   showAgentModeSelector.value = false;
 };
-const toggleBrowserSource = () => toggleBrowserSourceCore(closeOtherPopups);
 const toggleWebSearch = () => toggleWebSearchCore(closeOtherPopups);
 const toggleAgentModeSelector = () => toggleAgentModeSelectorCore(() => {
   showMention.value = false;
@@ -531,12 +527,6 @@ onMounted(() => {
   window.addEventListener('blur', onVoiceWindowBlur);
   document.addEventListener('visibilitychange', onVoiceVisibilityChange);
 
-  watch(() => props.webSandboxAllowed, (allowed, _previous, onCleanup) => {
-    if (!allowed) return;
-    browserConnection.watchStatus();
-    onCleanup(() => browserConnection.unwatchStatus());
-  }, { immediate: true });
-
   initChatModelSelection();
   void Promise.all([
     loadKnowledgeBases(),
@@ -608,12 +598,6 @@ watch(() => route.params.kbId, (newKbId) => {
   if (props.embeddedMode) return;
   if (newKbId && typeof newKbId === 'string' && !selectedKbIds.value.includes(newKbId)) {
     settingsStore.addKnowledgeBase(newKbId);
-  }
-});
-
-watch(() => uiStore.showSettingsModal, (visible, prevVisible) => {
-  if (prevVisible && !visible && !props.embeddedMode && props.webSandboxAllowed) {
-    void browserConnection.refresh();
   }
 });
 
@@ -704,31 +688,6 @@ defineExpose({
               :disabled="composerLocked || isReplying" :resources="teamResources" :load-resources="loadTeamResources" />
 
             <HostApprovalModeSelect v-if="hostApprovalModeVisible && sessionId" :key="sessionId" :session-id="sessionId" />
-
-            <t-tooltip v-if="webSandboxAllowed && settingsStore.isAgentStreamMode" placement="top" theme="light"
-              :popupProps="{ overlayClassName: 'input-field-tooltip' }">
-              <template #content>
-                <div v-if="!browserConnection.knownOffline" class="browser-source-tooltip">
-                  <strong>{{ $t('localBrowser.local') }}</strong>
-                  <span>{{ $t('localBrowser.sourceHint') }}</span>
-                </div>
-                <div v-else class="tooltip-with-link">
-                  <span>{{ $t(browserSourceUnavailableHint) }}</span>
-                  <a href="#" @click.prevent="openBrowserConnectionSettings">{{ $t('localBrowser.openSettings') }}</a>
-                </div>
-              </template>
-              <button type="button" class="control-btn browser-source-btn"
-                :class="{
-                  active: settingsStore.isLocalBrowserEnabled && browserConnection.online,
-                  disabled: browserConnection.knownOffline,
-                }"
-                :aria-pressed="settingsStore.isLocalBrowserEnabled && browserConnection.online"
-                :aria-disabled="browserConnection.knownOffline"
-                :aria-label="$t('localBrowser.local')"
-                @click.stop="toggleBrowserSource">
-                <BrowserIcon class="control-icon" />
-              </button>
-            </t-tooltip>
 
             <t-tooltip v-if="showWebSearchButton" placement="top" theme="light"
               :popupProps="{ overlayClassName: 'input-field-tooltip' }">

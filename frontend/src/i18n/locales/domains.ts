@@ -61,7 +61,7 @@ export const DOMAIN_BY_NAMESPACE: Readonly<Record<string, LocaleDomain>> = {
   platformApiKeys: 'auth',
   organization: 'auth',
 
-  // chat, mentions, artifacts & local browser preview
+  // chat, mentions and artifacts
   chat: 'chat',
   chatHeader: 'chat',
   createChat: 'chat',
@@ -69,7 +69,6 @@ export const DOMAIN_BY_NAMESPACE: Readonly<Record<string, LocaleDomain>> = {
   mentionBrowser: 'chat',
   mentionDetail: 'chat',
   artifactLibrary: 'chat',
-  localBrowser: 'chat',
 
   // agents, agent editor, streaming timeline & automations
   agent: 'agent',

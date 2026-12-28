@@ -63,5 +63,5 @@ Runcrate 提供 OpenAI 兼容推理服务，默认地址 `https://api.runcrate.a
 
 ### 技能目录与沙箱执行 <a id="skills-sandbox"></a>
 
-- 沙箱后端支持 Docker、CubeSandbox 与 E2B（已移除无隔离的本地宿主机 `local` 后端）；可通过 `docker/Dockerfile.sandbox` 构建 `sandbox`、`cube`、`desktop`、`desktop-cube` 与 `office` 目标镜像，其中 `office` 用于离线受控办公文档验证与渲染。
+- 沙箱只支持 Docker，也可以禁用。`docker/Dockerfile.sandbox` 的默认目标是 `sandbox`，`office` 目标用于离线受控办公文档验证与渲染。
 - 在「工具箱 → 技能管理」上传 ZIP / `SKILL.md` 或从来源导入技能包（单包默认上限 `MAX_SKILL_BUNDLE_SIZE_MB`，支持可选 `octo-runtime.json` 运行依赖声明），安装至指定沙箱后生成快照供智能推理使用；脚本内通过 `OCTO_SKILL_DIR`（兼容 `YEWEN_SKILL_DIR` / `WEKNORA_SKILL_DIR`）访问技能目录。网页聊天侧栏支持沙箱终端与受控产物预览，Octo IM 渠道则受独立开关与无网容器锁屏障约束。

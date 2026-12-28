@@ -24,10 +24,8 @@ def render(source: str, cache_parser: bool = False) -> str:
     apt = "sed -i 's|http://deb.debian.org|http://mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list.d/debian.sources && apt-get update"
     marker = "ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo"
     rust = marker + '\nENV RUSTUP_DIST_SERVER=https://rsproxy.cn RUSTUP_UPDATE_ROOT=https://rsproxy.cn/rustup\nRUN mkdir -p /usr/local/cargo && printf \'[source.crates-io]\\nreplace-with = "rsproxy-sparse"\\n[source.rsproxy-sparse]\\nregistry = "sparse+https://rsproxy.cn/index/"\\n\' > /usr/local/cargo/config.toml'
-    # Two stages install a Rust toolchain and carry the anchor: browserskill
-    # builds its daemon and builder builds anydoc. Both need the mirrors; a
-    # count other than two means the upstream stages moved and need a review.
-    if source.count(marker) != 2 or "apt-get update" not in source:
+    # Only the builder installs Rust for AnyDoc.
+    if source.count(marker) != 1 or "apt-get update" not in source:
         raise ValueError("Upstream Dockerfile changed; review recipe before building")
     return source.replace("apt-get update", apt).replace(marker, rust)
 

@@ -1,10 +1,5 @@
 // Package sandbox: provider-neutral remote sandbox contract.
 //
-// This file introduces the RemoteSandboxClient interface and the neutral
-// data-transfer types that SessionBoundManager depends on. Concrete backends
-// (Cube, E2B, Docker) each provide an implementation
-// in a separate adapter file.
-//
 // The interface is deliberately minimal: it covers only the operations
 // SessionBoundManager and RemoteSandbox use in production today. Optional
 // provider capabilities (pause/resume, timeout refresh, metadata recovery,
@@ -25,9 +20,7 @@ import (
 type RemoteProvider = SandboxType
 
 // RemoteSandboxHandle is an opaque, provider-issued reference to a live
-// sandbox. Adapters may wrap their SDK-specific object (e.g.
-// *cubesandbox.Sandbox, *e2b.Sandbox) inside the concrete handle type; the
-// manager only reads the stable identifiers exposed here.
+// sandbox. The manager only reads the stable identifiers exposed here.
 type RemoteSandboxHandle interface {
 	// ID returns the provider-scoped sandbox identifier.
 	ID() string
@@ -51,7 +44,7 @@ type RemoteConnectRequest struct {
 }
 
 // RemoteSessionConnector connects and checks lifecycle state using the same
-// provider handle. It avoids Get (which itself connects on Cube/E2B) followed
+// provider handle. It avoids Get followed
 // by another Connect. Terminal/missing sandboxes must return classified errors;
 // transient failures must never authorize replacement of a session's sandbox.
 type RemoteSessionConnector interface {
@@ -99,8 +92,7 @@ type RemoteTimeoutPolicy struct {
 }
 
 // RemoteVolumeMount describes a volume to mount into the sandbox at creation
-// time. Both Cube and E2B support named-volume mounts, making this a
-// provider-neutral concept. Each entry references a pre-created volume by
+// time. Each entry references a pre-created volume by
 // Name and the sandbox-internal Path at which it should appear.
 type RemoteVolumeMount struct {
 	// Name identifies the volume. Required.
@@ -139,45 +131,17 @@ type RemoteCreateRequest struct {
 
 	// VolumeMounts specifies volumes to mount into the sandbox at creation
 	// time. Optional. When non-empty, the adapter maps each entry to the
-	// provider-native volume mount API (e2b.VolumeMount for E2B, etc.).
+	// provider-native volume mount API.
 	VolumeMounts []RemoteVolumeMount
 }
 
-// RemoteNetworkPolicy is the provider-neutral outbound-network policy for a
-// new sandbox. The fields both Cube and E2B accept are shared; the two L7
-// extensions they do not share are carried here as separate slices rather
-// than merged, because their shapes have nothing in common. Each adapter
-// consumes its own and ignores the other's. Extensions with no admin-facing
-// surface yet (egress proxies, masked host names) still stay in the adapters.
-//
-// Field semantics match the underlying providers:
-//
-//   - AllowInternetAccess: top-level egress switch. Both adapters materialise
-//     nil as true rather than leaving it unset, because the provider default
-//     is the template's rather than the protocol's. ResolveEffectiveConfig
-//     always fills it, so nil reaches an adapter only from a hand-built
-//     Config. When false the sandbox has no default egress; specific hosts
-//     must appear in AllowOut.
-//   - AllowPublicTraffic: whether the sandbox is reachable from the public
-//     internet by URL. ResolveEffectiveConfig always sets this to false
-//     (credential required). nil reaches an adapter only from a hand-built
-//     Config and is materialised as false there too. true is leftover for
-//     tests; production create never sends it.
-//   - AllowOut / DenyOut: CIDR blocks or domain names. Cube treats these as
-//     L3/L4 filters; E2B applies domain-level filtering only on HTTP(S).
-//     Both providers require that specific domain allow-lists be paired
-//     with a deny-all; types.ValidateSandboxNetworkPolicy enforces that at
-//     save time, so the adapters never see the provider-native error.
+// RemoteNetworkPolicy carries the Docker egress switch and legacy binding metadata.
+// Public inbound access is always disabled. Docker rejects per-target rules.
 type RemoteNetworkPolicy struct {
 	AllowInternetAccess *bool
 	AllowPublicTraffic  *bool
 	AllowOut            []string
 	DenyOut             []string
-	// CubeRules / E2BHostRules are the provider-specific L7 extensions. Each
-	// adapter consumes its own and ignores the other's, so this type stays a
-	// superset rather than a lowest common denominator.
-	CubeRules    []RemoteCubeEgressRule
-	E2BHostRules []RemoteE2BHostRule
 }
 
 // DeniesEgressByDefault reports whether outbound traffic falls back to deny,
@@ -196,8 +160,7 @@ func (p RemoteNetworkPolicy) DeniesEgressByDefault() bool {
 }
 
 // RemoteInboundTokenCarrier is implemented by handles whose provider issues
-// a per-sandbox inbound traffic token. Cube and E2B always do; Docker does
-// not. It is an optional capability in the same spirit as RemoteSnapshotManager.
+// a per-sandbox inbound traffic token. Docker does not. It is an optional capability in the same spirit as RemoteSnapshotManager.
 type RemoteInboundTokenCarrier interface {
 	TrafficAccessToken() string
 }
@@ -211,37 +174,6 @@ func InboundTokenOf(handle RemoteSandboxHandle) string {
 		return ""
 	}
 	return carrier.TrafficAccessToken()
-}
-
-// RemoteCubeEgressRule is one CubeEgress L7 rule in neutral form. Allow is
-// phrased positively here even though the stored config says Deny: adapters
-// map onto provider payloads whose field is also an allow flag, and having
-// the negation happen exactly once (in ResolveEffectiveConfig) is what keeps
-// a double negative from creeping in.
-type RemoteCubeEgressRule struct {
-	Name    string
-	Scheme  string
-	SNI     string
-	Host    string
-	Methods []string
-	Path    string
-	Allow   bool
-	Audit   string
-	Inject  []RemoteHeaderInject
-}
-
-// RemoteHeaderInject is one credential header injected by the egress proxy.
-// Format defaults to "${SECRET}" provider-side when empty.
-type RemoteHeaderInject struct {
-	Header string
-	Secret string
-	Format string
-}
-
-// RemoteE2BHostRule is one E2B per-host request transform.
-type RemoteE2BHostRule struct {
-	Host    string
-	Headers map[string]string
 }
 
 // RemoteSandboxSummary is the neutral view of a sandbox listing / probe.
@@ -345,8 +277,7 @@ type RemoteExecRequest struct {
 	WorkDir string
 
 	// User is the OS user the process runs as. Empty means "provider
-	// default". Both backends support selecting it (E2B WithUser, Cube
-	// CommandOptions.User).
+	// default".
 	//
 	// The default is root: each chat session owns its own sandbox
 	// (one-session-one-sandbox, single tenant), so there is no shared-volume
@@ -367,7 +298,7 @@ type RemoteExecRequest struct {
 // for an agent that installs packages and writes wherever it needs. The
 // adapters resolve an empty request user to this constant, independent of
 // the image USER. The image retains a "user" compatibility account for
-// E2B/Cube tooling that explicitly selects it.
+// tooling that explicitly selects it.
 const DefaultSandboxExecUser = "root"
 
 // RemoteExecResult is the neutral shape returned by Exec.
@@ -445,7 +376,7 @@ type RemoteSandboxCapabilities struct {
 
 	// SupportsSnapshots reports whether the provider can snapshot a running
 	// sandbox into a reusable image. Snapshot IDs double as template IDs on
-	// Cube, E2B, and Docker, which is what makes skill images work.
+	// Docker, which is what makes skill images work.
 	SupportsSnapshots bool
 
 	// SupportsVolumes is true when the provider can mount a named volume into
@@ -460,17 +391,12 @@ type RemoteSandboxCapabilities struct {
 	// failing after the WebSocket is upgraded.
 	SupportsTerminals bool
 
-	// SupportsDesktop is true when the provider can relay a WebSocket to a
-	// non-envd data-plane port inside the sandbox, which is what the VNC
-	// desktop needs (websockify on 6080). It is separate from
-	// SupportsTerminals: the terminal rides envd's PTY service, the desktop
-	// rides a raw port through the gateway. Docker is false — not because it
-	// cannot, but because it is not scheduled.
+	// Reserved for the session manager. Docker never advertises it.
 	SupportsDesktop bool
 }
 
 // RemoteSandboxClient is the contract SessionBoundManager talks to. All
-// backends (Cube, E2B, ...) must satisfy this interface via a thin adapter.
+// backends must satisfy this interface via a thin adapter.
 //
 // Concurrency: implementations MUST be safe for concurrent use.
 //
@@ -545,8 +471,7 @@ func cloneMetadata(source map[string]string) map[string]string {
 }
 
 // RemoteSnapshotRef identifies one provider-side snapshot. ID can be passed
-// straight back as RemoteCreateRequest.TemplateID: Cube and E2B store
-// snapshots as templates, and Docker stores them as local image tags.
+// straight back as RemoteCreateRequest.TemplateID for a local Docker image.
 type RemoteSnapshotRef struct {
 	ID    string
 	Names []string

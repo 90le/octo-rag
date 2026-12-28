@@ -33,7 +33,7 @@ export default {
   toolbox: {
     unavailable: '当前空间暂无可用的工具。',
     title: '工具箱',
-    description: '管理智能体可用的技能、外部工具和浏览器连接。'
+    description: '管理智能体可用的技能和外部工具。'
   },
   resourceSort: {
     title: '排序',

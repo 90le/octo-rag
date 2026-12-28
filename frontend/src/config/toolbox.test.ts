@@ -16,7 +16,7 @@ const access = (role: string | null, unsupported: string[] = [], superuser = fal
 })
 
 test('toolbox contains only the agreed tools; infrastructure and secrets stay in settings', () => {
-  assert.deepEqual(TOOLBOX_ITEMS.map((item) => item.key), ['skills', 'mcp', 'browserconnection'])
+  assert.deepEqual(TOOLBOX_ITEMS.map((item) => item.key), ['skills', 'mcp'])
   const lookup = (key: string) => key.split('.').reduce<any>((node, part) => node?.[part], zhCN)
   for (const item of TOOLBOX_ITEMS) {
     for (const key of [item.title, item.description, 'help' in item ? item.help : undefined,
@@ -33,7 +33,6 @@ test('toolbox preserves role and deployment gates, including workspace switches'
   for (const role of ['viewer', 'contributor']) {
     assert.equal(canAccessToolboxSection('skills', access(role)), false)
     assert.equal(canAccessToolboxSection('mcp', access(role)), false)
-    assert.equal(canAccessToolboxSection('browserconnection', access(role)), true)
   }
   assert.equal(canAccessToolboxSection('skills', access('admin')), true)
   assert.equal(canAccessToolboxSection('skills', access('owner', ['settings.sandbox'])), false)
@@ -52,8 +51,8 @@ test('skill shortcut retains its target sandbox without leaking it to other tool
   assert.deepEqual(toolboxLocation('skills', 'sandbox-123'), {
     path: '/platform/toolbox/skills', query: { sandboxId: 'sandbox-123' },
   })
-  assert.deepEqual(toolboxLocation('browserconnection', 'sandbox-123'), {
-    path: '/platform/toolbox/browserconnection', query: {},
+  assert.deepEqual(toolboxLocation('mcp', 'sandbox-123'), {
+    path: '/platform/toolbox/mcp', query: {},
   })
   assert.deepEqual(toolboxLocation(), { path: '/platform/toolbox', query: {} })
 })
@@ -85,7 +84,7 @@ test('legacy shortcuts close settings and route to the selected tool and sandbox
 })
 
 test('settings no longer render moved panels, and old bookmarks reach toolbox', () => {
-  for (const component of ['SkillSettings', 'McpSettings', 'BrowserConnectionSettings']) {
+  for (const component of ['SkillSettings', 'McpSettings']) {
     assert.equal(settings.includes(`<${component}`), false)
   }
   for (const item of TOOLBOX_ITEMS) {

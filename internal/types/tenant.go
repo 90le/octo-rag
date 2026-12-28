@@ -647,7 +647,7 @@ type TenantSandboxConfig struct {
 	// Empty keeps the backend available only for explicit selection.
 	ManagedProfile string `json:"managed_profile,omitempty"`
 
-	// SandboxType is cube, e2b, or docker; disabled is the hidden policy row.
+	// SandboxType is docker; disabled is the hidden policy row.
 	SandboxType string `json:"sandbox_type,omitempty"`
 
 	// ── 通用配置（跨后端生效）──────────────────────────────────
@@ -656,19 +656,12 @@ type TenantSandboxConfig struct {
 	// program's built-in default.
 	DefaultTimeoutSec int `json:"default_timeout_sec,omitempty"`
 
-	// TerminalIdleDisconnectSec is how long an interactive terminal or
-	// desktop may go without user activity before Octo closes the
-	// connection so the sandbox can pause on its provider TTL. Terminal
-	// counts keystrokes and PTY output; desktop counts mouse and keyboard.
+	// TerminalIdleDisconnectSec bounds an idle interactive terminal.
 	// 0 uses the built-in default (15 minutes). Not an identity field.
 	TerminalIdleDisconnectSec int `json:"terminal_idle_disconnect_sec,omitempty"`
 
-	// DesktopEnabled declares that this config's base template is a desktop
-	// image (XFCE + x11vnc + websockify). It is NOT a second template: a
-	// config has exactly one boot target, and skill snapshots stack on top of
-	// this base generation after generation. Flipping it changes the base, so
-	// any installed skills must be rebuilt from the new one.
-	DesktopEnabled bool `json:"desktop_enabled,omitempty"`
+	// Retained for IM to reject legacy desktop configurations. Never enables a runtime.
+	DesktopEnabled bool `json:"desktop_enabled,omitempty" swaggerignore:"true"`
 
 	// AllowPrivateEndpoints permits this workspace config to reach RFC1918 or
 	// loopback cluster endpoints. Link-local/cloud-metadata addresses remain
@@ -722,57 +715,7 @@ type TenantSandboxConfig struct {
 
 	// ── 后端专属配置（同一时刻只有一个生效，由 SandboxType 决定）───
 
-	Cube   *CubeSandboxConfig   `json:"cube,omitempty"`
-	E2B    *E2BSandboxConfig    `json:"e2b,omitempty"`
 	Docker *DockerSandboxConfig `json:"docker,omitempty"`
-}
-
-// CubeSandboxConfig addresses one CubeSandbox deployment. APIURL, ProxyURL,
-// SandboxDomain and TemplateID are all required; APIKey is optional because the
-// common single-node setup runs unauthenticated.
-type CubeSandboxConfig struct {
-	APIURL        string `json:"api_url,omitempty"`
-	ProxyURL      string `json:"proxy_url,omitempty"`
-	SandboxDomain string `json:"sandbox_domain,omitempty"`
-	APIKey        string `json:"api_key,omitempty"` // 加密
-	TemplateID    string `json:"template_id,omitempty"`
-
-	// HTTPTimeoutSec bounds each HTTP call to the sandbox control plane.
-	// 0 means use the built-in default (30s), never the deployment's value.
-	HTTPTimeoutSec int `json:"http_timeout_sec,omitempty"`
-
-	CubeSandboxTTLSeconds int `json:"cube_sandbox_ttl_seconds,omitempty"`
-
-	// DNSServers are Cube template nameserver IPs. Empty uses Cubelet's default.
-	DNSServers []string `json:"dns_servers,omitempty"`
-}
-
-// E2BSandboxConfig addresses one E2B-protocol control plane: E2B Cloud, a
-// self-hosted E2B Infrastructure, or any E2B-compatible implementation
-// (CubeSandbox, Agent-Sandbox, …). APIKey and TemplateID are required; APIURL
-// and SandboxDomain are optional because go-e2b resolves both on its own when
-// they are empty.
-type E2BSandboxConfig struct {
-	APIURL        string `json:"api_url,omitempty"`
-	SandboxDomain string `json:"sandbox_domain,omitempty"`
-	APIKey        string `json:"api_key,omitempty"` // 加密
-	TemplateID    string `json:"template_id,omitempty"`
-
-	// ProxyURL is the data-plane gateway that fronts envd. E2B Cloud resolves
-	// "<port>-<sandboxID>.<sandbox_domain>" through public DNS and TLS, so it
-	// needs no value here. Self-hosted E2B-compatible control planes usually
-	// serve every sandbox from one gateway address and expect the sandbox
-	// authority in the Host header; setting this makes Octo dial the
-	// gateway directly instead of requiring wildcard DNS and a certificate
-	// for the sandbox domain. An "http://" gateway also downgrades the
-	// data-plane scheme, which the E2B SDK otherwise pins to https.
-	ProxyURL string `json:"proxy_url,omitempty"`
-
-	// HTTPTimeoutSec bounds each HTTP call to the sandbox control plane.
-	// 0 means use the built-in default (30s), never the deployment's value.
-	HTTPTimeoutSec int `json:"http_timeout_sec,omitempty"`
-
-	E2BSandboxTTLSeconds int `json:"e2b_sandbox_ttl_seconds,omitempty"`
 }
 
 // DockerSandboxConfig addresses one Docker daemon. Image is required and plays
@@ -825,11 +768,7 @@ type DockerSandboxConfig struct {
 	HTTPTimeoutSec int `json:"http_timeout_sec,omitempty"`
 }
 
-// VolumeMountConfig configures a shared volume mount into every sandbox
-// created for this tenant. Currently implemented for E2B volumes (used to
-// share tenant-installed skills across sandbox sessions), but the schema is
-// intentionally skill-agnostic so it can serve other volume-based use cases
-// in the future.
+// VolumeMountConfig preserves previously stored volume metadata.
 type VolumeMountConfig struct {
 	// Enabled toggles the volume mount for this tenant.
 	Enabled bool `json:"enabled"`
@@ -838,7 +777,7 @@ type VolumeMountConfig struct {
 	// Default: /weknora/tenant/skills (customizable per use case).
 	MountPath string `json:"mount_path,omitempty"`
 
-	// Provider identifies the volume backend. Currently "e2b" or "cube".
+	// Provider identifies the legacy volume backend.
 	Provider string `json:"provider,omitempty"`
 
 	// VolumeID is the provider-specific volume identifier, populated after
@@ -907,7 +846,7 @@ type SkillImageConfig struct {
 }
 
 // Value implements the driver.Valuer interface. Every secret-bearing field
-// (Cube.APIKey, E2B.APIKey, all EnvVars values, and injected header values) is
+// (each environment variable value) is
 // encrypted before persisting. EnvVars are included because environment
 // variables routinely carry credentials, and their values are handed to tenant
 // scripts verbatim. The receiver is never mutated: nested structs and the map
@@ -930,16 +869,6 @@ func (c *TenantSandboxConfig) Value() (driver.Value, error) {
 		return encrypted
 	}
 
-	if c.Cube != nil {
-		cube := *c.Cube
-		cube.APIKey = encrypt(cube.APIKey)
-		cp.Cube = &cube
-	}
-	if c.E2B != nil {
-		e2b := *c.E2B
-		e2b.APIKey = encrypt(e2b.APIKey)
-		cp.E2B = &e2b
-	}
 	// Keys stay readable so operators can still see which variables are set.
 	if len(c.EnvVars) > 0 {
 		envVars := make(map[string]string, len(c.EnvVars))
@@ -947,11 +876,6 @@ func (c *TenantSandboxConfig) Value() (driver.Value, error) {
 			envVars[name] = encrypt(value)
 		}
 		cp.EnvVars = envVars
-	}
-	// Injected headers are the sandbox-side way to call an API without the
-	// credential ever entering the sandbox, so their values are secrets.
-	if c.Network != nil {
-		cp.Network = c.Network.CloneWithSecrets(encrypt)
 	}
 
 	return json.Marshal(&cp)
@@ -985,21 +909,8 @@ func (c *TenantSandboxConfig) Scan(value interface{}) error {
 		return ""
 	}
 
-	if c.Cube != nil {
-		c.Cube.APIKey = decrypt(c.Cube.APIKey, "cube.api_key")
-	}
-	if c.E2B != nil {
-		c.E2B.APIKey = decrypt(c.E2B.APIKey, "e2b.api_key")
-	}
 	for name, stored := range c.EnvVars {
 		c.EnvVars[name] = decrypt(stored, "env_vars."+name)
-	}
-	if c.Network != nil {
-		// CloneWithSecrets has no rule/header context, so rotated-key failures
-		// share one label rather than identifying the individual credential.
-		c.Network = c.Network.CloneWithSecrets(func(stored string) string {
-			return decrypt(stored, "network.injected_header")
-		})
 	}
 
 	return nil

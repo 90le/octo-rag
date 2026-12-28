@@ -203,7 +203,6 @@
                 </div>
             </div>
             <div v-if="!embeddedMode" class="chat_overlays">
-                <BrowserTaskPreview v-if="webSandboxAllowed" :key="session_id" :session-id="session_id" />
                 <ChatQuestionMinimap :scroll-container="scrollContainer" :messages="messagesList"
                     @jump="jumpToQuestion" />
             </div>
@@ -280,7 +279,6 @@ import { useMenuStore } from '@/stores/menu';
 import { useSettingsStore, type SessionLastRequestStatePayload } from '@/stores/settings';
 import { useAuthStore } from '@/stores/auth';
 import { matchesTeamSend, teamSessionAllowed } from '@/utils/agentTeam';
-import { useBrowserConnectionStore } from '@/stores/browserConnection';
 import { MessagePlugin } from 'tdesign-vue-next';
 import { useI18n } from 'vue-i18n';
 import { useUIStore } from '@/stores/ui';
@@ -317,7 +315,6 @@ import { useAssistantPageContext } from '@/composables/useAssistantPageContext';
 import { respondToPageAction } from '@/utils/pageActionResponder';
 import { provideChatSandboxPanel } from '@/composables/useChatSandboxPanel';
 import SandboxSidePanel from '@/components/chat/SandboxSidePanel.vue';
-import BrowserTaskPreview from './components/BrowserTaskPreview.vue';
 import PendingPromptDock from './components/PendingPromptDock.vue';
 import BackgroundWorkChip from './components/BackgroundWorkChip.vue';
 import BackgroundWorkResults from './components/BackgroundWorkResults.vue';
@@ -2053,7 +2050,6 @@ const sendMsg = async (
         agent_id: selectedAgentId,
         agent_source_tenant_id: selectedAgentSourceTenantId,
         web_search_enabled: webSearchEnabled,
-        local_browser_enabled: !props.embeddedMode && agentEnabled && webSandboxAllowed.value && useSettingsStoreInstance.isLocalBrowserEnabled && !useBrowserConnectionStore().knownOffline,
         summary_model_id: modelId,
         reasoning_effort: reasoningEffort,
         mcp_service_ids: requestMcpServiceIds,
@@ -2568,10 +2564,6 @@ onBeforeRouteUpdate((to, from, next) => {
     position: absolute;
     inset: 0 0 var(--chat-composer-height, 0px);
     pointer-events: none;
-
-    :deep(.browser-task-preview) {
-        pointer-events: auto;
-    }
 }
 
 .scroll-to-bottom-btn {

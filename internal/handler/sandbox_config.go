@@ -35,8 +35,6 @@ type sandboxTemplateQueryRequest struct {
 	ConfigID        string                     `json:"config_id,omitempty"`
 	EnsureStandard  bool                       `json:"ensure_standard"`
 	ReplaceStandard bool                       `json:"replace_standard"`
-	EnsureDesktop   bool                       `json:"ensure_desktop"`
-	ReplaceDesktop  bool                       `json:"replace_desktop"`
 }
 
 // QueryTemplates returns the templates visible through an unsaved workspace
@@ -59,8 +57,6 @@ func (h *SandboxConfigHandler) QueryTemplates(c *gin.Context) {
 			ConfigID:        req.ConfigID,
 			EnsureStandard:  req.EnsureStandard,
 			ReplaceStandard: req.ReplaceStandard,
-			EnsureDesktop:   req.EnsureDesktop,
-			ReplaceDesktop:  req.ReplaceDesktop,
 		})
 	if err != nil {
 		if respondSandboxConfigRefusal(c, err) {

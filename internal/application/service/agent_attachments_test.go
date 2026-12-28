@@ -119,7 +119,7 @@ func TestStageSessionAttachmentsWritesParsedTextBesideBinary(t *testing.T) {
 		Status: types.TemporaryDocumentStatusReady, Content: "# Report\nparsed text",
 		ExpiresAt: time.Now().Add(time.Hour),
 	}).Error)
-	manager := &stagingSandboxManager{sandboxType: sandbox.SandboxTypeCube}
+	manager := &stagingSandboxManager{sandboxType: sandbox.SandboxTypeDocker}
 	service := &agentService{
 		db:              db,
 		sandboxMgr:      manager,
@@ -310,7 +310,7 @@ func TestStageSessionAttachmentsRoutesUnparsedDocumentsToAttachmentPath(t *testi
 		FileName: "brief.docx", FileType: ".docx", FileSize: 4,
 		Status: types.TemporaryDocumentStatusProcessing, ExpiresAt: time.Now().Add(time.Hour),
 	}).Error)
-	manager := &stagingSandboxManager{sandboxType: sandbox.SandboxTypeCube}
+	manager := &stagingSandboxManager{sandboxType: sandbox.SandboxTypeDocker}
 	service := &agentService{
 		db:              db,
 		sandboxMgr:      manager,
@@ -341,7 +341,7 @@ func TestStageSessionAttachmentsSkipsParsedTextForPlainText(t *testing.T) {
 		FileName: "notes.md", FileType: ".md", FileSize: 5,
 		Status: types.TemporaryDocumentStatusReady, Content: "notes", ExpiresAt: time.Now().Add(time.Hour),
 	}).Error)
-	manager := &stagingSandboxManager{sandboxType: sandbox.SandboxTypeCube}
+	manager := &stagingSandboxManager{sandboxType: sandbox.SandboxTypeDocker}
 	service := &agentService{
 		db:              db,
 		sandboxMgr:      manager,
@@ -417,7 +417,7 @@ func TestAttachmentReadSyncsNewlyReadyTextAndReusesImageObservation(t *testing.T
 	require.NoError(t, db.AutoMigrate(&types.Message{}))
 	items := types.MessageAttachments{{ID: doc.ID, FileName: doc.FileName, FileType: doc.FileType, FileSize: 7}}
 	require.NoError(t, db.Create(&types.Message{SessionID: "session-1", Role: "user", Attachments: items}).Error)
-	manager := &stagingSandboxManager{sandboxType: sandbox.SandboxTypeCube}
+	manager := &stagingSandboxManager{sandboxType: sandbox.SandboxTypeDocker}
 	var pngData bytes.Buffer
 	require.NoError(t, png.Encode(&pngData, image.NewRGBA(image.Rect(0, 0, 2, 2))))
 	files := &stagingFileService{files: map[string][]byte{

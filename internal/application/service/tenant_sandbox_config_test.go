@@ -29,211 +29,25 @@ import (
 // under test is wired the way production wires it.
 func testGlobalSandboxConfig() *sandbox.Config {
 	cfg := sandbox.DefaultConfig()
-	cfg.Type = sandbox.SandboxTypeE2B
-	cfg.E2BAPIURL = "https://api.e2b.app"
-	cfg.E2BSandboxDomain = "e2b.app"
-	cfg.E2BAPIKey = "global-key"
-	cfg.E2BTemplate = "global-template"
+	cfg.Type = sandbox.SandboxTypeDocker
 	return cfg
 }
 
-func TestSandboxConfigHasSecretsIncludesInjectedHeaders(t *testing.T) {
-	cfg := &types.TenantSandboxConfig{
-		Network: &types.SandboxNetworkPolicy{
-			CubeRules: []types.CubeEgressRule{{
-				Inject: []types.CubeHeaderInject{{Secret: "cube-secret"}},
-			}},
-		},
-	}
-	require.True(t, sandboxConfigHasSecrets(cfg))
-
-	cfg.Network.CubeRules = nil
-	cfg.Network.E2BHostRules = []types.E2BHostRule{{
-		Headers: map[string]string{"X-Key": "e2b-secret"},
-	}}
-	require.True(t, sandboxConfigHasSecrets(cfg))
-
-	cfg.Network = &types.SandboxNetworkPolicy{
-		DenyEgressByDefault: true,
-		CubeRules: []types.CubeEgressRule{{
-			Inject: []types.CubeHeaderInject{{Header: "X-Key"}},
-		}},
-	}
-	require.False(t, sandboxConfigHasSecrets(cfg))
-}
-
-func e2bCfg(key, url, domain, template string, ttl int) *types.TenantSandboxConfig {
-	return &types.TenantSandboxConfig{
-		SandboxType: "e2b",
-		E2B: &types.E2BSandboxConfig{
-			APIKey: key, APIURL: url, SandboxDomain: domain, TemplateID: template,
-			E2BSandboxTTLSeconds: ttl,
-		},
-	}
-}
-
-func cubeCfg(key, apiURL, proxyURL, domain string) *types.TenantSandboxConfig {
-	return &types.TenantSandboxConfig{
-		SandboxType: "cube",
-		Cube: &types.CubeSandboxConfig{
-			APIKey: key, APIURL: apiURL, ProxyURL: proxyURL, SandboxDomain: domain,
-		},
-	}
+func testDockerCfg(certs, image string, ttl int) *types.TenantSandboxConfig {
+	return &types.TenantSandboxConfig{SandboxType: "docker", Docker: &types.DockerSandboxConfig{Image: image, Host: "unix:///var/run/docker.sock", TLSCertPath: certs, IdleTTLSeconds: ttl}}
 }
 
 func TestSandboxIdentityChanged(t *testing.T) {
-	tests := []struct {
-		name     string
-		old, new *types.TenantSandboxConfig
-		want     bool
-	}{
-		// Control plane: losing these loses the ability to clean up, and the
-		// leak bills forever.
-		{
-			name: "api key rotation changes identity",
-			old:  e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300),
-			new:  e2bCfg("key-b", "https://api.e2b.app", "e2b.app", "t1", 300),
-			want: true,
-		},
-		{
-			name: "endpoint change changes identity",
-			old:  e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300),
-			new:  e2bCfg("key-a", "https://self.hosted", "e2b.app", "t1", 300),
-			want: true,
-		},
-		{
-			name: "provider switch changes identity",
-			old:  e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300),
-			new:  cubeCfg("key-a", "https://cube.example.com", "https://proxy.example.com", "cube.app"),
-			want: true,
-		},
-		// Data plane: the control plane still works so cleanup stays possible,
-		// but every envd request now goes to the wrong host, so every live
-		// session on this config fails at once.
-		{
-			name: "e2b sandbox domain change strands live sessions",
-			old:  e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300),
-			new:  e2bCfg("key-a", "https://api.e2b.app", "e2b.dev", "t1", 300),
-			want: true,
-		},
-		{
-			name: "cube proxy url change strands live sessions",
-			old:  cubeCfg("key-a", "https://cube.example.com", "https://proxy.example.com", "cube.app"),
-			new:  cubeCfg("key-a", "https://cube.example.com", "https://proxy2.example.com", "cube.app"),
-			want: true,
-		},
-		{
-			name: "cube sandbox domain change strands live sessions",
-			old:  cubeCfg("key-a", "https://cube.example.com", "https://proxy.example.com", "cube.app"),
-			new:  cubeCfg("key-a", "https://cube.example.com", "https://proxy.example.com", "cube2.app"),
-			want: true,
-		},
-		// Not identity changes: these only shape FUTURE sandboxes, so refusing
-		// them would be pure friction.
-		{
-			name: "template change only affects future sandboxes",
-			old:  e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300),
-			new:  e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t2", 300),
-			want: false,
-		},
-		{
-			name: "ttl change is not an identity change",
-			old:  e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300),
-			new:  e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 900),
-			want: false,
-		},
-		{
-			name: "cube dns change only affects future templates",
-			old:  cubeCfg("key-a", "https://cube.example.com", "https://proxy.example.com", "cube.app"),
-			new: func() *types.TenantSandboxConfig {
-				cfg := cubeCfg("key-a", "https://cube.example.com", "https://proxy.example.com", "cube.app")
-				cfg.Cube.DNSServers = []string{"8.8.8.8"}
-				return cfg
-			}(),
-			want: false,
-		},
-		{
-			name: "private endpoint policy changes transport identity",
-			old:  e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300),
-			new: func() *types.TenantSandboxConfig {
-				cfg := e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300)
-				cfg.AllowPrivateEndpoints = true
-				return cfg
-			}(),
-			want: true,
-		},
-		{
-			// Nothing is inherited, so filling in an endpoint that was blank
-			// really does re-point the config at a different account.
-			name: "filling in a blank endpoint changes identity",
-			old: &types.TenantSandboxConfig{
-				SandboxType: "e2b",
-				E2B:         &types.E2BSandboxConfig{APIKey: "key-a"},
-			},
-			new:  e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 0),
-			want: true,
-		},
-		{
-			// Only the ACTIVE provider's fields describe where the sandboxes
-			// are; a leftover sub-struct from an earlier switch must not count.
-			name: "inactive provider fields are ignored",
-			old: &types.TenantSandboxConfig{
-				SandboxType: "e2b",
-				E2B:         &types.E2BSandboxConfig{APIKey: "key-a"},
-				Cube:        &types.CubeSandboxConfig{APIKey: "stale-a"},
-			},
-			new: &types.TenantSandboxConfig{
-				SandboxType: "e2b",
-				E2B:         &types.E2BSandboxConfig{APIKey: "key-a"},
-				Cube:        &types.CubeSandboxConfig{APIKey: "stale-b"},
-			},
-			want: false,
-		},
-		{
-			name: "no previous config means nothing to strand",
-			old:  nil,
-			new:  e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300),
-			want: false,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, SandboxIdentityChanged(tt.old, tt.new))
-		})
-	}
+	base := testDockerCfg("a", "base", 300)
+	require.False(t, SandboxIdentityChanged(base, testDockerCfg("a", "other", 900)))
+	require.True(t, SandboxIdentityChanged(base, testDockerCfg("b", "base", 300)))
+	changed := testDockerCfg("a", "base", 300)
+	changed.Docker.Host = "unix:///other.sock"
+	require.True(t, SandboxIdentityChanged(base, changed))
+	require.False(t, SandboxIdentityChanged(nil, base))
+	require.True(t, SandboxIdentityChanged(base, nil))
 }
 
-// The UI never sends the real API key back - it echoes a mask. Comparing the
-// incoming payload directly would therefore report an identity change on EVERY
-// save and make the config permanently uneditable. This pins the required
-// ordering: merge first, judge second.
-func TestSandboxIdentityChangedAfterMaskMerge(t *testing.T) {
-	stored := e2bCfg("real-key", "https://api.e2b.app", "e2b.app", "t1", 300)
-	incoming := e2bCfg(types.RedactedSecretPlaceholder, "https://api.e2b.app", "e2b.app", "t1", 300)
-
-	merged, err := types.MergeSandboxConfigForUpdate(incoming, stored)
-	require.NoError(t, err)
-
-	require.False(t,
-		SandboxIdentityChanged(stored, merged),
-		"a masked key that merges back to the stored one is not a rotation")
-}
-
-// An admin re-points a config precisely because its old endpoint died, so the
-// verdict must not depend on that endpoint being reachable or even resolvable.
-// Routing this through the SSRF-guarding resolver would lock the config down at
-// the worst possible moment.
-func TestSandboxIdentityChangedJudgesUnreachableOldEndpoint(t *testing.T) {
-	dead := cubeCfg("key-a", "https://decommissioned.invalid", "https://proxy.invalid", "cube.app")
-	live := cubeCfg("key-a", "https://cube.example.com", "https://proxy.invalid", "cube.app")
-
-	require.True(t, SandboxIdentityChanged(dead, live))
-	require.False(t, SandboxIdentityChanged(dead, dead))
-}
-
-// fakeConfigRepo records cordon transitions so tests can assert the sequence
-// that prevents old credentials from being overwritten while they still own
-// provider resources.
 type fakeConfigRepo struct {
 	entity *types.TenantSandboxConfigEntity
 	policy *types.TenantSandboxConfigEntity
@@ -355,19 +169,15 @@ func (s stubAgentRepo) ListNamesBySandboxConfigID(
 }
 
 type stubProviderClient struct {
-	inventories    [][]sandbox.RemoteSandboxSummary
-	templates      []sandbox.RemoteTemplate
-	ensured        *sandbox.RemoteTemplate
-	ensuredDesktop *sandbox.RemoteTemplate
+	inventories [][]sandbox.RemoteSandboxSummary
+	templates   []sandbox.RemoteTemplate
+	ensured     *sandbox.RemoteTemplate
 	// ensureDelay widens the window in which concurrent provisioning requests
 	// overlap, which is the only way to observe whether they were collapsed.
-	ensureDelay      time.Duration
-	ensureDesktopErr error
+	ensureDelay time.Duration
 
-	ensureCalls         atomic.Int32
-	ensureDesktopCalls  atomic.Int32
-	replaceCalls        atomic.Int32
-	replaceDesktopCalls atomic.Int32
+	ensureCalls  atomic.Int32
+	replaceCalls atomic.Int32
 
 	listCalls        int
 	deleted          []string
@@ -402,45 +212,6 @@ func (s *stubProviderClient) ReplaceStandardTemplate(ctx context.Context) (*sand
 		return &copyTpl, nil
 	}
 	return s.EnsureStandardTemplate(ctx)
-}
-
-func (s *stubProviderClient) EnsureDesktopTemplate(context.Context) (*sandbox.RemoteTemplate, error) {
-	s.ensureDesktopCalls.Add(1)
-	if s.ensureDelay > 0 {
-		time.Sleep(s.ensureDelay)
-	}
-	if s.ensureDesktopErr != nil {
-		return nil, s.ensureDesktopErr
-	}
-	if s.ensuredDesktop != nil {
-		copyTpl := *s.ensuredDesktop
-		return &copyTpl, nil
-	}
-	return &sandbox.RemoteTemplate{ID: "tpl-desktop", Name: "weknora-desktop", Status: "building", Desktop: true}, nil
-}
-
-func (s *stubProviderClient) ReplaceDesktopTemplate(ctx context.Context) (*sandbox.RemoteTemplate, error) {
-	s.replaceDesktopCalls.Add(1)
-	if s.ensureDelay > 0 {
-		time.Sleep(s.ensureDelay)
-	}
-	if s.ensureDesktopErr != nil {
-		return nil, s.ensureDesktopErr
-	}
-	if s.ensuredDesktop != nil {
-		copyTpl := *s.ensuredDesktop
-		return &copyTpl, nil
-	}
-	return s.EnsureDesktopTemplate(ctx)
-}
-
-func (s *stubProviderClient) DeleteSupersededDesktopTemplates(_ context.Context, keepID string) error {
-	for _, item := range s.templates {
-		if item.Desktop && item.ID != "" && item.ID != keepID {
-			s.deletedTemplates = append(s.deletedTemplates, item.ID)
-		}
-	}
-	return nil
 }
 
 func (s *stubProviderClient) DeleteSupersededStandardTemplates(_ context.Context, keepID string) error {
@@ -479,6 +250,7 @@ func newTestConfigService(
 	agents stubAgentRepo,
 ) *TenantSandboxConfigService {
 	t.Helper()
+	t.Setenv(sandbox.DockerBackendEnabledEnv, "true")
 	if client == nil {
 		client = &stubProviderClient{}
 	}
@@ -497,7 +269,7 @@ func TestQueryTemplatesEnsuresMissingWeKnoraTemplate(t *testing.T) {
 	svc := newTestConfigService(t, &fakeConfigRepo{}, client, stubAgentRepo{})
 
 	result, err := svc.QueryTemplates(context.Background(), 7, SandboxTemplateQueryInput{
-		Config:         e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "", 300),
+		Config:         testDockerCfg("key-a", "", 300),
 		EnsureStandard: true,
 	})
 
@@ -508,82 +280,6 @@ func TestQueryTemplatesEnsuresMissingWeKnoraTemplate(t *testing.T) {
 	require.True(t, result.Templates[0].Standard, "standard template should sort first")
 }
 
-func TestQueryTemplatesEnsuresMissingDesktopTemplate(t *testing.T) {
-	client := &stubProviderClient{
-		templates: []sandbox.RemoteTemplate{
-			{ID: "tpl-weknora", Name: "weknora", Status: "ready", Standard: true},
-		},
-		ensuredDesktop: &sandbox.RemoteTemplate{
-			ID: "tpl-desktop", Name: "weknora-desktop", Status: "building", Desktop: true,
-		},
-	}
-	svc := newTestConfigService(t, &fakeConfigRepo{}, client, stubAgentRepo{})
-
-	result, err := svc.QueryTemplates(context.Background(), 7, SandboxTemplateQueryInput{
-		Config:        e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "", 300),
-		EnsureDesktop: true,
-	})
-
-	require.NoError(t, err)
-	require.True(t, result.Provisioned)
-	require.Equal(t, "tpl-weknora", result.StandardTemplateID)
-	require.Equal(t, "tpl-desktop", result.DesktopTemplateID)
-	require.Equal(t, int32(0), client.ensureCalls.Load(), "creating desktop must not rebuild the CLI template")
-	require.Equal(t, int32(1), client.ensureDesktopCalls.Load())
-	var sawDesktop bool
-	for _, item := range result.Templates {
-		if item.Desktop && item.ID == "tpl-desktop" {
-			sawDesktop = true
-		}
-	}
-	require.True(t, sawDesktop)
-}
-
-func TestQueryTemplatesEnsureDesktopFailureKeepsCatalog(t *testing.T) {
-	client := &stubProviderClient{
-		templates: []sandbox.RemoteTemplate{
-			{ID: "tpl-weknora", Name: "weknora", Status: "ready", Standard: true},
-		},
-		ensureDesktopErr: stderrors.New("hub missing main-desktop"),
-	}
-	svc := newTestConfigService(t, &fakeConfigRepo{}, client, stubAgentRepo{})
-
-	result, err := svc.QueryTemplates(context.Background(), 7, SandboxTemplateQueryInput{
-		Config:        e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "", 300),
-		EnsureDesktop: true,
-	})
-
-	require.NoError(t, err)
-	require.Equal(t, "tpl-weknora", result.StandardTemplateID)
-	require.Empty(t, result.DesktopTemplateID)
-	require.Equal(t, int32(1), client.ensureDesktopCalls.Load())
-	require.Equal(t, 1, len(result.Templates))
-}
-
-func TestQueryTemplatesReplaceDesktopFailureIsFatal(t *testing.T) {
-	stored := e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "tpl-desktop", 300)
-	repo := &fakeConfigRepo{entity: &types.TenantSandboxConfigEntity{
-		ID: "cfg-a", TenantID: 7, SandboxType: "e2b", Config: stored,
-	}}
-	client := &stubProviderClient{
-		templates: []sandbox.RemoteTemplate{
-			{ID: "tpl-desktop", Name: "weknora-desktop", Status: "ready", Desktop: true},
-		},
-		ensureDesktopErr: stderrors.New("rebuild refused"),
-	}
-	svc := newTestConfigService(t, repo, client, stubAgentRepo{})
-
-	_, err := svc.QueryTemplates(context.Background(), 7, SandboxTemplateQueryInput{
-		ConfigID:       "cfg-a",
-		ReplaceDesktop: true,
-	})
-	require.Error(t, err)
-	require.Equal(t, int32(1), client.replaceDesktopCalls.Load())
-}
-
-// Provisioning only becomes idempotent once the build shows up in the
-// provider's catalog, so overlapping requests have to share one attempt or the
-// cluster ends up with a template per click.
 func TestQueryTemplatesCollapsesConcurrentProvisioning(t *testing.T) {
 	client := &stubProviderClient{ensureDelay: 50 * time.Millisecond}
 	svc := newTestConfigService(t, &fakeConfigRepo{}, client, stubAgentRepo{})
@@ -594,7 +290,7 @@ func TestQueryTemplatesCollapsesConcurrentProvisioning(t *testing.T) {
 		go func() {
 			defer group.Done()
 			_, err := svc.QueryTemplates(context.Background(), 7, SandboxTemplateQueryInput{
-				Config:         e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "", 300),
+				Config:         testDockerCfg("key-a", "", 300),
 				EnsureStandard: true,
 			})
 			require.NoError(t, err)
@@ -613,7 +309,7 @@ func TestQueryTemplatesProvisionsPerClusterIndependently(t *testing.T) {
 
 	for _, key := range []string{"key-a", "key-b"} {
 		_, err := svc.QueryTemplates(context.Background(), 7, SandboxTemplateQueryInput{
-			Config:         e2bCfg(key, "https://api.e2b.app", "e2b.app", "", 300),
+			Config:         testDockerCfg(key, "", 300),
 			EnsureStandard: true,
 		})
 		require.NoError(t, err)
@@ -636,7 +332,7 @@ func TestQueryTemplatesReprovisionsOverFailedStandardTemplate(t *testing.T) {
 	svc := newTestConfigService(t, &fakeConfigRepo{}, client, stubAgentRepo{})
 
 	result, err := svc.QueryTemplates(context.Background(), 7, SandboxTemplateQueryInput{
-		Config:         e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "", 300),
+		Config:         testDockerCfg("key-a", "", 300),
 		EnsureStandard: true,
 	})
 
@@ -657,7 +353,7 @@ func TestQueryTemplatesReportsFailedStandardTemplateWithoutEnsure(t *testing.T) 
 	svc := newTestConfigService(t, &fakeConfigRepo{}, client, stubAgentRepo{})
 
 	result, err := svc.QueryTemplates(context.Background(), 7, SandboxTemplateQueryInput{
-		Config: e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "", 300),
+		Config: testDockerCfg("key-a", "", 300),
 	})
 
 	require.NoError(t, err)
@@ -681,7 +377,7 @@ func TestQueryTemplatesSurfacesFailedEnsureWithoutProvisioning(t *testing.T) {
 	svc := newTestConfigService(t, &fakeConfigRepo{}, client, stubAgentRepo{})
 
 	result, err := svc.QueryTemplates(context.Background(), 7, SandboxTemplateQueryInput{
-		Config:         e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "", 300),
+		Config:         testDockerCfg("key-a", "", 300),
 		EnsureStandard: true,
 	})
 
@@ -704,17 +400,17 @@ func TestQueryTemplatesReplaceStandardRequiresConfigID(t *testing.T) {
 	svc := newTestConfigService(t, &fakeConfigRepo{}, client, stubAgentRepo{})
 
 	_, err := svc.QueryTemplates(context.Background(), 7, SandboxTemplateQueryInput{
-		Config:          e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "", 300),
+		Config:          testDockerCfg("key-a", "", 300),
 		ReplaceStandard: true,
 	})
 	require.Error(t, err)
 	require.Equal(t, int32(0), client.replaceCalls.Load())
 }
 
-func TestQueryTemplatesReplaceStandardPersistsNewTemplateID(t *testing.T) {
-	stored := e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "tpl-old", 300)
+func TestQueryTemplatesPullDoesNotRetargetDockerConfigs(t *testing.T) {
+	stored := testDockerCfg("key-a", "tpl-old", 300)
 	repo := &fakeConfigRepo{entity: &types.TenantSandboxConfigEntity{
-		ID: "cfg-a", TenantID: 7, SandboxType: "e2b", Config: stored,
+		ID: "cfg-a", TenantID: 7, SandboxType: "docker", Config: stored,
 	}}
 	client := &stubProviderClient{
 		templates: []sandbox.RemoteTemplate{
@@ -736,20 +432,18 @@ func TestQueryTemplatesReplaceStandardPersistsNewTemplateID(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int32(1), client.replaceCalls.Load())
 	require.Equal(t, int32(0), client.ensureCalls.Load())
-	require.Equal(t, []string{"tpl-old"}, client.deletedTemplates)
+	require.Empty(t, client.deletedTemplates)
 	require.True(t, result.Provisioned)
 	require.Equal(t, "tpl-new", result.StandardTemplateID)
-	require.Equal(t, "tpl-new", repo.entity.Config.E2B.TemplateID,
-		"rebuild must write the new template id so sessions do not keep targeting the deleted one")
-	require.Len(t, result.Templates, 2)
-	require.Equal(t, "tpl-new", result.Templates[0].ID)
-	require.Equal(t, "tpl-custom", result.Templates[1].ID)
+	require.Equal(t, "tpl-old", repo.entity.Config.Docker.Image)
+	require.Nil(t, repo.updated)
+	require.Len(t, result.Templates, 3)
 }
 
 func TestQueryTemplatesReplaceStandardKeepsOldTemplateWhileReplacementBuilds(t *testing.T) {
-	stored := e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "tpl-old", 300)
+	stored := testDockerCfg("key-a", "tpl-old", 300)
 	repo := &fakeConfigRepo{entity: &types.TenantSandboxConfigEntity{
-		ID: "cfg-a", TenantID: 7, SandboxType: "e2b", Config: stored,
+		ID: "cfg-a", TenantID: 7, SandboxType: "docker", Config: stored,
 	}}
 	client := &stubProviderClient{
 		templates: []sandbox.RemoteTemplate{
@@ -771,7 +465,7 @@ func TestQueryTemplatesReplaceStandardKeepsOldTemplateWhileReplacementBuilds(t *
 	require.NoError(t, err)
 	require.Empty(t, client.deletedTemplates,
 		"a building replacement must not retire the spawnable template")
-	require.Equal(t, "tpl-old", repo.entity.Config.E2B.TemplateID,
+	require.Equal(t, "tpl-old", repo.entity.Config.Docker.Image,
 		"sessions must keep the previous READY id until the replacement can spawn")
 	require.Equal(t, "tpl-old", result.StandardTemplateID)
 	require.True(t, result.Provisioned)
@@ -783,48 +477,10 @@ func TestQueryTemplatesReplaceStandardKeepsOldTemplateWhileReplacementBuilds(t *
 	require.Contains(t, ids, "tpl-new")
 }
 
-func TestQueryTemplatesReplaceStandardKeepsOldTemplateWhenPersistFails(t *testing.T) {
-	stored := e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "tpl-old", 300)
-	repo := &fakeConfigRepo{
-		entity: &types.TenantSandboxConfigEntity{
-			ID: "cfg-a", TenantID: 7, SandboxType: "e2b", Config: stored,
-		},
-		updateErr: stderrors.New("db write failed"),
-	}
-	client := &stubProviderClient{
-		templates: []sandbox.RemoteTemplate{
-			{ID: "tpl-old", Name: "weknora", Status: "ready", Standard: true},
-			{ID: "tpl-custom", Name: "custom", Status: "ready"},
-		},
-		replaced: &sandbox.RemoteTemplate{
-			ID: "tpl-new", Name: "weknora", Status: "ready", Standard: true,
-		},
-	}
-	svc := newTestConfigService(t, repo, client, stubAgentRepo{})
-
-	result, err := svc.QueryTemplates(context.Background(), 7, SandboxTemplateQueryInput{
-		ConfigID:        "cfg-a",
-		Config:          stored,
-		ReplaceStandard: true,
-	})
-
-	require.NoError(t, err)
-	require.Empty(t, client.deletedTemplates,
-		"a persist failure must not retire the previous spawnable template")
-	require.Equal(t, "tpl-old", repo.entity.Config.E2B.TemplateID)
-	require.Equal(t, "tpl-old", result.StandardTemplateID)
-	ids := make([]string, 0, len(result.Templates))
-	for _, item := range result.Templates {
-		ids = append(ids, item.ID)
-	}
-	require.Contains(t, ids, "tpl-old")
-	require.Contains(t, ids, "tpl-new")
-}
-
 func TestQueryTemplatesReplaceStandardRefusesWhenSkillIsInstalling(t *testing.T) {
-	stored := e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300)
+	stored := testDockerCfg("key-a", "t1", 300)
 	repo := &fakeConfigRepo{entity: &types.TenantSandboxConfigEntity{
-		ID: "cfg-a", TenantID: 7, SandboxType: "e2b", Config: stored,
+		ID: "cfg-a", TenantID: 7, SandboxType: "docker", Config: stored,
 	}}
 	client := &stubProviderClient{
 		templates: []sandbox.RemoteTemplate{
@@ -850,15 +506,15 @@ func TestQueryTemplatesReplaceStandardRefusesWhenSkillIsInstalling(t *testing.T)
 }
 
 func TestQueryTemplatesReplaceStandardRefusesWhenSiblingHasSkillSnapshot(t *testing.T) {
-	stored := e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300)
-	sibling := e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300)
+	stored := testDockerCfg("key-a", "t1", 300)
+	sibling := testDockerCfg("key-a", "t1", 300)
 	sibling.SkillImage = &types.SkillImageConfig{SnapshotID: "snap-1"}
 	repo := &fakeConfigRepo{
 		entity: &types.TenantSandboxConfigEntity{
-			ID: "cfg-a", TenantID: 7, SandboxType: "e2b", Config: stored,
+			ID: "cfg-a", TenantID: 7, SandboxType: "docker", Config: stored,
 		},
 		others: []*types.TenantSandboxConfigEntity{{
-			ID: "cfg-b", TenantID: 7, SandboxType: "e2b", Config: sibling,
+			ID: "cfg-b", TenantID: 7, SandboxType: "docker", Config: sibling,
 		}},
 	}
 	client := &stubProviderClient{
@@ -881,10 +537,10 @@ func TestQueryTemplatesReplaceStandardRefusesWhenSiblingHasSkillSnapshot(t *test
 }
 
 func TestQueryTemplatesReplaceStandardRefusesWhenSkillSnapshotExists(t *testing.T) {
-	stored := e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300)
+	stored := testDockerCfg("key-a", "t1", 300)
 	stored.SkillImage = &types.SkillImageConfig{SnapshotID: "snap-1"}
 	repo := &fakeConfigRepo{entity: &types.TenantSandboxConfigEntity{
-		ID: "cfg-a", TenantID: 7, SandboxType: "e2b", Config: stored,
+		ID: "cfg-a", TenantID: 7, SandboxType: "docker", Config: stored,
 	}}
 	client := &stubProviderClient{
 		templates: []sandbox.RemoteTemplate{
@@ -901,7 +557,7 @@ func TestQueryTemplatesReplaceStandardRefusesWhenSkillSnapshotExists(t *testing.
 
 	_, err := svc.QueryTemplates(context.Background(), 7, SandboxTemplateQueryInput{
 		ConfigID:        "cfg-a",
-		Config:          e2bCfg(types.RedactedSecretPlaceholder, "https://api.e2b.app", "e2b.app", "t1", 300),
+		Config:          testDockerCfg("key-a", "t1", 300),
 		ReplaceStandard: true,
 	})
 	require.ErrorIs(t, err, ErrSkillSnapshotBlocksTemplateChange)
@@ -910,43 +566,20 @@ func TestQueryTemplatesReplaceStandardRefusesWhenSkillSnapshotExists(t *testing.
 
 func TestUpdateRefusesTemplateChangeWhenSkillSnapshotExists(t *testing.T) {
 	t.Setenv("SYSTEM_AES_KEY", strings.Repeat("k", 32))
-	stored := e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300)
+	stored := testDockerCfg("key-a", "t1", 300)
 	stored.SkillImage = &types.SkillImageConfig{SnapshotID: "snap-1"}
 	repo := &fakeConfigRepo{entity: &types.TenantSandboxConfigEntity{
 		ID:          "cfg-a",
 		TenantID:    7,
 		Name:        "prod",
-		SandboxType: "e2b",
+		SandboxType: "docker",
 		Config:      stored,
 	}}
 	svc := newTestConfigService(t, repo, &stubProviderClient{}, stubAgentRepo{})
 
 	_, err := svc.Update(context.Background(), 7, "cfg-a", UpdateSandboxConfigInput{
 		Name:   "prod",
-		Config: e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t2", 300),
-	})
-	require.ErrorIs(t, err, ErrSkillSnapshotBlocksTemplateChange)
-	require.Nil(t, repo.updated)
-}
-
-func TestUpdateRefusesDesktopEnabledChangeWhenSkillSnapshotExists(t *testing.T) {
-	t.Setenv("SYSTEM_AES_KEY", strings.Repeat("k", 32))
-	stored := e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300)
-	stored.SkillImage = &types.SkillImageConfig{SnapshotID: "snap-1"}
-	repo := &fakeConfigRepo{entity: &types.TenantSandboxConfigEntity{
-		ID:          "cfg-a",
-		TenantID:    7,
-		Name:        "prod",
-		SandboxType: "e2b",
-		Config:      stored,
-	}}
-	svc := newTestConfigService(t, repo, &stubProviderClient{}, stubAgentRepo{})
-
-	incoming := e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300)
-	incoming.DesktopEnabled = true
-	_, err := svc.Update(context.Background(), 7, "cfg-a", UpdateSandboxConfigInput{
-		Name:   "prod",
-		Config: incoming,
+		Config: testDockerCfg("key-a", "t2", 300),
 	})
 	require.ErrorIs(t, err, ErrSkillSnapshotBlocksTemplateChange)
 	require.Nil(t, repo.updated)
@@ -954,20 +587,20 @@ func TestUpdateRefusesDesktopEnabledChangeWhenSkillSnapshotExists(t *testing.T) 
 
 func TestUpdateRefusesIdentityChangeWhenSkillSnapshotExists(t *testing.T) {
 	t.Setenv("SYSTEM_AES_KEY", strings.Repeat("k", 32))
-	stored := e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300)
+	stored := testDockerCfg("key-a", "t1", 300)
 	stored.SkillImage = &types.SkillImageConfig{SnapshotID: "snap-1"}
 	repo := &fakeConfigRepo{entity: &types.TenantSandboxConfigEntity{
 		ID:          "cfg-a",
 		TenantID:    7,
 		Name:        "prod",
-		SandboxType: "e2b",
+		SandboxType: "docker",
 		Config:      stored,
 	}}
 	svc := newTestConfigService(t, repo, &stubProviderClient{}, stubAgentRepo{})
 
 	_, err := svc.Update(context.Background(), 7, "cfg-a", UpdateSandboxConfigInput{
 		Name:   "prod",
-		Config: e2bCfg("key-b", "https://api.e2b.app", "e2b.app", "t1", 300),
+		Config: testDockerCfg("key-b", "t1", 300),
 	})
 	require.ErrorIs(t, err, ErrSkillSnapshotBlocksTemplateChange)
 	require.Nil(t, repo.updated)
@@ -975,12 +608,12 @@ func TestUpdateRefusesIdentityChangeWhenSkillSnapshotExists(t *testing.T) {
 
 func TestUpdateRefusesIdentityChangeWhileSkillIsInstalling(t *testing.T) {
 	t.Setenv("SYSTEM_AES_KEY", strings.Repeat("k", 32))
-	stored := e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300)
+	stored := testDockerCfg("key-a", "t1", 300)
 	repo := &fakeConfigRepo{entity: &types.TenantSandboxConfigEntity{
 		ID:          "cfg-a",
 		TenantID:    7,
 		Name:        "prod",
-		SandboxType: "e2b",
+		SandboxType: "docker",
 		Config:      stored,
 	}}
 	svc := newTestConfigService(t, repo, &stubProviderClient{}, stubAgentRepo{})
@@ -991,16 +624,16 @@ func TestUpdateRefusesIdentityChangeWhileSkillIsInstalling(t *testing.T) {
 
 	_, err := svc.Update(context.Background(), 7, "cfg-a", UpdateSandboxConfigInput{
 		Name:   "prod",
-		Config: e2bCfg("key-b", "https://api.e2b.app", "e2b.app", "t1", 300),
+		Config: testDockerCfg("key-b", "t1", 300),
 	})
 	require.ErrorIs(t, err, ErrSkillSnapshotBlocksTemplateChange)
 	require.Nil(t, repo.updated)
 }
 
 func TestQueryTemplatesEnsureAndReplaceDoNotShareSingleflight(t *testing.T) {
-	stored := e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300)
+	stored := testDockerCfg("key-a", "t1", 300)
 	repo := &fakeConfigRepo{entity: &types.TenantSandboxConfigEntity{
-		ID: "cfg-a", TenantID: 7, SandboxType: "e2b", Config: stored,
+		ID: "cfg-a", TenantID: 7, SandboxType: "docker", Config: stored,
 	}}
 	client := &stubProviderClient{
 		templates: []sandbox.RemoteTemplate{
@@ -1040,47 +673,21 @@ func TestQueryTemplatesEnsureAndReplaceDoNotShareSingleflight(t *testing.T) {
 	require.Equal(t, int32(1), client.replaceCalls.Load())
 }
 
-func TestUpdateRefusesDNSChangeWhenSkillSnapshotExists(t *testing.T) {
-	t.Setenv("SYSTEM_AES_KEY", strings.Repeat("k", 32))
-	stored := cubeCfg("key-a", "https://203.0.113.10", "https://203.0.113.11", "cube.app")
-	stored.Cube.TemplateID = "tpl-1"
-	stored.Cube.DNSServers = []string{"8.8.8.8"}
-	stored.SkillImage = &types.SkillImageConfig{SnapshotID: "snap-1"}
-	repo := &fakeConfigRepo{entity: &types.TenantSandboxConfigEntity{
-		ID:          "cfg-a",
-		TenantID:    7,
-		Name:        "prod",
-		SandboxType: "cube",
-		Config:      stored,
-	}}
-	svc := newTestConfigService(t, repo, &stubProviderClient{}, stubAgentRepo{})
-
-	next := cubeCfg("key-a", "https://203.0.113.10", "https://203.0.113.11", "cube.app")
-	next.Cube.TemplateID = "tpl-1"
-	next.Cube.DNSServers = []string{"1.1.1.1"}
-	_, err := svc.Update(context.Background(), 7, "cfg-a", UpdateSandboxConfigInput{
-		Name:   "prod",
-		Config: next,
-	})
-	require.ErrorIs(t, err, ErrSkillSnapshotBlocksTemplateChange)
-	require.Nil(t, repo.updated)
-}
-
 func TestUpdateRefusesPrivateEndpointChangeWhenSkillSnapshotExists(t *testing.T) {
 	t.Setenv("WEKNORA_SANDBOX_ALLOW_PRIVATE_ENDPOINTS", "true")
 	t.Setenv("SYSTEM_AES_KEY", strings.Repeat("k", 32))
-	stored := e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300)
+	stored := testDockerCfg("key-a", "t1", 300)
 	stored.SkillImage = &types.SkillImageConfig{SnapshotID: "snap-1"}
 	repo := &fakeConfigRepo{entity: &types.TenantSandboxConfigEntity{
 		ID:          "cfg-a",
 		TenantID:    7,
 		Name:        "prod",
-		SandboxType: "e2b",
+		SandboxType: "docker",
 		Config:      stored,
 	}}
 	svc := newTestConfigService(t, repo, &stubProviderClient{}, stubAgentRepo{})
 
-	next := e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300)
+	next := testDockerCfg("key-a", "t1", 300)
 	next.AllowPrivateEndpoints = true
 	_, err := svc.Update(context.Background(), 7, "cfg-a", UpdateSandboxConfigInput{
 		Name:   "prod",
@@ -1098,7 +705,7 @@ func TestQueryTemplatesDeduplicatesSameProviderTemplateID(t *testing.T) {
 	svc := newTestConfigService(t, &fakeConfigRepo{}, client, stubAgentRepo{})
 
 	result, err := svc.QueryTemplates(context.Background(), 7, SandboxTemplateQueryInput{
-		Config: e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "", 300),
+		Config: testDockerCfg("key-a", "", 300),
 	})
 
 	require.NoError(t, err)
@@ -1106,25 +713,6 @@ func TestQueryTemplatesDeduplicatesSameProviderTemplateID(t *testing.T) {
 	require.Equal(t, "project-b89e/weknora", result.Templates[0].Name)
 	require.Equal(t, "ready", result.Templates[0].Status)
 	require.Equal(t, "tpl-weknora", result.StandardTemplateID)
-}
-
-func TestQueryTemplatesResolvesMaskedStoredCredential(t *testing.T) {
-	repo := &fakeConfigRepo{entity: &types.TenantSandboxConfigEntity{
-		ID: "cfg-a", TenantID: 7, SandboxType: "e2b",
-		Config: e2bCfg("stored-secret", "https://api.e2b.app", "e2b.app", "old", 300),
-	}}
-	svc := NewTenantSandboxConfigService(repo, stubAgentRepo{}, sandbox.DefaultConfig(), nil, nil)
-	client := &stubProviderClient{templates: []sandbox.RemoteTemplate{{ID: "tpl-a", Name: "a", Status: "ready"}}}
-	svc.newClient = func(cfg *sandbox.Config) (sandbox.ConfigSandboxClient, error) {
-		require.Equal(t, "stored-secret", cfg.E2BAPIKey)
-		return client, nil
-	}
-
-	_, err := svc.QueryTemplates(context.Background(), 7, SandboxTemplateQueryInput{
-		ConfigID: "cfg-a",
-		Config:   e2bCfg(types.RedactedSecretPlaceholder, "https://api.e2b.app", "e2b.app", "", 300),
-	})
-	require.NoError(t, err)
 }
 
 // An identity change while sandboxes are alive must be refused, and the stored
@@ -1135,8 +723,8 @@ func TestUpdateRefusesIdentityChangeWhileSandboxesLive(t *testing.T) {
 		ID:          "cfg-a",
 		TenantID:    7,
 		Name:        "prod",
-		SandboxType: "e2b",
-		Config:      e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300),
+		SandboxType: "docker",
+		Config:      testDockerCfg("key-a", "t1", 300),
 	}}
 	svc := newTestConfigService(t, repo, &stubProviderClient{inventories: [][]sandbox.RemoteSandboxSummary{{
 		{ID: "sb-1", Metadata: map[string]string{sandbox.MetadataSessionIDKey(): "s-1"}},
@@ -1144,7 +732,7 @@ func TestUpdateRefusesIdentityChangeWhileSandboxesLive(t *testing.T) {
 
 	_, err := svc.Update(context.Background(), 7, "cfg-a", UpdateSandboxConfigInput{
 		Name:   "prod",
-		Config: e2bCfg("key-b", "https://api.e2b.app", "e2b.app", "t1", 300),
+		Config: testDockerCfg("key-b", "t1", 300),
 	})
 
 	require.ErrorIs(t, err, ErrSandboxesStillLive)
@@ -1160,14 +748,14 @@ func TestUpdateIdentityChangeCordonsThenWrites(t *testing.T) {
 		ID:          "cfg-a",
 		TenantID:    7,
 		Name:        "prod",
-		SandboxType: "e2b",
-		Config:      e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300),
+		SandboxType: "docker",
+		Config:      testDockerCfg("key-a", "t1", 300),
 	}}
 	svc := newTestConfigService(t, repo, nil, stubAgentRepo{})
 
 	_, err := svc.Update(context.Background(), 7, "cfg-a", UpdateSandboxConfigInput{
 		Name:   "prod",
-		Config: e2bCfg("key-b", "https://api.e2b.app", "e2b.app", "t1", 300),
+		Config: testDockerCfg("key-b", "t1", 300),
 	})
 
 	require.NoError(t, err)
@@ -1182,14 +770,14 @@ func TestUpdateNonIdentityEditSkipsCordon(t *testing.T) {
 		ID:          "cfg-a",
 		TenantID:    7,
 		Name:        "prod",
-		SandboxType: "e2b",
-		Config:      e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300),
+		SandboxType: "docker",
+		Config:      testDockerCfg("key-a", "t1", 300),
 	}}
 	svc := newTestConfigService(t, repo, client, stubAgentRepo{})
 
 	_, err := svc.Update(context.Background(), 7, "cfg-a", UpdateSandboxConfigInput{
 		Name:   "prod renamed",
-		Config: e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 900),
+		Config: testDockerCfg("key-a", "t1", 900),
 	})
 
 	require.NoError(t, err)
@@ -1204,7 +792,7 @@ func TestUpdateNonIdentityEditSkipsCordon(t *testing.T) {
 // every session still boots the base template.
 func TestUpdateKeepsSkillImageWhenEditorOmitsIt(t *testing.T) {
 	t.Setenv("SYSTEM_AES_KEY", strings.Repeat("k", 32))
-	stored := e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300)
+	stored := testDockerCfg("key-a", "t1", 300)
 	stored.SkillImage = &types.SkillImageConfig{
 		SnapshotID:       "snap-2",
 		Generation:       2,
@@ -1215,14 +803,14 @@ func TestUpdateKeepsSkillImageWhenEditorOmitsIt(t *testing.T) {
 		ID:          "cfg-a",
 		TenantID:    7,
 		Name:        "prod",
-		SandboxType: "e2b",
+		SandboxType: "docker",
 		Config:      stored,
 	}}
 	svc := newTestConfigService(t, repo, &stubProviderClient{}, stubAgentRepo{})
 
 	updated, err := svc.Update(context.Background(), 7, "cfg-a", UpdateSandboxConfigInput{
 		Name:   "prod",
-		Config: e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 900),
+		Config: testDockerCfg("key-a", "t1", 900),
 	})
 
 	require.NoError(t, err)
@@ -1238,8 +826,8 @@ func TestUpdateRefusalCarriesInventory(t *testing.T) {
 		ID:          "cfg-a",
 		TenantID:    7,
 		Name:        "prod",
-		SandboxType: "e2b",
-		Config:      e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300),
+		SandboxType: "docker",
+		Config:      testDockerCfg("key-a", "t1", 300),
 	}}
 	svc := newTestConfigService(t, repo, &stubProviderClient{inventories: [][]sandbox.RemoteSandboxSummary{{
 		{ID: "sb-1", Metadata: map[string]string{sandbox.MetadataSessionIDKey(): "s-1"}},
@@ -1248,7 +836,7 @@ func TestUpdateRefusalCarriesInventory(t *testing.T) {
 
 	_, err := svc.Update(context.Background(), 7, "cfg-a", UpdateSandboxConfigInput{
 		Name:   "prod",
-		Config: e2bCfg("key-b", "https://api.e2b.app", "e2b.app", "t1", 300),
+		Config: testDockerCfg("key-b", "t1", 300),
 	})
 
 	var liveErr *SandboxesStillLiveError
@@ -1269,14 +857,14 @@ func TestUpdateSweepsSandboxCreatedDuringCordonWindow(t *testing.T) {
 		ID:          "cfg-a",
 		TenantID:    7,
 		Name:        "prod",
-		SandboxType: "e2b",
-		Config:      e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300),
+		SandboxType: "docker",
+		Config:      testDockerCfg("key-a", "t1", 300),
 	}, onUpdate: cancel}
 	svc := newTestConfigService(t, repo, client, stubAgentRepo{})
 
 	_, err := svc.Update(ctx, 7, "cfg-a", UpdateSandboxConfigInput{
 		Name:   "prod",
-		Config: e2bCfg("key-b", "https://api.e2b.app", "e2b.app", "t1", 300),
+		Config: testDockerCfg("key-b", "t1", 300),
 	})
 
 	require.NoError(t, err)
@@ -1292,14 +880,14 @@ func TestUpdateClearsCordonWhenRequestContextCancelled(t *testing.T) {
 		ID:          "cfg-a",
 		TenantID:    7,
 		Name:        "prod",
-		SandboxType: "e2b",
-		Config:      e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300),
+		SandboxType: "docker",
+		Config:      testDockerCfg("key-a", "t1", 300),
 	}, onSetCordon: cancel}
 	svc := newTestConfigService(t, repo, nil, stubAgentRepo{})
 
 	_, err := svc.Update(ctx, 7, "cfg-a", UpdateSandboxConfigInput{
 		Name:   "prod",
-		Config: e2bCfg("key-b", "https://api.e2b.app", "e2b.app", "t1", 300),
+		Config: testDockerCfg("key-b", "t1", 300),
 	})
 
 	require.NoError(t, err)
@@ -1307,13 +895,120 @@ func TestUpdateClearsCordonWhenRequestContextCancelled(t *testing.T) {
 	require.NoError(t, repo.clearCordonCtxErr, "cordon release must survive request cancellation")
 }
 
+func TestRetiredSandboxConfigRejectsMismatchedDockerPayload(t *testing.T) {
+	repo := &fakeConfigRepo{entity: &types.TenantSandboxConfigEntity{
+		ID: "old", TenantID: 7, SandboxType: "cube", Config: testDockerCfg("", "image", 0),
+	}}
+	svc := newTestConfigService(t, repo, nil, stubAgentRepo{})
+	require.ErrorIs(t, svc.Delete(t.Context(), 7, "old", true), ErrSandboxInventoryUnverifiable)
+	require.False(t, repo.deleted)
+}
+
+func TestRetiredSandboxConfigDelete(t *testing.T) {
+	for _, provider := range []string{"cube", "e2b"} {
+		t.Run(provider, func(t *testing.T) {
+			ctx := context.Background()
+			db := newPinTestDB(t)
+			require.NoError(t, db.AutoMigrate(&types.TenantSandboxConfigEntity{}, &types.SandboxUserMachine{},
+				&types.SessionSandboxAssignment{}, &types.TenantSkillEntity{}, &types.TenantSkillSnapshotEntity{},
+				&types.TenantUserEnvVar{}, &types.ForkSnapshotLease{}))
+			require.NoError(t, db.Exec("CREATE UNIQUE INDEX uq_tenant_sandbox_configs_tenant_name "+
+				"ON tenant_sandbox_configs(tenant_id, name) WHERE deleted_at IS NULL").Error)
+			repo := repository.NewTenantSandboxConfigRepository(db)
+			svc := NewTenantSandboxConfigService(repo, nil, sandbox.DefaultConfig(), repository.NewTenantSkillRepository(db), nil).
+				WithAdmission(admission.NewMemory())
+			svc.newClient = func(*sandbox.Config) (sandbox.ConfigSandboxClient, error) {
+				t.Fatal("retired provider must never be contacted")
+				return nil, nil
+			}
+			const id = "old"
+			require.NoError(t, repo.Create(ctx, &types.TenantSandboxConfigEntity{
+				ID: id, TenantID: 7, Name: "reuse", SandboxType: provider,
+				Config: &types.TenantSandboxConfig{SandboxType: provider},
+			}))
+			// Zero owner is a local pin. Explicit owners include shared-agent borrowers.
+			for _, p := range []struct {
+				session       string
+				tenant, owner uint64
+			}{
+				{"local", 7, 0}, {"borrower", 8, 7}, {"other", 8, 0}, {"foreign", 7, 8},
+			} {
+				require.NoError(t, db.Model(&types.Session{}).Create(map[string]any{
+					"id": p.session, "tenant_id": p.tenant, "sandbox_config_id": id, "sandbox_config_tenant_id": p.owner,
+				}).Error)
+			}
+			now := time.Now().UTC()
+			for _, row := range []any{
+				&types.SandboxUserMachine{MachineDigest: "machine", ConfigTenantID: 7, ConfigID: id},
+				&types.SessionSandboxAssignment{SessionID: "local", ConfigTenantID: 7, ConfigID: id, MachineDigest: "machine"},
+				&types.SessionSandboxAssignment{SessionID: "other", ConfigTenantID: 8, ConfigID: id},
+				&types.SessionSandboxAssignment{
+					SessionID: "released", ConfigTenantID: 7, ConfigID: id,
+					MachineDigest: "machine", ReleasedAt: &now, CleanupDueAt: &now,
+				},
+				&types.TenantSkillEntity{ID: "skill", TenantID: 7, SandboxConfigID: id, Name: "test"},
+				&types.TenantSkillSnapshotEntity{ID: "snapshot", TenantID: 7, SandboxConfigID: id},
+				&types.TenantUserEnvVar{ID: "variable", TenantID: 7, SandboxConfigID: id, Name: "test"},
+				&types.ForkSnapshotLease{SnapshotID: "fork", TenantID: 7, SandboxConfigID: id},
+			} {
+				require.NoError(t, db.Create(row).Error)
+			}
+			count := func(row any, where string, want int64) {
+				t.Helper()
+				var n int64
+				require.NoError(t, db.Model(row).Where(where, id).Count(&n).Error)
+				require.Equal(t, want, n, "%T: %s", row, where)
+			}
+			checkBindings := func(want int64) {
+				t.Helper()
+				count(&types.Session{}, "id IN ('local','borrower') AND sandbox_config_id = ?", 2*want)
+				count(&types.Session{}, "id IN ('other','foreign') AND sandbox_config_id = ?", 2)
+				count(&types.SessionSandboxAssignment{}, "config_tenant_id=7 AND config_id=?", 2*want)
+				count(&types.SessionSandboxAssignment{}, "config_tenant_id=8 AND config_id=?", 1)
+				count(&types.SandboxUserMachine{}, "config_tenant_id=7 AND config_id=?", want)
+				for _, row := range []any{
+					&types.TenantSkillEntity{}, &types.TenantSkillSnapshotEntity{},
+					&types.TenantUserEnvVar{}, &types.ForkSnapshotLease{},
+				} {
+					count(row, "tenant_id=7 AND sandbox_config_id=?", want)
+				}
+				count(&types.TenantSandboxConfigEntity{}, "tenant_id=7 AND id=?", want)
+			}
+
+			require.Error(t, svc.Delete(ctx, 8, id, true))
+			err := svc.Delete(ctx, 7, id, false)
+			require.ErrorIs(t, err, ErrSandboxInventoryUnverifiable)
+			require.ErrorContains(t, err, "force=true")
+			checkBindings(1)
+
+			// Failure at the final soft delete must roll back all the preceding cleanup.
+			require.NoError(t, db.Exec("CREATE TRIGGER stop_delete BEFORE UPDATE OF deleted_at "+
+				"ON tenant_sandbox_configs BEGIN SELECT RAISE(ABORT, 'fixture rollback'); END").Error)
+			require.ErrorContains(t, svc.Delete(ctx, 7, id, true), "fixture rollback")
+			checkBindings(1)
+			require.NoError(t, db.Exec("DROP TRIGGER stop_delete").Error)
+			require.NoError(t, svc.Delete(ctx, 7, id, true))
+			checkBindings(0)
+			var tombstone types.SessionSandboxAssignment
+			require.NoError(t, db.First(&tombstone, "session_id = ?", "released").Error)
+			require.True(t, tombstone.IsTombstone())
+			require.Nil(t, tombstone.CleanupDueAt)
+			require.Empty(t, tombstone.MachineDigest)
+			require.NoError(t, repo.Create(ctx, &types.TenantSandboxConfigEntity{
+				ID: "new", TenantID: 7, Name: "reuse", SandboxType: "docker",
+				Config: testDockerCfg("", "weknora-sandbox:test", 0),
+			}))
+		})
+	}
+}
+
 func TestDeleteRefusesWhileSandboxesLive(t *testing.T) {
 	repo := &fakeConfigRepo{entity: &types.TenantSandboxConfigEntity{
 		ID:          "cfg-a",
 		TenantID:    7,
 		Name:        "prod",
-		SandboxType: "e2b",
-		Config:      e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300),
+		SandboxType: "docker",
+		Config:      testDockerCfg("key-a", "t1", 300),
 	}}
 	svc := newTestConfigService(t, repo, &stubProviderClient{inventories: [][]sandbox.RemoteSandboxSummary{{
 		{ID: "sb-1", Metadata: map[string]string{sandbox.MetadataSessionIDKey(): "s-1"}},
@@ -1335,8 +1030,8 @@ func TestDeleteRefusesWhileSandboxesLive(t *testing.T) {
 // the two it is, because only this one is force-overridable.
 func TestDeleteRefusesWhenInventoryUnverifiable(t *testing.T) {
 	repo := &fakeConfigRepo{entity: &types.TenantSandboxConfigEntity{
-		ID: "cfg-a", TenantID: 7, Name: "prod", SandboxType: "e2b",
-		Config: e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300),
+		ID: "cfg-a", TenantID: 7, Name: "prod", SandboxType: "docker",
+		Config: testDockerCfg("key-a", "t1", 300),
 	}}
 	svc := newTestConfigService(t, repo, nil, stubAgentRepo{})
 	svc.newClient = func(*sandbox.Config) (sandbox.ConfigSandboxClient, error) {
@@ -1355,8 +1050,8 @@ func TestDeleteRefusesWhenInventoryUnverifiable(t *testing.T) {
 // cleanup treats a missing registry row as a machine that is already gone.
 func TestDeleteForceKeepsTheConfigWhenInventoryIsUnverifiable(t *testing.T) {
 	repo := &fakeConfigRepo{entity: &types.TenantSandboxConfigEntity{
-		ID: "cfg-a", TenantID: 7, Name: "prod", SandboxType: "e2b",
-		Config: e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300),
+		ID: "cfg-a", TenantID: 7, Name: "prod", SandboxType: "docker",
+		Config: testDockerCfg("key-a", "t1", 300),
 	}}
 	alloc := &recordingAlloc{}
 	svc := newTestConfigService(t, repo, nil, stubAgentRepo{})
@@ -1376,8 +1071,8 @@ func TestDeleteForceKeepsTheConfigWhenInventoryIsUnverifiable(t *testing.T) {
 // whole flow exists to prevent.
 func TestDeleteForceStillRefusesVerifiedLiveSandboxes(t *testing.T) {
 	repo := &fakeConfigRepo{entity: &types.TenantSandboxConfigEntity{
-		ID: "cfg-a", TenantID: 7, Name: "prod", SandboxType: "e2b",
-		Config: e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300),
+		ID: "cfg-a", TenantID: 7, Name: "prod", SandboxType: "docker",
+		Config: testDockerCfg("key-a", "t1", 300),
 	}}
 	svc := newTestConfigService(t, repo, &stubProviderClient{inventories: [][]sandbox.RemoteSandboxSummary{{
 		{ID: "sb-1", Metadata: map[string]string{sandbox.MetadataSessionIDKey(): "s-1"}},
@@ -1393,8 +1088,8 @@ func TestDeleteForceStillRefusesVerifiedLiveSandboxes(t *testing.T) {
 // an unreachable provider is a flag rather than an error.
 func TestInventoryMarksUnverifiableInsteadOfFailing(t *testing.T) {
 	repo := &fakeConfigRepo{entity: &types.TenantSandboxConfigEntity{
-		ID: "cfg-a", TenantID: 7, Name: "prod", SandboxType: "e2b",
-		Config: e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300),
+		ID: "cfg-a", TenantID: 7, Name: "prod", SandboxType: "docker",
+		Config: testDockerCfg("key-a", "t1", 300),
 	}}
 	svc := newTestConfigService(t, repo, nil, stubAgentRepo{names: []string{"analyst"}})
 	svc.newClient = func(*sandbox.Config) (sandbox.ConfigSandboxClient, error) {
@@ -1415,8 +1110,8 @@ func TestInventoryMarksUnverifiableInsteadOfFailing(t *testing.T) {
 func TestUpdateProceedsWhenInventoryUnverifiable(t *testing.T) {
 	t.Setenv("SYSTEM_AES_KEY", strings.Repeat("k", 32))
 	repo := &fakeConfigRepo{entity: &types.TenantSandboxConfigEntity{
-		ID: "cfg-a", TenantID: 7, Name: "prod", SandboxType: "e2b",
-		Config: e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300),
+		ID: "cfg-a", TenantID: 7, Name: "prod", SandboxType: "docker",
+		Config: testDockerCfg("key-a", "t1", 300),
 	}}
 	svc := newTestConfigService(t, repo, nil, stubAgentRepo{})
 	svc.newClient = func(*sandbox.Config) (sandbox.ConfigSandboxClient, error) {
@@ -1425,13 +1120,13 @@ func TestUpdateProceedsWhenInventoryUnverifiable(t *testing.T) {
 
 	updated, err := svc.Update(context.Background(), 7, "cfg-a", UpdateSandboxConfigInput{
 		Name:   "prod",
-		Config: e2bCfg("key-b", "https://api.e2b.app", "e2b.app", "t1", 300),
+		Config: testDockerCfg("key-b", "t1", 300),
 	})
 
 	require.NoError(t, err)
 	require.NotNil(t, updated)
 	require.NotNil(t, repo.updated)
-	require.Equal(t, "key-b", repo.updated.Config.E2B.APIKey)
+	require.Equal(t, "key-b", repo.updated.Config.Docker.TLSCertPath)
 	require.Equal(t, []string{"get", "cordon", "write", "uncordon"}, repo.events)
 }
 
@@ -1440,8 +1135,8 @@ func TestDeleteSoftDeletesWhenEmpty(t *testing.T) {
 		ID:          "cfg-a",
 		TenantID:    7,
 		Name:        "prod",
-		SandboxType: "e2b",
-		Config:      e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300),
+		SandboxType: "docker",
+		Config:      testDockerCfg("key-a", "t1", 300),
 	}}
 	svc := newTestConfigService(t, repo, nil, stubAgentRepo{})
 
@@ -1471,59 +1166,51 @@ func TestDeleteAndInventoryReportMissingConfig(t *testing.T) {
 }
 
 func TestSanitizeSandboxConfigPreservesRedactedSecret(t *testing.T) {
+	t.Setenv(sandbox.DockerBackendEnabledEnv, "true")
 	t.Setenv("SYSTEM_AES_KEY", strings.Repeat("k", 32))
 	existing := &types.TenantSandboxConfig{
-		SandboxType: "e2b",
-		E2B: &types.E2BSandboxConfig{
-			APIKey: "stored-key", APIURL: "https://203.0.113.10", TemplateID: "t1",
-		},
+		SandboxType: "docker",
+		Docker:      &types.DockerSandboxConfig{Image: "t1", Host: "unix:///var/run/docker.sock", TLSCertPath: "certs"},
+		EnvVars:     map[string]string{"TOKEN": "stored-key"},
 	}
 	incoming := &types.TenantSandboxConfig{
-		SandboxType: "e2b",
-		E2B: &types.E2BSandboxConfig{
-			APIKey:     types.RedactedSecretPlaceholder,
-			APIURL:     "https://203.0.113.10",
-			TemplateID: "t1",
-		},
+		SandboxType: "docker",
+		Docker:      &types.DockerSandboxConfig{Image: "t1", Host: "unix:///var/run/docker.sock", TLSCertPath: "certs"},
+		EnvVars:     map[string]string{"TOKEN": types.RedactedSecretPlaceholder},
 	}
 
 	out, err := SanitizeSandboxConfig(incoming, existing)
 
 	require.NoError(t, err)
-	require.Equal(t, "stored-key", out.E2B.APIKey)
+	require.Equal(t, "stored-key", out.EnvVars["TOKEN"])
 }
 
 func TestSanitizeSandboxConfigRejectsDomainAllowWithoutDenyAll(t *testing.T) {
+	t.Setenv(sandbox.DockerBackendEnabledEnv, "true")
 	_, err := SanitizeSandboxConfig(&types.TenantSandboxConfig{
-		SandboxType: "cube",
-		Cube: &types.CubeSandboxConfig{
-			APIURL: "https://cube.example.com", ProxyURL: "https://cube.example.com",
-			SandboxDomain: "cube.app", TemplateID: "tpl-1",
-		},
-		Network: &types.SandboxNetworkPolicy{AllowOut: []string{"api.example.com"}},
+		SandboxType: "docker",
+		Docker:      &types.DockerSandboxConfig{Image: "tpl-1", Host: "unix:///var/run/docker.sock", TLSCertPath: "certs"},
+		Network:     &types.SandboxNetworkPolicy{AllowOut: []string{"api.example.com"}},
 	}, nil)
 
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "0.0.0.0/0")
+	require.Contains(t, err.Error(), "docker")
 }
 
 func TestSanitizeSandboxConfigPreservesSkillImage(t *testing.T) {
+	t.Setenv(sandbox.DockerBackendEnabledEnv, "true")
 	t.Setenv("SYSTEM_AES_KEY", strings.Repeat("k", 32))
 	existing := &types.TenantSandboxConfig{
-		SandboxType: "e2b",
-		E2B: &types.E2BSandboxConfig{
-			APIKey: "stored-key", APIURL: "https://203.0.113.10", TemplateID: "t1",
-		},
-		SkillImage: &types.SkillImageConfig{SnapshotID: "snap-1", OwnerFingerprint: "fp-1"},
+		SandboxType: "docker",
+		Docker:      &types.DockerSandboxConfig{Image: "t1", Host: "unix:///var/run/docker.sock", TLSCertPath: "certs"},
+		EnvVars:     map[string]string{"TOKEN": "stored-key"},
+		SkillImage:  &types.SkillImageConfig{SnapshotID: "snap-1", OwnerFingerprint: "fp-1"},
 	}
 	incoming := &types.TenantSandboxConfig{
-		SandboxType: "e2b",
-		E2B: &types.E2BSandboxConfig{
-			APIKey:     types.RedactedSecretPlaceholder,
-			APIURL:     "https://203.0.113.10",
-			TemplateID: "t1",
-		},
-		SkillImage: &types.SkillImageConfig{SnapshotID: "forged-snap"},
+		SandboxType: "docker",
+		Docker:      &types.DockerSandboxConfig{Image: "t1", Host: "unix:///var/run/docker.sock", TLSCertPath: "certs"},
+		EnvVars:     map[string]string{"TOKEN": types.RedactedSecretPlaceholder},
+		SkillImage:  &types.SkillImageConfig{SnapshotID: "forged-snap"},
 	}
 
 	out, err := SanitizeSandboxConfig(incoming, existing)
@@ -1534,13 +1221,13 @@ func TestSanitizeSandboxConfigPreservesSkillImage(t *testing.T) {
 }
 
 func TestSanitizeSandboxConfigRejectsUnknownSkillRollout(t *testing.T) {
+	t.Setenv(sandbox.DockerBackendEnabledEnv, "true")
 	t.Setenv("SYSTEM_AES_KEY", strings.Repeat("k", 32))
 	incoming := &types.TenantSandboxConfig{
-		SandboxType:  "e2b",
+		SandboxType:  "docker",
 		SkillRollout: "whenever",
-		E2B: &types.E2BSandboxConfig{
-			APIKey: "stored-key", APIURL: "https://203.0.113.10", TemplateID: "t1",
-		},
+		Docker:       &types.DockerSandboxConfig{Image: "t1", Host: "unix:///var/run/docker.sock", TLSCertPath: "certs"},
+		EnvVars:      map[string]string{"TOKEN": "stored-key"},
 	}
 
 	_, err := SanitizeSandboxConfig(incoming, nil)
@@ -1552,62 +1239,50 @@ func TestSanitizeSandboxConfigRejectsUnknownSkillRollout(t *testing.T) {
 // Nothing is inherited from the deployment, so an incomplete config has to be
 // refused when it is saved rather than at the first sandbox allocation.
 func TestSanitizeSandboxConfigRejectsIncompleteConfig(t *testing.T) {
+	t.Setenv(sandbox.DockerBackendEnabledEnv, "true")
 	t.Setenv("SYSTEM_AES_KEY", strings.Repeat("k", 32))
 	incoming := &types.TenantSandboxConfig{
-		SandboxType: "cube",
-		Cube:        &types.CubeSandboxConfig{APIURL: "https://203.0.113.10"},
+		SandboxType: "docker",
+		Docker:      &types.DockerSandboxConfig{Image: "", Host: "unix:///var/run/docker.sock", TLSCertPath: "certs"},
 	}
 
 	_, err := SanitizeSandboxConfig(incoming, nil)
 
 	require.ErrorIs(t, err, sandbox.ErrSandboxConfigIncomplete)
-	require.Contains(t, err.Error(), "proxy_url")
+	require.Contains(t, err.Error(), "image")
 }
 
 // A masked key must still count as present: the merge restores it before the
 // completeness check runs, otherwise every edit of a saved config would be
 // rejected for a missing credential it never stopped having.
 func TestSanitizeSandboxConfigCountsRedactedSecretAsPresent(t *testing.T) {
+	t.Setenv(sandbox.DockerBackendEnabledEnv, "true")
 	t.Setenv("SYSTEM_AES_KEY", strings.Repeat("k", 32))
 	existing := &types.TenantSandboxConfig{
-		SandboxType: "e2b",
-		E2B:         &types.E2BSandboxConfig{APIKey: "stored-key", TemplateID: "t1"},
+		SandboxType: "docker",
+		Docker:      &types.DockerSandboxConfig{Image: "t1", Host: "unix:///var/run/docker.sock", TLSCertPath: "certs"},
+		EnvVars:     map[string]string{"TOKEN": "stored-key"},
 	}
 	incoming := &types.TenantSandboxConfig{
-		SandboxType: "e2b",
-		E2B: &types.E2BSandboxConfig{
-			APIKey: types.RedactedSecretPlaceholder, TemplateID: "t2",
-		},
+		SandboxType: "docker",
+		Docker:      &types.DockerSandboxConfig{Image: "t2", Host: "unix:///var/run/docker.sock", TLSCertPath: "certs"},
+		EnvVars:     map[string]string{"TOKEN": types.RedactedSecretPlaceholder},
 	}
 
 	out, err := SanitizeSandboxConfig(incoming, existing)
 
 	require.NoError(t, err)
-	require.Equal(t, "t2", out.E2B.TemplateID)
-}
-
-func TestSanitizeSandboxConfigRejectsInvalidCubeDNS(t *testing.T) {
-	t.Setenv("SYSTEM_AES_KEY", strings.Repeat("k", 32))
-	incoming := &types.TenantSandboxConfig{
-		SandboxType: "cube",
-		Cube: &types.CubeSandboxConfig{
-			APIURL: "https://203.0.113.20", DNSServers: []string{"dns.google"},
-		},
-	}
-
-	_, err := SanitizeSandboxConfig(incoming, nil)
-
-	var appErr *apperrors.AppError
-	require.ErrorAs(t, err, &appErr)
-	require.Equal(t, http.StatusBadRequest, appErr.HTTPCode)
-	require.Contains(t, err.Error(), "dns.google")
+	require.Equal(t, "t2", out.Docker.Image)
 }
 
 func TestSanitizeSandboxConfigRejectsUnsafeURL(t *testing.T) {
+	t.Setenv(sandbox.DockerBackendEnabledEnv, "true")
 	t.Setenv("SYSTEM_AES_KEY", strings.Repeat("k", 32))
 	incoming := &types.TenantSandboxConfig{
-		SandboxType: "e2b",
-		E2B:         &types.E2BSandboxConfig{APIURL: "http://169.254.169.254"},
+		SandboxType: "docker",
+		Docker: &types.DockerSandboxConfig{
+			Image: "weknora-sandbox:test", Host: "tcp://169.254.169.254:2376", TLSCertPath: "certs",
+		},
 	}
 
 	_, err := SanitizeSandboxConfig(incoming, nil)
@@ -1616,6 +1291,7 @@ func TestSanitizeSandboxConfigRejectsUnsafeURL(t *testing.T) {
 }
 
 func TestSanitizeSandboxConfigRejectsUnknownType(t *testing.T) {
+	t.Setenv(sandbox.DockerBackendEnabledEnv, "true")
 	t.Setenv("SYSTEM_AES_KEY", strings.Repeat("k", 32))
 	incoming := &types.TenantSandboxConfig{SandboxType: "quantum"}
 
@@ -1627,10 +1303,12 @@ func TestSanitizeSandboxConfigRejectsUnknownType(t *testing.T) {
 // Without an AES key the Value() hook would write these secrets as plaintext,
 // so saving must be refused rather than silently downgrading storage security.
 func TestSanitizeSandboxConfigRefusesSecretsWithoutAESKey(t *testing.T) {
+	t.Setenv(sandbox.DockerBackendEnabledEnv, "true")
 	t.Setenv("SYSTEM_AES_KEY", "")
 	incoming := &types.TenantSandboxConfig{
-		SandboxType: "e2b",
-		E2B:         &types.E2BSandboxConfig{APIKey: "plaintext-risk"},
+		SandboxType: "docker",
+		Docker:      &types.DockerSandboxConfig{Image: "", Host: "unix:///var/run/docker.sock", TLSCertPath: "certs"},
+		EnvVars:     map[string]string{"TOKEN": "plaintext-risk"},
 	}
 
 	_, err := SanitizeSandboxConfig(incoming, nil)
@@ -1699,8 +1377,8 @@ func TestCreateRejectsDockerWithoutImage(t *testing.T) {
 func TestCreateRejectsDockerWhenDisabled(t *testing.T) {
 	sandbox.ClearDockerBackendEnabledOverride()
 	t.Cleanup(sandbox.ClearDockerBackendEnabledOverride)
-	t.Setenv(sandbox.DockerBackendEnabledEnv, "")
 	svc := newTestConfigService(t, &fakeConfigRepo{}, nil, stubAgentRepo{})
+	t.Setenv(sandbox.DockerBackendEnabledEnv, "")
 
 	_, err := svc.Create(context.Background(), 7, CreateSandboxConfigInput{
 		Name: "docker-dev",
@@ -1860,8 +1538,8 @@ func TestDeleteMarksBuildingSnapshotsWhenProviderHasNoSnapshotClient(t *testing.
 // so once this row is gone nothing can reach that snapshot again.
 func TestDeleteReleasesAnAbandonedBuildByPlannedName(t *testing.T) {
 	repo := &fakeConfigRepo{entity: &types.TenantSandboxConfigEntity{
-		ID: "cfg-a", TenantID: 7, Name: "prod", SandboxType: "e2b",
-		Config: e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300),
+		ID: "cfg-a", TenantID: 7, Name: "prod", SandboxType: "docker",
+		Config: testDockerCfg("key-a", "t1", 300),
 	}}
 	skills := &deleteSkillStore{
 		snapshots: []*types.TenantSkillSnapshotEntity{{
@@ -1894,8 +1572,8 @@ func TestDeleteReleasesAnAbandonedBuildByPlannedName(t *testing.T) {
 // never happened, so there is no provider resource to release.
 func TestDeleteAcceptsAnAbandonedBuildThatNeverCommitted(t *testing.T) {
 	repo := &fakeConfigRepo{entity: &types.TenantSandboxConfigEntity{
-		ID: "cfg-a", TenantID: 7, Name: "prod", SandboxType: "e2b",
-		Config: e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300),
+		ID: "cfg-a", TenantID: 7, Name: "prod", SandboxType: "docker",
+		Config: testDockerCfg("key-a", "t1", 300),
 	}}
 	skills := &deleteSkillStore{
 		snapshots: []*types.TenantSkillSnapshotEntity{{
@@ -1961,8 +1639,8 @@ func newSnapshotReleaseFixture(t *testing.T, failDelete map[string]error) *snaps
 		files: &deleteBundleResolver{},
 	}
 	inner := &fakeConfigRepo{entity: &types.TenantSandboxConfigEntity{
-		ID: "cfg-a", TenantID: 7, Name: "prod", SandboxType: "e2b",
-		Config: e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300),
+		ID: "cfg-a", TenantID: 7, Name: "prod", SandboxType: "docker",
+		Config: testDockerCfg("key-a", "t1", 300),
 	}}
 	fx.repo = &eventRecordingConfigRepo{fakeConfigRepo: inner, events: &fx.events}
 	client := &snapshotReleaseClient{events: &fx.events, failDelete: failDelete}
@@ -2225,14 +1903,15 @@ func (deleteFileService) CopyFile(context.Context, string, uint64, string) (stri
 }
 
 func allocationTestConfig(mode string, days int) *types.TenantSandboxConfig {
-	cfg := e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300)
+	cfg := testDockerCfg("key-a", "t1", 300)
 	cfg.AllocationMode = mode
 	cfg.UserSandboxEmptyRetentionDays = days
 	return cfg
 }
 
 func TestSanitizeSandboxConfigAllocationPolicy(t *testing.T) {
-	// e2bCfg carries an API key. Sanitize refuses secrets when SYSTEM_AES_KEY
+	t.Setenv(sandbox.DockerBackendEnabledEnv, "true")
+	// Sanitize refuses secrets when SYSTEM_AES_KEY
 	// is unset, before allocation policy is checked.
 	t.Setenv("SYSTEM_AES_KEY", strings.Repeat("k", 32))
 	t.Cleanup(func() { allocation.SetUserModeAvailable(false) })
@@ -2269,8 +1948,8 @@ var (
 
 func configA() *types.TenantSandboxConfigEntity {
 	return &types.TenantSandboxConfigEntity{
-		ID: "cfg-a", TenantID: 7, Name: "prod", SandboxType: "e2b",
-		Config: e2bCfg("key-a", "https://api.e2b.app", "e2b.app", "t1", 300),
+		ID: "cfg-a", TenantID: 7, Name: "prod", SandboxType: "docker",
+		Config: testDockerCfg("key-a", "t1", 300),
 	}
 }
 
@@ -2571,8 +2250,8 @@ func TestDeleteConfigSealsCreatesOnTheResolvedManager(t *testing.T) {
 	reg := admission.NewMemory()
 	client := &sealRemoteClient{}
 	cfg := sandbox.DefaultConfig()
-	cfg.Type = sandbox.SandboxTypeCube
-	cfg.CubeTemplate = "tpl-test"
+	cfg.Type = sandbox.SandboxTypeDocker
+	cfg.DockerImage = "tpl-test"
 	mgr, err := sandbox.NewSessionBoundManager(sandbox.SessionBoundManagerConfig{
 		Config: cfg, Client: client, Store: sandbox.NewMemorySessionSandboxBindingStore(),
 		Checker: alwaysExistsChecker{}, SkipHealthProbe: true,
@@ -2666,7 +2345,7 @@ type sealRemoteClient struct {
 	creates atomic.Int32
 }
 
-func (c *sealRemoteClient) Provider() sandbox.RemoteProvider { return sandbox.SandboxTypeCube }
+func (c *sealRemoteClient) Provider() sandbox.RemoteProvider { return sandbox.SandboxTypeDocker }
 func (c *sealRemoteClient) Capabilities() sandbox.RemoteSandboxCapabilities {
 	return sandbox.RemoteSandboxCapabilities{SupportsReconnect: true}
 }
@@ -2727,7 +2406,7 @@ func (c *sealRemoteClient) Stat(
 type sealHandle struct{ id string }
 
 func (h sealHandle) ID() string                       { return h.id }
-func (h sealHandle) Provider() sandbox.RemoteProvider { return sandbox.SandboxTypeCube }
+func (h sealHandle) Provider() sandbox.RemoteProvider { return sandbox.SandboxTypeDocker }
 func (h sealHandle) Metadata() map[string]string      { return nil }
 
 // recordingReleaser stands in for WorkspaceCleaner.ReleaseMachine. busy
@@ -2860,16 +2539,18 @@ func TestInventoryCountsUserMachinesSeparately(t *testing.T) {
 }
 
 func TestQueryTemplatesRejectsRetargetedKeyBeforeDial(t *testing.T) {
-	stored := e2bCfg("stored-secret", "https://api.e2b.app", "e2b.app", "old", 300)
+	stored := testDockerCfg("original", "old", 300)
+	stored.EnvVars = map[string]string{"TOKEN": "stored-secret"}
 	repo := &fakeConfigRepo{entity: &types.TenantSandboxConfigEntity{
-		ID: "cfg", TenantID: 7, SandboxType: "e2b", Config: stored,
+		ID: "cfg", TenantID: 7, SandboxType: "docker", Config: stored,
 	}}
 	svc := NewTenantSandboxConfigService(repo, stubAgentRepo{}, sandbox.DefaultConfig(), nil, nil)
 	svc.newClient = func(*sandbox.Config) (sandbox.ConfigSandboxClient, error) {
 		t.Fatal("unexpected provider connection")
 		return nil, nil
 	}
-	next := e2bCfg(types.RedactedSecretPlaceholder, "https://other.example", "e2b.app", "", 300)
+	next := testDockerCfg("other", "new", 300)
+	next.EnvVars = map[string]string{"TOKEN": types.RedactedSecretPlaceholder}
 	_, err := svc.QueryTemplates(context.Background(), 7, SandboxTemplateQueryInput{ConfigID: "cfg", Config: next})
 	require.ErrorContains(t, err, "re-enter")
 	_, err = SanitizeSandboxConfig(next, stored)

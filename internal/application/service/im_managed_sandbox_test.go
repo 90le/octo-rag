@@ -37,7 +37,6 @@ func TestIMManagedSelectionAndPinRace(t *testing.T) {
 		cfg := usableSkillImageConfig(id, 7)
 		cfg.Name = id
 		cfg.SandboxType, cfg.Config.SandboxType = "docker", "docker"
-		cfg.Config.E2B = nil
 		cfg.Config.Docker = &types.DockerSandboxConfig{Host: "unix:///var/run/docker.sock", Image: "office:latest", NetworkMode: "none"}
 		cfg.Config.ManagedProfile = "office"
 		cfg.Config.SkillImage.OwnerFingerprint = sandbox.SkillOwnerFingerprint(cfg.Config)

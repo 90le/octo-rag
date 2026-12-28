@@ -56,7 +56,6 @@ import (
 	"github.com/Tencent/WeKnora/internal/application/service/memory"
 	"github.com/Tencent/WeKnora/internal/application/service/retriever"
 	"github.com/Tencent/WeKnora/internal/application/service/sandboxalloc"
-	"github.com/Tencent/WeKnora/internal/browserskill"
 	"github.com/Tencent/WeKnora/internal/common"
 	"github.com/Tencent/WeKnora/internal/config"
 	"github.com/Tencent/WeKnora/internal/database"
@@ -392,14 +391,6 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	}))
 	// Expose Gate as MCPApproval interface so AgentService and others can depend on the abstraction.
 	must(container.Provide(func(g *approval.Gate) approval.MCPApproval { return g }))
-	must(container.Provide(func(cleaner interfaces.ResourceCleaner, db *gorm.DB) (*browserskill.Manager, error) {
-		manager := browserskill.NewManager(browserskill.NewStore(db))
-		if err := manager.ValidateConfiguration(); err != nil {
-			return nil, err
-		}
-		cleaner.RegisterWithName("BrowserSkill", func() error { manager.Close(); return nil })
-		return manager, nil
-	}))
 	// Agent catalog operations dispatch into the router, which is built later
 	// and binds itself to this dispatcher.
 	must(container.Provide(operations.NewHandlerDispatcher))
@@ -509,14 +500,6 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	// the frontend terminal panel. First-use provisioning takes a sandbox
 	// config ID already resolved by the WebSocket handler (own or shared agent).
 	must(container.Provide(service.NewSandboxTerminalService))
-	// One-shot desktop handshake tickets. Falls back to an in-process store
-	// when Redis is absent (Lite mode), same as the binding store.
-	must(container.Provide(service.NewSandboxDesktopTicketStore))
-	must(container.Provide(service.NewSandboxDesktopLastStore))
-	// Desktop relay. It rides SandboxTerminalService's resolution path so the
-	// desktop always lands on the session's existing sandbox.
-	must(container.Provide(service.NewSandboxDesktopService))
-
 	logger.Debugf(ctx, "[Container] Registering task enqueuer...")
 	must(container.Provide(router.NewAsynqController))
 	redisAvailable := os.Getenv("REDIS_ADDR") != ""
@@ -860,13 +843,6 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	// itself revalidates lease, candidate ownership, and local-file safety.
 	must(container.Invoke(recoverPendingDataSourceRestartRecoveryRuns))
 
-	// BrowserSkill is registered when its manager is constructed, which is
-	// early, so reverse-order cleanup would run it last. Force the manager
-	// to exist, then run that hook first so a slow cron stop cannot leave
-	// the daemon alive until the process is killed.
-	must(container.Invoke(func(cleaner interfaces.ResourceCleaner, _ *browserskill.Manager) {
-		cleaner.Promote("BrowserSkill")
-	}))
 	must(container.Invoke(startShellJobSweeper))
 	// Background shell jobs shut down before the database and streams: their
 	// watchers write terminal state locally and must not race the cleanup that

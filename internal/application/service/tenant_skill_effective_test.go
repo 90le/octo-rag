@@ -20,16 +20,14 @@ type effectiveFixture struct {
 // usableSkillImageConfig is a config whose stored snapshot is the image its
 // sessions boot, which is the precondition for offering any installed skill.
 func usableSkillImageConfig(id string, tenantID uint64) *types.TenantSandboxConfigEntity {
-	fingerprint := sandbox.SkillImageFingerprint("e2b", "key-1", "https://e2b.example")
+	fingerprint := sandbox.SkillImageFingerprint("docker", "key-1", "unix:///var/run/docker.sock")
 	return &types.TenantSandboxConfigEntity{
 		ID:          id,
 		TenantID:    tenantID,
-		SandboxType: string(sandbox.SandboxTypeE2B),
+		SandboxType: string(sandbox.SandboxTypeDocker),
 		Config: &types.TenantSandboxConfig{
-			SandboxType: string(sandbox.SandboxTypeE2B),
-			E2B: &types.E2BSandboxConfig{
-				APIURL: "https://e2b.example", APIKey: "key-1", TemplateID: "base-template",
-			},
+			SandboxType: string(sandbox.SandboxTypeDocker),
+			Docker:      &types.DockerSandboxConfig{Host: "unix:///var/run/docker.sock", TLSCertPath: "key-1", Image: "base-template"},
 			SkillImage: &types.SkillImageConfig{
 				SnapshotID: "snap-3", Generation: 3,
 				BaseTemplateID: "base-template", OwnerFingerprint: fingerprint,
@@ -94,7 +92,7 @@ func TestListUsableSkillsMatchesTheEffectiveSet(t *testing.T) {
 // of them - so announcing any would burn turns on calls that cannot work.
 func TestEffectiveTenantSkillsInjectsNothingWhenTheFingerprintDisagrees(t *testing.T) {
 	fx := newEffectiveFixture(t)
-	fx.configs.entity.Config.E2B.APIKey = "rotated-key"
+	fx.configs.entity.Config.Docker.TLSCertPath = "rotated-key"
 
 	require.Empty(t, fx.derive(context.Background()))
 }
@@ -112,7 +110,7 @@ func TestEffectiveTenantSkillsInjectsReadySkillsOnDocker(t *testing.T) {
 	host := "unix:///var/run/docker.sock"
 	fx.configs.entity.SandboxType = "docker"
 	fx.configs.entity.Config.SandboxType = "docker"
-	fx.configs.entity.Config.E2B = nil
+
 	fx.configs.entity.Config.Docker = &types.DockerSandboxConfig{Image: "weknora/sandbox:base", Host: host}
 	fx.configs.entity.Config.SkillImage = &types.SkillImageConfig{
 		SnapshotID:       "weknora-skill/weknora-sk-cfg1-g1",

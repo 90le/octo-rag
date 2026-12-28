@@ -1671,7 +1671,6 @@ export default {
       automation: '我可以把重复工作安排成定时任务，也能查看运行结果、调整执行计划。',
       skills: '告诉我任务目标，我可以帮你查找、添加技能，并配置到合适的智能体。',
       mcp: '我可以帮你查找和接入 MCP 服务，了解可用工具，并配置给智能体使用。',
-      browser: '我可以指导你连接浏览器，了解适合自动操作的任务和所需授权。',
       model: '我可以帮你接入模型、比较用途，检查配置是否适合当前任务。',
       chat: '我可以概括这次对话做了什么，核对最后一轮回答，并帮你想好还能接着问什么。',
       organizations: '我可以帮你看清各共享空间里有哪些知识库和智能体，以及怎样创建、加入或邀请成员。',
@@ -1832,7 +1831,6 @@ export default {
       }
     },
     starters: {
-      browserReconnect: "浏览器显示离线时，要怎么重连？",
       artifactRecent: "最近生成了哪些文件？",
       artifactSources: "这些文件分别来自哪次对话？",
       artifactCreate: "怎样让智能体把结果保存成文件？",
@@ -1866,9 +1864,6 @@ export default {
       mcpUsage: "这个服务的工具怎么用？举个例子",
       modelFit: "这个模型更适合处理哪些任务？",
       modelTypes: "对话、向量和重排模型分别怎么选？",
-      browserConnect: "怎样把浏览器连接给智能体使用？",
-      browserTasks: "用浏览器可以自动完成哪些网页操作？",
-      browserSafety: "登录账号和提交表单时，需要注意什么？",
       messageReuse: "把这个回答整理成可以照着做的步骤",
       chatSummary: '这次对话主要问了什么、得到了哪些结果？',
       chatCheck: '最后一轮回答有没有漏掉或说错的地方？',

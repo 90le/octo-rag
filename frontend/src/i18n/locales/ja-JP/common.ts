@@ -33,7 +33,7 @@ export default {
   toolbox: {
     unavailable: '現在のワークスペースで利用できるツールはありません。',
     title: 'ツールボックス',
-    description: 'エージェントのスキル、外部ツール、ブラウザー接続を管理します。'
+    description: 'エージェントのスキルと外部ツールを管理します。'
   },
   resourceSort: {
     title: '並び替え',

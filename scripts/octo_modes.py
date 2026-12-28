@@ -6,7 +6,7 @@ import argparse, json, os, stat, subprocess, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-EXECUTABLES = {"deploy/octo/release-clean.sh", "scripts/docker-entrypoint.sh", "scripts/build_browserskill.sh", "docreader/scripts/generate_proto.sh"}
+EXECUTABLES = {"deploy/octo/release-clean.sh", "scripts/docker-entrypoint.sh", "docreader/scripts/generate_proto.sh"}
 RESOURCES = {"docreader/__main__.py", "docreader/container_entrypoint.py", "docreader/pyproject.toml",
              "docreader/uv.lock", "docker/docreader-imagemagick-policy.xml", "config/config.yaml"}
 

@@ -27,7 +27,7 @@ func TestIMHistoryWebAgentConfig(t *testing.T) {
 			KBSelectionMode: "none", SandboxConfigID: "selected",
 			SkillsSelectionMode: "selected", SelectedSkills: []string{"report"},
 		}},
-		SkillNames: []string{"report"}, LocalBrowserEnabled: true,
+		SkillNames: []string{"report"},
 	}
 	for _, shared := range []bool{false, true} {
 		req.SharedAgentReadOnly = shared
@@ -35,7 +35,6 @@ func TestIMHistoryWebAgentConfig(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, cfg.SandboxConfigID)
 		require.False(t, cfg.SkillsEnabled)
-		require.False(t, cfg.LocalBrowserEnabled)
 		require.Empty(t, cfg.PinnedSkillNames)
 		require.Empty(t, cfg.AllowedSkills)
 	}
@@ -52,7 +51,6 @@ func TestIMHistoryWebAgentConfig(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "selected", web.SandboxConfigID)
 	require.True(t, web.SkillsEnabled)
-	require.True(t, web.LocalBrowserEnabled)
 	require.Equal(t, []string{"report"}, web.PinnedSkillNames)
 }
 
@@ -123,7 +121,7 @@ func TestIMHistoryWebAgentContinuesWithStoredAttachment(t *testing.T) {
 			AllowedTools: []string{tools.ToolShellExec, tools.ToolReadFile, tools.ToolWriteSandboxFile},
 		}},
 		AssistantMessageID: "answer", TurnLeaseHeld: true, Query: "please explain the previous answer",
-		SkillNames: []string{"report"}, LocalBrowserEnabled: true,
+		SkillNames: []string{"report"},
 	}
 	bus := event.NewEventBus()
 	var complete event.AgentCompleteData

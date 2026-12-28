@@ -364,10 +364,6 @@ const welcomeContent = computed(() => {
     description: t('assistant.welcomeDescriptions.mcp'),
     starters: [t('assistant.starters.mcpFind'), t('assistant.starters.mcpSetup'), t('assistant.starters.mcpExamples')],
   }
-  if (route.name === 'toolbox' && route.params.section === 'browserconnection') return {
-    description: t('assistant.welcomeDescriptions.browser'),
-    starters: [t('assistant.starters.browserConnect'), t('assistant.starters.browserTasks'), t('assistant.starters.browserReconnect')],
-  }
   if (route.name === 'toolbox') return {
     description: t('assistant.welcomeDescriptions.skills'),
     starters: [t('assistant.starters.skillFind'), t('assistant.starters.skillAdd'), t('assistant.starters.skillUse')],

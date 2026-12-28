@@ -74,7 +74,7 @@ func (s *sessionService) AgentQA(
 			return err
 		}
 	}
-	// Propagate the session ID so stateful sandbox backends (CubeSandbox) can
+	// Propagate the session ID so stateful sandbox backends can
 	// bind script execution to a per-session MicroVM instance.
 	ctx = types.WithSessionID(ctx, sessionID)
 	ctx = types.WithRunMode(ctx, req.Mode)
@@ -638,7 +638,6 @@ func (s *sessionService) buildAgentConfig(
 		MaxIterations:                 customAgent.Config.MaxIterations,
 		Temperature:                   customAgent.Config.Temperature,
 		WebSearchEnabled:              customAgent.Config.WebSearchEnabled && req.WebSearchEnabled,
-		LocalBrowserEnabled:           req.LocalBrowserEnabled,
 		WebSearchMaxResults:           customAgent.Config.WebSearchMaxResults,
 		WebSearchProviderID:           customAgent.Config.WebSearchProviderID,
 		MultiTurnEnabled:              customAgent.Config.MultiTurnEnabled,
@@ -667,10 +666,9 @@ func (s *sessionService) buildAgentConfig(
 	}
 
 	// Check provenance before looking up installed skills. Skills, pinned
-	// names and a local browser may otherwise appear even without a sandbox.
+	// names may otherwise appear even without a sandbox.
 	blocked := agentSandboxBlocked(ctx) || (!types.HasIMKnowledgeScope(ctx) && !types.SessionAllowsWebSandbox(req.Session))
 	if blocked {
-		agentConfig.LocalBrowserEnabled = false
 	} else {
 		s.configureSkillsFromAgent(ctx, agentConfig, customAgent)
 	}
@@ -734,9 +732,6 @@ func (s *sessionService) buildAgentConfig(
 	hasKnowledge := len(agentConfig.KnowledgeBases) > 0 || len(agentConfig.KnowledgeIDs) > 0 || len(req.TagScopes) > 0
 	caps := s.resolveTurnCapabilities(ctx, req, blocked, hasKnowledge)
 	agentConfig.WebSearchEnabled = caps.WebSearchEnabled
-	if !caps.LocalBrowserEnabled {
-		agentConfig.LocalBrowserEnabled = false
-	}
 	if !caps.MCPEnabled {
 		agentConfig.MCPSelectionMode = "none"
 		agentConfig.MCPServices = nil

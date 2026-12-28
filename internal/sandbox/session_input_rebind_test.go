@@ -9,10 +9,10 @@ import (
 )
 
 func TestWriteSessionInputFileRebindsAfterTheContainerVanishes(t *testing.T) {
-	client := newFakeRemoteClient(SandboxTypeCube)
+	client := newFakeRemoteClient(SandboxTypeDocker)
 	client.vanishOnFirstMakeDir = true
 	cfg := DefaultConfig()
-	cfg.CubeTemplate = "tpl-test"
+	cfg.DockerImage = "tpl-test"
 	mgr, err := NewSessionBoundManager(SessionBoundManagerConfig{
 		Config:          cfg,
 		Client:          client,
@@ -35,10 +35,10 @@ func TestWriteSessionInputFileRebindsAfterTheContainerVanishes(t *testing.T) {
 }
 
 func TestWriteSessionInputFileKeepsTheBindingWhenThePathIsMissing(t *testing.T) {
-	client := newFakeRemoteClient(SandboxTypeCube)
+	client := newFakeRemoteClient(SandboxTypeDocker)
 	client.missingPathMakeDir = true
 	cfg := DefaultConfig()
-	cfg.CubeTemplate = "tpl-test"
+	cfg.DockerImage = "tpl-test"
 	mgr, err := NewSessionBoundManager(SessionBoundManagerConfig{
 		Config:          cfg,
 		Client:          client,

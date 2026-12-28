@@ -37,13 +37,14 @@ func (p managedPolicy) WorkspaceScriptsDisabled(context.Context, uint64) (bool, 
 }
 
 func managedFixture(t *testing.T) (*pinFixture, *sessionService, *managedConfigRepo, *types.QARequest) {
+	t.Setenv(sandbox.DockerBackendEnabledEnv, "true")
 	t.Helper()
 	fx := newPinFixture(t)
 	fx.ctx = types.WithPrincipalAuthSource(context.WithValue(context.WithValue(fx.ctx, types.TenantIDContextKey, uint64(7)), types.UserIDContextKey, "owner"), types.AuthSourceWeb)
 	fx.ctx = types.WithPrincipal(fx.ctx, types.Principal{Type: types.PrincipalWebUser, ID: "owner"})
 	r := &managedConfigRepo{rows: map[string]*types.TenantSandboxConfigEntity{}}
 	for id, profile := range map[string]string{"cfg-a": "office", "cfg-b": "data", "cfg-c": "data"} {
-		r.rows[id] = &types.TenantSandboxConfigEntity{ID: id, TenantID: 7, SandboxType: "e2b", Config: &types.TenantSandboxConfig{SandboxType: "e2b", ManagedProfile: profile, E2B: &types.E2BSandboxConfig{TemplateID: "approved"}}}
+		r.rows[id] = &types.TenantSandboxConfigEntity{ID: id, TenantID: 7, SandboxType: "docker", Config: &types.TenantSandboxConfig{SandboxType: "docker", ManagedProfile: profile, Docker: &types.DockerSandboxConfig{Image: "approved@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}
 	}
 	s := &sessionService{cfg: &config.Config{}, sandboxPolicy: managedPolicy{}, sandboxPinner: fx.pinner, sandboxConfigRepo: r}
 	req := &types.QARequest{
@@ -145,7 +146,7 @@ func TestManagedSandboxDeny(t *testing.T) {
 			case "backend":
 				row.SandboxType = "host"
 			case "template":
-				row.Config.E2B.TemplateID = "different"
+				row.Config.Docker.Image = "different"
 			case "policy-row":
 				row.Name = types.SandboxWorkspacePolicyConfigName
 			case "no-admin-opt-in":
@@ -194,7 +195,7 @@ func TestManagedSandboxDockerProfile(t *testing.T) {
 	for id, row := range r.rows {
 		row.SandboxType = "docker"
 		row.Config.SandboxType = "docker"
-		row.Config.E2B = nil
+
 		row.Config.Docker = &types.DockerSandboxConfig{NetworkMode: "none", Image: "image@sha256:" + strings.Repeat(id[4:], 64)}
 	}
 	id, err := s.managedSandboxForAgent(fx.ctx, req, 7)
@@ -253,7 +254,7 @@ func (m *managedExecLease) Execute(context.Context, *sandbox.ExecuteConfig) (*sa
 func TestManagedSandboxTurnLeaseToExecution(t *testing.T) {
 	fx, s, r, req := managedFixture(t)
 	lease := &managedExecLease{}
-	lease.sandboxType = sandbox.SandboxTypeE2B
+	lease.sandboxType = sandbox.SandboxTypeDocker
 	global := &turnLeaseManager{}
 	s.sandboxMgr = global
 	s.sandboxResolver = managedRaceResolver{mgr: lease, onResolve: func(id string) { require.Equal(t, "cfg-b", id) }}
@@ -287,7 +288,7 @@ func TestManagedSandboxTurnLeaseToExecution(t *testing.T) {
 func TestManagedSandboxTurnRace(t *testing.T) {
 	fx, s, _, req := managedFixture(t)
 	lease := &turnLeaseManager{}
-	lease.sandboxType = sandbox.SandboxTypeE2B
+	lease.sandboxType = sandbox.SandboxTypeDocker
 	s.busyGate = NewSessionBusyGate()
 	s.sandboxResolver = managedRaceResolver{mgr: lease, onResolve: func(id string) {
 		require.Equal(t, "cfg-b", id)
@@ -325,11 +326,9 @@ func TestManagedSandboxTurnPreservesExistingAndDisabled(t *testing.T) {
 			} else {
 				require.Equal(t, sandbox.SandboxTypeDisabled, mgr.GetType())
 				req.CustomAgent.Config.SkillsSelectionMode = "all"
-				req.LocalBrowserEnabled = true
 				cfg, buildErr := s.buildAgentConfig(ctx, req, &types.Tenant{ID: 7}, 7)
 				require.NoError(t, buildErr)
 				require.False(t, cfg.SkillsEnabled)
-				require.False(t, cfg.LocalBrowserEnabled)
 				require.Empty(t, cfg.TenantSkills)
 			}
 			pin, err := fx.pinner.Read(ctx, fx.sessionID)
@@ -350,7 +349,7 @@ func TestManagedSandboxUnsafePrimary(t *testing.T) {
 func TestManagedSandboxLeaseFailureStopsTurn(t *testing.T) {
 	fx, s, _, req := managedFixture(t)
 	lease := &turnLeaseManager{beginErr: errors.New("unavailable")}
-	lease.sandboxType = sandbox.SandboxTypeE2B
+	lease.sandboxType = sandbox.SandboxTypeDocker
 	s.sandboxResolver = managedRaceResolver{mgr: lease, onResolve: func(string) {}}
 	s.busyGate = NewSessionBusyGate()
 	_, _, err := s.HoldManagedSandboxTurn(fx.ctx, req)

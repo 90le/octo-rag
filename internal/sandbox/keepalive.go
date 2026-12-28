@@ -11,8 +11,7 @@ import (
 
 // RemoteSandboxKeepAliver refreshes a sandbox's provider idle timer.
 // Background work runs outside chat turns, so nothing else tells the provider
-// the sandbox is still in use. Cube and E2B move their timeout to ttl from
-// now; Docker runs a no-op exec, which refreshes the activity marker its idle
+// the sandbox is still in use. Docker runs a no-op exec, which refreshes the activity marker its idle
 // sweeper reads.
 type RemoteSandboxKeepAliver interface {
 	KeepAlive(ctx context.Context, handle RemoteSandboxHandle, ttl time.Duration) error
@@ -35,11 +34,7 @@ func keepAliverFrom(client RemoteSandboxClient) (RemoteSandboxKeepAliver, bool) 
 	return keeper, ok
 }
 
-var (
-	_ RemoteSandboxKeepAliver = (*CubeRemoteClient)(nil)
-	_ RemoteSandboxKeepAliver = (*E2BRemoteClient)(nil)
-	_ RemoteSandboxKeepAliver = (*DockerRemoteClient)(nil)
-)
+var _ RemoteSandboxKeepAliver = (*DockerRemoteClient)(nil)
 
 // keepAliveRefreshDivisor sets how often a caller refreshes: every TTL/3
 // (shared design §5), so two missed refreshes still land before expiry.

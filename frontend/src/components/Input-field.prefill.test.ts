@@ -104,7 +104,7 @@ async function fixture(path = '/platform/creatChat', initial = '') {
         getTextareaEl: () => ({ isConnected: state.connected, focus() { state.focuses++ } }),
         clearvalue: () => { state.query.value = '' }, clearPendingUploads: noop,
         window: { addEventListener: noop }, document: { addEventListener: noop },
-        browserConnection: { watchStatus: noop }, initChatModelSelection: noop,
+        initChatModelSelection: noop,
         loadKnowledgeBases: noop, loadWebSearchConfig: noop, loadChatModels: noop, loadAgents: noop, loadMCPServices: noop,
         onVoiceKeydown: noop, onVoiceKeyup: noop, onVoiceWindowBlur: noop, onVoiceVisibilityChange: noop,
         CHAT_FILE_DROP_EVENT: '', handleChatFileDrop: noop, fileIdToKbId: ref({}),

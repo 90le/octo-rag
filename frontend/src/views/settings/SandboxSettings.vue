@@ -162,7 +162,7 @@
       width="400px"
       :resizable="false"
       storage-key="setting-drawer:width:sandbox-inventory"
-      :hide-footer="inventoryNotice !== 'unverifiable'"
+      :hide-footer="!canForceRemove"
     >
       <t-loading :loading="inventoryLoading" size="small">
         <div v-if="inventoryNotice === 'blocked'" class="inventory-banner">
@@ -228,12 +228,7 @@
         </section>
       </t-loading>
 
-      <!--
-        Force delete only surfaces where its justification is on screen: the
-        occupancy could not be verified, so the admin decides with the
-        unverifiable warning above the button.
-      -->
-      <template v-if="inventoryNotice === 'unverifiable' && inventoryRecord" #footer-right>
+      <template v-if="canForceRemove && inventoryRecord" #footer-right>
         <t-popconfirm theme="warning" :content="$t('settings.sandbox.forceDeleteConfirm')"
           :confirm-btn="{ content: $t('settings.sandbox.forceDelete'), theme: 'danger' }"
           :cancel-btn="{ content: $t('common.cancel') }" placement="top"
@@ -304,7 +299,7 @@ const sandboxGuideUrl = docsUrl('sandboxDeployment')
 const backendTypes = [...NAMED_SANDBOX_BACKEND_TYPES]
 
 const dockerTabDisabled = computed(() =>
-  activeType.value === 'docker' && !dockerBackendEnabled.value,
+  !dockerBackendEnabled.value,
 )
 
 const canCreateOnTab = computed(() => !dockerTabDisabled.value)
@@ -331,10 +326,15 @@ const inventory = ref<SandboxInventory | null>(null)
 const inventoryRecord = ref<SandboxConfigRecord | null>(null)
 // Why the drawer is open: a plain look, or a delete the server refused.
 const inventoryNotice = ref<'' | 'blocked' | 'unverifiable'>('')
+// Only retired providers permit local-only cleanup after external confirmation.
+const canForceRemove = computed(() => inventoryNotice.value === 'unverifiable'
+  && ['cube', 'e2b'].includes(inventoryRecord.value?.sandbox_type ?? ''))
 // Agent names per config, filled in when a delete confirmation opens.
 const deleteAgents = ref<Record<string, string[]>>({})
 
-const backendLabel = (value: string) => t(`settings.sandbox.backends.${value}`)
+const backendLabel = (value: string) => isNamedSandboxBackend(value)
+  ? t('settings.sandbox.backends.docker')
+  : t('settings.sandbox.legacyConfig')
 
 const isLegacyRecord = (record: SandboxConfigRecord) => !isNamedSandboxBackend(record.sandbox_type)
 
@@ -361,9 +361,6 @@ const cardMenu = (record: SandboxConfigRecord): CardMenuOption[] => {
   const options: CardMenuOption[] = [
     { content: t('common.edit'), value: 'edit' },
   ]
-  if (record.sandbox_type === 'cube' || record.sandbox_type === 'e2b') {
-    options.push({ content: t('settings.sandbox.viewSandboxes'), value: 'inventory' })
-  }
   options.push({ content: t('common.delete'), value: 'delete', theme: 'error' })
   return options
 }
@@ -483,18 +480,6 @@ function openSession(id: string) {
   router.push(`/platform/chat/${encodeURIComponent(id)}`)
 }
 
-// The endpoint host is what tells two configs of the same backend apart at a
-// glance, which is the whole point of allowing several of them.
-function endpointHost(record: SandboxConfigRecord): string {
-  const raw = record.config?.e2b?.api_url || record.config?.cube?.api_url || ''
-  if (!raw) return ''
-  try {
-    return new URL(raw).host
-  } catch {
-    return raw
-  }
-}
-
 // Agent references never block deletion, but the admin has to see which agents
 // will start failing — otherwise the breakage is discovered mid-conversation.
 // The lookup happens when the confirmation opens, so the warning appears in the
@@ -542,7 +527,7 @@ function targetSummary(record: SandboxConfigRecord): string {
   if (record.sandbox_type === 'docker') {
     return record.config?.docker?.image || ''
   }
-  return endpointHost(record)
+  return ''
 }
 
 interface CardWarning {
@@ -550,7 +535,6 @@ interface CardWarning {
   text: string
 }
 
-const REMOTE_BACKENDS = new Set(['cube', 'e2b'])
 
 // Cards only surface blockers: healthy defaults (template present, timeout,
 // TTL, env count) belong in the editor, not on every tile. Nothing here
@@ -566,23 +550,6 @@ const cardWarnings = computed<Record<string, CardWarning[]>>(() => {
 function buildCardWarnings(record: SandboxConfigRecord): CardWarning[] {
   const warnings: CardWarning[] = []
   const config = record.config || {}
-  const remote = config.cube || config.e2b
-
-  if (REMOTE_BACKENDS.has(record.sandbox_type)) {
-    if (!remote?.template_id?.trim()) {
-      warnings.push({
-        key: 'template',
-        text: t('settings.sandbox.templateNotConfigured'),
-      })
-    }
-    // Cube API keys are optional; only E2B fails at runtime without one.
-    if (record.sandbox_type === 'e2b' && !remote?.api_key?.trim()) {
-      warnings.push({
-        key: 'credential',
-        text: t('settings.sandbox.cardCredentialMissing'),
-      })
-    }
-  }
   if (record.sandbox_type === 'docker' && !dockerBackendEnabled.value) {
     warnings.push({
       key: 'docker-disabled',

@@ -3515,73 +3515,6 @@ definitions:
       weknoracloud:
         $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.WeKnoraCloudCredentials'
     type: object
-  github_com_Tencent_WeKnora_internal_types.CubeEgressRule:
-    properties:
-      audit:
-        description: Audit is none | metadata | full. Empty uses the server default.
-        type: string
-      deny:
-        description: |-
-          Deny inverts the action, which defaults to allow. A deny rule still
-          needs Host or SNI: the target has to reach CubeEgress for it to answer
-          with a request-level 403 instead of the network layer dropping it.
-        type: boolean
-      host:
-        type: string
-      inject:
-        description: Inject adds credential headers on allowed HTTPS requests.
-        items:
-          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.CubeHeaderInject'
-        type: array
-      methods:
-        items:
-          type: string
-        type: array
-      name:
-        type: string
-      path:
-        type: string
-      scheme:
-        type: string
-      sni:
-        type: string
-    type: object
-  github_com_Tencent_WeKnora_internal_types.CubeHeaderInject:
-    properties:
-      format:
-        type: string
-      header:
-        type: string
-      secret:
-        type: string
-    type: object
-  github_com_Tencent_WeKnora_internal_types.CubeSandboxConfig:
-    properties:
-      api_key:
-        description: 加密
-        type: string
-      api_url:
-        type: string
-      cube_sandbox_ttl_seconds:
-        type: integer
-      dns_servers:
-        description: DNSServers are Cube template nameserver IPs. Empty uses Cubelet's
-          default.
-        items:
-          type: string
-        type: array
-      http_timeout_sec:
-        description: |-
-          HTTPTimeoutSec bounds each HTTP call to the sandbox control plane.
-          0 means use the built-in default (30s), never the deployment's value.
-        type: integer
-      proxy_url:
-        type: string
-      sandbox_domain:
-        type: string
-      template_id:
-        type: string
-    type: object
   github_com_Tencent_WeKnora_internal_types.CustomAgent:
     properties:
       avatar:
@@ -4233,48 +4166,6 @@ definitions:
         description: |-
           TLSCertPath is a directory on the Octo host containing ca.pem,
           cert.pem and key.pem. Required when Host is a TCP endpoint.
-        type: string
-    type: object
-  github_com_Tencent_WeKnora_internal_types.E2BHostRule:
-    properties:
-      headers:
-        additionalProperties:
-          type: string
-        description: |-
-          Headers values are credentials and are encrypted at rest; names stay
-          readable so operators can see which headers are injected.
-        type: object
-      host:
-        type: string
-    type: object
-  github_com_Tencent_WeKnora_internal_types.E2BSandboxConfig:
-    properties:
-      api_key:
-        description: 加密
-        type: string
-      api_url:
-        type: string
-      e2b_sandbox_ttl_seconds:
-        type: integer
-      http_timeout_sec:
-        description: |-
-          HTTPTimeoutSec bounds each HTTP call to the sandbox control plane.
-          0 means use the built-in default (30s), never the deployment's value.
-        type: integer
-      proxy_url:
-        description: |-
-          ProxyURL is the data-plane gateway that fronts envd. E2B Cloud resolves
-          "<port>-<sandboxID>.<sandbox_domain>" through public DNS and TLS, so it
-          needs no value here. Self-hosted E2B-compatible control planes usually
-          serve every sandbox from one gateway address and expect the sandbox
-          authority in the Host header; setting this makes Octo dial the
-          gateway directly instead of requiring wildcard DNS and a certificate
-          for the sandbox domain. An "http://" gateway also downgrades the
-          data-plane scheme, which the E2B SDK otherwise pins to https.
-        type: string
-      sandbox_domain:
-        type: string
-      template_id:
         type: string
     type: object
   github_com_Tencent_WeKnora_internal_types.EffectiveCapabilities:
@@ -8799,13 +8690,6 @@ definitions:
           cleared. Inbound is always credential-required; a true value has no
           runtime effect.
         type: boolean
-      cube_rules:
-        description: |-
-          CubeRules are validated whenever present and consumed only by the Cube
-          provider adapter.
-        items:
-          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.CubeEgressRule'
-        type: array
       deny_egress_by_default:
         description: |-
           DenyEgressByDefault installs a 0.0.0.0/0 deny-all, after which only
@@ -8818,13 +8702,6 @@ definitions:
           domain: denial is a pure longest-prefix match on the destination IP.
         items:
           type: string
-        type: array
-      e2b_host_rules:
-        description: |-
-          E2BHostRules are validated whenever present and consumed only by the E2B
-          provider adapter.
-        items:
-          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.E2BHostRule'
         type: array
     type: object
   github_com_Tencent_WeKnora_internal_types.SearchParams:
@@ -9202,8 +9079,6 @@ definitions:
         items:
           type: string
         type: array
-      local_browser_enabled:
-        type: boolean
       mcp_service_ids:
         items:
           type: string
@@ -10163,25 +10038,13 @@ definitions:
           loopback cluster endpoints. Link-local/cloud-metadata addresses remain
           blocked. It is explicit in the UI instead of hidden in process env.
         type: boolean
-      cube:
-        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.CubeSandboxConfig'
       default_timeout_sec:
         description: |-
           DefaultTimeoutSec is the per-execution timeout in seconds. 0 uses the
           program's built-in default.
         type: integer
-      desktop_enabled:
-        description: |-
-          DesktopEnabled declares that this config's base template is a desktop
-          image (XFCE + x11vnc + websockify). It is NOT a second template: a
-          config has exactly one boot target, and skill snapshots stack on top of
-          this base generation after generation. Flipping it changes the base, so
-          any installed skills must be rebuilt from the new one.
-        type: boolean
       docker:
         $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.DockerSandboxConfig'
-      e2b:
-        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.E2BSandboxConfig'
       env_vars:
         additionalProperties:
           type: string
@@ -10204,8 +10067,7 @@ definitions:
           connectivity probes alike. nil and the zero value mean the same thing:
           outbound egress allowed, inbound public access closed.
       sandbox_type:
-        description: SandboxType is cube, e2b, or docker; disabled is the hidden policy
-          row.
+        description: SandboxType is docker; disabled is the hidden policy row.
         type: string
       skill_image:
         allOf:
@@ -10226,10 +10088,7 @@ definitions:
         type: string
       terminal_idle_disconnect_sec:
         description: |-
-          TerminalIdleDisconnectSec is how long an interactive terminal or
-          desktop may go without user activity before Octo closes the
-          connection so the sandbox can pause on its provider TTL. Terminal
-          counts keystrokes and PTY output; desktop counts mouse and keyboard.
+          TerminalIdleDisconnectSec bounds an idle interactive terminal.
           0 uses the built-in default (15 minutes). Not an identity field.
         type: integer
       user_sandbox_empty_retention_days:
@@ -10516,10 +10375,6 @@ definitions:
     type: object
   github_com_Tencent_WeKnora_internal_types.UserPreferences:
     properties:
-      browser_search_instructions:
-        description: BrowserSearchInstructions customizes browser search for this
-          user. Nil/empty uses the platform default.
-        type: string
       gallery:
         allOf:
         - $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.GalleryUserPrefs'
@@ -10713,7 +10568,7 @@ definitions:
           Default: /weknora/tenant/skills (customizable per use case).
         type: string
       provider:
-        description: Provider identifies the volume backend. Currently "e2b" or "cube".
+        description: Provider identifies the legacy volume backend.
         type: string
       volume_id:
         description: |-
@@ -14070,9 +13925,6 @@ definitions:
         type: array
     type: object
   internal_handler.PreferenceDefaults:
-    properties:
-      browser_search_instructions:
-        type: string
     type: object
   internal_handler.PreviewChunkResult:
     properties:
@@ -15796,9 +15648,6 @@ definitions:
     type: object
   internal_handler.updateMyPreferencesRequest:
     properties:
-      browser_search_instructions:
-        maxLength: 4000
-        type: string
       last_active_tenant_id:
         description: |-
           LastActiveTenantID lets clients persist "after a fresh login,
@@ -15935,9 +15784,6 @@ definitions:
         items:
           type: string
         type: array
-      local_browser_enabled:
-        description: Browser source
-        type: boolean
       mcp_service_ids:
         description: Per-request MCP services selected via @mention
         items:
@@ -15981,7 +15827,9 @@ definitions:
           type: string
         type: array
       web_search_enabled:
-        description: Whether web search is enabled for this request
+        description: |-
+          Browser source
+          Whether web search is enabled for this request
         type: boolean
     type: object
   internal_handler_session.CreateSessionRequest:

@@ -6,7 +6,6 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/agent/approval"
 	"github.com/Tencent/WeKnora/internal/agent/operations"
-	"github.com/Tencent/WeKnora/internal/browserskill"
 	"github.com/Tencent/WeKnora/internal/config"
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/mcp"
@@ -46,7 +45,6 @@ func TestNewAgentServiceFromDeps_DigResolution(t *testing.T) {
 		func() *SessionSandboxPinner { return nil },
 		func() WorkspaceSandboxPolicy { return nil },
 		func() HostSandboxManager { return HostSandboxManager{} },
-		func() *browserskill.Manager { return nil },
 		func() *BackgroundWork { return nil },
 		func() *ShellJobService { return nil },
 		func() *operations.HandlerDispatcher { return nil },

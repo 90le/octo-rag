@@ -5,7 +5,7 @@
 // treats the authoritative session→sandbox binding as external state that
 // lives in SessionSandboxBindingStore (Redis in production, memory in tests
 // and single-process deployments). This makes the manager provider-neutral
-// (Cube , E2B) and multi-instance safe: two WeKnora processes
+// and multi-instance safe: two WeKnora processes
 // concurrently servicing the same session never allocate duplicate sandboxes,
 // and a restart never loses the session's remote resource.
 //
@@ -18,14 +18,12 @@
 //   - An Execute call with an empty SessionID falls through to a stateless
 //     RemoteSandbox, which allocates a fresh sandbox, runs the script, and
 //     tears the sandbox down after Execute returns.
-//   - Cube and E2B reap idle sandboxes themselves. Docker has no provider TTL,
+//   - Docker has no provider TTL,
 //     so that backend runs its own idle sweep against activity-marker mtimes.
 package sandbox
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -233,10 +231,6 @@ func NewSessionBoundManager(deps SessionBoundManagerConfig) (*SessionBoundManage
 	// applied here: this constructor also serves named configs, which must be
 	// told what they are missing rather than handed a built-in localhost value.
 	switch provider {
-	case SandboxTypeCube:
-		applyCubeRuntimeDefaults(cfg)
-	case SandboxTypeE2B:
-		applyE2BRuntimeDefaults(cfg)
 	case SandboxTypeDocker:
 		applyDockerRuntimeDefaults(cfg)
 	}
@@ -394,7 +388,7 @@ func (m *SessionBoundManager) GetType() SandboxType {
 	return m.activeType
 }
 
-// TerminalIdleDisconnect is how long an open PTY or desktop relay may sit
+// TerminalIdleDisconnect is how long an open PTY may sit
 // idle before the WebSocket is closed. Missing or out-of-range workspace
 // values are clamped onto the built-in default so a stored 0 still disconnects.
 func (m *SessionBoundManager) TerminalIdleDisconnect() time.Duration {
@@ -1105,9 +1099,7 @@ func (m *SessionBoundManager) WriteSessionFile(
 	if err != nil {
 		return err
 	}
-	// resetSkillDir already created this folder with mkdir -p. Cube's MakeDir
-	// then reports the existing directory as an error; ignoreExistingDir keeps
-	// that from aborting the seed of SKILL.md.
+	// resetSkillDir already created this folder with mkdir -p.
 	if err := ignoreExistingDir(m.client.MakeDir(ctx, handle, path.Dir(clean))); err != nil {
 		return fmt.Errorf("sandbox: create install directory: %w", err)
 	}
@@ -1404,8 +1396,7 @@ func (m *SessionBoundManager) SessionFileStore() SessionFileStore {
 }
 
 // SessionTerminalManager advertises the interactive-terminal capability while
-// a real remote backend is active and the provider implements PTY streaming
-// (E2B, Cube and Docker all do).
+// a real remote backend is active and the provider implements PTY streaming.
 func (m *SessionBoundManager) SessionTerminalManager() SessionTerminalManager {
 	if m == nil || m.remoteDisabled() {
 		return nil
@@ -1550,27 +1541,8 @@ func (s *heldTerminalSession) Close() error {
 
 var _ SessionTerminalProvider = (*SessionBoundManager)(nil)
 
-// SessionDesktopManager advertises the graphical-desktop capability while a
-// real remote backend is active, the provider can relay a data-plane
-// WebSocket (E2B and Cube do; Docker is not scheduled), and this config's
-// base image is a desktop template. DesktopEnabled is the stored bit that
-// survives skill snapshots replacing template_id with a UUID; without it the
-// tab would Exec ensure.sh on a CLI image and only then report unsupported.
-func (m *SessionBoundManager) SessionDesktopManager() SessionDesktopManager {
-	if m == nil || m.remoteDisabled() {
-		return nil
-	}
-	if m.config == nil || !m.config.DesktopEnabled {
-		return nil
-	}
-	if _, ok := DesktopManagerFrom(m.client); !ok {
-		return nil
-	}
-	return m
-}
-
 // RequireRunningSessionSandbox reports ErrNoLiveSessionSandbox or
-// ErrSandboxPaused without Connect. Lookup-only terminal and desktop opens
+// ErrSandboxPaused without Connect. Lookup-only terminal opens
 // use it so opening a panel cannot resume (and re-bill) a paused instance.
 // Only a List-confirmed running sandbox is safe: paused/transitioning
 // Connect resumes, and a list miss with a stale binding is not "no sandbox".
@@ -1596,73 +1568,6 @@ func (m *SessionBoundManager) RequireRunningSessionSandbox(
 	}
 	return nil
 }
-
-// OpenSessionDesktop dials the desktop of the sandbox currently bound to the
-// session.
-//
-// Unlike OpenSessionTerminal there is no AllowResume branch: by the time this
-// runs, SandboxDesktopService has already driven the same
-// resolveSandboxForExecution path a chat turn uses, so the sandbox is live
-// and — critically — its inbound token is registered on THIS replica.
-// Reaching here with no binding means the sandbox went away in between,
-// which is an error, not a reason to provision.
-func (m *SessionBoundManager) OpenSessionDesktop(
-	ctx context.Context,
-	sessionID string,
-	opts RemoteDesktopOptions,
-) (*SessionDesktopConn, error) {
-	if types.HasIMKnowledgeScope(ctx) || m.SessionDesktopManager() == nil {
-		return nil, ErrDesktopUnsupported
-	}
-	desktop, ok := DesktopManagerFrom(m.client)
-	if !ok {
-		return nil, ErrDesktopUnsupported
-	}
-	// A legacy screen may be used only on a dedicated machine. Never let
-	// an old image on a shared machine expose another session's display.
-	if !DesktopSeatIsolated(opts.Token) {
-		sc, err := m.scope(ctx, sessionID)
-		if err != nil {
-			return nil, err
-		}
-		if sc.user {
-			return nil, ErrDesktopUnsupported
-		}
-	}
-	handle, found, err := m.lookupSessionHandle(ctx, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	if !found {
-		return nil, ErrNoLiveSessionSandbox
-	}
-	conn, err := desktop.DialDesktop(ctx, handle, opts)
-	if err != nil {
-		return nil, err
-	}
-	out := &SessionDesktopConn{Conn: conn, SandboxID: handle.ID()}
-	if refresher, ok := DesktopTTLRefresherFrom(m.client); ok {
-		bound := handle
-		out.StartTTLRefresh = func(ttlCtx context.Context) {
-			refresher.StartDesktopTTLRefresh(ttlCtx, bound)
-		}
-	}
-	return out, nil
-}
-
-var _ SessionDesktopProvider = (*SessionBoundManager)(nil)
-
-// DesktopEnabledForPrompt is true when the sandbox configuration turns the
-// desktop on and the backend can serve it. Unlike SessionDesktopManager it
-// does consult Config.DesktopEnabled.
-func (m *SessionBoundManager) DesktopEnabledForPrompt() bool {
-	if m == nil || m.config == nil || !m.config.DesktopEnabled {
-		return false
-	}
-	return m.SessionDesktopManager() != nil
-}
-
-var _ SessionDesktopPromptReporter = (*SessionBoundManager)(nil)
 
 // Cleanup marks the manager closed. Session sandboxes are not force-deleted
 // here: their lifecycle is authoritative in the binding store and would
@@ -2355,41 +2260,7 @@ func (m *SessionBoundManager) acquireSessionExclusive(
 	}, nil
 }
 
-// DesktopMachine names the physical machine behind sessionID's desktop and
-// the sandbox it currently is. Sessions on one shared machine contend for one
-// control slot; a rebuilt machine, or a sandbox of another deployment,
-// provider or config, never shares a key. Call it while holding the session's
-// operation so the binding cannot change underneath the caller.
-func (m *SessionBoundManager) DesktopMachine(ctx context.Context, sessionID string) (string, string, error) {
-	sc, err := m.scope(ctx, sessionID)
-	if err != nil {
-		return "", "", err
-	}
-	if !sc.user {
-		// A per-session machine rebuilds a stale image on the next resolve.
-		// Pinning the current sandbox id would make the desktop's ensure
-		// command lookup-only and skip that rebuild.
-		return sessionID, "", nil
-	}
-	binding, err := m.bindings.Get(ctx, sc.machine())
-	if err != nil {
-		return "", "", err
-	}
-	if binding == nil || binding.SandboxID == "" || binding.Provider != m.client.Provider() {
-		return "", "", ErrNoLiveSessionSandbox
-	}
-	parts := []string{
-		m.namespace,
-		string(m.client.Provider()),
-		strconv.FormatUint(binding.ConfigTenantID, 10),
-		NormalizeConfigID(m.configID),
-		binding.SandboxID,
-	}
-	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
-	return hex.EncodeToString(sum[:]), binding.SandboxID, nil
-}
-
-// HoldSessionOperation registers a long-lived operation (desktop relay) of
+// HoldSessionOperation registers a long-lived operation of
 // sessionID; ctx is cancelled if the lease is lost. A no-op for per-session
 // machines.
 func (m *SessionBoundManager) HoldSessionOperation(
@@ -2603,47 +2474,14 @@ func (s sessionScope) allowsPath(p string) bool {
 	return false
 }
 
-// sessionDisplayPrefix runs at the start of an agent shell command. The seat
-// number lives only inside the sandbox, so the model cannot be told it ahead
-// of time, and an unset DISPLAY makes X clients fail closed rather than open
-// the shared :0 screen. A seat is claimed only where screen intent exists:
-// a desktop connection (ensure.sh) or an explicitly authorized tool
-// running wk-display claim itself. This prefix never claims; it pins the
-// shell to the seat the session already holds and refreshes that seat's
-// idleness clock (mtime), so a session that nobody watches runs headless and
-// never pays for a screen. A missing wk-display (older image, local shell)
-// leaves the command untouched.
-const sessionDisplayPrefix = `if command -v wk-display >/dev/null 2>&1 && [ -n "${WEKNORA_SESSION_ID:-}" ]; then
-  _wk_seat=$(wk-display where "$WEKNORA_SESSION_ID" 2>/dev/null) || true
-  case "${_wk_seat:-}" in
-    ''|*[!0-9]*) unset DISPLAY WK_SEAT ;;
-    *) export DISPLAY=":$_wk_seat" WK_SEAT="$_wk_seat" ;;
-  esac
-  unset _wk_seat
-fi
-`
-
-// WithSessionDisplay pins the command to the screen this session holds.
-// The command itself still runs when the lookup fails.
-func WithSessionDisplay(command string) string {
-	return sessionDisplayPrefix + command
-}
-
-// IM commands have isolated workspaces and never receive desktop metadata.
+// IM commands have isolated workspaces and never receive browser metadata.
 func (m *SessionBoundManager) browserEnvForSession(
 	ctx context.Context, env map[string]string, sessionID string, layout WorkspaceLayout,
 ) map[string]string {
 	if types.HasIMKnowledgeScope(ctx) {
 		return env
 	}
-	out := withBrowserEnv(env, sessionID, layout)
-	if sessionID != "" && layout.BrowserRoot != "" && m.DesktopEnabledForPrompt() {
-		// XFCE has its own XDG_RUNTIME_DIR. Pin the socket directory to the
-		// same session in both processes, independent of XDG preferences.
-		out["AGENT_BROWSER_SOCKET_DIR"] = path.Join(layout.BrowserRoot, "run")
-		out["AGENT_BROWSER_SESSION"] = "main"
-	}
-	return out
+	return withBrowserEnv(env, sessionID, layout)
 }
 
 // withBrowserEnv overlays the session identity and browser state root. Unlike
@@ -2739,50 +2577,10 @@ func cleanSessionWorkDir(workDir string, allowSkillsRoot bool) (string, error) {
 // buildSessionCreateRequest projects Config into a provider-neutral remote
 // create request. The metadata block is populated per-session by the
 // lifecycle coordinator; env vars propagate as-is.
-//
-// The provider parameter (derived from RemoteSandboxClient.Provider()) is the
-// authoritative source of identity — it selects the correct Config fields so
-// Cube and E2B never read each other's templates or TTLs.
 func buildSessionCreateRequest(provider RemoteProvider, cfg *Config) (RemoteCreateRequest, error) {
 	envVars := withWorkspaceEnvDefaults(cloneMetadata(cfg.EnvVars))
 
 	switch provider {
-	case SandboxTypeCube:
-		ttl := cfg.CubeSandboxTTL
-		if ttl <= 0 {
-			ttl = DefaultCubeSandboxTTL
-		}
-		return RemoteCreateRequest{
-			TemplateID:   cfg.CubeTemplate,
-			FromSnapshot: cfg.TemplateFromSnapshot,
-			EnvVars:      envVars,
-			Network:      cfg.Network,
-			Timeout: RemoteTimeoutPolicy{
-				Mode:       RemoteTimeoutExplicit,
-				Value:      ttl,
-				Action:     RemoteOnTimeoutPause,
-				AutoResume: true,
-			},
-		}, nil
-
-	case SandboxTypeE2B:
-		ttl := cfg.E2BSandboxTTL
-		if ttl <= 0 {
-			ttl = DefaultE2BSandboxTTL
-		}
-		return RemoteCreateRequest{
-			TemplateID:   cfg.E2BTemplate,
-			FromSnapshot: cfg.TemplateFromSnapshot,
-			EnvVars:      envVars,
-			Network:      cfg.Network,
-			Timeout: RemoteTimeoutPolicy{
-				Mode:       RemoteTimeoutExplicit,
-				Value:      ttl,
-				Action:     RemoteOnTimeoutPause,
-				AutoResume: true,
-			},
-		}, nil
-
 	case SandboxTypeDocker:
 		ttl := cfg.DockerIdleTTL
 		if ttl <= 0 {
@@ -2816,28 +2614,16 @@ func buildSessionCreateRequest(provider RemoteProvider, cfg *Config) (RemoteCrea
 }
 
 // effectiveHTTPTimeout returns the HTTP timeout for health probes and API
-// calls against the provider's control plane. The provider parameter is
-// authoritative: Cube and E2B each read their own timeout field and fall back
-// to their own package-level default.
+// calls against the provider's control plane.
 func effectiveHTTPTimeout(provider RemoteProvider, cfg *Config) time.Duration {
 	switch provider {
-	case SandboxTypeCube:
-		if cfg.CubeHTTPTimeout > 0 {
-			return cfg.CubeHTTPTimeout
-		}
-		return DefaultCubeHTTPTimeout
-	case SandboxTypeE2B:
-		if cfg.E2BHTTPTimeout > 0 {
-			return cfg.E2BHTTPTimeout
-		}
-		return DefaultE2BHTTPTimeout
 	case SandboxTypeDocker:
 		if cfg.DockerHTTPTimeout > 0 {
 			return cfg.DockerHTTPTimeout
 		}
 		return DefaultDockerHTTPTimeout
 	default:
-		return DefaultCubeHTTPTimeout
+		return DefaultDockerHTTPTimeout
 	}
 }
 

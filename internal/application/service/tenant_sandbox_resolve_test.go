@@ -54,11 +54,11 @@ func TestResolveTenantSandboxGlobalDefaultIsDisabledEvenWithHostPresent(t *testi
 
 func TestResolveNamedConfigIgnoresLiteHost(t *testing.T) {
 	mgr, err := resolveTenantSandboxForConfig(
-		context.Background(), fakeResolver{typ: sandbox.SandboxTypeE2B}, stubHostManager{},
+		context.Background(), fakeResolver{typ: sandbox.SandboxTypeDocker}, stubHostManager{},
 		1, "cfg-1", nil,
 	)
 	require.NoError(t, err)
-	require.Equal(t, sandbox.SandboxTypeE2B, mgr.GetType())
+	require.Equal(t, sandbox.SandboxTypeDocker, mgr.GetType())
 }
 
 func TestResolveWithoutLiteHostStaysDisabled(t *testing.T) {
@@ -71,7 +71,7 @@ func TestResolveWithoutLiteHostStaysDisabled(t *testing.T) {
 
 func TestResolveKillSwitchBeatsNamedConfig(t *testing.T) {
 	mgr, err := resolveTenantSandboxForConfig(
-		context.Background(), fakeResolver{typ: sandbox.SandboxTypeE2B}, stubHostManager{},
+		context.Background(), fakeResolver{typ: sandbox.SandboxTypeDocker}, stubHostManager{},
 		1, "cfg-1", disabledPolicy{},
 	)
 	require.NoError(t, err)
@@ -111,11 +111,11 @@ func TestResolveSandboxForExecutionUnconfiguredWithoutLiteHostStaysDisabled(t *t
 func TestResolveSandboxForExecutionNamedConfigDoesNotUseLiteHost(t *testing.T) {
 	pinner := NewSessionSandboxPinner(newPinTestDB(t))
 	got, pin, err := resolveSandboxForExecution(
-		context.Background(), fakeResolver{typ: sandbox.SandboxTypeE2B}, nil, pinner,
+		context.Background(), fakeResolver{typ: sandbox.SandboxTypeDocker}, nil, pinner,
 		7, "s-1", "cfg-1", nil, withLiteHostSandbox(stubHostManager{}),
 	)
 	require.NoError(t, err)
-	require.Equal(t, sandbox.SandboxTypeE2B, got.GetType())
+	require.Equal(t, sandbox.SandboxTypeDocker, got.GetType())
 	require.Equal(t, "cfg-1", pin.ConfigID)
 }
 

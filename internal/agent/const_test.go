@@ -31,13 +31,6 @@ func TestToolExecutionTimeout(t *testing.T) {
 	// fetcher, so the tool can return its own timeout result instead of being
 	// cancelled by the generic wrapper first.
 	assert.Equal(t, webfetch.PageFetchTimeout()+5*time.Second, toolExecutionTimeout("web_fetch"))
-	for _, method := range []string{"request_help", "tab_borrow"} {
-		assert.Equal(t, 5*time.Minute+15*time.Second,
-			toolExecutionTimeout("local_browser", `{"method":"`+method+`"}`))
-	}
-	for _, args := range []string{`{"method":"click"}`, `{"method":"observe"}`, `{`} {
-		assert.Equal(t, 60*time.Second, toolExecutionTimeout("local_browser", args))
-	}
 
 	t.Run("default budget plus slack", func(t *testing.T) {
 		t.Setenv("WEKNORA_WEB_FETCH_TIMEOUT", "")

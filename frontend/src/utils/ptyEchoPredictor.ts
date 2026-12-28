@@ -1,8 +1,7 @@
 /**
  * Optimistic local echo for a high-latency PTY.
  *
- * xterm does not echo keystrokes; it waits for the remote shell. E2B's
- * SendInput is a unary RPC, so that wait is one data-plane RTT per key.
+ * xterm does not echo keystrokes; it waits for the remote shell.
  * Printable input is drawn immediately and later stripped from the PTY
  * stream when the real echo arrives, so characters do not double.
  *

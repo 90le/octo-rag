@@ -63,11 +63,10 @@ function fixture(detail: ChatSessionDetail) {
   }
   const state = scope.run(() => runInNewContext(setup + ';({ loadSessionAndHydrate, webSandboxAllowed, sandboxPanel, fetchMessageList, sessionArtifacts, showSessionPanel })', data))
   let probes = 0
-  const mount = () => scope.run(() => runInNewContext(sideSetup + ';({ desktopMounted, terminalMounted, tabs })', {
+  const mount = () => scope.run(() => runInNewContext(sideSetup + ';({ terminalMounted, tabs })', {
     ...data, panel: state.sandboxPanel, props: { sessionId: data.session_id.value, agentId: 'a' },
     useChatResourcesStore: () => ({
       agents: [{ id: 'a', config: { sandbox_config_id: 'c' } }],
-      sandboxConfigs: [{ id: 'c', config: { desktop_enabled: true } }],
       ensureSandboxConfigs: async () => { probes++ },
     }),
     useDeploymentCapabilitiesStore: () => ({ isSupported: () => true }),
@@ -97,11 +96,10 @@ test('owned Octo history remains writable with channel and Web files but no prob
   panel.toggleArtifacts('web-item')
   assert.equal(panel.visible.value, true)
   const scope = f.mount()
-  for (const tab of ['terminal', 'desktop']) {
+  for (const tab of ['terminal']) {
     panel.activeTab.value = tab // emulate a stale tab from a prior Web visit
     await nextTick()
     assert.equal(scope.terminalMounted.value, false)
-    assert.equal(scope.desktopMounted.value, false)
   }
   assert.deepEqual(Array.from(scope.tabs.value, (tab: any) => tab.id), ['artifacts'])
   assert.equal(f.probes(), 0)
@@ -130,7 +128,7 @@ test('legacy history is checked before Web lookup and a late A response cannot u
   state.sandboxPanel.open('terminal')
   await nextTick()
   assert.equal(view.terminalMounted.value, true)
-  assert.equal(f.probes(), 1)
+  assert.equal(f.probes(), 0, 'terminal does not need a sandbox configuration lookup')
   data.getMessageList = async () => ({ data: [{ channel: 'im' }] })
   await state.fetchMessageList({ session_id: 'A', created_at: 'earlier' })
   assert.equal(view.terminalMounted.value, false)

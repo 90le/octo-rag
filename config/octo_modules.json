@@ -58,7 +58,7 @@
     "agent": {
       "status": "core",
       "owner": "智能体",
-      "paths": ["internal/agent/", "internal/skills/", "internal/browserskill/", "internal/mcp/", "skills/"],
+      "paths": ["internal/agent/", "internal/skills/", "internal/mcp/", "skills/"],
       "depends_on": ["foundation"],
       "alternative": "保留工具确认及能力授权",
       "test": "go test ./internal/agent/...",

@@ -12,7 +12,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 
-	"github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/middleware"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -55,22 +54,18 @@ func sandboxOriginFixture(t *testing.T) (
 	users := &sandboxOriginUsers{token: &types.AuthToken{
 		ID: "record", UserID: session.UserID, TokenType: "access_token", ExpiresAt: time.Now().Add(time.Hour),
 	}}
-	// No terminal or desktop provider is configured. Scope must be resolved
+	// No terminal provider is configured. Scope must be resolved
 	// before an upgrade, operation hold, allocation, or even a lookup.
 	h := &Handler{
 		sessionService: &stubSessionService{session: session},
 		userService:    users,
 		memberService:  sandboxOriginMembers{},
-		desktopTickets: service.NewSandboxDesktopTicketStore(nil),
 	}
 	r := gin.New()
 	r.Use(middleware.ErrorHandler())
 	r.GET("/:id", h.GetSession)
 	r.POST("/:session_id/sandbox/terminal-ticket", h.IssueSandboxTerminalTicket)
-	r.POST("/:session_id/sandbox/desktop-ticket", h.IssueSandboxDesktopTicket)
-	r.POST("/:session_id/sandbox/desktop/activity", h.ReportSandboxDesktopActivity)
 	r.GET("/:id/sandbox/terminal", h.SandboxTerminalWS)
-	r.GET("/:id/sandbox/desktop", h.SandboxDesktopWS)
 	return session, users, func(method, suffix string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(method, "/"+session.ID+suffix, nil)
@@ -89,36 +84,8 @@ func sandboxOriginFixture(t *testing.T) (
 	}
 }
 
-func TestSandboxOriginChannelHistoryCannotMintOrExtendDesktop(t *testing.T) {
-	session, users, request := sandboxOriginFixture(t)
-	relay := &desktopRelay{sessionID: session.ID, idleDisconnect: time.Minute}
-	relay.stream.Consume(append([]byte("RFB 003.008\n"), 1, 1))
-	relay.stream.Consume([]byte{99, 0, 0})
-	require.False(t, relay.stream.ParsingEnabled())
-	activeDesktopRelays.Store(session.ID, relay)
-	t.Cleanup(func() { activeDesktopRelays.Delete(session.ID) })
-	relay.lastActivity = time.Now().Add(-2 * time.Minute)
-	require.Equal(t, http.StatusOK, request(http.MethodPost, "/sandbox/desktop/activity").Code)
-	require.False(t, relay.isIdle(time.Now()), "ordinary web activity must still reach its relay")
-
-	// The same owner can still open authorized history. Neither an existing
-	// relay nor a browser parameter grants access to a channel sandbox.
-	session.IMPlatform, session.CanContinue = "octo", true
-	relay.lastActivity = time.Now().Add(-2 * time.Minute)
-	w := request(http.MethodGet, "")
-	require.Equal(t, http.StatusOK, w.Code)
-	require.Contains(t, w.Body.String(), session.Title)
-	for _, path := range []string{"terminal-ticket", "desktop-ticket", "desktop/activity"} {
-		w = request(http.MethodPost, "/sandbox/"+path+"?provision=1")
-		require.Equal(t, http.StatusNotFound, w.Code)
-		require.NotContains(t, w.Body.String(), "ticket")
-	}
-	require.True(t, relay.isIdle(time.Now()))
-	require.Zero(t, users.mintChecks, "a denied session must stop before ticket issuance")
-}
-
 func TestSandboxOriginOldTicketsRecheckBeforeLookupOrProvision(t *testing.T) {
-	for _, endpoint := range []string{"terminal", "desktop"} {
+	for _, endpoint := range []string{"terminal"} {
 		for _, provision := range []string{"0", "1"} {
 			t.Run(endpoint+"/provision="+provision, func(t *testing.T) {
 				session, users, request := sandboxOriginFixture(t)

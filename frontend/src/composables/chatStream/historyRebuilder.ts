@@ -304,6 +304,9 @@ export function reconstructEventStreamFromSteps(
           const result = toolCall.result as Record<string, unknown> | undefined
           const resultData = result?.data as Record<string, unknown> | undefined
           const target = toolCall.target as Record<string, unknown> | undefined
+          // Retired browser calls may contain credentials, receipts and private URLs.
+          // Drop the entire call before interpreting any saved display type.
+          if (toolCall.name === 'local_browser' || target?.name === 'local_browser') return
           if (resultData?.display_type === 'ask_user') {
             events.push(askUserHistoryCard(String(toolCall.id || ''), resultData))
             return

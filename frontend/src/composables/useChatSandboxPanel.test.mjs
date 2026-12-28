@@ -44,7 +44,6 @@ test('clicking another message folder switches focus without closing', () => {
 test('a provider with no runtime capability opens files only', () => {
   const panel = createPanel()
   panel.open('terminal')
-  panel.open('desktop')
   assert.equal(panel.visible.value, false)
   panel.open()
   assert.equal(panel.activeTab.value, 'artifacts')

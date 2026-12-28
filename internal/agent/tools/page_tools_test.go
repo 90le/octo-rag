@@ -171,7 +171,7 @@ func TestFillPageRejectsBadChangesBeforeTheBrowser(t *testing.T) {
 
 func TestPageToolsReferToOctoAndPreserveExternalProviderNames(t *testing.T) {
 	for _, description := range []string{
-		openPageDescription, viewPageDescription, readPageDescription, selectTabDescription, browserToolDescription,
+		openPageDescription, viewPageDescription, readPageDescription, selectTabDescription,
 	} {
 		require.Contains(t, description, "Octo")
 		require.NotContains(t, description, "WeKnora")

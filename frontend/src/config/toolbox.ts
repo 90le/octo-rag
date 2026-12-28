@@ -18,11 +18,6 @@ export const TOOLBOX_ITEMS = [
     description: 'mcpSettings.description',
     action: 'mcpSettings.addService',
   },
-  {
-    key: 'browserconnection',
-    title: 'localBrowser.settingsTitle',
-    description: 'localBrowser.settingsDescription',
-  },
 ] as const
 
 export type ToolboxSection = typeof TOOLBOX_ITEMS[number]['key']

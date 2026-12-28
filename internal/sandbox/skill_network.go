@@ -16,8 +16,7 @@ func SkillWebNetwork(cfg *types.TenantSandboxConfig) (offline bool, identity str
 	if cfg == nil || types.ValidateSandboxNetworkPolicy(cfg) != nil {
 		return false, ""
 	}
-	clean := cfg.Network.CloneWithSecrets(func(string) string { return "" })
-	effective := Config{Network: resolveNetworkPolicy(clean)}
+	effective := Config{Network: resolveNetworkPolicy(cfg.Network)}
 	switch SandboxType(cfg.SandboxType) {
 	case SandboxTypeDocker:
 		if cfg.Docker == nil || ValidateDockerNetworkMode(cfg.Docker.NetworkMode) != nil {
@@ -25,18 +24,25 @@ func SkillWebNetwork(cfg *types.TenantSandboxConfig) (offline bool, identity str
 		}
 		effective.DockerNetworkMode = cfg.Docker.NetworkMode
 		applyDockerNetworkPolicy(&effective)
-	case SandboxTypeCube:
-		if cfg.Cube == nil {
-			return false, ""
-		}
-	case SandboxTypeE2B:
-		if cfg.E2B == nil {
-			return false, ""
-		}
 	default:
 		return false, ""
 	}
-	raw, err := json.Marshal(effective.Network)
+	// Existing workspace fingerprints include two trailing nulls. Freeze the
+	// original field names and order independently of the runtime policy.
+	p := effective.Network
+	raw, err := json.Marshal(struct {
+		AllowInternetAccess *bool
+		AllowPublicTraffic  *bool
+		AllowOut            []string
+		DenyOut             []string
+		CubeRules           []struct{}
+		E2BHostRules        []struct{}
+	}{
+		AllowInternetAccess: p.AllowInternetAccess,
+		AllowPublicTraffic:  p.AllowPublicTraffic,
+		AllowOut:            p.AllowOut,
+		DenyOut:             p.DenyOut,
+	})
 	if err != nil {
 		return false, ""
 	}

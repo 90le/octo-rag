@@ -1078,7 +1078,7 @@ func newTeamBot(t *testing.T, tc teamScenario) *teamBot {
 	agentService := app.NewAgentService(
 		cfg, b.model, kbs, docs, nil, tc.chunks, nil, nil, event.NewEventBus(), db,
 		nil, nil, nil, tenants, messages, nil, tc.officeStorage, nil, nil, tc.officeResolver, pinner, tc.officePolicy, app.HostSandboxManager{},
-		nil, nil, nil, nil, nil, nil, agents, teams,
+		nil, nil, nil, nil, nil, agents, teams,
 	)
 	// Use the same product decorator as the production container. The
 	// undecorated core has no Octo preview or confirmation tools.

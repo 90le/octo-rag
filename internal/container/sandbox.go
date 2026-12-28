@@ -164,16 +164,15 @@ func newTenantSandboxResolver(
 		return nil
 	}
 	resolver, err := sandbox.NewTenantSandboxResolver(sandbox.TenantSandboxResolverDeps{
-		GlobalConfig:    buildGlobalSandboxConfig(),
-		DefaultManager:  defaultManager,
-		Loader:          loader,
-		Store:           store,
-		Checker:         sessionExistenceCheckerFor(sessionRepo),
-		Bootstrapper:    bootstrapper,
-		Allocations:     alloc,
-		Admission:       reg,
-		Namespace:       sandboxRedisNamespace(),
-		SharedTransport: sandbox.NewGuardedTransport(),
+		GlobalConfig:   buildGlobalSandboxConfig(),
+		DefaultManager: defaultManager,
+		Loader:         loader,
+		Store:          store,
+		Checker:        sessionExistenceCheckerFor(sessionRepo),
+		Bootstrapper:   bootstrapper,
+		Allocations:    alloc,
+		Admission:      reg,
+		Namespace:      sandboxRedisNamespace(),
 	})
 	if err != nil {
 		logger.Warnf(ctx,

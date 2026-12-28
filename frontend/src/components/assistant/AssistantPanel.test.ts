@@ -214,7 +214,6 @@ test('welcome descriptions and questions change with pages and toolbox tabs with
       ['automationList', { automationId: 'weekly' }, 'automation', ['automationSummary', 'automationSchedule', 'automationImprove']],
       ['toolbox', { section: 'skills' }, 'skills', ['skillFind', 'skillAdd', 'skillUse']],
       ['toolbox', { section: 'mcp' }, 'mcp', ['mcpFind', 'mcpSetup', 'mcpExamples']],
-      ['toolbox', { section: 'browserconnection' }, 'browser', ['browserConnect', 'browserTasks', 'browserReconnect']],
       ['chat', {}, 'chat', ['chatSummary', 'chatCheck', 'chatFollowup']],
     ]
     for (const [name, params, intro, expected] of pages) {

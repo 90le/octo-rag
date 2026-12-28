@@ -17,7 +17,7 @@ import (
 func TestCleanupRunsRemainingHooksAfterDeadline(t *testing.T) {
 	cleaner := NewResourceCleaner()
 	var ran []string
-	// Registered first, so it runs last unless promoted. This is BrowserSkill's
+	// Registered first, so it runs last unless promoted. This is BackgroundWorker's
 	// position: an earlier slow hook must not cause it to be skipped.
 	cleaner.RegisterWithName("tail", func() error {
 		ran = append(ran, "tail")
@@ -43,21 +43,21 @@ func TestCleanupRunsRemainingHooksAfterDeadline(t *testing.T) {
 func TestPromoteRunsNamedHookFirst(t *testing.T) {
 	cleaner := NewResourceCleaner()
 	var ran []string
-	cleaner.RegisterWithName("BrowserSkill", func() error {
-		ran = append(ran, "browser")
+	cleaner.RegisterWithName("BackgroundWorker", func() error {
+		ran = append(ran, "worker")
 		return nil
 	})
 	cleaner.RegisterWithName("later", func() error {
 		ran = append(ran, "later")
 		return nil
 	})
-	cleaner.Promote("BrowserSkill")
+	cleaner.Promote("BackgroundWorker")
 
 	if errs := cleaner.Cleanup(context.Background()); len(errs) != 0 {
 		t.Fatalf("errs = %v", errs)
 	}
-	if len(ran) != 2 || ran[0] != "browser" || ran[1] != "later" {
-		t.Fatalf("ran = %v, want browser then later", ran)
+	if len(ran) != 2 || ran[0] != "worker" || ran[1] != "later" {
+		t.Fatalf("ran = %v, want worker then later", ran)
 	}
 }
 

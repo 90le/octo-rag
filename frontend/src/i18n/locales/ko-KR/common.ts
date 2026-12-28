@@ -33,7 +33,7 @@ export default {
   toolbox: {
     unavailable: '현재 워크스페이스에서 사용할 수 있는 도구가 없습니다.',
     title: '도구함',
-    description: '에이전트의 스킬, 외부 도구 및 브라우저 연결을 관리합니다.'
+    description: '에이전트의 스킬과 외부 도구를 관리합니다.'
   },
   resourceSort: {
     title: '정렬',

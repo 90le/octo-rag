@@ -161,8 +161,8 @@ func TestUserUpdatePreservesAccountStatus(t *testing.T) {
 						require.NoError(t, err)
 						_, err = repo.SetUserActive(ctx, "user", "admin", change.active)
 						require.NoError(t, err)
-						instructions := "updated preference"
-						stale.Preferences.BrowserSearchInstructions = &instructions
+						lastTenantID := uint64(42)
+						stale.Preferences.LastActiveTenantID = &lastTenantID
 						stale.PasswordHash = "updated hash"
 						require.NoError(t, repo.UpdateUser(ctx, stale))
 
@@ -172,7 +172,7 @@ func TestUserUpdatePreservesAccountStatus(t *testing.T) {
 							"ordinary updates must preserve account status")
 						require.Equal(t, scope.tenantID, stored.TenantID)
 						require.Equal(t, "updated hash", stored.PasswordHash)
-						require.Equal(t, &instructions, stored.Preferences.BrowserSearchInstructions)
+						require.Equal(t, &lastTenantID, stored.Preferences.LastActiveTenantID)
 					})
 				})
 			}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
@@ -15,9 +16,10 @@ func (m managedSandboxLookup) Get(_ context.Context, _ uint64, id string) (*type
 }
 
 func TestManagedSandboxSave(t *testing.T) {
+	t.Setenv(sandbox.DockerBackendEnabledEnv, "true")
 	db := managedSandboxLookup{}
 	for _, id := range []string{"base", "candidate"} {
-		db[id] = &types.TenantSandboxConfigEntity{TenantID: 7, ID: id, SandboxType: "e2b", Config: &types.TenantSandboxConfig{SandboxType: "e2b", ManagedProfile: "data", E2B: &types.E2BSandboxConfig{TemplateID: "approved"}}}
+		db[id] = &types.TenantSandboxConfigEntity{TenantID: 7, ID: id, SandboxType: "docker", Config: &types.TenantSandboxConfig{SandboxType: "docker", ManagedProfile: "data", Docker: &types.DockerSandboxConfig{Image: "approved@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}
 	}
 	h := &CustomAgentHandler{sandboxConfigs: db}
 	ctx := agentTenantContext()

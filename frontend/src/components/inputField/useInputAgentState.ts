@@ -4,13 +4,11 @@ import type { CustomAgent, CustomAgentConfig } from '@/api/agent';
 import { BUILTIN_QUICK_ANSWER_ID, BUILTIN_SMART_REASONING_ID } from '../../api/agent';
 import type { MCPService } from '@/api/mcp-service';
 import type { ModelConfig } from '@/api/model';
-import type { useBrowserConnectionStore } from '@/stores/browserConnection';
 import type { useChatResourcesStore } from '@/stores/chatResources';
 import type { useEditorResourcesStore } from '@/stores/editorResources';
 import type { useOrganizationStore } from '@/stores/organization';
 import type { useSettingsStore } from '@/stores/settings';
 import type { useUIStore } from '@/stores/ui';
-import { toolboxLocation } from '../../config/toolbox';
 import { customAgentStreamMode } from '../../utils/agent-mode';
 import {
   canLocallyConfigureAgent,
@@ -38,7 +36,6 @@ export interface UseInputAgentStateParams {
   settingsStore: ReturnType<typeof useSettingsStore>;
   orgStore: ReturnType<typeof useOrganizationStore>;
   uiStore: ReturnType<typeof useUIStore>;
-  browserConnection: ReturnType<typeof useBrowserConnectionStore>;
   chatResources: ReturnType<typeof useChatResourcesStore>;
   editorResources: ReturnType<typeof useEditorResourcesStore>;
   agents: Ref<CustomAgent[]>;
@@ -57,7 +54,6 @@ export function useInputAgentState({
   settingsStore,
   orgStore,
   uiStore,
-  browserConnection,
   chatResources,
   editorResources,
   agents,
@@ -327,26 +323,6 @@ export function useInputAgentState({
 
   const isModelLockedByAgent = computed(() => false);
   const isAgentEnabled = computed(() => settingsStore.isAgentEnabled);
-
-  const browserSourceUnavailableHint = computed(() => {
-    if (!browserConnection.enabled) return 'localBrowser.unavailable';
-    if (browserConnection.device) return 'localBrowser.reconnectHint';
-    return 'localBrowser.settingsHint';
-  });
-
-  const openBrowserConnectionSettings = () => {
-    void router.push(toolboxLocation('browserconnection'));
-  };
-
-  const toggleBrowserSource = (closeOtherPopups: () => void) => {
-    if (!props.webSandboxAllowed || props.embeddedMode) return;
-    closeOtherPopups();
-    if (browserConnection.knownOffline) {
-      openBrowserConnectionSettings();
-      return;
-    }
-    settingsStore.toggleLocalBrowser(!settingsStore.isLocalBrowserEnabled);
-  };
 
   const loadWebSearchConfig = async (force = false) => {
     try {
@@ -753,9 +729,6 @@ export function useInputAgentState({
     showImageUploadButton,
     isModelLockedByAgent,
     isAgentEnabled,
-    browserSourceUnavailableHint,
-    openBrowserConnectionSettings,
-    toggleBrowserSource,
     loadWebSearchConfig,
     loadAgents,
     enabledAgents,
