@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"mime/multipart"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/datasource"
@@ -112,74 +111,76 @@ func TestProcessSync_PermanentValidationRejectionsAdvanceCursor(t *testing.T) {
 	}
 }
 
-type failingSeafileKnowledgeService struct {
-	*seafileKnowledgeService
-	failPath string
-	failErr  error
+// Each file advances independently. Only an acknowledged file is eligible
+// for the unchanged fast path on subsequent runs.
+type isolatedFileStream struct{ *ingestAckConnector }
+
+func (*isolatedFileStream) IsolatesItemIngestFailures() bool { return true }
+
+func (s *isolatedFileStream) FetchStream(
+	ctx context.Context, _ *types.DataSourceConfig, cursor *types.SyncCursor, h datasource.StreamHandler,
+) (*types.SyncCursor, error) {
+	next := &types.SyncCursor{ConnectorCursor: map[string]interface{}{}}
+	for _, item := range s.items {
+		path := item.FileName
+		if cursor != nil && cursor.ConnectorCursor[path] == "v1" {
+			datasource.RecordUnchangedItem(h)
+		} else if err := h.Emit(ctx, item); err != nil {
+			if errors.Is(err, datasource.ErrItemIngestFailed) {
+				continue
+			}
+			return nil, err
+		}
+		next.ConnectorCursor[path] = "v1"
+	}
+	return next, h.Checkpoint(ctx, next)
 }
 
-func (k *failingSeafileKnowledgeService) CreateKnowledgeFromFile(
-	ctx context.Context, kbID string, fh *multipart.FileHeader, metadata map[string]string,
-	enableMultimodel *bool, customFileName string, tagIDs []string, channel string,
-	processOverrides *types.KnowledgeProcessOverrides,
-) (*types.Knowledge, error) {
-	if metadata["seafile_path"] == k.failPath && k.failErr != nil {
-		return nil, k.failErr
+func TestDataSourceStreamIsolatesSingleItemIngestFailure(t *testing.T) {
+	h := newIngestAckHarness(t, true)
+	const bad, good = "/docs/a_bad.png", "/docs/b_ok.pdf"
+	h.connector.items = []types.FetchedItem{
+		{ExternalID: "blocked", FileName: bad, Content: []byte("png")},
+		{ExternalID: "ok", FileName: good, Content: []byte("ok pdf")},
 	}
-	return k.seafileKnowledgeService.CreateKnowledgeFromFile(
-		ctx, kbID, fh, metadata, enableMultimodel, customFileName, tagIDs, channel, processOverrides,
-	)
-}
-
-// Verifies the sibling Seafile streaming connector also isolates a single
-// item's ingest failure without blocking remaining files, and retries only the
-// failed file on the next incremental sync.
-func TestProcessSync_SeafileIsolatesSingleItemIngestFailure(t *testing.T) {
-	h := newSeafileSyncHarness(t, true, nil)
-	h.server.files["/docs/a_bad.png"] = []byte("png")
-	h.server.files["/docs/b_ok.pdf"] = []byte("ok pdf")
-
-	ks := &failingSeafileKnowledgeService{
-		seafileKnowledgeService: h.knowledge,
-		failPath:                "/docs/a_bad.png",
-		failErr:                 errors.New("storage backend rejected png"),
+	require.NoError(t, h.svc.connectorRegistry.Register(&isolatedFileStream{h.connector}))
+	h.sink.failure = errors.New("storage backend rejected png")
+	run := func() (*types.SyncLog, map[string]interface{}) {
+		t.Helper()
+		h.syncLogRepo.logs[h.syncLogID].Status = types.SyncLogStatusRunning
+		h.sink.attempted = nil
+		require.NoError(t, h.svc.ProcessSync(context.Background(), h.task))
+		cursor, err := h.ds.ParseSyncCursor()
+		require.NoError(t, err)
+		require.NotNil(t, cursor)
+		return h.syncLogRepo.logs[h.syncLogID], cursor.ConnectorCursor
 	}
-	h.svc.knowledgeService = ks
-
-	log1, err := h.run(t, false)
-	require.NoError(t, err)
-	assert.Equal(t, types.SyncLogStatusPartial, log1.Status)
+	first, files := run()
+	assert.Equal(t, types.SyncLogStatusPartial, first.Status)
 	assert.Equal(t, types.DataSourceStatusActive, h.ds.Status)
-	assert.Equal(t, 1, log1.ItemsCreated)
-	assert.Equal(t, 1, log1.ItemsFailed)
+	assert.Equal(t, 1, first.ItemsCreated)
+	assert.Equal(t, 1, first.ItemsFailed)
+	assert.NotEmpty(t, files[good])
+	assert.NotContains(t, files, bad)
+	assert.True(t, h.sink.stored["ok"])
 
-	files := h.cursorFiles(t)
-	assert.NotEmpty(t, files["/docs/b_ok.pdf"])
-	_, badTracked := files["/docs/a_bad.png"]
-	assert.False(t, badTracked, "failed Seafile item must stay out of cursor for retry")
-
-	// A quiet round still has a healthy file even when the only fetched
-	// item failed again. The bad item stays pending and the schedule active.
-	h.syncLogRepo.logs[h.syncLog.ID].Status = types.SyncLogStatusRunning
-	quiet, err := h.run(t, false)
-	require.NoError(t, err)
+	quiet, files := run()
 	require.Equal(t, types.DataSourceStatusActive, h.ds.Status)
 	require.Equal(t, types.SyncLogStatusPartial, quiet.Status)
 	require.Equal(t, 1, quiet.ItemsFailed)
 	require.Equal(t, 1, quiet.ItemsTotal)
-	require.NotContains(t, h.cursorFiles(t), "/docs/a_bad.png")
+	require.NotContains(t, files, bad)
+	require.Equal(t, []string{"blocked"}, h.sink.attempted)
 
-	// Next round after recovery: only /docs/a_bad.png is retried.
-	ks.failErr = nil
-	h.knowledge.created = nil
-	h.syncLogRepo.logs[h.syncLog.ID].Status = types.SyncLogStatusRunning
-	log2, err := h.run(t, false)
-	require.NoError(t, err)
-	assert.Equal(t, types.SyncLogStatusSuccess, log2.Status)
-	assert.Equal(t, 1, log2.ItemsTotal)
-	assert.Equal(t, 1, log2.ItemsCreated)
-	require.Len(t, h.knowledge.created, 1)
-	assert.Equal(t, "/docs/a_bad.png", h.knowledge.created[0].metadata["seafile_path"])
+	h.sink.failure = nil
+	recovered, files := run()
+	assert.Equal(t, types.SyncLogStatusSuccess, recovered.Status)
+	assert.Equal(t, 1, recovered.ItemsTotal)
+	assert.Equal(t, 1, recovered.ItemsCreated)
+	require.Equal(t, []string{"blocked"}, h.sink.attempted)
+	require.True(t, h.sink.stored["blocked"])
+	assert.Equal(t, "v1", files[bad])
+	assert.Equal(t, "v1", files[good])
 }
 
 func TestStreamIsolationHonorsCircuitBreakerAndQuota(t *testing.T) {

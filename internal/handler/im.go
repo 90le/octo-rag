@@ -17,11 +17,7 @@ import (
 )
 
 // validIMPlatforms is the set of supported IM platforms.
-var validIMPlatforms = map[string]bool{
-	"wecom": true, "feishu": true, "lark": true, "slack": true, "telegram": true, "dingtalk": true,
-	"mattermost": true, "wechat": true, "qqbot": true, "yunzhijia": true,
-	"octo": true,
-}
+var validIMPlatforms = im.SupportedPlatforms()
 
 // invalidIMPlatformError is the 400 message listing the accepted platforms. It
 // is derived from validIMPlatforms so the two cannot drift apart as platforms
@@ -32,7 +28,7 @@ var invalidIMPlatformError = func() string {
 		names = append(names, "'"+p+"'")
 	}
 	sort.Strings(names)
-	return "platform must be one of: " + strings.Join(names, ", ")
+	return "unsupported IM platform, expected one of: " + strings.Join(names, ", ")
 }()
 
 // IMHandler handles IM platform callback requests and channel CRUD.
@@ -141,21 +137,11 @@ func (h *IMHandler) CreateIMChannel(c *gin.Context) {
 	if req.Enabled != nil {
 		channel.Enabled = *req.Enabled
 	}
-	// WeChat uses long-polling mode and full output only
-	if req.Platform == "wechat" {
-		channel.Mode = "longpoll"
-		channel.OutputMode = "full"
-	} else {
-		if channel.Mode == "" {
-			if channel.Platform == "mattermost" || channel.Platform == "yunzhijia" {
-				channel.Mode = "webhook"
-			} else {
-				channel.Mode = "websocket"
-			}
-		}
-		if channel.OutputMode == "" {
-			channel.OutputMode = "stream"
-		}
+	if channel.Mode == "" {
+		channel.Mode = "websocket"
+	}
+	if channel.OutputMode == "" {
+		channel.OutputMode = "stream"
 	}
 	if im.IsEmptyOrNullCredentials(channel.Credentials) {
 		channel.Credentials = im.Credentials("{}")
@@ -259,9 +245,14 @@ func (h *IMHandler) UpdateIMChannel(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "channel not found"})
 		return
 	}
+	if !validIMPlatforms[channel.Platform] {
+		c.JSON(http.StatusBadRequest, gin.H{"error": invalidIMPlatformError})
+		return
+	}
 	before := *channel
 
 	var req struct {
+		Platform         *string    `json:"platform"`
 		Name             *string    `json:"name"`
 		Mode             *string    `json:"mode"`
 		OutputMode       *string    `json:"output_mode"`
@@ -276,6 +267,10 @@ func (h *IMHandler) UpdateIMChannel(c *gin.Context) {
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if req.Platform != nil && *req.Platform != channel.Platform {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported IM platform change"})
 		return
 	}
 	if !matchesRevision(channel.UpdatedAt, req.ExpectedRevision) {
@@ -483,6 +478,19 @@ func (h *IMHandler) ToggleIMChannel(c *gin.Context) {
 		return
 	}
 
+	current, err := h.imService.GetChannelByIDAndTenant(channelID, tenantID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "channel not found"})
+		} else {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to load channel"})
+		}
+		return
+	}
+	if !validIMPlatforms[current.Platform] {
+		c.JSON(http.StatusBadRequest, gin.H{"error": invalidIMPlatformError})
+		return
+	}
 	channel, err := h.imService.ToggleChannel(channelID, tenantID)
 	if err != nil {
 		if errors.Is(err, im.ErrChannelConflict) {
@@ -498,21 +506,6 @@ func (h *IMHandler) ToggleIMChannel(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"data": im.SummarizeIMChannel(*channel)})
-}
-
-func writeIMCallbackACK(c *gin.Context, platform string) {
-	if platform == "yunzhijia" {
-		c.JSON(http.StatusOK, gin.H{
-			"success": true,
-			"data": gin.H{
-				"type":    2,
-				"content": "",
-			},
-		})
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{"success": true})
 }
 
 // ── Callback handlers ──
@@ -539,11 +532,15 @@ func (h *IMHandler) IMCallback(c *gin.Context) {
 	// Always validate the durable row before using a cached webhook adapter.
 	// This is the correctness fallback when a replica missed Redis invalidation
 	// while disconnected, and prevents stale credentials/config from being used.
-	adapter, channel, err := h.imService.EnsureChannelAdapter(channelID)
+	adapter, channel, err := h.imService.EnsureCallbackAdapter(channelID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			logger.Errorf(ctx, "[IM] Channel not found for callback: %s", channelID)
 			c.JSON(http.StatusNotFound, gin.H{"error": "channel not found"})
+			return
+		}
+		if errors.Is(err, im.ErrUnsupportedPlatform) {
+			c.JSON(http.StatusForbidden, gin.H{"error": im.ErrUnsupportedPlatform.Error()})
 			return
 		}
 		if errors.Is(err, im.ErrChannelDisabled) {
@@ -556,12 +553,7 @@ func (h *IMHandler) IMCallback(c *gin.Context) {
 		return
 	}
 
-	defaultMode := "websocket"
-	if channel.Platform == "mattermost" || channel.Platform == "yunzhijia" {
-		defaultMode = "webhook"
-	}
-	if im.ResolveMode(channel, defaultMode) != "webhook" ||
-		channel.Platform == "qqbot" || channel.Platform == "wechat" || channel.Platform == "dingtalk" {
+	if !validIMPlatforms[channel.Platform] || im.ResolveMode(channel, "websocket") != "webhook" {
 		c.JSON(http.StatusForbidden, gin.H{"error": "HTTP callbacks are disabled for this channel"})
 		return
 	}
@@ -590,17 +582,12 @@ func (h *IMHandler) IMCallback(c *gin.Context) {
 
 	// If nil, it's a non-message event - just acknowledge
 	if msg == nil {
-		if channel.Platform == "mattermost" {
-			logger.Infof(ctx, "[IM] Mattermost callback ignored (no message): path_channel_id=%s — check: (1) trigger word must be the *first word* of the post; (2) if channel+trigger are both set, post must be in that channel; (3) bot_user_id must not match the sender", channelID)
-		} else {
-			logger.Infof(ctx, "[IM] Callback parsed no message to process platform=%s path_channel_id=%s", channel.Platform, channelID)
-		}
-		writeIMCallbackACK(c, channel.Platform)
+		c.JSON(http.StatusOK, gin.H{"success": true})
 		return
 	}
 
 	// Respond immediately to avoid platform timeout
-	writeIMCallbackACK(c, channel.Platform)
+	c.JSON(http.StatusOK, gin.H{"success": true})
 
 	// Detach from gin request context
 	asyncCtx := context.WithoutCancel(ctx)

@@ -171,9 +171,8 @@ function panel(t: TestContext, api: Record<string, unknown> = {}, translation: o
     '@/utils/clipboard': {}, '@/utils/optionalString': { normalizeOptionalString: () => undefined }, '@/utils/api-base': {},
     '@/utils/collaborationPolicy': collaborationPolicy,
     './octoChannelTeam': team,
-    ...Object.fromEntries(['wecom', 'feishu', 'lark', 'slack', 'telegram', 'dingtalk', 'mattermost', 'wechat', 'yunzhijia']
+    ...Object.fromEntries(['wecom', 'feishu', 'lark']
       .map(icon => ['@/assets/img/im/' + icon + '.svg', {}])),
-    '@/assets/img/im/qqbot.png': {},
   })
   return { vm, auth, writes, previews, policyPreviews, notices }
 }

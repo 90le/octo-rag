@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -431,7 +432,7 @@ func (h *DataSourceHandler) ValidateCredentials(c *gin.Context) {
 }
 
 // @Summary List available resources in data source
-// @Description List resources available for sync in the external system. Pass parent_id to lazily load the direct children of a resource (used for large hierarchical sources such as Feishu wiki).
+// @Description List resources available for sync in the external system. Pass parent_id to lazily load the direct children of a resource.
 // @Tags DataSource
 // @Produce json
 // @Param id path string true "Data source ID" extensions(x-agent=data_source_id)
@@ -809,6 +810,10 @@ func (h *DataSourceHandler) GetAvailableConnectors(c *gin.Context) {
 // Connector and storage diagnostics must never appear in the response.
 func writeDataSourceFailure(c *gin.Context, err error) {
 	logger.Warnf(c.Request.Context(), "Data source request failed: %v", err)
+	if errors.Is(err, types.ErrUnsupportedDataSourceType) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": types.ErrUnsupportedDataSourceType.Error()})
+		return
+	}
 	// ValidateSyncSchedule includes the private expression and parser details.
 	// Only the stable category is public.
 	if strings.HasPrefix(err.Error(), "invalid cron expression ") {

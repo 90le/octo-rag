@@ -15,7 +15,9 @@ const (
 	PlatformFeishu Platform = "feishu"
 	// PlatformLark is Feishu's international edition (open.larksuite.com).
 	// It shares the Feishu adapter; only the API host and tenant differ.
-	PlatformLark       Platform = "lark"
+	PlatformLark Platform = "lark"
+
+	// PlatformSlack and the following legacy IDs identify stored messages and channel records only.
 	PlatformSlack      Platform = "slack"
 	PlatformTelegram   Platform = "telegram"
 	PlatformDingtalk   Platform = "dingtalk"
@@ -76,11 +78,8 @@ type IncomingMessage struct {
 	// FileSize is the file size in bytes (for file messages, optional).
 	FileSize int64
 	// ThreadID is the platform-specific thread identifier.
-	// - Slack: thread_ts (top-level message uses its own timestamp)
-	// - Mattermost: root_id, or post_id if top-level
 	// - Feishu/Lark: root_id, or message_id if top-level
-	// - Telegram: message_thread_id (Forum Topics only)
-	// Empty for platforms without thread support (WeCom, DingTalk).
+	// Empty for platforms without thread support (WeCom).
 	// In thread mode, top-level messages use their own ID as ThreadID,
 	// effectively creating a new session per top-level message.
 	ThreadID string
@@ -171,7 +170,7 @@ type StreamSender interface {
 	StartStream(ctx context.Context, incoming *IncomingMessage) (string, error)
 
 	// UpdateStreamContent replaces the user-visible stream text with fullContent so far.
-	// Platforms with replace semantics (WeCom, Telegram edit, etc.) show this as the entire message.
+	// Platforms with replace semantics (WeCom) show this as the entire message.
 	UpdateStreamContent(ctx context.Context, incoming *IncomingMessage, streamID string, fullContent string) error
 
 	// FinalizeStream performs the final replace with answer-only content (thinking/tools stripped).

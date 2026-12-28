@@ -131,15 +131,16 @@ test('selected tenant changes clear the workspace filter and group before the ne
 
 test('the IM panel uses the effective tenant and ignores an edit completing after a workspace switch', async t => {
   const f = fixture(t)
-  const auth = reactive({ currentTenantId: 1, effectiveTenantId: 7 })
+  const auth = reactive({ currentTenantId: 1, effectiveTenantId: 7, hasRole: (role: string) => role === 'admin' })
   const channel = { id: 'channel', agent_id: 'agent', platform: 'octo' }
   const resources = {
     rawKnowledgeBases: [{ id: 'home', tenant_id: 1 }, { id: 'active', tenant_id: 7 }],
     agents: [], ensureAgents() {}, ensureKnowledgeBases() {},
   }
   let resolve!: (data: unknown) => void
+  const { global } = createI18n({ legacy: false, locale: 'zh-CN', messages: LOCALE_BUNDLES })
   const { vm } = f.component(new URL('../../components/IMChannelPanel.vue', import.meta.url), {
-    'vue-i18n': { useI18n: () => ({ t: (key: string) => key }) },
+    'vue-i18n': { useI18n: () => global },
     'tdesign-vue-next': { MessagePlugin: { error: assert.fail } },
     '@/stores/auth': { useAuthStore: () => auth },
     '@/stores/chatResources': { useChatResourcesStore: () => resources },
@@ -157,11 +158,32 @@ test('the IM panel uses the effective tenant and ignores an edit completing afte
     '@/utils/clipboard': {},
     '@/utils/optionalString': {},
     '@/utils/api-base': {},
-    ...Object.fromEntries(['wecom', 'feishu', 'lark', 'slack', 'telegram', 'dingtalk', 'mattermost', 'wechat', 'yunzhijia']
+    ...Object.fromEntries(['wecom', 'feishu', 'lark']
       .map(icon => ['@/assets/img/im/' + icon + '.svg', {}])),
-    '@/assets/img/im/qqbot.png': {},
   })
   await flush()
+  assert.equal(vm.formData.platform, 'octo')
+  assert.deepEqual(Array.from(vm.platformOptions, (option: { value: string }) => option.value),
+    ['octo', 'wecom', 'feishu', 'lark'])
+  const panel = readFileSync(new URL('../../components/IMChannelPanel.vue', import.meta.url), 'utf8')
+  assert.match(panel, /class="channel-platform">\s*{{ platformLabel\(channel.platform\) }}/)
+  assert.match(panel, /<t-popconfirm :content="deleteConfirmation\(channel.platform\)"/)
+  for (const platform of ['slack', 'wechat', 'legacy_unknown']) {
+    const label = platform === 'legacy_unknown' ? platform : global.t('agentEditor.im.' + platform)
+    assert.equal(vm.platformLabel(platform), label)
+    assert.ok(vm.deleteConfirmation(platform).includes(label))
+    await vm.editChannel({ ...channel, name: 'Same name', platform })
+    assert.equal(vm.showCreateDialog, false)
+  }
+  assert.notEqual(vm.deleteConfirmation('slack'), vm.deleteConfirmation('wechat'))
+  assert.equal(vm.deleteConfirmation('octo'), global.t('agentEditor.im.deleteConfirm'))
+  vm.openCreate()
+  assert.equal(vm.formData.platform, 'octo')
+  assert.equal(vm.formData.output_mode, 'full')
+  assert.equal(vm.editingEnabled, false)
+  vm.showCreateDialog = false
+  vm.resetForm()
+  assert.equal(vm.octoTeamDraft, null)
   assert.deepEqual(Array.from(vm.octoKnowledgeBases, (item: { id: string }) => item.id), ['active'])
   const opening = vm.editChannel(channel)
   auth.effectiveTenantId = 8

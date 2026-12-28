@@ -48,7 +48,7 @@ func newSQLiteDataSourceDeleteFixture(t *testing.T) *sqliteDataSourceDeleteFixtu
 		TenantID:        1,
 		KnowledgeBaseID: "kb-sqlite-delete",
 		Name:            "SQLite delete",
-		Type:            types.ConnectorTypeFeishu,
+		Type:            deletedItemConnectorType,
 		Status:          types.DataSourceStatusActive,
 		SyncSchedule:    "0 0 * * * *",
 	}

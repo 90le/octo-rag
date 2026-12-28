@@ -355,17 +355,18 @@ func TestIMChannelEndpoints_MattermostNeverLeaksOutgoingToken(t *testing.T) {
 	}`, botTok, outTok)
 
 	createRec := doIMJSONRequest(t, router, http.MethodPost, "/agents/"+agentID+"/im-channels", payload, tenantID)
-	require.Equal(t, http.StatusOK, createRec.Code, createRec.Body.String())
+	require.Equal(t, http.StatusBadRequest, createRec.Code, createRec.Body.String())
 	assertNoIMSecretLeak(t, createRec.Body.String(), botTok, outTok)
 
-	var created struct {
-		Data im.IMChannelSummary `json:"data"`
-	}
-	require.NoError(t, json.Unmarshal(createRec.Body.Bytes(), &created))
+	// Simulate a channel stored before retirement without going through today's API.
+	var legacy im.IMChannel
+	require.NoError(t, json.Unmarshal([]byte(payload), &legacy))
+	legacy.AgentID, legacy.TenantID = agentID, tenantID
+	require.NoError(t, db.Create(&legacy).Error)
 
 	var rawDB, botID string
-	require.NoError(t, db.Raw("SELECT credentials FROM im_channels WHERE id = ?", created.Data.ID).Scan(&rawDB).Error)
-	require.NoError(t, db.Raw("SELECT bot_identity FROM im_channels WHERE id = ?", created.Data.ID).Scan(&botID).Error)
+	require.NoError(t, db.Raw("SELECT credentials FROM im_channels WHERE id = ?", legacy.ID).Scan(&rawDB).Error)
+	require.NoError(t, db.Raw("SELECT bot_identity FROM im_channels WHERE id = ?", legacy.ID).Scan(&botID).Error)
 	assert.NotContains(t, rawDB, outTok)
 	assert.NotContains(t, rawDB, botTok)
 	assert.NotContains(t, botID, outTok, "bot_identity in DB must not store raw outgoing_token")
@@ -377,11 +378,15 @@ func TestIMChannelEndpoints_MattermostNeverLeaksOutgoingToken(t *testing.T) {
 	}{
 		{http.MethodGet, "/agents/" + agentID + "/im-channels", ""},
 		{http.MethodGet, "/im-channels", ""},
-		{http.MethodPut, "/im-channels/" + created.Data.ID, `{"name":"MM Bot 2"}`},
-		{http.MethodPost, "/im-channels/" + created.Data.ID + "/toggle", ""},
+		{http.MethodPut, "/im-channels/" + legacy.ID, `{"name":"MM Bot 2"}`},
+		{http.MethodPost, "/im-channels/" + legacy.ID + "/toggle", ""},
 	} {
 		rec := doIMJSONRequest(t, router, req.method, req.path, req.body, tenantID)
-		require.Equal(t, http.StatusOK, rec.Code, "%s %s: %s", req.method, req.path, rec.Body.String())
+		want := http.StatusOK
+		if req.method != http.MethodGet {
+			want = http.StatusBadRequest
+		}
+		require.Equal(t, want, rec.Code, "%s %s: %s", req.method, req.path, rec.Body.String())
 		assertNoIMSecretLeak(t, rec.Body.String(), botTok, outTok)
 	}
 }

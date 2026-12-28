@@ -1,6 +1,7 @@
 package handler
 
 import (
+	stderrors "errors"
 	"net/http"
 
 	"github.com/Tencent/WeKnora/internal/errors"
@@ -91,6 +92,10 @@ func (h *DataSourceCredentialsHandler) Put(c *gin.Context) {
 	}
 	updated, err := h.service.UpdateDataSourceCredentials(c.Request.Context(), ds.ID, req.Credentials)
 	if err != nil {
+		if stderrors.Is(err, types.ErrUnsupportedDataSourceType) {
+			_ = c.Error(errors.NewBadRequestError(types.ErrUnsupportedDataSourceType.Error()))
+			return
+		}
 		logger.ErrorWithFields(c.Request.Context(), err, map[string]interface{}{
 			"data_source_id": secutils.SanitizeForLog(ds.ID),
 		})
@@ -134,6 +139,10 @@ func (h *DataSourceCredentialsHandler) DeleteField(c *gin.Context) {
 		return
 	}
 	if err := h.service.ClearDataSourceCredentials(c.Request.Context(), ds.ID); err != nil {
+		if stderrors.Is(err, types.ErrUnsupportedDataSourceType) {
+			_ = c.Error(errors.NewBadRequestError(types.ErrUnsupportedDataSourceType.Error()))
+			return
+		}
 		logger.ErrorWithFields(c.Request.Context(), err, map[string]interface{}{
 			"data_source_id": secutils.SanitizeForLog(ds.ID),
 		})

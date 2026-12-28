@@ -898,7 +898,7 @@ func fileExtension(filename string) string {
 	return strings.ToLower(parts[len(parts)-1])
 }
 
-// imPlatformToChannel maps an IM platform identifier to a Knowledge.Channel constant.
+// imPlatformToChannel preserves document provenance, including historical IM uploads.
 func imPlatformToChannel(platform string) string {
 	switch strings.ToLower(platform) {
 	case "wechat":

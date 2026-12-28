@@ -309,56 +309,25 @@ test('locale messages compile with vue-i18n syntax rules', () => {
   assert.deepEqual(summary, [], summary.slice(0, 20).join('\n'))
 })
 
-test('Seafile picker texts and sync error codes remain localized after pruning', () => {
-  const seafileErrors = [
-    'permission_denied', 'not_found', 'file_too_large', 'empty_file',
-    'source_changed', 'invalid_response', 'ssrf_blocked', 'fetch_failed',
-  ]
-  const keys = [
-    'connector.seafile', 'connectorDesc.seafile',
-    'seafile.baseUrl', 'seafile.apiToken', 'seafile.apiTokenHint',
-    'seafile.singleLibraryOnly', 'seafile.selectionRequired',
-    'resourceType.library', 'noResourcesDesc_seafile',
-    ...[1, 2, 3].map(step => `guideStep${step}_seafile`),
-    ...seafileErrors.map(code => `syncError.seafile_${code}`),
-  ].map(key => `datasource.${key}`)
-  keys.push('knowledgeBase.channelSeafile')
-  for (const key of keys) {
-    assert.ok(referencedKeys.has(key), `pruning would remove ${key}`)
-    for (const [locale, bundle] of Object.entries(LOCALE_BUNDLES)) {
-      assert.equal(typeof getLocaleValueAtPath(bundle, key), 'string', `${locale}: missing ${key}`)
+for (const type of ['github', 'local_folder']) {
+  test(`${type} labels and configuration survive locale pruning`, () => {
+    const fields = type === 'github'
+      ? ['github.accessToken', 'github.repositoryRequired', 'github.tokenHint']
+      : ['source.chooseRoot', 'source.snapshotHint']
+    for (const field of [`connector.${type}`, `connectorDesc.${type}`, ...fields]) {
+      const key = `datasource.${field}`
+      assert.ok(referencedKeys.has(key), `pruning would remove ${key}`)
+      for (const [locale, bundle] of Object.entries(LOCALE_BUNDLES)) {
+        assert.equal(typeof getLocaleValueAtPath(bundle, key), 'string', `${locale}: missing ${key}`)
+      }
     }
-  }
-})
+  })
+}
 
-test('Nextcloud configuration, picker and sync errors are localized and survive pruning', () => {
-  const keys = [
-    'connector.nextcloud', 'connectorDesc.nextcloud', 'nextcloud.baseUrl', 'nextcloud.baseUrlHint',
-    'nextcloud.username', 'nextcloud.appPassword', 'nextcloud.appPasswordHint', 'nextcloud.selectionRequired',
-    'nextcloud.includeExtensions', 'nextcloud.excludeExtensions', 'nextcloud.extensionsHint',
-    'noResourcesDesc_nextcloud', ...[1, 2, 3].map(step => `guideStep${step}_nextcloud`),
-    ...['permission_denied', 'not_found', 'file_too_large', 'empty_file', 'source_changed',
-      'invalid_response', 'ssrf_blocked', 'fetch_failed'].map(code => `syncError.nextcloud_${code}`),
-  ].map(key => `datasource.${key}`)
-  keys.push('knowledgeBase.channelNextcloud')
-  for (const key of keys) {
-    assert.ok(referencedKeys.has(key), `pruning would remove ${key}`)
-    for (const [locale, bundle] of Object.entries(LOCALE_BUNDLES)) {
-      assert.equal(typeof getLocaleValueAtPath(bundle, key), 'string', `${locale}: missing ${key}`)
-    }
-  }
-})
-
-test('DingTalk configuration and sync failures remain localized after pruning', () => {
-  const keys = [
-    'connector.dingtalk', 'connectorDesc.dingtalk',
-    'field.clientId', 'field.clientSecret', 'field.operatorId', 'field.operatorIdHint',
-    'prereqBarText_dingtalk', 'prereqOpenConsole_dingtalk',
-    ...[1, 2, 3].flatMap(step => [`prereqStep${step}Brief_dingtalk`, `prereqStep${step}Desc_dingtalk`]),
-    'syncError.dingtalk_document_failed', 'syncError.dingtalk_document_too_large',
-    'syncError.dingtalk_resource_failed',
-  ].map(key => `datasource.${key}`)
-  for (const key of keys) {
+test('folder and GitHub sync failures stay localized after pruning', () => {
+  for (const code of ['local_read', 'local_deletion_guard', 'local_archive_corrupt',
+    'embedding_failed', 'vector_index_failed', 'indexing_timeout']) {
+    const key = `storageSpaces.syncErrors.${code}`
     assert.ok(referencedKeys.has(key), `pruning would remove ${key}`)
     for (const [locale, bundle] of Object.entries(LOCALE_BUNDLES)) {
       assert.equal(typeof getLocaleValueAtPath(bundle, key), 'string', `${locale}: missing ${key}`)
@@ -437,5 +406,24 @@ test('team, preview and delivery labels survive pruning in all locales', () => {
     assert.match(String(label('agentEditor.capabilityPreview.imBaselineNote')), /Octo IM.*MCP/)
     assert.notEqual(label('agentTeam.server.localTemplate'), label('agentTeam.server.versionedTemplate'))
     assert.notEqual(label('octoWorkspace.delivery.failed'), label('octoWorkspace.delivery.uncertain'))
+  }
+})
+
+
+test('historical IM names and document filters remain localized without restoring setup forms', () => {
+  const retired = ['dingtalk', 'mattermost', 'qqbot', 'slack', 'telegram', 'wechat', 'yunzhijia']
+  const channels = ['FeishuDrive', 'LarkDrive', 'Notion', 'Yuque', 'Confluence', 'GitLab',
+    'Seafile', 'Nextcloud', 'Ima', 'Wechat', 'Wecom', 'Dingtalk', 'Slack']
+  for (const key of [...retired.map(id => `agentEditor.im.${id}`),
+    ...channels.map(name => `knowledgeBase.channel${name}`), 'agentEditor.im.lark']) {
+    assert.ok(referencedKeys.has(key), `pruning would remove ${key}`)
+    for (const [locale, bundle] of Object.entries(LOCALE_BUNDLES)) {
+      const value = getLocaleValueAtPath(bundle, key)
+      assert.ok(typeof value === 'string' && value.trim(), `${locale}: missing ${key}`)
+    }
+  }
+  for (const bundle of Object.values(LOCALE_BUNDLES)) {
+    const keys = Object.keys(bundle.agentEditor.im)
+    for (const id of retired) assert.deepEqual(keys.filter(key => key.startsWith(id)), [id])
   }
 })

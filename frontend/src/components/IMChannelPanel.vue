@@ -15,9 +15,10 @@
         </div>
 
         <div v-else-if="!loading" class="channel-grid">
-          <div v-for="channel in channels" :key="channel.id" role="button" tabindex="0"
+          <div v-for="channel in channels" :key="channel.id" :role="isSupportedPlatform(channel.platform) ? 'button' : undefined"
+            :tabindex="isSupportedPlatform(channel.platform) ? 0 : undefined"
             @keydown.enter.self="openDrawer(channel)" @keydown.space.self.prevent="openDrawer(channel)"
-            class="channel-card channel-card--clickable" @click="openDrawer(channel)">
+            class="channel-card" :class="{ 'channel-card--clickable': isSupportedPlatform(channel.platform) }" @click="openDrawer(channel)">
             <div class="channel-card__badge" :class="`channel-card__badge--${channel.platform}`">
               <img v-if="platformLogo(channel.platform)" :src="platformLogo(channel.platform)"
                 :alt="platformLabel(channel.platform)" class="channel-card__logo" />
@@ -27,7 +28,11 @@
               <div class="channel-card__header">
                 <h3 class="channel-card__title" :title="channel.name || $t('agentEditor.im.unnamed')">{{ channel.name || $t('agentEditor.im.unnamed') }}</h3>
                 <t-tag v-if="channel.platform === 'octo' && channel.enabled" size="small" variant="light">{{ tr('enabled') }}</t-tag>
-                <t-tag v-if="channel.platform !== 'octo' || !channel.enabled || runtimeDisplay(channel).theme !== 'default'" size="small" variant="light" :theme="runtimeDisplay(channel).theme">{{ runtimeDisplay(channel).label }}</t-tag>
+                <template v-if="!isSupportedPlatform(channel.platform)">
+                  <span class="channel-platform">{{ platformLabel(channel.platform) }}</span>
+                  <t-tag size="small" variant="light">{{ $t('agentEditor.im.retired') }}</t-tag>
+                </template>
+                <t-tag v-else-if="channel.platform !== 'octo' || !channel.enabled || runtimeDisplay(channel).theme !== 'default'" size="small" variant="light" :theme="runtimeDisplay(channel).theme">{{ runtimeDisplay(channel).label }}</t-tag>
               </div>
               <span v-if="agentDisplayName(channel)" class="channel-card__agent-name">
                 {{ channel.platform === 'octo' ? tr('defaultAgent', { name: agentDisplayName(channel) }) : agentDisplayName(channel) }}
@@ -35,7 +40,7 @@
               <span v-if="'private_access' in channel && channel.private_access" class="channel-card__agent-name">
                 {{ privateAccessSummary(channel.private_access) }}
               </span>
-              <p v-if="channel.enabled && ['stopped','unavailable','reconnecting'].includes(channel.runtime_status?.state || '')" class="channel-runtime-message">{{ (channel.runtime_status && imRuntimeReason(channel.runtime_status, tr, locale)) || tr('checkConnection') }}</p>
+              <p v-if="isSupportedPlatform(channel.platform) && channel.enabled && ['stopped','unavailable','reconnecting'].includes(channel.runtime_status?.state || '')" class="channel-runtime-message">{{ (channel.runtime_status && imRuntimeReason(channel.runtime_status, tr, locale)) || tr('checkConnection') }}</p>
               <p v-else-if="channel.enabled && (channel.runtime_status?.recent_kick_count || 0) >= 3" class="channel-runtime-message channel-runtime-message--warn">{{ tr('frequentKicks', { count: channel.runtime_status?.recent_kick_count ?? 0 }) }}</p>
               <p v-else-if="channel.enabled && channel.runtime_status?.state === 'online' && (channel.runtime_status?.recover_count_24h || 0) > 0" class="channel-runtime-hint">{{ tr('recoveries', { count: channel.runtime_status?.recover_count_24h ?? 0 }) }}</p>
               <div v-if="channel.platform === 'octo' && authStore.hasRole('admin')" class="channel-shortcuts" @click.stop>
@@ -44,14 +49,14 @@
               </div>
             </div>
             <div v-if="authStore.hasRole('admin')" class="channel-card__actions" @click.stop>
-              <t-dropdown trigger="click" placement="bottom-right" attach="body" :options="channelMenuOptions(channel)"
+              <t-dropdown v-if="isSupportedPlatform(channel.platform)" trigger="click" placement="bottom-right" attach="body" :options="channelMenuOptions(channel)"
                 @click="handleChannelMenuClick($event, channel)">
                 <t-button variant="text" shape="square" size="small" class="channel-card__action-btn channel-card__more" :aria-label="tr('more')"
                   @click.stop>
                   <template #icon><t-icon name="ellipsis" /></template>
                 </t-button>
               </t-dropdown>
-              <t-popconfirm :content="$t('agentEditor.im.deleteConfirm')"
+              <t-popconfirm :content="deleteConfirmation(channel.platform)"
                 :confirm-btn="{ content: $t('common.delete'), theme: 'danger' }"
                 :cancel-btn="{ content: $t('common.cancel') }" placement="bottom-right"
                 @confirm="() => handleDelete(channel.id)">
@@ -244,7 +249,7 @@
           </t-loading>
         </section>
 
-        <section v-if="formData.platform !== 'wechat'" class="setting-drawer__section im-drawer__section">
+        <section class="setting-drawer__section im-drawer__section">
           <h4 class="setting-drawer__section-title">{{ $t('agentEditor.im.sectionAccess') }}</h4>
 
           <div class="form-item">
@@ -252,20 +257,17 @@
             <div class="option-chips">
               <button type="button" class="option-chip"
                 :class="{ 'option-chip--active': formData.mode === 'websocket' }"
-                :disabled="formData.platform === 'mattermost'"
                 @click="formData.mode = 'websocket'">
-                {{ formData.platform === 'dingtalk' ? 'Stream' : 'WebSocket' }}
+                WebSocket
               </button>
-              <button v-if="formData.platform !== 'dingtalk' && formData.platform !== 'qqbot'" type="button" class="option-chip" :class="{ 'option-chip--active': formData.mode === 'webhook' }"
+              <button type="button" class="option-chip" :class="{ 'option-chip--active': formData.mode === 'webhook' }"
                 :disabled="formData.platform === 'octo'"
                 @click="formData.mode = 'webhook'">
                 Webhook
               </button>
             </div>
             <p class="form-desc">
-              {{ formData.platform === 'mattermost' ? $t('agentEditor.im.mattermostModeHint') :
-                formData.platform === 'yunzhijia' ? $t('agentEditor.im.yunzhijiaModeHint') :
-                  formData.platform === 'octo' ? tr('socketHint') : $t('agentEditor.im.modeHint') }}
+              {{ formData.platform === 'octo' ? tr('socketHint') : $t('agentEditor.im.modeHint') }}
             </p>
           </div>
 
@@ -490,249 +492,6 @@
                 </div>
               </template>
             </template>
-
-            <!-- Slack credentials -->
-            <template v-if="formData.platform === 'slack'">
-              <div class="platform-link-hint">
-                <a href="https://api.slack.com/apps" target="_blank" rel="noopener noreferrer" class="doc-link">
-                  {{ $t('agentEditor.im.slackConsole') }}
-                  <t-icon name="link" class="link-icon" />
-                </a>
-                <span class="hint-text">{{ $t('agentEditor.im.consoleTip') }}</span>
-              </div>
-              <template v-if="formData.mode === 'websocket'">
-                <div class="form-item">
-                  <label class="form-label">App Token</label>
-                  <t-input v-model="formData.credentials.app_token" type="password" placeholder="xapp-..." />
-                </div>
-                <div class="form-item">
-                  <label class="form-label">Bot Token</label>
-                  <t-input v-model="formData.credentials.bot_token" type="password" placeholder="xoxb-..." />
-                </div>
-              </template>
-              <template v-else>
-                <div class="form-item">
-                  <label class="form-label">Bot Token</label>
-                  <t-input v-model="formData.credentials.bot_token" type="password" placeholder="xoxb-..." />
-                </div>
-                <div class="form-item">
-                  <label class="form-label">Signing Secret</label>
-                  <t-input v-model="formData.credentials.signing_secret" type="password" placeholder="Signing Secret" />
-                </div>
-              </template>
-            </template>
-
-            <!-- Telegram credentials -->
-            <template v-if="formData.platform === 'telegram'">
-              <div class="platform-link-hint">
-                <a href="https://t.me/BotFather" target="_blank" rel="noopener noreferrer" class="doc-link">
-                  {{ $t('agentEditor.im.telegramConsole') }}
-                  <t-icon name="link" class="link-icon" />
-                </a>
-                <span class="hint-text">{{ $t('agentEditor.im.consoleTip') }}</span>
-              </div>
-              <div class="form-item">
-                <label class="form-label">Bot Token</label>
-                <t-input v-model="formData.credentials.bot_token" type="password" placeholder="123456789:AABBccdd..." />
-              </div>
-              <template v-if="formData.mode === 'webhook'">
-                <div class="form-item">
-                  <label class="form-label">Secret Token</label>
-                  <t-input v-model="formData.credentials.secret_token" type="password"
-                    :placeholder="tr('optionalToken')" />
-                </div>
-              </template>
-            </template>
-
-            <!-- DingTalk credentials -->
-            <template v-if="formData.platform === 'dingtalk'">
-              <div class="platform-link-hint">
-                <a href="https://open.dingtalk.com/" target="_blank" rel="noopener noreferrer" class="doc-link">
-                  {{ $t('agentEditor.im.dingtalkConsole') }}
-                  <t-icon name="link" class="link-icon" />
-                </a>
-                <span class="hint-text">{{ $t('agentEditor.im.consoleTip') }}</span>
-              </div>
-              <div class="form-item">
-                <label class="form-label">Client ID (AppKey)</label>
-                <t-input v-model="formData.credentials.client_id" placeholder="Client ID / AppKey" />
-              </div>
-              <div class="form-item">
-                <label class="form-label">Client Secret (AppSecret)</label>
-                <t-input v-model="formData.credentials.client_secret" type="password"
-                  placeholder="Client Secret / AppSecret" />
-              </div>
-              <div class="form-item">
-                <label class="form-label">{{ $t('agentEditor.im.dingtalkCardTemplateId') }}</label>
-                <t-input v-model="formData.credentials.card_template_id"
-                  placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx.schema" />
-                <p class="form-desc">{{ $t('agentEditor.im.dingtalkCardTemplateIdHint') }}</p>
-              </div>
-            </template>
-
-            <!-- QQBot credentials -->
-            <template v-if="formData.platform === 'qqbot'">
-              <div class="platform-link-hint">
-                <a href="https://q.qq.com/" target="_blank" rel="noopener noreferrer" class="doc-link">
-                  {{ $t('agentEditor.im.qqbotConsole') }}
-                  <t-icon name="link" class="link-icon" />
-                </a>
-                <span class="hint-text">{{ $t('agentEditor.im.consoleTip') }}</span>
-              </div>
-              <div class="form-item">
-                <label class="form-label">App ID</label>
-                <t-input v-model="formData.credentials.app_id" placeholder="QQBot App ID" />
-              </div>
-              <div class="form-item">
-                <label class="form-label">App Secret</label>
-                <t-input v-model="formData.credentials.client_secret" type="password" placeholder="QQBot App Secret" />
-              </div>
-              <div class="form-item">
-                <label class="form-label">API Base URL</label>
-                <t-input v-model="formData.credentials.api_base_url" placeholder="https://api.sgroup.qq.com" />
-                <p class="form-desc">{{ $t('agentEditor.im.qqbotAPIBaseURLHint') }}</p>
-              </div>
-              <div class="form-item">
-                <label class="form-label">Gateway URL</label>
-                <t-input v-model="formData.credentials.gateway_url" placeholder="wss://api.sgroup.qq.com/websocket/" />
-                <p class="form-desc">{{ $t('agentEditor.im.qqbotGatewayURLHint') }}</p>
-              </div>
-            </template>
-
-            <!-- Mattermost credentials -->
-            <template v-if="formData.platform === 'mattermost'">
-              <div class="platform-link-hint">
-                <a href="https://developers.mattermost.com/integrate/webhooks/outgoing/" target="_blank"
-                  rel="noopener noreferrer" class="doc-link">
-                  {{ $t('agentEditor.im.mattermostConsole') }}
-                  <t-icon name="link" class="link-icon" />
-                </a>
-                <span class="hint-text">{{ $t('agentEditor.im.consoleTip') }}</span>
-              </div>
-              <div class="form-item">
-                <label class="form-label">Site URL</label>
-                <t-input v-model="formData.credentials.site_url" placeholder="https://mattermost.example.com" />
-              </div>
-              <div class="form-item">
-                <label class="form-label">Bot Token</label>
-                <t-input v-model="formData.credentials.bot_token" type="password" placeholder="Bot Token" />
-              </div>
-              <div class="form-item">
-                <label class="form-label">Outgoing Webhook Token</label>
-                <t-input v-model="formData.credentials.outgoing_token" type="password"
-                  :placeholder="tr('outgoingToken')" />
-              </div>
-              <div class="form-item">
-                <label class="form-label">Bot User ID</label>
-                <t-input v-model="formData.credentials.bot_user_id" :placeholder="tr('filterSelf')" />
-              </div>
-              <div class="settings-group">
-                <div class="setting-row setting-row--last">
-                  <div class="setting-info">
-                    <label>{{ $t('agentEditor.im.mattermostPostToMain') }}</label>
-                    <p class="desc">{{ $t('agentEditor.im.mattermostPostToMainHint') }}</p>
-                  </div>
-                  <div class="setting-control">
-                    <t-switch :value="!!formData.credentials.post_to_main" size="small"
-                      @change="(v: boolean) => { formData.credentials.post_to_main = v }" />
-                  </div>
-                </div>
-              </div>
-            </template>
-
-            <!-- Yunzhijia credentials -->
-            <template v-if="formData.platform === 'yunzhijia'">
-              <div class="form-item">
-                <label class="form-label required">{{ $t('agentEditor.im.yunzhijiaSendMsgUrl') }}</label>
-                <t-input v-model="formData.credentials.send_msg_url"
-                  placeholder="https://www.yunzhijia.com/gateway/robot/webhook/send?yzjtype=0&yzjtoken=..." />
-                <p class="form-desc">
-                  {{ $t('agentEditor.im.yunzhijiaSendMsgUrlHint') }}
-                  <a href="https://www.yunzhijia.com/opendocs/docs.html#/guide/im/robot" target="_blank"
-                    rel="noopener noreferrer" class="doc-link">
-                    {{ $t('agentEditor.im.yunzhijiaRobotDoc') }}
-                  </a>
-                </p>
-              </div>
-              <div class="form-item">
-                <label class="form-label">{{ $t('agentEditor.im.yunzhijiaSecret') }}</label>
-                <t-input v-model="formData.credentials.secret" type="password"
-                  :placeholder="$t('agentEditor.im.yunzhijiaSecretPlaceholder')" />
-                <p class="form-desc">{{ $t('agentEditor.im.yunzhijiaSecretHint') }}</p>
-              </div>
-              <div class="form-item">
-                <label class="form-label">{{ $t('agentEditor.im.yunzhijiaAppId') }}</label>
-                <t-input v-model="formData.credentials.app_id"
-                  :placeholder="$t('agentEditor.im.yunzhijiaAppIdPlaceholder')" />
-                <p class="form-desc">
-                  {{ $t('agentEditor.im.yunzhijiaAppCredentialHint') }}
-                  <a href="https://www.yunzhijia.com/developers/" target="_blank" rel="noopener noreferrer"
-                    class="doc-link">
-                    {{ $t('agentEditor.im.yunzhijiaImageDoc') }}
-                  </a>
-                </p>
-              </div>
-              <div class="form-item">
-                <label class="form-label">{{ $t('agentEditor.im.yunzhijiaAppSecret') }}</label>
-                <t-input v-model="formData.credentials.app_secret" type="password"
-                  :placeholder="$t('agentEditor.im.yunzhijiaAppSecretPlaceholder')" />
-              </div>
-              <div class="form-item">
-                <label class="form-label">{{ $t('agentEditor.im.yunzhijiaTimeout') }}</label>
-                <t-input-number v-model="formData.credentials.timeout_seconds" placeholder="10" :min="1" :max="60"
-                  style="width: 100%;" />
-                <p class="form-desc">{{ $t('agentEditor.im.yunzhijiaTimeoutHint') }}</p>
-              </div>
-              <div class="form-item">
-                <label class="form-label required">{{ $t('agentEditor.im.yunzhijiaAllowedHostSuffix') }}</label>
-                <t-input v-model="formData.credentials.allowed_webhook_host_suffix" placeholder="yunzhijia.com" />
-                <p class="form-desc">{{ $t('agentEditor.im.yunzhijiaAllowedHostSuffixHint') }}</p>
-              </div>
-            </template>
-
-            <!-- WeChat credentials (QR code binding) -->
-            <template v-if="formData.platform === 'wechat'">
-              <p class="form-desc">{{ $t('agentEditor.im.wechatHint') }}</p>
-
-              <!-- Already bound state -->
-              <div v-if="wechatBound" class="wechat-bound-status">
-                <t-icon name="check-circle-filled" class="bound-icon" />
-                <span>{{ $t('agentEditor.im.wechatBindSuccess') }}</span>
-                <t-button size="small" variant="outline" theme="default" @click="startWeChatBinding">
-                  {{ $t('agentEditor.im.wechatRebind') }}
-                </t-button>
-              </div>
-
-              <!-- QR code binding flow -->
-              <div v-else class="wechat-qr-section">
-                <!-- Initial state: show bind button -->
-                <div v-if="!wechatQRImgUrl" class="wechat-bind-action">
-                  <t-button theme="default" variant="outline" :loading="wechatLoading" @click="startWeChatBinding">
-                    <template #icon><t-icon name="scan" /></template>
-                    {{ $t('agentEditor.im.wechatScanBind') }}
-                  </t-button>
-                </div>
-
-                <!-- QR code displayed -->
-                <div v-else class="wechat-qr-display">
-                  <div class="qr-container">
-                    <img :src="wechatQRImgUrl" :alt="$t('agentEditor.im.wechatScanBind')" class="qr-image" />
-                    <div v-if="wechatQRStatus === 'expired'" class="qr-expired-overlay" @click="startWeChatBinding">
-                      <t-icon name="refresh" class="refresh-icon" />
-                      <span>{{ $t('agentEditor.im.wechatQRExpired') }}</span>
-                    </div>
-                  </div>
-                  <p class="qr-hint">
-                    <template v-if="wechatQRStatus === 'scaned'">
-                      {{ $t('agentEditor.im.wechatBinding') }}
-                    </template>
-                    <template v-else>
-                      {{ $t('agentEditor.im.wechatScanning') }}
-                    </template>
-                  </p>
-                </div>
-              </div>
-            </template>
           </div>
         </section>
       </div>
@@ -758,7 +517,7 @@ import { normalizeOptionalString } from '@/utils/optionalString';
 import {
   listIMChannels, createIMChannel, updateIMChannel, deleteIMChannel, toggleIMChannel,
   getIMChannelWebOwner, bindIMChannelWebOwner, unbindIMChannelWebOwner,
-  getWeChatQRCode, pollWeChatQRCodeStatus, listAllIMChannels, previewOctoPrivatePolicy,
+  listAllIMChannels, previewOctoPrivatePolicy,
   listIMChannelRuntimeEvents,
   type IMChannelOverview, type IMChannelRuntimeEvent, type CustomAgent, type OctoPrivatePolicy, type OctoPrivatePreview,
 } from '@/api/agent';
@@ -782,13 +541,6 @@ import IntegrationsAgentFilter from '@/components/IntegrationsAgentFilter.vue';
 import wecomLogo from '@/assets/img/im/wecom.svg';
 import feishuLogo from '@/assets/img/im/feishu.svg';
 import larkLogo from '@/assets/img/im/lark.svg';
-import slackLogo from '@/assets/img/im/slack.svg';
-import telegramLogo from '@/assets/img/im/telegram.svg';
-import dingtalkLogo from '@/assets/img/im/dingtalk.svg';
-import mattermostLogo from '@/assets/img/im/mattermost.svg';
-import wechatLogo from '@/assets/img/im/wechat.svg';
-import qqbotLogo from '@/assets/img/im/qqbot.png';
-import yunzhijiaLogo from '@/assets/img/im/yunzhijia.svg';
 import { getApiBaseUrl } from '@/utils/api-base'
 
 type IMPlatform = IMChannel['platform'];
@@ -798,18 +550,11 @@ const PLATFORM_LOGO: Record<string, string> = {
   wecom: wecomLogo,
   feishu: feishuLogo,
   lark: larkLogo,
-  slack: slackLogo,
-  telegram: telegramLogo,
-  dingtalk: dingtalkLogo,
-  mattermost: mattermostLogo,
-  wechat: wechatLogo,
-  qqbot: qqbotLogo,
-  yunzhijia: yunzhijiaLogo,
 };
 
 const platformLogo = (platform: string): string => (platform ? PLATFORM_LOGO[platform] || '' : '');
 
-const { t, locale } = useI18n();
+const { t, te, locale } = useI18n();
 const tr = (key: keyof typeof channelLabels['zh-CN'], params: Record<string, string | number> = {}) =>
   t('octoWorkspace.channels.' + key, params);
 const runtimeDisplay = (channel: IMChannel | IMChannelOverview) =>
@@ -1120,13 +865,6 @@ const platformOptions = computed(() => ([
   { value: 'wecom' as IMPlatform, label: t('agentEditor.im.wecom'), logo: wecomLogo },
   { value: 'feishu' as IMPlatform, label: t('agentEditor.im.feishu'), logo: feishuLogo },
   { value: 'lark' as IMPlatform, label: t('agentEditor.im.lark'), logo: larkLogo },
-  { value: 'slack' as IMPlatform, label: t('agentEditor.im.slack'), logo: slackLogo },
-  { value: 'telegram' as IMPlatform, label: t('agentEditor.im.telegram'), logo: telegramLogo },
-  { value: 'dingtalk' as IMPlatform, label: t('agentEditor.im.dingtalk'), logo: dingtalkLogo },
-  { value: 'mattermost' as IMPlatform, label: t('agentEditor.im.mattermost'), logo: mattermostLogo },
-  { value: 'wechat' as IMPlatform, label: t('agentEditor.im.wechat'), logo: wechatLogo },
-  { value: 'qqbot' as IMPlatform, label: t('agentEditor.im.qqbot'), logo: qqbotLogo },
-  { value: 'yunzhijia' as IMPlatform, label: t('agentEditor.im.yunzhijia'), logo: yunzhijiaLogo },
 ]));
 
 const localeOptions = computed(() => ([
@@ -1186,20 +924,11 @@ const octoKnowledgeBases = computed(() => knowledgeBases.value.filter(kb =>
   !kb.tenant_id || Number(kb.tenant_id) === Number(tenantId),
 ));
 
-// WeChat QR code binding state
-const wechatQRContent = ref('');  // raw text to encode as QR code
-const wechatQRImgUrl = ref('');   // generated QR image URL
-const wechatQRCode = ref('');     // opaque token for polling status
-const wechatQRStatus = ref<string>('');
-const wechatLoading = ref(false);
-let wechatPollActive = false;
-let wechatPollTimer: ReturnType<typeof setTimeout> | null = null;
-
 const defaultCredentials = (): Record<string, any> => ({});
 
 const formData = ref({
   target_agent_id: '',
-  platform: 'wecom' as IMPlatform,
+  platform: 'octo' as IMPlatform,
   name: '',
   mode: 'websocket' as 'webhook' | 'websocket' | 'longpoll',
   output_mode: 'stream' as 'stream' | 'full',
@@ -1245,10 +974,20 @@ function agentForChannel(channel: IMChannel | IMChannelOverview): CustomAgent | 
   };
 }
 
+function isSupportedPlatform(platform: string) {
+  return platformOptions.value.some(option => option.value === platform);
+}
+
 function platformLabel(platform: string): string {
-	if (platform === 'octo') return 'Octo';
+  const option = platformOptions.value.find(item => item.value === platform);
+  if (option) return option.label;
   const key = `agentEditor.im.${platform}`;
-  return t(key);
+  return te(key) ? t(key) : platform;
+}
+
+function deleteConfirmation(platform: string): string {
+  const prompt = t('agentEditor.im.deleteConfirm');
+  return isSupportedPlatform(platform) ? prompt : `${platformLabel(platform)} · ${prompt}`;
 }
 
 function defaultChannelName(platform: string = formData.value.platform): string {
@@ -1260,31 +999,17 @@ function resolvedChannelName(): string {
 }
 
 function platformSupportsThread(platform: string): boolean {
-  return ['slack', 'mattermost', 'feishu', 'lark', 'telegram', 'yunzhijia'].includes(platform);
+  return ['feishu', 'lark'].includes(platform);
 }
 
 watch(
   () => formData.value.platform,
   (p) => {
-    if (p === 'dingtalk' || p === 'qqbot') formData.value.mode = 'websocket';
-    if (p === 'mattermost') {
-      formData.value.mode = 'webhook';
-      if (typeof formData.value.credentials.post_to_main !== 'boolean') {
-        formData.value.credentials.post_to_main = false;
-      }
-    }
     if (!platformSupportsThread(p)) {
       formData.value.session_mode = 'user';
     }
   },
 );
-// Whether WeChat credentials are already bound
-const wechatBound = computed(() => {
-  return formData.value.platform === 'wechat' &&
-    formData.value.credentials.bot_token &&
-    formData.value.credentials.ilink_bot_id;
-});
-
 
 watch(() => [formData.value.platform, showCreateDialog.value], async ([platform, visible]) => {
   if (platform !== 'octo' || !visible) { octoIdentityVersion++; return; }
@@ -1301,12 +1026,6 @@ function onPlatformChange(val: string | number | boolean) {
   if (editingChannel.value) return;
   formData.value.credentials = defaultCredentials();
   octoTeamDraft.value = val === 'octo' && authStore.hasRole('admin') ? readChannelTeam() : null;
-  stopWeChatPolling();
-  wechatQRContent.value = '';
-  wechatQRImgUrl.value = '';
-  wechatQRCode.value = '';
-  wechatQRStatus.value = '';
-  // WeChat uses fixed mode/output
   if (val === 'octo') {
     octoPrivateDraft.value = readOctoPrivate({}, '', true);
     editingEnabled.value = false;
@@ -1314,108 +1033,12 @@ function onPlatformChange(val: string | number | boolean) {
     formData.value.output_mode = 'full';
     formData.value.session_mode = 'user';
     formData.value.credentials = { account_id: '', bot_uid: '', allowed_dm_uids: [], allowed_bot_uids: [], management_bot_uids: [], dm_knowledge_base_ids: [], allow_file_delivery: false, allow_sandbox_shell: false, allow_sandbox_skills: false, auto_recover_on_kick: true, kick_recover_interval_sec: 15 };
-  } else if (val === 'wechat') {
-    editingEnabled.value = true;
-    formData.value.mode = 'longpoll';
-    formData.value.output_mode = 'full';
-  } else if (val === 'mattermost' || val === 'yunzhijia') {
-    formData.value.mode = 'webhook';
-    formData.value.output_mode = 'stream';
-    if (val === 'yunzhijia') {
-      formData.value.credentials = {
-        timeout_seconds: 10,
-        allowed_webhook_host_suffix: 'yunzhijia.com',
-      };
-    }
   } else {
     formData.value.mode = 'websocket';
     formData.value.output_mode = 'stream';
   }
   if (!channelNameTouched.value) {
     formData.value.name = defaultChannelName(String(val));
-  }
-}
-
-function normalizeYunzhijiaCredentials() {
-  if (formData.value.platform !== 'yunzhijia') return;
-  if (!formData.value.credentials.allowed_webhook_host_suffix) {
-    formData.value.credentials.allowed_webhook_host_suffix = 'yunzhijia.com';
-  }
-  if (!formData.value.credentials.timeout_seconds) {
-    formData.value.credentials.timeout_seconds = 10;
-  }
-}
-
-async function startWeChatBinding() {
-  stopWeChatPolling();
-  const editVersion = channelEditVersion;
-  wechatLoading.value = true;
-  wechatQRContent.value = '';
-  wechatQRImgUrl.value = '';
-  wechatQRStatus.value = '';
-
-  try {
-    const res = await getWeChatQRCode();
-    if (editVersion !== channelEditVersion || !currentWorkspace()) return;
-    // qrcode_url is the text content to encode as QR code (e.g. a weixin:// URL)
-    wechatQRContent.value = res.data.qrcode_url;
-    wechatQRCode.value = res.data.qrcode;
-    wechatQRStatus.value = 'wait';
-
-    // Generate QR code image via public API (no extra npm dependency needed)
-    wechatQRImgUrl.value = `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(res.data.qrcode_url)}`;
-
-    // Start long-polling for scan status
-    startStatusPolling();
-  } catch (e: any) {
-    if (editVersion === channelEditVersion && currentWorkspace()) MessagePlugin.error(e?.message || tr('qrError'));
-  } finally {
-    wechatLoading.value = false;
-  }
-}
-
-function startStatusPolling() {
-  wechatPollActive = true;
-  pollOnce();
-}
-
-async function pollOnce() {
-  if (!wechatPollActive) return;
-  try {
-    const statusRes = await pollWeChatQRCodeStatus(wechatQRCode.value);
-    if (!wechatPollActive) return;
-    wechatQRStatus.value = statusRes.data.status;
-
-    if (statusRes.data.status === 'confirmed' && statusRes.data.credentials) {
-      formData.value.credentials = {
-        bot_token: statusRes.data.credentials.bot_token,
-        ilink_bot_id: statusRes.data.credentials.ilink_bot_id,
-        ilink_user_id: statusRes.data.credentials.ilink_user_id,
-      };
-      stopWeChatPolling();
-      wechatQRContent.value = '';
-      wechatQRImgUrl.value = '';
-      MessagePlugin.success(t('agentEditor.im.wechatBindSuccess'));
-      return;
-    }
-    if (statusRes.data.status === 'expired') {
-      stopWeChatPolling();
-      return;
-    }
-  } catch {
-    // transient error
-  }
-  // Schedule next poll with a short delay (the backend already long-polled ~35s)
-  if (wechatPollActive) {
-    wechatPollTimer = setTimeout(pollOnce, 500);
-  }
-}
-
-function stopWeChatPolling() {
-  wechatPollActive = false;
-  if (wechatPollTimer) {
-    clearTimeout(wechatPollTimer);
-    wechatPollTimer = null;
   }
 }
 
@@ -1455,6 +1078,7 @@ async function copyUrl(channel: IMChannel) {
 
 function openCreate() {
   resetForm();
+  onPlatformChange('octo');
   if (filterAgentId.value) {
     formData.value.target_agent_id = filterAgentId.value;
   }
@@ -1481,7 +1105,7 @@ function openDrawer(channel: IMChannel | IMChannelOverview) {
 }
 
 async function editChannel(channel: IMChannel | IMChannelOverview) {
-  if (!currentWorkspace()) return;
+  if (!currentWorkspace() || !isSupportedPlatform(channel.platform)) return;
   const editVersion = ++channelEditVersion;
   wizardStep.value = 0;
   let fullChannel: IMChannel | null = null;
@@ -1541,7 +1165,6 @@ async function editChannel(channel: IMChannel | IMChannelOverview) {
     void loadRuntimeEvents(fullChannel.id);
     wizardStep.value = 2;
   }
-  normalizeYunzhijiaCredentials();
   showCreateDialog.value = true;
   if (canConfigureTeam.value) void loadOctoPolicy();
 }
@@ -1566,15 +1189,10 @@ function resetForm() {
   editingEnabled.value = true;
   wizardStep.value = 0;
   channelNameTouched.value = false;
-  stopWeChatPolling();
-  wechatQRContent.value = '';
-  wechatQRImgUrl.value = '';
-  wechatQRCode.value = '';
-  wechatQRStatus.value = '';
   formData.value = {
     target_agent_id: filterAgentId.value || '',
-    platform: 'wecom',
-    name: defaultChannelName('wecom'),
+    platform: 'octo',
+    name: defaultChannelName('octo'),
     mode: 'websocket',
     output_mode: 'stream',
     locale: '',
@@ -1671,21 +1289,6 @@ async function handleSave() {
       ? channelTeamPatch(team, editingChannel.value.public_config?.collaboration) : team;
     const credentials = collaboration ? { ...baseCredentials, collaboration } : baseCredentials;
     const preview = sendPrivate ? currentOctoPreview.value?.token : undefined;
-    // For WeChat, validate that credentials are bound
-    if (formData.value.platform === 'wechat' && !formData.value.credentials.bot_token) {
-      MessagePlugin.warning(t('agentEditor.im.wechatScanBind'));
-      return;
-    }
-    if (formData.value.platform === 'yunzhijia') {
-      // normalize fills in the default allowed host suffix, so only the send URL
-      // needs explicit validation here.
-      normalizeYunzhijiaCredentials();
-      if (!String(formData.value.credentials.send_msg_url || '').trim()) {
-        MessagePlugin.warning(t('agentEditor.im.yunzhijiaSendMsgUrlRequired'));
-        return;
-      }
-    }
-
     let savedChannelId = editingChannel.value?.id || '';
     const expectedChannelRevision = octoPolicyChannelRevision.value || editingChannel.value?.updated_at || '';
     if (editingChannel.value) {
@@ -1831,7 +1434,6 @@ onBeforeUnmount(() => {
   channelEditVersion++;
   channelLoadVersion++;
   octoIdentityVersion++;
-  stopWeChatPolling();
 });
 </script>
 
@@ -2140,86 +1742,9 @@ onBeforeUnmount(() => {
   }
 }
 
-// --- WeChat QR code binding ---
-.wechat-bound-status {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 12px 16px;
-  background: rgba(7, 193, 96, 0.06);
-  border: 1px solid rgba(7, 193, 96, 0.2);
-  border-radius: var(--app-radius-md);
-  font-size: var(--app-text-base);
-  color: var(--td-text-color-primary);
-
-  .bound-icon {
-    font-size: var(--app-text-2xl);
-    color: #07c160;
-  }
-}
-
-.wechat-qr-section {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 12px;
-}
-
-.wechat-bind-action {
-  padding: 24px 0;
-}
-
-.wechat-qr-display {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 12px;
-  padding: 16px 0;
-}
-
-.qr-container {
-  position: relative;
-  width: 200px;
-  height: 200px;
-  border: 1px solid var(--td-component-stroke);
-  border-radius: var(--app-radius-md);
-  overflow: hidden;
-  // QR code images are always black-on-white; force white background
-  // so the code remains scannable in dark mode.
-  background: #fff;
-
-  .qr-image {
-    width: 100%;
-    height: 100%;
-    object-fit: contain;
-  }
-}
-
-.qr-expired-overlay {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  background: rgba(0, 0, 0, 0.6);
-  color: #fff;
-  cursor: pointer;
+.channel-platform {
+  flex-shrink: 0;
   font-size: var(--app-text-sm);
-
-  .refresh-icon {
-    font-size: var(--app-text-4xl);
-  }
-}
-
-.qr-hint {
-  font-size: var(--app-text-md);
-  color: var(--td-text-color-secondary);
-  text-align: center;
 }
 
 .channel-runtime-hint {

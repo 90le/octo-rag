@@ -6,14 +6,14 @@ Start with [the sync architecture](README.md) and [the current Go contracts](con
 
 | Requirement | Working implementation |
 | --- | --- |
-| Batch import with incremental versions | [Yuque](connector/yuque/connector.go) |
-| Validate an account before the user selects a resource, or reconcile a full batch against its old cursor | [DingTalk](connector/dingtalk/connector.go) |
-| Hierarchical picker, independent file versions and resumable full scans | [Nextcloud connector](connector/nextcloud/connector.go), [sync loop](connector/nextcloud/sync.go), [cursor](connector/nextcloud/cursor.go) |
+| Validate credentials and repository selection | [GitHub connector](connector/github/connector.go) |
+| Compare a fixed revision against previously acknowledged files | [GitHub document plan](connector/github/document_plan.go) |
+| Track local documents independently | [Folder file states](connector/localfolder/file_states.go) |
 | Per-item outcomes and approved local directories | [Server folder stream](connector/localfolder/document_stream.go), [grant registry](connector/localfolder/registry.go) |
 | Reuse unchanged text from a previously published snapshot | [GitHub snapshot](connector/github/snapshot.go) |
-| Process-wide request pacing for a provider | [Feishu request limits](connector/feishu/core/request_limits.go) |
+| Constrain outbound requests and redirects | [Shared HTTP client](httpclient.go) |
 
-Check whether an existing provider can support the new behavior with a setting. For example, Feishu and Lark reuse client code while keeping distinct provider IDs. Use the data source connector for file and document sync. IM adapters have a different responsibility.
+Check whether a setting on an existing connector can support the new behavior. Data source connectors synchronize documents and files. IM adapters manage messaging.
 
 ## 2. Define the provider and its configuration
 
@@ -33,7 +33,7 @@ Use [`ValidateConnectorBaseURL` and `NewConnectorHTTPClient`](httpclient.go) for
 
 ## 3. Implement the required methods
 
-Use [`Connector`](connector.go) as the authoritative signature list. Keep a compile-time assertion in the connector package. A streaming connector can also assert its optional capabilities as in [Nextcloud](connector/nextcloud/connector.go).
+Use [Connector](connector.go) as the authoritative signature list. Add compile-time assertions for required and optional interfaces in the connector package. See the [server folder connector](connector/localfolder/connector.go) for streaming and snapshot support.
 
 ```go
 var (

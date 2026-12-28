@@ -1,32 +1,13 @@
-import feishuIcon from '@/assets/img/datasource-feishu.ico'
-import gitlabIcon from '@/assets/img/datasource-gitlab.png'
-import larkIcon from '@/assets/img/datasource-lark.svg'
-import notionIcon from '@/assets/img/datasource-notion.ico'
-import yuqueIcon from '@/assets/img/datasource-yuque.ico'
-import rssIcon from '@/assets/img/datasource-rss.svg'
-import confluenceIcon from '@/assets/img/datasource-confluence.svg'
-import dingtalkIcon from '@/assets/img/im/dingtalk.svg'
-import imaIcon from '@/assets/img/datasource-ima.png'
-import seafileIcon from '@/assets/img/datasource-seafile.png'
-import nextcloudIcon from '@/assets/img/datasource-nextcloud.svg'
+function icon(path: string, color: string): string {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="${path}"/></svg>`
+  return 'data:image/svg+xml,' + encodeURIComponent(svg)
+}
 
 export const datasourceIconMap: Record<string, string> = {
-  feishu: feishuIcon,
-  lark: larkIcon,
-  // Drive (云盘) connectors reuse the wiki icons - same product, same brand.
-  feishu_drive: feishuIcon,
-  lark_drive: larkIcon,
-  notion: notionIcon,
-  yuque: yuqueIcon,
-  dingtalk: dingtalkIcon,
-  rss: rssIcon,
-  confluence: confluenceIcon,
-  gitlab: gitlabIcon,
-  ima: imaIcon,
-  seafile: seafileIcon,
-  nextcloud: nextcloudIcon,
+  github: icon('M6 9v6M8 16c1-4 10-1 10-7M6 3a3 3 0 1 0 0 6a3 3 0 1 0 0-6M18 3a3 3 0 1 0 0 6a3 3 0 1 0 0-6M6 15a3 3 0 1 0 0 6a3 3 0 1 0 0-6', '#526785'),
+  local_folder: icon('M2 6a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2ZM2 10h20', '#3881df'),
 }
 
 export function getDatasourceIconUrl(type: string): string | undefined {
-  return datasourceIconMap[type]
+  return Object.hasOwn(datasourceIconMap, type) ? datasourceIconMap[type] : undefined
 }
