@@ -62,14 +62,16 @@ func TestSkillVersionRuntimeDeclaration(t *testing.T) {
 	env.Offline, env.NetworkFingerprint = sandbox.SkillWebNetwork(usableSkillImageConfig("cfg", 7).Config)
 	proof := skillruntime.Evidence{Fingerprint: env.Fingerprint(), BundleSHA256: approved, CheckID: "render-v1", CheckedAt: time.Now(), Passed: true}
 	require.Empty(t, history[0].Environments)
-	require.Len(t, history[1].Environments, 1)
+	require.Len(t, history[1].Environments, 2)
+	require.Equal(t, "web", history[1].Environments[0].Channel)
+	require.Equal(t, "octo-im", history[1].Environments[1].Channel)
 	require.Equal(t, "unknown_inventory", history[1].Environments[0].Compatibility.Reason)
 	s.WithSkillRuntimeObservation(func(context.Context, skillruntime.Environment, string, string) (string, map[string]string, *skillruntime.Evidence) {
 		return env.Platform, env.Capabilities, &proof
 	})
 	history, err = s.SkillVersions(ctx, 7, c.ID)
 	require.NoError(t, err)
-	require.Len(t, history[1].Environments, 1)
+	require.Len(t, history[1].Environments, 2)
 	compatibility := history[1].Environments[0].Compatibility
 	require.Equal(t, "passed", compatibility.Status)
 	require.False(t, compatibility.Executable || compatibility.Deliverable, "catalog preview does not grant execution")

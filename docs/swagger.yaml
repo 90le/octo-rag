@@ -10067,8 +10067,7 @@ definitions:
           connectivity probes alike. nil and the zero value mean the same thing:
           outbound egress allowed, inbound public access closed.
       sandbox_type:
-        description: SandboxType is docker; disabled is the hidden policy
-          row.
+        description: SandboxType is docker; disabled is the hidden policy row.
         type: string
       skill_image:
         allOf:
@@ -13926,7 +13925,6 @@ definitions:
         type: array
     type: object
   internal_handler.PreferenceDefaults:
-    properties:
     type: object
   internal_handler.PreviewChunkResult:
     properties:
@@ -15829,7 +15827,9 @@ definitions:
           type: string
         type: array
       web_search_enabled:
-        description: Whether web search is enabled for this request
+        description: |-
+          Browser source
+          Whether web search is enabled for this request
         type: boolean
     type: object
   internal_handler_session.CreateSessionRequest:

@@ -46095,9 +46095,7 @@
             }
         },
         "internal_handler.PreferenceDefaults": {
-            "type": "object",
-            "properties": {
-            }
+            "type": "object"
         },
         "internal_handler.PreviewChunkResult": {
             "type": "object",
@@ -48792,7 +48790,7 @@
                     }
                 },
                 "web_search_enabled": {
-                    "description": "Whether web search is enabled for this request",
+                    "description": "Browser source\nWhether web search is enabled for this request",
                     "type": "boolean"
                 }
             }
