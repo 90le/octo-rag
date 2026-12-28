@@ -1313,9 +1313,13 @@ This turn asks about a latest version, release, or changelog. Only a trusted rel
 </answer_evidence_contract>`
 		}
 		if len(RequiredRepositories(ctx)) > 0 {
-			return `<answer_evidence_contract>
-This turn names one or more repositories. Before stating each project's role, integration, storage, sandbox, workspace, or execution behaviour, use source_browse to search authorized source snapshots and read that project's own README/API document or source file. Never generalize implementation details from one project to another. A release tag, RAG hit or miss, missing document, or filename alone cannot establish a conclusion. If a named project was not read, say its current material cannot confirm it.
-</answer_evidence_contract>`
+			return "<answer_evidence_contract>\n" +
+				"This turn names one or more repositories. Before stating each project's role, integration, storage, sandbox, workspace, or execution behaviour, " +
+				"use source_browse to search authorized source snapshots and read that project's own README/API document or source file. " +
+				"Never generalize implementation details from one project to another. " +
+				"A release tag, RAG hit or miss, missing document, or filename alone cannot establish a conclusion. " +
+				"If a named project was not read, say its current material cannot confirm it.\n" +
+				"</answer_evidence_contract>"
 		}
 		return `<answer_evidence_contract>
 This turn asks about support, integration, or compatibility. Both affirmative and negative conclusions require an actual authorized README/API document, knowledge-base body, Wiki body, or source read. A release tag, RAG miss, missing document, or filename alone cannot establish the conclusion. When using source snapshots, search with source_browse and then read the actual file. If no content was read, say the current material cannot confirm it.

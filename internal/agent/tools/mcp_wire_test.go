@@ -77,10 +77,10 @@ func TestMCPDeferredProviderPrefix(t *testing.T) {
 			assert.Contains(t, string(payload.Messages), "mt1")
 			name, args = tools.ToolCallMCPTool, `{"tool_ref":"mt1","arguments":{"id":"42"}}`
 		default:
-			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Unavailable.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+			_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Unavailable.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 			return
 		}
-		fmt.Fprintf(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_%d","type":"function","function":{"name":%q,"arguments":%q}}]},"finish_reason":"tool_calls"}]}`+"\n\ndata: [DONE]\n\n", step, name, args)
+		_, _ = fmt.Fprintf(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_%d","type":"function","function":{"name":%q,"arguments":%q}}]},"finish_reason":"tool_calls"}]}`+"\n\ndata: [DONE]\n\n", step, name, args)
 	}))
 	defer provider.Close()
 	model, err := chat.NewRemoteChat(&chat.ChatConfig{BaseURL: provider.URL, APIKey: "test", ModelName: "test-model", Provider: "openai"})
