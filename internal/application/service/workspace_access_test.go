@@ -152,7 +152,7 @@ func TestWorkspaceAccessLiveIdentity(t *testing.T) {
 		StableIdentity: stable,
 	}
 	current := types.WithIMWorkspaceIdentity(im, native)
-	metadata, err := json.Marshal(map[string]string{"version": "2", "stable_identity": stable, "execution_scope": workspaceDigest([]byte("scope"))})
+	metadata, err := json.Marshal(map[string]string{"version": "2", "stable_identity": stable, "execution_scope": workspaceDigest([]byte("scope")), "mapping_origin": "v2_native"})
 	require.NoError(t, err)
 	require.NoError(t, db.Create(&imWorkspaceMapping{
 		ID: "mapping", Platform: "octo", UserID: "employee", ChatID: "group____thread", ThreadID: "thread",

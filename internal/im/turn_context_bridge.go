@@ -4,6 +4,8 @@ import (
 	"context"
 	"slices"
 	"sync/atomic"
+
+	appservice "github.com/Tencent/WeKnora/internal/application/service"
 )
 
 // imTurnStateKey is unexported and deliberately NOT registered in
@@ -14,50 +16,57 @@ type imTurnStateKey struct{}
 // imTurnState consolidates private per-turn IM execution, delivery, progress,
 // and collaboration state behind a single copy-on-write context carrier.
 type imTurnState struct {
-	artifactTurn            *imArtifactTurn
-	octoArtifactGuard       bool
-	fileRequest             bool
-	saveOnly                bool
-	hasSaveOnly             bool
-	completionState         *imCompletionState
-	finalDeliveryCommit     func(context.Context) error
-	executionContext        string
-	octoTeamTurn            *octoTeamTurn
-	resumingTeam            func(context.Context) error
-	liveOctoChannel         *IMChannel
-	externalFileOrigins     []externalFileOrigin
-	hasExternalFileOrigins  bool
-	externalSources         *externalSources
-	privateOriginalTurn     bool
-	knowledgeDelivery       *knowledgeDeliveryState
-	outputEditOrigin        *outputPointer
-	outputBinding           *octoExecutionBinding
-	octoTaskExecutionState  *octoTaskExecutionState
-	octoTaskTerminalWrite   octoTaskTerminalWriteKind
-	teamOutputOrigins       []string
-	hasTeamOutputOrigins    bool
-	textOutput              *textOutputStage
-	turnAssistantBinding    *octoExecutionBinding
-	projectTurnActive       bool
-	projectTurnFinished     bool
-	projectDeferredDelivery bool
-	projectTurnRequested    bool
-	projectOutputStage      *imProjectOutputStage
-	projectOutputCommitted  bool
-	projectOutputRevision   string
-	projectOutputPointer    bool
-	projectOutputHeadOnly   bool
-	projectOutputReceipt    string
-	projectOutputUncertain  bool
-	relayAuthCache          RelayAuthCacheCarrier
-	sandboxUnavailable      bool
-	sandboxUsed             *atomic.Bool
-	inflight                *inflightEntry
-	sourceProof             *imSourceProof
-	teamProgress            *TeamProgressConfig
-	turnQuiescence          func(error)
-	processingProgress      any
-	progressToolsHidden     bool
+	artifactTurn             *imArtifactTurn
+	octoArtifactGuard        bool
+	fileRequest              bool
+	saveOnly                 bool
+	hasSaveOnly              bool
+	prohibitPersistence      bool
+	hasProhibitPersistence   bool
+	prohibitFileDelivery     bool
+	projectOutputIndependent bool
+	projectOutputProof       appservice.IMProjectOutputProof
+	completionState          *imCompletionState
+	finalDeliveryCommit      func(context.Context) error
+	executionContext         string
+	octoTeamTurn             *octoTeamTurn
+	resumingTeam             func(context.Context) error
+	liveOctoChannel          *IMChannel
+	externalFileOrigins      []externalFileOrigin
+	hasExternalFileOrigins   bool
+	externalSources          *externalSources
+	privateOriginalTurn      bool
+	knowledgeDelivery        *knowledgeDeliveryState
+	outputEditOrigin         *outputPointer
+	outputBinding            *octoExecutionBinding
+	octoTaskExecutionState   *octoTaskExecutionState
+	octoTaskTerminalWrite    octoTaskTerminalWriteKind
+	teamOutputOrigins        []string
+	hasTeamOutputOrigins     bool
+	textOutput               *textOutputStage
+	turnAssistantBinding     *octoExecutionBinding
+	projectTurnActive        bool
+	projectTurnFinished      bool
+	projectDeliveryBlocked   bool
+	projectDeferredOriginals bool
+	projectDeferredDelivery  bool
+	projectTurnRequested     bool
+	projectOutputStage       *imProjectOutputStage
+	projectOutputCommitted   bool
+	projectOutputRevision    string
+	projectOutputPointer     bool
+	projectOutputHeadOnly    bool
+	projectOutputReceipt     string
+	projectOutputUncertain   bool
+	relayAuthCache           RelayAuthCacheCarrier
+	sandboxUnavailable       bool
+	sandboxUsed              *atomic.Bool
+	inflight                 *inflightEntry
+	sourceProof              *imSourceProof
+	teamProgress             *TeamProgressConfig
+	turnQuiescence           func(error)
+	processingProgress       any
+	progressToolsHidden      bool
 }
 
 func (s *imTurnState) clone() *imTurnState {

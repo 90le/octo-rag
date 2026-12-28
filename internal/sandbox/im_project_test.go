@@ -2,15 +2,121 @@ package sandbox
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
+
+func TestWebProjectFileSurvivesSessionTurnReuse(t *testing.T) {
+	mgr, client := newSessionManagerExecTestHarness(t)
+	ctx := context.WithValue(t.Context(), types.TenantIDContextKey, uint64(7))
+	const file = "/workspace/project/report.md"
+	var body []byte
+	client.execHook = func(req RemoteExecRequest) (*RemoteExecResult, error) {
+		if len(req.Args) < 7 || req.Args[4] != imProjectHelper {
+			return &RemoteExecResult{}, nil // standard workspace bootstrap
+		}
+		require.Equal(t, SessionProjectRoot, req.Args[5])
+		switch req.Args[6] {
+		case "write":
+			data, err := io.ReadAll(req.officeInput)
+			require.NoError(t, err)
+			body = data
+			return &RemoteExecResult{Stdout: fmt.Sprintf("%x", sha256.Sum256(data))}, nil
+		case "working-stat":
+			require.EqualValues(t, 256, req.MaxOutputBytes)
+			return &RemoteExecResult{Stdout: fmt.Sprintf(`{"size":%d,"sha256":"%x"}`, len(body), sha256.Sum256(body))}, nil
+		case "working-read":
+			return &RemoteExecResult{Stdout: string(body) + fmt.Sprintf("%x", sha256.Sum256(body))}, nil
+		}
+		return nil, ErrIMProjectInvalid
+	}
+	first, endFirst, err := mgr.BeginSessionTurn(ctx, "web")
+	require.NoError(t, err)
+	err = mgr.WriteWorkingProjectFile(first, "web", file, []byte("draft"), "")
+	endFirst()
+	require.NoError(t, err)
+	id, bound := mgr.BoundSandboxID(ctx, "web")
+	require.True(t, bound)
+	second, endSecond, err := mgr.BeginSessionTurn(ctx, "web")
+	require.NoError(t, err)
+	defer endSecond()
+	size, digest, err := mgr.StatWorkingProjectFile(second, "web", file, 1024)
+	require.NoError(t, err)
+	require.EqualValues(t, 5, size)
+	require.Equal(t, fmt.Sprintf("%x", sha256.Sum256([]byte("draft"))), digest)
+	got, err := mgr.ReadWorkingProjectFile(second, "web", file, 1024)
+	require.NoError(t, err)
+	require.Equal(t, "draft", string(got))
+	reused, bound := mgr.BoundSandboxID(second, "web")
+	require.True(t, bound)
+	require.Equal(t, id, reused)
+	require.Equal(t, 1, client.createCount)
+}
+
+func TestIMProjectWorkingHelperRejectsLinksAndStaleEdits(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("fixed Docker helper requires Linux directory descriptors and flock")
+	}
+	dir := t.TempDir()
+	root := filepath.Join(dir, "project")
+	outside := filepath.Join(dir, "outside")
+	require.NoError(t, os.WriteFile(outside, []byte("private"), 0o600))
+	run := func(action, rel, previous string, data []byte) ([]byte, error) {
+		args := []string{rel, "32", "1024", "32"}
+		if action == "write" {
+			args = []string{rel, fmt.Sprintf("%x", sha256.Sum256(data)), fmt.Sprint(len(data)), "4", "2", "1024", "32", "32", previous}
+		}
+		req := imProjectRequestAt(root, action, args...)
+		cmd := exec.CommandContext(t.Context(), "python3", req.Args...)
+		cmd.Stdin = bytes.NewReader(data)
+		return cmd.Output()
+	}
+	sha, err := run("write", "report", "", []byte("old"))
+	require.NoError(t, err)
+	_, err = run("write", "report", string(sha), []byte("new"))
+	require.NoError(t, err)
+	_, err = run("write", "report", string(sha), []byte("stale"))
+	require.Error(t, err)
+	got, err := run("working-read", "report", "", nil)
+	require.NoError(t, err)
+	require.Equal(t, fmt.Sprintf("new%x", sha256.Sum256([]byte("new"))), string(got))
+	info, err := run("working-stat", "report", "", nil)
+	require.NoError(t, err)
+	require.JSONEq(t, fmt.Sprintf(`{"size":3,"sha256":"%x"}`, sha256.Sum256([]byte("new"))), string(info))
+	_, err = run("working-stat", "missing", "", nil)
+	require.Error(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(root, "large"), bytes.Repeat([]byte("x"), 33), 0o600))
+	_, err = run("working-stat", "large", "", nil)
+	require.Error(t, err)
+	require.NoError(t, os.Remove(filepath.Join(root, "large")))
+	for _, link := range []func(string, string) error{os.Symlink, os.Link} {
+		path := filepath.Join(root, "link")
+		require.NoError(t, link(outside, path))
+		for _, rel := range []string{"link", "../outside"} {
+			for _, action := range []string{"write", "working-read", "working-stat"} {
+				out, err := run(action, rel, "", []byte("x"))
+				require.Error(t, err)
+				require.Empty(t, out)
+			}
+		}
+		require.NoError(t, os.Remove(path))
+	}
+	got, err = os.ReadFile(outside)
+	require.NoError(t, err)
+	require.Equal(t, "private", string(got))
+}
 
 func TestIMProjectRejectsWrongSandboxBinding(t *testing.T) {
 	f := newIMBindingFixture(t)

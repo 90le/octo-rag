@@ -172,7 +172,9 @@ func newOctoSessionMetadata(stableIdentity string, scope *ExecutionScope) (types
 	if !validDigest(stableIdentity) || scope == nil {
 		return nil, ErrScopeDenied
 	}
-	encoded, ok := octoSessionMetadataJSON(map[string]json.RawMessage{}, stableIdentity, scopeFingerprint(scope))
+	encoded, ok := octoSessionMetadataJSON(map[string]json.RawMessage{
+		"mapping_origin": json.RawMessage(`"v2_native"`),
+	}, stableIdentity, scopeFingerprint(scope))
 	if !ok {
 		return nil, ErrScopeDenied
 	}
@@ -291,6 +293,8 @@ func matchOctoSessionMetadata(
 	if !exact && !legacyOwnershipProven {
 		return nil, false
 	}
+	delete(raw, "mapping_origin")
+	raw["legacy_mapping_origin"] = json.RawMessage(`"1"`)
 	return octoSessionMetadataJSON(raw, stableIdentity, current)
 }
 

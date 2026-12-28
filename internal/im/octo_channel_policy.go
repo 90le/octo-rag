@@ -125,27 +125,28 @@ func (s *Service) finalizeIMArtifacts(ctx context.Context, msg *types.Message, a
 		}
 		stage.mu.Unlock()
 	}
-	if st != nil && st.projectTurnActive {
-		// A project turn performs its own ordered output collection before the
-		// project seal. Never run the generic sandbox collector or external
-		// sender again after that barrier has closed.
-		if st.projectTurnFinished && completed {
-			if st.projectOutputCommitted {
-				return answer + notice
-			}
-			if st.octoArtifactGuard &&
-				(imSandboxLink.MatchString(answer) || imBareSandboxLink.MatchString(answer) ||
-					s.businessPort().HasDeliveredFile(ctx)) {
-				return imUnconfirmedArtifactAnswer(answer) + notice
-			}
-			return answer + notice
+	project := st != nil && st.projectTurnActive
+	if project {
+		if st.privateOriginalTurn {
+			return PrivateOriginalNotice
 		}
-		if st.octoArtifactGuard && completed {
+		if !completed || !st.projectTurnFinished || event.CheckCompletionEvidence(ctx) != nil ||
+			(st.prohibitFileDelivery && !st.saveOnly) {
 			return imUnconfirmedArtifactAnswer(answer) + notice
 		}
-		return answer
-	}
-	if event.CheckCompletionEvidence(ctx) != nil {
+		if st.projectDeliveryBlocked || st.projectOutputUncertain {
+			return answer + notice
+		}
+		if st.projectDeferredOriginals {
+			if msg == nil || s.verifyProjectOutputPointer(ctx, outputPointer{
+				Message: msg.ID, ProjectBound: st.projectOutputPointer, ProjectRevision: st.projectOutputRevision,
+				ProjectHeadOnly: st.projectOutputHeadOnly, ProjectIndependent: st.projectOutputIndependent,
+				IMProjectOutputProof: st.projectOutputProof,
+			}) != nil {
+				return imUnconfirmedArtifactAnswer(answer) + notice
+			}
+		}
+	} else if event.CheckCompletionEvidence(ctx) != nil {
 		if msg != nil {
 			msg.WithholdDerivedOutput()
 			return msg.Content
@@ -158,15 +159,15 @@ func (s *Service) finalizeIMArtifacts(ctx context.Context, msg *types.Message, a
 	if completed {
 		plan, e := currentTeamPlan(ctx)
 		if e != nil {
-			return imUnconfirmedArtifactAnswer(answer)
+			return imUnconfirmedArtifactAnswer(answer) + notice
 		}
 		if plan != nil {
 			group, readErr := plan.read(ctx)
 			if readErr != nil || msg == nil || plan.message != msg.ID {
-				return imUnconfirmedArtifactAnswer(answer)
+				return imUnconfirmedArtifactAnswer(answer) + notice
 			}
 			var stage *textOutputStage
-			if st != nil {
+			if st != nil && !project {
 				stage = st.textOutput
 			}
 			if detail := s.flushGoalText(ctx, plan, stage, group.FilesAllowed()); detail != "" {
@@ -186,12 +187,27 @@ func (s *Service) finalizeIMArtifacts(ctx context.Context, msg *types.Message, a
 				return imUnconfirmedArtifactAnswer(answer) + notice
 			}
 		}
-		result := s.finishIMArtifactTurn(ctx, msg, answer)
+		// The project sandbox is already sealed. Only collect originals
+		// from the separately authorized member and external channels.
+		result := answer
+		confirmed := project && st.projectOutputCommitted
+		if !project {
+			result = s.finishIMArtifactTurn(ctx, msg, answer)
+		} else if !confirmed && st.octoArtifactGuard &&
+			(imSandboxLink.MatchString(answer) || imBareSandboxLink.MatchString(answer) || s.businessPort().HasDeliveredFile(ctx)) {
+			result = imUnconfirmedArtifactAnswer(answer)
+		}
 		if summary, ok := s.deliverTeamOutputs(ctx, msg); ok {
-			result = imUnconfirmedArtifactAnswer(answer) + "\n\n" + summary
+			if !confirmed {
+				result = imUnconfirmedArtifactAnswer(answer)
+			}
+			result = appendIMProjectAnswer(result, summary)
 		}
 		if detail, ok := s.deliverExternalFiles(ctx, msg, plan); ok {
-			result = imUnconfirmedArtifactAnswer(result) + "\n\n" + detail
+			if !confirmed {
+				result = imUnconfirmedArtifactAnswer(result)
+			}
+			result = appendIMProjectAnswer(result, detail)
 		}
 		return result + notice
 	}

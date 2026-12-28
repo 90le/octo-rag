@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	_ "embed"
@@ -62,6 +63,95 @@ type IMProjectFileStore interface {
 	ReadIMProjectFile(
 		context.Context, string, string, string, string, int64, int64,
 	) ([]byte, error)
+}
+
+// WorkingProjectFiles is deliberately separate from generic workspace writes
+// and from create-only revision restore. Edit and append supply the digest of
+// their input so a concurrent replacement cannot be overwritten silently.
+type WorkingProjectFiles interface {
+	ReadWorkingProjectFile(context.Context, string, string, int64) ([]byte, error)
+	WriteWorkingProjectFile(context.Context, string, string, []byte, string) error
+}
+
+// WorkingProjectFileStatter verifies the current content inside the sandbox
+// without transferring any of the file through the exec stream.
+type WorkingProjectFileStatter interface {
+	StatWorkingProjectFile(context.Context, string, string, int64) (int64, string, error)
+}
+
+// StatWorkingProjectFile inspects a working project file inside the sandbox
+// and returns its verified byte length and SHA-256 hex digest without copying
+// file contents across the exec stream.
+func (m *SessionBoundManager) StatWorkingProjectFile(ctx context.Context, sid, file string, limit int64) (int64, string, error) {
+	if limit <= 0 || limit > IMMaxProjectFileBytes {
+		return 0, "", ErrIMProjectCapacity
+	}
+	output, err := m.workingProjectRequest(ctx, sid, file, func(root, rel string) RemoteExecRequest {
+		req := imProjectRequestAt(root, "working-stat", rel, fmt.Sprint(limit), fmt.Sprint(IMMaxProjectPathBytes))
+		req.MaxOutputBytes = 256
+		return req
+	})
+	if err != nil {
+		return 0, "", err
+	}
+	entry := IMProjectFile{Size: -1}
+	if len(output) > 256 || json.Unmarshal([]byte(output), &entry) != nil ||
+		entry.Size < 0 || entry.Size > limit || !validIMSkillHex(entry.SHA256, 64) {
+		return 0, "", ErrIMProjectInvalid
+	}
+	return entry.Size, entry.SHA256, nil
+}
+
+// ReadWorkingProjectFile reads and digest-verifies a working project file from
+// the controlled sandbox directory up to limit bytes.
+func (m *SessionBoundManager) ReadWorkingProjectFile(ctx context.Context, sid, file string, limit int64) ([]byte, error) {
+	if limit <= 0 || limit > IMMaxProjectFileBytes {
+		return nil, ErrIMProjectCapacity
+	}
+	const trailer = sha256.Size * 2
+	output, err := m.workingProjectRequest(ctx, sid, file, func(root, rel string) RemoteExecRequest {
+		req := imProjectRequestAt(root, "working-read", rel, fmt.Sprint(limit),
+			fmt.Sprint(IMMaxProjectPathBytes), fmt.Sprint(IMMaxProjectFileBytes))
+		req.MaxOutputBytes = limit + trailer + 1
+		return req
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(output) < trailer || int64(len(output)-trailer) > limit {
+		return nil, ErrIMProjectInvalid
+	}
+	body := []byte(output[:len(output)-trailer])
+	if fmt.Sprintf("%x", sha256.Sum256(body)) != output[len(output)-trailer:] {
+		return nil, ErrIMProjectInvalid
+	}
+	return body, nil
+}
+
+// WriteWorkingProjectFile writes or replaces a working project file atomically
+// inside the controlled sandbox directory, checking previous when provided.
+func (m *SessionBoundManager) WriteWorkingProjectFile(ctx context.Context, sid, file string, data []byte, previous string) error {
+	if len(data) > IMMaxProjectFileBytes {
+		return ErrIMProjectCapacity
+	}
+	if previous != "" && !validIMSkillHex(previous, 64) {
+		return ErrIMProjectInvalid
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(data))
+	output, err := m.workingProjectRequest(ctx, sid, file, func(root, rel string) RemoteExecRequest {
+		req := imProjectRequestAt(root, "write", rel, digest, fmt.Sprint(len(data)),
+			fmt.Sprint(IMMaxProjectFiles), fmt.Sprint(IMMaxProjectDepth), fmt.Sprint(IMMaxProjectPathBytes),
+			fmt.Sprint(IMMaxProjectFileBytes), fmt.Sprint(IMMaxProjectBytes), previous)
+		req.officeInput = bytes.NewReader(data)
+		return req
+	})
+	if err != nil {
+		return err
+	}
+	if output != digest {
+		return ErrIMProjectInvalid
+	}
+	return nil
 }
 
 //go:embed im_project.py

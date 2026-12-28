@@ -63,7 +63,7 @@ type imArtifactDiscarder interface {
 type imProjectTurnRuntime interface {
 	Begin(context.Context, appservice.IMProjectTurnStart) (appservice.IMProjectTurnSession, error)
 	VerifyRevision(context.Context, string) error
-	VerifyOutputRevision(context.Context, string, string, bool, bool) error
+	VerifyOutputRevision(context.Context, string, string, bool, bool, ...appservice.IMProjectOutputProof) error
 }
 
 // ErrIMProjectTurnAlreadyExecuted means the assistant turn already owns a
@@ -94,13 +94,27 @@ func WithIMProjectTurnRequest(ctx context.Context) context.Context {
 
 func imProjectTurnWanted(ctx context.Context) bool {
 	st := imTurnStateFromContext(ctx)
-	if st == nil {
+	if st != nil && st.projectTurnRequested {
+		return true
+	}
+	if st != nil && st.prohibitPersistence {
 		return false
 	}
-	// Ordinary questions do not take the project path. There is no fixed
-	// verb/noun classifier here; other callers must use an explicit
-	// server-owned request state instead.
-	return st.projectTurnRequested || st.saveOnly || st.fileRequest
+	if st == nil || !st.hasProhibitPersistence {
+		if p, ok := resolveOctoBusinessPortFromContext(ctx).PrincipalFromContext(ctx); ok && types.ExplicitlyProhibitsPersistence(p.MessageText) {
+			return false
+		}
+	}
+	if st != nil && (st.saveOnly || st.fileRequest) {
+		return true
+	}
+	// Project itself enables the file tools. No text classifier or extra
+	// revision lookup is needed. Begin verifies the persisted native mapping.
+	grant, ok := types.IMSandboxGrantFromContext(ctx)
+	identity, native := types.IMWorkspaceIdentityFromContext(ctx)
+	return ok && grant.AllowProject && native && identity.Project &&
+		identity.MappingID != "" && validDigest(identity.StableIdentity) &&
+		identity.SessionID == grant.SessionID && identity.TenantID == grant.TenantID
 }
 
 func imProjectFence(check context.Context) error {
@@ -215,6 +229,52 @@ func containsString(values []string, want string) bool {
 	return false
 }
 
+// The existing manifest callback accepts only the legacy revision fields.
+// Carry its full immutable selection for every access path, including the
+// transport's repeated authorization checks, without changing turn state.
+type (
+	outputVerificationKey struct{}
+	outputVerification    struct {
+		binding *octoExecutionBinding
+		item    outputPointer
+	}
+)
+
+func withOutputVerification(ctx context.Context, b *octoExecutionBinding, item outputPointer) context.Context {
+	return context.WithValue(ctx, outputVerificationKey{}, outputVerification{binding: b, item: item})
+}
+
+func (s *Service) verifyProjectOutputPointer(ctx context.Context, item outputPointer) error {
+	if !item.validProjectProof() {
+		return ErrScopeDenied
+	}
+	if item.ProjectSourceMessage != "" {
+		selected, ok := ctx.Value(outputVerificationKey{}).(outputVerification)
+		if !ok || selected.binding == nil || selected.item.Message != item.Message || !sameProjectProof(selected.item, item) {
+			return ErrScopeDenied
+		}
+		live, err := selected.binding.findOutput(ctx, item.Input)
+		if err != nil || live.Message != item.Message || live.Version != item.Version || !sameProjectProof(live, item) {
+			return ErrScopeDenied
+		}
+	}
+	if s.projectTurns == nil {
+		if item.ProjectRevision == "" && !item.ProjectBound && !item.ProjectIndependent && !item.ProjectHeadOnly {
+			return nil
+		}
+		return ErrScopeDenied
+	}
+	var proofs []appservice.IMProjectOutputProof
+	if item.ProjectIndependent || item.ProjectHeadOnly {
+		proofs = append(proofs, item.IMProjectOutputProof)
+	}
+	if err := s.projectTurns.VerifyOutputRevision(ctx, item.ProjectRevision, item.projectProofMessage(),
+		item.ProjectBound, item.ProjectHeadOnly, proofs...); err != nil {
+		return ErrScopeDenied
+	}
+	return nil
+}
+
 // verifyProjectOutputRevision rechecks the exact committed project revision
 // before a saved project output (member or derived) is disclosed again. A
 // legacy pointer without ProjectRevision is resolved only through the durable
@@ -226,18 +286,29 @@ func (s *Service) verifyProjectOutputRevision(
 	if s == nil || ctx == nil || ctx.Err() != nil {
 		return ErrScopeDenied
 	}
-	if s.projectTurns == nil {
-		if revisionID == "" && !projectBound {
-			return nil
+	item := outputPointer{Message: messageID, ProjectRevision: revisionID, ProjectBound: projectBound, ProjectHeadOnly: headOnly}
+	if selected, ok := ctx.Value(outputVerificationKey{}).(outputVerification); ok {
+		pinned := selected.item
+		if selected.binding == nil || pinned.Message != messageID || pinned.ProjectRevision != revisionID ||
+			pinned.ProjectBound != projectBound || pinned.ProjectHeadOnly != headOnly {
+			return ErrScopeDenied
 		}
-		return ErrScopeDenied
+		if pinned.hasProject() && pinned.ProjectSourceMessage == "" {
+			live, err := selected.binding.findOutput(ctx, pinned.Input)
+			if err != nil || live.Message != messageID || live.Version != pinned.Version || !sameProjectProof(live, pinned) {
+				return ErrScopeDenied
+			}
+		}
+		item = pinned
+	} else if s.projectTurns != nil {
+		// Only legacy callers lack a pinned pointer. The runtime rejects
+		// missing proofs whenever a matching reservation exists.
+		if err := s.projectTurns.VerifyOutputRevision(ctx, revisionID, messageID, projectBound, headOnly); err != nil {
+			return ErrScopeDenied
+		}
+		return nil
 	}
-	if err := s.projectTurns.VerifyOutputRevision(
-		ctx, revisionID, messageID, projectBound, headOnly,
-	); err != nil {
-		return ErrScopeDenied
-	}
-	return nil
+	return s.verifyProjectOutputPointer(ctx, item)
 }
 
 // startIMProjectTurn is the single launch point used by both streaming and
@@ -305,6 +376,33 @@ func withIMProjectOutputStage(base, project context.Context) context.Context {
 	return base
 }
 
+// Project staging holds unversioned bytes. A revised collaboration can
+// deliver only originals whose creating plan is independently established.
+func projectOutputPlan(ctx context.Context, msg *types.Message) (*teamPlan, bool, error) {
+	plan, allowed, err := projectDeliveryPlan(ctx, msg)
+	return plan, allowed && (plan == nil || plan.revision == 0), err
+}
+
+func projectDeliveryPlan(ctx context.Context, msg *types.Message) (*teamPlan, bool, error) {
+	plan, err := currentTeamPlan(ctx)
+	if err != nil || plan == nil {
+		return nil, err == nil, err
+	}
+	if msg == nil || plan.message != msg.ID {
+		return nil, false, ErrScopeDenied
+	}
+	group, err := plan.read(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	return plan, group.FilesAllowed(), nil
+}
+
+func projectPlanCurrent(ctx context.Context, msg *types.Message, expected *teamPlan) bool {
+	plan, allowed, err := projectOutputPlan(ctx, msg)
+	return err == nil && allowed && (plan == expected || (plan != nil && expected != nil && *plan == *expected))
+}
+
 // finishIMProjectTurn first stages raw outputs while the sandbox is still
 // open, then seals project writes, reads a frozen snapshot, commits the
 // project revision, and finally stops the container through SealProject.
@@ -331,25 +429,55 @@ func (s *Service) finishIMProjectTurn(
 		s.abortIMProjectTurn(context.WithoutCancel(ctx), turn)
 		return ctx, answer, ErrScopeDenied
 	}
+	plan, allowed, planErr := projectDeliveryPlan(ctx, msg)
+	if planErr != nil {
+		s.abortIMProjectTurn(context.WithoutCancel(ctx), turn)
+		return ctx, imUnconfirmedArtifactAnswer(answer), ErrScopeDenied
+	}
+	var stage *imProjectOutputStage
+	var deferredOutputs bool
+	allowOutputs := allowed && (plan == nil || plan.revision == 0)
+	if st := imTurnStateFromContext(ctx); st != nil {
+		allowed = allowed && !st.privateOriginalTurn && (!st.prohibitFileDelivery || st.saveOnly)
+		allowOutputs = allowOutputs && allowed
+		// Member and selected external originals are collected after the
+		// project seal, but need the same source evidence as staged files.
+		if allowed && st.octoTeamTurn != nil && st.outputBinding != nil {
+			deferredOutputs = wantsTeamOutputs(imQuestionText(&st.outputBinding.msg))
+		}
+		if src := st.externalSources; allowOutputs && src != nil {
+			src.mu.Lock()
+			deferredOutputs = deferredOutputs || len(src.files.selected) > 0
+			src.mu.Unlock()
+		}
+		if allowOutputs {
+			stage = st.projectOutputStage
+		}
+	}
+	s.stageIMProjectOutputs(ctx, msg, answer, stage)
+	// Staged outputs require preflight even when the project is unchanged.
+	// For text alone, the sealed commit validates sources only on a mutation.
+	texts, files, snapshot, stageErr := stage.snapshotOutputs()
+	// Commit only the batch whose sources are checked at this seal.
+	if stage != nil {
+		stage = &imProjectOutputStage{text: texts, sandbox: files, snapshot: snapshot, stageErr: stageErr}
+	}
+	hasOutputs := len(texts) != 0 || len(files) != 0 || deferredOutputs
 	resumeSources, err := imProjectResumeSourcesFromMessage(msg)
-	if err != nil || s.validateIMProjectResumeSources(ctx, resumeSources) != nil {
+	if err != nil || (hasOutputs && s.validateIMProjectResumeSources(ctx, resumeSources) != nil) {
 		s.abortIMProjectTurn(context.WithoutCancel(ctx), turn)
 		return ctx, answer, ErrScopeDenied
 	}
-	if proof != nil || len(originals) > 0 || len(resumeSources) > 0 {
+	if hasOutputs || proof != nil || len(originals) > 0 || len(resumeSources) > 0 {
 		refs, quality := proof.snapshot()
 		ctx = appservice.WithIMProjectSourceEvidence(ctx, appservice.IMProjectSourceEvidence{
-			Originals: originals, References: refs, QualityJSON: quality, ResumeSources: resumeSources,
+			RequireSourceRevalidation: hasOutputs,
+			Originals:                 originals, References: refs, QualityJSON: quality, ResumeSources: resumeSources,
 			ValidateResumeSources: func(checkCtx context.Context, sources []types.ResumeSource) error {
 				return s.validateIMProjectResumeSources(checkCtx, sources)
 			},
 		})
 	}
-	var stage *imProjectOutputStage
-	if st := imTurnStateFromContext(ctx); st != nil {
-		stage = st.projectOutputStage
-	}
-	s.stageIMProjectOutputs(ctx, msg, answer, stage)
 	manifest, changed, finishErr := turn.Finish(ctx)
 	stopUnconfirmed := false
 	if finishErr != nil {
@@ -369,6 +497,21 @@ func (s *Service) finishIMProjectTurn(
 	if revisionID == "" {
 		revisionID = turn.HeadRevision()
 	}
+	if !allowOutputs || !projectPlanCurrent(ctx, msg, plan) {
+		stage = nil
+		answer = imUnconfirmedArtifactAnswer(answer)
+	}
+	unchangedExport := hasOutputs && !changed && manifest == nil && (stage != nil || deferredOutputs)
+	independent := unchangedExport && revisionID == "" && s.projectTurns != nil
+	headOnly := unchangedExport && revisionID != ""
+	var proofSet appservice.IMProjectOutputProof
+	if independent || headOnly {
+		proofSet = turn.UnchangedProvenance()
+		if !proofSet.Valid() || msg == nil || s.projectTurns == nil ||
+			s.projectTurns.VerifyOutputRevision(ctx, revisionID, msg.ID, headOnly, headOnly, proofSet) != nil {
+			return ctx, imUnconfirmedArtifactAnswer(answer), ErrScopeDenied
+		}
+	}
 	autoDelivery := imProjectAutoDeliveryAllowed(ctx, stopUnconfirmed)
 	receiptState := "saved"
 	if autoDelivery {
@@ -376,17 +519,19 @@ func (s *Service) finishIMProjectTurn(
 	}
 	ctx = withIMTurnState(ctx, func(s *imTurnState) {
 		s.projectTurnFinished = true
-		if revisionID != "" {
-			s.projectOutputRevision = revisionID
-		}
-		s.projectOutputPointer = true
-		if !changed {
-			s.projectOutputHeadOnly = true
-		}
+		s.projectDeliveryBlocked = stopUnconfirmed || !allowed
+		s.projectDeferredOriginals = deferredOutputs
+		s.projectOutputRevision = revisionID
+		// Only issue the independent marker when the runtime can verify it
+		// on resend. Incomplete/legacy receipts remain non-resendable.
+		s.projectOutputIndependent = independent
+		s.projectOutputProof = proofSet
+		s.projectOutputPointer = !s.projectOutputIndependent
+		s.projectOutputHeadOnly = headOnly
 		s.projectOutputReceipt = receiptState
 	})
 	if stage != nil && msg != nil {
-		artifacts, partial, err := s.commitIMProjectOutputs(ctx, msg, stage)
+		artifacts, partial, err := s.commitIMProjectOutputs(ctx, msg, stage, plan)
 		if err != nil {
 			if changed {
 				// The project revision is already durable. Output registration
@@ -396,13 +541,14 @@ func (s *Service) finishIMProjectTurn(
 				if stopUnconfirmed {
 					notice += "沙箱停止未确认，系统会隔离核验，且不会重放项目提交。"
 				}
+				ctx = withIMTurnState(ctx, func(st *imTurnState) { st.projectDeliveryBlocked = true })
 				return ctx, answer + "\n\n" + notice, nil
 			}
 			return ctx, answer, err
 		}
 		if len(artifacts) > 0 {
 			if autoDelivery {
-				ctx, answer = s.deliverIMProjectOutputs(ctx, turn, msg, manifest, artifacts, partial, answer)
+				ctx, answer = s.deliverIMProjectOutputs(ctx, turn, msg, manifest, artifacts, partial, answer, plan)
 			} else {
 				answer = savedOutputAnswer(ctx, msg, partial)
 			}
@@ -435,7 +581,7 @@ func imProjectAutoDeliveryAllowed(ctx context.Context, stopUnconfirmed bool) boo
 		return false
 	}
 	st := imTurnStateFromContext(ctx)
-	if st != nil && st.saveOnly {
+	if st != nil && (st.saveOnly || st.prohibitFileDelivery || st.privateOriginalTurn) {
 		return false
 	}
 	var binding *octoExecutionBinding
@@ -449,7 +595,7 @@ func imProjectAutoDeliveryAllowed(ctx context.Context, stopUnconfirmed bool) boo
 		return false
 	}
 	principal, ok := resolveOctoBusinessPortFromContext(ctx).PrincipalFromContext(ctx)
-	return ok && principal.AllowFileDelivery
+	return ok && principal.AllowFileDelivery && !types.ExplicitlyProhibitsFileDelivery(principal.MessageText)
 }
 
 func imProjectRevisionMember(
@@ -513,6 +659,7 @@ func (s *Service) blockIMProjectOutputDelivery(
 	answer string,
 	notice string,
 ) (context.Context, string) {
+	ctx = withIMTurnState(ctx, func(st *imTurnState) { st.projectDeliveryBlocked = true })
 	ctx, _, _ = s.markIMProjectOutputRange(ctx, binding, msg, artifacts, 0, "saved", nil)
 	answer = appendIMProjectAnswer(answer, savedOutputAnswer(ctx, msg, partial))
 	answer = appendIMProjectAnswer(answer, notice)
@@ -533,6 +680,7 @@ func (s *Service) deliverIMProjectOutputs(
 	artifacts types.MessageArtifacts,
 	partial bool,
 	answer string,
+	plan *teamPlan,
 ) (context.Context, string) {
 	st := imTurnStateFromContext(ctx)
 	var binding *octoExecutionBinding
@@ -571,16 +719,18 @@ func (s *Service) deliverIMProjectOutputs(
 		}
 	}
 	check := func(checkCtx context.Context) error {
-		if checkCtx == nil || checkCtx.Err() != nil || event.CheckCompletionEvidence(checkCtx) != nil {
+		if checkCtx == nil || checkCtx.Err() != nil || event.CheckCompletionEvidence(checkCtx) != nil ||
+			!projectPlanCurrent(checkCtx, msg, plan) {
 			return ErrScopeDenied
 		}
 		if _, err := binding.recheck(checkCtx); err != nil {
 			return err
 		}
 		if revisionID != "" {
-			if err := turn.VerifyDelivery(checkCtx, revisionID); err != nil {
-				return err
-			}
+			return turn.VerifyDelivery(checkCtx, revisionID)
+		}
+		if st != nil && st.projectOutputIndependent {
+			return s.projectTurns.VerifyOutputRevision(checkCtx, "", msg.ID, false, false, st.projectOutputProof)
 		}
 		return nil
 	}
@@ -613,14 +763,18 @@ func (s *Service) deliverIMProjectOutputs(
 		if contentType == "" {
 			contentType = "application/octet-stream"
 		}
-		var sendErr error
-		if reporting, ok := sender.(interface {
-			SendGeneratedFileWithResult(context.Context, *IncomingMessage, string, []byte, string) (string, error)
-		}); ok {
-			_, sendErr = reporting.SendGeneratedFileWithResult(callCtx, &binding.msg, artifact.FileName, data, contentType)
-		} else {
-			sendErr = sender.SendGeneratedFile(callCtx, &binding.msg, artifact.FileName, data, contentType)
-		}
+		sendErr := plan.sendFiles(callCtx, originalReceipts(i, artifacts[i:i+1]), func() error {
+			if check(callCtx) != nil || port.ValidateFileDeliveryAuthority(callCtx) != nil {
+				return ErrScopeDenied
+			}
+			if reporting, ok := sender.(interface {
+				SendGeneratedFileWithResult(context.Context, *IncomingMessage, string, []byte, string) (string, error)
+			}); ok {
+				_, err := reporting.SendGeneratedFileWithResult(callCtx, &binding.msg, artifact.FileName, data, contentType)
+				return err
+			}
+			return sender.SendGeneratedFile(callCtx, &binding.msg, artifact.FileName, data, contentType)
+		})
 		state := outputDeliveryState(sendErr)
 		report(i, state)
 		switch state {
@@ -735,8 +889,20 @@ func (s *Service) stageIMProjectOutputs(
 	if st != nil {
 		t = st.artifactTurn
 	}
-	if t == nil || t.snapshot == nil {
+	if t == nil || t.snapshot == nil || st.privateOriginalTurn || (st.prohibitFileDelivery && !st.saveOnly) {
 		return
+	}
+	// Listing outputs would itself start Docker on a fresh text-only turn.
+	// All sandbox writers bind this barrier first. Text exports already
+	// staged in memory still follow the normal delivery path.
+	if grant, ok := types.IMSandboxGrantFromContext(ctx); ok && grant.AllowProject {
+		if !grant.AllowShell && !grant.AllowSkills {
+			return
+		}
+		if _, bound := grant.TurnBarrier.ProjectSandboxID(); !bound &&
+			!t.explicitRequest && !st.projectTurnRequested && !st.fileRequest && !st.saveOnly {
+			return
+		}
 	}
 	if t.startErr != nil || t.authorize(ctx) != nil {
 		stage.mu.Lock()
@@ -762,7 +928,7 @@ func (s *Service) stageIMProjectOutputs(
 // pointer to a saved batch that can be retrieved with “重发文件”; no external
 // send happens in this first slice.
 func (s *Service) commitIMProjectOutputs(
-	ctx context.Context, msg *types.Message, stage *imProjectOutputStage,
+	ctx context.Context, msg *types.Message, stage *imProjectOutputStage, plan *teamPlan,
 ) (types.MessageArtifacts, bool, error) {
 	texts, sandbox, snapshot, stageErr := stage.snapshotOutputs()
 	if len(texts) == 0 && len(sandbox) == 0 {
@@ -777,7 +943,7 @@ func (s *Service) commitIMProjectOutputs(
 		return nil, stageErr != nil, ErrScopeDenied
 	}
 	validate := func(check context.Context) error {
-		if check.Err() != nil || event.CheckCompletionEvidence(check) != nil {
+		if check.Err() != nil || event.CheckCompletionEvidence(check) != nil || !projectPlanCurrent(check, msg, plan) {
 			return ErrScopeDenied
 		}
 		_, err := binding.recheck(check)
@@ -837,6 +1003,10 @@ func (s *Service) commitIMProjectOutputs(
 	all := append(append(types.MessageArtifacts(nil), textArtifacts...), sandboxArtifacts...)
 	if len(all) == 0 {
 		return nil, stageErr != nil, nil
+	}
+	if !projectPlanCurrent(ctx, msg, plan) {
+		discard(persisted)
+		return nil, true, ErrScopeDenied
 	}
 	if err := binding.commitOutputBatch(ctx, msg, all, true, true, 0); err != nil {
 		discard(persisted)

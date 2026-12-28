@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/sandbox"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -61,6 +62,87 @@ func (f *fakeSandboxFileSink) ReadSessionFile(_ context.Context, _, filePath str
 		return nil, fmt.Errorf("no such file: %s", filePath)
 	}
 	return append([]byte(nil), data...), nil
+}
+
+type projectTestSink struct {
+	fakeSandboxFileSink
+	operations int
+}
+
+func (p *projectTestSink) ReadWorkingProjectFile(context.Context, string, string, int64) ([]byte, error) {
+	p.operations++
+	return []byte("old"), nil
+}
+
+func (p *projectTestSink) WriteWorkingProjectFile(context.Context, string, string, []byte, string) error {
+	p.operations++
+	return nil
+}
+
+func TestIMProjectPersistentNamesBeforeAccess(t *testing.T) {
+	ctx := types.WithIMKnowledgeScope(sandboxFileTestContext(), []string{"kb"})
+	ctx = types.WithIMWorkspaceIdentity(ctx, types.IMWorkspaceIdentity{SessionID: "session-1", TenantID: 7, Project: true})
+	ctx = types.WithIMSandboxGrant(ctx, types.IMSandboxGrant{
+		SessionID: "session-1", TenantID: 7, ConfigID: "cfg", AllowProject: true, Revalidate: func(context.Context) error { return nil },
+	})
+	sink := &projectTestSink{}
+	writer, editor := NewWriteSandboxFileTool(sink, 0), NewEditSandboxFileTool(sink)
+	for _, rel := range []string{"report:2026.md", "CON.txt", "dir./report", "doc.txt ", "x?/file", "AUX/notes", "note|2026", "notes/e\u0301.md"} {
+		file := "/workspace/project/" + rel
+		write, err := writer.Execute(ctx, mustWriteSandboxArgs(file, "new"))
+		require.NoError(t, err)
+		require.False(t, write.Success, rel)
+		require.Contains(t, write.Error, "rename")
+		edit, err := editor.Execute(ctx, mustEditSandboxArgs(file, "old", "new", false))
+		require.NoError(t, err)
+		require.False(t, edit.Success, rel)
+		require.Contains(t, edit.Error, "rename")
+	}
+	require.Zero(t, sink.operations)
+	require.Zero(t, sink.calls)
+	const valid = "/workspace/project/notes/report-2026.md"
+	write, err := writer.Execute(ctx, mustWriteSandboxArgs(valid, "old"))
+	require.NoError(t, err)
+	require.True(t, write.Success, write.Error)
+	edit, err := editor.Execute(ctx, mustEditSandboxArgs(valid, "old", "new", false))
+	require.NoError(t, err)
+	require.True(t, edit.Success, edit.Error)
+	require.Equal(t, 3, sink.operations)
+}
+
+func TestIMProjectWriteAndEditRejectUnauthorizedAndTraversal(t *testing.T) {
+	for _, tc := range []struct {
+		path    string
+		project bool
+	}{
+		{"/workspace/project/x", false},
+		{"project/x", false},
+		{"project/../output/x", true},
+		{"/workspace/project/a/../x", true},
+		{"/workspace/output/../project/x", true},
+		{"/workspace/project/.git/config", true},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			ctx := types.WithIMKnowledgeScope(sandboxFileTestContext(), []string{"kb"})
+			ctx = types.WithIMWorkspaceIdentity(ctx, types.IMWorkspaceIdentity{
+				TenantID: 7, SessionID: "session-1", Project: true,
+			})
+			ctx = types.WithIMSandboxGrant(ctx, types.IMSandboxGrant{
+				SessionID: "session-1", TenantID: 7, ConfigID: "cfg", AllowShell: true, AllowProject: tc.project,
+				Revalidate: func(context.Context) error { return nil },
+			})
+			sink := &projectTestSink{}
+			sink.files = map[string][]byte{"/workspace/project/x": []byte("old")}
+			write, err := NewWriteSandboxFileTool(sink, 0).Execute(ctx, mustWriteSandboxArgs(tc.path, "new"))
+			require.NoError(t, err)
+			require.False(t, write.Success)
+			edit, err := NewEditSandboxFileTool(sink).Execute(ctx, mustEditSandboxArgs(tc.path, "old", "new", false))
+			require.NoError(t, err)
+			require.False(t, edit.Success)
+			require.Zero(t, sink.operations)
+			require.Zero(t, sink.calls)
+		})
+	}
 }
 
 func TestWriteSandboxFileWritesTextUnderOutput(t *testing.T) {

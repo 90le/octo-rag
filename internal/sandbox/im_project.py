@@ -280,7 +280,8 @@ def drain_stdin(limit):
         remaining -= len(chunk)
 
 
-def restore(root, rel, expected, size, max_entries, max_depth, max_path, max_file, max_total):
+def restore(root, rel, expected, size, max_entries, max_depth, max_path, max_file, max_total,
+            replace=False, previous=""):
     if size < 0 or len(expected) != 64 or expected.lower() != expected:
         raise ValueError("invalid restore request")
     if size > max_file:
@@ -303,7 +304,7 @@ def restore(root, rel, expected, size, max_entries, max_depth, max_path, max_fil
     try:
         parent_fd, root_name = lock_parent(root, exclusive=True)
         root_fd, created_root = open_root_from_parent(parent_fd, root_name, create=True)
-        _, entries, total = inventory(
+        files, entries, total = inventory(
             root_fd, max_entries, max_depth, max_file, max_total, max_path
         )
         missing_dirs = 0
@@ -324,12 +325,20 @@ def restore(root, rel, expected, size, max_entries, max_depth, max_path, max_fil
                 probe = child
         finally:
             os.close(probe)
+        old = next((item for item in files if item[0] == rel), None) if replace else None
+        if previous and (not old or hash_relative(root_fd, rel, max_file, old[2])[0] != previous):
+            raise ValueError("project file changed before edit")
+        if old:
+            entries -= 1
+            total -= old[1]
         if entries + missing_dirs + 1 > max_entries:
             raise CapacityError("project entry limit")
         if total + size > max_total:
             raise CapacityError("project total limit")
         target_parent = open_relative_dir(root_fd, parts[:-1], create=True, created=created_dirs)
-        name = parts[-1]
+        # Replace only a verified regular file. Never truncate a model-controlled
+        # inode. Restore and first creation retain create-only semantics.
+        name = b".write-" + os.urandom(16).hex().encode("ascii") if old else parts[-1]
         try:
             fd = os.open(
                 name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
@@ -353,9 +362,15 @@ def restore(root, rel, expected, size, max_entries, max_depth, max_path, max_fil
                 raise ValueError("extra project input")
             if digest.hexdigest() != expected:
                 raise ValueError("project digest mismatch")
-            actual, _ = hash_relative(root_fd, rel, max_file)
+            staged = b"/".join(parts[:-1] + [name])
+            actual, _ = hash_relative(root_fd, staged, max_file)
             if actual != expected:
                 raise ValueError("project verification failed")
+            if old:
+                current = os.stat(parts[-1], dir_fd=target_parent, follow_symlinks=False)
+                if identity(current) != old[2]:
+                    raise ValueError("project file changed before replacement")
+                os.replace(name, parts[-1], src_dir_fd=target_parent, dst_dir_fd=target_parent)
             target_created = False
             success = True
             sys.stdout.write(expected)
@@ -377,12 +392,14 @@ def restore(root, rel, expected, size, max_entries, max_depth, max_path, max_fil
 
 
 def read(root, rel, expected, size, max_path, max_file):
-    if size < 0 or len(expected) != 64 or expected.lower() != expected:
+    working = expected is None
+    if not working and (size < 0 or len(expected) != 64 or expected.lower() != expected):
         raise ValueError("invalid read request")
     if size > max_file:
         raise CapacityError("project file limit")
     try:
-        bytes.fromhex(expected)
+        if not working:
+            bytes.fromhex(expected)
     except ValueError:
         raise ValueError("invalid read request") from None
     parts = validate_relative(rel, max_path)
@@ -397,6 +414,10 @@ def read(root, rel, expected, size, max_path, max_file):
                 os.close(parent)
             try:
                 before = os.fstat(fd)
+                if working:
+                    if before.st_size > size:
+                        raise CapacityError("project file limit")
+                    size = before.st_size
                 if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or
                         before.st_size != size):
                     raise ValueError("project file metadata mismatch")
@@ -412,8 +433,10 @@ def read(root, rel, expected, size, max_path, max_file):
                 if os.read(fd, 1):
                     raise ValueError("project file grew")
                 after = os.fstat(fd)
-                if identity(after) != identity(before) or digest.hexdigest() != expected:
+                if identity(after) != identity(before) or (not working and digest.hexdigest() != expected):
                     raise ValueError("project file changed")
+                if working:
+                    sys.stdout.buffer.write(digest.hexdigest().encode("ascii"))
                 sys.stdout.buffer.flush()
             finally:
                 os.close(fd)
@@ -431,12 +454,30 @@ def main():
         if action == "inspect":
             values = list(map(int, sys.argv[3:9]))
             inspect(root, *values)
-        elif action == "restore":
+        elif action in ("restore", "write"):
             rel = os.fsencode(sys.argv[3])
             expected = sys.argv[4]
             drain_limit = int(sys.argv[5]) + 1
             values = list(map(int, sys.argv[5:11]))
-            restore(root, rel, expected, *values)
+            if action == "write":
+                restore(root, rel, expected, *values, replace=True, previous=sys.argv[11])
+            else:
+                restore(root, rel, expected, *values)
+        elif action == "working-stat":
+            rel = os.fsencode(sys.argv[3])
+            validate_relative(rel, int(sys.argv[5]))
+            parent, name = lock_parent(root, exclusive=False)
+            try:
+                fd, _ = open_root_from_parent(parent, name)
+                try:
+                    digest, size = hash_relative(fd, rel, int(sys.argv[4]))
+                    sys.stdout.write(json.dumps({"size": size, "sha256": digest}))
+                finally:
+                    os.close(fd)
+            finally:
+                os.close(parent)
+        elif action == "working-read":
+            read(root, os.fsencode(sys.argv[3]), None, *map(int, sys.argv[4:7]))
         elif action == "read":
             rel = os.fsencode(sys.argv[3])
             expected = sys.argv[4]
@@ -445,21 +486,21 @@ def main():
         else:
             raise ValueError("unknown action")
     except FileExistsError:
-        if action == "restore":
+        if action in ("restore", "write"):
             drain_stdin(drain_limit)
         raise SystemExit(5) from None
     except CapacityError:
-        if action == "restore":
+        if action in ("restore", "write"):
             drain_stdin(drain_limit)
         raise SystemExit(4) from None
     except OSError as exc:
-        if action == "restore":
+        if action in ("restore", "write"):
             drain_stdin(drain_limit)
         if exc.errno in (errno.ENOSPC, errno.EDQUOT):
             raise SystemExit(4) from None
         raise SystemExit(3) from None
     except (ValueError, UnicodeError):
-        if action == "restore":
+        if action in ("restore", "write"):
             drain_stdin(drain_limit)
         raise SystemExit(3) from None
 

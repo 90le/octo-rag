@@ -585,15 +585,23 @@ func (s *agentService) registerSandboxFileTools(
 		if _, err := toolRegistry.GetTool(tools.ToolShellExec); err != nil {
 			toolRegistry.RegisterTool(tools.NewListSandboxFilesTool(store))
 		}
-		toolRegistry.RegisterTool(tools.NewReadFileTool(store))
+		var reader tools.SandboxFileSource = store
+		if guard, ok := store.(*imGuardedSandbox); ok {
+			reader = imProjectToolReader{guard}
+		}
+		toolRegistry.RegisterTool(tools.NewReadFileTool(reader))
 		// The per-round completion budget, not a fixed byte count, is what
 		// bounds one write; the tool advertises a limit derived from it.
 		grant, scoped := types.IMSandboxGrantFromContext(ctx)
-		if !types.HasIMKnowledgeScope(ctx) || (scoped && grant.AllowShell) {
-			toolRegistry.RegisterTool(tools.NewWriteSandboxFileTool(
+		if !types.HasIMKnowledgeScope(ctx) || (scoped && (grant.AllowShell || grant.AllowProject)) {
+			writer := tools.NewWriteSandboxFileTool(
 				store,
 				types.AgentRoundMaxCompletionTokensFor(config.MaxCompletionTokens, config.SandboxConfigID),
-			).WithHostApprovals(hostApprovals))
+			).WithHostApprovals(hostApprovals)
+			if scoped && grant.AllowProject && ctx.Value(activeIMProjectKey{}) == grant.TurnBarrier {
+				writer.WithProjectGuidance(agent.IMProjectGuidance)
+			}
+			toolRegistry.RegisterTool(writer)
 			toolRegistry.RegisterTool(tools.NewEditSandboxFileTool(store).WithHostApprovals(hostApprovals))
 		}
 		logger.Infof(ctx, "Registered sandbox file primitives (listing is a no-shell fallback)")

@@ -113,7 +113,7 @@ func exerciseWorkspaceRuntime(t *testing.T, channel string) {
 		}
 		stable := workspaceDigest([]byte("compatibility-owner"))
 		require.NoError(t, db.AutoMigrate(&imWorkspaceMapping{}))
-		metadata, metadataErr := json.Marshal(map[string]string{"version": "2", "stable_identity": stable})
+		metadata, metadataErr := json.Marshal(map[string]string{"version": "2", "stable_identity": stable, "mapping_origin": "v2_native"})
 		require.NoError(t, metadataErr)
 		require.NoError(t, db.Create(&imWorkspaceMapping{
 			ID: "mapping", Platform: "octo", UserID: "employee", ChatID: "group____thread", ThreadID: "thread",

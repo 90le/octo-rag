@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io/fs"
 	"regexp"
 	"strings"
 	"time"
@@ -15,8 +14,8 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/skills/skillruntime"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/workspace"
 	"golang.org/x/text/cases"
-	"golang.org/x/text/unicode/norm"
 	"gorm.io/gorm"
 )
 
@@ -28,7 +27,6 @@ var (
 	// ErrWorkspaceManifest denotes invalid or incomplete server-prepared content.
 	ErrWorkspaceManifest = errors.New("invalid workspace manifest")
 	workspaceHash        = regexp.MustCompile("^[a-f0-9]{64}$")
-	workspaceDevice      = regexp.MustCompile("(?i)^(con|prn|aux|nul|com[1-9]|lpt[1-9])([.]|$)")
 )
 
 // WorkspaceScope must come from the trusted session mapping. Generation changes
@@ -129,16 +127,7 @@ func WorkspaceVersionID(f WorkspaceFile) string {
 }
 
 func safeWorkspacePath(value string) bool {
-	if value == "." || !fs.ValidPath(value) || len(value) > 1024 || !norm.NFC.IsNormalString(value) || strings.ContainsAny(value, "\\:*?\"<>|") ||
-		strings.IndexFunc(value, unicode.IsControl) >= 0 {
-		return false
-	}
-	for _, part := range strings.Split(value, "/") {
-		if len(part) > 255 || strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") || workspaceDevice.MatchString(part) || strings.EqualFold(part, ".git") {
-			return false
-		}
-	}
-	return true
+	return workspace.IsSafePersistentPath(value)
 }
 
 func validateWorkspaceCommit(scope WorkspaceScope, c WorkspaceCommit) error {

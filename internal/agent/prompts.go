@@ -403,6 +403,11 @@ func formatSkillsMetadata(skillsMetadata []*skills.SkillMetadata, shellExecEnabl
 	return b.String()
 }
 
+// IMProjectGuidance is attached to the write tool only for an active IM project.
+const IMProjectGuidance = "Keep working files for future edits in /workspace/project. " +
+	"Files there persist automatically across turns in this conversation. " +
+	"Copy finished deliverables to /workspace/output for download."
+
 // formatToolGuidance uses the actual registry, so disabled capabilities never
 // leak into the runtime instructions. Mechanics and limits live in tool schemas.
 func formatToolGuidance(names []string) string {

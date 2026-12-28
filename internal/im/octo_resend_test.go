@@ -204,6 +204,7 @@ func TestOctoResendProjectOriginalRechecksRevisionWithoutModel(t *testing.T) {
 				s.projectOutputPointer = true
 				if headOnly {
 					s.projectOutputHeadOnly = true
+					s.projectOutputProof.ProjectSourceDigest = goalDigest([]byte("head proof"))
 				}
 			})
 			require.NoError(t, seed.octoBinding.rememberOutputs(ctx, msg, msg.Artifacts, false))

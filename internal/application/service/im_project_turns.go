@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/hmac"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -51,6 +52,7 @@ type IMProjectTurnSession interface {
 	// HeadRevision returns the current committed project revision after a
 	// no-change finish. Empty means the project has no committed revision yet.
 	HeadRevision() string
+	UnchangedProvenance() IMProjectOutputProof
 }
 
 // IMProjectTurnRuntime starts a server-bound project reservation for one
@@ -112,7 +114,8 @@ type IMProjectTurn struct {
 	// committed is the durable receipt returned by turn.Save. Once set, a
 	// retry may only retry stopping the container and must never run the
 	// commit callback or abort the saved revision.
-	committed *WorkspaceManifest
+	committed      *WorkspaceManifest
+	unchangedProof IMProjectOutputProof
 }
 
 type imWorkspaceFreeBytes interface {
@@ -206,7 +209,7 @@ func (m *IMProjectTurnManager) VerifyRevision(ctx context.Context, revisionID st
 }
 
 func (m *IMProjectTurnManager) verifyRevisionForTurn(
-	ctx context.Context, revisionID, messageID string, allowHeadRevision bool,
+	ctx context.Context, revisionID, messageID string, allowHeadRevision bool, proofs ...IMProjectOutputProof,
 ) error {
 	identity, err := imWorkspaceIdentityFromContext(ctx)
 	if err != nil || !identity.Project {
@@ -233,7 +236,28 @@ func (m *IMProjectTurnManager) verifyRevisionForTurn(
 		return ErrWorkspaceUnavailable
 	}
 	if messageID != "" && manifest.TurnID == messageID {
+		if allowHeadRevision || len(proofs) != 0 {
+			return ErrWorkspaceUnavailable
+		}
 		return nil
+	}
+	if !workspaceID(messageID) {
+		return ErrWorkspaceUnavailable
+	}
+	if len(proofs) != 0 {
+		return verifyUnchangedProjectProof(ctx, store, scope, messageID, manifest, proofs[0])
+	}
+	// Compatibility is limited to pre-reservation receipts. A missing
+	// proof on a recorded turn must never fall back to the old head.
+	if err := store.within(ctx, scope, "prepare", func(tx *gorm.DB, h workspaceHead) error {
+		var count int64
+		w := workspaceWrite{TenantID: scope.TenantID, ScopeKey: h.ScopeKey, OperationID: imProjectOperationID(scope, messageID)}
+		if w.query(tx).Count(&count).Error != nil || count != 0 {
+			return ErrWorkspaceUnavailable
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 	// A derived output from a no-change turn references the previously
 	// committed head, whose TurnID belongs to the earlier assistant message.
@@ -241,9 +265,6 @@ func (m *IMProjectTurnManager) verifyRevisionForTurn(
 	// before that marker are accepted only while the referenced revision is
 	// still the project's current head.
 	if !allowHeadRevision {
-		if messageID == "" {
-			return ErrWorkspaceUnavailable
-		}
 		head, err := store.Head(ctx, scope)
 		if err != nil || head == nil || head.RevisionID != revisionID {
 			return ErrWorkspaceUnavailable
@@ -259,8 +280,13 @@ func (m *IMProjectTurnManager) verifyRevisionForTurn(
 // blocks disclosure. Non-project legacy outputs without a project mapping keep
 // their existing behavior.
 func (m *IMProjectTurnManager) VerifyOutputRevision(
-	ctx context.Context, revisionID, messageID string, projectBound, headOnly bool,
+	ctx context.Context, revisionID, messageID string, projectBound, headOnly bool, proofs ...IMProjectOutputProof,
 ) error {
+	standalone := len(proofs) == 1 && !headOnly
+	if len(proofs) > 1 || (standalone && (projectBound || revisionID != "")) ||
+		(len(proofs) == 1 && !workspaceID(messageID)) {
+		return ErrWorkspaceUnavailable
+	}
 	if m == nil || m.db == nil || ctx == nil || ctx.Err() != nil {
 		return ErrWorkspaceUnavailable
 	}
@@ -271,10 +297,13 @@ func (m *IMProjectTurnManager) VerifyOutputRevision(
 		return ErrWorkspaceUnavailable
 	}
 	if revisionID != "" {
-		return m.verifyRevisionForTurn(ctx, revisionID, messageID, headOnly)
+		return m.verifyRevisionForTurn(ctx, revisionID, messageID, headOnly, proofs...)
 	}
 	identity, err := imWorkspaceIdentityFromContext(ctx)
 	if err != nil {
+		if _, native := types.IMWorkspaceIdentityFromContext(ctx); standalone || native {
+			return ErrWorkspaceUnavailable
+		}
 		// Legacy non-project outputs may predate workspace identity. They have
 		// no project source proof to disclose through this path.
 		return nil
@@ -289,7 +318,7 @@ func (m *IMProjectTurnManager) VerifyOutputRevision(
 	}
 	a := workspaceAccess{}
 	binding, err := a.resolveIMWorkspaceBinding(ctx, m.db, identity, false)
-	if errors.Is(err, ErrWorkspaceNoProject) {
+	if errors.Is(err, ErrWorkspaceNoProject) && !standalone {
 		return nil
 	}
 	if err != nil || !identity.Project || !workspaceID(messageID) {
@@ -303,6 +332,9 @@ func (m *IMProjectTurnManager) VerifyOutputRevision(
 	if err != nil {
 		return err
 	}
+	if standalone {
+		return verifyUnchangedProjectProof(ctx, store, scope, messageID, nil, proofs[0])
+	}
 	receipt, executed, err := store.CommittedTurn(
 		ctx, scope, imProjectOperationID(scope, messageID), messageID,
 	)
@@ -310,6 +342,50 @@ func (m *IMProjectTurnManager) VerifyOutputRevision(
 		return ErrWorkspaceUnavailable
 	}
 	return store.VerifyRevision(ctx, scope, receipt.RevisionID)
+}
+
+// An unchanged turn releases its reservation without committing a revision.
+// Rebuild BeginTurn's exact request, including ordered file IDs and runtime.
+// The released state is a successful read, not a failed committed-turn lookup.
+func verifyUnchangedProjectProof(ctx context.Context, store *WorkspaceManifestStore, scope WorkspaceScope,
+	messageID string, base *WorkspaceManifest, proof IMProjectOutputProof,
+) error {
+	revision := ""
+	load := make([]string, 0)
+	var runtime *WorkspaceRuntime
+	if base != nil {
+		revision, runtime = base.RevisionID, base.Runtime
+		for _, file := range base.Files {
+			load = append(load, file.FileID)
+		}
+	}
+	payload, err := json.Marshal([]any{messageID, revision, revision, true, load, runtime})
+	if err != nil {
+		return ErrWorkspaceUnavailable
+	}
+	key, err := imWorkspaceStorageKey(store.files, false)
+	if err != nil {
+		return ErrWorkspaceUnavailable
+	}
+	return store.within(ctx, scope, "prepare", func(tx *gorm.DB, head workspaceHead) error {
+		write := workspaceWrite{
+			TenantID: scope.TenantID, ScopeKey: head.ScopeKey,
+			OperationID: imProjectOperationID(scope, messageID),
+		}
+		var row workspaceWrite
+		if !proof.Valid() || write.query(tx).Take(&row).Error != nil || row.State != "aborted" ||
+			row.StoreKey != key || row.RequestHash != workspaceDigest(payload) ||
+			!workspaceHash.MatchString(row.LeaseID) ||
+			!hmac.Equal([]byte(proof.ProjectSourceDigest), []byte(proof.digest(row))) {
+			return ErrWorkspaceUnavailable
+		}
+		_, err := store.permit(ctx, tx, scope, "read", &WorkspaceManifest{
+			WorkspaceCommit: WorkspaceCommit{Files: []WorkspaceFile{{
+				Sources: proof.ProjectSources, SourceRefs: proof.ProjectSourceRefs,
+			}}},
+		})
+		return err
+	})
 }
 
 func imWorkspaceScopeMatchesIdentity(scope WorkspaceScope, identity types.IMWorkspaceIdentity) bool {
@@ -357,24 +433,18 @@ func (m *IMProjectTurnManager) openRevisionVerificationForBinding(
 	if err != nil || key != binding.StorageKey {
 		return nil, WorkspaceScope{}, ErrWorkspaceUnavailable
 	}
-	var heads []workspaceHead
-	if err := m.db.WithContext(ctx).Where("tenant_id = ?", identity.TenantID).Find(&heads).Error; err != nil {
+	var head workspaceHead
+	if err := m.db.WithContext(ctx).Where("tenant_id = ? AND scope_key = ?", identity.TenantID, binding.ScopeDigest).
+		Take(&head).Error; err != nil {
 		return nil, WorkspaceScope{}, ErrWorkspaceUnavailable
 	}
 	var scope WorkspaceScope
-	found := false
-	for _, head := range heads {
-		var candidate WorkspaceScope
-		if json.Unmarshal([]byte(head.IdentityJSON), &candidate) != nil ||
-			candidate.ProjectID != binding.ProjectID || candidate.Channel != "im" ||
-			workspaceScopeDigest(candidate) != binding.ScopeDigest ||
-			!candidate.valid() || !imWorkspaceScopeMatchesIdentity(candidate, identity) {
-			continue
-		}
-		scope, found = candidate, true
-		break
-	}
-	if !found {
+	if json.Unmarshal([]byte(head.IdentityJSON), &scope) != nil ||
+		head.TenantID != identity.TenantID || head.ScopeKey != binding.ScopeDigest ||
+		workspaceDigest([]byte(head.IdentityJSON)) != head.ScopeKey ||
+		scope.ProjectID != binding.ProjectID || scope.Channel != "im" ||
+		workspaceScopeDigest(scope) != binding.ScopeDigest ||
+		!scope.valid() || !imWorkspaceScopeMatchesIdentity(scope, identity) {
 		return nil, WorkspaceScope{}, ErrWorkspaceUnavailable
 	}
 	authorize := func(
@@ -468,13 +538,37 @@ func (m *IMProjectTurnManager) Begin(ctx context.Context, start IMProjectTurnSta
 	if m == nil || m.db == nil || ctx == nil || ctx.Err() != nil || !workspaceID(start.TurnID) || start.Fence == nil {
 		return nil, ErrWorkspaceUnavailable
 	}
+	identity, err := imWorkspaceIdentityFromContext(ctx)
+	if err != nil || !identity.Project || !types.HasIMKnowledgeScope(ctx) {
+		return nil, ErrWorkspaceUnavailable
+	}
+	if err := start.Fence(ctx); err != nil {
+		return nil, imProjectStageError("lease", err)
+	}
+	// Reject malformed and foreign bindings before pinning a sandbox. Only
+	// new native mappings may proceed to lazy allocation.
 	if _, err := ResolveIMWorkspaceProject(ctx, m.db); err != nil {
-		return nil, imProjectStageError("binding", err)
+		if !errors.Is(err, ErrWorkspaceNoProject) {
+			return nil, imProjectStageError("binding", err)
+		}
+		_, legacy, stateErr := loadIMWorkspaceBindingState(ctx, m.db, identity, false)
+		if stateErr != nil {
+			return nil, imProjectStageError("binding", stateErr)
+		}
+		if legacy {
+			return nil, ErrWorkspaceNoProject
+		}
 	}
 	guard, grant, pin, err := m.guard(ctx)
 	if err != nil {
 		return nil, imProjectStageError("sandbox", err)
 	}
+	return m.beginGuarded(ctx, start, guard, grant, pin)
+}
+
+func (m *IMProjectTurnManager) beginGuarded(ctx context.Context, start IMProjectTurnStart,
+	guard *imGuardedSandbox, grant types.IMSandboxGrant, pin SandboxPin,
+) (IMProjectTurnSession, error) {
 	tenant, _ := types.SessionTenantIDFromContext(ctx)
 	if tenant == 0 || tenant != grant.TenantID {
 		return nil, imProjectStageError("tenant", ErrWorkspaceUnavailable)
@@ -484,7 +578,9 @@ func (m *IMProjectTurnManager) Begin(ctx context.Context, start IMProjectTurnSta
 		return nil, imProjectStageError("files", err)
 	}
 	admit := m.admission(files, pin)
-	store, scope, err := OpenIMWorkspaceProject(ctx, m.db, files, nil, admit)
+	// Ensure opens an existing binding unchanged and allocates only for a
+	// verified native mapping. Legacy metadata still returns ErrWorkspaceNoProject.
+	store, scope, err := EnsureIMWorkspaceProject(ctx, m.db, files, nil, admit)
 	if err != nil {
 		return nil, imProjectStageError("open", err)
 	}
@@ -678,7 +774,117 @@ func (t *IMProjectTurn) VerifyDelivery(ctx context.Context, revisionID string) e
 	if err := t.grant.TurnBarrier.CheckLease(ctx); err != nil {
 		return err
 	}
-	return t.store.VerifyRevision(ctx, t.scope, revisionID)
+	if err := t.store.VerifyRevision(ctx, t.scope, revisionID); err != nil {
+		return err
+	}
+	if headMatch {
+		if t.turn == nil {
+			return ErrWorkspaceUnavailable
+		}
+		proof := t.UnchangedProvenance()
+		if proof.ProjectSourceDigest != "" || t.turn.request.OperationID == imProjectOperationID(t.scope, t.turn.request.TurnID) {
+			return verifyUnchangedProjectProof(ctx, t.store, t.scope, t.turn.request.TurnID, t.base, proof)
+		}
+	}
+	return nil
+}
+
+// read_file must use the same guarded helper even without Shell/Skill.
+// Keep the generic file store and output-only delivery reader unchanged.
+type imProjectToolReader struct{ *imGuardedSandbox }
+
+func (r imProjectToolReader) StatSessionFile(ctx context.Context, sid, file string) (*sandbox.RemoteStatEntry, error) {
+	stat, _, _, err := r.StatSessionFileWithDigest(ctx, sid, file)
+	return stat, err
+}
+
+// The optional inline body keeps older backends to one download per call.
+func (r imProjectToolReader) StatSessionFileWithDigest(ctx context.Context, sid, file string) (*sandbox.RemoteStatEntry, string, []byte, error) {
+	if !sandbox.IsIMProjectPath(file) {
+		stat, err := r.imGuardedSandbox.StatSessionFile(ctx, sid, file)
+		return stat, "", nil, err
+	}
+	stat := &sandbox.RemoteStatEntry{Path: file, Type: sandbox.RemoteEntryFile}
+	if _, ok := r.backend.(sandbox.WorkingProjectFileStatter); !ok {
+		body, err := r.ReadWorkingProjectFile(ctx, sid, file, imMaxSandboxReadFileBytes)
+		if err != nil {
+			return nil, "", nil, err
+		}
+		stat.Size = int64(len(body))
+		return stat, workspaceDigest(body), append([]byte{}, body...), nil
+	}
+	size, digest, err := r.StatWorkingProjectFile(ctx, sid, file, imMaxSandboxReadFileBytes)
+	stat.Size = size
+	return stat, digest, nil, err
+}
+
+func (m *imGuardedSandbox) StatWorkingProjectFile(ctx context.Context, sid, file string, limit int64) (int64, string, error) {
+	var size int64
+	var digest string
+	err := m.withWorkingProject(ctx, sid, func(call context.Context, store sandbox.WorkingProjectFiles) error {
+		statter, ok := store.(sandbox.WorkingProjectFileStatter)
+		if !ok {
+			return types.ErrIMSandboxDenied
+		}
+		var err error
+		size, digest, err = statter.StatWorkingProjectFile(call, sid, file, limit)
+		return err
+	})
+	if err != nil {
+		return 0, "", err
+	}
+	return size, digest, nil
+}
+
+func (r imProjectToolReader) ReadSessionFile(ctx context.Context, sid, file string) ([]byte, error) {
+	if sandbox.IsIMProjectPath(file) {
+		return r.ReadWorkingProjectFile(ctx, sid, file, imMaxSandboxReadFileBytes)
+	}
+	return r.imGuardedSandbox.ReadSessionFile(ctx, sid, file)
+}
+
+// Only Apply can enable tools for a successfully opened, reserved turn.
+// A raw grant (including an unbound legacy mapping) is insufficient.
+type activeIMProjectKey struct{}
+
+func (m *imGuardedSandbox) withWorkingProject(
+	ctx context.Context, sid string, use func(context.Context, sandbox.WorkingProjectFiles) error,
+) error {
+	grant, ok := types.IMSandboxGrantFromContext(ctx)
+	store, supported := m.backend.(sandbox.WorkingProjectFiles)
+	if !ok || !supported || !grant.AllowProject || grant.SessionID != sid ||
+		grant.TurnBarrier == nil || ctx.Value(activeIMProjectKey{}) != grant.TurnBarrier {
+		return types.ErrIMSandboxDenied
+	}
+	// A read for editing belongs to the open write phase. The final snapshot
+	// reader is intentionally unavailable until after quiescence.
+	safe, id, done, err := m.guardKind(ctx, sid, imGuardProjectWrite)
+	if err != nil {
+		return err
+	}
+	defer done()
+	return m.withAuthorizationWatch(safe, sid, id, true, func(call context.Context) error {
+		return use(call, store)
+	})
+}
+
+func (m *imGuardedSandbox) ReadWorkingProjectFile(ctx context.Context, sid, file string, limit int64) ([]byte, error) {
+	var data []byte
+	err := m.withWorkingProject(ctx, sid, func(call context.Context, store sandbox.WorkingProjectFiles) error {
+		var err error
+		data, err = store.ReadWorkingProjectFile(call, sid, file, limit)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+func (m *imGuardedSandbox) WriteWorkingProjectFile(ctx context.Context, sid, file string, data []byte, previous string) error {
+	return m.withWorkingProject(ctx, sid, func(call context.Context, store sandbox.WorkingProjectFiles) error {
+		return store.WriteWorkingProjectFile(call, sid, file, data, previous)
+	})
 }
 
 // Apply installs the periodic source checks on the main execution context.
@@ -686,6 +892,7 @@ func (t *IMProjectTurn) Apply(ctx context.Context) context.Context {
 	if t == nil || ctx == nil {
 		return ctx
 	}
+	ctx = context.WithValue(ctx, activeIMProjectKey{}, t.grant.TurnBarrier)
 	return WithIMProjectSourceCheck(ctx, t.source)
 }
 
@@ -731,6 +938,31 @@ func (t *IMProjectTurn) stopRenew() {
 	t.renewOnce.Do(func() { close(t.renewStop) })
 }
 
+// Recheck staged exports even when no project revision will be created.
+func (t *IMProjectTurn) verifyUnchangedOutputs(ctx context.Context) error {
+	if evidence, ok := imProjectSourceEvidenceFromContext(ctx); ok && evidence.RequireSourceRevalidation {
+		if err := t.grant.TurnBarrier.CheckLease(ctx); err != nil {
+			return err
+		}
+		provenance, err := t.projectProvenance(ctx)
+		if err != nil {
+			return err
+		}
+		proof := IMProjectOutputProof{
+			ProjectSources: provenance.Sources, ProjectSourceRefs: provenance.SourceRefs,
+		}
+		if len(proof.ProjectSources)+len(proof.ProjectSourceRefs) > 64 {
+			return ErrWorkspaceUnavailable
+		}
+		proof.ProjectSourceDigest = proof.digest(t.turn.write)
+		if !proof.Valid() {
+			return ErrWorkspaceUnavailable
+		}
+		t.unchangedProof = proof
+	}
+	return nil
+}
+
 // Finish seals project writes, verifies the frozen container and lease, reads
 // and validates the final snapshot, and commits only when content digests
 // changed. Missing restored base files are rejected instead of implicitly
@@ -773,35 +1005,30 @@ func (t *IMProjectTurn) Finish(ctx context.Context) (*WorkspaceManifest, bool, e
 		}
 		return nil, false, ctx.Err()
 	}
-	if _, bound := t.grant.TurnBarrier.ProjectSandboxID(); !bound {
-		if t.base != nil && len(t.base.Files) > 0 {
-			abort()
-			return nil, false, errors.New("IM project working copy is not bound")
-		}
-		// The model performed no container operation and the project had no
-		// prior files. There is no new revision and nothing to stop.
+	// Close admission before testing for an unused sandbox. A first writer
+	// may still be starting the container and have no binding yet.
+	if err := t.grant.TurnBarrier.SealProjectWrites(ctx); err != nil {
 		abort()
-		return nil, false, nil
+		if errors.Is(err, types.ErrIMSandboxProjectUnbound) && (t.base == nil || len(t.base.Files) == 0) {
+			return nil, false, t.verifyUnchangedOutputs(ctx)
+		}
+		return nil, false, err
 	}
 	var (
 		result  *WorkspaceManifest
 		changed bool
 	)
 	err := t.grant.TurnBarrier.SealProject(ctx, func(commitCtx context.Context) error {
-		provenance, err := t.projectProvenance(commitCtx)
-		if err != nil {
-			return err
-		}
 		snapshot, err := t.guard.InspectIMProject(commitCtx, t.scope.SessionID)
 		if err != nil {
 			return err
 		}
-		changes, err := t.deltas(commitCtx, snapshot, provenance)
+		changes, err := t.deltas(commitCtx, snapshot)
 		if err != nil {
 			return err
 		}
 		if len(changes) == 0 {
-			return nil
+			return t.verifyUnchangedOutputs(commitCtx)
 		}
 		result, err = t.turn.Save(commitCtx, changes)
 		if err != nil {
@@ -830,7 +1057,7 @@ func (t *IMProjectTurn) Finish(ctx context.Context) (*WorkspaceManifest, bool, e
 }
 
 func (t *IMProjectTurn) deltas(
-	ctx context.Context, snapshot sandbox.IMProjectSnapshot, provenance imProjectProvenance,
+	ctx context.Context, snapshot sandbox.IMProjectSnapshot,
 ) ([]WorkspaceDelta, error) {
 	baseByPath := map[string]WorkspaceFile{}
 	if t.base != nil {
@@ -850,6 +1077,7 @@ func (t *IMProjectTurn) deltas(
 	}
 	seen := make(map[string]bool, len(snapshot.Files))
 	var changes []WorkspaceDelta
+	var provenance imProjectProvenance
 	var total int64
 	for _, current := range snapshot.Files {
 		if seen[current.Path] || !safeWorkspacePath(current.Path) ||
@@ -863,6 +1091,15 @@ func (t *IMProjectTurn) deltas(
 		old, existed := baseByPath[current.Path]
 		if existed && old.Size == current.Size && old.SHA256 == current.SHA256 {
 			continue
+		}
+		// A text-only turn has no durable provenance to create. Validate
+		// once, inside the seal, before reading the first changed file.
+		if len(changes) == 0 {
+			var err error
+			provenance, err = t.projectProvenance(ctx)
+			if err != nil {
+				return nil, err
+			}
 		}
 		maxBytes := current.Size
 		if maxBytes <= 0 {

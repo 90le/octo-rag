@@ -6,6 +6,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"gorm.io/gorm"
 )
 
@@ -13,10 +14,12 @@ import (
 // Shell and Skill switches are intentionally absent: neither can grant the
 // controlled project working copy.
 type IMProjectCapabilityInput struct {
-	TenantID     uint64
-	ChannelID    string
-	AgentID      string
-	FileDelivery bool
+	TenantID        uint64
+	ChannelID       string
+	AgentID         string
+	FileDelivery    bool
+	Files           interfaces.FileService
+	StorageResolver interfaces.StorageBackendResolver
 }
 
 // ResolveIMProjectCapability is the production gate for AllowProject. It is
@@ -33,6 +36,14 @@ func ResolveIMProjectCapability(
 	if ctx == nil || db == nil || policy == nil || in.TenantID == 0 ||
 		!in.FileDelivery || !workspaceID(in.ChannelID) || !workspaceID(in.AgentID) {
 		return false
+	}
+	if in.StorageResolver != nil || in.Files != nil {
+		manager := IMProjectTurnManager{files: in.Files, storageResolver: in.StorageResolver}
+		files, err := manager.resolveFiles(ctx, in.TenantID)
+		driver, ok := files.(workspaceDriver)
+		if err != nil || !ok || !driver.SupportsWorkspaceObjects() {
+			return false
+		}
 	}
 	var channel struct {
 		ID       string

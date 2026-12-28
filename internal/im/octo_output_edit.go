@@ -131,6 +131,10 @@ func (s *Service) editSelectedOutput(ctx context.Context, req *qaRequest, sender
 		reply("本次修改已有保存记录，未重复修改或发送。请引用本次修改指令查看文件。")
 		return
 	}
+	if s.verifyProjectOutputPointer(ctx, item) != nil {
+		reply(unavailable)
+		return
+	}
 	data, err := s.readIMArtifact(ctx, file)
 	if err != nil || s.businessPort().ValidateFileDeliveryAuthority(ctx) != nil {
 		reply(unavailable)
@@ -162,6 +166,9 @@ func (s *Service) editSelectedOutput(ctx context.Context, req *qaRequest, sender
 	})
 	bindTextOutput(ctx, msg)
 	send := s.stageTextDelivery(func(sendCtx context.Context, revised *OctoReportArtifact) error {
+		if s.verifyProjectOutputPointer(sendCtx, item) != nil {
+			return ErrScopeDenied
+		}
 		return sender.SendGeneratedFile(sendCtx, req.msg, revised.Name, []byte(revised.Content), revised.ContentType)
 	})
 	err = send(ctx, &OctoReportArtifact{

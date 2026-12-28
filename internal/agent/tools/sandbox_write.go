@@ -18,6 +18,7 @@ package tools
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"path"
@@ -25,8 +26,10 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/sandbox"
+	"github.com/Tencent/WeKnora/internal/sandbox/workspace"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/utils"
+	persistent "github.com/Tencent/WeKnora/internal/workspace"
 )
 
 // maxWriteSandboxBytes is the absolute ceiling on one write. It is a resource
@@ -92,6 +95,77 @@ type SandboxFileSink interface {
 	WriteSessionWorkspaceFile(ctx context.Context, sessionID, filePath string, content []byte) error
 }
 
+// Select the controlled store before any generic stat, read or write. Never
+// normalize traversal into (or out of) the project working copy.
+func sandboxWriteTarget(ctx context.Context, sink SandboxFileSink, layout sandbox.WorkspaceLayout,
+	sid, raw, clean string, readLimit int64,
+) (SandboxFileSink, error) {
+	if layout.ProjectDir == "" || layout.IsHost() {
+		return sink, nil
+	}
+	absolute := strings.TrimSpace(raw)
+	if !path.IsAbs(absolute) {
+		absolute = layout.Root + "/" + absolute
+	}
+	if !workspace.IsUnder(clean, layout.ProjectDir) && !workspace.IsUnder(absolute, layout.ProjectDir) {
+		return sink, nil
+	}
+	rel, ok := strings.CutPrefix(absolute, layout.ProjectDir+"/")
+	if types.IsIMSandboxTurn(ctx) && (raw != strings.TrimSpace(raw) || !persistent.IsSafePersistentPath(rel)) {
+		return nil, fmt.Errorf("invalid persistent project path: rename the file or folder, " +
+			"avoiding reserved device names, trailing dots or spaces, and special characters such as colon")
+	}
+	if _, err := workspace.CleanProjectRelativePathIn(layout, rel); !ok || absolute != clean || err != nil {
+		return nil, sandbox.ErrIMProjectInvalid
+	}
+	if types.IsIMSandboxTurn(ctx) {
+		grant, ok := types.IMSandboxGrantFromContext(ctx)
+		identity, native := types.IMWorkspaceIdentityFromContext(ctx)
+		if !ok || !grant.AllowProject || grant.SessionID != sid || !native || !identity.Project ||
+			identity.SessionID != sid || identity.TenantID != grant.TenantID || grant.Revalidate(ctx) != nil {
+			return nil, types.ErrIMSandboxDenied
+		}
+	}
+	store, ok := sink.(sandbox.WorkingProjectFiles)
+	if !ok {
+		return nil, sandbox.ErrIMProjectInvalid
+	}
+	return &projectToolFile{store: store, limit: readLimit}, nil
+}
+
+// Each tool invocation owns one adapter. Stat and read consume the same
+// bounded, verified bytes while the caller holds the per-file lock.
+type projectToolFile struct {
+	store    sandbox.WorkingProjectFiles
+	limit    int64
+	current  []byte
+	previous string
+}
+
+func (f *projectToolFile) StatSessionFile(ctx context.Context, sid, file string) (*sandbox.RemoteStatEntry, error) {
+	data, err := f.ReadSessionFile(ctx, sid, file)
+	if err != nil {
+		return nil, err
+	}
+	return &sandbox.RemoteStatEntry{Path: file, Type: sandbox.RemoteEntryFile, Size: int64(len(data))}, nil
+}
+
+func (f *projectToolFile) ReadSessionFile(ctx context.Context, sid, file string) ([]byte, error) {
+	if f.previous == "" {
+		data, err := f.store.ReadWorkingProjectFile(ctx, sid, file, f.limit)
+		if err != nil {
+			return nil, err
+		}
+		f.current = data
+		f.previous = fmt.Sprintf("%x", sha256.Sum256(data))
+	}
+	return f.current, nil
+}
+
+func (f *projectToolFile) WriteSessionWorkspaceFile(ctx context.Context, sid, file string, data []byte) error {
+	return f.store.WriteWorkingProjectFile(ctx, sid, file, data, f.previous)
+}
+
 // writeSandboxFileDescription carries one %s, filled with the size guidance
 // derived from the round's completion-token budget.
 const writeSandboxFileDescription = `Create, overwrite, or append a text file inside the session sandbox,
@@ -118,9 +192,10 @@ type WriteSandboxFileInput struct {
 type WriteSandboxFileTool struct {
 	BaseTool
 	sessionBound
-	sink         SandboxFileSink
-	sizeGuidance string
-	approvals    HostApprovals
+	sink            SandboxFileSink
+	sizeGuidance    string
+	projectGuidance string
+	approvals       HostApprovals
 }
 
 // NewWriteSandboxFileTool constructs the tool. `sink` MUST NOT be nil.
@@ -148,13 +223,23 @@ func (t *WriteSandboxFileTool) WithHostApprovals(h HostApprovals) *WriteSandboxF
 	return t
 }
 
+// WithProjectGuidance adds the server-confirmed persistence contract.
+func (t *WriteSandboxFileTool) WithProjectGuidance(guidance string) {
+	t.projectGuidance = guidance
+}
+
 // Description is built from the session sandbox layout so host paths never
 // hard-code /workspace.
 func (t *WriteSandboxFileTool) Description() string {
 	if t == nil {
 		return ""
 	}
-	return writeSandboxDescription(t.boundLayout(), t.sizeGuidance)
+	layout := t.boundLayout()
+	description := writeSandboxDescription(layout, t.sizeGuidance)
+	if t.projectGuidance != "" && layout.ProjectDir == sandbox.SessionProjectRoot && !layout.IsHost() {
+		description += "\n" + t.projectGuidance
+	}
+	return description
 }
 
 // Parameters rewrites workspace paths in the schema to match the session layout.
@@ -260,6 +345,10 @@ func (t *WriteSandboxFileTool) Execute(ctx context.Context, args json.RawMessage
 	}
 
 	clean := resolveIn(layout, trimmed)
+	sink, err := sandboxWriteTarget(ctx, t.sink, layout, sessionID, input.Path, clean, maxSandboxFileBytes)
+	if err != nil {
+		return &types.ToolResult{Error: err.Error()}, nil
+	}
 	rootDir, inScope := writableRootIn(layout, clean)
 	if !inScope && !layout.IsHost() {
 		return &types.ToolResult{
@@ -331,7 +420,7 @@ func (t *WriteSandboxFileTool) Execute(ctx context.Context, args json.RawMessage
 
 	content := chunk
 	if mode == writeModeAppend {
-		existing, appendErr := t.readForAppend(ctx, sessionID, clean, len(chunk))
+		existing, appendErr := readForAppend(ctx, sink, sessionID, clean, len(chunk))
 		if appendErr != "" {
 			return &types.ToolResult{Success: false, Error: appendErr}, nil
 		}
@@ -349,7 +438,7 @@ func (t *WriteSandboxFileTool) Execute(ctx context.Context, args json.RawMessage
 		content = append(content, chunk...)
 	}
 
-	if err := t.sink.WriteSessionWorkspaceFile(ctx, sessionID, clean, content); err != nil {
+	if err := sink.WriteSessionWorkspaceFile(ctx, sessionID, clean, content); err != nil {
 		logger.Warnf(ctx, "[Tool][WriteSandboxFile] write failed: session=%s path=%s err=%v",
 			sessionID, clean, err)
 		return &types.ToolResult{
@@ -444,10 +533,10 @@ func normalizeWriteMode(requested string) (string, string) {
 // other reason is indistinguishable from "not there yet", and creating the
 // file would drop everything written so far. Failing tells the model exactly
 // which call to repeat.
-func (t *WriteSandboxFileTool) readForAppend(
-	ctx context.Context, sessionID, filePath string, chunkBytes int,
+func readForAppend(
+	ctx context.Context, sink SandboxFileSink, sessionID, filePath string, chunkBytes int,
 ) ([]byte, string) {
-	stat, err := t.sink.StatSessionFile(ctx, sessionID, filePath)
+	stat, err := sink.StatSessionFile(ctx, sessionID, filePath)
 	if err != nil || stat == nil {
 		return nil, fmt.Sprintf(
 			"cannot append to %s: it does not exist yet (%v). Write the first chunk with mode=%q, then append the rest",
@@ -464,7 +553,7 @@ func (t *WriteSandboxFileTool) readForAppend(
 			chunkBytes, filePath, maxSandboxFileBytes, stat.Size,
 		)
 	}
-	existing, err := t.sink.ReadSessionFile(ctx, sessionID, filePath)
+	existing, err := sink.ReadSessionFile(ctx, sessionID, filePath)
 	if err != nil {
 		return nil, fmt.Sprintf("cannot append to %s: reading the current contents failed: %v", filePath, err)
 	}

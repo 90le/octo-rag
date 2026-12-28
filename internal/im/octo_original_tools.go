@@ -121,8 +121,11 @@ func (s *Service) canListSessionArtifacts(ctx context.Context, req *qaRequest) b
 		return false
 	}
 	request := spokenOriginal(&b.msg)
-	_, err = b.findRequestedOutput(ctx, source, request.pick)
-	return err == nil || errors.Is(err, errAmbiguousOutput)
+	item, err := b.findRequestedOutput(ctx, source, request.pick)
+	if err != nil {
+		return errors.Is(err, errAmbiguousOutput)
+	}
+	return s.verifyProjectOutputPointer(withOutputVerification(ctx, b, item), item) == nil
 }
 
 // The command path keeps its established quote and confirmation requirements.
@@ -249,13 +252,17 @@ func (t *sessionOriginals) lookup(ctx context.Context, token string) (OctoSessio
 		// Revalidate the pinned manifest and receipt snapshot, not a newer
 		// version that happens to have the same display name.
 		t.consumed = true
+		if !sameProjectProof(item, t.item) {
+			return result, ErrScopeDenied
+		}
 		item = t.item
+		ctx = withOutputVerification(ctx, b, item)
 		result.Accepted = t.service.handleOutputSelection(ctx, req, t.sender, &item, t.selection, func(text string) { result.Message = text })
 		if result.Message == "" {
 			return OctoSessionArtifactResult{}, ErrScopeDenied
 		}
 	}
-	_, files, err := t.service.outputManifest(ctx, req, &item, outputSelection{})
+	_, files, err := t.service.outputManifest(withOutputVerification(ctx, b, item), req, &item, outputSelection{})
 	if err != nil {
 		return OctoSessionArtifactResult{}, ErrScopeDenied
 	}
