@@ -829,7 +829,7 @@ const selectedResourceSort = ref<ResourceSortValue>(DEFAULT_RESOURCE_SORT)
 // composable handles two-way sync with the URL. We keep "mine" as the
 // stored value (not "workspace") for back-compat with any external link
 // that might point at the old query; ResourceListToolbar labels it as the current workspace.
-const defaultScope: 'all' | 'mine' = authStore.hasRole('contributor') ? 'mine' : 'all'
+const defaultScope = computed<'all' | 'mine'>(() => authStore.hasRole('contributor') ? 'mine' : 'all')
 const { scope: spaceSelection, creator: creatorFilter, query: keyword } = useListUrlState({
   defaultScope,
   defaultCreator: 'all',

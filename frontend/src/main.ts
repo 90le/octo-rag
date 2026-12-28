@@ -46,15 +46,13 @@ async function bootstrap() {
     console.error("[Octo] Failed to load initial locale bundle:", err);
   }
 
-  // Capabilities (can_create_tenant, auto_accept_invitation) are not cached
-  // in localStorage — reconcile once before first paint when a session exists.
+  // Public routes also need token-only restoration. Protected routes can
+  // share this request when they need identity or role information.
   const authStore = useAuthStore();
   if (localStorage.getItem("weknora_token")) {
-    try {
-      await authStore.refreshFromAuthMe();
-    } catch {
-      // best-effort; capabilities stay at defaults until the next refresh
-    }
+    void authStore.refreshFromAuthMe().catch(() => {
+      // Keep conservative defaults on failure. A later refresh can retry.
+    });
   }
 
   app.use(router);

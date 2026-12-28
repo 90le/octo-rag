@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs'
 import { execSync } from 'node:child_process'
 import { copyPdfJsAssets } from './scripts/copy-pdfjs-wasm.mjs'
 import { createRequire } from 'node:module'
-import { defineConfig, type Plugin } from 'vite'
+import { defineConfig, normalizePath, type Plugin } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import vueJsx from '@vitejs/plugin-vue-jsx'
 import { distributionLicenses, npmNoticePath, projectLicenseBanner, resolveWidgetRequest } from './scripts/distribution-licenses.mjs'
@@ -147,6 +147,12 @@ export default defineConfig({
             return 'vendor-vue'
           }
           if (!id.includes('node_modules')) return
+          // Global styles must not pull lazy JS (notably highlight.js) into the entry.
+          if (id.includes('?url') || id.includes('?raw') || /\.(css|less|scss)(\?|$)/.test(id)) return
+          // Let Rollup share only the TDesign components used by the embed entry.
+          if (id.includes('/node_modules/pdfjs-dist/')) return 'vendor-pdf'
+          const office = id.match(/\/node_modules\/@vue-office\/([^/]+)\//)
+          if (office) return 'vendor-office-' + office[1]
           // Isolate core runtime & shared utility packages so Rollup never hoists
           // Vue, lodash-es, DOMPurify, axios, or dayjs into lazy vendor chunks.
           if (
@@ -170,22 +176,19 @@ export default defineConfig({
             return 'vendor-common'
           }
           if (
-            !id.includes('?url')
-            && !id.includes('?raw')
-            && (
-              id.includes('/node_modules/mermaid/')
-              || id.includes('/node_modules/@mermaid-js/')
-              || id.includes('/node_modules/dagre')
-              || id.includes('/node_modules/cytoscape')
-              || id.includes('/node_modules/d3-')
-              || id.includes('/node_modules/elkjs/')
-              || id.includes('/node_modules/khroma/')
-              || id.includes('/node_modules/stylis/')
-            )
+            id.includes('/node_modules/mermaid/')
+            || id.includes('/node_modules/@mermaid-js/')
+            || id.includes('/node_modules/dagre')
+            || id.includes('/node_modules/cytoscape')
+            || id.includes('/node_modules/d3-')
+            || id.includes('/node_modules/elkjs/')
+            || id.includes('/node_modules/khroma/')
+            || id.includes('/node_modules/stylis/')
           ) {
             return 'vendor-mermaid'
           }
-          if (id.includes('/node_modules/marked') || id.includes('/node_modules/katex/')) {
+          if (id.includes('/node_modules/marked/')) return 'vendor-marked'
+          if (id.includes('/node_modules/marked-katex-extension/') || id.includes('/node_modules/katex/')) {
             return 'vendor-markdown'
           }
           if (id.includes('/node_modules/highlight.js/')) {
@@ -207,7 +210,7 @@ export default defineConfig({
     dedupe: ['vue', 'vue-demi'],
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),
-      '@vue-office/pptx': resolveVueOfficePptxEntry(),
+      '@vue-office/pptx': normalizePath(resolveVueOfficePptxEntry()),
     },
   },
   server: {

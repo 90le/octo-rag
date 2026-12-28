@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/octocontract"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -64,12 +65,8 @@ type KnowledgeManagementGrant struct {
 
 func (KnowledgeManagementGrant) TableName() string { return "octo_scope_knowledge_grants" }
 
-type EffectiveBinding struct {
-	CanManage       bool   `json:"can_manage"`
-	KnowledgeBaseID string `json:"knowledge_base_id"`
-	FromScopeID     string `json:"from_scope_id"`
-	Inherited       bool   `json:"inherited"`
-}
+// EffectiveBinding aliases octocontract.OctoEffectiveBinding.
+type EffectiveBinding = octocontract.OctoEffectiveBinding
 
 // EffectiveUse is the reverse view of one KB's Octo usage. QueryMode is
 // direct, inherited or none; a none row has an exact-scope maintenance grant

@@ -18,7 +18,7 @@
 // than cycling through filter changes the user didn't think of as
 // navigation.
 
-import { ref, watch, type Ref } from 'vue'
+import { ref, toValue, watch, type MaybeRefOrGetter, type Ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 export type CreatorFilter = 'all' | 'mine' | 'others'
@@ -31,7 +31,7 @@ export interface ListUrlState {
 
 export interface ListUrlStateOptions {
   /** Default scope when no `?scope=` is present. Usually role-derived. */
-  defaultScope: string
+  defaultScope: MaybeRefOrGetter<string>
   /** Default creator filter when no `?creator=` is present. */
   defaultCreator?: CreatorFilter
 }
@@ -40,9 +40,10 @@ export function useListUrlState(opts: ListUrlStateOptions): ListUrlState {
   const route = useRoute()
   const router = useRouter()
 
+  const resolveDefaultScope = () => toValue(opts.defaultScope)
   const initScope = typeof route.query.scope === 'string' && route.query.scope
     ? route.query.scope
-    : opts.defaultScope
+    : resolveDefaultScope()
 
   const initCreator: CreatorFilter =
     route.query.creator === 'mine' || route.query.creator === 'others' || route.query.creator === 'all'
@@ -60,7 +61,8 @@ export function useListUrlState(opts: ListUrlStateOptions): ListUrlState {
   // route guard would still fire and cause unnecessary watcher churn).
   const sync = () => {
     const next: Record<string, string> = { ...(route.query as Record<string, string>) }
-    if (scope.value && scope.value !== opts.defaultScope) {
+    const currentDefaultScope = resolveDefaultScope()
+    if (scope.value && scope.value !== currentDefaultScope) {
       next.scope = scope.value
     } else {
       delete next.scope
@@ -89,13 +91,23 @@ export function useListUrlState(opts: ListUrlStateOptions): ListUrlState {
 
   watch([scope, creator, query], sync)
 
+  watch(
+    resolveDefaultScope,
+    (nextDefault, prevDefault) => {
+      const hasExplicitQuery = typeof route.query.scope === 'string' && route.query.scope.length > 0
+      if (!hasExplicitQuery && scope.value === prevDefault && scope.value !== nextDefault) {
+        scope.value = nextDefault
+      }
+    }
+  )
+
   // When the route changes from elsewhere (e.g. user pastes a link or hits
   // back), pull the new values back into our refs. Guards against re-emit
   // by only updating when the parsed value differs.
   watch(
     () => route.query,
     (q) => {
-      const ns = (typeof q.scope === 'string' && q.scope) ? q.scope : opts.defaultScope
+      const ns = (typeof q.scope === 'string' && q.scope) ? q.scope : resolveDefaultScope()
       const nc: CreatorFilter =
         q.creator === 'mine' || q.creator === 'others' || q.creator === 'all'
           ? (q.creator as CreatorFilter)

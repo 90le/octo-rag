@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
 import {
+  captureAuthSession,
+  invalidateAuthRefresh,
   StreamAuthError,
   clearAuthStorage,
   forceReloginRedirect,
@@ -41,6 +43,29 @@ function installBrowser(pathname = '/chat') {
 
 test.afterEach(() => {
   resetAuthRefreshStateForTests()
+})
+
+test('only committed rotations advance the captured session, even across several renewals', async () => {
+  const { store } = installBrowser()
+  store.weknora_token = 'first'
+  store.weknora_refresh_token = 'rt'
+  const original = captureAuthSession()
+  const rotate = (token: string) => refreshAccessTokenShared({
+    refresh: async () => ({ success: true, data: { token, refreshToken: 'rt-' + token } }),
+  })
+  await rotate('second')
+  const during = captureAuthSession()
+  await rotate('third')
+  assert.equal(original(), 'third')
+  assert.equal(during(), 'third')
+  store.weknora_token = 'other-tab'
+  assert.equal(original(), null)
+  await rotate('unrelated')
+  assert.equal(during(), null)
+  const replacement = captureAuthSession()
+  assert.equal(replacement(), 'unrelated')
+  invalidateAuthRefresh()
+  assert.equal(replacement(), null)
 })
 
 test('isStreamAuthError matches the class and name-only wrappers', () => {
