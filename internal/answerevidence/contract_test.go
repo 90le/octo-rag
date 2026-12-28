@@ -713,3 +713,64 @@ func TestSubagentScopePreservesNonRepoAnswersAndEnforcesExplicitRepoTargets(t *t
 		require.Contains(t, FallbackReply(ctx), "当前对话无法查询官方发布记录")
 	})
 }
+
+func TestGitHubURLTailDoesNotNameAnotherRepository(t *testing.T) {
+	for _, query := range []string{
+		"https://github.com/Alpha/Widget/tree/octo-fix 最新版本是什么？",
+		"https://github.com/Alpha/Widget/blob/main/octo-web/README.md最新版本是什么？",
+		"https://github.com/Alpha/Widget?ref=octo-android#octo-web，最新版本是什么？",
+	} {
+		ctx := WithContract(t.Context(), query)
+		require.Equal(t, []string{"alpha/widget"}, RequiredReleaseRepositories(ctx), query)
+		RecordReleaseEvidence(ctx, "alpha/widget")
+		require.True(t, ReleaseEvidenceObserved(ctx), query)
+	}
+
+	for _, separator := range []string{"，", "、", "和", ") ", ",", " "} {
+		query := "https://github.com/Alpha/Widget/tree/octo-fix" + separator + "Beta/octo-web 最新版本是什么？"
+		ctx := WithContract(t.Context(), query)
+		require.Equal(t, []string{"alpha/widget", "beta/octo-web"}, RequiredReleaseRepositories(ctx), query)
+	}
+
+	ctx := WithContract(t.Context(), "https://github.com/Alpha/a-channel-octo/tree/b-channel-octo 如何接入？")
+	require.Equal(t, []string{"alpha/a-channel-octo"}, RequiredRepositories(ctx))
+}
+
+func TestExplicitReleaseAliasKeepsOwner(t *testing.T) {
+	for _, alias := range []string{"acme_desktop", "Acme_Desktop"} {
+		rules := RepositoryRules{
+			Product:        "acme",
+			ReleaseAliases: map[string][]string{alias: {"desktop"}},
+		}
+		ctx := rules.WithContract(t.Context(), "Org/acme_desktop 最新版本是多少？")
+		require.Equal(t, []string{"org/acme_desktop"}, RequiredReleaseRepositories(ctx))
+		RecordReleaseEvidence(ctx, "wrong/acme_desktop")
+		require.False(t, ReleaseEvidenceObserved(ctx))
+		RecordReleaseEvidence(ctx, "org/acme_desktop")
+		require.True(t, ReleaseEvidenceObserved(ctx))
+	}
+}
+
+func TestRepositoryRulesAreTurnLocalAndKeepExplicitOwners(t *testing.T) {
+	ctx := context.Background()
+	generic := RepositoryRules{}
+	const query = "https://github.com/Octopus/WebKit/blob/main/README.md 最新版本是什么？"
+	for _, rules := range []RepositoryRules{generic, DefaultRepositoryRules()} {
+		turn := rules.WithContract(ctx, query)
+		require.Equal(t, []string{"octopus/webkit"}, RequiredReleaseRepositories(turn))
+		RecordReleaseEvidence(turn, "other/webkit")
+		require.Equal(t, []string{"octopus/webkit"}, MissingReleaseRepositories(turn))
+		RecordReleaseEvidence(turn, "octopus/webkit")
+		require.Empty(t, MissingReleaseRepositories(turn))
+	}
+	custom := RepositoryRules{
+		Product: "acme", IntegrationSuffix: "-bridge",
+		ReleaseAliases: map[string][]string{"acme-desktop": {"desktop"}},
+	}
+	require.Equal(t, []string{"acme-desktop"}, RequiredReleaseRepositories(custom.WithContract(ctx, "Acme Desktop 最新版本是多少？")))
+	require.Equal(t, []string{"org/mail-bridge"}, RequiredRepositories(custom.WithContract(ctx, "Org/mail-bridge 如何接入？")))
+	require.Equal(t, IntentIntegration, custom.Classify("Org/mail-bridge 如何接入？"))
+	require.Equal(t, IntentNone, Classify("Org/mail-bridge 如何接入？"))
+	require.Equal(t, IntentNone, generic.Classify("codex-channel-octo 项目是干嘛的？"))
+	require.Equal(t, IntentIntegration, Classify("codex-channel-octo 项目是干嘛的？"))
+}

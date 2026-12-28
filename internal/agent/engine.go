@@ -156,6 +156,11 @@ func NewAgentEngine(
 	// The previous turn's measured scale, so this turn's first compaction
 	// check is calibrated before it has a provider count of its own.
 	tokenEst.SetScale(config.ContextTokenScale)
+	// A registry belongs to this turn. Keep the legacy expansion API for
+	// standalone registries, including callers that explicitly request direct MCP.
+	if toolRegistry != nil {
+		toolRegistry.FreezeMCPWireTools()
+	}
 	engine := &AgentEngine{
 		config:               config,
 		toolRegistry:         toolRegistry,
@@ -816,9 +821,8 @@ loop:
 		default:
 		}
 
-		// A slow startup, OAuth discovery or explicit refresh may have produced
-		// new definitions since the previous response. Publish them only here,
-		// after all previous tool calls have finished, and rebuild the wire list.
+		// Refresh execution bindings after all calls finish. In stable deferred
+		// mode MCP changes never invalidate the model's tool prefix.
 		if e.toolRegistry != nil {
 			refreshedMCP := e.toolRegistry.RefreshMCPTools(ctx)
 			refreshedEvidence := e.toolRegistry.RefreshDelegateEvidence()

@@ -14,7 +14,13 @@ import (
 	"unicode"
 )
 
-var explicitGitHubRepositoryURL = regexp.MustCompile("(?i)https://github\\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)")
+// Capture only owner and repository, but consume the path, query and fragment
+// so that branch names cannot become shorthand targets. A following Chinese
+// clause or punctuation can start another target without intervening spaces.
+var explicitGitHubRepositoryURL = regexp.MustCompile(
+	`(?i)https://github\.com/([a-z0-9_.-]+)/([a-z0-9_.-]+)` +
+		`(?:[/?#][^\s\p{Z}\p{Han}\p{Ps}\p{Pe}\p{Pi}\p{Pf}<>,"'\x60;!，。！？、；：]*)?`,
+)
 
 // Intent identifies the evidence boundary for a user request.
 type Intent string
@@ -118,25 +124,29 @@ type streamingReads struct {
 // provenance, while the latter need actual documentation or source evidence.
 // Broad product words alone do not turn a request into a source-code claim.
 func classifyNeeds(query string) evidenceNeeds {
+	return DefaultRepositoryRules().classifyNeeds(query)
+}
+
+func (rules RepositoryRules) classifyNeeds(query string) evidenceNeeds {
 	q := strings.ToLower(strings.TrimSpace(query))
 	if q == "" {
 		return 0
 	}
-	needs := claimNeeds(q)
+	needs := rules.claimNeeds(q)
 	// Locating a mention does not assert support or release status.
 	// Keep proof obligations for a status question that also asks for a citation.
-	if needs != 0 && !needs.has(IntentSource) && locatesMentionOnly(q) {
+	if needs != 0 && !needs.has(IntentSource) && rules.locatesMentionOnly(q) {
 		return 0
 	}
 	return needs
 }
 
-func claimNeeds(q string) evidenceNeeds {
+func (rules RepositoryRules) claimNeeds(q string) evidenceNeeds {
 	var needs evidenceNeeds
 	if asksForSource(q) {
 		needs |= needSource
 	}
-	if asksForRelease(q, needs.has(IntentSource)) {
+	if rules.asksForRelease(q, needs.has(IntentSource)) {
 		needs |= needRelease
 	}
 	// A generic business capability is not a repository assertion. Only a
@@ -147,7 +157,7 @@ func claimNeeds(q string) evidenceNeeds {
 		if containsAny(q, "支持", "接入", "集成", "兼容", "对接", "integration", "integrate", "compatible", "support") {
 			needs |= needIntegration
 		}
-	} else if len(namedChannelRepositories(q)) != 0 || (needs == 0 && explicitGitHubRepositoryURL.MatchString(q)) {
+	} else if len(rules.namedChannelRepositories(q)) != 0 || (needs == 0 && explicitGitHubRepositoryURL.MatchString(q)) {
 		needs |= needIntegration
 	}
 	return needs
@@ -156,7 +166,12 @@ func claimNeeds(q string) evidenceNeeds {
 // Classify preserves the primary route for callers that display one intent.
 // The turn-local contract uses the full set returned by classifyNeeds instead.
 func Classify(query string) Intent {
-	return primaryIntent(classifyNeeds(query))
+	return DefaultRepositoryRules().Classify(query)
+}
+
+// Classify returns the primary intent under these repository rules.
+func (rules RepositoryRules) Classify(query string) Intent {
+	return primaryIntent(rules.classifyNeeds(query))
 }
 
 func primaryIntent(needs evidenceNeeds) Intent {
@@ -190,19 +205,28 @@ func containsHan(value string) bool {
 	return false
 }
 
-// namedChannelRepositories extracts explicit *-channel-octo repository names.
+func (rules RepositoryRules) integrationName(leaf string) bool {
+	suffix := rules.IntegrationSuffix
+	return suffix != "" && len(leaf) > len(suffix) && strings.HasSuffix(leaf, suffix)
+}
+
+// namedChannelRepositories extracts names ending in the configured suffix.
 // An owner written by the user remains part of the requirement; a different
 // owner's same-named repository cannot satisfy it. Generic product words are
 // intentionally ignored rather than guessed into repository identities.
-func namedChannelRepositories(query string) []string {
-	tokens := strings.FieldsFunc(strings.ToLower(query), func(r rune) bool {
+func (rules RepositoryRules) namedChannelRepositories(query string) []string {
+	if rules.IntegrationSuffix == "" {
+		return nil
+	}
+	withoutPaths := explicitGitHubRepositoryURL.ReplaceAllString(strings.ToLower(query), " $1/$2 ")
+	tokens := strings.FieldsFunc(withoutPaths, func(r rune) bool {
 		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.' || r == '/')
 	})
 	seen := make(map[string]bool)
 	for _, token := range tokens {
 		parts := strings.Split(strings.Trim(token, "/"), "/")
 		leaf := strings.Trim(parts[len(parts)-1], "-_.")
-		if !strings.HasSuffix(leaf, "-channel-octo") || leaf == "-channel-octo" {
+		if !rules.integrationName(leaf) {
 			continue
 		}
 		repository := leaf
@@ -222,16 +246,15 @@ func namedChannelRepositories(query string) []string {
 }
 
 // namedReleaseRepositories records only recognizable repository names and the
-// existing Octo platform aliases. An explicitly written owner is retained: a
+// configured platform aliases. An explicitly written owner is retained: a
 // release from another owner's same-named repository cannot satisfy it.
-func namedReleaseRepositories(query string) []string {
+func (rules RepositoryRules) namedReleaseRepositories(query string) []string {
 	lower := strings.ToLower(query)
 	seen := make(map[string]bool)
 	explicitLeaves := make(map[string]bool)
 	// A GitHub URL names its repository even when it continues to a blob,
 	// release or issue. Record the full owner/repo before considering product
-	// aliases, or an Octo Web blob URL could fall back to ownerless octo-web
-	// and accidentally borrow another owner's Release.
+	// aliases to avoid borrowing a same-named release from another owner.
 	for _, match := range explicitGitHubRepositoryURL.FindAllStringSubmatchIndex(lower, -1) {
 		repository := lower[match[2]:match[3]] + "/" + lower[match[4]:match[5]]
 		if !validReleaseRepository(repository) {
@@ -239,6 +262,16 @@ func namedReleaseRepositories(query string) []string {
 		}
 		seen[repository] = true
 		explicitLeaves[repositoryLeaf(repository)] = true
+	}
+	// A product-like substring in an owner or URL is not a platform alias.
+	lower = explicitGitHubRepositoryURL.ReplaceAllString(lower, " ")
+	// A configured leaf is an explicit name even if it doesn't follow the
+	// product's naming convention. Only infer aliases after collecting owners.
+	aliases := make(map[string]bool, len(rules.ReleaseAliases))
+	for name, terms := range rules.ReleaseAliases {
+		if leaf := strings.ToLower(strings.TrimSpace(name)); leaf != "" {
+			aliases[leaf] = aliases[leaf] || containsAny(lower, terms...)
+		}
 	}
 	for _, token := range strings.FieldsFunc(lower, func(r rune) bool {
 		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.' || r == '/')
@@ -250,7 +283,8 @@ func namedReleaseRepositories(query string) []string {
 			continue
 		}
 		leaf := strings.Trim(parts[len(parts)-1], "-_.")
-		if !strings.Contains(leaf, "-") || !strings.Contains(leaf, "octo") {
+		productName := rules.Product != "" && strings.Contains(leaf, "-") && strings.Contains(leaf, rules.Product)
+		if _, alias := aliases[leaf]; !alias && !productName && !rules.integrationName(leaf) {
 			continue
 		}
 		if len(parts) == 2 {
@@ -264,12 +298,11 @@ func namedReleaseRepositories(query string) []string {
 		}
 		explicitLeaves[leaf] = true
 	}
-	if strings.Contains(lower, "octo") {
-		if !explicitLeaves["octo-android"] && (strings.Contains(lower, "android") || strings.Contains(query, "安卓")) {
-			seen["octo-android"] = true
-		}
-		if !explicitLeaves["octo-web"] && (strings.Contains(lower, "web") || strings.Contains(query, "网页") || strings.Contains(query, "网站")) {
-			seen["octo-web"] = true
+	if rules.Product != "" && strings.Contains(lower, rules.Product) {
+		for leaf, matched := range aliases {
+			if matched && !explicitLeaves[leaf] {
+				seen[leaf] = true
+			}
 		}
 	}
 	out := make([]string, 0, len(seen))
@@ -321,28 +354,33 @@ func streamingRepositoryIdentity(repository string) string {
 // reclassify the user's ordinary question. It does not create an evidence
 // ledger, preserving ordinary agent behavior outside this policy.
 func WithContract(ctx context.Context, query string) context.Context {
+	return DefaultRepositoryRules().WithContract(ctx, query)
+}
+
+// WithContract applies the supplied shorthand rules only at initial classification.
+func (rules RepositoryRules) WithContract(ctx context.Context, query string) context.Context {
 	if stateFrom(ctx) != nil || ctx.Value(classifiedNoneKey{}) != nil {
 		return ctx
 	}
-	needs := classifyNeeds(query)
+	needs := rules.classifyNeeds(query)
 	intent := primaryIntent(needs)
 	ctx = context.WithValue(ctx, streamingReadsKey{}, &streamingReads{repositories: make(map[string]bool)})
 	if intent == IntentNone {
 		// A source request cannot reach this branch. Retain only the route,
 		// never the user's text or retrieved data.
-		return context.WithValue(ctx, classifiedNoneKey{}, documentLookup(strings.ToLower(query)))
+		return context.WithValue(ctx, classifiedNoneKey{}, rules.documentLookup(strings.ToLower(query)))
 	}
 	q := strings.ToLower(query)
 	return context.WithValue(ctx, stateKey{}, &State{
 		intent: intent,
 		needs:  needs,
 		documentAlternative: (intent == IntentSource || intent == IntentRelease) &&
-			!explicitSource(q) && !explicitRelease(q) && !repositoryTarget(q) &&
+			!explicitSource(q) && !rules.explicitRelease(q) && !rules.repositoryTarget(q) &&
 			(!needs.has(IntentSource) || !needs.has(IntentRelease)),
-		hasRepoTarget:    repositoryTarget(q),
+		hasRepoTarget:    rules.repositoryTarget(q),
 		chinese:          containsHan(query),
-		requiredReleases: namedReleaseRepositories(query),
-		requiredRepos:    namedChannelRepositories(query),
+		requiredReleases: rules.namedReleaseRepositories(query),
+		requiredRepos:    rules.namedChannelRepositories(query),
 	})
 }
 
@@ -1267,7 +1305,7 @@ This turn asks about a latest version, release, or changelog. Only a trusted rel
 		if isChinese(ctx) {
 			if len(RequiredRepositories(ctx)) > 0 {
 				return `<answer_evidence_contract>
-本回合点名了一个或多个 *-channel-octo 项目。对每个项目的职责、接入方式、存储、沙箱、工作区或运行方式，都必须先用 source_browse 搜索当前授权源码，再 read 该项目自身的 README、接口文档或源码文件；不能把一个项目的实现细节归纳到其他项目。发布标签、RAG 命中或未命中、文档缺失和文件名都不能单独证明结论。若某个项目未读到自身文件，只能明确说明该项目当前材料无法确认。
+本回合点名了一个或多个仓库项目。对每个项目的职责、接入方式、存储、沙箱、工作区或运行方式，都必须先用 source_browse 搜索当前授权源码，再 read 该项目自身的 README、接口文档或源码文件；不能把一个项目的实现细节归纳到其他项目。发布标签、RAG 命中或未命中、文档缺失和文件名都不能单独证明结论。若某个项目未读到自身文件，只能明确说明该项目当前材料无法确认。
 </answer_evidence_contract>`
 			}
 			return `<answer_evidence_contract>
@@ -1275,9 +1313,13 @@ This turn asks about a latest version, release, or changelog. Only a trusted rel
 </answer_evidence_contract>`
 		}
 		if len(RequiredRepositories(ctx)) > 0 {
-			return `<answer_evidence_contract>
-This turn names one or more *-channel-octo projects. Before stating each project's role, integration, storage, sandbox, workspace, or execution behaviour, use source_browse to search authorized source snapshots and read that project's own README/API document or source file. Never generalize implementation details from one project to another. A release tag, RAG hit or miss, missing document, or filename alone cannot establish a conclusion. If a named project was not read, say its current material cannot confirm it.
-</answer_evidence_contract>`
+			return "<answer_evidence_contract>\n" +
+				"This turn names one or more repositories. Before stating each project's role, integration, storage, sandbox, workspace, or execution behaviour, " +
+				"use source_browse to search authorized source snapshots and read that project's own README/API document or source file. " +
+				"Never generalize implementation details from one project to another. " +
+				"A release tag, RAG hit or miss, missing document, or filename alone cannot establish a conclusion. " +
+				"If a named project was not read, say its current material cannot confirm it.\n" +
+				"</answer_evidence_contract>"
 		}
 		return `<answer_evidence_contract>
 This turn asks about support, integration, or compatibility. Both affirmative and negative conclusions require an actual authorized README/API document, knowledge-base body, Wiki body, or source read. A release tag, RAG miss, missing document, or filename alone cannot establish the conclusion. When using source snapshots, search with source_browse and then read the actual file. If no content was read, say the current material cannot confirm it.
