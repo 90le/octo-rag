@@ -12,12 +12,12 @@ import * as collaborationPolicy from '../utils/collaborationPolicy'
 const defaults: team.ChannelTeam = {
   mode: 'auto', max_concurrency: 4, timeout_seconds: 0,
   policy_version: 1, policy_explicit: ['mode', 'max_concurrency', 'timeout_seconds'],
-  progress_card: true, show_names: true, show_tools: true, allow_admin_stop: true,
+  progress_card: true, show_names: true, show_tools: true, allow_admin_stop: true, allow_dm_external_relay: false,
 }
 const disabled: team.ChannelTeam = {
   mode: 'off', max_concurrency: 2, timeout_seconds: 60,
   policy_version: 0, policy_explicit: ['mode', 'max_concurrency', 'timeout_seconds'],
-  progress_card: false, show_names: false, show_tools: false, allow_admin_stop: false,
+  progress_card: false, show_names: false, show_tools: false, allow_admin_stop: false, allow_dm_external_relay: false,
 }
 
 test('channel defaults are isolated and do not override stored opt-outs or forward unrelated fields', () => {
@@ -53,6 +53,22 @@ test('channel defaults are isolated and do not override stored opt-outs or forwa
   assert.equal(upgrade.timeout_seconds, 0)
   assert.equal(upgrade.policy_version, 1)
   assert.ok(upgrade.policy_explicit!.includes('timeout_seconds'))
+})
+
+test('DM relay is opt-in and patches only its channel switch', () => {
+  const legacy = { mode: 'auto', show_names: false }
+  const draft = team.readChannelTeam(legacy)!
+  assert.equal(draft.allow_dm_external_relay, false)
+  draft.allow_dm_external_relay = true
+  assert.equal(team.channelTeamPayload(draft)?.allow_dm_external_relay, true)
+  assert.deepEqual(team.channelTeamPatch(draft, legacy), { allow_dm_external_relay: true })
+  const saved = team.readChannelTeam(draft)!
+  assert.equal(saved.allow_dm_external_relay, true)
+  draft.allow_dm_external_relay = false
+  assert.deepEqual(team.channelTeamPatch(draft, saved), { allow_dm_external_relay: false })
+  for (const value of ['true', 1, null]) {
+    assert.equal(team.readChannelTeam({ allow_dm_external_relay: value }), null)
+  }
 })
 
 const i18n = { useI18n: () => ({ t: (key: string) => key }) }

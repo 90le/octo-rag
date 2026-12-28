@@ -82,6 +82,7 @@ func (p *progressCard) ReportProductWait(next im.ProductWaitProgress) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	next.Direct = p.message != nil && p.message.ChatType == im.ChatTypeDirect
 	if prev := p.product; prev == next || waitStage(prev.Phase) == 5 ||
 		waitStage(next.Phase) < waitStage(prev.Phase) || next.Received < prev.Received ||
 		(prev.Total > 0 && (next.Total != prev.Total || next.CollectBy.After(prev.CollectBy))) {
@@ -125,7 +126,11 @@ func appendProductWait(data map[string]any, v im.ProductWaitProgress, pending bo
 			detail += " · 继续等待原请求"
 		case "choose":
 			tone = "Warning"
-			detail += " · 发起人可引用原提问，@我回复「继续」「先答」或「停止」"
+			if v.Direct {
+				detail += " · 请引用原提问，回复「继续」「先答」或「停止」"
+			} else {
+				detail += " · 发起人可引用原提问，@我回复「继续」「先答」或「停止」"
+			}
 		}
 	}
 	data["statusLabel"], data["statusTone"], data["collapsedSummary"] = heading, tone, detail

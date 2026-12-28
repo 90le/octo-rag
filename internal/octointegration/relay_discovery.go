@@ -18,17 +18,19 @@ import (
 func (s *RelayStore) relayCatalog(ctx context.Context, tenant uint64, scope string, ids []string) ([]relayRuleRow, string, error) {
 	db := s.db.WithContext(ctx)
 	var source Scope
-	err := verifiedRelayScopes(db, tenant).Select("group_id").Where("id = ?", scope).Take(&source).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, "", nil
-	}
-	if err != nil {
-		return nil, "", err
+	if !isDMScopeID(scope) {
+		err := verifiedRelayScopes(db, tenant).Select("group_id").Where("id = ?", scope).Take(&source).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, "", nil
+		}
+		if err != nil {
+			return nil, "", err
+		}
 	}
 	var catalog []relayRuleRow
 	for batch := range slices.Chunk(ids, 128) {
 		var rows []relayRuleRow
-		err = db.Model(&RelayTarget{}).Select("*").Where("tenant_id = ? AND id IN ?", tenant, batch).Order("id").Find(&rows).Error
+		err := db.Model(&RelayTarget{}).Select("*").Where("tenant_id = ? AND id IN ?", tenant, batch).Order("id").Find(&rows).Error
 		if err != nil {
 			return nil, "", err
 		}

@@ -66,8 +66,12 @@ func TestRelayWaitCardPreservesChoicesAndFiles(t *testing.T) {
 
 func waitFixture(t *testing.T) (*relayFlow, *relayChannel, relayWindow) {
 	t.Helper()
+	return waitFixtureFor(t, newRelayFlow(t))
+}
+
+func waitFixtureFor(t *testing.T, flow *relayFlow) (*relayFlow, *relayChannel, relayWindow) {
+	t.Helper()
 	ctx := t.Context()
-	flow := newRelayFlow(t)
 	id := strings.TrimPrefix(flow.activate(t, "Example", "expert_bot"), "/targets/")
 	in := flow.question(t, "42", "alice", "Example 如何配置")
 	in.WaitOwner = relayKey("bound-session")

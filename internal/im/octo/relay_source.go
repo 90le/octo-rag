@@ -20,6 +20,17 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
+const relayRoleDM = "dm"
+
+// The native DM policy probes friendship on every operation. Never carry
+// a prior successful admission across a revocation boundary.
+func relayAuthCacheFor(msg *im.IncomingMessage) *turnAuthCache {
+	if msg.ChatType == im.ChatTypeDirect {
+		return nil
+	}
+	return newTurnAuthCache()
+}
+
 const defaultTurnAuthCacheTTL = 15 * time.Second
 
 type turnAuthCacheCtx struct {
@@ -420,7 +431,8 @@ func (s *relaySource) inspectLive(ctx context.Context) (string, string, error) {
 		return "", "", oi.ErrRelayDenied
 	}
 	var row Inbox
-	if a.inboxQuery(ctx, s.original).Where("state = ?", "processing").Take(&row).Error != nil {
+	if a.inboxQuery(ctx, s.original).Take(&row).Error != nil ||
+		(row.State != "processing" && (s.msg.ChatType != im.ChatTypeDirect || !a.claimedDMReceipt(ctx, row))) {
 		return "", "", oi.ErrRelayDenied
 	}
 	var in im.IncomingMessage
@@ -429,10 +441,7 @@ func (s *relaySource) inspectLive(ctx context.Context) (string, string, error) {
 		relayScopeKey(admitted) != relayScopeKey(*s.scope) || in.MessageID != s.original || in.UserID != o.UserID ||
 		!a.sameTeamConversation(&in, s.msg) ||
 		in.MessageType != s.msg.MessageType || in.FileKey != s.msg.FileKey || in.FileName != s.msg.FileName || in.FileSize != s.msg.FileSize ||
-		in.Extra["octo_addressed"] != "true" || in.Extra["octo_card_event_key"] != "" || in.Extra["raw_msgtype"] != "" {
-		return "", "", oi.ErrRelayDenied
-	}
-	if in.ChatType != im.ChatTypeGroup {
+		in.Extra["octo_card_event_key"] != "" || in.Extra["raw_msgtype"] != "" {
 		return "", "", oi.ErrRelayDenied
 	}
 	hasAttachment := im.OctoMessageHasAttachment(&in)
@@ -445,26 +454,37 @@ func (s *relaySource) inspectLive(ctx context.Context) (string, string, error) {
 	if !wire.DecimalID(id) || s.original != "octo:"+a.uid+":"+id || s.msg.Extra["octo_message_id"] != id || group == "." || group == ".." {
 		return "", "", oi.ErrRelayDenied
 	}
-	kind := byte(2)
-	if in.Extra["octo_subarea_id"] != "" {
-		kind = 5
-	}
-	if in.Extra["octo_channel_type"] != strconv.Itoa(int(kind)) {
-		return "", "", oi.ErrRelayDenied
-	}
-	location, err := wire.ParseScope(in.ChatID, kind)
-	if err != nil || location.Group != group || location.Subarea != in.Extra["octo_subarea_id"] || in.Extra["octo_channel_id"] != in.ChatID {
+	switch in.ChatType {
+	case im.ChatTypeDirect:
+		if !validDMRelaySource(&in, o.ScopeID) {
+			return "", "", oi.ErrRelayDenied
+		}
+	case im.ChatTypeGroup:
+		if in.Extra["octo_addressed"] != "true" || strings.HasPrefix(o.ScopeID, "dm:") {
+			return "", "", oi.ErrRelayDenied
+		}
+		kind := byte(2)
+		if in.Extra["octo_subarea_id"] != "" {
+			kind = 5
+		}
+		if in.Extra["octo_channel_type"] != strconv.Itoa(int(kind)) {
+			return "", "", oi.ErrRelayDenied
+		}
+		location, err := wire.ParseScope(in.ChatID, kind)
+		if err != nil || location.Group != group || location.Subarea != in.Extra["octo_subarea_id"] || in.Extra["octo_channel_id"] != in.ChatID {
+			return "", "", oi.ErrRelayDenied
+		}
+	default:
 		return "", "", oi.ErrRelayDenied
 	}
 	question, ok := types.OctoAddressedQuestion(in.Extra)
 	if !ok {
 		question = in.Content
 	}
-	if hasAttachment {
-		// Never synthesize or copy attachment filenames/keys into outbound text.
-		if !ok || strings.TrimSpace(question) == "" {
-			return "", "", oi.ErrRelayDenied
-		}
+	// For unmentioned DMs, in.Content is the authenticated inbox caption,
+	// before QA prompt synthesis. Never borrow a quote or file metadata.
+	if hasAttachment && !ok && (in.ChatType != im.ChatTypeDirect || in.Extra["octo_addressed"] == "true") {
+		return "", "", oi.ErrRelayDenied
 	}
 	// Recheck the original employee instruction before selection and sending.
 	if _, err := oi.RelayQuestionIntentWithError(question); err != nil {
@@ -478,6 +498,12 @@ func (s *relaySource) inspectLive(ctx context.Context) (string, string, error) {
 	if err != nil || current == nil || relayScopeKey(*current) != relayScopeKey(admitted) {
 		logger.Warnf(ctx, "[Relay] source authorization denied for channel %s", ch.ID)
 		return "", "", oi.ErrRelayDenied
+	}
+	if in.ChatType == im.ChatTypeDirect {
+		if !a.dmRelayAllowed(ctx, ch.AgentID, o.ScopeID) {
+			return "", "", oi.ErrRelayDenied
+		}
+		return question, relayRoleDM, nil
 	}
 	// The native execution policy may also admit trusted bots. Relay only
 	// accepts a single unambiguous human row, never a Bot administrator.
@@ -514,6 +540,24 @@ func (s *relaySource) inspectLive(ctx context.Context) (string, string, error) {
 		return "", "", oi.ErrRelayDenied
 	}
 	return question, role, nil
+}
+
+func validDMRelaySource(in *im.IncomingMessage, scope string) bool {
+	return in.ChatType == im.ChatTypeDirect && in.Extra["octo_channel_type"] == "1" && in.ChatID == "" && in.ThreadID == "" &&
+		in.Extra["octo_group_id"] == "" && in.Extra["octo_subarea_id"] == "" && in.Extra["octo_card_event_key"] == "" && in.Extra["raw_msgtype"] == "" &&
+		in.UserID != "" && !strings.HasSuffix(in.UserID, "_bot") && scope == "dm:"+in.UserID
+}
+
+func (a *Adapter) dmRelayAllowed(ctx context.Context, agent, scope string) bool {
+	decision, err := oi.NewStore(a.db).ResolveExternalAccess(ctx, oi.ExternalAccessRequest{
+		TenantID: a.tenantID, ChannelID: a.channelID, AgentID: agent, ScopeID: scope,
+		DM: true, AllowDM: true, Role: relayRoleDM, SkipTargetScan: true,
+		ChannelPolicyCheck: func(cfg map[string]any) bool {
+			p, err := im.ReadOctoTeamPolicy(cfg)
+			return err == nil && p.AllowsDMExternalRelay()
+		},
+	})
+	return err == nil && decision.Enabled
 }
 
 func relayDisclosureSafe(raw string, question bool) bool {

@@ -137,6 +137,21 @@ func TestProductConsultationUnavailableReasonGranularity(t *testing.T) {
 		require.Equal(t, tools.ReasonDMNotSupported, code)
 	})
 
+	t.Run("dm_live_toggle", func(t *testing.T) {
+		db, _ := setupDB(t, "auto")
+		req := makeReq(db, nil, ChatTypeDirect, MessageTypeText)
+		req.octoBinding.msg.Extra["octo_addressed"] = "false"
+		code, hint := productConsultationUnavailableReason(req)
+		require.Equal(t, tools.ReasonDMNotSupported, code)
+		require.Equal(t, OctoExternalAccessFixPath(OctoAccessBlockerDMNotSupported), hint)
+		require.NoError(t, db.Exec(`UPDATE im_channels SET credentials=json_set(credentials,'$.collaboration.allow_dm_external_relay',json('true'))`).Error)
+		code, _ = productConsultationUnavailableReason(req)
+		require.Equal(t, tools.ReasonNoAuthorizedTargets, code)
+		require.NoError(t, db.Exec(`UPDATE im_channels SET credentials=json_set(credentials,'$.collaboration.mode','off')`).Error)
+		code, _ = productConsultationUnavailableReason(req)
+		require.Equal(t, tools.ReasonDMNotSupported, code)
+	})
+
 	t.Run("attachment_turn", func(t *testing.T) {
 		code, _ := productConsultationUnavailableReason(makeReq(nil, nil, ChatTypeGroup, MessageTypeFile))
 		require.Equal(t, tools.ReasonAttachmentTurnUnsupported, code)

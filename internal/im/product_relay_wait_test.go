@@ -51,3 +51,21 @@ func TestOctoProductWaitChoiceIgnoresQuotedInstructions(t *testing.T) {
 	m.Extra["octo_card_event_key"] = "approval"
 	require.Empty(t, ProductWaitChoice(m))
 }
+
+func TestProductWaitDirectRequiresOwnQuote(t *testing.T) {
+	m := &IncomingMessage{
+		Platform: platformOcto, ChatType: ChatTypeDirect, UserID: "alice", MessageType: MessageTypeText,
+		Extra: map[string]string{"octo_channel_type": "1", "octo_addressed": "false"},
+	}
+	for text, action := range map[string]string{"继续": "continue", "先答": "answer", "停止": "stop"} {
+		m.Content = text
+		m.Quote = nil
+		require.Empty(t, ProductWaitChoice(m))
+		m.Quote = &QuotedMessage{MessageID: "42", SenderID: "bob"}
+		require.Empty(t, ProductWaitChoice(m))
+		m.Quote.SenderID = "alice"
+		require.Equal(t, action, ProductWaitChoice(m))
+	}
+	m.ChatType = ChatTypeGroup
+	require.Empty(t, ProductWaitChoice(m))
+}

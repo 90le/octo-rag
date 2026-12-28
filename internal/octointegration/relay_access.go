@@ -2,14 +2,88 @@ package octointegration
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/utils"
 	"gorm.io/gorm"
 )
+
+const relayRoleDM = "dm"
+
+func isDMScopeID(scopeID string) bool {
+	return strings.HasPrefix(scopeID, "dm:") && len(scopeID) > 3
+}
+
+func validRelayRole(scope, role string) bool {
+	if isDMScopeID(scope) {
+		return role == relayRoleDM
+	}
+	return relayRole(role)
+}
+
+// DM scopes are per-user identities, never rows in octo_scopes. Bind the
+// request to the exact live channel, including its verified bot identity.
+func checkDMRelayChannel(db *gorm.DB, req ExternalAccessRequest) error {
+	var row struct{ Credentials types.JSON }
+	if err := db.Table("im_channels").Select("credentials").
+		Where("tenant_id=? AND id=? AND agent_id=? AND platform=? AND enabled=? AND deleted_at IS NULL",
+			req.TenantID, req.ChannelID, req.AgentID, "octo", true).Take(&row).Error; err != nil {
+		return err
+	}
+	if !relayChannelAllowed(row.Credentials, func(cfg map[string]any) bool {
+		fields, _ := cfg["collaboration"].(map[string]any)
+		// Credentials.Value encrypts string array entries as well as mode.
+		// The shared projection has already decoded mode.
+		if explicit, ok := fields["policy_explicit"].([]any); ok {
+			for j, value := range explicit {
+				field, ok := value.(string)
+				if !ok {
+					return false
+				}
+				plain, err := utils.DecryptStoredSecret(field)
+				if err != nil {
+					return false
+				}
+				explicit[j] = plain
+			}
+		}
+		mode, hasMode := fields["mode"]
+		return fields["allow_dm_external_relay"] == true &&
+			(!hasMode || mode == types.CollaborationModeAuto || mode == types.CollaborationModeRequired) &&
+			(req.ChannelPolicyCheck == nil || req.ChannelPolicyCheck(cfg))
+	}) {
+		return errRelayChannelOff
+	}
+	var ref struct {
+		Account string `json:"account_id"`
+		Bot     string `json:"bot_uid"`
+	}
+	if json.Unmarshal(row.Credentials, &ref) != nil {
+		return ErrIdentityUnverified
+	}
+	account, err := utils.DecryptStoredSecret(ref.Account)
+	if err != nil || !validID(account) {
+		return ErrIdentityUnverified
+	}
+	bot, err := utils.DecryptStoredSecret(ref.Bot)
+	if err != nil || !validID(bot) {
+		return ErrIdentityUnverified
+	}
+	var conn Connection
+	if err := db.Where("tenant_id=? AND account_id=?", req.TenantID, account).Take(&conn).Error; err != nil {
+		return err
+	}
+	if identity := conn.trustedIdentity(); identity == nil || identity.BotUID != bot || !strings.HasPrefix(conn.Token, utils.EncPrefix) {
+		return ErrIdentityUnverified
+	}
+	return nil
+}
 
 // Canonical blocker codes returned by ResolveExternalAccess and shared across
 // availability endpoints, simulation previews, and IM runtime diagnostics.
@@ -88,7 +162,7 @@ func ExternalAccessFixPath(blocker string) string {
 	case AccessBlockerLocalOnly:
 		return "当前请求或策略限定仅本地回答，如需外部咨询请取消本地限制或调整【智能体 → 协作与专家】策略。"
 	case AccessBlockerDMNotSupported:
-		return "私聊暂不支持外部产品转询，请在群聊中发起。"
+		return "当前渠道未开启私聊外部转询，请在【渠道设置 → 协作】开启「允许私聊外部智能体转询」并保存。"
 	case AccessBlockerAttachmentTurn:
 		return "带附件或非文本消息暂不支持外部产品转询，请发送纯文本提问。"
 	case AccessBlockerAttachmentRequest:
@@ -124,7 +198,7 @@ func (s *Store) ResolveExternalAccess(ctx context.Context, req ExternalAccessReq
 		d.AttachmentsStripped = true
 	}
 	switch {
-	case req.DM && !req.AllowDM:
+	case req.DM && (!req.AllowDM || req.ChannelOff):
 		d = s.denyExternalAccess(d, AccessBlockerDMNotSupported, "policy_disabled")
 	case req.HasAttachment && !req.HasExplicitText:
 		d = s.denyExternalAccess(d, AccessBlockerAttachmentTurn, "binding")
@@ -140,10 +214,30 @@ func (s *Store) ResolveExternalAccess(ctx context.Context, req ExternalAccessReq
 		return d, nil
 	}
 	db := s.db.WithContext(ctx)
+	if req.DM {
+		if d.PrimaryBlocker != AccessBlockerNone {
+			return d, nil
+		}
+		if !isDMScopeID(req.ScopeID) || !validID(req.ChannelID) || (req.Role != "" && req.Role != relayRoleDM) {
+			return s.denyExternalAccess(d, AccessBlockerPreflightFailed, "binding"), nil
+		}
+		req.Role = relayRoleDM
+		if err := checkDMRelayChannel(db, req); err != nil {
+			if errors.Is(err, errRelayChannelOff) {
+				return s.denyExternalAccess(d, AccessBlockerDMNotSupported, "policy_disabled"), nil
+			}
+			if errors.Is(err, ErrIdentityUnverified) || errors.Is(err, gorm.ErrRecordNotFound) {
+				err = nil
+			}
+			return s.denyExternalAccess(d, AccessBlockerPreflightFailed, "binding"), err
+		}
+	} else if isDMScopeID(req.ScopeID) || req.Role == relayRoleDM {
+		return s.denyExternalAccess(d, AccessBlockerPreflightFailed, "binding"), nil
+	}
 	var agent types.CustomAgent
 	hasAgent := false
 	switch {
-	case req.Agent != nil:
+	case req.Agent != nil && !req.DM:
 		agent = *req.Agent
 		hasAgent = true
 	default:
@@ -164,6 +258,8 @@ func (s *Store) ResolveExternalAccess(ctx context.Context, req ExternalAccessReq
 	var scope Scope
 	hasScope := false
 	switch {
+	case req.DM:
+		// The channel and connection were verified above.
 	case req.Scope != nil:
 		scope = *req.Scope
 		hasScope = true
@@ -284,7 +380,7 @@ func (s *Store) ResolveExternalAccess(ctx context.Context, req ExternalAccessReq
 		}
 		switch {
 		case itemReason != "":
-			if t.Enabled && err == nil && v.Rule != nil && req.Question != "" && discoveryCapability(v.Rule).mention(req.Question) != "" {
+			if !req.DM && t.Enabled && err == nil && v.Rule != nil && req.Question != "" && discoveryCapability(v.Rule).mention(req.Question) != "" {
 				mentionedBlocked++
 			}
 		case d.availabilityReason != "":
@@ -370,7 +466,7 @@ func (s *Store) evaluateExternalPolicyRules(db *gorm.DB, tenantID uint64, agentI
 	}
 	var policies []ExpertPolicy
 	q := db.Where("tenant_id = ?", tenantID)
-	if scopeID != "" {
+	if scopeID != "" && !isDMScopeID(scopeID) {
 		q = q.Where("(kind = 'agent' AND owner_id = ?) OR (kind = 'scope' AND owner_id = ?)", agentID, scopeID)
 	} else {
 		q = q.Where("kind = 'agent' AND owner_id = ?", agentID)

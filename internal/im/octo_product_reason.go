@@ -39,14 +39,21 @@ func octoRelayAccessDecision(req *qaRequest, allowDM, skipTargetScan bool) (Octo
 	checkCtx := context.Background()
 	channelOff := false
 	var channelPolicyCheck func(map[string]any) bool
-	if hasDB {
+	if b.msg.ChatType == ChatTypeDirect {
+		// ResolveExternalAccess reads the exact channel again before granting
+		// access. Validate the complete collaboration object on that row.
+		channelPolicyCheck = func(cfg map[string]any) bool {
+			p, err := ReadOctoTeamPolicy(cfg)
+			return err == nil && p.AllowsDMExternalRelay()
+		}
+	} else if hasDB {
 		var ch IMChannel
 		if err := b.service.db.WithContext(checkCtx).
 			Where("id = ? AND tenant_id = ? AND platform = ? AND enabled = ?", b.channelID, b.tenantID, string(platformOcto), true).
 			Take(&ch).Error; err == nil {
-			channelOff = OctoTeamPolicyFor(&ch).Mode == types.CollaborationModeOff
-			allowed := !channelOff
-			channelPolicyCheck = func(map[string]any) bool { return allowed }
+			policy := OctoTeamPolicyFor(&ch)
+			channelOff = policy.Mode == types.CollaborationModeOff
+			channelPolicyCheck = func(map[string]any) bool { return !channelOff }
 		}
 	}
 	hasAttachment := OctoMessageHasAttachment(&b.msg)
@@ -89,7 +96,17 @@ func octoRelayUnavailableReason(req *qaRequest) (code, hint string, resolved boo
 	}
 	b := req.octoBinding
 	hasDB := b.service != nil && b.service.db != nil
-	decision, err := octoRelayAccessDecision(req, false, false)
+	var policy OctoTeamPolicy
+	if hasDB && b.msg.ChatType == ChatTypeDirect {
+		var channel IMChannel
+		if err := b.service.db.Where("id=? AND tenant_id=? AND agent_id=? AND enabled=? AND platform=?",
+			b.channelID, b.tenantID, b.agentID, true, string(platformOcto)).Take(&channel).Error; err != nil {
+			return tools.ReasonPreflightUnavailable, OctoExternalAccessFixPath(OctoAccessBlockerPreflightFailed), true
+		}
+		policy = OctoTeamPolicyFor(&channel)
+	}
+	allowDM := policy.AllowsDMExternalRelay()
+	decision, err := octoRelayAccessDecision(req, allowDM, false)
 	if !hasDB {
 		if decision.PrimaryBlocker != OctoAccessBlockerNone && decision.PrimaryBlocker != OctoAccessBlockerPreflightFailed {
 			return accessBlockerReasonCode(decision.PrimaryBlocker), decision.FixPath, true

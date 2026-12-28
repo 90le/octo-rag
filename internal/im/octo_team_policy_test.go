@@ -567,3 +567,29 @@ func TestOctoAgentPolicyMultiLayerSSOTDelegation(t *testing.T) {
 	require.Equal(t, 4, conflictPolicy.ExternalMaxBatch)
 	require.Equal(t, 20, conflictPolicy.ExternalMaxTurnCalls)
 }
+
+func TestOctoTeamPolicyDMExternalRelayPatch(t *testing.T) {
+	ch := &IMChannel{Platform: "octo", Credentials: Credentials(`{"account_id":"account"}`)}
+	require.False(t, OctoTeamPolicyFor(ch).AllowDMExternalRelay)
+	for _, tc := range []struct {
+		patch   string
+		enabled bool
+	}{
+		{`{"allow_dm_external_relay":true}`, true},
+		{`{"show_tools":false}`, true},
+		{`{"allow_dm_external_relay":false}`, false},
+	} {
+		next := &IMChannel{Platform: "octo", Credentials: Credentials(`{"collaboration":` + tc.patch + `}`)}
+		require.NoError(t, PrepareOctoTeamSave(ch, next))
+		p := OctoTeamPolicyFor(next)
+		require.Equal(t, tc.enabled, p.AllowDMExternalRelay)
+		other := p
+		other.AllowDMExternalRelay = !tc.enabled
+		require.False(t, equalOctoTeamPolicy(p, other))
+		ch = next
+	}
+	for _, value := range []string{"null", `"true"`, "1"} {
+		_, err := PreviewOctoTeamPolicy(ch, []byte(`{"allow_dm_external_relay":`+value+`}`))
+		require.Error(t, err)
+	}
+}

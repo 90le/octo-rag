@@ -603,3 +603,28 @@ func TestRelayPlannerDynamicTurnCallBudget(t *testing.T) {
 	_, err = tightPlanner(tightCtx, "第4次超出", cards)
 	require.ErrorIs(t, err, ErrRelayDenied)
 }
+
+func TestRelayDMRouteAndPlannerRequireMatchingPrincipal(t *testing.T) {
+	s, grant, target, in := plannerFixture(t)
+	groupScope := in.Origin.ScopeID
+	in.Origin.ScopeID, in.Origin.UserID = "dm:alice", "alice"
+	grant.role = relayRoleDM
+	for _, planned := range []bool{false, true} {
+		if planned {
+			in.Planner = NewRelayPlanner(func(context.Context) (chat.Chat, error) { return &previewChat{}, nil })
+		}
+		result, err := s.Route(t.Context(), 1, in)
+		require.NoError(t, err)
+		require.Equal(t, target.ID, result.TargetID)
+		for _, bad := range []struct{ scope, role string }{
+			{"dm:alice", "member"}, {"dm:bob", relayRoleDM}, {groupScope, relayRoleDM}, {"dm:", relayRoleDM},
+		} {
+			other := in
+			other.Origin.ScopeID, grant.role = bad.scope, bad.role
+			result, err = s.Route(t.Context(), 1, other)
+			require.NoError(t, err)
+			require.Empty(t, result.TargetID)
+		}
+		grant.role = relayRoleDM
+	}
+}

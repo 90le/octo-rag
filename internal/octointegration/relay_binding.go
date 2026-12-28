@@ -43,7 +43,7 @@ func (s *Store) ExpertBindingsWithBlocked(ctx context.Context, tenant uint64, sc
 func (s *Store) expertBindingsDetailed(ctx context.Context, tenant uint64, scope, role string, permit func(string) bool, question string) (map[string]RelayTarget, []string, error) {
 	out := map[string]RelayTarget{}
 	var blocked []string
-	if !relayRole(role) || !validID(scope) || tenant == 0 {
+	if !validRelayRole(scope, role) || !validID(scope) || tenant == 0 {
 		return nil, nil, ErrRelayDenied
 	}
 	var targets []struct {
@@ -67,7 +67,7 @@ func (s *Store) expertBindingsDetailed(ctx context.Context, tenant uint64, scope
 			continue
 		}
 		if relayBindingReason(t.RelayTarget, &rule, scope, role, permit) != "" {
-			if question != "" && discoveryCapability(&rule).mention(question) != "" {
+			if role != relayRoleDM && question != "" && discoveryCapability(&rule).mention(question) != "" {
 				logger.Warnf(ctx, "[Relay] isolated restricted enabled target (scope=%s, bucket=policy_disabled)", scope)
 				blocked = append(blocked, t.ID)
 			}
@@ -125,7 +125,7 @@ func (s *Store) RelayTargetAvailability(ctx context.Context, tenant uint64, agen
 		if permit != nil && !permit(t.ID) {
 			continue
 		}
-		if len(rule.ScopeIDs) > 0 && !containsExact(rule.ScopeIDs, scopeID) {
+		if !isDMScopeID(scopeID) && len(rule.ScopeIDs) > 0 && !containsExact(rule.ScopeIDs, scopeID) {
 			continue
 		}
 		matched = append(matched, t.RelayTarget)

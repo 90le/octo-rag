@@ -83,7 +83,7 @@ func OctoExternalAccessFixPath(blocker string) string {
 	case OctoAccessBlockerLocalOnly:
 		return "当前请求或策略限定仅本地回答，如需外部咨询请取消本地限制或调整【智能体 → 协作与专家】策略。"
 	case OctoAccessBlockerDMNotSupported:
-		return "私聊暂不支持外部产品转询，请在群聊中发起。"
+		return "当前渠道未开启私聊外部转询，请在【渠道设置 → 协作】开启「允许私聊外部智能体转询」并保存。"
 	case OctoAccessBlockerAttachmentTurn:
 		return "带附件或非文本消息暂不支持外部产品转询，请发送纯文本提问。"
 	case OctoAccessBlockerAttachmentRequest:

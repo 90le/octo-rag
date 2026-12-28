@@ -21,9 +21,11 @@ func relayBindingReason(t RelayTarget, r *RelayRule, scope, role string, permit 
 		return "paused"
 	case r == nil:
 		return "invalid"
-	case !slices.Contains(r.ScopeIDs, scope):
+	case !validRelayRole(scope, role):
+		return "role"
+	case role != relayRoleDM && !slices.Contains(r.ScopeIDs, scope):
 		return "scope"
-	case !slices.Contains(r.Roles, role):
+	case role != relayRoleDM && !slices.Contains(r.Roles, role):
 		return "role"
 	case r.Strategy == "local_only":
 		return "local"

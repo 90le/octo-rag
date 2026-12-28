@@ -218,14 +218,12 @@ func TestResolveExternalAccessCoversAllBlockersAndProtectsNames(t *testing.T) {
 	// Attachment request blocker has a sanitized fix path.
 	require.NotEmpty(t, ExternalAccessFixPath(AccessBlockerAttachmentRequest))
 
-	// DM with AllowDM=true proceeds through normal policy/target resolution.
-	dmAllowedReq := baseReq()
-	dmAllowedReq.DM = true
-	dmAllowedReq.AllowDM = true
-	dDMAllowed, err := store.ResolveExternalAccess(t.Context(), dmAllowedReq)
+	// A group-shaped request cannot acquire the DM audience bypass.
+	badDM := baseReq()
+	badDM.DM, badDM.AllowDM = true, true
+	dBad, err := store.ResolveExternalAccess(t.Context(), badDM)
 	require.NoError(t, err)
-	require.True(t, dDMAllowed.Enabled)
-	require.Equal(t, AccessBlockerNone, dDMAllowed.PrimaryBlocker)
+	require.False(t, dBad.Enabled)
 
 	// ConnectionRevision stability: UpdatedAt / Name touch preserves access, while BotUID/OwnerUID rotation or self-loop revokes.
 	require.NoError(t, s.db.Model(&Connection{}).Where("tenant_id = ? AND account_id = ?", 1, target.AccountID).Updates(map[string]any{
@@ -258,4 +256,62 @@ func TestResolveExternalAccessCoversAllBlockersAndProtectsNames(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, dSelfLoop.Enabled)
 	require.Equal(t, AccessBlockerNoTargets, dSelfLoop.PrimaryBlocker)
+}
+
+func TestResolveExternalAccessDMChannelAndExpertPolicy(t *testing.T) {
+	t.Setenv("SYSTEM_AES_KEY", strings.Repeat("x", 32))
+	s, _, target, scope, _ := relayAdminSetup(t)
+	store := NewStore(s.db)
+	relaySourceFixture(t, store, scope)
+	require.NoError(t, s.db.AutoMigrate(&types.CustomAgent{}))
+	require.NoError(t, s.db.Create(&types.CustomAgent{
+		TenantID: 1, ID: "agent", Name: "entry",
+		Config: types.CustomAgentConfig{AgentMode: types.AgentModeSmartReasoning},
+	}).Error)
+	rule := sampleRelayRule(scope.ID)
+	rule.Name = "PrivateExpert"
+	target = publishPlannerRule(t, s, target, rule)
+	require.NoError(t, s.db.Create(&relayGrant{TenantID: 1, TargetID: target.ID, Revision: target.Revision, GrantDigest: "synthetic"}).Error)
+	req := ExternalAccessRequest{TenantID: 1, ChannelID: "channel", AgentID: "agent", ScopeID: "dm:alice", DM: true, Question: "PrivateExpert 如何配置"}
+	check := func(blocker string) {
+		t.Helper()
+		d, err := store.ResolveExternalAccess(t.Context(), req)
+		require.NoError(t, err)
+		require.Equal(t, blocker, d.PrimaryBlocker)
+		require.Equal(t, blocker == "", d.Enabled)
+		if blocker == AccessBlockerDMNotSupported {
+			require.Equal(t, "当前渠道未开启私聊外部转询，请在【渠道设置 → 协作】开启「允许私聊外部智能体转询」并保存。", d.FixPath)
+		}
+		body, err := json.Marshal(d)
+		require.NoError(t, err)
+		require.NotContains(t, string(body), target.ID)
+		require.NotContains(t, string(body), rule.Name)
+	}
+	setPolicy := func(raw string) {
+		require.NoError(t, s.db.Exec("UPDATE im_channels SET credentials=json_set(credentials,'$.collaboration',json(?))", raw).Error)
+	}
+	check(AccessBlockerDMNotSupported)
+	req.AllowDM = true
+	check(AccessBlockerDMNotSupported)
+	setPolicy(`{"mode":"off","allow_dm_external_relay":true}`)
+	check(AccessBlockerDMNotSupported)
+	setPolicy(`{"mode":"auto","allow_dm_external_relay":true}`)
+	check("")
+	req.Role = "member"
+	check(AccessBlockerPreflightFailed)
+	req.Role = relayRoleDM
+	require.NoError(t, s.db.Model(&RelayTarget{}).Where("id=?", target.ID).Update("enabled", false).Error)
+	check(AccessBlockerNoTargets)
+	require.NoError(t, s.db.Model(&RelayTarget{}).Where("id=?", target.ID).Update("enabled", true).Error)
+	policy := ExpertPolicy{TenantID: 1, Kind: "agent", OwnerID: "agent", Mode: "selected", TargetIDs: `["other"]`, Strategy: "inherit", Revision: 1}
+	require.NoError(t, s.db.Create(&policy).Error)
+	check(AccessBlockerNoTargets)
+	require.NoError(t, s.db.Model(&policy).Update("target_ids", `["`+target.ID+`"]`).Error)
+	check("")
+	require.NoError(t, s.db.Model(&policy).Updates(map[string]any{"mode": "disabled", "target_ids": "[]"}).Error)
+	check(AccessBlockerAgentPolicyDisabled)
+	require.NoError(t, s.db.Model(&policy).Updates(map[string]any{"mode": "inherit", "strategy": "local_only"}).Error)
+	check(AccessBlockerLocalOnly)
+	require.NoError(t, s.db.Model(&Connection{}).Where("tenant_id=1 AND account_id=?", scope.AccountID).Update("verified_identity", `{"bot_uid":"different_bot"}`).Error)
+	check(AccessBlockerPreflightFailed)
 }

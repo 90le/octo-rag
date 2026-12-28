@@ -197,6 +197,19 @@ func OctoMessageHasExplicitText(msg *IncomingMessage) bool {
 	if msg.Quote != nil && msg.Quote.FileKey != "" && q == quotedFileOnlyQAContent(msg.Quote.FileName) {
 		return false
 	}
+	if msg.ChatType == ChatTypeDirect && OctoMessageHasAttachment(msg) {
+		if q == msg.FileName || q == msg.FileKey || (msg.Quote != nil &&
+			(q == msg.Quote.FileName || q == msg.Quote.FileKey || q == strings.TrimSpace(msg.Quote.Content))) {
+			return false
+		}
+		// A URL alone (including a list of attachment links) is not a caption.
+		for _, part := range strings.Fields(strings.ToLower(strings.ReplaceAll(q, "[图片]", ""))) {
+			if !strings.HasPrefix(part, "https://") && !strings.HasPrefix(part, "http://") && !strings.HasPrefix(part, "www.") {
+				return true
+			}
+		}
+		return false
+	}
 	return true
 }
 
@@ -327,15 +340,6 @@ func (s *Service) withProductRelayTurn(
 		logger.Warnf(ctx, "[Relay] external relay skipped before dispatch (stage=attachment_gate same_group=0 grant_expired=0 cooldown=0 card_invalid=0 origin_failed=0 policy_disabled=1)")
 		return false
 	}
-	allowDM := false
-	if b.msg.ChatType != ChatTypeGroup {
-		decision, _ := octoRelayAccessDecision(req, false, true)
-		if !decision.Enabled {
-			logger.Warnf(ctx, "[Relay] external relay skipped before dispatch (stage=dm_gate same_group=0 grant_expired=0 cooldown=0 card_invalid=0 origin_failed=0 policy_disabled=1)")
-			return false
-		}
-		allowDM = true
-	}
 	if isOctoConfirmation(ctx) || octoSaveOnly(ctx, imQuestionText(&b.msg)) {
 		return false
 	}
@@ -355,9 +359,18 @@ func (s *Service) withProductRelayTurn(
 	if err != nil {
 		return true
 	}
+	policy := OctoTeamPolicyFor(live)
+	allowDM := policy.AllowsDMExternalRelay()
+	if b.msg.ChatType != ChatTypeGroup {
+		decision, err := octoRelayAccessDecision(req, allowDM, true)
+		if !allowDM || err != nil || !decision.Enabled {
+			logger.Warnf(ctx, "[Relay] external relay skipped before dispatch (stage=dm_gate same_group=0 grant_expired=0 cooldown=0 card_invalid=0 origin_failed=0 policy_disabled=1)")
+			return false
+		}
+	}
 	turnCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	turn := &productRelayTurn{ctx: turnCtx, binding: b, req: req, cancel: cancel, policy: OctoTeamPolicyFor(live)}
+	turn := &productRelayTurn{ctx: turnCtx, binding: b, req: req, cancel: cancel, policy: policy}
 	scope := *req.scope
 	scope.KnowledgeBaseIDs = slices.Clone(scope.KnowledgeBaseIDs)
 	scope.ManageKnowledgeBaseIDs = slices.Clone(scope.ManageKnowledgeBaseIDs)

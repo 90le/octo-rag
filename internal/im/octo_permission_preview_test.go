@@ -3,6 +3,7 @@ package im
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -91,7 +92,7 @@ func TestOctoPermissionPreview(t *testing.T) {
 		require.ElementsMatch(t, []string{"scope_disabled", "agent_disabled"}, result.Restrictions["public_web"])
 		require.Contains(t, result.Restrictions["skills"], "not_configured")
 		if scope == "" {
-			require.Contains(t, result.Restrictions["relay"], "unsupported")
+			require.Contains(t, result.Restrictions["relay"], "channel_disabled")
 		}
 		payload, err := json.Marshal(result)
 		require.NoError(t, err)
@@ -162,4 +163,49 @@ func TestOctoPermissionPreviewRevocationAndUnknown(t *testing.T) {
 	_, err = s.PreviewOctoPermissions(ctx, "by-scope", "scope:child", "employee", false)
 	require.ErrorIs(t, err, ErrWebOwnerForbidden)
 	require.Empty(t, a.replies)
+}
+
+type permissionRelayAdapter struct {
+	*permissionAdapter
+	ProductRelay
+}
+
+func TestPreviewOctoDMExternalRelay(t *testing.T) {
+	ctx, s, adapter := permissionFixture(t)
+	db := s.db
+	require.NoError(t, db.AutoMigrate(&types.CustomAgent{}, &octointegration.ExpertPolicy{}))
+	agent := s.agentService.(*stubIMAgentService).agent
+	require.NoError(t, db.Create(agent).Error)
+	state := s.channels["channel"]
+	check := func(capability, reason string) {
+		t.Helper()
+		out, err := s.PreviewOctoPermissions(ctx, "channel", "", "employee", true)
+		require.NoError(t, err)
+		require.Equal(t, "allowed", out.Decision)
+		require.Equal(t, capability, out.Capabilities["relay"])
+		require.Equal(t, []string{reason}, out.Restrictions["relay"])
+	}
+	set := func(mode string) {
+		t.Helper()
+		require.NoError(t, db.Exec(`UPDATE im_channels SET credentials=json_set(credentials,
+			'$.collaboration',json_object('mode',?,'allow_dm_external_relay',json('true')))`, mode).Error)
+		require.NoError(t, db.First(state.Channel).Error)
+	}
+	check("denied", "channel_disabled")
+	set("off")
+	check("denied", "channel_disabled")
+	set("auto")
+	check("denied", "adapter_unavailable")
+	state.Adapter = &permissionRelayAdapter{adapter, stubProductRelayAdapter{}}
+	check("unknown", "runtime_required")
+	require.NoError(t, db.Create(&octointegration.ExpertPolicy{
+		TenantID: 7, Kind: "agent", OwnerID: "agent", Mode: "disabled", Strategy: "inherit", TargetIDs: "[]", Revision: 1,
+	}).Error)
+	check("denied", "policy_disabled")
+	require.Empty(t, adapter.replies)
+	for n, want := range map[int]string{125: "unknown", 126: "denied"} {
+		scope := &ExecutionScope{ScopeID: "dm:" + strings.Repeat("a", n), KnowledgeBaseIDs: []string{"kb"}}
+		out := previewOctoAgent(state.Channel, agent, scope)
+		require.Equal(t, want, out.Capabilities["relay"])
+	}
 }
