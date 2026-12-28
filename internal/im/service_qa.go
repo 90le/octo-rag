@@ -1373,7 +1373,7 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 		if !ok {
 			return nil
 		}
-		markIMSandboxWriteToolCall(ctx, data.ToolName, data.Arguments)
+		markIMSandboxWriteToolCall(ctx, data)
 		markIMSandboxToolUsed(ctx, data.ToolName, data.Arguments)
 		bufMu.Lock()
 		// The provider may announce a call before it streams a preamble, then
@@ -1425,7 +1425,7 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 		if !ok {
 			return nil
 		}
-		markIMSandboxWriteToolCall(ctx, data.ToolName, nil)
+		markIMSandboxWriteToolResult(ctx, data)
 		if !isToolVisibleToUser(data.ToolName) {
 			return nil
 		}
@@ -1864,14 +1864,14 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 	eventBus := event.NewEventBus()
 	eventBus.On(event.EventAgentToolCall, func(_ context.Context, evt event.Event) error {
 		if data, ok := evt.Data.(event.AgentToolCallData); ok {
-			markIMSandboxWriteToolCall(ctx, data.ToolName, data.Arguments)
+			markIMSandboxWriteToolCall(ctx, data)
 			markIMSandboxToolUsed(ctx, data.ToolName, data.Arguments)
 		}
 		return nil
 	})
 	eventBus.On(event.EventAgentToolResult, func(_ context.Context, evt event.Event) error {
 		if data, ok := evt.Data.(event.AgentToolResultData); ok {
-			markIMSandboxWriteToolCall(ctx, data.ToolName, nil)
+			markIMSandboxWriteToolResult(ctx, data)
 		}
 		return nil
 	})

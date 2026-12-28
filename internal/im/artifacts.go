@@ -9,16 +9,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"net/url"
 	"path"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
 	appservice "github.com/Tencent/WeKnora/internal/application/service"
@@ -36,12 +38,12 @@ type imArtifactCollector interface {
 		uint64,
 		func(string) bool,
 	) (*appservice.IMArtifactSnapshot, error)
-	CollectIM(
+	CollectIMWithSkipped(
 		context.Context,
 		*appservice.IMArtifactSnapshot,
 		string,
 		func(string, bool) appservice.IMArtifactSelection,
-	) (types.MessageArtifacts, error)
+	) (types.MessageArtifacts, int, error)
 	ValidateIM(context.Context, *appservice.IMArtifactSnapshot, bool) error
 }
 
@@ -184,6 +186,11 @@ const (
 	maxIMBundleZipBytes      = 20 << 20
 )
 
+type imSandboxCall struct {
+	toolName string
+	args     map[string]any
+}
+
 type imArtifactTurn struct {
 	outputs                   types.MessageArtifacts
 	uncertain                 bool
@@ -193,6 +200,8 @@ type imArtifactTurn struct {
 	fingerprint               string
 	explicitRequest           bool
 	saveOnly                  bool
+	pendingMu                 sync.Mutex
+	pendingCalls              map[string]imSandboxCall
 	sandboxWriteInvoked       atomic.Bool
 	sandboxOutputWriteInvoked atomic.Bool
 	startErr                  error
@@ -211,6 +220,40 @@ func isIMSandboxWriteTool(toolName string) bool {
 	}
 }
 
+// Shell checks often reference output/ without producing a deliverable.
+// Keep unknown commands conservative, and recognize writes in compound probes.
+func imShellWritesOutput(cmd string) bool {
+	cmd = strings.ReplaceAll(cmd, "2>/dev/null", "")
+	cmd = strings.ReplaceAll(cmd, "2>&1", "")
+	words := strings.FieldsFunc(cmd, func(r rune) bool {
+		return unicode.IsSpace(r) || strings.ContainsRune("\"'<>;|&=()", r)
+	})
+	if len(words) == 0 {
+		return false
+	}
+	hasOutput := false
+	writer := strings.Contains(cmd, ">")
+	for _, word := range words {
+		if word == "/workspace/output" || strings.HasPrefix(word, "/workspace/output/") ||
+			strings.HasPrefix(word, "output/") || strings.HasPrefix(word, "./output/") {
+			hasOutput = true
+		}
+		switch strings.TrimPrefix(strings.TrimPrefix(word, "/usr/bin/"), "/bin/") {
+		case "tee", "cp", "mv", "touch", "mkdir", "rm", "python", "python3", "bash", "sh", "node":
+			writer = true
+		}
+	}
+	if !hasOutput {
+		return false
+	}
+	switch path.Base(words[0]) {
+	case "ls", "stat", "cat", "head", "tail", "wc", "file", "find", "test", "du", "which", "md5sum", "sha256sum":
+		return writer
+	default:
+		return true
+	}
+}
+
 func isIMSandboxOutputWriteArgs(toolName string, args map[string]interface{}) bool {
 	switch toolName {
 	case agenttools.ToolWriteSandboxFile, agenttools.ToolEditSandboxFile:
@@ -223,14 +266,7 @@ func isIMSandboxOutputWriteArgs(toolName string, args map[string]interface{}) bo
 			clean == "output" || strings.HasPrefix(clean, "output/")
 	case agenttools.ToolShellExec, agenttools.ToolShellExecAsync:
 		cmd, _ := args["command"].(string)
-		if cmd == "" {
-			return false
-		}
-		return strings.Contains(cmd, "/workspace/output") ||
-			strings.Contains(cmd, " output/") ||
-			strings.Contains(cmd, ">output/") ||
-			strings.Contains(cmd, "./output/") ||
-			strings.HasPrefix(strings.TrimSpace(cmd), "output/")
+		return imShellWritesOutput(cmd)
 	default:
 		return false
 	}
@@ -239,6 +275,9 @@ func isIMSandboxOutputWriteArgs(toolName string, args map[string]interface{}) bo
 func hasIMSandboxWriteToolStep(steps types.AgentSteps) (sandboxWrite, sandboxOutputWrite bool) {
 	for _, step := range steps {
 		for _, tc := range step.ToolCalls {
+			if tc.Result == nil || !tc.Result.Success {
+				continue
+			}
 			name := tc.ExecutionName()
 			if isIMSandboxWriteTool(name) {
 				sandboxWrite = true
@@ -251,19 +290,36 @@ func hasIMSandboxWriteToolStep(steps types.AgentSteps) (sandboxWrite, sandboxOut
 	return sandboxWrite, sandboxOutputWrite
 }
 
-func markIMSandboxWriteToolCall(ctx context.Context, toolName string, args map[string]interface{}) {
-	write := isIMSandboxWriteTool(toolName)
-	outputWrite := isIMSandboxOutputWriteArgs(toolName, args)
-	if !write && !outputWrite {
+func markIMSandboxWriteToolCall(ctx context.Context, data event.AgentToolCallData) {
+	st := imTurnStateFromContext(ctx)
+	if st == nil || st.artifactTurn == nil || data.ToolCallID == "" || !isIMSandboxWriteTool(data.ToolName) {
 		return
 	}
-	if st := imTurnStateFromContext(ctx); st != nil && st.artifactTurn != nil {
-		if write {
-			st.artifactTurn.sandboxWriteInvoked.Store(true)
-		}
-		if outputWrite {
-			st.artifactTurn.sandboxOutputWriteInvoked.Store(true)
-		}
+	t := st.artifactTurn
+	t.pendingMu.Lock()
+	defer t.pendingMu.Unlock()
+	if t.pendingCalls == nil {
+		t.pendingCalls = make(map[string]imSandboxCall)
+	}
+	t.pendingCalls[data.ToolCallID] = imSandboxCall{toolName: data.ToolName, args: maps.Clone(data.Arguments)}
+}
+
+func markIMSandboxWriteToolResult(ctx context.Context, data event.AgentToolResultData) {
+	st := imTurnStateFromContext(ctx)
+	if st == nil || st.artifactTurn == nil {
+		return
+	}
+	t := st.artifactTurn
+	t.pendingMu.Lock()
+	defer t.pendingMu.Unlock()
+	call, ok := t.pendingCalls[data.ToolCallID]
+	delete(t.pendingCalls, data.ToolCallID)
+	if !ok || !data.Success {
+		return
+	}
+	t.sandboxWriteInvoked.Store(true)
+	if isIMSandboxOutputWriteArgs(call.toolName, call.args) {
+		t.sandboxOutputWriteInvoked.Store(true)
 	}
 }
 
@@ -445,8 +501,17 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 		t = st.artifactTurn
 		saveOnly = st.saveOnly
 	}
-	ok := t != nil
+	scope := imTurnClaimScope(st != nil && st.fileRequest)
+	if t != nil {
+		scope = imTurnClaimScope(t.explicitRequest)
+	}
+	unconfirmed := func() string {
+		return renderIMArtifactAnswer(sanitizeArtifactClaims(answer, scope), nil, false)
+	}
 	if ctx.Err() != nil && !saveOnly {
+		if st != nil && st.octoArtifactGuard {
+			return unconfirmed()
+		}
 		return answer
 	}
 	if saveOnly {
@@ -459,18 +524,17 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 		}
 	}
 	port := s.businessPort()
-	if !ok || t == nil || msg == nil {
+	if t == nil || msg == nil {
 		if st == nil || !st.octoArtifactGuard {
 			return answer
 		}
 		if port.HasDeliveredFile(ctx) {
 			return s.renderConfirmedTextDelivery(ctx, answer)
 		}
-		requested := st != nil && st.fileRequest
 		if imSandboxLink.MatchString(answer) || imBareSandboxLink.MatchString(answer) ||
-			(requested && (imDeliveryClaim.MatchString(answer) || imGenerationClaim.MatchString(answer))) {
+			len(affirmativeArtifactClaims(answer, scope)) > 0 {
 			reportMissingSandboxOutput(ctx)
-			return imUnconfirmedArtifactAnswer(answer) + "\n\n文件未确认生成或发送，请检查工具执行结果后重试。"
+			return unconfirmed() + "\n\n文件未确认生成或发送，请检查工具执行结果后重试。"
 		}
 		return answer
 	}
@@ -491,6 +555,9 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 			}
 		}
 	}
+	hasSandboxLink := imSandboxLink.MatchString(answer) || imBareSandboxLink.MatchString(answer)
+	_, stepOutputWrite := hasIMSandboxWriteToolStep(msg.AgentSteps)
+	succeededOutputWrite := t.sandboxOutputWriteInvoked.Load() || stepOutputWrite
 	if t.startErr != nil || t.authorize(ctx) != nil {
 		if t.saveOnly {
 			return savedOutputAnswer(ctx, msg, true)
@@ -499,13 +566,11 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 		if port.HasDeliveredFile(ctx) {
 			return s.renderConfirmedTextDelivery(ctx, answer)
 		}
-		hasSandboxLink := imSandboxLink.MatchString(answer) || imBareSandboxLink.MatchString(answer)
-		hasDeliveryClaim := imCompoundClaim.MatchString(answer) || imDeliveryClaim.MatchString(answer)
-		if !t.explicitRequest && !hasSandboxLink && !hasDeliveryClaim {
+		if !hasSandboxLink && len(affirmativeArtifactClaims(answer, scope)) == 0 && !succeededOutputWrite {
 			return answer
 		}
 		reportMissingSandboxOutput(ctx)
-		return imUnconfirmedArtifactAnswer(answer) + "\n\n文件发送未完成：无法安全读取本次会话的产物。"
+		return unconfirmed() + "\n\n文件发送未完成：无法安全读取本次会话的产物。"
 	}
 	callCtx := port.WithFileDeliveryExtraCheck(ctx, func(checkCtx context.Context) error {
 		if err := t.authorize(checkCtx); err != nil {
@@ -517,11 +582,10 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 	if principal, ok := port.PrincipalFromContext(ctx); ok {
 		text = principal.MessageText
 	}
-	candidates := imArtifactLinkNames(answer)
 	selected := func(relative string, ambiguous bool) appservice.IMArtifactSelection {
 		name := path.Base(relative)
 		if alreadyDeliveredText[name] {
-			return appservice.IMArtifactNotSelected
+			return appservice.IMArtifactAlreadyHandled
 		}
 		explicit := types.MentionsArtifactName(text, relative)
 		if ambiguous && !strings.Contains(relative, "/") {
@@ -558,7 +622,7 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 	}
 	// The sandbox may not exist until the first command. CollectIM checks the
 	// unpinned case separately; the strict extra check is for actual delivery.
-	artifacts, collectErr := t.collector.CollectIM(ctx, t.snapshot, msg.ID, selected)
+	artifacts, selectedSkippedCurrentTurn, collectErr := t.collector.CollectIMWithSkipped(ctx, t.snapshot, msg.ID, selected)
 	if len(artifacts) == 0 {
 		if t.saveOnly {
 			return savedOutputAnswer(ctx, msg, collectErr != nil)
@@ -567,31 +631,25 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 		if port.HasDeliveredFile(ctx) {
 			return s.renderConfirmedTextDelivery(ctx, answer)
 		}
-		hasSandboxLink := imSandboxLink.MatchString(answer) || imBareSandboxLink.MatchString(answer)
-		hasDeliveryClaim := imCompoundClaim.MatchString(answer) || imDeliveryClaim.MatchString(answer)
-		stepWrite, stepOutputWrite := hasIMSandboxWriteToolStep(msg.AgentSteps)
-		sandboxInvoked := (t.explicitRequest && (t.sandboxWriteInvoked.Load() || stepWrite)) ||
-			t.sandboxOutputWriteInvoked.Load() || stepOutputWrite
-		if collectErr == nil && !hasSandboxLink && !hasDeliveryClaim && !sandboxInvoked {
+		missingOutput := hasSandboxLink || len(affirmativeArtifactClaims(answer, scope)) > 0 ||
+			selectedSkippedCurrentTurn > 0 || (succeededOutputWrite && !imReportsArtifactFailure(answer))
+		if collectErr == nil && !missingOutput {
 			return answer
 		}
 		reportMissingSandboxOutput(ctx)
+		clean := unconfirmed()
 		if collectErr != nil {
-			return imUnconfirmedArtifactAnswer(answer) + "\n\n文件未能收集，请检查文件大小或沙箱状态后重试。"
+			return clean + "\n\n文件未能收集，请检查文件大小或沙箱状态后重试。"
 		}
-		var names []string
-		for name := range candidates {
-			names = append(names, name)
-		}
-		sort.Strings(names)
-		answer = imUnconfirmedArtifactAnswer(answer)
+		names := slices.Sorted(maps.Keys(imArtifactLinkNames(answer)))
 		if len(names) > 0 {
-			return answer + "\n\n未发送文件：未找到可确认属于本轮的目标文件。请重新生成并指定文件名，例如：" + strings.Join(names, "、") + "。"
+			return clean + "\n\n未发送文件：未找到本轮生成的目标文件（" + strings.Join(names, "、") + "），请确认生成结果后重试。"
 		}
-		return answer + "\n\n未发送文件：未找到可确认属于本轮的目标文件，请重新生成并指定文件名。"
+		if selectedSkippedCurrentTurn > 0 {
+			return clean + "\n\n未发送文件：输出目录中存在文件，但与本轮要求的文件名或路径不匹配，请明确目标文件名后重试。"
+		}
+		return clean + "\n\n未发送文件：本轮未检测到可投递的成品文件，请检查生成结果后重试。"
 	}
-	answer = imCompoundClaim.ReplaceAllString(answer, "文件已收集，发送状态待确认")
-	answer = imDeliveryClaim.ReplaceAllString(answer, "文件发送状态待确认")
 	callCtx, err := port.WithCurrentFileDeliveryAuthority(callCtx, true)
 	if err != nil {
 		if t.saveOnly {
@@ -599,7 +657,7 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 		}
 
 		reportMissingSandboxOutput(ctx)
-		return renderIMArtifactAnswer(answer, nil, true) + "\n\n文件发送未完成：当前会话的授权已变化。"
+		return unconfirmed() + "\n\n文件发送未完成：当前会话的授权已变化。"
 	}
 	var single []byte
 	var unverified []string
@@ -631,7 +689,7 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 				return savedOutputAnswer(ctx, msg, true, unverified...)
 			}
 			reportOutput(ctx, OutputProgress{SaveFailed: true})
-			return imUnconfirmedArtifactAnswer(answer) + failed
+			return unconfirmed() + failed
 		}
 		reportOutput(ctx, savedProgress(len(artifacts), t.saveOnly, collectErr != nil))
 	}
@@ -649,11 +707,11 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 	sender, ok := t.req.adapter.(generatedFileSender)
 	if !ok {
 		reportOutput(ctx, OutputProgress{Failed: len(artifacts)})
-		return renderIMArtifactAnswer(answer, nil, true) + "\n\n文件发送未完成：当前渠道不支持附件投递。"
+		return unconfirmed() + "\n\n文件发送未完成：当前渠道不支持附件投递。"
 	}
 	plan, planErr := currentTeamPlan(ctx)
 	if planErr != nil || (plan != nil && (plan.revision != 0 || msg.ID != plan.message)) {
-		return imUnconfirmedArtifactAnswer(answer)
+		return unconfirmed()
 	}
 	sendOne := func(fileName string, data []byte, contentType string) (string, error) {
 		if reporting, ok := sender.(interface {
@@ -762,8 +820,12 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 			}
 		}
 	}
-	if len(failed) > 0 || len(unknown) > 0 || collectErr != nil {
-		answer = imDeliveryClaim.ReplaceAllString(answer, "文件发送状态待确认")
+	// Only the receipt below can assert delivery. Preserve truthful generation
+	// claims when delivery succeeded, but never leave them on a zero-send turn.
+	if len(sent) == 0 {
+		answer = sanitizeArtifactClaims(answer, scope)
+	} else {
+		answer = sanitizeArtifactClaims(answer, imDeliveryOnly)
 	}
 	if len(sent) > 0 {
 		for range sentDisplay {
@@ -873,20 +935,165 @@ func renderConfirmedTextDeliveryWithPort(ctx context.Context, port OctoBusinessP
 	return renderIMArtifactAnswer(answer, nil, false)
 }
 
-func imUnconfirmedArtifactAnswer(answer string) string {
-	answer = imCompoundClaim.ReplaceAllString(answer, "生成和发送状态未确认")
-	return renderIMArtifactAnswer(imGenerationClaim.ReplaceAllString(answer, "生成状态未确认"), nil, true)
+func imContainsPhrase(text string, phrases ...string) bool {
+	for _, phrase := range phrases {
+		if strings.Contains(text, phrase) {
+			return true
+		}
+	}
+	return false
 }
 
-// Only an exact, path-free sandbox link can nominate a current-turn output.
-// The collector still resolves it inside the authorized session's output tree.
+func imReportsArtifactFailure(answer string) bool {
+	if imContainsPhrase(answer, "做不到", "没有文件读写", "没有写入权限", "没有文件写入权限") {
+		return true
+	}
+	// Tie the failure to a file operation. An unrelated error or a clean
+	// diagnostic ("未发现异常") says nothing about the missing output.
+	for _, action := range []string{"生成", "制作", "创建", "写入", "保存", "导出", "编辑", "发送", "投递", "提供", "产出"} {
+		if imContainsPhrase(answer, action+"失败", "无法"+action, "不能"+action, "未能"+action,
+			"未"+action, "没有"+action, "没能"+action, "未能成功"+action, "未成功"+action, "不支持"+action) {
+			return true
+		}
+	}
+	return false
+}
+
+func imHasDeliverableCue(clause string) bool {
+	return imContainsPhrase(strings.ToLower(clause), "文件", "附件", "文档", "报告", "表格", "幻灯片",
+		"ppt", "pdf", "html", "markdown", ".md", ".docx", ".xlsx", ".zip", ".csv", ".txt",
+		"压缩包", "图表", "图片", "音频", "视频", "成品", "产物")
+}
+
+const imClaimBoundaries = "，。！？；\n,!;?"
+
+func imClaimQualified(prefix string) bool {
+	start := len(prefix)
+	for n := 0; n < 16 && start > 0; n++ {
+		r, size := utf8.DecodeLastRuneInString(prefix[:start])
+		if strings.ContainsRune(imClaimBoundaries, r) {
+			break
+		}
+		start -= size
+	}
+	// 未 and 没 include longer forms such as 尚未, 未能 and 没有.
+	return imContainsPhrase(prefix[start:], "未", "没", "无法", "不能", "不可", "并非", "不是",
+		"不会", "不代表", "做不到", "是否", "如果", "若", "假如")
+}
+
+type imClaimMatch struct {
+	start, end  int
+	replacement string
+}
+
+type imClaimScope uint8
+
+const (
+	imDeliveryOnly imClaimScope = iota
+	imFileGeneration
+	imAllGeneration
+)
+
+func imTurnClaimScope(explicitRequest bool) imClaimScope {
+	if explicitRequest {
+		return imAllGeneration
+	}
+	return imFileGeneration
+}
+
+// Resolve overlaps on the original text. A compound claim takes precedence
+// over the shorter generation or delivery phrase nested inside it.
+func affirmativeArtifactClaims(answer string, scope imClaimScope) []imClaimMatch {
+	var claims []imClaimMatch
+	add := func(matches [][]int, replacement string) {
+		for _, m := range matches {
+			claims = append(claims, imClaimMatch{m[0], m[1], replacement})
+		}
+	}
+	add(imCompoundClaim.FindAllStringIndex(answer, -1), "生成和发送状态未确认")
+	add(imDeliveryClaim.FindAllStringIndex(answer, -1), "文件发送状态待确认")
+	if scope != imDeliveryOnly {
+		clauseEnd := 0
+		var hasDeliverable bool
+		for _, m := range imGenerationClaim.FindAllStringIndex(answer, -1) {
+			start, end := m[0], m[1]
+			phrase := answer[start:end]
+			generic := strings.HasPrefix(phrase, "已") && (strings.HasSuffix(phrase, "完成") || strings.HasSuffix(phrase, "做好"))
+			if generic || scope == imFileGeneration {
+				if start >= clauseEnd {
+					left := max(0, strings.LastIndexAny(answer[:start], imClaimBoundaries))
+					clauseEnd = len(answer)
+					if i := strings.IndexAny(answer[end:], imClaimBoundaries); i >= 0 {
+						clauseEnd = end + i
+					}
+					hasDeliverable = imHasDeliverableCue(answer[left:clauseEnd])
+				}
+				if !hasDeliverable {
+					continue
+				}
+			}
+			claims = append(claims, imClaimMatch{start, end, "生成状态未确认"})
+		}
+	}
+	slices.SortFunc(claims, func(a, b imClaimMatch) int {
+		if a.start != b.start {
+			return a.start - b.start
+		}
+		return b.end - a.end
+	})
+	affirmative := claims[:0]
+	last := 0
+	for _, claim := range claims {
+		if claim.start < last {
+			continue
+		}
+		last = claim.end
+		if !imClaimQualified(answer[:claim.start]) {
+			affirmative = append(affirmative, claim)
+		}
+	}
+	return affirmative
+}
+
+func hasAffirmativeArtifactClaim(answer string, includeGeneration bool) bool {
+	scope := imDeliveryOnly
+	if includeGeneration {
+		scope = imAllGeneration
+	}
+	return len(affirmativeArtifactClaims(answer, scope)) > 0
+}
+
+func sanitizeArtifactClaims(answer string, scope imClaimScope) string {
+	var result strings.Builder
+	last := 0
+	for _, claim := range affirmativeArtifactClaims(answer, scope) {
+		result.WriteString(answer[last:claim.start])
+		result.WriteString(claim.replacement)
+		last = claim.end
+	}
+	if last == 0 {
+		return answer
+	}
+	result.WriteString(answer[last:])
+	return result.String()
+}
+
+func sanitizeAffirmativeArtifactClaims(answer string) string {
+	return sanitizeArtifactClaims(answer, imAllGeneration)
+}
+
+func imUnconfirmedArtifactAnswer(answer string) string {
+	return renderIMArtifactAnswer(answer, nil, true)
+}
+
+// Only display safe, path-free names in the missing-file notice.
 func imArtifactLinkNames(answer string) map[string]bool {
 	names := map[string]bool{}
-	for _, parts := range imSandboxLink.FindAllStringSubmatch(answer, -1) {
-		name, err := url.PathUnescape(strings.TrimSpace(parts[2]))
+	addName := func(raw string) {
+		name, err := url.PathUnescape(strings.TrimSpace(raw))
 		if err != nil || name == "" || name == "." || name == ".." ||
-			name != path.Base(name) || len(name) > 255 || strings.ContainsAny(name, "\\/") {
-			continue
+			name != path.Base(name) || len(name) > 255 || strings.ContainsAny(name, "\\/:") {
+			return
 		}
 		unsafe := false
 		for _, r := range name {
@@ -896,7 +1103,38 @@ func imArtifactLinkNames(answer string) map[string]bool {
 			names[name] = true
 		}
 	}
+	for _, parts := range imSandboxLink.FindAllStringSubmatch(answer, -1) {
+		addName(parts[2])
+	}
+	replaceBareSandboxLinks(imSandboxLink.ReplaceAllString(answer, ""), addName)
 	return names
+}
+
+// A bare URL may run directly into Chinese punctuation and the next clause.
+// Keep that prose intact, and use the same URL boundary for the footer.
+func replaceBareSandboxLinks(answer string, addName func(string)) string {
+	var out strings.Builder
+	for {
+		m := imBareSandboxLink.FindStringIndex(answer)
+		if m == nil {
+			if out.Len() == 0 {
+				return answer
+			}
+			out.WriteString(answer)
+			break
+		}
+		start, end := m[0], m[1]
+		if i := strings.IndexAny(answer[start:end], "，。！？；、"); i >= 0 {
+			end = start + i
+		}
+		if addName != nil {
+			addName(strings.TrimRight(answer[start+len("sandbox:"):end], ".,!?;"))
+		}
+		out.WriteString(answer[:start])
+		out.WriteString("文件地址不可用")
+		answer = answer[end:]
+	}
+	return out.String()
 }
 
 func imTemporaryArtifact(relative string) bool {
@@ -920,7 +1158,7 @@ func renderDeliveredArtifactNames(answer string, sent []string) string {
 // A nil name list removes all sandbox links without claiming they were sent.
 func renderIMArtifactAnswer(answer string, names []string, uncertain bool) string {
 	if uncertain {
-		answer = imDeliveryClaim.ReplaceAllString(answer, "文件发送状态待确认")
+		answer = sanitizeAffirmativeArtifactClaims(answer)
 	}
 	allowed := make(map[string]bool, len(names))
 	for _, name := range names {
@@ -945,7 +1183,7 @@ func renderIMArtifactAnswer(answer string, names []string, uncertain bool) strin
 	}
 	result.WriteString(answer[last:])
 	if names == nil {
-		return imBareSandboxLink.ReplaceAllString(result.String(), "文件地址不可用")
+		return replaceBareSandboxLinks(result.String(), nil)
 	}
 	return result.String()
 }

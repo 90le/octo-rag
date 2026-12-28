@@ -240,13 +240,14 @@ func (f *fakeIMArtifactCollector) SnapshotIM(
 	return &appservice.IMArtifactSnapshot{}, nil
 }
 
-func (f *fakeIMArtifactCollector) CollectIM(
+func (f *fakeIMArtifactCollector) CollectIMWithSkipped(
 	_ context.Context,
 	_ *appservice.IMArtifactSnapshot,
 	_ string,
 	selected func(string, bool) appservice.IMArtifactSelection,
-) (types.MessageArtifacts, error) {
+) (types.MessageArtifacts, int, error) {
 	f.collects++
+	skipped := 0
 	counts := map[string]int{}
 	for _, artifact := range f.artifacts {
 		counts[artifact.FileName]++
@@ -257,11 +258,14 @@ func (f *fakeIMArtifactCollector) CollectIM(
 		if relative == "" {
 			relative = artifact.FileName
 		}
-		if selected(relative, counts[artifact.FileName] > 1) != appservice.IMArtifactNotSelected {
+		switch selected(relative, counts[artifact.FileName] > 1) {
+		case appservice.IMArtifactExplicit, appservice.IMArtifactCurrentTurn:
 			result = append(result, artifact)
+		case appservice.IMArtifactNotSelected:
+			skipped++
 		}
 	}
-	return result, f.err
+	return result, skipped, f.err
 }
 
 func (f *fakeIMArtifactCollector) ValidateIM(context.Context, *appservice.IMArtifactSnapshot, bool) error {
@@ -293,6 +297,7 @@ type artifactTestAdapter struct {
 	sent        []string
 	data        [][]byte
 	fail        string
+	failErr     error
 	packageName string
 }
 
@@ -315,6 +320,9 @@ func (a *artifactTestAdapter) SendGeneratedFile(
 		return err
 	}
 	if name == a.fail {
+		if a.failErr != nil {
+			return a.failErr
+		}
 		return errors.New("send failed")
 	}
 	a.sent = append(a.sent, name)
@@ -488,16 +496,22 @@ func TestIMArtifactTurnRechecksScopeAndContent(t *testing.T) {
 	ctx := s.businessContext(context.Background(), req, scope)
 	ctx = imArtifactTestGrant(ctx)
 	ctx = s.beginIMArtifactTurn(ctx, req)
-	answer := s.finishIMArtifactTurn(ctx, &types.Message{ID: "answer"}, "答复")
+	answer := s.finishIMArtifactTurn(ctx, &types.Message{ID: "answer"}, "未成功发送文件。已生成 [下载](sandbox:file.txt)")
 	require.Contains(t, answer, "文件发送失败")
+	require.Contains(t, answer, "未成功发送文件。")
+	require.NotContains(t, answer, "已生成")
+	require.NotContains(t, answer, "sandbox:")
 	require.Empty(t, adapter.sent, "changed bytes must never leave the workspace")
 
 	ctx = s.businessContext(context.Background(), req, scope)
 	ctx = imArtifactTestGrant(ctx)
 	ctx = s.beginIMArtifactTurn(ctx, req)
 	scope.AllowFileDelivery = false
-	answer = s.finishIMArtifactTurn(ctx, &types.Message{ID: "answer-2"}, "答复")
-	require.True(t, strings.Contains(answer, "未完成"))
+	answer = s.finishIMArtifactTurn(ctx, &types.Message{ID: "answer-2"}, "未能成功生成文件。")
+	require.Equal(t, "未能成功生成文件。", answer)
+	answer = s.finishIMArtifactTurn(ctx, &types.Message{ID: "answer-3"}, "已生成文件。")
+	require.Contains(t, answer, "文件发送未完成")
+	require.NotContains(t, answer, "已生成")
 	require.Equal(t, 1, collector.collects, "revocation must prevent collection")
 	require.Empty(t, adapter.sent)
 }
@@ -920,6 +934,11 @@ func TestIMOpenEndedFifteenFileTypesDeliversAllFifteenInBundleZip(t *testing.T) 
 	}
 }
 
+const (
+	missingOutputFooter    = "未发送文件：本轮未检测到可投递的成品文件，请检查生成结果后重试。"
+	mismatchedOutputFooter = "未发送文件：输出目录中存在文件，但与本轮要求的文件名或路径不匹配，请明确目标文件名后重试。"
+)
+
 func TestArtifactMissingFooterSkippedOnPureTextClarification(t *testing.T) {
 	newSetup := func(query string, collectorErr error) (*Service, *qaRequest, *artifactTestAdapter, context.Context) {
 		scope := &ExecutionScope{
@@ -950,6 +969,27 @@ func TestArtifactMissingFooterSkippedOnPureTextClarification(t *testing.T) {
 	}
 
 	const fileQuery = "请帮我整理这份文档并生成 .md 文件发送给我"
+
+	t.Run("confirmation is not evidence of delivery", func(t *testing.T) {
+		const reply = "已确认文件已发送，请查收。"
+		for _, sendFailed := range []bool{false, true} {
+			s, _, adapter, ctx := newSetup("请生成并发送 a.pdf", nil)
+			want := missingOutputFooter
+			if sendFailed {
+				data := []byte("report")
+				file := makeTestArtifact("a.pdf", data)
+				s.artifactCollector.(*fakeIMArtifactCollector).artifacts = types.MessageArtifacts{file}
+				s.defaultFileSvc = &memoryIMArtifactFiles{files: map[string][]byte{file.URL: data}}
+				adapter.fail, adapter.failErr = file.FileName, teamFileFailure{}
+				want = "文件发送失败：a.pdf。"
+			}
+			got := s.finishIMArtifactTurn(ctx, &types.Message{ID: "answer"}, reply)
+			require.NotContains(t, got, "已发送")
+			require.Contains(t, got, "文件发送状态待确认")
+			require.Contains(t, got, want)
+			require.Empty(t, adapter.sent)
+		}
+	})
 
 	t.Run("pure text clarification skips missing-file footer", func(t *testing.T) {
 		s, _, adapter, ctx := newSetup(fileQuery, nil)
@@ -1015,7 +1055,7 @@ func TestArtifactMissingFooterSkippedOnPureTextClarification(t *testing.T) {
 		} {
 			s, _, _, ctx := newSetup(fileQuery, nil)
 			got := s.finishIMArtifactTurn(ctx, &types.Message{ID: "answer"}, reply)
-			require.Contains(t, got, "未发送文件：未找到可确认属于本轮的目标文件")
+			require.Contains(t, got, "未发送文件：未找到本轮生成的目标文件（report.md），请确认生成结果后重试。")
 			require.NotContains(t, got, "sandbox:")
 		}
 	})
@@ -1028,102 +1068,105 @@ func TestArtifactMissingFooterSkippedOnPureTextClarification(t *testing.T) {
 		} {
 			s, _, _, ctx := newSetup(fileQuery, nil)
 			got := s.finishIMArtifactTurn(ctx, &types.Message{ID: "answer"}, reply)
-			require.Contains(t, got, "未发送文件：未找到可确认属于本轮的目标文件")
+			require.Contains(t, got, missingOutputFooter)
 			require.NotContains(t, got, "已发送")
 		}
 	})
 
-	t.Run("trigger c: sandbox write tool invoked with empty output preserves missing-file footer", func(t *testing.T) {
-		for _, toolName := range []string{
-			agenttools.ToolWriteSandboxFile,
-			agenttools.ToolEditSandboxFile,
-			agenttools.ToolShellExec,
-			agenttools.ToolShellExecAsync,
-			agenttools.ToolExecuteApprovedSkill,
+	t.Run("only successful output writes trigger a warning in both QA modes and step fallback", func(t *testing.T) {
+		success := &types.ToolResult{Success: true}
+		failed := &types.ToolResult{Success: false}
+		output := map[string]any{"path": "/workspace/output/summary.md"}
+		write := map[string]any{"command": "echo report > /workspace/output/report.md"}
+		probe := map[string]any{"command": "ls -la /workspace/output/"}
+		for _, tc := range []struct {
+			name, tool string
+			args       map[string]any
+			result     *types.ToolResult
+			reply      string
+			warn       bool
+		}{
+			{"pending", agenttools.ToolWriteSandboxFile, output, nil, "脚本已执行。", false},
+			{"write", agenttools.ToolWriteSandboxFile, output, success, "脚本已执行。", true},
+			{"edit", agenttools.ToolEditSandboxFile, output, success, "脚本已执行。", true},
+			{"shell", agenttools.ToolShellExec, write, success, "脚本已执行。", true},
+			{"async", agenttools.ToolShellExecAsync, write, success, "脚本已执行。", true},
+			{"skill", agenttools.ToolExecuteApprovedSkill, nil, success, "脚本已执行。", false},
+			{"other path", agenttools.ToolWriteSandboxFile, map[string]any{"path": "tmp/a.md"}, success, "脚本已执行。", false},
+			{"probe", agenttools.ToolShellExec, probe, success, "目录为空。", false},
+			{"refusal", agenttools.ToolShellExec, probe, success, "已完成环境检查，无法生成 PDF。", false},
+			{"failed shell", agenttools.ToolShellExec, write, failed, "未能成功生成 PDF。", false},
+			{"failed write", agenttools.ToolWriteSandboxFile, output, failed, "文件写入失败。", false},
+			{"failed without explanation", agenttools.ToolWriteSandboxFile, output, failed, "操作结束。", false},
+			{"no abnormality", agenttools.ToolShellExec, write, success, "脚本执行完毕，未发现异常。", true},
+			{"unrelated failure", agenttools.ToolShellExec, write, success, "脚本执行完毕，读取日志失败。", true},
+			{"explicit refusal", agenttools.ToolShellExec, write, success, "没有文件读写权限。", false},
+			{"successful tool reports failure", agenttools.ToolShellExec, write, success, "未能成功生成 PDF。", false},
 		} {
-			for _, stream := range []bool{false, true} {
-				s, req, _, ctx := newSetup(fileQuery, nil)
-				reply := "脚本已执行完毕。"
-				s.sessionService = &exitSessionService{run: func(runCtx context.Context, bus *event.EventBus) error {
-					require.NoError(t, bus.EmitAndWait(runCtx, event.Event{
-						Type: event.EventAgentToolCall,
-						Data: event.AgentToolCallData{ToolCallID: "call-1", ToolName: toolName},
-					}))
-					require.NoError(t, bus.Emit(runCtx, event.Event{
-						Type: event.EventAgentFinalAnswer,
-						Data: event.AgentFinalAnswerData{Content: reply, Done: true},
-					}))
-					return bus.EmitAndWait(runCtx, event.Event{
-						Type: event.EventAgentComplete,
-						Data: event.AgentCompleteData{FinalAnswer: reply},
-					})
-				}}
-				if stream {
-					streamAdapter := &struct {
-						*fullOutputAdapter
-						*artifactTestAdapter
-					}{
-						fullOutputAdapter:   &fullOutputAdapter{order: &fullOutputOrder{}},
-						artifactTestAdapter: req.adapter.(*artifactTestAdapter),
-					}
-					err := s.handleMessageStream(
-						ctx, req.msg, req.session, req.agent, nil, nil, nil, streamAdapter, streamAdapter, "u", nil,
-					)
-					require.NoError(t, err)
-					require.Contains(t, streamAdapter.finalContent, "未发送文件：未找到可确认属于本轮的目标文件", toolName)
-				} else {
-					got, err := s.runQA(ctx, req.session, req.msg.Content, req.agent, nil, nil, nil, "u", nil)
-					require.NoError(t, err)
-					require.Contains(t, got, "未发送文件：未找到可确认属于本轮的目标文件", toolName)
+			t.Run(tc.name, func(t *testing.T) {
+				want := tc.reply
+				if tc.warn {
+					want += "\n\n" + missingOutputFooter
 				}
-			}
-
-			// Also verify AgentSteps fallback when EventAgentComplete carries steps directly.
-			s, _, _, ctx := newSetup(fileQuery, nil)
-			msg := &types.Message{
-				ID: "answer",
-				AgentSteps: types.AgentSteps{{
-					ToolCalls: []types.ToolCall{{ID: "tc-1", Name: toolName}},
-				}},
-			}
-			got := s.finishIMArtifactTurn(ctx, msg, "脚本已执行完毕。")
-			require.Contains(t, got, "未发送文件：未找到可确认属于本轮的目标文件", toolName)
+				for _, stream := range []bool{false, true} {
+					s, req, adapter, ctx := newSetup(fileQuery, nil)
+					s.sessionService = &exitSessionService{run: func(runCtx context.Context, bus *event.EventBus) error {
+						require.NoError(t, bus.EmitAndWait(runCtx, event.Event{
+							Type: event.EventAgentToolCall,
+							Data: event.AgentToolCallData{ToolCallID: "call-1", ToolName: tc.tool, Arguments: tc.args},
+						}))
+						if tc.result != nil {
+							require.NoError(t, bus.EmitAndWait(runCtx, event.Event{
+								Type: event.EventAgentToolResult,
+								Data: event.AgentToolResultData{ToolCallID: "call-1", ToolName: tc.tool, Success: tc.result.Success},
+							}))
+						}
+						require.NoError(t, bus.Emit(runCtx, event.Event{
+							Type: event.EventAgentFinalAnswer,
+							Data: event.AgentFinalAnswerData{Content: tc.reply, Done: true},
+						}))
+						return bus.EmitAndWait(runCtx, event.Event{
+							Type: event.EventAgentComplete,
+							Data: event.AgentCompleteData{FinalAnswer: tc.reply},
+						})
+					}}
+					if stream {
+						out := &struct {
+							*fullOutputAdapter
+							*artifactTestAdapter
+						}{&fullOutputAdapter{order: &fullOutputOrder{}}, adapter}
+						err := s.handleMessageStream(ctx, req.msg, req.session, req.agent, nil, nil, nil, out, out, "u", nil)
+						require.NoError(t, err)
+						require.Equal(t, want, out.finalContent)
+					} else {
+						got, err := s.runQA(ctx, req.session, req.msg.Content, req.agent, nil, nil, nil, "u", nil)
+						require.NoError(t, err)
+						require.Equal(t, want, got)
+					}
+				}
+				s, _, _, ctx := newSetup(fileQuery, nil)
+				msg := &types.Message{ID: "answer", AgentSteps: types.AgentSteps{{
+					ToolCalls: []types.ToolCall{{ID: "tc-1", Name: tc.tool, Args: tc.args, Result: tc.result}},
+				}}}
+				require.Equal(t, want, s.finishIMArtifactTurn(ctx, msg, tc.reply))
+			})
 		}
+	})
 
-		// Non-file-delivery shell_exec stays clean, while direct write to /workspace/output/ warns.
-		s, req, _, ctx := newSetup("帮我检查沙箱 python 版本", nil)
-		s.sessionService = &exitSessionService{run: func(runCtx context.Context, bus *event.EventBus) error {
-			require.NoError(t, bus.EmitAndWait(runCtx, event.Event{
-				Type: event.EventAgentToolCall,
-				Data: event.AgentToolCallData{ToolCallID: "call-1", ToolName: agenttools.ToolShellExec},
-			}))
-			return bus.EmitAndWait(runCtx, event.Event{
-				Type: event.EventAgentComplete,
-				Data: event.AgentCompleteData{FinalAnswer: "Python 3.13"},
-			})
-		}}
-		got, err := s.runQA(ctx, req.session, req.msg.Content, req.agent, nil, nil, nil, "u", nil)
-		require.NoError(t, err)
-		require.Equal(t, "Python 3.13", got)
-
-		s2, req2, _, ctx2 := newSetup("帮我检查沙箱 python 版本", nil)
-		s2.sessionService = &exitSessionService{run: func(runCtx context.Context, bus *event.EventBus) error {
-			require.NoError(t, bus.EmitAndWait(runCtx, event.Event{
-				Type: event.EventAgentToolCall,
-				Data: event.AgentToolCallData{
-					ToolCallID: "call-1",
-					ToolName:   agenttools.ToolWriteSandboxFile,
-					Arguments:  map[string]any{"path": "/workspace/output/summary.md"},
-				},
-			}))
-			return bus.EmitAndWait(runCtx, event.Event{
-				Type: event.EventAgentComplete,
-				Data: event.AgentCompleteData{FinalAnswer: "已处理完成。"},
-			})
-		}}
-		got2, err := s2.runQA(ctx2, req2.session, req2.msg.Content, req2.agent, nil, nil, nil, "u", nil)
-		require.NoError(t, err)
-		require.Contains(t, got2, "未发送文件：未找到可确认属于本轮的目标文件")
+	t.Run("skipped current outputs and link precedence", func(t *testing.T) {
+		for _, files := range []types.MessageArtifacts{
+			{{FileName: "a.pdf", SourcePath: "/workspace/output/x/a.pdf"}, {FileName: "a.pdf", SourcePath: "/workspace/output/y/a.pdf"}},
+			{{FileName: "a.pdf", SourcePath: "/workspace/output/tmp/a.pdf"}},
+			{{FileName: "other.pdf"}},
+		} {
+			s, _, adapter, ctx := newSetup("请发送 a.pdf", nil)
+			s.artifactCollector.(*fakeIMArtifactCollector).artifacts = files
+			got := s.finishIMArtifactTurn(ctx, &types.Message{ID: "answer"}, "说明")
+			require.Equal(t, "说明\n\n"+mismatchedOutputFooter, got)
+			got = s.finishIMArtifactTurn(ctx, &types.Message{ID: "answer"}, "未能成功生成 PDF。[下载](sandbox:a.pdf)")
+			require.Equal(t, "未能成功生成 PDF。a.pdf\n\n未发送文件：未找到本轮生成的目标文件（a.pdf），请确认生成结果后重试。", got)
+			require.Empty(t, adapter.sent)
+		}
 	})
 
 	t.Run("trigger d: collectErr preserves error footer", func(t *testing.T) {
