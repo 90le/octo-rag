@@ -398,6 +398,8 @@ const (
 	IMArtifactNotSelected IMArtifactSelection = iota
 	IMArtifactExplicit
 	IMArtifactCurrentTurn
+	// IMArtifactAlreadyHandled excludes duplicate delivery attempts from mismatch notices.
+	IMArtifactAlreadyHandled
 )
 
 // SnapshotIM records the session's pin and output layout before the turn. A
@@ -529,42 +531,62 @@ func (c *ArtifactCollector) CollectIM(
 	ctx context.Context, snapshot *IMArtifactSnapshot, messageID string,
 	selected func(string, bool) IMArtifactSelection,
 ) (types.MessageArtifacts, error) {
+	artifacts, _, err := c.CollectIMWithSkipped(ctx, snapshot, messageID, selected)
+	return artifacts, err
+}
+
+// CollectIMWithSkipped also counts unselected outputs new or modified since
+// the snapshot, without disclosing their names or changing delivery eligibility.
+func (c *ArtifactCollector) CollectIMWithSkipped(
+	ctx context.Context, snapshot *IMArtifactSnapshot, messageID string,
+	selected func(string, bool) IMArtifactSelection,
+) (types.MessageArtifacts, int, error) {
 	if c == nil || c.pinner == nil || snapshot == nil || messageID == "" || selected == nil {
-		return nil, errors.New("im artifact snapshot unavailable")
+		return nil, 0, errors.New("im artifact snapshot unavailable")
 	}
 	if err := c.ValidateIM(ctx, snapshot, true); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	pin, err := c.pinner.Read(ctx, snapshot.sessionID)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if pin.IsZero() && !snapshot.hadPin {
-		return nil, nil
+		return nil, 0, nil
 	}
 	if err := c.ValidateIM(ctx, snapshot, false); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if pin.ConfigID != snapshot.configID || pin.TenantOr(snapshot.sessionTenantID) != snapshot.configTenantID {
-		return nil, errors.New("im sandbox pin changed during the turn")
+		return nil, 0, errors.New("im sandbox pin changed during the turn")
 	}
 	dir, skip := c.CollectTarget(ctx, snapshot.sessionID)
 	if skip {
-		return nil, errors.New("im sandbox output directory unavailable")
+		return nil, 0, errors.New("im sandbox output directory unavailable")
 	}
 	if dir == "" {
 		dir = skills.ArtifactOutputDir()
 	}
 	dir = path.Clean(dir)
 	if snapshot.hadPin && snapshot.dir != dir {
-		return nil, errors.New("im sandbox output directory changed during the turn")
+		return nil, 0, errors.New("im sandbox output directory changed during the turn")
 	}
+	skipped := 0
 	approved := func(entry sandbox.RemoteDirEntry, ambiguous bool) IMArtifactSelection {
 		if !validIMArtifactEntry(dir, entry) {
 			return IMArtifactNotSelected
 		}
 		relative := strings.TrimPrefix(entry.Path, dir+"/")
-		return selected(relative, ambiguous)
+		selection := selected(relative, ambiguous)
+		if selection == IMArtifactNotSelected {
+			// Never read unselected files. Use the same metadata comparison as
+			// current-turn verification without a content baseline.
+			prev, exists := snapshot.entries[entry.Path]
+			if !exists || prev.entry.Size != entry.Size || !prev.entry.ModTime.Equal(entry.ModTime) {
+				skipped++
+			}
+		}
+		return selection
 	}
 	changed := func(entry sandbox.RemoteDirEntry, data []byte) (bool, error) {
 		previous, exists := snapshot.entries[entry.Path]
@@ -595,9 +617,9 @@ func (c *ArtifactCollector) CollectIM(
 	current, err := c.pinner.Read(ctx, snapshot.sessionID)
 	if err != nil || c.ValidateIM(ctx, snapshot, false) != nil || current.ConfigID != snapshot.configID ||
 		current.TenantOr(snapshot.sessionTenantID) != snapshot.configTenantID {
-		return nil, errors.New("im sandbox pin changed while collecting artifacts")
+		return nil, 0, errors.New("im sandbox pin changed while collecting artifacts")
 	}
-	return artifacts, collectErr
+	return artifacts, skipped, collectErr
 }
 
 // StageIM reads selected current-turn outputs without persisting them or
