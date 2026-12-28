@@ -311,7 +311,7 @@ func TestGatewayTransportBoundedEviction(t *testing.T) {
 
 func TestGatewayTransportEvictionPreservesInFlightResponse(t *testing.T) {
 	release := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		w.(http.Flusher).Flush()
 		<-release
@@ -326,7 +326,7 @@ func TestGatewayTransportEvictionPreservesInFlightResponse(t *testing.T) {
 	client := http.Client{Transport: tr, Timeout: 5 * time.Second}
 	resp, err := client.Get(server.URL)
 	require.NoError(t, err)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	pool.CloseIdleConnections()
 	pool.data[target].lastUsed = time.Now().Add(-gatewayTransportTTL)
 	require.NotSame(t, tr, pool.dataTransport(target))

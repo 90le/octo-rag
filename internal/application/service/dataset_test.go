@@ -10,7 +10,7 @@ import (
 
 func TestDefaultDatasetMissingSamples(t *testing.T) {
 	t.Chdir(t.TempDir())
-	_, err := DefaultDataset()
+	_, err := defaultDataset()
 	require.ErrorIs(t, err, fs.ErrNotExist)
 	svc := NewDatasetService()
 	rows, err := svc.GetDatasetByID(t.Context(), "default")

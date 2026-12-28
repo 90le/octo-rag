@@ -42,7 +42,7 @@ func (d *DatasetService) GetDatasetByID(ctx context.Context, datasetID string) (
 	logger.Info(ctx, "Start getting dataset by ID")
 	logger.Infof(ctx, "Getting dataset with ID: %s", datasetID)
 
-	dataset, err := DefaultDataset()
+	dataset, err := defaultDataset()
 	if err != nil {
 		return nil, fmt.Errorf("load default dataset: %w", err)
 	}
@@ -53,8 +53,8 @@ func (d *DatasetService) GetDatasetByID(ctx context.Context, datasetID string) (
 	return qaPairs, nil
 }
 
-// DefaultDataset loads and initializes the default dataset from parquet files
-func DefaultDataset() (dataset, error) {
+// defaultDataset loads and initializes the default dataset from parquet files.
+func defaultDataset() (dataset, error) {
 	datasetDir := "./dataset/samples"
 	queries, err := loadParquet[TextInfo](fmt.Sprintf("%s/queries.parquet", datasetDir))
 	if err != nil {

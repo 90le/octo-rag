@@ -368,22 +368,28 @@ func (e *EvaluationService) Evaluation(ctx context.Context,
 		logger.Infof(newCtx, "Background evaluation started for task ID: %s", taskID)
 
 		// Update task status to running
-		e.evaluationMemoryStorage.update(taskID, func(d *types.EvaluationDetail) { d.Task.Status = types.EvaluationStatueRunning })
+		if err := e.evaluationMemoryStorage.update(taskID, func(d *types.EvaluationDetail) { d.Task.Status = types.EvaluationStatueRunning }); err != nil {
+			logger.Warnf(newCtx, "Failed to update evaluation task status to running: %v, task ID: %s", err, taskID)
+		}
 		logger.Info(newCtx, "Evaluation task status set to running")
 
 		// Execute actual evaluation
 		if err := e.EvalDataset(newCtx, detail, knowledgeBaseID); err != nil {
-			e.evaluationMemoryStorage.update(taskID, func(d *types.EvaluationDetail) {
+			if updateErr := e.evaluationMemoryStorage.update(taskID, func(d *types.EvaluationDetail) {
 				d.Task.Status = types.EvaluationStatueFailed
 				d.Task.ErrMsg = err.Error()
-			})
+			}); updateErr != nil {
+				logger.Warnf(newCtx, "Failed to record evaluation failure state: %v, task ID: %s", updateErr, taskID)
+			}
 			logger.Errorf(newCtx, "Evaluation task failed: %v, task ID: %s", err, taskID)
 			return
 		}
 
 		// Mark task as completed successfully
 		logger.Infof(newCtx, "Evaluation task completed successfully, task ID: %s", taskID)
-		e.evaluationMemoryStorage.update(taskID, func(d *types.EvaluationDetail) { d.Task.Status = types.EvaluationStatueSuccess })
+		if err := e.evaluationMemoryStorage.update(taskID, func(d *types.EvaluationDetail) { d.Task.Status = types.EvaluationStatueSuccess }); err != nil {
+			logger.Warnf(newCtx, "Failed to update evaluation task status to success: %v, task ID: %s", err, taskID)
+		}
 	}()
 
 	logger.Infof(ctx, "Evaluation task created successfully, task ID: %s", taskID)
