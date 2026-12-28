@@ -3,6 +3,7 @@ package octointegration
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -375,6 +376,7 @@ func TestRelayBatchStopConvergesWithBlockedLocal(t *testing.T) {
 	var group collaboration.Group
 	require.NoError(t, json.Unmarshal([]byte(rec.Data), &group))
 	require.Equal(t, "cancelled", group.Status)
+	require.Equal(t, "user_stop", group.StopReason)
 	require.NotEmpty(t, group.StatusView().Tasks)
 	for _, task := range group.StatusView().Tasks {
 		require.Equal(t, "cancelled", task.Status, task.Name)
@@ -645,4 +647,96 @@ func TestRelayBatchPerRequestExpiryKeepsPartialAndOwnerContinues(t *testing.T) {
 			require.Len(t, m.keys, 2, "expiry must not re-ask or add a new question")
 		})
 	}
+}
+
+func TestRelayBatchDrainsAbnormalExit(t *testing.T) {
+	for _, mode := range []string{"wait error", "cancel", "deadline", "delivery error"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, s, m, o := batchRuntimeFixture(t)
+			ctx = restartBatchContext(ctx, m, o)
+			f := &blockedLeadBatchTransport{
+				multiFixture: m, started: make(chan string, 3),
+				localRelease: make(chan struct{}), productStop: make(chan string, 2),
+			}
+			defer close(f.localRelease)
+			s = NewStore(s.db).Relay(f)
+			timeout := 10 * time.Second
+			if mode == "deadline" {
+				timeout = 2 * time.Second
+			}
+			ctx, cancel := context.WithTimeout(ctx, timeout)
+			defer cancel()
+			waitErr := errors.New("wait failed")
+			wait := func(ctx context.Context, _ uint32, _ int, _ bool) (uint32, bool, error) {
+				for range 3 {
+					select {
+					case <-f.started:
+					case <-ctx.Done():
+						return 0, false, errors.New("members failed to start")
+					}
+				}
+				switch mode {
+				case "cancel":
+					cancel()
+					<-ctx.Done()
+					return 0, false, ctx.Err()
+				case "deadline":
+					<-ctx.Done()
+					return 0, false, ctx.Err()
+				case "delivery error":
+					m.lose = "answer"
+					return 0, true, nil
+				default:
+					return 0, false, waitErr
+				}
+			}
+			state, err := s.RunRelayBatchWithWaitPolicy(ctx, o, "original", time.Time{}, time.Minute, wait)
+			switch mode {
+			case "wait error":
+				require.ErrorIs(t, err, waitErr)
+				require.Equal(t, "failed", state)
+			case "cancel":
+				require.ErrorIs(t, err, context.Canceled)
+				require.Equal(t, "cancelled", state)
+			case "deadline":
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				require.Equal(t, "timeout", state)
+			case "delivery error":
+				require.Equal(t, "unknown", state)
+			}
+			var batch relayBatchRecord
+			require.NoError(t, s.db.Where("tenant_id = ? AND request_key = ?", 1, singleRelayKey("batch", 1, o, "original")).Take(&batch).Error)
+			require.Equal(t, state, batch.State)
+			var row collaboration.Record
+			require.NoError(t, s.db.Where("id = ?", batch.Owner).Take(&row).Error)
+			var group collaboration.Group
+			require.NoError(t, json.Unmarshal([]byte(row.Data), &group))
+			require.Equal(t, "cancelled", group.Status)
+			reasons := map[string]string{"wait error": "failed", "cancel": "interrupted", "deadline": "deadline", "delivery error": "uncertain"}
+			require.Equal(t, reasons[mode], group.StopReason)
+			for _, task := range group.StatusView().Tasks {
+				require.NotEqual(t, "running", task.Status)
+			}
+			for range 2 {
+				select {
+				case <-f.productStop:
+				case <-time.After(2 * time.Second):
+					t.Fatal("product worker was not cancelled")
+				}
+			}
+		})
+	}
+}
+
+func TestRelayBatchDeliveredPreservesSuccessOnCleanupFailure(t *testing.T) {
+	transient := errors.New("temporary worker store failure")
+	for _, failures := range [][]error{{transient, nil}, {nil, transient}, {transient, transient}} {
+		state, err := relayBatchCleanupResult(t.Context(), "delivered", nil, failures...)
+		require.Equal(t, "delivered", state)
+		require.NoError(t, err)
+	}
+	state, err := relayBatchCleanupResult(t.Context(), "failed", context.DeadlineExceeded, transient, nil)
+	require.Equal(t, "unknown", state)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorIs(t, err, transient)
 }

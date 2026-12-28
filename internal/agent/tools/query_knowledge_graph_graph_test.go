@@ -131,8 +131,8 @@ func TestQueryKnowledgeGraph_ScopesRelationsToDocuments(t *testing.T) {
 		Type: types.SearchTargetTypeKnowledge, KnowledgeBaseID: "kb-1", KnowledgeIDs: []string{"doc-a"},
 	}}).WithGraph(graphRepo, chunkRepo).WithKnowledgeScope(&graphEvidenceKnowledgeService{
 		documents: map[string]*types.Knowledge{
-			"doc-a": {ID: "doc-a", Title: "doc-a", KnowledgeBaseID: "kb-1"},
-			"doc-b": {ID: "doc-b", Title: "doc-b", KnowledgeBaseID: "kb-1"},
+			"doc-a": {ID: "doc-a", Title: "doc-a", KnowledgeBaseID: "kb-1", EnableStatus: "enabled"},
+			"doc-b": {ID: "doc-b", Title: "doc-b", KnowledgeBaseID: "kb-1", EnableStatus: "enabled"},
 		},
 	})
 
@@ -160,7 +160,7 @@ func (*graphScopeKnowledgeService) GetKnowledgeBatchWithSharedAccess(
 ) ([]*types.Knowledge, error) {
 	var documents []*types.Knowledge
 	for _, id := range ids {
-		documents = append(documents, &types.Knowledge{ID: id, Title: id, KnowledgeBaseID: "kb-1"})
+		documents = append(documents, &types.Knowledge{ID: id, Title: id, KnowledgeBaseID: "kb-1", EnableStatus: "enabled"})
 	}
 	return documents, nil
 }

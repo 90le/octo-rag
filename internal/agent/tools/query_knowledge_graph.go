@@ -808,7 +808,7 @@ func (t *QueryKnowledgeGraphTool) graphEvidenceResults(
 	return results, nil
 }
 
-// knowledgeTitles returns the titles of the knowledge IDs that still exist.
+// knowledgeTitles returns only documents eligible to support an answer.
 // Missing document services fail closed rather than accepting unchecked chunks.
 func (t *QueryKnowledgeGraphTool) knowledgeTitles(ctx context.Context, ids []string) (map[string]string, error) {
 	titles := make(map[string]string, len(ids))
@@ -825,7 +825,7 @@ func (t *QueryKnowledgeGraphTool) knowledgeTitles(ctx context.Context, ids []str
 		return nil, fmt.Errorf("failed to load documents: %w", err)
 	}
 	for _, k := range knowledges {
-		if k != nil {
+		if types.IsPublishedKnowledgeForAnswer(k) {
 			titles[k.ID] = k.Title
 		}
 	}

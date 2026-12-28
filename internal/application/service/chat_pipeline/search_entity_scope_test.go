@@ -59,8 +59,8 @@ func TestSearchEntityResolvesSharedChunksWithinScope(t *testing.T) {
 			"orphan":  entityChunk("orphan", 2, "kb-shared", "gone"),
 		}},
 		knowledgeRepo: &entityKnowledgeRepo{knowledge: map[string]*types.Knowledge{
-			"doc":   {ID: "doc", KnowledgeBaseID: "kb-shared", Title: "Shared doc"},
-			"doc-x": {ID: "doc-x", KnowledgeBaseID: "kb-other", Title: "Other"},
+			"doc":   {ID: "doc", KnowledgeBaseID: "kb-shared", EnableStatus: "enabled", Title: "Shared doc"},
+			"doc-x": {ID: "doc-x", KnowledgeBaseID: "kb-other", EnableStatus: "enabled", Title: "Other"},
 		}},
 	}
 	cm := &types.ChatManage{
@@ -237,7 +237,7 @@ func TestEntityRetrievalUsesSearchTargets(t *testing.T) {
 			for _, chunk := range chunks {
 				if chunk.KnowledgeID != "doc-gone" {
 					knowledge[chunk.KnowledgeID] = &types.Knowledge{
-						ID: chunk.KnowledgeID, KnowledgeBaseID: chunk.KnowledgeBaseID,
+						ID: chunk.KnowledgeID, KnowledgeBaseID: chunk.KnowledgeBaseID, EnableStatus: "enabled",
 					}
 				}
 			}
@@ -349,5 +349,40 @@ func TestSearchEntityBoundsTagFanoutAndFinishesCanceledQueries(t *testing.T) {
 		if !slices.Contains(repo.queries, types.NameSpace{KnowledgeBase: "kb", Knowledge: knowledgeID}) {
 			t.Errorf("missing graph query for %s", knowledgeID)
 		}
+	}
+}
+
+func TestSearchEntityFiltersUnpublishedKnowledge(t *testing.T) {
+	draft := &types.Knowledge{ID: "draft", Type: types.KnowledgeTypeManual, EnableStatus: "enabled"}
+	if err := draft.SetManualMetadata(types.NewManualKnowledgeMetadata("private", types.ManualKnowledgeStatusDraft, 1)); err != nil {
+		t.Fatal(err)
+	}
+	withdrawn := `{"state":"withdrawn"}`
+	docs := map[string]*types.Knowledge{
+		"draft": draft, "disabled": {ID: "disabled", EnableStatus: "disabled"},
+		"withdrawn": {ID: "withdrawn", EnableStatus: "enabled", OctoLifecycle: &withdrawn},
+		"live":      {ID: "live", EnableStatus: "enabled"},
+	}
+	chunks := map[string]*types.Chunk{}
+	node := &types.GraphNode{Name: "Docker"}
+	for id, k := range docs {
+		k.KnowledgeBaseID = "kb"
+		chunks[id] = entityChunk(id, 1, "kb", id)
+		node.Chunks = append(node.Chunks, id)
+	}
+	plugin := &PluginSearchEntity{
+		graphRepo: &entityGraphRepo{graph: &types.GraphData{Node: []*types.GraphNode{node}}},
+		chunkRepo: &expandChunkRepo{chunks: chunks}, knowledgeRepo: &entityKnowledgeRepo{knowledge: docs},
+	}
+	cm := &types.ChatManage{
+		PipelineRequest: types.PipelineRequest{SearchTargets: types.SearchTargets{{Type: types.SearchTargetTypeKnowledgeBase, KnowledgeBaseID: "kb", TenantID: 1}}},
+		PipelineState:   types.PipelineState{Entity: []string{"Docker"}, EntityKBIDs: []string{"kb"}},
+	}
+	ctx := context.WithValue(t.Context(), types.TenantIDContextKey, uint64(1))
+	if err := plugin.OnEvent(ctx, types.ENTITY_SEARCH, cm, func() *PluginError { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if len(cm.SearchResult) != 1 || cm.SearchResult[0].ID != "live" {
+		t.Fatalf("unexpected graph evidence: %+v", cm.SearchResult)
 	}
 }

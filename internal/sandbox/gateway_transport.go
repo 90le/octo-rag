@@ -45,8 +45,9 @@ type SandboxGatewayTransportPool struct {
 	policy        OutboundURLPolicy
 	inboundTokens *InboundTokenRegistry
 
+	mu sync.Mutex
 	// data maps a gateway "host:port" to the transport that dials it.
-	data sync.Map
+	data map[string]*gatewayTransportEntry
 }
 
 // NewSandboxGatewayTransportPool returns a pool whose control plane rides
@@ -66,6 +67,7 @@ func NewSandboxGatewayTransportPoolWithPolicy(
 		control:       control,
 		policy:        policy,
 		inboundTokens: NewInboundTokenRegistry(),
+		data:          make(map[string]*gatewayTransportEntry),
 	}
 }
 
@@ -145,13 +147,62 @@ func hostOfURL(raw string) string {
 	return strings.ToLower(parsed.Hostname())
 }
 
-// dataTransport returns the transport dialling target, creating it once.
+const (
+	gatewayTransportLimit = 128
+	gatewayTransportTTL   = 10 * time.Minute
+)
+
+type gatewayTransportEntry struct {
+	transport *http.Transport
+	lastUsed  time.Time
+}
+
+// A client can outlive its cache entry. Retiring a transport closes only
+// idle connections, leaving active requests and existing clients usable.
 func (p *SandboxGatewayTransportPool) dataTransport(target string) http.RoundTripper {
-	if existing, ok := p.data.Load(target); ok {
-		return existing.(http.RoundTripper)
+	p.mu.Lock()
+	now := time.Now()
+	if entry := p.data[target]; entry != nil && now.Sub(entry.lastUsed) < gatewayTransportTTL {
+		entry.lastUsed = now
+		p.mu.Unlock()
+		return entry.transport
 	}
-	actual, _ := p.data.LoadOrStore(target, newGatewayDataTransportWithPolicy(target, p.policy))
-	return actual.(http.RoundTripper)
+	var retired []*http.Transport
+	var oldest string
+	var oldestTime time.Time
+	for key, entry := range p.data {
+		if now.Sub(entry.lastUsed) >= gatewayTransportTTL {
+			delete(p.data, key)
+			retired = append(retired, entry.transport)
+		} else if oldestTime.IsZero() || entry.lastUsed.Before(oldestTime) {
+			oldest, oldestTime = key, entry.lastUsed
+		}
+	}
+	if len(p.data) >= gatewayTransportLimit {
+		retired = append(retired, p.data[oldest].transport)
+		delete(p.data, oldest)
+	}
+	transport := newGatewayDataTransportWithPolicy(target, p.policy)
+	p.data[target] = &gatewayTransportEntry{transport: transport, lastUsed: now}
+	p.mu.Unlock()
+	for _, tr := range retired {
+		tr.CloseIdleConnections()
+	}
+	return transport
+}
+
+// CloseIdleConnections releases cached data-plane sockets without touching
+// the shared control transport.
+func (p *SandboxGatewayTransportPool) CloseIdleConnections() {
+	p.mu.Lock()
+	transports := make([]*http.Transport, 0, len(p.data))
+	for _, entry := range p.data {
+		transports = append(transports, entry.transport)
+	}
+	p.mu.Unlock()
+	for _, tr := range transports {
+		tr.CloseIdleConnections()
+	}
 }
 
 // newGatewayDataTransportWithPolicy dials target regardless of the request's

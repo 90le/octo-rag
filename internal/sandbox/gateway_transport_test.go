@@ -2,6 +2,8 @@ package sandbox
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -263,4 +265,73 @@ func TestGatewaySplitTransportClassifiesAuthorities(t *testing.T) {
 	require.False(t, split.isDataPlane("cube.app"))
 	require.False(t, split.isDataPlane("no-digits.cube.app"))
 	require.False(t, split.isDataPlane(""))
+}
+
+func TestSessionAddressTracksDestroyUnbindAndRebind(t *testing.T) {
+	a := userAssignmentFor(userSessionA)
+	h := newUserManagerHarness(t, a)
+	ctx := ownerCtx()
+	got, ok, err := h.mgr.addressFor(ctx, userSessionA)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, a, got)
+	require.ErrorIs(t, h.mgr.DestroySession(ctx, userSessionA), ErrSharedSandbox)
+	// Simulate a different replica changing the directory.
+	a.Machine.OwnerID = "replacement"
+	h.allocs.byID[userSessionA] = a
+	got, ok, err = h.mgr.addressFor(ctx, userSessionA)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, a, got)
+	delete(h.allocs.byID, userSessionA)
+	_, ok, err = h.mgr.addressFor(ctx, userSessionA)
+	require.NoError(t, err)
+	require.False(t, ok)
+	require.NoError(t, h.mgr.DestroySession(ctx, userSessionA))
+}
+
+func TestGatewayTransportBoundedEviction(t *testing.T) {
+	pool := NewSandboxGatewayTransportPool(nil)
+	first := pool.dataTransport("first:80")
+	second := pool.dataTransport("second:80")
+	for i := 2; i < gatewayTransportLimit; i++ {
+		pool.dataTransport(fmt.Sprintf("example-%d:80", i))
+	}
+	pool.data["first:80"].lastUsed = time.Now().Add(-2 * time.Minute)
+	pool.data["second:80"].lastUsed = time.Now().Add(-time.Minute)
+	require.Same(t, first, pool.dataTransport("first:80"))
+	pool.dataTransport("next:80")
+	require.Len(t, pool.data, gatewayTransportLimit)
+	require.NotContains(t, pool.data, "second:80")
+	require.Same(t, first, pool.dataTransport("first:80"))
+	pool.data["first:80"].lastUsed = time.Now().Add(-gatewayTransportTTL)
+	require.NotSame(t, second, pool.dataTransport("second:80"))
+	require.NotContains(t, pool.data, "first:80")
+}
+
+func TestGatewayTransportEvictionPreservesInFlightResponse(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		<-release
+		_, _ = io.WriteString(w, "complete")
+	}))
+	defer server.Close()
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	pool := NewSandboxGatewayTransportPoolWithPolicy(nil, OutboundURLPolicy{AllowPrivate: true})
+	target := server.Listener.Addr().String()
+	tr := pool.dataTransport(target)
+	client := http.Client{Transport: tr, Timeout: 5 * time.Second}
+	resp, err := client.Get(server.URL)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	pool.CloseIdleConnections()
+	pool.data[target].lastUsed = time.Now().Add(-gatewayTransportTTL)
+	require.NotSame(t, tr, pool.dataTransport(target))
+	unblock()
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Equal(t, "complete", string(body))
 }

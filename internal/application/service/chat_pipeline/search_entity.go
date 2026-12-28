@@ -153,14 +153,16 @@ func (p *PluginSearchEntity) OnEvent(ctx context.Context,
 
 	knowledgeMap := map[string]*types.Knowledge{}
 	for _, knowledge := range knowledges {
-		knowledgeMap[knowledge.ID] = knowledge
+		if knowledge != nil {
+			knowledgeMap[knowledge.ID] = knowledge
+		}
 	}
 	var entityResults []*types.SearchResult
 	for _, chunk := range chunks {
 		// A chunk can outlive its soft-deleted document, and a disabled
 		// chunk must not come back through the graph either.
 		knowledge := knowledgeMap[chunk.KnowledgeID]
-		if knowledge == nil || !chunk.IsEnabled {
+		if knowledge == nil || !chunk.IsEnabled || !types.IsPublishedKnowledgeForAnswer(knowledge) {
 			continue
 		}
 		entityResults = append(entityResults, chunk2SearchResult(chunk, knowledge))

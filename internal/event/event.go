@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"sync"
 
 	"github.com/google/uuid"
@@ -160,6 +161,12 @@ func (eb *EventBus) Off(eventType EventType) {
 	delete(eb.handlers, eventType)
 }
 
+func (eb *EventBus) handlerSnapshot(eventType EventType) []EventHandler {
+	eb.mu.RLock()
+	defer eb.mu.RUnlock()
+	return slices.Clone(eb.handlers[eventType])
+}
+
 // Emit publishes an event to all registered handlers
 // Returns error if any handler fails (in sync mode)
 // Automatically generates an ID for the event if not provided (from source)
@@ -169,11 +176,9 @@ func (eb *EventBus) Emit(ctx context.Context, event Event) error {
 		event.ID = uuid.New().String()
 	}
 
-	eb.mu.RLock()
-	handlers, exists := eb.handlers[event.Type]
-	eb.mu.RUnlock()
+	handlers := eb.handlerSnapshot(event.Type)
 
-	if !exists || len(handlers) == 0 {
+	if len(handlers) == 0 {
 		// No handlers registered for this event type
 		return nil
 	}
@@ -218,11 +223,9 @@ func (eb *EventBus) EmitAndWait(ctx context.Context, event Event) error {
 		event.ID = uuid.New().String()
 	}
 
-	eb.mu.RLock()
-	handlers, exists := eb.handlers[event.Type]
-	eb.mu.RUnlock()
+	handlers := eb.handlerSnapshot(event.Type)
 
-	if !exists || len(handlers) == 0 {
+	if len(handlers) == 0 {
 		return nil
 	}
 

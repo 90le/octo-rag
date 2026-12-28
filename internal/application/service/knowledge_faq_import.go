@@ -2680,7 +2680,10 @@ func getFAQImportRunningKey(kbID string) string {
 func (s *knowledgeService) saveFAQImportProgress(ctx context.Context, progress *types.FAQImportProgress) error {
 	if s.redisClient == nil {
 		progress.UpdatedAt = time.Now().Unix()
-		s.memFAQProgress.Store(progress.TaskID, progress)
+		sweepExpiredMemProgress[*types.FAQImportProgress](&s.memFAQProgress, time.Now())
+		// Use a pointer for CompareAndDelete: the progress contains slices.
+		snapshot := *progress
+		storeMemProgress(&s.memFAQProgress, progress.TaskID, &snapshot, faqImportProgressTTL, false)
 		return nil
 	}
 	key := getFAQImportProgressKey(progress.TaskID)
@@ -2695,8 +2698,10 @@ func (s *knowledgeService) saveFAQImportProgress(ctx context.Context, progress *
 // GetFAQImportProgress retrieves the progress of an FAQ import task
 func (s *knowledgeService) GetFAQImportProgress(ctx context.Context, taskID string) (*types.FAQImportProgress, error) {
 	if s.redisClient == nil {
-		if v, ok := s.memFAQProgress.Load(taskID); ok {
-			return v.(*types.FAQImportProgress), nil
+		sweepExpiredMemProgress[*types.FAQImportProgress](&s.memFAQProgress, time.Now())
+		if v, ok := loadMemProgress[*types.FAQImportProgress](&s.memFAQProgress, taskID); ok {
+			snapshot := **v
+			return &snapshot, nil
 		}
 		return nil, werrors.NewNotFoundError("FAQ import task not found")
 	}
