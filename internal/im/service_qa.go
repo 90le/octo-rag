@@ -340,7 +340,14 @@ func (s *Service) executeQARequest(req *qaRequest) {
 		})
 		if trackedTask && drained != nil {
 			if entered {
-				go s.completeOctoTaskIsolationWhenDrained(req.ctx, req.octoBinding, drained)
+				select {
+				case drainErr := <-drained:
+					release, cancel := context.WithTimeout(context.WithoutCancel(req.ctx), 5*time.Second)
+					s.confirmOctoTaskIsolation(release, req.octoBinding, drainErr)
+					cancel()
+				default:
+					go s.completeOctoTaskIsolationWhenDrained(req.ctx, req.octoBinding, drained)
+				}
 			} else {
 				release, cancel := context.WithTimeout(context.WithoutCancel(req.ctx), 5*time.Second)
 				state := octoTaskExecutionStateFromContext(req.ctx)
