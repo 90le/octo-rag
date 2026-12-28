@@ -316,6 +316,9 @@ func (s *AgentCollaboration) snapshotMember(
 		limits.SearchTargets, limits.WritableKBIDs = targets, writable
 	}
 	saved.Limits = limits
+	if sandboxDenied {
+		saved.SharedSandbox = false
+	}
 	data, err := json.Marshal(saved)
 	return string(data), err
 }

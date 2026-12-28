@@ -371,8 +371,12 @@ func (s *agentService) CreateAgentEngine(
 	)
 	caps, facts := s.resolveEngineCapabilities(ctx, config, kbSnapshot)
 
+	sandboxSessionID := sessionID
+	if parent := types.SharedSandboxSessionIDFromContext(ctx); parent != "" {
+		sandboxSessionID = parent
+	}
 	if !blocked {
-		ctx = s.engineSandboxContext(ctx, sessionID, config)
+		ctx = s.engineSandboxContext(ctx, sandboxSessionID, config)
 	}
 
 	// 2. Build tool registry
@@ -403,8 +407,8 @@ func (s *agentService) CreateAgentEngine(
 		if types.RunModeFromContext(ctx).Attended() && types.CanManageHostApprovals(ctx) {
 			hostApprovals = s.hostApprovals(chatModel)
 		}
-		s.registerSandboxShellIfAllowed(ctx, toolRegistry, sessionID, config, hostApprovals)
-		s.registerSandboxFileTools(ctx, toolRegistry, sessionID, config, hostApprovals)
+		s.registerSandboxShellIfAllowed(ctx, toolRegistry, sandboxSessionID, config, hostApprovals)
+		s.registerSandboxFileTools(ctx, toolRegistry, sandboxSessionID, config, hostApprovals)
 	}
 	s.registerWebPageFiles(ctx, toolRegistry, config, sessionID, assistantMessageID)
 	attachmentReader := s.registerAttachmentReader(ctx, toolRegistry, config, sessionID)
@@ -510,9 +514,9 @@ func (s *agentService) CreateAgentEngine(
 		engine.EnableResultPages(ctx, sessionID, assistantMessageID, history.currentPages)
 		engine.SetSharedEvidenceGuard(nil, history.currentShared)
 	}
-	toolRegistry.BindSession(sessionID)
+	toolRegistry.BindSession(sandboxSessionID)
 	if !blocked {
-		engine.SetWorkspaceLayout(s.lookupSessionWorkspaceLayout(ctx, sessionID, config))
+		engine.SetWorkspaceLayout(s.lookupSessionWorkspaceLayout(ctx, sandboxSessionID, config))
 	}
 	if !blocked && !types.HasIMKnowledgeScope(ctx) {
 	}
@@ -1212,7 +1216,9 @@ func (s *agentService) registerSandboxShellTool(
 				WithEnvCapture(s.skillEnvCapture(config)).
 				WithHostApprovals(hostApprovals)
 			toolRegistry.RegisterTool(shell)
-			s.registerShellExecAsync(ctx, toolRegistry, executor, resolver, config)
+			if types.SharedSandboxSessionIDFromContext(ctx) == "" {
+				s.registerShellExecAsync(ctx, toolRegistry, executor, resolver, config)
+			}
 		}
 		logger.Infof(ctx, "Registered shell_exec tool")
 	} else {

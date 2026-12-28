@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -24,7 +25,8 @@ type imBindingFixture struct {
 
 type imBindingEngine struct {
 	*imFixtureEngine
-	executed []string
+	executed  []string
+	casDigest string
 }
 
 func (e *imBindingEngine) ContainerCreate(ctx context.Context, options client.ContainerCreateOptions) (client.ContainerCreateResult, error) {
@@ -38,6 +40,9 @@ func (e *imBindingEngine) ContainerCreate(ctx context.Context, options client.Co
 func (e *imBindingEngine) ExecCreate(ctx context.Context, id string, opts client.ExecCreateOptions) (client.ExecCreateResult, error) {
 	e.executed = append(e.executed, id)
 	e.execStdout = "im content"
+	if slices.Contains(opts.Cmd, atomicWorkspaceHelper) && slices.Contains(opts.Cmd, "/usr/local/bin/python3") {
+		e.execStdout = e.casDigest
+	}
 	if id == "web" {
 		e.execStdout = "private Web content"
 	}
@@ -312,4 +317,21 @@ func TestIMBindingLegacyAndOrphanQuiesce(t *testing.T) {
 			require.Empty(t, f.engine.removed)
 		})
 	}
+}
+
+func TestCarryIMBindingContextOnlyForwardsBinding(t *testing.T) {
+	type secret struct{}
+	a := &imAddress{config: "cfg"}
+	src := context.WithValue(context.Background(), imAddressKey{}, a)
+	src = types.WithIMSandboxPolicy(src, "policy")
+	src = context.WithValue(src, secret{}, "sender")
+	src = types.WithIMSandboxGrant(src, types.IMSandboxGrant{SessionID: "parent", TenantID: 1, ConfigID: "cfg", Revalidate: func(context.Context) error { return nil }})
+	dst := CarryIMBindingContext(types.WithSessionID(context.Background(), "child"), src)
+	require.Same(t, a, dst.Value(imAddressKey{}))
+	require.Equal(t, "policy", types.IMSandboxPolicyFromContext(dst))
+	require.Nil(t, dst.Value(secret{}))
+	_, ok := types.IMSandboxGrantFromContext(dst)
+	require.False(t, ok)
+	id, _ := types.SessionIDFromContext(dst)
+	require.Equal(t, "child", id)
 }

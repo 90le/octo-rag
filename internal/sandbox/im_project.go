@@ -193,6 +193,8 @@ func imProjectResultError(result *ExecuteResult) error {
 		return ErrIMProjectCapacity
 	case 5:
 		return ErrIMProjectExists
+	case workspaceConflictExit:
+		return fmt.Errorf("%w: %w", ErrIMProjectInvalid, ErrSandboxFileConflict)
 	default:
 		return ErrIMProjectInvalid
 	}

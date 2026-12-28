@@ -26,10 +26,12 @@ type IMSandboxGrant struct {
 	AllowSkills bool
 	// AllowProject is server-issued for the controlled project working copy.
 	// It never grants Shell, Skill or file-delivery operations by itself.
-	AllowProject    bool
-	SkillsRequested bool
-	TurnBarrier     *IMSandboxTurnBarrier
-	Revalidate      func(context.Context) error
+	AllowProject bool
+	// Does not replace the separate native delivery authorization. Never delegated.
+	AllowFileDelivery bool
+	SkillsRequested   bool
+	TurnBarrier       *IMSandboxTurnBarrier
+	Revalidate        func(context.Context) error
 }
 
 // IMSandboxAgentDigest identifies the Agent configuration a clean workspace

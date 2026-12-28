@@ -28,6 +28,18 @@ func imPhysicalKey(session SessionSandboxKey) SessionSandboxKey {
 
 type imAddressKey struct{}
 
+// CarryIMBindingContext shares the original container observation fence,
+// never the request, credentials or the capability that authorizes its use.
+func CarryIMBindingContext(dst, src context.Context) context.Context {
+	if address, ok := src.Value(imAddressKey{}).(*imAddress); ok && address != nil {
+		dst = context.WithValue(dst, imAddressKey{}, address)
+	}
+	if policy := types.IMSandboxPolicyFromContext(src); policy != "" {
+		dst = types.WithIMSandboxPolicy(dst, policy)
+	}
+	return dst
+}
+
 // IsIMSandboxMetadata identifies reserved IM addresses or labels for
 // inventory and isolation only. Even a damaged marker is protected. It never
 // establishes ownership or authorizes access to a container.

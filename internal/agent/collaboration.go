@@ -323,7 +323,7 @@ func (e *AgentEngine) coordinationInstructions() string {
 	if e.collaboration.RequireSelection {
 		if e.toolRegistry != nil {
 			if _, unified := e.toolRegistry.GetTool("delegate_agent"); unified == nil {
-				return "\n<agent_coordination>本轮必须协作。请使用 delegate_agent 按任务需要从已授权名单中选择至少一位合适的内部专家，明确分工并等待结果。只委派必要成员，不按名单顺序选人。未完成分派不能直接交付。由你核实证据并汇总答复。</agent_coordination>" + collaborationMessageGuidance
+				return "\n<agent_coordination>本轮必须协作。请使用 delegate_agent 按任务需要从已授权名单中选择至少一位合适的内部专家，明确分工并等待结果。只委派必要成员，不按名单顺序选人。未完成分派不能直接交付。获授权的成员可在共享 /workspace 读写和编辑文件，仅由你交付。由你核实证据并汇总答复。</agent_coordination>" + collaborationMessageGuidance
 			}
 		}
 		return "\n<agent_coordination>本轮必须协作。请按任务需要从已授权名单中选择至少一位合适的内部专家，明确分工并等待结果。只委派必要成员，不按名单顺序选人。未完成分派不能直接交付。由你核实证据并汇总答复。</agent_coordination>" + collaborationMessageGuidance
@@ -331,7 +331,7 @@ func (e *AgentEngine) coordinationInstructions() string {
 	if e.toolRegistry != nil {
 		if _, unified := e.toolRegistry.GetTool("delegate_agent"); unified == nil {
 			var parts []string
-			parts = append(parts, "You own final delivery. Use delegate_agent to list authorized members, assign work, follow up, wait, send messages, interrupt, or call a bound team based on active capabilities.")
+			parts = append(parts, "You own final delivery. Authorized workers can share /workspace to read, write and edit files, but only you deliver them. Use delegate_agent to list authorized members, assign work, follow up, wait, send messages, interrupt, or call a bound team based on active capabilities.")
 			if _, localErr := e.toolRegistry.GetTool("spawn_agent"); localErr == nil {
 				parts = append(parts, "For internal tasks, pass ref as internal:task_name (up to 8 parallel items on assign; single item on followup). Internal work is asynchronous; use wait when needed.")
 			}

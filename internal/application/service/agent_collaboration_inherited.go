@@ -180,7 +180,10 @@ func (s *sessionService) restoreInheritedConfig(
 		if s.hostDesktop {
 			_, skills = hostSkillsForRun(ctx, s.tenantSkillRepo, s.hostSkillTree, tenant.ID)
 		} else {
-			sessionID, _ := types.SessionIDFromContext(ctx)
+			sessionID := types.SharedSandboxSessionIDFromContext(ctx)
+			if sessionID == "" {
+				sessionID, _ = types.SessionIDFromContext(ctx)
+			}
 			_, skills = skillsForRun(ctx, s.sandboxPinner, s.sandboxConfigRepo, s.tenantSkillRepo,
 				tenant.ID, sessionID, cfg.SandboxConfigID)
 		}

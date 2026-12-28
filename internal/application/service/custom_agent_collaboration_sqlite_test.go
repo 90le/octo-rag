@@ -18,6 +18,9 @@ func TestAgentCollaborationPolicySQLiteSaveReadback(t *testing.T) {
 		Logger: logger.Discard,
 	})
 	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
 	require.NoError(t, db.AutoMigrate(&types.CustomAgent{}))
 
 	seeded := &types.CustomAgent{

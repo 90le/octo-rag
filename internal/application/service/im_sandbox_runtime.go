@@ -507,6 +507,9 @@ func (m *imGuardedSandbox) guard(ctx context.Context, sessionID string) (context
 func (m *imGuardedSandbox) guardKind(
 	ctx context.Context, sessionID string, kind imGuardKind,
 ) (context.Context, string, func(), error) {
+	if err := types.CheckSharedSandboxCaller(ctx); err != nil {
+		return nil, "", nil, err
+	}
 	grant, ok := types.IMSandboxGrantFromContext(ctx)
 	if !ok || grant.TurnBarrier == nil {
 		return nil, "", nil, types.ErrIMSandboxDenied
@@ -699,7 +702,12 @@ func (m *imGuardedSandbox) withAuthorizationWatch(
 		}
 		finished <- err
 	}()
-	err := run(runCtx)
+	// This is also the final dispatch point for WorkingProjectFiles.
+	// A child can expire while the guard is inspecting the container.
+	err := types.CheckSharedSandboxCaller(runCtx)
+	if err == nil {
+		err = run(runCtx)
+	}
 	cancel()
 	if checkErr := <-finished; checkErr != nil {
 		// Never expose a failed command's stderr after revocation. Preserve
@@ -965,11 +973,19 @@ func (m *imGuardedSandbox) WriteSessionWorkspaceFile(ctx context.Context, sid, p
 	if !ok || !grant.AllowShell {
 		return types.ErrIMSandboxDenied
 	}
-	safe, _, done, err := m.guard(ctx, sid)
+	safe, id, done, err := m.guard(ctx, sid)
 	if err != nil {
 		return err
 	}
 	defer done()
+	if err := types.CheckSharedSandboxCaller(safe); err != nil {
+		return err
+	}
+	if types.SharedSandboxSessionIDFromContext(ctx) != "" {
+		return m.withAuthorizationWatch(safe, sid, id, true, func(call context.Context) error {
+			return m.backend.WriteSessionWorkspaceFile(call, sid, p, data)
+		})
+	}
 	return m.backend.WriteSessionWorkspaceFile(safe, sid, p, data)
 }
 
@@ -987,6 +1003,9 @@ func (m *imGuardedSandbox) WriteSessionWorkspaceFiles(
 		return err
 	}
 	defer done()
+	if err := types.CheckSharedSandboxCaller(safe); err != nil {
+		return err
+	}
 	return m.backend.WriteSessionWorkspaceFiles(safe, sid, files)
 }
 
@@ -1004,3 +1023,25 @@ var (
 	_ sandbox.SessionCapabilityProvider = (*imGuardedSandbox)(nil)
 	_ sandbox.SessionFileStore          = (*imGuardedSandbox)(nil)
 )
+
+func (m *imGuardedSandbox) WriteSessionWorkspaceFileIfMatch(ctx context.Context, sid, file string, data []byte, expected string) error {
+	grant, ok := types.IMSandboxGrantFromContext(ctx)
+	if !ok || !grant.AllowShell || grant.SessionID != sid {
+		return types.ErrIMSandboxDenied
+	}
+	writer, ok := m.backend.(sandbox.AtomicSessionFileWriter)
+	if !ok {
+		return sandbox.ErrSandboxCASUnsupported
+	}
+	safe, id, done, err := m.guard(ctx, sid)
+	if err != nil {
+		return err
+	}
+	defer done()
+	if err := types.CheckSharedSandboxCaller(safe); err != nil {
+		return err
+	}
+	return m.withAuthorizationWatch(safe, sid, id, true, func(call context.Context) error {
+		return writer.WriteSessionWorkspaceFileIfMatch(call, sid, file, data, expected)
+	})
+}

@@ -408,6 +408,11 @@ func (m *SessionBoundManager) execIMRequest(
 			return fail(err)
 		}
 	}
+	// Inspection may block. A cancelled member must not start another
+	// helper, and must not run the teardown path for an unstarted operation.
+	if err := types.CheckSharedSandboxCaller(runCtx); err != nil {
+		return nil, err
+	}
 	started := time.Now()
 	result, err := m.client.Exec(runCtx, handle, request)
 	if err != nil {

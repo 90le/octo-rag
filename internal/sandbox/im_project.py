@@ -20,6 +20,10 @@ file_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 block_size = 64 << 10
 
 
+class ConflictError(Exception):
+    pass
+
+
 class CapacityError(Exception):
     pass
 
@@ -327,7 +331,7 @@ def restore(root, rel, expected, size, max_entries, max_depth, max_path, max_fil
             os.close(probe)
         old = next((item for item in files if item[0] == rel), None) if replace else None
         if previous and (not old or hash_relative(root_fd, rel, max_file, old[2])[0] != previous):
-            raise ValueError("project file changed before edit")
+            raise ConflictError("project file changed before edit")
         if old:
             entries -= 1
             total -= old[1]
@@ -485,6 +489,9 @@ def main():
             read(root, rel, expected, *values)
         else:
             raise ValueError("unknown action")
+    except ConflictError:
+        drain_stdin(drain_limit)
+        raise SystemExit(6) from None
     except FileExistsError:
         if action in ("restore", "write"):
             drain_stdin(drain_limit)

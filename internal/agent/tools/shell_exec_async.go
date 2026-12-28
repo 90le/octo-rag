@@ -143,6 +143,9 @@ func (t *ShellExecAsyncTool) OutputLimitChars(json.RawMessage) int {
 
 // Execute validates the command, wraps stdin the way shell_exec does, and submits.
 func (t *ShellExecAsyncTool) Execute(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
+	if types.SharedSandboxSessionIDFromContext(ctx) != "" {
+		return &types.ToolResult{Error: "Background jobs are disabled in shared subagent workspaces. Use synchronous shell_exec."}, nil
+	}
 	if types.IsIMSandboxTurn(ctx) {
 		return &types.ToolResult{Success: false, Error: "IM sandbox grants end with the current turn"}, nil
 	}

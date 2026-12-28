@@ -579,7 +579,7 @@ func (t *ShellExecTool) Execute(ctx context.Context, args json.RawMessage) (*typ
 			reason, maskCommandAssignments(command))
 		return &types.ToolResult{Success: false, Error: reason}, nil
 	}
-	sessionID := resolveSessionID(ctx)
+	sessionID := resolveSandboxSessionID(ctx)
 	if sessionID == "" {
 		return &types.ToolResult{
 			Success: false,
