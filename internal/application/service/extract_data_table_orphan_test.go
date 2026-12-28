@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/application/repository"
-	"github.com/Tencent/WeKnora/internal/application/service/retriever"
 	"github.com/Tencent/WeKnora/internal/middleware/asynqdl"
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/models/embedding"
@@ -180,7 +179,7 @@ func (s tableSummaryUnavailableFile) GetFile(context.Context, string) (io.ReadCl
 }
 
 func TestDataTableSummaryHandleProcessesLiveKnowledgeAfterResourcePreparation(t *testing.T) {
-	t.Setenv("RETRIEVE_DRIVER", "")
+	t.Setenv("RETRIEVE_DRIVER", "postgres")
 	f := newDocumentWriteFixture(t)
 	require.NoError(t, f.db.Model(&types.Knowledge{}).Where("id = ?", "doc").Update("file_type", "csv").Error)
 	fileErr := errors.New("storage temporarily unavailable")
@@ -189,7 +188,7 @@ func TestDataTableSummaryHandleProcessesLiveKnowledgeAfterResourcePreparation(t 
 		knowledgeBaseService: f.kbs,
 		tenantService:        NewTenantService(f.tenants, nil, nil),
 		modelService:         tableSummaryUnusedModels{},
-		retrieveEngine:       retriever.NewRetrieveEngineRegistry(nil, nil),
+		retrieveEngine:       parentChildRetrieveRegistry{engine: &partialCloneEngine{vectors: map[string]int{}}},
 		fileService:          tableSummaryUnavailableFile{err: fileErr},
 	}
 

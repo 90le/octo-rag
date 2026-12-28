@@ -10,6 +10,7 @@ import (
 	filesvc "github.com/Tencent/WeKnora/internal/application/service/file"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	secutils "github.com/Tencent/WeKnora/internal/utils"
 	"github.com/stretchr/testify/require"
 )
 
@@ -23,6 +24,8 @@ func TestGlobalResourceBindingSurvivesCredentialAndLocationChanges(t *testing.T)
 	}))
 	t.Cleanup(server.Close)
 	t.Setenv("SSRF_WHITELIST", "127.0.0.1")
+	secutils.ResetSSRFWhitelistForTest()
+	t.Cleanup(secutils.ResetSSRFWhitelistForTest)
 	for name, value := range map[string]string{
 		"STORAGE_TYPE": "s3", "S3_ENDPOINT": server.URL, "S3_REGION": "region",
 		"S3_BUCKET_NAME": "first-bucket", "S3_ACCESS_KEY": "first-key", "S3_SECRET_KEY": "secret",
