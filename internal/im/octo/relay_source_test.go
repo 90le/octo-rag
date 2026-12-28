@@ -291,7 +291,7 @@ func TestRelayDMDiscoveryDispatchAndRevocation(t *testing.T) {
 				return reply(ctx, text)
 			}
 			var reviewed atomic.Bool
-			in.Review = func(_ context.Context, body string) (string, error) {
+			in.Review = func(_ context.Context, _ string) (string, error) {
 				reviewed.Store(true)
 				if reason == "friend" {
 					friend.Store(false)
