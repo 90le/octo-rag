@@ -63,6 +63,7 @@ type textOutputStage struct {
 	pendingVersions               []int64
 	unverified                    []string
 	closed, uncertain, saveFailed bool
+	heldByTool                    bool
 }
 
 func bindTextOutput(ctx context.Context, msg *types.Message) {
@@ -103,13 +104,19 @@ func textOutputSnapshot(ctx context.Context) (types.MessageArtifacts, bool) {
 func (s *Service) stageTextDelivery(send OctoReportSink) OctoReportSink {
 	return func(ctx context.Context, file *OctoReportArtifact) error {
 		st := imTurnStateFromContext(ctx)
+		port := s.businessPort()
+		p, hasPrincipal := port.PrincipalFromContext(ctx)
+		if (st != nil && st.prohibitPersistence) || types.ExplicitlyProhibitsPersistence(p.MessageText) {
+			return ErrScopeDenied
+		}
 		var stage *textOutputStage
-		var saveOnly, deferDelivery bool
+		fileSaveOnly := file != nil && types.FileSaveOnlyFromContext(ctx)
+		saveOnly := (st != nil && st.saveOnly) || fileSaveOnly
+		var deferDelivery bool
 		var b *octoExecutionBinding
 		var projectStage *imProjectOutputStage
 		if st != nil {
 			stage = st.textOutput
-			saveOnly = st.saveOnly
 			deferDelivery = st.projectDeferredDelivery
 			b = st.outputBinding
 			projectStage = st.projectOutputStage
@@ -131,13 +138,21 @@ func (s *Service) stageTextDelivery(send OctoReportSink) OctoReportSink {
 			stage.message.SessionID != b.sessionID || ctx.Err() != nil {
 			return ErrScopeDenied
 		}
-		port := s.businessPort()
 		if saveOnly {
-			p, ok := port.PrincipalFromContext(ctx)
-			if !ok || p.TenantID != b.tenantID || p.UserID != b.msg.UserID || p.MessageID != b.msg.MessageID ||
-				!types.WantsFileSaveOnly(p.MessageText) {
+			if !hasPrincipal || p.TenantID != b.tenantID || p.UserID != b.msg.UserID || p.MessageID != b.msg.MessageID ||
+				(!fileSaveOnly && !types.WantsFileSaveOnly(p.MessageText)) {
 				return ErrScopeDenied
 			}
+		}
+		// A checkpoint has one receipt policy. Do not turn a held batch into
+		// an upload on a subsequent tool call or relabel a sent file as saved.
+		hold := fileSaveOnly && !st.saveOnly
+		if (len(stage.files) > 0 || stage.heldByTool) && stage.heldByTool != hold {
+			return ErrScopeDenied
+		}
+		if hold && projectStage != nil {
+			// The separate post-commit sender only sees turn-level restrictions.
+			return ErrScopeDenied
 		}
 		validate := func(check context.Context) error {
 			if check.Err() != nil || event.CheckCompletionEvidence(check) != nil ||
@@ -149,6 +164,11 @@ func (s *Service) stageTextDelivery(send OctoReportSink) OctoReportSink {
 		}
 		if err := validate(ctx); err != nil {
 			return err
+		}
+		// Lock the hold policy before any fallible persist step so a failed
+		// text save never unlocks sending for later sandbox/external artifacts.
+		if hold {
+			stage.heldByTool = true
 		}
 		// A failed text request must not select a different sandbox file
 		// with the same name during finalization.
@@ -181,10 +201,16 @@ func (s *Service) stageTextDelivery(send OctoReportSink) OctoReportSink {
 			return fail("原件校验未完成，本次未发送文本附件")
 		}
 		batch := append(slices.Clone(stage.files), artifact)
+		if hold {
+			// Persist the saved receipt at the checkpoint; the parent context
+			// has no current-turn save instruction to infer it from later.
+			ctx = withHeldOutputReceipt(ctx)
+		}
 		if b.commitOutputBatch(ctx, &stage.message, batch, true, true, len(stage.files)) != nil {
 			return fail("原件登记未确认，本次未发送文本附件")
 		}
 		stage.files = batch
+		stage.heldByTool = hold
 		reportOutput(ctx, savedProgress(1, saveOnly, false))
 		if saveOnly || deferDelivery {
 			return nil
@@ -216,4 +242,13 @@ func (s *Service) stageTextDelivery(send OctoReportSink) OctoReportSink {
 		}
 		return err
 	}
+}
+
+// The original turn has no save-only instruction on a short follow-up.
+// Carry the same saved receipt through both the text and sandbox checkpoints.
+func withHeldOutputReceipt(ctx context.Context) context.Context {
+	return withIMTurnState(ctx, func(next *imTurnState) {
+		next.saveOnly = true
+		next.projectOutputReceipt = "saved"
+	})
 }

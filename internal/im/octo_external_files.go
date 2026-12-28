@@ -239,11 +239,17 @@ func (s *Service) deliverExternalFiles(ctx context.Context, msg *types.Message, 
 		return unavailable, true
 	}
 	q := principal.MessageText
+	if types.ExplicitlyProhibitsPersistence(q) || st.prohibitPersistence {
+		return unavailable, true
+	}
+	stage.mu.Lock()
+	toolHeld := stage.heldByTool
+	stage.mu.Unlock()
 	hold := types.WantsFileSaveOnly(q)
-	if hold {
+	if hold || toolHeld {
 		saveOnly = true
 	}
-	if !hold && !types.WantsExplicitFileSend(q) {
+	if !hold && !toolHeld && types.ExplicitlyProhibitsFileDelivery(q) {
 		return unavailable, true
 	}
 	existing, _ := currentOctoOutputs(ctx)
@@ -259,7 +265,8 @@ func (s *Service) deliverExternalFiles(ctx context.Context, msg *types.Message, 
 	var checks []func(context.Context) error
 	var notes []string
 	for _, candidate := range candidates {
-		if len(existing)+len(added) >= maxDirectIMArtifactFiles || !externalOriginalNameAllowed(q, candidate.Name) || !types.MatchesRequestedArtifactType(q, candidate.Name) || candidate.Size > maxIMBundleZipBytes-total {
+		if len(existing)+len(added) >= maxDirectIMArtifactFiles || !externalOriginalNameAllowed(q, candidate.Name) ||
+			!types.MatchesRequestedArtifactType(q, candidate.Name) || candidate.Size > maxIMBundleZipBytes-total {
 			continue
 		}
 		check := func(c context.Context) error {
@@ -302,6 +309,9 @@ func (s *Service) deliverExternalFiles(ctx context.Context, msg *types.Message, 
 		s.externalFileOrigins = slices.Clone(origins)
 		s.hasExternalFileOrigins = true
 	})
+	if toolHeld {
+		commitCtx = withHeldOutputReceipt(commitCtx)
+	}
 	if b.commitOutputBatch(commitCtx, msg, batch, true, true, len(existing)) != nil {
 		plan.markPartial()
 		return "外部原件登记未确认，未发送附件。", true

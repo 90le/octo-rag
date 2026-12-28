@@ -30,6 +30,14 @@ func (teamFileFailure) DeliveryOutcome() string { return "failed" }
 // TestTeamFileRequestIsolation checks export intent and disallows paths in prose.
 func TestTeamFileRequestIsolation(t *testing.T) {
 	require.True(t, wantsTeamOutputs("请各位专家分别生成并发送报告文件"))
+	const question = "请每位专家解释如何创建文件"
+	require.False(t, types.ExplicitlyRequestsFile(question))
+	require.False(t, types.WantsExplicitFileSend(question))
+	require.False(t, wantsTeamOutputs(question))
+	const request = "请每位专家分别发送一份关于如何生成文件的 Markdown 文件"
+	require.True(t, types.ExplicitlyRequestsFile(request))
+	require.True(t, types.WantsExplicitFileSend(request))
+	require.True(t, wantsTeamOutputs(request))
 	for _, q := range []string{"请发送一份报告文件", "多智能体分别调查", "每个子任务写一份文件但不要发送文件", "请专家分别调查，汇总成一份报告文件发送"} {
 		require.False(t, wantsTeamOutputs(q), q)
 	}
