@@ -26,9 +26,15 @@ type OctoTeamPolicy struct {
 	ShowNames            bool     `json:"show_names"`
 	ShowTools            bool     `json:"show_tools"`
 	AllowAdminStop       bool     `json:"allow_admin_stop"`
+	AllowDMExternalRelay bool     `json:"allow_dm_external_relay,omitempty"`
 	// Derived per-field sources for an in-memory effective policy. Never
 	// serialized into channel credentials or the public admin response.
 	PolicySources map[string]string `json:"-"`
+}
+
+// AllowsDMExternalRelay requires both channel collaboration and explicit opt-in.
+func (p OctoTeamPolicy) AllowsDMExternalRelay() bool {
+	return p.Mode != types.CollaborationModeOff && p.AllowDMExternalRelay
 }
 
 // DefaultOctoTeamPolicy supplies the settings for an unconfigured channel.
@@ -101,7 +107,7 @@ func readOctoTeamPolicy(config map[string]any, allowMissing bool) (OctoTeamPolic
 		// Neither should silently override an administrator's explicit choice.
 		switch key {
 		case "mode", "max_concurrency", "timeout_seconds", "external_max_batch", "external_max_turn_calls",
-			"policy_version", "policy_explicit", "progress_card", "show_names", "show_tools", "allow_admin_stop":
+			"policy_version", "policy_explicit", "progress_card", "show_names", "show_tools", "allow_admin_stop", "allow_dm_external_relay":
 			if value == nil {
 				return disabledOctoTeamPolicy(), errOctoTeamPolicy
 			}
@@ -341,7 +347,7 @@ func applyOctoTeamPatch(policy OctoTeamPolicy, raw any, existing bool) (OctoTeam
 	for key, value := range fields {
 		switch key {
 		case "mode", "max_concurrency", "timeout_seconds", "external_max_batch", "external_max_turn_calls",
-			"policy_version", "policy_explicit", "progress_card", "show_names", "show_tools", "allow_admin_stop":
+			"policy_version", "policy_explicit", "progress_card", "show_names", "show_tools", "allow_admin_stop", "allow_dm_external_relay":
 			if value == nil {
 				return disabledOctoTeamPolicy(), errOctoTeamPolicy
 			}

@@ -52,7 +52,19 @@ func TestExternalFileSelectionUsesOnlyNativeReferences(t *testing.T) {
 }
 
 func TestExternalFileOriginalsAndReceipts(t *testing.T) {
+	testExternalOriginalsAndReceipts(t, "group")
+}
+
+func TestProductRelayDMExternalOriginalResend(t *testing.T) {
+	testExternalOriginalsAndReceipts(t, "")
+}
+
+func testExternalOriginalsAndReceipts(t *testing.T, chat string) {
+	t.Helper()
 	f := newResendFixture(t)
+	if chat == "" {
+		f.setPolicy(t, `{"allow_dm_external_relay":true}`)
+	}
 	db := f.service.db
 	require.NoError(t, db.AutoMigrate(&types.Message{}, &types.MessageArtifactRecord{}))
 	files := &editObjects{resendFiles: f.files}
@@ -61,7 +73,7 @@ func TestExternalFileOriginalsAndReceipts(t *testing.T) {
 	f.service.ConfigureArtifactCollector(collector)
 	msgs := &editMessages{MessageService: f.service.messageService, repo: repository.NewMessageRepository(db)}
 	f.service.messageService = msgs
-	req := f.admit(t, "owner", "group", "请发送所有文件 report.txt、summary.txt 和 local.txt", "")
+	req := f.admit(t, "owner", chat, "请发送所有文件 report.txt、summary.txt 和 local.txt", "")
 	transport := &externalFileTestAdapter{&stageTestAdapter{f.transport, func(name string) error {
 		if name == "summary.txt" {
 			return teamFileFailure{}
@@ -109,16 +121,20 @@ func TestExternalFileOriginalsAndReceipts(t *testing.T) {
 	// The wire quote carries the native decimal ID, never the internal
 	// inbox key. Only the verified adapter can translate between them.
 	require.Equal(t, "octo:bot:1", req.msg.MessageID)
-	retry := f.admit(t, "owner", "group", "重发文件 3", "1")
+	retry := f.admit(t, "owner", chat, "重发文件 3", "1")
 	retry.octoBinding.adapter = transport
 	transport.check = func(string) error { return nil }
 	f.service.executeQARequest(retry)
 	require.Equal(t, 1, f.transport.lookups)
 	require.Equal(t, [][]byte{[]byte("report.txt"), []byte("summary.txt")}, f.transport.sent)
-	transport.allowed = false
+	if chat == "" {
+		f.setPolicy(t, `{"allow_dm_external_relay":false}`)
+	} else {
+		transport.allowed = false
+	}
 	_, err = req.octoBinding.findOutput(ctx, req.msg.MessageID)
 	require.ErrorIs(t, err, ErrScopeDenied)
-	denied := f.admit(t, "owner", "group", "重发文件 2", "1")
+	denied := f.admit(t, "owner", chat, "重发文件 2", "1")
 	denied.octoBinding.adapter = transport
 	f.service.executeQARequest(denied)
 	require.Equal(t, 2, f.transport.lookups)

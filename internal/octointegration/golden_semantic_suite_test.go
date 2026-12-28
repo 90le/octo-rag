@@ -486,13 +486,21 @@ func TestGoldenResolveExternalAccessAttachmentAndDM(t *testing.T) {
 	})
 
 	t.Run("dm_allowed_when_policy_enables", func(t *testing.T) {
+		require.NoError(t, s.db.Exec(`UPDATE im_channels SET credentials=json_set(credentials,
+			'$.collaboration',json('{"mode":"auto","allow_dm_external_relay":true}')) WHERE id='channel'`).Error)
 		req := base()
-		req.DM = true
-		req.AllowDM = true
+		req.DM, req.AllowDM, req.ChannelID = true, true, "channel"
+		forged := req
+		req.ScopeID, req.Role = "dm:alice", relayRoleDM
 		d, err := store.ResolveExternalAccess(t.Context(), req)
 		require.NoError(t, err)
 		require.True(t, d.Enabled)
 		require.Equal(t, AccessBlockerNone, d.PrimaryBlocker)
+
+		d, err = store.ResolveExternalAccess(t.Context(), forged)
+		require.NoError(t, err)
+		require.False(t, d.Enabled)
+		require.Equal(t, AccessBlockerPreflightFailed, d.PrimaryBlocker)
 	})
 
 	t.Run("attachment_with_explicit_text_enables_text_only_mode", func(t *testing.T) {

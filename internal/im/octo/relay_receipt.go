@@ -23,11 +23,40 @@ func relayReceiptContext(ctx context.Context) (context.Context, *string) {
 	}), id
 }
 
+// Only the synchronous sender that won the inbox CAS may recheck this
+// snapshot after the processing -> relay_unknown transition. This key
+// never grants a second write or replaces any live authorization check.
+type dmRelayClaimKey struct {
+	adapter   *Adapter
+	messageID string
+}
+
+type dmRelayClaim struct {
+	input string
+	done  <-chan struct{}
+}
+
+func (a *Adapter) claimedDMReceipt(ctx context.Context, row Inbox) bool {
+	if row.State != "relay_unknown" || row.Attempts != 1 || row.ErrorCode != "relay_delivery_unknown" {
+		return false
+	}
+	claim, ok := ctx.Value(dmRelayClaimKey{a, row.MessageID}).(dmRelayClaim)
+	if !ok || claim.input != row.Input {
+		return false
+	}
+	select {
+	case <-claim.done:
+		return false
+	default:
+		return true
+	}
+}
+
 // Reserve the original inbox row before touching the transport. An interrupted
 // or ambiguous reply must never enter ordinary reply_pending recovery. Keep
 // the marker in the input even if a late worker changes the terminal state.
 func (a *Adapter) sendRelayReceipt(ctx context.Context, in *im.IncomingMessage, reply *im.ReplyMessage, cut int, receipt *string) error {
-	if a.db == nil || a.api == nil || in == nil || in.ChatType != im.ChatTypeGroup ||
+	if a.db == nil || a.api == nil || in == nil || (in.ChatType != im.ChatTypeGroup && in.ChatType != im.ChatTypeDirect) ||
 		reply == nil || !reply.IsFinal || reply.IsStreaming || cut != 0 ||
 		!utf8.ValidString(reply.Content) || strings.TrimSpace(reply.Content) == "" || strings.TrimSpace(reply.Content) == "NO_REPLY" {
 		return im.ErrScopeDenied
@@ -44,12 +73,19 @@ func (a *Adapter) sendRelayReceipt(ctx context.Context, in *im.IncomingMessage, 
 			(source.MessageType != im.MessageTypeText && ((source.MessageType != im.MessageTypeFile && source.MessageType != im.MessageTypeImage) || !im.OctoMessageHasExplicitText(&source))) ||
 			source.Extra[relayReplyClaim] != "" || source.Extra[replyCutKey] != "" ||
 			!wire.DecimalID(source.Extra["octo_message_id"]) || source.Extra["octo_message_id"] != in.Extra["octo_message_id"] ||
-			(source.Extra["octo_channel_type"] != "2" && source.Extra["octo_channel_type"] != "5") {
+			(source.ChatType == im.ChatTypeGroup && source.Extra["octo_channel_type"] != "2" && source.Extra["octo_channel_type"] != "5") {
 			return im.ErrScopeDenied
 		}
 		scope, err := a.AuthorizeExecution(ctx, nil, &source)
 		if err != nil || !permitsReply(row.Authority, scope) || a.deletionReceipt(ctx, &source) != nil {
 			return im.ErrScopeDenied
+		}
+		if source.ChatType == im.ChatTypeDirect {
+			if !validDMRelaySource(&source, scope.ScopeID) || source.UserID == a.uid ||
+				source.MessageID != "octo:"+a.uid+":"+source.Extra["octo_message_id"] ||
+				scope.TeamPolicy == nil || !scope.TeamPolicy.AllowsDMExternalRelay() {
+				return im.ErrScopeDenied
+			}
 		}
 		// The original inbox snapshot precedes IM profile enrichment and can
 		// still carry the raw UID as a placeholder. Trust only the live roster.
@@ -73,7 +109,15 @@ func (a *Adapter) sendRelayReceipt(ctx context.Context, in *im.IncomingMessage, 
 		if !claimed {
 			continue // A progress card may have added metadata. No send yet.
 		}
-		id, sendErr := a.sendTextReceipt(ctx, &source, reply.Content, ":reply", false)
+		id, sendErr := func() (string, error) {
+			sendCtx := ctx
+			if source.ChatType == im.ChatTypeDirect {
+				done := make(chan struct{})
+				defer close(done)
+				sendCtx = context.WithValue(ctx, dmRelayClaimKey{a, source.MessageID}, dmRelayClaim{string(raw), done})
+			}
+			return a.sendTextReceipt(sendCtx, &source, reply.Content, ":reply", false)
+		}()
 		record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		row.State, row.Attempts = "relay_unknown", 1

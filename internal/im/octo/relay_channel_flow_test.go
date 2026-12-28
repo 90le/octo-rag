@@ -38,6 +38,7 @@ type relayFlow struct {
 	admin                  *gin.Engine
 	creates, asks, replies atomic.Int32
 	changed                atomic.Bool
+	direct                 bool
 	loseReceipt            atomic.Bool
 	plainReplies           atomic.Bool
 	plainReads             atomic.Int32
@@ -182,7 +183,7 @@ func (f *relayFlow) platform(t *testing.T) http.HandlerFunc {
 			}
 		}
 		expected := "outgoing"
-		if path == source || request.Channel == flowOrigin {
+		if path == source || request.Channel == flowOrigin || (f.direct && request.Channel == "alice") {
 			expected = "origin"
 		}
 		if r.Header.Get("Authorization") != "Bearer bf_fixture_"+expected {
@@ -225,7 +226,7 @@ func (f *relayFlow) platform(t *testing.T) http.HandlerFunc {
 		case "/v1/bot/sendMessage":
 			p := request.Payload
 			switch request.Channel {
-			case flowOrigin:
+			case flowOrigin, "alice":
 				f.replies.Add(1)
 				if p.Reply.ID == "46" && strings.Contains(p.Content, "补充说明") {
 					writeRelayFixture(t, w, "%s", `{"message_id":902}`)
@@ -440,12 +441,17 @@ func (in relayInput) toRecoverRequest() im.ProductRecoverRequest {
 func (f *relayFlow) question(t *testing.T, id, user, question string, quote ...string) relayInput {
 	t.Helper()
 	payload := gin.H{"type": 1, "content": "@Help " + question, "mention": gin.H{"uids": []string{"source_bot"}, "entities": []gin.H{{"uid": "source_bot", "offset": 0, "length": 5}}}}
+	channel, kind := flowOrigin, byte(2)
+	if f.direct {
+		payload = gin.H{"type": 1, "content": question}
+		channel, kind = user, 1
+	}
 	if len(quote) > 0 {
 		payload["reply"] = gin.H{"message_id": quote[0], "from_uid": "source_bot", "payload": gin.H{"type": 1, "content": "private quoted content"}}
 	}
 	raw, err := json.Marshal(payload)
 	require.NoError(t, err)
-	msg, err := f.a.Normalize(&wire.Message{ID: id, Sender: user, Channel: flowOrigin, ChannelType: 2, Payload: raw})
+	msg, err := f.a.Normalize(&wire.Message{ID: id, Sender: user, Channel: channel, ChannelType: kind, Payload: raw})
 	require.NoError(t, err)
 	require.NotNil(t, msg)
 	scope, err := f.a.AuthorizeExecution(t.Context(), &f.channel, msg)
@@ -455,7 +461,7 @@ func (f *relayFlow) question(t *testing.T, id, user, question string, quote ...s
 	require.NoError(t, f.a.db.Create(&Inbox{TenantID: 1, ChannelID: "channel", MessageID: msg.MessageID, State: "processing", Input: string(data), Authority: encodeAuthority(scope)}).Error)
 	return relayInput{
 		ProductRelayTurnBase: im.ProductRelayTurnBase{
-			TenantID: 1, ChannelID: "channel", AgentID: "agent", SessionID: "session-" + user, AccountID: "origin", ScopeID: "scope",
+			TenantID: 1, ChannelID: "channel", AgentID: "agent", SessionID: "session-" + user, AccountID: "origin", ScopeID: scope.ScopeID, AllowDM: f.direct,
 			Channel: &f.channel, Scope: scope, Message: msg,
 			Recheck:  func(ctx context.Context) error { _, err := f.a.AuthorizeExecution(ctx, &f.channel, msg); return err },
 			Progress: func() {},

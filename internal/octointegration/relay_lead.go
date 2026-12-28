@@ -3,7 +3,6 @@ package octointegration
 import (
 	"context"
 	"regexp"
-	"slices"
 	"strings"
 	"unicode"
 
@@ -286,7 +285,7 @@ func (in *RelayRouteInput) BindLeadTasks(targets []RelayTarget, questions, inten
 
 func (s *RelayStore) routeLead(ctx context.Context, tenant uint64, in RelayRouteInput, role, strategy string, catalog []relayRuleRow, group string) (RelayDecision, error) {
 	auth, ok := s.auth.(relayDiscoveryAuthority)
-	if !ok || group == "" || ctx.Err() != nil {
+	if !ok || (group == "" && !isDMScopeID(in.Origin.ScopeID)) || ctx.Err() != nil {
 		return localRelay("unavailable"), ErrRelayDenied
 	}
 	maxBatch, validBatch := effectiveRelayMaxBatch(ctx, in.ExternalMaxBatch)
@@ -319,8 +318,7 @@ func (s *RelayStore) routeLead(ctx context.Context, tenant uint64, in RelayRoute
 				}
 				continue
 			}
-			if !view.Enabled || view.GroupID == group || view.Rule.Strategy == "local_only" ||
-				!slices.Contains(view.Rule.ScopeIDs, in.Origin.ScopeID) || !slices.Contains(view.Rule.Roles, role) ||
+			if view.GroupID == group || relayBindingReason(row.RelayTarget, view.Rule, in.Origin.ScopeID, role, nil) != "" ||
 				!c.permitsLead(strategy, task.original) {
 				return localRelay("unavailable"), ErrRelayDenied
 			}

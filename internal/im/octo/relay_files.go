@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/Tencent/WeKnora/internal/im"
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
@@ -74,29 +75,43 @@ func (f *relayChannel) readExternalFile(ctx context.Context, t oi.RelayTarget, f
 // CheckExternalOriginal verifies a retained copy under the current actor,
 // scope and audience. A saved message pointer grants no durable access.
 func (a *Adapter) CheckExternalOriginal(ctx context.Context, agent, scope, origin, user, target string, revision int64) error {
-	if a.db == nil || a.api == nil || origin == "" || agent == "" || user == "" || scope == "" || target == "" || revision < 1 {
+	if a.db == nil || a.api == nil || agent == "" || user == "" || scope == "" || target == "" || revision < 1 {
 		return oi.ErrRelayDenied
 	}
-	var rows []struct {
-		UID   string `json:"uid"`
-		Robot *int   `json:"robot"`
-		Role  *int   `json:"role"`
-	}
-	if a.api.request(ctx, http.MethodGet, "/v1/bot/groups/"+origin+"/members", nil, &rows) != nil {
-		return oi.ErrRelayDenied
-	}
-	role := ""
-	for _, m := range rows {
-		if m.UID != user {
-			continue
-		}
-		if role != "" || m.Robot == nil || *m.Robot != 0 || m.Role == nil || *m.Role < 0 || *m.Role > 2 {
+	role := relayRoleDM
+	if origin == "" {
+		if scope != "dm:"+user || user == a.uid || strings.HasSuffix(user, "_bot") || !a.dmRelayAllowed(ctx, agent, scope) {
 			return oi.ErrRelayDenied
 		}
-		role = [...]string{"member", "owner", "admin"}[*m.Role]
-	}
-	if role == "" {
-		return oi.ErrRelayDenied
+		current, err := a.AuthorizeExecution(ctx, nil, &im.IncomingMessage{Platform: Platform, ChatType: im.ChatTypeDirect, UserID: user})
+		if err != nil || current == nil || current.ScopeID != scope || !current.AllowFileDelivery {
+			return oi.ErrRelayDenied
+		}
+	} else {
+		if strings.HasPrefix(scope, "dm:") {
+			return oi.ErrRelayDenied
+		}
+		var rows []struct {
+			UID   string `json:"uid"`
+			Robot *int   `json:"robot"`
+			Role  *int   `json:"role"`
+		}
+		if a.api.request(ctx, http.MethodGet, "/v1/bot/groups/"+origin+"/members", nil, &rows) != nil {
+			return oi.ErrRelayDenied
+		}
+		role = ""
+		for _, m := range rows {
+			if m.UID != user {
+				continue
+			}
+			if role != "" || m.Robot == nil || *m.Robot != 0 || m.Role == nil || *m.Role < 0 || *m.Role > 2 {
+				return oi.ErrRelayDenied
+			}
+			role = [...]string{"member", "owner", "admin"}[*m.Role]
+		}
+		if role == "" {
+			return oi.ErrRelayDenied
+		}
 	}
 	store := oi.NewStore(a.db)
 	var current types.CustomAgent

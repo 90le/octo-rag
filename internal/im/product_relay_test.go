@@ -439,3 +439,40 @@ func TestOctoJointRelayRealLocalExpertSameCardAndOriginalResend(t *testing.T) {
 		require.Contains(t, rf.reply(t, ownerReq.msg), "原件")
 	})
 }
+
+type dmAccessPort struct{ OctoIntegrationPort }
+
+func (dmAccessPort) ResolveExternalAccess(_ context.Context, req OctoExternalAccessRequest) (OctoExternalAccessDecision, error) {
+	return OctoExternalAccessDecision{Enabled: req.DM && req.AllowDM && req.ScopeID == "dm:owner" && !req.ChannelOff}, nil
+}
+
+func TestProductRelayDMLiveRevocation(t *testing.T) {
+	for _, why := range []string{"friend", "toggle"} {
+		t.Run(why, func(t *testing.T) {
+			f, _ := relayFixture(t)
+			f.service.octoIntegration = dmAccessPort{f.service.octoIntegration}
+			f.setPolicy(t, `{"allow_dm_external_relay":true}`)
+			m := f.input(t, "owner", "", "Example 如何设置")
+			m.Extra["octo_addressed"], m.Extra["octo_channel_type"], m.Extra["octo_channel_id"] = "false", "1", "owner"
+			f.send(t, m)
+			require.Len(t, f.service.qaQueue.queue, 1)
+			req := f.service.qaQueue.queue[0]
+			defer req.cancel()
+			called := false
+			f.service.withProductRelayTurn(req.ctx, req, nil, func(_ ProductRelay, ctx, _ context.Context, _ *productRelayTurn, base ProductRelayTurnBase) (bool, error) {
+				called = true
+				require.True(t, base.AllowDM)
+				require.NoError(t, base.Recheck(ctx))
+				if why == "friend" {
+					f.adapter.revoked.Store(true)
+				} else {
+					f.setPolicy(t, `{"allow_dm_external_relay":false}`)
+				}
+				require.ErrorIs(t, base.Recheck(ctx), ErrScopeDenied)
+				return true, nil
+			})
+			require.True(t, called)
+			require.Empty(t, f.adapter.replies)
+		})
+	}
+}

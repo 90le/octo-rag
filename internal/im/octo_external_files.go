@@ -190,7 +190,9 @@ func (b *octoExecutionBinding) checkExternalOriginals(ctx context.Context, p out
 		return ErrScopeDenied
 	}
 	live, err := b.recheck(ctx)
-	if err != nil || OctoTeamPolicyFor(live).Mode == types.CollaborationModeOff {
+	policy := OctoTeamPolicyFor(live)
+	if err != nil || policy.Mode == types.CollaborationModeOff ||
+		(b.msg.ChatType == ChatTypeDirect && (!policy.AllowDMExternalRelay || b.scopeID != "dm:"+b.msg.UserID || b.msg.Extra["octo_group_id"] != "")) {
 		return ErrScopeDenied
 	}
 	for _, v := range p.External {

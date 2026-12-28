@@ -29,6 +29,13 @@
         </span>
         <t-switch v-model="model.allow_admin_stop" :aria-label="t('channelTeam.adminStop')" :disabled="disabled" />
       </div>
+      <div class="team-option">
+        <span>
+          <strong>{{ t('channelTeam.dmExternalRelay') }}</strong>
+          <small>{{ t('channelTeam.dmExternalRelayHint') }}</small>
+        </span>
+        <t-switch v-model="model.allow_dm_external_relay" :aria-label="t('channelTeam.dmExternalRelay')" :disabled="disabled" />
+      </div>
     </template>
     <EffectivePolicySummary v-if="effectivePolicy || loading || error"
       :view="effectivePolicy" :loading="loading" :error="error" />

@@ -192,7 +192,7 @@ func (s *RelayStore) Route(ctx context.Context, tenant uint64, in RelayRouteInpu
 	if err != nil {
 		return localRelay("unavailable"), err
 	}
-	if !relayRole(role) || len(ids) == 0 {
+	if !validRelayRole(o.ScopeID, role) || (role == relayRoleDM && o.ScopeID != "dm:"+o.UserID) || len(ids) == 0 {
 		return localRelay("unavailable"), nil
 	}
 	if !validRelayList(ids, len(ids), 128) {
@@ -263,7 +263,13 @@ func (s *RelayStore) Route(ctx context.Context, tenant uint64, in RelayRouteInpu
 			}
 			continue
 		}
-		_, why := rule.screenQuestion(in.Question, o.ScopeID, role, false, in.Planner != nil)
+		// Only the group audience filters are replaced. Keep the shared
+		// question, strategy and capability checks intact.
+		screen := *rule
+		if role == relayRoleDM {
+			screen.ScopeIDs, screen.Roles = []string{o.ScopeID}, []string{role}
+		}
+		_, why := screen.screenQuestion(in.Question, o.ScopeID, role, false, in.Planner != nil)
 		switch why {
 		case "mixed_question":
 			return localRelay(why), nil
@@ -276,7 +282,7 @@ func (s *RelayStore) Route(ctx context.Context, tenant uint64, in RelayRouteInpu
 		default:
 			return localRelay("invalid"), ErrRelayDenied
 		}
-		if sourceGroup == "" || sourceGroup == candidate.GroupID {
+		if (sourceGroup == "" && !isDMScopeID(o.ScopeID)) || sourceGroup == candidate.GroupID {
 			if named {
 				return localRelay("unavailable"), ErrInvalid
 			}
@@ -428,8 +434,10 @@ func (s *RelayStore) routeDecision(ctx context.Context, tenant uint64, in RelayR
 		return localRelay("stale"), ErrRelayDenied
 	}
 	db := s.db.WithContext(ctx)
-	if err = validateRelayScopes(db, t, []string{in.Origin.ScopeID}); err != nil {
-		return localRelay("unavailable"), err
+	if !isDMScopeID(in.Origin.ScopeID) {
+		if err = validateRelayScopes(db, t, []string{in.Origin.ScopeID}); err != nil {
+			return localRelay("unavailable"), err
+		}
 	}
 	if _, err := connectionRevisionMatches(db, t); err != nil {
 		if errors.Is(err, ErrRelayRevoked) {

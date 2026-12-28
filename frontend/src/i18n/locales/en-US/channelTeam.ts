@@ -334,6 +334,8 @@ export default {
     cardHint: 'Updating one card requires platform support and enabled progress cards. The next two settings also apply to task details.',
     names: 'Show agent names',
     tools: 'Show tool activity summaries',
+    dmExternalRelay: 'Allow external agent consultations in direct messages',
+    dmExternalRelayHint: 'Users with direct message access can consult all enabled external agents allowed by this agent’s policy. Group scope and role restrictions do not apply.',
     adminStop: 'Allow admins to stop group tasks',
     stopBoth: 'Requesters can stop their own tasks. Group or subchannel admins can also stop tasks in their scope by ID.',
     stopOwner: 'Only the requester can stop tasks.',

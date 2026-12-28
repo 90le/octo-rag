@@ -4,16 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -189,5 +193,256 @@ func TestNativeRelayPreservesEvidenceVerbatim(t *testing.T) {
 		require.Equal(t, body, event.Text)
 		m.QuoteID = "501"
 		require.Empty(t, nativeRelayReply(target, testRelayChild, "500", m, false).Text)
+	}
+}
+
+// Keep the real runtimePolicy and CheckDMFriendForRevalidation. Only the
+// network transport is replaced, and the source has no DM scope row.
+func newDMRelayFlow(t *testing.T) (*relayFlow, *atomic.Bool) {
+	t.Helper()
+	f := newRelayFlow(t)
+	f.direct = true
+	db := f.a.db
+	credentials := im.Credentials(`{"account_id":"origin","bot_uid":"source_bot","dm_access_mode":"creator_and_friends","dm_knowledge_base_ids":["kb"],"allow_file_delivery":true,"collaboration":{"mode":"auto","allow_dm_external_relay":true,"policy_version":1,"policy_explicit":["mode"]}}`)
+	require.NoError(t, db.Exec("UPDATE im_channels SET credentials=?", credentials).Error)
+	require.NoError(t, db.First(&f.channel).Error)
+	require.NoError(t, db.Model(&types.CustomAgent{}).Where("id = ?", "agent").Update("config", types.CustomAgentConfig{AgentMode: types.AgentModeSmartReasoning}).Error)
+	var friend atomic.Bool
+	friend.Store(true)
+	transport := f.a.api.http.Transport
+	f.a.api.http.Transport = privateFriendRoundTrip(func(r *http.Request) (*http.Response, error) {
+		status, body := http.StatusOK, ""
+		switch r.URL.Path {
+		case "/api/v1/bot/messages/sync":
+			body = `{"start_message_seq":0,"end_message_seq":0,"messages":[]}`
+			if !friend.Load() {
+				status, body = http.StatusBadRequest, `{"error":{"code":"err.server.bot_api.not_friend"}}`
+			}
+		case "/v1/bot/user/info":
+			body = `{"uid":"alice","name":"Alice"}`
+		default:
+			if strings.HasSuffix(r.URL.Path, "/members") && r.URL.Path != "/v1/bot/groups/"+testRelayGroup+"/members" {
+				t.Errorf("queried source group for a DM: %s", r.URL.Path)
+			}
+			if strings.HasPrefix(r.URL.String(), f.a.api.base+"/") {
+				return transport.RoundTrip(r)
+			}
+			return nil, oi.ErrRelayDenied
+		}
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	return f, &friend
+}
+
+func TestRelayDMDiscoveryDispatchAndRevocation(t *testing.T) {
+	for _, reason := range []string{"allowed", "friend", "toggle", "claimed_friend", "claimed_toggle"} {
+		t.Run(reason, func(t *testing.T) {
+			f, friend := newDMRelayFlow(t)
+			id := strings.TrimPrefix(f.activate(t, "Example", "expert_bot"), "/targets/")
+			f.activate(t, "Sample", "second_bot")
+			require.NoError(t, f.a.db.Create(&oi.ExpertPolicy{TenantID: 1, Kind: "agent", OwnerID: "agent", Mode: "selected", TargetIDs: `["` + id + `"]`, Strategy: "inherit", Revision: 1}).Error)
+			in := f.question(t, "42", "alice", "Example 如何配置")
+			require.Equal(t, "dm:alice", in.ScopeID)
+			require.Equal(t, "false", in.Message.Extra["octo_addressed"])
+			in.Model = nil
+			res, err := f.a.DiscoverCapabilities(t.Context(), in.toDiscoverRequest())
+			require.NoError(t, err)
+			require.Len(t, res.Capabilities, 1)
+			card := res.Capabilities[0]
+			require.Equal(t, id, card.Target.ID)
+			raw, err := json.Marshal(res)
+			require.NoError(t, err)
+			require.NotContains(t, string(raw), "Sample")
+			require.NotContains(t, string(raw), "second_bot")
+			in.Assignments = []im.ProductAssignment{{Target: card.Target, Question: "Example 如何配置"}}
+			f.wantReply = "统一核实的答复"
+			// Install the origin verifier supplied by leadEvidenceForTargets at
+			// the real CheckPlatformWrite -> authorizeIMSources boundary.
+			var claimedChecks atomic.Int32
+			var verify func(context.Context) error
+			in.Track = func(_ string, check func(context.Context) error) { verify = check }
+			reply := in.Reply
+			in.Reply = func(ctx context.Context, text string) error {
+				if verify == nil {
+					return im.ErrScopeDenied
+				}
+				ctx = event.WithCompletionEvidence(ctx)
+				event.BindCompletionEvidence(ctx, event.AgentCompleteData{RecheckEvidence: func(check context.Context) error {
+					var row Inbox
+					if err := f.a.inboxQuery(check, in.Message.MessageID).Take(&row).Error; err != nil {
+						return err
+					}
+					if row.State == "relay_unknown" {
+						claimedChecks.Add(1)
+						switch reason {
+						case "claimed_friend":
+							friend.Store(false)
+						case "claimed_toggle":
+							if err := f.a.db.Exec(`UPDATE im_channels SET credentials=json_remove(credentials,'$.collaboration.allow_dm_external_relay')`).Error; err != nil {
+								return err
+							}
+						}
+						if verify(t.Context()) == nil {
+							t.Error("unrelated caller inherited the pending claim")
+						}
+					}
+					return verify(check)
+				}})
+				return reply(ctx, text)
+			}
+			var reviewed atomic.Bool
+			in.Review = func(_ context.Context, _ string) (string, error) {
+				reviewed.Store(true)
+				if reason == "friend" {
+					friend.Store(false)
+				}
+				if reason == "toggle" {
+					if err := f.a.db.Exec(`UPDATE im_channels SET credentials=json_set(credentials,'$.collaboration.allow_dm_external_relay',json('false'))`).Error; err != nil {
+						return "", err
+					}
+				}
+				return f.wantReply, nil
+			}
+			handled, err := f.run(t, in)
+			require.True(t, reviewed.Load(), "handled=%t err=%v", handled, err)
+			require.EqualValues(t, 1, f.asks.Load())
+			if strings.HasPrefix(reason, "claimed_") {
+				require.Positive(t, claimedChecks.Load())
+				require.Error(t, err)
+			}
+			if reason == "allowed" {
+				require.NoError(t, err)
+				require.True(t, handled)
+				require.EqualValues(t, 1, f.replies.Load())
+				require.Positive(t, claimedChecks.Load())
+				require.Equal(t, "delivered", inboxRow(t, f.a, in.Message.MessageID).State)
+				again, _ := relayReceiptContext(t.Context())
+				require.Error(t, reply(again, f.wantReply))
+				require.EqualValues(t, 1, f.replies.Load())
+			} else {
+				require.Zero(t, f.replies.Load())
+			}
+		})
+	}
+}
+
+func TestRelayDMWaitAndExternalOriginal(t *testing.T) {
+	f, friend := newDMRelayFlow(t)
+	_, ch, w := waitFixtureFor(t, f)
+	ctx := t.Context()
+	target := ch.selected[0]
+	check := func(user string) error {
+		return f.a.CheckExternalOriginal(ctx, "agent", "dm:alice", "", user, target.ID, target.Revision)
+	}
+	require.NoError(t, check("alice"))
+	require.Error(t, check("bob"))
+	f.changed.Store(true)
+	require.Error(t, check("alice"))
+	f.changed.Store(false)
+	card := &progressCard{message: ch.msg, updates: make(chan struct{}, 1)}
+	card.ReportProductWait(im.ProductWaitProgress{Phase: "choose", CollectBy: time.Now().Add(time.Minute), Total: 1})
+	detail := card.frame("one", "reasoning", nil, false)["collapsedSummary"].(string)
+	require.Contains(t, detail, "先答")
+	require.NotContains(t, detail, "@我")
+	cmd := waitMessage(t, f, "43", "alice", "继续")
+	ok, err := f.a.ControlProductWait(ctx, cmd, w.Owner, ch.origin.SessionID, ch.channel)
+	require.True(t, ok)
+	require.NoError(t, err)
+	restored, err := ch.openRelayWindow(ctx, time.Now().Add(time.Minute))
+	require.NoError(t, err)
+	require.Equal(t, "continue", restored.Choice)
+	cmd = waitMessage(t, f, "44", "alice", "先答")
+	friend.Store(false)
+	require.Error(t, check("alice"))
+	_, err = f.a.ControlProductWait(ctx, cmd, w.Owner, ch.origin.SessionID, ch.channel)
+	require.ErrorIs(t, err, im.ErrScopeDenied)
+	friend.Store(true)
+	require.NoError(t, f.a.db.Exec(`UPDATE im_channels SET credentials=json_remove(credentials,'$.collaboration.allow_dm_external_relay')`).Error)
+	require.Error(t, check("alice"))
+	_, err = f.a.ControlProductWait(ctx, cmd, w.Owner, ch.origin.SessionID, ch.channel)
+	require.ErrorIs(t, err, im.ErrScopeDenied)
+}
+
+func TestRelayDMUnknownReceiptCannotBeRetried(t *testing.T) {
+	f, _ := newDMRelayFlow(t)
+	in := f.question(t, "42", "alice", "Example 如何配置")
+	transport := f.a.api.http.Transport
+	var attempts atomic.Int32
+	f.a.api.http.Transport = privateFriendRoundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/v1/bot/sendMessage" {
+			attempts.Add(1)
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+		}
+		return transport.RoundTrip(r)
+	})
+	ctx, receipt := relayReceiptContext(t.Context())
+	require.ErrorIs(t, in.Reply(ctx, "未确认的答复"), ErrRelayWriteUnknown)
+	require.Empty(t, *receipt)
+	require.ErrorIs(t, in.Reply(ctx, "重复发送"), im.ErrScopeDenied)
+	require.EqualValues(t, 1, attempts.Load())
+	require.Equal(t, "failed", inboxRow(t, f.a, in.Message.MessageID).State)
+}
+
+func TestRelayDMWaitTerminalControls(t *testing.T) {
+	for text, choice := range map[string]string{"先答": "answer", "停止": "stop"} {
+		t.Run(choice, func(t *testing.T) {
+			f, _ := newDMRelayFlow(t)
+			_, ch, w := waitFixtureFor(t, f)
+			ctx := t.Context()
+			// The original progress card owns the stop acknowledgement.
+			row := inboxRow(t, f.a, ch.original)
+			var source im.IncomingMessage
+			require.NoError(t, json.Unmarshal([]byte(row.Input), &source))
+			source.Extra["octo_progress_message_id"] = "98"
+			body, err := json.Marshal(source)
+			require.NoError(t, err)
+			require.NoError(t, f.a.inboxQuery(ctx, ch.original).UpdateColumn("input", string(body)).Error)
+			msg := waitMessage(t, f, "43", "alice", text)
+			ok, err := f.a.ControlProductWait(ctx, msg, w.Owner, ch.origin.SessionID, ch.channel)
+			require.NoError(t, err)
+			require.True(t, ok)
+			require.NoError(t, json.Unmarshal([]byte(inboxRow(t, f.a, ch.original).Input), &source))
+			window, ok := readRelayWindow(source.Extra[relayWindowKey])
+			require.True(t, ok)
+			require.Equal(t, choice, window.Choice)
+		})
+	}
+}
+
+func TestRelayDMUnmentionedAttachmentCaption(t *testing.T) {
+	f, _ := newDMRelayFlow(t)
+	for j, caption := range []string{
+		"Example 如何配置", "", "spec.pdf", "https://cdn.invalid/spec.pdf", "https://other.invalid/a https://other.invalid/b",
+		"引用的正文", "[图片]", "我上传了文件「spec.pdf」。请确认已收到，并告知我接下来可以如何协助。",
+	} {
+		payload, err := json.Marshal(map[string]any{
+			"type": 8, "name": "spec.pdf", "url": "https://cdn.invalid/spec.pdf", "content": caption,
+			"reply": map[string]any{"message_id": "1", "from_uid": "alice", "payload": map[string]any{"type": 1, "content": "引用的正文"}},
+		})
+		require.NoError(t, err)
+		msg, err := f.a.Normalize(&wire.Message{ID: fmt.Sprint(j + 10), Sender: "alice", Channel: "alice", ChannelType: 1, Payload: payload})
+		require.NoError(t, err)
+		require.Equal(t, "false", msg.Extra["octo_addressed"])
+		scope, err := f.a.AuthorizeExecution(t.Context(), &f.channel, msg)
+		require.NoError(t, err)
+		raw, err := json.Marshal(msg)
+		require.NoError(t, err)
+		require.NoError(t, f.a.db.Create(&Inbox{
+			TenantID: 1, ChannelID: "channel", MessageID: msg.MessageID, State: "processing", Authority: encodeAuthority(scope), Input: string(raw),
+		}).Error)
+		msg.Content = "mutated QA prompt"
+		src := relaySource{
+			source: f.a, channel: &f.channel, msg: msg, scope: scope, original: msg.MessageID,
+			origin: oi.RelayOrigin{ChannelID: "channel", ScopeID: "dm:alice", SessionID: "session", UserID: "alice"},
+		}
+		q, role, err := src.inspectLive(t.Context())
+		if j == 0 {
+			require.NoError(t, err)
+			require.Equal(t, caption, q)
+			require.Equal(t, relayRoleDM, role)
+		} else {
+			require.ErrorIs(t, err, oi.ErrRelayDenied, caption)
+			require.Empty(t, q)
+		}
 	}
 }

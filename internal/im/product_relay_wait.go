@@ -12,6 +12,7 @@ type ProductWaitProgress struct {
 	CollectBy       time.Time
 	Received, Total int
 	Phase           string
+	Direct          bool `json:",omitempty"`
 }
 
 func (t *productRelayTurn) reportWait(next ProductWaitProgress) {
@@ -31,11 +32,25 @@ func (t *productRelayTurn) reportWait(next ProductWaitProgress) {
 // ProductWaitChoice reads only a complete native text message. In particular,
 // a confirmation, a quote body and a file caption can never act as a choice.
 func ProductWaitChoice(msg *IncomingMessage) string {
-	if msg == nil || msg.Platform != platformOcto || msg.ChatType != ChatTypeGroup ||
+	if msg == nil || msg.Platform != platformOcto ||
 		msg.MessageType != MessageTypeText || msg.FileKey != "" || msg.FileName != "" ||
-		msg.Extra["octo_addressed"] != "true" || msg.Extra["octo_card_event_key"] != "" ||
+		msg.Extra["octo_card_event_key"] != "" ||
 		msg.Extra["raw_msgtype"] != "" || strings.HasSuffix(msg.UserID, "_bot") ||
 		(msg.Quote != nil && msg.Quote.FileKey != "") {
+		return ""
+	}
+	switch msg.ChatType {
+	case ChatTypeDirect:
+		if msg.UserID == "" || msg.ChatID != "" || msg.ThreadID != "" || msg.Extra["octo_channel_type"] != "1" ||
+			msg.Extra["octo_group_id"] != "" || msg.Extra["octo_subarea_id"] != "" ||
+			msg.Quote == nil || msg.Quote.MessageID == "" || msg.Quote.SenderID != msg.UserID {
+			return ""
+		}
+	case ChatTypeGroup:
+		if msg.Extra["octo_addressed"] != "true" {
+			return ""
+		}
+	default:
 		return ""
 	}
 	switch strings.TrimSpace(imQuestionText(msg)) {
@@ -61,6 +76,12 @@ func (s *Service) handleProductWaitControl(ctx context.Context, b *octoExecution
 	live, err := b.recheck(ctx)
 	if err != nil {
 		return true, err
+	}
+	if msg.ChatType == ChatTypeDirect {
+		policy := OctoTeamPolicyFor(live)
+		if !policy.AllowsDMExternalRelay() {
+			return false, nil
+		}
 	}
 	return handler.ControlProductWait(ctx, msg, b.ownerDigest(), b.sessionID, live)
 }

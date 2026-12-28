@@ -9,6 +9,7 @@ export type ChannelTeam = Required<Pick<CollaborationConfig, 'mode' | 'max_concu
   show_names: boolean
   show_tools: boolean
   allow_admin_stop: boolean
+  allow_dm_external_relay: boolean
 }
 
 const defaults: ChannelTeam = {
@@ -21,6 +22,7 @@ const defaults: ChannelTeam = {
   show_names: true,
   show_tools: true,
   allow_admin_stop: true,
+  allow_dm_external_relay: false,
 }
 
 // A channel controls execution and public presentation only. Never copy agent
@@ -28,7 +30,7 @@ const defaults: ChannelTeam = {
 export function channelTeamPayload(draft: ChannelTeam): ChannelTeam | null {
   const {
     mode, max_concurrency, timeout_seconds, policy_version, progress_card,
-    show_names, show_tools, allow_admin_stop,
+    show_names, show_tools, allow_admin_stop, allow_dm_external_relay,
   } = draft
   const normalizedVersion = policy_version == null ? 1 : policy_version
   if (![0, 1].includes(normalizedVersion)) return null
@@ -39,11 +41,11 @@ export function channelTeamPayload(draft: ChannelTeam): ChannelTeam | null {
   if (draft.policy_explicit != null && (!Array.isArray(draft.policy_explicit)
     || draft.policy_explicit.some(field => !allowedExplicit.has(field)))) return null
   if (!['auto', 'required', 'off'].includes(mode) || !validCollaborationLimits(max_concurrency, timeout_seconds) ||
-      ![progress_card, show_names, show_tools, allow_admin_stop].every(value => typeof value === 'boolean')) return null
+      ![progress_card, show_names, show_tools, allow_admin_stop, allow_dm_external_relay].every(value => typeof value === 'boolean')) return null
   const payload: ChannelTeam = {
     mode, max_concurrency, timeout_seconds, policy_version: normalizedVersion,
     policy_explicit: policyExplicitFields({ ...draft, policy_version: normalizedVersion }),
-    progress_card, show_names, show_tools, allow_admin_stop,
+    progress_card, show_names, show_tools, allow_admin_stop, allow_dm_external_relay,
   }
   return payload
 }
@@ -81,7 +83,7 @@ export function channelTeamPatch(team: ChannelTeam, stored: unknown): Partial<Ch
   if (!before) return undefined
   const fields = [
     'mode', 'max_concurrency', 'timeout_seconds', 'progress_card',
-    'show_names', 'show_tools', 'allow_admin_stop',
+    'show_names', 'show_tools', 'allow_admin_stop', 'allow_dm_external_relay',
   ] as const
   const changed = fields.filter(key => team[key] !== before[key])
   if (!changed.length) return undefined

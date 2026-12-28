@@ -116,21 +116,10 @@ func (a *Adapter) DiscoverCapabilities(ctx context.Context, req im.ProductDiscov
 		return empty, nil
 	}
 	if req.Message.ChatType != im.ChatTypeGroup {
-		access, _ := oi.NewStore(a.db).ResolveExternalAccess(ctx, oi.ExternalAccessRequest{
-			TenantID:        req.TenantID,
-			ChannelID:       req.ChannelID,
-			AgentID:         req.AgentID,
-			ScopeID:         req.ScopeID,
-			DM:              true,
-			AllowDM:         req.AllowDM,
-			HasAttachment:   hasAttachment,
-			HasExplicitText: hasExplicitText,
-			SkipTargetScan:  true,
-		})
-		if !access.Enabled {
+		if req.Message.ChatType != im.ChatTypeDirect || !req.AllowDM || !a.dmRelayAllowed(ctx, req.AgentID, req.ScopeID) {
 			var b relayDropBuckets
 			b.policyDisabled.Add(1)
-			b.warn(ctx, "dm_gate", access.Strategy, 0, 0)
+			b.warn(ctx, "dm_gate", "", 0, 0)
 			return empty, nil
 		}
 	}
@@ -166,7 +155,7 @@ func (a *Adapter) DiscoverCapabilities(ctx context.Context, req im.ProductDiscov
 		return empty, nil
 	}
 	o := oi.RelayOrigin{ChannelID: a.channelID, ScopeID: req.ScopeID, SessionID: req.SessionID, UserID: req.Message.UserID, Generation: receipt.CreatedAt.UnixNano()}
-	cache := newTurnAuthCache()
+	cache := relayAuthCacheFor(req.Message)
 	ctx = withTurnAuthCache(ctx, cache, false)
 	in := relayInput{ProductRelayTurnBase: req.ProductRelayTurnBase}
 	f := &relayChannel{
@@ -395,21 +384,10 @@ func (a *Adapter) runRelayDispatch(ctx context.Context, in relayInput) (handled 
 		return false, nil
 	}
 	if in.Message.ChatType != im.ChatTypeGroup {
-		access, _ := oi.NewStore(a.db).ResolveExternalAccess(ctx, oi.ExternalAccessRequest{
-			TenantID:        in.TenantID,
-			ChannelID:       in.ChannelID,
-			AgentID:         in.AgentID,
-			ScopeID:         in.ScopeID,
-			DM:              true,
-			AllowDM:         in.AllowDM,
-			HasAttachment:   hasAttachment,
-			HasExplicitText: hasExplicitText,
-			SkipTargetScan:  true,
-		})
-		if !access.Enabled {
+		if in.Message.ChatType != im.ChatTypeDirect || !in.AllowDM || !a.dmRelayAllowed(ctx, in.AgentID, in.ScopeID) {
 			var b relayDropBuckets
 			b.policyDisabled.Add(1)
-			b.warn(ctx, "dm_gate", access.Strategy, 0, 0)
+			b.warn(ctx, "dm_gate", "", 0, 0)
 			return false, nil
 		}
 	}
@@ -527,7 +505,7 @@ func (a *Adapter) runRelayDispatch(ctx context.Context, in relayInput) (handled 
 		return false, nil
 	}
 	o := oi.RelayOrigin{ChannelID: a.channelID, ScopeID: in.ScopeID, SessionID: in.SessionID, UserID: in.Message.UserID, Generation: receipt.CreatedAt.UnixNano()}
-	cache := newTurnAuthCache()
+	cache := relayAuthCacheFor(in.Message)
 	ctx = withTurnAuthCache(ctx, cache, false)
 	f := &relayChannel{healthOwner: uuid.NewString(), healthSeen: &sync.Map{}, settledSyncs: newSettledSyncCache(), relaySource: &relaySource{source: a, channel: in.Channel, msg: in.Message, scope: in.Scope, origin: o, original: in.Message.MessageID, authCache: cache}, in: in, claims: relayClaims{a.db}, store: oi.NewStore(a.db)}
 	if !f.consultationEnabled(ctx) {

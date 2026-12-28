@@ -157,7 +157,7 @@ func (c expertCapability) blocksRelayQuestion(original string) bool {
 
 func recallRelay(in RelayRouteInput, role, strategy, group string, catalog []relayRuleRow) ([]relayCandidate, RelayDecision, error) {
 	maxBatch, ok := in.effectiveMaxBatch()
-	if !ok {
+	if !ok || (group == "" && !isDMScopeID(in.Origin.ScopeID)) {
 		return nil, localRelay("unavailable"), ErrRelayDenied
 	}
 	var candidates []relayCandidate
@@ -187,8 +187,7 @@ func recallRelay(in RelayRouteInput, role, strategy, group string, catalog []rel
 		if NormalizeExpertStrategy(strategy) == "local_only" {
 			continue
 		}
-		if !view.Enabled || view.GroupID == group || rule.Strategy == "local_only" ||
-			!slices.Contains(rule.ScopeIDs, in.Origin.ScopeID) || !slices.Contains(rule.Roles, role) {
+		if view.GroupID == group || relayBindingReason(row.RelayTarget, rule, in.Origin.ScopeID, role, nil) != "" {
 			if mentioned {
 				return nil, localRelay("unavailable"), nil
 			}

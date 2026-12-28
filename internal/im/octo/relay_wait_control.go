@@ -22,7 +22,8 @@ func (a *Adapter) ControlProductWait(ctx context.Context, msg *im.IncomingMessag
 	var native im.IncomingMessage
 	if a.inboxQuery(ctx, msg.MessageID).Where("state = 'processing'").Take(&cmd).Error != nil ||
 		json.Unmarshal([]byte(cmd.Input), &native) != nil || native.MessageID != msg.MessageID ||
-		!a.sameTeamConversation(&native, msg) || im.ProductWaitChoice(&native) != action {
+		!a.sameTeamConversation(&native, msg) || im.ProductWaitChoice(&native) != action ||
+		(native.ChatType == im.ChatTypeDirect && native.Quote.MessageID != msg.Quote.MessageID) {
 		return true, im.ErrScopeDenied
 	}
 	if native.Quote == nil {

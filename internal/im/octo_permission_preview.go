@@ -182,12 +182,12 @@ func (s *Service) PreviewOctoPermissions(ctx context.Context, id, scopeID, uid s
 			out.restrict(key, "denied", "adapter_unavailable")
 		}
 	}
-	if !private && out.Decision == "allowed" {
+	if out.Decision == "allowed" && out.Capabilities["relay"] != "denied" {
 		if strings.HasSuffix(uid, "_bot") {
 			out.restrict("relay", "denied", "unsupported")
 		} else if _, ok := adapter.(ProductRelay); !ok {
 			out.restrict("relay", "denied", "adapter_unavailable")
-		} else if _, strategy, err := s.integrationPort().ExpertRestrictions(ctx, tenant, channel.AgentID, scopeID); err == nil && strategy == "local_only" {
+		} else if _, strategy, err := s.integrationPort().ExpertRestrictions(ctx, tenant, channel.AgentID, expected); err == nil && strategy == "local_only" {
 			out.restrict("relay", "denied", "policy_disabled")
 		}
 	}
@@ -258,7 +258,8 @@ func previewOctoAgent(channel *IMChannel, agent *types.CustomAgent, scope *Execu
 			out.restrict(key, "denied", "agent_disabled")
 		}
 	}
-	if OctoTeamPolicyFor(channel).Mode == types.CollaborationModeOff {
+	policy := OctoTeamPolicyFor(channel)
+	if policy.Mode == types.CollaborationModeOff {
 		out.restrict("collaboration", "denied", "channel_disabled")
 	}
 	if c := agent.Config.Collaboration; c != nil && (c.Mode == types.CollaborationModeOff || c.Validate() != nil) {
@@ -288,9 +289,18 @@ func previewOctoAgent(channel *IMChannel, agent *types.CustomAgent, scope *Execu
 			out.restrict(key, "unknown", "session_required")
 		}
 	}
-	if strings.HasPrefix(scope.ScopeID, "dm:") {
+	// DM scopes include the "dm:" prefix in the 128-byte relay ID limit.
+	// A longer UID can still use ordinary private chat.
+	direct := strings.HasPrefix(scope.ScopeID, "dm:")
+	switch {
+	case direct && !policy.AllowsDMExternalRelay():
+		out.restrict("relay", "denied", "channel_disabled")
+	case direct && (len(scope.ScopeID) > 128 || len(scope.ScopeID) == len("dm:")):
 		out.restrict("relay", "denied", "unsupported")
-	} else {
+	case direct && (!agent.IsAgentMode() || !agent.Config.EntryEnabled()):
+		out.restrict("relay", "denied", "agent_disabled")
+	default:
+		// Target selection, cooldown and audience verification require a real turn.
 		out.restrict("relay", "unknown", "runtime_required")
 	}
 	return out
