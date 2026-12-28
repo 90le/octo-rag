@@ -108,7 +108,7 @@ func graphEvidenceScopes() []struct {
 
 func liveGraphEvidenceDocuments() *graphEvidenceKnowledgeService {
 	return &graphEvidenceKnowledgeService{
-		documents: map[string]*types.Knowledge{"doc": {ID: "doc", Title: "Evidence", KnowledgeBaseID: "kb-1"}},
+		documents: map[string]*types.Knowledge{"doc": {ID: "doc", Title: "Evidence", KnowledgeBaseID: "kb-1", EnableStatus: "enabled"}},
 		tags:      map[string][]*types.KnowledgeTag{"doc": {testKnowledgeTag("tag")}},
 	}
 }
@@ -190,7 +190,7 @@ func TestQueryKnowledgeGraph_RejectsStaleSameNamedInstancesInEveryScope(t *testi
 		for _, invalid := range []string{"disabled chunk", "deleted document"} {
 			t.Run(scope.name+"/"+invalid, func(t *testing.T) {
 				documents := liveGraphEvidenceDocuments()
-				documents.documents["other"] = &types.Knowledge{ID: "other", KnowledgeBaseID: "kb-1"}
+				documents.documents["other"] = &types.Knowledge{ID: "other", KnowledgeBaseID: "kb-1", EnableStatus: "enabled"}
 				chunks := &stubGraphChunkRepo{chunks: map[string]*types.Chunk{
 					"stale": {ID: "stale", KnowledgeID: "doc", KnowledgeBaseID: "kb-1", IsEnabled: true},
 					"live":  {ID: "live", KnowledgeID: "other", KnowledgeBaseID: "kb-1", IsEnabled: true},
@@ -264,7 +264,7 @@ func TestQueryKnowledgeGraph_FillsBudgetAfterScopeFiltering(t *testing.T) {
 		t.Run(scope.name, func(t *testing.T) {
 			chunks := &stubGraphChunkRepo{chunks: make(map[string]*types.Chunk)}
 			documents := liveGraphEvidenceDocuments()
-			documents.documents["outside"] = &types.Knowledge{ID: "outside", KnowledgeBaseID: "kb-1"}
+			documents.documents["outside"] = &types.Knowledge{ID: "outside", KnowledgeBaseID: "kb-1", EnableStatus: "enabled"}
 			var ids []string
 			for i := 0; i < 22; i++ {
 				id := fmt.Sprintf("c-%02d", i)

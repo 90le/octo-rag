@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
+	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/google/uuid"
 	"golang.org/x/sync/errgroup"
@@ -298,8 +299,8 @@ func (s *RelayStore) RunRelayBatchWithWaitPolicy(ctx context.Context, o RelayOri
 		workDeadline = deadline.Add(-max(time.Second, time.Until(deadline)/10))
 	}
 	// Stop cancels both the collection phase and any in-progress Lead delivery.
-	deliveryParent, stopParent := context.WithCancel(ctx)
-	defer stopParent()
+	deliveryParent, stopParent := context.WithCancelCause(ctx)
+	defer stopParent(nil)
 	var cancel context.CancelFunc
 	if deadline.IsZero() {
 		ctx, cancel = context.WithCancel(deliveryParent)
@@ -308,11 +309,12 @@ func (s *RelayStore) RunRelayBatchWithWaitPolicy(ctx context.Context, o RelayOri
 	}
 	defer cancel()
 	if channel.Bind != nil {
-		channel.Bind(types.ChannelCollaborationControl{Stop: func(context.Context) error { stopParent(); return nil }})
+		channel.Bind(types.ChannelCollaborationControl{Stop: func(context.Context) error { stopParent(NewRelayNotSent("stop")); return nil }})
 	}
 	monitor, halt := context.WithCancel(ctx)
 	stopped := make(chan struct{})
 	stopping := false
+	finished := false
 	go func() {
 		defer close(stopped)
 		record.watch(monitor, s.db, cancel)
@@ -320,19 +322,28 @@ func (s *RelayStore) RunRelayBatchWithWaitPolicy(ctx context.Context, o RelayOri
 	defer func() {
 		halt()
 		<-stopped
-		if !stopping && relayStoppedBeforeDispatch(err) {
+		// Delivery may have returned early with other members still running.
+		// Only a successful Finish proves the whole local group is settled.
+		if !finished || err != nil {
 			stopCollection()
 			final, done := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			e := rt.CancelChannel(final, local, nil)
-			if e == nil {
-				e = rt.DrainLocal(final, local)
+			cause := err
+			if cause == nil {
+				cause = context.Cause(ctx)
 			}
+			switch {
+			case stopping || relayStoppedBeforeDispatch(cause) || relayStoppedBeforeDispatch(context.Cause(ctx)):
+				cause = nil
+			case cause == nil && state == "unknown":
+				cause = collaboration.ErrRemoteUnknown
+			case cause == nil:
+				// Early delivery can leave unselected work to interrupt.
+				cause = context.Canceled
+			}
+			cancelErr := rt.CancelChannel(final, local, cause)
+			drainErr := rt.DrainLocal(final, local)
 			done()
-			if e != nil && !errors.Is(e, collaboration.ErrClosed) {
-				state, err = "unknown", e
-				return
-			}
-			state = "cancelled"
+			state, err = relayBatchCleanupResult(ctx, state, err, cancelErr, drainErr)
 		}
 		if state == "" {
 			var notSent *RelayNotSentError
@@ -380,42 +391,16 @@ func (s *RelayStore) RunRelayBatchWithWaitPolicy(ctx context.Context, o RelayOri
 	var states map[string]string
 	var selected map[string]string
 	var complete bool
-	stopAt := time.Time{}
 	stopGrace := min(2*time.Second, max(500*time.Millisecond, 4*rt.Poll))
-	var stopCtx context.Context
 	var lastReady uint32
 	var lastComplete bool
 	var lastWaitCheck time.Time
 	requests := batch.requests()
 	for {
-		loopCtx := ctx
-		if stopping {
-			loopCtx = stopCtx
-		}
-		rt.TickLocal(loopCtx, local)
-		g, e := rt.Store.Read(loopCtx, local)
+		rt.TickLocal(ctx, local)
+		g, e := rt.Store.Read(ctx, local)
 		if e != nil {
 			return "", e
-		}
-		if stopping {
-			if relayGroupSettled(g) {
-				state = "cancelled"
-				break
-			}
-			if !time.Now().Before(stopAt) {
-				e = rt.DrainLocal(stopCtx, local)
-				if e != nil && !errors.Is(e, collaboration.ErrClosed) {
-					return "", e
-				}
-				state = "cancelled"
-				break
-			}
-			select {
-			case <-stopCtx.Done():
-				return "", stopCtx.Err()
-			case <-ticker.C:
-			}
-			continue
 		}
 		if g.Revision != revision {
 			revision = g.Revision
@@ -442,19 +427,14 @@ func (s *RelayStore) RunRelayBatchWithWaitPolicy(ctx context.Context, o RelayOri
 				if e != nil {
 					if relayStoppedBeforeDispatch(e) {
 						stopping = true
-						stopAt = time.Now().Add(stopGrace)
-						keepCtx, keepCancel := context.WithTimeout(context.WithoutCancel(ctx), stopGrace+5*time.Second)
-						defer keepCancel()
-						stopCtx = keepCtx
-						e = rt.CancelChannel(stopCtx, local, nil)
 						stopCollection()
-						if e != nil {
+						if e = waitRelayBatchStop(ctx, rt, local, stopGrace, ticker.C); e != nil {
 							return "", e
 						}
-						continue
+						return "cancelled", nil
 					}
 					if errors.Is(e, context.Canceled) {
-						stopParent()
+						stopParent(e)
 					}
 					return "", e
 				}
@@ -481,9 +461,6 @@ func (s *RelayStore) RunRelayBatchWithWaitPolicy(ctx context.Context, o RelayOri
 	}
 	halt()
 	<-stopped
-	if stopping {
-		return state, nil
-	}
 	if err = relayChanged(record.live(ctx, s.db).UpdateColumn("state", "sending")); err != nil {
 		return "", err
 	}
@@ -498,8 +475,24 @@ func (s *RelayStore) RunRelayBatchWithWaitPolicy(ctx context.Context, o RelayOri
 	}
 	if state == "delivered" {
 		if group, e := rt.Store.Read(ctx, local); e == nil {
-			_, _ = rt.Finish(ctx, local, group.NextSequence)
+			finished, _ = rt.Finish(ctx, local, group.NextSequence)
 		}
+	}
+	return state, err
+}
+
+// Background cleanup cannot invalidate a confirmed delivery receipt.
+func relayBatchCleanupResult(ctx context.Context, state string, err error, cleanupErrors ...error) (string, error) {
+	for _, cleanupErr := range cleanupErrors {
+		if cleanupErr == nil || errors.Is(cleanupErr, collaboration.ErrClosed) {
+			continue
+		}
+		if state == "delivered" {
+			logger.Warnf(ctx, "[Relay] local worker cleanup failed after confirmed delivery: %v", cleanupErr)
+			continue
+		}
+		state = "unknown"
+		err = errors.Join(err, cleanupErr)
 	}
 	return state, err
 }
@@ -517,4 +510,30 @@ func relayGroupSettled(g *collaboration.Group) bool {
 		}
 	}
 	return true
+}
+
+// Allow cooperative workers a short grace period. The caller always fences
+// remaining local work in its cleanup, even if the parent has been cancelled.
+func waitRelayBatchStop(ctx context.Context, rt *collaboration.Runtime, local collaboration.Scope, grace time.Duration, ticks <-chan time.Time) error {
+	deadline := time.Now().Add(grace)
+	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), grace+5*time.Second)
+	defer cancel()
+	if err := rt.CancelChannel(stopCtx, local, nil); err != nil {
+		return err
+	}
+	for {
+		rt.TickLocal(stopCtx, local)
+		group, err := rt.Store.Read(stopCtx, local)
+		if err != nil {
+			return err
+		}
+		if relayGroupSettled(group) || !time.Now().Before(deadline) {
+			return nil
+		}
+		select {
+		case <-stopCtx.Done():
+			return stopCtx.Err()
+		case <-ticks:
+		}
+	}
 }

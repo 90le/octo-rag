@@ -43,7 +43,7 @@ func TestQueryKnowledgeGraph_ReportsTotalValidationAcrossKnowledgeBases(t *testi
 	expected := make(map[string][]string)
 	for _, kbID := range []string{"kb-1", "kb-2"} {
 		docID := kbID + "-doc"
-		documents.documents[docID] = &types.Knowledge{ID: docID, KnowledgeBaseID: kbID}
+		documents.documents[docID] = &types.Knowledge{ID: docID, KnowledgeBaseID: kbID, EnableStatus: "enabled"}
 		var ids []string
 		for i := 0; i <= graphQueryMaxEvidenceCandidates; i++ {
 			id := fmt.Sprintf("%s-c-%04d", kbID, i)

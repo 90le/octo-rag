@@ -130,11 +130,6 @@ type SessionBoundManager struct {
 	admission   admission.Registry
 	namespace   string
 
-	// addresses caches user-mode assignments for this manager's lifetime
-	// (one request). Only the address is trusted from it; validity is read
-	// fresh by admitUser.
-	addresses sync.Map
-
 	// admissionWait bounds waiting for a closed scope (rebuild, exclusive).
 	admissionWait time.Duration
 
@@ -2104,11 +2099,11 @@ func (s sessionScope) sessionKeyOnly() SessionSandboxKey {
 
 func (s sessionScope) digest(namespace string) string { return s.key.User.Digest(namespace) }
 
-// addressFor returns the session's recorded placement. User-mode rows are
-// cached as addresses; session-mode rows and misses are not, because a turn
-// may record the placement after this manager was built.
+// Read placement on every lookup. Another replica can release or rebind a
+// session without going through this manager. Admission still verifies it
+// under the machine and session leases before any provider operation.
 func (m *SessionBoundManager) addressFor(ctx context.Context, sessionID string) (allocation.Assignment, bool, error) {
-	// IM always uses its own inspected container. Never consult a cached
+	// IM always uses its own inspected container. Never consult a
 	// shared-machine assignment, including when looking up workspace paths.
 	if types.HasIMKnowledgeScope(ctx) {
 		return allocation.Assignment{}, false, nil
@@ -2116,15 +2111,9 @@ func (m *SessionBoundManager) addressFor(ctx context.Context, sessionID string) 
 	if m == nil || m.allocations == nil || strings.TrimSpace(sessionID) == "" {
 		return allocation.Assignment{}, false, nil
 	}
-	if cached, ok := m.addresses.Load(sessionID); ok {
-		return cached.(allocation.Assignment), true, nil
-	}
 	a, ok, err := m.allocations.SessionAllocation(ctx, sessionID)
 	if err != nil {
 		return allocation.Assignment{}, false, fmt.Errorf("sandbox: read session allocation: %w", err)
-	}
-	if ok && a.IsUser() {
-		m.addresses.Store(sessionID, a)
 	}
 	return a, ok, nil
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -250,4 +251,54 @@ func TestQueryKnowledgeGraph_WorkerPanicIsContained(t *testing.T) {
 	require.True(t, ok)
 	require.Len(t, errs, 1)
 	require.Contains(t, errs[0], errGraphQueryPanicked.Error())
+}
+
+func TestQueryKnowledgeGraphPublication(t *testing.T) {
+	for _, state := range []string{"approved", "withdrawn", "expired", "draft", "disabled", "unset"} {
+		t.Run(state, func(t *testing.T) {
+			docs := liveGraphEvidenceDocuments()
+			k := docs.documents["doc"]
+			k.EnableStatus = "enabled"
+			switch state {
+			case "draft":
+				k.Type = types.KnowledgeTypeManual
+				require.NoError(t, k.SetManualMetadata(types.NewManualKnowledgeMetadata("secret", types.ManualKnowledgeStatusDraft, 1)))
+			case "disabled":
+				k.EnableStatus = "disabled"
+			case "unset":
+				k.EnableStatus = ""
+			default:
+				now := time.Now()
+				lifecycle := types.KnowledgeLifecycle{
+					Revision: 1, State: "approved", Owner: "owner", Product: "product", Version: "1", SourceRef: "ref",
+					SubmittedBy: "author", ReviewedBy: "reviewer", ReviewedAt: now.Add(-time.Hour),
+					ValidFrom: now.Add(-time.Hour), ValidUntil: now.Add(time.Hour), Fingerprint: types.KnowledgeFingerprint(k),
+				}
+				if state == "withdrawn" {
+					lifecycle.State = state
+				}
+				if state == "expired" {
+					lifecycle.ValidUntil = now.Add(-time.Minute)
+				}
+				data, err := json.Marshal(lifecycle)
+				require.NoError(t, err)
+				raw := string(data)
+				k.OctoLifecycle = &raw
+			}
+			chunks := &stubGraphChunkRepo{chunks: map[string]*types.Chunk{
+				"c": {ID: "c", KnowledgeID: "doc", KnowledgeBaseID: "kb-1", IsEnabled: true, Content: "private evidence"},
+			}}
+			graph := graphEvidenceGraph([]string{"c"}, []string{"c"})
+			result := executeGraphEvidenceTool(t, graphEvidenceTool(graph, chunks, docs, nil))
+			if state == "approved" {
+				require.NotEmpty(t, result.Data["relations"])
+				require.Contains(t, result.Output, "private evidence")
+			} else {
+				require.Empty(t, result.Data["relations"])
+				require.Empty(t, result.Data["results"])
+				require.NotContains(t, result.Output, "private evidence")
+				require.NotContains(t, result.Output, "HEADQUARTERED_IN")
+			}
+		})
+	}
 }
