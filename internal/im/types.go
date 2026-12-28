@@ -195,11 +195,7 @@ func (ch *IMChannel) BeforeCreate(tx *gorm.DB) error {
 		ch.ID = uuid.New().String()
 	}
 	if ch.Mode == "" {
-		if ch.Platform == "mattermost" || ch.Platform == "yunzhijia" {
-			ch.Mode = "webhook"
-		} else {
-			ch.Mode = "websocket"
-		}
+		ch.Mode = "websocket"
 	}
 	if ch.OutputMode == "" {
 		ch.OutputMode = "stream"

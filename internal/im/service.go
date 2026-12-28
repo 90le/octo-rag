@@ -88,6 +88,32 @@ const (
 // callers can tell it apart from a missing channel or a transient failure.
 var ErrChannelDisabled = errors.New("channel is disabled")
 
+// ErrUnsupportedPlatform marks a permanent callback failure for a historical channel.
+var ErrUnsupportedPlatform = errors.New("channel platform is no longer supported")
+
+// SupportedPlatforms lists the platform IDs accepted for new channels and callbacks.
+func SupportedPlatforms() map[string]bool {
+	return map[string]bool{"octo": true, "wecom": true, "feishu": true, "lark": true}
+}
+
+// EnsureCallbackAdapter rejects retired platforms before lazy startup. Read only
+// the platform here. EnsureChannelAdapter still verifies the full durable row
+// and invalidates stale runtimes, including after a concurrent deletion.
+func (s *Service) EnsureCallbackAdapter(channelID string) (Adapter, *IMChannel, error) {
+	var row IMChannel
+	err := s.db.Select("platform").Where("id = ? AND deleted_at IS NULL", channelID).First(&row).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			s.StopChannel(channelID)
+		}
+		return nil, nil, err
+	}
+	if !SupportedPlatforms()[row.Platform] {
+		return nil, nil, ErrUnsupportedPlatform
+	}
+	return s.EnsureChannelAdapter(channelID)
+}
+
 // channelState holds runtime state for a running IM channel.
 type channelState struct {
 	Channel      *IMChannel

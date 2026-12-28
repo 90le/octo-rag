@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/application/repository"
@@ -14,15 +13,12 @@ import (
 	"github.com/Tencent/WeKnora/internal/datasource"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/sqlite"
-	"gorm.io/gorm"
 )
 
 func TestDataSourceScheduleAPIRejectsInvalidCron(t *testing.T) {
 	for _, operation := range []string{"create", "update", "resume"} {
 		t.Run(operation, func(t *testing.T) {
-			db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "schedule.db")), &gorm.Config{})
-			require.NoError(t, err)
+			db := settingsTestDB(t)
 			require.NoError(t, db.AutoMigrate(&types.DataSource{}))
 			repo := repository.NewDataSourceRepository(db)
 			scheduler := datasource.NewScheduler(repo, nil, nil)
@@ -32,7 +28,7 @@ func TestDataSourceScheduleAPIRejectsInvalidCron(t *testing.T) {
 			svc := service.NewDataSourceService(repo, nil, nil, kbSvc, nil, nil, scheduler, nil, nil, nil, nil)
 			ds := &types.DataSource{
 				ID: "ds-schedule", KnowledgeBaseID: "kb-schedule", TenantID: 1,
-				Type: types.ConnectorTypeRSS, Status: types.DataSourceStatusActive,
+				Type: types.ConnectorTypeGitHub, Status: types.DataSourceStatusActive,
 				SyncSchedule: "0 0 * * * *",
 			}
 			if operation == "resume" {

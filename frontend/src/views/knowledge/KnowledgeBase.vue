@@ -734,7 +734,13 @@ const sourceOptions = computed(() => [
   { label: t('knowledgeBase.sourceApi'), value: 'api' },
   { label: t('knowledgeBase.sourceBrowserExtension'), value: 'browser_extension' },
   { label: t('knowledgeBase.channelFeishu'), value: 'feishu' },
+  { label: t('knowledgeBase.channelGitHub'), value: 'github' },
+  { label: t('datasource.connector.local_folder'), value: 'local_folder' },
+  // Existing documents retain their original channel after connector retirement.
   { label: t('knowledgeBase.channelFeishuDrive'), value: 'feishu_drive' },
+  { label: t('agentEditor.im.lark'), value: 'lark' },
+  { label: t('knowledgeBase.channelLarkDrive'), value: 'lark_drive' },
+  { label: 'RSS', value: 'rss' },
   { label: t('knowledgeBase.channelNotion'), value: 'notion' },
   { label: t('knowledgeBase.channelYuque'), value: 'yuque' },
   { label: t('knowledgeBase.channelConfluence'), value: 'confluence' },

@@ -37,10 +37,19 @@
       "test": "go test -tags sqlite_fts5 ./internal/application/repository/retriever/...",
       "review": "存量向量库或后端变化"
     },
+    "retired-connectors": {
+      "status": "retired",
+      "owner": "数据源适配",
+      "paths": ["internal/datasource/connector/feishu/", "internal/datasource/connector/dingtalk/", "internal/datasource/connector/confluence/", "internal/datasource/connector/nextcloud/", "internal/datasource/connector/ima/", "internal/datasource/connector/yuque/", "internal/datasource/connector/rss/", "internal/datasource/connector/seafile/", "internal/datasource/connector/notion/", "internal/datasource/connector/gitlab/"],
+      "depends_on": ["storage"],
+      "alternative": "仅保留历史记录查看和删除",
+      "test": "go test ./internal/datasource/connector/...",
+      "review": "重新批准接入"
+    },
     "connectors": {
       "status": "optional",
       "owner": "数据源适配",
-      "paths": ["internal/datasource/connector/"],
+      "paths": ["internal/datasource/connector/github/", "internal/datasource/connector/localfolder/"],
       "depends_on": ["storage"],
       "alternative": "保留同步游标及原件",
       "test": "go test ./internal/datasource/connector/...",
@@ -118,10 +127,19 @@
       "test": "go test ./internal/im/octo ./internal/im",
       "review": "群、子区、私聊或卡片协议变化"
     },
+    "retired-external-channels": {
+      "status": "retired",
+      "owner": "第三方渠道",
+      "paths": ["internal/im/dingtalk/", "internal/im/mattermost/", "internal/im/qqbot/", "internal/im/slack/", "internal/im/telegram/", "internal/im/wechat/", "internal/im/yunzhijia/"],
+      "depends_on": ["channels"],
+      "alternative": "仅保留历史记录查看和删除",
+      "test": "go test ./internal/im/...",
+      "review": "重新批准接入"
+    },
     "external-channels": {
       "status": "optional",
       "owner": "第三方渠道",
-      "paths": ["internal/im/dingtalk/", "internal/im/feishu/", "internal/im/mattermost/", "internal/im/qqbot/", "internal/im/slack/", "internal/im/telegram/", "internal/im/wechat/", "internal/im/wecom/", "internal/im/yunzhijia/"],
+      "paths": ["internal/im/feishu/", "internal/im/wecom/"],
       "depends_on": ["channels"],
       "alternative": "核对存量渠道后按需禁用",
       "test": "go test ./internal/im/...",
@@ -332,6 +350,8 @@
     "internal/application/service/octo_agent_tools.go": ["internal/octobusiness"]
   },
   "retired_references": {
+    "retired-connectors": ["internal/datasource/connector/feishu", "internal/datasource/connector/dingtalk", "internal/datasource/connector/confluence", "internal/datasource/connector/nextcloud", "internal/datasource/connector/ima", "internal/datasource/connector/yuque", "internal/datasource/connector/rss", "internal/datasource/connector/seafile", "internal/datasource/connector/notion", "internal/datasource/connector/gitlab"],
+    "retired-external-channels": ["internal/im/dingtalk", "internal/im/mattermost", "internal/im/qqbot", "internal/im/slack", "internal/im/telegram", "internal/im/wechat", "internal/im/yunzhijia"],
     "local-sandbox": ["internal/localsandbox"],
     "desktop": ["github.com/wailsapp/", "@wailsio/", "wailsjs/", "cmd/desktop", "wails build", "wails dev", "package-mac-app", "build-desktop-app", "weknora-lite-app_"],
     "miniprogram": ["miniprogram/", "miniprogram-ci", "miniprogram-api-typings", "miniprogram-simulate", "miniprogram_npm"],

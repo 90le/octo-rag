@@ -3,51 +3,32 @@ package container
 import (
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/Tencent/WeKnora/internal/datasource"
+	"github.com/Tencent/WeKnora/internal/datasource/connector/localfolder"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
-func TestConnectorRegistryIncludesDingTalk(t *testing.T) {
+func TestConnectorRegistryExcludesRetiredSources(t *testing.T) {
 	registry, err := initConnectorRegistry()
-	if err != nil {
-		t.Fatalf("initConnectorRegistry() error = %v", err)
+	require.NoError(t, err)
+	require.Empty(t, registry.List())
+	registry, err = registerOctoConnectors(registry, &localfolder.Registry{})
+	require.NoError(t, err)
+	var available []string
+	for _, meta := range registry.AvailableConnectors() {
+		available = append(available, meta.Type)
 	}
-	connector, err := registry.Get(types.ConnectorTypeDingTalk)
-	if err != nil {
-		t.Fatalf("DingTalk connector is not registered: %v", err)
-	}
-	if connector.Type() != types.ConnectorTypeDingTalk {
-		t.Fatalf("connector.Type() = %q", connector.Type())
-	}
-}
-
-func TestConnectorRegistryIncludesSeafile(t *testing.T) {
-	registry, err := initConnectorRegistry()
-	if err != nil {
-		t.Fatalf("initConnectorRegistry() error = %v", err)
-	}
-	connector, err := registry.Get(types.ConnectorTypeSeafile)
-	if err != nil {
-		t.Fatalf("Seafile connector is not registered: %v", err)
-	}
-	if connector.Type() != types.ConnectorTypeSeafile {
-		t.Fatalf("connector.Type() = %q", connector.Type())
-	}
-	if _, ok := connector.(datasource.FullStreamingConnector); !ok {
-		t.Fatal("Seafile connector must implement datasource.FullStreamingConnector")
-	}
-}
-
-func TestConnectorRegistryIncludesNextcloud(t *testing.T) {
-	registry, err := initConnectorRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
-	connector, err := registry.Get(types.ConnectorTypeNextcloud)
-	if err != nil {
-		t.Fatalf("Nextcloud connector is not registered: %v", err)
-	}
-	if _, ok := connector.(datasource.FullStreamingConnector); !ok {
-		t.Fatal("Nextcloud must support resumable full sync with deletion reconciliation")
+	require.ElementsMatch(t, []string{types.ConnectorTypeGitHub, localfolder.Type}, available)
+	require.ElementsMatch(t, available, registry.List())
+	for _, id := range []string{
+		"dingtalk", "seafile", "nextcloud", "feishu", "feishu_drive", "lark", "lark_drive",
+		"confluence", "ima", "yuque", "rss", "notion", "gitlab",
+	} {
+		t.Run(id, func(t *testing.T) {
+			_, err := registry.Get(id)
+			require.ErrorIs(t, err, datasource.ErrConnectorNotFound)
+		})
 	}
 }

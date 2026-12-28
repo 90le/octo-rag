@@ -29,7 +29,7 @@ import { useAssistantDataChange } from '@/utils/assistantDataChange'
 
 const props = defineProps<{ kbId: string }>()
 const emit = defineEmits<{ (e: 'count', value: number): void }>()
-const { t } = useI18n()
+const { t, te } = useI18n()
 const authStore = useAuthStore()
 
 // 后端 /datasource 的 list/logs 是 Viewer+，但所有写操作（POST/PUT/DELETE
@@ -130,6 +130,14 @@ function openGitHubMigration() {
   githubMigrationVisible.value = true
 }
 
+function isSupportedSource(ds: DataSource) {
+  return ds.type === 'github' || ds.type === 'local_folder'
+}
+
+function canEditSource(ds: DataSource) {
+  return canManageDataSource.value && isSupportedSource(ds)
+}
+
 function openEdit(ds: DataSource) {
   editingDs.value = ds
   editorVisible.value = true
@@ -205,6 +213,14 @@ async function handleResume(ds: DataSource) {
   } catch (e: any) {
     MessagePlugin.error(e?.message || e?.error || t('datasource.resumeFailed'))
   }
+}
+
+// Older rows carry free text. Translate only a known single error code.
+function sourceErrorLabel(message: string) {
+  if (/^[a-z0-9_]+$/.test(message) && te(`storageSpaces.syncErrors.${message}`)) {
+    return t(`storageSpaces.syncErrors.${message}`)
+  }
+  return message
 }
 
 function statusLabel(status: string) {
@@ -329,15 +345,15 @@ onBeforeUnmount(stopPolling)
         <article
           v-for="ds in dataSources"
           :key="ds.id"
-          :class="['ds-card', `ds-card--${ds.type}`, { 'ds-card--clickable': canManageDataSource }]"
-          @click="canManageDataSource ? openEdit(ds) : undefined"
+          :class="['ds-card', `ds-card--${ds.type}`, { 'ds-card--clickable': canEditSource(ds) }]"
+          @click="canEditSource(ds) ? openEdit(ds) : undefined"
         >
           <div class="ds-card__badge">
             <DataSourceTypeIcon :type="ds.type" variant="badge" />
           </div>
           <div class="ds-card__body">
             <div class="ds-card__header">
-              <h3 class="ds-card__title" :title="ds.name"><button v-if="canManageDataSource" type="button" class="ds-card__title-button" @click.stop="openEdit(ds)">{{ ds.name }}</button><span v-else>{{ ds.name }}</span></h3>
+              <h3 class="ds-card__title" :title="ds.name"><button v-if="canEditSource(ds)" type="button" class="ds-card__title-button" @click.stop="openEdit(ds)">{{ ds.name }}</button><span v-else>{{ ds.name }}</span></h3>
               <div class="ds-card__actions" @click.stop>
                 <t-dropdown trigger="click" :min-column-width="140" attach="body">
                   <t-button
@@ -353,7 +369,7 @@ onBeforeUnmount(stopPolling)
                   <template #dropdown>
                     <t-dropdown-menu>
                       <t-dropdown-item v-if="ds.config?.settings?.mode === 'source'" @click="sourceId=ds.id;sourceVisible=true">{{ t('datasource.source.browse') }}</t-dropdown-item>
-                      <t-dropdown-item v-if="canManageDataSource" @click="openEdit(ds)">
+                      <t-dropdown-item v-if="canEditSource(ds)" @click="openEdit(ds)">
                         <t-icon name="edit" /> {{ t('datasource.edit') }}
                       </t-dropdown-item>
                       <t-dropdown-item
@@ -363,7 +379,7 @@ onBeforeUnmount(stopPolling)
                         <t-icon name="refresh" /> {{ t('datasource.restartRecovery.action') }}
                       </t-dropdown-item>
                       <t-dropdown-item
-                        v-if="canManageDataSource"
+                        v-if="canEditSource(ds)"
                         :disabled="isSyncRunning(ds)"
                         @click="handleSync(ds)"
                       >
@@ -380,13 +396,13 @@ onBeforeUnmount(stopPolling)
                         <t-icon name="browse" /> {{ t('storageSpaces.deletionReviewTitle') }}
                       </t-dropdown-item>
                       <t-dropdown-item
-                        v-if="canManageDataSource && ds.status === 'active'"
+                        v-if="canEditSource(ds) && ds.status === 'active'"
                         @click="handlePause(ds)"
                       >
                         <t-icon name="pause-circle" /> {{ t('datasource.pause') }}
                       </t-dropdown-item>
                       <t-dropdown-item
-                        v-else-if="canManageDataSource && ds.status === 'paused'"
+                        v-else-if="canEditSource(ds) && ds.status === 'paused'"
                         @click="handleResume(ds)"
                       >
                         <t-icon name="play-circle" /> {{ t('datasource.resume') }}
@@ -408,14 +424,17 @@ onBeforeUnmount(stopPolling)
             <p class="ds-card__subtitle">
               {{ connectorLabel(ds.type) }} · {{ dataSourceUsageLabel(ds) }}
               <span class="ds-card__sep">·</span>
-              <span class="ds-card__status" :class="`ds-card__status--${ds.status}`">
+              <span v-if="!isSupportedSource(ds)" class="ds-card__status">{{ t('datasource.retired') }}</span>
+              <span v-else class="ds-card__status" :class="`ds-card__status--${ds.status}`">
                 <span class="ds-status-dot" aria-hidden="true" />
                 {{ ds.type === 'github' && ds.status === 'active' ? t('datasource.githubBulk.health.enabled') : statusLabel(ds.status) }}
               </span>
             </p>
             <p class="ds-card__detail">
-              {{ scheduleLabel(ds.sync_schedule) }}
-              <span class="ds-card__sep">·</span>
+              <template v-if="isSupportedSource(ds)">
+                {{ scheduleLabel(ds.sync_schedule) }}
+                <span class="ds-card__sep">·</span>
+              </template>
               <t-tooltip :content="lastSyncFullTime(ds)" :disabled="!lastSyncFullTime(ds)">
                 <span><template v-if="ds.type === 'github'">{{ t('datasource.githubBulk.health.lastAttempt') }} </template>{{ lastSyncTime(ds) || '--' }}</span>
               </t-tooltip>
@@ -454,7 +473,7 @@ onBeforeUnmount(stopPolling)
             </div>
             <div v-if="ds.error_message && (ds.type !== 'github' || ds.status === 'error')" class="ds-card__error">
               <t-icon name="error-circle-filled" size="14px" />
-              <span>{{ ds.error_message }}</span>
+              <span>{{ sourceErrorLabel(ds.error_message) }}</span>
             </div>
             <button
               v-if="ds.type === 'local_folder' && quarantinedCount(ds) > 0"
@@ -710,15 +729,6 @@ onBeforeUnmount(stopPolling)
     background: color-mix(in srgb, var(--td-brand-color) 12%, transparent);
     color: var(--td-text-color-brand);
     overflow: hidden;
-  }
-
-  &--feishu .ds-card__badge,
-  &--notion .ds-card__badge,
-  &--yuque .ds-card__badge,
-  &--ima .ds-card__badge,
-  &--rss .ds-card__badge {
-    background: var(--td-bg-color-container);
-    box-shadow: inset 0 0 0 1px var(--td-component-stroke);
   }
 
   &__body {

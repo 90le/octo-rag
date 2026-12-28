@@ -36,17 +36,17 @@ async function render(type: string, locale: 'zh-CN' | 'en-US') {
 // The icon carries the same localized name the card subtitle and the type picker show,
 // so screen readers and copied page text never see the internal connector identifier.
 test('a connected source names its icon with the localized display name, not the raw type', async () => {
-  const html = await render('dingtalk', 'zh-CN')
+  const html = await render('local_folder', 'zh-CN')
   assert.ok(html.includes('ds-type-icon__img'), 'the icon image must render, otherwise this asserts nothing')
-  assert.ok(html.includes('alt="钉钉文档"'), `expected the zh-CN display name, got: ${html}`)
-  assert.ok(!html.includes('alt="dingtalk"'), `the raw type leaked into alt: ${html}`)
+  assert.ok(html.includes('alt="服务器文件夹"'), `expected the zh-CN display name, got: ${html}`)
+  assert.ok(!html.includes('alt="local_folder"'), `the raw type leaked into alt: ${html}`)
 })
 
 test('the icon name follows the active locale', async () => {
-  const html = await render('dingtalk', 'en-US')
+  const html = await render('local_folder', 'en-US')
   assert.ok(html.includes('ds-type-icon__img'), 'the icon image must render, otherwise this asserts nothing')
-  assert.ok(html.includes('alt="DingTalk Docs"'), `expected the en-US display name, got: ${html}`)
-  assert.ok(!html.includes('alt="dingtalk"'), `the raw type leaked into alt: ${html}`)
+  assert.ok(html.includes('alt="Server folder"'), `expected the en-US display name, got: ${html}`)
+  assert.ok(!html.includes('alt="local_folder"'), `the raw type leaked into alt: ${html}`)
 })
 
 test('every icon-backed connector uses its localized name', async () => {

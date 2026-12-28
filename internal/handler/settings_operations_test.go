@@ -13,6 +13,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/datasource"
+	"github.com/Tencent/WeKnora/internal/im"
 	websearch "github.com/Tencent/WeKnora/internal/infrastructure/web_search"
 	"github.com/Tencent/WeKnora/internal/middleware"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -140,14 +141,14 @@ func TestDataSourceSyncPatchPersistsFalseAndManualSchedule(t *testing.T) {
 		TenantID:         1,
 		KnowledgeBaseID:  "kb",
 		Name:             "Docs",
-		Type:             "rss",
+		Type:             "test-source",
 		Status:           types.DataSourceStatusPaused,
 		SyncSchedule:     "0 0 * * * *",
 		SyncMode:         "incremental",
 		ConflictStrategy: "overwrite",
 		SyncDeletions:    true,
 		Config: types.JSON(`{
-  "type": "rss",
+  "type": "test-source",
   "credentials": {
     "auth_headers": "saved-secret"
   },
@@ -155,7 +156,7 @@ func TestDataSourceSyncPatchPersistsFalseAndManualSchedule(t *testing.T) {
     "old"
   ],
   "settings": {
-    "feed_urls": "https://example.org/feed",
+    "path": "docs",
     "nested": {
       "keep": true
     }
@@ -212,7 +213,7 @@ func TestDataSourceSyncPatchPersistsFalseAndManualSchedule(t *testing.T) {
 
 func TestResourceSelectionPatchKeepsConnectorSettings(t *testing.T) {
 	original := &types.DataSource{Config: types.JSON(`{
-  "type": "notion",
+  "type": "test-source",
   "credentials": {
     "token": "secret"
   },
@@ -231,7 +232,7 @@ func TestResourceSelectionPatchKeepsConnectorSettings(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(
 		t,
-		`{"type":"notion","resource_ids":["a","b"],"settings":{"deep":{"keep":true}}}`,
+		`{"type":"test-source","resource_ids":["a","b"],"settings":{"deep":{"keep":true}}}`,
 		string(updated.Config),
 	)
 	require.Contains(t, string(original.Config), "secret", "input must not be mutated")
@@ -362,9 +363,9 @@ func TestDataSourceSyncPatchPreservesConcurrentPauseAndProgress(t *testing.T) {
 		return &types.KnowledgeBase{ID: "kb", TenantID: 1}, nil
 	}}
 	original := &types.DataSource{
-		ID: "ds", TenantID: 1, KnowledgeBaseID: "kb", Name: "Docs", Type: "rss",
+		ID: "ds", TenantID: 1, KnowledgeBaseID: "kb", Name: "Docs", Type: "test-source",
 		Status: types.DataSourceStatusActive, SyncSchedule: "0 0 * * * *", SyncMode: "incremental",
-		Config:         types.JSON(`{"type":"rss","settings":{"feed_urls":"https://example.org/feed"}}`),
+		Config:         types.JSON(`{"type":"test-source","settings":{"path":"docs"}}`),
 		LastSyncCursor: types.JSON(`{"position":"old"}`),
 	}
 	require.NoError(t, repo.Create(context.Background(), original))
@@ -398,13 +399,13 @@ func TestDataSourceResourcePatchRejectsConcurrentConfigChange(t *testing.T) {
 		return &types.KnowledgeBase{ID: "kb", TenantID: 1}, nil
 	}}
 	original := &types.DataSource{
-		ID: "ds", TenantID: 1, KnowledgeBaseID: "kb", Type: "notion",
+		ID: "ds", TenantID: 1, KnowledgeBaseID: "kb", Type: "test-source",
 		Status: types.DataSourceStatusPaused,
-		Config: types.JSON(`{"type":"notion","resource_ids":["old"],"settings":{"version":"old"}}`),
+		Config: types.JSON(`{"type":"test-source","resource_ids":["old"],"settings":{"version":"old"}}`),
 	}
 	require.NoError(t, repo.Create(context.Background(), original))
 	base := service.NewDataSourceService(repo, nil, nil, kb, nil, nil, scheduler, nil, nil, nil, nil)
-	newConfig := types.JSON(`{"type":"notion","resource_ids":["other"],"settings":{"version":"new"}}`)
+	newConfig := types.JSON(`{"type":"test-source","resource_ids":["other"],"settings":{"version":"new"}}`)
 	svc := &interleavedDataSourceService{DataSourceService: base, afterRead: func() {
 		require.NoError(t, db.Model(&types.DataSource{}).Where("id = ?", "ds").Update("config", newConfig).Error)
 	}}
@@ -423,7 +424,7 @@ func TestDataSourceResourcePatchRejectsConcurrentConfigChange(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(
 		t,
-		`{"type":"notion","credentials":null,"resource_ids":["requested"],"settings":{"version":"new"}}`,
+		`{"type":"test-source","credentials":null,"resource_ids":["requested"],"settings":{"version":"new"}}`,
 		string(saved.Config),
 	)
 }
@@ -445,4 +446,144 @@ func TestSearchProviderPatchRollsBackDefaultWhenTargetDisappears(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, current)
 	require.Equal(t, "current", current.ID)
+}
+
+func TestRetiredIMChannelsRemainDeletable(t *testing.T) {
+	t.Setenv("SYSTEM_AES_KEY", testHandlerAESKey)
+	router, svc, db := setupIMHandlerTestEnv(t, 1, "agent")
+	router.DELETE("/im-channels/:id", NewIMHandler(svc).DeleteIMChannel)
+	const list = "/agents/agent/im-channels"
+	platforms := []string{"dingtalk", "mattermost", "qqbot", "slack", "telegram", "wechat", "yunzhijia"}
+	for _, platform := range platforms {
+		require.NoError(t, db.Exec(
+			"INSERT INTO im_channels (id, tenant_id, agent_id, platform, enabled) VALUES (?, 1, 'agent', ?, 1)",
+			platform, platform).Error)
+	}
+	require.NoError(t, svc.LoadAndStartChannels())
+	response := settingsRequest(router, "GET", list, "")
+	require.Equal(t, http.StatusOK, response.Code)
+	for _, platform := range platforms {
+		require.Contains(t, response.Body.String(), platform)
+		url := "/im-channels/" + platform
+		for _, r := range []*httptest.ResponseRecorder{
+			settingsRequest(router, "POST", list, fmt.Sprintf(`{"platform":%q}`, platform)),
+			settingsRequest(router, "PUT", url, `{"enabled":true}`),
+			settingsRequest(router, "POST", url+"/toggle", ""),
+		} {
+			require.Equal(t, http.StatusBadRequest, r.Code, r.Body.String())
+			require.Contains(t, r.Body.String(), "unsupported")
+		}
+		require.Equal(t, http.StatusOK, settingsRequest(router, "DELETE", url, "").Code)
+		_, err := svc.GetChannelByIDAndTenant(platform, 1)
+		require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	}
+}
+
+func TestRetiredSourcesRemainDeletable(t *testing.T) {
+	db := settingsTestDB(t)
+	require.NoError(t, db.AutoMigrate(&types.DataSource{}, &types.SyncLog{}))
+	repo := repository.NewDataSourceRepository(db)
+	logs := repository.NewSyncLogRepository(db)
+	scheduler := service.NewDataSourceScheduler(repo, logs, nil)
+	kb := &stubKBServiceForDS{getByID: func(context.Context, string) (*types.KnowledgeBase, error) {
+		return &types.KnowledgeBase{ID: "kb", TenantID: 1}, nil
+	}}
+	svc := service.NewDataSourceService(repo, logs, nil, kb, nil,
+		datasource.NewConnectorRegistry(), scheduler, nil, nil, nil, nil)
+	h := NewDataSourceHandler(svc, kb)
+	router := newDataSourceTestRouter(h)
+	router.POST("/datasource", h.CreateDataSource)
+	router.GET("/datasource", h.ListDataSources)
+	router.PUT("/datasource/:id", h.UpdateDataSource)
+	router.POST("/datasource/:id/sync", h.ManualSync)
+	router.POST("/datasource/:id/resume", h.ResumeDataSource)
+	credentials := NewDataSourceCredentialsHandler(svc, kb)
+	router.PUT("/datasource/:id/credentials", credentials.Put)
+	router.DELETE("/datasource/:id/credentials/:field", credentials.DeleteField)
+	router.POST("/datasource/:id/validate", h.ValidateConnection)
+	router.POST("/datasource/validate-credentials", h.ValidateCredentials)
+	router.DELETE("/datasource/:id", h.DeleteDataSource)
+	sources := []string{
+		"feishu", "feishu_drive", "lark", "lark_drive", "dingtalk", "confluence", "nextcloud",
+		"ima", "yuque", "rss", "seafile", "notion", "gitlab",
+	}
+	ctx := context.Background()
+	for _, kind := range sources {
+		config, err := (&types.DataSourceConfig{
+			Type: kind, Credentials: map[string]interface{}{"token": "legacy-secret"},
+			Settings: map[string]interface{}{"keep": "value"}, ResourceIDs: []string{"saved"},
+		}).ToJSON()
+		require.NoError(t, err)
+		require.NoError(t, repo.Create(ctx, &types.DataSource{
+			ID: kind, Type: kind, TenantID: 1, KnowledgeBaseID: "kb",
+			Status: types.DataSourceStatusActive, SyncSchedule: "0 0 0 * * *", Config: config,
+		}))
+	}
+	require.NoError(t, repo.Create(ctx, &types.DataSource{
+		ID: "active-github", Type: "github", TenantID: 1, KnowledgeBaseID: "kb",
+		Status: types.DataSourceStatusActive, SyncSchedule: "0 0 0 1 1 *", Config: types.JSON(`{}`),
+	}))
+	require.NoError(t, scheduler.Start(ctx))
+	t.Cleanup(scheduler.Stop)
+	require.Equal(t, 1, scheduler.EntryCount(), "only GitHub should be scheduled")
+	response := settingsRequest(router, "GET", "/datasource?kb_id=kb", "")
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	for _, kind := range sources {
+		require.Contains(t, response.Body.String(), kind)
+		url := "/datasource/" + kind
+		_, err := svc.ManualSync(ctx, kind)
+		require.ErrorIs(t, err, types.ErrUnsupportedDataSourceType)
+		for _, r := range []*httptest.ResponseRecorder{
+			settingsRequest(router, "POST", "/datasource", fmt.Sprintf(`{"knowledge_base_id":"kb","type":%q}`, kind)),
+			settingsRequest(router, "PUT", url, `{"type":"github"}`),
+			settingsRequest(router, "PUT", url+"/credentials", `{"credentials":{"token":"new-secret"}}`),
+			settingsRequest(router, "POST", url+"/sync", ""),
+			settingsRequest(router, "POST", url+"/resume", ""),
+			settingsRequest(router, "POST", url+"/validate", ""),
+			settingsRequest(router, "POST", "/datasource/validate-credentials",
+				fmt.Sprintf(`{"type":%q,"credentials":{"token":"private"}}`, kind)),
+		} {
+			require.Equal(t, http.StatusBadRequest, r.Code, r.Body.String())
+			require.JSONEq(t, `{"error":"unsupported data source type"}`, r.Body.String())
+		}
+		_, err = svc.UpdateDataSourceCredentials(ctx, kind, map[string]interface{}{"token": "new-secret"})
+		require.ErrorIs(t, err, types.ErrUnsupportedDataSourceType)
+		saved, err := repo.FindByID(ctx, kind)
+		require.NoError(t, err)
+		cfg, err := saved.ParseConfig()
+		require.NoError(t, err)
+		require.Equal(t, "legacy-secret", cfg.Credentials["token"])
+		for range 2 {
+			wipe := settingsRequest(router, "DELETE", url+"/credentials/credentials", "")
+			require.Equal(t, http.StatusNoContent, wipe.Code, wipe.Body.String())
+			saved, err = repo.FindByID(ctx, kind)
+			require.NoError(t, err)
+			var stored types.DataSourceConfig
+			require.NoError(t, json.Unmarshal(saved.Config, &stored))
+			require.Nil(t, stored.Credentials)
+			require.Equal(t, "value", stored.Settings["keep"])
+			require.Equal(t, []string{"saved"}, stored.ResourceIDs)
+		}
+		require.Equal(t, http.StatusNoContent, settingsRequest(router, "DELETE", url, "").Code)
+		_, err = repo.FindByID(ctx, kind)
+		require.ErrorIs(t, err, datasource.ErrDataSourceNotFound)
+	}
+}
+
+func TestRetiredIMCallbackRejectsBeforeAdapterStartup(t *testing.T) {
+	router, svc, db := setupIMHandlerTestEnv(t, 1, "agent")
+	router.POST("/callback/:channel_id", NewIMHandler(svc).IMCallback)
+	require.NoError(t, db.Exec(
+		"INSERT INTO im_channels (id, tenant_id, agent_id, platform, enabled) VALUES ('legacy',1,'agent','slack',1)",
+	).Error)
+	started := false
+	svc.RegisterAdapterFactory("slack", func(context.Context, *im.IMChannel, func(context.Context, *im.IncomingMessage) error) (im.Adapter, context.CancelFunc, error) {
+		started = true
+		return nil, nil, fmt.Errorf("unexpected startup")
+	})
+	response := settingsRequest(router, "POST", "/callback/legacy", "{}")
+	require.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
+	require.JSONEq(t, `{"error":"channel platform is no longer supported"}`, response.Body.String())
+	require.False(t, started)
+	require.Equal(t, http.StatusNotFound, settingsRequest(router, "POST", "/callback/missing", "{}").Code)
 }

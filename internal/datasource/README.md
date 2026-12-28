@@ -19,9 +19,9 @@ For the operator's view, see [data sources and source access](../../docs/product
 
 ### Registered connectors
 
-The base registry includes `feishu`, `lark`, `feishu_drive`, `lark_drive`, `notion`, `confluence`, `yuque`, `dingtalk`, `ima`, `rss`, `gitlab`, `seafile` and `nextcloud`. Octo adds `github` and `local_folder` through the registry decorator. The server-folder connector requires the local grant registry. Registration errors must reach the consumers of that registry.
+The base registry starts empty. [Octo registration](../container/datasource_extensions.go) installs [GitHub](connector/github/connector.go) and [server folders](connector/localfolder/connector.go). The server-folder connector requires the local grant registry. Initialization errors propagate to consumers.
 
-`GET /api/v1/datasource/types` lists metadata ordered by priority. The metadata catalog includes entries without a registered connector. Check `ConnectorRegistry.Get`, the editor's availability flag and the required configuration before treating a connector as usable. Keep third-party names such as Feishu and Lark intact.
+`GET /api/v1/datasource/types` returns metadata for registered connectors in priority order. The [service](../application/service/datasource_service.go) filters retired types out of scheduled work. Their saved records remain visible and can be detached. Creating, updating, validating, resuming or syncing a retired source returns HTTP 400.
 
 ## What happens during a sync
 
@@ -80,56 +80,3 @@ go test ./internal/application/service -run 'TestProcessSyncIngest|TestStreamIng
 ```
 
 Use a CGO-capable environment for the server packages. Local fixtures do not verify a live external account.
-
-## Feishu request pacing and rate-limit retries
-
-The [Feishu request gates](connector/feishu/core/request_limits.go) cover export creation, export status polling, export downloads, and Wiki node
-listing. Each has a separate request budget. Clients using the same API host and
-App ID share these budgets within one backend process, including concurrent data
-sources and task retries. Document tokens, export tickets, and query parameters
-do not create additional budgets.
-
-| Environment variable | Default | Behavior |
-| --- | --- | --- |
-| `FEISHU_API_REQUESTS_PER_MINUTE` | `80` | Positive integer. Requests to each paced API are evenly spaced (750 ms by default), without accumulating burst capacity. |
-| `FEISHU_RATE_LIMIT_RETRY_WAIT` | `10s` | Positive Go duration used when the response supplies no valid reset/retry hint. |
-| `FEISHU_RATE_LIMIT_MAX_WAIT` | `5m` | Positive Go duration capping each cooldown, including response-header hints and the fallback. |
-| `FEISHU_EXPORT_MAX_POLLS` | `30` | Positive integer bounding status polls of the same export task. API retries do not consume additional polls. |
-| `FEISHU_EXPORT_POLL_INTERVAL` | `2s` | Positive Go duration between status polls while the export is still processing. |
-
-Invalid values use the defaults. Other Feishu APIs retain their existing request
-frequency, with reactive cooldowns scoped to the HTTP method and normalized API
-path template. Document tokens, table IDs, sheet ranges, and query parameters do
-not split a known API's cooldown. Media downloads, file downloads, docx blocks,
-raw content, bitable fields/record searches, sheet values, folder metadata, Wiki
-space listing, and Wiki node lookup use independent cooldowns. Unknown endpoints
-use their service/version/resource prefix. Check the application's actual API
-quotas before increasing the configured budget.
-
-JSON requests retry HTTP 429 and HTTP 400/200 responses containing Feishu error
-code `99991400`. Downloads retry HTTP 429 and HTTP 400 with that error code.
-The wait is the longer valid value from `x-ogw-ratelimit-reset` and `Retry-After`.
-`Retry-After` also accepts an HTTP date. All hints are clamped to the configured
-maximum so an unreasonable gateway header cannot indefinitely block later syncs.
-Without a valid hint, a rate-limit response imposes a 10-second cooldown by
-default. The three retries add a nominal 30 seconds of cooldown. Shared pacing
-or further rate-limit responses from other clients can extend the total wait.
-Only callers of the same API share that cooldown. Requests retain the existing
-limit of three retries. Even when retries are exhausted, subsequent documents and other
-clients sharing that API wait for the cooldown. Waiting honors task cancellation.
-Ordinary permission/validation errors still fail immediately, and download error
-bodies retain their existing size bounds.
-
-Export polling uses a bounded number of polls rather than a 60-second wall-clock
-deadline. Shared pacing and cooldown waits therefore do not cause false export
-timeouts or create replacement tasks within the operation. With the defaults,
-an export that remains processing is checked up to 30 times, with 2 seconds
-between polls. The caller's context bounds total elapsed time, including waits
-and retries. Exhausting the poll budget retains the `feishu_timeout` failure
-classification. Tokens are checked again after gate waits. Requests needing a
-token refresh rejoin the gate afterwards, so both JSON requests and downloads
-remain paced and honor any cooldown imposed during the refresh.
-
-These budgets are process-local. Multiple backend instances or other applications
-using the same Feishu credentials may still hit the upstream quota. Configure
-their combined traffic accordingly.

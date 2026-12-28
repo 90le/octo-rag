@@ -16,19 +16,12 @@ import (
 func TestOctoConnectorsExtendBaseRegistry(t *testing.T) {
 	base, err := initConnectorRegistry()
 	require.NoError(t, err)
-	original := base.List()
-	require.NotContains(t, original, types.ConnectorTypeGitHub)
-	require.NotContains(t, original, localfolder.Type)
-	existing, err := base.Get(types.ConnectorTypeDingTalk)
-	require.NoError(t, err)
+	require.Empty(t, base.List())
 
 	registry, err := registerOctoConnectors(base, &localfolder.Registry{})
 	require.NoError(t, err)
 	require.Same(t, base, registry)
-	require.ElementsMatch(t, append(original, types.ConnectorTypeGitHub, localfolder.Type), registry.List())
-	retained, err := registry.Get(types.ConnectorTypeDingTalk)
-	require.NoError(t, err)
-	require.Same(t, existing, retained)
+	require.ElementsMatch(t, []string{types.ConnectorTypeGitHub, localfolder.Type}, registry.List())
 
 	github, err := registry.Get(types.ConnectorTypeGitHub)
 	require.NoError(t, err)

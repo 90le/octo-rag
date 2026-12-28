@@ -29,6 +29,45 @@ import (
 	"github.com/hibiken/asynq"
 )
 
+// scheduledSources filters only scheduler reads. Management queries must still
+// return historical sources so an administrator can inspect or remove them.
+type scheduledSources struct {
+	interfaces.DataSourceRepository
+}
+
+func (r scheduledSources) FindActive(ctx context.Context) ([]*types.DataSource, error) {
+	sources, err := r.DataSourceRepository.FindActive(ctx)
+	if err != nil {
+		return nil, err
+	}
+	active := make([]*types.DataSource, 0, len(sources))
+	for _, ds := range sources {
+		if types.IsRetiredDataSourceType(ds.Type) {
+			logger.Warnf(ctx, "skipping unsupported data source type during scheduling: ds=%s", ds.ID)
+			continue
+		}
+		active = append(active, ds)
+	}
+	return active, nil
+}
+
+// The scheduler also reloads individual rows on remote updates and cron ticks.
+func (r scheduledSources) FindByID(ctx context.Context, id string) (*types.DataSource, error) {
+	ds, err := r.DataSourceRepository.FindByID(ctx, id)
+	if err == nil && ds != nil && types.IsRetiredDataSourceType(ds.Type) {
+		logger.Warnf(ctx, "skipping unsupported data source type during scheduling: ds=%s", id)
+		return nil, datasource.ErrDataSourceNotFound
+	}
+	return ds, err
+}
+
+// NewDataSourceScheduler restricts cron registration to non-retired sources.
+func NewDataSourceScheduler(repo interfaces.DataSourceRepository, logs interfaces.SyncLogRepository,
+	queue interfaces.TaskEnqueuer,
+) *datasource.Scheduler {
+	return datasource.NewScheduler(scheduledSources{repo}, logs, queue)
+}
+
 // DataSourceService implements the DataSourceService interface
 type DataSourceService struct {
 	dsRepo            interfaces.DataSourceRepository
@@ -90,6 +129,9 @@ func NewDataSourceService(
 func (s *DataSourceService) CreateDataSource(ctx context.Context, ds *types.DataSource) (*types.DataSource, error) {
 	if ds == nil {
 		return nil, datasource.ErrDataSourceInvalid
+	}
+	if types.IsRetiredDataSourceType(ds.Type) {
+		return nil, types.ErrUnsupportedDataSourceType
 	}
 	if err := datasource.ValidateSyncSchedule(ds.SyncSchedule); err != nil {
 		return nil, err
@@ -232,6 +274,9 @@ func (s *DataSourceService) updateDataSource(
 	if ds.TenantID != existing.TenantID {
 		return nil, datasource.ErrDataSourceInvalid
 	}
+	if types.IsRetiredDataSourceType(existing.Type) || types.IsRetiredDataSourceType(ds.Type) {
+		return nil, types.ErrUnsupportedDataSourceType
+	}
 	if err := datasource.ValidateSyncSchedule(ds.SyncSchedule); err != nil {
 		return nil, err
 	}
@@ -275,15 +320,12 @@ func (s *DataSourceService) updateDataSource(
 		configActuallyChanged = !reflect.DeepEqual(*mergedCfg, *existingParsedCfg)
 	}
 	hasCreds := mergedCfg != nil && mergedCfg.HasConfiguredCredentials(ds.Type)
-	// A paused DingTalk draft may have passed discovery-only validation.
 	connectorType := ds.Type
 	if connectorType == "" {
 		connectorType = existing.Type
 	}
-	activatingDingTalk := connectorType == types.ConnectorTypeDingTalk &&
-		existing.Status == types.DataSourceStatusPaused && ds.Status == types.DataSourceStatusActive
 	requiresValidation := hasCreds || connectorType == types.ConnectorTypeGitHub || connectorType == localfolder.Type
-	if activatingDingTalk || requiresValidation && (connectorType != existing.Type || configActuallyChanged) {
+	if requiresValidation && (connectorType != existing.Type || configActuallyChanged) {
 		candidate := *ds
 		candidate.Type = connectorType
 		if len(candidate.Config) == 0 {
@@ -343,6 +385,9 @@ func (s *DataSourceService) UpdateDataSourceCredentials(
 	existing, err := s.dsRepo.FindByID(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	if types.IsRetiredDataSourceType(existing.Type) {
+		return nil, types.ErrUnsupportedDataSourceType
 	}
 	oldSource := *existing
 	parsed, err := existing.ParseConfig()
@@ -405,14 +450,8 @@ func (s *DataSourceService) ClearDataSourceCredentials(ctx context.Context, id s
 		return nil
 	}
 	parsed.StripNonSecretCredentials(existing.Type)
-	if !parsed.HasConfiguredCredentials(existing.Type) {
-		blob, err := parsed.ToJSON()
-		if err != nil {
-			return err
-		}
-		existing.Config = blob
-		return s.dsRepo.Update(ctx, existing)
-	}
+	// Even a legacy RSS row without auth_headers may contain other secrets.
+	hadCredentials := len(parsed.Credentials) > 0
 	parsed.Credentials = nil
 	blob, err := parsed.ToJSON()
 	if err != nil {
@@ -421,6 +460,9 @@ func (s *DataSourceService) ClearDataSourceCredentials(ctx context.Context, id s
 	existing.Config = blob
 	if err := s.dsRepo.Update(ctx, existing); err != nil {
 		return err
+	}
+	if !hadCredentials {
+		return nil
 	}
 	if existing.Type == types.ConnectorTypeGitHub {
 		if store, storeErr := snapshot.FromEnvironment(); storeErr == nil {
@@ -480,6 +522,9 @@ func (s *DataSourceService) ValidateConnection(ctx context.Context, dsID string)
 	}
 
 	// Get connector
+	if types.IsRetiredDataSourceType(ds.Type) {
+		return types.ErrUnsupportedDataSourceType
+	}
 	connector, err := s.connectorRegistry.Get(ds.Type)
 	if err != nil {
 		return err
@@ -527,6 +572,9 @@ func (s *DataSourceService) ListAvailableResources(
 	}
 
 	// Get connector
+	if types.IsRetiredDataSourceType(ds.Type) {
+		return nil, types.ErrUnsupportedDataSourceType
+	}
 	connector, err := s.connectorRegistry.Get(ds.Type)
 	if err != nil {
 		return nil, err
@@ -562,6 +610,9 @@ func (s *DataSourceService) ResolveResourceAncestors(
 		return nil, err
 	}
 
+	if types.IsRetiredDataSourceType(ds.Type) {
+		return nil, types.ErrUnsupportedDataSourceType
+	}
 	connector, err := s.connectorRegistry.Get(ds.Type)
 	if err != nil {
 		return nil, err
@@ -608,6 +659,9 @@ func (s *DataSourceService) manualSync(ctx context.Context, dsID, approval strin
 	ds, err := s.GetDataSource(ctx, dsID)
 	if err != nil {
 		return nil, err
+	}
+	if types.IsRetiredDataSourceType(ds.Type) {
+		return nil, types.ErrUnsupportedDataSourceType
 	}
 	if approval != "" {
 		if ds.Type != localfolder.Type || !ds.SyncDeletions {
@@ -709,6 +763,9 @@ func (s *DataSourceService) PauseDataSource(ctx context.Context, id string) erro
 		return err
 	}
 
+	if types.IsRetiredDataSourceType(ds.Type) {
+		return types.ErrUnsupportedDataSourceType
+	}
 	ds.Status = types.DataSourceStatusPaused
 	if err := s.dsRepo.UpdateStatus(ctx, id, types.DataSourceStatusPaused); err != nil {
 		logger.Errorf(ctx, "failed to pause data source: %v", err)
@@ -730,15 +787,13 @@ func (s *DataSourceService) ResumeDataSource(ctx context.Context, id string) err
 	if err != nil {
 		return err
 	}
+	if types.IsRetiredDataSourceType(ds.Type) {
+		return types.ErrUnsupportedDataSourceType
+	}
 	if err := datasource.ValidateSyncSchedule(ds.SyncSchedule); err != nil {
 		return err
 	}
 
-	if ds.Type == types.ConnectorTypeDingTalk {
-		if err := s.validateDataSourceConfig(ctx, ds, false); err != nil {
-			return err
-		}
-	}
 	ds.Status = types.DataSourceStatusActive
 	if err := s.dsRepo.UpdateStatus(ctx, id, types.DataSourceStatusActive); err != nil {
 		logger.Errorf(ctx, "failed to resume data source: %v", err)
@@ -843,6 +898,10 @@ func (s *DataSourceService) ProcessSync(ctx context.Context, task *asynq.Task) e
 		logger.Infof(ctx, "sync log is already terminal, skipping execution: ds=%s syncLog=%s status=%s",
 			payload.DataSourceID, payload.SyncLogID, syncLog.Status)
 		return nil
+	}
+	if types.IsRetiredDataSourceType(ds.Type) {
+		logger.Warnf(ctx, "skipping queued sync for unsupported data source type: ds=%s", ds.ID)
+		return s.cancelSyncLog(ctx, syncLog, types.ErrUnsupportedDataSourceType.Error())
 	}
 	runGuard := &syncRunGuard{svc: s, syncLogID: syncLog.ID}
 	if err := ensureSyncRunActive(ctx, runGuard); err != nil {
@@ -967,8 +1026,7 @@ func (s *DataSourceService) ProcessSync(ctx context.Context, task *asynq.Task) e
 	}
 
 	if fetchErr != nil {
-		// Persist connector cursor even when fetch failed so transient outages
-		// (e.g. RSS feed downtime) do not force a full re-ingest on recovery.
+		// Preserve progress so a transient outage does not force a full re-ingest.
 		if nextCursor != nil {
 			if cursorJSON, cerr := nextCursor.ToJSON(); cerr == nil {
 				ds.LastSyncCursor = cursorJSON
@@ -1247,9 +1305,7 @@ func resolveDeletedItemTitle(
 }
 
 // syncErrorItemLabel formats a user-facing item label for sync error samples.
-// When FileName carries a folder path (e.g. Feishu Drive/Wiki path-qualified
-// names) and Title is a bare name, combine them so operators can immediately
-// locate the failing file.
+// Combine a path-qualified file name with a bare title to locate the failing file.
 func syncErrorItemLabel(item *types.FetchedItem) string {
 	if item == nil {
 		return ""
@@ -1291,7 +1347,7 @@ func isGlobalIngestAbortError(err error) bool {
 }
 
 // fetchFailureSyncError maps a connector error item into a structured, user-
-// facing sample. Connectors that classify their errors (Feishu) provide a stable
+// facing sample. Connectors that classify their errors provide a stable
 // i18n code + params via metadata so the frontend localises it to the viewer's
 // language; the raw status/body/log_id never leaves the server logs. Connectors
 // without codes keep the raw text as a Message fallback. Best practice per
@@ -1816,12 +1872,6 @@ func (s *DataSourceService) processSyncStreaming(
 	autoTagIDs := s.resolveAutoTagIDs(ctx, ds)
 
 	forceFull := payload.ForceFull || ds.SyncMode == types.SyncModeFull
-	if requiresFeishuResync(ds, config) {
-		// One-shot legacy upgrade (design §7). The marker is cleared only
-		// after the run succeeds below; a failure keeps it so the retry
-		// resumes the upgraded pass from its checkpoint.
-		forceFull = true
-	}
 	attempt, _, _ := syncTaskAttempt(ctx)
 	startCursor, err := streamStartCursor(ds, forceFull, attempt)
 	if err != nil {
@@ -1969,12 +2019,6 @@ func (s *DataSourceService) processSyncStreaming(
 	if err := s.updateSyncRunResult(ctx, ds, syncLog, result, resultJSON,
 		status, errMsg, wasPaused, false); err != nil {
 		return err
-	}
-	// The upgraded full pass succeeded (success or partial — per-document
-	// failures are a normal retryable condition): retire the marker so it
-	// never fires again. Failed runs returned earlier and keep it.
-	if requiresFeishuResync(ds, config) {
-		s.clearResyncMarker(ctx, ds)
 	}
 	logger.Infof(ctx, "streaming sync completed: ds=%s created=%d updated=%d deleted=%d skipped=%d failed=%d",
 		payload.DataSourceID, result.Created, result.Updated, result.Deleted, result.Skipped, result.Failed)
@@ -2261,6 +2305,9 @@ func (s *DataSourceService) ValidateCredentials(
 	connectorType string,
 	credentials map[string]interface{},
 ) error {
+	if types.IsRetiredDataSourceType(connectorType) {
+		return types.ErrUnsupportedDataSourceType
+	}
 	connector, err := s.connectorRegistry.Get(connectorType)
 	if err != nil {
 		return err
@@ -2334,12 +2381,8 @@ func (s *DataSourceService) ingestItem(
 			return false, err
 		}
 	}
-	// Channel decides the knowledge "source" label shown in the UI. Prefer the
-	// connector-supplied metadata["channel"] (e.g. Feishu Drive sets it to
-	// "feishu" so Drive docs share the wiki's "飞书" label instead of showing
-	// "unknown" for the raw ds.Type "feishu_drive"). Fall back to ds.Type so
-	// connectors that don't set metadata.channel still get a meaningful label.
-	channel := ds.Type // e.g. "feishu", "notion"
+	// Use the connector ID as the source label unless metadata supplies one.
+	channel := ds.Type
 	if item.Metadata != nil {
 		if mc, ok := item.Metadata["channel"]; ok && mc != "" {
 			channel = mc

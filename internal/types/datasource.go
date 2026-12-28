@@ -17,6 +17,21 @@ import (
 // ErrDataSourceSettingsConflict means the saved connector changed during a selection update.
 var ErrDataSourceSettingsConflict = errors.New("data source configuration changed; reload before retrying")
 
+// ErrUnsupportedDataSourceType is safe to return without exposing configuration.
+var ErrUnsupportedDataSourceType = errors.New("unsupported data source type")
+
+// IsRetiredDataSourceType identifies stored sources that can still be read and deleted.
+// Keep legacy IDs for history, credentials redaction and document provenance.
+func IsRetiredDataSourceType(t string) bool {
+	switch t {
+	case ConnectorTypeFeishu, ConnectorTypeLark, ConnectorTypeFeishuDrive, ConnectorTypeLarkDrive,
+		ConnectorTypeDingTalk, ConnectorTypeConfluence, ConnectorTypeNextcloud, ConnectorTypeIMA,
+		ConnectorTypeYuque, ConnectorTypeRSS, ConnectorTypeSeafile, ConnectorTypeNotion, ConnectorTypeGitLab:
+		return true
+	}
+	return false
+}
+
 // Data source types and constants
 const (
 	// Connector types
@@ -83,7 +98,7 @@ type DataSource struct {
 	// User-friendly name
 	Name string `json:"name"`
 
-	// Connector type (feishu, notion, confluence, etc.)
+	// Connector type (github, local_folder, or a historical source ID).
 	Type string `json:"type" gorm:"type:varchar(50);index"`
 
 	// Encrypted configuration (API credentials, tokens, etc.)
