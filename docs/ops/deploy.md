@@ -125,6 +125,39 @@ docker build --network=host \
 
 嵌入授权缓存使用签名并检查到期时间。所有实例应同时升级且使用相同的 `SYSTEM_SIGNING_KEY`，未单独配置时使用有效的 `SYSTEM_AES_KEY`。升级或轮换密钥后，宿主应重新交换短期授权。旧版未签名记录不再接受。
 
+### 检索切换准备
+
+保留 `deploy/octo/` 中的 Milvus 服务、卷和 `RETRIEVE_DRIVER=milvus`。保持 `AUTO_MIGRATE=false`、`AUTO_RECOVER_DIRTY=false`。PG `000191` 只加索引，SQLite `000107` 为空操作，兼容 v1.3.0 读写。先在隔离恢复库演练，生产迁移与切流分别授权。
+
+1. 核对目标业务库使用 ParadeDB，已安装 `vector`（目标 0.8.4）和 `pg_search`，保全一致恢复点。独立迁移空库时，历史 `000002` 默认创建表和扩展。普通 pgvector 测试库缺少 `pg_search` 时须从初始连接设置 `app.skip_embedding=true` 跳过该步骤。新迁移在无表时跳过，无 `pg_search` 时只处理 HNSW。历史已跳过建表的库须在升级前单独审核并补建空表及其依赖，按顺序对照 PG `000002`、`000007`、`000059`、`000112`，确认含 `tag_id`、`is_enabled` 和唯一键 `(source_id, source_type)`。不要改写版本号或在有数据的库重跑历史脚本。
+2. 大表先用下方查询核查索引。已有效且就绪的等价 2560 维 HNSW 可沿用任意名称，只有缺失时才单独在事务外执行并发建索引语句。普通建索引会阻塞写入。确认 BM25 的 `content` 分词器为 `chinese_lindera`。缺失 BM25 时先在尚未承接流量的目标表构建并验证，无法隔离写入时停止升级。遇到同名无效或不兼容的索引先处理。再由候选版本的独立 `octo-migrate up` 升级，回读版本 191、dirty 为 false，复查两类索引是否有效且就绪。
+
+```sql
+SELECT version, dirty FROM schema_migrations;
+SELECT indisvalid, indisready, pg_get_indexdef(indexrelid)
+FROM pg_index WHERE indrelid = 'embeddings'::regclass
+AND (indexrelid IN (to_regclass('embeddings_embedding_idx_2560'), to_regclass('embeddings_search_idx'))
+     OR pg_get_indexdef(indexrelid) LIKE '%USING hnsw%halfvec(2560)%');
+
+-- 仅当没有有效且就绪的等价索引时执行
+CREATE INDEX CONCURRENTLY IF NOT EXISTS embeddings_embedding_idx_2560 ON embeddings
+USING hnsw ((embedding::halfvec(2560)) halfvec_cosine_ops)
+WITH (m = 16, ef_construction = 64) WHERE (dimension = 2560);
+```
+
+3. 通过受控环境注入 `DB_URL`（含 SSL 配置）、`MILVUS_ADDRESS`、`MILVUS_COLLECTION` 前缀及相应数据库、认证和度量配置。确认源集合已加载，核实源、目标与全部知识库归属。预检和对比使用只读账号。
+
+```bash
+go run ./cmd/milvus-migrate --to-pg --dry-run
+go run ./cmd/milvus-migrate --to-pg --batch-size 64
+go run ./cmd/milvus-migrate --verify-parity --samples 10
+```
+
+4. 每次读取 `<前缀>_<dimension>`，默认 `--dimension 2560`。其他维度分别执行。每批独立写入，已有源键不覆盖。发现 Milvus 源键重复时，工具会在写入当前批次前停止，已提交的批次保留。先对源端去重并检查目标行，再用原命令重扫。预检检查字段长度，列出缺失与同键差异（含 halfvec 精度下的向量）。对比模式始终只读，按维度逐库对账，包括禁用行和仅目标端存在的库。全局和各库分别报告源键 `(source_id, source_type)` 的唯一数 `unique` 和重复行数 `duplicates`。核对时内存随唯一键数量增长。即使总行数一致，跨批或跨库重复也会使对比失败。
+
+   两端各用原检索器，按库从启用且有文本的行抽样，以原向量和首 32 个字符分别查询。BM25 沿用应用的跨维度查询，先补齐全部维度。重合率为两个 Top-10 中相同源键数除以较大集合的大小，再对样本取平均，延迟为每端平均毫秒数。缺样本、双端空结果、查询不完整或数据不符返回非零。重合率与延迟按上线前约定的阈值逐库人工验收，另测真实问题、发布态和权限。
+5. 回填不复制后续变更或删除。切换前须追平增量、重建差异项并复核删除和停用状态，在一致数据边界复验。无法保证追平时保留原路由。第二次生产窗口获准后才可在候选实例试用 `RETRIEVE_DRIVER=postgres`，核对知识库显式绑定及真实读写，保留旧实例和数据供回切。回切前确认两端写入一致。窗口完成并由 PR-12 另行处理前不得退役 Milvus。
+
 ## 5. Compose 编排模板
 
 若 MCP 与管理页面使用不同地址，在前端容器配置 `MCP_BASE_URL` 并重新创建前端容器。该值仅调整客户端示例与页面展示的地址，可包含路径前缀。留空时优先使用构建变量 `VITE_MCP_BASE_URL`，再回退到 API 所在地址。反向代理仍需将对应的 `/mcp/` 请求转发至后端。
