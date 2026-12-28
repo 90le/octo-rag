@@ -1058,6 +1058,7 @@ type ReportArtifact struct {
 	Name        string `json:"name"`
 	Content     string `json:"content"`
 	ContentType string `json:"content_type"`
+	SaveOnly    bool   `json:"save_only,omitempty"`
 }
 
 // ReportSink delivers a generated report through the current conversation.

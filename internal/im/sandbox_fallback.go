@@ -60,6 +60,17 @@ func RuntimeSandboxPreparationFailures() []SandboxPreparationFailureCount {
 
 const sandboxUnavailableNotice = "本轮未能启用沙箱，终端和 Skill 未执行；回答仅使用其他已授权能力。"
 
+const sandboxUnavailableGuidance = "运行状态：本轮未启用沙箱，终端命令、Skill 和沙箱文件读写工具均不可用。" +
+	"仅当用户任务确实依赖这些能力时如实说明无法执行，切勿编造执行或生成结果；" +
+	"若当前问题可通过知识问答、外部转询或文本文件交付完成，请正常回答，不要额外提及沙箱状态。"
+
+func markSandboxUnavailable(s *imTurnState) {
+	s.sandboxUnavailable = true
+	if !strings.Contains(s.executionContext, sandboxUnavailableGuidance) {
+		s.executionContext = strings.TrimSpace(s.executionContext + "\n\n" + sandboxUnavailableGuidance)
+	}
+}
+
 // Only fixed diagnostic labels are logged; backend errors may contain paths,
 // endpoint addresses or credentials and must not be printed here.
 func sandboxPreparationDiagnostic(err error) (string, string) {
@@ -92,9 +103,7 @@ func missingSandboxFallback(ctx context.Context, missingNamedSandbox bool) conte
 	if !missingNamedSandbox || granted || !types.HasIMKnowledgeScope(ctx) || (!requests.Shell && !requests.Skills) {
 		return ctx
 	}
-	return withIMTurnState(types.WithoutIMSandboxExecution(ctx), func(s *imTurnState) {
-		s.sandboxUnavailable = true
-	})
+	return withIMTurnState(types.WithoutIMSandboxExecution(ctx), markSandboxUnavailable)
 }
 
 // prepareSandboxOrContinue never broadens access: if preparation fails, the
@@ -139,18 +148,14 @@ func prepareSandboxOrContinue(
 	recordSandboxPreparationFailure(stage, reason)
 	logger.Warnf(ctx, "[IM] sandbox preparation failed: stage=%s reason=%s", stage, reason)
 	disabled := types.WithoutIMSandboxExecution(ctx)
-	return withIMTurnState(disabled, func(s *imTurnState) {
-		s.sandboxUnavailable = true
-	}), false, nil
+	return withIMTurnState(disabled, markSandboxUnavailable), false, nil
 }
 
 func appendSandboxUnavailableNotice(ctx context.Context, answer string) string {
 	st := imTurnStateFromContext(ctx)
-	if st == nil || !st.sandboxUnavailable || strings.Contains(answer, sandboxUnavailableNotice) {
-		return answer
-	}
-	if strings.TrimSpace(answer) == "" {
+	trimmed := strings.TrimSpace(answer)
+	if st != nil && st.sandboxUnavailable && (trimmed == "" || trimmed == imNoAnswerFallback) {
 		return sandboxUnavailableNotice
 	}
-	return answer + "\n\n" + sandboxUnavailableNotice
+	return answer
 }

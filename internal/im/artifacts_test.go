@@ -34,7 +34,15 @@ type deliveredIMArtifactCollector struct{ fakeIMArtifactCollector }
 // sequence used by both reply modes. Rebuild the reader only from stored rows.
 func (f *resendFixture) saveDrafts(t *testing.T, texts, binaries int, corrupt string) outputPointer {
 	t.Helper()
+	return f.saveDraftBatch(t, texts, binaries, corrupt, false)
+}
+
+func (f *resendFixture) saveDraftBatch(t *testing.T, texts, binaries int, corrupt string, toolHeld bool) outputPointer {
+	t.Helper()
 	prompt := fmt.Sprintf("创建%d个测试文件，先不要发我", texts+binaries)
+	if toolHeld {
+		prompt = "随便写"
+	}
 	req := f.admit(t, "owner", "group", prompt, "")
 	defer req.cancel()
 	db := f.service.db
@@ -60,8 +68,12 @@ func (f *resendFixture) saveDrafts(t *testing.T, texts, binaries int, corrupt st
 	if st := imTurnStateFromContext(ctx); st != nil {
 		instruction = st.executionContext
 	}
-	require.Contains(t, instruction, "暂存")
-	require.Contains(t, instruction, "禁止发送")
+	if toolHeld {
+		require.False(t, imTurnStateFromContext(ctx).saveOnly)
+	} else {
+		require.Contains(t, instruction, "暂存")
+		require.Contains(t, instruction, "禁止发送")
+	}
 	bindTextOutput(ctx, msg)
 	var expected []string
 	for i := range texts + binaries {
@@ -70,7 +82,9 @@ func (f *resendFixture) saveDrafts(t *testing.T, texts, binaries int, corrupt st
 		if i >= texts {
 			name = fmt.Sprintf("draft%d.pdf", i)
 			data = []byte{0, byte(i), 255}
-			collector.artifacts = append(collector.artifacts, makeTestArtifact(name, data))
+			artifact := makeTestArtifact(name, data)
+			artifact.SourcePath = "/workspace/output/" + name
+			collector.artifacts = append(collector.artifacts, artifact)
 		}
 		if name == corrupt {
 			f.files.files[name] = []byte("damaged")
@@ -79,7 +93,11 @@ func (f *resendFixture) saveDrafts(t *testing.T, texts, binaries int, corrupt st
 			expected = append(expected, name)
 		}
 		if i < texts {
-			args, err := json.Marshal(map[string]string{"name": name, "content": string(data)})
+			input := map[string]any{"name": name, "content": string(data)}
+			if toolHeld {
+				input["save_only"] = true
+			}
+			args, err := json.Marshal(input)
 			require.NoError(t, err)
 			result, err := octobusiness.NewFileDeliveryTool().Execute(ctx, args)
 			require.NoError(t, err)
@@ -101,6 +119,7 @@ func (f *resendFixture) saveDrafts(t *testing.T, texts, binaries int, corrupt st
 	saved, failed := 0, false
 	for _, event := range log.events {
 		require.Zero(t, event.Sent+event.Uncertain+event.Failed)
+		require.Equal(t, event.Saved, event.Staged)
 		saved += event.Saved
 		failed = failed || event.SaveFailed
 	}
@@ -147,6 +166,13 @@ func (f *resendFixture) saveDrafts(t *testing.T, texts, binaries int, corrupt st
 	return item
 }
 
+func TestIMSaveOnlyFollowUpCollectsSandboxAndTextTogether(t *testing.T) {
+	f := newResendFixture(t)
+	item := f.saveDraftBatch(t, 1, 1, "", true)
+	require.Equal(t, []string{"saved", "saved"}, item.States)
+	require.Zero(t, f.transport.attempts)
+}
+
 func TestIMSaveOnlyVerifiedSubset(t *testing.T) {
 	for _, tc := range []struct {
 		texts, binaries int
@@ -171,6 +197,97 @@ func TestIMSaveOnlyVerifiedSubset(t *testing.T) {
 	}
 }
 
+func TestIMSaveOnlyFollowUpStagesWithoutUpload(t *testing.T) {
+	for _, tc := range []struct {
+		prompt string
+		stage  bool
+		saved  bool
+	}{
+		{"随便写", true, true},
+		{"随便写", false, false},
+		{"不要保存文件", true, false},
+		{"不要生成", true, false},
+	} {
+		t.Run(fmt.Sprintf("%s/stage=%t", tc.prompt, tc.stage), func(t *testing.T) {
+			f, _, msgs := newExternalOriginalFixture(t, "group")
+			req := f.admit(t, "owner", "group", tc.prompt, "")
+			defer req.cancel()
+			msg, err := msgs.CreateMessage(req.ctx, &types.Message{
+				SessionID: req.session.ID, Role: "assistant", Content: "draft",
+			})
+			require.NoError(t, err)
+			log := &receiptProgressLog{}
+			ctx := f.service.businessContext(types.WithoutIMSandboxExecution(req.ctx), req, req.scope)
+			ctx = withIMTurnState(ctx, func(st *imTurnState) {
+				st.outputBinding = req.octoBinding
+				st.processingProgress = log
+				if tc.stage {
+					st.textOutput = &textOutputStage{}
+				}
+			})
+			ctx = f.service.beginIMArtifactTurn(ctx, req)
+			bindTextOutput(ctx, msg)
+			require.False(t, imTurnStateFromContext(ctx).saveOnly)
+			args := json.RawMessage(`{"name":"draft.md","content":"hello","save_only":true}`)
+			result, err := octobusiness.NewFileDeliveryTool().Execute(ctx, args)
+			require.NoError(t, err)
+			require.Equal(t, tc.saved, result.Success, result.Error)
+			require.False(t, octobusiness.HasDeliveredFile(ctx))
+			require.Empty(t, f.transport.sent)
+			files, uncertain := textOutputSnapshot(ctx)
+			require.False(t, uncertain)
+			if !tc.saved {
+				require.Empty(t, files)
+				return
+			}
+			require.JSONEq(t, `{"name":"draft.md","saved":true,"delivered":false}`, result.Output)
+			require.Equal(t, []OutputProgress{{Saved: 1, Staged: 1}}, log.events)
+			require.Len(t, files, 1)
+			require.Equal(t, "draft.md", files[0].FileName)
+			answer := f.service.finalizeIMArtifacts(ctx, msg, "已生成 draft.md", true)
+			require.Contains(t, answer, "已保存 1 份原件，按要求未发送附件")
+			require.NotContains(t, answer, "文件未确认")
+			msg.IsCompleted = true
+			recordOctoOutputs(ctx, msg, f.service.persistIMDeliveredText(ctx, msg))
+			item, err := req.octoBinding.findOutput(ctx, req.msg.MessageID)
+			require.NoError(t, err)
+			require.True(t, item.savedBatch())
+			require.Empty(t, f.transport.sent)
+		})
+	}
+}
+
+func TestIMTextStageRejectsPersistenceOptOutBeforeWrite(t *testing.T) {
+	for _, tc := range []struct {
+		prompt string
+		block  bool
+	}{
+		{"请勿保存", false},
+		{"请发送 Markdown 文件", true},
+	} {
+		t.Run(tc.prompt, func(t *testing.T) {
+			f, _, msgs := newExternalOriginalFixture(t, "group")
+			req := f.admit(t, "owner", "group", tc.prompt, "")
+			defer req.cancel()
+			msg, err := msgs.CreateMessage(req.ctx, &types.Message{SessionID: req.session.ID, Role: "assistant"})
+			require.NoError(t, err)
+			ctx := f.service.businessContext(req.ctx, req, req.scope)
+			ctx = withIMTurnState(ctx, func(st *imTurnState) {
+				st.outputBinding = req.octoBinding
+				st.textOutput = &textOutputStage{}
+				st.prohibitPersistence = tc.block
+			})
+			bindTextOutput(ctx, msg)
+			sink := f.service.stageTextDelivery(func(context.Context, *OctoReportArtifact) error {
+				t.Fatal("prohibited text reached the sender")
+				return nil
+			})
+			require.ErrorIs(t, sink(ctx, &OctoReportArtifact{Name: "report.md", Content: "text"}), ErrScopeDenied)
+			require.Zero(t, f.service.defaultFileSvc.(*editObjects).writes)
+		})
+	}
+}
+
 func TestIMSaveOnlyNoStageNeverFallsBackToUpload(t *testing.T) {
 	f := newResendFixture(t)
 	req := f.admit(t, "owner", "group", "创建一个文件，先不要发我", "")
@@ -181,6 +298,30 @@ func TestIMSaveOnlyNoStageNeverFallsBackToUpload(t *testing.T) {
 	require.False(t, result.Success)
 	require.Empty(t, f.transport.sent)
 	require.False(t, octobusiness.HasDeliveredFile(ctx))
+}
+
+func TestIMSaveOnlyFollowUpCannotEnterAutoSendProjectBatch(t *testing.T) {
+	f, _, msgs := newExternalOriginalFixture(t, "group")
+	req := f.admit(t, "owner", "group", "随便写", "")
+	defer req.cancel()
+	msg, err := msgs.CreateMessage(req.ctx, &types.Message{SessionID: req.session.ID, Role: "assistant"})
+	require.NoError(t, err)
+	project := &imProjectOutputStage{}
+	ctx := f.service.businessContext(req.ctx, req, req.scope)
+	ctx = withIMTurnState(ctx, func(st *imTurnState) {
+		st.outputBinding = req.octoBinding
+		st.textOutput = &textOutputStage{}
+		st.projectOutputStage = project
+	})
+	bindTextOutput(ctx, msg)
+	args := json.RawMessage(`{"name":"draft.md","content":"hello","save_only":true}`)
+	result, err := octobusiness.NewFileDeliveryTool().Execute(ctx, args)
+	require.NoError(t, err)
+	require.False(t, result.Success)
+	texts, _, _, err := project.snapshotOutputs()
+	require.NoError(t, err)
+	require.Empty(t, texts)
+	require.Empty(t, f.transport.sent)
 }
 
 func (*deliveredIMArtifactCollector) DiscardDeliveredText(context.Context, string, types.MessageArtifact) error {
@@ -969,6 +1110,19 @@ func TestArtifactMissingFooterSkippedOnPureTextClarification(t *testing.T) {
 	}
 
 	const fileQuery = "请帮我整理这份文档并生成 .md 文件发送给我"
+
+	t.Run("follow-up receives output guidance without requiring a file", func(t *testing.T) {
+		s, _, adapter, ctx := newSetup("随便写", nil)
+		st := imTurnStateFromContext(ctx)
+		require.NotNil(t, st)
+		require.Contains(t, st.executionContext, "若本轮经多轮上下文确认需生成文件交付，请将成品统一放入 /workspace/output/")
+		require.False(t, st.fileRequest)
+		require.NotNil(t, st.artifactTurn)
+		require.False(t, st.artifactTurn.explicitRequest)
+		const reply = "请补充一下主题。"
+		require.Equal(t, reply, s.finishIMArtifactTurn(ctx, &types.Message{ID: "answer"}, reply))
+		require.Empty(t, adapter.sent)
+	})
 
 	t.Run("confirmation is not evidence of delivery", func(t *testing.T) {
 		const reply = "已确认文件已发送，请查收。"

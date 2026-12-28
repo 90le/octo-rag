@@ -13,6 +13,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/application/access"
 	"github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
+	"github.com/Tencent/WeKnora/internal/octocontract"
 	"github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -259,5 +260,5 @@ func revalidateManagedDocumentResumeSource(document *types.Knowledge, source typ
 }
 
 func imProjectDistributionName(file imProjectOpenFile) string {
-	return octointegration.OpenFile{Name: file.Name}.DistributionName()
+	return octocontract.DistributionName(file.Name)
 }

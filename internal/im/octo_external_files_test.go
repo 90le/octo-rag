@@ -59,7 +59,9 @@ func TestProductRelayDMExternalOriginalResend(t *testing.T) {
 	testExternalOriginalsAndReceipts(t, "")
 }
 
-func testExternalOriginalsAndReceipts(t *testing.T, chat string) {
+func newExternalOriginalFixture(
+	t *testing.T, chat string,
+) (*resendFixture, *appservice.ArtifactCollector, *editMessages) {
 	t.Helper()
 	f := newResendFixture(t)
 	if chat == "" {
@@ -73,6 +75,82 @@ func testExternalOriginalsAndReceipts(t *testing.T, chat string) {
 	f.service.ConfigureArtifactCollector(collector)
 	msgs := &editMessages{MessageService: f.service.messageService, repo: repository.NewMessageRepository(db)}
 	f.service.messageService = msgs
+	return f, collector, msgs
+}
+
+func TestExternalFileSelectedFollowUpHonorsOptOut(t *testing.T) {
+	for _, tc := range []struct {
+		prompt   string
+		names    []string
+		want     []string
+		saveOnly bool
+		block    bool
+	}{
+		{"随便发吧", []string{"guide.txt"}, []string{"guide.txt"}, false, false},
+		{"请发送 report.pdf", []string{"details.xlsx", "other.pdf", "report.pdf"}, []string{"report.pdf"}, false, false},
+		{"请发送 PDF 文件", []string{"report.pdf", "details.xlsx"}, []string{"report.pdf"}, false, false},
+		{"不要发附件", []string{"guide.txt"}, nil, false, false},
+		{"不要保存", []string{"guide.txt"}, nil, false, false},
+		{"不要保存", []string{"guide.txt"}, nil, true, false},
+		{"随便发吧", []string{"guide.txt"}, nil, false, true},
+		{"随便写", []string{"guide.txt"}, nil, true, true},
+	} {
+		t.Run(tc.prompt, func(t *testing.T) {
+			f, _, msgs := newExternalOriginalFixture(t, "group")
+			req := f.admit(t, "owner", "group", tc.prompt, "")
+			defer req.cancel()
+			req.octoBinding.adapter = &externalFileTestAdapter{
+				&stageTestAdapter{f.transport, func(string) error { return nil }}, true,
+			}
+			msg, err := msgs.CreateMessage(req.ctx, &types.Message{
+				SessionID: req.session.ID, Role: "assistant", Content: "draft",
+			})
+			require.NoError(t, err)
+			src := &externalSources{}
+			ctx := f.service.businessContext(req.ctx, req, req.scope)
+			ctx = withIMTurnState(ctx, func(s *imTurnState) {
+				s.externalSources = src
+				s.prohibitPersistence = tc.block
+				s.outputBinding = req.octoBinding
+				s.textOutput = &textOutputStage{}
+			})
+			bindTextOutput(ctx, msg)
+			var refs, reads []string
+			checks := 0
+			for _, name := range tc.names {
+				ref := src.registerFile(ExternalAgentFile{
+					Name: name, TargetID: "approved", Revision: 3, Proof: name, Size: int64(len(name)),
+					Check: func(context.Context) error { checks++; return nil },
+					Read: func(context.Context) ([]byte, error) {
+						reads = append(reads, name)
+						return []byte(name), nil
+					},
+				})
+				require.NotEmpty(t, ref)
+				refs = append(refs, ref)
+			}
+			require.NoError(t, src.SelectFiles(refs, tc.saveOnly))
+			summary, handled := f.service.deliverExternalFiles(ctx, msg, nil)
+			require.True(t, handled)
+			require.Equal(t, tc.want, reads, summary)
+			if len(tc.want) > 0 {
+				require.Positive(t, checks)
+				require.Equal(t, [][]byte{[]byte(tc.want[0])}, f.transport.sent, summary)
+			} else {
+				require.Zero(t, checks)
+				require.Zero(t, f.service.defaultFileSvc.(*editObjects).writes)
+				require.Empty(t, src.files.outputs)
+				require.Zero(t, f.transport.attempts)
+				require.Empty(t, f.transport.sent)
+				require.Contains(t, summary, "未发送附件")
+			}
+		})
+	}
+}
+
+func testExternalOriginalsAndReceipts(t *testing.T, chat string) {
+	t.Helper()
+	f, collector, msgs := newExternalOriginalFixture(t, chat)
 	req := f.admit(t, "owner", chat, "请发送所有文件 report.txt、summary.txt 和 local.txt", "")
 	transport := &externalFileTestAdapter{&stageTestAdapter{f.transport, func(name string) error {
 		if name == "summary.txt" {

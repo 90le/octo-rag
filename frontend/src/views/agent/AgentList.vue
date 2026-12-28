@@ -856,7 +856,7 @@ const sortDisplayAgents = (items: readonly DisplayAgent[]) => sortResourcesWithi
 // State synced to `?scope=` so links are shareable. The "mine" value is
 // retained for back-compat with existing links; its display label is
 // shown as the current workspace in ResourceListToolbar.
-const defaultScope: 'all' | 'mine' = authStore.hasRole('contributor') ? 'mine' : 'all'
+const defaultScope = computed<'all' | 'mine'>(() => authStore.hasRole('contributor') ? 'mine' : 'all')
 const { scope: spaceSelection, creator: creatorFilter, query: keyword } = useListUrlState({
   defaultScope,
   defaultCreator: 'all',

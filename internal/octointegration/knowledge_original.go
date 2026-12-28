@@ -16,7 +16,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"unicode"
 
 	_ "image/gif"  // register the gif decoder for original media
 	_ "image/jpeg" // register the jpeg decoder for original media
@@ -25,6 +24,7 @@ import (
 	_ "golang.org/x/image/bmp" // register the bmp decoder for original media
 	"gorm.io/gorm"
 
+	"github.com/Tencent/WeKnora/internal/octocontract"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/utils"
 )
@@ -39,19 +39,7 @@ const (
 // DistributionName is the safe attachment name used for matching and delivery.
 func (f OpenFile) DistributionName() string { return originalName(f.Name) }
 
-func originalName(raw string) string {
-	name := path.Base(strings.ReplaceAll(raw, "\\", "/"))
-	name = strings.TrimSpace(strings.Map(func(c rune) rune {
-		if unicode.IsControl(c) || unicode.Is(unicode.Cf, c) || strings.ContainsRune(":*?\"<>|", c) {
-			return '_'
-		}
-		return c
-	}, name))
-	if name == "" || name == "." || name == ".." || name == "/" {
-		return "document"
-	}
-	return name
-}
+func originalName(raw string) string { return octocontract.DistributionName(raw) }
 
 // A tenant match alone is insufficient. A legacy upload must be under this
 // document's own directory, never an export, external URL or arbitrary file.

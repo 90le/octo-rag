@@ -4,10 +4,10 @@
     "foundation": {
       "status": "core",
       "owner": "基础设施",
-      "paths": ["internal/types/", "internal/common/", "internal/errors/", "internal/event/", "internal/logger/", "internal/ipclass/", "internal/ratelimit/", "internal/textconv/", "internal/utils/", "internal/brand/", "internal/envfile/", "internal/config/", "internal/tracing/", "internal/stream/", "internal/storageallowlist/", "internal/storageurl/", "internal/assets/", "internal/runtime/"],
+      "paths": ["internal/octocontract/", "internal/types/", "internal/common/", "internal/errors/", "internal/event/", "internal/logger/", "internal/ipclass/", "internal/ratelimit/", "internal/textconv/", "internal/utils/", "internal/brand/", "internal/envfile/", "internal/config/", "internal/tracing/", "internal/stream/", "internal/storageallowlist/", "internal/storageurl/", "internal/assets/", "internal/runtime/"],
       "depends_on": [],
       "alternative": "保留公共类型和协议",
-      "test": "go test ./internal/types/...",
+      "test": "go test ./internal/types/... ./internal/octocontract/...",
       "review": "新增业务层依赖"
     },
     "storage": {

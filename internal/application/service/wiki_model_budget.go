@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	agenttoken "github.com/Tencent/WeKnora/internal/agent/token"
+	"github.com/Tencent/WeKnora/internal/application/service/wikibudget"
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	modelruntime "github.com/Tencent/WeKnora/internal/models/runtime"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -67,15 +68,6 @@ func wikiModelBudget(m *types.Model) wikiTokenBudget {
 			}
 		}
 	}
-	fallback := window <= 0
-	if fallback {
-		window = 32768
-	}
-	// Reserve a quarter for output (bounded by provider and Wiki caps) and
-	// another 10% for tokenizer differences and provider framing.
-	output := min(wikiLLMMaxTokens, max(1, window/4))
-	if maxOutput > 0 {
-		output = min(output, maxOutput)
-	}
-	return wikiTokenBudget{input: max(0, window-output-max(1, window/10)), output: output, fallback: fallback}
+	input, output, fallback := wikibudget.Split(window, maxOutput, wikiLLMMaxTokens)
+	return wikiTokenBudget{input: input, output: output, fallback: fallback}
 }

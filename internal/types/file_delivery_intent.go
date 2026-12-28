@@ -1,6 +1,7 @@
 package types
 
 import (
+	"context"
 	"path"
 	"regexp"
 	"strings"
@@ -37,6 +38,20 @@ var artifactNumericInput = regexp.MustCompile(
 		`(?:[vV]?[0-9]+(?:\.[0-9]+){1,3}|` +
 		`[0-9]+\.[0-9]+[%％])(?:[\s，。；、,;]|$)`,
 )
+
+type fileSaveOnlyKey struct{}
+
+// WithFileSaveOnly restricts this sink call to staging, including across IM
+// adapters whose file DTO carries only the name, content and MIME type.
+func WithFileSaveOnly(ctx context.Context) context.Context {
+	return context.WithValue(ctx, fileSaveOnlyKey{}, true)
+}
+
+// FileSaveOnlyFromContext is a restriction, never a grant to persist a file.
+func FileSaveOnlyFromContext(ctx context.Context) bool {
+	only, _ := ctx.Value(fileSaveOnlyKey{}).(bool)
+	return only
+}
 
 // ExplicitlyProhibitsFileDelivery reports whether the user explicitly forbade
 // sending or exporting files (e.g. "不要发送文件", "只在沙箱保存", "do not send").
@@ -86,6 +101,13 @@ func ExplicitlyProhibitsFileDelivery(text string) bool {
 		} {
 			if strings.Contains(clause, action) {
 				return true
+			}
+		}
+		if HasFileKeyword(clause) {
+			for _, verb := range []string{"发", "传", "写成", "存成", "存为", "创建", "生成"} {
+				if strings.Contains(clause, verb) {
+					return true
+				}
 			}
 		}
 		// Handle concise trailing prohibitions such as "先不要发" or "不要把文件发了".
@@ -138,13 +160,16 @@ func WantsFileSaveOnly(text string) bool {
 	}
 	text = strings.NewReplacer("分别", "", "区别", "", "特别", "", "按类别打包", "打包", "按类别逐件", "逐件").Replace(text)
 	for _, neg := range []string{"不", "不要", "不用", "不需要", "无需", "禁止", "别", "切勿", "请勿"} {
-		for _, verb := range []string{"生成", "创建", "输出", "保存", "暂存", "制作", "文件", "附件", "存储", "留存"} {
+		for _, verb := range []string{"生成", "创建", "输出", "保存", "暂存", "制作", "写成", "存成", "存为", "文件", "附件", "存储", "留存"} {
 			if strings.Contains(text, neg+verb) {
 				return false
 			}
 		}
 	}
-	for _, verb := range []string{"创建", "生成", "制作", "保存", "暂存", "写一份", "做一份", "做成", "整理成", "输出", "create", "generate", "save"} {
+	for _, verb := range []string{
+		"创建", "创建为", "创建成", "生成", "制作", "保存", "暂存", "存为", "存成", "写成",
+		"写一份", "做一份", "做成", "整理成", "输出", "create", "generate", "save",
+	} {
 		if strings.Contains(text, verb) {
 			return true
 		}
@@ -184,6 +209,64 @@ func HasNamedArtifact(text string) bool {
 		return false
 	}
 	return NamedArtifactInText.MatchString(artifactNumericInput.ReplaceAllString(text, "${1} "))
+}
+
+// FileDeliveryTargetText excludes source references before a conversion.
+// Keep all output names and formats, including any named alongside the source.
+func FileDeliveryTargetText(text string) string {
+	if !strings.Contains(text, ".") {
+		return text
+	}
+	cut := len(text)
+	for _, verb := range []string{"创建为", "创建成", "存成", "存为", "写成", "转成", "转为", "转换为", "转换成", "整理成", "生成", "导出为"} {
+		if i := strings.Index(text, verb); i >= 0 && i < cut {
+			cut = i
+		}
+	}
+	if cut == len(text) {
+		return text
+	}
+	var out strings.Builder
+	last := 0
+	for _, span := range NamedArtifactInText.FindAllStringIndex(text[:cut], -1) {
+		start, end := span[0], span[1]
+		// The filename matcher also consumes adjacent Chinese characters.
+		dot := start + strings.LastIndexByte(text[start:end], '.')
+		extEnd := dot + 1
+		for extEnd < end && isASCIIWordByte(text[extEnd]) {
+			extEnd++
+		}
+		before, after := strings.TrimSpace(text[:start]), strings.TrimSpace(text[extEnd:cut])
+		explicitTarget := false
+		for _, sendVerb := range []string{"发送", "发给", "请发", "只发", "只发送", "传给", "发我", "给我", "导出", "交付"} {
+			explicitTarget = explicitTarget || strings.HasSuffix(before, sendVerb)
+		}
+		if explicitTarget {
+			continue
+		}
+		source := false
+		for _, prefix := range []string{"参考", "根据", "基于", "按照", "分析", "解析", "总结", "解读"} {
+			source = source || strings.HasSuffix(before, prefix)
+		}
+		for _, suffix := range []string{"的说明", "的内容", "里的", "中的"} {
+			source = source || strings.HasPrefix(after, suffix)
+		}
+		if source {
+			out.WriteString(text[last:start])
+			out.WriteByte(' ')
+			last = end
+		}
+	}
+	if last == 0 {
+		return text
+	}
+	out.WriteString(text[last:])
+	return out.String()
+}
+
+// HasNamedDeliveryTarget distinguishes an output selection from an input reference.
+func HasNamedDeliveryTarget(text string) bool {
+	return HasNamedArtifact(FileDeliveryTargetText(text))
 }
 
 // WantsAllFiles is deliberately not interpreted as a directory-wide grant.
@@ -376,7 +459,7 @@ func artifactBoundary(text string, before bool) bool {
 		return true
 	}
 	if before {
-		for _, word := range []string{"发送", "发给", "请发", "生成", "制作", "导出", "选择", "发", "和", "及", "与", "把", "将"} {
+		for _, word := range []string{"发送", "发给", "请发", "生成", "制作", "导出", "选择", "发", "和", "及", "与", "把", "将", "创建为", "创建成", "存为", "存成", "写成"} {
 			if strings.HasSuffix(text, word) {
 				return true
 			}
@@ -453,6 +536,45 @@ func hasDeliverableDeliveryRequest(clause string) bool {
 	return false
 }
 
+// Strip the subject of a how-to question, preserving a surrounding request
+// such as "发送一份关于如何生成文件的 Markdown 文件".
+func withoutFileHowToTopics(clause string) string {
+	trimOne := func(text string, words ...string) string {
+		for _, word := range words {
+			if rest, ok := strings.CutPrefix(text, word); ok {
+				return strings.TrimLeftFunc(rest, unicode.IsSpace)
+			}
+		}
+		return text
+	}
+	var out strings.Builder
+	start := 0
+	for i := range clause {
+		if i < start {
+			continue
+		}
+		question := trimOne(clause[i:], "如何", "怎么", "怎样")
+		if len(question) == len(clause)-i {
+			continue
+		}
+		rest := trimOne(question, "创建", "新建", "生成", "写成", "存成", "存为")
+		if rest == question {
+			continue
+		}
+		rest = trimOne(rest, "一个", "一份", "个", "份")
+		rest = trimOne(rest, "文件", "文档", "附件", "报告", "代码", "脚本", "表格", "网页", "页面",
+			"markdown", ".md", "md", "txt", "pdf", "docx", "xlsx", "pptx")
+		out.WriteString(strings.TrimSuffix(clause[start:i], "关于"))
+		out.WriteByte(' ')
+		start = len(clause) - len(rest)
+	}
+	if start == 0 {
+		return clause
+	}
+	out.WriteString(clause[start:])
+	return out.String()
+}
+
 // ExplicitlyRequestsFile reports whether the user explicitly asked for a file
 // or deliverable without prohibiting file delivery.
 func ExplicitlyRequestsFile(text string) bool {
@@ -463,6 +585,7 @@ func ExplicitlyRequestsFile(text string) bool {
 	requestWords := []string{
 		"发给", "发送", "发我", "发文件", "发附件", "发 markdown", "发md", "发 .md", "发群", "放群", "请发", "传给", "传我", "给我",
 		"生成", "导出", "下载", "保存", "输出", "整理成", "整理一份", "做成", "做一份", "做份", "做一个", "做个",
+		"创建为", "创建成", "存成", "存为", "写成",
 		"写一份", "写份", "写个", "出一份", "出份", "转成", "制作", "打包", "归档", "投递",
 		"send", "attach", "export", "download", "generate", "create",
 		"save", "write", "make", "build", "produce", "render",
@@ -471,6 +594,7 @@ func ExplicitlyRequestsFile(text string) bool {
 	for _, clause := range strings.FieldsFunc(text, func(r rune) bool {
 		return strings.ContainsRune("，。！？；,!?;\n", r)
 	}) {
+		clause = withoutFileHowToTopics(clause)
 		hasFile := HasFileKeyword(clause)
 		hasRequest := false
 		for _, word := range requestWords {
