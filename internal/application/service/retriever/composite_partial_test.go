@@ -143,3 +143,12 @@ func TestCompositeRetrieveReturnsErrorWhenNoLegSucceeds(t *testing.T) {
 // The canned engine must stay usable wherever the registry hands out an
 // engine service.
 var _ interfaces.RetrieveEngineService = (*cannedEngine)(nil)
+
+func TestNewCompositeRetrieveEngineRejectsEmptyConfiguration(t *testing.T) {
+	registry := NewRetrieveEngineRegistry(nil, nil)
+	for _, params := range [][]types.RetrieverEngineParams{nil, {}} {
+		engine, err := NewCompositeRetrieveEngine(registry, params)
+		require.ErrorContains(t, err, "no retrieval engines configured")
+		require.Nil(t, engine)
+	}
+}

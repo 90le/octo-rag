@@ -126,7 +126,7 @@ const localVectorStoreId = ref<string>(props.vectorStoreId || '')
 // surfaced via the explicit "System default" entry at the top of the
 // list; including it twice would confuse users about which one is the
 // fallback path.
-const userStores = computed(() => allStores.value.filter((s) => s.source === 'user'))
+const userStores = computed(() => allStores.value.filter((s) => s.source === 'user' && ['postgres', 'sqlite', 'milvus'].includes(s.engine_type)))
 
 // Engine type for the env store, shown as a tag next to the "System
 // default" label so users know which storage backend handles unbound

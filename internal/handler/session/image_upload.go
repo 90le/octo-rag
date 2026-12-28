@@ -8,6 +8,7 @@ import (
 
 	filesvc "github.com/Tencent/WeKnora/internal/application/service/file"
 	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/storageallowlist"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/google/uuid"
@@ -31,7 +32,10 @@ func (h *Handler) saveImageAttachments(ctx context.Context, images []ImageAttach
 		return fmt.Errorf("too many images, max %d", maxImagesCount)
 	}
 
-	fileSvc := h.resolveImageFileService(ctx, storageProvider)
+	fileSvc, err := h.resolveImageFileService(ctx, storageProvider)
+	if err != nil {
+		return err
+	}
 
 	for i := range images {
 		img := &images[i]
@@ -144,30 +148,51 @@ func mimeToExt(mime string) string {
 	}
 }
 
-func (h *Handler) resolveImageFileService(ctx context.Context, storageProvider string) interfaces.FileService {
-	tenant, _ := ctx.Value(types.TenantInfoContextKey).(*types.Tenant)
-	if tenant == nil {
-		return h.fileService
+func (h *Handler) resolveImageFileService(ctx context.Context, storageProvider string) (interfaces.FileService, error) {
+	provider := strings.ToLower(strings.TrimSpace(storageProvider))
+	if provider != "" && !storageallowlist.IsSupported(provider) {
+		return nil, fmt.Errorf("unsupported image storage provider: %s", provider)
 	}
-	if h.storageResolver != nil {
-		svc, resolvedProvider, err := h.storageResolver.ResolveFileService(ctx, tenant, "", storageProvider, "")
-		if err == nil && svc != nil {
-			logger.Infof(ctx, "[image-storage] using storage instance provider=%s for image uploads", resolvedProvider)
-			return svc
-		}
+	tenant, _ := types.TenantInfoFromContext(ctx)
+	if tenant != nil && h.storageResolver != nil {
+		// The resolver can load a migrated workspace default even when the
+		// request's tenant snapshot only contains a legacy provider.
+		svc, resolved, err := h.storageResolver.ResolveFileService(ctx, tenant, "", provider, "")
 		if err != nil {
-			logger.Warnf(ctx, "[image-storage] failed to resolve storage instance for provider=%s: %v", storageProvider, err)
+			logger.Warnf(ctx, "[image-storage] failed to resolve image storage: %T", err)
+			return nil, fmt.Errorf("image storage backend unavailable")
+		}
+		resolved = strings.ToLower(strings.TrimSpace(resolved))
+		if svc != nil && resolved != "" {
+			if !storageallowlist.IsSupported(resolved) || (provider != "" && provider != resolved) {
+				return nil, fmt.Errorf("image storage provider mismatch")
+			}
+			return svc, nil
 		}
 	}
-	if strings.TrimSpace(storageProvider) == "" || tenant.StorageEngineConfig == nil {
-		return h.fileService
+	if provider == "" && tenant != nil {
+		if tenant.DefaultStorageBackendID != nil && strings.TrimSpace(*tenant.DefaultStorageBackendID) != "" {
+			return nil, fmt.Errorf("default image storage backend unavailable")
+		}
+		if tenant.StorageEngineConfig != nil {
+			legacy := strings.ToLower(strings.TrimSpace(tenant.StorageEngineConfig.DefaultProvider))
+			if legacy != "" && !storageallowlist.IsSupported(legacy) {
+				return nil, fmt.Errorf("unsupported image storage provider: %s", legacy)
+			}
+		}
 	}
-
-	svc, resolvedProvider, err := filesvc.NewFileServiceFromStorageConfig(storageProvider, tenant.StorageEngineConfig, "")
-	if err != nil {
-		logger.Warnf(ctx, "[image-storage] failed to create %s file service: %v, fallback to default", storageProvider, err)
-		return h.fileService
+	if provider != "" {
+		if tenant == nil {
+			return nil, fmt.Errorf("workspace required for image storage provider: %s", provider)
+		}
+		svc, _, err := filesvc.NewFileServiceFromStorageConfig(provider, tenant.StorageEngineConfig, "")
+		if err != nil {
+			return nil, fmt.Errorf("image storage provider unavailable: %s", provider)
+		}
+		return svc, nil
 	}
-	logger.Infof(ctx, "[image-storage] using provider=%s for image uploads", resolvedProvider)
-	return svc
+	if h.fileService == nil {
+		return nil, fmt.Errorf("image storage backend unavailable")
+	}
+	return h.fileService, nil
 }

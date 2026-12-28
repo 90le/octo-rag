@@ -2,18 +2,26 @@ package storageallowlist
 
 import (
 	"os"
+	"slices"
 	"strings"
 )
 
+// AllowListEnv names the deployment setting that restricts storage providers.
 const AllowListEnv = "STORAGE_ALLOW_LIST"
 
-var supported = []string{"local", "minio", "cos", "tos", "s3", "oss", "ks3", "obs"}
+var supported = []string{"local", "s3"}
 
 // Supported returns the canonical storage provider names in display order.
 func Supported() []string {
 	providers := make([]string, len(supported))
 	copy(providers, supported)
 	return providers
+}
+
+// IsSupported distinguishes installed drivers from legacy provider names.
+// Deployment policy is applied separately by IsAllowed.
+func IsSupported(provider string) bool {
+	return slices.Contains(supported, strings.ToLower(strings.TrimSpace(provider)))
 }
 
 // AllowedMap returns which providers are permitted by STORAGE_ALLOW_LIST.
@@ -37,14 +45,8 @@ func AllowedMap() map[string]bool {
 		}
 	}) {
 		provider := strings.ToLower(strings.TrimSpace(item))
-		if provider == "" {
-			continue
-		}
-		for _, name := range supported {
-			if provider == name {
-				allowed[provider] = true
-				break
-			}
+		if IsSupported(provider) {
+			allowed[provider] = true
 		}
 	}
 

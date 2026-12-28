@@ -306,7 +306,7 @@ func TestCreateKnowledgeFromFileAcceptsInvalidJSONForAsyncParse(t *testing.T) {
 	require.Equal(t, 1, task.calls)
 }
 
-func TestCreateKnowledgeFromImageFallsBackWhenLegacyStorageConfigIsIncomplete(t *testing.T) {
+func TestCreateKnowledgeFromImageRejectsRetiredCOSWithoutFallback(t *testing.T) {
 	t.Parallel()
 
 	repo := &createKnowledgeFileRepoStub{}
@@ -342,11 +342,11 @@ func TestCreateKnowledgeFromImageFallsBackWhenLegacyStorageConfigIsIncomplete(t 
 		nil,
 	)
 
-	require.NoError(t, err)
-	require.NotNil(t, knowledge)
-	require.Equal(t, 1, fileSvc.saveCalls)
-	require.Equal(t, 1, repo.createCalls)
-	require.Equal(t, 1, task.calls)
+	require.ErrorContains(t, err, "unsupported storage provider: cos")
+	require.Nil(t, knowledge)
+	require.Zero(t, fileSvc.saveCalls)
+	require.Zero(t, repo.createCalls)
+	require.Zero(t, task.calls)
 }
 
 func TestCreateKnowledgeFromFileDeletesStoredFileWhenCreateFails(t *testing.T) {

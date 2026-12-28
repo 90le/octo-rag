@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +25,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/logger"
 	modellimiter "github.com/Tencent/WeKnora/internal/models/limiter"
 	"github.com/Tencent/WeKnora/internal/runtime"
+	"github.com/Tencent/WeKnora/internal/storageallowlist"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	secutils "github.com/Tencent/WeKnora/internal/utils"
@@ -303,7 +303,6 @@ type GetSystemInfoResponse struct {
 	KeywordIndexEngine  string `json:"keyword_index_engine,omitempty" extensions:"x-agent"`
 	VectorStoreEngine   string `json:"vector_store_engine,omitempty" extensions:"x-agent"`
 	GraphDatabaseEngine string `json:"graph_database_engine,omitempty" extensions:"x-agent"`
-	MinioEnabled        bool   `json:"minio_enabled,omitempty" extensions:"x-agent"`
 	DBVersion           string `json:"db_version,omitempty" extensions:"x-agent"`
 	DBMigrationFailed   bool   `json:"db_migration_failed" extensions:"x-agent"`
 	// DBMigrationError carries the human-readable error message recorded when
@@ -347,9 +346,6 @@ func (h *SystemHandler) GetSystemInfo(c *gin.Context) {
 
 	// Get graph database engine from NEO4J_ENABLE
 	graphDatabaseEngine := h.getGraphDatabaseEngine()
-
-	// Get MinIO enabled status
-	minioEnabled := h.isMinioConfigured(c)
 
 	dbMigrationErr := database.CachedMigrationError()
 	var dbVersion string
@@ -399,7 +395,6 @@ func (h *SystemHandler) GetSystemInfo(c *gin.Context) {
 		KeywordIndexEngine:  keywordIndexEngine,
 		VectorStoreEngine:   vectorStoreEngine,
 		GraphDatabaseEngine: graphDatabaseEngine,
-		MinioEnabled:        minioEnabled,
 		DBVersion:           dbVersion,
 		DBMigrationError:    dbMigrationErr,
 		DBMigrationFailed:   dbMigrationErr != "",
@@ -685,7 +680,7 @@ func (h *SystemHandler) getKeywordIndexEngine() string {
 // getVectorStoreEngine returns the vector store engine name
 func (h *SystemHandler) getVectorStoreEngine() string {
 	// First check config.yaml
-	if h.cfg != nil && h.cfg.VectorDatabase != nil && h.cfg.VectorDatabase.Driver != "" {
+	if h.cfg != nil && h.cfg.VectorDatabase != nil && h.supportsRetrieverType(h.cfg.VectorDatabase.Driver, types.VectorRetrieverType) {
 		return h.cfg.VectorDatabase.Driver
 	}
 
@@ -739,22 +734,6 @@ func (h *SystemHandler) supportsRetrieverType(driver string, retrieverType types
 	return false
 }
 
-// getMinioConfig resolves MinIO connection parameters from tenant config (if mode=remote) or env vars (mode=docker/default).
-func (h *SystemHandler) getMinioConfig(c *gin.Context) (endpoint, accessKeyID, secretAccessKey string) {
-	if v, exists := c.Get(types.TenantInfoContextKey.String()); exists {
-		if tenant, ok := v.(*types.Tenant); ok && tenant != nil && tenant.StorageEngineConfig != nil && tenant.StorageEngineConfig.MinIO != nil {
-			m := tenant.StorageEngineConfig.MinIO
-			if m.Mode == "remote" {
-				return m.Endpoint, m.AccessKeyID, m.SecretAccessKey
-			}
-		}
-	}
-	endpoint = os.Getenv("MINIO_ENDPOINT")
-	accessKeyID = os.Getenv("MINIO_ACCESS_KEY_ID")
-	secretAccessKey = os.Getenv("MINIO_SECRET_ACCESS_KEY")
-	return
-}
-
 // activeBackendProviders returns the set of storage providers that have at
 // least one active multi-instance backend registered for the caller's
 // workspace. Used to keep GetStorageEngineStatus in sync with the new Storage
@@ -789,95 +768,9 @@ func (h *SystemHandler) activeBackendProviders(c *gin.Context) map[string]bool {
 	return result
 }
 
-// isMinioConfigured checks whether MinIO connection info is available (from tenant config or env).
-func (h *SystemHandler) isMinioConfigured(c *gin.Context) bool {
-	endpoint, accessKeyID, secretAccessKey := h.getMinioConfig(c)
-	return endpoint != "" && accessKeyID != "" && secretAccessKey != ""
-}
-
-// isMinioEnvAvailable checks whether MinIO env vars (MINIO_ENDPOINT etc.) are set.
-func (h *SystemHandler) isMinioEnvAvailable() bool {
-	return os.Getenv("MINIO_ENDPOINT") != "" &&
-		os.Getenv("MINIO_ACCESS_KEY_ID") != "" &&
-		os.Getenv("MINIO_SECRET_ACCESS_KEY") != ""
-}
-
-// isCOSConfigured checks whether COS connection info is available from tenant config.
-func (h *SystemHandler) isCOSConfigured(c *gin.Context) bool {
-	if v, exists := c.Get(types.TenantInfoContextKey.String()); exists {
-		if tenant, ok := v.(*types.Tenant); ok && tenant != nil && tenant.StorageEngineConfig != nil && tenant.StorageEngineConfig.COS != nil {
-			cosConf := tenant.StorageEngineConfig.COS
-			return cosConf.SecretID != "" && cosConf.SecretKey != "" && cosConf.Region != "" && cosConf.BucketName != ""
-		}
-	}
-	return false
-}
-
-// isTOSConfigured checks whether TOS connection info is available from tenant config or env.
-func (h *SystemHandler) isTOSConfigured(c *gin.Context) bool {
-	if v, exists := c.Get(types.TenantInfoContextKey.String()); exists {
-		if tenant, ok := v.(*types.Tenant); ok && tenant != nil && tenant.StorageEngineConfig != nil && tenant.StorageEngineConfig.TOS != nil {
-			tosConf := tenant.StorageEngineConfig.TOS
-			return tosConf.Endpoint != "" && tosConf.Region != "" && tosConf.AccessKey != "" && tosConf.SecretKey != "" && tosConf.BucketName != ""
-		}
-	}
-	return h.isTOSEnvAvailable()
-}
-
-// isOSSConfigured checks whether OSS connection info is available from tenant config.
-func (h *SystemHandler) isOSSConfigured(c *gin.Context) bool {
-	if v, exists := c.Get(types.TenantInfoContextKey.String()); exists {
-		if tenant, ok := v.(*types.Tenant); ok && tenant != nil && tenant.StorageEngineConfig != nil && tenant.StorageEngineConfig.OSS != nil {
-			ossConf := tenant.StorageEngineConfig.OSS
-			return ossConf.Endpoint != "" && ossConf.Region != "" && ossConf.AccessKey != "" && ossConf.SecretKey != "" && ossConf.BucketName != ""
-		}
-	}
-	return false
-}
-
-// isKS3Configured checks whether KS3 connection info is available from tenant config.
-func (h *SystemHandler) isKS3Configured(c *gin.Context) bool {
-	if v, exists := c.Get(types.TenantInfoContextKey.String()); exists {
-		if tenant, ok := v.(*types.Tenant); ok && tenant != nil && tenant.StorageEngineConfig != nil && tenant.StorageEngineConfig.KS3 != nil {
-			ks3Conf := tenant.StorageEngineConfig.KS3
-			return ks3Conf.Endpoint != "" && ks3Conf.Region != "" && ks3Conf.AccessKey != "" && ks3Conf.SecretKey != "" && ks3Conf.BucketName != ""
-		}
-	}
-	return false
-}
-
-// isOBSConfigured checks whether OBS connection info is available from tenant config or env.
-func (h *SystemHandler) isOBSConfigured(c *gin.Context) bool {
-	if v, exists := c.Get(types.TenantInfoContextKey.String()); exists {
-		if tenant, ok := v.(*types.Tenant); ok && tenant != nil && tenant.StorageEngineConfig != nil && tenant.StorageEngineConfig.OBS != nil {
-			obsConf := tenant.StorageEngineConfig.OBS
-			return obsConf.Endpoint != "" && obsConf.Region != "" && obsConf.AccessKey != "" && obsConf.SecretKey != "" && obsConf.BucketName != ""
-		}
-	}
-	return h.isOBSEnvAvailable()
-}
-
-// isTOSEnvAvailable checks whether TOS env vars are set.
-func (h *SystemHandler) isTOSEnvAvailable() bool {
-	return os.Getenv("TOS_ENDPOINT") != "" &&
-		os.Getenv("TOS_REGION") != "" &&
-		os.Getenv("TOS_ACCESS_KEY") != "" &&
-		os.Getenv("TOS_SECRET_KEY") != "" &&
-		os.Getenv("TOS_BUCKET_NAME") != ""
-}
-
-// isOBSEnvAvailable checks whether OBS env vars are set.
-func (h *SystemHandler) isOBSEnvAvailable() bool {
-	return os.Getenv("OBS_ENDPOINT") != "" &&
-		os.Getenv("OBS_REGION") != "" &&
-		os.Getenv("OBS_ACCESS_KEY") != "" &&
-		os.Getenv("OBS_SECRET_KEY") != "" &&
-		os.Getenv("OBS_BUCKET_NAME") != ""
-}
-
 // StorageEngineStatusItem describes one storage engine's availability and description.
 type StorageEngineStatusItem struct {
-	Name        string `json:"name"` // "local", "minio", "cos", "tos", "s3", "oss", "ks3", "obs"
+	Name        string `json:"name"` // "local" or "s3"
 	Allowed     bool   `json:"allowed"`
 	Available   bool   `json:"available"`   // whether the engine can be used
 	Description string `json:"description"` // short description for UI
@@ -885,14 +778,13 @@ type StorageEngineStatusItem struct {
 
 // GetStorageEngineStatusResponse is the response for GET /system/storage-engine-status.
 type GetStorageEngineStatusResponse struct {
-	Engines           []StorageEngineStatusItem `json:"engines"`
-	AllowedProviders  []string                  `json:"allowed_providers"`
-	MinioEnvAvailable bool                      `json:"minio_env_available"`
+	Engines          []StorageEngineStatusItem `json:"engines"`
+	AllowedProviders []string                  `json:"allowed_providers"`
 }
 
-// GetStorageEngineStatus godoc
+// GetStorageEngineStatus reports supported storage providers and deployment policy.
 // @Summary      获取存储引擎状态
-// @Description  返回 Local、MinIO、COS 各存储引擎的可用状态及说明，供全局设置与知识库选择使用
+// @Description  返回本地存储和 S3 兼容存储的可用状态及说明，供全局设置与知识库选择使用
 // @Tags         系统
 // @Produce      json
 // @Success      200  {object}  GetStorageEngineStatusResponse
@@ -903,14 +795,7 @@ func (h *SystemHandler) GetStorageEngineStatus(c *gin.Context) {
 	// legacy singleton tenant.StorageEngineConfig, so a workspace that only
 	// configured storage through the new UI is still reported as available.
 	activeBackend := h.activeBackendProviders(c)
-	minioConfigured := h.isMinioConfigured(c) || activeBackend["minio"]
-	minioEnvAvailable := h.isMinioEnvAvailable()
-	cosConfigured := h.isCOSConfigured(c) || activeBackend["cos"]
-	tosConfigured := h.isTOSConfigured(c) || activeBackend["tos"]
 	s3Configured := h.isS3Configured(c) || activeBackend["s3"]
-	ossConfigured := h.isOSSConfigured(c) || activeBackend["oss"]
-	ks3Configured := h.isKS3Configured(c) || activeBackend["ks3"]
-	obsConfigured := h.isOBSConfigured(c) || activeBackend["obs"]
 	allowed := getAllowedStorageProviders()
 	allowedProviders := make([]string, 0, len(getSupportedStorageProviders()))
 	for _, provider := range getSupportedStorageProviders() {
@@ -920,27 +805,14 @@ func (h *SystemHandler) GetStorageEngineStatus(c *gin.Context) {
 	}
 	engines := []StorageEngineStatusItem{
 		{Name: "local", Allowed: allowed["local"], Available: true, Description: "本地文件系统存储，仅适合单机部署"},
-		{Name: "minio", Allowed: allowed["minio"], Available: minioConfigured || minioEnvAvailable, Description: "S3 兼容的自托管对象存储，适合内网和私有云部署"},
-		{Name: "cos", Allowed: allowed["cos"], Available: cosConfigured, Description: "腾讯云对象存储服务，适合公有云部署，支持 CDN 加速"},
-		{Name: "tos", Allowed: allowed["tos"], Available: tosConfigured, Description: "火山引擎对象存储服务，适合公有云部署"},
 		{Name: "s3", Allowed: allowed["s3"], Available: s3Configured, Description: "AWS S3 与兼容对象存储服务，适合公有云与混合云部署"},
-		{Name: "oss", Allowed: allowed["oss"], Available: ossConfigured, Description: "阿里云对象存储服务，适合公有云部署，支持 S3 兼容协议"},
-		{Name: "ks3", Allowed: allowed["ks3"], Available: ks3Configured, Description: "金山云对象存储服务，适合公有云部署"},
-		{Name: "obs", Allowed: allowed["obs"], Available: obsConfigured, Description: "华为云对象存储服务，适合公有云部署"},
 	}
 	c.JSON(200, gin.H{
 		"code": 0,
 		"msg":  "success",
-		"data": GetStorageEngineStatusResponse{Engines: engines, AllowedProviders: allowedProviders, MinioEnvAvailable: minioEnvAvailable},
+		"data": GetStorageEngineStatusResponse{Engines: engines, AllowedProviders: allowedProviders},
 	})
 }
-
-// --- Storage engine helpers ---
-// cosFieldPattern validates COS region and bucket name format to prevent URL injection.
-var cosFieldPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$`)
-
-// ossFieldPattern validates OSS region and bucket name format to prevent URL injection.
-var ossFieldPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$`)
 
 // sanitizeStorageCheckError converts a raw storage connectivity error into a safe
 // user-facing message that does not leak internal network details (hostnames, IPs, ports).
@@ -988,32 +860,27 @@ func isBlockedStorageEndpoint(endpoint string) (bool, string) {
 
 // StorageCheckRequest is the body for POST /system/storage-engine-check.
 type StorageCheckRequest struct {
-	Provider string                   `json:"provider"` // "minio", "cos", "tos", "s3", "oss", "ks3", "obs"
-	MinIO    *types.MinIOEngineConfig `json:"minio,omitempty"`
-	COS      *types.COSEngineConfig   `json:"cos,omitempty"`
-	TOS      *types.TOSEngineConfig   `json:"tos,omitempty"`
-	S3       *types.S3EngineConfig    `json:"s3,omitempty"`
-	OSS      *types.OSSEngineConfig   `json:"oss,omitempty"`
-	KS3      *types.KS3EngineConfig   `json:"ks3,omitempty"`
-	OBS      *types.OBSEngineConfig   `json:"obs,omitempty"`
+	Provider string                `json:"provider"` // "local" or "s3"
+	S3       *types.S3EngineConfig `json:"s3,omitempty"`
 }
 
 // StorageCheckResponse is the response for a single-engine connectivity check.
 type StorageCheckResponse struct {
-	OK            bool   `json:"ok"`
-	Message       string `json:"message"`
-	BucketCreated bool   `json:"bucket_created,omitempty"`
+	OK      bool   `json:"ok"`
+	Message string `json:"message"`
 }
 
 // CheckStorageEngine tests connectivity for a single storage engine using the provided config.
 // @Summary      测试存储引擎连通性
-// @Description  使用当前填写的参数测试 MinIO/COS 连通性，不保存配置
+// @Description  使用当前填写的参数测试 S3 兼容存储连通性，不保存配置。本地存储无需远程检测。
 // @Tags         系统
 // @Accept       json
 // @Produce      json
 // @Param        body  body  StorageCheckRequest  true  "存储引擎配置"
 // @Success      200   {object}  StorageCheckResponse
-// @Router       /system/storage-engine-check [post]
+// @Failure 400 {object} map[string]interface{} "不支持的存储引擎或请求体格式错误"
+// @Failure 403 {object} map[string]interface{} "存储引擎已被禁用"
+// @Router /system/storage-engine-check [post]
 func (h *SystemHandler) CheckStorageEngine(c *gin.Context) {
 	ctx := logger.CloneContext(c.Request.Context())
 
@@ -1022,27 +889,20 @@ func (h *SystemHandler) CheckStorageEngine(c *gin.Context) {
 		c.JSON(400, gin.H{"code": 1, "msg": "请求体格式错误"})
 		return
 	}
+	req.Provider = strings.ToLower(strings.TrimSpace(req.Provider))
+	if !storageallowlist.IsSupported(req.Provider) {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 1, "msg": "不支持的存储引擎"})
+		return
+	}
 	if !isStorageProviderAllowed(req.Provider) {
 		c.JSON(403, gin.H{"code": 1, "msg": "该存储引擎已被禁用"})
 		return
 	}
 
 	switch req.Provider {
-	case "minio":
-		h.checkMinio(c, ctx, req.MinIO)
-	case "cos":
-		h.checkCOS(c, ctx, req.COS)
-	case "tos":
-		h.checkTOS(c, ctx, req.TOS)
 	case "s3":
 		h.checkS3(c, ctx, req.S3)
-	case "oss":
-		h.checkOSS(c, ctx, req.OSS)
-	case "ks3":
-		h.checkKS3(c, ctx, req.KS3)
-	case "obs":
-		h.checkOBS(c, ctx, req.OBS)
-	default:
+	case "local":
 		c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: true, Message: "本地存储无需检测"}})
 	}
 }
@@ -1055,133 +915,6 @@ func (h *SystemHandler) isS3Configured(c *gin.Context) bool {
 		}
 	}
 	return false
-}
-
-func (h *SystemHandler) checkMinio(c *gin.Context, ctx context.Context, cfg *types.MinIOEngineConfig) {
-	if cfg == nil {
-		c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: "未提供 MinIO 配置"}})
-		return
-	}
-
-	if cfg.BucketName != "" && !cosFieldPattern.MatchString(cfg.BucketName) {
-		c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: "Bucket 名称格式不正确，仅允许字母、数字、点、连字符"}})
-		return
-	}
-
-	endpoint, accessKeyID, secretAccessKey := cfg.Endpoint, cfg.AccessKeyID, cfg.SecretAccessKey
-	if cfg.Mode != "remote" {
-		endpoint = os.Getenv("MINIO_ENDPOINT")
-		accessKeyID = os.Getenv("MINIO_ACCESS_KEY_ID")
-		secretAccessKey = os.Getenv("MINIO_SECRET_ACCESS_KEY")
-	}
-	if endpoint == "" || accessKeyID == "" || secretAccessKey == "" {
-		c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: "Endpoint、Access Key、Secret Key 不能为空"}})
-		return
-	}
-
-	if cfg.Mode == "remote" {
-		if blocked, reason := isBlockedStorageEndpoint(endpoint); blocked {
-			logger.Warnf(ctx, "Storage check: MinIO endpoint blocked by SSRF protection, endpoint: %s", endpoint)
-			c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: reason}})
-			return
-		}
-	}
-
-	err := file.CheckMinioConnectivity(ctx, endpoint, accessKeyID, secretAccessKey, cfg.BucketName, cfg.UseSSL)
-	if err != nil {
-		errMsg := err.Error()
-		// If bucket does not exist, auto-create it
-		if strings.Contains(errMsg, "does not exist") && cfg.BucketName != "" {
-			logger.Info(ctx, "Storage check: bucket does not exist, attempting auto-creation", "bucket", cfg.BucketName)
-			if _, mkErr := file.NewMinioFileService(endpoint, accessKeyID, secretAccessKey, cfg.BucketName, cfg.UseSSL); mkErr != nil {
-				logger.Error(ctx, "Storage check: failed to create bucket", "bucket", cfg.BucketName, "error", mkErr)
-				c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: fmt.Sprintf("Failed to auto-create Bucket '%s': %s", cfg.BucketName, sanitizeStorageCheckError(mkErr))}})
-				return
-			}
-			logger.Info(ctx, "Storage check: bucket created", "bucket", cfg.BucketName)
-			c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: true, BucketCreated: true, Message: fmt.Sprintf("Bucket '%s' does not exist, and has been automatically created", cfg.BucketName)}})
-			return
-		}
-		logger.Error(ctx, "Storage check: MinIO connectivity failed", "error", err)
-		c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: sanitizeStorageCheckError(err)}})
-		return
-	}
-
-	msg := "连接成功"
-	if cfg.BucketName != "" {
-		msg = fmt.Sprintf("连接成功，Bucket「%s」已确认存在", cfg.BucketName)
-	}
-	c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: true, Message: msg}})
-}
-
-func (h *SystemHandler) checkCOS(c *gin.Context, ctx context.Context, cfg *types.COSEngineConfig) {
-	if cfg == nil {
-		c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: "未提供 COS 配置"}})
-		return
-	}
-	if cfg.SecretID == "" || cfg.SecretKey == "" || cfg.Region == "" || cfg.BucketName == "" {
-		c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: "Secret ID、Secret Key、Region、Bucket 名称不能为空"}})
-		return
-	}
-	if !cosFieldPattern.MatchString(cfg.Region) {
-		c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: "Region 格式不正确，仅允许字母、数字、点、连字符"}})
-		return
-	}
-	if !cosFieldPattern.MatchString(cfg.BucketName) {
-		c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: "Bucket 名称格式不正确，仅允许字母、数字、点、连字符"}})
-		return
-	}
-
-	err := file.CheckCosConnectivity(ctx, cfg.BucketName, cfg.Region, cfg.SecretID, cfg.SecretKey)
-	if err != nil {
-		logger.Errorf(ctx, "Storage check: COS connectivity failed, bucket: %s, error: %v", cfg.BucketName, err)
-		errMsg := err.Error()
-		if strings.Contains(errMsg, "403") {
-			c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: "认证失败，请检查 Secret ID / Secret Key 是否正确"}})
-			return
-		}
-		if strings.Contains(errMsg, "404") || strings.Contains(errMsg, "NoSuchBucket") {
-			c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: fmt.Sprintf("Bucket「%s」不存在，请检查名称和 Region", cfg.BucketName)}})
-			return
-		}
-		c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: sanitizeStorageCheckError(err)}})
-		return
-	}
-	c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: true, Message: fmt.Sprintf("连接成功，Bucket「%s」已确认存在", cfg.BucketName)}})
-}
-
-func (h *SystemHandler) checkTOS(c *gin.Context, ctx context.Context, cfg *types.TOSEngineConfig) {
-	if cfg == nil {
-		c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: "未提供 TOS 配置"}})
-		return
-	}
-	if cfg.Endpoint == "" || cfg.Region == "" || cfg.AccessKey == "" || cfg.SecretKey == "" || cfg.BucketName == "" {
-		c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: "Endpoint、Region、Access Key、Secret Key、Bucket 名称不能为空"}})
-		return
-	}
-
-	if blocked, reason := isBlockedStorageEndpoint(cfg.Endpoint); blocked {
-		logger.Warnf(ctx, "Storage check: TOS endpoint blocked by SSRF protection, endpoint: %s", cfg.Endpoint)
-		c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: reason}})
-		return
-	}
-
-	err := file.CheckTosConnectivity(ctx, cfg.Endpoint, cfg.Region, cfg.AccessKey, cfg.SecretKey, cfg.BucketName)
-	if err != nil {
-		logger.Errorf(ctx, "Storage check: TOS connectivity failed, bucket: %s, error: %v", cfg.BucketName, err)
-		errMsg := err.Error()
-		if strings.Contains(errMsg, "403") {
-			c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: "认证失败，请检查 Access Key / Secret Key 是否正确"}})
-			return
-		}
-		if strings.Contains(errMsg, "404") {
-			c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: fmt.Sprintf("Bucket「%s」不存在，请检查名称和 Region", cfg.BucketName)}})
-			return
-		}
-		c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: sanitizeStorageCheckError(err)}})
-		return
-	}
-	c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: true, Message: fmt.Sprintf("连接成功，Bucket「%s」已确认存在", cfg.BucketName)}})
 }
 
 func (h *SystemHandler) checkS3(c *gin.Context, ctx context.Context, cfg *types.S3EngineConfig) {
@@ -1206,7 +939,7 @@ func (h *SystemHandler) checkS3(c *gin.Context, ctx context.Context, cfg *types.
 		}
 	}
 
-	err := file.CheckS3Connectivity(ctx, cfg.Endpoint, cfg.AccessKey, cfg.SecretKey, cfg.BucketName, cfg.Region)
+	err := file.CheckS3ConnectivityWithOptions(ctx, cfg.Endpoint, cfg.AccessKey, cfg.SecretKey, cfg.BucketName, cfg.Region, cfg.ForcePathStyle)
 	if err != nil {
 		logger.Errorf(ctx, "Storage check: S3 connectivity failed, bucket: %s, error: %v", cfg.BucketName, err)
 		errMsg := err.Error()
@@ -1224,137 +957,7 @@ func (h *SystemHandler) checkS3(c *gin.Context, ctx context.Context, cfg *types.
 	c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: true, Message: fmt.Sprintf("连接成功，Bucket「%s」已确认存在", cfg.BucketName)}})
 }
 
-func (h *SystemHandler) checkOSS(c *gin.Context, ctx context.Context, cfg *types.OSSEngineConfig) {
-	if cfg == nil {
-		c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: "未提供 OSS 配置"}})
-		return
-	}
-
-	endpoint, accessKey, secretKey := cfg.Endpoint, cfg.AccessKey, cfg.SecretKey
-	if endpoint == "" || accessKey == "" || secretKey == "" || cfg.BucketName == "" {
-		c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: "Endpoint、Access Key、Secret Key、Bucket Name 不能为空"}})
-		return
-	}
-
-	// Strip URL scheme before SSRF check — OSS endpoint may include http:// or https://
-	ssrfEndpoint := strings.TrimPrefix(strings.TrimPrefix(endpoint, "https://"), "http://")
-	if blocked, reason := isBlockedStorageEndpoint(ssrfEndpoint); blocked {
-		logger.Warnf(ctx, "Storage check: OSS endpoint blocked by SSRF protection, endpoint: %s", endpoint)
-		c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: reason}})
-		return
-	}
-	if !ossFieldPattern.MatchString(cfg.Region) {
-		c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: "Region 格式不正确，仅允许字母、数字、点、连字符"}})
-		return
-	}
-	if !ossFieldPattern.MatchString(cfg.BucketName) {
-		c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: "Bucket 名称格式不正确，仅允许字母、数字、点、连字符"}})
-		return
-	}
-
-	err := file.CheckOssConnectivity(ctx, endpoint, cfg.Region, accessKey, secretKey, cfg.BucketName)
-	if err != nil {
-		errMsg := err.Error()
-		if strings.Contains(errMsg, "403") || strings.Contains(errMsg, "AccessDenied") {
-			logger.Errorf(ctx, "Storage check: OSS auth failed, endpoint: %s, bucket: %s", endpoint, cfg.BucketName)
-			c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: "认证失败，请检查 Access Key / Secret Key 是否正确"}})
-			return
-		}
-		if strings.Contains(errMsg, "404") || strings.Contains(errMsg, "NoSuchBucket") {
-			logger.Errorf(ctx, "Storage check: OSS bucket not found, bucket: %s", cfg.BucketName)
-			c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: fmt.Sprintf("Bucket「%s」不存在", cfg.BucketName)}})
-			return
-		}
-		logger.Errorf(ctx, "Storage check: OSS connectivity failed, endpoint: %s, bucket: %s, error: %v", endpoint, cfg.BucketName, err)
-		c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: fmt.Sprintf("OSS 连通性检测失败: %s", sanitizeStorageCheckError(err))}})
-		return
-	}
-
-	c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: true, Message: fmt.Sprintf("连接成功，Bucket「%s」已确认存在", cfg.BucketName)}})
-}
-
-func (h *SystemHandler) checkKS3(c *gin.Context, ctx context.Context, cfg *types.KS3EngineConfig) {
-	if cfg == nil {
-		c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: "未提供 KS3 配置"}})
-		return
-	}
-
-	endpoint, region, accessKey, secretKey := cfg.Endpoint, cfg.Region, cfg.AccessKey, cfg.SecretKey
-	if endpoint == "" || region == "" || accessKey == "" || secretKey == "" || cfg.BucketName == "" {
-		c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: "Endpoint、Region、Access Key、Secret Key、Bucket 名称不能为空"}})
-		return
-	}
-
-	if blocked, reason := isBlockedStorageEndpoint(endpoint); blocked {
-		logger.Warnf(ctx, "Storage check: KS3 endpoint blocked by SSRF protection, endpoint: %s", endpoint)
-		c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: reason}})
-		return
-	}
-
-	err := file.CheckKS3Connectivity(ctx, endpoint, region, accessKey, secretKey, cfg.BucketName)
-	if err != nil {
-		logger.Errorf(ctx, "Storage check: KS3 connectivity failed, bucket: %s, error: %v", cfg.BucketName, err)
-		errMsg := err.Error()
-		if strings.Contains(errMsg, "403") || strings.Contains(errMsg, "AccessDenied") {
-			c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: "认证失败，请检查 Access Key / Secret Key 是否正确"}})
-			return
-		}
-		if strings.Contains(errMsg, "404") || strings.Contains(errMsg, "NoSuchBucket") {
-			c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: fmt.Sprintf("Bucket「%s」不存在，请检查名称和 Region", cfg.BucketName)}})
-			return
-		}
-		c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: sanitizeStorageCheckError(err)}})
-		return
-	}
-	c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: true, Message: fmt.Sprintf("连接成功，Bucket「%s」已确认存在", cfg.BucketName)}})
-}
-
-func (h *SystemHandler) checkOBS(c *gin.Context, ctx context.Context, cfg *types.OBSEngineConfig) {
-	if cfg == nil {
-		c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: "未提供 OBS 配置"}})
-		return
-	}
-
-	endpoint, region, accessKey, secretKey := cfg.Endpoint, cfg.Region, cfg.AccessKey, cfg.SecretKey
-	if endpoint == "" || region == "" || accessKey == "" || secretKey == "" || cfg.BucketName == "" {
-		c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: "Endpoint、Region、Access Key、Secret Key、Bucket 名称不能为空"}})
-		return
-	}
-
-	ssrfEndpoint := strings.TrimPrefix(strings.TrimPrefix(endpoint, "https://"), "http://")
-	if blocked, reason := isBlockedStorageEndpoint(ssrfEndpoint); blocked {
-		logger.Warnf(ctx, "Storage check: OBS endpoint blocked by SSRF protection, endpoint: %s", endpoint)
-		c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: reason}})
-		return
-	}
-
-	if !ossFieldPattern.MatchString(cfg.Region) {
-		c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: "Region 格式不正确，仅允许字母、数字、点、连字符"}})
-		return
-	}
-	if !ossFieldPattern.MatchString(cfg.BucketName) {
-		c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: "Bucket 名称格式不正确，仅允许字母、数字、点、连字符"}})
-		return
-	}
-
-	err := file.CheckObsConnectivity(ctx, endpoint, region, accessKey, secretKey, cfg.BucketName)
-	if err != nil {
-		logger.Errorf(ctx, "Storage check: OBS connectivity failed, bucket: %s, error: %v", cfg.BucketName, err)
-		errMsg := err.Error()
-		if strings.Contains(errMsg, "403") || strings.Contains(errMsg, "AccessDenied") {
-			c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: "认证失败，请检查 Access Key / Secret Key 是否正确"}})
-			return
-		}
-		if strings.Contains(errMsg, "404") || strings.Contains(errMsg, "NoSuchBucket") {
-			c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: fmt.Sprintf("Bucket「%s」不存在，请检查名称和 Region", cfg.BucketName)}})
-			return
-		}
-		c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: false, Message: sanitizeStorageCheckError(err)}})
-		return
-	}
-	c.JSON(200, gin.H{"code": 0, "data": StorageCheckResponse{OK: true, Message: fmt.Sprintf("连接成功，Bucket「%s」已确认存在", cfg.BucketName)}})
-}
-
+// ResolveDocumentReader selects the configured reader or constructs a reader for addr.
 func (h *SystemHandler) ResolveDocumentReader(ctx context.Context, addr string) interfaces.DocumentReader {
 	if addr == "" {
 		return h.documentReader
@@ -1920,11 +1523,8 @@ func (h *SystemHandler) CreateSystemUser(c *gin.Context) {
 // @Success      200 {array} types.SystemSetting "list of settings"
 // @Failure      403 {object} map[string]interface{} "Forbidden: not a system admin"
 // @Router       /system/admin/settings [get]
-// RuntimeQueuesResponse is the payload for the SystemAdmin runtime queue
-// dashboard. `available` is false in Lite mode (no Redis/asynq) so the
-// UI can render an "unavailable in this deployment" state instead of an
-// empty table. Each pool reports configured per-process concurrency plus live
-// cluster capacity/active workers aggregated from asynq server heartbeats.
+
+// RuntimeWorkerPool reports per-process concurrency and cluster worker activity.
 type RuntimeWorkerPool struct {
 	Name            string  `json:"name" extensions:"x-agent"`
 	Concurrency     int     `json:"concurrency" extensions:"x-agent"` // configured per instance
@@ -1935,6 +1535,8 @@ type RuntimeWorkerPool struct {
 	Utilization     float64 `json:"utilization" extensions:"x-agent"`      // Active / ClusterCapacity
 }
 
+// RuntimeQueuesResponse describes runtime queue and worker utilization.
+// Available is false in Lite deployments without Redis and asynq.
 type RuntimeQueuesResponse struct {
 	OctoRuntime           runtimeSupplement          `json:"octo_runtime"`
 	QueueFailure          string                     `json:"queue_failure,omitempty"`
@@ -2088,6 +1690,7 @@ func (h *SystemHandler) GetRuntimeQueues(c *gin.Context) {
 	c.JSON(http.StatusOK, resp)
 }
 
+// RuntimeTasksResponse lists tasks for the selected runtime queue.
 type RuntimeTasksResponse struct {
 	Available  bool                    `json:"available" extensions:"x-agent"`
 	Tasks      []types.RuntimeTaskInfo `json:"tasks"`
@@ -2404,6 +2007,7 @@ func (h *SystemHandler) PurgeArchivedRuntimeTasks(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"success": true, "deleted": deleted})
 }
 
+// ListSystemSettings returns the platform settings visible to a system administrator.
 func (h *SystemHandler) ListSystemSettings(c *gin.Context) {
 	ctx := logger.CloneContext(c.Request.Context())
 	rows, err := h.systemSettingSvc.List(ctx)

@@ -17,9 +17,9 @@
 
 ## 检索引擎、图谱与存储后端 <a id="retrieval-and-storage"></a>
 
-- **检索引擎**：支持多路混合检索（向量检索 + 关键词 BM25 + RRF 融合 + 重排 Rerank + MMR 多样性筛选）。向量与关键词驱动可通过 `RETRIEVE_DRIVER` 切换（PostgreSQL pgvector / ParadeDB `pg_search`、Qdrant、Milvus、Elasticsearch、OpenSearch、Weaviate；Lite 模式使用 SQLite FTS5 + `sqlite-vec`）。
+- **检索引擎**：支持多路混合检索（向量检索 + 关键词 BM25 + RRF 融合 + 重排 Rerank + MMR 多样性筛选）。向量与关键词驱动可通过 `RETRIEVE_DRIVER` 切换（PostgreSQL pgvector / ParadeDB `pg_search`、过渡期的 Milvus；Lite 模式使用 SQLite FTS5 + `sqlite-vec`）。
 - **知识图谱**：按知识库配置实体与关系抽取（依赖 Neo4j），为复杂关联问答提供结构化补充，草稿实体同样受发布状态过滤。
-- **存储后端与文件访问**：支持本地存储及 MinIO、腾讯云 COS、阿里云 OSS、AWS S3、火山引擎 TOS、金山云 KS3、华为云 OBS。解析服务不持有对象存储密钥；对话与检索结果中的内部引用默认返回 `resource://` 句柄（经服务端鉴权代理 `/files` 读取），在授权场景可切换为带时效的直链（`/r/:token` 或预签名 URL）。
+- **存储后端与文件访问**：支持本地存储及 通用 S3 兼容存储。解析服务不持有对象存储密钥；对话与检索结果中的内部引用默认返回 `resource://` 句柄（经服务端鉴权代理 `/files` 读取），在授权场景可切换为带时效的直链（`/r/:token` 或预签名 URL）。
 
 ## 模型管理与 Runcrate <a id="models"></a>
 

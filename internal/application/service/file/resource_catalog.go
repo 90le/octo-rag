@@ -56,6 +56,7 @@ func NewResourceCatalogFileService(
 	}
 }
 
+// CheckConnectivity checks the underlying storage service.
 func (s *resourceCatalogFileService) CheckConnectivity(ctx context.Context) error {
 	return s.inner.CheckConnectivity(ctx)
 }
@@ -108,6 +109,7 @@ func (s *resourceCatalogFileService) register(
 	return ref, nil
 }
 
+// SaveFile stores an upload and registers the resulting resource.
 func (s *resourceCatalogFileService) SaveFile(
 	ctx context.Context,
 	file *multipart.FileHeader,
@@ -148,6 +150,7 @@ func isImagePayload(name string, data []byte) bool {
 	return strings.HasPrefix(http.DetectContentType(data), "image/")
 }
 
+// SaveBytes stores a byte slice and registers the resulting resource.
 func (s *resourceCatalogFileService) SaveBytes(
 	ctx context.Context,
 	data []byte,
@@ -216,20 +219,8 @@ func innerFileServiceProvider(svc interfaces.FileService) string {
 	switch svc.(type) {
 	case *localFileService:
 		return "local"
-	case *minioFileService:
-		return "minio"
-	case *cosFileService:
-		return "cos"
 	case *s3FileService:
 		return "s3"
-	case *ossFileService:
-		return "oss"
-	case *tosFileService:
-		return "tos"
-	case *ks3FileService:
-		return "ks3"
-	case *obsFileService:
-		return "obs"
 	default:
 		return ""
 	}
@@ -240,6 +231,7 @@ func (s *resourceCatalogFileService) resolve(ctx context.Context, value string) 
 	return physical, resource != nil, err
 }
 
+// GetFile resolves the catalog reference before opening the file.
 func (s *resourceCatalogFileService) GetFile(ctx context.Context, filePath string) (io.ReadCloser, error) {
 	physical, _, err := s.resolve(ctx, filePath)
 	if err != nil {
@@ -248,6 +240,7 @@ func (s *resourceCatalogFileService) GetFile(ctx context.Context, filePath strin
 	return s.inner.GetFile(ctx, physical)
 }
 
+// GetFileURL resolves a resource to an access grant or provider URL.
 func (s *resourceCatalogFileService) GetFileURL(ctx context.Context, filePath string) (string, error) {
 	physical, isResource, err := s.resolve(ctx, filePath)
 	if err != nil {
@@ -263,6 +256,7 @@ func (s *resourceCatalogFileService) GetFileURL(ctx context.Context, filePath st
 	return s.inner.GetFileURL(ctx, physical)
 }
 
+// DeleteFile deletes the stored file and updates its catalog entry.
 func (s *resourceCatalogFileService) DeleteFile(ctx context.Context, filePath string) error {
 	if _, ok := types.ParseResourcePath(filePath); ok {
 		if catalog, ok := s.catalog.(interface {
@@ -284,6 +278,7 @@ func (s *resourceCatalogFileService) DeleteFile(ctx context.Context, filePath st
 	return nil
 }
 
+// CopyFile copies a resource and binds it to the destination knowledge item.
 func (s *resourceCatalogFileService) CopyFile(
 	ctx context.Context,
 	filePath string,

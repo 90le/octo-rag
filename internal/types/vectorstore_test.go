@@ -41,95 +41,8 @@ func TestIsEnvStoreID(t *testing.T) {
 	}
 }
 
-func TestQdrantEnvSettings(t *testing.T) {
-	for _, tt := range []struct {
-		name       string
-		env        map[string]string
-		connection ConnectionConfig
-		collection string
-	}{
-		{
-			name:       "defaults",
-			connection: ConnectionConfig{Host: "localhost", Port: 6334},
-			collection: "weknora_embeddings",
-		},
-		{
-			name: "custom settings",
-			env: map[string]string{
-				"QDRANT_HOST": "vectors.example", "QDRANT_PORT": "7443",
-				"QDRANT_API_KEY": "secret", "QDRANT_USE_TLS": "true",
-				"QDRANT_COLLECTION": "custom_vectors",
-			},
-			connection: ConnectionConfig{Host: "vectors.example", Port: 7443, APIKey: "secret", UseTLS: true},
-			collection: "custom_vectors",
-		},
-		{
-			name:       "invalid port uses default",
-			env:        map[string]string{"QDRANT_PORT": "invalid"},
-			connection: ConnectionConfig{Host: "localhost", Port: 6334},
-			collection: "weknora_embeddings",
-		},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			store := FindEnvVectorStore("qdrant", mockEnvLookup(tt.env), "__env_qdrant__")
-			require.NotNil(t, store)
-			assert.Equal(t, tt.connection, store.ConnectionConfig)
-			assert.Equal(t, tt.connection.GetEndpoint(), store.ConnectionConfig.GetEndpoint())
-			assert.Equal(t, tt.collection, store.IndexConfig.GetIndexNameOrDefault(QdrantRetrieverEngineType))
-		})
-	}
-}
-
-func TestQdrantEnvTLSCompatibility(t *testing.T) {
-	for _, tt := range []struct {
-		value string
-		want  bool
-	}{
-		{"", false},
-		{"false", false},
-		{" FaLsE ", false},
-		{"0", false},
-		{" 0 ", false},
-		{"true", true},
-		{" TRUE ", true},
-		{"1", true},
-		{"yes", true},
-		{"off", true},
-		{" ", true},
-	} {
-		t.Run(tt.value, func(t *testing.T) {
-			store := FindEnvVectorStore("qdrant", mockEnvLookup(map[string]string{
-				"QDRANT_USE_TLS": tt.value,
-			}), "__env_qdrant__")
-			require.NotNil(t, store)
-			assert.Equal(t, tt.want, store.ConnectionConfig.UseTLS)
-		})
-	}
-}
-
 func TestBuildEnvVectorStores(t *testing.T) {
-	envMap := map[string]string{
-		"ELASTICSEARCH_ADDR":          "http://es:9200",
-		"ELASTICSEARCH_USERNAME":      "elastic",
-		"ELASTICSEARCH_PASSWORD":      "secret",
-		"ELASTICSEARCH_INDEX":         "my_index",
-		"QDRANT_HOST":                 "qdrant-host",
-		"QDRANT_API_KEY":              "qd-key",
-		"MILVUS_ADDRESS":              "milvus:19530",
-		"TENCENT_VECTORDB_ADDR":       "http://tencent-vdb",
-		"TENCENT_VECTORDB_USERNAME":   "root",
-		"TENCENT_VECTORDB_API_KEY":    "vdb-key",
-		"TENCENT_VECTORDB_DATABASE":   "weknora",
-		"TENCENT_VECTORDB_COLLECTION": "weknora_embeddings",
-		"WEAVIATE_HOST":               "weaviate:8080",
-		"DORIS_ADDR":                  "doris-fe:9030",
-		"DORIS_HTTP_PORT":             "8030",
-		"DORIS_DATABASE":              "weknora",
-		"DORIS_USERNAME":              "root",
-		"DORIS_PASSWORD":              "doris-pass",
-		"DORIS_TABLE_PREFIX":          "weknora_embeddings",
-	}
-	lookup := mockEnvLookup(envMap)
+	lookup := mockEnvLookup(map[string]string{"MILVUS_ADDRESS": "milvus:19530", "MILVUS_PASSWORD": "secret"})
 
 	t.Run("empty RETRIEVE_DRIVER returns nil", func(t *testing.T) {
 		stores := BuildEnvVectorStores("", lookup)
@@ -145,105 +58,18 @@ func TestBuildEnvVectorStores(t *testing.T) {
 		assert.True(t, stores[0].ConnectionConfig.UseDefaultConnection)
 	})
 
-	t.Run("multiple drivers", func(t *testing.T) {
-		stores := BuildEnvVectorStores("postgres,elasticsearch_v8", lookup)
-		require.Len(t, stores, 2)
-		assert.Equal(t, "__env_postgres__", stores[0].ID)
-		assert.Equal(t, "__env_elasticsearch_v8__", stores[1].ID)
-		assert.Equal(t, "http://es:9200", stores[1].ConnectionConfig.Addr)
-		assert.Equal(t, "elastic", stores[1].ConnectionConfig.Username)
-		assert.Equal(t, "secret", stores[1].ConnectionConfig.Password) // unmasked
-		assert.Equal(t, "my_index", stores[1].IndexConfig.IndexName)
-	})
-
-	t.Run("env store retains raw password (not masked)", func(t *testing.T) {
-		stores := BuildEnvVectorStores("elasticsearch_v8", lookup)
-		require.Len(t, stores, 1)
-		assert.Equal(t, "secret", stores[0].ConnectionConfig.Password)
-	})
-
 	t.Run("unknown driver is skipped", func(t *testing.T) {
 		stores := BuildEnvVectorStores("postgres,unknown_db", lookup)
 		require.Len(t, stores, 1)
 		assert.Equal(t, "__env_postgres__", stores[0].ID)
 	})
-
-	t.Run("whitespace trimmed", func(t *testing.T) {
-		stores := BuildEnvVectorStores(" postgres , elasticsearch_v8 ", lookup)
-		require.Len(t, stores, 2)
-	})
-
-	t.Run("all supported drivers", func(t *testing.T) {
-		stores := BuildEnvVectorStores("postgres,sqlite,elasticsearch_v8,elasticsearch_v7,qdrant,milvus,weaviate,doris,tencent_vectordb", lookup)
-		require.Len(t, stores, 9)
-
-		ids := make([]string, len(stores))
-		for i, s := range stores {
-			ids[i] = s.ID
-		}
-		assert.Contains(t, ids, "__env_postgres__")
-		assert.Contains(t, ids, "__env_sqlite__")
-		assert.Contains(t, ids, "__env_elasticsearch_v8__")
-		assert.Contains(t, ids, "__env_elasticsearch_v7__")
-		assert.Contains(t, ids, "__env_qdrant__")
-		assert.Contains(t, ids, "__env_milvus__")
-		assert.Contains(t, ids, "__env_weaviate__")
-		assert.Contains(t, ids, "__env_doris__")
-		assert.Contains(t, ids, "__env_tencent_vectordb__")
-	})
-
-	t.Run("qdrant env store", func(t *testing.T) {
-		stores := BuildEnvVectorStores("qdrant", lookup)
-		require.Len(t, stores, 1)
-		assert.Equal(t, "qdrant-host", stores[0].ConnectionConfig.Host)
-		assert.Equal(t, "qd-key", stores[0].ConnectionConfig.APIKey)
-	})
-
-	t.Run("milvus env store", func(t *testing.T) {
-		stores := BuildEnvVectorStores("milvus", lookup)
-		require.Len(t, stores, 1)
-		assert.Equal(t, "milvus:19530", stores[0].ConnectionConfig.Addr)
-	})
-
-	t.Run("tencent vectordb env store", func(t *testing.T) {
-		stores := BuildEnvVectorStores("tencent_vectordb", lookup)
-		require.Len(t, stores, 1)
-		assert.Equal(t, "http://tencent-vdb", stores[0].ConnectionConfig.Addr)
-		assert.Equal(t, "root", stores[0].ConnectionConfig.Username)
-		assert.Equal(t, "vdb-key", stores[0].ConnectionConfig.APIKey)
-		assert.Equal(t, "weknora", stores[0].ConnectionConfig.Database)
-		assert.Equal(t, "weknora_embeddings", stores[0].IndexConfig.CollectionName)
-	})
-
-	t.Run("weaviate env store", func(t *testing.T) {
-		stores := BuildEnvVectorStores("weaviate", lookup)
-		require.Len(t, stores, 1)
-		assert.Equal(t, "weaviate:8080", stores[0].ConnectionConfig.Host)
-	})
-
-	t.Run("doris env store", func(t *testing.T) {
-		stores := BuildEnvVectorStores("doris", lookup)
-		require.Len(t, stores, 1)
-		assert.Equal(t, "__env_doris__", stores[0].ID)
-		assert.Equal(t, DorisRetrieverEngineType, stores[0].EngineType)
-		assert.Equal(t, "doris-fe:9030", stores[0].ConnectionConfig.Addr)
-		assert.Equal(t, 8030, stores[0].ConnectionConfig.HTTPPort)
-		assert.Equal(t, "weknora", stores[0].ConnectionConfig.Database)
-		assert.Equal(t, "root", stores[0].ConnectionConfig.Username)
-		assert.Equal(t, "doris-pass", stores[0].ConnectionConfig.Password)
-		assert.Equal(t, "weknora_embeddings", stores[0].IndexConfig.CollectionPrefix)
-	})
-
-	t.Run("doris env store handles invalid http port gracefully", func(t *testing.T) {
-		bad := mockEnvLookup(map[string]string{
-			"DORIS_ADDR":      "doris-fe:9030",
-			"DORIS_HTTP_PORT": "not-a-number",
-			"DORIS_DATABASE":  "weknora",
-		})
-		stores := BuildEnvVectorStores("doris", bad)
-		require.Len(t, stores, 1)
-		assert.Equal(t, 0, stores[0].ConnectionConfig.HTTPPort) // falls back to 0 (factory will default to 8030)
-	})
+	stores := BuildEnvVectorStores(" postgres,sqlite, milvus,elasticsearch_v7,elasticsearch_v8,opensearch,doris,weaviate,qdrant,tencent_vectordb", lookup)
+	require.Len(t, stores, 3)
+	assert.Equal(t, "__env_postgres__", stores[0].ID)
+	assert.Equal(t, "__env_sqlite__", stores[1].ID)
+	assert.Equal(t, "__env_milvus__", stores[2].ID)
+	assert.Equal(t, "milvus:19530", stores[2].ConnectionConfig.Addr)
+	assert.Equal(t, "secret", stores[2].ConnectionConfig.Password)
 }
 
 func TestFindEnvVectorStore(t *testing.T) {
@@ -309,145 +135,23 @@ func TestNewVectorStoreResponse(t *testing.T) {
 }
 
 func TestGetVectorStoreTypes(t *testing.T) {
-	types := GetVectorStoreTypes()
-
-	t.Run("returns supported external engine types (excludes postgres and sqlite)", func(t *testing.T) {
-		assert.Len(t, types, 7)
-	})
-
-	t.Run("type names match engine constants", func(t *testing.T) {
-		typeNames := make([]string, len(types))
-		for i, typ := range types {
-			typeNames[i] = typ.Type
-		}
-		assert.Contains(t, typeNames, "elasticsearch")
-		assert.Contains(t, typeNames, "qdrant")
-		assert.Contains(t, typeNames, "milvus")
-		assert.Contains(t, typeNames, "tencent_vectordb")
-		assert.Contains(t, typeNames, "weaviate")
-		assert.Contains(t, typeNames, "doris")
-		assert.Contains(t, typeNames, "opensearch")
-		assert.NotContains(t, typeNames, "postgres")
-		assert.NotContains(t, typeNames, "sqlite")
-	})
-
-	t.Run("doris has connection and index fields", func(t *testing.T) {
-		var dorisType VectorStoreTypeInfo
-		for _, typ := range types {
-			if typ.Type == "doris" {
-				dorisType = typ
-				break
-			}
-		}
-		require.NotEmpty(t, dorisType.ConnectionFields)
-		require.NotEmpty(t, dorisType.IndexFields)
-
-		// addr and database are required
-		seen := map[string]VectorStoreFieldInfo{}
-		for _, f := range dorisType.ConnectionFields {
-			seen[f.Name] = f
-		}
-		assert.True(t, seen["addr"].Required)
-		assert.True(t, seen["database"].Required)
-		assert.True(t, seen["password"].Sensitive)
-	})
-
-	t.Run("milvus exposes optional database connection field", func(t *testing.T) {
-		var milvusType VectorStoreTypeInfo
-		for _, typ := range types {
-			if typ.Type == "milvus" {
-				milvusType = typ
-				break
-			}
-		}
-		require.NotEmpty(t, milvusType.ConnectionFields)
-
-		seen := map[string]VectorStoreFieldInfo{}
-		for _, f := range milvusType.ConnectionFields {
-			seen[f.Name] = f
-		}
-		require.Contains(t, seen, "database")
-		assert.False(t, seen["database"].Required)
-		assert.Equal(t, "string", seen["database"].Type)
-	})
-
-	t.Run("elasticsearch has connection and index fields", func(t *testing.T) {
-		var esType VectorStoreTypeInfo
-		for _, typ := range types {
-			if typ.Type == "elasticsearch" {
-				esType = typ
-				break
-			}
-		}
-		assert.NotEmpty(t, esType.ConnectionFields)
-		assert.NotEmpty(t, esType.IndexFields)
-
-		// Check sensitive field marking
-		var passwordField VectorStoreFieldInfo
-		for _, f := range esType.ConnectionFields {
-			if f.Name == "password" {
-				passwordField = f
-				break
-			}
-		}
-		assert.True(t, passwordField.Sensitive)
-	})
-
-	t.Run("tencent vectordb defaults to one replica", func(t *testing.T) {
-		var tencentType VectorStoreTypeInfo
-		for _, typ := range types {
-			if typ.Type == "tencent_vectordb" {
-				tencentType = typ
-				break
-			}
-		}
-		require.NotEmpty(t, tencentType.IndexFields)
-
-		seen := map[string]VectorStoreFieldInfo{}
-		for _, f := range tencentType.IndexFields {
-			seen[f.Name] = f
-		}
-		assert.Equal(t, 1, seen["replica_number"].Default)
-	})
-
-	t.Run("tencent vectordb replica default follows env", func(t *testing.T) {
-		t.Setenv(envTencentVectorDBReplicaNumber, "0")
-		types := GetVectorStoreTypes()
-
-		var tencentType VectorStoreTypeInfo
-		for _, typ := range types {
-			if typ.Type == "tencent_vectordb" {
-				tencentType = typ
-				break
-			}
-		}
-		require.NotEmpty(t, tencentType.IndexFields)
-
-		seen := map[string]VectorStoreFieldInfo{}
-		for _, f := range tencentType.IndexFields {
-			seen[f.Name] = f
-		}
-		assert.Equal(t, 0, seen["replica_number"].Default)
-	})
-
-	t.Run("display names have no parenthetical suffix", func(t *testing.T) {
-		for _, typ := range types {
-			assert.NotContains(t, typ.DisplayName, "(", "display_name should not contain parenthetical suffix: %s", typ.DisplayName)
-		}
-	})
+	listed := GetVectorStoreTypes()
+	require.Len(t, listed, 1)
+	assert.Equal(t, "milvus", listed[0].Type)
+	assert.Equal(t, "addr", listed[0].ConnectionFields[0].Name)
+	assert.True(t, listed[0].ConnectionFields[0].Required)
+	assert.Equal(t, "collection_name", listed[0].IndexFields[0].Name)
+	mapping := GetRetrieverEngineMapping()
+	require.Len(t, mapping, 3)
+	for _, driver := range []string{"postgres", "sqlite", "milvus"} {
+		assert.NotEmpty(t, mapping[driver], driver)
+	}
 }
-
-// testAESKey is a 32-byte key for testing AES-GCM encryption.
-const testAESKey = "01234567890123456789012345678901"
-
-// ---------------------------------------------------------------------------
-// VectorStore
-// ---------------------------------------------------------------------------
 
 func TestVectorStore_Validate(t *testing.T) {
 	valid := VectorStore{
 		Name:       "test-store",
-		EngineType: ElasticsearchRetrieverEngineType,
+		EngineType: MilvusRetrieverEngineType,
 		TenantID:   1,
 	}
 
@@ -503,12 +207,7 @@ func TestVectorStore_TableName(t *testing.T) {
 
 func TestIsValidEngineType(t *testing.T) {
 	validTypes := []RetrieverEngineType{
-		ElasticsearchRetrieverEngineType,
-		QdrantRetrieverEngineType,
 		MilvusRetrieverEngineType,
-		WeaviateRetrieverEngineType,
-		DorisRetrieverEngineType,
-		TencentVectorDBRetrieverEngineType,
 	}
 	for _, et := range validTypes {
 		t.Run("valid: "+string(et), func(t *testing.T) {
@@ -522,9 +221,8 @@ func TestIsValidEngineType(t *testing.T) {
 	// GetVectorStoreTypes does not list them, Validate rejects them, and
 	// env stores reach the engine registry through BuildEnvVectorStores
 	// instead of through CreateStore.
-	// Note: opensearch is now a VALID DB-store engine (activated in this PR);
-	// see TestIsValidEngineType_OpenSearch in vectorstore_opensearch_test.go.
 	invalidTypes := []RetrieverEngineType{
+		ElasticsearchRetrieverEngineType, OpenSearchRetrieverEngineType, QdrantRetrieverEngineType, WeaviateRetrieverEngineType, DorisRetrieverEngineType, TencentVectorDBRetrieverEngineType,
 		"unknown",
 		"",
 		PostgresRetrieverEngineType,
@@ -546,6 +244,9 @@ func TestIsValidEngineType(t *testing.T) {
 // ---------------------------------------------------------------------------
 // ConnectionConfig
 // ---------------------------------------------------------------------------
+
+// testAESKey is a 32-byte key for testing AES-GCM encryption.
+const testAESKey = "01234567890123456789012345678901"
 
 func TestConnectionConfig_ValueScan(t *testing.T) {
 	t.Run("encrypts password and api_key on Value, decrypts on Scan", func(t *testing.T) {

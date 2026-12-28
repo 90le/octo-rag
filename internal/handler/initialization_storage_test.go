@@ -53,6 +53,9 @@ func TestUpdateKBConfigPreservesOmittedStorage(t *testing.T) {
 			name: "whitespace fields", provider: &types.StorageProviderConfig{Provider: "oss"},
 			fields: `,"storageProvider":"  ","storageBackendId":"  "`,
 		},
+		{name: "unchanged retired instance", provider: &types.StorageProviderConfig{Provider: "oss"}, backendID: "old", fields: `,"storageBackendId":" old ","storageProvider":" OSS "`},
+		{name: "unchanged retired instance ID alone", provider: &types.StorageProviderConfig{Provider: "cos"}, backendID: "old", fields: `,"storageBackendId":"old"`},
+		{name: "unchanged retired provider", provider: &types.StorageProviderConfig{Provider: "oss"}, fields: `,"storageProvider":" OSS "`},
 		{name: "tenant default remains unpinned"},
 		{name: "legacy cos config", legacy: types.StorageConfig{Provider: "cos", BucketName: "existing-bucket"}},
 	}
@@ -140,12 +143,28 @@ func TestApplyKBStorageBindingExplicitRequests(t *testing.T) {
 			allowed: "local", wantProvider: "local",
 		},
 		{
-			name: "normalized provider", request: KBModelConfigRequest{StorageProvider: " COS "},
-			allowed: "cos", wantProvider: "cos",
+			name: "normalized provider", request: KBModelConfigRequest{StorageProvider: " S3 "},
+			allowed: "s3", wantProvider: "s3",
 		},
 		{
 			name: "provider disallowed", request: KBModelConfigRequest{StorageProvider: "cos"},
 			allowed: "local", wantError: true,
+		},
+		{
+			name: "switch to retired backend", request: KBModelConfigRequest{StorageBackendID: "new"}, allowed: "oss,local",
+			backend: &types.StorageBackend{ID: "new", Provider: "oss"}, oldBackend: "old", wantError: true,
+		},
+		{
+			name: "retired provider even when listed", request: KBModelConfigRequest{StorageProvider: "minio"}, allowed: "minio", wantError: true,
+		},
+		{
+			name: "provider change with files", request: KBModelConfigRequest{StorageProvider: "s3"}, allowed: "s3", fileCount: 1, wantError: true,
+		},
+		{
+			name: "backend added with files", request: KBModelConfigRequest{StorageBackendID: "new"}, allowed: "s3", backend: &types.StorageBackend{ID: "new", Provider: "s3"}, fileCount: 1, wantError: true,
+		},
+		{
+			name: "mismatched provider", request: KBModelConfigRequest{StorageBackendID: "old", StorageProvider: "cos"}, oldBackend: "old", allowed: "s3", backend: &types.StorageBackend{ID: "old", Provider: "s3"}, wantError: true,
 		},
 		{
 			name: "backend only", request: KBModelConfigRequest{StorageBackendID: "backend-new"}, allowed: "s3",
@@ -180,6 +199,11 @@ func TestApplyKBStorageBindingExplicitRequests(t *testing.T) {
 				require.ErrorAs(t, err, &appErr)
 				require.Equal(t, http.StatusBadRequest, appErr.HTTPCode)
 				require.Equal(t, "oss", kb.GetStorageProvider())
+				if tc.oldBackend == "" {
+					require.Nil(t, kb.StorageBackendID)
+				} else {
+					require.Equal(t, tc.oldBackend, *kb.StorageBackendID)
+				}
 				return
 			}
 			require.NoError(t, err)
@@ -190,6 +214,89 @@ func TestApplyKBStorageBindingExplicitRequests(t *testing.T) {
 			} else {
 				require.Zero(t, resolver.calls)
 			}
+		})
+	}
+}
+
+func TestValidateMultimodalStorageProvider(t *testing.T) {
+	for _, provider := range []string{"local", " S3 ", "", "cos", "minio", "tos", "ks3", "oss", "obs", "unknown"} {
+		t.Run(provider, func(t *testing.T) {
+			t.Setenv("STORAGE_ALLOW_LIST", "")
+			req := &InitializationRequest{}
+			require.NoError(t, json.Unmarshal([]byte(`{"multimodal":{"enabled":true,"vlm":{"modelName":"vlm","baseUrl":"https://vlm.example"}}}`), req))
+			req.Multimodal.StorageType = provider
+			err := new(InitializationHandler).validateMultimodalConfig(t.Context(), req)
+			switch provider {
+			case "local", " S3 ", "":
+				require.NoError(t, err)
+				require.Equal(t, strings.ToLower(strings.TrimSpace(provider)), req.Multimodal.StorageType)
+				if provider != " S3 " {
+					return
+				}
+				t.Setenv("STORAGE_ALLOW_LIST", "local")
+				err = new(InitializationHandler).validateMultimodalConfig(t.Context(), req)
+			}
+			var appErr *apperrors.AppError
+			require.ErrorAs(t, err, &appErr)
+			require.Equal(t, http.StatusBadRequest, appErr.HTTPCode)
+			require.ErrorContains(t, err, "unsupported or disabled")
+		})
+	}
+}
+
+func TestInitializeByKBRejectsRetiredStorageBeforeModelWrites(t *testing.T) {
+	for _, provider := range []string{"cos", "minio"} {
+		t.Run(provider, func(t *testing.T) {
+			t.Setenv("STORAGE_ALLOW_LIST", provider)
+			kb := &types.KnowledgeBase{ID: "kb-1", TenantID: 7}
+			repo := &stubInitializationKBRepo{}
+			handler := &InitializationHandler{kbService: &stubInitializationKBService{kb: kb}, kbRepository: repo}
+			req := newTenantStampRequest()
+			req.LLM.BaseURL = ""
+			req.Embedding.BaseURL = ""
+			req.DocumentSplitting.ChunkSize = 512
+			req.DocumentSplitting.Separators = []string{"\n"}
+			req.Multimodal.Enabled = true
+			req.Multimodal.StorageType = provider
+			body, err := json.Marshal(req)
+			require.NoError(t, err)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/initialization/initialize/kb-1", strings.NewReader(string(body)))
+			c.Request.Header.Set("Content-Type", "application/json")
+			c.Request = c.Request.WithContext(types.WithCaller(c.Request.Context(), types.Caller{TenantID: 7, UserID: "owner", Role: types.TenantRoleOwner}))
+			c.Params = gin.Params{{Key: "kbId", Value: kb.ID}}
+			handler.InitializeByKB(c)
+			require.Len(t, c.Errors, 1)
+			var appErr *apperrors.AppError
+			require.ErrorAs(t, c.Errors[0].Err, &appErr)
+			require.Equal(t, http.StatusBadRequest, appErr.HTTPCode)
+			require.ErrorContains(t, appErr, "unsupported or disabled")
+			require.Nil(t, repo.updated)
+		})
+	}
+}
+
+func TestApplyKBStorageBindingProviderOnlyPreservesConcreteInstance(t *testing.T) {
+	t.Setenv("STORAGE_ALLOW_LIST", "s3")
+	for _, tc := range []struct {
+		name  string
+		total int64
+	}{{"empty", 0}, {"with files", 3}} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := "backend-s3-1"
+			kb := &types.KnowledgeBase{ID: "kb", StorageBackendID: &id, StorageProviderConfig: &types.StorageProviderConfig{Provider: "s3"}}
+			knowledge := &stubStorageBindingKnowledgeService{total: tc.total}
+			resolver := &stubStorageBindingResolver{}
+			handler := &InitializationHandler{storageResolver: resolver, knowledgeService: knowledge}
+			for _, provider := range []string{"s3", " S3 "} {
+				err := handler.applyKBStorageBinding(t.Context(), kb, kb.ID, &KBModelConfigRequest{StorageProvider: provider})
+				require.NoError(t, err)
+				require.Same(t, &id, kb.StorageBackendID)
+				require.Equal(t, "backend-s3-1", *kb.StorageBackendID)
+				require.Equal(t, "s3", kb.GetStorageProvider())
+			}
+			require.Zero(t, knowledge.calls)
+			require.Zero(t, resolver.calls)
 		})
 	}
 }

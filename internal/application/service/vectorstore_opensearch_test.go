@@ -1,47 +1,28 @@
 package service
 
 import (
+	"context"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
-func TestValidateConnectionConfig_OpenSearch_RequiresAddr(t *testing.T) {
-	if err := validateConnectionConfig(types.OpenSearchRetrieverEngineType, types.ConnectionConfig{}); err == nil {
-		t.Error("empty addr should be rejected for opensearch")
-	}
-	if err := validateConnectionConfig(types.OpenSearchRetrieverEngineType,
-		types.ConnectionConfig{Addr: "https://os:9200"}); err != nil {
-		t.Errorf("valid addr should pass: %v", err)
-	}
-}
-
-func TestValidateOpenSearchIndexConfig_BoundaryMatrix(t *testing.T) {
-	tests := []struct {
-		name    string
-		ic      types.IndexConfig
-		wantErr bool
-	}{
-		{"all unset (defaults)", types.IndexConfig{}, false},
-		{"valid mid-range", types.IndexConfig{HNSWM: 16, HNSWEFConstruction: 100, HNSWEFSearch: 100, KNNEngine: "lucene"}, false},
-		{"valid faiss", types.IndexConfig{KNNEngine: "faiss"}, false},
-		{"valid boundaries", types.IndexConfig{HNSWM: 2, HNSWEFConstruction: 2, HNSWEFSearch: 1}, false},
-		{"valid upper boundaries", types.IndexConfig{HNSWM: 100, HNSWEFConstruction: 4096, HNSWEFSearch: 10000}, false},
-		{"hnsw_m too low", types.IndexConfig{HNSWM: 1}, true},
-		{"hnsw_m too high", types.IndexConfig{HNSWM: 101}, true},
-		{"ef_construction too high", types.IndexConfig{HNSWEFConstruction: 4097}, true},
-		{"ef_search too high", types.IndexConfig{HNSWEFSearch: 10001}, true},
-		{"invalid engine", types.IndexConfig{KNNEngine: "nmslib"}, true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := validateOpenSearchIndexConfig(tt.ic)
-			if tt.wantErr && err == nil {
-				t.Errorf("want error, got nil")
-			}
-			if !tt.wantErr && err != nil {
-				t.Errorf("want nil, got %v", err)
-			}
-		})
+func TestRetiredVectorStoresCannotConnect(t *testing.T) {
+	for _, kind := range []types.RetrieverEngineType{
+		types.ElasticsearchRetrieverEngineType, types.OpenSearchRetrieverEngineType,
+		types.DorisRetrieverEngineType, types.QdrantRetrieverEngineType,
+		types.WeaviateRetrieverEngineType, types.TencentVectorDBRetrieverEngineType,
+	} {
+		svc := &vectorStoreService{}
+		cc := types.ConnectionConfig{Addr: "localhost:19530", Host: "localhost"}
+		if _, err := svc.TestRawConnection(context.Background(), kind, cc); err == nil {
+			t.Errorf("raw probe accepted %s", kind)
+		}
+		if _, err := svc.TestConnection(context.Background(), kind, cc); err == nil {
+			t.Errorf("stored probe accepted %s", kind)
+		}
+		if err := svc.CreateStore(context.Background(), &types.VectorStore{Name: "retired", TenantID: 1, EngineType: kind, ConnectionConfig: cc}); err == nil {
+			t.Errorf("created %s", kind)
+		}
 	}
 }

@@ -16,20 +16,6 @@ browser bundle. The standalone widget retains the WeKnora notice in its script.
 The DocReader image carries its own [third-party notices](docreader/THIRD_PARTY_NOTICES.md)
 and an index of the notices present in its installed Python dependencies.
 
-## Go MySQL Driver
-
-- Component: `github.com/go-sql-driver/mysql`, version `v1.10.0`.
-- Used in backend and desktop binaries, including the Doris MySQL protocol driver.
-- License: Mozilla Public License 2.0, reproduced in
-  [`licenses/go-sql-driver-mysql-MPL-2.0.txt`](licenses/go-sql-driver-mysql-MPL-2.0.txt).
-- Copyright: The Go-MySQL-Driver Authors; the original per-file notices and
-  `AUTHORS` are preserved in the accompanying source archive.
-- Modifications by WeKnora: none. Dialer configuration is in separate WeKnora files.
-- Corresponding source, available under MPL-2.0, is included in binary releases
-  as `licenses/sources/mysql-v1.10.0.zip`. Source repository users can obtain it from the
-  [Go module proxy](https://proxy.golang.org/github.com/go-sql-driver/mysql/@v/v1.10.0.zip)
-  and [upstream repository](https://github.com/go-sql-driver/mysql/tree/v1.10.0).
-
 ## go-m1cpu
 
 - Component: `github.com/shoenig/go-m1cpu`, version `v0.1.6`.
@@ -170,7 +156,7 @@ Their wheels keep their own notice files in the image and are listed in its
 ## Maintaining this bundle
 
 
-When upgrading either MPL module, update the version, license, and SHA-256 pin in
+When upgrading the MPL module, update the version, license, and SHA-256 pin in
 `licenses/sources/modules.tsv` together. Archives are unmodified Go module proxy
 ZIPs, including their original copyright notices. Verify them with
 `go mod download -json` and the module's `go.sum` entry before updating.

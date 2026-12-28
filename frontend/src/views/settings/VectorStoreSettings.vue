@@ -596,7 +596,7 @@ const loadStores = async () => {
 
 const loadStoreTypes = async () => {
   try {
-    storeTypes.value = await listVectorStoreTypes()
+    storeTypes.value = (await listVectorStoreTypes()).filter(store => store.type === 'milvus')
   } catch (error) {
     console.error('Failed to load vector store types:', error)
   }
@@ -871,34 +871,17 @@ onMounted(async () => {
   .provider-card-badge-img();
 }
 
-// 各 vector engine 配色（覆盖 11 类常见后端，未列出的回落到默认蓝）
-.store-card--qdrant .store-card__badge {
-  .provider-card-badge-color(#e12626);
-}
 .store-card--milvus .store-card__badge {
   .provider-card-badge-color(#0089ff);
 }
-.store-card--weaviate .store-card__badge {
-  .provider-card-badge-color(#07a050);
-}
-.store-card--elasticsearch .store-card__badge,
 .store-card--elasticfaiss .store-card__badge {
   .provider-card-badge-color(#d97706);
 }
 .store-card--postgres .store-card__badge {
   .provider-card-badge-color(#0052d9);
 }
-.store-card--opensearch .store-card__badge {
-  .provider-card-badge-color(#6235bb);
-}
 .store-card--infinity .store-card__badge {
   .provider-card-badge-color(#6235bb);
-}
-.store-card--tencent_vectordb .store-card__badge {
-  .provider-card-badge-color(#0052d9);
-}
-.store-card--doris .store-card__badge {
-  .provider-card-badge-color(#e55a00);
 }
 .store-card--sqlite .store-card__badge {
   .provider-card-badge-color(#464646);
@@ -1175,19 +1158,10 @@ onMounted(async () => {
   box-shadow: inset 0 0 0 1px var(--td-component-stroke);
 }
 
-.vectorstore-drawer--qdrant .setting-drawer__header-icon {
-  background: rgba(225, 38, 38, 0.12);
-  color: #E12626;
-}
 .vectorstore-drawer--milvus .setting-drawer__header-icon {
   background: rgba(0, 137, 255, 0.12);
   color: #0089FF;
 }
-.vectorstore-drawer--weaviate .setting-drawer__header-icon {
-  background: color-mix(in srgb, var(--td-brand-color) 12%, transparent);
-  color: #07A050;
-}
-.vectorstore-drawer--elasticsearch .setting-drawer__header-icon,
 .vectorstore-drawer--elasticfaiss .setting-drawer__header-icon {
   background: rgba(255, 153, 0, 0.12);
   color: #D97706;
@@ -1196,21 +1170,9 @@ onMounted(async () => {
   background: rgba(0, 82, 217, 0.1);
   color: #0052D9;
 }
-.vectorstore-drawer--opensearch .setting-drawer__header-icon {
-  background: rgba(98, 53, 187, 0.12);
-  color: #6235BB;
-}
 .vectorstore-drawer--infinity .setting-drawer__header-icon {
   background: rgba(98, 53, 187, 0.12);
   color: #6235BB;
-}
-.vectorstore-drawer--tencent_vectordb .setting-drawer__header-icon {
-  background: rgba(0, 82, 217, 0.1);
-  color: #0052D9;
-}
-.vectorstore-drawer--doris .setting-drawer__header-icon {
-  background: rgba(255, 90, 0, 0.12);
-  color: #E55A00;
 }
 .vectorstore-drawer--sqlite .setting-drawer__header-icon {
   background: rgba(70, 70, 70, 0.1);

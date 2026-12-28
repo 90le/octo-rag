@@ -134,20 +134,15 @@ export function useAgentCapabilitiesAndIntegrations({
     mcpOptions.value.length > 0 || (formData.value.config.mcp_services?.length ?? 0) > 0,
   );
 
-  const imageStorageOptions = computed(() => {
-    const statusMap: Record<string, boolean> = {};
-    for (const e of storageEngineStatus.value) {
-      statusMap[e.name] = e.available;
-    }
-    return [
-      { value: 'local', label: t('settings.storage.engineLocal'), disabled: false },
-      { value: 'minio', label: 'MinIO', disabled: statusMap.minio === false },
-      { value: 'cos', label: t('settings.storage.engineCos'), disabled: statusMap.cos === false },
-      { value: 'tos', label: t('settings.storage.engineTos'), disabled: statusMap.tos === false },
-      { value: 's3', label: 'Amazon S3', disabled: statusMap.s3 === false },
-      { value: 'oss', label: t('settings.storage.engineOss'), disabled: statusMap.oss === false },
-    ];
-  });
+  const imageStorageOptions = computed(() =>
+    storageEngineStatus.value
+      .filter(({ name, allowed }) => (name === 'local' || name === 's3') && allowed === true)
+      .map(({ name, available }) => ({
+        value: name,
+        label: name === 'local' ? t('settings.storage.engineLocal') : 'Amazon S3',
+        disabled: !available,
+      })),
+  );
 
   const starterSuggestionModeOptions = computed(() => [
     { value: 'curated', label: t('agentEditor.questionSuggestions.modeCurated') },

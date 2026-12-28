@@ -30,6 +30,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/models/rerank"
 	"github.com/Tencent/WeKnora/internal/models/utils/ollama"
 	"github.com/Tencent/WeKnora/internal/models/vlm"
+	"github.com/Tencent/WeKnora/internal/storageallowlist"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/Tencent/WeKnora/internal/utils"
@@ -554,52 +555,50 @@ func kbStorageBindingChanged(kb *types.KnowledgeBase, backendID, provider string
 func (h *InitializationHandler) applyKBStorageBinding(
 	ctx context.Context, kb *types.KnowledgeBase, kbID string, req *KBModelConfigRequest,
 ) error {
-	// Model-only clients omit storage fields. Keep the stored binding and
-	// provider projection instead of implicitly switching them to local.
-	if strings.TrimSpace(req.StorageBackendID) == "" && strings.TrimSpace(req.StorageProvider) == "" {
+	// An unchanged historical binding is read-only metadata. Do not resolve
+	// it or rewrite its projection when saving unrelated settings.
+	oldID := ""
+	if kb.StorageBackendID != nil {
+		oldID = strings.TrimSpace(*kb.StorageBackendID)
+	}
+	oldProvider := strings.ToLower(strings.TrimSpace(kb.GetStorageProvider()))
+	id := strings.TrimSpace(req.StorageBackendID)
+	provider := strings.ToLower(strings.TrimSpace(req.StorageProvider))
+	if (id == "" && provider == "") ||
+		(id == "" && oldProvider != "" && provider == oldProvider) ||
+		(id != "" && id == oldID && (provider == "" || provider == oldProvider)) {
 		return nil
 	}
-	// Bind the concrete storage instance. Provider remains a compatibility
-	// projection for older clients and historical rows.
-	if strings.TrimSpace(req.StorageBackendID) != "" {
+
+	if id != "" {
 		tenant, _ := types.TenantInfoFromContext(ctx)
-		backend, resolveErr := h.storageResolver.ResolveBackend(ctx, tenant, req.StorageBackendID, "")
-		if resolveErr != nil || backend == nil {
+		if h.storageResolver == nil {
 			return errors.NewBadRequestError("Storage backend is unavailable")
 		}
-		oldID := ""
-		if kb.StorageBackendID != nil {
-			oldID = *kb.StorageBackendID
+		backend, err := h.storageResolver.ResolveBackend(ctx, tenant, id, "")
+		if err != nil || backend == nil || backend.ID != id {
+			return errors.NewBadRequestError("Storage backend is unavailable")
 		}
-		if oldID != "" && oldID != backend.ID {
-			knowledgeList, listErr := h.knowledgeService.ListPagedKnowledgeByKnowledgeBaseID(ctx,
-				kbID, &types.Pagination{Page: 1, PageSize: 1}, types.KnowledgeListFilter{})
-			if listErr == nil && knowledgeList != nil && knowledgeList.Total > 0 {
-				return errors.NewBadRequestError(
-					"Storage backend cannot be changed while the knowledge base contains files; migrate storage first")
-			}
+		resolved := strings.ToLower(strings.TrimSpace(backend.Provider))
+		if provider != "" && provider != resolved {
+			return errors.NewBadRequestError("Storage provider does not match backend")
 		}
-		kb.StorageBackendID = &backend.ID
-		req.StorageProvider = backend.Provider
+		provider = resolved
 	}
-	// Legacy provider projection.
-	provider := strings.ToLower(strings.TrimSpace(req.StorageProvider))
-	if provider == "" {
-		provider = "local"
+	if !storageallowlist.IsSupported(provider) || !isStorageProviderAllowed(provider) {
+		return errors.NewBadRequestError("Storage provider is unsupported or disabled")
 	}
-	if !isStorageProviderAllowed(provider) {
-		return errors.NewBadRequestError("Storage provider is not allowed by STORAGE_ALLOW_LIST")
+	page, err := h.knowledgeService.ListPagedKnowledgeByKnowledgeBaseID(ctx, kbID, &types.Pagination{Page: 1, PageSize: 1}, types.KnowledgeListFilter{})
+	if err != nil || page == nil {
+		return errors.NewInternalServerError("Cannot verify knowledge base file count")
 	}
-	oldProvider := kb.GetStorageProvider()
-	if oldProvider == "" {
-		oldProvider = "local"
+	if page.Total > 0 {
+		return errors.NewBadRequestError("Storage cannot be changed while the knowledge base contains files; migrate storage first")
 	}
-	if oldProvider != provider {
-		knowledgeList, err := h.knowledgeService.ListPagedKnowledgeByKnowledgeBaseID(ctx,
-			kbID, &types.Pagination{Page: 1, PageSize: 1}, types.KnowledgeListFilter{})
-		if err == nil && knowledgeList != nil && knowledgeList.Total > 0 {
-			logger.Warn(ctx, "Storage engine changed with existing files, old files may become inaccessible")
-		}
+	if id != "" {
+		kb.StorageBackendID = &id
+	} else {
+		kb.StorageBackendID = nil
 	}
 	kb.SetStorageProvider(provider)
 	return nil
@@ -628,12 +627,7 @@ func (h *InitializationHandler) InitializeByKB(c *gin.Context) {
 		return
 	}
 
-	logger.Infof(
-		ctx,
-		"Starting knowledge base configuration update, kbId: %s, request: %s",
-		utils.SanitizeForLog(kbIdStr),
-		utils.SanitizeForLog(utils.ToJSON(req)),
-	)
+	logger.Infof(ctx, "Starting knowledge base configuration update, kbId: %s", kbIdStr)
 
 	kb, err := h.getKnowledgeBaseForInitialization(ctx, kbIdStr)
 	if err != nil {
@@ -646,6 +640,13 @@ func (h *InitializationHandler) InitializeByKB(c *gin.Context) {
 		return
 	}
 
+	// Apply the same migration guard as the settings endpoint before model writes.
+	if req.Multimodal.Enabled && req.Multimodal.StorageType != "" && req.Multimodal.StorageType != kb.GetStorageProvider() {
+		if err := h.applyKBStorageBinding(ctx, kb, kbIdStr, &KBModelConfigRequest{StorageProvider: req.Multimodal.StorageType}); err != nil {
+			_ = c.Error(err)
+			return
+		}
+	}
 	processedModels, err := h.processInitializationModels(ctx, kb, kbIdStr, req)
 	if err != nil {
 		c.Error(err)
@@ -766,7 +767,11 @@ func (h *InitializationHandler) validateMultimodalConfig(ctx context.Context, re
 		return nil
 	}
 
-	storageType := strings.ToLower(req.Multimodal.StorageType)
+	storageType := strings.ToLower(strings.TrimSpace(req.Multimodal.StorageType))
+	if storageType != "" && (!storageallowlist.IsSupported(storageType) || !isStorageProviderAllowed(storageType)) {
+		return errors.NewBadRequestError("Storage provider is unsupported or disabled")
+	}
+	req.Multimodal.StorageType = storageType
 	if req.Multimodal.VLM == nil {
 		logger.Error(ctx, "Multimodal enabled but missing VLM configuration")
 		return errors.NewBadRequestError("启用多模态时需要配置VLM信息")
@@ -779,21 +784,6 @@ func (h *InitializationHandler) validateMultimodalConfig(ctx context.Context, re
 		return errors.NewBadRequestError("VLM配置不完整")
 	}
 
-	switch storageType {
-	case "cos":
-		if req.Multimodal.COS == nil || req.Multimodal.COS.SecretID == "" || req.Multimodal.COS.SecretKey == "" ||
-			req.Multimodal.COS.Region == "" || req.Multimodal.COS.BucketName == "" ||
-			req.Multimodal.COS.AppID == "" {
-			logger.Error(ctx, "COS configuration incomplete")
-			return errors.NewBadRequestError("COS配置不完整")
-		}
-	case "minio":
-		if req.Multimodal.Minio == nil || req.Multimodal.Minio.BucketName == "" ||
-			os.Getenv("MINIO_ACCESS_KEY_ID") == "" || os.Getenv("MINIO_SECRET_ACCESS_KEY") == "" {
-			logger.Error(ctx, "MinIO configuration incomplete")
-			return errors.NewBadRequestError("MinIO配置不完整")
-		}
-	}
 	return nil
 }
 
@@ -1031,34 +1021,6 @@ func (h *InitializationHandler) applyKnowledgeBaseInitialization(
 		kb.VLMConfig = types.VLMConfig{
 			Enabled: req.Multimodal.Enabled,
 			ModelID: vlmModelID,
-		}
-		switch req.Multimodal.StorageType {
-		case "cos":
-			if req.Multimodal.COS != nil {
-				kb.SetStorageProvider("cos")
-				// Legacy: also write to cos_config for backward compat with old code paths
-				kb.StorageConfig = types.StorageConfig{
-					Provider:   req.Multimodal.StorageType,
-					BucketName: req.Multimodal.COS.BucketName,
-					AppID:      req.Multimodal.COS.AppID,
-					PathPrefix: req.Multimodal.COS.PathPrefix,
-					SecretID:   req.Multimodal.COS.SecretID,
-					SecretKey:  req.Multimodal.COS.SecretKey,
-					Region:     req.Multimodal.COS.Region,
-				}
-			}
-		case "minio":
-			if req.Multimodal.Minio != nil {
-				kb.SetStorageProvider("minio")
-				// Legacy: also write to cos_config for backward compat with old code paths
-				kb.StorageConfig = types.StorageConfig{
-					Provider:   req.Multimodal.StorageType,
-					BucketName: req.Multimodal.Minio.BucketName,
-					PathPrefix: req.Multimodal.Minio.PathPrefix,
-					SecretID:   os.Getenv("MINIO_ACCESS_KEY_ID"),
-					SecretKey:  os.Getenv("MINIO_SECRET_ACCESS_KEY"),
-				}
-			}
 		}
 	} else {
 		kb.VLMConfig = types.VLMConfig{}

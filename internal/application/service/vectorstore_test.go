@@ -2,10 +2,13 @@ package service
 
 import (
 	"context"
-	"net/http"
-	"net/http/httptest"
+	"net"
 	"testing"
 	"time"
+
+	"github.com/milvus-io/milvus-proto/go-api/v2/commonpb"
+	"github.com/milvus-io/milvus-proto/go-api/v2/milvuspb"
+	"google.golang.org/grpc"
 
 	"github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/models/embedding"
@@ -17,21 +20,25 @@ import (
 	"gorm.io/gorm"
 )
 
-// newFakeESServer spins up an httptest server that responds like an
-// Elasticsearch root endpoint so the connection-probe step inside
-// CreateStore succeeds without needing a real ES backend.
-func newFakeESServer(t *testing.T) *httptest.Server {
+type probeMilvusServer struct {
+	milvuspb.UnimplementedMilvusServiceServer
+}
+
+// Connect accepts the Milvus probe without requiring a running database.
+func (*probeMilvusServer) Connect(context.Context, *milvuspb.ConnectRequest) (*milvuspb.ConnectResponse, error) {
+	return &milvuspb.ConnectResponse{Status: &commonpb.Status{}}, nil
+}
+
+func newProbeMilvusServer(t *testing.T) string {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"version":{"number":"7.10.1"}}`))
-	}))
-	t.Cleanup(srv.Close)
-	// CreateStore now SSRF-validates the connection addr before the probe.
-	// The httptest server listens on 127.0.0.1, which the SSRF policy blocks
-	// by default, so whitelist it for the duration of the test.
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	server := grpc.NewServer()
+	milvuspb.RegisterMilvusServiceServer(server, &probeMilvusServer{})
+	go func() { _ = server.Serve(lis) }()
+	t.Cleanup(server.Stop)
 	withSSRFWhitelist(t, "127.0.0.1")
-	return srv
+	return lis.Addr().String()
 }
 
 // ---------------------------------------------------------------------------
@@ -145,27 +152,35 @@ func (m *mockEngineService) Support() []types.RetrieverType { return nil }
 func (m *mockEngineService) Index(_ context.Context, _ embedding.Embedder, _ *types.IndexInfo, _ []types.RetrieverType) error {
 	return nil
 }
+
 func (m *mockEngineService) BatchIndex(_ context.Context, _ embedding.Embedder, _ []*types.IndexInfo, _ []types.RetrieverType) error {
 	return nil
 }
+
 func (m *mockEngineService) EstimateStorageSize(_ context.Context, _ embedding.Embedder, _ []*types.IndexInfo, _ []types.RetrieverType) int64 {
 	return 0
 }
+
 func (m *mockEngineService) CopyIndices(_ context.Context, _ string, _ map[string]string, _ map[string]string, _ string, _ int, _ string) error {
 	return nil
 }
+
 func (m *mockEngineService) DeleteByChunkIDList(_ context.Context, _ []string, _ int, _ string) error {
 	return nil
 }
+
 func (m *mockEngineService) DeleteBySourceIDList(_ context.Context, _ []string, _ int, _ string) error {
 	return nil
 }
+
 func (m *mockEngineService) DeleteByKnowledgeIDList(_ context.Context, _ []string, _ int, _ string) error {
 	return nil
 }
+
 func (m *mockEngineService) BatchUpdateChunkEnabledStatus(_ context.Context, _ map[string]bool) error {
 	return nil
 }
+
 func (m *mockEngineService) BatchUpdateChunkTagID(_ context.Context, _ map[string]string) error {
 	return nil
 }
@@ -175,16 +190,16 @@ func (m *mockEngineService) BatchUpdateChunkTagID(_ context.Context, _ map[strin
 // ---------------------------------------------------------------------------
 
 func TestCreateStore_Success(t *testing.T) {
-	es := newFakeESServer(t)
+	addr := newProbeMilvusServer(t)
 	repo := &mockVectorStoreRepo{}
 	svc := NewVectorStoreService(repo, nil, nil, nil, nil)
 
 	store := &types.VectorStore{
 		TenantID:   1,
-		Name:       "test-es",
-		EngineType: types.ElasticsearchRetrieverEngineType,
+		Name:       "test-milvus",
+		EngineType: types.MilvusRetrieverEngineType,
 		ConnectionConfig: types.ConnectionConfig{
-			Addr: es.URL,
+			Addr: addr,
 		},
 	}
 
@@ -235,15 +250,6 @@ func TestCreateStore_ConnectionConfigValidation(t *testing.T) {
 		wantError bool
 	}{
 		{
-			name: "elasticsearch without addr",
-			store: &types.VectorStore{
-				TenantID: 1, Name: "test",
-				EngineType:       types.ElasticsearchRetrieverEngineType,
-				ConnectionConfig: types.ConnectionConfig{},
-			},
-			wantError: true,
-		},
-		{
 			// Postgres is no longer registerable as a DB-managed store (see
 			// validEngineTypes); the Validate() call inside CreateStore short-
 			// circuits before validateConnectionConfig ever runs. Either
@@ -260,28 +266,10 @@ func TestCreateStore_ConnectionConfigValidation(t *testing.T) {
 			wantError: true,
 		},
 		{
-			name: "qdrant without host",
-			store: &types.VectorStore{
-				TenantID: 1, Name: "test",
-				EngineType:       types.QdrantRetrieverEngineType,
-				ConnectionConfig: types.ConnectionConfig{},
-			},
-			wantError: true,
-		},
-		{
 			name: "milvus without addr",
 			store: &types.VectorStore{
 				TenantID: 1, Name: "test",
 				EngineType:       types.MilvusRetrieverEngineType,
-				ConnectionConfig: types.ConnectionConfig{},
-			},
-			wantError: true,
-		},
-		{
-			name: "weaviate without host",
-			store: &types.VectorStore{
-				TenantID: 1, Name: "test",
-				EngineType:       types.WeaviateRetrieverEngineType,
 				ConnectionConfig: types.ConnectionConfig{},
 			},
 			wantError: true,
@@ -312,19 +300,19 @@ func TestCreateStore_ConnectionConfigValidation(t *testing.T) {
 }
 
 func TestCreateStore_DuplicateCheck_DBStore(t *testing.T) {
-	// "es" is an unresolvable host on a blocked port (9200); whitelist it so
+	// "milvus" is a test host; whitelist it so
 	// the test reaches the duplicate check (step 3) rather than failing the
 	// SSRF guard (step 2.1).
-	withSSRFWhitelist(t, "es")
+	withSSRFWhitelist(t, "milvus")
 	repo := &mockVectorStoreRepo{existsByEndpoint: true}
 	svc := NewVectorStoreService(repo, nil, nil, nil, nil)
 
 	store := &types.VectorStore{
 		TenantID:   1,
 		Name:       "dup-store",
-		EngineType: types.ElasticsearchRetrieverEngineType,
+		EngineType: types.MilvusRetrieverEngineType,
 		ConnectionConfig: types.ConnectionConfig{
-			Addr: "http://es:9200",
+			Addr: "milvus:19530",
 		},
 	}
 
@@ -337,9 +325,9 @@ func TestCreateStore_DuplicateCheck_DBStore(t *testing.T) {
 }
 
 func TestCreateStore_DuplicateCheck_DBError(t *testing.T) {
-	// Whitelist "es" so the flow reaches the duplicate-check DB error (step 3)
+	// Whitelist "milvus" so the flow reaches the duplicate-check DB error (step 3)
 	// instead of stopping at the SSRF guard (step 2.1).
-	withSSRFWhitelist(t, "es")
+	withSSRFWhitelist(t, "milvus")
 	repo := &mockVectorStoreRepo{
 		existsByEndpointErr: assert.AnError,
 	}
@@ -348,9 +336,9 @@ func TestCreateStore_DuplicateCheck_DBError(t *testing.T) {
 	store := &types.VectorStore{
 		TenantID:   1,
 		Name:       "test",
-		EngineType: types.ElasticsearchRetrieverEngineType,
+		EngineType: types.MilvusRetrieverEngineType,
 		ConnectionConfig: types.ConnectionConfig{
-			Addr: "http://es:9200",
+			Addr: "milvus:19530",
 		},
 	}
 
@@ -359,15 +347,12 @@ func TestCreateStore_DuplicateCheck_DBError(t *testing.T) {
 }
 
 func TestCreateStore_DuplicateCheck_EnvStore(t *testing.T) {
-	// Whitelist "es" so the flow reaches the env-store duplicate check rather
-	// than failing the SSRF guard (step 2.1) on the unresolvable es:9200 host.
-	withSSRFWhitelist(t, "es")
-	// Set up env to simulate an existing elasticsearch env store
-	t.Setenv("RETRIEVE_DRIVER", "elasticsearch_v8")
-	t.Setenv("ELASTICSEARCH_ADDR", "http://es:9200")
-	t.Setenv("ELASTICSEARCH_USERNAME", "elastic")
-	t.Setenv("ELASTICSEARCH_PASSWORD", "secret")
-	t.Setenv("ELASTICSEARCH_INDEX", "xwrag_default")
+	// Whitelist "milvus" so the flow reaches the env-store duplicate check rather
+	// than failing the SSRF guard (step 2.1) on the unresolvable milvus:19530 host.
+	withSSRFWhitelist(t, "milvus")
+	// Set up env to simulate an existing milvus env store
+	t.Setenv("RETRIEVE_DRIVER", "milvus")
+	t.Setenv("MILVUS_ADDRESS", "milvus:19530")
 
 	repo := &mockVectorStoreRepo{existsByEndpoint: false} // no DB duplicate
 	svc := NewVectorStoreService(repo, nil, nil, nil, nil)
@@ -375,12 +360,9 @@ func TestCreateStore_DuplicateCheck_EnvStore(t *testing.T) {
 	store := &types.VectorStore{
 		TenantID:   1,
 		Name:       "dup-env-store",
-		EngineType: types.ElasticsearchRetrieverEngineType,
+		EngineType: types.MilvusRetrieverEngineType,
 		ConnectionConfig: types.ConnectionConfig{
-			Addr: "http://es:9200",
-		},
-		IndexConfig: types.IndexConfig{
-			IndexName: "xwrag_default",
+			Addr: "milvus:19530",
 		},
 	}
 
@@ -393,36 +375,11 @@ func TestCreateStore_DuplicateCheck_EnvStore(t *testing.T) {
 	assert.Contains(t, appErr.Error(), "environment variables")
 }
 
-func TestCreateStore_DuplicateCheck_QdrantEnvStore(t *testing.T) {
-	withSSRFWhitelist(t, "qdrant")
-	t.Setenv("RETRIEVE_DRIVER", "qdrant")
-	t.Setenv("QDRANT_HOST", "qdrant")
-	t.Setenv("QDRANT_PORT", "7443")
-	t.Setenv("QDRANT_USE_TLS", "true")
-	t.Setenv("QDRANT_COLLECTION", "custom_vectors")
-
-	repo := &mockVectorStoreRepo{}
-	svc := NewVectorStoreService(repo, nil, nil, nil, nil)
-	err := svc.CreateStore(context.Background(), &types.VectorStore{
-		TenantID: 1, Name: "duplicate", EngineType: types.QdrantRetrieverEngineType,
-		ConnectionConfig: types.ConnectionConfig{Host: "qdrant", Port: 7443, UseTLS: true},
-		IndexConfig:      types.IndexConfig{CollectionPrefix: "custom_vectors"},
-	})
-	var appErr *errors.AppError
-	require.ErrorAs(t, err, &appErr)
-	assert.Equal(t, errors.ErrConflict, appErr.Code)
-	assert.Contains(t, appErr.Error(), "environment variables")
-	assert.Empty(t, repo.stores)
-}
-
 func TestCreateStore_DuplicateCheck_EnvStore_DifferentIndex_Allowed(t *testing.T) {
 	// Same endpoint as env store but different index — should be allowed.
-	// Use an httptest server so CreateStore's connection probe sees a real
-	// (fake) ES root instead of dialing an unreachable host.
-	es := newFakeESServer(t)
-	t.Setenv("RETRIEVE_DRIVER", "elasticsearch_v8")
-	t.Setenv("ELASTICSEARCH_ADDR", es.URL)
-	t.Setenv("ELASTICSEARCH_INDEX", "xwrag_default")
+	addr := newProbeMilvusServer(t)
+	t.Setenv("RETRIEVE_DRIVER", "milvus")
+	t.Setenv("MILVUS_ADDRESS", addr)
 
 	repo := &mockVectorStoreRepo{existsByEndpoint: false}
 	svc := NewVectorStoreService(repo, nil, nil, nil, nil)
@@ -430,12 +387,12 @@ func TestCreateStore_DuplicateCheck_EnvStore_DifferentIndex_Allowed(t *testing.T
 	store := &types.VectorStore{
 		TenantID:   1,
 		Name:       "different-index",
-		EngineType: types.ElasticsearchRetrieverEngineType,
+		EngineType: types.MilvusRetrieverEngineType,
 		ConnectionConfig: types.ConnectionConfig{
-			Addr: es.URL,
+			Addr: addr,
 		},
 		IndexConfig: types.IndexConfig{
-			IndexName: "different_index",
+			CollectionName: "different_index",
 		},
 	}
 
@@ -444,31 +401,21 @@ func TestCreateStore_DuplicateCheck_EnvStore_DifferentIndex_Allowed(t *testing.T
 }
 
 func TestCreateStore_DifferentEndpointSameIndex_Allowed(t *testing.T) {
-	// Historical note — this test used Postgres + UseDefaultConnection so the
-	// connectivity test step would short-circuit (testPostgresConnection
-	// returns nil on use_default_connection), letting the duplicate-check
-	// logic run against a pure in-memory mock. Once Postgres/SQLite were
-	// dropped from validEngineTypes (DB stores must be a network-reachable
-	// engine), no engine remaining in the allow list has an equivalent
-	// "no network needed" fast path: every other engine's connection probe
-	// dials a real endpoint, which a unit-test environment cannot
-	// reasonably provide without spinning up a real backend.
-	//
-	// The underlying invariant (same endpoint + different index name is
-	// allowed) is still indirectly exercised by the live ParadeDB/Qdrant
-	// flows in CI integration and by manual E2E tests. A proper unit-test
-	// substitute requires either an injectable TestConnection mock or a
-	// dedicated repository-only test that exercises ExistsByEndpointAndIndex
-	// without going through the service-level CreateStore pipeline.
-	t.Skip("requires mockable TestConnection or repository-only test; track separately")
+	addr := newProbeMilvusServer(t)
+	t.Setenv("RETRIEVE_DRIVER", "milvus")
+	t.Setenv("MILVUS_ADDRESS", "other.invalid:19530")
+	repo := &mockVectorStoreRepo{}
+	svc := NewVectorStoreService(repo, nil, nil, nil, nil)
+	err := svc.CreateStore(context.Background(), &types.VectorStore{
+		TenantID: 1, Name: "different-endpoint", EngineType: types.MilvusRetrieverEngineType,
+		ConnectionConfig: types.ConnectionConfig{Addr: addr},
+	})
+	require.NoError(t, err)
+	require.Len(t, repo.stores, 1)
 }
 
-// ---------------------------------------------------------------------------
-// CreateStore + Registry integration tests
-// ---------------------------------------------------------------------------
-
 func TestCreateStore_RegistersInRegistry(t *testing.T) {
-	es := newFakeESServer(t)
+	addr := newProbeMilvusServer(t)
 	repo := &mockVectorStoreRepo{}
 	registry := newMockStoreRegistry()
 	factory := mockEngineFactory(nil)
@@ -476,10 +423,10 @@ func TestCreateStore_RegistersInRegistry(t *testing.T) {
 
 	store := &types.VectorStore{
 		TenantID:   1,
-		Name:       "test-es",
-		EngineType: types.ElasticsearchRetrieverEngineType,
+		Name:       "test-milvus",
+		EngineType: types.MilvusRetrieverEngineType,
 		ConnectionConfig: types.ConnectionConfig{
-			Addr: es.URL,
+			Addr: addr,
 		},
 	}
 
@@ -492,7 +439,7 @@ func TestCreateStore_RegistersInRegistry(t *testing.T) {
 }
 
 func TestCreateStore_RegistryFailureDoesNotRollBackDB(t *testing.T) {
-	es := newFakeESServer(t)
+	addr := newProbeMilvusServer(t)
 	repo := &mockVectorStoreRepo{}
 	registry := newMockStoreRegistry()
 	factory := mockEngineFactory(assert.AnError) // factory fails
@@ -500,10 +447,10 @@ func TestCreateStore_RegistryFailureDoesNotRollBackDB(t *testing.T) {
 
 	store := &types.VectorStore{
 		TenantID:   1,
-		Name:       "test-es",
-		EngineType: types.ElasticsearchRetrieverEngineType,
+		Name:       "test-milvus",
+		EngineType: types.MilvusRetrieverEngineType,
 		ConnectionConfig: types.ConnectionConfig{
-			Addr: es.URL,
+			Addr: addr,
 		},
 	}
 
@@ -518,16 +465,16 @@ func TestCreateStore_RegistryFailureDoesNotRollBackDB(t *testing.T) {
 }
 
 func TestCreateStore_NilRegistryAndFactory(t *testing.T) {
-	es := newFakeESServer(t)
+	addr := newProbeMilvusServer(t)
 	repo := &mockVectorStoreRepo{}
 	svc := NewVectorStoreService(repo, nil, nil, nil, nil) // no registry
 
 	store := &types.VectorStore{
 		TenantID:   1,
-		Name:       "test-es",
-		EngineType: types.ElasticsearchRetrieverEngineType,
+		Name:       "test-milvus",
+		EngineType: types.MilvusRetrieverEngineType,
 		ConnectionConfig: types.ConnectionConfig{
-			Addr: es.URL,
+			Addr: addr,
 		},
 	}
 
@@ -679,35 +626,6 @@ func TestTestConnection_PostgresDefaultConnection(t *testing.T) {
 	assert.Empty(t, version) // default connection cannot detect version without DB handle
 }
 
-func TestTestConnection_DorisInvalidAddr(t *testing.T) {
-	// 给一个不可达的地址 + 5s timeout，期望返回 BadRequestError 而非 panic。
-	repo := &mockVectorStoreRepo{}
-	svc := NewVectorStoreService(repo, nil, nil, nil, nil)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-
-	_, err := svc.TestConnection(ctx, types.DorisRetrieverEngineType, types.ConnectionConfig{
-		Addr:     "127.0.0.1:1", // 一定不可连通
-		Database: "weknora",
-		Username: "root",
-	})
-	require.Error(t, err)
-}
-
-func TestTestConnection_DorisMissingAddr(t *testing.T) {
-	repo := &mockVectorStoreRepo{}
-	svc := NewVectorStoreService(repo, nil, nil, nil, nil)
-
-	_, err := svc.TestConnection(context.Background(), types.DorisRetrieverEngineType,
-		types.ConnectionConfig{})
-	require.Error(t, err)
-}
-
-// ---------------------------------------------------------------------------
-// validateConnectionConfig tests
-// ---------------------------------------------------------------------------
-
 func TestValidateConnectionConfig(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -715,18 +633,6 @@ func TestValidateConnectionConfig(t *testing.T) {
 		config     types.ConnectionConfig
 		wantError  bool
 	}{
-		{
-			name:       "elasticsearch valid",
-			engineType: types.ElasticsearchRetrieverEngineType,
-			config:     types.ConnectionConfig{Addr: "http://es:9200"},
-			wantError:  false,
-		},
-		{
-			name:       "elasticsearch missing addr",
-			engineType: types.ElasticsearchRetrieverEngineType,
-			config:     types.ConnectionConfig{},
-			wantError:  true,
-		},
 		{
 			name:       "postgres with default connection",
 			engineType: types.PostgresRetrieverEngineType,
@@ -746,18 +652,6 @@ func TestValidateConnectionConfig(t *testing.T) {
 			wantError:  true,
 		},
 		{
-			name:       "qdrant valid",
-			engineType: types.QdrantRetrieverEngineType,
-			config:     types.ConnectionConfig{Host: "qdrant-host"},
-			wantError:  false,
-		},
-		{
-			name:       "qdrant missing host",
-			engineType: types.QdrantRetrieverEngineType,
-			config:     types.ConnectionConfig{},
-			wantError:  true,
-		},
-		{
 			name:       "milvus valid",
 			engineType: types.MilvusRetrieverEngineType,
 			config:     types.ConnectionConfig{Addr: "milvus:19530"},
@@ -770,40 +664,10 @@ func TestValidateConnectionConfig(t *testing.T) {
 			wantError:  true,
 		},
 		{
-			name:       "weaviate valid",
-			engineType: types.WeaviateRetrieverEngineType,
-			config:     types.ConnectionConfig{Host: "weaviate:8080"},
-			wantError:  false,
-		},
-		{
-			name:       "weaviate missing host",
-			engineType: types.WeaviateRetrieverEngineType,
-			config:     types.ConnectionConfig{},
-			wantError:  true,
-		},
-		{
 			name:       "sqlite always valid",
 			engineType: types.SQLiteRetrieverEngineType,
 			config:     types.ConnectionConfig{},
 			wantError:  false,
-		},
-		{
-			name:       "doris valid",
-			engineType: types.DorisRetrieverEngineType,
-			config:     types.ConnectionConfig{Addr: "doris-fe:9030", Database: "weknora"},
-			wantError:  false,
-		},
-		{
-			name:       "doris missing addr",
-			engineType: types.DorisRetrieverEngineType,
-			config:     types.ConnectionConfig{Database: "weknora"},
-			wantError:  true,
-		},
-		{
-			name:       "doris missing database",
-			engineType: types.DorisRetrieverEngineType,
-			config:     types.ConnectionConfig{Addr: "doris-fe:9030"},
-			wantError:  true,
 		},
 	}
 
@@ -903,6 +767,7 @@ type realStoreRepo struct{ db *gorm.DB }
 func (r *realStoreRepo) Create(ctx context.Context, s *types.VectorStore) error {
 	return r.db.WithContext(ctx).Create(s).Error
 }
+
 func (r *realStoreRepo) GetByID(ctx context.Context, tenantID uint64, id string) (*types.VectorStore, error) {
 	var s types.VectorStore
 	err := r.db.WithContext(ctx).Where("id = ? AND tenant_id = ?", id, tenantID).First(&s).Error
@@ -914,20 +779,25 @@ func (r *realStoreRepo) GetByID(ctx context.Context, tenantID uint64, id string)
 	}
 	return &s, nil
 }
+
 func (r *realStoreRepo) List(ctx context.Context, tenantID uint64) ([]*types.VectorStore, error) {
 	var stores []*types.VectorStore
 	err := r.db.WithContext(ctx).Where("tenant_id = ?", tenantID).Find(&stores).Error
 	return stores, err
 }
+
 func (r *realStoreRepo) Update(_ context.Context, _ *types.VectorStore) error {
 	return nil
 }
+
 func (r *realStoreRepo) UpdateConnectionConfig(_ context.Context, _ *types.VectorStore) error {
 	return nil
 }
+
 func (r *realStoreRepo) Delete(ctx context.Context, tenantID uint64, id string) error {
 	return r.db.WithContext(ctx).Where("id = ? AND tenant_id = ?", id, tenantID).Delete(&types.VectorStore{}).Error
 }
+
 func (r *realStoreRepo) ExistsByEndpointAndIndex(_ context.Context, _ uint64, _ types.RetrieverEngineType, _ string, _ string) (bool, error) {
 	return false, nil
 }
@@ -958,9 +828,11 @@ func (r *realKBRepo) CountByVectorStoreID(ctx context.Context, db *gorm.DB, tena
 		Count(&count).Error
 	return count, err
 }
+
 func (r *realKBRepo) CountByModelID(_ context.Context, _ uint64, _ string) (int64, error) {
 	return 0, nil
 }
+
 func (r *realKBRepo) ListModelUsages(_ context.Context, _ uint64, _ string) ([]types.ModelUsageResource, error) {
 	return []types.ModelUsageResource{}, nil
 }
@@ -970,33 +842,43 @@ func (r *realKBRepo) ListModelUsages(_ context.Context, _ uint64, _ string) ([]t
 func (r *realKBRepo) CreateKnowledgeBase(_ context.Context, kb *types.KnowledgeBase) error {
 	return r.db.Create(kb).Error
 }
+
 func (r *realKBRepo) GetKnowledgeBaseByID(_ context.Context, _ string) (*types.KnowledgeBase, error) {
 	return nil, nil
 }
+
 func (r *realKBRepo) GetKnowledgeBaseByIDAndTenant(_ context.Context, _ string, _ uint64) (*types.KnowledgeBase, error) {
 	return nil, nil
 }
+
 func (r *realKBRepo) GetKnowledgeBaseByIDs(_ context.Context, _ []string) ([]*types.KnowledgeBase, error) {
 	return nil, nil
 }
+
 func (r *realKBRepo) ListKnowledgeBases(_ context.Context) ([]*types.KnowledgeBase, error) {
 	return nil, nil
 }
+
 func (r *realKBRepo) ListKnowledgeBasesByTenantID(_ context.Context, _ uint64) ([]*types.KnowledgeBase, error) {
 	return nil, nil
 }
+
 func (r *realKBRepo) UpdateKnowledgeBase(_ context.Context, _ *types.KnowledgeBase) error {
 	return nil
 }
+
 func (r *realKBRepo) DeleteKnowledgeBase(_ context.Context, _ string) error {
 	return nil
 }
+
 func (r *realKBRepo) TogglePinKnowledgeBase(_ context.Context, _ string, _ uint64) (*types.KnowledgeBase, error) {
 	return nil, nil
 }
+
 func (r *realKBRepo) ListUserKBPinIDs(_ context.Context, _ uint64, _ string) (map[string]time.Time, error) {
 	return map[string]time.Time{}, nil
 }
+
 func (r *realKBRepo) SetUserKBPin(_ context.Context, _ uint64, _ string, _ string, _ bool) (*time.Time, error) {
 	return nil, nil
 }
@@ -1032,6 +914,7 @@ func tenantID2s(t uint64) string {
 	}
 	return "tN"
 }
+
 func ptrOrEmpty(p *string) string {
 	if p == nil {
 		return "nil"
@@ -1218,4 +1101,24 @@ func TestBatchResolveStoreView_Empty(t *testing.T) {
 	got, err := svc.BatchResolveStoreView(ctx, 1, nil)
 	require.NoError(t, err)
 	assert.Empty(t, got)
+}
+
+func TestResolveStoreViewAndBatchPreserveHistoricalIdentity(t *testing.T) {
+	repo := &mockVectorStoreRepo{}
+	svc := NewVectorStoreService(repo, nil, nil, nil, nil)
+	for kind, status := range map[types.RetrieverEngineType]string{
+		types.PostgresRetrieverEngineType: "available", types.MilvusRetrieverEngineType: "available",
+		types.SQLiteRetrieverEngineType: "available", types.QdrantRetrieverEngineType: "unavailable",
+	} {
+		id := "id-" + string(kind)
+		store := &types.VectorStore{ID: id, TenantID: 7, Name: "name-" + id, EngineType: kind}
+		repo.stores = append(repo.stores, store)
+		want := types.StoreDisplay{Name: store.Name, Source: types.StoreSourceUser, EngineType: string(kind), Status: status}
+		single, err := svc.ResolveStoreView(t.Context(), 7, id)
+		require.NoError(t, err)
+		require.Equal(t, want, single)
+		batch, err := svc.BatchResolveStoreView(t.Context(), 7, []string{id})
+		require.NoError(t, err)
+		require.Equal(t, want, batch[id])
+	}
 }

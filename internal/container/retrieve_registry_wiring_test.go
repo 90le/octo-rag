@@ -1,6 +1,7 @@
 package container
 
 import (
+	"strings"
 	"testing"
 
 	"go.uber.org/dig"
@@ -25,7 +26,7 @@ import (
 // dependencies still satisfies the interface and still serves lookups, so it
 // would pass every other test while silently never rebuilding anything.
 func TestRetrieveEngineRegistryWiring(t *testing.T) {
-	t.Setenv("RETRIEVE_DRIVER", " ,not-installed, ")
+	t.Setenv("RETRIEVE_DRIVER", "")
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("open in-mem db: %v", err)
@@ -75,5 +76,13 @@ func TestOptionalStorageSelection(t *testing.T) {
 	t.Setenv("MINIO_ENDPOINT", "")
 	if storage, err := initRawFileService(cfg); err == nil || storage != nil {
 		t.Fatal("explicitly misconfigured storage must fail")
+	}
+}
+
+func TestRegistryRejectsRetiredOnlyDeployment(t *testing.T) {
+	t.Setenv("RETRIEVE_DRIVER", "qdrant")
+	registry, err := initRetrieveEngineRegistry(nil, nil, nil)
+	if registry != nil || err == nil || !strings.Contains(err.Error(), "qdrant") || !strings.Contains(err.Error(), "postgres, milvus, sqlite") {
+		t.Fatalf("expected unsupported driver error, got %v", err)
 	}
 }

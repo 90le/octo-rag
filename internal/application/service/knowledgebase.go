@@ -55,6 +55,7 @@ type knowledgeBaseService struct {
 	modelService    interfaces.ModelService
 	retrieveEngine  interfaces.RetrieveEngineRegistry
 	ownership       retriever.TenantStoreOwnership
+	vectorStoreRepo interfaces.VectorStoreRepository
 	tenantRepo      interfaces.TenantRepository
 	fileSvc         interfaces.FileService
 	storageResolver interfaces.StorageBackendResolver
@@ -78,7 +79,7 @@ func NewKnowledgeBaseService(repo interfaces.KnowledgeBaseRepository,
 	kbShareService interfaces.KBShareService,
 	modelService interfaces.ModelService,
 	retrieveEngine interfaces.RetrieveEngineRegistry,
-	ownership retriever.TenantStoreOwnership,
+	vectorStoreRepo interfaces.VectorStoreRepository,
 	tenantRepo interfaces.TenantRepository,
 	fileSvc interfaces.FileService,
 	storageResolver interfaces.StorageBackendResolver,
@@ -102,7 +103,8 @@ func NewKnowledgeBaseService(repo interfaces.KnowledgeBaseRepository,
 		kbShareService:  kbShareService,
 		modelService:    modelService,
 		retrieveEngine:  retrieveEngine,
-		ownership:       ownership,
+		ownership:       retriever.NewVectorStoreRepoOwnership(vectorStoreRepo),
+		vectorStoreRepo: vectorStoreRepo,
 		tenantRepo:      tenantRepo,
 		fileSvc:         fileSvc,
 		storageResolver: storageResolver,
@@ -959,6 +961,56 @@ func (s *knowledgeBaseService) applyUserKBPins(
 	})
 }
 
+// validateKBBindings checks the tenant-scoped backends before copying
+// their settings or enqueueing cleanup that depends on them.
+func (s *knowledgeBaseService) validateKBBindings(ctx context.Context, tenantID uint64, kb *types.KnowledgeBase) error {
+	if kb.HasVectorStore() && s.vectorStoreRepo != nil {
+		store, err := s.vectorStoreRepo.GetByID(ctx, tenantID, *kb.VectorStoreID)
+		if err != nil {
+			return fmt.Errorf("check knowledge base vector store binding: %w", err)
+		}
+		if store == nil || !types.IsSupportedRetrieverEngineType(store.EngineType) {
+			return apperrors.NewBadRequestError("Vector store is unavailable; migrate or clear the binding before copying or deleting the knowledge base")
+		}
+	}
+	provider := kb.GetStorageProvider()
+	if provider != "" && !storageallowlist.IsSupported(provider) {
+		return apperrors.NewBadRequestError("Unsupported storage provider; migrate or clear the binding before copying or deleting the knowledge base")
+	}
+	if id := storageBackendID(kb.StorageBackendID); id != "" && s.storageResolver != nil {
+		backend, err := s.storageResolver.ResolveBackend(ctx, &types.Tenant{ID: tenantID}, id, provider)
+		if err != nil && !errors.Is(err, errUnsupportedStorageProvider) {
+			return fmt.Errorf("check knowledge base storage binding: %w", err)
+		}
+		if err != nil || backend == nil || !storageallowlist.IsSupported(backend.Provider) {
+			return apperrors.NewBadRequestError("Storage backend is unavailable; migrate or clear the binding before copying or deleting the knowledge base")
+		}
+	}
+	return nil
+}
+
+// validateDeleteBindings uses the engine snapshot that will be sent to the worker.
+func (s *knowledgeBaseService) validateDeleteBindings(ctx context.Context, tenantID uint64, kb *types.KnowledgeBase, engines []types.RetrieverEngineParams) error {
+	if err := s.validateKBBindings(ctx, tenantID, kb); err != nil {
+		return err
+	}
+	if kb.HasVectorStore() || s.retrieveEngine == nil || len(engines) > 0 {
+		return nil
+	}
+	// Count all documents, including pending deletions that still need cleanup.
+	if s.kgRepo == nil {
+		return errors.New("cannot verify knowledge base contents before deletion")
+	}
+	count, err := s.kgRepo.CountAllKnowledgeByKnowledgeBaseID(ctx, tenantID, kb.ID)
+	if err != nil {
+		return fmt.Errorf("check knowledge base contents before deletion: %w", err)
+	}
+	if count > 0 {
+		return apperrors.NewBadRequestError("Configure a retrieval engine before deleting a knowledge base with documents")
+	}
+	return nil
+}
+
 // DeleteKnowledgeBase deletes a knowledge base by its ID
 // This method marks the knowledge base as deleted and enqueues an async task
 // to handle the heavy cleanup operations (embeddings, chunks, files, graph data)
@@ -972,7 +1024,12 @@ func (s *knowledgeBaseService) DeleteKnowledgeBase(ctx context.Context, id strin
 
 	// Get tenant ID from context
 	tenantID := types.MustTenantIDFromContext(ctx)
-	tenantInfo, _ := types.TenantInfoFromContext(ctx)
+	var effectiveEngines []types.RetrieverEngineParams
+	if tenant, ok := types.TenantInfoFromContext(ctx); ok {
+		effectiveEngines = tenant.GetEffectiveEngines()
+	} else {
+		effectiveEngines = types.GetDefaultRetrieverEngines()
+	}
 
 	// Load the KB before soft-delete so we can snapshot its vector and storage bindings
 	// into the async cleanup payload. GORM's soft-delete filter hides the
@@ -990,6 +1047,9 @@ func (s *knowledgeBaseService) DeleteKnowledgeBase(ctx context.Context, id strin
 		storageProviderSnapshot  string
 	)
 	if kb != nil {
+		if err := s.validateDeleteBindings(ctx, tenantID, kb, effectiveEngines); err != nil {
+			return err
+		}
 		vectorStoreIDSnapshot = kb.VectorStoreID
 		storageBackendIDSnapshot = kb.StorageBackendID
 		storageProviderSnapshot = kb.GetStorageProvider()
@@ -1048,7 +1108,7 @@ func (s *knowledgeBaseService) DeleteKnowledgeBase(ctx context.Context, id strin
 		TenantID:         tenantID,
 		KnowledgeBaseID:  id,
 		DataSourceIDs:    dataSourceIDs,
-		EffectiveEngines: tenantInfo.GetEffectiveEngines(),
+		EffectiveEngines: effectiveEngines,
 		VectorStoreID:    vectorStoreIDSnapshot,    // snapshot taken before soft-delete
 		StorageBackendID: storageBackendIDSnapshot, // snapshot taken before soft-delete
 		StorageProvider:  storageProviderSnapshot,  // snapshot taken before soft-delete
@@ -1073,6 +1133,62 @@ func (s *knowledgeBaseService) DeleteKnowledgeBase(ctx context.Context, id strin
 
 	logger.Infof(ctx, "KB delete task enqueued: %s, knowledge base ID: %s", info.ID, id)
 	logger.Infof(ctx, "Knowledge base deleted successfully, ID: %s", id)
+	return nil
+}
+
+func (s *knowledgeBaseService) deleteKBEmbeddings(ctx context.Context, payload types.KBDeletePayload, knowledgeList []*types.Knowledge) error {
+	if len(knowledgeList) == 0 {
+		logger.Infof(ctx, "Skipping embedding cleanup for empty knowledge base %s", payload.KnowledgeBaseID)
+		return nil
+	}
+	// A storage-only worker can process legacy tasks without an index binding.
+	if s.retrieveEngine == nil && len(payload.EffectiveEngines) == 0 && (payload.VectorStoreID == nil || *payload.VectorStoreID == "") {
+		return nil
+	}
+	logger.Infof(ctx, "Deleting embeddings from vector store")
+	retrieveEngine, err := retriever.CreateRetrieveEngineFromPayload(
+		ctx,
+		s.retrieveEngine,
+		s.ownership,
+		payload.TenantID,
+		payload.EffectiveEngines,
+		payload.VectorStoreID,
+	)
+	if errors.Is(err, retriever.ErrVectorStoreForbidden) ||
+		errors.Is(err, retriever.ErrVectorStoreNotFound) {
+		logger.Errorf(ctx, "KB delete task aborted: %v (tenant=%d, kb=%s)", err, payload.TenantID, payload.KnowledgeBaseID)
+		return asynq.SkipRetry
+	}
+	if err != nil {
+		// Transient failures — store temporarily unavailable, request
+		// cancellation during resolution, or other retryable errors —
+		// must not fall through and report success while embeddings remain.
+		logger.Errorf(ctx, "KB delete task deferred: %v (tenant=%d, kb=%s)", err, payload.TenantID, payload.KnowledgeBaseID)
+		return err
+	}
+	// Group knowledge by embedding model and type
+	type groupKey struct {
+		EmbeddingModelID string
+		Type             string
+	}
+	embeddingGroups := make(map[groupKey][]string)
+	for _, knowledge := range knowledgeList {
+		key := groupKey{EmbeddingModelID: knowledge.EmbeddingModelID, Type: knowledge.Type}
+		embeddingGroups[key] = append(embeddingGroups[key], knowledge.ID)
+	}
+
+	for key, knowledgeGroup := range embeddingGroups {
+		if key.EmbeddingModelID == "" {
+			continue
+		}
+		embeddingModel, err := s.modelService.GetEmbeddingModel(ctx, key.EmbeddingModelID)
+		if err != nil {
+			return fmt.Errorf("load embedding model for KB cleanup: %w", err)
+		}
+		if err := retrieveEngine.DeleteByKnowledgeIDList(ctx, knowledgeGroup, embeddingModel.GetDimensions(), key.Type); err != nil {
+			return fmt.Errorf("delete KB embeddings: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -1166,62 +1282,12 @@ func (s *knowledgeBaseService) ProcessKBDelete(ctx context.Context, t *asynq.Tas
 	// enqueued another downstream task before cancellation reached it.
 	s.cleanupTasksForKnowledgeBase(ctx, kbID, knowledgeIDs, payload.DataSourceIDs)
 
-	// Step 2: Delete all knowledge entries and their resources
+	// Step 2: Delete all knowledge entries and their resources.
+	if err := s.deleteKBEmbeddings(ctx, payload, knowledgeList); err != nil {
+		return err
+	}
 	if len(knowledgeList) > 0 {
 		logger.Infof(ctx, "Deleting all knowledge entries and their resources")
-
-		// Delete embeddings from vector store.
-		// Resolve the engine via the factory, using the VectorStoreID captured
-		// at enqueue time (may be nil → falls back to payload.EffectiveEngines).
-		// If the payload references a store no longer owned/registered
-		// (e.g. tampered queue entry or a store that was deleted while the
-		// task sat in the queue), the factory returns a sentinel and we
-		// SkipRetry to avoid burning retries on an unrecoverable situation.
-		logger.Infof(ctx, "Deleting embeddings from vector store")
-		retrieveEngine, err := retriever.CreateRetrieveEngineFromPayload(
-			ctx,
-			s.retrieveEngine,
-			s.ownership,
-			payload.TenantID,
-			payload.EffectiveEngines,
-			payload.VectorStoreID,
-		)
-		if errors.Is(err, retriever.ErrVectorStoreForbidden) ||
-			errors.Is(err, retriever.ErrVectorStoreNotFound) {
-			logger.Errorf(ctx, "KB delete task aborted: %v (tenant=%d, kb=%s)", err, payload.TenantID, payload.KnowledgeBaseID)
-			return asynq.SkipRetry
-		}
-		if err != nil {
-			// Transient failures — store temporarily unavailable, request
-			// cancellation during resolution, or other retryable errors —
-			// must not fall through and report success while embeddings remain.
-			logger.Errorf(ctx, "KB delete task deferred: %v (tenant=%d, kb=%s)", err, payload.TenantID, payload.KnowledgeBaseID)
-			return err
-		} else {
-			// Group knowledge by embedding model and type
-			type groupKey struct {
-				EmbeddingModelID string
-				Type             string
-			}
-			embeddingGroups := make(map[groupKey][]string)
-			for _, knowledge := range knowledgeList {
-				key := groupKey{EmbeddingModelID: knowledge.EmbeddingModelID, Type: knowledge.Type}
-				embeddingGroups[key] = append(embeddingGroups[key], knowledge.ID)
-			}
-
-			for key, knowledgeGroup := range embeddingGroups {
-				if key.EmbeddingModelID == "" {
-					continue
-				}
-				embeddingModel, err := s.modelService.GetEmbeddingModel(ctx, key.EmbeddingModelID)
-				if err != nil {
-					return fmt.Errorf("load embedding model for KB cleanup: %w", err)
-				}
-				if err := retrieveEngine.DeleteByKnowledgeIDList(ctx, knowledgeGroup, embeddingModel.GetDimensions(), key.Type); err != nil {
-					return fmt.Errorf("delete KB embeddings: %w", err)
-				}
-			}
-		}
 
 		// Collect image URLs and catalog bindings before physical deletion and
 		// chunk cleanup. Propagate transient DB errors so retries do not skip
@@ -1528,6 +1594,9 @@ func (s *knowledgeBaseService) CopyKnowledgeBase(ctx context.Context,
 		if err := access.RequireKBTransfer(ctx, sourceKB, reserved, access.KBTransferClone); err != nil {
 			return nil, nil, err
 		}
+		if err := s.validateKBBindings(ctx, tenantID, sourceKB); err != nil {
+			return nil, nil, err
+		}
 		var faqConfig *types.FAQConfig
 		if sourceKB.FAQConfig != nil {
 			cfg := *sourceKB.FAQConfig
@@ -1590,6 +1659,9 @@ func (s *knowledgeBaseService) DuplicateKnowledgeBase(
 	sourceKB, err := s.repo.GetKnowledgeBaseByIDAndTenant(ctx, srcKB, tenantID)
 	if err != nil {
 		logger.Errorf(ctx, "Get source knowledge base failed: %v", err)
+		return nil, err
+	}
+	if err := s.validateKBBindings(ctx, tenantID, sourceKB); err != nil {
 		return nil, err
 	}
 	sourceKB.EnsureDefaults()

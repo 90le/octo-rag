@@ -55,8 +55,8 @@ async function load() {
   loading.value = true
   try {
     const response = await listStorageBackends()
-    backends.value = (response.data || []).filter(item => item.status === 'active')
-    defaultID.value = response.default_storage_backend_id || ''
+    backends.value = (response.data || []).filter(item => item.status === 'active' && ['local', 's3'].includes(item.provider))
+    defaultID.value = backends.value.find(item => item.id === response.default_storage_backend_id)?.id || ''
     if (!localID.value) localID.value = defaultID.value || backends.value[0]?.id || ''
     if (localID.value) handleChange()
   } finally { loading.value = false }
