@@ -8,10 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ks3sdklib/aws-sdk-go/aws/awserr"
 	"github.com/stretchr/testify/require"
-	"github.com/tencentyun/cos-go-sdk-v5"
 
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/utils"
 )
 
@@ -46,27 +45,6 @@ func TestObjectStorageHTTPClientKeepsTheSSRFGuard(t *testing.T) {
 	require.NotNil(t, client.CheckRedirect)
 }
 
-func TestCOSHTTPClientHasNoWholeRequestTimeout(t *testing.T) {
-	client := newCOSHTTPClient("id", "key")
-
-	require.Zero(t, client.Timeout)
-	auth, ok := client.Transport.(*cos.AuthorizationTransport)
-	require.True(t, ok, "COS signing must stay the outermost transport")
-	guard, ok := auth.Transport.(*utils.SSRFValidatingRoundTripper)
-	require.True(t, ok, "the SSRF guard must stay underneath the signer")
-	base, ok := guard.Base.(*http.Transport)
-	require.True(t, ok)
-	require.Equal(t, objectStorageResponseHeaderTimeout, base.ResponseHeaderTimeout)
-}
-
-func TestOBSClientHasNoWholeRequestTimeout(t *testing.T) {
-	options := obsS3Options("obs.cn-north-4.myhuaweicloud.com", "cn-north-4", "ak", "sk")
-
-	client, ok := options.HTTPClient.(*http.Client)
-	require.True(t, ok)
-	require.Zero(t, client.Timeout)
-}
-
 func TestS3ClientHasNoWholeRequestTimeout(t *testing.T) {
 	svc, err := newS3Client("", "ak", "sk", "bucket", "us-east-1", "", false)
 	require.NoError(t, err)
@@ -74,28 +52,6 @@ func TestS3ClientHasNoWholeRequestTimeout(t *testing.T) {
 	client, ok := svc.client.Options().HTTPClient.(*http.Client)
 	require.True(t, ok)
 	require.Zero(t, client.Timeout)
-}
-
-func TestKS3ClientHasNoWholeRequestTimeout(t *testing.T) {
-	// The endpoint check resolves the host unless it is whitelisted; keep the
-	// test off the network.
-	t.Setenv("SSRF_WHITELIST", "ks3-cn-beijing.ksyuncs.com")
-	utils.ResetSSRFWhitelistForTest()
-	t.Cleanup(utils.ResetSSRFWhitelistForTest)
-	client, err := newKS3Client("https://ks3-cn-beijing.ksyuncs.com", "cn-beijing", "ak", "sk")
-	require.NoError(t, err)
-
-	require.Zero(t, client.Config.HTTPClient.Timeout)
-}
-
-func TestOSSClientHasNoWholeRequestTimeout(t *testing.T) {
-	t.Setenv("SSRF_WHITELIST", "oss-cn-hangzhou.aliyuncs.com")
-	utils.ResetSSRFWhitelistForTest()
-	t.Cleanup(utils.ResetSSRFWhitelistForTest)
-	client, err := newOSSClient("https://oss-cn-hangzhou.aliyuncs.com", "cn-hangzhou", "ak", "sk")
-	require.NoError(t, err)
-	require.NotNil(t, client)
-	require.Zero(t, objectStorageHTTPClient().Timeout)
 }
 
 func TestObjectStorageTransferContextAddsFallbackDeadline(t *testing.T) {
@@ -125,12 +81,38 @@ func TestObjectStorageBoundReaderCancelsOnClose(t *testing.T) {
 	require.ErrorIs(t, ctx.Err(), context.Canceled)
 }
 
-func TestKS3BucketMissingDetection(t *testing.T) {
-	require.True(t, isKS3BucketMissing(awserr.NewRequestFailure(
-		awserr.New("NoSuchBucket", "missing", nil), http.StatusNotFound, "req")))
-	require.True(t, isKS3BucketMissing(awserr.NewRequestFailure(
-		awserr.New("NotFound", "missing", nil), http.StatusNotFound, "req")))
-	require.False(t, isKS3BucketMissing(awserr.NewRequestFailure(
-		awserr.New("AccessDenied", "denied", nil), http.StatusForbidden, "req")))
-	require.False(t, isKS3BucketMissing(context.DeadlineExceeded))
+func TestRetiredProvidersCannotCreateFileServices(t *testing.T) {
+	for _, provider := range []string{"minio", "cos", "tos", "oss", "obs", "ks3"} {
+		svc, resolved, err := NewFileServiceFromStorageConfig(provider, nil, "")
+		require.ErrorContains(t, err, "unsupported storage provider")
+		require.Equal(t, provider, resolved)
+		require.Nil(t, svc)
+		t.Setenv("STORAGE_TYPE", provider)
+		require.Nil(t, types.StorageBackendFromEnvironment(1))
+		require.Nil(t, types.StorageBackendFromLegacy(1, provider, &types.StorageEngineConfig{}))
+		require.Error(t, (types.StorageBackendConfig{}).ValidateForProvider(provider))
+	}
+}
+
+// Record the first S3 request without opening a network connection.
+type capturingRoundTripper struct {
+	host string
+	path string
+}
+
+// RoundTrip records the S3 destination and returns a successful test response.
+func (c *capturingRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if c.host == "" {
+		c.host = req.URL.Host
+		c.path = req.URL.Path
+	}
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Etag": []string{`"test"`}},
+		Body:       io.NopCloser(strings.NewReader("")),
+		Request:    req,
+		Proto:      "HTTP/1.1",
+		ProtoMajor: 1,
+		ProtoMinor: 1,
+	}, nil
 }

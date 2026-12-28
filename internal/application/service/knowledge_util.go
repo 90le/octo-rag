@@ -17,6 +17,7 @@ import (
 	werrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/infrastructure/docparser"
 	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/storageallowlist"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	secutils "github.com/Tencent/WeKnora/internal/utils"
@@ -96,8 +97,8 @@ func readMultipartFileContent(file *multipart.FileHeader) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = f.Close() }()
-	return io.ReadAll(f)
+	data, readErr := io.ReadAll(f)
+	return data, errors.Join(readErr, f.Close())
 }
 
 // ValidateJSONUploadContent rejects malformed .json uploads before they are
@@ -133,7 +134,11 @@ func calculateFileHash(file *multipart.FileHeader) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
+	defer func() {
+		if err := f.Close(); err != nil {
+			logger.Warnf(context.Background(), "Failed to close upload after hashing: %v", err)
+		}
+	}()
 
 	h := md5.New()
 	if _, err := io.Copy(h, f); err != nil {
@@ -149,10 +154,8 @@ func calculateFileHash(file *multipart.FileHeader) (string, error) {
 }
 
 func calculateStr(strList ...string) string {
-	h := md5.New()
-	input := strings.Join(strList, "")
-	h.Write([]byte(input))
-	return hex.EncodeToString(h.Sum(nil))
+	digest := md5.Sum([]byte(strings.Join(strList, "")))
+	return hex.EncodeToString(digest[:])
 }
 
 func (s *knowledgeService) getVLMConfig(ctx context.Context, kb *types.KnowledgeBase) (*types.DocParserVLMConfig, error) {
@@ -211,86 +214,16 @@ func (s *knowledgeService) buildStorageConfig(ctx context.Context, kb *types.Kno
 		provider = "local"
 	}
 
-	// Backward compatibility: if legacy cos_config has full params for the chosen provider, use them.
-	// Note: legacy StorageConfig predates tos/s3/oss/ks3, so those providers always
-	// resolve via the tenant-merge path below. Listing them here keeps the fall-through
-	// intentional (instead of an unrecognised provider silently sliding past the switch).
-	// See issue #1117: provider enum was missing tos/s3/oss in this switch.
-	sc := &kb.StorageConfig
-	hasKBFull := false
-	switch provider {
-	case "cos":
-		hasKBFull = sc.SecretID != "" && sc.BucketName != ""
-	case "minio":
-		hasKBFull = sc.BucketName != ""
-	case "local", "tos", "s3", "oss", "ks3", "obs":
-		hasKBFull = false
-	}
-
-	if hasKBFull {
-		logger.Infof(ctx, "[storage] buildStorageConfig use legacy kb config: kb=%s provider=%s bucket=%s path_prefix=%s",
-			kb.ID, provider, sc.BucketName, sc.PathPrefix)
-		return &types.DocParserStorageConfig{
-			Provider:        strings.ToUpper(provider),
-			Region:          sc.Region,
-			BucketName:      sc.BucketName,
-			AccessKeyID:     sc.SecretID,
-			SecretAccessKey: sc.SecretKey,
-			AppID:           sc.AppID,
-			PathPrefix:      sc.PathPrefix,
-		}
-	}
-
 	// Merge from tenant's StorageEngineConfig.
 	var out types.DocParserStorageConfig
 	out.Provider = strings.ToUpper(provider)
 
 	if tenant != nil && tenant.StorageEngineConfig != nil {
 		sec := tenant.StorageEngineConfig
-		if sec.DefaultProvider != "" && provider == "" {
-			provider = strings.ToLower(strings.TrimSpace(sec.DefaultProvider))
-			out.Provider = strings.ToUpper(provider)
-		}
-		// Provider list must match types.StorageEngineConfig + ParseProviderScheme.
-		// Missing a case here causes DocParserStorageConfig to be returned with only
-		// Provider set — bucket/endpoint/credentials are silently dropped, and the
-		// docreader then fails or fetches from the wrong location. See issue #1117.
 		switch provider {
 		case "local":
 			if sec.Local != nil {
 				out.PathPrefix = sec.Local.PathPrefix
-			}
-		case "minio":
-			if sec.MinIO != nil {
-				out.BucketName = sec.MinIO.BucketName
-				out.PathPrefix = sec.MinIO.PathPrefix
-				if sec.MinIO.Mode == "remote" {
-					out.Endpoint = sec.MinIO.Endpoint
-					out.AccessKeyID = sec.MinIO.AccessKeyID
-					out.SecretAccessKey = sec.MinIO.SecretAccessKey
-				} else {
-					out.Endpoint = os.Getenv("MINIO_ENDPOINT")
-					out.AccessKeyID = os.Getenv("MINIO_ACCESS_KEY_ID")
-					out.SecretAccessKey = os.Getenv("MINIO_SECRET_ACCESS_KEY")
-				}
-			}
-		case "cos":
-			if sec.COS != nil {
-				out.Region = sec.COS.Region
-				out.BucketName = sec.COS.BucketName
-				out.AccessKeyID = sec.COS.SecretID
-				out.SecretAccessKey = sec.COS.SecretKey
-				out.AppID = sec.COS.AppID
-				out.PathPrefix = sec.COS.PathPrefix
-			}
-		case "tos":
-			if sec.TOS != nil {
-				out.Endpoint = sec.TOS.Endpoint
-				out.Region = sec.TOS.Region
-				out.AccessKeyID = sec.TOS.AccessKey
-				out.SecretAccessKey = sec.TOS.SecretKey
-				out.BucketName = sec.TOS.BucketName
-				out.PathPrefix = sec.TOS.PathPrefix
 			}
 		case "s3":
 			if sec.S3 != nil {
@@ -300,33 +233,6 @@ func (s *knowledgeService) buildStorageConfig(ctx context.Context, kb *types.Kno
 				out.SecretAccessKey = sec.S3.SecretKey
 				out.BucketName = sec.S3.BucketName
 				out.PathPrefix = sec.S3.PathPrefix
-			}
-		case "oss":
-			if sec.OSS != nil {
-				out.Endpoint = sec.OSS.Endpoint
-				out.Region = sec.OSS.Region
-				out.AccessKeyID = sec.OSS.AccessKey
-				out.SecretAccessKey = sec.OSS.SecretKey
-				out.BucketName = sec.OSS.BucketName
-				out.PathPrefix = sec.OSS.PathPrefix
-			}
-		case "ks3":
-			if sec.KS3 != nil {
-				out.Endpoint = sec.KS3.Endpoint
-				out.Region = sec.KS3.Region
-				out.AccessKeyID = sec.KS3.AccessKey
-				out.SecretAccessKey = sec.KS3.SecretKey
-				out.BucketName = sec.KS3.BucketName
-				out.PathPrefix = sec.KS3.PathPrefix
-			}
-		case "obs":
-			if sec.OBS != nil {
-				out.Endpoint = sec.OBS.Endpoint
-				out.Region = sec.OBS.Region
-				out.AccessKeyID = sec.OBS.AccessKey
-				out.SecretAccessKey = sec.OBS.SecretKey
-				out.BucketName = sec.OBS.BucketName
-				out.PathPrefix = sec.OBS.PathPrefix
 			}
 		}
 	}
@@ -359,12 +265,19 @@ func (s *knowledgeService) resolveFileService(ctx context.Context, kb *types.Kno
 		}
 		if err != nil {
 			logger.Errorf(ctx, "Failed to resolve storage backend for kb=%s: %v", kb.ID, err)
+			if errors.Is(err, errUnsupportedStorageProvider) || (resolvedProvider != "" && !storageallowlist.IsSupported(resolvedProvider)) {
+				return errorFileService{err: err}
+			}
 		}
 	}
 	if provider == "" && tenant != nil && tenant.StorageEngineConfig != nil {
 		provider = strings.ToLower(strings.TrimSpace(tenant.StorageEngineConfig.DefaultProvider))
 	}
 
+	// An old binding must never send writes to the global backend.
+	if provider != "" && !storageallowlist.IsSupported(provider) {
+		return errorFileService{err: fmt.Errorf("unsupported storage provider: %s", provider)}
+	}
 	if provider == "" || tenant == nil || !tenantHasProviderConfig(tenant.StorageEngineConfig, provider) {
 		logger.Infof(ctx, "[storage] resolveFileService fallback default: kb=%s provider=%q tenant_cfg=%v",
 			kb.ID, provider, tenant != nil && tenant.StorageEngineConfig != nil)
@@ -390,20 +303,29 @@ type errorFileService struct {
 	err error
 }
 
+// CheckConnectivity reports the original backend resolution failure.
 func (e errorFileService) CheckConnectivity(context.Context) error { return e.err }
 
+// SaveFile rejects uploads to an unresolved backend.
 func (e errorFileService) SaveFile(context.Context, *multipart.FileHeader, uint64, string) (string, error) {
 	return "", e.err
 }
 
+// SaveBytes refuses to store data on an unrelated fallback backend.
 func (e errorFileService) SaveBytes(context.Context, []byte, uint64, string, bool) (string, error) {
 	return "", e.err
 }
 
+// GetFile rejects reads when the configured backend is unavailable.
 func (e errorFileService) GetFile(context.Context, string) (io.ReadCloser, error) { return nil, e.err }
-func (e errorFileService) GetFileURL(context.Context, string) (string, error)     { return "", e.err }
-func (e errorFileService) DeleteFile(context.Context, string) error               { return e.err }
 
+// GetFileURL refuses to sign a URL for an unresolved backend.
+func (e errorFileService) GetFileURL(context.Context, string) (string, error) { return "", e.err }
+
+// DeleteFile prevents deletion through an unrelated backend.
+func (e errorFileService) DeleteFile(context.Context, string) error { return e.err }
+
+// CopyFile rejects copies to an unresolved destination.
 func (e errorFileService) CopyFile(context.Context, string, uint64, string) (string, error) {
 	return "", e.err
 }
@@ -683,6 +605,7 @@ func (s *knowledgeService) guardFileServiceProviderMismatch(
 	return svc
 }
 
+// IsImageType reports whether the extension represents a supported image.
 func IsImageType(fileType string) bool {
 	switch strings.ToLower(fileType) {
 	case "jpg", "jpeg", "png", "gif", "webp", "bmp", "svg", "tiff":
@@ -729,7 +652,11 @@ func downloadFileFromURL(ctx context.Context, fileURL string, payloadFileName, p
 	if err != nil {
 		return nil, fmt.Errorf("failed to download file from URL: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() {
+		if err := resp.Body.Close(); err != nil {
+			logger.Warnf(ctx, "Failed to close download response: %v", err)
+		}
+	}()
 
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("remote server returned status %d", resp.StatusCode)
@@ -765,8 +692,7 @@ func downloadFileFromURL(ctx context.Context, fileURL string, payloadFileName, p
 
 	limiter := &io.LimitedReader{R: resp.Body, N: maxFileURLSize + 1}
 	written, err := io.Copy(tmpFile, limiter)
-	tmpFile.Close()
-	if err != nil {
+	if err = errors.Join(err, tmpFile.Close()); err != nil {
 		return nil, fmt.Errorf("failed to write temp file: %w", err)
 	}
 	if written > maxFileURLSize {

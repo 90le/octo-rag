@@ -19,10 +19,10 @@ checksum() {
     fi
 }
 
-# Supply two deterministic stand-ins for downloaded archives. This test verifies
+# Supply a deterministic stand-in for the downloaded archive. This test verifies
 # the packager's integrity gate, not Go's module download implementation.
 export LICENSE_TEST_CACHE="${fixture}/module cache"
-for pin in 'github.com/go-sql-driver/mysql v1.10.0' 'github.com/shoenig/go-m1cpu v0.1.6'; do
+for pin in 'github.com/shoenig/go-m1cpu v0.1.6'; do
     read -r module version <<< "${pin}"
     cache_dir="${LICENSE_TEST_CACHE}/cache/download/${module}/@v"
     mkdir -p "${cache_dir}"
@@ -45,7 +45,7 @@ export PATH="${fixture}/bin:${PATH}"
 
 bash "${fixture}/scripts/check-license-bundle.sh"
 bash "${fixture}/scripts/copy-licenses.sh" "${fixture}/release with spaces"
-for pin in 'mysql v1.10.0' 'go-m1cpu v0.1.6'; do
+for pin in 'go-m1cpu v0.1.6'; do
     read -r name version <<< "${pin}"
     test -s "${fixture}/release with spaces/licenses/sources/${name}-${version}.zip"
 done
@@ -69,13 +69,13 @@ if LICENSE_TEST_DOWNLOAD_FAILURE=1 bash "${fixture}/scripts/copy-licenses.sh" "$
 fi
 test ! -e "${fixture}/failed download"
 
-printf 'tampered source\n' > "${LICENSE_TEST_CACHE}/cache/download/github.com/go-sql-driver/mysql/@v/v1.10.0.zip"
+printf 'tampered source\n' > "${LICENSE_TEST_CACHE}/cache/download/github.com/shoenig/go-m1cpu/@v/v0.1.6.zip"
 if bash "${fixture}/scripts/copy-licenses.sh" "${fixture}/corrupt release" > "${fixture}/corrupt.log" 2>&1; then
     echo 'Packaging accepted a mismatched source checksum' >&2; exit 1
 fi
 test ! -e "${fixture}/corrupt release"
 
-printf 'github.com/go-sql-driver/mysql v0.0.0\n' > "${fixture}/go.mod"
+printf 'github.com/shoenig/go-m1cpu v0.0.0\n' > "${fixture}/go.mod"
 if bash "${fixture}/scripts/check-license-bundle.sh" > "${fixture}/version.log" 2>&1; then
     echo 'Notice validation accepted a stale module version' >&2; exit 1
 fi

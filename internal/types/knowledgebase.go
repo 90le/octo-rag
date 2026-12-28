@@ -12,10 +12,12 @@ import (
 
 const storageBackendScheme = "storage://"
 
+// BuildStorageBackendPath wraps a provider path with its backend identity.
 func BuildStorageBackendPath(backendID, providerPath string) string {
 	return storageBackendScheme + strings.TrimSpace(backendID) + "/" + providerPath
 }
 
+// ParseStorageBackendPath splits a backend-scoped path into its ID and provider path.
 func ParseStorageBackendPath(path string) (backendID, providerPath string, ok bool) {
 	return utils.SplitStorageBackendPath(path)
 }
@@ -376,13 +378,15 @@ func normalizeParserFileType(fileType string) string {
 // StorageProviderConfig stores the KB-level storage provider selection.
 // Credentials are managed at the tenant level (StorageEngineConfig).
 type StorageProviderConfig struct {
-	Provider string `yaml:"provider" json:"provider"` // "local", "minio", "cos", "tos", "s3", "oss", "ks3", "obs"
+	Provider string `yaml:"provider" json:"provider"` // "local" or "s3" for new bindings
 }
 
+// Value serializes the configuration for database storage.
 func (c StorageProviderConfig) Value() (driver.Value, error) {
 	return json.Marshal(c)
 }
 
+// Scan loads the configuration from a database value.
 func (c *StorageProviderConfig) Scan(value interface{}) error {
 	if value == nil {
 		return nil
@@ -394,8 +398,9 @@ func (c *StorageProviderConfig) Scan(value interface{}) error {
 	return json.Unmarshal(b, c)
 }
 
-// Deprecated: StorageConfig is the legacy COS configuration stored in the cos_config column.
-// New code should use StorageProviderConfig. Kept for backward compatibility with old data.
+// StorageConfig preserves legacy storage settings in the cos_config column.
+//
+// Deprecated: Use StorageProviderConfig for new bindings.
 type StorageConfig struct {
 	// Secret ID (COS) / Access Key ID (S3, MinIO)
 	SecretID string `yaml:"secret_id"   json:"secret_id"`
@@ -419,10 +424,12 @@ type StorageConfig struct {
 	ForcePathStyle bool `yaml:"force_path_style" json:"force_path_style,omitempty"`
 }
 
+// Value serializes the configuration for database storage.
 func (c StorageConfig) Value() (driver.Value, error) {
 	return json.Marshal(c)
 }
 
+// Scan loads the configuration from a database value.
 func (c *StorageConfig) Scan(value interface{}) error {
 	if value == nil {
 		return nil
@@ -515,8 +522,7 @@ func (kb *KnowledgeBase) SharesStorageBackendWith(other *KnowledgeBase, defaultB
 
 // InferStorageFromFilePath deduces the storage provider from a file path format.
 // Used as a safety fallback when the KB's configured provider doesn't match the data.
-// Supports provider:// scheme (local://, minio://, cos://, tos://),
-// unified /files/{provider}/... format, and legacy formats.
+// Identify historical schemes too so they cannot be mistaken for local paths.
 func InferStorageFromFilePath(filePath string) string {
 	// Provider scheme format: provider://...
 	if p := ParseProviderScheme(filePath); p != "" {

@@ -160,28 +160,19 @@ func TestRewriteStorageURLs_LocalUsesPresignedAPI(t *testing.T) {
 }
 
 func TestRewriteStorageURLs_COSPathNotSignedAsLocalKey(t *testing.T) {
-	// Without real COS credentials, GetFileURL may fail; ensure we never embed
-	// local:// as a COS object key when rewriting fails.
-	tenant := &types.Tenant{
-		StorageEngineConfig: &types.StorageEngineConfig{
-			DefaultProvider: "cos",
-			COS: &types.COSEngineConfig{
-				SecretID:   "id",
-				SecretKey:  "key",
-				BucketName: "test-bucket",
-				Region:     "ap-shanghai",
-				PathPrefix: "weknora",
-			},
-		},
-	}
-	path := "cos://test-bucket/ap-shanghai/weknora/10000/exports/abc.png"
-	svc := resolveIMFileServiceForPath(tenant, path, nil)
-	require.NotNil(t, svc)
-
-	in := "![img](" + path + ")"
-	out := rewriteStorageURLs(context.Background(), in, newIMFileServiceResolver(tenant, nil))
-	if out != in {
-		assert.False(t, strings.Contains(out, "local%3A"), "COS URL must not treat local:// as object key")
+	t.Setenv("APP_EXTERNAL_URL", "https://storage.example")
+	tenant := &types.Tenant{StorageEngineConfig: &types.StorageEngineConfig{
+		DefaultProvider: "local",
+		Local:           &types.LocalEngineConfig{},
+		COS:             &types.COSEngineConfig{SecretID: "id", SecretKey: "key", BucketName: "test-bucket", Region: "ap-shanghai"},
+	}}
+	for _, path := range []string{"cos://test-bucket/ap-shanghai/weknora/10000/exports/abc.png", "s3://test-bucket/weknora/10000/exports/abc.png"} {
+		t.Run(path, func(t *testing.T) {
+			require.Nil(t, resolveIMFileServiceForPath(tenant, path, nil))
+			in := "![img](" + path + ")"
+			out := rewriteStorageURLs(t.Context(), in, newIMFileServiceResolver(tenant, nil))
+			require.Equal(t, in, out)
+		})
 	}
 }
 

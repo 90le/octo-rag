@@ -6,17 +6,18 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestRetrieverEngineMappingIncludesTencentVectorDBHybridCapabilities(t *testing.T) {
+func TestRetrieverEngineMappingHybridCapabilities(t *testing.T) {
 	mapping := GetRetrieverEngineMapping()
-
-	assert.Contains(t, mapping["tencent_vectordb"], RetrieverEngineParams{
-		RetrieverType:       KeywordsRetrieverType,
-		RetrieverEngineType: TencentVectorDBRetrieverEngineType,
-	})
-	assert.Contains(t, mapping["tencent_vectordb"], RetrieverEngineParams{
-		RetrieverType:       VectorRetrieverType,
-		RetrieverEngineType: TencentVectorDBRetrieverEngineType,
-	})
+	assert.Len(t, mapping, 3)
+	for driver, kind := range map[string]RetrieverEngineType{
+		"postgres": PostgresRetrieverEngineType, "sqlite": SQLiteRetrieverEngineType, "milvus": MilvusRetrieverEngineType,
+	} {
+		assert.ElementsMatch(t, []RetrieverEngineParams{
+			{RetrieverType: KeywordsRetrieverType, RetrieverEngineType: kind},
+			{RetrieverType: VectorRetrieverType, RetrieverEngineType: kind},
+		}, mapping[driver], driver)
+	}
+	assert.NotContains(t, mapping, "tencent_vectordb")
 }
 
 func TestResolveMinerUParseMethod(t *testing.T) {
@@ -54,4 +55,15 @@ func TestParserEngineConfigToOverridesMapResolvesMinerUParseMethod(t *testing.T)
 
 	legacy := (&ParserEngineConfig{MinerUEnableOCR: &falseValue}).ToOverridesMap()
 	assert.Equal(t, MinerUParseMethodText, legacy["mineru_parse_method"])
+}
+
+func TestValidateRetrieveDrivers(t *testing.T) {
+	for _, raw := range []string{"", "postgres", "sqlite", "milvus", " qdrant, postgres ,postgres"} {
+		assert.NoError(t, ValidateRetrieveDrivers(raw))
+	}
+	for _, raw := range []string{"qdrant", "opensearch,doris", " , ", "unknown"} {
+		err := ValidateRetrieveDrivers(raw)
+		assert.ErrorContains(t, err, raw)
+		assert.ErrorContains(t, err, "postgres, milvus, sqlite")
+	}
 }

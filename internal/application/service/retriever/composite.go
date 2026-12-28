@@ -90,11 +90,17 @@ func NewCompositeRetrieveEngine(
 	registry interfaces.RetrieveEngineRegistry,
 	engineParams []types.RetrieverEngineParams,
 ) (*CompositeRetrieveEngine, error) {
+	if len(engineParams) == 0 {
+		return nil, errors.New("no retrieval engines configured; check RETRIEVE_DRIVER and workspace settings")
+	}
 	engineInfos := make(map[types.RetrieverEngineType]*engineInfo)
 	for _, engineParam := range engineParams {
 		repo, err := registry.GetRetrieveEngineService(engineParam.RetrieverEngineType)
 		if err != nil {
 			return nil, err
+		}
+		if repo == nil {
+			return nil, fmt.Errorf("retrieval engine %s unavailable", engineParam.RetrieverEngineType)
 		}
 		if !slices.Contains(repo.Support(), engineParam.RetrieverType) {
 			return nil, fmt.Errorf("retrieval engine %s does not support retriever type: %s",
@@ -109,6 +115,9 @@ func NewCompositeRetrieveEngine(
 			retrieveEngine: repo,
 			retrieverType:  []types.RetrieverType{engineParam.RetrieverType},
 		}
+	}
+	if len(engineInfos) == 0 {
+		return nil, errors.New("no retrieval engines resolved")
 	}
 	return &CompositeRetrieveEngine{engineInfos: slices.Collect(maps.Values(engineInfos))}, nil
 }

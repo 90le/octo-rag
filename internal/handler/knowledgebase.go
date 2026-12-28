@@ -1463,8 +1463,13 @@ func (h *KnowledgeBaseHandler) DeleteKnowledgeBase(c *gin.Context) {
 			_ = c.Error(apperrors.NewConflictError("知识库仍被 Octo 群或子区查询绑定或授权维护；请先解绑并撤销维护授权，再删除。"))
 			return
 		}
+		var appErr *apperrors.AppError
+		if stderrors.As(err, &appErr) {
+			_ = c.Error(appErr)
+			return
+		}
 		logger.ErrorWithFields(ctx, err, nil)
-		c.Error(apperrors.NewInternalServerError(err.Error()))
+		_ = c.Error(apperrors.NewInternalServerError("Failed to delete knowledge base"))
 		return
 	}
 

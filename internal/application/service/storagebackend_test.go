@@ -32,7 +32,7 @@ func TestStorageBackendResolverScopesPathsAndTenant(t *testing.T) {
 	assert.Contains(t, path, "storage://"+backend.ID+"/local://")
 	reader, err := svc.GetFile(context.Background(), path)
 	require.NoError(t, err)
-	defer reader.Close()
+	defer func() { require.NoError(t, reader.Close()) }()
 	data, err := io.ReadAll(reader)
 	require.NoError(t, err)
 	assert.Equal(t, "scoped", string(data))
@@ -78,4 +78,31 @@ func TestResolveFileServiceFallsBackToEnvWhenWorkspaceHasNoBackend(t *testing.T)
 	require.NoError(t, err)
 	assert.Equal(t, "local", provider)
 	require.NotNil(t, svc)
+}
+
+func TestRetiredStorageBackendCannotBecomeDefaultOrResolve(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+	require.NoError(t, db.AutoMigrate(&types.Tenant{}, &types.StorageBackend{}))
+	repo := repository.NewStorageBackendRepository(db)
+	svc := service.NewStorageBackendService(repo, db)
+	tenant := &types.Tenant{ID: 7, Name: "workspace"}
+	require.NoError(t, db.Create(tenant).Error)
+	for _, provider := range []string{"minio", "cos", "tos", "oss", "obs", "ks3"} {
+		row := &types.StorageBackend{ID: provider, TenantID: tenant.ID, Name: provider, Provider: provider, Status: types.StorageBackendStatusActive}
+		require.NoError(t, repo.Create(t.Context(), row))
+		require.ErrorContains(t, svc.Test(t.Context(), row), "unsupported storage provider")
+		require.ErrorContains(t, svc.SetDefault(t.Context(), tenant.ID, row.ID), "unsupported storage provider")
+		for _, id := range []string{row.ID, ""} {
+			resolved, err := svc.ResolveBackend(t.Context(), tenant, id, provider)
+			require.ErrorContains(t, err, "unsupported storage provider")
+			require.Nil(t, resolved)
+			driver, _, err := svc.ResolveFileService(t.Context(), tenant, id, provider, t.TempDir())
+			require.ErrorContains(t, err, "unsupported storage provider")
+			require.Nil(t, driver)
+		}
+	}
 }

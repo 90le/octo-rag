@@ -37,21 +37,21 @@ func TestValidateConnectionAddrSSRF(t *testing.T) {
 		wantError  bool
 	}{
 		{
-			name:       "elasticsearch private IP blocked",
-			engineType: types.ElasticsearchRetrieverEngineType,
-			config:     types.ConnectionConfig{Addr: "http://10.0.0.5:9200"},
+			name:       "milvus private IP blocked",
+			engineType: types.MilvusRetrieverEngineType,
+			config:     types.ConnectionConfig{Addr: "10.0.0.5:19530"},
 			wantError:  true,
 		},
 		{
-			name:       "elasticsearch whitelisted host allowed",
-			engineType: types.ElasticsearchRetrieverEngineType,
-			config:     types.ConnectionConfig{Addr: "http://vector.allowed.test:9200"},
+			name:       "milvus whitelisted host allowed",
+			engineType: types.MilvusRetrieverEngineType,
+			config:     types.ConnectionConfig{Addr: "vector.allowed.test:19530"},
 			wantError:  false,
 		},
 		{
-			name:       "opensearch loopback blocked",
-			engineType: types.OpenSearchRetrieverEngineType,
-			config:     types.ConnectionConfig{Addr: "http://127.0.0.1:9200"},
+			name:       "milvus loopback blocked",
+			engineType: types.MilvusRetrieverEngineType,
+			config:     types.ConnectionConfig{Addr: "127.0.0.1:19530"},
 			wantError:  true,
 		},
 		{
@@ -59,42 +59,6 @@ func TestValidateConnectionAddrSSRF(t *testing.T) {
 			engineType: types.MilvusRetrieverEngineType,
 			config:     types.ConnectionConfig{},
 			wantError:  false,
-		},
-		{
-			name:       "doris private IP blocked",
-			engineType: types.DorisRetrieverEngineType,
-			config:     types.ConnectionConfig{Addr: "192.168.1.10:9030"},
-			wantError:  true,
-		},
-		{
-			name:       "qdrant host+port private IP blocked",
-			engineType: types.QdrantRetrieverEngineType,
-			config:     types.ConnectionConfig{Host: "10.1.2.3", Port: 6334},
-			wantError:  true,
-		},
-		{
-			name:       "qdrant whitelisted host allowed",
-			engineType: types.QdrantRetrieverEngineType,
-			config:     types.ConnectionConfig{Host: "vector.allowed.test", Port: 6334},
-			wantError:  false,
-		},
-		{
-			name:       "weaviate host ok but grpc_address private IP blocked",
-			engineType: types.WeaviateRetrieverEngineType,
-			config: types.ConnectionConfig{
-				Host:        "vector.allowed.test",
-				GrpcAddress: "10.0.0.9:50051",
-			},
-			wantError: true,
-		},
-		{
-			name:       "weaviate both fields whitelisted allowed",
-			engineType: types.WeaviateRetrieverEngineType,
-			config: types.ConnectionConfig{
-				Host:        "vector.allowed.test",
-				GrpcAddress: "vector.allowed.test:50051",
-			},
-			wantError: false,
 		},
 		{
 			name:       "sqlite skipped (no remote address)",
@@ -133,11 +97,11 @@ func TestValidateConnectionAddrSSRF(t *testing.T) {
 // trust is host-granular). If this ever changes, the bundled-service defaults
 // in docker-compose would silently break, so the decision is asserted here.
 func TestValidateConnectionAddrSSRF_WhitelistSkipsPortBlock(t *testing.T) {
-	withSSRFWhitelist(t, "qdrant")
+	withSSRFWhitelist(t, "milvus")
 	// 6379 (redis) is on the blocklist, but a whitelisted host skips all
 	// checks including the port block.
-	err := validateConnectionAddrSSRF(types.QdrantRetrieverEngineType,
-		types.ConnectionConfig{Host: "qdrant", Port: 6379})
+	err := validateConnectionAddrSSRF(types.MilvusRetrieverEngineType,
+		types.ConnectionConfig{Addr: "milvus:6379"})
 	require.NoError(t, err)
 }
 
@@ -197,9 +161,9 @@ func TestTestRawConnection_Rejections(t *testing.T) {
 			config:     types.ConnectionConfig{},
 		},
 		{
-			name:       "elasticsearch private IP rejected by SSRF",
-			engineType: types.ElasticsearchRetrieverEngineType,
-			config:     types.ConnectionConfig{Addr: "http://10.0.0.5:9200"},
+			name:       "milvus private IP rejected by SSRF",
+			engineType: types.MilvusRetrieverEngineType,
+			config:     types.ConnectionConfig{Addr: "10.0.0.5:19530"},
 		},
 	}
 
@@ -218,10 +182,10 @@ func TestCreateStore_SSRFRejected(t *testing.T) {
 
 	store := &types.VectorStore{
 		TenantID:   1,
-		Name:       "es-internal",
-		EngineType: types.ElasticsearchRetrieverEngineType,
+		Name:       "milvus-internal",
+		EngineType: types.MilvusRetrieverEngineType,
 		ConnectionConfig: types.ConnectionConfig{
-			Addr: "http://169.254.169.254:9200", // cloud metadata endpoint
+			Addr: "169.254.169.254:19530", // cloud metadata endpoint
 		},
 	}
 

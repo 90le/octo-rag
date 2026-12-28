@@ -185,33 +185,48 @@ func ctxWithTenantStorage(tenantID uint64, defaultProvider string) context.Conte
 }
 
 func TestCreateKnowledgeBase_DefaultStorageProviderFromTenant(t *testing.T) {
+	t.Setenv(storageallowlist.AllowListEnv, "local,s3")
 	repo := newFakeKBRepo()
 	svc := newPR3KBService(repo, &fakeRegistry{registered: map[string]struct{}{}}, &fakeOwnership{})
 
-	kb, err := svc.CreateKnowledgeBase(ctxWithTenantStorage(1, "minio"), &types.KnowledgeBase{Name: "kb"})
+	kb, err := svc.CreateKnowledgeBase(ctxWithTenantStorage(1, "s3"), &types.KnowledgeBase{Name: "kb"})
 	require.NoError(t, err)
-	assert.Equal(t, "minio", kb.GetStorageProvider())
+	assert.Equal(t, "s3", kb.GetStorageProvider())
 
-	kbExplicit, err := svc.CreateKnowledgeBase(ctxWithTenantStorage(1, "minio"), &types.KnowledgeBase{
+	kbExplicit, err := svc.CreateKnowledgeBase(ctxWithTenantStorage(1, "s3"), &types.KnowledgeBase{
 		Name:                  "kb2",
-		StorageProviderConfig: &types.StorageProviderConfig{Provider: "cos"},
+		StorageProviderConfig: &types.StorageProviderConfig{Provider: "local"},
 	})
 	require.NoError(t, err)
-	assert.Equal(t, "cos", kbExplicit.GetStorageProvider())
+	assert.Equal(t, "local", kbExplicit.GetStorageProvider())
 }
 
 func TestCreateKnowledgeBase_DefaultStorageProviderRespectsAllowList(t *testing.T) {
-	t.Setenv(storageallowlist.AllowListEnv, "minio")
+	t.Setenv(storageallowlist.AllowListEnv, "s3")
 	repo := newFakeKBRepo()
 	svc := newPR3KBService(repo, &fakeRegistry{registered: map[string]struct{}{}}, &fakeOwnership{})
 
 	kb, err := svc.CreateKnowledgeBase(ctxWithTenantStorage(1, ""), &types.KnowledgeBase{Name: "kb"})
 	require.NoError(t, err)
-	assert.Equal(t, "minio", kb.GetStorageProvider())
+	assert.Equal(t, "s3", kb.GetStorageProvider())
 
 	kbDisallowedDefault, err := svc.CreateKnowledgeBase(ctxWithTenantStorage(1, "local"), &types.KnowledgeBase{Name: "kb2"})
 	require.NoError(t, err)
-	assert.Equal(t, "minio", kbDisallowedDefault.GetStorageProvider())
+	assert.Equal(t, "s3", kbDisallowedDefault.GetStorageProvider())
+
+	// The default may be replaced, but an explicit retired backend must fail.
+	svc.storageResolver = NewStorageBackendService(nil, nil)
+	for _, provider := range []string{"minio", "cos", "oss", "obs", "tos", "ks3"} {
+		t.Run(provider, func(t *testing.T) {
+			t.Setenv(storageallowlist.AllowListEnv, "s3,"+provider)
+			require.False(t, storageallowlist.IsAllowed(provider))
+			rejected, err := svc.CreateKnowledgeBase(ctxWithTenantStorage(1, "s3"), &types.KnowledgeBase{
+				Name: "retired-" + provider, StorageProviderConfig: &types.StorageProviderConfig{Provider: provider},
+			})
+			require.ErrorContains(t, err, "storage backend is unavailable")
+			require.Nil(t, rejected)
+		})
+	}
 }
 
 // ---------------------------------------------------------------------------

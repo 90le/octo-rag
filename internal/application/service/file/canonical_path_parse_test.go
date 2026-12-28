@@ -1,7 +1,8 @@
 package file
 
 import (
-	"strings"
+	"errors"
+	"path/filepath"
 	"testing"
 )
 
@@ -17,12 +18,12 @@ func TestStorageBackendInnerPath(t *testing.T) {
 		want string
 	}{
 		{"canonical s3 path", "storage://be-1/s3://weknora/data/a.jpg", "s3://weknora/data/a.jpg"},
-		{"canonical minio path", "storage://be-1/minio://weknora/data/a.jpg", "minio://weknora/data/a.jpg"},
+		{"canonical local path", "storage://be-1/local://7/data/a.jpg", "local://7/data/a.jpg"},
 		{"bare provider path unchanged", "s3://weknora/data/a.jpg", "s3://weknora/data/a.jpg"},
 		{
 			"legacy URL unchanged",
-			"https://bucket.cos.region.myqcloud.com/a.jpg",
-			"https://bucket.cos.region.myqcloud.com/a.jpg",
+			"https://bucket.storage.example/a.jpg",
+			"https://bucket.storage.example/a.jpg",
 		},
 		{"resource handle unchanged", "resource://abc123", "resource://abc123"},
 	}
@@ -62,97 +63,28 @@ func TestParseS3FilePathAcceptsCanonicalBackendPath(t *testing.T) {
 	}
 }
 
-func TestParseMinioFilePathAcceptsCanonicalBackendPath(t *testing.T) {
-	svc := &minioFileService{bucketName: "weknora"}
-
-	got, err := svc.parseMinioFilePath("storage://be-1/minio://weknora/data/a.jpg")
-	if err != nil {
-		t.Fatalf("canonical path rejected: %v", err)
-	}
-	if got != "data/a.jpg" {
-		t.Fatalf("object key = %q, want %q", got, "data/a.jpg")
-	}
-
-	if _, err := svc.parseMinioFilePath("minio://weknora/data/a.jpg"); err != nil {
-		t.Fatalf("bare path rejected: %v", err)
+func TestLocalCanonicalPathAndBarePathResolveToSameFile(t *testing.T) {
+	service := &localFileService{baseDir: t.TempDir()}
+	want := filepath.Join(service.baseDir, "7", "data", "a.jpg")
+	for _, path := range []string{"local://7/data/a.jpg", "storage://be-1/local://7/data/a.jpg"} {
+		if got := service.normalizePathForBase(path); got != want {
+			t.Errorf("path %q resolved to %q, want %q", path, got, want)
+		}
 	}
 }
 
-func TestParseOssFilePathAcceptsCanonicalBackendPath(t *testing.T) {
-	bucket, key, err := parseOssFilePath("storage://be-1/oss://weknora/data/a.jpg")
-	if err != nil {
-		t.Fatalf("canonical path rejected: %v", err)
-	}
-	if bucket != "weknora" || key != "data/a.jpg" {
-		t.Fatalf("bucket=%q key=%q, want weknora/data/a.jpg", bucket, key)
-	}
-
-	if _, _, err := parseOssFilePath("oss://weknora/data/a.jpg"); err != nil {
-		t.Fatalf("bare path rejected: %v", err)
-	}
-}
-
-func TestParseKS3FilePathAcceptsCanonicalBackendPath(t *testing.T) {
-	bucket, key, err := parseKS3FilePath("storage://be-1/ks3://weknora/data/a.jpg")
-	if err != nil {
-		t.Fatalf("canonical path rejected: %v", err)
-	}
-	if bucket != "weknora" || key != "data/a.jpg" {
-		t.Fatalf("bucket=%q key=%q, want weknora/data/a.jpg", bucket, key)
-	}
-
-	if _, _, err := parseKS3FilePath("ks3://weknora/data/a.jpg"); err != nil {
-		t.Fatalf("bare path rejected: %v", err)
-	}
-}
-
-func TestParseTOSFilePathAcceptsCanonicalBackendPath(t *testing.T) {
-	bucket, key, err := parseTOSFilePath("storage://be-1/tos://weknora/data/a.jpg")
-	if err != nil {
-		t.Fatalf("canonical path rejected: %v", err)
-	}
-	if bucket != "weknora" || key != "data/a.jpg" {
-		t.Fatalf("bucket=%q key=%q, want weknora/data/a.jpg", bucket, key)
-	}
-
-	if _, _, err := parseTOSFilePath("tos://weknora/data/a.jpg"); err != nil {
-		t.Fatalf("bare path rejected: %v", err)
-	}
-}
-
-func TestParseObsFilePathAcceptsCanonicalBackendPath(t *testing.T) {
-	svc := &obsFileService{bucketName: "weknora"}
-
-	got, err := svc.parseObsFilePath("storage://be-1/obs://weknora/data/a.jpg")
-	if err != nil {
-		t.Fatalf("canonical path rejected: %v", err)
-	}
-	if got != "data/a.jpg" {
-		t.Fatalf("object key = %q, want %q", got, "data/a.jpg")
-	}
-
-	// Without the fix the canonical form silently fell through to the raw
-	// passthrough branch and came back as the "object key" verbatim.
-	got, err = svc.parseObsFilePath("https://bucket.obs.region.mycloud.com/a.jpg")
-	if err != nil || !strings.HasPrefix(got, "https://") {
-		t.Fatalf("legacy URL passthrough broken: key=%q err=%v", got, err)
-	}
-}
-
-func TestParseCosObjectNameAcceptsCanonicalBackendPath(t *testing.T) {
-	svc := &cosFileService{}
-
-	got, err := svc.parseCosObjectName("storage://be-1/cos://bucket/ap-shanghai/data/a.jpg")
-	if err != nil {
-		t.Fatalf("canonical path rejected: %v", err)
-	}
-	if got != "data/a.jpg" {
-		t.Fatalf("object name = %q, want %q", got, "data/a.jpg")
-	}
-
-	// Cross-provider canonical paths must still be rejected, not silently
-	// passed to the legacy-URL branch.
-	if _, err := svc.parseCosObjectName("storage://be-1/s3://weknora/data/a.jpg"); err == nil {
-		t.Fatal("expected error for foreign provider path")
+func TestRetiredSchemesCannotBeUsedAsS3OrLocalPaths(t *testing.T) {
+	s3 := &s3FileService{bucketName: "bucket"}
+	local := NewLocalFileService(t.TempDir(), "")
+	for _, provider := range []string{"cos", "tos", "oss", "obs", "ks3", "minio"} {
+		path := provider + "://bucket/7/data/a.jpg"
+		for _, ref := range []string{path, "storage://be-1/" + path} {
+			if _, err := s3.parseS3FilePath(ref); err == nil {
+				t.Errorf("S3 accepted %q", ref)
+			}
+			if _, err := local.CopyFile(t.Context(), ref, 7, "kb"); !errors.Is(err, ErrCrossBackendCopy) {
+				t.Errorf("local copy of %q: %v", ref, err)
+			}
+		}
 	}
 }

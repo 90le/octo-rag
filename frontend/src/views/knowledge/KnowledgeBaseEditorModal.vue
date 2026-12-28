@@ -790,6 +790,7 @@ const generatedProfileMeta = computed(() => {
   })
 })
 const initialStorageProvider = ref<string>('')
+const initialStorageBackendId = ref('')
 /** Tenant-wide default from Settings → Storage engine (used when creating a KB). */
 const tenantDefaultStorageProvider = ref('local')
 const initialIndexingStrategy = ref<any>(null)
@@ -1300,6 +1301,7 @@ const loadKBData = async (
     // 拉取后端属性注册表，驱动属性面板的动态渲染（编辑模式有 kbId）。
     loadImageAttrSchema(kbId)
     initialStorageProvider.value = formData.value.storageProvider
+    initialStorageBackendId.value = formData.value.storageBackendId
     initialIndexingStrategy.value = { ...formData.value.indexingStrategy }
   } catch (error) {
     if (!isCurrentKBLoad(generation, kbId)) return
@@ -1773,30 +1775,6 @@ const handleSubmit = async () => {
     return
   }
 
-  // 编辑模式下，若已有文件且存储引擎发生了变化，弹窗确认
-  if (
-    editorMode.value === 'edit' &&
-    hasFiles.value &&
-    formData.value &&
-    initialStorageProvider.value &&
-    formData.value.storageProvider !== initialStorageProvider.value
-  ) {
-    const dialog = DialogPlugin.confirm({
-      header: t('common.confirm'),
-      body: t('knowledgeEditor.messages.storageChangeConfirm'),
-      confirmBtn: t('common.confirm'),
-      cancelBtn: t('common.cancel'),
-      onConfirm: () => {
-        dialog.destroy()
-        doSubmit()
-      },
-      onCancel: () => {
-        dialog.destroy()
-      },
-    })
-    return
-  }
-
   doSubmit()
 }
 
@@ -1893,8 +1871,6 @@ const doSubmit = async () => {
         multimodal: {
           enabled: !!data.vlm_config?.enabled
         },
-        storageBackendId: formData.value?.storageBackendId || '',
-        storageProvider: data.storage_provider_config?.provider || data.storage_config?.provider || 'local',
         nodeExtract: {
           enabled: data.extract_config?.enabled || false,
           text: data.extract_config?.text || '',
@@ -1911,6 +1887,15 @@ const doSubmit = async () => {
         }
       }
 
+      const backendId = (data.storage_backend_id || '').trim()
+      const provider = (data.storage_provider_config?.provider || '').trim().toLowerCase()
+      if (!hasFiles.value && (
+        backendId !== initialStorageBackendId.value.trim() ||
+        provider !== initialStorageProvider.value.trim().toLowerCase()
+      )) {
+        config.storageBackendId = backendId
+        config.storageProvider = provider
+      }
       await updateKBConfig(kbId, config)
       MessagePlugin.success(t('knowledgeEditor.messages.updateSuccess'))
 
@@ -1982,6 +1967,7 @@ const resetState = () => {
   formData.value = null
   hasFiles.value = false
   initialStorageProvider.value = ''
+  initialStorageBackendId.value = ''
   tenantDefaultStorageProvider.value = 'local'
   initialIndexingStrategy.value = null
   saving.value = false

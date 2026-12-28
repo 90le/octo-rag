@@ -26,27 +26,32 @@ func (s *envConnectionTestService) TestConnection(
 	return "test-version", nil
 }
 
-func TestQdrantEnvStoreConnectionSettings(t *testing.T) {
-	t.Setenv("RETRIEVE_DRIVER", "qdrant")
-	t.Setenv("QDRANT_HOST", "vectors.example")
-	t.Setenv("QDRANT_PORT", "7443")
+func TestMilvusEnvStoreConnectionSettings(t *testing.T) {
+	t.Setenv("RETRIEVE_DRIVER", "milvus,qdrant")
+	t.Setenv("MILVUS_ADDRESS", "vectors.example:19530")
+	t.Setenv("MILVUS_USERNAME", "tester")
+	t.Setenv("MILVUS_PASSWORD", "secret")
 	t.Setenv("QDRANT_API_KEY", "secret")
-	t.Setenv("QDRANT_USE_TLS", "true")
-
-	svc := &envConnectionTestService{}
-	h := NewVectorStoreHandler(nil, svc)
-	w := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest(http.MethodPost, "/vector-stores/__env_qdrant__/test", nil)
-	c.Params = gin.Params{{Key: "id", Value: "__env_qdrant__"}}
-	c.Set(types.TenantIDContextKey.String(), uint64(1))
-	h.TestStoreByID(c)
-
-	assert.Equal(t, http.StatusOK, w.Code)
-	assert.True(t, svc.called)
-	assert.Equal(t, types.QdrantRetrieverEngineType, svc.engine)
-	assert.Equal(t, types.ConnectionConfig{
-		Host: "vectors.example", Port: 7443, APIKey: "secret", UseTLS: true,
-	}, svc.config)
-	assert.NotContains(t, w.Body.String(), "secret")
+	for _, id := range []string{"__env_milvus__", "__env_qdrant__"} {
+		t.Run(id, func(t *testing.T) {
+			svc := &envConnectionTestService{}
+			h := NewVectorStoreHandler(nil, svc)
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/vector-stores/"+id+"/test", nil)
+			c.Params = gin.Params{{Key: "id", Value: id}}
+			c.Set(types.TenantIDContextKey.String(), uint64(1))
+			h.TestStoreByID(c)
+			assert.NotContains(t, w.Body.String(), "secret")
+			if id == "__env_qdrant__" {
+				assert.Equal(t, http.StatusNotFound, w.Code)
+				assert.False(t, svc.called)
+				return
+			}
+			assert.Equal(t, http.StatusOK, w.Code)
+			assert.True(t, svc.called)
+			assert.Equal(t, types.MilvusRetrieverEngineType, svc.engine)
+			assert.Equal(t, types.ConnectionConfig{Addr: "vectors.example:19530", Username: "tester", Password: "secret"}, svc.config)
+		})
+	}
 }

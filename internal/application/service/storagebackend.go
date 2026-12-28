@@ -11,6 +11,7 @@ import (
 	filesvc "github.com/Tencent/WeKnora/internal/application/service/file"
 	"github.com/Tencent/WeKnora/internal/database/dialect"
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
+	"github.com/Tencent/WeKnora/internal/storageallowlist"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	secutils "github.com/Tencent/WeKnora/internal/utils"
@@ -18,6 +19,9 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+var errUnsupportedStorageProvider = errors.New("unsupported storage provider")
+
+// StorageBackendService manages workspace storage backends and resolves file access.
 type StorageBackendService struct {
 	repo            interfaces.StorageBackendRepository
 	db              *gorm.DB
@@ -50,6 +54,7 @@ func NewStorageBackendServiceWithResources(
 	return NewStorageBackendService(repo, db, catalog)
 }
 
+// Create tests and persists a new workspace storage backend.
 func (s *StorageBackendService) Create(ctx context.Context, backend *types.StorageBackend) error {
 	if err := backend.Validate(); err != nil {
 		return err
@@ -71,6 +76,7 @@ func (s *StorageBackendService) Create(ctx context.Context, backend *types.Stora
 	return nil
 }
 
+// Update updates mutable settings while preserving the storage location.
 func (s *StorageBackendService) Update(ctx context.Context, incoming *types.StorageBackend) error {
 	existing, err := s.repo.GetByID(ctx, incoming.TenantID, incoming.ID)
 	if err != nil {
@@ -129,6 +135,7 @@ func (s *StorageBackendService) Update(ctx context.Context, incoming *types.Stor
 	return s.repo.Update(ctx, incoming)
 }
 
+// Delete removes a backend only when no workspace resources depend on it.
 func (s *StorageBackendService) Delete(ctx context.Context, tenantID uint64, id string) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var backend types.StorageBackend
@@ -175,6 +182,7 @@ func (s *StorageBackendService) Delete(ctx context.Context, tenantID uint64, id 
 	})
 }
 
+// SetDefault selects an active, supported backend for new workspace files.
 func (s *StorageBackendService) SetDefault(ctx context.Context, tenantID uint64, id string) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var backend types.StorageBackend
@@ -188,6 +196,9 @@ func (s *StorageBackendService) SetDefault(ctx context.Context, tenantID uint64,
 			}
 			return err
 		}
+		if !storageallowlist.IsSupported(backend.Provider) {
+			return apperrors.NewBadRequestError(fmt.Sprintf("unsupported storage provider: %s", backend.Provider))
+		}
 		if backend.Status != types.StorageBackendStatusActive {
 			return apperrors.NewBadRequestError("only an active storage backend can be the default")
 		}
@@ -195,6 +206,7 @@ func (s *StorageBackendService) SetDefault(ctx context.Context, tenantID uint64,
 	})
 }
 
+// Test validates a local directory or probes an S3 bucket.
 func (s *StorageBackendService) Test(ctx context.Context, backend *types.StorageBackend) error {
 	if err := backend.Validate(); err != nil {
 		return err
@@ -223,28 +235,8 @@ func (s *StorageBackendService) Test(ctx context.Context, backend *types.Storage
 			return err
 		}
 		return fileService.CheckConnectivity(ctx)
-	case "minio":
-		if c.Mode == "docker" {
-			c.Endpoint = os.Getenv("MINIO_ENDPOINT")
-			c.AccessKeyID = os.Getenv("MINIO_ACCESS_KEY_ID")
-			c.SecretAccessKey = os.Getenv("MINIO_SECRET_ACCESS_KEY")
-			if c.BucketName == "" {
-				c.BucketName = os.Getenv("MINIO_BUCKET_NAME")
-			}
-		}
-		return filesvc.CheckMinioConnectivity(ctx, c.Endpoint, c.AccessKeyID, c.SecretAccessKey, c.BucketName, c.UseSSL)
-	case "cos":
-		return filesvc.CheckCosConnectivity(ctx, c.BucketName, c.Region, c.AccessKeyID, c.SecretAccessKey)
-	case "tos":
-		return filesvc.CheckTosConnectivity(ctx, c.Endpoint, c.Region, c.AccessKeyID, c.SecretAccessKey, c.BucketName)
 	case "s3":
 		return filesvc.CheckS3ConnectivityWithOptions(ctx, c.Endpoint, c.AccessKeyID, c.SecretAccessKey, c.BucketName, c.Region, c.ForcePathStyle)
-	case "oss":
-		return filesvc.CheckOssConnectivity(ctx, c.Endpoint, c.Region, c.AccessKeyID, c.SecretAccessKey, c.BucketName)
-	case "ks3":
-		return filesvc.CheckKS3Connectivity(ctx, c.Endpoint, c.Region, c.AccessKeyID, c.SecretAccessKey, c.BucketName)
-	case "obs":
-		return filesvc.CheckObsConnectivity(ctx, c.Endpoint, c.Region, c.AccessKeyID, c.SecretAccessKey, c.BucketName)
 	default:
 		return fmt.Errorf("unsupported storage provider: %s", backend.Provider)
 	}
@@ -292,6 +284,7 @@ func (s *StorageBackendService) hydrateTenantStorage(ctx context.Context, tenant
 	return &out
 }
 
+// ResolveBackend finds a workspace backend by ID, legacy alias or workspace default.
 func (s *StorageBackendService) ResolveBackend(ctx context.Context, tenant *types.Tenant, backendID, provider string) (*types.StorageBackend, error) {
 	if tenant == nil {
 		return nil, fmt.Errorf("workspace context missing")
@@ -300,6 +293,9 @@ func (s *StorageBackendService) ResolveBackend(ctx context.Context, tenant *type
 	backendID = strings.TrimSpace(backendID)
 	provider = strings.ToLower(strings.TrimSpace(provider))
 	if backendID == "" && provider != "" {
+		if !storageallowlist.IsSupported(provider) {
+			return nil, fmt.Errorf("%w: %s", errUnsupportedStorageProvider, provider)
+		}
 		backend, err := s.repo.FindLegacyAlias(ctx, tenant.ID, provider)
 		if err != nil || backend != nil {
 			return backend, err
@@ -316,6 +312,9 @@ func (s *StorageBackendService) ResolveBackend(ctx context.Context, tenant *type
 		if backend == nil {
 			return nil, fmt.Errorf("storage backend not found")
 		}
+		if !storageallowlist.IsSupported(backend.Provider) {
+			return nil, fmt.Errorf("%w: %s", errUnsupportedStorageProvider, backend.Provider)
+		}
 		if backend.Status != types.StorageBackendStatusActive {
 			return nil, fmt.Errorf("storage backend is not active")
 		}
@@ -324,6 +323,7 @@ func (s *StorageBackendService) ResolveBackend(ctx context.Context, tenant *type
 	return nil, nil
 }
 
+// ResolveFileService binds file operations to the resolved backend and resource catalog.
 func (s *StorageBackendService) ResolveFileService(ctx context.Context, tenant *types.Tenant, backendID, provider, localBaseDir string) (interfaces.FileService, string, error) {
 	if tenant == nil {
 		return nil, "", fmt.Errorf("workspace context missing")
@@ -362,19 +362,15 @@ func (s *StorageBackendService) ResolveFileService(ctx context.Context, tenant *
 }
 
 func validateStorageBackendEndpoint(backend *types.StorageBackend) error {
-	if backend.Provider == "local" || (backend.Provider == "minio" && backend.Config.Mode == "docker") {
+	if backend.Provider == "local" {
 		return nil
 	}
 	endpoint := strings.TrimSpace(backend.Config.Endpoint)
-	if backend.Provider == "cos" || endpoint == "" {
+	if endpoint == "" {
 		return nil
 	}
 	if !strings.Contains(endpoint, "://") {
-		scheme := "https://"
-		if backend.Provider == "minio" && !backend.Config.UseSSL {
-			scheme = "http://"
-		}
-		endpoint = scheme + endpoint
+		endpoint = "https://" + endpoint
 	}
 	if err := secutils.ValidateURLForSSRF(endpoint); err != nil {
 		return apperrors.NewBadRequestError("storage endpoint failed SSRF validation").WithDetails(err.Error())

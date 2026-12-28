@@ -318,3 +318,25 @@ test('skill progress mounts its management panel only in a visible authorized ed
   assert.match(source, /<SettingDrawer\s+v-if="visible && canInstallSkills"/)
   assert.match(source, /<SandboxSkillsPanel\s+v-if="visible && canInstallSkills && showSkillProgress && skillProgressRecord && skillProgressId"/)
 })
+
+test('image storage lists only supported and allowed backends and disables unavailable ones', () => {
+  const capabilities = readFileSync(new URL('./editor/useAgentCapabilitiesAndIntegrations.ts', import.meta.url), 'utf8')
+  const declaration = capabilities.match(/const imageStorageOptions = computed\([\s\S]*?^  \);/m)?.[0]
+  assert.ok(declaration)
+  const options = (engines) => Array.from(runInNewContext(
+    `${declaration}\nimageStorageOptions`,
+    { computed: evaluate => evaluate(), storageEngineStatus: { value: engines }, t: key => key },
+  ), option => [option.value, option.disabled])
+
+  assert.deepEqual(options([]), [])
+  assert.deepEqual(options([
+    ...['minio', 'cos', 'tos', 'oss', 'obs', 'ks3', 'unknown'].map(name => ({ name, allowed: true, available: true })),
+    { name: 'local', allowed: true, available: true },
+    { name: 's3', allowed: true, available: false },
+  ]), [['local', false], ['s3', true]])
+  assert.deepEqual(options([
+    { name: 'local', allowed: false, available: true },
+    { name: 's3', allowed: true, available: true },
+  ]), [['s3', false]])
+  assert.deepEqual(options([{ name: 's3', available: true }]), [])
+})

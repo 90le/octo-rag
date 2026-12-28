@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	filesvc "github.com/Tencent/WeKnora/internal/application/service/file"
+	"github.com/Tencent/WeKnora/internal/application/service/retriever"
+	apperrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/hibiken/asynq"
@@ -614,4 +616,236 @@ func TestDeleteKnowledgePreservesSharedSourceFile(t *testing.T) {
 	rc, err := f.svc.fileSvc.GetFile(f.ctx, sharedSource)
 	require.NoError(t, err, "shared source file still claimed by other-doc must survive DeleteKnowledge")
 	_ = rc.Close()
+}
+
+type deletionIndex struct {
+	interfaces.RetrieveEngineService
+	kind    types.RetrieverEngineType
+	deleted []string
+}
+
+// EngineType reports the backend being cleaned.
+func (d *deletionIndex) EngineType() types.RetrieverEngineType { return d.kind }
+
+// Support reports the capabilities used by the bound composite.
+func (d *deletionIndex) Support() []types.RetrieverType {
+	return []types.RetrieverType{types.VectorRetrieverType}
+}
+
+// DeleteByKnowledgeIDList records index cleanup for the bound store.
+func (d *deletionIndex) DeleteByKnowledgeIDList(_ context.Context, ids []string, _ int, _ string) error {
+	d.deleted = append(d.deleted, ids...)
+	return nil
+}
+
+func TestDeleteKnowledgeBaseChecksBindingsBeforeSoftDelete(t *testing.T) {
+	for _, tc := range []struct {
+		name, provider, backendProvider string
+		engine                          types.RetrieverEngineType
+		backendErr                      error
+		blocked                         bool
+	}{
+		{name: "legacy COS", provider: "cos", blocked: true},
+		{name: "legacy OSS", provider: "oss", blocked: true},
+		{name: "retired instance", backendProvider: "minio", blocked: true},
+		{name: "resolver rejected", backendErr: fmt.Errorf("%w: oss", errUnsupportedStorageProvider), blocked: true},
+		{name: "retired vector store", provider: "local", engine: types.QdrantRetrieverEngineType, blocked: true},
+		{name: "local postgres", provider: "local", backendProvider: "local", engine: types.PostgresRetrieverEngineType},
+		{name: "s3 milvus", provider: "s3", backendProvider: "s3", engine: types.MilvusRetrieverEngineType},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kb := &types.KnowledgeBase{ID: "kb", TenantID: 7}
+			kb.SetStorageProvider(tc.provider)
+			instances := &multiBackendResolverStub{}
+			if tc.backendProvider != "" || tc.backendErr != nil {
+				id := "storage"
+				kb.StorageBackendID = &id
+				instances.providers = map[string]string{id: tc.backendProvider}
+				instances.resolveErr = map[string]error{id: tc.backendErr}
+			}
+			stores := &mockVectorStoreRepo{}
+			if tc.engine != "" {
+				id := "vector"
+				kb.VectorStoreID = &id
+				stores.stores = []*types.VectorStore{{ID: id, TenantID: 7, EngineType: tc.engine}}
+			}
+			repo := &kbDeleteSingleKBRepo{kb: kb}
+			queue := &kbDeletePayloadEnqueuer{}
+			files := &kbFilesStub{}
+			instances.backends = map[string]interfaces.FileService{"storage": files}
+			index := &deletionIndex{kind: tc.engine}
+			chunks := &kbDeleteStatefulChunkRepo{}
+			tenants := &kbDeleteTenantRepoStub{tenants: map[uint64]*types.Tenant{7: {ID: 7}}}
+			path := types.BuildStorageBackendPath("storage", tc.provider+"://bucket/7/doc.txt")
+			docs := &kbDeleteTrackingKnowledgeRepo{populatedKBKnowledgeRepo: populatedKBKnowledgeRepo{
+				items: []*types.Knowledge{{ID: "doc", KnowledgeBaseID: kb.ID, TenantID: 7, EmbeddingModelID: "m1", StorageSize: 42, FilePath: path}},
+			}}
+			svc := &knowledgeBaseService{
+				repo: repo, asynqClient: queue, storageResolver: instances, vectorStoreRepo: stores,
+				ownership:      retriever.NewVectorStoreRepoOwnership(stores),
+				retrieveEngine: &fakeFanoutRegistry{byStore: map[string]interfaces.RetrieveEngineService{"vector": index}},
+				kgRepo:         docs, chunkRepo: chunks, tenantRepo: tenants, modelService: kbCleanupModelService{}, fileSvc: panicOnDeleteFileService{},
+			}
+			err := svc.DeleteKnowledgeBase(ctxWithTenantStorage(7, "local"), kb.ID)
+			if tc.blocked {
+				var appErr *apperrors.AppError
+				require.ErrorAs(t, err, &appErr)
+				require.Equal(t, 400, appErr.HTTPCode)
+				require.ErrorContains(t, err, "migrate or clear")
+				require.Empty(t, repo.deleted)
+				require.Empty(t, queue.tasks)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, []string{kb.ID}, repo.deleted)
+			require.Len(t, queue.tasks, 1)
+			var payload types.KBDeletePayload
+			require.NoError(t, json.Unmarshal(queue.tasks[0].Payload(), &payload))
+			require.Equal(t, kb.VectorStoreID, payload.VectorStoreID)
+			require.Equal(t, kb.StorageBackendID, payload.StorageBackendID)
+			require.Equal(t, tc.provider, payload.StorageProvider)
+			require.NoError(t, svc.ProcessKBDelete(t.Context(), queue.tasks[0]))
+			require.Equal(t, []string{"doc"}, index.deleted)
+			require.Equal(t, []string{path}, files.calls)
+			require.Equal(t, 1, chunks.deleteCalls)
+			require.Equal(t, 1, docs.deleteCalls)
+			require.Equal(t, []int64{-42}, tenants.adjustCalls)
+		})
+	}
+}
+
+type unboundDeleteDocuments struct {
+	emptyKBKnowledgeRepo
+	count int64
+	err   error
+}
+
+// CountAllKnowledgeByKnowledgeBaseID includes documents already being deleted.
+func (r unboundDeleteDocuments) CountAllKnowledgeByKnowledgeBaseID(_ context.Context, tenantID uint64, id string) (int64, error) {
+	if tenantID != 7 || id != "kb" {
+		return 0, errors.New("wrong knowledge base scope")
+	}
+	return r.count, r.err
+}
+
+func TestDeleteKnowledgeBaseUnboundWithoutEngines(t *testing.T) {
+	t.Setenv("RETRIEVE_DRIVER", "")
+	emptyID := ""
+	countErr := errors.New("count unavailable")
+	for _, tc := range []struct {
+		name     string
+		vectorID *string
+		count    int64
+		err      error
+	}{
+		{"documents", nil, 1, nil},
+		{"empty string binding with documents", &emptyID, 1, nil},
+		{"cannot establish emptiness", nil, 0, countErr},
+		{"empty", nil, 0, nil},
+		{"empty string binding without documents", &emptyID, 0, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &kbDeleteSingleKBRepo{kb: &types.KnowledgeBase{ID: "kb", TenantID: 7, VectorStoreID: tc.vectorID}}
+			queue := &kbDeletePayloadEnqueuer{}
+			svc := &knowledgeBaseService{repo: repo, kgRepo: unboundDeleteDocuments{count: tc.count, err: tc.err}, retrieveEngine: &fakeFanoutRegistry{}, asynqClient: queue}
+			ctx := ctxWithTenant(7)
+			if tc.vectorID != nil {
+				ctx = ctxWithTenantStorage(7, "local")
+			}
+			err := svc.DeleteKnowledgeBase(ctx, "kb")
+			if tc.count > 0 || tc.err != nil {
+				if tc.err != nil {
+					require.ErrorIs(t, err, tc.err)
+				} else {
+					var appErr *apperrors.AppError
+					require.ErrorAs(t, err, &appErr)
+					require.Equal(t, 400, appErr.HTTPCode)
+					require.ErrorContains(t, err, "retrieval engine")
+				}
+				require.Empty(t, repo.deleted)
+				require.Empty(t, queue.tasks)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, []string{"kb"}, repo.deleted)
+			require.Len(t, queue.tasks, 1)
+			var payload types.KBDeletePayload
+			require.NoError(t, json.Unmarshal(queue.tasks[0].Payload(), &payload))
+			require.Empty(t, payload.EffectiveEngines)
+			finalizer := &kbFinalizerStub{plan: &interfaces.KBDeletionPlan{}}
+			svc.repo = finalizer
+			require.NoError(t, svc.ProcessKBDelete(t.Context(), queue.tasks[0]))
+			require.Equal(t, 1, finalizer.finalized)
+		})
+	}
+}
+
+func TestDeleteKnowledgeBaseSnapshotsEffectiveEngines(t *testing.T) {
+	for _, tenantOverride := range []bool{false, true} {
+		t.Setenv("RETRIEVE_DRIVER", "postgres")
+		ctx := ctxWithTenant(7)
+		want := types.GetDefaultRetrieverEngines()
+		if tenantOverride {
+			t.Setenv("RETRIEVE_DRIVER", "")
+			want = types.GetRetrieverEngineMapping()["milvus"]
+			ctx = context.WithValue(ctx, types.TenantInfoContextKey, &types.Tenant{ID: 7, RetrieverEngines: types.RetrieverEngines{Engines: want}})
+		}
+		queue := &kbDeletePayloadEnqueuer{}
+		repo := &kbDeleteSingleKBRepo{kb: &types.KnowledgeBase{ID: "kb", TenantID: 7}}
+		svc := &knowledgeBaseService{repo: repo, kgRepo: unboundDeleteDocuments{count: 1}, retrieveEngine: &fakeFanoutRegistry{}, asynqClient: queue}
+		require.NoError(t, svc.DeleteKnowledgeBase(ctx, "kb"))
+		require.Len(t, queue.tasks, 1)
+		var payload types.KBDeletePayload
+		require.NoError(t, json.Unmarshal(queue.tasks[0].Payload(), &payload))
+		require.NotEmpty(t, want)
+		require.Equal(t, want, payload.EffectiveEngines)
+	}
+}
+
+func TestCopyKnowledgeBaseRejectsRetiredBindings(t *testing.T) {
+	checkRetiredCopyBindings(t, false)
+}
+
+func TestDuplicateKnowledgeBaseRejectsRetiredBindings(t *testing.T) {
+	checkRetiredCopyBindings(t, true)
+}
+
+func checkRetiredCopyBindings(t *testing.T, duplicate bool) {
+	t.Helper()
+	for _, binding := range []string{"cos", "oss", "qdrant", "retired instance", "unsupported instance error"} {
+		t.Run(binding, func(t *testing.T) {
+			repo := newFakeKBRepo()
+			repo.createErr = errors.New("unexpected target creation")
+			src := &types.KnowledgeBase{ID: "src", Name: "Source", TenantID: 1, EmbeddingModelID: "embed-1"}
+			repo.rows[src.ID] = src
+			svc := newPR3KBService(repo, &fakeRegistry{}, &fakeOwnership{})
+			switch binding {
+			case "qdrant":
+				id := validKBStoreUUID
+				src.VectorStoreID = &id
+				svc.vectorStoreRepo = &mockVectorStoreRepo{stores: []*types.VectorStore{{ID: id, TenantID: 1, EngineType: types.QdrantRetrieverEngineType}}}
+			case "retired instance", "unsupported instance error":
+				id := "instance"
+				src.StorageBackendID = &id
+				resolver := &multiBackendResolverStub{providers: map[string]string{id: "minio"}}
+				if binding == "unsupported instance error" {
+					resolver.resolveErr = map[string]error{id: fmt.Errorf("%w: oss", errUnsupportedStorageProvider)}
+				}
+				svc.storageResolver = resolver
+			default:
+				src.SetStorageProvider(binding)
+			}
+			var err error
+			if duplicate {
+				_, err = svc.DuplicateKnowledgeBase(ctxWithTenant(1), src.ID)
+			} else {
+				_, _, err = svc.CopyKnowledgeBase(copyTaskTestContext(t, repo, ""), src.ID, "")
+			}
+			var appErr *apperrors.AppError
+			require.ErrorAs(t, err, &appErr)
+			require.Equal(t, 400, appErr.HTTPCode)
+			require.ErrorContains(t, err, "migrate or clear")
+			require.Len(t, repo.rows, 1)
+		})
+	}
 }

@@ -3,11 +3,13 @@ package handler
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/application/repository"
+	apperrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/middleware"
 	"github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -106,4 +108,29 @@ func TestKBDeleteMapsConcurrentOctoDependencyToConflict(t *testing.T) {
 	require.Contains(t, w.Body.String(), "撤销维护授权")
 	require.Equal(t, 1, impact.calls)
 	require.Equal(t, 1, svc.deletes)
+}
+
+func TestDeleteKnowledgeBaseForwardsBindingErrors(t *testing.T) {
+	rejected := apperrors.NewBadRequestError("Migrate the retired storage binding")
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+	}{
+		{"retired backend", rejected, http.StatusBadRequest},
+		{"wrapped binding error", fmt.Errorf("preflight: %w", rejected), http.StatusBadRequest},
+		{"unexpected error", errors.New("private database details"), http.StatusInternalServerError},
+		{"concurrent dependency", repository.ErrKnowledgeBaseInUse, http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &kbDeleteServiceStub{kb: &types.KnowledgeBase{ID: "kb", TenantID: 1, Name: "Product"}, deleteErr: tc.err}
+			w := deleteKnowledgeBaseTestResponse(svc, &octoScopeImpactStub{})
+			require.Equal(t, tc.status, w.Code, w.Body.String())
+			require.Equal(t, 1, svc.deletes)
+			require.NotContains(t, w.Body.String(), "private database details")
+			if tc.status == http.StatusBadRequest {
+				require.Contains(t, w.Body.String(), rejected.Message)
+			}
+		})
+	}
 }

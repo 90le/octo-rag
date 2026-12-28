@@ -116,6 +116,7 @@ func TestCloneChunkCopiesImagesAcrossStorageBackends(t *testing.T) {
 }
 
 func TestCloneFAQKnowledgeBaseCopiesImagesAcrossStorageBackends(t *testing.T) {
+	t.Setenv("RETRIEVE_DRIVER", "postgres")
 	f := transferFixture(t, access.KBTransferClone)
 	catalog, _ := newResourceCatalogForTest(t)
 

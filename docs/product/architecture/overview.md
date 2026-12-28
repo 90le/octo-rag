@@ -22,7 +22,7 @@
 ## 2. 系统主链路与多副本运行
 
 - **问答链路**：Web / 嵌入 / API / Octo IM 入站 → 服务端鉴权（身份、租户、群/子区范围与有效授权） → 主智能体与工具调度（`search_knowledge`、`delegate_agent`、受限业务工具） → 模型推理与引用/原件校验 → 持久化消息并经原会话输出。
-- **知识入库链路**：上传或数据源同步 → 服务端鉴权与异步任务 → `docreader` / 隔离 Office 转换 → 文档、分块及对象存储 → 嵌入与向量/关键词索引（OpenSearch 按 `source_id` 区分正文、生成问题与 FAQ；PostgreSQL 优先 `paradedb.score`） → 发布态过滤后进入检索与图谱/Wiki。
+- **知识入库链路**：上传或数据源同步 → 服务端鉴权与异步任务 → `docreader` / 隔离 Office 转换 → 文档、分块及对象存储 → 嵌入与向量/关键词索引（PostgreSQL 优先 `paradedb.score`） → 发布态过滤后进入检索与图谱/Wiki。
 - **数据源接入**：`internal/container/datasource_extensions.go` 注册 GitHub 与服务器只读目录连接器；`datasource_local_files.go` 附加逐文件状态接口，目录授权对文档与源码快照同时生效（详见[数据源与来源读取](../datasources.md)）。
 - **配置与存储约束**：应用内迁移通过 `migrations/embed.go` 嵌入，PostgreSQL（Octo `000119+`）与 SQLite（`000037+`）成对新增（见[开发流程](../../workflow/development.md)）；生产固定 `AUTO_MIGRATE=false`，持久化时间与查询边界统一使用 UTC。
 - **多副本协作**：配置 Redis 时共享流停止事件、分布式限流、任务并发槽与同步计划通知；停机时先停止领取任务再逆序释放扩展与连接。Lite 模式采用单进程 SQLite（单写连接 + 独立读池）与内存队列，不链接本地沙箱。

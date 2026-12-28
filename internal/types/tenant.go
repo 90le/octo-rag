@@ -19,40 +19,13 @@ var retrieverEngineMapping = map[string][]RetrieverEngineParams{
 		{RetrieverType: KeywordsRetrieverType, RetrieverEngineType: PostgresRetrieverEngineType},
 		{RetrieverType: VectorRetrieverType, RetrieverEngineType: PostgresRetrieverEngineType},
 	},
-	"elasticsearch_v7": {
-		{RetrieverType: KeywordsRetrieverType, RetrieverEngineType: ElasticsearchRetrieverEngineType},
-	},
-	"elasticsearch_v8": {
-		{RetrieverType: KeywordsRetrieverType, RetrieverEngineType: ElasticsearchRetrieverEngineType},
-		{RetrieverType: VectorRetrieverType, RetrieverEngineType: ElasticsearchRetrieverEngineType},
-	},
-	"qdrant": {
-		{RetrieverType: KeywordsRetrieverType, RetrieverEngineType: QdrantRetrieverEngineType},
-		{RetrieverType: VectorRetrieverType, RetrieverEngineType: QdrantRetrieverEngineType},
-	},
 	"milvus": {
 		{RetrieverType: VectorRetrieverType, RetrieverEngineType: MilvusRetrieverEngineType},
 		{RetrieverType: KeywordsRetrieverType, RetrieverEngineType: MilvusRetrieverEngineType},
 	},
-	"weaviate": {
-		{RetrieverType: KeywordsRetrieverType, RetrieverEngineType: WeaviateRetrieverEngineType},
-		{RetrieverType: VectorRetrieverType, RetrieverEngineType: WeaviateRetrieverEngineType},
-	},
-	"doris": {
-		{RetrieverType: KeywordsRetrieverType, RetrieverEngineType: DorisRetrieverEngineType},
-		{RetrieverType: VectorRetrieverType, RetrieverEngineType: DorisRetrieverEngineType},
-	},
 	"sqlite": {
 		{RetrieverType: KeywordsRetrieverType, RetrieverEngineType: SQLiteRetrieverEngineType},
 		{RetrieverType: VectorRetrieverType, RetrieverEngineType: SQLiteRetrieverEngineType},
-	},
-	"tencent_vectordb": {
-		{RetrieverType: KeywordsRetrieverType, RetrieverEngineType: TencentVectorDBRetrieverEngineType},
-		{RetrieverType: VectorRetrieverType, RetrieverEngineType: TencentVectorDBRetrieverEngineType},
-	},
-	"opensearch": {
-		{RetrieverType: KeywordsRetrieverType, RetrieverEngineType: OpenSearchRetrieverEngineType},
-		{RetrieverType: VectorRetrieverType, RetrieverEngineType: OpenSearchRetrieverEngineType},
 	},
 }
 
@@ -60,6 +33,24 @@ var retrieverEngineMapping = map[string][]RetrieverEngineParams{
 // This allows other packages to access the driver capabilities
 func GetRetrieverEngineMapping() map[string][]RetrieverEngineParams {
 	return retrieverEngineMapping
+}
+
+// IsSupportedRetrieverEngineType reports whether an installed driver handles this engine.
+func IsSupportedRetrieverEngineType(engine RetrieverEngineType) bool {
+	return len(retrieverEngineMapping[string(engine)]) != 0
+}
+
+// ValidateRetrieveDrivers allows an unset default and mixed deployments with a usable driver.
+func ValidateRetrieveDrivers(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	for _, driver := range ParseRetrieveDrivers(raw) {
+		if IsSupportedRetrieverEngineType(RetrieverEngineType(driver)) {
+			return nil
+		}
+	}
+	return fmt.Errorf("RETRIEVE_DRIVER %q contains no supported driver; supported drivers: postgres, milvus, sqlite", raw)
 }
 
 // GetDefaultRetrieverEngines returns the default retriever engines based on RETRIEVE_DRIVER env
@@ -197,6 +188,7 @@ type WeKnoraCloudCredentials struct {
 	AppSecret string `json:"app_secret"`
 }
 
+// APIPrincipalMode identifies the principal used for API access.
 type APIPrincipalMode string
 
 const (
@@ -222,6 +214,7 @@ type APIPrincipalConfig struct {
 	HMACSecret          string `json:"hmac_secret,omitempty"`
 }
 
+// Value serializes the configuration for database storage.
 func (c *APIPrincipalConfig) Value() (driver.Value, error) {
 	if c == nil {
 		return nil, nil
@@ -237,6 +230,7 @@ func (c *APIPrincipalConfig) Value() (driver.Value, error) {
 	return json.Marshal(&cp)
 }
 
+// Scan loads the configuration from a database value.
 func (c *APIPrincipalConfig) Scan(value interface{}) error {
 	if value == nil {
 		return nil
@@ -383,6 +377,7 @@ func ResolveMinerUParseMethod(method string, legacyOCREnabled *bool) string {
 	return MinerUParseMethodAuto
 }
 
+// ResolveChatParserEngine selects the configured chat parser for a file type.
 func (c *ParserEngineConfig) ResolveChatParserEngine(fileType string) string {
 	if c != nil {
 		normalized := normalizeParserFileType(fileType)
@@ -520,7 +515,7 @@ func (c *ParserEngineConfig) Scan(value interface{}) error {
 // StorageEngineConfig holds tenant-level storage engine parameters for Local, MinIO, COS, TOS, S3, OSS, KS3, and OBS.
 // Knowledge bases select which provider to use; parameters are read from here.
 type StorageEngineConfig struct {
-	DefaultProvider string             `json:"default_provider"` // "local", "minio", "cos", "tos", "s3", "oss", "ks3", "obs"
+	DefaultProvider string             `json:"default_provider"` // "local" or "s3"; legacy fields below remain readable
 	Local           *LocalEngineConfig `json:"local,omitempty"`
 	MinIO           *MinIOEngineConfig `json:"minio,omitempty"`
 	COS             *COSEngineConfig   `json:"cos,omitempty"`

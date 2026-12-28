@@ -2225,9 +2225,6 @@ definitions:
     - vector_store.created
     - vector_store.updated
     - vector_store.deleted
-    - opensearch.index_created
-    - opensearch.index_deleted
-    - opensearch.reindex_executed
     - system.setting_changed
     - system.admin_promoted
     - system.admin_revoked
@@ -2295,9 +2292,6 @@ definitions:
     - AuditActionVectorStoreCreated
     - AuditActionVectorStoreUpdated
     - AuditActionVectorStoreDeleted
-    - AuditActionOpenSearchIndexCreated
-    - AuditActionOpenSearchIndexDeleted
-    - AuditActionOpenSearchReindexExecuted
     - AuditActionSystemSettingChanged
     - AuditActionSystemAdminPromoted
     - AuditActionSystemAdminRevoked
@@ -3432,15 +3426,8 @@ definitions:
         type: integer
       insecure_skip_verify:
         description: |-
-          InsecureSkipVerify disables TLS certificate verification when
-          talking to the backing store over HTTPS. Defaults to false
-          (secure). Set to true ONLY for self-signed development clusters;
-          production deployments should provide trusted certificates via
-          the system CA pool. Cross-driver applicable but currently only
-          the OpenSearch driver (Phase 3) reads this field. Note: this
-          differs from the Qdrant-specific UseTLS below, which *enables*
-          TLS on gRPC connections — InsecureSkipVerify only controls
-          *verification* of an already-TLS connection.
+          Historical vector_stores rows retain driver-specific connection
+          settings for reads and masked responses. They do not enable a driver.
         type: boolean
       password:
         description: AES-GCM encrypted
@@ -9508,7 +9495,7 @@ definitions:
       cos:
         $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.COSEngineConfig'
       default_provider:
-        description: '"local", "minio", "cos", "tos", "s3", "oss", "ks3", "obs"'
+        description: '"local" or "s3"; legacy fields below remain readable'
         type: string
       ks3:
         $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.KS3EngineConfig'
@@ -9528,7 +9515,7 @@ definitions:
   github_com_Tencent_WeKnora_internal_types.StorageProviderConfig:
     properties:
       provider:
-        description: '"local", "minio", "cos", "tos", "s3", "oss", "ks3", "obs"'
+        description: '"local" or "s3" for new bindings'
         type: string
     type: object
   github_com_Tencent_WeKnora_internal_types.SubmitJoinRequestRequest:
@@ -10517,8 +10504,8 @@ definitions:
       engine_type:
         allOf:
         - $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.RetrieverEngineType'
-        description: 'Engine type: postgres, elasticsearch, qdrant, milvus, weaviate,
-          sqlite'
+        description: Persisted engine types include historical backends that can no
+          longer be registered.
       id:
         description: Unique identifier (UUID, auto-generated)
         type: string
@@ -10528,7 +10515,7 @@ definitions:
         description: Optional index/collection configuration (engine-specific defaults
           if empty)
       name:
-        description: User-friendly name, e.g., "elasticsearch-hot"
+        description: User-friendly name.
         type: string
       readonly:
         description: env stores are read-only
@@ -12443,8 +12430,6 @@ definitions:
         items:
           $ref: '#/definitions/internal_handler.StorageEngineStatusItem'
         type: array
-      minio_env_available:
-        type: boolean
     type: object
   internal_handler.GetSystemInfoResponse:
     properties:
@@ -12484,9 +12469,6 @@ definitions:
         x-agent: true
       keyword_index_engine:
         type: string
-        x-agent: true
-      minio_enabled:
-        type: boolean
         x-agent: true
       started_at:
         description: StartedAt is the server process boot time (RFC3339, UTC).
@@ -14279,8 +14261,6 @@ definitions:
         type: integer
     type: object
   internal_handler.RuntimeWorkerPool:
-    description: Return every row in the system_settings table (system-scope, not
-      workspace-scoped). SystemAdmin only.
     properties:
       active:
         description: live workers assigned to this pool
@@ -14461,28 +14441,14 @@ definitions:
     type: object
   internal_handler.StorageCheckRequest:
     properties:
-      cos:
-        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.COSEngineConfig'
-      ks3:
-        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.KS3EngineConfig'
-      minio:
-        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.MinIOEngineConfig'
-      obs:
-        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.OBSEngineConfig'
-      oss:
-        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.OSSEngineConfig'
       provider:
-        description: '"minio", "cos", "tos", "s3", "oss", "ks3", "obs"'
+        description: '"local" or "s3"'
         type: string
       s3:
         $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.S3EngineConfig'
-      tos:
-        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.TOSEngineConfig'
     type: object
   internal_handler.StorageCheckResponse:
     properties:
-      bucket_created:
-        type: boolean
       message:
         type: string
       ok:
@@ -14499,7 +14465,7 @@ definitions:
         description: short description for UI
         type: string
       name:
-        description: '"local", "minio", "cos", "tos", "s3", "oss", "ks3", "obs"'
+        description: '"local" or "s3"'
         type: string
     type: object
   internal_handler.SubmittedTaskData:
@@ -32473,7 +32439,7 @@ paths:
     post:
       consumes:
       - application/json
-      description: 使用当前填写的参数测试 MinIO/COS 连通性，不保存配置
+      description: 使用当前填写的参数测试 S3 兼容存储连通性，不保存配置。本地存储无需远程检测。
       parameters:
       - description: 存储引擎配置
         in: body
@@ -32488,12 +32454,22 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/internal_handler.StorageCheckResponse'
+        "400":
+          description: 不支持的存储引擎或请求体格式错误
+          schema:
+            additionalProperties: true
+            type: object
+        "403":
+          description: 存储引擎已被禁用
+          schema:
+            additionalProperties: true
+            type: object
       summary: 测试存储引擎连通性
       tags:
       - 系统
   /system/storage-engine-status:
     get:
-      description: 返回 Local、MinIO、COS 各存储引擎的可用状态及说明，供全局设置与知识库选择使用
+      description: 返回本地存储和 S3 兼容存储的可用状态及说明，供全局设置与知识库选择使用
       produces:
       - application/json
       responses:
