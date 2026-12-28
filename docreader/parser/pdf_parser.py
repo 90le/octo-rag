@@ -18,6 +18,7 @@ self-sufficient using pypdfium2 + the Go-side OCR that already exists.
 
 import base64
 from collections import Counter, deque
+from contextlib import ExitStack
 import io
 import json
 import logging
@@ -25,7 +26,9 @@ import os
 import re
 import statistics
 import threading
+import traceback
 from decimal import Decimal, ROUND_CEILING
+from pathlib import Path
 from typing import Iterator
 
 from docreader.config import CONFIG
@@ -39,20 +42,15 @@ from docreader.pdf_render import (
 )
 from docreader.parser.base_parser import BaseParser
 from docreader.parser.concurrency import parser_worker_limit
+from docreader.parser.pdf_pool import PDFPool, allow_page_pool, current_pool, render_limit
 from docreader.parser.source_locator import PageGeometry, page_blocks
 from docreader.parser.stream import ParsedDocumentStream, StreamedImage
+from docreader.utils.request_memory import reclaim_worker_memory
 
 logger = logging.getLogger(__name__)
 
-# pdfium (the C library behind pypdfium2) is process-global and NOT
-# thread-safe: two gRPC worker threads parsing PDFs at the same time corrupt
-# its shared state and can deadlock the whole process indefinitely (observed
-# as requests stuck in "Parsing document with PDFParser" forever, taking down
-# all subsequent uploads too). Every pdfium touch — text extraction, page
-# rendering, image extraction — must be serialized behind this single global
-# lock. Concurrent PDF uploads are then processed one at a time instead of
-# hanging. Non-PDF parsers (docx, xlsx, ...) are unaffected and still run
-# concurrently across the gRPC thread pool.
+# PDFium has process-global C state. The service uses isolated processes,
+# but standalone parsers and the in-process fallback still need this lock.
 _PDFIUM_LOCK = threading.Lock()
 
 
@@ -1484,22 +1482,13 @@ def _page_geometry(page):
 # is independent of total page count while retaining useful parallel work.
 PDF_STREAM_RENDER_BATCH_PAGES = 16
 
-def _select_mp_context():
-    """Pick the safest available multiprocessing start method.
 
-    ``forkserver`` forks workers from a clean, single-threaded server process,
-    avoiding the fork-in-a-multithreaded-process hazards of the gRPC server.
-    Falls back to ``fork`` and finally returns ``None`` (serial) when neither
-    is available (e.g. Windows/dev).
-    """
+def _select_mp_context():
     import multiprocessing as mp
 
-    for method in ("forkserver", "fork"):
-        try:
-            return mp.get_context(method)
-        except ValueError:
-            continue
-    return None
+    if CONFIG.pdf_process_workers <= 1 or not allow_page_pool():
+        return None
+    return mp.get_context("spawn")
 
 
 def _render_pages_parallel(
@@ -1590,9 +1579,7 @@ def _iter_scanned_pages_from_open_pdf(
 ) -> Iterator[StreamedImage]:
     """Render one page at a time from an already-open PdfDocument."""
     for index in indices:
-        with _PDFIUM_LOCK, parser_worker_limit(
-            "pdf_render", CONFIG.pdf_render_max_workers
-        ):
+        with _PDFIUM_LOCK, render_limit(CONFIG.pdf_render_max_workers):
             page = pdf[index]
             try:
                 image_bytes = _render_page_to_jpeg(page, scale, quality, max_edge)
@@ -2017,6 +2004,94 @@ def _strip_repeating_lines(texts: list, classes: list) -> list:
     return cleaned
 
 
+def _parse_from_path(parse, path: str):
+    # A multiprocessing queue can retain its last pickled task while idle.
+    # Only send a parent-created path, never the full upload or a client path.
+    data = Path(path).read_bytes()
+    size = len(data)
+    try:
+        return parse(data)
+    except Exception as exc:
+        # A failed fallback can retain the upload through both tracebacks.
+        # Drop finished frames' locals before collecting, preserving the error.
+        for error in (exc, exc.__context__, exc.__cause__):
+            if error is not None:
+                traceback.clear_frames(error.__traceback__)
+        raise
+    finally:
+        # PdfDocument.close() releases native handles, but its Python wrapper
+        # still references the bytes until cyclic garbage is collected.
+        del data
+        reclaim_worker_memory(size)
+
+
+def _pooled_document(pool: PDFPool, parser, content: bytes) -> Document:
+    path = _write_pdf_temp_file(content)
+    try:
+        return pool.run(_parse_from_path, parser.parse_into_text, path)
+    finally:
+        _unlink_pdf_temp_file(path)
+
+
+def _render_batch(path: str, *args) -> list[StreamedImage]:
+    # This pass opens the path directly. Never read the full PDF per batch.
+    size = os.path.getsize(path)
+    try:
+        images = list(_iter_scanned_pages_serial_batch(path, *args))
+        size = max(size, sum(len(image.image_data) for image in images))
+        return images
+    finally:
+        reclaim_worker_memory(size)
+
+
+def _pooled_images(pool: PDFPool, path: str, indices: list[int], *settings):
+    # Limit both IPC payload size and work wasted on client cancellation.
+    # Never keep a worker or a PDFium handle while waiting for the client.
+    batch_size = min(4, PDF_STREAM_RENDER_BATCH_PAGES)
+    for start in range(0, len(indices), batch_size):
+        batch = indices[start : start + batch_size]
+        yield from pool.run(_render_batch, path, batch, *settings)
+
+
+def _parse_pdf_stream(parser, content: bytes) -> ParsedDocumentStream:
+    pool = current_pool.get()
+    with ExitStack() as cleanup:
+        path = None
+        if pool and pool.enabled:
+            path = _write_pdf_temp_file(content)
+            cleanup.callback(_unlink_pdf_temp_file, path)
+            document, indices = pool.run(_parse_from_path, parser._prepare_stream, path)
+        else:
+            document, indices = parser._prepare_stream(content)
+
+        count = len(document.images or {}) + len(indices)
+        if not indices:
+            return ParsedDocumentStream(document=document, image_count=count)
+
+        settings = (
+            os.path.splitext(parser.file_name or "document")[0],
+            max(1, CONFIG.pdf_render_dpi) / 72,
+            _normalize_image_quality(CONFIG.pdf_jpeg_quality),
+            CONFIG.pdf_render_max_edge,
+        )
+        if path is not None:
+            images = _pooled_images(pool, path, indices, *settings)
+        else:
+            path = _write_pdf_temp_file(content)
+            cleanup.callback(_unlink_pdf_temp_file, path)
+            workers = CONFIG.pdf_render_parallelism if allow_page_pool() else 1
+            images = _iter_scanned_pages_from_path(path, indices, *settings, workers)
+
+        # Transfer ownership only after successful preparation. Closing the
+        # stream releases the source even when no page was consumed.
+        return ParsedDocumentStream(
+            document=document,
+            image_count=count,
+            images=images,
+            _cleanup=cleanup.pop_all().close,
+        )
+
+
 class PDFScannedParser(BaseParser):
     """Render every PDF page to a JPEG image.
 
@@ -2025,6 +2100,10 @@ class PDFScannedParser(BaseParser):
     """
 
     def parse_into_text(self, content: bytes) -> Document:
+        pool = current_pool.get()
+        if pool and pool.enabled:
+            return _pooled_document(pool, self, content)
+
         import pypdfium2 as pdfium
 
         images = {}
@@ -2039,9 +2118,7 @@ class PDFScannedParser(BaseParser):
         try:
             # pdfium lock first, then the render worker limit — same order as
             # PDFParser._route so the two never deadlock against each other.
-            with _PDFIUM_LOCK, parser_worker_limit(
-                "pdf_render", CONFIG.pdf_render_max_workers
-            ):
+            with _PDFIUM_LOCK, render_limit(CONFIG.pdf_render_max_workers):
                 pdf = pdfium.PdfDocument(content)
                 try:
                     page_count = len(pdf)
@@ -2093,7 +2170,9 @@ class PDFScannedParser(BaseParser):
             raise e
 
     def parse_stream(self, content: bytes) -> ParsedDocumentStream:
-        """Return metadata first and lazily render each scanned page."""
+        return _parse_pdf_stream(self, content)
+
+    def _prepare_stream(self, content: bytes) -> tuple[Document, list[int]]:
         import pypdfium2 as pdfium
 
         base_name = os.path.splitext(self.file_name or "document")[0]
@@ -2128,29 +2207,7 @@ class PDFScannedParser(BaseParser):
             metadata={"image_source_type": "scanned_pdf", "page_count": page_count},
             source_blocks=source_blocks,
         )
-        image_count = page_count
-        if page_count == 0:
-            return ParsedDocumentStream(document=document, image_count=0)
-
-        scale = max(1, CONFIG.pdf_render_dpi) / 72
-        quality = _normalize_image_quality(CONFIG.pdf_jpeg_quality)
-        indices = list(range(page_count))
-
-        pdf_path = _write_pdf_temp_file(content)
-        return ParsedDocumentStream(
-            document=document,
-            image_count=image_count,
-            images=_iter_scanned_pages_from_path(
-                pdf_path,
-                indices,
-                base_name,
-                scale,
-                quality,
-                CONFIG.pdf_render_max_edge,
-                CONFIG.pdf_render_parallelism,
-            ),
-            _cleanup=lambda: _unlink_pdf_temp_file(pdf_path),
-        )
+        return document, list(range(page_count))
 
 
 class PDFParser(BaseParser):
@@ -2182,6 +2239,10 @@ class PDFParser(BaseParser):
             self._force_scanned = FORCE_SCANNED_PDF
 
     def parse_into_text(self, content: bytes) -> Document:
+        pool = current_pool.get()
+        if pool and pool.enabled:
+            return _pooled_document(pool, self, content)
+
         # Force-scanned short-circuit: render every page as an image.
         if self._force_scanned:
             logger.info(
@@ -2215,27 +2276,24 @@ class PDFParser(BaseParser):
             ).parse_into_text(content)
 
     def parse_stream(self, content: bytes) -> ParsedDocumentStream:
-        """Prepare PDF metadata, then render scanned pages only as consumed."""
+        return _parse_pdf_stream(self, content)
+
+    def _prepare_stream(self, content: bytes) -> tuple[Document, list[int]]:
         if self._force_scanned:
-            stream = PDFScannedParser(
+            document, indices = PDFScannedParser(
                 file_name=self.file_name, file_type=self.file_type
-            ).parse_stream(content)
-            page_count = stream.document.metadata.get("page_count", 0)
-            stream.document.metadata.update(
-                {
-                    "scanned_page_count": page_count,
-                    "text_page_count": 0,
-                    "embedded_image_count": 0,
-                    "vector_figure_count": 0,
-                }
+            )._prepare_stream(content)
+            document.metadata.update(
+                scanned_page_count=len(indices),
+                text_page_count=0,
+                embedded_image_count=0,
+                vector_figure_count=0,
             )
-            return stream
+            return document, indices
 
         try:
             with _PDFIUM_LOCK:
-                document, scanned_indices = self._route_locked(
-                    content, include_scanned_images=False
-                )
+                return self._route_locked(content, include_scanned_images=False)
         except Exception:
             logger.exception(
                 "PDFParser: per-page streaming preparation failed for %s; "
@@ -2244,34 +2302,7 @@ class PDFParser(BaseParser):
             )
             return PDFScannedParser(
                 file_name=self.file_name, file_type=self.file_type
-            ).parse_stream(content)
-
-        image_count = len(document.images or {}) + len(scanned_indices)
-        if not scanned_indices:
-            return ParsedDocumentStream(document=document, image_count=image_count)
-
-        scale = max(1, CONFIG.pdf_render_dpi) / 72
-        quality = _normalize_image_quality(CONFIG.pdf_jpeg_quality)
-        base_name = os.path.splitext(self.file_name or "document")[0]
-
-        # Use a temporary source file for every stream mode so each fixed-size
-        # batch can close its PdfDocument before the next batch starts. This
-        # bounds PDFium's decoded-page cache independently of document length.
-        pdf_path = _write_pdf_temp_file(content)
-        return ParsedDocumentStream(
-            document=document,
-            image_count=image_count,
-            images=_iter_scanned_pages_from_path(
-                pdf_path,
-                scanned_indices,
-                base_name,
-                scale,
-                quality,
-                CONFIG.pdf_render_max_edge,
-                CONFIG.pdf_render_parallelism,
-            ),
-            _cleanup=lambda: _unlink_pdf_temp_file(pdf_path),
-        )
+            )._prepare_stream(content)
 
     def _route(self, content: bytes) -> Document:
         # Serialize all pdfium work: see _PDFIUM_LOCK. Holding it for the whole
@@ -2371,7 +2402,7 @@ class PDFParser(BaseParser):
             # renders pages incrementally; unary Read keeps the materialized
             # response path for compatibility.
             if scanned_indices and include_scanned_images:
-                with parser_worker_limit("pdf_render", CONFIG.pdf_render_max_workers):
+                with render_limit(CONFIG.pdf_render_max_workers):
                     rendered = _render_scanned_pages(
                         pdf,
                         content,

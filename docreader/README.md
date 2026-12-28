@@ -25,7 +25,7 @@ uv run --project docreader --locked --no-dev --python 3.13 python -m docreader.s
 | --- | --- |
 | `DOCREADER_ADDR` | 应用通过内部服务地址 `docreader:50051` 访问解析器，gRPC 端口不发布到宿主机 |
 | `GRPC_AUTH_TOKEN` | 应用与解析器共享一个令牌，在私有环境文件内指定。跨主机连接还需配置 TLS |
-| `DOCREADER_GRPC_MAX_WORKERS` | 默认 4 个工作线程 |
+| `DOCREADER_GRPC_MAX_WORKERS` | 默认 4。引擎列表、版本和健康检查使用服务线程池。Read 和 ReadStream 共用另一个线程池，最多同时接收此数量的 PDF 请求，并额外留一个线程处理其他文件或回复繁忙。超额的 PDF 请求需稍后重试 |
 | `DOCREADER_GRPC_MAX_FILE_SIZE_MB` | 单文件接收上限，未设置时沿用 `MAX_FILE_SIZE_MB`，默认 50 MiB。与上传入口和应用限制保持一致 |
 | `DOCREADER_IMAGE_OUTPUT_DIR` | 容器内暂存路径为 `/tmp/docreader` |
 
@@ -36,7 +36,9 @@ uv run --project docreader --locked --no-dev --python 3.13 python -m docreader.s
 ### 解析器资源控制
 
 - `DOCREADER_MARKITDOWN_MAX_WORKERS`: MarkItDown 解析的最大并发数（默认：1，设为 0 可关闭限流）
-- `DOCREADER_PDF_RENDER_MAX_WORKERS`: 扫描 PDF 渲染为图片的最大并发数（默认：1，设为 0 可关闭限流）
+- `DOCREADER_PDF_PROCESS_WORKERS` 控制内置 PDF 解析进程数。默认按 CPU 数取值，最少 2 个，最多 4 个。设为 0 或 1 时在服务进程内加锁执行，便于调试。
+- `DOCREADER_PDF_MAX_TASKS_PER_CHILD` 控制每个子进程回收前执行的任务数，默认 32。一次普通解析算一个任务，流式解析的元数据和每批扫描页分别计数。子进程意外退出时，受影响的请求报错，下次请求自动重建进程池。
+- `DOCREADER_PDF_RENDER_MAX_WORKERS` 限制整个进程池同时渲染扫描页的任务数，默认 1。设为 0 时仅受进程池大小限制。
 - `DOCREADER_PDF_RENDER_DPI`: 扫描 PDF 渲染 DPI（默认：200）
 - `DOCREADER_PDF_JPEG_QUALITY`: 扫描 PDF 输出 JPEG 质量（默认：85，范围会自动限制在 1-95）
 - `DOCREADER_DOCX_MAX_PAGES`: DOCX 解析的最大页数（默认：0）
@@ -46,9 +48,11 @@ uv run --project docreader --locked --no-dev --python 3.13 python -m docreader.s
 - `DOCREADER_ODL_HYBRID_MODE`: 混合模式的工作模式（默认：`auto`）
 - `DOCREADER_ODL_HYBRID_FALLBACK`: 混合模式失败时是否回退（默认：`false`）
 - `DOCREADER_ODL_MARKDOWN_WITH_HTML`: OpenDataLoader 输出的 Markdown 是否保留 HTML（默认：`false`）
-- `DOCREADER_PDF_RENDER_PARALLELISM`: 单个 PDF 内多页并行渲染的进程数（默认：随 CPU 数量变化，上限 4；pdfium 非线程安全，按进程扇出）
+- `DOCREADER_PDF_RENDER_PARALLELISM` 仅用于在服务外直接调用解析器时的单份 PDF 多页并行渲染。gRPC 服务不会为单个文档再启动一组渲染进程。
 - `DOCREADER_PDF_RENDER_MAX_EDGE`: 渲染 / 提取页图的最长边上限，单位 px（默认：2000）
 - `DOCREADER_IMAGE_OUTPUT_DIR`: 临时图片输出目录（默认：`/tmp/docreader`；与 Go 应用通过共享卷配合）
+
+启用进程池时，服务将每份 PDF 写入系统临时目录，子进程通过临时文件读取原文。请按并发请求数和单文件上限预留临时空间。普通读取结束或流关闭时，服务会删除对应文件。
 
 ### 上传 HTML 的正文抽取
 
@@ -110,4 +114,4 @@ docker compose -f deploy/octo/compose.yaml --env-file "$OCTO_ENV_FILE" logs --ta
 | 无法连接 | 确认容器启动、应用与解析器使用同一令牌、服务地址和证书配置匹配。默认探针 `grpc_health_probe -addr=localhost:50051` 只检查健康状态，启用 TLS 后需同步调整探针 |
 | 上传失败 | 对照入口代理、前端、应用和 gRPC 单文件上限，检查归档解压限制 |
 | 图片缺失 | 检查应用侧的存储后端、访问地址和文件权限，再查看解析日志中是否有渲染失败记录 |
-| 批量扫描 PDF 占用过高 | 分别核对 `DOCREADER_PDF_RENDER_MAX_WORKERS` 和 `DOCREADER_PDF_RENDER_PARALLELISM`。前者限制同时渲染的任务，后者限制单份 PDF 内的并行进程。调整前后用同一批文档对比耗时、峰值内存和解析结果 |
+| 批量扫描 PDF 占用过高 | 核对 `DOCREADER_PDF_PROCESS_WORKERS` 和 `DOCREADER_PDF_RENDER_MAX_WORKERS`。用同一批文档对比调整前后的耗时、峰值内存和解析结果 |

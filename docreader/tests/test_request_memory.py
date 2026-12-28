@@ -6,11 +6,26 @@ from unittest.mock import patch
 
 from docreader.utils.request_memory import (
     RequestThreadPoolExecutor,
+    reclaim_worker_memory,
     track_request_size,
 )
 
 
 class RequestMemoryTest(unittest.TestCase):
+    def test_worker_threshold_is_independent_of_rpc_threshold(self):
+        with (
+            patch("docreader.utils.request_memory.gc.collect") as collect,
+            patch("docreader.utils.request_memory._malloc_trim") as trim,
+        ):
+            reclaim_worker_memory((4 << 20) - 1)
+            with RequestThreadPoolExecutor(max_workers=1) as pool:
+                pool.submit(track_request_size, 8 << 20).result()
+            collect.assert_not_called()
+            trim.assert_not_called()
+            reclaim_worker_memory(4 << 20)
+            collect.assert_called_once_with()
+            trim.assert_called_once_with(0)
+
     def test_large_request_inputs_are_released_before_allocator_trim(self):
         class Payload:
             def __init__(self):

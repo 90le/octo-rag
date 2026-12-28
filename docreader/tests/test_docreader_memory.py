@@ -10,6 +10,7 @@ import sys
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest.mock import patch
 
 import grpc
@@ -19,17 +20,55 @@ from docreader.proto import docreader_pb2 as pb
 from docreader.proto import docreader_pb2_grpc as rpc
 
 
-def _anonymous_bytes():
-    with open("/proc/self/status") as status:
-        return next(
-            int(line.split()[1]) * 1024
-            for line in status
-            if line.startswith("RssAnon:")
-        )
+def _anonymous_bytes(worker_pids):
+    parent = os.getpid()
+    rss = {}
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdecimal():
+            continue
+        pid = int(proc.name)
+        try:
+            with (proc / "status").open("rb") as status:
+                fields = dict(line.split(b":", 1) for line in status if b":" in line)
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            # Unrelated processes may disappear or have restricted status.
+            continue
+        if pid == parent or int(fields[b"PPid"]) == parent:
+            rss[pid] = int(fields[b"RssAnon"].split()[0]) * 1024
+    missing = {parent, *worker_pids} - rss.keys()
+    if missing:
+        raise AssertionError(f"Missing memory samples for {missing}")
+    return sum(rss.values())
+
+
+def _warm_worker(peer):
+    from docreader.parser.pdf_parser import PDFParser
+
+    PDFParser(file_name="warm.pdf").parse_into_text(_scanned_pdf())
+    gc.collect()
+    gc.disable()
+    # Rendezvous so the lazy executor must start both interpreters.
+    with peer:
+        peer.send(os.getpid())
+        if not peer.poll(15):
+            raise TimeoutError("Second PDF worker did not warm up")
+        return peer.recv()
+
+
+def _warm_pool(pool):
+    left, right = multiprocessing.Pipe()
+    with left, right, ThreadPoolExecutor(max_workers=2) as clients:
+        calls = [clients.submit(pool.run, _warm_worker, peer) for peer in (left, right)]
+        pids = {call.result() for call in calls}
+    if len(pids) != 2:
+        raise AssertionError("Expected two warm PDF workers")
+    return pids
 
 
 def _serve(control):
     os.environ["DOCREADER_PDF_RENDER_PARALLELISM"] = "1"
+    os.environ["DOCREADER_PDF_PROCESS_WORKERS"] = "2"
+    os.environ["DOCREADER_PDF_MAX_TASKS_PER_CHILD"] = "32"
     # The 64 MiB fixture must fit both the raw-file and transport budgets.
     os.environ["DOCREADER_GRPC_MAX_FILE_SIZE_MB"] = "80"
     os.environ["DOCREADER_TOKEN_FILE"] = ""
@@ -39,6 +78,7 @@ def _serve(control):
 
     logging.disable(logging.CRITICAL)
     real_server = grpc.server
+    service = main.DocReaderServicer()
 
     def create_server(pool, **kwargs):
         kwargs["options"] = [("grpc.max_receive_message_length", 80 * 1024 * 1024)]
@@ -52,13 +92,14 @@ def _serve(control):
             return port
 
         def wait(timeout=None):
+            worker_pids = _warm_pool(service._pdf_pool)
             # No auto-GC while idle: the completed request must reclaim itself.
             gc.collect()
             gc.disable()
             control.send(port)
             try:
                 while control.recv() == "memory":
-                    control.send(_anonymous_bytes())
+                    control.send(_anonymous_bytes(worker_pids))
             finally:
                 server.stop(0).wait()
                 pool.shutdown()
@@ -68,9 +109,12 @@ def _serve(control):
         server.wait_for_termination = wait
         return server
 
-    with patch.object(main.grpc, "server", create_server):
-        with patch.object(main.config, "print_config"):
-            main.main()
+    with (
+        patch.object(main.grpc, "server", create_server),
+        patch.object(main, "DocReaderServicer", return_value=service),
+        patch.object(main.config, "print_config"),
+    ):
+        main.main()
 
 
 def _scanned_pdf(padding_bytes=0):

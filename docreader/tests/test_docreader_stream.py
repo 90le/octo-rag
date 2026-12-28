@@ -72,7 +72,10 @@ class ReadStreamPDFTest(unittest.TestCase):
             file_type="pdf",
             config=config,
         )
-        service = DocReaderServicer()
+        # Instrument the in-process renderer. Spawned children do not inherit mocks.
+        with patch("docreader.main.CONFIG", replace(pdf_parser.CONFIG, pdf_process_workers=1)):
+            service = DocReaderServicer()
+        self.addCleanup(service.close)
         real_render = pdf_parser._render_page_to_jpeg
         stream = None
 
@@ -118,6 +121,7 @@ class ReadStreamPDFTest(unittest.TestCase):
             config=config,
         )
         service = DocReaderServicer()
+        self.addCleanup(service.close)
         real_write = pdf_parser._write_pdf_temp_file
         temp_paths = []
         stream = None
