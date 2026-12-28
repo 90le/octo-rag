@@ -28,6 +28,22 @@ type AuthSession = {
 
 let sessionGeneration = 0
 let activeRefresh: { session: AuthSession; promise: Promise<string> } | null = null
+// Requests share the head of a renewal chain. Only a committed refresh can
+// advance it, so we don't have to retain a history of expired credentials.
+let renewalChain: { token: string } | null = null
+
+/** Read the current token for this request, or null after session replacement. */
+export function captureAuthSession(): () => string | null {
+  const token = localStorage.getItem('weknora_token')
+  if (!token) return () => null
+  if (renewalChain?.token !== token) renewalChain = { token }
+  const chain = renewalChain
+  const generation = sessionGeneration
+  return () => {
+    if (generation !== sessionGeneration || chain !== renewalChain) return null
+    return localStorage.getItem('weknora_token') === chain.token ? chain.token : null
+  }
+}
 
 export class AuthSessionChangedError extends Error {
   constructor() {
@@ -40,6 +56,7 @@ export class AuthSessionChangedError extends Error {
 export function invalidateAuthRefresh() {
   sessionGeneration += 1
   activeRefresh = null
+  renewalChain = null
 }
 
 function sameSession(a: AuthSession, b: AuthSession): boolean {
@@ -171,6 +188,11 @@ export async function refreshAccessTokenShared(
       committing = true
       localStorage.setItem('weknora_token', token)
       if (newRefreshToken) localStorage.setItem('weknora_refresh_token', newRefreshToken)
+      if (renewalChain && renewalChain.token === session.accessToken) {
+        renewalChain.token = token
+      } else {
+        renewalChain = { token }
+      }
       return token
     } catch (error) {
       if (error instanceof AuthSessionChangedError) throw error

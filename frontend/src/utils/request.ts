@@ -6,6 +6,8 @@ import { getApiBaseUrl } from './api-base';
 import { isSkillBundleUploadUrl } from './uploadLimit';
 import { isTimeoutError, uploadTimeoutMs } from './requestTimeouts';
 import {
+  AuthSessionChangedError,
+  captureAuthSession,
   forceReloginRedirect,
   isEmbedPage,
   refreshAccessTokenShared,
@@ -80,6 +82,7 @@ instance.interceptors.request.use(
       const token = localStorage.getItem('weknora_token');
       if (token) {
         config.headers["Authorization"] = `Bearer ${token}`;
+        (config as typeof config & { _authSession?: () => string | null })._authSession = captureAuthSession();
       }
     }
     
@@ -177,6 +180,9 @@ instance.interceptors.response.use(
 
     // 如果是401错误且不是刷新token的请求，尝试刷新token
     if (error.response.status === 401 && !originalRequest._retry && !originalRequest.url?.includes('/auth/refresh')) {
+      if (originalRequest._authSession && !originalRequest._authSession()) {
+        return Promise.reject(new AuthSessionChangedError());
+      }
       originalRequest._retry = true;
       try {
         const token = await refreshAccessTokenShared({
@@ -185,6 +191,9 @@ instance.interceptors.response.use(
             tokenRefreshFailed: t('error.tokenRefreshFailed'),
           },
         });
+        if (originalRequest._authSession && !originalRequest._authSession()) {
+          return Promise.reject(new AuthSessionChangedError());
+        }
         originalRequest.headers['Authorization'] = 'Bearer ' + token;
         return instance(originalRequest);
       } catch (refreshError) {
