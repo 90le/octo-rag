@@ -71,13 +71,13 @@ func splitLookupClauses(q string) []string {
 	return clauseBoundary.Split(q, -1)
 }
 
-func explicitRelease(q string) bool {
+func (rules RepositoryRules) explicitRelease(q string) bool {
 	// A documented API call such as release() is not a publication.
 	q = strings.ReplaceAll(q, "release(", "(")
 	if containsAny(q, "release", "changelog", "官方发布", "发布记录", "发行版本", "版本发布", "发布了什么") {
 		return true
 	}
-	if repositoryTarget(q) {
+	if rules.repositoryTarget(q) {
 		return containsAny(q, "版本更新", "更新日志", "更新了什么", "更新内容", "发布版本",
 			"发布说明", "发行说明", "发布日志", "最新发布")
 	}
@@ -96,13 +96,18 @@ func explicitRelease(q string) bool {
 	return false
 }
 
-func repositoryTarget(q string) bool {
-	return containsAny(q, "github", "仓库", "repository", "repo ", "官方发布", "官方最新", "官方版本", "channel-octo", "octo-channel") ||
-		len(namedReleaseRepositories(q)) > 0
+func (rules RepositoryRules) hasRepositoryHint(q string) bool {
+	return containsAny(q, rules.RepositoryHints...) || (rules.IntegrationSuffix != "" && strings.Contains(q, rules.IntegrationSuffix))
 }
 
-func asksForRelease(q string, source bool) bool {
-	if explicitRelease(q) {
+func (rules RepositoryRules) repositoryTarget(q string) bool {
+	return containsAny(q, "github", "仓库", "repository", "repo ", "官方发布", "官方最新", "官方版本") ||
+		rules.hasRepositoryHint(q) ||
+		len(rules.namedReleaseRepositories(q)) > 0
+}
+
+func (rules RepositoryRules) asksForRelease(q string, source bool) bool {
+	if rules.explicitRelease(q) {
 		return true
 	}
 	// A field in a manual is not a claim about the latest published build.
@@ -113,13 +118,13 @@ func asksForRelease(q string, source bool) bool {
 		if !broadVersion && !currentVersion {
 			continue
 		}
-		if source || repositoryTarget(q) {
+		if source || rules.repositoryTarget(q) {
 			return true
 		}
 		// A request to locate a contract revision or edit a workspace draft
 		// does not ask about the latest software release. Do not exempt a
 		// contract management app.
-		contractFile := documentLookup(clause) && containsAny(clause, "合同最新版", "合同的最新版", "合同版本号")
+		contractFile := rules.documentLookup(clause) && containsAny(clause, "合同最新版", "合同的最新版", "合同版本号")
 		if isDocumentOrEditingClause(clause) || contractFile || containsAny(clause, "知识库", "文档", "手册", "说明书", "版本号字段",
 			"查看版本号", "填写版本号", "documentation", "manual", "knowledge base") {
 			continue
@@ -135,25 +140,25 @@ var clauseBoundary = regexp.MustCompile(`[。？?!！；;，,\n]|另外|以及|�
 
 // A follow-up asking for the file name or page number is still attribution.
 // A separate clause asking for a current fact retains its proof obligations.
-func locatesMentionOnly(q string) bool {
-	if !documentLookup(q) {
+func (rules RepositoryRules) locatesMentionOnly(q string) bool {
+	if !rules.documentLookup(q) {
 		return false
 	}
 	for _, clause := range splitLookupClauses(q) {
-		if claimNeeds(clause) == 0 {
+		if rules.claimNeeds(clause) == 0 {
 			continue
 		}
-		if !documentLookup(clause) || !containsAny(clause, "提到", "提及", "出自", "引用自", "来自", "mentions", "mentioned in") {
+		if !rules.documentLookup(clause) || !containsAny(clause, "提到", "提及", "出自", "引用自", "来自", "mentions", "mentioned in") {
 			return false
 		}
 	}
 	return true
 }
 
-func documentLookup(q string) bool {
+func (rules RepositoryRules) documentLookup(q string) bool {
 	// A source, release or integration claim can accompany a citation
 	// request. A document mention cannot substitute for that proof.
-	if containsAny(q, "仓库", "github.com/", "channel-octo", "octo-channel",
+	if rules.hasRepositoryHint(q) || containsAny(q, "仓库", "github.com/",
 		"版本是什么", "版本是多少", "更新了什么", "发布了什么", "是否支持", "是否兼容",
 		"是否真的支持", "真正支持", "核实是否支持", "what is the latest version", "does it support") {
 		return false

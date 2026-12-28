@@ -103,6 +103,30 @@ func (r *ToolRegistry) PrepareMCPTools(ctx context.Context) {
 	r.prepareMCPToolsWithMode(ctx, mcpStartupGrace, false)
 }
 
+// FreezeMCPWireTools selects the stable proxy surface for a prepared deferred
+// registry. Snapshot only routing guidance, never authorization or tool schemas.
+func (r *ToolRegistry) FreezeMCPWireTools() {
+	if !r.mcpPrepared || r.mcpDirect || r.stableMCPWire {
+		return
+	}
+	discovery, ok := r.tools[ToolDiscoverMCPTools].(*MCPDiscoverTool)
+	proxy, hasProxy := r.tools[ToolCallMCPTool].(*MCPCallTool)
+	if !ok || !hasProxy || discovery.catalog != proxy.catalog {
+		return
+	}
+	// WithoutTools views share tool pointers with the original registry.
+	frozen := *discovery
+	frozen.frozenDescription = discovery.sourceDescription(true)
+	r.tools[ToolDiscoverMCPTools] = &frozen
+	r.stableMCPWire = true
+	r.deferred[ToolCallMCPTool] = false
+	for name, tool := range r.tools {
+		if _, registered := tool.(*MCPRegisteredTool); registered {
+			r.deferred[name] = true
+		}
+	}
+}
+
 // PrepareMCPToolsDirect is the full-exposure compatibility path.
 func (r *ToolRegistry) PrepareMCPToolsDirect(ctx context.Context) {
 	r.prepareMCPTools(ctx, mcpStartupGrace)
@@ -119,6 +143,15 @@ func (r *ToolRegistry) prepareMCPToolsWithMode(ctx context.Context, grace time.D
 	}
 	r.mcpPrepared, r.mcpDirect = true, direct
 	discovery := r.tools[ToolDiscoverMCPTools].(*MCPDiscoverTool)
+	if r.stableMCPWire {
+		r.stableMCPWire = false
+		discovery.frozenDescription = ""
+		for name, tool := range r.tools {
+			if _, registered := tool.(*MCPRegisteredTool); registered {
+				r.deferred[name] = false
+			}
+		}
+	}
 	discovery.directExposure, discovery.advertiseSources = direct, true
 	c.preloadOnce.Do(func() {
 		c.preloadDone = make(chan struct{})
@@ -327,7 +360,13 @@ func (r *ToolRegistry) RefreshMCPTools(ctx context.Context) bool {
 				bound.registeredName = name
 				bound.serverInstructions = tool.serverInstructions
 				registered := &MCPRegisteredTool{MCPTool: bound, catalog: c, ref: ref}
-				r.RegisterTool(registered)
+				if r.stableMCPWire {
+					// Pending approvals and pre-proxy history can still refer
+					// to a concrete function by its original name.
+					r.RegisterDeferredTool(registered)
+				} else {
+					r.RegisterTool(registered)
+				}
 				if r.tools[name] == registered {
 					c.described.Store(ref, true)
 					keep[name] = true
@@ -342,6 +381,9 @@ func (r *ToolRegistry) RefreshMCPTools(ctx context.Context) bool {
 			delete(r.deferred, name)
 			changed = true
 		}
+	}
+	if r.stableMCPWire {
+		return false
 	}
 	// Keep the proxy executable for history but advertise it only alongside a usable definition.
 	hide := len(keep) == 0

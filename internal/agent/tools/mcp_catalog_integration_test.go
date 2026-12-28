@@ -48,6 +48,11 @@ func (*proxyApprovalGate) ResumeDecision(_ context.Context, p *types.AgentPrompt
 func (*proxyApprovalGate) MarkExecuted(context.Context, string) {}
 
 func TestMCPProxyHTTPApprovalArgumentsAndImages(t *testing.T) {
+	t.Run("unprepared", func(t *testing.T) { testMCPProxyHTTP(t, false) })
+	t.Run("stable-deferred", func(t *testing.T) { testMCPProxyHTTP(t, true) })
+}
+
+func testMCPProxyHTTP(t *testing.T, stable bool) {
 	utils.SetSSRFWhitelistFromRaw("127.0.0.1")
 	t.Cleanup(utils.ResetSSRFWhitelistForTest)
 	server := sdkserver.NewMCPServer("catalog-test", "1", sdkserver.WithToolCapabilities(false))
@@ -96,8 +101,27 @@ func TestMCPProxyHTTPApprovalArgumentsAndImages(t *testing.T) {
 	require.Zero(t, requests.Load())
 	discoverPage(ctx, t, registry, map[string]any{"mode": "list_servers"})
 	require.Zero(t, requests.Load())
+	checkWire := func() {}
+	if stable {
+		registry.PrepareMCPTools(ctx)
+		registry.FreezeMCPWireTools()
+		defs := registry.GetModelFunctionDefinitions()
+		require.Len(t, defs, 2)
+		require.Equal(t, ToolCallMCPTool, defs[0].Name)
+		require.Equal(t, ToolDiscoverMCPTools, defs[1].Name)
+		initial, err := json.Marshal(defs)
+		require.NoError(t, err)
+		checkWire = func() {
+			t.Helper()
+			require.False(t, registry.RefreshMCPTools(ctx))
+			current, err := json.Marshal(registry.GetModelFunctionDefinitions())
+			require.NoError(t, err)
+			require.Equal(t, initial, current)
+		}
+	}
 	page := discoverPage(ctx, t, registry, map[string]any{"mode": "list_tools", "server_id": service.ID})
 	require.Len(t, page.Tools, 1)
+	checkWire()
 	require.Positive(t, requests.Load())
 	require.Zero(t, calls.Load())
 	// Listing loads the target, but must not allow execution or approval yet.
@@ -114,7 +138,20 @@ func TestMCPProxyHTTPApprovalArgumentsAndImages(t *testing.T) {
 	require.Nil(t, registry.MCPCallTarget(ctx, ToolCallMCPTool, premature))
 	require.Zero(t, calls.Load())
 	require.Empty(t, gate.request.ToolCallID)
-	described := describeTool(ctx, t, registry, service.ID, page.Tools[0].Name)
+	description, err := registry.ExecuteTool(ctx, ToolDiscoverMCPTools,
+		json.RawMessage(`{"mode":"describe","server_id":"orders","tool_name":"get_order"}`))
+	require.NoError(t, err)
+	require.True(t, description.Success, description.Error)
+	var described struct {
+		ToolRef      string          `json:"tool_ref"`
+		InputSchema  json.RawMessage `json:"input_schema"`
+		FunctionName string          `json:"function_name"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(description.Output), &described))
+	require.Equal(t, mcpToolRef(snapshot[0]), described.ToolRef)
+	require.JSONEq(t, string(snapshot[0].Parameters()), string(described.InputSchema))
+	require.Empty(t, described.FunctionName)
+	checkWire()
 	describedRaw, _ := json.Marshal(map[string]any{
 		"tool_ref": described.ToolRef, "arguments": map[string]any{"count": 2},
 	})
@@ -145,6 +182,7 @@ func TestMCPProxyHTTPApprovalArgumentsAndImages(t *testing.T) {
 	result := invoke(`{"count":"2"}`)
 	require.True(t, result.Success, result.Error)
 	require.Contains(t, result.Output, "order found")
+	checkWire()
 	require.Len(t, result.Images, 1)
 	require.Contains(t, result.Images[0], testBase64PNG)
 	require.NotEmpty(t, result.Data["content_items"])
@@ -163,6 +201,7 @@ func TestMCPProxyHTTPApprovalArgumentsAndImages(t *testing.T) {
 	require.Contains(t, result.Error, "rejected by test user")
 	require.Equal(t, int32(2), calls.Load())
 	gate.disabled = true
+	checkWire()
 	result = invoke(`{"count":2}`)
 	require.False(t, result.Success)
 	require.Equal(t, int32(2), calls.Load())

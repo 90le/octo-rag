@@ -448,3 +448,33 @@ func TestMCPRefreshSkipsUnexposedServicesAndReusesOnlyAuthorizedTools(t *testing
 	require.True(t, r.RefreshMCPTools(otherUser))
 	require.Empty(t, MCPToolNamesByServiceID(r))
 }
+
+func TestMCPStableWireRetainsHistoryAndRevalidates(t *testing.T) {
+	ctx := catalogTestContext()
+	service := &types.MCPService{ID: "orders", Name: "Orders", Enabled: true}
+	gate := &catalogPolicy{disabled: map[string]bool{}}
+	tool := catalogTestTool(service, "lookup", "private schema", gate)
+	c := newMCPCatalog(ctx, []*types.MCPService{service}, gate,
+		func(context.Context, *types.MCPService, bool) ([]*MCPTool, error) {
+			return []*MCPTool{tool}, nil
+		}, nil)
+	r := NewToolRegistry()
+	installMCPCatalog(r, c)
+	r.PrepareMCPTools(ctx)
+	r.FreezeMCPWireTools()
+	initial := r.GetModelFunctionDefinitions()
+	r.RestoreMCPExposure([]string{mcpToolRef(tool)})
+	require.False(t, r.RefreshMCPTools(ctx))
+	_, err := r.GetTool(mcpRegisteredName(tool))
+	require.NoError(t, err, "pre-proxy pending calls still resolve")
+	require.Equal(t, initial, r.GetModelFunctionDefinitions())
+	gate.disabled["orders/lookup"] = true
+	require.False(t, r.RefreshMCPTools(ctx))
+	_, err = r.GetTool(mcpRegisteredName(tool))
+	require.Error(t, err)
+	require.Equal(t, initial, r.GetModelFunctionDefinitions())
+	gate.disabled["orders/lookup"] = false
+	r.PrepareMCPToolsDirect(ctx)
+	r.FreezeMCPWireTools()
+	require.Len(t, r.GetModelFunctionDefinitions(), 3, "direct exposure remains opt-in")
+}

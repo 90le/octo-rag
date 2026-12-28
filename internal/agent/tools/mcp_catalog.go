@@ -511,15 +511,22 @@ func mcpJSONResult(value any) (*types.ToolResult, error) {
 // MCPDiscoverTool exposes the authorized directory and exact tool definitions.
 type MCPDiscoverTool struct {
 	BaseTool
-	catalog          *MCPCatalog
-	directExposure   bool
-	advertiseSources bool
+	catalog           *MCPCatalog
+	directExposure    bool
+	advertiseSources  bool
+	frozenDescription string
 }
 
-// Description advertises source-level guidance alongside direct tools, just
-// as Codex's namespace/source descriptions accompany model-visible definitions.
-// Specific tool descriptions and schemas live in their own function entries.
+// Description keeps the turn's routing hints stable even when a background
+// preload completes. Discovery and execution still consult the live catalog.
 func (t *MCPDiscoverTool) Description() string {
+	if t.frozenDescription != "" {
+		return t.frozenDescription
+	}
+	return t.sourceDescription(false)
+}
+
+func (t *MCPDiscoverTool) sourceDescription(proxyOnly bool) string {
 	if !t.advertiseSources {
 		return t.BaseTool.Description()
 	}
@@ -534,6 +541,8 @@ func (t *MCPDiscoverTool) Description() string {
 			"their schemas. Use this directory to inspect services or recover tools when a server " +
 			"is still loading, needs authentication, or failed to connect. Absence from the " +
 			"current function list is not proof a service is unconfigured. ")
+	} else if proxyOnly {
+		b.WriteString("MCP tools are available without an @mention. Use call_mcp_tool after describe. ")
 	} else {
 		b.WriteString("MCP tools are available without an @mention. The sources below are server-level " +
 			"summaries, not individual tool definitions. Inspect/search a relevant server, then " +
@@ -793,7 +802,7 @@ func (t *MCPDiscoverTool) Execute(ctx context.Context, raw json.RawMessage) (*ty
 						Name:       tool.mcpTool.Name, Description: tool.mcpTool.Description,
 					},
 					FunctionName: func() string {
-						if t.advertiseSources {
+						if t.advertiseSources && t.frozenDescription == "" {
 							return mcpRegisteredName(tool)
 						}
 						return ""

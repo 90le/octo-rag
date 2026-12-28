@@ -42,6 +42,7 @@ type ToolRegistry struct {
 	deferred             map[string]bool
 	mcpDirect            bool // Full exposure is an explicit compatibility path.
 	mcpPrepared          bool
+	stableMCPWire        bool
 	mcpPositions         map[string]mcpExposurePositions
 	maxToolOutputSize    int // maximum chars for tool output (0 = use DefaultMaxToolOutput)
 	externalMaxBatch     int
@@ -213,15 +214,47 @@ func (r *ToolRegistry) functionDefinitions(modelOnly bool) []types.FunctionDefin
 		tool := r.tools[name]
 		desc := tool.Description()
 		if modelOnly && name != ToolDiscoverMCPTools {
-			desc = trimToolDescriptionRunes(desc, maxModelToolDescriptionRunes)
+			desc = modelToolDescription(tool, desc)
+		}
+		var params json.RawMessage
+		if modelOnly && r.stableMCPWire && name == ToolCallMCPTool {
+			// References are delivered by describe. Preserve the live enum
+			// for execution validation without adding it to the model prefix.
+			params = json.RawMessage(mcpCallSchema)
+		} else {
+			params = tool.Parameters()
 		}
 		definitions = append(definitions, types.FunctionDefinition{
 			Name:        tool.Name(),
 			Description: desc,
-			Parameters:  tool.Parameters(),
+			Parameters:  params,
 		})
 	}
 	return definitions
+}
+
+// Keep the full help text for non-model callers. These built-ins already
+// specify their argument shapes in the schema, so omit repeated examples.
+func modelToolDescription(tool types.Tool, full string) string {
+	switch tool.(type) {
+	case *SequentialThinkingTool:
+		return "Track progress on a complex problem. Use brief user-facing updates in plain language without tool names. " +
+			"Adjust the estimate, mark revisions or branches, and verify the solution before setting next_thought_needed=false. " +
+			"Keep the final answer out of the update and deliver it in the plain reply."
+	case *TodoWriteTool:
+		return "Track actionable retrieval steps for complex or multiple tasks, or when asked for a plan. Skip simple questions. " +
+			"Update the list as requirements change. Start pending, keep one step in_progress, and mark completed only after success. " +
+			"Keep blocked steps open and add follow-ups. Synthesize findings separately."
+	case *SearchConversationsTool:
+		return "Search this user's earlier sessions when they refer to a past discussion missing from this chat. " +
+			"Returns matching questions, answers, titles and dates. For documents use search_knowledge. " +
+			"Past answers may be stale. Prefer current documents and flag discrepancies."
+	case *AskUserTool:
+		return "Pause for one essential decision or detail only the user can provide. Look up or infer what you can first. " +
+			"Ask in the user's language with free text, a JSON array of choices, or a short form. Use readable labels and only usable choices. " +
+			"If declined or unanswered, decide how to proceed without the answer."
+	}
+	return trimToolDescriptionRunes(full, maxModelToolDescriptionRunes)
 }
 
 func trimToolDescriptionRunes(s string, maxRunes int) string {

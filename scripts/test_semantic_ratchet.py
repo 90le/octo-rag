@@ -76,6 +76,55 @@ class SemanticRatchetTests(unittest.TestCase):
                 ],
             )
 
+    def test_agent_and_evidence_reject_new_calls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root, "internal/agent/sub/router.go",
+                   'package sub\nimport rx "regexp"\nvar route = rx.\n MustCompilePOSIX("intent")\n')
+            _write(root, "internal/answerevidence/intent.go",
+                   'package answerevidence\nimport . `regexp`\nfunc f() { _, _ = MatchString("intent", q) }\n')
+            _write(root, "internal/agent/tools/fixture_test.go",
+                   'package tools\nimport "regexp"\nvar fixture = regexp.MustCompile("test")\n')
+            findings = ratchet.check_repo(root)
+            self.assertEqual(len(findings), 2)
+            self.assertIn("internal/agent/sub/router.go:3:", findings[0])
+            self.assertIn("internal/answerevidence/intent.go:3:", findings[1])
+
+    def test_structural_snapshots_do_not_allow_reuse(self):
+        for rel in ("internal/answerevidence/contract.go", "internal/agent/tools/shell_exec.go",
+                    "internal/agent/compaction/overflow.go"):
+            with self.subTest(rel=rel):
+                raw = (ratchet.ROOT / rel).read_text(encoding="utf-8")
+                check = lambda src: ratchet.check_go_file(rel, src, True)
+                self.assertEqual(check(raw + '\n// regexp.MustCompile("ignored")'), [])
+                self.assertTrue(check(raw.replace('regexp.MustCompile(', 'regexp.MustCompile("intent" + ', 1)))
+                self.assertTrue(check(raw + '\nvar _ = regexp.MustCompile("intent")'))
+
+    def test_snapshot_pins_source_extensions_without_changing_calls(self):
+        rel = "internal/answerevidence/document_lookup.go"
+        raw = (ratchet.ROOT / rel).read_text(encoding="utf-8")
+        self.assertEqual(ratchet.check_go_file(rel, raw, True), [])
+        changed = raw.replace('const sourceExtensions = "', 'const sourceExtensions = "intent|', 1)
+        self.assertNotEqual(raw, changed)
+        self.assertTrue(ratchet.check_go_file(rel, changed, True))
+
+    def test_pattern_dependencies_follow_package_initializers_only(self):
+        raw = '''package example
+const (
+    prefix string = "a" +
+        "b"
+    unrelated = "ignored"
+)
+var pattern = prefix + "unrelated"
+func local() { var prefix = "shadow" }
+'''
+        code = ratchet.strip_go_comments(raw)
+        masked = ratchet.strip_go_comments(raw, mask_strings=True)
+        self.assertEqual(ratchet._pattern_definitions(code, masked, {"pattern"}), [
+            'const prefix string = "a" +\n        "b"',
+            'var pattern = prefix + "unrelated"',
+        ])
+
     def test_forbidden_legacy_symbols_fail(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
