@@ -71,6 +71,8 @@ class DocReaderConfig:
     odl_hybrid_fallback: bool
     odl_markdown_with_html: bool
     html_main_content: bool
+    pdf_process_workers: int
+    pdf_max_tasks_per_child: int
     pdf_render_max_workers: int
     pdf_render_parallelism: int
     pdf_render_dpi: int
@@ -130,6 +132,10 @@ def load_config() -> DocReaderConfig:
     # base indexes for documents it already ingests: with it off every
     # uploaded HTML file is converted in full, exactly as before.
     html_main_content = _get_bool(["DOCREADER_HTML_MAIN_CONTENT"], False)
+    pdf_process_workers = _get_int(
+        ["DOCREADER_PDF_PROCESS_WORKERS"], min(max(2, os.cpu_count() or 2), 4)
+    )
+    pdf_max_tasks_per_child = _positive_int("DOCREADER_PDF_MAX_TASKS_PER_CHILD", 32)
     pdf_render_max_workers = _get_int(["DOCREADER_PDF_RENDER_MAX_WORKERS"], 1)
     # Intra-document render parallelism: how many worker processes render the
     # scanned pages of a SINGLE PDF in parallel. pdfium is not thread-safe, so
@@ -182,6 +188,8 @@ def load_config() -> DocReaderConfig:
         odl_hybrid_fallback=odl_hybrid_fallback,
         odl_markdown_with_html=odl_markdown_with_html,
         html_main_content=html_main_content,
+        pdf_process_workers=pdf_process_workers,
+        pdf_max_tasks_per_child=pdf_max_tasks_per_child,
         pdf_render_max_workers=pdf_render_max_workers,
         pdf_render_parallelism=pdf_render_parallelism,
         pdf_render_dpi=pdf_render_dpi,
@@ -218,6 +226,8 @@ def dump_config(mask_secrets: bool = True) -> Dict[str, Any]:
         "DOCREADER_ODL_HYBRID_FALLBACK": cfg.odl_hybrid_fallback,
         "DOCREADER_ODL_MARKDOWN_WITH_HTML": cfg.odl_markdown_with_html,
         "DOCREADER_HTML_MAIN_CONTENT": cfg.html_main_content,
+        "DOCREADER_PDF_PROCESS_WORKERS": cfg.pdf_process_workers,
+        "DOCREADER_PDF_MAX_TASKS_PER_CHILD": cfg.pdf_max_tasks_per_child,
         "DOCREADER_PDF_RENDER_MAX_WORKERS": cfg.pdf_render_max_workers,
         "DOCREADER_PDF_RENDER_PARALLELISM": cfg.pdf_render_parallelism,
         "DOCREADER_PDF_RENDER_DPI": cfg.pdf_render_dpi,

@@ -6,13 +6,14 @@ import io
 import json
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from unittest.mock import Mock, patch
 
 import grpc
 from PIL import Image
 from pypdf import PdfReader, PdfWriter
 
-from docreader.main import DocReaderServicer
+from docreader.main import CONFIG, DocReaderServicer
 from docreader.proto import docreader_pb2_grpc
 from docreader.proto.docreader_pb2 import ReadConfig, ReadRequest
 from docreader.tests.test_docreader_stream import _scanned_pdf
@@ -106,7 +107,10 @@ class PDFImageSourceTest(unittest.TestCase):
         Image.new("RGB", (80, 80), "blue").save(image, format="JPEG")
         reference = "images/mixed-figure_p1_vec1.jpg"
         clip = (reference, base64.b64encode(image.getvalue()).decode(), 200, "Figure 1: flow diagram")
-        with patch("docreader.parser.pdf_parser._extract_vector_figure_clips", return_value=[clip]):
+        with (
+            patch("docreader.main.CONFIG", replace(CONFIG, pdf_process_workers=0)),
+            patch("docreader.parser.pdf_parser._extract_vector_figure_clips", return_value=[clip]),
+        ):
             results = self.read_both(mixed_image_pdf(include_scan=False))
         for metadata, images in results:
             self.assertEqual(metadata["vector_figure_count"], "1")

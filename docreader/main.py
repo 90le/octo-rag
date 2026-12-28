@@ -3,9 +3,12 @@ import os
 import re
 import signal
 import sys
+import threading
 import traceback
 import uuid
 from concurrent import futures
+from contextlib import contextmanager, nullcontext
+from functools import partial
 from typing import Optional
 
 import grpc
@@ -16,6 +19,7 @@ from docreader.auth import AuthInterceptor, TLSConfigError, load_tls_credentials
 from docreader import config
 from docreader.config import CONFIG
 from docreader.parser import Parser
+from docreader.parser.pdf_pool import PDFPool
 from docreader.preprocess import PreprocessLimits, PreprocessRunner
 from docreader.parser.stream import ParsedDocumentStream
 from docreader.proto import docreader_pb2_grpc, legacy_excel_pb2_grpc
@@ -163,16 +167,41 @@ def _validate_file_content_size(content: bytes) -> None:
         )
 
 
+_PDF_BUSY = "PDF reader is busy, please retry later"
+
+
+@contextmanager
+def _try_slot(slots):
+    admitted = slots.acquire(blocking=False)
+    try:
+        yield admitted
+    finally:
+        if admitted:
+            slots.release()
+
+
 class DocReaderServicer(docreader_pb2_grpc.DocReaderServicer):
     def __init__(self, preprocess_runner=None):
         super().__init__()
         self.parser = Parser()
+        self._pdf_pool = PDFPool(CONFIG)
+        # Read and ReadStream share a method executor. Even slow streams can
+        # occupy at most N PDF slots, leaving room for other file types.
+        # Metadata and health RPCs stay on the independent server executor.
+        self._pdf_slots = threading.BoundedSemaphore(CONFIG.grpc_max_workers)
+        self._read_executor = RequestThreadPoolExecutor(
+            max_workers=CONFIG.grpc_max_workers + 1, thread_name_prefix="read"
+        )
+        for name in ("Read", "ReadStream"):
+            handler = partial(getattr(self, name))
+            handler.experimental_thread_pool = self._read_executor
+            setattr(self, name, handler)
+
         self._preprocess_runner = preprocess_runner or PreprocessRunner(
             PreprocessLimits.from_config(CONFIG)
         )
         # gRPC supports a per-method executor. Leave one admission thread free
         # to decline busy requests while the admitted calls await their child.
-        # Ordinary Read/ReadStream/ListEngines RPCs retain the server's executor.
         self._preprocess_executor = futures.ThreadPoolExecutor(
             max_workers=self._preprocess_runner.limits.max_workers + 1,
             thread_name_prefix="image-preprocess",
@@ -184,7 +213,15 @@ class DocReaderServicer(docreader_pb2_grpc.DocReaderServicer):
         preprocess_image.experimental_thread_pool = self._preprocess_executor
         self.PreprocessImage = preprocess_image
 
+    def _read_slot(self, request):
+        file_type = request.file_type or os.path.splitext(request.file_name)[1]
+        if not request.url and file_type.lower().lstrip(".") == "pdf":
+            return _try_slot(self._pdf_slots)
+        return nullcontext(True)
+
     def close(self):
+        self._pdf_pool.close()
+        self._read_executor.shutdown(wait=True, cancel_futures=True)
         self._preprocess_runner.close()
         self._preprocess_executor.shutdown(wait=True, cancel_futures=True)
 
@@ -224,20 +261,24 @@ class DocReaderServicer(docreader_pb2_grpc.DocReaderServicer):
             file_type,
             len(file_content),
         )
-        result = self.parser.parse_file(
-            request.file_name,
-            file_type,
-            file_content,
-            parser_engine=parser_engine,
-            engine_overrides=engine_overrides,
-        )
+        with self._pdf_pool.bind():
+            result = self.parser.parse_file(
+                request.file_name,
+                file_type,
+                file_content,
+                parser_engine=parser_engine,
+                engine_overrides=engine_overrides,
+            )
         return result, request.file_name
 
     def Read(self, request: ReadRequest, context):
         """Unified read: file mode (file_content set) or URL mode (url set)."""
         request_id = request.request_id or str(uuid.uuid4())
 
-        with request_id_context(request_id):
+        with request_id_context(request_id), self._read_slot(request) as admitted:
+            if not admitted:
+                context.abort(grpc.StatusCode.RESOURCE_EXHAUSTED, _PDF_BUSY)
+                return
             try:
                 result, source_desc = self._parse_request(request)
 
@@ -275,7 +316,10 @@ class DocReaderServicer(docreader_pb2_grpc.DocReaderServicer):
         """Yield metadata first, then images as each parser produces them."""
         request_id = request.request_id or str(uuid.uuid4())
 
-        with request_id_context(request_id):
+        with request_id_context(request_id), self._read_slot(request) as admitted:
+            if not admitted:
+                context.abort(grpc.StatusCode.RESOURCE_EXHAUSTED, _PDF_BUSY)
+                return
             _c = to_valid_utf8_text
             parsed_stream = None
             try:
@@ -306,13 +350,14 @@ class DocReaderServicer(docreader_pb2_grpc.DocReaderServicer):
                             file_type,
                             len(file_content),
                         )
-                        parsed_stream = self.parser.parse_file_stream(
-                            request.file_name,
-                            file_type,
-                            file_content,
-                            parser_engine=parser_engine,
-                            engine_overrides=engine_overrides,
-                        )
+                        with self._pdf_pool.bind():
+                            parsed_stream = self.parser.parse_file_stream(
+                                request.file_name,
+                                file_type,
+                                file_content,
+                                parser_engine=parser_engine,
+                                engine_overrides=engine_overrides,
+                            )
                     finally:
                         del file_content
                     result = parsed_stream.document
