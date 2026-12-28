@@ -79,6 +79,9 @@ type WorkingProjectFileStatter interface {
 	StatWorkingProjectFile(context.Context, string, string, int64) (int64, string, error)
 }
 
+// StatWorkingProjectFile inspects a working project file inside the sandbox
+// and returns its verified byte length and SHA-256 hex digest without copying
+// file contents across the exec stream.
 func (m *SessionBoundManager) StatWorkingProjectFile(ctx context.Context, sid, file string, limit int64) (int64, string, error) {
 	if limit <= 0 || limit > IMMaxProjectFileBytes {
 		return 0, "", ErrIMProjectCapacity
@@ -99,6 +102,8 @@ func (m *SessionBoundManager) StatWorkingProjectFile(ctx context.Context, sid, f
 	return entry.Size, entry.SHA256, nil
 }
 
+// ReadWorkingProjectFile reads and digest-verifies a working project file from
+// the controlled sandbox directory up to limit bytes.
 func (m *SessionBoundManager) ReadWorkingProjectFile(ctx context.Context, sid, file string, limit int64) ([]byte, error) {
 	if limit <= 0 || limit > IMMaxProjectFileBytes {
 		return nil, ErrIMProjectCapacity
@@ -123,6 +128,8 @@ func (m *SessionBoundManager) ReadWorkingProjectFile(ctx context.Context, sid, f
 	return body, nil
 }
 
+// WriteWorkingProjectFile writes or replaces a working project file atomically
+// inside the controlled sandbox directory, checking previous when provided.
 func (m *SessionBoundManager) WriteWorkingProjectFile(ctx context.Context, sid, file string, data []byte, previous string) error {
 	if len(data) > IMMaxProjectFileBytes {
 		return ErrIMProjectCapacity

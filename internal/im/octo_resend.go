@@ -518,10 +518,10 @@ func (p outputPointer) validProjectProof() bool {
 		return false
 	}
 	if p.ProjectIndependent {
-		return !p.ProjectBound && !p.ProjectHeadOnly && p.ProjectRevision == "" && p.IMProjectOutputProof.Valid()
+		return !p.ProjectBound && !p.ProjectHeadOnly && p.ProjectRevision == "" && p.Valid()
 	}
 	if p.ProjectHeadOnly {
-		return p.ProjectBound && p.ProjectRevision != "" && p.IMProjectOutputProof.Valid()
+		return p.ProjectBound && p.ProjectRevision != "" && p.Valid()
 	}
 	return p.ProjectSourceDigest == "" && len(p.ProjectSources) == 0 && len(p.ProjectSourceRefs) == 0
 }

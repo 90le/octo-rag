@@ -94,6 +94,8 @@ type IMProjectOutputProof struct {
 	ProjectSourceDigest string                       `json:",omitempty"`
 }
 
+// Valid reports whether the persisted output proof has a well-formed digest
+// and stays within the source count and serialized size bounds.
 func (p IMProjectOutputProof) Valid() bool {
 	if len(p.ProjectSources)+len(p.ProjectSourceRefs) > 64 || !workspaceHash.MatchString(p.ProjectSourceDigest) {
 		return false
@@ -114,6 +116,8 @@ func (p IMProjectOutputProof) digest(w workspaceWrite) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
+// UnchangedProvenance returns a cloned copy of the sealed source proof
+// validated for an unchanged project turn.
 func (t *IMProjectTurn) UnchangedProvenance() IMProjectOutputProof {
 	t.finishMu.Lock()
 	defer t.finishMu.Unlock()
