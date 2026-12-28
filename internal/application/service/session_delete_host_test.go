@@ -11,22 +11,9 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/Tencent/WeKnora/internal/application/repository"
-	"github.com/Tencent/WeKnora/internal/localsandbox/adapter"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 )
-
-// Deleting a chat session must never delete the user's files. The host adapter
-// therefore must not implement SessionDestroyer: destroyBoundSandbox resolves
-// the host manager for unpinned sessions and would call it.
-func TestHostAdapterIsNotASessionDestroyer(t *testing.T) {
-	var a any = adapter.New(nil)
-	_, isDestroyer := a.(interface {
-		DestroySession(context.Context, string) error
-	})
-	require.False(t, isDestroyer,
-		"a host workspace is the user's own directory; deleting a session must not delete it")
-}
 
 // End-to-end: delete a session whose workspace has files, assert the files and
 // the directory are still there afterwards.

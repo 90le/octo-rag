@@ -11,7 +11,6 @@ BRAND_ASSETS = ["yewen-favicon.svg", "yewen-horizontal.svg", "yewen-horizontal-d
 GUARDED_JOBS = {
     ".github/workflows/docker-image.yml": ["build-ui", "build-docreader", "build-sandbox", "build-app", "merge"],
     ".github/workflows/mcp-server.yml": ["publish"],
-    ".github/workflows/release-lite.yml": ["update-homebrew"],
 }
 FORK_WORKFLOWS = [f".github/workflows/{w}" for w in ("octo-draft-guard.yml", "octo-identity.yml", "octo-im.yml", "octo-scopes.yml", "octo-compose.yml", "client.yml", "docs-check.yml")]
 OCTO_DIRECTORIES = ["internal/im/octo", "internal/octobusiness", "internal/octointegration", "deploy/octo", "cmd/octo-mount-broker", "deploy/octo-mount-broker", "patches/octo", "tests/octo-agent-eval", ".agents/skills"]
@@ -63,7 +62,6 @@ def rules():
     yield Rule("identity", "工作区助手身份", "config/prompt_templates/agent_system_prompt.yaml", "contains", ["You are the 业问 Octo assistant from 秒针 (Miaozhen).", "octo-rag"])
     yield Rule("fork", "Go 模块路径", "go.mod", "line", r"^module github\.com/Tencent/WeKnora$")
     yield Rule("fork", "Go 客户端兼容模块路径", "client/go.mod", "line", r"^module github\.com/Tencent/WeKnora/client$")
-    yield Rule("fork", "Helm 兼容名称", "helm/Chart.yaml", "line", r"^name: weknora$")
     yield Rule("fork", "独立的版本线（主版本号）", "VERSION", "major-at-least", 1)
     yield Rule("fork", "默认安全关闭开关", "deploy/octo/compose.yaml", "contains", [
         "WEKNORA_SANDBOX_ALLOW_PRIVATE_ENDPOINTS=${WEKNORA_SANDBOX_ALLOW_PRIVATE_ENDPOINTS:-false}",
@@ -78,7 +76,6 @@ def rules():
     yield Rule("fork", "贡献频率工作流禁止特权触发与写权限", ".github/workflows/pr-rate-limit.yml", "excludes", ["pull_request_target", "write", "github-script"])
     yield Rule("fork", "产品文案检查随身份守卫运行", ".github/workflows/octo-identity.yml", "contains", ["python3 scripts/octo_brand.py", "python3 scripts/test_octo_brand.py"])
     yield Rule("fork", "本地提交按暂存范围检查文案", "scripts/git-hooks/common.sh", "contains", ["scripts/octo_brand.py", "octo.normalizeBrand", "brand_args=(--staged)"])
-    yield Rule("identity", "Lite 发布标题", ".github/workflows/release-lite.yml", "contains", ['--title "业问 Octo Lite ', "needs: build-binary", "pattern: release-*"])
     for wf, jobs in GUARDED_JOBS.items():
         for job in jobs: yield Rule("fork", f"{Path(wf).name} 的 {job} 作业只在上游仓库运行", wf, "job-if", job)
     for wf in FORK_WORKFLOWS: yield Rule("fork", f"fork 自己的工作流 {Path(wf).name}", wf, "exists", None)

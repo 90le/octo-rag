@@ -10,7 +10,7 @@ else: import octo_changelog
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL_ONLY_DIRS = (".scratch", "graphify-out", "本地运维资料")
-TRACKED_DESPITE_IGNORE = {"docreader/.pylintrc", "helm/.helmignore", "packages/.gitkeep"}
+TRACKED_DESPITE_IGNORE = {"docreader/.pylintrc", "packages/.gitkeep"}
 HISTORY_FILES = {
     "docs/history/CHANGELOG-upstream.md", "docs/history/OCTO-PLAN.md", "docs/history/OCTO-STATUS.md",
     "docs/history/README.md", "docs/history/prototypes/knowledge-ops-v2.html",
@@ -24,8 +24,6 @@ VERSION_SOURCES = {
     "VERSION": lambda p: p.read_text(encoding="utf-8").strip(),
     "frontend/package.json": lambda p: json.loads(p.read_text(encoding="utf-8"))["version"],
     "frontend/package-lock.json": lambda p: json.loads(p.read_text(encoding="utf-8"))["version"],
-    "helm/Chart.yaml": lambda p: {"appVersion": re.search(r"^appVersion:\s*[\"']?([^\"'\s]+)", t := p.read_text(encoding="utf-8"), re.M).group(1),
-                                  "version": re.search(r"^version:\s*[\"']?([^\"'\s]+)", t, re.M).group(1)},
 }
 CREDENTIAL_PATTERNS = [
     ("私钥内容", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----")),

@@ -22,7 +22,6 @@ on:
       - "!config/octo_brand.json"
       - "!config/octo_port.json"
       - "internal/assets/**"
-      - "internal/localsandbox/**"
       - "internal/sandbox/**"
       - "internal/im/octo/plugin-skills/**"
       - "internal/application/service/tenant_skill_verify.py"
@@ -68,7 +67,6 @@ on:
       - "!config/octo_brand.json"
       - "!config/octo_port.json"
       - "internal/assets/**"
-      - "internal/localsandbox/**"
       - "internal/sandbox/**"
       - "internal/im/octo/plugin-skills/**"
       - "internal/application/service/tenant_skill_verify.py"
@@ -115,34 +113,9 @@ env:
   BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
 
 jobs:
-  verify:
-    name: Format, vet, test, and build
+  unit-fast:
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    services:
-      postgres:
-        image: paradedb/paradedb:v0.25.11-pg17
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: ci-${{ github.run_id }}
-          POSTGRES_DB: weknora
-        ports:
-          - 127.0.0.1:5432:5432
-        options: >-
-          --health-cmd="pg_isready -U postgres -d weknora"
-          --health-interval=5s
-          --health-timeout=5s
-          --health-retries=15
-          --health-start-period=15s
-      redis:
-        image: redis:7.0-alpine
-        ports:
-          - 127.0.0.1:6379:6379
-        options: >-
-          --health-cmd="redis-cli ping"
-          --health-interval=5s
-          --health-timeout=5s
-          --health-retries=10
     steps:
       - uses: actions/checkout@v6
         with:
@@ -153,13 +126,14 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
-          # v6 defaults to go.mod for the cache key (more stable than go.sum).
+          cache-dependency-path: go.mod
 
       - name: Download modules
         run: go mod download
 
       - name: Test Docker entrypoint permissions
         run: bash scripts/docker-entrypoint_test.sh
+
       - name: Verify third-party notices and source bundle
         run: |
           bash ./scripts/check-license-bundle.sh
@@ -192,6 +166,60 @@ jobs:
       - name: Verify generated model catalog
         run: python3 scripts/model-catalog/generate.py --check
 
+      - name: Vet Go packages
+        shell: bash
+        run: |
+          packages=$(go list -tags sqlite_fts5 ./... | grep -v '/docreader/')
+          mapfile -t all_pkgs <<< "$packages"
+          go vet -tags sqlite_fts5 "${all_pkgs[@]}"
+
+      - name: Check server separation
+        run: |
+          go test -tags "desktop,sqlite_fts5" -run 'Test(CmdServerDoesNotDependOnLocalSandbox|StubHostWiringRegistersWithoutLocalSandbox|ContainerPackageImportListOmitsLocalSandbox)$' ./internal/container
+
+  pg-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: paradedb/paradedb:v0.25.11-pg17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci-${{ github.run_id }}
+          POSTGRES_DB: weknora
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d weknora"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=15
+          --health-start-period=15s
+      redis:
+        image: redis:7.0-alpine
+        ports:
+          - 127.0.0.1:6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: |
+            go.mod
+            third_party/anydoc-go/go.mod
+
+      - name: Download modules
+        run: go mod download
+
       - name: Prepare PostgreSQL test databases
         shell: bash
         env:
@@ -216,7 +244,7 @@ jobs:
           psql -h 127.0.0.1 -p 5432 -U postgres -d weknora_retriever_test -v ON_ERROR_STOP=1 \
             -c "DROP EXTENSION IF EXISTS pg_search CASCADE; DROP SCHEMA IF EXISTS paradedb, pgsearch CASCADE;"
 
-      - name: Vet and test
+      - name: Test main packages with PostgreSQL and Redis
         shell: bash
         env:
           WEKNORA_MIGRATION_TEST_POSTGRES_DSN: postgres://postgres:ci-${{ github.run_id }}@127.0.0.1:5432/weknora?sslmode=disable
@@ -227,38 +255,113 @@ jobs:
           WEKNORA_TEST_REDIS_ADDR: 127.0.0.1:6379
           WEKNORA_REQUIRE_INTEGRATION: "1"
         run: |
-          mapfile -t all_pkgs < <(go list ./... | grep -v '/docreader/')
-          go vet -tags sqlite_fts5 "${all_pkgs[@]}"
-
-          mapfile -t pkgs < <(
-            printf '%s\n' "${all_pkgs[@]}" |
-              grep -Ev '/internal/(stream|sandbox|agent|im)(/|$)|/tests/lite_smoke$'
-          )
+          packages=$(go list -tags sqlite_fts5 ./... |
+            grep -Ev '/docreader/|/internal/(stream|sandbox|agent|im)(/|$)|/tests/lite_smoke(/|$)')
+          mapfile -t pkgs <<< "$packages"
           go test -tags sqlite_fts5 "${pkgs[@]}"
           go test ./internal/application/repository/retriever/sqlite \
             -run '^TestSaveWorksWhenTheFTS5ModuleIsNotCompiledIn$'
 
+  race-runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: paradedb/paradedb:v0.25.11-pg17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci-${{ github.run_id }}
+          POSTGRES_DB: weknora
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d weknora"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=15
+          --health-start-period=15s
+      redis:
+        image: redis:7.0-alpine
+        ports:
+          - 127.0.0.1:6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          # Keep race-instrumented objects out of the main test cache.
+          cache-dependency-path: go.sum
+
+      - name: Download modules
+        run: go mod download
+
+      - name: Prepare PostgreSQL test databases
+        shell: bash
+        env:
+          PGPASSWORD: ci-${{ github.run_id }}
+        run: |
+          if ! command -v psql >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y postgresql-client
+          fi
+          for i in $(seq 1 30); do
+            if pg_isready -h 127.0.0.1 -p 5432 -U postgres -d weknora >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          psql -h 127.0.0.1 -p 5432 -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE DATABASE weknora_repository_test;
+          CREATE DATABASE weknora_memory_test;
+          -- Octo schedule and source-sync tests require the weknora_test_ prefix.
+          CREATE DATABASE weknora_test_schedule;
+          CREATE DATABASE weknora_retriever_test TEMPLATE template0;
+          SQL
+          psql -h 127.0.0.1 -p 5432 -U postgres -d weknora_retriever_test -v ON_ERROR_STOP=1 \
+            -c "DROP EXTENSION IF EXISTS pg_search CASCADE; DROP SCHEMA IF EXISTS paradedb, pgsearch CASCADE;"
+
+      - name: Test runtime packages with the race detector
+        env:
+          WEKNORA_MIGRATION_TEST_POSTGRES_DSN: postgres://postgres:ci-${{ github.run_id }}@127.0.0.1:5432/weknora?sslmode=disable
+          WEKNORA_REPOSITORY_TEST_POSTGRES_DSN: postgres://postgres:ci-${{ github.run_id }}@127.0.0.1:5432/weknora_repository_test?sslmode=disable
+          WEKNORA_MEMORY_TEST_POSTGRES_DSN: host=127.0.0.1 port=5432 user=postgres password=ci-${{ github.run_id }} dbname=weknora_memory_test sslmode=disable
+          WEKNORA_TEST_POSTGRES_DSN: host=127.0.0.1 port=5432 user=postgres password=ci-${{ github.run_id }} dbname=weknora_test_schedule sslmode=disable
+          WEKNORA_RETRIEVER_TEST_POSTGRES_DSN: postgres://postgres:ci-${{ github.run_id }}@127.0.0.1:5432/weknora_retriever_test?sslmode=disable
+          WEKNORA_TEST_REDIS_ADDR: 127.0.0.1:6379
+          WEKNORA_REQUIRE_INTEGRATION: "1"
+        run: |
           go test -race -tags sqlite_fts5 \
             ./internal/stream/... \
             ./internal/sandbox/... \
             ./internal/agent/... \
             ./internal/im/...
 
-      - name: Server separation and cross-platform sandbox checks
-        shell: bash
-        run: |
-          go test -tags "desktop,sqlite_fts5" -run 'Test(CmdServerDoesNotDependOnLocalSandbox|StubHostWiringRegistersWithoutLocalSandbox|ContainerPackageImportListOmitsLocalSandbox)$' ./internal/container
-          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go vet ./internal/localsandbox/...
-          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build ./internal/localsandbox/...
-          for pkg in $(GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go list ./internal/localsandbox/...); do
-            GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go test -c "$pkg" -o /dev/null
-          done
+  build-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
-          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./internal/localsandbox/...
-          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./internal/localsandbox/...
-          for pkg in $(GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go list ./internal/localsandbox/...); do
-            GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go test -c "$pkg" -o /dev/null
-          done
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: |
+            go.mod
+            go.sum
+
+      - name: Download modules
+        run: go mod download
 
       - name: Lite mode end-to-end smoke test
         run: go test -v -race -tags sqlite_fts5 -count=1 ./tests/lite_smoke/...

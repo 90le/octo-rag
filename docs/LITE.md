@@ -17,13 +17,13 @@
 
 ## 本地 Web 服务
 
-从发行包启动 `WeKnora-lite` 之前，可复制 `.env.lite.example` 为 `.env.lite` 并按需配置。该可执行文件用于启动 Web 服务，与访问现有服务的 `octo-rag` 命令行客户端用途不同。
+启动 `WeKnora-lite` 之前，可按需创建并配置 `.env.lite`。该可执行文件用于启动 Web 服务，与访问现有服务的 `octo-rag` 命令行客户端用途不同。
 
 - Lite 服务先在程序所在目录查找 `.env.lite`，再查找当前目录。它不会自动补读 `.env`。无需执行 `source`。
 - 可用 `ENV_FILE` 明确指定配置文件。命令行或服务管理器中已有的环境变量优先。
 - `.env.lite` 里的 `LOG_LEVEL` 和 `LOG_PATH` 在加载配置后生效。
 - 标准版服务只读取明确指定的环境文件。
 
-## 本地打包
+## 本地构建
 
-在仓库根目录运行 `bash scripts/package-lite.sh` 打包本地 Web 服务。打包不创建 GitHub Release。
+在仓库根目录运行 `make build-lite` 构建本地 Web 服务。

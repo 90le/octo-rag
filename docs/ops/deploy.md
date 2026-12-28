@@ -179,6 +179,5 @@ docker compose -p <项目名> -f deploy/octo/compose.yaml --env-file <该环境�
 以下仍属于上游 WeKnora 交付配置，不用于 Octo 发布：
 
 - `.github/workflows/docker-image.yml`：向 Docker Hub 推送 `weknora-*` 镜像（受仓库守卫限制仅在上游运行）。
-- `helm/`：部署上游 `wechatopenai/weknora-*` 镜像，不含 Octo 渠道与工作台。
 - 根目录 `docker-compose.yml` 与 `.env.example`：上游全量编排（Octo 变量段仅作参考），不含 Embedding 适配器等 Octo 服务；Octo 编排在 `deploy/octo/compose.yaml`。
 - `Makefile` 里的上游镜像目标（`DOCKER_IMAGE`）。

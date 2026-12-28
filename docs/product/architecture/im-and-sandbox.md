@@ -28,7 +28,7 @@
 
 ## 3. Docker/Lite 沙箱与受控项目工作区
 
-- **来源与模式隔离**：标准与 Lite 服务端均不链接 `internal/localsandbox/`，不读取宿主机目录或执行宿主命令。`sandbox_origin.go` 隔离 Web 与 IM 沙箱来源；`WEKNORA_SANDBOX_USER_ALLOCATION` 仅用于已启用 Redis 的 Web/API 用户级复用，Octo IM 跳过共享缓存，始终使用独立绑定。`WEKNORA_SANDBOX_ALLOW_PRIVATE_ENDPOINTS` 需部署与租户双方授权且不授予 IM 联网权。
+- **来源与模式隔离**：标准与 Lite 服务端均不链接本地沙箱，不读取宿主机目录或执行宿主命令。`sandbox_origin.go` 隔离 Web 与 IM 沙箱来源；`WEKNORA_SANDBOX_USER_ALLOCATION` 仅用于已启用 Redis 的 Web/API 用户级复用，Octo IM 跳过共享缓存，始终使用独立绑定。`WEKNORA_SANDBOX_ALLOW_PRIVATE_ENDPOINTS` 需部署与租户双方授权且不授予 IM 联网权。
 - **IM 无网 Docker 硬边界**：由 `internal/sandbox/`（`im_policy.go`、`im_docker_budget.go`、`im_binding.go`、`im_session.go`、`skill_paths.go`）强制执行：`network=none`、丢弃全部 capabilities、只读 rootfs、`256 MiB` `/workspace` 与 `/tmp` tmpfs、固定本地不可变镜像 `OCTO_IM_SANDBOX_CLEAN_IMAGE_ID`、单容器上限 `2 CPU / 3 GiB / 384 PIDs`、命令最长 `120s`、`128 KiB` stdio 截断。执行前由 `PrepareIMSandboxTurn` 确认旧容器静止，执行中约每秒复核权限（限时 `2s`），收尾由 `SealIMSandboxTurn` 确认停止；单实例最多保留 `128` 个持锁清理任务，停止失败在 Redis 留下不过期隔离标记。
 - **受控项目工作区（`/workspace/project`）**：策略由 `TenantSandboxConfigService`（`workspace_policy.go`）读取 `workspace_policies` 计算；项目会话经 `workspace_access.go`、`im_workspace_project.go`（绑定 `im_channel_sessions.metadata`）、`workspace_sources.go`、`workspace_manifest_store.go` 与 `workspace_turn.go` 管理，独立于输入/输出/技能区，通过内置无跟随助手逐组件 `NOFOLLOW` 校验。本地独占写入使用 `CreateWorkspaceObject` 持锁预留磁盘容量，五分钟巡检 `ReconcileWorkspaceWrites` 按持久卷标清理过期暂存；收尾遵循「暂存成品字节 → 封闭写入 → 等待静止 → 核对冻结原容器 → 有界校验提交 → 停止容器」两阶段原语，提交前失租或容器退出直接失败，零模型重发不伪造精确成员绑定。
 - **嵌入渠道与账号登记册**：嵌入渠道禁止沙箱与文件读写，宿主短期令牌与匿名访客完全隔离；站点账号登记册（`internal/application/service/credential/`）默认关闭，需 `SYSTEM_AES_KEY`（32 字节）与 `OCTO_CREDENTIAL_VAULT` 启用，禁止代理、IM、嵌入页与 API Key 读取。
