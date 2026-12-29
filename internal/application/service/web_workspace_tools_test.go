@@ -932,3 +932,57 @@ func TestWebWorkspaceSyncLeaseLost(t *testing.T) {
 	require.Len(t, live, 1)
 	require.Equal(t, interfaces.ActivityKindSandboxTerminalRecovery, live[0].Kind)
 }
+
+func TestWebWorkspaceProjectAliasTools(t *testing.T) {
+	ctx, _, m, w := webToolsFixture(t)
+	webTool(ctx, t, tools.NewWriteSandboxFileTool(w, 0), `{"path":"/workspace/project/notes.md","content":"one"}`)
+	webTool(ctx, t, tools.NewEditSandboxFileTool(w), `{"path":"/workspace/project/notes.md","expected_sha256":"`+digestOf("one")+`","edits":[{"old_string":"one","new_string":"two"}]}`)
+	for _, path := range []string{"/workspace/project/notes.md", "/workspace/notes.md"} {
+		data, err := w.ReadSessionFile(ctx, webSID, path)
+		require.NoError(t, err)
+		require.Equal(t, "two", string(data))
+	}
+	require.Zero(t, m.starts+m.reads+m.writes+m.markers)
+}
+
+func TestWebWorkspaceLastShellPublishes(t *testing.T) {
+	for _, abort := range []bool{false, true} {
+		t.Run(fmt.Sprintf("abort=%t", abort), func(t *testing.T) {
+			ctx, _, m, w := webToolsFixture(t)
+			w.activity = background.NewMemoryActivityRegistry(nil)
+			require.NoError(t, w.begin(ctx))
+			m.files["/workspace/partial.tmp"] = "half"
+			require.NoError(t, w.begin(ctx))
+			if abort {
+				require.ErrorIs(t, w.finish(ctx, context.Canceled), context.Canceled)
+			} else {
+				require.NoError(t, w.finish(ctx, nil))
+			}
+			head, err := w.ws.manifest(ctx, w.ws.scope, "")
+			require.NoError(t, err)
+			require.Nil(t, head)
+			delete(m.files, "/workspace/partial.tmp")
+			m.files["/workspace/result.md"] = "done"
+			err = w.finish(ctx, nil)
+			if abort {
+				require.ErrorIs(t, err, ErrWorkspaceConflict)
+			} else {
+				require.NoError(t, err)
+			}
+			head, err = w.ws.manifest(ctx, w.ws.scope, "")
+			require.NoError(t, err)
+			items, err := w.activity.List(ctx, w.sessionRef())
+			require.NoError(t, err)
+			if abort {
+				require.Nil(t, head)
+				require.Len(t, items, 1)
+				require.Equal(t, interfaces.ActivityKindSandboxTerminalRecovery, items[0].Kind)
+				return
+			}
+			require.Empty(t, items)
+			require.EqualValues(t, 1, head.Sequence)
+			require.Len(t, head.Files, 1)
+			require.Equal(t, "result.md", head.Files[0].Path)
+		})
+	}
+}

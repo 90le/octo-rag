@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/application/access"
 	"github.com/Tencent/WeKnora/internal/application/service/sandboxalloc"
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/logger"
@@ -166,6 +167,7 @@ type forkWithAssignmentStore interface {
 
 // SessionForkService implements the fork decision chain.
 type SessionForkService struct {
+	workspace   *webWorkspaceDeps
 	sessions    forkSessionStore
 	messages    forkMessageStore
 	sandbox     SessionForkSandboxPort
@@ -193,6 +195,12 @@ func NewSessionForkServiceFromRepos(
 ) *SessionForkService {
 	s := NewSessionForkService(sessions, messages, sandboxPort)
 	s.activity = activity
+	return s
+}
+
+// WithWorkspace lets Web forks carry an independently authorized persistent tree.
+func (s *SessionForkService) WithWorkspace(db *gorm.DB, files interfaces.FileService, resolver interfaces.StorageBackendResolver, shares access.SharedAgentFileLookup) *SessionForkService {
+	s.workspace = &webWorkspaceDeps{db: db, files: files, resolver: resolver, shares: shares}
 	return s
 }
 
@@ -294,14 +302,33 @@ func (s *SessionForkService) Fork(
 		return nil, err
 	}
 
-	bootstrap, reason, createdSnapshot, prepErr := s.prepareBootstrap(workCtx, source, history)
-	if prepErr != nil {
-		return nil, prepErr
+	// A Git tree can lag direct edits. Verify the exact manifest before
+	// snapshotting and never publish that snapshot without the child copy.
+	cp := latestCheckpoint(history)
+	var tree *forkWorkspaceTree
+	var bootstrap *types.ForkBootstrap
+	var reason ForkDegradeReason
+	var createdSnapshot bool
+	if hasWorkspaceSnapshot(cp) && cp.WorkspaceRevision != "" {
+		tree, err = s.workspace.readForkTree(workCtx, source, cp)
+		if err != nil {
+			logger.Warnf(workCtx, "[SessionFork] persistent source unavailable: %v", err)
+			reason = ForkDegradeSnapshotUnsupported
+		}
+	}
+	if reason == "" && (!hasWorkspaceSnapshot(cp) || cp.CommitSHA != "") {
+		bootstrap, reason, createdSnapshot, err = s.prepareBootstrap(workCtx, source, history)
+		if err != nil {
+			return nil, err
+		}
+		if hasWorkspaceSnapshot(cp) && reason == ForkDegradeSandboxGone {
+			reason = ""
+		}
 	}
 
 	if createdSnapshot {
 		if err := s.recordSnapshotLease(workCtx, source, bootstrap); err != nil {
-			s.abandonCreatedSnapshot(workCtx, source.ID, bootstrap.SnapshotID)
+			_ = s.abandonCreatedSnapshot(workCtx, source.ID, bootstrap.SnapshotID)
 			return nil, err
 		}
 	}
@@ -325,12 +352,52 @@ func (s *SessionForkService) Fork(
 		ForkBootstrap:         bootstrap,
 	}
 
+	if tree != nil {
+		// Do not expose a stale bootstrap in the interval between the
+		// session insert and the workspace commit (or after a crash).
+		newSession.ForkBootstrap = nil
+		newSession.SandboxConfigID = tree.pin.ConfigID
+		newSession.SandboxConfigTenantID = tree.pin.TenantID
+		state := types.SessionLastRequestState{}
+		if source.LastRequestState != nil {
+			state = *source.LastRequestState
+		}
+		state.AgentID, state.AgentEnabled = tree.source.scope.AgentID, true
+		newSession.LastRequestState = &state
+	}
 	copied := copyMessagesInto(newSession.ID, history)
 	if err := s.sessions.CreateForked(workCtx, newSession, copied); err != nil {
 		if createdSnapshot {
-			s.abandonCreatedSnapshot(workCtx, source.ID, bootstrap.SnapshotID)
+			_ = s.abandonCreatedSnapshot(workCtx, source.ID, bootstrap.SnapshotID)
 		}
 		return nil, fmt.Errorf("session fork: persist forked session: %w", err)
+	}
+	if tree != nil {
+		err = s.workspace.commitForkTree(workCtx, newSession, tree)
+		if err == nil && bootstrap != nil {
+			updater, ok := s.sessions.(interface {
+				UpdateForkBootstrap(context.Context, string, *types.ForkBootstrap) error
+			})
+			if !ok {
+				return nil, errors.New("session fork: cannot publish bootstrap")
+			}
+			if err := updater.UpdateForkBootstrap(workCtx, newSession.ID, bootstrap); err != nil {
+				// An uncertain DB write might reference the snapshot. Keep its
+				// lease so the reaper can check before deleting it.
+				return nil, fmt.Errorf("session fork: publish bootstrap: %w", err)
+			}
+			newSession.ForkBootstrap = bootstrap
+		}
+		if err != nil {
+			logger.Warnf(workCtx, "[SessionFork] persistent copy failed: %v", err)
+			reason = ForkDegradeSnapshotUnsupported
+			if createdSnapshot {
+				if cleanupErr := s.abandonCreatedSnapshot(workCtx, source.ID, bootstrap.SnapshotID); cleanupErr != nil {
+					return nil, cleanupErr
+				}
+				createdSnapshot = false
+			}
+		}
 	}
 	if createdSnapshot {
 		s.clearSnapshotLease(workCtx, bootstrap.SnapshotID)
@@ -407,6 +474,12 @@ func (s *SessionForkService) forkOnSharedMachine(
 	}
 	checkpoint := latestCheckpoint(history)
 	switch {
+	case hasWorkspaceSnapshot(checkpoint) && checkpoint.WorkspaceRevision != "":
+		// Shared-machine layouts cannot hydrate an isolated Web manifest.
+		// Never copy the potentially stale physical directory as a substitute.
+		reason = ForkDegradeSnapshotUnsupported
+	case hasWorkspaceSnapshot(checkpoint) && checkpoint.WorkspaceEmpty && fork == nil:
+		reason = ""
 	case checkpoint == nil && !hasAssistantMessage(history):
 		reason = ""
 	case checkpoint == nil:
@@ -611,10 +684,10 @@ func (s *SessionForkService) clearSnapshotLease(ctx context.Context, snapshotID 
 // abandonCreatedSnapshot deletes a snapshot this fork just created. On success
 // it also drops the lease. On delete failure the lease stays so the reaper
 // can retry — there is no session row to hang the ID on.
-func (s *SessionForkService) abandonCreatedSnapshot(ctx context.Context, sourceSessionID, snapshotID string) {
+func (s *SessionForkService) abandonCreatedSnapshot(ctx context.Context, sourceSessionID, snapshotID string) error {
 	snapshotID = strings.TrimSpace(snapshotID)
 	if snapshotID == "" || s.sandbox == nil {
-		return
+		return nil
 	}
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
@@ -622,10 +695,11 @@ func (s *SessionForkService) abandonCreatedSnapshot(ctx context.Context, sourceS
 		if !sandbox.IsRemoteNotFound(err) {
 			logger.Warnf(cleanupCtx, "[SessionFork] delete orphan snapshot %s failed; lease kept for reaper: %v",
 				snapshotID, err)
-			return
+			return fmt.Errorf("session fork: release snapshot: %w", err)
 		}
 	}
 	s.clearSnapshotLease(cleanupCtx, snapshotID)
+	return nil
 }
 
 func (s *SessionForkService) boundSandboxID(ctx context.Context, sessionID string) (string, bool) {

@@ -41,7 +41,7 @@ func workspaceResetScript(workspace, gitDir, sha string) (string, error) {
 	}
 	return "set -e\n" + gitWorkspacePreamble(workspace, gitDir) +
 		"git_ws reset --hard " + sha + "\n" +
-		gitWorkspacePruneAndClean(), nil
+		gitWorkspacePruneAndClean(true), nil
 }
 
 // workspaceResetScriptFor rolls l back to sha. The commit is checked first so
@@ -53,7 +53,7 @@ func workspaceResetScriptFor(l sandbox.WorkspaceLayout, sha string) (string, err
 	return "set -e\n" + gitWorkspacePreambleFor(l) +
 		fmt.Sprintf("git_ws cat-file -e \"%s^{commit}\" 2>/dev/null || exit %d\n", sha, exitCommitMissing) +
 		"git_ws reset --hard " + sha + "\n" +
-		gitWorkspacePruneAndClean(), nil
+		gitWorkspacePruneAndClean(true), nil
 }
 
 // workspaceEmptyResetScript is the start-over path: kept history has no SHA,
@@ -62,14 +62,14 @@ func workspaceEmptyResetScript(workspace, gitDir string) string {
 	return "set -e\n" + gitWorkspacePreamble(workspace, gitDir) + gitWorkspaceEnsureRepo() + `
 empty=$(git_ws commit-tree "$(git_ws mktree </dev/null)" -m 'rewind: empty')
 git_ws reset --hard "$empty"
-` + gitWorkspacePruneAndClean()
+` + gitWorkspacePruneAndClean(false)
 }
 
 func workspaceEmptyResetScriptFor(l sandbox.WorkspaceLayout) string {
 	return "set -e\n" + gitWorkspacePreambleFor(l) + gitWorkspaceEnsureRepo() + `
 empty=$(git_ws commit-tree "$(git_ws mktree </dev/null)" -m 'rewind: empty')
 git_ws reset --hard "$empty"
-` + gitWorkspacePruneAndClean()
+` + gitWorkspacePruneAndClean(false)
 }
 
 // gitWorkspaceEnsureRepo is the checkpointer's first-use init. Empty rewind
@@ -84,7 +84,12 @@ func gitWorkspaceEnsureRepo() string {
 `
 }
 
-func gitWorkspacePruneAndClean() string {
+func gitWorkspacePruneAndClean(keepScope bool) string {
+	clean := "git_ws clean -fdx"
+	if keepScope {
+		// Checkpoints intentionally leave this identity file untracked.
+		clean += " -e '/.octo-workspace-scope'"
+	}
 	return `current=$(git_ws symbolic-ref -q HEAD || true)
 for ref in $(git_ws for-each-ref --format='%(refname)'); do
   [ -z "$ref" ] && continue
@@ -94,8 +99,7 @@ done
 rm -f "$GIT_DIR"/ORIG_HEAD "$GIT_DIR"/FETCH_HEAD
 git_ws reflog expire --expire=now --all
 git_ws gc --prune=now
-git_ws clean -fdx
-`
+` + clean + "\n"
 }
 
 // gitWorkspacePreamble is shared by checkpoint and reset so fork and rewind
@@ -206,6 +210,13 @@ func execWorkspaceReset(
 func resetWorkspaceToCommit(
 	ctx context.Context, runner SandboxShellRunner, sessionID, sha, expectedSandboxID string,
 ) error {
+	return resetWorkspaceToScopedCommit(ctx, runner, sessionID, sha, expectedSandboxID, "")
+}
+
+// Old commits can change the marker's tracked status during reset --hard.
+// Repair only absence, only for a verified persistent scope, on the same
+// pinned shell execution. Never write through a link or replace a marker.
+func resetWorkspaceToScopedCommit(ctx context.Context, runner SandboxShellRunner, sessionID, sha, expectedSandboxID, scopeDigest string) error {
 	sha = strings.TrimSpace(sha)
 	layout, err := workspaceLayoutFor(ctx, runner, sessionID)
 	if err != nil {
@@ -214,6 +225,18 @@ func resetWorkspaceToCommit(
 	script, err := workspaceResetScriptFor(layout, sha)
 	if err != nil {
 		return err
+	}
+	if scopeDigest != "" {
+		if expectedSandboxID == "" || !workspaceHash.MatchString(scopeDigest) {
+			return ErrWorkspaceConflict
+		}
+		script += `marker="$WORK_TREE/.octo-workspace-scope"
+test ! -L "$marker"
+if test ! -e "$marker"; then
+  (umask 077; set -C; printf %s '` + scopeDigest + `' > "$marker")
+fi
+test -f "$marker"
+`
 	}
 	result, err := execWorkspaceReset(ctx, runner, sessionID, script, expectedSandboxID, layout.Root)
 	if err != nil {

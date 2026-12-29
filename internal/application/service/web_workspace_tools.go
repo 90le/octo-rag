@@ -362,6 +362,33 @@ func (w *webWorkspaceTools) ReadSessionFile(ctx context.Context, sid, file strin
 	return v.Data, err
 }
 
+var _ sandbox.WorkingProjectFiles = (*webWorkspaceTools)(nil)
+
+// The legacy project alias and the canonical path share the same manifest
+// and digest precondition. Temporary paths cannot enter this adapter.
+func (w *webWorkspaceTools) ReadWorkingProjectFile(ctx context.Context, sid, file string, limit int64) ([]byte, error) {
+	call, rel, local, err := w.route(ctx, sid, file)
+	if err != nil {
+		return nil, err
+	}
+	if !local || limit <= 0 || rel == "" {
+		return nil, ErrWorkspaceManifest
+	}
+	v, err := w.ws.read(call, w.ws.scope, rel, "", min(limit, sandbox.IMMaxProjectFileBytes))
+	return v.Data, err
+}
+
+func (w *webWorkspaceTools) WriteWorkingProjectFile(ctx context.Context, sid, file string, data []byte, expected string) error {
+	_, rel, local, err := w.route(ctx, sid, file)
+	if err != nil {
+		return err
+	}
+	if !local || rel == "" {
+		return ErrWorkspaceManifest
+	}
+	return w.WriteSessionWorkspaceFileIfMatch(ctx, sid, file, data, expected)
+}
+
 func (w *webWorkspaceTools) WriteSessionWorkspaceFile(ctx context.Context, sid, file string, data []byte) error {
 	return w.WriteSessionWorkspaceFileIfMatch(ctx, sid, file, data, "")
 }
@@ -392,6 +419,7 @@ type webLiveSession struct {
 	sync.Mutex
 	users      int // protected by webSessions
 	active     int
+	aborted    bool
 	syncRefs   int
 	syncLease  *terminalPresence
 	scope      WorkspaceScope
@@ -1071,35 +1099,35 @@ func (w *webWorkspaceTools) clearLostUnsaved(ctx context.Context, l *webLiveSess
 // A foreign binding can only be recycled before adding our own activity:
 // the provider's exclusive lock rejects every live lease, including ours.
 // prepareScope still verifies the tree after registration.
-func (w *webWorkspaceTools) recycleBeforeLease(ctx context.Context, l *webLiveSession) error {
-	if l.active != 0 || l.unsaved || w.activity == nil {
-		return nil
+func (w *webWorkspaceTools) recycleBeforeLease(ctx context.Context, l *webLiveSession) (bool, error) {
+	if l.active != 0 || l.unsaved {
+		return false, nil
 	}
 	if err := w.requireRunning(ctx); err != nil {
 		if errors.Is(err, sandbox.ErrNoLiveSessionSandbox) || errors.Is(err, sandbox.ErrSandboxPaused) {
-			return nil
+			return false, nil
 		}
-		return err
+		return false, err
 	}
 	stat, err := w.SessionFileStore.StatSessionFile(ctx, w.sid, w.layout.Root+"/"+webScopeFile)
 	if sandbox.IsRemoteNotFound(err) || errors.Is(err, os.ErrNotExist) || err == nil && stat == nil {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	marker, err := w.readScope(ctx)
 	if err != nil || marker == workspaceScopeDigest(w.ws.scope) {
-		return err
+		return false, err
 	}
 	if _, err := w.ws.manifest(ctx, w.ws.scope, ""); err != nil {
-		return err
+		return false, err
 	}
 	if err := w.destroyIdle(ctx, l.binding, marker); err != nil {
-		return errors.Join(ErrWorkspaceConflict, err)
+		return false, errors.Join(ErrWorkspaceConflict, err)
 	}
 	l.binding = ""
-	return nil
+	return true, nil
 }
 
 func (w *webWorkspaceTools) begin(ctx context.Context) error {
@@ -1153,7 +1181,7 @@ func (w *webWorkspaceTools) beginLocked(ctx context.Context, l *webLiveSession) 
 			return ErrWorkspaceUnavailable
 		}
 	}
-	if err := w.recycleBeforeLease(ctx, l); err != nil {
+	if _, err := w.recycleBeforeLease(ctx, l); err != nil {
 		return err
 	}
 	// The first local operation acquires the shared lease. Concurrent local
@@ -1221,6 +1249,25 @@ func (w *webWorkspaceTools) finishTerminal(ctx context.Context, denied error, le
 
 func (w *webWorkspaceTools) finishLocked(ctx context.Context, l *webLiveSession, denied error, lease *terminalPresence) error {
 	l.active--
+	// A peer may have staged incomplete files. The last shell holder owns
+	// publication, even if one or more PTYs stay connected.
+	if l.syncRefs > 0 {
+		if denied == nil && lease != nil && lease.lost.Load() {
+			denied = ErrWorkspaceConflict
+		}
+		if denied != nil && !errors.Is(denied, ErrTerminalAuthDenied) {
+			l.aborted = true
+		}
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		return errors.Join(denied, lease.release(cleanup))
+	}
+	if l.aborted && denied == nil {
+		denied = ErrWorkspaceConflict
+	}
+	if l.active == 0 {
+		l.aborted = false
+	}
 	var syncErr error
 	if denied == nil {
 		syncErr = w.syncBack(ctx, l, lease)

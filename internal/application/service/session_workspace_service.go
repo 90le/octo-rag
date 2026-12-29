@@ -926,3 +926,111 @@ func (s *SessionWorkspaceService) RestoreRevision(ctx context.Context, scope Wor
 	}
 	return s.store.Commit(webOwnerContext(ctx), scope, *plan)
 }
+
+// checkpointIdentity supplies a candidate for the live actor checks, never
+// a grant. First-turn sessions may not have a saved agent or sandbox pin.
+func (d *webWorkspaceDeps) checkpointIdentity(ctx context.Context, source *types.Session, cp *types.SandboxCheckpoint) (webTurnIdentity, error) {
+	turn := webTurnIdentity{SessionID: source.ID, Pin: SandboxPin{ConfigID: source.SandboxConfigID, TenantID: source.SandboxConfigOwner()}}
+	if cp != nil {
+		turn.AgentID = cp.WorkspaceAgentID
+		if cp.WorkspaceConfigID != "" {
+			turn.Pin.ConfigID = cp.WorkspaceConfigID
+		}
+		if cp.WorkspaceConfigTenantID != 0 {
+			turn.Pin.TenantID = cp.WorkspaceConfigTenantID
+		}
+	}
+	if last := source.LastRequestState; turn.AgentID == "" && last != nil && last.AgentEnabled {
+		turn.AgentID = last.AgentID
+	}
+	if turn.AgentID != "" && turn.Pin.IsZero() {
+		var agent types.CustomAgent
+		err := d.db.WithContext(ctx).Where("tenant_id=? AND id=?", source.TenantID, turn.AgentID).Take(&agent).Error
+		if err == nil {
+			turn.Pin = SandboxPin{TenantID: agent.TenantID, ConfigID: agent.Config.SandboxConfigID}
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return turn, err
+		}
+	}
+	return turn, nil
+}
+
+// forkWorkspaceTree holds only verified bytes from one immutable revision.
+// Neither object locations nor parent resource bindings are reused on write.
+type forkWorkspaceTree struct {
+	source   *SessionWorkspaceService
+	pin      SandboxPin
+	snapshot *WorkspaceManifest
+	bodies   map[string][]byte
+}
+
+func (d *webWorkspaceDeps) readForkTree(ctx context.Context, source *types.Session, cp *types.SandboxCheckpoint) (*forkWorkspaceTree, error) {
+	if d == nil || d.db == nil || !types.HasDirectWebPrincipal(ctx) || types.IsIMSandboxTurn(ctx) || cp.WorkspaceEmpty || !workspaceID(cp.WorkspaceRevision) {
+		return nil, ErrWorkspaceUnavailable
+	}
+	ctx = WithSessionWorkspaceShares(types.WithSessionID(ctx, source.ID), d.shares)
+	turn, err := d.checkpointIdentity(ctx, source, cp)
+	if err != nil || turn.AgentID == "" || turn.Pin.IsZero() {
+		return nil, ErrWorkspaceUnavailable
+	}
+	ctx = withWebWorkspaceTurn(ctx, turn)
+	ws, scope, err := OpenSessionWorkspace(ctx, d.db, d.files, d.resolver)
+	if err != nil || scope.Channel != "web" || scope.TenantID != source.TenantID || scope.Subject != source.UserID ||
+		(cp.WorkspaceScopeKey != "" && cp.WorkspaceScopeKey != workspaceScopeDigest(scope)) {
+		return nil, ErrWorkspaceUnavailable
+	}
+	snapshot, err := ws.manifest(ctx, scope, cp.WorkspaceRevision)
+	if err != nil || snapshot == nil || len(snapshot.Files) == 0 || validateProjectCapacity(snapshot.Files) != nil {
+		return nil, ErrWorkspaceUnavailable
+	}
+	tree := &forkWorkspaceTree{source: ws, pin: turn.Pin, snapshot: snapshot, bodies: make(map[string][]byte, len(snapshot.Files))}
+	for _, file := range snapshot.Files {
+		member, err := ws.ReadVersion(ctx, scope, file.Path, snapshot.RevisionID)
+		if err != nil || member.VersionID != file.VersionID || member.SHA256 != file.SHA256 {
+			return nil, ErrWorkspaceUnavailable
+		}
+		tree.bodies[file.FileID] = member.Data
+	}
+	return tree, nil
+}
+
+func (d *webWorkspaceDeps) commitForkTree(ctx context.Context, child *types.Session, tree *forkWorkspaceTree) error {
+	ctx = WithSessionWorkspaceShares(ctx, d.shares)
+	parent := tree.source.scope
+	// Creation and snapshotting can outlive the original read authorization.
+	src := withWebWorkspaceTurn(types.WithSessionID(ctx, parent.SessionID), webTurnIdentity{SessionID: parent.SessionID, AgentID: parent.AgentID, Pin: tree.pin})
+	if _, err := tree.source.manifest(src, parent, tree.snapshot.RevisionID); err != nil {
+		return err
+	}
+	ctx = withWebWorkspaceTurn(types.WithSessionID(ctx, child.ID), webTurnIdentity{SessionID: child.ID, AgentID: parent.AgentID, Pin: tree.pin})
+	ws, scope, err := OpenSessionWorkspace(ctx, d.db, d.files, d.resolver)
+	if err != nil || scope.Channel != "web" || scope.TenantID != parent.TenantID || scope.Subject != parent.Subject || scope.AgentID != parent.AgentID || scope.SessionID == parent.SessionID {
+		return ErrWorkspaceUnavailable
+	}
+	files := tree.snapshot.Files
+	ids := make(map[string]string, len(files))
+	used := make(map[string]bool, len(files))
+	for _, file := range files {
+		ids[file.FileID] = allocateProjectFileID(scope, nil, used, file.Path)
+	}
+	edits := make([]WorkspaceDeltaWithDeps, 0, len(files))
+	for _, file := range files {
+		data := tree.bodies[file.FileID]
+		delta := WorkspaceDelta{
+			FileID: ids[file.FileID], Kind: file.Kind, Path: file.Path, Size: file.Size, SHA256: file.SHA256, Sources: file.Sources, SourceRefs: file.SourceRefs,
+			Open: func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(data)), nil },
+		}
+		for dep := range file.Dependencies {
+			delta.DependsOn = append(delta.DependsOn, ids[dep])
+		}
+		slices.Sort(delta.DependsOn)
+		edits = append(edits, WorkspaceDeltaWithDeps{WorkspaceDelta: delta, SourceDeps: file.SourceDeps})
+	}
+	req := WorkspaceTurnRequest{OperationID: uuid.NewString(), TurnID: uuid.NewString(), LeaseID: uuid.NewString(), ReserveActualBytes: true, ExpiresAt: time.Now().UTC().Add(5 * time.Minute), Runtime: tree.snapshot.Runtime}
+	turn, err := ws.store.BeginTurn(ctx, scope, req, ws.fence, ws.runtime)
+	if err != nil {
+		return err
+	}
+	_, err = turn.SaveWithSourceDeps(ctx, edits)
+	return err
+}

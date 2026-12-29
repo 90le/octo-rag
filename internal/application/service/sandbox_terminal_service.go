@@ -42,8 +42,9 @@ type SandboxTerminalService struct {
 	fallback sandbox.Manager
 	policy   WorkspaceSandboxPolicy
 	// desktop is Lite: remote pins and configs are never resolved there.
-	desktop   bool
-	workspace webWorkspaceDeps
+	desktop    bool
+	workspace  webWorkspaceDeps
+	renewEvery time.Duration
 }
 
 // NewSandboxTerminalService wires the terminal service. All dependencies
@@ -399,16 +400,33 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 		l.binding, _ = bound.BoundSandboxID(ctx, w.sid)
 	}
 	if hydrate {
-		if err := w.recycleBeforeLease(ctx, l); err != nil {
+		recycled, err := w.recycleBeforeLease(ctx, l)
+		if err != nil {
 			return nil, err
+		}
+		if recycled && opts.AllowResume {
+			l.owned = true
 		}
 	}
 	// Publish the PTY reservation before the final check. A concurrent
 	// sync either sees our reservation or we see its lease and attach only.
 	lease, err := w.registerTerminal(ctx)
+	if lease != nil {
+		lease.renewEvery = s.renewEvery
+		go lease.maintain(context.WithoutCancel(ctx), nil)
+	}
+	prepCtx, stopPrep := lease.guard(ctx)
+	// The provider also uses the dial context for the live stream. Transfer
+	// its cancellation to closeOnce only after the full handoff succeeds.
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			stopPrep()
+		}
+	}()
 	if err == nil && hydrate && lease != nil {
 		var items []interfaces.BackgroundActivity
-		items, err = w.activity.List(ctx, w.sessionRef())
+		items, err = w.activity.List(prepCtx, w.sessionRef())
 		for _, item := range items {
 			if item.ID != lease.id {
 				hydrate = false
@@ -418,24 +436,31 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 	}
 	var term *SessionTerminal
 	if err == nil {
-		err = w.join(ctx, l, hydrate)
+		err = w.join(prepCtx, l, hydrate)
 	}
-	if err == nil {
-		err = w.verifyScope(ctx)
+	joined := err == nil
+	if joined {
+		if bound, ok := w.mgr.(webBinding); ok && l.binding == "" {
+			l.binding, _ = bound.BoundSandboxID(prepCtx, w.sid)
+		}
+		err = w.verifyScope(prepCtx)
 		if err == nil {
-			term, err = s.openOnManager(ctx, w.mgr, w.sid, opts)
+			term, err = s.openOnManager(prepCtx, w.mgr, w.sid, opts)
 		}
 		if err == nil && opts.AllowResume && w.turn.AgentID != "" {
-			err = w.rememberTerminalAgent(ctx)
-			if err != nil {
-				_ = term.Session.Close()
-			}
-		}
-		if err != nil {
-			l.active--
+			err = w.rememberTerminalAgent(prepCtx)
 		}
 	}
+	if lease != nil && lease.lost.Load() {
+		err = ErrWorkspaceConflict
+	}
 	if err != nil {
+		if term != nil {
+			_ = term.Session.Close()
+		}
+		if joined {
+			l.active--
+		}
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
 		err = errors.Join(err, lease.release(cleanup))
@@ -444,10 +469,16 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 		}
 		return nil, err
 	}
+	var stopClose func() bool
 	if lease != nil {
-		go lease.maintain(context.WithoutCancel(ctx), func() { _ = term.Session.Close() })
+		stopClose = context.AfterFunc(lease.loss, func() { _ = term.Session.Close() })
 	}
+	handedOff = true
 	closeOnce := sync.OnceValue(func() error {
+		if stopClose != nil {
+			stopClose()
+		}
+		stopPrep()
 		call, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 		defer cancel()
 		var denied error
@@ -495,6 +526,7 @@ func (w *webWorkspaceTools) rememberTerminalAgent(ctx context.Context) error {
 const terminalLeaseTTL = 90 * time.Second
 
 type terminalPresence struct {
+	renewEvery time.Duration
 	registry   interfaces.ActivityRegistry
 	ref        interfaces.SessionRef
 	id         string
@@ -529,7 +561,8 @@ func (w *webWorkspaceTools) registerPresence(ctx context.Context, kind, prefix s
 // cancels every running command, while one caller stopping cannot cancel peers.
 func (p *terminalPresence) guard(ctx context.Context) (context.Context, func()) {
 	if p == nil {
-		return ctx, func() {}
+		// A local-only PTY still needs an independent lifetime on close.
+		return context.WithCancel(ctx)
 	}
 	run, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(p.loss, cancel)
@@ -562,7 +595,11 @@ func (p *terminalPresence) renew(ctx context.Context, onLost func()) bool {
 }
 
 func (p *terminalPresence) maintain(ctx context.Context, onLost func()) {
-	tick := time.NewTicker(terminalLeaseTTL / 3)
+	interval := p.renewEvery
+	if interval <= 0 {
+		interval = terminalLeaseTTL / 3
+	}
+	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	for {
 		select {

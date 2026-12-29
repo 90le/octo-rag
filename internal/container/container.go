@@ -434,7 +434,11 @@ func BuildContainer(container *dig.Container) *dig.Container {
 		}
 		return pinned
 	}))
-	must(container.Provide(service.NewSessionForkServiceFromRepos))
+	must(container.Provide(func(sessions interfaces.SessionRepository, messages interfaces.MessageRepository, port service.SessionForkSandboxPort,
+		activity interfaces.ActivityRegistry, db *gorm.DB, files interfaces.FileService, storage interfaces.StorageBackendResolver, shares interfaces.AgentShareService,
+	) *service.SessionForkService {
+		return service.NewSessionForkServiceFromRepos(sessions, messages, port, activity).WithWorkspace(db, files, storage, shares)
+	}))
 	must(container.Invoke(func(f *service.SessionForkService, a *sandboxalloc.Service) {
 		f.WithAllocations(a)
 	}))

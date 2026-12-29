@@ -454,21 +454,11 @@ func (s *SessionRewindService) rewindWorkspace(ctx context.Context, source *type
 		hint = latestWorkspaceSnapshot(all)
 	}
 	if source.SandboxConfigID == "" || source.LastRequestState == nil {
-		turn := webTurnIdentity{SessionID: source.ID}
-		if hint != nil && hint.WorkspaceAgentID != "" {
-			turn.AgentID = hint.WorkspaceAgentID
-			turn.Pin = SandboxPin{ConfigID: hint.WorkspaceConfigID, TenantID: hint.WorkspaceConfigTenantID}
-		} else if last := source.LastRequestState; last != nil && last.AgentEnabled {
-			var agent types.CustomAgent
-			if err := d.db.WithContext(ctx).Where("tenant_id=? AND id=?", source.TenantID, last.AgentID).Take(&agent).Error; err == nil {
-				turn.AgentID = agent.ID
-				turn.Pin = SandboxPin{TenantID: agent.TenantID, ConfigID: agent.Config.SandboxConfigID}
-			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-				return ctx, nil, err
-			}
+		turn, err := d.checkpointIdentity(ctx, source, hint)
+		if err != nil {
+			return ctx, nil, err
 		}
-		if !turn.Pin.IsZero() {
-			turn.Pin.TenantID = turn.Pin.TenantOr(source.TenantID)
+		if turn.AgentID != "" && !turn.Pin.IsZero() {
 			ctx = withWebWorkspaceTurn(ctx, turn)
 		}
 	}
@@ -542,7 +532,7 @@ func (s *SessionRewindService) restorePersistent(ctx context.Context, ws *Sessio
 	}
 	if id != "" {
 		if cp != nil && cp.CommitSHA != "" && cp.SandboxID == id {
-			err = resetWorkspaceToCommit(work, s.sandbox, sid, cp.CommitSHA, id)
+			err = resetWorkspaceToScopedCommit(work, s.sandbox, sid, cp.CommitSHA, id, workspaceScopeDigest(ws.scope))
 		} else {
 			// An old manifest-only turn has no matching Git tree. Clean the
 			// bound tree under the rewind lock; the next command hydrates it.

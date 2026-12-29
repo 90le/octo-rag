@@ -383,3 +383,56 @@ func TestResetMapsMissingCommitToErrWorkspaceCommitMissing(t *testing.T) {
 	require.Contains(t, runner.cmds[0], "WORK_TREE='"+l.Root+"'")
 	require.Equal(t, l.Root, runner.dirs[0])
 }
+
+func TestWorkspaceGitLayoutCommitPreservesScope(t *testing.T) {
+	requireGit(t)
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("sh unavailable")
+	}
+	root, repo, env := splitGitDirs(t)
+	layout := sandbox.RemoteWorkspaceLayout()
+	layout.Root, layout.GitDir = filepath.ToSlash(root), filepath.ToSlash(repo)
+	run := func(script string) string {
+		cmd := exec.CommandContext(t.Context(), sh, "-ec", script)
+		// Git Bash would expand Git's root-anchored exclude into a
+		// Windows absolute filename. Pass the Git pattern through verbatim.
+		cmd.Dir, cmd.Env = root, append(env, "MSYS2_ARG_CONV_EXCL=/.octo-workspace-scope")
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(out))
+		return lastNonEmptyLine(string(out))
+	}
+	put := func(name, body string) {
+		require.NoError(t, os.WriteFile(filepath.Join(root, name), []byte(body), 0o600))
+	}
+	put(webScopeFile, "scope")
+	put("notes", "one")
+	sha := run(checkpointScriptFor(layout, "first"))
+	put("notes", "two")
+	put("later", "later")
+	run(checkpointScriptFor(layout, "second"))
+	put("untracked", "discard")
+	script, err := workspaceResetScriptFor(layout, sha)
+	require.NoError(t, err)
+	run(script)
+	for file, want := range map[string]string{webScopeFile: "scope", "notes": "one"} {
+		data, err := os.ReadFile(filepath.Join(root, file))
+		require.NoError(t, err)
+		require.Equal(t, want, string(data))
+	}
+	require.NoFileExists(t, filepath.Join(root, "later"))
+	require.NoFileExists(t, filepath.Join(root, "untracked"))
+	// Simulate a legacy reset where the active marker was absent.
+	require.NoError(t, os.Rename(filepath.Join(root, webScopeFile), filepath.Join(root, "old-marker")))
+	runner := &layoutRunner{layout: layout}
+	digest := digestOf("child")
+	require.NoError(t, resetWorkspaceToScopedCommit(t.Context(), runner, "child", sha, "bound", digest))
+	run(runner.cmds[0])
+	marker, err := os.ReadFile(filepath.Join(root, webScopeFile))
+	require.NoError(t, err)
+	require.Equal(t, digest, string(marker))
+	run(workspaceEmptyResetScriptFor(layout))
+	entries, err := os.ReadDir(root)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+}

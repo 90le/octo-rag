@@ -637,3 +637,112 @@ func TestSandboxTerminalForkAdoption(t *testing.T) {
 		})
 	}
 }
+
+type preparingTerminalManager struct {
+	*webTestManager
+	started   chan struct{}
+	cancelled bool
+	opens     int
+	live      context.Context
+}
+
+func (m *preparingTerminalManager) SessionFileStore() sandbox.SessionFileStore             { return m }
+func (m *preparingTerminalManager) SessionTerminalManager() sandbox.SessionTerminalManager { return m }
+func (m *preparingTerminalManager) OpenSessionTerminal(ctx context.Context, sid string, opts sandbox.RemoteTerminalOptions) (sandbox.RemoteTerminalSession, error) {
+	m.opens++
+	m.live = ctx
+	return m.webTestManager.OpenSessionTerminal(ctx, sid, opts)
+}
+
+func (m *preparingTerminalManager) BoundSandboxID(context.Context, string) (string, bool) {
+	if !m.running {
+		return "", false
+	}
+	if m.starts == 0 {
+		return "original", true
+	}
+	return "replacement", true
+}
+
+func (m *preparingTerminalManager) WriteSessionWorkspaceFileIfMatch(ctx context.Context, sid, name string, data []byte, expected string) error {
+	if m.started != nil && name == "/workspace/notes.md" {
+		close(m.started)
+		select {
+		case <-ctx.Done():
+			m.cancelled = true
+			return ctx.Err()
+		case <-time.After(2 * time.Second):
+			return context.DeadlineExceeded
+		}
+	}
+	return m.webTestManager.WriteSessionWorkspaceFileIfMatch(ctx, sid, name, data, expected)
+}
+
+type prepLeaseRegistry struct {
+	interfaces.ActivityRegistry
+	started chan struct{}
+}
+
+func (r prepLeaseRegistry) Renew(ctx context.Context, _ interfaces.SessionRef, _ string, _ time.Duration) (bool, error) {
+	select {
+	case <-r.started:
+		return false, context.DeadlineExceeded
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+}
+
+func TestSandboxTerminalLossDuringHydration(t *testing.T) {
+	ctx, agents, m, w := webToolsFixture(t)
+	require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, "/workspace/notes.md", []byte("saved")))
+	manager := &preparingTerminalManager{webTestManager: m, started: make(chan struct{})}
+	registry := prepLeaseRegistry{background.NewMemoryActivityRegistry(nil), manager.started}
+	svc := NewSandboxTerminalService(agents.sandboxPinner, terminalPrepResolver{manager}, nil, nil, HostSandboxManager{}).WithWorkspace(agents.fileService, nil, nil, registry)
+	svc.renewEvery = 10 * time.Millisecond
+	_, err := svc.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{})
+	require.ErrorIs(t, err, ErrWorkspaceConflict)
+	require.True(t, manager.cancelled)
+	require.Zero(t, manager.opens)
+	live, err := registry.List(ctx, w.sessionRef())
+	require.NoError(t, err)
+	require.Empty(t, live)
+}
+
+type terminalPrepResolver struct{ manager sandbox.Manager }
+
+func (r terminalPrepResolver) Resolve(context.Context, uint64, string) (sandbox.Manager, error) {
+	return r.manager, nil
+}
+
+func TestSandboxTerminalRecycledBindingOwned(t *testing.T) {
+	for _, registered := range []bool{false, true} {
+		ctx, agents, m, w := webToolsFixture(t)
+		m.running = true
+		m.files["/workspace/"+webScopeFile] = workspaceScopeDigest(w.ws.scope)
+		m.files["/workspace/private.md"] = "original"
+		other := &types.CustomAgent{ID: "agent-b", TenantID: 7, Name: "new", Config: types.CustomAgentConfig{AgentMode: "smart-reasoning", SandboxConfigID: "cfg"}}
+		require.NoError(t, agents.db.Create(other).Error)
+		manager := &preparingTerminalManager{webTestManager: m}
+		var registry interfaces.ActivityRegistry
+		if registered {
+			registry = background.NewMemoryActivityRegistry(nil)
+		}
+		svc := NewSandboxTerminalService(agents.sandboxPinner, terminalPrepResolver{manager}, nil, nil, HostSandboxManager{}).WithWorkspace(agents.fileService, nil, nil, registry)
+		term, err := svc.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{}, other.ID)
+		require.NoError(t, err)
+		require.NoError(t, manager.live.Err())
+		require.Equal(t, 1, m.stops)
+		require.NotContains(t, m.files, "/workspace/private.md")
+		l := lockWebSession(webSID)
+		binding, owned := l.binding, l.owned
+		l.release(webSID)
+		require.True(t, owned)
+		require.Equal(t, "replacement", binding)
+		require.NoError(t, term.Session.Close())
+		require.NoError(t, term.OnClose(ctx))
+		require.ErrorIs(t, manager.live.Err(), context.Canceled)
+		require.NoError(t, ctx.Err())
+		require.Equal(t, 2, m.stops)
+		require.False(t, m.running)
+	}
+}
