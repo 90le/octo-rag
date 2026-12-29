@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"unicode/utf8"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/searchutil"
@@ -821,7 +823,36 @@ func wikiReadPageTinyBudgetNote(pages, budget int) string {
 	return string(runes)
 }
 
+// Registry scopes normally come from the same targets. For independently
+// supplied scopes, retain only common grants; an empty intersection denies.
+func fusionScope(targets types.SearchTargets, scopes []WikiScope, kb string) (types.GraphSearchScope, bool) {
+	g := graphScopeForKB(targets, kb)
+	for _, sc := range scopes {
+		if sc.KnowledgeBaseID != kb {
+			continue
+		}
+		if len(sc.KnowledgeIDs)+len(sc.TagIDs) > 0 {
+			intersect := func(values, allowed []string) []string {
+				var out []string
+				for _, id := range dedupNonEmptyStrings(values) {
+					if !g.Restricted || slices.Contains(allowed, id) {
+						out = append(out, id)
+					}
+				}
+				return out
+			}
+			g.KnowledgeIDs = intersect(sc.KnowledgeIDs, g.KnowledgeIDs)
+			g.TagIDs = intersect(sc.TagIDs, g.TagIDs)
+			g.Restricted = true
+		}
+		return g, !g.Restricted || len(g.KnowledgeIDs)+len(g.TagIDs) > 0
+	}
+	return types.GraphSearchScope{}, false
+}
+
 type wikiReadPageTool struct {
+	graph       *QueryKnowledgeGraphTool
+	recordGraph func(context.Context, types.References) error
 	BaseTool
 	wikiService      interfaces.WikiPageService
 	knowledgeService interfaces.KnowledgeService
@@ -870,11 +901,12 @@ func NewWikiReadPageTool(
 	knowledgeService interfaces.KnowledgeService,
 	scopes []WikiScope,
 	routes *WikiRouteResolver,
+	options ...WikiReadOption,
 ) types.Tool {
 	if routes == nil {
 		routes = NewWikiRouteResolver()
 	}
-	return &wikiReadPageTool{
+	tool := &wikiReadPageTool{
 		BaseTool: NewBaseTool(
 			ToolWikiReadPage,
 			`Read one or more wiki pages by their slugs. Returns the full markdown content, metadata, and links.
@@ -898,6 +930,10 @@ Knowledge-base routing is automatic. Known link/search provenance is preferred; 
 		routes:           routes,
 		seenLinks:        make(map[string]bool),
 	}
+	for _, apply := range options {
+		apply(tool)
+	}
+	return tool
 }
 
 // seenLinkKey builds a dedupe key scoped to a knowledge base so that identical
@@ -1174,11 +1210,325 @@ func (t *wikiReadPageTool) Execute(ctx context.Context, args json.RawMessage) (*
 	if len(resourceRefs) > 0 {
 		data["resource_references"] = resourceRefs
 	}
+	finalOutput, graphEvidence := t.appendGraphRelations(ctx, shown, finalOutput, budget, data)
+	// Relation witnesses prove only the edges, never the Wiki body for replay.
+	// The live delivery collector consumes and removes them before serialization.
+	if len(graphEvidence) > 0 && types.HasWikiGraphTrace(ctx) {
+		data["related_graph_evidence"] = graphEvidence
+	}
 	return &types.ToolResult{
 		Success: true,
 		Output:  finalOutput,
-		Data:    data,
+
+		Data: data,
 	}, nil
+}
+
+// WikiReadOption configures optional capabilities before the tool is wrapped.
+type WikiReadOption func(*wikiReadPageTool)
+
+// WithWikiGraph enables optional fusion without changing the Tool returned
+// to evidence recorders and legacy callers.
+func WithWikiGraph(
+	repo interfaces.RetrieveGraphRepository, chunks interfaces.ChunkRepository,
+	targets types.SearchTargets, bases interfaces.KnowledgeBaseService,
+) WikiReadOption {
+	return func(t *wikiReadPageTool) {
+		t.WithGraph(repo, chunks, targets, t.knowledgeService)
+		t.graph.knowledgeService = bases
+	}
+}
+
+// WithGraph opts into graph evidence validation. The registry also supplies
+// live KB configuration because a turn may contain both graph and Wiki-only KBs.
+func (t *wikiReadPageTool) WithGraph(
+	repo interfaces.RetrieveGraphRepository, chunks interfaces.ChunkRepository,
+	targets types.SearchTargets, knowledge interfaces.KnowledgeService,
+) *wikiReadPageTool {
+	t.graph = NewQueryKnowledgeGraphTool(nil, targets).WithGraph(repo, chunks).WithKnowledgeScope(knowledge)
+	return t
+}
+
+// WithWikiGraphEvidenceRecorder binds only the relation witnesses that fit
+// the final rendered output. Raw chunk content never enters ToolResult.Data.
+func WithWikiGraphEvidenceRecorder(record func(context.Context, types.References) error) WikiReadOption {
+	return func(t *wikiReadPageTool) { t.recordGraph = record }
+}
+
+type wikiRelation struct {
+	*types.GraphRelation
+	evidence types.References
+}
+
+func (t *wikiReadPageTool) pageRelations(ctx context.Context, item pendingWikiPage, limit int) ([]wikiRelation, bool, error) {
+	if !types.IMKnowledgeScopeAllows(ctx, item.kbID) {
+		return nil, false, nil
+	}
+	g, p := t.graph, item.page
+	repo, ok := g.graphRepo.(types.GraphWikiFusionRepository)
+	if !ok || p.ID == "" || p.Slug == "index" || isStructuralPage(p) ||
+		p.Status != types.WikiPageStatusPublished || p.DeletedAt.Valid || p.KnowledgeBaseID != item.kbID {
+		return nil, false, nil
+	}
+	scope, ok := fusionScope(g.searchTargets, t.scopes, item.kbID)
+	if !ok {
+		return nil, false, nil
+	}
+	if g.knowledgeService != nil {
+		kb, err := g.knowledgeService.GetKnowledgeBaseByIDOnly(ctx, item.kbID)
+		if err != nil {
+			return nil, false, err
+		}
+		if !kb.IsGraphEnabled() || !kb.IsWikiEnabled() || kb.ID != item.kbID || kb.TenantID != p.TenantID {
+			return nil, false, nil
+		}
+	}
+	ctx = types.WithGraphSearchScope(ctx, scope)
+	ns := types.NameSpace{KnowledgeBase: item.kbID}
+	var graph *types.GraphData
+	var proofs map[string]types.GraphWikiProof
+	var more bool
+	var err error
+	if exact, ok := repo.(types.GraphWikiEvidenceRepository); ok {
+		graph, proofs, more, err = exact.RelationsForWikiPageWithEvidence(ctx, ns, p.ID, limit)
+		if proofs == nil && err == nil && graph != nil && len(graph.Relation) > 0 {
+			return nil, false, errors.New("missing graph proofs")
+		}
+	} else {
+		graph, more, err = repo.RelationsForWikiPage(ctx, ns, p.ID, limit)
+	}
+	if err != nil || graph == nil || len(graph.Relation) == 0 {
+		return nil, more, err
+	}
+	// Revalidate against the effective intersection, even for adapters which
+	// do not implement graph-side scope filtering.
+	validator := *g
+	validator.searchTargets = nil
+	// A target with explicit documents supersedes its tags. Keep the two
+	// alternatives separate, and never add an empty KB grant for a doc scope.
+	if !scope.Restricted || len(scope.TagIDs) > 0 {
+		validator.searchTargets = append(validator.searchTargets, &types.SearchTarget{
+			Type: types.SearchTargetTypeKnowledgeBase, KnowledgeBaseID: item.kbID, TagIDs: scope.TagIDs,
+		})
+	}
+	if len(scope.KnowledgeIDs) > 0 {
+		validator.searchTargets = append(validator.searchTargets, &types.SearchTarget{
+			Type: types.SearchTargetTypeKnowledge, KnowledgeBaseID: item.kbID, KnowledgeIDs: scope.KnowledgeIDs,
+		})
+	}
+	// A sentinel is never a fact, even when the adapter supplied no
+	// verifiable chunk for it. Drop it before loading any witness bodies.
+	display := *graph
+	display.Relation = nil
+	for _, rel := range graph.Relation {
+		if rel != nil && (utf8.RuneCountInString(rel.Node1) > types.GraphSearchMaxNameRunes ||
+			utf8.RuneCountInString(rel.Node2) > types.GraphSearchMaxNameRunes || utf8.RuneCountInString(rel.Type) > 128) {
+			more = true
+			continue
+		}
+		display.Relation = append(display.Relation, rel)
+	}
+	if len(display.Relation) == 0 {
+		return nil, more, nil
+	}
+	if len(display.Relation) > limit {
+		more = true
+	}
+	relations, err := validator.wikiRelations(ctx, item.kbID, &display, proofs, limit)
+	return relations, more, err
+}
+
+// Only direct relation evidence can stand in for a direct edge. Legacy
+// document edges require every endpoint mention at revision zero.
+func (g *QueryKnowledgeGraphTool) wikiRelations(ctx context.Context, kb string, graph *types.GraphData, proofs map[string]types.GraphWikiProof, limit int) ([]wikiRelation, error) {
+	if g.chunkRepo == nil {
+		return nil, errors.New("graph evidence unavailable")
+	}
+	nodes := make(map[string]*types.GraphNode)
+	for _, n := range graph.Node {
+		if n != nil && n.ID != "" {
+			nodes[n.ID] = n
+		}
+	}
+	required := make(map[*types.GraphRelation][]string)
+	var ids []string
+	edges := graph.Relation[:min(limit, len(graph.Relation))]
+	for _, edge := range edges {
+		if edge == nil {
+			continue
+		}
+		a, b := nodes[edge.SourceID], nodes[edge.TargetID]
+		if a == nil || b == nil || a.KnowledgeID != b.KnowledgeID || len(a.Chunks) == 0 || len(b.Chunks) == 0 {
+			continue
+		}
+		proof, found := proofs[edge.ID]
+		if proofs != nil && !found {
+			continue
+		}
+		if proof.ChunkID != "" {
+			if !slices.Contains(a.Chunks, proof.ChunkID) || !slices.Contains(b.Chunks, proof.ChunkID) {
+				continue
+			}
+			required[edge] = []string{proof.ChunkID}
+		} else {
+			required[edge] = dedupNonEmptyStrings(append(slices.Clone(a.Chunks), b.Chunks...))
+		}
+		ids = append(ids, required[edge]...)
+	}
+	ids = dedupNonEmptyStrings(ids)
+	if len(ids) == 0 || len(ids) > graphQueryMaxEvidenceCandidates {
+		return nil, errors.New("graph evidence unavailable")
+	}
+	verified := make(map[string]*types.SearchResult)
+	for batch := range slices.Chunk(ids, graphQueryChunkBatchSize) {
+		meta, err := g.graphEvidenceBatch(ctx, kb, batch)
+		if err != nil {
+			return nil, err
+		}
+		chunks, err := g.graphEvidenceResults(ctx, kb, meta)
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range chunks {
+			verified[c.ID] = c
+		}
+	}
+	var out []wikiRelation
+	for _, edge := range edges {
+		var refs types.References
+		for _, id := range required[edge] {
+			c := verified[id]
+			doc := nodes[edge.SourceID].KnowledgeID
+			if c == nil || c.Content == "" || (doc != "" && c.KnowledgeID != doc) || (proofs != nil && c.ContentRevision != proofs[edge.ID].ContentRevision) {
+				break
+			}
+			refs = append(refs, c)
+		}
+		if len(refs) > 0 && len(refs) == len(required[edge]) {
+			out = append(out, wikiRelation{edge, refs})
+		}
+	}
+	if len(out) != len(edges) {
+		return out, errors.New("incomplete graph evidence")
+	}
+	return out, nil
+}
+
+const wikiGraphTruncatedNotice = "\nRelated knowledge graph relations were omitted due to field or output limits. Results may be incomplete.\n"
+
+const wikiGraphFailureNotice = "\nRelated knowledge graph lookup or verification failed. Results may be incomplete.\n"
+
+func (t *wikiReadPageTool) appendGraphRelations(ctx context.Context, shown []pendingWikiPage, output string, budget int, data map[string]interface{}) (string, types.References) {
+	if t.graph == nil {
+		return output, nil
+	}
+	const header = "\n\n=== Related Knowledge Graph Relations ===\n"
+	const notice = "(truncated)\n"
+	remaining := budget - utf8.RuneCountInString(output)
+	failureOutput := func() string {
+		failures, _ := data["partial_failures"].([]string)
+		if !slices.Contains(failures, ToolQueryKnowledgeGraph) {
+			data["partial_failures"] = append(failures, ToolQueryKnowledgeGraph)
+		}
+		if remaining >= len(wikiGraphFailureNotice) {
+			return output + wikiGraphFailureNotice
+		}
+		return output
+	}
+	type candidate struct {
+		wikiRelation
+		kb, slug, line string
+	}
+	var candidates []candidate
+	rendered := make(map[[5]string]bool)
+	failed, truncated := false, false
+	used := len(header) + len(notice)
+pages:
+	for _, item := range shown {
+		if used >= remaining || len(candidates) >= 10 {
+			// A full output budget does not imply that the next page has edges.
+			relations, more, err := t.pageRelations(ctx, item, 1)
+			failed = failed || err != nil
+			if more || len(relations) > 0 {
+				truncated = true
+				break
+			}
+			continue
+		}
+		relations, more, err := t.pageRelations(ctx, item, 10-len(candidates))
+		failed = failed || err != nil
+		truncated = truncated || more
+		for _, r := range relations {
+			key := [5]string{item.kbID, item.page.Slug, r.Node1, r.Type, r.Node2}
+			if rendered[key] {
+				continue
+			}
+			rendered[key] = true
+			line := fmt.Sprintf("<knowledge_base_id>%s</knowledge_base_id> [[%s]] %s — %s → %s\n", item.kbID, item.page.Slug, r.Node1, r.Type, r.Node2)
+			if used+utf8.RuneCountInString(line) > remaining {
+				truncated = true
+				break pages
+			}
+			used += utf8.RuneCountInString(line)
+			candidates = append(candidates, candidate{r, item.kbID, item.page.Slug, line})
+		}
+	}
+	// Reserve space for a later page's failure before committing any proofs.
+	prefix := output
+	if failed {
+		prefix = failureOutput()
+		for len(candidates) > 0 && used+len(wikiGraphFailureNotice) > remaining {
+			used -= utf8.RuneCountInString(candidates[len(candidates)-1].line)
+			candidates = candidates[:len(candidates)-1]
+			truncated = true
+		}
+	}
+	if truncated {
+		data["related_graph_relations_truncated"] = true
+	}
+	if len(candidates) == 0 {
+		if truncated && budget-utf8.RuneCountInString(prefix) >= utf8.RuneCountInString(wikiGraphTruncatedNotice) {
+			return prefix + wikiGraphTruncatedNotice, nil
+		}
+		return prefix, nil
+	}
+	var block strings.Builder
+	var rows []map[string]string
+	var evidence types.References
+	seen := make(map[string]*types.SearchResult)
+	for _, r := range candidates {
+		block.WriteString(r.line)
+		for _, ref := range r.evidence {
+			if prev := seen[ref.ID]; prev != nil {
+				if prev.KnowledgeBaseID != ref.KnowledgeBaseID || prev.KnowledgeID != ref.KnowledgeID || prev.ContentRevision != ref.ContentRevision || prev.Content != ref.Content {
+					return failureOutput(), nil
+				}
+				continue
+			}
+			seen[ref.ID] = ref
+			evidence = append(evidence, ref)
+		}
+		rows = append(rows, map[string]string{"knowledge_base_id": r.kb, "slug": r.slug, "source": r.Node1, "type": r.Type, "target": r.Node2})
+	}
+	binding, _ := collaboration.EvidenceBinding(ctx)
+	team := binding != nil && binding.Runtime != nil
+	_, scoped := types.IMOriginalsFromContext(ctx)
+	im := scoped || types.HasIMKnowledgeScope(ctx) || types.PrincipalAuthSourceFromContext(ctx) == types.AuthSourceIM
+	if im && !team && !types.HasWikiGraphTrace(ctx) {
+		return failureOutput(), nil
+	}
+	if t.recordGraph != nil {
+		if err := t.recordGraph(ctx, evidence); err != nil {
+			return failureOutput(), nil
+		}
+	} else if team {
+		return failureOutput(), nil
+	}
+	data["related_graph_relations"] = rows
+	if truncated {
+		block.WriteString(notice)
+	}
+	return prefix + header + block.String(), evidence
 }
 
 // ---- wiki_search ----

@@ -10,6 +10,8 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
+const toolQueryKnowledgeGraph = "query_knowledge_graph"
+
 type trackedRetrieval struct {
 	types.Tool
 	kind string
@@ -31,7 +33,7 @@ func TrackRetrieval(tool types.Tool) types.Tool {
 	kind := retrieval.SuccessorToolName(tool.Name())
 	switch kind {
 	case retrieval.ToolSearchKnowledge, retrieval.ToolReadDocument, retrieval.ToolSourceBrowse,
-		retrieval.ToolWikiSearch, retrieval.ToolWikiReadPage, retrieval.ToolGitHubReleaseLookup:
+		retrieval.ToolWikiSearch, retrieval.ToolWikiReadPage, retrieval.ToolGitHubReleaseLookup, toolQueryKnowledgeGraph:
 		return &trackedRetrieval{Tool: tool, kind: kind}
 	default:
 		return tool
@@ -47,7 +49,10 @@ func (t *trackedRetrieval) Cleanup(ctx context.Context) {
 
 // Execute runs the tool with the supplied arguments.
 func (t *trackedRetrieval) Execute(ctx context.Context, args json.RawMessage) (result *types.ToolResult, err error) {
-	if trace, ok := shared.RetrievalTraceFromContext(ctx); ok {
+	if trace, ok := shared.RetrievalTraceFromContext(ctx); ok && trace != nil {
+		if t.kind == retrieval.ToolWikiReadPage || t.kind == toolQueryKnowledgeGraph {
+			ctx = types.WithWikiGraphTrace(ctx)
+		}
 		defer func() { t.record(trace, args, result, err) }()
 	}
 	return t.Tool.Execute(ctx, args)
@@ -56,13 +61,23 @@ func (t *trackedRetrieval) Execute(ctx context.Context, args json.RawMessage) (r
 func (t *trackedRetrieval) record(trace *shared.RetrievalTrace, args json.RawMessage, result *types.ToolResult, err error) {
 	succeeded := err == nil && result != nil && result.Success
 	if t.kind != retrieval.ToolGitHubReleaseLookup {
-		trace.RecordOutcome(succeeded, !succeeded || hasPartialFailures(result.Data), t.countsAsCompletedSearch(result))
+		incomplete := !succeeded || hasPartialFailures(result.Data)
+		if succeeded && t.kind == toolQueryKnowledgeGraph {
+			failures, _ := result.Data["errors"].([]string)
+			incomplete = incomplete || result.Data["graph_not_queried"] == true || result.Data["graph_unavailable"] == true || len(failures) > 0 || result.Data["graph_backend_truncated"] == true || result.Data["graph_validation_truncated"] == true
+		}
+		trace.RecordOutcome(succeeded, incomplete, succeeded && t.countsAsCompletedSearch(result))
 	}
 	if !succeeded {
 		return
 	}
 	switch t.kind {
-	case retrieval.ToolWikiReadPage:
+	case retrieval.ToolWikiReadPage, toolQueryKnowledgeGraph:
+		refs, ok := result.Data["related_graph_evidence"].(types.References)
+		delete(result.Data, "related_graph_evidence")
+		if ok || (t.kind == retrieval.ToolWikiReadPage && result.Data["related_graph_relations"] != nil) {
+			trace.AddGraphWitnesses(refs)
+		}
 		if evidence, ok := result.Data["read_evidence"].([]types.WikiReadEvidence); ok && len(evidence) > 0 {
 			for _, ev := range evidence {
 				trace.AddWikiRead(shared.QualitySource{
@@ -70,6 +85,9 @@ func (t *trackedRetrieval) record(trace *shared.RetrievalTrace, args json.RawMes
 					Version: ev.Version, Digest: ev.ContentDigest,
 				})
 			}
+			break
+		}
+		if t.kind != retrieval.ToolWikiReadPage {
 			break
 		}
 		read, _ := result.Data["read_kbs"].(map[string][]string)
@@ -126,6 +144,18 @@ func (t *trackedRetrieval) record(trace *shared.RetrievalTrace, args json.RawMes
 }
 
 func hasPartialFailures(data map[string]any) bool {
+	for _, key := range []string{"query_terms_omitted", "relations_omitted", "graph_chunks_omitted"} {
+		switch n := data[key].(type) {
+		case int:
+			if n > 0 {
+				return true
+			}
+		case float64:
+			if n > 0 {
+				return true
+			}
+		}
+	}
 	if raw, exists := data["retrieval_status"]; exists {
 		switch statuses := raw.(type) {
 		case map[string]string:
@@ -144,6 +174,9 @@ func hasPartialFailures(data map[string]any) bool {
 		return true
 	}
 	if complete, ok := data["complete"].(bool); ok && !complete {
+		return true
+	}
+	if truncated, _ := data["related_graph_relations_truncated"].(bool); truncated {
 		return true
 	}
 	if truncated, _ := data["truncated"].(bool); truncated {
@@ -191,6 +224,8 @@ func completeSources[T any](statuses map[string]T) bool {
 
 func (t *trackedRetrieval) countsAsCompletedSearch(result *types.ToolResult) bool {
 	switch t.kind {
+	case toolQueryKnowledgeGraph:
+		return result.Data["graph_unavailable"] != true && result.Data["graph_not_queried"] != true
 	case retrieval.ToolSearchKnowledge, retrieval.ToolWikiSearch:
 		return true
 	case retrieval.ToolReadDocument, retrieval.ToolWikiReadPage:

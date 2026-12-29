@@ -13,12 +13,15 @@ import (
 	"github.com/Tencent/WeKnora/internal/agent"
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
+	"github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
 )
 
 type sharedEvidenceChunks struct {
@@ -567,4 +570,212 @@ func TestSharedEvidenceWikiOnlyAgentTurnBindsCompletionProof(t *testing.T) {
 	require.Error(t, terminal.RecheckEvidence(ctx))
 	pages.err = nil
 	require.NoError(t, terminal.RecheckEvidence(ctx))
+}
+
+type sharedGraphDocuments struct {
+	*historyEvidenceDocuments
+	backing *types.Knowledge
+}
+
+func (d sharedGraphDocuments) GetKnowledgeBatchWithSharedAccess(context.Context, uint64, []string) ([]*types.Knowledge, error) {
+	return []*types.Knowledge{d.backing}, nil
+}
+
+type sharedGraphChunks struct {
+	directEvidenceRepo
+	reject bool
+}
+
+func (r *sharedGraphChunks) ListChunkEvidenceByIDOnly(context.Context, []string) ([]*types.Chunk, error) {
+	return []*types.Chunk{r.chunk}, nil
+}
+
+func (r *sharedGraphChunks) ListChunksByIDOnly(context.Context, []string) ([]*types.Chunk, error) {
+	return []*types.Chunk{r.chunk}, nil
+}
+
+func (r *sharedGraphChunks) ListChunksByID(ctx context.Context, owner uint64, ids []string) ([]*types.Chunk, error) {
+	if r.reject {
+		return nil, collaboration.ErrScope
+	}
+	return r.directEvidenceRepo.ListChunksByID(ctx, owner, ids)
+}
+
+type sharedWikiGraph struct {
+	interfaces.RetrieveGraphRepository
+	types.GraphWikiFusionRepository
+}
+
+func (sharedWikiGraph) RelationsForWikiPageWithEvidence(context.Context, types.NameSpace, string, int) (*types.GraphData, map[string]types.GraphWikiProof, bool, error) {
+	return &types.GraphData{
+		Node: []*types.GraphNode{
+			{ID: "a", KnowledgeID: "B", Chunks: []string{"unrelated", "block"}},
+			{ID: "b", KnowledgeID: "B", Chunks: []string{"block"}},
+		},
+		Relation: []*types.GraphRelation{{ID: "edge", SourceID: "a", TargetID: "b", Node1: "Acme", Type: "BACKED_BY_B", Node2: "Beta"}},
+	}, map[string]types.GraphWikiProof{"edge": {ChunkID: "block", ContentRevision: 4}}, false, nil
+}
+
+func TestSharedEvidenceWikiGraphTracksSeparateDocument(t *testing.T) {
+	base, h, _ := historyEvidenceFixture()
+	a := h.documents.(*historyEvidenceDocuments)
+	b := &types.Knowledge{ID: "B", TenantID: 7, KnowledgeBaseID: "kb", EnableStatus: "enabled"}
+	h.documents = sharedGraphDocuments{a, b}
+	c := &types.Chunk{ID: "block", KnowledgeID: b.ID, KnowledgeBaseID: "kb", TenantID: 7, Content: "private evidence", ContentRevision: 4, IsEnabled: true}
+	repo := &sharedGraphChunks{directEvidenceRepo: directEvidenceRepo{pageEvidenceChunkRepo{chunk: c}}}
+	h.chunks = sharedEvidenceChunks{repo: repo}
+	h.wikiPages = &sharedEvidenceWikiPages{page: &types.WikiPage{
+		ID: "page", Slug: "guide", TenantID: 7, KnowledgeBaseID: "kb", Status: "published", PageType: "entity",
+		Version: 1, Content: "Wiki from A", SourceRefs: types.StringArray{a.doc.ID},
+	}}
+	base = withChildSearchScope(base, h.targets)
+	coordinator, _, _, _ := collaborationService(t)
+	runtime := coordinator.Runtime
+	parent, err := runtime.AcquireParent(base, collaboration.Scope{TenantID: 7, UserID: "u", SessionID: "parent", ID: "root"})
+	require.NoError(t, err)
+	ctx, stop := parent.Start(base)
+	defer stop()
+	require.NoError(t, runtime.Configure(ctx, parent.Scope, parent.ParentOwner, nil))
+	kb := &types.KnowledgeBase{ID: "kb", TenantID: 7, ExtractConfig: &types.ExtractConfig{Enabled: true}}
+	kb.IndexingStrategy.WikiEnabled = true
+	kb.IndexingStrategy.GraphEnabled = true
+	svc := &agentService{
+		knowledgeService: h.documents, chunkService: h.chunks, wikiPageService: h.wikiPages, graphRepo: sharedWikiGraph{},
+		knowledgeBaseService: &countingAgentKnowledgeBaseService{kbs: map[string]*types.KnowledgeBase{"kb": kb}},
+	}
+	var tool types.Tool
+	for _, spec := range builtinToolRegistrationSpecs {
+		if spec.Name == tools.ToolWikiReadPage {
+			tool = spec.Build(svc, ToolRegistrationContext{
+				Ctx: ctx, Config: &types.AgentConfig{SearchTargets: h.targets, AllowedTools: []string{tools.ToolQueryKnowledgeGraph, tools.ToolWikiReadPage}}, WikiScopes: tools.NewWikiScopesFromKBIDs([]string{"kb"}),
+				Capabilities: types.EffectiveCapabilities{GraphSearchEnabled: true, WikiReadEnabled: true},
+			})
+		}
+	}
+	require.NotNil(t, tool)
+	read := func(want bool) {
+		t.Helper()
+		result, err := tool.Execute(ctx, json.RawMessage(`{"slugs":["guide"]}`))
+		require.NoError(t, err)
+		require.True(t, result.Success, result.Error)
+		require.Contains(t, result.Output, "Wiki from A")
+		require.NotContains(t, result.Output, c.Content)
+		if want {
+			require.Contains(t, result.Output, "BACKED_BY_B")
+		} else {
+			require.NotContains(t, result.Output, "BACKED_BY_B")
+			require.NotContains(t, result.Data, "related_graph_relations")
+		}
+	}
+	repo.reject = true
+	read(false)
+	repo.reject = false
+	c.ContentRevision++
+	read(false)
+	c.ContentRevision--
+	read(true)
+	refs, err := parent.EvidenceSources(ctx)
+	require.NoError(t, err)
+	require.Len(t, refs, 2)
+	require.True(t, h.currentShared(ctx, refs))
+	b.EnableStatus = "disabled"
+	require.False(t, h.currentShared(ctx, refs))
+	b.EnableStatus = "enabled"
+	b.OctoContentRevision++
+	require.False(t, h.currentShared(ctx, refs))
+	b.OctoContentRevision--
+	c.ContentRevision++
+	require.False(t, h.currentShared(ctx, refs))
+	c.ContentRevision--
+	c.DeletedAt.Valid = true
+	require.False(t, h.currentShared(ctx, refs))
+}
+
+type sharedTaggedDocuments struct {
+	*historyEvidenceDocuments
+	repo interfaces.KnowledgeRepository
+}
+
+func (d sharedTaggedDocuments) GetKnowledgeTags(ctx context.Context, ids []string) (map[string][]*types.KnowledgeTag, error) {
+	return d.repo.GetKnowledgeTags(ctx, ids)
+}
+
+func TestSharedEvidenceWikiGraphDocumentTagGrant(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"))
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
+	require.NoError(t, db.AutoMigrate(&types.KnowledgeTag{}, &types.KnowledgeTagRelation{}))
+	require.NoError(t, db.Exec("INSERT INTO knowledge_tags(id,tenant_id,knowledge_base_id,name) VALUES('grant',7,'kb','allowed')").Error)
+	require.NoError(t, db.Exec("INSERT INTO knowledge_tag_relations(knowledge_id,tag_id) VALUES('doc','grant')").Error)
+	base, h, ref := historyEvidenceFixture()
+	h.targets[0].TagIDs = []string{"grant"}
+	h.documents = sharedTaggedDocuments{h.documents.(*historyEvidenceDocuments), repository.NewKnowledgeRepository(db)}
+	c := h.chunks.(*historyEvidenceChunks).chunk
+	h.chunks = sharedEvidenceChunks{repo: directEvidenceRepo{pageEvidenceChunkRepo{chunk: c}}}
+	base = withChildSearchScope(base, h.targets)
+	coordinator, _, _, _ := collaborationService(t)
+	runtime := coordinator.Runtime
+	parent, err := runtime.AcquireParent(base, collaboration.Scope{TenantID: 7, UserID: "u", SessionID: "parent", ID: "root"})
+	require.NoError(t, err)
+	ctx, stop := parent.Start(base)
+	defer stop()
+	require.NoError(t, runtime.Configure(ctx, parent.Scope, parent.ParentOwner, nil))
+	remember := func() error { return h.rememberWikiGraph(ctx, types.References{ref}) }
+	require.Empty(t, c.TagID)
+	require.NoError(t, remember())
+	refs, err := parent.EvidenceSources(ctx)
+	require.NoError(t, err)
+	require.Len(t, refs, 1)
+	require.True(t, h.currentShared(ctx, refs))
+	c.TagID = "different"
+	require.ErrorIs(t, remember(), collaboration.ErrScope)
+	require.False(t, h.currentShared(ctx, refs))
+	c.TagID = ""
+	require.NoError(t, db.Exec("DELETE FROM knowledge_tag_relations").Error)
+	require.False(t, h.currentShared(ctx, refs))
+	c.TagID = "grant"
+	require.ErrorIs(t, remember(), collaboration.ErrScope)
+}
+
+type faqEvidenceDocuments struct{ *historyEvidenceDocuments }
+
+func (faqEvidenceDocuments) GetKnowledgeTags(context.Context, []string) (map[string][]*types.KnowledgeTag, error) {
+	return nil, errors.New("FAQ entries must not query document tags")
+}
+
+func TestSharedEvidenceFAQChunkTags(t *testing.T) {
+	ctx, h, _ := historyEvidenceFixture()
+	docs := h.documents.(*historyEvidenceDocuments)
+	docs.doc.Type = types.KnowledgeTypeFAQ
+	h.documents = faqEvidenceDocuments{docs}
+	c := h.chunks.(*historyEvidenceChunks).chunk
+	c.ChunkType = types.ChunkTypeFAQ
+	h.chunks = sharedEvidenceChunks{repo: directEvidenceRepo{pageEvidenceChunkRepo{chunk: c}}}
+	target := h.targets[0]
+	target.TagIDs = []string{"faq-tag"}
+	target.ScopeTagIDs = []string{"faq-tag"}
+	check := func(tag string, want bool) {
+		t.Helper()
+		c.TagID = tag
+		// Recompute the proof so a stale fingerprint cannot mask an authorization bug.
+		version := evidenceVersion(docs.doc, c, sha256.Sum256([]byte(c.Content)))
+		refs := []collaboration.EvidenceVersion{{
+			Library: c.KnowledgeBaseID, Document: c.KnowledgeID, Chunk: c.ID, Version: hex.EncodeToString(version[:]),
+		}}
+		require.Equal(t, want, h.currentShared(ctx, refs), "tag %q, target %+v", tag, target)
+	}
+	check("faq-tag", true)
+	check("wrong", false)
+	check("", false)
+	target.ScopeTagIDs = []string{"other"}
+	check("faq-tag", false)
+	check("other", false)
+	target.TagIDs = nil
+	check("other", true)
+	target.ScopeTagIDs = nil
+	target.TagIDs = []string{"faq-tag"}
+	check("faq-tag", true)
 }

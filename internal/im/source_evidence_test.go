@@ -335,3 +335,89 @@ func TestIMSourceProofRequiresCurrentDocumentVersion(t *testing.T) {
 		TenantID: 1, AllowedKnowledgeBases: allowed, OpenOriginals: "policy", QualityJSON: quality,
 	}))
 }
+
+// The two retrieval directions produce different private sources. Neither
+// the rendered body nor a model-authored citation can manufacture a proof.
+type wikiGraphEvidenceTool struct {
+	types.Tool
+	name   string
+	result *types.ToolResult
+}
+
+func (t wikiGraphEvidenceTool) Name() string { return t.name }
+func (t wikiGraphEvidenceTool) Execute(context.Context, json.RawMessage) (*types.ToolResult, error) {
+	return t.result, nil
+}
+
+func TestVerifyIMSourceEvidenceGraphLinkedPage(t *testing.T) {
+	fixture := newSourceEvidenceFixture(t)
+	ctx := octobusiness.WithRetrievalTrace(t.Context())
+	page := fixture.wiki
+	evidence := types.WikiReadEvidence{KnowledgeBaseID: page.Library, Slug: page.WikiSlug, Version: page.Version, ContentDigest: page.Digest}
+	_, err := octobusiness.TrackRetrieval(wikiGraphEvidenceTool{name: "query_knowledge_graph", result: &types.ToolResult{
+		Success: true, Data: map[string]interface{}{"read_evidence": []types.WikiReadEvidence{evidence}},
+	}}).Execute(ctx, nil)
+	require.NoError(t, err)
+	octobusiness.RecordQualityTurn(ctx, nil, false)
+	check := octobusiness.SourceEvidenceCheck{TenantID: 1, AllowedKnowledgeBases: map[string]bool{"kb": true}, RequireSources: true, QualityJSON: octobusiness.EncodedQualityTurn(ctx)}
+	require.NoError(t, octobusiness.VerifyIMSourceEvidence(ctx, fixture.db, check))
+	require.NoError(t, fixture.db.Model(&types.WikiPage{}).Where("id=?", "wiki-1").Update("content", "edited").Error)
+	require.Error(t, octobusiness.VerifyIMSourceEvidence(ctx, fixture.db, check))
+}
+
+func TestVerifyIMSourceEvidenceWikiGraphWitness(t *testing.T) {
+	fixture := newSourceEvidenceFixture(t)
+	ctx := octobusiness.WithRetrievalTrace(t.Context())
+	page := fixture.wiki
+	evidence := types.WikiReadEvidence{KnowledgeBaseID: page.Library, Slug: page.WikiSlug, Version: page.Version, ContentDigest: page.Digest}
+	require.NoError(t, fixture.db.Model(&types.WikiPage{}).Where("id=?", "wiki-1").Update("source_refs", types.StringArray{"doc-pdf"}).Error)
+	result, err := octobusiness.TrackRetrieval(wikiGraphEvidenceTool{name: "wiki_read_page", result: &types.ToolResult{
+		Success: true, Output: "<wiki_page>guide</wiki_page>",
+		Data: map[string]interface{}{"related_graph_evidence": types.References{fixture.chunkRef}, "found_kbs": map[string][]string{"guide": {"kb"}}, "read_evidence": []types.WikiReadEvidence{evidence}},
+	}}).Execute(ctx, nil)
+	require.NoError(t, err)
+	octobusiness.RecordQualityTurn(ctx, nil, false)
+	quality := octobusiness.EncodedQualityTurn(ctx)
+	var turn octobusiness.QualityTurn
+	require.NoError(t, json.Unmarshal([]byte(quality), &turn))
+	require.Len(t, turn.Sources, 2)
+	require.NotContains(t, quality, fixture.chunkRef.Content)
+	check := octobusiness.SourceEvidenceCheck{TenantID: 1, AllowedKnowledgeBases: map[string]bool{"kb": true}, RequireSources: true, QualityJSON: quality}
+	verify := func() error { return octobusiness.VerifyIMSourceEvidence(ctx, fixture.db, check) }
+	require.NoError(t, verify())
+	doc := fixture.db.Model(&types.Knowledge{}).Where("id=?", "doc-chunk")
+	require.NoError(t, doc.Update("enable_status", "disabled").Error)
+	require.Error(t, verify())
+	require.NoError(t, doc.Update("enable_status", "enabled").Error)
+	require.NoError(t, verify())
+	// When a chunk is cited as well as retrieved, the proof stays unique.
+	require.Empty(t, result.ResultSources)
+	require.NotContains(t, result.Data, "related_graph_evidence")
+	octobusiness.RecordQualityTurn(ctx, types.References{fixture.chunkRef}, false)
+	check.QualityJSON = octobusiness.EncodedQualityTurn(ctx)
+	require.NoError(t, json.Unmarshal([]byte(check.QualityJSON), &turn))
+	require.Len(t, turn.Sources, 2)
+	check.References = types.References{fixture.chunkRef}
+	require.NoError(t, verify())
+	require.NoError(t, fixture.db.Model(&types.Chunk{}).Where("id=?", "chunk-1").Update("content_revision", 3).Error)
+	require.Error(t, verify())
+	check.References = nil
+	// The same change must be rejected even without a final citation.
+	check.QualityJSON = quality
+	t.Run("trace-only revision mismatch", func(t *testing.T) {
+		require.Error(t, verify(), "trace-only revision mismatch")
+	})
+	chunk := fixture.db.Model(&types.Chunk{}).Where("id=?", "chunk-1")
+	require.NoError(t, chunk.Update("content_revision", 2).Error)
+	require.NoError(t, verify())
+	require.NoError(t, chunk.Update("content", "different bytes at the same revision").Error)
+	require.Error(t, verify())
+	require.NoError(t, chunk.Update("content", fixture.chunkRef.Content).Error)
+	require.NoError(t, verify())
+	require.NoError(t, chunk.Update("index_status", "pending").Error)
+	require.Error(t, verify())
+	require.NoError(t, chunk.Update("index_status", "ready").Error)
+	require.NoError(t, verify())
+	require.NoError(t, fixture.db.Delete(&types.Knowledge{}, "id=?", "doc-chunk").Error)
+	require.Error(t, verify())
+}

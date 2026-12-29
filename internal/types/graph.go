@@ -4,6 +4,7 @@ package types
 import (
 	"context"
 	"slices"
+	"time"
 )
 
 // GraphSearchScope limits a single KB traversal to explicitly allowed documents
@@ -16,10 +17,75 @@ type GraphSearchScope struct {
 
 type graphSearchScopeKey struct{}
 
+type wikiGraphTraceKey struct{}
+
+// WithWikiGraphTrace marks the call wrapped by the delivery evidence collector.
+func WithWikiGraphTrace(ctx context.Context) context.Context {
+	return context.WithValue(ctx, wikiGraphTraceKey{}, true)
+}
+
+// HasWikiGraphTrace reports whether the collector will consume private graph evidence.
+func HasWikiGraphTrace(ctx context.Context) bool {
+	active, _ := ctx.Value(wikiGraphTraceKey{}).(bool)
+	return active
+}
+
 // GraphTraversalRepository exposes candidate limits to callers that need to
 // distinguish a complete neighbourhood from a bounded retrieval result.
 type GraphTraversalRepository interface {
 	SearchNodeWithMetadata(context.Context, NameSpace, []string) (*GraphSearchCandidates, error)
+}
+
+// GraphWikiPageLink carries provenance for the same live-source checks as Wiki
+// reads. Never serialize raw source references or internal authorization fields.
+type GraphWikiPageLink struct {
+	PageID          string      `json:"page_id"`
+	Slug            string      `json:"slug"`
+	Title           string      `json:"title"`
+	PageType        string      `json:"page_type"`
+	Summary         string      `json:"summary"`
+	MatchedEntities StringArray `json:"matched_entities"`
+	KnowledgeBaseID string      `json:"knowledge_base_id"`
+	TenantID        uint64      `json:"-"`
+	Status          string      `json:"-"`
+	Content         string      `json:"-"`
+	Version         int         `json:"-"`
+	SourceRefs      StringArray `json:"-"`
+	UpdatedAt       time.Time   `json:"-"`
+
+	// One snapshot witness per matched entity name, never exposed on the wire.
+	MentionProofs map[string]GraphWikiProof `json:"-" gorm:"-"`
+}
+
+// GraphWikiFusionRepository is optional for graph backends.
+type GraphWikiFusionRepository interface {
+	LinkedWikiPagesForEntities(context.Context, NameSpace, []string, int) ([]GraphWikiPageLink, error)
+	RelationsForWikiPage(context.Context, NameSpace, string, int) (*GraphData, bool, error)
+}
+
+// GraphWikiSeedRepository finds visible linked entity instances even when
+// traversal cannot reach them through any edge.
+type GraphWikiSeedRepository interface {
+	WikiSeedNodes(context.Context, NameSpace, []string) ([]*GraphNode, bool, error)
+}
+
+// GraphWikiContentRepository loads bodies only for the authorized display
+// batch. A page that changed since candidate selection must be omitted.
+type GraphWikiContentRepository interface {
+	WikiPageContents(context.Context, []GraphWikiPageLink) (map[string]string, error)
+}
+
+// GraphWikiProof identifies a concrete relation witness in the graph snapshot.
+// An empty ChunkID denotes legacy evidence requiring both complete endpoints.
+type GraphWikiProof struct {
+	ChunkID         string
+	ContentRevision int
+}
+
+// GraphWikiEvidenceRepository distinguishes direct edge proofs from unrelated
+// co-mentions on the same endpoint. Proofs are keyed by document-scoped edge ID.
+type GraphWikiEvidenceRepository interface {
+	RelationsForWikiPageWithEvidence(context.Context, NameSpace, string, int) (*GraphData, map[string]GraphWikiProof, bool, error)
 }
 
 // WithGraphSearchScope snapshots the grants before graph lookup.

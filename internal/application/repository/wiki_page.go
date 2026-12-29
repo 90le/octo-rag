@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/Tencent/WeKnora/internal/application/repository/retriever/pggraph"
 	"github.com/Tencent/WeKnora/internal/database/dialect"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -100,12 +101,19 @@ func normalizeWikiPageTimes(page *types.WikiPage) {
 	page.UpdatedAt = normalizeTimeUTC(page.UpdatedAt)
 }
 
+func createLinkedWikiPage(tx *gorm.DB, page *types.WikiPage) error {
+	if err := tx.Create(page).Error; err != nil {
+		return err
+	}
+	return pggraph.SyncWikiPageLink(tx, page.ID)
+}
+
 // Create inserts a page only while its knowledge base is active.
 func (r *wikiPageRepository) Create(ctx context.Context, page *types.WikiPage) error {
 	normalizeWikiPageTimes(page)
 	if types.WikiPageProgressCommitFromContext(ctx) != nil {
 		return r.withWikiPageProgressWrite(ctx, page, true, func(tx *gorm.DB) error {
-			return tx.Create(page).Error
+			return createLinkedWikiPage(tx, page)
 		})
 	}
 	originalSnapshot := page.ProgressSnapshot
@@ -115,7 +123,7 @@ func (r *wikiPageRepository) Create(ctx context.Context, page *types.WikiPage) e
 		if err := assertWikiKnowledgeBaseActive(tx, page); err != nil {
 			return err
 		}
-		if err := tx.Create(page).Error; err != nil {
+		if err := createLinkedWikiPage(tx, page); err != nil {
 			return err
 		}
 		return refreshWikiPageProgressSnapshot(tx, page)
@@ -198,7 +206,7 @@ func assertWikiKnowledgeBaseActive(tx *gorm.DB, page *types.WikiPage) error {
 // map call *did* write empty status — one inconsistent half-update. The map
 // covers every column UpdatePage mutates, so no UpdateMeta chaser is needed.
 func (r *wikiPageRepository) Update(ctx context.Context, page *types.WikiPage) error {
-	return updateWikiPageRow(r.db.WithContext(ctx), page)
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error { return updateWikiPageRow(tx, page) })
 }
 
 // UpdateWithRevision snapshots the version being superseded and applies the
@@ -285,6 +293,10 @@ func updateWikiPageRow(db *gorm.DB, page *types.WikiPage) error {
 			return ErrWikiPageNotFound
 		}
 		return ErrWikiPageConflict
+	}
+	if err := pggraph.SyncWikiPageLink(db, page.ID); err != nil {
+		page.Version = expectedVersion
+		return err
 	}
 	return nil
 }
@@ -434,10 +446,7 @@ func (r *wikiPageRepository) UpdateMeta(ctx context.Context, page *types.WikiPag
 		// 只复用持久进度的事务，不另起事务或改变回执、页面的锁顺序。
 		return r.withWikiPageProgressWrite(ctx, page, false, write)
 	}
-	if _, guarded := types.WikiPageWriteSnapshotFromContext(ctx); guarded {
-		return r.db.WithContext(ctx).Transaction(write)
-	}
-	return updateWikiPageMetaRow(r.db.WithContext(ctx), page)
+	return r.db.WithContext(ctx).Transaction(write)
 }
 
 // PublishDraftPage 只发布身份仍匹配的草稿，不能把调用方的旧元数据快照写回。
@@ -467,7 +476,7 @@ func (r *wikiPageRepository) PublishDraftPage(
 			return result.Error
 		}
 		if result.RowsAffected > 0 {
-			return nil
+			return pggraph.SyncWikiPageLink(db, pageID)
 		}
 		// 保留相同身份和软删除条件，避免把已删除的旧页或同路径新页当作发布成功。
 		var count int64
@@ -489,7 +498,15 @@ func (r *wikiPageRepository) PublishDraftPage(
 			return write(tx)
 		})
 	}
-	return write(db)
+	// Preserve single-statement publication in Wiki-only databases.
+	enabled, err := pggraph.HasGraphEntities(db)
+	if err != nil {
+		return err
+	}
+	if !enabled {
+		return write(db)
+	}
+	return db.Transaction(write)
 }
 
 // updateWikiPageMetaRow 保持原有元数据写入语义，同时允许与持久进度共用一个事务。
@@ -519,7 +536,7 @@ func updateWikiPageMetaRow(db *gorm.DB, page *types.WikiPage) error {
 	if result.RowsAffected == 0 {
 		return ErrWikiPageNotFound
 	}
-	return nil
+	return pggraph.SyncWikiPageLink(db, page.ID)
 }
 
 // GetByID retrieves a wiki page by its unique ID
@@ -1594,30 +1611,26 @@ func (r *wikiPageRepository) ListRecentForSuggestions(
 
 // Delete soft-deletes a wiki page by knowledge base ID and slug
 func (r *wikiPageRepository) Delete(ctx context.Context, kbID string, slug string) error {
-	result := r.db.WithContext(ctx).
-		Where("knowledge_base_id = ? AND slug = ?", kbID, slug).
-		Delete(&types.WikiPage{})
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected == 0 {
-		return ErrWikiPageNotFound
-	}
-	return nil
+	return r.deleteLinkedPage(ctx, "knowledge_base_id = ? AND slug = ?", kbID, slug)
 }
 
-// DeleteByID soft-deletes a wiki page by ID
+// DeleteByID soft-deletes a wiki page by ID.
 func (r *wikiPageRepository) DeleteByID(ctx context.Context, id string) error {
-	result := r.db.WithContext(ctx).
-		Where("id = ?", id).
-		Delete(&types.WikiPage{})
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected == 0 {
-		return ErrWikiPageNotFound
-	}
-	return nil
+	return r.deleteLinkedPage(ctx, "id = ?", id)
+}
+
+func (r *wikiPageRepository) deleteLinkedPage(ctx context.Context, where string, args ...any) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var page types.WikiPage
+		result := tx.Clauses(clause.Returning{Columns: []clause.Column{{Name: "id"}}}).Where(where, args...).Delete(&page)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return ErrWikiPageNotFound
+		}
+		return pggraph.SyncWikiPageLink(tx, page.ID)
+	})
 }
 
 // deleteByTenantAndKnowledgeBase deletes model rows for one tenant+KB.
@@ -1639,7 +1652,15 @@ func (r *wikiPageRepository) deleteByTenantAndKnowledgeBase(
 func (r *wikiPageRepository) DeleteByKnowledgeBaseID(
 	ctx context.Context, tenantID uint64, kbID string,
 ) error {
-	return r.deleteByTenantAndKnowledgeBase(ctx, tenantID, kbID, &types.WikiPage{})
+	if kbID == "" {
+		return nil
+	}
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("tenant_id = ? AND knowledge_base_id = ?", tenantID, kbID).Delete(&types.WikiPage{}).Error; err != nil {
+			return err
+		}
+		return pggraph.ClearWikiPageLinks(tx, tenantID, kbID)
+	})
 }
 
 // DeleteFoldersByKnowledgeBaseID soft-deletes all wiki folders in a knowledge

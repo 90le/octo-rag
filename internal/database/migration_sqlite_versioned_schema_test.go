@@ -132,7 +132,7 @@ var versionedSQLiteColumns = map[string][]string{
 	"octo_report_schedules":   {"sender_channel_id", "delivery_targets_json", "scope_filter_json"},
 }
 
-const expectedSQLiteMigrationVersion = 108
+const expectedSQLiteMigrationVersion = 109
 
 func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 	repoRoot := sqliteRepoRoot(t)
@@ -166,6 +166,9 @@ func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 		"SQLite migrations must add the session/created_at index") // 000106
 	require.True(t, sqliteIndexExists(t, db, "idx_messages_live_attachments"),
 		"SQLite migrations must index live user message references")
+	for _, index := range []string{"graph_entities_wiki_page", "idx_wiki_pages_fusion_title", "idx_wiki_pages_fusion_slug", "idx_wiki_pages_fusion_unicode_title", "idx_wiki_pages_fusion_unicode_slug"} {
+		require.True(t, sqliteIndexExists(t, db, index), index)
+	} // 000109
 	assertSQLiteAgentHistoryQueriesUseTheIndex(t, db)
 
 	var catalogVersion int
