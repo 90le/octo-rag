@@ -413,6 +413,9 @@ func (s *agentService) CreateAgentEngine(
 	s.registerWebPageFiles(ctx, toolRegistry, config, sessionID, assistantMessageID)
 	attachmentReader := s.registerAttachmentReader(ctx, toolRegistry, config, sessionID)
 	s.registerKnowledgeResourceReader(ctx, toolRegistry, config, sessionID)
+	if !blocked && !caps.ReadOnlyRetrievalOnly && !config.SkillInstallMode() && collaboration.FromContext(ctx) == nil {
+		s.registerIMArtifactReader(ctx, toolRegistry, sessionID)
+	}
 	// Advertise cached service summaries independently of @mentions. Concrete
 	// tool definitions are published after describe, before the next model request.
 	toolRegistry.PrepareMCPTools(ctx)
@@ -603,7 +606,11 @@ func (s *agentService) registerSandboxFileTools(
 				types.AgentRoundMaxCompletionTokensFor(config.MaxCompletionTokens, config.SandboxConfigID),
 			).WithHostApprovals(hostApprovals)
 			if scoped && grant.AllowProject && ctx.Value(activeIMProjectKey{}) == grant.TurnBarrier {
-				writer.WithProjectGuidance(agent.IMProjectGuidance)
+				if grant.AllowFileDelivery && (grant.AllowShell || grant.AllowSkills) {
+					writer.WithProjectGuidance(agent.IMProjectGuidance)
+				} else {
+					writer.WithProjectGuidance(agent.IMProjectWorkingGuidance + " Sandbox outputs are not collected this turn.")
+				}
 			}
 			toolRegistry.RegisterTool(writer)
 			toolRegistry.RegisterTool(tools.NewEditSandboxFileTool(store).WithHostApprovals(hostApprovals))
@@ -1334,7 +1341,7 @@ func (s *agentService) registerToolsWithCapabilities(
 	}
 
 	if !caps.ReadOnlyRetrievalOnly {
-		s.productTools.registerTurnTools(ctx, registry)
+		s.productTools.registerTurnTools(ctx, imArtifactToolRegistrar{registry})
 	}
 	logger.Infof(ctx, "Registered %d tools", len(registry.ListTools()))
 	return nil

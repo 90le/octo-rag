@@ -1,13 +1,63 @@
 package agent
 
 import (
+	"context"
+	"strings"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/agent/skills"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/sandbox"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
+
+func TestIMWorkspacePromptFollowsOpenedTurn(t *testing.T) {
+	engine := &AgentEngine{sessionID: "session", config: &types.AgentConfig{}}
+	prompt := func(ctx context.Context) string {
+		opts := engine.systemPromptOptions(ctx)
+		opts.SelectedTools = []string{"read_file", "write_sandbox_file", "list_session_artifacts"}
+		return BuildSystemPromptWithOptions(nil, false, opts)
+	}
+	const web = "Files and installed packages persist within the session."
+	require.Contains(t, prompt(t.Context()), web)
+	for _, tc := range []struct {
+		name                             string
+		project, delivery, shell, skills bool
+		wantProject, wantOutput          bool
+	}{
+		{name: "project with shell", project: true, delivery: true, shell: true, wantProject: true, wantOutput: true},
+		{name: "project only", project: true, delivery: true, wantProject: true},
+		{name: "temporary shell", delivery: true, shell: true, wantOutput: true},
+		{name: "temporary skills", delivery: true, skills: true, wantOutput: true},
+		{name: "delivery disabled", project: true, shell: true, wantProject: true},
+		{name: "temporary without delivery", shell: true},
+		{name: "unopened project", project: true, delivery: true, shell: true, wantOutput: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			grant := types.IMSandboxGrant{
+				TenantID: 7, SessionID: "session", ConfigID: "config", TurnBarrier: types.NewIMSandboxTurnBarrier(),
+				AllowProject: tc.project, AllowFileDelivery: tc.delivery, AllowShell: tc.shell, AllowSkills: tc.skills,
+				Revalidate: func(context.Context) error { return nil },
+			}
+			ctx := types.WithIMSandboxGrant(t.Context(), grant)
+			if tc.wantProject {
+				ctx = WithActiveIMProject(ctx, grant.TurnBarrier)
+			} else if tc.project {
+				ctx = WithActiveIMProject(ctx, types.NewIMSandboxTurnBarrier())
+			}
+			text := prompt(ctx)
+			require.NotContains(t, text, web)
+			require.Contains(t, text, "cleared after this turn")
+			require.Equal(t, tc.wantProject, strings.Contains(text, "/workspace/project persists across turns"))
+			require.Equal(t, tc.wantOutput, strings.Contains(text, "/workspace/output"))
+			require.Equal(t, tc.wantOutput && tc.wantProject, strings.Contains(text, "automatically archived"))
+			require.Equal(t, tc.wantOutput && !tc.wantProject, strings.Contains(text, "Put finished deliverables"))
+			require.Equal(t, tc.delivery, strings.Contains(text, `read_file(path="sandbox:<filename>")`))
+			require.Equal(t, tc.delivery, strings.Contains(text, "list_session_artifacts"))
+		})
+	}
+}
 
 func TestIMProjectToolGuidance(t *testing.T) {
 	writer := tools.NewWriteSandboxFileTool(nil, 0)

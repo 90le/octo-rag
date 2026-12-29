@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	appservice "github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -126,6 +127,53 @@ func (s *Service) canListSessionArtifacts(ctx context.Context, req *qaRequest) b
 		return errors.Is(err, errAmbiguousOutput)
 	}
 	return s.verifyProjectOutputPointer(withOutputVerification(ctx, b, item), item) == nil
+}
+
+// Resolve the persisted message, never the latest batch or a filename chosen
+// by the model. Reuse resend's live scope, provenance and deletion checks.
+func (s *Service) verifyIMArtifactRead(ctx context.Context, req *qaRequest, row types.MessageArtifactRecord) error {
+	if !hasOutputBinding(req) || !req.scope.AllowFileDelivery || req.teamFollowup != nil ||
+		s.db == nil || s.messageService == nil || row.SessionID != req.session.ID || row.Position < 0 {
+		return ErrScopeDenied
+	}
+	b := req.octoBinding
+	p, ok := s.businessPort().PrincipalFromContext(ctx)
+	if !ok || !p.AllowFileDelivery || p.MessageID != b.msg.MessageID || p.UserID != b.msg.UserID ||
+		p.TenantID != b.tenantID || p.AccountID != b.accountID || p.ChannelID != b.channelID || p.ScopeID != b.scopeID {
+		return ErrScopeDenied
+	}
+	var mapping ChannelSession
+	if b.outputMapping(s.db.WithContext(ctx)).First(&mapping).Error != nil {
+		return ErrScopeDenied
+	}
+	_, list, err := outputPointers(mapping, b.stableOwnerIdentity(), b.scopeDigest)
+	if err != nil {
+		return ErrScopeDenied
+	}
+	for _, item := range list {
+		if item.Message != row.MessageID || item.Staged || item.Input == "" {
+			continue
+		}
+		// External target authorization cannot be represented in project
+		// provenance. Even mixed batches remain resend-only.
+		if len(item.External) != 0 {
+			return ErrScopeDenied
+		}
+		_, files, err := s.outputManifest(withOutputVerification(ctx, b, item), req, &item, outputSelection{number: row.Position + 1})
+		if err != nil || row.Position >= len(files) {
+			return ErrScopeDenied
+		}
+		file := files[row.Position]
+		if file.Deleted() || file.URL != row.URL || file.FileName != row.FileName ||
+			file.ContentHash != row.ContentHash || file.FileSize != row.FileSize {
+			return ErrScopeDenied
+		}
+		if item.ProjectIndependent || item.ProjectHeadOnly {
+			appservice.CaptureIMOutputProof(ctx, item.IMProjectOutputProof)
+		}
+		return nil
+	}
+	return ErrScopeDenied
 }
 
 // The command path keeps its established quote and confirmation requirements.
@@ -265,6 +313,9 @@ func (t *sessionOriginals) lookup(ctx context.Context, token string) (OctoSessio
 	_, files, err := t.service.outputManifest(withOutputVerification(ctx, b, item), req, &item, outputSelection{})
 	if err != nil {
 		return OctoSessionArtifactResult{}, ErrScopeDenied
+	}
+	if token == "" && !item.Staged && len(item.External) == 0 {
+		appservice.SetIMArtifactReadPaths(ctx, files)
 	}
 	result.ExpiresAt = item.Expires
 	states := item.deliveryStates()

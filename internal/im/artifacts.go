@@ -341,6 +341,25 @@ func (s *Service) beginIMArtifactTurn(ctx context.Context, req *qaRequest) conte
 			s.octoArtifactGuard = true
 		})
 	}
+	if req.scope != nil && req.scope.AllowFileDelivery && req.teamFollowup == nil && hasOutputBinding(req) {
+		// The sandbox admission carries execution capabilities. Bind the
+		// independent delivery bit here only for the original parent turn,
+		// using its server-issued scope and the exact admission barrier.
+		if grant, ok := types.IMSandboxGrantFromContext(ctx); ok && req.ctx != nil {
+			initial, issued := types.IMSandboxGrantFromContext(req.ctx)
+			st := imTurnStateFromContext(ctx)
+			if issued && st != nil && st.outputBinding == req.octoBinding &&
+				initial.TurnBarrier == grant.TurnBarrier && initial.AllowFileDelivery == grant.AllowFileDelivery &&
+				grant.SessionID == req.octoBinding.sessionID && grant.TenantID == req.octoBinding.tenantID &&
+				grant.AgentID == req.octoBinding.agentID && grant.Revalidate(ctx) == nil {
+				grant.AllowFileDelivery = req.scope.AllowFileDelivery
+				ctx = types.WithIMSandboxGrant(ctx, grant)
+			}
+		}
+		ctx = appservice.WithIMSessionArtifactVerifier(ctx, func(call context.Context, row types.MessageArtifactRecord) error {
+			return s.verifyIMArtifactRead(call, req, row)
+		})
+	}
 	requestText := imPPTRequest.ReplaceAllString(imQuestionText(req.msg), "pptx")
 	prohibited := types.ExplicitlyProhibitsFileDelivery(requestText) || req.msg.PrivateOriginalReply()
 	ctx = withIMTurnState(ctx, func(st *imTurnState) {
@@ -372,20 +391,19 @@ func (s *Service) beginIMArtifactTurn(ctx context.Context, req *qaRequest) conte
 		})
 	}
 	var instruction string
-	// Tell the model how the unified channel collector works whenever file
-	// creation is requested; all finished deliverables belong in /workspace/output/.
-	if explicitRequest {
+	// Project-only turns can stage text but never collect sandbox outputs.
+	collectOutputs := hasSandbox && (!grant.AllowProject || grant.AllowShell || grant.AllowSkills)
+	if explicitRequest && collectOutputs && !saveOnly {
 		instruction = "文件请求：使用已授权的工具实际生成全部用户要求的文件，所有成品文件统一放入 /workspace/output/（不要留在 /workspace 根目录或 /tmp）；" +
 			"若需要生成多个文件或复杂文档（如 HTML + PPTX），优先编写生成脚本通过 shell_exec 一次性产出，并在结束前核对 /workspace/output/ 中每个成品均存在且非空。" +
 			"在最终答复中列出准确文件名。系统将在本轮按授权自动收集并投递（Octo 服务端不直接支持的格式会自动打包为 ZIP 投递），sandbox: 链接不是 Octo 下载地址。" +
 			"不得把计划、命令或未确认的投递说成成功；如生成失败请说明实际工具结果。"
-		if saveOnly {
-			instruction = "文件请求：用 deliver_text_file 逐个暂存文本文件。本轮禁止发送、上传分享或生成下载链接，保存结果由系统确认。"
-			if hasSandbox {
-				instruction += "沙箱生成的成品放入 /workspace/output/ 并核对文件非空，不要重复生成已暂存的文件。"
-			}
+	} else if saveOnly {
+		instruction = "文件请求：用 deliver_text_file 逐个暂存文本文件。本轮禁止发送、上传分享或生成下载链接，保存结果由系统确认。"
+		if collectOutputs {
+			instruction += "沙箱生成的成品放入 /workspace/output/ 并核对文件非空，不要重复生成已暂存的文件。"
 		}
-	} else if hasSandbox {
+	} else if collectOutputs {
 		instruction = "若本轮经多轮上下文确认需生成文件交付，请将成品统一放入 /workspace/output/ 并在结束前核对非空，切勿虚报投递结果。"
 	}
 	t := &imArtifactTurn{

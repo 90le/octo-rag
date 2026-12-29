@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"encoding/json"
@@ -8,15 +9,21 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent"
+	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	persistent "github.com/Tencent/WeKnora/internal/workspace"
 	"github.com/google/uuid"
+	"golang.org/x/text/cases"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // IMProjectTurnStart contains server-owned turn identity. TurnID is the
@@ -116,6 +123,7 @@ type IMProjectTurn struct {
 	// commit callback or abort the saved revision.
 	committed      *WorkspaceManifest
 	unchangedProof IMProjectOutputProof
+	mirrored       map[string]sandbox.IMProjectFile // successful guarded writes, by relative name
 }
 
 type imWorkspaceFreeBytes interface {
@@ -235,6 +243,7 @@ func (m *IMProjectTurnManager) verifyRevisionForTurn(
 	if err != nil || manifest == nil || manifest.RevisionID != revisionID {
 		return ErrWorkspaceUnavailable
 	}
+	captureIMManifestSources(ctx, manifest)
 	if messageID != "" && manifest.TurnID == messageID {
 		if allowHeadRevision || len(proofs) != 0 {
 			return ErrWorkspaceUnavailable
@@ -341,6 +350,7 @@ func (m *IMProjectTurnManager) VerifyOutputRevision(
 	if err != nil || !executed || receipt == nil || !workspaceID(receipt.RevisionID) {
 		return ErrWorkspaceUnavailable
 	}
+	captureIMManifestSources(ctx, receipt)
 	return store.VerifyRevision(ctx, scope, receipt.RevisionID)
 }
 
@@ -927,6 +937,7 @@ func (t *IMProjectTurn) Apply(ctx context.Context) context.Context {
 		return ctx
 	}
 	ctx = context.WithValue(ctx, activeIMProjectKey{}, t.grant.TurnBarrier)
+	ctx = agent.WithActiveIMProject(ctx, t.grant.TurnBarrier)
 	return WithIMProjectSourceCheck(ctx, t.source)
 }
 
@@ -972,13 +983,90 @@ func (t *IMProjectTurn) stopRenew() {
 	t.renewOnce.Do(func() { close(t.renewStop) })
 }
 
+// The channel creates one shared evidence set before the QA and finalization
+// contexts diverge. A per-read capture is published only after authorization.
+type (
+	imArtifactEvidenceKey struct{}
+	imArtifactCaptureKey  struct{}
+	imArtifactEvidence    struct {
+		mu      sync.Mutex
+		sources imProjectProvenance
+	}
+)
+
+func mergeIMArtifactSources(dst *imProjectProvenance, src imProjectProvenance) {
+	for _, original := range src.Sources {
+		if !slices.Contains(dst.Sources, original) {
+			dst.Sources = append(dst.Sources, original)
+		}
+	}
+	for _, ref := range src.SourceRefs {
+		if !slices.Contains(dst.SourceRefs, ref) {
+			dst.SourceRefs = append(dst.SourceRefs, ref)
+		}
+	}
+}
+
+func (e *imArtifactEvidence) add(src imProjectProvenance) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	next := e.sources
+	mergeIMArtifactSources(&next, src)
+	if len(next.Sources)+len(next.SourceRefs) > 4096 {
+		return false
+	}
+	e.sources = next
+	return true
+}
+
+// CaptureIMOutputProof adds only the server-verified independent or head-only
+// receipt. Ordinary project outputs inherit the verified manifest below.
+func CaptureIMOutputProof(ctx context.Context, proof IMProjectOutputProof) {
+	if dst, _ := ctx.Value(imArtifactCaptureKey{}).(*imProjectProvenance); dst != nil {
+		mergeIMArtifactSources(dst, imProjectProvenance{Sources: proof.ProjectSources, SourceRefs: proof.ProjectSourceRefs})
+	}
+}
+
+func captureIMManifestSources(ctx context.Context, m *WorkspaceManifest) {
+	if dst, _ := ctx.Value(imArtifactCaptureKey{}).(*imProjectProvenance); dst != nil {
+		for _, f := range m.Files {
+			mergeIMArtifactSources(dst, imProjectProvenance{Sources: f.Sources, SourceRefs: f.SourceRefs})
+		}
+	}
+}
+
+// These are already sealed references, not newly staged originals or model
+// citations. Recheck their original versions under this project's live policy.
+func (t *IMProjectTurn) sealedProvenance(ctx context.Context) (imProjectProvenance, error) {
+	p, err := t.projectProvenance(ctx)
+	e, _ := ctx.Value(imArtifactEvidenceKey{}).(*imArtifactEvidence)
+	if err != nil || e == nil {
+		return p, err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(e.sources.Sources)+len(e.sources.SourceRefs) == 0 {
+		return p, nil
+	}
+	m := &WorkspaceManifest{WorkspaceCommit: WorkspaceCommit{Files: []WorkspaceFile{{
+		Sources: e.sources.Sources, SourceRefs: e.sources.SourceRefs,
+	}}}}
+	if _, err := t.store.permit(ctx, t.store.db.WithContext(ctx), t.scope, "read", m); err != nil {
+		return imProjectProvenance{}, err
+	}
+	mergeIMArtifactSources(&p, e.sources)
+	sortProjectOriginalRefs(p.Sources)
+	sortProjectSourceRefs(p.SourceRefs)
+	return p, nil
+}
+
 // Recheck staged exports even when no project revision will be created.
 func (t *IMProjectTurn) verifyUnchangedOutputs(ctx context.Context) error {
 	if evidence, ok := imProjectSourceEvidenceFromContext(ctx); ok && evidence.RequireSourceRevalidation {
 		if err := t.grant.TurnBarrier.CheckLease(ctx); err != nil {
 			return err
 		}
-		provenance, err := t.projectProvenance(ctx)
+		provenance, err := t.sealedProvenance(ctx)
 		if err != nil {
 			return err
 		}
@@ -1061,6 +1149,9 @@ func (t *IMProjectTurn) Finish(ctx context.Context) (*WorkspaceManifest, bool, e
 		if err != nil {
 			return err
 		}
+		if len(t.mirrored) > 0 {
+			changes = t.reserveMirroredChanges(commitCtx, changes)
+		}
 		if len(changes) == 0 {
 			return t.verifyUnchangedOutputs(commitCtx)
 		}
@@ -1130,7 +1221,7 @@ func (t *IMProjectTurn) deltas(
 		// once, inside the seal, before reading the first changed file.
 		if len(changes) == 0 {
 			var err error
-			provenance, err = t.projectProvenance(ctx)
+			provenance, err = t.sealedProvenance(ctx)
 			if err != nil {
 				return nil, err
 			}
@@ -1189,4 +1280,225 @@ func (t *IMProjectTurn) Abort(ctx context.Context) error {
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	return t.turn.Abort(cleanup)
+}
+
+// Check the same policy, usage buckets, active holds and physical headroom as
+// growReservation. Retained versions already count in usage, so a replacement
+// consumes its entire new size, not just the difference from the old file.
+func (t *IMProjectTurn) checkMirrorCapacity(ctx context.Context, files []sandbox.IMProjectFile) error {
+	if t.turn == nil || t.store == nil {
+		return ErrWorkspaceUnavailable
+	}
+	base := map[string]WorkspaceFile{}
+	var total, extra int64
+	if t.base != nil {
+		for _, f := range t.base.Files {
+			base[f.Path] = f
+			total += f.Size
+		}
+	}
+	count := len(base)
+	for _, f := range files {
+		old, exists := base[f.Path]
+		if !exists {
+			count++
+		}
+		total += f.Size - old.Size
+		if old.SHA256 != f.SHA256 || old.Size != f.Size {
+			extra += f.Size
+		}
+	}
+	if total > sandbox.IMMaxProjectBytes || count > sandbox.IMMaxProjectFiles {
+		return sandbox.ErrIMProjectCapacity
+	}
+	return t.store.within(ctx, t.scope, "stage", func(tx *gorm.DB, h workspaceHead) error {
+		if _, err := t.turn.current(ctx, tx, h); err != nil {
+			return err
+		}
+		d, err := t.store.permit(ctx, tx, t.scope, "commit", t.base)
+		if err != nil {
+			return err
+		}
+		if limit, ok := d.Limits["max_files"]; ok && int64(count) > limit {
+			return ErrWorkspaceUnavailable
+		}
+		for _, f := range files {
+			if f.Size > d.Limits["file_bytes"] {
+				return ErrWorkspaceUnavailable
+			}
+		}
+		if err = lockWorkspaceStorage(tx); err != nil {
+			return err
+		}
+		if err = lockWorkspaceUsage(tx, t.scope.TenantID); err != nil {
+			return err
+		}
+		return workspaceCapacity(tx, t.scope, d, extra, nil)
+	})
+}
+
+// Only the sealed snapshot includes every manual edit. Reserve the final
+// batch before Save, omitting optional copies if the working files consumed
+// the headroom or another writer acquired it since the preflight.
+func (t *IMProjectTurn) reserveMirroredChanges(ctx context.Context, changes []WorkspaceDelta) []WorkspaceDelta {
+	var working, optional []WorkspaceDelta
+	var files []sandbox.IMProjectFile
+	fold := cases.Fold().String
+	occupied := map[string]bool{}
+	for _, d := range changes {
+		if m, ok := t.mirrored[d.Path]; ok && m.SHA256 == d.SHA256 && m.Size == d.Size {
+			optional = append(optional, d)
+		} else {
+			working = append(working, d)
+			root, _, _ := strings.Cut(d.Path, "/")
+			occupied[fold(root)] = true
+		}
+	}
+	if len(optional) == 0 {
+		return changes
+	}
+	kept := optional[:0]
+	for _, d := range optional {
+		if occupied[fold(d.Path)] {
+			logger.Warnf(ctx, "[IM] skipped project copy conflicting with a working file")
+			continue
+		}
+		kept = append(kept, d)
+	}
+	if len(kept) == 0 {
+		return working
+	}
+	changes = append(working, kept...)
+	for _, d := range changes {
+		files = append(files, sandbox.IMProjectFile{Path: d.Path, SHA256: d.SHA256, Size: d.Size})
+	}
+	if t.checkMirrorCapacity(ctx, files) != nil || t.turn.growReservation(ctx, changes) != nil {
+		logger.Warnf(ctx, "[IM] skipped optional project copies at final capacity check")
+		return working
+	}
+	// growReservation has already reserved these exact deltas. Save must
+	// not grow the hold a second time. The persisted request hash is unchanged.
+	t.turn.request.ReserveActualBytes = false
+	return changes
+}
+
+// MirrorOutput runs before sealing. Never use an unconditional working write:
+// restore is create-only, and replacement requires the pre-turn digest. Both
+// helpers enforce NOFOLLOW, the pinned container and live tree quotas.
+func (t *IMProjectTurn) MirrorOutput(ctx context.Context, name string, data []byte) error {
+	if t == nil || ctx == nil || t.guard == nil || t.grant.TurnBarrier == nil ||
+		ctx.Value(activeIMProjectKey{}) != t.grant.TurnBarrier || !persistent.IsSafePersistentPath(name) ||
+		strings.Contains(name, "/") || len(data) > sandbox.IMMaxProjectFileBytes {
+		return types.ErrIMSandboxDenied
+	}
+	t.finishMu.Lock()
+	defer t.finishMu.Unlock()
+	if t.replayed != nil || t.committed != nil {
+		return ErrWorkspaceConflict
+	}
+	fold := cases.Fold().String
+	key := fold(name)
+	var previous string
+	var candidates []sandbox.IMProjectFile
+	for path, file := range t.mirrored {
+		if fold(path) == key {
+			return ErrWorkspaceConflict
+		}
+		candidates = append(candidates, file)
+	}
+	if t.base != nil {
+		for _, old := range t.base.Files {
+			if old.Path == name {
+				previous = old.SHA256
+			} else if folded := fold(old.Path); folded == key || strings.HasPrefix(folded, key+"/") {
+				return ErrWorkspaceConflict
+			}
+		}
+	}
+	digest := workspaceDigest(data)
+	candidate := sandbox.IMProjectFile{Path: name, Size: int64(len(data)), SHA256: digest}
+	if err := t.checkMirrorCapacity(ctx, append(candidates, candidate)); err != nil {
+		return err
+	}
+	sid := t.scope.SessionID
+	if previous == "" {
+		if err := t.guard.RestoreIMProjectFile(ctx, sid, name, digest, int64(len(data)), bytes.NewReader(data)); err != nil {
+			return err
+		}
+	} else {
+		file := "/workspace/project/" + name
+		if err := t.guard.WriteWorkingProjectFile(ctx, sid, file, data, previous); err != nil {
+			// Leave missing base files missing so deltas rejects the deletion.
+			return err
+		}
+	}
+	if t.mirrored == nil {
+		t.mirrored = make(map[string]sandbox.IMProjectFile)
+	}
+	t.mirrored[name] = candidate
+	return nil
+}
+
+// BindMirroredDelivery records the trusted copy made before the seal. The
+// ordinary BindDelivery contract requires identical resource handles, whereas
+// downloads have their own retention and must never expose a workspace URL.
+func (t *IMProjectTurn) BindMirroredDelivery(ctx context.Context, revisionID, messageID string, index int, artifact types.MessageArtifact) error {
+	receipt := t.committedReceipt()
+	if receipt == nil || receipt.RevisionID != revisionID || receipt.TurnID != messageID || index < 0 ||
+		t.store == nil || artifact.ContentHash == "" || t.mirrored[artifact.FileName].SHA256 != artifact.ContentHash {
+		return ErrWorkspaceConflict
+	}
+	handle, ok := types.ParseResourcePath(artifact.URL)
+	if !ok {
+		return ErrWorkspaceConflict
+	}
+	return t.store.within(ctx, t.scope, "bind", func(tx *gorm.DB, h workspaceHead) error {
+		revision, err := t.store.load(ctx, tx, t.scope, h, revisionID, "read")
+		if err != nil {
+			return err
+		}
+		if revision.TurnID != messageID {
+			return ErrWorkspaceConflict
+		}
+		member := false
+		for _, file := range revision.Files {
+			if file.Path == artifact.FileName && file.Size == artifact.FileSize && file.SHA256 == artifact.ContentHash {
+				member = true
+				break
+			}
+		}
+		if !member {
+			return ErrWorkspaceConflict
+		}
+		var row types.MessageArtifactRecord
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where(
+			"session_id = ? AND message_id = ? AND position = ? AND deleted_at IS NULL",
+			t.scope.SessionID, messageID, index).Take(&row).Error; err != nil || row.URL != artifact.URL || row.FileName != artifact.FileName ||
+			row.FileSize != artifact.FileSize || row.ContentHash != artifact.ContentHash {
+			return ErrWorkspaceConflict
+		}
+		var obj types.StoredResource
+		if err := tx.Where("tenant_id = ? AND handle = ? AND state = ?", t.scope.TenantID, handle, types.ResourceStateActive).Take(&obj).Error; err != nil ||
+			obj.Size != row.FileSize || obj.ContentHash != row.ContentHash {
+			return ErrWorkspaceUnavailable
+		}
+		var count int64
+		if err := tx.Model(&types.ResourceBinding{}).Where("tenant_id = ? AND resource_id = ? AND owner_type = ? AND owner_id = ? AND relation = ?",
+			t.scope.TenantID, obj.ID, types.ResourceOwnerMessage, messageID, types.ResourceRelationArtifact).Count(&count).Error; err != nil || count != 1 {
+			return ErrWorkspaceUnavailable
+		}
+		revision.Delivery = &WorkspaceDeliveryRef{MessageID: messageID, ArtifactIndex: index, SHA256: row.ContentHash}
+		if _, err := t.store.permit(ctx, tx, t.scope, "bind", revision); err != nil {
+			return err
+		}
+		link := workspaceDelivery{ScopeKey: h.ScopeKey, RevisionID: revisionID, MessageID: messageID, ArtifactIndex: index, ArtifactSHA256: row.ContentHash}
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&link).Error; err != nil {
+			return err
+		}
+		var saved workspaceDelivery
+		if err := tx.Where("message_id = ? AND artifact_index = ?", messageID, index).Take(&saved).Error; err != nil || saved != link {
+			return ErrWorkspaceConflict
+		}
+		return nil
+	})
 }
