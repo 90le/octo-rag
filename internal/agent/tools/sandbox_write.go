@@ -553,7 +553,8 @@ func (t *WriteSandboxFileTool) Execute(ctx context.Context, args json.RawMessage
 	added := CountContentLines(string(chunk))
 
 	digest := sandboxSHA256(content)
-	if hint := pythonScriptSyntaxHint(clean, string(content), ToolEditSandboxFile); hint != "" {
+	body := string(content)
+	if hint := pythonScriptSyntaxHint(clean, body, ToolEditSandboxFile); hint != "" {
 		data := map[string]interface{}{
 			"display_type": ToolWriteSandboxFile,
 			"session_id":   sessionID,
@@ -574,17 +575,17 @@ func (t *WriteSandboxFileTool) Execute(ctx context.Context, args json.RawMessage
 		}, nil
 	}
 
-	sizeLine := fmt.Sprintf("bytes=%d, lines=%d", len(content), CountContentLines(string(content)))
+	sizeLine := fmt.Sprintf("bytes=%d, lines=%d", len(content), CountContentLines(body))
 	if mode == writeModeAppend {
 		sizeLine = fmt.Sprintf("appended=%d, total_bytes=%d, total_lines=%d",
-			len(chunk), len(content), CountContentLines(string(content)))
+			len(chunk), len(content), CountContentLines(body))
 	}
 	if stat := formatSandboxDiffStat(added, 0); stat != "" {
 		sizeLine = stat + ", " + sizeLine
 	}
 	var outBuilder strings.Builder
 	_, _ = fmt.Fprintf(&outBuilder, "=== Wrote sandbox file: %s ===\n\n%s\n", clean, sizeLine)
-	if tail := sandboxFileTailPreview(string(content)); tail != "" && len(content) > 200 {
+	if tail := sandboxFileTailPreview(body); tail != "" && len(content) > 200 {
 		outBuilder.WriteString("\nTail:\n```\n")
 		outBuilder.WriteString(tail)
 		outBuilder.WriteString("\n```\n")
@@ -668,20 +669,17 @@ func (t *WriteSandboxFileTool) Cleanup(ctx context.Context) error {
 }
 
 func sandboxFileTailPreview(content string) string {
-	trimmed := strings.TrimRight(content, "\r\n")
-	if trimmed == "" {
-		return ""
+	const limit = 200
+	tail := strings.TrimRight(content, "\r\n")
+	// One extra byte distinguishes a truncated line from an exact fit.
+	tail = tail[max(0, len(tail)-limit-1):]
+	if last := strings.LastIndexByte(tail, '\n'); last >= 0 {
+		tail = tail[strings.LastIndexByte(tail[:last], '\n')+1:]
 	}
-	lines := strings.Split(trimmed, "\n")
-	start := len(lines) - 2
-	if start < 0 {
-		start = 0
+	if len(tail) > limit {
+		return "..." + tail[len(tail)-(limit-3):]
 	}
-	snippet := strings.Join(lines[start:], "\n")
-	if len(snippet) > 200 {
-		snippet = "..." + snippet[len(snippet)-197:]
-	}
-	return snippet
+	return strings.Clone(tail)
 }
 
 func sandboxIntegrityWarning(cleanPath, mode string, content []byte, outputDir string) string {

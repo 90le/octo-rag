@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/octobusiness/shared"
+	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
@@ -248,22 +249,30 @@ func TestWorkspaceDeliveryWithoutEarlierArtifacts(t *testing.T) {
 func TestWorkspaceDeliveryContract(t *testing.T) {
 	for _, tc := range []struct {
 		label, text, file, revision string
-		direct                      bool
+		direct, legacy              bool
 		refusal                     string
 	}{
-		{"no persistence", "只在沙箱保存 notes.md", "notes.md", "", true, "prohibited saving"},
-		{"no send", "不要发送 notes.md", "notes.md", "", false, "prohibited file delivery"},
-		{"save only", "保存 notes.md，先不要发我", "notes.md", "", true, "saving files without sending"},
-		{"group wrong name", "发送 report.pdf", "notes.md", "", false, "filename and format"},
-		{"group wrong format", "发我 PDF 文件", "notes.md", "", false, "filename and format"},
-		{"group basename", "发送 notes.md", "dir/notes.md", "", false, ""},
-		{"group relative", "发送 dir/notes.md", "/workspace/project/dir/notes.md", "", false, ""},
-		{"group root", "发送 /workspace/notes.md", "notes.md", "", false, ""},
-		{"group alias", "发送 /workspace/project/notes.md", "/workspace/notes.md", "", false, ""},
-		{"group version", "发送 notes.md的第二版", "notes.md", "rev-2", false, ""},
-		{"direct followup", "按刚才确认的版本处理", "notes.md", "rev-1", true, ""},
-		{"direct target decided by agent", "按 report.pdf 写好摘要给我", "summary.md", "", true, ""},
-		{"group followup", "就那份", "notes.md", "", false, ""},
+		{"no persistence", "只在沙箱保存 notes.md", "notes.md", "", true, false, "prohibited saving"},
+		{"no send", "不要发送 notes.md", "notes.md", "", false, false, "prohibited file delivery"},
+		{"save only", "保存 notes.md，先不要发我", "notes.md", "", true, false, "saving files without sending"},
+		{"group wrong name", "发送 report.pdf", "notes.md", "", false, false, "filename and format"},
+		{"group wrong format", "发我 PDF 文件", "notes.md", "", false, false, "filename and format"},
+		{"group basename", "发送 notes.md", "dir/notes.md", "", false, false, ""},
+		{"group relative", "发送 dir/notes.md", "/workspace/project/dir/notes.md", "", false, false, ""},
+		{"group root", "发送 /workspace/notes.md", "notes.md", "", false, false, ""},
+		{"unified root", "发送 /workspace/notes.md", "/workspace/notes.md", "", false, false, ""},
+		{"unified project", "发送 /workspace/notes.md", "/workspace/project/notes.md", "", false, false, ""},
+		{"legacy scratch", "发送 /workspace/notes.md", "/workspace/project/notes.md", "", false, true, "filename and format"},
+		{"legacy scratch relative", "发送 /workspace/notes.md", "notes.md", "", false, true, "filename and format"},
+		{"legacy extensionless", "发送 /workspace/notes", "/workspace/project/notes", "", false, true, "filename and format"},
+		{"legacy both", "发送 /workspace/notes.md 和 /workspace/project/notes.md", "/workspace/project/notes.md", "", false, true, ""},
+		{"legacy project", "发送 /workspace/project/notes.md", "/workspace/project/notes.md", "", false, true, ""},
+		{"legacy basename", "发送 notes.md", "/workspace/project/notes.md", "", false, true, ""},
+		{"group alias", "发送 /workspace/project/notes.md", "/workspace/notes.md", "", false, false, ""},
+		{"group version", "发送 notes.md的第二版", "notes.md", "rev-2", false, false, ""},
+		{"direct followup", "按刚才确认的版本处理", "notes.md", "rev-1", true, false, ""},
+		{"direct target decided by agent", "按 report.pdf 写好摘要给我", "summary.md", "", true, false, ""},
+		{"group followup", "就那份", "notes.md", "", false, false, ""},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			p := shared.Principal{TenantID: 1, UserID: "user", ChannelID: "channel", IsDirect: tc.direct, MessageText: tc.text, AllowFileDelivery: true}
@@ -271,6 +280,9 @@ func TestWorkspaceDeliveryContract(t *testing.T) {
 			g := types.IMSandboxGrant{TenantID: 1, SessionID: "session", ConfigID: "config", AllowFileDelivery: true, AllowProject: true, Revalidate: func(context.Context) error { return nil }, TurnBarrier: types.NewIMSandboxTurnBarrier()}
 			require.NoError(t, g.TurnBarrier.ClaimLazyProjectTurn())
 			ctx := testSessionArtifactSink(types.WithIMSandboxGrant(shared.WithPrincipal(t.Context(), p), g), t)
+			if tc.legacy {
+				ctx = sandbox.WithLegacyIMProject(ctx, g.TurnBarrier)
+			}
 			var got map[string]string
 			ctx = WithSessionArtifactsTurn(ctx, func(_ context.Context, raw string) (shared.SessionArtifactResult, error) {
 				require.NoError(t, json.Unmarshal([]byte(raw), &got))

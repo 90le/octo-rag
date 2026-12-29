@@ -101,6 +101,7 @@ func TestUnifiedDeliveryCommitAndReceipt(t *testing.T) {
 			require.Len(t, turn.bindRecords, 1)
 			require.Equal(t, tc.rev, turn.bindRecords[0].RevisionID)
 			require.Len(t, msg.Artifacts, 1)
+			require.Equal(t, "workspace-version://"+tc.rev+"/notes.md", msg.Artifacts[0].SourcePath)
 			require.Empty(t, turn.saved)
 			_ = f.service.finalizeIMArtifacts(ctx, msg, answer, true)
 			msg.IsCompleted = true
@@ -658,7 +659,10 @@ func (r *workspaceCopyRuntime) VerifyWorkspaceCopies(ctx context.Context, id str
 	if err := r.fixture.service.db.WithContext(ctx).Where("message_id=? AND source_path LIKE ?", id, "workspace-version://%").Find(&records).Error; err != nil {
 		return err
 	}
-	if len(records) != 1 || len(r.turn.bindRecords) != 1 {
+	if len(records) == 0 {
+		return nil // Unmarked outputs are not checked by the production verifier.
+	}
+	if len(records) != 1 || len(r.turn.bindRecords) != 1 || r.turn.bindErr != nil {
 		return ErrScopeDenied
 	}
 	a, link := records[0], r.turn.bindRecords[0]
@@ -795,4 +799,50 @@ func TestUnifiedCapacityRetryClearsOmission(t *testing.T) {
 	require.Equal(t, "C.pdf", stage.skippedExplicit["c.pdf"])
 	require.NoError(t, stage.addWorkspace(nil, "c.pdf", "", data[:1]))
 	require.Empty(t, stage.skippedExplicit)
+}
+
+func TestUnifiedUnboundCurrentCopyRejectsConfirmedResend(t *testing.T) {
+	ctx, f, turn, msg, tool := unifiedDeliveryContext(t)
+	runtime := &workspaceCopyRuntime{fakeProjectTurnRuntime: &fakeProjectTurnRuntime{}, fixture: f, turn: turn}
+	f.service.projectTurns = runtime
+	result, err := tool.Execute(ctx, json.RawMessage(`{"workspace_path":"notes.md"}`))
+	require.NoError(t, err)
+	require.True(t, result.Success, result.Error)
+	turn.bindErr = ErrScopeDenied
+	ctx, _, err = f.service.finishIMProjectTurn(ctx, turn, msg, "done")
+	require.NoError(t, err)
+	require.Zero(t, f.transport.attempts)
+	var row types.MessageArtifactRecord
+	require.NoError(t, f.service.db.Where("message_id = ?", msg.ID).Take(&row).Error)
+	f.messages.saved = &types.Message{ID: msg.ID, SessionID: msg.SessionID, Role: "assistant", Artifacts: types.MessageArtifacts{row.Artifact()}}
+	imTurnStateFromContext(ctx).artifactTurn.req.cancel()
+	resend := f.admit(t, "owner", "group", "确认重发文件", "1")
+	f.service.executeQARequest(resend)
+	require.Positive(t, runtime.checks)
+	require.Zero(t, f.transport.attempts)
+	require.Equal(t, "workspace-version://revision-2/notes.md", row.SourcePath)
+}
+
+func TestUnifiedFailedCorrectionEvictsSelection(t *testing.T) {
+	for _, revision := range []string{"missing", "revision-1", "oversized"} {
+		t.Run(revision, func(t *testing.T) {
+			ctx, f, turn, msg, tool := unifiedDeliveryContext(t)
+			ctx, collector := bindUnifiedCollector(ctx, t, f, unifiedOutput("notes.md", 20))
+			result, err := tool.Execute(ctx, json.RawMessage(`{"workspace_path":"notes.md"}`))
+			require.NoError(t, err)
+			require.True(t, result.Success, result.Error)
+			if revision == "oversized" {
+				turn.old = make([]byte, 21<<20)
+				revision = "revision-1"
+			}
+			result, err = tool.Execute(ctx, json.RawMessage(fmt.Sprintf(`{"workspace_path":"notes.md","workspace_revision":%q}`, revision)))
+			require.NoError(t, err)
+			require.False(t, result.Success)
+			_, _, err = f.service.finishIMProjectTurn(ctx, turn, msg, "done")
+			require.NoError(t, err)
+			require.Zero(t, f.transport.attempts)
+			require.Empty(t, collector.read)
+			require.Empty(t, msg.Artifacts)
+		})
+	}
 }

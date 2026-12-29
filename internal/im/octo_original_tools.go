@@ -415,19 +415,14 @@ func (s *Service) withWorkspaceDelivery(ctx context.Context, turn appservice.IMP
 	return s.businessPort().WithSessionArtifactsTurn(ctx, resolver.lookup, resolver.canList)
 }
 
-func (t *sessionOriginals) stageWorkspace(ctx context.Context, token string) (OctoSessionArtifactResult, error) {
+func (t *sessionOriginals) stageWorkspace(ctx context.Context, token string) (result OctoSessionArtifactResult, err error) {
 	var denied OctoSessionArtifactResult
 	st := imTurnStateFromContext(ctx)
 	g, ok := types.IMSandboxGrantFromContext(ctx)
-	if !ok || !g.AllowProject || !g.AllowFileDelivery || g.SessionID != t.req.session.ID || g.TenantID != t.req.octoBinding.tenantID || g.Revalidate(ctx) != nil ||
+	if !ok || !g.AllowProject || !g.AllowFileDelivery || g.SessionID != t.req.session.ID || g.TenantID != t.req.octoBinding.tenantID ||
 		t.workspace == nil || t.blockSend || t.req.teamFollowup != nil || types.SharedSandboxSessionIDFromContext(ctx) != "" ||
 		st == nil || !st.projectTurnActive || st.projectTurnFinished || st.prohibitPersistence || st.prohibitFileDelivery || st.saveOnly || st.privateOriginalTurn ||
-		st.projectOutputStage == nil || st.outputBinding != t.req.octoBinding || st.artifactTurn == nil || st.artifactTurn.req != t.req || st.artifactTurn.startErr != nil || st.artifactTurn.snapshot == nil || !imProjectAutoDeliveryAllowed(ctx, false) {
-		return denied, ErrScopeDenied
-	}
-	msg := &types.Message{ID: t.assistantID}
-	plan, allowed, err := projectOutputPlan(ctx, msg)
-	if err != nil || !allowed {
+		st.projectOutputStage == nil || st.outputBinding != t.req.octoBinding || st.artifactTurn == nil || st.artifactTurn.req != t.req || st.artifactTurn.startErr != nil || st.artifactTurn.snapshot == nil {
 		return denied, ErrScopeDenied
 	}
 	var fields map[string]string
@@ -436,12 +431,26 @@ func (t *sessionOriginals) stageWorkspace(ctx context.Context, token string) (Oc
 	}
 	file, revision := fields["workspace_path"], fields["workspace_revision"]
 	rel, err := workspace.IMWorkspaceRelativeIn(file, sandbox.LegacyIMProject(ctx))
-	if err != nil || len(file) > 1024 || len(revision) > 128 {
+	if err != nil || len(file) > 1024 {
 		return denied, ErrScopeDenied
 	}
 	// Reserve the name before any fallible read or staging step. Only a
 	// successful explicit selection can lift the automatic-output block.
-	st.projectOutputStage.blockAuto(rel)
+	stage := st.projectOutputStage
+	stage.blockAuto(rel)
+	defer func() {
+		if !result.Accepted {
+			stage.evictAndBlock(rel)
+		}
+	}()
+	if len(revision) > 128 || g.Revalidate(ctx) != nil || !imProjectAutoDeliveryAllowed(ctx, false) {
+		return denied, ErrScopeDenied
+	}
+	msg := &types.Message{ID: t.assistantID}
+	plan, allowed, err := projectOutputPlan(ctx, msg)
+	if err != nil || !allowed {
+		return denied, ErrScopeDenied
+	}
 	data, err := t.workspace.ReadWorkspaceDelivery(ctx, rel, revision)
 	if err != nil || len(data) == 0 || len(data) > sandbox.IMMaxProjectFileBytes || !projectPlanCurrent(ctx, msg, plan) {
 		return denied, ErrScopeDenied
@@ -457,7 +466,7 @@ func (t *sessionOriginals) stageWorkspace(ctx context.Context, token string) (Oc
 		return OctoSessionArtifactResult{Message: notice}, nil
 	}
 	name := path.Base(rel)
-	if err = st.projectOutputStage.addWorkspace(st.artifactTurn.snapshot, rel, revision, data); err != nil {
+	if err = stage.addWorkspace(st.artifactTurn.snapshot, rel, revision, data); err != nil {
 		if errors.Is(err, errIMBatchCapacity) {
 			return OctoSessionArtifactResult{Message: "本轮 IM 附件最多 50 个、合计 40 MiB。未暂存 " + safeIMOutputName(name) + "，请分批发送。"}, nil
 		}

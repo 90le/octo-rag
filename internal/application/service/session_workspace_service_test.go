@@ -2184,6 +2184,37 @@ func checkHistoricalReceipt(t *testing.T, mixed bool) {
 	require.Equal(t, artifact.ContentHash, link.ArtifactSHA256)
 }
 
+func TestSessionWorkspaceCurrentCopyRequiresExactBinding(t *testing.T) {
+	f := newIMWorkspaceTestFixture(t)
+	a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
+	a.identity.Delivery = true
+	parent := withIMSandboxFreshTurn(types.WithIMWorkspaceIdentity(a.ctx, a.identity), true)
+	require.NoError(t, f.db.AutoMigrate(&types.MessageArtifactRecord{}))
+	ctx, turn, _, _ := openContinuityTurn(parent, t, f, 1, "notes.md")
+	body := []byte("new")
+	require.NoError(t, turn.guard.WriteWorkingProjectFile(ctx, a.session, "/workspace/notes.md", body, ""))
+	head, _, err := turn.Finish(ctx)
+	require.NoError(t, err)
+	ref, err := f.files.SaveBytes(ctx, body, 7, "download.md", false)
+	require.NoError(t, err)
+	catalog := NewResourceCatalog(repository.NewResourceRepository(f.db))
+	require.NoError(t, catalog.Bind(ctx, ref, types.ResourceOwnerMessage, head.TurnID, types.ResourceRelationArtifact))
+	artifact := types.MessageArtifact{FileName: "notes.md", SourcePath: "workspace-version://" + head.RevisionID + "/notes.md", URL: ref, ContentHash: digestOf("new"), FileSize: 3}
+	records := types.NewMessageArtifactRecords(a.session, head.TurnID, types.MessageArtifacts{artifact})
+	require.NoError(t, f.db.Create(&records).Error)
+	verify := func() error { return turn.manager.VerifyWorkspaceCopies(ctx, head.TurnID) }
+	require.ErrorIs(t, verify(), ErrWorkspaceUnavailable)
+	require.NoError(t, turn.BindWorkspaceDelivery(ctx, "notes.md", "", head.TurnID, 0, artifact))
+	require.NoError(t, verify())
+	for column, value := range map[string]any{"position": 1, "source_path": "workspace-version://other/notes.md", "content_hash": digestOf("other")} {
+		tx := f.db.Begin()
+		require.NoError(t, tx.Model(&types.MessageArtifactRecord{}).Where("message_id = ?", head.TurnID).Update(column, value).Error)
+		manager := &IMProjectTurnManager{db: tx}
+		require.ErrorIs(t, manager.VerifyWorkspaceCopies(ctx, head.TurnID), ErrWorkspaceUnavailable, column)
+		require.NoError(t, tx.Rollback().Error)
+	}
+}
+
 type legacyTurnBackend struct {
 	*projectTurnTestContainer
 	files map[string]string

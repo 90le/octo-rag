@@ -52,10 +52,28 @@ var errIMBatchCapacity = errors.New("IM delivery batch limit exceeded")
 func (s *imProjectOutputStage) blockAuto(rel string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.blockAutoLocked(rel)
+}
+
+func (s *imProjectOutputStage) evictAndBlock(rel string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sealed {
+		return
+	}
+	key := s.blockAutoLocked(rel)
+	s.workspace = slices.DeleteFunc(s.workspace, func(sel workspaceSelection) bool {
+		return cases.Fold().String(sel.file.FileName) == key
+	})
+}
+
+func (s *imProjectOutputStage) blockAutoLocked(rel string) string {
 	if s.blockedAuto == nil {
 		s.blockedAuto = map[string]bool{}
 	}
-	s.blockedAuto[cases.Fold().String(path.Base(rel))] = true
+	key := cases.Fold().String(path.Base(rel))
+	s.blockedAuto[key] = true
+	return key
 }
 
 func (s *imProjectOutputStage) addWorkspace(snapshot *appservice.IMArtifactSnapshot, rel, revision string, data []byte) error {
@@ -103,6 +121,10 @@ func (s *imProjectOutputStage) sealWorkspace() []workspaceSelection {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.sealed = true
+	// A correction still being checked at seal time also supersedes the old copy.
+	s.workspace = slices.DeleteFunc(s.workspace, func(sel workspaceSelection) bool {
+		return s.blockedAuto[cases.Fold().String(sel.file.FileName)]
+	})
 	return s.workspace
 }
 
@@ -728,6 +750,16 @@ func (s *Service) finishIMProjectTurn(
 		if err := stage.verifySelections(ctx, turn); err != nil || len(selected) > 0 && (revisionID == "" || (!autoDelivery && !stopUnconfirmed)) {
 			ctx = withIMTurnState(ctx, func(st *imTurnState) { st.projectDeliveryBlocked = true })
 			return ctx, appendIMProjectAnswer(imUnconfirmedArtifactAnswer(answer), "文件版本或投递授权已变化，未发送附件。请重新核对后再发送。"), nil
+		}
+		// Explicit copies lead the sandbox batch. Mark them before registration
+		// so even a crash before binding leaves a verifiably incomplete receipt.
+		for i := range stage.workspace {
+			sel := &stage.workspace[i]
+			if sel.revision == "" {
+				sel.revision = revisionID
+				sel.file.SourcePath = "workspace-version://" + revisionID + "/" + sel.rel
+				stage.sandbox[i].SourcePath = sel.file.SourcePath
+			}
 		}
 		artifacts, partial, err := s.commitIMProjectOutputs(ctx, msg, stage, plan)
 		if err == nil {

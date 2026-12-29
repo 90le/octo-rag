@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/octobusiness/shared"
+	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -240,17 +241,22 @@ func (t *originalTool) Parameters() json.RawMessage {
 	return json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{}}`)
 }
 
-func mentionsWorkspaceFile(text, rel string) bool {
+func mentionsWorkspaceFile(text, rel string, legacy bool) bool {
 	name := path.Base(rel)
 	// A possessive suffix belongs to the version qualifier, not the extension.
 	text = strings.ReplaceAll(text, name+"的", name+" 的")
-	return types.MentionsArtifactName(text, name) || types.MentionsArtifactName(text, rel) ||
-		types.MentionsArtifactName(text, "/workspace/"+rel) || types.MentionsArtifactName(text, "/workspace/project/"+rel)
+	if types.MentionsArtifactName(text, "/workspace/project/"+rel) {
+		return true
+	}
+	if types.MentionsArtifactName(text, "/workspace/"+rel) {
+		return !legacy
+	}
+	return types.MentionsArtifactName(text, name) || types.MentionsArtifactName(text, rel)
 }
 
 // The agent selects the requested file and revision. Apply the same hard
 // restrictions and group target checks as the text delivery tool.
-func checkWorkspaceSend(p shared.Principal, file string) error {
+func checkWorkspaceSend(p shared.Principal, file string, legacy bool) error {
 	if types.ExplicitlyProhibitsPersistence(p.MessageText) {
 		return shared.ArgumentError("The user prohibited saving files for this message.")
 	}
@@ -267,7 +273,8 @@ func checkWorkspaceSend(p shared.Principal, file string) error {
 			rel = strings.TrimPrefix(file, "/workspace/")
 		}
 		target := types.FileDeliveryTargetText(p.MessageText)
-		if (types.HasNamedDeliveryTarget(p.MessageText) && !mentionsWorkspaceFile(target, rel)) || !types.MatchesRequestedArtifactType(target, path.Base(rel)) {
+		named := types.HasNamedDeliveryTarget(p.MessageText) || legacy && strings.Contains(target, "/workspace/")
+		if (named && !mentionsWorkspaceFile(target, rel, legacy)) || !types.MatchesRequestedArtifactType(target, path.Base(rel)) {
 			return shared.ArgumentError("Use the filename and format selected by the user.")
 		}
 	}
@@ -315,7 +322,7 @@ func (t *originalTool) Execute(ctx context.Context, args json.RawMessage) (*type
 			ValidateSessionArtifactsAccess(ctx) != nil || turn.sink.validate(ctx) != nil {
 			return shared.ToolResult(nil, shared.ErrDenied)
 		}
-		if err := checkWorkspaceSend(live, file); err != nil {
+		if err := checkWorkspaceSend(live, file, sandbox.LegacyIMProject(ctx)); err != nil {
 			return shared.ToolResult(nil, err)
 		}
 		// Keep the existing string port. A validated JSON object cannot collide

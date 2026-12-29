@@ -315,7 +315,7 @@ func (m *IMProjectTurnManager) verifyRevisionForTurn(
 
 // VerifyWorkspaceCopies checks the durable per-position receipt on retrieval.
 // A crash between message registration and binding must not turn an unbound
-// historical copy into an ordinary output authorized by a newer head.
+// explicit copy into an ordinary output authorized by the project head.
 func (m *IMProjectTurnManager) VerifyWorkspaceCopies(ctx context.Context, messageID string) error {
 	sid, ok := types.SessionIDFromContext(ctx)
 	if !ok || sid == "" || !workspaceID(messageID) || m == nil || m.db == nil {
@@ -1816,6 +1816,9 @@ func (t *IMProjectTurn) BindWorkspaceDelivery(ctx context.Context, rel, revision
 	if revision == "" {
 		revision = t.HeadRevision()
 	}
+	if artifact.SourcePath != "workspace-version://"+revision+"/"+rel {
+		return ErrWorkspaceConflict
+	}
 	return t.bindProjectCopy(ctx, rel, revision, messageID, index, artifact)
 }
 
@@ -1843,7 +1846,7 @@ func (t *IMProjectTurn) bindProjectCopy(ctx context.Context, rel, revisionID, me
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where(
 			"session_id = ? AND message_id = ? AND position = ? AND deleted_at IS NULL",
 			t.scope.SessionID, messageID, index).Take(&row).Error; err != nil || row.URL != artifact.URL || row.FileName != artifact.FileName ||
-			row.FileSize != artifact.FileSize || row.ContentHash != artifact.ContentHash {
+			row.FileSize != artifact.FileSize || row.ContentHash != artifact.ContentHash || row.SourcePath != artifact.SourcePath {
 			return ErrWorkspaceConflict
 		}
 		var obj types.StoredResource
