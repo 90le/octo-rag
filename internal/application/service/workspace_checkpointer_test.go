@@ -3,10 +3,14 @@ package service
 import (
 	"context"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -178,4 +182,58 @@ func TestCheckpointWithoutRegistryIsUnflagged(t *testing.T) {
 
 	require.NotNil(t, got)
 	require.False(t, got.BackgroundActive)
+}
+
+func TestWorkspaceCheckpointerDetachedTurn(t *testing.T) {
+	for _, state := range []any{nil, `{"agent_id":"old","agent_enabled":true}`} {
+		ctx, agents, m, w := webToolsFixture(t)
+		const file = "/workspace/first.md"
+		require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("first")))
+		head, err := w.ws.manifest(ctx, w.ws.scope, "")
+		require.NoError(t, err)
+		require.NoError(t, agents.db.Model(&types.Session{}).Where("id=?", webSID).UpdateColumn("agent_config", state).Error)
+		svc := &sessionService{agentService: agents, sandboxResolver: m, sandboxPinner: agents.sandboxPinner, busyGate: NewSessionBusyGate()}
+		req := &types.QARequest{Session: &types.Session{ID: webSID, TenantID: 7, UserID: "operator", OwnerAuthSource: types.AuthSourceWeb}, CustomAgent: &types.CustomAgent{ID: "agent", TenantID: 7, Config: types.CustomAgentConfig{SandboxConfigID: "cfg", AgentMode: "smart-reasoning"}}}
+		turn, release, err := svc.HoldWebAgentTurn(ctx, req)
+		require.NoError(t, err)
+		checkpoint := NewWorkspaceCheckpointer(nil).WithWorkspace(agents.db, agents.fileService, nil, nil)
+		cp := checkpoint.Checkpoint(logger.CloneContext(turn), webSID, "", "first")
+		release()
+		require.NotNil(t, cp)
+		require.Equal(t, workspaceScopeDigest(w.ws.scope), cp.WorkspaceScopeKey)
+		require.Equal(t, head.RevisionID, cp.WorkspaceRevision)
+		require.Equal(t, "agent", cp.WorkspaceAgentID)
+		require.Equal(t, "cfg", cp.WorkspaceConfigID)
+		require.EqualValues(t, 7, cp.WorkspaceConfigTenantID)
+		require.Zero(t, m.starts)
+	}
+}
+
+func TestWorkspaceCheckpointerExcludesScopeEvenIfPreviouslyTracked(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("sh unavailable")
+	}
+	if _, err = exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	dir := t.TempDir()
+	root := filepath.Join(dir, "tree")
+	require.NoError(t, os.Mkdir(root, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(root, webScopeFile), []byte("scope"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "notes.md"), []byte("keep"), 0o600))
+	script := checkpointScript(filepath.ToSlash(root), filepath.ToSlash(filepath.Join(dir, "repo")), "turn")
+	run := func(command string) string {
+		cmd := exec.CommandContext(t.Context(), sh, "-ec", command)
+		cmd.Dir = root
+		cmd.Env = isolatedGitEnv(t)
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(out))
+		return string(out)
+	}
+	run(strings.Replace(script, "git_ws add -A -- . ':!.octo-workspace-scope'", "git_ws add -A", 1))
+	out := run(script + "\ngit_ws ls-tree --name-only HEAD\n")
+	require.Contains(t, out, "notes.md")
+	require.NotContains(t, out, webScopeFile)
+	require.FileExists(t, filepath.Join(root, webScopeFile))
 }

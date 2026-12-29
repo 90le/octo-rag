@@ -586,3 +586,54 @@ func TestSandboxTerminalRemoteTurnDoesNotHydrate(t *testing.T) {
 		})
 	}
 }
+
+func TestSandboxTerminalForkAdoption(t *testing.T) {
+	for _, mode := range []string{"terminal", "shell", "spoof", "mismatch"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, s, m, w := webToolsFixture(t)
+			fork := pendingForkBootstrap(rewindSHA1)
+			now := time.Now().UTC()
+			fork.ConsumedAt = &now
+			if mode != "spoof" {
+				require.NoError(t, s.db.Model(&types.Session{}).Where("id=?", webSID).Updates(map[string]any{"parent_session_id": "parent", "fork_bootstrap": fork}).Error)
+			}
+			const marker = "/workspace/.octo-workspace-scope"
+			const file = "/workspace/notes.md"
+			original := forkScopeMarker(webSID, fork.SnapshotID, fork.CommitSHA)
+			if mode == "mismatch" {
+				original = forkScopeMarker("other", fork.SnapshotID, fork.CommitSHA)
+			}
+			m.running = true
+			m.files[file], m.files[marker] = "inherited", original
+			m.beforeWrite = func(name, expected string) {
+				require.Equal(t, marker, name)
+				require.Equal(t, digestOf(original), expected)
+			}
+			registry := background.NewMemoryActivityRegistry(nil)
+			w.activity = registry
+			svc := NewSandboxTerminalService(s.sandboxPinner, m, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil, registry)
+			if mode == "shell" {
+				_, err := w.ExecShellCommand(ctx, webSID, "inspect", "", time.Minute, nil)
+				require.NoError(t, err)
+			} else {
+				term, err := svc.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{})
+				if mode == "spoof" || mode == "mismatch" {
+					require.ErrorIs(t, err, ErrWorkspaceConflict)
+					require.Equal(t, original, m.files[marker])
+					require.Zero(t, m.stops+m.markers)
+					return
+				}
+				require.NoError(t, err)
+				require.Equal(t, "inherited", m.files[file])
+				m.files[file] = "edited"
+				require.NoError(t, term.Session.Close())
+				require.NoError(t, term.OnClose(ctx))
+			}
+			require.Equal(t, workspaceScopeDigest(w.ws.scope), m.files[marker])
+			require.Zero(t, m.stops)
+			data, err := w.ReadSessionFile(ctx, webSID, file)
+			require.NoError(t, err)
+			require.Equal(t, m.files[file], string(data))
+		})
+	}
+}

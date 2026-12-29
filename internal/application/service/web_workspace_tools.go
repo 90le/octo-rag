@@ -104,7 +104,7 @@ func (d webWorkspaceDeps) tools(ctx context.Context, sid string, mgr sandbox.Man
 	if store == nil {
 		return nil
 	}
-	turn, _ := ctx.Value(webTurnKey{}).(webTurnIdentity)
+	turn, _ := webWorkspaceTurnFromContext(ctx)
 	w := &webWorkspaceTools{turn: turn, layout: sandbox.RemoteWorkspaceLayout(), activity: d.activity, SessionFileStore: store, mgr: mgr, shell: sessionSandboxShellExecutor(mgr), sid: sid, shares: d.shares}
 	if provider, ok := mgr.(sandbox.SessionWorkspaceLayoutProvider); ok {
 		layout, err := provider.SessionWorkspaceLayout(ctx, sid)
@@ -275,6 +275,9 @@ func (w *webWorkspaceTools) ListSessionFiles(ctx context.Context, sid, dir strin
 	}
 	if !local {
 		if err := w.requireRunning(call); err != nil {
+			if errors.Is(err, sandbox.ErrNoLiveSessionSandbox) {
+				return nil, nil
+			}
 			return nil, err
 		}
 		return w.SessionFileStore.ListSessionFiles(call, sid, dir)
@@ -369,7 +372,7 @@ func (w *webWorkspaceTools) WriteSessionWorkspaceFileIfMatch(ctx context.Context
 		return err
 	}
 	if !local {
-		return w.remote(call, func() error {
+		return w.remote(call, func(call context.Context) error {
 			if writer, ok := w.SessionFileStore.(sandbox.AtomicSessionFileWriter); ok {
 				return writer.WriteSessionWorkspaceFileIfMatch(call, sid, file, data, expected)
 			}
@@ -454,7 +457,7 @@ func (w *webWorkspaceTools) join(ctx context.Context, l *webLiveSession, hydrate
 					if base.SHA256 == f.SHA256 && (l.lookup == nil || l.lookup[f.Path] == f.SHA256) {
 						continue
 					}
-					current, err := w.liveDigest(ctx, w.layout.Root+"/"+f.Path)
+					current, _, err := w.liveDigest(ctx, w.layout.Root+"/"+f.Path)
 					if err != nil {
 						return err
 					}
@@ -502,22 +505,45 @@ func (w *webWorkspaceTools) join(ctx context.Context, l *webLiveSession, hydrate
 	return nil
 }
 
-// readScope never writes a marker or allocates a sandbox. Malformed or
-// unreadable bytes are not evidence that a legacy tree may be destroyed.
-func (w *webWorkspaceTools) readScope(ctx context.Context) (string, error) {
+func (w *webWorkspaceTools) isTrustedForkMarker(ctx context.Context, raw string) bool {
+	if !strings.HasPrefix(raw, "fork:") || !workspaceHash.MatchString(strings.TrimPrefix(raw, "fork:")) {
+		return false
+	}
+	var session types.Session
+	if err := w.ws.store.db.WithContext(ctx).Select("parent_session_id", "fork_bootstrap").
+		Where("id=? AND tenant_id=? AND user_id=?", w.sid, w.ws.scope.TenantID, w.ws.scope.Subject).Take(&session).Error; err != nil {
+		return false
+	}
+	fork := session.ForkBootstrap
+	return session.ParentSessionID != "" && fork != nil && fork.SnapshotID != "" && fork.CommitSHA != "" && raw == forkScopeMarker(w.sid, fork.SnapshotID, fork.CommitSHA)
+}
+
+// scopeMarker returns the original bytes for a conditional adoption. A
+// malformed or untrusted marker is never grounds to destroy the tree.
+func (w *webWorkspaceTools) scopeMarker(ctx context.Context) (string, error) {
 	reader, ok := w.SessionFileStore.(boundedWebReader)
 	if !ok {
 		return "", ErrWorkspaceUnavailable
 	}
-	data, err := reader.ReadSessionFileBounded(ctx, w.sid, w.layout.Root+"/"+webScopeFile, 64)
-	if err != nil || !workspaceHash.Match(data) {
+	raw, err := reader.ReadSessionFileBounded(ctx, w.sid, w.layout.Root+"/"+webScopeFile, 64+int64(len("fork:")))
+	if err != nil || (!workspaceHash.Match(raw) && !w.isTrustedForkMarker(ctx, string(raw))) {
 		return "", errors.Join(ErrWorkspaceConflict, err)
 	}
-	return string(data), nil
+	return string(raw), nil
+}
+
+// Both pre-lease probes recognize the child's own bootstrap. Only
+// prepareScope may replace its marker, and only by matching its digest.
+func (w *webWorkspaceTools) readScope(ctx context.Context) (string, error) {
+	marker, err := w.scopeMarker(ctx)
+	if err == nil && strings.HasPrefix(marker, "fork:") {
+		return workspaceScopeDigest(w.ws.scope), nil
+	}
+	return marker, err
 }
 
 func (w *webWorkspaceTools) verifyScope(ctx context.Context) error {
-	digest, err := w.readScope(ctx)
+	digest, err := w.scopeMarker(ctx)
 	if err != nil {
 		return err
 	}
@@ -561,12 +587,21 @@ func (w *webWorkspaceTools) prepareScope(ctx context.Context, l *webLiveSession,
 	}
 	var marker string
 	if tagged {
-		marker, err = w.readScope(ctx)
+		marker, err = w.scopeMarker(ctx)
 		if err != nil {
 			return err
 		}
 	}
-	foreign := tagged && marker != workspaceScopeDigest(w.ws.scope)
+	digest := workspaceScopeDigest(w.ws.scope)
+	if tagged && marker == digest {
+		return nil
+	}
+	expected := sandbox.AtomicCreateOnly
+	adopting := strings.HasPrefix(marker, "fork:")
+	if adopting {
+		expected = workspaceDigest([]byte(marker))
+	}
+	foreign := tagged && !adopting
 	if foreign {
 		if err := w.destroyIdle(ctx, "", marker); err != nil {
 			return errors.Join(ErrWorkspaceConflict, err)
@@ -581,7 +616,7 @@ func (w *webWorkspaceTools) prepareScope(ctx context.Context, l *webLiveSession,
 	if !ok {
 		return sandbox.ErrSandboxCASUnsupported
 	}
-	if err := writer.WriteSessionWorkspaceFileIfMatch(ctx, w.sid, w.layout.Root+"/"+webScopeFile, []byte(workspaceScopeDigest(w.ws.scope)), ""); err != nil {
+	if err := writer.WriteSessionWorkspaceFileIfMatch(ctx, w.sid, w.layout.Root+"/"+webScopeFile, []byte(digest), expected); err != nil {
 		return err
 	}
 	if foreign && l.owned {
@@ -592,29 +627,29 @@ func (w *webWorkspaceTools) prepareScope(ctx context.Context, l *webLiveSession,
 	return w.verifyScope(ctx)
 }
 
-func (w *webWorkspaceTools) liveDigest(ctx context.Context, file string) (string, error) {
+func (w *webWorkspaceTools) liveDigest(ctx context.Context, file string) (string, int64, error) {
 	stat, err := w.SessionFileStore.StatSessionFile(ctx, w.sid, file)
 	if sandbox.IsRemoteNotFound(err) || errors.Is(err, os.ErrNotExist) || err == nil && stat == nil {
-		return "", nil
+		return "", 0, nil
 	}
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	if stat.Type != sandbox.RemoteEntryFile || stat.Size < 0 || stat.Size > sandbox.IMMaxProjectFileBytes {
-		return "", sandbox.ErrSandboxFileConflict
+		return "", 0, sandbox.ErrSandboxFileConflict
 	}
 	reader, ok := w.SessionFileStore.(boundedWebReader)
 	if !ok {
-		return "", ErrWorkspaceUnavailable
+		return "", 0, ErrWorkspaceUnavailable
 	}
 	data, err := reader.ReadSessionFileBounded(ctx, w.sid, file, max(1, stat.Size))
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	if int64(len(data)) != stat.Size {
-		return "", sandbox.ErrSandboxFileConflict
+		return "", 0, sandbox.ErrSandboxFileConflict
 	}
-	return workspaceDigest(data), nil
+	return workspaceDigest(data), stat.Size, nil
 }
 
 // Preflight all changed paths before touching a live PTY's tree. Existing
@@ -627,7 +662,11 @@ func (w *webWorkspaceTools) hydrate(ctx context.Context, head *WorkspaceManifest
 	if !ok {
 		return sandbox.ErrSandboxCASUnsupported
 	}
-	changes := make(map[string]string)
+	type change struct {
+		expected string
+		oldSize  int64
+	}
+	changes := make(map[string]change)
 	for _, f := range head.Files {
 		file := w.layout.Root + "/" + f.Path
 		if rel, local, err := w.webPath(file); err != nil || !local || rel != f.Path || w.excluded(f.Path) {
@@ -640,7 +679,7 @@ func (w *webWorkspaceTools) hydrate(ctx context.Context, head *WorkspaceManifest
 				continue
 			}
 		}
-		expected, err := w.liveDigest(ctx, file)
+		expected, oldSize, err := w.liveDigest(ctx, file)
 		if err != nil {
 			return err
 		}
@@ -650,10 +689,13 @@ func (w *webWorkspaceTools) hydrate(ctx context.Context, head *WorkspaceManifest
 		if l != nil && expected != base.SHA256 && (l.lookup == nil || expected != l.lookup[f.Path]) {
 			return sandbox.ErrSandboxFileConflict
 		}
-		changes[f.Path] = expected
+		if expected == "" {
+			expected = sandbox.AtomicCreateOnly
+		}
+		changes[f.Path] = change{expected, oldSize}
 	}
 	for _, f := range head.Files {
-		expected, changed := changes[f.Path]
+		edit, changed := changes[f.Path]
 		if !changed {
 			continue
 		}
@@ -664,7 +706,7 @@ func (w *webWorkspaceTools) hydrate(ctx context.Context, head *WorkspaceManifest
 		if v.SHA256 != f.SHA256 {
 			return ErrWorkspaceConflict
 		}
-		if err := w.restoreFile(ctx, writer, w.layout.Root+"/"+f.Path, v, expected); err != nil {
+		if err := w.restoreFile(ctx, writer, w.layout.Root+"/"+f.Path, v, edit.expected, edit.oldSize); err != nil {
 			return err
 		}
 	}
@@ -690,9 +732,10 @@ func (w *webWorkspaceTools) hydrate(ctx context.Context, head *WorkspaceManifest
 // directory descriptor. A failed or interrupted transfer cannot publish parts.
 const (
 	webRestorePrefix  = ".octo-restore-"
-	webRestoreProgram = `import base64,hashlib,os,stat,sys
+	webRestoreProgram = `import base64,fcntl,hashlib,os,stat,sys
 name,token,count,digest=sys.argv[1:5]
 expected=sys.argv[5] if len(sys.argv)>5 else "-"
+if not 0<=int(count)<=4: raise ValueError()
 parts=base64.b64decode(name).decode().split("/")
 if any(p in ("",".","..") for p in parts): raise ValueError()
 flags=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW
@@ -705,11 +748,15 @@ try:
   try: os.mkdir(part,0o700,dir_fd=parent)
   except FileExistsError: pass
   parent=os.open(part,flags,dir_fd=parent)
+ fcntl.flock(parent,fcntl.LOCK_EX)
  try:
   old=os.stat(parts[-1],dir_fd=parent,follow_symlinks=False)
+  if expected=="absent": sys.exit(6)
   if not stat.S_ISREG(old.st_mode) or old.st_nlink!=1: raise ValueError()
   mode=stat.S_IMODE(old.st_mode)
- except FileNotFoundError: mode=0o600
+ except FileNotFoundError:
+  if expected not in ("-","absent"): sys.exit(6)
+  mode=0o600
  h=hashlib.sha256()
  fd=os.open(tmp,os.O_WRONLY|os.O_NOFOLLOW|os.O_CREAT|os.O_EXCL,0o600,dir_fd=root)
  with os.fdopen(fd,"wb") as out:
@@ -724,22 +771,30 @@ try:
   out.flush()
   os.fchmod(fd,mode)
  if h.hexdigest()!=digest: raise ValueError()
- if expected!="-":
-  with os.fdopen(os.open(parts[-1],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=parent),"rb") as current:
-   if not stat.S_ISREG(os.fstat(current.fileno()).st_mode) or hashlib.sha256(current.read((32<<20)+1)).hexdigest()!=expected: raise ValueError()
- os.replace(tmp,parts[-1],src_dir_fd=root,dst_dir_fd=parent)
+ if expected=="absent":
+  try: os.link(tmp,parts[-1],src_dir_fd=root,dst_dir_fd=parent,follow_symlinks=False)
+  except FileExistsError: sys.exit(6)
+ else:
+  if expected!="-":
+   try:
+    with os.fdopen(os.open(parts[-1],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=parent),"rb") as current:
+     if not stat.S_ISREG(os.fstat(current.fileno()).st_mode) or hashlib.sha256(current.read((32<<20)+1)).hexdigest()!=expected: sys.exit(6)
+    latest=os.stat(parts[-1],dir_fd=parent,follow_symlinks=False)
+   except OSError: sys.exit(6)
+   if (latest.st_dev,latest.st_ino,latest.st_ctime_ns,latest.st_nlink)!=(old.st_dev,old.st_ino,old.st_ctime_ns,1): sys.exit(6)
+  os.replace(tmp,parts[-1],src_dir_fd=root,dst_dir_fd=parent)
 finally:
  for item in chunks+[tmp]:
   try: os.unlink(item,dir_fd=root)
   except FileNotFoundError: pass`
 )
 
-func (w *webWorkspaceTools) restoreFile(ctx context.Context, writer sandbox.AtomicSessionFileWriter, file string, v SessionWorkspaceReadResult, expected string) error {
+func (w *webWorkspaceTools) restoreFile(ctx context.Context, writer sandbox.AtomicSessionFileWriter, file string, v SessionWorkspaceReadResult, expected string, oldSize int64) error {
 	const chunk = 8 << 20
-	if len(v.Data) <= chunk {
+	if len(v.Data) <= chunk && oldSize <= chunk {
 		return writer.WriteSessionWorkspaceFileIfMatch(ctx, w.sid, file, v.Data, expected)
 	}
-	if len(v.Data) > sandbox.IMMaxProjectFileBytes || w.shell == nil {
+	if oldSize < 0 || oldSize > sandbox.IMMaxProjectFileBytes || len(v.Data) > sandbox.IMMaxProjectFileBytes || w.shell == nil {
 		return ErrWorkspaceUnavailable
 	}
 	token := webRestorePrefix + uuid.NewString() + "-"
@@ -762,6 +817,9 @@ exit 127`, webRestoreProgram, name, token, count, v.SHA256, expected)
 	res, err := w.shell.ExecShellCommand(ctx, w.sid, cmd, sandbox.SessionWorkspaceRoot, time.Minute, nil)
 	if err != nil {
 		return err
+	}
+	if res != nil && res.ExitCode == 6 {
+		return sandbox.ErrSandboxFileConflict
 	}
 	if res == nil || res.ExitCode != 0 {
 		return ErrWorkspaceUnavailable
@@ -816,7 +874,15 @@ func (w *webWorkspaceTools) scan(ctx context.Context, visit func(string, []byte)
 
 // Omitted files stay in the manifest. Never infer a deletion from an incomplete
 // provider listing. Compare against the hydrated revision, not a newer head.
-func (w *webWorkspaceTools) syncBack(ctx context.Context, l *webLiveSession) error {
+func (w *webWorkspaceTools) syncBack(ctx context.Context, l *webLiveSession, lease *terminalPresence) error {
+	lost := func() bool { return lease != nil && lease.lost.Load() || l.syncLease != nil && l.syncLease.lost.Load() }
+	if lost() {
+		return ErrWorkspaceConflict
+	}
+	ctx, stop := lease.guard(ctx)
+	defer stop()
+	ctx, stopSync := l.syncLease.guard(ctx)
+	defer stopSync()
 	if err := w.verifyScope(ctx); err != nil {
 		return err
 	}
@@ -901,7 +967,13 @@ func (w *webWorkspaceTools) syncBack(ctx context.Context, l *webLiveSession) err
 	if err := w.verifyScope(ctx); err != nil {
 		return err
 	}
-	turn, err := w.ws.store.BeginTurn(ctx, w.ws.scope, req, w.ws.fence, w.ws.runtime)
+	fence := func(call context.Context) error {
+		if lost() {
+			return ErrWorkspaceConflict
+		}
+		return w.ws.fence(call)
+	}
+	turn, err := w.ws.store.BeginTurn(ctx, w.ws.scope, req, fence, w.ws.runtime)
 	if err != nil {
 		return err
 	}
@@ -1067,6 +1139,20 @@ func (w *webWorkspaceTools) beginLocked(ctx context.Context, l *webLiveSession) 
 			return ErrWorkspaceConflict
 		}
 	}
+	// Resolve before inspecting the tree or registering sync activity.
+	// The provider may recover an orphan, or spend the turn's one rebuild.
+	if l.active == 0 && l.syncRefs == 0 && !l.unsaved && w.shell != nil {
+		if _, err := w.ws.manifest(ctx, w.ws.scope, ""); err != nil {
+			return err
+		}
+		result, err := w.shell.ExecShellCommand(ctx, w.sid, "true", w.layout.Root, time.Minute, nil)
+		if err != nil {
+			return err
+		}
+		if result == nil || result.ExitCode != 0 || result.Killed || result.Error != "" {
+			return ErrWorkspaceUnavailable
+		}
+	}
 	if err := w.recycleBeforeLease(ctx, l); err != nil {
 		return err
 	}
@@ -1082,7 +1168,6 @@ func (w *webWorkspaceTools) beginLocked(ctx context.Context, l *webLiveSession) 
 		if err != nil {
 			return err
 		}
-		go lease.maintain(context.WithoutCancel(ctx), nil)
 		if l.active == 0 {
 			var current []interfaces.BackgroundActivity
 			current, err = w.activity.List(ctx, w.sessionRef())
@@ -1092,7 +1177,14 @@ func (w *webWorkspaceTools) beginLocked(ctx context.Context, l *webLiveSession) 
 		}
 	}
 	if err == nil {
-		err = w.join(ctx, l, true)
+		current := l.syncLease
+		if lease != nil {
+			current = lease
+			go lease.maintain(context.WithoutCancel(ctx), nil)
+		}
+		call, stop := current.guard(ctx)
+		err = w.join(call, l, true)
+		stop()
 	}
 	if err != nil {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -1131,7 +1223,10 @@ func (w *webWorkspaceTools) finishLocked(ctx context.Context, l *webLiveSession,
 	l.active--
 	var syncErr error
 	if denied == nil {
-		syncErr = w.syncBack(ctx, l)
+		syncErr = w.syncBack(ctx, l, lease)
+		if lease != nil && lease.lost.Load() || l.syncLease != nil && l.syncLease.lost.Load() {
+			syncErr = ErrWorkspaceConflict
+		}
 		if syncErr != nil {
 			logger.Warnf(ctx, "[workspace] changes not saved; retaining sandbox for recovery: %v", syncErr)
 		}
@@ -1162,12 +1257,19 @@ func (w *webWorkspaceTools) finishLocked(ctx context.Context, l *webLiveSession,
 	return err
 }
 
-func (w *webWorkspaceTools) remote(ctx context.Context, run func() error) (err error) {
+func (w *webWorkspaceTools) remote(ctx context.Context, run func(context.Context) error) (err error) {
 	if err = w.begin(ctx); err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, w.finish(ctx, ctx.Err())) }()
-	return run()
+	l := lockWebSession(w.sid)
+	runCtx, cancelRun := l.syncLease.guard(ctx)
+	l.release(w.sid)
+	defer cancelRun()
+	if err := runCtx.Err(); err != nil {
+		return err
+	}
+	return run(runCtx)
 }
 
 func (w *webWorkspaceTools) ExecShellCommand(ctx context.Context, sid, cmd, dir string, timeout time.Duration, env map[string]string) (*sandbox.ExecuteResult, error) {
@@ -1180,7 +1282,7 @@ func (w *webWorkspaceTools) ExecShellCommandWithOutputSnapshot(ctx context.Conte
 	if err != nil {
 		return nil, nil, err
 	}
-	err = w.remote(call, func() error {
+	err = w.remote(call, func(call context.Context) error {
 		var e error
 		if combined, ok := w.shell.(interface {
 			ExecShellCommandWithOutputSnapshot(context.Context, string, string, sandbox.ShellExecOptions, string) (*sandbox.ExecuteResult, *sandbox.ShellOutputSnapshot, error)

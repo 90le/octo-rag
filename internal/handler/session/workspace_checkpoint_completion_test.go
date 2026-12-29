@@ -10,6 +10,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/agent/skills"
 	"github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/event"
+	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -413,11 +414,13 @@ func TestCompletionTextOnlyPlanKeepsCheckpointAndClearsParentFiles(t *testing.T)
 }
 
 type checkpointStorageProbe struct {
+	turn types.WebWorkspaceTurn
 	interfaces.StorageBackendResolver
 	calls int
 }
 
-func (p *checkpointStorageProbe) ResolveFileService(context.Context, *types.Tenant, string, string, string) (interfaces.FileService, string, error) {
+func (p *checkpointStorageProbe) ResolveFileService(ctx context.Context, _ *types.Tenant, _, _, _ string) (interfaces.FileService, string, error) {
+	p.turn, _ = types.WebWorkspaceTurnFromContext(ctx)
 	p.calls++
 	return nil, "", errors.New("storage offline")
 }
@@ -426,10 +429,13 @@ func TestWorkspaceCheckpointCompletionWithoutBinding(t *testing.T) {
 	runner := &stubShellRunner{}
 	h, msg := newCheckpointHandler(t, runner, stubSandboxIDLookup{})
 	h.ctx = types.WithPrincipal(context.WithValue(h.ctx, types.TenantIDContextKey, uint64(1)), types.Principal{Type: types.PrincipalWebUser, ID: "owner"})
+	turn := types.WebWorkspaceTurn{SessionID: "s1", AgentID: "resolved", ConfigID: "cfg", ConfigTenantID: 1}
+	h.ctx = logger.CloneContext(types.WithWebWorkspaceTurn(h.ctx, turn))
 	probe := &checkpointStorageProbe{}
 	h.checkpointer.WithWorkspace(&gorm.DB{}, nil, probe, nil)
 	h.collectCompletedArtifacts(msg, event.AgentCompleteData{NoFiles: true}, nil)
 	require.Equal(t, 1, probe.calls)
+	require.Equal(t, turn, probe.turn)
 	require.Zero(t, runner.calls)
 	require.Nil(t, msg.SandboxCheckpoint)
 }

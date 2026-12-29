@@ -39,7 +39,14 @@ type webTurnIdentity struct {
 type webTurnKey struct{}
 
 func withWebWorkspaceTurn(ctx context.Context, turn webTurnIdentity) context.Context {
-	return context.WithValue(ctx, webTurnKey{}, turn)
+	// The synchronous delegation capture also consumes the original private key.
+	ctx = context.WithValue(ctx, webTurnKey{}, turn)
+	return types.WithWebWorkspaceTurn(ctx, types.WebWorkspaceTurn{SessionID: turn.SessionID, AgentID: turn.AgentID, ConfigID: turn.Pin.ConfigID, ConfigTenantID: turn.Pin.TenantID})
+}
+
+func webWorkspaceTurnFromContext(ctx context.Context) (webTurnIdentity, bool) {
+	turn, ok := types.WebWorkspaceTurnFromContext(ctx)
+	return webTurnIdentity{SessionID: turn.SessionID, AgentID: turn.AgentID, Pin: SandboxPin{ConfigID: turn.ConfigID, TenantID: turn.ConfigTenantID}}, ok
 }
 
 func webOwner(ctx context.Context) uint64 {
@@ -141,7 +148,7 @@ func (a workspaceAccess) actor(ctx context.Context, tx *gorm.DB, project string)
 	var membership any
 	var writable, delivery, projectCapability bool
 	var agent *types.CustomAgent
-	turn, bound := ctx.Value(webTurnKey{}).(webTurnIdentity)
+	turn, bound := webWorkspaceTurnFromContext(ctx)
 	switch p.Type {
 	case types.PrincipalWebUser:
 		caller := types.CallerFromContext(ctx)

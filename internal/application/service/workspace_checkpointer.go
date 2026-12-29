@@ -111,7 +111,8 @@ func checkpointScriptFor(l sandbox.WorkspaceLayout, messageID string) string {
 	return fmt.Sprintf(`set -e
 %s
 %s
-git_ws add -A
+git_ws rm -q --cached --ignore-unmatch -- .octo-workspace-scope
+git_ws add -A -- . ':!.octo-workspace-scope'
 git_ws commit -q --allow-empty -m 'turn:%s'
 git_ws rev-parse HEAD`, gitWorkspacePreambleFor(l), gitWorkspaceEnsureRepo(), messageID)
 }
@@ -144,7 +145,7 @@ func (c *WorkspaceCheckpointer) Checkpoint(ctx context.Context, sessionID, sandb
 		return cp
 	}
 	var pin SandboxPin
-	if turn, ok := ctx.Value(webTurnKey{}).(webTurnIdentity); ok {
+	if turn, ok := webWorkspaceTurnFromContext(ctx); ok {
 		pin = turn.Pin
 	} else {
 		pin, err = NewSessionSandboxPinner(d.db).Read(ctx, sessionID)

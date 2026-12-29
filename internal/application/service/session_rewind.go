@@ -324,17 +324,26 @@ func (s *SessionRewindService) Rewind(
 		if err := s.rejectIfBusy(persistCtx, sessionID); err != nil {
 			return nil, err
 		}
-		if reason == RewindSkipNoSandbox {
+	}
+	// A manifest-only rewind can succeed before the fork has booted.
+	// Keep its future Git bootstrap aligned independently of that success.
+	if pending := source.ForkBootstrap; pending != nil && !pending.Consumed() {
+		var live bool
+		if s.sandbox != nil {
+			id, ok := s.sandbox.BoundSandboxID(workCtx, sessionID)
+			live = ok && strings.TrimSpace(id) != ""
+		}
+		if !live {
 			aligned, abandoned, err := s.syncPendingForkBootstrap(persistCtx, source, history)
 			if err != nil {
 				return nil, err
 			}
-			if aligned {
-				workspaceReset = true
+			abandonedBootstrap = abandoned
+			workspaceReset = workspaceReset || aligned
+			if workspaceReset {
 				reason = ""
 			} else if abandoned != nil {
 				reason = RewindSkipNoCheckpoint
-				abandonedBootstrap = abandoned
 			}
 		}
 	}

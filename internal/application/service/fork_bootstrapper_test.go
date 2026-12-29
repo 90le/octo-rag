@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -462,3 +463,45 @@ func (c *recordingRemoteClient) Stat(
 }
 
 var _ sandbox.RemoteSandboxClient = (*recordingRemoteClient)(nil)
+
+func TestForkBootstrapperWritesMarkerOnOriginalHandle(t *testing.T) {
+	session := pendingForkSession()
+	sessions := newFakeSessionStore(session)
+	client := &recordingRemoteClient{}
+	boot := NewForkBootstrapper(sessions, newFakeMessageStore(nil), nil, nil).WithClient(client)
+	require.NoError(t, boot.AfterCreate(t.Context(), forkKey(), fakeHandle{id: "child"}))
+	require.Len(t, client.execs, 1)
+	cmd := client.execs[0].Command
+	expected := forkScopeMarker(session.ID, "snap-1", forkTestCommitSHA())
+	require.Contains(t, cmd, expected)
+	require.Less(t, strings.Index(cmd, "reset --hard"), strings.Index(cmd, expected))
+	require.True(t, sessions.updatedBootstrap.Consumed())
+	shell, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("shell unavailable")
+	}
+	root := t.TempDir()
+	name := filepath.Join(root, webScopeFile)
+	require.NoError(t, os.WriteFile(name, []byte("parent"), 0o600))
+	// Execute the actual marker epilogue with a temporary work tree.
+	start := strings.Index(cmd, "test ! -L")
+	require.Positive(t, start)
+	run := exec.CommandContext(t.Context(), shell, "-ec", "WORK_TREE=.\n"+cmd[start:])
+	run.Dir = root
+	out, err := run.CombinedOutput()
+	require.NoError(t, err, string(out))
+	data, err := os.ReadFile(name)
+	require.NoError(t, err)
+	require.Equal(t, expected, string(data))
+}
+
+func TestForkBootstrapperMarkerFailureKeepsSnapshot(t *testing.T) {
+	sessions := newFakeSessionStore(pendingForkSession())
+	snapshots := &fakeSnapshotDeleter{}
+	client := &recordingRemoteClient{execResult: &sandbox.RemoteExecResult{ExitCode: forkMarkerFailureExit}}
+	boot := NewForkBootstrapper(sessions, nil, nil, snapshots).WithClient(client)
+	require.ErrorIs(t, boot.AfterCreate(t.Context(), forkKey(), fakeHandle{id: "child"}), errForkMarkerWrite)
+	require.False(t, sessions.bootstrapCleared)
+	require.False(t, sessions.source.ForkBootstrap.Consumed())
+	require.Empty(t, snapshots.deleted)
+}

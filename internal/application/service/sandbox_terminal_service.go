@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -444,7 +445,7 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 		return nil, err
 	}
 	if lease != nil {
-		go lease.maintain(context.WithoutCancel(ctx), term.Session)
+		go lease.maintain(context.WithoutCancel(ctx), func() { _ = term.Session.Close() })
 	}
 	closeOnce := sync.OnceValue(func() error {
 		call, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
@@ -494,10 +495,13 @@ func (w *webWorkspaceTools) rememberTerminalAgent(ctx context.Context) error {
 const terminalLeaseTTL = 90 * time.Second
 
 type terminalPresence struct {
-	registry interfaces.ActivityRegistry
-	ref      interfaces.SessionRef
-	id       string
-	stop     chan struct{}
+	registry   interfaces.ActivityRegistry
+	ref        interfaces.SessionRef
+	id         string
+	stop       chan struct{}
+	lost       atomic.Bool
+	loss       context.Context
+	cancelLoss context.CancelFunc
 }
 
 func (w *webWorkspaceTools) sessionRef() interfaces.SessionRef {
@@ -517,10 +521,47 @@ func (w *webWorkspaceTools) registerPresence(ctx context.Context, kind, prefix s
 	if err := w.activity.Add(ctx, p.ref, item, terminalLeaseTTL, capPerKind); err != nil {
 		return nil, err
 	}
+	p.loss, p.cancelLoss = context.WithCancel(context.Background())
 	return p, nil
 }
 
-func (p *terminalPresence) maintain(ctx context.Context, pty sandbox.RemoteTerminalSession) {
+// guard registers each local operation separately. Losing the shared lease
+// cancels every running command, while one caller stopping cannot cancel peers.
+func (p *terminalPresence) guard(ctx context.Context) (context.Context, func()) {
+	if p == nil {
+		return ctx, func() {}
+	}
+	run, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(p.loss, cancel)
+	if p.lost.Load() {
+		cancel()
+	}
+	return run, func() { stop(); cancel() }
+}
+
+func (p *terminalPresence) renew(ctx context.Context, onLost func()) bool {
+	call, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	found, err := p.registry.Renew(call, p.ref, p.id, terminalLeaseTTL)
+	if err == nil && found {
+		return true
+	}
+	select {
+	case <-p.stop:
+		return false
+	default:
+	}
+	if p.lost.CompareAndSwap(false, true) {
+		p.cancelLoss()
+		logger.Warnf(ctx, "[workspace] activity lease lost: %v", err)
+		if onLost != nil {
+			onLost()
+		}
+	}
+	return false
+}
+
+func (p *terminalPresence) maintain(ctx context.Context, onLost func()) {
 	tick := time.NewTicker(terminalLeaseTTL / 3)
 	defer tick.Stop()
 	for {
@@ -528,19 +569,7 @@ func (p *terminalPresence) maintain(ctx context.Context, pty sandbox.RemoteTermi
 		case <-p.stop:
 			return
 		case <-tick.C:
-			call, cancel := context.WithTimeout(ctx, 10*time.Second)
-			found, err := p.registry.Renew(call, p.ref, p.id, terminalLeaseTTL)
-			cancel()
-			if err != nil || !found {
-				select {
-				case <-p.stop:
-					return
-				default:
-				}
-				logger.Warnf(ctx, "[workspace] activity lease lost: %v", err)
-				if pty != nil {
-					_ = pty.Close()
-				}
+			if !p.renew(ctx, onLost) {
 				return
 			}
 		}

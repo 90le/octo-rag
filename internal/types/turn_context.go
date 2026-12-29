@@ -54,3 +54,27 @@ func WithTenantScope(ctx context.Context, tenantID uint64, tenantInfo *Tenant, l
 	}
 	return ctx
 }
+
+// WebWorkspaceTurn is a server-resolved identity, never an authorization
+// grant. Detached consumers still check session ownership and live access.
+type WebWorkspaceTurn struct {
+	SessionID, AgentID, ConfigID string
+	ConfigTenantID               uint64
+}
+
+// WebWorkspaceTurnContextKey carries the resolved turn across SSE detach.
+const WebWorkspaceTurnContextKey ContextKey = "WebWorkspaceTurn"
+
+// WithWebWorkspaceTurn records a value copy of the server-selected binding.
+func WithWebWorkspaceTurn(ctx context.Context, turn WebWorkspaceTurn) context.Context {
+	return context.WithValue(ctx, WebWorkspaceTurnContextKey, turn)
+}
+
+// WebWorkspaceTurnFromContext returns the binding, if set by the server.
+func WebWorkspaceTurnFromContext(ctx context.Context) (WebWorkspaceTurn, bool) {
+	if ctx == nil {
+		return WebWorkspaceTurn{}, false
+	}
+	turn, ok := ctx.Value(WebWorkspaceTurnContextKey).(WebWorkspaceTurn)
+	return turn, ok
+}

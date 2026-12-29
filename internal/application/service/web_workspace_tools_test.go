@@ -31,6 +31,7 @@ type (
 	webTestManager struct {
 		sandbox.Manager
 		webTestStore
+		beforeWrite                           func(string, string)
 		duringExec                            func()
 		turnErr                               error
 		probeErr                              error
@@ -54,7 +55,7 @@ func (m *webTestManager) ExecShellCommand(_ context.Context, _, cmd, _ string, _
 		m.starts++
 		m.running = true
 	}
-	if m.duringExec != nil {
+	if m.duringExec != nil && cmd != "true" {
 		m.duringExec()
 	}
 	if cmd == "inspect" {
@@ -68,7 +69,15 @@ func (m *webTestManager) ExecShellCommand(_ context.Context, _, cmd, _ string, _
 }
 
 func (m *webTestManager) WriteSessionWorkspaceFileIfMatch(_ context.Context, _, file string, data []byte, expected string) error {
-	if expected != "" && digestOf(m.files[file]) != expected {
+	if m.beforeWrite != nil {
+		m.beforeWrite(file, expected)
+	}
+	old, exists := m.files[file]
+	if expected == sandbox.AtomicCreateOnly {
+		if exists {
+			return sandbox.ErrSandboxFileConflict
+		}
+	} else if expected != "" && (!exists || digestOf(old) != expected) {
 		return sandbox.ErrSandboxFileConflict
 	}
 	if file == "/workspace/.octo-workspace-scope" {
@@ -396,6 +405,21 @@ func TestWebWorkspaceLargeRestoreNoFollow(t *testing.T) {
 	read, err = os.ReadFile(sentinel)
 	require.NoError(t, err)
 	require.Equal(t, "outside", string(read))
+	// The large-object path is also used when the replacement is empty.
+	empty := func(expected string) error {
+		return exec.CommandContext(t.Context(), python, "-I", "-B", "-S", "-c", script, base64.StdEncoding.EncodeToString([]byte("folder/file")), "empty", "0", digestOf(""), expected).Run()
+	}
+	for _, expected := range []string{sandbox.AtomicCreateOnly, digestOf("stale")} {
+		var exit *exec.ExitError
+		require.ErrorAs(t, empty(expected), &exit)
+		require.Equal(t, 6, exit.ExitCode())
+	}
+	require.NoError(t, empty(digest))
+	info, err = os.Stat(executable)
+	require.NoError(t, err)
+	require.Zero(t, info.Size())
+	require.NoError(t, os.Rename(executable, executable+".old"))
+	require.NoError(t, empty(sandbox.AtomicCreateOnly))
 }
 
 func TestWebWorkspaceCurrentTurn(t *testing.T) {
@@ -535,8 +559,8 @@ func TestWebWorkspaceForeignShellLease(t *testing.T) {
 func TestWebWorkspaceRemoteReadsLookupOnly(t *testing.T) {
 	ctx, _, m, w := webToolsFixture(t)
 	entries, err := w.ListSessionFiles(ctx, webSID, "/workspace/output")
-	require.ErrorIs(t, err, sandbox.ErrNoLiveSessionSandbox)
-	require.Empty(t, entries)
+	require.NoError(t, err)
+	require.Nil(t, entries)
 	const file = "/workspace/output/a.txt"
 	_, err = w.StatSessionFile(ctx, webSID, file)
 	require.ErrorIs(t, err, sandbox.ErrNoLiveSessionSandbox)
@@ -750,4 +774,161 @@ func TestWebWorkspaceSyncLeaseNestedAndRecovery(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, items, 1)
 	require.Equal(t, interfaces.ActivityKindSandboxTerminalRecovery, items[0].Kind)
+}
+
+type workspaceShellFunc func(context.Context, string) (*sandbox.ExecuteResult, error)
+
+func (fn workspaceShellFunc) ExecShellCommand(ctx context.Context, _, command, _ string, _ time.Duration, _ map[string]string) (*sandbox.ExecuteResult, error) {
+	return fn(ctx, command)
+}
+
+func TestWebWorkspaceResolveBeforeLease(t *testing.T) {
+	for _, mode := range []string{"untagged", "foreign", "stale", "marker-race"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, _, m, w := webToolsFixture(t)
+			w.activity = background.NewMemoryActivityRegistry(nil)
+			const marker = "/workspace/.octo-workspace-scope"
+			const legacy = "/workspace/legacy.txt"
+			resolved := false
+			w.shell = workspaceShellFunc(func(call context.Context, cmd string) (*sandbox.ExecuteResult, error) {
+				require.Equal(t, "true", cmd)
+				require.Zero(t, m.reads+m.markers)
+				active, err := w.activity.List(call, w.sessionRef())
+				require.NoError(t, err)
+				require.Empty(t, active, "the stale image rebuild must precede registration")
+				resolved, m.running = true, true
+				switch mode {
+				case "untagged":
+					m.files[legacy] = "original"
+				case "foreign":
+					m.files[marker] = digestOf("foreign")
+					m.files[legacy] = "private"
+					m.chat = true
+				case "stale":
+					clear(m.files)
+				}
+				return &sandbox.ExecuteResult{}, nil
+			})
+			if mode == "stale" {
+				m.running = true
+				m.files[legacy] = "old image"
+			}
+			m.beforeWrite = func(file, expected string) {
+				require.True(t, resolved)
+				if file == marker {
+					require.Equal(t, sandbox.AtomicCreateOnly, expected)
+					if mode == "marker-race" {
+						m.files[marker] = digestOf("another")
+					}
+				}
+			}
+			err := w.begin(ctx)
+			require.True(t, resolved)
+			switch mode {
+			case "stale":
+				require.NoError(t, err)
+				require.NotContains(t, m.files, legacy)
+				require.Equal(t, workspaceScopeDigest(w.ws.scope), m.files[marker])
+				require.NoError(t, w.finish(ctx, nil))
+			case "marker-race":
+				require.ErrorIs(t, err, sandbox.ErrSandboxFileConflict)
+				require.Equal(t, digestOf("another"), m.files[marker])
+			default:
+				require.ErrorIs(t, err, ErrWorkspaceConflict)
+				require.Contains(t, m.files, legacy)
+				require.Zero(t, m.stops+m.markers)
+			}
+			live, err := w.activity.List(ctx, w.sessionRef())
+			require.NoError(t, err)
+			require.Empty(t, live)
+		})
+	}
+}
+
+func TestWebWorkspaceHydrationCreateRace(t *testing.T) {
+	ctx, _, m, w := webToolsFixture(t)
+	require.NoError(t, w.begin(ctx))
+	const file = "/workspace/new.txt"
+	require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("chat")))
+	m.beforeWrite = func(name, expected string) {
+		require.Equal(t, file, name)
+		require.Equal(t, sandbox.AtomicCreateOnly, expected)
+		m.files[file] = "concurrent"
+	}
+	_, err := w.ExecShellCommand(ctx, webSID, "inspect", "", time.Minute, nil)
+	require.ErrorIs(t, err, sandbox.ErrSandboxFileConflict)
+	require.Equal(t, "concurrent", m.files[file])
+	require.ErrorIs(t, w.finish(ctx, nil), sandbox.ErrSandboxFileConflict)
+}
+
+func TestWebWorkspaceReplaceLargeOldFile(t *testing.T) {
+	for _, size := range []int{100, 0} {
+		ctx, _, m, w := webToolsFixture(t)
+		const file = "/workspace/large.bin"
+		old := strings.Repeat("x", 9<<20)
+		body := strings.Repeat("y", size)
+		require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte(body)))
+		m.files[file] = old
+		m.files["/workspace/"+webScopeFile] = workspaceScopeDigest(w.ws.scope)
+		m.running = true
+		invoked := false
+		w.shell = workspaceShellFunc(func(_ context.Context, command string) (*sandbox.ExecuteResult, error) {
+			if command == "true" {
+				return &sandbox.ExecuteResult{}, nil
+			}
+			require.Contains(t, command, webRestoreProgram)
+			require.Contains(t, command, fmt.Sprintf(" %d %s %s", min(1, size), digestOf(body), digestOf(old)))
+			invoked = true
+			m.files[file] = body
+			return &sandbox.ExecuteResult{}, nil
+		})
+		require.NoError(t, w.begin(ctx))
+		require.True(t, invoked)
+		require.Equal(t, body, m.files[file])
+		require.NoError(t, w.finish(ctx, nil))
+		w.shell = workspaceShellFunc(func(context.Context, string) (*sandbox.ExecuteResult, error) {
+			return &sandbox.ExecuteResult{ExitCode: 6}, nil
+		})
+		err := w.restoreFile(ctx, m, file, SessionWorkspaceReadResult{SHA256: digestOf("")}, sandbox.AtomicCreateOnly, 9<<20)
+		require.ErrorIs(t, err, sandbox.ErrSandboxFileConflict)
+	}
+}
+
+type failingSyncRenew struct{ interfaces.ActivityRegistry }
+
+func (failingSyncRenew) Renew(context.Context, interfaces.SessionRef, string, time.Duration) (bool, error) {
+	return false, context.DeadlineExceeded
+}
+
+func TestWebWorkspaceSyncLeaseLost(t *testing.T) {
+	ctx, _, m, w := webToolsFixture(t)
+	w.activity = failingSyncRenew{background.NewMemoryActivityRegistry(nil)}
+	w.shell = workspaceShellFunc(func(run context.Context, command string) (*sandbox.ExecuteResult, error) {
+		if command == "true" {
+			return &sandbox.ExecuteResult{}, nil
+		}
+		m.files["/workspace/partial.txt"] = "partial"
+		l := lockWebSession(webSID)
+		p := l.syncLease
+		l.release(webSID)
+		require.NotNil(t, p)
+		require.False(t, p.renew(ctx, nil))
+		select {
+		case <-run.Done():
+			return nil, run.Err()
+		case <-time.After(time.Second):
+			t.Fatal("command was not cancelled")
+		}
+		return nil, nil
+	})
+	_, err := w.ExecShellCommand(ctx, webSID, "run", "", time.Minute, nil)
+	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorIs(t, err, ErrWorkspaceConflict)
+	head, err := w.ws.manifest(ctx, w.ws.scope, "")
+	require.NoError(t, err)
+	require.Nil(t, head)
+	live, err := w.activity.List(ctx, w.sessionRef())
+	require.NoError(t, err)
+	require.Len(t, live, 1)
+	require.Equal(t, interfaces.ActivityKindSandboxTerminalRecovery, live[0].Kind)
 }

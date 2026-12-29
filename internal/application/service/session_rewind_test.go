@@ -1101,7 +1101,7 @@ func TestSessionRewindPersistentTurns(t *testing.T) {
 			msgs := newFakeMessageStore(append(first, second...))
 			sessions := newFakeSessionStore(&types.Session{ID: webSID, TenantID: 7, UserID: "operator", OwnerAuthSource: types.AuthSourceWeb})
 			service := NewSessionRewindService(sessions, msgs, port, nil, nil).WithWorkspace(s.db, s.fileService, nil, nil)
-			plain := context.WithValue(ctx, webTurnKey{}, nil)
+			plain := context.WithValue(ctx, types.WebWorkspaceTurnContextKey, nil)
 			_, err := service.Rewind(plain, 7, "operator", webSID, target)
 			if mode == "missing" || mode == "wrong-scope" || mode == "git-only" {
 				if mode == "wrong-scope" {
@@ -1193,4 +1193,38 @@ func TestSessionRewindInheritedGit(t *testing.T) {
 		require.Empty(t, entries)
 		require.Len(t, msgs.messages, 2)
 	}
+}
+
+func TestSessionRewindUnopenedPersistentFork(t *testing.T) {
+	ctx, agents, _, w := webToolsFixture(t)
+	var source types.Session
+	require.NoError(t, agents.db.First(&source, "id=?", webSID).Error)
+	source.ParentSessionID = "parent"
+	source.ForkBootstrap = pendingForkBootstrap(rewindSHA2)
+	first := rewindCompletedTurn("u1", "a1", "sbx-1", rewindSHA1, 0)
+	later := rewindCompletedTurn("u2", "a2", "sbx-1", rewindSHA2, time.Minute)
+	history := append(first, later...)
+	for _, msg := range history {
+		msg.SessionID = webSID
+	}
+	sessions := newFakeSessionStore(&source)
+	msgs := newFakeMessageStore(history)
+	port := newFakeRewindPort()
+	port.bound, port.boundID = false, ""
+	svc := NewSessionRewindService(sessions, msgs, port, nil, nil).WithWorkspace(agents.db, agents.fileService, nil, nil)
+	snapshots := &fakeSnapshotDeleter{}
+	svc.snapshots = snapshots
+	require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, "/workspace/later.md", []byte("after fork")))
+	got, err := svc.Rewind(ctx, 7, "operator", webSID, "a1")
+	require.NoError(t, err)
+	require.True(t, got.WorkspaceReset)
+	require.Equal(t, rewindSHA1, sessions.source.ForkBootstrap.CommitSHA)
+	require.Empty(t, snapshots.deleted)
+	got, err = svc.Rewind(ctx, 7, "operator", webSID, "u1")
+	require.NoError(t, err)
+	require.True(t, got.WorkspaceReset)
+	require.Nil(t, sessions.source.ForkBootstrap)
+	require.Empty(t, msgs.messages)
+	require.Equal(t, []string{"snap-1"}, snapshots.deleted)
+	require.Empty(t, port.runner.calls)
 }

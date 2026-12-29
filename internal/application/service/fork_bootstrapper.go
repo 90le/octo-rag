@@ -20,6 +20,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -146,7 +147,11 @@ func (b *ForkBootstrapper) AfterCreate(
 		return nil
 	}
 
-	if err := b.resetWorkspace(ctx, key.SessionID, pending.CommitSHA, handle); err != nil {
+	if err := b.resetWorkspace(ctx, key.SessionID, pending, handle); err != nil {
+		if errors.Is(err, errForkMarkerWrite) {
+			// The Git reset succeeded. Keep the snapshot for a fresh attempt.
+			return err
+		}
 		// Retire the bootstrap so the next resolve provisions an ordinary
 		// sandbox instead of retrying a rollback that just failed.
 		b.abandon(ctx, key.SessionID, pending)
@@ -217,22 +222,70 @@ func (b *ForkBootstrapper) snapshotStillShared(ctx context.Context, sessionID, s
 	return b.sessions.HasOtherUnconsumedForkSnapshot(ctx, snapshotID, sessionID)
 }
 
-// resetWorkspace rolls /workspace back to sha.
+// A freshly reset snapshot may contain the parent's marker or none at all.
+// Only the child session's recorded bootstrap can authorize adoption.
+func forkScopeMarker(sessionID, snapshotID, sha string) string {
+	return "fork:" + workspaceDigest([]byte("octo-fork-scope-v1:"+sessionID+":"+snapshotID+":"+sha))
+}
+
+const forkMarkerFailureExit = 73
+
+var errForkMarkerWrite = errors.New("fork bootstrap: workspace marker write failed")
+
+// Keep the marker write in the reset exec, before consumption and while the
+// provider still holds the new handle exclusively. Only a digest enters the
+// script. Rename a fresh file instead of writing through an inherited link.
+func forkMarkerScript(sessionID string, pending *types.ForkBootstrap) string {
+	marker := forkScopeMarker(sessionID, pending.SnapshotID, pending.CommitSHA)
+	return fmt.Sprintf(`
+test ! -L "$WORK_TREE" || exit %[2]d
+marker_tmp=$(mktemp "$WORK_TREE/.octo-restore-XXXXXXXX") || exit %[2]d
+printf %%s '%[1]s' > "$marker_tmp" || exit %[2]d
+mv -fT -- "$marker_tmp" "$WORK_TREE/.octo-workspace-scope" || exit %[2]d
+`, marker, forkMarkerFailureExit)
+}
+
+// resetWorkspace rolls /workspace back to the selected commit.
 //
 // AfterCreate runs under the session lifecycle lock and already holds the
 // handle Create returned, so the client path execs directly rather than going
 // through the runner, which would Resolve. Deployments without a client fall
 // back to the shared runner helper.
 func (b *ForkBootstrapper) resetWorkspace(
-	ctx context.Context, sessionID, sha string, handle sandbox.RemoteSandboxHandle,
+	ctx context.Context, sessionID string, pending *types.ForkBootstrap, handle sandbox.RemoteSandboxHandle,
 ) error {
-	sha = strings.TrimSpace(sha)
+	sha := strings.TrimSpace(pending.CommitSHA)
 	if b.client == nil || handle == nil {
 		expectedID := ""
 		if handle != nil {
 			expectedID = handle.ID()
 		}
-		return resetWorkspaceToCommit(ctx, b.runner, sessionID, sha, expectedID)
+		layout, err := workspaceLayoutFor(ctx, b.runner, sessionID)
+		if err != nil {
+			return err
+		}
+		script, err := workspaceResetScriptFor(layout, sha)
+		if err != nil {
+			return err
+		}
+		result, err := execWorkspaceReset(ctx, b.runner, sessionID, script+forkMarkerScript(sessionID, pending), expectedID, layout.Root)
+		if err != nil {
+			return fmt.Errorf("fork bootstrap: git reset exec: %w", err)
+		}
+		if result != nil && result.ExitCode == forkMarkerFailureExit {
+			return errForkMarkerWrite
+		}
+		if result != nil && result.ExitCode == exitCommitMissing {
+			return errWorkspaceCommitMissing
+		}
+		if result == nil || result.ExitCode != 0 {
+			var stderr string
+			if result != nil {
+				stderr = result.Stderr
+			}
+			return gitResetFailure(sha, stderr)
+		}
+		return nil
 	}
 
 	script, err := workspaceResetScript(sandbox.SessionWorkspaceRoot, sandbox.SessionGitDir, sha)
@@ -240,7 +293,7 @@ func (b *ForkBootstrapper) resetWorkspace(
 		return err
 	}
 	result, err := b.client.Exec(ctx, handle, sandbox.RemoteExecRequest{
-		Command: script,
+		Command: script + forkMarkerScript(sessionID, pending),
 		Shell:   true,
 		WorkDir: sandbox.SessionWorkspaceRoot,
 		Timeout: workspaceResetTimeout,
@@ -248,6 +301,9 @@ func (b *ForkBootstrapper) resetWorkspace(
 	})
 	if err != nil {
 		return fmt.Errorf("fork bootstrap: git reset exec: %w", err)
+	}
+	if result != nil && result.ExitCode == forkMarkerFailureExit {
+		return errForkMarkerWrite
 	}
 	if result == nil || result.ExitCode != 0 {
 		stderr := ""

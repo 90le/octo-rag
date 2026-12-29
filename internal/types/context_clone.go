@@ -61,9 +61,10 @@ var contextCloneAcrossDetach = map[ContextKey]bool{
 	// would silently re-key every binding onto the borrowed tenant, because
 	// setupSSEStream builds its async context through CloneContext, and
 	// abandon a paused MicroVM that keeps billing.
-	SessionIDContextKey:       true,
-	SessionTenantIDContextKey: true,
-	SandboxTenantIDContextKey: true,
+	SessionIDContextKey:        true,
+	SessionTenantIDContextKey:  true,
+	WebWorkspaceTurnContextKey: true,
+	SandboxTenantIDContextKey:  true,
 	// The request's own admission members. Not a grant: it only exempts
 	// members this turn holds itself, by unique token, from a rebuild check.
 	// Dropping it would make detached QA work wait on its own turn.
