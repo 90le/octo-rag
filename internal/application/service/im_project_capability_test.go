@@ -2,12 +2,16 @@ package service
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	filesvc "github.com/Tencent/WeKnora/internal/application/service/file"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
 )
 
@@ -45,7 +49,7 @@ func TestIMProjectCapabilityChecksActiveStorage(t *testing.T) {
 	require.True(t, ResolveIMProjectCapability(ctx, f.db, f.policy, in))
 	actor := f.addActor(t, imWorkspaceActorSpec{Subject: "alice", ConversationID: "group", ProjectOnly: true})
 	for _, backend := range []interfaces.FileService{
-		nonWorkspaceFileService{f.files}, filesvc.NewBackendScopedFileService("named", filesvc.NewLocalFileService(t.TempDir(), "")),
+		nonWorkspaceFileService{f.files}, filesvc.NewBackendScopedFileService("named-s3", filesvc.NewDummyFileService()),
 	} {
 		in.StorageResolver = projectStorageResolver{files: backend}
 		require.False(t, ResolveIMProjectCapability(ctx, f.db, f.policy, in))
@@ -109,4 +113,112 @@ func TestResolveIMProjectCapabilityUsesServerPolicyAndExplicitDelivery(t *testin
 	wrongTenant := in
 	wrongTenant.TenantID = 8
 	require.False(t, ResolveIMProjectCapability(context.Background(), f.db, f.policy, wrongTenant))
+}
+
+func TestIMProjectCapabilityNamedBackends(t *testing.T) {
+	f, in, resolver := namedProjectFixture(t)
+	in.Files = f.files // A failed resolution must never fall back to env local.
+	for _, catalog := range []bool{true, false} {
+		if !catalog {
+			resolver = NewStorageBackendService(resolver.repo, f.db)
+		}
+		in.StorageResolver = resolver
+		for _, id := range []string{"backend-a", "named-s3", "disabled", "other-tenant"} {
+			setProjectDefault(t, f, id)
+			require.Equal(t, id == "backend-a", ResolveIMProjectCapability(t.Context(), f.db, f.policy, in),
+				"backend=%s catalog=%t", id, catalog)
+		}
+	}
+}
+
+type projectStorageProbe struct {
+	interfaces.FileService
+	workspaceDriver
+	free     int64
+	writeErr error
+}
+
+func (p projectStorageProbe) WorkspaceWritable(context.Context) error { return p.writeErr }
+
+func (p projectStorageProbe) WorkspaceFreeBytes(context.Context) (int64, error) {
+	return p.free, nil
+}
+
+func TestIMProjectCapabilityDenialLogs(t *testing.T) {
+	f, in := imProjectCapabilityFixture(t)
+	log, hook := logtest.NewNullLogger()
+	ctx := context.WithValue(t.Context(), types.LoggerContextKey, logrus.NewEntry(log))
+	check := func(input IMProjectCapabilityInput, reason string) {
+		t.Helper()
+		hook.Reset()
+		require.False(t, ResolveIMProjectCapability(ctx, f.db, f.policy, input))
+		entry := hook.LastEntry()
+		require.NotNil(t, entry)
+		require.Equal(t, logrus.InfoLevel, entry.Level)
+		require.Equal(t, "[IM][Project] capability denied: reason="+reason, entry.Message)
+	}
+	bad := in
+	bad.ChannelID = " private/input"
+	check(bad, "invalid_input")
+	bad.ChannelID = "unlisted-channel"
+	check(bad, "channel_unavailable")
+	bad = in
+	bad.FileDelivery = false
+	check(bad, "file_delivery_disabled")
+	bad = in
+	bad.StorageResolver = projectStorageResolver{}
+	check(bad, "storage_resolve_failed")
+	bad.StorageResolver = projectStorageResolver{files: filesvc.NewBackendScopedFileService("private-storage", filesvc.NewDummyFileService())}
+	check(bad, "storage_unsupported")
+
+	probe := projectStorageProbe{FileService: f.files, workspaceDriver: f.files.(workspaceDriver)}
+	bad = in
+	bad.Files = &probe
+	// Zero free space must not revoke live revalidation during an active turn commit.
+	require.True(t, ResolveIMProjectCapability(ctx, f.db, f.policy, bad))
+	probe.free = -1
+	check(bad, "storage_unavailable")
+	probe.free = 1024
+	require.True(t, ResolveIMProjectCapability(ctx, f.db, f.policy, bad))
+	probe.writeErr = &os.PathError{Op: "access", Path: f.root, Err: os.ErrPermission}
+	check(bad, "storage_unavailable")
+	require.Len(t, hook.AllEntries(), 1)
+
+	require.NoError(t, f.policy.SetWorkspaceScriptsDisabled(ctx, 7, true))
+	check(in, "policy_denied denied_by=scripts_disabled")
+}
+
+func TestIMProjectCapabilityRequiresReachableNamedRoot(t *testing.T) {
+	f, in, resolver := namedProjectFixture(t)
+	config := types.StorageBackendConfig{PathPrefix: "uninitialized-prefix"}
+	require.NoError(t, f.db.Model(&types.StorageBackend{}).Where("id = ?", "backend-a").Update("config", config).Error)
+	root := filepath.Join(f.root, config.PathPrefix)
+	log, hook := logtest.NewNullLogger()
+	ctx := context.WithValue(t.Context(), types.LoggerContextKey, logrus.NewEntry(log))
+	require.False(t, ResolveIMProjectCapability(ctx, f.db, f.policy, in))
+	require.NotNil(t, hook.LastEntry())
+	require.Equal(t, "[IM][Project] capability denied: reason=storage_unavailable", hook.LastEntry().Message)
+	require.NoDirExists(t, root)
+
+	require.NoError(t, os.WriteFile(root, []byte("not a directory"), 0o600))
+	// Some platforms reject a file in the capacity probe itself. Also use
+	// the parent directory's capacity to isolate the connectivity check.
+	files := namedProjectFiles(t, resolver, "")
+	withCapacity := in
+	withCapacity.StorageResolver = projectStorageResolver{files: struct {
+		interfaces.FileService
+		workspaceDriver
+		imWorkspaceFreeBytes
+	}{files, files.(workspaceDriver), f.files.(imWorkspaceFreeBytes)}}
+	for _, input := range []IMProjectCapabilityInput{in, withCapacity} {
+		hook.Reset()
+		require.False(t, ResolveIMProjectCapability(ctx, f.db, f.policy, input))
+		require.NotNil(t, hook.LastEntry())
+		require.Equal(t, "[IM][Project] capability denied: reason=storage_unavailable", hook.LastEntry().Message)
+	}
+	require.NoError(t, os.Remove(root))
+
+	require.NoError(t, os.Mkdir(root, 0o700))
+	require.True(t, ResolveIMProjectCapability(ctx, f.db, f.policy, in))
+	require.NoFileExists(t, filepath.Join(root, ".octo-workspace-volume"))
 }

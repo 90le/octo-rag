@@ -129,7 +129,7 @@ func TestOctoSessionProjectOriginAcrossIdentityResolution(t *testing.T) {
 				ConversationKind: "private", ConversationID: user, ScopeID: scope.ScopeID, Project: true,
 				StableIdentity: meta["stable_identity"], Revision: meta["stable_identity"],
 			})
-			unsupported := filesvc.NewBackendScopedFileService("named", files)
+			unsupported := filesvc.NewBackendScopedFileService("named-s3", filesvc.NewDummyFileService())
 			if user == "native" && round == 0 {
 				input := appservice.IMProjectCapabilityInput{
 					TenantID: 7, ChannelID: "channel", AgentID: "agent", FileDelivery: true, Files: unsupported,
