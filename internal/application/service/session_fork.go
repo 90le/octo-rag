@@ -739,6 +739,13 @@ func copyMessagesInto(newSessionID string, history []*types.Message) []*types.Me
 		clone := *src
 		clone.ID = uuid.New().String()
 		clone.SessionID = newSessionID
+		if cp := src.SandboxCheckpoint; cp != nil {
+			// Git history travels with the branch. Manifest revisions are
+			// authorized and addressed only in the originating session.
+			clone.SandboxCheckpoint = &types.SandboxCheckpoint{
+				SandboxID: cp.SandboxID, CommitSHA: cp.CommitSHA, CommittedAt: cp.CommittedAt, BackgroundActive: cp.BackgroundActive,
+			}
+		}
 		// The parent already indexed these into the chat-history knowledge
 		// base. Clearing the link stops the copy from being re-indexed, which
 		// would both duplicate retrieval hits and burn embedding quota.

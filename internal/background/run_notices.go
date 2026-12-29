@@ -3,6 +3,7 @@ package background
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -97,6 +98,7 @@ func (r *RunNotices) RoundStart(ctx context.Context) (Delivery, error) {
 		if err != nil {
 			return Delivery{}, fmt.Errorf("list background work: %w", err)
 		}
+		live = slices.DeleteFunc(slices.Clone(live), interfaces.BackgroundActivity.IsInternalLease)
 		if len(live) > 0 {
 			lines = append(lines, "Background work still running in this session: "+describeActivities(live)+".")
 		}
@@ -129,7 +131,7 @@ func (r *RunNotices) BeforeFinal(ctx context.Context) (Delivery, error) {
 	defer r.mu.Unlock()
 	var remind []interfaces.BackgroundActivity
 	for _, item := range live {
-		if r.started[item.ID] && !r.reminded[item.ID] {
+		if !item.IsInternalLease() && r.started[item.ID] && !r.reminded[item.ID] {
 			remind = append(remind, item)
 		}
 	}

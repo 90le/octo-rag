@@ -48,6 +48,9 @@ func (h *Handler) ListBackgroundWork(c *gin.Context) {
 	}
 	liveSet := make(map[string]struct{}, len(live))
 	for _, activity := range live {
+		if activity.IsInternalLease() {
+			continue
+		}
 		liveSet[activity.ID] = struct{}{}
 		items = append(items, backgroundWorkItem{
 			WorkID:    activity.ID,

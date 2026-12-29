@@ -251,3 +251,26 @@ func TestDisabledBackgroundWorkIsEmptyListAnd404(t *testing.T) {
 	r.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusNotFound, rec.Code)
 }
+
+func TestListBackgroundWorkHidesInternalLeases(t *testing.T) {
+	ctx := ownedSessionContext(t, 7, "s")
+	ref := interfaces.SessionRef{TenantID: 7, SessionID: "s"}
+	work := service.NewBackgroundWork(background.NewMemoryActivityRegistry(nil), background.NewMemoryNoticeInbox(nil))
+	work.Handler = &httpWorkHandler{}
+	for _, kind := range []string{"shell", interfaces.ActivityKindSandboxTerminal, interfaces.ActivityKindSandboxTerminalRecovery, interfaces.ActivityKindSandboxWorkspaceSync} {
+		require.NoError(t, work.Registry.Add(ctx, ref, interfaces.BackgroundActivity{ID: "id_" + kind, Kind: kind}, time.Minute, 0))
+	}
+	router := newBackgroundHTTPRouter(t, work, &stubSessionService{session: &types.Session{ID: "s", TenantID: 7}})
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/sessions/s/background-work", nil).WithContext(ctx))
+	require.Equal(t, http.StatusOK, rec.Code)
+	var body struct {
+		Data []backgroundWorkItem `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	require.Len(t, body.Data, 1)
+	require.Equal(t, "id_shell", body.Data[0].WorkID)
+	all, err := work.Registry.List(ctx, ref)
+	require.NoError(t, err)
+	require.Len(t, all, 4)
+}

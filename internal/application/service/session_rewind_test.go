@@ -1132,3 +1132,65 @@ func TestSessionRewindPersistentTurns(t *testing.T) {
 		})
 	}
 }
+
+func TestSessionRewindRetiredTargetBeforeReset(t *testing.T) {
+	ctx, s, _, w := webToolsFixture(t)
+	ws, scope := w.ws, w.ws.scope
+	first, err := ws.WriteFile(ctx, scope, SessionWorkspaceWriteRequest{RelPath: "a.md", Data: []byte("old")})
+	require.NoError(t, err)
+	current, err := ws.WriteFile(ctx, scope, SessionWorkspaceWriteRequest{RelPath: "a.md", Data: []byte("new")})
+	require.NoError(t, err)
+	require.NoError(t, s.db.Model(&workspaceRevision{}).Where("id=?", first.RevisionID).UpdateColumn("retired_at", time.Now()).Error)
+	turn := rewindCompletedTurn("u1", "a1", "sbx-1", rewindSHA1, 0)
+	turn[1].SandboxCheckpoint.WorkspaceRevision = first.RevisionID
+	later := rewindCompletedTurn("u2", "a2", "sbx-1", rewindSHA2, time.Minute)
+	history := append(turn, later...)
+	for _, msg := range history {
+		msg.SessionID = webSID
+	}
+	port := newFakeRewindPort()
+	msgs := newFakeMessageStore(history)
+	var source types.Session
+	require.NoError(t, s.db.First(&source, "id=?", webSID).Error)
+	svc := NewSessionRewindService(newFakeSessionStore(&source), msgs, port, nil, nil).WithWorkspace(s.db, s.fileService, nil, nil)
+	_, err = svc.Rewind(ctx, 7, "operator", webSID, "a1")
+	require.Error(t, err)
+	require.Empty(t, port.runner.calls)
+	require.Len(t, msgs.messages, 4)
+	head, err := ws.manifest(ctx, scope, "")
+	require.NoError(t, err)
+	require.Equal(t, current.RevisionID, head.RevisionID)
+}
+
+func TestSessionRewindInheritedGit(t *testing.T) {
+	for _, own := range []bool{false, true} {
+		ctx, s, _, w := webToolsFixture(t)
+		var source types.Session
+		require.NoError(t, s.db.First(&source, "id=?", webSID).Error)
+		source.ParentSessionID = "parent"
+		source.ForkedFromMessageID = "point"
+		source.CreatedAt = forkBase.Add(time.Minute)
+		inherited := rewindCompletedTurn("u1", "a1", "sbx-1", rewindSHA1, 0)
+		inherited[1].SandboxCheckpoint.WorkspaceScopeKey = "parent-scope"
+		inherited[1].SandboxCheckpoint.WorkspaceRevision = "parent-revision"
+		copies := copyMessagesInto(webSID, inherited)
+		if own {
+			require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, "/workspace/after.md", []byte("later")))
+		}
+		later := rewindCompletedTurn("u2", "a2", "sbx-1", rewindSHA2, 2*time.Minute)
+		for _, msg := range later {
+			msg.SessionID = webSID
+		}
+		port := newFakeRewindPort()
+		msgs := newFakeMessageStore(append(copies, later...))
+		svc := NewSessionRewindService(newFakeSessionStore(&source), msgs, port, nil, nil).WithWorkspace(s.db, s.fileService, nil, nil)
+		_, err := svc.Rewind(ctx, 7, "operator", webSID, copies[1].ID)
+		require.NoError(t, err)
+		require.Len(t, port.runner.calls, 1)
+		require.Contains(t, port.runner.calls[0], rewindSHA1)
+		entries, err := w.ListSessionFiles(ctx, webSID, "/workspace")
+		require.NoError(t, err)
+		require.Empty(t, entries)
+		require.Len(t, msgs.messages, 2)
+	}
+}

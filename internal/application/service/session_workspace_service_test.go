@@ -2766,3 +2766,20 @@ func TestSessionWorkspaceRestoreRevision(t *testing.T) {
 		require.Equal(t, digestOf(v), history[i].SHA256)
 	}
 }
+
+func TestSessionWorkspaceVerifyRestoreReadOnly(t *testing.T) {
+	ctx, _, _, w := webToolsFixture(t)
+	ws, scope := w.ws, w.ws.scope
+	v, err := ws.WriteFile(ctx, scope, SessionWorkspaceWriteRequest{RelPath: "a.md", Data: []byte("v1")})
+	require.NoError(t, err)
+	head, err := ws.WriteFile(ctx, scope, SessionWorkspaceWriteRequest{RelPath: "a.md", Data: []byte("v2")})
+	require.NoError(t, err)
+	for _, target := range []string{v.RevisionID, ""} {
+		require.NoError(t, ws.VerifyRestore(ctx, scope, target))
+		require.Error(t, ws.VerifyRestore(types.WithAccessLevel(ctx, types.AssistantAccessReadOnly), scope, target))
+		current, err := ws.manifest(ctx, scope, "")
+		require.NoError(t, err)
+		require.Equal(t, head.RevisionID, current.RevisionID)
+		require.Equal(t, head.Sequence, current.Sequence)
+	}
+}

@@ -31,6 +31,8 @@ type (
 	webTestManager struct {
 		sandbox.Manager
 		webTestStore
+		duringExec                            func()
+		turnErr                               error
 		probeErr                              error
 		probes                                int
 		output                                string
@@ -51,6 +53,9 @@ func (m *webTestManager) ExecShellCommand(_ context.Context, _, cmd, _ string, _
 	if !m.running {
 		m.starts++
 		m.running = true
+	}
+	if m.duringExec != nil {
+		m.duringExec()
 	}
 	if cmd == "inspect" {
 		return &sandbox.ExecuteResult{Stdout: m.files["/workspace/fresh.md"] + "/" + m.files["/workspace/notes.md"]}, nil
@@ -376,6 +381,12 @@ func TestWebWorkspaceLargeRestoreNoFollow(t *testing.T) {
 	}
 	digest := workspaceDigest(data)
 	require.NoError(t, run("folder/file", digest))
+	executable := filepath.Join(root, "folder/file")
+	require.NoError(t, os.Chmod(executable, 0o751))
+	require.NoError(t, run("folder/file", digest))
+	info, err := os.Stat(executable)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o751), info.Mode().Perm())
 	require.Error(t, run("folder/file", digestOf("wrong")))
 	require.Error(t, run("link/sentinel", digest))
 	require.Error(t, run("leaf", digest))
@@ -452,6 +463,7 @@ func TestWebWorkspaceSwitchIsolatesScope(t *testing.T) {
 	next := s.webTools(ctx, webSID, &types.AgentConfig{SandboxConfigID: "cfg"}, m)
 	require.NotNil(t, next.ws)
 	require.NotEqual(t, w.ws.scope, next.ws.scope)
+	next.activity = background.NewMemoryActivityRegistry(nil)
 	m.chat = true
 	_, err := next.ExecShellCommand(ctx, webSID, "true", "", time.Minute, nil)
 	require.ErrorIs(t, err, ErrWorkspaceConflict)
@@ -695,4 +707,47 @@ func TestWebWorkspaceResumedParentScope(t *testing.T) {
 	require.Error(t, err)
 	child.Member.ConfigJSON = "{}"
 	require.Nil(t, s.webTools(worker, webSID, &types.AgentConfig{}, m).ws)
+}
+
+func TestWebWorkspaceHydrateUnchanged(t *testing.T) {
+	ctx, _, m, w := webToolsFixture(t)
+	const name = "/workspace/unchanged.md"
+	require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, name, []byte("saved")))
+	for range 2 {
+		_, err := w.ExecShellCommand(ctx, webSID, "true", "", time.Minute, nil)
+		require.NoError(t, err)
+	}
+	require.Equal(t, 1, m.writes)
+	require.Equal(t, "saved", m.files[name])
+	require.Contains(t, webRestoreProgram, "os.fchmod(")
+}
+
+func TestWebWorkspaceSyncLeaseNestedAndRecovery(t *testing.T) {
+	ctx, _, m, w := webToolsFixture(t)
+	w.activity = background.NewMemoryActivityRegistry(nil)
+	const file = "/workspace/data.md"
+	require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("base")))
+	active := func() {
+		items, err := w.activity.List(ctx, w.sessionRef())
+		require.NoError(t, err)
+		require.Len(t, items, 1)
+		require.Equal(t, interfaces.ActivityKindSandboxWorkspaceSync, items[0].Kind)
+	}
+	m.duringExec = func() {
+		active()
+		other := &webLiveSession{}
+		require.ErrorIs(t, w.beginLocked(ctx, other), ErrWorkspaceConflict)
+		require.NoError(t, w.begin(ctx))
+		active()
+		require.NoError(t, w.finish(ctx, nil))
+		active()
+		m.files[file] = "shell"
+		require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("chat")))
+	}
+	_, err := w.ExecShellCommand(ctx, webSID, "inspect", "", time.Minute, nil)
+	require.ErrorIs(t, err, sandbox.ErrSandboxFileConflict)
+	items, err := w.activity.List(ctx, w.sessionRef())
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Equal(t, interfaces.ActivityKindSandboxTerminalRecovery, items[0].Kind)
 }

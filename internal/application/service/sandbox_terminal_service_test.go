@@ -59,7 +59,10 @@ func (m *webTestManager) DestroySession(context.Context, string) error {
 	m.stops++
 	return nil
 }
-func (m *webTestManager) HasActiveTurn(context.Context, string) (bool, error) { return m.chat, nil }
+
+func (m *webTestManager) HasActiveTurn(context.Context, string) (bool, error) {
+	return m.chat, m.turnErr
+}
 
 func TestSandboxTerminalWorkspaceLifecycle(t *testing.T) {
 	ctx, s, m, w := webToolsFixture(t)
@@ -418,7 +421,7 @@ func TestSandboxTerminalLostRecovery(t *testing.T) {
 			items, err := registry.List(ctx, w.sessionRef())
 			require.NoError(t, err)
 			require.Len(t, items, 1)
-			require.Equal(t, terminalRecoveryActivityKind, items[0].Kind)
+			require.Equal(t, interfaces.ActivityKindSandboxTerminalRecovery, items[0].Kind)
 		}
 		m.probeErr = nil
 		m.running = false
@@ -459,7 +462,7 @@ func TestSandboxTerminalReplicaRecovery(t *testing.T) {
 	items, err := registry.List(ctx, b.sessionRef())
 	require.NoError(t, err)
 	require.Len(t, items, 1)
-	require.Equal(t, terminalRecoveryActivityKind, items[0].Kind)
+	require.Equal(t, interfaces.ActivityKindSandboxTerminalRecovery, items[0].Kind)
 	w.activity = registry
 	require.ErrorIs(t, w.begin(ctx), ErrWorkspaceConflict)
 	require.ErrorIs(t, (&SessionRewindService{activity: registry}).rejectIfBackgroundActive(ctx, &types.Session{ID: webSID, TenantID: 7}), ErrRewindSourceBusy)
@@ -468,4 +471,118 @@ func TestSandboxTerminalReplicaRecovery(t *testing.T) {
 	m.files[file] = "merged"
 	require.NoError(t, b.finishLocked(ctx, local, nil, nil))
 	require.Eventually(t, func() bool { l := lockWebSession(webSID); defer l.release(webSID); return m.stops == 1 }, 5*time.Second, 100*time.Millisecond)
+}
+
+type uncertainWebBinding struct {
+	*webTestManager
+	id    string
+	found bool
+}
+
+func (m *uncertainWebBinding) BoundSandboxID(context.Context, string) (string, bool) {
+	return m.id, m.found
+}
+
+func TestSandboxTerminalUncertainBinding(t *testing.T) {
+	for _, replacement := range []bool{false, true} {
+		ctx, _, m, w := webToolsFixture(t)
+		m.running = true
+		mgr := &uncertainWebBinding{webTestManager: m}
+		w.mgr = mgr
+		w.activity = background.NewMemoryActivityRegistry(nil)
+		l := &webLiveSession{owned: true, unsaved: true, binding: "sbx-1", scope: w.ws.scope}
+		require.NoError(t, w.protectRecovery(ctx, l))
+		require.False(t, w.clearLostUnsaved(ctx, l))
+		require.True(t, l.unsaved)
+		require.Equal(t, "sbx-1", l.binding)
+		live, err := w.activity.List(ctx, w.sessionRef())
+		require.NoError(t, err)
+		require.Len(t, live, 1)
+		require.ErrorIs(t, w.begin(ctx), ErrWorkspaceConflict)
+		require.Zero(t, m.markers+m.writes)
+		if replacement {
+			mgr.id, mgr.found = "sbx-2", true
+		} else {
+			m.running = false
+		}
+		require.True(t, w.clearLostUnsaved(ctx, l))
+		require.False(t, l.unsaved)
+		live, err = w.activity.List(ctx, w.sessionRef())
+		require.NoError(t, err)
+		require.Empty(t, live)
+	}
+}
+
+func TestSandboxTerminalFreshReconnect(t *testing.T) {
+	for _, initial := range []any{nil, `{"agent_id":"old","agent_enabled":false,"model_id":"preserve","web_search_enabled":true}`} {
+		ctx, s, m, _ := webToolsFixture(t)
+		changes := map[string]any{"agent_config": initial}
+		if initial == nil {
+			changes["sandbox_config_id"] = ""
+		}
+		require.NoError(t, s.db.Model(&types.Session{}).Where("id=?", webSID).Updates(changes).Error)
+		service := func() *SandboxTerminalService {
+			return NewSandboxTerminalService(s.sandboxPinner, m, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil)
+		}
+		first, err := service().EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{}, "agent")
+		require.NoError(t, err)
+		second, err := service().OpenSessionTerminal(ctx, webSID, sandbox.RemoteTerminalOptions{})
+		require.NoError(t, err)
+		require.Equal(t, 1, m.starts)
+		var row types.Session
+		require.NoError(t, s.db.First(&row, "id=?", webSID).Error)
+		require.Equal(t, "agent", row.LastRequestState.AgentID)
+		require.True(t, row.LastRequestState.AgentEnabled)
+		if initial != nil {
+			require.Equal(t, "preserve", row.LastRequestState.ModelID)
+			require.True(t, row.LastRequestState.WebSearchEnabled)
+		}
+		require.NoError(t, second.OnClose(ctx))
+		require.NoError(t, first.OnClose(ctx))
+	}
+}
+
+func TestSandboxTerminalRemoteTurnDoesNotHydrate(t *testing.T) {
+	for _, mode := range []string{"sync", "turn", "lookup-error"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, s, m, w := webToolsFixture(t)
+			registry := background.NewMemoryActivityRegistry(nil)
+			w.activity = registry
+			const file = "/workspace/notes.md"
+			require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("saved")))
+			// Keep replica A's counters independent of the terminal service on B.
+			replica := &webLiveSession{}
+			require.NoError(t, w.beginLocked(ctx, replica))
+			if mode != "sync" {
+				require.NoError(t, w.finishSyncLocked(ctx, replica, nil))
+				m.chat = true
+			}
+			writes := m.writes + m.markers
+			if mode == "lookup-error" {
+				m.turnErr = context.DeadlineExceeded
+			}
+			m.duringExec = func() {
+				m.files[file] = "in flight"
+				svc := NewSandboxTerminalService(s.sandboxPinner, m, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil, registry)
+				term, err := svc.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{})
+				if mode == "lookup-error" {
+					require.ErrorIs(t, err, context.DeadlineExceeded)
+				} else {
+					require.NoError(t, err)
+					require.NoError(t, term.Session.Close())
+					require.NoError(t, term.OnClose(ctx))
+				}
+				require.Equal(t, "in flight", m.files[file])
+				require.Equal(t, writes, m.writes+m.markers)
+			}
+			_, err := m.ExecShellCommand(ctx, webSID, "inspect", "", time.Minute, nil)
+			require.NoError(t, err)
+			if mode == "sync" {
+				require.NoError(t, w.finishSyncLocked(ctx, replica, nil))
+			}
+			live, err := registry.List(ctx, w.sessionRef())
+			require.NoError(t, err)
+			require.Empty(t, live)
+		})
+	}
 }

@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/Tencent/WeKnora/internal/application/access"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -341,13 +343,24 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 		w.clearLostUnsaved(ctx, l)
 	}
 	hydrate := opts.AllowResume && !l.unsaved
+	if checker, ok := w.mgr.(interface {
+		HasActiveTurn(context.Context, string) (bool, error)
+	}); ok {
+		active, err := checker.HasActiveTurn(ctx, w.sid)
+		if err != nil {
+			return nil, err
+		}
+		if active {
+			hydrate = false
+		}
+	}
 	if l.active == 0 && w.activity != nil {
 		items, lookupErr := w.activity.List(ctx, w.sessionRef())
 		if lookupErr != nil {
 			return nil, lookupErr
 		}
 		for _, item := range items {
-			if item.Kind == terminalRecoveryActivityKind && !l.unsaved {
+			if item.Kind == interfaces.ActivityKindSandboxTerminalRecovery && !l.unsaved {
 				w.adoptRecovery(l, item.ID)
 				if w.clearLostUnsaved(ctx, l) {
 					continue
@@ -366,7 +379,7 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 			running = sandbox.ErrNoLiveSessionSandbox
 		}
 		if running != nil {
-			if !opts.AllowResume {
+			if !opts.AllowResume || (!hydrate && errors.Is(running, sandbox.ErrNoLiveSessionSandbox)) {
 				return nil, running
 			}
 			if !errors.Is(running, sandbox.ErrNoLiveSessionSandbox) && !errors.Is(running, sandbox.ErrSandboxPaused) {
@@ -384,25 +397,49 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 	if bound, ok := w.mgr.(webBinding); ok && l.binding == "" {
 		l.binding, _ = bound.BoundSandboxID(ctx, w.sid)
 	}
-	err = w.join(ctx, l, hydrate)
-	var lease *terminalPresence
+	if hydrate {
+		if err := w.recycleBeforeLease(ctx, l); err != nil {
+			return nil, err
+		}
+	}
+	// Publish the PTY reservation before the final check. A concurrent
+	// sync either sees our reservation or we see its lease and attach only.
+	lease, err := w.registerTerminal(ctx)
+	if err == nil && hydrate && lease != nil {
+		var items []interfaces.BackgroundActivity
+		items, err = w.activity.List(ctx, w.sessionRef())
+		for _, item := range items {
+			if item.ID != lease.id {
+				hydrate = false
+				break
+			}
+		}
+	}
 	var term *SessionTerminal
 	if err == nil {
-		lease, err = w.registerTerminal(ctx)
-		if err == nil {
-			err = w.verifyScope(ctx)
-		}
+		err = w.join(ctx, l, hydrate)
+	}
+	if err == nil {
+		err = w.verifyScope(ctx)
 		if err == nil {
 			term, err = s.openOnManager(ctx, w.mgr, w.sid, opts)
 		}
+		if err == nil && opts.AllowResume && w.turn.AgentID != "" {
+			err = w.rememberTerminalAgent(ctx)
+			if err != nil {
+				_ = term.Session.Close()
+			}
+		}
 		if err != nil {
 			l.active--
-			err = errors.Join(err, lease.release(ctx))
 		}
 	}
 	if err != nil {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		err = errors.Join(err, lease.release(cleanup))
 		if l.active == 0 && l.owned && !l.unsaved {
-			err = errors.Join(err, w.reclaim(ctx, l))
+			err = errors.Join(err, w.reclaim(cleanup, l))
 		}
 		return nil, err
 	}
@@ -429,10 +466,32 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 	return term, nil
 }
 
-const (
-	terminalActivityKind = "sandbox_terminal"
-	terminalLeaseTTL     = 90 * time.Second
-)
+// Reconnect has no agent argument. Only remember a successfully opened,
+// authorized PTY, and retain the other input-bar selections on the row.
+func (w *webWorkspaceTools) rememberTerminalAgent(ctx context.Context) error {
+	scope := w.ws.scope
+	return w.ws.store.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var row types.Session
+		q := tx.Model(&types.Session{}).Where("id=? AND tenant_id=? AND user_id=? AND owner_auth_source=?", scope.SessionID, scope.TenantID, scope.Subject, types.AuthSourceWeb)
+		if err := q.Session(&gorm.Session{}).Clauses(clause.Locking{Strength: "UPDATE"}).Select("agent_config", "sandbox_config_id", "sandbox_config_tenant_id", "tenant_id").Take(&row).Error; err != nil {
+			return err
+		}
+		if row.SandboxConfigID != w.turn.Pin.ConfigID || row.SandboxConfigOwner() != w.turn.Pin.TenantID {
+			return ErrTerminalAuthDenied
+		}
+		state := row.LastRequestState
+		if state == nil {
+			state = &types.SessionLastRequestState{}
+		}
+		if state.AgentEnabled && state.AgentID == scope.AgentID {
+			return nil
+		}
+		state.AgentEnabled, state.AgentID = true, scope.AgentID
+		return q.UpdateColumn("agent_config", state).Error
+	})
+}
+
+const terminalLeaseTTL = 90 * time.Second
 
 type terminalPresence struct {
 	registry interfaces.ActivityRegistry
@@ -446,12 +505,16 @@ func (w *webWorkspaceTools) sessionRef() interfaces.SessionRef {
 }
 
 func (w *webWorkspaceTools) registerTerminal(ctx context.Context) (*terminalPresence, error) {
+	return w.registerPresence(ctx, interfaces.ActivityKindSandboxTerminal, "pty_", 0)
+}
+
+func (w *webWorkspaceTools) registerPresence(ctx context.Context, kind, prefix string, capPerKind int) (*terminalPresence, error) {
 	if w.activity == nil {
 		return nil, nil
 	}
-	p := &terminalPresence{registry: w.activity, ref: w.sessionRef(), id: "pty_" + uuid.NewString(), stop: make(chan struct{})}
-	item := interfaces.BackgroundActivity{ID: p.id, Kind: terminalActivityKind, StartedAt: time.Now().UTC()}
-	if err := w.activity.Add(ctx, p.ref, item, terminalLeaseTTL, 0); err != nil {
+	p := &terminalPresence{registry: w.activity, ref: w.sessionRef(), id: prefix + uuid.NewString(), stop: make(chan struct{})}
+	item := interfaces.BackgroundActivity{ID: p.id, Kind: kind, StartedAt: time.Now().UTC()}
+	if err := w.activity.Add(ctx, p.ref, item, terminalLeaseTTL, capPerKind); err != nil {
 		return nil, err
 	}
 	return p, nil
@@ -474,8 +537,10 @@ func (p *terminalPresence) maintain(ctx context.Context, pty sandbox.RemoteTermi
 					return
 				default:
 				}
-				logger.Warnf(ctx, "[sandbox-terminal] terminal lease lost: %v", err)
-				_ = pty.Close()
+				logger.Warnf(ctx, "[workspace] activity lease lost: %v", err)
+				if pty != nil {
+					_ = pty.Close()
+				}
 				return
 			}
 		}

@@ -842,52 +842,87 @@ func (s *SessionWorkspaceService) write(ctx context.Context, head *WorkspaceMani
 	return turn.SaveWithSourceDeps(ctx, []WorkspaceDeltaWithDeps{{WorkspaceDelta: delta, SourceDeps: deps}})
 }
 
-// RestoreRevision appends a new immutable head using an authorized snapshot.
-// An empty target denotes the state before the first persistent file.
-func (s *SessionWorkspaceService) RestoreRevision(ctx context.Context, scope WorkspaceScope, target string) (*WorkspaceManifest, error) {
+// VerifyRestore validates a restore without changing the head. Rewind calls
+// this before touching Git, then RestoreRevision rechecks live authority.
+func (s *SessionWorkspaceService) VerifyRestore(ctx context.Context, scope WorkspaceScope, target string) error {
+	_, _, err := s.prepareRestore(ctx, scope, target)
+	return err
+}
+
+// The restore gate applies to the selected revision, or the current one
+// when clearing a tree. Check the bytes before allowing a destructive reset.
+func (s *SessionWorkspaceService) prepareRestore(ctx context.Context, scope WorkspaceScope, target string) (*WorkspaceManifest, *WorkspaceCommit, error) {
 	if scope.Channel != "web" || s.check(ctx, scope) != nil {
-		return nil, ErrWorkspaceUnavailable
+		return nil, nil, ErrWorkspaceUnavailable
 	}
 	ctx = webOwnerContext(ctx)
-	s.writes.Lock()
-	defer s.writes.Unlock()
 	head, err := s.manifest(ctx, scope, "")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if target == "" && (head == nil || len(head.Files) == 0) {
-		return head, nil
+		return head, nil, nil
 	}
 	if head == nil {
-		return nil, ErrWorkspaceUnavailable
+		return nil, nil, ErrWorkspaceUnavailable
 	}
-	commit := WorkspaceCommit{OperationID: uuid.NewString(), TurnID: uuid.NewString(), Creator: scope.Subject, ExpectedRevision: head.RevisionID, EmptyReset: target == ""}
-	if target != "" {
-		var snapshot *WorkspaceManifest
-		err = s.store.within(ctx, scope, "prepare", func(tx *gorm.DB, h workspaceHead) error {
-			if h.CurrentID != head.RevisionID {
-				return ErrWorkspaceConflict
-			}
-			var loadErr error
-			snapshot, loadErr = s.store.load(ctx, tx, scope, h, target, "restore")
-			return loadErr
-		})
+	selected := target
+	if selected == "" {
+		selected = head.RevisionID
+	}
+	if _, err := s.store.Read(ctx, scope, selected); err != nil {
+		return nil, nil, err
+	}
+	commit := WorkspaceCommit{OperationID: uuid.NewString(), TurnID: uuid.NewString(), Creator: scope.Subject, ExpectedRevision: head.RevisionID}
+	err = s.store.within(ctx, scope, "prepare", func(tx *gorm.DB, h workspaceHead) error {
+		if h.CurrentID != head.RevisionID {
+			return ErrWorkspaceConflict
+		}
+		snapshot, err := s.store.load(ctx, tx, scope, h, selected, "restore")
 		if err != nil {
-			return nil, err
+			return err
 		}
-		if target == head.RevisionID {
-			return head, nil
-		}
-		if len(snapshot.Files) == 0 {
+		if target == "" || len(snapshot.Files) == 0 {
 			commit.EmptyReset = true
 		} else {
 			commit.BaseRevision = target
 			commit.Files = snapshot.Files
 			commit.Runtime = snapshot.Runtime
 		}
+		decision, err := s.store.permit(ctx, tx, scope, "commit", &WorkspaceManifest{WorkspaceCommit: commit})
+		if err != nil {
+			return err
+		}
+		for _, file := range commit.Files {
+			if file.Size > decision.Limits["file_bytes"] {
+				return ErrWorkspaceUnavailable
+			}
+		}
+		return workspaceCapacity(tx, scope, decision, 0, nil)
+	})
+	if err != nil {
+		return nil, nil, err
 	}
-	if err := s.check(ctx, scope); err != nil {
-		return nil, err
+	if err = s.check(ctx, scope); err != nil {
+		return nil, nil, err
 	}
-	return s.store.Commit(ctx, scope, commit)
+	if target == head.RevisionID {
+		return head, nil, nil
+	}
+	return head, &commit, nil
+}
+
+// RestoreRevision appends a new immutable head using an authorized snapshot.
+// An empty target denotes the state before the first persistent file.
+func (s *SessionWorkspaceService) RestoreRevision(ctx context.Context, scope WorkspaceScope, target string) (*WorkspaceManifest, error) {
+	if s == nil {
+		return nil, ErrWorkspaceUnavailable
+	}
+	s.writes.Lock()
+	defer s.writes.Unlock()
+	head, plan, err := s.prepareRestore(ctx, scope, target)
+	if err != nil || plan == nil {
+		return head, err
+	}
+	return s.store.Commit(webOwnerContext(ctx), scope, *plan)
 }

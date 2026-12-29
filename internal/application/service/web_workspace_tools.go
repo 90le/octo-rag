@@ -389,6 +389,8 @@ type webLiveSession struct {
 	sync.Mutex
 	users      int // protected by webSessions
 	active     int
+	syncRefs   int
+	syncLease  *terminalPresence
 	scope      WorkspaceScope
 	base       *WorkspaceManifest
 	lookup     map[string]string
@@ -631,23 +633,22 @@ func (w *webWorkspaceTools) hydrate(ctx context.Context, head *WorkspaceManifest
 		if rel, local, err := w.webPath(file); err != nil || !local || rel != f.Path || w.excluded(f.Path) {
 			return ErrWorkspaceManifest
 		}
-		var expected string
+		var base WorkspaceFile
 		if l != nil {
-			base, _ := projectFile(l.base, f.Path)
+			base, _ = projectFile(l.base, f.Path)
 			if base.SHA256 == f.SHA256 && (l.lookup == nil || l.lookup[f.Path] == f.SHA256) {
 				continue
 			}
-			live, err := w.liveDigest(ctx, file)
-			if err != nil {
-				return err
-			}
-			if live == f.SHA256 {
-				continue
-			}
-			if live != base.SHA256 && (l.lookup == nil || live != l.lookup[f.Path]) {
-				return sandbox.ErrSandboxFileConflict
-			}
-			expected = live
+		}
+		expected, err := w.liveDigest(ctx, file)
+		if err != nil {
+			return err
+		}
+		if expected == f.SHA256 {
+			continue
+		}
+		if l != nil && expected != base.SHA256 && (l.lookup == nil || expected != l.lookup[f.Path]) {
+			return sandbox.ErrSandboxFileConflict
 		}
 		changes[f.Path] = expected
 	}
@@ -707,7 +708,8 @@ try:
  try:
   old=os.stat(parts[-1],dir_fd=parent,follow_symlinks=False)
   if not stat.S_ISREG(old.st_mode) or old.st_nlink!=1: raise ValueError()
- except FileNotFoundError: pass
+  mode=stat.S_IMODE(old.st_mode)
+ except FileNotFoundError: mode=0o600
  h=hashlib.sha256()
  fd=os.open(tmp,os.O_WRONLY|os.O_NOFOLLOW|os.O_CREAT|os.O_EXCL,0o600,dir_fd=root)
  with os.fdopen(fd,"wb") as out:
@@ -719,6 +721,8 @@ try:
     if len(data)>8<<20: raise ValueError()
     h.update(data)
     out.write(data)
+  out.flush()
+  os.fchmod(fd,mode)
  if h.hexdigest()!=digest: raise ValueError()
  if expected!="-":
   with os.fdopen(os.open(parts[-1],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=parent),"rb") as current:
@@ -913,8 +917,6 @@ func (w *webWorkspaceTools) syncBack(ctx context.Context, l *webLiveSession) err
 	return err
 }
 
-const terminalRecoveryActivityKind = "sandbox_terminal_recovery"
-
 func (w *webWorkspaceTools) requireRunning(ctx context.Context) error {
 	if check, ok := w.mgr.(interface {
 		RequireRunningSessionSandbox(context.Context, string) error
@@ -962,7 +964,7 @@ func (w *webWorkspaceTools) protectRecovery(ctx context.Context, l *webLiveSessi
 			l.recoveryID = "unsaved_" + l.binding
 		}
 	}
-	return w.activity.Add(ctx, w.sessionRef(), interfaces.BackgroundActivity{ID: l.recoveryID, Kind: terminalRecoveryActivityKind, StartedAt: time.Now().UTC()}, 30*time.Minute, 0)
+	return w.activity.Add(ctx, w.sessionRef(), interfaces.BackgroundActivity{ID: l.recoveryID, Kind: interfaces.ActivityKindSandboxTerminalRecovery, StartedAt: time.Now().UTC()}, 30*time.Minute, 0)
 }
 
 // A paused machine still owns its edits. Never infer loss from a transient
@@ -978,7 +980,8 @@ func (w *webWorkspaceTools) clearLostUnsaved(ctx context.Context, l *webLiveSess
 	lost := errors.Is(running, sandbox.ErrNoLiveSessionSandbox)
 	if bound, ok := w.mgr.(webBinding); ok && l.binding != "" {
 		id, found := bound.BoundSandboxID(ctx, w.sid)
-		lost = lost || !found || id != l.binding
+		// A missing result can mean the binding store timed out.
+		lost = lost || (found && id != l.binding)
 	}
 	if !lost {
 		return false
@@ -993,9 +996,47 @@ func (w *webWorkspaceTools) clearLostUnsaved(ctx context.Context, l *webLiveSess
 	return true
 }
 
+// A foreign binding can only be recycled before adding our own activity:
+// the provider's exclusive lock rejects every live lease, including ours.
+// prepareScope still verifies the tree after registration.
+func (w *webWorkspaceTools) recycleBeforeLease(ctx context.Context, l *webLiveSession) error {
+	if l.active != 0 || l.unsaved || w.activity == nil {
+		return nil
+	}
+	if err := w.requireRunning(ctx); err != nil {
+		if errors.Is(err, sandbox.ErrNoLiveSessionSandbox) || errors.Is(err, sandbox.ErrSandboxPaused) {
+			return nil
+		}
+		return err
+	}
+	stat, err := w.SessionFileStore.StatSessionFile(ctx, w.sid, w.layout.Root+"/"+webScopeFile)
+	if sandbox.IsRemoteNotFound(err) || errors.Is(err, os.ErrNotExist) || err == nil && stat == nil {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	marker, err := w.readScope(ctx)
+	if err != nil || marker == workspaceScopeDigest(w.ws.scope) {
+		return err
+	}
+	if _, err := w.ws.manifest(ctx, w.ws.scope, ""); err != nil {
+		return err
+	}
+	if err := w.destroyIdle(ctx, l.binding, marker); err != nil {
+		return errors.Join(ErrWorkspaceConflict, err)
+	}
+	l.binding = ""
+	return nil
+}
+
 func (w *webWorkspaceTools) begin(ctx context.Context) error {
 	l := lockWebSession(w.sid)
 	defer l.release(w.sid)
+	return w.beginLocked(ctx, l)
+}
+
+func (w *webWorkspaceTools) beginLocked(ctx context.Context, l *webLiveSession) error {
 	if w.ws == nil {
 		return ErrWorkspaceUnavailable
 	}
@@ -1014,7 +1055,7 @@ func (w *webWorkspaceTools) begin(ctx context.Context) error {
 		// Recovery may belong to a different replica. Only discard its
 		// lease if the provider confirms that the original binding is gone.
 		for _, item := range items {
-			if item.Kind == terminalRecoveryActivityKind && !l.unsaved {
+			if item.Kind == interfaces.ActivityKindSandboxTerminalRecovery && !l.unsaved {
 				// Merely observing another replica's recovery must not pin
 				// local refs after that replica successfully saves.
 				remote := &webLiveSession{}
@@ -1026,11 +1067,58 @@ func (w *webWorkspaceTools) begin(ctx context.Context) error {
 			return ErrWorkspaceConflict
 		}
 	}
-	return w.join(ctx, l, true)
+	if err := w.recycleBeforeLease(ctx, l); err != nil {
+		return err
+	}
+	// The first local operation acquires the shared lease. Concurrent local
+	// calls share it until the last sync-back has completed.
+	var lease *terminalPresence
+	var err error
+	if l.syncRefs == 0 && w.activity != nil {
+		lease, err = w.registerPresence(ctx, interfaces.ActivityKindSandboxWorkspaceSync, "sync_", 1)
+		if errors.Is(err, interfaces.ErrActivityLimit) {
+			return ErrWorkspaceConflict
+		}
+		if err != nil {
+			return err
+		}
+		go lease.maintain(context.WithoutCancel(ctx), nil)
+		if l.active == 0 {
+			var current []interfaces.BackgroundActivity
+			current, err = w.activity.List(ctx, w.sessionRef())
+			if err == nil && (len(current) != 1 || current[0].ID != lease.id) {
+				err = ErrWorkspaceConflict
+			}
+		}
+	}
+	if err == nil {
+		err = w.join(ctx, l, true)
+	}
+	if err != nil {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		return errors.Join(err, lease.release(cleanup))
+	}
+	if lease != nil {
+		l.syncLease = lease
+	}
+	l.syncRefs++
+	return nil
 }
 
 func (w *webWorkspaceTools) finish(ctx context.Context, err error) error {
-	return w.finishTerminal(ctx, err, nil)
+	l := lockWebSession(w.sid)
+	defer l.release(w.sid)
+	return w.finishSyncLocked(ctx, l, err)
+}
+
+func (w *webWorkspaceTools) finishSyncLocked(ctx context.Context, l *webLiveSession, err error) error {
+	l.syncRefs--
+	var lease *terminalPresence
+	if l.syncRefs == 0 {
+		lease, l.syncLease = l.syncLease, nil
+	}
+	return w.finishLocked(ctx, l, err, lease)
 }
 
 func (w *webWorkspaceTools) finishTerminal(ctx context.Context, denied error, lease *terminalPresence) error {

@@ -1580,3 +1580,16 @@ func TestForkDegradesWhenCheckpointWasTakenWhileBackgroundWorkRan(t *testing.T) 
 	require.Zero(t, port.snapshotCalls)
 	require.Nil(t, sessions.created.ForkBootstrap)
 }
+
+func TestSessionForkCopiesGitCheckpointOnly(t *testing.T) {
+	cp := &types.SandboxCheckpoint{
+		SandboxID: "source", CommitSHA: "git", CommittedAt: time.Now(), BackgroundActive: true,
+		WorkspaceScopeKey: "parent", WorkspaceRevision: "rev", WorkspaceEmpty: true, WorkspaceAgentID: "lead", WorkspaceConfigID: "cfg", WorkspaceConfigTenantID: 7,
+	}
+	original := *cp
+	copies := copyMessagesInto("fork", []*types.Message{{ID: "original", Role: "assistant", SandboxCheckpoint: cp}})
+	got := copies[0].SandboxCheckpoint
+	require.NotSame(t, cp, got)
+	require.Equal(t, &types.SandboxCheckpoint{SandboxID: original.SandboxID, CommitSHA: original.CommitSHA, CommittedAt: original.CommittedAt, BackgroundActive: true}, got)
+	require.Equal(t, original, *cp)
+}

@@ -473,7 +473,21 @@ func (s *SessionRewindService) rewindWorkspace(ctx context.Context, source *type
 	return ctx, ws, nil
 }
 
-func (s *SessionRewindService) restorePersistent(ctx context.Context, ws *SessionWorkspaceService, history []*types.Message) (bool, RewindSkipReason, error) {
+// Only Git checkpoints copied from before the fork predate this session's
+// manifest. A missing snapshot in a later turn is still an error.
+func inheritedGitCheckpoint(source *types.Session, history []*types.Message, cp *types.SandboxCheckpoint) bool {
+	if source == nil || source.ParentSessionID == "" || cp == nil || cp.CommitSHA == "" || cp.WorkspaceScopeKey != "" || hasWorkspaceSnapshot(cp) {
+		return false
+	}
+	for _, msg := range history {
+		if msg != nil && msg.SandboxCheckpoint == cp {
+			return msg.SessionID == source.ID && (source.CreatedAt.IsZero() || !msg.CreatedAt.After(source.CreatedAt))
+		}
+	}
+	return false
+}
+
+func (s *SessionRewindService) restorePersistent(ctx context.Context, ws *SessionWorkspaceService, history []*types.Message, source *types.Session) (bool, RewindSkipReason, error) {
 	sid := ws.scope.SessionID
 	l := lockWebSession(sid)
 	defer l.release(sid)
@@ -497,7 +511,7 @@ func (s *SessionRewindService) restorePersistent(ctx context.Context, ws *Sessio
 			return false, "", ErrRewindNoCheckpoint
 		}
 		target = cp.WorkspaceRevision
-	} else if hasAssistantMessage(history) && head != nil && len(head.Files) > 0 {
+	} else if hasAssistantMessage(history) && head != nil && len(head.Files) > 0 && !inheritedGitCheckpoint(source, history, cp) {
 		return false, "", ErrRewindNoCheckpoint
 	}
 	work, cancel := context.WithTimeout(ctx, workspaceResetTimeout)
@@ -513,6 +527,9 @@ func (s *SessionRewindService) restorePersistent(ctx context.Context, ws *Sessio
 	}
 	if id != "" && cp != nil && cp.CommitSHA != "" && id != cp.SandboxID && !hasWorkspaceSnapshot(cp) {
 		return false, "", ErrRewindSandboxReplaced
+	}
+	if err := ws.VerifyRestore(work, ws.scope, target); err != nil {
+		return false, "", err
 	}
 	if id != "" {
 		if cp != nil && cp.CommitSHA != "" && cp.SandboxID == id {
@@ -560,7 +577,7 @@ func (s *SessionRewindService) resetWorkspaceIfPossible(
 			return false, "", err
 		}
 		if ws != nil {
-			return s.restorePersistent(call, ws, history)
+			return s.restorePersistent(call, ws, history, source)
 		}
 	}
 	if s.sandbox == nil {
