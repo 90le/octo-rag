@@ -339,7 +339,7 @@ func ResolveEffectiveCapabilities(in EffectiveCapabilityInput) EffectiveCapabili
 		res.MemorySearchEnabled = !in.IsMCPEndpoint && in.MemoryAvailable
 		res.KnowledgeScopeEnabled = in.HasKnowledgeScope
 		res.VectorSearchEnabled = in.HasKnowledgeScope && in.HasVectorKB
-		res.GraphSearchEnabled = in.HasKnowledgeScope && in.HasVectorKB && in.HasGraphKB
+		res.GraphSearchEnabled = in.HasKnowledgeScope && in.HasGraphKB
 		res.WikiReadEnabled = in.HasKnowledgeScope && in.HasWikiKB
 		res.WikiWriteEnabled = in.HasKnowledgeScope && in.HasWikiKB && in.HasWritableWikiKB && !in.SharedAgentReadOnly && !in.IsMCPEndpoint
 		res.DocumentReadEnabled = in.HasKnowledgeScope && (in.HasVectorKB || in.HasWikiKB || in.HasOriginalCatalog)

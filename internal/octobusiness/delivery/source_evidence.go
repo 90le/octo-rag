@@ -2,6 +2,8 @@ package delivery
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"strings"
 
@@ -40,7 +42,8 @@ func VerifyIMSourceEvidence(ctx context.Context, db *gorm.DB, check shared.Sourc
 	hasQuality := false
 	if raw := strings.TrimSpace(check.QualityJSON); raw != "" {
 		hasQuality = true
-		if json.Unmarshal([]byte(raw), &quality) != nil || quality.Status == "failed" || quality.Truncated {
+		if len(raw) > shared.QualityTurnMaxBytes || json.Unmarshal([]byte(raw), &quality) != nil ||
+			len(quality.Sources) > shared.QualityTurnMaxSources || quality.Status == "failed" || quality.Truncated {
 			return shared.ErrSourceEvidenceDenied
 		}
 	}
@@ -120,6 +123,9 @@ func VerifyIMSourceEvidence(ctx context.Context, db *gorm.DB, check shared.Sourc
 		return true, nil
 	}
 
+	// Final citations already have a stronger, recursive check above, including
+	// rewritten references. Only skip an identical quality record.
+	checked := make(map[shared.QualitySource]bool)
 	knowledgeRefs := 0
 	for _, ref := range check.References {
 		if ref != nil && isWebSourceReference(ref) {
@@ -131,6 +137,7 @@ func VerifyIMSourceEvidence(ctx context.Context, db *gorm.DB, check shared.Sourc
 			return shared.ErrSourceEvidenceDenied
 		}
 		if ok {
+			checked[shared.ChunkQualitySource(ref)] = true
 			verified++
 		}
 	}
@@ -176,6 +183,15 @@ func VerifyIMSourceEvidence(ctx context.Context, db *gorm.DB, check shared.Sourc
 			if err := db.WithContext(ctx).Where("id = ? AND tenant_id = ?", chunk.KnowledgeID, tenant).First(&doc).Error; err != nil ||
 				doc.TenantID != tenant || !types.IsCurrentReferenceDocument(&doc) || doc.KnowledgeBaseID != source.Library {
 				return shared.ErrSourceEvidenceDenied
+			}
+			if !checked[source] {
+				if source.ContentRevision < 0 || chunk.ContentRevision != source.ContentRevision || chunk.Content == "" || len(source.ContentDigest) != sha256.Size*2 {
+					return shared.ErrSourceEvidenceDenied
+				}
+				sum := sha256.Sum256([]byte(chunk.Content))
+				if hex.EncodeToString(sum[:]) != source.ContentDigest {
+					return shared.ErrSourceEvidenceDenied
+				}
 			}
 			verified++
 		case source.WikiSlug != "":

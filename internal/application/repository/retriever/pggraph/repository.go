@@ -275,6 +275,24 @@ func removeStaleEdges(tx *gorm.DB, ns types.NameSpace, revs map[string]int) erro
 }
 
 func (b graphBatch) write(tx *gorm.DB, ns types.NameSpace, tenant uint64, revs map[string]int) error {
+	links := make(map[string]string, len(b.mentions))
+	if len(b.mentions) > 0 {
+		exists, err := fusionTableExists(tx, "wiki_pages")
+		if err != nil {
+			return err
+		}
+		if exists {
+			if err := lockFusion(tx, ns.KnowledgeBase); err != nil {
+				return err
+			}
+			for key := range b.mentions {
+				links[key] = ""
+			}
+			if err := wikiWinners(tx, tenant, ns.KnowledgeBase, links); err != nil {
+				return err
+			}
+		}
+	}
 	ids := map[string]string{}
 	for key, mentions := range b.mentions {
 		var name, id string
@@ -283,10 +301,10 @@ func (b graphBatch) write(tx *gorm.DB, ns types.NameSpace, tenant uint64, revs m
 				name = m.name
 			}
 		}
-		err := tx.Raw(`INSERT INTO graph_entities(id,tenant_id,knowledge_base_id,name,canonical_name)
- VALUES(?,?,?,?,?) ON CONFLICT (knowledge_base_id,canonical_name)
- DO UPDATE SET updated_at=CURRENT_TIMESTAMP RETURNING id`,
-			uuid.NewString(), tenant, ns.KnowledgeBase, name, key).Row().Scan(&id)
+		err := tx.Raw(`INSERT INTO graph_entities(id,tenant_id,knowledge_base_id,name,canonical_name,wiki_page_id)
+ VALUES(?,?,?,?,?,NULLIF(?,'')) ON CONFLICT (knowledge_base_id,canonical_name)
+ DO UPDATE SET updated_at=CURRENT_TIMESTAMP,wiki_page_id=excluded.wiki_page_id RETURNING id`,
+			uuid.NewString(), tenant, ns.KnowledgeBase, name, key, links[key]).Row().Scan(&id)
 		if err != nil {
 			return err
 		}

@@ -160,7 +160,7 @@ func Confirmation(text string) (id string, cancel bool, ok bool) {
 // QualityTurnMaxBytes and QualityTurnMaxSources keep durable inbox evidence
 // aligned with the bounded model-visible transcript/read budgets. Chunk
 // citations remain verifiable through the assistant message references; Wiki and
-// document-only proofs are kept first-class and overflow fails closed through Truncated.
+// document-only proofs and uncited graph witnesses must survive compaction.
 const (
 	QualityTurnMaxBytes   = 64 << 10
 	QualityTurnMaxSources = 512
@@ -174,6 +174,8 @@ type RetrievalTrace struct {
 	citationsEnabled  bool
 	quality           *QualityTurn
 	wikiRead          []QualitySource
+	graphRead         []QualitySource
+	graphIncomplete   bool
 	documentRead      []QualitySource
 }
 
@@ -328,6 +330,42 @@ func recordWikiQualitySource(sources *[]QualitySource, item QualitySource) {
 	}
 }
 
+// ChunkQualitySource fingerprints the exact chunk view without storing its body.
+func ChunkQualitySource(ref *types.SearchResult) QualitySource {
+	item := QualitySource{Library: ref.KnowledgeBaseID, ChunkID: ref.ID, ContentRevision: ref.ContentRevision}
+	if ref.Content != "" {
+		sum := sha256.Sum256([]byte(ref.Content))
+		item.ContentDigest = hex.EncodeToString(sum[:])
+	}
+	return item
+}
+
+// AddGraphWitnesses retains mandatory evidence even when the final answer
+// does not cite the chunk. A missing or over-budget proof invalidates the turn.
+func (t *RetrievalTrace) AddGraphWitnesses(refs types.References) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(refs) == 0 {
+		t.graphIncomplete = true
+		return
+	}
+	for _, ref := range refs {
+		if ref == nil || ref.ID == "" || ref.KnowledgeID == "" || ref.KnowledgeBaseID == "" || ref.Content == "" || ref.ContentRevision < 0 {
+			t.graphIncomplete = true
+			return
+		}
+		item := ChunkQualitySource(ref)
+		if slices.Contains(t.graphRead, item) {
+			continue
+		}
+		if len(t.graphRead) >= QualityTurnMaxSources {
+			t.graphIncomplete = true
+			return
+		}
+		t.graphRead = append(t.graphRead, item)
+	}
+}
+
 // RecordQualityTurn captures evidence from verified tool results and final citations.
 func RecordQualityTurn(ctx context.Context, refs []*types.SearchResult, failed bool) {
 	trace, ok := RetrievalTraceFromContext(ctx)
@@ -336,7 +374,7 @@ func RecordQualityTurn(ctx context.Context, refs []*types.SearchResult, failed b
 	}
 	trace.mu.Lock()
 	defer trace.mu.Unlock()
-	turn := &QualityTurn{Status: "answered"}
+	turn := &QualityTurn{Status: "answered", Truncated: trace.graphIncomplete, Sources: slices.Clone(trace.graphRead)}
 	switch {
 	case failed:
 		turn.Status = "failed"
@@ -360,13 +398,7 @@ func RecordQualityTurn(ctx context.Context, refs []*types.SearchResult, failed b
 			}
 			continue
 		}
-		item := QualitySource{
-			Library: ref.KnowledgeBaseID, ChunkID: ref.ID, ContentRevision: ref.ContentRevision,
-		}
-		if ref.Content != "" {
-			sum := sha256.Sum256([]byte(ref.Content))
-			item.ContentDigest = hex.EncodeToString(sum[:])
-		}
+		item := ChunkQualitySource(ref)
 		if !slices.Contains(turn.Sources, item) {
 			turn.Sources = append(turn.Sources, item)
 		}
@@ -381,7 +413,7 @@ func RecordQualityTurn(ctx context.Context, refs []*types.SearchResult, failed b
 			turn.Sources = append(turn.Sources, src)
 		}
 	}
-	compactQualityTurn(turn)
+	compactQualityTurn(turn, trace.graphRead)
 	trace.quality = turn
 }
 
@@ -427,14 +459,14 @@ func recordDocumentQualitySource(sources *[]QualitySource, item QualitySource) {
 	*sources = append(*sources, item)
 }
 
-func compactQualityTurn(turn *QualityTurn) {
+func compactQualityTurn(turn *QualityTurn, graphRead []QualitySource) {
 	if turn == nil {
 		return
 	}
 	proof := make([]QualitySource, 0)
 	chunks := make([]QualitySource, 0)
 	for _, source := range turn.Sources {
-		if source.WikiSlug != "" || source.DocumentID != "" {
+		if source.WikiSlug != "" || source.DocumentID != "" || slices.Contains(graphRead, source) {
 			if !slices.Contains(proof, source) {
 				proof = append(proof, source)
 			}
@@ -479,7 +511,7 @@ func EncodedQualityTurn(ctx context.Context) string {
 	if trace.quality == nil {
 		return ""
 	}
-	compactQualityTurn(trace.quality)
+	compactQualityTurn(trace.quality, trace.graphRead)
 	encoded, _ := json.Marshal(trace.quality)
 	return string(encoded)
 }

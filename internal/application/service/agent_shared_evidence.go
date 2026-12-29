@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"slices"
 	"strconv"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
@@ -30,11 +31,15 @@ func rememberSharedEvidence(ctx context.Context, docs map[string]*types.Knowledg
 	if !ok || b == nil || b.Runtime == nil || len(scope.owners) == 0 {
 		return nil
 	}
+	return b.RememberEvidence(ctx, sharedChunkProofs(ctx, scope.owners, docs, chunks))
+}
+
+func sharedChunkProofs(ctx context.Context, owners map[string]uint64, docs map[string]*types.Knowledge, chunks map[string]*types.Chunk) []collaboration.EvidenceVersion {
 	_, scoped := types.IMOriginalsFromContext(ctx)
 	release := evidenceRelease(ctx)
 	var proofs []collaboration.EvidenceVersion
 	for _, c := range chunks {
-		if c == nil || c.TenantID == 0 || scope.owners[c.KnowledgeBaseID] != c.TenantID || c.Content == "" || !c.IsEnabled || c.DeletedAt.Valid {
+		if c == nil || c.TenantID == 0 || owners[c.KnowledgeBaseID] != c.TenantID || c.Content == "" || !c.IsEnabled || c.DeletedAt.Valid {
 			continue
 		}
 		d := docs[c.KnowledgeID]
@@ -44,7 +49,7 @@ func rememberSharedEvidence(ctx context.Context, docs map[string]*types.Knowledg
 		version := evidenceVersion(d, c, sha256.Sum256([]byte(c.Content)))
 		proofs = append(proofs, collaboration.EvidenceVersion{Library: c.KnowledgeBaseID, Document: c.KnowledgeID, Chunk: c.ID, Version: hex.EncodeToString(version[:]), Release: release, Scoped: scoped})
 	}
-	return b.RememberEvidence(ctx, proofs)
+	return proofs
 }
 
 // Re-read the raw rows together. Compare the actual model view (including
@@ -147,22 +152,173 @@ func (h *agentHistoryEvidence) rememberDocumentVersion(
 	}})
 }
 
-// Published Wiki reads enter the same private evidence fence as indexed chunks
-// and physical originals. The recorder re-reads the exact page version and
-// digest, then requires it to remain inside the caller's current search scope
-// and source-document lifecycle before registering it.
-func (h *agentHistoryEvidence) rememberWiki(
-	ctx context.Context, evidence []types.WikiReadEvidence,
-) error {
-	b, _ := collaboration.EvidenceBinding(ctx)
-	if b == nil || b.Runtime == nil || len(evidence) == 0 {
+// FAQ entries store their grants on the chunk, not in document tag relations.
+func (h *agentHistoryEvidence) sharedChunkTags(ctx context.Context, docs map[string]*types.Knowledge) (map[string][]*types.KnowledgeTag, error) {
+	for _, target := range h.targets {
+		if target == nil || (len(target.TagIDs) == 0 && len(target.ScopeTagIDs) == 0) {
+			continue
+		}
+		var ids []string
+		for id, d := range docs {
+			if d != nil && d.Type != types.KnowledgeTypeFAQ {
+				ids = append(ids, id)
+			}
+		}
+		if len(ids) == 0 {
+			return nil, nil
+		}
+		return h.documents.GetKnowledgeTags(ctx, ids)
+	}
+	return nil, nil
+}
+
+// Check one target at a time so grants from unrelated targets cannot be combined.
+func (h *agentHistoryEvidence) permitsSharedChunk(ctx context.Context, ref *types.SearchResult, d *types.Knowledge, c *types.Chunk, tags map[string][]*types.KnowledgeTag) bool {
+	if c == nil || !chatpipeline.PermitsHistoryRef(ctx, h.targets, ref, nil) {
+		return false
+	}
+	isFAQ := d != nil && d.Type == types.KnowledgeTypeFAQ && c.ChunkType == types.ChunkTypeFAQ
+	for _, target := range h.targets {
+		if target == nil || target.TenantID != c.TenantID || target.KnowledgeBaseID != c.KnowledgeBaseID ||
+			(target.Type != types.SearchTargetTypeKnowledgeBase && target.Type != types.SearchTargetTypeKnowledge) {
+			continue
+		}
+		if (target.Type == types.SearchTargetTypeKnowledge || len(target.KnowledgeIDs) > 0) && !slices.Contains(target.KnowledgeIDs, c.KnowledgeID) {
+			continue
+		}
+		if len(target.TagIDs) == 0 && len(target.ScopeTagIDs) == 0 {
+			return true
+		}
+		if isFAQ {
+			if c.TagID != "" && (len(target.TagIDs) == 0 || slices.Contains(target.TagIDs, c.TagID)) &&
+				(len(target.ScopeTagIDs) == 0 || slices.Contains(target.ScopeTagIDs, c.TagID)) {
+				return true
+			}
+			continue
+		}
+		for _, tag := range tags[c.KnowledgeID] {
+			if tag == nil || tag.ID == "" || tag.TenantID != c.TenantID || tag.KnowledgeBaseID != c.KnowledgeBaseID ||
+				(c.TagID != "" && c.TagID != tag.ID) {
+				continue
+			}
+			if slices.Contains(target.TagIDs, tag.ID) || slices.Contains(target.ScopeTagIDs, tag.ID) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (h *agentHistoryEvidence) rememberWikiGraph(ctx context.Context, refs types.References) error {
+	return h.rememberLinkedWiki(ctx, nil, refs)
+}
+
+func (h *agentHistoryEvidence) rememberWiki(ctx context.Context, evidence []types.WikiReadEvidence) error {
+	if len(evidence) == 0 {
 		return nil
 	}
+	return h.rememberLinkedWiki(ctx, evidence, nil)
+}
+
+// A linked page and its exclusive mentions must enter the collaboration
+// store together. All live reads precede the single, retryable store change.
+func (h *agentHistoryEvidence) rememberLinkedWiki(ctx context.Context, wiki []types.WikiReadEvidence, graphRefs types.References) error {
+	b, _ := collaboration.EvidenceBinding(ctx)
+	if b == nil || b.Runtime == nil {
+		return nil
+	}
+	var proofs []collaboration.EvidenceVersion
+	if len(wiki) > 0 {
+		pages, err := h.wikiProofs(ctx, b.Scope.TenantID, wiki)
+		if err != nil {
+			return err
+		}
+		proofs = pages
+	}
+	if len(graphRefs) > 0 || len(wiki) == 0 {
+		chunks, err := h.graphChunkProofs(ctx, b.Scope.TenantID, graphRefs)
+		if err != nil {
+			return err
+		}
+		proofs = append(proofs, chunks...)
+	}
+	return b.RememberEvidence(ctx, proofs)
+}
+
+// Graph edges can come from different documents than the Wiki synthesis.
+func (h *agentHistoryEvidence) graphChunkProofs(ctx context.Context, bindingTenant uint64, refs types.References) ([]collaboration.EvidenceVersion, error) {
+	tenant, _ := types.TenantIDFromContext(ctx)
+	scope, ok := childSearchScopeFromContext(ctx)
+	if !ok || tenant == 0 || tenant != bindingTenant || h.documents == nil || h.chunks == nil || len(refs) == 0 {
+		return nil, collaboration.ErrScope
+	}
+	repo := h.chunks.GetRepository()
+	if repo == nil {
+		return nil, collaboration.ErrScope
+	}
+	byOwner := make(map[uint64][]string)
+	owners := h.targets.GetKBTenantMap()
+	var ids []string
+	for _, ref := range refs {
+		if !chatpipeline.PermitsHistoryRef(ctx, h.targets, ref, nil) {
+			return nil, collaboration.ErrScope
+		}
+		owner := owners[ref.KnowledgeBaseID]
+		if owner == 0 || owner != scope.owners[ref.KnowledgeBaseID] {
+			return nil, collaboration.ErrScope
+		}
+		byOwner[owner] = append(byOwner[owner], ref.ID)
+		ids = append(ids, ref.KnowledgeID)
+	}
+	docs, err := h.documents.GetKnowledgeBatchWithSharedAccess(ctx, tenant, dedupStrings(ids))
+	if err != nil {
+		return nil, err
+	}
+	current := make(map[string]*types.Knowledge)
+	for _, d := range docs {
+		if types.IsCurrentReferenceDocument(d) {
+			current[d.ID] = d
+		}
+	}
+	chunks := make(map[string]*types.Chunk)
+	for owner, ids := range byOwner {
+		rows, err := repo.ListChunksByID(ctx, owner, dedupStrings(ids))
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			if row != nil && row.TenantID == owner {
+				chunks[row.ID] = row
+			}
+		}
+	}
+	tags, err := h.sharedChunkTags(ctx, current)
+	if err != nil {
+		return nil, err
+	}
+	verified := make(map[string]*types.Chunk)
+	for _, ref := range refs {
+		c := chunks[ref.ID]
+		d := current[ref.KnowledgeID]
+		if !types.MatchesReferenceChunk(d, c, ref) || c.TenantID != owners[ref.KnowledgeBaseID] || !h.permitsSharedChunk(ctx, ref, d, c, tags) {
+			return nil, collaboration.ErrScope
+		}
+		verified[c.ID] = c
+	}
+	proofs := sharedChunkProofs(ctx, scope.owners, current, verified)
+	if len(proofs) != len(verified) {
+		return nil, collaboration.ErrScope
+	}
+	return proofs, nil
+}
+
+// Re-read the exact published page version, digest and current source scope.
+func (h *agentHistoryEvidence) wikiProofs(ctx context.Context, bindingTenant uint64, evidence []types.WikiReadEvidence) ([]collaboration.EvidenceVersion, error) {
 	tenant, ok := types.TenantIDFromContext(ctx)
 	scope, scopedTargets := childSearchScopeFromContext(ctx)
-	if !ok || tenant == 0 || tenant != b.Scope.TenantID || !scopedTargets || h.wikiPages == nil ||
+	if !ok || tenant == 0 || tenant != bindingTenant || !scopedTargets || h.wikiPages == nil ||
 		h.documents == nil || len(h.targets) == 0 {
-		return collaboration.ErrScope
+		return nil, collaboration.ErrScope
 	}
 	_, scoped := types.IMOriginalsFromContext(ctx)
 	release := evidenceRelease(ctx)
@@ -170,18 +326,18 @@ func (h *agentHistoryEvidence) rememberWiki(
 	for _, item := range evidence {
 		if item.KnowledgeBaseID == "" || item.Slug == "" || item.Version <= 0 || len(item.ContentDigest) != 64 ||
 			scope.owners[item.KnowledgeBaseID] == 0 {
-			return collaboration.ErrScope
+			return nil, collaboration.ErrScope
 		}
 		proof := collaboration.EvidenceVersion{
 			Library: item.KnowledgeBaseID, WikiSlug: item.Slug, Version: strconv.Itoa(item.Version),
 			Digest: item.ContentDigest, Release: release, Scoped: scoped,
 		}
 		if !h.currentWikiSource(ctx, proof) {
-			return collaboration.ErrScope
+			return nil, collaboration.ErrScope
 		}
 		proofs = append(proofs, proof)
 	}
-	return b.RememberEvidence(ctx, proofs)
+	return proofs, nil
 }
 
 func (h *agentHistoryEvidence) currentWikiSource(
@@ -333,6 +489,10 @@ func (h *agentHistoryEvidence) currentShared(ctx context.Context, refs []collabo
 	if repo == nil {
 		return false
 	}
+	tags, err := h.sharedChunkTags(ctx, current)
+	if err != nil {
+		return false
+	}
 	var rows []*types.Chunk
 	for owner, ids := range byOwner {
 		chunks, err := repo.ListChunksByID(ctx, owner, ids)
@@ -346,11 +506,11 @@ func (h *agentHistoryEvidence) currentShared(ctx context.Context, refs []collabo
 			return false
 		}
 		r, ok := chunks[c.ID]
-		if !ok || !chatpipeline.PermitsHistoryRef(ctx, h.targets, sharedReference(r), c) {
-			return false
-		}
 		d := current[r.Document]
 		ref := sharedReference(r)
+		if !ok || !h.permitsSharedChunk(ctx, ref, d, c, tags) {
+			return false
+		}
 		ref.Content, ref.ContentRevision = c.Content, c.ContentRevision
 		if !types.MatchesReferenceChunk(d, c, ref) {
 			return false

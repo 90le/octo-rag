@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"slices"
 
 	"github.com/Tencent/WeKnora/internal/agent/approval"
 	"github.com/Tencent/WeKnora/internal/agent/operations"
@@ -44,6 +45,16 @@ type ToolRegistrationContext struct {
 	WritableWikiTenants map[string]uint64
 	WebClient           interfaces.WebClient
 	UserAsker           approval.UserAsker
+}
+
+// Member templates already narrow Config.AllowedTools. Apply that same
+// effective list to embedded tool results, including an explicit empty list.
+func (c ToolRegistrationContext) graphWikiAllowed() bool {
+	if c.Config == nil || !c.Capabilities.WikiReadEnabled || !c.Capabilities.GraphSearchEnabled {
+		return false
+	}
+	allowed := tools.EffectiveAllowedTools(c.Config.AllowedTools)
+	return slices.Contains(allowed, tools.ToolWikiReadPage) && slices.Contains(allowed, tools.ToolQueryKnowledgeGraph)
 }
 
 type toolRegistrationSpec struct {
@@ -269,9 +280,19 @@ var builtinToolRegistrationSpecs = []toolRegistrationSpec{
 			if s.chunkService != nil {
 				chunkRepo = s.chunkService.GetRepository()
 			}
-			return tools.NewQueryKnowledgeGraphTool(s.knowledgeBaseService, c.Config.SearchTargets).
+			tool := tools.NewQueryKnowledgeGraphTool(s.knowledgeBaseService, c.Config.SearchTargets).
 				WithKnowledgeScope(s.knowledgeService).
 				WithGraph(s.graphRepo, chunkRepo)
+			if s.graphRepo != nil {
+				history := &agentHistoryEvidence{documents: s.knowledgeService, chunks: s.chunkService, wikiPages: s.wikiPageService, targets: c.Config.SearchTargets}
+				tool.WithGraphEvidenceRecorder(history.rememberWikiGraph)
+				if c.graphWikiAllowed() {
+					tool.WithWikiScope(c.WikiScopes).
+						WithWikiEvidenceRecorder(history.rememberWiki).
+						WithLinkedWikiEvidenceRecorder(history.rememberLinkedWiki)
+				}
+			}
+			return tool
 		},
 	},
 	{
@@ -337,13 +358,18 @@ var builtinToolRegistrationSpecs = []toolRegistrationSpec{
 		Group:    toolGroupWikiRead,
 		Requires: func(c ToolRegistrationContext) bool { return c.Capabilities.WikiReadEnabled },
 		Build: func(s *agentService, c ToolRegistrationContext) types.Tool {
-			readTool := tools.NewWikiReadPageTool(s.wikiPageService, s.knowledgeService, c.WikiScopes, c.WikiRoutes)
+			history := &agentHistoryEvidence{
+				documents: s.knowledgeService, chunks: s.chunkService, wikiPages: s.wikiPageService, targets: c.Config.SearchTargets,
+			}
+			var options []tools.WikiReadOption
+			if c.graphWikiAllowed() && s.graphRepo != nil && s.chunkService != nil && s.knowledgeBaseService != nil {
+				options = append(options,
+					tools.WithWikiGraph(s.graphRepo, s.chunkService.GetRepository(), c.Config.SearchTargets, s.knowledgeBaseService),
+					tools.WithWikiGraphEvidenceRecorder(history.rememberWikiGraph))
+			}
+			readTool := tools.NewWikiReadPageTool(s.wikiPageService, s.knowledgeService, c.WikiScopes, c.WikiRoutes, options...)
 			if s.wikiPageService != nil && s.knowledgeService != nil {
-				history := &agentHistoryEvidence{
-					documents: s.knowledgeService, chunks: s.chunkService,
-					wikiPages: s.wikiPageService, targets: c.Config.SearchTargets,
-				}
-				readTool = tools.WithWikiReadEvidenceRecorder(readTool, history.rememberWiki)
+				return tools.WithWikiReadEvidenceRecorder(readTool, history.rememberWiki)
 			}
 			return readTool
 		},

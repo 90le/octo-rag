@@ -57,7 +57,7 @@ func (r *sourceRegistry) ModelOutput(result *types.ToolResult) string {
 	case "document_info":
 		return r.modelDocumentInfoOutput(result.Data, result.Output)
 	case "graph_query_results":
-		return annotateGraphResult(
+		return r.annotateGraphResult(
 			r.modelKnowledgeOutput("graph", mapsValue(result.Data["results"]), result.Output), result.Data)
 	case "web_search_results":
 		return annotateWebSearchNotes(
@@ -314,24 +314,81 @@ func matchAddsToContent(match, content string) bool {
 	return excerpt != "" && !strings.Contains(content, excerpt)
 }
 
-// annotateGraphResult adds the graph relations, any per-knowledge-base
-// failures, and any cap the graph tool hit to a graph query's chunk view. The
-// first two lived only in Output, which the model never sees once there are
-// chunk rows to render; the same goes for a truncated relation list, which
-// without a marker reads as the entity's whole neighbourhood.
-func annotateGraphResult(output string, data map[string]interface{}) string {
+// graphWikiPages handles both live tool results and JSON-decoded rows.
+func graphWikiPages(value interface{}) []types.GraphWikiPageLink {
+	if pages, ok := value.([]types.GraphWikiPageLink); ok {
+		return pages
+	}
+	var pages []types.GraphWikiPageLink
+	for _, row := range mapsValue(value) {
+		pages = append(pages, types.GraphWikiPageLink{
+			KnowledgeBaseID: stringValue(row, "knowledge_base_id"),
+			Slug:            stringValue(row, "slug"),
+			Title:           stringValue(row, "title"),
+			PageType:        stringValue(row, "page_type"),
+			Summary:         stringValue(row, "summary"),
+			MatchedEntities: stringSliceValue(row["matched_entities"]),
+		})
+	}
+	return pages
+}
+
+// annotateGraphResult restores relations, linked pages, failures and caps
+// when the model's chunk view replaces the original tool output.
+func (r *sourceRegistry) annotateGraphResult(output string, data map[string]interface{}) string {
 	relations := mapsValue(data["relations"])
+	wikiPages := graphWikiPages(data["linked_wiki_pages"])
+	graphUnavailable := boolValue(data, "graph_unavailable")
+	graphNotQueried := boolValue(data, "graph_not_queried")
+	wikiFailed := boolValue(data, "linked_wiki_pages_failed")
+	wikiTruncated := boolValue(data, "linked_wiki_pages_truncated")
 	failures := stringSliceValue(data["errors"])
 	truncation := graphTruncationNote(data, len(relations))
-	if (len(relations) == 0 && len(failures) == 0 && truncation == "") ||
-		!strings.HasSuffix(output, "</retrieval>") {
+	if len(relations) == 0 && len(wikiPages) == 0 && !graphUnavailable && !graphNotQueried && !wikiFailed && !wikiTruncated && len(failures) == 0 && truncation == "" {
 		return output
 	}
+	if !strings.HasSuffix(output, "</retrieval>") {
+		if !graphNotQueried || graphUnavailable {
+			return output
+		}
+		// No passage means the renderer returned the human-readable fallback.
+		// Build the same model notice and error block without inventing a hit.
+		output = "<retrieval type=\"knowledge\" mode=\"graph\">\n</retrieval>"
+	}
 	var b strings.Builder
+	if graphUnavailable {
+		b.WriteString("  <graph_unavailable>The knowledge graph backend is unavailable; any passages shown come from text search only and graph relations were not queried.</graph_unavailable>\n")
+	} else if graphNotQueried {
+		b.WriteString("  <graph_not_queried>The knowledge graph was not queried because no searchable entity terms were extracted or no authorized graph scope applied; any passages shown come from text search only. Retry with a specific entity name.</graph_not_queried>\n")
+	}
 	for _, rel := range relations {
 		fmt.Fprintf(&b, "  <relation source=\"%s\" type=\"%s\" target=\"%s\" />\n",
 			escapeAttr(stringValue(rel, "source")), escapeAttr(stringValue(rel, "type")),
 			escapeAttr(stringValue(rel, "target")))
+	}
+	for _, page := range wikiPages {
+		if page.Slug == "" {
+			continue
+		}
+		fmt.Fprintf(&b, `  <linked_wiki_page slug="%s" title="%s" page_type="%s"`,
+			escapeAttr(page.Slug), escapeAttr(page.Title), escapeAttr(page.PageType))
+		if handle := r.RegisterKnowledgeBase(page.KnowledgeBaseID); handle != "" {
+			fmt.Fprintf(&b, ` kb="%s"`, escapeAttr(handle))
+		}
+		if names := strings.Join(page.MatchedEntities, ", "); names != "" {
+			fmt.Fprintf(&b, ` matched_entities="%s"`, escapeAttr(names))
+		}
+		if page.Summary == "" {
+			b.WriteString(" />\n")
+		} else {
+			fmt.Fprintf(&b, ">%s</linked_wiki_page>\n", escapeText(page.Summary))
+		}
+	}
+	if wikiFailed {
+		b.WriteString("  <linked_wiki_pages_failed>Linked Wiki page lookup or verification failed. Results may be incomplete.</linked_wiki_pages_failed>\n")
+	}
+	if wikiTruncated {
+		b.WriteString("  <linked_wiki_pages_truncated>Only the first 5 linked Wiki pages are shown.</linked_wiki_pages_truncated>\n")
 	}
 	for _, failure := range failures {
 		fmt.Fprintf(&b, "  <error>%s</error>\n", escapeText(failure))
@@ -351,11 +408,15 @@ func graphTruncationNote(data map[string]interface{}, shownRelations int) string
 	fetchedChunks := totalChunks - intValue(data, "graph_chunks_omitted")
 	totalTerms := intValue(data, "query_terms_total")
 	validationLimited := boolValue(data, "graph_validation_truncated")
-	if !validationLimited && totalRelations <= shownRelations && totalChunks <= fetchedChunks && totalTerms <= 0 {
+	backendTruncated := boolValue(data, "graph_backend_truncated")
+	if !validationLimited && !backendTruncated && totalRelations <= shownRelations && totalChunks <= fetchedChunks && totalTerms <= 0 {
 		return ""
 	}
 	var b strings.Builder
 	b.WriteString("  <graph_truncated")
+	if backendTruncated {
+		b.WriteString(` backend_truncated="true"`)
+	}
 	if validationLimited {
 		fmt.Fprintf(&b, " validation_stopped=\"true\" candidates_validated_total=\"%d\" validation_limit_per_kb=\"%d\"",
 			intValue(data, "graph_candidates_validated_total"), intValue(data, "graph_validation_limit_per_kb"))
@@ -395,7 +456,11 @@ func graphTruncationNote(data map[string]interface{}, shownRelations int) string
 		b.WriteString("and some words of the query were never matched against entity names, ")
 	}
 	b.WriteString("so a relation may be absent only because it was dropped. Narrow the query to a single entity " +
-		"name before concluding that a relation does not exist.</graph_truncated>\n")
+		"name before concluding that a relation does not exist.")
+	if backendTruncated {
+		b.WriteString(" The graph backend hit its candidate cap, so additional matching entities, relations, or linked Wiki pages may have been omitted before display.")
+	}
+	b.WriteString("</graph_truncated>\n")
 	return b.String()
 }
 

@@ -81,7 +81,7 @@ func TestQueryGraphScopesBeforeTraversal(t *testing.T) {
 			repo := &stubGraphRepo{}
 			tool := NewQueryKnowledgeGraphTool(nil, tc.targets)
 			tool.graphRepo = repo
-			_, err := tool.queryGraph(t.Context(), "kb", []string{"Secret"})
+			_, err := tool.queryGraph(t.Context(), &types.KnowledgeBase{ID: "kb"}, []string{"Secret"})
 			require.NoError(t, err)
 			require.Equal(t, tc.called, repo.terms != nil)
 			require.Equal(t, tc.restricted, repo.scope.Restricted)
@@ -332,4 +332,54 @@ func TestRelationsBackedByRejectsMissingOrForeignEndpointIdentities(t *testing.T
 	got := relationsBackedBy(graph, []*types.SearchResult{nil, {ID: "c-a"}})
 	require.Len(t, got, 1)
 	assert.Same(t, graph.Relation[0], got[0])
+}
+
+func TestQueryKnowledgeGraphWikiFusion(t *testing.T) {
+	repo, chunks, docs, bases := fusionTools()
+	docs.documents["other"] = &types.Knowledge{ID: "other", TenantID: 1, KnowledgeBaseID: "kb-1", EnableStatus: "enabled"}
+	repo.graph.Node = append(repo.graph.Node, &types.GraphNode{ID: "unchecked", Chunks: []string{"missing"}})
+	valid := types.GraphWikiPageLink{
+		PageID: "p", Version: 1, Content: "Wiki content", TenantID: 1, KnowledgeBaseID: "kb-1", Status: "published",
+		Slug: "acme", Title: "Acme", PageType: "entity", Summary: "verified", SourceRefs: types.StringArray{"doc|secret provenance"},
+	}
+	draft, foreign, index, unrelated := valid, valid, valid, valid
+	draft.Status, draft.Title = "draft", "hidden draft"
+	foreign.TenantID, foreign.Title = 2, "hidden foreign"
+	index.Slug, index.Title = "index", "hidden index"
+	unrelated.SourceRefs, unrelated.Title = types.StringArray{"other"}, "hidden unrelated"
+	repo.pages = []types.GraphWikiPageLink{draft, foreign, index, unrelated, valid}
+	for _, tc := range graphEvidenceScopes()[1:3] {
+		t.Run(tc.name, func(t *testing.T) {
+			tool := NewQueryKnowledgeGraphTool(bases, tc.targets).WithGraph(repo, chunks).WithKnowledgeScope(docs)
+			check := func(want bool) {
+				t.Helper()
+				repo.uids = nil
+				result, err := tool.Execute(t.Context(), json.RawMessage(`{"knowledge_base_ids":["kb-1"],"query":"Acme"}`))
+				require.NoError(t, err)
+				require.True(t, result.Success)
+				require.NotContains(t, result.Output, "hidden")
+				require.NotContains(t, result.Output, "secret provenance")
+				if want {
+					require.ElementsMatch(t, []string{"acme-doc", "city-doc"}, repo.uids)
+					require.True(t, repo.scope.Restricted)
+					require.Contains(t, result.Output, "=== Linked Wiki Pages ===")
+					require.Contains(t, result.Output, "[[acme|Acme]] (entity) — verified")
+					require.Len(t, result.Data["linked_wiki_pages"], 1)
+				} else {
+					require.Empty(t, repo.uids)
+					require.NotContains(t, result.Data, "linked_wiki_pages")
+					require.NotContains(t, result.Output, "Linked Wiki Pages")
+				}
+			}
+			check(false)
+			tool.WithWikiScope(NewWikiScopesFromSearchTargets(tc.targets, []string{"kb-1"}))
+			check(true)
+			bases.kb.IndexingStrategy.WikiEnabled = false
+			check(false)
+			bases.kb.IndexingStrategy.WikiEnabled = true
+			chunks.chunks["chunk"].IsEnabled = false
+			check(false)
+			chunks.chunks["chunk"].IsEnabled = true
+		})
+	}
 }
