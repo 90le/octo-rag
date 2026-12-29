@@ -403,10 +403,12 @@ func formatSkillsMetadata(skillsMetadata []*skills.SkillMetadata, shellExecEnabl
 	return b.String()
 }
 
-// IMProjectGuidance is attached to the write tool only for an active IM project.
-const IMProjectGuidance = "Keep working files for future edits in /workspace/project. " +
-	"Files there persist automatically across turns in this conversation. " +
-	"Copy finished deliverables to /workspace/output for download."
+// IMProjectWorkingGuidance is independent of output collection.
+const IMProjectWorkingGuidance = "Keep working files for future edits in /workspace/project. " +
+	"Files there persist automatically across turns in this conversation."
+
+// IMProjectGuidance additionally describes an enabled output collector.
+const IMProjectGuidance = IMProjectWorkingGuidance + " Copy finished deliverables to /workspace/output for download."
 
 // formatToolGuidance uses the actual registry, so disabled capabilities never
 // leak into the runtime instructions. Mechanics and limits live in tool schemas.
@@ -415,12 +417,16 @@ func formatToolGuidance(names []string) string {
 }
 
 func formatToolGuidanceForMode(names []string, skillInstallMode bool, layout sandbox.WorkspaceLayout) string {
-	return formatToolGuidanceWithOptions(names, skillInstallMode, layout, false)
+	return formatToolGuidanceWithOptions(names, skillInstallMode, &BuildSystemPromptOptions{WorkspaceLayout: layout})
 }
 
 func formatToolGuidanceWithOptions(
-	names []string, skillInstallMode bool, layout sandbox.WorkspaceLayout, originalCatalogEnabled bool,
+	names []string, skillInstallMode bool, options *BuildSystemPromptOptions,
 ) string {
+	if options == nil {
+		options = &BuildSystemPromptOptions{}
+	}
+	layout, originalCatalogEnabled := options.WorkspaceLayout, options.OriginalCatalogEnabled
 	if len(names) == 0 {
 		return ""
 	}
@@ -448,7 +454,25 @@ func formatToolGuidanceWithOptions(
 			"In older instructions, translate read_skill(skill_name, file_path) to " +
 			"read_file(path=skill://<name>/<file_path or SKILL.md>) and read_sandbox_file to read_file.\n")
 	}
-	if !skillInstallMode && (has("shell_exec") || has("write_sandbox_file")) {
+	if !skillInstallMode && !layout.IsHost() && (options.IMEphemeralWorkspace || options.IMProjectActive) {
+		b.WriteString("Session workspace: /workspace is cleared after this turn, including installed packages. Preserve uploaded originals in /workspace/input. ")
+		if options.IMProjectActive {
+			b.WriteString("/workspace/project persists across turns in this conversation. Keep editable working files there. ")
+			if options.IMOutputCollectActive {
+				b.WriteString("Deliverables in /workspace/output are collected for download and automatically archived into /workspace/project when eligible. " +
+					"A separately edited working copy takes priority. ")
+			}
+		} else if options.IMOutputCollectActive {
+			b.WriteString("Put finished deliverables in /workspace/output for download. ")
+		}
+		if options.IMArtifactReadActive && has("read_file") {
+			b.WriteString(`Read earlier saved session files, if available, with read_file(path="sandbox:<filename>"). `)
+			if has("list_session_artifacts") {
+				b.WriteString("Inspect list_session_artifacts and use the exact read_path for duplicate names. ")
+			}
+		}
+		b.WriteString("\n")
+	} else if !skillInstallMode && (has("shell_exec") || has("write_sandbox_file")) {
 		if layout.IsHost() {
 			// A host root is a directory the user picked. PromptSafePath
 			// refuses names carrying newlines or markup rather than
@@ -580,15 +604,19 @@ func renderPromptPlaceholdersWithStatus(
 
 // BuildSystemPromptOptions contains optional parameters for BuildSystemPrompt
 type BuildSystemPromptOptions struct {
-	SelectedTools    []string // Actual registered tools for this turn, after capability filtering
-	SkillsMetadata   []*skills.SkillMetadata
-	ShellExecEnabled bool
-	SkillInstallMode bool
-	Language         string         // User language name for {{language}} placeholder (e.g. "Chinese (Simplified)")
-	Config           *config.Config // Config for reading prompt templates; nil leaves the default base empty
-	MemoryPrompt     string
-	ProtocolPrompt   string
-	WorkspaceLayout  sandbox.WorkspaceLayout
+	SelectedTools         []string // Actual registered tools for this turn, after capability filtering
+	SkillsMetadata        []*skills.SkillMetadata
+	ShellExecEnabled      bool
+	SkillInstallMode      bool
+	Language              string         // User language name for {{language}} placeholder (e.g. "Chinese (Simplified)")
+	Config                *config.Config // Config for reading prompt templates; nil leaves the default base empty
+	MemoryPrompt          string
+	ProtocolPrompt        string
+	WorkspaceLayout       sandbox.WorkspaceLayout
+	IMEphemeralWorkspace  bool
+	IMProjectActive       bool
+	IMArtifactReadActive  bool
+	IMOutputCollectActive bool
 	// OriginalCatalogEnabled is true only when this turn holds a live, validated
 	// knowledge original catalog and both list_documents(original) and deliver_artifact
 	// are authorized for KB original delivery.
@@ -696,12 +724,6 @@ func BuildSystemPromptSections(
 			)
 		}
 	}
-	var layout sandbox.WorkspaceLayout
-	originalCatalogEnabled := false
-	if options != nil {
-		layout = options.WorkspaceLayout
-		originalCatalogEnabled = options.OriginalCatalogEnabled
-	}
 	sources := formatGroundingGuidance(names)
 	if skillInstallMode {
 		sources = "Installation verification: inspect the supplied skill and dependency " +
@@ -710,7 +732,7 @@ func BuildSystemPromptSections(
 			"as part of installation."
 	}
 	sections = append(sections, SystemPromptSection{"sources", sources},
-		SystemPromptSection{"tools", formatToolGuidanceWithOptions(names, skillInstallMode, layout, originalCatalogEnabled)},
+		SystemPromptSection{"tools", formatToolGuidanceWithOptions(names, skillInstallMode, options)},
 		SystemPromptSection{"output", types.SourcedAnswerOutputPrompt})
 	if options != nil {
 		if !skillInstallMode && slices.Contains(names, "read_file") && len(options.SkillsMetadata) > 0 {

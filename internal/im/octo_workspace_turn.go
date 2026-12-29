@@ -3,6 +3,8 @@ package im
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"mime"
 	"path"
@@ -12,8 +14,12 @@ import (
 
 	appservice "github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/event"
+	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
+	persistent "github.com/Tencent/WeKnora/internal/workspace"
 	"github.com/google/uuid"
+	"golang.org/x/text/cases"
 )
 
 type imProjectOutputStage struct {
@@ -94,11 +100,11 @@ func WithIMProjectTurnRequest(ctx context.Context) context.Context {
 
 func imProjectTurnWanted(ctx context.Context) bool {
 	st := imTurnStateFromContext(ctx)
-	if st != nil && st.projectTurnRequested {
-		return true
-	}
 	if st != nil && st.prohibitPersistence {
 		return false
+	}
+	if st != nil && st.projectTurnRequested {
+		return true
 	}
 	if st == nil || !st.hasProhibitPersistence {
 		if p, ok := resolveOctoBusinessPortFromContext(ctx).PrincipalFromContext(ctx); ok && types.ExplicitlyProhibitsPersistence(p.MessageText) {
@@ -478,6 +484,10 @@ func (s *Service) finishIMProjectTurn(
 			},
 		})
 	}
+	var mirrored map[string]string
+	if st := imTurnStateFromContext(ctx); allowOutputs && stage != nil && st != nil && !st.prohibitPersistence && projectPlanCurrent(ctx, msg, plan) {
+		mirrored = mirrorIMProjectOutputs(ctx, turn, texts, files)
+	}
 	manifest, changed, finishErr := turn.Finish(ctx)
 	stopUnconfirmed := false
 	if finishErr != nil {
@@ -548,7 +558,7 @@ func (s *Service) finishIMProjectTurn(
 		}
 		if len(artifacts) > 0 {
 			if autoDelivery {
-				ctx, answer = s.deliverIMProjectOutputs(ctx, turn, msg, manifest, artifacts, partial, answer, plan)
+				ctx, answer = s.deliverIMProjectOutputs(ctx, turn, msg, manifest, artifacts, partial, answer, plan, mirrored)
 			} else {
 				answer = savedOutputAnswer(ctx, msg, partial)
 			}
@@ -598,14 +608,56 @@ func imProjectAutoDeliveryAllowed(ctx context.Context, stopUnconfirmed bool) boo
 	return ok && principal.AllowFileDelivery && !types.ExplicitlyProhibitsFileDelivery(principal.MessageText)
 }
 
+type imProjectOutputMirror interface {
+	MirrorOutput(context.Context, string, []byte) error
+	BindMirroredDelivery(context.Context, string, string, int, types.MessageArtifact) error
+}
+
+func mirrorIMProjectOutputs(ctx context.Context, turn appservice.IMProjectTurnSession, texts []OctoReportArtifact, files []appservice.StagedIMArtifact) map[string]string {
+	mirror, ok := turn.(imProjectOutputMirror)
+	if !ok {
+		return nil
+	}
+	key := cases.Fold().String
+	counts := map[string]int{}
+	for _, text := range texts {
+		counts[key(text.Name)]++
+	}
+	for _, file := range files {
+		counts[key(file.FileName)]++
+	}
+	mirrored := map[string]string{}
+	save := func(name string, data []byte) {
+		if counts[key(name)] != 1 || !persistent.IsSafePersistentPath(name) || strings.Contains(name, "/") ||
+			len(data) == 0 || len(data) > sandbox.IMMaxProjectFileBytes {
+			logger.Warnf(ctx, "[IM] skipped ineligible or ambiguous project output")
+			return
+		}
+		if err := mirror.MirrorOutput(ctx, name, data); err != nil {
+			logger.Warnf(ctx, "[IM] project output not archived; preserving existing work and separate delivery")
+			return
+		}
+		hash := sha256.Sum256(data)
+		mirrored[name] = hex.EncodeToString(hash[:])
+	}
+	for _, text := range texts {
+		save(text.Name, []byte(text.Content))
+	}
+	for _, file := range files {
+		save(file.FileName, file.Data)
+	}
+	return mirrored
+}
+
 func imProjectRevisionMember(
-	manifest *appservice.WorkspaceManifest, messageID string, artifact types.MessageArtifact,
+	manifest *appservice.WorkspaceManifest, messageID string, artifact types.MessageArtifact, mirrored map[string]string,
 ) bool {
 	if manifest == nil || manifest.RevisionID == "" || manifest.TurnID != messageID {
 		return false
 	}
 	for _, file := range manifest.Files {
-		if file.Resource == artifact.URL && file.SHA256 == artifact.ContentHash && file.Size == artifact.FileSize {
+		exactCopy := file.Path == artifact.FileName && file.SHA256 != "" && mirrored[file.Path] == file.SHA256
+		if (file.Resource == artifact.URL || exactCopy) && file.SHA256 == artifact.ContentHash && file.Size == artifact.FileSize {
 			return true
 		}
 	}
@@ -681,6 +733,7 @@ func (s *Service) deliverIMProjectOutputs(
 	partial bool,
 	answer string,
 	plan *teamPlan,
+	mirrored map[string]string,
 ) (context.Context, string) {
 	st := imTurnStateFromContext(ctx)
 	var binding *octoExecutionBinding
@@ -705,10 +758,15 @@ func (s *Service) deliverIMProjectOutputs(
 	}
 	if revisionID != "" {
 		for index, artifact := range artifacts {
-			if !imProjectRevisionMember(manifest, msg.ID, artifact) {
+			var err error
+			if imProjectRevisionMember(manifest, msg.ID, artifact, nil) {
+				err = turn.BindDelivery(ctx, revisionID, msg.ID, index, artifact.ContentHash)
+			} else if imProjectRevisionMember(manifest, msg.ID, artifact, mirrored) {
+				err = turn.(imProjectOutputMirror).BindMirroredDelivery(ctx, revisionID, msg.ID, index, artifact)
+			} else {
 				continue
 			}
-			if err := turn.BindDelivery(ctx, revisionID, msg.ID, index, artifact.ContentHash); err != nil {
+			if err != nil {
 				return s.blockIMProjectOutputDelivery(ctx, binding, msg, artifacts, partial, answer,
 					"项目已保存，但成品与当前修订的交付关联未确认，未发送附件。")
 			}

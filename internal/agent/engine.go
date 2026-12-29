@@ -225,6 +225,14 @@ type knowledgeOriginalCapable interface {
 	SupportsKnowledgeOriginals() bool
 }
 
+type activeIMProjectPromptKey struct{}
+
+// WithActiveIMProject marks a successfully opened turn. A grant alone does
+// not imply that a project was actually reserved and restored.
+func WithActiveIMProject(ctx context.Context, barrier *types.IMSandboxTurnBarrier) context.Context {
+	return context.WithValue(ctx, activeIMProjectPromptKey{}, barrier)
+}
+
 func (e *AgentEngine) systemPromptOptions(ctx context.Context) *BuildSystemPromptOptions {
 	opts := &BuildSystemPromptOptions{
 		Language:         types.LanguageNameFromContext(ctx),
@@ -233,6 +241,13 @@ func (e *AgentEngine) systemPromptOptions(ctx context.Context) *BuildSystemPromp
 		MemoryPrompt:     e.memoryPrompt,
 		ProtocolPrompt:   e.modelContext.ProtocolPrompt(),
 		WorkspaceLayout:  e.workspaceLayout,
+	}
+	if grant, ok := types.IMSandboxGrantFromContext(ctx); ok {
+		opts.IMEphemeralWorkspace = true
+		opts.IMArtifactReadActive = grant.AllowFileDelivery
+		opts.IMOutputCollectActive = grant.AllowFileDelivery && (grant.AllowShell || grant.AllowSkills)
+		opts.IMProjectActive = grant.AllowProject && grant.SessionID == e.sessionID &&
+			grant.TurnBarrier != nil && ctx.Value(activeIMProjectPromptKey{}) == grant.TurnBarrier
 	}
 	if e.skillsManager != nil && e.skillsManager.IsEnabled() {
 		opts.SkillsMetadata = e.skillsManager.GetAllMetadata()
