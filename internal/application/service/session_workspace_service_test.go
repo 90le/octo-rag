@@ -23,6 +23,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm/logger"
 )
 
 func TestSessionWorkspaceWebVersionsCAS(t *testing.T) {
@@ -1627,4 +1628,264 @@ func TestSessionWorkspaceDirectDrainDeadline(t *testing.T) {
 	require.Error(t, turn.grant.TurnBarrier.WorkerStop().Err())
 	require.Zero(t, b.starts.Load())
 	assertNoProjectRevision(t, f)
+}
+
+func TestSessionWorkspaceAbortInterruptsDirectDrain(t *testing.T) {
+	f := newIMWorkspaceTestFixture(t)
+	a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
+	ctx, turn, _, _ := openContinuityTurn(withIMSandboxFreshTurn(a.ctx, true), t, f, 1, "report.md")
+	require.NoError(t, turn.guard.WriteWorkingProjectFile(ctx, a.session, projectRoot+"/report.md", []byte("draft"), ""))
+	entered, release := make(chan struct{}), make(chan struct{})
+	opDone := make(chan error, 1)
+	go func() {
+		_, err := turn.direct.withDirect(ctx, a.session, func(context.Context, *directWorkspaceOp) error {
+			close(entered)
+			<-release
+			return nil
+		})
+		opDone <- err
+	}()
+	select {
+	case <-entered:
+	case err := <-opDone:
+		t.Fatalf("operation rejected: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("operation stalled")
+	}
+	finished := make(chan error, 1)
+	go func() {
+		m, changed, err := turn.Finish(ctx)
+		if m != nil || changed {
+			err = fmt.Errorf("unexpected commit")
+		}
+		finished <- err
+	}()
+	select {
+	case <-turn.grant.TurnBarrier.WorkerStop().Done():
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("finish never sealed")
+	}
+	deadline, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	aborted := make(chan error, 1)
+	start := time.Now()
+	go func() { aborted <- turn.Abort(deadline) }()
+	select {
+	case err := <-aborted:
+		t.Logf("abort latency %s", time.Since(start))
+		if err != nil {
+			t.Errorf("abort failed: %v", err)
+		}
+	case <-time.After(200 * time.Millisecond):
+		close(release)
+		t.Fatalf("abort waited for the blocked operation (op %v, finish %v, abort %v)", <-opDone, <-finished, <-aborted)
+	}
+	select {
+	case err := <-finished:
+		close(release)
+		require.ErrorIs(t, err, ErrWorkspaceConflict)
+	case <-time.After(time.Second):
+		close(release)
+		t.Fatal("abort did not wake finish")
+	}
+	require.Error(t, <-opDone)
+	var row workspaceWrite
+	require.NoError(t, turn.turn.write.query(f.db).Take(&row).Error)
+	require.Equal(t, "aborted", row.State)
+	assertNoProjectRevision(t, f)
+}
+
+func TestSessionWorkspaceRawContextCannotStart(t *testing.T) {
+	f := newIMWorkspaceTestFixture(t)
+	a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
+	g, _ := types.IMSandboxGrantFromContext(a.ctx)
+	g.AllowShell = true
+	ctx, turn, b, restores := openContinuityTurn(withIMSandboxFreshTurn(types.WithIMSandboxGrant(a.ctx, g), true), t, f, 1, "report.md")
+	turn.guard.backend = &sessionShellBackend{b}
+	require.NoError(t, turn.guard.WriteWorkingProjectFile(ctx, a.session, projectRoot+"/report.md", []byte("second"), ""))
+	lookups := 0
+	ensure := b.ensureFn
+	b.ensureFn = func(ctx context.Context, sid string, create bool) (string, error) {
+		lookups++
+		return ensure(ctx, sid, create)
+	}
+	raw := turn.renewCtx
+	require.Nil(t, sessionFiles(raw))
+	foreign := turn.grant
+	foreign.TurnBarrier = types.NewIMSandboxTurnBarrier()
+	for _, call := range []context.Context{raw, types.WithIMSandboxGrant(ctx, foreign)} {
+		_, err := turn.guard.ExecShellCommand(call, a.session, "example", "/workspace", time.Second, nil)
+		require.ErrorIs(t, err, types.ErrIMSandboxDenied)
+	}
+	_, bound := turn.grant.TurnBarrier.ProjectSandboxID()
+	require.False(t, bound)
+	require.Zero(t, lookups)
+	require.Zero(t, b.starts.Load())
+	require.Zero(t, *restores)
+	_, err := turn.guard.ExecShellCommand(ctx, a.session, "example", "/workspace", time.Second, nil)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, b.starts.Load())
+	require.Equal(t, 1, *restores)
+	m, changed, err := turn.Finish(ctx)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Equal(t, digestOf("shell"), m.Files[0].SHA256)
+}
+
+func TestSessionWorkspaceRecreateRenamedPath(t *testing.T) {
+	for _, mode := range []string{"standalone", "direct", "hybrid"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newIMWorkspaceTestFixture(t)
+			a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
+			g, _ := types.IMSandboxGrantFromContext(a.ctx)
+			g.AllowShell = true
+			ctx := types.WithIMSandboxGrant(a.ctx, g)
+			s, scope, err := OpenSessionWorkspace(ctx, f.db, f.files, nil)
+			require.NoError(t, err)
+			first, err := s.WriteFile(ctx, scope, SessionWorkspaceWriteRequest{RelPath: "a.md", Data: []byte("second")})
+			require.NoError(t, err)
+			id := imProjectNewFileID(scope, "a.md")
+			rename, err := s.store.BeginTurn(ctx, scope, workspaceRequest(first.RevisionID, 0), workingFence, nil)
+			require.NoError(t, err)
+			_, err = rename.Save(ctx, []WorkspaceDelta{{FileID: id, Kind: "file", Path: "b.md", Size: first.Size, SHA256: first.SHA256}})
+			require.NoError(t, err)
+			if mode == "standalone" {
+				_, err = s.WriteFile(ctx, scope, SessionWorkspaceWriteRequest{RelPath: "a.md", Data: []byte("new"), CreateOnly: true})
+				require.NoError(t, err)
+			} else {
+				call, turn, b, _ := openContinuityTurn(withIMSandboxFreshTurn(ctx, true), t, f, 1, "b.md")
+				if mode == "direct" {
+					require.NoError(t, turn.guard.WriteWorkingProjectFile(call, a.session, projectRoot+"/a.md", []byte("new"), ""))
+				} else {
+					turn.guard.backend = &sessionShellBackend{b}
+					_, err = turn.guard.ExecShellCommand(call, a.session, "example", "/workspace", time.Second, nil)
+					require.NoError(t, err)
+					b.inspectFn = func(context.Context, string, string) (sandbox.IMProjectSnapshot, error) {
+						return sandbox.IMProjectSnapshot{Present: true, TotalBytes: 9, Files: []sandbox.IMProjectFile{
+							{Path: "a.md", Size: 3, SHA256: digestOf("new")}, {Path: "b.md", Size: 6, SHA256: first.SHA256},
+						}}, nil
+					}
+					b.readFn = func(context.Context, string, string, string, string, int64, int64) ([]byte, error) {
+						return []byte("new"), nil
+					}
+				}
+				_, changed, err := turn.Finish(call)
+				require.NoError(t, err)
+				require.True(t, changed)
+			}
+			head, err := s.store.Head(ctx, scope)
+			require.NoError(t, err)
+			require.Len(t, head.Files, 2)
+			old, ok := projectFile(head, "b.md")
+			require.True(t, ok)
+			require.Equal(t, id, old.FileID)
+			created, ok := projectFile(head, "a.md")
+			require.True(t, ok)
+			require.NotEqual(t, id, created.FileID)
+			for path, body := range map[string]string{"a.md": "new", "b.md": "second"} {
+				read, err := s.ReadFile(ctx, scope, path, 16)
+				require.NoError(t, err)
+				require.Equal(t, body, string(read.Data))
+			}
+		})
+	}
+}
+
+type workspaceSQLCounter struct {
+	logger.Interface
+	queries atomic.Int64
+}
+
+func (c *workspaceSQLCounter) Trace(_ context.Context, _ time.Time, _ func() (string, int64), _ error) {
+	c.queries.Add(1)
+}
+
+func TestSessionWorkspaceVersionQueryBudget(t *testing.T) {
+	f := newIMWorkspaceTestFixture(t)
+	a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
+	ctx := a.ctx
+	require.NoError(t, f.db.Create(&types.KnowledgeBase{ID: "kb", TenantID: 7, Name: "sample"}).Error)
+	require.NoError(t, f.db.Create(&types.Knowledge{ID: "doc", TenantID: 7, KnowledgeBaseID: "kb", Type: "file", EnableStatus: "enabled"}).Error)
+	s, scope, err := OpenSessionWorkspace(ctx, f.db, f.files, nil)
+	require.NoError(t, err)
+	// Cross a page boundary without paying for a 100x100 fixture on every CI run.
+	const width, depth = 20, 35
+	var previous string
+	var want []SessionWorkspaceWriteResult
+	var historical WorkspaceFile
+	for n := 1; n <= depth; n++ {
+		turn, err := s.store.BeginTurn(ctx, scope, workspaceRequest(previous, 4096), workingFence, nil)
+		require.NoError(t, err)
+		edits := []WorkspaceDeltaWithDeps{}
+		if n == 1 {
+			for i := 1; i < width; i++ {
+				edits = append(edits, WorkspaceDeltaWithDeps{WorkspaceDelta: workspaceEdit(fmt.Sprint(i), "sibling")})
+			}
+		} else {
+			edits = append(edits, WorkspaceDeltaWithDeps{WorkspaceDelta: workspaceEdit("1", fmt.Sprint(n))})
+		}
+		changed := n == 1 || n == depth/2 || n == depth
+		if changed {
+			edit := workspaceEdit("target", fmt.Sprint(n))
+			edit.Path = "target.md"
+			edits = append(edits, WorkspaceDeltaWithDeps{WorkspaceDelta: edit, SourceDeps: &types.WorkspaceSourceDeps{DocIDs: []string{"doc"}}})
+		}
+		m, err := turn.SaveWithSourceDeps(ctx, edits)
+		require.NoError(t, err)
+		previous = m.RevisionID
+		if changed {
+			target, ok := projectFile(m, "target.md")
+			require.True(t, ok)
+			if n == depth/2 {
+				historical = target
+			}
+			want = append(want, fileRevision(m, target))
+		}
+	}
+	counter := &workspaceSQLCounter{Interface: f.db.Logger}
+	f.db.Logger = counter
+	versions, err := s.ListVersions(ctx, scope, "target.md")
+	require.NoError(t, err)
+	require.Len(t, versions, 3)
+	require.Equal(t, want, versions)
+	t.Logf("%d files x %d revisions: %d SQL statements", width, depth, counter.queries.Load())
+	require.Positive(t, counter.queries.Load())
+	require.Less(t, counter.queries.Load(), int64(64))
+	denied := func() {
+		t.Helper()
+		got, err := s.ListVersions(ctx, scope, "target.md")
+		require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+		require.Empty(t, got)
+	}
+	require.NoError(t, f.db.Exec("UPDATE knowledges SET enable_status='disabled' WHERE id='doc'").Error)
+	denied()
+	require.NoError(t, f.db.Exec("UPDATE knowledges SET enable_status='enabled' WHERE id='doc'").Error)
+	// A skipped sibling-only revision must still pass the payload and chain checks.
+	var unchanged workspaceRevision
+	require.NoError(t, f.db.Take(&unchanged, "scope_key=? AND sequence_no=?", workspaceScopeDigest(scope), 2).Error)
+	changeRow := func(body, digest string) {
+		t.Helper()
+		require.NoError(t, f.db.Model(&workspaceRevision{}).Where("id=?", unchanged.ID).Updates(map[string]any{"manifest_json": body, "payload_hash": digest}).Error)
+	}
+	changeRow(unchanged.ManifestJSON, digestOf("broken"))
+	denied()
+	var broken WorkspaceCommit
+	require.NoError(t, json.Unmarshal([]byte(unchanged.ManifestJSON), &broken))
+	broken.ExpectedRevision = previous
+	raw, err := json.Marshal(broken)
+	require.NoError(t, err)
+	changeRow(string(raw), workspaceDigest(raw))
+	denied()
+	changeRow(unchanged.ManifestJSON, unchanged.PayloadHash)
+	require.NoError(t, s.store.Retire(ctx, scope, unchanged.ID))
+	after, err := s.ListVersions(ctx, scope, "target.md")
+	require.NoError(t, err)
+	require.Equal(t, want, after)
+	obj := namedProjectResource(t, f, historical.Resource)
+	require.NoError(t, f.db.Model(&obj).UpdateColumn("content_hash", digestOf("wrong")).Error)
+	denied()
+	require.NoError(t, f.db.Model(&obj).UpdateColumn("content_hash", historical.SHA256).Error)
+	require.NoError(t, f.db.Where("resource_id=? AND owner_id=?", obj.ID, want[1].RevisionID).Delete(&types.ResourceBinding{}).Error)
+	denied()
 }

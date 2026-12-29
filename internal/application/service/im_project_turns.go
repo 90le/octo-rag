@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent"
@@ -118,6 +119,9 @@ type IMProjectTurn struct {
 	renewStop       chan struct{}
 	renewOnce       sync.Once
 	finishMu        sync.Mutex
+	aborted         atomic.Bool
+	abortOnce       sync.Once
+	abortCh         chan struct{}
 	// committed is the durable receipt returned by turn.Save. Once set, a
 	// retry may only retry stopping the container and must never run the
 	// commit callback or abort the saved revision.
@@ -570,6 +574,18 @@ func imProjectNewFileID(scope WorkspaceScope, relative string) string {
 	return "pf_" + workspaceDigest([]byte(fmt.Sprintf("im-project-file:%d:%s:%s", scope.TenantID, scope.ProjectID, relative)))
 }
 
+// A rename keeps the original ID even if the old path becomes available.
+func allocateProjectFileID(scope WorkspaceScope, base *WorkspaceManifest, used map[string]bool, rel string) string {
+	id := imProjectNewFileID(scope, rel)
+	for used[id] || base != nil && slices.ContainsFunc(base.Files, func(f WorkspaceFile) bool { return f.FileID == id }) {
+		id = "pf_" + workspaceDigest([]byte("im-project-file:"+uuid.NewString()))
+	}
+	if used != nil {
+		used[id] = true
+	}
+	return id
+}
+
 func imProjectStageError(stage string, err error) error {
 	if err == nil {
 		return nil
@@ -647,7 +663,12 @@ func (m *IMProjectTurnManager) openTurn(ctx context.Context, start IMProjectTurn
 	}
 	// Exclude standalone writes before selecting the base, including calls
 	// with the original grant that have not received the Apply context.
-	if err = grant.TurnBarrier.ClaimProjectTurn(); err != nil {
+	if lazy {
+		err = grant.TurnBarrier.ClaimLazyProjectTurn()
+	} else {
+		err = grant.TurnBarrier.ClaimProjectTurn()
+	}
+	if err != nil {
 		return nil, imProjectStageError("claim", err)
 	}
 	head, err := store.Head(ctx, scope)
@@ -717,11 +738,24 @@ func (m *IMProjectTurnManager) openTurn(ctx context.Context, start IMProjectTurn
 		manager: m, store: store, scope: scope, base: head, turn: turn,
 		guard: guard, grant: grant,
 		reservationTTL: reservationTTL, renewCtx: context.WithoutCancel(ctx),
-		renewParentDone: ctx.Done(), renewStop: make(chan struct{}),
+		renewParentDone: ctx.Done(), renewStop: make(chan struct{}), abortCh: make(chan struct{}),
 	}
 	if turn.receipt != nil {
 		handle.replayed = turn.receipt
 		return handle, nil
+	}
+	// Recheck cancellation at WorkspaceTurn's final transactional fence too.
+	turn.fence = func(call context.Context) error {
+		if handle.aborted.Load() {
+			return ErrWorkspaceConflict
+		}
+		if err := start.Fence(call); err != nil {
+			return err
+		}
+		if handle.aborted.Load() {
+			return ErrWorkspaceConflict
+		}
+		return nil
 	}
 	if lazy {
 		if guard == nil {
@@ -1184,6 +1218,11 @@ func (t *IMProjectTurn) Finish(ctx context.Context) (*WorkspaceManifest, bool, e
 		t.direct.closeWrites()
 		if ctx != nil && ctx.Err() == nil {
 			sealErr = barrier.SealProjectWrites(ctx)
+			if sealErr == nil || errors.Is(sealErr, types.ErrIMSandboxProjectUnbound) {
+				if err := t.direct.waitDirect(ctx); err != nil {
+					sealErr = err
+				}
+			}
 		}
 	}
 	t.finishMu.Lock()
@@ -1212,6 +1251,10 @@ func (t *IMProjectTurn) Finish(ctx context.Context) (*WorkspaceManifest, bool, e
 		}
 		return t.committed, true, t.grant.TurnBarrier.SealAndStop(stopCtx)
 	}
+	if t.aborted.Load() {
+		// Abort owns reservation cleanup. Do not delay it behind a second DB call.
+		return nil, false, ErrWorkspaceConflict
+	}
 	if ctx == nil || ctx.Err() != nil {
 		abort()
 		if ctx == nil {
@@ -1230,14 +1273,14 @@ func (t *IMProjectTurn) Finish(ctx context.Context) (*WorkspaceManifest, bool, e
 	)
 	if errors.Is(sealErr, types.ErrIMSandboxProjectUnbound) {
 		err := barrier.SealProjectDirect(ctx, func(call context.Context) error {
+			if t.aborted.Load() {
+				return ErrWorkspaceConflict
+			}
 			if t.direct == nil {
 				if t.base != nil && len(t.base.Files) != 0 {
 					return types.ErrIMSandboxProjectUnbound
 				}
 				return t.verifyUnchangedOutputs(call)
-			}
-			if err := t.direct.waitDirect(call); err != nil {
-				return err
 			}
 			// A failed first startup can leave no binding after the drain.
 			if t.direct.failed.Load() {
@@ -1261,6 +1304,9 @@ func (t *IMProjectTurn) Finish(ctx context.Context) (*WorkspaceManifest, bool, e
 		return nil, false, sealErr
 	}
 	err := barrier.SealProject(ctx, func(commitCtx context.Context) error {
+		if t.aborted.Load() {
+			return ErrWorkspaceConflict
+		}
 		snapshot, err := t.guard.InspectIMProject(commitCtx, t.scope.SessionID)
 		if err != nil {
 			return err
@@ -1274,6 +1320,9 @@ func (t *IMProjectTurn) Finish(ctx context.Context) (*WorkspaceManifest, bool, e
 		}
 		if len(changes) == 0 {
 			return t.verifyUnchangedOutputs(commitCtx)
+		}
+		if t.aborted.Load() {
+			return ErrWorkspaceConflict
 		}
 		result, err = t.turn.Save(commitCtx, changes)
 		if err != nil {
@@ -1320,6 +1369,7 @@ func (t *IMProjectTurn) deltas(
 		snapshot.TotalBytes > sandbox.IMMaxProjectBytes {
 		return nil, ErrWorkspaceManifest
 	}
+	used := make(map[string]bool)
 	seen := make(map[string]bool, len(snapshot.Files))
 	var changes []WorkspaceDelta
 	var provenance imProjectProvenance
@@ -1357,10 +1407,9 @@ func (t *IMProjectTurn) deltas(
 			workspaceDigest(data) != current.SHA256 {
 			return nil, ErrWorkspaceUnavailable
 		}
-		fileID := imProjectNewFileID(t.scope, current.Path)
-		kind := "file"
-		if existed {
-			fileID, kind = old.FileID, old.Kind
+		fileID, kind := old.FileID, old.Kind
+		if !existed {
+			fileID, kind = allocateProjectFileID(t.scope, t.base, used, current.Path), "file"
 		}
 		body := append([]byte(nil), data...)
 		changes = append(changes, WorkspaceDelta{
@@ -1387,6 +1436,12 @@ func (t *IMProjectTurn) Abort(ctx context.Context) error {
 	if t == nil || t.turn == nil {
 		return nil
 	}
+	t.aborted.Store(true)
+	t.abortOnce.Do(func() {
+		if t.abortCh != nil {
+			close(t.abortCh)
+		}
+	})
 	if t.direct != nil {
 		t.direct.closeWrites()
 	}

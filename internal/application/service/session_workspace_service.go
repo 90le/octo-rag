@@ -450,18 +450,54 @@ func (s *SessionWorkspaceService) ListVersions(ctx context.Context, scope Worksp
 	}
 	var out []SessionWorkspaceWriteResult
 	err := s.store.within(ctx, scope, "prepare", func(tx *gorm.DB, h workspaceHead) error {
-		var ids []string
-		if err := tx.Model(&workspaceRevision{}).Where("scope_key=? AND retired_at IS NULL", h.ScopeKey).Order("sequence_no").Pluck("id", &ids).Error; err != nil {
-			return err
-		}
-		for _, id := range ids {
-			m, err := s.store.load(ctx, tx, scope, h, id, "read")
-			if err != nil {
+		// Include tombstones in the sequence walk: retirement removes the body,
+		// but the next commit's ExpectedRevision still names that row.
+		const pageSize = 32
+		var previous string
+		var seq int64
+		for seq < h.SequenceNo {
+			var page []workspaceRevision
+			if err := tx.Where("scope_key=? AND sequence_no>? AND sequence_no<=?", h.ScopeKey, seq, h.SequenceNo).
+				Order("sequence_no").Limit(pageSize).Find(&page).Error; err != nil || len(page) == 0 {
+				return ErrWorkspaceUnavailable
+			}
+			candidates := make([]workspaceHistoryFile, 0, len(page))
+			for _, row := range page {
+				if ctx.Err() != nil || !workspaceID(row.ID) || row.SequenceNo != seq+1 {
+					return ErrWorkspaceUnavailable
+				}
+				seq++
+				prior := previous
+				previous = row.ID
+				if row.RetiredAt != nil {
+					if row.ID == h.CurrentID {
+						return ErrWorkspaceUnavailable
+					}
+					continue
+				}
+				m, err := row.decode(scope)
+				if err != nil || m.ExpectedRevision != prior {
+					return ErrWorkspaceUnavailable
+				}
+				file, ok := projectFile(&m, rel)
+				if !ok || len(out) > 0 && out[len(out)-1].VersionID == file.VersionID {
+					continue
+				}
+				// Authorize the exact version and all its pinned inputs. Unrelated
+				// files do not participate in this metadata-only operation.
+				m.Files = historySourceFiles(m.Files, file)
+				if _, err = s.store.permit(ctx, tx, scope, "read", &m); err != nil {
+					return err
+				}
+				candidates = append(candidates, workspaceHistoryFile{row.ID, file})
+				out = append(out, fileRevision(&m, file))
+			}
+			if err := s.store.verifyHistoryFiles(tx, scope, h.ScopeKey, candidates); err != nil {
 				return err
 			}
-			if f, ok := projectFile(m, rel); ok && (len(out) == 0 || out[len(out)-1].VersionID != f.VersionID) {
-				out = append(out, fileRevision(m, f))
-			}
+		}
+		if previous != h.CurrentID {
+			return ErrWorkspaceUnavailable
 		}
 		return nil
 	})
@@ -469,6 +505,73 @@ func (s *SessionWorkspaceService) ListVersions(ctx context.Context, scope Worksp
 		return nil, ErrWorkspaceUnavailable
 	}
 	return out, nil
+}
+
+// validateWorkspaceCommit already checked each dependency's pinned version.
+func historySourceFiles(files []WorkspaceFile, target WorkspaceFile) []WorkspaceFile {
+	selected := []WorkspaceFile{target}
+	if len(target.Dependencies) == 0 {
+		return selected
+	}
+	byID := make(map[string]WorkspaceFile, len(files))
+	for _, f := range files {
+		byID[f.FileID] = f
+	}
+	seen := map[string]bool{target.FileID: true}
+	for i := 0; i < len(selected); i++ {
+		for id := range selected[i].Dependencies {
+			if !seen[id] {
+				seen[id] = true
+				selected = append(selected, byID[id])
+			}
+		}
+	}
+	return selected
+}
+
+type workspaceHistoryFile struct {
+	revision string
+	file     WorkspaceFile
+}
+
+// A revision/file pair must own exactly one claim and binding for the
+// handle in the verified manifest. A loose IN on handles alone could
+// accidentally accept a sibling's binding or another revision's claim.
+func (s *WorkspaceManifestStore) verifyHistoryFiles(tx *gorm.DB, scope WorkspaceScope, key string, items []workspaceHistoryFile) error {
+	if len(items) == 0 {
+		return nil
+	}
+	pairs := make([][]any, 0, len(items))
+	pending := make(map[string]WorkspaceFile, len(items))
+	for _, item := range items {
+		pairs = append(pairs, []any{item.revision, item.file.FileID})
+		pending[item.revision] = item.file
+	}
+	var rows []struct {
+		types.StoredResource
+		RevisionID, FileID, VersionID, ClaimLocation, Relation string
+		ByteSize                                               int64
+	}
+	err := tx.Model(&types.StoredResource{}).
+		Select("resources.*, c.revision_id, c.file_id, c.version_id, c.location_hash AS claim_location, c.byte_size, b.relation").
+		Joins("JOIN octo_workspace_claims c ON c.resource_id=resources.id AND c.scope_key=?", key).
+		Joins("JOIN resource_bindings b ON b.resource_id=resources.id AND b.tenant_id=resources.tenant_id AND b.owner_type=? AND b.owner_id=c.revision_id", types.ResourceOwnerWorkspaceRevision).
+		Where("resources.tenant_id=? AND resources.state=? AND (c.revision_id,c.file_id) IN ?", scope.TenantID, types.ResourceStateActive, pairs).
+		Find(&rows).Error
+	if err != nil || len(rows) != len(items) {
+		return ErrWorkspaceUnavailable
+	}
+	for _, row := range rows {
+		f, ok := pending[row.RevisionID]
+		handle, valid := types.ParseResourcePath(f.Resource)
+		if !ok || !valid || handle != row.Handle || row.FileID != f.FileID || row.VersionID != f.VersionID ||
+			row.ByteSize != f.Size || row.ClaimLocation != row.LocationHash || row.Relation != types.ResourceRelationSourceFile ||
+			!s.matchesWorkspaceObject(tx, scope, f, row.StoredResource) {
+			return ErrWorkspaceUnavailable
+		}
+		delete(pending, row.RevisionID)
+	}
+	return nil
 }
 
 // im_project.py uses compact JSON with ensure_ascii=True. Count the same
@@ -633,7 +736,7 @@ func (s *SessionWorkspaceService) write(ctx context.Context, head *WorkspaceMani
 		r.Runtime = head.Runtime
 	}
 	if old.FileID == "" {
-		old.FileID = imProjectNewFileID(s.scope, req.RelPath)
+		old.FileID = allocateProjectFileID(s.scope, head, nil, req.RelPath)
 		old.Kind = "file"
 	}
 	delta := WorkspaceDelta{

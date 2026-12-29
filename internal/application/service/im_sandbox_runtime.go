@@ -545,21 +545,28 @@ func (m *imGuardedSandbox) guardKind(
 		err   error
 	)
 	projectActive := grant.AllowProject
+	// A raw grant shares the barrier but lacks the staged tree. It must
+	// never consume the one-shot start or access the working copy.
+	overlay := sessionFiles(ctx)
+	if kind != imGuardProjectRead {
+		if overlay != nil && (overlay.owner == nil || overlay.owner.grant.TurnBarrier != grant.TurnBarrier || !projectActive) {
+			return nil, "", nil, types.ErrIMSandboxDenied
+		}
+		if overlay == nil && grant.TurnBarrier.RequiresProjectHydration() {
+			return nil, "", nil, types.ErrIMSandboxDenied
+		}
+	}
 	starter := false
-	switch kind {
-	case imGuardProjectWrite:
-		track, done, starter, err = grant.TurnBarrier.BeginProjectWriteStart(ctx)
-	case imGuardProjectRead:
+	switch {
+	case kind == imGuardProjectRead:
 		track, done, err = grant.TurnBarrier.BeginProjectRead()
+	case projectActive:
+		// Shell, Skill and project operations all enter the same working copy.
+		track, done, starter, err = grant.TurnBarrier.BeginGuardedProjectStart(ctx, overlay != nil)
 	default:
-		if projectActive {
-			// Shell/Skill operations during a project turn bind and fence the
-			// same working copy. In particular, the first general operation
-			// may start the container prepared for this turn, while all later
-			// operations require that exact container to stay running.
-			track, done, starter, err = grant.TurnBarrier.BeginProjectWriteStart(ctx)
-		} else {
-			track, done, err = grant.TurnBarrier.Begin()
+		track, done, err = grant.TurnBarrier.Begin()
+		if err == nil && grant.TurnBarrier.RequiresProjectHydration() {
+			return nil, "", nil, types.ErrIMSandboxDenied
 		}
 	}
 	if err != nil {
@@ -661,8 +668,8 @@ func (m *imGuardedSandbox) guardKind(
 		}
 		// Only the caller that established the running binding hydrates it.
 		// Source checks on delegated contexts must never initiate a transfer.
-		if d := sessionFiles(ctx); d != nil {
-			if err = d.beforeSandboxIO(d.manifestContext(safe)); err != nil {
+		if overlay != nil {
+			if err = overlay.beforeSandboxIO(overlay.manifestContext(safe)); err != nil {
 				// Hydration runs its own authorization watch and stops on failure.
 				return nil, "", nil, err
 			}

@@ -106,6 +106,8 @@ func (d *SessionWorkspaceFileStore) waitDirect(ctx context.Context) error {
 		return ctx.Err()
 	}
 	select {
+	case <-d.owner.abortCh:
+		return ErrWorkspaceConflict
 	case <-idle:
 		return ctx.Err()
 	case <-ctx.Done():
@@ -493,6 +495,7 @@ func (t *IMProjectTurn) finishDirect(ctx context.Context) (*WorkspaceManifest, b
 		return nil, false, err
 	}
 	var changes []WorkspaceDelta
+	used := make(map[string]bool)
 	for _, name := range slices.Sorted(maps.Keys(t.direct.staged)) {
 		f := t.direct.staged[name]
 		old, ok := projectFile(t.base, name)
@@ -500,7 +503,7 @@ func (t *IMProjectTurn) finishDirect(ctx context.Context) (*WorkspaceManifest, b
 			continue
 		}
 		if !ok {
-			old.FileID = imProjectNewFileID(t.scope, name)
+			old.FileID = allocateProjectFileID(t.scope, t.base, used, name)
 			old.Kind = "file"
 		}
 		changes = append(changes, WorkspaceDelta{
@@ -524,6 +527,9 @@ func (t *IMProjectTurn) finishDirect(ctx context.Context) (*WorkspaceManifest, b
 	}
 	if len(changes) == 0 {
 		return nil, false, t.verifyUnchangedOutputs(ctx)
+	}
+	if t.aborted.Load() {
+		return nil, false, ErrWorkspaceConflict
 	}
 	m, err := t.turn.Save(ctx, changes)
 	if err != nil {

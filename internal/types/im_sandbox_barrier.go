@@ -40,6 +40,7 @@ type IMSandboxTurnBarrier struct {
 	projectCommitRan bool
 	projectCommitErr error
 	projectTurn      bool
+	projectHydration bool
 	projectStarted   bool
 	projectStartUsed bool
 	projectStarting  bool
@@ -71,15 +72,36 @@ func (b *IMSandboxTurnBarrier) BeginProjectWrite() (func(string, func(context.Co
 // this barrier's lifetime, including after abort. Standalone writers take
 // an active ticket before checking ownership, so neither can overtake the other.
 func (b *IMSandboxTurnBarrier) ClaimProjectTurn() error {
+	return b.claimProjectTurn(false)
+}
+
+// ClaimLazyProjectTurn atomically reserves publication and startup for
+// callers carrying the overlay installed by the main turn's Apply.
+func (b *IMSandboxTurnBarrier) ClaimLazyProjectTurn() error {
+	return b.claimProjectTurn(true)
+}
+
+// RequiresProjectHydration is visible even through the pre-Apply grant.
+func (b *IMSandboxTurnBarrier) RequiresProjectHydration() bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.projectHydration
+}
+
+func (b *IMSandboxTurnBarrier) claimProjectTurn(lazy bool) error {
 	if b == nil {
 		return ErrIMSandboxProjectClosed
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.sealed || b.projectSealed || b.projectTurn || b.active != 0 {
+	if b.sealed || b.projectSealed || b.projectTurn || b.active != 0 || lazy && b.projectSandbox != "" {
 		return ErrIMSandboxProjectClosed
 	}
 	b.projectTurn = true
+	b.projectHydration = lazy
 	return nil
 }
 
@@ -123,6 +145,15 @@ func (b *IMSandboxTurnBarrier) BindProjectSandbox(id string, verify func(context
 func (b *IMSandboxTurnBarrier) BeginProjectWriteStart(ctx context.Context) (
 	func(string, func(context.Context) error), func(), bool, error,
 ) {
+	return b.BeginGuardedProjectStart(ctx, true)
+}
+
+// BeginGuardedProjectStart checks the caller's overlay while taking the
+// startup ticket. A concurrent lazy claim cannot consume the ticket for a
+// context that was admitted before the claim.
+func (b *IMSandboxTurnBarrier) BeginGuardedProjectStart(ctx context.Context, hasOverlay bool) (
+	func(string, func(context.Context) error), func(), bool, error,
+) {
 	if b == nil {
 		return nil, nil, false, errors.New("IM sandbox turn barrier unavailable")
 	}
@@ -136,6 +167,10 @@ func (b *IMSandboxTurnBarrier) BeginProjectWriteStart(ctx context.Context) (
 	if b.sealed || b.projectSealed {
 		b.mu.Unlock()
 		return nil, nil, false, errors.New("IM sandbox turn is closing")
+	}
+	if b.projectHydration && !hasOverlay {
+		b.mu.Unlock()
+		return nil, nil, false, ErrIMSandboxDenied
 	}
 	if b.projectStarting {
 		b.mu.Unlock()

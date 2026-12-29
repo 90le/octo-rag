@@ -162,14 +162,7 @@ func (s *WorkspaceManifestStore) verifyObjects(ctx context.Context, tx *gorm.DB,
 		if write {
 			q = q.Clauses(clause.Locking{Strength: "UPDATE"})
 		}
-		if err := q.Take(&obj).Error; err != nil || obj.Lifecycle != types.ResourceLifecyclePersistent || obj.ExpiresAt != nil ||
-			obj.Size != f.Size || obj.ContentHash != f.SHA256 || obj.PhysicalPath == "" {
-			return nil, ErrWorkspaceUnavailable
-		}
-		if drv, ok := s.files.(workspaceDriver); ok && drv.SupportsWorkspaceObjects() && obj.StorageBackendID != drv.WorkspaceBackendID() {
-			return nil, ErrWorkspaceUnavailable
-		}
-		if !workspaceObjectLocation(tx, obj) {
+		if err := q.Take(&obj).Error; err != nil || !s.matchesWorkspaceObject(tx, scope, f, obj) {
 			return nil, ErrWorkspaceUnavailable
 		}
 		if !write && m.RevisionID != "" {
@@ -183,17 +176,39 @@ func (s *WorkspaceManifestStore) verifyObjects(ctx context.Context, tx *gorm.DB,
 	return ids, nil
 }
 
+// Both full-tree reads and batched version listings use the same catalog
+// and physical-location checks. The latter never opens sibling objects.
+func (s *WorkspaceManifestStore) matchesWorkspaceObject(tx *gorm.DB, scope WorkspaceScope, f WorkspaceFile, obj types.StoredResource) bool {
+	if obj.TenantID != scope.TenantID || obj.State != types.ResourceStateActive || obj.DeletedAt.Valid ||
+		obj.Lifecycle != types.ResourceLifecyclePersistent || obj.ExpiresAt != nil || obj.Size != f.Size ||
+		obj.ContentHash != f.SHA256 || obj.PhysicalPath == "" {
+		return false
+	}
+	if drv, ok := s.files.(workspaceDriver); ok && drv.SupportsWorkspaceObjects() && obj.StorageBackendID != drv.WorkspaceBackendID() {
+		return false
+	}
+	return workspaceObjectLocation(tx, obj)
+}
+
+func (row workspaceRevision) decode(scope WorkspaceScope) (WorkspaceManifest, error) {
+	var m WorkspaceManifest
+	if workspaceDigest([]byte(row.ManifestJSON)) != row.PayloadHash || json.Unmarshal([]byte(row.ManifestJSON), &m.WorkspaceCommit) != nil ||
+		row.OperationID != m.OperationID || validateWorkspaceCommit(scope, m.WorkspaceCommit) != nil {
+		return WorkspaceManifest{}, ErrWorkspaceUnavailable
+	}
+	m.RevisionID, m.Sequence, m.CreatedAt = row.ID, row.SequenceNo, row.CreatedAt
+	return m, nil
+}
+
 func (s *WorkspaceManifestStore) load(ctx context.Context, tx *gorm.DB, scope WorkspaceScope, h workspaceHead, id, action string, inventory ...map[string]workspaceObject) (*WorkspaceManifest, error) {
 	var row workspaceRevision
 	if id == "" || tx.Where("scope_key = ? AND id = ? AND retired_at IS NULL", h.ScopeKey, id).Take(&row).Error != nil {
 		return nil, ErrWorkspaceUnavailable
 	}
-	var m WorkspaceManifest
-	if workspaceDigest([]byte(row.ManifestJSON)) != row.PayloadHash || json.Unmarshal([]byte(row.ManifestJSON), &m.WorkspaceCommit) != nil ||
-		row.OperationID != m.OperationID || validateWorkspaceCommit(scope, m.WorkspaceCommit) != nil {
-		return nil, ErrWorkspaceUnavailable
+	m, err := row.decode(scope)
+	if err != nil {
+		return nil, err
 	}
-	m.RevisionID, m.Sequence, m.CreatedAt = id, row.SequenceNo, row.CreatedAt
 	if _, err := s.permit(ctx, tx, scope, action, &m); err != nil {
 		return nil, err
 	}
