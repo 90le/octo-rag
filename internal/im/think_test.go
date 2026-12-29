@@ -19,9 +19,9 @@ func TestThinkingPlaceholder(t *testing.T) {
 		{"English", "en-US", "Thinking..."},
 		{"Simplified Chinese", "zh-CN", "正在思考..."},
 		{"Traditional Chinese", "zh-TW", "正在思考..."},
-		{"Japanese", "ja-JP", "考え中..."},
-		{"Korean", "ko-KR", "생각 중..."},
-		{"Russian", "ru-RU", "Думаю..."},
+		{"removed Japanese falls back to Chinese", "ja-JP", "正在思考..."},
+		{"removed Korean falls back to Chinese", "ko-KR", "正在思考..."},
+		{"removed Russian falls back to Chinese", "ru-RU", "正在思考..."},
 		{"unsupported locale", "unsupported", "正在思考..."},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

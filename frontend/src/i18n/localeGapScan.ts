@@ -10,9 +10,6 @@ import {
   collectStaticI18nKeysFromSources,
 } from './localeKeyAudit.ts'
 import embedEnUS from './locales/embed/en-US.ts'
-import embedJaJP from './locales/embed/ja-JP.ts'
-import embedKoKR from './locales/embed/ko-KR.ts'
-import embedRuRU from './locales/embed/ru-RU.ts'
 import embedZhCN from './locales/embed/zh-CN.ts'
 import embedZhTW from './locales/embed/zh-TW.ts'
 
@@ -167,9 +164,6 @@ const embedMessages: Record<string, unknown> = {
   'zh-CN': embedZhCN,
   'zh-TW': embedZhTW,
   'en-US': embedEnUS,
-  'ko-KR': embedKoKR,
-  'ja-JP': embedJaJP,
-  'ru-RU': embedRuRU,
 }
 
 const embedKeysByLocale = Object.fromEntries(

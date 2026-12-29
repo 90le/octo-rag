@@ -5,14 +5,11 @@ import { fixture, flush } from '../../test-utils/vueFixture.ts'
 import zh from '../../i18n/locales/zh-CN/channelTeam'
 import en from '../../i18n/locales/en-US/channelTeam'
 import tw from '../../i18n/locales/zh-TW/channelTeam'
-import ja from '../../i18n/locales/ja-JP/channelTeam'
-import ko from '../../i18n/locales/ko-KR/channelTeam'
-import ru from '../../i18n/locales/ru-RU/channelTeam'
 
-const messages = { 'zh-CN': zh, 'en-US': en, 'zh-TW': tw, 'ja-JP': ja, 'ko-KR': ko, 'ru-RU': ru }
+const messages = { 'zh-CN': zh, 'en-US': en, 'zh-TW': tw }
 const i18n = { useI18n: () => createI18n({ legacy: false, locale: 'zh-CN', messages }).global }
 
-test('area labels, batch failures and connection warnings are translated in all six locales', () => {
+test('area labels, batch failures and connection warnings are translated in all three locales', () => {
   const translator = i18n.useI18n()
   for (const language of Object.keys(messages) as Array<keyof typeof messages>) {
     translator.locale.value = language

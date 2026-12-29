@@ -1,16 +1,12 @@
 import { watch } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { isEmbedPage } from '../utils/authRefresh.ts'
-import { pluralRules } from './pluralizationRules.ts'
 import { BUILT_IN_DEFAULT, resolveDefaultLocale } from './resolveDefaultLocale.ts'
 
 export const SUPPORTED_MAIN_LOCALES = [
   'zh-CN',
   'zh-TW',
   'en-US',
-  'ru-RU',
-  'ko-KR',
-  'ja-JP',
 ] as const
 
 export type SupportedMainLocale = (typeof SUPPORTED_MAIN_LOCALES)[number]
@@ -21,9 +17,6 @@ const LOCALE_LOADERS: Record<SupportedMainLocale, () => Promise<LocaleModule>> =
   'zh-CN': () => import('./locales/zh-CN.ts'),
   'zh-TW': () => import('./locales/zh-TW.ts'),
   'en-US': () => import('./locales/en-US.ts'),
-  'ru-RU': () => import('./locales/ru-RU.ts'),
-  'ko-KR': () => import('./locales/ko-KR.ts'),
-  'ja-JP': () => import('./locales/ja-JP.ts'),
 }
 
 export function normalizeMainLocale(raw?: string | null): SupportedMainLocale {
@@ -42,9 +35,6 @@ export function normalizeMainLocale(raw?: string | null): SupportedMainLocale {
   }
   if (lower.startsWith('zh')) return 'zh-CN'
   if (lower.startsWith('en')) return 'en-US'
-  if (lower.startsWith('ru')) return 'ru-RU'
-  if (lower.startsWith('ko')) return 'ko-KR'
-  if (lower.startsWith('ja')) return 'ja-JP'
   return BUILT_IN_DEFAULT as SupportedMainLocale
 }
 
@@ -93,7 +83,6 @@ const i18n = createI18n({
   locale: savedLocale,
   fallbackLocale: BUILT_IN_DEFAULT,
   globalInjection: true,
-  pluralRules,
   // Some translations intentionally embed `<strong>` markup (e.g. agent step summaries).
   // We render them via v-html with our own sanitization, so silence vue-i18n's HTML warning
   // to avoid flooding the console and slowing renders during history loads.

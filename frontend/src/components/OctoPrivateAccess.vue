@@ -63,7 +63,7 @@
           {{ tr('dmCreatorId') }} · <code>{{ preview.creator_uid }}</code>
         </p>
         <p v-if="!preview.problem && preview.policy.mode !== 'disabled' && shownTools.length">
-          {{ tr('dmToolsHint', { tools: shownTools.join(['zh-CN', 'zh-TW', 'ja-JP'].includes(locale) ? '、' : ', ') }) }}
+          {{ tr('dmToolsHint', { tools: shownTools.join(['zh-CN', 'zh-TW'].includes(locale) ? '、' : ', ') }) }}
         </p>
       </div>
     </div>

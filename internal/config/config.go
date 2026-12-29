@@ -413,7 +413,7 @@ type PromptTemplateI18n struct {
 // 字段设计：每个模板最多由两部分组成 —— 系统侧 (content) 和用户侧 (user)。
 //   - content: 主要内容 / 系统 Prompt（所有模板都使用此字段）
 //   - user:    用户侧 Prompt（仅在需要 system+user 配对的模板中使用，如 rewrite、keywords_extraction）
-//   - i18n:    多语言 name/description，键为 locale（如 "zh-CN"、"en-US"、"ko-KR"），后端根据请求语言替换 Name/Description 再返回
+//   - i18n:    多语言 name/description，键为 locale（如 "zh-CN"、"zh-TW"、"en-US"），后端根据请求语言替换 Name/Description 再返回
 type PromptTemplate struct {
 	ID               string                        `yaml:"id"                 json:"id"`
 	Name             string                        `yaml:"name"               json:"name"`

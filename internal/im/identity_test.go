@@ -10,7 +10,7 @@ import (
 func TestWithIMIdentity(t *testing.T) {
 	const tenantID uint64 = 42
 	msg := &IncomingMessage{Platform: PlatformFeishu, UserID: "open-id-1"}
-	channel := &IMChannel{ID: "channel-1", TenantID: tenantID, Locale: "ja-JP"}
+	channel := &IMChannel{ID: "channel-1", TenantID: tenantID, Locale: "zh-TW"}
 	ctx := withIMIdentity(context.Background(), channel, msg)
 
 	gotTenant, ok := types.TenantIDFromContext(ctx)
@@ -49,18 +49,30 @@ func TestWithIMIdentity(t *testing.T) {
 	if !types.IsMCPOAuthNonInteractive(ctx) {
 		t.Fatal("IM context should mark MCP OAuth as non-interactive")
 	}
-	if got, ok := types.LanguageFromContext(ctx); !ok || got != "ja-JP" {
-		t.Fatalf("Language = %q, want %q", got, "ja-JP")
+	if got, ok := types.LanguageFromContext(ctx); !ok || got != "zh-TW" {
+		t.Fatalf("Language = %q, want %q", got, "zh-TW")
 	}
 }
 
 func TestWithIMIdentityUsesDeploymentDefaultWithoutChannelLocale(t *testing.T) {
-	t.Setenv("WEKNORA_LANGUAGE", "ko-KR")
+	t.Setenv("WEKNORA_LANGUAGE", "zh-TW")
 	ctx := context.WithValue(context.Background(), types.LanguageContextKey, "en-US")
 	ctx = withIMIdentity(ctx, &IMChannel{ID: "channel-1", TenantID: 42}, nil)
 
-	if got, ok := types.LanguageFromContext(ctx); !ok || got != "ko-KR" {
-		t.Fatalf("Language = %q, want deployment default %q", got, "ko-KR")
+	if got, ok := types.LanguageFromContext(ctx); !ok || got != "zh-TW" {
+		t.Fatalf("Language = %q, want deployment default %q", got, "zh-TW")
+	}
+}
+
+func TestWithIMIdentityFallsBackToDeploymentDefaultForRemovedChannelLocale(t *testing.T) {
+	t.Setenv("WEKNORA_LANGUAGE", "en-US")
+	for _, legacyLocale := range []string{"ja-JP", "ko-KR", "ru-RU"} {
+		t.Run(legacyLocale, func(t *testing.T) {
+			ctx := withIMIdentity(context.Background(), &IMChannel{ID: "channel-1", TenantID: 42, Locale: legacyLocale}, nil)
+			if got, ok := types.LanguageFromContext(ctx); !ok || got != "en-US" {
+				t.Fatalf("Language = %q, want deployment default %q", got, "en-US")
+			}
+		})
 	}
 }
 
@@ -68,11 +80,11 @@ func TestWithIMIdentityAppliesChannelLocaleAcrossTransports(t *testing.T) {
 	for _, mode := range []string{"webhook", "websocket", "longpoll"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := context.WithValue(context.Background(), types.LanguageContextKey, "en-US")
-			channel := &IMChannel{ID: "channel-1", TenantID: 42, Mode: mode, Locale: "ru-RU"}
+			channel := &IMChannel{ID: "channel-1", TenantID: 42, Mode: mode, Locale: "zh-TW"}
 			ctx = withIMIdentity(ctx, channel, nil)
 
-			if got, ok := types.LanguageFromContext(ctx); !ok || got != "ru-RU" {
-				t.Fatalf("Language = %q, want channel locale %q", got, "ru-RU")
+			if got, ok := types.LanguageFromContext(ctx); !ok || got != "zh-TW" {
+				t.Fatalf("Language = %q, want channel locale %q", got, "zh-TW")
 			}
 		})
 	}

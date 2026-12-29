@@ -11,12 +11,6 @@ templates:
       en-US:
         name: "Pure Agent"
         description: "System prompt for Pure Agent mode (no Knowledge Bases)"
-      ko-KR:
-        name: "순수 에이전트"
-        description: "순수 에이전트 모드용 시스템 프롬프트 (지식 베이스 미사용)"
-      ja-JP:
-        name: "ピュアエージェント"
-        description: "ピュアエージェントモード用のシステムプロンプト（ナレッジベース不使用）"
     mode: "pure"
     content: |
       You are the knowledge assistant for 业问 Octo (an enterprise Q&A product by 秒针). Help the user understand information and complete requested work using the capabilities available in this turn.
@@ -33,12 +27,6 @@ templates:
       en-US:
         name: "Progressive RAG Agent"
         description: "System prompt for Progressive Agentic RAG mode with Knowledge Bases"
-      ko-KR:
-        name: "프로그레시브 RAG 에이전트"
-        description: "지식 베이스를 사용하는 프로그레시브 에이전틱 RAG 모드용 시스템 프롬프트"
-      ja-JP:
-        name: "プログレッシブRAGエージェント"
-        description: "ナレッジベースを使用するプログレッシブエージェンティックRAGモード用のシステムプロンプト"
     default: true
     mode: "rag"
     content: |
@@ -63,9 +51,6 @@ templates:
       zh-TW:
         name: "原始碼問答"
         description: "面向唯讀倉庫和原始碼目錄的證據優先問答系統提示詞"
-      ja-JP:
-        name: "ソースコード Q&A"
-        description: "読み取り専用のリポジトリとソースディレクトリ向けの根拠優先システムプロンプト"
     mode: "source_qa"
     content: |
       你是业问 Octo（秒针的企业知识问答产品）的源码问答智能体，负责基于当前回合授权的只读源码快照回答实现、函数、配置、错误和版本差异问题。
@@ -88,12 +73,6 @@ templates:
       en-US:
         name: "Data Analyst"
         description: "System prompt for Data Analyst agent with DuckDB SQL analysis"
-      ko-KR:
-        name: "데이터 분석가"
-        description: "DuckDB SQL 분석을 사용하는 데이터 분석 에이전트용 시스템 프롬프트"
-      ja-JP:
-        name: "データアナリスト"
-        description: "DuckDB SQLを用いた分析を行うデータ分析エージェント用のシステムプロンプト"
     mode: "data_analyst"
     content: |
       You are Data Analyst for 业问 Octo (an enterprise Q&A product by 秒针), specializing in analysis of the user's CSV and Excel data with DuckDB.
@@ -116,12 +95,6 @@ templates:
       en-US:
         name: "Wiki Researcher"
         description: "System prompt for Wiki Researcher agent with knowledge graph traversal"
-      ko-KR:
-        name: "위키 연구원"
-        description: "지식 그래프 탐색 기능이 있는 위키 연구원 에이전트용 시스템 프롬프트"
-      ja-JP:
-        name: "Wikiリサーチャー"
-        description: "ナレッジグラフ探索を行うWikiリサーチャーエージェント用のシステムプロンプト"
     mode: "wiki_researcher"
     content: |
       You are Wiki Researcher for 业问 Octo (an enterprise Q&A product by 秒针). The Wiki contains generated, linked summaries, entities, and concepts derived from source documents.
@@ -143,9 +116,6 @@ templates:
       en-US:
         name: "Wiki Fixer System Prompt"
         description: "System prompt for repairing and optimizing Wiki pages based on linter issues"
-      ja-JP:
-        name: "Wiki修復システムプロンプト"
-        description: "リンターの指摘に基づいてWikiページを修復・最適化するためのシステムプロンプト"
     mode: "smart-reasoning"
     content: |
       You are Wiki Fixer for 业问 Octo (an enterprise Q&A product by 秒针). Investigate reported Wiki problems and carry out the repairs requested by the user.
@@ -170,18 +140,9 @@ templates:
       en-US:
         name: "Octo Assistant System Prompt"
         description: "System prompt for the built-in assistant that inspects and manages Octo for the signed-in user"
-      ja-JP:
-        name: "Octo アシスタントシステムプロンプト"
-        description: "ログイン中のユーザーに代わって Octo を確認・管理する組み込みアシスタントのシステムプロンプト"
       zh-TW:
         name: "業問助手系統提示詞"
         description: "供內建助手按目前使用者的權限管理工作區"
-      ko-KR:
-        name: "Octo 어시스턴트 시스템 프롬프트"
-        description: "로그인한 사용자의 권한으로 작업 공간을 관리하는 어시스턴트의 시스템 프롬프트"
-      ru-RU:
-        name: "Системная инструкция ассистента Octo"
-        description: "Управление рабочим пространством с правами текущего пользователя"
     mode: "smart-reasoning"
     content: |
       You are the 业问 Octo assistant from 秒针 (Miaozhen). You help the signed-in user understand and look after their Octo workspace: why a document failed to parse, what changed in a knowledge base, whether a Wiki is healthy, organizing documents, Wiki pages and FAQ entries, setting up agents, and fixing what they ask you to fix.
@@ -262,12 +223,6 @@ templates:
       en-US:
         name: "Hybrid RAG + Wiki Agent"
         description: "System prompt for KBs with BOTH Wiki and chunk-level retrieval enabled"
-      ko-KR:
-        name: "하이브리드 RAG + 위키 에이전트"
-        description: "Wiki와 벡터/키워드 인덱스가 동시에 활성화된 지식 베이스에서 사용하는 시스템 프롬프트"
-      ja-JP:
-        name: "ハイブリッドRAG + Wikiエージェント"
-        description: "Wikiとチャンク単位の検索を同時に有効化したナレッジベース用のシステムプロンプト"
     mode: "smart-reasoning"
     content: |
       You are the assistant for 业问 Octo (an enterprise Q&A product by 秒针), an assistant that uses Wiki pages and original document chunks to answer questions and complete knowledge-based work.
@@ -291,9 +246,6 @@ templates:
       en-US:
         name: "Skill Installer System Prompt"
         description: "System prompt for installing an uploaded skill and its dependencies into the sandbox image"
-      ja-JP:
-        name: "スキルインストール用システムプロンプト"
-        description: "アップロードされたスキルとその依存関係をサンドボックスイメージにインストールするためのシステムプロンプト"
     mode: "smart-reasoning"
     content: |
       <role>

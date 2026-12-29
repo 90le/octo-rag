@@ -4,11 +4,8 @@ import test from 'node:test'
 import zhCN from '../../../i18n/locales/zh-CN.ts'
 import zhTW from '../../../i18n/locales/zh-TW.ts'
 import enUS from '../../../i18n/locales/en-US.ts'
-import jaJP from '../../../i18n/locales/ja-JP.ts'
-import koKR from '../../../i18n/locales/ko-KR.ts'
-import ruRU from '../../../i18n/locales/ru-RU.ts'
 
-for (const [locale, messages] of Object.entries({ zhCN, zhTW, enUS, jaJP, koKR, ruRU })) {
+for (const [locale, messages] of Object.entries({ zhCN, zhTW, enUS })) {
   test('Wiki recovery messages and counters are available in ' + locale, () => {
     const labels = messages.knowledgeEditor.wikiRecovery
     assert.deepEqual(Object.keys(labels).sort(), Object.keys(zhCN.knowledgeEditor.wikiRecovery).sort())
