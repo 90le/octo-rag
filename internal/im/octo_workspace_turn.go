@@ -434,11 +434,22 @@ func (s *Service) verifyProjectOutputPointer(ctx context.Context, item outputPoi
 		}
 		return ErrScopeDenied
 	}
-	if verifier, ok := s.projectTurns.(interface {
-		VerifyWorkspaceCopies(context.Context, string) error
-	}); ok && item.ProjectBound && len(item.Hashes) > 0 {
-		if verifier.VerifyWorkspaceCopies(ctx, item.projectProofMessage()) != nil {
-			return ErrScopeDenied
+	if item.ProjectBound && len(item.Hashes) > 0 {
+		// When VerifyOutputRevision runs next with a revision ID, it already
+		// reads and verifies all linked revisions; only verify DB link integrity
+		// here to avoid downloading the same workspace objects twice.
+		if linkVerifier, ok := s.projectTurns.(interface {
+			VerifyWorkspaceCopyLinks(context.Context, string) error
+		}); ok && item.ProjectRevision != "" {
+			if linkVerifier.VerifyWorkspaceCopyLinks(ctx, item.projectProofMessage()) != nil {
+				return ErrScopeDenied
+			}
+		} else if verifier, ok := s.projectTurns.(interface {
+			VerifyWorkspaceCopies(context.Context, string) error
+		}); ok {
+			if verifier.VerifyWorkspaceCopies(ctx, item.projectProofMessage()) != nil {
+				return ErrScopeDenied
+			}
 		}
 	}
 	var proofs []appservice.IMProjectOutputProof

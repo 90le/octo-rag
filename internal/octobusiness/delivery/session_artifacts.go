@@ -325,12 +325,13 @@ func (t *originalTool) Execute(ctx context.Context, args json.RawMessage) (*type
 	selection := strings.TrimSpace(fields["selection"])
 	file, workspaceCall := fields["workspace_path"]
 	revision, versioned := fields["workspace_revision"]
+	invalidWorkspace := false
 	if t.deliver && workspaceCall {
 		_, mixed := fields["selection"]
-		if mixed || len(fields) > 2 || len(fields) == 2 && !versioned ||
-			len(file) > 1024 || file == "" || file != strings.TrimSpace(file) {
+		if len(file) > 1024 || file == "" || file != strings.TrimSpace(file) {
 			return shared.ToolResult(nil, shared.ErrInvalid)
 		}
+		invalidWorkspace = mixed || len(fields) > 2 || (len(fields) == 2 && !versioned)
 	} else if t.deliver {
 		if len(fields) != 1 || selection == "" || len(selection) > 128 || strings.HasPrefix(selection, "{") {
 			return shared.ToolResult(nil, shared.ErrInvalid)
@@ -351,17 +352,16 @@ func (t *originalTool) Execute(ctx context.Context, args json.RawMessage) (*type
 		if err := checkWorkspaceSend(live, file, sandbox.LegacyIMProject(ctx)); err != nil {
 			return shared.ToolResult(nil, err)
 		}
-		// The resolver must see even an invalid revision to cancel a prior
-		// selection of this name. An omitted key alone means working copy.
-		invalid := versioned && (revision == "" || revision != strings.TrimSpace(revision) || len(revision) > 128)
+		// The resolver must see even an invalid revision or mixed argument
+		// attempt to cancel a prior selection of this name.
+		invalid := invalidWorkspace || (versioned && (revision == "" || revision != strings.TrimSpace(revision) || len(revision) > 128))
 		if invalid {
-			fields["workspace_revision"] = ""
+			request, _ := json.Marshal(map[string]string{"workspace_path": file, "workspace_revision": ""})
+			_, _ = turn.access(ctx, string(request))
+			return shared.ToolResult(nil, shared.ErrInvalid)
 		}
 		request, _ := json.Marshal(fields)
 		result, err = turn.access(ctx, string(request))
-		if invalid {
-			return shared.ToolResult(nil, shared.ErrInvalid)
-		}
 	} else {
 		result, err = accessSessionArtifacts(ctx, selection)
 	}

@@ -919,7 +919,7 @@ func (c *ArtifactCollector) collect(
 			})
 			archiveOnly := projectStage && entry.Size > maxIMArtifactFileBytes
 			foldKey := fold.String(entry.Name)
-			if !archiveOnly && seenDeliverable[foldKey] {
+			if staged != nil && !archiveOnly && seenDeliverable[foldKey] {
 				continue
 			}
 			limit := min(maxIMArtifactFileBytes, remainingBytes)
@@ -970,7 +970,9 @@ func (c *ArtifactCollector) collect(
 			if archiveOnly {
 				archiveOnlyBytes += int64(len(data))
 			} else {
-				seenDeliverable[foldKey] = true
+				if staged != nil {
+					seenDeliverable[foldKey] = true
+				}
 				remainingBytes -= int64(len(data))
 				remainingFiles--
 			}

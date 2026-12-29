@@ -347,13 +347,20 @@ func TestWorkspaceDeliverySchemaAndGuidance(t *testing.T) {
 		require.Contains(t, tool.Description(), hint)
 	}
 	const invalidCorrection = `{"workspace_path":"notes.md","workspace_revision":""}`
-	for _, raw := range []string{invalidCorrection, `{}`, `{"selection":"token","workspace_path":"notes.md"}`, `{"workspace_revision":"v1"}`, `{"selection":"token","workspace_revision":"v1"}`, `{"workspace_path":"notes.md","unknown":"yes"}`} {
+	for _, raw := range []string{`{}`, `{"workspace_revision":"v1"}`, `{"selection":"token","workspace_revision":"v1"}`} {
 		out, err := tool.Execute(ctx, json.RawMessage(raw))
 		require.NoError(t, err)
 		require.False(t, out.Success)
 	}
-	require.Len(t, forwarded, 1)
-	require.JSONEq(t, invalidCorrection, forwarded[0])
+	require.Empty(t, forwarded)
+	for _, raw := range []string{invalidCorrection, `{"selection":"token","workspace_path":"notes.md"}`, `{"workspace_path":"notes.md","unknown":"yes"}`} {
+		forwarded = nil
+		out, err := tool.Execute(ctx, json.RawMessage(raw))
+		require.NoError(t, err)
+		require.False(t, out.Success)
+		require.Len(t, forwarded, 1)
+		require.JSONEq(t, invalidCorrection, forwarded[0])
+	}
 	for _, value := range []string{"123", "true", "null", "{}", "[]", `" bad "`} {
 		forwarded = nil
 		out, err := tool.Execute(ctx, json.RawMessage(`{"workspace_path":"notes.md","workspace_revision":`+value+`}`))

@@ -855,7 +855,7 @@ func TestUnifiedUnboundCurrentCopyRejectsConfirmedResend(t *testing.T) {
 }
 
 func TestUnifiedFailedCorrectionEvictsSelection(t *testing.T) {
-	for _, revision := range []string{"number", "missing", "revision-1", "oversized", "  ", "", " bad ", strings.Repeat("x", 129)} {
+	for _, revision := range []string{"mixed", "number", "missing", "revision-1", "oversized", "  ", "", " bad ", strings.Repeat("x", 129)} {
 		t.Run(revision, func(t *testing.T) {
 			ctx, f, turn, msg, tool := unifiedDeliveryContext(t)
 			ctx, collector := bindUnifiedCollector(ctx, t, f, unifiedOutput("notes.md", 20))
@@ -869,6 +869,9 @@ func TestUnifiedFailedCorrectionEvictsSelection(t *testing.T) {
 			raw := fmt.Sprintf(`{"workspace_path":"notes.md","workspace_revision":%q}`, revision)
 			if revision == "number" {
 				raw = `{"workspace_path":"notes.md","workspace_revision":123}`
+			}
+			if revision == "mixed" {
+				raw = `{"workspace_path":"notes.md","workspace_revision":"revision-1","selection":"tok"}`
 			}
 			result, err = tool.Execute(ctx, json.RawMessage(raw))
 			require.NoError(t, err)

@@ -1364,3 +1364,16 @@ func TestArtifactCollectorCaseFoldBeforeBudget(t *testing.T) {
 	require.Equal(t, "b.pdf", staged[1].FileName)
 	require.EqualValues(t, 21<<20, staged[0].FileSize+staged[1].FileSize)
 }
+
+func TestArtifactCollectorNonProjectKeepsSameBasenamePaths(t *testing.T) {
+	ctx, collector, snapshot, source, _ := projectOutputStageFixture(t)
+	for _, p := range []string{"/workspace/output/a/report.pdf", "/workspace/output/b/report.pdf"} {
+		source.entries["s-1"] = append(source.entries["s-1"], sandbox.RemoteDirEntry{Name: "report.pdf", Path: p, Type: sandbox.RemoteEntryFile, Size: 16})
+		source.contents[p] = []byte("content:" + p[:8])
+	}
+	artifacts, skipped, err := collector.CollectIMWithSkipped(ctx, snapshot, "message", func(string, bool) IMArtifactSelection { return IMArtifactExplicit })
+	require.NoError(t, err)
+	require.Zero(t, skipped)
+	require.Len(t, artifacts, 2)
+	require.Equal(t, []string{"/workspace/output/a/report.pdf", "/workspace/output/b/report.pdf"}, source.readCalls)
+}

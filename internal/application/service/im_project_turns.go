@@ -308,6 +308,22 @@ func verifyLinkedRevisions(ctx context.Context, store *WorkspaceManifestStore, s
 	return nil
 }
 
+// VerifyWorkspaceCopyLinks verifies that every persisted explicit workspace
+// artifact row has a matching durable delivery link, without re-reading objects
+// that VerifyOutputRevision immediately verifies in the same recheck.
+func (m *IMProjectTurnManager) VerifyWorkspaceCopyLinks(ctx context.Context, messageID string) error {
+	sid, ok := types.SessionIDFromContext(ctx)
+	if !ok || sid == "" || !workspaceID(messageID) || m == nil || m.db == nil {
+		return ErrWorkspaceUnavailable
+	}
+	store, scope, err := m.deliveryStore(ctx)
+	if err != nil || scope.SessionID != sid {
+		return ErrWorkspaceUnavailable
+	}
+	_, err = m.loadWorkspaceCopyLinks(ctx, store, scope, messageID)
+	return err
+}
+
 // VerifyWorkspaceCopies requires a durable link for each explicit copy.
 // Older receipts additionally pin their revision in the source URI.
 func (m *IMProjectTurnManager) VerifyWorkspaceCopies(ctx context.Context, messageID string) error {
@@ -315,23 +331,33 @@ func (m *IMProjectTurnManager) VerifyWorkspaceCopies(ctx context.Context, messag
 	if !ok || sid == "" || !workspaceID(messageID) || m == nil || m.db == nil {
 		return ErrWorkspaceUnavailable
 	}
-	const legacy = "workspace-version://"
-	var records []types.MessageArtifactRecord
-	if err := m.db.WithContext(ctx).Where("session_id = ? AND message_id = ?", sid, messageID).
-		Where("((source_path LIKE ? AND source_path NOT LIKE ?) OR source_path LIKE ?)", "/workspace/%", "/workspace/output/%", legacy+"%").
-		Find(&records).Error; err != nil {
-		return ErrWorkspaceUnavailable
-	}
-	if len(records) == 0 {
-		return nil
-	}
 	store, scope, err := m.deliveryStore(ctx)
 	if err != nil || scope.SessionID != sid {
 		return ErrWorkspaceUnavailable
 	}
+	selected, err := m.loadWorkspaceCopyLinks(ctx, store, scope, messageID)
+	if err != nil || len(selected) == 0 {
+		return err
+	}
+	return verifyLinkedRevisions(ctx, store, scope, selected)
+}
+
+func (m *IMProjectTurnManager) loadWorkspaceCopyLinks(
+	ctx context.Context, store *WorkspaceManifestStore, scope WorkspaceScope, messageID string,
+) ([]workspaceDelivery, error) {
+	const legacy = "workspace-version://"
+	var records []types.MessageArtifactRecord
+	if err := store.db.WithContext(ctx).Where("session_id = ? AND message_id = ?", scope.SessionID, messageID).
+		Where("((source_path LIKE ? AND source_path NOT LIKE ?) OR source_path LIKE ?)", "/workspace/%", "/workspace/output/%", legacy+"%").
+		Find(&records).Error; err != nil {
+		return nil, ErrWorkspaceUnavailable
+	}
+	if len(records) == 0 {
+		return nil, nil
+	}
 	var links []workspaceDelivery
-	if err = m.db.WithContext(ctx).Where("scope_key=? AND message_id=?", workspaceScopeDigest(scope), messageID).Find(&links).Error; err != nil {
-		return ErrWorkspaceUnavailable
+	if err := store.db.WithContext(ctx).Where("scope_key=? AND message_id=?", workspaceScopeDigest(scope), messageID).Find(&links).Error; err != nil {
+		return nil, ErrWorkspaceUnavailable
 	}
 	byPosition := make(map[int]workspaceDelivery, len(links))
 	for _, link := range links {
@@ -341,16 +367,16 @@ func (m *IMProjectTurnManager) VerifyWorkspaceCopies(ctx context.Context, messag
 	for _, record := range records {
 		link, ok := byPosition[record.Position]
 		if !ok || link.ArtifactSHA256 != record.ContentHash {
-			return ErrWorkspaceUnavailable
+			return nil, ErrWorkspaceUnavailable
 		}
 		if ref, old := strings.CutPrefix(record.SourcePath, legacy); old {
 			if revision, _, ok := strings.Cut(ref, "/"); !ok || revision != link.RevisionID {
-				return ErrWorkspaceUnavailable
+				return nil, ErrWorkspaceUnavailable
 			}
 		}
 		selected = append(selected, link)
 	}
-	return verifyLinkedRevisions(ctx, store, scope, selected)
+	return selected, nil
 }
 
 // VerifyOutputRevision verifies a persisted output pointer against the
