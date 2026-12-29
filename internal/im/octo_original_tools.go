@@ -470,7 +470,7 @@ func (t *sessionOriginals) stageWorkspace(ctx context.Context, token string) (re
 		return OctoSessionArtifactResult{Message: notice}, nil
 	}
 	name := path.Base(rel)
-	if err = stage.addWorkspace(st.artifactTurn.snapshot, rel, revision, data); err != nil {
+	if err = stage.addWorkspace(sandbox.LegacyIMProject(ctx), st.artifactTurn.snapshot, rel, revision, data); err != nil {
 		if errors.Is(err, errIMBatchCapacity) {
 			return OctoSessionArtifactResult{Message: "本轮 IM 附件最多 50 个、合计 40 MiB。未暂存 " + safeIMOutputName(name) + "，请分批发送。"}, nil
 		}

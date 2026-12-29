@@ -279,6 +279,10 @@ func TestWorkspaceDeliveryContract(t *testing.T) {
 		{"direct extensionless", "发送 /workspace/README", "README", "", true, false, ""},
 		{"group extensionless mismatch", "发送 /workspace/README", "notes.md", "", false, false, "filename and format"},
 		{"group extensionless", "发送 /workspace/README", "/workspace/README", "", false, false, ""},
+		{"direct relative", "发送 docs/README", "docs/README", "", true, false, ""},
+		{"group relative path", "发送 docs/README", "docs/README", "", false, false, ""},
+		{"direct relative mismatch", "发送 docs/README", "other.txt", "", true, false, "filename and format"},
+		{"group relative mismatch", "发送 docs/README", "other.txt", "", false, false, "filename and format"},
 		{"direct pronoun", "把它发给我", "notes.md", "", true, false, ""},
 		{"group pronoun", "把它发给我", "notes.md", "", false, false, ""},
 		{"group followup", "就那份", "notes.md", "", false, false, ""},
@@ -350,4 +354,17 @@ func TestWorkspaceDeliverySchemaAndGuidance(t *testing.T) {
 	}
 	require.Len(t, forwarded, 1)
 	require.JSONEq(t, invalidCorrection, forwarded[0])
+	for _, value := range []string{"123", "true", "null", "{}", "[]", `" bad "`} {
+		forwarded = nil
+		out, err := tool.Execute(ctx, json.RawMessage(`{"workspace_path":"notes.md","workspace_revision":`+value+`}`))
+		require.NoError(t, err)
+		require.False(t, out.Success)
+		require.Len(t, forwarded, 1)
+		require.JSONEq(t, invalidCorrection, forwarded[0])
+	}
+}
+
+func TestWorkspaceRelativePathTokens(t *testing.T) {
+	require.True(t, hasRelativeWorkspacePath("发送（src/Makefile）"))
+	require.False(t, hasRelativeWorkspacePath("3/5 日 今天3/5日 https://example.test/docs/README http://test/path"))
 }

@@ -227,7 +227,7 @@ func TestUnifiedDeliverySelectionChecksLinear(t *testing.T) {
 		const count = 16
 		for i := 0; i < count; i++ {
 			name := fmt.Sprintf("file-%02d.md", i)
-			require.NoError(t, st.projectOutputStage.addWorkspace(st.artifactTurn.snapshot, name, "", []byte(name)))
+			require.NoError(t, st.projectOutputStage.addWorkspace(false, st.artifactTurn.snapshot, name, "", []byte(name)))
 		}
 		_, _, err := f.service.finishIMProjectTurn(ctx, turn, msg, "done")
 		require.NoError(t, err)
@@ -248,9 +248,9 @@ func TestUnifiedDeliveryMixedBudget(t *testing.T) {
 	const mib = 1 << 20
 	body := make([]byte, 20*mib)
 	stage := &imProjectOutputStage{}
-	require.NoError(t, stage.addWorkspace(nil, "first.pdf", "", body))
-	require.NoError(t, stage.addWorkspace(nil, "second.pdf", "", body))
-	require.ErrorIs(t, stage.addWorkspace(nil, "third.md", "", []byte("x")), errIMBatchCapacity)
+	require.NoError(t, stage.addWorkspace(false, nil, "first.pdf", "", body))
+	require.NoError(t, stage.addWorkspace(false, nil, "second.pdf", "", body))
+	require.ErrorIs(t, stage.addWorkspace(false, nil, "third.md", "", []byte("x")), errIMBatchCapacity)
 	text := []OctoReportArtifact{{Name: "extra.md", Content: "a"}}
 	files := []appservice.StagedIMArtifact{{FileName: "other.txt", FileSize: 1, Data: []byte("b")}}
 	skipped := stage.budgetDelivery(text, files)
@@ -258,14 +258,14 @@ func TestUnifiedDeliveryMixedBudget(t *testing.T) {
 	require.Empty(t, stage.text)
 	require.Len(t, stage.sandbox, 2)
 	stage = &imProjectOutputStage{}
-	require.NoError(t, stage.addWorkspace(nil, "first.pdf", "", body))
-	require.NoError(t, stage.addWorkspace(nil, "second.pdf", "", body[:len(body)-1]))
+	require.NoError(t, stage.addWorkspace(false, nil, "first.pdf", "", body))
+	require.NoError(t, stage.addWorkspace(false, nil, "second.pdf", "", body[:len(body)-1]))
 	skipped = stage.budgetDelivery(text, files)
 	require.Equal(t, []string{"other.txt"}, skipped)
 	require.Len(t, stage.text, 1)
 	require.Len(t, stage.sandbox, 2)
 	stage = &imProjectOutputStage{}
-	require.NoError(t, stage.addWorkspace(nil, "first.pdf", "", []byte("one")))
+	require.NoError(t, stage.addWorkspace(false, nil, "first.pdf", "", []byte("one")))
 	for i := 0; i < 48; i++ {
 		text = append(text, OctoReportArtifact{Name: fmt.Sprintf("item-%d.txt", i), Content: "data"})
 	}
@@ -282,8 +282,8 @@ func TestUnifiedBudgetReportsOmittedFiles(t *testing.T) {
 	turn := &batchDeliveryFixture{newContinuityTurn(log, msg.ID, "revision"), map[string]int{}, ""}
 	st := imTurnStateFromContext(ctx)
 	body := make([]byte, 20<<20)
-	require.NoError(t, st.projectOutputStage.addWorkspace(st.artifactTurn.snapshot, "first.pdf", "", body))
-	require.NoError(t, st.projectOutputStage.addWorkspace(st.artifactTurn.snapshot, "second.pdf", "", append([]byte{1}, body[1:]...)))
+	require.NoError(t, st.projectOutputStage.addWorkspace(false, st.artifactTurn.snapshot, "first.pdf", "", body))
+	require.NoError(t, st.projectOutputStage.addWorkspace(false, st.artifactTurn.snapshot, "second.pdf", "", append([]byte{1}, body[1:]...)))
 	st.projectOutputStage.addText(OctoReportArtifact{Name: "extra.md", Content: "extra"})
 	_, answer, err := f.service.finishIMProjectTurn(ctx, turn, msg, "done")
 	require.NoError(t, err)
@@ -482,7 +482,7 @@ func TestUnifiedRemainingBudgetDeduplicatesText(t *testing.T) {
 	ctx, f, _, _, _ := unifiedDeliveryContext(t)
 	st := imTurnStateFromContext(ctx)
 	stage := st.projectOutputStage
-	require.NoError(t, stage.addWorkspace(st.artifactTurn.snapshot, "notes.md", "", []byte("abc")))
+	require.NoError(t, stage.addWorkspace(false, st.artifactTurn.snapshot, "notes.md", "", []byte("abc")))
 	stage.addText(OctoReportArtifact{Name: "Notes.MD", Content: "duplicate"})
 	stage.addText(OctoReportArtifact{Name: "other.md", Content: "1234"})
 	st.textOutput.files = types.MessageArtifacts{{FileName: "other.md", FileSize: 4}, {FileName: "sent.md", FileSize: 6}}
@@ -502,8 +502,8 @@ func TestUnifiedWorkspaceCapacityFailureKeepsBlock(t *testing.T) {
 	ctx, collector := bindUnifiedCollector(ctx, t, f, unifiedOutput("notes.md", 20))
 	stage := imTurnStateFromContext(ctx).projectOutputStage
 	body := make([]byte, 20<<20)
-	require.NoError(t, stage.addWorkspace(imTurnStateFromContext(ctx).artifactTurn.snapshot, "first.pdf", "", body))
-	require.NoError(t, stage.addWorkspace(imTurnStateFromContext(ctx).artifactTurn.snapshot, "second.pdf", "", body))
+	require.NoError(t, stage.addWorkspace(false, imTurnStateFromContext(ctx).artifactTurn.snapshot, "first.pdf", "", body))
+	require.NoError(t, stage.addWorkspace(false, imTurnStateFromContext(ctx).artifactTurn.snapshot, "second.pdf", "", body))
 	out, err := tool.Execute(ctx, json.RawMessage(`{"workspace_path":"notes.md"}`))
 	require.NoError(t, err)
 	require.False(t, out.Success)
@@ -823,11 +823,11 @@ func TestUnifiedCapacityRetryClearsOmission(t *testing.T) {
 	stage := &imProjectOutputStage{}
 	data := make([]byte, 15<<20)
 	for _, name := range []string{"a.pdf", "b.pdf"} {
-		require.NoError(t, stage.addWorkspace(nil, name, "", data))
+		require.NoError(t, stage.addWorkspace(false, nil, name, "", data))
 	}
-	require.ErrorIs(t, stage.addWorkspace(nil, "C.pdf", "", data), errIMBatchCapacity)
+	require.ErrorIs(t, stage.addWorkspace(false, nil, "C.pdf", "", data), errIMBatchCapacity)
 	require.Equal(t, "C.pdf", stage.skippedExplicit["c.pdf"])
-	require.NoError(t, stage.addWorkspace(nil, "c.pdf", "", data[:1]))
+	require.NoError(t, stage.addWorkspace(false, nil, "c.pdf", "", data[:1]))
 	require.Empty(t, stage.skippedExplicit)
 }
 
@@ -855,7 +855,7 @@ func TestUnifiedUnboundCurrentCopyRejectsConfirmedResend(t *testing.T) {
 }
 
 func TestUnifiedFailedCorrectionEvictsSelection(t *testing.T) {
-	for _, revision := range []string{"missing", "revision-1", "oversized", "  ", "", " bad ", strings.Repeat("x", 129)} {
+	for _, revision := range []string{"number", "missing", "revision-1", "oversized", "  ", "", " bad ", strings.Repeat("x", 129)} {
 		t.Run(revision, func(t *testing.T) {
 			ctx, f, turn, msg, tool := unifiedDeliveryContext(t)
 			ctx, collector := bindUnifiedCollector(ctx, t, f, unifiedOutput("notes.md", 20))
@@ -866,7 +866,11 @@ func TestUnifiedFailedCorrectionEvictsSelection(t *testing.T) {
 				turn.old = make([]byte, 21<<20)
 				revision = "revision-1"
 			}
-			result, err = tool.Execute(ctx, json.RawMessage(fmt.Sprintf(`{"workspace_path":"notes.md","workspace_revision":%q}`, revision)))
+			raw := fmt.Sprintf(`{"workspace_path":"notes.md","workspace_revision":%q}`, revision)
+			if revision == "number" {
+				raw = `{"workspace_path":"notes.md","workspace_revision":123}`
+			}
+			result, err = tool.Execute(ctx, json.RawMessage(raw))
 			require.NoError(t, err)
 			require.False(t, result.Success)
 			_, _, err = f.service.finishIMProjectTurn(ctx, turn, msg, "done")
@@ -937,4 +941,10 @@ func TestUnifiedArtifactCenterGroupsWorkspaceVersions(t *testing.T) {
 	require.EqualValues(t, 1, total)
 	require.Len(t, items, 1)
 	require.Equal(t, 2, items[0].VersionCount)
+}
+
+func TestUnifiedLegacyWorkspaceOutputPath(t *testing.T) {
+	stage := &imProjectOutputStage{}
+	require.NoError(t, stage.addWorkspace(true, nil, "output/report.pdf", "", []byte("report")))
+	require.Equal(t, "/workspace/project/output/report.pdf", stage.workspace[0].file.SourcePath)
 }

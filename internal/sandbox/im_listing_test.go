@@ -40,9 +40,10 @@ class Entry:
    st_size=3,st_mtime=0)
 def entries(p):
  if p=='/': yield Entry('workspace','dir');return
- if mode=='boundary':
+ if mode in ('boundary','alias'):
   if p=='/workspace':
-   yield Entry('.skills','dir');yield Entry('output','dir')
+   if mode=='alias': yield Entry('project','link')
+   else: yield Entry('.skills','dir');yield Entry('output','dir')
    for n in range(999): yield Entry('d'+str(n),'dir')
    yield Entry('last.txt','file')
   return
@@ -77,7 +78,7 @@ class Scan:
  def __enter__(self): return entries(fds[self.fd])
  def __exit__(self,*a): pass
 os.open=fake_open;os.close=fake_close;os.scandir=lambda fd:Scan(fd)
-if mode in ('root','project','nested','boundary'):
+if mode in ('root','project','nested','boundary','alias'):
  sys.argv=['listing','/workspace','/workspace' if mode!='nested' else '/workspace/docs']+sys.argv[2:]
 else:
  sys.argv=['listing','/workspace','/workspace/output']
@@ -104,10 +105,11 @@ else:
 		mode       string
 		skip, want []string
 	}{
-		{"root", imListingExclusions(SessionWorkspaceRoot, false), []string{"/workspace/notes.md", "/workspace/input/visible.txt", "/workspace/output/visible.txt", "/workspace/docs/input/nested.txt"}},
-		{"project", imListingExclusions(SessionWorkspaceRoot, true), []string{"/workspace/notes.md", "/workspace/docs/input/nested.txt"}},
+		{"root", imListingExclusions(SessionWorkspaceRoot, false, false), []string{"/workspace/notes.md", "/workspace/input/visible.txt", "/workspace/output/visible.txt", "/workspace/docs/input/nested.txt"}},
+		{"project", imListingExclusions(SessionWorkspaceRoot, true, false), []string{"/workspace/notes.md", "/workspace/docs/input/nested.txt"}},
 		{"nested", []string{"input"}, []string{"/workspace/docs/input/nested.txt"}},
-		{"boundary", imListingExclusions(SessionWorkspaceRoot, true), []string{"/workspace/last.txt"}},
+		{"boundary", imListingExclusions(SessionWorkspaceRoot, true, false), []string{"/workspace/last.txt"}},
+		{"alias", imListingExclusions(SessionWorkspaceRoot, false, false), []string{"/workspace/last.txt"}},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			if tc.mode != "nested" {
@@ -125,6 +127,7 @@ else:
 			require.ElementsMatch(t, tc.want, paths)
 		})
 	}
-	require.Empty(t, imListingExclusions(SessionOutputRoot, true))
+	require.ElementsMatch(t, []string{".skills", ".git"}, imListingExclusions(SessionWorkspaceRoot, false, true))
+	require.Empty(t, imListingExclusions(SessionOutputRoot, true, false))
 	require.LessOrEqual(t, IMMaxListingTime.Seconds(), 10.0)
 }

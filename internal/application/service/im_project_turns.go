@@ -1833,7 +1833,7 @@ func (t *IMProjectTurn) BindWorkspaceDelivery(ctx context.Context, rel, revision
 // authority, membership and the exact persisted download under those locks.
 func (t *IMProjectTurn) BindWorkspaceDeliveryTx(ctx context.Context, tx *gorm.DB, rel, revision, messageID string, index int, artifact types.MessageArtifact) error {
 	if tx == nil || t.turn == nil || t.turn.request.TurnID != messageID || index < 0 || path.Base(rel) != artifact.FileName ||
-		artifact.SourcePath != sandbox.SessionWorkspaceRoot+"/"+rel || artifact.FileSize > sandbox.IMMaxAttachmentBytes ||
+		artifact.SourcePath != sandbox.IMWorkspaceSourcePath(rel, sandbox.LegacyIMProject(ctx)) || artifact.FileSize > sandbox.IMMaxAttachmentBytes ||
 		t.direct == nil || !t.direct.closed.Load() || !t.direct.validMember(rel) || t.grant.TurnBarrier.CheckLease(ctx) != nil {
 		return ErrWorkspaceConflict
 	}

@@ -2307,6 +2307,8 @@ func (b *legacyTurnBackend) ExecIMShell(ctx context.Context, _, _, command, _ st
 func TestSessionWorkspaceLegacyReservedHydration(t *testing.T) {
 	f := newIMWorkspaceTestFixture(t)
 	a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
+	a.identity.Delivery = true
+	a.ctx = types.WithIMWorkspaceIdentity(a.ctx, a.identity)
 	g, _ := types.IMSandboxGrantFromContext(a.ctx)
 	g.AllowShell = true
 	parent := types.WithIMSandboxGrant(a.ctx, g)
@@ -2412,6 +2414,17 @@ func TestSessionWorkspaceLegacyReservedHydration(t *testing.T) {
 		require.True(t, ok)
 		require.Equal(t, digestOf(body), file.SHA256)
 	}
+	require.NoError(t, f.db.AutoMigrate(&types.MessageArtifactRecord{}))
+	ref, err := f.files.SaveBytes(ctx, []byte("new"), 7, "report.pdf", false)
+	require.NoError(t, err)
+	catalog := NewResourceCatalog(repository.NewResourceRepository(f.db))
+	require.NoError(t, catalog.Bind(ctx, ref, types.ResourceOwnerMessage, next.TurnID, types.ResourceRelationArtifact))
+	artifact := types.MessageArtifact{FileName: "report.pdf", SourcePath: "/workspace/project/output/report.pdf", URL: ref, ContentHash: digestOf("new"), FileSize: 3}
+	rows := types.NewMessageArtifactRecords(a.session, next.TurnID, types.MessageArtifacts{artifact})
+	require.NoError(t, f.db.Create(&rows).Error)
+	require.Error(t, turn.manager.VerifyWorkspaceCopies(ctx, next.TurnID))
+	require.NoError(t, turn.BindWorkspaceDelivery(ctx, report.Path, "", next.TurnID, 0, artifact))
+	require.NoError(t, turn.manager.VerifyWorkspaceCopies(ctx, next.TurnID))
 }
 
 func TestSessionWorkspaceListSandboxVersions(t *testing.T) {

@@ -77,14 +77,14 @@ func (s *imProjectOutputStage) blockAutoLocked(rel string) string {
 	return key
 }
 
-func (s *imProjectOutputStage) addWorkspace(snapshot *appservice.IMArtifactSnapshot, rel, revision string, data []byte) error {
+func (s *imProjectOutputStage) addWorkspace(legacy bool, snapshot *appservice.IMArtifactSnapshot, rel, revision string, data []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.sealed {
 		return ErrScopeDenied
 	}
 	sum := sha256.Sum256(data)
-	item := appservice.StagedIMArtifact{FileName: path.Base(rel), SourcePath: sandbox.SessionWorkspaceRoot + "/" + rel, ContentHash: hex.EncodeToString(sum[:]), FileSize: int64(len(data)), Data: data}
+	item := appservice.StagedIMArtifact{FileName: path.Base(rel), SourcePath: sandbox.IMWorkspaceSourcePath(rel, legacy), ContentHash: hex.EncodeToString(sum[:]), FileSize: int64(len(data)), Data: data}
 	key := cases.Fold().String(item.FileName)
 	total := item.FileSize
 	for _, old := range s.workspace {

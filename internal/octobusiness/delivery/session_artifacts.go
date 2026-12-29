@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"path"
 	"strings"
+	"unicode"
 
 	"github.com/Tencent/WeKnora/internal/octobusiness/shared"
 	"github.com/Tencent/WeKnora/internal/sandbox"
@@ -254,8 +255,28 @@ func mentionsWorkspaceFile(text, rel string, legacy bool) bool {
 	return types.MentionsArtifactName(text, name) || types.MentionsArtifactName(text, rel)
 }
 
-// The agent selects the requested file and revision. Explicit filename and
-// format constraints apply in both direct and group conversations.
+func hasRelativeWorkspacePath(target string) bool {
+	for _, token := range strings.FieldsFunc(target, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsPunct(r) && !strings.ContainsRune("/._-:", r)
+	}) {
+		dir, name, ok := strings.Cut(token, "/")
+		if !ok || dir == "" || name == "" || strings.Contains(token, "://") {
+			continue
+		}
+		if strings.IndexFunc(token, func(r rune) bool {
+			return r > unicode.MaxASCII || (!unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("/._-", r))
+		}) >= 0 {
+			continue
+		}
+		if strings.IndexFunc(dir, unicode.IsLetter) >= 0 && strings.IndexFunc(name, unicode.IsLetter) >= 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// checkWorkspaceSend leaves positive send intent to the LLM, like deliver_text_file.
+// Explicit filename and format constraints apply in both direct and group chats.
 func checkWorkspaceSend(p shared.Principal, file string, legacy bool) error {
 	if types.ExplicitlyProhibitsPersistence(p.MessageText) {
 		return shared.ArgumentError("The user prohibited saving files for this message.")
@@ -272,7 +293,7 @@ func checkWorkspaceSend(p shared.Principal, file string, legacy bool) error {
 		rel = strings.TrimPrefix(file, "/workspace/")
 	}
 	target := types.FileDeliveryTargetText(p.MessageText)
-	named := types.HasNamedDeliveryTarget(p.MessageText) || strings.Contains(target, "/workspace/")
+	named := types.HasNamedDeliveryTarget(p.MessageText) || strings.Contains(target, "/workspace/") || hasRelativeWorkspacePath(target)
 	if (named && !mentionsWorkspaceFile(target, rel, legacy)) || !types.MatchesRequestedArtifactType(target, path.Base(rel)) {
 		return shared.ArgumentError("Use the filename and format selected by the user.")
 	}
@@ -289,9 +310,17 @@ func (t *originalTool) Execute(ctx context.Context, args json.RawMessage) (*type
 	if turn == nil || turn != t.turn {
 		return shared.ToolResult(nil, shared.ErrDenied)
 	}
-	var fields map[string]string
-	if len(args) > 8192 || json.Unmarshal(args, &fields) != nil || fields == nil {
+	var raw map[string]json.RawMessage
+	if len(args) > 8192 || json.Unmarshal(args, &raw) != nil || raw == nil {
 		return shared.ToolResult(nil, shared.ErrInvalid)
+	}
+	fields := make(map[string]string, len(raw))
+	for key, value := range raw {
+		var str string
+		if json.Unmarshal(value, &str) != nil && key != "workspace_revision" {
+			return shared.ToolResult(nil, shared.ErrInvalid)
+		}
+		fields[key] = str
 	}
 	selection := strings.TrimSpace(fields["selection"])
 	file, workspaceCall := fields["workspace_path"]
@@ -324,9 +353,13 @@ func (t *originalTool) Execute(ctx context.Context, args json.RawMessage) (*type
 		}
 		// The resolver must see even an invalid revision to cancel a prior
 		// selection of this name. An omitted key alone means working copy.
+		invalid := versioned && (revision == "" || revision != strings.TrimSpace(revision) || len(revision) > 128)
+		if invalid {
+			fields["workspace_revision"] = ""
+		}
 		request, _ := json.Marshal(fields)
 		result, err = turn.access(ctx, string(request))
-		if versioned && (revision == "" || revision != strings.TrimSpace(revision) || len(revision) > 128) {
+		if invalid {
 			return shared.ToolResult(nil, shared.ErrInvalid)
 		}
 	} else {

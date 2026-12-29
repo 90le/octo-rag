@@ -614,14 +614,25 @@ func (m *SessionBoundManager) ListIMProjectFiles(ctx context.Context, sessionID 
 	return m.listIMSessionFiles(ctx, sessionID, SessionWorkspaceRoot, true)
 }
 
-func imListingExclusions(clean string, projectOnly bool) []string {
+// IMWorkspaceSourcePath keeps persistent legacy files distinct from temporary outputs.
+func IMWorkspaceSourcePath(rel string, legacy bool) string {
+	if legacy {
+		return SessionProjectRoot + "/" + rel
+	}
+	return SessionWorkspaceRoot + "/" + rel
+}
+
+func imListingExclusions(clean string, projectOnly, legacy bool) []string {
 	if clean != SessionWorkspaceRoot {
 		return nil
+	}
+	if legacy {
+		return []string{".skills", ".git"}
 	}
 	if projectOnly {
 		return []string{".skills", ".git", "input", "output", "project"}
 	}
-	return []string{".skills", ".git"}
+	return []string{".skills", ".git", "project"}
 }
 
 func (m *SessionBoundManager) listIMSessionFiles(ctx context.Context, sessionID, dir string, projectOnly bool) ([]RemoteDirEntry, error) {
@@ -641,7 +652,7 @@ func (m *SessionBoundManager) listIMSessionFiles(ctx context.Context, sessionID,
 	) + " " + ShellQuote(
 		clean,
 	)
-	for _, name := range imListingExclusions(clean, projectOnly) {
+	for _, name := range imListingExclusions(clean, projectOnly, LegacyIMProject(ctx)) {
 		command += " " + ShellQuote(name)
 	}
 	result, err := m.ExecIMShell(ctx, sessionID, expected, command, SessionWorkspaceRoot, IMMaxListingTime, nil)
