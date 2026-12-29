@@ -25,9 +25,6 @@ func withSSRFWhitelist(t *testing.T, whitelist string) {
 }
 
 func TestValidateConnectionAddrSSRF(t *testing.T) {
-	// Whitelist a benign host so "pass" cases have a deterministic, DNS-free
-	// way through. Reject cases use direct private IPs, which are blocked
-	// before any DNS lookup, keeping the test non-flaky.
 	withSSRFWhitelist(t, "vector.allowed.test")
 
 	tests := []struct {
@@ -37,28 +34,10 @@ func TestValidateConnectionAddrSSRF(t *testing.T) {
 		wantError  bool
 	}{
 		{
-			name:       "milvus private IP blocked",
+			name:       "retired engine rejected even when whitelisted",
 			engineType: types.MilvusRetrieverEngineType,
-			config:     types.ConnectionConfig{Addr: "10.0.0.5:19530"},
+			config:     types.ConnectionConfig{Addr: "vector.allowed.test"},
 			wantError:  true,
-		},
-		{
-			name:       "milvus whitelisted host allowed",
-			engineType: types.MilvusRetrieverEngineType,
-			config:     types.ConnectionConfig{Addr: "vector.allowed.test:19530"},
-			wantError:  false,
-		},
-		{
-			name:       "milvus loopback blocked",
-			engineType: types.MilvusRetrieverEngineType,
-			config:     types.ConnectionConfig{Addr: "127.0.0.1:19530"},
-			wantError:  true,
-		},
-		{
-			name:       "milvus empty addr skipped (presence is validateConnectionConfig's job)",
-			engineType: types.MilvusRetrieverEngineType,
-			config:     types.ConnectionConfig{},
-			wantError:  false,
 		},
 		{
 			name:       "sqlite skipped (no remote address)",
@@ -92,19 +71,6 @@ func TestValidateConnectionAddrSSRF(t *testing.T) {
 	}
 }
 
-// TestValidateConnectionAddrSSRF_WhitelistSkipsPortBlock pins the intentional
-// behaviour that a whitelisted host bypasses the port blocklist (whitelist
-// trust is host-granular). If this ever changes, the bundled-service defaults
-// in docker-compose would silently break, so the decision is asserted here.
-func TestValidateConnectionAddrSSRF_WhitelistSkipsPortBlock(t *testing.T) {
-	withSSRFWhitelist(t, "milvus")
-	// 6379 (redis) is on the blocklist, but a whitelisted host skips all
-	// checks including the port block.
-	err := validateConnectionAddrSSRF(types.MilvusRetrieverEngineType,
-		types.ConnectionConfig{Addr: "milvus:6379"})
-	require.NoError(t, err)
-}
-
 // TestValidateConnectionAddrSSRF_Completeness guards against a future engine
 // being added to validEngineTypes without an SSRF address mapping. Such an
 // engine would fall into the fail-closed default branch and error even with a
@@ -112,13 +78,9 @@ func TestValidateConnectionAddrSSRF_WhitelistSkipsPortBlock(t *testing.T) {
 func TestValidateConnectionAddrSSRF_Completeness(t *testing.T) {
 	withSSRFWhitelist(t, "any.allowed.test")
 
-	// Derive the engine list from the live registry (GetVectorStoreTypes is
-	// backed by validEngineTypes) rather than a hard-coded slice, so a newly
-	// added registerable engine that lacks an SSRF address mapping fails this
-	// test instead of passing vacuously.
 	storeTypes := types.GetVectorStoreTypes()
-	require.NotEmpty(t, storeTypes)
-
+	require.NotNil(t, storeTypes)
+	require.Error(t, validateConnectionAddrSSRF(types.MilvusRetrieverEngineType, types.ConnectionConfig{}))
 	for _, st := range storeTypes {
 		et := types.RetrieverEngineType(st.Type)
 		if !types.IsValidEngineType(et) {
@@ -154,14 +116,12 @@ func TestTestRawConnection_Rejections(t *testing.T) {
 			config:     types.ConnectionConfig{Addr: "postgres://u:p@vector.allowed.test:5432/db"},
 		},
 		{
-			// empty addr must be rejected by required-field validation before
-			// the driver falls back to its localhost:19530 default.
 			name:       "milvus empty addr rejected (no localhost fallback)",
 			engineType: types.MilvusRetrieverEngineType,
 			config:     types.ConnectionConfig{},
 		},
 		{
-			name:       "milvus private IP rejected by SSRF",
+			name:       "milvus rejected by allowlist",
 			engineType: types.MilvusRetrieverEngineType,
 			config:     types.ConnectionConfig{Addr: "10.0.0.5:19530"},
 		},
@@ -175,7 +135,7 @@ func TestTestRawConnection_Rejections(t *testing.T) {
 	}
 }
 
-func TestCreateStore_SSRFRejected(t *testing.T) {
+func TestCreateStore_RetiredRejected(t *testing.T) {
 	withSSRFWhitelist(t, "vector.allowed.test")
 	repo := &mockVectorStoreRepo{}
 	svc := NewVectorStoreService(repo, nil, nil, nil, nil)

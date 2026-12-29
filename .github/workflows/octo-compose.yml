@@ -89,7 +89,7 @@ jobs:
           persist-credentials: false
 
       - name: Start the services that use public images
-        run: $COMPOSE up -d --wait --wait-timeout 600 postgres redis milvus neo4j embedding-adapter
+        run: $COMPOSE up -d --wait --wait-timeout 600 postgres redis embedding-adapter
 
       - uses: actions/setup-go@v6
         with:

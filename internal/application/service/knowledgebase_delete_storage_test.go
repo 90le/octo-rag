@@ -651,7 +651,8 @@ func TestDeleteKnowledgeBaseChecksBindingsBeforeSoftDelete(t *testing.T) {
 		{name: "resolver rejected", backendErr: fmt.Errorf("%w: oss", errUnsupportedStorageProvider), blocked: true},
 		{name: "retired vector store", provider: "local", engine: types.QdrantRetrieverEngineType, blocked: true},
 		{name: "local postgres", provider: "local", backendProvider: "local", engine: types.PostgresRetrieverEngineType},
-		{name: "s3 milvus", provider: "s3", backendProvider: "s3", engine: types.MilvusRetrieverEngineType},
+		{name: "s3 milvus", provider: "s3", backendProvider: "s3", engine: types.MilvusRetrieverEngineType, blocked: true},
+		{name: "s3 postgres", provider: "s3", backendProvider: "s3", engine: types.PostgresRetrieverEngineType},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			kb := &types.KnowledgeBase{ID: "kb", TenantID: 7}
@@ -780,14 +781,59 @@ func TestDeleteKnowledgeBaseUnboundWithoutEngines(t *testing.T) {
 	}
 }
 
+func TestDeleteKnowledgeBaseUnboundRetiredTenantEngines(t *testing.T) {
+	t.Setenv("RETRIEVE_DRIVER", "postgres")
+	emptyID := ""
+	milvus := types.RetrieverEngineParams{RetrieverType: types.VectorRetrieverType, RetrieverEngineType: types.MilvusRetrieverEngineType}
+	postgres := types.RetrieverEngineParams{RetrieverType: types.KeywordsRetrieverType, RetrieverEngineType: types.PostgresRetrieverEngineType}
+	for _, tc := range []struct {
+		name     string
+		vectorID *string
+		count    int64
+		engines  []types.RetrieverEngineParams
+	}{
+		{"retired only", nil, 1, []types.RetrieverEngineParams{milvus}},
+		{"mixed with empty binding", &emptyID, 1, []types.RetrieverEngineParams{postgres, milvus}},
+		{"no documents", nil, 0, []types.RetrieverEngineParams{milvus}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.WithValue(ctxWithTenant(7), types.TenantInfoContextKey, &types.Tenant{
+				ID: 7, RetrieverEngines: types.RetrieverEngines{Engines: tc.engines},
+			})
+			repo := &kbDeleteSingleKBRepo{kb: &types.KnowledgeBase{ID: "kb", TenantID: 7, VectorStoreID: tc.vectorID}}
+			queue := &kbDeletePayloadEnqueuer{}
+			svc := &knowledgeBaseService{
+				repo: repo, kgRepo: unboundDeleteDocuments{count: tc.count},
+				retrieveEngine: &fakeFanoutRegistry{}, asynqClient: queue,
+			}
+			err := svc.DeleteKnowledgeBase(ctx, "kb")
+			if tc.count == 0 {
+				require.NoError(t, err)
+				require.Equal(t, []string{"kb"}, repo.deleted)
+				require.Len(t, queue.tasks, 1)
+				return
+			}
+			var appErr *apperrors.AppError
+			require.ErrorAs(t, err, &appErr)
+			require.Equal(t, 400, appErr.HTTPCode)
+			require.ErrorContains(t, err, "migrate or clear")
+			require.Empty(t, repo.deleted)
+			require.Empty(t, queue.tasks)
+		})
+	}
+}
+
 func TestDeleteKnowledgeBaseSnapshotsEffectiveEngines(t *testing.T) {
 	for _, tenantOverride := range []bool{false, true} {
 		t.Setenv("RETRIEVE_DRIVER", "postgres")
 		ctx := ctxWithTenant(7)
 		want := types.GetDefaultRetrieverEngines()
+		require.Len(t, want, 2)
 		if tenantOverride {
-			t.Setenv("RETRIEVE_DRIVER", "")
-			want = types.GetRetrieverEngineMapping()["milvus"]
+			want = []types.RetrieverEngineParams{{
+				RetrieverType:       types.KeywordsRetrieverType,
+				RetrieverEngineType: types.PostgresRetrieverEngineType,
+			}}
 			ctx = context.WithValue(ctx, types.TenantInfoContextKey, &types.Tenant{ID: 7, RetrieverEngines: types.RetrieverEngines{Engines: want}})
 		}
 		queue := &kbDeletePayloadEnqueuer{}
@@ -802,6 +848,47 @@ func TestDeleteKnowledgeBaseSnapshotsEffectiveEngines(t *testing.T) {
 	}
 }
 
+func TestCreateKnowledgeBaseInheritedEngines(t *testing.T) {
+	t.Setenv("RETRIEVE_DRIVER", "postgres")
+	for _, tc := range []struct {
+		name           string
+		engine         types.RetrieverEngineType
+		strategy       types.IndexingStrategy
+		bound, blocked bool
+	}{
+		{"default retired", types.MilvusRetrieverEngineType, types.IndexingStrategy{}, false, true},
+		{"keyword retired", types.MilvusRetrieverEngineType, types.IndexingStrategy{KeywordEnabled: true}, false, true},
+		{"active", types.PostgresRetrieverEngineType, types.IndexingStrategy{VectorEnabled: true}, false, false},
+		{"explicit store", types.MilvusRetrieverEngineType, types.IndexingStrategy{}, true, false},
+		{"wiki only", types.MilvusRetrieverEngineType, types.IndexingStrategy{WikiEnabled: true}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newFakeKBRepo()
+			id := validKBStoreUUID
+			svc := newPR3KBService(repo, &fakeRegistry{registered: map[string]struct{}{id: {}}},
+				&fakeOwnership{owned: map[string]uint64{id: 1}})
+			ctx := types.WithTenantScope(t.Context(), 1, &types.Tenant{
+				ID: 1, RetrieverEngines: types.RetrieverEngines{Engines: []types.RetrieverEngineParams{
+					{RetrieverEngineType: tc.engine, RetrieverType: types.VectorRetrieverType},
+				}},
+			}, "")
+			kb := &types.KnowledgeBase{Name: "test", IndexingStrategy: tc.strategy}
+			if tc.bound {
+				kb.VectorStoreID = &id
+			}
+			created, err := svc.CreateKnowledgeBase(ctx, kb)
+			if tc.blocked {
+				requireRetiredBindingError(t, err)
+				require.Nil(t, created)
+				require.Empty(t, repo.rows)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, repo.rows, 1)
+		})
+	}
+}
+
 func TestCopyKnowledgeBaseRejectsRetiredBindings(t *testing.T) {
 	checkRetiredCopyBindings(t, false)
 }
@@ -810,9 +897,151 @@ func TestDuplicateKnowledgeBaseRejectsRetiredBindings(t *testing.T) {
 	checkRetiredCopyBindings(t, true)
 }
 
+func TestCopyKnowledgeBasePreservesWikiOnlyStrategy(t *testing.T) {
+	repo := newFakeKBRepo()
+	strategy := types.IndexingStrategy{WikiEnabled: true}
+	repo.rows["src"] = &types.KnowledgeBase{ID: "src", TenantID: 1, Name: "Wiki", IndexingStrategy: strategy}
+	svc := newPR3KBService(repo, &fakeRegistry{}, &fakeOwnership{})
+	ctx := types.WithTenantScope(copyTaskTestContext(t, repo, ""), 1, &types.Tenant{
+		ID: 1, RetrieverEngines: types.RetrieverEngines{Engines: []types.RetrieverEngineParams{
+			{RetrieverEngineType: types.MilvusRetrieverEngineType, RetrieverType: types.VectorRetrieverType},
+		}},
+	}, "")
+	_, target, err := svc.CopyKnowledgeBase(ctx, "src", "")
+	require.NoError(t, err)
+	require.Len(t, repo.rows, 2)
+	require.Equal(t, strategy, repo.rows[target.ID].IndexingStrategy)
+	require.False(t, target.NeedsEmbeddingModel())
+}
+
+func TestUpdateKnowledgeBaseRejectsEnablingRetiredTenantIndex(t *testing.T) {
+	ctx := types.WithTenantScope(t.Context(), 1, &types.Tenant{
+		ID: 1, RetrieverEngines: types.RetrieverEngines{Engines: []types.RetrieverEngineParams{
+			{RetrieverEngineType: types.MilvusRetrieverEngineType, RetrieverType: types.VectorRetrieverType},
+		}},
+	}, "")
+	repo := &storageUpdateKBRepo{kb: types.KnowledgeBase{
+		ID: "kb", TenantID: 1, Name: "Wiki", IndexingStrategy: types.IndexingStrategy{WikiEnabled: true},
+	}}
+	svc := &knowledgeBaseService{repo: repo}
+	_, err := svc.UpdateKnowledgeBase(ctx, "kb", "renamed", "description", nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, "renamed", repo.kb.Name)
+	require.Equal(t, "description", repo.kb.Description)
+	for _, strategy := range []types.IndexingStrategy{{VectorEnabled: true}, {KeywordEnabled: true}} {
+		_, err := svc.UpdateKnowledgeBase(ctx, "kb", "changed", "", &types.KnowledgeBaseConfig{IndexingStrategy: &strategy}, nil)
+		requireRetiredBindingError(t, err)
+		require.Equal(t, 1, repo.saves)
+		require.Equal(t, "renamed", repo.kb.Name)
+		require.False(t, repo.kb.NeedsEmbeddingModel())
+	}
+}
+
+func TestDuplicateKnowledgeBaseWikiOnlyWithRetiredTenantEngine(t *testing.T) {
+	ctx := types.WithTenantScope(t.Context(), 1, &types.Tenant{
+		ID: 1, RetrieverEngines: types.RetrieverEngines{Engines: []types.RetrieverEngineParams{
+			{RetrieverEngineType: types.MilvusRetrieverEngineType, RetrieverType: types.VectorRetrieverType},
+		}},
+	}, "")
+	repo := newFakeKBRepo()
+	svc := newPR3KBService(repo, &fakeRegistry{}, &fakeOwnership{})
+	src := &types.KnowledgeBase{ID: "src", TenantID: 1, Name: "Wiki", IndexingStrategy: types.IndexingStrategy{WikiEnabled: true}}
+	repo.rows[src.ID] = src
+	dup, err := svc.DuplicateKnowledgeBase(ctx, src.ID)
+	require.NoError(t, err)
+	require.True(t, dup.IsWikiEnabled())
+	require.False(t, dup.NeedsEmbeddingModel())
+	require.Len(t, repo.rows, 2)
+
+	src.IndexingStrategy.VectorEnabled = true
+	_, err = svc.DuplicateKnowledgeBase(ctx, src.ID)
+	requireRetiredBindingError(t, err)
+	require.Len(t, repo.rows, 2)
+}
+
+func TestCopyKnowledgeBaseRejectsRetiredTenantEngines(t *testing.T) {
+	t.Setenv("RETRIEVE_DRIVER", "postgres")
+	for _, operation := range []string{"copy", "duplicate", "existing target", "load owner from repository"} {
+		t.Run(operation, func(t *testing.T) {
+			repo := newFakeKBRepo()
+			repo.rows["src"] = &types.KnowledgeBase{ID: "src", TenantID: 1, Name: "Source", EmbeddingModelID: "embed"}
+			svc := newPR3KBService(repo, &fakeRegistry{}, &fakeOwnership{})
+			tenant := &types.Tenant{ID: 1, RetrieverEngines: types.RetrieverEngines{Engines: []types.RetrieverEngineParams{
+				{RetrieverEngineType: types.PostgresRetrieverEngineType, RetrieverType: types.KeywordsRetrieverType},
+				{RetrieverEngineType: types.MilvusRetrieverEngineType, RetrieverType: types.VectorRetrieverType},
+			}}}
+			ctx := ctxWithTenant(1)
+			dst := ""
+			if operation == "existing target" {
+				dst = "dst"
+				id := validKBStoreUUID
+				repo.rows["src"].VectorStoreID = &id
+				svc.vectorStoreRepo = &mockVectorStoreRepo{stores: []*types.VectorStore{{
+					ID: id, TenantID: 1, EngineType: types.PostgresRetrieverEngineType,
+				}}}
+				repo.rows[dst] = &types.KnowledgeBase{ID: dst, TenantID: 1, EmbeddingModelID: "embed"}
+			}
+			if operation != "duplicate" {
+				ctx = copyTaskTestContext(t, repo, dst)
+			}
+			if operation == "load owner from repository" {
+				svc.tenantRepo = &kbDeleteTenantRepoStub{tenants: map[uint64]*types.Tenant{1: tenant}}
+			} else {
+				ctx = types.WithTenantScope(ctx, 1, tenant, "")
+			}
+			before := len(repo.rows)
+			var err error
+			if operation == "duplicate" {
+				_, err = svc.DuplicateKnowledgeBase(ctx, "src")
+			} else {
+				_, _, err = svc.CopyKnowledgeBase(ctx, "src", dst)
+			}
+			requireRetiredBindingError(t, err)
+			require.Len(t, repo.rows, before)
+		})
+	}
+}
+
+func TestCopyKnowledgeBaseRejectsRetiredExistingBindings(t *testing.T) {
+	for _, binding := range []string{"milvus", "qdrant", "source storage", "target storage"} {
+		t.Run(binding, func(t *testing.T) {
+			repo := newFakeKBRepo()
+			svc := newPR3KBService(repo, &fakeRegistry{}, &fakeOwnership{})
+			src := &types.KnowledgeBase{ID: "src", TenantID: 1, EmbeddingModelID: "embed"}
+			dst := &types.KnowledgeBase{ID: "dst", TenantID: 1, EmbeddingModelID: "embed", KnowledgeCount: 3}
+			switch binding {
+			case "source storage":
+				src.SetStorageProvider("cos")
+			case "target storage":
+				dst.SetStorageProvider("oss")
+			default:
+				id := validKBStoreUUID
+				src.VectorStoreID, dst.VectorStoreID = &id, &id
+				svc.vectorStoreRepo = &mockVectorStoreRepo{stores: []*types.VectorStore{{
+					ID: id, TenantID: 1, EngineType: types.RetrieverEngineType(binding),
+				}}}
+			}
+			repo.rows[src.ID], repo.rows[dst.ID] = src, dst
+			before := *dst
+			_, target, err := svc.CopyKnowledgeBase(copyTaskTestContext(t, repo, dst.ID), src.ID, dst.ID)
+			requireRetiredBindingError(t, err)
+			require.Nil(t, target)
+			require.Equal(t, before, *repo.rows[dst.ID])
+		})
+	}
+}
+
+func requireRetiredBindingError(t *testing.T, err error) {
+	t.Helper()
+	var appErr *apperrors.AppError
+	require.ErrorAs(t, err, &appErr)
+	require.Equal(t, 400, appErr.HTTPCode)
+	require.ErrorContains(t, err, "migrate or clear")
+}
+
 func checkRetiredCopyBindings(t *testing.T, duplicate bool) {
 	t.Helper()
-	for _, binding := range []string{"cos", "oss", "qdrant", "retired instance", "unsupported instance error"} {
+	for _, binding := range []string{"cos", "oss", "qdrant", "milvus", "retired instance", "unsupported instance error"} {
 		t.Run(binding, func(t *testing.T) {
 			repo := newFakeKBRepo()
 			repo.createErr = errors.New("unexpected target creation")
@@ -820,10 +1049,12 @@ func checkRetiredCopyBindings(t *testing.T, duplicate bool) {
 			repo.rows[src.ID] = src
 			svc := newPR3KBService(repo, &fakeRegistry{}, &fakeOwnership{})
 			switch binding {
-			case "qdrant":
+			case "qdrant", "milvus":
 				id := validKBStoreUUID
 				src.VectorStoreID = &id
-				svc.vectorStoreRepo = &mockVectorStoreRepo{stores: []*types.VectorStore{{ID: id, TenantID: 1, EngineType: types.QdrantRetrieverEngineType}}}
+				svc.vectorStoreRepo = &mockVectorStoreRepo{stores: []*types.VectorStore{{
+					ID: id, TenantID: 1, EngineType: types.RetrieverEngineType(binding),
+				}}}
 			case "retired instance", "unsupported instance error":
 				id := "instance"
 				src.StorageBackendID = &id
@@ -841,10 +1072,7 @@ func checkRetiredCopyBindings(t *testing.T, duplicate bool) {
 			} else {
 				_, _, err = svc.CopyKnowledgeBase(copyTaskTestContext(t, repo, ""), src.ID, "")
 			}
-			var appErr *apperrors.AppError
-			require.ErrorAs(t, err, &appErr)
-			require.Equal(t, 400, appErr.HTTPCode)
-			require.ErrorContains(t, err, "migrate or clear")
+			requireRetiredBindingError(t, err)
 			require.Len(t, repo.rows, 1)
 		})
 	}

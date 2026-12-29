@@ -8,7 +8,6 @@ import (
 	"database/sql"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,12 +19,9 @@ import (
 
 	_ "github.com/duckdb/duckdb-go/v2" // Register the database/sql driver used by NewDuckDB.
 	"github.com/hibiken/asynq"
-	"github.com/milvus-io/milvus/client/v2/milvusclient"
-	"github.com/neo4j/neo4j-go-driver/v6/neo4j"
 	"github.com/panjf2000/ants/v2"
 	"github.com/redis/go-redis/v9"
 	"go.uber.org/dig"
-	"google.golang.org/grpc"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 
@@ -33,7 +29,6 @@ import (
 	"github.com/Tencent/WeKnora/internal/agent/hitl"
 	"github.com/Tencent/WeKnora/internal/agent/operations"
 	"github.com/Tencent/WeKnora/internal/application/repository"
-	milvusRepo "github.com/Tencent/WeKnora/internal/application/repository/retriever/milvus"
 	postgresRepo "github.com/Tencent/WeKnora/internal/application/repository/retriever/postgres"
 	sqliteRetrieverRepo "github.com/Tencent/WeKnora/internal/application/repository/retriever/sqlite"
 	"github.com/Tencent/WeKnora/internal/application/service"
@@ -122,8 +117,6 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(docparser.NewImageResolver))
 	must(container.Provide(initOllamaService))
 	must(container.Provide(configureGraphEngine))
-	must(container.Provide(initNeo4jClient))
-	must(container.Invoke(registerNeo4jCleanup))
 	must(container.Provide(stream.NewStreamManagerWithRedis))
 	must(container.Invoke(registerStreamManagerCleanup))
 	logger.Debugf(ctx, "[Container] Initializing DuckDB...")
@@ -1399,18 +1392,6 @@ func initRawFileService(_ *config.Config) (interfaces.FileService, error) {
 	}
 }
 
-// Check the Milvus host without the port before dialing.
-func newEnvMilvusClient(ctx context.Context, cfg *milvusclient.ClientConfig) (*milvusclient.Client, error) {
-	host := cfg.Address
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
-	}
-	if err := secutils.CheckSSRFWhitelistOnly(host); err != nil {
-		return nil, err
-	}
-	return milvusclient.New(ctx, cfg)
-}
-
 func initRetrieveEngineRegistry(
 	db *gorm.DB,
 	storeRepo interfaces.VectorStoreRepository, engineFactory interfaces.EngineFactory,
@@ -1446,47 +1427,6 @@ func initRetrieveEngineRegistry(
 			log.Infof("Register sqlite retrieve engine success")
 		}
 	}
-	if slices.Contains(retrieveDriver, "milvus") {
-		milvusCfg := milvusclient.ClientConfig{
-			// The Milvus SDK still uses DialContext. Bound the transport dial
-			// before its application handshake when no server is listening.
-			DialOptions: []grpc.DialOption{grpc.WithBlock(), grpc.WithTimeout(5 * time.Second)}, //nolint:staticcheck
-		}
-		milvusAddress := os.Getenv("MILVUS_ADDRESS")
-		if milvusAddress == "" {
-			milvusAddress = "localhost:19530"
-		}
-		milvusCfg.Address = milvusAddress
-		milvusUsername := os.Getenv("MILVUS_USERNAME")
-		if milvusUsername != "" {
-			milvusCfg.Username = milvusUsername
-		}
-		milvusPassword := os.Getenv("MILVUS_PASSWORD")
-		if milvusPassword != "" {
-			milvusCfg.Password = milvusPassword
-		}
-		milvusDBName := os.Getenv("MILVUS_DB_NAME")
-		if milvusDBName != "" {
-			milvusCfg.DBName = milvusDBName
-		}
-		kind := types.MilvusRetrieverEngineType
-		buildMilvus := func(ctx context.Context) (interfaces.RetrieveEngineService, error) {
-			cfg := milvusCfg
-			cli, err := newEnvMilvusClient(ctx, &cfg)
-			if err != nil {
-				return nil, err
-			}
-			repository := milvusRepo.NewMilvusRetrieveEngineRepository(cli, nil)
-			return retriever.NewKVHybridRetrieveEngine(repository, kind), nil
-		}
-		if err := registry.RegisterEnvFactory(kind, buildMilvus); err != nil {
-			log.Errorf("Register milvus retrieve engine factory failed: %v", err)
-		} else if _, err := registry.GetRetrieveEngineService(kind); err != nil {
-			log.Warn("Milvus unavailable at startup; future requests will retry")
-		} else {
-			log.Info("Register milvus retrieve engine success")
-		}
-	}
 	// ─── DB store registration (byStoreID) ───
 	loadDBStoresIntoRegistry(registry, db)
 
@@ -1514,6 +1454,9 @@ func loadDBStoresIntoRegistry(
 
 	log.Infof("Loading %d vector store(s) from database", len(stores))
 	for _, store := range stores {
+		if !types.IsSupportedRetrieverEngineType(store.EngineType) {
+			continue
+		}
 		svc, err := createEngineServiceFromStore(ctx, store, db)
 		if err != nil {
 			log.Errorf("Failed to create engine for store %s (%s): %v", store.ID, store.Name, err)
@@ -1573,17 +1516,6 @@ func registerDocReaderCleanup(reader interfaces.DocumentReader, cleaner interfac
 			return closer.Close()
 		})
 	}
-}
-
-func registerNeo4jCleanup(driver neo4j.Driver, cleaner interfaces.ResourceCleaner) {
-	if driver == nil || cleaner == nil {
-		return
-	}
-	cleaner.RegisterWithName("Neo4j", func() error {
-		ctx, cancel := context.WithTimeout(context.Background(), cleanupStepTimeout)
-		defer cancel()
-		return driver.Close(ctx)
-	})
 }
 
 func registerStreamManagerCleanup(streams interfaces.StreamManager, cleaner interfaces.ResourceCleaner) {
@@ -1695,51 +1627,6 @@ func initDocReaderClient(_ *config.Config) (interfaces.DocumentReader, error) {
 func initOllamaService() (*ollama.OllamaService, error) {
 	// Get Ollama service from existing factory function
 	return ollama.GetOllamaService()
-}
-
-func initNeo4jClient(engine graphEngine) (neo4j.Driver, error) {
-	ctx := context.Background()
-	if engine != graphNeo4j {
-		return nil, nil
-	}
-	uri := strings.TrimSpace(os.Getenv("NEO4J_URI"))
-	if uri == "" {
-		return nil, fmt.Errorf("missing NEO4J_URI for GRAPH_ENGINE=neo4j")
-	}
-	username := os.Getenv("NEO4J_USERNAME")
-	password := os.Getenv("NEO4J_PASSWORD")
-
-	// Retry configuration
-	maxRetries := 30                 // Max retry attempts
-	retryInterval := 2 * time.Second // Wait between retries
-
-	var driver neo4j.Driver
-	var err error
-
-	for attempt := 1; attempt <= maxRetries; attempt++ {
-		driver, err = neo4j.NewDriver(uri, neo4j.BasicAuth(username, password, ""))
-		if err != nil {
-			logger.Warnf(ctx, "Failed to create Neo4j driver (attempt %d/%d): %v", attempt, maxRetries, err)
-			time.Sleep(retryInterval)
-			continue
-		}
-
-		err = driver.VerifyAuthentication(ctx, nil)
-		if err == nil {
-			if attempt > 1 {
-				logger.Infof(ctx, "Successfully connected to Neo4j after %d attempts", attempt)
-			}
-			return driver, nil
-		}
-
-		logger.Warnf(ctx, "Failed to verify Neo4j authentication (attempt %d/%d): %v", attempt, maxRetries, err)
-		if closeErr := driver.Close(ctx); closeErr != nil {
-			logger.Warnf(ctx, "Failed to close Neo4j driver: %v", closeErr)
-		}
-		time.Sleep(retryInterval)
-	}
-
-	return nil, fmt.Errorf("failed to connect to Neo4j after %d attempts: %w", maxRetries, err)
 }
 
 // NewDuckDB opens the in-memory analytics database and initializes its extensions.

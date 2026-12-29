@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -265,6 +266,9 @@ func (s *knowledgeTagService) DeleteTag(ctx context.Context, id string, force bo
 
 	// Helper function to delete chunks and enqueue index deletion task
 	deleteChunksAndEnqueueIndexDelete := func() error {
+		if err := s.validateTagVectorBinding(ctx, kb); err != nil {
+			return err
+		}
 		// Delete chunks and get their IDs
 		deletedIDs, err := s.chunkRepo.DeleteChunksByTagID(ctx, tenantID, tag.KnowledgeBaseID, tag.ID, excludeIDs)
 		if err != nil {
@@ -294,6 +298,9 @@ func (s *knowledgeTagService) DeleteTag(ctx context.Context, id string, force bo
 		}
 		if len(knowledgeIDs) == 0 {
 			return nil
+		}
+		if err := s.validateTagDocumentDelete(ctx, kb, knowledgeIDs); err != nil {
+			return err
 		}
 		// Enqueue async task to delete knowledge files
 		payload := types.KnowledgeListDeletePayload{
@@ -328,7 +335,7 @@ func (s *knowledgeTagService) DeleteTag(ctx context.Context, id string, force bo
 				return err
 			}
 		} else if cCount > 0 {
-			// For FAQ-type KB, only delete chunks
+			// FAQ entries and legacy document chunks can carry the tag directly.
 			if err := deleteChunksAndEnqueueIndexDelete(); err != nil {
 				return err
 			}
@@ -351,7 +358,7 @@ func (s *knowledgeTagService) DeleteTag(ctx context.Context, id string, force bo
 				return err
 			}
 		} else if cCount > 0 {
-			// For FAQ-type KB, only delete chunks
+			// FAQ entries and legacy document chunks can carry the tag directly.
 			if err := deleteChunksAndEnqueueIndexDelete(); err != nil {
 				return err
 			}
@@ -372,6 +379,39 @@ func (s *knowledgeTagService) DeleteTag(ctx context.Context, id string, force bo
 		"knowledge_tag", tag.ID, types.AuditOutcomeSuccess,
 		map[string]any{"name": tag.Name, "force": force})
 	return nil
+}
+
+// A tag can include both wiki-only and indexed documents. Bound the size of
+// each read and check the shared KB route once if any row needs vector cleanup.
+func (s *knowledgeTagService) validateTagDocumentDelete(ctx context.Context, kb *types.KnowledgeBase, ids []string) error {
+	indexed := false
+	for batch := range slices.Chunk(ids, 256) {
+		rows, err := s.knowledgeRepo.GetKnowledgeBatch(ctx, kb.TenantID, batch)
+		if err != nil {
+			return err
+		}
+		if len(rows) != len(batch) {
+			return werrors.NewNotFoundError("tagged document no longer exists")
+		}
+		for _, row := range rows {
+			if row == nil || row.TenantID != kb.TenantID || row.KnowledgeBaseID != kb.ID {
+				return werrors.NewForbiddenError("tagged document binding changed")
+			}
+			indexed = indexed || strings.TrimSpace(row.EmbeddingModelID) != ""
+		}
+	}
+	if !indexed {
+		return nil
+	}
+	return s.validateTagVectorBinding(ctx, kb)
+}
+
+func (s *knowledgeTagService) validateTagVectorBinding(ctx context.Context, kb *types.KnowledgeBase) error {
+	var storeID string
+	if kb.HasVectorStore() {
+		storeID = strings.TrimSpace(*kb.VectorStoreID)
+	}
+	return validateDeleteVectorBinding(ctx, s.kbService, kb.TenantID, storeID)
 }
 
 // enqueueIndexDeleteTask enqueues an async task for index deletion (low priority).

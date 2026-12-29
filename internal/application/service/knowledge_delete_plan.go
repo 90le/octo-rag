@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"strings"
 
 	"github.com/Tencent/WeKnora/internal/application/access"
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
@@ -84,6 +85,41 @@ type knowledgeDeletePlan struct {
 	imageInfo   []interfaces.ChunkImageInfo
 }
 
+// Use the same groups as execution. A later document can require cleanup even
+// when the first document in its KB has no embedding model.
+func (s *knowledgeService) validateDeleteVectorBindings(plan *knowledgeDeletePlan, tenantID uint64) error {
+	checked := make(map[string]bool)
+	for _, group := range buildKnowledgeVectorDeleteGroups(plan.knowledge, plan.kbs) {
+		if strings.TrimSpace(group.EmbeddingModelID) == "" || checked[group.VectorStoreID] {
+			continue
+		}
+		checked[group.VectorStoreID] = true
+		if err := validateDeleteVectorBinding(plan.ctx, s.kbService, tenantID, group.VectorStoreID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Check both at tag deletion admission and when the worker builds its plan.
+func validateDeleteVectorBinding(ctx context.Context, kbs interfaces.KnowledgeBaseService, tenantID uint64, storeID string) error {
+	if storeID == "" {
+		tenant, ok := types.TenantInfoFromContext(ctx)
+		if !ok || tenant.ID != tenantID {
+			return apperrors.NewServiceUnavailableError("cannot verify tenant retrieval engines")
+		}
+		return validateTenantRetrieverEngines(tenant.GetEffectiveEngines())
+	}
+	// Ownership alone cannot distinguish a retired store from a usable one.
+	validator, ok := kbs.(interface {
+		validateStoredVectorBinding(context.Context, uint64, string) error
+	})
+	if !ok {
+		return apperrors.NewServiceUnavailableError("cannot verify vector store binding")
+	}
+	return validator.validateStoredVectorBinding(ctx, tenantID, storeID)
+}
+
 func (s *knowledgeService) planKnowledgeDelete(ctx context.Context, ids []string) (*knowledgeDeletePlan, error) {
 	ids, err := writeResourceIDs(ids)
 	if err != nil {
@@ -162,6 +198,9 @@ func (s *knowledgeService) planKnowledgeDelete(ctx context.Context, ids []string
 		return nil, err
 	}
 	plan.ctx = ctx
+	if err := s.validateDeleteVectorBindings(plan, tenant); err != nil {
+		return nil, err
+	}
 	for id, kb := range plan.kbs {
 		plan.files[id] = s.resolveFileService(ctx, kb)
 	}

@@ -178,6 +178,10 @@ func (s *knowledgeBaseService) CreateKnowledgeBase(ctx context.Context,
 		if err := s.validateVectorStoreBinding(ctx, kb.TenantID, *kb.VectorStoreID); err != nil {
 			return nil, err
 		}
+	} else if kb.NeedsEmbeddingModel() {
+		if err := s.validateInheritedEngines(ctx, kb); err != nil {
+			return nil, err
+		}
 	}
 
 	// The image settings have to survive the same check the settings panel
@@ -629,7 +633,16 @@ func (s *knowledgeBaseService) UpdateKnowledgeBase(ctx context.Context,
 		changedFields = append(changedFields, "config")
 	}
 
-	// Update the knowledge base properties
+	// Validate the requested transition before mutating the loaded record.
+	if config != nil && config.IndexingStrategy != nil && !kb.HasVectorStore() && !kb.NeedsEmbeddingModel() {
+		updated := *kb
+		updated.IndexingStrategy = *config.IndexingStrategy
+		if updated.NeedsEmbeddingModel() {
+			if err := s.validateInheritedEngines(ctx, &updated); err != nil {
+				return nil, err
+			}
+		}
+	}
 	kb.Name = name
 	kb.Description = description
 	if config != nil {
@@ -961,16 +974,37 @@ func (s *knowledgeBaseService) applyUserKBPins(
 	})
 }
 
+// Check the persisted engine without dialing the store or trusting the runtime cache.
+func (s *knowledgeBaseService) validateStoredVectorBinding(ctx context.Context, tenantID uint64, storeID string) error {
+	if s.vectorStoreRepo == nil {
+		return apperrors.NewServiceUnavailableError("cannot verify vector store binding")
+	}
+	store, err := s.vectorStoreRepo.GetByID(ctx, tenantID, storeID)
+	if err != nil {
+		return fmt.Errorf("check knowledge base vector store binding: %w", err)
+	}
+	if store == nil || !types.IsSupportedRetrieverEngineType(store.EngineType) {
+		return apperrors.NewBadRequestError("Vector store is unavailable; migrate or clear the binding")
+	}
+	return nil
+}
+
+// A composite needs every engine in the snapshot, even in a mixed deployment.
+func validateTenantRetrieverEngines(engines []types.RetrieverEngineParams) error {
+	for _, engine := range engines {
+		if !types.IsSupportedRetrieverEngineType(engine.RetrieverEngineType) {
+			return apperrors.NewBadRequestError("Tenant retrieval engine is unavailable; migrate or clear the retired engine")
+		}
+	}
+	return nil
+}
+
 // validateKBBindings checks the tenant-scoped backends before copying
 // their settings or enqueueing cleanup that depends on them.
 func (s *knowledgeBaseService) validateKBBindings(ctx context.Context, tenantID uint64, kb *types.KnowledgeBase) error {
 	if kb.HasVectorStore() && s.vectorStoreRepo != nil {
-		store, err := s.vectorStoreRepo.GetByID(ctx, tenantID, *kb.VectorStoreID)
-		if err != nil {
-			return fmt.Errorf("check knowledge base vector store binding: %w", err)
-		}
-		if store == nil || !types.IsSupportedRetrieverEngineType(store.EngineType) {
-			return apperrors.NewBadRequestError("Vector store is unavailable; migrate or clear the binding before copying or deleting the knowledge base")
+		if err := s.validateStoredVectorBinding(ctx, tenantID, *kb.VectorStoreID); err != nil {
+			return err
 		}
 	}
 	provider := kb.GetStorageProvider()
@@ -989,12 +1023,50 @@ func (s *knowledgeBaseService) validateKBBindings(ctx context.Context, tenantID 
 	return nil
 }
 
+func (s *knowledgeBaseService) validateCopyBindings(ctx context.Context, tenantID uint64, kbs ...*types.KnowledgeBase) error {
+	var unbound *types.KnowledgeBase
+	for _, kb := range kbs {
+		if err := s.validateKBBindings(ctx, tenantID, kb); err != nil {
+			return err
+		}
+		if !kb.HasVectorStore() && kb.NeedsEmbeddingModel() {
+			unbound = kb
+		}
+	}
+	if unbound == nil {
+		return nil
+	}
+	return s.validateInheritedEngines(ctx, unbound)
+}
+
+func (s *knowledgeBaseService) validateInheritedEngines(ctx context.Context, kb *types.KnowledgeBase) error {
+	if s.tenantRepo != nil {
+		var err error
+		ctx, err = withKBWriteTenantInfo(ctx, kb, s.tenantRepo)
+		if err != nil {
+			return err
+		}
+	}
+	if tenant, ok := types.TenantInfoFromContext(ctx); ok && tenant.ID == kb.TenantID {
+		return validateTenantRetrieverEngines(tenant.GetEffectiveEngines())
+	}
+	return validateTenantRetrieverEngines(types.GetDefaultRetrieverEngines())
+}
+
 // validateDeleteBindings uses the engine snapshot that will be sent to the worker.
 func (s *knowledgeBaseService) validateDeleteBindings(ctx context.Context, tenantID uint64, kb *types.KnowledgeBase, engines []types.RetrieverEngineParams) error {
 	if err := s.validateKBBindings(ctx, tenantID, kb); err != nil {
 		return err
 	}
-	if kb.HasVectorStore() || s.retrieveEngine == nil || len(engines) > 0 {
+	if kb.HasVectorStore() {
+		return nil
+	}
+	// Only count documents when the snapshot cannot support cleanup.
+	bindingErr := validateTenantRetrieverEngines(engines)
+	if len(engines) == 0 && s.retrieveEngine != nil {
+		bindingErr = apperrors.NewBadRequestError("Configure a retrieval engine before deleting a knowledge base with documents")
+	}
+	if bindingErr == nil {
 		return nil
 	}
 	// Count all documents, including pending deletions that still need cleanup.
@@ -1006,7 +1078,7 @@ func (s *knowledgeBaseService) validateDeleteBindings(ctx context.Context, tenan
 		return fmt.Errorf("check knowledge base contents before deletion: %w", err)
 	}
 	if count > 0 {
-		return apperrors.NewBadRequestError("Configure a retrieval engine before deleting a knowledge base with documents")
+		return bindingErr
 	}
 	return nil
 }
@@ -1578,6 +1650,9 @@ func (s *knowledgeBaseService) CopyKnowledgeBase(ctx context.Context,
 		if err := access.RequireKBTransfer(ctx, sourceKB, targetKB, access.KBTransferClone); err != nil {
 			return nil, nil, err
 		}
+		if err := s.validateCopyBindings(ctx, tenantID, sourceKB, targetKB); err != nil {
+			return nil, nil, err
+		}
 		tenant, _ := ctx.Value(types.TenantInfoContextKey).(*types.Tenant)
 		if err := access.ValidateKBTransferCompatibility(sourceKB,
 			targetKB,
@@ -1592,9 +1667,6 @@ func (s *knowledgeBaseService) CopyKnowledgeBase(ctx context.Context,
 			return nil, nil, access.ErrNotFound
 		}
 		if err := access.RequireKBTransfer(ctx, sourceKB, reserved, access.KBTransferClone); err != nil {
-			return nil, nil, err
-		}
-		if err := s.validateKBBindings(ctx, tenantID, sourceKB); err != nil {
 			return nil, nil, err
 		}
 		var faqConfig *types.FAQConfig
@@ -1617,6 +1689,7 @@ func (s *knowledgeBaseService) CopyKnowledgeBase(ctx context.Context,
 			Description:           sourceKB.Description,
 			TenantID:              tenantID,
 			ChunkingConfig:        sourceKB.ChunkingConfig,
+			IndexingStrategy:      sourceKB.IndexingStrategy,
 			ImageProcessingConfig: sourceKB.ImageProcessingConfig,
 			EmbeddingModelID:      sourceKB.EmbeddingModelID,
 			SummaryModelID:        sourceKB.SummaryModelID,
@@ -1636,6 +1709,9 @@ func (s *knowledgeBaseService) CopyKnowledgeBase(ctx context.Context,
 			targetKB.CreatorID = uid
 		}
 		targetKB.EnsureDefaults()
+		if err := s.validateCopyBindings(ctx, tenantID, sourceKB, targetKB); err != nil {
+			return nil, nil, err
+		}
 		if err := s.repo.CreateKnowledgeBase(ctx, targetKB); err != nil {
 			return nil, nil, err
 		}
@@ -1661,10 +1737,10 @@ func (s *knowledgeBaseService) DuplicateKnowledgeBase(
 		logger.Errorf(ctx, "Get source knowledge base failed: %v", err)
 		return nil, err
 	}
-	if err := s.validateKBBindings(ctx, tenantID, sourceKB); err != nil {
+	sourceKB.EnsureDefaults()
+	if err := s.validateCopyBindings(ctx, tenantID, sourceKB); err != nil {
 		return nil, err
 	}
-	sourceKB.EnsureDefaults()
 
 	targetKB, err := cloneKnowledgeBaseConfiguration(sourceKB)
 	if err != nil {

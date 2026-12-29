@@ -46,14 +46,70 @@ class GuardTests(unittest.TestCase):
         self.candidate["services"]["app"]["image"] = "new-build"
         self.verify()
 
-    def test_app_forwards_graph_engine_and_keeps_legacy_default(self):
+    def test_sql_defaults_and_persistent_services(self):
         source = Path(__file__).with_name("compose.yaml").read_text(encoding="utf-8")
         app = source.split("\n  app:\n", 1)[1].split("\n  migrate:\n", 1)[0]
         env = app.split("\n    environment:\n", 1)[1]
-        entries = re.findall(r"^      - (GRAPH_ENGINE=.*)$", env, re.MULTILINE)
-        self.assertEqual(entries, ["GRAPH_ENGINE=${GRAPH_ENGINE:-}"])
-        self.assertIn("      - NEO4J_ENABLE=true\n", env)
-        self.assertIn("      - NEO4J_URI=bolt://neo4j:7687\n", env)
+        self.assertEqual(re.findall(r"^      - RETRIEVE_DRIVER=(.*)$", env, re.MULTILINE),
+                         ["${RETRIEVE_DRIVER:-postgres}"])
+        self.assertEqual(set(guard.DATA), {"app", "postgres", "redis"})
+        self.assertEqual(set(guard.KEYS), {"DB_PASSWORD", "REDIS_PASSWORD", "SYSTEM_AES_KEY"})
+        self.assertEqual(source.count("SSRF_WHITELIST_EXTRA=${SSRF_WHITELIST_EXTRA:-embedding-adapter}"), 2)
+        self.assertNotRegex(source.replace("NEO4J_ENABLE", "").lower(), "milvus|neo4j")
+
+    def test_app_graph_engine_precedence(self):
+        source = Path(__file__).with_name("compose.yaml").read_text(encoding="utf-8")
+        app = source.split("\n  app:\n", 1)[1].split("\n  migrate:\n", 1)[0]
+        env = app.split("\n    environment:\n", 1)[1].split("\n    depends_on:", 1)[0]
+        keys = ("GRAPH_ENGINE", "NEO4J_ENABLE")
+        for key in keys:
+            self.assertEqual(re.findall(rf"^      - {key}=(.*)$", env, re.MULTILINE), [f"${{{key}:-}}"])
+        for supplied, expected in (
+            ({}, "postgres"),
+            ({"NEO4J_ENABLE": "false"}, "disabled"),
+            ({"GRAPH_ENGINE": "postgres", "NEO4J_ENABLE": "false"}, "postgres"),
+            ({"GRAPH_ENGINE": "disabled", "NEO4J_ENABLE": "true"}, "disabled"),
+        ):
+            with self.subTest(supplied=supplied):
+                rendered = {key: supplied.get(key, "") for key in keys}
+                self.assertEqual(guard.effective_graph_engine(rendered), expected)
+                self.candidate["services"]["app"]["environment"].update(rendered)
+                self.verify()
+
+    def test_reject_retired_graph_engine_in_candidate(self):
+        self.candidate["services"]["app"]["environment"]["GRAPH_ENGINE"] = "neo4j"
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_candidate_retrieve_drivers(self):
+        self.before["services"]["app"]["environment"]["RETRIEVE_DRIVER"] = "milvus"
+        env = self.candidate["services"]["app"]["environment"]
+        env.pop("RETRIEVE_DRIVER", None)
+        self.verify()
+        for value in ("", "postgres", "postgres,milvus", " qdrant, postgres ,postgres"):
+            with self.subTest(value=value):
+                env["RETRIEVE_DRIVER"] = value
+                self.verify()
+        for value in ("milvus", "qdrant", "milvus,qdrant", " , ", "unknown", "sqlite", "postgres,sqlite"):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "RETRIEVE_DRIVER"):
+                env["RETRIEVE_DRIVER"] = value
+                self.verify()
+
+        env.update(DB_DRIVER=" Postgres ", RETRIEVE_DRIVER="postgres, sqlite ")
+        with self.assertRaisesRegex(ValueError, "RETRIEVE_DRIVER"):
+            self.verify()
+        env["DB_DRIVER"] = "sqlite"
+        for value in ("sqlite", "sqlite,milvus"):
+            with self.subTest(value=value):
+                env["RETRIEVE_DRIVER"] = value
+                self.verify()
+        for value in ("postgres", "sqlite,postgres"):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "RETRIEVE_DRIVER"):
+                env["RETRIEVE_DRIVER"] = value
+                self.verify()
+        env.update(DB_DRIVER="mysql", RETRIEVE_DRIVER="")
+        with self.assertRaisesRegex(ValueError, "DB_DRIVER"):
+            self.verify()
 
     def test_refuse_new_volume_or_project(self):
         self.candidate["volumes"]["postgres"]["name"] = "new-volume"
@@ -97,19 +153,16 @@ class GuardTests(unittest.TestCase):
 class CredentialCommandTests(unittest.TestCase):
     """Execute the template shell fragments with synthetic inputs and fake CLIs."""
 
-    def test_redis_and_neo4j_never_interpolate_credentials_into_argv(self):
+    def test_redis_never_interpolate_credentials_into_argv(self):
         source = Path(__file__).with_name("compose.yaml").read_text(encoding="utf-8")
-        redis = source.split("\n  redis:\n")[1].split("\n  milvus:\n")[0]
-        neo4j = source.split("\n  neo4j:\n")[1].split("\n  embedding-adapter:\n")[0]
+        redis = source.split("\n  redis:\n")[1].split("\n  embedding-adapter:\n")[0]
         startup = textwrap.dedent(redis.split("      - |\n")[1].split("    environment:")[0])
         ping = re.search(r"""test: \["CMD-SHELL", '(.*)'\]""", redis).group(1)
-        query = " ".join(neo4j.split("        - >-\n")[1].split("      interval:")[0].split())
-        for command in (startup, ping, query):
-            self.assertNotRegex(command, r"\$\{(?:NEO4J_PASSWORD|REDIS_PASSWORD)")
+        for command in (startup, ping):
+            self.assertNotRegex(command, r"\$\{REDIS_PASSWORD")
             self.assertNotRegex(command, r" (?:-a \"?\$\$REDIS_PASSWORD|-p |--requirepass )")
         self.assertIn("exec docker-entrypoint.sh redis-server -", startup)
         self.assertIn("REDISCLI_AUTH=", ping)
-        self.assertIn("NEO4J_PASSWORD=", query)
         shell = shutil.which("bash")
         if os.name == "nt":
             git_bash = Path(os.environ.get("ProgramFiles", "")) / "Git" / "bin" / "bash.exe"
@@ -117,7 +170,7 @@ class CredentialCommandTests(unittest.TestCase):
         if not shell:
             self.skipTest("Bash is needed for offline credential handoff probes")
         value = "abc '/\"$literal\\folder# café\ntrailing space "
-        env = {**os.environ, "REDIS_PASSWORD": value, "NEO4J_AUTH": "user/" + value,
+        env = {**os.environ, "REDIS_PASSWORD": value,
                "EXPECTED": value, "LC_ALL": "C"}
 
         def run(script):
@@ -130,8 +183,6 @@ class CredentialCommandTests(unittest.TestCase):
         self.assertEqual(config, ('appendonly yes\nrequirepass "' +
                                   ''.join('\\x%02x' % b for b in value.encode()) + '"\n').encode())
         run('redis-cli() { test "$*" = ping && test "$REDISCLI_AUTH" = "$EXPECTED" && echo PONG; }\n' + ping)
-        run('cypher-shell() { test "$NEO4J_USERNAME" = user; test "$NEO4J_PASSWORD" = "$EXPECTED"; '
-            'test "$*" = "-a bolt://localhost:7687 RETURN 1"; }\n' + query)
 
 
 if __name__ == "__main__":

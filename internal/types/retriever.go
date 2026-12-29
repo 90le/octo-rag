@@ -1,5 +1,22 @@
 package types
 
+import (
+	"os"
+	"strings"
+)
+
+// IsGraphEnabled honors the legacy opt-out only when no engine is specified.
+func IsGraphEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("GRAPH_ENGINE"))) {
+	case "postgres":
+		return true
+	case "":
+		return !strings.EqualFold(strings.TrimSpace(os.Getenv("NEO4J_ENABLE")), "false")
+	default:
+		return false
+	}
+}
+
 // RetrieverEngineType represents the type of retriever engine
 type RetrieverEngineType string
 

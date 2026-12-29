@@ -76,18 +76,13 @@ services:
       # ---- Redis ----
       - REDIS_ADDR=redis:6379
       - REDIS_PASSWORD=${REDIS_PASSWORD:?REDIS_PASSWORD-is-required}
-      # ---- 向量检索（Milvus standalone）----
-      - RETRIEVE_DRIVER=${RETRIEVE_DRIVER:-milvus}
-      - MILVUS_ADDRESS=milvus:19530
-      - MILVUS_COLLECTION=${MILVUS_COLLECTION:-weknora_embeddings}
-      - MILVUS_METRIC_TYPE=${MILVUS_METRIC_TYPE:-IP}
+      # ---- 向量检索 ----
+      - RETRIEVE_DRIVER=${RETRIEVE_DRIVER:-postgres}
       - MULTI_STORE_RETRIEVE_TIMEOUT_SEC=${MULTI_STORE_RETRIEVE_TIMEOUT_SEC:-}
-      # ---- 知识图谱（过渡期留空沿用 Neo4j）----
+      # ---- 知识图谱 ----
+      # 留空让应用解析默认值，兼容旧部署显式关闭图谱。
       - GRAPH_ENGINE=${GRAPH_ENGINE:-}
-      - NEO4J_ENABLE=true
-      - NEO4J_URI=bolt://neo4j:7687
-      - NEO4J_USERNAME=${NEO4J_USERNAME:-neo4j}
-      - NEO4J_PASSWORD=${NEO4J_PASSWORD:?NEO4J_PASSWORD-is-required}
+      - NEO4J_ENABLE=${NEO4J_ENABLE:-}
       # ---- 文档解析（docreader gRPC，仅 compose 网络内可达）----
       - DOCREADER_ADDR=docreader:50051
       - WEKNORA_MINERU_CLOUD_TIMEOUT=${WEKNORA_MINERU_CLOUD_TIMEOUT:-}
@@ -113,9 +108,8 @@ services:
       - SYSTEM_AES_KEY=${SYSTEM_AES_KEY:?SYSTEM_AES_KEY-is-required-32-bytes}
       - JWT_SECRET=${JWT_SECRET:-}
       - SSRF_WHITELIST=${SSRF_WHITELIST:-}
-      # embedding-adapter 是模板内的服务名； Milvus 是向量库服务名。
-      # 注意：自定义本变量会覆盖默认值，需重新包含这两个名字。
-      - SSRF_WHITELIST_EXTRA=${SSRF_WHITELIST_EXTRA:-milvus,embedding-adapter}
+      # 自定义白名单时需包含 embedding-adapter。
+      - SSRF_WHITELIST_EXTRA=${SSRF_WHITELIST_EXTRA:-embedding-adapter}
       - SSRF_DNS_WHITELIST_ONLY=${SSRF_DNS_WHITELIST_ONLY:-}
       - OCTO_RAG_IM_CDN_IP=${OCTO_RAG_IM_CDN_IP:-}
       # ---- 限额（app / frontend / docreader 三处保持一致）----
@@ -143,10 +137,6 @@ services:
       redis:
         condition: service_healthy
       docreader:
-        condition: service_healthy
-      milvus:
-        condition: service_healthy
-      neo4j:
         condition: service_healthy
       embedding-adapter:
         condition: service_healthy
@@ -190,7 +180,7 @@ services:
       - MAX_FILE_SIZE_MB=${MAX_FILE_SIZE_MB:-50}
       # docreader 对外 HTTP 抓取的 SSRF 白名单（与 app 共用同名变量）
       - SSRF_WHITELIST=${SSRF_WHITELIST:-}
-      - SSRF_WHITELIST_EXTRA=${SSRF_WHITELIST_EXTRA:-milvus,embedding-adapter}
+      - SSRF_WHITELIST_EXTRA=${SSRF_WHITELIST_EXTRA:-embedding-adapter}
       - SSRF_DNS_WHITELIST_ONLY=${SSRF_DNS_WHITELIST_ONLY:-}
       # ---- gRPC 服务端 TLS / 认证 ----
       - GRPC_TLS_ENABLED=${GRPC_TLS_ENABLED:-false}
@@ -272,58 +262,6 @@ services:
       start_period: 15s
     restart: unless-stopped
 
-  milvus:
-    image: milvusdb/milvus:v2.6.11
-    security_opt:
-      - seccomp:unconfined
-    command: ["milvus", "run", "standalone"]
-    environment:
-      # 内嵌 etcd + 本地存储的单机模式；数据全部落在 milvus-data 卷。
-      - ETCD_USE_EMBED=true
-      - ETCD_DATA_DIR=/var/lib/milvus/etcd
-      - COMMON_STORAGETYPE=local
-      - DEPLOY_MODE=STANDALONE
-    volumes:
-      - milvus-data:/var/lib/milvus
-    networks:
-      - octo-network
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
-      interval: 30s
-      timeout: 20s
-      retries: 3
-      start_period: 90s
-    restart: unless-stopped
-
-  neo4j:
-    image: neo4j:2025.10.1
-    volumes:
-      - neo4j-data:/data
-    environment:
-      - NEO4J_AUTH=${NEO4J_USERNAME:-neo4j}/${NEO4J_PASSWORD:?NEO4J_PASSWORD-is-required}
-      # APOC Core：首次启动时官方镜像按 NEO4JLABS_PLUGINS 从 Neo4j 的发布源下载
-      # 并装进 /plugins，需要容器能出网。离线环境去掉这一项，改为把 apoc core
-      # 的 jar 只读挂载到 /plugins。两种做法都要核对 APOC 版本提供图谱写入用到
-      # 的过程（docs/ops/deploy.md 切换前检查）。
-      - NEO4JLABS_PLUGINS=["apoc"]
-      - NEO4J_apoc_export_file_enabled=true
-      - NEO4J_apoc_import_file_enabled=true
-      - NEO4J_apoc_import_file_use__neo4j__config=true
-    networks:
-      - octo-network
-    # 从运行时环境按首个斜杠拆分用户名与口令，不把变量值拼入 shell 源码。
-    healthcheck:
-      test:
-        - CMD-SHELL
-        - >-
-          NEO4J_USERNAME="$${NEO4J_AUTH%%/*}" NEO4J_PASSWORD="$${NEO4J_AUTH#*/}"
-          cypher-shell -a bolt://localhost:7687 'RETURN 1'
-      interval: 30s
-      timeout: 10s
-      retries: 5
-      start_period: 90s
-    restart: unless-stopped
-
   # Octo 的 Embedding 适配器（deploy/octo/embedding-adapter.py，仅标准库）。
   # 脚本以只读方式挂载进小型 Python 镜像；上游多模态 embedding 端点是必填
   # 变量 OCTO_EMBEDDING_UPSTREAM（HTTPS、不带凭据，否则适配器拒绝启动，
@@ -355,5 +293,3 @@ volumes:
   docreader-tmp:
   postgres-data:
   redis-data:
-  milvus-data:
-  neo4j-data:

@@ -2,16 +2,10 @@ package service
 
 import (
 	"context"
-	"net"
 	"testing"
 	"time"
 
-	"github.com/milvus-io/milvus-proto/go-api/v2/commonpb"
-	"github.com/milvus-io/milvus-proto/go-api/v2/milvuspb"
-	"google.golang.org/grpc"
-
 	"github.com/Tencent/WeKnora/internal/errors"
-	"github.com/Tencent/WeKnora/internal/models/embedding"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/stretchr/testify/assert"
@@ -19,27 +13,6 @@ import (
 	sqlitedrv "gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
-
-type probeMilvusServer struct {
-	milvuspb.UnimplementedMilvusServiceServer
-}
-
-// Connect accepts the Milvus probe without requiring a running database.
-func (*probeMilvusServer) Connect(context.Context, *milvuspb.ConnectRequest) (*milvuspb.ConnectResponse, error) {
-	return &milvuspb.ConnectResponse{Status: &commonpb.Status{}}, nil
-}
-
-func newProbeMilvusServer(t *testing.T) string {
-	t.Helper()
-	lis, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	server := grpc.NewServer()
-	milvuspb.RegisterMilvusServiceServer(server, &probeMilvusServer{})
-	go func() { _ = server.Serve(lis) }()
-	t.Cleanup(server.Stop)
-	withSSRFWhitelist(t, "127.0.0.1")
-	return lis.Addr().String()
-}
 
 // ---------------------------------------------------------------------------
 // Mock repository
@@ -129,85 +102,6 @@ func (m *mockStoreRegistry) UnregisterByStoreID(storeID string) {
 }
 
 // ---------------------------------------------------------------------------
-// Mock EngineFactory
-// ---------------------------------------------------------------------------
-
-func mockEngineFactory(err error) interfaces.EngineFactory {
-	return func(_ context.Context, _ types.VectorStore) (interfaces.RetrieveEngineService, error) {
-		if err != nil {
-			return nil, err
-		}
-		return &mockEngineService{}, nil
-	}
-}
-
-// mockEngineService satisfies interfaces.RetrieveEngineService minimally.
-type mockEngineService struct{}
-
-func (m *mockEngineService) EngineType() types.RetrieverEngineType { return "mock" }
-func (m *mockEngineService) Retrieve(_ context.Context, _ types.RetrieveParams) ([]*types.RetrieveResult, error) {
-	return nil, nil
-}
-func (m *mockEngineService) Support() []types.RetrieverType { return nil }
-func (m *mockEngineService) Index(_ context.Context, _ embedding.Embedder, _ *types.IndexInfo, _ []types.RetrieverType) error {
-	return nil
-}
-
-func (m *mockEngineService) BatchIndex(_ context.Context, _ embedding.Embedder, _ []*types.IndexInfo, _ []types.RetrieverType) error {
-	return nil
-}
-
-func (m *mockEngineService) EstimateStorageSize(_ context.Context, _ embedding.Embedder, _ []*types.IndexInfo, _ []types.RetrieverType) int64 {
-	return 0
-}
-
-func (m *mockEngineService) CopyIndices(_ context.Context, _ string, _ map[string]string, _ map[string]string, _ string, _ int, _ string) error {
-	return nil
-}
-
-func (m *mockEngineService) DeleteByChunkIDList(_ context.Context, _ []string, _ int, _ string) error {
-	return nil
-}
-
-func (m *mockEngineService) DeleteBySourceIDList(_ context.Context, _ []string, _ int, _ string) error {
-	return nil
-}
-
-func (m *mockEngineService) DeleteByKnowledgeIDList(_ context.Context, _ []string, _ int, _ string) error {
-	return nil
-}
-
-func (m *mockEngineService) BatchUpdateChunkEnabledStatus(_ context.Context, _ map[string]bool) error {
-	return nil
-}
-
-func (m *mockEngineService) BatchUpdateChunkTagID(_ context.Context, _ map[string]string) error {
-	return nil
-}
-
-// ---------------------------------------------------------------------------
-// CreateStore tests
-// ---------------------------------------------------------------------------
-
-func TestCreateStore_Success(t *testing.T) {
-	addr := newProbeMilvusServer(t)
-	repo := &mockVectorStoreRepo{}
-	svc := NewVectorStoreService(repo, nil, nil, nil, nil)
-
-	store := &types.VectorStore{
-		TenantID:   1,
-		Name:       "test-milvus",
-		EngineType: types.MilvusRetrieverEngineType,
-		ConnectionConfig: types.ConnectionConfig{
-			Addr: addr,
-		},
-	}
-
-	err := svc.CreateStore(context.Background(), store)
-	assert.NoError(t, err)
-	assert.Len(t, repo.stores, 1)
-}
-
 func TestCreateStore_ValidationError(t *testing.T) {
 	repo := &mockVectorStoreRepo{}
 	svc := NewVectorStoreService(repo, nil, nil, nil, nil)
@@ -299,191 +193,6 @@ func TestCreateStore_ConnectionConfigValidation(t *testing.T) {
 	}
 }
 
-func TestCreateStore_DuplicateCheck_DBStore(t *testing.T) {
-	// "milvus" is a test host; whitelist it so
-	// the test reaches the duplicate check (step 3) rather than failing the
-	// SSRF guard (step 2.1).
-	withSSRFWhitelist(t, "milvus")
-	repo := &mockVectorStoreRepo{existsByEndpoint: true}
-	svc := NewVectorStoreService(repo, nil, nil, nil, nil)
-
-	store := &types.VectorStore{
-		TenantID:   1,
-		Name:       "dup-store",
-		EngineType: types.MilvusRetrieverEngineType,
-		ConnectionConfig: types.ConnectionConfig{
-			Addr: "milvus:19530",
-		},
-	}
-
-	err := svc.CreateStore(context.Background(), store)
-	require.Error(t, err)
-
-	var appErr *errors.AppError
-	require.ErrorAs(t, err, &appErr)
-	assert.Equal(t, errors.ErrConflict, appErr.Code)
-}
-
-func TestCreateStore_DuplicateCheck_DBError(t *testing.T) {
-	// Whitelist "milvus" so the flow reaches the duplicate-check DB error (step 3)
-	// instead of stopping at the SSRF guard (step 2.1).
-	withSSRFWhitelist(t, "milvus")
-	repo := &mockVectorStoreRepo{
-		existsByEndpointErr: assert.AnError,
-	}
-	svc := NewVectorStoreService(repo, nil, nil, nil, nil)
-
-	store := &types.VectorStore{
-		TenantID:   1,
-		Name:       "test",
-		EngineType: types.MilvusRetrieverEngineType,
-		ConnectionConfig: types.ConnectionConfig{
-			Addr: "milvus:19530",
-		},
-	}
-
-	err := svc.CreateStore(context.Background(), store)
-	require.Error(t, err)
-}
-
-func TestCreateStore_DuplicateCheck_EnvStore(t *testing.T) {
-	// Whitelist "milvus" so the flow reaches the env-store duplicate check rather
-	// than failing the SSRF guard (step 2.1) on the unresolvable milvus:19530 host.
-	withSSRFWhitelist(t, "milvus")
-	// Set up env to simulate an existing milvus env store
-	t.Setenv("RETRIEVE_DRIVER", "milvus")
-	t.Setenv("MILVUS_ADDRESS", "milvus:19530")
-
-	repo := &mockVectorStoreRepo{existsByEndpoint: false} // no DB duplicate
-	svc := NewVectorStoreService(repo, nil, nil, nil, nil)
-
-	store := &types.VectorStore{
-		TenantID:   1,
-		Name:       "dup-env-store",
-		EngineType: types.MilvusRetrieverEngineType,
-		ConnectionConfig: types.ConnectionConfig{
-			Addr: "milvus:19530",
-		},
-	}
-
-	err := svc.CreateStore(context.Background(), store)
-	require.Error(t, err)
-
-	var appErr *errors.AppError
-	require.ErrorAs(t, err, &appErr)
-	assert.Equal(t, errors.ErrConflict, appErr.Code)
-	assert.Contains(t, appErr.Error(), "environment variables")
-}
-
-func TestCreateStore_DuplicateCheck_EnvStore_DifferentIndex_Allowed(t *testing.T) {
-	// Same endpoint as env store but different index — should be allowed.
-	addr := newProbeMilvusServer(t)
-	t.Setenv("RETRIEVE_DRIVER", "milvus")
-	t.Setenv("MILVUS_ADDRESS", addr)
-
-	repo := &mockVectorStoreRepo{existsByEndpoint: false}
-	svc := NewVectorStoreService(repo, nil, nil, nil, nil)
-
-	store := &types.VectorStore{
-		TenantID:   1,
-		Name:       "different-index",
-		EngineType: types.MilvusRetrieverEngineType,
-		ConnectionConfig: types.ConnectionConfig{
-			Addr: addr,
-		},
-		IndexConfig: types.IndexConfig{
-			CollectionName: "different_index",
-		},
-	}
-
-	err := svc.CreateStore(context.Background(), store)
-	assert.NoError(t, err)
-}
-
-func TestCreateStore_DifferentEndpointSameIndex_Allowed(t *testing.T) {
-	addr := newProbeMilvusServer(t)
-	t.Setenv("RETRIEVE_DRIVER", "milvus")
-	t.Setenv("MILVUS_ADDRESS", "other.invalid:19530")
-	repo := &mockVectorStoreRepo{}
-	svc := NewVectorStoreService(repo, nil, nil, nil, nil)
-	err := svc.CreateStore(context.Background(), &types.VectorStore{
-		TenantID: 1, Name: "different-endpoint", EngineType: types.MilvusRetrieverEngineType,
-		ConnectionConfig: types.ConnectionConfig{Addr: addr},
-	})
-	require.NoError(t, err)
-	require.Len(t, repo.stores, 1)
-}
-
-func TestCreateStore_RegistersInRegistry(t *testing.T) {
-	addr := newProbeMilvusServer(t)
-	repo := &mockVectorStoreRepo{}
-	registry := newMockStoreRegistry()
-	factory := mockEngineFactory(nil)
-	svc := NewVectorStoreService(repo, nil, registry, factory, nil)
-
-	store := &types.VectorStore{
-		TenantID:   1,
-		Name:       "test-milvus",
-		EngineType: types.MilvusRetrieverEngineType,
-		ConnectionConfig: types.ConnectionConfig{
-			Addr: addr,
-		},
-	}
-
-	err := svc.CreateStore(context.Background(), store)
-	require.NoError(t, err)
-
-	// Store should be persisted AND registered in registry
-	assert.Len(t, repo.stores, 1)
-	assert.True(t, registry.registered[store.ID])
-}
-
-func TestCreateStore_RegistryFailureDoesNotRollBackDB(t *testing.T) {
-	addr := newProbeMilvusServer(t)
-	repo := &mockVectorStoreRepo{}
-	registry := newMockStoreRegistry()
-	factory := mockEngineFactory(assert.AnError) // factory fails
-	svc := NewVectorStoreService(repo, nil, registry, factory, nil)
-
-	store := &types.VectorStore{
-		TenantID:   1,
-		Name:       "test-milvus",
-		EngineType: types.MilvusRetrieverEngineType,
-		ConnectionConfig: types.ConnectionConfig{
-			Addr: addr,
-		},
-	}
-
-	// CreateStore should succeed even if registry fails (best-effort + self-healing)
-	err := svc.CreateStore(context.Background(), store)
-	assert.NoError(t, err)
-
-	// DB should have the store
-	assert.Len(t, repo.stores, 1)
-	// Registry should NOT have it (factory failed)
-	assert.False(t, registry.registered[store.ID])
-}
-
-func TestCreateStore_NilRegistryAndFactory(t *testing.T) {
-	addr := newProbeMilvusServer(t)
-	repo := &mockVectorStoreRepo{}
-	svc := NewVectorStoreService(repo, nil, nil, nil, nil) // no registry
-
-	store := &types.VectorStore{
-		TenantID:   1,
-		Name:       "test-milvus",
-		EngineType: types.MilvusRetrieverEngineType,
-		ConnectionConfig: types.ConnectionConfig{
-			Addr: addr,
-		},
-	}
-
-	// Should work fine without registry (degrades gracefully)
-	err := svc.CreateStore(context.Background(), store)
-	assert.NoError(t, err)
-	assert.Len(t, repo.stores, 1)
-}
-
 // ---------------------------------------------------------------------------
 // DeleteStore + Registry integration tests
 //
@@ -499,8 +208,10 @@ func TestCreateStore_NilRegistryAndFactory(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestUpdateStore_Success(t *testing.T) {
-	repo := &mockVectorStoreRepo{}
-	svc := NewVectorStoreService(repo, nil, nil, nil, nil)
+	svc, db, _ := newGuardTestService(t)
+	require.NoError(t, db.Create(&types.VectorStore{
+		ID: "test-id", TenantID: 1, Name: "original", EngineType: types.PostgresRetrieverEngineType,
+	}).Error)
 
 	store := &types.VectorStore{
 		ID:       "test-id",
@@ -509,7 +220,38 @@ func TestUpdateStore_Success(t *testing.T) {
 	}
 
 	err := svc.UpdateStore(context.Background(), store)
-	assert.NoError(t, err)
+	require.NoError(t, err)
+	saved, err := svc.repo.GetByID(t.Context(), store.TenantID, store.ID)
+	require.NoError(t, err)
+	require.NotNil(t, saved)
+	require.Equal(t, store.Name, saved.Name)
+}
+
+func TestUpdateStoreRetiredReadOnlyButDeletable(t *testing.T) {
+	for _, kind := range []types.RetrieverEngineType{types.MilvusRetrieverEngineType, types.QdrantRetrieverEngineType} {
+		t.Run(string(kind), func(t *testing.T) {
+			svc, db, _ := newGuardTestService(t)
+			ctx := t.Context()
+			store := &types.VectorStore{ID: "legacy", TenantID: 7, Name: "original", EngineType: kind}
+			require.NoError(t, db.Create(store).Error)
+			// The stored engine is authoritative even if a caller supplies an active one.
+			err := svc.UpdateStore(ctx, &types.VectorStore{
+				ID: store.ID, TenantID: store.TenantID, Name: "changed", EngineType: types.PostgresRetrieverEngineType,
+			})
+			var appErr *errors.AppError
+			require.ErrorAs(t, err, &appErr)
+			require.Equal(t, 400, appErr.HTTPCode)
+			require.ErrorContains(t, err, "read-only")
+			saved, err := svc.repo.GetByID(ctx, store.TenantID, store.ID)
+			require.NoError(t, err)
+			require.NotNil(t, saved)
+			require.Equal(t, store.Name, saved.Name)
+			require.NoError(t, svc.DeleteStore(ctx, store.TenantID, store.ID))
+			deleted, err := svc.repo.GetByID(ctx, store.TenantID, store.ID)
+			require.NoError(t, err)
+			require.Nil(t, deleted)
+		})
+	}
 }
 
 func TestUpdateStore_ValidationError(t *testing.T) {
@@ -652,10 +394,10 @@ func TestValidateConnectionConfig(t *testing.T) {
 			wantError:  true,
 		},
 		{
-			name:       "milvus valid",
+			name:       "retired milvus with address",
 			engineType: types.MilvusRetrieverEngineType,
-			config:     types.ConnectionConfig{Addr: "milvus:19530"},
-			wantError:  false,
+			config:     types.ConnectionConfig{Addr: "vectors.example"},
+			wantError:  true,
 		},
 		{
 			name:       "milvus missing addr",
@@ -786,8 +528,9 @@ func (r *realStoreRepo) List(ctx context.Context, tenantID uint64) ([]*types.Vec
 	return stores, err
 }
 
-func (r *realStoreRepo) Update(_ context.Context, _ *types.VectorStore) error {
-	return nil
+func (r *realStoreRepo) Update(ctx context.Context, store *types.VectorStore) error {
+	return r.db.WithContext(ctx).Model(&types.VectorStore{}).
+		Where("id = ? AND tenant_id = ?", store.ID, store.TenantID).Update("name", store.Name).Error
 }
 
 func (r *realStoreRepo) UpdateConnectionConfig(_ context.Context, _ *types.VectorStore) error {
@@ -1107,7 +850,7 @@ func TestResolveStoreViewAndBatchPreserveHistoricalIdentity(t *testing.T) {
 	repo := &mockVectorStoreRepo{}
 	svc := NewVectorStoreService(repo, nil, nil, nil, nil)
 	for kind, status := range map[types.RetrieverEngineType]string{
-		types.PostgresRetrieverEngineType: "available", types.MilvusRetrieverEngineType: "available",
+		types.PostgresRetrieverEngineType: "available", types.MilvusRetrieverEngineType: "unavailable",
 		types.SQLiteRetrieverEngineType: "available", types.QdrantRetrieverEngineType: "unavailable",
 	} {
 		id := "id-" + string(kind)
@@ -1121,4 +864,54 @@ func TestResolveStoreViewAndBatchPreserveHistoricalIdentity(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, want, batch[id])
 	}
+}
+
+func TestVectorStoreRetiredMilvusLifecycle(t *testing.T) {
+	svc, db, _ := newGuardTestService(t)
+	ctx := t.Context()
+	store := &types.VectorStore{ID: "historical", Name: "historical", TenantID: 7, EngineType: types.MilvusRetrieverEngineType, ConnectionConfig: types.ConnectionConfig{Password: "secret", APIKey: "secret"}}
+	require.NoError(t, db.Create(store).Error)
+	listed, err := svc.repo.List(ctx, 7)
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	response := types.NewVectorStoreResponse(listed[0], "user", false)
+	require.Equal(t, types.MilvusRetrieverEngineType, response.EngineType)
+	require.True(t, response.ReadOnly)
+	require.Equal(t, "unavailable", response.Status)
+	require.Equal(t, types.RedactedSecretPlaceholder, response.ConnectionConfig.Password)
+	require.Equal(t, types.RedactedSecretPlaceholder, response.ConnectionConfig.APIKey)
+	view, err := svc.ResolveStoreView(ctx, 7, store.ID)
+	require.NoError(t, err)
+	require.Equal(t, "unavailable", view.Status)
+	insertGuardKB(t, db, 7, &store.ID)
+	require.Error(t, svc.DeleteStore(ctx, 7, store.ID))
+	require.NoError(t, db.Exec("UPDATE knowledge_bases SET deleted_at = CURRENT_TIMESTAMP WHERE vector_store_id = ?", store.ID).Error)
+	require.NoError(t, svc.DeleteStore(ctx, 7, store.ID))
+	listed, err = svc.repo.List(ctx, 7)
+	require.NoError(t, err)
+	require.Empty(t, listed)
+}
+
+func TestVectorStoreRetiredMilvusBlocksKnowledgeBaseChanges(t *testing.T) {
+	id := validKBStoreUUID
+	kb := &types.KnowledgeBase{ID: "src", Name: "Source", TenantID: 1, EmbeddingModelID: "embed-1", VectorStoreID: &id}
+	stores := &mockVectorStoreRepo{stores: []*types.VectorStore{{ID: id, TenantID: 1, EngineType: types.MilvusRetrieverEngineType}}}
+	repo := newFakeKBRepo()
+	repo.rows[kb.ID] = kb
+	svc := newPR3KBService(repo, &fakeRegistry{}, &fakeOwnership{})
+	svc.vectorStoreRepo = stores
+	_, _, err := svc.CopyKnowledgeBase(copyTaskTestContext(t, repo, ""), kb.ID, "")
+	require.ErrorContains(t, err, "migrate or clear")
+	_, err = svc.DuplicateKnowledgeBase(ctxWithTenant(1), kb.ID)
+	require.ErrorContains(t, err, "migrate or clear")
+	require.Len(t, repo.rows, 1)
+
+	deletes := &kbDeleteSingleKBRepo{kb: kb}
+	queue := &kbDeletePayloadEnqueuer{}
+	svc.repo = deletes
+	svc.asynqClient = queue
+	err = svc.DeleteKnowledgeBase(ctxWithTenant(1), kb.ID)
+	require.ErrorContains(t, err, "migrate or clear")
+	require.Empty(t, deletes.deleted)
+	require.Empty(t, queue.tasks)
 }

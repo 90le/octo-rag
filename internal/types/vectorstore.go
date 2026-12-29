@@ -63,24 +63,9 @@ func (v *VectorStore) BeforeCreate(tx *gorm.DB) error {
 	return nil
 }
 
-// validEngineTypes defines the engine types that can be registered as a
-// DB-managed VectorStore (i.e., persisted to the vector_stores table and
-// listed in GetVectorStoreTypes for the UI dropdown).
-//
-// Excluded engines:
-//   - Infinity / ElasticFaiss — legacy/experimental, no standalone deployable instance.
-//   - Postgres / SQLite — only meaningful when bound to the app's default DB
-//     connection (UseDefaultConnection=true). The Postgres retriever's
-//     embeddings table is a single hard-coded name with no per-store
-//     partitioning, so registering a second Postgres store on the same
-//     instance has no separation effect — every KB sharing this engine
-//     ends up in the same physical table. These engines are still
-//     reachable via env stores (RETRIEVE_DRIVER=postgres/sqlite), which
-//     route through a separate code path (BuildEnvVectorStores) and do
-//     not pass through this validation.
-var validEngineTypes = map[RetrieverEngineType]bool{
-	MilvusRetrieverEngineType: true,
-}
+// No external engine is registerable. Built-in SQL stores are environment-only.
+// Keep this allowlist separate from historical engine identifiers.
+var validEngineTypes = map[RetrieverEngineType]bool{}
 
 // IsValidEngineType checks whether the given engine type is valid for VectorStore.
 func IsValidEngineType(t RetrieverEngineType) bool {
@@ -92,11 +77,11 @@ func (v *VectorStore) Validate() error {
 	if v.Name == "" {
 		return errors.NewValidationError("name is required")
 	}
-	if !validEngineTypes[v.EngineType] {
-		return errors.NewValidationError(fmt.Sprintf("unsupported engine type: %s", v.EngineType))
-	}
 	if v.TenantID == 0 {
 		return errors.NewValidationError("tenant_id is required")
+	}
+	if !validEngineTypes[v.EngineType] {
+		return errors.NewValidationError(fmt.Sprintf("unsupported engine type: %s", v.EngineType))
 	}
 	return nil
 }
@@ -568,8 +553,9 @@ func SharedStoreDisplay() StoreDisplay {
 // Wraps VectorStore with additional metadata (source, readonly).
 type VectorStoreResponse struct {
 	VectorStore
-	Source   string `json:"source"`   // "env" or "user"
-	ReadOnly bool   `json:"readonly"` // env stores are read-only
+	Source   string `json:"source"` // "env" or "user"
+	ReadOnly bool   `json:"readonly"`
+	Status   string `json:"status,omitempty"`
 }
 
 // NewVectorStoreResponse creates a response DTO from a VectorStore
@@ -577,11 +563,16 @@ type VectorStoreResponse struct {
 func NewVectorStoreResponse(store *VectorStore, source string, readonly bool) VectorStoreResponse {
 	masked := *store
 	masked.ConnectionConfig = store.ConnectionConfig.MaskSensitiveFields()
-	return VectorStoreResponse{
+	response := VectorStoreResponse{
 		VectorStore: masked,
 		Source:      source,
 		ReadOnly:    readonly,
 	}
+	if !IsSupportedRetrieverEngineType(store.EngineType) {
+		response.Status = "unavailable"
+		response.ReadOnly = true
+	}
+	return response
 }
 
 // ---------------------------------------------------------------------------
@@ -628,28 +619,9 @@ type VectorStoreFieldInfo struct {
 	Enum []string `json:"enum,omitempty"`
 }
 
-// GetVectorStoreTypes returns metadata for all supported engine types.
+// GetVectorStoreTypes lists creatable external stores. Serialize as [] even when empty.
 func GetVectorStoreTypes() []VectorStoreTypeInfo {
-	return []VectorStoreTypeInfo{
-		// PostgreSQL and SQLite are excluded from the type list because they only support
-		// the app's default DB connection (UseDefaultConnection=true). They appear as
-		// env stores when configured via RETRIEVE_DRIVER but cannot be added as DB stores.
-		{
-			Type:        string(MilvusRetrieverEngineType),
-			DisplayName: "Milvus",
-			ConnectionFields: []VectorStoreFieldInfo{
-				{Name: "addr", Type: "string", Required: true, Description: "Address", Default: "localhost:19530"},
-				{Name: "database", Type: "string", Required: false, Description: "Database Name"},
-				{Name: "username", Type: "string", Required: false, Description: "Username", Default: "root"},
-				{Name: "password", Type: "string", Required: false, Sensitive: true, Description: "Password"},
-			},
-			IndexFields: []VectorStoreFieldInfo{
-				{Name: "collection_name", Type: "string", Required: false, Description: "Collection Name", Default: "weknora_embeddings"},
-				{Name: "shards_num", Type: "number", Required: false, Description: "Shards (write parallelism)", Default: 1},
-				{Name: "replica_number", Type: "number", Required: false, Description: "In-memory Replicas (read HA)", Default: 1},
-			},
-		},
-	}
+	return []VectorStoreTypeInfo{}
 }
 
 // ---------------------------------------------------------------------------
@@ -702,7 +674,7 @@ func FindEnvVectorStore(retrieveDriver string, envLookup EnvLookupFunc, id strin
 	return nil
 }
 
-func buildEnvStoreForDriver(driver string, envLookup EnvLookupFunc) *VectorStore {
+func buildEnvStoreForDriver(driver string, _ EnvLookupFunc) *VectorStore {
 	switch driver {
 	case "postgres":
 		return &VectorStore{
@@ -718,17 +690,6 @@ func buildEnvStoreForDriver(driver string, envLookup EnvLookupFunc) *VectorStore
 			ID:         "__env_sqlite__",
 			Name:       "SQLite",
 			EngineType: SQLiteRetrieverEngineType,
-		}
-	case "milvus":
-		return &VectorStore{
-			ID:         "__env_milvus__",
-			Name:       "Milvus",
-			EngineType: MilvusRetrieverEngineType,
-			ConnectionConfig: ConnectionConfig{
-				Addr:     envLookup("MILVUS_ADDRESS"),
-				Username: envLookup("MILVUS_USERNAME"),
-				Password: envLookup("MILVUS_PASSWORD"),
-			},
 		}
 	default:
 		return nil

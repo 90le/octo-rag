@@ -137,6 +137,17 @@ func (s *vectorStoreService) UpdateStore(ctx context.Context, store *types.Vecto
 		return errors.NewValidationError("name is required")
 	}
 
+	existing, err := s.repo.GetByID(ctx, store.TenantID, store.ID)
+	if err != nil {
+		return err
+	}
+	if existing == nil {
+		return errors.NewNotFoundError("vector store not found")
+	}
+	if !types.IsSupportedRetrieverEngineType(existing.EngineType) {
+		return errors.NewValidationError("retired vector stores are read-only")
+	}
+
 	logger.Infof(ctx, "Updating vector store: tenant=%d, id=%s", store.TenantID, store.ID)
 	return s.repo.Update(ctx, store)
 }
@@ -398,7 +409,7 @@ func (s *vectorStoreService) registerInRegistry(ctx context.Context, store *type
 	}
 
 	// Use a short timeout for engine creation to avoid blocking on unreachable hosts
-	// (e.g., gRPC dial to Qdrant/Milvus). The store is already persisted in DB,
+	// during initialization. The store is already persisted in DB,
 	// so it will be loaded on next app restart if this times out.
 	factoryCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -418,10 +429,6 @@ func validateConnectionConfig(engineType types.RetrieverEngineType, config types
 		if !config.UseDefaultConnection && config.Addr == "" {
 			return errors.NewValidationError("addr or use_default_connection is required for postgres")
 		}
-	case types.MilvusRetrieverEngineType:
-		if config.Addr == "" {
-			return errors.NewValidationError("addr is required for milvus")
-		}
 	case types.SQLiteRetrieverEngineType:
 	// No connection config needed for SQLite
 	default:
@@ -430,33 +437,9 @@ func validateConnectionConfig(engineType types.RetrieverEngineType, config types
 	return nil
 }
 
-// validateConnectionAddrSSRF validates every user-supplied address field of a
-// connection config against the SSRF policy (whitelist first, then the strict
-// IP / port / DNS checks inside secutils.ValidateURLForSSRF). It is applied
-// ONLY at user-input boundaries — CreateStore and TestRawConnection. Env
-// stores and already-stored configs are trusted and intentionally skip it.
-//
-// Unknown engine types are REJECTED (fail-closed): a newly added engine must
-// not be able to reach a dial path without an explicit address mapping here.
-// Empty fields are skipped — required-field presence is the responsibility of
-// validateConnectionConfig, which runs first on every guarded path.
-func validateConnectionAddrSSRF(engineType types.RetrieverEngineType, config types.ConnectionConfig) error {
-	// check validates a single address field. Empty fields are no-ops so this
-	// helper is independent of required-field enforcement.
-	check := func(addr string) error {
-		if addr == "" {
-			return nil
-		}
-		if err := secutils.ValidateURLForSSRF(addr); err != nil {
-			return errors.NewValidationError(
-				secutils.FormatSSRFError("vector store address", addr, err))
-		}
-		return nil
-	}
-
+// Fail closed until a network engine has an explicit SSRF policy.
+func validateConnectionAddrSSRF(engineType types.RetrieverEngineType, _ types.ConnectionConfig) error {
 	switch engineType {
-	case types.MilvusRetrieverEngineType:
-		return check(config.Addr)
 	case types.SQLiteRetrieverEngineType:
 		// File-based engine; no remote address to validate.
 		return nil
@@ -492,7 +475,7 @@ func (s *vectorStoreService) TestRawConnection(
 			fmt.Sprintf("connection test is not supported for engine type: %s", engineType))
 	}
 	// 2. Required fields. Prevents an empty field from falling through to a
-	//    driver's internal default (e.g. milvus empty addr -> localhost:19530),
+	//    driver's internal default,
 	//    which would otherwise dial an internal host unchecked.
 	if err := validateConnectionConfig(engineType, config); err != nil {
 		return "", err

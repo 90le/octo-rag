@@ -2,7 +2,7 @@
   <div class="vectorstore-settings">
     <div class="section-header">
       <h2>{{ t('vectorStoreSettings.title') }}</h2>
-      <p class="section-description">{{ t('vectorStoreSettings.description') }}</p>
+      <p class="section-description">{{ canAddStore ? t('vectorStoreSettings.description') : t('kbSettings.vectorStore.engineDesc') }}</p>
     </div>
 
     <!-- Loading -->
@@ -14,11 +14,8 @@
       <div class="settings-group">
         <h3 class="list-section-title">{{ t('vectorStoreSettings.storesTitle') }}</h3>
 
-        <!-- 与其它 settings 列表同形：左侧 engine 徽章 + 标题 + env pill + 副标题 + 测试动作。
-             env 来源是只读的 (engine_type / connection_config 由 .env 写入），所以没有更多菜单；
-             user 来源沿用三点菜单的编辑 / 删除入口；测试结果作为卡片底部的彩色条出现。 -->
-        <div v-if="stores.length === 0 && !authStore.hasRole('admin')" class="empty-stores">
-          <t-empty :description="t('vectorStoreSettings.emptyDesc')" />
+        <div v-if="stores.length === 0 && !canAddStore" class="empty-stores">
+          <t-empty :description="t('common.noData')" />
         </div>
         <div v-else class="store-grid">
           <div
@@ -58,6 +55,9 @@
                   <span v-if="store.source === 'env'" class="store-card__pill">
                     {{ t('vectorStoreSettings.envTag') }}
                   </span>
+                  <t-tag v-else-if="isRetired(store)" theme="warning" size="small" variant="light">
+                    {{ t('vectorStoreBadge.unavailable') }}
+                  </t-tag>
                   <!--
                     测试连接已挪到编辑抽屉的 footer，外层菜单不再有"测试"入口。
                     env 来源（.env 写入）也不需要 dropdown — 没有可执行的动作。
@@ -91,7 +91,7 @@
             </div>
           </div>
           <button
-            v-if="authStore.hasRole('admin')"
+            v-if="canAddStore"
             type="button"
             class="store-card store-card--add"
             @click="openAddDialog"
@@ -108,7 +108,8 @@
     <!-- Add/Edit Drawer — 与 ModelEditorDialog/Storage/Parser/WebSearch 同款 -->
     <SettingDrawer
       v-model:visible="showDialog"
-      :title="editingStore ? t('vectorStoreSettings.editStore') : t('vectorStoreSettings.addStore')"
+      :hide-footer="viewOnly"
+      :title="viewOnly ? t('vectorStoreSettings.connectionInfo') : editingStore ? t('vectorStoreSettings.editStore') : t('vectorStoreSettings.addStore')"
       :class="drawerClass"
       :confirm-loading="saving"
       @confirm="onDrawerConfirm"
@@ -175,14 +176,15 @@
         <section v-if="editingStore" class="setting-drawer__section">
           <h4 class="setting-drawer__section-title">{{ t('vectorStoreSettings.basicSection', '基本信息') }}</h4>
 
-          <div class="inline-alert inline-alert--info">
+          <div v-if="!viewOnly" class="inline-alert inline-alert--info">
             <t-icon name="info-circle-filled" class="inline-alert__icon" />
             <span class="inline-alert__text">{{ t('vectorStoreSettings.immutableNotice') }}</span>
           </div>
 
           <div class="form-item">
             <label class="form-label required">{{ t('vectorStoreSettings.nameLabel') }}</label>
-            <t-input v-model="form.name" :placeholder="t('vectorStoreSettings.namePlaceholder')" />
+            <span v-if="viewOnly" class="readonly-value">{{ form.name }}</span>
+            <t-input v-else v-model="form.name" :placeholder="t('vectorStoreSettings.namePlaceholder')" />
           </div>
 
           <!-- 只读字段以 inline list 展示（轻量 readonly 行） -->
@@ -191,7 +193,14 @@
               <span class="readonly-label">{{ t('vectorStoreSettings.engineTypeLabel') }}</span>
               <span class="readonly-value">{{ selectedType?.display_name || editingStore.engine_type }}</span>
             </div>
-            <template v-if="selectedType">
+            <template v-if="viewOnly">
+              <div class="readonly-row">
+                <span class="readonly-label">{{ t('vectorStoreSettings.connectionInfo') }}</span>
+                <span class="readonly-value">{{ getStoreEndpoint(editingStore) }}</span>
+              </div>
+              <span>{{ t('vectorStoreBadge.unavailable') }}</span>
+            </template>
+            <template v-else-if="selectedType">
               <template v-for="field in selectedType.connection_fields" :key="field.name">
                 <div v-if="field.sensitive || form.connection_config[field.name]" class="readonly-row">
                   <span class="readonly-label">{{ fieldLabel(field.name) }}</span>
@@ -409,6 +418,10 @@ watch(
 // ===== Computed =====
 const envStores = computed(() => stores.value.filter(s => s.source === 'env'))
 const userStores = computed(() => stores.value.filter(s => s.source === 'user'))
+const canAddStore = computed(() => authStore.hasRole('admin') && storeTypes.value.length > 0)
+const isRetired = (store: VectorStoreEntity) =>
+  store.source === 'user' && (store.readonly || !['postgres', 'sqlite'].includes(store.engine_type))
+const viewOnly = computed(() => !!editingStore.value && isRetired(editingStore.value))
 const selectedType = computed(() => storeTypes.value.find(st => st.type === form.value.engine_type))
 
 // Drawer header logo — 与列表 .store-card__badge 同源（providerLogo()），让
@@ -451,7 +464,7 @@ const canTestConnection = computed(() => {
 const storeActionsFor = (store: VectorStoreEntity) => {
   if (store.source === 'env') return []
   return [
-    { content: t('common.edit'), value: 'edit' },
+    { content: isRetired(store) ? t('vectorStoreSettings.connectionInfo') : t('common.edit'), value: 'edit' },
     { content: t('common.delete'), value: 'delete', theme: 'error' as const },
   ]
 }
@@ -596,13 +609,14 @@ const loadStores = async () => {
 
 const loadStoreTypes = async () => {
   try {
-    storeTypes.value = (await listVectorStoreTypes()).filter(store => store.type === 'milvus')
+    storeTypes.value = await listVectorStoreTypes()
   } catch (error) {
     console.error('Failed to load vector store types:', error)
   }
 }
 
 const openAddDialog = () => {
+  if (!canAddStore.value) return
   editingStore.value = null
   showAdvanced.value = false
   form.value = {
@@ -650,6 +664,7 @@ const editStore = (store: VectorStoreEntity) => {
 // SettingDrawer 的"保存"按钮触发：手动校验后写后端。
 // edit 模式只能改 name；create 模式提交完整 connection / index 配置。
 const onDrawerConfirm = async () => {
+  if (viewOnly.value || (!editingStore.value && !selectedType.value)) return
   const result = await formRef.value?.validate()
   if (result !== true && result !== undefined) {
     // 取第一条错误展示

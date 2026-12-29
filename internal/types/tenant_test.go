@@ -8,9 +8,9 @@ import (
 
 func TestRetrieverEngineMappingHybridCapabilities(t *testing.T) {
 	mapping := GetRetrieverEngineMapping()
-	assert.Len(t, mapping, 3)
+	assert.Len(t, mapping, 2)
 	for driver, kind := range map[string]RetrieverEngineType{
-		"postgres": PostgresRetrieverEngineType, "sqlite": SQLiteRetrieverEngineType, "milvus": MilvusRetrieverEngineType,
+		"postgres": PostgresRetrieverEngineType, "sqlite": SQLiteRetrieverEngineType,
 	} {
 		assert.ElementsMatch(t, []RetrieverEngineParams{
 			{RetrieverType: KeywordsRetrieverType, RetrieverEngineType: kind},
@@ -58,12 +58,12 @@ func TestParserEngineConfigToOverridesMapResolvesMinerUParseMethod(t *testing.T)
 }
 
 func TestValidateRetrieveDrivers(t *testing.T) {
-	for _, raw := range []string{"", "postgres", "sqlite", "milvus", " qdrant, postgres ,postgres"} {
+	for _, raw := range []string{"", "postgres", "sqlite", "milvus,sqlite", " qdrant, postgres ,postgres"} {
 		assert.NoError(t, ValidateRetrieveDrivers(raw))
 	}
-	for _, raw := range []string{"qdrant", "opensearch,doris", " , ", "unknown"} {
+	for _, raw := range []string{"milvus", "qdrant", "opensearch,doris", " , ", "unknown"} {
 		err := ValidateRetrieveDrivers(raw)
 		assert.ErrorContains(t, err, raw)
-		assert.ErrorContains(t, err, "postgres, milvus, sqlite")
+		assert.ErrorContains(t, err, "postgres, sqlite")
 	}
 }

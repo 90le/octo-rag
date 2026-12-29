@@ -35,11 +35,8 @@ const MARKDOWN_SAMPLE = `# 业问 Octo 知识框架
 
 | 驱动 | 适合场景 |
 |------|---------|
-| pgvector | 已有 PostgreSQL，规模 < 1000 万 chunk |
-| Elasticsearch | 需要混合检索 + 关键词高亮 |
-| Milvus | 大规模、低延迟 |
-| Weaviate | 需要混合 BM25 + GraphQL 查询 |
-| Qdrant | 默认推荐，部署简单、性能均衡 |
+| postgres | PostgreSQL 向量和关键词检索 |
+| sqlite | Lite 本地检索 |
 
 ### 数据源连接器
 
@@ -132,7 +129,7 @@ const FAQ_SAMPLE = `# 业问 Octo 部署与使用 FAQ
 ## 配置
 
 ### Q6: 如何切换向量库？
-修改 \`.env\` 中的 \`RETRIEVE_DRIVER\`，可选值：\`qdrant\` (默认) / \`pgvector\` / \`elasticsearch\` / \`milvus\` / \`weaviate\`。切换后需要重新嵌入存量数据。
+修改 \`.env\` 中的 \`RETRIEVE_DRIVER\`，常规部署使用 postgres，Lite 使用 sqlite。修改配置不会自动搬迁已有数据。
 
 ### Q7: 如何修改默认 chunk 大小？
 全局默认在 \`config/config.yaml\` 的 \`knowledge.chunking\` 段；单个知识库可在 UI 的"分块设置"页覆盖。修改后仅对新上传文档生效。
