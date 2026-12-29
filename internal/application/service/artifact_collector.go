@@ -374,6 +374,27 @@ type IMArtifactSnapshot struct {
 	dir             string
 	entries         map[string]imArtifactBaseline
 	hadPin          bool
+	usedFiles       int
+	usedBytes       int64
+}
+
+// WithDeliveryUsage reserves already selected attachments on a private copy.
+// The initial snapshot and the independent archive budget remain unchanged.
+func (s *IMArtifactSnapshot) WithDeliveryUsage(files int, size int64) *IMArtifactSnapshot {
+	next := *s
+	next.usedFiles = min(max(files, 0), maxIMArtifactFiles)
+	next.usedBytes = min(max(size, 0), maxIMArtifactTotalBytes)
+	return &next
+}
+
+// RemainingDeliveryBudget returns the count and bytes available to automatic outputs.
+func (s *IMArtifactSnapshot) RemainingDeliveryBudget() (int, int64) {
+	return maxIMArtifactFiles - s.usedFiles, maxIMArtifactTotalBytes - s.usedBytes
+}
+
+type imStagingBuffer struct {
+	snapshot *IMArtifactSnapshot
+	files    []StagedIMArtifact
 }
 
 // IMStagingLimitError reports selected outputs that exceeded a staging
@@ -690,7 +711,7 @@ func (c *ArtifactCollector) StageIM(
 		return false, errors.New("cannot confirm the selected file changed in this turn")
 	}
 	validate := func(checkCtx context.Context) error { return c.ValidateIM(checkCtx, snapshot, false) }
-	var staged []StagedIMArtifact
+	staged := imStagingBuffer{snapshot: snapshot}
 	_, collectErr := c.collect(
 		ctx,
 		snapshot.sessionID,
@@ -708,7 +729,7 @@ func (c *ArtifactCollector) StageIM(
 		current.TenantOr(snapshot.sessionTenantID) != snapshot.configTenantID {
 		return nil, errors.New("im sandbox pin changed while staging artifacts")
 	}
-	return staged, collectErr
+	return staged.files, collectErr
 }
 
 // PersistIMStaged stores bytes returned by StageIM and returns persisted
@@ -761,7 +782,7 @@ func (c *ArtifactCollector) collect(
 	filter func(sandbox.RemoteDirEntry, bool) IMArtifactSelection,
 	authorize func(context.Context) error,
 	changed func(sandbox.RemoteDirEntry, []byte) (bool, error),
-	staged *[]StagedIMArtifact,
+	staged *imStagingBuffer,
 ) (artifacts types.MessageArtifacts, err error) {
 	if c == nil || c.fileService == nil {
 		logger.Infof(ctx, "[ArtifactCollector] skipped: collector or dependencies nil (session=%s)", sessionID)
@@ -860,8 +881,11 @@ func (c *ArtifactCollector) collect(
 	// "about to persist" and spin the toolbar on an empty attach.
 	var uploads []pendingArtifactUpload
 	var captureErr error
-	var deliverableBytes, archiveOnlyBytes int64
-	var deliverableCount int
+	remainingFiles, remainingBytes := maxIMArtifactFiles, maxIMArtifactTotalBytes
+	if staged != nil {
+		remainingFiles, remainingBytes = staged.snapshot.RemainingDeliveryBudget()
+	}
+	var archiveOnlyBytes int64
 	grant, granted := types.IMSandboxGrantFromContext(ctx)
 	projectStage := staged != nil && granted && grant.AllowProject && grant.TurnBarrier.RequiresProjectHydration()
 	var skipped []string
@@ -889,11 +913,11 @@ func (c *ArtifactCollector) collect(
 				ReadSessionFileBounded(context.Context, string, string, int64) ([]byte, error)
 			})
 			archiveOnly := projectStage && entry.Size > maxIMArtifactFileBytes
-			limit := min(maxIMArtifactFileBytes, maxIMArtifactTotalBytes-deliverableBytes)
+			limit := min(maxIMArtifactFileBytes, remainingBytes)
 			if archiveOnly {
 				limit = min(int64(sandbox.IMMaxProjectFileBytes), int64(sandbox.IMMaxProjectBytes)-archiveOnlyBytes)
 			}
-			if !ok || (!archiveOnly && deliverableCount >= maxIMArtifactFiles) || entry.Size <= 0 || entry.Size > limit || limit <= 0 {
+			if !ok || (!archiveOnly && remainingFiles == 0) || entry.Size <= 0 || entry.Size > limit || limit <= 0 {
 				if projectStage && entry.Size > 0 && ok {
 					skipped = append(skipped, entry.Name)
 				}
@@ -937,8 +961,8 @@ func (c *ArtifactCollector) collect(
 			if archiveOnly {
 				archiveOnlyBytes += int64(len(data))
 			} else {
-				deliverableBytes += int64(len(data))
-				deliverableCount++
+				remainingBytes -= int64(len(data))
+				remainingFiles--
 			}
 			hash := artifactContentHash(data)
 			uploads = append(uploads, pendingArtifactUpload{entry: entry, data: data, hash: hash})
@@ -963,7 +987,7 @@ func (c *ArtifactCollector) collect(
 			return nil, err
 		}
 		if staged != nil {
-			*staged = append(*staged, StagedIMArtifact{
+			staged.files = append(staged.files, StagedIMArtifact{
 				FileName: item.entry.Name, SourcePath: item.entry.Path, ContentHash: item.hash,
 				FileSize: int64(len(item.data)), ModTime: item.entry.ModTime, Data: append([]byte(nil), item.data...),
 			})

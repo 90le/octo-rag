@@ -1311,3 +1311,36 @@ func TestArtifactCollectorAlreadyHandledBeforeBatchLimit(t *testing.T) {
 	require.Len(t, staged, 2)
 	require.EqualValues(t, 25<<20, staged[0].FileSize+staged[1].FileSize)
 }
+
+func TestArtifactCollectorReservesExplicitDeliveryBudget(t *testing.T) {
+	ctx, collector, snapshot, source, _ := projectOutputStageFixture(t)
+	for i, size := range []int{20, 20, 5, 21} {
+		name := []string{"first.pdf", "second.pdf", "third.pdf", "z-archive.pdf"}[i]
+		p := "/workspace/output/" + name
+		source.entries["s-1"] = append(source.entries["s-1"], sandbox.RemoteDirEntry{Name: name, Path: p, Type: sandbox.RemoteEntryFile, Size: int64(size) << 20})
+		source.contents[p] = make([]byte, size<<20)
+	}
+	for _, tc := range []struct {
+		used          int
+		want, skipped []string
+	}{
+		{1, []string{"first.pdf", "third.pdf", "z-archive.pdf"}, []string{"second.pdf"}},
+		{49, []string{"first.pdf", "z-archive.pdf"}, []string{"second.pdf", "third.pdf"}},
+		{50, []string{"z-archive.pdf"}, []string{"first.pdf", "second.pdf", "third.pdf"}},
+	} {
+		source.readCalls = nil
+		staged, err := collector.StageIM(ctx, snapshot.WithDeliveryUsage(tc.used, 15<<20), "message", func(string, bool) IMArtifactSelection { return IMArtifactCurrentTurn })
+		var limit *IMStagingLimitError
+		require.ErrorAs(t, err, &limit)
+		require.Equal(t, tc.skipped, limit.Names)
+		require.Len(t, staged, len(tc.want))
+		require.Len(t, source.readCalls, len(tc.want))
+		for i, name := range tc.want {
+			require.Equal(t, name, staged[i].FileName)
+			require.Equal(t, "/workspace/output/"+name, source.readCalls[i])
+		}
+	}
+	count, size := snapshot.RemainingDeliveryBudget()
+	require.Equal(t, maxIMArtifactFiles, count)
+	require.Equal(t, maxIMArtifactTotalBytes, size)
+}

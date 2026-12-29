@@ -25,7 +25,7 @@ import (
 )
 
 type workspaceDeliveryTurn interface {
-	ReadWorkspaceDelivery(context.Context, string, string, bool) ([]byte, error)
+	ReadWorkspaceDelivery(context.Context, string, string, appservice.WorkspaceDeliveryOptions) ([]byte, error)
 	VerifyWorkspaceDelivery(context.Context, string, string, string) error
 	BindWorkspaceDelivery(context.Context, string, string, string, int, types.MessageArtifact) error
 }
@@ -36,16 +36,26 @@ type workspaceSelection struct {
 }
 
 type imProjectOutputStage struct {
-	workspace []workspaceSelection
-	sealed    bool
-	mu        sync.Mutex
-	text      []OctoReportArtifact
-	sandbox   []appservice.StagedIMArtifact
-	snapshot  *appservice.IMArtifactSnapshot
-	stageErr  error
+	workspace   []workspaceSelection
+	blockedAuto map[string]bool
+	sealed      bool
+	mu          sync.Mutex
+	text        []OctoReportArtifact
+	sandbox     []appservice.StagedIMArtifact
+	snapshot    *appservice.IMArtifactSnapshot
+	stageErr    error
 }
 
 var errIMBatchCapacity = errors.New("IM delivery batch limit exceeded")
+
+func (s *imProjectOutputStage) blockAuto(rel string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.blockedAuto == nil {
+		s.blockedAuto = map[string]bool{}
+	}
+	s.blockedAuto[cases.Fold().String(path.Base(rel))] = true
+}
 
 func (s *imProjectOutputStage) addWorkspace(snapshot *appservice.IMArtifactSnapshot, rel, revision string, data []byte) error {
 	s.mu.Lock()
@@ -58,10 +68,12 @@ func (s *imProjectOutputStage) addWorkspace(snapshot *appservice.IMArtifactSnaps
 	if revision != "" {
 		item.SourcePath = "workspace-version://" + revision + "/" + rel
 	}
+	key := cases.Fold().String(item.FileName)
 	total := item.FileSize
 	for _, old := range s.workspace {
-		if cases.Fold().String(old.file.FileName) == cases.Fold().String(item.FileName) {
+		if cases.Fold().String(old.file.FileName) == key {
 			if old.rel == rel && old.revision == revision && old.file.ContentHash == item.ContentHash {
+				delete(s.blockedAuto, key)
 				return nil
 			}
 			return ErrScopeDenied
@@ -71,6 +83,7 @@ func (s *imProjectOutputStage) addWorkspace(snapshot *appservice.IMArtifactSnaps
 	if total > appservice.IMArtifactBatchBytes || len(s.workspace) >= appservice.IMArtifactBatchFiles {
 		return errIMBatchCapacity
 	}
+	delete(s.blockedAuto, key)
 	s.snapshot = snapshot
 	s.workspace = append(s.workspace, workspaceSelection{rel, revision, item})
 	return nil
@@ -86,49 +99,56 @@ func (s *imProjectOutputStage) sealWorkspace() []workspaceSelection {
 	return s.workspace
 }
 
+// Use the same name folding, priority and capacity at collection and seal.
+type imDeliveryBudget struct {
+	seen    map[string]bool
+	files   int
+	bytes   int64
+	skipped []string
+}
+
+func (b *imDeliveryBudget) take(name string, size int64) bool {
+	key := cases.Fold().String(name)
+	if b.seen[key] {
+		return false
+	}
+	b.seen[key] = true
+	if b.files >= appservice.IMArtifactBatchFiles || size < 0 || size > appservice.IMArtifactBatchBytes-b.bytes || size > sandbox.IMMaxAttachmentBytes {
+		b.skipped = append(b.skipped, safeIMOutputName(name))
+		return false
+	}
+	b.files++
+	b.bytes += size
+	return true
+}
+
 // budgetDelivery reserves space for explicitly selected workspace files
 // first, then text and finally automatic outputs. The original mirror
 // candidates remain independent of the channel's attachment limits.
 func (s *imProjectOutputStage) budgetDelivery(texts []OctoReportArtifact, files []appservice.StagedIMArtifact) []string {
-	remaining, count := appservice.IMArtifactBatchBytes, appservice.IMArtifactBatchFiles
-	var skipped []string
-	seen := map[string]bool{}
-	take := func(name string, size int64) bool {
-		key := cases.Fold().String(name)
-		if seen[key] {
-			return false
-		}
-		seen[key] = true
-		if count == 0 || size > remaining || size > sandbox.IMMaxAttachmentBytes {
-			skipped = append(skipped, safeIMOutputName(name))
-			return false
-		}
-		count--
-		remaining -= size
-		return true
-	}
+	budget := imDeliveryBudget{seen: map[string]bool{}}
 	selected := s.workspace
 	s.workspace = nil
 	for _, sel := range selected {
 		// addWorkspace already bounds the retained bytes. Count them against
 		// this same budget before accepting any additional items.
-		if take(sel.file.FileName, int64(len(sel.file.Data))) {
+		if budget.take(sel.file.FileName, int64(len(sel.file.Data))) {
 			s.workspace = append(s.workspace, sel)
 			s.sandbox = append(s.sandbox, sel.file)
 		}
 	}
 	for _, file := range texts {
-		if take(file.Name, int64(len(file.Content))) {
+		if budget.take(file.Name, int64(len(file.Content))) {
 			s.text = append(s.text, file)
 		}
 	}
 	for _, file := range files {
 		// Larger Skill outputs go through archive-only confirmation instead.
-		if file.FileSize <= sandbox.IMMaxAttachmentBytes && take(file.FileName, int64(len(file.Data))) {
+		if file.FileSize <= sandbox.IMMaxAttachmentBytes && budget.take(file.FileName, int64(len(file.Data))) {
 			s.sandbox = append(s.sandbox, file)
 		}
 	}
-	return skipped
+	return budget.skipped
 }
 
 func (s *imProjectOutputStage) verifySelections(ctx context.Context, turn appservice.IMProjectTurnSession) error {
@@ -1072,42 +1092,47 @@ func (s *Service) deliverIMProjectOutputs(
 	return ctx, answer
 }
 
-func (s *Service) imProjectArtifactSelector(
-	ctx context.Context, t *imArtifactTurn, _ string,
-) func(string, bool) appservice.IMArtifactSelection {
+func (s *Service) imProjectArtifactSelector(ctx context.Context, t *imArtifactTurn, stage *imProjectOutputStage) (*appservice.IMArtifactSnapshot, func(string, bool) appservice.IMArtifactSelection) {
 	fold := cases.Fold().String
+	budget := imDeliveryBudget{seen: map[string]bool{}}
 	handledNames := map[string]bool{}
-	st := imTurnStateFromContext(ctx)
-	if st != nil && st.projectOutputStage != nil {
-		stage := st.projectOutputStage
-		stage.mu.Lock()
-		for _, sel := range stage.workspace {
-			handledNames[fold(sel.file.FileName)] = true
-		}
-		stage.mu.Unlock()
+	stage.mu.Lock()
+	for _, sel := range stage.workspace {
+		budget.take(sel.file.FileName, sel.file.FileSize)
 	}
+	for _, file := range stage.text {
+		budget.take(file.Name, int64(len(file.Content)))
+	}
+	for key := range stage.blockedAuto {
+		handledNames[key] = true
+	}
+	stage.mu.Unlock()
 
-	if st != nil && st.textOutput != nil {
-		stage := st.textOutput
-		stage.mu.Lock()
-		for _, name := range stage.attempted {
+	// Attempted names block substitution but only actual files cost capacity.
+	if st := imTurnStateFromContext(ctx); st != nil && st.textOutput != nil {
+		textStage := st.textOutput
+		textStage.mu.Lock()
+		for _, name := range textStage.attempted {
 			handledNames[fold(name)] = true
 		}
-		stage.mu.Unlock()
+		for _, file := range textStage.files {
+			budget.take(file.FileName, file.FileSize)
+		}
+		textStage.mu.Unlock()
 	}
 	port := s.businessPort()
-	if deliveredFiles, err := port.DeliveredTextFiles(ctx); err == nil {
-		for _, f := range deliveredFiles {
-			handledNames[fold(f.Name)] = true
+	if delivered, err := port.DeliveredTextFiles(ctx); err == nil {
+		for _, file := range delivered {
+			budget.take(file.Name, int64(len(file.Content)))
 		}
 	}
 	text := t.req.msg.Content
 	if principal, ok := port.PrincipalFromContext(ctx); ok {
 		text = principal.MessageText
 	}
-	return func(relative string, ambiguous bool) appservice.IMArtifactSelection {
+	return t.snapshot.WithDeliveryUsage(budget.files, budget.bytes), func(relative string, ambiguous bool) appservice.IMArtifactSelection {
 		name := path.Base(relative)
-		if handledNames[fold(name)] {
+		if key := fold(name); handledNames[key] || budget.seen[key] {
 			return appservice.IMArtifactAlreadyHandled
 		}
 		explicit := types.MentionsArtifactName(text, relative)
@@ -1143,7 +1168,7 @@ func (s *Service) imProjectArtifactSelector(
 // project seal. It creates no provider object, MessageArtifactRecord or resend
 // pointer; those remain unavailable if the project commit fails.
 func (s *Service) stageIMProjectOutputs(
-	ctx context.Context, msg *types.Message, answer string, stage *imProjectOutputStage,
+	ctx context.Context, msg *types.Message, _ string, stage *imProjectOutputStage,
 ) {
 	if stage == nil || msg == nil {
 		return
@@ -1177,7 +1202,12 @@ func (s *Service) stageIMProjectOutputs(
 	if !ok {
 		return
 	}
-	staged, err := stager.StageIM(ctx, t.snapshot, msg.ID, s.imProjectArtifactSelector(ctx, t, answer))
+	snapshot, selector := s.imProjectArtifactSelector(ctx, t, stage)
+	staged, err := stager.StageIM(ctx, snapshot, msg.ID, selector)
+	// Keep the substitution guard even for adapters returning unfiltered results.
+	staged = slices.DeleteFunc(staged, func(f appservice.StagedIMArtifact) bool {
+		return selector(f.FileName, false) == appservice.IMArtifactAlreadyHandled
+	})
 	stage.mu.Lock()
 	stage.sandbox = staged
 	stage.snapshot = t.snapshot

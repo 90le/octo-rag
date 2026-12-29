@@ -250,6 +250,20 @@ func TestWorkspaceDeliveryIntentAndSchema(t *testing.T) {
 		text, file   string
 		direct, want bool
 	}{
+		{"请确认 notes.md 是否已发送？", "notes.md", false, false},
+		{"我昨天发送了 notes.md，请总结内容", "notes.md", false, false},
+		{"昨天发送过 notes.md，帮我看看", "notes.md", true, false},
+		{"已导出 notes.md", "notes.md", true, false},
+		{"notes.md 有没有发送？", "notes.md", false, false},
+		{"notes.md 发送了吗？", "notes.md", true, false},
+		{"查一下 notes.md 是否发给我了", "notes.md", true, false},
+		{"确认 notes.md 发给我了没", "notes.md", false, false},
+		{"请发 notes.md", "notes.md", false, true},
+		{"麻烦发 notes.md", "notes.md", false, true},
+		{"我昨天发送了 a.md，请发 notes.md", "a.md", false, false},
+		{"我昨天发送了 a.md，请发 notes.md", "notes.md", false, true},
+		{"把 notes.md 的上一版，发给我", "notes.md", false, false},
+		{"把 notes.md 的上一版发给我", "notes.md", false, false},
 		{"发送 report.pdf", "notes.md", false, false},
 		{"发送 report.pdf", "notes.md", true, false},
 		{"发我 PDF 文件", "notes.md", false, false},
@@ -351,7 +365,7 @@ func TestWorkspaceDeliveryIntentAndSchema(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tc.want, out.Success, out.Error)
 			require.Equal(t, tc.want, calls == 1)
-			if tc.text == "把上一个版本发我" {
+			if tc.text == "把上一个版本发我" || tc.text == "把 notes.md 的上一版，发给我" {
 				require.Contains(t, out.Error, "include_versions=true")
 				require.Contains(t, out.Error, "workspace_revision")
 				out, err = tool.Execute(ctx, json.RawMessage(`{"workspace_path":"notes.md","workspace_revision":"revision-1"}`))
@@ -371,9 +385,9 @@ func TestWorkspaceSendHistoricalIntent(t *testing.T) {
 		p := shared.Principal{MessageText: "请把 " + phrase + " 发我"}
 		_, err := checkWorkspaceSend(p, "notes.md", "")
 		require.ErrorContains(t, err, "workspace_revision", phrase)
-		earlier, err := checkWorkspaceSend(p, "notes.md", "v1")
+		version, err := checkWorkspaceSend(p, "notes.md", "v1")
 		require.NoError(t, err, phrase)
-		require.True(t, earlier, phrase)
+		require.True(t, version.earlier, phrase)
 	}
 	for _, text := range []string{"发一份", "请投递", "传给我", "发出来", "导给我", "发成文件", "deliver it", "attach it", "给我 pdf 文件"} {
 		_, err := checkWorkspaceSend(shared.Principal{MessageText: text}, "report.pdf", "")
@@ -386,6 +400,11 @@ func TestWorkspaceDeliveryScopesEarlierFlagToSelectedFile(t *testing.T) {
 		text, file string
 		earlier    bool
 	}{
+		{"把 notes.md 的上一版，发给我", "notes.md", true},
+		{"请看 notes.md 的上一版，再把它发我", "notes.md", true},
+		{"把 notes.md 的最新版，发给我", "notes.md", false},
+		{"发送 最新版.md", "最新版.md", false},
+		{"把 notes.md 的当前版本发给我", "notes.md", false},
 		{"发送 旧版.md", "旧版.md", false},
 		{"发送 旧版.md 的上一版", "旧版.md", true},
 		{"发送 旧版", "旧版.md", false},
@@ -425,6 +444,30 @@ func TestWorkspaceDeliveryScopesEarlierFlagToSelectedFile(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, result.Success, result.Error)
 			require.Equal(t, tc.earlier, got["require_earlier"] == "true")
+			if tc.earlier || tc.file == "最新版.md" {
+				require.Empty(t, got["require_latest"])
+			}
 		})
+	}
+}
+
+func TestWorkspaceLatestIntent(t *testing.T) {
+	for _, tc := range []struct {
+		text, file string
+		want       bool
+	}{
+		{"把 notes.md 的最新版，发给我", "notes.md", true},
+		{"把 notes.md 的最新一版发给我", "notes.md", true},
+		{"把 notes.md 的当前版本发给我", "notes.md", true},
+		{"发送 a.md 的上一版和 b.md 的最新版", "a.md", false},
+		{"发送 a.md 的上一版和 b.md 的最新版", "b.md", true},
+		{"发送 最新版.md", "最新版.md", false},
+		{"请看 a.md 的现行版本，再把它发我", "a.md", true},
+		{"send the latest version of a.md", "a.md", true},
+		{"send the current version of a.md", "a.md", true},
+	} {
+		v, err := checkWorkspaceSend(shared.Principal{MessageText: tc.text}, tc.file, "v1")
+		require.NoError(t, err, tc.text)
+		require.Equal(t, tc.want, v.latest, tc.text)
 	}
 }

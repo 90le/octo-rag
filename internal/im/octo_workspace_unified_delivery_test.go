@@ -20,15 +20,18 @@ type unifiedDeliveryFixture struct {
 	current, old []byte
 }
 
-func (u *unifiedDeliveryFixture) ReadWorkspaceDelivery(_ context.Context, rel, revision string, requireEarlier bool) ([]byte, error) {
+func (u *unifiedDeliveryFixture) ReadWorkspaceDelivery(_ context.Context, rel, revision string, opts appservice.WorkspaceDeliveryOptions) ([]byte, error) {
 	if (rel != "notes.md" && rel != "a.pdf") || u.finished {
 		return nil, ErrScopeDenied
 	}
-	if requireEarlier && (revision != "revision-1" || u.old == nil) {
+	if opts.RequireLatest && revision != "" && revision != "revision-2" {
+		return nil, appservice.ErrWorkspaceRevisionNotLatest
+	}
+	if opts.RequireEarlier && (revision != "revision-1" || u.old == nil) {
 		return nil, appservice.ErrNoEarlierWorkspaceVersion
 	}
 	switch revision {
-	case "":
+	case "", "revision-2":
 		return u.current, nil
 	case "revision-1":
 		return u.old, nil
@@ -194,7 +197,7 @@ type batchDeliveryFixture struct {
 	revoke string
 }
 
-func (b *batchDeliveryFixture) ReadWorkspaceDelivery(context.Context, string, string, bool) ([]byte, error) {
+func (b *batchDeliveryFixture) ReadWorkspaceDelivery(context.Context, string, string, appservice.WorkspaceDeliveryOptions) ([]byte, error) {
 	return nil, ErrScopeDenied
 }
 
@@ -364,38 +367,50 @@ func TestUnifiedEarlierDeliveryRefusesCurrent(t *testing.T) {
 
 type selectedOutputCollector struct {
 	*versionedOutputCollector
-	read []string
+	read    []string
+	outputs []appservice.StagedIMArtifact
 }
 
-func (c *selectedOutputCollector) StageIM(_ context.Context, _ *appservice.IMArtifactSnapshot, _ string, selectFile func(string, bool) appservice.IMArtifactSelection) ([]appservice.StagedIMArtifact, error) {
+func (c *selectedOutputCollector) StageIM(_ context.Context, snapshot *appservice.IMArtifactSnapshot, _ string, selectFile func(string, bool) appservice.IMArtifactSelection) ([]appservice.StagedIMArtifact, error) {
 	var staged []appservice.StagedIMArtifact
-	remaining := appservice.IMArtifactBatchBytes
-	for i, name := range []string{"a.pdf", "b.pdf", "c.pdf"} {
-		if selectFile(name, false) == appservice.IMArtifactAlreadyHandled {
+	files, remaining := snapshot.RemainingDeliveryBudget()
+	for _, item := range c.outputs {
+		selection := selectFile(item.FileName, false)
+		if selection != appservice.IMArtifactCurrentTurn && selection != appservice.IMArtifactExplicit {
 			continue
 		}
-		size := int64(20-i*5) << 20
-		if size > remaining {
+		if files == 0 || item.FileSize > remaining {
 			continue
 		}
-		remaining -= size
-		c.read = append(c.read, name)
-		data := make([]byte, size)
-		file := makeTestArtifact(name, data)
-		staged = append(staged, appservice.StagedIMArtifact{FileName: name, SourcePath: "/workspace/output/" + name, FileSize: size, ContentHash: file.ContentHash, Data: data})
+		remaining -= item.FileSize
+		files--
+		c.read = append(c.read, item.FileName)
+		staged = append(staged, item)
 	}
 	return staged, nil
 }
 
-func TestUnifiedDeliverySkipsDuplicatesBeforeCollection(t *testing.T) {
-	ctx, f, turn, msg, tool := workspaceDeliveryFor(t, "请发送 a.pdf、b.pdf 和 c.pdf")
+func bindUnifiedCollector(ctx context.Context, t *testing.T, f *resendFixture, outputs ...appservice.StagedIMArtifact) (context.Context, *selectedOutputCollector) {
+	t.Helper()
 	g, ok := types.IMSandboxGrantFromContext(ctx)
 	require.True(t, ok)
 	g.AllowShell = true
 	ctx = types.WithIMSandboxGrant(ctx, g)
 	require.NoError(t, g.TurnBarrier.BindProjectSandbox("container", func(context.Context) error { return nil }))
-	collector := &selectedOutputCollector{versionedOutputCollector: f.service.artifactCollector.(*versionedOutputCollector)}
+	collector := &selectedOutputCollector{versionedOutputCollector: f.service.artifactCollector.(*versionedOutputCollector), outputs: outputs}
 	f.service.artifactCollector = collector
+	return ctx, collector
+}
+
+func unifiedOutput(name string, size int) appservice.StagedIMArtifact {
+	data := make([]byte, size)
+	file := makeTestArtifact(name, data)
+	return appservice.StagedIMArtifact{FileName: name, SourcePath: "/workspace/output/" + name, FileSize: file.FileSize, ContentHash: file.ContentHash, Data: data}
+}
+
+func TestUnifiedDeliverySkipsDuplicatesBeforeCollection(t *testing.T) {
+	ctx, f, turn, msg, tool := workspaceDeliveryFor(t, "请发送 a.pdf、b.pdf 和 c.pdf")
+	ctx, collector := bindUnifiedCollector(ctx, t, f, unifiedOutput("a.pdf", 20<<20), unifiedOutput("b.pdf", 15<<20), unifiedOutput("c.pdf", 10<<20))
 	turn.current = make([]byte, 1<<20)
 	result, err := tool.Execute(ctx, json.RawMessage(`{"workspace_path":"a.pdf"}`))
 	require.NoError(t, err)
@@ -410,4 +425,110 @@ func TestUnifiedDeliverySkipsDuplicatesBeforeCollection(t *testing.T) {
 		require.Equal(t, []string{"a.pdf", "b.pdf", "c.pdf"}[i], msg.Artifacts[i].FileName)
 	}
 	require.NotContains(t, turn.saved, "a.pdf")
+}
+
+func TestUnifiedExplicitVersionBlocksAutomaticSubstitution(t *testing.T) {
+	for _, tc := range []struct{ text, bad, good, want, notice string }{
+		{"把 notes.md 的上一版，发给我", "revision-2", "revision-1", "old", "更早"},
+		{"把 notes.md 的最新版发给我", "revision-1", "revision-2", "new", "最新版"},
+		{"把 notes.md 的最新版，发给我", "revision-1", "", "new", "最新版"},
+	} {
+		for _, retry := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/retry=%t", tc.text, retry), func(t *testing.T) {
+				ctx, f, turn, msg, tool := workspaceDeliveryFor(t, tc.text)
+				ctx, collector := bindUnifiedCollector(ctx, t, f, unifiedOutput("notes.md", 20))
+				stage := imTurnStateFromContext(ctx).projectOutputStage
+				request := func(rev string) *types.ToolResult {
+					fields := map[string]string{"workspace_path": "notes.md"}
+					if rev != "" {
+						fields["workspace_revision"] = rev
+					}
+					raw, err := json.Marshal(fields)
+					require.NoError(t, err)
+					result, err := tool.Execute(ctx, raw)
+					require.NoError(t, err)
+					return result
+				}
+				result := request(tc.bad)
+				require.False(t, result.Success)
+				require.Contains(t, result.Error, tc.notice)
+				require.True(t, stage.blockedAuto["notes.md"])
+				if retry {
+					result = request(tc.good)
+					require.True(t, result.Success, result.Error)
+					require.Empty(t, stage.blockedAuto)
+				}
+				require.Empty(t, f.transport.sent)
+				_, _, err := f.service.finishIMProjectTurn(ctx, turn, msg, "done")
+				require.NoError(t, err)
+				require.Empty(t, collector.read)
+				require.Empty(t, turn.saved)
+				if retry {
+					require.Equal(t, [][]byte{[]byte(tc.want)}, f.transport.sent)
+				} else {
+					require.Empty(t, msg.Artifacts)
+					require.Empty(t, f.transport.sent)
+				}
+			})
+		}
+	}
+}
+
+func TestUnifiedPleaseSendAndStatusQueries(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		send bool
+	}{
+		{"请确认 notes.md 是否已发送？", false},
+		{"我昨天发送了 notes.md，请总结内容", false},
+		{"请发 notes.md", true},
+		{"麻烦发 notes.md", true},
+	} {
+		ctx, f, turn, msg, tool := workspaceDeliveryFor(t, tc.text)
+		result, err := tool.Execute(ctx, json.RawMessage(`{"workspace_path":"notes.md"}`))
+		require.NoError(t, err)
+		require.Equal(t, tc.send, result.Success, tc.text)
+		_, _, err = f.service.finishIMProjectTurn(ctx, turn, msg, "done")
+		require.NoError(t, err)
+		if tc.send {
+			require.Equal(t, [][]byte{[]byte("new")}, f.transport.sent)
+		} else {
+			require.Empty(t, f.transport.sent)
+		}
+	}
+}
+
+func TestUnifiedRemainingDeliveryBudget(t *testing.T) {
+	ctx, f, turn, msg, tool := workspaceDeliveryFor(t, "请发送全部文件")
+	ctx, collector := bindUnifiedCollector(ctx, t, f, unifiedOutput("b.pdf", 20<<20), unifiedOutput("c.pdf", 20<<20), unifiedOutput("d.pdf", 5<<20))
+	turn.current = make([]byte, 15<<20)
+	out, err := tool.Execute(ctx, json.RawMessage(`{"workspace_path":"a.pdf"}`))
+	require.NoError(t, err)
+	require.True(t, out.Success, out.Error)
+	_, answer, err := f.service.finishIMProjectTurn(ctx, turn, msg, "done")
+	require.NoError(t, err)
+	require.Equal(t, []string{"b.pdf", "d.pdf"}, collector.read)
+	require.Len(t, f.transport.sent, 3, answer)
+	for i, size := range []int{15, 20, 5} {
+		require.Len(t, f.transport.sent[i], size<<20)
+	}
+}
+
+func TestUnifiedRemainingBudgetDeduplicatesText(t *testing.T) {
+	ctx, f, _, _, _ := unifiedDeliveryContext(t)
+	st := imTurnStateFromContext(ctx)
+	stage := st.projectOutputStage
+	require.NoError(t, stage.addWorkspace(st.artifactTurn.snapshot, "notes.md", "", []byte("abc")))
+	stage.addText(OctoReportArtifact{Name: "Notes.MD", Content: "duplicate"})
+	stage.addText(OctoReportArtifact{Name: "other.md", Content: "1234"})
+	st.textOutput.files = types.MessageArtifacts{{FileName: "other.md", FileSize: 4}, {FileName: "sent.md", FileSize: 6}}
+	st.textOutput.attempted = []string{"failed.md"}
+	stage.blockAuto("dir/blocked.md")
+	snapshot, selector := f.service.imProjectArtifactSelector(ctx, st.artifactTurn, stage)
+	files, remaining := snapshot.RemainingDeliveryBudget()
+	require.Equal(t, 47, files)
+	require.EqualValues(t, (40<<20)-13, remaining)
+	for _, name := range []string{"other.md", "notes.md", "sent.md", "failed.md", "BLOCKED.md"} {
+		require.Equal(t, appservice.IMArtifactAlreadyHandled, selector(name, false))
+	}
 }
