@@ -509,6 +509,7 @@ func (s *Service) startIMProjectTurn(
 		s.projectTurnActive = true
 		s.projectDeferredDelivery = true
 		s.projectOutputStage = &imProjectOutputStage{}
+		s.useProjectDeliveryInstruction(grant)
 	})
 	return s.withWorkspaceDelivery(ctx, turn, assistantID), turn, false, nil
 }
@@ -521,6 +522,10 @@ func withIMProjectOutputStage(base, project context.Context) context.Context {
 		stage := st.projectOutputStage
 		base = withIMTurnState(base, func(s *imTurnState) {
 			s.projectOutputStage = stage
+			// Streaming builds the model request using the outer context.
+			if st.artifactTurn != nil && st.artifactTurn == s.artifactTurn {
+				s.executionContext = st.executionContext
+			}
 		})
 	}
 	return base
@@ -612,9 +617,14 @@ func (s *Service) finishIMProjectTurn(
 	var skipped []string
 	// Commit only the batch whose sources are checked at this seal.
 	if stage != nil {
-		// Explicit selection takes precedence over any automatic collector
-		// using the same attachment name. Never mirror a historical version.
+		// Neither text nor sandbox output may replace a failed explicit
+		// selection. Successful selections also own their names at seal time.
 		names := map[string]bool{}
+		stage.mu.Lock()
+		for key := range stage.blockedAuto {
+			names[key] = true
+		}
+		stage.mu.Unlock()
 		for _, sel := range selected {
 			names[cases.Fold().String(sel.file.FileName)] = true
 		}
@@ -697,7 +707,7 @@ func (s *Service) finishIMProjectTurn(
 		s.projectOutputReceipt = receiptState
 	})
 	if stage != nil && msg != nil {
-		if err := stage.verifySelections(ctx, turn); err != nil || len(selected) > 0 && (!autoDelivery || revisionID == "") {
+		if err := stage.verifySelections(ctx, turn); err != nil || len(selected) > 0 && (revisionID == "" || (!autoDelivery && !stopUnconfirmed)) {
 			ctx = withIMTurnState(ctx, func(st *imTurnState) { st.projectDeliveryBlocked = true })
 			return ctx, appendIMProjectAnswer(imUnconfirmedArtifactAnswer(answer), "文件版本或投递授权已变化，未发送附件。请重新核对后再发送。"), nil
 		}
@@ -1101,7 +1111,9 @@ func (s *Service) imProjectArtifactSelector(ctx context.Context, t *imArtifactTu
 		budget.take(sel.file.FileName, sel.file.FileSize)
 	}
 	for _, file := range stage.text {
-		budget.take(file.Name, int64(len(file.Content)))
+		if !stage.blockedAuto[fold(file.Name)] {
+			budget.take(file.Name, int64(len(file.Content)))
+		}
 	}
 	for key := range stage.blockedAuto {
 		handledNames[key] = true

@@ -520,13 +520,22 @@ func (r imProjectToolReader) ListWorkspaceVersions(ctx context.Context, sid, fil
 	if err != nil || !valid() {
 		return nil, ErrWorkspaceUnavailable
 	}
-	var out []sandbox.IMWorkspaceVersion
-	for i := len(history) - 1; i >= 0 && len(out) < min(limit, 10); i-- {
-		v := history[i]
-		if v.Sequence > d.owner.base.Sequence {
-			continue
+	// ListVersions is chronological and omits sibling-only commits.
+	// Number the visible history before taking the newest page.
+	eligible := history[:0]
+	for _, v := range history {
+		if v.Sequence <= d.owner.base.Sequence {
+			eligible = append(eligible, v)
 		}
-		out = append(out, sandbox.IMWorkspaceVersion{RevisionID: v.RevisionID, Sequence: v.Sequence, Size: v.Size, SHA256: v.SHA256})
+	}
+	count := min(limit, 10, len(eligible))
+	out := make([]sandbox.IMWorkspaceVersion, 0, count)
+	for i := len(eligible) - 1; i >= len(eligible)-count; i-- {
+		v := eligible[i]
+		out = append(out, sandbox.IMWorkspaceVersion{
+			FileVersion: i + 1, TotalVersions: len(eligible),
+			RevisionID: v.RevisionID, Sequence: v.Sequence, Size: v.Size, SHA256: v.SHA256,
+		})
 	}
 	return out, nil
 }

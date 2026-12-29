@@ -9,6 +9,7 @@ import (
 
 	appservice "github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
+	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
@@ -515,4 +516,128 @@ func TestUnifiedExplicitWorkspaceRevisionNeverChangesWithWording(t *testing.T) {
 	_, _, err = f.service.finishIMProjectTurn(ctx, turn, msg, "done")
 	require.NoError(t, err)
 	require.Equal(t, [][]byte{[]byte("new")}, f.transport.sent)
+}
+
+func TestUnifiedFailedWorkspaceSelectionBlocksTextSubstitution(t *testing.T) {
+	for _, retry := range []bool{false, true} {
+		t.Run(fmt.Sprintf("retry=%t", retry), func(t *testing.T) {
+			ctx, f, turn, msg, tool := unifiedDeliveryContext(t)
+			f.files.files["notes.md"] = []byte("substitute")
+			result, err := tool.Execute(ctx, json.RawMessage(`{"workspace_path":"notes.md","workspace_revision":"missing"}`))
+			require.NoError(t, err)
+			require.False(t, result.Success)
+			result, err = octobusiness.NewFileDeliveryTool().Execute(ctx, json.RawMessage(`{"name":"notes.md","content":"substitute"}`))
+			require.NoError(t, err)
+			require.True(t, result.Success, result.Error)
+			stage := imTurnStateFromContext(ctx).projectOutputStage
+			require.Len(t, stage.text, 1)
+			if retry {
+				result, err = tool.Execute(ctx, json.RawMessage(`{"workspace_path":"notes.md","workspace_revision":"revision-1"}`))
+				require.NoError(t, err)
+				require.True(t, result.Success, result.Error)
+				require.Empty(t, stage.blockedAuto)
+			}
+			_, _, err = f.service.finishIMProjectTurn(ctx, turn, msg, "done")
+			require.NoError(t, err)
+			require.Empty(t, turn.saved)
+			require.Zero(t, f.service.artifactCollector.(*versionedOutputCollector).persistText)
+			if retry {
+				require.Equal(t, [][]byte{[]byte("old")}, f.transport.sent)
+			} else {
+				require.Empty(t, msg.Artifacts)
+				require.Zero(t, f.transport.attempts)
+			}
+		})
+	}
+}
+
+type unconfirmedStopFixture struct{ *unifiedDeliveryFixture }
+
+func (u unconfirmedStopFixture) Finish(ctx context.Context) (*appservice.WorkspaceManifest, bool, error) {
+	m, changed, err := u.unifiedDeliveryFixture.Finish(ctx)
+	if err != nil {
+		return m, changed, err
+	}
+	return m, changed, sandbox.ErrIMStopUnconfirmed
+}
+
+func TestUnifiedMixedStopUnconfirmedKeepsSavedReceipts(t *testing.T) {
+	ctx, f, turn, msg, tool := workspaceDeliveryFor(t, "请发送 notes.md 和 draft.txt")
+	result, err := tool.Execute(ctx, json.RawMessage(`{"workspace_path":"notes.md"}`))
+	require.NoError(t, err)
+	require.True(t, result.Success, result.Error)
+	result, err = octobusiness.NewFileDeliveryTool().Execute(ctx, json.RawMessage(`{"name":"draft.txt","content":"hello"}`))
+	require.NoError(t, err)
+	require.True(t, result.Success, result.Error)
+	ctx, answer, err := f.service.finishIMProjectTurn(ctx, unconfirmedStopFixture{turn}, msg, "done")
+	require.NoError(t, err)
+	require.NotContains(t, answer, "文件版本或投递授权已变化")
+	require.Contains(t, answer, "沙箱停止未确认")
+	require.Contains(t, answer, "隔离核验")
+	require.Contains(t, answer, "暂未外发")
+	require.Zero(t, f.transport.attempts)
+	require.Len(t, msg.Artifacts, 2)
+	require.Equal(t, "draft.txt", msg.Artifacts[0].FileName)
+	require.Equal(t, "notes.md", msg.Artifacts[1].FileName)
+	msg.IsCompleted = true
+	recordOctoOutputs(ctx, msg, nil)
+	binding := imTurnStateFromContext(ctx).outputBinding
+	item, err := binding.findOutput(ctx, binding.msg.MessageID)
+	require.NoError(t, err)
+	require.Equal(t, []string{"saved", "saved"}, item.States)
+	require.True(t, item.savedBatch())
+	require.Equal(t, "revision-2", item.ProjectRevision)
+}
+
+type absentProjectRuntime struct{ *fakeProjectTurnRuntime }
+
+func (r absentProjectRuntime) Begin(context.Context, appservice.IMProjectTurnStart) (appservice.IMProjectTurnSession, error) {
+	r.beginCalls++
+	return nil, appservice.ErrWorkspaceNoProject
+}
+
+func TestUnifiedProjectInstructionAfterBegin(t *testing.T) {
+	for _, available := range []bool{false, true} {
+		t.Run(fmt.Sprintf("available=%t", available), func(t *testing.T) {
+			f := newResendFixture(t)
+			f.service.artifactCollector = &fakeIMArtifactCollector{}
+			req := f.admit(t, "owner", "group", "生成 note.md 并发送给我", "")
+			t.Cleanup(req.cancel)
+			ctx := projectNativeContext(f.service.businessContext(req.ctx, req, req.scope))
+			grant, ok := types.IMSandboxGrantFromContext(ctx)
+			require.True(t, ok)
+			grant.AllowShell, grant.AllowFileDelivery = true, true
+			ctx = types.WithIMSandboxGrant(ctx, grant)
+			ctx = withIMTurnState(ctx, func(st *imTurnState) { st.executionContext = "existing guidance" })
+			ctx = f.service.beginIMArtifactTurn(ctx, req)
+			const projectHint = "deliver_artifact(workspace_path="
+			const fallback = "所有成品文件统一放入 /workspace/output/"
+			before := imTurnStateFromContext(ctx).executionContext
+			require.NotContains(t, before, projectHint)
+			require.Contains(t, before, fallback)
+			ctx = withIMTurnState(ctx, func(st *imTurnState) { st.executionContext += "\n\nlater guidance" })
+			runtime := &fakeProjectTurnRuntime{log: &projectOrderLog{}}
+			f.service.projectTurns = runtime
+			if !available {
+				f.service.projectTurns = absentProjectRuntime{runtime}
+			}
+			opened, turn, _, err := f.service.startIMProjectTurn(ctx, "assistant")
+			require.NoError(t, err)
+			require.Equal(t, 1, runtime.beginCalls)
+			require.Equal(t, available, turn != nil)
+			for _, call := range []context.Context{opened, withIMProjectOutputStage(ctx, opened)} {
+				qa := &types.QARequest{}
+				addExecutionContext(call, qa)
+				require.Contains(t, qa.QuotedContext, "existing guidance")
+				require.Contains(t, qa.QuotedContext, "later guidance")
+				if available {
+					require.Contains(t, qa.QuotedContext, projectHint)
+					require.NotContains(t, qa.QuotedContext, fallback)
+				} else {
+					require.NotContains(t, qa.QuotedContext, projectHint)
+					require.Contains(t, qa.QuotedContext, fallback)
+				}
+			}
+		})
+	}
 }

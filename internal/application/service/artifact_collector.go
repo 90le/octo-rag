@@ -39,6 +39,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/google/uuid"
+	"golang.org/x/text/cases"
 )
 
 // SandboxArtifactSource is the narrow subset of sandbox behaviour the
@@ -889,6 +890,10 @@ func (c *ArtifactCollector) collect(
 	grant, granted := types.IMSandboxGrantFromContext(ctx)
 	projectStage := staged != nil && granted && grant.AllowProject && grant.TurnBarrier.RequiresProjectHydration()
 	var skipped []string
+	// Mirror the final IM batch's case-folding here so duplicates cannot
+	// spend a slot or starve a later file. Failed reads reserve nothing.
+	seenDeliverable := map[string]bool{}
+	fold := cases.Fold()
 	nameCounts := map[string]int{}
 	if filter != nil {
 		sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
@@ -913,6 +918,10 @@ func (c *ArtifactCollector) collect(
 				ReadSessionFileBounded(context.Context, string, string, int64) ([]byte, error)
 			})
 			archiveOnly := projectStage && entry.Size > maxIMArtifactFileBytes
+			foldKey := fold.String(entry.Name)
+			if !archiveOnly && seenDeliverable[foldKey] {
+				continue
+			}
 			limit := min(maxIMArtifactFileBytes, remainingBytes)
 			if archiveOnly {
 				limit = min(int64(sandbox.IMMaxProjectFileBytes), int64(sandbox.IMMaxProjectBytes)-archiveOnlyBytes)
@@ -961,6 +970,7 @@ func (c *ArtifactCollector) collect(
 			if archiveOnly {
 				archiveOnlyBytes += int64(len(data))
 			} else {
+				seenDeliverable[foldKey] = true
 				remainingBytes -= int64(len(data))
 				remainingFiles--
 			}

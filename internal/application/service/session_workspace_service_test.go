@@ -2364,6 +2364,10 @@ func TestSessionWorkspaceListSandboxVersions(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal([]byte(out.Output), &page))
 	require.Len(t, page.Versions, 2)
+	require.Equal(t, false, out.Data["truncated"])
+	require.Equal(t, 2, out.Data["total_versions"])
+	require.Equal(t, 2, page.Versions[0].FileVersion)
+	require.Equal(t, 1, page.Versions[1].FileVersion)
 	require.Equal(t, second, page.Versions[0].RevisionID)
 	require.Equal(t, first, page.Versions[1].RevisionID)
 	data, err := turn.ReadWorkspaceDelivery(ctx, "notes.md", page.Versions[1].RevisionID)
@@ -2373,6 +2377,8 @@ func TestSessionWorkspaceListSandboxVersions(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, out.Output, second)
 	require.NotContains(t, out.Output, first)
+	require.Equal(t, true, out.Data["truncated"])
+	require.Equal(t, 2, out.Data["total_versions"])
 	require.NoError(t, f.db.Exec("UPDATE knowledges SET enable_status='disabled' WHERE id='doc'").Error)
 	out, err = list.Execute(ctx, args)
 	require.NoError(t, err)
@@ -2557,4 +2563,49 @@ func TestSessionWorkspaceDeliveryReadsExactRevision(t *testing.T) {
 	check("", "shell")
 	require.NoError(t, turn.Abort(ctx))
 	check(v1, "")
+}
+
+func TestSessionWorkspaceFileVersionWindow(t *testing.T) {
+	f := newIMWorkspaceTestFixture(t)
+	a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
+	service, scope, err := OpenSessionWorkspace(a.ctx, f.db, f.files, nil)
+	require.NoError(t, err)
+	var revisions []string
+	for version := 1; version <= 12; version++ {
+		for _, name := range []string{"other.txt", "notes.md"} {
+			result, err := service.WriteFile(a.ctx, scope, SessionWorkspaceWriteRequest{RelPath: name, Data: []byte(fmt.Sprintf("%s-v%d", name, version))})
+			require.NoError(t, err)
+			if name == "notes.md" {
+				revisions = append(revisions, result.RevisionID)
+			}
+		}
+	}
+	ctx, turn, b, _ := openContinuityTurn(withIMSandboxFreshTurn(a.ctx, true), t, f, 1, "notes.md")
+	defer func() { _ = turn.Abort(ctx) }()
+	out, err := tools.NewListSandboxFilesTool(imProjectToolReader{turn.guard}).Execute(ctx, []byte(`{"path":"/workspace/notes.md","include_versions":true}`))
+	require.NoError(t, err)
+	require.True(t, out.Success, out.Error)
+	var page struct {
+		Truncated bool `json:"truncated"`
+		Total     int  `json:"total_versions"`
+		Versions  []struct {
+			Number   int    `json:"file_version"`
+			Total    int    `json:"total_versions"`
+			Revision string `json:"workspace_revision"`
+			Sequence int    `json:"sequence"`
+		} `json:"versions"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out.Output), &page))
+	require.True(t, page.Truncated)
+	require.Equal(t, 12, page.Total)
+	require.Equal(t, true, out.Data["truncated"])
+	require.Len(t, page.Versions, 10)
+	for i, v := range page.Versions {
+		number := 12 - i
+		require.Equal(t, number, v.Number)
+		require.Equal(t, 12, v.Total)
+		require.Equal(t, 2*number, v.Sequence)
+		require.Equal(t, revisions[number-1], v.Revision)
+	}
+	require.Zero(t, b.starts.Load())
 }

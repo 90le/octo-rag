@@ -1344,3 +1344,23 @@ func TestArtifactCollectorReservesExplicitDeliveryBudget(t *testing.T) {
 	require.Equal(t, maxIMArtifactFiles, count)
 	require.Equal(t, maxIMArtifactTotalBytes, size)
 }
+
+func TestArtifactCollectorCaseFoldBeforeBudget(t *testing.T) {
+	ctx, collector, snapshot, source, _ := projectOutputStageFixture(t)
+	for _, name := range []string{"a.pdf", "b.pdf", "A.pdf"} {
+		size := 20 << 20
+		if name == "b.pdf" {
+			size = 1 << 20
+		}
+		p := "/workspace/output/" + name
+		source.entries["s-1"] = append(source.entries["s-1"], sandbox.RemoteDirEntry{Name: name, Path: p, Type: sandbox.RemoteEntryFile, Size: int64(size)})
+		source.contents[p] = make([]byte, size)
+	}
+	staged, err := collector.StageIM(ctx, snapshot, "message", func(string, bool) IMArtifactSelection { return IMArtifactCurrentTurn })
+	require.NoError(t, err)
+	require.Equal(t, []string{"/workspace/output/A.pdf", "/workspace/output/b.pdf"}, source.readCalls)
+	require.Len(t, staged, 2)
+	require.Equal(t, "A.pdf", staged[0].FileName)
+	require.Equal(t, "b.pdf", staged[1].FileName)
+	require.EqualValues(t, 21<<20, staged[0].FileSize+staged[1].FileSize)
+}

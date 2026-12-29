@@ -199,6 +199,7 @@ type imArtifactTurn struct {
 	req                       *qaRequest
 	fingerprint               string
 	explicitRequest           bool
+	initialInstruction        string
 	saveOnly                  bool
 	pendingMu                 sync.Mutex
 	pendingCalls              map[string]imSandboxCall
@@ -393,15 +394,7 @@ func (s *Service) beginIMArtifactTurn(ctx context.Context, req *qaRequest) conte
 	var instruction string
 	// Project-only turns can stage text but never collect sandbox outputs.
 	collectOutputs := hasSandbox && (!grant.AllowProject || grant.AllowShell || grant.AllowSkills)
-	if hasSandbox && grant.AllowProject && !saveOnly && !types.ExplicitlyProhibitsPersistence(requestText) {
-		instruction = "会话工作区启用时，按本轮工具说明的持久化目录编辑和保存（单文件 32 MiB，总计 128 MiB，模型直读 8 MiB）。" +
-			"普通项目使用 /workspace/，保留独立目录的旧项目使用 /workspace/project/，Shell 和技能也遵循本轮布局。/workspace/input/ 只读，输入、.skills/ 和 /tmp/ 不跨轮保留。" +
-			"仅在用户明确要求发送时使用 deliver_artifact(workspace_path=...)，历史版本先用 list_sandbox_files(path=文件路径, include_versions=true) 查询准确的 workspace_revision，找不到时不可改发最新版。" +
-			"单附件上限 20 MiB，超限请拆分或压缩至 20 MiB 以内后再发送。暂存后等待系统回执，勿重复投递。"
-		if collectOutputs {
-			instruction += "旧技能仍可使用 /workspace/output/ 自动收集。"
-		}
-	} else if explicitRequest && collectOutputs && !saveOnly {
+	if explicitRequest && collectOutputs && !saveOnly {
 		instruction = "文件请求：使用已授权的工具实际生成全部用户要求的文件，所有成品文件统一放入 /workspace/output/（不要留在 /workspace 根目录或 /tmp）；" +
 			"若需要生成多个文件或复杂文档（如 HTML + PPTX），优先编写生成脚本通过 shell_exec 一次性产出，并在结束前核对 /workspace/output/ 中每个成品均存在且非空。" +
 			"在最终答复中列出准确文件名。系统将在本轮按授权自动收集并投递（Octo 服务端不直接支持的格式会自动打包为 ZIP 投递），sandbox: 链接不是 Octo 下载地址。" +
@@ -415,11 +408,12 @@ func (s *Service) beginIMArtifactTurn(ctx context.Context, req *qaRequest) conte
 		instruction = "若本轮经多轮上下文确认需生成文件交付，请将成品统一放入 /workspace/output/ 并在结束前核对非空，切勿虚报投递结果。"
 	}
 	t := &imArtifactTurn{
-		collector:       s.artifactCollector,
-		req:             req,
-		fingerprint:     scopeFingerprint(req.scope),
-		explicitRequest: explicitRequest,
-		saveOnly:        saveOnly,
+		collector:          s.artifactCollector,
+		req:                req,
+		fingerprint:        scopeFingerprint(req.scope),
+		explicitRequest:    explicitRequest,
+		initialInstruction: instruction,
+		saveOnly:           saveOnly,
 	}
 	if hasSandbox {
 		if t.collector == nil {
@@ -446,6 +440,29 @@ func (s *Service) beginIMArtifactTurn(ctx context.Context, req *qaRequest) conte
 		}
 		s.artifactTurn = t
 	})
+}
+
+// Only a successful Begin establishes persistence. Preserve other channel
+// guidance appended before or after the initial output instruction.
+func (st *imTurnState) useProjectDeliveryInstruction(grant types.IMSandboxGrant) {
+	t := st.artifactTurn
+	if t == nil || !grant.AllowFileDelivery || st.saveOnly || st.prohibitPersistence || st.prohibitFileDelivery || st.privateOriginalTurn {
+		return
+	}
+	instruction := "会话工作区启用时，按本轮工具说明的持久化目录编辑和保存（单文件 32 MiB，总计 128 MiB，模型直读 8 MiB）。" +
+		"普通项目使用 /workspace/，保留独立目录的旧项目使用 /workspace/project/，Shell 和技能也遵循本轮布局。/workspace/input/ 只读，输入、.skills/ 和 /tmp/ 不跨轮保留。" +
+		"仅在用户明确要求发送时使用 deliver_artifact(workspace_path=...)，历史版本先用 list_sandbox_files(path=文件路径, include_versions=true) 查询准确的 workspace_revision，找不到时不可改发最新版。" +
+		"单附件上限 20 MiB，超限请拆分或压缩至 20 MiB 以内后再发送。暂存后等待系统回执，勿重复投递。"
+	if grant.AllowShell || grant.AllowSkills {
+		instruction += "旧技能仍可使用 /workspace/output/ 自动收集。"
+	}
+	if t.initialInstruction != "" {
+		if i := strings.LastIndex(st.executionContext, t.initialInstruction); i >= 0 {
+			st.executionContext = st.executionContext[:i] + instruction + st.executionContext[i+len(t.initialInstruction):]
+			return
+		}
+	}
+	st.executionContext = strings.TrimSpace(st.executionContext + "\n\n" + instruction)
 }
 
 func (t *imArtifactTurn) authorize(ctx context.Context) error {
