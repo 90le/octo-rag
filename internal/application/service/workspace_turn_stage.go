@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"math"
 	"path"
@@ -25,6 +24,8 @@ import (
 type workspaceDriver interface {
 	SupportsWorkspaceObjects() bool
 	WorkspaceStoreKey(bool) string
+	WorkspaceBackendID() string
+	WorkspaceObjectPath(uint64, string) string
 	CreateWorkspaceObject(context.Context, uint64, string, string) (io.WriteCloser, error)
 	RemoveWorkspaceObject(context.Context, uint64, string, string) error
 }
@@ -37,13 +38,13 @@ func workspaceAllocationKey(w workspaceWrite, index int) string {
 	return uuid.UUID(hash[:16]).String()
 }
 
-func workspaceStagePath(tenant uint64, key string) string {
-	return fmt.Sprintf("local://%d/%s/%s", tenant, WorkspaceObjectDirectory, key)
-}
-
 // Register the allocation and its recovery key before opening a physical
 // object. The catalog and journal change together or neither becomes visible.
 func (t *WorkspaceTurn) plan(ctx context.Context, c *WorkspaceCommit, changes []WorkspaceDelta, digest string) (map[string]workspaceStage, error) {
+	drv, ok := t.store.files.(workspaceDriver)
+	if !ok || !drv.SupportsWorkspaceObjects() {
+		return nil, ErrWorkspaceUnavailable
+	}
 	staged := map[string]workspaceStage{}
 	err := t.store.within(ctx, t.scope, "stage", func(tx *gorm.DB, h workspaceHead) error {
 		j, err := t.current(ctx, tx, h)
@@ -100,7 +101,13 @@ func (t *WorkspaceTurn) plan(ctx context.Context, c *WorkspaceCommit, changes []
 				}
 				budget -= item.Size
 				key := workspaceAllocationKey(t.write, len(j.Objects))
-				ref, err := catalog.Register(ctx, t.scope.TenantID, workspaceStagePath(t.scope.TenantID, key), interfaces.ResourceRegistration{OriginalName: path.Base(item.Path), Size: item.Size, ContentHash: item.SHA256, Kind: "file"})
+				stagePath := drv.WorkspaceObjectPath(t.scope.TenantID, key)
+				if stagePath == "" {
+					return ErrWorkspaceUnavailable
+				}
+				ref, err := catalog.Register(ctx, t.scope.TenantID, stagePath, interfaces.ResourceRegistration{
+					OriginalName: path.Base(item.Path), Size: item.Size, ContentHash: item.SHA256, Kind: "file",
+				})
 				if err != nil {
 					return err
 				}
@@ -383,7 +390,9 @@ func (s *WorkspaceManifestStore) discard(ctx context.Context, tx *gorm.DB, row w
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id=? AND handle=?", row.TenantID, handle).Take(&resource).Error; err != nil {
 		return err
 	}
-	if !workspaceObjectLocation(tx, resource) || resource.PhysicalPath != workspaceStagePath(row.TenantID, stage.Key) {
+	expectedPath := driver.WorkspaceObjectPath(row.TenantID, stage.Key)
+	if expectedPath == "" || !workspaceObjectLocation(tx, resource) ||
+		resource.PhysicalPath != expectedPath || resource.StorageBackendID != driver.WorkspaceBackendID() {
 		return ErrWorkspaceUnavailable
 	}
 	var count int64
@@ -429,10 +438,20 @@ func ReconcileWorkspaceWrites(ctx context.Context, db *gorm.DB, files interfaces
 		}
 		return nil
 	}
+	return reconcileWorkspaceStore(ctx, db, files, 0, key)
+}
+
+// A named root belongs to exactly one tenant. Only the process-wide root
+// and the trusted direct entry point may scan all tenants for a store key.
+func reconcileWorkspaceStore(ctx context.Context, db *gorm.DB, files interfaces.FileService, tenant uint64, key string) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	query := db.WithContext(ctx).Where("store_key=?", key)
+	if tenant != 0 {
+		query = query.Where("tenant_id=?", tenant)
+	}
 	var rows []workspaceWrite
-	if err := pendingWorkspaceWrites(db.WithContext(ctx).Where("store_key=?", key), &rows); err != nil {
+	if err := pendingWorkspaceWrites(query, &rows); err != nil {
 		return err
 	}
 	s := &WorkspaceManifestStore{db: db, files: files}

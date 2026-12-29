@@ -40,6 +40,9 @@ func storageBackendInnerPath(path string) string {
 
 func (s *backendScopedFileService) unwrap(path string) (string, error) {
 	id, inner, ok := types.ParseStorageBackendPath(path)
+	if secutils.IsWorkspaceObjectPath(path) && (!ok || !s.SupportsWorkspaceObjects()) {
+		return "", fmt.Errorf("storage backend mismatch")
+	}
 	if !ok {
 		return path, nil
 	}

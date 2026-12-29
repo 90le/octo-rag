@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	filesvc "github.com/Tencent/WeKnora/internal/application/service/file"
 	"github.com/Tencent/WeKnora/internal/config"
 	werrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -903,4 +906,210 @@ func TestHousekeeping_RechecksDeletingRowAfterQueueProbe(t *testing.T) {
 		assert.Equal(t, types.ParseStatusDeleting, status, id)
 		assert.Empty(t, errMsg, id)
 	}
+}
+
+func TestHousekeepingNamedLocalWorkspace(t *testing.T) {
+	f, _, resolver := namedProjectFixture(t)
+	a, b := namedProjectFiles(t, resolver, "backend-a"), namedProjectFiles(t, resolver, "backend-b")
+	expired, expiredStage := stageNamedProject(t, f, a, "expired")
+	aborted, abortedStage := stageNamedProject(t, f, a, "aborted")
+	_, liveStage := stageNamedProject(t, f, b, "live")
+	disabled, disabledStage := stageNamedProject(t, f, b, "disabled")
+	// A tenant-7 journal bearing tenant 8's store key must not even be
+	// changed to aborted by tenant 8's sweep.
+	foreign, foreignStage := stageNamedProject(t, f, a, "foreign")
+	other, _, err := resolver.ResolveFileService(t.Context(), &types.Tenant{ID: 8}, "other-tenant", "local", "")
+	require.NoError(t, err)
+	foreignKey := other.(workspaceDriver).WorkspaceStoreKey(false)
+	require.NotEmpty(t, foreignKey)
+	require.NoError(t, foreign.write.query(f.db).UpdateColumn("store_key", foreignKey).Error)
+	past := time.Now().UTC().Add(-time.Hour)
+	for _, turn := range []*WorkspaceTurn{expired, aborted, disabled, foreign} {
+		require.NoError(t, turn.write.query(f.db).UpdateColumn("expires_at", past).Error)
+	}
+	require.NoError(t, aborted.write.query(f.db).UpdateColumn("state", "aborted").Error)
+	require.NoError(t, f.db.Model(&types.StorageBackend{}).Where("id=?", "backend-b").Update("status", types.StorageBackendStatusDisabled).Error)
+	ctx := t.Context()
+	h := newHousekeepingSvcForTest(f.db)
+	h.WithWorkspaceStorageResolver(resolver)
+	h.runSweep(ctx)
+	var untouched workspaceWrite
+	require.NoError(t, foreign.write.query(f.db).Take(&untouched).Error)
+	require.Equal(t, "active", untouched.State)
+	assertNamedStage(t, f, foreignStage, false)
+	require.NoError(t, foreign.write.query(f.db).UpdateColumn("store_key", foreign.write.StoreKey).Error)
+	assertNamedStage(t, f, expiredStage, true)
+	assertNamedStage(t, f, abortedStage, true)
+	assertNamedStage(t, f, disabledStage, false)
+	assertNamedStage(t, f, liveStage, false)
+	require.NoError(t, f.db.Model(&types.StorageBackend{}).Where("id=?", "backend-b").Update("status", types.StorageBackendStatusActive).Error)
+	empty := t.TempDir()
+	env := filesvc.NewLocalFileService(empty, "")
+	h.WithWorkspaceStorage(env)
+	// Direct maintenance must still flag unknown pending writes on an empty root.
+	require.ErrorIs(t, ReconcileWorkspaceWrites(ctx, f.db, env), ErrWorkspaceUnavailable)
+	require.NoError(t, h.reconcileWorkspaceStorage(ctx))
+	assertNamedStage(t, f, disabledStage, true)
+	assertNamedStage(t, f, liveStage, false)
+	require.NoFileExists(t, filepath.Join(empty, ".octo-workspace-volume"))
+
+	marker := filepath.Join(f.root, ".octo-workspace-volume")
+	require.NoError(t, os.Remove(marker))
+	require.ErrorIs(t, h.reconcileWorkspaceStorage(ctx), ErrWorkspaceUnavailable)
+	require.NoFileExists(t, marker)
+	assertNamedStage(t, f, liveStage, false)
+}
+
+func TestHousekeepingUnusedNamedWorkspace(t *testing.T) {
+	f, _, resolver := namedProjectFixture(t)
+	h := newHousekeepingSvcForTest(f.db)
+	h.WithWorkspaceStorageResolver(resolver)
+	require.NoError(t, h.reconcileWorkspaceStorage(t.Context()))
+	marker := filepath.Join(f.root, ".octo-workspace-volume")
+	require.NoFileExists(t, marker)
+
+	// Committed objects are evidence of a lost volume even without pending writes.
+	ctx := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true}).ctx
+	store, scope, err := EnsureIMWorkspaceProject(ctx, f.db, namedProjectFiles(t, resolver, ""), nil, f.admission())
+	require.NoError(t, err)
+	seedIMWorkspace(ctx, t, store, scope, "doc", "saved")
+	require.NoError(t, os.Remove(marker))
+	require.ErrorIs(t, h.reconcileWorkspaceStorage(t.Context()), ErrWorkspaceUnavailable)
+	require.NoFileExists(t, marker)
+}
+
+type workspaceDeadlineProbe struct {
+	interfaces.FileService
+	workspaceDriver
+	deadline time.Time
+}
+
+func (p *workspaceDeadlineProbe) RemoveWorkspaceObject(ctx context.Context, tenant uint64, volume, key string) error {
+	p.deadline, _ = ctx.Deadline()
+	return p.workspaceDriver.RemoveWorkspaceObject(ctx, tenant, volume, key)
+}
+
+func TestHousekeepingWorkspaceDefaultDeadline(t *testing.T) {
+	f := newIMWorkspaceTestFixture(t)
+	turn, stage := stageNamedProject(t, f, f.files, "default")
+	require.NoError(t, turn.write.query(f.db).UpdateColumn("expires_at", time.Now().UTC().Add(-time.Hour)).Error)
+	probe := &workspaceDeadlineProbe{FileService: f.files, workspaceDriver: f.files.(workspaceDriver)}
+	h := newHousekeepingSvcForTest(f.db)
+	h.WithWorkspaceStorage(probe)
+	start := time.Now()
+	require.NoError(t, h.reconcileWorkspaceStorage(t.Context()))
+	require.WithinRange(t, probe.deadline, start.Add(15*time.Second), time.Now().Add(15*time.Second))
+	assertNamedStage(t, f, stage, true)
+}
+
+type workspaceSweepResolver struct {
+	interfaces.StorageBackendResolver
+	ids       []string
+	deadlines []time.Time
+	cancelAt  string
+	cancel    context.CancelFunc
+	slowID    string
+}
+
+func (r *workspaceSweepResolver) ResolveFileService(ctx context.Context, tenant *types.Tenant, id, provider, base string) (interfaces.FileService, string, error) {
+	r.ids = append(r.ids, id)
+	deadline, _ := ctx.Deadline()
+	r.deadlines = append(r.deadlines, deadline)
+	if id == r.slowID {
+		<-ctx.Done()
+		return nil, "", ctx.Err()
+	}
+	if id == r.cancelAt {
+		r.cancel()
+		return nil, "", ctx.Err()
+	}
+	return r.StorageBackendResolver.ResolveFileService(ctx, tenant, id, provider, base)
+}
+
+func TestHousekeepingWorkspaceSweepCursorAndDeadline(t *testing.T) {
+	f, _, resolver := namedProjectFixture(t)
+	var rows []types.StorageBackend
+	want := []string{"backend-a", "backend-b"}
+	for i := 0; i < workspaceBackendSweepBatch; i++ {
+		id := fmt.Sprintf("page-%03d", i)
+		rows = append(rows, types.StorageBackend{ID: id, TenantID: 7, Name: id, Provider: "local"})
+		want = append(want, id)
+	}
+	require.NoError(t, f.db.Create(&rows).Error)
+	want = append(want, "other-tenant")
+	// With an unprovisioned default, writes on both pages must be recognized
+	// before checking unknown keys. The second page spans two tenants.
+	stageNamedProject(t, f, namedProjectFiles(t, resolver, want[0]), "early")
+	stageNamedProject(t, f, namedProjectFiles(t, resolver, want[len(want)-2]), "late")
+	h := newHousekeepingSvcForTest(f.db)
+	probe := &workspaceSweepResolver{StorageBackendResolver: resolver}
+	h.WithWorkspaceStorageResolver(probe)
+	h.WithWorkspaceStorage(filesvc.NewLocalFileService(t.TempDir(), ""))
+	ctx := t.Context()
+	start := time.Now()
+	require.NoError(t, h.reconcileWorkspaceStorage(ctx))
+	n := workspaceBackendSweepBatch
+	require.Equal(t, want[:n], probe.ids)
+	require.Equal(t, want[n-1], h.workspaceCursorBackend)
+	require.EqualValues(t, 7, h.workspaceCursorTenant)
+	for _, deadline := range probe.deadlines {
+		require.WithinRange(t, deadline, start.Add(5*time.Second), time.Now().Add(5*time.Second))
+	}
+
+	short, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	probe.cancelAt, probe.cancel = want[n+1], cancel
+	require.ErrorIs(t, h.reconcileWorkspaceStorage(short), context.Canceled)
+	require.Equal(t, want[n], h.workspaceCursorBackend)
+	require.Equal(t, want[:n+2], probe.ids)
+	deadline, _ := short.Deadline()
+	require.Equal(t, deadline, probe.deadlines[n])
+	require.ErrorIs(t, h.reconcileWorkspaceStorage(short), context.Canceled)
+	require.Len(t, probe.ids, n+2)
+
+	probe.cancelAt = ""
+	require.NoError(t, h.reconcileWorkspaceStorage(ctx))
+	require.Equal(t, want[n+1:], probe.ids[n+2:])
+	require.Zero(t, h.workspaceCursorTenant)
+	require.Empty(t, h.workspaceCursorBackend)
+	require.Empty(t, h.workspaceKnownKeys)
+	require.Empty(t, h.workspaceMissing)
+	require.NoError(t, h.reconcileWorkspaceStorage(ctx))
+	require.Equal(t, want[:n], probe.ids[len(want)+1:])
+}
+
+func TestHousekeepingWorkspaceSlowBackendDoesNotStarveCleanup(t *testing.T) {
+	f, _, resolver := namedProjectFixture(t)
+	env, envStage := stageNamedProject(t, f, f.files, "default")
+	next, nextStage := stageNamedProject(t, f, namedProjectFiles(t, resolver, "backend-b"), "next")
+	for _, turn := range []*WorkspaceTurn{env, next} {
+		require.NoError(t, turn.write.query(f.db).UpdateColumn("expires_at", time.Now().UTC().Add(-time.Hour)).Error)
+	}
+	h := newHousekeepingSvcForTest(f.db)
+	probe := &workspaceSweepResolver{StorageBackendResolver: resolver, slowID: "backend-a"}
+	h.WithWorkspaceStorage(f.files)
+	h.WithWorkspaceStorageResolver(probe)
+
+	// Exhaust the whole remaining budget during A. The default root has
+	// already run, and the next sweep must resume after A.
+	short, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	require.ErrorIs(t, h.reconcileWorkspaceStorage(short), context.DeadlineExceeded)
+	require.Equal(t, []string{"backend-a"}, probe.ids)
+	require.Equal(t, "backend-a", h.workspaceCursorBackend)
+	require.True(t, h.workspaceMissing[7])
+	assertNamedStage(t, f, envStage, true)
+	assertNamedStage(t, f, nextStage, false)
+	require.NoError(t, h.reconcileWorkspaceStorage(t.Context()))
+	require.Equal(t, []string{"backend-a", "backend-b", "other-tenant"}, probe.ids)
+	assertNamedStage(t, f, nextStage, true)
+	require.Empty(t, h.workspaceCursorBackend)
+
+	// With budget left, A's own timeout must not stop the rest of the page.
+	probe.ids = nil
+	ctx, stop := context.WithTimeout(t.Context(), workspaceBackendItemTimeout+3*time.Second)
+	defer stop()
+	require.ErrorIs(t, h.reconcileWorkspaceStorage(ctx), context.DeadlineExceeded)
+	require.NoError(t, ctx.Err())
+	require.Equal(t, []string{"backend-a", "backend-b", "other-tenant"}, probe.ids)
 }

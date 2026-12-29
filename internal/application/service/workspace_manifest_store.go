@@ -166,6 +166,9 @@ func (s *WorkspaceManifestStore) verifyObjects(ctx context.Context, tx *gorm.DB,
 			obj.Size != f.Size || obj.ContentHash != f.SHA256 || obj.PhysicalPath == "" {
 			return nil, ErrWorkspaceUnavailable
 		}
+		if drv, ok := s.files.(workspaceDriver); ok && drv.SupportsWorkspaceObjects() && obj.StorageBackendID != drv.WorkspaceBackendID() {
+			return nil, ErrWorkspaceUnavailable
+		}
 		if !workspaceObjectLocation(tx, obj) {
 			return nil, ErrWorkspaceUnavailable
 		}

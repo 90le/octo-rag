@@ -17,6 +17,10 @@ import (
 // Private workspace writes need an exclusive, pre-journaled object key.
 // Providers without this guarantee cannot use the generic exports uploader.
 type workspaceDriver interface {
+	SupportsWorkspaceObjects() bool
+	WorkspaceStoreKey(bool) string
+	WorkspaceBackendID() string
+	WorkspaceObjectPath(uint64, string) string
 	CreateWorkspaceObject(context.Context, uint64, string, string) (io.WriteCloser, error)
 	RemoveWorkspaceObject(context.Context, uint64, string, string) error
 }
@@ -69,22 +73,118 @@ func (s *localFileService) WorkspaceStoreKey(initialize bool) string {
 	return workspaceVolume(root, initialize)
 }
 
-func (s *resourceCatalogFileService) WorkspaceStoreKey(initialize bool) string {
-	if inner, ok := s.inner.(*localFileService); ok {
-		return inner.WorkspaceStoreKey(initialize)
+func (s *localFileService) SupportsWorkspaceObjects() bool { return true }
+func (s *localFileService) WorkspaceBackendID() string     { return "" }
+
+func (s *localFileService) WorkspaceObjectPath(tenant uint64, key string) string {
+	if tenant == 0 || !workspaceKey(key) {
+		return ""
+	}
+	return fmt.Sprintf("local://%d/workspace/%s", tenant, key)
+}
+
+func (s *backendScopedFileService) validWorkspaceLocal() (*localFileService, bool) {
+	if s == nil || s.backendID == "" || strings.ContainsAny(s.backendID, ":/\\\x00") ||
+		s.backendID == "." || s.backendID == ".." || strings.TrimSpace(s.backendID) != s.backendID {
+		return nil, false
+	}
+	local, ok := s.inner.(*localFileService)
+	return local, ok && local != nil
+}
+
+func (s *backendScopedFileService) SupportsWorkspaceObjects() bool {
+	_, ok := s.validWorkspaceLocal()
+	return ok
+}
+
+func (s *backendScopedFileService) WorkspaceBackendID() string {
+	if _, ok := s.validWorkspaceLocal(); ok {
+		return s.backendID
 	}
 	return ""
 }
-func (s *localFileService) SupportsWorkspaceObjects() bool { return true }
+
+func (s *backendScopedFileService) WorkspaceStoreKey(initialize bool) string {
+	local, ok := s.validWorkspaceLocal()
+	if !ok {
+		return ""
+	}
+	innerKey := local.WorkspaceStoreKey(initialize)
+	if innerKey == "" {
+		return ""
+	}
+	return s.deriveStoreKey(innerKey)
+}
+
+func (s *backendScopedFileService) deriveStoreKey(innerKey string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte("backend-local-volume:"+s.backendID+"\x00"+innerKey)))
+}
+
+func (s *backendScopedFileService) WorkspaceObjectPath(tenant uint64, key string) string {
+	local, ok := s.validWorkspaceLocal()
+	if !ok {
+		return ""
+	}
+	innerPath := local.WorkspaceObjectPath(tenant, key)
+	if innerPath == "" {
+		return ""
+	}
+	return s.wrap(innerPath)
+}
+
+func (s *backendScopedFileService) CreateWorkspaceObject(ctx context.Context, tenant uint64, volume, key string) (io.WriteCloser, error) {
+	local, ok := s.validWorkspaceLocal()
+	if !ok || volume == "" {
+		return nil, os.ErrInvalid
+	}
+	innerVolume := local.WorkspaceStoreKey(false)
+	if innerVolume == "" || s.deriveStoreKey(innerVolume) != volume {
+		return nil, os.ErrInvalid
+	}
+	return local.CreateWorkspaceObject(ctx, tenant, innerVolume, key)
+}
+
+func (s *backendScopedFileService) RemoveWorkspaceObject(ctx context.Context, tenant uint64, volume, key string) error {
+	local, ok := s.validWorkspaceLocal()
+	if !ok || volume == "" {
+		return os.ErrInvalid
+	}
+	innerVolume := local.WorkspaceStoreKey(false)
+	if innerVolume == "" || s.deriveStoreKey(innerVolume) != volume {
+		return os.ErrInvalid
+	}
+	return local.RemoveWorkspaceObject(ctx, tenant, innerVolume, key)
+}
 
 func (s *resourceCatalogFileService) SupportsWorkspaceObjects() bool {
-	_, ok := s.inner.(*localFileService)
-	return ok
+	driver, ok := s.inner.(workspaceDriver)
+	return ok && driver.SupportsWorkspaceObjects()
+}
+
+func (s *resourceCatalogFileService) WorkspaceStoreKey(initialize bool) string {
+	if driver, ok := s.inner.(workspaceDriver); ok && driver.SupportsWorkspaceObjects() {
+		return driver.WorkspaceStoreKey(initialize)
+	}
+	return ""
+}
+
+func (s *resourceCatalogFileService) WorkspaceBackendID() string {
+	if driver, ok := s.inner.(workspaceDriver); ok && driver.SupportsWorkspaceObjects() {
+		return driver.WorkspaceBackendID()
+	}
+	return ""
+}
+
+func (s *resourceCatalogFileService) WorkspaceObjectPath(tenant uint64, key string) string {
+	if driver, ok := s.inner.(workspaceDriver); ok && driver.SupportsWorkspaceObjects() {
+		return driver.WorkspaceObjectPath(tenant, key)
+	}
+	return ""
 }
 
 func (s *resourceCatalogFileService) CreateWorkspaceObject(ctx context.Context, tenant uint64, volume, key string) (io.WriteCloser, error) {
 	driver, ok := s.inner.(workspaceDriver)
-	if !ok {
+	if !ok || !driver.SupportsWorkspaceObjects() {
 		return nil, os.ErrInvalid
 	}
 	return driver.CreateWorkspaceObject(ctx, tenant, volume, key)
@@ -92,7 +192,7 @@ func (s *resourceCatalogFileService) CreateWorkspaceObject(ctx context.Context, 
 
 func (s *resourceCatalogFileService) RemoveWorkspaceObject(ctx context.Context, tenant uint64, volume, key string) error {
 	driver, ok := s.inner.(workspaceDriver)
-	if !ok {
+	if !ok || !driver.SupportsWorkspaceObjects() {
 		return os.ErrInvalid
 	}
 	return driver.RemoveWorkspaceObject(ctx, tenant, volume, key)
@@ -178,7 +278,10 @@ func (s *localFileService) RemoveWorkspaceObject(ctx context.Context, tenant uin
 // Reject links and replacements even when a symlink target is still inside
 // the configured storage root. The verified descriptor pins the opened file.
 func (s *localFileService) readWorkspaceObject(ctx context.Context, raw string) (io.ReadCloser, error) {
-	parts := strings.Split(strings.TrimPrefix(trimStorageScope(raw), localScheme), "/")
+	if !strings.HasPrefix(raw, localScheme) {
+		return nil, os.ErrInvalid
+	}
+	parts := strings.Split(strings.TrimPrefix(raw, localScheme), "/")
 	if len(parts) != 3 || parts[1] != "workspace" || filepath.Base(parts[2]) != parts[2] {
 		return nil, os.ErrInvalid
 	}

@@ -27,6 +27,13 @@ func (s *localFileService) WorkspaceFreeBytes(ctx context.Context) (int64, error
 	return int64(free), nil
 }
 
+func (s *backendScopedFileService) WorkspaceFreeBytes(ctx context.Context) (int64, error) {
+	if local, ok := s.validWorkspaceLocal(); ok {
+		return local.WorkspaceFreeBytes(ctx)
+	}
+	return 0, unix.ENOTSUP
+}
+
 func (s *resourceCatalogFileService) WorkspaceFreeBytes(ctx context.Context) (int64, error) {
 	if inner, ok := s.inner.(interface {
 		WorkspaceFreeBytes(context.Context) (int64, error)
@@ -34,4 +41,27 @@ func (s *resourceCatalogFileService) WorkspaceFreeBytes(ctx context.Context) (in
 		return inner.WorkspaceFreeBytes(ctx)
 	}
 	return 0, unix.ENOTSUP
+}
+
+func (s *localFileService) WorkspaceWritable(ctx context.Context) error {
+	if ctx == nil || ctx.Err() != nil {
+		return context.Canceled
+	}
+	return unix.Access(s.baseDir, unix.W_OK|unix.X_OK)
+}
+
+func (s *backendScopedFileService) WorkspaceWritable(ctx context.Context) error {
+	if local, ok := s.validWorkspaceLocal(); ok {
+		return local.WorkspaceWritable(ctx)
+	}
+	return unix.ENOTSUP
+}
+
+func (s *resourceCatalogFileService) WorkspaceWritable(ctx context.Context) error {
+	if inner, ok := s.inner.(interface {
+		WorkspaceWritable(context.Context) error
+	}); ok {
+		return inner.WorkspaceWritable(ctx)
+	}
+	return unix.ENOTSUP
 }

@@ -492,7 +492,10 @@ func (m *IMProjectTurnManager) admission(
 	files interfaces.FileService,
 	pin SandboxPin,
 ) WorkspaceAdmission {
-	return func(ctx context.Context, _ *gorm.DB, scope WorkspaceScope, _ string, _ *WorkspaceManifest) (WorkspacePolicyInput, error) {
+	// openActor calls admission synchronously before publishing the store.
+	// Keep the persisted key for its lifetime, even if the mount changes.
+	var pinnedKey string
+	return func(ctx context.Context, tx *gorm.DB, scope WorkspaceScope, action string, manifest *WorkspaceManifest) (WorkspacePolicyInput, error) {
 		if ctx == nil || ctx.Err() != nil {
 			return WorkspacePolicyInput{}, ErrWorkspaceUnavailable
 		}
@@ -503,6 +506,37 @@ func (m *IMProjectTurnManager) admission(
 			identity.SessionID != scope.SessionID || identity.TenantID != scope.TenantID ||
 			identity.AgentID != scope.AgentID || grant.Revalidate(ctx) != nil {
 			return WorkspacePolicyInput{}, ErrWorkspaceUnavailable
+		}
+		bound, ok := files.(workspaceDriver)
+		if !ok || !bound.SupportsWorkspaceObjects() {
+			return WorkspacePolicyInput{}, ErrWorkspaceUnavailable
+		}
+		if pinnedKey == "" {
+			binding, err := (workspaceAccess{}).resolveIMWorkspaceBinding(ctx, tx, identity, false)
+			switch {
+			case errors.Is(err, ErrWorkspaceNoProject) && action == "read" && manifest == nil:
+				// Ensure preflights a new project before provisioning its volume.
+				// It opens the persisted binding again before returning the store.
+			case err != nil || binding.ProjectID != scope.ProjectID || binding.ScopeDigest != workspaceScopeDigest(scope):
+				return WorkspacePolicyInput{}, ErrWorkspaceUnavailable
+			default:
+				pinnedKey = binding.StorageKey
+			}
+		}
+		boundKey := bound.WorkspaceStoreKey(false)
+		if pinnedKey != "" && (!workspaceHash.MatchString(boundKey) || boundKey != pinnedKey) {
+			return WorkspacePolicyInput{}, ErrWorkspaceUnavailable
+		}
+		if m.storageResolver != nil {
+			liveFiles, err := m.resolveFiles(ctx, scope.TenantID)
+			if err != nil {
+				return WorkspacePolicyInput{}, ErrWorkspaceUnavailable
+			}
+			live, ok := liveFiles.(workspaceDriver)
+			if !ok || !live.SupportsWorkspaceObjects() || live.WorkspaceBackendID() != bound.WorkspaceBackendID() ||
+				(boundKey != "" && live.WorkspaceStoreKey(false) != boundKey) {
+				return WorkspacePolicyInput{}, ErrWorkspaceUnavailable
+			}
 		}
 		remaining, err := m.storageRemaining(ctx, files)
 		if err != nil {

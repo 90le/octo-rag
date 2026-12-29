@@ -20,6 +20,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -40,10 +41,18 @@ import (
 
 // HousekeepingService runs background sweeps to recover stuck rows.
 type HousekeepingService struct {
-	workspaceFiles interfaces.FileService
-	db             *gorm.DB
-	cfg            *config.Config
-	cron           *cron.Cron
+	// Only one sweep may advance a cycle or inspect its accumulated keys.
+	workspaceCursorMu      sync.Mutex
+	workspaceCursorTenant  uint64
+	workspaceCursorBackend string
+	workspaceKnownKeys     map[string]uint64
+	workspaceMissing       map[uint64]bool
+
+	workspaceFiles  interfaces.FileService
+	storageResolver interfaces.StorageBackendResolver
+	db              *gorm.DB
+	cfg             *config.Config
+	cron            *cron.Cron
 
 	// inspector lets the sweep distinguish a genuinely orphaned row from
 	// one whose enrichment subtasks are merely backlogged behind a busy
@@ -209,12 +218,149 @@ func (h *HousekeepingService) WithWorkspaceStorage(files interfaces.FileService)
 	}
 }
 
+// WithWorkspaceStorageResolver enables cleanup of active tenant-local roots.
+func (h *HousekeepingService) WithWorkspaceStorageResolver(resolver interfaces.StorageBackendResolver) {
+	h.storageResolver = resolver
+}
+
+const (
+	workspaceDefaultTimeout     = 15 * time.Second
+	workspaceSweepTimeout       = 20 * time.Second
+	workspaceBackendItemTimeout = 5 * time.Second
+	workspaceBackendSweepBatch  = 64
+)
+
+func (h *HousekeepingService) reconcileWorkspaceStorage(ctx context.Context) error {
+	if !h.workspaceCursorMu.TryLock() {
+		return nil // An overlapping sweep is already processing this page.
+	}
+	defer h.workspaceCursorMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// A slow tenant must not consume the process-wide root's cleanup budget.
+	var result error
+	var defaultKey string
+	driver, ok := h.workspaceFiles.(workspaceDriver)
+	hasDefault := ok && driver.SupportsWorkspaceObjects() && driver.WorkspaceBackendID() == ""
+	if hasDefault {
+		defaultCtx, defaultCancel := context.WithTimeout(ctx, workspaceDefaultTimeout)
+		defaultKey = driver.WorkspaceStoreKey(false)
+		if workspaceHash.MatchString(defaultKey) {
+			result = reconcileWorkspaceStore(defaultCtx, h.db, h.workspaceFiles, 0, defaultKey)
+		}
+		defaultCancel()
+	}
+
+	sweepCtx, cancel := context.WithTimeout(ctx, workspaceSweepTimeout)
+	defer cancel()
+	if err := sweepCtx.Err(); err != nil {
+		return errors.Join(result, err)
+	}
+	db := h.db.WithContext(sweepCtx)
+	var backends []types.StorageBackend
+	if h.storageResolver != nil && db.Migrator().HasTable(&types.StorageBackend{}) {
+		err := db.Select("tenant_id", "id").Where("provider = ? AND status = ?", "local", types.StorageBackendStatusActive).
+			Where("tenant_id > ? OR (tenant_id = ? AND id > ?)", h.workspaceCursorTenant, h.workspaceCursorTenant, h.workspaceCursorBackend).
+			Order("tenant_id ASC, id ASC").Limit(workspaceBackendSweepBatch + 1).Find(&backends).Error
+		if err != nil {
+			return errors.Join(result, err)
+		}
+	}
+	if err := sweepCtx.Err(); err != nil {
+		return errors.Join(result, err)
+	}
+	if h.workspaceKnownKeys == nil {
+		h.workspaceKnownKeys = make(map[string]uint64)
+		h.workspaceMissing = make(map[uint64]bool)
+	}
+	more := len(backends) > workspaceBackendSweepBatch
+	if more {
+		backends = backends[:workspaceBackendSweepBatch]
+	}
+	for _, backend := range backends {
+		if err := sweepCtx.Err(); err != nil {
+			return errors.Join(result, err)
+		}
+		itemCtx, itemCancel := context.WithTimeout(sweepCtx, workspaceBackendItemTimeout)
+		err := h.reconcileNamedWorkspace(itemCtx, backend)
+		itemErr := itemCtx.Err()
+		itemCancel()
+		if itemErr == context.Canceled {
+			// Explicit shutdown leaves the interrupted item for the next tick.
+			return errors.Join(result, itemErr)
+		}
+		if itemErr == context.DeadlineExceeded {
+			// Advance even when this item used the rest of the sweep budget.
+			// Otherwise a persistently slow backend can wedge every later tenant.
+			h.workspaceMissing[backend.TenantID] = true
+			err = errors.Join(err, itemErr)
+		}
+		result = errors.Join(result, err)
+		h.workspaceCursorTenant, h.workspaceCursorBackend = backend.TenantID, backend.ID
+	}
+	if more || sweepCtx.Err() != nil {
+		return errors.Join(result, sweepCtx.Err())
+	}
+	if hasDefault {
+		if workspaceHash.MatchString(defaultKey) {
+			h.workspaceKnownKeys[defaultKey] = 0
+		} else {
+			h.workspaceMissing[0] = true
+		}
+	}
+	// Journals contain opaque keys. An unseen key may belong to a healthy
+	// backend on a later page, so only check pending writes after a full pass.
+	known, missing := h.workspaceKnownKeys, h.workspaceMissing
+	h.workspaceCursorTenant, h.workspaceCursorBackend = 0, ""
+	h.workspaceKnownKeys, h.workspaceMissing = nil, nil
+	if len(missing) == 0 {
+		return result
+	}
+	var pending []workspaceWrite
+	if err := db.Distinct("tenant_id", "store_key").Where("state='active' OR (state='aborted' AND staged_json<>'{}')").
+		Find(&pending).Error; err != nil {
+		return errors.Join(result, err)
+	}
+	for _, row := range pending {
+		owner, found := known[row.StoreKey]
+		if (missing[0] || missing[row.TenantID]) && (!found || owner != 0 && owner != row.TenantID) {
+			return errors.Join(result, ErrWorkspaceUnavailable)
+		}
+	}
+	return result
+}
+
+func (h *HousekeepingService) reconcileNamedWorkspace(ctx context.Context, backend types.StorageBackend) error {
+	if backend.TenantID == 0 || backend.ID == "" {
+		return ErrWorkspaceUnavailable
+	}
+	files, _, err := h.storageResolver.ResolveFileService(ctx, &types.Tenant{ID: backend.TenantID}, backend.ID, "local", "")
+	driver, ok := files.(workspaceDriver)
+	if err != nil || !ok || !driver.SupportsWorkspaceObjects() || driver.WorkspaceBackendID() != backend.ID {
+		return ErrWorkspaceUnavailable
+	}
+	key := driver.WorkspaceStoreKey(false)
+	if !workspaceHash.MatchString(key) {
+		h.workspaceMissing[backend.TenantID] = true
+		var count int64
+		err := h.db.WithContext(ctx).Model(&types.StoredResource{}).
+			Where("tenant_id = ? AND storage_backend_id = ? AND physical_path LIKE ?",
+				backend.TenantID, backend.ID, fmt.Sprintf("storage://%%/local://%d/workspace/%%", backend.TenantID)).
+			Limit(1).Select("1").Scan(&count).Error
+		if err != nil || count != 0 {
+			return ErrWorkspaceUnavailable
+		}
+		return nil
+	}
+	h.workspaceKnownKeys[key] = backend.TenantID
+	return reconcileWorkspaceStore(ctx, h.db, files, backend.TenantID, key)
+}
+
 // runSweep can be invoked directly by tests without waiting for the cron tick.
 func (h *HousekeepingService) runSweep(ctx context.Context) {
-	if h.workspaceFiles != nil {
-		if err := ReconcileWorkspaceWrites(ctx, h.db, h.workspaceFiles); err != nil {
-			logger.Warnf(ctx, "[Workspace] deferred expired staging cleanup")
-		}
+	if err := h.reconcileWorkspaceStorage(ctx); err != nil {
+		logger.Warnf(ctx, "[Workspace] deferred expired staging cleanup")
 	}
 	threshold := h.staleThreshold()
 	cutoff := time.Now().UTC().Add(-threshold)
