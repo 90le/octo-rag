@@ -30,7 +30,6 @@ import (
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	secutils "github.com/Tencent/WeKnora/internal/utils"
 	"github.com/gin-gonic/gin"
-	"github.com/neo4j/neo4j-go-driver/v6/neo4j"
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 )
@@ -43,7 +42,6 @@ type runtimeKnowledgeCanceller interface {
 type SystemHandler struct {
 	documentProgress *service.DocumentProgressService
 	cfg              *config.Config
-	neo4jDriver      neo4j.Driver
 	documentReader   interfaces.DocumentReader
 	tenantSvc        interfaces.TenantService
 	userSvc          interfaces.UserService
@@ -80,7 +78,6 @@ type SystemHandler struct {
 
 // NewSystemHandler creates a new system handler
 func NewSystemHandler(cfg *config.Config,
-	neo4jDriver neo4j.Driver,
 	documentReader interfaces.DocumentReader,
 	tenantSvc interfaces.TenantService,
 	userSvc interfaces.UserService,
@@ -95,7 +92,6 @@ func NewSystemHandler(cfg *config.Config,
 ) *SystemHandler {
 	return &SystemHandler{
 		cfg:                cfg,
-		neo4jDriver:        neo4jDriver,
 		documentReader:     documentReader,
 		tenantSvc:          tenantSvc,
 		userSvc:            userSvc,
@@ -707,16 +703,7 @@ func (h *SystemHandler) getVectorStoreEngine() string {
 
 // getGraphDatabaseEngine returns the graph database engine name
 func (h *SystemHandler) getGraphDatabaseEngine() string {
-	engine := strings.ToLower(strings.TrimSpace(os.Getenv("GRAPH_ENGINE")))
-	if engine == "" && strings.EqualFold(strings.TrimSpace(os.Getenv("NEO4J_ENABLE")), "true") && h.neo4jDriver != nil {
-		engine = "neo4j"
-	}
-	switch engine {
-	case "neo4j":
-		if h.neo4jDriver != nil {
-			return "Neo4j"
-		}
-	case "", "postgres":
+	if types.IsGraphEnabled() {
 		dialect := strings.TrimSpace(os.Getenv("DB_DRIVER"))
 		if h.runtimeDB != nil && h.runtimeDB.Dialector != nil {
 			dialect = h.runtimeDB.Name()

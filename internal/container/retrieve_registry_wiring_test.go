@@ -82,7 +82,7 @@ func TestOptionalStorageSelection(t *testing.T) {
 func TestRegistryRejectsRetiredOnlyDeployment(t *testing.T) {
 	t.Setenv("RETRIEVE_DRIVER", "qdrant")
 	registry, err := initRetrieveEngineRegistry(nil, nil, nil)
-	if registry != nil || err == nil || !strings.Contains(err.Error(), "qdrant") || !strings.Contains(err.Error(), "postgres, milvus, sqlite") {
+	if registry != nil || err == nil || !strings.Contains(err.Error(), "qdrant") || !strings.Contains(err.Error(), "postgres, sqlite") {
 		t.Fatalf("expected unsupported driver error, got %v", err)
 	}
 }

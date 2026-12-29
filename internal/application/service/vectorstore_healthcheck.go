@@ -9,12 +9,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
-	secutils "github.com/Tencent/WeKnora/internal/utils"
 	_ "github.com/jackc/pgx/v5/stdlib" // pgx driver for database/sql
-	"github.com/milvus-io/milvus/client/v2/milvusclient"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 const connectionTestTimeout = 10 * time.Second
@@ -29,8 +24,6 @@ func (s *vectorStoreService) TestConnection(
 	switch engineType {
 	case types.PostgresRetrieverEngineType:
 		return testPostgresConnection(ctx, config)
-	case types.MilvusRetrieverEngineType:
-		return testMilvusConnection(ctx, config)
 	case types.SQLiteRetrieverEngineType:
 		// SQLite is file-based, no remote connection to test
 		return "", nil
@@ -73,50 +66,4 @@ func testPostgresConnection(ctx context.Context, config types.ConnectionConfig) 
 	}
 
 	return version, nil
-}
-
-func testMilvusConnection(ctx context.Context, config types.ConnectionConfig) (string, error) {
-	// The same SDK handshake used by the runtime is needed here: a TCP dial can
-	// succeed even when Milvus rejects the configured credentials or database.
-	testCtx, cancel := context.WithTimeout(ctx, connectionTestTimeout)
-	defer cancel()
-
-	addr := config.Addr
-	if addr == "" {
-		addr = "localhost:19530"
-	}
-
-	client, err := milvusclient.New(testCtx, &milvusclient.ClientConfig{
-		Address:  addr,
-		Username: config.Username,
-		Password: config.Password,
-		DBName:   config.Database,
-		DialOptions: []grpc.DialOption{
-			grpc.WithContextDialer(secutils.SSRFSafeGRPCDialer),
-		},
-	})
-	if err != nil {
-		logger.Warnf(ctx, "Milvus connection test failed (gRPC status: %s)", status.Code(err))
-		switch status.Code(err) {
-		case codes.Unauthenticated:
-			return "", errors.NewBadRequestError(
-				"failed to connect to milvus: authentication failed; check username and password",
-			)
-		case codes.PermissionDenied:
-			return "", errors.NewBadRequestError("failed to connect to milvus: permission denied; check user access")
-		case codes.NotFound:
-			return "", errors.NewBadRequestError("failed to connect to milvus: database not found; check database name")
-		default:
-			return "", errors.NewBadRequestError(
-				"failed to connect to milvus: server unreachable or connection configuration invalid",
-			)
-		}
-	}
-	defer func() {
-		if closeErr := client.Close(context.Background()); closeErr != nil {
-			logger.Warnf(ctx, "Failed to close Milvus connection test client: %v", closeErr)
-		}
-	}()
-
-	return "", nil
 }

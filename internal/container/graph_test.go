@@ -17,11 +17,11 @@ func TestGraphEngineSelection(t *testing.T) {
 		want                 graphEngine
 	}{
 		{"", "", "", graphPostgres},
-		{"", "false", "legacy", graphPostgres},
+		{"", "false", "legacy", graphDisabled},
 		{"", "true", "", graphPostgres},
-		{"", "true", "legacy", graphNeo4j},
+		{"", "true", "legacy", graphPostgres},
 		{"postgres", "true", "legacy", graphPostgres},
-		{"neo4j", "false", "legacy", graphNeo4j},
+		{"postgres", "false", "legacy", graphPostgres},
 		{"disabled", "true", "legacy", graphDisabled},
 	} {
 		t.Run(tc.engine+"-"+tc.enabled+"-"+tc.uri, func(t *testing.T) {
@@ -32,12 +32,16 @@ func TestGraphEngineSelection(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tc.want, got)
 			require.Equal(t, string(tc.want), os.Getenv("GRAPH_ENGINE"))
-			require.Equal(t, got != graphDisabled, os.Getenv("NEO4J_ENABLE") == "true")
-			w, r := selectGraphRepositories(got, &gorm.DB{}, nil)
+			require.Equal(t, got != graphDisabled, types.IsGraphEnabled())
+			w, r := graphRepositories(got, &gorm.DB{})
 			if got == graphDisabled {
-				require.Nil(t, w)
-				require.Nil(t, r)
-				w, r = graphRepositories(got, nil, nil)
+				require.NoError(t, w.AddGraph(t.Context(), types.NameSpace{}, nil))
+				nodes, err := w.SearchNode(t.Context(), types.NameSpace{}, nil)
+				require.NoError(t, err)
+				require.Nil(t, nodes)
+				browse, err := r.BrowseGraph(t.Context(), types.NameSpace{}, types.GraphSearchRequest{})
+				require.NoError(t, err)
+				require.Nil(t, browse)
 				require.NoError(t, w.DelGraph(t.Context(), nil))
 				result, err := r.SearchGraph(t.Context(), types.NameSpace{}, "a")
 				require.NoError(t, err)
@@ -47,22 +51,15 @@ func TestGraphEngineSelection(t *testing.T) {
 				require.IsType(t, &pggraph.Repository{}, w)
 				require.Same(t, w, r)
 			}
-			if got != graphNeo4j {
-				d, err := initNeo4jClient(got)
-				require.NoError(t, err)
-				require.Nil(t, d)
-			} else {
-				require.NotNil(t, w)
-				require.NotNil(t, r)
-			}
 		})
 	}
 	t.Setenv("GRAPH_ENGINE", "typo")
 	_, err := resolveGraphEngine()
 	require.Error(t, err)
-	t.Setenv("NEO4J_URI", "")
-	_, err = initNeo4jClient(graphNeo4j)
-	require.Error(t, err)
+	t.Setenv("GRAPH_ENGINE", " Neo4j ")
+	_, err = resolveGraphEngine()
+	require.ErrorContains(t, err, "decommissioned")
+	require.ErrorContains(t, err, "postgres or disabled")
 }
 
 func TestSQLGraphEngineUsesApplicationDialect(t *testing.T) {
@@ -70,13 +67,13 @@ func TestSQLGraphEngineUsesApplicationDialect(t *testing.T) {
 		t.Run(driver, func(t *testing.T) {
 			t.Setenv("DB_DRIVER", driver)
 			t.Setenv("GRAPH_ENGINE", "")
-			t.Setenv("NEO4J_ENABLE", "false")
+			t.Setenv("NEO4J_ENABLE", "")
 			engine, err := configureGraphEngine()
 			require.NoError(t, err)
 			require.Equal(t, graphPostgres, engine)
 			require.Equal(t, "postgres", os.Getenv("GRAPH_ENGINE"))
 			require.Equal(t, driver, os.Getenv("DB_DRIVER"))
-			write, read := graphRepositories(engine, &gorm.DB{}, nil)
+			write, read := graphRepositories(engine, &gorm.DB{})
 			require.IsType(t, &pggraph.Repository{}, write)
 			require.Same(t, write, read)
 		})

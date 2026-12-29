@@ -14,19 +14,17 @@ import (
 
 type envConnectionTestService struct {
 	interfaces.VectorStoreService
-	engine types.RetrieverEngineType
-	config types.ConnectionConfig
 	called bool
 }
 
 func (s *envConnectionTestService) TestConnection(
-	_ context.Context, engine types.RetrieverEngineType, config types.ConnectionConfig,
+	context.Context, types.RetrieverEngineType, types.ConnectionConfig,
 ) (string, error) {
-	s.called, s.engine, s.config = true, engine, config
+	s.called = true
 	return "test-version", nil
 }
 
-func TestMilvusEnvStoreConnectionSettings(t *testing.T) {
+func TestRetiredEnvStoreConnectionSettings(t *testing.T) {
 	t.Setenv("RETRIEVE_DRIVER", "milvus,qdrant")
 	t.Setenv("MILVUS_ADDRESS", "vectors.example:19530")
 	t.Setenv("MILVUS_USERNAME", "tester")
@@ -43,15 +41,8 @@ func TestMilvusEnvStoreConnectionSettings(t *testing.T) {
 			c.Set(types.TenantIDContextKey.String(), uint64(1))
 			h.TestStoreByID(c)
 			assert.NotContains(t, w.Body.String(), "secret")
-			if id == "__env_qdrant__" {
-				assert.Equal(t, http.StatusNotFound, w.Code)
-				assert.False(t, svc.called)
-				return
-			}
-			assert.Equal(t, http.StatusOK, w.Code)
-			assert.True(t, svc.called)
-			assert.Equal(t, types.MilvusRetrieverEngineType, svc.engine)
-			assert.Equal(t, types.ConnectionConfig{Addr: "vectors.example:19530", Username: "tester", Password: "secret"}, svc.config)
+			assert.Equal(t, http.StatusNotFound, w.Code)
+			assert.False(t, svc.called)
 		})
 	}
 }

@@ -7,14 +7,27 @@ import sys
 
 # Mount destinations are stable even when an old project renamed a volume.
 DATA = {"app": "/data/files", "postgres": "/var/lib/postgresql/data",
-        "redis": "/data", "milvus": "/var/lib/milvus", "neo4j": "/data"}
-KEYS = ("DB_PASSWORD", "REDIS_PASSWORD", "NEO4J_PASSWORD", "SYSTEM_AES_KEY")
+        "redis": "/data"}
+KEYS = ("DB_PASSWORD", "REDIS_PASSWORD", "SYSTEM_AES_KEY")
 ANCHORED = (*KEYS, "DB_USER", "DB_HOST", "DB_NAME", "DB_PORT", "SYSTEM_SIGNING_KEY", "JWT_SECRET")
 
 
 def check(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def effective_graph_engine(env):
+    """Match the application default and the legacy opt-out on rendered app variables."""
+    engine = (env.get("GRAPH_ENGINE") or "").strip().lower()
+    if engine:
+        return engine
+    disabled = (env.get("NEO4J_ENABLE") or "").strip().lower() == "false"
+    return "disabled" if disabled else "postgres"
+
+
+class UnsupportedRetrieveDriver(ValueError):
+    """Safe diagnostic which never includes values from the deployment snapshot."""
 
 
 def resources(config):
@@ -43,6 +56,17 @@ def resources(config):
 def verify(project, before, candidate, containers, database, others):
     check(project and before["name"] == candidate["name"] == project, "项目名不匹配")
     network, mounts, env = resources(candidate)
+    check(effective_graph_engine(env) in ("postgres", "disabled"), "不支持的图谱引擎")
+    db_driver = (env.get("DB_DRIVER") or "postgres").strip().lower()
+    sql_drivers = {"postgres", "sqlite"}
+    if db_driver not in sql_drivers:
+        raise UnsupportedRetrieveDriver("DB_DRIVER 必须是 postgres 或 sqlite")
+    raw = env.get("RETRIEVE_DRIVER")
+    if raw:
+        drivers = {driver.strip() for driver in raw.split(",")}
+        # Both SQL retrievers use the application connection, with dialect-specific DDL.
+        if drivers.intersection(sql_drivers) != {db_driver}:
+            raise UnsupportedRetrieveDriver(f"RETRIEVE_DRIVER 必须包含 {db_driver} 且不能混用其他 SQL 驱动")
     old_network, old_mounts, old_env = resources(before)
     check((network, mounts) == (old_network, old_mounts), "网络或挂载发生变化")
     check(all(env.get(key) == old_env.get(key) for key in ANCHORED), "数据库身份或密钥发生变化")
@@ -86,6 +110,9 @@ def main():
     try:
         verify(args.project, read(args.before), read(args.candidate), read(args.containers),
                args.database.read_text(encoding="utf-8"), [read(p) for p in args.other])
+    except UnsupportedRetrieveDriver as exc:
+        print(f"拒绝继续。{exc}", file=sys.stderr)
+        return 1
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         # Errors from JSON parsing, paths and arbitrary keys may contain secrets.
         print("拒绝继续。请核对快照完整性、项目、网络、卷、凭据与旧库状态。", file=sys.stderr)

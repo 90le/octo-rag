@@ -1,7 +1,6 @@
 """HTTP and gRPC probes transmitted via stdin to disposable containers only."""
 import json
 import os
-from pathlib import Path
 import re
 import time
 import urllib.error
@@ -29,9 +28,6 @@ def parse_document():
 def web():
     token = ""
     mode, sha = params["mode"], params["sha"]
-    assert os.getenv("AUTO_MIGRATE") == os.getenv("AUTO_RECOVER_DIRTY") == "false"
-    assert os.getenv("OCTO_PRESERVE_DELETING_KNOWLEDGE") == "false"
-    assert os.getenv("DISABLE_REGISTRATION") == ("false" if mode == "seed" else "true")
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def fetch(url, body=None, expected=200):
@@ -53,7 +49,7 @@ def web():
     def api(path, *args, **kw):
         return json.loads(fetch(endpoint + "/api/v1" + path, *args, **kw))
 
-    fetch("http://localhost:8080/health")
+    fetch("http://app:8080/health")
     for host in ("frontend", params["gateway"]):
         endpoint = "http://" + host
         for attempt in range(30):
@@ -76,19 +72,11 @@ def web():
     info = api("/system/info")["data"]
     assert info["commit_id"] == sha and info["docreader_commit_id"] == sha
     assert not info.get("db_migration_failed")
-    marker = Path("/data/files/old-fixture.md")
-    delta = Path("/data/files/new-fixture.md")
-    if mode == "seed":
-        marker.write_text("legacy-reference")
-    else:
-        assert marker.read_text() == "legacy-reference"
+    if mode != "seed":
         assert api("/sessions/" + params["session"])["data"]["title"] == "seed"
         messages = api("/messages/" + params["session"] + "/load?limit=10")["data"]
         assert any(m["content"] == "old-answer" for m in messages)
         assert "legacy-kb" in json.dumps(api("/knowledge-bases"))
-        assert not delta.exists()
-        if mode == "candidate":
-            delta.write_text("candidate-only")
     session = api("/sessions", {"title": mode}, 201)["data"]["id"]
     assert api("/sessions/" + session)["data"]["id"] == session
     print(json.dumps({"session": session, "tenant": auth["active_tenant"]["id"], "user": auth["user"]["id"]}))

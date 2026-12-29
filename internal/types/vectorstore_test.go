@@ -64,12 +64,10 @@ func TestBuildEnvVectorStores(t *testing.T) {
 		assert.Equal(t, "__env_postgres__", stores[0].ID)
 	})
 	stores := BuildEnvVectorStores(" postgres,sqlite, milvus,elasticsearch_v7,elasticsearch_v8,opensearch,doris,weaviate,qdrant,tencent_vectordb", lookup)
-	require.Len(t, stores, 3)
+	require.Len(t, stores, 2)
 	assert.Equal(t, "__env_postgres__", stores[0].ID)
 	assert.Equal(t, "__env_sqlite__", stores[1].ID)
-	assert.Equal(t, "__env_milvus__", stores[2].ID)
-	assert.Equal(t, "milvus:19530", stores[2].ConnectionConfig.Addr)
-	assert.Equal(t, "secret", stores[2].ConnectionConfig.Password)
+	require.Nil(t, FindEnvVectorStore("milvus", lookup, "__env_milvus__"))
 }
 
 func TestFindEnvVectorStore(t *testing.T) {
@@ -136,14 +134,13 @@ func TestNewVectorStoreResponse(t *testing.T) {
 
 func TestGetVectorStoreTypes(t *testing.T) {
 	listed := GetVectorStoreTypes()
-	require.Len(t, listed, 1)
-	assert.Equal(t, "milvus", listed[0].Type)
-	assert.Equal(t, "addr", listed[0].ConnectionFields[0].Name)
-	assert.True(t, listed[0].ConnectionFields[0].Required)
-	assert.Equal(t, "collection_name", listed[0].IndexFields[0].Name)
+	require.Empty(t, listed)
+	encoded, err := json.Marshal(listed)
+	require.NoError(t, err)
+	require.JSONEq(t, "[]", string(encoded))
 	mapping := GetRetrieverEngineMapping()
-	require.Len(t, mapping, 3)
-	for _, driver := range []string{"postgres", "sqlite", "milvus"} {
+	require.Len(t, mapping, 2)
+	for _, driver := range []string{"postgres", "sqlite"} {
 		assert.NotEmpty(t, mapping[driver], driver)
 	}
 }
@@ -155,8 +152,8 @@ func TestVectorStore_Validate(t *testing.T) {
 		TenantID:   1,
 	}
 
-	t.Run("valid input returns nil", func(t *testing.T) {
-		assert.NoError(t, valid.Validate())
+	t.Run("milvus is retired", func(t *testing.T) {
+		assert.ErrorContains(t, valid.Validate(), "unsupported engine type")
 	})
 
 	t.Run("empty name returns error", func(t *testing.T) {
@@ -206,15 +203,7 @@ func TestVectorStore_TableName(t *testing.T) {
 }
 
 func TestIsValidEngineType(t *testing.T) {
-	validTypes := []RetrieverEngineType{
-		MilvusRetrieverEngineType,
-	}
-	for _, et := range validTypes {
-		t.Run("valid: "+string(et), func(t *testing.T) {
-			assert.True(t, IsValidEngineType(et))
-		})
-	}
-
+	require.Empty(t, validEngineTypes)
 	// Postgres and SQLite are intentionally NOT registerable as DB stores —
 	// they only make sense as env stores driven by RETRIEVE_DRIVER (see the
 	// doc comment on validEngineTypes). UI/API surface stays consistent:
@@ -222,6 +211,7 @@ func TestIsValidEngineType(t *testing.T) {
 	// env stores reach the engine registry through BuildEnvVectorStores
 	// instead of through CreateStore.
 	invalidTypes := []RetrieverEngineType{
+		MilvusRetrieverEngineType,
 		ElasticsearchRetrieverEngineType, OpenSearchRetrieverEngineType, QdrantRetrieverEngineType, WeaviateRetrieverEngineType, DorisRetrieverEngineType, TencentVectorDBRetrieverEngineType,
 		"unknown",
 		"",

@@ -47,6 +47,8 @@ Octo 基于 Tencent/WeKnora v0.8.3（Go 模块路径保持 `github.com/Tencent/W
 
 ## 4. 核心数据与权威存储
 
+检索和知识图谱共用业务数据库。PostgreSQL 使用 pgvector、ParadeDB 和原生图谱表，Lite 使用 SQLite。停用图谱后跳过抽取，图谱读写接口返回空结果或直接完成，不清理已有图数据。退役向量引擎的存量绑定保留标识，不自动回退到默认引擎。
+
 | 对象 | 权威存储与职责 |
 |---|---|
 | Bot 与渠道凭据 | `octo_connections`、`im_channels.credentials`：配 `SYSTEM_AES_KEY` 时按值 AES-GCM 加密；接口仅返回配置状态，永不回传明文 |

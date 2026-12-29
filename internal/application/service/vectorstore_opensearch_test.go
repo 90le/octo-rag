@@ -9,7 +9,7 @@ import (
 
 func TestRetiredVectorStoresCannotConnect(t *testing.T) {
 	for _, kind := range []types.RetrieverEngineType{
-		types.ElasticsearchRetrieverEngineType, types.OpenSearchRetrieverEngineType,
+		types.MilvusRetrieverEngineType, types.ElasticsearchRetrieverEngineType, types.OpenSearchRetrieverEngineType,
 		types.DorisRetrieverEngineType, types.QdrantRetrieverEngineType,
 		types.WeaviateRetrieverEngineType, types.TencentVectorDBRetrieverEngineType,
 	} {

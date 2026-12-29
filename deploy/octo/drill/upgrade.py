@@ -17,19 +17,24 @@ if __name__ != "__main__" or not __debug__ or (
 
 OLD = "299b8688da7505acd0a7e2aa8b121c1fbcb046a8"
 NEW = os.environ["DRILL_CANDIDATE"]
+# The candidate runs all embedded migrations, including those after the 180/181 batch.
+TARGET = max(int(p.name.split("_", 1)[0]) for p in Path("candidate/migrations/versioned").glob("[0-9]*_*.up.sql"))
+assert TARGET >= 181
 PREFIX = "restore" + secrets.token_hex(6)
 WORK = Path(os.environ["RUNNER_TEMP"])
 DRILL = Path(__file__).resolve().parent
 # Both releases cap interactive passwords at 32 characters.
 PASSWORD = secrets.token_hex(12) + "Aa9!"
+# The old Compose template requires a password even with --no-deps.
+OLD_GRAPH_PASSWORD = secrets.token_hex(20)
 CONFIG = {
     "DB_USER": "drill", "DB_NAME": "drill", "DB_PASSWORD": secrets.token_hex(20),
-    "REDIS_PASSWORD": secrets.token_hex(20), "NEO4J_PASSWORD": secrets.token_hex(20),
+    "REDIS_PASSWORD": secrets.token_hex(20),
     "SYSTEM_AES_KEY": secrets.token_hex(16), "SYSTEM_SIGNING_KEY": secrets.token_hex(32),
     "JWT_SECRET": secrets.token_hex(32), "OCTO_EMBEDDING_UPSTREAM": "https://unused.invalid/v1",
     "AUTO_MIGRATE": "false", "AUTO_RECOVER_DIRTY": "false",
     "OCTO_PRESERVE_DELETING_KNOWLEDGE": "false", "DISABLE_REGISTRATION": "true",
-    "RETRIEVE_DRIVER": "postgres",
+    "RETRIEVE_DRIVER": "postgres", "GRAPH_ENGINE": "postgres",
 }
 # Never forward runner tokens, production DSNs, Compose project variables or
 # arbitrary overrides to a container. No host ports, no external service calls.
@@ -53,7 +58,7 @@ def run(args, data=None, env=None, fail=False, timeout=240):
     if bool(result.returncode) != fail:
         # Do not expose secrets, response bodies, health logs or full Compose config.
         error = result.stderr.decode(errors="replace")
-        for value in [PASSWORD, *CONFIG.values()]:
+        for value in [PASSWORD, OLD_GRAPH_PASSWORD, *CONFIG.values()]:
             if len(value) >= 12:
                 error = error.replace(value, "<redacted>")
         raise RuntimeError(f"{args[0]} exited {result.returncode}: {error[-1400:]}")
@@ -76,11 +81,15 @@ class Stack:
         # Only the baseline and restored services need the IPv4 probe
         # backported. Exercise the candidate template from the drill PR.
         template = DRILL.parent / "compose.yaml"
-        probe = ""
+        baseline_override = ""
         if sha == OLD:
+            self.env["NEO4J_PASSWORD"] = OLD_GRAPH_PASSWORD
             template = Path(tree) / "deploy/octo/compose.yaml"
-            probe = '''    healthcheck:
+            baseline_override = '''    healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1/"]
+  app:
+    environment:
+      NEO4J_ENABLE: "false"
 '''
         override.write_text(f"""networks:
   octo-network:
@@ -88,10 +97,7 @@ class Stack:
 services:
   frontend:
     ports: !reset []
-{probe}  app:
-    environment:
-      NEO4J_ENABLE: "false"
-""")
+{baseline_override}""")
         self.command = ["docker", "compose", "--env-file", "/dev/null", "-p", self.name,
                         "-f", str(template), "-f", str(override)]
         config = json.loads(self.dc("config", "--format", "json"))
@@ -201,7 +207,31 @@ services:
         if mode == "reader":
             self.dc("exec", "-T", "docreader", "/app/.venv/bin/python", "-", data=script)
             return
-        output = self.dc("exec", "-T", "--user", "appuser", "app", "python3", "-", data=script)
+        # The slimmed app image ships POSIX sh/curl rather than python3, so
+        # verify app-local env and /data/files inside app and run the HTTP/JSON
+        # probe from docreader over the same internal octo-network.
+        expected_reg = "false" if mode == "seed" else "true"
+        self.dc(
+            "exec", "-T", "--user", "appuser", "app", "sh", "-ec",
+            'test "$AUTO_MIGRATE" = "false" && '
+            'test "$AUTO_RECOVER_DIRTY" = "false" && '
+            'test "$OCTO_PRESERVE_DELETING_KNOWLEDGE" = "false" && '
+            'test "$DISABLE_REGISTRATION" = "$1"',
+            "sh", expected_reg,
+        )
+        if mode != "seed":
+            self.dc(
+                "exec", "-T", "--user", "appuser", "app", "sh", "-ec",
+                'test "$(cat /data/files/old-fixture.md)" = "legacy-reference" && '
+                'test ! -e /data/files/new-fixture.md',
+            )
+        output = self.dc("exec", "-T", "docreader", "/app/.venv/bin/python", "-", data=script)
+        if mode == "seed":
+            self.dc("exec", "-T", "--user", "appuser", "app", "sh", "-ec",
+                    "printf '%s' 'legacy-reference' > /data/files/old-fixture.md")
+        elif mode == "candidate":
+            self.dc("exec", "-T", "--user", "appuser", "app", "sh", "-ec",
+                    "printf '%s' 'candidate-only' > /data/files/new-fixture.md")
         return json.loads(output)
 
     def seed(self, identity):
@@ -265,7 +295,7 @@ def drill(folder):
     new.sql("DROP INDEX idx_agent_collab_cleanup")
     print("Candidate: fault blocked cutover, 179 clean with neither upgrade visible")
     new.migrate()
-    assert new.sql(STATE) == "181|f" and new.sql(LEGACY) == fingerprint
+    assert new.sql(STATE) == f"{TARGET}|f" and new.sql(LEGACY) == fingerprint
     assert new.sql("""SELECT parent_message_id,child_session_id,version,runtime_data='',compacted
       FROM agent_collaborations a JOIN agent_collaboration_children c ON c.group_id=a.id
       WHERE a.id='history'""") == "old-message|child|3|t|f"
@@ -279,7 +309,7 @@ def drill(folder):
     assert new.sql("""SELECT a.compacted,a.runtime_data<>'',p.body::json->'Members'->0->>'Config'
         FROM agent_collaborations a JOIN agent_collaboration_payloads p ON p.group_id=a.id
         WHERE a.id='history'""") == "t|t|{}"
-    print("Candidate: 181 clean, lookup keys, idempotence, old session/message, file and live split passed")
+    print(f"Candidate: {TARGET} clean, lookup keys, idempotence, old session/message, file and live split passed")
     new.stop()
     # Inject a verification failure after the new write. Retain the failed
     # candidate on its own volumes; never replay unknown side effects.
@@ -302,7 +332,7 @@ def drill(folder):
     recovered.stop()
     recovered.dc("stop", "redis", "postgres")
     new.start("postgres")
-    assert new.sql(count) == "1" and new.sql(STATE) == "181|f"
+    assert new.sql(count) == "1" and new.sql(STATE) == f"{TARGET}|f"
     new.dc("stop", "postgres")
     print("PASS: separate restored volumes, old images, 179 clean, document/reference, login and write; candidate delta retained")
 

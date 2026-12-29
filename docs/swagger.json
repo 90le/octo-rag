@@ -41501,11 +41501,13 @@
                     "type": "string"
                 },
                 "readonly": {
-                    "description": "env stores are read-only",
                     "type": "boolean"
                 },
                 "source": {
                     "description": "\"env\" or \"user\"",
+                    "type": "string"
+                },
+                "status": {
                     "type": "string"
                 },
                 "tenant_id": {

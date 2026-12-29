@@ -117,29 +117,28 @@ docker build --network=host \
 - **独立升级**。生产禁用应用自动迁移。用候选 app 的 `migrate` 服务运行 `octo-migrate up`，连接参数由环境提供。PG 179 → 181 与 Lite 95 → 97 的两份 SQL、存量归属校验和版本更新同事务，其余迁移沿用原有边界。禁止使用裸 `migrate up` 或 `goto` 跨越该批次。仍须独立完成排空、备份、结构检查与 `schema_migrations` 回读。
 - PostgreSQL 检索器仅在显式设置 `AUTO_MIGRATE=true` 时，才会在首次写入或检索某个向量维度后检查并按需创建 HNSW 索引。生产环境保持 `false`，避免请求触发后台建索引。
 - **严禁自动清理 dirty**：`AUTO_RECOVER_DIRTY=false` 必须保持关闭；发现 dirty、未知或冲突的 schema 状态立即中止，查明半完成迁移后再手工处理。
-- **down 迁移不是通用回滚**：改过编号的 Octo up 迁移可能遇到升级前已存在的对象，对应的 down 脚本可能误删旧对象和数据。结构性迁移只能恢复切流前的一致性恢复点（覆盖 PostgreSQL、文档文件，及受影响时的 Milvus/etcd、Neo4j）。
+- **down 迁移不是通用回滚**：改过编号的 Octo up 迁移可能遇到升级前已存在的对象，对应的 down 脚本可能误删旧对象和数据。结构性迁移只能恢复切流前的一致性恢复点（覆盖 PostgreSQL 中的业务数据、向量和图谱，以及文档文件和 Redis 状态）。
 - **关键运行开关**：`DISABLE_REGISTRATION=true` 强制关闭公开与邀请注册；`OCTO_PRESERVE_DELETING_KNOWLEDGE=false` 允许运维巡检把长时间没有进展的“删除中”文档改判为失败并注明原因，把它们从文档列表里清出去（不停止队列内待执行删除任务，切换前仍须按 [上线流程](release-procedure.md) 排空）。
 - **PostgreSQL 连接**：应用与独立迁移服务共用 `DB_SSLMODE`，可选 `disable`（默认）、`require`、`verify-ca` 或 `verify-full`。若启用证书验证，请为两个容器都提供相应的根证书。运行脚本时，`DB_URL` 中显式指定的 `sslmode` 优先。
-- **外部依赖实测**：Embedding 适配器（`deploy/octo/`）须配置独立上游端点并实测真实向量生成与检索；启用 Neo4j 时须确认 APOC 提供图谱写入/重处理/删除所需过程（HTTP 200 不代表可用）。
+- **外部依赖实测**：Embedding 适配器（`deploy/octo/`）须配置独立上游端点并实测真实向量生成与检索。启用图谱时还需验证写入、检索、重处理及删除。
 - **四层验收分离**：源码检查、自动化测试、隔离环境验收与真实环境验收必须分开记录；未验证组合写入 [发布记录](releases.md) 与 [验收台账](acceptance.md)。
 
 嵌入授权缓存使用签名并检查到期时间。所有实例应同时升级且使用相同的 `SYSTEM_SIGNING_KEY`，未单独配置时使用有效的 `SYSTEM_AES_KEY`。升级或轮换密钥后，宿主应重新交换短期授权。旧版未签名记录不再接受。
 
 ### 图谱切换准备
 
-第 2 次生产发布窗口切换前，在 `compose.env` 中显式设置 `GRAPH_ENGINE=neo4j`，保留原 URI、认证、APOC 和卷。变更后须按发布流程重建 app 容器并检查进程环境，单纯重启旧容器不会更新变量。未配置引擎时，仅当 `NEO4J_ENABLE=true` 且 `NEO4J_URI` 非空才沿用 Neo4j，其他情况默认走业务数据库。设置 `GRAPH_ENGINE=disabled` 可停用图谱。容器启动时会为旧抽取入口同步进程内的 `NEO4J_ENABLE`。系统信息显示 PostgreSQL、SQLite、Neo4j 或 Not Enabled，实际可用性仍须通过入库和查询验证。
+Compose 将 `GRAPH_ENGINE` 和旧开关 `NEO4J_ENABLE` 透传给应用。两者均未设置时使用业务数据库。仅设置 `NEO4J_ENABLE=false` 时图谱保持停用。显式设置 `GRAPH_ENGINE=postgres` 会覆盖旧开关，包括直接采用新版环境样例的情况。需要保持停用时请设置 `GRAPH_ENGINE=disabled`。显式选择 `neo4j` 会阻止启动。
 
-1. 先保全一致恢复点，在隔离副本演练。保持 `AUTO_MIGRATE=false` 和 `AUTO_RECOVER_DIRTY=false`。获授权后独立迁移并回读 `schema_migrations`，确认 PostgreSQL 192 或 SQLite 108 且 dirty 为 false。新增四张表及索引，兼容 v1.3.0，PG 已安装且可见的 pg_trgm 使用 GIN，否则使用 B-tree。
-2. 单独构建 `go build -o neo4j-to-pg ./cmd/neo4j-to-pg`。通过受控环境传入目标 `DB_URL` 和源 `NEO4J_URI`、`NEO4J_USERNAME`、`NEO4J_PASSWORD`，使用只读源账号。暂停图谱写入和相关删除，等待任务排空。用 `neo4j-to-pg --dry-run --kb <知识库ID>` 预览，去掉 `--kb` 会遍历所有未软删除的目标知识库。缺失及已删除库跳过。
-3. 获回填授权后运行 `neo4j-to-pg --verify --kb <知识库ID>`。按文档事务写入，中断可重跑。仅导入有分块引用的节点和两端有引用的同文档关系。单分块节点的属性随分块保存，多分块属性和旧关系用空分块 ID 记录文档级来源。多分块属性额外计一条提及，关系按每份文档一条证据计数。相关实体在该文档中的全部真实分块均可见时，才返回文档级属性或关系。用 `--dry-run --verify` 只读复核归一化后的实体、提及、关系、证据四项数量。数量不符会非零退出，工具不会删除目标多余数据。试用过按交集推断关系分块的旧工具时，请用干净的隔离副本重新验证。计数相同仍需抽检证据、方向、草稿过滤、共享实体和权限范围内的两跳结果。
-4. 逐库通过并单独获切换授权后，所有实例同步改为 `GRAPH_ENGINE=postgres` 并重启，验证新入库、查询、停用和删除。没有双写。恢复写入前可切回保留的 Neo4j，已有新增写入时须先核对差异和一致恢复点，禁止以 down 脚本回滚生产。
+核对 PostgreSQL 192 或 SQLite 108 的现有图谱表及索引，确认 dirty 为 false。按知识库抽检实体、关系方向、分块证据、两跳查询、草稿过滤和权限隔离。
+
+本次退役无需新增数据库迁移。升级前确认向量和图谱数据已经切换，保留一致恢复点。未完成迁移的环境应停留在原版本。当前版本不再提供过渡工具，不会删除旧卷，也不会自动搬迁数据。回切前先核对新增写入与恢复点差异。
 
 ### 检索切换准备
 
-保留 `deploy/octo/` 中的 Milvus 服务、卷和 `RETRIEVE_DRIVER=milvus`。保持 `AUTO_MIGRATE=false`、`AUTO_RECOVER_DIRTY=false`。PG `000191` 只加索引，SQLite `000107` 为空操作，兼容 v1.3.0 读写。先在隔离恢复库演练，生产迁移与切流分别授权。
+模板默认 `RETRIEVE_DRIVER=postgres`。仅配置退役驱动会阻止启动，混合配置只使用受支持的驱动。核对显式绑定，逐库验证向量、关键词检索和停用、删除状态。保持自动迁移和 dirty 自动恢复关闭。
 
 1. 核对目标业务库使用 ParadeDB，已安装 `vector`（目标 0.8.4）和 `pg_search`，保全一致恢复点。独立迁移空库时，历史 `000002` 默认创建表和扩展。普通 pgvector 测试库缺少 `pg_search` 时须从初始连接设置 `app.skip_embedding=true` 跳过该步骤。新迁移在无表时跳过，无 `pg_search` 时只处理 HNSW。历史已跳过建表的库须在升级前单独审核并补建空表及其依赖，按顺序对照 PG `000002`、`000007`、`000059`、`000112`，确认含 `tag_id`、`is_enabled` 和唯一键 `(source_id, source_type)`。不要改写版本号或在有数据的库重跑历史脚本。
-2. 大表先用下方查询核查索引。已有效且就绪的等价 2560 维 HNSW 可沿用任意名称，只有缺失时才单独在事务外执行并发建索引语句。普通建索引会阻塞写入。确认 BM25 的 `content` 分词器为 `chinese_lindera`。缺失 BM25 时先在尚未承接流量的目标表构建并验证，无法隔离写入时停止升级。遇到同名无效或不兼容的索引先处理。再由候选版本的独立 `octo-migrate up` 升级，回读版本 191、dirty 为 false，复查两类索引是否有效且就绪。
+2. 大表先用下方查询核查索引。已有效且就绪的等价 2560 维 HNSW 可沿用任意名称，只有缺失时才单独在事务外执行并发建索引语句。普通建索引会阻塞写入。确认 BM25 的 `content` 分词器为 `chinese_lindera`。缺失 BM25 时先在尚未承接流量的目标表构建并验证，无法隔离写入时停止升级。遇到同名无效或不兼容的索引先处理。核对既有迁移版本和索引状态，建索引须另行授权。
 
 ```sql
 SELECT version, dirty FROM schema_migrations;
@@ -154,34 +153,21 @@ USING hnsw ((embedding::halfvec(2560)) halfvec_cosine_ops)
 WITH (m = 16, ef_construction = 64) WHERE (dimension = 2560);
 ```
 
-3. 通过受控环境注入 `DB_URL`（含 SSL 配置）、`MILVUS_ADDRESS`、`MILVUS_COLLECTION` 前缀及相应数据库、认证和度量配置。确认源集合已加载，核实源、目标与全部知识库归属。预检和对比使用只读账号。
-
-```bash
-go run ./cmd/milvus-migrate --to-pg --dry-run
-go run ./cmd/milvus-migrate --to-pg --batch-size 64
-go run ./cmd/milvus-migrate --verify-parity --samples 10
-```
-
-4. 每次读取 `<前缀>_<dimension>`，默认 `--dimension 2560`。其他维度分别执行。每批独立写入，已有源键不覆盖。发现 Milvus 源键重复时，工具会在写入当前批次前停止，已提交的批次保留。先对源端去重并检查目标行，再用原命令重扫。预检检查字段长度，列出缺失与同键差异（含 halfvec 精度下的向量）。对比模式始终只读，按维度逐库对账，包括禁用行和仅目标端存在的库。全局和各库分别报告源键 `(source_id, source_type)` 的唯一数 `unique` 和重复行数 `duplicates`。核对时内存随唯一键数量增长。即使总行数一致，跨批或跨库重复也会使对比失败。
-
-   两端各用原检索器，按库从启用且有文本的行抽样，以原向量和首 32 个字符分别查询。BM25 沿用应用的跨维度查询，先补齐全部维度。重合率为两个 Top-10 中相同源键数除以较大集合的大小，再对样本取平均，延迟为每端平均毫秒数。缺样本、双端空结果、查询不完整或数据不符返回非零。重合率与延迟按上线前约定的阈值逐库人工验收，另测真实问题、发布态和权限。
-5. 回填不复制后续变更或删除。切换前须追平增量、重建差异项并复核删除和停用状态，在一致数据边界复验。无法保证追平时保留原路由。第二次生产窗口获准后才可在候选实例试用 `RETRIEVE_DRIVER=postgres`，核对知识库显式绑定及真实读写，保留旧实例和数据供回切。回切前确认两端写入一致。窗口完成并由 PR-12 另行处理前不得退役 Milvus。
-
 ## 5. Compose 编排模板
 
 若 MCP 与管理页面使用不同地址，在前端容器配置 `MCP_BASE_URL` 并重新创建前端容器。该值仅调整客户端示例与页面展示的地址，可包含路径前缀。留空时优先使用构建变量 `VITE_MCP_BASE_URL`，再回退到 API 所在地址。反向代理仍需将对应的 `/mcp/` 请求转发至后端。
 
-`deploy/octo/compose.yaml` 是自包含、全变量驱动的 Octo 编排模板，覆盖实际使用的服务集：`app`、`frontend`、`docreader`、PostgreSQL（ParadeDB）、Redis 7、Milvus standalone（内嵌 etcd）、Neo4j（首次启动下载 APOC Core 需联网，离线环境改用只读挂载 `/plugins` jar）和 Embedding 适配器（`deploy/octo/embedding-adapter.py`）。变量样例见 `deploy/octo/compose.env.example`（仅向宿主机发布 `FRONTEND_PORT`，文件固定在 `app-data` 持久卷）。
+`deploy/octo/compose.yaml` 是自包含、全变量驱动的 Octo 编排模板，覆盖实际使用的服务集：`app`、`frontend`、`docreader`、PostgreSQL（ParadeDB）、Redis 7 和 Embedding 适配器（`deploy/octo/embedding-adapter.py`）。变量样例见 `deploy/octo/compose.env.example`（仅向宿主机发布 `FRONTEND_PORT`，文件固定在 `app-data` 持久卷）。
 
 模板**不覆盖**：独立沙箱虚拟机（`deploy/octo/sandbox-limit.py` 所在 VM）、独立 Nginx 入口容器、TLS 终止、服务器资料空间私有绑定挂载与生产真实取值。
 
 启动前必填配置：
 - `SYSTEM_AES_KEY` 优先按 32 字节原文读取，也接受解码后恰好 32 字节的十六进制或 Base64 编码。非空无效配置会阻止服务端启动。升级时沿用原配置，勿转换编码，签名回退依赖原始文本。
-- `:?` 强校验（缺失即拒绝启动）：`DB_USER`、`DB_PASSWORD`、`DB_NAME`、`REDIS_PASSWORD`、`NEO4J_PASSWORD`、`SYSTEM_AES_KEY`（解码后恰好 32 字节，丢失不可解密已存密文）、`OCTO_EMBEDDING_UPSTREAM`（HTTPS 且不带凭据）。
+- `:?` 强校验（缺失即拒绝启动）：`DB_USER`、`DB_PASSWORD`、`DB_NAME`、`REDIS_PASSWORD`、`SYSTEM_AES_KEY`（解码后恰好 32 字节，丢失不可解密已存密文）、`OCTO_EMBEDDING_UPSTREAM`（HTTPS 且不带凭据）。
 - 占位默认值（`:-`，启动前必须替换为本仓库构建镜像）：`OCTO_APP_IMAGE`、`OCTO_UI_IMAGE`、`OCTO_DOCREADER_IMAGE`。
 - 固定安全基线：`AUTO_MIGRATE=false`、`AUTO_RECOVER_DIRTY=false`、`DISABLE_REGISTRATION=true`、`OCTO_PRESERVE_DELETING_KNOWLEDGE=false`、`WEKNORA_SANDBOX_DOCKER_ENABLED=false`。
 
-Redis 启动时从标准输入读取口令配置，健康检查通过 `REDISCLI_AUTH` 认证。Neo4j 健康检查从运行环境中的 `NEO4J_AUTH` 读取账号和口令，在容器内交给 `cypher-shell`。两项检查均不把口令放入命令行。容器环境仍包含凭据，应限制容器检查和日志访问权限。
+Redis 启动时从标准输入读取口令配置，健康检查通过 `REDISCLI_AUTH` 认证。口令不放入命令行。容器环境仍包含凭据，应限制容器检查和日志访问权限。
 
 可用 `WEKNORA_TENANT_DEFAULT_STORAGE_QUOTA_MB` 和 `WEKNORA_TENANT_DEFAULT_STORAGE_QUOTA_GB` 设置新空间配额。MB 为正数时优先，各项以系统设置中已保存的值为准。详见[新空间的存储配额](../product/configuration.md#新空间的存储配额)。
 
@@ -189,7 +175,7 @@ Redis 启动时从标准输入读取口令配置，健康检查通过 `REDISCLI_
 
 开发、测试和生产分别指定项目名、变量文件、凭据、网络及数据卷。检查当前终端导出的变量是否覆盖环境文件。先以 `docker compose -p <项目名> -f deploy/octo/compose.yaml --env-file <该环境变量文件> config --quiet` 校验，再在本地核对实际镜像、端口、卷与挂载目标。不要把解析出的密钥和完整配置写入日志。每条后续命令沿用同一项目名和文件。
 
-已有环境沿用原项目名，不能根据仓库或检出目录名推断。对照原容器挂载与新配置，逐项核实数据库、文件、缓存、向量库、图库和自定义绑定。卷缺失、项目名变化、挂载不一致或已有库意外为空时停止，不启动、不初始化、不迁移。模板会按项目名创建新卷，语法检查无法发现数据错位。
+已有环境沿用原项目名，不能根据仓库或检出目录名推断。对照原容器挂载与新配置，逐项核实数据库、文件、缓存和自定义绑定。卷缺失、项目名变化、挂载不一致或已有库意外为空时停止，不启动、不初始化、不迁移。模板会按项目名创建新卷，语法检查无法发现数据错位。
 
 已有 Compose 项目可用 [离线检查](../../deploy/octo/compose_guard.py) 比对快照。先在受限目录设置 `umask 077`，将旧环境和候选环境的 `docker compose … config --format json` 分别保存为独立文件。再取旧项目各容器的 `docker inspect` 数组，以及旧库中 `SELECT version,dirty,(SELECT count(*) FROM tenants) FROM schema_migrations` 的 `psql -At` 结果。所有原始输入留在本机，禁止写入仓库、工单或 CI 日志。
 
@@ -214,11 +200,12 @@ docker compose -p <项目名> -f deploy/octo/compose.yaml --env-file <该环境�
 
 ### 隔离验证与交接
 
-- [Compose 工作流](../../.github/workflows/octo-compose.yml) 中的 `Octo compose config` 检查模板、环境快照负例和模拟清理清单。`Octo compose smoke` 启动 PostgreSQL、Redis、Milvus、Neo4j、Embedding 适配器，独立迁移空库并回读版本，收尾只停止本项目服务，保留卷。
+- [Compose 工作流](../../.github/workflows/octo-compose.yml) 中的 `Octo compose config` 检查模板、环境快照负例和模拟清理清单。`Octo compose smoke` 启动 PostgreSQL、Redis、Embedding 适配器，独立迁移空库并回读版本，收尾只停止本项目服务，保留卷。
 - `Octo release recovery drill` 使用系统 PostgreSQL 和合成数据。非管理员用户准备 Go 与 PostgreSQL 工具（含 `initdb`、`pg_ctl`、`pg_dump`、`pg_restore` 和 `createdb`），在仓库根目录运行 `OCTO_ISOLATED_DRILL=1 go test -v -count=1 ./deploy/octo/drill`。临时实例只监听回环地址，不接收外部库地址。核对四项排空查询、上一版备份摘要、独立恢复、失败后两组变更共同撤销、历史 dirty 拒绝升级、重新恢复后升级、重复执行无变化、模拟读者回切和候选库新增写入。此项跳过嵌入扩展，未切换应用容器。
 - [镜像演练](../../.github/workflows/octo-image-drill.yml) 在构建文件相关 PR 自动运行，也可以用 `gh workflow run octo-image-drill.yml --ref <已核对的分支>` 单独触发。三个 `Octo image drill` 作业从同一提交的独立检出开始，先检查工程上下文、Git 文件模式、配方与依赖锁文件，再分别构建两次，核对缓存命中、镜像 ID 和来源。运行阶段禁用外部网络。应用检查入口降权、提示词、迁移目录、样本与 PDF 工具，前端以 Nginx 工作用户读取静态资源并核对首页，解析器以实际身份通过 gRPC 解析合成 Markdown。镜像只留在临时执行器。
 
-- [新旧镜像升级与回切](../../.github/workflows/octo-upgrade.yml) 仅在 GitHub 托管临时机上运行。演练脚本变更 PR 以目标分支提交为候选；手动运行时取所选提交，先确认目标批次为 PG 179 → 181。候选使用演练分支的 Compose 配置，旧版与恢复容器沿用旧配置并回补 IPv4 健康探针，避免仅监听 IPv4 的 Nginx 因 localhost 解析到 IPv6 被判为异常。固定从 v1.2.1 源码及候选源码各构建 app、frontend、DocReader，不推送镜像。三个独立项目使用内部网络、临时凭据、PostgreSQL 检索和合成数据，不开放宿主端口。旧版创建测试账号和会话，停写后保存逻辑备份和冷卷。候选从逻辑备份升级，注入最后一个索引冲突检查原子回退。切换后核对 UI、登录、文档引用、协作拆分和新增写入。另起空卷恢复旧版并复查候选增量仍在。卷和镜像随临时机销毁，不覆盖真实渠道、外部模型、Milvus 与图数据库的恢复。
+- 离线卷演练只启动 PostgreSQL 和 Redis，在独立项目恢复冷备，核对合成向量、图谱引用与缓存，并复查原卷的后续写入。
+- [新旧镜像升级与回切](../../.github/workflows/octo-upgrade.yml) 仅在 GitHub 托管临时机上运行。演练脚本变更 PR 以目标分支提交为候选；手动运行时取所选提交，核对从 PG 179 升级到候选版本的最高迁移编号。候选使用演练分支的 Compose 配置，旧版与恢复容器沿用旧配置并回补 IPv4 健康探针，避免仅监听 IPv4 的 Nginx 因 localhost 解析到 IPv6 被判为异常。固定从 v1.2.1 源码及候选源码各构建 app、frontend、DocReader，不推送镜像。三个独立项目使用内部网络、临时凭据、PostgreSQL 检索和合成数据，不开放宿主端口。旧版创建测试账号和会话，停写后保存逻辑备份和冷卷。候选从逻辑备份升级，在 180 和 181 批次注入索引冲突检查原子回退。切换后核对 UI、登录、文档引用、协作拆分和新增写入。另起空卷恢复旧版并复查候选增量仍在。卷和镜像随临时机销毁，不覆盖真实渠道、外部模型或真实图谱恢复。
 
 按同一提交汇总各作业、镜像 ID、数据库版本和恢复点摘要。人工步骤包括确认演练分支、复核失败与跳过项、交接证据和核实真实部署环境。单镜像检查不覆盖三镜像联动、模板内 `migrate` 服务、真实业务检索、外部渠道、持久卷快照或生产流量回切。首次用于新环境时按[上线流程](release-procedure.md)逐项验收。
 

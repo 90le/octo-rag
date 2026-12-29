@@ -476,7 +476,7 @@ func (s *KnowledgePostProcessService) Handle(ctx context.Context, task *asynq.Ta
 
 	// Reconcile the seeded counter against what was actually enqueued.
 	// summary/question/graph each own a counted slot that ONLY their own
-	// task drains; a slot whose task was never enqueued (graph with NEO4J
+	// task drains; a slot whose task was never enqueued (graph with extraction
 	// off, a transient enqueue/marshal failure, a nil enqueuer) has no owner
 	// and would otherwise strand the row in "finalizing". Release exactly the
 	// shortfall — each release is a clamped decrement that promotes the row to

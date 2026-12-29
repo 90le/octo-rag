@@ -19,10 +19,6 @@ var retrieverEngineMapping = map[string][]RetrieverEngineParams{
 		{RetrieverType: KeywordsRetrieverType, RetrieverEngineType: PostgresRetrieverEngineType},
 		{RetrieverType: VectorRetrieverType, RetrieverEngineType: PostgresRetrieverEngineType},
 	},
-	"milvus": {
-		{RetrieverType: VectorRetrieverType, RetrieverEngineType: MilvusRetrieverEngineType},
-		{RetrieverType: KeywordsRetrieverType, RetrieverEngineType: MilvusRetrieverEngineType},
-	},
 	"sqlite": {
 		{RetrieverType: KeywordsRetrieverType, RetrieverEngineType: SQLiteRetrieverEngineType},
 		{RetrieverType: VectorRetrieverType, RetrieverEngineType: SQLiteRetrieverEngineType},
@@ -50,7 +46,7 @@ func ValidateRetrieveDrivers(raw string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("RETRIEVE_DRIVER %q contains no supported driver; supported drivers: postgres, milvus, sqlite", raw)
+	return fmt.Errorf("RETRIEVE_DRIVER %q contains no supported driver; supported drivers: postgres, sqlite", raw)
 }
 
 // GetDefaultRetrieverEngines returns the default retriever engines based on RETRIEVE_DRIVER env

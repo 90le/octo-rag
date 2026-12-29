@@ -31,7 +31,7 @@
     "retrievers": {
       "status": "optional",
       "owner": "检索适配",
-      "paths": ["internal/application/repository/retriever/", "cmd/milvus-migrate/", "cmd/neo4j-to-pg/"],
+      "paths": ["internal/application/repository/retriever/"],
       "depends_on": ["storage"],
       "alternative": "切换前需重建索引",
       "test": "go test -tags sqlite_fts5 ./internal/application/repository/retriever/...",
