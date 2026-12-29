@@ -1,1 +1,2 @@
-github.com/shoenig/go-m1cpu	v0.1.6	0ceab2ec73ef7d1291bd7663dd39203ee7037ee9dccb6fc3381ad819bd8550d1
+# Go modules requiring corresponding source archives (tab-separated: module<TAB>version<TAB>sha256).
+# No weak-copyleft Go modules remain in go.mod after removing Milvus/gopsutil.

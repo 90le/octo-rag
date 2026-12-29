@@ -79,4 +79,12 @@ printf 'github.com/shoenig/go-m1cpu v0.0.0\n' > "${fixture}/go.mod"
 if bash "${fixture}/scripts/check-license-bundle.sh" > "${fixture}/version.log" 2>&1; then
     echo 'Notice validation accepted a stale module version' >&2; exit 1
 fi
+
+# Verify a comment-only manifest (no weak-copyleft Go modules) packages cleanly
+# without invoking `go` or failing on empty archive globs.
+printf '# No Go modules currently require source archives.\n' > "${fixture}/licenses/sources/modules.tsv"
+: > "${fixture}/go.mod"
+bash "${fixture}/scripts/check-license-bundle.sh"
+bash "${fixture}/scripts/copy-licenses.sh" "${fixture}/empty manifest release"
+bash "${fixture}/scripts/check-license-bundle.sh" --bundle "${fixture}/empty manifest release"
 echo 'License bundle packaging tests passed'

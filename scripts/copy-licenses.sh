@@ -15,16 +15,27 @@ bash "${license_root}/scripts/check-license-bundle.sh"
 # Archives are release inputs, not files vendored in the source repository.
 source_stage="$(mktemp -d)"
 trap 'rm -rf "${source_stage}"' EXIT
-module_cache="$(cd "${license_root}" && go env GOMODCACHE)"
+module_cache=""
+copied_archives=0
 while read -r module_name module_version _checksum; do
+    if [[ -z "${module_name}" || "${module_name}" == \#* ]]; then
+        continue
+    fi
+    if [ -z "${module_cache}" ]; then
+        module_cache="$(cd "${license_root}" && go env GOMODCACHE)"
+    fi
     (cd "${license_root}" && go mod download "${module_name}@${module_version}")
     cp "${module_cache}/cache/download/${module_name}/@v/${module_version}.zip" \
         "${source_stage}/${module_name##*/}-${module_version}.zip"
+    copied_archives=1
 done < "${license_root}/licenses/sources/modules.tsv"
 bash "${license_root}/scripts/check-license-bundle.sh" "${source_stage}"
 
 mkdir -p "${license_dest}/licenses"
 cp "${license_root}/LICENSE" "${license_root}/THIRD_PARTY_NOTICES.md" "${license_dest}/"
 cp -R "${license_root}/licenses/." "${license_dest}/licenses/"
-cp "${source_stage}/"*.zip "${license_dest}/licenses/sources/"
+if [ "${copied_archives}" -eq 1 ]; then
+    mkdir -p "${license_dest}/licenses/sources"
+    cp "${source_stage}/"*.zip "${license_dest}/licenses/sources/"
+fi
 bash "${license_root}/scripts/check-license-bundle.sh" --bundle "${license_dest}"
