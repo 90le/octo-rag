@@ -1077,10 +1077,34 @@ func TestSandboxTerminalReplacedStoppedBinding(t *testing.T) {
 	}
 }
 
+type sharedTurnManager struct {
+	*resumedTerminalManager
+	store       *sandbox.MemorySessionSandboxBindingStore
+	states      []bool
+	failRecheck bool
+}
+
+func (m *sharedTurnManager) HasActiveTurn(ctx context.Context, sid string) (bool, error) {
+	active, _, err := m.store.TurnState(ctx, sandbox.SessionSandboxKey{TenantID: 7, SessionID: sid})
+	m.states = append(m.states, active)
+	if m.failRecheck && len(m.states) == 2 {
+		return false, context.DeadlineExceeded
+	}
+	return active, err
+}
+
 func TestSandboxTerminalReplaceStoppedRecovery(t *testing.T) {
+	for _, mode := range []string{"replace", "turn-error"} {
+		t.Run(mode, func(t *testing.T) { testReplaceStoppedRecovery(t, mode == "turn-error") })
+	}
+}
+
+func testReplaceStoppedRecovery(t *testing.T, failRecheck bool) {
+	t.Helper()
 	ctx, s, m, w := webToolsFixture(t)
-	registry := background.NewMemoryActivityRegistry(nil)
-	manager := &resumedTerminalManager{m, "old", "old"}
+	store := sandbox.NewMemorySessionSandboxBindingStore()
+	registry := sandbox.NewMemoryActivityRegistry(store)
+	manager := &sharedTurnManager{resumedTerminalManager: &resumedTerminalManager{m, "old", "old"}, store: store}
 	svc := NewSandboxTerminalService(s.sandboxPinner, terminalPrepResolver{manager}, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil, registry)
 	const file = "/workspace/recover.md"
 	require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("base")))
@@ -1100,7 +1124,19 @@ func TestSandboxTerminalReplaceStoppedRecovery(t *testing.T) {
 	m.running = false
 	m.probeErr = sandbox.ErrSandboxStopped
 	manager.after = "new"
+	manager.states = nil
+	manager.failRecheck = failRecheck
 	term, err = open()
+	require.Equal(t, []bool{true, false}, manager.states)
+	if failRecheck {
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Nil(t, term)
+		require.Empty(t, m.files)
+		l := lockWebSession(webSID)
+		defer l.release(webSID)
+		require.Equal(t, "old", l.binding)
+		return
+	}
 	require.NoError(t, err)
 	require.Equal(t, "committed", m.files[file])
 	l := lockWebSession(webSID)
@@ -1116,4 +1152,80 @@ func TestSandboxTerminalReplaceStoppedRecovery(t *testing.T) {
 	_, err = w.ExecShellCommand(ctx, webSID, "true", "", time.Minute, nil)
 	require.NoError(t, err)
 	require.Equal(t, "committed", m.files[file])
+}
+
+type checkedResumeManager struct {
+	*resumedTerminalManager
+	failAt  int
+	checks  int
+	resumes int
+}
+
+func (m *checkedResumeManager) BoundSandboxIDChecked(ctx context.Context, sid string) (string, bool, error) {
+	m.checks++
+	if m.checks == m.failAt {
+		return "", false, context.DeadlineExceeded
+	}
+	id, ok := m.resumedTerminalManager.BoundSandboxID(ctx, sid)
+	return id, ok, nil
+}
+
+func (m *checkedResumeManager) BoundSandboxID(ctx context.Context, sid string) (string, bool) {
+	id, ok, _ := m.BoundSandboxIDChecked(ctx, sid)
+	return id, ok
+}
+
+func (m *checkedResumeManager) ExecShellCommand(ctx context.Context, sid, cmd, dir string, limit time.Duration, env map[string]string) (*sandbox.ExecuteResult, error) {
+	m.resumes++
+	return m.resumedTerminalManager.ExecShellCommand(ctx, sid, cmd, dir, limit, env)
+}
+
+func TestSandboxTerminalRecoveryBindingLookupFailure(t *testing.T) {
+	for _, stage := range []string{"before", "after", "lost-probe"} {
+		t.Run(stage, func(t *testing.T) {
+			ctx, s, m, w := webToolsFixture(t)
+			registry := background.NewMemoryActivityRegistry(nil)
+			manager := &checkedResumeManager{resumedTerminalManager: &resumedTerminalManager{m, "sbx-1", "sbx-1"}}
+			w.activity, w.mgr = registry, manager
+			svc := NewSandboxTerminalService(s.sandboxPinner, terminalPrepResolver{manager}, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil, registry)
+			const file = "/workspace/recover.md"
+			require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("base")))
+			m.running = true
+			term, err := svc.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{})
+			require.NoError(t, err)
+			m.files[file] = "unsaved"
+			require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("web")))
+			require.ErrorIs(t, term.OnClose(ctx), sandbox.ErrSandboxFileConflict)
+			manager.checks, manager.failAt = 0, 1
+			if stage == "lost-probe" {
+				m.probeErr = sandbox.ErrNoLiveSessionSandbox
+				l := lockWebSession(webSID)
+				cleared := w.clearLostUnsaved(ctx, l)
+				l.release(webSID)
+				require.False(t, cleared)
+			} else {
+				m.probeErr = sandbox.ErrSandboxPaused
+				if stage == "after" {
+					manager.failAt = 2
+				}
+				term, err = svc.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{})
+				if term != nil {
+					_ = term.OnClose(ctx)
+				}
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				require.Equal(t, manager.failAt-1, manager.resumes)
+			}
+			require.Equal(t, "unsaved", m.files[file])
+			l := lockWebSession(webSID)
+			defer l.release(webSID)
+			require.True(t, l.unsaved)
+			require.False(t, l.owned)
+			require.Equal(t, "sbx-1", l.binding)
+			require.NotNil(t, l.recoveryLease)
+			items, err := registry.List(ctx, w.sessionRef())
+			require.NoError(t, err)
+			require.Len(t, items, 1)
+			require.Equal(t, "unsaved_sbx-1", items[0].ID)
+		})
+	}
 }

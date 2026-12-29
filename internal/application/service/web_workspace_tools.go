@@ -1336,11 +1336,12 @@ func (w *webWorkspaceTools) clearLostUnsaved(ctx context.Context, l *webLiveSess
 		return false
 	}
 	lost := errors.Is(running, sandbox.ErrNoLiveSessionSandbox)
-	if bound, ok := w.mgr.(webBinding); ok && l.binding != "" {
-		id, found := bound.BoundSandboxID(ctx, w.sid)
-		// A missing result can mean the binding store timed out.
-		lost = lost || (found && id != l.binding)
+	id, found, err := boundSandboxIDChecked(ctx, w.mgr, w.sid)
+	if err != nil {
+		return false
 	}
+	// Legacy managers cannot distinguish a lookup failure from absence.
+	lost = lost || (l.binding != "" && found && id != "" && id != l.binding)
 	if !lost {
 		return false
 	}

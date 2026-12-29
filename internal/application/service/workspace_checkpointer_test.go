@@ -298,6 +298,9 @@ func TestWorkspaceCheckpointerUnavailable(t *testing.T) {
 			}
 			require.True(t, hasPersistentWorkspace(cp))
 			require.False(t, hasWorkspaceSnapshot(cp))
+			require.Equal(t, "agent", cp.WorkspaceAgentID)
+			require.Equal(t, "cfg", cp.WorkspaceConfigID)
+			require.EqualValues(t, 7, cp.WorkspaceConfigTenantID)
 			if mode != "storage" {
 				return
 			}
@@ -320,4 +323,16 @@ func TestWorkspaceCheckpointerUnavailable(t *testing.T) {
 			require.Len(t, msgs.messages, 2)
 		})
 	}
+}
+
+func TestWorkspaceCheckpointerUnavailableTurnIdentity(t *testing.T) {
+	ctx, s, _, _ := webToolsFixture(t)
+	ctx = withWebWorkspaceTurn(ctx, webTurnIdentity{SessionID: webSID, AgentID: "current", Pin: SandboxPin{ConfigID: "shared-config", TenantID: 8}})
+	runner := &failedLayoutRewindPort{newFakeRewindPort()}
+	cp := NewWorkspaceCheckpointer(runner).WithWorkspace(s.db, s.fileService, nil, nil).Checkpoint(ctx, webSID, "", "message")
+	require.NotNil(t, cp)
+	require.Equal(t, unavailableWorkspaceScope, cp.WorkspaceScopeKey)
+	require.Equal(t, "current", cp.WorkspaceAgentID)
+	require.Equal(t, "shared-config", cp.WorkspaceConfigID)
+	require.EqualValues(t, 8, cp.WorkspaceConfigTenantID)
 }

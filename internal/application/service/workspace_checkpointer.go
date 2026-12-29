@@ -180,6 +180,12 @@ func (c *WorkspaceCheckpointer) Checkpoint(ctx context.Context, sessionID, sandb
 	if !persistent {
 		return cp
 	}
+	if layoutErr == nil && !isolatedWebLayout(layout) {
+		return cp
+	}
+	ctx = WithSessionWorkspaceShares(types.WithSessionID(webOwnerContext(ctx), sessionID), d.shares)
+	turn, bound := webWorkspaceTurnFromContext(ctx)
+	pin := turn.Pin
 	// A failed lookup must not make stale Git bytes look authoritative.
 	// Keep any Git metadata, but leave the persistent snapshot incomplete.
 	unavailable := func(err error) *types.SandboxCheckpoint {
@@ -188,41 +194,44 @@ func (c *WorkspaceCheckpointer) Checkpoint(ctx context.Context, sessionID, sandb
 			cp = &types.SandboxCheckpoint{CommittedAt: time.Now().UTC(), BackgroundActive: c.backgroundActive(ctx, sessionID)}
 		}
 		cp.WorkspaceScopeKey = unavailableWorkspaceScope
+		cp.WorkspaceAgentID = turn.AgentID
+		cp.WorkspaceConfigID = pin.ConfigID
+		if !pin.IsZero() {
+			cp.WorkspaceConfigTenantID = pin.TenantOr(webOwner(ctx))
+		}
 		return cp
 	}
-	if layoutErr != nil {
-		return unavailable(layoutErr)
+	// A layout or storage failure must still retain a known identity so a
+	// later rewind can associate this turn with the right workspace.
+	lookupErr := layoutErr
+	if lookupErr == nil {
+		enabled, err := d.workspaceEligibility(ctx, webOwner(ctx))
+		if err == nil && !enabled {
+			return cp
+		}
+		lookupErr = err
 	}
-	if !isolatedWebLayout(layout) {
-		return cp
-	}
-	ctx = WithSessionWorkspaceShares(types.WithSessionID(webOwnerContext(ctx), sessionID), d.shares)
-	enabled, err := d.workspaceEligibility(ctx, webOwner(ctx))
-	if err != nil {
-		return unavailable(err)
-	}
-	if !enabled {
-		return cp
-	}
-	turn, bound := webWorkspaceTurnFromContext(ctx)
-	pin := turn.Pin
-	if !bound {
+	if !bound && d.db != nil {
+		var err error
 		pin, err = NewSessionSandboxPinner(d.db).Read(ctx, sessionID)
 		if err != nil {
 			return unavailable(err)
 		}
+		if hasNamedSandboxConfig(pin.ConfigID) {
+			var session types.Session
+			if err := d.db.WithContext(ctx).Select("owner_auth_source", "agent_config").Where("id=? AND tenant_id=?", sessionID, webOwner(ctx)).Take(&session).Error; err != nil {
+				return unavailable(err)
+			}
+			if last := session.LastRequestState; session.OwnerAuthSource == types.AuthSourceWeb && last != nil && last.AgentEnabled {
+				turn.AgentID = last.AgentID
+			}
+		}
 	}
-	if !hasNamedSandboxConfig(pin.ConfigID) {
+	if lookupErr != nil {
+		return unavailable(lookupErr)
+	}
+	if !hasNamedSandboxConfig(pin.ConfigID) || (!bound && turn.AgentID == "") {
 		return cp
-	}
-	if !bound {
-		var session types.Session
-		if err := d.db.WithContext(ctx).Select("owner_auth_source", "agent_config").Where("id=? AND tenant_id=?", sessionID, webOwner(ctx)).Take(&session).Error; err != nil {
-			return unavailable(err)
-		}
-		if session.OwnerAuthSource != types.AuthSourceWeb || session.LastRequestState == nil || !session.LastRequestState.AgentEnabled {
-			return cp
-		}
 	}
 	ws, scope, err := OpenSessionWorkspace(ctx, d.db, d.files, d.resolver)
 	if err != nil {

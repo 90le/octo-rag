@@ -1438,3 +1438,121 @@ func TestSessionRewindAllAgentWorkspaces(t *testing.T) {
 		})
 	}
 }
+
+func TestSessionRewindLegacyGitFiles(t *testing.T) {
+	for _, mode := range []string{"git-only", "mixed-empty", "mixed-files", "replaced"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, s, _, w := webToolsFixture(t)
+			var source types.Session
+			require.NoError(t, s.db.First(&source, "id=?", webSID).Error)
+			require.True(t, source.LastRequestState.AgentEnabled)
+			require.True(t, hasNamedSandboxConfig(source.SandboxConfigID))
+			first := rewindCompletedTurn("u1", "a1", "sbx-1", rewindSHA1, 0)
+			second := rewindCompletedTurn("u2", "a2", "sbx-1", rewindSHA2, time.Minute)
+			if mode != "git-only" {
+				if mode == "mixed-files" {
+					require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, "/workspace/added.md", []byte("new")))
+				}
+				second[1].SandboxCheckpoint = NewWorkspaceCheckpointer(nil).WithWorkspace(s.db, s.fileService, nil, nil).Checkpoint(ctx, webSID, "", "a2")
+				require.True(t, hasWorkspaceSnapshot(second[1].SandboxCheckpoint))
+			}
+			history := append(first, second...)
+			for _, msg := range history {
+				msg.SessionID = webSID
+			}
+			port := newFakeRewindPort()
+			if mode == "replaced" {
+				port.boundID = "replacement"
+			}
+			msgs := newFakeMessageStore(history)
+			svc := NewSessionRewindService(newFakeSessionStore(&source), msgs, port, nil, nil).WithWorkspace(s.db, s.fileService, nil, nil)
+			result, err := svc.Rewind(ctx, 7, "operator", webSID, "a1")
+			switch mode {
+			case "mixed-files":
+				require.ErrorIs(t, err, ErrRewindNoCheckpoint)
+			case "replaced":
+				require.ErrorIs(t, err, ErrRewindSandboxReplaced)
+			default:
+				require.NoError(t, err)
+				require.True(t, result.WorkspaceReset)
+				require.Len(t, port.runner.calls, 1)
+				require.Contains(t, port.runner.calls[0], "git_ws reset --hard "+rewindSHA1)
+				require.NotContains(t, port.runner.calls[0], `git_ws reset --hard "$empty"`)
+				require.Len(t, msgs.messages, 2)
+				return
+			}
+			require.Empty(t, port.runner.calls)
+			require.Len(t, msgs.messages, 4)
+		})
+	}
+}
+
+func TestSessionRewindUnavailableHistory(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		failed, boundary        int
+		unattributed, wantError bool
+	}{
+		{"superseded", 1, 2, false, false},
+		{"superseded-unknown", 1, 2, true, false},
+		{"removed", 2, 1, false, false},
+		{"invalid-boundary", 2, 2, false, true},
+		{"unknown-boundary", 2, 2, true, true},
+		{"removed-unknown", 2, 1, true, true},
+		{"other-agent-not-superseded", 1, 2, false, true},
+		{"unknown-before-other-deletion", 1, 2, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, s, _, w := webToolsFixture(t)
+			var source types.Session
+			require.NoError(t, s.db.First(&source, "id=?", webSID).Error)
+			cp := NewWorkspaceCheckpointer(nil).WithWorkspace(s.db, s.fileService, nil, nil)
+			var history []*types.Message
+			const file = "/workspace/notes.md"
+			for i := 1; i <= 3; i++ {
+				require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte(fmt.Sprintf("v%d", i))))
+				pair := rewindCompletedTurn(fmt.Sprintf("u%d", i), fmt.Sprintf("a%d", i), "", "", time.Duration(i)*time.Minute)
+				pair[0].SessionID, pair[1].SessionID = webSID, webSID
+				snap := cp.Checkpoint(ctx, webSID, "", pair[1].ID)
+				require.NotEmpty(t, snap.WorkspaceRevision)
+				if i == tc.failed {
+					snap.WorkspaceScopeKey = unavailableWorkspaceScope
+					snap.WorkspaceRevision = ""
+					if tc.unattributed {
+						snap.WorkspaceAgentID = ""
+					}
+				}
+				pair[1].SandboxCheckpoint = snap
+				history = append(history, pair...)
+			}
+			if tc.name == "other-agent-not-superseded" || tc.name == "unknown-before-other-deletion" {
+				other := &types.CustomAgent{ID: "agent-b", TenantID: 7, Name: "other", Config: types.CustomAgentConfig{AgentMode: "smart-reasoning", SandboxConfigID: "cfg"}}
+				require.NoError(t, s.db.Create(other).Error)
+				if tc.unattributed {
+					call := withWebWorkspaceTurn(ctx, webTurnIdentity{SessionID: webSID, AgentID: other.ID, Pin: SandboxPin{ConfigID: "cfg", TenantID: 7}})
+					history[5].SandboxCheckpoint = cp.Checkpoint(call, webSID, "", "a3")
+					require.True(t, history[5].SandboxCheckpoint.WorkspaceEmpty)
+				} else {
+					history[1].SandboxCheckpoint.WorkspaceAgentID = other.ID
+				}
+			}
+			port := newFakeRewindPort()
+			msgs := newFakeMessageStore(history)
+			svc := NewSessionRewindService(newFakeSessionStore(&source), msgs, port, nil, nil).WithWorkspace(s.db, s.fileService, nil, nil)
+			_, err := svc.Rewind(ctx, 7, "operator", webSID, fmt.Sprintf("a%d", tc.boundary))
+			want := tc.boundary
+			if tc.wantError {
+				require.ErrorIs(t, err, ErrRewindNoCheckpoint)
+				require.Empty(t, port.runner.calls)
+				want = 3
+			} else {
+				require.NoError(t, err)
+				require.Len(t, port.runner.calls, 1)
+			}
+			require.Len(t, msgs.messages, 2*want)
+			got, err := w.ReadSessionFile(ctx, webSID, file)
+			require.NoError(t, err)
+			require.Equal(t, fmt.Sprintf("v%d", want), string(got))
+		})
+	}
+}

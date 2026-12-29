@@ -325,6 +325,26 @@ type webBinding interface {
 	BoundSandboxID(context.Context, string) (string, bool)
 }
 
+func boundSandboxIDChecked(ctx context.Context, mgr any, sid string) (string, bool, error) {
+	if checked, ok := mgr.(checkedBoundSandbox); ok {
+		return checked.BoundSandboxIDChecked(ctx, sid)
+	}
+	if legacy, ok := mgr.(webBinding); ok {
+		id, found := legacy.BoundSandboxID(ctx, sid)
+		return id, found, nil
+	}
+	return "", false, nil
+}
+
+func terminalHasActiveTurn(ctx context.Context, mgr any, sid string) (bool, error) {
+	if checker, ok := mgr.(interface {
+		HasActiveTurn(context.Context, string) (bool, error)
+	}); ok {
+		return checker.HasActiveTurn(ctx, sid)
+	}
+	return false, nil
+}
+
 func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWorkspaceTools, opts sandbox.RemoteTerminalOptions) (*SessionTerminal, error) {
 	l := lockWebSession(w.sid)
 	defer l.release(w.sid)
@@ -344,15 +364,9 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 	if l.active == 0 && l.unsaved {
 		w.clearLostUnsaved(ctx, l)
 	}
-	activeTurn := false
-	if checker, ok := w.mgr.(interface {
-		HasActiveTurn(context.Context, string) (bool, error)
-	}); ok {
-		active, err := checker.HasActiveTurn(ctx, w.sid)
-		if err != nil {
-			return nil, err
-		}
-		activeTurn = active
+	activeTurn, err := terminalHasActiveTurn(ctx, w.mgr, w.sid)
+	if err != nil {
+		return nil, err
 	}
 	hydrate := opts.AllowResume && !activeTurn && !l.unsaved
 	if l.active == 0 && w.activity != nil {
@@ -386,44 +400,53 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 			if !errors.Is(running, sandbox.ErrNoLiveSessionSandbox) && !errors.Is(running, sandbox.ErrSandboxPaused) {
 				return nil, running
 			}
-			m, _ := w.mgr.(webBinding)
-			var beforeID string
-			var beforeFound bool
-			if m != nil {
-				beforeID, beforeFound = m.BoundSandboxID(ctx, w.sid)
+			beforeID, beforeFound, err := boundSandboxIDChecked(ctx, w.mgr, w.sid)
+			if err != nil {
+				return nil, err
 			}
 			if err := s.provisionOnManager(ctx, w.mgr, w.sid); err != nil {
 				return nil, err
 			}
-			replaced := false
-			if m != nil {
-				if afterID, found := m.BoundSandboxID(ctx, w.sid); found {
-					replaced = afterID != "" && (!beforeFound || afterID != beforeID)
-					if replaced && (l.unsaved || l.tainted || l.recoveryID != "") {
-						// Keep the old binding until its protection has been
-						// released. A failed cleanup must remain retryable.
-						if err := l.clearRecovery(ctx, w.activity, w.sessionRef()); err != nil {
-							return nil, err
-						}
-						l.unsaved, l.tainted = false, false
-						l.base, l.lookup, l.unresolved, l.staleAliases = nil, nil, nil, nil
-						hydrate = opts.AllowResume && !activeTurn
-						if hydrate && w.activity != nil {
-							items, err := w.activity.List(ctx, w.sessionRef())
-							if err != nil {
-								return nil, err
-							}
-							hydrate = len(items) == 0
-						}
-					}
-					l.binding = afterID
+			afterID, afterFound, err := boundSandboxIDChecked(ctx, w.mgr, w.sid)
+			if err != nil {
+				return nil, err
+			}
+			replaced := afterFound && afterID != "" && (!beforeFound || afterID != beforeID)
+			if replaced && (l.unsaved || l.tainted || l.recoveryID != "") {
+				// Retain the old binding until cleanup and all admission
+				// probes succeed. TurnState also counts the recovery lease.
+				if err := l.clearRecovery(ctx, w.activity, w.sessionRef()); err != nil {
+					return nil, err
 				}
+				activeTurn, err = terminalHasActiveTurn(ctx, w.mgr, w.sid)
+				if err != nil {
+					return nil, err
+				}
+				hydrate = opts.AllowResume && !activeTurn
+				if hydrate && w.activity != nil {
+					items, err := w.activity.List(ctx, w.sessionRef())
+					if err != nil {
+						return nil, err
+					}
+					hydrate = len(items) == 0
+				}
+				l.unsaved, l.tainted = false, false
+				l.base, l.lookup, l.unresolved, l.staleAliases = nil, nil, nil, nil
+			}
+			if afterFound {
+				l.binding = afterID
 			}
 			l.owned = l.owned || errors.Is(running, sandbox.ErrNoLiveSessionSandbox) || replaced
 		}
 	}
-	if bound, ok := w.mgr.(webBinding); ok && l.binding == "" {
-		l.binding, _ = bound.BoundSandboxID(ctx, w.sid)
+	if l.binding == "" {
+		id, found, err := boundSandboxIDChecked(ctx, w.mgr, w.sid)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			l.binding = id
+		}
 	}
 	if hydrate {
 		recycled, err := w.recycleBeforeLease(ctx, l)
@@ -466,10 +489,12 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 	}
 	joined := err == nil
 	if joined {
-		if bound, ok := w.mgr.(webBinding); ok && l.binding == "" {
-			l.binding, _ = bound.BoundSandboxID(prepCtx, w.sid)
+		if l.binding == "" {
+			l.binding, _, err = boundSandboxIDChecked(prepCtx, w.mgr, w.sid)
 		}
-		err = w.verifyScope(prepCtx)
+		if err == nil {
+			err = w.verifyScope(prepCtx)
+		}
 		if err == nil {
 			term, err = s.openOnManager(prepCtx, w.mgr, w.sid, opts)
 		}
@@ -705,19 +730,18 @@ func (w *webWorkspaceTools) destroyIdle(ctx context.Context, binding, foreignMar
 		}
 		defer unlock()
 	}
-	if checker, ok := w.mgr.(interface {
-		HasActiveTurn(context.Context, string) (bool, error)
-	}); ok {
-		active, err := checker.HasActiveTurn(ctx, w.sid)
+	active, err := terminalHasActiveTurn(ctx, w.mgr, w.sid)
+	if err != nil {
+		return err
+	}
+	if active {
+		return sandbox.ErrSessionTurnActive
+	}
+	if _, ok := w.mgr.(webBinding); ok {
+		id, found, err := boundSandboxIDChecked(ctx, w.mgr, w.sid)
 		if err != nil {
 			return err
 		}
-		if active {
-			return sandbox.ErrSessionTurnActive
-		}
-	}
-	if m, ok := w.mgr.(webBinding); ok {
-		id, found := m.BoundSandboxID(ctx, w.sid)
 		if !found || (binding != "" && id != binding) {
 			return nil
 		}
