@@ -48,7 +48,22 @@ func (s *agentService) webTools(ctx context.Context, sid string, cfg *types.Agen
 	}
 	// AgentQA records the resolved agent here even when operations tools
 	// are disabled. Delegated tools stay bound to the parent's workspace.
-	if source, ok := childSourceFromContext(ctx); ok && source.Agent != nil && types.SharedSandboxSessionIDFromContext(ctx) == "" {
+	if types.SharedSandboxSessionIDFromContext(ctx) != "" {
+		saved, err := delegatedConfigFromBinding(ctx)
+		turn := webTurnIdentity{SessionID: sid}
+		if err == nil && saved != nil {
+			turn.AgentID = saved.delegatingParentAgentID()
+			turn.Pin = saved.ParentPin
+			if turn.Pin.IsZero() && s.sandboxPinner != nil {
+				turn.Pin, err = s.sandboxPinner.Read(ctx, sid)
+			}
+			turn.Pin.TenantID = turn.Pin.TenantOr(webOwner(ctx))
+		}
+		if err != nil || !workspaceID(turn.AgentID) || turn.Pin.IsZero() {
+			turn.AgentID = ""
+		}
+		ctx = withWebWorkspaceTurn(ctx, turn)
+	} else if source, ok := childSourceFromContext(ctx); ok && source.Agent != nil {
 		pin := SandboxPin{ConfigID: cfg.SandboxConfigID, TenantID: source.Agent.TenantID}
 		if setup := s.setupSandbox(ctx, sid, cfg.SandboxConfigID, false); setup != nil && !setup.pin.IsZero() {
 			pin = setup.pin
@@ -153,6 +168,19 @@ func (w *webWorkspaceTools) caller(ctx context.Context, sid string) (context.Con
 			(active != sid && active != b.Child.Member.SessionID) {
 			return nil, ErrWorkspaceUnavailable
 		}
+		if w.ws != nil {
+			if err := w.requireRunning(ctx); err == nil {
+				if stat, statErr := w.SessionFileStore.StatSessionFile(ctx, sid, w.layout.Root+"/"+webScopeFile); statErr == nil && stat != nil {
+					if err := w.verifyScope(ctx); err != nil {
+						return nil, err
+					}
+				} else if statErr != nil && !sandbox.IsRemoteNotFound(statErr) && !errors.Is(statErr, os.ErrNotExist) {
+					return nil, statErr
+				}
+			} else if !errors.Is(err, sandbox.ErrNoLiveSessionSandbox) && !errors.Is(err, sandbox.ErrSandboxPaused) {
+				return nil, err
+			}
+		}
 		ctx = collaboration.WithBinding(ctx, nil)
 	} else if active != sid || parent != "" {
 		return nil, ErrWorkspaceUnavailable
@@ -246,6 +274,9 @@ func (w *webWorkspaceTools) ListSessionFiles(ctx context.Context, sid, dir strin
 		return nil, err
 	}
 	if !local {
+		if err := w.requireRunning(call); err != nil {
+			return nil, err
+		}
 		return w.SessionFileStore.ListSessionFiles(call, sid, dir)
 	}
 	items, err := w.ws.ListFiles(call, w.ws.scope, path.Join(projectRoot, rel))
@@ -287,6 +318,9 @@ func (w *webWorkspaceTools) StatSessionFileWithDigest(ctx context.Context, sid, 
 		return nil, "", nil, err
 	}
 	if !local {
+		if err := w.requireRunning(call); err != nil {
+			return nil, "", nil, err
+		}
 		stat, err = w.SessionFileStore.StatSessionFile(call, sid, file)
 		return stat, "", nil, err
 	}
@@ -315,6 +349,9 @@ func (w *webWorkspaceTools) ReadSessionFile(ctx context.Context, sid, file strin
 		return nil, err
 	}
 	if !local {
+		if err := w.requireRunning(call); err != nil {
+			return nil, err
+		}
 		return w.SessionFileStore.ReadSessionFile(call, sid, file)
 	}
 	rev, _ := ctx.Value(webRevisionKey{}).(string)
@@ -356,6 +393,7 @@ type webLiveSession struct {
 	base       *WorkspaceManifest
 	lookup     map[string]string
 	unresolved map[string]string
+	recoveryID string
 	unsaved    bool
 	retry      bool
 	owned      bool
@@ -411,7 +449,7 @@ func (w *webWorkspaceTools) join(ctx context.Context, l *webLiveSession, hydrate
 			if head != nil {
 				for _, f := range head.Files {
 					base, _ := projectFile(l.base, f.Path)
-					if base.SHA256 == f.SHA256 {
+					if base.SHA256 == f.SHA256 && (l.lookup == nil || l.lookup[f.Path] == f.SHA256) {
 						continue
 					}
 					current, err := w.liveDigest(ctx, w.layout.Root+"/"+f.Path)
@@ -875,19 +913,116 @@ func (w *webWorkspaceTools) syncBack(ctx context.Context, l *webLiveSession) err
 	return err
 }
 
+const terminalRecoveryActivityKind = "sandbox_terminal_recovery"
+
+func (w *webWorkspaceTools) requireRunning(ctx context.Context) error {
+	if check, ok := w.mgr.(interface {
+		RequireRunningSessionSandbox(context.Context, string) error
+	}); ok {
+		err := check.RequireRunningSessionSandbox(ctx, w.sid)
+		if errors.Is(err, sandbox.ErrSandboxStopped) {
+			return errors.Join(sandbox.ErrSandboxPaused, err)
+		}
+		return err
+	}
+	return nil
+}
+
+func (w *webWorkspaceTools) adoptRecovery(l *webLiveSession, id string) {
+	l.recoveryID = id
+	l.unsaved = true
+	l.scope = w.ws.scope
+	l.base = nil
+	l.lookup = nil
+	if id != "unsaved_web" {
+		l.binding = strings.TrimPrefix(id, "unsaved_")
+	}
+}
+
+func (w *webWorkspaceTools) clearRecovery(ctx context.Context, l *webLiveSession) error {
+	if l.recoveryID != "" && w.activity != nil {
+		if err := w.activity.Remove(ctx, w.sessionRef(), l.recoveryID); err != nil {
+			return err
+		}
+	}
+	l.recoveryID = ""
+	return nil
+}
+
+func (w *webWorkspaceTools) protectRecovery(ctx context.Context, l *webLiveSession) error {
+	if w.activity == nil {
+		return nil
+	}
+	if l.recoveryID == "" {
+		if bound, ok := w.mgr.(webBinding); ok && l.binding == "" {
+			l.binding, _ = bound.BoundSandboxID(ctx, w.sid)
+		}
+		l.recoveryID = "unsaved_web"
+		if l.binding != "" {
+			l.recoveryID = "unsaved_" + l.binding
+		}
+	}
+	return w.activity.Add(ctx, w.sessionRef(), interfaces.BackgroundActivity{ID: l.recoveryID, Kind: terminalRecoveryActivityKind, StartedAt: time.Now().UTC()}, 30*time.Minute, 0)
+}
+
+// A paused machine still owns its edits. Never infer loss from a transient
+// provider error or treat a replacement as the old recovery tree.
+func (w *webWorkspaceTools) clearLostUnsaved(ctx context.Context, l *webLiveSession) bool {
+	if !l.unsaved || l.active != 0 {
+		return false
+	}
+	running := w.requireRunning(ctx)
+	if running != nil && !errors.Is(running, sandbox.ErrNoLiveSessionSandbox) {
+		return false
+	}
+	lost := errors.Is(running, sandbox.ErrNoLiveSessionSandbox)
+	if bound, ok := w.mgr.(webBinding); ok && l.binding != "" {
+		id, found := bound.BoundSandboxID(ctx, w.sid)
+		lost = lost || !found || id != l.binding
+	}
+	if !lost {
+		return false
+	}
+	if err := w.clearRecovery(ctx, l); err != nil {
+		logger.Warnf(ctx, "[workspace] cannot clear recovery activity: %v", err)
+		return false
+	}
+	logger.Warnf(ctx, "[workspace] provider reclaimed retained sandbox; unsaved changes cannot be recovered")
+	l.unsaved, l.owned, l.binding = false, false, ""
+	l.base, l.lookup, l.unresolved = nil, nil, nil
+	return true
+}
+
 func (w *webWorkspaceTools) begin(ctx context.Context) error {
 	l := lockWebSession(w.sid)
 	defer l.release(w.sid)
 	if w.ws == nil {
 		return ErrWorkspaceUnavailable
 	}
+	if l.active == 0 && l.unsaved {
+		if !w.clearLostUnsaved(ctx, l) {
+			if err := w.requireRunning(ctx); err != nil {
+				return err
+			}
+		}
+	}
 	if l.active == 0 && w.activity != nil {
 		items, err := w.activity.List(ctx, w.sessionRef())
 		if err != nil {
 			return err
 		}
-		// A foreign terminal or background job has an unknown base.
-		if len(items) > 0 {
+		// Recovery may belong to a different replica. Only discard its
+		// lease if the provider confirms that the original binding is gone.
+		for _, item := range items {
+			if item.Kind == terminalRecoveryActivityKind && !l.unsaved {
+				// Merely observing another replica's recovery must not pin
+				// local refs after that replica successfully saves.
+				remote := &webLiveSession{}
+				w.adoptRecovery(remote, item.ID)
+				if w.clearLostUnsaved(ctx, remote) {
+					continue
+				}
+			}
 			return ErrWorkspaceConflict
 		}
 	}
@@ -901,6 +1036,10 @@ func (w *webWorkspaceTools) finish(ctx context.Context, err error) error {
 func (w *webWorkspaceTools) finishTerminal(ctx context.Context, denied error, lease *terminalPresence) error {
 	l := lockWebSession(w.sid)
 	defer l.release(w.sid)
+	return w.finishLocked(ctx, l, denied, lease)
+}
+
+func (w *webWorkspaceTools) finishLocked(ctx context.Context, l *webLiveSession, denied error, lease *terminalPresence) error {
 	l.active--
 	var syncErr error
 	if denied == nil {
@@ -912,10 +1051,23 @@ func (w *webWorkspaceTools) finishTerminal(ctx context.Context, denied error, le
 	// Ownership controls reclamation only. A chat-created tree needs the
 	// same recovery protection on storage failures and uncertain authority.
 	l.unsaved = syncErr != nil || (denied != nil && !errors.Is(denied, ErrTerminalAuthDenied))
-	if !l.unsaved {
+	// Hand off the lease without a gap. Registry cleanup must outlive
+	// cancellation of a tool or the closing request.
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	var recoveryErr error
+	if l.unsaved {
+		recoveryErr = w.protectRecovery(cleanup, l)
+		if recoveryErr != nil && lease != nil {
+			// Leave the original lease to expire instead of releasing early.
+			close(lease.stop)
+			return errors.Join(denied, syncErr, recoveryErr)
+		}
+	} else {
 		l.unresolved = nil
+		recoveryErr = w.clearRecovery(cleanup, l)
 	}
-	err := errors.Join(denied, syncErr, lease.release(ctx))
+	err := errors.Join(denied, syncErr, recoveryErr, lease.release(cleanup))
 	if l.active == 0 && l.owned && !l.unsaved {
 		return errors.Join(err, w.reclaim(ctx, l))
 	}
@@ -973,9 +1125,49 @@ func (s webJobSubmitter) SubmitShellJob(ctx context.Context, ref interfaces.Sess
 	if err = s.web.begin(call); err != nil {
 		return tools.ShellJobSubmission{}, err
 	}
-	sub, err := s.webShellJobs.SubmitShellJob(call, ref, req)
-	if err != nil || !sub.Background {
-		return sub, errors.Join(err, s.web.finish(call, err))
+	holder, hooked := s.webShellJobs.(interface {
+		HoldWorkspaceSync(context.Context, interfaces.SessionRef, string, func(context.Context, string) error)
+	})
+	var once sync.Once
+	var syncErr error
+	settle := func(_ context.Context, state string) error {
+		once.Do(func() {
+			syncCtx, cancel := context.WithTimeout(context.WithoutCancel(call), time.Minute)
+			defer cancel()
+			var interrupted error
+			if state != interfaces.WorkStateSucceeded && state != interfaces.WorkStateFailed {
+				interrupted = errors.New("workspace: interrupted background job")
+			}
+			syncErr = s.web.finish(syncCtx, interrupted)
+		})
+		return syncErr
+	}
+	submitCtx := call
+	if hooked {
+		submitCtx = context.WithValue(call, workspaceSyncKey{}, settle)
+	}
+	sub, err := s.webShellJobs.SubmitShellJob(submitCtx, ref, req)
+	if err != nil {
+		state := interfaces.WorkStateFailed
+		if call.Err() != nil {
+			state = interfaces.WorkStateLost
+		}
+		return sub, errors.Join(err, settle(call, state))
+	}
+	if !sub.Background {
+		if jobs, ok := s.webShellJobs.(*ShellJobService); ok {
+			jobs.applyWorkspaceSync(call, ref, sub.Result.ID, &sub.Result)
+		}
+		return sub, settle(call, sub.Result.State)
+	}
+	if hooked {
+		holder.HoldWorkspaceSync(call, ref, sub.Result.ID, settle)
+		if sub.Result.Terminal {
+			if jobs, ok := s.webShellJobs.(*ShellJobService); ok {
+				jobs.applyWorkspaceSync(call, ref, sub.Result.ID, &sub.Result)
+			}
+		}
+		return sub, nil
 	}
 	go s.wait(context.WithoutCancel(call), ref, sub.Result.ID)
 	return sub, nil

@@ -14,6 +14,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 type stubShellRunner struct {
@@ -409,4 +410,26 @@ func TestCompletionTextOnlyPlanKeepsCheckpointAndClearsParentFiles(t *testing.T)
 	require.Equal(t, types.ResponseTypeComplete, final.Type)
 	require.Equal(t, messages.saved.Content, final.Data["final_content"])
 	require.Equal(t, []map[string]interface{}{}, final.Data["artifacts"])
+}
+
+type checkpointStorageProbe struct {
+	interfaces.StorageBackendResolver
+	calls int
+}
+
+func (p *checkpointStorageProbe) ResolveFileService(context.Context, *types.Tenant, string, string, string) (interfaces.FileService, string, error) {
+	p.calls++
+	return nil, "", errors.New("storage offline")
+}
+
+func TestWorkspaceCheckpointCompletionWithoutBinding(t *testing.T) {
+	runner := &stubShellRunner{}
+	h, msg := newCheckpointHandler(t, runner, stubSandboxIDLookup{})
+	h.ctx = types.WithPrincipal(context.WithValue(h.ctx, types.TenantIDContextKey, uint64(1)), types.Principal{Type: types.PrincipalWebUser, ID: "owner"})
+	probe := &checkpointStorageProbe{}
+	h.checkpointer.WithWorkspace(&gorm.DB{}, nil, probe, nil)
+	h.collectCompletedArtifacts(msg, event.AgentCompleteData{NoFiles: true}, nil)
+	require.Equal(t, 1, probe.calls)
+	require.Zero(t, runner.calls)
+	require.Nil(t, msg.SandboxCheckpoint)
 }

@@ -36,6 +36,10 @@ type webTestPTY struct{ sandbox.RemoteTerminalSession }
 func (*webTestPTY) Close() error                                                 { return nil }
 func (m *webTestManager) SessionTerminalManager() sandbox.SessionTerminalManager { return m }
 func (m *webTestManager) RequireRunningSessionSandbox(context.Context, string) error {
+	m.probes++
+	if m.probeErr != nil {
+		return m.probeErr
+	}
 	if !m.running {
 		return sandbox.ErrNoLiveSessionSandbox
 	}
@@ -177,8 +181,14 @@ func TestSandboxTerminalStaleReconnectConflict(t *testing.T) {
 		require.Equal(t, "B", string(body))
 		retry, err := svc.OpenSessionTerminal(ctx, webSID, sandbox.RemoteTerminalOptions{})
 		require.NoError(t, err)
-		m.files[file] = "B"
+		require.ErrorIs(t, retry.OnClose(ctx), sandbox.ErrSandboxFileConflict)
+		retry, err = svc.OpenSessionTerminal(ctx, webSID, sandbox.RemoteTerminalOptions{})
+		require.NoError(t, err)
+		m.files[file] = "D"
 		require.NoError(t, retry.OnClose(ctx))
+		data, err := w.ReadSessionFile(ctx, webSID, file)
+		require.NoError(t, err)
+		require.Equal(t, "D", string(data))
 	}
 }
 
@@ -387,4 +397,75 @@ func TestSandboxTerminalActorLookupTimeout(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, retry.OnClose(ctx))
 	require.Equal(t, 1, m.stops)
+}
+
+func TestSandboxTerminalLostRecovery(t *testing.T) {
+	for _, terminal := range []bool{true, false} {
+		ctx, s, m, w := webToolsFixture(t)
+		registry := background.NewMemoryActivityRegistry(nil)
+		w.activity = registry
+		svc := NewSandboxTerminalService(s.sandboxPinner, m, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil, registry)
+		const file = "/workspace/a.md"
+		require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("saved")))
+		term, err := svc.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{})
+		require.NoError(t, err)
+		m.files[file] = "unsaved"
+		term.Reauthorize = func(context.Context) error { return context.DeadlineExceeded }
+		require.Error(t, term.OnClose(ctx))
+		for _, reason := range []error{sandbox.ErrSandboxPaused, context.DeadlineExceeded} {
+			m.probeErr = reason
+			require.ErrorIs(t, w.begin(ctx), reason)
+			items, err := registry.List(ctx, w.sessionRef())
+			require.NoError(t, err)
+			require.Len(t, items, 1)
+			require.Equal(t, terminalRecoveryActivityKind, items[0].Kind)
+		}
+		m.probeErr = nil
+		m.running = false
+		clear(m.files)
+		if terminal {
+			fresh, err := svc.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{})
+			require.NoError(t, err)
+			require.Equal(t, "saved", m.files[file])
+			require.NoError(t, fresh.OnClose(ctx))
+		} else {
+			_, err := w.ExecShellCommand(ctx, webSID, "true", "", time.Minute, nil)
+			require.NoError(t, err)
+			require.Equal(t, "saved", m.files[file])
+		}
+		items, err := registry.List(ctx, w.sessionRef())
+		require.NoError(t, err)
+		require.Empty(t, items)
+	}
+}
+
+func TestSandboxTerminalReplicaRecovery(t *testing.T) {
+	ctx, s, m, w := webToolsFixture(t)
+	registry := background.NewMemoryActivityRegistry(nil)
+	svc := NewSandboxTerminalService(s.sandboxPinner, m, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil, registry)
+	a, err := svc.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{})
+	require.NoError(t, err)
+	// Replica B has separate local refs and shares only the registry and backend.
+	b := svc.workspace.tools(ctx, webSID, m)
+	local := &webLiveSession{}
+	require.NoError(t, b.join(ctx, local, false))
+	lease, err := b.registerTerminal(ctx)
+	require.NoError(t, err)
+	require.NoError(t, a.OnClose(ctx))
+	const file = "/workspace/notes.md"
+	m.files[file] = "unsaved"
+	require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("chat")))
+	require.ErrorIs(t, b.finishLocked(ctx, local, nil, lease), sandbox.ErrSandboxFileConflict)
+	items, err := registry.List(ctx, b.sessionRef())
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Equal(t, terminalRecoveryActivityKind, items[0].Kind)
+	w.activity = registry
+	require.ErrorIs(t, w.begin(ctx), ErrWorkspaceConflict)
+	require.ErrorIs(t, (&SessionRewindService{activity: registry}).rejectIfBackgroundActive(ctx, &types.Session{ID: webSID, TenantID: 7}), ErrRewindSourceBusy)
+	require.Never(t, func() bool { l := lockWebSession(webSID); defer l.release(webSID); return m.stops != 0 }, 2200*time.Millisecond, 100*time.Millisecond)
+	require.NoError(t, b.join(ctx, local, false))
+	m.files[file] = "merged"
+	require.NoError(t, b.finishLocked(ctx, local, nil, nil))
+	require.Eventually(t, func() bool { l := lockWebSession(webSID); defer l.release(webSID); return m.stops == 1 }, 5*time.Second, 100*time.Millisecond)
 }

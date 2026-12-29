@@ -175,13 +175,16 @@ func (s *SandboxTerminalService) EnsureSessionTerminal(
 	provision SandboxPin,
 	opts sandbox.RemoteTerminalOptions, resolvedAgent ...string,
 ) (*SessionTerminal, error) {
-	if len(resolvedAgent) > 0 && resolvedAgent[0] != "" && !provision.IsZero() {
-		pin := provision
+	mgr, existingPin, err := s.resolveSessionManager(ctx, sessionID)
+	pin := provision
+	if err == nil {
+		pin = existingPin
+	}
+	if len(resolvedAgent) > 0 && resolvedAgent[0] != "" && !pin.IsZero() {
 		pin.TenantID = pin.TenantOr(webOwner(ctx))
 		ctx = withWebWorkspaceTurn(ctx, webTurnIdentity{SessionID: sessionID, AgentID: resolvedAgent[0], Pin: pin})
 	}
 	opts.AllowResume = true
-	mgr, _, err := s.resolveSessionManager(ctx, sessionID)
 	if err == nil {
 		if web := s.workspace.tools(ctx, sessionID, mgr); web != nil {
 			return s.workspaceTerminal(ctx, web, opts)
@@ -334,13 +337,22 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 	}
 	// A different replica may already have a PTY on this tree. Attach to
 	// its live bytes without rehydrating over uncommitted edits.
+	if l.active == 0 && l.unsaved {
+		w.clearLostUnsaved(ctx, l)
+	}
 	hydrate := opts.AllowResume && !l.unsaved
 	if l.active == 0 && w.activity != nil {
 		items, lookupErr := w.activity.List(ctx, w.sessionRef())
 		if lookupErr != nil {
 			return nil, lookupErr
 		}
-		if len(items) > 0 {
+		for _, item := range items {
+			if item.Kind == terminalRecoveryActivityKind && !l.unsaved {
+				w.adoptRecovery(l, item.ID)
+				if w.clearLostUnsaved(ctx, l) {
+					continue
+				}
+			}
 			hydrate = false
 		}
 	}
@@ -368,6 +380,9 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 				l.binding, _ = m.BoundSandboxID(ctx, w.sid)
 			}
 		}
+	}
+	if bound, ok := w.mgr.(webBinding); ok && l.binding == "" {
+		l.binding, _ = bound.BoundSandboxID(ctx, w.sid)
 	}
 	err = w.join(ctx, l, hydrate)
 	var lease *terminalPresence

@@ -841,3 +841,53 @@ func (s *SessionWorkspaceService) write(ctx context.Context, head *WorkspaceMani
 	}
 	return turn.SaveWithSourceDeps(ctx, []WorkspaceDeltaWithDeps{{WorkspaceDelta: delta, SourceDeps: deps}})
 }
+
+// RestoreRevision appends a new immutable head using an authorized snapshot.
+// An empty target denotes the state before the first persistent file.
+func (s *SessionWorkspaceService) RestoreRevision(ctx context.Context, scope WorkspaceScope, target string) (*WorkspaceManifest, error) {
+	if scope.Channel != "web" || s.check(ctx, scope) != nil {
+		return nil, ErrWorkspaceUnavailable
+	}
+	ctx = webOwnerContext(ctx)
+	s.writes.Lock()
+	defer s.writes.Unlock()
+	head, err := s.manifest(ctx, scope, "")
+	if err != nil {
+		return nil, err
+	}
+	if target == "" && (head == nil || len(head.Files) == 0) {
+		return head, nil
+	}
+	if head == nil {
+		return nil, ErrWorkspaceUnavailable
+	}
+	commit := WorkspaceCommit{OperationID: uuid.NewString(), TurnID: uuid.NewString(), Creator: scope.Subject, ExpectedRevision: head.RevisionID, EmptyReset: target == ""}
+	if target != "" {
+		var snapshot *WorkspaceManifest
+		err = s.store.within(ctx, scope, "prepare", func(tx *gorm.DB, h workspaceHead) error {
+			if h.CurrentID != head.RevisionID {
+				return ErrWorkspaceConflict
+			}
+			var loadErr error
+			snapshot, loadErr = s.store.load(ctx, tx, scope, h, target, "restore")
+			return loadErr
+		})
+		if err != nil {
+			return nil, err
+		}
+		if target == head.RevisionID {
+			return head, nil
+		}
+		if len(snapshot.Files) == 0 {
+			commit.EmptyReset = true
+		} else {
+			commit.BaseRevision = target
+			commit.Files = snapshot.Files
+			commit.Runtime = snapshot.Runtime
+		}
+	}
+	if err := s.check(ctx, scope); err != nil {
+		return nil, err
+	}
+	return s.store.Commit(ctx, scope, commit)
+}

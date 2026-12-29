@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -103,12 +104,13 @@ type ShellJobService struct {
 	remoteExec        remoteExecFunc
 	boundSandbox      boundSandboxFunc
 	// listFiles overrides output-directory listing in tests.
-	listFiles    func(context.Context, string, string) ([]sandbox.RemoteDirEntry, error)
-	skillCapture skillEnvCaptures
-	replica      string
-	swept        sync.Mutex
-	mu           sync.Mutex
-	cursors      map[string]shellJobCursor // key: tenant\0session\0run\0work
+	listFiles     func(context.Context, string, string) ([]sandbox.RemoteDirEntry, error)
+	skillCapture  skillEnvCaptures
+	workspaceSync sync.Map // pendingSkillCapture -> *workspaceJobHook
+	replica       string
+	swept         sync.Mutex
+	mu            sync.Mutex
+	cursors       map[string]shellJobCursor // key: tenant\0session\0run\0work
 }
 
 type shellJobCursor struct {
@@ -295,6 +297,13 @@ func (s *ShellJobService) submitRemoteShellJob(ctx context.Context, ref interfac
 			err = errShellJobIDTaken
 			continue
 		}
+		// Install before the index exposes this job to a sweeper or waiter.
+		if run, ok := ctx.Value(workspaceSyncKey{}).(func(context.Context, string) error); ok {
+			if err := s.index.RecordOutcome(ctx, ref, "workspace:"+jobID, "pending"); err != nil {
+				return tools.ShellJobSubmission{}, err
+			}
+			s.HoldWorkspaceSync(ctx, ref, jobID, run)
+		}
 		meta = sandbox.ShellJobMeta{
 			ID: jobID, TenantID: ref.TenantID, SandboxTenantID: ref.TenantID,
 			SessionID: ref.SessionID, Command: req.MaskedCommand(),
@@ -452,6 +461,9 @@ func (s *ShellJobService) submitRemoteShellJob(ctx context.Context, ref interfac
 		beginSpan.Finish(map[string]interface{}{
 			"finished": finished != nil, "degraded": degraded, "unparsed": unparsed,
 		}, nil, err)
+		if err != nil {
+			s.workspaceSync.Delete(pendingSkillCapture{ref, jobID})
+		}
 		if errors.Is(err, errShellJobIDTaken) {
 			continue
 		}
@@ -692,6 +704,11 @@ func (s *ShellJobService) Status(ctx context.Context, ref interfaces.SessionRef,
 			out[i].ID = ids[i]
 		}
 		s.noteReadCursor(ref, opts.RunID, ids[i], snap)
+	}
+	for i := range out {
+		if out[i].Terminal {
+			s.applyWorkspaceSync(ctx, ref, ids[i], &out[i])
+		}
 	}
 	return out, nil
 }
@@ -1173,6 +1190,21 @@ func (s *ShellJobService) settleCapturedOutcomes(ctx context.Context) {
 	if s.index == nil {
 		return
 	}
+	s.workspaceSync.Range(func(key, value any) bool {
+		item := key.(pendingSkillCapture)
+		if !value.(*workspaceJobHook).done.Load() {
+			state, ok, err := s.index.Outcome(ctx, item.ref, "workspace-request:"+item.id)
+			if err == nil && !ok {
+				state, ok, err = s.index.Outcome(ctx, item.ref, item.id)
+			}
+			if err == nil && ok {
+				if err := s.settleWorkspaceSync(ctx, item.ref, item.id, state); err != nil {
+					logger.Warnf(ctx, "[ShellJob] workspace sync failed: %v", err)
+				}
+			}
+		}
+		return true
+	})
 	for _, item := range s.skillCapture.pending() {
 		state, ok, err := s.index.Outcome(ctx, item.ref, item.id)
 		if err != nil {
@@ -1230,7 +1262,16 @@ func (s *ShellJobService) stopOrphanedJob(ctx context.Context, ref interfaces.Se
 func (s *ShellJobService) finishTerminal(ctx context.Context, ref interfaces.SessionRef,
 	entry ShellJobIndexEntry, snap sandbox.ShellJobSnapshot,
 ) {
-	s.skillCapture.settle(ctx, ref, entry.WorkID, snap.Status.State)
+	result := s.applyOutputFiles(ctx, ref, ShellJobResult(snap, false), snap.Meta)
+	if result.ID == "" {
+		result.ID = entry.WorkID
+	}
+	syncFailed := s.applyWorkspaceSync(ctx, ref, entry.WorkID, &result)
+	if !result.Terminal {
+		s.renewRunning(ctx, ref, entry.WorkID, snap)
+		return
+	}
+	s.skillCapture.settle(ctx, ref, entry.WorkID, result.State)
 	claimed, err := s.index.ClaimWork(ctx, ref, entry.WorkID)
 	if err != nil {
 		logger.Warnf(ctx, "[ShellJob] claim terminal id=%s: %v", entry.WorkID, err)
@@ -1239,12 +1280,12 @@ func (s *ShellJobService) finishTerminal(ctx context.Context, ref interfaces.Ses
 	if !claimed {
 		return
 	}
-	s.recordShellJobOutcome(ctx, ref, entry.WorkID, snap.Status.State)
-	result := s.applyOutputFiles(ctx, ref, ShellJobResult(snap, false), snap.Meta)
-	if result.ID == "" {
-		result.ID = entry.WorkID
+	s.recordShellJobOutcome(ctx, ref, entry.WorkID, result.State)
+	notice := shellJobNotice(entry.WorkID, snap, result.State, result.OutputFiles)
+	if syncFailed {
+		notice.Text += " " + workspaceSyncFailure
 	}
-	if err := s.lifecycle.Finish(ctx, ref, shellJobNotice(entry.WorkID, snap, result.State, result.OutputFiles), result,
+	if err := s.lifecycle.Finish(ctx, ref, notice, result,
 		snap.Meta.ParentMessageID); err != nil {
 		logger.Warnf(ctx, "[ShellJob] finish id=%s: %v", entry.WorkID, err)
 		if rqErr := s.index.Requeue(ctx, entry); rqErr != nil {
@@ -1256,6 +1297,12 @@ func (s *ShellJobService) finishTerminal(ctx context.Context, ref interfaces.Ses
 func (s *ShellJobService) finishLost(ctx context.Context, ref interfaces.SessionRef,
 	entry ShellJobIndexEntry, reason, parentMessageID string,
 ) {
+	if err := s.settleWorkspaceSync(ctx, ref, entry.WorkID, interfaces.WorkStateLost); err != nil {
+		if errors.Is(err, errWorkspaceSyncPending) {
+			return
+		}
+		logger.Warnf(ctx, "[ShellJob] lost job workspace retained: %v", err)
+	}
 	s.skillCapture.drop(ref, entry.WorkID)
 	claimed, err := s.index.ClaimWork(ctx, ref, entry.WorkID)
 	if err != nil {
@@ -1323,6 +1370,9 @@ func (s *ShellJobService) OnStop(context.Context, interfaces.SessionRef) error {
 // OnDelete stops detached jobs before the session's shared-machine workspace
 // or pin disappears. Failed cancellation leaves tracking intact and aborts deletion.
 func (s *ShellJobService) OnDelete(ctx context.Context, ref interfaces.SessionRef) error {
+	if s.index == nil {
+		s.dropWorkspaceSession(ctx, ref)
+	}
 	if s.local != nil && s.onHostSession(ctx, ref) {
 		return s.local.OnDelete(ctx, ref)
 	}
@@ -1355,6 +1405,7 @@ func (s *ShellJobService) OnDelete(ctx context.Context, ref interfaces.SessionRe
 		if err := s.index.DeleteSessionCursors(ctx, ref); err != nil {
 			return err
 		}
+		s.dropWorkspaceSession(ctx, ref)
 		s.skillCapture.dropSession(ref)
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -1914,3 +1965,111 @@ func hostname() string {
 func osGetpid() int { return os.Getpid() }
 
 func ptrTime(t time.Time) *time.Time { return &t }
+
+type (
+	workspaceSyncKey struct{}
+	workspaceJobHook struct {
+		once sync.Once
+		run  func(context.Context, string) error
+		err  error
+		done atomic.Bool
+	}
+)
+
+var errWorkspaceSyncPending = errors.New("workspace sync pending on submitting replica")
+
+const (
+	workspaceSyncFailure        = "Workspace sync failed; changes were not saved."
+	workspaceSyncHandoffTimeout = 90 * time.Second
+)
+
+// HoldWorkspaceSync binds publication to the job's terminal transition. No
+// identity, closure or filesystem content is serialized to the job index.
+func (s *ShellJobService) HoldWorkspaceSync(_ context.Context, ref interfaces.SessionRef, id string, run func(context.Context, string) error) {
+	if run == nil || id == "" {
+		return
+	}
+	s.workspaceSync.LoadOrStore(pendingSkillCapture{ref, id}, &workspaceJobHook{run: run})
+}
+
+func (s *ShellJobService) settleWorkspaceSync(ctx context.Context, ref interfaces.SessionRef, id, state string) error {
+	key := pendingSkillCapture{ref, id}
+	v, ok := s.workspaceSync.Load(key)
+	if !ok {
+		// Only the submitting process holds the authorized callback. A different
+		// sweeper signals the terminal state but must not publish success first.
+		if s.index == nil {
+			return nil
+		}
+		outcome, _, err := s.index.Outcome(ctx, ref, "workspace:"+id)
+		if err != nil {
+			return errWorkspaceSyncPending
+		}
+		switch outcome {
+		case "pending":
+			if sinceRaw, hasSince, sinceErr := s.index.Outcome(ctx, ref, "workspace-since:"+id); sinceErr == nil && hasSince {
+				if ts, parseErr := strconv.ParseInt(sinceRaw, 10, 64); parseErr == nil && time.Since(time.Unix(ts, 0)) > workspaceSyncHandoffTimeout {
+					s.recordShellJobOutcome(ctx, ref, "workspace:"+id, "failed")
+					return errors.New("workspace sync failed: submitting replica unavailable")
+				}
+			} else if sinceErr == nil {
+				s.recordShellJobOutcome(ctx, ref, "workspace-since:"+id, strconv.FormatInt(time.Now().UTC().Unix(), 10))
+			}
+			s.recordShellJobOutcome(ctx, ref, "workspace-request:"+id, state)
+			return errWorkspaceSyncPending
+		case "failed":
+			return errors.New("workspace sync failed")
+		}
+		return nil
+	}
+	hook := v.(*workspaceJobHook)
+	hook.once.Do(func() {
+		hook.err = hook.run(ctx, state)
+		if s.index != nil {
+			outcome := "saved"
+			if hook.err != nil {
+				outcome = "failed"
+			}
+			s.recordShellJobOutcome(ctx, ref, "workspace:"+id, outcome)
+		}
+		hook.run = nil
+		hook.done.Store(true)
+		// Waiters and repeated sweeps must observe the same terminal error.
+		time.AfterFunc(interfaces.NoticeRetention, func() { s.workspaceSync.CompareAndDelete(key, hook) })
+	})
+	return hook.err
+}
+
+func (s *ShellJobService) applyWorkspaceSync(ctx context.Context, ref interfaces.SessionRef, id string, result *interfaces.WorkResult) bool {
+	err := s.settleWorkspaceSync(ctx, ref, id, result.State)
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, errWorkspaceSyncPending) {
+		*result = interfaces.WorkResult{ID: id, State: interfaces.WorkStateRunning, Title: result.Title}
+		return false
+	}
+	if result.State == interfaces.WorkStateLost || result.State == interfaces.WorkStateCancelled {
+		return false
+	}
+	result.State = interfaces.WorkStateFailed
+	if p, ok := result.Payload.(ShellJobPayload); ok {
+		p.State = result.State
+		p.Stderr = strings.TrimSpace(p.Stderr + "\n" + workspaceSyncFailure)
+		result.Payload = p
+	}
+	return true
+}
+
+func (s *ShellJobService) dropWorkspaceSession(ctx context.Context, ref interfaces.SessionRef) {
+	s.workspaceSync.Range(func(key, value any) bool {
+		item := key.(pendingSkillCapture)
+		if item.ref == ref {
+			if err := s.settleWorkspaceSync(ctx, ref, item.id, interfaces.WorkStateCancelled); err != nil {
+				logger.Warnf(ctx, "[ShellJob] cancelled workspace: %v", err)
+			}
+			s.workspaceSync.CompareAndDelete(key, value)
+		}
+		return true
+	})
+}

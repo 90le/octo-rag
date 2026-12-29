@@ -212,6 +212,8 @@ func (s *AgentCollaboration) prune(ctx context.Context) error {
 }
 
 type delegatedConfig struct {
+	ParentAgentID string                     `json:"parent_agent_id,omitempty"`
+	ParentPin     SandboxPin                 `json:"parent_pin,omitempty"`
 	SharedSandbox bool                       `json:"shared_sandbox,omitempty"`
 	Agent         types.CustomAgent          `json:"agent"`
 	Access        types.AssistantAccessLevel `json:"access"`
@@ -226,7 +228,33 @@ type delegatedConfig struct {
 	Limits          *delegatedLimits      `json:"limits,omitempty"`
 }
 
+func (d *delegatedConfig) delegatingParentAgentID() string {
+	if d == nil {
+		return ""
+	}
+	if d.ParentAgentID != "" {
+		return d.ParentAgentID
+	}
+	if d.Limits != nil && d.Limits.ParentAgentID != "" {
+		return d.Limits.ParentAgentID
+	}
+	if d.Inherited != nil {
+		return d.Agent.ID
+	}
+	return ""
+}
+
 func (d *delegatedConfig) captureExecution(ctx context.Context) {
+	if source, ok := childSourceFromContext(ctx); ok && source.Agent != nil && !types.IsIMSandboxTurn(ctx) {
+		d.ParentAgentID = source.Agent.ID
+		d.ParentPin = source.Pin
+		if turn, ok := ctx.Value(webTurnKey{}).(webTurnIdentity); ok && turn.AgentID == d.ParentAgentID && d.ParentPin.IsZero() {
+			d.ParentPin = turn.Pin
+		}
+		if d.ParentPin.IsZero() && source.SandboxConfigID != "" {
+			d.ParentPin = SandboxPin{ConfigID: source.SandboxConfigID, TenantID: source.Agent.TenantID}
+		}
+	}
 	d.SharedSandbox = !agentSandboxBlocked(ctx) && !delegationVeto(ctx, prohibitDelegatedSandbox)
 	d.ActingVia = types.ActingViaFromContext(ctx)
 	d.Mode = types.RunModeAttended

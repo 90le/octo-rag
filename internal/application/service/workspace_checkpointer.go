@@ -11,7 +11,7 @@
 // Contract:
 //   - Never returns an error. A failed checkpoint yields nil, the message
 //     simply carries no checkpoint, and that fork point degrades.
-//   - Never lazy-creates a sandbox: an empty sandboxID short-circuits.
+//   - Never provisions a sandbox. An empty ID skips only the Git checkpoint.
 //   - Idempotent inside the sandbox: the script initialises the repository
 //     only when absent, so pause/resume and sandbox rebuilds self-heal.
 package service
@@ -23,10 +23,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/application/access"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"gorm.io/gorm"
 )
 
 // SandboxShellRunner is the narrow subset of sandbox behaviour the
@@ -53,13 +55,12 @@ var gitSHAPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // WorkspaceCheckpointer commits /workspace after each agent turn.
 type WorkspaceCheckpointer struct {
-	runner   SandboxShellRunner
-	activity interfaces.ActivityRegistry
+	workspace *webWorkspaceDeps
+	runner    SandboxShellRunner
+	activity  interfaces.ActivityRegistry
 }
 
-// NewWorkspaceCheckpointer wires a checkpointer. A nil runner yields a
-// checkpointer that degrades to "no checkpoint", matching the graceful
-// degradation contract used by ArtifactCollector.
+// NewWorkspaceCheckpointer wires optional Git checkpoint execution.
 func NewWorkspaceCheckpointer(runner SandboxShellRunner) *WorkspaceCheckpointer {
 	return &WorkspaceCheckpointer{runner: runner}
 }
@@ -121,10 +122,57 @@ func checkpointScript(workspace, gitDir, messageID string) string {
 	}, messageID)
 }
 
-// Checkpoint commits /workspace and returns the resulting checkpoint, or nil
-// when anything at all went wrong. It never returns an error by design: the
-// caller runs on the turn-completion path and must not be blocked here.
-func (c *WorkspaceCheckpointer) Checkpoint(
+// WithWorkspace includes the authorized persistent head without starting a container.
+func (c *WorkspaceCheckpointer) WithWorkspace(db *gorm.DB, files interfaces.FileService, resolver interfaces.StorageBackendResolver, shares access.SharedAgentFileLookup) *WorkspaceCheckpointer {
+	c.workspace = &webWorkspaceDeps{db: db, files: files, resolver: resolver, shares: shares}
+	return c
+}
+
+// Checkpoint captures the Git and persistent snapshots independently.
+func (c *WorkspaceCheckpointer) Checkpoint(ctx context.Context, sessionID, sandboxID, messageID string) *types.SandboxCheckpoint {
+	if c == nil || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(messageID) == "" {
+		return nil
+	}
+	cp := c.gitCheckpoint(ctx, sessionID, sandboxID, messageID)
+	d := c.workspace
+	if d == nil || !types.HasDirectWebPrincipal(ctx) || types.IsIMSandboxTurn(ctx) {
+		return cp
+	}
+	ctx = WithSessionWorkspaceShares(types.WithSessionID(ctx, sessionID), d.shares)
+	ws, scope, err := OpenSessionWorkspace(ctx, d.db, d.files, d.resolver)
+	if err != nil || scope.Channel != "web" {
+		return cp
+	}
+	var pin SandboxPin
+	if turn, ok := ctx.Value(webTurnKey{}).(webTurnIdentity); ok {
+		pin = turn.Pin
+	} else {
+		pin, err = NewSessionSandboxPinner(d.db).Read(ctx, sessionID)
+		if err != nil || pin.IsZero() {
+			return cp
+		}
+	}
+	if cp == nil {
+		cp = &types.SandboxCheckpoint{CommittedAt: time.Now().UTC(), BackgroundActive: c.backgroundActive(ctx, sessionID)}
+	}
+	cp.WorkspaceScopeKey = workspaceScopeDigest(scope)
+	cp.WorkspaceAgentID = scope.AgentID
+	cp.WorkspaceConfigID = pin.ConfigID
+	cp.WorkspaceConfigTenantID = pin.TenantOr(scope.TenantID)
+	head, err := ws.manifest(ctx, scope, "")
+	if err != nil {
+		logger.Warnf(ctx, "[WorkspaceCheckpointer] cannot read persistent head: %v", err)
+		return cp
+	}
+	if head == nil || len(head.Files) == 0 {
+		cp.WorkspaceEmpty = true
+	} else {
+		cp.WorkspaceRevision = head.RevisionID
+	}
+	return cp
+}
+
+func (c *WorkspaceCheckpointer) gitCheckpoint(
 	ctx context.Context, sessionID, sandboxID, messageID string,
 ) *types.SandboxCheckpoint {
 	if c == nil || c.runner == nil {

@@ -60,3 +60,20 @@ func TestForkBootstrapRoundTripsConsumedAt(t *testing.T) {
 	require.NotNil(t, decoded.ConsumedAt)
 	require.True(t, at.Equal(*decoded.ConsumedAt))
 }
+
+func TestSandboxCheckpointWorkspaceCompatibility(t *testing.T) {
+	var cp SandboxCheckpoint
+	require.NoError(t, cp.Scan([]byte(`{"commit_sha":"old","sandbox_id":"sandbox"}`)))
+	require.Empty(t, cp.WorkspaceRevision)
+	require.False(t, cp.WorkspaceEmpty)
+	cp.WorkspaceScopeKey = "scope"
+	cp.WorkspaceRevision = "rev"
+	cp.WorkspaceAgentID = "agent"
+	cp.WorkspaceConfigID = "cfg"
+	cp.WorkspaceConfigTenantID = 7
+	raw, err := cp.Value()
+	require.NoError(t, err)
+	var decoded SandboxCheckpoint
+	require.NoError(t, decoded.Scan(raw))
+	require.Equal(t, cp, decoded)
+}

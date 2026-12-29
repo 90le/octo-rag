@@ -403,12 +403,12 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(func(
 		mgr sandbox.Manager,
 		pinned *service.PinnedSessionSandbox,
-		activity interfaces.ActivityRegistry,
+		activity interfaces.ActivityRegistry, db *gorm.DB, files interfaces.FileService, storage interfaces.StorageBackendResolver, shares interfaces.AgentShareService,
 	) *service.WorkspaceCheckpointer {
 		if runner, ok := mgr.(service.SandboxShellRunner); ok {
-			return service.NewWorkspaceCheckpointer(runner).WithActivityRegistry(activity)
+			return service.NewWorkspaceCheckpointer(runner).WithActivityRegistry(activity).WithWorkspace(db, files, storage, shares)
 		}
-		return service.NewWorkspaceCheckpointer(pinned).WithActivityRegistry(activity)
+		return service.NewWorkspaceCheckpointer(pinned).WithActivityRegistry(activity).WithWorkspace(db, files, storage, shares)
 	}))
 	must(container.Provide(func(
 		mgr sandbox.Manager,
@@ -451,7 +451,13 @@ func BuildContainer(container *dig.Container) *dig.Container {
 		return pinned
 	}))
 	must(container.Provide(service.NewSessionBusyGate))
-	must(container.Provide(service.NewSessionRewindServiceFromRepos))
+	must(container.Provide(func(sessions interfaces.SessionRepository, messages interfaces.MessageRepository, port service.SessionRewindSandboxPort,
+		knowledge interfaces.MessageService, suggestions interfaces.MessageSuggestionRepository, resolver sandbox.TenantSandboxResolver, fallback sandbox.Manager,
+		streams interfaces.StreamManager, gate *service.SessionBusyGate, activity interfaces.ActivityRegistry, db *gorm.DB, files interfaces.FileService,
+		storage interfaces.StorageBackendResolver, shares interfaces.AgentShareService,
+	) *service.SessionRewindService {
+		return service.NewSessionRewindServiceFromRepos(sessions, messages, port, knowledge, suggestions, resolver, fallback, streams, gate, activity).WithWorkspace(db, files, storage, shares)
+	}))
 
 	// SandboxTerminalService opens interactive PTYs on session sandboxes for
 	// the frontend terminal panel. First-use provisioning takes a sandbox

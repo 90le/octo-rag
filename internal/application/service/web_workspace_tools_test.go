@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -30,6 +31,8 @@ type (
 	webTestManager struct {
 		sandbox.Manager
 		webTestStore
+		probeErr                              error
+		probes                                int
 		output                                string
 		files                                 map[string]string
 		starts, writes, stops, reads, markers int
@@ -187,6 +190,7 @@ func TestWebWorkspaceChildCAS(t *testing.T) {
 	})
 	member := collaboration.FromContext(child).Child
 	member.Member.SessionID = "child"
+	member.Member.ConfigJSON = `{"parent_agent_id":"agent"}`
 	child = types.WithSessionID(child, "child")
 	worker := s.webTools(child, webSID, &types.AgentConfig{}, m)
 	require.NotNil(t, worker.ws)
@@ -487,6 +491,7 @@ func TestWebWorkspaceSchedulerWorkerCAS(t *testing.T) {
 	require.Equal(t, types.AuthSourceWeb, types.PrincipalAuthSourceFromContext(worker))
 	child := &collaboration.Work{Scope: scope}
 	child.Member.SessionID = "child"
+	child.Member.ConfigJSON = `{"parent_agent_id":"agent"}`
 	worker = collaboration.WithBinding(types.WithSessionID(worker, "child"), &collaboration.Binding{Scope: scope, Child: child})
 	worker = types.WithSharedSandboxSessionID(worker, webSID)
 	store := s.webTools(worker, webSID, &types.AgentConfig{SandboxConfigID: "cfg"}, m)
@@ -518,13 +523,13 @@ func TestWebWorkspaceForeignShellLease(t *testing.T) {
 func TestWebWorkspaceRemoteReadsLookupOnly(t *testing.T) {
 	ctx, _, m, w := webToolsFixture(t)
 	entries, err := w.ListSessionFiles(ctx, webSID, "/workspace/output")
-	require.NoError(t, err)
+	require.ErrorIs(t, err, sandbox.ErrNoLiveSessionSandbox)
 	require.Empty(t, entries)
 	const file = "/workspace/output/a.txt"
 	_, err = w.StatSessionFile(ctx, webSID, file)
-	require.True(t, sandbox.IsRemoteNotFound(err))
+	require.ErrorIs(t, err, sandbox.ErrNoLiveSessionSandbox)
 	_, err = w.ReadSessionFile(ctx, webSID, file)
-	require.True(t, sandbox.IsRemoteNotFound(err))
+	require.ErrorIs(t, err, sandbox.ErrNoLiveSessionSandbox)
 	require.Zero(t, m.starts+m.markers+m.writes)
 	require.Empty(t, m.files)
 }
@@ -539,14 +544,19 @@ func TestWebWorkspaceManagedCandidate(t *testing.T) {
 		require.NoError(t, s.db.Model(&types.Session{}).Where("id=?", webSID).UpdateColumn("sandbox_config_id", id).Error)
 		call := withChildSource(ctx, childSource{Agent: agent, SandboxConfigID: id})
 		w := s.webTools(call, webSID, &types.AgentConfig{SandboxConfigID: id}, m)
+		svc := NewSandboxTerminalService(s.sandboxPinner, m, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil)
+		term, err := svc.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "static"}, sandbox.RemoteTerminalOptions{}, agent.ID)
 		if id == "managed-1" {
+			require.NoError(t, err)
+			require.NoError(t, term.OnClose(ctx))
 			require.NotNil(t, w.ws)
 			require.NoError(t, w.WriteSessionWorkspaceFile(call, webSID, "/workspace/report.md", []byte("saved")))
 		} else {
 			require.Nil(t, w.ws)
+			require.Error(t, err)
 		}
 	}
-	require.Zero(t, m.starts)
+	require.Equal(t, 1, m.starts)
 }
 
 func (m *webTestManager) BeginSessionTurn(ctx context.Context, _ string) (context.Context, func(), error) {
@@ -606,4 +616,83 @@ func TestWebWorkspaceAgentSwitchBeforeTurnLease(t *testing.T) {
 	entries, err := second.ListSessionFiles(turn, webSID, "/workspace")
 	require.NoError(t, err)
 	require.Empty(t, entries)
+}
+
+type pausedWorkspaceClient struct {
+	*operationRequestClient
+	t *testing.T
+}
+
+func (c *pausedWorkspaceClient) List(context.Context, sandbox.RemoteListFilter) ([]sandbox.RemoteSandboxSummary, error) {
+	return []sandbox.RemoteSandboxSummary{{ID: "sb1", State: sandbox.RemoteStatePaused}}, nil
+}
+
+func (c *pausedWorkspaceClient) Connect(context.Context, sandbox.RemoteConnectRequest) (sandbox.RemoteSandboxHandle, error) {
+	c.t.Fatal("lookup-only reads must not connect")
+	return nil, context.Canceled
+}
+
+func TestWebWorkspacePausedReads(t *testing.T) {
+	ctx, s, _, _ := webToolsFixture(t)
+	store := sandbox.NewMemorySessionSandboxBindingStore()
+	_, err := store.Create(ctx, sandbox.SessionSandboxKey{TenantID: 7, SessionID: webSID}, sandbox.SessionSandboxBinding{
+		Version: sandbox.SessionSandboxBindingVersion, Provider: sandbox.SandboxTypeDocker, TenantID: 7, SessionID: webSID, SandboxID: "sb1", TemplateID: "template", CreatedAt: time.Now(),
+	})
+	require.NoError(t, err)
+	cfg := sandbox.DefaultConfig()
+	cfg.DockerImage = "template"
+	mgr, err := sandbox.NewSessionBoundManager(sandbox.SessionBoundManagerConfig{Config: cfg, Store: store, Client: &pausedWorkspaceClient{&operationRequestClient{}, t}, Checker: operationSessionChecker{}, SkipHealthProbe: true})
+	require.NoError(t, err)
+	w := s.webTools(ctx, webSID, &types.AgentConfig{}, mgr)
+	_, err = w.ListSessionFiles(ctx, webSID, "/workspace/input")
+	require.ErrorIs(t, err, sandbox.ErrSandboxPaused)
+	_, err = w.StatSessionFile(ctx, webSID, "/workspace/output/a")
+	require.ErrorIs(t, err, sandbox.ErrSandboxPaused)
+	_, err = w.ReadSessionFile(ctx, webSID, "/workspace/output/a")
+	require.ErrorIs(t, err, sandbox.ErrSandboxPaused)
+}
+
+func TestWebWorkspaceNonLocalSkipsProbe(t *testing.T) {
+	ctx, s, m, _ := webToolsFixture(t)
+	s.storageResolver = sessionObjectResolver{}
+	m.probeErr = context.DeadlineExceeded
+	svc := &sessionService{agentService: s, sandboxResolver: m, sandboxPinner: s.sandboxPinner}
+	req := &types.QARequest{Session: &types.Session{ID: webSID, TenantID: 7, UserID: "operator", OwnerAuthSource: types.AuthSourceWeb}, CustomAgent: &types.CustomAgent{ID: "agent", TenantID: 7}}
+	require.NoError(t, svc.recycleForeignWebScope(ctx, req, webSID, "cfg"))
+	require.Zero(t, m.probes)
+}
+
+func TestWebWorkspaceResumedParentScope(t *testing.T) {
+	ctx, s, m, first := webToolsFixture(t)
+	const file = "/workspace/a.md"
+	require.NoError(t, first.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("first")))
+	var saved delegatedConfig
+	saved.captureExecution(withChildSource(ctx, childSource{Agent: &types.CustomAgent{ID: "agent", TenantID: 7}, Pin: SandboxPin{TenantID: 7, ConfigID: "cfg"}}))
+	raw, err := json.Marshal(saved)
+	require.NoError(t, err)
+	other := &types.CustomAgent{ID: "second", Name: "second", TenantID: 7, Config: types.CustomAgentConfig{AgentMode: "smart-reasoning", SandboxConfigID: "cfg"}}
+	require.NoError(t, s.db.Create(other).Error)
+	require.NoError(t, s.db.Model(&types.Session{}).Where("id=?", webSID).UpdateColumn("agent_config", `{"agent_id":"second","agent_enabled":true}`).Error)
+	second := s.webTools(ctx, webSID, &types.AgentConfig{}, m)
+	require.NoError(t, second.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("second")))
+	child := &collaboration.Work{}
+	child.Member.SessionID = "child"
+	child.Member.ConfigJSON = string(raw)
+	worker := collaboration.WithBinding(types.WithSessionID(types.WithSharedSandboxSessionID(ctx, webSID), "child"), &collaboration.Binding{
+		Scope: collaboration.Scope{TenantID: 7, UserID: "operator", SessionID: webSID}, Child: child,
+	})
+	w := s.webTools(worker, webSID, &types.AgentConfig{}, m)
+	data, err := w.ReadSessionFile(worker, webSID, file)
+	require.NoError(t, err)
+	require.Equal(t, "first", string(data))
+	require.NoError(t, w.WriteSessionWorkspaceFile(worker, webSID, file, []byte("worker")))
+	data, err = second.ReadSessionFile(ctx, webSID, file)
+	require.NoError(t, err)
+	require.Equal(t, "second", string(data))
+	m.running = true
+	m.files["/workspace/.octo-workspace-scope"] = workspaceScopeDigest(second.ws.scope)
+	_, err = w.ReadSessionFile(worker, webSID, file)
+	require.Error(t, err)
+	child.Member.ConfigJSON = "{}"
+	require.Nil(t, s.webTools(worker, webSID, &types.AgentConfig{}, m).ws)
 }

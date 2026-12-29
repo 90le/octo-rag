@@ -66,7 +66,23 @@ func (s *sessionService) holdAgentSandboxTurn(ctx context.Context, req *types.QA
 	if err := s.recycleForeignWebScope(ctx, req, sid, configID); err != nil {
 		return ctx, func() {}, err
 	}
-	return s.holdSandboxTurn(ctx, sid, configID)
+	turnCtx, release, err := s.holdSandboxTurn(ctx, sid, configID)
+	if err == nil && req.CustomAgent != nil && types.HasDirectWebPrincipal(ctx) && !types.IsIMSandboxTurn(ctx) && types.SharedSandboxSessionIDFromContext(ctx) == "" && hasNamedSandboxConfig(configID) {
+		pin := SandboxPin{ConfigID: configID, TenantID: req.CustomAgent.TenantID}
+		if s.sandboxPinner != nil {
+			stored, readErr := s.sandboxPinner.Read(turnCtx, sid)
+			if readErr != nil {
+				release()
+				return ctx, func() {}, readErr
+			}
+			if !stored.IsZero() {
+				pin = stored
+			}
+		}
+		pin.TenantID = pin.TenantOr(webOwner(ctx))
+		turnCtx = withWebWorkspaceTurn(turnCtx, webTurnIdentity{SessionID: sid, AgentID: req.CustomAgent.ID, Pin: pin})
+	}
+	return turnCtx, release, err
 }
 
 // Check only an existing running binding. Rewinding after BeginSessionTurn
@@ -91,6 +107,11 @@ func (s *sessionService) recycleForeignWebScope(ctx context.Context, req *types.
 	if err != nil {
 		return err
 	}
+	ctx = withWebWorkspaceTurn(ctx, webTurnIdentity{SessionID: sid, AgentID: req.CustomAgent.ID, Pin: pin})
+	w := agents.webWorkspaceDeps().tools(ctx, sid, mgr)
+	if w == nil || w.ws == nil {
+		return nil
+	}
 	running, ok := mgr.(interface {
 		RequireRunningSessionSandbox(context.Context, string) error
 	})
@@ -106,15 +127,10 @@ func (s *sessionService) recycleForeignWebScope(ctx context.Context, req *types.
 		}
 	}
 	if err := running.RequireRunningSessionSandbox(ctx, sid); err != nil {
-		if errors.Is(err, sandbox.ErrNoLiveSessionSandbox) || errors.Is(err, sandbox.ErrSandboxPaused) {
+		if errors.Is(err, sandbox.ErrNoLiveSessionSandbox) || errors.Is(err, sandbox.ErrSandboxPaused) || errors.Is(err, sandbox.ErrSandboxStopped) {
 			return nil
 		}
 		return err
-	}
-	ctx = withWebWorkspaceTurn(ctx, webTurnIdentity{SessionID: sid, AgentID: req.CustomAgent.ID, Pin: pin})
-	w := agents.webWorkspaceDeps().tools(ctx, sid, mgr)
-	if w == nil || w.ws == nil {
-		return nil
 	}
 	l := lockWebSession(sid)
 	defer l.release(sid)
@@ -544,7 +560,7 @@ func (s *sessionService) AgentQA(
 			return fmt.Errorf("read sandbox scope for child tasks: %w", err)
 		}
 		ctx = withChildSource(ctx, childSource{
-			Agent: req.CustomAgent, ModelID: effectiveModelID, SandboxConfigID: pin.ConfigID,
+			Agent: req.CustomAgent, ModelID: effectiveModelID, SandboxConfigID: pin.ConfigID, Pin: pin,
 		})
 	}
 

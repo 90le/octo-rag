@@ -1059,3 +1059,76 @@ func TestRewindToEarlierAnswerAfterAbortedTurn(t *testing.T) {
 		})
 	}
 }
+
+func TestSessionRewindPersistentTurns(t *testing.T) {
+	for _, mode := range []string{"direct", "mixed", "empty", "wrong-scope", "missing", "git-only"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, s, m, _ := webToolsFixture(t)
+			require.NoError(t, s.db.Model(&types.Session{}).Where("id=?", webSID).Updates(map[string]any{"sandbox_config_id": "", "agent_config": nil}).Error)
+			ctx = withWebWorkspaceTurn(ctx, webTurnIdentity{SessionID: webSID, AgentID: "agent", Pin: SandboxPin{ConfigID: "cfg", TenantID: 7}})
+			w := s.webTools(ctx, webSID, &types.AgentConfig{}, m)
+			cp := NewWorkspaceCheckpointer(nil).WithWorkspace(s.db, s.fileService, nil, nil)
+			require.True(t, cp.Checkpoint(ctx, webSID, "", "empty").WorkspaceEmpty)
+			first := rewindCompletedTurn("u1", "a1", "", "", 0)
+			second := rewindCompletedTurn("u2", "a2", "", "", time.Minute)
+			const file = "/workspace/a.md"
+			for i, pair := range [][]*types.Message{first, second} {
+				pair[0].SessionID, pair[1].SessionID = webSID, webSID
+				require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte(fmt.Sprintf("v%d", i+1))))
+				pair[1].SandboxCheckpoint = cp.Checkpoint(ctx, webSID, "", pair[1].ID)
+				require.NotEmpty(t, pair[1].SandboxCheckpoint.WorkspaceRevision)
+			}
+			require.Zero(t, m.starts)
+			port := newFakeRewindPort()
+			port.bound = mode == "mixed"
+			if port.bound {
+				_, err := w.ExecShellCommand(ctx, webSID, "true", "", time.Minute, nil)
+				require.NoError(t, err)
+				require.Equal(t, "v2", m.files[file])
+				port.execBlock = func() { clear(m.files) }
+			}
+			target := "a1"
+			switch mode {
+			case "empty":
+				target = "u1"
+			case "wrong-scope":
+				first[1].SandboxCheckpoint.WorkspaceScopeKey = "different"
+			case "missing":
+				first[1].SandboxCheckpoint = nil
+			case "git-only":
+				first[1].SandboxCheckpoint = &types.SandboxCheckpoint{CommitSHA: rewindSHA1}
+			}
+			msgs := newFakeMessageStore(append(first, second...))
+			sessions := newFakeSessionStore(&types.Session{ID: webSID, TenantID: 7, UserID: "operator", OwnerAuthSource: types.AuthSourceWeb})
+			service := NewSessionRewindService(sessions, msgs, port, nil, nil).WithWorkspace(s.db, s.fileService, nil, nil)
+			plain := context.WithValue(ctx, webTurnKey{}, nil)
+			_, err := service.Rewind(plain, 7, "operator", webSID, target)
+			if mode == "missing" || mode == "wrong-scope" || mode == "git-only" {
+				if mode == "wrong-scope" {
+					require.ErrorIs(t, err, ErrRewindSandboxReplaced)
+				} else {
+					require.ErrorIs(t, err, ErrRewindNoCheckpoint)
+				}
+				require.Len(t, msgs.messages, 4)
+				return
+			}
+			require.NoError(t, err)
+			data, err := w.ReadSessionFile(ctx, webSID, file)
+			if mode == "empty" {
+				require.Error(t, err)
+				entries, err := w.ListSessionFiles(ctx, webSID, "/workspace")
+				require.NoError(t, err)
+				require.Empty(t, entries)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, "v1", string(data))
+			if mode == "mixed" {
+				require.Len(t, port.runner.calls, 1)
+			}
+			_, err = w.ExecShellCommand(ctx, webSID, "true", "", time.Minute, nil)
+			require.NoError(t, err)
+			require.Equal(t, "v1", m.files[file])
+		})
+	}
+}

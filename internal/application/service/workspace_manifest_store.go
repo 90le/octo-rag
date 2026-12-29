@@ -447,7 +447,11 @@ func (s *WorkspaceManifestStore) commit(ctx context.Context, scope WorkspaceScop
 		if h.CurrentID != c.ExpectedRevision {
 			return ErrWorkspaceConflict
 		}
-		if s.audit && s.turn == nil && c.BaseRevision == "" {
+		if c.EmptyReset {
+			if _, err := s.load(ctx, tx, scope, h, h.CurrentID, "restore"); err != nil {
+				return err
+			}
+		} else if s.audit && s.turn == nil && c.BaseRevision == "" {
 			return ErrWorkspaceUnavailable
 		}
 		if s.audit && c.BaseRevision != "" {
@@ -504,6 +508,11 @@ func (s *WorkspaceManifestStore) commit(ctx context.Context, scope WorkspaceScop
 		}
 		if h.CurrentID != c.ExpectedRevision {
 			return ErrWorkspaceConflict
+		}
+		if c.EmptyReset {
+			if _, err := s.load(ctx, tx, scope, h, h.CurrentID, "restore"); err != nil {
+				return err
+			}
 		}
 		if c.BaseRevision != "" {
 			action := "read"
@@ -578,8 +587,10 @@ func (s *WorkspaceManifestStore) commit(ctx context.Context, scope WorkspaceScop
 		for _, f := range m.Files {
 			claims = append(claims, workspaceClaim{ScopeKey: h.ScopeKey, RevisionID: m.RevisionID, FileID: f.FileID, VersionID: f.VersionID, ResourceID: ids[f.Resource].ID, LocationHash: ids[f.Resource].LocationHash, ByteSize: f.Size})
 		}
-		if err = tx.CreateInBatches(claims, 100).Error; err != nil {
-			return err
+		if len(claims) > 0 {
+			if err = tx.CreateInBatches(claims, 100).Error; err != nil {
+				return err
+			}
 		}
 		repo := repository.NewResourceRepository(tx)
 		for _, resourceID := range ids {

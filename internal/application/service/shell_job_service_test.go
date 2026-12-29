@@ -1026,3 +1026,95 @@ func miniredisRunT(t *testing.T) *miniredis.Miniredis { return miniredis.RunT(t)
 func redisNewClient(mr *miniredis.Miniredis) *redis.Client {
 	return redis.NewClient(&redis.Options{Addr: mr.Addr()})
 }
+
+func TestShellJobWorkspacePublication(t *testing.T) {
+	for _, mode := range []string{"wait", "sweep", "conflict", "replica"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, _, mgr, w := webToolsFixture(t)
+			svc, reader, index, bg := newRemoteServiceFixture(t)
+			w.activity = bg.Registry
+			ref := w.sessionRef()
+			const id = "sj_0123"
+			const path = "/workspace/result.txt"
+			svc.newJobID = func() (string, error) { return id, nil }
+			snap := sandbox.ShellJobSnapshot{Meta: sandbox.ShellJobMeta{ID: id, TenantID: ref.TenantID, SessionID: ref.SessionID, SandboxID: "sbx1", Title: "publish"}, Status: sandbox.ShellJobStatus{State: interfaces.WorkStateRunning}, WatcherAlive: true}
+			reader.snapshots[id] = snap
+			submit := webJobSubmitter{svc, w}
+			sub, err := submit.SubmitShellJob(ctx, ref, tools.ShellJobSubmitRequest{Command: "true", RunID: "run"})
+			require.NoError(t, err)
+			require.True(t, sub.Background)
+			mgr.files[path] = "written"
+			if mode == "conflict" {
+				require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, path, []byte("newer")))
+			}
+			snap.Status.State = interfaces.WorkStateSucceeded
+			reader.snapshots[id] = snap
+			status := func() interfaces.WorkResult {
+				results, err := svc.Status(ctx, ref, []string{id}, interfaces.StatusOptions{Detailed: true})
+				require.NoError(t, err)
+				require.Len(t, results, 1)
+				return results[0]
+			}
+			if mode == "replica" {
+				peer := newRemoteServiceFixtureWithKeeper(t, bg, index, svc.keeper)
+				peer.remoteRead = reader.batchRead
+				peer.boundSandbox = svc.boundSandbox
+				entry := ShellJobIndexEntry{SessionRef: ref, WorkID: id, SandboxID: "sbx1"}
+				peer.finishTerminal(ctx, ref, entry, snap)
+				pending, e := bg.Inbox.Pending(ctx, ref)
+				require.NoError(t, e)
+				require.Empty(t, pending)
+				svc.settleCapturedOutcomes(ctx)
+				peer.finishTerminal(ctx, ref, entry, snap)
+				out, e := peer.Status(ctx, ref, []string{id}, interfaces.StatusOptions{Detailed: true})
+				require.NoError(t, e)
+				require.True(t, out[0].Terminal)
+				require.Equal(t, interfaces.WorkStateSucceeded, out[0].State)
+				body, e := w.ReadSessionFile(ctx, webSID, path)
+				require.NoError(t, e)
+				require.Equal(t, "written", string(body))
+				return
+			}
+			if mode == "wait" {
+				require.Equal(t, interfaces.WorkStateSucceeded, status().State)
+				data, err := w.ReadSessionFile(ctx, webSID, path)
+				require.NoError(t, err)
+				require.Equal(t, "written", string(data))
+			}
+			require.NoError(t, index.Add(ctx, ShellJobIndexEntry{SessionRef: ref, WorkID: id, SandboxID: "sbx1", YieldUntil: time.Now().Add(-time.Minute)}))
+			require.NoError(t, svc.SweepOnce(ctx))
+			notices, err := bg.Inbox.Pending(ctx, ref)
+			require.NoError(t, err)
+			require.Len(t, notices, 1)
+			data, err := w.ReadSessionFile(ctx, webSID, path)
+			require.NoError(t, err)
+			result := status()
+			require.True(t, result.Terminal)
+			if mode == "conflict" {
+				require.Equal(t, "newer", string(data))
+				require.Equal(t, interfaces.WorkStateFailed, result.State)
+				require.Contains(t, result.Payload.(ShellJobPayload).Stderr, workspaceSyncFailure)
+				require.Contains(t, notices[0].Text, workspaceSyncFailure)
+			} else {
+				require.Equal(t, "written", string(data))
+				require.Equal(t, interfaces.WorkStateSucceeded, result.State)
+			}
+			require.Contains(t, notices[0].Text, result.State)
+		})
+	}
+}
+
+func TestShellJobWorkspaceOutcomeAndDrop(t *testing.T) {
+	ctx := t.Context()
+	svc, _, index, _ := newRemoteServiceFixture(t)
+	ref := interfaces.SessionRef{TenantID: 7, SessionID: "session"}
+	var states []string
+	for _, id := range []string{"sj_1234", "sj_5678"} {
+		svc.HoldWorkspaceSync(ctx, ref, id, func(_ context.Context, state string) error { states = append(states, state); return nil })
+	}
+	require.NoError(t, index.RecordOutcome(ctx, ref, "sj_1234", interfaces.WorkStateFailed))
+	svc.settleCapturedOutcomes(ctx)
+	svc.settleCapturedOutcomes(ctx)
+	svc.dropWorkspaceSession(ctx, ref)
+	require.Equal(t, []string{interfaces.WorkStateFailed, interfaces.WorkStateCancelled}, states)
+}
