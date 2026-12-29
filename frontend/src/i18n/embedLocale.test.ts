@@ -302,23 +302,30 @@ test('embed bundles ship native translations for zh-CN, zh-TW, and en-US', () =>
 })
 
 test('initEmbedI18n and applyEmbedLocale load only requested slim locale and handle concurrent switches', async () => {
-  await initEmbedI18n()
-  assert.equal(isEmbedLocaleLoaded('en-US'), false)
-  assert.equal(isEmbedLocaleLoaded('zh-TW'), false)
+  const initial = await initEmbedI18n()
+  assert.equal(isEmbedLocaleLoaded(initial), true)
 
-  await loadEmbedLocaleMessages('en-US')
-  assert.equal(isEmbedLocaleLoaded('en-US'), true)
-  assert.equal(isEmbedLocaleLoaded('zh-TW'), false)
+  const unloaded = SUPPORTED_LOCALES.filter((locale) => locale !== initial)
+  assert.equal(unloaded.length, 2)
+  for (const locale of unloaded) {
+    assert.equal(isEmbedLocaleLoaded(locale), false)
+  }
+
+  // Load one other locale and leave the third unloaded for the retry failure test below.
+  const [target, keptUnloaded] = unloaded
+  await loadEmbedLocaleMessages(target)
+  assert.equal(isEmbedLocaleLoaded(target), true)
+  assert.equal(isEmbedLocaleLoaded(keptUnloaded), false)
 
   const [, second] = await Promise.all([
-    applyEmbedLocale('zh-CN'),
-    applyEmbedLocale('en-US'),
+    applyEmbedLocale(initial),
+    applyEmbedLocale(target),
   ])
-  assert.equal(second, 'en-US')
-  assert.equal(embedI18n.global.locale.value, 'en-US')
+  assert.equal(second, target)
+  assert.equal(embedI18n.global.locale.value, target)
   assert.equal(
     embedI18n.global.t('embedPublish.copyCode'),
-    (EMBED_BUNDLES['en-US'].embedPublish as Record<string, string>).copyCode,
+    (EMBED_BUNDLES[target].embedPublish as Record<string, string>).copyCode,
   )
 })
 
