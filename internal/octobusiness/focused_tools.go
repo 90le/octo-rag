@@ -19,7 +19,8 @@ const knowledgePreviewDescription = "Preview a knowledge change; action is requi
 	"an empty manageable list. rename/save_draft may default the KB only when exactly one is manageable. " +
 	"Resolve library targets with octo_configuration; use octo_knowledge_documents list/get to find saved " +
 	"drafts and retrieve their exact title/body before publish or revision. For save_draft only, use workspace_path " +
-	"and optional workspace_revision instead of copying content. Show the file, digest and exact text confirmation command. Drafts are intentionally absent " +
+	"and optional workspace_revision instead of copying content. This always creates a new draft; omit knowledge_id. " +
+	"Show the file, digest and exact text confirmation command. Drafts are intentionally absent " +
 	"from public RAG, not missing knowledge. Return the exact preview and proposal_id. Put " +
 	"confirmation_command and cancellation_command verbatim together as concise backup instructions; " +
 	"never shorten them because their OP-ID is required. An Octo confirmation card may also be offered; " +
@@ -70,8 +71,8 @@ var focusedToolSpecs = []focusedToolSpec{
 		fields:      []string{"action", "knowledge_base_id", "knowledge_id", "name", "content"},
 		required:    []string{"action"},
 		overrides: map[string]any{
-			"workspace_path":     map[string]any{"type": "string", "description": "Only for save_draft. Project-relative text file, up to 200000 UTF-8 bytes. Defaults name to its filename stem. Replaces inline content."},
-			"workspace_revision": map[string]any{"type": "string", "description": "Optional exact project revision for workspace_path. Omit for the current file."},
+			"workspace_path":     map[string]any{"type": "string", "description": "Only for save_draft creating a new unpublished draft. Omit knowledge_id. Project-relative text file, up to 200000 UTF-8 bytes. Defaults name to its filename stem. Replaces inline content."},
+			"workspace_revision": map[string]any{"type": "string", "description": "Optional exact project revision for workspace_path, limited to 16000 characters for full preview. Omit for the current file."},
 			"action": map[string]any{
 				"type": "string",
 				"enum": []string{

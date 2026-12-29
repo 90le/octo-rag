@@ -97,6 +97,9 @@ func (s *Service) management(ctx context.Context, p shared.Principal, in *shared
 	if (workspace && in.Action != "save_draft") || (!workspace && hasPins) {
 		return nil, shared.ErrInvalid
 	}
+	if workspace && in.KnowledgeID != "" {
+		return nil, shared.ArgumentError("工作区存草稿仅支持创建新的未发布草稿，不能覆盖已有知识库文档；请省略 knowledge_id。")
+	}
 	if (!workspace && len(in.Content) > 200000) || len(in.Name) > 300 {
 		return nil, shared.ErrInvalid
 	}
@@ -135,12 +138,6 @@ func (s *Service) management(ctx context.Context, p shared.Principal, in *shared
 		if knowledge == nil || knowledge.TenantID != p.TenantID || knowledge.KnowledgeBaseID != kb.ID {
 			return nil, shared.ErrDenied
 		}
-		if workspace {
-			meta, err := knowledge.ManualMetadata()
-			if !knowledge.IsManual() || err != nil || meta == nil || meta.Status != types.ManualKnowledgeStatusDraft {
-				return nil, shared.ArgumentError("工作区存草稿仅支持新建草稿或更新已有未发布草稿，不能直接覆盖已发布文档。请省略 knowledge_id 创建新草稿，或先在知识库中处理原文档。")
-			}
-		}
 	}
 	if (in.Action == "publish" || in.Action == "delete_document") && knowledge == nil {
 		return nil, shared.ErrInvalid
@@ -165,6 +162,9 @@ func (s *Service) management(ctx context.Context, p shared.Principal, in *shared
 			result["workspace_path"], result["workspace_revision"] = in.WorkspacePath, in.WorkspaceRevision
 			result["workspace_sha256"], result["size"] = in.WorkspaceSHA256, len(in.Content)
 			if body := []rune(in.Content); len(body) > 16000 {
+				if !in.WorkspaceLatest {
+					return nil, shared.ArgumentError("该历史版本超过 16000 字预览上限且无法通过当前工作区文件完整核对，请先拆分内容或改用当前工作区版本后再存草稿。")
+				}
 				result["content"] = string(body[:12000]) + "\n\n...（预览已截断，完整正文请通过工作区文件读取确认）"
 				result["content_truncated"] = true
 			}
@@ -305,6 +305,11 @@ func (s *Service) Confirm(ctx context.Context, id string, cancel bool) (*shared.
 		return nil, shared.ErrDenied
 	}
 	if !cancel && in.WorkspacePath != "" {
+		// Older pending proposals may target an existing document or contain
+		// a historical version that could not be reviewed in full.
+		if in.KnowledgeID != "" || (!in.WorkspaceLatest && utf8.RuneCountInString(in.Content) > 16000) {
+			return nil, shared.ErrInvalid
+		}
 		if in.WorkspaceRevision == "" || in.WorkspaceSHA256 == "" {
 			return nil, shared.ErrConflict
 		}

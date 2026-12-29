@@ -2,13 +2,41 @@ package service
 
 import (
 	"context"
+	"io"
 	"strings"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/application/access"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/stretchr/testify/require"
 )
+
+type draftReadFiles struct {
+	interfaces.FileService
+	workspaceDriver
+	imWorkspaceFreeBytes
+	onClose func()
+}
+
+func (f draftReadFiles) GetFile(ctx context.Context, path string) (io.ReadCloser, error) {
+	r, err := f.FileService.GetFile(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	return draftReadCloser{r, f.onClose}, nil
+}
+
+type draftReadCloser struct {
+	io.ReadCloser
+	onClose func()
+}
+
+func (r draftReadCloser) Close() error {
+	err := r.ReadCloser.Close()
+	r.onClose()
+	return err
+}
 
 func TestWorkspaceDraftWeb(t *testing.T) {
 	db, ctx, files, _ := workspaceAccessFixture(t)
@@ -36,10 +64,18 @@ func TestWorkspaceDraftWeb(t *testing.T) {
 	require.Equal(t, v1.VersionID, latest.VersionID)
 	require.Equal(t, v1.SHA256, latest.SHA256)
 	require.EqualValues(t, len(body), latest.Size)
-	_, err = ws.WriteFile(ctx, scope, SessionWorkspaceWriteRequest{RelPath: rel, Data: []byte("new"), ExpectedSHA256: v1.SHA256})
-	require.NoError(t, err)
+	// Advance the project after StageFile verified the old bytes, before the KB write.
+	advanced := false
+	svc.Files = draftReadFiles{files, files.(workspaceDriver), files.(imWorkspaceFreeBytes), func() {
+		_, e := ws.WriteFile(ctx, scope, SessionWorkspaceWriteRequest{RelPath: rel, Data: []byte("new"), ExpectedSHA256: v1.SHA256})
+		require.NoError(t, e)
+		advanced = true
+	}}
 	_, err = svc.SubmitWorkspaceFileAsDraft(ctx, latest, v1.SHA256)
-	require.Error(t, err)
+	require.True(t, advanced)
+	require.ErrorIs(t, err, ErrWorkspaceConflict)
+	require.Zero(t, repo.createCalls)
+	svc.Files = files
 	preview, err := svc.PreviewWorkspaceDraftSubmission(ctx, kb.ID, "/workspace/"+rel, v1.RevisionID, "")
 	require.NoError(t, err)
 	for _, sha := range []string{"", digestOf("new")} {

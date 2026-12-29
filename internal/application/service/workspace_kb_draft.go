@@ -231,6 +231,20 @@ func (s *WorkspaceDraftService) SubmitWorkspaceFileAsDraft(ctx context.Context, 
 	if err != nil {
 		return nil, err
 	}
+	if p.latest {
+		// The verified object may have become historical during the read.
+		ws, scope, err := OpenSessionWorkspace(ctx, s.DB, s.Files, s.Resolver)
+		if err != nil {
+			return nil, err
+		}
+		head, err := ws.manifest(ctx, scope, "")
+		if err != nil {
+			return nil, err
+		}
+		if head == nil || head.RevisionID != p.revision {
+			return nil, ErrWorkspaceConflict
+		}
+	}
 	if file.SHA256 != p.sha || file.RevisionID != p.revision || !grant.KnowledgeBase.UpdatedAt.Equal(p.kbUpdated) ||
 		!time.Now().Before(p.expires) || !p.used.CompareAndSwap(false, true) {
 		return nil, ErrWorkspaceConflict

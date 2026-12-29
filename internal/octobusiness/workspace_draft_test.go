@@ -73,13 +73,16 @@ func TestWorkspaceDraftMaintenanceBoundary(t *testing.T) {
 	require.NoError(t, s.db.Model(&Proposal{}).Count(&n).Error)
 	require.Zero(t, n)
 	reader.revision = "rev"
-	s.knowledge = &managedDocumentService{get: func(_ context.Context, id string) (*types.Knowledge, error) {
-		return manualDocument(t, id, "kb-a", "live", types.ManualKnowledgeStatusPublish), nil
-	}}
-	published := input
-	published.KnowledgeID = "live"
-	_, err = s.Propose(turn(p), published)
-	require.ErrorContains(t, err, "不能直接覆盖已发布文档")
+	existing := input
+	existing.KnowledgeID = "existing"
+	_, err = s.Propose(turn(p), existing)
+	require.ErrorContains(t, err, "请省略 knowledge_id")
+	historical := input
+	historical.WorkspaceRevision = reader.revision
+	_, err = s.Propose(turn(p), historical)
+	require.ErrorContains(t, err, "历史版本超过 16000")
+	require.NoError(t, s.db.Model(&Proposal{}).Count(&n).Error)
+	require.Zero(t, n)
 	reader.reads = 0
 	row, err := s.Propose(turn(p), input)
 	require.NoError(t, err)
@@ -105,6 +108,20 @@ func TestWorkspaceDraftMaintenanceBoundary(t *testing.T) {
 	p.MessageID, p.MessageText = viewer.MessageID, viewer.MessageText
 	_, err = s.Confirm(principalContext(p), row.ID, false)
 	require.ErrorIs(t, err, ErrDenied)
+	pin.KnowledgeID = "existing"
+	update, err := json.Marshal(pin)
+	require.NoError(t, err)
+	require.NoError(t, s.db.Model(&pending).UpdateColumn("payload", types.JSON(update)).Error)
+	_, err = s.Confirm(turn(p), row.ID, false)
+	require.ErrorIs(t, err, ErrInvalid)
+	pin.KnowledgeID = ""
+	pin.WorkspaceLatest = false
+	history, err := json.Marshal(pin)
+	require.NoError(t, err)
+	require.NoError(t, s.db.Model(&pending).UpdateColumn("payload", types.JSON(history)).Error)
+	_, err = s.Confirm(turn(p), row.ID, false)
+	require.ErrorIs(t, err, ErrInvalid)
+	pin.WorkspaceLatest = true
 	// A legacy staged proposal has the right content hash but no committed
 	// revision. It can be cancelled, never rebound to a later commit.
 	pin.WorkspaceRevision = ""
