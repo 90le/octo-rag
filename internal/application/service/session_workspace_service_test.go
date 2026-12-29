@@ -2127,6 +2127,12 @@ func TestSessionWorkspaceUnifiedDeliveryRevoked(t *testing.T) {
 }
 
 func TestSessionWorkspaceHistoricalReceipt(t *testing.T) {
+	t.Run("single", func(t *testing.T) { checkHistoricalReceipt(t, false) })
+	t.Run("mixed unconfirmed stop", func(t *testing.T) { checkHistoricalReceipt(t, true) })
+}
+
+func checkHistoricalReceipt(t *testing.T, mixed bool) {
+	t.Helper()
 	f := newIMWorkspaceTestFixture(t)
 	a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
 	a.identity.Delivery = true
@@ -2142,20 +2148,38 @@ func TestSessionWorkspaceHistoricalReceipt(t *testing.T) {
 	data, err := next.ReadWorkspaceDelivery(ctx, "notes.md", v1.RevisionID)
 	require.NoError(t, err)
 	require.Equal(t, "old", string(data))
-	v2, _, err := next.Finish(ctx)
-	require.NoError(t, err)
+	if mixed {
+		track, done, err := next.grant.TurnBarrier.Begin()
+		require.NoError(t, err)
+		track("cleanup", func(context.Context) error { return sandbox.ErrIMStopUnconfirmed })
+		done()
+	}
+	v2, changed, err := next.Finish(ctx)
+	if mixed {
+		require.ErrorIs(t, err, sandbox.ErrIMStopUnconfirmed)
+	} else {
+		require.NoError(t, err)
+	}
+	require.True(t, changed)
+	require.NotNil(t, v2)
 	ref, err := f.files.SaveBytes(ctx, data, 7, "download.md", false)
 	require.NoError(t, err)
 	require.NoError(t, catalog.Bind(ctx, ref, types.ResourceOwnerMessage, v2.TurnID, types.ResourceRelationArtifact))
 	artifact := types.MessageArtifact{FileName: "notes.md", SourcePath: "workspace-version://" + v1.RevisionID + "/notes.md", URL: ref, ContentHash: digestOf("old"), FileSize: 3}
-	records := types.NewMessageArtifactRecords(a.session, v2.TurnID, types.MessageArtifacts{artifact})
+	var batch types.MessageArtifacts
+	if mixed {
+		batch = append(batch, types.MessageArtifact{FileName: "draft.txt", URL: "draft.txt", ContentHash: digestOf("hello"), FileSize: 5})
+	}
+	index := len(batch)
+	records := types.NewMessageArtifactRecords(a.session, v2.TurnID, append(batch, artifact))
 	require.NoError(t, f.db.Create(&records).Error)
 	require.Error(t, next.manager.VerifyWorkspaceCopies(ctx, v2.TurnID))
-	require.Error(t, next.BindWorkspaceDelivery(ctx, "notes.md", "", v2.TurnID, 0, artifact))
-	require.NoError(t, next.BindWorkspaceDelivery(ctx, "notes.md", v1.RevisionID, v2.TurnID, 0, artifact))
+	require.Error(t, next.BindWorkspaceDelivery(ctx, "notes.md", "", v2.TurnID, index, artifact))
+	require.NoError(t, next.BindWorkspaceDelivery(ctx, "notes.md", v1.RevisionID, v2.TurnID, index, artifact))
 	require.NoError(t, next.manager.VerifyWorkspaceCopies(ctx, v2.TurnID))
 	var link workspaceDelivery
 	require.NoError(t, f.db.Where("message_id=?", v2.TurnID).Take(&link).Error)
+	require.Equal(t, index, link.ArtifactIndex)
 	require.Equal(t, v1.RevisionID, link.RevisionID)
 	require.Equal(t, artifact.ContentHash, link.ArtifactSHA256)
 }
@@ -2608,4 +2632,42 @@ func TestSessionWorkspaceFileVersionWindow(t *testing.T) {
 		require.Equal(t, revisions[number-1], v.Revision)
 	}
 	require.Zero(t, b.starts.Load())
+}
+
+func TestSessionWorkspacePrunedVersionNumber(t *testing.T) {
+	f := newIMWorkspaceTestFixture(t)
+	a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
+	service, scope, err := OpenSessionWorkspace(a.ctx, f.db, f.files, nil)
+	require.NoError(t, err)
+	write := func(data string) string {
+		v, err := service.WriteFile(a.ctx, scope, SessionWorkspaceWriteRequest{RelPath: "notes.md", Data: []byte(data)})
+		require.NoError(t, err)
+		return v.RevisionID
+	}
+	first, second := write("one"), write("two")
+	require.NoError(t, service.store.Retire(a.ctx, scope, first))
+	ctx, turn, _, _ := openContinuityTurn(withIMSandboxFreshTurn(a.ctx, true), t, f, 1, "notes.md")
+	defer func() { _ = turn.Abort(ctx) }()
+	list := tools.NewListSandboxFilesTool(imProjectToolReader{turn.guard})
+	out, err := list.Execute(ctx, []byte(`{"path":"notes.md","include_versions":true}`))
+	require.NoError(t, err)
+	require.True(t, out.Success, out.Error)
+	require.NotContains(t, out.Output, "file_version")
+	require.Equal(t, true, out.Data["truncated"])
+	require.Equal(t, true, out.Data["history_incomplete"])
+	var page struct {
+		Versions []struct {
+			Revision    string `json:"workspace_revision"`
+			FileVersion int    `json:"file_version"`
+			Incomplete  bool   `json:"history_incomplete"`
+		} `json:"versions"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out.Output), &page))
+	require.Len(t, page.Versions, 1)
+	require.Equal(t, second, page.Versions[0].Revision)
+	require.True(t, page.Versions[0].Incomplete)
+	require.Zero(t, page.Versions[0].FileVersion)
+	data, err := turn.ReadWorkspaceDelivery(ctx, "notes.md", second)
+	require.NoError(t, err)
+	require.Equal(t, "two", string(data))
 }

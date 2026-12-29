@@ -36,14 +36,15 @@ type workspaceSelection struct {
 }
 
 type imProjectOutputStage struct {
-	workspace   []workspaceSelection
-	blockedAuto map[string]bool
-	sealed      bool
-	mu          sync.Mutex
-	text        []OctoReportArtifact
-	sandbox     []appservice.StagedIMArtifact
-	snapshot    *appservice.IMArtifactSnapshot
-	stageErr    error
+	workspace       []workspaceSelection
+	blockedAuto     map[string]bool
+	skippedExplicit map[string]string
+	sealed          bool
+	mu              sync.Mutex
+	text            []OctoReportArtifact
+	sandbox         []appservice.StagedIMArtifact
+	snapshot        *appservice.IMArtifactSnapshot
+	stageErr        error
 }
 
 var errIMBatchCapacity = errors.New("IM delivery batch limit exceeded")
@@ -74,6 +75,7 @@ func (s *imProjectOutputStage) addWorkspace(snapshot *appservice.IMArtifactSnaps
 		if cases.Fold().String(old.file.FileName) == key {
 			if old.rel == rel && old.revision == revision && old.file.ContentHash == item.ContentHash {
 				delete(s.blockedAuto, key)
+				delete(s.skippedExplicit, key)
 				return nil
 			}
 			return ErrScopeDenied
@@ -81,9 +83,14 @@ func (s *imProjectOutputStage) addWorkspace(snapshot *appservice.IMArtifactSnaps
 		total += old.file.FileSize
 	}
 	if total > appservice.IMArtifactBatchBytes || len(s.workspace) >= appservice.IMArtifactBatchFiles {
+		if s.skippedExplicit == nil {
+			s.skippedExplicit = make(map[string]string)
+		}
+		s.skippedExplicit[key] = safeIMOutputName(item.FileName)
 		return errIMBatchCapacity
 	}
 	delete(s.blockedAuto, key)
+	delete(s.skippedExplicit, key)
 	s.snapshot = snapshot
 	s.workspace = append(s.workspace, workspaceSelection{rel, revision, item})
 	return nil
@@ -624,14 +631,25 @@ func (s *Service) finishIMProjectTurn(
 		for key := range stage.blockedAuto {
 			names[key] = true
 		}
+		for _, name := range stage.skippedExplicit {
+			skipped = append(skipped, name)
+		}
 		stage.mu.Unlock()
+		slices.Sort(skipped)
 		for _, sel := range selected {
 			names[cases.Fold().String(sel.file.FileName)] = true
 		}
 		texts = slices.DeleteFunc(texts, func(f OctoReportArtifact) bool { return names[cases.Fold().String(f.Name)] })
 		files = slices.DeleteFunc(files, func(f appservice.StagedIMArtifact) bool { return names[cases.Fold().String(f.FileName)] })
 		stage = &imProjectOutputStage{snapshot: snapshot, stageErr: stageErr, workspace: selected, sealed: true}
-		skipped = stage.budgetDelivery(texts, files)
+		skipped = append(skipped, stage.budgetDelivery(texts, files)...)
+		seen := make(map[string]bool, len(skipped))
+		skipped = slices.DeleteFunc(skipped, func(name string) bool {
+			key := cases.Fold().String(name)
+			duplicate := seen[key]
+			seen[key] = true
+			return duplicate
+		})
 	}
 	hasOutputs := len(selected) != 0 || len(texts) != 0 || len(files) != 0 || deferredOutputs
 	resumeSources, err := imProjectResumeSourcesFromMessage(msg)
@@ -712,21 +730,28 @@ func (s *Service) finishIMProjectTurn(
 			return ctx, appendIMProjectAnswer(imUnconfirmedArtifactAnswer(answer), "文件版本或投递授权已变化，未发送附件。请重新核对后再发送。"), nil
 		}
 		artifacts, partial, err := s.commitIMProjectOutputs(ctx, msg, stage, plan)
+		if err == nil {
+			err = stage.bindWorkspaceCopies(ctx, turn, msg.ID, artifacts)
+		}
 		if err != nil {
-			if changed {
+			ctx = withIMTurnState(ctx, func(st *imTurnState) { st.projectDeliveryBlocked = true })
+			if changed || len(selected) > 0 {
 				// The project revision is already durable. Output registration
 				// failure is reported without turning the saved project into
 				// a failed/retryable commit.
-				notice := "项目已保存，但成品登记未确认，未发送附件。"
+				notice := "成品登记未确认，未发送附件。"
+				if changed {
+					notice = "项目已保存，但" + notice
+				}
 				if stopUnconfirmed {
 					notice += "沙箱停止未确认，系统会隔离核验，且不会重放项目提交。"
 				}
-				ctx = withIMTurnState(ctx, func(st *imTurnState) { st.projectDeliveryBlocked = true })
-				return ctx, answer + "\n\n" + notice, nil
+				return ctx, appendIMProjectAnswer(imUnconfirmedArtifactAnswer(answer), notice), nil
 			}
 			return ctx, answer, err
 		}
 		if len(artifacts) > 0 {
+			stage.publish(ctx, msg, artifacts)
 			if autoDelivery {
 				ctx, answer = s.deliverIMProjectOutputs(ctx, turn, msg, manifest, artifacts, partial, answer, plan, mirrored)
 			} else {
@@ -969,15 +994,11 @@ func (s *Service) deliverIMProjectOutputs(
 	if revisionID != "" {
 		for index, artifact := range artifacts {
 			var err error
-			selection := selections[artifact.FileName]
-			if selection != nil {
-				active, ok := turn.(workspaceDeliveryTurn)
-				if !ok || artifact.ContentHash != selection.file.ContentHash || artifact.FileSize != selection.file.FileSize {
-					err = ErrScopeDenied
-				} else {
-					err = active.BindWorkspaceDelivery(ctx, selection.rel, selection.revision, msg.ID, index, artifact)
-				}
-			} else if imProjectRevisionMember(manifest, msg.ID, artifact, nil) {
+			if selections[artifact.FileName] != nil {
+				// Explicit selections were bound before the saved/send decision.
+				continue
+			}
+			if imProjectRevisionMember(manifest, msg.ID, artifact, nil) {
 				err = turn.BindDelivery(ctx, revisionID, msg.ID, index, artifact.ContentHash)
 			} else if imProjectRevisionMember(manifest, msg.ID, artifact, mirrored) {
 				err = turn.(imProjectOutputMirror).BindMirroredDelivery(ctx, revisionID, msg.ID, index, artifact)
@@ -1331,9 +1352,32 @@ func (s *Service) commitIMProjectOutputs(
 		discard(persisted)
 		return nil, true, err
 	}
-	// Mutate turn-local collections only after visible rows and the resend
-	// pointer commit together. A later failure must leave the post-finalize
-	// output index empty rather than writing a pointer with no artifact rows.
+	return all, stageErr != nil, nil
+}
+
+// Artifact rows must exist before binding. Do not finalize the staged
+// resend pointer or expose a saved receipt until every link is durable.
+func (s *imProjectOutputStage) bindWorkspaceCopies(ctx context.Context, turn appservice.IMProjectTurnSession, messageID string, artifacts types.MessageArtifacts) error {
+	if len(s.workspace) == 0 {
+		return nil
+	}
+	active, ok := turn.(workspaceDeliveryTurn)
+	if !ok || len(artifacts) < len(s.text)+len(s.workspace) {
+		return ErrScopeDenied
+	}
+	// Text comes first, then explicit workspace copies, then collected files.
+	for i, sel := range s.workspace {
+		index := len(s.text) + i
+		if err := active.BindWorkspaceDelivery(ctx, sel.rel, sel.revision, messageID, index, artifacts[index]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *imProjectOutputStage) publish(ctx context.Context, msg *types.Message, all types.MessageArtifacts) {
+	st := imTurnStateFromContext(ctx)
+	textArtifacts, sandboxArtifacts := all[:len(s.text)], all[len(s.text):]
 	msg.Artifacts = append(types.MessageArtifacts(nil), all...)
 	if len(textArtifacts) > 0 && st != nil && st.textOutput != nil {
 		textStage := st.textOutput
@@ -1345,7 +1389,6 @@ func (s *Service) commitIMProjectOutputs(
 		t := st.artifactTurn
 		t.outputs = append(t.outputs, sandboxArtifacts...)
 	}
-	return all, stageErr != nil, nil
 }
 
 func (s *Service) abortIMProjectTurn(ctx context.Context, turn appservice.IMProjectTurnSession) {

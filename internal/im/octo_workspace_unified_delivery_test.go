@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 
 	appservice "github.com/Tencent/WeKnora/internal/application/service"
@@ -640,4 +641,158 @@ func TestUnifiedProjectInstructionAfterBegin(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Model the verifier boundary against the persisted artifact rows and the
+// associations observed by the fake turn. The service tests use real SQL links.
+type workspaceCopyRuntime struct {
+	*fakeProjectTurnRuntime
+	fixture *resendFixture
+	turn    *unifiedDeliveryFixture
+	checks  int
+}
+
+func (r *workspaceCopyRuntime) VerifyWorkspaceCopies(ctx context.Context, id string) error {
+	r.checks++
+	var records []types.MessageArtifactRecord
+	if err := r.fixture.service.db.WithContext(ctx).Where("message_id=? AND source_path LIKE ?", id, "workspace-version://%").Find(&records).Error; err != nil {
+		return err
+	}
+	if len(records) != 1 || len(r.turn.bindRecords) != 1 {
+		return ErrScopeDenied
+	}
+	a, link := records[0], r.turn.bindRecords[0]
+	if link.MessageID != id || link.Index != a.Position || link.Digest != a.ContentHash || a.SourcePath != "workspace-version://"+link.RevisionID+"/notes.md" {
+		return ErrScopeDenied
+	}
+	return nil
+}
+
+func TestUnifiedStopUnconfirmedHistoricalResend(t *testing.T) {
+	ctx, f, turn, msg, tool := workspaceDeliveryFor(t, "请发送 notes.md 和 draft.txt")
+	runtime := &workspaceCopyRuntime{fakeProjectTurnRuntime: &fakeProjectTurnRuntime{}, fixture: f, turn: turn}
+	f.service.projectTurns = runtime
+	result, err := tool.Execute(ctx, json.RawMessage(`{"workspace_path":"notes.md","workspace_revision":"revision-1"}`))
+	require.NoError(t, err)
+	require.True(t, result.Success, result.Error)
+	result, err = octobusiness.NewFileDeliveryTool().Execute(ctx, json.RawMessage(`{"name":"draft.txt","content":"hello"}`))
+	require.NoError(t, err)
+	require.True(t, result.Success, result.Error)
+	ctx, answer, err := f.service.finishIMProjectTurn(ctx, unconfirmedStopFixture{turn}, msg, "done")
+	require.NoError(t, err)
+	require.Contains(t, answer, "沙箱停止未确认")
+	require.Zero(t, f.transport.attempts)
+	require.Len(t, turn.bindRecords, 1)
+	require.Equal(t, 1, turn.bindRecords[0].Index)
+	require.Equal(t, "revision-1", turn.bindRecords[0].RevisionID)
+	require.NoError(t, runtime.VerifyWorkspaceCopies(ctx, msg.ID))
+	msg.IsCompleted = true
+	recordOctoOutputs(ctx, msg, nil)
+	f.messages.saved = msg
+	imTurnStateFromContext(ctx).artifactTurn.req.cancel()
+	resend := f.admit(t, "owner", "group", "重发文件", "1")
+	f.service.executeQARequest(resend)
+	require.Greater(t, runtime.checks, 1)
+	require.Equal(t, [][]byte{[]byte("hello"), []byte("old")}, f.transport.sent)
+}
+
+func TestUnifiedWorkspaceBindFailureIsNotResendable(t *testing.T) {
+	ctx, f, turn, msg, tool := unifiedDeliveryContext(t)
+	result, err := tool.Execute(ctx, json.RawMessage(`{"workspace_path":"notes.md","workspace_revision":"revision-1"}`))
+	require.NoError(t, err)
+	require.True(t, result.Success, result.Error)
+	turn.bindErr = ErrScopeDenied
+	ctx, answer, err := f.service.finishIMProjectTurn(ctx, unconfirmedStopFixture{turn}, msg, "done")
+	require.NoError(t, err)
+	require.True(t, imTurnStateFromContext(ctx).projectDeliveryBlocked)
+	require.False(t, imTurnStateFromContext(ctx).projectOutputCommitted)
+	require.NotContains(t, answer, "重发文件")
+	require.Contains(t, answer, "登记未确认")
+	require.Zero(t, f.transport.attempts)
+	require.Empty(t, msg.Artifacts)
+}
+
+func TestUnifiedWorkspaceReusesListEligibility(t *testing.T) {
+	for _, allowed := range []bool{true, false} {
+		t.Run(fmt.Sprint(allowed), func(t *testing.T) {
+			f := newResendFixture(t)
+			f.save(t, false)
+			req := f.admit(t, "owner", "group", "查看文件", "")
+			runtime := &fakeProjectTurnRuntime{}
+			if !allowed {
+				runtime.verifyErr = ErrScopeDenied
+			}
+			f.service.projectTurns = runtime
+			ctx := withIMTurnState(req.ctx, func(st *imTurnState) { st.outputBinding = req.octoBinding })
+			ctx = f.service.businessContext(ctx, req, req.scope)
+			f.service.artifactCollector = &fakeIMArtifactCollector{}
+			ctx = f.service.beginIMArtifactTurn(ctx, req)
+			require.Equal(t, 1, runtime.verifyCalls)
+			g, ok := types.IMSandboxGrantFromContext(ctx)
+			require.True(t, ok && g.AllowFileDelivery)
+			g.AllowProject = true
+			require.NoError(t, g.TurnBarrier.ClaimLazyProjectTurn())
+			ctx = types.WithIMSandboxGrant(ctx, g)
+			require.NotNil(t, imTurnStateFromContext(ctx).artifactTurn)
+			ctx = f.service.withWorkspaceDelivery(ctx, &unifiedDeliveryFixture{}, "answer")
+			require.Equal(t, 1, runtime.verifyCalls)
+			tools := octobusiness.SessionArtifactTools(ctx)
+			if !allowed {
+				require.Len(t, tools, 1)
+				return
+			}
+			require.Len(t, tools, 2)
+			runtime.verifyErr = ErrScopeDenied
+			out, err := tools[0].Execute(ctx, json.RawMessage("{}"))
+			require.NoError(t, err)
+			require.False(t, out.Success)
+			require.Greater(t, runtime.verifyCalls, 1)
+		})
+	}
+}
+
+func TestUnifiedCapacityFailureReportedAtSeal(t *testing.T) {
+	f := newResendFixture(t)
+	ctx, _, msg, collector, log := projectOutputContextFor(t, f, "请发送 a.pdf、b.pdf 和 c.pdf")
+	f.service.artifactCollector = &versionedOutputCollector{collector, f.files}
+	g, ok := types.IMSandboxGrantFromContext(ctx)
+	require.True(t, ok)
+	g.AllowProject = true
+	g.TurnBarrier = types.NewIMSandboxTurnBarrier()
+	require.NoError(t, g.TurnBarrier.ClaimLazyProjectTurn())
+	ctx = types.WithIMSandboxGrant(ctx, g)
+	turn := &capacityWorkspaceTurn{&batchDeliveryFixture{newContinuityTurn(log, msg.ID, "revision"), map[string]int{}, ""}}
+	ctx = f.service.withWorkspaceDelivery(ctx, turn, msg.ID)
+	tools := octobusiness.SessionArtifactTools(ctx)
+	require.Len(t, tools, 1)
+	for i, name := range []string{"a.pdf", "b.pdf", "c.pdf", "c.pdf"} {
+		out, err := tools[0].Execute(ctx, json.RawMessage(fmt.Sprintf(`{"workspace_path":%q}`, name)))
+		require.NoError(t, err)
+		require.Equal(t, i < 2, out.Success, out.Error)
+	}
+	_, answer, err := f.service.finishIMProjectTurn(ctx, turn, msg, "done")
+	require.NoError(t, err)
+	require.Len(t, f.transport.sent, 2)
+	require.Contains(t, answer, "40 MiB")
+	require.Equal(t, 1, strings.Count(answer, "c.pdf"), answer)
+}
+
+type capacityWorkspaceTurn struct{ *batchDeliveryFixture }
+
+func (*capacityWorkspaceTurn) ReadWorkspaceDelivery(_ context.Context, rel, _ string) ([]byte, error) {
+	data := make([]byte, 15<<20)
+	data[0] = rel[0]
+	return data, nil
+}
+
+func TestUnifiedCapacityRetryClearsOmission(t *testing.T) {
+	stage := &imProjectOutputStage{}
+	data := make([]byte, 15<<20)
+	for _, name := range []string{"a.pdf", "b.pdf"} {
+		require.NoError(t, stage.addWorkspace(nil, name, "", data))
+	}
+	require.ErrorIs(t, stage.addWorkspace(nil, "C.pdf", "", data), errIMBatchCapacity)
+	require.Equal(t, "C.pdf", stage.skippedExplicit["c.pdf"])
+	require.NoError(t, stage.addWorkspace(nil, "c.pdf", "", data[:1]))
+	require.Empty(t, stage.skippedExplicit)
 }

@@ -65,6 +65,7 @@ var listSandboxFilesTool = BaseTool{
 Relative paths resolve from /workspace; omitted path lists /workspace for persistent IM sessions and /workspace/output for other remote sessions.
 In persistent IM sessions, pass a specific file path and include_versions=true to find up to 10 recent committed versions, newest first.
 file_version is the file's own version number (v1, v2, ...). sequence counts all workspace commits. total_versions counts this file's versions; truncated means older versions are omitted.
+When history_incomplete is true, earlier records have expired and file ordinals are unknown. Do not infer them from sequence or list position.
 For historical delivery use only the exact workspace_revision returned here. Never substitute the latest version if missing.
 Results are bounded by max_entries. An unprovisioned session returns an empty listing.`,
 	schema: utils.GenerateSchema[ListSandboxFilesInput](),
@@ -209,7 +210,11 @@ func (t *ListSandboxFilesTool) Execute(ctx context.Context, args json.RawMessage
 			return &types.ToolResult{Error: "No authorized versions available. Do not substitute the latest file."}, nil
 		}
 		total := versions[0].TotalVersions
-		data := map[string]any{"path": targetDir, "versions": versions, "total_versions": total, "truncated": total > len(versions)}
+		incomplete := versions[0].HistoryIncomplete
+		data := map[string]any{"path": targetDir, "versions": versions, "history_incomplete": incomplete, "truncated": incomplete || total > len(versions)}
+		if !incomplete {
+			data["total_versions"] = total
+		}
 		output, err := json.Marshal(data)
 		if err != nil {
 			return nil, err

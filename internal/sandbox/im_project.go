@@ -174,12 +174,13 @@ func LegacyIMProject(ctx context.Context) bool {
 
 // IMWorkspaceVersion is the authorized metadata exposed for a single file.
 type IMWorkspaceVersion struct {
-	FileVersion   int    `json:"file_version"`
-	TotalVersions int    `json:"total_versions"`
-	RevisionID    string `json:"workspace_revision"`
-	Sequence      int64  `json:"sequence"`
-	Size          int64  `json:"size"`
-	SHA256        string `json:"sha256"`
+	HistoryIncomplete bool   `json:"history_incomplete"`
+	FileVersion       int    `json:"file_version,omitempty"`
+	TotalVersions     int    `json:"total_versions,omitempty"`
+	RevisionID        string `json:"workspace_revision"`
+	Sequence          int64  `json:"sequence"`
+	Size              int64  `json:"size"`
+	SHA256            string `json:"sha256"`
 }
 
 func projectRequestForTurn(ctx context.Context, root, action string, args ...string) RemoteExecRequest {

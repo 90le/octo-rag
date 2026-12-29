@@ -487,13 +487,21 @@ func fileRevision(m *WorkspaceManifest, f WorkspaceFile) SessionWorkspaceWriteRe
 
 // ListVersions returns distinct successive file versions in commit order.
 func (s *SessionWorkspaceService) ListVersions(ctx context.Context, scope WorkspaceScope, rel string) ([]SessionWorkspaceWriteResult, error) {
+	versions, _, err := s.listVersionHistory(ctx, scope, rel, 0)
+	return versions, err
+}
+
+// listVersionHistory also reports whether history through the caller's pinned
+// revision is incomplete. Missing rows or invalid chains still fail closed.
+func (s *SessionWorkspaceService) listVersionHistory(ctx context.Context, scope WorkspaceScope, rel string, through int64) ([]SessionWorkspaceWriteResult, bool, error) {
 	if !restorableProjectPath(rel) {
-		return nil, ErrWorkspaceManifest
+		return nil, false, ErrWorkspaceManifest
 	}
 	if err := s.check(ctx, scope); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var out []SessionWorkspaceWriteResult
+	var incomplete bool
 	err := s.store.within(ctx, scope, "prepare", func(tx *gorm.DB, h workspaceHead) error {
 		// Include tombstones in the sequence walk: retirement removes the body,
 		// but the next commit's ExpectedRevision still names that row.
@@ -515,6 +523,11 @@ func (s *SessionWorkspaceService) ListVersions(ctx context.Context, scope Worksp
 				prior := previous
 				previous = row.ID
 				if row.RetiredAt != nil {
+					// A tombstone preserves chain integrity but cannot tell us
+					// which file changed. Never infer ordinals across this gap.
+					if through == 0 || seq <= through {
+						incomplete = true
+					}
 					if row.ID == h.CurrentID {
 						return ErrWorkspaceUnavailable
 					}
@@ -547,9 +560,9 @@ func (s *SessionWorkspaceService) ListVersions(ctx context.Context, scope Worksp
 		return nil
 	})
 	if err != nil || s.check(ctx, scope) != nil {
-		return nil, ErrWorkspaceUnavailable
+		return nil, false, ErrWorkspaceUnavailable
 	}
-	return out, nil
+	return out, incomplete, nil
 }
 
 // validateWorkspaceCommit already checked each dependency's pinned version.

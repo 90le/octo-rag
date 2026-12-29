@@ -516,7 +516,7 @@ func (r imProjectToolReader) ListWorkspaceVersions(ctx context.Context, sid, fil
 	if err != nil || d.owner.base == nil || !valid() {
 		return nil, ErrWorkspaceUnavailable
 	}
-	history, err := d.service.ListVersions(ctx, d.owner.scope, rel)
+	history, incomplete, err := d.service.listVersionHistory(ctx, d.owner.scope, rel, d.owner.base.Sequence)
 	if err != nil || !valid() {
 		return nil, ErrWorkspaceUnavailable
 	}
@@ -532,10 +532,12 @@ func (r imProjectToolReader) ListWorkspaceVersions(ctx context.Context, sid, fil
 	out := make([]sandbox.IMWorkspaceVersion, 0, count)
 	for i := len(eligible) - 1; i >= len(eligible)-count; i-- {
 		v := eligible[i]
-		out = append(out, sandbox.IMWorkspaceVersion{
-			FileVersion: i + 1, TotalVersions: len(eligible),
-			RevisionID: v.RevisionID, Sequence: v.Sequence, Size: v.Size, SHA256: v.SHA256,
-		})
+		entry := sandbox.IMWorkspaceVersion{HistoryIncomplete: incomplete, RevisionID: v.RevisionID, Sequence: v.Sequence, Size: v.Size, SHA256: v.SHA256}
+		if !incomplete {
+			entry.FileVersion = i + 1
+			entry.TotalVersions = len(eligible)
+		}
+		out = append(out, entry)
 	}
 	return out, nil
 }

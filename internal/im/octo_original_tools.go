@@ -99,10 +99,20 @@ type sessionOriginals struct {
 	consumed    bool
 }
 
+// This caches registration eligibility only. Bind it to the original
+// request; lookup and every disclosure independently revalidate live access.
+type artifactListEligibility struct {
+	req     *qaRequest
+	allowed bool
+}
+
 // canListSessionArtifacts performs a non-mutating turn authorization and
 // output-batch eligibility check before exposing list_session_artifacts or
 // session-artifact deliver_artifact to the model.
-func (s *Service) canListSessionArtifacts(ctx context.Context, req *qaRequest) bool {
+func (s *Service) canListSessionArtifacts(ctx context.Context, req *qaRequest) (allowed bool) {
+	if st := imTurnStateFromContext(ctx); st != nil && st.artifactListCheck != nil {
+		defer func() { st.artifactListCheck.Store(&artifactListEligibility{req: req, allowed: allowed}) }()
+	}
 	if s == nil || s.messageService == nil || ctx == nil || ctx.Err() != nil ||
 		req == nil || req.scope == nil || !req.scope.AllowFileDelivery ||
 		req.teamFollowup != nil || !hasOutputBinding(req) {
@@ -391,7 +401,17 @@ func (s *Service) withWorkspaceDelivery(ctx context.Context, turn appservice.IMP
 	if !ok {
 		return ctx
 	}
-	resolver := &sessionOriginals{service: s, req: req, sender: sender, canList: s.canListSessionArtifacts(ctx, req), blockSend: st.prohibitFileDelivery || req.msg.PrivateOriginalReply(), workspace: active, assistantID: assistantID}
+	var check *artifactListEligibility
+	if st.artifactListCheck != nil {
+		check = st.artifactListCheck.Load()
+	}
+	var canList bool
+	if check != nil && check.req == req {
+		canList = check.allowed
+	} else {
+		canList = s.canListSessionArtifacts(ctx, req)
+	}
+	resolver := &sessionOriginals{service: s, req: req, sender: sender, canList: canList, blockSend: st.prohibitFileDelivery || req.msg.PrivateOriginalReply(), workspace: active, assistantID: assistantID}
 	return s.businessPort().WithSessionArtifactsTurn(ctx, resolver.lookup, resolver.canList)
 }
 

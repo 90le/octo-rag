@@ -17,6 +17,7 @@ type imTurnStateKey struct{}
 // and collaboration state behind a single copy-on-write context carrier.
 type imTurnState struct {
 	artifactTurn             *imArtifactTurn
+	artifactListCheck        *atomic.Pointer[artifactListEligibility]
 	octoArtifactGuard        bool
 	fileRequest              bool
 	saveOnly                 bool
@@ -71,7 +72,7 @@ type imTurnState struct {
 
 func (s *imTurnState) clone() *imTurnState {
 	if s == nil {
-		return &imTurnState{}
+		return &imTurnState{artifactListCheck: new(atomic.Pointer[artifactListEligibility])}
 	}
 	copied := *s
 	if s.hasExternalFileOrigins {

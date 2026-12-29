@@ -226,7 +226,7 @@ func (t *EditSandboxFileTool) Execute(ctx context.Context, args json.RawMessage)
 			if len(current) > maxWriteSandboxBytes || isBinaryShellOutput(string(current)) {
 				return nil, fmt.Errorf("the file cannot be edited")
 			}
-			updated, _, err := applySandboxEdits(string(current), input.Edits)
+			updated, _, err := applySandboxEdits(string(current), input.Edits, maxWriteSandboxBytes)
 			if err != nil {
 				return nil, err
 			}
@@ -311,7 +311,7 @@ func (t *EditSandboxFileTool) Execute(ctx context.Context, args json.RawMessage)
 			}, nil
 		}
 
-		updated, replacements, err = applySandboxEdits(string(raw), input.Edits)
+		updated, replacements, err = applySandboxEdits(string(raw), input.Edits, fileLimit)
 		if err != nil {
 			return &types.ToolResult{
 				Success: false,
@@ -321,15 +321,6 @@ func (t *EditSandboxFileTool) Execute(ctx context.Context, args json.RawMessage)
 
 		content = []byte(updated)
 		previous := sandboxSHA256(raw)
-		if len(content) > fileLimit {
-			return &types.ToolResult{
-				Success: false,
-				Error: fmt.Sprintf(
-					"result too large (%d bytes; max %d). Shrink new_string or split the file",
-					len(content), fileLimit,
-				),
-			}, nil
-		}
 		if isBinaryShellOutput(updated) {
 			return &types.ToolResult{
 				Success: false,
@@ -362,7 +353,15 @@ func (t *EditSandboxFileTool) Execute(ctx context.Context, args json.RawMessage)
 	logger.Infof(ctx, "[Tool][EditSandboxFile] session=%s path=%s replacements=%d bytes=%d",
 		sessionID, clean, replacements, len(content))
 
-	added, removed := sandboxEditDiffStats(string(raw), input.Edits)
+	// Reuse the streamed count: the general batch stats helper indexes
+	// every occurrence, which is only safe for bounded multi-edit batches.
+	var added, removed int
+	if len(input.Edits) == 1 {
+		added = replacements * CountContentLines(input.Edits[0].NewString)
+		removed = replacements * CountContentLines(input.Edits[0].OldString)
+	} else {
+		added, removed = sandboxEditDiffStats(string(raw), input.Edits)
+	}
 
 	digest := sandboxSHA256(content)
 	if hint := pythonScriptSyntaxHint(clean, updated, ToolEditSandboxFile); hint != "" {
@@ -418,72 +417,129 @@ func (t *EditSandboxFileTool) Cleanup(ctx context.Context) error {
 	return nil
 }
 
-// applySandboxEdits applies every edit against the ORIGINAL content and splices
-// the results together.
-//
-// Matching against the original rather than against the running result is what
-// makes a batch predictable: the model wrote all of the old_strings while
-// looking at one version of the file, so that is the version they have to be
-// resolved in. It also turns overlap into a detectable error instead of silent
-// corruption, since two edits claiming the same bytes show up as intersecting
-// ranges before anything is written.
-func applySandboxEdits(content string, edits []SandboxEdit) (string, int, error) {
+const maxMultiEditMatches = 65536
+
+// The two-argument Skill editor retains its existing file limit. Sandbox
+// callers supply the active layout's byte ceiling before any output allocation.
+func applySandboxEdits(content string, edits []SandboxEdit, limit ...int) (string, int, error) {
+	maxBytes := maxWriteSandboxBytes
+	if len(limit) > 0 {
+		maxBytes = limit[0]
+	}
 	if len(edits) == 0 {
-		return "", 0, fmt.Errorf(
-			"edits is required: an array of {old_string, new_string}, " +
-				"with one entry even for a single change")
+		return "", 0, fmt.Errorf("edits is required: an array of {old_string, new_string}, with one entry even for a single change")
 	}
-	multi := len(edits) > 1
-
-	type span struct {
-		start, end int
-		index      int
-		newString  string
+	if len(edits) == 1 {
+		return applySingleSandboxEdit(content, edits[0], maxBytes)
 	}
-	spans := make([]span, 0, len(edits))
+	return applySandboxEditBatch(content, edits, maxBytes)
+}
 
+func checkSandboxEditSize(size int64, maxBytes int) error {
+	if size < 0 || int64(int(size)) != size || (maxBytes > 0 && size > int64(maxBytes)) {
+		return fmt.Errorf("result too large (%d bytes; max %d). Shrink new_string or split the file", size, maxBytes)
+	}
+	return nil
+}
+
+// Compute counts without indexing matches. Uniqueness includes overlapping
+// occurrences; replace_all follows strings.Count's non-overlapping semantics.
+func sandboxEditMatches(content string, e SandboxEdit, index int, multi bool) (first, count int, err error) {
+	if err := validateSandboxEdit(e, index, multi); err != nil {
+		return 0, 0, err
+	}
+	if e.ReplaceAll {
+		count = strings.Count(content, e.OldString)
+		if count == 0 {
+			return 0, 0, notFoundSandboxEditError(index, multi)
+		}
+		return 0, count, nil
+	}
+	first = strings.Index(content, e.OldString)
+	if first < 0 {
+		return 0, 0, notFoundSandboxEditError(index, multi)
+	}
+	next := strings.Index(content[first+1:], e.OldString)
+	if next < 0 {
+		return first, 1, nil
+	}
+	// The edit is already ambiguous. Limit further scanning to a single
+	// diagnostic probe, even for millions of overlapping matches.
+	second := first + 1 + next
+	if strings.Contains(content[second+1:], e.OldString) {
+		return 0, 0, ambiguousSandboxEditError(index, multi, 3)
+	}
+	return 0, 0, ambiguousSandboxEditError(index, multi, 2)
+}
+
+func applySingleSandboxEdit(content string, e SandboxEdit, maxBytes int) (string, int, error) {
+	first, count, err := sandboxEditMatches(content, e, 0, false)
+	if err != nil {
+		return "", 0, err
+	}
+	size := int64(len(content)) + int64(count)*(int64(len(e.NewString))-int64(len(e.OldString)))
+	if err := checkSandboxEditSize(size, maxBytes); err != nil {
+		return "", 0, err
+	}
+	var out strings.Builder
+	out.Grow(int(size))
+	for range count {
+		pos := first
+		if e.ReplaceAll {
+			pos = strings.Index(content, e.OldString)
+		}
+		out.WriteString(content[:pos])
+		out.WriteString(e.NewString)
+		content = content[pos+len(e.OldString):]
+	}
+	out.WriteString(content)
+	return out.String(), count, nil
+}
+
+// Resolve every span against the original bytes. Check the final size only
+// after detecting overlap: shrinking edits can offset growing edits.
+func applySandboxEditBatch(content string, edits []SandboxEdit, maxBytes int) (string, int, error) {
+	type span struct{ start, end, index int }
+	var spans []span
 	for i, e := range edits {
-		if err := validateSandboxEdit(e, i, multi); err != nil {
+		first, count, err := sandboxEditMatches(content, e, i, true)
+		if err != nil {
 			return "", 0, err
 		}
-		step := 1 // Uniqueness includes occurrences that overlap each other.
-		if e.ReplaceAll {
-			step = len(e.OldString)
+		if count > maxMultiEditMatches-len(spans) {
+			return "", 0, fmt.Errorf("batch exceeds %d matches. Run a single replace_all edit or use a script", maxMultiEditMatches)
 		}
-		found := indexSandboxMatches(content, e.OldString, step)
-		if len(found) == 0 {
-			return "", 0, notFoundSandboxEditError(i, multi)
-		}
-		if len(found) > 1 && !e.ReplaceAll {
-			return "", 0, ambiguousSandboxEditError(i, multi, len(found))
-		}
-		for _, start := range found {
-			spans = append(spans, span{
-				start:     start,
-				end:       start + len(e.OldString),
-				index:     i,
-				newString: e.NewString,
-			})
+		offset := 0
+		for range count {
+			start := first
+			if e.ReplaceAll {
+				start = offset + strings.Index(content[offset:], e.OldString)
+			}
+			offset = start + len(e.OldString)
+			spans = append(spans, span{start, offset, i})
 		}
 	}
-
-	sort.Slice(spans, func(a, b int) bool { return spans[a].start < spans[b].start })
-	for i := 1; i < len(spans); i++ {
-		if spans[i].start < spans[i-1].end {
-			return "", 0, overlappingSandboxEditError(spans[i-1].index, spans[i].index)
+	sort.Slice(spans, func(i, j int) bool { return spans[i].start < spans[j].start })
+	size := int64(len(content))
+	for i, s := range spans {
+		if i > 0 && s.start < spans[i-1].end {
+			return "", 0, overlappingSandboxEditError(spans[i-1].index, s.index)
 		}
+		size += int64(len(edits[s.index].NewString)) - int64(s.end-s.start)
 	}
-
-	var b strings.Builder
+	if err := checkSandboxEditSize(size, maxBytes); err != nil {
+		return "", 0, err
+	}
+	var out strings.Builder
+	out.Grow(int(size))
 	prev := 0
 	for _, s := range spans {
-		b.WriteString(content[prev:s.start])
-		b.WriteString(s.newString)
+		out.WriteString(content[prev:s.start])
+		out.WriteString(edits[s.index].NewString)
 		prev = s.end
 	}
-	b.WriteString(content[prev:])
-
-	return b.String(), len(spans), nil
+	out.WriteString(content[prev:])
+	return out.String(), len(spans), nil
 }
 
 // indexAllNonOverlapping returns the start offset of every occurrence of sub,
@@ -537,15 +593,15 @@ func notFoundSandboxEditError(index int, multi bool) error {
 }
 
 func ambiguousSandboxEditError(index int, multi bool, occurrences int) error {
+	field := "old_string"
 	if multi {
-		return fmt.Errorf(
-			"edits[%d].old_string matched %d times. Include more surrounding context so it is unique, "+
-				"or set replace_all on that entry",
-			index, occurrences)
+		field = fmt.Sprintf("edits[%d].old_string", index)
 	}
-	return fmt.Errorf(
-		"old_string matched %d times. Include more surrounding context so it is unique, or set replace_all",
-		occurrences)
+	qualifier := ""
+	if occurrences >= 3 {
+		qualifier = "at least "
+	}
+	return fmt.Errorf("%s matched %s%d times. Include more surrounding context so it is unique, or set replace_all", field, qualifier, occurrences)
 }
 
 func overlappingSandboxEditError(a, b int) error {
