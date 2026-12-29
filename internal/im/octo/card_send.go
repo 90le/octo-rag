@@ -57,6 +57,19 @@ func confirmationPreview(p *octobusiness.Proposal) (string, bool) {
 	if !json.Valid(p.Result) || dec.Decode(&preview) != nil || preview["action"] != p.Action {
 		return "", false
 	}
+	// Card callbacks lack the live project grant. Only a native text reply
+	// in the original workspace session can confirm or cancel these drafts.
+	if path, _ := preview["workspace_path"].(string); path != "" {
+		return "", false
+	}
+	if p.Action == "save_draft" && len(p.Payload) != 0 {
+		var input struct {
+			WorkspacePath string `json:"workspace_path"`
+		}
+		if json.Unmarshal(p.Payload, &input) != nil || input.WorkspacePath != "" {
+			return "", false
+		}
+	}
 	raw, err := json.MarshalIndent(preview, "", "  ")
 	if err != nil || len(raw) > 6000 {
 		return "", false

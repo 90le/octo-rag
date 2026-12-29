@@ -658,11 +658,11 @@ func KnowledgeToolPropertySchemas() map[string]json.RawMessage {
 			},
 			"name": map[string]any{
 				"type":        "string",
-				"description": "Knowledge base/document name. Required for create_kb, rename, save_draft and publish.",
+				"description": "Knowledge base/document name. Required for create_kb, rename, inline save_draft and publish.",
 			},
 			"content": map[string]any{
 				"type":        "string",
-				"description": "Exact document body, required for save_draft and publish. Retrieve existing content before proposing publication; do not invent missing facts.",
+				"description": "Exact document body, required for inline save_draft and publish. Retrieve existing content before proposing publication; do not invent missing facts.",
 			},
 		}
 		knowledgePropSchemas = make(map[string]json.RawMessage, len(rawProps))

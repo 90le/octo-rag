@@ -17,10 +17,17 @@ import (
 
 type turnCarrierKey struct{}
 
+// WorkspaceDraftReader is an optional capability supplied at the IM principal
+// boundary. Use the invocation context for live session and source checks.
+type WorkspaceDraftReader interface {
+	ReadWorkspaceDraft(ctx context.Context, path, revision string) (rel, title, content, revisionID string, err error)
+}
+
 // TurnCarrier consolidates turn-local octobusiness context state under a single
 // context key. Every derivation clones the carrier (copy-on-write) so child
 // turns and nested authority checks never mutate a parent context's bindings.
 type TurnCarrier struct {
+	WorkspaceDraftReader   WorkspaceDraftReader
 	Principal              *Principal
 	FileDeliverySink       any
 	FileDeliveryAuthority  any
@@ -59,6 +66,7 @@ func WithTurnCarrier(ctx context.Context, fn func(*TurnCarrier)) context.Context
 
 // WithPrincipal implements the WithPrincipal operation.
 func WithPrincipal(ctx context.Context, principal Principal) context.Context {
+	reader, _ := ctx.(WorkspaceDraftReader)
 	principal.KnowledgeBaseIDs = append([]string(nil), principal.KnowledgeBaseIDs...)
 	principal.ManageKnowledgeBaseIDs = append([]string(nil), principal.ManageKnowledgeBaseIDs...)
 	principal.ReadIssueScopeIDs = append([]string(nil), principal.ReadIssueScopeIDs...)
@@ -68,6 +76,7 @@ func WithPrincipal(ctx context.Context, principal Principal) context.Context {
 	return WithTurnCarrier(ctx, func(c *TurnCarrier) {
 		copyPrincipal := principal
 		c.Principal = &copyPrincipal
+		c.WorkspaceDraftReader = reader
 	})
 }
 
