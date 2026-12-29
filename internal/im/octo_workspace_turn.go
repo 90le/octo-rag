@@ -6,8 +6,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"mime"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,12 +24,127 @@ import (
 	"golang.org/x/text/cases"
 )
 
+type workspaceDeliveryTurn interface {
+	ReadWorkspaceDelivery(context.Context, string, string, bool) ([]byte, error)
+	VerifyWorkspaceDelivery(context.Context, string, string, string) error
+	BindWorkspaceDelivery(context.Context, string, string, string, int, types.MessageArtifact) error
+}
+
+type workspaceSelection struct {
+	rel, revision string
+	file          appservice.StagedIMArtifact
+}
+
 type imProjectOutputStage struct {
-	mu       sync.Mutex
-	text     []OctoReportArtifact
-	sandbox  []appservice.StagedIMArtifact
-	snapshot *appservice.IMArtifactSnapshot
-	stageErr error
+	workspace []workspaceSelection
+	sealed    bool
+	mu        sync.Mutex
+	text      []OctoReportArtifact
+	sandbox   []appservice.StagedIMArtifact
+	snapshot  *appservice.IMArtifactSnapshot
+	stageErr  error
+}
+
+var errIMBatchCapacity = errors.New("IM delivery batch limit exceeded")
+
+func (s *imProjectOutputStage) addWorkspace(snapshot *appservice.IMArtifactSnapshot, rel, revision string, data []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sealed {
+		return ErrScopeDenied
+	}
+	sum := sha256.Sum256(data)
+	item := appservice.StagedIMArtifact{FileName: path.Base(rel), SourcePath: sandbox.SessionWorkspaceRoot + "/" + rel, ContentHash: hex.EncodeToString(sum[:]), FileSize: int64(len(data)), Data: data}
+	if revision != "" {
+		item.SourcePath = "workspace-version://" + revision + "/" + rel
+	}
+	total := item.FileSize
+	for _, old := range s.workspace {
+		if cases.Fold().String(old.file.FileName) == cases.Fold().String(item.FileName) {
+			if old.rel == rel && old.revision == revision && old.file.ContentHash == item.ContentHash {
+				return nil
+			}
+			return ErrScopeDenied
+		}
+		total += old.file.FileSize
+	}
+	if total > appservice.IMArtifactBatchBytes || len(s.workspace) >= appservice.IMArtifactBatchFiles {
+		return errIMBatchCapacity
+	}
+	s.snapshot = snapshot
+	s.workspace = append(s.workspace, workspaceSelection{rel, revision, item})
+	return nil
+}
+
+func (s *imProjectOutputStage) sealWorkspace() []workspaceSelection {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sealed = true
+	return s.workspace
+}
+
+// budgetDelivery reserves space for explicitly selected workspace files
+// first, then text and finally automatic outputs. The original mirror
+// candidates remain independent of the channel's attachment limits.
+func (s *imProjectOutputStage) budgetDelivery(texts []OctoReportArtifact, files []appservice.StagedIMArtifact) []string {
+	remaining, count := appservice.IMArtifactBatchBytes, appservice.IMArtifactBatchFiles
+	var skipped []string
+	seen := map[string]bool{}
+	take := func(name string, size int64) bool {
+		key := cases.Fold().String(name)
+		if seen[key] {
+			return false
+		}
+		seen[key] = true
+		if count == 0 || size > remaining || size > sandbox.IMMaxAttachmentBytes {
+			skipped = append(skipped, safeIMOutputName(name))
+			return false
+		}
+		count--
+		remaining -= size
+		return true
+	}
+	selected := s.workspace
+	s.workspace = nil
+	for _, sel := range selected {
+		// addWorkspace already bounds the retained bytes. Count them against
+		// this same budget before accepting any additional items.
+		if take(sel.file.FileName, int64(len(sel.file.Data))) {
+			s.workspace = append(s.workspace, sel)
+			s.sandbox = append(s.sandbox, sel.file)
+		}
+	}
+	for _, file := range texts {
+		if take(file.Name, int64(len(file.Content))) {
+			s.text = append(s.text, file)
+		}
+	}
+	for _, file := range files {
+		// Larger Skill outputs go through archive-only confirmation instead.
+		if file.FileSize <= sandbox.IMMaxAttachmentBytes && take(file.FileName, int64(len(file.Data))) {
+			s.sandbox = append(s.sandbox, file)
+		}
+	}
+	return skipped
+}
+
+func (s *imProjectOutputStage) verifySelections(ctx context.Context, turn appservice.IMProjectTurnSession) error {
+	if s == nil || len(s.workspace) == 0 {
+		return nil
+	}
+	active, ok := turn.(workspaceDeliveryTurn)
+	if !ok {
+		return ErrScopeDenied
+	}
+	for _, sel := range s.workspace {
+		if active.VerifyWorkspaceDelivery(ctx, sel.rel, sel.revision, sel.file.ContentHash) != nil {
+			return ErrScopeDenied
+		}
+	}
+	return nil
 }
 
 func (s *imProjectOutputStage) addText(file OctoReportArtifact) {
@@ -270,6 +387,13 @@ func (s *Service) verifyProjectOutputPointer(ctx context.Context, item outputPoi
 		}
 		return ErrScopeDenied
 	}
+	if verifier, ok := s.projectTurns.(interface {
+		VerifyWorkspaceCopies(context.Context, string) error
+	}); ok && item.ProjectBound && len(item.Hashes) > 0 {
+		if verifier.VerifyWorkspaceCopies(ctx, item.projectProofMessage()) != nil {
+			return ErrScopeDenied
+		}
+	}
 	var proofs []appservice.IMProjectOutputProof
 	if item.ProjectIndependent || item.ProjectHeadOnly {
 		proofs = append(proofs, item.IMProjectOutputProof)
@@ -366,7 +490,7 @@ func (s *Service) startIMProjectTurn(
 		s.projectDeferredDelivery = true
 		s.projectOutputStage = &imProjectOutputStage{}
 	})
-	return ctx, turn, false, nil
+	return s.withWorkspaceDelivery(ctx, turn, assistantID), turn, false, nil
 }
 
 func withIMProjectOutputStage(base, project context.Context) context.Context {
@@ -460,15 +584,26 @@ func (s *Service) finishIMProjectTurn(
 			stage = st.projectOutputStage
 		}
 	}
+	selected := stage.sealWorkspace()
 	s.stageIMProjectOutputs(ctx, msg, answer, stage)
 	// Staged outputs require preflight even when the project is unchanged.
 	// For text alone, the sealed commit validates sources only on a mutation.
 	texts, files, snapshot, stageErr := stage.snapshotOutputs()
+	var skipped []string
 	// Commit only the batch whose sources are checked at this seal.
 	if stage != nil {
-		stage = &imProjectOutputStage{text: texts, sandbox: files, snapshot: snapshot, stageErr: stageErr}
+		// Explicit selection takes precedence over any automatic collector
+		// using the same attachment name. Never mirror a historical version.
+		names := map[string]bool{}
+		for _, sel := range selected {
+			names[cases.Fold().String(sel.file.FileName)] = true
+		}
+		texts = slices.DeleteFunc(texts, func(f OctoReportArtifact) bool { return names[cases.Fold().String(f.Name)] })
+		files = slices.DeleteFunc(files, func(f appservice.StagedIMArtifact) bool { return names[cases.Fold().String(f.FileName)] })
+		stage = &imProjectOutputStage{snapshot: snapshot, stageErr: stageErr, workspace: selected, sealed: true}
+		skipped = stage.budgetDelivery(texts, files)
 	}
-	hasOutputs := len(texts) != 0 || len(files) != 0 || deferredOutputs
+	hasOutputs := len(selected) != 0 || len(texts) != 0 || len(files) != 0 || deferredOutputs
 	resumeSources, err := imProjectResumeSourcesFromMessage(msg)
 	if err != nil || (hasOutputs && s.validateIMProjectResumeSources(ctx, resumeSources) != nil) {
 		s.abortIMProjectTurn(context.WithoutCancel(ctx), turn)
@@ -529,6 +664,7 @@ func (s *Service) finishIMProjectTurn(
 	}
 	ctx = withIMTurnState(ctx, func(s *imTurnState) {
 		s.projectTurnFinished = true
+		s.projectOutputStage = stage
 		s.projectDeliveryBlocked = stopUnconfirmed || !allowed
 		s.projectDeferredOriginals = deferredOutputs
 		s.projectOutputRevision = revisionID
@@ -541,6 +677,10 @@ func (s *Service) finishIMProjectTurn(
 		s.projectOutputReceipt = receiptState
 	})
 	if stage != nil && msg != nil {
+		if err := stage.verifySelections(ctx, turn); err != nil || len(selected) > 0 && (!autoDelivery || revisionID == "") {
+			ctx = withIMTurnState(ctx, func(st *imTurnState) { st.projectDeliveryBlocked = true })
+			return ctx, appendIMProjectAnswer(imUnconfirmedArtifactAnswer(answer), "文件版本或投递授权已变化，未发送附件。请重新核对后再发送。"), nil
+		}
 		artifacts, partial, err := s.commitIMProjectOutputs(ctx, msg, stage, plan)
 		if err != nil {
 			if changed {
@@ -568,6 +708,39 @@ func (s *Service) finishIMProjectTurn(
 		} else if partial {
 			notice := savedOutputAnswer(ctx, msg, true)
 			answer = appendIMProjectAnswer(answer, notice)
+		}
+	}
+	var limitErr *appservice.IMStagingLimitError
+	if stage != nil && errors.As(stageErr, &limitErr) {
+		names := make([]string, 0, len(limitErr.Names))
+		for _, name := range limitErr.Names {
+			names = append(names, safeIMOutputName(name))
+		}
+		answer = appendIMProjectAnswer(answer, "以下成品超出附件或工作区归档额度，本轮未收集，请拆分或分批处理："+strings.Join(names, "、")+"。")
+	}
+	if len(skipped) > 0 && stage != nil {
+		answer = appendIMProjectAnswer(answer, "本轮 IM 附件最多 50 个、合计 40 MiB、单个 20 MiB。以下文件超出额度，未登记为附件，也未发送，请分批处理："+strings.Join(skipped, "、")+"。")
+	}
+	// Only a sealed member proves that a large output actually survived
+	// mirroring, including when capacity forced an optional mirror to drop.
+	savedLarge := map[string]string{}
+	if manifest != nil && changed {
+		changes, ok := turn.(interface {
+			WorkspaceFileChanged(appservice.WorkspaceFile) bool
+		})
+		for _, file := range manifest.Files {
+			if file.Size <= sandbox.IMMaxAttachmentBytes {
+				continue
+			}
+			savedLarge[file.Path] = file.SHA256
+			if !ok || changes.WorkspaceFileChanged(file) || mirrored[file.Path] == file.SHA256 {
+				answer = appendIMProjectAnswer(answer, safeIMOutputName(file.Path)+"　"+workspaceLimitNotice(file.Size))
+			}
+		}
+	}
+	for _, out := range files {
+		if out.FileSize > sandbox.IMMaxAttachmentBytes && savedLarge[out.FileName] != out.ContentHash {
+			answer = appendIMProjectAnswer(answer, fmt.Sprintf("成品（%.1f MiB）超过 IM 单附件 20 MiB 上限，未发送且工作区归档未确认。请拆分或压缩。", float64(out.FileSize)/(1<<20)))
 		}
 	}
 	if stopUnconfirmed {
@@ -756,10 +929,25 @@ func (s *Service) deliverIMProjectOutputs(
 	if revisionID == "" && manifest != nil {
 		revisionID = manifest.RevisionID
 	}
+	selections := map[string]*workspaceSelection{}
+	if st != nil && st.projectOutputStage != nil {
+		for i := range st.projectOutputStage.workspace {
+			sel := &st.projectOutputStage.workspace[i]
+			selections[sel.file.FileName] = sel
+		}
+	}
 	if revisionID != "" {
 		for index, artifact := range artifacts {
 			var err error
-			if imProjectRevisionMember(manifest, msg.ID, artifact, nil) {
+			selection := selections[artifact.FileName]
+			if selection != nil {
+				active, ok := turn.(workspaceDeliveryTurn)
+				if !ok || artifact.ContentHash != selection.file.ContentHash || artifact.FileSize != selection.file.FileSize {
+					err = ErrScopeDenied
+				} else {
+					err = active.BindWorkspaceDelivery(ctx, selection.rel, selection.revision, msg.ID, index, artifact)
+				}
+			} else if imProjectRevisionMember(manifest, msg.ID, artifact, nil) {
 				err = turn.BindDelivery(ctx, revisionID, msg.ID, index, artifact.ContentHash)
 			} else if imProjectRevisionMember(manifest, msg.ID, artifact, mirrored) {
 				err = turn.(imProjectOutputMirror).BindMirroredDelivery(ctx, revisionID, msg.ID, index, artifact)
@@ -776,26 +964,33 @@ func (s *Service) deliverIMProjectOutputs(
 				"项目来源、租约或交付授权复核未通过，未发送附件。")
 		}
 	}
-	check := func(checkCtx context.Context) error {
-		if checkCtx == nil || checkCtx.Err() != nil || event.CheckCompletionEvidence(checkCtx) != nil ||
-			!projectPlanCurrent(checkCtx, msg, plan) {
-			return ErrScopeDenied
-		}
-		if _, err := binding.recheck(checkCtx); err != nil {
-			return err
-		}
-		if revisionID != "" {
-			return turn.VerifyDelivery(checkCtx, revisionID)
-		}
-		if st != nil && st.projectOutputIndependent {
-			return s.projectTurns.VerifyOutputRevision(checkCtx, "", msg.ID, false, false, st.projectOutputProof)
-		}
-		return nil
-	}
 	port := s.businessPort()
 	report := outputReceipts(ctx, len(artifacts))
 	var sent, failed, unknown []string
 	for i, artifact := range artifacts {
+		check := func(checkCtx context.Context) error {
+			if checkCtx == nil || checkCtx.Err() != nil || event.CheckCompletionEvidence(checkCtx) != nil ||
+				!projectPlanCurrent(checkCtx, msg, plan) {
+				return ErrScopeDenied
+			}
+			if _, err := binding.recheck(checkCtx); err != nil {
+				return err
+			}
+			if sel := selections[artifact.FileName]; sel != nil {
+				active, ok := turn.(workspaceDeliveryTurn)
+				if !ok {
+					return ErrScopeDenied
+				}
+				return active.VerifyWorkspaceDelivery(checkCtx, sel.rel, sel.revision, sel.file.ContentHash)
+			}
+			if revisionID != "" {
+				return turn.VerifyDelivery(checkCtx, revisionID)
+			}
+			if st != nil && st.projectOutputIndependent {
+				return s.projectTurns.VerifyOutputRevision(checkCtx, "", msg.ID, false, false, st.projectOutputProof)
+			}
+			return nil
+		}
 		callCtx, err := port.WithCurrentFileDeliveryAuthority(
 			port.WithFileDeliveryExtraCheck(ctx, check), true,
 		)
@@ -880,19 +1075,30 @@ func (s *Service) deliverIMProjectOutputs(
 func (s *Service) imProjectArtifactSelector(
 	ctx context.Context, t *imArtifactTurn, _ string,
 ) func(string, bool) appservice.IMArtifactSelection {
-	alreadyDeliveredText := map[string]bool{}
-	if st := imTurnStateFromContext(ctx); st != nil && st.textOutput != nil {
+	fold := cases.Fold().String
+	handledNames := map[string]bool{}
+	st := imTurnStateFromContext(ctx)
+	if st != nil && st.projectOutputStage != nil {
+		stage := st.projectOutputStage
+		stage.mu.Lock()
+		for _, sel := range stage.workspace {
+			handledNames[fold(sel.file.FileName)] = true
+		}
+		stage.mu.Unlock()
+	}
+
+	if st != nil && st.textOutput != nil {
 		stage := st.textOutput
 		stage.mu.Lock()
 		for _, name := range stage.attempted {
-			alreadyDeliveredText[name] = true
+			handledNames[fold(name)] = true
 		}
 		stage.mu.Unlock()
 	}
 	port := s.businessPort()
 	if deliveredFiles, err := port.DeliveredTextFiles(ctx); err == nil {
 		for _, f := range deliveredFiles {
-			alreadyDeliveredText[f.Name] = true
+			handledNames[fold(f.Name)] = true
 		}
 	}
 	text := t.req.msg.Content
@@ -901,8 +1107,8 @@ func (s *Service) imProjectArtifactSelector(
 	}
 	return func(relative string, ambiguous bool) appservice.IMArtifactSelection {
 		name := path.Base(relative)
-		if alreadyDeliveredText[name] {
-			return appservice.IMArtifactNotSelected
+		if handledNames[fold(name)] {
+			return appservice.IMArtifactAlreadyHandled
 		}
 		explicit := types.MentionsArtifactName(text, relative)
 		if ambiguous && !strings.Contains(relative, "/") {
@@ -1056,6 +1262,20 @@ func (s *Service) commitIMProjectOutputs(
 		}
 		sandboxArtifacts = artifacts
 		persisted = append(persisted, sandboxArtifacts...)
+		if len(stage.workspace) > 0 {
+			if len(artifacts) != len(sandbox) {
+				discard(persisted)
+				return nil, true, ErrScopeDenied
+			}
+			for i, sel := range stage.workspace {
+				artifacts[i].SourcePath = sel.file.SourcePath
+				a := artifacts[i]
+				if a.FileName != sel.file.FileName || a.ContentHash != sel.file.ContentHash || a.FileSize != sel.file.FileSize {
+					discard(persisted)
+					return nil, true, ErrScopeDenied
+				}
+			}
+		}
 	}
 	all := append(append(types.MessageArtifacts(nil), textArtifacts...), sandboxArtifacts...)
 	if len(all) == 0 {

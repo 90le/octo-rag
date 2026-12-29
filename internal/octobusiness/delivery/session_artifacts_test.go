@@ -219,3 +219,132 @@ func TestTurnCarrierCopyOnWriteIsolation(t *testing.T) {
 	// Child replaced the sink without re-attaching originalTurn, so it fails closed.
 	require.ErrorIs(t, ValidateSessionArtifactsAccess(child), shared.ErrDenied)
 }
+
+func TestWorkspaceDeliveryWithoutEarlierArtifacts(t *testing.T) {
+	p := shared.Principal{MessageText: "发给我 notes.md", TenantID: 1, UserID: "user", ChannelID: "channel", AllowFileDelivery: true}
+	p.Validate = func(context.Context) (shared.Principal, error) { return p, nil }
+	g := types.IMSandboxGrant{TenantID: 1, SessionID: "session", ConfigID: "config", AllowFileDelivery: true, AllowProject: true, Revalidate: func(context.Context) error { return nil }, TurnBarrier: types.NewIMSandboxTurnBarrier()}
+	require.NoError(t, g.TurnBarrier.ClaimLazyProjectTurn())
+	ctx := testSessionArtifactSink(types.WithIMSandboxGrant(shared.WithPrincipal(t.Context(), p), g), t)
+	calls := 0
+	ctx = WithSessionArtifactsTurn(ctx, func(_ context.Context, token string) (shared.SessionArtifactResult, error) {
+		calls++
+		require.JSONEq(t, "{\"workspace_path\":\"notes.md\"}", token)
+		return shared.SessionArtifactResult{Accepted: true}, nil
+	}, false)
+	tools := SessionArtifactTools(ctx)
+	require.Len(t, tools, 1)
+	require.Equal(t, "deliver_artifact", tools[0].Name())
+	out, err := tools[0].Execute(ctx, json.RawMessage("{\"workspace_path\":\"notes.md\"}"))
+	require.NoError(t, err)
+	require.True(t, out.Success, out.Error)
+	p.AllowFileDelivery = false
+	out, err = tools[0].Execute(ctx, json.RawMessage("{\"workspace_path\":\"notes.md\"}"))
+	require.NoError(t, err)
+	require.False(t, out.Success)
+	require.Equal(t, 1, calls)
+}
+
+func TestWorkspaceDeliveryIntentAndSchema(t *testing.T) {
+	for _, tc := range []struct {
+		text, file   string
+		direct, want bool
+	}{
+		{"发送 report.pdf", "notes.md", false, false},
+		{"发送 report.pdf", "notes.md", true, false},
+		{"发我 PDF 文件", "notes.md", false, false},
+		{"查看一下 notes.md 内容", "notes.md", false, false},
+		{"我发给你的 notes.md 里写了什么？", "notes.md", false, false},
+		{"我刚才发给你的 notes.md 有什么内容？", "notes.md", true, false},
+		{"之前发给你的 notes.md 是什么内容", "notes.md", false, false},
+		{"我上次发给你 notes.md，请总结", "notes.md", false, false},
+		{"notes.md 怎么发？", "notes.md", false, false},
+		{"notes.md 怎么发送？", "notes.md", false, false},
+		{"可以发送 notes.md 吗", "notes.md", false, false},
+		{"能不能发给我 notes.md？", "notes.md", false, false},
+		{"如何导出 notes.md？", "notes.md", true, false},
+		{"上次发给我的 notes.md 里写了什么", "notes.md", true, false},
+		{"我发给你的 notes.md，请再发给我", "notes.md", false, true},
+		{"把 notes.md 发我", "notes.md", false, true},
+		{"导出 report.pdf", "report.pdf", false, true},
+		{"读取 notes.md", "notes.md", true, false},
+		{"给我看看 notes.md", "notes.md", false, false},
+		{"读取 send.md", "send.md", true, false},
+		{"总结一下", "notes.md", false, false},
+		{"先保存 notes.md，不要发我", "notes.md", false, false},
+		{"发给我 notes.md", "notes.md", false, true},
+		{"发给我 dir/notes.md", "/workspace/project/dir/notes.md", false, true},
+		{"给我md", "notes.md", false, true},
+		{"发给我", "notes.md", false, true},
+		{"导出成文件", "notes.md", false, true},
+		{"把上一个版本发我", "notes.md", false, false},
+		{"请保存 notes.md", "notes.md", false, false},
+		{"保存 notes.md", "notes.md", true, false},
+		{"把修改保存到 notes.md", "notes.md", false, false},
+		{"总结 notes.md 的内容给我", "notes.md", false, false},
+		{"把 notes.md 的内容告诉我", "notes.md", true, false},
+		{"查看 notes.md", "notes.md", false, false},
+		{"生成 notes.md", "notes.md", false, false},
+		{"生成并发送 report.pdf", "report.pdf", false, true},
+		{"给我 pdf 文件", "report.pdf", false, true},
+		{"给我 notes.md 的摘要", "notes.md", true, false},
+		{"请把 notes.md 作为附件", "notes.md", false, true},
+		{"把 notes.md 发过来", "notes.md", false, true},
+		{"send notes.md", "notes.md", false, true},
+		{"保存 send.md", "send.md", false, false},
+		{"请保存 发送记录.md", "发送记录.md", false, false},
+	} {
+		t.Run(tc.text, func(t *testing.T) {
+			p := shared.Principal{TenantID: 1, UserID: "user", ChannelID: "channel", MessageText: tc.text, IsDirect: tc.direct, AllowFileDelivery: true}
+			p.Validate = func(context.Context) (shared.Principal, error) { return p, nil }
+			g := types.IMSandboxGrant{TenantID: 1, SessionID: "session", ConfigID: "config", AllowFileDelivery: true, AllowProject: true, Revalidate: func(context.Context) error { return nil }, TurnBarrier: types.NewIMSandboxTurnBarrier()}
+			require.NoError(t, g.TurnBarrier.ClaimLazyProjectTurn())
+			ctx := testSessionArtifactSink(types.WithIMSandboxGrant(shared.WithPrincipal(t.Context(), p), g), t)
+			calls := 0
+			ctx = WithSessionArtifactsTurn(ctx, func(context.Context, string) (shared.SessionArtifactResult, error) {
+				calls++
+				return shared.SessionArtifactResult{Accepted: true}, nil
+			}, false)
+			tool := SessionArtifactTools(ctx)[0]
+			var schema map[string]any
+			require.NoError(t, json.Unmarshal(tool.Parameters(), &schema))
+			for _, key := range []string{"oneOf", "anyOf", "not", "required"} {
+				require.NotContains(t, schema, key)
+			}
+			for _, raw := range []string{`{}`, `{"selection":"token","workspace_path":"notes.md"}`, `{"workspace_revision":"v1"}`, `{"selection":"token","workspace_revision":"v1"}`} {
+				out, err := tool.Execute(ctx, json.RawMessage(raw))
+				require.NoError(t, err)
+				require.False(t, out.Success)
+			}
+			require.Zero(t, calls)
+			args, err := json.Marshal(map[string]string{"workspace_path": tc.file})
+			require.NoError(t, err)
+			out, err := tool.Execute(ctx, args)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, out.Success, out.Error)
+			require.Equal(t, tc.want, calls == 1)
+			if tc.text == "把上一个版本发我" {
+				require.Contains(t, out.Error, "include_versions=true")
+				require.Contains(t, out.Error, "workspace_revision")
+				out, err = tool.Execute(ctx, json.RawMessage(`{"workspace_path":"notes.md","workspace_revision":"revision-1"}`))
+				require.NoError(t, err)
+				require.True(t, out.Success, out.Error)
+				require.Equal(t, 1, calls)
+			}
+			if tc.text == "发送 report.pdf" {
+				require.Contains(t, out.Error, "filename and format")
+			}
+		})
+	}
+}
+
+func TestWorkspaceSendHistoricalIntent(t *testing.T) {
+	for _, phrase := range []string{"上一个版本", "上一版", "上个版本", "旧版本", "旧版", "历史版本", "之前保存的版本", "原先的版本", "第一版", "初版", "previous version", "earlier version", "older version"} {
+		p := shared.Principal{MessageText: "请把 " + phrase + " 发我"}
+		require.ErrorContains(t, checkWorkspaceSend(p, "notes.md", ""), "workspace_revision", phrase)
+		require.NoError(t, checkWorkspaceSend(p, "notes.md", "v1"), phrase)
+	}
+	for _, text := range []string{"发一份", "请投递", "传给我", "发出来", "导给我", "发成文件", "deliver it", "attach it", "给我 pdf 文件"} {
+		require.NoError(t, checkWorkspaceSend(shared.Principal{MessageText: text}, "report.pdf", ""), text)
+	}
+}

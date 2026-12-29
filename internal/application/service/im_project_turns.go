@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/agent"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/sandbox"
+	"github.com/Tencent/WeKnora/internal/sandbox/workspace"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/google/uuid"
@@ -247,6 +249,31 @@ func (m *IMProjectTurnManager) verifyRevisionForTurn(
 	if err != nil || manifest == nil || manifest.RevisionID != revisionID {
 		return ErrWorkspaceUnavailable
 	}
+	// An explicit historical attachment has a separate durable source
+	// revision. Resend and artifact reads must still honor its live ACLs.
+	var links []workspaceDelivery
+	if err := store.db.WithContext(ctx).Where("scope_key=? AND message_id=? AND revision_id<>?", workspaceScopeDigest(scope), messageID, revisionID).Find(&links).Error; err != nil {
+		return ErrWorkspaceUnavailable
+	}
+	// Group only within this live recheck. Every later disclosure must
+	// reauthorize the full source manifest and reverify the linked bytes.
+	byRevision := make(map[string]map[string]bool)
+	for _, link := range links {
+		if !workspaceID(link.RevisionID) || !workspaceHash.MatchString(link.ArtifactSHA256) {
+			return ErrWorkspaceUnavailable
+		}
+		if byRevision[link.RevisionID] == nil {
+			byRevision[link.RevisionID] = map[string]bool{}
+		}
+		byRevision[link.RevisionID][link.ArtifactSHA256] = true
+	}
+	for _, id := range slices.Sorted(maps.Keys(byRevision)) {
+		source, err := store.readSelected(ctx, scope, id, workspaceReadSelection{digests: byRevision[id]})
+		if err != nil || source == nil {
+			return ErrWorkspaceUnavailable
+		}
+		captureIMManifestSources(ctx, source)
+	}
 	captureIMManifestSources(ctx, manifest)
 	if messageID != "" && manifest.TurnID == messageID {
 		if allowHeadRevision || len(proofs) != 0 {
@@ -280,6 +307,44 @@ func (m *IMProjectTurnManager) verifyRevisionForTurn(
 	if !allowHeadRevision {
 		head, err := store.Head(ctx, scope)
 		if err != nil || head == nil || head.RevisionID != revisionID {
+			return ErrWorkspaceUnavailable
+		}
+	}
+	return nil
+}
+
+// VerifyWorkspaceCopies checks the durable per-position receipt on retrieval.
+// A crash between message registration and binding must not turn an unbound
+// historical copy into an ordinary output authorized by a newer head.
+func (m *IMProjectTurnManager) VerifyWorkspaceCopies(ctx context.Context, messageID string) error {
+	sid, ok := types.SessionIDFromContext(ctx)
+	if !ok || sid == "" || !workspaceID(messageID) || m == nil || m.db == nil {
+		return ErrWorkspaceUnavailable
+	}
+	var records []types.MessageArtifactRecord
+	if err := m.db.WithContext(ctx).Where("session_id=? AND message_id=? AND source_path LIKE ?", sid, messageID, "workspace-version://%").Find(&records).Error; err != nil {
+		return ErrWorkspaceUnavailable
+	}
+	if len(records) == 0 {
+		return nil
+	}
+	identity, err := imWorkspaceIdentityFromContext(ctx)
+	if err != nil || identity.SessionID != sid {
+		return ErrWorkspaceUnavailable
+	}
+	binding, err := (workspaceAccess{}).resolveIMWorkspaceBinding(ctx, m.db, identity, false)
+	if err != nil {
+		return ErrWorkspaceUnavailable
+	}
+	var links []workspaceDelivery
+	if err = m.db.WithContext(ctx).Where("scope_key=? AND message_id=?", binding.ScopeDigest, messageID).Find(&links).Error; err != nil {
+		return ErrWorkspaceUnavailable
+	}
+	for _, record := range records {
+		revision, _, ok := strings.Cut(strings.TrimPrefix(record.SourcePath, "workspace-version://"), "/")
+		if !ok || !workspaceID(revision) || !slices.ContainsFunc(links, func(link workspaceDelivery) bool {
+			return link.RevisionID == revision && link.ArtifactIndex == record.Position && link.ArtifactSHA256 == record.ContentHash
+		}) {
 			return ErrWorkspaceUnavailable
 		}
 	}
@@ -896,6 +961,14 @@ func (t *IMProjectTurn) VerifyDelivery(ctx context.Context, revisionID string) e
 // Keep the generic file store and output-only delivery reader unchanged.
 type imProjectToolReader struct{ *imGuardedSandbox }
 
+func imPersistentTarget(ctx context.Context, file string) bool {
+	if sandbox.IsIMProjectPath(file) {
+		return true
+	}
+	d := sessionFiles(ctx)
+	return d != nil && !d.legacy && workspace.IsUnder(file, workspace.Root) && !workspace.IsUnder(file, workspace.InputDir) && !workspace.IsUnder(file, workspace.OutputDir) && !workspace.IsUnder(file, workspace.Root+"/.skills")
+}
+
 func (r imProjectToolReader) StatSessionFile(ctx context.Context, sid, file string) (*sandbox.RemoteStatEntry, error) {
 	stat, _, _, err := r.StatSessionFileWithDigest(ctx, sid, file)
 	return stat, err
@@ -903,7 +976,7 @@ func (r imProjectToolReader) StatSessionFile(ctx context.Context, sid, file stri
 
 // The optional inline body keeps older backends to one download per call.
 func (r imProjectToolReader) StatSessionFileWithDigest(ctx context.Context, sid, file string) (*sandbox.RemoteStatEntry, string, []byte, error) {
-	if !sandbox.IsIMProjectPath(file) {
+	if !imPersistentTarget(ctx, file) {
 		stat, err := r.imGuardedSandbox.StatSessionFile(ctx, sid, file)
 		return stat, "", nil, err
 	}
@@ -923,16 +996,18 @@ func (r imProjectToolReader) StatSessionFileWithDigest(ctx context.Context, sid,
 
 func (m *imGuardedSandbox) StatWorkingProjectFile(ctx context.Context, sid, file string, limit int64) (int64, string, error) {
 	if d := sessionFiles(ctx); d != nil {
+		rel, pathErr := d.relative(file)
 		if limit <= 0 || limit > sandbox.IMMaxProjectFileBytes {
 			return 0, "", sandbox.ErrIMProjectCapacity
 		}
-		if !strings.HasPrefix(file, projectRoot+"/") {
+		if pathErr != nil {
 			return 0, "", sandbox.ErrIMProjectInvalid
 		}
 		var info WorkspaceFile
+		file = projectRoot + "/" + rel
 		handled, err := d.withDirect(ctx, sid, func(context.Context, *directWorkspaceOp) error {
 			var ok bool
-			info, ok = projectFile(d.tree(), strings.TrimPrefix(file, projectRoot+"/"))
+			info, ok = projectFile(d.tree(), rel)
 			if !ok {
 				return ErrWorkspaceUnavailable
 			}
@@ -967,7 +1042,7 @@ func (m *imGuardedSandbox) StatWorkingProjectFile(ctx context.Context, sid, file
 }
 
 func (r imProjectToolReader) ReadSessionFile(ctx context.Context, sid, file string) ([]byte, error) {
-	if sandbox.IsIMProjectPath(file) {
+	if imPersistentTarget(ctx, file) {
 		return r.ReadWorkingProjectFile(ctx, sid, file, imMaxSandboxReadFileBytes)
 	}
 	return r.imGuardedSandbox.ReadSessionFile(ctx, sid, file)
@@ -1000,13 +1075,15 @@ func (m *imGuardedSandbox) withWorkingProject(
 
 func (m *imGuardedSandbox) ReadWorkingProjectFile(ctx context.Context, sid, file string, limit int64) ([]byte, error) {
 	if d := sessionFiles(ctx); d != nil {
-		if !strings.HasPrefix(file, projectRoot+"/") || limit <= 0 || limit > sandbox.IMMaxProjectFileBytes {
+		rel, pathErr := d.relative(file)
+		if pathErr != nil || limit <= 0 || limit > sandbox.IMMaxProjectFileBytes {
 			return nil, sandbox.ErrIMProjectInvalid
 		}
 		var read SessionWorkspaceReadResult
+		file = projectRoot + "/" + rel
 		handled, err := d.withDirect(ctx, sid, func(call context.Context, _ *directWorkspaceOp) error {
 			var err error
-			read, err = d.read(call, strings.TrimPrefix(file, projectRoot+"/"), limit)
+			read, err = d.read(call, rel, limit)
 			return err
 		})
 		if handled {
@@ -1030,11 +1107,13 @@ func (m *imGuardedSandbox) ReadWorkingProjectFile(ctx context.Context, sid, file
 
 func (m *imGuardedSandbox) WriteWorkingProjectFile(ctx context.Context, sid, file string, data []byte, previous string) error {
 	if d := sessionFiles(ctx); d != nil {
-		if !strings.HasPrefix(file, projectRoot+"/") {
+		rel, pathErr := d.relative(file)
+		if pathErr != nil {
 			return sandbox.ErrIMProjectInvalid
 		}
+		file = projectRoot + "/" + rel
 		handled, err := d.withDirect(ctx, sid, func(call context.Context, op *directWorkspaceOp) error {
-			return d.write(call, SessionWorkspaceWriteRequest{RelPath: strings.TrimPrefix(file, projectRoot+"/"), Data: data, ExpectedSHA256: previous}, false, op)
+			return d.write(call, SessionWorkspaceWriteRequest{RelPath: rel, Data: data, ExpectedSHA256: previous}, false, op)
 		})
 		if handled {
 			return err
@@ -1054,6 +1133,9 @@ func (t *IMProjectTurn) Apply(ctx context.Context) context.Context {
 	ctx = agent.WithActiveIMProject(ctx, t.grant.TurnBarrier)
 	if t.direct != nil {
 		ctx = context.WithValue(ctx, sessionWorkspaceKey{}, t.direct)
+		if t.direct.legacy {
+			ctx = sandbox.WithLegacyIMProject(ctx, t.grant.TurnBarrier)
+		}
 	}
 	return WithIMProjectSourceCheck(ctx, t.source)
 }
@@ -1375,6 +1457,9 @@ func (t *IMProjectTurn) deltas(
 	var provenance imProjectProvenance
 	var total int64
 	for _, current := range snapshot.Files {
+		if t.direct != nil && !t.direct.validMember(current.Path) {
+			return nil, ErrWorkspaceManifest
+		}
 		if seen[current.Path] || !restorableProjectPath(current.Path) ||
 			current.Size < 0 || current.Size > sandbox.IMMaxProjectFileBytes ||
 			current.Size > sandbox.IMMaxProjectBytes-total ||
@@ -1572,7 +1657,7 @@ func (t *IMProjectTurn) MirrorOutput(ctx context.Context, name string, data []by
 	// In-memory mirrors participate in the same cancellable direct drain as
 	// file tools. Do not keep the finish lock while rechecking authorization.
 	if t.direct != nil {
-		if sessionFiles(ctx) != t.direct || types.SharedSandboxSessionIDFromContext(ctx) != "" {
+		if _, err := workspace.IMWorkspaceRelative(name); err != nil || sessionFiles(ctx) != t.direct || types.SharedSandboxSessionIDFromContext(ctx) != "" {
 			return types.ErrIMSandboxDenied
 		}
 		handled, err := t.direct.mirror(ctx, name, data)
@@ -1643,21 +1728,128 @@ func (t *IMProjectTurn) BindMirroredDelivery(ctx context.Context, revisionID, me
 		t.store == nil || artifact.ContentHash == "" || t.mirrored[artifact.FileName].SHA256 != artifact.ContentHash {
 		return ErrWorkspaceConflict
 	}
+	return t.bindProjectCopy(ctx, artifact.FileName, revisionID, messageID, index, artifact)
+}
+
+// WorkspaceFileChanged compares a committed member with the pinned base,
+// so unrelated turns do not repeat large attachment warnings.
+func (t *IMProjectTurn) WorkspaceFileChanged(f WorkspaceFile) bool {
+	old, ok := projectFile(t.base, f.Path)
+	return !ok || old.SHA256 != f.SHA256
+}
+
+// ErrNoEarlierWorkspaceVersion denies a latest-only selection for a request
+// that explicitly requires a different, earlier committed file version.
+var ErrNoEarlierWorkspaceVersion = errors.New("workspace selection is not an earlier version")
+
+// ReadWorkspaceDelivery obtains bytes from this turn only. A historical
+// revision is immutable and must never fall back to the live working copy.
+func (t *IMProjectTurn) ReadWorkspaceDelivery(ctx context.Context, rel, revision string, requireEarlier bool) ([]byte, error) {
+	g, ok := types.IMSandboxGrantFromContext(ctx)
+	if !ok || t.direct == nil || sessionFiles(ctx) != t.direct || g.TurnBarrier != t.grant.TurnBarrier ||
+		!g.AllowProject || !g.AllowFileDelivery || types.SharedSandboxSessionIDFromContext(ctx) != "" ||
+		!g.TurnBarrier.ProjectWritesOpen() || g.Revalidate(ctx) != nil {
+		return nil, ErrWorkspaceUnavailable
+	}
+	if !t.direct.validMember(rel) {
+		return nil, ErrWorkspaceManifest
+	}
+	var latest SessionWorkspaceWriteResult
+	if requireEarlier {
+		if revision == "" {
+			return nil, ErrNoEarlierWorkspaceVersion
+		}
+		history, err := t.direct.service.ListVersions(ctx, t.scope, rel)
+		if err != nil {
+			return nil, err
+		}
+		if len(history) < 2 {
+			return nil, ErrNoEarlierWorkspaceVersion
+		}
+		latest = history[len(history)-1]
+		if revision == latest.RevisionID || revision == latest.VersionID {
+			return nil, ErrNoEarlierWorkspaceVersion
+		}
+	}
+	if revision == "" {
+		return t.guard.ReadWorkingProjectFile(ctx, t.scope.SessionID, projectRoot+"/"+rel, sandbox.IMMaxProjectFileBytes)
+	}
+	result, err := t.direct.service.ReadVersion(ctx, t.scope, rel, revision)
+	if err != nil || g.Revalidate(ctx) != nil || !g.TurnBarrier.ProjectWritesOpen() {
+		return nil, ErrWorkspaceUnavailable
+	}
+	// A sibling-only commit gives the same file another revision ID.
+	if requireEarlier && result.VersionID == latest.VersionID {
+		return nil, ErrNoEarlierWorkspaceVersion
+	}
+	return result.Data, nil
+}
+
+// VerifyWorkspaceDelivery prevents a staged selection from silently changing
+// when more edits arrive before sealing. Empty revision means the sealed head.
+func (t *IMProjectTurn) VerifyWorkspaceDelivery(ctx context.Context, rel, revision, digest string) error {
+	if t.direct == nil || !t.direct.closed.Load() || t.grant.TurnBarrier.CheckLease(ctx) != nil {
+		return ErrWorkspaceUnavailable
+	}
+	head := t.HeadRevision()
+	if head == "" || !t.direct.validMember(rel) {
+		return ErrWorkspaceUnavailable
+	}
+	if revision == "" {
+		revision = head
+	}
+	// The batch preflight verifies the full head once. At the send boundary
+	// re-open only this member, retaining live authority for both revisions.
+	m, err := t.store.readVerified(ctx, t.scope, revision, rel)
+	if err != nil {
+		return err
+	}
+	f, ok := projectFile(m, rel)
+	if !ok || f.SHA256 != digest || f.Size > sandbox.IMMaxAttachmentBytes {
+		return ErrWorkspaceConflict
+	}
+	if revision != head {
+		if err = t.store.within(ctx, t.scope, "read", func(tx *gorm.DB, h workspaceHead) error {
+			_, e := t.store.authorizedManifest(ctx, tx, t.scope, h, head, "read")
+			return e
+		}); err != nil {
+			return err
+		}
+	}
+	if t.committedReceipt() == nil {
+		if t.turn == nil {
+			return ErrWorkspaceUnavailable
+		}
+		return verifyUnchangedProjectProof(ctx, t.store, t.scope, t.turn.request.TurnID, t.base, t.UnchangedProvenance())
+	}
+	return t.grant.TurnBarrier.CheckLease(ctx)
+}
+
+// BindWorkspaceDelivery links a separately retained download to its exact
+// source revision, including an older revision from this same project.
+func (t *IMProjectTurn) BindWorkspaceDelivery(ctx context.Context, rel, revision, messageID string, index int, artifact types.MessageArtifact) error {
+	if t.turn == nil || t.turn.request.TurnID != messageID || index < 0 || path.Base(rel) != artifact.FileName || t.VerifyWorkspaceDelivery(ctx, rel, revision, artifact.ContentHash) != nil {
+		return ErrWorkspaceConflict
+	}
+	if revision == "" {
+		revision = t.HeadRevision()
+	}
+	return t.bindProjectCopy(ctx, rel, revision, messageID, index, artifact)
+}
+
+func (t *IMProjectTurn) bindProjectCopy(ctx context.Context, rel, revisionID, messageID string, index int, artifact types.MessageArtifact) error {
 	handle, ok := types.ParseResourcePath(artifact.URL)
 	if !ok {
 		return ErrWorkspaceConflict
 	}
 	return t.store.within(ctx, t.scope, "bind", func(tx *gorm.DB, h workspaceHead) error {
-		revision, err := t.store.load(ctx, tx, t.scope, h, revisionID, "read")
+		revision, err := t.store.loadMember(ctx, tx, t.scope, h, revisionID, "read", rel)
 		if err != nil {
 			return err
 		}
-		if revision.TurnID != messageID {
-			return ErrWorkspaceConflict
-		}
 		member := false
 		for _, file := range revision.Files {
-			if file.Path == artifact.FileName && file.Size == artifact.FileSize && file.SHA256 == artifact.ContentHash {
+			if file.Path == rel && file.Size == artifact.FileSize && file.SHA256 == artifact.ContentHash {
 				member = true
 				break
 			}

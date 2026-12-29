@@ -3,7 +3,10 @@ package im
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -11,6 +14,8 @@ import (
 	"time"
 
 	appservice "github.com/Tencent/WeKnora/internal/application/service"
+	"github.com/Tencent/WeKnora/internal/sandbox"
+	"github.com/Tencent/WeKnora/internal/sandbox/workspace"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -79,17 +84,19 @@ func spokenOriginal(msg *IncomingMessage) originalRequest {
 // supplied file ID. Reopening the dialog or changing an authorization does
 // not transfer the handle to a new conversation or a new turn.
 type sessionOriginals struct {
-	service   *Service
-	req       *qaRequest
-	sender    generatedFileSender
-	blockSend bool
-	canList   bool
-	mu        sync.Mutex
-	item      outputPointer
-	selection outputSelection
-	token     string
-	until     time.Time
-	consumed  bool
+	service     *Service
+	req         *qaRequest
+	sender      generatedFileSender
+	blockSend   bool
+	canList     bool
+	workspace   workspaceDeliveryTurn
+	assistantID string
+	mu          sync.Mutex
+	item        outputPointer
+	selection   outputSelection
+	token       string
+	until       time.Time
+	consumed    bool
 }
 
 // canListSessionArtifacts performs a non-mutating turn authorization and
@@ -230,14 +237,21 @@ func (t *sessionOriginals) lookup(ctx context.Context, token string) (OctoSessio
 	b := req.octoBinding
 	port := t.service.businessPort()
 	p, ok := port.PrincipalFromContext(ctx)
+	workspaceCall := strings.HasPrefix(token, "{")
 	isOriginal := strings.HasPrefix(token, "original://")
-	if !hasOutputBinding(req) || ctx.Err() != nil || !ok || (!isOriginal && (!t.canList || !p.AllowFileDelivery || !req.scope.AllowFileDelivery)) ||
+	if !hasOutputBinding(req) || ctx.Err() != nil || !ok || (!isOriginal && (!t.canList && !workspaceCall || !p.AllowFileDelivery || !req.scope.AllowFileDelivery)) ||
 		p.MessageID != b.msg.MessageID || p.UserID != b.msg.UserID || p.TenantID != b.tenantID ||
 		p.AccountID != b.accountID || p.ChannelID != b.channelID || p.ScopeID != b.scopeID {
 		return result, ErrScopeDenied
 	}
 	if _, err := b.recheck(ctx); err != nil {
 		return result, ErrScopeDenied
+	}
+	if workspaceCall {
+		if types.ExplicitlyProhibitsFileDelivery(p.MessageText) || types.WantsFileSaveOnly(p.MessageText) {
+			return result, ErrScopeDenied
+		}
+		return t.stageWorkspace(ctx, token)
 	}
 	if isOriginal {
 		var state *knowledgeDeliveryState
@@ -359,4 +373,79 @@ func handleSpokenOriginal(ctx context.Context, reply func(string)) {
 		return
 	}
 	reply(result.Message)
+}
+
+// Workspace delivery is installed only after Begin has reserved this exact
+// native project. A grant alone cannot open a project or expose the list.
+func (s *Service) withWorkspaceDelivery(ctx context.Context, turn appservice.IMProjectTurnSession, assistantID string) context.Context {
+	st := imTurnStateFromContext(ctx)
+	active, ok := turn.(workspaceDeliveryTurn)
+	if !ok || st == nil || st.artifactTurn == nil || st.prohibitPersistence {
+		return ctx
+	}
+	req := st.artifactTurn.req
+	if !hasOutputBinding(req) || req.teamFollowup != nil || !req.scope.AllowFileDelivery {
+		return ctx
+	}
+	sender, ok := req.adapter.(generatedFileSender)
+	if !ok {
+		return ctx
+	}
+	resolver := &sessionOriginals{service: s, req: req, sender: sender, canList: s.canListSessionArtifacts(ctx, req), blockSend: st.prohibitFileDelivery || req.msg.PrivateOriginalReply(), workspace: active, assistantID: assistantID}
+	return s.businessPort().WithSessionArtifactsTurn(ctx, resolver.lookup, resolver.canList)
+}
+
+func (t *sessionOriginals) stageWorkspace(ctx context.Context, token string) (OctoSessionArtifactResult, error) {
+	var denied OctoSessionArtifactResult
+	st := imTurnStateFromContext(ctx)
+	g, ok := types.IMSandboxGrantFromContext(ctx)
+	if !ok || !g.AllowProject || !g.AllowFileDelivery || g.SessionID != t.req.session.ID || g.TenantID != t.req.octoBinding.tenantID || g.Revalidate(ctx) != nil ||
+		t.workspace == nil || t.blockSend || t.req.teamFollowup != nil || types.SharedSandboxSessionIDFromContext(ctx) != "" ||
+		st == nil || !st.projectTurnActive || st.projectTurnFinished || st.prohibitPersistence || st.prohibitFileDelivery || st.saveOnly || st.privateOriginalTurn ||
+		st.projectOutputStage == nil || st.outputBinding != t.req.octoBinding || st.artifactTurn == nil || st.artifactTurn.req != t.req || st.artifactTurn.startErr != nil || st.artifactTurn.snapshot == nil || !imProjectAutoDeliveryAllowed(ctx, false) {
+		return denied, ErrScopeDenied
+	}
+	msg := &types.Message{ID: t.assistantID}
+	plan, allowed, err := projectOutputPlan(ctx, msg)
+	if err != nil || !allowed {
+		return denied, ErrScopeDenied
+	}
+	var fields map[string]string
+	if json.Unmarshal([]byte(token), &fields) != nil {
+		return denied, ErrScopeDenied
+	}
+	file, revision := fields["workspace_path"], fields["workspace_revision"]
+	rel, err := workspace.IMWorkspaceRelativeIn(file, sandbox.LegacyIMProject(ctx))
+	if err != nil || len(file) > 1024 || len(revision) > 128 {
+		return denied, ErrScopeDenied
+	}
+	data, err := t.workspace.ReadWorkspaceDelivery(ctx, rel, revision, fields["require_earlier"] == "true")
+	if errors.Is(err, appservice.ErrNoEarlierWorkspaceVersion) {
+		return OctoSessionArtifactResult{Message: "所选修订没有提供更早的文件版本，未发送。请用 list_sandbox_files(include_versions=true) 核对历史版本，不会用最新版替代。"}, nil
+	}
+	if err != nil || len(data) == 0 || len(data) > sandbox.IMMaxProjectFileBytes || !projectPlanCurrent(ctx, msg, plan) {
+		return denied, ErrScopeDenied
+	}
+	if _, err = t.req.octoBinding.recheck(ctx); err != nil {
+		return denied, ErrScopeDenied
+	}
+	if len(data) > sandbox.IMMaxAttachmentBytes {
+		notice := fmt.Sprintf("文件当前为 %.1f MiB，超过 IM 渠道单附件 20 MiB 上限，未暂存投递请求。请拆分或压缩至 20 MiB 以内后再发送。", float64(len(data))/(1<<20))
+		if revision == "" {
+			notice += "本轮提交成功后，可在会话工作区继续编辑。"
+		}
+		return OctoSessionArtifactResult{Message: notice}, nil
+	}
+	name := path.Base(rel)
+	if err = st.projectOutputStage.addWorkspace(st.artifactTurn.snapshot, rel, revision, data); err != nil {
+		if errors.Is(err, errIMBatchCapacity) {
+			return OctoSessionArtifactResult{Message: "本轮 IM 附件最多 50 个、合计 40 MiB。未暂存 " + safeIMOutputName(name) + "，请分批发送。"}, nil
+		}
+		return denied, err
+	}
+	return OctoSessionArtifactResult{Accepted: true, Message: fmt.Sprintf("已暂存 %s 的投递请求，工作区提交并复核后才会发送，请等待回执。", name)}, nil
+}
+
+func workspaceLimitNotice(size int64) string {
+	return fmt.Sprintf("文件已保存在会话工作区（%.1f MiB），超过 IM 渠道单附件 20 MiB 上限，未发送。请拆分或压缩至 20 MiB 以内后再发送。", float64(size)/(1<<20))
 }

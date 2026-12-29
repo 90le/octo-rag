@@ -18,6 +18,23 @@ import sys
 directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 file_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 block_size = 64 << 10
+unified = False
+reserved = {b"input", b".skills", b"output", b"project", b".git"}
+
+
+def prepare_workspace(root):
+    parent, name = lock_parent(root, exclusive=True)
+    try:
+        fd, _ = open_root_from_parent(parent, name)
+        try:
+            # Fixed, create-only shell alias on fresh tmpfs. No path supplied
+            # by a caller is used to create or follow a link.
+            os.symlink(b".", b"project", dir_fd=fd)
+            sys.stdout.write("ready")
+        finally:
+            os.close(fd)
+    finally:
+        os.close(parent)
 
 
 class ConflictError(Exception):
@@ -48,6 +65,8 @@ def validate_relative(rel, max_path):
     if any(not part or part in (b".", b"..") or len(part) > 255 or part.lower() == b".git"
            for part in parts):
         raise ValueError("invalid relative path")
+    if unified and parts[0].lower() in reserved:
+        raise ValueError("reserved workspace path")
     return parts
 
 
@@ -145,6 +164,8 @@ def cleanup_created(parent_fd, root_name, root_fd, created_root, created_dirs):
 
 
 def inventory(root_fd, max_entries, max_depth, max_file, max_total, max_path):
+    if unified and os.readlink(b"project", dir_fd=root_fd) != b".":
+        raise ValueError("workspace alias changed")
     files = []
     entries = 0
     total = 0
@@ -153,10 +174,16 @@ def inventory(root_fd, max_entries, max_depth, max_file, max_total, max_path):
         nonlocal entries, total
         with os.scandir(parent) as children:
             for entry in children:
+                name = os.fsencode(entry.name)
+                if unified and not prefix and name in reserved:
+                    if name != b"project":
+                        info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                        if not stat.S_ISDIR(info.st_mode):
+                            raise ValueError("invalid reserved directory")
+                    continue
                 entries += 1
                 if entries > max_entries:
                     raise CapacityError("project entry limit")
-                name = os.fsencode(entry.name)
                 if b"/" in name or name in (b"", b".", b"..", b"\x00"):
                     raise ValueError("invalid entry")
                 rel = name if not prefix else prefix + b"/" + name
@@ -452,10 +479,16 @@ def read(root, rel, expected, size, max_path, max_file):
 
 def main():
     root = os.fsencode(sys.argv[1])
+    global unified
     action = sys.argv[2]
+    unified = action.startswith("unified-")
+    if unified:
+        action = action[len("unified-"):]
     drain_limit = 0
     try:
-        if action == "inspect":
+        if unified and action == "prepare":
+            prepare_workspace(root)
+        elif action == "inspect":
             values = list(map(int, sys.argv[3:9]))
             inspect(root, *values)
         elif action in ("restore", "write"):

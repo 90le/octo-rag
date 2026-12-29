@@ -12,6 +12,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/stretchr/testify/require"
 )
 
 // -----------------------------------------------------------------------------
@@ -1219,4 +1220,94 @@ func TestCollectTargetKeepsRemoteDefaultWhenSourceHasNoLayout(t *testing.T) {
 	if skip || dir != "" {
 		t.Fatalf("CollectTarget() = %q, skip=%v, want empty dir and skip=false for the remote default", dir, skip)
 	}
+}
+
+func projectOutputStageFixture(t *testing.T) (context.Context, *ArtifactCollector, *IMArtifactSnapshot, *fakeSandboxSource, *fakeFileService) {
+	t.Helper()
+	t.Setenv("WEKNORA_SKILL_OUTPUT_DIR", "")
+	db := newPinTestDB(t)
+	ctx := imArtifactTestContext(t, db)
+	grant, _ := types.IMSandboxGrantFromContext(ctx)
+	grant.AllowShell, grant.AllowProject, grant.AllowFileDelivery = true, true, true
+	require.NoError(t, grant.TurnBarrier.ClaimLazyProjectTurn())
+	ctx = types.WithIMSandboxGrant(ctx, grant)
+	pinner := NewSessionSandboxPinner(db)
+	_, err := pinner.Pin(ctx, "s-1", SandboxPin{ConfigID: "cfg-docker"})
+	require.NoError(t, err)
+	source := &fakeSandboxSource{entries: map[string][]sandbox.RemoteDirEntry{}, contents: map[string][]byte{}}
+	mgr := &boundedIMTestManager{artifactFallbackManager: &artifactFallbackManager{source: source}}
+	store := &fakeFileService{}
+	collector := NewArtifactCollector(source, store, &fakeStore{}, nil, ArtifactCollectorConfig{})
+	collector.pinner, collector.resolver = pinner, stubSandboxResolver{mgr: mgr}
+	setIMArtifactTestSource(collector, mgr)
+	snapshot, err := collector.SnapshotIM(ctx, "s-1", "cfg-docker", 7, 7, nil)
+	require.NoError(t, err)
+	return ctx, collector, snapshot, source, store
+}
+
+func TestArtifactCollectorLargeProjectOutputIsArchiveOnly(t *testing.T) {
+	ctx, collector, snapshot, source, store := projectOutputStageFixture(t)
+	large := sandbox.RemoteDirEntry{Name: "large.pdf", Path: "/workspace/output/large.pdf", Type: sandbox.RemoteEntryFile, Size: 21 << 20}
+	source.entries["s-1"] = []sandbox.RemoteDirEntry{large}
+	source.contents[large.Path] = make([]byte, large.Size)
+	staged, err := collector.StageIM(ctx, snapshot, "message", func(string, bool) IMArtifactSelection { return IMArtifactCurrentTurn })
+	require.NoError(t, err)
+	require.Len(t, staged, 1)
+	require.Equal(t, large.Size, staged[0].FileSize)
+	_, err = collector.PersistIMStaged(ctx, snapshot, "message", staged)
+	require.Error(t, err)
+	require.Empty(t, store.saved)
+}
+
+func TestArtifactCollectorArchiveDoesNotStarveDelivery(t *testing.T) {
+	ctx, collector, snapshot, source, _ := projectOutputStageFixture(t)
+	large := sandbox.RemoteDirEntry{Name: "a.pdf", Path: "/workspace/output/a.pdf", Type: sandbox.RemoteEntryFile, Size: 30 << 20}
+	small := sandbox.RemoteDirEntry{Name: "b.pdf", Path: "/workspace/output/b.pdf", Type: sandbox.RemoteEntryFile, Size: 15 << 20}
+	source.entries["s-1"] = []sandbox.RemoteDirEntry{small, large}
+	source.contents[large.Path] = make([]byte, large.Size)
+	source.contents[small.Path] = make([]byte, small.Size)
+	staged, err := collector.StageIM(ctx, snapshot, "message", func(string, bool) IMArtifactSelection { return IMArtifactCurrentTurn })
+	require.NoError(t, err)
+	require.Len(t, staged, 2)
+	require.Equal(t, large.Size, staged[0].FileSize)
+	require.Equal(t, small.Size, staged[1].FileSize)
+	saved, err := collector.PersistIMStaged(ctx, snapshot, "message", staged[1:])
+	require.NoError(t, err)
+	require.Len(t, saved, 1)
+	require.Equal(t, "b.pdf", saved[0].FileName)
+}
+
+func TestArtifactCollectorProjectStagingCeilings(t *testing.T) {
+	ctx, collector, snapshot, source, _ := projectOutputStageFixture(t)
+	file := func(name string, size int64) sandbox.RemoteDirEntry {
+		return sandbox.RemoteDirEntry{Name: name, Path: "/workspace/output/" + name, Type: sandbox.RemoteEntryFile, Size: size}
+	}
+	source.entries["s-1"] = []sandbox.RemoteDirEntry{file("huge.pdf", sandbox.IMMaxProjectFileBytes+1), file("changed.pdf", 21<<20)}
+	source.contents["/workspace/output/changed.pdf"] = []byte("small")
+	staged, err := collector.StageIM(ctx, snapshot, "message", func(string, bool) IMArtifactSelection { return IMArtifactCurrentTurn })
+	var limitErr *IMStagingLimitError
+	require.ErrorAs(t, err, &limitErr)
+	require.Equal(t, []string{"huge.pdf"}, limitErr.Names)
+	require.Empty(t, staged)
+	require.NotContains(t, source.readCalls, "/workspace/output/huge.pdf")
+}
+
+func TestArtifactCollectorAlreadyHandledBeforeBatchLimit(t *testing.T) {
+	ctx, collector, snapshot, source, _ := projectOutputStageFixture(t)
+	for i, name := range []string{"a.pdf", "b.pdf", "c.pdf"} {
+		p := "/workspace/output/" + name
+		size := int64(20-i*5) << 20
+		source.entries["s-1"] = append(source.entries["s-1"], sandbox.RemoteDirEntry{Name: name, Path: p, Type: sandbox.RemoteEntryFile, Size: size})
+		source.contents[p] = make([]byte, size)
+	}
+	staged, err := collector.StageIM(ctx, snapshot, "message", func(name string, _ bool) IMArtifactSelection {
+		if name == "a.pdf" {
+			return IMArtifactAlreadyHandled
+		}
+		return IMArtifactCurrentTurn
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"/workspace/output/b.pdf", "/workspace/output/c.pdf"}, source.readCalls)
+	require.Len(t, staged, 2)
+	require.EqualValues(t, 25<<20, staged[0].FileSize+staged[1].FileSize)
 }

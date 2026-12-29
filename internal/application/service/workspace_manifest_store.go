@@ -201,30 +201,85 @@ func (row workspaceRevision) decode(scope WorkspaceScope) (WorkspaceManifest, er
 }
 
 func (s *WorkspaceManifestStore) load(ctx context.Context, tx *gorm.DB, scope WorkspaceScope, h workspaceHead, id, action string, inventory ...map[string]workspaceObject) (*WorkspaceManifest, error) {
+	return s.loadMember(ctx, tx, scope, h, id, action, "", inventory...)
+}
+
+// authorizedManifest validates revision metadata and all source permissions.
+// Reading or binding bytes also requires the member checks in loadMember.
+func (s *WorkspaceManifestStore) authorizedManifest(ctx context.Context, tx *gorm.DB, scope WorkspaceScope, h workspaceHead, id, action string) (WorkspaceManifest, error) {
 	var row workspaceRevision
 	if id == "" || tx.Where("scope_key = ? AND id = ? AND retired_at IS NULL", h.ScopeKey, id).Take(&row).Error != nil {
-		return nil, ErrWorkspaceUnavailable
+		return WorkspaceManifest{}, ErrWorkspaceUnavailable
 	}
 	m, err := row.decode(scope)
 	if err != nil {
-		return nil, err
+		return WorkspaceManifest{}, err
 	}
 	if _, err := s.permit(ctx, tx, scope, action, &m); err != nil {
+		return WorkspaceManifest{}, err
+	}
+	return m, nil
+}
+
+// An empty selection verifies the whole revision. Delivery links identify
+// historical members by digest, while file tools address one path.
+type workspaceReadSelection struct {
+	path    string
+	digests map[string]bool
+}
+
+// loadMember keeps policy and source checks on the entire decoded revision.
+// Only the requested file needs a physical object, binding and claim lookup.
+func (s *WorkspaceManifestStore) loadMember(ctx context.Context, tx *gorm.DB, scope WorkspaceScope, h workspaceHead, id, action, member string, inventory ...map[string]workspaceObject) (*WorkspaceManifest, error) {
+	return s.loadSelected(ctx, tx, scope, h, id, action, workspaceReadSelection{path: member}, inventory...)
+}
+
+func (s *WorkspaceManifestStore) loadSelected(ctx context.Context, tx *gorm.DB, scope WorkspaceScope, h workspaceHead, id, action string, selection workspaceReadSelection, inventory ...map[string]workspaceObject) (*WorkspaceManifest, error) {
+	m, err := s.authorizedManifest(ctx, tx, scope, h, id, action)
+	if err != nil {
 		return nil, err
 	}
-	ids, err := s.verifyObjects(ctx, tx, scope, &m, false)
+	checked := m
+	claimsQuery := tx.Where("scope_key = ? AND revision_id = ?", h.ScopeKey, id)
+	if selection.path != "" {
+		f, ok := projectFile(&m, selection.path)
+		if action != "read" || !ok {
+			return nil, ErrWorkspaceUnavailable
+		}
+		checked.Files = []WorkspaceFile{f}
+		claimsQuery = claimsQuery.Where("file_id = ?", f.FileID)
+	} else if selection.digests != nil {
+		if action != "read" || len(selection.digests) == 0 {
+			return nil, ErrWorkspaceUnavailable
+		}
+		checked.Files = nil
+		var ids []string
+		matched := make(map[string]bool, len(selection.digests))
+		for _, f := range m.Files {
+			if selection.digests[f.SHA256] {
+				matched[f.SHA256] = true
+				checked.Files = append(checked.Files, f)
+				ids = append(ids, f.FileID)
+			}
+		}
+		if len(matched) != len(selection.digests) {
+			return nil, ErrWorkspaceUnavailable
+		}
+		claimsQuery = claimsQuery.Where("file_id IN ?", ids)
+	}
+	ids, err := s.verifyObjects(ctx, tx, scope, &checked, false)
 	if err != nil {
 		return nil, err
 	}
 	var claims []workspaceClaim
-	if err = tx.Where("scope_key = ? AND revision_id = ?", h.ScopeKey, id).Find(&claims).Error; err != nil || len(claims) != len(m.Files) {
+	if err = claimsQuery.Find(&claims).Error; err != nil || len(claims) != len(checked.Files) {
 		return nil, ErrWorkspaceUnavailable
 	}
 	byFile := map[string]workspaceClaim{}
 	for _, c := range claims {
 		byFile[c.FileID] = c
 	}
-	for _, f := range m.Files {
+	for _, f := range checked.Files {
 		c := byFile[f.FileID]
 		if c.VersionID != f.VersionID || c.ResourceID != ids[f.Resource].ID || c.LocationHash != ids[f.Resource].LocationHash || c.ByteSize != f.Size {
 			return nil, ErrWorkspaceUnavailable
@@ -242,6 +297,14 @@ func (s *WorkspaceManifestStore) load(ctx context.Context, tx *gorm.DB, scope Wo
 // Read validates both the durable manifest and its object inventory. A blank
 // revision selects the current head. It never falls back from a missing version.
 func (s *WorkspaceManifestStore) Read(ctx context.Context, scope WorkspaceScope, id string) (*WorkspaceManifest, error) {
+	return s.readVerified(ctx, scope, id, "")
+}
+
+func (s *WorkspaceManifestStore) readVerified(ctx context.Context, scope WorkspaceScope, id, member string) (*WorkspaceManifest, error) {
+	return s.readSelected(ctx, scope, id, workspaceReadSelection{path: member})
+}
+
+func (s *WorkspaceManifestStore) readSelected(ctx context.Context, scope WorkspaceScope, id string, selection workspaceReadSelection) (*WorkspaceManifest, error) {
 	var result *WorkspaceManifest
 	load := func(objects map[string]workspaceObject) error {
 		return s.within(ctx, scope, "read", func(tx *gorm.DB, h workspaceHead) error {
@@ -249,7 +312,7 @@ func (s *WorkspaceManifestStore) Read(ctx context.Context, scope WorkspaceScope,
 				id = h.CurrentID
 			}
 			var err error
-			result, err = s.load(ctx, tx, scope, h, id, "read", objects)
+			result, err = s.loadSelected(ctx, tx, scope, h, id, "read", selection, objects)
 			return err
 		})
 	}

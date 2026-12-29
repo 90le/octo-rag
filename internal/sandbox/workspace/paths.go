@@ -205,3 +205,37 @@ func IsProjectPathIn(l Layout, value string) bool {
 	}
 	return IsUnder(ResolvePathIn(l, value), l.ProjectDir)
 }
+
+// IMWorkspaceRelative accepts one persistent name, including the legacy
+// absolute project alias. Never clean traversal across the reserved zones.
+func IMWorkspaceRelative(value string) (string, error) {
+	return IMWorkspaceRelativeIn(value, false)
+}
+
+// LegacyProjectPrefix identifies names that collide with the unified layout.
+// Git metadata is invalid under both layouts.
+func LegacyProjectPrefix(rel string) bool {
+	first, _, _ := strings.Cut(rel, "/")
+	switch strings.ToLower(first) {
+	case "input", ".skills", "output", "project":
+		return true
+	}
+	return false
+}
+
+// IMWorkspaceRelativeIn requires the physical project directory on legacy
+// turns. Other workspace paths are temporary, even for a matching basename.
+// Callers must still check reserved names against the pinned base.
+func IMWorkspaceRelativeIn(value string, legacy bool) (string, error) {
+	rel, alias := strings.CutPrefix(value, ProjectDir+"/")
+	if legacy && !alias {
+		return "", fmt.Errorf("sandbox: persistent files require /workspace/project/ in this session")
+	}
+	if !alias {
+		rel = strings.TrimPrefix(value, Root+"/")
+	}
+	if LegacyProjectPrefix(rel) && (!alias || !legacy) {
+		return "", fmt.Errorf("sandbox: reserved workspace path")
+	}
+	return CleanProjectRelativePathIn(Layout{ProjectDir: ProjectDir}, rel)
+}

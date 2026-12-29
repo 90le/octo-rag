@@ -96,6 +96,32 @@ type SandboxFileSink interface {
 	WriteSessionWorkspaceFile(ctx context.Context, sessionID, filePath string, content []byte) error
 }
 
+func activeIMWorkspace(ctx context.Context) bool {
+	grant, ok := types.IMSandboxGrantFromContext(ctx)
+	return ok && grant.AllowProject && grant.TurnBarrier.RequiresProjectHydration()
+}
+
+func sandboxMutationLimit(sink SandboxFileSink, fallback int) int {
+	if file, ok := sink.(*projectToolFile); ok && file.persistentIM {
+		return sandbox.IMMaxProjectFileBytes
+	}
+	return fallback
+}
+
+func mutationPath(ctx context.Context, sink SandboxFileSink, file string) string {
+	if f, ok := sink.(*projectToolFile); ok && f.persistentIM && !sandbox.LegacyIMProject(ctx) {
+		return strings.Replace(file, sandbox.SessionProjectRoot+"/", sandbox.SessionWorkspaceRoot+"/", 1)
+	}
+	return file
+}
+
+func workspaceSizeNotice(sink SandboxFileSink, size int) string {
+	if f, ok := sink.(*projectToolFile); ok && f.persistentIM && size > sandbox.IMMaxAttachmentBytes {
+		return fmt.Sprintf("文件已写入本轮会话工作区（%.1f MiB），超过 IM 渠道单附件 20 MiB 上限。请拆分或压缩至 20 MiB 以内后再发送。\n", float64(size)/(1<<20))
+	}
+	return ""
+}
+
 // Select the controlled store before any generic stat, read or write. Never
 // normalize traversal into (or out of) the project working copy.
 func sandboxWriteTarget(ctx context.Context, sink SandboxFileSink, layout sandbox.WorkspaceLayout,
@@ -107,6 +133,31 @@ func sandboxWriteTarget(ctx context.Context, sink SandboxFileSink, layout sandbo
 	absolute := strings.TrimSpace(raw)
 	if !path.IsAbs(absolute) {
 		absolute = layout.Root + "/" + absolute
+	}
+	active := activeIMWorkspace(ctx)
+	if active && (workspace.IsUnder(absolute, layout.Root) || workspace.IsUnder(clean, layout.Root)) {
+		if absolute != clean || raw != strings.TrimSpace(raw) {
+			return nil, sandbox.ErrIMProjectInvalid
+		}
+		if workspace.IsUnder(clean, layout.OutputDir) && clean != layout.OutputDir {
+			return sink, nil
+		}
+		legacy := sandbox.LegacyIMProject(ctx)
+		if legacy && !workspace.IsUnder(clean, layout.ProjectDir) {
+			// Keep the ordinary container write path and its Shell authorization.
+			// Never expose reserved input, skill or metadata paths for mutation.
+			if _, err := workspace.IMWorkspaceRelative(absolute); err != nil {
+				return nil, err
+			}
+			return sink, nil
+		}
+		rel, err := workspace.IMWorkspaceRelativeIn(absolute, legacy)
+		if err != nil {
+			return nil, err
+		}
+		absolute = layout.ProjectDir + "/" + rel
+		clean = absolute
+		readLimit = sandbox.IMMaxProjectFileBytes
 	}
 	if !workspace.IsUnder(clean, layout.ProjectDir) && !workspace.IsUnder(absolute, layout.ProjectDir) {
 		return sink, nil
@@ -131,16 +182,17 @@ func sandboxWriteTarget(ctx context.Context, sink SandboxFileSink, layout sandbo
 	if !ok {
 		return nil, sandbox.ErrIMProjectInvalid
 	}
-	return &projectToolFile{store: store, limit: readLimit}, nil
+	return &projectToolFile{store: store, limit: readLimit, persistentIM: active}, nil
 }
 
 // Each tool invocation owns one adapter. Stat and read consume the same
 // bounded, verified bytes while the caller holds the per-file lock.
 type projectToolFile struct {
-	store    sandbox.WorkingProjectFiles
-	limit    int64
-	current  []byte
-	previous string
+	persistentIM bool
+	store        sandbox.WorkingProjectFiles
+	limit        int64
+	current      []byte
+	previous     string
 }
 
 func (f *projectToolFile) StatSessionFile(ctx context.Context, sid, file string) (*sandbox.RemoteStatEntry, error) {
@@ -240,6 +292,7 @@ func (t *WriteSandboxFileTool) Description() string {
 	layout := t.boundLayout()
 	description := writeSandboxDescription(layout, t.sizeGuidance)
 	if t.projectGuidance != "" && layout.ProjectDir == sandbox.SessionProjectRoot && !layout.IsHost() {
+		description = strings.Replace(description, fmt.Sprintf("capped at %d bytes", maxSandboxFileBytes), "capped at 32 MiB for persistent files and 8 MiB for temporary files", 1)
 		description += "\n" + t.projectGuidance
 	}
 	return description
@@ -373,14 +426,15 @@ func (t *WriteSandboxFileTool) Execute(ctx context.Context, args json.RawMessage
 	// likely to truncate than the call that just succeeded. Nor would the check
 	// catch what it looks like it catches: a truncated write is usually SMALLER
 	// than the budget and passes straight through.
+	fileLimit := sandboxMutationLimit(sink, maxSandboxFileBytes)
 	chunk := []byte(input.Content)
-	if len(chunk) > maxSandboxFileBytes {
+	if len(chunk) > fileLimit {
 		return &types.ToolResult{
 			Success: false,
 			Error: fmt.Sprintf(
 				"content is %d bytes, past the %d-byte file limit. Write the first part now "+
 					"and send the rest with mode=%q",
-				len(chunk), maxSandboxFileBytes, writeModeAppend,
+				len(chunk), fileLimit, writeModeAppend,
 			),
 		}, nil
 	}
@@ -419,7 +473,7 @@ func (t *WriteSandboxFileTool) Execute(ctx context.Context, args json.RawMessage
 
 	// Held across the read and the write: an append that reads its base while
 	// a sibling call is mid-write appends to bytes that no longer exist.
-	release := t.mutations.lockSession(ctx, sessionID, clean)
+	release := t.mutations.lockSession(ctx, sessionID, mutationPath(ctx, sink, clean))
 	if release == nil {
 		return &types.ToolResult{Error: ctx.Err().Error()}, nil
 	}
@@ -434,11 +488,11 @@ func (t *WriteSandboxFileTool) Execute(ctx context.Context, args json.RawMessage
 		previous := ""
 		if mode == writeModeOverwrite && input.ExpectedSHA256 != "" {
 			stat, err := sink.StatSessionFile(ctx, sessionID, clean)
-			if err != nil || stat == nil || stat.Type != sandbox.RemoteEntryFile || stat.Size > maxSandboxFileBytes {
+			if err != nil || stat == nil || stat.Type != sandbox.RemoteEntryFile || stat.Size > int64(fileLimit) {
 				return &types.ToolResult{Error: "cannot verify expected_sha256: current file missing, inaccessible or too large; re-read before retrying"}, nil
 			}
 			current, err := sink.ReadSessionFile(ctx, sessionID, clean)
-			if err != nil || len(current) > maxSandboxFileBytes {
+			if err != nil || len(current) > fileLimit {
 				return &types.ToolResult{Error: "cannot verify expected_sha256: current file unreadable or too large"}, nil
 			}
 			previous = sandboxSHA256(current)
@@ -455,12 +509,12 @@ func (t *WriteSandboxFileTool) Execute(ctx context.Context, args json.RawMessage
 			if conflict := sandboxConflict(input.ExpectedSHA256, existing); conflict != nil {
 				return conflict, nil
 			}
-			if len(existing)+len(chunk) > maxSandboxFileBytes {
+			if len(existing)+len(chunk) > fileLimit {
 				return &types.ToolResult{
 					Success: false,
 					Error: fmt.Sprintf(
 						"appending %d bytes would take %s past the %d-byte file limit (currently %d)",
-						len(chunk), clean, maxSandboxFileBytes, len(existing),
+						len(chunk), clean, fileLimit, len(existing),
 					),
 				}, nil
 			}
@@ -540,7 +594,7 @@ func (t *WriteSandboxFileTool) Execute(ctx context.Context, args json.RawMessage
 		outBuilder.WriteString(warn)
 		outBuilder.WriteString("\n")
 	}
-	output := outBuilder.String() + "sha256=" + digest + "\n"
+	output := workspaceSizeNotice(sink, len(content)) + outBuilder.String() + "sha256=" + digest + "\n"
 	data := map[string]interface{}{
 		"display_type": ToolWriteSandboxFile,
 		"session_id":   sessionID,
@@ -594,10 +648,11 @@ func readForAppend(
 	}
 	// Refuse a known oversized append before downloading the existing file.
 	// Execute still checks the actual bytes in case the file grows after Stat.
-	if stat.Size > int64(maxSandboxFileBytes-chunkBytes) {
+	fileLimit := sandboxMutationLimit(sink, maxSandboxFileBytes)
+	if stat.Size > int64(fileLimit-chunkBytes) {
 		return nil, fmt.Sprintf(
 			"appending %d bytes would take %s past the %d-byte file limit (currently %d)",
-			chunkBytes, filePath, maxSandboxFileBytes, stat.Size,
+			chunkBytes, filePath, fileLimit, stat.Size,
 		)
 	}
 	existing, err := sink.ReadSessionFile(ctx, sessionID, filePath)

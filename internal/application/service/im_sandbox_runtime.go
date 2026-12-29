@@ -572,6 +572,13 @@ func (m *imGuardedSandbox) guardKind(
 	if err != nil {
 		return nil, "", nil, err
 	}
+	if starter {
+		defer func() {
+			if !containerAttempt {
+				grant.TurnBarrier.CancelProjectAdmission()
+			}
+		}()
+	}
 	frozenProjectID := ""
 	boundProjectID := ""
 	projectBound := false
@@ -611,6 +618,12 @@ func (m *imGuardedSandbox) guardKind(
 			sandbox.WithIMExpectedSandbox(ctx, sessionID, boundProjectID),
 		)
 	}
+	if err = ctx.Err(); err != nil {
+		return nil, "", nil, err
+	}
+	if overlay != nil && overlay.failed.Load() {
+		return nil, "", nil, types.ErrIMSandboxDenied
+	}
 	containerAttempt = projectActive && kind != imGuardProjectRead
 	sandboxID, err := m.backend.EnsureIMSession(lookupCtx, sessionID, create)
 	if err != nil {
@@ -625,6 +638,9 @@ func (m *imGuardedSandbox) guardKind(
 	safeBase := ctx
 	if kind != imGuardGeneral || projectActive {
 		safeBase = sandbox.WithIMRequireRunning(ctx)
+	}
+	if overlay != nil && overlay.legacy {
+		safeBase = sandbox.WithLegacyIMProject(safeBase, grant.TurnBarrier)
 	}
 	safe := sandbox.WithIMExpectedSandbox(safeBase, sessionID, sandboxID)
 	stop := func(context.Context) error { return m.backend.StopIMSession(safe, sessionID, sandboxID) }
@@ -925,11 +941,11 @@ func (m *imGuardedSandbox) StatSessionFile(ctx context.Context, sid, p string) (
 	return item, nil
 }
 
-const imMaxSandboxReadFileBytes int64 = 4 << 20
+const imMaxSandboxReadFileBytes int64 = 8 << 20
 
 // ReadSessionFile serves tools. Approved packages use separate digest checks.
 // Images (e.g. visual QA sheets and generated charts) routinely exceed the 256 KiB
-// shell stdout cap, so read_file permits up to 4 MiB while shell output stays 256 KiB.
+// shell stdout cap, so read_file permits up to 8 MiB while shell output stays 256 KiB.
 func (m *imGuardedSandbox) ReadSessionFile(ctx context.Context, sid, p string) ([]byte, error) {
 	return m.readSessionFileBounded(ctx, sid, p, imMaxSandboxReadFileBytes, false)
 }
@@ -951,7 +967,11 @@ func (m *imGuardedSandbox) readSessionFileBounded(
 	maxBytes int64,
 	outputOnly bool,
 ) ([]byte, error) {
-	if maxBytes <= 0 || maxBytes > imMaxFileDeliveryBytes || len(p) > 4096 || strings.ContainsAny(p, "\\\x00") {
+	limit := imMaxFileDeliveryBytes
+	if outputOnly && sessionFiles(ctx) != nil {
+		limit = sandbox.IMMaxProjectFileBytes
+	}
+	if maxBytes <= 0 || maxBytes > limit || len(p) > 4096 || strings.ContainsAny(p, "\\\x00") {
 		return nil, errors.New("octo sandbox: invalid bounded file read")
 	}
 	if outputOnly && (!path.IsAbs(p) || path.Clean(p) != p || !strings.HasPrefix(p, sandbox.SessionOutputRoot+"/")) {

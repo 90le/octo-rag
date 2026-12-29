@@ -170,3 +170,38 @@ func TestIsProjectPathInResolvesRelativeAndAbsolutePaths(t *testing.T) {
 		require.False(t, IsProjectPathIn(l, value), value)
 	}
 }
+
+func TestIMWorkspaceRelative(t *testing.T) {
+	for _, value := range []string{"dir/x", "/workspace/dir/x", "/workspace/project/dir/x"} {
+		got, err := IMWorkspaceRelative(value)
+		require.NoError(t, err)
+		require.Equal(t, "dir/x", got)
+	}
+	for _, value := range []string{"", "/workspace", "/tmp/file", "/workspace/project", "../x", "a/../x", "/workspace//x", "input/file", "output/file", ".skills/a", "project/main", ".git/refs", "/workspace/project/input/x", "/workspace/project/.git/x", "/workspace/project/project/a"} {
+		_, err := IMWorkspaceRelative(value)
+		require.Error(t, err, value)
+	}
+}
+
+func TestLegacyIMWorkspaceRelative(t *testing.T) {
+	for _, value := range []string{"notes.md", Root + "/notes.md", Root + "/nested/notes.md"} {
+		_, err := IMWorkspaceRelativeIn(value, true)
+		require.Error(t, err, value)
+		_, err = IMWorkspaceRelativeIn(value, false)
+		require.NoError(t, err, value)
+	}
+	for _, prefix := range []string{"input", "output", ".skills", "project"} {
+		rel := prefix + "/file"
+		got, err := IMWorkspaceRelativeIn(ProjectDir+"/"+rel, true)
+		require.NoError(t, err)
+		require.Equal(t, rel, got)
+		_, err = IMWorkspaceRelativeIn(rel, true)
+		require.Error(t, err)
+		_, err = IMWorkspaceRelative(ProjectDir + "/" + rel)
+		require.Error(t, err)
+	}
+	for _, value := range []string{ProjectDir + "/input/../x", ProjectDir + "/.git/x", InputDir + "/x", OutputDir + "/x"} {
+		_, err := IMWorkspaceRelativeIn(value, true)
+		require.Error(t, err)
+	}
+}

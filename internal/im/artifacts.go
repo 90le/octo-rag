@@ -393,7 +393,15 @@ func (s *Service) beginIMArtifactTurn(ctx context.Context, req *qaRequest) conte
 	var instruction string
 	// Project-only turns can stage text but never collect sandbox outputs.
 	collectOutputs := hasSandbox && (!grant.AllowProject || grant.AllowShell || grant.AllowSkills)
-	if explicitRequest && collectOutputs && !saveOnly {
+	if hasSandbox && grant.AllowProject && !saveOnly && !types.ExplicitlyProhibitsPersistence(requestText) {
+		instruction = "会话工作区启用时，按本轮工具说明的持久化目录编辑和保存（单文件 32 MiB，总计 128 MiB，模型直读 8 MiB）。" +
+			"普通项目使用 /workspace/，保留独立目录的旧项目使用 /workspace/project/，Shell 和技能也遵循本轮布局。/workspace/input/ 只读，输入、.skills/ 和 /tmp/ 不跨轮保留。" +
+			"仅在用户明确要求发送时使用 deliver_artifact(workspace_path=...)，历史版本先用 list_sandbox_files(path=文件路径, include_versions=true) 查询准确的 workspace_revision，找不到时不可改发最新版。" +
+			"单附件上限 20 MiB，超限请拆分或压缩至 20 MiB 以内后再发送。暂存后等待系统回执，勿重复投递。"
+		if collectOutputs {
+			instruction += "旧技能仍可使用 /workspace/output/ 自动收集。"
+		}
+	} else if explicitRequest && collectOutputs && !saveOnly {
 		instruction = "文件请求：使用已授权的工具实际生成全部用户要求的文件，所有成品文件统一放入 /workspace/output/（不要留在 /workspace 根目录或 /tmp）；" +
 			"若需要生成多个文件或复杂文档（如 HTML + PPTX），优先编写生成脚本通过 shell_exec 一次性产出，并在结束前核对 /workspace/output/ 中每个成品均存在且非空。" +
 			"在最终答复中列出准确文件名。系统将在本轮按授权自动收集并投递（Octo 服务端不直接支持的格式会自动打包为 ZIP 投递），sandbox: 链接不是 Octo 下载地址。" +

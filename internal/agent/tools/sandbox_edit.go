@@ -247,7 +247,8 @@ func (t *EditSandboxFileTool) Execute(ctx context.Context, args json.RawMessage)
 
 	// This tool is read-modify-write, so it has to hold the path against
 	// concurrent siblings for the whole span, not just the write.
-	release := t.mutations.lockSession(ctx, sessionID, clean)
+	fileLimit := sandboxMutationLimit(editor, maxWriteSandboxBytes)
+	release := t.mutations.lockSession(ctx, sessionID, mutationPath(ctx, editor, clean))
 	if release == nil {
 		return &types.ToolResult{Error: ctx.Err().Error()}, nil
 	}
@@ -273,12 +274,12 @@ func (t *EditSandboxFileTool) Execute(ctx context.Context, args json.RawMessage)
 				Error:   fmt.Sprintf("%s is a directory; edit_sandbox_file only edits files", clean),
 			}, nil
 		}
-		if stat != nil && stat.Size > int64(maxWriteSandboxBytes) {
+		if stat != nil && stat.Size > int64(fileLimit) {
 			return &types.ToolResult{
 				Success: false,
 				Error: fmt.Sprintf(
 					"file too large to edit (%d bytes; max %d). Split the work or rewrite a smaller file with write_sandbox_file",
-					stat.Size, maxWriteSandboxBytes,
+					stat.Size, fileLimit,
 				),
 			}, nil
 		}
@@ -290,12 +291,12 @@ func (t *EditSandboxFileTool) Execute(ctx context.Context, args json.RawMessage)
 				Error:   fmt.Sprintf("failed to read %s: %v", clean, err),
 			}, nil
 		}
-		if len(raw) > maxWriteSandboxBytes {
+		if len(raw) > fileLimit {
 			return &types.ToolResult{
 				Success: false,
 				Error: fmt.Sprintf(
 					"file too large to edit (%d bytes; max %d)",
-					len(raw), maxWriteSandboxBytes,
+					len(raw), fileLimit,
 				),
 			}, nil
 		}
@@ -320,12 +321,12 @@ func (t *EditSandboxFileTool) Execute(ctx context.Context, args json.RawMessage)
 
 		content = []byte(updated)
 		previous := sandboxSHA256(raw)
-		if len(content) > maxWriteSandboxBytes {
+		if len(content) > fileLimit {
 			return &types.ToolResult{
 				Success: false,
 				Error: fmt.Sprintf(
 					"result too large (%d bytes; max %d). Shrink new_string or split the file",
-					len(content), maxWriteSandboxBytes,
+					len(content), fileLimit,
 				),
 			}, nil
 		}
@@ -406,7 +407,7 @@ func (t *EditSandboxFileTool) Execute(ctx context.Context, args json.RawMessage)
 	attachSandboxDiffStats(data, added, removed)
 	return &types.ToolResult{
 		Success:     true,
-		Output:      output + "sha256=" + digest + "\n",
+		Output:      workspaceSizeNotice(editor, len(content)) + output + "sha256=" + digest + "\n",
 		OutputFiles: sandboxOutputLinksIn(layoutOutputDir(layout), clean),
 		Data:        data,
 	}, nil

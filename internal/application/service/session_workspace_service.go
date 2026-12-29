@@ -421,19 +421,64 @@ func (s *SessionWorkspaceService) read(ctx context.Context, scope WorkspaceScope
 	if !restorableProjectPath(rel) || maxBytes <= 0 {
 		return zero, ErrWorkspaceManifest
 	}
-	m, err := s.manifest(ctx, scope, id)
-	if err != nil {
+	// Pin the revision at the first lookup. Recheck membership, live sources
+	// and the lease between chunks and after closing the private download.
+	var f WorkspaceFile
+	var obj workspaceObject
+	load := func() error {
+		if err := s.check(ctx, scope); err != nil {
+			return err
+		}
+		return s.store.within(ctx, scope, "read", func(tx *gorm.DB, h workspaceHead) error {
+			if id == "" {
+				id = h.CurrentID
+			}
+			objects := map[string]workspaceObject{}
+			m, err := s.store.loadMember(ctx, tx, scope, h, id, "read", rel, objects)
+			if err != nil {
+				return err
+			}
+			current, ok := projectFile(m, rel)
+			if !ok || current.Size > maxBytes || current.Size > sandbox.IMMaxProjectFileBytes {
+				return ErrWorkspaceUnavailable
+			}
+			next := objects[current.Resource]
+			if f.FileID != "" && (current.FileID != f.FileID || current.VersionID != f.VersionID || next != obj) {
+				return ErrWorkspaceUnavailable
+			}
+			f, obj = current, next
+			return nil
+		})
+	}
+	if err := load(); err != nil {
 		return zero, err
 	}
-	f, ok := projectFile(m, rel)
-	if !ok || f.Size > maxBytes {
+	source, err := s.store.files.GetFile(withWorkspaceObjectRead(ctx, obj.PhysicalPath), obj.PhysicalPath)
+	if err != nil || source == nil {
 		return zero, ErrWorkspaceUnavailable
 	}
 	var buf bytes.Buffer
-	if err = s.store.StageFile(ctx, scope, m.RevisionID, f.FileID, &buf); err != nil || s.check(ctx, scope) != nil || int64(buf.Len()) != f.Size || workspaceDigest(buf.Bytes()) != f.SHA256 {
+	for remaining := f.Size; remaining > 0; {
+		if remaining != f.Size {
+			if err = load(); err != nil {
+				break
+			}
+		}
+		var n int64
+		n, err = io.CopyN(&buf, source, min(remaining, 4<<20))
+		if err != nil {
+			break
+		}
+		remaining -= n
+	}
+	var extra int64
+	if err == nil {
+		extra, err = io.Copy(io.Discard, io.LimitReader(source, 1))
+	}
+	if source.Close() != nil || err != nil || extra != 0 || workspaceDigest(buf.Bytes()) != f.SHA256 || load() != nil || s.check(ctx, scope) != nil {
 		return zero, ErrWorkspaceUnavailable
 	}
-	return SessionWorkspaceReadResult{Data: buf.Bytes(), Size: f.Size, SHA256: f.SHA256, RevisionID: m.RevisionID, VersionID: f.VersionID}, nil
+	return SessionWorkspaceReadResult{Data: buf.Bytes(), Size: f.Size, SHA256: f.SHA256, RevisionID: id, VersionID: f.VersionID}, nil
 }
 
 func fileRevision(m *WorkspaceManifest, f WorkspaceFile) SessionWorkspaceWriteResult {
@@ -672,6 +717,9 @@ func (s *SessionWorkspaceService) WriteFile(ctx context.Context, scope Workspace
 		return zero, err
 	}
 	if scope.Channel == "im" {
+		if _, err := sandboxworkspace.IMWorkspaceRelative(req.RelPath); err != nil {
+			return zero, ErrWorkspaceManifest
+		}
 		// The outer turn alone may publish its staged tree and sealed sources.
 		g, ok := types.IMSandboxGrantFromContext(ctx)
 		if !ok || g.TurnBarrier == nil {

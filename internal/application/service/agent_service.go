@@ -519,7 +519,13 @@ func (s *agentService) CreateAgentEngine(
 	}
 	toolRegistry.BindSession(sandboxSessionID)
 	if !blocked {
-		engine.SetWorkspaceLayout(s.lookupSessionWorkspaceLayout(ctx, sandboxSessionID, config))
+		layout := s.lookupSessionWorkspaceLayout(ctx, sandboxSessionID, config)
+		// Pass the persistence hint to the prompt only. Shell cwd, tool paths
+		// and filesystem access rules retain their actual session roots.
+		if sandbox.LegacyIMProject(ctx) {
+			layout.Hint = sandbox.SessionProjectRoot
+		}
+		engine.SetWorkspaceLayout(layout)
 	}
 	if !blocked && !types.HasIMKnowledgeScope(ctx) {
 	}
@@ -610,11 +616,12 @@ func (s *agentService) registerSandboxFileTools(
 				types.AgentRoundMaxCompletionTokensFor(config.MaxCompletionTokens, config.SandboxConfigID),
 			).WithHostApprovals(hostApprovals)
 			if scoped && grant.AllowProject && ctx.Value(activeIMProjectKey{}) == grant.TurnBarrier {
-				if grant.AllowFileDelivery && (grant.AllowShell || grant.AllowSkills) {
-					writer.WithProjectGuidance(agent.IMProjectGuidance)
-				} else {
-					writer.WithProjectGuidance(agent.IMProjectWorkingGuidance + " Sandbox outputs are not collected this turn.")
+				collect := grant.AllowFileDelivery && (grant.AllowShell || grant.AllowSkills)
+				guidance := agent.IMWorkspaceGuidance(sandbox.LegacyIMProject(ctx), collect)
+				if !collect {
+					guidance += " Sandbox outputs are not collected this turn."
 				}
+				writer.WithProjectGuidance(guidance)
 			}
 			toolRegistry.RegisterTool(writer)
 			toolRegistry.RegisterTool(tools.NewEditSandboxFileTool(store).WithHostApprovals(hostApprovals))

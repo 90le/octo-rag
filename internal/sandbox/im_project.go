@@ -19,6 +19,7 @@ import (
 // Controlled project transfer limits. They fit inside the 256 MiB IM
 // workspace together with inputs, Skill packages and this turn's outputs.
 const (
+	IMMaxAttachmentBytes      = 20 << 20
 	IMMaxProjectFiles         = 1000
 	IMMaxProjectDepth         = 16
 	IMMaxProjectPathBytes     = 1024
@@ -87,7 +88,7 @@ func (m *SessionBoundManager) StatWorkingProjectFile(ctx context.Context, sid, f
 		return 0, "", ErrIMProjectCapacity
 	}
 	output, err := m.workingProjectRequest(ctx, sid, file, func(root, rel string) RemoteExecRequest {
-		req := imProjectRequestAt(root, "working-stat", rel, fmt.Sprint(limit), fmt.Sprint(IMMaxProjectPathBytes))
+		req := projectRequestForTurn(ctx, root, "working-stat", rel, fmt.Sprint(limit), fmt.Sprint(IMMaxProjectPathBytes))
 		req.MaxOutputBytes = 256
 		return req
 	})
@@ -110,7 +111,7 @@ func (m *SessionBoundManager) ReadWorkingProjectFile(ctx context.Context, sid, f
 	}
 	const trailer = sha256.Size * 2
 	output, err := m.workingProjectRequest(ctx, sid, file, func(root, rel string) RemoteExecRequest {
-		req := imProjectRequestAt(root, "working-read", rel, fmt.Sprint(limit),
+		req := projectRequestForTurn(ctx, root, "working-read", rel, fmt.Sprint(limit),
 			fmt.Sprint(IMMaxProjectPathBytes), fmt.Sprint(IMMaxProjectFileBytes))
 		req.MaxOutputBytes = limit + trailer + 1
 		return req
@@ -139,7 +140,7 @@ func (m *SessionBoundManager) WriteWorkingProjectFile(ctx context.Context, sid, 
 	}
 	digest := fmt.Sprintf("%x", sha256.Sum256(data))
 	output, err := m.workingProjectRequest(ctx, sid, file, func(root, rel string) RemoteExecRequest {
-		req := imProjectRequestAt(root, "write", rel, digest, fmt.Sprint(len(data)),
+		req := projectRequestForTurn(ctx, root, "write", rel, digest, fmt.Sprint(len(data)),
 			fmt.Sprint(IMMaxProjectFiles), fmt.Sprint(IMMaxProjectDepth), fmt.Sprint(IMMaxProjectPathBytes),
 			fmt.Sprint(IMMaxProjectFileBytes), fmt.Sprint(IMMaxProjectBytes), previous)
 		req.officeInput = bytes.NewReader(data)
@@ -157,8 +158,50 @@ func (m *SessionBoundManager) WriteWorkingProjectFile(ctx context.Context, sid, 
 //go:embed im_project.py
 var imProjectHelper string
 
-func imProjectRequest(action string, args ...string) RemoteExecRequest {
-	return imProjectRequestAt(SessionProjectRoot, action, args...)
+type legacyProjectKey struct{}
+
+// WithLegacyIMProject keeps the existing physical project directory for
+// manifests whose names would overlap transient workspace directories.
+func WithLegacyIMProject(ctx context.Context, barrier *types.IMSandboxTurnBarrier) context.Context {
+	return context.WithValue(ctx, legacyProjectKey{}, barrier)
+}
+
+// LegacyIMProject reports the server-selected layout for this turn only.
+func LegacyIMProject(ctx context.Context) bool {
+	g, ok := types.IMSandboxGrantFromContext(ctx)
+	return ok && g.TurnBarrier != nil && ctx.Value(legacyProjectKey{}) == g.TurnBarrier
+}
+
+// IMWorkspaceVersion is the authorized metadata exposed for a single file.
+type IMWorkspaceVersion struct {
+	RevisionID string `json:"workspace_revision"`
+	Sequence   int64  `json:"sequence"`
+	Size       int64  `json:"size"`
+	SHA256     string `json:"sha256"`
+}
+
+func projectRequestForTurn(ctx context.Context, root, action string, args ...string) RemoteExecRequest {
+	if grant, ok := types.IMSandboxGrantFromContext(ctx); ok && grant.AllowProject && grant.TurnBarrier.RequiresProjectHydration() && !LegacyIMProject(ctx) {
+		return imProjectRequestAt(SessionWorkspaceRoot, "unified-"+action, args...)
+	}
+	return imProjectRequestAt(root, action, args...)
+}
+
+// PrepareIMWorkspace installs the shell compatibility alias before any
+// untrusted command can run. Storage helpers never traverse this alias.
+func (m *SessionBoundManager) PrepareIMWorkspace(ctx context.Context, sid, id string) error {
+	g, err := validateIMProjectContext(ctx, sid, id)
+	if err != nil || !g.TurnBarrier.RequiresProjectHydration() || LegacyIMProject(ctx) {
+		return types.ErrIMSandboxDenied
+	}
+	result, err := m.execIMRequest(ctx, sid, id, projectRequestForTurn(ctx, SessionProjectRoot, "prepare"))
+	if err != nil {
+		return err
+	}
+	if imProjectResultError(result) != nil || result.Stdout != "ready" || result.Stderr != "" || g.Revalidate(ctx) != nil {
+		return ErrIMProjectInvalid
+	}
+	return nil
 }
 
 func imProjectRequestAt(root, action string, args ...string) RemoteExecRequest {
@@ -262,7 +305,7 @@ func (m *SessionBoundManager) RestoreIMProjectFile(
 		input = strings.NewReader("")
 	}
 	bounded := io.LimitReader(input, size+1)
-	request := imProjectRequest(
+	request := projectRequestForTurn(ctx, SessionProjectRoot,
 		"restore", relativePath, digest,
 		fmt.Sprint(size), fmt.Sprint(IMMaxProjectFiles), fmt.Sprint(IMMaxProjectDepth),
 		fmt.Sprint(IMMaxProjectPathBytes), fmt.Sprint(IMMaxProjectFileBytes), fmt.Sprint(IMMaxProjectBytes),
@@ -296,7 +339,7 @@ func (m *SessionBoundManager) InspectIMProject(
 	if err != nil {
 		return IMProjectSnapshot{}, err
 	}
-	request := imProjectRequest(
+	request := projectRequestForTurn(ctx, SessionProjectRoot,
 		"inspect",
 		fmt.Sprint(IMMaxProjectFiles), fmt.Sprint(IMMaxProjectDepth),
 		fmt.Sprint(IMMaxProjectPathBytes), fmt.Sprint(IMMaxProjectFileBytes),
@@ -344,7 +387,7 @@ func (m *SessionBoundManager) ReadIMProjectFile(
 	if err != nil {
 		return nil, ErrIMProjectInvalid
 	}
-	request := imProjectRequest(
+	request := projectRequestForTurn(ctx, SessionProjectRoot,
 		"read", relativePath, digest, fmt.Sprint(size),
 		fmt.Sprint(IMMaxProjectPathBytes), fmt.Sprint(IMMaxProjectFileBytes),
 	)

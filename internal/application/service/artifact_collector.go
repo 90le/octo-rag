@@ -86,9 +86,12 @@ const defaultMaxArtifactFileBytes int64 = 50 * 1024 * 1024
 // IM uses a deliberately smaller aggregate budget because its sender buffers
 // attachment bytes again when calling the platform's presigned-upload API.
 const (
-	maxIMArtifactFileBytes  int64 = 20 << 20
+	maxIMArtifactFileBytes  int64 = sandbox.IMMaxAttachmentBytes
 	maxIMArtifactTotalBytes int64 = 40 << 20
 	maxIMArtifactFiles            = 50
+	// IMArtifactBatchBytes and IMArtifactBatchFiles bound the combined delivery set.
+	IMArtifactBatchBytes = maxIMArtifactTotalBytes
+	IMArtifactBatchFiles = maxIMArtifactFiles
 )
 
 // Resource binding coordinates for collected artifacts. The owner is the
@@ -372,6 +375,12 @@ type IMArtifactSnapshot struct {
 	entries         map[string]imArtifactBaseline
 	hadPin          bool
 }
+
+// IMStagingLimitError reports selected outputs that exceeded a staging
+// budget. Only display names are carried across the service boundary.
+type IMStagingLimitError struct{ Names []string }
+
+func (*IMStagingLimitError) Error() string { return "IM output staging limit exceeded" }
 
 // StagedIMArtifact holds bytes collected from the current sandbox before any
 // visible message artifact or resend pointer is created. A project turn keeps
@@ -715,6 +724,13 @@ func (c *ArtifactCollector) PersistIMStaged(
 	}
 	authorize := func(checkCtx context.Context) error { return c.ValidateIM(checkCtx, snapshot, false) }
 	artifacts := make(types.MessageArtifacts, 0, len(staged))
+	var total int64
+	for _, item := range staged {
+		total += int64(len(item.Data))
+		if len(staged) > maxIMArtifactFiles || int64(len(item.Data)) > maxIMArtifactFileBytes || total > maxIMArtifactTotalBytes {
+			return nil, errors.New("IM attachment limit exceeded")
+		}
+	}
 	for _, item := range staged {
 		if item.FileName == "" || item.SourcePath == "" || item.FileSize != int64(len(item.Data)) ||
 			item.ContentHash != artifactContentHash(item.Data) {
@@ -844,7 +860,11 @@ func (c *ArtifactCollector) collect(
 	// "about to persist" and spin the toolbar on an empty attach.
 	var uploads []pendingArtifactUpload
 	var captureErr error
-	var totalBytes int64
+	var deliverableBytes, archiveOnlyBytes int64
+	var deliverableCount int
+	grant, granted := types.IMSandboxGrantFromContext(ctx)
+	projectStage := staged != nil && granted && grant.AllowProject && grant.TurnBarrier.RequiresProjectHydration()
+	var skipped []string
 	nameCounts := map[string]int{}
 	if filter != nil {
 		sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
@@ -868,10 +888,15 @@ func (c *ArtifactCollector) collect(
 			reader, ok := source.(interface {
 				ReadSessionFileBounded(context.Context, string, string, int64) ([]byte, error)
 			})
-			remaining := maxIMArtifactTotalBytes - totalBytes
-			limit := min(maxIMArtifactFileBytes, remaining)
-			if !ok || len(uploads) >= maxIMArtifactFiles || entry.Size <= 0 ||
-				entry.Size > limit || limit <= 0 {
+			archiveOnly := projectStage && entry.Size > maxIMArtifactFileBytes
+			limit := min(maxIMArtifactFileBytes, maxIMArtifactTotalBytes-deliverableBytes)
+			if archiveOnly {
+				limit = min(int64(sandbox.IMMaxProjectFileBytes), int64(sandbox.IMMaxProjectBytes)-archiveOnlyBytes)
+			}
+			if !ok || (!archiveOnly && deliverableCount >= maxIMArtifactFiles) || entry.Size <= 0 || entry.Size > limit || limit <= 0 {
+				if projectStage && entry.Size > 0 && ok {
+					skipped = append(skipped, entry.Name)
+				}
 				logger.Warnf(ctx, "[ArtifactCollector] IM skipped entry: session=%s path=%s size=%d "+
 					"limit=%d count=%d reason=bounds_or_empty",
 					sessionID, entry.Path, entry.Size, limit, len(uploads))
@@ -885,7 +910,8 @@ func (c *ArtifactCollector) collect(
 			if err := authorize(ctx); err != nil {
 				return nil, err
 			}
-			if readErr != nil || len(data) == 0 || int64(len(data)) > limit {
+			// A changed size cannot move an item between the two budgets.
+			if readErr != nil || len(data) == 0 || int64(len(data)) > limit || (projectStage && int64(len(data)) != entry.Size) {
 				logger.Warnf(ctx, "[ArtifactCollector] IM skipped entry: session=%s path=%s "+
 					"read_bytes=%d err=%v reason=read_failed",
 					sessionID, entry.Path, len(data), readErr)
@@ -908,7 +934,12 @@ func (c *ArtifactCollector) collect(
 					continue
 				}
 			}
-			totalBytes += int64(len(data))
+			if archiveOnly {
+				archiveOnlyBytes += int64(len(data))
+			} else {
+				deliverableBytes += int64(len(data))
+				deliverableCount++
+			}
 			hash := artifactContentHash(data)
 			uploads = append(uploads, pendingArtifactUpload{entry: entry, data: data, hash: hash})
 			continue
@@ -953,6 +984,9 @@ func (c *ArtifactCollector) collect(
 	}
 	logger.Infof(ctx, "[ArtifactCollector] done session=%s listed=%d attached=%d",
 		sessionID, len(entries), len(artifacts))
+	if len(skipped) > 0 {
+		captureErr = errors.Join(captureErr, &IMStagingLimitError{Names: skipped})
+	}
 	return artifacts, captureErr
 }
 

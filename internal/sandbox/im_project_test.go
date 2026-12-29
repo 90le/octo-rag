@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -233,4 +234,83 @@ func TestIMProjectRunningRequiredNeverStartsContainer(t *testing.T) {
 	_, err = f.mgr.EnsureIMSession(checkCtx, sid, false)
 	require.Error(t, err)
 	require.Len(t, f.engine.started, starts, "project verification must not restart an exited container")
+}
+
+func TestIMProjectUnifiedProtocol(t *testing.T) {
+	barrier := types.NewIMSandboxTurnBarrier()
+	g := types.IMSandboxGrant{AllowProject: true, TurnBarrier: barrier, SessionID: "session", ConfigID: "config", TenantID: 1, Revalidate: func(context.Context) error { return nil }}
+	ctx := types.WithIMSandboxGrant(t.Context(), g)
+	require.NoError(t, barrier.ClaimLazyProjectTurn())
+	for _, action := range []string{"prepare", "restore", "inspect", "working-stat", "working-read", "write", "read"} {
+		req := projectRequestForTurn(ctx, SessionProjectRoot, action)
+		require.Equal(t, []string{SessionWorkspaceRoot, "unified-" + action}, req.Args[5:])
+		require.Equal(t, []string{SessionProjectRoot, action}, projectRequestForTurn(t.Context(), SessionProjectRoot, action).Args[5:])
+	}
+}
+
+func TestIMProjectUnifiedHelper(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires Linux directory descriptors and flock")
+	}
+	root := t.TempDir()
+	run := func(body string, args ...string) ([]byte, error) {
+		req := imProjectRequestAt(root, "unified-"+args[0], args[1:]...)
+		cmd := exec.CommandContext(t.Context(), "python3", req.Args...)
+		cmd.Stdin = strings.NewReader(body)
+		return cmd.Output()
+	}
+	_, err := run("", "prepare")
+	require.NoError(t, err)
+	_, err = run("", "prepare")
+	require.Error(t, err, "alias creation must be exclusive")
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte("one")))
+	_, err = run("one", "restore", "notes.md", digest, "3", "10", "3", "1024", "32", "64")
+	require.NoError(t, err)
+	alias := filepath.Join(root, "project")
+	got, err := os.ReadFile(filepath.Join(alias, "notes.md"))
+	require.NoError(t, err)
+	require.Equal(t, "one", string(got))
+	require.NoError(t, os.WriteFile(filepath.Join(alias, "notes.md"), []byte("two"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "summary.txt"), []byte("two"), 0o600))
+	for _, dir := range []string{"input", ".skills", "output", ".git"} {
+		require.NoError(t, os.Mkdir(filepath.Join(root, dir), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(root, dir, "hidden"), []byte("data"), 0o600))
+		_, err = run("", "working-read", dir+"/hidden", "32", "1024", "32")
+		require.Error(t, err)
+	}
+	inspect := func() ([]byte, error) { return run("", "inspect", "10", "3", "1024", "32", "64", "4096") }
+	raw, err := inspect()
+	require.NoError(t, err)
+	var snapshot IMProjectSnapshot
+	require.NoError(t, json.Unmarshal(raw, &snapshot))
+	require.NoError(t, validateIMProjectSnapshot(snapshot))
+	require.Len(t, snapshot.Files, 2)
+	require.Equal(t, "notes.md", snapshot.Files[0].Path)
+	require.Equal(t, "summary.txt", snapshot.Files[1].Path)
+	require.Equal(t, fmt.Sprintf("%x", sha256.Sum256([]byte("two"))), snapshot.Files[0].SHA256)
+	for _, link := range []func(string, string) error{os.Symlink, os.Link} {
+		dst := filepath.Join(root, "link")
+		require.NoError(t, link(filepath.Join(root, "input", "hidden"), dst))
+		_, err = inspect()
+		require.Error(t, err)
+		_, err = run("", "working-read", "link", "32", "1024", "32")
+		require.Error(t, err)
+		require.NoError(t, os.Remove(dst))
+	}
+	require.NoError(t, os.Remove(alias))
+	require.NoError(t, os.Symlink(t.TempDir(), alias))
+	_, err = inspect()
+	require.Error(t, err)
+}
+
+func TestIMProjectLegacyProtocol(t *testing.T) {
+	barrier := types.NewIMSandboxTurnBarrier()
+	require.NoError(t, barrier.ClaimLazyProjectTurn())
+	g := types.IMSandboxGrant{AllowProject: true, TurnBarrier: barrier, SessionID: "session", ConfigID: "config", TenantID: 1, Revalidate: func(context.Context) error { return nil }}
+	ctx := types.WithIMSandboxGrant(t.Context(), g)
+	legacy := WithLegacyIMProject(ctx, barrier)
+	for _, action := range []string{"restore", "inspect", "working-stat", "working-read", "write", "read"} {
+		require.Equal(t, []string{SessionProjectRoot, action}, projectRequestForTurn(legacy, SessionProjectRoot, action).Args[5:])
+		require.Equal(t, []string{SessionWorkspaceRoot, "unified-" + action}, projectRequestForTurn(ctx, SessionProjectRoot, action).Args[5:])
+	}
 }

@@ -25,6 +25,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path"
 	"sort"
 	"strings"
 	"time"
@@ -60,9 +61,10 @@ const (
 
 var listSandboxFilesTool = BaseTool{
 	name: ToolListSandboxFiles,
-	description: `List files inside the current session's sandbox when no shell executor is available.
-Relative paths resolve from /workspace; omitted path lists /workspace/output.
-Use known paths directly with read_file; list only to discover unknown files.
+	description: `List files inside the current session's sandbox.
+Relative paths resolve from /workspace; omitted path lists /workspace for persistent IM sessions and /workspace/output for other remote sessions.
+In persistent IM sessions, pass a specific file path and include_versions=true to find up to 10 recent committed versions, newest first.
+For historical delivery use only the exact workspace_revision returned here. Never substitute the latest version if missing.
 Results are bounded by max_entries. An unprovisioned session returns an empty listing.`,
 	schema: utils.GenerateSchema[ListSandboxFilesInput](),
 }
@@ -72,7 +74,8 @@ type ListSandboxFilesInput struct {
 	// Path is the absolute path inside the sandbox to list. When empty
 	// the tool falls back to layoutDefaultListDir. Relative paths resolve
 	// from the workspace root.
-	Path string `json:"path,omitempty" jsonschema:"Optional absolute or /workspace-relative sandbox path to list. Defaults to /workspace/output on remote sandboxes, or the working directory on host."` //nolint:lll // one-line struct tag
+	Path            string `json:"path,omitempty" jsonschema:"Optional absolute or /workspace-relative sandbox path to list. Defaults to /workspace for persistent IM sessions, /workspace/output on other remote sandboxes, or the working directory on host."` //nolint:lll // one-line struct tag
+	IncludeVersions bool   `json:"include_versions,omitempty" jsonschema:"For one persistent IM file, return recent committed workspace_revision IDs, newest first."`
 	// MaxEntries caps the listing size to protect the LLM context.
 	// Zero uses defaultListSandboxMaxEntries.
 	MaxEntries int `json:"max_entries,omitempty" jsonschema:"Optional cap on the number of entries returned. Defaults to 200, hard-capped at 500. Use a smaller value when you only need to check whether a specific file exists."`
@@ -166,7 +169,13 @@ func (t *ListSandboxFilesTool) Execute(ctx context.Context, args json.RawMessage
 	targetDir := strings.TrimSpace(input.Path)
 	if targetDir == "" {
 		targetDir = layoutDefaultListDir(layout)
+		if activeIMWorkspace(ctx) {
+			targetDir = layout.Root
+		}
 	} else {
+		if activeIMWorkspace(ctx) && strings.TrimSuffix(targetDir, "/") != path.Clean(targetDir) {
+			return &types.ToolResult{Error: "invalid workspace path"}, nil
+		}
 		targetDir = resolveIn(layout, targetDir)
 	}
 	rootDir, ok := inspectRoot(layout, targetDir)
@@ -187,6 +196,24 @@ func (t *ListSandboxFilesTool) Execute(ctx context.Context, args json.RawMessage
 		maxEntries = maxListSandboxMaxEntries
 	}
 
+	if input.IncludeVersions {
+		source, ok := t.source.(interface {
+			ListWorkspaceVersions(context.Context, string, string, int) ([]sandbox.IMWorkspaceVersion, error)
+		})
+		if !ok || !activeIMWorkspace(ctx) || input.Path == "" || strings.HasSuffix(input.Path, "/") {
+			return &types.ToolResult{Error: "Version lookup requires a single persistent IM workspace file."}, nil
+		}
+		versions, err := source.ListWorkspaceVersions(ctx, sessionID, targetDir, min(maxEntries, 10))
+		if err != nil || len(versions) == 0 {
+			return &types.ToolResult{Error: "No authorized versions available. Do not substitute the latest file."}, nil
+		}
+		data := map[string]any{"path": targetDir, "versions": versions}
+		output, err := json.Marshal(data)
+		if err != nil {
+			return nil, err
+		}
+		return &types.ToolResult{Success: true, Data: data, Output: string(output)}, nil
+	}
 	entries, err := t.source.ListSessionFiles(ctx, sessionID, targetDir)
 	if err != nil {
 		logger.Warnf(ctx, "[Tool][ListSandboxFiles] list failed: session=%s dir=%s err=%v",

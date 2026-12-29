@@ -403,12 +403,32 @@ func formatSkillsMetadata(skillsMetadata []*skills.SkillMetadata, shellExecEnabl
 	return b.String()
 }
 
-// IMProjectWorkingGuidance is independent of output collection.
-const IMProjectWorkingGuidance = "Keep working files for future edits in /workspace/project. " +
-	"Files there persist automatically across turns in this conversation."
+const imProjectLimits = "Ordinary files persist automatically across turns (32 MiB/file, 128 MiB total, read_file up to 8 MiB). " +
+	"Read-only /workspace/input/, /workspace/.skills/, /tmp/ and installed packages are cleared after this turn. "
+
+// IMProjectWorkingGuidance describes the unified persistent root.
+const IMProjectWorkingGuidance = "Write editable files directly under /workspace/<filename>. " +
+	"The compatible alias /workspace/project persists across turns in this conversation. " + imProjectLimits
+
+const imLegacyWorkingGuidance = "This session uses a separate project directory. Always write persistent files under /workspace/project/<filename>, including from shell_exec and Skills. " +
+	"Files written directly at the /workspace/ root are temporary. " + imProjectLimits
+
+const imOutputGuidance = "Legacy Skill deliverables in /workspace/output/ are automatically archived when eligible. Do not submit the same file twice."
 
 // IMProjectGuidance additionally describes an enabled output collector.
-const IMProjectGuidance = IMProjectWorkingGuidance + " Copy finished deliverables to /workspace/output for download."
+const IMProjectGuidance = IMProjectWorkingGuidance + imOutputGuidance
+
+// IMWorkspaceGuidance keeps the system prompt and write tool on the same layout.
+func IMWorkspaceGuidance(legacy, collect bool) string {
+	guidance := IMProjectWorkingGuidance
+	if legacy {
+		guidance = imLegacyWorkingGuidance
+	}
+	if collect {
+		guidance += imOutputGuidance
+	}
+	return guidance
+}
 
 // formatToolGuidance uses the actual registry, so disabled capabilities never
 // leak into the runtime instructions. Mechanics and limits live in tool schemas.
@@ -455,15 +475,20 @@ func formatToolGuidanceWithOptions(
 			"read_file(path=skill://<name>/<file_path or SKILL.md>) and read_sandbox_file to read_file.\n")
 	}
 	if !skillInstallMode && !layout.IsHost() && (options.IMEphemeralWorkspace || options.IMProjectActive) {
-		b.WriteString("Session workspace: /workspace is cleared after this turn, including installed packages. Preserve uploaded originals in /workspace/input. ")
 		if options.IMProjectActive {
-			b.WriteString("/workspace/project persists across turns in this conversation. Keep editable working files there. ")
-			if options.IMOutputCollectActive {
-				b.WriteString("Deliverables in /workspace/output are collected for download and automatically archived into /workspace/project when eligible. " +
-					"A separately edited working copy takes priority. ")
+			b.WriteString(IMWorkspaceGuidance(options.IMLegacyProjectLayout, options.IMOutputCollectActive))
+			if has("deliver_artifact") {
+				root := sandbox.SessionWorkspaceRoot
+				if options.IMLegacyProjectLayout {
+					root = sandbox.SessionProjectRoot
+				}
+				b.WriteString(" Only on an explicit send request, use deliver_artifact(workspace_path='" + root + "/<filename>') once. For a historical file use list_sandbox_files(path=..., include_versions=true) and supply the exact workspace_revision. Never fall back to latest. IM allows 20 MiB/file. Staging is not a receipt. ")
 			}
-		} else if options.IMOutputCollectActive {
-			b.WriteString("Put finished deliverables in /workspace/output for download. ")
+		} else {
+			b.WriteString("Session workspace: /workspace is cleared after this turn, including installed packages. Preserve uploaded originals in /workspace/input. ")
+			if options.IMOutputCollectActive {
+				b.WriteString("Put finished deliverables in /workspace/output for download. ")
+			}
 		}
 		if options.IMArtifactReadActive && has("read_file") {
 			b.WriteString(`Read earlier saved session files, if available, with read_file(path="sandbox:<filename>"). `)
@@ -615,6 +640,7 @@ type BuildSystemPromptOptions struct {
 	WorkspaceLayout       sandbox.WorkspaceLayout
 	IMEphemeralWorkspace  bool
 	IMProjectActive       bool
+	IMLegacyProjectLayout bool
 	IMArtifactReadActive  bool
 	IMOutputCollectActive bool
 	// OriginalCatalogEnabled is true only when this turn holds a live, validated
@@ -670,6 +696,13 @@ func BuildSystemPromptSections(
 	options *BuildSystemPromptOptions,
 	systemPromptTemplate ...string,
 ) []SystemPromptSection {
+	// The service supplies the persistent directory as the prompt layout
+	// hint. Never change the shared sandbox layout or the caller's options.
+	if options != nil && options.IMProjectActive && options.WorkspaceLayout.Hint == sandbox.SessionProjectRoot {
+		resolved := *options
+		resolved.IMLegacyProjectLayout = true
+		options = &resolved
+	}
 	var template string
 
 	// Determine template to use
