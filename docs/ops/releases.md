@@ -310,3 +310,11 @@
 - **只读回填摸底（`--dry-run`，0 写入）**　`milvus-migrate --to-pg --dry-run --dimension 2560` 扫描 145,043 条向量（覆盖 11 个非空知识库，`duplicates=0`，0 维度或长度异常）；`neo4j-to-pg --dry-run` 覆盖 13 个活跃知识库（9 个含图谱数据），归一化统计 119,089 个实体、273,771 条提及、126,340 条关系、129,324 条证据，0 异常记录。
 - **清理**　干跑预览核对无生产引用对象后执行清理，`removed builders=0 containers=0 image_tags=1 volumes=6 work_dirs=0 temp_entries=0 db_dumps=0`，部署环境已用空间从 239 GB 降至 232 GB（宿主可用空间 718 GB 增至 724 GB）。清理后复核备份摘要、三套回滚镜像、入口 200、健康检查与沙箱 mTLS 200 均通过。
 - **遗留**　未向真实群发送测试消息。真实多轮文件交付（PR-F1）、无沙箱固定尾巴与前端首屏体验（PR-16）待维护者实测；Milvus → PG 与 Neo4j → PG 实际写入回填、对账验证及切换至 `RETRIEVE_DRIVER=postgres` / `GRAPH_ENGINE=postgres` 待维护者单独授权。
+
+### 发布窗口 #2 阶段 2–3（Milvus / Neo4j → PostgreSQL 全量回填对账与切流）
+
+- **范围与授权**　不改镜像与迁移版本（沿用 `rel-cce28f7a36-anydoc` / `rel-cce28f7a36` / `rel-22ad44c16`，`192|false`，`VERSION=1.3.0`）。分别经维护者两步授权，依次完成全量数据回填与只读对账、静默零漏复核及生产读写切流至 `RETRIEVE_DRIVER=postgres` 与 `GRAPH_ENGINE=postgres`；过渡期保留 Milvus 与 Neo4j 容器及数据卷不删，便于紧急回退。
+- **阶段 2 回填与对账（未切流）**　`milvus-migrate --to-pg --dimension 2560` 全量回填 145,043 条向量（11 个非空知识库，`duplicates=0`），随后 `--verify-parity --samples 10` 核对全部 11 库 `missing=0 / changed=0`；向量 Top-10 重合率在 8 个库为 100%，最大 3 库（75,298 / 34,611 / 21,098 条）为 84%–95%，PG HNSW 延迟较 Milvus 提速 2.2×–9.6×（7.5 万条库 20.25 ms → 4.78 ms）；BM25 关键词重合率 15%–71%（分词器与 IDF 差异属预期），延迟 144–173 ms。`neo4j-to-pg --verify` 全量回填 13 个活跃知识库并全部 `match=true`（实体 119,089、提及 273,771、关系 126,340、证据 129,324，四表含索引共 297 MB；`embeddings` 含 HNSW 2560 维与 BM25 索引共 2,041 MB）。
+- **阶段 3 静默零漏复核与切流**　停旧 app 前后四条排空 SQL 全为 0，备份切流前配置（`0600`），停写窗口内复核 `milvus-migrate --to-pg`（`scanned=145043 / inserted=0`）与 `neo4j-to-pg --dry-run --verify`（13/13 库 `match=true`）确认零增量遗漏。仅重建 app 容器切换 `RETRIEVE_DRIVER=postgres` 与 `GRAPH_ENGINE=postgres`，刷新外部沙箱网关主机名映射并重载 frontend 与独立入口 Nginx。
+- **回查**　必查 10 项全通过：后端 `/health` 200、入口首页与主脚本 200、注册 403、匿名知识库 401；启动日志确认 PostgreSQL 检索与图谱引擎注册成功、安全开关不变；`schema_migrations` 为 `192|false`，业务与回填计数完整一致；`RestartCount=0`、0 panic/fatal、3 个启用 Octo 渠道全部初始化在线且 0 异常断连、解析器 TCP 连通、沙箱网关 mTLS 探活 200。
+- **遗留**　未向真实群发送测试消息。真实网页/IM 端基于 PostgreSQL 的混合检索、图谱浏览/两跳问答与新文档入库体验待维护者抽验；确认稳定后再推进 Milvus/Neo4j 代码与容器退役及相关图谱融合任务，未完成验收项见[验收台账](acceptance.md)。
