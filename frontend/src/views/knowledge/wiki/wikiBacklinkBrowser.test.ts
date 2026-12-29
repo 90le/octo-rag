@@ -4,7 +4,7 @@ import { createRequire } from 'node:module'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
-import { compileScript, parse } from '@vue/compiler-sfc'
+import { compileScript, compileTemplate, parse } from '@vue/compiler-sfc'
 import ts from 'typescript'
 import { createRenderer, nextTick } from 'vue'
 
@@ -22,7 +22,7 @@ function page(slug: string, titles: Record<string, string> = {}) {
   return { id: slug, slug, title: slug, content: '', version: 1, in_links: Object.keys(titles), in_link_titles: titles }
 }
 
-async function fixture(graphSource?: 'entities') {
+async function fixture(graphSource?: 'entities', failOverview = false, beforeFocus?: (slug: string) => Promise<void>, onCanvas?: Set<string>) {
   const calls: { name: string; args: any[] }[] = []
   const errors: unknown[][] = []
   let response: any = page('first')
@@ -47,13 +47,18 @@ async function fixture(graphSource?: 'entities') {
   const entitySource = {
     getEntityGraph: async (_kb: string, options: { center?: string }) => {
       calls.push({ name: 'getEntityGraph', args: [_kb, options.center] })
+      if (failOverview && !options.center) throw new Error('overview unavailable')
+      if (options.center && beforeFocus) await beforeFocus(options.center)
       return { nodes: [{ slug: 'exact', title: 'Acme', page_type: 'entity', link_count: 0 }], edges: [],
         meta: { mode: options.center ? 'ego' : 'overview', center: options.center, returned: 1, total: 1, truncated: false } }
     },
-    searchGraphEntities: async (_kb: string, q: string) => [{ label: q, value: 'exact' }],
+    searchGraphEntities: async (kb: string, q: string, limit: number, source?: string) => {
+      calls.push({ name: 'searchGraphEntities', args: [kb, q, limit, source] })
+      return [{ label: q, value: 'exact' }]
+    },
     getEntityGraphDetails: async (_kb: string, key: string) => {
       calls.push({ name: 'getEntityGraphDetails', args: [_kb, key] })
-      return { title: 'Acme', document: null, sources: [], attributes: [], relations: [], truncated: false }
+      return { title: key === 'exact' ? 'Acme' : key, document: null, sources: [], attributes: [], relations: [], truncated: false }
     },
   }
   const exports: any = {}
@@ -76,6 +81,16 @@ async function fixture(graphSource?: 'entities') {
       // DOM sanitization has separate tests; this fixture exercises the actual
       // component's title resolution and Markdown caller before that boundary.
       if (name === '@/utils/security') return { sanitizeMarkdownHTML: (html: string) => html, hydrateProtectedFileImages: async () => {} }
+      if (name === './useWikiGraphForce' && onCanvas) {
+        const real = require(`${name}.ts`)
+        return {
+          ...real,
+          useWikiGraphForce: (...args: any[]) => ({
+            ...real.useWikiGraphForce(...args),
+            findGraphNode: (slug: string) => (onCanvas.has(slug) ? { x: 0, y: 0 } : undefined),
+          }),
+        }
+      }
       if (name.startsWith('./wiki') || name.startsWith('./useWiki')) return require(`${name}.ts`)
       if (name === '@/utils/markedLiteralTilde') return require('../../../utils/markedLiteralTilde.ts')
       if (name.endsWith('.vue') || name.startsWith('./components/') || ['vue-virtual-scroller', '@/api/knowledge-base', '@/api/chat'].includes(name)) return { default: {} }
@@ -99,6 +114,127 @@ async function fixture(graphSource?: 'entities') {
     close: () => app.unmount(),
   }
 }
+
+test('entity search recovers from an initial overview error by loading the selected ego graph', async () => {
+  const f = await fixture('entities', true)
+  try {
+    assert.equal(f.vm.graphError, true)
+    assert.equal(f.vm.graphData, null)
+    assert.equal(f.vm.graphControlsVisible, true)
+    await f.vm.handleGraphRemoteSearch(' Alpha ')
+    await new Promise(resolve => setTimeout(resolve, 220)) // remote search debounce
+    assert.deepEqual(f.calls.find(c => c.name === 'searchGraphEntities')?.args, ['kb-1', 'Alpha', 20, undefined])
+    const [result] = f.vm.graphSearchEffectiveOptions
+    assert.equal(result.label, 'Alpha')
+    await f.vm.handleGraphSearchSelect(result.value)
+    assert.equal(f.vm.graphData.meta.mode, 'ego')
+    assert.equal(f.vm.graphData.meta.center, 'exact')
+    assert.equal(f.vm.graphError, false)
+    assert.equal(f.vm.graphControlsVisible, true)
+  } finally { f.close() }
+})
+
+test('a delayed search jump cannot reopen the drawer after a newer selection', async () => {
+  let release!: () => void
+  const delayed = new Promise<void>(resolve => { release = resolve })
+  const f = await fixture('entities', false, async slug => {
+    if (slug === 'B') await delayed
+  })
+  try {
+    const first = f.vm.handleGraphSearchSelect('B')
+    assert.ok(f.calls.some(call => call.name === 'getEntityGraph' && call.args[1] === 'B'))
+    await f.vm.handleGraphSearchSelect('C')
+    await nextTick()
+    assert.equal(f.vm.entityDetailNode, 'C')
+    release()
+    await first
+    await nextTick()
+    assert.equal(f.vm.graphCenter, 'C')
+    assert.equal(f.vm.graphData.meta.center, 'C')
+    assert.equal(f.vm.graphDrawerVisible, true)
+    assert.equal(f.vm.entityDetailNode, 'C')
+    assert.equal(f.vm.entityDetails.title, 'C')
+    assert.deepEqual(f.calls.filter(c => c.name === 'getEntityGraphDetails').map(c => c.args[1]), ['C'])
+  } finally { release(); f.close() }
+})
+
+test('selecting a node already on canvas cancels an in-flight search jump', async () => {
+  let release!: () => void
+  const delayed = new Promise<void>(resolve => { release = resolve })
+  const f = await fixture('entities', false, async slug => {
+    if (slug === 'B') await delayed
+  }, new Set(['C']))
+  try {
+    const first = f.vm.handleGraphSearchSelect('B')
+    assert.ok(f.calls.some(call => call.name === 'getEntityGraph' && call.args[1] === 'B'))
+    await f.vm.handleGraphSearchSelect('C')
+    await nextTick()
+    assert.equal(f.vm.graphSelectedSlug, 'C')
+    assert.equal(f.vm.entityDetailNode, 'C')
+    assert.equal(f.vm.graphLoading, false)
+    release()
+    await first
+    await nextTick()
+    assert.notEqual(f.vm.graphCenter, 'B')
+    assert.equal(f.vm.graphSelectedSlug, 'C')
+    assert.equal(f.vm.entityDetailNode, 'C')
+    assert.equal(f.vm.entityDetails.title, 'C')
+    assert.equal(f.vm.graphLoading, false)
+    assert.deepEqual(f.calls.filter(c => c.name === 'getEntityGraphDetails').map(c => c.args[1]), ['C'])
+  } finally { release(); f.close() }
+})
+
+const canvasFile = fileURLToPath(new URL('./WikiGraphCanvas.vue', import.meta.url))
+const canvas = parse(readFileSync(canvasFile, 'utf8'), { filename: canvasFile }).descriptor
+
+test('the error overlay sits below both interactive graph controls', () => {
+  function zIndex(name: string) {
+    const rule = canvas.styles[0].content.match(new RegExp(`\\.${name}\\s*\\{[^}]*z-index:\\s*(\\d+)`))
+    assert.ok(rule, name)
+    return Number(rule[1])
+  }
+  const overlay = zIndex('wiki-graph-empty')
+  assert.ok(overlay < zIndex('wiki-graph-search-container'))
+  assert.ok(overlay < zIndex('wiki-graph-legend'))
+  assert.ok(zIndex('wiki-graph-empty.is-loading') > zIndex('wiki-graph-search-container'))
+  assert.ok(zIndex('wiki-graph-empty.is-loading') > zIndex('wiki-graph-legend'))
+})
+
+test('the canvas keeps search above the error and only offers usable filters', () => {
+  const template = compileTemplate({
+    id: 'wiki-canvas-test', filename: canvasFile, source: canvas.template!.content,
+    compilerOptions: { isTS: true },
+  })
+  assert.deepEqual(template.errors, [])
+  const code = ts.transpileModule(template.code, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText
+  // Inspect the real template's top-level VNodes without mounting TDesign.
+  const exports: any = {}
+  const vue = { ...require('vue'), resolveComponent: (name: string) => name }
+  runInNewContext(code, { exports, require: () => vue })
+  function classes(overrides: Record<string, unknown> = {}) {
+    const root = exports.render({
+      $t: (key: string) => key, entityGraph: true, graphControlsVisible: true, graphError: true,
+      graphReady: false, entityFilters: {}, entityDocumentOptions: [], entityRelationOptions: [],
+      entityRelationColor: () => '', graphUnlinkedSlugs: new Set(), graphFilterTypes: new Set(),
+      entityFrontier: { expandable: new Set(), unknown: 0 }, ...overrides,
+    }, [])
+    return root.children.map((node: any) => node.props?.class).join(' ').split(/\s+/)
+  }
+  const initial = classes()
+  assert.ok(initial.includes('wiki-graph-empty'))
+  assert.ok(!initial.includes('is-loading'))
+  assert.ok(classes({ graphLoading: true, graphError: false }).includes('is-loading'))
+  assert.ok(initial.includes('wiki-graph-search-container'))
+  assert.ok(!initial.includes('wiki-graph-legend'))
+  for (const state of [
+    { entityRelationOptions: ['link'] }, { entityDocumentOptions: [{ value: 'd', label: 'Doc' }] },
+    { entityFilters: { relation_type: 'link' } }, { entityFilters: { source_document: 'd' } },
+    { graphReady: true }, { graphError: false }, { entityGraph: false },
+  ]) assert.ok(classes(state).includes('wiki-graph-legend'), JSON.stringify(state))
+  assert.ok(!classes({ graphControlsVisible: false, graphReady: true }).includes('wiki-graph-legend'))
+})
 
 test('entity mode opens an overview immediately and uses the shared jump and drawer flow', async () => {
   const f = await fixture('entities')

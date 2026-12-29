@@ -1022,6 +1022,8 @@ export default {
       queued: 'Queued {count} documents for Wiki construction'
     },
     wikiBrowser: {
+      graphSourceWiki: 'Wiki Page Links',
+      graphSourceEntities: 'Entity Relations',
       generation: {
         title: "Generation tasks",
         retryBatch: "Retry {count} items",

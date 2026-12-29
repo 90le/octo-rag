@@ -535,6 +535,8 @@ export default {
       queued: '已将 {count} 份文档加入 Wiki 构建队列'
     },
     wikiBrowser: {
+      graphSourceWiki: 'Wiki 页面链接',
+      graphSourceEntities: '实体关系',
       generation: {
         title: "生成任务",
         retryBatch: "重试 {count} 项",

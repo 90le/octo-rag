@@ -23,25 +23,48 @@ func (s scope) contains(column string, needle string) string {
 	return "instr(" + column + "," + needle + ")>0"
 }
 
+// Return both ordered probes from one materialization of the visible graph.
+// The overflow seed must never participate in the induced subgraph.
+func (s scope) overviewQuery(req types.GraphSearchRequest) (string, []any) {
+	query, args := s.visibleGraph()
+	// Reuse edges directly for the unfiltered overview. Only materialize
+	// a second edge set when the relation filter can narrow it.
+	matching, where := "NOT MATERIALIZED (SELECT rid,kind,doc,sid,tid FROM edges)", ""
+	if req.RelationType != "" {
+		matching = "MATERIALIZED (SELECT rid,kind,doc,sid,tid FROM edges WHERE kind=?)"
+		where = " WHERE degree.total IS NOT NULL"
+		args = append(args, req.RelationType)
+	}
+	query += `, matching AS ` + matching + `, degree AS (
+ SELECT endpoint,count(*) AS total FROM (
+ SELECT sid AS endpoint FROM matching UNION ALL SELECT tid FROM matching WHERE sid<>tid
+ ) endpoints GROUP BY endpoint
+ ), seed_probe AS (
+ SELECT n.uid,COALESCE(degree.total,0) AS total,n.name,n.doc,n.eid
+ FROM nodes n LEFT JOIN degree ON degree.endpoint=n.uid` + where + `
+ ORDER BY total DESC,n.name,n.doc,n.eid LIMIT ?
+ ), top_seeds AS MATERIALIZED (
+ SELECT uid,row_number() OVER (ORDER BY total DESC,name,doc,eid) AS pos FROM seed_probe
+ ), active AS MATERIALIZED (
+ SELECT uid,pos FROM top_seeds WHERE pos<=?
+ ), overview_edges AS (
+ SELECT e.*,CASE WHEN a.pos IS NULL OR b.pos<a.pos THEN b.pos ELSE a.pos END AS pos
+ FROM matching e JOIN active a ON a.uid=e.sid JOIN active b ON b.uid=e.tid
+ ORDER BY pos,e.rid LIMIT ?
+ )
+ SELECT id,source,target,kind FROM (
+ SELECT 0 AS section,pos,'' AS rid,uid AS id,'' AS source,'' AS target,'' AS kind FROM top_seeds
+ UNION ALL
+ SELECT 1,pos,rid,rid||':'||doc,sid,tid,substr(kind,1,129) FROM overview_edges
+ ) result ORDER BY section,pos,rid`
+	return query, append(args, types.GraphBrowseMaxNodes+1, types.GraphBrowseMaxNodes, types.GraphBrowseMaxRows+1)
+}
+
 func (s scope) seeds(req types.GraphSearchRequest) (string, []any, int, int) {
 	limit, rows := types.GraphSearchMaxSeeds, types.GraphSearchMaxRows
 	where, rank := "", ""
-	from := " FROM nodes n"
 	var args, orderArgs []any
 	switch req.Mode {
-	case "overview":
-		limit, rows = types.GraphBrowseMaxNodes, types.GraphBrowseMaxRows
-		where = "1=1"
-		filter := ""
-		if req.RelationType != "" {
-			filter = " WHERE kind=?"
-			where = "degree.total IS NOT NULL"
-			args = append(args, req.RelationType)
-		}
-		from += ` LEFT JOIN (SELECT endpoint,count(*) AS total FROM (
-			SELECT sid AS endpoint,kind FROM edges UNION ALL SELECT tid,kind FROM edges WHERE sid<>tid
-		) endpoints` + filter + " GROUP BY endpoint) degree ON degree.endpoint=n.uid"
-		rank = "COALESCE(degree.total,0) DESC,"
 	case "suggest":
 		q := CanonicalName(req.Query)
 		where = s.contains("n.canonical_name", "?")
@@ -70,7 +93,7 @@ func (s scope) seeds(req types.GraphSearchRequest) (string, []any, int, int) {
 		where += " AND n.doc=?"
 		args = append(args, req.SourceDocument)
 	}
-	query := s.sql + visibleGraph + " SELECT n.uid" + from + " WHERE " + where + " ORDER BY " + rank + "n.name,n.doc,n.eid LIMIT ?"
+	query := s.sql + " SELECT n.uid FROM nodes n WHERE " + where + " ORDER BY " + rank + "n.name,n.doc,n.eid LIMIT ?"
 	args = append(args, orderArgs...)
 	return query, append(args, limit+1), limit, rows
 }
@@ -84,19 +107,18 @@ func (s scope) neighbours(tx *gorm.DB, req types.GraphSearchRequest, ids []strin
 	if s.postgres {
 		seeds = "SELECT value AS uid,i AS pos FROM jsonb_array_elements_text(CAST(? AS jsonb)) WITH ORDINALITY AS j(value,i)"
 	}
-	args := append(s.args, string(data))
+	query, args := s.visibleGraph()
+	args = append(args, string(data))
 	// A bidirectional lookup must never reverse or double count a stored edge.
 	// Join each endpoint by equality. Matching both endpoints through an
 	// OR and joining every neighbour to all nodes scales badly on large hubs.
-	query := s.sql + visibleGraph + `, seeds AS MATERIALIZED (` + seeds + `)
+	query += `, seeds AS MATERIALIZED (` + seeds + `)
  SELECT e.rid||':'||e.doc AS id,e.sid AS source,e.tid AS target,substr(e.kind,1,129) AS kind
  FROM edges e
  LEFT JOIN seeds a ON a.uid=e.sid
  LEFT JOIN seeds b ON b.uid=e.tid
  WHERE (a.pos IS NOT NULL OR b.pos IS NOT NULL)`
 	switch req.Mode {
-	case "overview":
-		query += " AND a.pos IS NOT NULL AND b.pos IS NOT NULL"
 	case "frontier":
 		query += " AND e.sid<>e.tid"
 	case "detail":
@@ -136,26 +158,43 @@ func (r *Repository) BrowseGraph(ctx context.Context, ns types.NameSpace, req ty
 		docs = append(docs, a.KnowledgeID)
 	}
 	err := r.read(ctx, ns, docs, func(tx *gorm.DB, s scope) error {
-		query, args, limit, rows := s.seeds(req)
 		var ids []string
-		if err := tx.Raw(query, append(s.args, args...)...).Scan(&ids).Error; err != nil {
-			return err
+		var edges []candidate
+		limit, rows := types.GraphBrowseMaxNodes, types.GraphBrowseMaxRows
+		if req.Mode == "overview" {
+			query, args := s.overviewQuery(req)
+			var probe []candidate
+			if err := tx.Raw(query, args...).Scan(&probe).Error; err != nil {
+				return err
+			}
+			for _, item := range probe {
+				if item.Source == "" {
+					ids = append(ids, item.ID)
+				} else {
+					edges = append(edges, item)
+				}
+			}
+		} else {
+			query, args, seedLimit, rowLimit := s.seeds(req)
+			limit, rows = seedLimit, rowLimit
+			if err := tx.Raw(query, append(s.args, args...)...).Scan(&ids).Error; err != nil {
+				return err
+			}
 		}
 		if len(ids) > limit {
 			out.TruncationReasons = append(out.TruncationReasons, "candidate_seeds")
 			ids = ids[:limit]
 		}
-		var edges []candidate
-		if len(ids) > 0 && req.Mode != "suggest" {
+		if len(ids) > 0 && req.Mode != "suggest" && req.Mode != "overview" {
 			var err error
 			edges, err = s.neighbours(tx, req, ids, rows)
 			if err != nil {
 				return err
 			}
-			if len(edges) > rows {
-				out.TruncationReasons = append(out.TruncationReasons, "candidate_relations")
-				edges = edges[:rows]
-			}
+		}
+		if len(edges) > rows {
+			out.TruncationReasons = append(out.TruncationReasons, "candidate_relations")
+			edges = edges[:rows]
 		}
 		return expand(tx, s, out, ids, edges, req.LayoutOnly())
 	})
@@ -194,7 +233,8 @@ func (r *Repository) SearchNodeWithMetadata(ctx context.Context, ns types.NameSp
 		const seedCap, rowCap = types.GraphSearchMaxSeeds, types.GraphSearchMaxRows
 		// Expand each intermediate entity once, regardless of how many
 		// parallel relations led to it. A single root cannot return to itself.
-		query := s.sql + visibleGraph + `,
+		query, args := s.visibleGraph()
+		query += `,
  terms AS (` + s.list() + `),
  links AS MATERIALIZED (SELECT DISTINCT rid,src,dst FROM edges),
  arcs AS MATERIALIZED (SELECT rid,src AS origin,dst AS dest FROM links
@@ -236,7 +276,7 @@ func (r *Repository) SearchNodeWithMetadata(ctx context.Context, ns types.NameSp
  (SELECT COUNT(*) FROM seeds) AS seed_count,(SELECT COUNT(*) FROM frontier_probe) AS frontier_count,
  (SELECT COUNT(*) FROM budget) AS budget_count
  FROM edges e JOIN active_budget b ON b.rid=e.rid ORDER BY b.min_depth,b.best_priority,e.rid,e.doc LIMIT ?`
-		args := append(s.args, string(data),
+		args = append(args, string(data),
 			seedCap+1, seedCap, // probe, then cap active seeds
 			rowCap+1, rowCap, // probe hop one, suppress frontier on overflow
 			rowCap+1, rowCap, // probe, then cap unique intermediate entities

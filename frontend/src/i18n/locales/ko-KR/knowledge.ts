@@ -536,6 +536,8 @@ export default {
       queued: 'Queued {count} documents for Wiki construction'
     },
     wikiBrowser: {
+      graphSourceWiki: 'Wiki 페이지 링크',
+      graphSourceEntities: '엔티티 관계',
       generation: {
         title: "생성 작업",
         retryBatch: "{count}개 다시 시도",
