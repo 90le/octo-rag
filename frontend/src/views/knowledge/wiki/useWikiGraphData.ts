@@ -149,7 +149,7 @@ export function useWikiGraphData(deps: WikiGraphDataDeps) {
 
   const graphControlsVisible = computed(() => graphReady.value || (graphData.value !== null &&
     (entityGraph.value || !graphLoading.value)) || (entityGraph.value &&
-    !!(entityFilters.value.source_document || entityFilters.value.relation_type)))
+    (graphError.value || !!(entityFilters.value.source_document || entityFilters.value.relation_type))))
 
   const graphUnlinkedSlugs = computed(() => {
     const data = graphData.value
@@ -173,6 +173,7 @@ export function useWikiGraphData(deps: WikiGraphDataDeps) {
 
   const graphFilterTypes = ref<Set<string>>(new Set(['summary', 'entity', 'concept', 'synthesis', 'comparison', 'index']))
   let graphViewRequest = 0
+  let graphSelectSeq = 0
 
   const graphDetailMarks = computed<Record<number, string>>(() => ({
     0: t('knowledgeEditor.wikiBrowser.graphDetailOverview'),
@@ -476,6 +477,7 @@ export function useWikiGraphData(deps: WikiGraphDataDeps) {
   }
 
   function changeEntityFilter(field: keyof EntityGraphFilters, value: unknown) {
+    graphSelectSeq++
     entityFilters.value = { ...entityFilters.value, [field]: typeof value === 'string' && value ? value : undefined }
     handleGraphRemoteSearch('')
     graphSearchDefaultOptions.value = []
@@ -599,6 +601,7 @@ export function useWikiGraphData(deps: WikiGraphDataDeps) {
   }
 
   async function loadGraph() {
+    graphSelectSeq++
     const request = ++graphViewRequest
     graphLoading.value = true
     graphReady.value = false
@@ -651,6 +654,7 @@ export function useWikiGraphData(deps: WikiGraphDataDeps) {
     showUnlinkedNodes.value = true
     graphLoading.value = true
     graphReady.value = false
+    graphError.value = false
     if (graphFilterSelectsNothing()) {
       graphData.value = { nodes: [], edges: [], meta: { mode: 'ego', total: 0, returned: 0, truncated: false, center: slug, depth } }
       graphMode.value = 'ego'
@@ -682,6 +686,7 @@ export function useWikiGraphData(deps: WikiGraphDataDeps) {
       forceGraph.renderGraph()
     } catch (e) {
       if (request !== graphViewRequest) return
+      if (entityGraph.value && !graphData.value) graphError.value = true
       console.error(`Failed to load ego graph for ${slug}:`, e)
       await nextTick()
       forceGraph.renderGraph()
@@ -873,6 +878,7 @@ export function useWikiGraphData(deps: WikiGraphDataDeps) {
   }
 
   async function handleGraphSearchSelect(value: string) {
+    const selectSeq = ++graphSelectSeq
     if (!value) return
     const revealUnlinked = !showUnlinkedNodes.value && graphUnlinkedSlugs.value.has(value)
     if (revealUnlinked) showUnlinkedNodes.value = true
@@ -894,12 +900,18 @@ export function useWikiGraphData(deps: WikiGraphDataDeps) {
     let node = forceGraph.findGraphNode(value)
     if (!node) {
       await loadEgoGraph(value)
+      if (selectSeq !== graphSelectSeq) return
       node = forceGraph.findGraphNode(value)
       if (!node) {
         openGraphDrawer(value)
         setTimeout(() => { graphSearchValue.value = '' }, 300)
         return
       }
+    } else {
+      // Cancel any in-flight overview/ego request so it cannot overwrite the
+      // canvas after selecting a node that is already visible.
+      graphViewRequest++
+      graphLoading.value = false
     }
 
     forceGraph.centerViewportOnNode(node)
@@ -944,6 +956,7 @@ export function useWikiGraphData(deps: WikiGraphDataDeps) {
   })
 
   function cleanupGraphData() {
+    graphSelectSeq++
     resetEntityFrontier()
     graphSearchSeq++
     graphDrawerRequest++

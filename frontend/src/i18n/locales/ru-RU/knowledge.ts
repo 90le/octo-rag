@@ -536,6 +536,8 @@ export default {
       queued: 'Queued {count} documents for Wiki construction'
     },
     wikiBrowser: {
+      graphSourceWiki: 'Связи страниц Wiki',
+      graphSourceEntities: 'Связи сущностей',
       generation: {
         title: "Задачи генерации",
         retryBatch: "Повторить задачи ({count})",
