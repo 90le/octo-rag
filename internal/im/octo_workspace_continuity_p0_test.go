@@ -230,3 +230,35 @@ func TestIMProjectOnlyTurnOmitsOutputInstruction(t *testing.T) {
 	ctx = f.service.beginIMArtifactTurn(types.WithIMSandboxGrant(ctx, grant), req)
 	require.NotContains(t, imTurnStateFromContext(ctx).executionContext, "/workspace/output")
 }
+
+// Exercise channel finalization with the actual text tool and a collector
+// whose StageIM would probe the sandbox and return a spurious binary.
+func TestIMProjectExplicitTextSaveDoesNotProbeDocker(t *testing.T) {
+	f := newResendFixture(t)
+	ctx, _, msg, collector, log := projectOutputContext(t, f)
+	grant, ok := types.IMSandboxGrantFromContext(ctx)
+	require.True(t, ok)
+	grant.AllowProject, grant.AllowShell, grant.AllowSkills = true, true, true
+	ctx = types.WithIMSandboxGrant(ctx, grant)
+	ctx = withIMTurnState(ctx, func(st *imTurnState) {
+		st.saveOnly = true
+		st.fileRequest = true
+		st.projectTurnRequested = true
+		st.artifactTurn.explicitRequest = true
+	})
+	require.NotNil(t, imTurnStateFromContext(ctx).artifactTurn.snapshot)
+	result, err := octobusiness.NewFileDeliveryTool().Execute(ctx, json.RawMessage(`{"name":"draft.txt","content":"hello"}`))
+	require.NoError(t, err)
+	require.True(t, result.Success, result.Error)
+	turn := newContinuityTurn(log, msg.ID, "revision")
+	_, _, err = f.service.finishIMProjectTurn(ctx, turn, msg, "done")
+	require.NoError(t, err)
+	require.True(t, turn.finished)
+	require.Equal(t, map[string]string{"draft.txt": "hello"}, turn.saved)
+	require.Zero(t, collector.stageCalls)
+	require.Equal(t, 1, collector.persistText)
+	require.Len(t, msg.Artifacts, 1)
+	_, bound := grant.TurnBarrier.ProjectSandboxID()
+	require.False(t, bound)
+	require.Empty(t, f.transport.sent)
+}

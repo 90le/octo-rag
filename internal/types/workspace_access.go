@@ -2,6 +2,12 @@ package types
 
 import "context"
 
+// WorkspaceSourceDeps records live identities, never an authorization snapshot.
+type WorkspaceSourceDeps struct {
+	KBIDs  []string `json:"kb_ids,omitempty"`
+	DocIDs []string `json:"doc_ids,omitempty"`
+}
+
 // IMWorkspaceIdentity freezes channel facts supplied by native admission, not
 // by the model. It is only meaningful alongside a live IMSandboxGrant.
 type IMWorkspaceIdentity struct {
@@ -47,4 +53,15 @@ type WorkspaceSourceRef struct {
 	ContentRevision int    `json:"content_revision,omitempty"`
 	WikiVersion     int    `json:"wiki_version,omitempty"`
 	Digest          string `json:"digest"`
+}
+
+// ProjectWritesOpen checks admission without taking the first container's
+// startup slot. The turn-local staging lock serializes edits with handoff.
+func (b *IMSandboxTurnBarrier) ProjectWritesOpen() bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return !b.sealed && !b.projectSealed && (b.workerStop == nil || b.workerStop.Err() == nil)
 }

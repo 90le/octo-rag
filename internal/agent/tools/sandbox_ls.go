@@ -223,8 +223,12 @@ func (t *ListSandboxFilesTool) Execute(ctx context.Context, args json.RawMessage
 		}
 		b.WriteString(":\n\n")
 		for _, e := range entries {
+			display := e.Path
+			if e.Type == sandbox.RemoteEntryDir {
+				display = strings.TrimSuffix(display, "/") + "/"
+			}
 			b.WriteString(fmt.Sprintf("- %s (size=%d, modified=%s)\n",
-				e.Path, e.Size, formatSandboxModTime(e.ModTime)))
+				display, e.Size, formatSandboxModTime(e.ModTime)))
 		}
 	}
 
@@ -233,6 +237,7 @@ func (t *ListSandboxFilesTool) Execute(ctx context.Context, args json.RawMessage
 	for _, e := range entries {
 		items = append(items, map[string]interface{}{
 			"name":        e.Name,
+			"type":        e.Type,
 			"path":        e.Path,
 			"size":        e.Size,
 			"modified_at": formatSandboxModTime(e.ModTime),

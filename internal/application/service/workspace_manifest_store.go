@@ -64,7 +64,7 @@ func (s *WorkspaceManifestStore) permit(ctx context.Context, tx *gorm.DB, scope 
 		ctx = withWorkspaceLanded(ctx, s.turn.landed)
 	}
 	d, err := s.authorize(ctx, tx, scope, action, m)
-	if err != nil || d.OwnerTenant != scope.TenantID || !d.CanRead || ((action == "commit" || action == "bind") && !d.CanWrite) ||
+	if err != nil || ctx.Err() != nil || (action != "retire" && !liveWorkspaceDeps(ctx, tx, scope, m)) || d.OwnerTenant != scope.TenantID || !d.CanRead || ((action == "commit" || action == "bind") && !d.CanWrite) ||
 		(action == "retire" && !d.CanCleanup) || (action == "restore" && !d.CanRestoreHistory) {
 		return WorkspaceDecision{}, ErrWorkspaceUnavailable
 	}
@@ -369,7 +369,7 @@ func (s *WorkspaceManifestStore) commit(ctx context.Context, scope WorkspaceScop
 				action = "restore"
 			}
 			base, err := s.load(ctx, tx, scope, h, c.BaseRevision, action)
-			if err != nil || !retainsRuntimeOrigins(base, c, priorRuntime) || (s.turn == nil && !workspaceBaseObjects(base, c)) {
+			if err != nil || !retainsWorkspaceDeps(base, c) || !retainsRuntimeOrigins(base, c, priorRuntime) || (s.turn == nil && !workspaceBaseObjects(base, c)) {
 				return ErrWorkspaceUnavailable
 			}
 		}
@@ -424,7 +424,7 @@ func (s *WorkspaceManifestStore) commit(ctx context.Context, scope WorkspaceScop
 				action = "restore"
 			}
 			base, err := s.load(ctx, tx, scope, h, c.BaseRevision, action)
-			if err == nil && s.audit && (!retainsRuntimeOrigins(base, c, priorRuntime) || (s.turn == nil && !workspaceBaseObjects(base, c))) {
+			if err == nil && s.audit && (!retainsWorkspaceDeps(base, c) || !retainsRuntimeOrigins(base, c, priorRuntime) || (s.turn == nil && !workspaceBaseObjects(base, c))) {
 				return ErrWorkspaceUnavailable
 			}
 			if err != nil {

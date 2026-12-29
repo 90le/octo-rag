@@ -507,6 +507,23 @@ func (m *imGuardedSandbox) guard(ctx context.Context, sessionID string) (context
 func (m *imGuardedSandbox) guardKind(
 	ctx context.Context, sessionID string, kind imGuardKind,
 ) (context.Context, string, func(), error) {
+	var done func()
+	success, containerAttempt := false, false
+	defer func() {
+		if success {
+			return
+		}
+		// Admission errors affect only this call. Publish a failed container
+		// attempt before releasing the barrier so Finish cannot commit it as text.
+		if containerAttempt {
+			if d := sessionFiles(ctx); d != nil {
+				d.markFailed()
+			}
+		}
+		if done != nil {
+			done()
+		}
+	}()
 	if err := types.CheckSharedSandboxCaller(ctx); err != nil {
 		return nil, "", nil, err
 	}
@@ -525,7 +542,6 @@ func (m *imGuardedSandbox) guardKind(
 	}
 	var (
 		track func(string, func(context.Context) error)
-		done  func()
 		err   error
 	)
 	projectActive := grant.AllowProject
@@ -556,7 +572,6 @@ func (m *imGuardedSandbox) guardKind(
 	case imGuardProjectRead:
 		frozenProjectID, projectBound = grant.TurnBarrier.ProjectSandboxID()
 		if !projectBound || frozenProjectID == "" {
-			done()
 			return nil, "", nil, types.ErrIMSandboxProjectUnbound
 		}
 		boundProjectID = frozenProjectID
@@ -567,12 +582,6 @@ func (m *imGuardedSandbox) guardKind(
 			boundProjectID, projectBound = grant.TurnBarrier.ProjectSandboxID()
 		}
 	}
-	success := false
-	defer func() {
-		if !success {
-			done()
-		}
-	}()
 	if err = m.revalidate(ctx, sessionID); err != nil {
 		return nil, "", nil, err
 	}
@@ -595,6 +604,7 @@ func (m *imGuardedSandbox) guardKind(
 			sandbox.WithIMExpectedSandbox(ctx, sessionID, boundProjectID),
 		)
 	}
+	containerAttempt = projectActive && kind != imGuardProjectRead
 	sandboxID, err := m.backend.EnsureIMSession(lookupCtx, sessionID, create)
 	if err != nil {
 		return nil, "", nil, err

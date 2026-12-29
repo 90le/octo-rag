@@ -77,6 +77,7 @@ func NewWorkspaceRuntime(id, bundle, template string, env skillruntime.Environme
 // WorkspaceFile references an immutable catalog object. Paths belong to the
 // revision. Changing a filename alone does not produce a new content version.
 type WorkspaceFile struct {
+	SourceDeps                                      *types.WorkspaceSourceDeps `json:"source_deps,omitempty"`
 	FileID, VersionID, Path, Kind, Resource, SHA256 string
 	Size                                            int64
 	Dependencies                                    map[string]string
@@ -122,6 +123,9 @@ func workspaceDigest(body []byte) string {
 // WorkspaceVersionID includes explicit dependency versions and inherited sources.
 func WorkspaceVersionID(f WorkspaceFile) string {
 	f.Path, f.VersionID = "", ""
+	if d := f.SourceDeps; d != nil && len(d.DocIDs)+len(d.KBIDs) == 0 {
+		f.SourceDeps = nil
+	}
 	b, _ := json.Marshal(f)
 	return workspaceDigest(b)
 }
@@ -147,7 +151,7 @@ func validateWorkspaceCommit(scope WorkspaceScope, c WorkspaceCommit) error {
 		key := fold.String(f.Path)
 		if !valid || strings.TrimSpace(f.Resource) != f.Resource || !workspaceID(f.FileID) || !workspaceID(f.Kind) ||
 			versions[f.FileID] != "" || paths[key] || !safeWorkspacePath(f.Path) || f.Size < 0 || f.Size > 1<<40 ||
-			!workspaceHash.MatchString(f.SHA256) || f.VersionID != WorkspaceVersionID(f) || len(f.SourceRefs) > 4096 {
+			!workspaceHash.MatchString(f.SHA256) || f.VersionID != WorkspaceVersionID(f) || len(f.SourceRefs) > 4096 || !validWorkspaceDeps(f.SourceDeps) {
 			return ErrWorkspaceManifest
 		}
 		paths[key] = true
