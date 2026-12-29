@@ -18,7 +18,7 @@ func (p *OriginalPickup) Stage(ctx context.Context) (*os.File, func(), error) {
 	}
 	ref := p.snap.Ref
 	ctx = types.WithIMKnowledgeScope(ctx, []string{ref.KnowledgeBaseID})
-	ctx = types.WithIMOriginals(ctx, ref.PolicyRevision)
+	ctx = types.WithIMOriginalScope(ctx, ref.PolicyRevision, []string{ref.KnowledgeBaseID})
 	ctx = types.WithIMOriginalCheck(ctx, func(ctx context.Context, kb, id, resource string) (string, error) {
 		if kb != ref.KnowledgeBaseID || id != ref.KnowledgeID || resource != ref.ResourceID || p.Check(ctx) != nil {
 			return "", ErrScopeDenied

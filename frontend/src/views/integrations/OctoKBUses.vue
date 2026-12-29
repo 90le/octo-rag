@@ -17,9 +17,10 @@
     <template v-else>
     <p class="intro">这里展示本知识库在各群和子区的实际查询范围，以及分别授予的维护权限。工作区管理员在此配置跨区域关系；获授权的群管理者可在本群向小丘提案，并由本人确认本区知识库变更。</p>
     <t-alert theme="info">子区继承主群时无需重复绑定。维护授权不随查询范围继承；解除查询绑定也不会删除资料或撤销已有维护授权。</t-alert>
+    <t-alert v-if="tenantPublic" theme="info">{{ t('octoWorkspace.openKnowledge.publicUses') }}</t-alert>
     <t-loading :loading="loading">
       <p v-if="error" role="alert">{{ error }} <t-button variant="text" @click="load">重试</t-button></p>
-      <t-empty v-else-if="!loading && !groups.length" description="此知识库尚未向 Octo 区域开放查询或维护" />
+      <t-empty v-else-if="!loading && !groups.length" :description="tenantPublic ? t('octoWorkspace.openKnowledge.noAreaGrants') : '此知识库尚未向 Octo 区域开放查询或维护'" />
       <div v-if="!error && groups.length" class="use-groups">
         <section v-for="group in groups" :key="group.key" class="use-group">
           <header class="group-heading">
@@ -66,6 +67,7 @@
 </template>
 <script setup lang="ts">
 import { computed, ref, watch, onBeforeUnmount } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { useAuthStore } from '@/stores/auth'
 import { listScopes, effectiveKBUses, bindKB, unbindKB, type EffectiveScopeUse, type OctoScope } from '@/api/octo'
@@ -74,6 +76,8 @@ import OctoScopeEditor from './OctoScopeEditor.vue'
 import OctoScopeBatchDialog from './OctoScopeBatchDialog.vue'
 
 const props = defineProps<{ kbId: string }>()
+const { t } = useI18n()
+const tenantPublic = ref(false)
 const auth = useAuthStore()
 const tenantId = computed(() => String(auth.effectiveTenantId || ''))
 const visible = ref(false), loading = ref(false), saving = ref(false), error = ref(''), selectedScope = ref('')
@@ -93,7 +97,7 @@ watch(() => auth.effectiveTenantId, reset, { flush: 'sync' })
 watch(visible, open => { if (!open) { version++; activeScopeId.value = ''; editorDirty.value = false; batchOpen.value = false } })
 onBeforeUnmount(() => { version++ })
 
-function reset() { writeVersion++; version++; saving.value = false; visible.value = false; activeScopeId.value = ''; editorDirty.value = false; batchOpen.value = false; rows.value = []; scopes.value = []; selectedScope.value = ''; error.value = '' }
+function reset() { writeVersion++; version++; saving.value = false; visible.value = false; activeScopeId.value = ''; editorDirty.value = false; batchOpen.value = false; rows.value = []; scopes.value = []; tenantPublic.value = false; selectedScope.value = ''; error.value = '' }
 function openEditor(id: string) { if (id) { editorDirty.value = false; activeScopeId.value = id } }
 function closeEditor() {
   if (editorDirty.value && !window.confirm('区域配置尚未保存。确定放弃本次编辑并返回吗？')) return false
@@ -105,8 +109,12 @@ function nameVerified(row: Pick<OctoScope, 'name_source' | 'sync_status' | 'veri
 function parentName(scope: OctoScope): string { return scopes.value.find(parent => parent.account_id === scope.account_id && parent.group_id === scope.group_id && !parent.subarea_id)?.display_name || '主群名称暂不可用' }
 function sourceName(row: EffectiveScopeUse): string { return scopes.value.find(scope => scope.id === row.from_scope_id)?.display_name || '主群名称暂不可用' }
 function scopeRoute(id: string) { return { name: 'octoGroups', query: { scope: id } } }
-function queryLabel(row: EffectiveScopeUse): string { return { direct: '本区域直接可查', inherited: '继承主群可查', none: '不可查询（仅维护）' }[row.query_mode] }
+function queryLabel(row: EffectiveScopeUse): string {
+  if (tenantPublic.value && row.query_mode === 'none') return t('channelTeam.area.tenantPublicQuery')
+  return { direct: '本区域直接可查', inherited: '继承主群可查', none: '不可查询（仅维护）' }[row.query_mode]
+}
 function unbindImpact(row: EffectiveScopeUse): string {
+  if (tenantPublic.value) return t('octoWorkspace.openKnowledge.publicUnbind')
   if (!row.subarea_id) {
     const children = affectedInheritedUses(row, rows.value)
     if (children.length) {
@@ -121,7 +129,7 @@ function unbindImpact(row: EffectiveScopeUse): string {
 
 async function open() { visible.value = true; await load() }
 async function load() {
-  const v = ++version; loading.value = true; error.value = ''; rows.value = []; scopes.value = []
+  const v = ++version; loading.value = true; error.value = ''; rows.value = []; scopes.value = []; tenantPublic.value = false
   try {
     const result = await effectiveKBUses(props.kbId)
     if (result.success !== true || !Array.isArray(result.data)) throw new Error('invalid effective scope response')
@@ -133,7 +141,7 @@ async function load() {
       if (batch.data.length < 100) break
       offset += 100
     }
-    if (v === version) { rows.value = result.data; scopes.value = all }
+    if (v === version) { rows.value = result.data; scopes.value = all; tenantPublic.value = result.tenant_public === true }
   } catch { if (v === version) error.value = '有效使用范围读取失败，当前结果不能当成无绑定或无授权。请检查工作区权限与服务状态。' }
   finally { if (v === version) loading.value = false }
 }
@@ -164,7 +172,7 @@ function remove(id: string) {
     const fresh = await effectiveKBUses(kb)
     if (request !== version || props.kbId !== kb || !visible.value) return
     if (fresh.success !== true || !Array.isArray(fresh.data)) throw new Error('impact unavailable')
-    if (scopeUnbindFingerprint(scope, fresh.data) !== expected) throw new Error('stale_scope_preview')
+    if ((fresh.tenant_public === true) !== tenantPublic.value || scopeUnbindFingerprint(scope, fresh.data) !== expected) throw new Error('stale_scope_preview')
     await unbindKB(id, kb)
   })
 }

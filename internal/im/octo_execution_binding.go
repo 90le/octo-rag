@@ -21,6 +21,7 @@ type octoExecutionBinding struct {
 	tenantID                                 uint64
 	channelID, agentID, mappingID, sessionID string
 	accountID, scopeID, scopeDigest          string
+	originalKBs                              []string
 	stableIdentity, legacyScopeDigest        string
 	agentDigest                              [sha256.Size]byte
 	octoBot                                  string
@@ -81,7 +82,8 @@ func (s *Service) bindOctoExecution(ctx context.Context, adapter Adapter, channe
 	b := &octoExecutionBinding{
 		service: s, adapter: adapter, msg: cloneOctoIncoming(msg), tenantID: channel.TenantID, channelID: channel.ID,
 		agentID: agent.ID, sessionID: session.ID, mappingID: mapping.ID, accountID: scope.AccountID,
-		scopeID: scope.ScopeID, scopeDigest: scopeFingerprint(scope), stableIdentity: stableIdentity,
+		originalKBs: slices.Clone(scope.OriginalKnowledgeBaseIDs),
+		scopeID:     scope.ScopeID, scopeDigest: scopeFingerprint(scope), stableIdentity: stableIdentity,
 		agentDigest: sha256.Sum256(raw),
 		principal: types.Principal{
 			Type: types.PrincipalIMUser,
@@ -150,7 +152,7 @@ func (b *octoExecutionBinding) identityBindingMatches() bool {
 
 func (b *octoExecutionBinding) checkOpenOriginal(ctx context.Context, kbID, docID, resID string) (string, error) {
 	revision, ok := types.IMOriginalsFromContext(ctx)
-	if !ok || revision == "" || !types.IMKnowledgeScopeAllows(ctx, kbID) {
+	if !ok || revision == "" || !slices.Contains(b.originalKBs, kbID) || !types.IMOriginalScopeAllows(ctx, kbID) {
 		return "", ErrScopeDenied
 	}
 	if _, err := b.recheck(ctx); err != nil {

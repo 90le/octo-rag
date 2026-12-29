@@ -169,8 +169,8 @@ func TestOctoPrivateSaveRepairsKnowledgeWhenLegacyBindingWasDeleted(t *testing.T
 		`CREATE TABLE im_channels (id TEXT PRIMARY KEY, tenant_id INTEGER, agent_id TEXT, platform TEXT, name TEXT,
 		  enabled BOOLEAN, mode TEXT, output_mode TEXT, locale TEXT, session_mode TEXT, knowledge_base_id TEXT,
 		  credentials TEXT, bot_identity TEXT, created_at DATETIME, updated_at DATETIME, deleted_at DATETIME)`,
-		`CREATE TABLE knowledge_bases (id TEXT PRIMARY KEY, tenant_id INTEGER, deleted_at DATETIME)`,
-		`INSERT INTO knowledge_bases VALUES ('removed',1,CURRENT_TIMESTAMP), ('active',1,NULL), ('foreign',2,NULL)`,
+		`CREATE TABLE knowledge_bases (id TEXT PRIMARY KEY, tenant_id INTEGER, deleted_at DATETIME, im_visibility TEXT NOT NULL DEFAULT 'restricted', is_temporary BOOLEAN NOT NULL DEFAULT FALSE)`,
+		`INSERT INTO knowledge_bases(id,tenant_id,deleted_at) VALUES ('removed',1,CURRENT_TIMESTAMP), ('active',1,NULL), ('foreign',2,NULL)`,
 	} {
 		require.NoError(t, db.Exec(sql).Error)
 	}

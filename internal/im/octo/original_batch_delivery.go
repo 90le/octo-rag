@@ -20,14 +20,14 @@ func (a *Adapter) authorizeBatch(ctx context.Context, b *batchTransfer) error {
 		return errBatchUnavailable
 	}
 	source, err := a.AuthorizeExecution(ctx, nil, b.source)
-	if err != nil || source == nil || !source.AllowOriginalDelivery || source.OpenOriginals == "" || !slices.Contains(source.KnowledgeBaseIDs, b.list.KB) {
+	if err != nil || source == nil || !source.AllowOriginalDelivery || source.OpenOriginals == "" || !slices.Contains(source.OriginalKnowledgeBaseIDs, b.list.KB) {
 		return errBatchUnavailable
 	}
 	dest := source
 	if b.target.ChatType != b.source.ChatType || b.target.ChatID != b.source.ChatID || b.target.UserID != b.source.UserID {
 		dest, err = a.AuthorizeExecution(ctx, nil, b.target)
 	}
-	if err != nil || dest == nil || !dest.AllowOriginalDelivery || dest.OpenOriginals != source.OpenOriginals || source.AccountID != dest.AccountID || !slices.Contains(dest.KnowledgeBaseIDs, b.list.KB) {
+	if err != nil || dest == nil || !dest.AllowOriginalDelivery || dest.OpenOriginals != source.OpenOriginals || source.AccountID != dest.AccountID || !slices.Contains(dest.OriginalKnowledgeBaseIDs, b.list.KB) {
 		return errBatchUnavailable
 	}
 	if b.label != "" && a.recipientUID(ctx, b.source, b.label) != b.target.UserID {
@@ -37,7 +37,7 @@ func (a *Adapter) authorizeBatch(ctx context.Context, b *batchTransfer) error {
 		return errBatchUnavailable
 	}
 	store := octointegration.NewStore(a.db)
-	if !b.explicitKB && !store.UniqueBatchFolder(ctx, a.tenantID, source.KnowledgeBaseIDs, b.list.KB, b.list.Folder) {
+	if !b.explicitKB && !store.UniqueBatchFolder(ctx, a.tenantID, source.OriginalKnowledgeBaseIDs, b.list.KB, b.list.Folder) {
 		return errBatchUnavailable
 	}
 	refs := make([]types.OriginalBatchEntry, 0, len(b.list.Items))

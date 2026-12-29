@@ -41,7 +41,7 @@ func testDatabase(t *testing.T, pg bool) *gorm.DB {
 		require.NoError(t, db.Exec("SET search_path TO "+schema).Error)
 	}
 	require.NoError(t, db.Exec(`
- CREATE TABLE knowledge_bases(id TEXT PRIMARY KEY,tenant_id BIGINT,deleted_at TIMESTAMP);
+ CREATE TABLE knowledge_bases(id TEXT PRIMARY KEY,tenant_id BIGINT,deleted_at TIMESTAMP, im_visibility TEXT NOT NULL DEFAULT 'restricted', is_temporary BOOLEAN NOT NULL DEFAULT FALSE);
  CREATE TABLE knowledges(id TEXT PRIMARY KEY,knowledge_base_id TEXT DEFAULT 'kb',tenant_id BIGINT DEFAULT 1,
  deleted_at TIMESTAMP,enable_status TEXT DEFAULT 'enabled',parse_status TEXT DEFAULT 'completed',
  type TEXT DEFAULT 'file',metadata TEXT,channel TEXT,updated_at TIMESTAMP,file_hash TEXT,

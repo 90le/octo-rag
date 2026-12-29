@@ -418,15 +418,11 @@ func (s *Service) RetestAgent(ctx context.Context, issue *shared.Issue) (*types.
 		scope.SyncStatus != "verified" || scope.NameSource != "octo" {
 		return nil, shared.ErrRetestUnavailable
 	}
-	bindings, err := store.Effective(ctx, issue.TenantID, scope.ID)
+	ids, err := store.QueryKnowledgeBaseIDs(ctx, issue.TenantID, scope.ID)
 	if err != nil {
 		return nil, err
 	}
-	allowed := false
-	for _, binding := range bindings {
-		allowed = allowed || binding.KnowledgeBaseID == issue.KnowledgeBaseID
-	}
-	if !allowed {
+	if !shared.Contains(ids, issue.KnowledgeBaseID) {
 		return nil, shared.ErrRetestUnavailable
 	}
 	var agent types.CustomAgent

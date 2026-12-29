@@ -111,7 +111,7 @@ func pickupDB(ctx context.Context, db *gorm.DB) *gorm.DB {
 // journal key. A new audience, source or revision cannot replace an old one.
 func PrepareOriginalPickup(ctx context.Context, db *gorm.DB, channel, key, no string, in, dest *IncomingMessage, scope *ExecutionScope, ref types.KnowledgeOriginalRef) (string, error) {
 	origin := pickupOrigin()
-	if db == nil || origin == "" || in == nil || dest == nil || scope == nil || scope.AccountID == "" || !scope.AllowOriginalDelivery || scope.OpenOriginals != ref.PolicyRevision || ref.TenantID == 0 || ref.Kind != "original" || ref.Size <= 0 || ref.Size > maxPickupBytes {
+	if db == nil || origin == "" || in == nil || dest == nil || scope == nil || scope.AccountID == "" || !scope.AllowOriginalDelivery || scope.OpenOriginals != ref.PolicyRevision || !slices.Contains(scope.OriginalKnowledgeBaseIDs, ref.KnowledgeBaseID) || ref.TenantID == 0 || ref.Kind != "original" || ref.Size <= 0 || ref.Size > maxPickupBytes {
 		return "", ErrScopeDenied
 	}
 	raw, _ := json.Marshal(pickupSnapshot{ref, pickupRouteOf(in), pickupRouteOf(dest), origin})
@@ -256,7 +256,7 @@ func (p *OriginalPickup) Check(ctx context.Context) error {
 	}
 	for _, r := range routes {
 		scope, err := auth.AuthorizeExecution(ctx, nil, r.incoming())
-		if err != nil || scope == nil || scope.AccountID != p.row.AccountID || !scope.AllowOriginalDelivery || scope.OpenOriginals != ref.PolicyRevision || !slices.Contains(scope.KnowledgeBaseIDs, ref.KnowledgeBaseID) {
+		if err != nil || scope == nil || scope.AccountID != p.row.AccountID || !scope.AllowOriginalDelivery || scope.OpenOriginals != ref.PolicyRevision || !slices.Contains(scope.OriginalKnowledgeBaseIDs, ref.KnowledgeBaseID) {
 			return ErrScopeDenied
 		}
 		if r == p.snap.Target {

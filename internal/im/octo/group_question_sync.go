@@ -29,6 +29,11 @@ type syncedGroupMessage struct {
 	Payload   json.RawMessage `json:"payload"`
 }
 
+type groupQuestionScope struct {
+	octointegration.Scope
+	grantedAt time.Time
+}
+
 // This is a second delivery path for fresh messages missed by the realtime
 // receiver. Each process starts at the recent head and skips pre-start history.
 // The normal inbox owns deduplication across realtime delivery and recovery.
@@ -36,7 +41,7 @@ func (a *Adapter) runGroupQuestionSync(
 	ctx context.Context, account string, route func(context.Context, *im.IncomingMessage) error,
 ) {
 	started := time.Now()
-	cursors := make(map[string]uint32)
+	var cursors map[string]uint32
 	ticker := time.NewTicker(groupQuestionSyncInterval)
 	defer ticker.Stop()
 	for {
@@ -47,33 +52,63 @@ func (a *Adapter) runGroupQuestionSync(
 			if a.RuntimeStatus().State != "online" {
 				continue
 			}
-			var scopes []octointegration.Scope
-			err := a.db.WithContext(ctx).Where(
-				"tenant_id = ? AND account_id = ? AND member_questions_enabled AND sync_status = ? "+
-					"AND name_source = ? AND verified_at IS NOT NULL", a.tenantID, account, "verified", "octo",
-			).Order("id").Find(&scopes).Error
+			scopes, err := a.groupQuestionSyncScopes(ctx, account)
 			if err != nil {
 				logger.Debugf(ctx, "[IM] Octo group recovery scope list unavailable")
 				continue
 			}
-			seen := make(map[string]uint32, len(scopes))
-			for _, scope := range scopes {
-				bindings, err := octointegration.NewStore(a.db).Effective(ctx, a.tenantID, scope.ID)
-				if err != nil || len(bindings) == 0 {
-					continue
-				}
-				cutoff := started
-				if scope.UpdatedAt.After(cutoff) {
-					cutoff = scope.UpdatedAt
-				}
-				seen[scope.ID], err = a.syncGroupQuestions(ctx, scope, cursors[scope.ID], cutoff, route)
-				if err != nil {
-					logger.Debugf(ctx, "[IM] Octo group recovery poll incomplete for scope %s", scope.ID)
-				}
-			}
-			cursors = seen
+			cursors = a.pollGroupQuestionScopes(ctx, scopes, cursors, started, route)
 		}
 	}
+}
+
+// Derive the cutoff from durable grants each tick. A grant can be made
+// between two polls, or revoked and re-enabled without a poll in between.
+func (a *Adapter) pollGroupQuestionScopes(ctx context.Context, scopes []groupQuestionScope,
+	previous map[string]uint32, started time.Time, route func(context.Context, *im.IncomingMessage) error,
+) map[string]uint32 {
+	next := make(map[string]uint32, len(scopes))
+	for _, scope := range scopes {
+		cutoff := started
+		if scope.UpdatedAt.After(cutoff) {
+			cutoff = scope.UpdatedAt
+		}
+		if scope.grantedAt.After(cutoff) {
+			cutoff = scope.grantedAt
+		}
+		seq, err := a.syncGroupQuestions(ctx, scope.Scope, previous[scope.ID], cutoff, route)
+		next[scope.ID] = seq
+		if err != nil {
+			logger.Debugf(ctx, "[IM] Octo group recovery poll incomplete for scope %s", scope.ID)
+		}
+	}
+	return next
+}
+
+// Poll eligibility only. Recovered messages still pass native live admission.
+func (a *Adapter) groupQuestionSyncScopes(ctx context.Context, account string) ([]groupQuestionScope, error) {
+	store := octointegration.NewStore(a.db)
+	publicSince, err := store.FirstPublicIMGrant(ctx, a.tenantID)
+	if err != nil {
+		return nil, err
+	}
+	var scopes []octointegration.Scope
+	err = a.db.WithContext(ctx).Where(
+		"tenant_id = ? AND account_id = ? AND member_questions_enabled AND sync_status = ? "+
+			"AND name_source = ? AND verified_at IS NOT NULL", a.tenantID, account, "verified", "octo",
+	).Order("id").Find(&scopes).Error
+	if err != nil {
+		return nil, err
+	}
+	eligible := make([]groupQuestionScope, 0, len(scopes))
+	for i := range scopes {
+		first, err := store.FirstScopeQueryGrant(ctx, &scopes[i], publicSince)
+		if err != nil || first.IsZero() {
+			continue
+		}
+		eligible = append(eligible, groupQuestionScope{Scope: scopes[i], grantedAt: first})
+	}
+	return eligible, nil
 }
 
 func (a *Adapter) syncGroupQuestions(

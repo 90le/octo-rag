@@ -68,7 +68,7 @@ func RegisteredOriginalInputs(ctx context.Context) ([]KnowledgeOriginalRef, erro
 func validateOriginalInput(ctx context.Context, r KnowledgeOriginalRef) error {
 	tenant, _ := TenantIDFromContext(ctx)
 	revision, ok := IMOriginalsFromContext(ctx)
-	if ctx.Err() != nil || !ok || revision == "" || revision != r.PolicyRevision || tenant == 0 || r.TenantID != tenant || !IMKnowledgeScopeAllows(ctx, r.KnowledgeBaseID) ||
+	if ctx.Err() != nil || !ok || revision == "" || revision != r.PolicyRevision || tenant == 0 || r.TenantID != tenant || !IMOriginalScopeAllows(ctx, r.KnowledgeBaseID) ||
 		r.SourceSHA256 == "" || r.SHA256 == "" || r.Size < 1 {
 		return errOriginalUnavailable
 	}

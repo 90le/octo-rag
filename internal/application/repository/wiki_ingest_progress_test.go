@@ -79,7 +79,7 @@ func wikiProgressTestDB(t *testing.T, dialect string) *gorm.DB {
 	timestamp := "TIMESTAMP"
 	require.NoError(t, db.Exec("CREATE TABLE tenants (id BIGINT PRIMARY KEY, deleted_at "+timestamp+")").Error)
 	require.NoError(t, db.Exec("CREATE TABLE knowledge_bases (id VARCHAR(64) PRIMARY KEY, tenant_id "+
-		"BIGINT NOT NULL, deleted_at "+timestamp+")").Error)
+		"BIGINT NOT NULL, deleted_at "+timestamp+", im_visibility TEXT NOT NULL DEFAULT 'restricted', is_temporary BOOLEAN NOT NULL DEFAULT FALSE)").Error)
 	require.NoError(t, db.Exec("CREATE TABLE knowledges (id VARCHAR(128) PRIMARY KEY, tenant_id BIGINT "+
 		"NOT NULL, knowledge_base_id VARCHAR(64) NOT NULL, parse_status "+
 		"VARCHAR(32), pending_subtasks_count INTEGER NOT NULL DEFAULT 0, "+

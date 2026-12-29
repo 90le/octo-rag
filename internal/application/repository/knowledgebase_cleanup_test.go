@@ -18,7 +18,7 @@ func kbCleanupDB(t *testing.T) *gorm.DB {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = raw.Close() })
 	for _, sql := range []string{
-		"CREATE TABLE knowledge_bases(id TEXT PRIMARY KEY, tenant_id BIGINT, deleted_at TIMESTAMP)",
+		"CREATE TABLE knowledge_bases(id TEXT PRIMARY KEY, tenant_id BIGINT, deleted_at TIMESTAMP, im_visibility TEXT NOT NULL DEFAULT 'restricted', is_temporary BOOLEAN NOT NULL DEFAULT FALSE)",
 		"CREATE TABLE knowledges(id TEXT PRIMARY KEY, tenant_id BIGINT, knowledge_base_id TEXT, storage_size BIGINT, deleted_at TIMESTAMP)",
 		"CREATE TABLE tenants(id BIGINT PRIMARY KEY, storage_used BIGINT, updated_at TIMESTAMP, deleted_at TIMESTAMP)",
 		"CREATE TABLE resources(id TEXT PRIMARY KEY, tenant_id BIGINT, handle TEXT, physical_path TEXT, state TEXT, deleted_at TIMESTAMP)",
@@ -38,7 +38,7 @@ func kbCleanupDB(t *testing.T) *gorm.DB {
 		require.NoError(t, db.Exec("INSERT INTO "+table+" VALUES ('gone',7,'kb-gone'),('keep',7,'kb-keep'),('other',8,'kb-other')").Error)
 	}
 	for _, sql := range []string{
-		"INSERT INTO knowledge_bases VALUES ('kb-gone',7,CURRENT_TIMESTAMP),('kb-keep',7,NULL),('kb-other',8,NULL)",
+		"INSERT INTO knowledge_bases(id,tenant_id,deleted_at) VALUES ('kb-gone',7,CURRENT_TIMESTAMP),('kb-keep',7,NULL),('kb-other',8,NULL)",
 		"INSERT INTO knowledges VALUES ('doc-gone',7,'kb-gone',30,NULL),('doc-old',7,'kb-gone',20,CURRENT_TIMESTAMP),('doc-keep',7,'kb-keep',70,NULL)",
 		"INSERT INTO tenants(id,storage_used) VALUES (7,100),(8,500)",
 		"INSERT INTO resources VALUES ('private',7,'abcdefghijklmnopqrstuv','local/private','active',NULL),('shared',7,'zyxwvutsrqponmlkjihgfe','local/shared','active',NULL)",

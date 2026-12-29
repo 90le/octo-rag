@@ -99,6 +99,9 @@ func NewOctoBusiness(db *gorm.DB, kbs interfaces.KnowledgeBaseService, knowledge
 		if err = db.WithContext(ctx).Where("tenant_id = ? AND id = ?", p.TenantID, in.KnowledgeBaseID).First(&kb).Error; err != nil {
 			return nil, err
 		}
+		if in.Action == "delete_kb" && kb.IMVisibility == types.KBIMVisibilityTenantPublic {
+			return nil, fmt.Errorf("%w: %s", octobusiness.ErrConflict, repository.ErrKnowledgeBaseTenantPublic)
+		}
 		uses, err := store.Uses(ctx, p.TenantID, kb.ID)
 		if err != nil {
 			return nil, err
@@ -171,6 +174,9 @@ func NewOctoBusiness(db *gorm.DB, kbs interfaces.KnowledgeBaseService, knowledge
 		// the same transaction as the soft-delete.
 		deleteCtx := repository.WithVerifiedOctoScopeDeletion(grant.Context(ctx), p.TenantID, p.ScopeID, p.UserID)
 		err = kbs.DeleteKnowledgeBase(deleteCtx, kb.ID)
+		if errors.Is(err, repository.ErrKnowledgeBaseTenantPublic) {
+			return nil, fmt.Errorf("%w: %s", octobusiness.ErrConflict, repository.ErrKnowledgeBaseTenantPublic)
+		}
 		if errors.Is(err, repository.ErrKnowledgeBaseInUse) {
 			return nil, fmt.Errorf("%w: 知识库仍有其他 Octo 区域在查询或维护，或本区维护授权已变化；请核对使用范围后再删除", octobusiness.ErrConflict)
 		}

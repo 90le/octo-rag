@@ -5720,6 +5720,8 @@ definitions:
         type: string
         x-agent: knowledge_base_id
         x-agent-response: true
+      im_visibility:
+        type: string
       image_processing_config:
         allOf:
         - $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.ImageProcessingConfig'
@@ -12860,6 +12862,8 @@ definitions:
         type: string
         x-agent: knowledge_base_id
         x-agent-response: true
+      im_visibility:
+        type: string
       image_processing_config:
         allOf:
         - $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.ImageProcessingConfig'
@@ -13785,6 +13789,8 @@ definitions:
         allOf:
         - $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.FAQConfig'
         description: FAQ indexing. Only for an FAQ knowledge base.
+      im_visibility:
+        type: string
       image_caption_enabled:
         description: Run image captions in the default image pipeline. Set image_pipeline=default
           to select that pipeline.
@@ -14695,6 +14701,8 @@ definitions:
       config:
         $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.KnowledgeBaseConfig'
       description:
+        type: string
+      im_visibility:
         type: string
       name:
         type: string

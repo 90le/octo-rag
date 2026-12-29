@@ -167,6 +167,8 @@ export default {
       rules: '区域规则',
       member_questions_enabled: '本区成员可提问',
       questionsHint: '普通成员原生 {mention} 此 Bot 即可提问，无需加好友。其他 Bot 须在提问 UID 白名单中。',
+      tenantPublicQuery: '通过空间公开仍可查询',
+      questionsTenantPublic: '其中 {count} 个知识库向本空间公开。无需单独绑定，解绑后仍可查询。',
       questionsUnavailable: '本区暂无可查询知识库。绑定知识库后，成员才能进行知识问答。',
       aggregate_child_issues: '汇总子区问题',
       allow_knowledge_creation: '允许本区管理者建库',

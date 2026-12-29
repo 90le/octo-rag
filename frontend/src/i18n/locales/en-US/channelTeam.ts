@@ -167,6 +167,8 @@ export default {
       rules: 'Area rules',
       member_questions_enabled: 'Allow questions from members',
       questionsHint: 'Members can mention this bot ({mention}) without adding it as a friend. Other bots need a UID on the question allowlist.',
+      tenantPublicQuery: 'Still searchable through workspace-wide access',
+      questionsTenantPublic: 'The total includes {count} workspace-wide knowledge bases. They remain searchable without a direct binding.',
       questionsUnavailable: 'Link a searchable knowledge base so members can ask questions about its content.',
       aggregate_child_issues: 'Include subchannel issues',
       allow_knowledge_creation: 'Let area admins create knowledge bases',

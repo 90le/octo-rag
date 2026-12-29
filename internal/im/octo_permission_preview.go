@@ -134,10 +134,25 @@ func (s *Service) PreviewOctoPermissions(ctx context.Context, id, scopeID, uid s
 		if err != nil {
 			return unknown, nil
 		}
+		_, open, err := s.privatePreviewOpenScope(ctx, channel, account, bot)
+		if err != nil {
+			return unknown, nil
+		}
+		if open != nil {
+			dm.KnowledgeIDs = open.KnowledgeIDs
+		}
+		effectiveIDs, _, err := s.privatePreviewIDs(ctx, tenant, dm.KnowledgeIDs)
+		if err != nil {
+			return unknown, nil
+		}
+		dm.KnowledgeIDs = effectiveIDs
 		switch dm.Decision(uid, "", nil) {
 		case "blocked", "disabled", "not_listed", "invalid_uid":
 			return deniedPreview("private_denied"), nil
-		case "no_knowledge":
+		}
+		// Creator modes cannot resolve the owner until live admission. An
+		// empty effective scope is already a definitive denial.
+		if len(effectiveIDs) == 0 {
 			return deniedPreview("no_knowledge"), nil
 		}
 	}

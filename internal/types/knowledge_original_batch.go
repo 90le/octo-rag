@@ -24,7 +24,7 @@ type OriginalBatch struct {
 
 // SelectBatch accepts only single original handles already checked in this turn.
 func (c *KnowledgeOriginalCatalog) SelectBatch(ctx context.Context, b OriginalBatch) (string, error) {
-	if c.Check(ctx) != nil || b.Folder == "" || b.KnowledgeBaseID == "" || len(b.Entries) == 0 {
+	if c.Check(ctx) != nil || b.Folder == "" || b.KnowledgeBaseID == "" || !IMOriginalScopeAllows(ctx, b.KnowledgeBaseID) || len(b.Entries) == 0 {
 		return "", errOriginalUnavailable
 	}
 	c.mu.Lock()
@@ -61,7 +61,7 @@ func SelectedBatch(ctx context.Context, h string) (OriginalBatch, bool) {
 	c.mu.Lock()
 	b, ok := c.batches[h]
 	c.mu.Unlock()
-	if !ok || !time.Now().Before(b.expires) || c.Check(ctx) != nil {
+	if !ok || !IMOriginalScopeAllows(ctx, b.KnowledgeBaseID) || !time.Now().Before(b.expires) || c.Check(ctx) != nil {
 		return OriginalBatch{}, false
 	}
 	b.Entries = slices.Clone(b.Entries)

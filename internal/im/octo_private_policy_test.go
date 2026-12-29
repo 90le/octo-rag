@@ -14,8 +14,8 @@ func TestOctoPrivatePreviewAndHotSave(t *testing.T) {
 	ctx := context.Background()
 	db := newLifecycleTestDB(t)
 	require.NoError(t, db.AutoMigrate(&octointegration.Connection{}))
-	require.NoError(t, db.Exec("CREATE TABLE knowledge_bases (id TEXT, tenant_id INTEGER, deleted_at DATETIME)").Error)
-	require.NoError(t, db.Exec("INSERT INTO knowledge_bases VALUES ('kb', 1, NULL), ('foreign', 2, NULL)").Error)
+	require.NoError(t, db.Exec("CREATE TABLE knowledge_bases (id TEXT, tenant_id INTEGER, deleted_at DATETIME, im_visibility TEXT NOT NULL DEFAULT 'restricted', is_temporary BOOLEAN NOT NULL DEFAULT FALSE)").Error)
+	require.NoError(t, db.Exec("INSERT INTO knowledge_bases(id,tenant_id,deleted_at) VALUES ('kb', 1, NULL), ('foreign', 2, NULL)").Error)
 	require.NoError(t, db.Create(&octointegration.Connection{
 		TenantID: 1, AccountID: "account", Token: "encrypted-fixture",
 		VerifiedIdentity: types.JSON(`{"bot_uid":"bot","owner_uid":"owner"}`),
@@ -131,4 +131,58 @@ func TestOctoPrivatePreviewAndHotSave(t *testing.T) {
 	require.Equal(t, "creator_and_friends", storedFriends["dm_access_mode"])
 	require.Equal(t, []any{"owner", "peer"}, storedFriends["dm_allowlist_uids"])
 	require.Equal(t, []any{"group-bot"}, storedFriends["allowed_bot_uids"])
+}
+
+func TestOctoPrivatePreviewTenantPublic(t *testing.T) {
+	ctx := t.Context()
+	db := newLifecycleTestDB(t)
+	require.NoError(t, db.AutoMigrate(&octointegration.Connection{}))
+	require.NoError(t, db.Create(&octointegration.Connection{TenantID: 1, AccountID: "account", Token: "fixture", VerifiedIdentity: types.JSON(`{"bot_uid":"bot","owner_uid":"owner"}`)}).Error)
+	require.NoError(t, db.Exec("CREATE TABLE knowledge_bases (id TEXT,tenant_id INTEGER,deleted_at DATETIME,im_visibility TEXT NOT NULL DEFAULT 'restricted', is_temporary BOOLEAN NOT NULL DEFAULT FALSE)").Error)
+	require.NoError(t, db.Exec("INSERT INTO knowledge_bases(id,tenant_id,deleted_at,im_visibility) VALUES ('foreign',2,NULL,'tenant_public'),('deleted',1,CURRENT_TIMESTAMP,'tenant_public'),('first',1,NULL,'restricted'),('second',1,NULL,'restricted')").Error)
+	require.NoError(t, db.Exec("INSERT INTO knowledge_bases(id,tenant_id,is_temporary,im_visibility) VALUES ('temp',1,TRUE,'tenant_public')").Error)
+	svc := newLifecycleTestService(db, nil, "public-preview")
+	t.Cleanup(svc.Stop)
+	channel := IMChannel{ID: "channel", TenantID: 1, Platform: "octo", AgentID: "agent"}
+	configure := func(mode, ids string) {
+		channel.Credentials = Credentials(`{"account_id":"account","bot_uid":"bot","dm_access_mode":"` + mode + `","dm_allowlist_uids":["owner"],"dm_knowledge_base_ids":` + ids + `}`)
+	}
+	preview := func() OctoPrivatePreview {
+		t.Helper()
+		out, err := svc.OctoPrivatePolicyPreview(ctx, nil, &channel, "owner")
+		require.NoError(t, err)
+		return out
+	}
+	configure("creator_only", "[]")
+	require.Equal(t, "no_knowledge", preview().Problem)
+	require.ErrorIs(t, svc.PrepareOctoPrivateSave(ctx, nil, &channel, ""), ErrOctoPrivateInvalid)
+	require.NoError(t, db.Exec("UPDATE knowledge_bases SET im_visibility='tenant_public' WHERE tenant_id=1").Error)
+	for _, mode := range []string{"creator_only", "creator_and_friends", "allowlist"} {
+		configure(mode, "[]")
+		out := preview()
+		require.Empty(t, out.Problem)
+		require.Empty(t, out.Policy.KnowledgeIDs)
+		require.Equal(t, []string{"first", "second"}, out.EffectivePublicIDs)
+		require.Empty(t, out.EffectiveOpenIDs)
+		require.Equal(t, "allowed", out.Decision)
+		require.NotEmpty(t, out.Token)
+		require.NoError(t, svc.PrepareOctoPrivateSave(ctx, nil, &channel, out.Token))
+		cfg, err := ParseCredentials(channel.Credentials)
+		require.NoError(t, err)
+		require.Equal(t, []any{}, cfg["dm_knowledge_base_ids"])
+	}
+	// Keep one live public KB: only the preview token should become stale.
+	configure("creator_only", "[]")
+	old := preview()
+	require.NoError(t, db.Exec("UPDATE knowledge_bases SET im_visibility='restricted' WHERE id='first'").Error)
+	require.Equal(t, "allowed", preview().Decision)
+	require.ErrorIs(t, svc.PrepareOctoPrivateSave(ctx, nil, &channel, old.Token), ErrOctoPrivatePreview)
+	for _, id := range []string{"foreign", "deleted", "missing"} {
+		configure("allowlist", `["`+id+`"]`)
+		require.Equal(t, "invalid_knowledge", preview().Problem)
+	}
+	configure("allowlist", "[]")
+	require.NoError(t, db.Exec("DROP TABLE knowledge_bases").Error)
+	_, err := svc.OctoPrivatePolicyPreview(ctx, nil, &channel, "owner")
+	require.Error(t, err)
 }

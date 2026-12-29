@@ -435,11 +435,11 @@ func TestOctoExpertSelectionRealDBIntegration(t *testing.T) {
 		require.NoError(t, db.Exec(string(raw)).Error)
 	}
 	require.NoError(t, db.Exec(`
-		CREATE TABLE knowledge_bases (id TEXT PRIMARY KEY, tenant_id INTEGER, deleted_at DATETIME);
+		CREATE TABLE knowledge_bases (id TEXT PRIMARY KEY, tenant_id INTEGER, deleted_at DATETIME, im_visibility TEXT NOT NULL DEFAULT 'restricted', is_temporary BOOLEAN NOT NULL DEFAULT FALSE);
 		CREATE TABLE users (id TEXT PRIMARY KEY, is_active BOOLEAN, deleted_at DATETIME);
 		CREATE TABLE organizations (id TEXT PRIMARY KEY, deleted_at DATETIME);
 		CREATE TABLE organization_tenant_members (organization_id TEXT, tenant_id INTEGER, role TEXT);
-		INSERT INTO knowledge_bases VALUES ('kb', 7, NULL);
+		INSERT INTO knowledge_bases(id,tenant_id,deleted_at) VALUES ('kb', 7, NULL);
 		INSERT INTO users VALUES ('admin', true, NULL);
 	`).Error)
 	require.NoError(t, db.Create(&types.TenantMember{UserID: "admin", TenantID: 7, Role: types.TenantRoleAdmin, Status: types.TenantMemberStatusActive}).Error)

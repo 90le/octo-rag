@@ -21,6 +21,11 @@ type privateFriendRoundTrip func(*http.Request) (*http.Response, error)
 func (f privateFriendRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestOctoFriendRevocationBlocksAnAlreadyAdmittedReply(t *testing.T) {
+	t.Run("explicit", func(t *testing.T) { testFriendRevocation(t, false) })
+	t.Run("tenant public only", func(t *testing.T) { testFriendRevocation(t, true) })
+}
+
+func testFriendRevocation(t *testing.T, publicOnly bool) {
 	ctx := context.Background()
 	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "private-friends.db")), &gorm.Config{})
 	require.NoError(t, err)
@@ -31,13 +36,17 @@ func TestOctoFriendRevocationBlocksAnAlreadyAdmittedReply(t *testing.T) {
 	for _, statement := range []string{
 		`CREATE TABLE im_channels (id TEXT, tenant_id INTEGER, enabled BOOLEAN, credentials TEXT, ` +
 			`knowledge_base_id TEXT, updated_at DATETIME, deleted_at DATETIME)`,
-		`CREATE TABLE knowledge_bases (id TEXT, tenant_id INTEGER, deleted_at DATETIME)`,
-		`INSERT INTO knowledge_bases VALUES ('kb', 1, NULL)`,
+		`CREATE TABLE knowledge_bases (id TEXT, tenant_id INTEGER, deleted_at DATETIME, im_visibility TEXT NOT NULL DEFAULT 'restricted', is_temporary BOOLEAN NOT NULL DEFAULT FALSE)`,
+		`INSERT INTO knowledge_bases(id,tenant_id,deleted_at) VALUES ('kb', 1, NULL)`,
 		`INSERT INTO im_channels VALUES ('channel', 1, 1, ` +
 			`'{"account_id":"account","bot_uid":"bot","dm_access_mode":"creator_and_friends"}', ` +
 			`'kb', CURRENT_TIMESTAMP, NULL)`,
 	} {
 		require.NoError(t, db.Exec(statement).Error)
+	}
+	if publicOnly {
+		require.NoError(t, db.Exec("UPDATE im_channels SET knowledge_base_id=''").Error)
+		require.NoError(t, db.Exec("UPDATE knowledge_bases SET im_visibility='tenant_public'").Error)
 	}
 	require.NoError(t, db.Create(&octointegration.Connection{
 		TenantID: 1, AccountID: "account", Token: "snapshot",

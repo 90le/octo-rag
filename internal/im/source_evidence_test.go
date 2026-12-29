@@ -36,13 +36,12 @@ func newSourceEvidenceFixture(t *testing.T) sourceEvidenceFixture {
 		&types.Knowledge{}, &types.Chunk{}, &types.WikiPage{}, &types.StoredResource{}, &types.ResourceBinding{},
 	))
 	require.NoError(t, db.Exec(`CREATE TABLE knowledge_bases (
-		id TEXT PRIMARY KEY, tenant_id INTEGER, type TEXT, is_temporary BOOLEAN, deleted_at DATETIME
-	)`).Error)
+		id TEXT PRIMARY KEY, tenant_id INTEGER, type TEXT, is_temporary BOOLEAN, deleted_at DATETIME, im_visibility TEXT NOT NULL DEFAULT 'restricted')`).Error)
 	require.NoError(t, db.Exec(`CREATE TABLE octo_open_knowledge_files (
 		tenant_id INTEGER, policy_revision TEXT, knowledge_base_id TEXT, knowledge_id TEXT,
 		name TEXT, resource_id TEXT, revision TEXT, sha256 TEXT
 	)`).Error)
-	require.NoError(t, db.Exec(`INSERT INTO knowledge_bases VALUES ('kb', 1, 'document', false, NULL)`).Error)
+	require.NoError(t, db.Exec(`INSERT INTO knowledge_bases(id,tenant_id,type,is_temporary,deleted_at) VALUES ('kb', 1, 'document', false, NULL)`).Error)
 
 	chunkDoc := &types.Knowledge{
 		ID: "doc-chunk", TenantID: 1, KnowledgeBaseID: "kb", Title: "chunk doc",

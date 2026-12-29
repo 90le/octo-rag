@@ -23,6 +23,23 @@
       <p class="share-panel-desc">{{ $t('knowledgeEditor.share.description') }}</p>
     </div>
 
+    <section v-if="savedVisibility || loadFailed" class="im-visibility">
+      <h3>{{ t('knowledgeEditor.share.imVisibility') }}</h3>
+      <div v-if="loadFailed">
+        {{ t('knowledgeEditor.messages.loadDataFailed') }}
+        <t-button variant="text" theme="primary" @click="loadVisibility">{{ t('common.retry') }}</t-button>
+      </div>
+      <template v-else>
+        <t-radio-group v-model="visibility" :disabled="saving" :aria-label="t('knowledgeEditor.share.imVisibility')">
+          <t-radio value="restricted">{{ t('knowledgeEditor.share.imRestricted') }}</t-radio>
+          <t-radio value="tenant_public">{{ t('knowledgeEditor.share.imTenantPublic') }}</t-radio>
+        </t-radio-group>
+        <t-button size="small" :loading="saving" :disabled="visibility === savedVisibility" @click="saveVisibility">
+          {{ t('common.save') }}
+        </t-button>
+      </template>
+    </section>
+
     <div class="share-panel-list-wrap">
       <div class="share-panel-list-header">
         <div class="share-panel-titlewrap">
@@ -139,6 +156,8 @@
 import { ref, computed, watch } from 'vue'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { useI18n } from 'vue-i18n'
+import { useAuthStore } from '@/stores/auth'
+import { getKnowledgeBaseById, updateKBIMVisibility, type KBIMVisibility } from '@/api/knowledge-base'
 import { useOrganizationStore } from '@/stores/organization'
 import { listKBShares } from '@/api/organization'
 import type { KnowledgeBaseShare } from '@/api/organization'
@@ -160,6 +179,46 @@ interface Props {
 const props = withDefaults(defineProps<Props>(), {
   canShare: false,
 })
+
+const authStore = useAuthStore()
+const visibility = ref<KBIMVisibility>('restricted')
+const savedVisibility = ref<KBIMVisibility>()
+const saving = ref(false)
+const loadFailed = ref(false)
+let generation = 0
+
+async function loadVisibility() {
+  const current = ++generation
+  savedVisibility.value = undefined
+  saving.value = loadFailed.value = false
+  if (!props.kbId || !authStore.effectiveTenantId || !authStore.hasRole('admin')) return
+  try {
+    const { data } = await getKnowledgeBaseById(props.kbId)
+    if (current !== generation || Number(data.tenant_id) !== authStore.effectiveTenantId) return
+    savedVisibility.value = visibility.value = data.im_visibility === 'tenant_public' ? 'tenant_public' : 'restricted'
+  } catch {
+    if (current === generation) loadFailed.value = true
+  }
+}
+
+async function saveVisibility() {
+  if (saving.value || !savedVisibility.value || visibility.value === savedVisibility.value) return
+  const current = generation
+  saving.value = true
+  try {
+    const { data } = await updateKBIMVisibility(props.kbId, visibility.value)
+    if (current !== generation) return
+    if (data.im_visibility !== visibility.value) throw new Error('im_visibility')
+    savedVisibility.value = data.im_visibility
+    MessagePlugin.success(t('knowledgeEditor.messages.updateSuccess'))
+  } catch {
+    if (current === generation) MessagePlugin.error(t('knowledgeEditor.share.imSaveFailed'))
+  } finally {
+    if (current === generation) saving.value = false
+  }
+}
+
+watch(() => [props.kbId, authStore.effectiveTenantId, authStore.hasRole('admin')], loadVisibility, { immediate: true })
 
 const shareHintPopupInnerStyle = {
   boxSizing: 'border-box' as const,
@@ -329,6 +388,20 @@ watch(() => props.kbId, async (newKbId) => {
 
 <style scoped lang="less">
 @import '@/components/share-to-space-panel.less';
+
+.im-visibility {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--td-component-border);
+  border-radius: var(--td-radius-medium);
+
+  h3 { margin: 0; font-size: var(--app-text-base); }
+  :deep(.t-radio-group) { display: grid; gap: 8px; }
+  :deep(.t-radio) { height: auto; align-items: baseline; white-space: normal; }
+  :deep(.t-radio__label) { white-space: normal; }
+}
 </style>
 
 <style lang="less">

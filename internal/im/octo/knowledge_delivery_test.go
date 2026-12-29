@@ -80,6 +80,8 @@ func TestOpenOriginalDeliveryRoundTrip(t *testing.T) {
 		{"thread", "请把汽车方案.pptx原件发到本子区", "group____2098355867442221056", true},
 		{"group", "请把汽车方案.pptx原件发到本群", "group", true},
 		{"direct", "把汽车方案原件发给我", "user", true},
+		{"direct-public-only", "把汽车方案原件发给我", "", false},
+		{"group-public-only", "把汽车方案原件发到本群", "", false},
 		{"self", "把汽车方案原件只私发给我", "user", true},
 		{"self-lost", "把汽车方案原件只私发给我", "user", false},
 		{"direct-lost", "把汽车方案原件发给我", "user", false},
@@ -114,13 +116,13 @@ func TestOpenOriginalDeliveryRoundTrip(t *testing.T) {
 			msg.Content = tc.text
 			msg.MessageType = im.MessageTypeText
 			delete(msg.Extra, im.OctoQuestionTextKey)
-			if tc.name == "group" || tc.name == "mixed" || tc.name == "clean-name" || strings.HasPrefix(tc.name, "alias") {
+			if tc.name == "group-public-only" || tc.name == "group" || tc.name == "mixed" || tc.name == "clean-name" || strings.HasPrefix(tc.name, "alias") {
 				msg.ChatID = "group"
 				msg.Extra["octo_channel_type"] = "2"
 				msg.Extra["octo_channel_id"] = "group"
 				delete(msg.Extra, "octo_subarea_id")
 			}
-			if tc.name == "direct" || tc.name == "direct-lost" {
+			if tc.name == "direct-public-only" || tc.name == "direct" || tc.name == "direct-lost" {
 				msg.ChatType = im.ChatTypeDirect
 				msg.ChatID = "user"
 				msg.Extra["octo_channel_type"] = "1"
@@ -138,7 +140,11 @@ func TestOpenOriginalDeliveryRoundTrip(t *testing.T) {
 				if tc.name == "mixed" || (m.UserID != "peer" && m.UserID != "user") {
 					return nil, im.ErrScopeDenied
 				}
-				return &im.ExecutionScope{KnowledgeBaseIDs: []string{"kb"}, AllowOriginalDelivery: true, OpenOriginals: "policy", AccountID: "account"}, nil
+				selected := "kb"
+				if strings.HasSuffix(tc.name, "-public-only") {
+					selected = "other"
+				}
+				return &im.ExecutionScope{KnowledgeBaseIDs: []string{"kb", "other"}, OriginalKnowledgeBaseIDs: []string{selected}, AllowOriginalDelivery: true, OpenOriginals: "policy", AccountID: "account"}, nil
 			}
 			original := &selectedOriginal{data: []byte("exact approved bytes")}
 			sum := sha256.Sum256(original.data)

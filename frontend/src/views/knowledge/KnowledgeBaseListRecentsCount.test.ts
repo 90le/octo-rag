@@ -25,11 +25,21 @@ test('disabling channels hides the scope shortcut without permitting a blocked d
   assert.equal(vm.canConfirmDelete, false)
 })
 
+test('tenant-wide access blocks Web deletion even without area bindings', async t => {
+  const { vm } = await setup(t, [[]], true, true)
+  await vm.requestDelete({ id: 'public', name: 'Shared' })
+  await flush()
+  assert.equal(vm.deleteImpactStatus, 'public')
+  assert.equal(vm.deleteVisible, true)
+  assert.equal(vm.deleteImpactRows.length, 0)
+  assert.equal(vm.canConfirmDelete, false)
+})
+
 function makePins(ids: Array<[string, string]>) {
   return ids.map(([type, id], i) => ({ type, id, ts: 1_700_000_000_000 + i }))
 }
 
-async function setup(t: TestContext, kbsByCall: any[][], admin = false) {
+async function setup(t: TestContext, kbsByCall: any[][], admin = false, tenantPublic = false) {
   const deployment = vue.reactive({ im: true, isSupported(): boolean { return this.im } })
   const f = fixture(t)
   const route = vue.reactive({ params: {}, query: {} })
@@ -76,7 +86,7 @@ async function setup(t: TestContext, kbsByCall: any[][], admin = false) {
     // This fork checks Octo scope usage before deleting a knowledge base.
     // No group depends on these fixtures, so the projection comes back empty
     // and the delete path falls through to the stock confirmation dialog.
-    '@/api/octo': { effectiveKBUses: async () => ({ success: true, data: [] }) },
+    '@/api/octo': { effectiveKBUses: async () => ({ success: true, tenant_public: tenantPublic, data: [] }) },
     '@/views/integrations/octoKBUsesDisplay': { sortedDeletionImpact: (rows: unknown[]) => rows },
     '@/stores/chatResources': { useChatResourcesStore: () => ({
       // Each refetch returns the next snapshot, so a later test can model a

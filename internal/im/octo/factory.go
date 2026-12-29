@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -168,6 +169,12 @@ func loadRecoveryPolicy(db *gorm.DB, channelID string, tenant uint64) func(conte
 	}
 }
 
+func mergeQueryKBIDs(bound, public []string) []string {
+	ids := append(slices.Clone(bound), public...)
+	slices.Sort(ids)
+	return slices.Compact(ids)
+}
+
 func runtimePolicy(db *gorm.DB, a *Adapter, channelID string, tenant uint64, account, ciphertext string) func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error) {
 	return scopedRuntimePolicy(db, a, channelID, tenant, account, ciphertext, false)
 }
@@ -220,7 +227,14 @@ func scopedRuntimePolicyWithProject(db *gorm.DB, a *Adapter, channelID string, t
 				p.KnowledgeIDs = open.KnowledgeIDs
 			}
 			var probeErr error
-			decision := p.Decision(msg.UserID, connection.VerifiedOwnerUID(a.uid), func() (bool, error) {
+			// Decision short-circuits with no_knowledge before checking
+			// friendship when there are no bindings. Verify the same audience
+			// first in that case, then require a live public grant below.
+			decide := p.Decision
+			if len(p.KnowledgeIDs) == 0 {
+				decide = p.AudienceDecision
+			}
+			decision := decide(msg.UserID, connection.VerifiedOwnerUID(a.uid), func() (bool, error) {
 				friend, err := octointegration.CheckDMFriendForRevalidation(ctx, a.api.token, msg.UserID, a.api.http)
 				probeErr = err
 				return friend, err
@@ -231,14 +245,21 @@ func scopedRuntimePolicyWithProject(db *gorm.DB, a *Adapter, channelID string, t
 				}
 				return nil, im.ErrScopeDenied
 			}
-			ids := p.KnowledgeIDs
+			publicIDs, err := octointegration.TenantPublicIMKnowledgeBaseIDs(ctx, db, tenant)
+			if err != nil {
+				return nil, im.ErrScopeDenied
+			}
+			ids := mergeQueryKBIDs(p.KnowledgeIDs, publicIDs)
+			if open == nil && len(ids) == 0 {
+				return nil, im.ErrScopeDenied
+			}
 			var count int64
 			if db.WithContext(ctx).Table("knowledge_bases").Where("tenant_id = ? AND id IN ? AND deleted_at IS NULL", tenant, ids).Count(&count).Error != nil || count != int64(len(ids)) {
 				return nil, im.ErrScopeDenied
 			}
 			result := &im.ExecutionScope{
 				TeamPolicy: &team,
-				AccountID:  account, ScopeID: "dm:" + msg.UserID, ScopeName: "私聊", KnowledgeBaseIDs: ids,
+				AccountID:  account, ScopeID: "dm:" + msg.UserID, ScopeName: "私聊",
 				AllowGeneratedFiles: p.Tools.Legacy,
 				AllowFileDelivery:   p.Tools.Files,
 				AllowSandboxShell:   p.Tools.Shell,
@@ -249,6 +270,7 @@ func scopedRuntimePolicyWithProject(db *gorm.DB, a *Adapter, channelID string, t
 				result.AllowProject = project(ctx, channel.TenantID, channel.ID, channel.AgentID, result.AllowFileDelivery)
 			}
 			applyOpen(result, open)
+			result.KnowledgeBaseIDs = ids
 			result.AllowOriginalDelivery = open != nil && open.Channel.AllowOriginalDelivery && !octointegration.OriginalDeliveryBlocked(config, true)
 			if !recheck {
 				result.SenderName = a.profileDisplayName(ctx, msg.UserID)
@@ -342,8 +364,12 @@ func scopedRuntimePolicyWithProject(db *gorm.DB, a *Adapter, channelID string, t
 				return nil, im.ErrScopeDenied
 			}
 		}
+		publicIDs, err := octointegration.TenantPublicIMKnowledgeBaseIDs(ctx, db, tenant)
+		if err != nil {
+			return nil, im.ErrScopeDenied
+		}
 		bindings, err := octointegration.NewStore(db).Effective(ctx, tenant, stored.ID)
-		if err != nil || (open == nil && len(bindings) == 0 && len(managed) == 0 && !allowEmptyKnowledge) {
+		if err != nil || (open == nil && len(bindings) == 0 && len(publicIDs) == 0 && len(managed) == 0 && !allowEmptyKnowledge) {
 			return nil, im.ErrScopeDenied
 		}
 		// Names and metadata refresh timestamps are not permission changes.
@@ -367,6 +393,7 @@ func scopedRuntimePolicyWithProject(db *gorm.DB, a *Adapter, channelID string, t
 			out.KnowledgeBaseIDs = append(out.KnowledgeBaseIDs, binding.KnowledgeBaseID)
 		}
 		applyOpen(out, open)
+		out.KnowledgeBaseIDs = mergeQueryKBIDs(out.KnowledgeBaseIDs, publicIDs)
 		if open != nil {
 			for _, member := range audience {
 				if member.UID != a.uid {

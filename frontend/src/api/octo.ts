@@ -43,7 +43,7 @@ export const listScopes = (offset = 0) => get(`${root}/scopes?offset=${offset}`)
 export const createScope = (data: { account_id: string; group_id: string; subarea_id: string; inherit_parent: boolean }) => post(`${root}/scopes`, data) as unknown as Promise<Envelope<OctoScope>>
 export const updateScope = (id: string, display_name: string, inherit_parent: boolean, allow_knowledge_creation = false, aggregate_child_issues = false, allow_public_web = false) => put(`${root}/scopes/${encodeURIComponent(id)}`, { display_name, inherit_parent, allow_knowledge_creation, aggregate_child_issues, allow_public_web })
 export const effectiveBindings = (id: string) => get(`${root}/scopes/${encodeURIComponent(id)}/effective-bindings`) as unknown as Promise<Envelope<EffectiveBinding[]>>
-export const effectiveKBUses = (id: string) => get(`${root}/knowledge-bases/${encodeURIComponent(id)}/effective-scopes`) as unknown as Promise<Envelope<EffectiveScopeUse[]>>
+export const effectiveKBUses = (id: string) => get(`${root}/knowledge-bases/${encodeURIComponent(id)}/effective-scopes`) as unknown as Promise<Envelope<EffectiveScopeUse[]> & { tenant_public?: boolean }>
 export const managedKBs = (id: string) => get(`${root}/scopes/${encodeURIComponent(id)}/managed-knowledge-bases`) as unknown as Promise<Envelope<string[]>>
 export const revokeKBManagement = (scope: string, kb: string) => del(`${root}/scopes/${encodeURIComponent(scope)}/managed-knowledge-bases/${encodeURIComponent(kb)}`)
 export const bindKB = (scope: string, kb: string, can_manage?: boolean) => put(`${root}/scopes/${encodeURIComponent(scope)}/knowledge-bases/${encodeURIComponent(kb)}`, can_manage === undefined ? {} : { can_manage })
@@ -90,6 +90,7 @@ export interface OctoScopeConfiguration {
   member_questions_enabled: boolean
 }
 export interface OctoConfigurationSnapshot {
+  public_query_ids?: string[]
   scope: OctoScope
   query_ids: string[]
   manage_ids: string[]
@@ -99,6 +100,7 @@ export interface OctoConfigurationSnapshot {
 }
 export interface OctoAccessState { query_mode: 'none' | 'inherited' | 'direct'; can_manage: boolean }
 export interface OctoConfigurationPreview {
+  public_query_ids?: string[]
   token: string
   impacts: Array<{ scope_id: string; display_name: string; subarea_id: string; changes: Array<{
     knowledge_base_id: string; before: OctoAccessState; after: OctoAccessState

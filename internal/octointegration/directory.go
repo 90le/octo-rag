@@ -196,6 +196,10 @@ func (s *Store) compare(ctx context.Context, tenant uint64, p directoryQuery) (P
 	if err != nil {
 		return result, err
 	}
+	publicIDs, err := TenantPublicIMKnowledgeBaseIDs(ctx, db, tenant)
+	if err != nil {
+		return result, err
+	}
 	for _, parent := range parents.Items {
 		bot, ok := bots[parent.AccountID]
 		if !ok {
@@ -204,10 +208,11 @@ func (s *Store) compare(ctx context.Context, tenant uint64, p directoryQuery) (P
 		row := ComparisonEntry{Bot: bot, Scope: byAccount[parent.AccountID]}
 		if row.Scope != nil {
 			local := acls[row.Scope.ID]
-			row.QueryCount = len(local.QueryIDs)
+			queryIDs := local.QueryIDs
 			if row.Scope.InheritParent && p.subarea != "" {
-				row.QueryCount = len(unionIDs(local.QueryIDs, acls[parent.ID].QueryIDs))
+				queryIDs = unionIDs(queryIDs, acls[parent.ID].QueryIDs)
 			}
+			row.QueryCount = len(unionIDs(queryIDs, publicIDs))
 			row.ManageCount = len(local.ManageIDs)
 		}
 		result.Items = append(result.Items, row)

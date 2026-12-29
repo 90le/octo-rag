@@ -348,7 +348,7 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 	if scope != nil {
 		sessionCtx = types.WithIMKnowledgeScope(sessionCtx, scope.KnowledgeBaseIDs)
 		if scope.OpenOriginals != "" {
-			sessionCtx = types.WithIMOriginals(sessionCtx, scope.OpenOriginals)
+			sessionCtx = types.WithIMOriginalScope(sessionCtx, scope.OpenOriginals, scope.OriginalKnowledgeBaseIDs)
 		}
 		sessionCtx = types.WithIMSandboxRequests(sessionCtx, scope.AllowSandboxShell, scope.AllowSandboxSkills)
 	}

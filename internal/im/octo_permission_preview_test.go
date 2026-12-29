@@ -32,8 +32,10 @@ func permissionFixture(t *testing.T) (context.Context, *Service, *permissionAdap
 	t.Helper()
 	f := newBridgeFixture(t)
 	db := f.service.db
-	require.NoError(t, db.AutoMigrate(&octointegration.Scope{}))
+	require.NoError(t, db.AutoMigrate(&octointegration.Scope{}, &octointegration.Connection{}))
+	require.NoError(t, db.Create(&octointegration.Connection{TenantID: 7, AccountID: "account", Token: "fixture"}).Error)
 	for _, sql := range []string{
+		"CREATE TABLE knowledge_bases (id TEXT,tenant_id INTEGER,deleted_at DATETIME,im_visibility TEXT NOT NULL DEFAULT 'restricted', is_temporary BOOLEAN NOT NULL DEFAULT FALSE)",
 		"CREATE TABLE tenant_members (user_id TEXT,tenant_id INTEGER,status TEXT,role TEXT,deleted_at DATETIME)",
 		"CREATE TABLE users (id TEXT,is_active BOOLEAN,deleted_at DATETIME)",
 		"INSERT INTO users VALUES ('admin',1,NULL)",
@@ -208,4 +210,87 @@ func TestPreviewOctoDMExternalRelay(t *testing.T) {
 		out := previewOctoAgent(state.Channel, agent, scope)
 		require.Equal(t, want, out.Capabilities["relay"])
 	}
+}
+
+func TestOctoPermissionPreviewTenantPublic(t *testing.T) {
+	ctx, s, a := permissionFixture(t)
+	require.NoError(t, s.db.Exec("INSERT INTO knowledge_bases(id,tenant_id,deleted_at,im_visibility) VALUES ('other',8,NULL,'tenant_public'),('gone',7,CURRENT_TIMESTAMP,'tenant_public'),('public',7,NULL,'tenant_public'),('private-doc',7,NULL,'restricted')").Error)
+	for _, tc := range []struct {
+		explicit string
+		live     []string
+	}{
+		{"[]", []string{"public"}},
+		{`["private-doc"]`, []string{"public", "private-doc"}},
+		{`["private-doc","public"]`, []string{"public", "private-doc"}},
+	} {
+		cfg := Credentials(`{"account_id":"account","bot_uid":"bot","dm_access_mode":"allowlist","dm_allowlist_uids":["employee"],"dm_knowledge_base_ids":` + tc.explicit + `}`)
+		require.NoError(t, s.db.Exec("UPDATE im_channels SET credentials=?", []byte(cfg)).Error)
+		s.channels["channel"].Channel.Credentials = cfg
+		a.check = func(*IncomingMessage) (*ExecutionScope, error) {
+			return &ExecutionScope{AccountID: "account", ScopeID: "dm:employee", Revision: "1", KnowledgeBaseIDs: tc.live}, nil
+		}
+		out, err := s.PreviewOctoPermissions(ctx, "channel", "", "employee", true)
+		require.NoError(t, err)
+		require.Equal(t, "allowed", out.Decision)
+		require.Equal(t, len(tc.live), out.KnowledgeCount)
+		denied, err := s.PreviewOctoPermissions(ctx, "channel", "", "stranger", true)
+		require.NoError(t, err)
+		require.Equal(t, "denied", denied.Decision)
+	}
+	require.NoError(t, s.db.Exec("UPDATE knowledge_bases SET im_visibility='restricted' WHERE id='public'").Error)
+	cfg := Credentials(`{"account_id":"account","bot_uid":"bot","dm_access_mode":"creator_only","dm_knowledge_base_ids":[]}`)
+	require.NoError(t, s.db.Exec("UPDATE im_channels SET credentials=?", []byte(cfg)).Error)
+	s.channels["channel"].Channel.Credentials = cfg
+	empty, err := s.PreviewOctoPermissions(ctx, "channel", "", "employee", true)
+	require.NoError(t, err)
+	require.Equal(t, "denied", empty.Decision)
+	require.Equal(t, []string{"no_knowledge"}, empty.Restrictions["knowledge"])
+	require.NoError(t, s.db.Exec("DROP TABLE knowledge_bases").Error)
+	out, err := s.PreviewOctoPermissions(ctx, "channel", "", "employee", true)
+	require.NoError(t, err)
+	require.Equal(t, "unknown", out.Decision)
+	require.Equal(t, 3, a.reads)
+}
+
+type permissionOpenPort struct {
+	OctoIntegrationPort
+}
+
+func (p permissionOpenPort) ResolveOpenScope(_ context.Context, conn OctoConnectionInfo, channelID, agentID, bot, scopeID string, private bool) (*OctoOpenScope, error) {
+	if conn.TenantID != 7 || conn.AccountID != "account" || channelID != "channel" || agentID != "agent" || bot != "bot" || scopeID != "" || !private {
+		return nil, ErrOctoDenied
+	}
+	return &OctoOpenScope{KnowledgeIDs: []string{"open"}, Revision: "release"}, nil
+}
+
+func TestOctoPermissionPreviewOpenAndPublic(t *testing.T) {
+	ctx, s, a := permissionFixture(t)
+	s.octoIntegration = permissionOpenPort{s.integrationPort()}
+	cfg := Credentials(`{"account_id":"account","bot_uid":"bot","dm_access_mode":"allowlist","dm_allowlist_uids":["employee"],"dm_knowledge_base_ids":[]}`)
+	require.NoError(t, s.db.Exec("UPDATE im_channels SET credentials=?", []byte(cfg)).Error)
+	s.channels["channel"].Channel.Credentials = cfg
+	live := []string{"open"}
+	a.check = func(*IncomingMessage) (*ExecutionScope, error) {
+		return &ExecutionScope{AccountID: "account", ScopeID: "dm:employee", Revision: "1", KnowledgeBaseIDs: live, OpenOriginals: "release", OriginalKnowledgeBaseIDs: []string{"open"}}, nil
+	}
+	check := func(decision string, n int) {
+		t.Helper()
+		out, err := s.PreviewOctoPermissions(ctx, "channel", "", "employee", true)
+		require.NoError(t, err)
+		require.Equal(t, decision, out.Decision)
+		require.Equal(t, n, out.KnowledgeCount)
+	}
+	check("allowed", 1)
+	require.NoError(t, s.db.Exec("INSERT INTO knowledge_bases(id,tenant_id,im_visibility) VALUES ('public',7,'tenant_public')").Error)
+	check("unknown", 0)
+	live = []string{"open", "public"}
+	check("allowed", 2)
+	// The open selection replaces explicit bindings, even when nonempty.
+	cfg = Credentials(`{"account_id":"account","bot_uid":"bot","dm_access_mode":"allowlist","dm_allowlist_uids":["employee"],"dm_knowledge_base_ids":["explicit"]}`)
+	require.NoError(t, s.db.Exec("UPDATE im_channels SET credentials=?", []byte(cfg)).Error)
+	s.channels["channel"].Channel.Credentials = cfg
+	check("allowed", 2)
+	require.NoError(t, s.db.Exec("DELETE FROM octo_connections").Error)
+	check("unknown", 0)
+	require.Equal(t, 4, a.reads)
 }

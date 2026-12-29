@@ -36,7 +36,6 @@ func openFixture(t *testing.T) (*Store, OpenKnowledgeConfig) {
 	for _, q := range []string{
 		"ALTER TABLE knowledge_bases ADD COLUMN name TEXT DEFAULT 'Knowledge'",
 		"ALTER TABLE knowledge_bases ADD COLUMN type TEXT DEFAULT 'document'",
-		"ALTER TABLE knowledge_bases ADD COLUMN is_temporary BOOLEAN DEFAULT FALSE",
 		"CREATE TABLE custom_agents(id TEXT, tenant_id INT, config TEXT, deleted_at DATETIME)",
 		`INSERT INTO custom_agents VALUES ('alpha',1,'{"kb_selection_mode":"all"}',NULL)`,
 		"CREATE TABLE im_channels(id TEXT, tenant_id INT, agent_id TEXT, name TEXT, credentials TEXT, platform TEXT, enabled BOOLEAN, deleted_at DATETIME)",

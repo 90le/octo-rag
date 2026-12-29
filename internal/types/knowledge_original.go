@@ -114,7 +114,7 @@ func (c *KnowledgeOriginalCatalog) Select(ctx context.Context, imageIndex int, r
 		return "", KnowledgeOriginalRef{}, errOriginalUnavailable
 	}
 	k, err := recheck(ctx)
-	if err != nil || k == nil {
+	if err != nil || k == nil || !IMOriginalScopeAllows(ctx, k.KnowledgeBaseID) {
 		return "", KnowledgeOriginalRef{}, errOriginalUnavailable
 	}
 	ref, err := c.reader.Read(ctx, k, imageIndex, io.Discard)
@@ -141,7 +141,7 @@ func SelectedOriginal(ctx context.Context, handle string) (KnowledgeOriginalRef,
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e, ok := c.entries[handle]
-	if !ok || !time.Now().Before(e.expires) {
+	if !ok || !time.Now().Before(e.expires) || !IMOriginalScopeAllows(ctx, e.ref.KnowledgeBaseID) {
 		return KnowledgeOriginalRef{}, errOriginalUnavailable
 	}
 	return e.ref, nil
@@ -157,11 +157,11 @@ func ResolveKnowledgeOriginal(ctx context.Context, handle string, stage io.Write
 	c.mu.Lock()
 	entry, found := c.entries[handle]
 	c.mu.Unlock()
-	if !found || !time.Now().Before(entry.expires) {
+	if !found || !time.Now().Before(entry.expires) || !IMOriginalScopeAllows(ctx, entry.ref.KnowledgeBaseID) {
 		return KnowledgeOriginalRef{}, errOriginalUnavailable
 	}
 	k, err := entry.recheck(ctx)
-	if err != nil || k == nil {
+	if err != nil || k == nil || !IMOriginalScopeAllows(ctx, k.KnowledgeBaseID) {
 		return KnowledgeOriginalRef{}, errOriginalUnavailable
 	}
 	ref, err := c.reader.Read(ctx, k, entry.ref.ImageIndex, stage)

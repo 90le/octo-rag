@@ -666,6 +666,9 @@
             无法核对 Octo 使用范围，已暂停删除。请稍后重试，避免误删仍供群聊使用的知识库。
             <t-button variant="text" @click="loadDeleteImpact">重新核对</t-button>
           </t-alert>
+          <t-alert v-else-if="deleteImpactStatus === 'public'" theme="warning">
+            {{ t('octoWorkspace.openKnowledge.publicDelete') }}
+          </t-alert>
           <template v-else-if="deleteImpactStatus === 'ready' && deleteImpactRows.length">
             <t-alert theme="warning">此知识库仍涉及 {{ deleteImpactRows.length }} 个 Octo 群／子区。请先解除所有直接查询绑定和独立维护授权；继承查询会随主群绑定解除。当前不能删除。</t-alert>
             <ul class="octo-impact-list">
@@ -888,7 +891,7 @@ const loading = ref(false)
 const deleteVisible = ref(false)
 const deletingKb = ref<KB | null>(null)
 const deletePending = ref(false)
-const deleteImpactStatus = ref<'idle' | 'loading' | 'ready' | 'unavailable'>('idle')
+const deleteImpactStatus = ref<'idle' | 'loading' | 'ready' | 'public' | 'unavailable'>('idle')
 const deleteImpactRows = ref<EffectiveScopeUse[]>([])
 const canInspectOctoImpact = computed(() => authStore.hasRole('admin') || authStore.canAccessAllTenants)
 const canConfirmDelete = computed(() => !deletePending.value && (!canInspectOctoImpact.value || (deleteImpactStatus.value === 'ready' && deleteImpactRows.value.length === 0)))
@@ -1550,7 +1553,7 @@ async function loadDeleteImpact() {
     if (result.success !== true || !Array.isArray(result.data)) throw new Error('invalid Octo usage projection')
     if (version === deleteImpactVersion && tenant === authStore.currentTenantId && kbId === deletingKb.value?.id) {
       deleteImpactRows.value = sortedDeletionImpact(result.data)
-      deleteImpactStatus.value = 'ready'
+      deleteImpactStatus.value = result.tenant_public ? 'public' : 'ready'
     }
   } catch {
     if (version === deleteImpactVersion && tenant === authStore.currentTenantId) deleteImpactStatus.value = 'unavailable'
@@ -1590,8 +1593,11 @@ const confirmDelete = async () => {
       if (result.success !== true || !Array.isArray(result.data)) throw new Error('invalid Octo usage projection')
       if (tenant !== authStore.currentTenantId || kb.id !== deletingKb.value?.id) return
       deleteImpactRows.value = sortedDeletionImpact(result.data)
-      deleteImpactStatus.value = 'ready'
-      if (deleteImpactRows.value.length) return
+      deleteImpactStatus.value = result.tenant_public ? 'public' : 'ready'
+      if (result.tenant_public || deleteImpactRows.value.length) {
+        deleteVisible.value = true
+        return
+      }
     }
     if (tenant !== authStore.currentTenantId || kb.id !== deletingKb.value?.id) return
     const res: any = await deleteKnowledgeBase(kb.id)
@@ -1603,7 +1609,7 @@ const confirmDelete = async () => {
   } catch (e: any) {
     if (tenant !== authStore.currentTenantId || kb.id !== deletingKb.value?.id) return
     if (e?.response?.status === 409 || e?.status === 409) {
-      MessagePlugin.warning('知识库仍被 Octo 群或子区使用，服务端已阻止删除。请先解除查询与维护授权。')
+      MessagePlugin.warning(e?.message || '知识库仍被 Octo 群或子区使用，服务端已阻止删除。请先解除查询与维护授权。')
       if (canInspectOctoImpact.value) await loadDeleteImpact()
     } else {
       if (canInspectOctoImpact.value && deleteImpactStatus.value === 'loading') deleteImpactStatus.value = 'unavailable'

@@ -26,7 +26,7 @@ func testService(t *testing.T) *Service {
 	raw.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = raw.Close() })
 	require.NoError(t, db.AutoMigrate(&types.AuditLog{}))
-	require.NoError(t, db.Exec("CREATE TABLE knowledge_bases(id VARCHAR(36) PRIMARY KEY, tenant_id BIGINT NOT NULL, name TEXT, description TEXT, deleted_at TIMESTAMP)").Error)
+	require.NoError(t, db.Exec("CREATE TABLE knowledge_bases(id VARCHAR(36) PRIMARY KEY, tenant_id BIGINT NOT NULL, name TEXT, description TEXT, deleted_at TIMESTAMP, im_visibility TEXT NOT NULL DEFAULT 'restricted', is_temporary BOOLEAN NOT NULL DEFAULT FALSE)").Error)
 	require.NoError(t, db.Exec("INSERT INTO knowledge_bases(id,tenant_id,name,description) VALUES ('kb-a',1,'Product A',''),('kb-b',1,'Product B',''),('kb-other',2,'Other tenant','')").Error)
 	migration, err := os.ReadFile("../../migrations/sqlite/000041_octo_knowledge_business.up.sql")
 	require.NoError(t, err)

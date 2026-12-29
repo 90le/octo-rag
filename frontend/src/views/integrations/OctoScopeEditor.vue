@@ -24,13 +24,16 @@
       <div v-if="shown && snapshot.scope.subarea_id" class="inherit-box">
         <label v-if="draft"><input v-model="draft.inherit_parent" type="checkbox" :disabled="busy"> {{ tr('useParent') }}</label>
         <strong v-else>{{ tr(shown.inherit_parent ? 'inherit_parent' : 'standalone') }}</strong>
-        <p>{{ scopeQueryNote(shown.query_ids, queryCount, !!draft, tr) }} {{ tr('inheritHint') }}</p>
+        <p>{{ scopeQueryNote(shown.query_ids, boundQueryIDs.size, !!draft, tr) }} {{ tr('inheritHint') }}</p>
       </div>
 
       <div class="section-heading">
         <h3>{{ tr('access') }}</h3>
-        <span>{{ tr('counts', { query: queryCount, manage: manageCount }) }}</span>
+        <span>{{ tr('counts', { query: effectiveQueryCount, manage: manageCount }) }}</span>
       </div>
+      <p v-if="tenantPublicIDs.size" class="muted" role="status">
+        {{ tr('questionsTenantPublic', { count: tenantPublicIDs.size }) }}
+      </p>
       <t-input v-if="draft" v-model="kbSearch" clearable :placeholder="tr('search')" :aria-label="tr('search')" class="kb-search" />
       <div v-if="rows.length" class="table-wrap">
         <table :aria-label="tr('kbAccess')">
@@ -40,7 +43,8 @@
               <td><router-link :to="{ name: 'knowledgeBaseDetail', params: { kbId: row.id } }">{{ label(row.id) }}</router-link></td>
               <td>
                 <label v-if="draft"><input type="checkbox" :checked="row.mode === 'direct'" :disabled="busy || !editableKBs.has(row.id)" @change="toggle('query_ids', row.id)"> {{ tr('bind') }}</label>
-                <span v-else>{{ tr(row.mode) }}</span>
+                <span v-else-if="row.mode !== 'none' || !tenantPublicIDs.has(row.id)">{{ tr(row.mode) }}</span>
+                <small v-if="tenantPublicIDs.has(row.id)">{{ t('octoWorkspace.openKnowledge.tenantPublic') }}</small>
                 <small v-if="draft && row.mode === 'inherited'">{{ tr('currentlyInherited') }}</small>
                 <small v-if="fallsBackToInherited(row.id)" role="status">{{ tr('fallback') }}</small>
               </td>
@@ -79,7 +83,7 @@
         <div class="member-questions">
           <label><input type="checkbox" :checked="shown.member_questions_enabled" :disabled="!draft || busy" @change="togglePolicy('member_questions_enabled')"> {{ tr('member_questions_enabled') }}</label>
           <p>{{ tr('questionsHint', { mention: '@' }) }}</p>
-          <p v-if="shown.member_questions_enabled && !queryCount" role="status">{{ tr('questionsUnavailable') }}</p>
+          <p v-if="shown.member_questions_enabled && !effectiveQueryCount" role="status">{{ tr('questionsUnavailable') }}</p>
         </div>
         <label v-if="!snapshot.scope.subarea_id"><input type="checkbox" :checked="shown.aggregate_child_issues" :disabled="!draft || busy" @change="togglePolicy('aggregate_child_issues')"> {{ tr('aggregate_child_issues') }}</label>
         <label><input type="checkbox" :checked="shown.allow_knowledge_creation" :disabled="!draft || busy" @change="togglePolicy('allow_knowledge_creation')"> {{ tr('allow_knowledge_creation') }}</label>
@@ -110,7 +114,8 @@
       <section v-for="impact in preview?.impacts.filter(i => i.changes.length)" :key="impact.scope_id">
         <h4>{{ impact.display_name }}<span v-if="impact.scope_id !== scopeId"> · {{ tr('affected') }}</span></h4>
         <ul><li v-for="change in impact.changes" :key="change.knowledge_base_id">
-          {{ label(change.knowledge_base_id) }} · {{ accessLabel(change.before) }} → {{ accessLabel(change.after) }}<span v-if="change.before.query_mode === 'direct' && change.after.query_mode === 'inherited'">{{ tr('retained') }}</span>
+          {{ label(change.knowledge_base_id) }} · {{ accessLabel(change.before, change.knowledge_base_id) }} →
+          {{ accessLabel(change.after, change.knowledge_base_id) }}<span v-if="change.before.query_mode === 'direct' && change.after.query_mode === 'inherited'">{{ tr('retained') }}</span>
         </li></ul>
       </section>
     </div>
@@ -136,7 +141,7 @@ import ExpertPolicyButton from '@/components/ExpertPolicyButton.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { MessagePlugin } from 'tdesign-vue-next'
-import { listKnowledgeBases } from '@/api/knowledge-base'
+import { listKnowledgeBases, type KBIMVisibility } from '@/api/knowledge-base'
 import {
   inspectMemberRole, previewOctoConfiguration, readOctoConfiguration, removeOctoScope,
   saveOctoConfiguration, syncScopeName, type OctoAccessState, type OctoConfigurationPreview,
@@ -160,14 +165,27 @@ const roleResult = computed(() => {
   const title = role === 'owner' || role === 'member' ? t('octoWorkspace.relay.' + role) : tr(role)
   return roleUID.value.trim() + ' · ' + title
 })
-const catalog = ref<Array<{ id: string; name: string; tenant_id?: string | number }>>([])
+const catalog = ref<Array<{ id: string; name: string; tenant_id?: string | number; is_temporary?: boolean; im_visibility?: KBIMVisibility }>>([])
+const tenantPublicIDs = computed(() => {
+  // An empty server list is authoritative. Only older servers need the catalog fallback.
+  const ids = (previewOpen.value ? preview.value?.public_query_ids : undefined) ?? snapshot.value?.public_query_ids
+  if (ids !== undefined) return new Set(ids)
+  return new Set(catalog.value
+    .filter(kb => !kb.is_temporary && kb.tenant_id != null && String(kb.tenant_id) === props.tenantId && kb.im_visibility === 'tenant_public')
+    .map(kb => kb.id))
+})
 const editableKBs = computed(() => new Set([
   ...catalog.value.filter(kb => String(kb.tenant_id ?? props.tenantId) === props.tenantId).map(kb => kb.id),
   ...(snapshot.value?.query_ids ?? []), ...(snapshot.value?.manage_ids ?? []),
 ]))
 const names = computed(() => new Map(catalog.value.map(kb => [kb.id, kb.name])))
 const label = (id: string) => names.value.get(id) || id
-const accessLabel = (s: OctoAccessState) => tr(s.query_mode) + ' / ' + tr(s.can_manage ? 'managed' : 'unmanaged')
+function accessLabel(state: OctoAccessState, kbId: string) {
+  const query = state.query_mode === 'none' && tenantPublicIDs.value.has(kbId)
+    ? tr('tenantPublicQuery')
+    : tr(state.query_mode)
+  return query + ' / ' + tr(state.can_manage ? 'managed' : 'unmanaged')
+}
 const targetLabel = computed(() => snapshot.value && [
   props.botName || snapshot.value.scope.account_id, props.groupName || snapshot.value.scope.group_id,
   snapshot.value.scope.subarea_id ? snapshot.value.scope.display_name : tr('main'),
@@ -180,13 +198,14 @@ const fallsBackToInherited = (kbId: string) => Boolean(
   draft.value && snapshot.value?.scope.subarea_id && draft.value.inherit_parent &&
   baseline.value?.query_ids.includes(kbId) && !draft.value.query_ids.includes(kbId) && parentQuerySet.value.has(kbId),
 )
-const queryCount = computed(() => new Set([...(shown.value?.query_ids ?? []), ...inherited.value]).size)
+const boundQueryIDs = computed(() => new Set([...(shown.value?.query_ids ?? []), ...inherited.value]))
+const effectiveQueryCount = computed(() => new Set([...boundQueryIDs.value, ...tenantPublicIDs.value]).size)
 const manageCount = computed(() => shown.value?.manage_ids.length ?? 0)
 const rows = computed(() => {
   const c = shown.value
   if (!c) return []
   const direct = new Set(c.query_ids), managed = new Set(c.manage_ids)
-  const ids = new Set([...direct, ...managed, ...inherited.value, ...(draft.value ? editableKBs.value : [])])
+  const ids = new Set([...boundQueryIDs.value, ...managed, ...tenantPublicIDs.value, ...(draft.value ? editableKBs.value : [])])
   const keyword = kbSearch.value.trim().toLowerCase()
   return [...ids].filter(id => !draft.value || !keyword || (label(id) + ' ' + id).toLowerCase().includes(keyword))
     .map(id => ({ id, mode: (direct.has(id) ? 'direct' : inherited.value.has(id) ? 'inherited' : 'none') as OctoAccessState['query_mode'], manage: managed.has(id) }))

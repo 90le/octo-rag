@@ -2,8 +2,14 @@ package octointegration
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/gin-gonic/gin"
 
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -66,4 +72,39 @@ func TestEffectiveUsesShowsFinalReadAndExactManagementWithoutLeakingGroups(t *te
 	require.NoError(t, s.db.Exec("UPDATE knowledge_bases SET deleted_at = CURRENT_TIMESTAMP WHERE id = 'kb-a'").Error)
 	_, err = s.EffectiveUses(ctx, 1, "kb-a")
 	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+}
+
+func TestEffectiveUsesPublicGrantWithoutBindings(t *testing.T) {
+	s := testStore(t)
+	require.NoError(t, s.db.Exec("UPDATE knowledge_bases SET im_visibility='tenant_public' WHERE id='kb-a'").Error)
+	handler := NewHandler(s.db)
+	load := func(public bool) []EffectiveUse {
+		t.Helper()
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+		c.Set(types.TenantIDContextKey.String(), uint64(1))
+		c.Params = gin.Params{{Key: "id", Value: "kb-a"}}
+		handler.EffectiveUses(c)
+		require.Equal(t, http.StatusOK, w.Code)
+		var payload struct {
+			Public *bool          `json:"tenant_public"`
+			Data   []EffectiveUse `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &payload))
+		require.NotNil(t, payload.Public)
+		require.Equal(t, public, *payload.Public)
+		require.NotNil(t, payload.Data)
+		return payload.Data
+	}
+	require.Empty(t, load(true))
+	scope := createScope(t, s, 1, "bot", "group", "", false)
+	require.NoError(t, s.SetBinding(t.Context(), 1, scope.ID, "kb-a", true, true))
+	require.NoError(t, s.SetBinding(t.Context(), 1, scope.ID, "kb-a", false))
+	rows := load(true)
+	require.Len(t, rows, 1)
+	require.Equal(t, "none", rows[0].QueryMode)
+	require.True(t, rows[0].CanManage)
+	require.NoError(t, s.db.Exec("UPDATE knowledge_bases SET im_visibility='restricted' WHERE id='kb-a'").Error)
+	require.Equal(t, rows, load(false))
 }

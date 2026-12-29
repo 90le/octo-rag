@@ -140,11 +140,22 @@ func (s *knowledgeBaseService) GetRepository() interfaces.KnowledgeBaseRepositor
 func (s *knowledgeBaseService) CreateKnowledgeBase(ctx context.Context,
 	kb *types.KnowledgeBase,
 ) (*types.KnowledgeBase, error) {
+	tenantID, _ := types.TenantIDFromContext(ctx)
+	visibility, err := types.ValidateKBIMVisibilityChange(ctx, tenantID, kb.IMVisibility, true, kb.IsTemporary)
+	if err != nil {
+		return nil, err
+	}
+	kb.IMVisibility = visibility
 	// Generate UUID and set creation timestamps
 	if kb.ID == "" {
 		kb.ID = uuid.New().String()
 	}
-	kb.CreatedAt = time.Now()
+	now := time.Now().UTC()
+	kb.CreatedAt = now
+	kb.IMVisibilityUpdatedAt = nil
+	if visibility == types.KBIMVisibilityTenantPublic {
+		kb.IMVisibilityUpdatedAt = &now
+	}
 	kb.TenantID = types.MustTenantIDFromContext(ctx)
 	kb.UpdatedAt = time.Now()
 	// Record the creator so RBAC's RequireOwnershipOrRole can let
@@ -622,6 +633,20 @@ func (s *knowledgeBaseService) UpdateKnowledgeBase(ctx context.Context,
 	}
 
 	changedFields := make([]string, 0, 3)
+	if config != nil && config.IMVisibility != nil {
+		visibility, err := types.ValidateKBIMVisibilityChange(ctx, kb.TenantID, *config.IMVisibility, false, kb.IsTemporary)
+		if err != nil {
+			return nil, err
+		}
+		if visibility != kb.IMVisibility {
+			kb.UpdateIMVisibility = true
+			defer func() { kb.UpdateIMVisibility = false }()
+			kb.IMVisibility = visibility
+			now := time.Now().UTC()
+			kb.IMVisibilityUpdatedAt = &now
+			changedFields = append(changedFields, "im_visibility")
+		}
+	}
 	profileWasEnabled := kb.ProfileConfig.IsEnabled()
 	if kb.Name != name {
 		changedFields = append(changedFields, "name")
@@ -1119,6 +1144,9 @@ func (s *knowledgeBaseService) DeleteKnowledgeBase(ctx context.Context, id strin
 		storageProviderSnapshot  string
 	)
 	if kb != nil {
+		if kb.TenantID == tenantID && kb.IMVisibility == types.KBIMVisibilityTenantPublic {
+			return repository.ErrKnowledgeBaseTenantPublic
+		}
 		if err := s.validateDeleteBindings(ctx, tenantID, kb, effectiveEngines); err != nil {
 			return err
 		}
@@ -1870,5 +1898,7 @@ func cloneKnowledgeBaseConfiguration(sourceKB *types.KnowledgeBase) (*types.Know
 	if err := json.Unmarshal(data, &targetKB); err != nil {
 		return nil, err
 	}
+	// A duplicate is a new KB, not an extension of the source's IM grant.
+	targetKB.IMVisibility = types.KBIMVisibilityRestricted
 	return &targetKB, nil
 }

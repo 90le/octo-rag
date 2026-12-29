@@ -35427,6 +35427,9 @@
                     "x-agent": "knowledge_base_id",
                     "x-agent-response": true
                 },
+                "im_visibility": {
+                    "type": "string"
+                },
                 "image_processing_config": {
                     "description": "Image processing configuration",
                     "allOf": [
@@ -44598,6 +44601,9 @@
                     "x-agent": "knowledge_base_id",
                     "x-agent-response": true
                 },
+                "im_visibility": {
+                    "type": "string"
+                },
                 "image_processing_config": {
                     "description": "Image processing configuration",
                     "allOf": [
@@ -45826,6 +45832,9 @@
                             "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.FAQConfig"
                         }
                     ]
+                },
+                "im_visibility": {
+                    "type": "string"
                 },
                 "image_caption_enabled": {
                     "description": "Run image captions in the default image pipeline. Set image_pipeline=default to select that pipeline.",
@@ -47127,6 +47136,9 @@
                     "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.KnowledgeBaseConfig"
                 },
                 "description": {
+                    "type": "string"
+                },
+                "im_visibility": {
                     "type": "string"
                 },
                 "name": {

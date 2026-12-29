@@ -60,6 +60,7 @@ type ScopeImpact struct {
 type ConfigurationSnapshot struct {
 	Scope *Scope `json:"scope"`
 	ScopeACL
+	PublicQueryIDs []string    `json:"public_query_ids"`
 	ParentQueryIDs []string    `json:"parent_query_ids"`
 	ChildAreas     []AreaEntry `json:"child_areas"`
 	Revision       string      `json:"revision"`
@@ -67,8 +68,9 @@ type ConfigurationSnapshot struct {
 
 // ConfigurationPreview binds the requested change to the reviewed revision.
 type ConfigurationPreview struct {
-	Token   string        `json:"token"`
-	Impacts []ScopeImpact `json:"impacts"`
+	PublicQueryIDs []string      `json:"public_query_ids"`
+	Token          string        `json:"token"`
+	Impacts        []ScopeImpact `json:"impacts"`
 }
 
 type familySnapshot struct {
@@ -176,7 +178,11 @@ func readFamily(tx *gorm.DB, tenant uint64, id string) (*familySnapshot, error) 
 	if parent != nil {
 		f.ParentQueryIDs = f.acls[parent.ID].QueryIDs
 	}
-	f.Revision = fingerprint([]any{tenant, scope, parent, f.children, f.acls})
+	f.PublicQueryIDs, err = TenantPublicIMKnowledgeBaseIDs(tx.Statement.Context, tx, tenant)
+	if err != nil {
+		return nil, err
+	}
+	f.Revision = fingerprint([]any{tenant, scope, parent, f.children, f.acls, f.PublicQueryIDs})
 	return f, nil
 }
 
@@ -282,7 +288,7 @@ func (s *Store) changeConfiguration(
 		if err != nil {
 			return err
 		}
-		out = ConfigurationPreview{Token: fingerprint([]any{revision, cfg}), Impacts: []ScopeImpact{}}
+		out = ConfigurationPreview{PublicQueryIDs: f.PublicQueryIDs, Token: fingerprint([]any{f.Revision, cfg}), Impacts: []ScopeImpact{}}
 		if save && token != out.Token {
 			return errStalePreview
 		}

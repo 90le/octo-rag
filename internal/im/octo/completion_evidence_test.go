@@ -1149,13 +1149,14 @@ func deliveredPDFProofFixture(t *testing.T) (*Adapter, *im.IncomingMessage, *im.
 		&types.Knowledge{}, &types.StoredResource{}, &types.ResourceBinding{},
 	))
 	require.NoError(t, a.db.Exec(`CREATE TABLE knowledge_bases (
+		im_visibility TEXT NOT NULL DEFAULT 'restricted',
 		id TEXT PRIMARY KEY, tenant_id INTEGER, type TEXT, is_temporary BOOLEAN, deleted_at DATETIME
 	)`).Error)
 	require.NoError(t, a.db.Exec(`CREATE TABLE octo_open_knowledge_files (
 		tenant_id INTEGER, policy_revision TEXT, knowledge_base_id TEXT, knowledge_id TEXT,
 		name TEXT, resource_id TEXT, revision TEXT, sha256 TEXT
 	)`).Error)
-	require.NoError(t, a.db.Exec(`INSERT INTO knowledge_bases VALUES ('kb', ?, 'document', false, NULL)`, a.tenantID).Error)
+	require.NoError(t, a.db.Exec(`INSERT INTO knowledge_bases(id,tenant_id,type,is_temporary,deleted_at) VALUES ('kb', ?, 'document', false, NULL)`, a.tenantID).Error)
 
 	const handle = "AbCdEfGhIjKlMnOpQrStUv"
 	content := []byte("%PDF-1.7 approved team deck")
