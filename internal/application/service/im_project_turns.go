@@ -237,13 +237,26 @@ func (m *IMProjectTurnManager) verifyRevisionForTurn(
 	if err != nil || manifest == nil || manifest.RevisionID != revisionID {
 		return ErrWorkspaceUnavailable
 	}
-	// An explicit historical attachment has a separate durable source
-	// revision. Resend and artifact reads must still honor its live ACLs.
+	// An explicit attachment has a durable link to its source revision.
+	// Verify links targeting this revision against the already-read manifest
+	// in memory, and verify older revisions once via verifyLinkedRevisions.
 	var links []workspaceDelivery
-	if err := store.db.WithContext(ctx).Where("scope_key=? AND message_id=? AND revision_id<>?", workspaceScopeDigest(scope), messageID, revisionID).Find(&links).Error; err != nil {
+	if err := store.db.WithContext(ctx).Where("scope_key=? AND message_id=?", workspaceScopeDigest(scope), messageID).Find(&links).Error; err != nil {
 		return ErrWorkspaceUnavailable
 	}
-	if err := verifyLinkedRevisions(ctx, store, scope, links); err != nil {
+	var older []workspaceDelivery
+	for _, link := range links {
+		if link.RevisionID != revisionID {
+			older = append(older, link)
+			continue
+		}
+		if !workspaceHash.MatchString(link.ArtifactSHA256) || !slices.ContainsFunc(manifest.Files, func(f WorkspaceFile) bool {
+			return f.SHA256 == link.ArtifactSHA256
+		}) {
+			return ErrWorkspaceUnavailable
+		}
+	}
+	if err := verifyLinkedRevisions(ctx, store, scope, older); err != nil {
 		return err
 	}
 	captureIMManifestSources(ctx, manifest)
