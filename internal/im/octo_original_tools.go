@@ -419,17 +419,10 @@ func (t *sessionOriginals) stageWorkspace(ctx context.Context, token string) (Oc
 	if err != nil || len(file) > 1024 || len(revision) > 128 {
 		return denied, ErrScopeDenied
 	}
-	opts := appservice.WorkspaceDeliveryOptions{RequireEarlier: fields["require_earlier"] == "true", RequireLatest: fields["require_latest"] == "true"}
-	data, err := t.workspace.ReadWorkspaceDelivery(ctx, rel, revision, opts)
-	if err != nil && (revision != "" || opts.RequireEarlier || opts.RequireLatest) {
-		st.projectOutputStage.blockAuto(rel)
-	}
-	if errors.Is(err, appservice.ErrWorkspaceRevisionNotLatest) {
-		return OctoSessionArtifactResult{Message: "用户明确要求发送最新版，所选修订不是当前最新版本，未发送。请省略 workspace_revision 或确认最新版本后再投递。"}, nil
-	}
-	if errors.Is(err, appservice.ErrNoEarlierWorkspaceVersion) {
-		return OctoSessionArtifactResult{Message: "所选修订没有提供更早的文件版本，未发送。请用 list_sandbox_files(include_versions=true) 核对历史版本，不会用最新版替代。"}, nil
-	}
+	// Reserve the name before any fallible read or staging step. Only a
+	// successful explicit selection can lift the automatic-output block.
+	st.projectOutputStage.blockAuto(rel)
+	data, err := t.workspace.ReadWorkspaceDelivery(ctx, rel, revision)
 	if err != nil || len(data) == 0 || len(data) > sandbox.IMMaxProjectFileBytes || !projectPlanCurrent(ctx, msg, plan) {
 		return denied, ErrScopeDenied
 	}
@@ -444,11 +437,6 @@ func (t *sessionOriginals) stageWorkspace(ctx context.Context, token string) (Oc
 		return OctoSessionArtifactResult{Message: notice}, nil
 	}
 	name := path.Base(rel)
-	// Bind an explicit latest request to the sealed head. A later edit
-	// must invalidate the selection rather than send the superseded revision.
-	if opts.RequireLatest {
-		revision = ""
-	}
 	if err = st.projectOutputStage.addWorkspace(st.artifactTurn.snapshot, rel, revision, data); err != nil {
 		if errors.Is(err, errIMBatchCapacity) {
 			return OctoSessionArtifactResult{Message: "本轮 IM 附件最多 50 个、合计 40 MiB。未暂存 " + safeIMOutputName(name) + "，请分批发送。"}, nil

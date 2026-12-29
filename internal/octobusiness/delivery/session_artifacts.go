@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"path"
-	"regexp"
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/octobusiness/shared"
@@ -206,8 +205,11 @@ func (t *originalTool) Description() string {
 	if t.deliver {
 		var guidance string
 		if t.turn != nil && t.turn.workspace != nil {
-			guidance = "For an explicit request, stage one finished workspace_path (relative, /workspace/ or /workspace/project/) for this conversation after commit. For historical delivery, " +
-				"call list_sandbox_files(path=..., include_versions=true) first and pass its exact workspace_revision. Never substitute the latest if missing. IM limit 20 MiB/file. Never mix with selection, duplicate a staged file, or claim delivery before a receipt. "
+			guidance = "Use workspace_path only when the user wants that exact persistent /workspace/ file delivered as an attachment in this conversation. " +
+				"Never use it for status checks, quoted instructions, read or summarize requests, save-only or no-send instructions, or when the user wants a newly written summary instead of the original file. " +
+				"For a specific historical version (previous, first, v2, etc.), first call list_sandbox_files(path=..., include_versions=true) and pass the exact matching workspace_revision. " +
+				"If the requested version is unavailable, stop and inform the user. Never substitute the latest version. Omit workspace_revision for the current working copy. " +
+				"Use a relative path, /workspace/ or /workspace/project/. IM limit 20 MiB/file. Never mix with selection, duplicate a staged file, or claim delivery before a receipt. "
 			if t.turn.knowledge == nil && !t.turn.canList {
 				return guidance
 			}
@@ -238,35 +240,6 @@ func (t *originalTool) Parameters() json.RawMessage {
 	return json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{}}`)
 }
 
-// A request to create, save or discuss a file does not authorize an upload.
-// Keep short format requests separate from send verbs so "给我" alone never
-// turns an in-chat answer into an attachment.
-var (
-	workspacePastModifier   = regexp.MustCompile(`(?:我|你|他|她|大家|群里|昨天|前天|今天|刚才|刚刚|上次|之前|先前|以前|原本|已经|已)?(?:发送|发过|发来|发给|发出|传给|传入|上传|导出|投递)(?:过|给你|给我|你|我|出|来)?的`)
-	workspaceCoordinate     = regexp.MustCompile(`然后|(?:再|并)\s+|(?:之后|后|再|并)\s*(请|把|将|发|传|导出|投递|给我|总结|查看|读取|分析|对比|检查|保存)`)
-	workspaceListRemainder  = strings.NewReplacer("文件", "", "的", "")
-	workspaceListSeparator  = regexp.MustCompile(`(?i)以及|和|与|、|[:：]|\band\b`)
-	workspaceNamedPath      = regexp.MustCompile(`[/\p{L}\p{N}_.-]+\.[\p{L}\p{N}]{1,16}`)
-	workspaceAnaphora       = regexp.MustCompile(`(?i)(?:它|这(?:个|份)?文件|把文件|将文件|原件|请发|麻烦发|发我|发给我|传给我|\bsend (?:it|the file)\b)`)
-	workspaceInbound        = regexp.MustCompile(`(?:我(?:刚刚?|刚才|之前|上次|已经)?\s*(?:发送?|传|交)给你(?:的)?|(?:发送?|传|交)给你的|(?:之前|刚才|上次|已经)发给我的)`)
-	workspaceSendStatus     = regexp.MustCompile(`(?:是否|有没有|确认).*(?:发|投递|导出|上传)|(?:发|发送|发出|投递|导出|上传)了(?:没|吗)|(?:已经|已)\s*(?:发|投递|上传|导出)|(?:发送|投递|发出|传给|上传|导出)(?:了|过)|发了|发过(?:[^来]|$)`)
-	workspaceLatestRequest  = regexp.MustCompile(`(?i)最新版(?:本)?|最新一版|当前版本|现行版本|\b(?:latest|current)\s+version\b`)
-	workspaceSendQuestion   = regexp.MustCompile(`(?i)怎么|如何|能不能|可不可以|是否(?:可以|能|支持)|(?:可以|能够|支持|能).*吗|写了什么|有什么内容|是什么内容|\b(?:how|can|could|what)\b`)
-	workspaceSendVerb       = regexp.MustCompile(`(?i)(?:请|麻烦)\s*发(?:\s|文件|附件|$)|发我|发给|发过来|发出来|发送|发一份|发成文件|发到|发群|投递|传给我|传我|导给我|作为附件|以附件|导出|\b(?:send|deliver|attach|export)\b`)
-	workspaceFormatRequest  = regexp.MustCompile(`(?i)给我\s*(?:一份|一个)?\s*(?:文件|附件|(?:\.?(?:md|markdown|pdf|docx?|xlsx?|pptx?|csv|txt|json|html?|zip|png|jpe?g|svg)|word|excel|表格|文档|幻灯片)\s*(?:格式的?)?\s*(?:文件|附件)?)\s*[。！!]*$`)
-	workspaceHistoryRequest = regexp.MustCompile(`(?i)上(?:一|个|一个)?版(?:本)?|旧版|历史版本|(?:之前|原先).*版本|第一版|初版|\b(?:previous|earlier|older|old|historical|first)\s+version\b`)
-)
-
-// File names are data, including names such as send.md or 旧版.md.
-// Preserve the unmasked clause separately for exact target/format checks.
-func workspaceIntentText(text, rel string) string {
-	name := path.Base(rel)
-	if path.Ext(name) != "" {
-		text = strings.ReplaceAll(strings.ReplaceAll(text, rel, "文件"), name, "文件")
-	}
-	return workspaceNamedPath.ReplaceAllString(text, "文件")
-}
-
 func mentionsWorkspaceFile(text, rel string) bool {
 	name := path.Base(rel)
 	// A possessive suffix belongs to the version qualifier, not the extension.
@@ -275,111 +248,30 @@ func mentionsWorkspaceFile(text, rel string) bool {
 		types.MentionsArtifactName(text, "/workspace/"+rel) || types.MentionsArtifactName(text, "/workspace/project/"+rel)
 }
 
-func workspaceSendClauses(text, rel string) (active, mentions []string) {
-	text = workspaceCoordinate.ReplaceAllString(text, "；$1")
-	// A comma can also continue a list of file names and version qualifiers.
-	for _, sentence := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("。；;！？!?\n", r) }) {
-		list := false
-		for _, clause := range strings.FieldsFunc(sentence, func(r rune) bool { return r == '，' || r == ',' }) {
-			if mentionsWorkspaceFile(clause, rel) {
-				mentions = append(mentions, clause)
-			}
-			intent := workspaceIntentText(clause, rel)
-			intent = workspaceInbound.ReplaceAllString(workspacePastModifier.ReplaceAllString(intent, " "), " ")
-			if workspaceSendQuestion.MatchString(intent) || workspaceSendStatus.MatchString(intent) {
-				list = false
-				continue
-			}
-			send := workspaceSendVerb.MatchString(intent) || workspaceFormatRequest.MatchString(intent)
-			if !send && list && types.HasNamedDeliveryTarget(clause) {
-				rest := workspaceHistoryRequest.ReplaceAllString(intent, "")
-				rest = workspaceListRemainder.Replace(workspaceLatestRequest.ReplaceAllString(rest, ""))
-				send = strings.TrimSpace(rest) == ""
-			}
-			list = send && types.HasNamedDeliveryTarget(clause)
-			if send {
-				active = append(active, strings.TrimSpace(clause))
-			}
+// The agent selects the requested file and revision. Apply the same hard
+// restrictions and group target checks as the text delivery tool.
+func checkWorkspaceSend(p shared.Principal, file string) error {
+	if types.ExplicitlyProhibitsPersistence(p.MessageText) {
+		return shared.ArgumentError("The user prohibited saving files for this message.")
+	}
+	saveOnly := types.WantsFileSaveOnly(p.MessageText)
+	if !saveOnly && types.ExplicitlyProhibitsFileDelivery(p.MessageText) {
+		return shared.ArgumentError("The user prohibited file delivery for this message.")
+	}
+	if saveOnly {
+		return shared.ArgumentError("The user requested saving files without sending.")
+	}
+	if !p.IsDirect {
+		rel, alias := strings.CutPrefix(file, "/workspace/project/")
+		if !alias {
+			rel = strings.TrimPrefix(file, "/workspace/")
+		}
+		target := types.FileDeliveryTargetText(p.MessageText)
+		if (types.HasNamedDeliveryTarget(p.MessageText) && !mentionsWorkspaceFile(target, rel)) || !types.MatchesRequestedArtifactType(target, path.Base(rel)) {
+			return shared.ArgumentError("Use the filename and format selected by the user.")
 		}
 	}
-	return active, mentions
-}
-
-type workspaceVersionIntent struct{ earlier, latest bool }
-
-// Keep version qualifiers local to the referenced file, even in a mixed list.
-func (v *workspaceVersionIntent) include(clause, rel string) {
-	local := clause
-	for _, part := range workspaceListSeparator.Split(clause, -1) {
-		if mentionsWorkspaceFile(part, rel) {
-			local = part
-			break
-		}
-	}
-	intent := workspaceIntentText(local, rel)
-	name := path.Base(rel)
-	if ext := path.Ext(name); ext != "" && !strings.Contains(local, name) {
-		stem := strings.TrimSuffix(name, ext)
-		if types.MentionsArtifactName(intent, stem) {
-			intent = strings.ReplaceAll(intent, stem, "文件")
-		}
-	}
-	v.earlier = v.earlier || workspaceHistoryRequest.MatchString(intent)
-	v.latest = v.latest || workspaceLatestRequest.MatchString(intent)
-}
-
-func checkWorkspaceSend(p shared.Principal, file, revision string) (workspaceVersionIntent, error) {
-	var version workspaceVersionIntent
-	text := strings.TrimSpace(p.MessageText)
-	rel, alias := strings.CutPrefix(file, "/workspace/project/")
-	if !alias {
-		rel = strings.TrimPrefix(file, "/workspace/")
-	}
-	active, mentions := workspaceSendClauses(text, rel)
-	if types.ExplicitlyProhibitsFileDelivery(text) || types.WantsFileSaveOnly(text) || len(active) == 0 {
-		return workspaceVersionIntent{}, shared.ArgumentError("The user must explicitly request file delivery.")
-	}
-	sendText := strings.Join(active, "，")
-	target := types.FileDeliveryTargetText(sendText)
-	wrongTarget := shared.ArgumentError("Use the filename and format selected by the user.")
-	if !p.IsDirect && !types.MatchesRequestedArtifactType(target, path.Base(rel)) {
-		return workspaceVersionIntent{}, wrongTarget
-	}
-	if types.HasNamedDeliveryTarget(sendText) {
-		matched := false
-		for _, clause := range active {
-			if mentionsWorkspaceFile(types.FileDeliveryTargetText(clause), rel) {
-				matched = true
-				version.include(clause, rel)
-			}
-		}
-		if !matched {
-			return workspaceVersionIntent{}, wrongTarget
-		}
-	} else {
-		// A pronoun may refer back to exactly one distinct file. A summary
-		// containing several names supplies no authority to choose between them.
-		if types.HasNamedDeliveryTarget(text) {
-			refs := map[string]bool{}
-			for _, part := range workspaceListSeparator.Split(types.FileDeliveryTargetText(text), -1) {
-				for _, ref := range workspaceNamedPath.FindAllString(part, -1) {
-					refs[ref] = true
-				}
-			}
-			if len(refs) != 1 || !workspaceAnaphora.MatchString(sendText) || !mentionsWorkspaceFile(text, rel) {
-				return workspaceVersionIntent{}, wrongTarget
-			}
-		}
-		version.include(sendText, rel)
-		// A sole antecedent may carry the qualifier in a separate clause.
-		for _, clause := range mentions {
-			version.include(clause, rel)
-		}
-	}
-	if version.earlier && revision == "" {
-		return workspaceVersionIntent{}, shared.ArgumentError("The user requested a historical version; first call list_sandbox_files(path=..., include_versions=true) and supply the exact workspace_revision. Never substitute the latest version.")
-	}
-	return version, nil
+	return nil
 }
 
 // Execute runs the tool with the supplied arguments.
@@ -423,18 +315,11 @@ func (t *originalTool) Execute(ctx context.Context, args json.RawMessage) (*type
 			ValidateSessionArtifactsAccess(ctx) != nil || turn.sink.validate(ctx) != nil {
 			return shared.ToolResult(nil, shared.ErrDenied)
 		}
-		version, checkErr := checkWorkspaceSend(p, file, revision)
-		if checkErr != nil {
-			return shared.ToolResult(nil, checkErr)
+		if err := checkWorkspaceSend(live, file); err != nil {
+			return shared.ToolResult(nil, err)
 		}
-		// The existing channel port carries a string. A validated JSON object
-		// cannot collide with a one-use token or an original:// reference.
-		// This flag is derived only after strict validation of the model fields.
-		if version.earlier {
-			fields["require_earlier"] = "true"
-		} else if version.latest {
-			fields["require_latest"] = "true"
-		}
+		// Keep the existing string port. A validated JSON object cannot collide
+		// with a one-use token or an original:// reference.
 		request, _ := json.Marshal(fields)
 		result, err = turn.access(ctx, string(request))
 	} else {

@@ -20,15 +20,9 @@ type unifiedDeliveryFixture struct {
 	current, old []byte
 }
 
-func (u *unifiedDeliveryFixture) ReadWorkspaceDelivery(_ context.Context, rel, revision string, opts appservice.WorkspaceDeliveryOptions) ([]byte, error) {
+func (u *unifiedDeliveryFixture) ReadWorkspaceDelivery(_ context.Context, rel, revision string) ([]byte, error) {
 	if (rel != "notes.md" && rel != "a.pdf") || u.finished {
 		return nil, ErrScopeDenied
-	}
-	if opts.RequireLatest && revision != "" && revision != "revision-2" {
-		return nil, appservice.ErrWorkspaceRevisionNotLatest
-	}
-	if opts.RequireEarlier && (revision != "revision-1" || u.old == nil) {
-		return nil, appservice.ErrNoEarlierWorkspaceVersion
 	}
 	switch revision {
 	case "", "revision-2":
@@ -197,7 +191,7 @@ type batchDeliveryFixture struct {
 	revoke string
 }
 
-func (b *batchDeliveryFixture) ReadWorkspaceDelivery(context.Context, string, string, appservice.WorkspaceDeliveryOptions) ([]byte, error) {
+func (b *batchDeliveryFixture) ReadWorkspaceDelivery(context.Context, string, string) ([]byte, error) {
 	return nil, ErrScopeDenied
 }
 
@@ -337,34 +331,6 @@ func TestUnifiedWorkspaceChannelDocumentation(t *testing.T) {
 	require.NotContains(t, text, "每轮在模型运行前把已提交的工作文件恢复")
 }
 
-func TestUnifiedEarlierDeliveryRefusesCurrent(t *testing.T) {
-	ctx, f, turn, msg, tool := workspaceDeliveryFor(t, "把上一版 notes.md 发给我")
-	request := func(revision string) *types.ToolResult {
-		t.Helper()
-		body, err := json.Marshal(map[string]string{"workspace_path": "notes.md", "workspace_revision": revision})
-		require.NoError(t, err)
-		result, err := tool.Execute(ctx, body)
-		require.NoError(t, err)
-		return result
-	}
-	turn.old = nil
-	only := request("revision-1")
-	require.False(t, only.Success)
-	require.Contains(t, only.Error, "更早")
-	turn.old = []byte("old")
-	latest := request("revision-2")
-	require.False(t, latest.Success)
-	require.Contains(t, latest.Error, "更早")
-	require.Empty(t, imTurnStateFromContext(ctx).projectOutputStage.workspace)
-	earlier := request("revision-1")
-	require.True(t, earlier.Success, earlier.Error)
-	require.Empty(t, f.transport.sent)
-	_, _, err := f.service.finishIMProjectTurn(ctx, turn, msg, "done")
-	require.NoError(t, err)
-	require.Equal(t, [][]byte{[]byte("old")}, f.transport.sent)
-	require.Equal(t, "revision-1", turn.bindRecords[0].RevisionID)
-}
-
 type selectedOutputCollector struct {
 	*versionedOutputCollector
 	read    []string
@@ -427,17 +393,27 @@ func TestUnifiedDeliverySkipsDuplicatesBeforeCollection(t *testing.T) {
 	require.NotContains(t, turn.saved, "a.pdf")
 }
 
-func TestUnifiedExplicitVersionBlocksAutomaticSubstitution(t *testing.T) {
-	for _, tc := range []struct{ text, bad, good, want, notice string }{
-		{"把 notes.md 的上一版，发给我", "revision-2", "revision-1", "old", "更早"},
-		{"把 notes.md 的最新版发给我", "revision-1", "revision-2", "new", "最新版"},
-		{"把 notes.md 的最新版，发给我", "revision-1", "", "new", "最新版"},
+func TestUnifiedFailedWorkspaceSelectionBlocksAutomaticSubstitution(t *testing.T) {
+	for _, tc := range []struct {
+		label, revision string
+		large           bool
+	}{
+		{"missing revision", "missing", false},
+		{"oversized historical", "revision-1", true},
+		{"oversized current", "", true},
 	} {
 		for _, retry := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/retry=%t", tc.text, retry), func(t *testing.T) {
-				ctx, f, turn, msg, tool := workspaceDeliveryFor(t, tc.text)
+			t.Run(fmt.Sprintf("%s/retry=%t", tc.label, retry), func(t *testing.T) {
+				ctx, f, turn, msg, tool := unifiedDeliveryContext(t)
 				ctx, collector := bindUnifiedCollector(ctx, t, f, unifiedOutput("notes.md", 20))
 				stage := imTurnStateFromContext(ctx).projectOutputStage
+				if tc.large {
+					if tc.revision == "" {
+						turn.current = make([]byte, 21<<20)
+					} else {
+						turn.old = make([]byte, 21<<20)
+					}
+				}
 				request := func(rev string) *types.ToolResult {
 					fields := map[string]string{"workspace_path": "notes.md"}
 					if rev != "" {
@@ -449,12 +425,15 @@ func TestUnifiedExplicitVersionBlocksAutomaticSubstitution(t *testing.T) {
 					require.NoError(t, err)
 					return result
 				}
-				result := request(tc.bad)
+				result := request(tc.revision)
 				require.False(t, result.Success)
-				require.Contains(t, result.Error, tc.notice)
+				if tc.large {
+					require.Contains(t, result.Error, "20 MiB")
+				}
 				require.True(t, stage.blockedAuto["notes.md"])
 				if retry {
-					result = request(tc.good)
+					turn.current = []byte("corrected")
+					result = request("")
 					require.True(t, result.Success, result.Error)
 					require.Empty(t, stage.blockedAuto)
 				}
@@ -464,36 +443,12 @@ func TestUnifiedExplicitVersionBlocksAutomaticSubstitution(t *testing.T) {
 				require.Empty(t, collector.read)
 				require.Empty(t, turn.saved)
 				if retry {
-					require.Equal(t, [][]byte{[]byte(tc.want)}, f.transport.sent)
+					require.Equal(t, [][]byte{[]byte("corrected")}, f.transport.sent)
 				} else {
 					require.Empty(t, msg.Artifacts)
 					require.Empty(t, f.transport.sent)
 				}
 			})
-		}
-	}
-}
-
-func TestUnifiedPleaseSendAndStatusQueries(t *testing.T) {
-	for _, tc := range []struct {
-		text string
-		send bool
-	}{
-		{"请确认 notes.md 是否已发送？", false},
-		{"我昨天发送了 notes.md，请总结内容", false},
-		{"请发 notes.md", true},
-		{"麻烦发 notes.md", true},
-	} {
-		ctx, f, turn, msg, tool := workspaceDeliveryFor(t, tc.text)
-		result, err := tool.Execute(ctx, json.RawMessage(`{"workspace_path":"notes.md"}`))
-		require.NoError(t, err)
-		require.Equal(t, tc.send, result.Success, tc.text)
-		_, _, err = f.service.finishIMProjectTurn(ctx, turn, msg, "done")
-		require.NoError(t, err)
-		if tc.send {
-			require.Equal(t, [][]byte{[]byte("new")}, f.transport.sent)
-		} else {
-			require.Empty(t, f.transport.sent)
 		}
 	}
 }
@@ -531,4 +486,33 @@ func TestUnifiedRemainingBudgetDeduplicatesText(t *testing.T) {
 	for _, name := range []string{"other.md", "notes.md", "sent.md", "failed.md", "BLOCKED.md"} {
 		require.Equal(t, appservice.IMArtifactAlreadyHandled, selector(name, false))
 	}
+}
+
+func TestUnifiedWorkspaceCapacityFailureKeepsBlock(t *testing.T) {
+	ctx, f, turn, msg, tool := unifiedDeliveryContext(t)
+	ctx, collector := bindUnifiedCollector(ctx, t, f, unifiedOutput("notes.md", 20))
+	stage := imTurnStateFromContext(ctx).projectOutputStage
+	body := make([]byte, 20<<20)
+	require.NoError(t, stage.addWorkspace(imTurnStateFromContext(ctx).artifactTurn.snapshot, "first.pdf", "", body))
+	require.NoError(t, stage.addWorkspace(imTurnStateFromContext(ctx).artifactTurn.snapshot, "second.pdf", "", body))
+	out, err := tool.Execute(ctx, json.RawMessage(`{"workspace_path":"notes.md"}`))
+	require.NoError(t, err)
+	require.False(t, out.Success)
+	require.Contains(t, out.Error, "40 MiB")
+	require.True(t, stage.blockedAuto["notes.md"])
+	f.service.stageIMProjectOutputs(ctx, msg, "", stage)
+	require.Empty(t, collector.read)
+	require.Empty(t, f.transport.sent)
+	require.False(t, turn.finished)
+}
+
+func TestUnifiedExplicitWorkspaceRevisionNeverChangesWithWording(t *testing.T) {
+	ctx, f, turn, msg, tool := workspaceDeliveryFor(t, "请把 notes.md 的第二版发给我")
+	result, err := tool.Execute(ctx, json.RawMessage(`{"workspace_path":"notes.md","workspace_revision":"revision-2"}`))
+	require.NoError(t, err)
+	require.True(t, result.Success, result.Error)
+	require.Equal(t, "revision-2", imTurnStateFromContext(ctx).projectOutputStage.workspace[0].revision)
+	_, _, err = f.service.finishIMProjectTurn(ctx, turn, msg, "done")
+	require.NoError(t, err)
+	require.Equal(t, [][]byte{[]byte("new")}, f.transport.sent)
 }

@@ -558,6 +558,7 @@ func (m *SessionBoundManager) stopIMContainer(ctx context.Context, inspected con
 const imBoundedListProgram = `import json,os,stat,sys
 root=sys.argv[1]
 directory=sys.argv[2]
+skip=set(sys.argv[3:])
 if not os.path.isabs(root) or (directory!=root and not directory.startswith(root+'/')):
  raise ValueError('outside workspace')
 flags=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW
@@ -578,6 +579,7 @@ def walk(parent,base,depth):
  global count,used
  with os.scandir(parent) as entries:
   for entry in entries:
+   if depth == 0 and base == root and entry.name in skip: continue
    count+=1
    if count>1000: raise ValueError('entry limit')
    p=base+'/'+entry.name
@@ -603,6 +605,26 @@ print('['+','.join(items)+']')`
 // ListIMSessionFiles performs bounded recursive discovery inside /workspace.
 // Symlinks are never followed, including intermediate components.
 func (m *SessionBoundManager) ListIMSessionFiles(ctx context.Context, sessionID, dir string) ([]RemoteDirEntry, error) {
+	return m.listIMSessionFiles(ctx, sessionID, dir, false)
+}
+
+// ListIMProjectFiles lists the unified project view without walking
+// transient input and output trees. Legacy projects use their own root.
+func (m *SessionBoundManager) ListIMProjectFiles(ctx context.Context, sessionID string) ([]RemoteDirEntry, error) {
+	return m.listIMSessionFiles(ctx, sessionID, SessionWorkspaceRoot, true)
+}
+
+func imListingExclusions(clean string, projectOnly bool) []string {
+	if clean != SessionWorkspaceRoot {
+		return nil
+	}
+	if projectOnly {
+		return []string{".skills", ".git", "input", "output", "project"}
+	}
+	return []string{".skills", ".git"}
+}
+
+func (m *SessionBoundManager) listIMSessionFiles(ctx context.Context, sessionID, dir string, projectOnly bool) ([]RemoteDirEntry, error) {
 	expected, err := expectedIMSandbox(ctx, sessionID)
 	if err != nil {
 		return nil, err
@@ -619,6 +641,9 @@ func (m *SessionBoundManager) ListIMSessionFiles(ctx context.Context, sessionID,
 	) + " " + ShellQuote(
 		clean,
 	)
+	for _, name := range imListingExclusions(clean, projectOnly) {
+		command += " " + ShellQuote(name)
+	}
 	result, err := m.ExecIMShell(ctx, sessionID, expected, command, SessionWorkspaceRoot, IMMaxListingTime, nil)
 	if err != nil {
 		return nil, err

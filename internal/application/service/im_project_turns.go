@@ -1738,24 +1738,9 @@ func (t *IMProjectTurn) WorkspaceFileChanged(f WorkspaceFile) bool {
 	return !ok || old.SHA256 != f.SHA256
 }
 
-// ErrNoEarlierWorkspaceVersion denies a latest-only selection for a request
-// that explicitly requires a different, earlier committed file version.
-var ErrNoEarlierWorkspaceVersion = errors.New("workspace selection is not an earlier version")
-
-// ErrWorkspaceRevisionNotLatest rejects an explicitly pinned revision
-// when the requested file has a newer committed or working copy.
-var ErrWorkspaceRevisionNotLatest = errors.New("workspace revision is not the latest file version")
-
-// WorkspaceDeliveryOptions carries version requirements from the server's
-// interpretation of the current user's request, never from model parameters.
-type WorkspaceDeliveryOptions struct {
-	RequireEarlier bool
-	RequireLatest  bool
-}
-
 // ReadWorkspaceDelivery obtains bytes from this turn only. A historical
 // revision is immutable and must never fall back to the live working copy.
-func (t *IMProjectTurn) ReadWorkspaceDelivery(ctx context.Context, rel, revision string, opts WorkspaceDeliveryOptions) ([]byte, error) {
+func (t *IMProjectTurn) ReadWorkspaceDelivery(ctx context.Context, rel, revision string) ([]byte, error) {
 	g, ok := types.IMSandboxGrantFromContext(ctx)
 	if !ok || t.direct == nil || sessionFiles(ctx) != t.direct || g.TurnBarrier != t.grant.TurnBarrier ||
 		!g.AllowProject || !g.AllowFileDelivery || types.SharedSandboxSessionIDFromContext(ctx) != "" ||
@@ -1766,49 +1751,18 @@ func (t *IMProjectTurn) ReadWorkspaceDelivery(ctx context.Context, rel, revision
 		return nil, ErrWorkspaceManifest
 	}
 	if revision == "" {
-		if opts.RequireEarlier {
-			return nil, ErrNoEarlierWorkspaceVersion
-		}
 		return t.guard.ReadWorkingProjectFile(ctx, t.scope.SessionID, projectRoot+"/"+rel, sandbox.IMMaxProjectFileBytes)
 	}
-	var latest SessionWorkspaceWriteResult
-	if opts.RequireEarlier || opts.RequireLatest {
-		history, err := t.direct.service.ListVersions(ctx, t.scope, rel)
-		if err != nil {
-			return nil, err
-		}
-		if opts.RequireEarlier && len(history) < 2 {
-			return nil, ErrNoEarlierWorkspaceVersion
-		}
-		if len(history) == 0 {
-			return nil, ErrWorkspaceRevisionNotLatest
-		}
-		latest = history[len(history)-1]
-		if opts.RequireEarlier && (revision == latest.RevisionID || revision == latest.VersionID) {
-			return nil, ErrNoEarlierWorkspaceVersion
-		}
-		if opts.RequireLatest && revision != latest.RevisionID {
-			return nil, ErrWorkspaceRevisionNotLatest
-		}
-	}
-	result, err := t.direct.service.ReadVersion(ctx, t.scope, rel, revision)
-	if err != nil || g.Revalidate(ctx) != nil || !g.TurnBarrier.ProjectWritesOpen() {
+	// Historical reads participate in the same admission and drain as
+	// direct file operations, even if the turn has hydrated a container.
+	if t.direct.failed.Load() || !t.direct.beginDirect() {
 		return nil, ErrWorkspaceUnavailable
 	}
-	// A sibling-only commit gives the same file another revision ID.
-	if opts.RequireEarlier && result.VersionID == latest.VersionID {
-		return nil, ErrNoEarlierWorkspaceVersion
-	}
-	if opts.RequireLatest {
-		// Use the same guarded overlay/container path as ordinary current reads.
-		// A DB-only check misses uncommitted edits after lazy hydration.
-		current, err := t.guard.ReadWorkingProjectFile(ctx, t.scope.SessionID, projectRoot+"/"+rel, sandbox.IMMaxProjectFileBytes)
-		if err != nil {
-			return nil, err
-		}
-		if result.VersionID != latest.VersionID || !bytes.Equal(result.Data, current) {
-			return nil, ErrWorkspaceRevisionNotLatest
-		}
+	defer t.direct.endDirect()
+	result, err := t.direct.service.ReadVersion(ctx, t.scope, rel, revision)
+	if err != nil || result.RevisionID != revision || t.direct.closed.Load() || t.direct.failed.Load() ||
+		g.Revalidate(ctx) != nil || !g.TurnBarrier.ProjectWritesOpen() || g.TurnBarrier.CheckLease(ctx) != nil {
+		return nil, ErrWorkspaceUnavailable
 	}
 	return result.Data, nil
 }

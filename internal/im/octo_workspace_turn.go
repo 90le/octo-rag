@@ -25,7 +25,7 @@ import (
 )
 
 type workspaceDeliveryTurn interface {
-	ReadWorkspaceDelivery(context.Context, string, string, appservice.WorkspaceDeliveryOptions) ([]byte, error)
+	ReadWorkspaceDelivery(context.Context, string, string) ([]byte, error)
 	VerifyWorkspaceDelivery(context.Context, string, string, string) error
 	BindWorkspaceDelivery(context.Context, string, string, string, int, types.MessageArtifact) error
 }

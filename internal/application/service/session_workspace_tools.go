@@ -568,7 +568,9 @@ func (r imProjectToolReader) ListSessionFiles(ctx context.Context, sid, dir stri
 		return nil, err
 	}
 	if !handled {
-		live, err := r.imGuardedSandbox.ListSessionFiles(ctx, sid, canonical)
+		// Only the unified project alias is a filtered view of the root.
+		// Explicit input/output listings and nested names keep their own scope.
+		live, err := r.listSessionFiles(ctx, sid, canonical, !d.legacy && dir == projectRoot)
 		if err != nil {
 			return nil, err
 		}

@@ -949,6 +949,10 @@ func (m *imGuardedSandbox) EnsureSessionDir(ctx context.Context, sid, p string) 
 }
 
 func (m *imGuardedSandbox) ListSessionFiles(ctx context.Context, sid, p string) ([]sandbox.RemoteDirEntry, error) {
+	return m.listSessionFiles(ctx, sid, p, false)
+}
+
+func (m *imGuardedSandbox) listSessionFiles(ctx context.Context, sid, p string, projectOnly bool) ([]sandbox.RemoteDirEntry, error) {
 	safe, id, done, err := m.guard(ctx, sid)
 	if err != nil {
 		return nil, err
@@ -957,7 +961,13 @@ func (m *imGuardedSandbox) ListSessionFiles(ctx context.Context, sid, p string) 
 	var items []sandbox.RemoteDirEntry
 	err = m.withAuthorizationWatch(safe, sid, id, false, func(runCtx context.Context) error {
 		var e error
-		items, e = m.backend.ListIMSessionFiles(runCtx, sid, p)
+		if lister, ok := m.backend.(interface {
+			ListIMProjectFiles(context.Context, string) ([]sandbox.RemoteDirEntry, error)
+		}); ok && projectOnly && p == sandbox.SessionWorkspaceRoot {
+			items, e = lister.ListIMProjectFiles(runCtx, sid)
+		} else {
+			items, e = m.backend.ListIMSessionFiles(runCtx, sid, p)
+		}
 		return e
 	})
 	if err != nil {

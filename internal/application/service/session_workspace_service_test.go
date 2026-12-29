@@ -1272,7 +1272,18 @@ func TestSessionWorkspaceWorkerDuringStartup(t *testing.T) {
 	require.Equal(t, digestOf("shell"), m.Files[0].SHA256)
 }
 
-type sessionListingBackend struct{ *sessionShellBackend }
+type sessionListingBackend struct {
+	*sessionShellBackend
+	projectLists int
+}
+
+func (b *sessionListingBackend) ListIMProjectFiles(context.Context, string) ([]sandbox.RemoteDirEntry, error) {
+	b.projectLists++
+	return []sandbox.RemoteDirEntry{
+		{Path: "/workspace/dir/report.md", Type: sandbox.RemoteEntryFile, Size: int64(len(b.body))},
+		{Path: "/workspace/other.txt", Type: sandbox.RemoteEntryFile, Size: int64(len(b.body))},
+	}, nil
+}
 
 func (b *sessionListingBackend) ListIMSessionFiles(_ context.Context, _, dir string) ([]sandbox.RemoteDirEntry, error) {
 	var entries []sandbox.RemoteDirEntry
@@ -1304,13 +1315,20 @@ func TestSessionWorkspaceRestorePathAndHybridListing(t *testing.T) {
 	_, err = s.WriteFile(ctx, scope, SessionWorkspaceWriteRequest{RelPath: name, Data: []byte("second")})
 	require.NoError(t, err)
 	ctx, turn, b, calls := openContinuityTurn(withIMSandboxFreshTurn(ctx, true), t, f, 1, name)
-	turn.guard.backend = &sessionListingBackend{&sessionShellBackend{b}}
+	backend := &sessionListingBackend{sessionShellBackend: &sessionShellBackend{b}}
+	turn.guard.backend = backend
 	reader := imProjectToolReader{turn.guard}
 	check := func(hybrid bool) {
 		t.Helper()
 		entries, err := reader.ListSessionFiles(ctx, a.session, projectRoot)
 		require.NoError(t, err)
 		require.Contains(t, entries, sandbox.RemoteDirEntry{Path: projectRoot + "/dir", Name: "dir", Type: sandbox.RemoteEntryDir})
+		if hybrid {
+			require.Len(t, entries, 2)
+			require.Equal(t, 1, backend.projectLists)
+		} else {
+			require.Zero(t, backend.projectLists)
+		}
 		entries, err = reader.ListSessionFiles(ctx, a.session, projectRoot+"/dir")
 		require.NoError(t, err)
 		require.Len(t, entries, 1)
@@ -1334,6 +1352,7 @@ func TestSessionWorkspaceRestorePathAndHybridListing(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, *calls)
 	check(true)
+	require.Equal(t, 1, backend.projectLists)
 	_, changed, err := turn.Finish(ctx)
 	require.NoError(t, err)
 	require.True(t, changed)
@@ -2020,10 +2039,10 @@ func TestSessionWorkspaceUnifiedHybrid(t *testing.T) {
 		require.True(t, out.Success, out.Error)
 		require.Equal(t, digestOf("two"), out.Data["sha256"])
 	}
-	old, err := second.ReadWorkspaceDelivery(ctx, "notes.md", m.RevisionID, WorkspaceDeliveryOptions{})
+	old, err := second.ReadWorkspaceDelivery(ctx, "notes.md", m.RevisionID)
 	require.NoError(t, err)
 	require.Equal(t, "one", string(old))
-	current, err := second.ReadWorkspaceDelivery(ctx, "notes.md", "", WorkspaceDeliveryOptions{})
+	current, err := second.ReadWorkspaceDelivery(ctx, "notes.md", "")
 	require.NoError(t, err)
 	require.Equal(t, "two", string(current))
 	require.Zero(t, b.starts.Load())
@@ -2073,7 +2092,7 @@ func TestSessionWorkspaceUnifiedLimits(t *testing.T) {
 	require.Contains(t, out.Output, "20 MiB")
 	_, err = turn.guard.ReadWorkingProjectFile(ctx, a.session, "/workspace/large.md", 8<<20)
 	require.Error(t, err)
-	delivery, err := turn.ReadWorkspaceDelivery(ctx, "large.md", "", WorkspaceDeliveryOptions{})
+	delivery, err := turn.ReadWorkspaceDelivery(ctx, "large.md", "")
 	require.NoError(t, err)
 	require.Len(t, delivery, 21<<20)
 	m, changed, err := turn.Finish(ctx)
@@ -2094,15 +2113,15 @@ func TestSessionWorkspaceUnifiedDeliveryRevoked(t *testing.T) {
 	require.NoError(t, err)
 	ctx, turn, _, _ := openContinuityTurn(withIMSandboxFreshTurn(a.ctx, true), t, f, 1, "note.md")
 	defer func() { _ = turn.Abort(ctx) }()
-	_, err = turn.ReadWorkspaceDelivery(ctx, "note.md", m.RevisionID, WorkspaceDeliveryOptions{})
+	_, err = turn.ReadWorkspaceDelivery(ctx, "note.md", m.RevisionID)
 	require.NoError(t, err)
 	for _, revision := range []string{"", m.RevisionID} {
-		_, err = turn.ReadWorkspaceDelivery(types.WithIMKnowledgeScope(ctx, []string{"other"}), "note.md", revision, WorkspaceDeliveryOptions{})
+		_, err = turn.ReadWorkspaceDelivery(types.WithIMKnowledgeScope(ctx, []string{"other"}), "note.md", revision)
 		require.Error(t, err)
 	}
 	require.NoError(t, f.db.Exec("UPDATE knowledges SET enable_status='disabled' WHERE id='doc'").Error)
 	for _, revision := range []string{"", m.RevisionID} {
-		_, err = turn.ReadWorkspaceDelivery(ctx, "note.md", revision, WorkspaceDeliveryOptions{})
+		_, err = turn.ReadWorkspaceDelivery(ctx, "note.md", revision)
 		require.Error(t, err)
 	}
 }
@@ -2120,7 +2139,7 @@ func TestSessionWorkspaceHistoricalReceipt(t *testing.T) {
 	require.NoError(t, err)
 	ctx, next, _, _ := openContinuityTurn(parent, t, f, 2, "notes.md")
 	require.NoError(t, next.guard.WriteWorkingProjectFile(ctx, a.session, "/workspace/notes.md", []byte("new"), digestOf("old")))
-	data, err := next.ReadWorkspaceDelivery(ctx, "notes.md", v1.RevisionID, WorkspaceDeliveryOptions{})
+	data, err := next.ReadWorkspaceDelivery(ctx, "notes.md", v1.RevisionID)
 	require.NoError(t, err)
 	require.Equal(t, "old", string(data))
 	v2, _, err := next.Finish(ctx)
@@ -2347,7 +2366,7 @@ func TestSessionWorkspaceListSandboxVersions(t *testing.T) {
 	require.Len(t, page.Versions, 2)
 	require.Equal(t, second, page.Versions[0].RevisionID)
 	require.Equal(t, first, page.Versions[1].RevisionID)
-	data, err := turn.ReadWorkspaceDelivery(ctx, "notes.md", page.Versions[1].RevisionID, WorkspaceDeliveryOptions{})
+	data, err := turn.ReadWorkspaceDelivery(ctx, "notes.md", page.Versions[1].RevisionID)
 	require.NoError(t, err)
 	require.Equal(t, "v1", string(data))
 	out, err = list.Execute(ctx, []byte(`{"path":"project/notes.md","include_versions":true,"max_entries":1}`))
@@ -2426,42 +2445,6 @@ func TestSessionWorkspaceBatchHistoricalVerification(t *testing.T) {
 	require.Error(t, verify())
 }
 
-func TestSessionWorkspaceEarlierVersionRequiresDistinctContent(t *testing.T) {
-	f := newIMWorkspaceTestFixture(t)
-	a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
-	service, scope, err := OpenSessionWorkspace(a.ctx, f.db, f.files, nil)
-	require.NoError(t, err)
-	commit := func(name, data string) string {
-		v, err := service.WriteFile(a.ctx, scope, SessionWorkspaceWriteRequest{RelPath: name, Data: []byte(data)})
-		require.NoError(t, err)
-		return v.RevisionID
-	}
-	v1 := commit("notes.md", "v1")
-	parent := withIMSandboxFreshTurn(a.ctx, true)
-	ctx, turn, _, _ := openContinuityTurn(parent, t, f, 1, "notes.md")
-	data, err := turn.ReadWorkspaceDelivery(ctx, "notes.md", v1, WorkspaceDeliveryOptions{RequireEarlier: true})
-	require.ErrorIs(t, err, ErrNoEarlierWorkspaceVersion)
-	require.Empty(t, data)
-	require.NoError(t, turn.Abort(ctx))
-	v2 := commit("notes.md", "v2")
-	sibling := commit("other.md", "other")
-	ctx, turn, _, _ = openContinuityTurn(parent, t, f, 2, "notes.md")
-	defer func() { _ = turn.Abort(ctx) }()
-	latest, ok := projectFile(turn.base, "notes.md")
-	require.True(t, ok)
-	for _, id := range []string{"", v2, latest.VersionID, sibling} {
-		data, err = turn.ReadWorkspaceDelivery(ctx, "notes.md", id, WorkspaceDeliveryOptions{RequireEarlier: true})
-		require.ErrorIs(t, err, ErrNoEarlierWorkspaceVersion)
-		require.Empty(t, data)
-	}
-	data, err = turn.ReadWorkspaceDelivery(ctx, "notes.md", v1, WorkspaceDeliveryOptions{RequireEarlier: true})
-	require.NoError(t, err)
-	require.Equal(t, "v1", string(data))
-	data, err = turn.ReadWorkspaceDelivery(ctx, "notes.md", v2, WorkspaceDeliveryOptions{})
-	require.NoError(t, err)
-	require.Equal(t, "v2", string(data))
-}
-
 type workDirBackend struct {
 	*projectTurnTestContainer
 	dirs []string
@@ -2530,7 +2513,7 @@ func TestIMProjectShellWorkingDirectory(t *testing.T) {
 	}
 }
 
-func TestSessionWorkspaceExplicitLatest(t *testing.T) {
+func TestSessionWorkspaceDeliveryReadsExactRevision(t *testing.T) {
 	f := newIMWorkspaceTestFixture(t)
 	a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
 	service, scope, err := OpenSessionWorkspace(a.ctx, f.db, f.files, nil)
@@ -2545,26 +2528,33 @@ func TestSessionWorkspaceExplicitLatest(t *testing.T) {
 	defer func() { _ = turn.Abort(ctx) }()
 	check := func(rev, want string) {
 		t.Helper()
-		data, err := turn.ReadWorkspaceDelivery(ctx, "report.md", rev, WorkspaceDeliveryOptions{RequireLatest: true})
+		data, err := turn.ReadWorkspaceDelivery(ctx, "report.md", rev)
 		if want == "" {
-			require.ErrorIs(t, err, ErrWorkspaceRevisionNotLatest)
+			require.Error(t, err)
 			require.Empty(t, data)
 			return
 		}
 		require.NoError(t, err)
 		require.Equal(t, want, string(data))
 	}
-	check(v1, "")
+	check("missing-revision", "")
+	check(v1, "first")
 	check(v2, "second")
 	check("", "second")
 	require.NoError(t, turn.guard.WriteWorkingProjectFile(ctx, a.session, "/workspace/report.md", []byte("pending"), digestOf("second")))
-	check(v2, "")
+	check(v2, "second")
+	check(v1, "first")
+	check("missing-revision", "")
 	check("", "pending")
 	require.Zero(t, b.starts.Load())
 	_, _, done, err := turn.guard.guardKind(ctx, a.session, imGuardProjectWrite)
 	require.NoError(t, err)
 	done()
 	b.body = "shell"
-	check(v2, "")
+	check(v2, "second")
+	check(v1, "first")
+	check("missing-revision", "")
 	check("", "shell")
+	require.NoError(t, turn.Abort(ctx))
+	check(v1, "")
 }
