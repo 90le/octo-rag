@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 )
@@ -572,6 +573,13 @@ func (m *imGuardedSandbox) guardKind(
 	if err != nil {
 		return nil, "", nil, err
 	}
+	if starter {
+		defer func() {
+			if !containerAttempt {
+				grant.TurnBarrier.CancelProjectAdmission()
+			}
+		}()
+	}
 	frozenProjectID := ""
 	boundProjectID := ""
 	projectBound := false
@@ -611,6 +619,12 @@ func (m *imGuardedSandbox) guardKind(
 			sandbox.WithIMExpectedSandbox(ctx, sessionID, boundProjectID),
 		)
 	}
+	if err = ctx.Err(); err != nil {
+		return nil, "", nil, err
+	}
+	if overlay != nil && overlay.failed.Load() {
+		return nil, "", nil, types.ErrIMSandboxDenied
+	}
 	containerAttempt = projectActive && kind != imGuardProjectRead
 	sandboxID, err := m.backend.EnsureIMSession(lookupCtx, sessionID, create)
 	if err != nil {
@@ -625,6 +639,9 @@ func (m *imGuardedSandbox) guardKind(
 	safeBase := ctx
 	if kind != imGuardGeneral || projectActive {
 		safeBase = sandbox.WithIMRequireRunning(ctx)
+	}
+	if overlay != nil && overlay.legacy {
+		safeBase = sandbox.WithLegacyIMProject(safeBase, grant.TurnBarrier)
 	}
 	safe := sandbox.WithIMExpectedSandbox(safeBase, sessionID, sandboxID)
 	stop := func(context.Context) error { return m.backend.StopIMSession(safe, sessionID, sandboxID) }
@@ -764,6 +781,43 @@ func (m *imGuardedSandbox) withAuthorizationWatch(
 	return err
 }
 
+// The generic shell tool cleans work_dir before dispatch. Check the raw
+// components on unified turns before that normalization can erase "..".
+type imProjectShellTool struct{ *tools.ShellExecTool }
+
+func (t imProjectShellTool) Execute(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
+	var input struct {
+		WorkDir string `json:"work_dir"`
+	}
+	if json.Unmarshal(args, &input) == nil && invalidIMWorkDir(input.WorkDir) {
+		return &types.ToolResult{Error: "Invalid IM work_dir: use a directory without parent traversal."}, nil
+	}
+	return t.ShellExecTool.Execute(ctx, args)
+}
+
+func invalidIMWorkDir(dir string) bool {
+	return strings.Contains("/"+strings.TrimSpace(dir)+"/", "/../") || strings.ContainsAny(dir, "\\\x00")
+}
+
+// A unified working copy has one fixed alias pointing back to its root. Map
+// only that component, without following links or changing bootstrap rules.
+func imShellWorkDir(ctx context.Context, dir string) (string, error) {
+	if d := sessionFiles(ctx); d == nil || d.legacy || dir == "" {
+		return dir, nil
+	}
+	if invalidIMWorkDir(dir) {
+		return "", sandbox.ErrIMProjectInvalid
+	}
+	clean := path.Clean(strings.TrimSpace(dir))
+	if clean == sandbox.SessionProjectRoot {
+		return sandbox.SessionWorkspaceRoot, nil
+	}
+	if suffix, ok := strings.CutPrefix(clean, sandbox.SessionProjectRoot+"/"); ok {
+		return sandbox.SessionWorkspaceRoot + "/" + suffix, nil
+	}
+	return dir, nil
+}
+
 func (m *imGuardedSandbox) execWatched(
 	ctx context.Context,
 	sid,
@@ -809,6 +863,10 @@ func (m *imGuardedSandbox) ExecShellCommand(
 	if !ok || !grant.AllowShell {
 		return nil, types.ErrIMSandboxDenied
 	}
+	workDir, err := imShellWorkDir(ctx, workDir)
+	if err != nil {
+		return nil, err
+	}
 	safe, id, done, err := m.guard(ctx, sid)
 	if err != nil {
 		return nil, err
@@ -829,6 +887,10 @@ func (m *imGuardedSandbox) ExecApprovedSkill(
 	grant, ok := types.IMSandboxGrantFromContext(ctx)
 	if !ok || !grant.AllowSkills {
 		return nil, types.ErrIMSandboxDenied
+	}
+	workDir, err := imShellWorkDir(ctx, workDir)
+	if err != nil {
+		return nil, err
 	}
 	safe, id, done, err := m.guard(ctx, sid)
 	if err != nil {
@@ -887,6 +949,10 @@ func (m *imGuardedSandbox) EnsureSessionDir(ctx context.Context, sid, p string) 
 }
 
 func (m *imGuardedSandbox) ListSessionFiles(ctx context.Context, sid, p string) ([]sandbox.RemoteDirEntry, error) {
+	return m.listSessionFiles(ctx, sid, p, false)
+}
+
+func (m *imGuardedSandbox) listSessionFiles(ctx context.Context, sid, p string, projectOnly bool) ([]sandbox.RemoteDirEntry, error) {
 	safe, id, done, err := m.guard(ctx, sid)
 	if err != nil {
 		return nil, err
@@ -895,7 +961,13 @@ func (m *imGuardedSandbox) ListSessionFiles(ctx context.Context, sid, p string) 
 	var items []sandbox.RemoteDirEntry
 	err = m.withAuthorizationWatch(safe, sid, id, false, func(runCtx context.Context) error {
 		var e error
-		items, e = m.backend.ListIMSessionFiles(runCtx, sid, p)
+		if lister, ok := m.backend.(interface {
+			ListIMProjectFiles(context.Context, string) ([]sandbox.RemoteDirEntry, error)
+		}); ok && projectOnly && p == sandbox.SessionWorkspaceRoot {
+			items, e = lister.ListIMProjectFiles(runCtx, sid)
+		} else {
+			items, e = m.backend.ListIMSessionFiles(runCtx, sid, p)
+		}
 		return e
 	})
 	if err != nil {
@@ -925,11 +997,11 @@ func (m *imGuardedSandbox) StatSessionFile(ctx context.Context, sid, p string) (
 	return item, nil
 }
 
-const imMaxSandboxReadFileBytes int64 = 4 << 20
+const imMaxSandboxReadFileBytes int64 = 8 << 20
 
 // ReadSessionFile serves tools. Approved packages use separate digest checks.
 // Images (e.g. visual QA sheets and generated charts) routinely exceed the 256 KiB
-// shell stdout cap, so read_file permits up to 4 MiB while shell output stays 256 KiB.
+// shell stdout cap, so read_file permits up to 8 MiB while shell output stays 256 KiB.
 func (m *imGuardedSandbox) ReadSessionFile(ctx context.Context, sid, p string) ([]byte, error) {
 	return m.readSessionFileBounded(ctx, sid, p, imMaxSandboxReadFileBytes, false)
 }
@@ -951,7 +1023,11 @@ func (m *imGuardedSandbox) readSessionFileBounded(
 	maxBytes int64,
 	outputOnly bool,
 ) ([]byte, error) {
-	if maxBytes <= 0 || maxBytes > imMaxFileDeliveryBytes || len(p) > 4096 || strings.ContainsAny(p, "\\\x00") {
+	limit := imMaxFileDeliveryBytes
+	if outputOnly && sessionFiles(ctx) != nil {
+		limit = sandbox.IMMaxProjectFileBytes
+	}
+	if maxBytes <= 0 || maxBytes > limit || len(p) > 4096 || strings.ContainsAny(p, "\\\x00") {
 		return nil, errors.New("octo sandbox: invalid bounded file read")
 	}
 	if outputOnly && (!path.IsAbs(p) || path.Clean(p) != p || !strings.HasPrefix(p, sandbox.SessionOutputRoot+"/")) {

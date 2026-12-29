@@ -519,7 +519,13 @@ func (s *agentService) CreateAgentEngine(
 	}
 	toolRegistry.BindSession(sandboxSessionID)
 	if !blocked {
-		engine.SetWorkspaceLayout(s.lookupSessionWorkspaceLayout(ctx, sandboxSessionID, config))
+		layout := s.lookupSessionWorkspaceLayout(ctx, sandboxSessionID, config)
+		// Pass the persistence hint to the prompt only. Shell cwd, tool paths
+		// and filesystem access rules retain their actual session roots.
+		if sandbox.LegacyIMProject(ctx) {
+			layout.Hint = sandbox.SessionProjectRoot
+		}
+		engine.SetWorkspaceLayout(layout)
 	}
 	if !blocked && !types.HasIMKnowledgeScope(ctx) {
 	}
@@ -610,11 +616,12 @@ func (s *agentService) registerSandboxFileTools(
 				types.AgentRoundMaxCompletionTokensFor(config.MaxCompletionTokens, config.SandboxConfigID),
 			).WithHostApprovals(hostApprovals)
 			if scoped && grant.AllowProject && ctx.Value(activeIMProjectKey{}) == grant.TurnBarrier {
-				if grant.AllowFileDelivery && (grant.AllowShell || grant.AllowSkills) {
-					writer.WithProjectGuidance(agent.IMProjectGuidance)
-				} else {
-					writer.WithProjectGuidance(agent.IMProjectWorkingGuidance + " Sandbox outputs are not collected this turn.")
+				collect := grant.AllowFileDelivery && (grant.AllowShell || grant.AllowSkills)
+				guidance := agent.IMWorkspaceGuidance(sandbox.LegacyIMProject(ctx), collect)
+				if !collect {
+					guidance += " Sandbox outputs are not collected this turn."
 				}
+				writer.WithProjectGuidance(guidance)
 			}
 			toolRegistry.RegisterTool(writer)
 			toolRegistry.RegisterTool(tools.NewEditSandboxFileTool(store).WithHostApprovals(hostApprovals))
@@ -891,7 +898,9 @@ func (s *agentService) initializeSkillsManager(
 	// by registerSandboxShellIfAllowed, not here.
 	shellEnabled := false
 	if tool, err := toolRegistry.GetTool(tools.ToolShellExec); err == nil {
-		if shell, ok := tool.(*tools.ShellExecTool); ok {
+		if shell, ok := tool.(interface {
+			WithSkillEnvironment(*skills.Manager) *tools.ShellExecTool
+		}); ok {
 			if !types.HasIMKnowledgeScope(ctx) || config.SkillsEnabled {
 				shell.WithSkillEnvironment(skillsManager)
 			}
@@ -1212,7 +1221,7 @@ func (s *agentService) registerSandboxShellTool(
 	if executor := sessionSandboxShellExecutor(sandboxMgr); executor != nil {
 		if types.HasIMKnowledgeScope(ctx) {
 			// The synthetic system user is not a native IM credential owner.
-			toolRegistry.RegisterTool(tools.NewShellExecTool(executor, nil).WithSkillAuthorizer(
+			shell := tools.NewShellExecTool(executor, nil).WithSkillAuthorizer(
 				func(callCtx context.Context, name string) error {
 					sid, ok := types.SessionIDFromContext(callCtx)
 					if !ok || sid == "" {
@@ -1220,7 +1229,12 @@ func (s *agentService) registerSandboxShellTool(
 					}
 					return s.authorizeIMSkill(callCtx, sid, config, name)
 				},
-			))
+			)
+			if d := sessionFiles(ctx); d != nil && !d.legacy {
+				toolRegistry.RegisterTool(imProjectShellTool{shell})
+			} else {
+				toolRegistry.RegisterTool(shell)
+			}
 		} else {
 			resolver := s.userEnvResolver(ctx, config)
 			shell := tools.NewShellExecTool(executor, resolver).

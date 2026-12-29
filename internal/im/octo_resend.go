@@ -141,7 +141,14 @@ func (b *octoExecutionBinding) commitOutputs(ctx context.Context, msg *types.Mes
 func (b *octoExecutionBinding) commitOutputBatch(
 	ctx context.Context, msg *types.Message, files types.MessageArtifacts, uncertain, stage bool, prior int,
 ) error {
-	if prior < 0 || prior >= len(files) || (prior > 0 && !stage) {
+	return b.commitOutputBatchWithRows(ctx, msg, files, uncertain, stage, prior, nil)
+}
+
+// afterRows runs within the transaction that publishes the staged pointer.
+func (b *octoExecutionBinding) commitOutputBatchWithRows(
+	ctx context.Context, msg *types.Message, files types.MessageArtifacts, uncertain, stage bool, prior int, afterRows func(*gorm.DB) error,
+) error {
+	if prior < 0 || prior >= len(files) || ((prior > 0 || afterRows != nil) && !stage) {
 		return ErrScopeDenied
 	}
 	if b == nil || b.service == nil {
@@ -351,6 +358,11 @@ func (b *octoExecutionBinding) commitOutputBatch(
 			}
 			if err := stageOutputRows(tx, msg, files, prior); err != nil {
 				return err
+			}
+			if afterRows != nil {
+				if err := afterRows(tx); err != nil {
+					return err
+				}
 			}
 		}
 		raw, err := json.Marshal(list)

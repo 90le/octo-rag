@@ -445,3 +445,27 @@ func mustWriteSandboxArgs(path, content string) json.RawMessage {
 	}
 	return raw
 }
+
+func TestSandboxWriteTailPreviewBounded(t *testing.T) {
+	content := strings.Repeat("\n", 2<<20) + "tail\n"
+	var tail string
+	result := testing.Benchmark(func(b *testing.B) {
+		for b.Loop() {
+			tail = sandboxFileTailPreview(content)
+		}
+	})
+	require.Equal(t, "\ntail", tail)
+	require.Less(t, result.AllocedBytesPerOp(), int64(512))
+	t.Logf("newline-heavy preview: %d bytes/op", result.AllocedBytesPerOp())
+	require.Empty(t, sandboxFileTailPreview("\r\n\n"))
+	require.Equal(t, "two\r\nthree", sandboxFileTailPreview("one\r\ntwo\r\nthree\r\n"))
+	require.Equal(t, "..."+strings.Repeat("x", 197), sandboxFileTailPreview(strings.Repeat("x", 5000)))
+}
+
+func TestFileMutationProjectAliasOnlyAtRoot(t *testing.T) {
+	sink := &projectToolFile{persistentIM: true}
+	const want = "/workspace/docs/workspace/project/a.md"
+	require.Equal(t, want, mutationPath(t.Context(), sink, want))
+	require.Equal(t, want, mutationPath(t.Context(), sink, "/workspace/project/docs/workspace/project/a.md"))
+	require.NotEqual(t, want, mutationPath(t.Context(), sink, "/workspace/docs/workspace/a.md"))
+}

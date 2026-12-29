@@ -388,3 +388,42 @@ func mustEditSandboxArgs(path, oldString, newString string, replaceAll bool) jso
 	}
 	return raw
 }
+
+func TestEditSandboxFileStreamingBounds(t *testing.T) {
+	const matches = 200000
+	input := strings.Repeat("a", matches)
+	edits := []SandboxEdit{{OldString: "a", NewString: "bb", ReplaceAll: true}}
+	var output string
+	var count int
+	var err error
+	allocations := testing.AllocsPerRun(3, func() { output, count, err = applySandboxEdits(input, edits, 2*matches) })
+	require.NoError(t, err)
+	require.Equal(t, matches, count)
+	require.Equal(t, strings.Repeat("bb", matches), output)
+	require.LessOrEqual(t, allocations, float64(2))
+	edits[0].NewString = strings.Repeat("b", 128)
+	rejected := testing.Benchmark(func(b *testing.B) {
+		for b.Loop() {
+			output, count, err = applySandboxEdits(input, edits, matches)
+		}
+	})
+	require.ErrorContains(t, err, "result too large")
+	require.Empty(t, output)
+	require.Zero(t, count)
+	require.Less(t, rejected.AllocedBytesPerOp(), int64(4096))
+	t.Logf("200000 matches: %.0f allocations on success; oversized rejection %d bytes/op", allocations, rejected.AllocedBytesPerOp())
+	_, _, err = applySandboxEdits("abc", []SandboxEdit{{OldString: "b", NewString: "xx"}}, 3)
+	require.ErrorContains(t, err, "result too large")
+}
+
+func TestEditSandboxFileBatchBounds(t *testing.T) {
+	edits := []SandboxEdit{{OldString: "a", NewString: "bb", ReplaceAll: true}, {OldString: "z", NewString: ""}}
+	_, _, err := applySandboxEdits(strings.Repeat("a", maxMultiEditMatches)+"z", edits, 1<<20)
+	require.ErrorContains(t, err, "single replace_all")
+	_, _, err = applySandboxEdits("aaaz", edits, 5)
+	require.ErrorContains(t, err, "result too large")
+	updated, n, err := applySandboxEdits("aaaz", edits, 6)
+	require.NoError(t, err)
+	require.Equal(t, "bbbbbb", updated)
+	require.Equal(t, 4, n)
+}

@@ -74,9 +74,7 @@ func (s *WorkspaceManifestStore) permit(ctx context.Context, tx *gorm.DB, scope 
 // All mutations serialize on the scope row. SQLite starts a write transaction
 // with a no-op update before reading the head, PostgreSQL uses FOR UPDATE.
 func (s *WorkspaceManifestStore) within(ctx context.Context, scope WorkspaceScope, action string, fn func(*gorm.DB, workspaceHead) error) (result error) {
-	tenant, _ := types.SessionTenantIDFromContext(ctx)
-	session, _ := types.SessionIDFromContext(ctx)
-	if s == nil || s.db == nil || s.files == nil || s.authorize == nil || tenant != scope.TenantID || session != scope.SessionID || !scope.valid() {
+	if s == nil || s.db == nil {
 		return ErrWorkspaceUnavailable
 	}
 	if s.audit {
@@ -86,53 +84,64 @@ func (s *WorkspaceManifestStore) within(ctx context.Context, scope WorkspaceScop
 			}
 		}()
 	}
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return s.withinTx(ctx, tx, scope, action, fn)
+	})
+}
+
+// withinTx shares the caller's transaction, including scope locks, live
+// policy checks and the success audit. It never opens another connection.
+func (s *WorkspaceManifestStore) withinTx(ctx context.Context, tx *gorm.DB, scope WorkspaceScope, action string, fn func(*gorm.DB, workspaceHead) error) error {
+	tenant, _ := types.SessionTenantIDFromContext(ctx)
+	session, _ := types.SessionIDFromContext(ctx)
+	if s == nil || s.db == nil || s.files == nil || s.authorize == nil || tenant != scope.TenantID || session != scope.SessionID || !scope.valid() {
+		return ErrWorkspaceUnavailable
+	}
 	identity, _ := json.Marshal(scope)
 	key := workspaceDigest(identity)
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// Start SQLite writes before authorization reads so concurrent writers
-		// wait instead of trying to upgrade an obsolete WAL snapshot. Audited
-		// reads also insert an audit row, so they must begin as writers too.
-		writesRow := (action != "read" && action != "prepare") || (s.audit && action != "prepare")
-		if writesRow && tx.Name() == "sqlite" {
-			if err := tx.Model(&workspaceHead{}).Where("scope_key = ?", key).UpdateColumn("sequence_no", gorm.Expr("sequence_no")).Error; err != nil {
-				return err
-			}
-		}
-		gate := action
-		if action == "prepare" || action == "reserve" {
-			gate = "read"
-		}
-		if _, err := s.permit(ctx, tx, scope, gate, nil); err != nil {
+	// Start SQLite writes before authorization reads so concurrent writers
+	// wait instead of trying to upgrade an obsolete WAL snapshot. Audited
+	// reads also insert an audit row, so they must begin as writers too.
+	writesRow := (action != "read" && action != "prepare") || (s.audit && action != "prepare")
+	if writesRow && tx.Name() == "sqlite" {
+		if err := tx.Model(&workspaceHead{}).Where("scope_key = ?", key).UpdateColumn("sequence_no", gorm.Expr("sequence_no")).Error; err != nil {
 			return err
 		}
-		if action == "commit" || action == "reserve" {
-			h := workspaceHead{ScopeKey: key, TenantID: tenant, IdentityJSON: string(identity)}
-			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&h).Error; err != nil {
-				return err
-			}
-		}
-		lookup := tx.Where("scope_key = ? AND tenant_id = ?", key, tenant)
-		if action != "read" && action != "prepare" {
-			lookup = lookup.Clauses(clause.Locking{Strength: "UPDATE"})
-		}
-		var h workspaceHead
-		lookupErr := lookup.Take(&h).Error
-		if action == "prepare" && errors.Is(lookupErr, gorm.ErrRecordNotFound) {
-			return fn(tx, workspaceHead{ScopeKey: key, TenantID: tenant, IdentityJSON: string(identity)})
-		}
-		if lookupErr != nil || h.IdentityJSON != string(identity) {
-			return ErrWorkspaceUnavailable
-		}
-		if err := fn(tx, h); err != nil {
+	}
+	gate := action
+	if action == "prepare" || action == "reserve" {
+		gate = "read"
+	}
+	if _, err := s.permit(ctx, tx, scope, gate, nil); err != nil {
+		return err
+	}
+	if action == "commit" || action == "reserve" {
+		h := workspaceHead{ScopeKey: key, TenantID: tenant, IdentityJSON: string(identity)}
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&h).Error; err != nil {
 			return err
 		}
-		if s.audit && action != "prepare" {
-			if err := workspaceAudit(tx, scope, action, types.AuditOutcomeSuccess); err != nil {
-				return fmt.Errorf("%w: workspace audit: %w", ErrWorkspaceUnavailable, err)
-			}
+	}
+	lookup := tx.Where("scope_key = ? AND tenant_id = ?", key, tenant)
+	if action != "read" && action != "prepare" {
+		lookup = lookup.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	var h workspaceHead
+	lookupErr := lookup.Take(&h).Error
+	if action == "prepare" && errors.Is(lookupErr, gorm.ErrRecordNotFound) {
+		return fn(tx, workspaceHead{ScopeKey: key, TenantID: tenant, IdentityJSON: string(identity)})
+	}
+	if lookupErr != nil || h.IdentityJSON != string(identity) {
+		return ErrWorkspaceUnavailable
+	}
+	if err := fn(tx, h); err != nil {
+		return err
+	}
+	if s.audit && action != "prepare" {
+		if err := workspaceAudit(tx, scope, action, types.AuditOutcomeSuccess); err != nil {
+			return fmt.Errorf("%w: workspace audit: %w", ErrWorkspaceUnavailable, err)
 		}
-		return nil
-	})
+	}
+	return nil
 }
 
 // verifyObjects checks catalog metadata only, never provider I/O. Lock order
@@ -201,30 +210,85 @@ func (row workspaceRevision) decode(scope WorkspaceScope) (WorkspaceManifest, er
 }
 
 func (s *WorkspaceManifestStore) load(ctx context.Context, tx *gorm.DB, scope WorkspaceScope, h workspaceHead, id, action string, inventory ...map[string]workspaceObject) (*WorkspaceManifest, error) {
+	return s.loadMember(ctx, tx, scope, h, id, action, "", inventory...)
+}
+
+// authorizedManifest validates revision metadata and all source permissions.
+// Reading or binding bytes also requires the member checks in loadMember.
+func (s *WorkspaceManifestStore) authorizedManifest(ctx context.Context, tx *gorm.DB, scope WorkspaceScope, h workspaceHead, id, action string) (WorkspaceManifest, error) {
 	var row workspaceRevision
 	if id == "" || tx.Where("scope_key = ? AND id = ? AND retired_at IS NULL", h.ScopeKey, id).Take(&row).Error != nil {
-		return nil, ErrWorkspaceUnavailable
+		return WorkspaceManifest{}, ErrWorkspaceUnavailable
 	}
 	m, err := row.decode(scope)
 	if err != nil {
-		return nil, err
+		return WorkspaceManifest{}, err
 	}
 	if _, err := s.permit(ctx, tx, scope, action, &m); err != nil {
+		return WorkspaceManifest{}, err
+	}
+	return m, nil
+}
+
+// An empty selection verifies the whole revision. Delivery links identify
+// historical members by digest, while file tools address one path.
+type workspaceReadSelection struct {
+	path    string
+	digests map[string]bool
+}
+
+// loadMember keeps policy and source checks on the entire decoded revision.
+// Only the requested file needs a physical object, binding and claim lookup.
+func (s *WorkspaceManifestStore) loadMember(ctx context.Context, tx *gorm.DB, scope WorkspaceScope, h workspaceHead, id, action, member string, inventory ...map[string]workspaceObject) (*WorkspaceManifest, error) {
+	return s.loadSelected(ctx, tx, scope, h, id, action, workspaceReadSelection{path: member}, inventory...)
+}
+
+func (s *WorkspaceManifestStore) loadSelected(ctx context.Context, tx *gorm.DB, scope WorkspaceScope, h workspaceHead, id, action string, selection workspaceReadSelection, inventory ...map[string]workspaceObject) (*WorkspaceManifest, error) {
+	m, err := s.authorizedManifest(ctx, tx, scope, h, id, action)
+	if err != nil {
 		return nil, err
 	}
-	ids, err := s.verifyObjects(ctx, tx, scope, &m, false)
+	checked := m
+	claimsQuery := tx.Where("scope_key = ? AND revision_id = ?", h.ScopeKey, id)
+	if selection.path != "" {
+		f, ok := projectFile(&m, selection.path)
+		if action != "read" || !ok {
+			return nil, ErrWorkspaceUnavailable
+		}
+		checked.Files = []WorkspaceFile{f}
+		claimsQuery = claimsQuery.Where("file_id = ?", f.FileID)
+	} else if selection.digests != nil {
+		if action != "read" || len(selection.digests) == 0 {
+			return nil, ErrWorkspaceUnavailable
+		}
+		checked.Files = nil
+		var ids []string
+		matched := make(map[string]bool, len(selection.digests))
+		for _, f := range m.Files {
+			if selection.digests[f.SHA256] {
+				matched[f.SHA256] = true
+				checked.Files = append(checked.Files, f)
+				ids = append(ids, f.FileID)
+			}
+		}
+		if len(matched) != len(selection.digests) {
+			return nil, ErrWorkspaceUnavailable
+		}
+		claimsQuery = claimsQuery.Where("file_id IN ?", ids)
+	}
+	ids, err := s.verifyObjects(ctx, tx, scope, &checked, false)
 	if err != nil {
 		return nil, err
 	}
 	var claims []workspaceClaim
-	if err = tx.Where("scope_key = ? AND revision_id = ?", h.ScopeKey, id).Find(&claims).Error; err != nil || len(claims) != len(m.Files) {
+	if err = claimsQuery.Find(&claims).Error; err != nil || len(claims) != len(checked.Files) {
 		return nil, ErrWorkspaceUnavailable
 	}
 	byFile := map[string]workspaceClaim{}
 	for _, c := range claims {
 		byFile[c.FileID] = c
 	}
-	for _, f := range m.Files {
+	for _, f := range checked.Files {
 		c := byFile[f.FileID]
 		if c.VersionID != f.VersionID || c.ResourceID != ids[f.Resource].ID || c.LocationHash != ids[f.Resource].LocationHash || c.ByteSize != f.Size {
 			return nil, ErrWorkspaceUnavailable
@@ -242,6 +306,14 @@ func (s *WorkspaceManifestStore) load(ctx context.Context, tx *gorm.DB, scope Wo
 // Read validates both the durable manifest and its object inventory. A blank
 // revision selects the current head. It never falls back from a missing version.
 func (s *WorkspaceManifestStore) Read(ctx context.Context, scope WorkspaceScope, id string) (*WorkspaceManifest, error) {
+	return s.readVerified(ctx, scope, id, "")
+}
+
+func (s *WorkspaceManifestStore) readVerified(ctx context.Context, scope WorkspaceScope, id, member string) (*WorkspaceManifest, error) {
+	return s.readSelected(ctx, scope, id, workspaceReadSelection{path: member})
+}
+
+func (s *WorkspaceManifestStore) readSelected(ctx context.Context, scope WorkspaceScope, id string, selection workspaceReadSelection) (*WorkspaceManifest, error) {
 	var result *WorkspaceManifest
 	load := func(objects map[string]workspaceObject) error {
 		return s.within(ctx, scope, "read", func(tx *gorm.DB, h workspaceHead) error {
@@ -249,7 +321,7 @@ func (s *WorkspaceManifestStore) Read(ctx context.Context, scope WorkspaceScope,
 				id = h.CurrentID
 			}
 			var err error
-			result, err = s.load(ctx, tx, scope, h, id, "read", objects)
+			result, err = s.loadSelected(ctx, tx, scope, h, id, "read", selection, objects)
 			return err
 		})
 	}

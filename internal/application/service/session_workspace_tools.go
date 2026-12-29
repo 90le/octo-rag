@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/sandbox"
+	"github.com/Tencent/WeKnora/internal/sandbox/workspace"
 	"github.com/Tencent/WeKnora/internal/types"
 	"gorm.io/gorm"
 )
@@ -46,6 +47,7 @@ type SessionWorkspaceFileStore struct {
 	service  *SessionWorkspaceService
 	staged   map[string]stagedDirectFile
 	hydrated bool
+	legacy   bool
 	failed   atomic.Bool
 	closed   atomic.Bool
 	// Admission and drain never wait on the tree lock or on backend I/O.
@@ -59,10 +61,35 @@ func sessionFiles(ctx context.Context) *SessionWorkspaceFileStore {
 	return d
 }
 
+func hasLegacyReservedProjectPath(m *WorkspaceManifest) bool {
+	return m != nil && slices.ContainsFunc(m.Files, func(f WorkspaceFile) bool { return workspace.LegacyProjectPrefix(f.Path) })
+}
+
+// Grandfather only actual base members. Never allow new reserved paths
+// through the alias, even after the working copy has moved into Docker.
+func (d *SessionWorkspaceFileStore) validMember(rel string) bool {
+	if !restorableProjectPath(rel) {
+		return false
+	}
+	if !workspace.LegacyProjectPrefix(rel) {
+		return true
+	}
+	_, ok := projectFile(d.owner.base, rel)
+	return d.legacy && ok
+}
+
+func (d *SessionWorkspaceFileStore) relative(file string) (string, error) {
+	rel, err := workspace.IMWorkspaceRelativeIn(file, d.legacy)
+	if err != nil || !d.validMember(rel) {
+		return "", ErrWorkspaceManifest
+	}
+	return rel, nil
+}
+
 func newSessionWorkspaceFileStore(t *IMProjectTurn) *SessionWorkspaceFileStore {
 	// Reuse SQL plans, never authorization results, across small file calls.
 	db := t.store.db.Session(&gorm.Session{PrepareStmt: true})
-	return &SessionWorkspaceFileStore{owner: t, db: db, staged: make(map[string]stagedDirectFile), service: &SessionWorkspaceService{
+	return &SessionWorkspaceFileStore{owner: t, legacy: hasLegacyReservedProjectPath(t.base), db: db, staged: make(map[string]stagedDirectFile), service: &SessionWorkspaceService{
 		store: t.store, scope: t.scope, runtime: t.turn.runtime,
 		fence: func(ctx context.Context) error {
 			if types.CheckSharedSandboxCaller(ctx) != nil || t.grant.TurnBarrier.CheckLease(ctx) != nil {
@@ -139,6 +166,9 @@ func (d *SessionWorkspaceFileStore) tree() *WorkspaceManifest {
 // Carry only a verifier for the original refs already in this base. The
 // worker and its tools never inherit the parent catalog, reader or sender.
 func (d *SessionWorkspaceFileStore) carryOriginalProof(dst, src context.Context) context.Context {
+	if d.legacy {
+		dst = sandbox.WithLegacyIMProject(dst, d.owner.grant.TurnBarrier)
+	}
 	if prior, ok := src.Value(parentOriginalProofKey{}).(parentOriginalProof); ok {
 		return context.WithValue(dst, parentOriginalProofKey{}, prior)
 	}
@@ -186,7 +216,10 @@ func (d *SessionWorkspaceFileStore) read(ctx context.Context, rel string, limit 
 		}
 		return SessionWorkspaceReadResult{Data: bytes.Clone(f.Data), Size: f.Size, SHA256: f.SHA256}, nil
 	}
-	return d.service.ReadFile(d.manifestContext(ctx), d.owner.scope, rel, limit)
+	if d.owner.base == nil || !workspaceID(d.owner.base.RevisionID) {
+		return SessionWorkspaceReadResult{}, ErrWorkspaceUnavailable
+	}
+	return d.service.read(d.manifestContext(ctx), d.owner.scope, rel, d.owner.base.RevisionID, limit)
 }
 
 func (d *SessionWorkspaceFileStore) markFailed() { d.failed.Store(true) }
@@ -265,6 +298,13 @@ func (d *SessionWorkspaceFileStore) restoreFiles(ctx context.Context, id string,
 	backend, err := t.guard.projectStore()
 	if err != nil {
 		return err
+	}
+	if initializer, ok := backend.(interface {
+		PrepareIMWorkspace(context.Context, string, string) error
+	}); ok && !d.legacy {
+		if err = initializer.PrepareIMWorkspace(ctx, t.scope.SessionID, id); err != nil {
+			return err
+		}
 	}
 	err = t.turn.Restore(ctx, func(f WorkspaceFile) (io.WriteCloser, error) {
 		if _, replaced := staged[f.Path]; replaced {
@@ -377,6 +417,9 @@ func (d *SessionWorkspaceFileStore) withDirect(ctx context.Context, sid string, 
 }
 
 func (d *SessionWorkspaceFileStore) write(ctx context.Context, req SessionWorkspaceWriteRequest, mirror bool, op *directWorkspaceOp) error {
+	if !d.validMember(req.RelPath) {
+		return ErrWorkspaceManifest
+	}
 	decision := op.decision
 	t := d.owner
 	tree := d.tree()
@@ -443,7 +486,7 @@ func (d *SessionWorkspaceFileStore) mirror(ctx context.Context, name string, dat
 		}
 		req := SessionWorkspaceWriteRequest{RelPath: name, Data: data, CreateOnly: true}
 		if old, ok := projectFile(t.base, name); ok {
-			if _, err := d.service.ReadFile(call, t.scope, name, sandbox.IMMaxProjectFileBytes); err != nil {
+			if _, err := d.read(call, name, sandbox.IMMaxProjectFileBytes); err != nil {
 				return err
 			}
 			req.CreateOnly = false
@@ -453,33 +496,112 @@ func (d *SessionWorkspaceFileStore) mirror(ctx context.Context, name string, dat
 	})
 }
 
+// ListWorkspaceVersions reads committed metadata only, even when a shell
+// has already started. No container lookup or delivery grant is implied.
+func (r imProjectToolReader) ListWorkspaceVersions(ctx context.Context, sid, file string, limit int) ([]sandbox.IMWorkspaceVersion, error) {
+	d := sessionFiles(ctx)
+	g, ok := types.IMSandboxGrantFromContext(ctx)
+	if d == nil || !ok || !g.AllowProject || g.SessionID != sid || sid != d.owner.scope.SessionID ||
+		g.TenantID != d.owner.scope.TenantID || g.TurnBarrier != d.owner.grant.TurnBarrier ||
+		ctx.Value(activeIMProjectKey{}) != g.TurnBarrier || types.SharedSandboxSessionIDFromContext(ctx) != "" ||
+		limit <= 0 || !d.beginDirect() {
+		return nil, types.ErrIMSandboxDenied
+	}
+	defer d.endDirect()
+	valid := func() bool {
+		return !d.failed.Load() && !d.closed.Load() && g.TurnBarrier.ProjectWritesOpen() &&
+			g.TurnBarrier.CheckLease(ctx) == nil && d.owner.guard.revalidate(ctx, sid) == nil
+	}
+	rel, err := d.relative(file)
+	if err != nil || d.owner.base == nil || !valid() {
+		return nil, ErrWorkspaceUnavailable
+	}
+	history, incomplete, err := d.service.listVersionHistory(ctx, d.owner.scope, rel, d.owner.base.Sequence)
+	if err != nil || !valid() {
+		return nil, ErrWorkspaceUnavailable
+	}
+	// ListVersions is chronological and omits sibling-only commits.
+	// Number the visible history before taking the newest page.
+	eligible := history[:0]
+	for _, v := range history {
+		if v.Sequence <= d.owner.base.Sequence {
+			eligible = append(eligible, v)
+		}
+	}
+	count := min(limit, 10, len(eligible))
+	out := make([]sandbox.IMWorkspaceVersion, 0, count)
+	for i := len(eligible) - 1; i >= len(eligible)-count; i-- {
+		v := eligible[i]
+		entry := sandbox.IMWorkspaceVersion{HistoryIncomplete: incomplete, RevisionID: v.RevisionID, Sequence: v.Sequence, Size: v.Size, SHA256: v.SHA256}
+		if !incomplete {
+			entry.FileVersion = i + 1
+			entry.TotalVersions = len(eligible)
+		}
+		out = append(out, entry)
+	}
+	return out, nil
+}
+
 func (r imProjectToolReader) ListSessionFiles(ctx context.Context, sid, dir string) ([]sandbox.RemoteDirEntry, error) {
 	d := sessionFiles(ctx)
 	dir = strings.TrimSuffix(dir, "/")
-	if d == nil || (dir != sandbox.SessionWorkspaceRoot && dir != projectRoot && !strings.HasPrefix(dir, projectRoot+"/")) {
+	if d == nil || !workspace.IsUnder(dir, workspace.Root) || workspace.IsUnder(dir, workspace.InputDir) || workspace.IsUnder(dir, workspace.OutputDir) || workspace.IsUnder(dir, workspace.Root+"/.skills") {
 		return r.imGuardedSandbox.ListSessionFiles(ctx, sid, dir)
 	}
-	if !projectListDir(dir) {
-		return nil, ErrWorkspaceManifest
+	if d.legacy && dir != workspace.Root && !workspace.IsUnder(dir, projectRoot) {
+		return r.imGuardedSandbox.ListSessionFiles(ctx, sid, dir)
+	}
+	root := workspace.Root
+	if d.legacy {
+		root = projectRoot
+	}
+	canonical := root
+	if dir == workspace.Root {
+		canonical = workspace.Root
+	}
+	if dir != workspace.Root && dir != projectRoot {
+		rel, err := workspace.IMWorkspaceRelativeIn(dir, d.legacy)
+		if err != nil || !restorableProjectPath(rel) {
+			return nil, ErrWorkspaceManifest
+		}
+		canonical += "/" + rel
 	}
 	var stats []sandbox.RemoteStatEntry
 	handled, err := d.withDirect(ctx, sid, func(context.Context, *directWorkspaceOp) error {
-		var err error
-		stats, err = listProjectFiles(d.tree(), dir)
-		return err
+		if tree := d.tree(); tree != nil {
+			for _, f := range tree.Files {
+				stats = append(stats, sandbox.RemoteStatEntry{Path: root + "/" + f.Path, Type: sandbox.RemoteEntryFile, Size: f.Size, ModTime: tree.CreatedAt})
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	if !handled {
-		live, err := r.imGuardedSandbox.ListSessionFiles(ctx, sid, dir)
+		// Only the unified project alias is a filtered view of the root.
+		// Explicit input/output listings and nested names keep their own scope.
+		live, err := r.listSessionFiles(ctx, sid, canonical, !d.legacy && dir == projectRoot)
 		if err != nil {
 			return nil, err
 		}
 		for _, f := range live {
-			stats = append(stats, sandbox.RemoteStatEntry{Path: f.Path, Type: f.Type, Size: f.Size, ModTime: f.ModTime})
+			if f.Path == projectRoot || workspace.IsUnder(f.Path, workspace.Root+"/.skills") || workspace.IsUnder(f.Path, workspace.Root+"/.git") {
+				continue
+			}
+			if workspace.IsUnder(dir, projectRoot) && (workspace.IsUnder(f.Path, workspace.InputDir) || workspace.IsUnder(f.Path, workspace.OutputDir)) {
+				continue
+			}
+			p := f.Path
+			if !d.legacy && strings.HasPrefix(p, projectRoot+"/") {
+				p = workspace.Root + strings.TrimPrefix(p, projectRoot)
+			}
+			stats = append(stats, sandbox.RemoteStatEntry{Path: p, Type: f.Type, Size: f.Size, ModTime: f.ModTime})
 		}
-		stats = immediateWorkspaceChildren(dir, stats)
+	}
+	stats = immediateWorkspaceChildren(canonical, stats)
+	for i := range stats {
+		stats[i].Path = dir + "/" + path.Base(stats[i].Path)
 	}
 	var entries []sandbox.RemoteDirEntry
 	for _, f := range stats {

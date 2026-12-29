@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path"
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/agent/skills"
@@ -271,6 +272,9 @@ func (t *ReadFileTool) read(ctx context.Context, input ReadFileInput) (*types.To
 			}, nil
 		}
 		return t.readKnowledgeResource(ctx, input)
+	}
+	if activeIMWorkspace(ctx) && (input.Path != path.Clean(input.Path) || strings.Contains(input.Path, "\\")) {
+		return &types.ToolResult{Error: "invalid workspace path"}, nil
 	}
 	if t.workspace == nil {
 		return &types.ToolResult{

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/octobusiness/shared"
+	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
@@ -218,4 +219,159 @@ func TestTurnCarrierCopyOnWriteIsolation(t *testing.T) {
 	require.NoError(t, ValidateSessionArtifactsAccess(parent))
 	// Child replaced the sink without re-attaching originalTurn, so it fails closed.
 	require.ErrorIs(t, ValidateSessionArtifactsAccess(child), shared.ErrDenied)
+}
+
+func TestWorkspaceDeliveryWithoutEarlierArtifacts(t *testing.T) {
+	p := shared.Principal{MessageText: "发给我 notes.md", TenantID: 1, UserID: "user", ChannelID: "channel", AllowFileDelivery: true}
+	p.Validate = func(context.Context) (shared.Principal, error) { return p, nil }
+	g := types.IMSandboxGrant{TenantID: 1, SessionID: "session", ConfigID: "config", AllowFileDelivery: true, AllowProject: true, Revalidate: func(context.Context) error { return nil }, TurnBarrier: types.NewIMSandboxTurnBarrier()}
+	require.NoError(t, g.TurnBarrier.ClaimLazyProjectTurn())
+	ctx := testSessionArtifactSink(types.WithIMSandboxGrant(shared.WithPrincipal(t.Context(), p), g), t)
+	calls := 0
+	ctx = WithSessionArtifactsTurn(ctx, func(_ context.Context, token string) (shared.SessionArtifactResult, error) {
+		calls++
+		require.JSONEq(t, "{\"workspace_path\":\"notes.md\"}", token)
+		return shared.SessionArtifactResult{Accepted: true}, nil
+	}, false)
+	tools := SessionArtifactTools(ctx)
+	require.Len(t, tools, 1)
+	require.Equal(t, "deliver_artifact", tools[0].Name())
+	out, err := tools[0].Execute(ctx, json.RawMessage("{\"workspace_path\":\"notes.md\"}"))
+	require.NoError(t, err)
+	require.True(t, out.Success, out.Error)
+	p.AllowFileDelivery = false
+	out, err = tools[0].Execute(ctx, json.RawMessage("{\"workspace_path\":\"notes.md\"}"))
+	require.NoError(t, err)
+	require.False(t, out.Success)
+	require.Equal(t, 1, calls)
+}
+
+func TestWorkspaceDeliveryContract(t *testing.T) {
+	for _, tc := range []struct {
+		label, text, file, revision string
+		direct, legacy              bool
+		refusal                     string
+	}{
+		{"no persistence", "只在沙箱保存 notes.md", "notes.md", "", true, false, "prohibited saving"},
+		{"no send", "不要发送 notes.md", "notes.md", "", false, false, "prohibited file delivery"},
+		{"save only", "保存 notes.md，先不要发我", "notes.md", "", true, false, "saving files without sending"},
+		{"group wrong name", "发送 report.pdf", "notes.md", "", false, false, "filename and format"},
+		{"group wrong format", "发我 PDF 文件", "notes.md", "", false, false, "filename and format"},
+		{"group basename", "发送 notes.md", "dir/notes.md", "", false, false, ""},
+		{"group relative", "发送 dir/notes.md", "/workspace/project/dir/notes.md", "", false, false, ""},
+		{"group root", "发送 /workspace/notes.md", "notes.md", "", false, false, ""},
+		{"unified root", "发送 /workspace/notes.md", "/workspace/notes.md", "", false, false, ""},
+		{"unified project", "发送 /workspace/notes.md", "/workspace/project/notes.md", "", false, false, ""},
+		{"legacy scratch", "发送 /workspace/notes.md", "/workspace/project/notes.md", "", false, true, "filename and format"},
+		{"legacy scratch relative", "发送 /workspace/notes.md", "notes.md", "", false, true, "filename and format"},
+		{"legacy extensionless", "发送 /workspace/notes", "/workspace/project/notes", "", false, true, "filename and format"},
+		{"legacy both", "发送 /workspace/notes.md 和 /workspace/project/notes.md", "/workspace/project/notes.md", "", false, true, ""},
+		{"legacy project", "发送 /workspace/project/notes.md", "/workspace/project/notes.md", "", false, true, ""},
+		{"legacy basename", "发送 notes.md", "/workspace/project/notes.md", "", false, true, ""},
+		{"group alias", "发送 /workspace/project/notes.md", "/workspace/notes.md", "", false, false, ""},
+		{"group version", "发送 notes.md的第二版", "notes.md", "rev-2", false, false, ""},
+		{"direct followup", "按刚才确认的版本处理", "notes.md", "rev-1", true, false, ""},
+		{"direct mismatched summary", "按 report.pdf 写好摘要给我", "summary.md", "", true, false, "filename and format"},
+		{"direct wrong name", "只发送 report.pdf", "notes.md", "", true, false, "filename and format"},
+		{"direct named", "只发送 report.pdf", "report.pdf", "", true, false, ""},
+		{"direct wrong format", "发我 PDF 文件", "notes.md", "", true, false, "filename and format"},
+		{"direct extensionless mismatch", "发送 /workspace/README", "notes.md", "", true, false, "filename and format"},
+		{"direct extensionless", "发送 /workspace/README", "README", "", true, false, ""},
+		{"group extensionless mismatch", "发送 /workspace/README", "notes.md", "", false, false, "filename and format"},
+		{"group extensionless", "发送 /workspace/README", "/workspace/README", "", false, false, ""},
+		{"direct relative", "发送 docs/README", "docs/README", "", true, false, ""},
+		{"group relative path", "发送 docs/README", "docs/README", "", false, false, ""},
+		{"direct relative mismatch", "发送 docs/README", "other.txt", "", true, false, "filename and format"},
+		{"group relative mismatch", "发送 docs/README", "other.txt", "", false, false, "filename and format"},
+		{"direct pronoun", "把它发给我", "notes.md", "", true, false, ""},
+		{"group pronoun", "把它发给我", "notes.md", "", false, false, ""},
+		{"group followup", "就那份", "notes.md", "", false, false, ""},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			p := shared.Principal{TenantID: 1, UserID: "user", ChannelID: "channel", IsDirect: tc.direct, MessageText: tc.text, AllowFileDelivery: true}
+			p.Validate = func(context.Context) (shared.Principal, error) { return p, nil }
+			g := types.IMSandboxGrant{TenantID: 1, SessionID: "session", ConfigID: "config", AllowFileDelivery: true, AllowProject: true, Revalidate: func(context.Context) error { return nil }, TurnBarrier: types.NewIMSandboxTurnBarrier()}
+			require.NoError(t, g.TurnBarrier.ClaimLazyProjectTurn())
+			ctx := testSessionArtifactSink(types.WithIMSandboxGrant(shared.WithPrincipal(t.Context(), p), g), t)
+			if tc.legacy {
+				ctx = sandbox.WithLegacyIMProject(ctx, g.TurnBarrier)
+			}
+			var got map[string]string
+			ctx = WithSessionArtifactsTurn(ctx, func(_ context.Context, raw string) (shared.SessionArtifactResult, error) {
+				require.NoError(t, json.Unmarshal([]byte(raw), &got))
+				return shared.SessionArtifactResult{Accepted: true}, nil
+			}, false)
+			tool := SessionArtifactTools(ctx)[0]
+			fields := map[string]string{"workspace_path": tc.file}
+			if tc.revision != "" {
+				fields["workspace_revision"] = tc.revision
+			}
+			args, err := json.Marshal(fields)
+			require.NoError(t, err)
+			out, err := tool.Execute(ctx, args)
+			require.NoError(t, err)
+			if tc.refusal != "" {
+				require.False(t, out.Success)
+				require.Contains(t, out.Error, tc.refusal)
+				require.Nil(t, got)
+				return
+			}
+			require.True(t, out.Success, out.Error)
+			require.Equal(t, fields, got, "the resolver receives only the explicit selection")
+		})
+	}
+}
+
+func TestWorkspaceDeliverySchemaAndGuidance(t *testing.T) {
+	p := shared.Principal{TenantID: 1, UserID: "user", ChannelID: "channel", MessageText: "发送 notes.md", AllowFileDelivery: true}
+	p.Validate = func(context.Context) (shared.Principal, error) { return p, nil }
+	g := types.IMSandboxGrant{TenantID: 1, SessionID: "session", ConfigID: "config", AllowFileDelivery: true, AllowProject: true, Revalidate: func(context.Context) error { return nil }, TurnBarrier: types.NewIMSandboxTurnBarrier()}
+	require.NoError(t, g.TurnBarrier.ClaimLazyProjectTurn())
+	ctx := testSessionArtifactSink(types.WithIMSandboxGrant(shared.WithPrincipal(t.Context(), p), g), t)
+	var forwarded []string
+	ctx = WithSessionArtifactsTurn(ctx, func(_ context.Context, token string) (shared.SessionArtifactResult, error) {
+		forwarded = append(forwarded, token)
+		return shared.SessionArtifactResult{Accepted: true}, nil
+	}, false)
+	tool := SessionArtifactTools(ctx)[0]
+	var schema map[string]any
+	require.NoError(t, json.Unmarshal(tool.Parameters(), &schema))
+	for _, key := range []string{"oneOf", "anyOf", "not", "required"} {
+		require.NotContains(t, schema, key)
+	}
+	require.Equal(t, false, schema["additionalProperties"])
+	for _, key := range []string{"workspace_path", "workspace_revision", "selection"} {
+		require.Contains(t, schema["properties"], key)
+	}
+	for _, hint := range []string{"status", "quoted", "summarize", "save-only", "summary", "include_versions=true", "workspace_revision", "latest"} {
+		require.Contains(t, tool.Description(), hint)
+	}
+	const invalidCorrection = `{"workspace_path":"notes.md","workspace_revision":""}`
+	for _, raw := range []string{`{}`, `{"workspace_revision":"v1"}`, `{"selection":"token","workspace_revision":"v1"}`} {
+		out, err := tool.Execute(ctx, json.RawMessage(raw))
+		require.NoError(t, err)
+		require.False(t, out.Success)
+	}
+	require.Empty(t, forwarded)
+	for _, raw := range []string{invalidCorrection, `{"selection":"token","workspace_path":"notes.md"}`, `{"workspace_path":"notes.md","unknown":"yes"}`} {
+		forwarded = nil
+		out, err := tool.Execute(ctx, json.RawMessage(raw))
+		require.NoError(t, err)
+		require.False(t, out.Success)
+		require.Len(t, forwarded, 1)
+		require.JSONEq(t, invalidCorrection, forwarded[0])
+	}
+	for _, value := range []string{"123", "true", "null", "{}", "[]", `" bad "`} {
+		forwarded = nil
+		out, err := tool.Execute(ctx, json.RawMessage(`{"workspace_path":"notes.md","workspace_revision":`+value+`}`))
+		require.NoError(t, err)
+		require.False(t, out.Success)
+		require.Len(t, forwarded, 1)
+		require.JSONEq(t, invalidCorrection, forwarded[0])
+	}
+}
+
+func TestWorkspaceRelativePathTokens(t *testing.T) {
+	require.True(t, hasRelativeWorkspacePath("发送（src/Makefile）"))
+	require.False(t, hasRelativeWorkspacePath("3/5 日 今天3/5日 https://example.test/docs/README http://test/path"))
 }

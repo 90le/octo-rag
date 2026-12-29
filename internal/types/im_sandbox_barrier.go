@@ -212,6 +212,16 @@ func (b *IMSandboxTurnBarrier) BeginGuardedProjectStart(ctx context.Context, has
 	return track, done, starter, nil
 }
 
+// CancelProjectAdmission releases the unique starter's unused ticket. Only
+// the guard owning that ticket may call this, before EnsureIMSession and done.
+func (b *IMSandboxTurnBarrier) CancelProjectAdmission() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.projectStarting && b.projectSandbox == "" && b.active == 1 && len(b.stops) == 0 {
+		b.projectStartUsed = false
+	}
+}
+
 // ProjectSandboxID returns the container identity frozen for project reads.
 func (b *IMSandboxTurnBarrier) ProjectSandboxID() (string, bool) {
 	if b == nil {

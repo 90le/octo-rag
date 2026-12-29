@@ -39,6 +39,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/google/uuid"
+	"golang.org/x/text/cases"
 )
 
 // SandboxArtifactSource is the narrow subset of sandbox behaviour the
@@ -86,9 +87,12 @@ const defaultMaxArtifactFileBytes int64 = 50 * 1024 * 1024
 // IM uses a deliberately smaller aggregate budget because its sender buffers
 // attachment bytes again when calling the platform's presigned-upload API.
 const (
-	maxIMArtifactFileBytes  int64 = 20 << 20
+	maxIMArtifactFileBytes  int64 = sandbox.IMMaxAttachmentBytes
 	maxIMArtifactTotalBytes int64 = 40 << 20
 	maxIMArtifactFiles            = 50
+	// IMArtifactBatchBytes and IMArtifactBatchFiles bound the combined delivery set.
+	IMArtifactBatchBytes = maxIMArtifactTotalBytes
+	IMArtifactBatchFiles = maxIMArtifactFiles
 )
 
 // Resource binding coordinates for collected artifacts. The owner is the
@@ -371,7 +375,34 @@ type IMArtifactSnapshot struct {
 	dir             string
 	entries         map[string]imArtifactBaseline
 	hadPin          bool
+	usedFiles       int
+	usedBytes       int64
 }
+
+// WithDeliveryUsage reserves already selected attachments on a private copy.
+// The initial snapshot and the independent archive budget remain unchanged.
+func (s *IMArtifactSnapshot) WithDeliveryUsage(files int, size int64) *IMArtifactSnapshot {
+	next := *s
+	next.usedFiles = min(max(files, 0), maxIMArtifactFiles)
+	next.usedBytes = min(max(size, 0), maxIMArtifactTotalBytes)
+	return &next
+}
+
+// RemainingDeliveryBudget returns the count and bytes available to automatic outputs.
+func (s *IMArtifactSnapshot) RemainingDeliveryBudget() (int, int64) {
+	return maxIMArtifactFiles - s.usedFiles, maxIMArtifactTotalBytes - s.usedBytes
+}
+
+type imStagingBuffer struct {
+	snapshot *IMArtifactSnapshot
+	files    []StagedIMArtifact
+}
+
+// IMStagingLimitError reports selected outputs that exceeded a staging
+// budget. Only display names are carried across the service boundary.
+type IMStagingLimitError struct{ Names []string }
+
+func (*IMStagingLimitError) Error() string { return "IM output staging limit exceeded" }
 
 // StagedIMArtifact holds bytes collected from the current sandbox before any
 // visible message artifact or resend pointer is created. A project turn keeps
@@ -681,7 +712,7 @@ func (c *ArtifactCollector) StageIM(
 		return false, errors.New("cannot confirm the selected file changed in this turn")
 	}
 	validate := func(checkCtx context.Context) error { return c.ValidateIM(checkCtx, snapshot, false) }
-	var staged []StagedIMArtifact
+	staged := imStagingBuffer{snapshot: snapshot}
 	_, collectErr := c.collect(
 		ctx,
 		snapshot.sessionID,
@@ -699,7 +730,7 @@ func (c *ArtifactCollector) StageIM(
 		current.TenantOr(snapshot.sessionTenantID) != snapshot.configTenantID {
 		return nil, errors.New("im sandbox pin changed while staging artifacts")
 	}
-	return staged, collectErr
+	return staged.files, collectErr
 }
 
 // PersistIMStaged stores bytes returned by StageIM and returns persisted
@@ -715,6 +746,13 @@ func (c *ArtifactCollector) PersistIMStaged(
 	}
 	authorize := func(checkCtx context.Context) error { return c.ValidateIM(checkCtx, snapshot, false) }
 	artifacts := make(types.MessageArtifacts, 0, len(staged))
+	var total int64
+	for _, item := range staged {
+		total += int64(len(item.Data))
+		if len(staged) > maxIMArtifactFiles || int64(len(item.Data)) > maxIMArtifactFileBytes || total > maxIMArtifactTotalBytes {
+			return nil, errors.New("IM attachment limit exceeded")
+		}
+	}
 	for _, item := range staged {
 		if item.FileName == "" || item.SourcePath == "" || item.FileSize != int64(len(item.Data)) ||
 			item.ContentHash != artifactContentHash(item.Data) {
@@ -745,7 +783,7 @@ func (c *ArtifactCollector) collect(
 	filter func(sandbox.RemoteDirEntry, bool) IMArtifactSelection,
 	authorize func(context.Context) error,
 	changed func(sandbox.RemoteDirEntry, []byte) (bool, error),
-	staged *[]StagedIMArtifact,
+	staged *imStagingBuffer,
 ) (artifacts types.MessageArtifacts, err error) {
 	if c == nil || c.fileService == nil {
 		logger.Infof(ctx, "[ArtifactCollector] skipped: collector or dependencies nil (session=%s)", sessionID)
@@ -844,7 +882,18 @@ func (c *ArtifactCollector) collect(
 	// "about to persist" and spin the toolbar on an empty attach.
 	var uploads []pendingArtifactUpload
 	var captureErr error
-	var totalBytes int64
+	remainingFiles, remainingBytes := maxIMArtifactFiles, maxIMArtifactTotalBytes
+	if staged != nil {
+		remainingFiles, remainingBytes = staged.snapshot.RemainingDeliveryBudget()
+	}
+	var archiveOnlyBytes int64
+	grant, granted := types.IMSandboxGrantFromContext(ctx)
+	projectStage := staged != nil && granted && grant.AllowProject && grant.TurnBarrier.RequiresProjectHydration()
+	var skipped []string
+	// Mirror the final IM batch's case-folding here so duplicates cannot
+	// spend a slot or starve a later file. Failed reads reserve nothing.
+	seenDeliverable := map[string]bool{}
+	fold := cases.Fold()
 	nameCounts := map[string]int{}
 	if filter != nil {
 		sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
@@ -868,10 +917,19 @@ func (c *ArtifactCollector) collect(
 			reader, ok := source.(interface {
 				ReadSessionFileBounded(context.Context, string, string, int64) ([]byte, error)
 			})
-			remaining := maxIMArtifactTotalBytes - totalBytes
-			limit := min(maxIMArtifactFileBytes, remaining)
-			if !ok || len(uploads) >= maxIMArtifactFiles || entry.Size <= 0 ||
-				entry.Size > limit || limit <= 0 {
+			archiveOnly := projectStage && entry.Size > maxIMArtifactFileBytes
+			foldKey := fold.String(entry.Name)
+			if staged != nil && !archiveOnly && seenDeliverable[foldKey] {
+				continue
+			}
+			limit := min(maxIMArtifactFileBytes, remainingBytes)
+			if archiveOnly {
+				limit = min(int64(sandbox.IMMaxProjectFileBytes), int64(sandbox.IMMaxProjectBytes)-archiveOnlyBytes)
+			}
+			if !ok || (!archiveOnly && remainingFiles == 0) || entry.Size <= 0 || entry.Size > limit || limit <= 0 {
+				if projectStage && entry.Size > 0 && ok {
+					skipped = append(skipped, entry.Name)
+				}
 				logger.Warnf(ctx, "[ArtifactCollector] IM skipped entry: session=%s path=%s size=%d "+
 					"limit=%d count=%d reason=bounds_or_empty",
 					sessionID, entry.Path, entry.Size, limit, len(uploads))
@@ -885,7 +943,8 @@ func (c *ArtifactCollector) collect(
 			if err := authorize(ctx); err != nil {
 				return nil, err
 			}
-			if readErr != nil || len(data) == 0 || int64(len(data)) > limit {
+			// A changed size cannot move an item between the two budgets.
+			if readErr != nil || len(data) == 0 || int64(len(data)) > limit || (projectStage && int64(len(data)) != entry.Size) {
 				logger.Warnf(ctx, "[ArtifactCollector] IM skipped entry: session=%s path=%s "+
 					"read_bytes=%d err=%v reason=read_failed",
 					sessionID, entry.Path, len(data), readErr)
@@ -908,7 +967,15 @@ func (c *ArtifactCollector) collect(
 					continue
 				}
 			}
-			totalBytes += int64(len(data))
+			if archiveOnly {
+				archiveOnlyBytes += int64(len(data))
+			} else {
+				if staged != nil {
+					seenDeliverable[foldKey] = true
+				}
+				remainingBytes -= int64(len(data))
+				remainingFiles--
+			}
 			hash := artifactContentHash(data)
 			uploads = append(uploads, pendingArtifactUpload{entry: entry, data: data, hash: hash})
 			continue
@@ -932,7 +999,7 @@ func (c *ArtifactCollector) collect(
 			return nil, err
 		}
 		if staged != nil {
-			*staged = append(*staged, StagedIMArtifact{
+			staged.files = append(staged.files, StagedIMArtifact{
 				FileName: item.entry.Name, SourcePath: item.entry.Path, ContentHash: item.hash,
 				FileSize: int64(len(item.data)), ModTime: item.entry.ModTime, Data: append([]byte(nil), item.data...),
 			})
@@ -953,6 +1020,9 @@ func (c *ArtifactCollector) collect(
 	}
 	logger.Infof(ctx, "[ArtifactCollector] done session=%s listed=%d attached=%d",
 		sessionID, len(entries), len(artifacts))
+	if len(skipped) > 0 {
+		captureErr = errors.Join(captureErr, &IMStagingLimitError{Names: skipped})
+	}
 	return artifacts, captureErr
 }
 

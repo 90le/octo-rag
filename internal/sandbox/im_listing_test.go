@@ -40,6 +40,26 @@ class Entry:
    st_size=3,st_mtime=0)
 def entries(p):
  if p=='/': yield Entry('workspace','dir');return
+ if mode in ('boundary','alias'):
+  if p=='/workspace':
+   if mode=='alias': yield Entry('project','link')
+   else: yield Entry('.skills','dir');yield Entry('output','dir')
+   for n in range(999): yield Entry('d'+str(n),'dir')
+   yield Entry('last.txt','file')
+  return
+ if mode in ('root','project','nested'):
+  if p=='/workspace':
+   yield Entry('notes.md','file')
+   for d in ('.skills','.git','input','output','docs'): yield Entry(d,'dir')
+  elif p in ('/workspace/.skills','/workspace/.git') or (mode=='project' and p in ('/workspace/input','/workspace/output')):
+   for n in range(1001): yield Entry('long'+str(n)+'x'*110,'file')
+  elif p in ('/workspace/input','/workspace/output'):
+   yield Entry('visible.txt','file')
+  elif p=='/workspace/docs':
+   yield Entry('input','dir')
+  elif p=='/workspace/docs/input':
+   yield Entry('nested.txt','file')
+  return
  if p=='/workspace': yield Entry('output','dir');return
  if mode=='normal':
   if p=='/workspace/output':
@@ -58,10 +78,14 @@ class Scan:
  def __enter__(self): return entries(fds[self.fd])
  def __exit__(self,*a): pass
 os.open=fake_open;os.close=fake_close;os.scandir=lambda fd:Scan(fd)
-sys.argv=['listing','/workspace','/workspace/output']
+if mode in ('root','project','nested','boundary','alias'):
+ sys.argv=['listing','/workspace','/workspace' if mode!='nested' else '/workspace/docs']+sys.argv[2:]
+else:
+ sys.argv=['listing','/workspace','/workspace/output']
 `
-	run := func(mode string) ([]byte, error) {
-		return exec.Command(python, "-c", fixture+"\n"+imBoundedListProgram, mode).CombinedOutput()
+	run := func(mode string, skip ...string) ([]byte, error) {
+		args := append([]string{"-c", fixture + "\n" + imBoundedListProgram, mode}, skip...)
+		return exec.Command(python, args...).CombinedOutput()
 	}
 	normal, err := run("normal")
 	require.NoError(t, err, string(normal))
@@ -77,5 +101,33 @@ sys.argv=['listing','/workspace','/workspace/output']
 			require.True(t, strings.Contains(string(out), tc.want), string(out))
 		})
 	}
+	for _, tc := range []struct {
+		mode       string
+		skip, want []string
+	}{
+		{"root", imListingExclusions(SessionWorkspaceRoot, false, false), []string{"/workspace/notes.md", "/workspace/input/visible.txt", "/workspace/output/visible.txt", "/workspace/docs/input/nested.txt"}},
+		{"project", imListingExclusions(SessionWorkspaceRoot, true, false), []string{"/workspace/notes.md", "/workspace/docs/input/nested.txt"}},
+		{"nested", []string{"input"}, []string{"/workspace/docs/input/nested.txt"}},
+		{"boundary", imListingExclusions(SessionWorkspaceRoot, true, false), []string{"/workspace/last.txt"}},
+		{"alias", imListingExclusions(SessionWorkspaceRoot, false, false), []string{"/workspace/last.txt"}},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			if tc.mode != "nested" {
+				_, err := run(tc.mode)
+				require.Error(t, err, "unfiltered directories must exceed the walk limits")
+			}
+			out, err := run(tc.mode, tc.skip...)
+			require.NoError(t, err, string(out))
+			var items []RemoteDirEntry
+			require.NoError(t, json.Unmarshal(out, &items))
+			var paths []string
+			for _, item := range items {
+				paths = append(paths, item.Path)
+			}
+			require.ElementsMatch(t, tc.want, paths)
+		})
+	}
+	require.ElementsMatch(t, []string{".skills", ".git"}, imListingExclusions(SessionWorkspaceRoot, false, true))
+	require.Empty(t, imListingExclusions(SessionOutputRoot, true, false))
 	require.LessOrEqual(t, IMMaxListingTime.Seconds(), 10.0)
 }
