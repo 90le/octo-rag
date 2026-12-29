@@ -2581,8 +2581,8 @@ const handleKBEditorSuccess = (kbIdValue: string) => {
       <!-- Wiki Browser / Graph (shown when wiki or graph tab is active) -->
       <div v-if="shownKbTab === 'wiki' || shownKbTab === 'graph'" class="wiki-main-area">
         <div v-if="shownKbTab === 'graph' && isWiki && hasEntityGraph" style="display:flex;gap:8px;padding:8px 16px">
-          <t-button size="small" :variant="graphView === 'wiki' ? 'base' : 'outline'" @click="graphView = 'wiki'">Wiki 页面链接</t-button>
-          <t-button size="small" :variant="graphView === 'entities' ? 'base' : 'outline'" @click="graphView = 'entities'">实体关系</t-button>
+          <t-button size="small" :variant="graphView === 'wiki' ? 'base' : 'outline'" @click="graphView = 'wiki'">{{ $t('knowledgeEditor.wikiBrowser.graphSourceWiki') }}</t-button>
+          <t-button size="small" :variant="graphView === 'entities' ? 'base' : 'outline'" @click="graphView = 'entities'">{{ $t('knowledgeEditor.wikiBrowser.graphSourceEntities') }}</t-button>
         </div>
         <WikiBrowser v-if="kbId" :key="`${wikiViewer}:${kbId}:${shownKbTab === 'graph' ? graphView : 'wiki'}`"
           :knowledge-base-id="kbId" :view="shownKbTab === 'graph' ? 'graph' : 'browser'"

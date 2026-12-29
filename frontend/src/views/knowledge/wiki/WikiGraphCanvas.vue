@@ -103,7 +103,9 @@
     </div>
 
     <div
-      v-if="graphControlsVisible"
+      v-if="graphControlsVisible && (!entityGraph || !graphError || graphReady ||
+        entityRelationOptions.length > 0 || entityDocumentOptions.length > 0 ||
+        !!(entityFilters.relation_type || entityFilters.source_document))"
       class="wiki-graph-legend"
       :class="{ 'legend-shifted': graphDrawerVisible }"
     >
@@ -263,7 +265,7 @@
       </template>
     </div>
 
-    <div v-if="!graphReady" class="wiki-reader-empty wiki-graph-empty">
+    <div v-if="!graphReady" class="wiki-reader-empty wiki-graph-empty" :class="{ 'is-loading': graphLoading }">
       <t-loading v-if="graphLoading" />
       <div v-else class="wiki-empty-icon">
         <t-icon name="chart-bubble" size="48px" />
@@ -811,8 +813,12 @@ span.graph-focus-name {
   left: 0;
   width: 100%;
   height: 100%;
-  z-index: 20;
+  z-index: 5;
   background: var(--td-bg-color-container);
+}
+
+.wiki-graph-empty.is-loading {
+  z-index: 20;
 }
 
 .wiki-graph-help {
