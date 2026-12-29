@@ -539,7 +539,9 @@ func (s *AgentCollaboration) workerContext(ctx context.Context, scope collaborat
 		principal.ActingVia = previous.ActingVia
 	}
 	ctx = types.WithPrincipal(ctx, principal)
-	return ctx, nil
+	// Scheduler recovery starts with a background context. Only restore Web
+	// provenance after the live user and membership checks above.
+	return types.WithPrincipalAuthSource(ctx, types.AuthSourceWeb), nil
 }
 
 func (s *AgentCollaboration) ownedWebSession(ctx context.Context, scope collaboration.Scope, id string) (*types.Session, error) {

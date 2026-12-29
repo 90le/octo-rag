@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 
@@ -49,6 +50,99 @@ func withAgentSandboxOrigin(
 		return withAgentSandboxBlocked(ctx, true)
 	}
 	return ctx
+}
+
+// HoldWebAgentTurn is the HTTP entry. The handler acquires the lease before
+// building the final QA request, so AgentQA itself skips the second hold.
+func (s *sessionService) HoldWebAgentTurn(ctx context.Context, req *types.QARequest) (context.Context, func(), error) {
+	ctx, id, err := s.prepareManagedTurn(ctx, req)
+	if err != nil {
+		return ctx, func() {}, err
+	}
+	return s.holdAgentSandboxTurn(ctx, req, req.Session.ID, id)
+}
+
+func (s *sessionService) holdAgentSandboxTurn(ctx context.Context, req *types.QARequest, sid, configID string) (context.Context, func(), error) {
+	if err := s.recycleForeignWebScope(ctx, req, sid, configID); err != nil {
+		return ctx, func() {}, err
+	}
+	return s.holdSandboxTurn(ctx, sid, configID)
+}
+
+// Check only an existing running binding. Rewinding after BeginSessionTurn
+// would conflict with this very turn. The execution path still checks the
+// marker independently in case the binding changes after this probe.
+func (s *sessionService) recycleForeignWebScope(ctx context.Context, req *types.QARequest, sid, configID string) error {
+	agents, ok := s.agentService.(*agentService)
+	if !ok || agents == nil || s.hostDesktop || s.sandboxPinner == nil || s.sandboxResolver == nil ||
+		!hasNamedSandboxConfig(configID) || req.CustomAgent == nil || req.CustomAgent.ID == "" || req.CustomAgent.IsBuiltin ||
+		req.Session.Kind == types.SessionKindAgentDelegated || sid != req.Session.ID || types.SharedSandboxSessionIDFromContext(ctx) != "" ||
+		types.HasIMKnowledgeScope(ctx) || types.IsIMSandboxTurn(ctx) || agentSandboxBlocked(ctx) || !types.HasDirectWebPrincipal(ctx) ||
+		!types.SessionAllowsWebSandbox(req.Session) {
+		return nil
+	}
+	ctx = types.WithSessionID(ctx, sid)
+	pin, err := sandboxConfigForExistingSandbox(ctx, s.sandboxPinner, sid)
+	if err != nil || pin.IsZero() || pin.ConfigID != configID {
+		return err
+	}
+	pin.TenantID = pin.TenantOr(webOwner(ctx))
+	mgr, err := resolveTenantSandboxForConfig(ctx, s.sandboxResolver, s.sandboxMgr, pin.TenantID, pin.ConfigID, s.sandboxPolicy)
+	if err != nil {
+		return err
+	}
+	running, ok := mgr.(interface {
+		RequireRunningSessionSandbox(context.Context, string) error
+	})
+	if !ok {
+		return nil
+	}
+	var binding string
+	if bound, ok := mgr.(webBinding); ok {
+		var found bool
+		binding, found = bound.BoundSandboxID(ctx, sid)
+		if !found {
+			return nil
+		}
+	}
+	if err := running.RequireRunningSessionSandbox(ctx, sid); err != nil {
+		if errors.Is(err, sandbox.ErrNoLiveSessionSandbox) || errors.Is(err, sandbox.ErrSandboxPaused) {
+			return nil
+		}
+		return err
+	}
+	ctx = withWebWorkspaceTurn(ctx, webTurnIdentity{SessionID: sid, AgentID: req.CustomAgent.ID, Pin: pin})
+	w := agents.webWorkspaceDeps().tools(ctx, sid, mgr)
+	if w == nil || w.ws == nil {
+		return nil
+	}
+	l := lockWebSession(sid)
+	defer l.release(sid)
+	stat, err := w.SessionFileStore.StatSessionFile(ctx, sid, w.layout.Root+"/"+webScopeFile)
+	if sandbox.IsRemoteNotFound(err) || errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if stat == nil || stat.Type != sandbox.RemoteEntryFile {
+		return nil
+	}
+	marker, err := w.readScope(ctx)
+	if err != nil {
+		return err
+	}
+	if marker == workspaceScopeDigest(w.ws.scope) {
+		return nil
+	}
+	if l.active != 0 || l.unsaved {
+		return ErrWorkspaceConflict
+	}
+	if err := w.destroyIdle(ctx, binding, marker); err != nil {
+		return errors.Join(ErrWorkspaceConflict, err)
+	}
+	l.owned = false
+	return nil
 }
 
 // AgentQA performs agent-based question answering with conversation history and streaming support
@@ -100,7 +194,7 @@ func (s *sessionService) AgentQA(
 			if err := s.RejectSendIfRewinding(ctx, sandboxSessionID); err != nil {
 				return err
 			}
-			turnCtx, release, err := s.holdSandboxTurn(ctx, sandboxSessionID, turnConfigID)
+			turnCtx, release, err := s.holdAgentSandboxTurn(ctx, req, sandboxSessionID, turnConfigID)
 			if err != nil {
 				return err
 			}
@@ -387,7 +481,7 @@ func (s *sessionService) AgentQA(
 				return err
 			}
 		}
-		turnCtx, releaseTurn, err := s.holdSandboxTurn(ctx, sandboxSessionID, agentConfig.SandboxConfigID)
+		turnCtx, releaseTurn, err := s.holdAgentSandboxTurn(ctx, req, sandboxSessionID, agentConfig.SandboxConfigID)
 		if err != nil {
 			return err
 		}

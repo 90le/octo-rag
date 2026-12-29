@@ -16,6 +16,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/application/repository"
+	"github.com/Tencent/WeKnora/internal/background"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -104,6 +105,14 @@ func (m *webTestManager) ListSessionFiles(context.Context, string, string) ([]sa
 	return out, nil
 }
 
+func (m *webTestManager) ReadSessionFile(_ context.Context, _, file string) ([]byte, error) {
+	data, ok := m.files[file]
+	if !ok {
+		return nil, &sandbox.RemoteError{Kind: sandbox.RemoteErrorKindNotFound}
+	}
+	return []byte(data), nil
+}
+
 func (m *webTestManager) ReadSessionFileBounded(_ context.Context, _, file string, n int64) ([]byte, error) {
 	m.reads++
 	if int64(len(m.files[file])) > n {
@@ -119,6 +128,14 @@ func webToolsFixture(t *testing.T) (context.Context, *agentService, *webTestMana
 	w := s.webTools(ctx, webSID, &types.AgentConfig{}, mgr)
 	require.NotNil(t, w)
 	require.NotNil(t, w.ws)
+	// Each fixture owns a separate DB but uses the same session ID. Drop
+	// retained recovery state only when this fixture is torn down.
+	t.Cleanup(func() {
+		l := lockWebSession(webSID)
+		defer l.release(webSID)
+		require.Zero(t, l.active)
+		l.unsaved = false
+	})
 	return ctx, s, mgr, w
 }
 
@@ -454,6 +471,139 @@ func TestWebWorkspaceSwitchIsolatesScope(t *testing.T) {
 	_, err = svc.OpenSessionTerminal(ctx, webSID, sandbox.RemoteTerminalOptions{})
 	require.ErrorIs(t, err, ErrWorkspaceConflict)
 	_, err = next.ExecShellCommand(ctx, webSID, "true", "", time.Minute, nil)
+	require.ErrorIs(t, err, ErrWorkspaceConflict)
+	require.Equal(t, "untagged", m.files[secret])
+	require.Equal(t, 1, m.stops)
+}
+
+func TestWebWorkspaceSchedulerWorkerCAS(t *testing.T) {
+	ctx, s, m, w := webToolsFixture(t)
+	const file = "/workspace/shared.txt"
+	require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("base")))
+	scope := collaboration.Scope{TenantID: 7, UserID: "operator", SessionID: webSID, ID: "turn"}
+	scheduler := &AgentCollaboration{users: &collaborationUsers{active: true}, members: &collaborationMembers{active: true}, tenants: &collaborationTenants{}}
+	worker, err := scheduler.workerContext(context.Background(), scope)
 	require.NoError(t, err)
+	require.Equal(t, types.AuthSourceWeb, types.PrincipalAuthSourceFromContext(worker))
+	child := &collaboration.Work{Scope: scope}
+	child.Member.SessionID = "child"
+	worker = collaboration.WithBinding(types.WithSessionID(worker, "child"), &collaboration.Binding{Scope: scope, Child: child})
+	worker = types.WithSharedSandboxSessionID(worker, webSID)
+	store := s.webTools(worker, webSID, &types.AgentConfig{SandboxConfigID: "cfg"}, m)
+	require.NotNil(t, store.ws)
+	require.NoError(t, store.WriteSessionWorkspaceFileIfMatch(worker, webSID, file, []byte("worker"), digestOf("base")))
+	require.ErrorIs(t, store.WriteSessionWorkspaceFileIfMatch(worker, webSID, file, []byte("stale"), digestOf("base")), sandbox.ErrSandboxFileConflict)
+	data, err := w.ReadSessionFile(ctx, webSID, file)
+	require.NoError(t, err)
+	require.Equal(t, "worker", string(data))
+	require.Zero(t, m.starts+m.markers)
+}
+
+func TestWebWorkspaceForeignShellLease(t *testing.T) {
+	ctx, _, m, w := webToolsFixture(t)
+	const file = "/workspace/active.md"
+	require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("base")))
+	require.NoError(t, w.begin(ctx))
+	require.NoError(t, w.finish(ctx, nil))
+	m.files[file] = "in flight"
+	w.activity = background.NewMemoryActivityRegistry(nil)
+	require.NoError(t, w.activity.Add(ctx, w.sessionRef(), interfaces.BackgroundActivity{Kind: "shell", ID: "job", StartedAt: time.Now()}, time.Minute, 0))
+	writes := m.writes + m.markers
+	_, err := w.ExecShellCommand(ctx, webSID, "true", "", time.Minute, nil)
+	require.ErrorIs(t, err, ErrWorkspaceConflict)
+	require.Equal(t, writes, m.writes+m.markers)
+	require.Equal(t, "in flight", m.files[file])
+}
+
+func TestWebWorkspaceRemoteReadsLookupOnly(t *testing.T) {
+	ctx, _, m, w := webToolsFixture(t)
+	entries, err := w.ListSessionFiles(ctx, webSID, "/workspace/output")
+	require.NoError(t, err)
+	require.Empty(t, entries)
+	const file = "/workspace/output/a.txt"
+	_, err = w.StatSessionFile(ctx, webSID, file)
+	require.True(t, sandbox.IsRemoteNotFound(err))
+	_, err = w.ReadSessionFile(ctx, webSID, file)
+	require.True(t, sandbox.IsRemoteNotFound(err))
+	require.Zero(t, m.starts+m.markers+m.writes)
+	require.Empty(t, m.files)
+}
+
+func TestWebWorkspaceManagedCandidate(t *testing.T) {
+	ctx, s, m, _ := webToolsFixture(t)
+	cfg := types.CustomAgentConfig{AgentMode: "smart-reasoning", SandboxConfigID: "static", ManagedSandbox: &types.ManagedSandboxSelection{Profile: "office", CandidateIDs: []string{"managed-1"}}}
+	agent := &types.CustomAgent{ID: "managed", Name: "managed", TenantID: 7, Config: cfg}
+	require.NoError(t, s.db.Create(agent).Error)
+	for _, id := range []string{"managed-1", "other"} {
+		require.NoError(t, s.db.Create(&types.TenantSandboxConfigEntity{ID: id, TenantID: 7, Name: id, SandboxType: "docker", Config: &types.TenantSandboxConfig{SandboxType: "docker"}}).Error)
+		require.NoError(t, s.db.Model(&types.Session{}).Where("id=?", webSID).UpdateColumn("sandbox_config_id", id).Error)
+		call := withChildSource(ctx, childSource{Agent: agent, SandboxConfigID: id})
+		w := s.webTools(call, webSID, &types.AgentConfig{SandboxConfigID: id}, m)
+		if id == "managed-1" {
+			require.NotNil(t, w.ws)
+			require.NoError(t, w.WriteSessionWorkspaceFile(call, webSID, "/workspace/report.md", []byte("saved")))
+		} else {
+			require.Nil(t, w.ws)
+		}
+	}
+	require.Zero(t, m.starts)
+}
+
+func (m *webTestManager) BeginSessionTurn(ctx context.Context, _ string) (context.Context, func(), error) {
+	if m.chat {
+		return ctx, nil, sandbox.ErrSessionTurnActive
+	}
+	m.chat = true
+	return ctx, func() { m.chat = false }, nil
+}
+
+func (m *webTestManager) TryLockRewind(context.Context, string) (func(), error) {
+	if m.chat {
+		return nil, sandbox.ErrSessionTurnActive
+	}
+	return func() {}, nil
+}
+
+func TestWebWorkspaceAgentSwitchBeforeTurnLease(t *testing.T) {
+	ctx, agents, m, w := webToolsFixture(t)
+	svc := &sessionService{agentService: agents, sandboxResolver: m, sandboxPinner: agents.sandboxPinner, busyGate: NewSessionBusyGate()}
+	session := &types.Session{ID: webSID, TenantID: 7, UserID: "operator", OwnerAuthSource: types.AuthSourceWeb}
+	first := &types.CustomAgent{ID: "agent", TenantID: 7, Config: types.CustomAgentConfig{SandboxConfigID: "cfg", AgentMode: "smart-reasoning"}}
+	next := &types.CustomAgent{ID: "other", TenantID: 7, Name: "other", Config: first.Config}
+	require.NoError(t, agents.db.Create(next).Error)
+	req := &types.QARequest{Session: session, CustomAgent: first}
+	turn, end, err := svc.HoldWebAgentTurn(ctx, req)
+	require.NoError(t, err)
+	require.True(t, m.chat)
+	require.Zero(t, m.starts+m.markers)
+	require.NoError(t, w.begin(turn))
+	const secret = "/workspace/secret_a.md"
+	m.files[secret] = "private"
+	require.NoError(t, w.finish(turn, nil))
+	end()
+	require.False(t, m.chat)
+	// Same scope can reuse its binding without provisioning or recycling.
+	_, end, err = svc.HoldWebAgentTurn(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, 1, m.starts)
+	require.Zero(t, m.stops)
+	end()
+	req.CustomAgent = next
+	turn, end, err = svc.HoldWebAgentTurn(ctx, req)
+	require.NoError(t, err)
+	defer end()
+	require.True(t, m.chat)
+	require.Equal(t, 1, m.stops)
+	require.Equal(t, 1, m.starts)
 	require.NotContains(t, m.files, secret)
+	turn = withChildSource(turn, childSource{Agent: next, SandboxConfigID: "cfg"})
+	second := agents.webTools(turn, webSID, &types.AgentConfig{SandboxConfigID: "cfg"}, m)
+	require.NotNil(t, second.ws)
+	_, err = second.ExecShellCommand(turn, webSID, "true", "", time.Minute, nil)
+	require.NoError(t, err)
+	require.Equal(t, 2, m.starts)
+	require.NotContains(t, m.files, secret)
+	entries, err := second.ListSessionFiles(turn, webSID, "/workspace")
+	require.NoError(t, err)
+	require.Empty(t, entries)
 }

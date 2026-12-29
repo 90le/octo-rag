@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	"github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/background"
@@ -174,6 +175,10 @@ func TestSandboxTerminalStaleReconnectConflict(t *testing.T) {
 		body, err := w.ReadSessionFile(ctx, webSID, file)
 		require.NoError(t, err)
 		require.Equal(t, "B", string(body))
+		retry, err := svc.OpenSessionTerminal(ctx, webSID, sandbox.RemoteTerminalOptions{})
+		require.NoError(t, err)
+		m.files[file] = "B"
+		require.NoError(t, retry.OnClose(ctx))
 	}
 }
 
@@ -273,4 +278,113 @@ func TestSandboxTerminalRegistryLookupFailure(t *testing.T) {
 		defer l.release(webSID)
 		return m.stops == 1
 	}, 6*time.Second, 100*time.Millisecond)
+}
+
+func TestSandboxTerminalChatOwnedConflict(t *testing.T) {
+	ctx, s, m, w := webToolsFixture(t)
+	const file = "/workspace/notes.md"
+	require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("base")))
+	_, err := w.ExecShellCommand(ctx, webSID, "true", "", time.Minute, nil)
+	require.NoError(t, err)
+	svc := NewSandboxTerminalService(s.sandboxPinner, m, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil)
+	term, err := svc.OpenSessionTerminal(ctx, webSID, sandbox.RemoteTerminalOptions{})
+	require.NoError(t, err)
+	m.files[file] = "terminal"
+	require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("chat")))
+	require.ErrorIs(t, term.OnClose(ctx), sandbox.ErrSandboxFileConflict)
+	_, err = w.ExecShellCommand(ctx, webSID, "true", "", time.Minute, nil)
+	require.ErrorIs(t, err, sandbox.ErrSandboxFileConflict)
+	require.Equal(t, "terminal", m.files[file])
+	retry, err := svc.OpenSessionTerminal(ctx, webSID, sandbox.RemoteTerminalOptions{})
+	require.NoError(t, err)
+	require.ErrorIs(t, retry.OnClose(ctx), sandbox.ErrSandboxFileConflict)
+	retry, err = svc.OpenSessionTerminal(ctx, webSID, sandbox.RemoteTerminalOptions{})
+	require.NoError(t, err)
+	m.files[file] = "merged"
+	require.NoError(t, retry.OnClose(ctx))
+	data, err := w.ReadSessionFile(ctx, webSID, file)
+	require.NoError(t, err)
+	require.Equal(t, "merged", string(data))
+	require.Zero(t, m.stops)
+}
+
+func TestSandboxTerminalLegacyTreePreserved(t *testing.T) {
+	ctx, s, m, w := webToolsFixture(t)
+	m.running = true
+	const file = "/workspace/legacy.txt"
+	m.files[file] = "original"
+	svc := NewSandboxTerminalService(s.sandboxPinner, m, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil)
+	_, err := svc.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{})
+	require.ErrorIs(t, err, ErrWorkspaceConflict)
+	_, err = w.ExecShellCommand(ctx, webSID, "true", "", time.Minute, nil)
+	require.ErrorIs(t, err, ErrWorkspaceConflict)
+	require.Zero(t, m.stops+m.starts+m.writes+m.markers)
+	require.Equal(t, map[string]string{file: "original"}, m.files)
+}
+
+func TestSandboxTerminalCloseAuthClassification(t *testing.T) {
+	for _, revoked := range []bool{false, true} {
+		ctx, s, m, w := webToolsFixture(t)
+		svc := NewSandboxTerminalService(s.sandboxPinner, m, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil)
+		term, err := svc.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{})
+		require.NoError(t, err)
+		const file = "/workspace/new.md"
+		m.files[file] = "draft"
+		reason := context.DeadlineExceeded
+		if revoked {
+			reason = ErrTerminalAuthDenied
+		}
+		term.Reauthorize = func(context.Context) error { return reason }
+		require.ErrorIs(t, term.OnClose(ctx), reason)
+		head, err := w.ws.manifest(ctx, w.ws.scope, "")
+		require.NoError(t, err)
+		require.Nil(t, head)
+		l := lockWebSession(webSID)
+		unsaved := l.unsaved
+		l.release(webSID)
+		if revoked {
+			require.Equal(t, 1, m.stops)
+			require.False(t, unsaved)
+			continue
+		}
+		require.True(t, unsaved)
+		require.Zero(t, m.stops)
+		require.Equal(t, "draft", m.files[file])
+		retry, err := svc.OpenSessionTerminal(ctx, webSID, sandbox.RemoteTerminalOptions{})
+		require.NoError(t, err)
+		require.NoError(t, retry.OnClose(ctx))
+		data, err := w.ReadSessionFile(ctx, webSID, file)
+		require.NoError(t, err)
+		require.Equal(t, "draft", string(data))
+		require.Equal(t, 1, m.stops)
+	}
+}
+
+func TestSandboxTerminalActorLookupTimeout(t *testing.T) {
+	ctx, s, m, w := webToolsFixture(t)
+	svc := NewSandboxTerminalService(s.sandboxPinner, m, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil)
+	term, err := svc.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{})
+	require.NoError(t, err)
+	const file = "/workspace/draft.md"
+	m.files[file] = "keep"
+	var fail atomic.Bool
+	require.NoError(t, s.db.Callback().Query().Before("gorm:query").Register("test:workspace_lookup", func(tx *gorm.DB) {
+		if fail.Load() && tx.Statement.Table == "tenant_members" {
+			_ = tx.AddError(context.DeadlineExceeded)
+		}
+	}))
+	fail.Store(true)
+	err = term.OnClose(ctx)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrTerminalAuthDenied)
+	require.Zero(t, m.stops)
+	require.Equal(t, "keep", m.files[file])
+	fail.Store(false)
+	head, err := w.ws.manifest(ctx, w.ws.scope, "")
+	require.NoError(t, err)
+	require.Nil(t, head)
+	retry, err := svc.OpenSessionTerminal(ctx, webSID, sandbox.RemoteTerminalOptions{})
+	require.NoError(t, err)
+	require.NoError(t, retry.OnClose(ctx))
+	require.Equal(t, 1, m.stops)
 }

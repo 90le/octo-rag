@@ -403,7 +403,8 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 		}
 		if denied == nil {
 			actor, err := sessionWorkspaceAccess(call).actor(call, w.ws.store.db.WithContext(call), w.ws.scope.ProjectID)
-			if err != nil || actor.scope != w.ws.scope {
+			denied = err
+			if errors.Is(err, errWorkspaceActorDenied) || (err == nil && actor.scope != w.ws.scope) {
 				denied = ErrTerminalAuthDenied
 			}
 		}
@@ -475,7 +476,7 @@ func (p *terminalPresence) release(ctx context.Context) error {
 }
 
 func (w *webWorkspaceTools) reclaim(ctx context.Context, l *webLiveSession) error {
-	err := w.destroyIdle(ctx, l.binding)
+	err := w.destroyIdle(ctx, l.binding, "")
 	if errors.Is(err, sandbox.ErrSessionTurnActive) || errors.Is(err, sandbox.ErrSessionWorkActive) || errors.Is(err, sandbox.ErrSessionRewindLocked) {
 		w.retryReclaim(ctx, l)
 		return nil
@@ -488,7 +489,7 @@ func (w *webWorkspaceTools) reclaim(ctx context.Context, l *webLiveSession) erro
 
 // The binding store checks the lease set atomically with the rewind lock.
 // The explicit registry check covers other implementations and lookup errors.
-func (w *webWorkspaceTools) destroyIdle(ctx context.Context, binding string) error {
+func (w *webWorkspaceTools) destroyIdle(ctx context.Context, binding, foreignMarker string) error {
 	if w.activity != nil {
 		items, err := w.activity.List(ctx, w.sessionRef())
 		if err != nil {
@@ -527,6 +528,14 @@ func (w *webWorkspaceTools) destroyIdle(ctx context.Context, binding string) err
 		id, found := m.BoundSandboxID(ctx, w.sid)
 		if !found || (binding != "" && id != binding) {
 			return nil
+		}
+	}
+	// Recheck under the exclusive lock. A replacement or an untagged
+	// tree must survive even if the earlier probe saw a foreign marker.
+	if foreignMarker != "" {
+		current, err := w.readScope(ctx)
+		if err != nil || current != foreignMarker || current == workspaceScopeDigest(w.ws.scope) {
+			return ErrWorkspaceConflict
 		}
 	}
 	return destroy.DestroySession(ctx, w.sid)

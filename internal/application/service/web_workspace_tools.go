@@ -56,8 +56,11 @@ func (s *agentService) webTools(ctx context.Context, sid string, cfg *types.Agen
 		pin.TenantID = pin.TenantOr(webOwner(ctx))
 		ctx = withWebWorkspaceTurn(ctx, webTurnIdentity{SessionID: sid, AgentID: source.Agent.ID, Pin: pin})
 	}
-	deps := webWorkspaceDeps{db: s.db, files: s.fileService, resolver: s.storageResolver, shares: s.workspaceShares, activity: s.workspaceActivity}
-	return deps.tools(ctx, sid, mgr)
+	return s.webWorkspaceDeps().tools(ctx, sid, mgr)
+}
+
+func (s *agentService) webWorkspaceDeps() webWorkspaceDeps {
+	return webWorkspaceDeps{db: s.db, files: s.fileService, resolver: s.storageResolver, shares: s.workspaceShares, activity: s.workspaceActivity}
 }
 
 type webWorkspaceTools struct {
@@ -229,6 +232,11 @@ func (w *webWorkspaceTools) route(ctx context.Context, sid, file string) (contex
 	if !persistent && ctx.Value(webRevisionKey{}) != nil {
 		return nil, "", false, ErrWorkspaceManifest
 	}
+	// Temporary reads use lookup-only backend methods, so retain live
+	// admission independently of the mutating operation's join.
+	if err == nil && !persistent {
+		_, err = w.ws.manifest(call, w.ws.scope, "")
+	}
 	return call, rel, persistent, err
 }
 
@@ -238,12 +246,7 @@ func (w *webWorkspaceTools) ListSessionFiles(ctx context.Context, sid, dir strin
 		return nil, err
 	}
 	if !local {
-		err = w.remote(call, func() error {
-			var e error
-			out, e = w.SessionFileStore.ListSessionFiles(call, sid, dir)
-			return e
-		})
-		return out, err
+		return w.SessionFileStore.ListSessionFiles(call, sid, dir)
 	}
 	items, err := w.ws.ListFiles(call, w.ws.scope, path.Join(projectRoot, rel))
 	if err != nil {
@@ -284,11 +287,7 @@ func (w *webWorkspaceTools) StatSessionFileWithDigest(ctx context.Context, sid, 
 		return nil, "", nil, err
 	}
 	if !local {
-		err = w.remote(call, func() error {
-			var e error
-			stat, e = w.SessionFileStore.StatSessionFile(call, sid, file)
-			return e
-		})
+		stat, err = w.SessionFileStore.StatSessionFile(call, sid, file)
 		return stat, "", nil, err
 	}
 	if rev, ok := ctx.Value(webRevisionKey{}).(string); ok {
@@ -316,12 +315,7 @@ func (w *webWorkspaceTools) ReadSessionFile(ctx context.Context, sid, file strin
 		return nil, err
 	}
 	if !local {
-		err = w.remote(call, func() error {
-			var e error
-			data, e = w.SessionFileStore.ReadSessionFile(call, sid, file)
-			return e
-		})
-		return data, err
+		return w.SessionFileStore.ReadSessionFile(call, sid, file)
 	}
 	rev, _ := ctx.Value(webRevisionKey{}).(string)
 	v, err := w.ws.read(call, w.ws.scope, rel, rev, 8<<20)
@@ -429,6 +423,11 @@ func (w *webWorkspaceTools) join(ctx context.Context, l *webLiveSession, hydrate
 							l.unresolved = map[string]string{}
 						}
 						l.unresolved[f.Path] = current
+						// Keep the unresolved bytes fenced, but let an explicit
+						// merge use the newly observed head on reconnect.
+						if l.lookup != nil {
+							l.lookup[f.Path] = f.SHA256
+						}
 					}
 				}
 			}
@@ -463,16 +462,26 @@ func (w *webWorkspaceTools) join(ctx context.Context, l *webLiveSession, hydrate
 	return nil
 }
 
-func (w *webWorkspaceTools) verifyScope(ctx context.Context) error {
+// readScope never writes a marker or allocates a sandbox. Malformed or
+// unreadable bytes are not evidence that a legacy tree may be destroyed.
+func (w *webWorkspaceTools) readScope(ctx context.Context) (string, error) {
 	reader, ok := w.SessionFileStore.(boundedWebReader)
 	if !ok {
-		return ErrWorkspaceUnavailable
+		return "", ErrWorkspaceUnavailable
 	}
 	data, err := reader.ReadSessionFileBounded(ctx, w.sid, w.layout.Root+"/"+webScopeFile, 64)
-	if err != nil {
-		return errors.Join(ErrWorkspaceConflict, err)
+	if err != nil || !workspaceHash.Match(data) {
+		return "", errors.Join(ErrWorkspaceConflict, err)
 	}
-	if string(data) != workspaceScopeDigest(w.ws.scope) {
+	return string(data), nil
+}
+
+func (w *webWorkspaceTools) verifyScope(ctx context.Context) error {
+	digest, err := w.readScope(ctx)
+	if err != nil {
+		return err
+	}
+	if digest != workspaceScopeDigest(w.ws.scope) {
 		return ErrWorkspaceConflict
 	}
 	return nil
@@ -498,26 +507,28 @@ func (w *webWorkspaceTools) prepareScope(ctx context.Context, l *webLiveSession,
 			populated = true
 		}
 	}
+	if !tagged && populated {
+		// A provider can resume an existing tree during provisioning. Do
+		// not let terminal open failure cleanup claim or destroy it.
+		l.owned = false
+		return ErrWorkspaceConflict
+	}
 	if !hydrate {
 		if !tagged {
 			return ErrWorkspaceConflict
 		}
 		return w.verifyScope(ctx)
 	}
-	foreign := !tagged && populated
+	var marker string
 	if tagged {
-		reader, ok := w.SessionFileStore.(boundedWebReader)
-		if !ok {
-			return ErrWorkspaceUnavailable
-		}
-		raw, err := reader.ReadSessionFileBounded(ctx, w.sid, w.layout.Root+"/"+webScopeFile, 64)
+		marker, err = w.readScope(ctx)
 		if err != nil {
-			return errors.Join(ErrWorkspaceConflict, err)
+			return err
 		}
-		foreign = string(raw) != workspaceScopeDigest(w.ws.scope)
 	}
+	foreign := tagged && marker != workspaceScopeDigest(w.ws.scope)
 	if foreign {
-		if err := w.destroyIdle(ctx, ""); err != nil {
+		if err := w.destroyIdle(ctx, "", marker); err != nil {
 			return errors.Join(ErrWorkspaceConflict, err)
 		}
 		// A provider that left an old tree behind cannot be re-labelled.
@@ -875,12 +886,9 @@ func (w *webWorkspaceTools) begin(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		for _, item := range items {
-			// A foreign PTY's original manifest is unknown on this replica.
-			// Never hydrate blindly over its in-flight edits.
-			if item.Kind == terminalActivityKind {
-				return ErrWorkspaceConflict
-			}
+		// A foreign terminal or background job has an unknown base.
+		if len(items) > 0 {
+			return ErrWorkspaceConflict
 		}
 	}
 	return w.join(ctx, l, true)
@@ -901,7 +909,9 @@ func (w *webWorkspaceTools) finishTerminal(ctx context.Context, denied error, le
 			logger.Warnf(ctx, "[workspace] changes not saved; retaining sandbox for recovery: %v", syncErr)
 		}
 	}
-	l.unsaved = syncErr != nil && l.owned
+	// Ownership controls reclamation only. A chat-created tree needs the
+	// same recovery protection on storage failures and uncertain authority.
+	l.unsaved = syncErr != nil || (denied != nil && !errors.Is(denied, ErrTerminalAuthDenied))
 	if !l.unsaved {
 		l.unresolved = nil
 	}
