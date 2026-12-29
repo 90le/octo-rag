@@ -74,9 +74,7 @@ func (s *WorkspaceManifestStore) permit(ctx context.Context, tx *gorm.DB, scope 
 // All mutations serialize on the scope row. SQLite starts a write transaction
 // with a no-op update before reading the head, PostgreSQL uses FOR UPDATE.
 func (s *WorkspaceManifestStore) within(ctx context.Context, scope WorkspaceScope, action string, fn func(*gorm.DB, workspaceHead) error) (result error) {
-	tenant, _ := types.SessionTenantIDFromContext(ctx)
-	session, _ := types.SessionIDFromContext(ctx)
-	if s == nil || s.db == nil || s.files == nil || s.authorize == nil || tenant != scope.TenantID || session != scope.SessionID || !scope.valid() {
+	if s == nil || s.db == nil {
 		return ErrWorkspaceUnavailable
 	}
 	if s.audit {
@@ -86,53 +84,64 @@ func (s *WorkspaceManifestStore) within(ctx context.Context, scope WorkspaceScop
 			}
 		}()
 	}
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return s.withinTx(ctx, tx, scope, action, fn)
+	})
+}
+
+// withinTx shares the caller's transaction, including scope locks, live
+// policy checks and the success audit. It never opens another connection.
+func (s *WorkspaceManifestStore) withinTx(ctx context.Context, tx *gorm.DB, scope WorkspaceScope, action string, fn func(*gorm.DB, workspaceHead) error) error {
+	tenant, _ := types.SessionTenantIDFromContext(ctx)
+	session, _ := types.SessionIDFromContext(ctx)
+	if s == nil || s.db == nil || s.files == nil || s.authorize == nil || tenant != scope.TenantID || session != scope.SessionID || !scope.valid() {
+		return ErrWorkspaceUnavailable
+	}
 	identity, _ := json.Marshal(scope)
 	key := workspaceDigest(identity)
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// Start SQLite writes before authorization reads so concurrent writers
-		// wait instead of trying to upgrade an obsolete WAL snapshot. Audited
-		// reads also insert an audit row, so they must begin as writers too.
-		writesRow := (action != "read" && action != "prepare") || (s.audit && action != "prepare")
-		if writesRow && tx.Name() == "sqlite" {
-			if err := tx.Model(&workspaceHead{}).Where("scope_key = ?", key).UpdateColumn("sequence_no", gorm.Expr("sequence_no")).Error; err != nil {
-				return err
-			}
-		}
-		gate := action
-		if action == "prepare" || action == "reserve" {
-			gate = "read"
-		}
-		if _, err := s.permit(ctx, tx, scope, gate, nil); err != nil {
+	// Start SQLite writes before authorization reads so concurrent writers
+	// wait instead of trying to upgrade an obsolete WAL snapshot. Audited
+	// reads also insert an audit row, so they must begin as writers too.
+	writesRow := (action != "read" && action != "prepare") || (s.audit && action != "prepare")
+	if writesRow && tx.Name() == "sqlite" {
+		if err := tx.Model(&workspaceHead{}).Where("scope_key = ?", key).UpdateColumn("sequence_no", gorm.Expr("sequence_no")).Error; err != nil {
 			return err
 		}
-		if action == "commit" || action == "reserve" {
-			h := workspaceHead{ScopeKey: key, TenantID: tenant, IdentityJSON: string(identity)}
-			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&h).Error; err != nil {
-				return err
-			}
-		}
-		lookup := tx.Where("scope_key = ? AND tenant_id = ?", key, tenant)
-		if action != "read" && action != "prepare" {
-			lookup = lookup.Clauses(clause.Locking{Strength: "UPDATE"})
-		}
-		var h workspaceHead
-		lookupErr := lookup.Take(&h).Error
-		if action == "prepare" && errors.Is(lookupErr, gorm.ErrRecordNotFound) {
-			return fn(tx, workspaceHead{ScopeKey: key, TenantID: tenant, IdentityJSON: string(identity)})
-		}
-		if lookupErr != nil || h.IdentityJSON != string(identity) {
-			return ErrWorkspaceUnavailable
-		}
-		if err := fn(tx, h); err != nil {
+	}
+	gate := action
+	if action == "prepare" || action == "reserve" {
+		gate = "read"
+	}
+	if _, err := s.permit(ctx, tx, scope, gate, nil); err != nil {
+		return err
+	}
+	if action == "commit" || action == "reserve" {
+		h := workspaceHead{ScopeKey: key, TenantID: tenant, IdentityJSON: string(identity)}
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&h).Error; err != nil {
 			return err
 		}
-		if s.audit && action != "prepare" {
-			if err := workspaceAudit(tx, scope, action, types.AuditOutcomeSuccess); err != nil {
-				return fmt.Errorf("%w: workspace audit: %w", ErrWorkspaceUnavailable, err)
-			}
+	}
+	lookup := tx.Where("scope_key = ? AND tenant_id = ?", key, tenant)
+	if action != "read" && action != "prepare" {
+		lookup = lookup.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	var h workspaceHead
+	lookupErr := lookup.Take(&h).Error
+	if action == "prepare" && errors.Is(lookupErr, gorm.ErrRecordNotFound) {
+		return fn(tx, workspaceHead{ScopeKey: key, TenantID: tenant, IdentityJSON: string(identity)})
+	}
+	if lookupErr != nil || h.IdentityJSON != string(identity) {
+		return ErrWorkspaceUnavailable
+	}
+	if err := fn(tx, h); err != nil {
+		return err
+	}
+	if s.audit && action != "prepare" {
+		if err := workspaceAudit(tx, scope, action, types.AuditOutcomeSuccess); err != nil {
+			return fmt.Errorf("%w: workspace audit: %w", ErrWorkspaceUnavailable, err)
 		}
-		return nil
-	})
+	}
+	return nil
 }
 
 // verifyObjects checks catalog metadata only, never provider I/O. Lock order

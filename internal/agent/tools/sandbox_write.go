@@ -110,7 +110,9 @@ func sandboxMutationLimit(sink SandboxFileSink, fallback int) int {
 
 func mutationPath(ctx context.Context, sink SandboxFileSink, file string) string {
 	if f, ok := sink.(*projectToolFile); ok && f.persistentIM && !sandbox.LegacyIMProject(ctx) {
-		return strings.Replace(file, sandbox.SessionProjectRoot+"/", sandbox.SessionWorkspaceRoot+"/", 1)
+		if rest, ok := strings.CutPrefix(file, sandbox.SessionProjectRoot+"/"); ok {
+			return sandbox.SessionWorkspaceRoot + "/" + rest
+		}
 	}
 	return file
 }

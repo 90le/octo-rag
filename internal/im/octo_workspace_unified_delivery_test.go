@@ -8,11 +8,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/application/repository"
 	appservice "github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // The service suite covers the real revision store. Here the test adapter
@@ -46,7 +48,11 @@ func (u *unifiedDeliveryFixture) VerifyWorkspaceDelivery(_ context.Context, rel,
 	return nil
 }
 
-func (u *unifiedDeliveryFixture) BindWorkspaceDelivery(ctx context.Context, rel, revision, message string, index int, a types.MessageArtifact) error {
+func (u *unifiedDeliveryFixture) BindWorkspaceDeliveryTx(ctx context.Context, tx *gorm.DB, rel, revision, message string, index int, a types.MessageArtifact) error {
+	var row types.MessageArtifactRecord
+	if tx.Where("message_id=? AND position=?", message, index).Take(&row).Error != nil || row.SourcePath != "/workspace/"+rel || row.ContentHash != a.ContentHash {
+		return ErrScopeDenied
+	}
 	if err := u.VerifyWorkspaceDelivery(ctx, rel, revision, a.ContentHash); err != nil {
 		return err
 	}
@@ -101,7 +107,7 @@ func TestUnifiedDeliveryCommitAndReceipt(t *testing.T) {
 			require.Len(t, turn.bindRecords, 1)
 			require.Equal(t, tc.rev, turn.bindRecords[0].RevisionID)
 			require.Len(t, msg.Artifacts, 1)
-			require.Equal(t, "workspace-version://"+tc.rev+"/notes.md", msg.Artifacts[0].SourcePath)
+			require.Equal(t, "/workspace/notes.md", msg.Artifacts[0].SourcePath)
 			require.Empty(t, turn.saved)
 			_ = f.service.finalizeIMArtifacts(ctx, msg, answer, true)
 			msg.IsCompleted = true
@@ -206,7 +212,7 @@ func (b *batchDeliveryFixture) VerifyWorkspaceDelivery(_ context.Context, rel, _
 	return nil
 }
 
-func (b *batchDeliveryFixture) BindWorkspaceDelivery(ctx context.Context, _, _, message string, index int, a types.MessageArtifact) error {
+func (b *batchDeliveryFixture) BindWorkspaceDeliveryTx(ctx context.Context, _ *gorm.DB, _, _, message string, index int, a types.MessageArtifact) error {
 	return b.BindDelivery(ctx, b.finishReceipt.RevisionID, message, index, a.ContentHash)
 }
 
@@ -656,7 +662,7 @@ type workspaceCopyRuntime struct {
 func (r *workspaceCopyRuntime) VerifyWorkspaceCopies(ctx context.Context, id string) error {
 	r.checks++
 	var records []types.MessageArtifactRecord
-	if err := r.fixture.service.db.WithContext(ctx).Where("message_id=? AND source_path LIKE ?", id, "workspace-version://%").Find(&records).Error; err != nil {
+	if err := r.fixture.service.db.WithContext(ctx).Where("message_id=? AND source_path=?", id, "/workspace/notes.md").Find(&records).Error; err != nil {
 		return err
 	}
 	if len(records) == 0 {
@@ -666,7 +672,7 @@ func (r *workspaceCopyRuntime) VerifyWorkspaceCopies(ctx context.Context, id str
 		return ErrScopeDenied
 	}
 	a, link := records[0], r.turn.bindRecords[0]
-	if link.MessageID != id || link.Index != a.Position || link.Digest != a.ContentHash || a.SourcePath != "workspace-version://"+link.RevisionID+"/notes.md" {
+	if link.MessageID != id || link.Index != a.Position || link.Digest != a.ContentHash || a.SourcePath != "/workspace/notes.md" {
 		return ErrScopeDenied
 	}
 	return nil
@@ -700,11 +706,24 @@ func TestUnifiedStopUnconfirmedHistoricalResend(t *testing.T) {
 	require.Equal(t, [][]byte{[]byte("hello"), []byte("old")}, f.transport.sent)
 }
 
+type cleanupCollector struct {
+	*versionedOutputCollector
+	discarded int
+}
+
+func (c *cleanupCollector) DiscardDeliveredText(_ context.Context, _ string, file types.MessageArtifact) error {
+	c.discarded++
+	delete(c.files.files, file.URL)
+	return nil
+}
+
 func TestUnifiedWorkspaceBindFailureIsNotResendable(t *testing.T) {
 	ctx, f, turn, msg, tool := unifiedDeliveryContext(t)
 	result, err := tool.Execute(ctx, json.RawMessage(`{"workspace_path":"notes.md","workspace_revision":"revision-1"}`))
 	require.NoError(t, err)
 	require.True(t, result.Success, result.Error)
+	cleaner := &cleanupCollector{versionedOutputCollector: f.service.artifactCollector.(*versionedOutputCollector)}
+	f.service.artifactCollector = cleaner
 	turn.bindErr = ErrScopeDenied
 	ctx, answer, err := f.service.finishIMProjectTurn(ctx, unconfirmedStopFixture{turn}, msg, "done")
 	require.NoError(t, err)
@@ -714,6 +733,17 @@ func TestUnifiedWorkspaceBindFailureIsNotResendable(t *testing.T) {
 	require.Contains(t, answer, "登记未确认")
 	require.Zero(t, f.transport.attempts)
 	require.Empty(t, msg.Artifacts)
+	var count int64
+	require.NoError(t, f.service.db.Model(&types.MessageArtifactRecord{}).Where("message_id=?", msg.ID).Count(&count).Error)
+	require.Zero(t, count)
+	b := imTurnStateFromContext(ctx).outputBinding
+	var mapping ChannelSession
+	require.NoError(t, b.outputMapping(f.service.db).First(&mapping).Error)
+	_, pointers, err := outputPointers(mapping, b.stableOwnerIdentity(), b.scopeDigest)
+	require.NoError(t, err)
+	require.Empty(t, pointers)
+	require.Equal(t, 1, turn.bindCalls)
+	require.Equal(t, 1, cleaner.discarded)
 }
 
 func TestUnifiedWorkspaceReusesListEligibility(t *testing.T) {
@@ -808,9 +838,10 @@ func TestUnifiedUnboundCurrentCopyRejectsConfirmedResend(t *testing.T) {
 	result, err := tool.Execute(ctx, json.RawMessage(`{"workspace_path":"notes.md"}`))
 	require.NoError(t, err)
 	require.True(t, result.Success, result.Error)
-	turn.bindErr = ErrScopeDenied
-	ctx, _, err = f.service.finishIMProjectTurn(ctx, turn, msg, "done")
+	ctx, _, err = f.service.finishIMProjectTurn(ctx, unconfirmedStopFixture{turn}, msg, "done")
 	require.NoError(t, err)
+	require.Len(t, turn.bindRecords, 1)
+	turn.bindRecords = nil // Simulate a missing link on retrieval.
 	require.Zero(t, f.transport.attempts)
 	var row types.MessageArtifactRecord
 	require.NoError(t, f.service.db.Where("message_id = ?", msg.ID).Take(&row).Error)
@@ -820,11 +851,11 @@ func TestUnifiedUnboundCurrentCopyRejectsConfirmedResend(t *testing.T) {
 	f.service.executeQARequest(resend)
 	require.Positive(t, runtime.checks)
 	require.Zero(t, f.transport.attempts)
-	require.Equal(t, "workspace-version://revision-2/notes.md", row.SourcePath)
+	require.Equal(t, "/workspace/notes.md", row.SourcePath)
 }
 
 func TestUnifiedFailedCorrectionEvictsSelection(t *testing.T) {
-	for _, revision := range []string{"missing", "revision-1", "oversized"} {
+	for _, revision := range []string{"missing", "revision-1", "oversized", "  ", "", " bad ", strings.Repeat("x", 129)} {
 		t.Run(revision, func(t *testing.T) {
 			ctx, f, turn, msg, tool := unifiedDeliveryContext(t)
 			ctx, collector := bindUnifiedCollector(ctx, t, f, unifiedOutput("notes.md", 20))
@@ -845,4 +876,65 @@ func TestUnifiedFailedCorrectionEvictsSelection(t *testing.T) {
 			require.Empty(t, msg.Artifacts)
 		})
 	}
+}
+
+type unchangedArchiveTurn struct {
+	*fakeProjectTurnSession
+	hash string
+}
+
+func (t unchangedArchiveTurn) HasBaseFile(rel, hash string) bool {
+	return rel == "large.pdf" && hash == t.hash
+}
+
+func TestUnifiedUnchangedLargeArchive(t *testing.T) {
+	file := unifiedOutput("large.pdf", 25<<20)
+	for _, hash := range []string{file.ContentHash, "different"} {
+		f := newResendFixture(t)
+		ctx, _, msg, collector, log := projectOutputContextFor(t, f, "请发送 large.pdf")
+		collector.stage = []appservice.StagedIMArtifact{file}
+		f.service.projectTurns = &fakeProjectTurnRuntime{log: log}
+		turn := unchangedArchiveTurn{&fakeProjectTurnSession{log: log, noChange: true, headRevision: "base", proof: appservice.IMProjectOutputProof{ProjectSourceDigest: goalDigest([]byte("proof"))}}, hash}
+		_, answer, err := f.service.finishIMProjectTurn(ctx, turn, msg, "done")
+		require.NoError(t, err)
+		require.Zero(t, f.transport.attempts)
+		require.Contains(t, answer, "25.0 MiB")
+		if hash == file.ContentHash {
+			require.Contains(t, answer, "已保存")
+			require.NotContains(t, answer, "归档未确认")
+		} else {
+			require.Contains(t, answer, "归档未确认")
+		}
+	}
+}
+
+func TestUnifiedArtifactCenterGroupsWorkspaceVersions(t *testing.T) {
+	db := newResendFixture(t).service.db
+	require.NoError(t, db.AutoMigrate(&types.Session{}, &types.Message{}, &types.MessageArtifactRecord{}))
+	sql, err := os.ReadFile("../../migrations/sqlite/000090_octo_artifact_center.up.sql")
+	require.NoError(t, err)
+	require.NoError(t, db.Exec(string(sql)).Error)
+	session := &types.Session{TenantID: 7, UserID: "owner"}
+	require.NoError(t, db.Create(session).Error)
+	repo := repository.NewMessageRepository(db)
+	for _, args := range []string{`{"workspace_path":"notes.md","workspace_revision":"revision-1"}`, `{"workspace_path":"/workspace/project/notes.md"}`} {
+		ctx, f, turn, msg, tool := unifiedDeliveryContext(t)
+		result, err := tool.Execute(ctx, json.RawMessage(args))
+		require.NoError(t, err)
+		require.True(t, result.Success, result.Error)
+		_, _, err = f.service.finishIMProjectTurn(ctx, turn, msg, "done")
+		require.NoError(t, err)
+		require.Len(t, f.transport.sent, 1)
+		require.Len(t, msg.Artifacts, 1)
+		require.Equal(t, "/workspace/notes.md", msg.Artifacts[0].SourcePath)
+		_, err = repo.CreateMessage(t.Context(), &types.Message{SessionID: session.ID, Role: "assistant", Artifacts: msg.Artifacts})
+		require.NoError(t, err)
+	}
+	items, total, err := repo.ListArtifactLibrary(t.Context(), &types.ArtifactLibraryQuery{
+		TenantID: 7, UserID: "owner", WebOwnerID: "owner", Center: &types.ArtifactCenterFilter{}, PageSize: 10,
+	})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, total)
+	require.Len(t, items, 1)
+	require.Equal(t, 2, items[0].VersionCount)
 }

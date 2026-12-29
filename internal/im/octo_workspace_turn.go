@@ -22,12 +22,13 @@ import (
 	persistent "github.com/Tencent/WeKnora/internal/workspace"
 	"github.com/google/uuid"
 	"golang.org/x/text/cases"
+	"gorm.io/gorm"
 )
 
 type workspaceDeliveryTurn interface {
 	ReadWorkspaceDelivery(context.Context, string, string) ([]byte, error)
 	VerifyWorkspaceDelivery(context.Context, string, string, string) error
-	BindWorkspaceDelivery(context.Context, string, string, string, int, types.MessageArtifact) error
+	BindWorkspaceDeliveryTx(context.Context, *gorm.DB, string, string, string, int, types.MessageArtifact) error
 }
 
 type workspaceSelection struct {
@@ -84,9 +85,6 @@ func (s *imProjectOutputStage) addWorkspace(snapshot *appservice.IMArtifactSnaps
 	}
 	sum := sha256.Sum256(data)
 	item := appservice.StagedIMArtifact{FileName: path.Base(rel), SourcePath: sandbox.SessionWorkspaceRoot + "/" + rel, ContentHash: hex.EncodeToString(sum[:]), FileSize: int64(len(data)), Data: data}
-	if revision != "" {
-		item.SourcePath = "workspace-version://" + revision + "/" + rel
-	}
 	key := cases.Fold().String(item.FileName)
 	total := item.FileSize
 	for _, old := range s.workspace {
@@ -751,20 +749,7 @@ func (s *Service) finishIMProjectTurn(
 			ctx = withIMTurnState(ctx, func(st *imTurnState) { st.projectDeliveryBlocked = true })
 			return ctx, appendIMProjectAnswer(imUnconfirmedArtifactAnswer(answer), "文件版本或投递授权已变化，未发送附件。请重新核对后再发送。"), nil
 		}
-		// Explicit copies lead the sandbox batch. Mark them before registration
-		// so even a crash before binding leaves a verifiably incomplete receipt.
-		for i := range stage.workspace {
-			sel := &stage.workspace[i]
-			if sel.revision == "" {
-				sel.revision = revisionID
-				sel.file.SourcePath = "workspace-version://" + revisionID + "/" + sel.rel
-				stage.sandbox[i].SourcePath = sel.file.SourcePath
-			}
-		}
-		artifacts, partial, err := s.commitIMProjectOutputs(ctx, msg, stage, plan)
-		if err == nil {
-			err = stage.bindWorkspaceCopies(ctx, turn, msg.ID, artifacts)
-		}
+		artifacts, partial, err := s.commitIMProjectOutputs(ctx, msg, stage, plan, turn)
 		if err != nil {
 			ctx = withIMTurnState(ctx, func(st *imTurnState) { st.projectDeliveryBlocked = true })
 			if changed || len(selected) > 0 {
@@ -825,8 +810,16 @@ func (s *Service) finishIMProjectTurn(
 			}
 		}
 	}
+	base, hasBase := turn.(interface{ HasBaseFile(string, string) bool })
 	for _, out := range files {
-		if out.FileSize > sandbox.IMMaxAttachmentBytes && savedLarge[out.FileName] != out.ContentHash {
+		if out.FileSize <= sandbox.IMMaxAttachmentBytes {
+			continue
+		}
+		if !changed && manifest == nil && headOnly && hasBase && base.HasBaseFile(out.FileName, out.ContentHash) {
+			savedLarge[out.FileName] = out.ContentHash
+			answer = appendIMProjectAnswer(answer, safeIMOutputName(out.FileName)+"　"+workspaceLimitNotice(out.FileSize))
+		}
+		if savedLarge[out.FileName] != out.ContentHash {
 			answer = appendIMProjectAnswer(answer, fmt.Sprintf("成品（%.1f MiB）超过 IM 单附件 20 MiB 上限，未发送且工作区归档未确认。请拆分或压缩。", float64(out.FileSize)/(1<<20)))
 		}
 	}
@@ -1286,7 +1279,7 @@ func (s *Service) stageIMProjectOutputs(
 // pointer to a saved batch that can be retrieved with “重发文件”; no external
 // send happens in this first slice.
 func (s *Service) commitIMProjectOutputs(
-	ctx context.Context, msg *types.Message, stage *imProjectOutputStage, plan *teamPlan,
+	ctx context.Context, msg *types.Message, stage *imProjectOutputStage, plan *teamPlan, turn appservice.IMProjectTurnSession,
 ) (types.MessageArtifacts, bool, error) {
 	texts, sandbox, snapshot, stageErr := stage.snapshotOutputs()
 	if len(texts) == 0 && len(sandbox) == 0 {
@@ -1380,7 +1373,9 @@ func (s *Service) commitIMProjectOutputs(
 		discard(persisted)
 		return nil, true, ErrScopeDenied
 	}
-	if err := binding.commitOutputBatch(ctx, msg, all, true, true, 0); err != nil {
+	if err := binding.commitOutputBatchWithRows(ctx, msg, all, true, true, 0, func(tx *gorm.DB) error {
+		return stage.bindWorkspaceCopies(ctx, tx, turn, msg.ID, all)
+	}); err != nil {
 		discard(persisted)
 		return nil, true, err
 	}
@@ -1389,7 +1384,7 @@ func (s *Service) commitIMProjectOutputs(
 
 // Artifact rows must exist before binding. Do not finalize the staged
 // resend pointer or expose a saved receipt until every link is durable.
-func (s *imProjectOutputStage) bindWorkspaceCopies(ctx context.Context, turn appservice.IMProjectTurnSession, messageID string, artifacts types.MessageArtifacts) error {
+func (s *imProjectOutputStage) bindWorkspaceCopies(ctx context.Context, tx *gorm.DB, turn appservice.IMProjectTurnSession, messageID string, artifacts types.MessageArtifacts) error {
 	if len(s.workspace) == 0 {
 		return nil
 	}
@@ -1400,7 +1395,7 @@ func (s *imProjectOutputStage) bindWorkspaceCopies(ctx context.Context, turn app
 	// Text comes first, then explicit workspace copies, then collected files.
 	for i, sel := range s.workspace {
 		index := len(s.text) + i
-		if err := active.BindWorkspaceDelivery(ctx, sel.rel, sel.revision, messageID, index, artifacts[index]); err != nil {
+		if err := active.BindWorkspaceDeliveryTx(ctx, tx, sel.rel, sel.revision, messageID, index, artifacts[index]); err != nil {
 			return err
 		}
 	}

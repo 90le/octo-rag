@@ -461,3 +461,11 @@ func TestSandboxWriteTailPreviewBounded(t *testing.T) {
 	require.Equal(t, "two\r\nthree", sandboxFileTailPreview("one\r\ntwo\r\nthree\r\n"))
 	require.Equal(t, "..."+strings.Repeat("x", 197), sandboxFileTailPreview(strings.Repeat("x", 5000)))
 }
+
+func TestFileMutationProjectAliasOnlyAtRoot(t *testing.T) {
+	sink := &projectToolFile{persistentIM: true}
+	const want = "/workspace/docs/workspace/project/a.md"
+	require.Equal(t, want, mutationPath(t.Context(), sink, want))
+	require.Equal(t, want, mutationPath(t.Context(), sink, "/workspace/project/docs/workspace/project/a.md"))
+	require.NotEqual(t, want, mutationPath(t.Context(), sink, "/workspace/docs/workspace/a.md"))
+}

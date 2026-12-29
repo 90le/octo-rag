@@ -254,8 +254,8 @@ func mentionsWorkspaceFile(text, rel string, legacy bool) bool {
 	return types.MentionsArtifactName(text, name) || types.MentionsArtifactName(text, rel)
 }
 
-// The agent selects the requested file and revision. Apply the same hard
-// restrictions and group target checks as the text delivery tool.
+// The agent selects the requested file and revision. Explicit filename and
+// format constraints apply in both direct and group conversations.
 func checkWorkspaceSend(p shared.Principal, file string, legacy bool) error {
 	if types.ExplicitlyProhibitsPersistence(p.MessageText) {
 		return shared.ArgumentError("The user prohibited saving files for this message.")
@@ -267,16 +267,14 @@ func checkWorkspaceSend(p shared.Principal, file string, legacy bool) error {
 	if saveOnly {
 		return shared.ArgumentError("The user requested saving files without sending.")
 	}
-	if !p.IsDirect {
-		rel, alias := strings.CutPrefix(file, "/workspace/project/")
-		if !alias {
-			rel = strings.TrimPrefix(file, "/workspace/")
-		}
-		target := types.FileDeliveryTargetText(p.MessageText)
-		named := types.HasNamedDeliveryTarget(p.MessageText) || legacy && strings.Contains(target, "/workspace/")
-		if (named && !mentionsWorkspaceFile(target, rel, legacy)) || !types.MatchesRequestedArtifactType(target, path.Base(rel)) {
-			return shared.ArgumentError("Use the filename and format selected by the user.")
-		}
+	rel, alias := strings.CutPrefix(file, "/workspace/project/")
+	if !alias {
+		rel = strings.TrimPrefix(file, "/workspace/")
+	}
+	target := types.FileDeliveryTargetText(p.MessageText)
+	named := types.HasNamedDeliveryTarget(p.MessageText) || strings.Contains(target, "/workspace/")
+	if (named && !mentionsWorkspaceFile(target, rel, legacy)) || !types.MatchesRequestedArtifactType(target, path.Base(rel)) {
+		return shared.ArgumentError("Use the filename and format selected by the user.")
 	}
 	return nil
 }
@@ -301,8 +299,7 @@ func (t *originalTool) Execute(ctx context.Context, args json.RawMessage) (*type
 	if t.deliver && workspaceCall {
 		_, mixed := fields["selection"]
 		if mixed || len(fields) > 2 || len(fields) == 2 && !versioned ||
-			len(file) > 1024 || file == "" || file != strings.TrimSpace(file) ||
-			versioned && (revision == "" || strings.TrimSpace(revision) != revision || len(revision) > 128) {
+			len(file) > 1024 || file == "" || file != strings.TrimSpace(file) {
 			return shared.ToolResult(nil, shared.ErrInvalid)
 		}
 	} else if t.deliver {
@@ -325,10 +322,13 @@ func (t *originalTool) Execute(ctx context.Context, args json.RawMessage) (*type
 		if err := checkWorkspaceSend(live, file, sandbox.LegacyIMProject(ctx)); err != nil {
 			return shared.ToolResult(nil, err)
 		}
-		// Keep the existing string port. A validated JSON object cannot collide
-		// with a one-use token or an original:// reference.
+		// The resolver must see even an invalid revision to cancel a prior
+		// selection of this name. An omitted key alone means working copy.
 		request, _ := json.Marshal(fields)
 		result, err = turn.access(ctx, string(request))
+		if versioned && (revision == "" || revision != strings.TrimSpace(revision) || len(revision) > 128) {
+			return shared.ToolResult(nil, shared.ErrInvalid)
+		}
 	} else {
 		result, err = accessSessionArtifacts(ctx, selection)
 	}

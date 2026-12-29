@@ -429,7 +429,8 @@ func (t *sessionOriginals) stageWorkspace(ctx context.Context, token string) (re
 	if json.Unmarshal([]byte(token), &fields) != nil {
 		return denied, ErrScopeDenied
 	}
-	file, revision := fields["workspace_path"], fields["workspace_revision"]
+	file := fields["workspace_path"]
+	revision, versioned := fields["workspace_revision"]
 	rel, err := workspace.IMWorkspaceRelativeIn(file, sandbox.LegacyIMProject(ctx))
 	if err != nil || len(file) > 1024 {
 		return denied, ErrScopeDenied
@@ -443,7 +444,10 @@ func (t *sessionOriginals) stageWorkspace(ctx context.Context, token string) (re
 			stage.evictAndBlock(rel)
 		}
 	}()
-	if len(revision) > 128 || g.Revalidate(ctx) != nil || !imProjectAutoDeliveryAllowed(ctx, false) {
+	if versioned && (revision == "" || revision != strings.TrimSpace(revision) || len(revision) > 128) {
+		return denied, ErrScopeDenied
+	}
+	if g.Revalidate(ctx) != nil || !imProjectAutoDeliveryAllowed(ctx, false) {
 		return denied, ErrScopeDenied
 	}
 	msg := &types.Message{ID: t.assistantID}

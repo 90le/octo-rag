@@ -2165,7 +2165,7 @@ func checkHistoricalReceipt(t *testing.T, mixed bool) {
 	ref, err := f.files.SaveBytes(ctx, data, 7, "download.md", false)
 	require.NoError(t, err)
 	require.NoError(t, catalog.Bind(ctx, ref, types.ResourceOwnerMessage, v2.TurnID, types.ResourceRelationArtifact))
-	artifact := types.MessageArtifact{FileName: "notes.md", SourcePath: "workspace-version://" + v1.RevisionID + "/notes.md", URL: ref, ContentHash: digestOf("old"), FileSize: 3}
+	artifact := types.MessageArtifact{FileName: "notes.md", SourcePath: "/workspace/notes.md", URL: ref, ContentHash: digestOf("old"), FileSize: 3}
 	var batch types.MessageArtifacts
 	if mixed {
 		batch = append(batch, types.MessageArtifact{FileName: "draft.txt", URL: "draft.txt", ContentHash: digestOf("hello"), FileSize: 5})
@@ -2182,6 +2182,13 @@ func checkHistoricalReceipt(t *testing.T, mixed bool) {
 	require.Equal(t, index, link.ArtifactIndex)
 	require.Equal(t, v1.RevisionID, link.RevisionID)
 	require.Equal(t, artifact.ContentHash, link.ArtifactSHA256)
+	// Compatibility with previously persisted revision URIs, including
+	// rejection of an otherwise valid URI naming a different revision.
+	for _, revision := range []string{v1.RevisionID, v2.RevisionID} {
+		require.NoError(t, f.db.Model(&records[index]).Update("source_path", "workspace-version://"+revision+"/notes.md").Error)
+		err := next.manager.VerifyWorkspaceCopies(ctx, v2.TurnID)
+		require.Equal(t, revision == v1.RevisionID, err == nil)
+	}
 }
 
 func TestSessionWorkspaceCurrentCopyRequiresExactBinding(t *testing.T) {
@@ -2199,17 +2206,30 @@ func TestSessionWorkspaceCurrentCopyRequiresExactBinding(t *testing.T) {
 	require.NoError(t, err)
 	catalog := NewResourceCatalog(repository.NewResourceRepository(f.db))
 	require.NoError(t, catalog.Bind(ctx, ref, types.ResourceOwnerMessage, head.TurnID, types.ResourceRelationArtifact))
-	artifact := types.MessageArtifact{FileName: "notes.md", SourcePath: "workspace-version://" + head.RevisionID + "/notes.md", URL: ref, ContentHash: digestOf("new"), FileSize: 3}
+	artifact := types.MessageArtifact{FileName: "notes.md", SourcePath: "/workspace/notes.md", URL: ref, ContentHash: digestOf("new"), FileSize: 3}
 	records := types.NewMessageArtifactRecords(a.session, head.TurnID, types.MessageArtifacts{artifact})
+	tx := f.db.WithContext(ctx).Begin()
+	require.NoError(t, tx.Create(&records).Error)
+	require.NoError(t, turn.BindWorkspaceDeliveryTx(ctx, tx, "notes.md", "", head.TurnID, 0, artifact))
+	var links int64
+	require.NoError(t, tx.Model(&workspaceDelivery{}).Count(&links).Error)
+	require.EqualValues(t, 1, links)
+	require.NoError(t, tx.Rollback().Error)
+	require.NoError(t, f.db.Model(&workspaceDelivery{}).Count(&links).Error)
+	require.Zero(t, links)
 	require.NoError(t, f.db.Create(&records).Error)
 	verify := func() error { return turn.manager.VerifyWorkspaceCopies(ctx, head.TurnID) }
 	require.ErrorIs(t, verify(), ErrWorkspaceUnavailable)
+	require.ErrorIs(t, turn.BindWorkspaceDeliveryTx(ctx, f.db, "notes.md", "", head.TurnID, 0, artifact), ErrWorkspaceConflict)
 	require.NoError(t, turn.BindWorkspaceDelivery(ctx, "notes.md", "", head.TurnID, 0, artifact))
 	require.NoError(t, verify())
+	grant, _ := types.IMSandboxGrantFromContext(ctx)
+	grant.Revalidate = func(context.Context) error { return types.ErrIMSandboxDenied }
+	require.Error(t, turn.manager.VerifyWorkspaceCopies(types.WithIMSandboxGrant(ctx, grant), head.TurnID))
 	for column, value := range map[string]any{"position": 1, "source_path": "workspace-version://other/notes.md", "content_hash": digestOf("other")} {
 		tx := f.db.Begin()
 		require.NoError(t, tx.Model(&types.MessageArtifactRecord{}).Where("message_id = ?", head.TurnID).Update(column, value).Error)
-		manager := &IMProjectTurnManager{db: tx}
+		manager := &IMProjectTurnManager{db: tx, files: f.files}
 		require.ErrorIs(t, manager.VerifyWorkspaceCopies(ctx, head.TurnID), ErrWorkspaceUnavailable, column)
 		require.NoError(t, tx.Rollback().Error)
 	}

@@ -271,7 +271,16 @@ func TestWorkspaceDeliveryContract(t *testing.T) {
 		{"group alias", "发送 /workspace/project/notes.md", "/workspace/notes.md", "", false, false, ""},
 		{"group version", "发送 notes.md的第二版", "notes.md", "rev-2", false, false, ""},
 		{"direct followup", "按刚才确认的版本处理", "notes.md", "rev-1", true, false, ""},
-		{"direct target decided by agent", "按 report.pdf 写好摘要给我", "summary.md", "", true, false, ""},
+		{"direct mismatched summary", "按 report.pdf 写好摘要给我", "summary.md", "", true, false, "filename and format"},
+		{"direct wrong name", "只发送 report.pdf", "notes.md", "", true, false, "filename and format"},
+		{"direct named", "只发送 report.pdf", "report.pdf", "", true, false, ""},
+		{"direct wrong format", "发我 PDF 文件", "notes.md", "", true, false, "filename and format"},
+		{"direct extensionless mismatch", "发送 /workspace/README", "notes.md", "", true, false, "filename and format"},
+		{"direct extensionless", "发送 /workspace/README", "README", "", true, false, ""},
+		{"group extensionless mismatch", "发送 /workspace/README", "notes.md", "", false, false, "filename and format"},
+		{"group extensionless", "发送 /workspace/README", "/workspace/README", "", false, false, ""},
+		{"direct pronoun", "把它发给我", "notes.md", "", true, false, ""},
+		{"group pronoun", "把它发给我", "notes.md", "", false, false, ""},
 		{"group followup", "就那份", "notes.md", "", false, false, ""},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
@@ -315,9 +324,10 @@ func TestWorkspaceDeliverySchemaAndGuidance(t *testing.T) {
 	g := types.IMSandboxGrant{TenantID: 1, SessionID: "session", ConfigID: "config", AllowFileDelivery: true, AllowProject: true, Revalidate: func(context.Context) error { return nil }, TurnBarrier: types.NewIMSandboxTurnBarrier()}
 	require.NoError(t, g.TurnBarrier.ClaimLazyProjectTurn())
 	ctx := testSessionArtifactSink(types.WithIMSandboxGrant(shared.WithPrincipal(t.Context(), p), g), t)
-	ctx = WithSessionArtifactsTurn(ctx, func(context.Context, string) (shared.SessionArtifactResult, error) {
-		t.Fatal("invalid arguments reached the resolver")
-		return shared.SessionArtifactResult{}, shared.ErrDenied
+	var forwarded []string
+	ctx = WithSessionArtifactsTurn(ctx, func(_ context.Context, token string) (shared.SessionArtifactResult, error) {
+		forwarded = append(forwarded, token)
+		return shared.SessionArtifactResult{Accepted: true}, nil
 	}, false)
 	tool := SessionArtifactTools(ctx)[0]
 	var schema map[string]any
@@ -332,9 +342,12 @@ func TestWorkspaceDeliverySchemaAndGuidance(t *testing.T) {
 	for _, hint := range []string{"status", "quoted", "summarize", "save-only", "summary", "include_versions=true", "workspace_revision", "latest"} {
 		require.Contains(t, tool.Description(), hint)
 	}
-	for _, raw := range []string{`{}`, `{"selection":"token","workspace_path":"notes.md"}`, `{"workspace_revision":"v1"}`, `{"selection":"token","workspace_revision":"v1"}`, `{"workspace_path":"notes.md","workspace_revision":""}`, `{"workspace_path":"notes.md","unknown":"yes"}`} {
+	const invalidCorrection = `{"workspace_path":"notes.md","workspace_revision":""}`
+	for _, raw := range []string{invalidCorrection, `{}`, `{"selection":"token","workspace_path":"notes.md"}`, `{"workspace_revision":"v1"}`, `{"selection":"token","workspace_revision":"v1"}`, `{"workspace_path":"notes.md","unknown":"yes"}`} {
 		out, err := tool.Execute(ctx, json.RawMessage(raw))
 		require.NoError(t, err)
 		require.False(t, out.Success)
 	}
+	require.Len(t, forwarded, 1)
+	require.JSONEq(t, invalidCorrection, forwarded[0])
 }
