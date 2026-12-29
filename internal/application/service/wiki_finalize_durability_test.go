@@ -51,7 +51,7 @@ func TestHousekeepingRearmsFinalizeForCompletedDocuments(t *testing.T) {
 	require.NoError(t, db.Exec(`CREATE TABLE tenants (id INTEGER PRIMARY KEY, deleted_at DATETIME)`).Error)
 	require.NoError(t, db.Exec(`INSERT INTO tenants (id) VALUES (1)`).Error)
 	require.NoError(t, db.Exec(`CREATE TABLE knowledge_bases
- (id TEXT PRIMARY KEY, tenant_id INTEGER, deleted_at DATETIME)`).Error)
+ (id TEXT PRIMARY KEY, tenant_id INTEGER, deleted_at DATETIME, im_visibility TEXT NOT NULL DEFAULT 'restricted', is_temporary BOOLEAN NOT NULL DEFAULT FALSE)`).Error)
 	require.NoError(t, db.Exec(`INSERT INTO knowledge_bases (id, tenant_id) VALUES ('kb-done',1)`).Error)
 
 	require.NoError(t, db.Exec(`INSERT INTO tenants (id,deleted_at) VALUES (2,CURRENT_TIMESTAMP)`).Error)
@@ -104,7 +104,7 @@ func TestWikiIngestRetainsSourceAfterFinalizePersistenceFailure(t *testing.T) {
 			}
 			svc, db := newWikiLookupRecoveryService(t, "kb-1", rdb)
 			require.NoError(t, db.Exec(`CREATE TABLE knowledge_bases
- (id TEXT PRIMARY KEY, tenant_id INTEGER, deleted_at DATETIME)`).Error)
+ (id TEXT PRIMARY KEY, tenant_id INTEGER, deleted_at DATETIME, im_visibility TEXT NOT NULL DEFAULT 'restricted', is_temporary BOOLEAN NOT NULL DEFAULT FALSE)`).Error)
 			require.NoError(t, db.Exec(`INSERT INTO knowledge_bases(id,tenant_id) VALUES ('kb-1',7)`).Error)
 			// A retract with no remaining pages still needs a durable index change.
 			b, err := json.Marshal(WikiPendingOp{Op: WikiOpRetract, DocTitle: "Removed document"})

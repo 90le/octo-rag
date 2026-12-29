@@ -485,6 +485,10 @@ export default {
       storageChangeConfirm: '知識庫中已有檔案，更改存儲引擎後舊檔案可能無法正常存取。是否確認更改？'
     },
     share: {
+      imVisibility: 'IM 可見範圍',
+      imRestricted: '受限（預設）關閉整個空間的 IM 預設存取。群組和子區綁定、子區繼承、私訊綁定及獨立的內部開放知識庫授權仍然有效。',
+      imTenantPublic: '本空間已授權的 IM 使用者預設可讀（僅限已發佈內容，不含草稿，不授予維護權限）',
+      imSaveFailed: '無法儲存 IM 可見範圍，請重試',
       description: '將知識庫共享給空間，讓空間成員可以存取和使用',
       hintTitle: '共享說明',
       addShare: '共享',

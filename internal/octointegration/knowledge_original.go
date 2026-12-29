@@ -123,7 +123,7 @@ func (s *Store) ReadOriginal(ctx context.Context, src openFileSource, k *types.K
 	var empty types.KnowledgeOriginalRef
 	tenant, _ := types.TenantIDFromContext(ctx)
 	revision, open := types.IMOriginalsFromContext(ctx)
-	if !open || revision == "" || src == nil || stage == nil || tenant == 0 || k == nil || k.TenantID != tenant || !types.IsCurrentReferenceDocument(k) || !types.IMKnowledgeScopeAllows(ctx, k.KnowledgeBaseID) || index < 0 {
+	if !open || revision == "" || src == nil || stage == nil || tenant == 0 || k == nil || k.TenantID != tenant || !types.IsCurrentReferenceDocument(k) || !types.IMOriginalScopeAllows(ctx, k.KnowledgeBaseID) || index < 0 {
 		return empty, ErrInvalid
 	}
 	var approved OpenFile

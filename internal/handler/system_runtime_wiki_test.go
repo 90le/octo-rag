@@ -32,6 +32,8 @@ func TestRuntimeWikiBacklogAndRecoverStalled(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, db.Exec(`CREATE TABLE knowledge_bases (
+		im_visibility TEXT NOT NULL DEFAULT 'restricted',
+		is_temporary BOOLEAN NOT NULL DEFAULT FALSE,
 		id TEXT PRIMARY KEY, tenant_id INTEGER, name TEXT, deleted_at DATETIME)`).Error)
 	require.NoError(t, db.Exec(`CREATE TABLE task_pending_ops (
 		id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER, task_type TEXT, scope TEXT,

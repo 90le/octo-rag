@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+
+	"github.com/Tencent/WeKnora/internal/types"
 )
 
 var (
@@ -182,13 +184,14 @@ func (p OctoPrivatePolicy) Decision(uid, owner string, checkFriend func() (bool,
 
 // OctoPrivatePreview reports the same policy the next message would encounter.
 type OctoPrivatePreview struct {
-	EffectiveOpenIDs []string            `json:"effective_open_knowledge_ids,omitempty"`
-	Token            string              `json:"token,omitempty"`
-	OwnerUID         string              `json:"creator_uid,omitempty"`
-	Decision         string              `json:"decision,omitempty"`
-	Problem          string              `json:"problem,omitempty"`
-	Policy           OctoPrivatePolicy   `json:"policy"`
-	Previous         *OctoPrivateSummary `json:"previous,omitempty"`
+	EffectivePublicIDs []string            `json:"effective_public_knowledge_ids,omitempty"`
+	EffectiveOpenIDs   []string            `json:"effective_open_knowledge_ids,omitempty"`
+	Token              string              `json:"token,omitempty"`
+	OwnerUID           string              `json:"creator_uid,omitempty"`
+	Decision           string              `json:"decision,omitempty"`
+	Problem            string              `json:"problem,omitempty"`
+	Policy             OctoPrivatePolicy   `json:"policy"`
+	Previous           *OctoPrivateSummary `json:"previous,omitempty"`
 }
 
 // OctoPrivateSummary avoids putting native UIDs in the channel overview.
@@ -223,6 +226,37 @@ func (s *Service) previewDMFriend(ctx context.Context, conn OctoConnectionInfo, 
 	return s.integrationPort().CheckDMFriend(ctx, conn, uid)
 }
 
+// privatePreviewOpenScope resolves the same channel and agent selection for
+// both previews. A failed lookup must not fall back to explicit bindings.
+func (s *Service) privatePreviewOpenScope(ctx context.Context, channel *IMChannel, account, bot string) (*OctoConnectionInfo, *OctoOpenScope, error) {
+	port := s.integrationPort()
+	conn, err := port.GetConnection(ctx, channel.TenantID, account)
+	if err != nil {
+		return nil, nil, err
+	}
+	if conn == nil || conn.TenantID != channel.TenantID || conn.AccountID != account {
+		return nil, nil, ErrOctoPrivateInvalid
+	}
+	open, err := port.ResolveOpenScope(ctx, *conn, channel.ID, channel.AgentID, bot, "", true)
+	return conn, open, err
+}
+
+// privatePreviewIDs mirrors native admission without importing the adapter.
+// Keep the explicit policy unchanged: only its bindings may be persisted.
+func (s *Service) privatePreviewIDs(ctx context.Context, tenant uint64, explicit []string) (effective, public []string, err error) {
+	if s.db != nil {
+		err = s.db.WithContext(ctx).Table("knowledge_bases").
+			Where("tenant_id = ? AND im_visibility = ? AND is_temporary = FALSE AND deleted_at IS NULL", tenant, types.KBIMVisibilityTenantPublic).
+			Order("id ASC").Pluck("id", &public).Error
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	effective = append(slices.Clone(explicit), public...)
+	slices.Sort(effective)
+	return slices.Compact(effective), public, nil
+}
+
 func (s *Service) previewOctoPrivatePolicy(
 	ctx context.Context, current, proposed *IMChannel, uid string,
 	checkFriend func(context.Context, OctoConnectionInfo, string) (bool, error),
@@ -251,25 +285,26 @@ func (s *Service) previewOctoPrivatePolicy(
 	if account == "" || bot == "" {
 		return out, ErrOctoPrivateInvalid
 	}
-	connPtr, err := s.integrationPort().GetConnection(ctx, proposed.TenantID, account)
-	if err != nil || connPtr == nil {
+	connPtr, open, err := s.privatePreviewOpenScope(ctx, proposed, account, bot)
+	if err != nil {
 		return out, err
 	}
 	conn := *connPtr
 	originalPolicy := p
 	out.OwnerUID = conn.VerifiedOwnerUID(bot)
-	open, err := s.integrationPort().ResolveOpenScope(ctx, conn, proposed.ID, proposed.AgentID, bot, "", true)
-	if err != nil {
-		return out, err
-	}
 	if open != nil {
 		p.KnowledgeIDs = open.KnowledgeIDs
 		out.EffectiveOpenIDs = open.KnowledgeIDs
 	}
+	effectiveIDs, publicIDs, err := s.privatePreviewIDs(ctx, proposed.TenantID, p.KnowledgeIDs)
+	if err != nil {
+		return out, err
+	}
+	out.EffectivePublicIDs = publicIDs
 	switch {
 	case p.needsVerifiedCreator() && out.OwnerUID == "":
 		out.Problem = "creator_unverified"
-	case len(p.KnowledgeIDs) == 0 &&
+	case len(effectiveIDs) == 0 &&
 		(p.needsVerifiedCreator() || (p.Mode == octoPrivateList && len(p.AllowedUIDs) > 0)):
 		out.Problem = "no_knowledge"
 	case len(originalPolicy.KnowledgeIDs) > 0 && (p.Mode != octoPrivateDisabled || open != nil):
@@ -287,7 +322,9 @@ func (s *Service) previewOctoPrivatePolicy(
 		}
 	}
 	if uid != "" {
-		out.Decision = p.Decision(uid, out.OwnerUID, func() (bool, error) {
+		effective := p
+		effective.KnowledgeIDs = effectiveIDs
+		out.Decision = effective.Decision(uid, out.OwnerUID, func() (bool, error) {
 			if out.Problem != "" {
 				return false, ErrOctoPlatform
 			}
@@ -304,7 +341,7 @@ func (s *Service) previewOctoPrivatePolicy(
 		return out, nil
 	}
 	// Only the digest leaves the server; neither credentials nor ciphertext do.
-	stamp := []any{proposed.TenantID, account, bot, conn.Token, out.OwnerUID, originalPolicy, p, conn.OpenKnowledgeRevision}
+	stamp := []any{proposed.TenantID, account, bot, conn.Token, out.OwnerUID, originalPolicy, p, publicIDs, conn.OpenKnowledgeRevision}
 	if current != nil {
 		stamp = append(stamp, current.ID, current.UpdatedAt, current.Credentials)
 	}

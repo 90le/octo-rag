@@ -106,6 +106,23 @@ func TestKnowledgeOriginalSelectionAndRevalidation(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "doc-05", ref.KnowledgeID)
 	require.Equal(t, "doc-05", out.String())
+	// A query grant survives loss of the original grant. Neither lookup nor
+	// a handle minted while the KB was selected may reveal the original.
+	for _, ids := range [][]string{nil, {"other"}} {
+		queryOnly := types.WithIMOriginalScope(ctx, "r1", ids)
+		require.True(t, types.IMKnowledgeScopeAllows(queryOnly, "kb-1"))
+		result, err := tool.Execute(queryOnly, json.RawMessage(`{"knowledge_base_id":"kb-1","keyword":"Deck","original":{}}`))
+		require.NoError(t, err)
+		var match originalMatch
+		require.NoError(t, json.Unmarshal([]byte(result.Output), &match))
+		require.Equal(t, "unavailable", match.Status)
+		require.Empty(t, match.Candidates)
+		require.Empty(t, match.Handle)
+		_, err = types.SelectedOriginal(queryOnly, old.Handle)
+		require.Error(t, err)
+		_, err = types.ResolveKnowledgeOriginal(queryOnly, old.Handle, io.Discard)
+		require.Error(t, err)
+	}
 	for _, foreign := range []context.Context{types.WithIMOriginals(ctx, ""), types.WithKnowledgeOriginals(ctx, reader)} {
 		_, err = types.ResolveKnowledgeOriginal(foreign, old.Handle, io.Discard)
 		require.Error(t, err)

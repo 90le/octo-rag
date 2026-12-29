@@ -15,6 +15,8 @@ import (
 var (
 	// ErrKnowledgeBaseNotFound identifies a missing knowledge base.
 	ErrKnowledgeBaseNotFound = errors.New("knowledge base not found")
+	// ErrKnowledgeBaseTenantPublic blocks deletion until a tenant administrator revokes IM publication.
+	ErrKnowledgeBaseTenantPublic = errors.New("知识库已向本租户的 IM 用户公开，请先由租户管理员将 IM 可见范围改为受限（restricted），再删除知识库。")
 	// ErrKnowledgeBaseInUse indicates that a scope still uses the knowledge base.
 	ErrKnowledgeBaseInUse = errors.New("knowledge base is still used by an Octo scope")
 )
@@ -193,7 +195,12 @@ func (r *knowledgeBaseRepository) ListUserKBPinIDs(
 
 // UpdateKnowledgeBase updates a knowledge base
 func (r *knowledgeBaseRepository) UpdateKnowledgeBase(ctx context.Context, kb *types.KnowledgeBase) error {
-	return r.db.WithContext(ctx).Save(kb).Error
+	// A concurrent settings save must never restore a revoked public grant.
+	db := r.db.WithContext(ctx)
+	if !kb.UpdateIMVisibility {
+		db = db.Omit("IMVisibility", "IMVisibilityUpdatedAt")
+	}
+	return db.Save(kb).Error
 }
 
 // UpdateKnowledgeBaseGeneratedProfile writes the generated_profile column
@@ -232,6 +239,9 @@ func (r *knowledgeBaseRepository) DeleteKnowledgeBase(ctx context.Context, id st
 				return ErrKnowledgeBaseNotFound
 			}
 			return err
+		}
+		if kb.IMVisibility == types.KBIMVisibilityTenantPublic {
+			return ErrKnowledgeBaseTenantPublic
 		}
 		request, scoped := ctx.Value(verifiedOctoScopeDeletionKey{}).(verifiedOctoScopeDeletion)
 		if scoped && (request.tenantID != tenantID || request.scopeID == "" || request.actorUID == "") {

@@ -36,8 +36,8 @@ func TestRuntimePolicyEnforcesMembersBindingsAndRotation(t *testing.T) {
 	}
 	for _, sql := range []string{
 		`CREATE TABLE im_channels (id TEXT, tenant_id INTEGER, enabled BOOLEAN, credentials TEXT, knowledge_base_id TEXT, updated_at DATETIME, deleted_at DATETIME)`,
-		`CREATE TABLE knowledge_bases (id TEXT,tenant_id INTEGER,deleted_at DATETIME)`,
-		`INSERT INTO knowledge_bases VALUES ('kb',1,NULL)`,
+		`CREATE TABLE knowledge_bases (id TEXT,tenant_id INTEGER,deleted_at DATETIME, im_visibility TEXT NOT NULL DEFAULT 'restricted', is_temporary BOOLEAN NOT NULL DEFAULT FALSE)`,
+		`INSERT INTO knowledge_bases(id,tenant_id,deleted_at) VALUES ('kb',1,NULL)`,
 		`INSERT INTO im_channels VALUES ('channel',1,1,'{"account_id":"account","bot_uid":"bot","allowed_dm_uids":["owner"]}','kb',CURRENT_TIMESTAMP,NULL)`,
 	} {
 		if err = db.Exec(sql).Error; err != nil {
@@ -102,7 +102,7 @@ func TestRuntimePolicyEnforcesMembersBindingsAndRotation(t *testing.T) {
 			require.NoError(t, db.Exec("DELETE FROM octo_scopes WHERE id <> ?", scope.ID).Error)
 			require.NoError(t, db.Exec("DELETE FROM knowledge_bases WHERE id <> 'kb'").Error)
 		})
-		require.NoError(t, db.Exec("INSERT INTO knowledge_bases VALUES ('kb-child',1,NULL), ('deleted',1,CURRENT_TIMESTAMP), ('other',2,NULL)").Error)
+		require.NoError(t, db.Exec("INSERT INTO knowledge_bases(id,tenant_id,deleted_at) VALUES ('kb-child',1,NULL), ('deleted',1,CURRENT_TIMESTAMP), ('other',2,NULL)").Error)
 		for _, child := range []octointegration.Scope{
 			{ID: "child-a", TenantID: 1, AccountID: "account", GroupID: "group", SubareaID: "a", InheritParent: true},
 			{ID: "child-b", TenantID: 1, AccountID: "account", GroupID: "group", SubareaID: "b"},
@@ -415,8 +415,8 @@ func TestRuntimePolicyProjectCapabilityIsServerIssued(t *testing.T) {
 	require.NoError(t, db.AutoMigrate(&octointegration.Connection{}))
 	for _, sql := range []string{
 		`CREATE TABLE im_channels (id TEXT, tenant_id INTEGER, enabled BOOLEAN, credentials TEXT, knowledge_base_id TEXT, agent_id TEXT, updated_at DATETIME, deleted_at DATETIME)`,
-		`CREATE TABLE knowledge_bases (id TEXT,tenant_id INTEGER,deleted_at DATETIME)`,
-		`INSERT INTO knowledge_bases VALUES ('kb',1,NULL)`,
+		`CREATE TABLE knowledge_bases (id TEXT,tenant_id INTEGER,deleted_at DATETIME, im_visibility TEXT NOT NULL DEFAULT 'restricted', is_temporary BOOLEAN NOT NULL DEFAULT FALSE)`,
+		`INSERT INTO knowledge_bases(id,tenant_id,deleted_at) VALUES ('kb',1,NULL)`,
 		`INSERT INTO im_channels VALUES ('channel',1,1,'{"account_id":"account","bot_uid":"bot","dm_access_mode":"creator_only","allowed_dm_uids":[],"dm_allowlist_uids":[],"blocked_dm_uids":[],"dm_tools":{"allow_file_delivery":true,"allow_sandbox_shell":false,"allow_sandbox_skills":false,"allow_generated_files":false}}','kb','agent',CURRENT_TIMESTAMP,NULL)`,
 	} {
 		require.NoError(t, db.Exec(sql).Error)

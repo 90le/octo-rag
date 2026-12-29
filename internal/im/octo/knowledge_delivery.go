@@ -204,7 +204,7 @@ func (a *Adapter) verifyOriginalOrder(ctx context.Context, in, target *im.Incomi
 		return im.ErrScopeDenied
 	}
 	source, err := a.AuthorizeExecution(ctx, nil, in)
-	if err != nil || source == nil || !source.AllowOriginalDelivery || source.OpenOriginals != ref.PolicyRevision || !slices.Contains(source.KnowledgeBaseIDs, ref.KnowledgeBaseID) {
+	if err != nil || source == nil || !source.AllowOriginalDelivery || source.OpenOriginals != ref.PolicyRevision || !slices.Contains(source.OriginalKnowledgeBaseIDs, ref.KnowledgeBaseID) {
 		return im.ErrScopeDenied
 	}
 	// Establish uniqueness independently of model-selected document IDs.
@@ -216,7 +216,7 @@ func (a *Adapter) verifyOriginalOrder(ctx context.Context, in, target *im.Incomi
 			return im.ErrScopeDenied
 		}
 		dest, err := a.AuthorizeExecution(ctx, nil, target)
-		if err != nil || dest == nil || !dest.AllowOriginalDelivery || dest.OpenOriginals != ref.PolicyRevision || dest.AccountID != source.AccountID || !slices.Contains(dest.KnowledgeBaseIDs, ref.KnowledgeBaseID) {
+		if err != nil || dest == nil || !dest.AllowOriginalDelivery || dest.OpenOriginals != ref.PolicyRevision || dest.AccountID != source.AccountID || !slices.Contains(dest.OriginalKnowledgeBaseIDs, ref.KnowledgeBaseID) {
 			return im.ErrScopeDenied
 		}
 	}
@@ -226,7 +226,7 @@ func (a *Adapter) verifyOriginalOrder(ctx context.Context, in, target *im.Incomi
 func (a *Adapter) uniqueOriginal(ctx context.Context, source *im.ExecutionScope, text string, dm bool, order originalOrder, ref types.KnowledgeOriginalRef) bool {
 	rows, err := a.db.WithContext(ctx).Table("octo_open_knowledge_files").
 		Select("knowledge_base_id, knowledge_id, resource_id, revision, sha256, name").
-		Where("tenant_id = ? AND policy_revision = ? AND knowledge_base_id IN ? AND resource_id <> '' AND sha256 <> ''", a.tenantID, ref.PolicyRevision, source.KnowledgeBaseIDs).Rows()
+		Where("tenant_id = ? AND policy_revision = ? AND knowledge_base_id IN ? AND resource_id <> '' AND sha256 <> ''", a.tenantID, ref.PolicyRevision, source.OriginalKnowledgeBaseIDs).Rows()
 	if err != nil {
 		return false
 	}

@@ -450,6 +450,8 @@ CREATE TABLE IF NOT EXISTS vector_stores (
     deleted_at DATETIME NULL
 );
 CREATE TABLE IF NOT EXISTS knowledge_bases (
+    im_visibility TEXT NOT NULL DEFAULT 'restricted',
+    im_visibility_updated_at DATETIME NULL,
     profile_config TEXT,
     generated_profile TEXT,
     id VARCHAR(36) PRIMARY KEY,

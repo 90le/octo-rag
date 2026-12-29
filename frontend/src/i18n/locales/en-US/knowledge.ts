@@ -1376,6 +1376,10 @@ export default {
       followUpDesc: 'Configure data sources on the left, or use Share Management to publish to spaces'
     },
     share: {
+      imVisibility: 'IM visibility',
+      imRestricted: 'Restricted (default) disables workspace-wide IM access. Group and subarea bindings, inherited access, direct chat bindings and separate internal knowledge grants remain in effect.',
+      imTenantPublic: 'All authorized IM users in this workspace can read published content. Drafts are excluded. No maintenance permissions are granted.',
+      imSaveFailed: 'Could not save IM visibility. Please try again.',
       description: 'Share the knowledge base with spaces so members can access and use it',
       hintTitle: 'Sharing notes',
       addShare: 'Share',

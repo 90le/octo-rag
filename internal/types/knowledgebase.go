@@ -1,11 +1,13 @@
 package types
 
 import (
+	"context"
 	"database/sql/driver"
 	"encoding/json"
 	"strings"
 	"time"
 
+	apperrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/utils"
 	"gorm.io/gorm"
 )
@@ -50,6 +52,47 @@ const (
 	FAQQuestionIndexModeSeparate FAQQuestionIndexMode = "separate"
 )
 
+// KBIMVisibilityRestricted requires explicit grants. KBIMVisibilityTenantPublic adds tenant-wide IM query access only.
+const (
+	KBIMVisibilityRestricted   = "restricted"
+	KBIMVisibilityTenantPublic = "tenant_public"
+)
+
+// ValidateKBIMVisibility defaults legacy creates to explicit bindings only.
+func ValidateKBIMVisibility(v string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", KBIMVisibilityRestricted:
+		return KBIMVisibilityRestricted, nil
+	case KBIMVisibilityTenantPublic:
+		return KBIMVisibilityTenantPublic, nil
+	default:
+		return "", apperrors.NewBadRequestError("im_visibility must be restricted or tenant_public")
+	}
+}
+
+// ValidateKBIMVisibilityChange checks the authenticated caller, even when
+// a shared KB is being edited under a different execution tenant.
+func ValidateKBIMVisibilityChange(ctx context.Context, tenantID uint64, value string, creating, temporary bool) (string, error) {
+	visibility, err := ValidateKBIMVisibility(value)
+	if err != nil {
+		return "", err
+	}
+	if temporary && visibility == KBIMVisibilityTenantPublic {
+		return "", apperrors.NewBadRequestError("临时知识库不能设置为租户公开（tenant_public）")
+	}
+	if creating && visibility == KBIMVisibilityRestricted {
+		return visibility, nil
+	}
+	if strings.TrimSpace(value) == "" {
+		return "", apperrors.NewBadRequestError("im_visibility cannot be empty")
+	}
+	caller := CallerFromContext(ctx)
+	if tenantID == 0 || caller.TenantID != tenantID || !caller.Role.HasPermission(TenantRoleAdmin) {
+		return "", apperrors.NewForbiddenError("Only administrators of the owning tenant can change im_visibility")
+	}
+	return visibility, nil
+}
+
 // KnowledgeBase represents a knowledge base entity
 type KnowledgeBase struct {
 	// Unique identifier of the knowledge base
@@ -63,7 +106,11 @@ type KnowledgeBase struct {
 	// Description of the knowledge base
 	Description string `yaml:"description"             json:"description" extensions:"x-agent"`
 	// Workspace ID
-	TenantID uint64 `yaml:"tenant_id"               json:"tenant_id"`
+	TenantID              uint64     `yaml:"tenant_id"               json:"tenant_id"`
+	IMVisibility          string     `yaml:"im_visibility,omitempty" json:"im_visibility,omitempty" gorm:"column:im_visibility;type:varchar(32);not null;default:'restricted'"`
+	IMVisibilityUpdatedAt *time.Time `yaml:"-" json:"-" gorm:"column:im_visibility_updated_at"`
+	// Only an explicit, authorized update may write this column on a full save.
+	UpdateIMVisibility bool `yaml:"-" json:"-" gorm:"-"`
 	// CreatorID records the user ID of whoever originally created the KB.
 	// Used by the workspace-level RBAC middleware to let Contributors edit
 	// their own KBs without granting them access to everyone else's.
@@ -153,6 +200,7 @@ type KnowledgeBase struct {
 
 // KnowledgeBaseConfig represents the knowledge base configuration
 type KnowledgeBaseConfig struct {
+	IMVisibility *string `yaml:"-" json:"-"`
 	// Chunking configuration
 	ChunkingConfig ChunkingConfig `yaml:"chunking_config"         json:"chunking_config"`
 	// Image processing configuration.
@@ -913,6 +961,9 @@ func (kb *KnowledgeBase) Capabilities() KBCapabilities {
 func (kb *KnowledgeBase) MarshalJSON() ([]byte, error) {
 	type alias KnowledgeBase
 	redacted := *kb
+	if redacted.IMVisibility == "" {
+		redacted.IMVisibility = KBIMVisibilityRestricted
+	}
 	redacted.StorageConfig.SecretID = ""
 	redacted.StorageConfig.SecretKey = ""
 	redacted.VLMConfig.APIKey = ""

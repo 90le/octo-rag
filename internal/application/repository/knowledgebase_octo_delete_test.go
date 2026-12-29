@@ -140,3 +140,30 @@ func TestConcurrentOctoBindAndKBDeleteNeverLeaveDeletedKBReferenced(t *testing.T
 		}
 	}
 }
+
+func TestKnowledgeBaseDeleteRechecksPublicGrantInsideTransaction(t *testing.T) {
+	db := octoDeleteDB(t)
+	repo := NewKnowledgeBaseRepository(db)
+	ctx := octoDeleteContext(1)
+	kb := makeKB(nil)
+	kb.IMVisibility = types.KBIMVisibilityTenantPublic
+	require.NoError(t, db.Create(kb).Error)
+	require.ErrorIs(t, repo.DeleteKnowledgeBase(ctx, kb.ID), ErrKnowledgeBaseTenantPublic)
+	store := octointegration.NewStore(db)
+	owner := octointegration.Scope{TenantID: 1, AccountID: "bot", GroupID: "owner", DisplayName: "Owner"}
+	scope, err := store.Create(ctx, owner)
+	require.NoError(t, err)
+	require.NoError(t, store.SetBinding(ctx, 1, scope.ID, kb.ID, true, true))
+	scoped := WithVerifiedOctoScopeDeletion(ctx, 1, scope.ID, "native-user")
+	require.ErrorIs(t, repo.DeleteKnowledgeBase(scoped, kb.ID), ErrKnowledgeBaseTenantPublic)
+	uses, err := store.EffectiveUses(ctx, 1, kb.ID)
+	require.NoError(t, err)
+	require.Len(t, uses, 1)
+	require.True(t, uses[0].CanManage)
+	require.Equal(t, "direct", uses[0].QueryMode)
+	require.NoError(t, db.Exec("UPDATE knowledge_bases SET im_visibility='restricted' WHERE id=?", kb.ID).Error)
+	require.ErrorIs(t, repo.DeleteKnowledgeBase(ctx, kb.ID), ErrKnowledgeBaseInUse)
+	require.NoError(t, store.SetBinding(ctx, 1, scope.ID, kb.ID, false))
+	require.NoError(t, store.RevokeKnowledgeManagement(ctx, 1, scope.ID, kb.ID))
+	require.NoError(t, repo.DeleteKnowledgeBase(ctx, kb.ID))
+}

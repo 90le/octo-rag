@@ -72,8 +72,8 @@ func newRelayFlow(t *testing.T) *relayFlow {
 	for _, stmt := range []string{
 		`CREATE TABLE im_channels (id TEXT, tenant_id INTEGER, agent_id TEXT, platform TEXT, enabled BOOLEAN, credentials TEXT, updated_at DATETIME, deleted_at DATETIME)`,
 		`INSERT INTO im_channels VALUES ('channel',1,'agent','octo',1,'{"account_id":"origin","bot_uid":"source_bot"}',CURRENT_TIMESTAMP,NULL)`,
-		`CREATE TABLE knowledge_bases (id TEXT,tenant_id INTEGER,deleted_at DATETIME)`,
-		`INSERT INTO knowledge_bases VALUES ('kb',1,NULL)`,
+		`CREATE TABLE knowledge_bases (id TEXT,tenant_id INTEGER,deleted_at DATETIME, im_visibility TEXT NOT NULL DEFAULT 'restricted', is_temporary BOOLEAN NOT NULL DEFAULT FALSE)`,
+		`INSERT INTO knowledge_bases(id,tenant_id,deleted_at) VALUES ('kb',1,NULL)`,
 	} {
 		require.NoError(t, db.Exec(stmt).Error)
 	}

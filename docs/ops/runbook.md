@@ -22,12 +22,13 @@
 
 ## 数据库与迁移
 
-- 生产 PostgreSQL：版本化迁移位于 `migrations/versioned/`，当前仓库最新迁移版本为 **193**（各环境实际已应用版本以库内 `schema_migrations` 为准）。
+- 生产 PostgreSQL：版本化迁移位于 `migrations/versioned/`，当前仓库最新迁移版本为 **194**（各环境实际已应用版本以库内 `schema_migrations` 为准）。
 - 生产必备环境变量：`AUTO_MIGRATE=false`、`AUTO_RECOVER_DIRTY=false`、`DISABLE_REGISTRATION=true`。
 - `OCTO_PRESERVE_DELETING_KNOWLEDGE=false`（2026-12-07 起）：设为 `false` 后，运维巡检会把超过约 1 小时仍未推进的“删除中”文档改判为失败，并在错误信息里注明是巡检回收的；设为 `true` 会保留这些行不动，历史上它们会一直留在列表里。
 - Wiki 改写优先使用系统设置。未覆盖时读取 `WEKNORA_WIKI_REWRITE_MAX_INPUT_BYTES`（0 仅关闭字节限制）与 `WEKNORA_WIKI_REWRITE_AUTO_BATCH`（默认开启）。模型窗口和分批规则见 [Wiki 说明](../product/features-reference.md#wiki)。
 - 独立 `octo-migrate up` 与 Lite 内置升级器将 PG 180/181 和 SQLite 96/97 各自成批，版本与两份 DDL 同事务。拒绝半批迁移、历史中间版本或 dirty，失败后先核对真实结构和版本。不要用原生迁移 CLI 代替，详见 [构建与部署](deploy.md)。
-- SQLite（Lite 服务与测试用）：版本常量在 `internal/database/migration_sqlite_versioned_schema_test.go`，当前是 109。
+- SQLite（Lite 服务与测试用）：版本常量在 `internal/database/migration_sqlite_versioned_schema_test.go`，当前是 110。
+- PostgreSQL `000194` 与 SQLite `000110` 纯新增知识库 `im_visibility`、可空的 `im_visibility_updated_at` 列和未删除库的租户可见性索引。升级前保留一致性恢复点，先迁移再启用新版，回读版本及 `dirty=false`。存量和新建库默认 `restricted`，可见性时间默认为 NULL。创建公开库或切换可见性时记录时间，恢复轮询对缺少该时间的公开库使用创建时间。旧镜像忽略新列，仍按原绑定查询。生产回切保留列和索引，不执行 down 脚本。
 - PostgreSQL `000193` 与 SQLite `000109` 仅新增实体反查、Wiki 标题和 slug 匹配及 Unicode 兼容查询的部分索引，兼容 v1.3.0，不改写存量数据。
 - PostgreSQL `000192` 与 SQLite `000108` 仅新增四张图谱表及索引，兼容 v1.3.0。按[图谱切换准备](deploy.md#图谱切换准备)核对版本、dirty、图谱证据和访问权限。
 - PostgreSQL `000191` 与 SQLite `000107` 为纯新增索引及配对空操作，兼容 v1.3.0 读写。缺表或缺扩展时可能跳过建索引。按[检索切换准备](deploy.md#检索切换准备)核对索引与知识库绑定。退役不新增迁移，保留一致恢复点，禁止用 down 脚本回滚生产。

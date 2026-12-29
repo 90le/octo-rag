@@ -27,13 +27,13 @@ func (s *Service) QualityScope(ctx context.Context, scopeID string) (*shared.Qua
 	if scope.VerifiedAt == nil || scope.SyncStatus != "verified" || scope.NameSource != "octo" {
 		return nil, shared.ErrDenied
 	}
-	bindings, err := store.Effective(ctx, p.TenantID, scopeID)
+	ids, err := store.QueryKnowledgeBaseIDs(ctx, p.TenantID, scopeID)
 	if err != nil {
 		return nil, err
 	}
 	out := &shared.QualityScope{Scope: scope, Libraries: []shared.QualityLibrary{}}
-	for _, binding := range bindings {
-		kb, err := s.CheckKB(ctx, p, binding.KnowledgeBaseID, false)
+	for _, id := range ids {
+		kb, err := s.CheckKB(ctx, p, id, false)
 		if err != nil {
 			return nil, err
 		}
@@ -42,15 +42,15 @@ func (s *Service) QualityScope(ctx context.Context, scopeID string) (*shared.Qua
 	var channel struct {
 		ID, ModelID string
 	}
-	ids := shared.OctoChannelIDsByAccount(ctx, s.DB, p.TenantID, scope.AccountID)
-	if len(ids) == 0 {
+	channelIDs := shared.OctoChannelIDsByAccount(ctx, s.DB, p.TenantID, scope.AccountID)
+	if len(channelIDs) == 0 {
 		return nil, gorm.ErrRecordNotFound
 	}
 	err = s.DB.WithContext(ctx).Table("im_channels AS c").
 		Select("c.id, a.config->>'model_id' AS model_id").
 		Joins("JOIN custom_agents a ON a.id = c.agent_id AND a.tenant_id = c.tenant_id AND a.deleted_at IS NULL").
 		Where("c.tenant_id = ? AND c.platform = 'octo' AND c.deleted_at IS NULL", p.TenantID).
-		Where("c.id IN ?", ids).Order("c.enabled DESC, c.id").Take(&channel).Error
+		Where("c.id IN ?", channelIDs).Order("c.enabled DESC, c.id").Take(&channel).Error
 	if err != nil {
 		return nil, err
 	}

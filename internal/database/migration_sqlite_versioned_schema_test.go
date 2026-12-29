@@ -93,15 +93,15 @@ var versionedSQLiteColumns = map[string][]string{
 	"octo_relay_claims":     {"confirmed_at"},
 	"octo_relay_turns":      {"wait_seconds", "confirmed_at"},
 	"octo_expert_policies":  {"external_revision"},
-	"octo_connections":      {"verified_identity", "open_knowledge_revision"},                                 // 000045
-	"workspace_policies":    {"tenant_id", "revision", "settings", "updated_by", "reason", "updated_at"},      // 000098
-	"octo_card_events":      {"event_key", "event_id", "state"},                                               // 000050
-	"memory_subjects":       {"extraction_state"},                                                             // 000094
-	"memory_items":          {"replaces_id"},                                                                  // 000094
-	"tenants":               {"api_principal_config", "assistant_config", "default_settings"},                 // 000083
-	"users":                 {"is_system_admin"},                                                              // 000053
-	"knowledges":            {"pending_subtasks_count", "profile", "octo_lifecycle", "octo_content_revision"}, // 000056, 000101
-	"knowledge_bases":       {"profile_config", "generated_profile"},                                          // 000101
+	"octo_connections":      {"verified_identity", "open_knowledge_revision"},                                     // 000045
+	"workspace_policies":    {"tenant_id", "revision", "settings", "updated_by", "reason", "updated_at"},          // 000098
+	"octo_card_events":      {"event_key", "event_id", "state"},                                                   // 000050
+	"memory_subjects":       {"extraction_state"},                                                                 // 000094
+	"memory_items":          {"replaces_id"},                                                                      // 000094
+	"tenants":               {"api_principal_config", "assistant_config", "default_settings"},                     // 000083
+	"users":                 {"is_system_admin"},                                                                  // 000053
+	"knowledges":            {"pending_subtasks_count", "profile", "octo_lifecycle", "octo_content_revision"},     // 000056, 000101
+	"knowledge_bases":       {"profile_config", "generated_profile", "im_visibility", "im_visibility_updated_at"}, // 000101
 	// 000034/085/097/105/147
 	"messages": {"attachments", "usage", "sandbox_checkpoint", "context_checkpoint", "run_state"},
 	"sessions": {
@@ -132,7 +132,36 @@ var versionedSQLiteColumns = map[string][]string{
 	"octo_report_schedules":   {"sender_channel_id", "delivery_targets_json", "scope_filter_json"},
 }
 
-const expectedSQLiteMigrationVersion = 109
+const expectedSQLiteMigrationVersion = 110
+
+func TestSQLiteMigrationsUpgradeKBIMVisibility(t *testing.T) {
+	chdirAndRestore(t, sqliteRepoRoot(t))
+	db := openSQLiteDB(t, filepath.Join(t.TempDir(), "visibility.db"))
+	driver, err := sqlite3migrate.WithInstance(db, &sqlite3migrate.Config{})
+	require.NoError(t, err)
+	m, err := migrate.NewWithDatabaseInstance("file://migrations/sqlite", "sqlite3", driver)
+	require.NoError(t, err)
+	t.Cleanup(func() { _, _ = m.Close() })
+	require.NoError(t, m.Migrate(109))
+	const insert = "INSERT INTO knowledge_bases(id,tenant_id,name,embedding_model_id,summary_model_id) VALUES (?,1,'Fixture','embed','summary')"
+	_, err = db.Exec(insert, "existing")
+	require.NoError(t, err)
+	require.NoError(t, m.Steps(1))
+	version, dirty := sqliteMigrationState(t, db)
+	require.Equal(t, 110, version)
+	require.False(t, dirty)
+	_, err = db.Exec(insert, "new")
+	require.NoError(t, err)
+	var count int
+	require.NoError(t, db.QueryRow("SELECT count(*) FROM knowledge_bases WHERE im_visibility='restricted' AND im_visibility_updated_at IS NULL AND name='Fixture'").Scan(&count))
+	require.Equal(t, 2, count)
+	require.NoError(t, m.Steps(-1))
+	require.False(t, sqliteColumnExists(t, db, "knowledge_bases", "im_visibility"))
+	require.False(t, sqliteColumnExists(t, db, "knowledge_bases", "im_visibility_updated_at"))
+	require.False(t, sqliteIndexExists(t, db, "idx_kb_tenant_im_visibility"))
+	require.NoError(t, db.QueryRow("SELECT count(*) FROM knowledge_bases WHERE name='Fixture'").Scan(&count))
+	require.Equal(t, 2, count)
+}
 
 func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 	repoRoot := sqliteRepoRoot(t)
@@ -169,6 +198,7 @@ func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 	for _, index := range []string{"graph_entities_wiki_page", "idx_wiki_pages_fusion_title", "idx_wiki_pages_fusion_slug", "idx_wiki_pages_fusion_unicode_title", "idx_wiki_pages_fusion_unicode_slug"} {
 		require.True(t, sqliteIndexExists(t, db, index), index)
 	} // 000109
+	require.True(t, sqliteIndexExists(t, db, "idx_kb_tenant_im_visibility"))
 	assertSQLiteAgentHistoryQueriesUseTheIndex(t, db)
 
 	var catalogVersion int

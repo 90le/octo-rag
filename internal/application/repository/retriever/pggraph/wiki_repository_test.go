@@ -43,7 +43,7 @@ func testRepositoryTransaction(t *testing.T, driver gorm.Dialector) {
 	}
 	require.NoError(t, db.AutoMigrate(&types.WikiPage{}))
 	require.NoError(t, db.Exec(`
- CREATE TABLE knowledge_bases(id TEXT PRIMARY KEY,tenant_id INTEGER,deleted_at TIMESTAMP);
+ CREATE TABLE knowledge_bases(id TEXT PRIMARY KEY,tenant_id INTEGER,deleted_at TIMESTAMP, im_visibility TEXT NOT NULL DEFAULT 'restricted', is_temporary BOOLEAN NOT NULL DEFAULT FALSE);
  INSERT INTO knowledge_bases(id,tenant_id) VALUES('kb',1);
  CREATE TABLE graph_entities(tenant_id INTEGER,knowledge_base_id TEXT,canonical_name TEXT,wiki_page_id TEXT);
  INSERT INTO graph_entities VALUES(1,'kb','acme',NULL),(1,'kb','beta',NULL),(2,'other','acme','foreign');`).Error)

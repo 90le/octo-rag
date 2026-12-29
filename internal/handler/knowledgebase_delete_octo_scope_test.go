@@ -134,3 +134,19 @@ func TestDeleteKnowledgeBaseForwardsBindingErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestDeleteKnowledgeBaseRequiresRestrictedVisibility(t *testing.T) {
+	svc := &kbDeleteServiceStub{kb: &types.KnowledgeBase{ID: "kb", TenantID: 1, IMVisibility: types.KBIMVisibilityTenantPublic}}
+	impact := &octoScopeImpactStub{}
+	result := deleteKnowledgeBaseTestResponse(svc, impact)
+	require.Equal(t, http.StatusConflict, result.Code)
+	require.Contains(t, result.Body.String(), "restricted")
+	require.Zero(t, svc.deletes)
+	svc.kb.IMVisibility = types.KBIMVisibilityRestricted
+	svc.deleteErr = repository.ErrKnowledgeBaseTenantPublic
+	result = deleteKnowledgeBaseTestResponse(svc, impact)
+	require.Equal(t, http.StatusConflict, result.Code)
+	require.Contains(t, result.Body.String(), "restricted")
+	svc.deleteErr = nil
+	require.Equal(t, http.StatusOK, deleteKnowledgeBaseTestResponse(svc, impact).Code)
+}

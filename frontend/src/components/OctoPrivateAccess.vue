@@ -30,7 +30,7 @@
       <label>{{ tr('dmReadable') }}</label>
       <t-select v-model="model.knowledge_base_ids" :aria-label="tr('dmBases')" :placeholder="tr('dmSelect')" multiple clearable filterable
         :options="knowledgeOptions" />
-      <p>{{ t('octoWorkspace.openKnowledge.dmHint') }}</p>
+      <p v-if="!effectiveKnowledgeCount">{{ t('octoWorkspace.openKnowledge.dmHint') }}</p>
       <t-alert v-if="unavailableKnowledge.length" theme="warning">
         {{ tr('dmUnavailable', { count: unavailableKnowledge.length }) }}
         <t-button variant="text" theme="primary" size="small" @click="removeUnavailableKnowledge">{{ tr('dmRemove') }}</t-button>
@@ -50,10 +50,13 @@
           {{ preview.problem ? tr('dmInvalid') : tr('dmChecked') }}
         </t-tag>
         <span>{{ tr('dmProposed', { summary: summary(preview.policy) }) }}</span>
-        <template v-if="preview.effective_open_knowledge_ids?.length">
-          <p>{{ t('octoWorkspace.openKnowledge.original') }} · {{ baseNames(preview.policy.knowledge_base_ids) }}</p>
-          <p>{{ t('octoWorkspace.openKnowledge.effective') }} · {{ baseNames(preview.effective_open_knowledge_ids) }}</p>
-        </template>
+        <p>{{ t('octoWorkspace.openKnowledge.original') }} · {{ baseNames(preview.policy.knowledge_base_ids) }}</p>
+        <p v-if="preview.effective_open_knowledge_ids?.length">
+          {{ t('octoWorkspace.openKnowledge.effective') }} · {{ baseNames(preview.effective_open_knowledge_ids) }}
+        </p>
+        <p v-if="preview.effective_public_knowledge_ids?.length">
+          {{ t('octoWorkspace.openKnowledge.tenantPublic') }} · {{ baseNames(preview.effective_public_knowledge_ids) }}
+        </p>
         <p v-if="preview.previous">{{ tr('dmCurrent', { summary: displaySummary(preview.previous) }) }}</p>
         <p v-if="preview.problem" role="alert">{{ reasons[preview.problem] || tr('dmReview') }}</p>
         <p v-else-if="preview.decision && lastTestUID === uid.trim()">
@@ -150,10 +153,17 @@ const reasons = computed<Record<string, string>>(() => ({
   no_knowledge: tr('dmNoKnowledge'),
   invalid_knowledge: tr('dmInvalidKnowledge'),
 }));
+// Open policy replaces the direct selection. Public libraries add read access
+// without becoming editable bindings or being sent back on save.
+const effectiveKnowledgeCount = computed(() => {
+  const preview = props.preview;
+  const selected = preview?.effective_open_knowledge_ids ?? preview?.policy.knowledge_base_ids ?? model.value.knowledge_base_ids;
+  return new Set([...selected, ...(preview?.effective_public_knowledge_ids ?? [])]).size;
+});
 function summary(policy: OctoPrivatePolicy) {
   return displaySummary({
     mode: policy.mode, allowed: policy.allowed_uids.filter(id => !policy.blocked_uids.includes(id)).length,
-    blocked: policy.blocked_uids.length, knowledge: policy.knowledge_base_ids.length,
+    blocked: policy.blocked_uids.length, knowledge: effectiveKnowledgeCount.value,
   });
 }
 function displaySummary(state: OctoPrivateSummary) {

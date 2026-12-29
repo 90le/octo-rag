@@ -255,8 +255,12 @@ func (h *Handler) Uses(c *gin.Context) {
 }
 
 func (h *Handler) EffectiveUses(c *gin.Context) {
-	rows, err := h.store.EffectiveUses(c.Request.Context(), tenant(c), c.Param("id"))
-	respond(c, http.StatusOK, rows, err)
+	rows, public, err := h.store.effectiveUses(c.Request.Context(), tenant(c), c.Param("id"))
+	if err != nil {
+		respond(c, http.StatusOK, nil, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": rows, "tenant_public": public})
 }
 
 // Explicit credential verification may register a new credential. A previously

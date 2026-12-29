@@ -23,7 +23,7 @@ func testStore(t *testing.T) *Store {
 	if err := db.AutoMigrate(&types.AuditLog{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec("CREATE TABLE knowledge_bases (id VARCHAR(36) PRIMARY KEY, tenant_id BIGINT NOT NULL, deleted_at TIMESTAMP)").Error; err != nil {
+	if err := db.Exec("CREATE TABLE knowledge_bases (id VARCHAR(36) PRIMARY KEY, tenant_id BIGINT NOT NULL, deleted_at TIMESTAMP, im_visibility TEXT NOT NULL DEFAULT 'restricted', is_temporary BOOLEAN NOT NULL DEFAULT FALSE)").Error; err != nil {
 		t.Fatal(err)
 	}
 	migration, err := os.ReadFile("../../migrations/sqlite/000037_octo_scopes.up.sql")

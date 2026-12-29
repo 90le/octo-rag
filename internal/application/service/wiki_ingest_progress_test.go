@@ -77,7 +77,7 @@ func wikiIngestProgressDB(t *testing.T, dialect string) *gorm.DB {
 		"CREATE TABLE tenants (id BIGINT PRIMARY KEY, deleted_at TIMESTAMP)",
 		"CREATE TABLE knowledge_processing_spans (id VARCHAR(64) PRIMARY KEY, " +
 			"knowledge_id VARCHAR(128), attempt INTEGER)",
-		"CREATE TABLE knowledge_bases (id VARCHAR(64) PRIMARY KEY, tenant_id BIGINT NOT NULL, deleted_at TIMESTAMP)",
+		"CREATE TABLE knowledge_bases (id VARCHAR(64) PRIMARY KEY, tenant_id BIGINT NOT NULL, deleted_at TIMESTAMP, im_visibility TEXT NOT NULL DEFAULT 'restricted', is_temporary BOOLEAN NOT NULL DEFAULT FALSE)",
 		"CREATE TABLE knowledges (id VARCHAR(128) PRIMARY KEY, tenant_id BIGINT NOT NULL, " +
 			"knowledge_base_id VARCHAR(64) NOT NULL, title TEXT, parse_status VARCHAR(32), " +
 			"pending_subtasks_count INTEGER NOT NULL DEFAULT 0, error_message TEXT, " +

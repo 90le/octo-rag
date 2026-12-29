@@ -87,6 +87,8 @@ func TestWikiGenerationRecoversArchivedDocumentFailures(t *testing.T) {
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
 	require.NoError(t, db.Exec(`CREATE TABLE knowledge_bases (
+		im_visibility TEXT NOT NULL DEFAULT 'restricted',
+		is_temporary BOOLEAN NOT NULL DEFAULT FALSE,
 		id TEXT PRIMARY KEY, tenant_id INTEGER, deleted_at DATETIME)`).Error)
 	require.NoError(t, db.Exec(`CREATE TABLE knowledges (id TEXT PRIMARY KEY, tenant_id INTEGER, knowledge_base_id TEXT,
 		title TEXT, parse_status TEXT, enable_status TEXT, deleted_at DATETIME)`).Error)

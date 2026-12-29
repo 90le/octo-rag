@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -90,4 +92,111 @@ func TestGroupSyncRecoversOnlyFreshNativeMentionsWithoutDuplicatingRealtime(t *t
 	_, err = a.syncGroupQuestions(ctx, scope, cursor, cutoff, route)
 	require.NoError(t, err)
 	require.Equal(t, 2, dispatches)
+}
+
+func TestGroupSyncTenantPublicEligibility(t *testing.T) {
+	a, _ := durableAdapter(t)
+	db := a.db
+	require.NoError(t, db.AutoMigrate(&octointegration.Scope{}, &octointegration.Binding{}, &octointegration.KnowledgeManagementGrant{}))
+	require.NoError(t, db.Exec("CREATE TABLE knowledge_bases(id TEXT,tenant_id INTEGER,deleted_at DATETIME,im_visibility TEXT NOT NULL DEFAULT 'restricted', is_temporary BOOLEAN NOT NULL DEFAULT FALSE, im_visibility_updated_at DATETIME NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)").Error)
+	require.NoError(t, db.Exec("INSERT INTO knowledge_bases(id,tenant_id,deleted_at,im_visibility) VALUES ('foreign',2,NULL,'tenant_public'),('deleted',1,CURRENT_TIMESTAMP,'tenant_public'),('kb',1,NULL,'restricted')").Error)
+	now := time.Now()
+	for _, child := range []string{"", "123"} {
+		scope := octointegration.Scope{ID: "room" + child, TenantID: 1, AccountID: "account", GroupID: "group", SubareaID: child, NameSource: "octo", SyncStatus: "verified", VerifiedAt: &now, MemberQuestionsEnabled: true}
+		require.NoError(t, db.Create(&scope).Error)
+	}
+	check := func(n int) {
+		t.Helper()
+		scopes, err := a.groupQuestionSyncScopes(t.Context(), "account")
+		require.NoError(t, err)
+		require.Len(t, scopes, n)
+	}
+	check(0)
+	require.NoError(t, db.Exec("UPDATE knowledge_bases SET im_visibility='tenant_public' WHERE id='kb'").Error)
+	check(2)
+	require.NoError(t, db.Exec("UPDATE octo_scopes SET member_questions_enabled=false WHERE id='room'").Error)
+	check(1)
+	require.NoError(t, db.Exec("UPDATE knowledge_bases SET im_visibility='restricted' WHERE id='kb'").Error)
+	check(0)
+}
+
+func TestGroupSyncUsesLiveGrantTimes(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		bound, initiallyEmpty bool
+		want                  []string
+	}{
+		{"first poll after grant", false, false, []string{"octo:bot:103"}},
+		{"newly eligible between polls", false, true, []string{"octo:bot:103"}},
+		{"older binding predates startup", true, false, []string{"octo:bot:102", "octo:bot:103"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := durableAdapter(t)
+			db := a.db
+			require.NoError(t, db.AutoMigrate(&octointegration.Scope{}, &octointegration.Binding{}, &octointegration.KnowledgeManagementGrant{}))
+			require.NoError(t, db.Exec("CREATE TABLE knowledge_bases(id TEXT,tenant_id INTEGER,deleted_at DATETIME,im_visibility TEXT NOT NULL DEFAULT 'restricted', is_temporary BOOLEAN NOT NULL DEFAULT FALSE, im_visibility_updated_at DATETIME NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,updated_at DATETIME NOT NULL)").Error)
+			started := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+			old := started.Add(-time.Hour)
+			require.NoError(t, db.Exec(`INSERT INTO knowledge_bases(id,tenant_id,deleted_at,im_visibility,updated_at) VALUES
+    ('foreign',2,NULL,'tenant_public',?),('gone',1,CURRENT_TIMESTAMP,'tenant_public',?),
+    ('bound',1,NULL,'restricted',?),('public',1,NULL,'restricted',?)`, old, old, old, old).Error)
+			scope := octointegration.Scope{ID: "room", TenantID: 1, AccountID: "account", GroupID: "group", NameSource: "octo", SyncStatus: "verified", VerifiedAt: &old, UpdatedAt: old, MemberQuestionsEnabled: true}
+			require.NoError(t, db.Create(&scope).Error)
+			if tc.bound {
+				require.NoError(t, db.Create(&octointegration.Binding{TenantID: 1, ScopeID: "room", KnowledgeBaseID: "bound", CreatedAt: old}).Error)
+			}
+			var page atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				var rows []syncedGroupMessage
+				for i, offset := range []int64{-1, 5, 11, 29, 31}[:page.Load()] {
+					rows = append(rows, syncedGroupMessage{
+						ID: json.RawMessage(strconv.Itoa(101 + i)), Sequence: uint32(i + 1),
+						Channel: "group", Kind: 2, Sender: "user", Timestamp: uint32(started.Unix() + offset),
+						Payload: json.RawMessage(`{"type":1,"content":"question","mention":{"uids":["bot"]}}`),
+					})
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"messages": rows})
+			}))
+			t.Cleanup(server.Close)
+			a.api.base = server.URL
+			var delivered []string
+			var cursors map[string]uint32
+			poll := func(n int32) {
+				t.Helper()
+				page.Store(n)
+				scopes, err := a.groupQuestionSyncScopes(t.Context(), "account")
+				require.NoError(t, err)
+				cursors = a.pollGroupQuestionScopes(t.Context(), scopes, cursors, started, func(_ context.Context, m *im.IncomingMessage) error {
+					delivered = append(delivered, m.MessageID)
+					return nil
+				})
+			}
+			if tc.initiallyEmpty {
+				poll(2)
+				require.Empty(t, cursors)
+			}
+			grant := func(offset time.Duration) {
+				t.Helper()
+				require.NoError(t, db.Exec("UPDATE knowledge_bases SET im_visibility='tenant_public',im_visibility_updated_at=? WHERE id='public'", started.Add(offset)).Error)
+			}
+			// The +11s message was missed before the first eligible poll.
+			grant(10 * time.Second)
+			// A later profile/description save must not hide the missed +11s question.
+			require.NoError(t, db.Exec("UPDATE knowledge_bases SET updated_at=? WHERE id='public'", started.Add(15*time.Second)).Error)
+			poll(3)
+			require.Equal(t, tc.want, delivered)
+			if tc.bound {
+				return
+			}
+			require.NoError(t, db.Exec("UPDATE knowledge_bases SET im_visibility='restricted' WHERE id='public'").Error)
+			if tc.initiallyEmpty {
+				poll(4)
+				require.Empty(t, cursors)
+			}
+			// Also cover a revoke and regrant entirely between polls.
+			grant(30 * time.Second)
+			poll(5)
+			require.Equal(t, []string{"octo:bot:103", "octo:bot:105"}, delivered)
+		})
+	}
 }

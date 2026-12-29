@@ -5,6 +5,7 @@ import test from 'node:test'
 import { reactive } from 'vue'
 import { createI18n } from 'vue-i18n'
 import zh from '../../i18n/locales/zh-CN/channelTeam'
+import octo from '../../i18n/locales/zh-CN/octo'
 import * as octoScopeDisplay from './octoScopeDisplay'
 import * as octoScopeDraft from './octoScopeDraft'
 import * as octoKBUsesDisplay from './octoKBUsesDisplay'
@@ -146,8 +147,8 @@ test('OctoKBUses embeds shared OctoScopeEditor with dirty guard and reload on sa
     'tdesign-vue-next': { MessagePlugin: { success() {}, warning() {}, error() {} } },
     '@/stores/auth': { useAuthStore: () => auth },
     '@/api/octo': {
-      listScopes: async () => ({ data: [{ id: 's1', display_name: 'Group', account_id: 'bot', group_id: 'g1', subarea_id: '' }] }),
-      effectiveKBUses: async () => { usesCalls++; return { success: true, data: [] } },
+      listScopes: async () => ({ success: true, data: [{ id: 's1', display_name: 'Group', account_id: 'bot', group_id: 'g1', subarea_id: '' }] }),
+      effectiveKBUses: async () => { usesCalls++; return { success: true, tenant_public: usesCalls === 1, data: [] } },
       bindKB: async () => ({}),
       unbindKB: async () => ({}),
     },
@@ -155,6 +156,10 @@ test('OctoKBUses embeds shared OctoScopeEditor with dirty guard and reload on sa
 
   await vm.open()
   assert.equal(usesCalls, 1)
+  assert.equal(vm.tenantPublic, true)
+  assert.equal(vm.groups.length, 0)
+  assert.equal(vm.queryLabel({ query_mode: 'none', can_manage: true }), 'channelTeam.area.tenantPublicQuery')
+  assert.equal(vm.unbindImpact({ query_mode: 'direct' }), 'octoWorkspace.openKnowledge.publicUnbind')
   vm.openEditor('s1')
   assert.equal(vm.activeScopeId, 's1')
   vm.editorDirty = true
@@ -167,6 +172,8 @@ test('OctoKBUses embeds shared OctoScopeEditor with dirty guard and reload on sa
   vm.onEditorSaved()
   await flush()
   assert.equal(usesCalls, 2)
+  assert.equal(vm.tenantPublic, false)
+  assert.equal(vm.queryLabel({ query_mode: 'none', can_manage: true }), '不可查询（仅维护）')
 })
 
 test('OctoScopeEditor detects inherited fallback on direct revoke and emits saved', async t => {
@@ -191,10 +198,15 @@ test('OctoScopeEditor detects inherited fallback on direct revoke and emits save
     './octoScopeDraft': octoScopeDraft,
     './octoScopeDisplay': octoScopeDisplay,
     'tdesign-vue-next': { MessagePlugin: { info: async () => {}, success: async () => {} } },
-    '@/api/knowledge-base': { listKnowledgeBases: async () => ({ data: [{ id: 'kb-1', name: 'KB 1', tenant_id: 7 }] }) },
+    '@/api/knowledge-base': { listKnowledgeBases: async () => ({ data: [
+      { id: 'kb-1', name: 'KB 1', tenant_id: 7, im_visibility: 'tenant_public' },
+      { id: 'kb-2', name: 'KB 2', tenant_id: '7', im_visibility: 'tenant_public' },
+      { id: 'foreign', name: 'Foreign', tenant_id: 8, im_visibility: 'tenant_public' },
+      { id: 'unknown', name: 'Unknown', im_visibility: 'tenant_public' },
+    ] }) },
     '@/api/octo': {
       readOctoConfiguration: async () => ({ data: snapshot }),
-      previewOctoConfiguration: async () => ({ data: { token: 'tok-1', impacts: [] } }),
+      previewOctoConfiguration: async () => ({ data: { token: 'tok-1', public_query_ids: [], impacts: [] } }),
       saveOctoConfiguration: async () => ({ data: { token: 'tok-1', impacts: [] } }),
       removeOctoScope: async () => ({}),
       syncScopeName: async () => ({ data: snapshot.scope }),
@@ -203,13 +215,31 @@ test('OctoScopeEditor detects inherited fallback on direct revoke and emits save
   }, { scopeId: 'sub-1', tenantId: '7', onSaved: () => { savedEmits++ } })
 
   await flush()
+  assert.equal(vm.boundQueryIDs.size, 1)
+  assert.equal(vm.effectiveQueryCount, 2)
+  assert.deepEqual(Array.from(vm.tenantPublicIDs), ['kb-1', 'kb-2'])
+  assert.deepEqual(Array.from(vm.rows, (row: any) => row.id), ['kb-1', 'kb-2'])
   vm.startEdit()
+  assert.deepEqual(Array.from(vm.draft.query_ids), ['kb-1'])
   vm.togglePolicy('member_questions_enabled')
   assert.deepEqual(Array.from(vm.policyChanges), ['本区成员可提问 · 开启 → 关闭'])
   vm.togglePolicy('member_questions_enabled')
   vm.toggle('query_ids', 'kb-1')
   assert.equal(vm.fallsBackToInherited('kb-1'), true)
+  assert.deepEqual(Array.from(vm.draft.query_ids), [])
+  assert.equal(vm.effectiveQueryCount, 2)
+  vm.togglePolicy('inherit_parent')
+  assert.equal(vm.boundQueryIDs.size, 0)
+  const unbound = { query_mode: 'none', can_manage: false }
+  assert.equal(vm.accessLabel(unbound, 'kb-1'), '通过空间公开仍可查询 / 未授权维护')
+  assert.equal(vm.accessLabel({ ...unbound, can_manage: true }, 'kb-1'), '通过空间公开仍可查询 / 已授权维护')
+  assert.equal(vm.accessLabel(unbound, 'foreign'), '未开放查询 / 未授权维护')
+  assert.equal(vm.effectiveQueryCount, 2)
+  vm.togglePolicy('inherit_parent')
+  vm.snapshot.public_query_ids = ['kb-1']
+  assert.deepEqual(Array.from(vm.tenantPublicIDs), ['kb-1'])
   await vm.review()
+  assert.equal(vm.accessLabel(unbound, 'kb-1'), '未开放查询 / 未授权维护')
   await vm.save()
   await flush()
   assert.equal(savedEmits, 1)
@@ -222,4 +252,28 @@ test('OctoIssueRetests skips polling while hidden and OctoQualitySplitView clear
   const quality = readFileSync(new URL('./ops/OctoQualitySplitView.vue', import.meta.url), 'utf8')
   assert.match(quality, /clearTimeout\(scanRefreshTimer\)/)
   assert.match(quality, /onBeforeUnmount\(\(\)\s*=>\s*\{[\s\S]*clearTimeout\(scanRefreshTimer\)/)
+})
+
+test('OctoPrivateAccess counts the effective union without editing DM bindings', async t => {
+  const f = fixture(t)
+  const policy = reactive({ mode: 'allowlist', allowed_uids: ['member'], blocked_uids: [], knowledge_base_ids: [] as string[], tools: {} })
+  const preview = reactive({
+    policy, effective_public_knowledge_ids: ['public'], effective_open_knowledge_ids: undefined as string[] | undefined,
+  })
+  const { vm } = f.component(new URL('../../components/OctoPrivateAccess.vue', import.meta.url), {
+    'vue-i18n': { useI18n: () => createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': octo } }).global },
+  }, { modelValue: policy, preview, knowledgeBases: [{ id: 'public', name: 'Shared' }], busy: false })
+  await flush()
+  assert.equal(vm.effectiveKnowledgeCount, 1)
+  assert.equal(vm.baseNames(preview.effective_public_knowledge_ids), 'Shared')
+  assert.equal(policy.knowledge_base_ids.length, 0)
+  policy.knowledge_base_ids.push('explicit')
+  assert.equal(vm.effectiveKnowledgeCount, 2)
+  preview.effective_open_knowledge_ids = ['open', 'public']
+  assert.equal(vm.effectiveKnowledgeCount, 2)
+  assert.deepEqual(policy.knowledge_base_ids, ['explicit'])
+  preview.effective_open_knowledge_ids = undefined
+  preview.effective_public_knowledge_ids = []
+  policy.knowledge_base_ids = []
+  assert.equal(vm.effectiveKnowledgeCount, 0)
 })

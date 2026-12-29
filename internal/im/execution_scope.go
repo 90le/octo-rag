@@ -31,6 +31,7 @@ func addExecutionContext(ctx context.Context, request *types.QARequest) {
 type ExecutionScope struct {
 	AllowOriginalDelivery     bool     `json:"allow_original_delivery,omitempty"`
 	OriginalAudience          []string `json:"-"`
+	OriginalKnowledgeBaseIDs  []string `json:"original_knowledge_base_ids,omitempty"`
 	OpenOriginals             string   `json:"open_originals,omitempty"`
 	ReadIssueKnowledgeBaseIDs []string
 	AccountID                 string
@@ -101,6 +102,15 @@ func authorizeExecution(ctx context.Context, adapter Adapter, channel *IMChannel
 		}
 	}
 	sort.Strings(copyScope.KnowledgeBaseIDs)
+	copyScope.OriginalKnowledgeBaseIDs = nil
+	for _, id := range scope.OriginalKnowledgeBaseIDs {
+		if !seen[id] || scope.OpenOriginals == "" {
+			return nil, ErrScopeDenied
+		}
+		copyScope.OriginalKnowledgeBaseIDs = append(copyScope.OriginalKnowledgeBaseIDs, id)
+		delete(seen, id)
+	}
+	sort.Strings(copyScope.OriginalKnowledgeBaseIDs)
 	return &copyScope, nil
 }
 

@@ -251,6 +251,90 @@ func audit(tx *gorm.DB, ctx context.Context, tenant uint64, scope string, action
 	return tx.Create(&types.AuditLog{TenantID: tenant, ActorUserID: actor, ActorRole: string(types.CallerFromContext(ctx).Role), Action: action, ScopeType: "octo_scope", ScopeID: scope, Details: types.JSON(data), CreatedAt: time.Now()}).Error
 }
 
+func tenantPublicIMKnowledgeBases(ctx context.Context, db *gorm.DB, tenantID uint64) *gorm.DB {
+	return db.WithContext(ctx).Table("knowledge_bases").
+		Where("tenant_id = ? AND im_visibility = ? AND is_temporary = FALSE AND deleted_at IS NULL", tenantID, types.KBIMVisibilityTenantPublic)
+}
+
+// TenantPublicIMKnowledgeBaseIDs lists live query grants only. Native callers
+// must separately verify the audience on admission and each recheck.
+func TenantPublicIMKnowledgeBaseIDs(ctx context.Context, db *gorm.DB, tenantID uint64) ([]string, error) {
+	ids := []string{}
+	err := tenantPublicIMKnowledgeBases(ctx, db, tenantID).Order("id ASC").Pluck("id", &ids).Error
+	return ids, err
+}
+
+// QueryKnowledgeBaseIDs resolves current read access for group operations.
+// Keep public libraries out of editable bindings and maintenance grants.
+func (s *Store) QueryKnowledgeBaseIDs(ctx context.Context, tenant uint64, scopeID string) ([]string, error) {
+	bindings, err := s.Effective(ctx, tenant, scopeID)
+	if err != nil {
+		return nil, err
+	}
+	public, err := TenantPublicIMKnowledgeBaseIDs(ctx, s.db, tenant)
+	if err != nil {
+		return nil, err
+	}
+	bound := make([]string, 0, len(bindings))
+	for _, b := range bindings {
+		bound = append(bound, b.KnowledgeBaseID)
+	}
+	return unionIDs(bound, public), nil
+}
+
+// FirstPublicIMGrant returns the oldest live public KB timestamp, or zero
+// when none exists. Read the timestamp column directly for SQLite time decoding.
+func (s *Store) FirstPublicIMGrant(ctx context.Context, tenant uint64) (time.Time, error) {
+	var first struct {
+		IMVisibilityUpdatedAt *time.Time
+		CreatedAt             time.Time
+	}
+	err := tenantPublicIMKnowledgeBases(ctx, s.db, tenant).Select("im_visibility_updated_at, created_at").
+		Where("im_visibility_updated_at IS NOT NULL OR created_at IS NOT NULL").
+		Order("COALESCE(im_visibility_updated_at, created_at) ASC").Limit(1).Scan(&first).Error
+	if err != nil {
+		return time.Time{}, err
+	}
+	if first.IMVisibilityUpdatedAt != nil {
+		return *first.IMVisibilityUpdatedAt, nil
+	}
+	return first.CreatedAt, nil
+}
+
+// liveQueryBindings keeps both grants when the same KB is bound directly
+// and inherited. The older one still matters for missed-message recovery.
+func liveQueryBindings(tx *gorm.DB, scope *Scope) ([]Binding, error) {
+	ids := []string{scope.ID}
+	if scope.InheritParent && scope.SubareaID != "" {
+		var parent Scope
+		if err := tx.Where("tenant_id = ? AND account_id = ? AND group_id = ? AND subarea_id = ''", scope.TenantID, scope.AccountID, scope.GroupID).First(&parent).Error; err != nil {
+			return nil, err
+		}
+		ids = append(ids, parent.ID)
+	}
+	var bindings []Binding
+	err := tx.Table("octo_scope_bindings AS b").Select("b.*").
+		Joins("JOIN knowledge_bases AS k ON k.id = b.knowledge_base_id AND k.tenant_id = b.tenant_id AND k.deleted_at IS NULL").
+		Where("b.tenant_id = ? AND b.scope_id IN ?", scope.TenantID, ids).Order("b.knowledge_base_id, b.scope_id").Scan(&bindings).Error
+	return bindings, err
+}
+
+// FirstScopeQueryGrant returns the earliest active read grant for a stored
+// scope, including the tenant-wide timestamp fetched once per recovery poll.
+func (s *Store) FirstScopeQueryGrant(ctx context.Context, scope *Scope, publicSince time.Time) (time.Time, error) {
+	bindings, err := liveQueryBindings(s.db.WithContext(ctx), scope)
+	if err != nil {
+		return time.Time{}, err
+	}
+	first := publicSince
+	for _, binding := range bindings {
+		if !binding.CreatedAt.IsZero() && (first.IsZero() || binding.CreatedAt.Before(first)) {
+			first = binding.CreatedAt
+		}
+	}
+	return first, nil
+}
+
 // Effective is an administrative preview, not a public retrieval authorization.
 // Runtime access must separately authenticate the Octo caller and its scope.
 func (s *Store) Effective(ctx context.Context, tenant uint64, id string) ([]EffectiveBinding, error) {
@@ -260,17 +344,8 @@ func (s *Store) Effective(ctx context.Context, tenant uint64, id string) ([]Effe
 		if err != nil {
 			return err
 		}
-		ids := []string{id}
-		if scope.InheritParent && scope.SubareaID != "" {
-			var parent Scope
-			if err := tx.Where("tenant_id = ? AND account_id = ? AND group_id = ? AND subarea_id = ''", tenant, scope.AccountID, scope.GroupID).First(&parent).Error; err != nil {
-				return err
-			}
-			ids = append(ids, parent.ID)
-		}
-		var bindings []Binding
-		// A deleted or transferred KB must not remain in the effective result.
-		if err := tx.Table("octo_scope_bindings AS b").Select("b.*").Joins("JOIN knowledge_bases AS k ON k.id = b.knowledge_base_id AND k.tenant_id = b.tenant_id AND k.deleted_at IS NULL").Where("b.tenant_id = ? AND b.scope_id IN ?", tenant, ids).Order("b.knowledge_base_id, b.scope_id").Scan(&bindings).Error; err != nil {
+		bindings, err := liveQueryBindings(tx, scope)
+		if err != nil {
 			return err
 		}
 		positions := make(map[string]int)
@@ -342,18 +417,26 @@ func (s *Store) Uses(ctx context.Context, tenant uint64, kb string) ([]ScopeUse,
 // read binding, and scopes holding only an exact maintenance grant. A single
 // joined query avoids per-scope lookups as the number of groups grows.
 func (s *Store) EffectiveUses(ctx context.Context, tenant uint64, kb string) ([]EffectiveUse, error) {
+	rows, _, err := s.effectiveUses(ctx, tenant, kb)
+	return rows, err
+}
+
+// Keep the public read grant separate from the list of editable scope uses.
+func (s *Store) effectiveUses(ctx context.Context, tenant uint64, kb string) ([]EffectiveUse, bool, error) {
 	if tenant == 0 || !validID(kb) {
-		return nil, ErrInvalid
+		return nil, false, ErrInvalid
 	}
 	rows := []EffectiveUse{}
+	var public bool
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var count int64
-		if err := tx.Table("knowledge_bases").Where("id = ? AND tenant_id = ? AND deleted_at IS NULL", kb, tenant).Count(&count).Error; err != nil {
+		var metadata struct {
+			IMVisibility string
+			IsTemporary  bool
+		}
+		if err := tx.Table("knowledge_bases").Select("im_visibility, is_temporary").Where("id = ? AND tenant_id = ? AND deleted_at IS NULL", kb, tenant).Take(&metadata).Error; err != nil {
 			return err
 		}
-		if count != 1 {
-			return gorm.ErrRecordNotFound
-		}
+		public = metadata.IMVisibility == types.KBIMVisibilityTenantPublic && !metadata.IsTemporary
 		return tx.Raw(`
 SELECT s.id AS scope_id, s.display_name, s.account_id, s.group_id,
        s.subarea_id, s.inherit_parent, s.name_source, s.sync_status, s.verified_at,
@@ -385,5 +468,5 @@ WHERE s.tenant_id = ?
        OR management.scope_id IS NOT NULL)
 ORDER BY s.account_id, s.group_id, s.subarea_id, s.id`, kb, kb, kb, kb, tenant).Scan(&rows).Error
 	})
-	return rows, err
+	return rows, public, err
 }

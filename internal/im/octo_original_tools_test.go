@@ -186,6 +186,7 @@ func (a *originalOnlyTestAdapter) AuthorizeExecution(ctx context.Context, ch *IM
 	if err == nil {
 		scope.AllowOriginalDelivery = true
 		scope.OpenOriginals = "policy"
+		scope.OriginalKnowledgeBaseIDs = []string{"kb"}
 	}
 	return scope, err
 }
@@ -244,4 +245,40 @@ func TestOctoSessionArtifactToolsSameName(t *testing.T) {
 	require.Empty(t, listed.Selection)
 	require.Empty(t, f.transport.sent)
 	require.Zero(t, f.files.reads)
+}
+
+type selectedOriginalPort struct{ OctoIntegrationPort }
+
+func (p selectedOriginalPort) CheckOpenOriginal(context.Context, uint64, string, string, string, string) (string, error) {
+	return "approved", nil
+}
+
+func TestOctoOriginalBindingExcludesTenantPublic(t *testing.T) {
+	for _, chat := range []string{"", "group"} {
+		t.Run("chat-"+chat, func(t *testing.T) {
+			f := newResendFixture(t)
+			f.adapter.setKnowledgeBaseIDs([]string{"kb", "public"})
+			adapter := &originalOnlyTestAdapter{resendTestAdapter: f.transport}
+			f.service.channels["channel"].Adapter = adapter
+			f.service.octoIntegration = selectedOriginalPort{f.service.integrationPort()}
+			msg := f.input(t, "owner", chat, "query")
+			live, err := adapter.AuthorizeExecution(t.Context(), nil, msg)
+			require.NoError(t, err)
+			require.NoError(t, f.service.db.Exec("UPDATE im_channel_sessions SET metadata=?", []byte(sessionScopeMetadata(live))).Error)
+			f.send(t, msg)
+			require.Len(t, f.service.qaQueue.queue, 1)
+			req := f.service.qaQueue.dequeue()
+			t.Cleanup(req.cancel)
+			require.Equal(t, []string{"kb", "public"}, req.scope.KnowledgeBaseIDs)
+			require.Equal(t, []string{"kb"}, req.scope.OriginalKnowledgeBaseIDs)
+			digest, err := req.octoBinding.checkOpenOriginal(req.ctx, "kb", "doc", "resource")
+			require.NoError(t, err)
+			require.Equal(t, "approved", digest)
+			_, err = req.octoBinding.checkOpenOriginal(req.ctx, "public", "doc", "resource")
+			require.ErrorIs(t, err, ErrScopeDenied)
+			require.False(t, types.IMOriginalScopeAllows(req.ctx, "public"))
+			live.OriginalKnowledgeBaseIDs = []string{"public"}
+			require.NotEqual(t, scopeFingerprint(req.scope), scopeFingerprint(live))
+		})
+	}
 }

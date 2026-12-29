@@ -1,4 +1,4 @@
-import { get, post, put, del, postUpload, getDown } from "../../utils/request";
+import { get, post, put, patch, del, postUpload, getDown } from "../../utils/request";
 import type { KnowledgeProcessOverrides } from '@/types/knowledgeProcess';
 import type { AuditLog, AuditOutcome, ListAuditLogResponse } from '@/api/tenant/audit-log';
 import { buildListKnowledgeFilesQuery } from './knowledgeFileListQuery';
@@ -313,7 +313,16 @@ export interface KnowledgeBaseStoreView {
   vector_store_status?: VectorStoreStatus;
 }
 
+export type KBIMVisibility = 'restricted' | 'tenant_public';
+
+export function updateKBIMVisibility(id: string, im_visibility: KBIMVisibility) {
+  return patch<{ data: { im_visibility: KBIMVisibility } }>(
+    `/api/v1/knowledge-bases/${encodeURIComponent(id)}`, { im_visibility }
+  );
+}
+
 export function createKnowledgeBase(data: {
+  im_visibility?: KBIMVisibility;
   name: string;
   description?: string;
   type?: 'document' | 'faq';
@@ -372,6 +381,7 @@ export function getKnowledgeBaseById(id: string, options?: { agent_id?: string; 
 }
 
 export function updateKnowledgeBase(id: string, data: {
+  im_visibility?: KBIMVisibility;
   name: string;
   description?: string;
   config?: {

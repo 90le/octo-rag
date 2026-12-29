@@ -485,6 +485,10 @@ export default {
       storageChangeConfirm: '知识库中已有文件，更改存储引擎后旧文件可能无法正常访问。是否确认更改？'
     },
     share: {
+      imVisibility: 'IM 可见范围',
+      imRestricted: '受限（默认）关闭空间范围的 IM 默认访问。群和子区绑定、子区继承、私聊绑定及独立的内部开放知识库授权仍然有效。',
+      imTenantPublic: '本空间已授权 IM 用户默认可读（仅已发布内容，不含草稿，不授予维护权限）',
+      imSaveFailed: 'IM 可见范围保存失败，请重试',
       description: '将知识库共享给空间，让空间成员可以访问和使用',
       hintTitle: '共享说明',
       addShare: '共享',

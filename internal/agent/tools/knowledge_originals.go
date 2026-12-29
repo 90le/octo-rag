@@ -234,7 +234,7 @@ func latestOriginal(rows []originalCandidate) []originalCandidate {
 func (t *ListDocumentsTool) locateOriginal(ctx context.Context, kbID, keyword string, filter OriginalFilter, page, pageSize int) (*types.ToolResult, error) {
 	unavailable := func() (*types.ToolResult, error) { return t.originalResult(originalMatch{Status: "unavailable"}) }
 	tenant, _ := types.TenantIDFromContext(ctx)
-	if tenant == 0 || !types.IMKnowledgeScopeAllows(ctx, kbID) || t.catalog == nil || filter.ImageIndex < 0 || page > listDocumentsScopeCap || t.catalog.Check(ctx) != nil {
+	if tenant == 0 || !types.IMOriginalScopeAllows(ctx, kbID) || t.catalog == nil || filter.ImageIndex < 0 || page > listDocumentsScopeCap || t.catalog.Check(ctx) != nil {
 		return unavailable()
 	}
 	if owner := t.searchTargets.GetTenantIDForKB(kbID); owner != 0 && owner != tenant {

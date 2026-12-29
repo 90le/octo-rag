@@ -37,7 +37,7 @@ func octoManagementFixture(t *testing.T) (*octobusiness.Service, *octointegratio
 	raw.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = raw.Close() })
 	require.NoError(t, db.AutoMigrate(&octointegration.Scope{}, &octointegration.Binding{}, &octointegration.KnowledgeManagementGrant{}, &types.AuditLog{}))
-	require.NoError(t, db.Exec("CREATE TABLE knowledge_bases(id TEXT PRIMARY KEY,tenant_id BIGINT,name TEXT,description TEXT,updated_at TIMESTAMP,deleted_at TIMESTAMP)").Error)
+	require.NoError(t, db.Exec("CREATE TABLE knowledge_bases(id TEXT PRIMARY KEY,tenant_id BIGINT,name TEXT,description TEXT,updated_at TIMESTAMP,deleted_at TIMESTAMP, im_visibility TEXT NOT NULL DEFAULT 'restricted', is_temporary BOOLEAN NOT NULL DEFAULT FALSE)").Error)
 	require.NoError(t, db.Exec("INSERT INTO knowledge_bases(id,tenant_id,name,description,updated_at) VALUES ('kb',1,'Product','',CURRENT_TIMESTAMP)").Error)
 	require.NoError(t, db.Exec("CREATE TABLE kb_shares(id TEXT PRIMARY KEY,knowledge_base_id TEXT,source_tenant_id BIGINT,deleted_at TIMESTAMP)").Error)
 	require.NoError(t, db.Exec("CREATE TABLE im_channels(id TEXT PRIMARY KEY,tenant_id BIGINT,knowledge_base_id TEXT,deleted_at TIMESTAMP)").Error)
@@ -49,6 +49,7 @@ func octoManagementFixture(t *testing.T) (*octobusiness.Service, *octointegratio
 	p := octobusiness.Principal{TenantID: 1, AccountID: "bot", ChannelID: "group", GroupID: "group", ScopeID: scope.ID, UserID: "native-user", CanManageScope: true, KnowledgeBaseIDs: []string{"kb"}, ManageKnowledgeBaseIDs: []string{"kb"}}
 	return NewOctoBusiness(db, nil, nil), store, db, ctx, p
 }
+
 func TestOctoManagementRebindNeedsExplicitCurrentGrant(t *testing.T) {
 	s, store, _, ctx, p := octoManagementFixture(t)
 	require.NoError(t, store.SetBinding(ctx, 1, p.ScopeID, "kb", false))
@@ -66,6 +67,7 @@ func TestOctoManagementRebindNeedsExplicitCurrentGrant(t *testing.T) {
 	_, err = s.Management(ctx, p, in, true)
 	require.ErrorIs(t, err, octobusiness.ErrDenied, "stale principal cannot retain revoked management")
 }
+
 func TestOctoManagementPreviewDetectsBindingAndScopeChanges(t *testing.T) {
 	s, store, db, ctx, p := octoManagementFixture(t)
 	in := octobusiness.ManagementInput{Action: "unbind", KnowledgeBaseID: "kb"}
@@ -87,6 +89,7 @@ func TestOctoManagementPreviewDetectsBindingAndScopeChanges(t *testing.T) {
 	_, err = s.Management(ctx, p, other, true)
 	require.ErrorIs(t, err, octobusiness.ErrDenied)
 }
+
 func TestOctoChatCannotDeleteNativeSharedAssets(t *testing.T) {
 	s, _, db, ctx, p := octoManagementFixture(t)
 	require.NoError(t, db.Exec("INSERT INTO kb_shares(id,knowledge_base_id,source_tenant_id) VALUES ('share','kb',1)").Error)
@@ -160,4 +163,30 @@ func TestOctoChatDeleteMapsConcurrentDependencyToConflict(t *testing.T) {
 	_, err = service.Management(ctx, p, in, false)
 	require.ErrorIs(t, err, octobusiness.ErrConflict)
 	require.ErrorContains(t, err, "其他 Octo 区域")
+}
+
+func TestOctoChatDeleteRequiresRevokingTenantPublic(t *testing.T) {
+	_, store, db, ctx, p := octoManagementFixture(t)
+	svc := NewOctoBusiness(db, &octoRepositoryDeleteService{repo: repository.NewKnowledgeBaseRepository(db)}, nil)
+	in := octobusiness.ManagementInput{Action: "delete_kb", KnowledgeBaseID: "kb"}
+	preview, err := svc.Management(ctx, p, in, true)
+	require.NoError(t, err)
+	in.ExpectedRevision = preview["revision"].(string)
+	require.NoError(t, db.Exec("UPDATE knowledge_bases SET im_visibility='tenant_public' WHERE id='kb'").Error)
+	for _, previewOnly := range []bool{true, false} {
+		_, err = svc.Management(ctx, p, in, previewOnly)
+		require.ErrorIs(t, err, octobusiness.ErrConflict)
+		require.ErrorContains(t, err, "restricted")
+	}
+	uses, err := store.EffectiveUses(ctx, 1, "kb")
+	require.NoError(t, err)
+	require.Len(t, uses, 1)
+	require.True(t, uses[0].CanManage)
+	require.NoError(t, db.Exec("UPDATE knowledge_bases SET im_visibility='restricted' WHERE id='kb'").Error)
+	in.ExpectedRevision = ""
+	preview, err = svc.Management(ctx, p, in, true)
+	require.NoError(t, err)
+	in.ExpectedRevision = preview["revision"].(string)
+	_, err = svc.Management(ctx, p, in, false)
+	require.NoError(t, err)
 }

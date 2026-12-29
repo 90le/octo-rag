@@ -46,6 +46,7 @@ func applyOpen(scope *im.ExecutionScope, open *octointegration.OpenScope) {
 		return
 	}
 	scope.KnowledgeBaseIDs = slices.Clone(open.KnowledgeIDs)
+	scope.OriginalKnowledgeBaseIDs = slices.Clone(open.KnowledgeIDs)
 	scope.Revision += ":open:" + open.Revision
 	scope.OpenOriginals = open.Revision
 }

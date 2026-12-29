@@ -167,6 +167,8 @@ export default {
       rules: '區域規則',
       member_questions_enabled: '本區成員可提問',
       questionsHint: '一般成員原生 {mention} 此 Bot 即可提問，無需加好友。其他 Bot 須在提問 UID 允許清單中。',
+      tenantPublicQuery: '透過空間公開仍可查詢',
+      questionsTenantPublic: '其中 {count} 個知識庫向本空間公開。無須個別綁定，解除綁定後仍可查詢。',
       questionsUnavailable: '本區暫無可查詢知識庫。綁定知識庫後，成員才能進行知識問答。',
       aggregate_child_issues: '彙總子區問題',
       allow_knowledge_creation: '允許本區管理員建庫',

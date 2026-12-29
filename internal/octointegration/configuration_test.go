@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/application/access"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -47,6 +48,8 @@ func managementStore(t *testing.T) *Store {
 	require.NoError(t, db.Exec("SET search_path TO "+schema).Error)
 	require.NoError(t, db.AutoMigrate(&types.AuditLog{}))
 	require.NoError(t, db.Exec(`CREATE TABLE knowledge_bases (
+		im_visibility TEXT NOT NULL DEFAULT 'restricted',
+		is_temporary BOOLEAN NOT NULL DEFAULT FALSE,
 		id VARCHAR(36) PRIMARY KEY, tenant_id BIGINT NOT NULL, deleted_at TIMESTAMP
 	)`).Error)
 	for _, file := range []string{
@@ -247,4 +250,88 @@ func TestDirectoryPaginatesGroupsAndComparesTheSameSubarea(t *testing.T) {
 	require.Equal(t, 1, comp.Items[0].QueryCount)
 	require.Zero(t, comp.Items[0].ManageCount)
 	require.Nil(t, comp.Items[1].Scope)
+}
+
+func TestDirectoryCountsPublicLibrariesOnceWithoutManagement(t *testing.T) {
+	ctx, s := t.Context(), managementStore(t)
+	parent := createScope(t, s, 1, "bot", "group", "", false)
+	child := createScope(t, s, 1, "bot", "group", "thread", true)
+	require.NoError(t, s.db.Exec(`INSERT INTO knowledge_bases(id,tenant_id,im_visibility,deleted_at) VALUES
+  ('direct',1,'restricted',NULL),('public',1,'tenant_public',NULL),
+  ('deleted',1,'tenant_public',CURRENT_TIMESTAMP),('foreign',2,'tenant_public',NULL)`).Error)
+	check := func(queries, managed int) {
+		t.Helper()
+		page, err := s.compare(ctx, 1, directoryQuery{limit: 10, group: "group", subarea: "thread"})
+		require.NoError(t, err)
+		require.Len(t, page.Items, 1)
+		require.Equal(t, queries, page.Items[0].QueryCount)
+		require.Equal(t, managed, page.Items[0].ManageCount)
+	}
+	check(1, 0)
+	require.NoError(t, s.SetBinding(ctx, 1, parent.ID, "kb-a", true, true))
+	require.NoError(t, s.SetBinding(ctx, 1, child.ID, "direct", true, true))
+	require.NoError(t, s.SetBinding(ctx, 1, child.ID, "public", true))
+	check(3, 1)
+	require.NoError(t, s.db.Exec("UPDATE knowledge_bases SET im_visibility='tenant_public' WHERE id IN ('kb-a','direct')").Error)
+	check(3, 1)
+	require.NoError(t, s.SetBinding(ctx, 1, child.ID, "public", false))
+	check(3, 1)
+	require.NoError(t, s.db.Exec("UPDATE knowledge_bases SET im_visibility='restricted' WHERE id='public'").Error)
+	check(2, 1)
+}
+
+func TestFirstScopeQueryGrantPreservesOlderInheritedBinding(t *testing.T) {
+	ctx, s := t.Context(), managementStore(t)
+	parent := createScope(t, s, 1, "bot", "g", "", false)
+	child := createScope(t, s, 1, "bot", "g", "sub", true)
+	first := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i, id := range []string{parent.ID, child.ID} {
+		require.NoError(t, s.db.Create(&Binding{TenantID: 1, ScopeID: id, KnowledgeBaseID: "kb-a", CreatedAt: first.Add(time.Duration(i) * time.Hour)}).Error)
+	}
+	public := first.Add(2 * time.Hour)
+	check := func(want time.Time) {
+		t.Helper()
+		since, err := s.FirstScopeQueryGrant(ctx, child, public)
+		require.NoError(t, err)
+		require.True(t, want.Equal(since), "want %s, got %s", want, since)
+	}
+	check(first)
+	child.InheritParent = false
+	check(first.Add(time.Hour))
+	require.NoError(t, s.db.Exec("UPDATE knowledge_bases SET deleted_at=CURRENT_TIMESTAMP WHERE id='kb-a'").Error)
+	check(public)
+}
+
+func TestScopeConfigurationPublicGrantInvalidatesPreview(t *testing.T) {
+	ctx, s := t.Context(), managementStore(t)
+	scope := createScope(t, s, 1, "bot", "group", "", false)
+	require.NoError(t, s.SetBinding(ctx, 1, scope.ID, "kb-a", true))
+	require.NoError(t, s.db.Exec("INSERT INTO knowledge_bases(id,tenant_id,is_temporary,im_visibility) VALUES ('temp',1,TRUE,'tenant_public')").Error)
+	require.NoError(t, s.db.Exec("UPDATE knowledge_bases SET im_visibility='tenant_public' WHERE id='kb-a'").Error)
+	public, err := TenantPublicIMKnowledgeBaseIDs(ctx, s.db, 1)
+	require.NoError(t, err)
+	require.Equal(t, []string{"kb-a"}, public)
+	current, err := s.configuration(ctx, 1, scope.ID)
+	require.NoError(t, err)
+	require.Equal(t, public, current.PublicQueryIDs)
+	draft := configurationFor(current)
+	draft.QueryIDs = []string{}
+	preview, err := s.changeConfiguration(ctx, adminCaller(1), 1, scope.ID, current.Revision, "", draft, false)
+	require.NoError(t, err)
+	require.Equal(t, public, preview.PublicQueryIDs)
+	require.NoError(t, s.db.Exec("UPDATE knowledge_bases SET im_visibility='restricted' WHERE id='kb-a'").Error)
+	for _, save := range []bool{false, true} {
+		_, err = s.changeConfiguration(ctx, adminCaller(1), 1, scope.ID, current.Revision, preview.Token, draft, save)
+		require.ErrorIs(t, err, errStalePreview)
+	}
+	fresh, err := s.configuration(ctx, 1, scope.ID)
+	require.NoError(t, err)
+	require.Equal(t, []string{}, fresh.PublicQueryIDs)
+	require.Equal(t, []string{"kb-a"}, fresh.QueryIDs)
+	next, err := s.changeConfiguration(ctx, adminCaller(1), 1, scope.ID, fresh.Revision, "", draft, false)
+	require.NoError(t, err)
+	require.NotEqual(t, preview.Token, next.Token)
+	require.Equal(t, []string{}, next.PublicQueryIDs)
+	_, err = s.changeConfiguration(ctx, adminCaller(1), 1, scope.ID, fresh.Revision, preview.Token, draft, true)
+	require.ErrorIs(t, err, errStalePreview)
 }

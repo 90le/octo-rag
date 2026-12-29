@@ -504,6 +504,12 @@ func (h *KnowledgeBaseHandler) CreateKnowledgeBase(c *gin.Context) {
 		_ = c.Error(apperrors.NewBadRequestError("Invalid request parameters").WithDetails(err.Error()))
 		return
 	}
+	tenantID, _ := types.TenantIDFromContext(ctx)
+	req.IMVisibility, err = types.ValidateKBIMVisibilityChange(ctx, tenantID, req.IMVisibility, true, req.IsTemporary)
+	if err != nil {
+		_ = c.Error(err)
+		return
+	}
 	req.Name = strings.TrimSpace(req.Name)
 	if req.Name == "" {
 		_ = c.Error(apperrors.NewBadRequestError("name cannot be empty"))
@@ -830,17 +836,19 @@ func (h *KnowledgeBaseHandler) TogglePinKnowledgeBase(c *gin.Context) {
 
 // UpdateKnowledgeBaseRequest defines the request body structure for updating a knowledge base
 type UpdateKnowledgeBaseRequest struct {
-	Name        string                     `json:"name"        binding:"required"`
-	Description string                     `json:"description"`
-	Config      *types.KnowledgeBaseConfig `json:"config"`
+	IMVisibility *string                    `json:"im_visibility,omitempty"`
+	Name         string                     `json:"name"        binding:"required"`
+	Description  string                     `json:"description"`
+	Config       *types.KnowledgeBaseConfig `json:"config"`
 	// VLMConfig updates the knowledge base's multimodal (vision) config.
 	// Optional: nil means "no change", mirroring how CreateKnowledgeBase
 	// accepts a top-level vlm_config.
 	VLMConfig             *types.VLMConfig `json:"vlm_config"`
 	questionModelProvided bool
+	chunkingProvided      bool
 }
 
-// UnmarshalJSON retains whether an older client supplied the question-model binding.
+// UnmarshalJSON distinguishes omitted chunking and question-model settings from explicit updates.
 func (r *UpdateKnowledgeBaseRequest) UnmarshalJSON(data []byte) error {
 	type plain UpdateKnowledgeBaseRequest
 	if err := json.Unmarshal(data, (*plain)(r)); err != nil {
@@ -848,12 +856,14 @@ func (r *UpdateKnowledgeBaseRequest) UnmarshalJSON(data []byte) error {
 	}
 	var payload struct {
 		Config struct {
+			Chunking  json.RawMessage            `json:"chunking_config"`
 			Questions map[string]json.RawMessage `json:"question_generation_config"`
 		} `json:"config"`
 	}
 	if err := json.Unmarshal(data, &payload); err != nil {
 		return err
 	}
+	r.chunkingProvided = len(payload.Config.Chunking) > 0
 	_, r.questionModelProvided = payload.Config.Questions["model_id"]
 	return nil
 }
@@ -913,6 +923,15 @@ func (h *KnowledgeBaseHandler) UpdateKnowledgeBase(c *gin.Context) {
 		c.Error(apperrors.NewBadRequestError("Invalid request parameters").WithDetails(err.Error()))
 		return
 	}
+	if req.IMVisibility != nil {
+		if req.Config == nil {
+			req.Config = &types.KnowledgeBaseConfig{}
+		}
+		req.Config.IMVisibility = req.IMVisibility
+	}
+	if req.Config != nil && !req.chunkingProvided {
+		req.Config.ChunkingConfig = currentKB.ChunkingConfig
+	}
 	if !req.questionModelProvided && req.Config != nil && req.Config.QuestionGenerationConfig != nil &&
 		currentKB.QuestionGenerationConfig != nil {
 		req.Config.QuestionGenerationConfig.ModelID = currentKB.QuestionGenerationConfig.ModelID
@@ -966,6 +985,13 @@ func (h *KnowledgeBaseHandler) UpdateKnowledgeBase(c *gin.Context) {
 func validateKnowledgeBaseSettingsUpdate(
 	c *gin.Context, kb *types.KnowledgeBase, cfg *types.KnowledgeBaseConfig, vlm *types.VLMConfig,
 ) error {
+	if cfg != nil && cfg.IMVisibility != nil {
+		visibility, err := types.ValidateKBIMVisibilityChange(c.Request.Context(), kb.TenantID, *cfg.IMVisibility, false, kb.IsTemporary)
+		if err != nil {
+			return err
+		}
+		cfg.IMVisibility = &visibility
+	}
 	settings := vlm != nil || cfg != nil && (cfg.EmbeddingModelID != nil || cfg.SummaryModelID != nil ||
 		cfg.StorageBackendID != nil || cfg.ASRConfig != nil ||
 		questionModelBindingChanged(kb, cfg.QuestionGenerationConfig))
@@ -986,6 +1012,7 @@ func validateKnowledgeBaseSettingsUpdate(
 // PatchKnowledgeBaseRequest changes the settings it carries. A field left
 // out stays as it is, including fields inside chunking, indexing and models.
 type PatchKnowledgeBaseRequest struct {
+	IMVisibility *string `json:"im_visibility,omitempty"`
 	// New name. Omit to keep the current one.
 	Name *string `json:"name" extensions:"x-agent"`
 	// New description. Omit to keep it; an empty string clears it.
@@ -1208,6 +1235,10 @@ func applyKnowledgeBasePatch(
 		out.VLM = &vlm
 	}
 
+	if patch.IMVisibility != nil {
+		cfg.IMVisibility = patch.IMVisibility
+		used = true
+	}
 	if patch.EmbeddingModelID != nil {
 		cfg.EmbeddingModelID = patch.EmbeddingModelID
 		used = true
@@ -1435,6 +1466,10 @@ func (h *KnowledgeBaseHandler) DeleteKnowledgeBase(c *gin.Context) {
 		c.Error(apperrors.NewForbiddenError("Only knowledge base owner can delete"))
 		return
 	}
+	if kb.IMVisibility == types.KBIMVisibilityTenantPublic {
+		_ = c.Error(apperrors.NewConflictError(repository.ErrKnowledgeBaseTenantPublic.Error()))
+		return
+	}
 	// Interactive deletion must not silently sever an Octo group's direct or
 	// inherited read access, or an exact maintenance delegation. This
 	// preflight gives a useful 409 before side effects; the repository repeats
@@ -1459,6 +1494,10 @@ func (h *KnowledgeBaseHandler) DeleteKnowledgeBase(c *gin.Context) {
 
 	// Delete the knowledge base
 	if err := h.service.DeleteKnowledgeBase(ctx, id); err != nil {
+		if stderrors.Is(err, repository.ErrKnowledgeBaseTenantPublic) {
+			_ = c.Error(apperrors.NewConflictError(repository.ErrKnowledgeBaseTenantPublic.Error()))
+			return
+		}
 		if stderrors.Is(err, repository.ErrKnowledgeBaseInUse) {
 			_ = c.Error(apperrors.NewConflictError("知识库仍被 Octo 群或子区查询绑定或授权维护；请先解绑并撤销维护授权，再删除。"))
 			return
