@@ -418,7 +418,7 @@ func latestReachableRewindCheckpoint(history []*types.Message) *types.SandboxChe
 			continue
 		}
 		cp := msg.SandboxCheckpoint
-		if cp != nil && !cp.BackgroundActive && (strings.TrimSpace(cp.CommitSHA) != "" || hasWorkspaceSnapshot(cp)) {
+		if cp != nil && !cp.BackgroundActive && (strings.TrimSpace(cp.CommitSHA) != "" || hasPersistentWorkspace(cp)) {
 			return cp
 		}
 	}
@@ -453,7 +453,7 @@ func (s *SessionRewindService) rewindWorkspace(ctx context.Context, source *type
 		}
 		hint = latestWorkspaceSnapshot(all)
 	}
-	if source.SandboxConfigID == "" || source.LastRequestState == nil {
+	if hint != nil || source.SandboxConfigID == "" || source.LastRequestState == nil || !source.LastRequestState.AgentEnabled {
 		turn, err := d.checkpointIdentity(ctx, source, hint)
 		if err != nil {
 			return ctx, nil, err
@@ -502,6 +502,9 @@ func (s *SessionRewindService) restorePersistent(ctx context.Context, ws *Sessio
 	}
 	cp := latestReachableRewindCheckpoint(history)
 	var target string
+	if hasPersistentWorkspace(cp) && !hasWorkspaceSnapshot(cp) {
+		return false, "", ErrRewindNoCheckpoint
+	}
 	if hasWorkspaceSnapshot(cp) {
 		if cp.WorkspaceScopeKey != "" && cp.WorkspaceScopeKey != workspaceScopeDigest(ws.scope) {
 			return false, "", ErrRewindSandboxReplaced
@@ -561,6 +564,11 @@ func (s *SessionRewindService) restorePersistent(ctx context.Context, ws *Sessio
 func (s *SessionRewindService) resetWorkspaceIfPossible(
 	ctx context.Context, sessionID string, history []*types.Message, sources ...*types.Session,
 ) (bool, RewindSkipReason, error) {
+	// Reject an incomplete snapshot before any Git fallback, including
+	// when persistence is no longer enabled or there is no live sandbox.
+	if cp := latestReachableRewindCheckpoint(history); hasPersistentWorkspace(cp) && !hasWorkspaceSnapshot(cp) {
+		return false, "", ErrRewindNoCheckpoint
+	}
 	if s.workspace != nil && s.workspace.db != nil && types.HasDirectWebPrincipal(ctx) && !types.IsIMSandboxTurn(ctx) &&
 		isIsolatedWebWorkspaceLayout(ctx, s.sandbox, sessionID) {
 		var source *types.Session

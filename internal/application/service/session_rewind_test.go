@@ -1255,3 +1255,50 @@ func TestSessionRewindSharedGitFailure(t *testing.T) {
 		require.Len(t, msgs.messages, 2)
 	}
 }
+
+func TestSessionRewindPersistentCheckpointAfterQA(t *testing.T) {
+	for _, mode := range []string{"incomplete", "after-qa"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, s, _, w := webToolsFixture(t)
+			const file = "/workspace/a.md"
+			first := rewindCompletedTurn("u1", "a1", "sbx-1", rewindSHA1, 0)
+			later := rewindCompletedTurn("u2", "a2", "", "", time.Minute)
+			history := append(first, later...)
+			for _, msg := range history {
+				msg.SessionID = webSID
+			}
+			cp := first[1].SandboxCheckpoint
+			cp.WorkspaceScopeKey = workspaceScopeDigest(w.ws.scope)
+			cp.WorkspaceAgentID, cp.WorkspaceConfigID, cp.WorkspaceConfigTenantID = "agent", "cfg", 7
+			if mode == "after-qa" {
+				v, err := w.ws.WriteFile(ctx, w.ws.scope, SessionWorkspaceWriteRequest{RelPath: "a.md", Data: []byte("first")})
+				require.NoError(t, err)
+				cp.WorkspaceRevision = v.RevisionID
+				require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("later")))
+				require.NoError(t, s.db.Model(&types.Session{}).Where("id=?", webSID).UpdateColumn("agent_config", &types.SessionLastRequestState{AgentEnabled: false}).Error)
+			}
+			var source types.Session
+			require.NoError(t, s.db.First(&source, "id=?", webSID).Error)
+			require.NotEmpty(t, source.SandboxConfigID)
+			if mode == "after-qa" {
+				require.NotNil(t, source.LastRequestState)
+				require.False(t, source.LastRequestState.AgentEnabled)
+			}
+			port := newFakeRewindPort()
+			msgs := newFakeMessageStore(history)
+			svc := NewSessionRewindService(newFakeSessionStore(&source), msgs, port, nil, nil).WithWorkspace(s.db, s.fileService, nil, nil)
+			_, err := svc.Rewind(ctx, 7, "operator", webSID, "a1")
+			if mode == "incomplete" {
+				require.ErrorIs(t, err, ErrRewindNoCheckpoint)
+				require.Empty(t, port.runner.calls)
+				require.Len(t, msgs.messages, 4)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, port.runner.calls, 1)
+			body, err := w.ReadSessionFile(withWebWorkspaceTurn(ctx, webTurnIdentity{SessionID: webSID, AgentID: "agent", Pin: SandboxPin{ConfigID: "cfg", TenantID: 7}}), webSID, file)
+			require.NoError(t, err)
+			require.Equal(t, "first", string(body))
+		})
+	}
+}

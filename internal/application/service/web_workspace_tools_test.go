@@ -33,6 +33,7 @@ type (
 		webTestStore
 		beforeWrite                           func(string, string)
 		duringExec                            func()
+		destroyErr                            error
 		turnErr                               error
 		probeErr                              error
 		probes                                int
@@ -152,6 +153,8 @@ func webToolsFixture(t *testing.T) (context.Context, *agentService, *webTestMana
 		defer l.release(webSID)
 		require.Zero(t, l.active)
 		l.unsaved = false
+		l.staleAliases = nil
+		l.tainted = false
 	})
 	return ctx, s, mgr, w
 }
@@ -1098,7 +1101,7 @@ func TestWebWorkspaceLegacyAliasAcrossShells(t *testing.T) {
 	ctx, _, m, w := webToolsFixture(t)
 	const canonical = "/workspace/a.md"
 	const alias = "/workspace/project/a.md"
-	cleanup := false
+	var cleanups []string
 	w.shell = workspaceShellFunc(func(_ context.Context, cmd string) (*sandbox.ExecuteResult, error) {
 		switch cmd {
 		case "true":
@@ -1108,13 +1111,14 @@ func TestWebWorkspaceLegacyAliasAcrossShells(t *testing.T) {
 			require.Equal(t, "v1", m.files[canonical])
 			require.Equal(t, "v1", m.files[alias])
 			m.files[canonical] = "v2"
+		case "rewrite":
+			m.files[alias] = "v3"
 		case "diverge":
-			m.files[canonical] = "v3"
-			m.files[alias] = "v4"
+			m.files[canonical] = "v4"
+			m.files[alias] = "v5"
 		default:
 			require.Contains(t, cmd, webUnlinkAliasProgram)
-			require.Contains(t, cmd, digestOf("v1"))
-			cleanup = true
+			cleanups = append(cleanups, cmd)
 			return &sandbox.ExecuteResult{ExitCode: 1}, nil // provider could not remove the alias
 		}
 		return &sandbox.ExecuteResult{}, nil
@@ -1123,12 +1127,22 @@ func TestWebWorkspaceLegacyAliasAcrossShells(t *testing.T) {
 		_, err := w.ExecShellCommand(ctx, webSID, cmd, "", time.Minute, nil)
 		require.NoError(t, err)
 	}
-	require.True(t, cleanup)
-	_, err := w.ExecShellCommand(ctx, webSID, "diverge", "", time.Minute, nil)
+	_, err := w.ExecShellCommand(ctx, webSID, "true", "", time.Minute, nil)
+	require.NoError(t, err)
+	body, err := w.ReadSessionFile(ctx, webSID, canonical)
+	require.NoError(t, err)
+	require.Equal(t, "v2", string(body))
+	require.Len(t, cleanups, 2)
+	for _, cmd := range cleanups {
+		require.Contains(t, cmd, digestOf("v1"))
+	}
+	_, err = w.ExecShellCommand(ctx, webSID, "rewrite", "", time.Minute, nil)
+	require.NoError(t, err)
+	_, err = w.ExecShellCommand(ctx, webSID, "diverge", "", time.Minute, nil)
 	require.ErrorIs(t, err, sandbox.ErrSandboxFileConflict)
 	got, err := w.ReadSessionFile(ctx, webSID, canonical)
 	require.NoError(t, err)
-	require.Equal(t, "v2", string(got))
+	require.Equal(t, "v3", string(got))
 }
 
 func TestWebWorkspaceUnlinkCommittedAlias(t *testing.T) {

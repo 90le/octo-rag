@@ -1147,3 +1147,63 @@ func TestShellJobWorkspaceOutcomeAndDrop(t *testing.T) {
 	svc.dropWorkspaceSession(ctx, ref)
 	require.Equal(t, []string{interfaces.WorkStateFailed, interfaces.WorkStateCancelled}, states)
 }
+
+func TestShellJobWorkspaceDeleteAbortedAcrossReplicas(t *testing.T) {
+	for _, mode := range []string{"clean", "partial"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, _, mgr, w := webToolsFixture(t)
+			svc, reader, index, bg := newRemoteServiceFixture(t)
+			w.activity = bg.Registry
+			ref := w.sessionRef()
+			const id = "sj_0123"
+			svc.newJobID = func() (string, error) { return id, nil }
+			reader.snapshots[id] = ownedRunningShellSnapshot(id, webSID, "sbx1")
+			submit := webJobSubmitter{svc, w}
+			sub, err := submit.SubmitShellJob(ctx, ref, tools.ShellJobSubmitRequest{Command: "true", RunID: "run"})
+			require.NoError(t, err)
+			require.True(t, sub.Background)
+			v, ok := svc.workspaceSync.Load(pendingSkillCapture{ref, id})
+			require.True(t, ok)
+			hook := v.(*workspaceJobHook)
+			run := hook.run
+			var states []string
+			hook.run = func(call context.Context, state string) error {
+				states = append(states, state)
+				return run(call, state)
+			}
+			peer := newRemoteServiceFixtureWithKeeper(t, bg, index, svc.keeper)
+			peer.remoteRead = reader.batchRead
+			peer.remoteExec = func(context.Context, string, string, sandbox.ShellExecOptions) (*sandbox.ExecuteResult, error) {
+				return &sandbox.ExecuteResult{Stdout: `{"state":"cancelled"}`}, nil
+			}
+			if mode == "partial" {
+				mgr.files["/workspace/partial.txt"] = "unfinished"
+			}
+			require.NoError(t, peer.OnDelete(ctx, ref))
+			require.NoError(t, peer.OnDeleteAborted(ctx, ref))
+			require.NoError(t, svc.SweepOnce(ctx))
+			require.Equal(t, []string{interfaces.WorkStateLost}, states)
+			for prefix, want := range map[string]string{"workspace:": "failed", "workspace-request:": interfaces.WorkStateCancelled} {
+				got, found, err := index.Outcome(ctx, ref, prefix+id)
+				require.NoError(t, err)
+				require.True(t, found)
+				require.Equal(t, want, got)
+			}
+			l := lockWebSession(webSID)
+			refs, active := l.syncRefs, l.active
+			l.release(webSID)
+			require.Zero(t, refs)
+			require.Zero(t, active)
+			_, err = w.ExecShellCommand(ctx, webSID, "true", "", time.Minute, nil)
+			if mode == "partial" {
+				require.ErrorIs(t, err, ErrWorkspaceConflict)
+				require.Equal(t, "unfinished", mgr.files["/workspace/partial.txt"])
+			} else {
+				require.NoError(t, err)
+			}
+			head, e := w.ws.manifest(ctx, w.ws.scope, "")
+			require.NoError(t, e)
+			require.Nil(t, head)
+		})
+	}
+}

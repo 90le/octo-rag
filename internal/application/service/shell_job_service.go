@@ -1395,6 +1395,26 @@ func (s *ShellJobService) OnDelete(ctx context.Context, ref interfaces.SessionRe
 			if err == nil && !result.Terminal {
 				return fmt.Errorf("shell job %s is still stopping; retry session deletion", e.WorkID)
 			}
+			// The submitting replica owns the cleanup callback. Leave a
+			// durable cancellation request before dropping its index entry,
+			// even if the subsequent session deletion is rolled back.
+			outcome, ok, err := s.index.Outcome(ctx, ref, "workspace:"+e.WorkID)
+			if err != nil {
+				return err
+			}
+			if ok && outcome == "pending" {
+				if err := s.index.RecordOutcome(ctx, ref, "workspace-request:"+e.WorkID, interfaces.WorkStateCancelled); err != nil {
+					return err
+				}
+				if s.lifecycle.Registry != nil {
+					if err := s.lifecycle.Discard(ctx, ref, e.WorkID); err != nil {
+						return err
+					}
+				}
+				if err := s.index.RecordOutcome(ctx, ref, "workspace:"+e.WorkID, "failed"); err != nil {
+					return err
+				}
+			}
 		}
 		if err := s.index.client.Set(ctx, s.index.closedKey(ref), "1", interfaces.NoticeRetention).Err(); err != nil {
 			return err

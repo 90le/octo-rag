@@ -1646,7 +1646,7 @@ func (s *workspaceForkStore) UpdateForkBootstrap(ctx context.Context, sid string
 }
 
 func TestSessionForkPersistentWorkspace(t *testing.T) {
-	for _, mode := range []string{"live", "zero", "empty", "unwired", "retired", "mismatch", "no-principal", "child-denied", "checkpoint-failed", "revoked", "landed", "missing", "unknown"} {
+	for _, mode := range []string{"live", "zero", "empty", "unwired", "retired", "mismatch", "no-principal", "child-denied", "checkpoint-failed", "cleanup-failed", "incomplete", "revoked", "landed", "missing", "unknown"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, agents, m, w := webToolsFixture(t)
 			db := agents.db
@@ -1692,7 +1692,12 @@ func TestSessionForkPersistentWorkspace(t *testing.T) {
 				ctx = context.Background()
 			case "revoked":
 				require.NoError(t, db.Delete(&types.KnowledgeBase{}, "id=?", "kb").Error)
-			case "checkpoint-failed":
+			case "incomplete":
+				cp.WorkspaceRevision = ""
+			case "checkpoint-failed", "cleanup-failed":
+				if mode == "cleanup-failed" {
+					port.deleteErr = context.DeadlineExceeded
+				}
 				store.afterCreate = func() {
 					require.NoError(t, db.Model(&types.Message{}).Where("session_id=?", store.created.ID).UpdateColumn("role", "user").Error)
 				}
@@ -1745,10 +1750,16 @@ func TestSessionForkPersistentWorkspace(t *testing.T) {
 				require.Nil(t, child.ForkBootstrap)
 				require.Empty(t, childCP.WorkspaceScopeKey)
 				require.Empty(t, childCP.WorkspaceRevision)
-				if mode == "child-denied" || mode == "checkpoint-failed" {
+				switch mode {
+				case "cleanup-failed":
+					require.Equal(t, store.created.ID, got.SessionID)
+					require.Equal(t, []string{"snapshot"}, port.deleted)
+					require.Len(t, store.leases, 1)
+					require.Equal(t, "snapshot", store.leases[0].SnapshotID)
+				case "child-denied", "checkpoint-failed":
 					require.Equal(t, []string{"snapshot"}, port.deleted)
 					require.Empty(t, store.leases)
-				} else {
+				default:
 					require.Zero(t, port.snapshotCalls)
 				}
 				return

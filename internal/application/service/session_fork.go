@@ -309,14 +309,14 @@ func (s *SessionForkService) Fork(
 	var bootstrap *types.ForkBootstrap
 	var reason ForkDegradeReason
 	var createdSnapshot bool
-	if hasWorkspaceSnapshot(cp) {
+	if hasPersistentWorkspace(cp) {
 		tree, err = s.workspace.readForkTree(workCtx, source, cp)
 		if err != nil {
 			logger.Warnf(workCtx, "[SessionFork] persistent source unavailable: %v", err)
 			reason = ForkDegradeSnapshotUnsupported
 		}
 	}
-	if reason == "" && (!hasWorkspaceSnapshot(cp) || cp.CommitSHA != "") {
+	if reason == "" && (!hasPersistentWorkspace(cp) || cp.CommitSHA != "") {
 		bootstrap, reason, createdSnapshot, err = s.prepareBootstrap(workCtx, source, history)
 		if err != nil {
 			return nil, err
@@ -391,7 +391,9 @@ func (s *SessionForkService) Fork(
 			reason = ForkDegradeSnapshotUnsupported
 			if createdSnapshot {
 				if cleanupErr := s.abandonCreatedSnapshot(workCtx, source.ID, bootstrap.SnapshotID); cleanupErr != nil {
-					return nil, cleanupErr
+					// The child is durable. Keep its ID in the response and
+					// leave the failed snapshot deletion to the lease reaper.
+					logger.Warnf(workCtx, "[SessionFork] child created; snapshot cleanup deferred: %v", cleanupErr)
 				}
 				createdSnapshot = false
 			}
@@ -548,7 +550,7 @@ func (s *SessionForkService) forkOnSharedMachine(
 	}
 	checkpoint := latestCheckpoint(history)
 	switch {
-	case hasWorkspaceSnapshot(checkpoint) && checkpoint.WorkspaceRevision != "":
+	case hasPersistentWorkspace(checkpoint) && (!checkpoint.WorkspaceEmpty || checkpoint.WorkspaceRevision != ""):
 		// Shared-machine layouts cannot hydrate an isolated Web manifest.
 		// Never copy the potentially stale physical directory as a substitute.
 		reason = ForkDegradeSnapshotUnsupported

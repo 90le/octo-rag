@@ -147,6 +147,12 @@ func isolatedWebLayout(layout sandbox.WorkspaceLayout) bool {
 	return layout.Root == sandbox.SessionWorkspaceRoot && !layout.IsSharedRemote() && !layout.IsHost()
 }
 
+// A scope without a revision or explicit empty flag records a failed
+// manifest read. Its Git tree alone cannot represent the persistent files.
+func hasPersistentWorkspace(cp *types.SandboxCheckpoint) bool {
+	return cp != nil && (cp.WorkspaceScopeKey != "" || hasWorkspaceSnapshot(cp))
+}
+
 // Checkpoint captures the Git and persistent snapshots independently.
 func (c *WorkspaceCheckpointer) Checkpoint(ctx context.Context, sessionID, sandboxID, messageID string) *types.SandboxCheckpoint {
 	if c == nil || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(messageID) == "" {

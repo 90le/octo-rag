@@ -54,6 +54,9 @@ func (m *webTestManager) OpenSessionTerminal(_ context.Context, _ string, _ sand
 }
 
 func (m *webTestManager) DestroySession(context.Context, string) error {
+	if m.destroyErr != nil {
+		return m.destroyErr
+	}
 	m.running = false
 	clear(m.files)
 	m.stops++
@@ -822,4 +825,64 @@ func TestSandboxTerminalAbortedPeerKeepsRecovery(t *testing.T) {
 	require.Len(t, items, 1)
 	require.Equal(t, interfaces.ActivityKindSandboxTerminalRecovery, items[0].Kind)
 	require.Zero(t, m.stops)
+}
+
+func TestSandboxTerminalRevokedChatTree(t *testing.T) {
+	for _, mode := range []string{"chat", "peer", "failed", "deferred"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, s, m, w := webToolsFixture(t)
+			run := func() error { _, err := w.ExecShellCommand(ctx, webSID, "true", "", time.Minute, nil); return err }
+			require.NoError(t, run())
+			svc := NewSandboxTerminalService(s.sandboxPinner, m, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil)
+			open := func() (*SessionTerminal, error) {
+				return svc.OpenSessionTerminal(ctx, webSID, sandbox.RemoteTerminalOptions{})
+			}
+			term, err := open()
+			require.NoError(t, err)
+			var peer *SessionTerminal
+			if mode == "peer" {
+				peer, err = open()
+				require.NoError(t, err)
+			}
+			if mode == "failed" {
+				m.destroyErr = context.DeadlineExceeded
+			}
+			m.chat = mode == "deferred"
+			m.files["/workspace/unauthorized.txt"] = "untrusted"
+			term.Reauthorize = func(context.Context) error { return ErrTerminalAuthDenied }
+			require.NoError(t, term.Session.Close())
+			err = term.OnClose(ctx)
+			require.ErrorIs(t, err, ErrTerminalAuthDenied)
+			if peer != nil {
+				require.Zero(t, m.stops)
+				require.ErrorIs(t, run(), ErrWorkspaceConflict)
+				require.NoError(t, peer.Session.Close())
+				require.ErrorIs(t, peer.OnClose(ctx), ErrWorkspaceConflict)
+			}
+			if mode == "deferred" {
+				require.ErrorIs(t, run(), ErrWorkspaceConflict)
+				l := lockWebSession(webSID)
+				m.chat = false
+				l.release(webSID)
+				require.Eventually(t, func() bool {
+					l := lockWebSession(webSID)
+					defer l.release(webSID)
+					return !l.retry && m.stops == 1
+				}, 5*time.Second, 25*time.Millisecond)
+			}
+			if mode == "failed" {
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				require.ErrorIs(t, run(), ErrWorkspaceConflict)
+				_, err = open()
+				require.ErrorIs(t, err, ErrWorkspaceConflict)
+				m.destroyErr = nil
+				require.NoError(t, m.DestroySession(ctx, webSID)) // provider finally reaped it
+			}
+			require.Equal(t, 1, m.stops)
+			require.NoError(t, run())
+			head, err := w.ws.manifest(ctx, w.ws.scope, "")
+			require.NoError(t, err)
+			require.Nil(t, head)
+		})
+	}
 }
