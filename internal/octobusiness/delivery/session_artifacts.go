@@ -242,6 +242,12 @@ func (t *originalTool) Parameters() json.RawMessage {
 // Keep short format requests separate from send verbs so "给我" alone never
 // turns an in-chat answer into an attachment.
 var (
+	workspacePastModifier   = regexp.MustCompile(`(?:我|你|他|她|大家|群里|昨天|前天|今天|刚才|刚刚|上次|之前|先前|以前|原本|已经|已)?(?:发送|发过|发来|发给|发出|传给|传入|上传|导出|投递)(?:过|给你|给我|你|我|出|来)?的`)
+	workspaceCoordinate     = regexp.MustCompile(`然后|(?:再|并)\s+|(?:之后|后|再|并)\s*(请|把|将|发|传|导出|投递|给我|总结|查看|读取|分析|对比|检查|保存)`)
+	workspaceListRemainder  = strings.NewReplacer("文件", "", "最新版本", "", "最新版", "", "的", "")
+	workspaceListSeparator  = regexp.MustCompile(`(?i)以及|和|与|、|[:：]|\band\b`)
+	workspaceNamedPath      = regexp.MustCompile(`[/\p{L}\p{N}_.-]+\.[\p{L}\p{N}]{1,16}`)
+	workspaceAnaphora       = regexp.MustCompile(`(?i)(?:它|这(?:个|份)?文件|把文件|将文件|原件|发我|发给我|传给我|\bsend (?:it|the file)\b)`)
 	workspaceInbound        = regexp.MustCompile(`(?:我(?:刚刚?|刚才|之前|上次|已经)?\s*(?:发送?|传|交)给你(?:的)?|(?:发送?|传|交)给你的|(?:之前|刚才|上次|已经)发给我的)`)
 	workspaceSendQuestion   = regexp.MustCompile(`(?i)怎么|如何|能不能|可不可以|是否(?:可以|能|支持)|(?:可以|能够|支持|能).*吗|写了什么|有什么内容|是什么内容|\b(?:how|can|could|what)\b`)
 	workspaceSendVerb       = regexp.MustCompile(`(?i)发我|发给|发过来|发出来|发送|发一份|发成文件|发到|发群|投递|传给我|传我|导给我|作为附件|以附件|导出|\b(?:send|deliver|attach|export)\b`)
@@ -249,48 +255,116 @@ var (
 	workspaceHistoryRequest = regexp.MustCompile(`(?i)上(?:一|个|一个)?版(?:本)?|旧版|历史版本|(?:之前|原先).*版本|第一版|初版|\b(?:previous|earlier|older|old|historical|first)\s+version\b`)
 )
 
-// Keep inbound references and questions from authorizing an upload. A
-// separate, explicit instruction in the same message can still request one.
-func requestsWorkspaceSend(intent string) bool {
-	intent = workspaceInbound.ReplaceAllString(intent, " ")
-	for _, clause := range strings.FieldsFunc(intent, func(r rune) bool { return strings.ContainsRune("，,。；;！？!?\n", r) }) {
-		if workspaceSendQuestion.MatchString(clause) {
-			continue
-		}
-		if workspaceSendVerb.MatchString(clause) || workspaceFormatRequest.MatchString(clause) {
-			return true
-		}
+// File names are data, including names such as send.md or 旧版.md.
+// Preserve the unmasked clause separately for exact target/format checks.
+func workspaceIntentText(text, rel string) string {
+	name := path.Base(rel)
+	if path.Ext(name) != "" {
+		text = strings.ReplaceAll(strings.ReplaceAll(text, rel, "文件"), name, "文件")
 	}
-	return false
+	return workspaceNamedPath.ReplaceAllString(text, "文件")
 }
 
-func checkWorkspaceSend(p shared.Principal, file, revision string) error {
+func mentionsWorkspaceFile(text, rel string) bool {
+	name := path.Base(rel)
+	// A possessive suffix belongs to the version qualifier, not the extension.
+	text = strings.ReplaceAll(text, name+"的", name+" 的")
+	return types.MentionsArtifactName(text, name) || types.MentionsArtifactName(text, rel) ||
+		types.MentionsArtifactName(text, "/workspace/"+rel) || types.MentionsArtifactName(text, "/workspace/project/"+rel)
+}
+
+func workspaceSendClauses(text, rel string) []string {
+	text = workspaceCoordinate.ReplaceAllString(text, "；$1")
+	var active []string
+	// A comma can also continue a list of file names and version qualifiers.
+	for _, sentence := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("。；;！？!?\n", r) }) {
+		list := false
+		for _, clause := range strings.FieldsFunc(sentence, func(r rune) bool { return r == '，' || r == ',' }) {
+			intent := workspaceIntentText(clause, rel)
+			intent = workspaceInbound.ReplaceAllString(workspacePastModifier.ReplaceAllString(intent, " "), " ")
+			send := !workspaceSendQuestion.MatchString(intent) && (workspaceSendVerb.MatchString(intent) || workspaceFormatRequest.MatchString(intent))
+			if !send && list && types.HasNamedDeliveryTarget(clause) {
+				rest := workspaceHistoryRequest.ReplaceAllString(intent, "")
+				rest = workspaceListRemainder.Replace(rest)
+				send = strings.TrimSpace(rest) == ""
+			}
+			list = send && types.HasNamedDeliveryTarget(clause)
+			if send {
+				active = append(active, strings.TrimSpace(clause))
+			}
+		}
+	}
+	return active
+}
+
+// Only the qualifier local to this file can request an earlier revision.
+func workspaceEarlierFor(clause, rel string) bool {
+	local := clause
+	for _, part := range workspaceListSeparator.Split(clause, -1) {
+		if mentionsWorkspaceFile(part, rel) {
+			local = part
+			break
+		}
+	}
+	intent := workspaceIntentText(local, rel)
+	name := path.Base(rel)
+	if ext := path.Ext(name); ext != "" && !strings.Contains(local, name) {
+		stem := strings.TrimSuffix(name, ext)
+		if types.MentionsArtifactName(intent, stem) {
+			intent = strings.ReplaceAll(intent, stem, "文件")
+		}
+	}
+	return workspaceHistoryRequest.MatchString(intent)
+}
+
+func checkWorkspaceSend(p shared.Principal, file, revision string) (bool, error) {
 	text := strings.TrimSpace(p.MessageText)
 	rel, alias := strings.CutPrefix(file, "/workspace/project/")
 	if !alias {
 		rel = strings.TrimPrefix(file, "/workspace/")
 	}
-	name := path.Base(rel)
-	// A filename such as send.md cannot itself supply a send verb.
-	intent := text
-	if path.Ext(name) != "" {
-		intent = strings.ReplaceAll(strings.ReplaceAll(text, rel, "文件"), name, "文件")
+	active := workspaceSendClauses(text, rel)
+	if types.ExplicitlyProhibitsFileDelivery(text) || types.WantsFileSaveOnly(text) || len(active) == 0 {
+		return false, shared.ArgumentError("The user must explicitly request file delivery.")
 	}
-	if types.ExplicitlyProhibitsFileDelivery(text) || types.WantsFileSaveOnly(text) ||
-		!requestsWorkspaceSend(intent) {
-		return shared.ArgumentError("The user must explicitly request file delivery.")
+	sendText := strings.Join(active, "，")
+	target := types.FileDeliveryTargetText(sendText)
+	wrongTarget := shared.ArgumentError("Use the filename and format selected by the user.")
+	if !p.IsDirect && !types.MatchesRequestedArtifactType(target, path.Base(rel)) {
+		return false, wrongTarget
 	}
-	if revision == "" && workspaceHistoryRequest.MatchString(text) {
-		return shared.ArgumentError("The user requested a historical version; first call list_sandbox_files(path=..., include_versions=true) and supply the exact workspace_revision. Never substitute the latest version.")
+	earlier := false
+	if types.HasNamedDeliveryTarget(sendText) {
+		matched := false
+		for _, clause := range active {
+			if mentionsWorkspaceFile(types.FileDeliveryTargetText(clause), rel) {
+				matched = true
+				earlier = earlier || workspaceEarlierFor(clause, rel)
+			}
+		}
+		if !matched {
+			return false, wrongTarget
+		}
+	} else {
+		// A pronoun may refer back to exactly one distinct file. A summary
+		// containing several names supplies no authority to choose between them.
+		if types.HasNamedDeliveryTarget(text) {
+			refs := map[string]bool{}
+			for _, part := range workspaceListSeparator.Split(types.FileDeliveryTargetText(text), -1) {
+				for _, ref := range workspaceNamedPath.FindAllString(part, -1) {
+					refs[ref] = true
+				}
+			}
+			if len(refs) != 1 || !workspaceAnaphora.MatchString(sendText) || !mentionsWorkspaceFile(text, rel) {
+				return false, wrongTarget
+			}
+		}
+		earlier = workspaceEarlierFor(sendText, rel)
 	}
-	target := types.FileDeliveryTargetText(text)
-	if (types.HasNamedDeliveryTarget(text) && !types.MentionsArtifactName(target, name) &&
-		!types.MentionsArtifactName(target, rel) && !types.MentionsArtifactName(target, "/workspace/"+rel) &&
-		!types.MentionsArtifactName(target, "/workspace/project/"+rel)) ||
-		(!p.IsDirect && !types.MatchesRequestedArtifactType(target, name)) {
-		return shared.ArgumentError("Use the filename and format selected by the user.")
+	if earlier && revision == "" {
+		return false, shared.ArgumentError("The user requested a historical version; first call list_sandbox_files(path=..., include_versions=true) and supply the exact workspace_revision. Never substitute the latest version.")
 	}
-	return nil
+	return earlier, nil
 }
 
 // Execute runs the tool with the supplied arguments.
@@ -334,13 +408,14 @@ func (t *originalTool) Execute(ctx context.Context, args json.RawMessage) (*type
 			ValidateSessionArtifactsAccess(ctx) != nil || turn.sink.validate(ctx) != nil {
 			return shared.ToolResult(nil, shared.ErrDenied)
 		}
-		if err := checkWorkspaceSend(p, file, revision); err != nil {
-			return shared.ToolResult(nil, err)
+		requireEarlier, checkErr := checkWorkspaceSend(p, file, revision)
+		if checkErr != nil {
+			return shared.ToolResult(nil, checkErr)
 		}
 		// The existing channel port carries a string. A validated JSON object
 		// cannot collide with a one-use token or an original:// reference.
 		// This flag is derived only after strict validation of the model fields.
-		if workspaceHistoryRequest.MatchString(p.MessageText) {
+		if requireEarlier {
 			fields["require_earlier"] = "true"
 		}
 		request, _ := json.Marshal(fields)

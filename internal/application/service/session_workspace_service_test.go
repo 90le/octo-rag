@@ -2461,3 +2461,71 @@ func TestSessionWorkspaceEarlierVersionRequiresDistinctContent(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "v2", string(data))
 }
+
+type workDirBackend struct {
+	*projectTurnTestContainer
+	dirs []string
+}
+
+func (b *workDirBackend) ExecIMShell(ctx context.Context, _, _, _, dir string, _ time.Duration, _ map[string]string) (*sandbox.ExecuteResult, error) {
+	b.dirs = append(b.dirs, dir)
+	if !sandbox.LegacyIMProject(ctx) && (dir == projectRoot || strings.HasPrefix(dir, projectRoot+"/")) {
+		return nil, errors.New("workspace bootstrap refuses symlinks")
+	}
+	return &sandbox.ExecuteResult{Stdout: dir}, nil
+}
+
+func TestIMProjectShellWorkingDirectory(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("legacy=%t", legacy), func(t *testing.T) {
+			f := newIMWorkspaceTestFixture(t)
+			a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
+			g, _ := types.IMSandboxGrantFromContext(a.ctx)
+			g.AllowShell = true
+			parent := types.WithIMSandboxGrant(a.ctx, g)
+			if legacy {
+				service, scope, err := OpenSessionWorkspace(parent, f.db, f.files, nil)
+				require.NoError(t, err)
+				seed, err := service.store.BeginTurn(parent, scope, workspaceRequest("", 4096), workingFence, nil)
+				require.NoError(t, err)
+				input := workspaceEdit("input", "old")
+				input.Path = "input/old.txt"
+				_, err = seed.Save(parent, []WorkspaceDelta{input})
+				require.NoError(t, err)
+			}
+			ctx, turn, b, _ := openContinuityTurn(withIMSandboxFreshTurn(parent, true), t, f, 1, "input/old.txt")
+			defer func() { _ = turn.Abort(ctx) }()
+			backend := &workDirBackend{projectTurnTestContainer: b}
+			turn.guard.backend = backend
+			registry := tools.NewToolRegistry()
+			(&agentService{}).registerSandboxShellTool(ctx, registry, turn.guard, &types.AgentConfig{}, tools.HostApprovals{})
+			tool, err := registry.GetTool(tools.ToolShellExec)
+			require.NoError(t, err)
+			if !legacy {
+				for _, raw := range []string{"/workspace/project/../input", "project/sub/../../input"} {
+					out, err := tool.Execute(ctx, []byte(fmt.Sprintf(`{"command":"pwd","work_dir":%q}`, raw)))
+					require.NoError(t, err)
+					require.False(t, out.Success)
+				}
+				require.Zero(t, b.starts.Load())
+			}
+			for _, dir := range []string{projectRoot, projectRoot + "/sub", "/workspace/project-other", "/tmp"} {
+				result, err := tool.Execute(ctx, []byte(fmt.Sprintf(`{"command":"pwd","work_dir":%q}`, dir)))
+				require.NoError(t, err)
+				require.True(t, result.Success, result.Error)
+			}
+			root := "/workspace"
+			if legacy {
+				root = projectRoot
+			}
+			require.Equal(t, []string{root, root + "/sub", "/workspace/project-other", "/tmp"}, backend.dirs)
+			require.EqualValues(t, 1, b.starts.Load())
+			require.Zero(t, b.stops.Load())
+			if !legacy {
+				_, err := turn.guard.ExecShellCommand(ctx, a.session, "pwd", projectRoot+"/../input", time.Second, nil)
+				require.Error(t, err)
+				require.Len(t, backend.dirs, 4)
+			}
+		})
+	}
+}

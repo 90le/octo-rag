@@ -255,6 +255,34 @@ func TestWorkspaceDeliveryIntentAndSchema(t *testing.T) {
 		{"发我 PDF 文件", "notes.md", false, false},
 		{"查看一下 notes.md 内容", "notes.md", false, false},
 		{"我发给你的 notes.md 里写了什么？", "notes.md", false, false},
+		{"请总结昨天发送的 notes.md", "notes.md", false, false},
+		{"查看上次导出的 report.pdf", "report.pdf", false, false},
+		{"看看群里已投递过的 notes.md", "notes.md", true, false},
+		{"请总结 a.md，发送 b.md", "a.md", false, false},
+		{"请总结 a.md，发送 b.md", "b.md", false, true},
+		{"请总结 a.md，然后把 b.md 发我", "a.md", true, false},
+		{"请总结 a.md然后发送 b.md", "a.md", false, false},
+		{"请读 a.md 再把 b.md 发给我", "b.md", false, true},
+		{"请总结 a.md 并发送 b.md", "a.md", false, false},
+		{"请总结 a.md 和 b.md，发我", "a.md", false, false},
+		{"请总结 a.md和b.md，发我", "b.md", false, false},
+		{"请总结 a.md 然后 b.md 发我", "a.md", false, false},
+		{"请总结 a.md 然后 b.md 发我", "b.md", false, true},
+		{"请总结 a.md，发送b.md", "b.md", false, true},
+		{"请总结 a.md，发送 b.md 和 c.md", "a.md", false, false},
+		{"请总结 a.md，发送 b.md 和 c.md", "c.md", false, true},
+		{"请总结 a.md 和 a.md，发我", "a.md", false, true},
+		{"对比 one/a.md 与 two/a.md，发我", "one/a.md", false, false},
+		{"请总结 a.md 后发送 b.md", "a.md", false, false},
+		{"查看 a.md，并发送 b.md 的最新版", "b.md", true, true},
+		{"对比 a.md 和 b.md，然后把文件发我", "b.md", true, false},
+		{"请总结 a.md，然后把它发我", "a.md", false, true},
+		{"请总结 a.md，然后把文件发给我", "a.md", false, true},
+		{"请总结 a.md，发我", "other.md", false, false},
+		{"请总结 a.md，发我", "a.md", false, true},
+		{"发送 旧版.md", "旧版.md", false, true},
+		{"发送 a.md 的上一版和 b.md 的最新版", "a.md", false, false},
+		{"发送 a.md 的上一版和 b.md 的最新版", "b.md", false, true},
 		{"我刚才发给你的 notes.md 有什么内容？", "notes.md", true, false},
 		{"之前发给你的 notes.md 是什么内容", "notes.md", false, false},
 		{"我上次发给你 notes.md，请总结", "notes.md", false, false},
@@ -341,10 +369,62 @@ func TestWorkspaceDeliveryIntentAndSchema(t *testing.T) {
 func TestWorkspaceSendHistoricalIntent(t *testing.T) {
 	for _, phrase := range []string{"上一个版本", "上一版", "上个版本", "旧版本", "旧版", "历史版本", "之前保存的版本", "原先的版本", "第一版", "初版", "previous version", "earlier version", "older version"} {
 		p := shared.Principal{MessageText: "请把 " + phrase + " 发我"}
-		require.ErrorContains(t, checkWorkspaceSend(p, "notes.md", ""), "workspace_revision", phrase)
-		require.NoError(t, checkWorkspaceSend(p, "notes.md", "v1"), phrase)
+		_, err := checkWorkspaceSend(p, "notes.md", "")
+		require.ErrorContains(t, err, "workspace_revision", phrase)
+		earlier, err := checkWorkspaceSend(p, "notes.md", "v1")
+		require.NoError(t, err, phrase)
+		require.True(t, earlier, phrase)
 	}
 	for _, text := range []string{"发一份", "请投递", "传给我", "发出来", "导给我", "发成文件", "deliver it", "attach it", "给我 pdf 文件"} {
-		require.NoError(t, checkWorkspaceSend(shared.Principal{MessageText: text}, "report.pdf", ""), text)
+		_, err := checkWorkspaceSend(shared.Principal{MessageText: text}, "report.pdf", "")
+		require.NoError(t, err, text)
+	}
+}
+
+func TestWorkspaceDeliveryScopesEarlierFlagToSelectedFile(t *testing.T) {
+	for _, tc := range []struct {
+		text, file string
+		earlier    bool
+	}{
+		{"发送 旧版.md", "旧版.md", false},
+		{"发送 旧版.md 的上一版", "旧版.md", true},
+		{"发送 旧版", "旧版.md", false},
+		{"发送 旧版.md 的最新版和 b.md 的旧版", "旧版.md", false},
+		{"发送 a.md的上一版和b.md的最新版", "b.md", false},
+		{"发送 a.md的上一版和b.md的最新版", "a.md", true},
+		{"发送 a.md 的上一版：b.md 的最新版", "b.md", false},
+		{"发送 a.md 的上一版和 b.md 的最新版", "a.md", true},
+		{"发送 a.md 的上一版和 b.md 的最新版", "b.md", false},
+		{"发送 a.md 的最新版以及 b.md 的旧版", "b.md", true},
+		{"发送 a.md 的最新版与 b.md 的旧版", "a.md", false},
+		{"发送 a.md 的上一版、b.md 的最新版", "b.md", false},
+		{"发送 a.md 的上一版，b.md 的最新版", "b.md", false},
+		{"send previous version of a.md and latest version of b.md", "b.md", false},
+		{"请总结 a.md 的上一版，然后发送 b.md", "/workspace/project/b.md", false},
+		{"发送 a.md 的上一版，并发送 b.md", "b.md", false},
+		{"把上一版发我", "a.md", true},
+	} {
+		t.Run(tc.text+"/"+tc.file, func(t *testing.T) {
+			p := shared.Principal{TenantID: 1, UserID: "user", ChannelID: "channel", MessageText: tc.text, AllowFileDelivery: true}
+			p.Validate = func(context.Context) (shared.Principal, error) { return p, nil }
+			g := types.IMSandboxGrant{TenantID: 1, SessionID: "session", ConfigID: "config", AllowFileDelivery: true, AllowProject: true, Revalidate: func(context.Context) error { return nil }, TurnBarrier: types.NewIMSandboxTurnBarrier()}
+			require.NoError(t, g.TurnBarrier.ClaimLazyProjectTurn())
+			ctx := testSessionArtifactSink(types.WithIMSandboxGrant(shared.WithPrincipal(t.Context(), p), g), t)
+			var got map[string]string
+			ctx = WithSessionArtifactsTurn(ctx, func(_ context.Context, raw string) (shared.SessionArtifactResult, error) {
+				require.NoError(t, json.Unmarshal([]byte(raw), &got))
+				return shared.SessionArtifactResult{Accepted: true}, nil
+			}, false)
+			fields := map[string]string{"workspace_path": tc.file}
+			if tc.earlier {
+				fields["workspace_revision"] = "v1"
+			}
+			args, err := json.Marshal(fields)
+			require.NoError(t, err)
+			result, err := SessionArtifactTools(ctx)[0].Execute(ctx, args)
+			require.NoError(t, err)
+			require.True(t, result.Success, result.Error)
+			require.Equal(t, tc.earlier, got["require_earlier"] == "true")
+		})
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 )
@@ -780,6 +781,43 @@ func (m *imGuardedSandbox) withAuthorizationWatch(
 	return err
 }
 
+// The generic shell tool cleans work_dir before dispatch. Check the raw
+// components on unified turns before that normalization can erase "..".
+type imProjectShellTool struct{ *tools.ShellExecTool }
+
+func (t imProjectShellTool) Execute(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
+	var input struct {
+		WorkDir string `json:"work_dir"`
+	}
+	if json.Unmarshal(args, &input) == nil && invalidIMWorkDir(input.WorkDir) {
+		return &types.ToolResult{Error: "Invalid IM work_dir: use a directory without parent traversal."}, nil
+	}
+	return t.ShellExecTool.Execute(ctx, args)
+}
+
+func invalidIMWorkDir(dir string) bool {
+	return strings.Contains("/"+strings.TrimSpace(dir)+"/", "/../") || strings.ContainsAny(dir, "\\\x00")
+}
+
+// A unified working copy has one fixed alias pointing back to its root. Map
+// only that component, without following links or changing bootstrap rules.
+func imShellWorkDir(ctx context.Context, dir string) (string, error) {
+	if d := sessionFiles(ctx); d == nil || d.legacy || dir == "" {
+		return dir, nil
+	}
+	if invalidIMWorkDir(dir) {
+		return "", sandbox.ErrIMProjectInvalid
+	}
+	clean := path.Clean(strings.TrimSpace(dir))
+	if clean == sandbox.SessionProjectRoot {
+		return sandbox.SessionWorkspaceRoot, nil
+	}
+	if suffix, ok := strings.CutPrefix(clean, sandbox.SessionProjectRoot+"/"); ok {
+		return sandbox.SessionWorkspaceRoot + "/" + suffix, nil
+	}
+	return dir, nil
+}
+
 func (m *imGuardedSandbox) execWatched(
 	ctx context.Context,
 	sid,
@@ -825,6 +863,10 @@ func (m *imGuardedSandbox) ExecShellCommand(
 	if !ok || !grant.AllowShell {
 		return nil, types.ErrIMSandboxDenied
 	}
+	workDir, err := imShellWorkDir(ctx, workDir)
+	if err != nil {
+		return nil, err
+	}
 	safe, id, done, err := m.guard(ctx, sid)
 	if err != nil {
 		return nil, err
@@ -845,6 +887,10 @@ func (m *imGuardedSandbox) ExecApprovedSkill(
 	grant, ok := types.IMSandboxGrantFromContext(ctx)
 	if !ok || !grant.AllowSkills {
 		return nil, types.ErrIMSandboxDenied
+	}
+	workDir, err := imShellWorkDir(ctx, workDir)
+	if err != nil {
+		return nil, err
 	}
 	safe, id, done, err := m.guard(ctx, sid)
 	if err != nil {

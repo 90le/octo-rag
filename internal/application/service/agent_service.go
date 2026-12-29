@@ -898,7 +898,9 @@ func (s *agentService) initializeSkillsManager(
 	// by registerSandboxShellIfAllowed, not here.
 	shellEnabled := false
 	if tool, err := toolRegistry.GetTool(tools.ToolShellExec); err == nil {
-		if shell, ok := tool.(*tools.ShellExecTool); ok {
+		if shell, ok := tool.(interface {
+			WithSkillEnvironment(*skills.Manager) *tools.ShellExecTool
+		}); ok {
 			if !types.HasIMKnowledgeScope(ctx) || config.SkillsEnabled {
 				shell.WithSkillEnvironment(skillsManager)
 			}
@@ -1219,7 +1221,7 @@ func (s *agentService) registerSandboxShellTool(
 	if executor := sessionSandboxShellExecutor(sandboxMgr); executor != nil {
 		if types.HasIMKnowledgeScope(ctx) {
 			// The synthetic system user is not a native IM credential owner.
-			toolRegistry.RegisterTool(tools.NewShellExecTool(executor, nil).WithSkillAuthorizer(
+			shell := tools.NewShellExecTool(executor, nil).WithSkillAuthorizer(
 				func(callCtx context.Context, name string) error {
 					sid, ok := types.SessionIDFromContext(callCtx)
 					if !ok || sid == "" {
@@ -1227,7 +1229,12 @@ func (s *agentService) registerSandboxShellTool(
 					}
 					return s.authorizeIMSkill(callCtx, sid, config, name)
 				},
-			))
+			)
+			if d := sessionFiles(ctx); d != nil && !d.legacy {
+				toolRegistry.RegisterTool(imProjectShellTool{shell})
+			} else {
+				toolRegistry.RegisterTool(shell)
+			}
 		} else {
 			resolver := s.userEnvResolver(ctx, config)
 			shell := tools.NewShellExecTool(executor, resolver).
