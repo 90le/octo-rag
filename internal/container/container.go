@@ -356,7 +356,7 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(service.NewNotificationService))
 	must(container.Provide(service.NewAutomationService))
 	must(container.Provide(newBackgroundWork))
-	must(container.Provide(service.NewAgentServiceFromDeps))
+	must(container.Provide(service.NewWebAgentService))
 	// The first session and skill consumers resolve the agent singleton.
 	// Attach product tools before any of those Invokes can construct it.
 	registerProductExtensions(container)
@@ -456,7 +456,12 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	// SandboxTerminalService opens interactive PTYs on session sandboxes for
 	// the frontend terminal panel. First-use provisioning takes a sandbox
 	// config ID already resolved by the WebSocket handler (own or shared agent).
-	must(container.Provide(service.NewSandboxTerminalService))
+	must(container.Provide(func(p *service.SessionSandboxPinner, r sandbox.TenantSandboxResolver, fallback sandbox.Manager,
+		policy service.WorkspaceSandboxPolicy, host service.HostSandboxManager, files interfaces.FileService,
+		storage interfaces.StorageBackendResolver, shares interfaces.AgentShareService,
+	) *service.SandboxTerminalService {
+		return service.NewSandboxTerminalService(p, r, fallback, policy, host).WithWorkspace(files, storage, shares)
+	}))
 	logger.Debugf(ctx, "[Container] Registering task enqueuer...")
 	must(container.Provide(router.NewAsynqController))
 	redisAvailable := os.Getenv("REDIS_ADDR") != ""

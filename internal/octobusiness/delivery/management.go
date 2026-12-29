@@ -184,6 +184,22 @@ func (s *Service) management(ctx context.Context, p shared.Principal, in *shared
 		if err := resolveWorkspaceDraft(ctx, p, in, false); err != nil {
 			return nil, err
 		}
+		// Content resolution may span a revocation or a target change.
+		fresh, err := shared.CurrentPrincipal(ctx)
+		if err != nil {
+			return nil, err
+		}
+		live, err := s.CheckKB(ctx, fresh, in.KnowledgeBaseID, true)
+		if err != nil {
+			return nil, err
+		}
+		if !live.UpdatedAt.Equal(kb.UpdatedAt) {
+			return nil, shared.ErrConflict
+		}
+		grant, err = access.ResolveKB(ctx, access.KBRequest{Caller: caller}, live, types.OrgRoleEditor, nil, nil)
+		if err != nil {
+			return nil, err
+		}
 	}
 	ctx = grant.Context(ctx)
 	if in.Action == "rename" {

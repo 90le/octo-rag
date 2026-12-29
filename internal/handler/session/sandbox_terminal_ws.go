@@ -185,7 +185,7 @@ func (h *Handler) SandboxTerminalWS(c *gin.Context) {
 		return
 	}
 
-	ctx := c.Request.Context()
+	ctx := types.WithSessionID(c.Request.Context(), sessionID)
 
 	release, ok := sessionTerminalLimiter.acquire(sessionID)
 	if !ok {
@@ -249,6 +249,7 @@ func (h *Handler) SandboxTerminalWS(c *gin.Context) {
 			return err
 		},
 	}
+	terminal.Reauthorize = bridge.authCheck
 	bridge.run()
 }
 

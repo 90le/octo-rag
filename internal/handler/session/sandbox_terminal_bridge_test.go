@@ -21,9 +21,11 @@ import (
 // fakeTerminalSession is a RemoteTerminalSession that never produces output,
 // so a test controls exactly when the bridge ends.
 type fakeTerminalSession struct {
-	out    chan sandbox.RemoteTerminalEvent
-	pid    uint32
-	closes atomic.Int32
+	out     chan sandbox.RemoteTerminalEvent
+	pid     uint32
+	idle    time.Duration
+	onClose func(context.Context) error
+	closes  atomic.Int32
 }
 
 func newFakeTerminalSession() *fakeTerminalSession {
@@ -67,9 +69,9 @@ func serveTerminalBridge(
 			ctx:      ctx,
 			cancel:   cancel,
 			session:  "sess-1",
-			terminal: &service.SessionTerminal{Session: pty, Backend: "fake"},
+			terminal: &service.SessionTerminal{Session: pty, Backend: "fake", OnClose: pty.onClose},
 			// Idle disconnect off: these tests are about the auth watcher.
-			idleDisconnect: 0,
+			idleDisconnect: pty.idle,
 			authCheck:      authCheck,
 		}
 		bridge.run()
@@ -170,4 +172,36 @@ func TestTerminalBridgeSurvivesTransientAuthLookupFailure(t *testing.T) {
 	require.True(t, ok && netErr.Timeout(),
 		"expected a read timeout (terminal still open), got %v", err)
 	require.Zero(t, pty.closes.Load())
+}
+
+func TestTerminalBridgeCloseHook(t *testing.T) {
+	pty := newFakeTerminalSession()
+	var called atomic.Int32
+	pty.onClose = func(ctx context.Context) error {
+		_, bounded := ctx.Deadline()
+		if bounded && ctx.Err() == nil && pty.closes.Load() == 1 {
+			called.Add(1)
+		}
+		return nil
+	}
+	client := serveTerminalBridge(t, pty, nil)
+	require.Equal(t, "ready", readTerminalFrame(t, client).Type)
+	require.NoError(t, client.Close())
+	require.Eventually(t, func() bool { return called.Load() == 1 }, time.Second, 10*time.Millisecond)
+}
+
+func TestTerminalBridgeIdleHook(t *testing.T) {
+	pty := newFakeTerminalSession()
+	pty.idle = 50 * time.Millisecond
+	done := make(chan bool, 1)
+	pty.onClose = func(ctx context.Context) error { done <- ctx.Err() == nil && pty.closes.Load() == 1; return nil }
+	client := serveTerminalBridge(t, pty, nil)
+	require.Equal(t, "ready", readTerminalFrame(t, client).Type)
+	require.Equal(t, terminalErrIdle, readTerminalFrame(t, client).Code)
+	select {
+	case ok := <-done:
+		require.True(t, ok)
+	case <-time.After(2 * time.Second):
+		t.Fatal("idle did not invoke close hook")
+	}
 }

@@ -337,6 +337,13 @@ func (b *terminalBridge) teardownLocked() {
 			b.session, err)
 	}
 	_ = b.conn.Close()
+	if b.terminal.OnClose != nil {
+		call, cancel := context.WithTimeout(context.WithoutCancel(b.ctx), time.Minute)
+		defer cancel()
+		if err := b.terminal.OnClose(call); err != nil {
+			logger.Warnf(call, "[sandbox-terminal] workspace close failed session=%s: %v", b.session, err)
+		}
+	}
 	logger.Infof(b.ctx, "[sandbox-terminal] closed session=%s reason=%s",
 		b.session, b.teardownReason)
 }

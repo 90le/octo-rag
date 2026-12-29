@@ -5,6 +5,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/application/access"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -64,6 +65,24 @@ func TestWorkspaceDraftWeb(t *testing.T) {
 	require.Equal(t, v1.VersionID, latest.VersionID)
 	require.Equal(t, v1.SHA256, latest.SHA256)
 	require.EqualValues(t, len(body), latest.Size)
+	for _, revoke := range []bool{false, true} {
+		pending, err := svc.PreviewWorkspaceDraftSubmission(ctx, kb.ID, rel, "", "")
+		require.NoError(t, err)
+		svc.Files = draftReadFiles{files, files.(workspaceDriver), files.(imWorkspaceFreeBytes), func() {
+			if revoke {
+				require.NoError(t, db.Model(kb).UpdateColumn("creator_id", "other").Error)
+			} else {
+				require.NoError(t, db.Model(kb).UpdateColumn("updated_at", kb.UpdatedAt.Add(time.Second)).Error)
+			}
+		}}
+		_, err = svc.SubmitWorkspaceFileAsDraft(ctx, pending, v1.SHA256)
+		require.Error(t, err)
+		require.Zero(t, repo.createCalls)
+		svc.Files = files
+		require.NoError(t, db.Model(kb).UpdateColumn("creator_id", "operator").Error)
+	}
+	latest, err = svc.PreviewWorkspaceDraftSubmission(ctx, kb.ID, rel, "", "")
+	require.NoError(t, err)
 	// Advance the project after StageFile verified the old bytes, before the KB write.
 	advanced := false
 	svc.Files = draftReadFiles{files, files.(workspaceDriver), files.(imWorkspaceFreeBytes), func() {

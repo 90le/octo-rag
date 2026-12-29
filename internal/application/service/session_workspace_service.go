@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/application/access"
 	"github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	sandboxworkspace "github.com/Tencent/WeKnora/internal/sandbox/workspace"
@@ -124,7 +125,7 @@ func liveWorkspaceDeps(ctx context.Context, tx *gorm.DB, scope WorkspaceScope, m
 	actor := workspaceActor{scope: scope}
 	if scope.Channel == "web" {
 		var err error
-		actor, err = (workspaceAccess{}).actor(ctx, tx, scope.ProjectID)
+		actor, err = sessionWorkspaceAccess(ctx).actor(ctx, tx, scope.ProjectID)
 		if err != nil || actor.scope != scope {
 			return false
 		}
@@ -175,6 +176,21 @@ type SessionWorkspaceReadResult struct {
 	SHA256                string
 	Size                  int64
 	RevisionID, VersionID string
+}
+
+type sessionWorkspaceSharesKey struct{}
+
+// WithSessionWorkspaceShares supplies the live lookup, never a cached grant.
+func WithSessionWorkspaceShares(ctx context.Context, shares access.SharedAgentFileLookup) context.Context {
+	if shares == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, sessionWorkspaceSharesKey{}, shares)
+}
+
+func sessionWorkspaceAccess(ctx context.Context) workspaceAccess {
+	shares, _ := ctx.Value(sessionWorkspaceSharesKey{}).(access.SharedAgentFileLookup)
+	return workspaceAccess{shares: shares}
 }
 
 type sessionWorkspaceSkillsKey struct{}
@@ -231,13 +247,14 @@ func OpenSessionWorkspace(ctx context.Context, db *gorm.DB, files interfaces.Fil
 			return nil, none, err
 		}
 	} else {
-		actor, err := (workspaceAccess{}).actor(ctx, db.WithContext(ctx), "web")
+		web := sessionWorkspaceAccess(ctx)
+		actor, err := web.actor(ctx, db.WithContext(ctx), "web")
 		if err != nil || actor.scope.Channel != "web" {
 			return nil, none, ErrWorkspaceUnavailable
 		}
 		identity, _ := json.Marshal([]any{tenant, actor.scope.Subject, actor.scope.SessionID, actor.scope.AgentID})
 		actor.scope.ProjectID = "web_" + workspaceDigest(identity)
-		admit := func(call context.Context, tx *gorm.DB, sc WorkspaceScope, _ string, _ *WorkspaceManifest) (WorkspacePolicyInput, error) {
+		web.admit = func(call context.Context, tx *gorm.DB, sc WorkspaceScope, _ string, _ *WorkspaceManifest) (WorkspacePolicyInput, error) {
 			live, err := manager.resolveFiles(call, sc.TenantID)
 			d, ok := live.(workspaceDriver)
 			if err != nil || !ok || !d.SupportsWorkspaceObjects() || d.WorkspaceBackendID() != driver.WorkspaceBackendID() {
@@ -250,7 +267,7 @@ func OpenSessionWorkspace(ctx context.Context, db *gorm.DB, files interfaces.Fil
 			free, err := manager.storageRemaining(call, fs)
 			return WorkspacePolicyInput{Pin: actor.pin, Supported: true, Isolated: true, Authorized: true, Writable: true, StorageRemaining: free}, err
 		}
-		store, scope, err = (workspaceAccess{admit: admit}).openActor(ctx, db, fs, actor.scope.ProjectID, actor)
+		store, scope, err = web.openActor(ctx, db, fs, actor.scope.ProjectID, actor)
 		if err != nil {
 			return nil, none, err
 		}

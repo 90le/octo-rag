@@ -15,6 +15,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/agent/operations"
 	"github.com/Tencent/WeKnora/internal/agent/skills"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
+	"github.com/Tencent/WeKnora/internal/application/access"
 	"github.com/Tencent/WeKnora/internal/application/attachment"
 	"github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/config"
@@ -204,6 +205,7 @@ type agentService struct {
 	webSearchService      interfaces.WebSearchService
 	knowledgeBaseService  interfaces.KnowledgeBaseService
 	knowledgeService      interfaces.KnowledgeService
+	workspaceShares       access.SharedAgentFileLookup
 	fileService           interfaces.FileService
 	chunkService          interfaces.ChunkService
 	duckdb                *sql.DB
@@ -595,7 +597,11 @@ func (s *agentService) registerSandboxFileTools(
 		return
 	}
 	if store := sessionSandboxFileStore(sandboxMgr); store != nil {
-		if _, err := toolRegistry.GetTool(tools.ToolShellExec); err != nil || sessionFiles(ctx) != nil {
+		web := s.webTools(ctx, sessionID, config, sandboxMgr)
+		if web != nil {
+			store = web
+		}
+		if _, err := toolRegistry.GetTool(tools.ToolShellExec); err != nil || sessionFiles(ctx) != nil || web != nil {
 			var listing tools.SandboxFileSource = store
 			if guard, ok := store.(*imGuardedSandbox); ok {
 				listing = imProjectToolReader{guard}
@@ -728,6 +734,16 @@ func (s *agentService) registerSandboxShellIfAllowed(
 	// skills would leave Lite with a sandbox nobody can reach.
 	if !types.HasIMKnowledgeScope(ctx) && sandboxMgr.GetType() != sandbox.SandboxTypeHost &&
 		!config.SkillsEnabled && !config.SkillInstallMode() {
+		return
+	}
+	if web := s.webTools(ctx, sessionID, config, sandboxMgr); web != nil && web.shell != nil {
+		resolver := s.userEnvResolver(ctx, config)
+		toolRegistry.RegisterTool(tools.NewShellExecTool(web, resolver).WithEnvCapture(s.skillEnvCapture(config)))
+		if types.SharedSandboxSessionIDFromContext(ctx) == "" && s.background.Enabled() && s.shellJobs != nil && s.shellJobs.RemoteAvailable() {
+			if jobs, ok := s.shellJobs.(webShellJobs); ok {
+				toolRegistry.RegisterTool(tools.NewShellExecAsyncTool(webJobSubmitter{jobs, web}, web, resolver).WithEnvCapture(s.skillEnvCapture(config)))
+			}
+		}
 		return
 	}
 	s.registerSandboxShellTool(ctx, toolRegistry, sandboxMgr, config, hostApprovals)

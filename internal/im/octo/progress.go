@@ -511,17 +511,34 @@ func progressData(id, state string, history []string, waiting bool, elapsed time
 	return data
 }
 
-func (p *progressCard) hasPendingPreview(ctx context.Context) bool {
-	if p.adapter.business == nil {
-		return false
+// Use the same policy for ordinary and team completion frames. A workspace
+// draft has no interactive card, even when the channel supports cards.
+func (p *progressCard) completionFrame(ctx context.Context, id, state string, history []string) map[string]any {
+	var proposals []struct{ Payload []byte }
+	if state == "completed" && p.adapter.business != nil {
+		err := p.adapter.db.WithContext(ctx).Table("octo_knowledge_proposals").Select("payload").
+			Where("tenant_id = ? AND channel_id = ? AND source_message_id = ? AND user_id = ? "+
+				"AND status = ? AND expires_at > ?",
+				p.adapter.tenantID, p.adapter.channelID, p.message.MessageID, p.message.UserID, "pending", time.Now()).
+			Find(&proposals).Error
+		if err != nil {
+			proposals = nil
+		}
 	}
-	var count int64
-	err := p.adapter.db.WithContext(ctx).Table("octo_knowledge_proposals").
-		Where("tenant_id = ? AND channel_id = ? AND source_message_id = ? AND user_id = ? "+
-			"AND status = ? AND expires_at > ?",
-			p.adapter.tenantID, p.adapter.channelID, p.message.MessageID, p.message.UserID, "pending", time.Now()).
-		Count(&count).Error
-	return err == nil && count > 0
+	data := p.frame(id, state, history, len(proposals) > 0)
+	for _, proposal := range proposals {
+		var input struct {
+			WorkspacePath string `json:"workspace_path"`
+		}
+		if json.Unmarshal(proposal.Payload, &input) != nil || input.WorkspacePath == "" {
+			return data
+		}
+	}
+	if len(proposals) > 0 {
+		summary, _ := data["collapsedSummary"].(string)
+		data["collapsedSummary"] = strings.Replace(summary, "请查看确认卡", "请按回复中的确认命令操作", 1)
+	}
+	return data
 }
 
 // A normal group answer needs no visible placeholder. Team cards also expose
@@ -673,8 +690,7 @@ func (p *progressCard) run(ctx context.Context) {
 				state = "error"
 			}
 		}
-		waiting := state == "completed" && p.hasPendingPreview(outCtx)
-		data := p.frame(id, state, history, waiting)
+		data := p.completionFrame(outCtx, id, state, history)
 		if pendingDelivery && state == "error" {
 			data["statusLabel"], data["errorTitle"] = "投递待确认", "投递待确认"
 			data["errorMessage"] = "正在核对原答复的送达状态，请勿重复提交任务。"
@@ -917,7 +933,7 @@ func (p *progressCard) finishRecovered(ctx context.Context, deliveryState string
 	if len(history) > 6 {
 		history = history[len(history)-6:]
 	}
-	data := p.frame(id, state, history, state == "completed" && p.hasPendingPreview(callCtx))
+	data := p.completionFrame(callCtx, id, state, history)
 	if !profile.fits(data) || p.saveProgress(callCtx, cardID, false, history) != nil {
 		return
 	}

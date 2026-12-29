@@ -1,16 +1,15 @@
-// Package service: session sandbox terminal.
-//
-// The interactive terminal is a lookup-only entry point into the sandbox
-// bound to a session: it resolves the session's pinned config exactly like
-// artifact collection does (never "whatever the agent points at today"),
-// refuses to provision when no live sandbox exists, and hands a provider-
-// neutral PTY handle to the WebSocket layer.
+// Package service opens existing session terminals on lookup and provisions
+// a pinned sandbox only on explicit terminal requests.
 package service
 
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
+
+	"github.com/Tencent/WeKnora/internal/application/access"
+	"github.com/Tencent/WeKnora/internal/types/interfaces"
 
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/sandbox"
@@ -25,6 +24,10 @@ type SessionTerminal struct {
 	// IdleDisconnect is how long the bridge should wait without PTY
 	// activity before closing the socket. Always a positive duration.
 	IdleDisconnect time.Duration
+	// OnClose runs after the provider PTY closes. Reauthorize refreshes
+	// the ticket in addition to manifest admission on the closing request.
+	OnClose     func(context.Context) error
+	Reauthorize func(context.Context) error
 }
 
 // SandboxTerminalService opens interactive terminals on session sandboxes.
@@ -34,7 +37,8 @@ type SandboxTerminalService struct {
 	fallback sandbox.Manager
 	policy   WorkspaceSandboxPolicy
 	// desktop is Lite: remote pins and configs are never resolved there.
-	desktop bool
+	desktop   bool
+	workspace webWorkspaceDeps
 }
 
 // NewSandboxTerminalService wires the terminal service. All dependencies
@@ -54,6 +58,14 @@ func NewSandboxTerminalService(
 		policy:   policy,
 		desktop:  host.Desktop,
 	}
+}
+
+// WithWorkspace enables the same storage and authorization as Web chat.
+func (s *SandboxTerminalService) WithWorkspace(files interfaces.FileService, resolver interfaces.StorageBackendResolver, shares access.SharedAgentFileLookup) *SandboxTerminalService {
+	if s.pinner != nil {
+		s.workspace = webWorkspaceDeps{s.pinner.db, files, resolver, shares}
+	}
+	return s
 }
 
 // OpenSessionTerminal attaches to the session's currently bound sandbox
@@ -84,6 +96,9 @@ func (s *SandboxTerminalService) OpenSessionTerminal(
 	mgr, _, err := s.resolveSessionManager(ctx, sessionID)
 	if err != nil {
 		return nil, err
+	}
+	if web := s.workspace.tools(ctx, sessionID, mgr); web != nil {
+		return s.workspaceTerminal(ctx, web, opts)
 	}
 	return s.openOnManager(ctx, mgr, sessionID, opts)
 }
@@ -158,6 +173,9 @@ func (s *SandboxTerminalService) EnsureSessionTerminal(
 	opts.AllowResume = true
 	mgr, _, err := s.resolveSessionManager(ctx, sessionID)
 	if err == nil {
+		if web := s.workspace.tools(ctx, sessionID, mgr); web != nil {
+			return s.workspaceTerminal(ctx, web, opts)
+		}
 		terminal, terr := s.openOnManager(ctx, mgr, sessionID, opts)
 		if terr == nil {
 			return terminal, nil
@@ -198,6 +216,9 @@ func (s *SandboxTerminalService) EnsureSessionTerminal(
 		return nil, sandbox.ErrNoLiveSessionSandbox
 	}
 
+	if web := s.workspace.tools(ctx, sessionID, mgr); web != nil {
+		return s.workspaceTerminal(ctx, web, opts)
+	}
 	// Drive the lazy session-sandbox creation with a no-op command. This
 	// provisions the sandbox AND pins it, exactly like the first agent turn
 	// would.
@@ -282,3 +303,140 @@ func terminalManagerFromManager(mgr sandbox.Manager) (sandbox.SessionTerminalMan
 // serve interactive terminals. Same sentinel as sandbox.ErrTerminalUnsupported
 // so errors.Is matches either name.
 var ErrTerminalUnsupported = sandbox.ErrTerminalUnsupported
+
+type webBinding interface {
+	BoundSandboxID(context.Context, string) (string, bool)
+}
+
+func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWorkspaceTools, opts sandbox.RemoteTerminalOptions) (*SessionTerminal, error) {
+	l := lockWebSession(w.sid)
+	defer l.release(w.sid)
+	if w.ws == nil {
+		return nil, ErrTerminalAuthDenied
+	}
+	var err error
+	ctx, err = w.caller(ctx, w.sid)
+	if err != nil {
+		return nil, ErrTerminalAuthDenied
+	}
+	if _, ok := terminalManagerFromManager(w.mgr); !ok {
+		return nil, ErrTerminalUnsupported
+	}
+	if l.active == 0 {
+		var running error
+		if check, ok := w.mgr.(interface {
+			RequireRunningSessionSandbox(context.Context, string) error
+		}); ok {
+			running = check.RequireRunningSessionSandbox(ctx, w.sid)
+		} else if opts.AllowResume {
+			running = sandbox.ErrNoLiveSessionSandbox
+		}
+		if running != nil {
+			if !opts.AllowResume {
+				return nil, running
+			}
+			if !errors.Is(running, sandbox.ErrNoLiveSessionSandbox) && !errors.Is(running, sandbox.ErrSandboxPaused) {
+				return nil, running
+			}
+			if err := s.provisionOnManager(ctx, w.mgr, w.sid); err != nil {
+				return nil, err
+			}
+			l.owned = errors.Is(running, sandbox.ErrNoLiveSessionSandbox)
+			if m, ok := w.mgr.(webBinding); ok {
+				l.binding, _ = m.BoundSandboxID(ctx, w.sid)
+			}
+		}
+	}
+	err = w.join(ctx, l, opts.AllowResume)
+	var term *SessionTerminal
+	if err == nil {
+		term, err = s.openOnManager(ctx, w.mgr, w.sid, opts)
+		if err != nil {
+			l.active--
+		}
+	}
+	if err != nil {
+		if l.active == 0 && l.owned {
+			err = errors.Join(err, w.reclaim(ctx, l))
+		}
+		return nil, err
+	}
+	closeOnce := sync.OnceValue(func() error {
+		call, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer cancel()
+		var denied error
+		if term.Reauthorize != nil {
+			denied = term.Reauthorize(call)
+		}
+		return w.finish(call, denied)
+	})
+	term.OnClose = func(context.Context) error { return closeOnce() }
+	return term, nil
+}
+
+// Use the manager's turn lock as well as the local PTY count. Never destroy
+// a replacement binding or a machine owned by a different session.
+func (w *webWorkspaceTools) reclaim(ctx context.Context, l *webLiveSession) error {
+	destroy, ok := w.mgr.(sandbox.SessionDestroyer)
+	if !ok {
+		return ErrTerminalUnsupported
+	}
+	if locker, ok := w.mgr.(interface {
+		TryLockRewind(context.Context, string) (func(), error)
+	}); ok {
+		unlock, err := locker.TryLockRewind(ctx, w.sid)
+		if errors.Is(err, sandbox.ErrSessionTurnActive) || errors.Is(err, sandbox.ErrSessionWorkActive) {
+			w.retryReclaim(ctx, l)
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	}
+	if checker, ok := w.mgr.(interface {
+		HasActiveTurn(context.Context, string) (bool, error)
+	}); ok {
+		active, err := checker.HasActiveTurn(ctx, w.sid)
+		if err != nil {
+			return err
+		}
+		if active {
+			w.retryReclaim(ctx, l)
+			return nil
+		}
+	}
+	if m, ok := w.mgr.(webBinding); ok {
+		id, found := m.BoundSandboxID(ctx, w.sid)
+		if !found || id != l.binding {
+			return nil
+		}
+	}
+	err := destroy.DestroySession(ctx, w.sid)
+	if err == nil {
+		l.owned = false
+	}
+	return err
+}
+
+// A chat turn may hold the manager's lease beyond its last tool call.
+// Retry only while the original binding is still owned and no PTY rejoined.
+func (w *webWorkspaceTools) retryReclaim(ctx context.Context, l *webLiveSession) {
+	if l.retry {
+		return
+	}
+	l.retry = true
+	time.AfterFunc(2*time.Second, func() {
+		live := lockWebSession(w.sid)
+		defer live.release(w.sid)
+		live.retry = false
+		if live != l || live.active != 0 || !live.owned {
+			return
+		}
+		call, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if err := w.reclaim(call, live); err != nil {
+			logger.Warnf(call, "[sandbox-terminal] deferred release failed: %v", err)
+		}
+	})
+}
