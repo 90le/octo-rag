@@ -1015,11 +1015,20 @@ func TestSessionWorkspaceNestedStandaloneWrite(t *testing.T) {
 	a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
 	ctx, turn, _, _ := openContinuityTurn(withIMSandboxFreshTurn(a.ctx, true), t, f, 1, "report.md")
 	require.NoError(t, turn.guard.WriteWorkingProjectFile(ctx, a.session, projectRoot+"/report.md", []byte("draft"), ""))
-	s, scope, err := OpenSessionWorkspace(ctx, f.db, f.files, nil)
-	require.NoError(t, err)
-	_, err = s.WriteFile(ctx, scope, SessionWorkspaceWriteRequest{RelPath: "extra.md", Data: []byte("nested")})
-	require.ErrorIs(t, err, ErrWorkspaceConflict)
+	// renewCtx retains the exact grant passed to Begin, without Apply.
+	raw := turn.renewCtx
+	require.Nil(t, sessionFiles(raw))
+	check := func(call context.Context) {
+		t.Helper()
+		s, scope, err := OpenSessionWorkspace(call, f.db, f.files, nil)
+		require.NoError(t, err)
+		_, err = s.WriteFile(call, scope, SessionWorkspaceWriteRequest{RelPath: "extra.md", Data: []byte("nested")})
+		require.ErrorIs(t, err, ErrWorkspaceConflict)
+	}
+	check(ctx)
+	check(raw)
 	require.NoError(t, turn.Abort(ctx))
+	check(raw)
 	assertNoProjectRevision(t, f)
 }
 
@@ -1117,4 +1126,241 @@ func TestSessionWorkspaceStandaloneRuntime(t *testing.T) {
 	var count int64
 	require.NoError(t, db.Model(&workspaceRevision{}).Count(&count).Error)
 	require.EqualValues(t, 2, count)
+}
+
+func TestSessionWorkspaceFinishAfterStop(t *testing.T) {
+	for _, direct := range []bool{true, false} {
+		t.Run(fmt.Sprint(direct), func(t *testing.T) {
+			f := newIMWorkspaceTestFixture(t)
+			a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
+			ctx, turn, _, _ := openContinuityTurn(withIMSandboxFreshTurn(a.ctx, direct), t, f, 1, "report.md")
+			if direct {
+				require.NoError(t, turn.guard.WriteWorkingProjectFile(ctx, a.session, projectRoot+"/report.md", []byte("staged"), ""))
+			}
+			require.NoError(t, turn.grant.TurnBarrier.SealAndStop(ctx))
+			m, changed, err := turn.Finish(ctx)
+			require.ErrorIs(t, err, types.ErrIMSandboxProjectClosed)
+			require.False(t, changed)
+			require.Nil(t, m)
+			assertNoProjectRevision(t, f)
+		})
+	}
+}
+
+func TestSessionWorkspaceStopWaitsForDirectCommit(t *testing.T) {
+	f := newIMWorkspaceTestFixture(t)
+	a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
+	ctx, turn, _, _ := openContinuityTurn(withIMSandboxFreshTurn(a.ctx, true), t, f, 1, "report.md")
+	require.NoError(t, turn.guard.WriteWorkingProjectFile(ctx, a.session, projectRoot+"/report.md", []byte("staged"), ""))
+	entered, release := make(chan struct{}), make(chan struct{})
+	var gate sync.Once
+	turn.turn.fence = func(call context.Context) error {
+		gate.Do(func() { close(entered); <-release })
+		return call.Err()
+	}
+	finished := make(chan error, 1)
+	go func() {
+		m, changed, err := turn.Finish(ctx)
+		if err == nil && (!changed || m == nil || m.Sequence != 1) {
+			err = fmt.Errorf("missing direct commit")
+		}
+		finished <- err
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("commit not entered")
+	}
+	started, stopped := make(chan struct{}), make(chan error, 1)
+	go func() { close(started); stopped <- turn.grant.TurnBarrier.SealAndStop(ctx) }()
+	<-started
+	select {
+	case err := <-stopped:
+		close(release)
+		t.Fatalf("stop returned while commit was blocked (stop %v, finish %v)", err, <-finished)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	require.NoError(t, <-finished)
+	require.NoError(t, <-stopped)
+	require.NoError(t, turn.grant.TurnBarrier.SealAndStop(ctx))
+}
+
+func TestSessionWorkspaceWorkerDuringStartup(t *testing.T) {
+	f := newIMWorkspaceTestFixture(t)
+	a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
+	grant, _ := types.IMSandboxGrantFromContext(a.ctx)
+	grant.AllowShell = true
+	parent, turn, b, calls := openContinuityTurn(withIMSandboxFreshTurn(types.WithIMSandboxGrant(a.ctx, grant), true), t, f, 1, "report.md")
+	turn.guard.backend = &sessionShellBackend{b}
+	file := projectRoot + "/report.md"
+	require.NoError(t, turn.guard.WriteWorkingProjectFile(parent, a.session, file, []byte("second"), ""))
+	child, snapshot := admittedWorkerSandbox(parent, &types.ChannelCollaboration{Reauthorize: workingFence}, collaboration.Scope{SessionID: a.session, TenantID: 7})
+	require.NotNil(t, child)
+	checking, resume := make(chan struct{}), make(chan struct{})
+	worker := types.WithSharedSandboxSessionID(types.WithIMSandboxGrant(a.ctx, *child), a.session)
+	var once sync.Once
+	worker = WithIMProjectSourceCheck(worker, func(context.Context) error {
+		once.Do(func() { close(checking); <-resume })
+		return nil
+	})
+	worker = carryWorkerSandbox(worker, snapshot)
+	starting, running := make(chan struct{}), make(chan struct{})
+	b.startFn = func(context.Context, string, string) error { close(starting); <-running; return nil }
+	restore := b.restoreFn
+	b.restoreFn = func(call context.Context, sid, id, name, digest string, size int64, in io.Reader) error {
+		select {
+		case <-running:
+			return restore(call, sid, id, name, digest, size, in)
+		default:
+			return fmt.Errorf("restore before start completed")
+		}
+	}
+	readDone := make(chan error, 1)
+	go func() { _, err := turn.guard.ReadWorkingProjectFile(worker, a.session, file, 64); readDone <- err }()
+	select {
+	case <-checking:
+	case <-time.After(5 * time.Second):
+		close(resume)
+		t.Fatal("worker did not start preflight")
+	}
+	shellDone := make(chan error, 1)
+	go func() {
+		_, err := turn.guard.ExecShellCommand(parent, a.session, "example", "/workspace", time.Second, nil)
+		shellDone <- err
+	}()
+	select {
+	case <-starting:
+	case <-time.After(5 * time.Second):
+		close(resume)
+		close(running)
+		t.Fatal("container startup not entered")
+	}
+	close(resume)
+	select {
+	case err := <-readDone:
+		if err == nil || !strings.Contains(err.Error(), "start is in progress") {
+			t.Errorf("expected transient admission error, got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		close(running)
+		t.Fatal("worker blocked on startup")
+	}
+	if _, ready := turn.grant.TurnBarrier.ProjectSandboxStarted(); ready || turn.direct.failed.Load() || b.projectCalls.Load() != 0 {
+		t.Error("worker attempted premature hydration")
+	}
+	close(running)
+	require.NoError(t, <-shellDone)
+	id, ready := turn.grant.TurnBarrier.ProjectSandboxStarted()
+	require.True(t, ready)
+	require.Equal(t, "container-1", id)
+	require.Equal(t, 1, *calls)
+	m, changed, err := turn.Finish(parent)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Equal(t, digestOf("shell"), m.Files[0].SHA256)
+}
+
+type sessionListingBackend struct{ *sessionShellBackend }
+
+func (b *sessionListingBackend) ListIMSessionFiles(_ context.Context, _, dir string) ([]sandbox.RemoteDirEntry, error) {
+	var entries []sandbox.RemoteDirEntry
+	for _, file := range []string{projectRoot + "/dir/report.md", "/workspace/output/a", "/workspace/output/b", "/workspace/other.txt"} {
+		if strings.HasPrefix(file, dir+"/") {
+			entries = append(entries, sandbox.RemoteDirEntry{Path: file, Type: sandbox.RemoteEntryFile, Size: int64(len(b.body))})
+		}
+	}
+	return entries, nil
+}
+
+func TestSessionWorkspaceRestorePathAndHybridListing(t *testing.T) {
+	f := newIMWorkspaceTestFixture(t)
+	a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
+	g, _ := types.IMSandboxGrantFromContext(a.ctx)
+	g.AllowShell = true
+	ctx := types.WithIMSandboxGrant(a.ctx, g)
+	s, scope, err := OpenSessionWorkspace(ctx, f.db, f.files, nil)
+	require.NoError(t, err)
+	const name = "dir/report.md"
+	t.Run("path", func(t *testing.T) {
+		bad := SessionWorkspaceWriteRequest{RelPath: " draft.md", Data: []byte("unsafe")}
+		_, err := validateProjectWrite(nil, bad)
+		require.ErrorIs(t, err, ErrWorkspaceManifest)
+		_, err = s.WriteFile(ctx, scope, bad)
+		require.ErrorIs(t, err, ErrWorkspaceManifest)
+		assertNoProjectRevision(t, f)
+	})
+	_, err = s.WriteFile(ctx, scope, SessionWorkspaceWriteRequest{RelPath: name, Data: []byte("second")})
+	require.NoError(t, err)
+	ctx, turn, b, calls := openContinuityTurn(withIMSandboxFreshTurn(ctx, true), t, f, 1, name)
+	turn.guard.backend = &sessionListingBackend{&sessionShellBackend{b}}
+	reader := imProjectToolReader{turn.guard}
+	check := func(hybrid bool) {
+		t.Helper()
+		entries, err := reader.ListSessionFiles(ctx, a.session, projectRoot)
+		require.NoError(t, err)
+		require.Equal(t, []sandbox.RemoteDirEntry{{Path: projectRoot + "/dir", Name: "dir", Type: sandbox.RemoteEntryDir}}, entries)
+		entries, err = reader.ListSessionFiles(ctx, a.session, projectRoot+"/dir")
+		require.NoError(t, err)
+		require.Len(t, entries, 1)
+		require.Equal(t, projectRoot+"/"+name, entries[0].Path)
+		require.Equal(t, "report.md", entries[0].Name)
+		if hybrid {
+			require.EqualValues(t, len("shell"), entries[0].Size)
+		} else {
+			require.EqualValues(t, len("second"), entries[0].Size)
+		}
+		root, err := reader.ListSessionFiles(ctx, a.session, "/workspace")
+		require.NoError(t, err)
+		expected := []sandbox.RemoteDirEntry{{Path: projectRoot, Name: "project", Type: sandbox.RemoteEntryDir}}
+		if hybrid {
+			expected = append(expected, sandbox.RemoteDirEntry{Name: "output", Path: "/workspace/output", Type: sandbox.RemoteEntryDir}, sandbox.RemoteDirEntry{Name: "other.txt", Path: "/workspace/other.txt", Type: sandbox.RemoteEntryFile, Size: int64(len("shell"))})
+		}
+		require.ElementsMatch(t, expected, root)
+	}
+	check(false)
+	_, err = turn.guard.ExecShellCommand(ctx, a.session, "example", "/workspace", time.Second, nil)
+	require.NoError(t, err)
+	require.Equal(t, 1, *calls)
+	check(true)
+	_, changed, err := turn.Finish(ctx)
+	require.NoError(t, err)
+	require.True(t, changed)
+}
+
+func TestSessionWorkspaceDirectSealGuards(t *testing.T) {
+	ctx := t.Context()
+	forbidden := func(context.Context) error { t.Fatal("unexpected commit"); return nil }
+	t.Run("bound", func(t *testing.T) {
+		b := types.NewIMSandboxTurnBarrier()
+		require.NoError(t, b.BindProjectSandbox("container", workingFence))
+		require.ErrorIs(t, b.SealProjectDirect(ctx, forbidden), types.ErrIMSandboxProjectBinding)
+		require.NoError(t, b.SealAndStop(ctx))
+	})
+	t.Run("lost lease", func(t *testing.T) {
+		b := types.NewIMSandboxTurnBarrier()
+		require.NoError(t, b.BindLeaseCheck(func(context.Context) error { return ErrWorkspaceConflict }))
+		require.ErrorIs(t, b.SealProjectDirect(ctx, forbidden), ErrWorkspaceConflict)
+		require.NoError(t, b.SealAndStop(ctx))
+	})
+	t.Run("retry only stop", func(t *testing.T) {
+		b := types.NewIMSandboxTurnBarrier()
+		track, done, err := b.Begin()
+		require.NoError(t, err)
+		stops := 0
+		track("cleanup", func(context.Context) error {
+			stops++
+			if stops == 1 {
+				return sandbox.ErrIMStopUnconfirmed
+			}
+			return nil
+		})
+		done()
+		err = b.SealProjectDirect(ctx, func(context.Context) error { return ErrWorkspaceConflict })
+		require.ErrorIs(t, err, ErrWorkspaceConflict)
+		require.ErrorIs(t, err, sandbox.ErrIMStopUnconfirmed)
+		require.ErrorIs(t, b.SealProjectDirect(ctx, forbidden), ErrWorkspaceConflict)
+		require.Equal(t, 2, stops)
+	})
 }

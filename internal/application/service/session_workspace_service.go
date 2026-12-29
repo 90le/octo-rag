@@ -16,6 +16,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/sandbox"
+	sandboxworkspace "github.com/Tencent/WeKnora/internal/sandbox/workspace"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	persistent "github.com/Tencent/WeKnora/internal/workspace"
@@ -306,41 +307,51 @@ func (s *SessionWorkspaceService) ListFiles(ctx context.Context, scope Workspace
 	return listProjectFiles(m, dir)
 }
 
+func projectListDir(dir string) bool {
+	if dir == sandbox.SessionWorkspaceRoot || dir == projectRoot {
+		return true
+	}
+	rel, ok := strings.CutPrefix(dir, projectRoot+"/")
+	return ok && restorableProjectPath(rel)
+}
+
 func listProjectFiles(m *WorkspaceManifest, dir string) ([]sandbox.RemoteStatEntry, error) {
 	dir = strings.TrimSuffix(dir, "/")
-	prefix := ""
-	if dir != "/workspace" && dir != projectRoot {
-		rel, ok := strings.CutPrefix(dir, projectRoot+"/")
-		if !ok || !persistent.IsSafePersistentPath(rel) {
-			return nil, ErrWorkspaceManifest
-		}
-		prefix = rel + "/"
+	if !projectListDir(dir) {
+		return nil, ErrWorkspaceManifest
 	}
 	if m == nil {
 		return nil, nil
 	}
-	var out []sandbox.RemoteStatEntry
-	dirs := map[string]bool{}
+	var files []sandbox.RemoteStatEntry
 	for _, f := range m.Files {
-		if dir == "/workspace" {
-			return []sandbox.RemoteStatEntry{{Path: projectRoot, Type: sandbox.RemoteEntryDir}}, nil
-		}
-		tail, ok := strings.CutPrefix(f.Path, prefix)
+		files = append(files, sandbox.RemoteStatEntry{Path: projectRoot + "/" + f.Path, Type: sandbox.RemoteEntryFile, Size: f.Size, ModTime: m.CreatedAt})
+	}
+	return immediateWorkspaceChildren(dir, files), nil
+}
+
+// Both the manifest and the guarded container listing contain recursive
+// paths. A directory appears once even when many files share its prefix.
+func immediateWorkspaceChildren(dir string, files []sandbox.RemoteStatEntry) []sandbox.RemoteStatEntry {
+	var out []sandbox.RemoteStatEntry
+	seen := make(map[string]bool)
+	for _, f := range files {
+		tail, ok := strings.CutPrefix(f.Path, dir+"/")
 		if !ok {
 			continue
 		}
 		name, _, nested := strings.Cut(tail, "/")
-		if nested {
-			if !dirs[name] {
-				out = append(out, sandbox.RemoteStatEntry{Path: dir + "/" + name, Type: sandbox.RemoteEntryDir})
-				dirs[name] = true
-			}
-		} else {
-			out = append(out, sandbox.RemoteStatEntry{Path: dir + "/" + name, Type: sandbox.RemoteEntryFile, Size: f.Size, ModTime: m.CreatedAt})
+		if name == "" || name == "." || name == ".." || seen[name] {
+			continue
 		}
+		seen[name] = true
+		if nested || f.Type == sandbox.RemoteEntryDir {
+			f = sandbox.RemoteStatEntry{Path: dir + "/" + name, Type: sandbox.RemoteEntryDir}
+		}
+		out = append(out, f)
 	}
 	slices.SortFunc(out, func(a, b sandbox.RemoteStatEntry) int { return cmp.Compare(a.Path, b.Path) })
-	return out, nil
+	return out
 }
 
 func projectFile(m *WorkspaceManifest, rel string) (WorkspaceFile, bool) {
@@ -356,7 +367,7 @@ func projectFile(m *WorkspaceManifest, rel string) (WorkspaceFile, bool) {
 
 // StatFile returns metadata, digest and head revision for one member.
 func (s *SessionWorkspaceService) StatFile(ctx context.Context, scope WorkspaceScope, rel string) (*sandbox.RemoteStatEntry, string, string, error) {
-	if !persistent.IsSafePersistentPath(rel) {
+	if !restorableProjectPath(rel) {
 		return nil, "", "", ErrWorkspaceManifest
 	}
 	m, err := s.manifest(ctx, scope, "")
@@ -385,7 +396,7 @@ func (s *SessionWorkspaceService) ReadVersion(ctx context.Context, scope Workspa
 
 func (s *SessionWorkspaceService) read(ctx context.Context, scope WorkspaceScope, rel, id string, maxBytes int64) (SessionWorkspaceReadResult, error) {
 	var zero SessionWorkspaceReadResult
-	if !persistent.IsSafePersistentPath(rel) || maxBytes <= 0 {
+	if !restorableProjectPath(rel) || maxBytes <= 0 {
 		return zero, ErrWorkspaceManifest
 	}
 	m, err := s.manifest(ctx, scope, id)
@@ -409,7 +420,7 @@ func fileRevision(m *WorkspaceManifest, f WorkspaceFile) SessionWorkspaceWriteRe
 
 // ListVersions returns distinct successive file versions in commit order.
 func (s *SessionWorkspaceService) ListVersions(ctx context.Context, scope WorkspaceScope, rel string) ([]SessionWorkspaceWriteResult, error) {
-	if !persistent.IsSafePersistentPath(rel) {
+	if !restorableProjectPath(rel) {
 		return nil, ErrWorkspaceManifest
 	}
 	if err := s.check(ctx, scope); err != nil {
@@ -484,9 +495,19 @@ func validateProjectCapacity(files []WorkspaceFile) error {
 	return nil
 }
 
+// A stored name must round-trip through both the persistent store and
+// the container transfer helper without cleaning or renaming.
+func restorableProjectPath(rel string) bool {
+	if !persistent.IsSafePersistentPath(rel) {
+		return false
+	}
+	clean, err := sandboxworkspace.CleanProjectRelativePathIn(sandbox.RemoteWorkspaceLayout(), rel)
+	return err == nil && clean == rel
+}
+
 func validateProjectWrite(head *WorkspaceManifest, req SessionWorkspaceWriteRequest) (WorkspaceFile, error) {
 	rel := req.RelPath
-	if !persistent.IsSafePersistentPath(rel) || len(rel) > sandbox.IMMaxProjectPathBytes || strings.Count(rel, "/") > sandbox.IMMaxProjectDepth || len(req.Data) > sandbox.IMMaxProjectFileBytes {
+	if !restorableProjectPath(rel) || len(rel) > sandbox.IMMaxProjectPathBytes || strings.Count(rel, "/") > sandbox.IMMaxProjectDepth || len(req.Data) > sandbox.IMMaxProjectFileBytes {
 		return WorkspaceFile{}, ErrWorkspaceManifest
 	}
 	old, found := projectFile(head, rel)
@@ -527,18 +548,23 @@ func (s *SessionWorkspaceService) WriteFile(ctx context.Context, scope Workspace
 	}
 	if scope.Channel == "im" {
 		// The outer turn alone may publish its staged tree and sealed sources.
-		if sessionFiles(ctx) != nil {
-			return zero, ErrWorkspaceConflict
-		}
 		g, ok := types.IMSandboxGrantFromContext(ctx)
 		if !ok || g.TurnBarrier == nil {
 			return zero, ErrWorkspaceUnavailable
+		}
+		if sessionFiles(ctx) != nil || g.TurnBarrier.HasProjectTurn() {
+			return zero, ErrWorkspaceConflict
 		}
 		_, done, err := g.TurnBarrier.BeginProjectWrite()
 		if err != nil {
 			return zero, ErrWorkspaceUnavailable
 		}
 		defer done()
+		// ClaimProjectTurn rejects active tickets. Checking ownership while
+		// holding this ticket also closes the check/acquire race with Begin.
+		if g.TurnBarrier.HasProjectTurn() {
+			return zero, ErrWorkspaceConflict
+		}
 	}
 	s.writes.Lock()
 	defer s.writes.Unlock()

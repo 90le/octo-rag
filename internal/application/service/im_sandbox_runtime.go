@@ -655,6 +655,18 @@ func (m *imGuardedSandbox) guardKind(
 		}
 	}
 	track(sandboxID, stop)
+	if containerAttempt && !projectBound {
+		if err = grant.TurnBarrier.MarkProjectSandboxStarted(sandboxID); err != nil {
+			return nil, "", nil, m.stopAfterRevocation(safe, sessionID, sandboxID, err)
+		}
+		// Only the caller that established the running binding hydrates it.
+		// Source checks on delegated contexts must never initiate a transfer.
+		if d := sessionFiles(ctx); d != nil {
+			if err = d.beforeSandboxIO(d.manifestContext(safe)); err != nil {
+				return nil, "", nil, m.stopAfterRevocation(safe, sessionID, sandboxID, err)
+			}
+		}
+	}
 	if err = m.revalidate(ctx, sessionID); err != nil {
 		return nil, "", nil, m.stopAfterRevocation(safe, sessionID, sandboxID, err)
 	}

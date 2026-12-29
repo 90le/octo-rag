@@ -19,7 +19,6 @@ import (
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
-	persistent "github.com/Tencent/WeKnora/internal/workspace"
 	"github.com/google/uuid"
 	"golang.org/x/text/cases"
 	"gorm.io/gorm"
@@ -646,6 +645,11 @@ func (m *IMProjectTurnManager) openTurn(ctx context.Context, start IMProjectTurn
 		}
 		return &IMProjectTurn{manager: m, store: store, scope: scope, replayed: receipt}, nil
 	}
+	// Exclude standalone writes before selecting the base, including calls
+	// with the original grant that have not received the Apply context.
+	if err = grant.TurnBarrier.ClaimProjectTurn(); err != nil {
+		return nil, imProjectStageError("claim", err)
+	}
 	head, err := store.Head(ctx, scope)
 	if err != nil {
 		return nil, imProjectStageError("head", err)
@@ -1016,7 +1020,6 @@ func (t *IMProjectTurn) Apply(ctx context.Context) context.Context {
 	ctx = agent.WithActiveIMProject(ctx, t.grant.TurnBarrier)
 	if t.direct != nil {
 		ctx = context.WithValue(ctx, sessionWorkspaceKey{}, t.direct)
-		return WithIMProjectSourceCheck(ctx, t.direct.beforeSandboxIO)
 	}
 	return WithIMProjectSourceCheck(ctx, t.source)
 }
@@ -1211,31 +1214,42 @@ func (t *IMProjectTurn) Finish(ctx context.Context) (*WorkspaceManifest, bool, e
 	}
 	// Close admission before testing for an unused sandbox. A first writer
 	// may still be starting the container and have no binding yet.
-	sealErr := t.grant.TurnBarrier.SealProjectWrites(ctx)
-	// Check after draining: the first starter can fail before binding an ID.
-	if t.direct != nil && t.direct.failed.Load() {
-		abort()
-		return nil, false, errors.Join(ErrWorkspaceUnavailable, sealErr)
-	}
-	if err := sealErr; err != nil {
-		if t.direct != nil && errors.Is(err, types.ErrIMSandboxProjectUnbound) {
-			m, changed, finishErr := t.finishDirect(ctx)
-			if !changed {
-				abort()
-			}
-			return m, changed, finishErr
-		}
-		abort()
-		if errors.Is(err, types.ErrIMSandboxProjectUnbound) && (t.base == nil || len(t.base.Files) == 0) {
-			return nil, false, t.verifyUnchangedOutputs(ctx)
-		}
-		return nil, false, err
-	}
+	barrier := t.grant.TurnBarrier
+	sealErr := barrier.SealProjectWrites(ctx)
 	var (
 		result  *WorkspaceManifest
 		changed bool
 	)
-	err := t.grant.TurnBarrier.SealProject(ctx, func(commitCtx context.Context) error {
+	if errors.Is(sealErr, types.ErrIMSandboxProjectUnbound) {
+		err := barrier.SealProjectDirect(ctx, func(call context.Context) error {
+			if t.direct == nil {
+				if t.base != nil && len(t.base.Files) != 0 {
+					return types.ErrIMSandboxProjectUnbound
+				}
+				return t.verifyUnchangedOutputs(call)
+			}
+			// A failed first startup can leave no binding after the drain.
+			if t.direct.failed.Load() {
+				return ErrWorkspaceUnavailable
+			}
+			var commitErr error
+			result, changed, commitErr = t.finishDirect(call)
+			return commitErr
+		})
+		if !changed {
+			abort()
+		}
+		return result, changed, err
+	}
+	if t.direct != nil && t.direct.failed.Load() {
+		abort()
+		return nil, false, errors.Join(ErrWorkspaceUnavailable, sealErr)
+	}
+	if sealErr != nil {
+		abort()
+		return nil, false, sealErr
+	}
+	err := barrier.SealProject(ctx, func(commitCtx context.Context) error {
 		snapshot, err := t.guard.InspectIMProject(commitCtx, t.scope.SessionID)
 		if err != nil {
 			return err
@@ -1300,7 +1314,7 @@ func (t *IMProjectTurn) deltas(
 	var provenance imProjectProvenance
 	var total int64
 	for _, current := range snapshot.Files {
-		if seen[current.Path] || !safeWorkspacePath(current.Path) ||
+		if seen[current.Path] || !restorableProjectPath(current.Path) ||
 			current.Size < 0 || current.Size > sandbox.IMMaxProjectFileBytes ||
 			current.Size > sandbox.IMMaxProjectBytes-total ||
 			strings.Count(current.Path, "/") > sandbox.IMMaxProjectDepth {
@@ -1485,7 +1499,7 @@ func (t *IMProjectTurn) reserveMirroredChanges(ctx context.Context, changes []Wo
 // helpers enforce NOFOLLOW, the pinned container and live tree quotas.
 func (t *IMProjectTurn) MirrorOutput(ctx context.Context, name string, data []byte) error {
 	if t == nil || ctx == nil || t.guard == nil || t.grant.TurnBarrier == nil ||
-		ctx.Value(activeIMProjectKey{}) != t.grant.TurnBarrier || !persistent.IsSafePersistentPath(name) ||
+		ctx.Value(activeIMProjectKey{}) != t.grant.TurnBarrier || !restorableProjectPath(name) ||
 		strings.Contains(name, "/") || len(data) > sandbox.IMMaxProjectFileBytes {
 		return types.ErrIMSandboxDenied
 	}

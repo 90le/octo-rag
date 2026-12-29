@@ -153,6 +153,10 @@ func (d *SessionWorkspaceFileStore) markFailed() { d.failed.Store(true) }
 // Renewal reads the immutable base, never the overlay. It must not wait
 // for the hydration lock or a slow container transfer.
 func (d *SessionWorkspaceFileStore) checkSources(ctx context.Context) error {
+	// Direct preflight performs this check together with the lease and quota.
+	if ctx.Value(directPreflightKey{}) == d {
+		return nil
+	}
 	return d.authorize(ctx)
 }
 
@@ -165,23 +169,20 @@ func (d *SessionWorkspaceFileStore) authorize(ctx context.Context) error {
 	return err
 }
 
-// guardKind revalidates before admission and again after binding and starting
-// the first container, before dispatching any command or staging operation.
-// Do not recursively enter the barrier while its unique starter is active.
+// Called by guardKind after startup while it owns the first-operation
+// ticket. Do not recursively enter the barrier for the transfer.
 func (d *SessionWorkspaceFileStore) beforeSandboxIO(ctx context.Context) (resultErr error) {
-	// withDirect performs the same live check under mu, with its own lease
-	// and quota snapshot. Other composed evidence callbacks still run.
-	if ctx.Value(directPreflightKey{}) == d {
-		return nil
-	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if err := d.authorize(ctx); err != nil {
 		return err
 	}
 	t := d.owner
-	id, bound := t.grant.TurnBarrier.ProjectSandboxID()
-	if !bound || d.hydrated {
+	id, started := t.grant.TurnBarrier.ProjectSandboxStarted()
+	if !started {
+		return types.ErrIMSandboxProjectBinding
+	}
+	if d.hydrated {
 		return nil
 	}
 	defer func() {
@@ -378,23 +379,38 @@ func (d *SessionWorkspaceFileStore) mirror(ctx context.Context, name string, dat
 }
 
 func (r imProjectToolReader) ListSessionFiles(ctx context.Context, sid, dir string) ([]sandbox.RemoteDirEntry, error) {
-	if d := sessionFiles(ctx); d != nil && (dir == "/workspace" || dir == projectRoot || strings.HasPrefix(dir, projectRoot+"/")) {
-		var entries []sandbox.RemoteDirEntry
-		handled, err := d.withDirect(ctx, sid, func(context.Context, *directWorkspaceOp) error {
-			stats, err := listProjectFiles(d.tree(), dir)
-			if err != nil {
-				return err
-			}
-			for _, f := range stats {
-				entries = append(entries, sandbox.RemoteDirEntry{Name: path.Base(f.Path), Path: f.Path, Type: f.Type, Size: f.Size, ModTime: f.ModTime})
-			}
-			return nil
-		})
-		if handled {
-			return entries, err
-		}
+	d := sessionFiles(ctx)
+	dir = strings.TrimSuffix(dir, "/")
+	if d == nil || (dir != sandbox.SessionWorkspaceRoot && dir != projectRoot && !strings.HasPrefix(dir, projectRoot+"/")) {
+		return r.imGuardedSandbox.ListSessionFiles(ctx, sid, dir)
 	}
-	return r.imGuardedSandbox.ListSessionFiles(ctx, sid, dir)
+	if !projectListDir(dir) {
+		return nil, ErrWorkspaceManifest
+	}
+	var stats []sandbox.RemoteStatEntry
+	handled, err := d.withDirect(ctx, sid, func(context.Context, *directWorkspaceOp) error {
+		var err error
+		stats, err = listProjectFiles(d.tree(), dir)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !handled {
+		live, err := r.imGuardedSandbox.ListSessionFiles(ctx, sid, dir)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range live {
+			stats = append(stats, sandbox.RemoteStatEntry{Path: f.Path, Type: f.Type, Size: f.Size, ModTime: f.ModTime})
+		}
+		stats = immediateWorkspaceChildren(dir, stats)
+	}
+	var entries []sandbox.RemoteDirEntry
+	for _, f := range stats {
+		entries = append(entries, sandbox.RemoteDirEntry{Name: path.Base(f.Path), Path: f.Path, Type: f.Type, Size: f.Size, ModTime: f.ModTime})
+	}
+	return entries, nil
 }
 
 // finishDirect runs after both parent and worker admission have closed.
