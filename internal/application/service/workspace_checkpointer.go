@@ -129,6 +129,24 @@ func (c *WorkspaceCheckpointer) WithWorkspace(db *gorm.DB, files interfaces.File
 	return c
 }
 
+// Layout lookup is read-only. Providers without layout metadata use the
+// standard isolated remote workspace, including turns without a sandbox.
+func isIsolatedWebWorkspaceLayout(ctx context.Context, provider any, sessionID string) bool {
+	p, ok := provider.(sandbox.SessionWorkspaceLayoutProvider)
+	if !ok {
+		return true
+	}
+	layout, err := p.SessionWorkspaceLayout(ctx, sessionID)
+	if err != nil {
+		return false
+	}
+	return isolatedWebLayout(layout.Normalized())
+}
+
+func isolatedWebLayout(layout sandbox.WorkspaceLayout) bool {
+	return layout.Root == sandbox.SessionWorkspaceRoot && !layout.IsSharedRemote() && !layout.IsHost()
+}
+
 // Checkpoint captures the Git and persistent snapshots independently.
 func (c *WorkspaceCheckpointer) Checkpoint(ctx context.Context, sessionID, sandboxID, messageID string) *types.SandboxCheckpoint {
 	if c == nil || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(messageID) == "" {
@@ -136,7 +154,8 @@ func (c *WorkspaceCheckpointer) Checkpoint(ctx context.Context, sessionID, sandb
 	}
 	cp := c.gitCheckpoint(ctx, sessionID, sandboxID, messageID)
 	d := c.workspace
-	if d == nil || !types.HasDirectWebPrincipal(ctx) || types.IsIMSandboxTurn(ctx) {
+	if d == nil || !types.HasDirectWebPrincipal(ctx) || types.IsIMSandboxTurn(ctx) ||
+		!isIsolatedWebWorkspaceLayout(ctx, c.runner, sessionID) {
 		return cp
 	}
 	ctx = WithSessionWorkspaceShares(types.WithSessionID(ctx, sessionID), d.shares)

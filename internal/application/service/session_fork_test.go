@@ -1599,8 +1599,21 @@ func TestSessionForkCopiesGitCheckpointOnly(t *testing.T) {
 // store still lets the test inspect the checkpoint metadata on the copies.
 type workspaceForkStore struct {
 	*fakeSessionStore
-	db          *gorm.DB
-	afterCreate func()
+	db               *gorm.DB
+	afterCreate      func()
+	bootstrapFailure string
+}
+
+func (s *workspaceForkStore) GetByID(ctx context.Context, tenant uint64, id string) (*types.Session, error) {
+	if s.created == nil || s.created.ID != id {
+		return s.fakeSessionStore.GetByID(ctx, tenant, id)
+	}
+	if s.bootstrapFailure == "unknown" {
+		return nil, context.DeadlineExceeded
+	}
+	var session types.Session
+	err := s.db.WithContext(ctx).First(&session, "id=? AND tenant_id=?", id, tenant).Error
+	return &session, err
 }
 
 func (s *workspaceForkStore) CreateForked(ctx context.Context, session *types.Session, messages []*types.Message) error {
@@ -1622,11 +1635,18 @@ func (s *workspaceForkStore) CreateForked(ctx context.Context, session *types.Se
 }
 
 func (s *workspaceForkStore) UpdateForkBootstrap(ctx context.Context, sid string, bootstrap *types.ForkBootstrap) error {
-	return s.db.WithContext(ctx).Model(&types.Session{}).Where("id=?", sid).UpdateColumn("fork_bootstrap", bootstrap).Error
+	if s.bootstrapFailure == "missing" || s.bootstrapFailure == "unknown" {
+		return context.DeadlineExceeded
+	}
+	err := s.db.WithContext(ctx).Model(&types.Session{}).Where("id=?", sid).UpdateColumn("fork_bootstrap", bootstrap).Error
+	if err == nil && s.bootstrapFailure == "landed" {
+		return context.DeadlineExceeded
+	}
+	return err
 }
 
 func TestSessionForkPersistentWorkspace(t *testing.T) {
-	for _, mode := range []string{"live", "zero", "empty", "unwired", "retired", "mismatch", "no-principal", "child-denied", "checkpoint-failed", "revoked"} {
+	for _, mode := range []string{"live", "zero", "empty", "unwired", "retired", "mismatch", "no-principal", "child-denied", "checkpoint-failed", "revoked", "landed", "missing", "unknown"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, agents, m, w := webToolsFixture(t)
 			db := agents.db
@@ -1657,6 +1677,8 @@ func TestSessionForkPersistentWorkspace(t *testing.T) {
 				svc.WithWorkspace(db, agents.fileService, nil, nil)
 			}
 			switch mode {
+			case "landed", "missing", "unknown":
+				store.bootstrapFailure = mode
 			case "zero", "empty":
 				port.bound, port.boundID = false, ""
 				cp.SandboxID, cp.CommitSHA = "", ""
@@ -1692,6 +1714,31 @@ func TestSessionForkPersistentWorkspace(t *testing.T) {
 			require.Equal(t, cp.BackgroundActive, childCP.BackgroundActive)
 			require.True(t, cp.CommittedAt.Equal(childCP.CommittedAt))
 			require.Zero(t, m.starts)
+			if store.bootstrapFailure != "" {
+				require.Equal(t, store.created.ID, got.SessionID)
+				require.NotEmpty(t, childCP.WorkspaceRevision)
+				require.Equal(t, mode != "landed", got.Degraded)
+				if mode == "landed" {
+					require.Empty(t, got.Reason)
+					require.NotNil(t, child.ForkBootstrap)
+					require.Equal(t, "snapshot", child.ForkBootstrap.SnapshotID)
+					require.Equal(t, child.ForkBootstrap, store.created.ForkBootstrap)
+				} else {
+					require.Equal(t, ForkDegradeSnapshotUnsupported, got.Reason)
+					require.Nil(t, child.ForkBootstrap)
+				}
+				if mode == "missing" {
+					require.Equal(t, []string{"snapshot"}, port.deleted)
+				} else {
+					require.Empty(t, port.deleted)
+				}
+				if mode == "unknown" {
+					require.Len(t, store.leases, 1)
+				} else {
+					require.Empty(t, store.leases)
+				}
+				return
+			}
 			if mode != "live" && mode != "zero" && mode != "empty" {
 				require.True(t, got.Degraded)
 				require.Equal(t, ForkDegradeSnapshotUnsupported, got.Reason)

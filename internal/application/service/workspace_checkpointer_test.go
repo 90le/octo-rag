@@ -237,3 +237,17 @@ func TestWorkspaceCheckpointerExcludesScopeEvenIfPreviouslyTracked(t *testing.T)
 	require.NotContains(t, out, webScopeFile)
 	require.FileExists(t, filepath.Join(root, webScopeFile))
 }
+
+func TestWorkspaceCheckpointerSharedGitFailure(t *testing.T) {
+	ctx, s, _, _ := webToolsFixture(t)
+	layout, err := sandbox.UserWorkspaceLayout("0f8fad5b-d9cb-469f-a165-70867728950e")
+	require.NoError(t, err)
+	runner := &layoutRunner{layout: layout, exitCode: 3}
+	cp := NewWorkspaceCheckpointer(runner).WithWorkspace(s.db, s.fileService, nil, nil).Checkpoint(ctx, webSID, "sbx-1", "a")
+	require.Len(t, runner.cmds, 1)
+	require.Nil(t, cp)
+	layout = sandbox.RemoteWorkspaceLayout()
+	layout.Origin = sandbox.WorkspaceOriginHost
+	runner.layout = layout
+	require.Nil(t, NewWorkspaceCheckpointer(runner).WithWorkspace(s.db, s.fileService, nil, nil).Checkpoint(ctx, webSID, "", "a"))
+}

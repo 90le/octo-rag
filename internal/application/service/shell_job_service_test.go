@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"strconv"
 	"testing"
 	"time"
 
@@ -1028,7 +1029,7 @@ func redisNewClient(mr *miniredis.Miniredis) *redis.Client {
 }
 
 func TestShellJobWorkspacePublication(t *testing.T) {
-	for _, mode := range []string{"wait", "sweep", "conflict", "replica"} {
+	for _, mode := range []string{"wait", "sweep", "conflict", "replica", "timeout"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, _, mgr, w := webToolsFixture(t)
 			svc, reader, index, bg := newRemoteServiceFixture(t)
@@ -1055,7 +1056,7 @@ func TestShellJobWorkspacePublication(t *testing.T) {
 				require.Len(t, results, 1)
 				return results[0]
 			}
-			if mode == "replica" {
+			if mode == "replica" || mode == "timeout" {
 				peer := newRemoteServiceFixtureWithKeeper(t, bg, index, svc.keeper)
 				peer.remoteRead = reader.batchRead
 				peer.boundSandbox = svc.boundSandbox
@@ -1064,6 +1065,34 @@ func TestShellJobWorkspacePublication(t *testing.T) {
 				pending, e := bg.Inbox.Pending(ctx, ref)
 				require.NoError(t, e)
 				require.Empty(t, pending)
+				if mode == "timeout" {
+					v, ok := svc.workspaceSync.Load(pendingSkillCapture{ref, id})
+					require.True(t, ok)
+					hook := v.(*workspaceJobHook)
+					run := hook.run
+					var states []string
+					hook.run = func(call context.Context, state string) error {
+						states = append(states, state)
+						return run(call, state)
+					}
+					require.NoError(t, index.RecordOutcome(ctx, ref, "workspace-since:"+id, strconv.FormatInt(time.Now().Add(-2*workspaceSyncHandoffTimeout).Unix(), 10)))
+					peer.finishTerminal(ctx, ref, entry, snap)
+					svc.settleCapturedOutcomes(ctx)
+					require.Equal(t, []string{interfaces.WorkStateLost}, states)
+					outcome, found, e := index.Outcome(ctx, ref, "workspace:"+id)
+					require.NoError(t, e)
+					require.True(t, found)
+					require.Equal(t, "failed", outcome)
+					require.Equal(t, interfaces.WorkStateFailed, status().State)
+					head, e := w.ws.manifest(ctx, w.ws.scope, "")
+					require.NoError(t, e)
+					require.Nil(t, head)
+					notices, e := bg.Inbox.Pending(ctx, ref)
+					require.NoError(t, e)
+					require.Len(t, notices, 1)
+					require.Contains(t, notices[0].Text, workspaceSyncFailure)
+					return
+				}
 				svc.settleCapturedOutcomes(ctx)
 				peer.finishTerminal(ctx, ref, entry, snap)
 				out, e := peer.Status(ctx, ref, []string{id}, interfaces.StatusOptions{Detailed: true})

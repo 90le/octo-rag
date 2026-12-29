@@ -152,7 +152,7 @@ func (d webWorkspaceDeps) tools(ctx context.Context, sid string, mgr sandbox.Man
 			return w
 		}
 		w.layout = layout.Normalized()
-		if w.layout.Root != sandbox.SessionWorkspaceRoot {
+		if !isolatedWebLayout(w.layout) {
 			return nil
 		}
 	}
@@ -553,7 +553,7 @@ func (w *webWorkspaceTools) join(ctx context.Context, l *webLiveSession, hydrate
 		}
 		if !hydrate {
 			l.lookup = make(map[string]string)
-			if err := w.scan(ctx, func(rel string, data []byte) error { l.lookup[rel] = workspaceDigest(data); return nil }); err != nil {
+			if err := w.scan(ctx, head, nil, func(rel string, data []byte) error { l.lookup[rel] = workspaceDigest(data); return nil }); err != nil {
 				return err
 			}
 		}
@@ -890,7 +890,7 @@ type boundedWebReader interface {
 	ReadSessionFileBounded(context.Context, string, string, int64) ([]byte, error)
 }
 
-func (w *webWorkspaceTools) scan(ctx context.Context, visit func(string, []byte) error) error {
+func (w *webWorkspaceTools) scan(ctx context.Context, base *WorkspaceManifest, aliases map[string]string, visit func(string, []byte) error) error {
 	entries, err := w.SessionFileStore.ListSessionFiles(ctx, w.sid, sandbox.SessionWorkspaceRoot)
 	if err != nil {
 		return err
@@ -927,11 +927,19 @@ func (w *webWorkspaceTools) scan(ctx context.Context, visit func(string, []byte)
 			return ErrWorkspaceConflict
 		}
 		digest := workspaceDigest(data)
+		if aliases != nil && entry.Path == sandbox.SessionWorkspaceRoot+"/project/"+rel {
+			aliases[rel] = digest
+		}
 		if prior, ok := seen[rel]; ok {
-			if prior != digest {
+			original, _ := projectFile(base, rel)
+			if prior == digest || digest == original.SHA256 {
+				continue
+			}
+			if prior != original.SHA256 {
 				return sandbox.ErrSandboxFileConflict
 			}
-			continue
+			// The first visit was the unchanged baseline. Replace its lookup
+			// digest or stage the changed copy, independent of listing order.
 		}
 		seen[rel] = digest
 		if err := visit(rel, data); err != nil {
@@ -975,7 +983,8 @@ func (w *webWorkspaceTools) syncBack(ctx context.Context, l *webLiveSession, lea
 	if head != nil {
 		candidate.Files = append(candidate.Files, head.Files...)
 	}
-	err = w.scan(ctx, func(rel string, data []byte) error {
+	aliases := make(map[string]string)
+	err = w.scan(ctx, l.base, aliases, func(rel string, data []byte) error {
 		size := int64(len(data))
 		digest := workspaceDigest(data)
 		base, _ := projectFile(l.base, rel)
@@ -1048,14 +1057,57 @@ func (w *webWorkspaceTools) syncBack(ctx context.Context, l *webLiveSession, lea
 	}
 	saved, err := turn.SaveWithSourceDeps(ctx, edits)
 	if err == nil {
+		// A connected PTY will keep this baseline instead of hydrating on
+		// its next close. Align the canonical path before removing an alias,
+		// or the unchanged canonical copy could be published as a new edit.
+		if l.active > 0 && len(aliases) > 0 {
+			if err := w.hydrate(ctx, saved, l); err != nil {
+				return err
+			}
+		}
 		l.base = saved
 		for _, edit := range edits {
+			if w.shell != nil && aliases[edit.Path] == edit.SHA256 {
+				w.removeCommittedAlias(ctx, edit.Path, edit.SHA256)
+			}
 			if l.lookup != nil {
 				l.lookup[edit.Path] = edit.SHA256
 			}
 		}
 	}
 	return err
+}
+
+// Only remove the exact legacy copy just committed. A PTY may have edited
+// or replaced the file or any parent directory during publication.
+const webUnlinkAliasProgram = `import base64,fcntl,hashlib,os,stat,sys
+parts=base64.b64decode(sys.argv[1]).decode().split("/")
+if any(p in ("",".","..") for p in parts): sys.exit(1)
+flags=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW
+parent=os.open("/workspace",flags)
+for part in ["project"]+parts[:-1]:
+ parent=os.open(part,flags,dir_fd=parent)
+fcntl.flock(parent,fcntl.LOCK_EX|fcntl.LOCK_NB)
+name=parts[-1]
+fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=parent)
+before=os.fstat(fd)
+if not stat.S_ISREG(before.st_mode) or before.st_size>32<<20: sys.exit(1)
+with os.fdopen(fd,"rb") as src:
+ if hashlib.sha256(src.read((32<<20)+1)).hexdigest()!=sys.argv[2]: sys.exit(1)
+ current=os.stat(name,dir_fd=parent,follow_symlinks=False)
+ if os.path.samestat(before,current) and before.st_ctime_ns==current.st_ctime_ns:
+  os.unlink(name,dir_fd=parent)`
+
+func (w *webWorkspaceTools) removeCommittedAlias(ctx context.Context, rel, digest string) {
+	name := base64.StdEncoding.EncodeToString([]byte(rel))
+	cmd := fmt.Sprintf(`for p in /usr/local/bin/python3 /usr/bin/python3; do
+ [ -x "$p" ] && exec "$p" -I -B -S -c '%s' %s %s
+done
+exit 127`, webUnlinkAliasProgram, name, digest)
+	result, err := w.shell.ExecShellCommand(ctx, w.sid, cmd, sandbox.SessionWorkspaceRoot, 5*time.Second, nil)
+	if err != nil || result == nil || result.ExitCode != 0 {
+		logger.Warnf(ctx, "[workspace] committed legacy copy could not be removed")
+	}
 }
 
 func (w *webWorkspaceTools) requireRunning(ctx context.Context) error {
@@ -1181,6 +1233,10 @@ func (w *webWorkspaceTools) beginLocked(ctx context.Context, l *webLiveSession) 
 	if w.ws == nil {
 		return ErrWorkspaceUnavailable
 	}
+	// Match the shared lease limit even with a process-local registry.
+	if l.syncRefs > 0 || l.aborted {
+		return ErrWorkspaceConflict
+	}
 	if l.active == 0 && l.unsaved {
 		if !w.clearLostUnsaved(ctx, l) {
 			if err := w.requireRunning(ctx); err != nil {
@@ -1210,7 +1266,7 @@ func (w *webWorkspaceTools) beginLocked(ctx context.Context, l *webLiveSession) 
 	}
 	// Resolve before inspecting the tree or registering sync activity.
 	// The provider may recover an orphan, or spend the turn's one rebuild.
-	if l.active == 0 && l.syncRefs == 0 && !l.unsaved && w.shell != nil {
+	if l.active == 0 && !l.unsaved && w.shell != nil {
 		if _, err := w.ws.manifest(ctx, w.ws.scope, ""); err != nil {
 			return err
 		}
@@ -1225,11 +1281,9 @@ func (w *webWorkspaceTools) beginLocked(ctx context.Context, l *webLiveSession) 
 	if _, err := w.recycleBeforeLease(ctx, l); err != nil {
 		return err
 	}
-	// The first local operation acquires the shared lease. Concurrent local
-	// calls share it until the last sync-back has completed.
 	var lease *terminalPresence
 	var err error
-	if l.syncRefs == 0 && w.activity != nil {
+	if w.activity != nil {
 		lease, err = w.registerPresence(ctx, interfaces.ActivityKindSandboxWorkspaceSync, "sync_", 1)
 		if errors.Is(err, interfaces.ErrActivityLimit) {
 			return ErrWorkspaceConflict
@@ -1246,12 +1300,10 @@ func (w *webWorkspaceTools) beginLocked(ctx context.Context, l *webLiveSession) 
 		}
 	}
 	if err == nil {
-		current := l.syncLease
 		if lease != nil {
-			current = lease
 			go lease.maintain(context.WithoutCancel(ctx), nil)
 		}
-		call, stop := current.guard(ctx)
+		call, stop := lease.guard(ctx)
 		err = w.join(call, l, true)
 		stop()
 	}
@@ -1275,10 +1327,8 @@ func (w *webWorkspaceTools) finish(ctx context.Context, err error) error {
 
 func (w *webWorkspaceTools) finishSyncLocked(ctx context.Context, l *webLiveSession, err error) error {
 	l.syncRefs--
-	var lease *terminalPresence
-	if l.syncRefs == 0 {
-		lease, l.syncLease = l.syncLease, nil
-	}
+	lease := l.syncLease
+	l.syncLease = nil
 	return w.finishHolderLocked(ctx, l, err, lease)
 }
 
@@ -1291,7 +1341,7 @@ func (w *webWorkspaceTools) finishTerminal(ctx context.Context, denied error, le
 func (w *webWorkspaceTools) finishLocked(ctx context.Context, l *webLiveSession, denied error, lease *terminalPresence) error {
 	// Only a closing PTY defers to a remote shell. A shell finishing its
 	// own job can still have a live "shell" registration until publication.
-	if l.syncRefs == 0 && lease != nil && w.activity != nil && denied == nil {
+	if l.syncRefs == 0 && lease != nil && w.activity != nil && denied == nil && !l.aborted {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
 		items, err := w.activity.List(cleanup, w.sessionRef())
@@ -1323,21 +1373,18 @@ func (w *webWorkspaceTools) finishHolderLocked(ctx context.Context, l *webLiveSe
 		denied = ErrWorkspaceConflict
 		reported = errors.Join(reported, ErrWorkspaceConflict)
 	}
-	// A peer may have staged incomplete files. The last shell holder owns
-	// publication, even if one or more PTYs stay connected.
-	if l.syncRefs > 0 {
-		if denied != nil && !errors.Is(denied, ErrTerminalAuthDenied) {
-			l.aborted = true
-		}
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer cancel()
-		return errors.Join(reported, lease.release(cleanup))
+	// Any remaining holder, including a PTY, can still see partial output.
+	// Require an explicit recovery after the last holder disconnects.
+	if l.active > 0 && denied != nil && !errors.Is(denied, ErrTerminalAuthDenied) {
+		l.aborted = true
 	}
 	if l.aborted && denied == nil {
 		denied, reported = ErrWorkspaceConflict, ErrWorkspaceConflict
 	}
-	if l.active == 0 {
-		l.aborted = false
+	if l.syncRefs > 0 {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		return errors.Join(reported, lease.release(cleanup))
 	}
 	var syncErr error
 	if denied == nil {
@@ -1352,6 +1399,9 @@ func (w *webWorkspaceTools) finishHolderLocked(ctx context.Context, l *webLiveSe
 	// Ownership controls reclamation only. A chat-created tree needs the
 	// same recovery protection on storage failures and uncertain authority.
 	l.unsaved = syncErr != nil || (denied != nil && !errors.Is(denied, ErrTerminalAuthDenied))
+	if l.active == 0 {
+		defer func() { l.aborted = false }()
+	}
 	// Hand off the lease without a gap. Registry cleanup must outlive
 	// cancellation of a tool or the closing request.
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)

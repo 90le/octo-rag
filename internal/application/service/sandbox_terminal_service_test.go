@@ -790,3 +790,36 @@ func TestSandboxTerminalCrossReplicaPublication(t *testing.T) {
 		})
 	}
 }
+
+func TestSandboxTerminalAbortedPeerKeepsRecovery(t *testing.T) {
+	ctx, s, m, w := webToolsFixture(t)
+	w.activity = background.NewMemoryActivityRegistry(nil)
+	svc := NewSandboxTerminalService(s.sandboxPinner, m, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil, w.activity)
+	term, err := svc.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{})
+	require.NoError(t, err)
+	w.shell = workspaceShellFunc(func(context.Context, string) (*sandbox.ExecuteResult, error) {
+		m.files["/workspace/partial.tmp"] = "half"
+		return &sandbox.ExecuteResult{Killed: true, ExitCode: 137}, nil
+	})
+	_, err = w.ExecShellCommand(ctx, webSID, "run", "", time.Minute, nil)
+	require.NoError(t, err)
+	check := func(active int) {
+		l := lockWebSession(webSID)
+		defer l.release(webSID)
+		require.Equal(t, active, l.active)
+		require.Equal(t, active > 0, l.aborted)
+		require.True(t, l.unsaved)
+	}
+	check(1)
+	require.NoError(t, term.Session.Close())
+	require.ErrorIs(t, term.OnClose(ctx), ErrWorkspaceConflict)
+	check(0)
+	head, err := w.ws.manifest(ctx, w.ws.scope, "")
+	require.NoError(t, err)
+	require.Nil(t, head)
+	items, err := w.activity.List(ctx, w.sessionRef())
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Equal(t, interfaces.ActivityKindSandboxTerminalRecovery, items[0].Kind)
+	require.Zero(t, m.stops)
+}

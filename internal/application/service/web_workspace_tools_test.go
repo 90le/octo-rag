@@ -763,9 +763,7 @@ func TestWebWorkspaceSyncLeaseNestedAndRecovery(t *testing.T) {
 		active()
 		other := &webLiveSession{}
 		require.ErrorIs(t, w.beginLocked(ctx, other), ErrWorkspaceConflict)
-		require.NoError(t, w.begin(ctx))
-		active()
-		require.NoError(t, w.finish(ctx, nil))
+		require.ErrorIs(t, w.begin(ctx), ErrWorkspaceConflict)
 		active()
 		m.files[file] = "shell"
 		require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("chat")))
@@ -848,8 +846,10 @@ func TestWebWorkspaceResolveBeforeLease(t *testing.T) {
 }
 
 func TestWebWorkspaceHydrationCreateRace(t *testing.T) {
-	ctx, _, m, w := webToolsFixture(t)
-	require.NoError(t, w.begin(ctx))
+	ctx, s, m, w := webToolsFixture(t)
+	svc := NewSandboxTerminalService(s.sandboxPinner, m, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil)
+	term, err := svc.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{})
+	require.NoError(t, err)
 	const file = "/workspace/new.txt"
 	require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("chat")))
 	m.beforeWrite = func(name, expected string) {
@@ -857,10 +857,11 @@ func TestWebWorkspaceHydrationCreateRace(t *testing.T) {
 		require.Equal(t, sandbox.AtomicCreateOnly, expected)
 		m.files[file] = "concurrent"
 	}
-	_, err := w.ExecShellCommand(ctx, webSID, "inspect", "", time.Minute, nil)
+	_, err = w.ExecShellCommand(ctx, webSID, "inspect", "", time.Minute, nil)
 	require.ErrorIs(t, err, sandbox.ErrSandboxFileConflict)
 	require.Equal(t, "concurrent", m.files[file])
-	require.ErrorIs(t, w.finish(ctx, nil), sandbox.ErrSandboxFileConflict)
+	require.NoError(t, term.Session.Close())
+	require.ErrorIs(t, term.OnClose(ctx), sandbox.ErrSandboxFileConflict)
 }
 
 func TestWebWorkspaceReplaceLargeOldFile(t *testing.T) {
@@ -974,22 +975,19 @@ func TestWebWorkspaceLastShellPublishes(t *testing.T) {
 			w.activity = background.NewMemoryActivityRegistry(nil)
 			require.NoError(t, w.begin(ctx))
 			m.files["/workspace/partial.tmp"] = "half"
-			require.NoError(t, w.begin(ctx))
-			if abort {
-				require.ErrorIs(t, w.finish(ctx, context.Canceled), context.Canceled)
-			} else {
-				require.NoError(t, w.finish(ctx, nil))
-			}
+			require.ErrorIs(t, w.begin(ctx), ErrWorkspaceConflict)
+			submit := webJobSubmitter{&webBackgroundTest{mgr: m}, w}
+			_, err := submit.SubmitShellJob(ctx, w.sessionRef(), tools.ShellJobSubmitRequest{})
+			require.ErrorIs(t, err, ErrWorkspaceConflict)
 			head, err := w.ws.manifest(ctx, w.ws.scope, "")
 			require.NoError(t, err)
 			require.Nil(t, head)
 			delete(m.files, "/workspace/partial.tmp")
 			m.files["/workspace/result.md"] = "done"
-			err = w.finish(ctx, nil)
 			if abort {
-				require.ErrorIs(t, err, ErrWorkspaceConflict)
+				require.ErrorIs(t, w.finish(ctx, context.Canceled), context.Canceled)
 			} else {
-				require.NoError(t, err)
+				require.NoError(t, w.finish(ctx, nil))
 			}
 			head, err = w.ws.manifest(ctx, w.ws.scope, "")
 			require.NoError(t, err)
@@ -1094,4 +1092,96 @@ func TestWebWorkspaceEligibilityBeforeResolve(t *testing.T) {
 			release()
 		})
 	}
+}
+
+func TestWebWorkspaceLegacyAliasAcrossShells(t *testing.T) {
+	ctx, _, m, w := webToolsFixture(t)
+	const canonical = "/workspace/a.md"
+	const alias = "/workspace/project/a.md"
+	cleanup := false
+	w.shell = workspaceShellFunc(func(_ context.Context, cmd string) (*sandbox.ExecuteResult, error) {
+		switch cmd {
+		case "true":
+		case "first":
+			m.files[alias] = "v1"
+		case "second":
+			require.Equal(t, "v1", m.files[canonical])
+			require.Equal(t, "v1", m.files[alias])
+			m.files[canonical] = "v2"
+		case "diverge":
+			m.files[canonical] = "v3"
+			m.files[alias] = "v4"
+		default:
+			require.Contains(t, cmd, webUnlinkAliasProgram)
+			require.Contains(t, cmd, digestOf("v1"))
+			cleanup = true
+			return &sandbox.ExecuteResult{ExitCode: 1}, nil // provider could not remove the alias
+		}
+		return &sandbox.ExecuteResult{}, nil
+	})
+	for _, cmd := range []string{"first", "second"} {
+		_, err := w.ExecShellCommand(ctx, webSID, cmd, "", time.Minute, nil)
+		require.NoError(t, err)
+	}
+	require.True(t, cleanup)
+	_, err := w.ExecShellCommand(ctx, webSID, "diverge", "", time.Minute, nil)
+	require.ErrorIs(t, err, sandbox.ErrSandboxFileConflict)
+	got, err := w.ReadSessionFile(ctx, webSID, canonical)
+	require.NoError(t, err)
+	require.Equal(t, "v2", string(got))
+}
+
+func TestWebWorkspaceUnlinkCommittedAlias(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sandbox cleanup requires POSIX directory descriptors")
+	}
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("sandbox interpreter unavailable")
+	}
+	root := t.TempDir()
+	dir := filepath.Join(root, "project")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	script := strings.Replace(webUnlinkAliasProgram, `"/workspace"`, fmt.Sprintf("%q", root), 1)
+	run := func(name, digest string) error {
+		return exec.CommandContext(t.Context(), python, "-I", "-B", "-S", "-c", script, base64.StdEncoding.EncodeToString([]byte(name)), digest).Run()
+	}
+	file := filepath.Join(dir, "a.md")
+	require.NoError(t, os.WriteFile(file, []byte("new"), 0o600))
+	require.Error(t, run("a.md", digestOf("old")))
+	require.NoError(t, os.Symlink(file, filepath.Join(dir, "alias")))
+	require.Error(t, run("alias", digestOf("new")))
+	require.NoError(t, os.Symlink(dir, filepath.Join(dir, "link")))
+	require.Error(t, run("link/a.md", digestOf("new")))
+	require.FileExists(t, file)
+	require.NoError(t, run("a.md", digestOf("new")))
+	require.NoFileExists(t, file)
+}
+
+func TestWebWorkspaceAliasEditWhileTerminalOpen(t *testing.T) {
+	ctx, s, m, w := webToolsFixture(t)
+	const canonical = "/workspace/a.md"
+	const alias = "/workspace/project/a.md"
+	require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, canonical, []byte("v1")))
+	svc := NewSandboxTerminalService(s.sandboxPinner, m, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil)
+	term, err := svc.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{})
+	require.NoError(t, err)
+	w.shell = workspaceShellFunc(func(_ context.Context, cmd string) (*sandbox.ExecuteResult, error) {
+		if cmd == "edit" {
+			m.files[alias] = "v2"
+		} else {
+			require.Contains(t, cmd, webUnlinkAliasProgram)
+			require.Equal(t, "v2", m.files[canonical])
+			delete(m.files, alias)
+		}
+		return &sandbox.ExecuteResult{}, nil
+	})
+	_, err = w.ExecShellCommand(ctx, webSID, "edit", "", time.Minute, nil)
+	require.NoError(t, err)
+	require.NotContains(t, m.files, alias)
+	require.NoError(t, term.Session.Close())
+	require.NoError(t, term.OnClose(ctx))
+	got, err := w.ReadSessionFile(ctx, webSID, canonical)
+	require.NoError(t, err)
+	require.Equal(t, "v2", string(got))
 }

@@ -232,7 +232,7 @@ func (s *ShellJobService) SubmitShellJob(ctx context.Context, ref interfaces.Ses
 		stop := context.AfterFunc(lockCtx, cancel)
 		defer stop()
 		defer cancel()
-		result, err = s.submitRemoteShellJob(submitCtx, ref, req)
+		result, err = s.submitRemoteShellJob(s.markSessionLocked(submitCtx, ref), ref, req)
 		return err
 	})
 	return result, err
@@ -1103,7 +1103,7 @@ func (s *ShellJobService) SweepOnce(ctx context.Context) error {
 			if err != nil || closed {
 				return err
 			}
-			return s.sweepSession(lockCtx, ref, entries)
+			return s.sweepSession(s.markSessionLocked(lockCtx, ref), ref, entries)
 		}); err != nil {
 			logger.Warnf(ctx, "[ShellJob] sweep session=%s: %v", ref.SessionID, err)
 		}
@@ -1405,7 +1405,7 @@ func (s *ShellJobService) OnDelete(ctx context.Context, ref interfaces.SessionRe
 		if err := s.index.DeleteSessionCursors(ctx, ref); err != nil {
 			return err
 		}
-		s.dropWorkspaceSession(ctx, ref)
+		s.dropWorkspaceSession(s.markSessionLocked(ctx, ref), ref)
 		s.skillCapture.dropSession(ref)
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -1992,7 +1992,46 @@ func (s *ShellJobService) HoldWorkspaceSync(_ context.Context, ref interfaces.Se
 	s.workspaceSync.LoadOrStore(pendingSkillCapture{ref, id}, &workspaceJobHook{run: run})
 }
 
+// Submit, sweep and deletion already hold the non-reentrant index lock.
+// Status and the submitting replica's late callbacks must acquire it too.
+type workspaceSessionLock struct {
+	index *ShellJobIndex
+	ref   interfaces.SessionRef
+}
+
+func (s *ShellJobService) markSessionLocked(ctx context.Context, ref interfaces.SessionRef) context.Context {
+	return context.WithValue(ctx, workspaceSessionLock{s.index, ref}, true)
+}
+
 func (s *ShellJobService) settleWorkspaceSync(ctx context.Context, ref interfaces.SessionRef, id, state string) error {
+	if s.index == nil || ctx.Value(workspaceSessionLock{s.index, ref}) == true {
+		return s.settleWorkspaceSyncLocked(ctx, ref, id, state)
+	}
+	// Ordinary shells without a workspace never need the publication lock.
+	if _, local := s.workspaceSync.Load(pendingSkillCapture{ref, id}); !local {
+		outcome, _, err := s.index.Outcome(ctx, ref, "workspace:"+id)
+		if err != nil {
+			return errWorkspaceSyncPending
+		}
+		if outcome == "failed" {
+			return errors.New("workspace sync failed")
+		}
+		if outcome != "pending" {
+			return nil
+		}
+	}
+	var result error
+	err := s.index.WithSessionLock(ctx, ref, func(call context.Context) error {
+		result = s.settleWorkspaceSyncLocked(call, ref, id, state)
+		return nil
+	})
+	if err != nil {
+		return errWorkspaceSyncPending
+	}
+	return result
+}
+
+func (s *ShellJobService) settleWorkspaceSyncLocked(ctx context.Context, ref interfaces.SessionRef, id, state string) error {
 	key := pendingSkillCapture{ref, id}
 	v, ok := s.workspaceSync.Load(key)
 	if !ok {
@@ -2009,7 +2048,9 @@ func (s *ShellJobService) settleWorkspaceSync(ctx context.Context, ref interface
 		case "pending":
 			if sinceRaw, hasSince, sinceErr := s.index.Outcome(ctx, ref, "workspace-since:"+id); sinceErr == nil && hasSince {
 				if ts, parseErr := strconv.ParseInt(sinceRaw, 10, 64); parseErr == nil && time.Since(time.Unix(ts, 0)) > workspaceSyncHandoffTimeout {
-					s.recordShellJobOutcome(ctx, ref, "workspace:"+id, "failed")
+					if err := s.index.RecordOutcome(ctx, ref, "workspace:"+id, "failed"); err != nil {
+						return errWorkspaceSyncPending
+					}
 					return errors.New("workspace sync failed: submitting replica unavailable")
 				}
 			} else if sinceErr == nil {
@@ -2024,13 +2065,29 @@ func (s *ShellJobService) settleWorkspaceSync(ctx context.Context, ref interface
 	}
 	hook := v.(*workspaceJobHook)
 	hook.once.Do(func() {
-		hook.err = hook.run(ctx, state)
+		var outcome string
+		var err error
 		if s.index != nil {
-			outcome := "saved"
-			if hook.err != nil {
-				outcome = "failed"
+			outcome, _, err = s.index.Outcome(ctx, ref, "workspace:"+id)
+		}
+		if err != nil || outcome == "failed" {
+			// The other replica may already have delivered a failure notice.
+			// Only release the local holder and protect its interrupted files.
+			hook.err = errors.Join(errors.New("workspace sync failed: already timed out"), err, hook.run(ctx, interfaces.WorkStateLost))
+		} else {
+			hook.err = hook.run(ctx, state)
+			if s.index != nil && outcome == "pending" {
+				final := "saved"
+				if hook.err != nil {
+					final = "failed"
+				}
+				current, _, readErr := s.index.Outcome(ctx, ref, "workspace:"+id)
+				if readErr != nil || current != "pending" {
+					hook.err = errors.Join(hook.err, errors.New("workspace sync failed: pending outcome lost"), readErr)
+				} else if writeErr := s.index.RecordOutcome(ctx, ref, "workspace:"+id, final); writeErr != nil {
+					hook.err = errors.Join(hook.err, writeErr)
+				}
 			}
-			s.recordShellJobOutcome(ctx, ref, "workspace:"+id, outcome)
 		}
 		hook.run = nil
 		hook.done.Store(true)

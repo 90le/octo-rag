@@ -561,7 +561,8 @@ func (s *SessionRewindService) restorePersistent(ctx context.Context, ws *Sessio
 func (s *SessionRewindService) resetWorkspaceIfPossible(
 	ctx context.Context, sessionID string, history []*types.Message, sources ...*types.Session,
 ) (bool, RewindSkipReason, error) {
-	if s.workspace != nil && s.workspace.db != nil && types.HasDirectWebPrincipal(ctx) && !types.IsIMSandboxTurn(ctx) {
+	if s.workspace != nil && s.workspace.db != nil && types.HasDirectWebPrincipal(ctx) && !types.IsIMSandboxTurn(ctx) &&
+		isIsolatedWebWorkspaceLayout(ctx, s.sandbox, sessionID) {
 		var source *types.Session
 		if len(sources) > 0 && sources[0] != nil {
 			source = sources[0]

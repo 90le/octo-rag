@@ -380,18 +380,11 @@ func (s *SessionForkService) Fork(
 			err = s.stampForkCheckpoint(workCtx, latestForkAssistant(copied), scope, manifest, tree.pin)
 		}
 		if err == nil && bootstrap != nil {
-			updater, ok := s.sessions.(interface {
-				UpdateForkBootstrap(context.Context, string, *types.ForkBootstrap) error
-			})
-			if !ok {
-				return nil, errors.New("session fork: cannot publish bootstrap")
+			if !s.publishForkBootstrap(workCtx, newSession, bootstrap, createdSnapshot) {
+				reason = ForkDegradeSnapshotUnsupported
 			}
-			if err := updater.UpdateForkBootstrap(workCtx, newSession.ID, bootstrap); err != nil {
-				// An uncertain DB write might reference the snapshot. Keep its
-				// lease so the reaper can check before deleting it.
-				return nil, fmt.Errorf("session fork: publish bootstrap: %w", err)
-			}
-			newSession.ForkBootstrap = bootstrap
+			// Publication reconciles the lease, including uncertain writes.
+			createdSnapshot = false
 		}
 		if err != nil {
 			logger.Warnf(workCtx, "[SessionFork] persistent copy failed: %v", err)
@@ -417,6 +410,45 @@ func (s *SessionForkService) Fork(
 		Degraded:  reason != "",
 		Reason:    reason,
 	}, nil
+}
+
+// The session and its workspace are already durable. A lost acknowledgement
+// must not cause the client to retry the fork or us to delete a live snapshot.
+func (s *SessionForkService) publishForkBootstrap(ctx context.Context, child *types.Session, bootstrap *types.ForkBootstrap, created bool) bool {
+	updater, ok := s.sessions.(interface {
+		UpdateForkBootstrap(context.Context, string, *types.ForkBootstrap) error
+	})
+	var err error
+	if ok {
+		err = updater.UpdateForkBootstrap(ctx, child.ID, bootstrap)
+	} else {
+		err = errors.New("session fork: cannot publish bootstrap")
+	}
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if err != nil {
+		logger.Warnf(ctx, "[SessionFork] checking bootstrap after publication failed: %v", err)
+		current, readErr := s.sessions.GetByID(cleanup, child.TenantID, child.ID)
+		if readErr != nil || current == nil {
+			// Keep the lease until the reaper can verify ownership.
+			return false
+		}
+		if current.ForkBootstrap == nil {
+			if created {
+				_ = s.abandonCreatedSnapshot(cleanup, child.ParentSessionID, bootstrap.SnapshotID)
+			}
+			return false
+		}
+		if current.ForkBootstrap.SnapshotID != bootstrap.SnapshotID {
+			return false
+		}
+		bootstrap = current.ForkBootstrap
+	}
+	child.ForkBootstrap = bootstrap
+	if created {
+		s.clearSnapshotLease(cleanup, bootstrap.SnapshotID)
+	}
+	return true
 }
 
 // stampForkCheckpoint replaces only the fork point's workspace metadata.
