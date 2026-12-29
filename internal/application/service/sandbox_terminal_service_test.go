@@ -278,19 +278,25 @@ func TestSandboxTerminalRegistryLookupFailure(t *testing.T) {
 	svc := NewSandboxTerminalService(s.sandboxPinner, m, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil, registry)
 	term, err := svc.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{})
 	require.NoError(t, err)
+	m.files["/workspace/notes.md"] = "retain"
 	registry.unavailable.Store(true)
 	require.NoError(t, term.Session.Close())
-	require.NoError(t, term.OnClose(ctx))
+	require.ErrorIs(t, term.OnClose(ctx), context.DeadlineExceeded)
 	l := lockWebSession(webSID)
-	retained := m.running && m.stops == 0
+	retained := m.running && m.stops == 0 && l.unsaved
 	l.release(webSID)
 	require.True(t, retained)
 	registry.unavailable.Store(false)
-	require.Eventually(t, func() bool {
-		l := lockWebSession(webSID)
-		defer l.release(webSID)
-		return m.stops == 1
-	}, 6*time.Second, 100*time.Millisecond)
+	ref := interfaces.SessionRef{SessionID: webSID, TenantID: 7}
+	live, err := registry.List(ctx, ref)
+	require.NoError(t, err)
+	require.Len(t, live, 1)
+	require.Equal(t, interfaces.ActivityKindSandboxTerminalRecovery, live[0].Kind)
+	again, err := svc.OpenSessionTerminal(ctx, webSID, sandbox.RemoteTerminalOptions{})
+	require.NoError(t, err)
+	require.NoError(t, again.Session.Close())
+	require.NoError(t, again.OnClose(ctx))
+	require.Equal(t, 1, m.stops)
 }
 
 func TestSandboxTerminalChatOwnedConflict(t *testing.T) {
@@ -744,5 +750,43 @@ func TestSandboxTerminalRecycledBindingOwned(t *testing.T) {
 		require.NoError(t, ctx.Err())
 		require.Equal(t, 2, m.stops)
 		require.False(t, m.running)
+	}
+}
+
+func TestSandboxTerminalCrossReplicaPublication(t *testing.T) {
+	for _, kind := range []string{"shell", interfaces.ActivityKindSandboxWorkspaceSync} {
+		t.Run(kind, func(t *testing.T) {
+			ctx, s, m, w := webToolsFixture(t)
+			registry := background.NewMemoryActivityRegistry(nil)
+			w.activity = registry
+			replica := &webLiveSession{}
+			require.NoError(t, w.beginLocked(ctx, replica))
+			if kind == "shell" {
+				require.NoError(t, registry.Add(ctx, w.sessionRef(), interfaces.BackgroundActivity{ID: "job", Kind: "shell"}, time.Minute, 0))
+				require.NoError(t, replica.syncLease.release(ctx))
+				replica.syncLease = nil
+			}
+			svc := NewSandboxTerminalService(s.sandboxPinner, m, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil, registry)
+			term, err := svc.OpenSessionTerminal(ctx, webSID, sandbox.RemoteTerminalOptions{})
+			require.NoError(t, err)
+			m.files["/workspace/part.txt"] = "partial"
+			require.NoError(t, term.Session.Close())
+			require.NoError(t, term.OnClose(ctx))
+			head, err := w.ws.manifest(ctx, w.ws.scope, "")
+			require.NoError(t, err)
+			require.Nil(t, head)
+			live, err := registry.List(ctx, w.sessionRef())
+			require.NoError(t, err)
+			require.Len(t, live, 1)
+			require.Equal(t, kind, live[0].Kind)
+			require.Zero(t, m.stops)
+			delete(m.files, "/workspace/part.txt")
+			m.files["/workspace/final.txt"] = "done"
+			require.NoError(t, w.finishSyncLocked(ctx, replica, nil))
+			head, err = w.ws.manifest(ctx, w.ws.scope, "")
+			require.NoError(t, err)
+			require.Len(t, head.Files, 1)
+			require.Equal(t, "final.txt", head.Files[0].Path)
+		})
 	}
 }

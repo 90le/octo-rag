@@ -97,6 +97,10 @@ func (s *sessionService) recycleForeignWebScope(ctx context.Context, req *types.
 		!types.SessionAllowsWebSandbox(req.Session) {
 		return nil
 	}
+	deps := agents.webWorkspaceDeps()
+	if !deps.enabledForTenant(webOwnerContext(ctx), webOwner(ctx)) {
+		return nil
+	}
 	ctx = types.WithSessionID(ctx, sid)
 	pin, err := sandboxConfigForExistingSandbox(ctx, s.sandboxPinner, sid)
 	if err != nil || pin.IsZero() || pin.ConfigID != configID {
@@ -108,7 +112,7 @@ func (s *sessionService) recycleForeignWebScope(ctx context.Context, req *types.
 		return err
 	}
 	ctx = withWebWorkspaceTurn(ctx, webTurnIdentity{SessionID: sid, AgentID: req.CustomAgent.ID, Pin: pin})
-	w := agents.webWorkspaceDeps().tools(ctx, sid, mgr)
+	w := deps.tools(ctx, sid, mgr)
 	if w == nil || w.ws == nil {
 		return nil
 	}

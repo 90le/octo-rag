@@ -965,7 +965,7 @@ type forkWorkspaceTree struct {
 }
 
 func (d *webWorkspaceDeps) readForkTree(ctx context.Context, source *types.Session, cp *types.SandboxCheckpoint) (*forkWorkspaceTree, error) {
-	if d == nil || d.db == nil || !types.HasDirectWebPrincipal(ctx) || types.IsIMSandboxTurn(ctx) || cp.WorkspaceEmpty || !workspaceID(cp.WorkspaceRevision) {
+	if d == nil || d.db == nil || !types.HasDirectWebPrincipal(ctx) || types.IsIMSandboxTurn(ctx) || cp == nil || (cp.WorkspaceEmpty && cp.WorkspaceRevision != "") || (!cp.WorkspaceEmpty && !workspaceID(cp.WorkspaceRevision)) {
 		return nil, ErrWorkspaceUnavailable
 	}
 	ctx = WithSessionWorkspaceShares(types.WithSessionID(ctx, source.ID), d.shares)
@@ -978,6 +978,11 @@ func (d *webWorkspaceDeps) readForkTree(ctx context.Context, source *types.Sessi
 	if err != nil || scope.Channel != "web" || scope.TenantID != source.TenantID || scope.Subject != source.UserID ||
 		(cp.WorkspaceScopeKey != "" && cp.WorkspaceScopeKey != workspaceScopeDigest(scope)) {
 		return nil, ErrWorkspaceUnavailable
+	}
+	if cp.WorkspaceEmpty {
+		// The checkpoint describes an empty tree even if the source has
+		// acquired files since. Do not substitute its current head.
+		return &forkWorkspaceTree{source: ws, pin: turn.Pin}, nil
 	}
 	snapshot, err := ws.manifest(ctx, scope, cp.WorkspaceRevision)
 	if err != nil || snapshot == nil || len(snapshot.Files) == 0 || validateProjectCapacity(snapshot.Files) != nil {
@@ -994,18 +999,26 @@ func (d *webWorkspaceDeps) readForkTree(ctx context.Context, source *types.Sessi
 	return tree, nil
 }
 
-func (d *webWorkspaceDeps) commitForkTree(ctx context.Context, child *types.Session, tree *forkWorkspaceTree) error {
+func (d *webWorkspaceDeps) commitForkTree(ctx context.Context, child *types.Session, tree *forkWorkspaceTree) (*WorkspaceManifest, WorkspaceScope, error) {
 	ctx = WithSessionWorkspaceShares(ctx, d.shares)
 	parent := tree.source.scope
 	// Creation and snapshotting can outlive the original read authorization.
 	src := withWebWorkspaceTurn(types.WithSessionID(ctx, parent.SessionID), webTurnIdentity{SessionID: parent.SessionID, AgentID: parent.AgentID, Pin: tree.pin})
-	if _, err := tree.source.manifest(src, parent, tree.snapshot.RevisionID); err != nil {
-		return err
+	if tree.snapshot != nil {
+		if _, err := tree.source.manifest(src, parent, tree.snapshot.RevisionID); err != nil {
+			return nil, WorkspaceScope{}, err
+		}
+	} else if _, live, err := OpenSessionWorkspace(src, d.db, d.files, d.resolver); err != nil || live != parent {
+		return nil, WorkspaceScope{}, ErrWorkspaceUnavailable
 	}
 	ctx = withWebWorkspaceTurn(types.WithSessionID(ctx, child.ID), webTurnIdentity{SessionID: child.ID, AgentID: parent.AgentID, Pin: tree.pin})
 	ws, scope, err := OpenSessionWorkspace(ctx, d.db, d.files, d.resolver)
 	if err != nil || scope.Channel != "web" || scope.TenantID != parent.TenantID || scope.Subject != parent.Subject || scope.AgentID != parent.AgentID || scope.SessionID == parent.SessionID {
-		return ErrWorkspaceUnavailable
+		return nil, WorkspaceScope{}, ErrWorkspaceUnavailable
+	}
+	if tree.snapshot == nil {
+		// An empty branch needs an identity but no artificial revision.
+		return nil, scope, nil
 	}
 	files := tree.snapshot.Files
 	ids := make(map[string]string, len(files))
@@ -1029,8 +1042,8 @@ func (d *webWorkspaceDeps) commitForkTree(ctx context.Context, child *types.Sess
 	req := WorkspaceTurnRequest{OperationID: uuid.NewString(), TurnID: uuid.NewString(), LeaseID: uuid.NewString(), ReserveActualBytes: true, ExpiresAt: time.Now().UTC().Add(5 * time.Minute), Runtime: tree.snapshot.Runtime}
 	turn, err := ws.store.BeginTurn(ctx, scope, req, ws.fence, ws.runtime)
 	if err != nil {
-		return err
+		return nil, WorkspaceScope{}, err
 	}
-	_, err = turn.SaveWithSourceDeps(ctx, edits)
-	return err
+	manifest, err := turn.SaveWithSourceDeps(ctx, edits)
+	return manifest, scope, err
 }

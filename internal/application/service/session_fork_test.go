@@ -1610,6 +1610,11 @@ func (s *workspaceForkStore) CreateForked(ctx context.Context, session *types.Se
 	if err := s.db.WithContext(ctx).Session(&gorm.Session{SkipHooks: true}).Create(session).Error; err != nil {
 		return err
 	}
+	if len(messages) > 0 {
+		if err := s.db.WithContext(ctx).Session(&gorm.Session{SkipHooks: true}).Create(&messages).Error; err != nil {
+			return err
+		}
+	}
 	if s.afterCreate != nil {
 		s.afterCreate()
 	}
@@ -1621,11 +1626,11 @@ func (s *workspaceForkStore) UpdateForkBootstrap(ctx context.Context, sid string
 }
 
 func TestSessionForkPersistentWorkspace(t *testing.T) {
-	for _, mode := range []string{"live", "zero", "empty", "unwired", "retired", "mismatch", "no-principal", "child-denied", "revoked"} {
+	for _, mode := range []string{"live", "zero", "empty", "unwired", "retired", "mismatch", "no-principal", "child-denied", "checkpoint-failed", "revoked"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, agents, m, w := webToolsFixture(t)
 			db := agents.db
-			require.NoError(t, db.AutoMigrate(&types.KnowledgeBase{}))
+			require.NoError(t, db.AutoMigrate(&types.KnowledgeBase{}, &types.Message{}))
 			require.NoError(t, db.Create(&types.KnowledgeBase{ID: "kb", TenantID: 7, Name: "source"}).Error)
 			var source types.Session
 			require.NoError(t, db.First(&source, "id=?", webSID).Error)
@@ -1665,6 +1670,10 @@ func TestSessionForkPersistentWorkspace(t *testing.T) {
 				ctx = context.Background()
 			case "revoked":
 				require.NoError(t, db.Delete(&types.KnowledgeBase{}, "id=?", "kb").Error)
+			case "checkpoint-failed":
+				store.afterCreate = func() {
+					require.NoError(t, db.Model(&types.Message{}).Where("session_id=?", store.created.ID).UpdateColumn("role", "user").Error)
+				}
 			case "child-denied":
 				store.afterCreate = func() {
 					require.NoError(t, db.Model(&types.TenantMember{}).Where("tenant_id=?", 7).UpdateColumn("role", types.TenantRoleViewer).Error)
@@ -1674,14 +1683,22 @@ func TestSessionForkPersistentWorkspace(t *testing.T) {
 			require.NoError(t, err)
 			var child types.Session
 			require.NoError(t, db.First(&child, "id=?", got.SessionID).Error)
-			require.Empty(t, store.copiedMessages[1].SandboxCheckpoint.WorkspaceScopeKey)
-			require.Empty(t, store.copiedMessages[1].SandboxCheckpoint.WorkspaceRevision)
+			var persisted types.Message
+			require.NoError(t, db.First(&persisted, "id=? AND session_id=?", store.copiedMessages[1].ID, child.ID).Error)
+			childCP := persisted.SandboxCheckpoint
+			require.NotNil(t, childCP)
+			require.Equal(t, cp.CommitSHA, childCP.CommitSHA)
+			require.Equal(t, cp.SandboxID, childCP.SandboxID)
+			require.Equal(t, cp.BackgroundActive, childCP.BackgroundActive)
+			require.True(t, cp.CommittedAt.Equal(childCP.CommittedAt))
 			require.Zero(t, m.starts)
 			if mode != "live" && mode != "zero" && mode != "empty" {
 				require.True(t, got.Degraded)
 				require.Equal(t, ForkDegradeSnapshotUnsupported, got.Reason)
 				require.Nil(t, child.ForkBootstrap)
-				if mode == "child-denied" {
+				require.Empty(t, childCP.WorkspaceScopeKey)
+				require.Empty(t, childCP.WorkspaceRevision)
+				if mode == "child-denied" || mode == "checkpoint-failed" {
 					require.Equal(t, []string{"snapshot"}, port.deleted)
 					require.Empty(t, store.leases)
 				} else {
@@ -1694,18 +1711,60 @@ func TestSessionForkPersistentWorkspace(t *testing.T) {
 				require.Nil(t, child.ForkBootstrap)
 				require.Zero(t, port.snapshotCalls)
 			}
-			if mode == "empty" {
-				return
-			}
 			call := types.WithSessionID(ctx, child.ID)
 			branch := agents.webTools(call, child.ID, &types.AgentConfig{}, m)
 			require.NotNil(t, branch.ws)
+			require.Equal(t, workspaceScopeDigest(branch.ws.scope), childCP.WorkspaceScopeKey)
+			require.NotEqual(t, cp.WorkspaceScopeKey, childCP.WorkspaceScopeKey)
+			require.Equal(t, "agent", childCP.WorkspaceAgentID)
+			require.Equal(t, "cfg", childCP.WorkspaceConfigID)
+			require.EqualValues(t, 7, childCP.WorkspaceConfigTenantID)
+			require.Equal(t, childCP, store.copiedMessages[1].SandboxCheckpoint)
+			if mode == "empty" {
+				require.True(t, childCP.WorkspaceEmpty)
+				require.Empty(t, childCP.WorkspaceRevision)
+				head, e := branch.ws.manifest(call, branch.ws.scope, "")
+				require.NoError(t, e)
+				require.Nil(t, head)
+				return
+			}
 			body, err := branch.ReadSessionFile(call, child.ID, file)
 			require.NoError(t, err)
 			require.Equal(t, "B", string(body))
 			head, err := branch.ws.manifest(call, branch.ws.scope, "")
 			require.NoError(t, err)
 			require.EqualValues(t, 1, head.Sequence)
+			require.Equal(t, head.RevisionID, childCP.WorkspaceRevision)
+			require.NotEqual(t, cp.WorkspaceRevision, childCP.WorkspaceRevision)
+			require.False(t, childCP.WorkspaceEmpty)
+			if mode == "zero" {
+				// Reload persisted copies so a pointer-only stamp cannot satisfy the test.
+				var history []*types.Message
+				require.NoError(t, db.Where("session_id=?", child.ID).Order("created_at").Find(&history).Error)
+				childStore := &workspaceForkStore{fakeSessionStore: newFakeSessionStore(&child), db: db}
+				nested := NewSessionForkService(childStore, newFakeMessageStore(history), port).WithWorkspace(db, agents.fileService, nil, nil)
+				next, e := nested.Fork(call, 7, "operator", child.ID, persisted.ID, "next")
+				require.NoError(t, e)
+				require.False(t, next.Degraded)
+				grandCtx := types.WithSessionID(ctx, next.SessionID)
+				grand := agents.webTools(grandCtx, next.SessionID, &types.AgentConfig{}, m)
+				data, e := grand.ReadSessionFile(grandCtx, next.SessionID, file)
+				require.NoError(t, e)
+				require.Equal(t, "B", string(data))
+				require.NoError(t, branch.WriteSessionWorkspaceFile(call, child.ID, file, []byte("C")))
+				later := rewindCompletedTurn("u2", "a2", "", "", time.Minute)
+				for _, msg := range later {
+					msg.SessionID = child.ID
+				}
+				rewind := NewSessionRewindService(childStore, newFakeMessageStore(append(history, later...)), nil, nil, nil).WithWorkspace(db, agents.fileService, nil, nil)
+				result, e := rewind.Rewind(call, 7, "operator", child.ID, persisted.ID)
+				require.NoError(t, e)
+				require.True(t, result.WorkspaceReset)
+				require.Equal(t, 2, result.DeletedMessages)
+				data, e = branch.ReadSessionFile(call, child.ID, file)
+				require.NoError(t, e)
+				require.Equal(t, "B", string(data))
+			}
 			require.Equal(t, []string{"kb"}, head.Files[0].SourceDeps.KBIDs)
 			require.NotEqual(t, cp.WorkspaceScopeKey, workspaceScopeDigest(branch.ws.scope))
 			require.Zero(t, m.starts)

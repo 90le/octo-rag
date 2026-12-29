@@ -309,7 +309,7 @@ func (s *SessionForkService) Fork(
 	var bootstrap *types.ForkBootstrap
 	var reason ForkDegradeReason
 	var createdSnapshot bool
-	if hasWorkspaceSnapshot(cp) && cp.WorkspaceRevision != "" {
+	if hasWorkspaceSnapshot(cp) {
 		tree, err = s.workspace.readForkTree(workCtx, source, cp)
 		if err != nil {
 			logger.Warnf(workCtx, "[SessionFork] persistent source unavailable: %v", err)
@@ -373,7 +373,12 @@ func (s *SessionForkService) Fork(
 		return nil, fmt.Errorf("session fork: persist forked session: %w", err)
 	}
 	if tree != nil {
-		err = s.workspace.commitForkTree(workCtx, newSession, tree)
+		var manifest *WorkspaceManifest
+		var scope WorkspaceScope
+		manifest, scope, err = s.workspace.commitForkTree(workCtx, newSession, tree)
+		if err == nil {
+			err = s.stampForkCheckpoint(workCtx, latestForkAssistant(copied), scope, manifest, tree.pin)
+		}
 		if err == nil && bootstrap != nil {
 			updater, ok := s.sessions.(interface {
 				UpdateForkBootstrap(context.Context, string, *types.ForkBootstrap) error
@@ -412,6 +417,43 @@ func (s *SessionForkService) Fork(
 		Degraded:  reason != "",
 		Reason:    reason,
 	}, nil
+}
+
+// stampForkCheckpoint replaces only the fork point's workspace metadata.
+// The original Git checkpoint still describes the snapshot, but its manifest
+// identity must come from the child's own successful commit.
+func (s *SessionForkService) stampForkCheckpoint(ctx context.Context, msg *types.Message, scope WorkspaceScope, manifest *WorkspaceManifest, pin SandboxPin) error {
+	if msg == nil || msg.SandboxCheckpoint == nil || msg.SessionID != scope.SessionID {
+		return ErrWorkspaceConflict
+	}
+	cp := *msg.SandboxCheckpoint
+	cp.WorkspaceScopeKey = workspaceScopeDigest(scope)
+	cp.WorkspaceAgentID = scope.AgentID
+	cp.WorkspaceConfigID = pin.ConfigID
+	cp.WorkspaceConfigTenantID = pin.TenantOr(scope.TenantID)
+	cp.WorkspaceEmpty = manifest == nil
+	if manifest != nil {
+		cp.WorkspaceRevision = manifest.RevisionID
+	}
+	if store, ok := s.messages.(interface {
+		UpdateSandboxCheckpoint(context.Context, string, string, *types.SandboxCheckpoint) error
+	}); ok {
+		if err := store.UpdateSandboxCheckpoint(ctx, msg.SessionID, msg.ID, &cp); err != nil {
+			return err
+		}
+	} else {
+		result := s.workspace.db.WithContext(ctx).Model(&types.Message{}).
+			Where("id = ? AND session_id = ? AND role = ?", msg.ID, msg.SessionID, "assistant").
+			UpdateColumn("sandbox_checkpoint", &cp)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return ErrWorkspaceConflict
+		}
+	}
+	msg.SandboxCheckpoint = &cp
+	return nil
 }
 
 // loadForkHistory lists the source's messages through the fork point.
@@ -742,15 +784,18 @@ func inheritUnconsumedForkSnapshot(source *types.Session, checkpoint *types.Sand
 // history, or nil when that message has none or took it while background work
 // was live.
 func latestCheckpoint(history []*types.Message) *types.SandboxCheckpoint {
+	msg := latestForkAssistant(history)
+	if msg == nil || msg.SandboxCheckpoint == nil || msg.SandboxCheckpoint.BackgroundActive {
+		return nil
+	}
+	return msg.SandboxCheckpoint
+}
+
+func latestForkAssistant(history []*types.Message) *types.Message {
 	for i := len(history) - 1; i >= 0; i-- {
-		if history[i].Role != "assistant" {
-			continue
+		if msg := history[i]; msg != nil && msg.Role == "assistant" {
+			return msg
 		}
-		cp := history[i].SandboxCheckpoint
-		if cp != nil && cp.BackgroundActive {
-			return nil
-		}
-		return cp
 	}
 	return nil
 }

@@ -90,6 +90,46 @@ type webWorkspaceTools struct {
 	shares   access.SharedAgentFileLookup
 }
 
+func (d webWorkspaceDeps) enabledForTenant(ctx context.Context, tenant uint64) bool {
+	enabled, err := d.workspaceEligibility(ctx, tenant)
+	return err == nil && enabled
+}
+
+// Ineligible providers retain their normal backend. An indeterminate policy
+// must not expose a raw file store to persistent workspace tool callers.
+func (d webWorkspaceDeps) workspaceEligibility(ctx context.Context, tenant uint64) (bool, error) {
+	if d.db == nil || tenant == 0 {
+		return false, nil
+	}
+	fs := d.files
+	if d.resolver != nil {
+		live, provider, err := d.resolver.ResolveFileService(ctx, &types.Tenant{ID: tenant}, "", "", "")
+		if provider != "" && provider != "local" {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		fs = live
+	}
+	driver, ok := fs.(workspaceDriver)
+	if fs == nil {
+		return false, ErrWorkspaceUnavailable
+	}
+	if !ok || !driver.SupportsWorkspaceObjects() {
+		return false, nil
+	}
+	policy := TenantSandboxConfigService{repo: repository.NewTenantSandboxConfigRepository(d.db)}
+	settings, _, err := policy.loadWorkspaceSettings(ctx, tenant)
+	if err != nil {
+		return false, err
+	}
+	if !settings.Defaults.allows("web", false) {
+		return false, nil
+	}
+	return true, nil
+}
+
 // Only opt into manifest storage for the ordinary, isolated remote layout.
 // Once selected, failed admission must never fall back to the raw filesystem.
 func (d webWorkspaceDeps) tools(ctx context.Context, sid string, mgr sandbox.Manager) *webWorkspaceTools {
@@ -117,31 +157,11 @@ func (d webWorkspaceDeps) tools(ctx context.Context, sid string, mgr sandbox.Man
 		}
 	}
 	ctx = webOwnerContext(ctx)
-	tenant := webOwner(ctx)
-	fs := d.files
-	if d.resolver != nil {
-		live, provider, err := d.resolver.ResolveFileService(ctx, &types.Tenant{ID: tenant}, "", "", "")
-		if provider != "" && provider != "local" {
-			return nil
-		}
-		if err != nil {
-			return w
-		}
-		fs = live
-	}
-	driver, ok := fs.(workspaceDriver)
-	if fs == nil {
-		return w
-	}
-	if !ok || !driver.SupportsWorkspaceObjects() {
-		return nil
-	}
-	policy := TenantSandboxConfigService{repo: repository.NewTenantSandboxConfigRepository(d.db)}
-	settings, _, err := policy.loadWorkspaceSettings(ctx, tenant)
+	enabled, err := d.workspaceEligibility(ctx, webOwner(ctx))
 	if err != nil {
 		return w
 	}
-	if !settings.Defaults.allows("web", false) {
+	if !enabled {
 		return nil
 	}
 	call, err := w.caller(ctx, sid)
@@ -212,10 +232,21 @@ func (w *webWorkspaceTools) outputPath(file string) bool {
 	return strings.HasPrefix(output, w.layout.Root+"/") && (file == output || strings.HasPrefix(file, output+"/"))
 }
 
+func (*webWorkspaceTools) UnifiedWorkspacePaths() bool { return true }
+
+// Physical legacy project files are user data even before a scope exists.
+func (w *webWorkspaceTools) isLegacyPopulated(rel string) bool {
+	first, _, _ := strings.Cut(rel, "/")
+	switch strings.ToLower(first) {
+	case "input", "output", ".skills", webScopeFile:
+		return false
+	}
+	return !strings.HasPrefix(rel, webRestorePrefix) && !w.outputPath(w.layout.Root+"/"+rel) &&
+		!strings.Contains("/"+strings.ToLower(rel)+"/", "/.git/")
+}
+
 func (w *webWorkspaceTools) excluded(rel string) bool {
-	return workspace.LegacyProjectPrefix(rel) || strings.HasPrefix(rel, webRestorePrefix) ||
-		rel == webScopeFile || strings.HasPrefix(rel, webScopeFile+"/") || w.outputPath(w.layout.Root+"/"+rel) ||
-		strings.Contains("/"+strings.ToLower(rel)+"/", "/.git/")
+	return workspace.LegacyProjectPrefix(rel) || !w.isLegacyPopulated(rel)
 }
 
 func (w *webWorkspaceTools) webPath(file string) (string, bool, error) {
@@ -399,14 +430,14 @@ func (w *webWorkspaceTools) WriteSessionWorkspaceFileIfMatch(ctx context.Context
 		return err
 	}
 	if !local {
-		return w.remote(call, func(call context.Context) error {
+		return w.remote(call, func(call context.Context) (bool, error) {
 			if writer, ok := w.SessionFileStore.(sandbox.AtomicSessionFileWriter); ok {
-				return writer.WriteSessionWorkspaceFileIfMatch(call, sid, file, data, expected)
+				return false, writer.WriteSessionWorkspaceFileIfMatch(call, sid, file, data, expected)
 			}
 			if expected != "" {
-				return sandbox.ErrSandboxCASUnsupported
+				return false, sandbox.ErrSandboxCASUnsupported
 			}
-			return w.SessionFileStore.WriteSessionWorkspaceFile(call, sid, file, data)
+			return false, w.SessionFileStore.WriteSessionWorkspaceFile(call, sid, file, data)
 		})
 	}
 	_, err = w.ws.WriteFile(call, w.ws.scope, SessionWorkspaceWriteRequest{RelPath: rel, Data: data, ExpectedSHA256: expected})
@@ -597,7 +628,7 @@ func (w *webWorkspaceTools) prepareScope(ctx context.Context, l *webLiveSession,
 		if rel == webScopeFile {
 			tagged = true
 		}
-		if !w.excluded(rel) {
+		if w.isLegacyPopulated(rel) {
 			populated = true
 		}
 	}
@@ -870,12 +901,14 @@ func (w *webWorkspaceTools) scan(ctx context.Context, visit func(string, []byte)
 	}
 	var total int64
 	count := 0
+	seen := make(map[string]string)
 	for _, entry := range entries {
 		rel, under := strings.CutPrefix(entry.Path, sandbox.SessionWorkspaceRoot+"/")
-		if entry.Type != sandbox.RemoteEntryFile || !under || w.excluded(rel) {
+		if entry.Type != sandbox.RemoteEntryFile || !under || !w.isLegacyPopulated(rel) {
 			continue
 		}
-		if !restorableProjectPath(rel) {
+		rel, err = workspace.IMWorkspaceRelative(entry.Path)
+		if err != nil || w.excluded(rel) || !restorableProjectPath(rel) {
 			return ErrWorkspaceManifest
 		}
 		if entry.Size < 0 || entry.Size > sandbox.IMMaxProjectFileBytes || entry.Size > sandbox.IMMaxProjectBytes-total {
@@ -893,6 +926,14 @@ func (w *webWorkspaceTools) scan(ctx context.Context, visit func(string, []byte)
 		if int64(len(data)) != entry.Size {
 			return ErrWorkspaceConflict
 		}
+		digest := workspaceDigest(data)
+		if prior, ok := seen[rel]; ok {
+			if prior != digest {
+				return sandbox.ErrSandboxFileConflict
+			}
+			continue
+		}
+		seen[rel] = digest
 		if err := visit(rel, data); err != nil {
 			return err
 		}
@@ -1238,7 +1279,7 @@ func (w *webWorkspaceTools) finishSyncLocked(ctx context.Context, l *webLiveSess
 	if l.syncRefs == 0 {
 		lease, l.syncLease = l.syncLease, nil
 	}
-	return w.finishLocked(ctx, l, err, lease)
+	return w.finishHolderLocked(ctx, l, err, lease)
 }
 
 func (w *webWorkspaceTools) finishTerminal(ctx context.Context, denied error, lease *terminalPresence) error {
@@ -1248,22 +1289,52 @@ func (w *webWorkspaceTools) finishTerminal(ctx context.Context, denied error, le
 }
 
 func (w *webWorkspaceTools) finishLocked(ctx context.Context, l *webLiveSession, denied error, lease *terminalPresence) error {
+	// Only a closing PTY defers to a remote shell. A shell finishing its
+	// own job can still have a live "shell" registration until publication.
+	if l.syncRefs == 0 && lease != nil && w.activity != nil && denied == nil {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		items, err := w.activity.List(cleanup, w.sessionRef())
+		if err != nil {
+			denied = fmt.Errorf("workspace: check active shell: %w", err)
+		} else {
+			for _, item := range items {
+				if item.ID != lease.id && (item.Kind == interfaces.ActivityKindSandboxWorkspaceSync || item.Kind == "shell") {
+					l.active--
+					return lease.release(cleanup)
+				}
+			}
+		}
+	}
+	return w.finishHolderLocked(ctx, l, denied, lease)
+}
+
+// Provider interruptions may be carried entirely in ExecuteResult. Preserve
+// that API while treating incomplete output as unsafe to publish.
+var errProviderInterrupted = errors.New("workspace: shell interrupted")
+
+func (w *webWorkspaceTools) finishHolderLocked(ctx context.Context, l *webLiveSession, denied error, lease *terminalPresence) error {
 	l.active--
+	reported := denied
+	if denied == errProviderInterrupted {
+		reported = nil
+	}
+	if (lease != nil && lease.lost.Load() || l.syncLease != nil && l.syncLease.lost.Load()) && !errors.Is(denied, ErrTerminalAuthDenied) {
+		denied = ErrWorkspaceConflict
+		reported = errors.Join(reported, ErrWorkspaceConflict)
+	}
 	// A peer may have staged incomplete files. The last shell holder owns
 	// publication, even if one or more PTYs stay connected.
 	if l.syncRefs > 0 {
-		if denied == nil && lease != nil && lease.lost.Load() {
-			denied = ErrWorkspaceConflict
-		}
 		if denied != nil && !errors.Is(denied, ErrTerminalAuthDenied) {
 			l.aborted = true
 		}
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		return errors.Join(denied, lease.release(cleanup))
+		return errors.Join(reported, lease.release(cleanup))
 	}
 	if l.aborted && denied == nil {
-		denied = ErrWorkspaceConflict
+		denied, reported = ErrWorkspaceConflict, ErrWorkspaceConflict
 	}
 	if l.active == 0 {
 		l.aborted = false
@@ -1291,24 +1362,33 @@ func (w *webWorkspaceTools) finishLocked(ctx context.Context, l *webLiveSession,
 		if recoveryErr != nil && lease != nil {
 			// Leave the original lease to expire instead of releasing early.
 			close(lease.stop)
-			return errors.Join(denied, syncErr, recoveryErr)
+			return errors.Join(reported, syncErr, recoveryErr)
 		}
 	} else {
 		l.unresolved = nil
 		recoveryErr = w.clearRecovery(cleanup, l)
 	}
-	err := errors.Join(denied, syncErr, recoveryErr, lease.release(cleanup))
+	err := errors.Join(reported, syncErr, recoveryErr, lease.release(cleanup))
 	if l.active == 0 && l.owned && !l.unsaved {
 		return errors.Join(err, w.reclaim(ctx, l))
 	}
 	return err
 }
 
-func (w *webWorkspaceTools) remote(ctx context.Context, run func(context.Context) error) (err error) {
+func (w *webWorkspaceTools) remote(ctx context.Context, run func(context.Context) (interrupted bool, execErr error)) (err error) {
 	if err = w.begin(ctx); err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, w.finish(ctx, ctx.Err())) }()
+	interrupted := true
+	defer func() {
+		denied := ctx.Err()
+		if denied == nil && interrupted {
+			denied = errProviderInterrupted
+		}
+		if finishErr := w.finish(ctx, denied); finishErr != nil {
+			err = errors.Join(err, finishErr)
+		}
+	}()
 	l := lockWebSession(w.sid)
 	runCtx, cancelRun := l.syncLease.guard(ctx)
 	l.release(w.sid)
@@ -1316,7 +1396,8 @@ func (w *webWorkspaceTools) remote(ctx context.Context, run func(context.Context
 	if err := runCtx.Err(); err != nil {
 		return err
 	}
-	return run(runCtx)
+	interrupted, err = run(runCtx)
+	return err
 }
 
 func (w *webWorkspaceTools) ExecShellCommand(ctx context.Context, sid, cmd, dir string, timeout time.Duration, env map[string]string) (*sandbox.ExecuteResult, error) {
@@ -1329,7 +1410,7 @@ func (w *webWorkspaceTools) ExecShellCommandWithOutputSnapshot(ctx context.Conte
 	if err != nil {
 		return nil, nil, err
 	}
-	err = w.remote(call, func(call context.Context) error {
+	err = w.remote(call, func(call context.Context) (bool, error) {
 		var e error
 		if combined, ok := w.shell.(interface {
 			ExecShellCommandWithOutputSnapshot(context.Context, string, string, sandbox.ShellExecOptions, string) (*sandbox.ExecuteResult, *sandbox.ShellOutputSnapshot, error)
@@ -1338,7 +1419,7 @@ func (w *webWorkspaceTools) ExecShellCommandWithOutputSnapshot(ctx context.Conte
 		} else {
 			result, e = w.shell.ExecShellCommand(call, sid, cmd, opts.WorkDir, opts.Timeout, opts.Env)
 		}
-		return e
+		return e != nil || result == nil || result.Killed || strings.TrimSpace(result.Error) != "", e
 	})
 	return result, snapshot, err
 }

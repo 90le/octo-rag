@@ -316,7 +316,9 @@ func TestWebWorkspaceAtomicBatchAndQuota(t *testing.T) {
 	head, err = w.ws.manifest(ctx, w.ws.scope, "")
 	require.NoError(t, err)
 	require.EqualValues(t, 1, head.Sequence)
-	require.Len(t, head.Files, 2)
+	require.Len(t, head.Files, 3)
+	_, alias := projectFile(head, "link")
+	require.True(t, alias)
 	require.NoError(t, w.begin(ctx))
 	m.files["/workspace/a.md"] = "shell edit"
 	m.files["/workspace/b.md"] = "other"
@@ -935,7 +937,10 @@ func TestWebWorkspaceSyncLeaseLost(t *testing.T) {
 
 func TestWebWorkspaceProjectAliasTools(t *testing.T) {
 	ctx, _, m, w := webToolsFixture(t)
-	webTool(ctx, t, tools.NewWriteSandboxFileTool(w, 0), `{"path":"/workspace/project/notes.md","content":"one"}`)
+	written := webTool(ctx, t, tools.NewWriteSandboxFileTool(w, 0), `{"path":"/workspace/project/notes.md","content":"one"}`)
+	require.Equal(t, "/workspace/notes.md", written.Data["path"])
+	require.Contains(t, written.Output, "/workspace/notes.md")
+	require.NotContains(t, written.Output, "/workspace/project/")
 	webTool(ctx, t, tools.NewEditSandboxFileTool(w), `{"path":"/workspace/project/notes.md","expected_sha256":"`+digestOf("one")+`","edits":[{"old_string":"one","new_string":"two"}]}`)
 	for _, path := range []string{"/workspace/project/notes.md", "/workspace/notes.md"} {
 		data, err := w.ReadSessionFile(ctx, webSID, path)
@@ -943,6 +948,23 @@ func TestWebWorkspaceProjectAliasTools(t *testing.T) {
 		require.Equal(t, "two", string(data))
 	}
 	require.Zero(t, m.starts+m.reads+m.writes+m.markers)
+	m.duringExec = func() {
+		require.Equal(t, "two", m.files[written.Data["path"].(string)])
+		m.files["/workspace/project/shell_out.md"] = "from shell"
+	}
+	_, err := w.ExecShellCommand(ctx, webSID, "inspect", "", time.Minute, nil)
+	require.NoError(t, err)
+	got, err := w.ReadSessionFile(ctx, webSID, "/workspace/shell_out.md")
+	require.NoError(t, err)
+	require.Equal(t, "from shell", string(got))
+	m.duringExec = func() {
+		m.files["/workspace/dup.md"] = "root"
+		m.files["/workspace/project/dup.md"] = "alias"
+	}
+	_, err = w.ExecShellCommand(ctx, webSID, "inspect", "", time.Minute, nil)
+	require.ErrorIs(t, err, sandbox.ErrSandboxFileConflict)
+	_, err = w.ReadSessionFile(ctx, webSID, "/workspace/dup.md")
+	require.Error(t, err)
 }
 
 func TestWebWorkspaceLastShellPublishes(t *testing.T) {
@@ -983,6 +1005,93 @@ func TestWebWorkspaceLastShellPublishes(t *testing.T) {
 			require.EqualValues(t, 1, head.Sequence)
 			require.Len(t, head.Files, 1)
 			require.Equal(t, "result.md", head.Files[0].Path)
+		})
+	}
+}
+
+func TestWebWorkspaceLegacyProjectOnly(t *testing.T) {
+	ctx, _, m, w := webToolsFixture(t)
+	m.running = true
+	m.files["/workspace/project/legacy.md"] = "old"
+	require.ErrorIs(t, w.begin(ctx), ErrWorkspaceConflict)
+	require.Equal(t, map[string]string{"/workspace/project/legacy.md": "old"}, m.files)
+	require.Zero(t, m.writes+m.markers+m.stops)
+}
+
+func TestWebWorkspaceExecutionCompletion(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		out      *sandbox.ExecuteResult
+		err      error
+		complete bool
+	}{
+		{"killed", &sandbox.ExecuteResult{Killed: true, ExitCode: 137}, nil, false},
+		{"provider-error", &sandbox.ExecuteResult{Error: "timeout"}, nil, false},
+		{"missing", nil, nil, false},
+		{"rpc", nil, context.DeadlineExceeded, false},
+		{"exit-one", &sandbox.ExecuteResult{ExitCode: 1}, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, _, m, w := webToolsFixture(t)
+			w.activity = background.NewMemoryActivityRegistry(nil)
+			w.shell = workspaceShellFunc(func(_ context.Context, cmd string) (*sandbox.ExecuteResult, error) {
+				if cmd == "true" {
+					return &sandbox.ExecuteResult{}, nil
+				}
+				m.files["/workspace/part.txt"] = "bytes"
+				return tc.out, tc.err
+			})
+			got, err := w.ExecShellCommand(ctx, webSID, "run", "", time.Minute, nil)
+			require.Same(t, tc.out, got)
+			require.ErrorIs(t, err, tc.err)
+			head, err := w.ws.manifest(ctx, w.ws.scope, "")
+			require.NoError(t, err)
+			live, err := w.activity.List(ctx, w.sessionRef())
+			require.NoError(t, err)
+			l := lockWebSession(webSID)
+			pending := l.unsaved
+			l.release(webSID)
+			if tc.complete {
+				require.NotNil(t, head)
+				require.Equal(t, digestOf("bytes"), head.Files[0].SHA256)
+				require.Empty(t, live)
+				require.False(t, pending)
+			} else {
+				require.Nil(t, head)
+				require.True(t, pending)
+				require.Len(t, live, 1)
+				require.Equal(t, interfaces.ActivityKindSandboxTerminalRecovery, live[0].Kind)
+			}
+		})
+	}
+}
+
+type unavailableWorkspaceResolver struct{ calls int }
+
+func (r *unavailableWorkspaceResolver) Resolve(context.Context, uint64, string) (sandbox.Manager, error) {
+	r.calls++
+	return nil, context.DeadlineExceeded
+}
+
+func TestWebWorkspaceEligibilityBeforeResolve(t *testing.T) {
+	for _, mode := range []string{"disabled", "s3"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, s, _, _ := webToolsFixture(t)
+			if mode == "disabled" {
+				policy := TenantSandboxConfigService{repo: repository.NewTenantSandboxConfigRepository(s.db), now: time.Now}
+				_, err := policy.WorkspacePolicySettings(workspacePolicyCtx(7, types.TenantRoleAdmin), 7, "", policyPatch(1, `{"web":false}`))
+				require.NoError(t, err)
+			} else {
+				s.storageResolver = sessionObjectResolver{}
+			}
+			resolver := &unavailableWorkspaceResolver{}
+			svc := &sessionService{agentService: s, sandboxResolver: resolver, sandboxPinner: s.sandboxPinner, busyGate: NewSessionBusyGate()}
+			req := &types.QARequest{Session: &types.Session{ID: webSID, TenantID: 7, UserID: "operator", OwnerAuthSource: types.AuthSourceWeb}, CustomAgent: &types.CustomAgent{ID: "agent", TenantID: 7, Config: types.CustomAgentConfig{AgentMode: "smart-reasoning", SandboxConfigID: "cfg"}}}
+			require.NoError(t, svc.recycleForeignWebScope(ctx, req, webSID, "cfg"))
+			require.Zero(t, resolver.calls)
+			_, release, err := svc.HoldWebAgentTurn(ctx, req)
+			require.NoError(t, err)
+			release()
 		})
 	}
 }
