@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/Tencent/WeKnora/internal/application/access"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 
@@ -61,9 +63,12 @@ func NewSandboxTerminalService(
 }
 
 // WithWorkspace enables the same storage and authorization as Web chat.
-func (s *SandboxTerminalService) WithWorkspace(files interfaces.FileService, resolver interfaces.StorageBackendResolver, shares access.SharedAgentFileLookup) *SandboxTerminalService {
+func (s *SandboxTerminalService) WithWorkspace(files interfaces.FileService, resolver interfaces.StorageBackendResolver, shares access.SharedAgentFileLookup, registry ...interfaces.ActivityRegistry) *SandboxTerminalService {
 	if s.pinner != nil {
-		s.workspace = webWorkspaceDeps{s.pinner.db, files, resolver, shares}
+		s.workspace = webWorkspaceDeps{db: s.pinner.db, files: files, resolver: resolver, shares: shares}
+		if len(registry) > 0 {
+			s.workspace.activity = registry[0]
+		}
 	}
 	return s
 }
@@ -168,8 +173,13 @@ func (s *SandboxTerminalService) EnsureSessionTerminal(
 	ctx context.Context,
 	sessionID string,
 	provision SandboxPin,
-	opts sandbox.RemoteTerminalOptions,
+	opts sandbox.RemoteTerminalOptions, resolvedAgent ...string,
 ) (*SessionTerminal, error) {
+	if len(resolvedAgent) > 0 && resolvedAgent[0] != "" && !provision.IsZero() {
+		pin := provision
+		pin.TenantID = pin.TenantOr(webOwner(ctx))
+		ctx = withWebWorkspaceTurn(ctx, webTurnIdentity{SessionID: sessionID, AgentID: resolvedAgent[0], Pin: pin})
+	}
 	opts.AllowResume = true
 	mgr, _, err := s.resolveSessionManager(ctx, sessionID)
 	if err == nil {
@@ -322,6 +332,18 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 	if _, ok := terminalManagerFromManager(w.mgr); !ok {
 		return nil, ErrTerminalUnsupported
 	}
+	// A different replica may already have a PTY on this tree. Attach to
+	// its live bytes without rehydrating over uncommitted edits.
+	hydrate := opts.AllowResume && !l.unsaved
+	if l.active == 0 && w.activity != nil {
+		items, lookupErr := w.activity.List(ctx, w.sessionRef())
+		if lookupErr != nil {
+			return nil, lookupErr
+		}
+		if len(items) > 0 {
+			hydrate = false
+		}
+	}
 	if l.active == 0 {
 		var running error
 		if check, ok := w.mgr.(interface {
@@ -341,25 +363,36 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 			if err := s.provisionOnManager(ctx, w.mgr, w.sid); err != nil {
 				return nil, err
 			}
-			l.owned = errors.Is(running, sandbox.ErrNoLiveSessionSandbox)
+			l.owned = l.owned || errors.Is(running, sandbox.ErrNoLiveSessionSandbox)
 			if m, ok := w.mgr.(webBinding); ok {
 				l.binding, _ = m.BoundSandboxID(ctx, w.sid)
 			}
 		}
 	}
-	err = w.join(ctx, l, opts.AllowResume)
+	err = w.join(ctx, l, hydrate)
+	var lease *terminalPresence
 	var term *SessionTerminal
 	if err == nil {
-		term, err = s.openOnManager(ctx, w.mgr, w.sid, opts)
+		lease, err = w.registerTerminal(ctx)
+		if err == nil {
+			err = w.verifyScope(ctx)
+		}
+		if err == nil {
+			term, err = s.openOnManager(ctx, w.mgr, w.sid, opts)
+		}
 		if err != nil {
 			l.active--
+			err = errors.Join(err, lease.release(ctx))
 		}
 	}
 	if err != nil {
-		if l.active == 0 && l.owned {
+		if l.active == 0 && l.owned && !l.unsaved {
 			err = errors.Join(err, w.reclaim(ctx, l))
 		}
 		return nil, err
+	}
+	if lease != nil {
+		go lease.maintain(context.WithoutCancel(ctx), term.Session)
 	}
 	closeOnce := sync.OnceValue(func() error {
 		call, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
@@ -368,15 +401,104 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 		if term.Reauthorize != nil {
 			denied = term.Reauthorize(call)
 		}
-		return w.finish(call, denied)
+		if denied == nil {
+			actor, err := sessionWorkspaceAccess(call).actor(call, w.ws.store.db.WithContext(call), w.ws.scope.ProjectID)
+			if err != nil || actor.scope != w.ws.scope {
+				denied = ErrTerminalAuthDenied
+			}
+		}
+		return w.finishTerminal(call, denied, lease)
 	})
 	term.OnClose = func(context.Context) error { return closeOnce() }
 	return term, nil
 }
 
-// Use the manager's turn lock as well as the local PTY count. Never destroy
-// a replacement binding or a machine owned by a different session.
+const (
+	terminalActivityKind = "sandbox_terminal"
+	terminalLeaseTTL     = 90 * time.Second
+)
+
+type terminalPresence struct {
+	registry interfaces.ActivityRegistry
+	ref      interfaces.SessionRef
+	id       string
+	stop     chan struct{}
+}
+
+func (w *webWorkspaceTools) sessionRef() interfaces.SessionRef {
+	return interfaces.SessionRef{TenantID: w.ws.scope.TenantID, SessionID: w.sid}
+}
+
+func (w *webWorkspaceTools) registerTerminal(ctx context.Context) (*terminalPresence, error) {
+	if w.activity == nil {
+		return nil, nil
+	}
+	p := &terminalPresence{registry: w.activity, ref: w.sessionRef(), id: "pty_" + uuid.NewString(), stop: make(chan struct{})}
+	item := interfaces.BackgroundActivity{ID: p.id, Kind: terminalActivityKind, StartedAt: time.Now().UTC()}
+	if err := w.activity.Add(ctx, p.ref, item, terminalLeaseTTL, 0); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+func (p *terminalPresence) maintain(ctx context.Context, pty sandbox.RemoteTerminalSession) {
+	tick := time.NewTicker(terminalLeaseTTL / 3)
+	defer tick.Stop()
+	for {
+		select {
+		case <-p.stop:
+			return
+		case <-tick.C:
+			call, cancel := context.WithTimeout(ctx, 10*time.Second)
+			found, err := p.registry.Renew(call, p.ref, p.id, terminalLeaseTTL)
+			cancel()
+			if err != nil || !found {
+				select {
+				case <-p.stop:
+					return
+				default:
+				}
+				logger.Warnf(ctx, "[sandbox-terminal] terminal lease lost: %v", err)
+				_ = pty.Close()
+				return
+			}
+		}
+	}
+}
+
+func (p *terminalPresence) release(ctx context.Context) error {
+	if p == nil {
+		return nil
+	}
+	close(p.stop)
+	return p.registry.Remove(ctx, p.ref, p.id)
+}
+
 func (w *webWorkspaceTools) reclaim(ctx context.Context, l *webLiveSession) error {
+	err := w.destroyIdle(ctx, l.binding)
+	if errors.Is(err, sandbox.ErrSessionTurnActive) || errors.Is(err, sandbox.ErrSessionWorkActive) || errors.Is(err, sandbox.ErrSessionRewindLocked) {
+		w.retryReclaim(ctx, l)
+		return nil
+	}
+	if err == nil {
+		l.owned = false
+	}
+	return err
+}
+
+// The binding store checks the lease set atomically with the rewind lock.
+// The explicit registry check covers other implementations and lookup errors.
+func (w *webWorkspaceTools) destroyIdle(ctx context.Context, binding string) error {
+	if w.activity != nil {
+		items, err := w.activity.List(ctx, w.sessionRef())
+		if err != nil {
+			logger.Warnf(ctx, "[sandbox-terminal] activity lookup failed: %v", err)
+			return sandbox.ErrSessionWorkActive
+		}
+		if len(items) > 0 {
+			return sandbox.ErrSessionWorkActive
+		}
+	}
 	destroy, ok := w.mgr.(sandbox.SessionDestroyer)
 	if !ok {
 		return ErrTerminalUnsupported
@@ -385,10 +507,6 @@ func (w *webWorkspaceTools) reclaim(ctx context.Context, l *webLiveSession) erro
 		TryLockRewind(context.Context, string) (func(), error)
 	}); ok {
 		unlock, err := locker.TryLockRewind(ctx, w.sid)
-		if errors.Is(err, sandbox.ErrSessionTurnActive) || errors.Is(err, sandbox.ErrSessionWorkActive) {
-			w.retryReclaim(ctx, l)
-			return nil
-		}
 		if err != nil {
 			return err
 		}
@@ -402,21 +520,16 @@ func (w *webWorkspaceTools) reclaim(ctx context.Context, l *webLiveSession) erro
 			return err
 		}
 		if active {
-			w.retryReclaim(ctx, l)
-			return nil
+			return sandbox.ErrSessionTurnActive
 		}
 	}
 	if m, ok := w.mgr.(webBinding); ok {
 		id, found := m.BoundSandboxID(ctx, w.sid)
-		if !found || id != l.binding {
+		if !found || (binding != "" && id != binding) {
 			return nil
 		}
 	}
-	err := destroy.DestroySession(ctx, w.sid)
-	if err == nil {
-		l.owned = false
-	}
-	return err
+	return destroy.DestroySession(ctx, w.sid)
 }
 
 // A chat turn may hold the manager's lease beyond its last tool call.
@@ -430,7 +543,7 @@ func (w *webWorkspaceTools) retryReclaim(ctx context.Context, l *webLiveSession)
 		live := lockWebSession(w.sid)
 		defer live.release(w.sid)
 		live.retry = false
-		if live != l || live.active != 0 || !live.owned {
+		if live != l || live.active != 0 || !live.owned || live.unsaved {
 			return
 		}
 		call, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)

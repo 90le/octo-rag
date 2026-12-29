@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path"
 	"strings"
 	"sync"
@@ -30,12 +31,14 @@ type webWorkspaceDeps struct {
 	files    interfaces.FileService
 	resolver interfaces.StorageBackendResolver
 	shares   access.SharedAgentFileLookup
+	activity interfaces.ActivityRegistry
 }
 
 // NewWebAgentService adds live share resolution without changing the existing constructors.
-func NewWebAgentService(deps AgentServiceDeps, shares interfaces.AgentShareService) interfaces.AgentService {
+func NewWebAgentService(deps AgentServiceDeps, shares interfaces.AgentShareService, activity interfaces.ActivityRegistry) interfaces.AgentService {
 	s := NewAgentServiceFromDeps(deps).(*agentService)
 	s.workspaceShares = shares
+	s.workspaceActivity = activity
 	return s
 }
 
@@ -43,17 +46,30 @@ func (s *agentService) webTools(ctx context.Context, sid string, cfg *types.Agen
 	if s.hostDesktop || cfg == nil || cfg.SkillInstallMode() || types.HasIMKnowledgeScope(ctx) || types.IsIMSandboxTurn(ctx) {
 		return nil
 	}
-	deps := webWorkspaceDeps{s.db, s.fileService, s.storageResolver, s.workspaceShares}
+	// AgentQA records the resolved agent here even when operations tools
+	// are disabled. Delegated tools stay bound to the parent's workspace.
+	if source, ok := childSourceFromContext(ctx); ok && source.Agent != nil && types.SharedSandboxSessionIDFromContext(ctx) == "" {
+		pin := SandboxPin{ConfigID: cfg.SandboxConfigID, TenantID: source.Agent.TenantID}
+		if setup := s.setupSandbox(ctx, sid, cfg.SandboxConfigID, false); setup != nil && !setup.pin.IsZero() {
+			pin = setup.pin
+		}
+		pin.TenantID = pin.TenantOr(webOwner(ctx))
+		ctx = withWebWorkspaceTurn(ctx, webTurnIdentity{SessionID: sid, AgentID: source.Agent.ID, Pin: pin})
+	}
+	deps := webWorkspaceDeps{db: s.db, files: s.fileService, resolver: s.storageResolver, shares: s.workspaceShares, activity: s.workspaceActivity}
 	return deps.tools(ctx, sid, mgr)
 }
 
 type webWorkspaceTools struct {
 	sandbox.SessionFileStore
-	mgr    sandbox.Manager
-	shell  sandbox.SessionShellExecutor
-	sid    string
-	ws     *SessionWorkspaceService
-	shares access.SharedAgentFileLookup
+	turn     webTurnIdentity
+	layout   sandbox.WorkspaceLayout
+	activity interfaces.ActivityRegistry
+	mgr      sandbox.Manager
+	shell    sandbox.SessionShellExecutor
+	sid      string
+	ws       *SessionWorkspaceService
+	shares   access.SharedAgentFileLookup
 }
 
 // Only opt into manifest storage for the ordinary, isolated remote layout.
@@ -70,17 +86,20 @@ func (d webWorkspaceDeps) tools(ctx context.Context, sid string, mgr sandbox.Man
 	if store == nil {
 		return nil
 	}
-	w := &webWorkspaceTools{SessionFileStore: store, mgr: mgr, shell: sessionSandboxShellExecutor(mgr), sid: sid, shares: d.shares}
+	turn, _ := ctx.Value(webTurnKey{}).(webTurnIdentity)
+	w := &webWorkspaceTools{turn: turn, layout: sandbox.RemoteWorkspaceLayout(), activity: d.activity, SessionFileStore: store, mgr: mgr, shell: sessionSandboxShellExecutor(mgr), sid: sid, shares: d.shares}
 	if provider, ok := mgr.(sandbox.SessionWorkspaceLayoutProvider); ok {
 		layout, err := provider.SessionWorkspaceLayout(ctx, sid)
 		if err != nil {
 			return w
 		}
-		if layout.Root != sandbox.SessionWorkspaceRoot {
+		w.layout = layout.Normalized()
+		if w.layout.Root != sandbox.SessionWorkspaceRoot {
 			return nil
 		}
 	}
-	tenant, _ := types.SessionTenantIDFromContext(ctx)
+	ctx = webOwnerContext(ctx)
+	tenant := webOwner(ctx)
 	fs := d.files
 	if d.resolver != nil {
 		live, provider, err := d.resolver.ResolveFileService(ctx, &types.Tenant{ID: tenant}, "", "", "")
@@ -135,6 +154,10 @@ func (w *webWorkspaceTools) caller(ctx context.Context, sid string) (context.Con
 	} else if active != sid || parent != "" {
 		return nil, ErrWorkspaceUnavailable
 	}
+	ctx = webOwnerContext(ctx)
+	if w.turn.SessionID != "" {
+		ctx = withWebWorkspaceTurn(ctx, w.turn)
+	}
 	return WithSessionWorkspaceShares(types.WithSessionID(ctx, sid), w.shares), nil
 }
 
@@ -144,7 +167,27 @@ func (w *webWorkspaceTools) WithWorkspaceRevision(ctx context.Context, id string
 	return context.WithValue(ctx, webRevisionKey{}, id)
 }
 
-func webPath(file string) (string, bool, error) {
+const webScopeFile = ".octo-workspace-scope"
+
+func (w *webWorkspaceTools) SessionWorkspaceLayout(_ context.Context, sid string) (sandbox.WorkspaceLayout, error) {
+	if sid != w.sid {
+		return sandbox.WorkspaceLayout{}, ErrWorkspaceUnavailable
+	}
+	return w.layout, nil
+}
+
+func (w *webWorkspaceTools) outputPath(file string) bool {
+	output := w.layout.OutputDir
+	return strings.HasPrefix(output, w.layout.Root+"/") && (file == output || strings.HasPrefix(file, output+"/"))
+}
+
+func (w *webWorkspaceTools) excluded(rel string) bool {
+	return workspace.LegacyProjectPrefix(rel) || strings.HasPrefix(rel, webRestorePrefix) ||
+		rel == webScopeFile || strings.HasPrefix(rel, webScopeFile+"/") || w.outputPath(w.layout.Root+"/"+rel) ||
+		strings.Contains("/"+strings.ToLower(rel)+"/", "/.git/")
+}
+
+func (w *webWorkspaceTools) webPath(file string) (string, bool, error) {
 	if file != path.Clean(file) || strings.Contains(file, "\\") {
 		return "", false, ErrWorkspaceManifest
 	}
@@ -153,6 +196,12 @@ func webPath(file string) (string, bool, error) {
 	}
 	rel, ok := strings.CutPrefix(file, sandbox.SessionWorkspaceRoot+"/")
 	if !ok {
+		return "", false, nil
+	}
+	if rel == webScopeFile || strings.HasPrefix(rel, webScopeFile+"/") || strings.HasPrefix(rel, webRestorePrefix) {
+		return "", false, ErrWorkspaceManifest
+	}
+	if w.outputPath(file) {
 		return "", false, nil
 	}
 	first, _, _ := strings.Cut(rel, "/")
@@ -165,7 +214,7 @@ func webPath(file string) (string, bool, error) {
 		}
 	}
 	rel, err := workspace.IMWorkspaceRelative(file)
-	if err != nil || strings.HasPrefix(rel, webRestorePrefix) || !restorableProjectPath(rel) {
+	if err != nil || w.excluded(rel) || !restorableProjectPath(rel) {
 		return "", false, ErrWorkspaceManifest
 	}
 	return rel, true, nil
@@ -176,7 +225,7 @@ func (w *webWorkspaceTools) route(ctx context.Context, sid, file string) (contex
 	if err != nil || w.ws == nil {
 		return nil, "", false, ErrWorkspaceUnavailable
 	}
-	rel, persistent, err := webPath(file)
+	rel, persistent, err := w.webPath(file)
 	if !persistent && ctx.Value(webRevisionKey{}) != nil {
 		return nil, "", false, ErrWorkspaceManifest
 	}
@@ -307,14 +356,16 @@ func (w *webWorkspaceTools) WriteSessionWorkspaceFileIfMatch(ctx context.Context
 // Never hold it across a user command or the lifetime of a terminal.
 type webLiveSession struct {
 	sync.Mutex
-	users   int // protected by webSessions
-	active  int
-	scope   WorkspaceScope
-	base    *WorkspaceManifest
-	lookup  map[string]string
-	retry   bool
-	owned   bool
-	binding string
+	users      int // protected by webSessions
+	active     int
+	scope      WorkspaceScope
+	base       *WorkspaceManifest
+	lookup     map[string]string
+	unresolved map[string]string
+	unsaved    bool
+	retry      bool
+	owned      bool
+	binding    string
 }
 
 var webSessions = struct {
@@ -338,7 +389,7 @@ func lockWebSession(sid string) *webLiveSession {
 func (l *webLiveSession) release(sid string) {
 	webSessions.Lock()
 	l.users--
-	if l.users == 0 && l.active == 0 && !l.retry {
+	if l.users == 0 && l.active == 0 && !l.retry && !l.unsaved {
 		delete(webSessions.byID, sid)
 	}
 	webSessions.Unlock()
@@ -353,25 +404,55 @@ func (w *webWorkspaceTools) join(ctx context.Context, l *webLiveSession, hydrate
 	if err != nil {
 		return err
 	}
-	if l.active > 0 {
+	if l.active > 0 || l.unsaved {
 		if l.scope != w.ws.scope {
 			return ErrWorkspaceConflict
 		}
+		if err := w.verifyScope(ctx); err != nil {
+			return err
+		}
+		if l.unsaved && l.active == 0 && !hydrate {
+			// A new PTY can explicitly resolve conflicting edits. Closing
+			// unchanged must not silently discard or publish the conflict.
+			if head != nil {
+				for _, f := range head.Files {
+					base, _ := projectFile(l.base, f.Path)
+					if base.SHA256 == f.SHA256 {
+						continue
+					}
+					current, err := w.liveDigest(ctx, w.layout.Root+"/"+f.Path)
+					if err != nil {
+						return err
+					}
+					if current != "" && current != f.SHA256 {
+						if l.unresolved == nil {
+							l.unresolved = map[string]string{}
+						}
+						l.unresolved[f.Path] = current
+					}
+				}
+			}
+			l.base = head
+		}
+		if hydrate && head != nil && (l.base == nil || l.base.RevisionID != head.RevisionID || l.lookup != nil) {
+			if err := w.hydrate(ctx, head, l); err != nil {
+				return err
+			}
+			l.base = head
+		}
 	} else {
+		if err := w.prepareScope(ctx, l, hydrate); err != nil {
+			return err
+		}
+		l.lookup = nil
 		if hydrate && head != nil {
-			if err := w.hydrate(ctx, head); err != nil {
+			if err := w.hydrate(ctx, head, nil); err != nil {
 				return err
 			}
 		}
-		// A panel reconnect may attach to an older running sandbox. Merely
-		// closing it must never roll back a newer direct edit.
-		l.lookup = nil
 		if !hydrate {
 			l.lookup = make(map[string]string)
-			if err := w.scan(ctx, func(rel string, data []byte) error {
-				l.lookup[rel] = workspaceDigest(data)
-				return nil
-			}); err != nil {
+			if err := w.scan(ctx, func(rel string, data []byte) error { l.lookup[rel] = workspaceDigest(data); return nil }); err != nil {
 				return err
 			}
 		}
@@ -382,7 +463,112 @@ func (w *webWorkspaceTools) join(ctx context.Context, l *webLiveSession, hydrate
 	return nil
 }
 
-func (w *webWorkspaceTools) hydrate(ctx context.Context, head *WorkspaceManifest) error {
+func (w *webWorkspaceTools) verifyScope(ctx context.Context) error {
+	reader, ok := w.SessionFileStore.(boundedWebReader)
+	if !ok {
+		return ErrWorkspaceUnavailable
+	}
+	data, err := reader.ReadSessionFileBounded(ctx, w.sid, w.layout.Root+"/"+webScopeFile, 64)
+	if err != nil {
+		return errors.Join(ErrWorkspaceConflict, err)
+	}
+	if string(data) != workspaceScopeDigest(w.ws.scope) {
+		return ErrWorkspaceConflict
+	}
+	return nil
+}
+
+// An untagged tree is safe to initialize only when it has no persistent
+// files. Listing is lookup-only, including when no machine exists yet.
+func (w *webWorkspaceTools) prepareScope(ctx context.Context, l *webLiveSession, hydrate bool) error {
+	files, err := w.SessionFileStore.ListSessionFiles(ctx, w.sid, w.layout.Root)
+	if err != nil {
+		return err
+	}
+	var tagged, populated bool
+	for _, f := range files {
+		rel, inside := strings.CutPrefix(f.Path, w.layout.Root+"/")
+		if !inside {
+			continue
+		}
+		if rel == webScopeFile {
+			tagged = true
+		}
+		if !w.excluded(rel) {
+			populated = true
+		}
+	}
+	if !hydrate {
+		if !tagged {
+			return ErrWorkspaceConflict
+		}
+		return w.verifyScope(ctx)
+	}
+	foreign := !tagged && populated
+	if tagged {
+		reader, ok := w.SessionFileStore.(boundedWebReader)
+		if !ok {
+			return ErrWorkspaceUnavailable
+		}
+		raw, err := reader.ReadSessionFileBounded(ctx, w.sid, w.layout.Root+"/"+webScopeFile, 64)
+		if err != nil {
+			return errors.Join(ErrWorkspaceConflict, err)
+		}
+		foreign = string(raw) != workspaceScopeDigest(w.ws.scope)
+	}
+	if foreign {
+		if err := w.destroyIdle(ctx, ""); err != nil {
+			return errors.Join(ErrWorkspaceConflict, err)
+		}
+		// A provider that left an old tree behind cannot be re-labelled.
+		remaining, err := w.SessionFileStore.ListSessionFiles(ctx, w.sid, w.layout.Root)
+		if err != nil || len(remaining) > 0 {
+			return ErrWorkspaceConflict
+		}
+	}
+	writer, ok := w.SessionFileStore.(sandbox.AtomicSessionFileWriter)
+	if !ok {
+		return sandbox.ErrSandboxCASUnsupported
+	}
+	if err := writer.WriteSessionWorkspaceFileIfMatch(ctx, w.sid, w.layout.Root+"/"+webScopeFile, []byte(workspaceScopeDigest(w.ws.scope)), ""); err != nil {
+		return err
+	}
+	if foreign && l.owned {
+		if m, ok := w.mgr.(webBinding); ok {
+			l.binding, _ = m.BoundSandboxID(ctx, w.sid)
+		}
+	}
+	return w.verifyScope(ctx)
+}
+
+func (w *webWorkspaceTools) liveDigest(ctx context.Context, file string) (string, error) {
+	stat, err := w.SessionFileStore.StatSessionFile(ctx, w.sid, file)
+	if sandbox.IsRemoteNotFound(err) || errors.Is(err, os.ErrNotExist) || err == nil && stat == nil {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if stat.Type != sandbox.RemoteEntryFile || stat.Size < 0 || stat.Size > sandbox.IMMaxProjectFileBytes {
+		return "", sandbox.ErrSandboxFileConflict
+	}
+	reader, ok := w.SessionFileStore.(boundedWebReader)
+	if !ok {
+		return "", ErrWorkspaceUnavailable
+	}
+	data, err := reader.ReadSessionFileBounded(ctx, w.sid, file, max(1, stat.Size))
+	if err != nil {
+		return "", err
+	}
+	if int64(len(data)) != stat.Size {
+		return "", sandbox.ErrSandboxFileConflict
+	}
+	return workspaceDigest(data), nil
+}
+
+// Preflight all changed paths before touching a live PTY's tree. Existing
+// members also carry their observed digest into the atomic writer.
+func (w *webWorkspaceTools) hydrate(ctx context.Context, head *WorkspaceManifest, l *webLiveSession) error {
 	if err := validateProjectCapacity(head.Files); err != nil {
 		return err
 	}
@@ -390,10 +576,36 @@ func (w *webWorkspaceTools) hydrate(ctx context.Context, head *WorkspaceManifest
 	if !ok {
 		return sandbox.ErrSandboxCASUnsupported
 	}
+	changes := make(map[string]string)
 	for _, f := range head.Files {
-		file := sandbox.SessionWorkspaceRoot + "/" + f.Path
-		if rel, local, err := webPath(file); err != nil || !local || rel != f.Path || workspace.LegacyProjectPrefix(f.Path) {
+		file := w.layout.Root + "/" + f.Path
+		if rel, local, err := w.webPath(file); err != nil || !local || rel != f.Path || w.excluded(f.Path) {
 			return ErrWorkspaceManifest
+		}
+		var expected string
+		if l != nil {
+			base, _ := projectFile(l.base, f.Path)
+			if base.SHA256 == f.SHA256 && (l.lookup == nil || l.lookup[f.Path] == f.SHA256) {
+				continue
+			}
+			live, err := w.liveDigest(ctx, file)
+			if err != nil {
+				return err
+			}
+			if live == f.SHA256 {
+				continue
+			}
+			if live != base.SHA256 && (l.lookup == nil || live != l.lookup[f.Path]) {
+				return sandbox.ErrSandboxFileConflict
+			}
+			expected = live
+		}
+		changes[f.Path] = expected
+	}
+	for _, f := range head.Files {
+		expected, changed := changes[f.Path]
+		if !changed {
+			continue
 		}
 		v, err := w.ws.ReadVersion(ctx, w.ws.scope, f.Path, head.RevisionID)
 		if err != nil {
@@ -402,7 +614,7 @@ func (w *webWorkspaceTools) hydrate(ctx context.Context, head *WorkspaceManifest
 		if v.SHA256 != f.SHA256 {
 			return ErrWorkspaceConflict
 		}
-		if err := w.restoreFile(ctx, writer, file, v); err != nil {
+		if err := w.restoreFile(ctx, writer, w.layout.Root+"/"+f.Path, v, expected); err != nil {
 			return err
 		}
 	}
@@ -414,7 +626,12 @@ func (w *webWorkspaceTools) hydrate(ctx context.Context, head *WorkspaceManifest
 	if live == nil || live.RevisionID != head.RevisionID {
 		return ErrWorkspaceConflict
 	}
-	return nil
+	if l != nil && l.lookup != nil {
+		for _, f := range head.Files {
+			l.lookup[f.Path] = f.SHA256
+		}
+	}
+	return w.verifyScope(ctx)
 }
 
 // The backend atomic writer accepts at most 8 MiB. Larger objects use
@@ -424,7 +641,8 @@ func (w *webWorkspaceTools) hydrate(ctx context.Context, head *WorkspaceManifest
 const (
 	webRestorePrefix  = ".octo-restore-"
 	webRestoreProgram = `import base64,hashlib,os,stat,sys
-name,token,count,digest=sys.argv[1:]
+name,token,count,digest=sys.argv[1:5]
+expected=sys.argv[5] if len(sys.argv)>5 else "-"
 parts=base64.b64decode(name).decode().split("/")
 if any(p in ("",".","..") for p in parts): raise ValueError()
 flags=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW
@@ -453,6 +671,9 @@ try:
     h.update(data)
     out.write(data)
  if h.hexdigest()!=digest: raise ValueError()
+ if expected!="-":
+  with os.fdopen(os.open(parts[-1],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=parent),"rb") as current:
+   if not stat.S_ISREG(os.fstat(current.fileno()).st_mode) or hashlib.sha256(current.read((32<<20)+1)).hexdigest()!=expected: raise ValueError()
  os.replace(tmp,parts[-1],src_dir_fd=root,dst_dir_fd=parent)
 finally:
  for item in chunks+[tmp]:
@@ -460,10 +681,10 @@ finally:
   except FileNotFoundError: pass`
 )
 
-func (w *webWorkspaceTools) restoreFile(ctx context.Context, writer sandbox.AtomicSessionFileWriter, file string, v SessionWorkspaceReadResult) error {
+func (w *webWorkspaceTools) restoreFile(ctx context.Context, writer sandbox.AtomicSessionFileWriter, file string, v SessionWorkspaceReadResult, expected string) error {
 	const chunk = 8 << 20
 	if len(v.Data) <= chunk {
-		return writer.WriteSessionWorkspaceFileIfMatch(ctx, w.sid, file, v.Data, "")
+		return writer.WriteSessionWorkspaceFileIfMatch(ctx, w.sid, file, v.Data, expected)
 	}
 	if len(v.Data) > sandbox.IMMaxProjectFileBytes || w.shell == nil {
 		return ErrWorkspaceUnavailable
@@ -478,10 +699,13 @@ func (w *webWorkspaceTools) restoreFile(ctx context.Context, writer sandbox.Atom
 		count++
 	}
 	name := base64.StdEncoding.EncodeToString([]byte(strings.TrimPrefix(file, sandbox.SessionWorkspaceRoot+"/")))
+	if expected == "" {
+		expected = "-"
+	}
 	cmd := fmt.Sprintf(`for p in /usr/local/bin/python3 /usr/bin/python3; do
- [ -x "$p" ] && exec "$p" -I -B -S -c '%s' %s %s %d %s
+ [ -x "$p" ] && exec "$p" -I -B -S -c '%s' %s %s %d %s %s
 done
-exit 127`, webRestoreProgram, name, token, count, v.SHA256)
+exit 127`, webRestoreProgram, name, token, count, v.SHA256, expected)
 	res, err := w.shell.ExecShellCommand(ctx, w.sid, cmd, sandbox.SessionWorkspaceRoot, time.Minute, nil)
 	if err != nil {
 		return err
@@ -509,7 +733,7 @@ func (w *webWorkspaceTools) scan(ctx context.Context, visit func(string, []byte)
 	count := 0
 	for _, entry := range entries {
 		rel, under := strings.CutPrefix(entry.Path, sandbox.SessionWorkspaceRoot+"/")
-		if entry.Type != sandbox.RemoteEntryFile || !under || workspace.LegacyProjectPrefix(rel) || strings.HasPrefix(rel, webRestorePrefix) || strings.Contains("/"+strings.ToLower(rel)+"/", "/.git/") {
+		if entry.Type != sandbox.RemoteEntryFile || !under || w.excluded(rel) {
 			continue
 		}
 		if !restorableProjectPath(rel) {
@@ -540,6 +764,9 @@ func (w *webWorkspaceTools) scan(ctx context.Context, visit func(string, []byte)
 // Omitted files stay in the manifest. Never infer a deletion from an incomplete
 // provider listing. Compare against the hydrated revision, not a newer head.
 func (w *webWorkspaceTools) syncBack(ctx context.Context, l *webLiveSession) error {
+	if err := w.verifyScope(ctx); err != nil {
+		return err
+	}
 	head, err := w.ws.manifest(ctx, w.ws.scope, "")
 	if err != nil {
 		return err
@@ -564,8 +791,17 @@ func (w *webWorkspaceTools) syncBack(ctx context.Context, l *webLiveSession) err
 		size := int64(len(data))
 		digest := workspaceDigest(data)
 		base, _ := projectFile(l.base, rel)
+		if digest == l.unresolved[rel] && digest != base.SHA256 {
+			return sandbox.ErrSandboxFileConflict
+		}
 		if digest == base.SHA256 || digest == l.lookup[rel] {
 			return nil
+		}
+		if l.lookup != nil {
+			initial, observed := l.lookup[rel]
+			if (observed || base.SHA256 != "") && initial != base.SHA256 {
+				return sandbox.ErrSandboxFileConflict
+			}
 		}
 		old, _ := projectFile(head, rel)
 		if digest == old.SHA256 {
@@ -609,6 +845,9 @@ func (w *webWorkspaceTools) syncBack(ctx context.Context, l *webLiveSession) err
 		req.ExpectedRevision = head.RevisionID
 		req.Runtime = head.Runtime
 	}
+	if err := w.verifyScope(ctx); err != nil {
+		return err
+	}
 	turn, err := w.ws.store.BeginTurn(ctx, w.ws.scope, req, w.ws.fence, w.ws.runtime)
 	if err != nil {
 		return err
@@ -617,7 +856,9 @@ func (w *webWorkspaceTools) syncBack(ctx context.Context, l *webLiveSession) err
 	if err == nil {
 		l.base = saved
 		for _, edit := range edits {
-			delete(l.lookup, edit.Path)
+			if l.lookup != nil {
+				l.lookup[edit.Path] = edit.SHA256
+			}
 		}
 	}
 	return err
@@ -626,20 +867,49 @@ func (w *webWorkspaceTools) syncBack(ctx context.Context, l *webLiveSession) err
 func (w *webWorkspaceTools) begin(ctx context.Context) error {
 	l := lockWebSession(w.sid)
 	defer l.release(w.sid)
+	if w.ws == nil {
+		return ErrWorkspaceUnavailable
+	}
+	if l.active == 0 && w.activity != nil {
+		items, err := w.activity.List(ctx, w.sessionRef())
+		if err != nil {
+			return err
+		}
+		for _, item := range items {
+			// A foreign PTY's original manifest is unknown on this replica.
+			// Never hydrate blindly over its in-flight edits.
+			if item.Kind == terminalActivityKind {
+				return ErrWorkspaceConflict
+			}
+		}
+	}
 	return w.join(ctx, l, true)
 }
 
-func (w *webWorkspaceTools) finish(ctx context.Context, authErr error) error {
+func (w *webWorkspaceTools) finish(ctx context.Context, err error) error {
+	return w.finishTerminal(ctx, err, nil)
+}
+
+func (w *webWorkspaceTools) finishTerminal(ctx context.Context, denied error, lease *terminalPresence) error {
 	l := lockWebSession(w.sid)
 	defer l.release(w.sid)
 	l.active--
-	if authErr == nil {
-		authErr = w.syncBack(ctx, l)
+	var syncErr error
+	if denied == nil {
+		syncErr = w.syncBack(ctx, l)
+		if syncErr != nil {
+			logger.Warnf(ctx, "[workspace] changes not saved; retaining sandbox for recovery: %v", syncErr)
+		}
 	}
-	if l.active == 0 && l.owned {
-		return errors.Join(authErr, w.reclaim(ctx, l))
+	l.unsaved = syncErr != nil && l.owned
+	if !l.unsaved {
+		l.unresolved = nil
 	}
-	return authErr
+	err := errors.Join(denied, syncErr, lease.release(ctx))
+	if l.active == 0 && l.owned && !l.unsaved {
+		return errors.Join(err, w.reclaim(ctx, l))
+	}
+	return err
 }
 
 func (w *webWorkspaceTools) remote(ctx context.Context, run func() error) (err error) {
@@ -704,18 +974,26 @@ func (s webJobSubmitter) SubmitShellJob(ctx context.Context, ref interfaces.Sess
 func (s webJobSubmitter) wait(ctx context.Context, ref interfaces.SessionRef, id string) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
+	failures := 0
 	for range tick.C {
 		poll, cancel := context.WithTimeout(ctx, 10*time.Second)
 		status, err := s.Status(poll, ref, []string{id}, interfaces.StatusOptions{Detailed: true})
 		cancel()
-		if err == nil && len(status) == 1 && status[0].State == interfaces.WorkStateUnknown {
-			err = interfaces.ErrWorkNotFound
-		}
-		if err == nil && len(status) == 1 && !status[0].Terminal {
-			continue
-		}
-		if err == nil && len(status) != 1 {
-			err = interfaces.ErrWorkNotFound
+		if errors.Is(err, interfaces.ErrWorkNotFound) {
+			err = nil
+		} else if err != nil || len(status) != 1 || (!status[0].Terminal && status[0].State == interfaces.WorkStateUnknown) {
+			failures++
+			if failures <= 5 {
+				continue
+			}
+			if err == nil {
+				err = errors.New("workspace: background status unavailable")
+			}
+		} else {
+			failures = 0
+			if !status[0].Terminal {
+				continue
+			}
 		}
 		done, cancel := context.WithTimeout(ctx, time.Minute)
 		if err := s.web.finish(done, err); err != nil {

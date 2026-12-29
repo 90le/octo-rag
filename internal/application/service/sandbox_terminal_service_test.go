@@ -2,13 +2,17 @@ package service
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/Tencent/WeKnora/internal/agent/tools"
+	"github.com/Tencent/WeKnora/internal/background"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
 
 // Opening the terminal panel issues a GET, and a GET must not create billable
@@ -46,6 +50,7 @@ func (m *webTestManager) OpenSessionTerminal(_ context.Context, _ string, _ sand
 
 func (m *webTestManager) DestroySession(context.Context, string) error {
 	m.running = false
+	clear(m.files)
 	m.stops++
 	return nil
 }
@@ -118,6 +123,7 @@ func TestSandboxTerminalLookupPreservesChatEdit(t *testing.T) {
 	require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("chat")))
 	m.running = true
 	m.files[file] = "older"
+	m.files["/workspace/.octo-workspace-scope"] = workspaceScopeDigest(w.ws.scope)
 	term, err := svc.OpenSessionTerminal(ctx, webSID, sandbox.RemoteTerminalOptions{})
 	require.NoError(t, err)
 	require.NoError(t, term.Session.Close())
@@ -141,6 +147,127 @@ func TestSandboxTerminalManagerTurnLease(t *testing.T) {
 	m.chat = false
 	l.release(webSID)
 	require.Zero(t, stops)
+	require.Eventually(t, func() bool {
+		l := lockWebSession(webSID)
+		defer l.release(webSID)
+		return m.stops == 1
+	}, 6*time.Second, 100*time.Millisecond)
+}
+
+func TestSandboxTerminalStaleReconnectConflict(t *testing.T) {
+	for _, present := range []bool{true, false} {
+		ctx, s, m, w := webToolsFixture(t)
+		svc := NewSandboxTerminalService(s.sandboxPinner, m, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil)
+		const file = "/workspace/notes.md"
+		for _, v := range []string{"A", "B"} {
+			require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte(v)))
+		}
+		m.running = true
+		m.files["/workspace/.octo-workspace-scope"] = workspaceScopeDigest(w.ws.scope)
+		if present {
+			m.files[file] = "A"
+		}
+		term, err := svc.OpenSessionTerminal(ctx, webSID, sandbox.RemoteTerminalOptions{})
+		require.NoError(t, err)
+		m.files[file] = "C"
+		require.ErrorIs(t, term.OnClose(ctx), sandbox.ErrSandboxFileConflict)
+		body, err := w.ReadSessionFile(ctx, webSID, file)
+		require.NoError(t, err)
+		require.Equal(t, "B", string(body))
+	}
+}
+
+func TestSandboxTerminalActiveRefresh(t *testing.T) {
+	ctx, s, m, w := webToolsFixture(t)
+	svc := NewSandboxTerminalService(s.sandboxPinner, m, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil)
+	const file = "/workspace/notes.md"
+	require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("old")))
+	term, err := svc.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{})
+	require.NoError(t, err)
+	webTool(ctx, t, tools.NewWriteSandboxFileTool(w, 0), `{"path":"fresh.md","content":"new"}`)
+	webTool(ctx, t, tools.NewEditSandboxFileTool(w), `{"path":"notes.md","edits":[{"old_string":"old","new_string":"edited"}]}`)
+	result, err := w.ExecShellCommand(ctx, webSID, "inspect", "", time.Minute, nil)
+	require.NoError(t, err)
+	require.Equal(t, "new/edited", result.Stdout)
+	m.files[file] = "pty"
+	require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("chat")))
+	_, err = w.ExecShellCommand(ctx, webSID, "inspect", "", time.Minute, nil)
+	require.ErrorIs(t, err, sandbox.ErrSandboxFileConflict)
+	require.Equal(t, "pty", m.files[file])
+	require.NoError(t, term.Session.Close())
+	require.ErrorIs(t, term.OnClose(ctx), sandbox.ErrSandboxFileConflict)
+	require.Zero(t, m.stops)
+	recovery, err := svc.OpenSessionTerminal(ctx, webSID, sandbox.RemoteTerminalOptions{})
+	require.NoError(t, err)
+	require.Equal(t, "pty", m.files[file])
+	m.files[file] = "resolved"
+	require.NoError(t, recovery.Session.Close())
+	require.NoError(t, recovery.OnClose(ctx))
+	require.Equal(t, 1, m.stops)
+	data, err := w.ReadSessionFile(ctx, webSID, file)
+	require.NoError(t, err)
+	require.Equal(t, "resolved", string(data))
+}
+
+func TestSandboxTerminalReplicaLease(t *testing.T) {
+	ctx, s, m, w := webToolsFixture(t)
+	registry := background.NewMemoryActivityRegistry(nil)
+	svc := NewSandboxTerminalService(s.sandboxPinner, m, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil, registry)
+	require.NoError(t, s.db.Model(&types.Session{}).Where("id=?", webSID).UpdateColumn("agent_config", nil).Error)
+	first, err := svc.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{}, "agent")
+	require.NoError(t, err)
+	ref := w.sessionRef()
+	items, err := registry.List(ctx, ref)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Equal(t, "sandbox_terminal", items[0].Kind)
+	// Replica B shares only the registry, never the local session counter.
+	other := interfaces.BackgroundActivity{ID: "pty_replica_b", Kind: "sandbox_terminal", StartedAt: time.Now()}
+	require.NoError(t, registry.Add(ctx, ref, other, time.Minute, 0))
+	require.NoError(t, first.Session.Close())
+	require.NoError(t, first.OnClose(ctx))
+	items, err = registry.List(ctx, ref)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Equal(t, other.ID, items[0].ID)
+	l := lockWebSession(webSID)
+	stops := m.stops
+	l.release(webSID)
+	require.Zero(t, stops)
+	require.NoError(t, registry.Remove(ctx, ref, other.ID))
+	require.Eventually(t, func() bool {
+		l := lockWebSession(webSID)
+		defer l.release(webSID)
+		return m.stops == 1
+	}, 6*time.Second, 100*time.Millisecond)
+}
+
+type webUnavailableRegistry struct {
+	interfaces.ActivityRegistry
+	unavailable atomic.Bool
+}
+
+func (r *webUnavailableRegistry) List(ctx context.Context, ref interfaces.SessionRef) ([]interfaces.BackgroundActivity, error) {
+	if r.unavailable.Load() {
+		return nil, context.DeadlineExceeded
+	}
+	return r.ActivityRegistry.List(ctx, ref)
+}
+
+func TestSandboxTerminalRegistryLookupFailure(t *testing.T) {
+	ctx, s, m, _ := webToolsFixture(t)
+	registry := &webUnavailableRegistry{ActivityRegistry: background.NewMemoryActivityRegistry(nil)}
+	svc := NewSandboxTerminalService(s.sandboxPinner, m, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil, registry)
+	term, err := svc.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{})
+	require.NoError(t, err)
+	registry.unavailable.Store(true)
+	require.NoError(t, term.Session.Close())
+	require.NoError(t, term.OnClose(ctx))
+	l := lockWebSession(webSID)
+	retained := m.running && m.stops == 0
+	l.release(webSID)
+	require.True(t, retained)
+	registry.unavailable.Store(false)
 	require.Eventually(t, func() bool {
 		l := lockWebSession(webSID)
 		defer l.release(webSID)

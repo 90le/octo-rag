@@ -458,9 +458,9 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	// config ID already resolved by the WebSocket handler (own or shared agent).
 	must(container.Provide(func(p *service.SessionSandboxPinner, r sandbox.TenantSandboxResolver, fallback sandbox.Manager,
 		policy service.WorkspaceSandboxPolicy, host service.HostSandboxManager, files interfaces.FileService,
-		storage interfaces.StorageBackendResolver, shares interfaces.AgentShareService,
+		storage interfaces.StorageBackendResolver, shares interfaces.AgentShareService, activity interfaces.ActivityRegistry,
 	) *service.SandboxTerminalService {
-		return service.NewSandboxTerminalService(p, r, fallback, policy, host).WithWorkspace(files, storage, shares)
+		return service.NewSandboxTerminalService(p, r, fallback, policy, host).WithWorkspace(files, storage, shares, activity)
 	}))
 	logger.Debugf(ctx, "[Container] Registering task enqueuer...")
 	must(container.Provide(router.NewAsynqController))

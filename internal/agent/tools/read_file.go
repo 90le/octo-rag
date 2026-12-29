@@ -210,6 +210,9 @@ func (t *ReadFileTool) Execute(ctx context.Context, args json.RawMessage) (*type
 
 func (t *ReadFileTool) read(ctx context.Context, input ReadFileInput) (*types.ToolResult, error) {
 	input.Path = strings.TrimSpace(input.Path)
+	if input.WorkspaceRevision != "" {
+		return t.readWorkspace(ctx, input)
+	}
 	if strings.HasPrefix(input.Path, "result://") {
 		if t.pages != nil {
 			return t.pages(ctx, input), nil
@@ -287,6 +290,13 @@ func (t *ReadFileTool) read(ctx context.Context, input ReadFileInput) (*types.To
 			}, nil
 		}
 		return t.readKnowledgeResource(ctx, input)
+	}
+	return t.readWorkspace(ctx, input)
+}
+
+func (t *ReadFileTool) readWorkspace(ctx context.Context, input ReadFileInput) (*types.ToolResult, error) {
+	if input.LineOffset != 0 {
+		return &types.ToolResult{Error: "line_offset is unavailable for workspace files"}, nil
 	}
 	if activeIMWorkspace(ctx) && (input.Path != path.Clean(input.Path) || strings.Contains(input.Path, "\\")) {
 		return &types.ToolResult{Error: "invalid workspace path"}, nil

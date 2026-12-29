@@ -29,10 +29,11 @@ type (
 	webTestManager struct {
 		sandbox.Manager
 		webTestStore
-		files                        map[string]string
-		starts, writes, stops, reads int
-		running, chat                bool
-		kind                         sandbox.SandboxType
+		output                                string
+		files                                 map[string]string
+		starts, writes, stops, reads, markers int
+		running, chat                         bool
+		kind                                  sandbox.SandboxType
 	}
 )
 
@@ -47,6 +48,9 @@ func (m *webTestManager) ExecShellCommand(_ context.Context, _, cmd, _ string, _
 		m.starts++
 		m.running = true
 	}
+	if cmd == "inspect" {
+		return &sandbox.ExecuteResult{Stdout: m.files["/workspace/fresh.md"] + "/" + m.files["/workspace/notes.md"]}, nil
+	}
 	if strings.Contains(cmd, "cat /workspace/data.txt > /workspace/summary.txt") {
 		m.files["/workspace/summary.txt"] = m.files["/workspace/data.txt"]
 		m.files["/workspace/output/result"] = "temporary"
@@ -54,14 +58,37 @@ func (m *webTestManager) ExecShellCommand(_ context.Context, _, cmd, _ string, _
 	return &sandbox.ExecuteResult{}, nil
 }
 
-func (m *webTestManager) WriteSessionWorkspaceFileIfMatch(_ context.Context, _, file string, data []byte, _ string) error {
-	m.writes++
+func (m *webTestManager) WriteSessionWorkspaceFileIfMatch(_ context.Context, _, file string, data []byte, expected string) error {
+	if expected != "" && digestOf(m.files[file]) != expected {
+		return sandbox.ErrSandboxFileConflict
+	}
+	if file == "/workspace/.octo-workspace-scope" {
+		m.markers++
+	} else {
+		m.writes++
+	}
 	if !m.running {
 		m.starts++
 		m.running = true
 	}
 	m.files[file] = string(data)
 	return nil
+}
+
+func (m *webTestManager) SessionWorkspaceLayout(context.Context, string) (sandbox.WorkspaceLayout, error) {
+	layout := sandbox.RemoteWorkspaceLayout()
+	if m.output != "" {
+		layout.OutputDir = m.output
+	}
+	return layout, nil
+}
+
+func (m *webTestManager) StatSessionFile(_ context.Context, _, file string) (*sandbox.RemoteStatEntry, error) {
+	data, ok := m.files[file]
+	if !ok {
+		return nil, &sandbox.RemoteError{Kind: sandbox.RemoteErrorKindNotFound}
+	}
+	return &sandbox.RemoteStatEntry{Type: sandbox.RemoteEntryFile, Path: file, Size: int64(len(data))}, nil
 }
 
 func (m *webTestManager) ListSessionFiles(context.Context, string, string) ([]sandbox.RemoteDirEntry, error) {
@@ -131,7 +158,7 @@ func TestWebWorkspaceZeroDocker(t *testing.T) {
 	read := webTool(ctx, t, reader, fmt.Sprintf(`{"path":"notes.md","workspace_revision":%q}`, versions[1].RevisionID))
 	require.Equal(t, digestOf("one"), read.Data["sha256"])
 	require.Equal(t, digestOf("two"), webTool(ctx, t, reader, `{"path":"notes.md"}`).Data["sha256"])
-	require.Zero(t, m.starts+m.reads+m.writes)
+	require.Zero(t, m.starts+m.reads+m.writes+m.markers)
 }
 
 func TestWebWorkspaceChildCAS(t *testing.T) {
@@ -165,7 +192,7 @@ func TestWebWorkspaceChildCAS(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, history, 3)
 	require.Equal(t, digestOf("base"), history[2].SHA256)
-	require.Zero(t, m.starts+m.writes+m.reads)
+	require.Zero(t, m.starts+m.writes+m.reads+m.markers)
 }
 
 func TestWebWorkspaceHybrid(t *testing.T) {
@@ -215,6 +242,14 @@ func TestWebWorkspaceShareRevocation(t *testing.T) {
 	_, err := policy.WorkspacePolicySettings(workspacePolicyCtx(8, types.TenantRoleAdmin), 8, "", policyPatch(0, `{"enabled":true,"web":true}`))
 	require.NoError(t, err)
 	shares := &workspaceTestShare{agent: &types.CustomAgent{ID: "agent", TenantID: 8, Config: types.CustomAgentConfig{AgentMode: "smart-reasoning", SandboxConfigID: "lender-cfg"}}}
+	ctx = types.WithSandboxTenantID(types.WithExecutionTenant(ctx, 8), 7)
+	mgr := &webTestManager{kind: sandbox.SandboxTypeDocker}
+	service := &agentService{db: db, fileService: files, workspaceShares: shares}
+	web := service.webTools(ctx, webSID, &types.AgentConfig{SandboxConfigID: "lender-cfg"}, mgr)
+	require.NotNil(t, web)
+	require.NotNil(t, web.ws)
+	require.EqualValues(t, 7, web.ws.scope.TenantID)
+	require.NoError(t, web.WriteSessionWorkspaceFile(ctx, webSID, "/workspace/shared.md", []byte("shared")))
 	ctx = WithSessionWorkspaceShares(ctx, shares)
 	ws, sc, err := OpenSessionWorkspace(ctx, db, files, nil)
 	require.NoError(t, err)
@@ -222,6 +257,8 @@ func TestWebWorkspaceShareRevocation(t *testing.T) {
 	_, err = ws.WriteFile(ctx, sc, req)
 	require.NoError(t, err)
 	shares.agent = nil
+	_, err = web.ReadSessionFile(ctx, webSID, "/workspace/shared.md")
+	require.Error(t, err)
 	_, err = ws.ReadFile(ctx, sc, req.RelPath, 10)
 	require.Error(t, err)
 	_, err = ws.WriteFile(ctx, sc, req)
@@ -256,6 +293,7 @@ func TestWebWorkspaceAtomicBatchAndQuota(t *testing.T) {
 }
 
 type webBackgroundTest struct {
+	polls int
 	webShellJobs
 	mgr *webTestManager
 }
@@ -267,7 +305,11 @@ func (j webBackgroundTest) SubmitShellJob(context.Context, interfaces.SessionRef
 	return tools.ShellJobSubmission{Background: true, Result: interfaces.WorkResult{ID: "job"}}, nil
 }
 
-func (j webBackgroundTest) Status(context.Context, interfaces.SessionRef, []string, interfaces.StatusOptions) ([]interfaces.WorkResult, error) {
+func (j *webBackgroundTest) Status(context.Context, interfaces.SessionRef, []string, interfaces.StatusOptions) ([]interfaces.WorkResult, error) {
+	j.polls++
+	if j.polls <= 2 {
+		return nil, context.DeadlineExceeded
+	}
 	j.mgr.files["/workspace/async.txt"] = "finished"
 	return []interfaces.WorkResult{{ID: "job", Terminal: true, State: interfaces.WorkStateSucceeded}}, nil
 }
@@ -275,7 +317,7 @@ func (j webBackgroundTest) Status(context.Context, interfaces.SessionRef, []stri
 func TestWebWorkspaceBackgroundCompletion(t *testing.T) {
 	ctx, _, m, w := webToolsFixture(t)
 	require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, "/workspace/data.txt", []byte("input")))
-	submit := webJobSubmitter{webBackgroundTest{mgr: m}, w}
+	submit := webJobSubmitter{&webBackgroundTest{mgr: m}, w}
 	call, cancel := context.WithCancel(ctx)
 	_, err := submit.SubmitShellJob(call, interfaces.SessionRef{TenantID: 7, SessionID: webSID}, tools.ShellJobSubmitRequest{})
 	cancel()
@@ -284,7 +326,7 @@ func TestWebWorkspaceBackgroundCompletion(t *testing.T) {
 		l := lockWebSession(webSID)
 		defer l.release(webSID)
 		return l.active == 0
-	}, 5*time.Second, 50*time.Millisecond)
+	}, 10*time.Second, 50*time.Millisecond)
 	body, err := w.ReadSessionFile(ctx, webSID, "/workspace/async.txt")
 	require.NoError(t, err)
 	require.Equal(t, "finished", string(body))
@@ -322,4 +364,96 @@ func TestWebWorkspaceLargeRestoreNoFollow(t *testing.T) {
 	read, err = os.ReadFile(sentinel)
 	require.NoError(t, err)
 	require.Equal(t, "outside", string(read))
+}
+
+func TestWebWorkspaceCurrentTurn(t *testing.T) {
+	ctx, s, m, _ := webToolsFixture(t)
+	agent := &types.CustomAgent{ID: "current", TenantID: 7, Name: "current", Config: types.CustomAgentConfig{AgentMode: "smart-reasoning", SandboxConfigID: "cfg"}}
+	require.NoError(t, s.db.Create(agent).Error)
+	ctx = withChildSource(ctx, childSource{Agent: agent, SandboxConfigID: "cfg"})
+	cfg := &types.AgentConfig{SandboxConfigID: "cfg"}
+	for _, stale := range []any{nil, `{"agent_id":"agent","agent_enabled":true}`} {
+		require.NoError(t, s.db.Model(&types.Session{}).Where("id=?", webSID).Updates(map[string]any{"agent_config": stale, "sandbox_config_id": ""}).Error)
+		w := s.webTools(ctx, webSID, cfg, m)
+		require.NotNil(t, w.ws)
+		require.Equal(t, agent.ID, w.ws.scope.AgentID)
+		require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, "/workspace/current.md", []byte("ok")))
+		require.NoError(t, s.db.Model(&types.Session{}).Where("id=?", webSID).UpdateColumn("sandbox_config_id", "wrong").Error)
+		_, err := w.ReadSessionFile(ctx, webSID, "/workspace/current.md")
+		require.Error(t, err)
+	}
+	require.Zero(t, m.starts)
+}
+
+type webAttachment struct{ interfaces.AttachmentReader }
+
+func (webAttachment) Resolve(context.Context, string, bool) (*interfaces.AttachmentDocument, error) {
+	return &interfaces.AttachmentDocument{Attachment: types.MessageAttachment{Content: "current text"}}, nil
+}
+
+func TestWebWorkspaceExactReadSkipsCopy(t *testing.T) {
+	ctx, _, m, w := webToolsFixture(t)
+	tool := tools.NewReadFileTool(w).WithAttachments(webAttachment{}).WithAttachmentCopies(map[string]string{"/workspace/input/a.md": "attachment://doc"})
+	require.Contains(t, webTool(ctx, t, tool, `{"path":"/workspace/input/a.md"}`).Output, "current text")
+	result, err := tool.Execute(ctx, []byte(`{"path":"/workspace/input/a.md","workspace_revision":"nonexistent"}`))
+	require.NoError(t, err)
+	require.False(t, result.Success)
+	require.NotContains(t, result.Output, "current text")
+	require.Zero(t, m.starts)
+}
+
+func TestWebWorkspaceCustomOutput(t *testing.T) {
+	ctx, s, m, _ := webToolsFixture(t)
+	m.output = "/workspace/custom-output"
+	w := s.webTools(ctx, webSID, &types.AgentConfig{}, m)
+	layout, err := w.SessionWorkspaceLayout(ctx, webSID)
+	require.NoError(t, err)
+	require.Equal(t, m.output, layout.OutputDir)
+	file := m.output + "/result.txt"
+	require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("artifact")))
+	require.Equal(t, "artifact", m.files[file])
+	require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, "/workspace/custom-output-2/report.md", []byte("persistent")))
+	head, err := w.ws.manifest(ctx, w.ws.scope, "")
+	require.NoError(t, err)
+	require.Len(t, head.Files, 1)
+	require.Equal(t, "custom-output-2/report.md", head.Files[0].Path)
+}
+
+func TestWebWorkspaceSwitchIsolatesScope(t *testing.T) {
+	ctx, s, m, w := webToolsFixture(t)
+	const secret = "/workspace/secret_a.md"
+	require.NoError(t, w.begin(ctx))
+	m.files[secret] = "private"
+	require.NoError(t, w.finish(ctx, nil))
+	other := &types.CustomAgent{ID: "other", Name: "other", TenantID: 7, Config: types.CustomAgentConfig{AgentMode: "smart-reasoning", SandboxConfigID: "cfg"}}
+	require.NoError(t, s.db.Create(other).Error)
+	ctx = withChildSource(ctx, childSource{Agent: other, SandboxConfigID: "cfg"})
+	next := s.webTools(ctx, webSID, &types.AgentConfig{SandboxConfigID: "cfg"}, m)
+	require.NotNil(t, next.ws)
+	require.NotEqual(t, w.ws.scope, next.ws.scope)
+	m.chat = true
+	_, err := next.ExecShellCommand(ctx, webSID, "true", "", time.Minute, nil)
+	require.ErrorIs(t, err, ErrWorkspaceConflict)
+	require.Zero(t, m.stops)
+	m.chat = false
+	_, err = next.ExecShellCommand(ctx, webSID, "true", "", time.Minute, nil)
+	require.NoError(t, err)
+	require.Equal(t, 1, m.stops)
+	require.NotContains(t, m.files, secret)
+	require.Equal(t, workspaceScopeDigest(next.ws.scope), m.files["/workspace/.octo-workspace-scope"])
+	call, err := next.caller(ctx, webSID)
+	require.NoError(t, err)
+	head, err := next.ws.manifest(call, next.ws.scope, "")
+	require.NoError(t, err)
+	require.Nil(t, head)
+	require.NoError(t, next.begin(call))
+	delete(m.files, "/workspace/.octo-workspace-scope")
+	m.files[secret] = "untagged"
+	require.ErrorIs(t, next.finish(call, nil), ErrWorkspaceConflict)
+	svc := NewSandboxTerminalService(s.sandboxPinner, m, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil)
+	_, err = svc.OpenSessionTerminal(ctx, webSID, sandbox.RemoteTerminalOptions{})
+	require.ErrorIs(t, err, ErrWorkspaceConflict)
+	_, err = next.ExecShellCommand(ctx, webSID, "true", "", time.Minute, nil)
+	require.NoError(t, err)
+	require.NotContains(t, m.files, secret)
 }

@@ -209,6 +209,7 @@ func OpenSessionWorkspace(ctx context.Context, db *gorm.DB, files interfaces.Fil
 	if ctx == nil || ctx.Err() != nil || db == nil {
 		return nil, none, ErrWorkspaceUnavailable
 	}
+	ctx = webOwnerContext(ctx)
 	tenant, _ := types.SessionTenantIDFromContext(ctx)
 	if tenant == 0 {
 		return nil, none, ErrWorkspaceUnavailable
@@ -316,6 +317,9 @@ func (s *SessionWorkspaceService) check(ctx context.Context, scope WorkspaceScop
 }
 
 func (s *SessionWorkspaceService) manifest(ctx context.Context, scope WorkspaceScope, id string) (*WorkspaceManifest, error) {
+	if ctx != nil {
+		ctx = webOwnerContext(ctx)
+	}
 	if err := s.check(ctx, scope); err != nil {
 		return nil, err
 	}
@@ -434,6 +438,9 @@ func (s *SessionWorkspaceService) ReadVersion(ctx context.Context, scope Workspa
 }
 
 func (s *SessionWorkspaceService) read(ctx context.Context, scope WorkspaceScope, rel, id string, maxBytes int64) (SessionWorkspaceReadResult, error) {
+	if ctx != nil {
+		ctx = webOwnerContext(ctx)
+	}
 	var zero SessionWorkspaceReadResult
 	if !restorableProjectPath(rel) || maxBytes <= 0 {
 		return zero, ErrWorkspaceManifest
@@ -511,6 +518,9 @@ func (s *SessionWorkspaceService) ListVersions(ctx context.Context, scope Worksp
 // listVersionHistory also reports whether history through the caller's pinned
 // revision is incomplete. Missing rows or invalid chains still fail closed.
 func (s *SessionWorkspaceService) listVersionHistory(ctx context.Context, scope WorkspaceScope, rel string, through int64) ([]SessionWorkspaceWriteResult, bool, error) {
+	if ctx != nil {
+		ctx = webOwnerContext(ctx)
+	}
 	if !restorableProjectPath(rel) {
 		return nil, false, ErrWorkspaceManifest
 	}
@@ -742,6 +752,9 @@ func validateProjectWrite(head *WorkspaceManifest, req SessionWorkspaceWriteRequ
 
 // WriteFile commits one CAS-checked edit and preserves sibling files.
 func (s *SessionWorkspaceService) WriteFile(ctx context.Context, scope WorkspaceScope, req SessionWorkspaceWriteRequest) (SessionWorkspaceWriteResult, error) {
+	if ctx != nil {
+		ctx = webOwnerContext(ctx)
+	}
 	var zero SessionWorkspaceWriteResult
 	if err := s.check(ctx, scope); err != nil {
 		return zero, err

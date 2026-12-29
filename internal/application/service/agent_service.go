@@ -206,6 +206,7 @@ type agentService struct {
 	knowledgeBaseService  interfaces.KnowledgeBaseService
 	knowledgeService      interfaces.KnowledgeService
 	workspaceShares       access.SharedAgentFileLookup
+	workspaceActivity     interfaces.ActivityRegistry
 	fileService           interfaces.FileService
 	chunkService          interfaces.ChunkService
 	duckdb                *sql.DB
