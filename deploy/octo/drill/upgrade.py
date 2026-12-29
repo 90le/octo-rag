@@ -207,7 +207,31 @@ services:
         if mode == "reader":
             self.dc("exec", "-T", "docreader", "/app/.venv/bin/python", "-", data=script)
             return
-        output = self.dc("exec", "-T", "--user", "appuser", "app", "python3", "-", data=script)
+        # The slimmed app image ships POSIX sh/curl rather than python3, so
+        # verify app-local env and /data/files inside app and run the HTTP/JSON
+        # probe from docreader over the same internal octo-network.
+        expected_reg = "false" if mode == "seed" else "true"
+        self.dc(
+            "exec", "-T", "--user", "appuser", "app", "sh", "-ec",
+            'test "$AUTO_MIGRATE" = "false" && '
+            'test "$AUTO_RECOVER_DIRTY" = "false" && '
+            'test "$OCTO_PRESERVE_DELETING_KNOWLEDGE" = "false" && '
+            'test "$DISABLE_REGISTRATION" = "$1"',
+            "sh", expected_reg,
+        )
+        if mode != "seed":
+            self.dc(
+                "exec", "-T", "--user", "appuser", "app", "sh", "-ec",
+                'test "$(cat /data/files/old-fixture.md)" = "legacy-reference" && '
+                'test ! -e /data/files/new-fixture.md',
+            )
+        output = self.dc("exec", "-T", "docreader", "/app/.venv/bin/python", "-", data=script)
+        if mode == "seed":
+            self.dc("exec", "-T", "--user", "appuser", "app", "sh", "-ec",
+                    "printf '%s' 'legacy-reference' > /data/files/old-fixture.md")
+        elif mode == "candidate":
+            self.dc("exec", "-T", "--user", "appuser", "app", "sh", "-ec",
+                    "printf '%s' 'candidate-only' > /data/files/new-fixture.md")
         return json.loads(output)
 
     def seed(self, identity):
