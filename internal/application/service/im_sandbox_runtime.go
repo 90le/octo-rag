@@ -663,7 +663,8 @@ func (m *imGuardedSandbox) guardKind(
 		// Source checks on delegated contexts must never initiate a transfer.
 		if d := sessionFiles(ctx); d != nil {
 			if err = d.beforeSandboxIO(d.manifestContext(safe)); err != nil {
-				return nil, "", nil, m.stopAfterRevocation(safe, sessionID, sandboxID, err)
+				// Hydration runs its own authorization watch and stops on failure.
+				return nil, "", nil, err
 			}
 		}
 	}

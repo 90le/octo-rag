@@ -3,18 +3,21 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/application/repository"
+	filesvc "github.com/Tencent/WeKnora/internal/application/service/file"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/skills/skillruntime"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -1363,4 +1366,265 @@ func TestSessionWorkspaceDirectSealGuards(t *testing.T) {
 		require.ErrorIs(t, b.SealProjectDirect(ctx, forbidden), ErrWorkspaceConflict)
 		require.Equal(t, 2, stops)
 	})
+}
+
+func TestSessionWorkspaceHydrationRevocation(t *testing.T) {
+	for _, source := range []string{"base", "staged"} {
+		t.Run(source, func(t *testing.T) {
+			f := newIMWorkspaceTestFixture(t)
+			a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
+			g, _ := types.IMSandboxGrantFromContext(a.ctx)
+			g.AllowShell = true
+			var revoked atomic.Bool
+			g.Revalidate = func(ctx context.Context) error {
+				if source == "staged" && revoked.Load() {
+					return types.ErrIMSandboxDenied
+				}
+				return ctx.Err()
+			}
+			parent := withIMSandboxFreshTurn(types.WithIMSandboxGrant(a.ctx, g), true)
+			parent = WithIMProjectSourceCheck(parent, func(ctx context.Context) error {
+				if source == "base" && revoked.Load() {
+					return ErrWorkspaceUnavailable
+				}
+				return ctx.Err()
+			})
+			if source == "base" {
+				s, scope, err := OpenSessionWorkspace(parent, f.db, f.files, nil)
+				require.NoError(t, err)
+				_, err = s.WriteFile(parent, scope, SessionWorkspaceWriteRequest{RelPath: "report.md", Data: []byte("base")})
+				require.NoError(t, err)
+			}
+			ctx, turn, b, _ := openContinuityTurn(parent, t, f, 1, "report.md")
+			if source == "staged" {
+				require.NoError(t, turn.guard.WriteWorkingProjectFile(ctx, a.session, projectRoot+"/report.md", []byte("staged"), ""))
+			}
+			entered := make(chan struct{})
+			cancelled := make(chan struct{})
+			b.restoreFn = func(call context.Context, _, _, _, _ string, _ int64, _ io.Reader) error {
+				close(entered)
+				<-call.Done()
+				close(cancelled)
+				return call.Err()
+			}
+			if source == "staged" {
+				b.stopFn = func(context.Context, string, string) error { return sandbox.ErrIMStopUnconfirmed }
+			}
+			run, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				_, err := turn.guard.ExecShellCommand(run, a.session, "example", "/workspace", time.Second, nil)
+				done <- err
+			}()
+			select {
+			case <-entered:
+			case err := <-done:
+				t.Fatalf("restore never entered: %v", err)
+			case <-run.Done():
+				t.Fatal("restore never entered")
+			}
+			start := time.Now()
+			revoked.Store(true)
+			err := <-done
+			elapsed := time.Since(start)
+			require.Error(t, err)
+			require.NoError(t, turn.Abort(ctx))
+			require.Less(t, elapsed, 1500*time.Millisecond, "blocked restore only stopped at the outer timeout")
+			require.NoError(t, run.Err())
+			select {
+			case <-cancelled:
+			default:
+				t.Fatal("restore was not cancelled")
+			}
+			require.Positive(t, b.stops.Load())
+			require.Zero(t, b.calls.Load())
+			require.True(t, turn.direct.failed.Load())
+			if source == "staged" {
+				require.ErrorIs(t, err, sandbox.ErrIMStopUnconfirmed)
+			}
+			t.Logf("%s restore cancelled and stop attempted after %s", source, elapsed)
+		})
+	}
+}
+
+func TestSessionWorkspaceBlockedHydrationClose(t *testing.T) {
+	for _, method := range []string{"finish", "abort", "abort-during-finish"} {
+		t.Run(method, func(t *testing.T) {
+			f := newIMWorkspaceTestFixture(t)
+			a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
+			g, _ := types.IMSandboxGrantFromContext(a.ctx)
+			g.AllowShell = true
+			ctx, turn, b, _ := openContinuityTurn(withIMSandboxFreshTurn(types.WithIMSandboxGrant(a.ctx, g), true), t, f, 1, "report.md")
+			require.NoError(t, turn.guard.WriteWorkingProjectFile(ctx, a.session, projectRoot+"/report.md", []byte("pending"), ""))
+			entered, release := make(chan struct{}), make(chan struct{})
+			b.restoreFn = func(call context.Context, _, _, _, _ string, _ int64, _ io.Reader) error {
+				close(entered)
+				select {
+				case <-release:
+					return sandbox.ErrIMProjectInvalid
+				case <-call.Done():
+					return call.Err()
+				}
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, err := turn.guard.ExecShellCommand(ctx, a.session, "example", "/workspace", time.Second, nil)
+				done <- err
+			}()
+			select {
+			case <-entered:
+			case <-time.After(5 * time.Second):
+				close(release)
+				t.Fatal("restore did not start")
+			}
+			stopped := turn.grant.TurnBarrier.WorkerStop()
+			var finishing chan error
+			if method == "abort-during-finish" {
+				finishing = make(chan error, 1)
+				go func() { _, _, err := turn.Finish(ctx); finishing <- err }()
+				require.Eventually(t, func() bool { return !turn.grant.TurnBarrier.ProjectWritesOpen() }, time.Second, time.Millisecond)
+			}
+			deadline, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+			defer cancel()
+			closed := make(chan error, 1)
+			go func() {
+				if method != "finish" {
+					closed <- turn.Abort(deadline)
+					return
+				}
+				m, changed, err := turn.Finish(deadline)
+				if m != nil || changed {
+					err = fmt.Errorf("published while restoring")
+				}
+				closed <- err
+			}()
+			select {
+			case err := <-closed:
+				if method == "finish" {
+					if !errors.Is(err, context.DeadlineExceeded) || stopped.Err() == nil || turn.grant.TurnBarrier.ProjectWritesOpen() {
+						t.Errorf("finish did not time out and close workers: %v", err)
+					}
+				} else if err != nil {
+					t.Errorf("abort: %v", err)
+				}
+			case <-time.After(500 * time.Millisecond):
+				t.Error("close blocked on restore")
+				close(release)
+				t.Logf("after release: run=%v close=%v", <-done, <-closed)
+				return
+			}
+			close(release)
+			require.Error(t, <-done)
+			if finishing != nil {
+				require.Error(t, <-finishing)
+			}
+			require.NoError(t, turn.grant.TurnBarrier.SealAndStop(ctx))
+			assertNoProjectRevision(t, f)
+		})
+	}
+}
+
+func TestSessionWorkspaceWebVolumeIdentity(t *testing.T) {
+	db, ctx, _, _ := workspaceAccessFixture(t)
+	root := t.TempDir()
+	fs := filesvc.NewLocalFileService(root, "")
+	s, scope, err := OpenSessionWorkspace(ctx, db, fs, nil)
+	require.NoError(t, err)
+	req := SessionWorkspaceWriteRequest{RelPath: "report.md", Data: []byte("original")}
+	v, err := s.WriteFile(ctx, scope, req)
+	require.NoError(t, err)
+	marker := filepath.Join(root, ".octo-workspace-volume")
+	original, err := os.ReadFile(marker)
+	require.NoError(t, err)
+	checkDenied := func(t *testing.T) {
+		t.Helper()
+		_, err := s.ReadFile(ctx, scope, req.RelPath, 64)
+		require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+		_, err = s.ListFiles(ctx, scope, projectRoot)
+		require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+		_, _, _, err = s.StatFile(ctx, scope, req.RelPath)
+		require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+		_, err = s.ReadVersion(ctx, scope, req.RelPath, v.RevisionID)
+		require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+		_, err = s.ListVersions(ctx, scope, req.RelPath)
+		require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+		_, err = s.WriteFile(ctx, scope, req)
+		require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+		_, _, err = OpenSessionWorkspace(ctx, db, filesvc.NewLocalFileService(root, ""), nil)
+		require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+	}
+	require.NoError(t, os.Remove(marker))
+	t.Run("removed", checkDenied)
+	_, err = os.Stat(marker)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.NotEmpty(t, fs.(workspaceDriver).WorkspaceStoreKey(true))
+	t.Run("regenerated", checkDenied)
+	require.NoError(t, os.WriteFile(marker, original, 0o600))
+	reopened, again, err := OpenSessionWorkspace(ctx, db, fs, nil)
+	require.NoError(t, err)
+	read, err := reopened.ReadFile(ctx, again, req.RelPath, 64)
+	require.NoError(t, err)
+	require.Equal(t, req.Data, read.Data)
+}
+
+func TestSessionWorkspaceInvalidDepsReleaseReservation(t *testing.T) {
+	db, ctx, fs, _ := workspaceAccessFixture(t)
+	s, scope, err := OpenSessionWorkspace(ctx, db, fs, nil)
+	require.NoError(t, err)
+	for name, edits := range map[string][]WorkspaceDeltaWithDeps{
+		"edits": make([]WorkspaceDeltaWithDeps, 4097),
+		"ids":   {{WorkspaceDelta: workspaceEdit("note", "text"), SourceDeps: &types.WorkspaceSourceDeps{KBIDs: []string{"kb"}, DocIDs: make([]string, 4096)}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			turn, err := s.store.BeginTurn(ctx, scope, workspaceRequest("", 128), workingFence, nil)
+			require.NoError(t, err)
+			_, err = turn.SaveWithSourceDeps(ctx, edits)
+			require.ErrorIs(t, err, ErrWorkspaceManifest)
+			var row workspaceWrite
+			require.NoError(t, turn.write.query(db).Take(&row).Error)
+			require.Equal(t, "aborted", row.State)
+			require.Zero(t, row.ReservedBytes)
+		})
+	}
+}
+
+func TestSessionWorkspaceDirectDrainDeadline(t *testing.T) {
+	f := newIMWorkspaceTestFixture(t)
+	a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
+	ctx, turn, b, _ := openContinuityTurn(withIMSandboxFreshTurn(a.ctx, true), t, f, 1, "report.md")
+	entered, release := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		_, err := turn.direct.withDirect(ctx, a.session, func(context.Context, *directWorkspaceOp) error {
+			close(entered)
+			<-release
+			return nil
+		})
+		done <- err
+	}()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatalf("direct admission: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("direct admission stalled")
+	}
+	deadline, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	// A safety timer prevents a regression from hanging this test indefinitely.
+	safety := time.AfterFunc(time.Second, func() { close(release) })
+	m, changed, err := turn.Finish(deadline)
+	if safety.Stop() {
+		close(release)
+	} else {
+		t.Error("finish waited for the tree lock")
+	}
+	require.Error(t, <-done)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Nil(t, m)
+	require.False(t, changed)
+	require.Error(t, turn.grant.TurnBarrier.WorkerStop().Err())
+	require.Zero(t, b.starts.Load())
+	assertNoProjectRevision(t, f)
 }

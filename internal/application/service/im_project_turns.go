@@ -1176,6 +1176,16 @@ func (t *IMProjectTurn) Finish(ctx context.Context) (*WorkspaceManifest, bool, e
 	if t == nil || t.turn == nil || t.store == nil || t.grant.TurnBarrier == nil {
 		return nil, false, ErrWorkspaceUnavailable
 	}
+	barrier := t.grant.TurnBarrier
+	var sealErr error
+	if t.direct != nil {
+		// Close admission without taking the tree or receipt lock. Abort must
+		// remain able to release the reservation while a starter drains.
+		t.direct.closeWrites()
+		if ctx != nil && ctx.Err() == nil {
+			sealErr = barrier.SealProjectWrites(ctx)
+		}
+	}
 	t.finishMu.Lock()
 	defer t.finishMu.Unlock()
 	defer t.stopRenew()
@@ -1202,9 +1212,6 @@ func (t *IMProjectTurn) Finish(ctx context.Context) (*WorkspaceManifest, bool, e
 		}
 		return t.committed, true, t.grant.TurnBarrier.SealAndStop(stopCtx)
 	}
-	if t.direct != nil {
-		t.direct.closeWrites()
-	}
 	if ctx == nil || ctx.Err() != nil {
 		abort()
 		if ctx == nil {
@@ -1214,8 +1221,9 @@ func (t *IMProjectTurn) Finish(ctx context.Context) (*WorkspaceManifest, bool, e
 	}
 	// Close admission before testing for an unused sandbox. A first writer
 	// may still be starting the container and have no binding yet.
-	barrier := t.grant.TurnBarrier
-	sealErr := barrier.SealProjectWrites(ctx)
+	if t.direct == nil {
+		sealErr = barrier.SealProjectWrites(ctx)
+	}
 	var (
 		result  *WorkspaceManifest
 		changed bool
@@ -1227,6 +1235,9 @@ func (t *IMProjectTurn) Finish(ctx context.Context) (*WorkspaceManifest, bool, e
 					return types.ErrIMSandboxProjectUnbound
 				}
 				return t.verifyUnchangedOutputs(call)
+			}
+			if err := t.direct.waitDirect(call); err != nil {
+				return err
 			}
 			// A failed first startup can leave no binding after the drain.
 			if t.direct.failed.Load() {
@@ -1376,10 +1387,10 @@ func (t *IMProjectTurn) Abort(ctx context.Context) error {
 	if t == nil || t.turn == nil {
 		return nil
 	}
-	t.finishMu.Lock()
 	if t.direct != nil {
 		t.direct.closeWrites()
 	}
+	t.finishMu.Lock()
 	committed := t.committed != nil || t.replayed != nil
 	t.finishMu.Unlock()
 	if committed {
@@ -1503,11 +1514,8 @@ func (t *IMProjectTurn) MirrorOutput(ctx context.Context, name string, data []by
 		strings.Contains(name, "/") || len(data) > sandbox.IMMaxProjectFileBytes {
 		return types.ErrIMSandboxDenied
 	}
-	t.finishMu.Lock()
-	defer t.finishMu.Unlock()
-	if t.replayed != nil || t.committed != nil {
-		return ErrWorkspaceConflict
-	}
+	// In-memory mirrors participate in the same cancellable direct drain as
+	// file tools. Do not keep the finish lock while rechecking authorization.
 	if t.direct != nil {
 		if sessionFiles(ctx) != t.direct || types.SharedSandboxSessionIDFromContext(ctx) != "" {
 			return types.ErrIMSandboxDenied
@@ -1522,6 +1530,11 @@ func (t *IMProjectTurn) MirrorOutput(ctx context.Context, name string, data []by
 		if touched {
 			return ErrWorkspaceConflict
 		}
+	}
+	t.finishMu.Lock()
+	defer t.finishMu.Unlock()
+	if t.replayed != nil || t.committed != nil || (t.direct != nil && t.direct.closed.Load()) {
+		return ErrWorkspaceConflict
 	}
 	fold := cases.Fold().String
 	key := fold(name)

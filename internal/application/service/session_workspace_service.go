@@ -237,10 +237,14 @@ func OpenSessionWorkspace(ctx context.Context, db *gorm.DB, files interfaces.Fil
 		}
 		identity, _ := json.Marshal([]any{tenant, actor.scope.Subject, actor.scope.SessionID, actor.scope.AgentID})
 		actor.scope.ProjectID = "web_" + workspaceDigest(identity)
-		admit := func(call context.Context, _ *gorm.DB, sc WorkspaceScope, _ string, _ *WorkspaceManifest) (WorkspacePolicyInput, error) {
+		admit := func(call context.Context, tx *gorm.DB, sc WorkspaceScope, _ string, _ *WorkspaceManifest) (WorkspacePolicyInput, error) {
 			live, err := manager.resolveFiles(call, sc.TenantID)
 			d, ok := live.(workspaceDriver)
-			if err != nil || !ok || !d.SupportsWorkspaceObjects() || d.WorkspaceBackendID() != driver.WorkspaceBackendID() || d.WorkspaceStoreKey(false) != driver.WorkspaceStoreKey(false) {
+			if err != nil || !ok || !d.SupportsWorkspaceObjects() || d.WorkspaceBackendID() != driver.WorkspaceBackendID() {
+				return WorkspacePolicyInput{}, ErrWorkspaceUnavailable
+			}
+			key := d.WorkspaceStoreKey(false)
+			if key != driver.WorkspaceStoreKey(false) || !webWorkspaceVolumeMatches(tx, sc, key) {
 				return WorkspacePolicyInput{}, ErrWorkspaceUnavailable
 			}
 			free, err := manager.storageRemaining(call, fs)
@@ -267,6 +271,24 @@ func OpenSessionWorkspace(ctx context.Context, db *gorm.DB, files interfaces.Fil
 		}
 	}
 	return &SessionWorkspaceService{store: store, scope: scope, fence: fence, runtime: skills.GuardWorkspaceRuntime}, scope, nil
+}
+
+// The first reservation initializes the volume. Both live drivers can see
+// the same replacement marker, so anchor every later admission to the ledger.
+func webWorkspaceVolumeMatches(tx *gorm.DB, scope WorkspaceScope, liveKey string) bool {
+	key := workspaceScopeDigest(scope)
+	var w workspaceWrite
+	res := tx.Select("store_key").Where("tenant_id=? AND scope_key=?", scope.TenantID, key).Limit(1).Find(&w)
+	if res.Error != nil {
+		return false
+	}
+	if res.RowsAffected != 0 {
+		return workspaceHash.MatchString(liveKey) && liveKey == w.StoreKey
+	}
+	// A new scope can have an empty head inside BeginTurn before its first
+	// write is inserted. A published head with no volume binding is invalid.
+	var head workspaceHead
+	return tx.Select("current_id").Where("tenant_id=? AND scope_key=?", scope.TenantID, key).Limit(1).Find(&head).Error == nil && head.CurrentID == ""
 }
 
 func (s *SessionWorkspaceService) check(ctx context.Context, scope WorkspaceScope) error {

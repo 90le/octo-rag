@@ -40,13 +40,18 @@ type stagedDirectFile struct {
 // SessionWorkspaceFileStore serializes in-memory edits with first hydration.
 // The durable base and the original reservation stay unchanged until Finish.
 type SessionWorkspaceFileStore struct {
-	mu               sync.Mutex
-	owner            *IMProjectTurn
-	db               *gorm.DB
-	service          *SessionWorkspaceService
-	staged           map[string]stagedDirectFile
-	hydrated, closed bool
-	failed           atomic.Bool
+	mu       sync.Mutex
+	owner    *IMProjectTurn
+	db       *gorm.DB
+	service  *SessionWorkspaceService
+	staged   map[string]stagedDirectFile
+	hydrated bool
+	failed   atomic.Bool
+	closed   atomic.Bool
+	// Admission and drain never wait on the tree lock or on backend I/O.
+	stateMu  sync.Mutex
+	inFlight int
+	idle     chan struct{}
 }
 
 func sessionFiles(ctx context.Context) *SessionWorkspaceFileStore {
@@ -68,10 +73,44 @@ func newSessionWorkspaceFileStore(t *IMProjectTurn) *SessionWorkspaceFileStore {
 	}}
 }
 
-func (d *SessionWorkspaceFileStore) closeWrites() {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.closed = true
+func (d *SessionWorkspaceFileStore) closeWrites() { d.closed.Store(true) }
+
+func (d *SessionWorkspaceFileStore) beginDirect() bool {
+	d.stateMu.Lock()
+	defer d.stateMu.Unlock()
+	if d.closed.Load() {
+		return false
+	}
+	if d.inFlight == 0 {
+		d.idle = make(chan struct{})
+	}
+	d.inFlight++
+	return true
+}
+
+func (d *SessionWorkspaceFileStore) endDirect() {
+	d.stateMu.Lock()
+	defer d.stateMu.Unlock()
+	d.inFlight--
+	if d.inFlight == 0 {
+		close(d.idle)
+	}
+}
+
+// After closeWrites no new operations can join the current generation.
+func (d *SessionWorkspaceFileStore) waitDirect(ctx context.Context) error {
+	d.stateMu.Lock()
+	idle := d.idle
+	d.stateMu.Unlock()
+	if idle == nil {
+		return ctx.Err()
+	}
+	select {
+	case <-idle:
+		return ctx.Err()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // tree is called with mu held or after the write seal. No staged bytes
@@ -172,38 +211,68 @@ func (d *SessionWorkspaceFileStore) authorize(ctx context.Context) error {
 // Called by guardKind after startup while it owns the first-operation
 // ticket. Do not recursively enter the barrier for the transfer.
 func (d *SessionWorkspaceFileStore) beforeSandboxIO(ctx context.Context) (resultErr error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if err := d.authorize(ctx); err != nil {
-		return err
-	}
 	t := d.owner
 	id, started := t.grant.TurnBarrier.ProjectSandboxStarted()
 	if !started {
 		return types.ErrIMSandboxProjectBinding
-	}
-	if d.hydrated {
-		return nil
 	}
 	defer func() {
 		if resultErr != nil {
 			d.markFailed()
 		}
 	}()
+
+	// A binding blocks new direct edits. Wait for any writer already holding
+	// mu, then keep only immutable byte slices for the duration of the upload.
+	d.mu.Lock()
+	if d.hydrated {
+		d.mu.Unlock()
+		return nil
+	}
+	staged := maps.Clone(d.staged)
+	d.mu.Unlock()
+
+	safe := sandbox.WithIMExpectedSandbox(sandbox.WithIMRequireRunning(ctx), t.scope.SessionID, id)
+	err := t.guard.withAuthorizationWatch(safe, t.scope.SessionID, id, true, func(call context.Context) error {
+		err := d.restoreFiles(call, id, staged)
+		// The watch owns cancellation and revocation stops. An ordinary
+		// transfer failure also invalidates this partially restored container.
+		if err != nil && call.Err() == nil {
+			return t.guard.stopAfterRevocation(safe, t.scope.SessionID, id, err)
+		}
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	d.mu.Lock()
+	for name, f := range d.staged {
+		f.Data = nil
+		d.staged[name] = f
+	}
+	d.hydrated = true
+	d.mu.Unlock()
+	return nil
+}
+
+func (d *SessionWorkspaceFileStore) restoreFiles(ctx context.Context, id string, staged map[string]stagedDirectFile) error {
+	t := d.owner
+	if err := d.authorize(ctx); err != nil {
+		return err
+	}
 	backend, err := t.guard.projectStore()
 	if err != nil {
 		return err
 	}
-	safe := sandbox.WithIMExpectedSandbox(sandbox.WithIMRequireRunning(ctx), t.scope.SessionID, id)
-	err = t.turn.Restore(safe, func(f WorkspaceFile) (io.WriteCloser, error) {
-		if _, replaced := d.staged[f.Path]; replaced {
+	err = t.turn.Restore(ctx, func(f WorkspaceFile) (io.WriteCloser, error) {
+		if _, replaced := staged[f.Path]; replaced {
 			// Verify the old object, but restore only the replacement (create-only).
 			return discardBase{}, nil
 		}
 		reader, writer := io.Pipe()
 		done := make(chan error, 1)
 		go func() {
-			restoreErr := backend.RestoreIMProjectFile(safe, t.scope.SessionID, id, f.Path, f.SHA256, f.Size, reader)
+			restoreErr := backend.RestoreIMProjectFile(ctx, t.scope.SessionID, id, f.Path, f.SHA256, f.Size, reader)
 			_ = reader.Close()
 			done <- restoreErr
 		}()
@@ -212,18 +281,18 @@ func (d *SessionWorkspaceFileStore) beforeSandboxIO(ctx context.Context) (result
 	if err != nil {
 		return err
 	}
-	for _, name := range slices.Sorted(maps.Keys(d.staged)) {
-		f := d.staged[name]
-		if err = t.turn.check(safe); err == nil {
-			err = backend.RestoreIMProjectFile(safe, t.scope.SessionID, id, name, f.SHA256, f.Size, bytes.NewReader(f.Data))
+	for _, name := range slices.Sorted(maps.Keys(staged)) {
+		f := staged[name]
+		if err = t.turn.check(ctx); err == nil {
+			err = backend.RestoreIMProjectFile(ctx, t.scope.SessionID, id, name, f.SHA256, f.Size, bytes.NewReader(f.Data))
 		}
 		if err != nil {
 			return err
 		}
-		f.Data = nil
-		d.staged[name] = f
 	}
-	d.hydrated = true
+	if err := t.turn.check(ctx); err != nil {
+		return err
+	}
 	return d.authorize(ctx)
 }
 
@@ -238,7 +307,7 @@ func (d *SessionWorkspaceFileStore) withDirect(ctx context.Context, sid string, 
 	t := d.owner
 	g, ok := types.IMSandboxGrantFromContext(ctx)
 	shared := types.SharedSandboxSessionIDFromContext(ctx)
-	if d.failed.Load() || !ok || !g.AllowProject || g.SessionID != sid || sid != t.scope.SessionID || g.TenantID != t.scope.TenantID ||
+	if d.closed.Load() || d.failed.Load() || !ok || !g.AllowProject || g.SessionID != sid || sid != t.scope.SessionID || g.TenantID != t.scope.TenantID ||
 		g.TurnBarrier != t.grant.TurnBarrier || ctx.Value(activeIMProjectKey{}) != g.TurnBarrier ||
 		shared != "" && (shared != sid || g.AllowFileDelivery) || types.CheckSharedSandboxCaller(ctx) != nil {
 		return true, types.ErrIMSandboxDenied
@@ -246,18 +315,22 @@ func (d *SessionWorkspaceFileStore) withDirect(ctx context.Context, sid string, 
 	if _, bound := g.TurnBarrier.ProjectSandboxID(); bound {
 		return false, nil
 	}
+	if !d.beginDirect() {
+		return true, types.ErrIMSandboxDenied
+	}
+	defer d.endDirect()
 	if err := t.guard.revalidate(context.WithValue(ctx, directPreflightKey{}, d), sid); err != nil {
 		return true, err
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.closed || d.failed.Load() || !g.TurnBarrier.ProjectWritesOpen() {
+	if d.closed.Load() || d.failed.Load() || !g.TurnBarrier.ProjectWritesOpen() {
 		return true, types.ErrIMSandboxDenied
 	}
 	if _, bound := g.TurnBarrier.ProjectSandboxID(); bound {
 		return false, nil
 	}
-	// The overlay mutex also fences Finish and beforeSandboxIO. Never
+	// Only the overlay mutex serializes edits with first hydration. Never
 	// increment barrier.active here: the first container must own startup.
 	var op directWorkspaceOp
 	err := d.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -284,7 +357,7 @@ func (d *SessionWorkspaceFileStore) withDirect(ctx context.Context, sid string, 
 	if err := use(ctx, &op); err != nil {
 		return true, err
 	}
-	if g.Revalidate(ctx) != nil || types.CheckSharedSandboxCaller(ctx) != nil || g.TurnBarrier.CheckLease(ctx) != nil || !g.TurnBarrier.ProjectWritesOpen() || d.failed.Load() {
+	if g.Revalidate(ctx) != nil || types.CheckSharedSandboxCaller(ctx) != nil || g.TurnBarrier.CheckLease(ctx) != nil || !g.TurnBarrier.ProjectWritesOpen() || d.closed.Load() || d.failed.Load() {
 		return true, ErrWorkspaceUnavailable
 	}
 	if f := op.proposal; f != nil {

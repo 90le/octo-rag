@@ -299,23 +299,7 @@ type WorkspaceDeltaWithDeps struct {
 // SaveWithSourceDeps includes normalized, per-file dependencies in the
 // immutable journal digest. The staging plan inherits prior dependencies.
 func (t *WorkspaceTurn) SaveWithSourceDeps(ctx context.Context, edits []WorkspaceDeltaWithDeps) (*WorkspaceManifest, error) {
-	if len(edits) > 4096 {
-		return nil, ErrWorkspaceManifest
-	}
-	changes := make([]WorkspaceDelta, len(edits))
-	deps := make(map[string]*types.WorkspaceSourceDeps)
-	for i, edit := range edits {
-		changes[i] = edit.WorkspaceDelta
-		if edit.SourceDeps != nil {
-			if len(edit.SourceDeps.DocIDs)+len(edit.SourceDeps.KBIDs) > 4096 {
-				return nil, ErrWorkspaceManifest
-			}
-			if d := mergeWorkspaceDeps(nil, edit.SourceDeps); d != nil {
-				deps[edit.FileID] = d
-			}
-		}
-	}
-	return t.save(ctx, changes, deps)
+	return t.save(ctx, nil, edits)
 }
 
 // Save accepts only declared edits and keeps all omitted files. If the base
@@ -325,7 +309,7 @@ func (t *WorkspaceTurn) Save(ctx context.Context, changes []WorkspaceDelta) (res
 }
 
 // Keep legacy delta encodings byte-identical when no dependencies are supplied.
-func (t *WorkspaceTurn) save(ctx context.Context, changes []WorkspaceDelta, deps map[string]*types.WorkspaceSourceDeps) (result *WorkspaceManifest, err error) {
+func (t *WorkspaceTurn) save(ctx context.Context, changes []WorkspaceDelta, edits []WorkspaceDeltaWithDeps) (result *WorkspaceManifest, err error) {
 	if !t.busy.CompareAndSwap(false, true) {
 		return nil, ErrWorkspaceConflict
 	}
@@ -335,6 +319,28 @@ func (t *WorkspaceTurn) save(ctx context.Context, changes []WorkspaceDelta, deps
 			_ = t.Abort(ctx)
 		}
 	}()
+	// Validate both entry points only after acquiring busy and installing
+	// the abort handler. A rejected concurrent caller must not abort the owner.
+	var deps map[string]*types.WorkspaceSourceDeps
+	if edits != nil {
+		if len(edits) > 4096 {
+			return nil, ErrWorkspaceManifest
+		}
+		changes = make([]WorkspaceDelta, len(edits))
+		deps = make(map[string]*types.WorkspaceSourceDeps)
+		for i, edit := range edits {
+			changes[i] = edit.WorkspaceDelta
+			if edit.SourceDeps == nil {
+				continue
+			}
+			if len(edit.SourceDeps.DocIDs)+len(edit.SourceDeps.KBIDs) > 4096 {
+				return nil, ErrWorkspaceManifest
+			}
+			if d := mergeWorkspaceDeps(nil, edit.SourceDeps); d != nil {
+				deps[edit.FileID] = d
+			}
+		}
+	}
 	if len(changes) == 0 || len(changes) > 4096 {
 		return nil, ErrWorkspaceManifest
 	}
