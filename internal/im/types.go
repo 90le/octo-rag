@@ -77,7 +77,7 @@ func SummarizeIMChannel(ch IMChannel) IMChannelSummary {
 		Enabled:               ch.Enabled,
 		Mode:                  ch.Mode,
 		OutputMode:            ch.OutputMode,
-		Locale:                ch.Locale,
+		Locale:                types.NormalizeSupportedLocale(ch.Locale),
 		KnowledgeBaseID:       ch.KnowledgeBaseID,
 		BotIdentity:           sanitizeBotIdentityForResponse(ch.BotIdentity),
 		SessionMode:           ch.SessionMode,

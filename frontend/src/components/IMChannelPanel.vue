@@ -1134,7 +1134,7 @@ async function editChannel(channel: IMChannel | IMChannelOverview) {
     name: fullChannel.name,
     mode: fullChannel.mode,
     output_mode: fullChannel.output_mode,
-    locale: fullChannel.locale || '',
+    locale: (localeOptions.value.some(opt => opt.value === fullChannel.locale) ? fullChannel.locale : '') as IMLocale,
     session_mode: fullChannel.session_mode || 'user',
     knowledge_base_id: fullChannel.knowledge_base_id || '',
     credentials: { ...(fullChannel.platform === 'octo' ? fullChannel.public_config : fullChannel.credentials) },

@@ -33,3 +33,14 @@ func TestSummarizeIMChannel_EmptyCredentialsNotConfigured(t *testing.T) {
 	summary := SummarizeIMChannel(IMChannel{Credentials: Credentials("{}")})
 	assert.False(t, summary.CredentialsConfigured)
 }
+
+func TestSummarizeIMChannel_NormalizesRemovedLocales(t *testing.T) {
+	for _, legacy := range []string{"ja-JP", "ko-KR", "ru-RU"} {
+		summary := SummarizeIMChannel(IMChannel{Locale: legacy})
+		assert.Equal(t, "", summary.Locale, "removed locale %q should normalize to empty", legacy)
+	}
+	for _, supported := range []string{"zh-CN", "zh-TW", "en-US"} {
+		summary := SummarizeIMChannel(IMChannel{Locale: supported})
+		assert.Equal(t, supported, summary.Locale)
+	}
+}
