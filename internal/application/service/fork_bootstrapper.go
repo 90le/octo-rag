@@ -170,6 +170,9 @@ func (b *ForkBootstrapper) AfterCreate(
 	now := time.Now().UTC()
 	consumed := *pending
 	consumed.ConsumedAt = &now
+	if pending.SourceAgentID != "" {
+		consumed.ScopeMarker = forkScopeMarkerForAgent(key.SessionID, pending.SnapshotID, pending.CommitSHA, pending.SourceAgentID)
+	}
 	if err := b.sessions.UpdateForkBootstrap(ctx, key.SessionID, &consumed); err != nil {
 		return fmt.Errorf("mark fork bootstrap consumed: %w", err)
 	}

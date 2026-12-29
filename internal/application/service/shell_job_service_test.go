@@ -1109,8 +1109,17 @@ func TestShellJobWorkspacePublication(t *testing.T) {
 				data, err := w.ReadSessionFile(ctx, webSID, path)
 				require.NoError(t, err)
 				require.Equal(t, "written", string(data))
+				_, err = w.ExecShellCommand(ctx, webSID, "true", "", time.Minute, nil)
+				require.NoError(t, err)
+				cheap, err := svc.Status(ctx, ref, []string{id}, interfaces.StatusOptions{})
+				require.NoError(t, err)
+				require.True(t, cheap[0].Terminal)
+				entries, err := index.Entries(ctx)
+				require.NoError(t, err)
+				require.Empty(t, entries)
+			} else {
+				require.NoError(t, index.Add(ctx, ShellJobIndexEntry{SessionRef: ref, WorkID: id, SandboxID: "sbx1", YieldUntil: time.Now().Add(-time.Minute)}))
 			}
-			require.NoError(t, index.Add(ctx, ShellJobIndexEntry{SessionRef: ref, WorkID: id, SandboxID: "sbx1", YieldUntil: time.Now().Add(-time.Minute)}))
 			require.NoError(t, svc.SweepOnce(ctx))
 			notices, err := bg.Inbox.Pending(ctx, ref)
 			require.NoError(t, err)

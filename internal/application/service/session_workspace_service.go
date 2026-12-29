@@ -715,36 +715,47 @@ func restorableProjectPath(rel string) bool {
 	return err == nil && clean == rel
 }
 
-func validateProjectWrite(head *WorkspaceManifest, req SessionWorkspaceWriteRequest) (WorkspaceFile, error) {
-	rel := req.RelPath
-	if !restorableProjectPath(rel) || len(rel) > sandbox.IMMaxProjectPathBytes || strings.Count(rel, "/") > sandbox.IMMaxProjectDepth || len(req.Data) > sandbox.IMMaxProjectFileBytes {
-		return WorkspaceFile{}, ErrWorkspaceManifest
+func validateProjectEntry(files []WorkspaceFile, rel string, size int64) error {
+	if !restorableProjectPath(rel) || len(rel) > sandbox.IMMaxProjectPathBytes || strings.Count(rel, "/") > sandbox.IMMaxProjectDepth || size < 0 || size > sandbox.IMMaxProjectFileBytes {
+		return ErrWorkspaceManifest
 	}
-	old, found := projectFile(head, rel)
-	if (req.CreateOnly && found) || req.ExpectedSHA256 != "" && req.ExpectedSHA256 != old.SHA256 {
-		return old, fmt.Errorf("%w: current SHA-256 %q", sandbox.ErrSandboxFileConflict, old.SHA256)
-	}
-	var files []WorkspaceFile
-	if head != nil {
-		files = head.Files
-	}
-	candidate := make([]WorkspaceFile, 0, len(files)+1)
-	candidate = append(candidate, WorkspaceFile{Path: rel, Size: int64(len(req.Data))})
 	parts := strings.Split(rel, "/")
 	fold := cases.Fold()
 	for _, f := range files {
 		if f.Path == rel {
 			continue
 		}
-		candidate = append(candidate, f)
 		other := strings.Split(f.Path, "/")
 		for i := 0; i < min(len(parts), len(other)); i++ {
 			if fold.String(parts[i]) != fold.String(other[i]) {
 				break
 			}
 			if parts[i] != other[i] || i == len(parts)-1 || i == len(other)-1 {
-				return old, ErrWorkspaceConflict
+				return ErrWorkspaceConflict
 			}
+		}
+	}
+	return nil
+}
+
+func validateProjectWrite(head *WorkspaceManifest, req SessionWorkspaceWriteRequest) (WorkspaceFile, error) {
+	rel := req.RelPath
+	var files []WorkspaceFile
+	if head != nil {
+		files = head.Files
+	}
+	if err := validateProjectEntry(files, rel, int64(len(req.Data))); err != nil {
+		return WorkspaceFile{}, err
+	}
+	old, found := projectFile(head, rel)
+	if (req.CreateOnly && found) || req.ExpectedSHA256 != "" && req.ExpectedSHA256 != old.SHA256 {
+		return old, fmt.Errorf("%w: current SHA-256 %q", sandbox.ErrSandboxFileConflict, old.SHA256)
+	}
+	candidate := make([]WorkspaceFile, 0, len(files)+1)
+	candidate = append(candidate, WorkspaceFile{Path: rel, Size: int64(len(req.Data))})
+	for _, f := range files {
+		if f.Path != rel {
+			candidate = append(candidate, f)
 		}
 	}
 	return old, validateProjectCapacity(candidate)

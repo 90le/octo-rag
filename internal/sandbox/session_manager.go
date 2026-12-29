@@ -1926,29 +1926,33 @@ func (m *SessionBoundManager) peekBoundSandboxState(
 func (m *SessionBoundManager) BoundSandboxID(
 	ctx context.Context, sessionID string,
 ) (string, bool) {
+	id, ok, _ := m.BoundSandboxIDChecked(ctx, sessionID)
+	return id, ok
+}
+
+// BoundSandboxIDChecked distinguishes a missing binding from an unavailable
+// binding store. It never provisions or connects to a sandbox.
+func (m *SessionBoundManager) BoundSandboxIDChecked(ctx context.Context, sessionID string) (string, bool, error) {
 	if types.IsIMSandboxTurn(ctx) {
 		id, err := m.EnsureIMSession(ctx, sessionID, false)
-		return id, err == nil
+		return id, err == nil, err
 	}
 	if m.remoteDisabled() || strings.TrimSpace(sessionID) == "" {
-		return "", false
+		return "", false, nil
 	}
 	sc, err := m.scope(ctx, sessionID)
 	if err != nil {
-		return "", false
+		return "", false, err
 	}
 	binding, err := m.bindings.Get(ctx, sc.machine())
 	if err != nil {
-		return "", false
+		return "", false, err
 	}
 	if binding == nil || binding.Provider != m.client.Provider() {
-		return "", false
+		return "", false, nil
 	}
-	sandboxID := strings.TrimSpace(binding.SandboxID)
-	if sandboxID == "" {
-		return "", false
-	}
-	return sandboxID, true
+	id := strings.TrimSpace(binding.SandboxID)
+	return id, id != "", nil
 }
 
 // lookupSessionHandle reads the authoritative binding and, when one exists

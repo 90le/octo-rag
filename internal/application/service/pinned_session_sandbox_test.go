@@ -314,3 +314,24 @@ func TestPinnedSessionSandboxKeepAliveSessionWhenManagerLacksMethod(t *testing.T
 	require.NoError(t, err)
 	require.Zero(t, next)
 }
+
+type failedCheckedManager struct{ stubPinnedManager }
+
+func (*failedCheckedManager) BoundSandboxIDChecked(context.Context, string) (string, bool, error) {
+	return "", false, context.DeadlineExceeded
+}
+
+func TestPinnedBindingLookupErrors(t *testing.T) {
+	ctx := context.WithValue(t.Context(), types.TenantIDContextKey, uint64(7))
+	for _, a := range []*PinnedSessionSandbox{
+		NewPinnedSessionSandbox(stubPinReader{err: context.DeadlineExceeded}, nil, nil, nil),
+		NewPinnedSessionSandbox(stubPinReader{configID: "cfg"}, &stubTenantSandboxResolver{err: context.DeadlineExceeded}, nil, nil),
+		NewPinnedSessionSandbox(stubPinReader{configID: "cfg"}, &stubTenantSandboxResolver{mgr: &failedCheckedManager{}}, nil, nil),
+	} {
+		_, ok, err := a.BoundSandboxIDChecked(ctx, "session")
+		require.False(t, ok)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		_, ok = a.BoundSandboxID(ctx, "session")
+		require.False(t, ok)
+	}
+}

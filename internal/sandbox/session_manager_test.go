@@ -1921,3 +1921,23 @@ func TestRequireRunningSessionSandboxNoBindingIsNotPaused(t *testing.T) {
 	require.ErrorIs(t, err, ErrNoLiveSessionSandbox)
 	require.NotErrorIs(t, err, ErrSandboxPaused)
 }
+
+type failingCheckedStore struct{ SessionSandboxBindingStore }
+
+func (failingCheckedStore) Get(context.Context, SessionSandboxKey) (*SessionSandboxBinding, error) {
+	return nil, context.DeadlineExceeded
+}
+
+func TestBoundSandboxIDChecked(t *testing.T) {
+	mgr, _ := newSessionManagerExecTestHarness(t)
+	ctx := context.WithValue(t.Context(), types.TenantIDContextKey, uint64(7))
+	_, ok, err := mgr.BoundSandboxIDChecked(ctx, "session")
+	require.NoError(t, err)
+	require.False(t, ok)
+	mgr.bindings = failingCheckedStore{mgr.bindings}
+	_, ok, err = mgr.BoundSandboxIDChecked(ctx, "session")
+	require.False(t, ok)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	_, ok = mgr.BoundSandboxID(ctx, "session")
+	require.False(t, ok)
+}

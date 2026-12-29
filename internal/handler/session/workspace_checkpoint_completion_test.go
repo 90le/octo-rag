@@ -437,5 +437,9 @@ func TestWorkspaceCheckpointCompletionWithoutBinding(t *testing.T) {
 	require.Equal(t, 1, probe.calls)
 	require.Equal(t, turn, probe.turn)
 	require.Zero(t, runner.calls)
-	require.Nil(t, msg.SandboxCheckpoint)
+	require.NotNil(t, msg.SandboxCheckpoint)
+	require.Equal(t, "unavailable", msg.SandboxCheckpoint.WorkspaceScopeKey)
+	require.Empty(t, msg.SandboxCheckpoint.WorkspaceRevision)
+	require.False(t, msg.SandboxCheckpoint.WorkspaceEmpty)
+	require.Empty(t, msg.SandboxCheckpoint.CommitSHA)
 }

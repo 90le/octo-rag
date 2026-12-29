@@ -676,7 +676,8 @@ func (s *ShellJobService) Status(ctx context.Context, ref interfaces.SessionRef,
 		return nil, fmt.Errorf("remote shell jobs are unavailable")
 	}
 	readCtx := withShellReadScope(maintenanceCtx(ctx, ref), opts.RunID, opts.OutputBudget)
-	snapshots, errs := s.remoteRead(readCtx, ref, ids, s.sandboxFor(ctx, ref, ids))
+	sandboxIDs := s.sandboxFor(ctx, ref, ids)
+	snapshots, errs := s.remoteRead(readCtx, ref, ids, sandboxIDs)
 	if len(snapshots) != len(ids) {
 		return nil, fmt.Errorf("shell job batch read returned %d of %d", len(snapshots), len(ids))
 	}
@@ -706,7 +707,13 @@ func (s *ShellJobService) Status(ctx context.Context, ref interfaces.SessionRef,
 			}
 		}
 		if out[i].Terminal {
-			s.applyWorkspaceSync(ctx, ref, id, &out[i])
+			syncFailed := s.applyWorkspaceSync(ctx, ref, id, &out[i])
+			if out[i].Terminal {
+				entry := ShellJobIndexEntry{SessionRef: ref, WorkID: id, SandboxID: sandboxIDs[id]}
+				if err := s.finishWorkspaceStatus(ctx, entry, snap, out[i], syncFailed); err != nil {
+					return nil, err
+				}
+			}
 		}
 		// Pending publication hides the final payload. The same run must
 		// still be able to read those bytes once the owner finishes saving.
@@ -1275,14 +1282,47 @@ func (s *ShellJobService) finishTerminal(ctx context.Context, ref interfaces.Ses
 		s.renewRunning(ctx, ref, entry.WorkID, snap)
 		return
 	}
-	s.skillCapture.settle(ctx, ref, entry.WorkID, result.State)
-	claimed, err := s.index.ClaimWork(ctx, ref, entry.WorkID)
-	if err != nil {
-		logger.Warnf(ctx, "[ShellJob] claim terminal id=%s: %v", entry.WorkID, err)
-		return
+	if err := s.publishTerminal(ctx, ref, entry, snap, result, syncFailed); err != nil {
+		logger.Warnf(ctx, "[ShellJob] publish terminal id=%s: %v", entry.WorkID, err)
 	}
-	if !claimed {
-		return
+}
+
+// The launcher's inline Status probes already own the session lock and
+// discard inline results themselves. Only a settled workspace job needs
+// early completion here, before work_wait can start the next command.
+func (s *ShellJobService) finishWorkspaceStatus(ctx context.Context, entry ShellJobIndexEntry, snap sandbox.ShellJobSnapshot, result interfaces.WorkResult, syncFailed bool) error {
+	ref := entry.SessionRef
+	if s.index == nil || ctx.Value(workspaceSessionLock{s.index, ref}) == true {
+		return nil
+	}
+	state, ok, err := s.index.Outcome(ctx, ref, "workspace:"+entry.WorkID)
+	if err != nil {
+		return err
+	}
+	if !ok || (state != "saved" && state != "failed") {
+		return nil
+	}
+	return s.index.WithSessionLock(ctx, ref, func(call context.Context) error {
+		if result.State == interfaces.WorkStateLost {
+			parent := snap.Meta.ParentMessageID
+			if belongsToOtherSession(snap.Meta, ref) {
+				parent = ""
+			}
+			return s.publishLost(call, ref, entry, "job directory missing or sandbox replaced", parent)
+		}
+		return s.publishTerminal(call, ref, entry, snap, result, syncFailed)
+	})
+}
+
+func (s *ShellJobService) publishTerminal(ctx context.Context, ref interfaces.SessionRef, entry ShellJobIndexEntry, snap sandbox.ShellJobSnapshot, result interfaces.WorkResult, syncFailed bool) error {
+	claimed, err := s.index.ClaimWork(ctx, ref, entry.WorkID)
+	if err != nil || !claimed {
+		return err
+	}
+	if result.State == interfaces.WorkStateLost {
+		s.skillCapture.drop(ref, entry.WorkID)
+	} else {
+		s.skillCapture.settle(ctx, ref, entry.WorkID, result.State)
 	}
 	s.recordShellJobOutcome(ctx, ref, entry.WorkID, result.State)
 	notice := shellJobNotice(entry.WorkID, snap, result.State, result.OutputFiles)
@@ -1291,11 +1331,9 @@ func (s *ShellJobService) finishTerminal(ctx context.Context, ref interfaces.Ses
 	}
 	if err := s.lifecycle.Finish(ctx, ref, notice, result,
 		snap.Meta.ParentMessageID); err != nil {
-		logger.Warnf(ctx, "[ShellJob] finish id=%s: %v", entry.WorkID, err)
-		if rqErr := s.index.Requeue(ctx, entry); rqErr != nil {
-			logger.Warnf(ctx, "[ShellJob] requeue id=%s: %v", entry.WorkID, rqErr)
-		}
+		return errors.Join(err, s.index.Requeue(ctx, entry))
 	}
+	return nil
 }
 
 func (s *ShellJobService) finishLost(ctx context.Context, ref interfaces.SessionRef,
@@ -1307,16 +1345,12 @@ func (s *ShellJobService) finishLost(ctx context.Context, ref interfaces.Session
 		}
 		logger.Warnf(ctx, "[ShellJob] lost job workspace retained: %v", err)
 	}
-	s.skillCapture.drop(ref, entry.WorkID)
-	claimed, err := s.index.ClaimWork(ctx, ref, entry.WorkID)
-	if err != nil {
-		logger.Warnf(ctx, "[ShellJob] claim lost id=%s: %v", entry.WorkID, err)
-		return
+	if err := s.publishLost(ctx, ref, entry, reason, parentMessageID); err != nil {
+		logger.Warnf(ctx, "[ShellJob] publish lost id=%s: %v", entry.WorkID, err)
 	}
-	if !claimed {
-		return
-	}
-	s.recordShellJobOutcome(ctx, ref, entry.WorkID, interfaces.WorkStateLost)
+}
+
+func (s *ShellJobService) publishLost(ctx context.Context, ref interfaces.SessionRef, entry ShellJobIndexEntry, reason, parentMessageID string) error {
 	meta := sandbox.ShellJobMeta{
 		ID: entry.WorkID, TenantID: ref.TenantID, SessionID: ref.SessionID,
 		SandboxID: entry.SandboxID, Title: reason,
@@ -1326,13 +1360,8 @@ func (s *ShellJobService) finishLost(ctx context.Context, ref interfaces.Session
 		Meta:   meta,
 		Status: sandbox.ShellJobStatus{State: interfaces.WorkStateLost, EndedAt: ptrTime(time.Now().UTC())},
 	}
-	if err := s.lifecycle.Finish(ctx, ref, shellJobNotice(entry.WorkID, snap, interfaces.WorkStateLost, nil), result,
-		parentMessageID); err != nil {
-		logger.Warnf(ctx, "[ShellJob] finish lost id=%s: %v", entry.WorkID, err)
-		if rqErr := s.index.Requeue(ctx, entry); rqErr != nil {
-			logger.Warnf(ctx, "[ShellJob] requeue id=%s: %v", entry.WorkID, rqErr)
-		}
-	}
+	snap.Meta.ParentMessageID = parentMessageID
+	return s.publishTerminal(ctx, ref, entry, snap, result, false)
 }
 
 func (s *ShellJobService) renewRunning(ctx context.Context, ref interfaces.SessionRef,

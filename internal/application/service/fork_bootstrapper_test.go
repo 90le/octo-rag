@@ -544,3 +544,47 @@ func TestForkBootstrapperSourceAgent(t *testing.T) {
 		}
 	}
 }
+
+func TestForkBootstrapperAdoptionAfterReap(t *testing.T) {
+	ctx, agents, m, w := webToolsFixture(t)
+	session := pendingForkSession()
+	session.ID, session.TenantID = webSID, 7
+	session.ForkBootstrap.SourceAgentID = "agent"
+	marker := forkScopeMarkerForAgent(webSID, session.ForkBootstrap.SnapshotID, session.ForkBootstrap.CommitSHA, "agent")
+	store := newFakeSessionStore(session)
+	client := &recordingRemoteClient{}
+	boot := NewForkBootstrapper(store, newFakeMessageStore(nil), nil, nil).WithClient(client)
+	require.NoError(t, boot.AfterCreate(ctx, sandbox.SessionSandboxKey{TenantID: 7, SessionID: webSID}, fakeHandle{id: "child"}))
+	require.Contains(t, client.execs[0].Command, marker)
+	require.Equal(t, marker, session.ForkBootstrap.ScopeMarker)
+	// A bootstrap consumed before the marker field was added can still
+	// recover the same proof while the snapshot metadata exists.
+	session.ForkBootstrap.ScopeMarker = ""
+	store.unconsumed = []*types.Session{session}
+	snapshots := &fakeSnapshotDeleter{}
+	n, err := NewForkSnapshotReaper(store, snapshots, time.Hour).ReapOnce(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	require.Equal(t, []string{"snap-1"}, snapshots.deleted)
+	fork := session.ForkBootstrap
+	require.NotNil(t, fork)
+	require.Empty(t, fork.SnapshotID)
+	require.Empty(t, fork.CommitSHA)
+	require.Empty(t, fork.SourceSandboxID)
+	require.Equal(t, marker, fork.ScopeMarker)
+	require.True(t, fork.Consumed())
+	require.NoError(t, agents.db.Model(&types.Session{}).Where("id=?", webSID).Updates(map[string]any{"parent_session_id": "parent", "fork_bootstrap": fork}).Error)
+	m.running = true
+	m.files["/workspace/"+webScopeFile] = marker
+	m.files["/workspace/inherited.md"] = "inherited"
+	other := &types.CustomAgent{ID: "agent-b", TenantID: 7, Name: "other", Config: types.CustomAgentConfig{AgentMode: "smart-reasoning", SandboxConfigID: "cfg"}}
+	require.NoError(t, agents.db.Create(other).Error)
+	turn := withWebWorkspaceTurn(ctx, webTurnIdentity{SessionID: webSID, AgentID: other.ID, Pin: SandboxPin{ConfigID: "cfg", TenantID: 7}})
+	switched := agents.webWorkspaceDeps().tools(turn, webSID, m)
+	require.NotNil(t, switched.ws)
+	require.False(t, switched.isTrustedForkMarker(turn, marker))
+	_, err = w.ExecShellCommand(ctx, webSID, "true", "", time.Minute, nil)
+	require.NoError(t, err)
+	require.Equal(t, workspaceScopeDigest(w.ws.scope), m.files["/workspace/"+webScopeFile])
+	require.Equal(t, "inherited", m.files["/workspace/inherited.md"])
+}

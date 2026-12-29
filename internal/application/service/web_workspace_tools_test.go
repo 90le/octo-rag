@@ -1326,3 +1326,21 @@ func TestWebWorkspaceRestoreChunkCleanup(t *testing.T) {
 		})
 	}
 }
+
+func TestWebWorkspaceCapacityScanOrder(t *testing.T) {
+	const maxFile = sandbox.IMMaxProjectFileBytes
+	shrink := WorkspaceFile{Path: "a", Size: maxFile - 100}
+	grow := WorkspaceFile{Path: "b", Size: maxFile}
+	for _, order := range [][]WorkspaceFile{{grow, shrink}, {shrink, grow}} {
+		tree := &WorkspaceManifest{}
+		tree.Files = []WorkspaceFile{{Path: "a", Size: maxFile}, {Path: "b", Size: maxFile - 100}, {Path: "c", Size: maxFile}, {Path: "d", Size: maxFile}, {Path: "other", Size: 100}}
+		require.NoError(t, validateProjectCapacity(tree.Files))
+		for _, edit := range order {
+			require.NoError(t, stageWebFile(tree, edit))
+		}
+		require.NoError(t, validateProjectCapacity(tree.Files))
+		require.ErrorIs(t, stageWebFile(tree, WorkspaceFile{Path: "A", Size: 1}), ErrWorkspaceConflict)
+		require.NoError(t, stageWebFile(tree, WorkspaceFile{Path: "extra", Size: 1}))
+		require.ErrorIs(t, validateProjectCapacity(tree.Files), sandbox.ErrIMProjectCapacity)
+	}
+}

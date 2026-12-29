@@ -1333,3 +1333,108 @@ func TestSessionRewindLayoutError(t *testing.T) {
 		require.Equal(t, "latest", string(got))
 	}
 }
+
+type checkedRewindFailure struct{ *fakeRewindSandboxPort }
+
+func (*checkedRewindFailure) BoundSandboxIDChecked(context.Context, string) (string, bool, error) {
+	return "", false, context.DeadlineExceeded
+}
+
+func TestSessionRewindBindingFailure(t *testing.T) {
+	for _, persistent := range []bool{false, true} {
+		ctx, s, _, w := webToolsFixture(t)
+		var source types.Session
+		require.NoError(t, s.db.First(&source, "id=?", webSID).Error)
+		history := append(rewindCompletedTurn("u1", "a1", "sbx-1", rewindSHA1, 0), rewindCompletedTurn("u2", "a2", "sbx-1", rewindSHA2, time.Minute)...)
+		for _, msg := range history {
+			msg.SessionID = webSID
+		}
+		port := &checkedRewindFailure{newFakeRewindPort()}
+		msgs := newFakeMessageStore(history)
+		svc := NewSessionRewindService(newFakeSessionStore(&source), msgs, port, nil, nil)
+		if persistent {
+			svc.WithWorkspace(s.db, s.fileService, nil, nil)
+			history[1].SandboxCheckpoint.WorkspaceEmpty = true
+			require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, "/workspace/a.md", []byte("latest")))
+		}
+		_, err := svc.Rewind(ctx, 7, "operator", webSID, "a1")
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Empty(t, port.runner.calls)
+		require.Len(t, msgs.messages, 4)
+		if persistent {
+			data, err := w.ReadSessionFile(ctx, webSID, "/workspace/a.md")
+			require.NoError(t, err)
+			require.Equal(t, "latest", string(data))
+		}
+	}
+}
+
+func TestSessionRewindAllAgentWorkspaces(t *testing.T) {
+	for _, mode := range []string{"keep-first", "keep-second", "revoked", "retired"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, s, _, _ := webToolsFixture(t)
+			other := &types.CustomAgent{ID: "agent-b", TenantID: 7, Name: "second", Config: types.CustomAgentConfig{AgentMode: "smart-reasoning", SandboxConfigID: "cfg"}}
+			require.NoError(t, s.db.Create(other).Error)
+			var source types.Session
+			require.NoError(t, s.db.First(&source, "id=?", webSID).Error)
+			turnCtx := func(id string) context.Context {
+				return withWebWorkspaceTurn(ctx, webTurnIdentity{SessionID: webSID, AgentID: id, Pin: SandboxPin{ConfigID: "cfg", TenantID: 7}})
+			}
+			first, second := turnCtx("agent"), turnCtx(other.ID)
+			cp := NewWorkspaceCheckpointer(nil).WithWorkspace(s.db, s.fileService, nil, nil)
+			var history []*types.Message
+			write := func(call context.Context, file, body string) *SessionWorkspaceService {
+				ws, scope, err := OpenSessionWorkspace(call, s.db, s.fileService, nil)
+				require.NoError(t, err)
+				_, err = ws.WriteFile(call, scope, SessionWorkspaceWriteRequest{RelPath: file, Data: []byte(body)})
+				require.NoError(t, err)
+				n := len(history)/2 + 1
+				pair := rewindCompletedTurn(fmt.Sprintf("u%d", n), fmt.Sprintf("a%d", n), "", "", time.Duration(n)*time.Minute)
+				pair[0].SessionID, pair[1].SessionID = webSID, webSID
+				pair[1].SandboxCheckpoint = cp.Checkpoint(call, webSID, "", pair[1].ID)
+				require.NotEmpty(t, pair[1].SandboxCheckpoint.WorkspaceRevision)
+				history = append(history, pair...)
+				return ws
+			}
+			a := write(first, "a.md", "v1")
+			b := write(second, "b.md", "second")
+			write(first, "a.md", "v2")
+			target := "a2"
+			switch mode {
+			case "keep-first":
+				target = "a1"
+			case "revoked":
+				target = "a1"
+				require.NoError(t, s.db.Delete(other).Error)
+			case "retired":
+				write(second, "b.md", "new")
+				require.NoError(t, s.db.Model(&workspaceRevision{}).Where("id=?", history[3].SandboxCheckpoint.WorkspaceRevision).UpdateColumn("retired_at", time.Now()).Error)
+			}
+			port := newFakeRewindPort()
+			msgs := newFakeMessageStore(history)
+			svc := NewSessionRewindService(newFakeSessionStore(&source), msgs, port, nil, nil).WithWorkspace(s.db, s.fileService, nil, nil)
+			_, err := svc.Rewind(ctx, 7, "operator", webSID, target)
+			if mode == "revoked" || mode == "retired" {
+				require.Error(t, err)
+				require.Len(t, msgs.messages, len(history))
+				require.Empty(t, port.runner.calls)
+				head, e := a.manifest(first, a.scope, "")
+				require.NoError(t, e)
+				require.Equal(t, history[5].SandboxCheckpoint.WorkspaceRevision, head.RevisionID)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, port.runner.calls, 1)
+			head, err := a.manifest(first, a.scope, "")
+			require.NoError(t, err)
+			require.Equal(t, digestOf("v1"), head.Files[0].SHA256)
+			head, err = b.manifest(second, b.scope, "")
+			require.NoError(t, err)
+			if target == "a1" {
+				require.Empty(t, head.Files)
+			} else {
+				require.Equal(t, digestOf("second"), head.Files[0].SHA256)
+			}
+		})
+	}
+}

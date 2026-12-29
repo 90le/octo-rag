@@ -616,9 +616,11 @@ func (w *webWorkspaceTools) isTrustedForkMarker(ctx context.Context, raw string)
 		return false
 	}
 	fork := session.ForkBootstrap
-	return session.ParentSessionID != "" && fork != nil && fork.SnapshotID != "" && fork.CommitSHA != "" &&
-		fork.SourceAgentID != "" && fork.SourceAgentID == w.ws.scope.AgentID &&
-		raw == forkScopeMarkerForAgent(w.sid, fork.SnapshotID, fork.CommitSHA, fork.SourceAgentID)
+	if session.ParentSessionID == "" || fork == nil || fork.SourceAgentID == "" || fork.SourceAgentID != w.ws.scope.AgentID {
+		return false
+	}
+	return (fork.ScopeMarker != "" && raw == fork.ScopeMarker) ||
+		(fork.SnapshotID != "" && fork.CommitSHA != "" && raw == forkScopeMarkerForAgent(w.sid, fork.SnapshotID, fork.CommitSHA, fork.SourceAgentID))
 }
 
 // scopeMarker returns the original bytes for a conditional adoption. A
@@ -1036,6 +1038,20 @@ func (w *webWorkspaceTools) scan(ctx context.Context, l *webLiveSession, base *W
 	return nil
 }
 
+func stageWebFile(candidate *WorkspaceManifest, file WorkspaceFile) error {
+	if err := validateProjectEntry(candidate.Files, file.Path, file.Size); err != nil {
+		return err
+	}
+	for i, f := range candidate.Files {
+		if f.Path == file.Path {
+			candidate.Files[i] = file
+			return nil
+		}
+	}
+	candidate.Files = append(candidate.Files, file)
+	return nil
+}
+
 // Omitted files stay in the manifest. Never infer a deletion from an incomplete
 // provider listing. Compare against the hydrated revision, not a newer head.
 func (w *webWorkspaceTools) syncBack(ctx context.Context, l *webLiveSession, lease *terminalPresence) error {
@@ -1094,17 +1110,12 @@ func (w *webWorkspaceTools) syncBack(ctx context.Context, l *webLiveSession, lea
 		if old.SHA256 != base.SHA256 {
 			return sandbox.ErrSandboxFileConflict
 		}
-		if _, err := validateProjectWrite(candidate, SessionWorkspaceWriteRequest{RelPath: rel, Data: data}); err != nil {
-			return err
-		}
 		if old.FileID == "" {
 			old = WorkspaceFile{FileID: allocateProjectFileID(w.ws.scope, head, used, rel), Path: rel, Kind: "file"}
-			candidate.Files = append(candidate.Files, old)
 		}
-		for i := range candidate.Files {
-			if candidate.Files[i].Path == rel {
-				candidate.Files[i].Size = size
-			}
+		old.Size = size
+		if err := stageWebFile(candidate, old); err != nil {
+			return err
 		}
 		edits = append(edits, WorkspaceDeltaWithDeps{SourceDeps: deps, WorkspaceDelta: WorkspaceDelta{
 			FileID: old.FileID, Kind: old.Kind, Path: rel, Size: size, SHA256: digest, Sources: sources, SourceRefs: refs,
@@ -1113,6 +1124,10 @@ func (w *webWorkspaceTools) syncBack(ctx context.Context, l *webLiveSession, lea
 		return nil
 	})
 	if err != nil {
+		return err
+	}
+	// A growth can be offset by a shrink later in the provider listing.
+	if err := validateProjectCapacity(candidate.Files); err != nil {
 		return err
 	}
 	// A plain copy creates no delta. Retire its alias now, before a

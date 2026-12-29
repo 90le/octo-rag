@@ -256,3 +256,68 @@ func TestWorkspaceCheckpointerSharedGitFailure(t *testing.T) {
 	runner.layout = layout
 	require.Nil(t, NewWorkspaceCheckpointer(runner).WithWorkspace(s.db, s.fileService, nil, nil).Checkpoint(ctx, webSID, "", "a"))
 }
+
+type checkpointStorage struct {
+	interfaces.StorageBackendResolver
+	provider string
+	err      error
+}
+
+func (r checkpointStorage) ResolveFileService(context.Context, *types.Tenant, string, string, string) (interfaces.FileService, string, error) {
+	return nil, r.provider, r.err
+}
+
+func TestWorkspaceCheckpointerUnavailable(t *testing.T) {
+	for _, mode := range []string{"storage", "layout", "open", "unpinned", "s3", "plain"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, s, _, _ := webToolsFixture(t)
+			var source types.Session
+			require.NoError(t, s.db.First(&source, "id=?", webSID).Error)
+			var resolver interfaces.StorageBackendResolver
+			var runner SandboxShellRunner = shaRunner()
+			switch mode {
+			case "storage":
+				resolver = checkpointStorage{err: context.DeadlineExceeded}
+			case "layout":
+				runner = &failedLayoutRewindPort{newFakeRewindPort()}
+			case "open":
+				require.NoError(t, s.db.Model(&types.TenantMember{}).Where("tenant_id=?", 7).Update("status", "revoked").Error)
+			case "unpinned":
+				require.NoError(t, s.db.Model(&types.Session{}).Where("id=?", webSID).UpdateColumn("sandbox_config_id", "").Error)
+			case "s3":
+				resolver = checkpointStorage{provider: "s3"}
+			case "plain":
+				require.NoError(t, s.db.Model(&types.Session{}).Where("id=?", webSID).UpdateColumn("agent_config", nil).Error)
+			}
+			cp := NewWorkspaceCheckpointer(runner).WithWorkspace(s.db, s.fileService, resolver, nil).Checkpoint(ctx, webSID, "sbx-1", "a")
+			require.NotNil(t, cp)
+			if mode == "unpinned" || mode == "s3" || mode == "plain" {
+				require.NotEmpty(t, cp.CommitSHA)
+				require.False(t, hasPersistentWorkspace(cp))
+				return
+			}
+			require.True(t, hasPersistentWorkspace(cp))
+			require.False(t, hasWorkspaceSnapshot(cp))
+			if mode != "storage" {
+				return
+			}
+			require.NotEmpty(t, cp.CommitSHA)
+			require.NoError(t, s.db.AutoMigrate(&types.Message{}))
+			pair := rewindCompletedTurn("u", "a", "sbx-1", cp.CommitSHA, 0)
+			pair[0].SessionID, pair[1].SessionID = webSID, webSID
+			pair[1].SandboxCheckpoint = cp
+			msgs := newFakeMessageStore(pair)
+			port := &fakeForkSandboxPort{bound: true, boundID: "sbx-1", snapshotID: "snapshot"}
+			fork := NewSessionForkService(newFakeSessionStore(&source), msgs, port).WithWorkspace(s.db, s.fileService, nil, nil)
+			got, err := fork.Fork(ctx, 7, "operator", webSID, "a", "child")
+			require.NoError(t, err)
+			require.True(t, got.Degraded)
+			require.Equal(t, ForkDegradeSnapshotUnsupported, got.Reason)
+			require.Zero(t, port.snapshotCalls)
+			rewind := NewSessionRewindService(newFakeSessionStore(&source), msgs, newFakeRewindPort(), nil, nil).WithWorkspace(s.db, s.fileService, nil, nil)
+			_, err = rewind.Rewind(ctx, 7, "operator", webSID, "a")
+			require.ErrorIs(t, err, ErrRewindNoCheckpoint)
+			require.Len(t, msgs.messages, 2)
+		})
+	}
+}

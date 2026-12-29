@@ -72,6 +72,7 @@ type ForkBootstrap struct {
 	CommitSHA       string     `json:"commit_sha"`
 	SourceSandboxID string     `json:"source_sandbox_id"`
 	SourceAgentID   string     `json:"source_agent_id,omitempty"`
+	ScopeMarker     string     `json:"scope_marker,omitempty"`
 	CreatedAt       time.Time  `json:"created_at"`
 	ConsumedAt      *time.Time `json:"consumed_at,omitempty"`
 }

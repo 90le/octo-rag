@@ -344,7 +344,7 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 	if l.active == 0 && l.unsaved {
 		w.clearLostUnsaved(ctx, l)
 	}
-	hydrate := opts.AllowResume && !l.unsaved
+	activeTurn := false
 	if checker, ok := w.mgr.(interface {
 		HasActiveTurn(context.Context, string) (bool, error)
 	}); ok {
@@ -352,10 +352,9 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 		if err != nil {
 			return nil, err
 		}
-		if active {
-			hydrate = false
-		}
+		activeTurn = active
 	}
+	hydrate := opts.AllowResume && !activeTurn && !l.unsaved
 	if l.active == 0 && w.activity != nil {
 		items, lookupErr := w.activity.List(ctx, w.sessionRef())
 		if lookupErr != nil {
@@ -400,6 +399,23 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 			if m != nil {
 				if afterID, found := m.BoundSandboxID(ctx, w.sid); found {
 					replaced = afterID != "" && (!beforeFound || afterID != beforeID)
+					if replaced && (l.unsaved || l.tainted || l.recoveryID != "") {
+						// Keep the old binding until its protection has been
+						// released. A failed cleanup must remain retryable.
+						if err := l.clearRecovery(ctx, w.activity, w.sessionRef()); err != nil {
+							return nil, err
+						}
+						l.unsaved, l.tainted = false, false
+						l.base, l.lookup, l.unresolved, l.staleAliases = nil, nil, nil, nil
+						hydrate = opts.AllowResume && !activeTurn
+						if hydrate && w.activity != nil {
+							items, err := w.activity.List(ctx, w.sessionRef())
+							if err != nil {
+								return nil, err
+							}
+							hydrate = len(items) == 0
+						}
+					}
 					l.binding = afterID
 				}
 			}

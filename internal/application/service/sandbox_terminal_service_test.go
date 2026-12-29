@@ -1076,3 +1076,44 @@ func TestSandboxTerminalReplacedStoppedBinding(t *testing.T) {
 		})
 	}
 }
+
+func TestSandboxTerminalReplaceStoppedRecovery(t *testing.T) {
+	ctx, s, m, w := webToolsFixture(t)
+	registry := background.NewMemoryActivityRegistry(nil)
+	manager := &resumedTerminalManager{m, "old", "old"}
+	svc := NewSandboxTerminalService(s.sandboxPinner, terminalPrepResolver{manager}, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil, registry)
+	const file = "/workspace/recover.md"
+	require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("base")))
+	open := func() (*SessionTerminal, error) {
+		return svc.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{})
+	}
+	term, err := open()
+	require.NoError(t, err)
+	m.files[file] = "unsaved"
+	require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("committed")))
+	require.ErrorIs(t, term.OnClose(ctx), sandbox.ErrSandboxFileConflict)
+	items, err := registry.List(ctx, w.sessionRef())
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Equal(t, "unsaved_old", items[0].ID)
+	clear(m.files)
+	m.running = false
+	m.probeErr = sandbox.ErrSandboxStopped
+	manager.after = "new"
+	term, err = open()
+	require.NoError(t, err)
+	require.Equal(t, "committed", m.files[file])
+	l := lockWebSession(webSID)
+	stale := l.unsaved || l.tainted || l.recoveryLease != nil || l.recoveryID != "" || l.binding != "new" || !l.owned
+	l.release(webSID)
+	require.False(t, stale)
+	items, err = registry.List(ctx, w.sessionRef())
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Equal(t, interfaces.ActivityKindSandboxTerminal, items[0].Kind)
+	require.NoError(t, term.OnClose(ctx))
+	w.activity = registry
+	_, err = w.ExecShellCommand(ctx, webSID, "true", "", time.Minute, nil)
+	require.NoError(t, err)
+	require.Equal(t, "committed", m.files[file])
+}
