@@ -488,12 +488,19 @@ func (ManualReply) TableName() string { return "octo_issue_replies" }
 
 // ManagementInput represents ManagementInput data.
 type ManagementInput struct {
-	Action          string `json:"action"`
-	KnowledgeBaseID string `json:"knowledge_base_id"`
-	KnowledgeID     string `json:"knowledge_id,omitempty"`
-	Name            string `json:"name,omitempty"`
-	Content         string `json:"content,omitempty"`
-	ScopeID         string `json:"scope_id,omitempty"`
+	Action            string `json:"action"`
+	KnowledgeBaseID   string `json:"knowledge_base_id"`
+	KnowledgeID       string `json:"knowledge_id,omitempty"`
+	Name              string `json:"name,omitempty"`
+	Content           string `json:"content,omitempty"`
+	ScopeID           string `json:"scope_id,omitempty"`
+	WorkspacePath     string `json:"workspace_path,omitempty"`
+	WorkspaceRevision string `json:"workspace_revision,omitempty"`
+	// Server-only proposal pins. A latest-file preview must still read the
+	// current head on confirmation, not silently select an old revision.
+	WorkspaceSHA256  string `json:"workspace_sha256,omitempty"`
+	WorkspaceLatest  bool   `json:"workspace_latest,omitempty"`
+	WorkspaceSession string `json:"workspace_session,omitempty"`
 	// ExpectedRevision is captured by preview, never a tool argument.
 	ExpectedRevision string `json:"expected_revision,omitempty"`
 }

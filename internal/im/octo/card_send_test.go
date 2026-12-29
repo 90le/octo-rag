@@ -19,6 +19,15 @@ import (
 )
 
 func TestConfirmationCardUsesCompletePreviewAndIsNotRepeated(t *testing.T) {
+	checkConfirmationCard(t, "rename", types.JSON(`{"action":"rename","name":"New name","notice":"complete preview"}`))
+}
+
+func TestConfirmationCardSkipsWorkspaceDraftButSendsInlineDraft(t *testing.T) {
+	checkConfirmationCard(t, "save_draft", types.JSON(`{"action":"save_draft","name":"Report","content":"complete preview"}`))
+}
+
+func checkConfirmationCard(t *testing.T, action string, result types.JSON) {
+	t.Helper()
 	a, _ := cardStoreFixture(t)
 	a.business = &octobusiness.Service{}
 	msg := typingMessage("2", "group")
@@ -41,11 +50,8 @@ func TestConfirmationCardUsesCompletePreviewAndIsNotRepeated(t *testing.T) {
 	p := octobusiness.Proposal{
 		ID: "OP-123", TenantID: a.tenantID, AccountID: "account",
 		ChannelID: a.channelID, ScopeID: "scope", UserID: "user", SourceMessageID: msg.MessageID,
-		Action: "rename", Status: "pending", ExpiresAt: time.Now().Add(time.Minute),
-		Result: types.JSON(`{"action":"rename","name":"New name","notice":"complete preview"}`),
-	}
-	if err := a.db.Create(&p).Error; err != nil {
-		t.Fatal(err)
+		Action: action, Status: "pending", ExpiresAt: time.Now().Add(time.Minute),
+		Result: result,
 	}
 	var sends atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -71,6 +77,28 @@ func TestConfirmationCardUsesCompletePreviewAndIsNotRepeated(t *testing.T) {
 	}))
 	defer server.Close()
 	a.api.base = server.URL
+	if action == "save_draft" {
+		workspace := types.JSON(`{"action":"save_draft","workspace_path":"report.md","content":"complete preview"}`)
+		for _, source := range []string{"preview", "payload"} {
+			draft := p
+			draft.ID, draft.IdempotencyKey = "OP-"+source, source
+			if source == "preview" {
+				draft.Result = workspace
+			} else {
+				draft.Payload = workspace
+			}
+			preview, ok := confirmationPreview(&draft)
+			require.False(t, ok)
+			require.Empty(t, preview)
+			require.NoError(t, a.db.Create(&draft).Error)
+		}
+		a.sendConfirmationCards(context.Background(), msg)
+		require.Zero(t, sends.Load())
+		var bindings int64
+		require.NoError(t, a.db.Model(&confirmationCard{}).Count(&bindings).Error)
+		require.Zero(t, bindings)
+	}
+	require.NoError(t, a.db.Create(&p).Error)
 	a.sendConfirmationCards(context.Background(), msg)
 	a.sendConfirmationCards(context.Background(), msg)
 	if sends.Load() != 1 {

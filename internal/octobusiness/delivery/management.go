@@ -3,7 +3,10 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Tencent/WeKnora/internal/application/access"
 	"github.com/Tencent/WeKnora/internal/octobusiness/shared"
@@ -13,7 +16,88 @@ import (
 
 // Management executes the Management operation on Service.
 func (s *Service) Management(ctx context.Context, p shared.Principal, in shared.ManagementInput, preview bool) (map[string]any, error) {
-	if len(in.Content) > 200000 || len(in.Name) > 300 {
+	// Only Confirm may execute a workspace proposal after claiming it.
+	if !preview && in.WorkspacePath != "" {
+		return nil, shared.ErrDenied
+	}
+	return s.management(ctx, p, &in, preview)
+}
+
+func workspaceDraftSession(ctx context.Context, p shared.Principal) (string, error) {
+	identity, bound := types.IMWorkspaceIdentityFromContext(ctx)
+	if !bound || !identity.Project || p.Console || identity.SessionID == "" || identity.StableIdentity == "" ||
+		identity.TenantID != p.TenantID || identity.Subject != p.UserID || identity.ConnectionID != p.ChannelID ||
+		identity.AccountID != p.AccountID || identity.ScopeID != p.ScopeID {
+		return "", shared.ErrDenied
+	}
+	if sid, ok := types.SessionIDFromContext(ctx); ok && sid != identity.SessionID {
+		return "", shared.ErrDenied
+	}
+	return shared.Digest(identity.SessionID, identity.StableIdentity), nil
+}
+
+func resolveWorkspaceDraft(ctx context.Context, p shared.Principal, in *shared.ManagementInput, preview bool) error {
+	c, ok := shared.TurnCarrierFromContext(ctx)
+	session, err := workspaceDraftSession(ctx, p)
+	if err != nil || !ok || c.WorkspaceDraftReader == nil || !shared.Contains(p.ManageKnowledgeBaseIDs, in.KnowledgeBaseID) {
+		return shared.ErrDenied
+	}
+	rev := in.WorkspaceRevision
+	path := in.WorkspacePath
+	if !preview {
+		path = "/workspace/project/" + path // Stored paths are project-relative, even under output/.
+		if in.WorkspaceSession != session || in.WorkspaceSHA256 == "" {
+			return shared.ErrDenied
+		}
+		if in.WorkspaceLatest {
+			rev = ""
+		}
+	}
+	// A fresh principal may have lost query rights since turn admission.
+	// Intersect the two scopes without widening a restricted call.
+	if types.HasIMKnowledgeScope(ctx) {
+		var readable []string
+		for _, id := range p.KnowledgeBaseIDs {
+			if types.IMKnowledgeScopeAllows(ctx, id) {
+				readable = append(readable, id)
+			}
+		}
+		ctx = types.WithIMKnowledgeScope(ctx, readable)
+	}
+	rel, title, body, actual, err := c.WorkspaceDraftReader.ReadWorkspaceDraft(ctx, path, rev)
+	if errors.Is(err, fs.ErrInvalid) && preview {
+		return shared.ArgumentError("请先将文件保存到项目，再选择有效路径和已提交的版本。文件须为非空 UTF-8 文本，不含 NUL 或需过滤的脚本，最多 200000 字节。")
+	}
+	if err != nil {
+		return shared.ErrDenied
+	}
+	if rel == "" || actual == "" || !shared.ValidText(body, 200000) || !utf8.ValidString(body) || rev != "" && actual != rev {
+		return shared.ErrConflict
+	}
+	sha := shared.Digest(body)
+	if !preview {
+		if actual != in.WorkspaceRevision || rel != in.WorkspacePath || sha != in.WorkspaceSHA256 || body != in.Content {
+			return shared.ErrConflict
+		}
+		return nil
+	}
+	if in.Name == "" {
+		in.Name = title
+	}
+	in.Content, in.WorkspacePath, in.WorkspaceRevision = body, rel, actual
+	in.WorkspaceSHA256, in.WorkspaceLatest, in.WorkspaceSession = sha, rev == "", session
+	return nil
+}
+
+// Only the first preview can populate pins. Confirmation must never refresh
+// the stored payload, even when rechecking permissions or the target revision.
+func (s *Service) management(ctx context.Context, p shared.Principal, in *shared.ManagementInput, preview bool) (map[string]any, error) {
+	workspace := in.WorkspacePath != ""
+	hasPins := in.WorkspaceRevision != "" || in.WorkspaceSHA256 != "" || in.WorkspaceLatest || in.WorkspaceSession != ""
+	if (workspace && in.Action != "save_draft") || (!workspace && hasPins) {
+		return nil, shared.ErrInvalid
+	}
+	if (!workspace && len(in.Content) > 200000) || len(in.Name) > 300 {
 		return nil, shared.ErrInvalid
 	}
 	cb := s.Callbacks()
@@ -21,7 +105,7 @@ func (s *Service) Management(ctx context.Context, p shared.Principal, in shared.
 		if cb.Management == nil {
 			return nil, shared.ErrInvalid
 		}
-		return cb.Management(ctx, p, in, preview)
+		return cb.Management(ctx, p, *in, preview)
 	}
 	kb, err := s.CheckKB(ctx, p, in.KnowledgeBaseID, true)
 	if err != nil {
@@ -29,6 +113,11 @@ func (s *Service) Management(ctx context.Context, p shared.Principal, in shared.
 	}
 	if in.Action == "rename" && !shared.ValidText(in.Name, 300) {
 		return nil, shared.ErrInvalid
+	}
+	if workspace && preview {
+		if err := resolveWorkspaceDraft(ctx, p, in, true); err != nil {
+			return nil, err
+		}
 	}
 	if in.Action == "save_draft" && (!shared.ValidText(in.Name, 300) || !shared.ValidText(in.Content, 200000)) {
 		return nil, shared.ErrClarify
@@ -43,8 +132,14 @@ func (s *Service) Management(ctx context.Context, p shared.Principal, in shared.
 		if err != nil {
 			return nil, err
 		}
-		if knowledge.TenantID != p.TenantID || knowledge.KnowledgeBaseID != kb.ID {
+		if knowledge == nil || knowledge.TenantID != p.TenantID || knowledge.KnowledgeBaseID != kb.ID {
 			return nil, shared.ErrDenied
+		}
+		if workspace {
+			meta, err := knowledge.ManualMetadata()
+			if !knowledge.IsManual() || err != nil || meta == nil || meta.Status != types.ManualKnowledgeStatusDraft {
+				return nil, shared.ArgumentError("工作区存草稿仅支持新建草稿或更新已有未发布草稿，不能直接覆盖已发布文档。请省略 knowledge_id 创建新草稿，或先在知识库中处理原文档。")
+			}
 		}
 	}
 	if (in.Action == "publish" || in.Action == "delete_document") && knowledge == nil {
@@ -61,11 +156,21 @@ func (s *Service) Management(ctx context.Context, p shared.Principal, in shared.
 		return nil, shared.ErrInvalid
 	}
 	if preview {
-		return map[string]any{
+		result := map[string]any{
 			"action": in.Action, "knowledge_base_id": kb.ID, "knowledge_base_name": kb.Name,
 			"knowledge_id": in.KnowledgeID, "name": in.Name, "content": in.Content, "revision": revision,
 			"notice": "Saving a draft does not publish it; deleting a document does not delete its original source.",
-		}, nil
+		}
+		if workspace {
+			result["workspace_path"], result["workspace_revision"] = in.WorkspacePath, in.WorkspaceRevision
+			result["workspace_sha256"], result["size"] = in.WorkspaceSHA256, len(in.Content)
+			if body := []rune(in.Content); len(body) > 16000 {
+				result["content"] = string(body[:12000]) + "\n\n...（预览已截断，完整正文请通过工作区文件读取确认）"
+				result["content_truncated"] = true
+			}
+			result["notice"] = "Saving a draft does not publish it. 请在原会话发送完整确认命令，确认时将复核文件和来源权限。"
+		}
+		return result, nil
 	}
 	caller := types.CallerFromContext(ctx)
 	if caller.TenantID != p.TenantID {
@@ -74,6 +179,11 @@ func (s *Service) Management(ctx context.Context, p shared.Principal, in shared.
 	grant, err := access.ResolveKB(ctx, access.KBRequest{Caller: caller}, kb, types.OrgRoleEditor, nil, nil)
 	if err != nil {
 		return nil, err
+	}
+	if workspace {
+		if err := resolveWorkspaceDraft(ctx, p, in, false); err != nil {
+			return nil, err
+		}
 	}
 	ctx = grant.Context(ctx)
 	if in.Action == "rename" {
@@ -120,14 +230,18 @@ func (s *Service) Propose(ctx context.Context, in shared.ManagementInput) (*shar
 	if p.MessageID == "" {
 		return nil, shared.ErrDenied
 	}
-	preview, err := s.Management(ctx, p, in, true)
+	preview, err := s.management(ctx, p, &in, true)
 	if err != nil {
 		return nil, err
 	}
 	if revision, ok := preview["revision"].(string); ok {
 		in.ExpectedRevision = revision
 	}
-	return s.SaveProposal(ctx, p, in.Action, in.KnowledgeBaseID, in, preview)
+	row, err := s.SaveProposal(ctx, p, in.Action, in.KnowledgeBaseID, in, preview)
+	if row != nil && in.WorkspacePath != "" {
+		row.Payload = nil
+	}
+	return row, err
 }
 
 // Confirm executes the Confirm operation on Service.
@@ -162,6 +276,25 @@ func (s *Service) Confirm(ctx context.Context, id string, cancel bool) (*shared.
 		row.Payload = nil
 		return &row, err
 	}
+	var in shared.ManagementInput
+	if json.Unmarshal(row.Payload, &in) != nil {
+		return nil, shared.ErrInvalid
+	}
+	if in.WorkspacePath != "" {
+		if row.Action != "save_draft" || in.Action != row.Action || in.KnowledgeBaseID != row.KnowledgeBaseID {
+			return nil, shared.ErrInvalid
+		}
+		// A new session can retain every principal field in the row lookup.
+		// Verify the original workspace before either confirmation or cancellation.
+		session, err := workspaceDraftSession(ctx, p)
+		if err != nil || session != in.WorkspaceSession {
+			return nil, shared.ErrDenied
+		}
+		row.Payload = nil
+		if row.Status != "completed" {
+			row.Result = nil
+		}
+	}
 	if row.Status == "completed" || row.Status == "cancelled" {
 		return &row, nil
 	}
@@ -171,11 +304,20 @@ func (s *Service) Confirm(ctx context.Context, id string, cancel bool) (*shared.
 	if !p.Console && row.SourceMessageID == p.MessageID {
 		return nil, shared.ErrDenied
 	}
-	var in shared.ManagementInput
-	if json.Unmarshal(row.Payload, &in) != nil {
-		return nil, shared.ErrInvalid
-	}
-	if !cancel {
+	if !cancel && in.WorkspacePath != "" {
+		if in.WorkspaceRevision == "" || in.WorkspaceSHA256 == "" {
+			return nil, shared.ErrConflict
+		}
+		// A direct card handler lacks a workspace grant. Leave the proposal
+		// pending for an authorized native text confirmation.
+		c, ok := shared.TurnCarrierFromContext(ctx)
+		if !ok || c.WorkspaceDraftReader == nil {
+			return nil, shared.ErrDenied
+		}
+		if _, err = s.CheckKB(ctx, p, in.KnowledgeBaseID, true); err != nil {
+			return nil, err
+		}
+	} else if !cancel {
 		if _, err = s.Management(ctx, p, in, true); err != nil {
 			return nil, err
 		}
@@ -195,7 +337,7 @@ func (s *Service) Confirm(ctx context.Context, id string, cancel bool) (*shared.
 	if cancel {
 		return &row, nil
 	}
-	result, err := s.Management(ctx, p, in, false)
+	result, err := s.management(ctx, p, &in, false)
 	if err != nil {
 		_ = s.DB.WithContext(ctx).Model(&shared.Proposal{}).Where("id = ? AND status = 'executing'", id).Updates(map[string]any{"status": "failed", "updated_at": time.Now()}).Error
 		return nil, err

@@ -18,7 +18,8 @@ const knowledgePreviewDescription = "Preview a knowledge change; action is requi
 	"permission; the server's preview decides current creation authorization. Do not infer denial from " +
 	"an empty manageable list. rename/save_draft may default the KB only when exactly one is manageable. " +
 	"Resolve library targets with octo_configuration; use octo_knowledge_documents list/get to find saved " +
-	"drafts and retrieve their exact title/body before publish or revision. Drafts are intentionally absent " +
+	"drafts and retrieve their exact title/body before publish or revision. For save_draft only, use workspace_path " +
+	"and optional workspace_revision instead of copying content. Show the file, digest and exact text confirmation command. Drafts are intentionally absent " +
 	"from public RAG, not missing knowledge. Return the exact preview and proposal_id. Put " +
 	"confirmation_command and cancellation_command verbatim together as concise backup instructions; " +
 	"never shorten them because their OP-ID is required. An Octo confirmation card may also be offered; " +
@@ -69,6 +70,8 @@ var focusedToolSpecs = []focusedToolSpec{
 		fields:      []string{"action", "knowledge_base_id", "knowledge_id", "name", "content"},
 		required:    []string{"action"},
 		overrides: map[string]any{
+			"workspace_path":     map[string]any{"type": "string", "description": "Only for save_draft. Project-relative text file, up to 200000 UTF-8 bytes. Defaults name to its filename stem. Replaces inline content."},
+			"workspace_revision": map[string]any{"type": "string", "description": "Optional exact project revision for workspace_path. Omit for the current file."},
 			"action": map[string]any{
 				"type": "string",
 				"enum": []string{
@@ -76,7 +79,7 @@ var focusedToolSpecs = []focusedToolSpec{
 					"delete_document", "bind", "unbind", "delete_kb",
 				},
 				"description": "Required. create_kb: name (template KB optional/readable); rename: name; " +
-					"save_draft: name+content; publish: knowledge_id+name+content; " +
+					"save_draft: name+content or workspace_path; publish: knowledge_id+name+content; " +
 					"delete_document: knowledge_id. All except create_kb need an authorized target KB; " +
 					"rename/save_draft can default only the sole manageable KB. " +
 					"bind/unbind/delete_kb need an explicit resolved knowledge_base_id.",
@@ -179,11 +182,13 @@ type contactsToolInput struct {
 }
 
 type knowledgePreviewInput struct {
-	Action          string `json:"action"`
-	KnowledgeBaseID string `json:"knowledge_base_id"`
-	KnowledgeID     string `json:"knowledge_id"`
-	Name            string `json:"name"`
-	Content         string `json:"content"`
+	WorkspacePath     string `json:"workspace_path"`
+	WorkspaceRevision string `json:"workspace_revision"`
+	Action            string `json:"action"`
+	KnowledgeBaseID   string `json:"knowledge_base_id"`
+	KnowledgeID       string `json:"knowledge_id"`
+	Name              string `json:"name"`
+	Content           string `json:"content"`
 }
 
 type knowledgeConfirmInput struct {
@@ -219,6 +224,13 @@ func decodeFocusedObject(
 		return shared.ArgumentError("Supply exactly one JSON object.")
 	}
 	for field := range input {
+		if toolName == ToolKnowledgePreview && (field == "workspace_path" || field == "workspace_revision") {
+			var action, path string
+			if json.Unmarshal(input["action"], &action) != nil || action != "save_draft" ||
+				json.Unmarshal(input["workspace_path"], &path) != nil || strings.TrimSpace(path) == "" {
+				return shared.ArgumentError("workspace_path and optional workspace_revision are only for save_draft. Supply a nonblank project path.")
+			}
+		}
 		if _, ok := fields[field]; !ok {
 			detail := "Use only this focused tool's declared fields; do not supply operation, identity or fields belonging to another tool."
 			if toolName == ToolKnowledgePreview && field == "scope_id" {
@@ -298,12 +310,13 @@ func (t *focusedTool) executeKnowledgePreview(
 			return shared.ToolResult(nil, err)
 		}
 	}
-	if in.Action == "create_kb" || in.Action == "rename" || in.Action == "save_draft" || in.Action == "publish" {
+	inline := in.Action == "publish" || (in.Action == "save_draft" && in.WorkspacePath == "")
+	if in.Action == "create_kb" || in.Action == "rename" || inline {
 		if err := shared.RequireToolText("name", in.Name, 300, "Use the knowledge base or document name from the user's intent; name is separate from an issue title."); err != nil {
 			return shared.ToolResult(nil, err)
 		}
 	}
-	if in.Action == "save_draft" || in.Action == "publish" {
+	if inline {
 		if err := shared.RequireToolText("content", in.Content, 200000, "Use the exact document content. Retrieve existing content before publication; clarify missing material instead of inventing it."); err != nil {
 			return shared.ToolResult(nil, err)
 		}
@@ -320,11 +333,13 @@ func (t *focusedTool) executeKnowledgePreview(
 		return shared.ToolResult(nil, err)
 	}
 	result, err := t.service.Propose(ctx, ManagementInput{
-		Action:          in.Action,
-		KnowledgeBaseID: in.KnowledgeBaseID,
-		KnowledgeID:     in.KnowledgeID,
-		Name:            in.Name,
-		Content:         in.Content,
+		WorkspacePath:     in.WorkspacePath,
+		WorkspaceRevision: in.WorkspaceRevision,
+		Action:            in.Action,
+		KnowledgeBaseID:   in.KnowledgeBaseID,
+		KnowledgeID:       in.KnowledgeID,
+		Name:              in.Name,
+		Content:           in.Content,
 	})
 	res, toolErr := shared.ToolResult(result, err)
 	if toolErr != nil {

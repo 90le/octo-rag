@@ -2,15 +2,47 @@ package im
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/answerevidence"
+	appservice "github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
 type generatedFileSender interface {
 	SendGeneratedFile(context.Context, *IncomingMessage, string, []byte, string) error
+}
+
+// Pass this optional capability through WithPrincipal without importing the
+// business implementation into IM. Only the tool call has the live turn grant.
+type workspaceDraftContext struct {
+	context.Context
+	service *Service
+}
+
+func (c workspaceDraftContext) ReadWorkspaceDraft(ctx context.Context, path, revision string) (string, string, string, string, error) {
+	s := c.service
+	// A preview persists the verified body in the proposal before confirmation.
+	if st := imTurnStateFromContext(ctx); st != nil && st.prohibitPersistence {
+		return "", "", "", "", ErrOctoDenied
+	}
+	if p, ok := s.businessPort().PrincipalFromContext(ctx); ok && types.ExplicitlyProhibitsPersistence(p.MessageText) {
+		return "", "", "", "", ErrOctoDenied
+	}
+	if !types.IsIMSandboxTurn(ctx) || !types.HasIMKnowledgeScope(ctx) {
+		return "", "", "", "", ErrOctoDenied
+	}
+	file, err := appservice.ResolveWorkspaceDraftContent(ctx, s.db, s.defaultFileSvc, s.storageResolver, path, revision)
+	if errors.Is(err, appservice.ErrInvalidWorkspaceDraft) {
+		return "", "", "", "", fs.ErrInvalid
+	}
+	if err != nil {
+		return "", "", "", "", ErrOctoDenied
+	}
+	return file.RelPath, file.Title, file.Content, file.RevisionID, nil
 }
 
 // Business identity is built from adapter-verified native facts, never tool
@@ -91,7 +123,7 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 		return principal(current), nil
 	}
 	port := s.businessPort()
-	ctx = port.WithPrincipal(ctx, p)
+	ctx = port.WithPrincipal(workspaceDraftContext{ctx, s}, p)
 	ctx = port.WithRetrievalTrace(ctx)
 	question := imQuestionText(req.msg)
 	prohibitSend := types.ExplicitlyProhibitsFileDelivery(question) ||
