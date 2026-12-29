@@ -80,14 +80,15 @@ func (s *agentService) webWorkspaceDeps() webWorkspaceDeps {
 
 type webWorkspaceTools struct {
 	sandbox.SessionFileStore
-	turn     webTurnIdentity
-	layout   sandbox.WorkspaceLayout
-	activity interfaces.ActivityRegistry
-	mgr      sandbox.Manager
-	shell    sandbox.SessionShellExecutor
-	sid      string
-	ws       *SessionWorkspaceService
-	shares   access.SharedAgentFileLookup
+	recoveryRenewEvery time.Duration
+	turn               webTurnIdentity
+	layout             sandbox.WorkspaceLayout
+	activity           interfaces.ActivityRegistry
+	mgr                sandbox.Manager
+	shell              sandbox.SessionShellExecutor
+	sid                string
+	ws                 *SessionWorkspaceService
+	shares             access.SharedAgentFileLookup
 }
 
 func (d webWorkspaceDeps) enabledForTenant(ctx context.Context, tenant uint64) bool {
@@ -448,22 +449,23 @@ func (w *webWorkspaceTools) WriteSessionWorkspaceFileIfMatch(ctx context.Context
 // Never hold it across a user command or the lifetime of a terminal.
 type webLiveSession struct {
 	sync.Mutex
-	users        int // protected by webSessions
-	active       int
-	aborted      bool
-	tainted      bool
-	staleAliases map[string]string
-	syncRefs     int
-	syncLease    *terminalPresence
-	scope        WorkspaceScope
-	base         *WorkspaceManifest
-	lookup       map[string]string
-	unresolved   map[string]string
-	recoveryID   string
-	unsaved      bool
-	retry        bool
-	owned        bool
-	binding      string
+	users         int // protected by webSessions
+	active        int
+	aborted       bool
+	tainted       bool
+	staleAliases  map[string]string
+	syncRefs      int
+	syncLease     *terminalPresence
+	scope         WorkspaceScope
+	base          *WorkspaceManifest
+	lookup        map[string]string
+	unresolved    map[string]string
+	recoveryID    string
+	recoveryLease *terminalPresence
+	unsaved       bool
+	retry         bool
+	owned         bool
+	binding       string
 }
 
 var webSessions = struct {
@@ -487,7 +489,14 @@ func lockWebSession(sid string) *webLiveSession {
 func (l *webLiveSession) release(sid string) {
 	webSessions.Lock()
 	l.users--
-	if l.users == 0 && l.active == 0 && !l.retry && !l.unsaved {
+	l.pruneLocked(sid)
+	webSessions.Unlock()
+	l.Unlock()
+}
+
+// Caller holds both the live session and webSessions locks.
+func (l *webLiveSession) pruneLocked(sid string) {
+	if webSessions.byID[sid] == l && l.users == 0 && l.active == 0 && !l.retry && !l.unsaved {
 		if !l.owned && l.tainted {
 			// Deferred reclamation finished while holding this session lock.
 			l.tainted = false
@@ -499,8 +508,6 @@ func (l *webLiveSession) release(sid string) {
 			l.base, l.lookup, l.unresolved = nil, nil, nil
 		}
 	}
-	webSessions.Unlock()
-	l.Unlock()
 }
 
 func (w *webWorkspaceTools) join(ctx context.Context, l *webLiveSession, hydrate bool) error {
@@ -522,30 +529,8 @@ func (w *webWorkspaceTools) join(ctx context.Context, l *webLiveSession, hydrate
 			return err
 		}
 		if l.unsaved && l.active == 0 && !hydrate {
-			// A new PTY can explicitly resolve conflicting edits. Closing
-			// unchanged must not silently discard or publish the conflict.
-			if head != nil {
-				for _, f := range head.Files {
-					base, _ := projectFile(l.base, f.Path)
-					if base.SHA256 == f.SHA256 && (l.lookup == nil || l.lookup[f.Path] == f.SHA256) {
-						continue
-					}
-					current, _, err := w.liveDigest(ctx, w.layout.Root+"/"+f.Path)
-					if err != nil {
-						return err
-					}
-					if current != "" && current != f.SHA256 {
-						if l.unresolved == nil {
-							l.unresolved = map[string]string{}
-						}
-						l.unresolved[f.Path] = current
-						// Keep the unresolved bytes fenced, but let an explicit
-						// merge use the newly observed head on reconnect.
-						if l.lookup != nil {
-							l.lookup[f.Path] = f.SHA256
-						}
-					}
-				}
+			if err := w.reconcileRecovery(ctx, l, head); err != nil {
+				return err
 			}
 			l.base = head
 		}
@@ -575,6 +560,49 @@ func (w *webWorkspaceTools) join(ctx context.Context, l *webLiveSession, hydrate
 		l.scope = w.ws.scope
 	}
 	l.active++
+	return nil
+}
+
+// Keep the bytes the PTY actually saw separate from the new manifest
+// baseline. Untouched stale copies can be skipped, but cannot seed new edits.
+func (w *webWorkspaceTools) reconcileRecovery(ctx context.Context, l *webLiveSession, head *WorkspaceManifest) error {
+	if head == nil {
+		return nil
+	}
+	if l.lookup == nil {
+		l.lookup = make(map[string]string)
+		if l.base != nil {
+			for _, f := range l.base.Files {
+				l.lookup[f.Path] = f.SHA256
+			}
+		}
+	}
+	for _, f := range head.Files {
+		base, _ := projectFile(l.base, f.Path)
+		initial := l.lookup[f.Path]
+		if base.SHA256 == f.SHA256 && initial == f.SHA256 {
+			continue
+		}
+		current, _, err := w.liveDigest(ctx, w.layout.Root+"/"+f.Path)
+		if err != nil {
+			return err
+		}
+		switch {
+		case current == "" || current == f.SHA256:
+			delete(l.unresolved, f.Path)
+			l.lookup[f.Path] = current
+		case current == initial || (current == base.SHA256 && initial == ""):
+			l.lookup[f.Path] = current
+		default:
+			// Both copies changed. Closing unchanged must keep failing, while
+			// an explicit merge can target the newly observed head.
+			if l.unresolved == nil {
+				l.unresolved = make(map[string]string)
+			}
+			l.unresolved[f.Path] = current
+			l.lookup[f.Path] = f.SHA256
+		}
+	}
 	return nil
 }
 
@@ -1182,8 +1210,22 @@ func (w *webWorkspaceTools) adoptRecovery(l *webLiveSession, id string) {
 }
 
 func (w *webWorkspaceTools) clearRecovery(ctx context.Context, l *webLiveSession) error {
-	if l.recoveryID != "" && w.activity != nil {
-		if err := w.activity.Remove(ctx, w.sessionRef(), l.recoveryID); err != nil {
+	if l.recoveryID == "" && l.recoveryLease == nil {
+		return nil
+	}
+	return l.clearRecovery(ctx, w.activity, w.sessionRef())
+}
+
+// The lease may have been registered by a different tool on this replica,
+// or adopted by ID after reconnecting to a different replica.
+func (l *webLiveSession) clearRecovery(ctx context.Context, registry interfaces.ActivityRegistry, ref interfaces.SessionRef) error {
+	if p := l.recoveryLease; p != nil {
+		l.recoveryLease = nil
+		if err := p.release(ctx); err != nil {
+			return err
+		}
+	} else if l.recoveryID != "" && registry != nil {
+		if err := registry.Remove(ctx, ref, l.recoveryID); err != nil {
 			return err
 		}
 	}
@@ -1204,7 +1246,34 @@ func (w *webWorkspaceTools) protectRecovery(ctx context.Context, l *webLiveSessi
 			l.recoveryID = "unsaved_" + l.binding
 		}
 	}
-	return w.activity.Add(ctx, w.sessionRef(), interfaces.BackgroundActivity{ID: l.recoveryID, Kind: interfaces.ActivityKindSandboxTerminalRecovery, StartedAt: time.Now().UTC()}, 30*time.Minute, 0)
+	p, err := w.addPresence(ctx, interfaces.ActivityKindSandboxTerminalRecovery, l.recoveryID, recoveryLeaseTTL, 0)
+	if err != nil {
+		return err
+	}
+	// Add refreshes the deterministic ID. Retire only the previous local
+	// timer, without removing the new registration during a repeated conflict.
+	if old := l.recoveryLease; old != nil {
+		close(old.stop)
+	}
+	l.recoveryLease = p
+	p.renewEvery = w.recoveryRenewEvery
+	p.checkRecovery = func(call context.Context) {
+		// Never wait behind a long hydration or sync while holding a lease.
+		if !l.TryLock() {
+			return
+		}
+		defer l.Unlock()
+		if l.recoveryLease == p && w.clearLostUnsaved(call, l) {
+			webSessions.Lock()
+			l.pruneLocked(w.sid)
+			webSessions.Unlock()
+		}
+	}
+	go func() {
+		defer p.cancelLoss()
+		p.maintain(context.WithoutCancel(ctx), nil)
+	}()
+	return nil
 }
 
 // A paused machine still owns its edits. Never infer loss from a transient
@@ -1393,8 +1462,8 @@ func (w *webWorkspaceTools) finishTerminal(ctx context.Context, denied error, le
 }
 
 func (w *webWorkspaceTools) finishLocked(ctx context.Context, l *webLiveSession, denied error, lease *terminalPresence) error {
-	// Only a closing PTY defers to a remote shell. A shell finishing its
-	// own job can still have a live "shell" registration until publication.
+	// Only the sync lease owns publication. A shell job can remain visible
+	// until the next sweep even after Status has completed its sync.
 	if l.syncRefs == 0 && lease != nil && w.activity != nil && denied == nil && !l.aborted {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
@@ -1403,7 +1472,7 @@ func (w *webWorkspaceTools) finishLocked(ctx context.Context, l *webLiveSession,
 			denied = fmt.Errorf("workspace: check active shell: %w", err)
 		} else {
 			for _, item := range items {
-				if item.ID != lease.id && (item.Kind == interfaces.ActivityKindSandboxWorkspaceSync || item.Kind == "shell") {
+				if item.ID != lease.id && item.Kind == interfaces.ActivityKindSandboxWorkspaceSync {
 					l.active--
 					return lease.release(cleanup)
 				}

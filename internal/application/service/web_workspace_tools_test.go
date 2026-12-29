@@ -151,6 +151,7 @@ func webToolsFixture(t *testing.T) (context.Context, *agentService, *webTestMana
 	t.Cleanup(func() {
 		l := lockWebSession(webSID)
 		defer l.release(webSID)
+		require.NoError(t, w.clearRecovery(context.WithoutCancel(ctx), l))
 		require.Zero(t, l.active)
 		l.unsaved = false
 		l.staleAliases = nil

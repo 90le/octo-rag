@@ -476,9 +476,21 @@ func TestSandboxTerminalReplicaRecovery(t *testing.T) {
 	require.ErrorIs(t, w.begin(ctx), ErrWorkspaceConflict)
 	require.ErrorIs(t, (&SessionRewindService{activity: registry}).rejectIfBackgroundActive(ctx, &types.Session{ID: webSID, TenantID: 7}), ErrRewindSourceBusy)
 	require.Never(t, func() bool { l := lockWebSession(webSID); defer l.release(webSID); return m.stops != 0 }, 2200*time.Millisecond, 100*time.Millisecond)
+	recovery := local.recoveryLease
+	require.NotNil(t, recovery)
 	require.NoError(t, b.join(ctx, local, false))
 	m.files[file] = "merged"
 	require.NoError(t, b.finishLocked(ctx, local, nil, nil))
+	select {
+	case <-recovery.loss.Done():
+	case <-time.After(time.Second):
+		t.Fatal("renewal continued after conflict resolution")
+	}
+	require.Nil(t, local.recoveryLease)
+	require.Empty(t, local.recoveryID)
+	items, err = registry.List(ctx, b.sessionRef())
+	require.NoError(t, err)
+	require.Empty(t, items)
 	require.Eventually(t, func() bool { l := lockWebSession(webSID); defer l.release(webSID); return m.stops == 1 }, 5*time.Second, 100*time.Millisecond)
 }
 
@@ -766,8 +778,9 @@ func TestSandboxTerminalCrossReplicaPublication(t *testing.T) {
 			require.NoError(t, w.beginLocked(ctx, replica))
 			if kind == "shell" {
 				require.NoError(t, registry.Add(ctx, w.sessionRef(), interfaces.BackgroundActivity{ID: "job", Kind: "shell"}, time.Minute, 0))
-				require.NoError(t, replica.syncLease.release(ctx))
-				replica.syncLease = nil
+				// Status has already published the job, before the sweeper
+				// removes its user-visible activity.
+				require.NoError(t, w.finishSyncLocked(ctx, replica, nil))
 			}
 			svc := NewSandboxTerminalService(s.sandboxPinner, m, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil, registry)
 			term, err := svc.OpenSessionTerminal(ctx, webSID, sandbox.RemoteTerminalOptions{})
@@ -777,12 +790,19 @@ func TestSandboxTerminalCrossReplicaPublication(t *testing.T) {
 			require.NoError(t, term.OnClose(ctx))
 			head, err := w.ws.manifest(ctx, w.ws.scope, "")
 			require.NoError(t, err)
-			require.Nil(t, head)
 			live, err := registry.List(ctx, w.sessionRef())
 			require.NoError(t, err)
 			require.Len(t, live, 1)
 			require.Equal(t, kind, live[0].Kind)
 			require.Zero(t, m.stops)
+			if kind == "shell" {
+				require.NotNil(t, head)
+				body, err := w.ReadSessionFile(ctx, webSID, "/workspace/part.txt")
+				require.NoError(t, err)
+				require.Equal(t, "partial", string(body))
+				return
+			}
+			require.Nil(t, head)
 			delete(m.files, "/workspace/part.txt")
 			m.files["/workspace/final.txt"] = "done"
 			require.NoError(t, w.finishSyncLocked(ctx, replica, nil))
@@ -885,4 +905,87 @@ func TestSandboxTerminalRevokedChatTree(t *testing.T) {
 			require.Nil(t, head)
 		})
 	}
+}
+
+func TestSandboxTerminalRecoverIndependentEdits(t *testing.T) {
+	for _, mode := range []string{"untouched", "stale-edit"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, s, m, w := webToolsFixture(t)
+			svc := NewSandboxTerminalService(s.sandboxPinner, m, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil)
+			const a, b = "/workspace/a.md", "/workspace/b.md"
+			for _, file := range []string{a, b} {
+				require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("original")))
+			}
+			term, err := svc.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{})
+			require.NoError(t, err)
+			m.files[a] = "terminal"
+			require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, b, []byte("web")))
+			require.ErrorIs(t, term.OnClose(ctx), ErrWorkspaceConflict)
+			retry, err := svc.OpenSessionTerminal(ctx, webSID, sandbox.RemoteTerminalOptions{})
+			require.NoError(t, err)
+			require.Equal(t, "original", m.files[b])
+			wantA := "terminal"
+			if mode == "stale-edit" {
+				m.files[b] = "stale"
+				require.ErrorIs(t, retry.OnClose(ctx), sandbox.ErrSandboxFileConflict)
+				wantA = "original"
+			} else {
+				require.NoError(t, retry.OnClose(ctx))
+			}
+			for file, want := range map[string]string{a: wantA, b: "web"} {
+				got, err := w.ReadSessionFile(ctx, webSID, file)
+				require.NoError(t, err)
+				require.Equal(t, want, string(got))
+			}
+		})
+	}
+}
+
+func TestSandboxTerminalRecoveryRenewal(t *testing.T) {
+	ctx, _, m, w := webToolsFixture(t)
+	m.running = true
+	clock := &shellLeaseClock{}
+	registry := observedShellRegistry{ActivityRegistry: background.NewMemoryActivityRegistry(clock), renewed: make(chan string)}
+	w.activity = registry
+	w.recoveryRenewEvery = 10 * time.Millisecond
+	l := lockWebSession(webSID)
+	l.unsaved = true
+	err := w.protectRecovery(ctx, l)
+	id := l.recoveryID
+	lease := l.recoveryLease
+	l.release(webSID)
+	require.NoError(t, err)
+	for range 6 {
+		clock.nanos.Add(int64(12 * time.Minute))
+		select {
+		case got := <-registry.renewed:
+			require.Equal(t, id, got)
+		case <-time.After(time.Second):
+			t.Fatal("missing recovery renewal")
+		}
+		items, err := registry.List(ctx, w.sessionRef())
+		require.NoError(t, err)
+		require.Len(t, items, 1)
+	}
+	owner := &webLiveSession{owned: true, retry: true}
+	require.NoError(t, w.reclaim(ctx, owner))
+	require.True(t, owner.owned)
+	require.Zero(t, m.stops)
+	l = lockWebSession(webSID)
+	m.running = false
+	l.release(webSID)
+	require.Eventually(t, func() bool {
+		items, err := registry.List(ctx, w.sessionRef())
+		return err == nil && len(items) == 0
+	}, time.Second, 10*time.Millisecond)
+	select {
+	case <-lease.loss.Done():
+	case <-time.After(time.Second):
+		t.Fatal("recovery renewal did not stop")
+	}
+	l = lockWebSession(webSID)
+	defer l.release(webSID)
+	require.False(t, l.unsaved)
+	require.Empty(t, l.recoveryID)
+	require.Nil(t, l.recoveryLease)
 }

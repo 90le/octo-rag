@@ -1207,3 +1207,44 @@ func TestShellJobWorkspaceDeleteAbortedAcrossReplicas(t *testing.T) {
 		})
 	}
 }
+
+func TestShellJobPendingSyncPreservesCursor(t *testing.T) {
+	ctx := t.Context()
+	owner, _, index, bg := newRemoteServiceFixture(t)
+	peer := newRemoteServiceFixtureWithKeeper(t, bg, index, owner.keeper)
+	ref := interfaces.SessionRef{TenantID: 7, SessionID: "session"}
+	const id, run = "sj_0123", "run-1"
+	require.NoError(t, index.RecordOutcome(ctx, ref, "workspace:"+id, "pending"))
+	owner.HoldWorkspaceSync(ctx, ref, id, func(context.Context, string) error { return nil })
+	peer.remoteRead = func(call context.Context, ref interfaces.SessionRef, ids []string, _ map[string]string) ([]sandbox.ShellJobSnapshot, map[string]error) {
+		from := peer.cursorsFor(call, ref, ids)[id]
+		snap := ownedRunningShellSnapshot(id, ref.SessionID, "sbx1")
+		snap.Status.State = interfaces.WorkStateSucceeded
+		snap.Stdout = sandbox.ShellJobStream{Text: "output"[from.Stdout:], FromBytes: from.Stdout, TotalBytes: 6}
+		snap.Stderr = sandbox.ShellJobStream{Text: "warning"[from.Stderr:], FromBytes: from.Stderr, TotalBytes: 7}
+		return []sandbox.ShellJobSnapshot{snap}, nil
+	}
+	poll := func() interfaces.WorkResult {
+		results, err := peer.Status(ctx, ref, []string{id}, interfaces.StatusOptions{Detailed: true, RunID: run})
+		require.NoError(t, err)
+		require.Len(t, results, 1)
+		return results[0]
+	}
+	pending := poll()
+	require.Equal(t, interfaces.WorkStateRunning, pending.State)
+	require.False(t, pending.Terminal)
+	_, found, err := index.GetCursor(ctx, ref, run, id)
+	require.NoError(t, err)
+	require.False(t, found)
+	owner.settleCapturedOutcomes(ctx)
+	result := poll()
+	require.True(t, result.Terminal)
+	require.Equal(t, interfaces.WorkStateSucceeded, result.State)
+	payload := result.Payload.(ShellJobPayload)
+	require.Equal(t, "output", payload.Stdout)
+	require.Equal(t, "warning", payload.Stderr)
+	cursor, found, err := index.GetCursor(ctx, ref, run, id)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, sandbox.ShellJobOffsets{Stdout: 6, Stderr: 7}, cursor)
+}

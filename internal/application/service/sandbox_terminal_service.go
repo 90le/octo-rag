@@ -523,17 +523,22 @@ func (w *webWorkspaceTools) rememberTerminalAgent(ctx context.Context) error {
 	})
 }
 
-const terminalLeaseTTL = 90 * time.Second
+const (
+	terminalLeaseTTL = 90 * time.Second
+	recoveryLeaseTTL = 30 * time.Minute
+)
 
 type terminalPresence struct {
-	renewEvery time.Duration
-	registry   interfaces.ActivityRegistry
-	ref        interfaces.SessionRef
-	id         string
-	stop       chan struct{}
-	lost       atomic.Bool
-	loss       context.Context
-	cancelLoss context.CancelFunc
+	ttl           time.Duration
+	checkRecovery func(context.Context)
+	renewEvery    time.Duration
+	registry      interfaces.ActivityRegistry
+	ref           interfaces.SessionRef
+	id            string
+	stop          chan struct{}
+	lost          atomic.Bool
+	loss          context.Context
+	cancelLoss    context.CancelFunc
 }
 
 func (w *webWorkspaceTools) sessionRef() interfaces.SessionRef {
@@ -548,9 +553,13 @@ func (w *webWorkspaceTools) registerPresence(ctx context.Context, kind, prefix s
 	if w.activity == nil {
 		return nil, nil
 	}
-	p := &terminalPresence{registry: w.activity, ref: w.sessionRef(), id: prefix + uuid.NewString(), stop: make(chan struct{})}
+	return w.addPresence(ctx, kind, prefix+uuid.NewString(), terminalLeaseTTL, capPerKind)
+}
+
+func (w *webWorkspaceTools) addPresence(ctx context.Context, kind, id string, ttl time.Duration, capPerKind int) (*terminalPresence, error) {
+	p := &terminalPresence{registry: w.activity, ref: w.sessionRef(), id: id, ttl: ttl, stop: make(chan struct{})}
 	item := interfaces.BackgroundActivity{ID: p.id, Kind: kind, StartedAt: time.Now().UTC()}
-	if err := w.activity.Add(ctx, p.ref, item, terminalLeaseTTL, capPerKind); err != nil {
+	if err := w.activity.Add(ctx, p.ref, item, ttl, capPerKind); err != nil {
 		return nil, err
 	}
 	p.loss, p.cancelLoss = context.WithCancel(context.Background())
@@ -575,7 +584,18 @@ func (p *terminalPresence) guard(ctx context.Context) (context.Context, func()) 
 func (p *terminalPresence) renew(ctx context.Context, onLost func()) bool {
 	call, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	found, err := p.registry.Renew(call, p.ref, p.id, terminalLeaseTTL)
+	found, err := p.registry.Renew(call, p.ref, p.id, p.ttl)
+	if p.checkRecovery != nil {
+		// A transient registry failure does not resolve a retained tree.
+		// Retry on the next tick, but never recreate a remotely removed ID.
+		if err != nil {
+			logger.Warnf(ctx, "[workspace] recovery renewal failed: %v", err)
+			return true
+		}
+		if found {
+			p.checkRecovery(call)
+		}
+	}
 	if err == nil && found {
 		return true
 	}
@@ -597,7 +617,7 @@ func (p *terminalPresence) renew(ctx context.Context, onLost func()) bool {
 func (p *terminalPresence) maintain(ctx context.Context, onLost func()) {
 	interval := p.renewEvery
 	if interval <= 0 {
-		interval = terminalLeaseTTL / 3
+		interval = p.ttl / 3
 	}
 	tick := time.NewTicker(interval)
 	defer tick.Stop()

@@ -691,23 +691,27 @@ func (s *ShellJobService) Status(ctx context.Context, ref interfaces.SessionRef,
 	}
 	out := make([]interfaces.WorkResult, len(ids))
 	for i, snap := range snapshots {
-		if errs != nil && errs[ids[i]] != nil {
-			out[i] = lostResult(sandbox.ShellJobMeta{ID: ids[i]}, errs[ids[i]].Error())
-			continue
+		id := ids[i]
+		readable := false
+		switch {
+		case errs[id] != nil:
+			out[i] = lostResult(sandbox.ShellJobMeta{ID: id}, errs[id].Error())
+		case snap.Missing || belongsToOtherSession(snap.Meta, ref):
+			out[i] = lostResult(sandbox.ShellJobMeta{ID: id}, "job directory missing or belongs to another session")
+		default:
+			readable = true
+			out[i] = s.applyOutputFiles(ctx, ref, ShellJobResult(snap, false), snap.Meta)
+			if out[i].ID == "" {
+				out[i].ID = id
+			}
 		}
-		if snap.Missing || belongsToOtherSession(snap.Meta, ref) {
-			out[i] = lostResult(sandbox.ShellJobMeta{ID: ids[i]}, "job directory missing or belongs to another session")
-			continue
-		}
-		out[i] = s.applyOutputFiles(ctx, ref, ShellJobResult(snap, false), snap.Meta)
-		if out[i].ID == "" {
-			out[i].ID = ids[i]
-		}
-		s.noteReadCursor(ref, opts.RunID, ids[i], snap)
-	}
-	for i := range out {
 		if out[i].Terminal {
-			s.applyWorkspaceSync(ctx, ref, ids[i], &out[i])
+			s.applyWorkspaceSync(ctx, ref, id, &out[i])
+		}
+		// Pending publication hides the final payload. The same run must
+		// still be able to read those bytes once the owner finishes saving.
+		if readable && (out[i].Terminal || !interfaces.IsTerminalWorkState(snap.Status.State)) {
+			s.noteReadCursor(ref, opts.RunID, id, snap)
 		}
 	}
 	return out, nil

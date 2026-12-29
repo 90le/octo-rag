@@ -1302,3 +1302,34 @@ func TestSessionRewindPersistentCheckpointAfterQA(t *testing.T) {
 		})
 	}
 }
+
+type failedLayoutRewindPort struct{ *fakeRewindSandboxPort }
+
+func (*failedLayoutRewindPort) SessionWorkspaceLayout(context.Context, string) (sandbox.WorkspaceLayout, error) {
+	return sandbox.WorkspaceLayout{}, context.DeadlineExceeded
+}
+
+func TestSessionRewindLayoutError(t *testing.T) {
+	ctx, s, _, w := webToolsFixture(t)
+	var source types.Session
+	require.NoError(t, s.db.First(&source, "id=?", webSID).Error)
+	require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, "/workspace/a.md", []byte("latest")))
+	for _, bound := range []bool{false, true} {
+		port := &failedLayoutRewindPort{newFakeRewindPort()}
+		port.bound = bound
+		history := append(rewindCompletedTurn("u1", "a1", "sbx-1", rewindSHA1, 0), rewindCompletedTurn("u2", "a2", "sbx-1", rewindSHA2, time.Minute)...)
+		for _, msg := range history {
+			msg.SessionID = webSID
+		}
+		history[1].SandboxCheckpoint.WorkspaceEmpty = true
+		msgs := newFakeMessageStore(history)
+		svc := NewSessionRewindService(newFakeSessionStore(&source), msgs, port, nil, nil).WithWorkspace(s.db, s.fileService, nil, nil)
+		_, err := svc.Rewind(ctx, 7, "operator", webSID, "a1")
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Len(t, msgs.messages, 4)
+		require.Empty(t, port.runner.calls)
+		got, err := w.ReadSessionFile(ctx, webSID, "/workspace/a.md")
+		require.NoError(t, err)
+		require.Equal(t, "latest", string(got))
+	}
+}

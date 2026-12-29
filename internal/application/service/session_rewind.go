@@ -552,12 +552,10 @@ func (s *SessionRewindService) restorePersistent(ctx context.Context, ws *Sessio
 	if err != nil {
 		return false, "", err
 	}
-	if l.recoveryID != "" && s.activity != nil {
-		if err := s.activity.Remove(ctx, interfaces.SessionRef{TenantID: ws.scope.TenantID, SessionID: sid}, l.recoveryID); err != nil {
-			return false, "", err
-		}
+	if err := l.clearRecovery(ctx, s.activity, interfaces.SessionRef{TenantID: ws.scope.TenantID, SessionID: sid}); err != nil {
+		return false, "", err
 	}
-	l.base, l.lookup, l.unresolved, l.unsaved, l.recoveryID = restored, nil, nil, false, ""
+	l.base, l.lookup, l.unresolved, l.unsaved = restored, nil, nil, false
 	return true, "", nil
 }
 
@@ -569,8 +567,15 @@ func (s *SessionRewindService) resetWorkspaceIfPossible(
 	if cp := latestReachableRewindCheckpoint(history); hasPersistentWorkspace(cp) && !hasWorkspaceSnapshot(cp) {
 		return false, "", ErrRewindNoCheckpoint
 	}
-	if s.workspace != nil && s.workspace.db != nil && types.HasDirectWebPrincipal(ctx) && !types.IsIMSandboxTurn(ctx) &&
-		isIsolatedWebWorkspaceLayout(ctx, s.sandbox, sessionID) {
+	persistent := s.workspace != nil && s.workspace.db != nil && types.HasDirectWebPrincipal(ctx) && !types.IsIMSandboxTurn(ctx)
+	if persistent {
+		isolated, err := isIsolatedWebWorkspaceLayout(ctx, s.sandbox, sessionID)
+		if err != nil {
+			return false, "", fmt.Errorf("session rewind: workspace layout: %w", err)
+		}
+		persistent = isolated
+	}
+	if persistent {
 		var source *types.Session
 		if len(sources) > 0 && sources[0] != nil {
 			source = sources[0]
