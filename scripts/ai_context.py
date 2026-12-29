@@ -118,7 +118,7 @@ def collect_impact(paths: list[str], root: Path = ROOT, *, event: str = "pr") ->
         if "im_sandbox" in p: add(guides, "internal/im/octo/AGENTS.md", "docs/product/im-sandbox.md"); add(sync, "docs/product/im-sandbox.md")
         if p == "AGENTS.md": add(guides, "docs/workflow/development.md"); add(sync, "docs/workflow/development.md")
         if p == "CHANGELOG.md": add(guides, "docs/workflow/development.md"); add(sync, "CHANGELOG.md")
-        if p.startswith("frontend/src/i18n/locales/") or p in ("frontend/index.html", "frontend/embed.html"): add(inv, "产品身份守卫与 6 语言键齐备（npm run check-i18n + check_octo_identity.py）")
+        if p.startswith("frontend/src/i18n/locales/") or p in ("frontend/index.html", "frontend/embed.html"): add(inv, "产品身份守卫与 3 语言（zh-CN/zh-TW/en-US）键齐备（npm run check-i18n + check_octo_identity.py）")
         if p.startswith("internal/application/service/knowledgebase_search"): add(inv, "草稿绝对不可进入公共检索与父/邻段补全（TestDraftKnowledgeVisibility）")
     return {"event": event, "changed_paths": paths, "triggered_workflows": workflows, "recommended_skills": skills, "required_guides": guides, "sync_targets": sync, "invariants": inv, "recommended_tests": tests}
 

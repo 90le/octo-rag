@@ -78,4 +78,4 @@ python3 scripts/octo_finish.py --branch "$branch" --expect "$head_sha" --apply
 - 基线为 Tencent/WeKnora v0.8.3（Go 模块路径保持 `github.com/Tencent/WeKnora`），不做 `git merge upstream/main`，仅按[从上游移植改动](upstream.md)逐个提交移植并对照[架构总览](../product/architecture/overview.md)代码分布。
 - 上游新增迁移按当前 PG（`000119+`）与 SQLite（`000037+`）成对重编并在 SQL 头注释注明原号。
 - Octo 专属能力优先接入现有扩展点：工具通过 `AgentToolExtensions` 注册，工作区 API 通过 [渠道与工作区扩展](../product/architecture/im-and-sandbox.md#渠道和工作区扩展) 接入 `workspaceRoutes`，身份与 fork 配置由 `scripts/check_octo_identity.py` 守卫。
-- **六语言维护**：翻译按域写入 `frontend/src/i18n/locales/<locale>/<domain>.ts`（Octo 域归入 `octo`），执行 `node --import tsx scripts/split-locales.ts`、`npm run check-i18n` 与 `python3 scripts/check_octo_identity.py`。
+- **三语言维护**：官方界面语言收敛为 `zh-CN`、`zh-TW`、`en-US`；翻译按域写入 `frontend/src/i18n/locales/<locale>/<domain>.ts`（Octo 域归入 `octo`），执行 `node --import tsx scripts/split-locales.ts`、`npm run check-i18n` 与 `python3 scripts/check_octo_identity.py`。

@@ -295,6 +295,11 @@ func (h *IMHandler) UpdateIMChannel(c *gin.Context) {
 			return
 		}
 		channel.Locale = locale
+	} else if types.NormalizeSupportedLocale(channel.Locale) == "" {
+		// Pre-upgrade rows carrying removed locales (e.g. ja-JP/ko-KR/ru-RU)
+		// must normalize to deployment default on partial updates instead of
+		// failing BeforeSave validation with HTTP 500.
+		channel.Locale = ""
 	}
 	if req.SessionMode != nil {
 		channel.SessionMode = *req.SessionMode
@@ -413,7 +418,7 @@ func normalizeIMLocale(locale string) (string, error) {
 	if normalized := types.NormalizeSupportedLocale(locale); normalized != "" {
 		return normalized, nil
 	}
-	return "", errors.New("locale must be one of: 'en-US', 'ja-JP', 'ko-KR', 'ru-RU', 'zh-CN', 'zh-TW'")
+	return "", errors.New("locale must be one of: 'en-US', 'zh-CN', 'zh-TW'")
 }
 
 // DeleteIMChannel deletes an IM channel.

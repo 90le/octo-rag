@@ -32,7 +32,7 @@ import (
 // channels without an explicit locale use the deployment default.
 func withIMIdentity(ctx context.Context, channel *IMChannel, msg *IncomingMessage) context.Context {
 	tenantID := channel.TenantID
-	locale := channel.Locale
+	locale := types.NormalizeSupportedLocale(channel.Locale)
 	if locale == "" {
 		locale = types.DefaultLanguage()
 	}

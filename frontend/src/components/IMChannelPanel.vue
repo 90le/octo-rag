@@ -872,9 +872,6 @@ const localeOptions = computed(() => ([
   { value: 'zh-CN' as IMLocale, label: '简体中文' },
   { value: 'zh-TW' as IMLocale, label: '繁體中文' },
   { value: 'en-US' as IMLocale, label: 'English' },
-  { value: 'ja-JP' as IMLocale, label: '日本語' },
-  { value: 'ko-KR' as IMLocale, label: '한국어' },
-  { value: 'ru-RU' as IMLocale, label: 'Русский' },
 ]));
 
 // Feishu and Lark are the same product on separate clouds, so each has its own
@@ -1137,7 +1134,7 @@ async function editChannel(channel: IMChannel | IMChannelOverview) {
     name: fullChannel.name,
     mode: fullChannel.mode,
     output_mode: fullChannel.output_mode,
-    locale: fullChannel.locale || '',
+    locale: (localeOptions.value.some(opt => opt.value === fullChannel.locale) ? fullChannel.locale : '') as IMLocale,
     session_mode: fullChannel.session_mode || 'user',
     knowledge_base_id: fullChannel.knowledge_base_id || '',
     credentials: { ...(fullChannel.platform === 'octo' ? fullChannel.public_config : fullChannel.credentials) },

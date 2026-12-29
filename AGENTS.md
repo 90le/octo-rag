@@ -38,7 +38,7 @@
 ## 4. 子模块指导与文件规范
 
 - [cli/AGENTS.md](cli/AGENTS.md)：`octo-rag` CLI 入口（保留 `octo`/`weknora` 兼容）、exit-10 破坏性写确认门禁、MCP 只读工具面及 `cli/PROTOCOL.md` 线协议。
-- [frontend/AGENTS.md](frontend/AGENTS.md)：Vue 3 / TDesign 路由出口约束、工作台结构、6 语言键一致性（`npm run check-i18n`）与品牌身份守卫。
+- [frontend/AGENTS.md](frontend/AGENTS.md)：Vue 3 / TDesign 路由出口约束、工作台结构、3 语言（`zh-CN`/`zh-TW`/`en-US`）键一致性（`npm run check-i18n`）与品牌身份守卫。
 - [docreader/AGENTS.md](docreader/AGENTS.md)：Python 3.13 / `uv` 锁定、非 root（`uid 10001`）与 seccomp 隔离、压缩包限额及 gRPC 就绪检查。
 - [internal/im/octo/AGENTS.md](internal/im/octo/AGENTS.md)：Wukong WebSocket、收件幂等账本、7 个专用业务工具与 IM 沙箱锁屏障。
 - 完整文档索引见 [docs/README.md](docs/README.md)，代码分布见 [架构总览](docs/product/architecture/overview.md)，扩展接入见 [渠道与工作区扩展](docs/product/architecture/im-and-sandbox.md#渠道和工作区扩展)。

@@ -6,9 +6,6 @@ var supportedLocales = map[string]struct{}{
 	"zh-CN": {},
 	"zh-TW": {},
 	"en-US": {},
-	"ko-KR": {},
-	"ja-JP": {},
-	"ru-RU": {},
 }
 
 // NormalizeSupportedLocale returns a trimmed, supported locale tag or an empty

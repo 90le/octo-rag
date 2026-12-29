@@ -431,7 +431,7 @@ func TestSameChannelRuntimeConfigUsesSemanticCredentials(t *testing.T) {
 		t.Fatal("changed credentials did not trigger a rebuild")
 	}
 	fresh = *cached
-	fresh.Locale = "ja-JP"
+	fresh.Locale = "zh-TW"
 	if sameChannelRuntimeConfig(cached, &fresh) {
 		t.Fatal("changed locale did not trigger a rebuild")
 	}

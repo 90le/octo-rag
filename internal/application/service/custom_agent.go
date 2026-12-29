@@ -1286,18 +1286,14 @@ type wikiSuggestionTemplateEntry struct {
 }
 
 // wikiSuggestionTemplates wraps a page title into a question per locale.
-// Korean and Japanese put the particle after the title, so they only use
-// the suffix. Exact locale wins, then the first entry in the same
-// language; anything else gets the bare title. Locales are lower-case.
+// Exact locale wins, then the first entry in the same language; anything else
+// gets the bare title. Locales are lower-case.
 var wikiSuggestionTemplates = [...]wikiSuggestionTemplateEntry{
 	{"zh-cn", "什么是", "？", "介绍一下", ""},
 	{"zh-tw", "什麼是", "？", "介紹一下", ""},
 	{"zh-hk", "什麼是", "？", "介紹一下", ""},
 	{"zh-hant", "什麼是", "？", "介紹一下", ""},
 	{"en-us", "What is ", "?", "Tell me about ", ""},
-	{"ru-ru", "Что такое ", "?", "Расскажи о ", ""},
-	{"ko-kr", "", "란 무엇인가요?", "", "에 대해 알려주세요"},
-	{"ja-jp", "", "とは？", "", "について教えて"},
 }
 
 // wikiSuggestionTemplate picks the exact locale, else the first template in

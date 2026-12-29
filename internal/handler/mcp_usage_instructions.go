@@ -90,9 +90,9 @@ func (h *MCPServiceHandler) GenerateMCPUsageInstructions(c *gin.Context) {
 		return
 	}
 	language := map[string]string{
-		"zh-CN": "Simplified Chinese", "zh-TW": "Traditional Chinese",
-		"en-US": "English", "ja-JP": "Japanese",
-		"ko-KR": "Korean", "ru-RU": "Russian",
+		"zh-CN": "Simplified Chinese",
+		"zh-TW": "Traditional Chinese",
+		"en-US": "English",
 	}[req.Language]
 	if language == "" {
 		language = "Simplified Chinese"

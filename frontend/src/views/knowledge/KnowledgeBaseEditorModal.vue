@@ -396,8 +396,6 @@
                   :placeholder="$t('knowledgeEditor.advanced.multimodal.descriptionLanguageAuto')">
                   <t-option value="Chinese" :label="$t('language.zhCN')" />
                   <t-option value="English" :label="$t('language.enUS')" />
-                  <t-option value="Korean" :label="$t('language.koKR')" />
-                  <t-option value="Russian" :label="$t('language.ruRU')" />
                 </t-select>
               </div>
             </div>

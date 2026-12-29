@@ -1111,7 +1111,7 @@ func embedChannelResponse(ch *types.EmbedChannel, publishToken string) gin.H {
 		"widget_position":          ch.WidgetPosition,
 		"allow_web_search":         ch.AllowWebSearch,
 		"allow_file_upload":        ch.AllowFileUpload,
-		"default_locale":           ch.DefaultLocale,
+		"default_locale":           types.NormalizeEmbedDefaultLocale(ch.DefaultLocale),
 		"webhook_url":              ch.WebhookURL,
 		"has_webhook_secret":       ch.WebhookSecret != "",
 		"created_at":               ch.CreatedAt,

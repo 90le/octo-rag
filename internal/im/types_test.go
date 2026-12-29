@@ -50,8 +50,11 @@ func TestIMChannelNormalizesAndValidatesLocale(t *testing.T) {
 		wantErr bool
 	}{
 		{name: "empty uses deployment default", locale: "", want: ""},
-		{name: "supported locale", locale: "ja-JP", want: "ja-JP"},
-		{name: "trims supported locale", locale: "  ko-KR  ", want: "ko-KR"},
+		{name: "supported locale", locale: "zh-TW", want: "zh-TW"},
+		{name: "trims supported locale", locale: "  en-US  ", want: "en-US"},
+		{name: "rejects removed ja-JP locale", locale: "ja-JP", wantErr: true},
+		{name: "rejects removed ko-KR locale", locale: "ko-KR", wantErr: true},
+		{name: "rejects removed ru-RU locale", locale: "ru-RU", wantErr: true},
 		{name: "rejects unsupported locale", locale: "fr-FR", wantErr: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

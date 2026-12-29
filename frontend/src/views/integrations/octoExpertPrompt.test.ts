@@ -13,7 +13,7 @@ test('collection prompt covers the member profile without asking for routing or 
   assert.match(expertProfilePrompt, /办理的事项/)
   assert.doesNotMatch(expertProfilePrompt, /只读|不调用工具|不代办操作/)
   assert.doesNotMatch(expertProfilePrompt, /account_id|group_id|bot_uid|roles|scope_ids|strategy|reuse_policy/)
-  assert.equal(Object.keys(expertPromptLabels).length, 6)
+  assert.equal(Object.keys(expertPromptLabels).length, 3)
   for (const labels of Object.values(expertPromptLabels)) {
     assert.deepEqual(Object.keys(labels), Object.keys(expertPromptLabels['zh-CN']))
   }

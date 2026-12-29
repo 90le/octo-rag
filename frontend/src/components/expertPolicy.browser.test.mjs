@@ -27,15 +27,8 @@ const fixture = {
       import octoTW from '/src/i18n/locales/zh-TW/octo.ts'
       import en from '/src/i18n/locales/en-US/agent.ts'
       import octoEN from '/src/i18n/locales/en-US/octo.ts'
-      import ja from '/src/i18n/locales/ja-JP/agent.ts'
-      import octoJA from '/src/i18n/locales/ja-JP/octo.ts'
-      import ko from '/src/i18n/locales/ko-KR/agent.ts'
-      import octoKO from '/src/i18n/locales/ko-KR/octo.ts'
-      import ru from '/src/i18n/locales/ru-RU/agent.ts'
-      import octoRU from '/src/i18n/locales/ru-RU/octo.ts'
       const i18n = window.lang = createI18n({ legacy:false, locale:'zh-CN', fallbackLocale:false, messages:{
         'zh-CN':{...zh,...octo},'zh-TW':{...tw,...octoTW},'en-US':{...en,...octoEN},
-        'ja-JP':{...ja,...octoJA},'ko-KR':{...ko,...octoKO},'ru-RU':{...ru,...octoRU},
       }})
       createApp({render: () => ['agent', 'scope'].map(kind => h(Button,
         {kind, tenantId: '9', ownerId: kind + '1', label: kind, internalMode: kind === 'agent' ? window.auth.internalMode : undefined, savedMode: 'off'}))})
@@ -267,7 +260,7 @@ test('expert policy supports paginated multi-select and rejects stale saves acro
     await page.keyboard.press('Enter')
     await draft.waitFor()
     const captions = new Set()
-    for (const locale of ['zh-CN','zh-TW','en-US','ja-JP','ko-KR','ru-RU']) {
+    for (const locale of ['zh-CN','zh-TW','en-US']) {
       await page.evaluate(locale => { window.lang.global.locale.value = locale }, locale)
       const panel = page.locator('.expert-policy')
       const content = await panel.innerText()
@@ -275,7 +268,7 @@ test('expert policy supports paginated multi-select and rejects stale saves acro
       assert.equal(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1),true)
       captions.add(await draft.innerText())
     }
-    assert.equal(captions.size, 6)
+    assert.equal(captions.size, 3)
     await page.evaluate(() => { window.auth.admin = false })
     await page.locator('.expert-policy').waitFor({state:'hidden'})
     assert.equal(await page.evaluate(() => window.writes.length), writes + 2)

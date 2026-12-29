@@ -11,7 +11,7 @@ func TestWikiSuggestionFromPageLocales(t *testing.T) {
 	for _, tt := range []struct {
 		locale, concept, about string
 	}{
-		{"ru-RU", "Что такое RAG?", "Расскажи о RAG"},
+		{"zh-CN", "什么是RAG？", "介绍一下RAG"},
 		{"zh-TW", "什麼是RAG？", "介紹一下RAG"},
 		{"ZH-HK", "什麼是RAG？", "介紹一下RAG"},
 		{"en", "What is RAG?", "Tell me about RAG"},

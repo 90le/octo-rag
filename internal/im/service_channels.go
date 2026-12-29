@@ -182,6 +182,7 @@ func (s *Service) ListChannelsByTenant(ctx context.Context, tenantID uint64) ([]
 	relocalizeBuiltinChannelAgentNames(ctx, rows)
 	statuses := make(map[string]*ChannelRuntimeStatus, len(rows))
 	for i := range rows {
+		rows[i].Locale = types.NormalizeSupportedLocale(rows[i].Locale)
 		rows[i].RuntimeStatus = s.channelRuntimeStatus(rows[i].ID, rows[i].Enabled)
 		statuses[rows[i].ID] = rows[i].RuntimeStatus
 		rows[i].attachPrivateSummary(role)

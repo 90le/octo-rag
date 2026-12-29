@@ -222,9 +222,6 @@ test('prune rebuild restores registered audit keys from baked-in English default
     'en-US': {},
     'zh-CN': {},
     'zh-TW': {},
-    'ko-KR': {},
-    'ja-JP': {},
-    'ru-RU': {},
   } as Record<LocaleName, Record<string, unknown>>
   const rebuilt = rebuildPrunedLocales(emptyBundles, usage)
   const en = rebuilt['en-US'] as Record<string, unknown>

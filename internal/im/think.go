@@ -13,12 +13,6 @@ func ThinkingPlaceholder(ctx context.Context) string {
 	switch types.NormalizeSupportedLocale(types.LanguageFromContextOrDefault(ctx)) {
 	case "en-US":
 		return "Thinking..."
-	case "ja-JP":
-		return "考え中..."
-	case "ko-KR":
-		return "생각 중..."
-	case "ru-RU":
-		return "Думаю..."
 	default:
 		return "正在思考..."
 	}

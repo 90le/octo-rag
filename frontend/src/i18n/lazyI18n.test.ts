@@ -42,12 +42,21 @@ test('i18n entry uses dynamic locale imports without static locale bundling', ()
 })
 
 test('lazy i18n loads active locale on demand and switches languages cleanly', async () => {
-  assert.equal(isLocaleLoaded('ja-JP'), false)
+  assert.equal(isLocaleLoaded('en-US'), false)
+  assert.equal(isLocaleLoaded('zh-TW'), false)
 
   const initial = await initI18n()
   assert.equal(initial, 'zh-CN')
   assert.equal(isLocaleLoaded('zh-CN'), true)
   assert.equal(i18n.global.t('common.close'), '关闭')
+
+  // Concurrent loads for the same locale share one promise and resolve cleanly.
+  const [enA, enB] = await Promise.all([
+    loadLocaleMessages('en'),
+    loadLocaleMessages('en-US'),
+  ])
+  assert.equal(enA, 'en-US')
+  assert.equal(enB, 'en-US')
 
   const switched = await setI18nLanguage('en-US')
   assert.equal(switched, 'en-US')
@@ -55,62 +64,61 @@ test('lazy i18n loads active locale on demand and switches languages cleanly', a
   assert.equal(isLocaleLoaded('en-US'), true)
   assert.equal(i18n.global.t('common.close'), 'Close')
 
-  // Concurrent loads for the same locale share one promise and resolve cleanly.
-  const [koA, koB] = await Promise.all([
-    loadLocaleMessages('ko'),
-    loadLocaleMessages('ko-KR'),
-  ])
-  assert.equal(koA, 'ko-KR')
-  assert.equal(koB, 'ko-KR')
-  await setI18nLanguage('ko-KR')
-  assert.equal(i18n.global.t('common.close'), '닫기')
-
   await setI18nLanguage('zh-CN')
 })
 
 test('embed i18n syncs slim active locale into shared utility i18n without downloading full main locale', async () => {
   const embedMod = await import('./embed.ts')
 
-  assert.equal(isLocaleLoaded('ru-RU'), false)
-  await embedMod.applyEmbedLocale('ru-RU')
+  assert.equal(isLocaleLoaded('zh-TW'), false)
+  await embedMod.applyEmbedLocale('zh-TW')
   // Wait a microtask to ensure reactive locale watcher does not trigger main locale download.
   await Promise.resolve()
 
-  assert.equal(i18n.global.locale.value, 'ru-RU')
+  assert.equal(i18n.global.locale.value, 'zh-TW')
   assert.equal(
-    isLocaleLoaded('ru-RU'),
+    isLocaleLoaded('zh-TW'),
     false,
     'embed locale switch must not fetch the full main app locale bundle',
   )
   // Shared markdown/mermaid/tool/error utilities resolve natively on /embed/ from slim embed bundles.
   assert.notEqual(i18n.global.t('mermaid.diagram'), 'mermaid.diagram')
   assert.notEqual(i18n.global.t('tools.searchKnowledge'), 'tools.searchKnowledge')
-  assert.equal(i18n.global.t('embedPublish.copyCode'), 'Копировать код')
-
-  await embedMod.applyEmbedLocale('ko-KR')
-  assert.equal(i18n.global.t('embedPublish.copyCode'), '코드 복사')
-
-  // If the full main locale is explicitly loaded later, merging still succeeds cleanly.
-  await setI18nLanguage('ru-RU')
-  assert.equal(isLocaleLoaded('ru-RU'), true)
   assert.equal(
     i18n.global.t('embedPublish.copyCode'),
-    (LOCALE_BUNDLES['ru-RU'].embedPublish as Record<string, string>).copyCode,
+    (LOCALE_BUNDLES['zh-TW'].embedPublish as Record<string, string>).copyCode,
+  )
+
+  await embedMod.applyEmbedLocale('en-US')
+  assert.equal(
+    i18n.global.t('embedPublish.copyCode'),
+    (LOCALE_BUNDLES['en-US'].embedPublish as Record<string, string>).copyCode,
+  )
+
+  // If the full main locale is explicitly loaded later, merging still succeeds cleanly.
+  await setI18nLanguage('zh-TW')
+  assert.equal(isLocaleLoaded('zh-TW'), true)
+  assert.equal(
+    i18n.global.t('embedPublish.copyCode'),
+    (LOCALE_BUNDLES['zh-TW'].embedPublish as Record<string, string>).copyCode,
   )
 
   await setI18nLanguage('zh-CN')
 })
 
-test('normalizeMainLocale resolves BCP-47 tags and Traditional Chinese variants', () => {
+test('normalizeMainLocale resolves BCP-47 tags and falls back removed locales to zh-CN', () => {
   assert.equal(normalizeMainLocale('zh-CN'), 'zh-CN')
   assert.equal(normalizeMainLocale('zh'), 'zh-CN')
   assert.equal(normalizeMainLocale('zh-TW'), 'zh-TW')
   assert.equal(normalizeMainLocale('zh-HK'), 'zh-TW')
   assert.equal(normalizeMainLocale('zh-Hant-TW'), 'zh-TW')
   assert.equal(normalizeMainLocale('en-GB'), 'en-US')
-  assert.equal(normalizeMainLocale('ja'), 'ja-JP')
-  assert.equal(normalizeMainLocale('ko'), 'ko-KR')
-  assert.equal(normalizeMainLocale('ru'), 'ru-RU')
+  assert.equal(normalizeMainLocale('ja-JP'), 'zh-CN')
+  assert.equal(normalizeMainLocale('ja'), 'zh-CN')
+  assert.equal(normalizeMainLocale('ko-KR'), 'zh-CN')
+  assert.equal(normalizeMainLocale('ko'), 'zh-CN')
+  assert.equal(normalizeMainLocale('ru-RU'), 'zh-CN')
+  assert.equal(normalizeMainLocale('ru'), 'zh-CN')
   assert.equal(normalizeMainLocale('unknown-tag'), 'zh-CN')
   assert.equal(normalizeMainLocale(''), 'zh-CN')
 })
@@ -168,7 +176,7 @@ test('domain-split locale layout has disjoint namespaces and round-trips lossles
 })
 
 test('a slower switch cannot restore an older locale', async () => {
-  const first = setI18nLanguage('ja-JP')
+  const first = setI18nLanguage('zh-TW')
   const last = setI18nLanguage('en-US')
   await Promise.all([first, last])
   assert.equal(i18n.global.locale.value, 'en-US')

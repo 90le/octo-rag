@@ -253,7 +253,7 @@ test('preserves strict FIFO ordering across multiple openWithQuery calls and mer
   })
 
   h.WeKnora.setLocale('en-US')
-  h.WeKnora.setLocale('ja-JP')
+  h.WeKnora.setLocale('zh-TW')
   h.WeKnora.setContext({ step: 1 })
   h.WeKnora.setContext({ plan: 'pro' })
   h.WeKnora.openWithQuery('First question')
@@ -267,7 +267,7 @@ test('preserves strict FIFO ordering across multiple openWithQuery calls and mer
   assert.deepEqual(
     h.posted.slice(1).map((m) => [m.data.type, m.data.payload]),
     [
-      ['set_locale', { locale: 'ja-JP' }],
+      ['set_locale', { locale: 'zh-TW' }],
       ['set_context', { step: 1, plan: 'pro' }],
       ['open_with_query', { query: 'First question' }],
       ['set_context', { step: 2 }],
@@ -402,7 +402,7 @@ test('closing the widget before ready cancels pending openWithQuery while retain
     baseUrl: 'https://embed.example',
   })
 
-  h.WeKnora.setLocale('ko-KR')
+  h.WeKnora.setLocale('zh-TW')
   h.WeKnora.setContext({ page: '/docs' })
   h.WeKnora.openWithQuery('Cancelled question')
   h.WeKnora.close()
@@ -417,7 +417,7 @@ test('closing the widget before ready cancels pending openWithQuery while retain
     .filter((m) => m.data.type !== 'provide_token')
     .map((m) => [m.data.type, m.data.payload])
   assert.deepEqual(sent, [
-    ['set_locale', { locale: 'ko-KR' }],
+    ['set_locale', { locale: 'zh-TW' }],
     ['set_context', { page: '/docs' }],
   ])
 

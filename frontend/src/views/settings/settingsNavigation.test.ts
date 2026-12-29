@@ -159,7 +159,7 @@ test('assistant follows the displayed system panel, including modal tab changes'
   }
 })
 
-test('all six locales cover every settings entry and three distinct starter questions', () => {
+test('all three locales cover every settings entry and three distinct starter questions', () => {
   const sidebar = script.slice(script.indexOf('const all: NavItem[]'), script.indexOf('const navGroups'))
   const sections = Array.from(sidebar.matchAll(/\{ key: '([^']+)'/g), match => match[1]!)
   assert.ok(sections.includes('members'))

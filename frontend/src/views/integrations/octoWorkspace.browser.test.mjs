@@ -38,11 +38,8 @@ const modules = {
     import zh from '/src/i18n/locales/zh-CN.ts'
     import tw from '/src/i18n/locales/zh-TW.ts'
     import en from '/src/i18n/locales/en-US.ts'
-    import ja from '/src/i18n/locales/ja-JP.ts'
-    import ko from '/src/i18n/locales/ko-KR.ts'
-    import ru from '/src/i18n/locales/ru-RU.ts'
     export default createI18n({ legacy: false, locale: 'zh-CN', messages: {
-      'zh-CN': zh, 'zh-TW': tw, 'en-US': en, 'ja-JP': ja, 'ko-KR': ko, 'ru-RU': ru,
+      'zh-CN': zh, 'zh-TW': tw, 'en-US': en,
     } })
     export const calls = []
     export const auth = reactive({
@@ -344,8 +341,7 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     await products.getByText('共享目标', { exact: true }).waitFor()
     await page.setViewportSize({ width: 390, height: 820 })
     for (const [language, heading] of [
-      ['en-US', 'External bots for this area'], ['zh-TW', '本區域可用的外部 Bot'], ['ja-JP', 'このエリアの外部 Bot'],
-      ['ko-KR', '이 영역의 외부 Bot'], ['ru-RU', 'Внешние боты для этой области'], ['zh-CN', '本区域可用外部 Bot'],
+      ['en-US', 'External bots for this area'], ['zh-TW', '本區域可用的外部 Bot'], ['zh-CN', '本区域可用外部 Bot'],
     ]) {
       await page.evaluate(name => { window.workspaceFixture.i18n.locale.value = name }, language)
       await products.getByText(heading, { exact: true }).waitFor()
@@ -377,7 +373,7 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     await next.click()
     await page.getByText(/2 \/ 3 · 什么问题/).waitFor()
     await page.setViewportSize({ width: 375, height: 812 })
-    for (const language of ['en-US', 'zh-TW', 'ja-JP', 'ko-KR', 'ru-RU', 'zh-CN']) {
+    for (const language of ['en-US', 'zh-TW', 'zh-CN']) {
       await page.evaluate(name => { window.workspaceFixture.i18n.locale.value = name }, language)
       await page.waitForFunction(() => document.querySelector('.relay')?.clientWidth < 375)
       assert.doesNotMatch(await relay.innerText(), /octoWorkspace\.|agentEditor\./)
@@ -647,7 +643,7 @@ test('workspace bookmarks, clicks and refreshes mount one outlet and preserve te
     })
     await capture('simulation')
     await page.setViewportSize({ width: 375, height: 812 })
-    for (const language of ['en-US', 'zh-TW', 'ja-JP', 'ko-KR', 'ru-RU', 'zh-CN']) {
+    for (const language of ['en-US', 'zh-TW', 'zh-CN']) {
       await page.evaluate(name => { window.workspaceFixture.i18n.locale.value = name }, language)
       assert.doesNotMatch(await simulation.innerText(), /octoWorkspace\./)
       assert.equal(await simulation.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true, language)
