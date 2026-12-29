@@ -224,8 +224,8 @@ func (b *ForkBootstrapper) snapshotStillShared(ctx context.Context, sessionID, s
 
 // A freshly reset snapshot may contain the parent's marker or none at all.
 // Only the child session's recorded bootstrap can authorize adoption.
-func forkScopeMarker(sessionID, snapshotID, sha string) string {
-	return "fork:" + workspaceDigest([]byte("octo-fork-scope-v1:"+sessionID+":"+snapshotID+":"+sha))
+func forkScopeMarkerForAgent(sessionID, snapshotID, sha, sourceAgentID string) string {
+	return "fork:" + workspaceDigest([]byte("octo-fork-scope-v2:"+sessionID+":"+snapshotID+":"+sha+":"+sourceAgentID))
 }
 
 const forkMarkerFailureExit = 73
@@ -236,7 +236,7 @@ var errForkMarkerWrite = errors.New("fork bootstrap: workspace marker write fail
 // provider still holds the new handle exclusively. Only a digest enters the
 // script. Rename a fresh file instead of writing through an inherited link.
 func forkMarkerScript(sessionID string, pending *types.ForkBootstrap) string {
-	marker := forkScopeMarker(sessionID, pending.SnapshotID, pending.CommitSHA)
+	marker := forkScopeMarkerForAgent(sessionID, pending.SnapshotID, pending.CommitSHA, pending.SourceAgentID)
 	return fmt.Sprintf(`
 test ! -L "$WORK_TREE" || exit %[2]d
 marker_tmp=$(mktemp "$WORK_TREE/.octo-restore-XXXXXXXX") || exit %[2]d

@@ -616,7 +616,9 @@ func (w *webWorkspaceTools) isTrustedForkMarker(ctx context.Context, raw string)
 		return false
 	}
 	fork := session.ForkBootstrap
-	return session.ParentSessionID != "" && fork != nil && fork.SnapshotID != "" && fork.CommitSHA != "" && raw == forkScopeMarker(w.sid, fork.SnapshotID, fork.CommitSHA)
+	return session.ParentSessionID != "" && fork != nil && fork.SnapshotID != "" && fork.CommitSHA != "" &&
+		fork.SourceAgentID != "" && fork.SourceAgentID == w.ws.scope.AgentID &&
+		raw == forkScopeMarkerForAgent(w.sid, fork.SnapshotID, fork.CommitSHA, fork.SourceAgentID)
 }
 
 // scopeMarker returns the original bytes for a conditional adoption. A
@@ -893,7 +895,30 @@ finally:
   except FileNotFoundError: pass`
 )
 
-func (w *webWorkspaceTools) restoreFile(ctx context.Context, writer sandbox.AtomicSessionFileWriter, file string, v SessionWorkspaceReadResult, expected string, oldSize int64) error {
+// The merge helper normally removes its own parts. It may never start
+// after a partial upload or a cancelled exec. Only use server-generated names.
+const webRestoreCleanupProgram = `import os,sys
+token,count=sys.argv[1],int(sys.argv[2])
+if not token.startswith(".octo-restore-") or "/" in token or not 1<=count<=4: sys.exit(1)
+root=os.open("/workspace",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+for item in [token+str(i) for i in range(count)]+[token+"final"]:
+ try: os.unlink(item,dir_fd=root)
+ except FileNotFoundError: pass`
+
+func (w *webWorkspaceTools) cleanupRestore(ctx context.Context, token string, count int) {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	cmd := fmt.Sprintf(`for p in /usr/local/bin/python3 /usr/bin/python3; do
+ [ -x "$p" ] && exec "$p" -I -B -S -c '%s' %s %d
+done
+exit 127`, webRestoreCleanupProgram, token, count)
+	result, err := w.shell.ExecShellCommand(cleanup, w.sid, cmd, sandbox.SessionWorkspaceRoot, 5*time.Second, nil)
+	if err != nil || result == nil || result.ExitCode != 0 || result.Killed || result.Error != "" {
+		logger.Warnf(cleanup, "[workspace] failed to clean up restore chunks")
+	}
+}
+
+func (w *webWorkspaceTools) restoreFile(ctx context.Context, writer sandbox.AtomicSessionFileWriter, file string, v SessionWorkspaceReadResult, expected string, oldSize int64) (restoreErr error) {
 	const chunk = 8 << 20
 	if len(v.Data) <= chunk && oldSize <= chunk {
 		return writer.WriteSessionWorkspaceFileIfMatch(ctx, w.sid, file, v.Data, expected)
@@ -903,12 +928,18 @@ func (w *webWorkspaceTools) restoreFile(ctx context.Context, writer sandbox.Atom
 	}
 	token := webRestorePrefix + uuid.NewString() + "-"
 	count := 0
+	defer func() {
+		if restoreErr != nil && count > 0 {
+			w.cleanupRestore(ctx, token, count)
+		}
+	}()
 	for start := 0; start < len(v.Data); start += chunk {
 		part := fmt.Sprintf("%s/%s%d", sandbox.SessionWorkspaceRoot, token, count)
+		// A failed RPC may have written this chunk before the reply was lost.
+		count++
 		if err := writer.WriteSessionWorkspaceFileIfMatch(ctx, w.sid, part, v.Data[start:min(start+chunk, len(v.Data))], ""); err != nil {
 			return err
 		}
-		count++
 	}
 	name := base64.StdEncoding.EncodeToString([]byte(strings.TrimPrefix(file, sandbox.SessionWorkspaceRoot+"/")))
 	if expected == "" {
@@ -925,7 +956,7 @@ exit 127`, webRestoreProgram, name, token, count, v.SHA256, expected)
 	if res != nil && res.ExitCode == 6 {
 		return sandbox.ErrSandboxFileConflict
 	}
-	if res == nil || res.ExitCode != 0 {
+	if res == nil || res.ExitCode != 0 || res.Killed || res.Error != "" {
 		return ErrWorkspaceUnavailable
 	}
 	return nil
@@ -1084,6 +1115,13 @@ func (w *webWorkspaceTools) syncBack(ctx context.Context, l *webLiveSession, lea
 	if err != nil {
 		return err
 	}
+	// A plain copy creates no delta. Retire its alias now, before a
+	// subsequent direct edit advances the baseline past these bytes.
+	for rel, digest := range aliases {
+		if base, ok := projectFile(l.base, rel); ok && digest == base.SHA256 {
+			w.retireAlias(ctx, l, rel, digest)
+		}
+	}
 	// A sibling direct edit could otherwise become a false new baseline for
 	// bytes still visible in a second PTY. Never advance across that revision.
 	if len(edits) == 0 {
@@ -1121,14 +1159,10 @@ func (w *webWorkspaceTools) syncBack(ctx context.Context, l *webLiveSession, lea
 				return err
 			}
 		}
-		priorBase := l.base
 		l.base = saved
 		for _, edit := range edits {
-			if alias, ok := aliases[edit.Path]; ok {
-				prior, exists := projectFile(priorBase, edit.Path)
-				if alias == edit.SHA256 || (exists && alias == prior.SHA256) {
-					w.retireAlias(ctx, l, edit.Path, alias)
-				}
+			if alias, ok := aliases[edit.Path]; ok && alias == edit.SHA256 {
+				w.retireAlias(ctx, l, edit.Path, alias)
 			}
 			if l.lookup != nil {
 				l.lookup[edit.Path] = edit.SHA256
@@ -1471,11 +1505,25 @@ func (w *webWorkspaceTools) finishLocked(ctx context.Context, l *webLiveSession,
 		if err != nil {
 			denied = fmt.Errorf("workspace: check active shell: %w", err)
 		} else {
+			syncing := false
 			for _, item := range items {
-				if item.ID != lease.id && item.Kind == interfaces.ActivityKindSandboxWorkspaceSync {
-					l.active--
-					return lease.release(cleanup)
+				if item.ID == lease.id {
+					continue
 				}
+				switch item.Kind {
+				case interfaces.ActivityKindSandboxWorkspaceSync:
+					syncing = true
+				case interfaces.ActivityKindSandboxTerminalRecovery:
+					// Only a PTY opened to resolve this recovery may save it.
+					if item.ID != l.recoveryID {
+						l.active--
+						return errors.Join(ErrWorkspaceConflict, lease.release(cleanup))
+					}
+				}
+			}
+			if syncing {
+				l.active--
+				return lease.release(cleanup)
 			}
 		}
 	}
@@ -1549,17 +1597,18 @@ func (w *webWorkspaceTools) finishHolderLocked(ctx context.Context, l *webLiveSe
 			logger.Warnf(ctx, "[workspace] changes not saved; retaining sandbox for recovery: %v", syncErr)
 		}
 	}
-	// Ownership controls reclamation only. A chat-created tree needs the
-	// same recovery protection on storage failures and uncertain authority.
-	cleanJob := denied == errBackgroundInterrupted && l.active == 0 && !l.unsaved && !l.aborted && !l.tainted && w.unchangedAfterJob(ctx, l)
+	// Verify interrupted commands even after their request has been cancelled.
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	interrupted := denied == errBackgroundInterrupted || denied == errProviderInterrupted ||
+		errors.Is(denied, context.Canceled) || errors.Is(denied, context.DeadlineExceeded)
+	cleanJob := interrupted && l.active == 0 && !l.unsaved && !l.aborted && !l.tainted && w.unchangedAfterJob(cleanup, l)
 	l.unsaved = !l.tainted && !cleanJob && (syncErr != nil || denied != nil)
 	if l.active == 0 {
 		defer func() { l.aborted = false }()
 	}
 	// Hand off the lease without a gap. Registry cleanup must outlive
 	// cancellation of a tool or the closing request.
-	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
 	var recoveryErr error
 	if l.unsaved {
 		recoveryErr = w.protectRecovery(cleanup, l)

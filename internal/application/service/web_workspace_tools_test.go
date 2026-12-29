@@ -1200,3 +1200,129 @@ func TestWebWorkspaceAliasEditWhileTerminalOpen(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "v2", string(got))
 }
+
+func TestWebWorkspaceBaselineAliasDoesNotRollBack(t *testing.T) {
+	ctx, _, m, w := webToolsFixture(t)
+	const file = "/workspace/a.md"
+	const alias = "/workspace/project/a.md"
+	require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("v1")))
+	w.shell = workspaceShellFunc(func(_ context.Context, cmd string) (*sandbox.ExecuteResult, error) {
+		switch cmd {
+		case "copy":
+			m.files[alias] = m.files[file]
+		case "true":
+		default:
+			require.Contains(t, cmd, webUnlinkAliasProgram)
+			return &sandbox.ExecuteResult{ExitCode: 1}, nil
+		}
+		return &sandbox.ExecuteResult{}, nil
+	})
+	_, err := w.ExecShellCommand(ctx, webSID, "copy", "", time.Minute, nil)
+	require.NoError(t, err)
+	require.Equal(t, "v1", m.files[alias])
+	require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("v2")))
+	_, err = w.ExecShellCommand(ctx, webSID, "true", "", time.Minute, nil)
+	require.NoError(t, err)
+	got, err := w.ReadSessionFile(ctx, webSID, file)
+	require.NoError(t, err)
+	require.Equal(t, "v2", string(got))
+	versions, err := w.ListWorkspaceVersions(ctx, webSID, file, 10)
+	require.NoError(t, err)
+	require.Len(t, versions, 2)
+}
+
+func TestWebWorkspaceCleanInterruption(t *testing.T) {
+	for _, mode := range []string{"cancelled", "killed", "uncertain"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, _, m, w := webToolsFixture(t)
+			w.activity = background.NewMemoryActivityRegistry(nil)
+			require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, "/workspace/a.md", []byte("base")))
+			call, cancel := context.WithCancel(ctx)
+			defer cancel()
+			w.shell = workspaceShellFunc(func(_ context.Context, cmd string) (*sandbox.ExecuteResult, error) {
+				if cmd == "true" {
+					return &sandbox.ExecuteResult{}, nil
+				}
+				if mode == "cancelled" {
+					cancel()
+					return nil, context.Canceled
+				}
+				if mode == "uncertain" {
+					m.probeErr = context.DeadlineExceeded
+				}
+				return &sandbox.ExecuteResult{Killed: true, ExitCode: 137}, nil
+			})
+			_, err := w.ExecShellCommand(call, webSID, "sleep", "", time.Minute, nil)
+			if mode == "cancelled" {
+				require.ErrorIs(t, err, context.Canceled)
+			} else {
+				require.NoError(t, err)
+			}
+			l := lockWebSession(webSID)
+			pending := l.unsaved
+			l.release(webSID)
+			items, err := w.activity.List(ctx, w.sessionRef())
+			require.NoError(t, err)
+			if mode == "uncertain" {
+				require.True(t, pending)
+				require.Len(t, items, 1)
+				require.Equal(t, interfaces.ActivityKindSandboxTerminalRecovery, items[0].Kind)
+				return
+			}
+			require.False(t, pending)
+			require.Empty(t, items)
+			_, err = w.ExecShellCommand(ctx, webSID, "true", "", time.Minute, nil)
+			require.NoError(t, err)
+		})
+	}
+}
+
+type failingChunkWriter struct {
+	paths  []string
+	cancel context.CancelFunc
+}
+
+func (x *failingChunkWriter) WriteSessionWorkspaceFileIfMatch(_ context.Context, _, name string, _ []byte, _ string) error {
+	x.paths = append(x.paths, name)
+	if len(x.paths) == 2 && x.cancel != nil {
+		x.cancel()
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+func TestWebWorkspaceRestoreChunkCleanup(t *testing.T) {
+	for _, mode := range []string{"upload", "merge"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, _, _, w := webToolsFixture(t)
+			call, cancel := context.WithCancel(ctx)
+			defer cancel()
+			writer := &failingChunkWriter{}
+			if mode == "upload" {
+				writer.cancel = cancel
+			}
+			var cleanup string
+			w.shell = workspaceShellFunc(func(run context.Context, cmd string) (*sandbox.ExecuteResult, error) {
+				if strings.Contains(cmd, webRestoreProgram) {
+					cancel()
+					return nil, context.DeadlineExceeded
+				}
+				require.NoError(t, run.Err())
+				deadline, ok := run.Deadline()
+				require.True(t, ok)
+				require.LessOrEqual(t, time.Until(deadline), 5*time.Second)
+				cleanup = cmd
+				return &sandbox.ExecuteResult{}, nil
+			})
+			err := w.restoreFile(call, writer, "/workspace/large.bin", SessionWorkspaceReadResult{Data: make([]byte, 9<<20)}, "", 0)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			require.Len(t, writer.paths, 2)
+			token := strings.TrimSuffix(strings.TrimPrefix(writer.paths[0], "/workspace/"), "0")
+			require.True(t, strings.HasPrefix(token, webRestorePrefix))
+			require.Contains(t, cleanup, token+" 2")
+			require.Contains(t, cleanup, "os.O_NOFOLLOW")
+			require.Contains(t, cleanup, "dir_fd=root")
+			require.NotContains(t, cleanup, "large.bin")
+		})
+	}
+}

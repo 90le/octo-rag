@@ -723,6 +723,7 @@ func (s *SessionForkService) prepareBootstrap(
 		SnapshotID:      snapshotID,
 		CommitSHA:       checkpoint.CommitSHA,
 		SourceSandboxID: checkpoint.SandboxID,
+		SourceAgentID:   forkSourceAgent(source, checkpoint),
 		CreatedAt:       time.Now().UTC(),
 	}, "", true, nil
 }
@@ -785,6 +786,21 @@ func (s *SessionForkService) boundSandboxID(ctx context.Context, sessionID strin
 	return s.sandbox.BoundSandboxID(ctx, sessionID)
 }
 
+// The checkpoint identifies the tree at the fork point. A later selection
+// in the input bar must not change the owner of an unopened snapshot.
+func forkSourceAgent(source *types.Session, checkpoint *types.SandboxCheckpoint) string {
+	if checkpoint.WorkspaceAgentID != "" {
+		return checkpoint.WorkspaceAgentID
+	}
+	if inherited := source.ForkBootstrap; inherited != nil && !inherited.Consumed() && inherited.SourceAgentID != "" {
+		return inherited.SourceAgentID
+	}
+	if last := source.LastRequestState; last != nil && last.AgentEnabled {
+		return last.AgentID
+	}
+	return ""
+}
+
 // inheritUnconsumedForkSnapshot reuses a parent branch's unused snapshot when
 // that branch has never provisioned a sandbox. Treating "no binding" as
 // SANDBOX_GONE would drop state that still exists on the provider.
@@ -810,6 +826,7 @@ func inheritUnconsumedForkSnapshot(source *types.Session, checkpoint *types.Sand
 		SnapshotID:      snapshotID,
 		CommitSHA:       sha,
 		SourceSandboxID: sourceSandbox,
+		SourceAgentID:   forkSourceAgent(source, checkpoint),
 		CreatedAt:       time.Now().UTC(),
 	}
 }

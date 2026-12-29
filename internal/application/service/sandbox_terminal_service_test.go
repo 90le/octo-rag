@@ -609,10 +609,13 @@ func TestSandboxTerminalRemoteTurnDoesNotHydrate(t *testing.T) {
 }
 
 func TestSandboxTerminalForkAdoption(t *testing.T) {
-	for _, mode := range []string{"terminal", "shell", "spoof", "mismatch"} {
+	for _, mode := range []string{"terminal", "shell", "spoof", "mismatch", "agent-switch", "no-agent"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, s, m, w := webToolsFixture(t)
 			fork := pendingForkBootstrap(rewindSHA1)
+			if mode != "no-agent" {
+				fork.SourceAgentID = w.ws.scope.AgentID
+			}
 			now := time.Now().UTC()
 			fork.ConsumedAt = &now
 			if mode != "spoof" {
@@ -620,9 +623,9 @@ func TestSandboxTerminalForkAdoption(t *testing.T) {
 			}
 			const marker = "/workspace/.octo-workspace-scope"
 			const file = "/workspace/notes.md"
-			original := forkScopeMarker(webSID, fork.SnapshotID, fork.CommitSHA)
+			original := forkScopeMarkerForAgent(webSID, fork.SnapshotID, fork.CommitSHA, fork.SourceAgentID)
 			if mode == "mismatch" {
-				original = forkScopeMarker("other", fork.SnapshotID, fork.CommitSHA)
+				original = forkScopeMarkerForAgent("other", fork.SnapshotID, fork.CommitSHA, fork.SourceAgentID)
 			}
 			m.running = true
 			m.files[file], m.files[marker] = "inherited", original
@@ -633,12 +636,27 @@ func TestSandboxTerminalForkAdoption(t *testing.T) {
 			registry := background.NewMemoryActivityRegistry(nil)
 			w.activity = registry
 			svc := NewSandboxTerminalService(s.sandboxPinner, m, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil, registry)
+			if mode == "agent-switch" {
+				other := &types.CustomAgent{ID: "agent-b", TenantID: 7, Name: "other", Config: types.CustomAgentConfig{AgentMode: "smart-reasoning", SandboxConfigID: "cfg"}}
+				require.NoError(t, s.db.Create(other).Error)
+				turn := withWebWorkspaceTurn(ctx, webTurnIdentity{SessionID: webSID, AgentID: other.ID, Pin: SandboxPin{ConfigID: "cfg", TenantID: 7}})
+				switched := svc.workspace.tools(turn, webSID, m)
+				require.NotNil(t, switched.ws)
+				require.False(t, switched.isTrustedForkMarker(turn, original))
+				_, err := svc.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{}, other.ID)
+				require.ErrorIs(t, err, ErrWorkspaceConflict)
+				head, err := switched.ws.manifest(turn, switched.ws.scope, "")
+				require.NoError(t, err)
+				require.Nil(t, head)
+				require.Equal(t, original, m.files[marker])
+				require.Zero(t, m.stops+m.markers)
+			}
 			if mode == "shell" {
 				_, err := w.ExecShellCommand(ctx, webSID, "inspect", "", time.Minute, nil)
 				require.NoError(t, err)
 			} else {
 				term, err := svc.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{})
-				if mode == "spoof" || mode == "mismatch" {
+				if mode == "spoof" || mode == "mismatch" || mode == "no-agent" {
 					require.ErrorIs(t, err, ErrWorkspaceConflict)
 					require.Equal(t, original, m.files[marker])
 					require.Zero(t, m.stops+m.markers)
@@ -988,4 +1006,73 @@ func TestSandboxTerminalRecoveryRenewal(t *testing.T) {
 	require.False(t, l.unsaved)
 	require.Empty(t, l.recoveryID)
 	require.Nil(t, l.recoveryLease)
+}
+
+func TestSandboxTerminalForeignRecoveryPreventsPublication(t *testing.T) {
+	ctx, s, m, w := webToolsFixture(t)
+	registry := background.NewMemoryActivityRegistry(nil)
+	w.activity = registry
+	remote := &webLiveSession{}
+	require.NoError(t, w.beginLocked(ctx, remote))
+	svc := NewSandboxTerminalService(s.sandboxPinner, m, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil, registry)
+	term, err := svc.OpenSessionTerminal(ctx, webSID, sandbox.RemoteTerminalOptions{})
+	require.NoError(t, err)
+	m.files["/workspace/partial.txt"] = "unfinished"
+	require.ErrorIs(t, w.finishSyncLocked(ctx, remote, context.Canceled), context.Canceled)
+	defer func() { require.NoError(t, w.clearRecovery(ctx, remote)) }()
+	require.True(t, remote.unsaved)
+	require.NoError(t, term.Session.Close())
+	require.ErrorIs(t, term.OnClose(ctx), ErrWorkspaceConflict)
+	head, err := w.ws.manifest(ctx, w.ws.scope, "")
+	require.NoError(t, err)
+	require.Nil(t, head)
+	items, err := registry.List(ctx, w.sessionRef())
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Equal(t, remote.recoveryID, items[0].ID)
+	require.Equal(t, interfaces.ActivityKindSandboxTerminalRecovery, items[0].Kind)
+	require.Zero(t, m.stops)
+}
+
+type resumedTerminalManager struct {
+	*webTestManager
+	binding, after string
+}
+
+func (m *resumedTerminalManager) BoundSandboxID(context.Context, string) (string, bool) {
+	return m.binding, m.binding != ""
+}
+
+func (m *resumedTerminalManager) ExecShellCommand(ctx context.Context, sid, cmd, dir string, limit time.Duration, env map[string]string) (*sandbox.ExecuteResult, error) {
+	m.binding = m.after
+	m.probeErr = nil
+	return m.webTestManager.ExecShellCommand(ctx, sid, cmd, dir, limit, env)
+}
+
+func TestSandboxTerminalReplacedStoppedBinding(t *testing.T) {
+	for _, tc := range []struct {
+		before, after string
+		status        error
+		stops         int
+	}{
+		{"sbx-stale", "sbx-fresh", sandbox.ErrSandboxStopped, 1},
+		{"sbx-same", "sbx-same", sandbox.ErrSandboxPaused, 0},
+	} {
+		t.Run(tc.before, func(t *testing.T) {
+			ctx, s, m, _ := webToolsFixture(t)
+			m.probeErr = tc.status
+			manager := &resumedTerminalManager{m, tc.before, tc.after}
+			svc := NewSandboxTerminalService(s.sandboxPinner, terminalPrepResolver{manager}, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil)
+			term, err := svc.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{})
+			require.NoError(t, err)
+			l := lockWebSession(webSID)
+			binding, owned := l.binding, l.owned
+			l.release(webSID)
+			require.NoError(t, term.Session.Close())
+			require.NoError(t, term.OnClose(ctx))
+			require.Equal(t, tc.after, binding)
+			require.Equal(t, tc.stops, m.stops)
+			require.Equal(t, tc.stops == 1, owned)
+		})
+	}
 }

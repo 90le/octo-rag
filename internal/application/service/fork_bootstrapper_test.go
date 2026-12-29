@@ -464,15 +464,28 @@ func (c *recordingRemoteClient) Stat(
 
 var _ sandbox.RemoteSandboxClient = (*recordingRemoteClient)(nil)
 
+// The existing three-argument fork fixture uses the "agent" checkpoint
+// from TestSessionForkPersistentWorkspace. Runtime callers supply the ID.
+func forkScopeMarker(sessionID, snapshotID, sha string, sourceAgentID ...string) string {
+	if len(sourceAgentID) == 0 {
+		return forkScopeMarkerForAgent(sessionID, snapshotID, sha, "agent")
+	}
+	return forkScopeMarkerForAgent(sessionID, snapshotID, sha, sourceAgentID[0])
+}
+
 func TestForkBootstrapperWritesMarkerOnOriginalHandle(t *testing.T) {
 	session := pendingForkSession()
+	session.ForkBootstrap.SourceAgentID = "agent-a"
 	sessions := newFakeSessionStore(session)
 	client := &recordingRemoteClient{}
 	boot := NewForkBootstrapper(sessions, newFakeMessageStore(nil), nil, nil).WithClient(client)
 	require.NoError(t, boot.AfterCreate(t.Context(), forkKey(), fakeHandle{id: "child"}))
 	require.Len(t, client.execs, 1)
 	cmd := client.execs[0].Command
-	expected := forkScopeMarker(session.ID, "snap-1", forkTestCommitSHA())
+	expected := forkScopeMarker(session.ID, "snap-1", forkTestCommitSHA(), session.ForkBootstrap.SourceAgentID)
+	require.Equal(t, "fork:"+workspaceDigest([]byte("octo-fork-scope-v2:"+session.ID+":snap-1:"+forkTestCommitSHA()+":agent-a")), expected)
+	require.NotEqual(t, expected, forkScopeMarkerForAgent(session.ID, "snap-1", forkTestCommitSHA(), "agent-b"))
+	require.Equal(t, "agent-a", sessions.updatedBootstrap.SourceAgentID)
 	require.Contains(t, cmd, expected)
 	require.Less(t, strings.Index(cmd, "reset --hard"), strings.Index(cmd, expected))
 	require.True(t, sessions.updatedBootstrap.Consumed())
@@ -504,4 +517,30 @@ func TestForkBootstrapperMarkerFailureKeepsSnapshot(t *testing.T) {
 	require.False(t, sessions.bootstrapCleared)
 	require.False(t, sessions.source.ForkBootstrap.Consumed())
 	require.Empty(t, snapshots.deleted)
+}
+
+func TestForkBootstrapperSourceAgent(t *testing.T) {
+	source := pendingForkSession()
+	source.LastRequestState = &types.SessionLastRequestState{AgentEnabled: true, AgentID: "later"}
+	source.ForkBootstrap.SourceAgentID = "inherited"
+	cp := &types.SandboxCheckpoint{CommitSHA: forkTestCommitSHA(), SandboxID: "sbx-1"}
+	inherited := inheritUnconsumedForkSnapshot(source, cp)
+	require.NotNil(t, inherited)
+	require.Equal(t, "inherited", inherited.SourceAgentID)
+	source.ForkBootstrap = nil
+	port := &fakeForkSandboxPort{bound: true, boundID: cp.SandboxID, snapshotID: "snapshot"}
+	svc := NewSessionForkService(newFakeSessionStore(source), newFakeMessageStore(nil), port)
+	for _, agent := range []string{"", "original"} {
+		cp.WorkspaceAgentID = agent
+		pending, reason, created, err := svc.prepareBootstrap(t.Context(), source, []*types.Message{{Role: "assistant", SandboxCheckpoint: cp}})
+		require.NoError(t, err)
+		require.Empty(t, reason)
+		require.True(t, created)
+		require.NotNil(t, pending)
+		if agent == "" {
+			require.Equal(t, "later", pending.SourceAgentID)
+		} else {
+			require.Equal(t, agent, pending.SourceAgentID)
+		}
+	}
 }

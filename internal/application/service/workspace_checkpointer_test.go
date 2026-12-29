@@ -231,10 +231,15 @@ func TestWorkspaceCheckpointerExcludesScopeEvenIfPreviouslyTracked(t *testing.T)
 		require.NoError(t, err, string(out))
 		return string(out)
 	}
-	run(strings.Replace(script, "git_ws add -A -- . ':!.octo-workspace-scope'", "git_ws add -A", 1))
+	require.Contains(t, script, "':!.octo-restore-*'")
+	chunk := webRestorePrefix + "part-0"
+	require.NoError(t, os.WriteFile(filepath.Join(root, chunk), []byte("partial"), 0o600))
+	run(strings.Replace(script, "git_ws add -A -- . ':!.octo-workspace-scope' ':!.octo-restore-*'", "git_ws add -A", 1))
 	out := run(script + "\ngit_ws ls-tree --name-only HEAD\n")
 	require.Contains(t, out, "notes.md")
 	require.NotContains(t, out, webScopeFile)
+	require.NotContains(t, out, chunk)
+	require.FileExists(t, filepath.Join(root, chunk))
 	require.FileExists(t, filepath.Join(root, webScopeFile))
 }
 

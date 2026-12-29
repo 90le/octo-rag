@@ -387,13 +387,23 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 			if !errors.Is(running, sandbox.ErrNoLiveSessionSandbox) && !errors.Is(running, sandbox.ErrSandboxPaused) {
 				return nil, running
 			}
+			m, _ := w.mgr.(webBinding)
+			var beforeID string
+			var beforeFound bool
+			if m != nil {
+				beforeID, beforeFound = m.BoundSandboxID(ctx, w.sid)
+			}
 			if err := s.provisionOnManager(ctx, w.mgr, w.sid); err != nil {
 				return nil, err
 			}
-			l.owned = l.owned || errors.Is(running, sandbox.ErrNoLiveSessionSandbox)
-			if m, ok := w.mgr.(webBinding); ok {
-				l.binding, _ = m.BoundSandboxID(ctx, w.sid)
+			replaced := false
+			if m != nil {
+				if afterID, found := m.BoundSandboxID(ctx, w.sid); found {
+					replaced = afterID != "" && (!beforeFound || afterID != beforeID)
+					l.binding = afterID
+				}
 			}
+			l.owned = l.owned || errors.Is(running, sandbox.ErrNoLiveSessionSandbox) || replaced
 		}
 	}
 	if bound, ok := w.mgr.(webBinding); ok && l.binding == "" {

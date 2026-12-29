@@ -111,8 +111,8 @@ func checkpointScriptFor(l sandbox.WorkspaceLayout, messageID string) string {
 	return fmt.Sprintf(`set -e
 %s
 %s
-git_ws rm -q --cached --ignore-unmatch -- .octo-workspace-scope
-git_ws add -A -- . ':!.octo-workspace-scope'
+git_ws rm -q --cached --ignore-unmatch -- .octo-workspace-scope '.octo-restore-*'
+git_ws add -A -- . ':!.octo-workspace-scope' ':!.octo-restore-*'
 git_ws commit -q --allow-empty -m 'turn:%s'
 git_ws rev-parse HEAD`, gitWorkspacePreambleFor(l), gitWorkspaceEnsureRepo(), messageID)
 }
