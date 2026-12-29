@@ -41,6 +41,10 @@ func workspaceAllocationKey(w workspaceWrite, index int) string {
 // Register the allocation and its recovery key before opening a physical
 // object. The catalog and journal change together or neither becomes visible.
 func (t *WorkspaceTurn) plan(ctx context.Context, c *WorkspaceCommit, changes []WorkspaceDelta, digest string) (map[string]workspaceStage, error) {
+	return t.planWithDeps(ctx, c, changes, digest, nil)
+}
+
+func (t *WorkspaceTurn) planWithDeps(ctx context.Context, c *WorkspaceCommit, changes []WorkspaceDelta, digest string, deps map[string]*types.WorkspaceSourceDeps) (map[string]workspaceStage, error) {
 	drv, ok := t.store.files.(workspaceDriver)
 	if !ok || !drv.SupportsWorkspaceObjects() {
 		return nil, ErrWorkspaceUnavailable
@@ -81,7 +85,7 @@ func (t *WorkspaceTurn) plan(ctx context.Context, c *WorkspaceCommit, changes []
 			changed[item.FileID] = item
 			f := WorkspaceFile{
 				FileID: item.FileID, Path: item.Path, Kind: item.Kind, SHA256: item.SHA256, Size: item.Size,
-				Sources: slices.Clone(old.Sources), SourceRefs: slices.Clone(old.SourceRefs),
+				SourceDeps: mergeWorkspaceDeps(old.SourceDeps, deps[item.FileID]), Sources: slices.Clone(old.Sources), SourceRefs: slices.Clone(old.SourceRefs),
 			}
 			for _, src := range item.Sources {
 				if !slices.Contains(f.Sources, src) {
@@ -247,6 +251,10 @@ func (t *WorkspaceTurn) growReservation(ctx context.Context, changes []Workspace
 		}
 		extra += item.Size
 	}
+	return t.reserveAdditional(ctx, extra)
+}
+
+func (t *WorkspaceTurn) reserveAdditional(ctx context.Context, extra int64) error {
 	if extra == 0 {
 		return nil
 	}
@@ -281,9 +289,27 @@ func (t *WorkspaceTurn) growReservation(ctx context.Context, changes []Workspace
 	return err
 }
 
+// WorkspaceDeltaWithDeps extends a sealed delta without changing the
+// serialization or signatures of existing WorkspaceTurn callers.
+type WorkspaceDeltaWithDeps struct {
+	WorkspaceDelta
+	SourceDeps *types.WorkspaceSourceDeps `json:"source_deps,omitempty"`
+}
+
+// SaveWithSourceDeps includes normalized, per-file dependencies in the
+// immutable journal digest. The staging plan inherits prior dependencies.
+func (t *WorkspaceTurn) SaveWithSourceDeps(ctx context.Context, edits []WorkspaceDeltaWithDeps) (*WorkspaceManifest, error) {
+	return t.save(ctx, nil, edits)
+}
+
 // Save accepts only declared edits and keeps all omitted files. If the base
 // contains a dependent pinned to a replaced version it must be updated too.
 func (t *WorkspaceTurn) Save(ctx context.Context, changes []WorkspaceDelta) (result *WorkspaceManifest, err error) {
+	return t.save(ctx, changes, nil)
+}
+
+// Keep legacy delta encodings byte-identical when no dependencies are supplied.
+func (t *WorkspaceTurn) save(ctx context.Context, changes []WorkspaceDelta, edits []WorkspaceDeltaWithDeps) (result *WorkspaceManifest, err error) {
 	if !t.busy.CompareAndSwap(false, true) {
 		return nil, ErrWorkspaceConflict
 	}
@@ -293,10 +319,36 @@ func (t *WorkspaceTurn) Save(ctx context.Context, changes []WorkspaceDelta) (res
 			_ = t.Abort(ctx)
 		}
 	}()
+	// Validate both entry points only after acquiring busy and installing
+	// the abort handler. A rejected concurrent caller must not abort the owner.
+	var deps map[string]*types.WorkspaceSourceDeps
+	if edits != nil {
+		if len(edits) > 4096 {
+			return nil, ErrWorkspaceManifest
+		}
+		changes = make([]WorkspaceDelta, len(edits))
+		deps = make(map[string]*types.WorkspaceSourceDeps)
+		for i, edit := range edits {
+			changes[i] = edit.WorkspaceDelta
+			if edit.SourceDeps == nil {
+				continue
+			}
+			if len(edit.SourceDeps.DocIDs)+len(edit.SourceDeps.KBIDs) > 4096 {
+				return nil, ErrWorkspaceManifest
+			}
+			if d := mergeWorkspaceDeps(nil, edit.SourceDeps); d != nil {
+				deps[edit.FileID] = d
+			}
+		}
+	}
 	if len(changes) == 0 || len(changes) > 4096 {
 		return nil, ErrWorkspaceManifest
 	}
-	raw, err := json.Marshal(changes)
+	var payload any = changes
+	if len(deps) > 0 {
+		payload = []any{changes, deps}
+	}
+	raw, err := json.Marshal(payload)
 	if err != nil || len(raw) > 8<<20 {
 		return nil, ErrWorkspaceManifest
 	}
@@ -318,9 +370,32 @@ func (t *WorkspaceTurn) Save(ctx context.Context, changes []WorkspaceDelta) (res
 		}
 	}
 	c := WorkspaceCommit{OperationID: t.request.OperationID, TurnID: t.request.TurnID, Creator: t.scope.Subject, Runtime: t.request.Runtime, BaseRevision: t.request.BaseRevision, ExpectedRevision: t.request.ExpectedRevision}
-	staged, err := t.plan(ctx, &c, changes, digest)
+	staged, err := t.planWithDeps(ctx, &c, changes, digest, deps)
 	if err != nil {
 		return nil, err
+	}
+	// A change in provenance alone creates a billable logical version
+	// even when the catalog object can be reused without another upload.
+	if t.request.ReserveActualBytes && t.base != nil {
+		var extra int64
+		prior := make(map[string]WorkspaceFile, len(t.base.Files))
+		for _, f := range t.base.Files {
+			prior[f.FileID] = f
+		}
+		for _, f := range c.Files {
+			old := prior[f.FileID]
+			if f.Resource == old.Resource && f.VersionID != old.VersionID {
+				extra += f.Size
+			}
+		}
+		if extra != 0 {
+			t.renewMu.Lock()
+			err = t.reserveAdditional(ctx, extra)
+			t.renewMu.Unlock()
+			if err != nil {
+				return nil, err
+			}
+		}
 	}
 	for _, item := range changes {
 		if stage, ok := staged[item.FileID]; ok {

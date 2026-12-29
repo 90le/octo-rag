@@ -957,8 +957,7 @@ func (s *Service) stageIMProjectOutputs(
 		if !grant.AllowShell && !grant.AllowSkills {
 			return
 		}
-		if _, bound := grant.TurnBarrier.ProjectSandboxID(); !bound &&
-			!t.explicitRequest && !st.projectTurnRequested && !st.fileRequest && !st.saveOnly {
+		if _, bound := grant.TurnBarrier.ProjectSandboxID(); !bound {
 			return
 		}
 	}

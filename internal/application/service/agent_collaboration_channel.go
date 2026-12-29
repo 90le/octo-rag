@@ -675,6 +675,10 @@ func CarryIMProjectTurnContext(dst, src context.Context) context.Context {
 			identity.Delivery = false
 			dst = types.WithIMWorkspaceIdentity(dst, identity)
 			dst = context.WithValue(dst, activeIMProjectKey{}, barrier)
+			if d := sessionFiles(src); d != nil && d.owner.grant.TurnBarrier == barrier {
+				dst = context.WithValue(dst, sessionWorkspaceKey{}, d)
+				dst = d.carryOriginalProof(dst, src)
+			}
 		}
 	}
 	return dst

@@ -39,6 +39,9 @@ type IMSandboxTurnBarrier struct {
 	leaseFence       func(context.Context) error
 	projectCommitRan bool
 	projectCommitErr error
+	projectTurn      bool
+	projectHydration bool
+	projectStarted   bool
 	projectStartUsed bool
 	projectStarting  bool
 	active           int
@@ -63,6 +66,53 @@ func (b *IMSandboxTurnBarrier) Begin() (func(string, func(context.Context) error
 // begin until SealAndStop completes.
 func (b *IMSandboxTurnBarrier) BeginProjectWrite() (func(string, func(context.Context) error), func(), error) {
 	return b.begin()
+}
+
+// ClaimProjectTurn gives the main turn exclusive publication rights for
+// this barrier's lifetime, including after abort. Standalone writers take
+// an active ticket before checking ownership, so neither can overtake the other.
+func (b *IMSandboxTurnBarrier) ClaimProjectTurn() error {
+	return b.claimProjectTurn(false)
+}
+
+// ClaimLazyProjectTurn atomically reserves publication and startup for
+// callers carrying the overlay installed by the main turn's Apply.
+func (b *IMSandboxTurnBarrier) ClaimLazyProjectTurn() error {
+	return b.claimProjectTurn(true)
+}
+
+// RequiresProjectHydration is visible even through the pre-Apply grant.
+func (b *IMSandboxTurnBarrier) RequiresProjectHydration() bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.projectHydration
+}
+
+func (b *IMSandboxTurnBarrier) claimProjectTurn(lazy bool) error {
+	if b == nil {
+		return ErrIMSandboxProjectClosed
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.sealed || b.projectSealed || b.projectTurn || b.active != 0 || lazy && b.projectSandbox != "" {
+		return ErrIMSandboxProjectClosed
+	}
+	b.projectTurn = true
+	b.projectHydration = lazy
+	return nil
+}
+
+// HasProjectTurn also covers callers still holding the pre-Apply context.
+func (b *IMSandboxTurnBarrier) HasProjectTurn() bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.projectTurn
 }
 
 // BindProjectSandbox records the single container identity that owns this
@@ -95,6 +145,15 @@ func (b *IMSandboxTurnBarrier) BindProjectSandbox(id string, verify func(context
 func (b *IMSandboxTurnBarrier) BeginProjectWriteStart(ctx context.Context) (
 	func(string, func(context.Context) error), func(), bool, error,
 ) {
+	return b.BeginGuardedProjectStart(ctx, true)
+}
+
+// BeginGuardedProjectStart checks the caller's overlay while taking the
+// startup ticket. A concurrent lazy claim cannot consume the ticket for a
+// context that was admitted before the claim.
+func (b *IMSandboxTurnBarrier) BeginGuardedProjectStart(ctx context.Context, hasOverlay bool) (
+	func(string, func(context.Context) error), func(), bool, error,
+) {
 	if b == nil {
 		return nil, nil, false, errors.New("IM sandbox turn barrier unavailable")
 	}
@@ -108,6 +167,10 @@ func (b *IMSandboxTurnBarrier) BeginProjectWriteStart(ctx context.Context) (
 	if b.sealed || b.projectSealed {
 		b.mu.Unlock()
 		return nil, nil, false, errors.New("IM sandbox turn is closing")
+	}
+	if b.projectHydration && !hasOverlay {
+		b.mu.Unlock()
+		return nil, nil, false, ErrIMSandboxDenied
 	}
 	if b.projectStarting {
 		b.mu.Unlock()
@@ -157,6 +220,35 @@ func (b *IMSandboxTurnBarrier) ProjectSandboxID() (string, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.projectSandbox, b.projectSandbox != ""
+}
+
+// MarkProjectSandboxStarted permits hydration only after the first caller
+// has started the bound container or verified that it is already running.
+func (b *IMSandboxTurnBarrier) MarkProjectSandboxStarted(id string) error {
+	if b == nil {
+		return ErrIMSandboxProjectBinding
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if id == "" || b.projectSandbox != id || b.sealed || b.projectFrozen {
+		return ErrIMSandboxProjectBinding
+	}
+	b.projectStarted = true
+	return nil
+}
+
+// ProjectSandboxStarted distinguishes a running working copy from a binding
+// still waiting for StartIMSession.
+func (b *IMSandboxTurnBarrier) ProjectSandboxStarted() (string, bool) {
+	if b == nil {
+		return "", false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.projectStarted || b.sealed {
+		return "", false
+	}
+	return b.projectSandbox, true
 }
 
 // BindLeaseCheck installs one immutable server-owned lease/fencing verifier.
@@ -385,6 +477,16 @@ func (b *IMSandboxTurnBarrier) sealProjectWrites(ctx context.Context) error {
 // callback while mutations stay closed, and finally seals and stops every
 // tracked container. If quiescence fails, neither callback nor stop runs.
 func (b *IMSandboxTurnBarrier) SealProject(ctx context.Context, commit func(context.Context) error) error {
+	return b.sealProject(ctx, commit, false)
+}
+
+// SealProjectDirect serializes the single unbound commit with SealAndStop.
+// An already bound project must use the frozen-container verification path.
+func (b *IMSandboxTurnBarrier) SealProjectDirect(ctx context.Context, commit func(context.Context) error) error {
+	return b.sealProject(ctx, commit, true)
+}
+
+func (b *IMSandboxTurnBarrier) sealProject(ctx context.Context, commit func(context.Context) error, direct bool) error {
 	if b == nil {
 		return errors.New("IM sandbox turn barrier unavailable")
 	}
@@ -396,11 +498,30 @@ func (b *IMSandboxTurnBarrier) SealProject(ctx context.Context, commit func(cont
 	if b.sealed {
 		return errors.Join(ErrIMSandboxProjectClosed, b.sealAndStop(ctx))
 	}
-	if err := b.sealProjectWrites(ctx); err != nil {
-		return err
-	}
-	if err := b.verifyFrozenProject(ctx); err != nil {
-		return err
+	err := b.sealProjectWrites(ctx)
+	if direct {
+		if err == nil {
+			return ErrIMSandboxProjectBinding
+		}
+		if !errors.Is(err, ErrIMSandboxProjectUnbound) {
+			return err
+		}
+		if err = ctx.Err(); err != nil {
+			return err
+		}
+		if err = b.CheckLease(ctx); err != nil {
+			return err
+		}
+		if _, bound := b.ProjectSandboxID(); bound {
+			return ErrIMSandboxProjectBinding
+		}
+	} else {
+		if err != nil {
+			return err
+		}
+		if err = b.verifyFrozenProject(ctx); err != nil {
+			return err
+		}
 	}
 	b.projectCommitRan = true
 	var commitErr error

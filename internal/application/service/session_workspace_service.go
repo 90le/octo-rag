@@ -1,0 +1,752 @@
+package service
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/application/repository"
+	"github.com/Tencent/WeKnora/internal/sandbox"
+	sandboxworkspace "github.com/Tencent/WeKnora/internal/sandbox/workspace"
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	persistent "github.com/Tencent/WeKnora/internal/workspace"
+	"github.com/google/uuid"
+	"golang.org/x/text/cases"
+	"gorm.io/gorm"
+)
+
+const projectRoot = "/workspace/project"
+
+func validWorkspaceDeps(d *types.WorkspaceSourceDeps) bool {
+	if d == nil {
+		return true
+	}
+	if len(d.KBIDs)+len(d.DocIDs) > 4096 {
+		return false
+	}
+	for _, ids := range [][]string{d.KBIDs, d.DocIDs} {
+		for i, id := range ids {
+			if !workspaceID(id) || i > 0 && id <= ids[i-1] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func mergeWorkspaceDeps(a, b *types.WorkspaceSourceDeps) *types.WorkspaceSourceDeps {
+	var out types.WorkspaceSourceDeps
+	for _, d := range []*types.WorkspaceSourceDeps{a, b} {
+		if d != nil {
+			out.KBIDs = append(out.KBIDs, d.KBIDs...)
+			out.DocIDs = append(out.DocIDs, d.DocIDs...)
+		}
+	}
+	if len(out.KBIDs)+len(out.DocIDs) == 0 {
+		return nil
+	}
+	slices.Sort(out.KBIDs)
+	slices.Sort(out.DocIDs)
+	out.KBIDs = slices.Compact(out.KBIDs)
+	out.DocIDs = slices.Compact(out.DocIDs)
+	return &out
+}
+
+func retainsWorkspaceDeps(base *WorkspaceManifest, next WorkspaceCommit) bool {
+	byID := make(map[string]*types.WorkspaceSourceDeps)
+	for _, f := range next.Files {
+		byID[f.FileID] = f.SourceDeps
+	}
+	for _, f := range base.Files {
+		if d := f.SourceDeps; d != nil {
+			n := byID[f.FileID]
+			for _, id := range d.DocIDs {
+				if n == nil || !slices.Contains(n.DocIDs, id) {
+					return false
+				}
+			}
+			for _, id := range d.KBIDs {
+				if n == nil || !slices.Contains(n.KBIDs, id) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+// Check only server-recorded dependencies. Batch lookups on the current
+// transaction so a commit never borrows an earlier read's authorization.
+func liveWorkspaceDeps(ctx context.Context, tx *gorm.DB, scope WorkspaceScope, m *WorkspaceManifest) bool {
+	if m == nil {
+		return true
+	}
+	var docs, kbs []string
+	for _, f := range m.Files {
+		if d := f.SourceDeps; d != nil {
+			if !validWorkspaceDeps(d) {
+				return false
+			}
+			docs = append(docs, d.DocIDs...)
+			kbs = append(kbs, d.KBIDs...)
+		}
+	}
+	if len(docs)+len(kbs) == 0 {
+		return true
+	}
+	if scope.Channel == "im" && !types.HasIMKnowledgeScope(ctx) {
+		return false
+	}
+	slices.Sort(docs)
+	for batch := range slices.Chunk(slices.Compact(docs), 400) {
+		var rows []types.Knowledge
+		if tx.Select("id, tenant_id, knowledge_base_id, type, channel, enable_status, parse_status, file_hash, updated_at, metadata, octo_lifecycle, octo_content_revision").
+			Where("tenant_id=? AND id IN ? AND deleted_at IS NULL", scope.TenantID, batch).Find(&rows).Error != nil || len(rows) != len(batch) {
+			return false
+		}
+		for i := range rows {
+			if !types.IsCurrentReferenceDocument(&rows[i]) {
+				return false
+			}
+			kbs = append(kbs, rows[i].KnowledgeBaseID)
+		}
+	}
+	actor := workspaceActor{scope: scope}
+	if scope.Channel == "web" {
+		var err error
+		actor, err = (workspaceAccess{}).actor(ctx, tx, scope.ProjectID)
+		if err != nil || actor.scope != scope {
+			return false
+		}
+	}
+	slices.Sort(kbs)
+	for batch := range slices.Chunk(slices.Compact(kbs), 400) {
+		for _, id := range batch {
+			if !workspaceID(id) || !actor.allowsSourceKB(ctx, id) {
+				return false
+			}
+		}
+		var count int64
+		if tx.Model(&types.KnowledgeBase{}).Where("tenant_id=? AND id IN ?", scope.TenantID, batch).Count(&count).Error != nil || count != int64(len(batch)) {
+			return false
+		}
+	}
+	return true
+}
+
+// SessionWorkspaceService is bound to one server-resolved actor and volume.
+// The manifest store re-opens identity, policy, provenance and claims on use.
+type SessionWorkspaceService struct {
+	store   *WorkspaceManifestStore
+	scope   WorkspaceScope
+	fence   func(context.Context) error
+	runtime WorkspaceTurnRuntime
+	writes  sync.Mutex
+}
+
+// SessionWorkspaceWriteRequest describes a single project-relative mutation.
+type SessionWorkspaceWriteRequest struct {
+	RelPath        string
+	Data           []byte
+	ExpectedSHA256 string
+	CreateOnly     bool
+	SourceDeps     *types.WorkspaceSourceDeps
+}
+
+// SessionWorkspaceWriteResult identifies the revision and immutable member.
+type SessionWorkspaceWriteResult struct {
+	RevisionID, VersionID, SHA256 string
+	Size, Sequence                int64
+}
+
+// SessionWorkspaceReadResult contains verified bytes and their exact revision.
+type SessionWorkspaceReadResult struct {
+	Data                  []byte
+	SHA256                string
+	Size                  int64
+	RevisionID, VersionID string
+}
+
+type sessionWorkspaceSkillsKey struct{}
+
+// WithSessionWorkspaceSkills shares the server's live runtime inventory and
+// office probe receipts. These are instance-local and never come from a client.
+func WithSessionWorkspaceSkills(ctx context.Context, skills *TenantSkillService) context.Context {
+	return context.WithValue(ctx, sessionWorkspaceSkillsKey{}, skills)
+}
+
+// OpenSessionWorkspace never accepts a project ID. Native IM callers must
+// carry both the admitted mapping and a live barrier. Web uses the session's
+// current agent, membership generation and server pin.
+func OpenSessionWorkspace(ctx context.Context, db *gorm.DB, files interfaces.FileService, resolver interfaces.StorageBackendResolver) (*SessionWorkspaceService, WorkspaceScope, error) {
+	var none WorkspaceScope
+	if ctx == nil || ctx.Err() != nil || db == nil {
+		return nil, none, ErrWorkspaceUnavailable
+	}
+	tenant, _ := types.SessionTenantIDFromContext(ctx)
+	if tenant == 0 {
+		return nil, none, ErrWorkspaceUnavailable
+	}
+	manager := &IMProjectTurnManager{db: db, files: files, storageResolver: resolver}
+	fs, err := manager.resolveFiles(ctx, tenant)
+	driver, ok := fs.(workspaceDriver)
+	if err != nil || !ok || !driver.SupportsWorkspaceObjects() {
+		return nil, none, ErrWorkspaceUnavailable
+	}
+	var store *WorkspaceManifestStore
+	var scope WorkspaceScope
+	fence := func(call context.Context) error { return types.CheckSharedSandboxCaller(call) }
+	if types.IsIMSandboxTurn(ctx) {
+		grant, ok := types.IMSandboxGrantFromContext(ctx)
+		if !ok || !grant.AllowProject || grant.TurnBarrier == nil || !types.HasIMKnowledgeScope(ctx) || types.SharedSandboxSessionIDFromContext(ctx) != "" {
+			return nil, none, ErrWorkspaceUnavailable
+		}
+		fence = func(call context.Context) error {
+			live, ok := types.IMSandboxGrantFromContext(call)
+			if !ok || live.TurnBarrier != grant.TurnBarrier || !live.TurnBarrier.ProjectWritesOpen() || !live.AllowProject || types.CheckSharedSandboxCaller(call) != nil || live.TurnBarrier.CheckLease(call) != nil || live.Revalidate(call) != nil {
+				return ErrWorkspaceUnavailable
+			}
+			return nil
+		}
+		if fence(ctx) != nil {
+			return nil, none, ErrWorkspaceUnavailable
+		}
+		pin, err := NewSessionSandboxPinner(db).Read(ctx, grant.SessionID)
+		if err != nil || pin.ConfigID != grant.ConfigID || pin.TenantOr(tenant) != tenant {
+			return nil, none, ErrWorkspaceUnavailable
+		}
+		pin.TenantID = tenant
+		store, scope, err = EnsureIMWorkspaceProject(ctx, db, fs, nil, manager.admission(fs, pin))
+		if err != nil {
+			return nil, none, err
+		}
+	} else {
+		actor, err := (workspaceAccess{}).actor(ctx, db.WithContext(ctx), "web")
+		if err != nil || actor.scope.Channel != "web" {
+			return nil, none, ErrWorkspaceUnavailable
+		}
+		identity, _ := json.Marshal([]any{tenant, actor.scope.Subject, actor.scope.SessionID, actor.scope.AgentID})
+		actor.scope.ProjectID = "web_" + workspaceDigest(identity)
+		admit := func(call context.Context, tx *gorm.DB, sc WorkspaceScope, _ string, _ *WorkspaceManifest) (WorkspacePolicyInput, error) {
+			live, err := manager.resolveFiles(call, sc.TenantID)
+			d, ok := live.(workspaceDriver)
+			if err != nil || !ok || !d.SupportsWorkspaceObjects() || d.WorkspaceBackendID() != driver.WorkspaceBackendID() {
+				return WorkspacePolicyInput{}, ErrWorkspaceUnavailable
+			}
+			key := d.WorkspaceStoreKey(false)
+			if key != driver.WorkspaceStoreKey(false) || !webWorkspaceVolumeMatches(tx, sc, key) {
+				return WorkspacePolicyInput{}, ErrWorkspaceUnavailable
+			}
+			free, err := manager.storageRemaining(call, fs)
+			return WorkspacePolicyInput{Pin: actor.pin, Supported: true, Isolated: true, Authorized: true, Writable: true, StorageRemaining: free}, err
+		}
+		store, scope, err = (workspaceAccess{admit: admit}).openActor(ctx, db, fs, actor.scope.ProjectID, actor)
+		if err != nil {
+			return nil, none, err
+		}
+	}
+	// Use the same guard for both BeginTurn and Save. The running service
+	// owns the probe cache, so prefer it when supplied by the server. Without
+	// a trusted observation the guard must reject a runtime-pinned edit.
+	skills, _ := ctx.Value(sessionWorkspaceSkillsKey{}).(*TenantSkillService)
+	if skills != nil {
+		if repository.GormDB(skills.skills) != db || repository.GormDB(skills.configs) != db {
+			return nil, none, ErrWorkspaceUnavailable
+		}
+	} else {
+		configs := repository.NewTenantSandboxConfigRepository(db)
+		skills = &TenantSkillService{
+			skills: repository.NewTenantSkillRepository(db), configs: configs, resolver: resolver,
+			sandboxPolicy: &TenantSandboxConfigService{repo: configs, now: time.Now},
+		}
+	}
+	return &SessionWorkspaceService{store: store, scope: scope, fence: fence, runtime: skills.GuardWorkspaceRuntime}, scope, nil
+}
+
+// The first reservation initializes the volume. Both live drivers can see
+// the same replacement marker, so anchor every later admission to the ledger.
+func webWorkspaceVolumeMatches(tx *gorm.DB, scope WorkspaceScope, liveKey string) bool {
+	key := workspaceScopeDigest(scope)
+	var w workspaceWrite
+	res := tx.Select("store_key").Where("tenant_id=? AND scope_key=?", scope.TenantID, key).Limit(1).Find(&w)
+	if res.Error != nil {
+		return false
+	}
+	if res.RowsAffected != 0 {
+		return workspaceHash.MatchString(liveKey) && liveKey == w.StoreKey
+	}
+	// A new scope can have an empty head inside BeginTurn before its first
+	// write is inserted. A published head with no volume binding is invalid.
+	var head workspaceHead
+	return tx.Select("current_id").Where("tenant_id=? AND scope_key=?", scope.TenantID, key).Limit(1).Find(&head).Error == nil && head.CurrentID == ""
+}
+
+func (s *SessionWorkspaceService) check(ctx context.Context, scope WorkspaceScope) error {
+	if s == nil || ctx == nil || ctx.Err() != nil || s.store == nil || s.scope != scope || s.fence == nil || s.fence(ctx) != nil {
+		return ErrWorkspaceUnavailable
+	}
+	return nil
+}
+
+func (s *SessionWorkspaceService) manifest(ctx context.Context, scope WorkspaceScope, id string) (*WorkspaceManifest, error) {
+	if err := s.check(ctx, scope); err != nil {
+		return nil, err
+	}
+	var m *WorkspaceManifest
+	err := s.store.within(ctx, scope, "prepare", func(tx *gorm.DB, h workspaceHead) error {
+		if id == "" {
+			id = h.CurrentID
+		}
+		if id == "" {
+			return nil
+		}
+		var err error
+		m, err = s.store.load(ctx, tx, scope, h, id, "read")
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return m, s.check(ctx, scope)
+}
+
+// ListFiles lists immediate children, including synthetic directories.
+func (s *SessionWorkspaceService) ListFiles(ctx context.Context, scope WorkspaceScope, dir string) ([]sandbox.RemoteStatEntry, error) {
+	m, err := s.manifest(ctx, scope, "")
+	if err != nil {
+		return nil, err
+	}
+	return listProjectFiles(m, dir)
+}
+
+func projectListDir(dir string) bool {
+	if dir == sandbox.SessionWorkspaceRoot || dir == projectRoot {
+		return true
+	}
+	rel, ok := strings.CutPrefix(dir, projectRoot+"/")
+	return ok && restorableProjectPath(rel)
+}
+
+func listProjectFiles(m *WorkspaceManifest, dir string) ([]sandbox.RemoteStatEntry, error) {
+	dir = strings.TrimSuffix(dir, "/")
+	if !projectListDir(dir) {
+		return nil, ErrWorkspaceManifest
+	}
+	if m == nil {
+		return nil, nil
+	}
+	var files []sandbox.RemoteStatEntry
+	for _, f := range m.Files {
+		files = append(files, sandbox.RemoteStatEntry{Path: projectRoot + "/" + f.Path, Type: sandbox.RemoteEntryFile, Size: f.Size, ModTime: m.CreatedAt})
+	}
+	return immediateWorkspaceChildren(dir, files), nil
+}
+
+// Both the manifest and the guarded container listing contain recursive
+// paths. A directory appears once even when many files share its prefix.
+func immediateWorkspaceChildren(dir string, files []sandbox.RemoteStatEntry) []sandbox.RemoteStatEntry {
+	var out []sandbox.RemoteStatEntry
+	seen := make(map[string]bool)
+	for _, f := range files {
+		tail, ok := strings.CutPrefix(f.Path, dir+"/")
+		if !ok {
+			continue
+		}
+		name, _, nested := strings.Cut(tail, "/")
+		if name == "" || name == "." || name == ".." || seen[name] {
+			continue
+		}
+		seen[name] = true
+		if nested || f.Type == sandbox.RemoteEntryDir {
+			f = sandbox.RemoteStatEntry{Path: dir + "/" + name, Type: sandbox.RemoteEntryDir}
+		}
+		out = append(out, f)
+	}
+	slices.SortFunc(out, func(a, b sandbox.RemoteStatEntry) int { return cmp.Compare(a.Path, b.Path) })
+	return out
+}
+
+func projectFile(m *WorkspaceManifest, rel string) (WorkspaceFile, bool) {
+	if m != nil {
+		for _, f := range m.Files {
+			if f.Path == rel {
+				return f, true
+			}
+		}
+	}
+	return WorkspaceFile{}, false
+}
+
+// StatFile returns metadata, digest and head revision for one member.
+func (s *SessionWorkspaceService) StatFile(ctx context.Context, scope WorkspaceScope, rel string) (*sandbox.RemoteStatEntry, string, string, error) {
+	if !restorableProjectPath(rel) {
+		return nil, "", "", ErrWorkspaceManifest
+	}
+	m, err := s.manifest(ctx, scope, "")
+	if err != nil {
+		return nil, "", "", err
+	}
+	f, ok := projectFile(m, rel)
+	if !ok {
+		return nil, "", "", ErrWorkspaceUnavailable
+	}
+	return &sandbox.RemoteStatEntry{Path: projectRoot + "/" + rel, Type: sandbox.RemoteEntryFile, Size: f.Size, ModTime: m.CreatedAt}, f.SHA256, m.RevisionID, nil
+}
+
+// ReadFile verifies a current member before exposing its bounded contents.
+func (s *SessionWorkspaceService) ReadFile(ctx context.Context, scope WorkspaceScope, rel string, maxBytes int64) (SessionWorkspaceReadResult, error) {
+	return s.read(ctx, scope, rel, "", maxBytes)
+}
+
+// ReadVersion opens exactly one historical revision, with no fallback.
+func (s *SessionWorkspaceService) ReadVersion(ctx context.Context, scope WorkspaceScope, rel, id string) (SessionWorkspaceReadResult, error) {
+	if !workspaceID(id) {
+		return SessionWorkspaceReadResult{}, ErrWorkspaceManifest
+	}
+	return s.read(ctx, scope, rel, id, sandbox.IMMaxProjectFileBytes)
+}
+
+func (s *SessionWorkspaceService) read(ctx context.Context, scope WorkspaceScope, rel, id string, maxBytes int64) (SessionWorkspaceReadResult, error) {
+	var zero SessionWorkspaceReadResult
+	if !restorableProjectPath(rel) || maxBytes <= 0 {
+		return zero, ErrWorkspaceManifest
+	}
+	m, err := s.manifest(ctx, scope, id)
+	if err != nil {
+		return zero, err
+	}
+	f, ok := projectFile(m, rel)
+	if !ok || f.Size > maxBytes {
+		return zero, ErrWorkspaceUnavailable
+	}
+	var buf bytes.Buffer
+	if err = s.store.StageFile(ctx, scope, m.RevisionID, f.FileID, &buf); err != nil || s.check(ctx, scope) != nil || int64(buf.Len()) != f.Size || workspaceDigest(buf.Bytes()) != f.SHA256 {
+		return zero, ErrWorkspaceUnavailable
+	}
+	return SessionWorkspaceReadResult{Data: buf.Bytes(), Size: f.Size, SHA256: f.SHA256, RevisionID: m.RevisionID, VersionID: f.VersionID}, nil
+}
+
+func fileRevision(m *WorkspaceManifest, f WorkspaceFile) SessionWorkspaceWriteResult {
+	return SessionWorkspaceWriteResult{RevisionID: m.RevisionID, VersionID: f.VersionID, SHA256: f.SHA256, Size: f.Size, Sequence: m.Sequence}
+}
+
+// ListVersions returns distinct successive file versions in commit order.
+func (s *SessionWorkspaceService) ListVersions(ctx context.Context, scope WorkspaceScope, rel string) ([]SessionWorkspaceWriteResult, error) {
+	if !restorableProjectPath(rel) {
+		return nil, ErrWorkspaceManifest
+	}
+	if err := s.check(ctx, scope); err != nil {
+		return nil, err
+	}
+	var out []SessionWorkspaceWriteResult
+	err := s.store.within(ctx, scope, "prepare", func(tx *gorm.DB, h workspaceHead) error {
+		// Include tombstones in the sequence walk: retirement removes the body,
+		// but the next commit's ExpectedRevision still names that row.
+		const pageSize = 32
+		var previous string
+		var seq int64
+		for seq < h.SequenceNo {
+			var page []workspaceRevision
+			if err := tx.Where("scope_key=? AND sequence_no>? AND sequence_no<=?", h.ScopeKey, seq, h.SequenceNo).
+				Order("sequence_no").Limit(pageSize).Find(&page).Error; err != nil || len(page) == 0 {
+				return ErrWorkspaceUnavailable
+			}
+			candidates := make([]workspaceHistoryFile, 0, len(page))
+			for _, row := range page {
+				if ctx.Err() != nil || !workspaceID(row.ID) || row.SequenceNo != seq+1 {
+					return ErrWorkspaceUnavailable
+				}
+				seq++
+				prior := previous
+				previous = row.ID
+				if row.RetiredAt != nil {
+					if row.ID == h.CurrentID {
+						return ErrWorkspaceUnavailable
+					}
+					continue
+				}
+				m, err := row.decode(scope)
+				if err != nil || m.ExpectedRevision != prior {
+					return ErrWorkspaceUnavailable
+				}
+				file, ok := projectFile(&m, rel)
+				if !ok || len(out) > 0 && out[len(out)-1].VersionID == file.VersionID {
+					continue
+				}
+				// Authorize the exact version and all its pinned inputs. Unrelated
+				// files do not participate in this metadata-only operation.
+				m.Files = historySourceFiles(m.Files, file)
+				if _, err = s.store.permit(ctx, tx, scope, "read", &m); err != nil {
+					return err
+				}
+				candidates = append(candidates, workspaceHistoryFile{row.ID, file})
+				out = append(out, fileRevision(&m, file))
+			}
+			if err := s.store.verifyHistoryFiles(tx, scope, h.ScopeKey, candidates); err != nil {
+				return err
+			}
+		}
+		if previous != h.CurrentID {
+			return ErrWorkspaceUnavailable
+		}
+		return nil
+	})
+	if err != nil || s.check(ctx, scope) != nil {
+		return nil, ErrWorkspaceUnavailable
+	}
+	return out, nil
+}
+
+// validateWorkspaceCommit already checked each dependency's pinned version.
+func historySourceFiles(files []WorkspaceFile, target WorkspaceFile) []WorkspaceFile {
+	selected := []WorkspaceFile{target}
+	if len(target.Dependencies) == 0 {
+		return selected
+	}
+	byID := make(map[string]WorkspaceFile, len(files))
+	for _, f := range files {
+		byID[f.FileID] = f
+	}
+	seen := map[string]bool{target.FileID: true}
+	for i := 0; i < len(selected); i++ {
+		for id := range selected[i].Dependencies {
+			if !seen[id] {
+				seen[id] = true
+				selected = append(selected, byID[id])
+			}
+		}
+	}
+	return selected
+}
+
+type workspaceHistoryFile struct {
+	revision string
+	file     WorkspaceFile
+}
+
+// A revision/file pair must own exactly one claim and binding for the
+// handle in the verified manifest. A loose IN on handles alone could
+// accidentally accept a sibling's binding or another revision's claim.
+func (s *WorkspaceManifestStore) verifyHistoryFiles(tx *gorm.DB, scope WorkspaceScope, key string, items []workspaceHistoryFile) error {
+	if len(items) == 0 {
+		return nil
+	}
+	pairs := make([][]any, 0, len(items))
+	pending := make(map[string]WorkspaceFile, len(items))
+	for _, item := range items {
+		pairs = append(pairs, []any{item.revision, item.file.FileID})
+		pending[item.revision] = item.file
+	}
+	var rows []struct {
+		types.StoredResource
+		RevisionID, FileID, VersionID, ClaimLocation, Relation string
+		ByteSize                                               int64
+	}
+	err := tx.Model(&types.StoredResource{}).
+		Select("resources.*, c.revision_id, c.file_id, c.version_id, c.location_hash AS claim_location, c.byte_size, b.relation").
+		Joins("JOIN octo_workspace_claims c ON c.resource_id=resources.id AND c.scope_key=?", key).
+		Joins("JOIN resource_bindings b ON b.resource_id=resources.id AND b.tenant_id=resources.tenant_id AND b.owner_type=? AND b.owner_id=c.revision_id", types.ResourceOwnerWorkspaceRevision).
+		Where("resources.tenant_id=? AND resources.state=? AND (c.revision_id,c.file_id) IN ?", scope.TenantID, types.ResourceStateActive, pairs).
+		Find(&rows).Error
+	if err != nil || len(rows) != len(items) {
+		return ErrWorkspaceUnavailable
+	}
+	for _, row := range rows {
+		f, ok := pending[row.RevisionID]
+		handle, valid := types.ParseResourcePath(f.Resource)
+		if !ok || !valid || handle != row.Handle || row.FileID != f.FileID || row.VersionID != f.VersionID ||
+			row.ByteSize != f.Size || row.ClaimLocation != row.LocationHash || row.Relation != types.ResourceRelationSourceFile ||
+			!s.matchesWorkspaceObject(tx, scope, f, row.StoredResource) {
+			return ErrWorkspaceUnavailable
+		}
+		delete(pending, row.RevisionID)
+	}
+	return nil
+}
+
+// im_project.py uses compact JSON with ensure_ascii=True. Count the same
+// escape widths (including surrogate pairs) without allocating a manifest.
+func projectPathBytes(rel string) int {
+	n := 0
+	for _, r := range rel {
+		switch {
+		case r > 0xffff:
+			n += 12
+		case r >= 0x7f || r < 0x20:
+			n += 6
+		case r == '"' || r == '\\':
+			n += 2
+		default:
+			n++
+		}
+	}
+	return n
+}
+
+func validateProjectCapacity(files []WorkspaceFile) error {
+	dirs := map[string]bool{}
+	var total int64
+	// Fixed-size SHA-256 strings are always 64 ASCII bytes.
+	encoded := len(`{"present":true,"digest":"","total_bytes":,"files":[]}`) + 64
+	for i, f := range files {
+		if f.Size < 0 || f.Size > sandbox.IMMaxProjectFileBytes || len(f.Path) > sandbox.IMMaxProjectPathBytes || strings.Count(f.Path, "/") > sandbox.IMMaxProjectDepth {
+			return sandbox.ErrIMProjectCapacity
+		}
+		total += f.Size
+		for j := strings.LastIndexByte(f.Path, '/'); j >= 0; j = strings.LastIndexByte(f.Path[:j], '/') {
+			dirs[f.Path[:j]] = true
+		}
+		if len(dirs)+len(files) > sandbox.IMMaxProjectFiles || total > sandbox.IMMaxProjectBytes {
+			return sandbox.ErrIMProjectCapacity
+		}
+		if i != 0 {
+			encoded++
+		}
+		encoded += len(`{"path":"","size":,"sha256":""}`) + 64 + projectPathBytes(f.Path) + len(strconv.FormatInt(f.Size, 10))
+	}
+	if encoded+len(strconv.FormatInt(total, 10)) > sandbox.IMMaxProjectManifestBytes {
+		return sandbox.ErrIMProjectCapacity
+	}
+	return nil
+}
+
+// A stored name must round-trip through both the persistent store and
+// the container transfer helper without cleaning or renaming.
+func restorableProjectPath(rel string) bool {
+	if !persistent.IsSafePersistentPath(rel) {
+		return false
+	}
+	clean, err := sandboxworkspace.CleanProjectRelativePathIn(sandbox.RemoteWorkspaceLayout(), rel)
+	return err == nil && clean == rel
+}
+
+func validateProjectWrite(head *WorkspaceManifest, req SessionWorkspaceWriteRequest) (WorkspaceFile, error) {
+	rel := req.RelPath
+	if !restorableProjectPath(rel) || len(rel) > sandbox.IMMaxProjectPathBytes || strings.Count(rel, "/") > sandbox.IMMaxProjectDepth || len(req.Data) > sandbox.IMMaxProjectFileBytes {
+		return WorkspaceFile{}, ErrWorkspaceManifest
+	}
+	old, found := projectFile(head, rel)
+	if (req.CreateOnly && found) || req.ExpectedSHA256 != "" && req.ExpectedSHA256 != old.SHA256 {
+		return old, fmt.Errorf("%w: current SHA-256 %q", sandbox.ErrSandboxFileConflict, old.SHA256)
+	}
+	var files []WorkspaceFile
+	if head != nil {
+		files = head.Files
+	}
+	candidate := make([]WorkspaceFile, 0, len(files)+1)
+	candidate = append(candidate, WorkspaceFile{Path: rel, Size: int64(len(req.Data))})
+	parts := strings.Split(rel, "/")
+	fold := cases.Fold()
+	for _, f := range files {
+		if f.Path == rel {
+			continue
+		}
+		candidate = append(candidate, f)
+		other := strings.Split(f.Path, "/")
+		for i := 0; i < min(len(parts), len(other)); i++ {
+			if fold.String(parts[i]) != fold.String(other[i]) {
+				break
+			}
+			if parts[i] != other[i] || i == len(parts)-1 || i == len(other)-1 {
+				return old, ErrWorkspaceConflict
+			}
+		}
+	}
+	return old, validateProjectCapacity(candidate)
+}
+
+// WriteFile commits one CAS-checked edit and preserves sibling files.
+func (s *SessionWorkspaceService) WriteFile(ctx context.Context, scope WorkspaceScope, req SessionWorkspaceWriteRequest) (SessionWorkspaceWriteResult, error) {
+	var zero SessionWorkspaceWriteResult
+	if err := s.check(ctx, scope); err != nil {
+		return zero, err
+	}
+	if scope.Channel == "im" {
+		// The outer turn alone may publish its staged tree and sealed sources.
+		g, ok := types.IMSandboxGrantFromContext(ctx)
+		if !ok || g.TurnBarrier == nil {
+			return zero, ErrWorkspaceUnavailable
+		}
+		if sessionFiles(ctx) != nil || g.TurnBarrier.HasProjectTurn() {
+			return zero, ErrWorkspaceConflict
+		}
+		_, done, err := g.TurnBarrier.BeginProjectWrite()
+		if err != nil {
+			return zero, ErrWorkspaceUnavailable
+		}
+		defer done()
+		// ClaimProjectTurn rejects active tickets. Checking ownership while
+		// holding this ticket also closes the check/acquire race with Begin.
+		if g.TurnBarrier.HasProjectTurn() {
+			return zero, ErrWorkspaceConflict
+		}
+	}
+	s.writes.Lock()
+	defer s.writes.Unlock()
+	head, err := s.manifest(ctx, scope, "")
+	if err != nil {
+		return zero, err
+	}
+	m, err := s.write(ctx, head, req)
+	if err != nil {
+		if errors.Is(err, ErrWorkspaceConflict) && (req.ExpectedSHA256 != "" || req.CreateOnly) {
+			current, readErr := s.manifest(ctx, scope, "")
+			if readErr != nil {
+				return zero, readErr
+			}
+			if _, conflict := validateProjectWrite(current, req); conflict != nil {
+				return zero, conflict
+			}
+		}
+		return zero, err
+	}
+	f, _ := projectFile(m, req.RelPath)
+	return fileRevision(m, f), nil
+}
+
+func (s *SessionWorkspaceService) write(ctx context.Context, head *WorkspaceManifest, req SessionWorkspaceWriteRequest) (*WorkspaceManifest, error) {
+	if err := s.check(ctx, s.scope); err != nil {
+		return nil, err
+	}
+	old, err := validateProjectWrite(head, req)
+	if err != nil {
+		return nil, err
+	}
+	if req.SourceDeps != nil && len(req.SourceDeps.KBIDs)+len(req.SourceDeps.DocIDs) > 4096 {
+		return nil, ErrWorkspaceManifest
+	}
+	deps := mergeWorkspaceDeps(old.SourceDeps, req.SourceDeps)
+	if !validWorkspaceDeps(deps) {
+		return nil, ErrWorkspaceManifest
+	}
+	r := WorkspaceTurnRequest{OperationID: uuid.NewString(), TurnID: uuid.NewString(), LeaseID: uuid.NewString(), ReserveActualBytes: true, ExpiresAt: time.Now().UTC().Add(5 * time.Minute)}
+	if head != nil {
+		r.BaseRevision = head.RevisionID
+		r.ExpectedRevision = head.RevisionID
+		r.Runtime = head.Runtime
+	}
+	if old.FileID == "" {
+		old.FileID = allocateProjectFileID(s.scope, head, nil, req.RelPath)
+		old.Kind = "file"
+	}
+	delta := WorkspaceDelta{
+		FileID: old.FileID, Kind: old.Kind, Path: req.RelPath, Size: int64(len(req.Data)), SHA256: workspaceDigest(req.Data),
+
+		Open: func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(req.Data)), nil },
+	}
+	turn, err := s.store.BeginTurn(ctx, s.scope, r, s.fence, s.runtime)
+	if err != nil {
+		return nil, err
+	}
+	return turn.SaveWithSourceDeps(ctx, []WorkspaceDeltaWithDeps{{WorkspaceDelta: delta, SourceDeps: deps}})
+}

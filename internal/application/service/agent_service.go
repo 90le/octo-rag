@@ -589,8 +589,12 @@ func (s *agentService) registerSandboxFileTools(
 		return
 	}
 	if store := sessionSandboxFileStore(sandboxMgr); store != nil {
-		if _, err := toolRegistry.GetTool(tools.ToolShellExec); err != nil {
-			toolRegistry.RegisterTool(tools.NewListSandboxFilesTool(store))
+		if _, err := toolRegistry.GetTool(tools.ToolShellExec); err != nil || sessionFiles(ctx) != nil {
+			var listing tools.SandboxFileSource = store
+			if guard, ok := store.(*imGuardedSandbox); ok {
+				listing = imProjectToolReader{guard}
+			}
+			toolRegistry.RegisterTool(tools.NewListSandboxFilesTool(listing))
 		}
 		var reader tools.SandboxFileSource = store
 		if guard, ok := store.(*imGuardedSandbox); ok {

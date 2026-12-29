@@ -507,6 +507,23 @@ func (m *imGuardedSandbox) guard(ctx context.Context, sessionID string) (context
 func (m *imGuardedSandbox) guardKind(
 	ctx context.Context, sessionID string, kind imGuardKind,
 ) (context.Context, string, func(), error) {
+	var done func()
+	success, containerAttempt := false, false
+	defer func() {
+		if success {
+			return
+		}
+		// Admission errors affect only this call. Publish a failed container
+		// attempt before releasing the barrier so Finish cannot commit it as text.
+		if containerAttempt {
+			if d := sessionFiles(ctx); d != nil {
+				d.markFailed()
+			}
+		}
+		if done != nil {
+			done()
+		}
+	}()
 	if err := types.CheckSharedSandboxCaller(ctx); err != nil {
 		return nil, "", nil, err
 	}
@@ -525,25 +542,31 @@ func (m *imGuardedSandbox) guardKind(
 	}
 	var (
 		track func(string, func(context.Context) error)
-		done  func()
 		err   error
 	)
 	projectActive := grant.AllowProject
+	// A raw grant shares the barrier but lacks the staged tree. It must
+	// never consume the one-shot start or access the working copy.
+	overlay := sessionFiles(ctx)
+	if kind != imGuardProjectRead {
+		if overlay != nil && (overlay.owner == nil || overlay.owner.grant.TurnBarrier != grant.TurnBarrier || !projectActive) {
+			return nil, "", nil, types.ErrIMSandboxDenied
+		}
+		if overlay == nil && grant.TurnBarrier.RequiresProjectHydration() {
+			return nil, "", nil, types.ErrIMSandboxDenied
+		}
+	}
 	starter := false
-	switch kind {
-	case imGuardProjectWrite:
-		track, done, starter, err = grant.TurnBarrier.BeginProjectWriteStart(ctx)
-	case imGuardProjectRead:
+	switch {
+	case kind == imGuardProjectRead:
 		track, done, err = grant.TurnBarrier.BeginProjectRead()
+	case projectActive:
+		// Shell, Skill and project operations all enter the same working copy.
+		track, done, starter, err = grant.TurnBarrier.BeginGuardedProjectStart(ctx, overlay != nil)
 	default:
-		if projectActive {
-			// Shell/Skill operations during a project turn bind and fence the
-			// same working copy. In particular, the first general operation
-			// may start the container prepared for this turn, while all later
-			// operations require that exact container to stay running.
-			track, done, starter, err = grant.TurnBarrier.BeginProjectWriteStart(ctx)
-		} else {
-			track, done, err = grant.TurnBarrier.Begin()
+		track, done, err = grant.TurnBarrier.Begin()
+		if err == nil && grant.TurnBarrier.RequiresProjectHydration() {
+			return nil, "", nil, types.ErrIMSandboxDenied
 		}
 	}
 	if err != nil {
@@ -556,7 +579,6 @@ func (m *imGuardedSandbox) guardKind(
 	case imGuardProjectRead:
 		frozenProjectID, projectBound = grant.TurnBarrier.ProjectSandboxID()
 		if !projectBound || frozenProjectID == "" {
-			done()
 			return nil, "", nil, types.ErrIMSandboxProjectUnbound
 		}
 		boundProjectID = frozenProjectID
@@ -567,12 +589,6 @@ func (m *imGuardedSandbox) guardKind(
 			boundProjectID, projectBound = grant.TurnBarrier.ProjectSandboxID()
 		}
 	}
-	success := false
-	defer func() {
-		if !success {
-			done()
-		}
-	}()
 	if err = m.revalidate(ctx, sessionID); err != nil {
 		return nil, "", nil, err
 	}
@@ -595,6 +611,7 @@ func (m *imGuardedSandbox) guardKind(
 			sandbox.WithIMExpectedSandbox(ctx, sessionID, boundProjectID),
 		)
 	}
+	containerAttempt = projectActive && kind != imGuardProjectRead
 	sandboxID, err := m.backend.EnsureIMSession(lookupCtx, sessionID, create)
 	if err != nil {
 		return nil, "", nil, err
@@ -645,6 +662,19 @@ func (m *imGuardedSandbox) guardKind(
 		}
 	}
 	track(sandboxID, stop)
+	if containerAttempt && !projectBound {
+		if err = grant.TurnBarrier.MarkProjectSandboxStarted(sandboxID); err != nil {
+			return nil, "", nil, m.stopAfterRevocation(safe, sessionID, sandboxID, err)
+		}
+		// Only the caller that established the running binding hydrates it.
+		// Source checks on delegated contexts must never initiate a transfer.
+		if overlay != nil {
+			if err = overlay.beforeSandboxIO(overlay.manifestContext(safe)); err != nil {
+				// Hydration runs its own authorization watch and stops on failure.
+				return nil, "", nil, err
+			}
+		}
+	}
 	if err = m.revalidate(ctx, sessionID); err != nil {
 		return nil, "", nil, m.stopAfterRevocation(safe, sessionID, sandboxID, err)
 	}
