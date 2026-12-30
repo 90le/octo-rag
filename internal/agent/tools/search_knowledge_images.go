@@ -101,7 +101,7 @@ func (t *SearchKnowledgeTool) executeImageAssetSearch(
 	kbIDs := searchTargets.GetAllKnowledgeBaseIDs()
 	if _, scoped := types.IMOriginalsFromContext(ctx); scoped {
 		// Neither the gallery nor a vector hit proves a release-bound asset.
-		return &types.ToolResult{Success: false, Error: "image release unavailable"}, nil
+		return retrievalFailure("image release unavailable", false), nil
 	}
 	retrievalLimit := min(searchKnowledgeMaxLimit, max(limit*2, 20))
 	topK, vectorThreshold, keywordThreshold := t.retrievalParams(retrievalLimit)
@@ -236,7 +236,9 @@ func (t *SearchKnowledgeTool) executeImageAssetSearch(
 	if len(candidates) == 0 && searchCalls > 0 && len(searchFailures) >= searchCalls {
 		msg := "Knowledge image asset search failed: " + strings.Join(searchFailures, "; ") +
 			". The knowledge bases were not searched, so this is not evidence that they lack visual assets."
-		return &types.ToolResult{Success: false, Output: msg, Error: msg}, nil
+		failure := retrievalFailure(msg, hasSearchStatus(t.statuses, "error"))
+		failure.Output = msg
+		return failure, nil
 	}
 
 	// Enrich file size & MIME metadata from stored resources in one batch query.
@@ -540,6 +542,7 @@ func (t *SearchKnowledgeTool) formatImageAssetOutput(
 	if len(candidates) == 0 {
 		return &types.ToolResult{
 			Success: true,
+			Outcome: searchOutcome(nil, t.statuses, 0, hasSearchStatus(t.statuses, "error"), true),
 			Output:  fmt.Sprintf("No matching visual/OCR image assets found for %q.", query),
 			Data:    data,
 		}
@@ -647,6 +650,7 @@ func (t *SearchKnowledgeTool) formatImageAssetOutput(
 	data["kb_counts"] = kbCounts
 	result := &types.ToolResult{
 		Success: true,
+		Outcome: searchOutcome(formattedResults, t.statuses, 0, hasSearchStatus(t.statuses, "error"), true),
 		Output:  ob.String(),
 		Data:    data,
 	}

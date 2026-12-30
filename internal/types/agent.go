@@ -398,6 +398,18 @@ type Cleanable interface {
 	Cleanup(ctx context.Context)
 }
 
+// ToolOutcome carries machine-verifiable progress and evidence metadata
+// produced by a tool implementation, decoupling loop guards and evidence
+// detection from human-readable Output formatting.
+type ToolOutcome struct {
+	NewEvidenceIDs      []string `json:"new_evidence_ids,omitempty"`
+	HasDocumentEvidence bool     `json:"has_document_evidence,omitempty"`
+	Revision            string   `json:"revision,omitempty"`
+	CursorAdvanced      bool     `json:"cursor_advanced,omitempty"`
+	Exhausted           bool     `json:"exhausted,omitempty"`
+	Retryable           bool     `json:"retryable,omitempty"`
+}
+
 // ToolResult represents the result of a tool execution
 type ToolResult struct {
 	// RuntimeWait marks a verified in-flight wait. A model-supplied timeout or successful empty poll is insufficient.
@@ -415,8 +427,9 @@ type ToolResult struct {
 	// A non-nil empty slice means output inspection found no eligible changes;
 	// nil means no output inspection result is available.
 	OutputFiles []string               `json:"-"`
-	Success     bool                   `json:"success"`          // Whether the tool executed successfully
-	Output      string                 `json:"output"`           // Human-readable output
+	Success     bool                   `json:"success"` // Whether the tool executed successfully
+	Output      string                 `json:"output"`  // Human-readable output
+	Outcome     *ToolOutcome           `json:"outcome,omitempty"`
 	Data        map[string]interface{} `json:"data,omitempty"`   // Structured data for programmatic use
 	Error       string                 `json:"error,omitempty"`  // Error message if execution failed
 	Images      []string               `json:"images,omitempty"` // Base64 data URIs from tool (e.g. MCP image content)
@@ -516,6 +529,7 @@ func (r ToolResult) MarshalJSON() ([]byte, error) {
 	type wireToolResult struct {
 		Success bool                   `json:"success"`
 		Output  string                 `json:"output"`
+		Outcome *ToolOutcome           `json:"outcome,omitempty"`
 		Data    map[string]interface{} `json:"data,omitempty"`
 		Error   string                 `json:"error,omitempty"`
 		Images  []string               `json:"images,omitempty"`
@@ -523,6 +537,7 @@ func (r ToolResult) MarshalJSON() ([]byte, error) {
 	return json.Marshal(wireToolResult{
 		Success: r.Success,
 		Output:  r.Output,
+		Outcome: r.Outcome,
 		Data:    publicToolResultData(r.Data),
 		Error:   r.Error,
 		Images:  r.Images,

@@ -78,22 +78,50 @@ func NewListDocumentsTool(
 	}
 }
 
+// Locating an original advances navigation without proving its contents.
+func originalListingResult(kbID string, page, pageSize int, result *types.ToolResult, err error) (*types.ToolResult, error) {
+	if result == nil {
+		return nil, err
+	}
+	outcome := &types.ToolOutcome{Exhausted: true}
+	result.Outcome = outcome
+	m, ok := result.Data["original"].(originalMatch)
+	if !ok {
+		return result, err
+	}
+	switch m.Status {
+	case "located", "batch_located":
+		outcome.NewEvidenceIDs = m.outcomeIDs
+	case "ambiguous":
+		outcome.NewEvidenceIDs = m.outcomeIDs
+		if len(outcome.NewEvidenceIDs) == 0 {
+			outcome.NewEvidenceIDs = originalCandidateIDs(kbID, m.Candidates)
+		}
+		outcome.CursorAdvanced = len(m.Candidates) > 0 && (page > 1 || page*pageSize < m.Total)
+		outcome.Exhausted = len(m.Candidates) == 0 || page*pageSize >= m.Total
+	case "narrow_query", "batch_verification_incomplete":
+		outcome.Retryable = true
+		outcome.Exhausted = false
+	}
+	return result, err
+}
+
 // Execute lists documents, honouring any document/tag scope pinned on the KB.
 func (t *ListDocumentsTool) Execute(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
 	var input ListDocumentsInput
 	if err := json.Unmarshal(args, &input); err != nil {
-		return &types.ToolResult{Success: false, Error: fmt.Sprintf("Failed to parse args: %v", err)}, err
+		return retrievalFailure(fmt.Sprintf("Failed to parse args: %v", err), false), err
 	}
 	kbID := strings.TrimSpace(input.KnowledgeBaseID)
 	if kbID == "" {
-		return &types.ToolResult{Success: false, Error: "knowledge_base_id is required"},
+		return retrievalFailure("knowledge_base_id is required", false),
 			fmt.Errorf("missing knowledge_base_id")
 	}
 	if err := validateKnowledgeBaseIDsInSearchTargets(t.searchTargets, []string{kbID}); err != nil {
-		return &types.ToolResult{Success: false, Error: err.Error()}, err
+		return retrievalFailure(err.Error(), false), err
 	}
 	if t.knowledgeService == nil {
-		return &types.ToolResult{Success: false, Error: "knowledge service is unavailable"},
+		return retrievalFailure("knowledge service is unavailable", false),
 			fmt.Errorf("service unavailable")
 	}
 
@@ -113,20 +141,24 @@ func (t *ListDocumentsTool) Execute(ctx context.Context, args json.RawMessage) (
 		strict := json.NewDecoder(bytes.NewReader(args))
 		strict.DisallowUnknownFields()
 		if err := strict.Decode(&input); err != nil {
-			return t.originalResult(originalMatch{Status: "invalid_selection"})
+			result, resultErr := t.originalResult(originalMatch{Status: "invalid_selection"})
+			return originalListingResult(kbID, page, pageSize, result, resultErr)
 		}
-		return t.locateOriginal(ctx, kbID, keyword, *input.Original, page, pageSize)
+		result, err := t.locateOriginal(ctx, kbID, keyword, *input.Original, page, pageSize)
+		return originalListingResult(kbID, page, pageSize, result, err)
 	}
 
 	if t.catalog != nil && !t.catalog.CanShowCandidates() {
-		return t.originalResult(originalMatch{Status: "continue_in_verified_dm"})
+		result, err := t.originalResult(originalMatch{Status: "continue_in_verified_dm"})
+		return originalListingResult(kbID, page, pageSize, result, err)
 	}
 	keyword = normalizeOriginalKeyword(keyword)
 	filtered, total, err := t.listScoped(ctx, kbID, keyword, page, pageSize)
 	if err != nil {
-		return &types.ToolResult{Success: false, Error: fmt.Sprintf("failed to list documents: %v", err)}, err
+		return retrievalFailure(fmt.Sprintf("failed to list documents: %v", err), true), err
 	}
 
+	outcome := &types.ToolOutcome{}
 	documents := make([]map[string]interface{}, 0, len(filtered))
 	var b strings.Builder
 	fmt.Fprintf(&b, "<documents knowledge_base_id=\"%s\" total=\"%d\" page=\"%d\" page_size=\"%d\"",
@@ -174,6 +206,7 @@ func (t *ListDocumentsTool) Execute(ctx context.Context, args json.RawMessage) (
 			doc["updated_at"] = k.UpdatedAt.Format("2006-01-02T15:04:05Z07:00")
 		}
 		documents = append(documents, doc)
+		outcome.NewEvidenceIDs = append(outcome.NewEvidenceIDs, "doc:"+kbID+":"+k.ID)
 	}
 	b.WriteString("</documents>")
 
@@ -199,7 +232,9 @@ func (t *ListDocumentsTool) Execute(ctx context.Context, args json.RawMessage) (
 			output = fmt.Sprintf("Knowledge base %s has no documents.", kbID)
 		}
 	}
-	return &types.ToolResult{Success: true, Output: output, Data: data}, nil
+	outcome.CursorAdvanced = len(documents) > 0 && (page > 1 || int64(page*pageSize) < total)
+	outcome.Exhausted = len(documents) == 0 || int64(page*pageSize) >= total
+	return &types.ToolResult{Outcome: outcome, Success: true, Output: output, Data: data}, nil
 }
 
 // listDocumentsScopeCap bounds how many tagged documents are loaded when a

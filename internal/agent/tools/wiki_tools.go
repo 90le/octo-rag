@@ -433,18 +433,6 @@ func (p pendingWikiPage) render(body string) string {
 	)
 }
 
-// renderWikiPagesWithinBudget renders a batch of pages so that the result fits
-// the tool output ceiling with every page still well-formed. Pages are trimmed
-// by fair-sharing the body budget, and only when even a minimal body no longer
-// fits are trailing pages dropped — by name, so the model knows to re-read them.
-// The last page survives on a stub body; below that floor it is dropped by name
-// too, so the result never overruns the ceiling.
-//
-// reserve is the room held back for the trailers appended after the pages
-// (wikiBudgetReserve for a normal batch).
-//
-// It returns the joined output plus the slugs whose body was trimmed and the
-// slugs that were not rendered at all.
 // wikiResourceRefCollector deduplicates canonical resource:// handles returned
 // in rendered wiki output, pairing each handle with the exact knowledge base
 // that produced it so multi-KB batches never cross-attribute evidence.
@@ -474,11 +462,33 @@ func (c *wikiResourceRefCollector) addFromText(kbID, text string) {
 	}
 }
 
+func wikiPageSlugs(pages []pendingWikiPage) []string {
+	var slugs []string
+	for _, p := range pages {
+		slugs = append(slugs, p.page.Slug)
+	}
+	return slugs
+}
+
+func readableWikiBody(body string) bool {
+	body = strings.TrimSpace(body)
+	return body != "" && body != wikiOmittedBodyMarker
+}
+
+// renderWikiPagesWithinBudget renders a batch of pages so that the result fits
+// the tool output ceiling with every page still well-formed. Pages are trimmed
+// by fair-sharing the body budget, and only when even a minimal body no longer
+// fits are trailing pages dropped — by name, so the model knows to re-read them.
+// The last page survives on a stub body; below that floor it is dropped by name
+// too, so the result never overruns the ceiling.
+//
+// reserve is the room held back for the trailers appended after the pages
+// (wikiBudgetReserve for a normal batch).
 func renderWikiPagesWithinBudget(
 	pages []pendingWikiPage, budget, reserve int,
-) (string, []string, []string, []map[string]interface{}) {
+) wikiReadPageRender {
 	if len(pages) == 0 {
-		return "", nil, nil, nil
+		return wikiReadPageRender{}
 	}
 
 	const separator = "\n\n"
@@ -500,18 +510,16 @@ func renderWikiPagesWithinBudget(
 	if usable <= 0 {
 		// No room for a page at all: name them all as omitted rather than hand
 		// back an oversized render for the registry to cut mid-tag.
-		omitted := make([]string, 0, len(pages))
-		for _, p := range pages {
-			omitted = append(omitted, p.page.Slug)
-		}
-		return "", nil, omitted, nil
+		return wikiReadPageRender{omitted: wikiPageSlugs(pages)}
 	}
 	if total <= usable {
 		var refs wikiResourceRefCollector
+		var hasBody bool
 		for i, p := range pages {
 			refs.addFromText(p.kbID, rendered[i])
+			hasBody = hasBody || readableWikiBody(p.body)
 		}
-		return strings.Join(rendered, separator), nil, nil, refs.refs
+		return wikiReadPageRender{output: strings.Join(rendered, separator), refs: refs.refs, hasBody: hasBody}
 	}
 
 	fixedCost := func(keep int) int {
@@ -531,33 +539,28 @@ func renderWikiPagesWithinBudget(
 	if fixedCost(1)+utf8.RuneCountInString(wikiOmittedBodyMarker) > usable {
 		keep = 0
 	}
-	var omitted []string
-	for _, p := range pages[keep:] {
-		omitted = append(omitted, p.page.Slug)
-	}
+	result := wikiReadPageRender{omitted: wikiPageSlugs(pages[keep:])}
 	if keep == 0 {
-		return "", nil, omitted, nil
+		return result
 	}
-
 	caps := SplitBudgetFairly(usable-fixedCost(keep), bodySizes[:keep])
-	outputs := make([]string, keep)
-	var truncated []string
 	var refs wikiResourceRefCollector
-	for i := 0; i < keep; i++ {
-		if caps[i] >= bodySizes[i] {
-			outputs[i] = rendered[i]
-			refs.addFromText(pages[i].kbID, outputs[i])
-			continue
+	for i, p := range pages[:keep] {
+		body := p.body
+		if caps[i] < bodySizes[i] {
+			body = wikiOmittedBodyMarker
+			if caps[i] > 0 {
+				body = TruncateToolOutput(p.body, caps[i])
+			}
+			rendered[i] = p.render(body)
+			result.truncated = append(result.truncated, p.page.Slug)
 		}
-		body := wikiOmittedBodyMarker
-		if caps[i] > 0 {
-			body = TruncateToolOutput(pages[i].body, caps[i])
-		}
-		outputs[i] = pages[i].render(body)
-		refs.addFromText(pages[i].kbID, outputs[i])
-		truncated = append(truncated, pages[i].page.Slug)
+		result.hasBody = result.hasBody || readableWikiBody(body)
+		refs.addFromText(p.kbID, rendered[i])
 	}
-	return strings.Join(outputs, separator), truncated, omitted, refs.refs
+	result.output = strings.Join(rendered[:keep], separator)
+	result.refs = refs.refs
+	return result
 }
 
 // wikiReadPageTrailers renders the trailers appended after the pages: the slugs
@@ -683,6 +686,7 @@ func wikiCompactTrailerBound(pages []pendingWikiPage, errs []string, maxLines in
 // page section a different amount of room; renderWikiReadPageOutput measures
 // them and keeps the one that shows the model the most pages.
 type wikiReadPageRender struct {
+	hasBody   bool
 	output    string
 	truncated []string
 	omitted   []string
@@ -706,15 +710,10 @@ func (r wikiReadPageRender) betterThan(other wikiReadPageRender) bool {
 // wikiReadPageFullRender renders the pages and their complete trailers, charging
 // reserve to the trailers.
 func wikiReadPageFullRender(pages []pendingWikiPage, errs []string, budget, reserve int) wikiReadPageRender {
-	output, truncatedSlugs, omittedSlugs, refs := renderWikiPagesWithinBudget(pages, budget, reserve)
-	trailers := wikiReadPageTrailers(errs, truncatedSlugs, omittedSlugs)
-	return wikiReadPageRender{
-		output:    output + trailers,
-		truncated: truncatedSlugs,
-		omitted:   omittedSlugs,
-		refs:      refs,
-		ok:        utf8.RuneCountInString(output)+utf8.RuneCountInString(trailers) <= budget,
-	}
+	result := renderWikiPagesWithinBudget(pages, budget, reserve)
+	result.output += wikiReadPageTrailers(errs, result.truncated, result.omitted)
+	result.ok = utf8.RuneCountInString(result.output) <= budget
+	return result
 }
 
 // wikiCompactLines returns the largest slug-line allowance whose trailer bound
@@ -744,22 +743,16 @@ func renderWikiPagesCompact(pages []pendingWikiPage, errs []string, budget int) 
 		maxLines = wikiCompactLines(pages, errs, budget)
 	}
 	reserve := wikiCompactTrailerBound(pages, errs, maxLines)
-	output, truncatedSlugs, omittedSlugs, refs := renderWikiPagesWithinBudget(pages, budget, reserve)
-	trailers := wikiReadPageCompactTrailers(errs, truncatedSlugs, omittedSlugs, maxLines)
-	if utf8.RuneCountInString(output)+utf8.RuneCountInString(trailers) <= budget {
-		return wikiReadPageRender{
-			output:    output + trailers,
-			truncated: truncatedSlugs,
-			omitted:   omittedSlugs,
-			refs:      refs,
-			ok:        true,
-		}
+	result := renderWikiPagesWithinBudget(pages, budget, reserve)
+	result.output += wikiReadPageCompactTrailers(errs, result.truncated, result.omitted, maxLines)
+	if utf8.RuneCountInString(result.output) <= budget {
+		result.ok = true
+		return result
 	}
 	return wikiReadPageRender{
-		output:    wikiReadPageTinyBudgetNote(len(pages), budget),
-		truncated: truncatedSlugs,
-		omitted:   omittedSlugs,
-		ok:        true,
+		output:  wikiReadPageTinyBudgetNote(len(pages), budget),
+		omitted: wikiPageSlugs(pages),
+		ok:      true,
 	}
 }
 
@@ -779,10 +772,10 @@ func renderWikiReadPageOutput(
 	pages []pendingWikiPage,
 	errs []string,
 	budget int,
-) (string, []string, []string, []map[string]interface{}) {
+) wikiReadPageRender {
 	first := wikiReadPageFullRender(pages, errs, budget, wikiBudgetReserve)
 	if first.ok && len(first.omitted) == 0 {
-		return first.output, first.truncated, first.omitted, first.refs
+		return first
 	}
 
 	best := first
@@ -805,7 +798,7 @@ func renderWikiReadPageOutput(
 			"compacted them over %d resolved page(s), %d rendered",
 			budget, len(pages), len(pages)-len(best.omitted))
 	}
-	return best.output, best.truncated, best.omitted, best.refs
+	return best
 }
 
 // wikiReadPageTinyBudgetNote is the last resort for a ceiling smaller than the
@@ -879,7 +872,7 @@ func (t *wikiEvidenceRecorderTool) Execute(
 		return result, nil
 	}
 	if err := t.record(ctx, evidence); err != nil {
-		return &types.ToolResult{Success: false, Error: "wiki evidence unavailable"}, err
+		return retrievalFailure("wiki evidence unavailable", false), err
 	}
 	return result, nil
 }
@@ -942,13 +935,21 @@ func seenLinkKey(kbID, slug string) string {
 	return kbID + "\x00" + slug
 }
 
+// No page remains in this response, even if failed lookups can be retried.
+func wikiFailure(errs []string, retryable bool) *types.ToolResult {
+	return &types.ToolResult{
+		Error:   strings.Join(errs, "; "),
+		Outcome: &types.ToolOutcome{Exhausted: true, Retryable: retryable},
+	}
+}
+
 func (t *wikiReadPageTool) Execute(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
 	var params struct {
 		Slug  any `json:"slug"`
 		Slugs any `json:"slugs"`
 	}
 	if err := json.Unmarshal(args, &params); err != nil {
-		return &types.ToolResult{Success: false, Error: "Invalid parameters: " + err.Error()}, nil
+		return retrievalFailure("Invalid parameters: "+err.Error(), false), nil
 	}
 
 	var slugsToFetch []string
@@ -959,7 +960,7 @@ func (t *wikiReadPageTool) Execute(ctx context.Context, args json.RawMessage) (*
 	slugsToFetch = dedupNonEmptyStrings(slugsToFetch)
 
 	if len(slugsToFetch) == 0 {
-		return &types.ToolResult{Success: false, Error: "Missing 'slugs' parameter"}, nil
+		return retrievalFailure("Missing 'slugs' parameter", false), nil
 	}
 
 	var pending []pendingWikiPage
@@ -1123,6 +1124,7 @@ func (t *wikiReadPageTool) Execute(ctx context.Context, args json.RawMessage) (*
 				// exposed to the model as a tool argument).
 				passesScope, scopeErr := WikiPageInScope(ctx, page, sc, t.knowledgeService)
 				if scopeErr != nil {
+					lookupFailed[slug] = true
 					errs = append(errs, fmt.Sprintf("Failed to validate wiki scope for '%s' in KB %s: %v", slug, actualKBID, scopeErr))
 					continue
 				}
@@ -1169,15 +1171,25 @@ func (t *wikiReadPageTool) Execute(ctx context.Context, args json.RawMessage) (*
 	}
 
 	if len(pending) == 0 {
-		return &types.ToolResult{Success: false, Error: strings.Join(errs, "; ")}, nil
+		hasBackendErr := len(lookupFailed) > 0
+		return wikiFailure(errs, hasBackendErr), nil
 	}
 
 	budget := OutputBudget(ctx)
-	finalOutput, truncatedSlugs, omittedSlugs, resourceRefs := renderWikiReadPageOutput(ctx, pending, errs, budget)
+	rendered := renderWikiReadPageOutput(ctx, pending, errs, budget)
 	readKBs := make(map[string][]string)
-	shown := pending[:len(pending)-len(omittedSlugs)]
+	shown := pending[:len(pending)-len(rendered.omitted)]
 	readEvidence := make([]types.WikiReadEvidence, 0, len(shown))
+	outcome := &types.ToolOutcome{
+		HasDocumentEvidence: rendered.hasBody,
+		Exhausted:           len(rendered.omitted) == 0 && len(rendered.truncated) == 0,
+		Retryable:           len(rendered.omitted) > 0 || len(errs) > 0,
+	}
+	if len(shown) == 1 {
+		outcome.Revision = fmt.Sprintf("v%d", shown[0].page.Version)
+	}
 	for _, item := range shown {
+		outcome.NewEvidenceIDs = append(outcome.NewEvidenceIDs, fmt.Sprintf("wiki:%s:%s:v%d", item.kbID, item.page.Slug, item.page.Version))
 		readKBs[item.page.Slug] = append(readKBs[item.page.Slug], item.kbID)
 		readEvidence = append(readEvidence, types.WikiReadEvidence{
 			KnowledgeBaseID: item.kbID, Slug: item.page.Slug, Version: item.page.Version,
@@ -1199,18 +1211,18 @@ func (t *wikiReadPageTool) Execute(ctx context.Context, args json.RawMessage) (*
 		"read_evidence":   readEvidence,
 		"found_kbs":       foundKBs,
 		"ambiguous_slugs": ambiguous,
-		"truncated_slugs": truncatedSlugs,
-		"omitted_slugs":   omittedSlugs,
+		"truncated_slugs": rendered.truncated,
+		"omitted_slugs":   rendered.omitted,
 	}
 	if len(errs) > 0 {
 		// Keep the rendered pages and signal the incomplete read without
 		// copying backend errors into structured metadata.
 		data["partial_failures"] = []string{ToolWikiReadPage}
 	}
-	if len(resourceRefs) > 0 {
-		data["resource_references"] = resourceRefs
+	if len(rendered.refs) > 0 {
+		data["resource_references"] = rendered.refs
 	}
-	finalOutput, graphEvidence := t.appendGraphRelations(ctx, shown, finalOutput, budget, data)
+	finalOutput, graphEvidence := t.appendGraphRelations(ctx, shown, rendered.output, budget, data)
 	// Relation witnesses prove only the edges, never the Wiki body for replay.
 	// The live delivery collector consumes and removes them before serialization.
 	if len(graphEvidence) > 0 && types.HasWikiGraphTrace(ctx) {
@@ -1218,6 +1230,7 @@ func (t *wikiReadPageTool) Execute(ctx context.Context, args json.RawMessage) (*
 	}
 	return &types.ToolResult{
 		Success: true,
+		Outcome: outcome,
 		Output:  finalOutput,
 
 		Data: data,
@@ -1605,7 +1618,7 @@ func (t *wikiSearchTool) Execute(ctx context.Context, args json.RawMessage) (*ty
 		KnowledgeBaseID  string   `json:"knowledge_base_id"` // legacy alias
 	}
 	if err := json.Unmarshal(args, &params); err != nil {
-		return &types.ToolResult{Success: false, Error: "Invalid parameters: " + err.Error()}, nil
+		return retrievalFailure("Invalid parameters: "+err.Error(), false), nil
 	}
 
 	var queriesToRun []string
@@ -1614,7 +1627,7 @@ func (t *wikiSearchTool) Execute(ctx context.Context, args json.RawMessage) (*ty
 	queriesToRun = dedupNonEmptyStrings(queriesToRun)
 
 	if len(queriesToRun) == 0 {
-		return &types.ToolResult{Success: false, Error: "Missing 'query' parameter"}, nil
+		return retrievalFailure("Missing 'query' parameter", false), nil
 	}
 
 	if params.Limit <= 0 {
@@ -1646,7 +1659,7 @@ func (t *wikiSearchTool) Execute(ctx context.Context, args json.RawMessage) (*ty
 			}
 			sort.Strings(missing)
 			return &types.ToolResult{
-				Success: false,
+				Outcome: &types.ToolOutcome{Exhausted: true},
 				Error: fmt.Sprintf(
 					"knowledge base %s is not within the current wiki scope", strings.Join(missing, ", "),
 				),
@@ -1662,6 +1675,7 @@ func (t *wikiSearchTool) Execute(ctx context.Context, args json.RawMessage) (*ty
 		outputRunes += utf8.RuneCountInString(s)
 	}
 	type wikiSearchHitSpan struct {
+		slug      string
 		kbID      string
 		text      string
 		startRune int
@@ -1690,7 +1704,7 @@ func (t *wikiSearchTool) Execute(ctx context.Context, args json.RawMessage) (*ty
 		filteredCount := 0
 		pattern, literal, perr := wikiSearchPattern(query, params.Regex)
 		if perr != nil {
-			return &types.ToolResult{Success: false, Error: perr.Error()}, nil
+			return retrievalFailure(perr.Error(), false), nil
 		}
 		for _, sc := range effectiveScopes {
 			kbID := sc.KnowledgeBaseID
@@ -1805,6 +1819,7 @@ func (t *wikiSearchTool) Execute(ctx context.Context, args json.RawMessage) (*ty
 			startRune := outputRunes
 			appendOutput(entry)
 			hitSpans = append(hitSpans, wikiSearchHitSpan{
+				slug:      p.Slug,
 				kbID:      h.kbID,
 				text:      entry,
 				startRune: startRune,
@@ -1825,7 +1840,7 @@ func (t *wikiSearchTool) Execute(ctx context.Context, args json.RawMessage) (*ty
 	}
 
 	if successfulSearchCalls == 0 && len(searchErrors) > 0 {
-		return &types.ToolResult{Success: false, Error: strings.Join(searchErrors, "; ")}, nil
+		return wikiFailure(searchErrors, true), nil
 	}
 	if len(searchErrors) > 0 {
 		appendOutput("\n\n<errors>\n" + strings.Join(searchErrors, "\n") + "\n</errors>")
@@ -1836,6 +1851,8 @@ func (t *wikiSearchTool) Execute(ctx context.Context, args json.RawMessage) (*ty
 	if budget > 0 && outputRunes > budget {
 		output = TruncateToolOutput(output, budget)
 	}
+	// Only direct hits intersecting the visible head or tail advance the guard.
+	outcome := &types.ToolOutcome{Exhausted: len(readEvidence) == 0, Retryable: len(searchErrors) > 0}
 	var resourceRefs wikiResourceRefCollector
 	for _, span := range hitSpans {
 		var spanRunes []rune
@@ -1845,6 +1862,7 @@ func (t *wikiSearchTool) Execute(ctx context.Context, args json.RawMessage) (*ty
 			if lo >= hi {
 				continue
 			}
+			outcome.NewEvidenceIDs = append(outcome.NewEvidenceIDs, "wiki_hit:"+span.kbID+":"+span.slug)
 			if lo == span.startRune && hi == span.endRune {
 				resourceRefs.addFromText(span.kbID, span.text)
 				continue
@@ -1868,8 +1886,11 @@ func (t *wikiSearchTool) Execute(ctx context.Context, args json.RawMessage) (*ty
 	if len(resourceRefs.refs) > 0 {
 		data["resource_references"] = resourceRefs.refs
 	}
+	sort.Strings(outcome.NewEvidenceIDs)
+	outcome.NewEvidenceIDs = slices.Compact(outcome.NewEvidenceIDs)
 	return &types.ToolResult{
 		Success: true,
+		Outcome: outcome,
 		Output:  output,
 		Data:    data,
 	}, nil

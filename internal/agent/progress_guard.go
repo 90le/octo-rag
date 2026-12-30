@@ -4,11 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"regexp"
 	"sort"
 	"strings"
 	"unicode"
 
+	"github.com/Tencent/WeKnora/internal/agent/retrieval"
 	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/answerevidence"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -20,6 +20,7 @@ const (
 	progressDenied       = "Not executed: the current goal has not advanced on this path. Use another approach or report the gap."
 	progressWrapUpNotice = "Progress guard stopped further tool calls because recent actions did not add new evidence. Stop searching and do not call any tools. Immediately summarize what was checked and completed results already in context, clearly state what stalled or could not be found in the documentation/knowledge base, and never leave an empty reply."
 
+	maxEvidenceHistory            = 1024
 	maxConsecutiveDocSearchRounds = 8
 	maxUnproductiveSearchCalls    = 10
 )
@@ -34,6 +35,8 @@ type progressGuard struct {
 	freshOnly               bool
 	positions               map[actionDigest]int
 	evidence                []actionDigest
+	evidenceSet             map[actionDigest]struct{}
+	evidenceNext            int
 	recent                  []actionDigest
 	blocked                 map[actionDigest]bool
 	misses                  int
@@ -151,15 +154,20 @@ func (g *progressGuard) remember(text string) bool {
 		return false
 	}
 	key := sha256.Sum256([]byte(text))
-	for _, old := range g.evidence {
-		if key == old {
-			return false
-		}
+	if _, seen := g.evidenceSet[key]; seen {
+		return false
 	}
-	if len(g.evidence) == 128 {
-		g.evidence = g.evidence[1:]
+	if g.evidenceSet == nil {
+		g.evidenceSet = make(map[actionDigest]struct{})
 	}
-	g.evidence = append(g.evidence, key)
+	if len(g.evidence) < maxEvidenceHistory {
+		g.evidence = append(g.evidence, key)
+	} else {
+		delete(g.evidenceSet, g.evidence[g.evidenceNext])
+		g.evidence[g.evidenceNext] = key
+		g.evidenceNext = (g.evidenceNext + 1) % maxEvidenceHistory
+	}
+	g.evidenceSet[key] = struct{}{}
 	return true
 }
 
@@ -427,6 +435,11 @@ func (g *progressGuard) searchWeKnoraDocsProgress(call types.ToolCall, repeatedO
 				return g.rememberDocHits(rows)
 			}
 		}
+		if raw, ok := r.Data["pages"]; ok {
+			if pages, decoded := decodeResultRows(raw); decoded {
+				return g.rememberDocPages(pages)
+			}
+		}
 	}
 	var out struct {
 		Results []map[string]any `json:"results"`
@@ -436,26 +449,22 @@ func (g *progressGuard) searchWeKnoraDocsProgress(call types.ToolCall, repeatedO
 		if out.Results != nil {
 			return g.rememberDocHits(out.Results)
 		}
-		if len(out.Pages) == 0 {
-			return false
-		}
-		advanced := false
-		for _, page := range out.Pages {
-			key, _ := json.Marshal([]any{
-				agenttools.ToolSearchWeKnoraDocs + ":page",
-				stringField(page, "path"),
-				stringField(page, "url"),
-				stringField(page, "title"),
-			})
-			advanced = g.remember(string(key)) || advanced
-		}
-		return advanced
+		return g.rememberDocPages(out.Pages)
 	}
 	text := strings.Join(strings.Fields(r.Output), " ")
 	if text == "" || repeatedOrSubset {
 		return false
 	}
 	return g.remember(call.Name + "\x00" + text)
+}
+
+func (g *progressGuard) rememberDocPages(pages []map[string]any) bool {
+	advanced := false
+	for _, page := range pages {
+		id := "product_doc_page:" + stringField(page, "path") + "|" + stringField(page, "url") + "|" + stringField(page, "title")
+		advanced = g.remember(outcomeEvidenceKey(agenttools.ToolSearchWeKnoraDocs, id, "")) || advanced
+	}
+	return advanced
 }
 
 func (g *progressGuard) rememberDocHits(rows []map[string]any) bool {
@@ -470,8 +479,8 @@ func (g *progressGuard) rememberDocHits(rows []map[string]any) bool {
 		url := stringField(row, "url")
 		snippet := strings.Join(strings.Fields(stringField(row, "snippet")+" "+stringField(row, "content")), " ")
 		if path != "" || anchor != "" || section != "" || url != "" {
-			key, _ := json.Marshal([]any{agenttools.ToolSearchWeKnoraDocs, path, anchor, section, url})
-			advanced = g.remember(string(key)) || advanced
+			id := "product_doc:" + path + "#" + anchor + "|" + section + "|" + url
+			advanced = g.remember(outcomeEvidenceKey(agenttools.ToolSearchWeKnoraDocs, id, "")) || advanced
 			continue
 		}
 		if snippet != "" {
@@ -538,7 +547,28 @@ func (g *progressGuard) readWeKnoraDocProgress(call types.ToolCall) bool {
 	return g.remember(call.Name + "\x00" + string(position) + text)
 }
 
-var wikiLinkPattern = regexp.MustCompile(`\[\[([^|\]]+)\|[^\]]*\]\]`)
+// extractLegacyWikiLinks handles historical [[slug|title]] output only.
+func extractLegacyWikiLinks(output string) []string {
+	var links []string
+	for {
+		start := strings.Index(output, "[[")
+		if start < 0 {
+			break
+		}
+		output = output[start+2:]
+		end := strings.IndexByte(output, ']')
+		if end < 0 {
+			break
+		}
+		if strings.HasPrefix(output[end:], "]]") {
+			if slug, _, ok := strings.Cut(output[:end], "|"); ok && slug != "" {
+				links = append(links, slug)
+			}
+		}
+		output = output[end+1:]
+	}
+	return links
+}
 
 func (g *progressGuard) wikiSearchProgress(call types.ToolCall, repeatedOrSubset bool) bool {
 	r := call.Result
@@ -581,7 +611,8 @@ func (g *progressGuard) wikiSearchProgress(call types.ToolCall, repeatedOrSubset
 						continue
 					}
 					for _, kbID := range kbs {
-						advanced = g.remember(agenttools.ToolWikiSearch+"\x00"+kbID+"\x00"+slug) || advanced
+						id := "wiki_hit:" + kbID + ":" + slug
+						advanced = g.remember(outcomeEvidenceKey(agenttools.ToolWikiSearch, id, "")) || advanced
 					}
 				}
 				return advanced
@@ -591,12 +622,10 @@ func (g *progressGuard) wikiSearchProgress(call types.ToolCall, repeatedOrSubset
 	if strings.Contains(r.Output, `<search_results count="0"`) {
 		return false
 	}
-	if matches := wikiLinkPattern.FindAllStringSubmatch(r.Output, -1); len(matches) > 0 {
+	if links := extractLegacyWikiLinks(r.Output); len(links) > 0 {
 		advanced := false
-		for _, m := range matches {
-			if len(m) > 1 && m[1] != "" {
-				advanced = g.remember(agenttools.ToolWikiSearch+"\x00"+m[1]) || advanced
-			}
+		for _, slug := range links {
+			advanced = g.remember(agenttools.ToolWikiSearch+"\x00"+slug) || advanced
 		}
 		return advanced
 	}
@@ -638,6 +667,11 @@ func (g *progressGuard) advancedWithSearchState(call types.ToolCall, repeatedOrS
 		return false
 	case agenttools.ToolDelegateAgent, agenttools.ToolDelegateEvidence:
 		return g.delegateActionAdvanced(call)
+	}
+	if r.Outcome != nil {
+		return g.outcomeProgress(call)
+	}
+	switch call.Name {
 	case agenttools.ToolSearchKnowledge:
 		return g.searchKnowledgeProgress(call, repeatedOrSubset)
 	case agenttools.ToolSearchWeKnoraDocs:
@@ -659,6 +693,61 @@ func (g *progressGuard) advancedWithSearchState(call types.ToolCall, repeatedOrS
 		text = string(position) + text
 	}
 	return text != "" && g.remember(call.Name+"\x00"+text)
+}
+
+func (g *progressGuard) outcomeProgress(call types.ToolCall) bool {
+	r := call.Result
+	if len(r.Outcome.NewEvidenceIDs) == 0 && !r.Outcome.CursorAdvanced {
+		return false
+	}
+	// Full search rows retain the relevance and reranking checks. A cursor
+	// must never turn unrelated hits into progress.
+	if call.Name == agenttools.ToolSearchKnowledge {
+		switch rows := r.Data["results"].(type) {
+		case []map[string]any:
+			if len(rows) > 0 {
+				return g.searchProgress(r.Data)
+			}
+		case []any:
+			if len(rows) > 0 {
+				return g.searchProgress(r.Data)
+			}
+		}
+	}
+	return g.rememberOutcome(call)
+}
+
+// Restored legacy hits and live outcomes share the same identity.
+func outcomeEvidenceKey(toolName, id, revision string) string {
+	key, _ := json.Marshal([4]string{toolName, "outcome", id, revision})
+	return string(key)
+}
+
+func (g *progressGuard) rememberOutcome(call types.ToolCall) bool {
+	outcome := call.Result.Outcome
+	if len(outcome.NewEvidenceIDs) == 0 {
+		return outcome.CursorAdvanced && g.remember(outcomeCursorKey(call))
+	}
+	advanced := false
+	for _, raw := range outcome.NewEvidenceIDs {
+		if id := strings.TrimSpace(raw); id != "" {
+			advanced = g.remember(outcomeEvidenceKey(call.Name, id, outcome.Revision)) || advanced
+		}
+	}
+	return advanced
+}
+
+// Only target and pagination fields identify movement. Rephrasing a query
+// or changing a page size cannot refresh an already observed position.
+func outcomeCursorKey(call types.ToolCall) string {
+	a, d := call.Args, call.Result.Data
+	key, _ := json.Marshal([]any{
+		call.Name, "cursor", a["action"],
+		a["id"], a["path"], a["anchor"], a["source_ref"], a["knowledge_base_id"], a["url"],
+		a["page"], a["offset"], a["cursor"], a["start_line"], a["end_line"], a["pdf_pages"],
+		d["next_offset"], d["next_cursor"], d["next_page"], call.Result.Outcome.Revision,
+	})
+	return string(key)
 }
 
 func (g *progressGuard) delegateActionAdvanced(call types.ToolCall) bool {
@@ -743,7 +832,7 @@ func (g *progressGuard) observe(calls []types.ToolCall) (notice string, hold boo
 		}
 
 		if g.advancedWithSearchState(call, repeatedOrSubset) {
-			if hasDocumentEvidence(call.Name, call.Result) {
+			if retrieval.HasDocumentEvidenceResult(call.Name, call.Result) {
 				g.verified = true
 				roundVerifiedEvidence = true
 			}

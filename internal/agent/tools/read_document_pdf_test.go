@@ -62,6 +62,7 @@ func TestReadDocumentPDFPages(t *testing.T) {
 	got, err := tool.Execute(live, request)
 	require.NoError(t, err)
 	require.Equal(t, "office_environment_unavailable", got.Error)
+	require.Equal(t, &types.ToolOutcome{Retryable: true}, got.Outcome)
 	require.Equal(t, []int{15, 16, 17}, got.Data["unread_pages"])
 	require.False(t, got.Success)
 	calls := 0
@@ -83,6 +84,12 @@ func TestReadDocumentPDFPages(t *testing.T) {
 	got, err = tool.Execute(run, request)
 	require.NoError(t, err)
 	require.True(t, got.Success, got.Error)
+	require.Equal(t, &types.ToolOutcome{
+		NewEvidenceIDs:      []string{"pdf:kb-1:doc-1:p15", "pdf:kb-1:doc-1:p16"},
+		Revision:            types.KnowledgeDistributionFingerprint(k),
+		HasDocumentEvidence: true,
+		CursorAdvanced:      true,
+	}, got.Outcome)
 	require.NotContains(t, got.Output, "approved index")
 	require.Contains(t, got.Output, "full page from original")
 	require.Contains(t, got.Output, "truncated")
@@ -90,6 +97,8 @@ func TestReadDocumentPDFPages(t *testing.T) {
 	require.NotContains(t, got.Output, "stale index")
 	require.Contains(t, got.Output, "missing")
 	require.Equal(t, false, got.Data["complete"])
+	require.False(t, got.Outcome.Exhausted)
+	require.True(t, got.Outcome.HasDocumentEvidence)
 	require.Len(t, got.ResultSources, 1)
 	source := got.ResultSources[0]
 	require.Equal(t, DocumentResultSourceID(k.ID), source.ID)
@@ -161,6 +170,21 @@ func TestReadDocumentPDFPagesReportsProblemWithoutDocumentEvidence(t *testing.T)
 	require.Contains(t, got.Output, `"problem":"encrypted"`)
 	require.Equal(t, false, got.Data["complete"])
 	require.Empty(t, got.ResultSources)
+	require.NotNil(t, got.Outcome)
+	require.False(t, got.Outcome.Exhausted)
+	require.False(t, got.Outcome.HasDocumentEvidence)
 	require.Zero(t, recorded, "problem-only pages must not register a document text proof")
 	require.Equal(t, 1, calls)
+
+	clean := types.WithPDFRenderer(live, func(context.Context, io.Reader, types.KnowledgeOriginalRef, []int) ([]types.PDFPage, error) {
+		return []types.PDFPage{{Number: 15, Method: "render", Text: "page one"}, {Number: 16, Method: "render", Text: "page two"}}, nil
+	})
+	got, err = tool.Execute(clean, []byte(`{"id":"doc-1","pdf_pages":[15,16]}`))
+	require.NoError(t, err)
+	require.True(t, got.Success, got.Error)
+	require.NotNil(t, got.Outcome)
+	require.True(t, got.Outcome.Exhausted)
+	require.True(t, got.Outcome.HasDocumentEvidence)
+	require.False(t, got.Outcome.Retryable)
+	require.Equal(t, 1, recorded)
 }
