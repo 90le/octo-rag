@@ -72,6 +72,15 @@ func (t *trackedRetrieval) record(trace *shared.RetrievalTrace, args json.RawMes
 		return
 	}
 	switch t.kind {
+	case retrieval.ToolWikiSearch:
+		if evidence, ok := result.Data["read_evidence"].([]types.WikiReadEvidence); ok && len(evidence) > 0 {
+			for _, ev := range evidence {
+				trace.AddWikiRead(shared.QualitySource{
+					Library: ev.KnowledgeBaseID, WikiSlug: ev.Slug,
+					Version: ev.Version, Digest: ev.ContentDigest,
+				})
+			}
+		}
 	case retrieval.ToolWikiReadPage, toolQueryKnowledgeGraph:
 		refs, ok := result.Data["related_graph_evidence"].(types.References)
 		delete(result.Data, "related_graph_evidence")

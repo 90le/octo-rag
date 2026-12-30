@@ -450,3 +450,78 @@ func TestHistorySourcesEnterFollowupTurnProof(t *testing.T) {
 	require.False(t, engine.currentResultSourceProof().Complete,
 		"malformed historical proof must not produce Complete=true")
 }
+
+func TestBuildProjectSourceProofAlignsCoveredReadToolsWhilePreservingFailClosed(t *testing.T) {
+	docSource := types.ResumeSource{
+		Kind:             types.ResumeSourceKindDocument,
+		KnowledgeBaseID:  "kb-a",
+		KnowledgeID:      "doc-draft",
+		DocumentRevision: "rev-1",
+		DocumentState:    "draft/disabled/draft",
+		Digest:           strings.Repeat("a", 64),
+	}
+	resSource := types.ResumeSource{
+		Kind:            types.ResumeSourceKindResource,
+		KnowledgeBaseID: "kb-a",
+		KnowledgeID:     "doc-1",
+		ResourceRef:     "resource://kb-a/file-1",
+		Digest:          strings.Repeat("b", 64),
+	}
+
+	coveredTools := []string{
+		agenttools.ToolSearchKnowledge,
+		agenttools.ToolReadDocument,
+		agenttools.ToolListDocuments,
+		agenttools.ToolQueryKnowledgeGraph,
+		agenttools.ToolWikiSearch,
+		agenttools.ToolWikiReadPage,
+	}
+	for _, toolName := range coveredTools {
+		t.Run("covered-"+toolName, func(t *testing.T) {
+			records := []types.StepSourceEvidence{
+				{Step: 0, Call: 0, ToolName: toolName, Complete: false},
+				{Step: 0, Call: 1, ToolName: "octo_knowledge_documents", Complete: true, Sources: []types.ResumeSource{docSource}},
+				{Step: 0, Call: 2, ToolName: agenttools.ToolReadFile, Complete: true, Sources: []types.ResumeSource{resSource}},
+			}
+			// Strict resume proof stays incomplete for RunSnapshot / child replay.
+			strictProof := buildResultSourceProof(records, nil, nil)
+			require.False(t, strictProof.Complete)
+			require.Empty(t, strictProof.Sources)
+
+			// Project proof stays complete and preserves all resource/document
+			// sources so downstream project validation can still reject drafts.
+			projectProof := buildProjectSourceProof(records, nil, nil)
+			require.True(t, projectProof.Complete)
+			require.Equal(t, []types.ResumeSource{docSource, resSource}, projectProof.Sources)
+		})
+	}
+
+	uncoveredTools := []string{
+		"octo_knowledge_documents",
+		agenttools.ToolWikiReadIssue,
+		agenttools.ToolSourceBrowse,
+		agenttools.ToolGitHubReleaseLookup,
+		agenttools.ToolReadFile,
+	}
+	for _, toolName := range uncoveredTools {
+		t.Run("fail-closed-"+toolName, func(t *testing.T) {
+			records := []types.StepSourceEvidence{
+				{Step: 0, Call: 0, ToolName: toolName, Complete: false},
+			}
+			projectProof := buildProjectSourceProof(records, nil, nil)
+			require.False(t, projectProof.Complete)
+			require.Empty(t, projectProof.Sources)
+		})
+	}
+
+	t.Run("incomplete child delivery still fails closed", func(t *testing.T) {
+		badDelivery := CollaborationDelivery{
+			Events: []collaboration.Event{{
+				Sequence: 1, From: "child", RunID: "child-run", Kind: "message", Content: "unproven finding",
+			}},
+		}
+		projectProof := buildProjectSourceProof(nil, []CollaborationDelivery{badDelivery}, nil)
+		require.False(t, projectProof.Complete)
+		require.Empty(t, projectProof.Sources)
+	})
+}

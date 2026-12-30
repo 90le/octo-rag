@@ -39,6 +39,20 @@ func TestGraphLinkedWikiTrace(t *testing.T) {
 	require.Equal(t, []shared.QualitySource{{Library: "kb", WikiSlug: "acme", Version: 3, Digest: ev.ContentDigest}}, turn.Sources)
 }
 
+func TestWikiSearchRecordsReadEvidence(t *testing.T) {
+	ctx := shared.WithRetrievalTrace(t.Context())
+	ev := types.WikiReadEvidence{KnowledgeBaseID: "kb", Slug: "guide", Version: 2, ContentDigest: types.WikiContentDigest("summary body")}
+	tool := TrackRetrieval(fusionTraceTool{name: retrieval.ToolWikiSearch, result: &types.ToolResult{
+		Success: true, Data: map[string]interface{}{"read_evidence": []types.WikiReadEvidence{ev, ev}},
+	}})
+	_, err := tool.Execute(ctx, nil)
+	require.NoError(t, err)
+	shared.RecordQualityTurn(ctx, nil, false)
+	var turn shared.QualityTurn
+	require.NoError(t, json.Unmarshal([]byte(shared.EncodedQualityTurn(ctx)), &turn))
+	require.Equal(t, []shared.QualitySource{{Library: "kb", WikiSlug: "guide", Version: 2, Digest: ev.ContentDigest}}, turn.Sources)
+}
+
 func TestWikiGraphIncompleteRetrievalKeepsPage(t *testing.T) {
 	for name, data := range map[string]map[string]interface{}{
 		"lookup-error": {"partial_failures": []string{toolQueryKnowledgeGraph}},

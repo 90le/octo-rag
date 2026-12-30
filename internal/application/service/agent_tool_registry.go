@@ -379,7 +379,14 @@ var builtinToolRegistrationSpecs = []toolRegistrationSpec{
 		Group:    toolGroupWikiRead,
 		Requires: func(c ToolRegistrationContext) bool { return c.Capabilities.WikiReadEnabled },
 		Build: func(s *agentService, c ToolRegistrationContext) types.Tool {
-			return tools.NewWikiSearchTool(s.wikiPageService, s.knowledgeService, c.WikiScopes, c.WikiRoutes)
+			searchTool := tools.NewWikiSearchTool(s.wikiPageService, s.knowledgeService, c.WikiScopes, c.WikiRoutes)
+			if s.wikiPageService != nil && s.knowledgeService != nil {
+				history := &agentHistoryEvidence{
+					documents: s.knowledgeService, chunks: s.chunkService, wikiPages: s.wikiPageService, targets: c.Config.SearchTargets,
+				}
+				return tools.WithWikiReadEvidenceRecorder(searchTool, history.rememberWiki)
+			}
+			return searchTool
 		},
 	},
 	{
