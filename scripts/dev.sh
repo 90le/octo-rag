@@ -11,6 +11,7 @@ NC='\033[0m' # 无颜色
 # 获取项目根目录
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 PROJECT_ROOT="$( cd "$SCRIPT_DIR/.." && pwd )"
+DEV_SHELL_COMPOSE_PROJECT="${COMPOSE_PROJECT_NAME:-}"
 
 # 日志函数
 log_info() {
@@ -183,29 +184,64 @@ _wait_odl_hybrid_ready() {
     return 1
 }
 
-# 保留开发项目名和已有数据卷，避免接管旧版根目录 Compose 的同名服务。
+_load_optional_env_files() {
+    if [ -f ".env" ]; then
+        _source_env_file .env || return 1
+    fi
+    if [ -f ".env.local" ]; then
+        _source_env_file .env.local || return 1
+    fi
+    return 0
+}
+
+_resolve_dev_compose_project() {
+    local project="${DEV_SHELL_COMPOSE_PROJECT:-${COMPOSE_PROJECT_NAME:-$(basename "$PROJECT_ROOT" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9_-]+//g; s/^[^a-z0-9]+//')}}"
+    printf '%s' "${project:-octo}"
+}
+
+_normalize_dir() {
+    local p="${1:-}"
+    [ -n "$p" ] || return 0
+    if command -v cygpath >/dev/null 2>&1; then
+        p=$(cygpath -u "$p" 2>/dev/null || printf '%s' "$p")
+    fi
+    p=${p//\\//}
+    if [[ "$p" =~ ^([A-Za-z]):/(.*)$ ]]; then
+        local drive
+        drive=$(printf '%s' "${BASH_REMATCH[1]}" | tr '[:upper:]' '[:lower:]')
+        p="/${drive}/${BASH_REMATCH[2]}"
+    fi
+    while [[ "$p" == */ && "$p" != "/" ]]; do
+        p=${p%/}
+    done
+    printf '%s' "$p"
+}
+
+# 核对开发项目归属，避免接管或误停旧版根目录 Compose、部署编排或其他工作树的容器。
 _check_legacy_root_compose_conflict() {
-    local dev_project="${COMPOSE_PROJECT_NAME:-$(basename "$PROJECT_ROOT" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9_-]+//g; s/^[^a-z0-9]+//')}"
-    dev_project=${dev_project:-octo}
-    local configs files
-    if ! configs=$(docker ps -a --filter "label=com.docker.compose.project=${dev_project}" \
-        --format '{{.Label "com.docker.compose.project.config_files"}}'); then
+    local dev_project="$1"
+    local self_dir entries directory files norm_dir
+    self_dir=$(_normalize_dir "$PROJECT_ROOT")
+    if ! entries=$(docker ps -a --filter "label=com.docker.compose.project=${dev_project}" \
+        --format '{{.Label "com.docker.compose.project.working_dir"}}|{{.Label "com.docker.compose.project.config_files"}}'); then
         log_error "无法核对 Compose 项目 ${dev_project} 的容器，已取消操作。" >&2
         return 1
     fi
-    while IFS= read -r files; do
-        if [[ "$files" == *docker-compose.yml* && "$files" != *docker-compose.dev.yml* ]]; then
-            log_error "项目 ${dev_project} 已有旧版 docker-compose.yml 容器。为保护现有服务和数据卷，拒绝运行 docker-compose.dev.yml。" >&2
+    while IFS='|' read -r directory files; do
+        [ -n "$directory" ] || [ -n "$files" ] || continue
+        norm_dir=$(_normalize_dir "$directory")
+        if [[ "$files" != *docker-compose.dev.yml* || ( -n "$norm_dir" && "$norm_dir" != "$self_dir" ) ]]; then
+            log_error "项目 ${dev_project} 包含非当前工作目录或非 docker-compose.dev.yml 的容器（${files:-未知}，目录 ${directory:-未知}）。为保护现有服务和数据卷，已取消操作。" >&2
             cat >&2 <<EOF
-先停止旧服务：docker compose -f docker-compose.yml stop
+先停止旧服务：docker compose -p "${dev_project}" -f docker-compose.yml stop
 已停止的容器仍占用项目。确认可移除旧容器后执行（保留数据卷）：
   docker compose -p "${dev_project}" -f docker-compose.yml down
-再启动开发依赖：./scripts/dev.sh start（或 make dev-start / make start-all）
+或调整 .env / .env.local 中的 COMPOSE_PROJECT_NAME 后再运行：./scripts/dev.sh start（或 make dev-start / make start-all）
 上游隔离对照请使用 make upstream-start / make upstream-stop。
 EOF
             return 1
         fi
-    done <<< "$configs"
+    done <<< "$entries"
 }
 
 # 启动基础设施服务
@@ -238,7 +274,9 @@ start_services() {
         return 0
     fi
     
-    _check_legacy_root_compose_conflict || return 1
+    local dev_project
+    dev_project="$(_resolve_dev_compose_project)"
+    _check_legacy_root_compose_conflict "$dev_project" || return 1
 
     # 解析 profile 参数
     shift  # 移除 "start" 命令本身
@@ -291,16 +329,16 @@ start_services() {
 
     show_dev_image_notice
     # 启动服务（odl-hybrid 单独 --build，避免每次重建 docreader）
-    "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -f docker-compose.dev.yml $PROFILES up -d "${start_services[@]}"
+    "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -p "$dev_project" -f docker-compose.dev.yml $PROFILES up -d "${start_services[@]}"
     local compose_rc=$?
     if [ "$compose_rc" -eq 0 ] && [[ "$ENABLED_SERVICES" == *"odl-hybrid"* ]]; then
         log_info "构建/更新 odl-hybrid 镜像..."
-        "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -f docker-compose.dev.yml $PROFILES up -d --build odl-hybrid
+        "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -p "$dev_project" -f docker-compose.dev.yml $PROFILES up -d --build odl-hybrid
         _wait_odl_hybrid_ready || true
         # docreader 需读取 DOCREADER_ODL_HYBRID；若刚改 .env，强制重建以注入环境变量
         if _should_enable_odl_hybrid_from_env; then
             log_info "重建 docreader 以应用 DOCREADER_ODL_HYBRID=${DOCREADER_ODL_HYBRID} ..."
-            "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -f docker-compose.dev.yml up -d --force-recreate docreader
+            "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -p "$dev_project" -f docker-compose.dev.yml up -d --force-recreate docreader
         fi
     fi
 
@@ -351,8 +389,11 @@ stop_services() {
     fi
     
     cd "$PROJECT_ROOT" || return 1
-    _check_legacy_root_compose_conflict || return 1
-    "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -f docker-compose.dev.yml down
+    _load_optional_env_files || return 1
+    local dev_project
+    dev_project="$(_resolve_dev_compose_project)"
+    _check_legacy_root_compose_conflict "$dev_project" || return 1
+    "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -p "$dev_project" -f docker-compose.dev.yml down
     
     if [ $? -eq 0 ]; then
         log_success "开发 Compose 停止命令已完成。本地前后端请分别停止。"
@@ -377,8 +418,11 @@ show_logs() {
         return 1
     fi
 
-    cd "$PROJECT_ROOT"
-    "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -f docker-compose.dev.yml logs -f
+    cd "$PROJECT_ROOT" || return 1
+    _load_optional_env_files >/dev/null 2>&1 || true
+    local dev_project
+    dev_project="$(_resolve_dev_compose_project)"
+    "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -p "$dev_project" -f docker-compose.dev.yml logs -f
 }
 
 # 查看状态
@@ -388,8 +432,11 @@ show_status() {
         return 1
     fi
 
-    cd "$PROJECT_ROOT"
-    "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -f docker-compose.dev.yml ps
+    cd "$PROJECT_ROOT" || return 1
+    _load_optional_env_files >/dev/null 2>&1 || true
+    local dev_project
+    dev_project="$(_resolve_dev_compose_project)"
+    "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -p "$dev_project" -f docker-compose.dev.yml ps
 }
 
 # 远程开发模式下检查基础设施端口是否可达

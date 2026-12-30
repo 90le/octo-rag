@@ -80,17 +80,99 @@ default_upstream_project() {
     printf '%s-%s-upstream' "${slug:-octo}" "${digest:0:8}"
 }
 
+normalize_dir() {
+    local p="${1:-}"
+    [[ -n "$p" ]] || return 0
+    if command -v cygpath >/dev/null 2>&1; then
+        p=$(cygpath -u "$p" 2>/dev/null || printf '%s' "$p")
+    fi
+    p=${p//\\//}
+    if [[ "$p" =~ ^([A-Za-z]):/(.*)$ ]]; then
+        local drive
+        drive=$(printf '%s' "${BASH_REMATCH[1]}" | tr '[:upper:]' '[:lower:]')
+        p="/${drive}/${BASH_REMATCH[2]}"
+    fi
+    while [[ "$p" == */ && "$p" != "/" ]]; do
+        p=${p%/}
+    done
+    printf '%s' "$p"
+}
+
+# 从 Compose 实际解析的配置提取本次生效服务的 container_name（自动处理 .env、注释、插值与 COMPOSE_PROFILES）。
+active_fixed_container_names() {
+    local target="${1:-}" resolved
+    if ! resolved=$("${compose[@]}" config 2>/dev/null); then
+        echo "无法解析 docker-compose.yml（请检查 .env 和 COMPOSE_PROFILES 配置），已取消操作。" >&2
+        exit 1
+    fi
+    awk -v target="$target" '
+        /^services:[[:space:]]*$/ { in_services = 1; next }
+        in_services && /^[^[:space:]]/ { exit }
+        in_services && /^  [a-zA-Z0-9_.-]+:[[:space:]]*$/ {
+            svc = $0; sub(/^  /, "", svc); sub(/:$/, "", svc); next
+        }
+        in_services && svc != "" && /^    container_name:[[:space:]]*/ {
+            if (target != "" && svc != target) next
+            cname = $0
+            sub(/^    container_name:[[:space:]]*/, "", cname)
+            gsub(/^["'\'' ]+|["'\'' ]+$/, "", cname)
+            if (cname != "") print cname
+        }
+    ' <<< "$resolved"
+}
+
+# 升级后直接运行 --stop / --list 时，如隔离项目为空但本目录存在旧项目容器，提示针对旧项目操作。
+check_legacy_root_project() {
+    local verb="$1" own_entries all_entries proj directory files self_dir norm_dir
+    self_dir=$(normalize_dir "$PWD")
+    own_entries=$(docker ps -a --filter "label=com.docker.compose.project=${upstream_project}" --format '{{.ID}}' 2>/dev/null || true)
+    [[ -z "$own_entries" ]] || return 0
+    all_entries=$(docker ps -a --format '{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.project.working_dir"}}|{{.Label "com.docker.compose.project.config_files"}}' 2>/dev/null || true)
+    while IFS='|' read -r proj directory files; do
+        [[ -n "$proj" && "$proj" != "$upstream_project" ]] || continue
+        norm_dir=$(normalize_dir "$directory")
+        if [[ "$norm_dir" == "$self_dir" && "$files" == *docker-compose.yml* && "$files" != *docker-compose.dev.yml* ]]; then
+            echo "检测到当前工作目录仍有旧版根目录 Compose 项目 ${proj} 的容器（而非隔离项目 ${upstream_project}）。" >&2
+            echo "请显式操作旧项目：docker compose -p \"${proj}\" -f docker-compose.yml ${verb}" >&2
+            exit 1
+        fi
+    done <<< "$all_entries"
+}
+
+# 核对上游项目标签归属，避免同名项目误操作开发依赖或其他工作树的容器。
+check_upstream_project_ownership() {
+    local entries directory files self_dir norm_dir
+    self_dir=$(normalize_dir "$PWD")
+    if ! entries=$(docker ps -a --filter "label=com.docker.compose.project=${upstream_project}" \
+        --format '{{.Label "com.docker.compose.project.working_dir"}}|{{.Label "com.docker.compose.project.config_files"}}'); then
+        echo "无法核对 Compose 项目 ${upstream_project} 的容器归属，已取消操作。" >&2
+        exit 1
+    fi
+    while IFS='|' read -r directory files; do
+        [[ -n "$directory" || -n "$files" ]] || continue
+        norm_dir=$(normalize_dir "$directory")
+        if [[ "$files" == *docker-compose.dev.yml* || ( -n "$files" && "$files" != *docker-compose.yml* ) || ( -n "$norm_dir" && "$norm_dir" != "$self_dir" ) ]]; then
+            echo "项目 ${upstream_project} 包含非当前工作目录或开发配置（${files:-未知}，目录 ${directory:-未知}）的容器，已取消操作。" >&2
+            echo "请使用独立项目名 OCTO_UPSTREAM_COMPOSE_PROJECT 或在原工作目录操作对应环境。" >&2
+            exit 1
+        fi
+    done <<< "$entries"
+}
+
 # container_name 是 Docker 全局名称，项目隔离不能避免重名。
 check_fixed_container_names() {
+    local target="${1:-}"
     [[ -f docker-compose.yml ]] || return 0
-    local fixed containers name project directory
-    fixed=$(sed -nE "s/^[[:space:]]*container_name:[[:space:]]*['\"]?([a-zA-Z0-9][a-zA-Z0-9_.-]*)['\"]?[[:space:]]*(#.*)?$/\1/p" docker-compose.yml)
+    local fixed containers name project directory self_dir norm_dir
+    fixed=$(active_fixed_container_names "$target")
     [[ -n "$fixed" ]] || return 0
+    self_dir=$(normalize_dir "$PWD")
     containers=$(docker ps -a --format '{{.Names}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.project.working_dir"}}')
     while IFS='|' read -r name project directory; do
         grep -Fxq -- "$name" <<< "$fixed" || continue
-        if [[ "$project" != "$upstream_project" || ( -n "$directory" && "$directory" != "$PWD" ) ]]; then
-            echo "容器名 $name 已被项目 ${project:-未知}（目录 ${directory:-未知}）占用，已取消启动。" >&2
+        norm_dir=$(normalize_dir "$directory")
+        if [[ "$project" != "$upstream_project" || ( -n "$norm_dir" && "$norm_dir" != "$self_dir" ) ]]; then
+            echo "容器名 $name 已被项目 ${project:-未知}（目录 ${directory:-未知}）占用，已取消操作。" >&2
             echo "请先在原工作目录停止该服务并移除占名容器，再重试。" >&2
             exit 1
         fi
@@ -166,8 +248,21 @@ fi
 upstream_project=${OCTO_UPSTREAM_COMPOSE_PROJECT:-$(default_upstream_project)}
 compose+=(-p "$upstream_project" -f docker-compose.yml)
 
-if [[ "$action" == docker || "$action" == build ]]; then
+if [[ "$action" == docker || "$action" == build || "$action" == restart || "$action" == stop ]]; then
+    check_upstream_project_ownership
+fi
+if [[ "$action" == stop ]]; then
+    check_legacy_root_project stop
+elif [[ "$action" == list ]]; then
+    check_legacy_root_project ps
+elif [[ "$action" == docker || "$action" == build ]]; then
     check_fixed_container_names
+elif [[ "$action" == restart ]]; then
+    check_fixed_container_names "$service"
+    if ! "${compose[@]}" ps --services | grep -Fxq -- "$service"; then
+        echo "项目 ${upstream_project} 中未找到运行中的 Compose 服务 '${service}'，已取消重启。" >&2
+        exit 1
+    fi
 fi
 
 case "$action" in

@@ -75,14 +75,24 @@ class DevEntrypointTests(unittest.TestCase):
         for name in ("dev.sh", "start_all.sh"):
             shutil.copy(octo.ROOT / "scripts" / name, scripts)
         (root / "VERSION").write_bytes(b"test\n")
-        (root / "docker-compose.yml").write_bytes(b'services:\n  app:\n    container_name: "fixture-app" # fixed\n')
+        (root / "docker-compose.yml").write_bytes(
+            b'services:\n'
+            b'  app:\n'
+            b'    container_name: "fixture-app" # fixed\n'
+            b'  odl-hybrid:\n'
+            b'    container_name: "WeKnora-odl-hybrid"\n'
+            b'    profiles:\n'
+            b'      - odl-hybrid\n'
+        )
         version = scripts / "get_version.sh"
         version.write_bytes(b"#!/bin/bash\necho 'VERSION=test COMMIT_ID=abc BUILD_TIME=now'\n")
         version.chmod(0o755)
         return root
 
     def run_wrapper(self, *args, allow=None, project=None, with_env=False, root=None,
-                    script="start_all.sh", containers="", dev_project=None):
+                    script="start_all.sh", containers="", project_containers="", legacy_containers="",
+                    dev_project=None, running_services="app", env_text="", env_local_text=None,
+                    compose_config=None):
         bash = shutil.which("bash")
         if os.name == "nt":
             git = Path(shutil.which("git") or "git")
@@ -91,11 +101,22 @@ class DevEntrypointTests(unittest.TestCase):
         if not bash:
             self.skipTest("Bash unavailable")
         # Stub both Compose variants, including for refusal tests. Never contact a daemon.
+        default_config = "services:\n  app:\n    container_name: fixture-app\n"
         stub = r"""
             docker() {
                 echo "$*" >> docker.calls
-                if [[ "$1" == ps ]]; then
+                if [[ "$1" == ps && "$*" == *"--filter label=com.docker.compose.project="* && "$*" == *"{{.ID}}"* ]]; then
+                    printf '%s\n' "$MOCK_OWN_IDS"
+                elif [[ "$1" == ps && "$*" == *"--filter label=com.docker.compose.project="* ]]; then
+                    printf '%s\n' "$MOCK_PROJECT_CONTAINERS"
+                elif [[ "$1" == ps && "$*" == *"com.docker.compose.project.config_files"* ]]; then
+                    printf '%s\n' "$MOCK_LEGACY_CONTAINERS"
+                elif [[ "$1" == ps ]]; then
                     printf '%s\n' "$MOCK_CONTAINERS"
+                elif [[ "$*" == *" config" ]]; then
+                    printf '%s' "$MOCK_COMPOSE_CONFIG"
+                elif [[ "$*" == *" ps --services" ]]; then
+                    printf '%s\n' "$MOCK_RUNNING_SERVICES"
                 else
                     echo "$*"
                 fi
@@ -103,7 +124,16 @@ class DevEntrypointTests(unittest.TestCase):
             docker-compose() { docker "$@"; }
             source "./scripts/$SCRIPT_NAME" "$@"
         """
-        env = dict(os.environ, MOCK_CONTAINERS=containers, SCRIPT_NAME=script)
+        env = dict(
+            os.environ,
+            MOCK_CONTAINERS=containers,
+            MOCK_PROJECT_CONTAINERS=project_containers if script == "start_all.sh" else containers,
+            MOCK_LEGACY_CONTAINERS=legacy_containers,
+            MOCK_OWN_IDS="",
+            MOCK_COMPOSE_CONFIG=default_config if compose_config is None else compose_config,
+            MOCK_RUNNING_SERVICES=running_services,
+            SCRIPT_NAME=script,
+        )
         for key, value in (("OCTO_ALLOW_UPSTREAM_COMPOSE", allow), ("OCTO_UPSTREAM_COMPOSE_PROJECT", project),
                            ("COMPOSE_PROJECT_NAME", dev_project), ("DEV_REMOTE_HOST", None)):
             if value is None:
@@ -113,13 +143,15 @@ class DevEntrypointTests(unittest.TestCase):
         root = root or self.checkout()
         env_file = root / ".env"
         if with_env:
-            env_file.touch()
+            env_file.write_text(env_text, encoding="utf-8")
+        if env_local_text is not None:
+            (root / ".env.local").write_text(env_local_text, encoding="utf-8")
         calls = root / "docker.calls"
         calls.write_bytes(b"")
         result = subprocess.run([bash, "-c", stub, "test", *args], cwd=root, env=env,
                                 capture_output=True, encoding="utf-8", timeout=60)
         self.assertEqual(env_file.exists(), with_env)
-        if not with_env and result.returncode != 0:
+        if not with_env and not project_containers and not legacy_containers and result.returncode != 0:
             # Detect even a version probe whose stdout/stderr were suppressed.
             self.assertEqual(calls.read_bytes(), b"")
         return result
@@ -178,46 +210,95 @@ class DevEntrypointTests(unittest.TestCase):
                     self.assertEqual(result.stdout.splitlines(), [prefix + c for c in commands])
 
     def test_fixed_container_conflict(self):
-        for action in ("--docker", "--no-pull"):
+        for action_args in (("--docker",), ("--no-pull",), ("--restart", "app")):
             for owner, directory in (("other", ""), ("mine", "/other/checkout")):
-                with self.subTest(action=action, owner=owner, directory=directory):
+                with self.subTest(action=action_args, owner=owner, directory=directory):
                     root = self.checkout()
-                    result = self.run_wrapper("--upstream-compose", action, project="mine", root=root,
+                    result = self.run_wrapper("--upstream-compose", *action_args, project="mine", root=root,
                                               with_env=True, containers=f"fixture-app|{owner}|{directory}")
                     self.assertEqual(result.returncode, 1, result.stderr)
                     for hint in ("fixture-app", owner, directory or "other"):
                         self.assertIn(hint, result.stderr)
-                    self.assertNotIn(" up ", (root / "docker.calls").read_text())
-        own = self.run_wrapper("--upstream-compose", "--docker", project="mine", with_env=True,
-                               containers="unrelated|other|/other\nfixture-app|mine|")
+                    calls = (root / "docker.calls").read_text()
+                    self.assertNotIn(" up ", calls)
+                    self.assertNotIn(" build ", calls)
+        # Missing running service refuses --restart before build/up.
+        missing_svc = self.run_wrapper("--upstream-compose", "--restart", "app", project="mine",
+                                       with_env=True, running_services="postgres")
+        self.assertEqual(missing_svc.returncode, 1)
+        self.assertIn("app", missing_svc.stderr)
+        # Disabled-profile container (odl-hybrid) and same-checkout Windows path do not cause false conflicts.
+        root = self.checkout()
+        win_dir = str(root).replace("/", "\\")
+        own = self.run_wrapper("--upstream-compose", "--docker", project="mine", root=root, with_env=True,
+                               containers=f"unrelated|other|/other\nWeKnora-odl-hybrid|dev|/dev\nfixture-app|mine|{win_dir}",
+                               project_containers=f"{win_dir}|/checkout/docker-compose.yml")
         self.assertEqual(own.returncode, 0, own.stderr)
         self.assertIn(" up --pull always -d", own.stdout)
+        # Resolved Compose config including active profile service catches WeKnora-odl-hybrid conflict.
+        with_odl_cfg = "services:\n  app:\n    container_name: fixture-app\n  odl-hybrid:\n    container_name: WeKnora-odl-hybrid\n"
+        blocked_odl = self.run_wrapper("--upstream-compose", "--docker", project="mine", root=root, with_env=True,
+                                       compose_config=with_odl_cfg, containers="WeKnora-odl-hybrid|dev|/dev")
+        self.assertEqual(blocked_odl.returncode, 1)
+        self.assertIn("WeKnora-odl-hybrid", blocked_odl.stderr)
+        self.assertNotIn(" up ", (root / "docker.calls").read_text())
+        # Legacy root Compose containers in the same checkout warn on --stop / --list instead of silent no-op.
+        for flag, expected_verb in (("--stop", "stop"), ("--list", "ps")):
+            with self.subTest(legacy_flag=flag):
+                r_leg = self.checkout()
+                leg_win = str(r_leg).replace("/", "\\")
+                res = self.run_wrapper(flag, root=r_leg, legacy_containers=f"octotest|{leg_win}|/c/docker-compose.yml")
+                self.assertEqual(res.returncode, 1)
+                self.assertIn(f'docker compose -p "octotest" -f docker-compose.yml {expected_verb}', res.stderr)
+        # Project ownership guard blocks upstream up/stop when project holds dev or other-worktree containers.
+        for action_args, with_env in ((("--upstream-compose", "--docker"), True), (("--stop",), False)):
+            for proj_label in (f"{win_dir}|/checkout/docker-compose.dev.yml", "/other/worktree|/other/docker-compose.yml"):
+                with self.subTest(action=action_args, proj_label=proj_label):
+                    r_own = self.checkout()
+                    blocked = self.run_wrapper(*action_args, project="shared", root=r_own, with_env=with_env,
+                                               project_containers=proj_label)
+                    self.assertEqual(blocked.returncode, 1)
+                    self.assertIn("shared", blocked.stderr)
+                    calls = (r_own / "docker.calls").read_text()
+                    self.assertNotIn(" up ", calls)
+                    self.assertNotIn(" stop", calls)
 
     def test_dev_preserves_legacy_root_services(self):
         for action, verb in (("start", "up"), ("stop", "down")):
-            for labels, conflict, project in (
-                ("", False, None),
-                ("/checkout/docker-compose.dev.yml", False, None),
-                ("/checkout/docker-compose.yml,/checkout/docker-compose.dev.yml", False, None),
-                ("/checkout/docker-compose.dev.yml\n/checkout/docker-compose.yml", True, None),
-                ("/checkout/docker-compose.yml", True, "custom-dev"),
+            for labels, conflict, project, env_text, env_local_text, expected in (
+                ("", False, None, "", None, "octotest"),
+                ("{SELF}|/checkout/docker-compose.dev.yml", False, None, "", None, "octotest"),
+                ("{SELF}|/checkout/docker-compose.yml,/checkout/docker-compose.dev.yml", False, None, "", None, "octotest"),
+                ("{SELF}|/checkout/docker-compose.dev.yml\n{SELF}|/checkout/docker-compose.yml", True, None, "", None, "octotest"),
+                ("{SELF}|/checkout/docker-compose.yml", True, "custom-dev", "", None, "custom-dev"),
+                ("{SELF}|/checkout/docker-compose.yml", True, None, "COMPOSE_PROJECT_NAME=oldstack\n", None, "oldstack"),
+                ("{SELF}|/checkout/docker-compose.yml", True, None, "COMPOSE_PROJECT_NAME=oldstack\n",
+                 "COMPOSE_PROJECT_NAME=localstack\n", "localstack"),
+                ("{SELF}|/checkout/docker-compose.dev.yml", False, None, "COMPOSE_PROJECT_NAME=oldstack\n",
+                 "COMPOSE_PROJECT_NAME=localstack\n", "localstack"),
+                ("/other/worktree|/other/docker-compose.dev.yml", True, None, "",
+                 "COMPOSE_PROJECT_NAME=localstack\n", "localstack"),
+                ("{SELF}|/checkout/deploy/octo/compose.yaml", True, None, "",
+                 "COMPOSE_PROJECT_NAME=prodstack\n", "prodstack"),
             ):
-                with self.subTest(action=action, labels=labels, project=project):
+                with self.subTest(action=action, labels=labels, expected=expected):
                     root = self.checkout()
+                    resolved_labels = labels.replace("{SELF}", str(root).replace("/", "\\"))
                     result = self.run_wrapper(action, root=root, script="dev.sh", with_env=True,
-                                              containers=labels, dev_project=project)
+                                              containers=resolved_labels, dev_project=project,
+                                              env_text=env_text, env_local_text=env_local_text)
                     calls = (root / "docker.calls").read_text()
-                    expected = project or "octotest"
                     self.assertIn(f"ps -a --filter label=com.docker.compose.project={expected} --format", calls)
                     self.assertIn('com.docker.compose.project.config_files', calls)
                     if conflict:
                         self.assertEqual(result.returncode, 1)
                         self.assertNotRegex(calls, r"\b(up|down)\b")
-                        for hint in (expected, "docker-compose.yml", "./scripts/dev.sh start", "make upstream-start"):
+                        for hint in (expected, f'docker compose -p "{expected}" -f docker-compose.yml stop',
+                                     "./scripts/dev.sh start", "make upstream-start"):
                             self.assertIn(hint, result.stderr)
                     else:
                         self.assertEqual(result.returncode, 0, result.stderr)
-                        self.assertRegex(calls, rf"compose -f docker-compose\.dev\.yml .*\b{verb}\b")
+                        self.assertRegex(calls, rf"compose -p {expected} -f docker-compose\.dev\.yml .*\b{verb}\b")
 
 
 class ModeTests(unittest.TestCase):
