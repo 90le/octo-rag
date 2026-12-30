@@ -36,9 +36,10 @@ func IMTextProjectionContent(k *Knowledge, c *Chunk) (string, bool) {
 }
 
 // IsCurrentIMTextChunk checks that a citation still identifies a published
-// IM text or FAQ chunk, even if background sync has refreshed its content.
+// IM text or FAQ chunk, keeping empty/tampered same-revision bodies rejected
+// while allowing forward background sync revisions.
 func IsCurrentIMTextChunk(k *Knowledge, c *Chunk, r *SearchResult) bool {
-	if !IsCurrentReferenceChunk(k, c, r) || (r.ChunkType != "" && r.ChunkType != string(c.ChunkType)) {
+	if !IsCurrentCitedChunk(k, c, r) {
 		return false
 	}
 	_, ok := IMTextProjectionContent(k, c)

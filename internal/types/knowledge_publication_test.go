@@ -11,12 +11,28 @@ func TestCurrentReferenceChunkSeparatesLivenessFromExactMatch(t *testing.T) {
 	c := &Chunk{ID: "block", KnowledgeID: k.ID, KnowledgeBaseID: "kb", TenantID: 1, IsEnabled: true, Content: "current", ContentRevision: 2, ChunkType: ChunkTypeText}
 	r := &SearchResult{ID: c.ID, KnowledgeID: k.ID, KnowledgeBaseID: "kb", Content: "earlier", ContentRevision: 1}
 	require.True(t, IsCurrentReferenceChunk(k, c, r))
+	require.True(t, IsCurrentCitedChunk(k, c, r))
 	require.True(t, IsCurrentIMTextChunk(k, c, r))
 	require.False(t, MatchesReferenceChunk(k, c, r))
 	require.False(t, MatchesIMTextReference(k, c, r))
 	r.Content, r.ContentRevision = c.Content, c.ContentRevision
+	require.True(t, IsCurrentCitedChunk(k, c, r))
 	require.True(t, MatchesReferenceChunk(k, c, r))
 	require.True(t, MatchesIMTextReference(k, c, r))
+	// Empty metadata-only reference and tampered same-revision subset must fail closed.
+	empty := *r
+	empty.Content, empty.ContentRevision = "", 0
+	require.False(t, IsCurrentCitedChunk(k, c, &empty))
+	require.False(t, IsCurrentIMTextChunk(k, c, &empty))
+	tampered := *r
+	tampered.Content = "curren"
+	require.False(t, IsCurrentCitedChunk(k, c, &tampered))
+	require.False(t, IsCurrentIMTextChunk(k, c, &tampered))
+	// Future/rolled-back revision fails closed.
+	future := *r
+	future.ContentRevision = c.ContentRevision + 1
+	require.False(t, IsCurrentCitedChunk(k, c, &future))
+	require.False(t, IsCurrentIMTextChunk(k, c, &future))
 	c.Content = "<image_ocr>only</image_ocr>"
 	require.False(t, IsCurrentIMTextChunk(k, c, r))
 	c.Content = r.Content

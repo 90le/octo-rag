@@ -207,7 +207,7 @@ func TestAgentToolRegistryGraphIMRequiresTrace(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(octobusiness.EncodedQualityTurn(ctx)), &turn))
 	require.ElementsMatch(t, []octobusiness.QualitySource{
 		{Library: "kb", ChunkID: "block", ContentRevision: 4, ContentDigest: types.WikiContentDigest("graph evidence")},
-		{Library: "kb", WikiSlug: page.Slug, Version: page.Version, Digest: types.WikiContentDigest(page.Content)},
+		{Library: "kb", WikiSlug: page.Slug, Version: page.Version, Digest: types.WikiContentDigest(page.Content), SourceDocs: types.CanonicalWikiSourceDocs(page.SourceRefs)},
 	}, turn.Sources)
 }
 

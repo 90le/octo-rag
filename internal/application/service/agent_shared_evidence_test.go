@@ -549,7 +549,8 @@ func TestSharedEvidenceWikiOnlyAgentTurnBindsCompletionProof(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(octobusiness.EncodedQualityTurn(ctx)), &quality))
 	require.Contains(t, quality.Sources, octobusiness.QualitySource{
 		Library: "kb", WikiSlug: "guide", Version: 3,
-		Digest: types.WikiContentDigest("wiki body"),
+		Digest:     types.WikiContentDigest("wiki body"),
+		SourceDocs: types.CanonicalWikiSourceDocs(page.SourceRefs),
 	})
 
 	// The original reply cannot be replayed after any live wiki lifecycle

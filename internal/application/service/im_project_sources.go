@@ -438,8 +438,7 @@ func workspaceSourceRefsFromEvidence(
 			if !types.IsCurrentIMTextChunk(&document, &chunk, ref) {
 				return ErrWorkspaceUnavailable
 			}
-		} else if !types.IsCurrentReferenceChunk(&document, &chunk, ref) ||
-			(ref.ChunkType != "" && ref.ChunkType != string(chunk.ChunkType)) {
+		} else if !types.IsCurrentCitedChunk(&document, &chunk, ref) {
 			return ErrWorkspaceUnavailable
 		}
 		return add(types.WorkspaceSourceRef{

@@ -43,6 +43,24 @@ func IsCurrentReferenceChunk(k *Knowledge, c *Chunk, r *SearchResult) bool {
 	return liveReferenceChunk(k, c, r) && IsCurrentReferenceDocument(k)
 }
 
+// IsCurrentCitedChunk checks that a stored citation still points to a live,
+// published chunk: empty metadata-only citations and tampered same-revision
+// bodies fail closed, while forward background sync revisions remain valid.
+func IsCurrentCitedChunk(k *Knowledge, c *Chunk, r *SearchResult) bool {
+	if !IsCurrentReferenceChunk(k, c, r) || r.Content == "" ||
+		(r.ChunkType != "" && r.ChunkType != string(c.ChunkType)) {
+		return false
+	}
+	if r.ContentRevision == c.ContentRevision {
+		if r.Content == c.Content {
+			return true
+		}
+		projected, ok := IMTextProjectionContent(k, c)
+		return ok && projected == r.Content
+	}
+	return r.ContentRevision >= 0 && c.ContentRevision > r.ContentRevision
+}
+
 func liveReferenceChunk(k *Knowledge, c *Chunk, r *SearchResult) bool {
 	return k != nil && c != nil && r != nil && k.TenantID != 0 && c.TenantID == k.TenantID &&
 		k.ID != "" && r.KnowledgeID == k.ID && c.KnowledgeID == k.ID &&

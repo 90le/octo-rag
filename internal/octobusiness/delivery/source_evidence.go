@@ -113,8 +113,7 @@ func VerifyIMSourceEvidence(ctx context.Context, db *gorm.DB, check shared.Sourc
 			if !types.IsCurrentIMTextChunk(&doc, &chunk, ref) {
 				return false, shared.ErrSourceEvidenceDenied
 			}
-		} else if !types.IsCurrentReferenceChunk(&doc, &chunk, ref) ||
-			(ref.ChunkType != "" && ref.ChunkType != string(chunk.ChunkType)) {
+		} else if !types.IsCurrentCitedChunk(&doc, &chunk, ref) {
 			return false, shared.ErrSourceEvidenceDenied
 		}
 		return true, nil

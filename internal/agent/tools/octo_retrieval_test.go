@@ -123,7 +123,8 @@ func TestOctoRegisteredRetrievalWikiPartialResults(t *testing.T) {
 				require.True(t, retrieval.HasDocumentEvidence(tc.name, result.Output, result.Data))
 				require.Equal(t, []octobusiness.QualitySource{{
 					Library: "online", WikiSlug: slug, Version: page.Version,
-					Digest: types.WikiContentDigest(page.Content),
+					Digest:     types.WikiContentDigest(page.Content),
+					SourceDocs: types.WikiSourceDocsNone,
 				}}, turn.Sources)
 			}
 		})
