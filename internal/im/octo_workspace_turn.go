@@ -683,16 +683,17 @@ func (s *Service) finishIMProjectTurn(
 		})
 	}
 	hasOutputs := len(selected) != 0 || len(texts) != 0 || len(files) != 0 || deferredOutputs
-	resumeSources, err := imProjectResumeSourcesFromMessage(msg)
-	if err != nil || (hasOutputs && s.validateIMProjectResumeSources(ctx, resumeSources) != nil) {
+	resumeSources, resumeErr := imProjectResumeSourcesFromMessage(msg)
+	if hasOutputs && (resumeErr != nil || s.validateIMProjectResumeSources(ctx, resumeSources) != nil) {
 		s.abortIMProjectTurn(context.WithoutCancel(ctx), turn)
 		return ctx, answer, ErrScopeDenied
 	}
-	if hasOutputs || proof != nil || len(originals) > 0 || len(resumeSources) > 0 {
+	if hasOutputs || proof != nil || len(originals) > 0 || len(resumeSources) > 0 || resumeErr != nil {
 		refs, quality := proof.snapshot()
 		ctx = appservice.WithIMProjectSourceEvidence(ctx, appservice.IMProjectSourceEvidence{
 			RequireSourceRevalidation: hasOutputs,
 			Originals:                 originals, References: refs, QualityJSON: quality, ResumeSources: resumeSources,
+			ResumeSourcesErr: resumeErr,
 			ValidateResumeSources: func(checkCtx context.Context, sources []types.ResumeSource) error {
 				return s.validateIMProjectResumeSources(checkCtx, sources)
 			},
