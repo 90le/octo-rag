@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,6 +14,118 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
+
+func TestFinishEvidenceDistinguishesRevocationFromProviderFailure(t *testing.T) {
+	providerErr := errors.New("LLM 502")
+	for _, tc := range []struct {
+		name    string
+		failure error
+		revoke  string
+	}{
+		{"revoked", nil, "shared"},
+		{"provider failure", providerErr, ""},
+		{"cancelled", context.Canceled, ""},
+		{"provider failure with revocation", providerErr, "shared"},
+		{"sandbox denied", types.ErrIMSandboxDenied, "sandbox"},
+		{"channel denied", collaboration.ErrScope, "channel"},
+		{"membership lost", providerErr, "context"},
+		{"paged source lost", context.Canceled, "page"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, base := engineCollaboration(t)
+			root, err := r.AcquireParent(t.Context(), base.Scope)
+			require.NoError(t, err)
+			ctx := types.WithPrincipal(types.WithExecutionTenant(t.Context(), root.Scope.TenantID),
+				types.Principal{Type: types.PrincipalWebUser, ID: root.Scope.UserID})
+			require.NoError(t, r.Configure(ctx, root.Scope, root.ParentOwner, nil))
+			require.NoError(t, root.RememberEvidence(ctx, []collaboration.EvidenceVersion{{Library: "kb", Document: "doc", Chunk: "block", Version: "v1"}}))
+			e, _ := newPageTestEngine(t, ctx, &mockChat{})
+			e.SetCollaboration(root)
+			require.NotEmpty(t, e.resultPages.store(agenttools.ToolSearchKnowledge, "preview", pageTestSource("preview").ResultSources))
+			var contextChecks, pageChecks int
+			e.SetContextGuard(func(call context.Context) error {
+				contextChecks++
+				require.NoError(t, call.Err())
+				if tc.revoke == "context" {
+					return errors.New("membership removed")
+				}
+				return nil
+			})
+			e.resultPages.current = func(call context.Context, refs []agenttools.ResultPageProof) bool {
+				pageChecks++
+				require.NoError(t, call.Err())
+				return len(refs) == 1 && tc.revoke != "page"
+			}
+			checks := 0
+			e.SetSharedEvidenceGuard(nil, func(call context.Context, refs []collaboration.EvidenceVersion) bool {
+				checks++
+				require.NoError(t, call.Err())
+				return len(refs) == 1 && (checks == 1 || tc.revoke != "shared")
+			})
+			require.NoError(t, e.checkSharedEvidence(ctx))
+			state := &types.AgentState{
+				IsComplete: true, FinalAnswer: "answer",
+				KnowledgeRefs:        []*types.SearchResult{{Content: "source"}},
+				RoundSteps:           []types.AgentStep{{Thought: "step"}},
+				PendingSteerMessages: []string{"pending"},
+			}
+			e.progress.collaborationDeliveries = []CollaborationDelivery{{Events: []collaboration.Event{{
+				Kind: "succeeded", Content: `{"session_id":"child","result":{"artifacts":[{"url":"resource://report"}]}}`,
+			}}}}
+			require.Len(t, e.collaborationArtifacts(), 1)
+			var terminal event.AgentCompleteData
+			e.eventBus.On(event.EventAgentComplete, func(_ context.Context, evt event.Event) error {
+				terminal = evt.Data.(event.AgentCompleteData)
+				return nil
+			})
+			if tc.failure == context.Canceled || (tc.failure != nil && tc.revoke == "shared") {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+			}
+			err = e.finishEvidence(ctx, state, tc.failure)
+			if tc.failure == nil {
+				require.ErrorIs(t, err, errSharedEvidence)
+			} else {
+				require.ErrorIs(t, err, tc.failure)
+			}
+			e.emitCompletionEvent(ctx, state, "s", "msg", time.Now(), err)
+			if tc.revoke != "" {
+				require.False(t, state.IsComplete)
+				require.Empty(t, state.FinalAnswer)
+				require.Empty(t, state.RoundSteps)
+				require.Empty(t, state.KnowledgeRefs)
+				require.Empty(t, e.collaborationArtifacts())
+				require.True(t, terminal.NoFiles)
+				require.Empty(t, terminal.Artifacts)
+				require.Empty(t, terminal.AgentSteps)
+				require.Empty(t, terminal.KnowledgeRefs)
+				require.Empty(t, terminal.FinalAnswer)
+			} else {
+				require.Equal(t, "answer", state.FinalAnswer)
+				require.Len(t, state.RoundSteps, 1)
+				require.NotEmpty(t, terminal.AgentSteps)
+				require.Equal(t, "step", terminal.AgentSteps.([]types.AgentStep)[0].Thought)
+			}
+			require.Equal(t, 2, checks)
+			require.Equal(t, 1, contextChecks)
+			require.Equal(t, 1, pageChecks)
+		})
+	}
+}
+
+func TestAuthorityRevocationSurvivesSuccessfulFinalRecheck(t *testing.T) {
+	ctx := t.Context()
+	e := newTestEngine(t, &mockChat{})
+	denied := errors.New("membership removed")
+	e.SetContextGuard(func(context.Context) error { return denied })
+	require.ErrorIs(t, e.recheckContext(ctx), denied)
+	e.SetContextGuard(func(context.Context) error { return nil })
+	state := &types.AgentState{FinalAnswer: "answer", RoundSteps: []types.AgentStep{{Thought: "step"}}}
+	require.ErrorIs(t, e.finishEvidence(ctx, state, denied), denied)
+	require.Empty(t, state.FinalAnswer)
+	require.Empty(t, state.RoundSteps)
+}
 
 func TestSharedEvidenceWorkerResultRejectedBeforeSummaryOrDelivery(t *testing.T) {
 	r, base := engineCollaboration(t)

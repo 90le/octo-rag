@@ -7,11 +7,13 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -32,7 +34,8 @@ func pageTestSource(body string) *types.ToolResult {
 }
 
 func TestTurnResultPagesAreBoundedAndAuthorized(t *testing.T) {
-	ctx, meta := pageTestContext(t)
+	base, meta := pageTestContext(t)
+	ctx := types.WithIMOriginals(base, "release")
 	e := newTestEngine(t, &mockChat{}, withMaxContextTokens(64000))
 	e.toolRegistry = agenttools.NewToolRegistry()
 	reader := agenttools.NewReadFileTool(nil)
@@ -74,149 +77,377 @@ func TestTurnResultPagesAreBoundedAndAuthorized(t *testing.T) {
 	require.False(t, read(ctx, &wrong).Success)
 	require.False(t, read(context.WithValue(ctx, types.TenantIDContextKey, uint64(8)), meta).Success)
 	require.False(t, read(types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalIMUser, ID: "someone"}), meta).Success)
+	wrong = *meta
+	wrong.UserID = "other"
+	require.False(t, read(ctx, &wrong).Success)
+	require.False(t, read(base, meta).Success)
+	require.False(t, read(types.WithIMOriginals(ctx, "other"), meta).Success)
 	allowed = false
 	require.False(t, read(ctx, meta).Success)
-	_, _, err = e.startModelStream(ctx, history, nil)
-	require.ErrorContains(t, err, "paged evidence is no longer available")
 	allowed = true
+	e.SetContextGuard(func(context.Context) error { return types.ErrIMSandboxDenied })
+	require.False(t, read(ctx, meta).Success)
+	_, _, err = e.startModelStream(ctx, history, nil)
+	require.ErrorIs(t, err, types.ErrIMSandboxDenied)
+	e.SetContextGuard(nil)
 	obj := e.resultPages.items[key]
 	obj.body += "corrupt"
 	require.False(t, read(ctx, meta).Success)
 	obj.body = body
-	obj.expires = time.Now().Add(-time.Second)
+	require.True(t, read(ctx, meta).Success)
+	e.toolRegistry = agenttools.NewToolRegistry()
+	e.toolRegistry.RegisterTool(reader)
 	require.False(t, read(ctx, meta).Success)
-	e.closeResultPages()
-	require.False(t, read(ctx, meta).Success)
-	require.Empty(t, e.resultPages.items)
 }
 
-func TestFirstPreviewAndExpiredPagesCannotReachProvider(t *testing.T) {
-	for _, scenario := range []string{"revoke", "revision", "expire", "release"} {
-		t.Run(scenario, func(t *testing.T) {
-			ctx, meta := pageTestContext(t)
-			model := &mockChat{}
-			e := newTestEngine(t, model, withMaxContextTokens(64000))
-			e.toolRegistry = agenttools.NewToolRegistry()
-			reader := agenttools.NewReadFileTool(nil)
-			e.toolRegistry.RegisterTool(reader)
-			e.toolRegistry.RegisterTool(newCountingTool(agenttools.ToolSearchKnowledge))
-			allowed, revision := true, 7
-			e.EnableResultPages(ctx, "s", "msg", func(_ context.Context, refs []agenttools.ResultPageProof) bool {
-				return allowed && len(refs) == 1 && refs[0].ContentRevision == revision
-			})
-			body := strings.Repeat("PRIVATE", 3000)
-			call := types.ToolCall{ID: "call", Name: agenttools.ToolSearchKnowledge, Result: pageTestSource(body)}
-			messages := e.appendToolResults(nil, types.AgentStep{ToolCalls: []types.ToolCall{call}})
-			require.Contains(t, messages[1].Content, "PRIVATE")
-			require.NoError(t, e.checkPagedEvidence(ctx))
-			switch scenario {
-			case "revoke":
-				allowed = false
-			case "revision":
-				revision++
-			case "expire":
-				for key, page := range e.resultPages.items {
-					part, err := reader.Execute(agenttools.WithToolExecContext(ctx, meta), json.RawMessage(fmt.Sprintf(`{"path":%q,"line_offset":4500}`, key)))
-					require.NoError(t, err)
-					require.True(t, part.Success)
-					page.expires = time.Now().Add(-time.Second)
-				}
-			case "release":
-				e.closeResultPages()
-			}
-			_, _, err := e.startModelStream(ctx, messages, nil)
-			require.ErrorIs(t, err, errExpiredPage)
-			_, err = e.summaryModel().ChatStream(ctx, messages, &chat.ChatOptions{})
-			require.ErrorIs(t, err, errExpiredPage)
-			require.Zero(t, model.callCount)
-			if scenario == "expire" || scenario == "release" {
-				require.Zero(t, e.resultPages.used)
-				require.Empty(t, e.resultPages.items)
-			}
-		})
-	}
-}
-
-func TestExpiredPageRefreshesOnlyAfterCurrentProof(t *testing.T) {
-	ctx, meta := pageTestContext(t)
-	ctx = types.WithIMOriginals(ctx, "release")
-	model := &mockChat{responses: []mockResponse{{chunks: []types.StreamResponse{{Content: "ok", Done: true}}}}}
-	e := newTestEngine(t, model, withMaxContextTokens(64000))
+func newPageTestEngine(t *testing.T, ctx context.Context, model chat.Chat) (*AgentEngine, *agenttools.ReadFileTool) {
+	t.Helper()
+	e := newTestEngine(t, model, withMaxContextTokens(64000), withMaxCompletionTokens(2048))
 	e.toolRegistry = agenttools.NewToolRegistry()
 	reader := agenttools.NewReadFileTool(nil)
 	e.toolRegistry.RegisterTool(reader)
 	e.toolRegistry.RegisterTool(newCountingTool(agenttools.ToolSearchKnowledge))
-	allowed := true
-	e.EnableResultPages(ctx, "s", "msg", func(_ context.Context, refs []agenttools.ResultPageProof) bool {
-		return allowed && len(refs) == 1 && refs[0].ContentRevision == 7
-	})
-	call := types.ToolCall{ID: "a", Name: agenttools.ToolSearchKnowledge, Result: pageTestSource(strings.Repeat("PRIVATE", 3000))}
-	msgs := e.appendToolResults(nil, types.AgentStep{ToolCalls: []types.ToolCall{call}})
-	key := msgs[1].ResultHandle
-	require.NotEmpty(t, key)
-	page, err := reader.Execute(agenttools.WithToolExecContext(ctx, meta), json.RawMessage(fmt.Sprintf(`{"path":%q,"line_offset":5000}`, key)))
-	require.NoError(t, err)
-	require.True(t, page.Success)
-	msgs = e.appendToolResults(msgs, types.AgentStep{ToolCalls: []types.ToolCall{{Name: agenttools.ToolReadFile, ID: "b", Args: map[string]any{"path": key}, Result: page}}})
-	e.resultPages.items[key].expires = time.Now().Add(-time.Second)
-	require.ErrorIs(t, e.checkPagedEvidence(ctx), errExpiredPage)
-	require.Zero(t, e.resultPages.used)
-	allowed = false
-	require.ErrorIs(t, e.refreshExpiredPages(ctx, msgs), errExpiredPage)
-	allowed = true
-	require.ErrorIs(t, e.refreshExpiredPages(types.WithIMOriginals(ctx, "other"), msgs), errExpiredPage)
-	e.prepareRoundContext(ctx, &msgs, len(msgs), 2, "")
-	require.NoError(t, e.contextFailure)
-	for _, i := range []int{1, 3} {
-		require.Contains(t, msgs[i].Content, "expired")
-		require.NotContains(t, msgs[i].Content, "PRIVATE")
-		require.Equal(t, msgs[i-1].ToolCalls[0].ID, msgs[i].ToolCallID)
-	}
-	_, _, err = e.startModelStream(ctx, msgs, nil)
-	require.NoError(t, err)
-	require.Equal(t, 1, model.callCount)
-	lost, err := reader.Execute(agenttools.WithToolExecContext(ctx, meta), json.RawMessage(fmt.Sprintf(`{"path":%q}`, key)))
-	require.NoError(t, err)
-	require.False(t, lost.Success)
-	allowed = false
-	require.ErrorIs(t, e.checkPagedEvidence(ctx), errExpiredPage)
+	e.EnableResultPages(ctx, "s", "msg", func(context.Context, []agenttools.ResultPageProof) bool { return true })
+	return e, reader
 }
 
-func TestResultQuotaNeverRetainsLiveFieldsInHistory(t *testing.T) {
+func readPageForTest(t *testing.T, ctx context.Context, reader *agenttools.ReadFileTool, key string) *types.ToolResult {
+	t.Helper()
+	res, err := reader.Execute(ctx, json.RawMessage(fmt.Sprintf(`{"path":%q,"line_offset":100}`, key)))
+	require.NoError(t, err)
+	if !res.Success {
+		require.Equal(t, "result page unavailable; run the original query again", res.Error)
+		require.Empty(t, res.ResultPage)
+	}
+	return res
+}
+
+func TestResultPagesLongTurnKeepsPromptAndFinalSynthesis(t *testing.T) {
+	model := &providerStartScript{mockChat: &mockChat{}}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, meta := pageTestContext(t)
+		ctx = agenttools.WithToolExecContext(ctx, meta)
+		e, reader := newPageTestEngine(t, ctx, model)
+		call := types.ToolCall{ID: "a", Name: agenttools.ToolSearchKnowledge, Result: pageTestSource(strings.Repeat("text", 5000))}
+		msgs := e.appendToolResults(emptyMessages(), types.AgentStep{ToolCalls: []types.ToolCall{call}})
+		key := msgs[len(msgs)-1].ResultHandle
+		require.NotEmpty(t, key)
+		page := readPageForTest(t, ctx, reader, key)
+		require.True(t, page.Success)
+		msgs = e.appendToolResults(msgs, types.AgentStep{ToolCalls: []types.ToolCall{{
+			Name: agenttools.ToolReadFile, ID: "b", Args: map[string]any{"path": key}, Result: page,
+		}}})
+		before := append([]chat.Message(nil), msgs...)
+		time.Sleep(11 * time.Minute)
+		e.prepareRoundContext(ctx, &msgs, len(msgs), 2, "")
+		require.NoError(t, e.contextFailure)
+		require.Equal(t, before, msgs)
+		require.True(t, readPageForTest(t, ctx, reader, key).Success)
+		for range resultStoreEntries {
+			require.NotEmpty(t, e.resultPages.store(agenttools.ToolSearchKnowledge, "other", pageTestSource("other").ResultSources))
+		}
+		require.False(t, readPageForTest(t, ctx, reader, key).Success)
+		time.Sleep(12 * time.Minute)
+		e.prepareRoundContext(ctx, &msgs, len(msgs), 3, "")
+		require.Equal(t, before, msgs)
+		_, _, err := e.startModelStream(ctx, msgs, nil)
+		require.NoError(t, err)
+		summary, err := e.summaryModel().ChatStream(ctx, msgs, nil)
+		require.NoError(t, err)
+		for range summary {
+		}
+		state := &types.AgentState{}
+		require.NoError(t, e.streamFinalAnswerToEventBus(ctx, "q", state, "s", msgs))
+		require.Equal(t, "recovered", state.FinalAnswer)
+		require.Len(t, model.starts, 3)
+		require.Equal(t, before, msgs)
+	})
+}
+
+func TestPagedPreviewAuthoritySurvivesEviction(t *testing.T) {
+	for _, mode := range []string{"source", "originals", "tool", "tenant", "owner", "auth"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, _ := pageTestContext(t)
+			ctx = types.WithIMOriginals(ctx, "release")
+			model := &guardCountingChat{}
+			e, _ := newPageTestEngine(t, ctx, model)
+			e.toolRegistry.RegisterTool(newCountingTool(agenttools.ToolReadDocument))
+			allowed := true
+			e.resultPages.current = func(_ context.Context, refs []agenttools.ResultPageProof) bool {
+				for _, ref := range refs {
+					if ref.ID == "original" && !allowed {
+						return false
+					}
+				}
+				return true
+			}
+			first := pageTestSource(strings.Repeat("text", 3000))
+			first.ResultSources[0].ID = "original"
+			msgs := e.appendToolResults(nil, types.AgentStep{ToolCalls: []types.ToolCall{{
+				Name: agenttools.ToolReadDocument, ID: "preview", Result: first,
+			}}})
+			key := msgs[1].ResultHandle
+			require.NotEmpty(t, key)
+			for range resultStoreEntries {
+				require.NotEmpty(t, e.resultPages.store(agenttools.ToolSearchKnowledge, "other", pageTestSource("other").ResultSources))
+			}
+			require.NotContains(t, e.resultPages.items, key)
+			_, _, err := e.startModelStream(ctx, msgs, nil)
+			require.NoError(t, err)
+			switch mode {
+			case "source":
+				allowed = false
+			case "originals":
+				ctx = types.WithIMOriginals(ctx, "changed")
+			case "tool":
+				e.toolRegistry = agenttools.NewToolRegistry()
+				e.toolRegistry.RegisterTool(newCountingTool(agenttools.ToolSearchKnowledge))
+			case "tenant":
+				ctx = context.WithValue(ctx, types.TenantIDContextKey, uint64(8))
+			case "owner":
+				ctx = types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalIMUser, ID: "other"})
+			case "auth":
+				ctx = types.WithPrincipalAuthSource(ctx, types.AuthSourceWeb)
+			}
+			_, _, err = e.startModelStream(ctx, msgs, nil)
+			require.ErrorIs(t, err, errExpiredPage)
+			_, err = e.summaryModel().ChatStream(ctx, msgs, nil)
+			require.ErrorIs(t, err, errExpiredPage)
+			require.True(t, e.authorityRevoked.Load())
+			require.EqualValues(t, 1, model.calls.Load())
+		})
+	}
+}
+
+func TestResultPageProofLimitCountsDistinctSources(t *testing.T) {
 	ctx, _ := pageTestContext(t)
-	e := newTestEngine(t, &mockChat{})
-	e.toolRegistry = agenttools.NewToolRegistry()
-	e.toolRegistry.RegisterTool(agenttools.NewReadFileTool(nil))
-	e.toolRegistry.RegisterTool(newCountingTool(agenttools.ToolSearchKnowledge))
-	e.EnableResultPages(ctx, "s", "msg", func(_ context.Context, _ []agenttools.ResultPageProof) bool { return true })
-	var steps []types.AgentStep
-	for i := range resultStoreEntries + 4 {
-		body := strings.Repeat("PRIVATE", 3000)
-		live := pageTestSource(body)
-		live.ResultPage = "TEMPORARY"
+	model := &guardCountingChat{}
+	e, _ := newPageTestEngine(t, ctx, model)
+	s := e.resultPages
+	refs := pageTestSource("content").ResultSources
+	for i := range resultProofLimit {
+		refs[0].ID = fmt.Sprint(i)
+		require.NotEmpty(t, s.store(agenttools.ToolSearchKnowledge, "preview", refs))
+	}
+	require.NotEmpty(t, s.store(agenttools.ToolSearchKnowledge, "duplicate", refs))
+	require.Len(t, s.seenProofs, 8192)
+	require.NoError(t, e.recheckContext(ctx))
+	refs[0].ID = "overflow"
+	require.Empty(t, s.store(agenttools.ToolSearchKnowledge, "preview", refs))
+	_, _, err := e.startModelStream(ctx, nil, nil)
+	require.ErrorIs(t, err, errExpiredPage)
+	require.Zero(t, model.calls.Load())
+	e.closeResultPages()
+	require.Nil(t, s.seenProofs)
+	require.Nil(t, s.seenTools)
+}
+
+func TestPagedPreviewRechecksNewProofDuringVerification(t *testing.T) {
+	ctx, _ := pageTestContext(t)
+	model := &guardCountingChat{}
+	e, _ := newPageTestEngine(t, ctx, model)
+	s := e.resultPages
+	require.NotEmpty(t, s.store(agenttools.ToolSearchKnowledge, "first", pageTestSource("first").ResultSources))
+	checks := 0
+	s.current = func(_ context.Context, refs []agenttools.ResultPageProof) bool {
+		checks++
+		if checks == 1 {
+			require.Len(t, refs, 1)
+			require.NotEmpty(t, s.store(agenttools.ToolSearchKnowledge, "next", pageTestSource("next").ResultSources))
+			return true
+		}
+		require.Len(t, refs, 2)
+		return false
+	}
+	_, _, err := e.startModelStream(ctx, nil, nil)
+	require.ErrorIs(t, err, errExpiredPage)
+	require.Equal(t, 2, checks)
+	require.Zero(t, model.calls.Load())
+}
+
+func TestResultPageEntryLRUAndHistory(t *testing.T) {
+	ctx, meta := pageTestContext(t)
+	ctx = agenttools.WithToolExecContext(ctx, meta)
+	model := &guardCountingChat{}
+	e, reader := newPageTestEngine(t, ctx, model)
+	require.Equal(t, 64, resultStoreEntries)
+	require.Equal(t, 8<<10, resultPageBytes)
+	keys := make([]string, resultStoreEntries+1)
+	var evicted []chat.Message
+	for i := range keys {
+		if i == resultStoreEntries {
+			require.True(t, readPageForTest(t, ctx, reader, keys[0]).Success)
+			// A denied read must not promote the next eviction candidate.
+			require.False(t, readPageForTest(t, types.WithIMOriginals(ctx, ""), reader, keys[1]).Success)
+		}
+		live := pageTestSource(strings.Repeat("text", 3000))
+		live.ResultPage = "temporary"
 		step := types.AgentStep{ToolCalls: []types.ToolCall{{Name: agenttools.ToolSearchKnowledge, ID: fmt.Sprint(i), Result: live}}}
 		messages := e.appendToolResults(nil, step)
-		if i >= resultStoreEntries {
-			require.NotContains(t, messages[1].Content, "PRIVATE")
-			require.NotContains(t, messages[1].Content, "result://")
+		if i == 1 {
+			evicted = messages
 		}
-		steps = append(steps, historyStep(step))
-		require.NotNil(t, live.ResultSources)
-		require.Equal(t, "TEMPORARY", live.ResultPage)
-	}
-	require.Len(t, e.resultPages.items, resultStoreEntries)
-	require.LessOrEqual(t, e.resultPages.used, resultStoreBytes)
-	for _, item := range e.resultPages.items {
-		item.expires = time.Now().Add(-time.Second)
-	}
-	require.ErrorIs(t, e.checkPagedEvidence(ctx), errExpiredPage)
-	require.Zero(t, e.resultPages.used)
-	require.Empty(t, e.resultPages.items)
-	e.closeResultPages()
-	for _, step := range steps {
-		result := step.ToolCalls[0].Result
+		keys[i] = messages[1].ResultHandle
+		require.Contains(t, messages[1].Content, "text")
+		require.NotEmpty(t, keys[i])
+		result := historyStep(step).ToolCalls[0].Result
 		require.Nil(t, result.ResultSources)
 		require.Empty(t, result.ResultPage)
+		require.NotNil(t, live.ResultSources)
+		require.Equal(t, "temporary", live.ResultPage)
+	}
+	require.Len(t, e.resultPages.items, resultStoreEntries)
+	require.False(t, readPageForTest(t, ctx, reader, keys[1]).Success)
+	require.True(t, readPageForTest(t, ctx, reader, keys[0]).Success)
+	require.True(t, readPageForTest(t, ctx, reader, keys[resultStoreEntries]).Success)
+	before := append([]chat.Message(nil), evicted...)
+	e.prepareRoundContext(ctx, &evicted, len(evicted), 2, "")
+	require.Equal(t, before, evicted)
+	_, _, err := e.startModelStream(ctx, evicted, nil)
+	require.NoError(t, err)
+	e.closeResultPages()
+	require.Zero(t, e.resultPages.used)
+	require.Nil(t, e.resultPages.items)
+	require.False(t, readPageForTest(t, ctx, reader, keys[0]).Success)
+	require.Empty(t, e.resultPages.store(agenttools.ToolSearchKnowledge, "text", pageTestSource("text").ResultSources))
+	_, _, err = e.startModelStream(ctx, evicted, nil)
+	require.ErrorIs(t, err, errExpiredPage, "a closed turn cannot reauthorize its prior preview")
+}
+
+func TestResultPageUnavailableWhenRemovedDuringVerification(t *testing.T) {
+	for _, mode := range []string{"evict", "close"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, meta := pageTestContext(t)
+			ctx = agenttools.WithToolExecContext(ctx, meta)
+			e, reader := newPageTestEngine(t, ctx, &mockChat{})
+			started, resume := make(chan struct{}), make(chan struct{})
+			s := e.resultPages
+			s.current = func(context.Context, []agenttools.ResultPageProof) bool {
+				select {
+				case <-resume:
+				default:
+					close(started)
+					<-resume
+				}
+				return true
+			}
+			source := pageTestSource("content").ResultSources
+			key := s.store(agenttools.ToolSearchKnowledge, strings.Repeat("x", 200), source)
+			go func() {
+				<-started
+				defer close(resume)
+				if mode == "close" {
+					e.closeResultPages()
+					return
+				}
+				for range resultStoreEntries {
+					s.store(agenttools.ToolSearchKnowledge, "other", source)
+				}
+			}()
+			require.False(t, readPageForTest(t, ctx, reader, key).Success)
+			require.NotContains(t, s.items, key)
+		})
+	}
+}
+
+func TestResultPageByteLRU(t *testing.T) {
+	ctx, meta := pageTestContext(t)
+	ctx = agenttools.WithToolExecContext(ctx, meta)
+	e, reader := newPageTestEngine(t, ctx, &mockChat{})
+	require.Equal(t, 16<<20, resultStoreBytes)
+	s := e.resultPages
+	store := func(size int) string {
+		return s.store(agenttools.ToolSearchKnowledge, strings.Repeat("x", size), pageTestSource("content").ResultSources)
+	}
+	a, b, c := store(3<<20), store(3<<20), store(3<<20)
+	require.Len(t, s.items, 3)
+	require.True(t, readPageForTest(t, ctx, reader, a).Success)
+	d := store(10 << 20)
+	require.NotEmpty(t, d)
+	require.Len(t, s.items, 2)
+	require.NotContains(t, s.items, b)
+	require.NotContains(t, s.items, c)
+	require.Equal(t, s.items[a].bytes+s.items[d].bytes, s.used)
+	require.LessOrEqual(t, s.used, resultStoreBytes)
+	require.Empty(t, store(resultStoreBytes), "proof bytes must also fit")
+	require.Len(t, s.items, 2)
+}
+
+func TestModelCallGuardOncePerStreamAttempt(t *testing.T) {
+	t.Run("revoked before dispatch", func(t *testing.T) {
+		for _, mode := range []string{"standalone", "solo", "team", "summary"} {
+			t.Run(mode, func(t *testing.T) {
+				ctx := t.Context()
+				model := &guardCountingChat{}
+				e := newTestEngine(t, model)
+				r, base := engineCollaboration(t)
+				root, err := r.AcquireParent(ctx, base.Scope)
+				require.NoError(t, err)
+				require.NoError(t, r.Configure(ctx, root.Scope, root.ParentOwner, nil))
+				if mode != "standalone" {
+					e.SetModelBudget(root.WebModelBudget(), mode != "team")
+				}
+				e.contextRewrites = 1
+				rechecked := false
+				e.SetContextGuard(func(context.Context) error { rechecked = true; return nil })
+				checks := 0
+				ctx = agenttools.WithModelCallGuard(ctx, func(call context.Context) error {
+					checks++
+					require.True(t, rechecked)
+					if mode != "standalone" {
+						g, err := r.Store.Read(call, root.Scope)
+						require.NoError(t, err)
+						require.Len(t, g.ModelAccount.Attempts, 1)
+						require.NotEmpty(t, g.ModelAccount.Attempts[0].Ticket)
+					}
+					return collaboration.ErrScope
+				})
+				if mode == "summary" {
+					_, err = e.summaryModel().ChatStream(ctx, nil, nil)
+				} else {
+					_, _, err = e.startModelStream(ctx, nil, nil)
+				}
+				require.ErrorIs(t, err, collaboration.ErrScope)
+				require.Equal(t, 1, checks)
+				require.Zero(t, model.calls.Load())
+				require.Zero(t, e.modelCalls)
+				if mode != "standalone" {
+					g, err := r.Store.Read(ctx, root.Scope)
+					require.NoError(t, err)
+					require.Len(t, g.ModelAccount.Attempts, 1)
+					require.True(t, g.ModelAccount.Attempts[0].Finished)
+					require.Empty(t, g.ModelAccount.Attempts[0].Ticket)
+				}
+			})
+		}
+	})
+	for _, mode := range []string{"standalone", "solo", "team retry", "business retry"} {
+		t.Run(mode, func(t *testing.T) {
+			model := &providerStartScript{mockChat: &mockChat{}}
+			e := newTestEngine(t, model)
+			synctest.Test(t, func(t *testing.T) {
+				checks := 0
+				ctx := agenttools.WithModelCallGuard(t.Context(), func(context.Context) error { checks++; return nil })
+				attempts := 1
+				budget := collaboration.NewModelBudget(5)
+				switch mode {
+				case "solo":
+					budget.DeferTeamRetries()
+					e.SetModelBudget(budget, true)
+				case "team retry":
+					e.SetModelBudget(budget, false)
+					model.steps = []error{providerBusy("1")}
+					attempts++
+				case "business retry":
+					e.SetModelBudget(budget, false)
+					ctx = context.WithValue(ctx, businessRetryKey{}, true)
+				}
+				_, err := e.streamThinkingToEventBus(ctx, emptyMessages(), nil, 0, "s")
+				require.NoError(t, err)
+				require.Len(t, model.starts, attempts)
+				require.Equal(t, attempts, checks)
+			})
+		})
 	}
 }
 
