@@ -1,6 +1,9 @@
 package types
 
-import "testing"
+import (
+	"maps"
+	"testing"
+)
 
 func TestQueueDefinitionsAreUniqueAndConsumable(t *testing.T) {
 	definitions := QueueDefinitions()
@@ -84,7 +87,7 @@ func TestEveryAsynqTaskTypeHasADeclaredQueue(t *testing.T) {
 		TypeIndexDelete, TypeKBDelete, TypeKnowledgeListDelete,
 		TypeKnowledgeListReparse, TypeKnowledgeListReembed, TypeKnowledgeMove, TypeDataTableSummary,
 		TypeImageMultimodal, TypeKnowledgePostProcess, TypeKnowledgeAutoTag, TypeKnowledgeBaseProfile,
-		TypeManualProcess,
+		TypeManualProcess, TypeMemoryExtract,
 		TypeDataSourceSync, TypeDataSourceRestartRecovery, TypeWikiIngest, TypeWikiFinalize, TypeTemporaryDocumentProcess,
 	}
 	for _, taskType := range taskTypes {
@@ -133,5 +136,41 @@ func TestResolveWorkerPoolConcurrencyFallsBackPerPool(t *testing.T) {
 	}
 	if allocation.Shared != DefaultSharedWorkerConcurrency {
 		t.Fatalf("shared = %d, want fallback %d", allocation.Shared, DefaultSharedWorkerConcurrency)
+	}
+}
+
+func TestLitePoolTopology(t *testing.T) {
+	want := map[string]LitePoolConfig{
+		WorkerPoolCore:        {DefaultCoreWorkerConcurrency, 256},
+		WorkerPoolPostProcess: {DefaultPostProcessWorkerConcurrency, 256},
+		WorkerPoolEnrichment:  {DefaultEnrichmentWorkerConcurrency, 512},
+		WorkerPoolMaintenance: {DefaultMaintenanceWorkerConcurrency, 256},
+		WorkerPoolWiki:        {DefaultWikiWorkerConcurrency, 256},
+	}
+	configs := DefaultLitePoolConfigs()
+	if !maps.Equal(configs, want) {
+		t.Fatalf("Lite pool defaults = %v, want %v", configs, want)
+	}
+	delete(configs, WorkerPoolCore)
+	if !maps.Equal(DefaultLitePoolConfigs(), want) {
+		t.Fatal("callers must not mutate the default topology")
+	}
+	for _, def := range QueueDefinitions() {
+		if pool, ok := PoolForQueue(def.Name); !ok || pool != def.Pool || want[pool].Workers == 0 {
+			t.Errorf("queue %q resolved to %q, want %q", def.Name, pool, def.Pool)
+		}
+		for _, typ := range def.TaskTypes {
+			if pool, ok := PoolForTaskType(typ); !ok || pool != def.Pool {
+				t.Errorf("task %q resolved to %q, want %q", typ, pool, def.Pool)
+			}
+		}
+	}
+	for _, unknown := range []string{"", "unregistered"} {
+		if pool, ok := PoolForQueue(unknown); ok || pool != "" {
+			t.Errorf("unexpected pool for queue %q: %q", unknown, pool)
+		}
+		if pool, ok := PoolForTaskType(unknown); ok || pool != "" {
+			t.Errorf("unexpected pool for task %q: %q", unknown, pool)
+		}
 	}
 }
