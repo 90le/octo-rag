@@ -468,3 +468,54 @@ func TestWorkspaceGitLayoutCheckpointScope(t *testing.T) {
 	require.NoError(t, err, string(out))
 	require.True(t, gitSHAPattern.MatchString(lastNonEmptyLine(string(out))))
 }
+
+func TestWorkspaceGitLayoutManagedEmptyReset(t *testing.T) {
+	requireGit(t)
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("sh unavailable")
+	}
+	for _, tc := range []struct {
+		name, file      string
+		tagged, blocked bool
+	}{
+		{"legacy", "notes.md", false, true},
+		{"hidden", "dir/.draft", false, true},
+		{"legacy-project", "project/old.md", false, true},
+		{"nonempty-output", "output/report.md", false, true},
+		{"managed", "notes.md", true, false},
+		{"inputs-only", "input/upload", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, repo, env := splitGitDirs(t)
+			layout := sandbox.RemoteWorkspaceLayout()
+			layout.Root, layout.GitDir = filepath.ToSlash(root), filepath.ToSlash(repo)
+			for _, dir := range []string{"output", "project", ".skills", "input", "dir"} {
+				require.NoError(t, os.Mkdir(filepath.Join(root, dir), 0o700))
+			}
+			file := filepath.Join(root, tc.file)
+			require.NoError(t, os.WriteFile(file, []byte("original"), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(root, ".octo-restore-test"), []byte("part"), 0o600))
+			if tc.tagged {
+				require.NoError(t, os.WriteFile(filepath.Join(root, webScopeFile), []byte(digestOf("managed")), 0o600))
+			}
+			cmd := exec.CommandContext(t.Context(), sh, "-ec", workspaceManagedEmptyResetScriptFor(layout))
+			cmd.Dir, cmd.Env = root, env
+			out, err := cmd.CombinedOutput()
+			if tc.blocked {
+				var exit *exec.ExitError
+				require.ErrorAs(t, err, &exit, string(out))
+				require.Equal(t, exitUntaggedLegacyWorkspace, exit.ExitCode(), string(out))
+				data, err := os.ReadFile(file)
+				require.NoError(t, err)
+				require.Equal(t, "original", string(data))
+				require.NoFileExists(t, filepath.Join(repo, "HEAD"))
+				return
+			}
+			require.NoError(t, err, string(out))
+			entries, err := os.ReadDir(root)
+			require.NoError(t, err)
+			require.Empty(t, entries)
+		})
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -829,9 +830,54 @@ func (w *webWorkspaceTools) liveDigest(ctx context.Context, file string) (string
 	return workspaceDigest(data), stat.Size, nil
 }
 
+// A previous process may have committed an alias but crashed before
+// unlinking it. Never start a command with that copy poised to supersede
+// the canonical path. Only remove bytes known to this workspace's history.
+func (w *webWorkspaceTools) hydrate(ctx context.Context, head *WorkspaceManifest, l *webLiveSession) error {
+	if err := w.alignCanonical(ctx, head, l); err != nil {
+		return err
+	}
+	entries, err := w.SessionFileStore.ListSessionFiles(ctx, w.sid, w.layout.Root)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		rel, alias := strings.CutPrefix(entry.Path, w.layout.Root+"/project/")
+		if !alias || entry.Type != sandbox.RemoteEntryFile {
+			continue
+		}
+		file, ok := projectFile(head, rel)
+		if !ok {
+			continue
+		}
+		digest, _, err := w.liveDigest(ctx, entry.Path)
+		if err != nil {
+			return errors.Join(ErrWorkspaceConflict, err)
+		}
+		if digest == "" {
+			continue
+		}
+		if digest != file.SHA256 {
+			// An active terminal can have a real edit at this path. Do
+			// not discard it just because it matches an older revision.
+			if l != nil && l.active > 0 {
+				return errors.Join(ErrWorkspaceConflict, sandbox.ErrSandboxFileConflict)
+			}
+			versions, err := w.ws.ListVersions(ctx, w.ws.scope, rel)
+			if err != nil || !slices.ContainsFunc(versions, func(v SessionWorkspaceWriteResult) bool { return v.SHA256 == digest }) {
+				return errors.Join(ErrWorkspaceConflict, err)
+			}
+		}
+		if err := w.retireAlias(ctx, l, rel, digest); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Preflight all changed paths before touching a live PTY's tree. Existing
 // members also carry their observed digest into the atomic writer.
-func (w *webWorkspaceTools) hydrate(ctx context.Context, head *WorkspaceManifest, l *webLiveSession) error {
+func (w *webWorkspaceTools) alignCanonical(ctx context.Context, head *WorkspaceManifest, l *webLiveSession) error {
 	if err := validateProjectCapacity(head.Files); err != nil {
 		return err
 	}
@@ -1207,8 +1253,11 @@ func (w *webWorkspaceTools) syncBack(ctx context.Context, l *webLiveSession, lea
 	// A plain copy creates no delta. Retire its alias now, before a
 	// subsequent direct edit advances the baseline past these bytes.
 	for rel, digest := range aliases {
-		if base, ok := projectFile(l.base, rel); ok && digest == base.SHA256 {
-			w.retireAlias(ctx, l, rel, digest)
+		if base, _ := projectFile(l.base, rel); digest == base.SHA256 || digest == l.staleAliases[rel] {
+			if err := w.retireAlias(ctx, l, rel, digest); err != nil {
+				return err
+			}
+			delete(aliases, rel)
 		}
 	}
 	// A sibling direct edit could otherwise become a false new baseline for
@@ -1240,11 +1289,10 @@ func (w *webWorkspaceTools) syncBack(ctx context.Context, l *webLiveSession, lea
 	}
 	saved, err := turn.SaveWithSourceDeps(ctx, edits)
 	if err == nil {
-		// A connected PTY will keep this baseline instead of hydrating on
-		// its next close. Align the canonical path before removing an alias,
-		// or the unchanged canonical copy could be published as a new edit.
-		if l.active > 0 && len(aliases) > 0 {
-			if err := w.hydrate(ctx, saved, l); err != nil {
+		// A PTY (including a recovery reconnect) can see the tree before
+		// the next hydration. Align canonical bytes before retiring aliases.
+		if len(aliases) > 0 {
+			if err := w.alignCanonical(ctx, saved, l); err != nil {
 				return err
 			}
 		}
@@ -1254,7 +1302,9 @@ func (w *webWorkspaceTools) syncBack(ctx context.Context, l *webLiveSession, lea
 		}
 		for _, edit := range edits {
 			if alias, ok := aliases[edit.Path]; ok && alias == edit.SHA256 {
-				w.retireAlias(ctx, l, edit.Path, alias)
+				if err := w.retireAlias(ctx, l, edit.Path, alias); err != nil {
+					return err
+				}
 			}
 			if l.lookup != nil {
 				l.lookup[edit.Path] = edit.SHA256
@@ -1285,30 +1335,41 @@ with os.fdopen(fd,"rb") as src:
   os.unlink(name,dir_fd=parent)
   print("removed")`
 
-func (w *webWorkspaceTools) retireAlias(ctx context.Context, l *webLiveSession, rel, digest string) {
-	if w.shell != nil && w.removeCommittedAlias(ctx, rel, digest) {
+func (w *webWorkspaceTools) retireAlias(ctx context.Context, l *webLiveSession, rel, digest string) error {
+	if err := w.removeCommittedAlias(ctx, rel, digest); err != nil {
+		// A local retry may recognize these exact bytes, but only a
+		// confirmed unlink permits a successful close on any replica.
+		if l != nil {
+			if l.staleAliases == nil {
+				l.staleAliases = make(map[string]string)
+			}
+			l.staleAliases[rel] = digest
+		}
+		return errors.Join(ErrWorkspaceConflict, err)
+	}
+	if l != nil {
 		delete(l.staleAliases, rel)
-		return
 	}
-	// Without positive confirmation, keep just the digest across turns.
-	if l.staleAliases == nil {
-		l.staleAliases = make(map[string]string)
-	}
-	l.staleAliases[rel] = digest
+	return nil
 }
 
-func (w *webWorkspaceTools) removeCommittedAlias(ctx context.Context, rel, digest string) bool {
+func (w *webWorkspaceTools) removeCommittedAlias(ctx context.Context, rel, digest string) error {
+	if w.shell == nil {
+		return ErrWorkspaceUnavailable
+	}
 	name := base64.StdEncoding.EncodeToString([]byte(rel))
 	cmd := fmt.Sprintf(`for p in /usr/local/bin/python3 /usr/bin/python3; do
  [ -x "$p" ] && exec "$p" -I -B -S -c '%s' %s %s
 done
 exit 127`, webUnlinkAliasProgram, name, digest)
 	result, err := w.shell.ExecShellCommand(ctx, w.sid, cmd, sandbox.SessionWorkspaceRoot, 5*time.Second, nil)
-	if err != nil || result == nil || result.ExitCode != 0 {
-		logger.Warnf(ctx, "[workspace] committed legacy copy could not be removed")
-		return false
+	if err != nil {
+		return fmt.Errorf("remove committed workspace alias: %w", err)
 	}
-	return strings.TrimSpace(result.Stdout) == "removed"
+	if result == nil || result.Killed || result.Error != "" || result.ExitCode != 0 || strings.TrimSpace(result.Stdout) != "removed" {
+		return errors.New("workspace alias removal unconfirmed")
+	}
+	return nil
 }
 
 func (w *webWorkspaceTools) requireRunning(ctx context.Context) error {

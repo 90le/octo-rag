@@ -1386,3 +1386,81 @@ func TestShellJobRenewRunningWorkspaceMarker(t *testing.T) {
 		require.Equal(t, state, got)
 	}
 }
+
+func TestShellJobCancelWorkspacePublication(t *testing.T) {
+	for _, mode := range []string{"pending", "conflict", "saved", "finished-during-cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, _, mgr, w := webToolsFixture(t)
+			svc, reader, index, bg := newRemoteServiceFixture(t)
+			w.activity = bg.Registry
+			ref := w.sessionRef()
+			const id = "sj_0123"
+			const file = "/workspace/result.txt"
+			svc.newJobID = func() (string, error) { return id, nil }
+			snap := ownedRunningShellSnapshot(id, ref.SessionID, "sbx1")
+			reader.snapshots[id] = snap
+			submit := webJobSubmitter{svc, w}
+			sub, err := submit.SubmitShellJob(ctx, ref, tools.ShellJobSubmitRequest{Command: "true", RunID: "run"})
+			require.NoError(t, err)
+			require.True(t, sub.Background)
+			defer svc.dropWorkspaceSession(ctx, ref)
+			mgr.files[file] = "written"
+			if mode == "conflict" {
+				require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("newer")))
+			}
+			if mode == "finished-during-cancel" {
+				svc.remoteExec = func(context.Context, string, string, sandbox.ShellExecOptions) (*sandbox.ExecuteResult, error) {
+					return &sandbox.ExecuteResult{Stdout: `{"state":"succeeded"}`}, nil
+				}
+			} else {
+				snap.Status.State = interfaces.WorkStateSucceeded
+				reader.snapshots[id] = snap
+			}
+			caller := svc
+			if mode == "pending" {
+				caller = newRemoteServiceFixtureWithKeeper(t, bg, index, svc.keeper)
+				caller.remoteRead = reader.batchRead
+				caller.boundSandbox = svc.boundSandbox
+			}
+			results, err := caller.Cancel(ctx, ref, []string{id})
+			require.NoError(t, err)
+			require.Len(t, results, 1)
+			result := results[0]
+			if mode == "pending" {
+				require.False(t, result.Terminal)
+				require.Equal(t, interfaces.WorkStateRunning, result.State)
+				notices, err := bg.Inbox.Pending(ctx, ref)
+				require.NoError(t, err)
+				require.Empty(t, notices)
+				return
+			}
+			require.True(t, result.Terminal)
+			if mode == "conflict" {
+				require.Equal(t, interfaces.WorkStateFailed, result.State)
+				require.Contains(t, result.Payload.(ShellJobPayload).Stderr, workspaceSyncFailure)
+			} else {
+				require.Equal(t, interfaces.WorkStateSucceeded, result.State)
+				_, err = w.ExecShellCommand(ctx, webSID, "true", "", time.Minute, nil)
+				require.NoError(t, err)
+			}
+			body, err := w.ReadSessionFile(ctx, webSID, file)
+			require.NoError(t, err)
+			if mode == "conflict" {
+				require.Equal(t, "newer", string(body))
+			} else {
+				require.Equal(t, "written", string(body))
+			}
+			entries, err := index.Entries(ctx)
+			require.NoError(t, err)
+			require.Empty(t, entries)
+			require.NoError(t, svc.SweepOnce(ctx))
+			notices, err := bg.Inbox.Pending(ctx, ref)
+			require.NoError(t, err)
+			require.Len(t, notices, 1)
+			require.Contains(t, notices[0].Text, result.State)
+			if mode == "conflict" {
+				require.Contains(t, notices[0].Text, workspaceSyncFailure)
+			}
+		})
+	}
+}

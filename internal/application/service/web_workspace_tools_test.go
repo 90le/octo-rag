@@ -57,6 +57,16 @@ func (m *webTestManager) ExecShellCommand(_ context.Context, _, cmd, _ string, _
 		m.starts++
 		m.running = true
 	}
+	if strings.Contains(cmd, webUnlinkAliasProgram) {
+		args := strings.Fields(strings.Split(cmd, webUnlinkAliasProgram)[1])
+		name, err := base64.StdEncoding.DecodeString(args[1])
+		file := "/workspace/project/" + string(name)
+		if err != nil || digestOf(m.files[file]) != args[2] {
+			return &sandbox.ExecuteResult{ExitCode: 1}, nil
+		}
+		delete(m.files, file)
+		return &sandbox.ExecuteResult{Stdout: "removed"}, nil
+	}
 	if m.duringExec != nil && cmd != "true" {
 		m.duringExec()
 	}
@@ -1122,7 +1132,8 @@ func TestWebWorkspaceLegacyAliasAcrossShells(t *testing.T) {
 			m.files[alias] = "v1"
 		case "second":
 			require.Equal(t, "v1", m.files[canonical])
-			require.Equal(t, "v1", m.files[alias])
+			require.NotContains(t, m.files, alias)
+			m.files[alias] = m.files[canonical]
 			m.files[canonical] = "v2"
 		case "rewrite":
 			m.files[alias] = "v3"
@@ -1132,7 +1143,8 @@ func TestWebWorkspaceLegacyAliasAcrossShells(t *testing.T) {
 		default:
 			require.Contains(t, cmd, webUnlinkAliasProgram)
 			cleanups = append(cleanups, cmd)
-			return &sandbox.ExecuteResult{ExitCode: 1}, nil // provider could not remove the alias
+			delete(m.files, alias)
+			return &sandbox.ExecuteResult{Stdout: "removed"}, nil
 		}
 		return &sandbox.ExecuteResult{}, nil
 	})
@@ -1200,6 +1212,7 @@ func TestWebWorkspaceAliasEditWhileTerminalOpen(t *testing.T) {
 			require.Contains(t, cmd, webUnlinkAliasProgram)
 			require.Equal(t, "v2", m.files[canonical])
 			delete(m.files, alias)
+			return &sandbox.ExecuteResult{Stdout: "removed"}, nil
 		}
 		return &sandbox.ExecuteResult{}, nil
 	})
@@ -1213,28 +1226,89 @@ func TestWebWorkspaceAliasEditWhileTerminalOpen(t *testing.T) {
 	require.Equal(t, "v2", string(got))
 }
 
-func TestWebWorkspaceBaselineAliasDoesNotRollBack(t *testing.T) {
+func TestWebWorkspaceAliasFailureProtectsRecovery(t *testing.T) {
+	for _, mode := range []string{"plain-copy", "committed-edit"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, _, m, w := webToolsFixture(t)
+			w.activity = background.NewMemoryActivityRegistry(nil)
+			const file = "/workspace/a.md"
+			const alias = "/workspace/project/a.md"
+			require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("v1")))
+			w.shell = workspaceShellFunc(func(_ context.Context, cmd string) (*sandbox.ExecuteResult, error) {
+				switch cmd {
+				case "copy":
+					m.files[alias] = m.files[file]
+					if mode == "committed-edit" {
+						m.files[alias] = "v2"
+					}
+				case "true":
+				default:
+					return nil, context.DeadlineExceeded
+				}
+				return &sandbox.ExecuteResult{}, nil
+			})
+			_, err := w.ExecShellCommand(ctx, webSID, "copy", "", time.Minute, nil)
+			require.ErrorIs(t, err, ErrWorkspaceConflict)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			items, err := w.activity.List(ctx, w.sessionRef())
+			require.NoError(t, err)
+			require.Len(t, items, 1)
+			require.Equal(t, interfaces.ActivityKindSandboxTerminalRecovery, items[0].Kind)
+			require.ErrorIs(t, w.beginLocked(ctx, &webLiveSession{}), ErrWorkspaceConflict)
+			body, err := w.ReadSessionFile(ctx, webSID, file)
+			require.NoError(t, err)
+			require.Equal(t, m.files[alias], string(body))
+			if mode == "committed-edit" {
+				require.Equal(t, "v2", string(body))
+			}
+		})
+	}
+}
+
+func TestWebWorkspaceAliasAfterRestart(t *testing.T) {
 	ctx, _, m, w := webToolsFixture(t)
 	const file = "/workspace/a.md"
 	const alias = "/workspace/project/a.md"
-	require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("v1")))
+	for _, body := range []string{"v1", "v2"} {
+		require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte(body)))
+	}
+	// The old process left a physical copy without any in-memory bookkeeping.
+	m.running = true
+	m.files["/workspace/"+webScopeFile] = workspaceScopeDigest(w.ws.scope)
+	m.files[alias] = "v1"
+	m.files[file] = "v2"
+	var ran, canRemove bool
 	w.shell = workspaceShellFunc(func(_ context.Context, cmd string) (*sandbox.ExecuteResult, error) {
 		switch cmd {
-		case "copy":
-			m.files[alias] = m.files[file]
 		case "true":
+		case "inspect":
+			ran = true
 		default:
-			require.Contains(t, cmd, webUnlinkAliasProgram)
-			return &sandbox.ExecuteResult{ExitCode: 1}, nil
+			if !canRemove {
+				return &sandbox.ExecuteResult{ExitCode: 1}, nil
+			}
+			if strings.Contains(cmd, webUnlinkAliasProgram) && strings.Contains(cmd, digestOf("v1")) {
+				delete(m.files, alias)
+				return &sandbox.ExecuteResult{Stdout: "removed"}, nil
+			}
 		}
 		return &sandbox.ExecuteResult{}, nil
 	})
-	_, err := w.ExecShellCommand(ctx, webSID, "copy", "", time.Minute, nil)
-	require.NoError(t, err)
+	_, err := w.ExecShellCommand(ctx, webSID, "inspect", "", time.Minute, nil)
+	require.ErrorIs(t, err, ErrWorkspaceConflict)
+	require.False(t, ran)
 	require.Equal(t, "v1", m.files[alias])
-	require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("v2")))
-	_, err = w.ExecShellCommand(ctx, webSID, "true", "", time.Minute, nil)
+	canRemove = true
+	m.files[alias] = "uncommitted"
+	_, err = w.ExecShellCommand(ctx, webSID, "inspect", "", time.Minute, nil)
+	require.ErrorIs(t, err, ErrWorkspaceConflict)
+	require.False(t, ran)
+	require.Equal(t, "uncommitted", m.files[alias])
+	m.files[alias] = "v1"
+	_, err = w.ExecShellCommand(ctx, webSID, "inspect", "", time.Minute, nil)
 	require.NoError(t, err)
+	require.True(t, ran)
+	require.NotContains(t, m.files, alias)
 	got, err := w.ReadSessionFile(ctx, webSID, file)
 	require.NoError(t, err)
 	require.Equal(t, "v2", string(got))

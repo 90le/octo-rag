@@ -710,12 +710,9 @@ func (s *ShellJobService) Status(ctx context.Context, ref interfaces.SessionRef,
 			}
 		}
 		if out[i].Terminal {
-			syncFailed := s.applyWorkspaceSync(ctx, ref, id, &out[i])
-			if out[i].Terminal {
-				entry := ShellJobIndexEntry{SessionRef: ref, WorkID: id, SandboxID: sandboxIDs[id]}
-				if err := s.finishWorkspaceStatus(ctx, entry, snap, out[i], syncFailed); err != nil {
-					return nil, err
-				}
+			entry := ShellJobIndexEntry{SessionRef: ref, WorkID: id, SandboxID: sandboxIDs[id]}
+			if err := s.settleWorkspaceStatus(ctx, entry, snap, &out[i]); err != nil {
+				return nil, err
 			}
 		}
 		// Pending publication hides the final payload. The same run must
@@ -849,8 +846,21 @@ func (s *ShellJobService) cancelRemoteJob(ctx context.Context, ref interfaces.Se
 		snap.Meta.SessionID != ref.SessionID || snap.Meta.SandboxID != sandboxID {
 		return interfaces.WorkResult{}, interfaces.ErrWorkNotFound
 	}
+	// A cancel can race with normal exit. In either terminal path the
+	// workspace must settle before the caller sees completion. Forced
+	// deletion owns its separate cleanup handoff under the session lock.
+	finish := func(result interfaces.WorkResult) (interfaces.WorkResult, error) {
+		if force || !result.Terminal {
+			return result, nil
+		}
+		entry := ShellJobIndexEntry{SessionRef: ref, WorkID: id, SandboxID: sandboxID}
+		if err := s.settleWorkspaceStatus(ctx, entry, snap, &result); err != nil {
+			return interfaces.WorkResult{}, err
+		}
+		return result, nil
+	}
 	if interfaces.IsTerminalWorkState(snap.Status.State) {
-		return interfaces.WorkResult{ID: id, State: snap.Status.State, Terminal: true}, nil
+		return finish(interfaces.WorkResult{ID: id, State: snap.Status.State, Terminal: true})
 	}
 	if snap.Status.State != interfaces.WorkStateRunning {
 		return interfaces.WorkResult{}, fmt.Errorf("unreadable cancellation status for %s", id)
@@ -873,10 +883,11 @@ func (s *ShellJobService) cancelRemoteJob(ctx context.Context, ref interfaces.Se
 		(status.State != interfaces.WorkStateRunning && !interfaces.IsTerminalWorkState(status.State)) {
 		return interfaces.WorkResult{}, fmt.Errorf("cancel status unreadable for %s; retry cancellation", id)
 	}
-	return interfaces.WorkResult{
+	snap.Status = status
+	return finish(interfaces.WorkResult{
 		ID: id, State: status.State, Title: snap.Meta.Title,
 		Terminal: interfaces.IsTerminalWorkState(status.State),
-	}, nil
+	})
 }
 
 // sandboxFor is the expected sandbox of each id. The index member wins.
@@ -1293,6 +1304,20 @@ func (s *ShellJobService) finishTerminal(ctx context.Context, ref interfaces.Ses
 // Inline probes discard their own registration. A post-registration
 // probe instead publishes completion under the launcher's existing lock.
 type inlineDiscardStatusKey struct{}
+
+// Detailed status and cancellation must agree on whether a remote exit
+// is publishable. A pending handoff leaves the index and notice untouched.
+func (s *ShellJobService) settleWorkspaceStatus(ctx context.Context, entry ShellJobIndexEntry, snap sandbox.ShellJobSnapshot, result *interfaces.WorkResult) error {
+	syncFailed := s.applyWorkspaceSync(ctx, entry.SessionRef, entry.WorkID, result)
+	if !result.Terminal {
+		return nil
+	}
+	if syncFailed && result.Payload == nil {
+		// Cancellation normally returns no stdout/stderr payload.
+		result.Payload = ShellJobPayload{WorkID: entry.WorkID, SessionID: entry.SessionRef.SessionID, State: result.State, Stderr: workspaceSyncFailure}
+	}
+	return s.finishWorkspaceStatus(ctx, entry, snap, *result, syncFailed)
+}
 
 func (s *ShellJobService) finishWorkspaceStatus(ctx context.Context, entry ShellJobIndexEntry, snap sandbox.ShellJobSnapshot, result interfaces.WorkResult, syncFailed bool) error {
 	ref := entry.SessionRef

@@ -749,14 +749,14 @@ func (s *SessionRewindService) restorePersistent(ctx context.Context, source *ty
 			// A prior manifest-only rewind may have pruned this auxiliary
 			// commit. Only verified persistent snapshots can replace it.
 			if errors.Is(err, errWorkspaceCommitMissing) && hasWorkspaceSnapshot(cp) {
-				err = resetWorkspaceToEmpty(work, s.sandbox, sid, id)
+				err = resetManagedWorkspaceToEmpty(work, s.sandbox, sid, id)
 			}
 		case matchingGit && !hasPersistentWorkspace(cp):
 			// The retained turn predates persistent snapshots. All manifest
 			// targets were preflighted above, so the Git tree is authoritative.
 			err = resetWorkspaceToCommit(work, s.sandbox, sid, cp.CommitSHA, id)
 		default:
-			err = resetWorkspaceToEmpty(work, s.sandbox, sid, id)
+			err = resetManagedWorkspaceToEmpty(work, s.sandbox, sid, id)
 		}
 		if errors.Is(err, errWorkspaceCommitMissing) {
 			return fail(ErrRewindNoCheckpoint)

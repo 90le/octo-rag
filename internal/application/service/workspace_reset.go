@@ -26,7 +26,10 @@ const workspaceResetTimeout = 90 * time.Second
 // Detected before anything is modified.
 var errWorkspaceCommitMissing = errors.New("workspace reset: checkpoint commit is not in the session repository")
 
-const exitCommitMissing = 3
+const (
+	exitCommitMissing           = 3
+	exitUntaggedLegacyWorkspace = 75
+)
 
 // workspaceResetScript renders the rollback of workspace to sha.
 //
@@ -70,6 +73,21 @@ func workspaceEmptyResetScriptFor(l sandbox.WorkspaceLayout) string {
 empty=$(git_ws commit-tree "$(git_ws mktree </dev/null)" -m 'rewind: empty')
 git_ws reset --hard "$empty"
 ` + gitWorkspacePruneAndClean(false)
+}
+
+// Check before the Git preamble: it can move a legacy .git directory.
+// Do not follow links. Empty directories are harmless, but output and
+// project files can be the only copy of a user's pre-upgrade work.
+func workspaceManagedEmptyResetScriptFor(l sandbox.WorkspaceLayout) string {
+	return fmt.Sprintf(`set -e
+tree=%[1]s
+marker="$tree/.octo-workspace-scope"
+test ! -L "$tree" && test ! -L "$marker" || exit %[2]d
+if test -d "$tree" && ! test -f "$marker"; then
+  legacy=$(cd "$tree" && find . \( -path './.git' -o -path './input' -o -path './.skills' -o -path './.octo-restore-*' \) -prune -o ! -type d -print -quit) || exit %[2]d
+  test -z "$legacy" || exit %[2]d
+fi
+`, shellSingleQuote(l.Root), exitUntaggedLegacyWorkspace) + workspaceEmptyResetScriptFor(l)
 }
 
 // gitWorkspaceEnsureRepo is the checkpointer's first-use init. Empty rewind
@@ -258,14 +276,33 @@ test -f "$marker"
 func resetWorkspaceToEmpty(
 	ctx context.Context, runner SandboxShellRunner, sessionID, expectedSandboxID string,
 ) error {
+	return resetEmptyWorkspace(ctx, runner, sessionID, expectedSandboxID, false)
+}
+
+func resetManagedWorkspaceToEmpty(ctx context.Context, runner SandboxShellRunner, sessionID, expectedSandboxID string) error {
+	return resetEmptyWorkspace(ctx, runner, sessionID, expectedSandboxID, true)
+}
+
+func resetEmptyWorkspace(ctx context.Context, runner SandboxShellRunner, sessionID, expectedSandboxID string, managed bool) error {
 	layout, err := workspaceLayoutFor(ctx, runner, sessionID)
 	if err != nil {
 		return err
 	}
-	script := workspaceEmptyResetScriptFor(layout)
+	var script string
+	if managed {
+		if expectedSandboxID == "" || !isolatedWebLayout(layout) {
+			return ErrWorkspaceConflict
+		}
+		script = workspaceManagedEmptyResetScriptFor(layout)
+	} else {
+		script = workspaceEmptyResetScriptFor(layout)
+	}
 	result, err := execWorkspaceReset(ctx, runner, sessionID, script, expectedSandboxID, layout.Root)
 	if err != nil {
 		return fmt.Errorf("workspace reset: empty workspace exec: %w", err)
+	}
+	if managed && result != nil && result.ExitCode == exitUntaggedLegacyWorkspace {
+		return ErrWorkspaceConflict
 	}
 	if result == nil || result.ExitCode != 0 {
 		stderr := ""

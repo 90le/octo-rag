@@ -1370,7 +1370,7 @@ func TestSessionRewindBindingFailure(t *testing.T) {
 }
 
 func TestSessionRewindAllAgentWorkspaces(t *testing.T) {
-	for _, mode := range []string{"keep-first", "keep-second", "background-only", "background-deleted", "revoked", "retired", "commit-failure", "reset-failure"} {
+	for _, mode := range []string{"keep-first", "keep-second", "background-only", "background-deleted", "revoked", "retired", "commit-failure", "reset-failure", "legacy-container"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, s, _, _ := webToolsFixture(t)
 			other := &types.CustomAgent{ID: "agent-b", TenantID: 7, Name: "second", Config: types.CustomAgentConfig{AgentMode: "smart-reasoning", SandboxConfigID: "cfg"}}
@@ -1413,7 +1413,7 @@ func TestSessionRewindAllAgentWorkspaces(t *testing.T) {
 			case "revoked":
 				target = "a1"
 				require.NoError(t, s.db.Delete(other).Error)
-			case "commit-failure", "reset-failure":
+			case "commit-failure", "reset-failure", "legacy-container":
 				write(second, "b.md", "new")
 				if mode == "commit-failure" {
 					require.NoError(t, s.db.Exec(fmt.Sprintf(`CREATE TRIGGER reject_second_restore BEFORE INSERT ON octo_workspace_revisions
@@ -1424,8 +1424,11 @@ WHEN NEW.scope_key = '%s' BEGIN SELECT RAISE(ABORT, 'second restore rejected'); 
 				require.NoError(t, s.db.Model(&workspaceRevision{}).Where("id=?", history[3].SandboxCheckpoint.WorkspaceRevision).UpdateColumn("retired_at", time.Now()).Error)
 			}
 			port := newFakeRewindPort()
-			if mode == "reset-failure" {
+			switch mode {
+			case "reset-failure":
 				port.runner.err = context.DeadlineExceeded
+			case "legacy-container":
+				port.runner.result.ExitCode = exitUntaggedLegacyWorkspace
 			}
 			msgs := newFakeMessageStore(history)
 			svc := NewSessionRewindService(newFakeSessionStore(&source), msgs, port, nil, nil).WithWorkspace(s.db, s.fileService, nil, nil)
@@ -1442,7 +1445,13 @@ WHEN NEW.scope_key = '%s' BEGIN SELECT RAISE(ABORT, 'second restore rejected'); 
 				require.Equal(t, history[3].SandboxCheckpoint.WorkspaceRevision, headB.RevisionID)
 				return
 			}
-			if mode == "commit-failure" || mode == "reset-failure" {
+			if mode == "legacy-container" {
+				require.ErrorIs(t, err, ErrWorkspaceConflict)
+				require.Zero(t, msgs.deleteFromCalls)
+				require.Len(t, port.runner.calls, 1)
+				require.Contains(t, port.runner.calls[0], "exit 75")
+			}
+			if mode == "commit-failure" || mode == "reset-failure" || mode == "legacy-container" {
 				require.Error(t, err)
 				require.Len(t, msgs.messages, len(history))
 				if mode == "commit-failure" {
