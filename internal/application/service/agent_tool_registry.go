@@ -109,6 +109,10 @@ func resolveRuntimeCapabilityChannel(ctx context.Context, session *types.Session
 	return types.CapabilityChannelWeb, false
 }
 
+func imPublicWebAuthorized(ctx context.Context) bool {
+	return types.IMPublicWebAuthorizer(ctx) != nil && tools.WebEgressGuardFromContext(ctx) != nil
+}
+
 func isMCPEndpointRequest(ctx context.Context) bool {
 	if types.PrincipalAuthSourceFromContext(ctx) == types.AuthSourceMCPEndpoint {
 		return true
@@ -187,7 +191,7 @@ func (s *agentService) resolveEngineCapabilities(
 		}
 		_, hasUserAsker = s.toolApprovalGate.(approval.UserAsker)
 	}
-	imWebAuthorized := types.IMPublicWebAuthorizer(ctx) != nil && tools.WebEgressGuardFromContext(ctx) != nil
+	imWebAuthorized := imPublicWebAuthorized(ctx)
 	in := types.EffectiveCapabilityInput{
 		RuntimeConfig:         config,
 		Channel:               channel,

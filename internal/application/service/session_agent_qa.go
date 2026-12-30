@@ -1071,6 +1071,7 @@ func (s *sessionService) resolveTurnCapabilities(
 		mode := customAgent.Config.SkillsSelectionMode
 		activePromptSkill = mode == "all" || (mode == "selected" && len(customAgent.Config.SelectedSkills) > 0)
 	}
+	imWebAuthorized := imPublicWebAuthorized(ctx)
 	in := types.EffectiveCapabilityInput{
 		Agent:                 customAgent,
 		Channel:               channel,
@@ -1079,11 +1080,11 @@ func (s *sessionService) resolveTurnCapabilities(
 		IMAllowSandboxShell:   hasGrant && grant.AllowShell,
 		IMAllowSandboxSkills:  hasGrant && grant.AllowSkills,
 		IMAllowProject:        hasGrant && grant.AllowProject,
-		IMAllowWebSearch:      types.IMPublicWebAuthorizer(ctx) != nil,
+		IMAllowWebSearch:      imWebAuthorized,
 		ActivePromptSkill:     activePromptSkill,
 		HasRuntimeTurnState:   true,
 		RequestWebSearch:      req.WebSearchEnabled,
-		IMPublicWebAuthorized: types.IMPublicWebAuthorizer(ctx) != nil,
+		IMPublicWebAuthorized: imWebAuthorized,
 		IsMCPEndpoint:         isMCPEndpointRequest(ctx),
 		SandboxBlocked:        blocked,
 		HostDesktop:           s.hostDesktop || s.hostSandbox != nil,

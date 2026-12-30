@@ -364,8 +364,6 @@ func (s *agentService) CreateAgentEngine(
 		return nil, fmt.Errorf("chat model is nil after initialization")
 	}
 
-	caps, _ := s.resolveEngineCapabilities(ctx, config, nil)
-
 	// Load KB metadata once per engine. Tool capability detection and prompt
 	// construction ask about the same scope; batching here also removes the
 	// serial per-KB round trips that used to happen before the first token.

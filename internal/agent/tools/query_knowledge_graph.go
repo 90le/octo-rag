@@ -13,10 +13,11 @@ import (
 	"unicode/utf8"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
-
+	"github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/Tencent/WeKnora/internal/utils"
+	"gorm.io/gorm"
 )
 
 type graphConfigSummary struct {
@@ -268,6 +269,85 @@ func NewQueryKnowledgeGraphTool(
 	return tool
 }
 
+// graphQueryEmbedding is local to one query. Closing done publishes all
+// results, including per-KB failures, to the corresponding text searches.
+type graphQueryEmbedding struct {
+	done     chan struct{}
+	vector   []float32
+	localErr map[string]error
+	err      error
+}
+
+func isLocalGraphEmbeddingFailure(err error) bool {
+	return searchFailureStatus(err) == "denied" ||
+		errors.Is(err, repository.ErrKnowledgeBaseNotFound) ||
+		errors.Is(err, gorm.ErrRecordNotFound)
+}
+
+func (t *QueryKnowledgeGraphTool) startGraphEmbeddings(
+	ctx context.Context, query string, ready []*types.KnowledgeBase, wg *sync.WaitGroup,
+) map[string]*graphQueryEmbedding {
+	var vectorKBs []*types.KnowledgeBase
+	for _, kb := range ready {
+		if kb.IsVectorEnabled() && kb.EmbeddingModelID != "" {
+			vectorKBs = append(vectorKBs, kb)
+		}
+	}
+	if len(vectorKBs) == 0 {
+		return nil
+	}
+	var groups [][]string
+	if len(vectorKBs) == 1 {
+		// No model lookup is needed to group a single vector KB.
+		groups = [][]string{{vectorKBs[0].ID}}
+	} else {
+		keys := t.knowledgeService.ResolveEmbeddingModelKeys(ctx, vectorKBs)
+		groupIndex := make(map[string]int)
+		for _, kb := range vectorKBs {
+			key := keys[kb.ID]
+			if key == "" {
+				continue
+			}
+			i, ok := groupIndex[key]
+			if !ok {
+				i = len(groups)
+				groupIndex[key] = i
+				groups = append(groups, nil)
+			}
+			groups[i] = append(groups[i], kb.ID)
+		}
+	}
+
+	byKB := make(map[string]*graphQueryEmbedding)
+	for _, ids := range groups {
+		shared := &graphQueryEmbedding{done: make(chan struct{}), localErr: make(map[string]error)}
+		for _, id := range ids {
+			byKB[id] = shared
+		}
+		wg.Go(func() {
+			defer close(shared.done)
+			defer RecoverGoroutine(ctx, "graph query embedding", func() {
+				shared.err = errGraphQueryPanicked
+			})
+			for _, id := range ids {
+				vec, err := t.knowledgeService.GetQueryEmbedding(ctx, id, query)
+				if err != nil && isLocalGraphEmbeddingFailure(err) {
+					// A deleted or revoked KB cannot use a sibling's vector.
+					shared.localErr[id] = err
+					continue
+				}
+				if err != nil {
+					shared.err = err
+					return
+				}
+				shared.vector = vec
+				return
+			}
+		})
+	}
+	return byKB
+}
+
 // Execute performs the knowledge graph query with concurrent KB processing
 func (t *QueryKnowledgeGraphTool) Execute(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
 	// Parse args from json.RawMessage
@@ -349,7 +429,6 @@ func (t *QueryKnowledgeGraphTool) Execute(ctx context.Context, args json.RawMess
 	}
 
 	var wg sync.WaitGroup
-	var mu sync.Mutex
 	kbResults := make(map[string]*graphQueryResult)
 	terms, termsDropped := graphSearchTerms(query)
 
@@ -359,21 +438,12 @@ func (t *QueryKnowledgeGraphTool) Execute(ctx context.Context, args json.RawMess
 		SkipContextEnrichment: true,
 	}
 
-	for _, kbID := range input.KnowledgeBaseIDs {
-		wg.Add(1)
-		go func(id string) {
-			defer wg.Done()
-			res := &graphQueryResult{kbID: id}
-			defer func() {
-				mu.Lock()
-				kbResults[id] = res
-				mu.Unlock()
-			}()
-			// This worker calls the knowledge service and retrieval adapter
-			// directly. executeRecovered only covers Tool.Execute on the
-			// caller's goroutine, so a panic here would otherwise take down
-			// the whole process.
-			defer RecoverGoroutine(ctx, "query knowledge graph worker for "+id, func() {
+	// Each worker owns one result. Only the caller writes the map.
+	for _, id := range input.KnowledgeBaseIDs {
+		res := &graphQueryResult{kbID: id}
+		kbResults[id] = res
+		wg.Go(func() {
+			defer RecoverGoroutine(ctx, "graph knowledge base lookup for "+id, func() {
 				res.err = errGraphQueryPanicked
 			})
 
@@ -392,9 +462,25 @@ func (t *QueryKnowledgeGraphTool) Execute(ctx context.Context, args json.RawMess
 			// Check if graph extraction is enabled
 			if kb.ExtractConfig == nil || (len(kb.ExtractConfig.Nodes) == 0 && len(kb.ExtractConfig.Relations) == 0) {
 				res.err = fmt.Errorf("graph extraction not configured")
-				return
 			}
+		})
+	}
+	wg.Wait()
 
+	var ready []*types.KnowledgeBase
+	for _, id := range input.KnowledgeBaseIDs {
+		if res := kbResults[id]; res.err == nil {
+			ready = append(ready, res.kb)
+		}
+	}
+	embeddings := t.startGraphEmbeddings(ctx, query, ready, &wg)
+	for _, kb := range ready {
+		id := kb.ID
+		res := kbResults[id]
+		wg.Go(func() {
+			defer RecoverGoroutine(ctx, "query knowledge graph worker for "+id, func() {
+				res.err = errGraphQueryPanicked
+			})
 			var errs []string
 			lookup, err := t.queryGraph(ctx, kb, terms)
 			if err != nil {
@@ -428,9 +514,30 @@ func (t *QueryKnowledgeGraphTool) Execute(ctx context.Context, args json.RawMess
 			// Text search complements the graph: relations say how entities
 			// connect, text hits carry statements the extraction missed. A KB
 			// with no text index returns nothing here rather than an error.
-			textResults, err := t.knowledgeService.HybridSearch(ctx, id, searchParams)
-			if err != nil {
-				errs = append(errs, fmt.Sprintf("text search failed: %v", err))
+			kbSearchParams := searchParams
+			searchText := true
+			if shared := embeddings[id]; shared != nil {
+				<-shared.done
+				switch {
+				case shared.localErr[id] != nil:
+					errs = append(errs, fmt.Sprintf("text search failed: %v", shared.localErr[id]))
+					searchText = false
+				case shared.err != nil && kb.IsKeywordEnabled():
+					errs = append(errs, fmt.Sprintf("text search vector match failed: %v", shared.err))
+					kbSearchParams.DisableVectorMatch = true
+				case shared.err != nil:
+					errs = append(errs, fmt.Sprintf("text search failed: %v", shared.err))
+					searchText = false
+				default:
+					kbSearchParams.QueryEmbedding = shared.vector
+				}
+			}
+			var textResults []*types.SearchResult
+			if searchText {
+				textResults, err = t.knowledgeService.HybridSearch(ctx, id, kbSearchParams)
+				if err != nil {
+					errs = append(errs, fmt.Sprintf("text search failed: %v", err))
+				}
 			}
 			if t.scopeEnforced {
 				if textResults, err = filterSearchResultsInSearchTargets(
@@ -449,7 +556,7 @@ func (t *QueryKnowledgeGraphTool) Execute(ctx context.Context, args json.RawMess
 			} else {
 				res.warnings = errs
 			}
-		}(kbID)
+		})
 	}
 
 	wg.Wait()
