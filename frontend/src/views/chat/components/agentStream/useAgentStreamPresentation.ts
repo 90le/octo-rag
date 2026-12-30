@@ -518,6 +518,7 @@ export function useAgentStreamPresentation(options: UseAgentStreamPresentationOp
   };
 
   return {
+    scheduleEnhancements,
     citationFloat,
     cancelCitationClose,
     scheduleCitationClose,

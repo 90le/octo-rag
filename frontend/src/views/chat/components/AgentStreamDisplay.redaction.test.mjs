@@ -29,12 +29,20 @@ test('history drops direct and wrapped browser calls before interpreting result 
   assert.deepEqual(events.map(e => e.tool_name), [ordinary.tool_name])
 })
 
-// Compile the production template with both result panels forced open.
-// Leave child components as tags so their attributes are also checked.
-const source = readFileSync(new URL('./AgentStreamDisplay.vue', import.meta.url), 'utf8')
-const template = parse(source).descriptor.template.content
-const { code } = compile(template, { mode: 'function', prefixIdentifiers: true, isCustomElement: tag => !['template', 'AgentWikiDrawer', 'ChatArtifactsDrawer', 'TeamActivity'].includes(tag) })
-const render = new Function('Vue', ts.transpile(code, { target: ts.ScriptTarget.ES2022 }))(Vue)
+// Compile the production parent and row templates. Keep nested cards as
+// tags so their attributes are included in the redaction check.
+function compileView(name) {
+  const source = readFileSync(new URL(`./${name}.vue`, import.meta.url), 'utf8')
+  const template = parse(source).descriptor.template.content
+  const components = ['template', 'AgentEventRenderer', 'AgentWikiDrawer', 'ChatArtifactsDrawer', 'TeamActivity']
+  const { code } = compile(template, {
+    mode: 'function', prefixIdentifiers: true, isCustomElement: tag => !components.includes(tag),
+  })
+  return new Function('Vue', ts.transpile(code, { target: ts.ScriptTarget.ES2022 }))(Vue)
+}
+const render = compileView('AgentStreamDisplay')
+const renderEvent = compileView('AgentEventRenderer')
+
 for (const tree of [true, false]) {
   test((tree ? 'tree' : 'streaming') + ' timeline never renders retired browser payloads', async () => {
     assert.equal(hasExpandableResults(browser), false)
@@ -46,14 +54,23 @@ for (const tree of [true, false]) {
       visibleIntermediateEvents: tree ? events : [], displayEvents: tree ? [] : events,
       timelineEvents: tree ? [] : events, foldedStepKeys: new Set(),
       isStreamingTimelineEvent: () => !tree, getEventKey: event => event.tool_call_id,
-      getInteractionCardKind: no, getToolIconName: name => name, getToolTitle,
-      getSandboxDiffStat: no, canOpenToolReferences: no, hasActionResult: hasExpandableResults,
-      hasExpandableResults, resolveToolDisplayType, isEventExpanded: () => true,
-      showPageLinkInStep: no, showPageEditInStep: no, isPageReadEvent: no, showLiveShellOutput: no,
+      getInteractionCardKind: () => null,
+      canOpenToolReferences: no, hasActionResult: hasExpandableResults,
+      isEventExpanded: () => true,
+      showPageLinkInStep: no, showPageEditInStep: no, isPageReadEvent: no,
       getTypeTheme: no, getTypeLabel: no,
     }
     const app = Vue.createSSRApp({ render: () => render(ctx, []) })
     for (const name of ['TeamActivity', 'ChatArtifactsDrawer', 'AgentWikiDrawer']) app.component(name, { render: () => null })
+    app.component('AgentEventRenderer', {
+      props: ['event', 'interactionCardKind', 'canOpenToolReferences', 'hasActionResult', 'isEventExpanded',
+        'showPageLinkInStep', 'showPageEditInStep', 'isPageReadEvent'],
+      inheritAttrs: false,
+      setup: props => () => renderEvent({
+        ...props, t: ctx.t, $t: ctx.$t, getToolIconName: name => name, getToolTitle,
+        hasExpandableResults, resolveToolDisplayType, showLiveShellOutput: no,
+      }, []),
+    })
     app.directive('stable-html', {})
     const html = await renderToString(app)
     assert.match(html, tree ? /tree-children/ : /streaming-steps-container/)

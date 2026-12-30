@@ -8,10 +8,11 @@ import { getKnowledgeSearchSummaryHtml } from '../../../utils/agent-tool-display
 import { synthesizeRagPipelineToolEvents } from '../../../utils/rag-pipeline-history.ts'
 
 const source = readFileSync(new URL('./AgentStreamDisplay.vue', import.meta.url), 'utf8')
-const { descriptor, errors } = parse(source)
+const renderer = readFileSync(new URL('./AgentEventRenderer.vue', import.meta.url), 'utf8')
+const { descriptor, errors } = parse(renderer)
 assert.deepEqual(errors, [])
 
-// Render both real template branches (collapsed steps and live timeline).
+// Both timelines delegate to this production search outlet.
 // Keep their v-if and v-html directives so a stale local counter fails here.
 function searchOutlets(node) {
   const isKnowledgeSearch = node.props?.some(
@@ -28,10 +29,14 @@ const t = (key, args) => key === 'agentStream.search.foundResultsFromFiles'
   : key
 
 test('live and historical search steps count distinct documents in both timeline layouts', async () => {
-  const script = compileScript(descriptor, { id: 'agent-stream-display' })
+  assert.equal(source.match(/<AgentEventRenderer\b/g)?.length, 2)
+  const [tree, liveTimeline] = source.split('in timelineEvents"')
+  assert.match(tree, /in visibleIntermediateEvents"[\s\S]*<AgentEventRenderer/)
+  assert.match(liveTimeline, /<AgentEventRenderer/)
+  const script = compileScript(descriptor, { id: 'agent-event-renderer' })
   assert.equal(script.imports.getKnowledgeSearchSummaryHtml?.source, '@/utils/agent-tool-display')
   const outlets = searchOutlets(descriptor.template.ast)
-  assert.equal(outlets.length, 2)
+  assert.equal(outlets.length, 1)
   const rows = [
     { knowledge_id: 'a', knowledge_title: 'A' },
     { knowledge_id: 'a', knowledge_title: 'A' },

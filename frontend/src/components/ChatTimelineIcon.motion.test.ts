@@ -160,10 +160,14 @@ test('drawing strokes have a normalized length and reset only after fading out',
 
 test('both agent timeline branches gate tools and reasoning on the live segment', () => {
   const agent = readFileSync(new URL('../views/chat/components/AgentStreamDisplay.vue', import.meta.url), 'utf8')
-  assert.equal((agent.match(/:name="getToolIconName\(event.tool_name\)" :active="!isSegmentDone && event.pending"/g) || []).length, 2)
-  assert.equal((agent.match(/:active="!isSegmentDone && isThinkingActive\(event.event_id\)"/g) || []).length, 2)
-  assert.equal((agent.match(/:active="!isSegmentDone && \(event.pending \|\| isThinkingActive\(event.tool_call_id\)\)"/g) || []).length, 2)
-  assert.equal((agent.match(/:motion-paused="isSegmentDone"/g) || []).length, 2)
+  const rows = agent.match(/<AgentEventRenderer\b[^>]*\/>/g) ?? []
+  assert.equal(rows.length, 2)
+  for (const row of rows) assert.match(row, /:is-segment-done="isSegmentDone"/)
+  const renderer = readFileSync(new URL('../views/chat/components/AgentEventRenderer.vue', import.meta.url), 'utf8')
+  assert.match(renderer, /:name="getToolIconName\(event\.tool_name\)" :active="!isSegmentDone && event\.pending"/)
+  assert.match(renderer, /:active="!isSegmentDone && isThinkingActive\(event\.event_id\)"/)
+  assert.match(renderer, /:active="!isSegmentDone && \(event\.pending \|\| isThinkingActive\(event\.tool_call_id\)\)"/)
+  assert.match(renderer, /:motion-paused="isSegmentDone"/)
   const ask = readFileSync(new URL('../views/chat/components/AskUserCard.vue', import.meta.url), 'utf8')
   assert.match(ask, /:name="headerIcon" :active="open"/)
   const rag = readFileSync(new URL('../views/chat/components/RagPipelineProgress.vue', import.meta.url), 'utf8')

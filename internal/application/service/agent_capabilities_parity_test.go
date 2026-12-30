@@ -44,6 +44,27 @@ func (m parityMemoryService) MemoryAvailable(context.Context) bool {
 	return m.available
 }
 
+type countingEngineMemory struct {
+	interfaces.MemoryService
+	calls int
+}
+
+func (m *countingEngineMemory) MemoryAvailable(context.Context) bool {
+	m.calls++
+	return false
+}
+
+func TestCreateAgentEngineResolvesMemoryOnce(t *testing.T) {
+	memory := &countingEngineMemory{}
+	svc := &agentService{memoryService: memory}
+	for call := 1; call <= 2; call++ {
+		_, err := svc.CreateAgentEngine(t.Context(), &types.AgentConfig{MaxIterations: 4},
+			&fakeAgentChatModel{}, nil, nil, "session", "message")
+		require.NoError(t, err)
+		require.Equal(t, call, memory.calls)
+	}
+}
+
 type parityChunkService struct {
 	interfaces.ChunkService
 }
@@ -236,6 +257,72 @@ func TestResolveEffectiveCapabilities_RuntimeParityMatrix(t *testing.T) {
 		require.NotContains(t, namesRO, tools.ToolWikiDeletePage)
 		require.Contains(t, namesRO, tools.ToolWikiReadPage)
 		require.Contains(t, namesRO, tools.ToolSearchWeKnoraDocs)
+	})
+
+	t.Run("scoped IM web capability parity", func(t *testing.T) {
+		base := types.WithSessionID(types.WithIMKnowledgeScope(webBaseCtx(), []string{fullKB.ID}), "s-im")
+		auth := types.WithIMPublicWebAuthorizer(base, func(context.Context) error { return nil })
+		for _, tc := range []struct {
+			name string
+			ctx  context.Context
+			want bool
+		}{
+			{"bound", tools.WithScopedWebEgress(auth, "public query"), true},
+			{"empty caption", tools.WithScopedWebEgress(auth, ""), false},
+			{"no authorizer", tools.WithScopedWebEgress(base, "public query"), false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				sess, svc := makeServices(fullKB)
+				req := &types.QARequest{
+					Session:          &types.Session{ID: "s-im", TenantID: 7, IMPlatform: "octo"},
+					CustomAgent:      makeAgent(types.BuiltinWeKnoraAssistantID, true),
+					WebSearchEnabled: true,
+				}
+				turn := sess.resolveTurnCapabilities(tc.ctx, req, agentSandboxBlocked(tc.ctx), true)
+				cfg, err := sess.buildAgentConfig(tc.ctx, req, &types.Tenant{ID: 7}, 7)
+				require.NoError(t, err)
+				require.Equal(t, tc.want, cfg.WebSearchEnabled)
+				// Give both resolvers the same requested capability, even when the session blocked it.
+				cfg.WebSearchEnabled = true
+				engine, _ := svc.resolveEngineCapabilities(tc.ctx, cfg, nil)
+				for _, caps := range []types.EffectiveCapabilities{turn, engine} {
+					require.Equal(t, tc.want, caps.WebSearchEnabled)
+					var web []types.CapabilityRestriction
+					for _, r := range caps.Restrictions {
+						if r.Capability == "web_search" {
+							web = append(web, r)
+						}
+					}
+					if tc.want {
+						require.Empty(t, web)
+					} else {
+						require.Equal(t, []types.CapabilityRestriction{{
+							Capability: "web_search", ReasonCode: "disabled_by_im_policy",
+						}}, web)
+					}
+				}
+				reg := tools.NewToolRegistry()
+				require.NoError(t, svc.registerTools(tc.ctx, reg, cfg, nil, nil, "s-im", nil))
+				for name, args := range map[string]string{
+					tools.ToolWebSearch: `{"query":"unbound query"}`,
+					tools.ToolWebFetch:  `{"items":[{"url":"https://example.invalid/private"}]}`,
+				} {
+					tool, err := reg.GetTool(name)
+					require.Equal(t, tc.want, err == nil, name)
+					if tc.want {
+						result, err := tool.Execute(tc.ctx, []byte(args))
+						require.NoError(t, err)
+						require.False(t, result.Success, name)
+						if name == tools.ToolWebSearch {
+							require.Contains(t, result.Error, "not authorized")
+						} else {
+							rows := result.Data["results"].([]map[string]any)
+							require.Equal(t, "web_egress_denied", rows[0]["error_code"])
+						}
+					}
+				}
+			})
+		}
 	})
 
 	t.Run("scoped IM vs unscoped IM vs OriginalCatalog", func(t *testing.T) {

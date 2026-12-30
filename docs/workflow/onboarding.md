@@ -18,7 +18,7 @@ gh auth login
 python3 scripts/check_docs.py && python3 scripts/check_octo_identity.py
 ```
 
-本地起基础设施先执行 `cp .env.example .env && ./scripts/dev.sh start`（`./scripts/start_all.sh` 与根目录 Compose 拉取上游镜像）。需要移植上游改动时再按[从上游移植改动](upstream.md)添加 `upstream` 远端。
+首次本地开发执行 `cp .env.example .env && ./scripts/dev.sh start`（已有 `.env` 请保留，启动命令也可用 `make dev-start` 或 `make start-all`）。另开终端分别执行 `./scripts/dev.sh app` 和 `./scripts/dev.sh frontend`。`./scripts/start_all.sh` 默认拒绝启动、构建或拉取根目录 Compose 的上游镜像，确需对照时显式传入 `--upstream-compose` 或设置 `OCTO_ALLOW_UPSTREAM_COMPOSE=1`。需要移植上游改动时再按[从上游移植改动](upstream.md)添加 `upstream` 远端。
 
 ### Git 钩子装不装
 
