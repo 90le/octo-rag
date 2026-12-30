@@ -384,6 +384,11 @@ func (e *AgentEngine) emitCompletionEvent(
 			BackgroundSeenIDs:    seen,
 		})
 	}
+	// Pending messages must not recreate a withheld step in the terminal event.
+	withhold := e.withholdDerived(loopErr)
+	if withhold {
+		steps = nil
+	}
 	// Convert knowledge refs to interface{} slice for event data
 	knowledgeRefsInterface := make([]interface{}, 0, len(state.KnowledgeRefs))
 	for _, ref := range state.KnowledgeRefs {
@@ -396,7 +401,7 @@ func (e *AgentEngine) emitCompletionEvent(
 		Cancelled:          cancelled,
 		Failed:             loopErr != nil && !cancelled,
 		FinalAnswer:        state.FinalAnswer,
-		NoFiles:            e.collaboration.ParentTextOnly() || e.withholdDerived(loopErr),
+		NoFiles:            e.collaboration.ParentTextOnly() || withhold,
 		KnowledgeRefs:      knowledgeRefsInterface,
 		AgentSteps:         steps,
 		SourceProof:        e.resultSourceProof(steps),
@@ -407,6 +412,12 @@ func (e *AgentEngine) emitCompletionEvent(
 		MessageID:          messageID, // Include message ID for proper message update
 	}
 	data.RequiresEvidence, data.RecheckEvidence = e.completionEvidence(ctx)
+	if withhold {
+		// Signal stream handlers (withholdRevokedCompletion) to discard any
+		// buffered answer tokens already emitted before revocation was detected.
+		data.RequiresEvidence = true
+		data.RecheckEvidence = nil
+	}
 	if data.RequiresEvidence && data.RecheckEvidence == nil {
 		data.NoFiles = true
 		data.FinalAnswer = ""
@@ -414,7 +425,7 @@ func (e *AgentEngine) emitCompletionEvent(
 		data.KnowledgeRefs = nil
 		data.Failed = !data.Cancelled
 	} else if !data.Cancelled && state.Suspended == nil &&
-		!e.withholdDerived(loopErr) &&
+		!withhold &&
 		!errors.Is(loopErr, collaboration.ErrExpertSelectionRequired) &&
 		(state.IsComplete || data.Failed) &&
 		strings.TrimSpace(data.FinalAnswer) == "" {
