@@ -554,6 +554,62 @@ func TestStageSessionAttachmentsSkipsWhenInputDirEmpty(t *testing.T) {
 	require.Empty(t, store.listedDir, "must not list /workspace/input when InputDir is empty")
 }
 
+func TestIMProjectAttachmentStaging(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		bound       bool
+		attachments types.MessageAttachments
+	}{
+		{name: "text only"},
+		{name: "bound input reconciliation", bound: true},
+		{name: "first attachment", attachments: oneAttachment()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newIMWorkspaceTestFixture(t)
+			a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
+			g, _ := types.IMSandboxGrantFromContext(a.ctx)
+			g.AllowShell = true
+			ctx, turn, backend, _ := openContinuityTurn(withIMSandboxFreshTurn(types.WithIMSandboxGrant(a.ctx, g), true), t, f, 1, "note.md")
+			defer turn.Abort(ctx)
+			store := newFakeInputStore()
+			backend.SessionFileStore = store
+			s := &agentService{fileService: &stagingFileService{files: map[string][]byte{
+				oneAttachment()[0].URL: []byte("content"),
+			}}}
+			ctx = withAgentSetupSandbox(ctx, &agentSetupSandbox{
+				service: s, tenant: g.TenantID, session: a.session, config: g.ConfigID,
+				im: types.HasIMKnowledgeScope(ctx), manager: turn.guard,
+			})
+			if tc.bound {
+				require.NoError(t, turn.guard.EnsureSessionDir(ctx, a.session, sandbox.SessionInputRoot))
+			}
+			calls := 0
+			ensure := backend.ensureFn
+			backend.ensureFn = func(c context.Context, sid string, create bool) (string, error) {
+				calls++
+				return ensure(c, sid, create)
+			}
+			staged, err := s.stageSessionAttachments(ctx, a.session, g.ConfigID, g.TenantID, tc.attachments, sandbox.RemoteWorkspaceLayout())
+			require.NoError(t, err)
+			require.Len(t, staged, len(tc.attachments))
+			if tc.bound || len(tc.attachments) > 0 {
+				require.Positive(t, calls)
+				if len(staged) > 0 {
+					require.Equal(t, []byte("content"), store.files[staged[0].Path])
+				}
+				return
+			}
+			require.Zero(t, calls)
+			_, bound := turn.grant.TurnBarrier.ProjectSandboxID()
+			require.False(t, bound)
+			_, changed, err := turn.Finish(ctx)
+			require.NoError(t, err)
+			require.False(t, changed)
+			require.Zero(t, calls)
+		})
+	}
+}
+
 // The manifest tells the model where the files are. On the host those must be
 // real paths, because shell_exec shows real paths for everything else.
 func TestAttachmentPromptUsesLayoutRoot(t *testing.T) {

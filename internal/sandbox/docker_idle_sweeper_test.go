@@ -1,13 +1,17 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 	"github.com/stretchr/testify/require"
@@ -302,6 +306,7 @@ type reaperTestEngine struct {
 	perIDStatHook map[string]func(int) (container.PathStat, bool)
 	statCalls     map[string]int
 	perIDTop      map[string]client.ContainerTopResult
+	topCalls      map[string]int
 }
 
 func newReaperTestEngine() *reaperTestEngine {
@@ -312,6 +317,7 @@ func newReaperTestEngine() *reaperTestEngine {
 		perIDStatHook:    make(map[string]func(int) (container.PathStat, bool)),
 		statCalls:        make(map[string]int),
 		perIDTop:         make(map[string]client.ContainerTopResult),
+		topCalls:         make(map[string]int),
 	}
 }
 
@@ -348,6 +354,7 @@ func (e *reaperTestEngine) ContainerTop(
 	ctx context.Context, id string, options client.ContainerTopOptions,
 ) (client.ContainerTopResult, error) {
 	e.mu.Lock()
+	e.topCalls[id]++
 	top, ok := e.perIDTop[id]
 	e.mu.Unlock()
 	if ok {
@@ -622,6 +629,158 @@ func TestReapStoppedContainersForSnapshotGuardsAndZeroIdleTTL(t *testing.T) {
 	require.Contains(t, store.lockCalls, SessionSandboxKey{TenantID: 7, SessionID: "sess-latest"})
 	require.ElementsMatch(t, []string{"old-exited", "old-exited-latest"}, store.deleteCalls)
 	store.mu.Unlock()
+}
+
+func TestIMIdleReaperReadOnlyRoot(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	engine := newReaperTestEngine()
+	mgr := newTestDockerSessionManager(t, engine, 10*time.Minute, 7, "cfg", newRecordingBindingStore(), now)
+	// A read-only root leaves the activity marker absent (stat returns NotFound).
+	for _, id := range []string{"recent-restart", "orphan-container", "pinned", "late-pin", "host-active"} {
+		labels := map[string]string{
+			dockerManagedLabel: "true", remoteMetadataTenantID: "7",
+			remoteMetadataConfigID: "cfg", remoteMetadataIMPolicy: "policy", remoteMetadataSessionID: id,
+		}
+		created := now.Add(-35 * time.Minute)
+		started := created
+		if id == "recent-restart" {
+			started = now.Add(-2 * time.Minute)
+		}
+		engine.list = append(engine.list, container.Summary{ID: id, State: "running", Created: created.Unix(), Labels: labels})
+		engine.inspect[id] = container.InspectResponse{
+			ID: id, Config: &container.Config{Labels: labels}, HostConfig: &container.HostConfig{ReadonlyRootfs: true},
+			State: &container.State{Status: "running", StartedAt: started.Format(time.RFC3339Nano)},
+		}
+	}
+	worker := &DockerRemoteClient{api: engine, settings: mgr.dockerClient.settings, sharedActivity: mgr.dockerClient.activityState()}
+	unpin := mgr.PinIMContainer("pinned")
+	release := worker.PinIMContainer("pinned")
+	defer release()
+	unpin()
+	unpin()
+	require.True(t, mgr.dockerClient.isIMContainerActive("pinned"))
+	worker.recordActivity("host-active", now.Add(-time.Minute))
+	worker.recordActivity("host-active", now.Add(-time.Hour))
+	engine.perIDStat["host-active"] = container.PathStat{Mtime: now.Add(-2 * time.Hour)}
+	engine.perIDStatHook["late-pin"] = func(call int) (container.PathStat, bool) {
+		if call == 3 {
+			t.Cleanup(worker.PinIMContainer("late-pin"))
+		}
+		return container.PathStat{}, false
+	}
+	var logs bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(prev)
+	n, err := mgr.ReapStaleRunningContainers(context.Background(), 2*time.Hour)
+	require.NoError(t, err)
+	require.Equal(t, []string{"orphan-container"}, engine.stopped)
+	require.Zero(t, engine.statCalls["pinned"])
+	require.Zero(t, engine.topCalls["recent-restart"])
+	require.Equal(t, 1, engine.topCalls["late-pin"])
+	release()
+	require.False(t, mgr.dockerClient.isIMContainerActive("pinned"))
+	require.Equal(t, 1, n)
+	require.Contains(t, logs.String(), "mode=im_orphan")
+	require.Contains(t, logs.String(), "id=orphan-conta")
+	require.Contains(t, logs.String(), "idle=35m0s")
+	require.Contains(t, logs.String(), "cutoff=30m0s")
+}
+
+func TestDockerHostActivityLifecycle(t *testing.T) {
+	ctx := context.Background()
+	engine := newFakeDockerEngine()
+	c := newTestDockerClient(t, engine)
+	h, err := c.Create(ctx, RemoteCreateRequest{TemplateID: "weknora/sandbox:test"})
+	require.NoError(t, err)
+	id := h.ID()
+	checkActivity := func() {
+		t.Helper()
+		require.False(t, c.lastActivity(id).IsZero())
+		c.forgetActivity(id)
+	}
+	checkActivity()
+	_, err = c.Connect(ctx, RemoteConnectRequest{SandboxID: id})
+	require.NoError(t, err)
+	checkActivity()
+	_, err = c.Exec(ctx, h, RemoteExecRequest{Command: "true"})
+	require.NoError(t, err)
+	checkActivity()
+	const file = "/workspace/input/note.txt"
+	require.NoError(t, c.WriteFile(ctx, h, file, []byte("test")))
+	checkActivity()
+	_, err = c.ReadFile(ctx, h, file)
+	require.NoError(t, err)
+	checkActivity()
+	_, err = c.ListDir(ctx, h, SessionInputRoot)
+	require.NoError(t, err)
+	require.False(t, c.lastActivity(id).IsZero())
+	require.NoError(t, c.Delete(ctx, id))
+	require.True(t, c.lastActivity(id).IsZero())
+}
+
+func TestDockerDeleteForgetsOnlyRemovedOrMissingContainers(t *testing.T) {
+	engine := newFakeDockerEngine()
+	c := &DockerRemoteClient{api: engine}
+	c.recordActivity("gone", time.Now())
+	engine.removeErr = context.DeadlineExceeded
+	require.Error(t, c.Delete(context.Background(), "gone"))
+	require.False(t, c.lastActivity("gone").IsZero())
+	engine.removeErr = cerrdefs.ErrNotFound.WithMessage("already removed")
+	require.Error(t, c.Delete(context.Background(), "gone"))
+	require.True(t, c.lastActivity("gone").IsZero())
+}
+
+func TestDockerActivityPrunesStaleUnpinnedEntries(t *testing.T) {
+	now := time.Now().UTC()
+	c := &DockerRemoteClient{api: newFakeDockerEngine()}
+	unpin := c.PinIMContainer("pinned")
+	defer unpin()
+	old := now.Add(-25 * time.Hour)
+	c.recordActivity("pinned", old)
+	c.recordActivity("gone", old)
+	c.recordActivity("recent", now.Add(-time.Minute))
+	reap := func() {
+		t.Helper()
+		_, err := c.reapStaleRunningContainers(context.Background(), nil, time.Hour, nil, func() time.Time { return now })
+		require.NoError(t, err)
+	}
+	reap()
+	require.True(t, c.lastActivity("gone").IsZero())
+	require.Equal(t, old, c.lastActivity("pinned"))
+	require.Equal(t, now.Add(-time.Minute), c.lastActivity("recent"))
+	unpin()
+	reap()
+	require.True(t, c.lastActivity("pinned").IsZero())
+}
+
+func TestDockerActivityPrunesOnGrowth(t *testing.T) {
+	now := time.Now().UTC()
+	c := &DockerRemoteClient{}
+	c.recordActivity("gone", now.Add(-25*time.Hour))
+	for i := range dockerActivitySoftCap {
+		c.recordActivity(strconv.Itoa(i), now)
+	}
+	require.True(t, c.lastActivity("gone").IsZero())
+	require.Equal(t, now, c.lastActivity("0"))
+}
+
+func TestIMContainerConcurrentPins(t *testing.T) {
+	c := &DockerRemoteClient{api: newFakeDockerEngine()}
+	var wg sync.WaitGroup
+	for range 32 {
+		wg.Go(func() {
+			unpin := c.PinIMContainer("active")
+			c.recordActivity("active", time.Now())
+			if !c.isIMContainerActive("active") || c.lastActivity("active").IsZero() {
+				t.Error("missing active pin or activity")
+			}
+			unpin()
+			unpin()
+		})
+	}
+	wg.Wait()
+	require.False(t, c.isIMContainerActive("active"))
 }
 
 func TestReapStaleRunningContainersIMAndWeb(t *testing.T) {

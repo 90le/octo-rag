@@ -9,9 +9,8 @@
 //
 // The sweep needs to know when a sandbox was last used, and Docker exposes no
 // exec timestamps. Labels cannot help either — they are immutable after
-// create. So each exec touches an activity marker file inside the container
-// (folded into the exec wrapper, costing no extra round-trip), and the sweep
-// reads its mtime with a single HEAD /archive call per container.
+// create. Track host activity and supplement it with the exec marker where
+// writable. IM containers have a read-only root and a volatile workspace.
 //
 // Idle containers are stopped rather than deleted: their files and session
 // binding survive, and Connect starts the same container on the next use.
@@ -114,6 +113,7 @@ func (s *dockerIdleSweeper) claimSweep() bool {
 
 // sweep stops idle managed containers without removing their files.
 func (s *dockerIdleSweeper) sweep(ctx context.Context) (int, error) {
+	s.client.pruneStaleActivity(s.now(), s.ttl)
 	summaries, err := s.client.List(ctx, RemoteListFilter{Metadata: s.scope})
 	if err != nil {
 		return 0, err
@@ -244,8 +244,7 @@ func (s *dockerIdleSweeper) ttlFor(summary RemoteSandboxSummary) time.Duration {
 	return s.ttl
 }
 
-// containerLastActivity returns when the container last ran a command, falling
-// back to when it started for a sandbox that has not executed anything yet.
+// containerLastActivity returns the latest observed activity or start time.
 //
 // The marker lives inside the container and has to be writable by the account
 // the execs run as, so its mtime is attacker-influenced: a script can
@@ -261,6 +260,10 @@ func (c *DockerRemoteClient) containerLastActivity(
 	if err != nil && !cerrdefs.IsNotFound(err) {
 		return time.Time{}
 	}
+	last := summary.StartedAt.UTC()
+	if host := c.lastActivity(summary.ID); host.After(last) {
+		last = host
+	}
 	if err == nil {
 		if stat.Stat.Mtime.IsZero() {
 			return time.Time{}
@@ -269,9 +272,11 @@ func (c *DockerRemoteClient) containerLastActivity(
 		if marker.After(now.UTC().Add(dockerActivityClockSkew)) {
 			return time.Time{}
 		}
-		return marker
+		if marker.After(last) {
+			last = marker
+		}
 	}
-	return summary.StartedAt.UTC()
+	return last
 }
 
 func (c *DockerRemoteClient) isIdleOlderThan(
@@ -433,6 +438,7 @@ func (c *DockerRemoteClient) reapStoppedContainersForSnapshot(
 				}
 				return false, err
 			}
+			c.forgetActivity(summary.ID)
 			if hasKey && bindings != nil {
 				if _, delErr := bindings.DeleteIfMatch(workCtx, key, SandboxTypeDocker, summary.ID); delErr != nil {
 					log.Printf("[sandbox] delete binding for reaped container %s (%s): %v", summary.ID, key, delErr)
@@ -481,6 +487,7 @@ func (c *DockerRemoteClient) reapStaleRunningContainers(
 	if now == nil {
 		now = time.Now
 	}
+	c.pruneStaleActivity(now(), zombieCutoff)
 	summaries, err := c.List(ctx, RemoteListFilter{
 		Metadata: scope,
 		States:   []RemoteSandboxState{RemoteStateRunning},
@@ -545,14 +552,8 @@ func (c *DockerRemoteClient) stopOrphanIMIfIdle(
 ) (bool, error) {
 	// IM containers carry a hashed imPhysicalKey in remoteMetadataSessionID, so
 	// WithLifecycleLock on that hash would not exclude an active IM turn lock.
-	// Guard with tryReapContainer + inspect + idle process tree + re-check.
-	release, ok := c.tryReapContainer(summary.ID)
-	if !ok {
-		return false, nil
-	}
-	defer release()
-
-	if !c.isIdleOlderThan(ctx, summary, cutoff, now()) {
+	// Check before inspection and allow a new turn to pin during Docker RPCs.
+	if c.isIMContainerActive(summary.ID) || !c.isIdleOlderThan(ctx, summary, cutoff, now()) {
 		return false, nil
 	}
 	inspected, err := c.api.ContainerInspect(ctx, summary.ID, client.ContainerInspectOptions{})
@@ -575,6 +576,15 @@ func (c *DockerRemoteClient) stopOrphanIMIfIdle(
 			return false, nil
 		}
 	}
+	// List only supplies Created. A restarted container has a new tmpfs
+	// and may not yet have any activity visible to this process.
+	started, err := time.Parse(time.RFC3339Nano, inspected.Container.State.StartedAt)
+	if err == nil && started.After(summary.StartedAt) {
+		summary.StartedAt = started.UTC()
+	}
+	if c.isIMContainerActive(summary.ID) || !c.isIdleOlderThan(ctx, summary, cutoff, now()) {
+		return false, nil
+	}
 	top, err := c.api.ContainerTop(ctx, summary.ID, client.ContainerTopOptions{
 		Arguments: []string{"-eo", "pid,ppid,comm"},
 	})
@@ -584,11 +594,22 @@ func (c *DockerRemoteClient) stopOrphanIMIfIdle(
 	if !dockerOnlyIdleProcesses(top) {
 		return false, nil
 	}
-	if !c.isIdleOlderThan(ctx, summary, cutoff, now()) {
+	at := now()
+	last := c.containerLastActivity(ctx, summary, at)
+	if last.IsZero() || at.Sub(last) <= cutoff {
 		return false, nil
 	}
-	_, err = c.api.ContainerStop(ctx, summary.ID, client.ContainerStopOptions{})
-	return err == nil, err
+	// The exclusive lease closes the gap between the last pin check and
+	// ContainerStop. Never wait for an admitted operation or turn.
+	release, ok := c.tryReapContainer(summary.ID)
+	if !ok {
+		return false, nil
+	}
+	defer release()
+	if c.isIMContainerActive(summary.ID) || c.lastActivity(summary.ID).After(last) {
+		return false, nil
+	}
+	return c.stopStaleContainer(ctx, summary.ID, "im_orphan", at.Sub(last), cutoff)
 }
 
 func (c *DockerRemoteClient) stopZombieWebIfIdle(
@@ -640,15 +661,27 @@ func (c *DockerRemoteClient) stopZombieWebIfIdle(
 			return false, nil
 		}
 	}
-	if !c.isIdleOlderThan(ctx, summary, cutoff, now()) {
+	at := now()
+	last := c.containerLastActivity(ctx, summary, at)
+	if last.IsZero() || at.Sub(last) <= cutoff {
 		return false, nil
 	}
 	active, _, err = leaser.TurnState(ctx, key)
 	if err != nil || active {
 		return false, nil
 	}
-	_, err = c.api.ContainerStop(ctx, summary.ID, client.ContainerStopOptions{})
-	return err == nil, err
+	return c.stopStaleContainer(ctx, summary.ID, "web_zombie", at.Sub(last), cutoff)
+}
+
+// stopStaleContainer runs under the exclusive usage lease.
+func (c *DockerRemoteClient) stopStaleContainer(
+	ctx context.Context, id, mode string, idle, cutoff time.Duration,
+) (bool, error) {
+	if _, err := c.api.ContainerStop(ctx, id, client.ContainerStopOptions{}); err != nil {
+		return false, err
+	}
+	log.Printf("[sandbox] stopped container id=%.12s mode=%s idle=%s cutoff=%s", id, mode, idle, cutoff)
+	return true, nil
 }
 
 // dockerActivityClockSkew is how far ahead of WeKnora the daemon's clock may

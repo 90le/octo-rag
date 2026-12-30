@@ -27,6 +27,148 @@ type imTestBackend struct {
 	ensureFn func(context.Context, string, bool) (string, error)
 }
 
+type pinningIMBackend struct {
+	*projectTurnTestContainer
+	pins atomic.Int32
+}
+
+// PinIMContainer counts active pins without hiding duplicate releases.
+func (b *pinningIMBackend) PinIMContainer(string) func() {
+	b.pins.Add(1)
+	return func() { b.pins.Add(-1) }
+}
+
+func TestIMSandboxTurnPins(t *testing.T) {
+	f := newIMWorkspaceTestFixture(t)
+	a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
+	g, _ := types.IMSandboxGrantFromContext(a.ctx)
+	g.AllowShell = true
+	ctx, turn, b, _ := openContinuityTurn(withIMSandboxFreshTurn(types.WithIMSandboxGrant(a.ctx, g), true), t, f, 1, "note.md")
+	defer turn.Abort(ctx)
+	backend := &pinningIMBackend{projectTurnTestContainer: b}
+	turn.guard.backend = backend
+	for range 3 {
+		_, err := turn.guard.ListSessionFiles(ctx, a.session, sandbox.SessionInputRoot)
+		require.NoError(t, err)
+		require.Equal(t, int32(1), backend.pins.Load())
+	}
+	require.NoError(t, turn.grant.TurnBarrier.SealProjectWrites(ctx))
+	reader := *turn.guard
+	_, err := reader.InspectIMProject(ctx, a.session)
+	require.NoError(t, err)
+	require.Equal(t, int32(1), backend.pins.Load())
+	b.stopFn = func(context.Context, string, string) error {
+		require.Equal(t, int32(1), backend.pins.Load())
+		return sandbox.ErrIMStopUnconfirmed
+	}
+	require.ErrorIs(t, types.SealIMSandboxTurn(ctx), sandbox.ErrIMStopUnconfirmed)
+	require.Zero(t, backend.pins.Load())
+	b.stopFn = nil
+	require.NoError(t, types.SealIMSandboxTurn(ctx))
+	require.Zero(t, backend.pins.Load())
+}
+
+func TestIMProjectBoundReadProbeAfterWrite(t *testing.T) {
+	for _, write := range []bool{false, true} {
+		f := newIMWorkspaceTestFixture(t)
+		a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
+		g, _ := types.IMSandboxGrantFromContext(a.ctx)
+		g.AllowShell = true
+		parent := withIMSandboxFreshTurn(types.WithIMSandboxGrant(a.ctx, g), true)
+		ctx, turn, b, _ := openContinuityTurn(parent, t, f, 1, "note.md")
+		backend := &pinningIMBackend{projectTurnTestContainer: b}
+		turn.guard.backend = backend
+		_, err := turn.guard.ListSessionFiles(ctx, a.session, sandbox.SessionInputRoot)
+		require.NoError(t, err)
+		if write {
+			b.SessionFileStore = newFakeInputStore()
+			require.NoError(t, turn.guard.WriteSessionInputFile(ctx, a.session, sandbox.SessionInputRoot+"/note.md", []byte("data")))
+		}
+		ensure := b.ensureFn
+		b.ensureFn = func(context.Context, string, bool) (string, error) { return "", ErrWorkspaceUnavailable }
+		_, err = turn.guard.ListSessionFiles(ctx, a.session, sandbox.SessionOutputRoot)
+		require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+		require.Equal(t, write, turn.direct.failed.Load())
+		b.ensureFn = ensure
+		if write {
+			_, changed, err := turn.Finish(ctx)
+			require.Error(t, err)
+			require.False(t, changed)
+		} else {
+			require.NoError(t, turn.Abort(ctx))
+		}
+		require.NoError(t, types.SealIMSandboxTurn(ctx))
+		require.Zero(t, backend.pins.Load())
+		assertNoProjectRevision(t, f)
+	}
+}
+
+func TestIMProjectReadProbeBeforeBinding(t *testing.T) {
+	f := newIMWorkspaceTestFixture(t)
+	a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
+	g, _ := types.IMSandboxGrantFromContext(a.ctx)
+	g.AllowShell = true
+	ctx, turn, b, _ := openContinuityTurn(withIMSandboxFreshTurn(types.WithIMSandboxGrant(a.ctx, g), true), t, f, 1, "note.md")
+	require.NotNil(t, turn.direct)
+	attempts := 0
+	b.ensureFn = func(_ context.Context, _ string, create bool) (string, error) {
+		require.True(t, create)
+		attempts++
+		return "", ErrWorkspaceUnavailable // Creation may have succeeded before readback failed.
+	}
+	_, err := turn.guard.ListSessionFiles(ctx, a.session, sandbox.SessionOutputRoot)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+	require.True(t, turn.direct.failed.Load())
+	_, done, starter, err := turn.grant.TurnBarrier.BeginGuardedProjectStart(ctx, true)
+	require.NoError(t, err)
+	done()
+	require.False(t, starter, "the one-shot creation ticket must stay consumed")
+	_, err = turn.guard.ListSessionFiles(ctx, a.session, sandbox.SessionOutputRoot)
+	require.Error(t, err)
+	require.Equal(t, 1, attempts)
+	_, changed, err := turn.Finish(ctx)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+	require.False(t, changed)
+	assertNoProjectRevision(t, f)
+}
+
+func TestIMProjectReadProbeAfterStagedHydration(t *testing.T) {
+	f := newIMWorkspaceTestFixture(t)
+	a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
+	g, _ := types.IMSandboxGrantFromContext(a.ctx)
+	g.AllowShell = true
+	parent := withIMSandboxFreshTurn(types.WithIMSandboxGrant(a.ctx, g), true)
+	ctx, turn, b, restores := openContinuityTurn(parent, t, f, 1, "note.md")
+	backend := &pinningIMBackend{projectTurnTestContainer: b}
+	turn.guard.backend = backend
+	defer types.SealIMSandboxTurn(ctx)
+	defer turn.Abort(ctx)
+
+	require.NoError(t, turn.guard.WriteWorkingProjectFile(ctx, a.session, projectRoot+"/note.md", []byte("staged"), ""))
+	require.Zero(t, b.starts.Load())
+	_, err := turn.guard.ListSessionFiles(ctx, a.session, sandbox.SessionInputRoot)
+	require.NoError(t, err)
+	require.Equal(t, 1, *restores)
+	require.Equal(t, "staged", b.body)
+	require.Equal(t, int32(1), backend.pins.Load())
+
+	ensure := b.ensureFn
+	b.ensureFn = func(call context.Context, _ string, create bool) (string, error) {
+		require.False(t, create)
+		require.True(t, sandbox.IMRequireRunning(call))
+		return "", ErrWorkspaceUnavailable
+	}
+	_, err = turn.guard.ListSessionFiles(ctx, a.session, sandbox.SessionOutputRoot)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+	require.True(t, turn.direct.failed.Load())
+	// A later successful lookup must not make the lost working copy committable.
+	b.ensureFn = ensure
+	_, changed, err := turn.Finish(ctx)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+	require.False(t, changed)
+	assertNoProjectRevision(t, f)
+}
+
 func TestSandboxPreparationErrorPreservesCauseAndStage(t *testing.T) {
 	err := sandboxPreparationError("reconcile", context.DeadlineExceeded)
 	require.ErrorIs(t, err, context.DeadlineExceeded)

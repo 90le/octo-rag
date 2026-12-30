@@ -30,9 +30,8 @@
 //   - Cancelling an exec client-side does NOT stop the process inside the
 //     container. Every exec is therefore wrapped in the container's own
 //     timeout(1), which is the only thing that actually kills a runaway script.
-//   - The daemon has no idle timeout. Each exec refreshes an activity marker
-//     file (for free, inside the same wrapper) that dockerIdleSweeper reads to
-//     decide what to reclaim.
+//   - The daemon has no idle timeout. The sweeper uses host activity and,
+//     where the root is writable, an exec marker that survives app restarts.
 
 package sandbox
 
@@ -49,6 +48,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
@@ -78,16 +78,149 @@ var dockerSandboxEntrypoint = []string{
 }
 
 // DockerRemoteClient implements RemoteSandboxClient on top of one Docker
-// daemon. It is safe for concurrent use: the moby client is, and this type
-// holds no mutable state.
+// daemon and is safe for concurrent use.
 type DockerRemoteClient struct {
 	api       dockerEngineAPI
 	settings  dockerRuntimeSettings
 	admission *dockerAdmissionQueue
+	dockerActivityState
+	sharedActivity *dockerActivityState
 
 	// sweeper reclaims idle containers. Nil disables idle reclamation, which
 	// is only appropriate for the connectivity-check client.
 	sweeper *dockerIdleSweeper
+}
+
+// The tenant resolver builds separate adapters for turns and reaper passes.
+// Share their state by daemon, leaving standalone clients usable as zero values.
+var dockerActivityByEndpoint sync.Map // endpoint key -> *dockerActivityState
+
+const (
+	dockerActivityMaxAge  = 24 * time.Hour
+	dockerActivitySoftCap = 1024
+)
+
+type dockerActivityState struct {
+	activityMu      sync.Mutex
+	activity        map[string]time.Time
+	nextGrowthPrune time.Time
+	activeIMMu      sync.Mutex
+	activeIM        map[string]int
+}
+
+func (c *DockerRemoteClient) activityState() *dockerActivityState {
+	if c.sharedActivity != nil {
+		return c.sharedActivity
+	}
+	return &c.dockerActivityState
+}
+
+func (c *DockerRemoteClient) activityRetention(extra time.Duration) time.Duration {
+	retention := dockerActivityMaxAge
+	ttl := c.effectiveDefaultIdleTTL()
+	if ttl > retention {
+		retention = ttl
+	}
+	if ttl > 0 && ttl <= time.Duration(1<<62)/4 && 4*ttl > retention {
+		retention = 4 * ttl
+	}
+	if extra > retention {
+		retention = extra
+	}
+	return retention
+}
+
+func (c *DockerRemoteClient) recordActivity(id string, at time.Time) {
+	s := c.activityState()
+	retention := c.activityRetention(0)
+	s.activityMu.Lock()
+	defer s.activityMu.Unlock()
+	if s.activity == nil {
+		s.activity = make(map[string]time.Time)
+	}
+	if at.After(s.activity[id]) {
+		s.activity[id] = at.UTC()
+	}
+	// A busy daemon can legitimately exceed the soft cap. Avoid a full
+	// scan on every operation while it remains above the threshold.
+	if len(s.activity) > dockerActivitySoftCap && !at.Before(s.nextGrowthPrune) {
+		s.pruneStaleActivityLocked(at, retention)
+	}
+}
+
+func (c *DockerRemoteClient) pruneStaleActivity(now time.Time, extra ...time.Duration) {
+	s := c.activityState()
+	var minRetention time.Duration
+	for _, d := range extra {
+		if d > minRetention {
+			minRetention = d
+		}
+	}
+	retention := c.activityRetention(minRetention)
+	s.activityMu.Lock()
+	defer s.activityMu.Unlock()
+	s.pruneStaleActivityLocked(now, retention)
+}
+
+// Caller holds activityMu. Keep the pin check and deletion atomic with
+// respect to a new IM turn, including turns on other adapters.
+func (s *dockerActivityState) pruneStaleActivityLocked(now time.Time, retention time.Duration) {
+	s.nextGrowthPrune = now.Add(dockerSweepMinInterval)
+	if retention < dockerActivityMaxAge {
+		retention = dockerActivityMaxAge
+	}
+	cutoff := now.Add(-retention)
+	s.activeIMMu.Lock()
+	defer s.activeIMMu.Unlock()
+	for id, last := range s.activity {
+		if last.Before(cutoff) && s.activeIM[id] == 0 {
+			delete(s.activity, id)
+		}
+	}
+}
+
+func (c *DockerRemoteClient) lastActivity(id string) time.Time {
+	s := c.activityState()
+	s.activityMu.Lock()
+	defer s.activityMu.Unlock()
+	return s.activity[id]
+}
+
+func (c *DockerRemoteClient) forgetActivity(id string) {
+	s := c.activityState()
+	s.activityMu.Lock()
+	defer s.activityMu.Unlock()
+	delete(s.activity, id)
+}
+
+// PinIMContainer protects a container between operations until the returned
+// release function is called. Repeated releases are harmless.
+func (c *DockerRemoteClient) PinIMContainer(sandboxID string) func() {
+	// Serialize pin admission with the final stop, including across adapters.
+	release := c.useContainer(sandboxID)
+	s := c.activityState()
+	s.activeIMMu.Lock()
+	if s.activeIM == nil {
+		s.activeIM = make(map[string]int)
+	}
+	s.activeIM[sandboxID]++
+	s.activeIMMu.Unlock()
+	return sync.OnceFunc(func() {
+		s.activeIMMu.Lock()
+		s.activeIM[sandboxID]--
+		if s.activeIM[sandboxID] == 0 {
+			delete(s.activeIM, sandboxID)
+		}
+		s.activeIMMu.Unlock()
+		release()
+	})
+}
+
+func (c *DockerRemoteClient) isIMContainerActive(sandboxID string) bool {
+	s := c.activityState()
+	s.activeIMMu.Lock()
+	defer s.activeIMMu.Unlock()
+	return s.activeIM[sandboxID] > 0
 }
 
 // dockerRuntimeSettings is the per-config slice of Config the adapter reads.
@@ -116,6 +249,8 @@ func NewDockerRemoteClient(cfg *Config) (*DockerRemoteClient, error) {
 	}
 	adapter := newDockerRemoteClientWithAPI(withDockerRPCTimeout(api, settings.HTTPTimeout), settings)
 	adapter.admission = dockerQueueFor(settings.Endpoint.key())
+	state, _ := dockerActivityByEndpoint.LoadOrStore(settings.Endpoint.key(), &dockerActivityState{})
+	adapter.sharedActivity = state.(*dockerActivityState)
 	return adapter, nil
 }
 
@@ -312,6 +447,7 @@ func (c *DockerRemoteClient) Create(
 		c.removeQuietly(ctx, created.ID)
 		return nil, err
 	}
+	c.recordActivity(created.ID, time.Now().UTC())
 	c.sweepInBackground(ctx)
 	return &dockerSandboxHandle{id: created.ID, metadata: dockerSandboxMetadata(labels)}, nil
 }
@@ -428,6 +564,7 @@ func (c *DockerRemoteClient) Connect(
 			}
 		}
 	}
+	c.recordActivity(inspected.Container.ID, time.Now().UTC())
 	c.sweepInBackground(ctx)
 
 	var labels map[string]string
@@ -647,6 +784,9 @@ func (c *DockerRemoteClient) Delete(ctx context.Context, sandboxID string) error
 		Force:         true,
 		RemoveVolumes: true,
 	})
+	if err == nil || cerrdefs.IsNotFound(err) {
+		c.forgetActivity(sandboxID)
+	}
 	if err != nil {
 		return dockerError("Delete", err)
 	}
@@ -719,6 +859,9 @@ func (c *DockerRemoteClient) Exec(
 		return nil, dockerError("Exec", err)
 	}
 
+	// WriteFile, ReadFile, ListDir and the other file operations all use
+	// Exec. Record completion even if streaming fails after dispatch.
+	defer func() { c.recordActivity(id, time.Now().UTC()) }()
 	start := time.Now()
 	input := req.officeInput
 	if input == nil && req.Stdin != "" {
