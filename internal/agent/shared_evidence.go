@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/types"
 )
+
+const finishEvidenceRecheckTimeout = 5 * time.Second
 
 var errSharedEvidence = errors.New("team evidence changed or is no longer authorized; start a fresh search")
 
@@ -44,19 +47,29 @@ func (e *AgentEngine) checkSharedEvidence(ctx context.Context) error {
 	}
 	refs, err := b.EvidenceSources(ctx)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		e.sharedEvidenceRevoked.Store(true)
 		return errors.Join(errSharedEvidence, err)
 	}
 	if len(refs) == 0 {
 		if e.sharedEvidenceActive.Load() {
+			e.sharedEvidenceRevoked.Store(true)
 			return errSharedEvidence
 		}
 		return ctx.Err()
 	}
 	e.sharedEvidenceActive.Store(true)
-	if !e.sharedEvidenceGuard(ctx, refs) {
+	valid := e.sharedEvidenceGuard(ctx, refs)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if !valid {
+		e.sharedEvidenceRevoked.Store(true)
 		return errSharedEvidence
 	}
-	return ctx.Err()
+	return nil
 }
 
 // Capture only durable source fingerprints, identity and the verifier.
@@ -150,6 +163,26 @@ func (e *AgentEngine) finishEvidence(ctx context.Context, state *types.AgentStat
 	if err == nil && state.Suspended == nil {
 		err = e.checkSharedEvidence(ctx)
 	}
+	if err != nil {
+		// Preserve the original failure. Only the authorization verdict determines
+		// whether the turn's derived material can survive cancellation. Bound the
+		// detached verification so slow storage or auth calls cannot block exit.
+		checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishEvidenceRecheckTimeout)
+		defer cancel()
+		if e.contextGuard != nil {
+			if guardErr := e.contextGuard(checkCtx); guardErr != nil && !errors.Is(guardErr, collaboration.ErrConflict) {
+				e.authorityRevoked.Store(true)
+			}
+		}
+		if e.hasPagedEvidence() && e.checkPagedEvidence(checkCtx) != nil {
+			e.authorityRevoked.Store(true)
+		}
+		if e.sharedEvidenceActive.Load() && !errors.Is(err, errSharedEvidence) {
+			if checkErr := e.checkSharedEvidence(checkCtx); checkErr != nil {
+				e.sharedEvidenceRevoked.Store(true)
+			}
+		}
+	}
 	if e.withholdDerived(err) {
 		state.FinalAnswer = ""
 		state.RoundSteps = nil
@@ -165,5 +198,7 @@ func (e *AgentEngine) finishEvidence(ctx context.Context, state *types.AgentStat
 }
 
 func (e *AgentEngine) withholdDerived(err error) bool {
-	return err != nil && (e.sharedEvidenceActive.Load() || errors.Is(err, errSharedEvidence) || errors.Is(err, errExpiredPage))
+	return err != nil && (errors.Is(err, errSharedEvidence) || errors.Is(err, errExpiredPage) ||
+		errors.Is(err, collaboration.ErrScope) || errors.Is(err, types.ErrIMSandboxDenied) ||
+		e.sharedEvidenceRevoked.Load() || e.authorityRevoked.Load())
 }

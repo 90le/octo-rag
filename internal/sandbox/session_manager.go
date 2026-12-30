@@ -273,6 +273,14 @@ func NewSessionBoundManager(deps SessionBoundManagerConfig) (*SessionBoundManage
 	return m, nil
 }
 
+// PinIMContainer keeps a bound IM sandbox out of idle reclamation until release.
+func (m *SessionBoundManager) PinIMContainer(sandboxID string) func() {
+	if m == nil || m.dockerClient == nil {
+		return func() {}
+	}
+	return m.dockerClient.PinIMContainer(sandboxID)
+}
+
 // ReapIdleDocker stops idle Docker sessions while preserving their files.
 // Other providers have their own idle lifecycle and are left untouched.
 func (m *SessionBoundManager) ReapIdleDocker(ctx context.Context) (int, error) {

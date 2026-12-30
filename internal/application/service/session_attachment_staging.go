@@ -133,6 +133,18 @@ func (s *agentService) stageSessionAttachments(
 	if strings.TrimSpace(layout.InputDir) == "" {
 		return nil, nil
 	}
+	// IM input lives on tmpfs. Until this turn binds a container there is
+	// nothing to reconcile, and listing would itself start the workspace.
+	if len(attachments) == 0 {
+		if grant, isIM := types.IMSandboxGrantFromContext(ctx); isIM {
+			if grant.TurnBarrier == nil {
+				return nil, nil
+			}
+			if _, bound := grant.TurnBarrier.ProjectSandboxID(); !bound {
+				return nil, nil
+			}
+		}
+	}
 	cfg := &types.AgentConfig{SandboxConfigID: agentSandboxConfigID}
 	mgr, err := s.sessionInputManager(ctx, sessionID, cfg)
 	if err != nil {

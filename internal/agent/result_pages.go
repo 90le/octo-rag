@@ -7,11 +7,9 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	"time"
 	"unicode/utf8"
 
 	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
-	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/google/uuid"
 )
@@ -20,18 +18,20 @@ import (
 // comes from the already rendered model view, never a raw provider payload.
 const (
 	resultPageBytes    = 8 << 10
-	resultStoreBytes   = 4 << 20
-	resultStoreEntries = 16
-	resultLifetime     = 10 * time.Minute
+	resultStoreBytes   = 16 << 20
+	resultStoreEntries = 64
+	resultProofLimit   = 8192
 )
 
+var errExpiredPage = errors.New("paged evidence is no longer authorized; start a fresh search")
+
 type storedResult struct {
-	body    string
-	digest  [32]byte
-	expires time.Time
-	tool    string
-	refs    []agenttools.ResultPageProof
-	bytes   int
+	body      string
+	digest    [32]byte
+	accessSeq uint64
+	tool      string
+	refs      []agenttools.ResultPageProof
+	bytes     int
 }
 
 type turnResults struct {
@@ -42,12 +42,15 @@ type turnResults struct {
 	session, message string
 	items            map[string]*storedResult
 	used             int
-	stale            bool
-	expired          map[agenttools.ResultPageProof]string
-	generation       uint64
-	revision         string
-	scoped           bool
-	current          func(context.Context, []agenttools.ResultPageProof) bool
+	accessSeq        uint64
+	// Previews and summaries outlive the cached bodies. Keep the originating
+	// tool for each proof and track every tool, including shared sources.
+	seenProofs        map[agenttools.ResultPageProof]string
+	seenTools         map[string]struct{}
+	proofsUnavailable bool
+	revision          string
+	scoped            bool
+	current           func(context.Context, []agenttools.ResultPageProof) bool
 }
 
 // EnableResultPages extends an already authorized read_file. Never add a new
@@ -67,16 +70,22 @@ func (e *AgentEngine) EnableResultPages(ctx context.Context, session, message st
 		return
 	}
 	revision, scoped := types.IMOriginalsFromContext(ctx)
-	e.resultPages = &turnResults{revision: revision, scoped: scoped, expired: make(map[agenttools.ResultPageProof]string), tenant: tenant, owner: owner.Normalize(), auth: types.PrincipalAuthSourceFromContext(ctx), session: session, message: message, current: current, items: make(map[string]*storedResult)}
+	e.resultPages = &turnResults{
+		revision: revision, scoped: scoped, tenant: tenant, owner: owner.Normalize(),
+		auth: types.PrincipalAuthSourceFromContext(ctx), session: session, message: message,
+		current: current, items: make(map[string]*storedResult),
+		seenProofs: make(map[agenttools.ResultPageProof]string), seenTools: make(map[string]struct{}),
+	}
 	reader.WithResultPages(e.readResultPage)
 }
 
 func (e *AgentEngine) closeResultPages() {
 	if s := e.resultPages; s != nil {
 		s.mu.Lock()
-		s.stale = true
-		s.expired = nil
-		s.generation++
+		s.proofsUnavailable = s.proofsUnavailable || len(s.seenProofs) > 0
+		s.seenProofs = nil
+		s.seenTools = nil
+		s.current = nil
 		s.items = nil
 		s.used = 0
 		s.mu.Unlock()
@@ -122,14 +131,114 @@ func (s *turnResults) store(tool, body string, refs types.References) string {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.expireLocked(time.Now())
-	if s.items == nil || s.stale || len(s.items) >= resultStoreEntries || s.used+size > resultStoreBytes {
+	if s.items == nil || s.proofsUnavailable {
 		return ""
 	}
+	for _, proof := range frozen {
+		if _, seen := s.seenProofs[proof]; seen {
+			continue
+		}
+		if len(s.seenProofs) >= resultProofLimit {
+			s.proofsUnavailable = true
+			return ""
+		}
+		s.seenProofs[proof] = tool
+	}
+	s.seenTools[tool] = struct{}{}
+	// A bounded scan keeps eviction deterministic without a second index.
+	for len(s.items) >= resultStoreEntries || s.used+size > resultStoreBytes {
+		var oldest string
+		for key, item := range s.items {
+			if oldest == "" || item.accessSeq < s.items[oldest].accessSeq {
+				oldest = key
+			}
+		}
+		s.used -= s.items[oldest].bytes
+		delete(s.items, oldest)
+	}
 	key := "result://" + uuid.NewString()
-	s.items[key] = &storedResult{bytes: size, body: strings.Clone(body), digest: sha256.Sum256([]byte(body)), expires: time.Now().Add(resultLifetime), tool: tool, refs: frozen}
+	s.accessSeq++
+	s.items[key] = &storedResult{
+		bytes: size, body: strings.Clone(body), digest: sha256.Sum256([]byte(body)),
+		tool: tool, refs: frozen, accessSeq: s.accessSeq,
+	}
 	s.used += size
 	return key
+}
+
+func (e *AgentEngine) hasPagedEvidence() bool {
+	s := e.resultPages
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.proofsUnavailable || len(s.seenProofs) > 0
+}
+
+func (s *turnResults) matchesContext(ctx context.Context) bool {
+	owner, explicit := ctx.Value(types.PrincipalContextKey).(types.Principal)
+	tenant, ok := types.TenantIDFromContext(ctx)
+	revision, scoped := types.IMOriginalsFromContext(ctx)
+	return ok && tenant == s.tenant && explicit && owner.Normalize() == s.owner &&
+		types.PrincipalAuthSourceFromContext(ctx) == s.auth && revision == s.revision && scoped == s.scoped
+}
+
+// checkPagedEvidence verifies the entire turn, even after compaction or LRU
+// eviction. Never hold the cache mutex during a service or registry lookup.
+func (e *AgentEngine) checkPagedEvidence(ctx context.Context) error {
+	s := e.resultPages
+	if s == nil {
+		return nil
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		s.mu.Lock()
+		if s.proofsUnavailable {
+			s.mu.Unlock()
+			return errExpiredPage
+		}
+		if len(s.seenProofs) == 0 {
+			s.mu.Unlock()
+			return nil
+		}
+		current := s.current
+		refs := make([]agenttools.ResultPageProof, 0, len(s.seenProofs))
+		for ref := range s.seenProofs {
+			refs = append(refs, ref)
+		}
+		tools := make([]string, 0, len(s.seenTools))
+		for tool := range s.seenTools {
+			tools = append(tools, tool)
+		}
+		s.mu.Unlock()
+
+		if !s.matchesContext(ctx) || current == nil || e.toolRegistry == nil {
+			return errExpiredPage
+		}
+		for _, tool := range tools {
+			if _, err := e.toolRegistry.GetTool(tool); err != nil {
+				return errExpiredPage
+			}
+		}
+		valid := current(ctx, refs)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !valid {
+			return errExpiredPage
+		}
+		// Both sets only grow until close. Retry if another observation
+		// added authority requirements during verification.
+		s.mu.Lock()
+		unchanged := !s.proofsUnavailable && len(refs) == len(s.seenProofs) && len(tools) == len(s.seenTools)
+		s.mu.Unlock()
+		if unchanged {
+			return nil
+		}
+	}
 }
 
 func resultExcerpt(body string, offset, limit int) (string, int) {
@@ -177,35 +286,10 @@ func (e *AgentEngine) modelResultPage(call types.ToolCall, body string) (string,
 	page, next := resultExcerpt(body, 0, limit)
 	key := e.resultPages.store(call.Name, body, call.Result.ResultSources)
 	if key == "" {
-		// No untracked excerpt may enter the context after quota, expiry,
-		// missing grants, or an unverifiable result.
+		// Oversized or unverifiable results cannot provide a safe continuation.
 		return "[Large result omitted. Narrow the original query to retrieve the required evidence.]", ""
 	}
 	return fmt.Sprintf("%s\n[Partial result. Use read_file path=%s line_offset=%d to continue this turn. Recheck missing evidence before answering.]", page, key, next), key
-}
-
-var errExpiredPage = errors.New("paged evidence is no longer available; start a fresh authorized request")
-
-// A handle expiry releases the body. Keep only the version-bound proof
-// for revalidating derived context at the next normal round.
-func (s *turnResults) expireLocked(now time.Time) {
-	for key, item := range s.items {
-		if !now.Before(item.expires) {
-			s.stale = true
-			s.generation++
-			for _, proof := range item.refs {
-				if s.expired != nil {
-					if len(s.expired) >= resultStoreEntries*128 {
-						s.expired = nil // proof capacity exhausted: fail closed
-						break
-					}
-					s.expired[proof] = item.tool
-				}
-			}
-			s.used -= item.bytes
-			delete(s.items, key)
-		}
-	}
 }
 
 // historyStep never mutates a result or slice concurrently referenced by
@@ -228,129 +312,26 @@ func historyStep(step types.AgentStep) types.AgentStep {
 	return step
 }
 
-func (e *AgentEngine) hasPagedEvidence() bool {
-	s := e.resultPages
-	if s == nil {
-		return false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.stale || len(s.items) > 0 || len(s.expired) > 0
-}
-
-// Recheck previously paged evidence before sending it to a provider, even
-// when the page has since been folded into a summary. A stale read must not
-// be repaired with a query against a broader scope.
-func (e *AgentEngine) checkPagedEvidence(ctx context.Context) error {
-	return e.verifyPages(ctx, false)
-}
-
-// A fresh reasoning boundary may discard expired excerpts, but must first
-// verify every source still represented by the history or its summary.
-func (e *AgentEngine) refreshExpiredPages(ctx context.Context, messages []chat.Message) error {
-	s := e.resultPages
-	if s == nil {
-		return nil
-	}
-	s.mu.Lock()
-	s.expireLocked(time.Now())
-	stale := s.stale
-	generation := s.generation
-	s.mu.Unlock()
-	if !stale {
-		return nil
-	}
-	if err := e.verifyPages(ctx, true); err != nil {
-		return err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.items == nil || s.generation != generation {
-		return errExpiredPage
-	}
-	for i := range messages {
-		m := &messages[i]
-		if m.Role == "tool" && m.ResultHandle != "" && s.items[m.ResultHandle] == nil {
-			m.Content = "[Temporary page expired. Repeat the original authorized query if the evidence is needed.]"
-			m.ResultHandle = ""
-			m.NoCheckpoint = true
-		}
-	}
-	s.stale = false
-	return nil
-}
-
-func (e *AgentEngine) verifyPages(ctx context.Context, renew bool) error {
-	s := e.resultPages
-	if s == nil {
-		return nil
-	}
-	s.mu.Lock()
-	s.expireLocked(time.Now())
-	var refs []agenttools.ResultPageProof
-	objects := make([]*storedResult, 0, len(s.items))
-	for _, obj := range s.items {
-		objects = append(objects, obj)
-		refs = append(refs, obj.refs...)
-	}
-	for ref, tool := range s.expired {
-		if _, err := e.toolRegistry.GetTool(tool); err != nil {
-			s.mu.Unlock()
-			return errExpiredPage
-		}
-		refs = append(refs, ref)
-	}
-	stale := s.stale
-	gen := s.generation
-	closed := s.items == nil || s.expired == nil
-	s.mu.Unlock()
-	if closed || (stale && !renew) {
-		return errExpiredPage
-	}
-	for _, obj := range objects {
-		if _, err := e.toolRegistry.GetTool(obj.tool); err != nil || sha256.Sum256([]byte(obj.body)) != obj.digest {
-			return errExpiredPage
-		}
-	}
-	if len(refs) == 0 {
-		return nil
-	}
-	owner, explicit := ctx.Value(types.PrincipalContextKey).(types.Principal)
-	tenant, _ := types.TenantIDFromContext(ctx)
-	revision, scoped := types.IMOriginalsFromContext(ctx)
-	if revision != s.revision || scoped != s.scoped || !explicit || owner.Normalize() != s.owner || tenant != s.tenant || types.PrincipalAuthSourceFromContext(ctx) != s.auth || !s.current(ctx, refs) {
-		return errExpiredPage
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.expireLocked(time.Now())
-	if s.generation != gen || (s.stale && !renew) || len(objects) != len(s.items) {
-		return errExpiredPage
-	}
-	return ctx.Err()
-}
-
 func (e *AgentEngine) readResultPage(ctx context.Context, in agenttools.ReadFileInput) *types.ToolResult {
 	denied := &types.ToolResult{Error: "result page unavailable; run the original query again"}
 	s := e.resultPages
 	meta, ok := agenttools.ToolExecFromContext(ctx)
-	owner, explicit := ctx.Value(types.PrincipalContextKey).(types.Principal)
-	tenant, _ := types.TenantIDFromContext(ctx)
-	if s == nil || !ok || meta == nil || !explicit || owner.Normalize() != s.owner || tenant != s.tenant || types.PrincipalAuthSourceFromContext(ctx) != s.auth ||
+	if s == nil || !s.matchesContext(ctx) || !ok || meta == nil ||
 		meta.SessionID != s.session || meta.AssistantMessageID != s.message || meta.UserID != s.owner.StorageID() ||
 		in.LineOffset < 0 || in.MaxBytes < 0 || in.Offset != 0 || in.Limit != 0 || in.Query != "" || in.Regex || ctx.Err() != nil {
 		return denied
 	}
 	s.mu.Lock()
-	s.expireLocked(time.Now())
-	obj := s.items[in.Path]
+	obj, current := s.items[in.Path], s.current
 	s.mu.Unlock()
-	if obj == nil || !time.Now().Before(obj.expires) || sha256.Sum256([]byte(obj.body)) != obj.digest {
+	if obj == nil || current == nil || sha256.Sum256([]byte(obj.body)) != obj.digest {
 		return denied
 	}
 	if _, err := e.toolRegistry.GetTool(obj.tool); err != nil {
 		return denied
 	}
+	// recheckContext already verifies all seenProofs (including obj.refs) via
+	// checkPagedEvidence; avoid running current(ctx, ...) twice per page read.
 	if e.recheckContext(ctx) != nil {
 		return denied
 	}
@@ -364,10 +345,12 @@ func (e *AgentEngine) readResultPage(ctx context.Context, in agenttools.ReadFile
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.expireLocked(time.Now())
-	if s.stale || s.items[in.Path] != obj || ctx.Err() != nil {
+	// Authorization runs outside the lock. A concurrent eviction or close wins.
+	if s.items[in.Path] != obj || ctx.Err() != nil {
 		return denied
 	}
+	s.accessSeq++
+	obj.accessSeq = s.accessSeq
 	message := strings.Clone(body)
 	if next >= 0 {
 		message += fmt.Sprintf("\n[Partial. next_line_offset=%d]", next)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/agent/compaction"
@@ -28,13 +29,26 @@ func (e *AgentEngine) recheckContext(ctx context.Context) error {
 	}
 	if e.contextGuard != nil {
 		if err := e.contextGuard(ctx); err != nil {
+			// A cancelled lookup is inconclusive and ErrConflict indicates a
+			// stopped or revised run rather than a security revocation.
+			if !errors.Is(err, collaboration.ErrConflict) &&
+				(ctx.Err() == nil || !errors.Is(err, ctx.Err()) ||
+					errors.Is(err, collaboration.ErrScope) || errors.Is(err, types.ErrIMSandboxDenied)) {
+				e.authorityRevoked.Store(true)
+			}
 			return err
 		}
 	}
 	if err := e.checkSharedEvidence(ctx); err != nil {
 		return err
 	}
-	return e.checkPagedEvidence(ctx)
+	if err := e.checkPagedEvidence(ctx); err != nil {
+		if errors.Is(err, errExpiredPage) {
+			e.authorityRevoked.Store(true)
+		}
+		return err
+	}
+	return nil
 }
 
 // SetModelBudget binds only the model selected and approved by the server.
@@ -102,9 +116,6 @@ func (e *AgentEngine) summaryModel() chat.Chat {
 // call. Do not route them through the planner's fallback or retry loop.
 func (m *chargedSummaryModel) ChatStream(ctx context.Context, messages []chat.Message, opts *chat.ChatOptions) (<-chan types.StreamResponse, error) {
 	e := m.engine
-	if err := agenttools.CheckModelCallGuard(ctx); err != nil {
-		return nil, err
-	}
 	if err := e.recheckContext(ctx); err != nil {
 		return nil, err
 	}
@@ -122,6 +133,12 @@ func (m *chargedSummaryModel) ChatStream(ctx context.Context, messages []chat.Me
 			return nil, err
 		}
 		settle = func(u *types.TokenUsage) { budget.Settle(id, u) }
+	}
+	if err := agenttools.CheckModelCallGuard(ctx); err != nil {
+		if budget != nil {
+			settle(nil)
+		}
+		return nil, err
 	}
 	stream, err := model.ChatStream(ctx, messages, opts)
 	if err != nil || stream == nil {
@@ -235,13 +252,12 @@ func (e *AgentEngine) teamIterationLimit() int {
 // Only the first stream can retry, and only before accepting a channel.
 // Once a stream has opened, output or a tool action may have escaped.
 func (e *AgentEngine) startModelStream(ctx context.Context, messages []chat.Message, opts *chat.ChatOptions) (<-chan types.StreamResponse, int, error) {
-	if err := agenttools.CheckModelCallGuard(ctx); err != nil {
-		return nil, 0, err
-	}
 	if e.contextFailure != nil {
 		return nil, 0, e.contextFailure
 	}
-	if e.contextRewrites > 0 || e.hasPagedEvidence() || (e.evidenceBinding != nil && e.sharedEvidenceGuard != nil) {
+	// Recheck authority for tool observations independently of cache residency.
+	guardTools := e.contextGuard != nil && slices.ContainsFunc(messages, func(m chat.Message) bool { return m.Role == "tool" })
+	if e.contextRewrites > 0 || guardTools || e.hasPagedEvidence() || (e.evidenceBinding != nil && e.sharedEvidenceGuard != nil) {
 		if err := e.recheckContext(ctx); err != nil {
 			return nil, 0, err
 		}
@@ -265,12 +281,12 @@ func (e *AgentEngine) startModelStream(ctx context.Context, messages []chat.Mess
 		if err != nil {
 			return nil, 0, err
 		}
-		e.modelCalls++
 		if err := agenttools.CheckModelCallGuard(ctx); err != nil {
 			e.modelBudget.Settle(id, nil)
 			return nil, 0, err
 		}
 		ch, err := e.chatModel.ChatStream(ctx, messages, opts)
+		e.modelCalls++
 		if err != nil || ch == nil {
 			e.modelBudget.Settle(id, nil)
 			if err == nil {
@@ -282,11 +298,11 @@ func (e *AgentEngine) startModelStream(ctx context.Context, messages []chat.Mess
 	}
 	iterationLimit := e.teamIterationLimit()
 	initial := e.modelCalls == 0 && ctx.Value(recoveryAnswerHoldKey{}) == nil
-	for {
+	for attempt := 0; ; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return nil, 0, err
 		}
-		if retry && (e.hasPagedEvidence() || (e.evidenceBinding != nil && e.sharedEvidenceGuard != nil)) {
+		if attempt > 0 && (e.hasPagedEvidence() || (e.evidenceBinding != nil && e.sharedEvidenceGuard != nil)) {
 			if err := e.recheckContext(ctx); err != nil {
 				return nil, 0, err
 			}
@@ -298,12 +314,12 @@ func (e *AgentEngine) startModelStream(ctx context.Context, messages []chat.Mess
 		if err != nil {
 			return nil, 0, err
 		}
-		e.modelCalls++
 		if err := agenttools.CheckModelCallGuard(ctx); err != nil {
 			e.modelBudget.Settle(id, nil)
 			return nil, 0, err
 		}
 		ch, err := e.chatModel.ChatStream(ctx, messages, opts)
+		e.modelCalls++
 		if err == nil && ch != nil {
 			return ch, id, nil
 		}

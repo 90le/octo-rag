@@ -42,7 +42,10 @@ const langfuseQueryPreview = 2000
 type AgentEngine struct {
 	resultPages *turnResults
 	// Rechecked before and after summarization, never restored from a prompt.
-	sharedEvidenceActive atomic.Bool
+	sharedEvidenceActive  atomic.Bool
+	sharedEvidenceRevoked atomic.Bool
+	authorityRevoked      atomic.Bool
+
 	sharedEvidenceGuard  func(context.Context, []collaboration.EvidenceVersion) bool
 	evidenceBinding      *collaboration.Binding
 	wikiEvidenceRecorder func(context.Context, []types.WikiReadEvidence)
@@ -790,6 +793,9 @@ func (e *AgentEngine) executeLoop(
 		if loopErr == nil && !state.IsComplete && state.Suspended == nil {
 			loopErr = ctx.Err()
 		}
+		if e.collaboration == nil {
+			loopErr = e.finishEvidence(ctx, state, loopErr)
+		}
 		e.emitCompletionEvent(ctx, state, sessionID, messageID, startTime, loopErr)
 	}()
 	if e.collaboration != nil {
@@ -891,10 +897,6 @@ loop:
 func (e *AgentEngine) prepareRoundContext(
 	ctx context.Context, messages *[]chat.Message, historyLength, round int, notice string, activeTools ...chat.Tool,
 ) int {
-	if err := e.refreshExpiredPages(ctx, *messages); err != nil {
-		e.contextFailure = err
-		return 0
-	}
 	history, tail := (*messages)[:historyLength:historyLength], (*messages)[historyLength:]
 	protected := e.tokenEstimator.EstimateRuntimeNotice(notice)
 	for i := range tail {
