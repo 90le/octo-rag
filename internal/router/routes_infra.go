@@ -137,7 +137,6 @@ func RegisterInitializationRoutes(r *gin.RouterGroup, handler *handler.Initializ
 		apiKeyManageModels(apiKeyFullAccess()), g.AdminOrSystemAdmin(), handler.CheckRerankModel)
 	g.apiKeyRoute(r, http.MethodPost, "/initialization/asr/check",
 		apiKeyManageModels(apiKeyFullAccess()), g.AdminOrSystemAdmin(), handler.CheckASRModel)
-	g.apiKeyRoute(r, http.MethodPost, "/initialization/multimodal/test", apiKeyManageModels(apiKeyFullAccess()), g.Admin(), handler.TestMultimodalFunction)
 
 	g.apiKeyRoute(r, http.MethodPost, "/initialization/extract/text-relation", apiKeyManageModels(apiKeyFullAccess()), g.Admin(), handler.ExtractTextRelations)
 	g.apiKeyRoute(r, http.MethodPost, "/initialization/extract/fabri-tag", apiKeyManageModels(apiKeyFullAccess()), g.Admin(), handler.FabriTag)
@@ -270,26 +269,16 @@ func RegisterWebSearchProviderRoutes(
 	}
 }
 
-// RegisterVectorStoreRoutes registers CRUD routes for vector store configurations.
-//
-// Vector stores are tenant-level infrastructure; reads are Viewer+, all
-// writes (and connection tests, which probe external systems with stored
-// credentials) are Admin+.
+// RegisterVectorStoreRoutes allows viewers to inspect vector stores and
+// administrators to rename eligible stores or delete unbound DB stores.
 func RegisterVectorStoreRoutes(r *gin.RouterGroup, h *handler.VectorStoreHandler, g *rbacGuards) {
 	stores := g.apiKeyGroup(r.Group("/vector-stores"), apiKeyManageVectorStores(apiKeyFullAccess()))
 	{
-		// List available engine types (metadata for UI forms) — Viewer+
 		stores.GET("/types", g.Viewer(), h.ListStoreTypes)
-		// Test with raw credentials (no persistence) — Admin+
-		stores.POST("/test", g.Admin(), h.TestStoreRaw)
-		// CRUD
-		stores.POST("", g.Admin(), h.CreateStore)
 		stores.GET("", g.Viewer(), h.ListStores)
 		stores.GET("/:id", g.Viewer(), h.GetStore)
 		stores.PUT("/:id", g.Admin(), h.UpdateStore)
 		stores.DELETE("/:id", g.Admin(), h.DeleteStore)
-		// Test existing saved or env store — Admin+
-		stores.POST("/:id/test", g.Admin(), h.TestStoreByID)
 	}
 }
 

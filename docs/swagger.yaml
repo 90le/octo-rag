@@ -12126,21 +12126,6 @@ definitions:
     - source
     - type
     type: object
-  internal_handler.CreateStoreRequest:
-    properties:
-      connection_config:
-        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.ConnectionConfig'
-      engine_type:
-        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.RetrieverEngineType'
-      index_config:
-        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.IndexConfig'
-      name:
-        type: string
-    required:
-    - connection_config
-    - engine_type
-    - name
-    type: object
   internal_handler.CreateSystemUserResponse:
     properties:
       generated_password:
@@ -14578,36 +14563,6 @@ definitions:
         type: string
     required:
     - provider
-    type: object
-  internal_handler.TestStoreByIDResponse:
-    properties:
-      error:
-        type: string
-      success:
-        example: true
-        type: boolean
-      version:
-        type: string
-    type: object
-  internal_handler.TestStoreRawResponse:
-    properties:
-      error:
-        type: string
-      success:
-        example: true
-        type: boolean
-      version:
-        type: string
-    type: object
-  internal_handler.TestStoreRequest:
-    properties:
-      connection_config:
-        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.ConnectionConfig'
-      engine_type:
-        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.RetrieverEngineType'
-    required:
-    - connection_config
-    - engine_type
     type: object
   internal_handler.TextRelationExtractionRequest:
     properties:
@@ -20387,58 +20342,6 @@ paths:
       - Bearer: []
       - ApiKeyAuth: []
       summary: 初始化知识库配置
-      tags:
-      - 初始化
-  /initialization/multimodal/test:
-    post:
-      consumes:
-      - multipart/form-data
-      description: 上传图片测试多模态处理功能
-      parameters:
-      - description: 测试图片
-        in: formData
-        name: image
-        required: true
-        type: file
-      - description: VLM模型名称
-        in: formData
-        name: vlm_model
-        required: true
-        type: string
-      - description: VLM Base URL
-        in: formData
-        name: vlm_base_url
-        required: true
-        type: string
-      - description: VLM API Key
-        in: formData
-        name: vlm_api_key
-        type: string
-      - description: VLM接口类型
-        in: formData
-        name: vlm_interface_type
-        type: string
-      - description: 存储类型(cos/minio)
-        in: formData
-        name: storage_type
-        required: true
-        type: string
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: 测试结果
-          schema:
-            additionalProperties: true
-            type: object
-        "400":
-          description: 请求参数错误
-          schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
-      security:
-      - Bearer: []
-      - ApiKeyAuth: []
-      summary: 测试多模态功能
       tags:
       - 初始化
   /initialization/ollama/download/progress/{taskId}:
@@ -33409,48 +33312,6 @@ paths:
       summary: List vector stores
       tags:
       - VectorStore
-    post:
-      consumes:
-      - application/json
-      description: Create a new vector store configuration for the current workspace
-      parameters:
-      - description: Vector store configuration
-        in: body
-        name: request
-        required: true
-        schema:
-          $ref: '#/definitions/internal_handler.CreateStoreRequest'
-      produces:
-      - application/json
-      responses:
-        "201":
-          description: Created vector store
-          schema:
-            allOf:
-            - $ref: '#/definitions/internal_handler.DataResponse'
-            - properties:
-                data:
-                  $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.VectorStoreResponse'
-              type: object
-        "400":
-          description: Invalid request or validation error
-          schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
-        "401":
-          description: Unauthorized
-          schema:
-            additionalProperties: true
-            type: object
-        "409":
-          description: Duplicate endpoint and index
-          schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
-      security:
-      - Bearer: []
-      - ApiKeyAuth: []
-      summary: Create vector store
-      tags:
-      - VectorStore
   /vector-stores/{id}:
     delete:
       description: Soft-delete a vector store. Env stores cannot be deleted.
@@ -33569,74 +33430,6 @@ paths:
       - Bearer: []
       - ApiKeyAuth: []
       summary: Update vector store
-      tags:
-      - VectorStore
-  /vector-stores/{id}/test:
-    post:
-      description: Test connectivity of an existing saved or env store. Returns detected
-        server version. For DB stores, the version is automatically saved to connection_config.
-      parameters:
-      - description: Vector store ID
-        in: path
-        name: id
-        required: true
-        type: string
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: Connection test result (success, version)
-          schema:
-            $ref: '#/definitions/internal_handler.TestStoreByIDResponse'
-        "401":
-          description: Unauthorized
-          schema:
-            additionalProperties: true
-            type: object
-        "404":
-          description: Vector store not found
-          schema:
-            additionalProperties: true
-            type: object
-      security:
-      - Bearer: []
-      - ApiKeyAuth: []
-      summary: Test vector store connection by ID
-      tags:
-      - VectorStore
-  /vector-stores/test:
-    post:
-      consumes:
-      - application/json
-      description: Test connectivity using provided credentials without persisting.
-        Returns detected server version.
-      parameters:
-      - description: Engine type and connection config
-        in: body
-        name: request
-        required: true
-        schema:
-          $ref: '#/definitions/internal_handler.TestStoreRequest'
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: Connection test result (success, version)
-          schema:
-            $ref: '#/definitions/internal_handler.TestStoreRawResponse'
-        "400":
-          description: Invalid request
-          schema:
-            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
-        "401":
-          description: Unauthorized
-          schema:
-            additionalProperties: true
-            type: object
-      security:
-      - Bearer: []
-      - ApiKeyAuth: []
-      summary: Test vector store connection with raw credentials
       tags:
       - VectorStore
   /vector-stores/types:

@@ -95,7 +95,6 @@ var permanentSyncFailureCodes = map[string]bool{
 	"invalid_url":                 true,
 	"invalid_item_name":           true,
 	"prerequisite_not_configured": true,
-	"dingtalk_document_too_large": true,
 	"unsupported_file_type":       true,
 	"duplicate_other_source":      true,
 }

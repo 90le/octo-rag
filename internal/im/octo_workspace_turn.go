@@ -556,11 +556,12 @@ func (s *Service) startIMProjectTurn(
 		return ctx, nil, true, nil
 	}
 	ctx = withIMProjectProofCheck(turn.Apply(ctx))
+	legacyLayout := sandbox.LegacyIMProject(ctx)
 	ctx = withIMTurnState(ctx, func(s *imTurnState) {
 		s.projectTurnActive = true
 		s.projectDeferredDelivery = true
 		s.projectOutputStage = &imProjectOutputStage{}
-		s.useProjectDeliveryInstruction(grant)
+		s.useProjectDeliveryInstruction(grant, legacyLayout)
 	})
 	return s.withWorkspaceDelivery(ctx, turn, assistantID), turn, false, nil
 }

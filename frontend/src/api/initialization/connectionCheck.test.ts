@@ -23,12 +23,12 @@ for (const modelType of ['VLLM', 'KnowledgeQA', undefined] as const) {
             return Promise.resolve({ data: { available: true } })
           },
         }
-        if (name === '../../utils/api-base') return { getApiBaseUrl: () => '' }
         if (name === '@/i18n') return { default: { global: { t: (key: string) => key } } }
         throw new Error(`Unexpected import: ${name}`)
       },
     })
 
+    assert.equal(exports.testMultimodalFunction, undefined)
     const payload = { modelName: 'test-model', baseUrl: 'https://example.com/v1', modelType }
     const result = await exports.checkRemoteModel(payload)
 
