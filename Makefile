@@ -1,8 +1,8 @@
-.PHONY: help build run test clean docker-build-app docker-build-docreader docker-build-frontend docker-build-all docker-run migrate-up migrate-down docker-restart docker-stop start-all stop-all start-ollama stop-ollama build-images build-images-app build-images-docreader build-images-frontend clean-images check-env list-containers pull-images show-platform dev-start dev-stop dev-restart dev-logs dev-status dev-app dev-frontend docs docs-check install-swagger build-lite run-lite anydoc-lib build-anydoc
+.PHONY: help build run test clean docker-build-app docker-build-docreader docker-build-frontend docker-build-all docker-run migrate-up migrate-down docker-restart docker-stop start-all stop-all start-ollama start-docker upstream-start upstream-stop upstream-pull build-images build-images-app build-images-docreader build-images-frontend clean-images check-env list-containers pull-images show-platform dev-start dev-stop dev-restart dev-logs dev-status dev-app dev-frontend docs docs-check install-swagger build-lite run-lite anydoc-lib build-anydoc
 
 # Show help
 help:
-	@echo "WeKnora Makefile 帮助"
+	@echo "业问 Octo Makefile 帮助"
 	@echo ""
 	@echo "基础命令:"
 	@echo "  build             构建应用"
@@ -17,14 +17,12 @@ help:
 	@echo "  docker-build-docreader 构建文档读取器镜像 (wechatopenai/weknora-docreader)"
 	@echo "  docker-build-frontend  构建前端镜像 (wechatopenai/weknora-ui)"
 	@echo "  docker-build-all       构建所有 Docker 镜像"
-	@echo "  docker-run            运行 Docker 容器"
-	@echo "  docker-stop           停止 Docker 容器"
-	@echo "  docker-restart        重启 Docker 容器"
 	@echo ""
-	@echo "服务管理:"
-	@echo "  start-all         启动所有服务"
-	@echo "  stop-all          停止所有服务"
-	@echo "  start-ollama      仅启动 Ollama 服务"
+	@echo "上游 Compose 对照（显式 opt-in）"
+	@echo "  upstream-start    拉取并启动根目录 Compose 的上游镜像"
+	@echo "  upstream-stop     停止根目录 Compose 服务"
+	@echo "  upstream-pull     仅拉取上游镜像"
+	@echo "  docker-run、docker-restart、start-ollama 已停用"
 	@echo ""
 	@echo "镜像构建:"
 	@echo "  build-images      从源码构建所有镜像"
@@ -52,11 +50,13 @@ help:
 	@echo ""
 	@echo "环境检查:"
 	@echo "  check-env         检查环境配置"
-	@echo "  list-containers   列出运行中的容器"
-	@echo "  pull-images       拉取最新镜像"
+	@echo "  list-containers   列出开发环境容器"
+	@echo "  pull-images       仅在 OCTO_ALLOW_UPSTREAM_COMPOSE=1 时拉取上游镜像"
 	@echo "  show-platform     显示当前构建平台"
 	@echo ""
-	@echo "开发模式（推荐）:"
+	@echo "业问 Octo 开发模式（推荐）"
+	@echo "  首次运行 cp .env.example .env，按需填写配置"
+	@echo "  start-all、start-docker 等同 dev-start，stop-all、docker-stop 等同 dev-stop"
 	@echo "  dev-start         启动开发环境基础设施（仅启动依赖服务）"
 	@echo "                    可选: make dev-start DEV_ARGS=--odl-hybrid"
 	@echo "  dev-stop          停止开发环境"
@@ -164,34 +164,26 @@ docker-build-frontend:
 docker-build-all: docker-build-app docker-build-docreader docker-build-frontend
 
 # Run Docker container (传统方式)
-# Touch .env if missing — docker-compose.yml's `env_file: [.env]` is required
-# for ${ENV} interpolation in builtin_models.yaml and would otherwise refuse
-# to parse on fresh clones. `start-all` handles this via check_env_file; this
-# direct path needs its own guard.
-docker-run:
-	@[ -f .env ] || ([ -f .env.example ] && cp .env.example .env || touch .env)
-	docker-compose up
+# 本地开发的兼容入口只管理开发依赖。
+start-all: dev-start
+start-docker: dev-start
+stop-all: dev-stop
+docker-stop: dev-stop
 
-# 使用新脚本启动所有服务
-start-all:
-	./scripts/start_all.sh
+docker-run docker-restart start-ollama:
+	@echo "$@ 已停用。业问 Octo 开发请用 make dev-start、make dev-app 和 make dev-frontend。" >&2
+	@echo "团队部署见 docs/ops/deploy.md。宿主机 Ollama 请独立管理并配置 OLLAMA_BASE_URL。" >&2
+	@echo "上游对照请用 make upstream-start 或 OCTO_ALLOW_UPSTREAM_COMPOSE=1 ./scripts/start_all.sh --docker。" >&2
+	@exit 1
 
-# 使用新脚本仅启动Ollama服务
-start-ollama:
-	./scripts/start_all.sh --ollama
+upstream-start:
+	./scripts/start_all.sh --upstream-compose --docker
 
-# 使用新脚本仅启动Docker容器
-.PHONY: start-docker
-start-docker:
-	./scripts/start_all.sh --docker
-
-# 使用新脚本停止所有服务
-stop-all:
+upstream-stop:
 	./scripts/start_all.sh --stop
 
-# Stop Docker container (传统方式)
-docker-stop:
-	docker-compose down
+upstream-pull:
+	./scripts/start_all.sh --upstream-compose --pull
 
 # 从源码构建镜像相关命令
 build-images:
@@ -208,12 +200,6 @@ build-images-frontend:
 
 clean-images:
 	./scripts/build_images.sh --clean
-
-# Restart Docker container (stop, start)
-docker-restart:
-	@[ -f .env ] || ([ -f .env.example ] && cp .env.example .env || touch .env)
-	docker-compose stop -t 60
-	docker-compose up
 
 # Database migrations
 migrate-up:
@@ -338,11 +324,10 @@ clean-db:
 
 # Environment check
 check-env:
-	./scripts/start_all.sh --check
+	./scripts/dev.sh check
 
 # List containers
-list-containers:
-	./scripts/start_all.sh --list
+list-containers: dev-status
 
 # Pull latest images
 pull-images:
@@ -361,7 +346,7 @@ dev-stop:
 	./scripts/dev.sh stop
 
 dev-restart:
-	./scripts/dev.sh restart
+	./scripts/dev.sh restart $(DEV_ARGS)
 
 dev-logs:
 	./scripts/dev.sh logs

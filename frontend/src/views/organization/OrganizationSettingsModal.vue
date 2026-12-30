@@ -1896,6 +1896,9 @@ watch(addMemberPopupVisible, (visible) => {
 </script>
 
 <style scoped lang="less">
+@import (reference) '@/components/css/member-permissions-shared.less';
+@import (reference) '@/components/css/settings-table.less';
+
 @primary-color: var(--td-brand-color);
 @primary-light: var(--td-brand-color-light);
 @primary-lighter: var(--td-component-stroke);
@@ -2540,32 +2543,13 @@ watch(addMemberPopupVisible, (visible) => {
 }
 
 .member-cell {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  padding: 2px 0;
+  .member-cell-base();
 
   .member-name {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-weight: 500;
-    font-size: var(--app-text-base);
-    color: var(--td-text-color-primary);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
     max-width: 100%;
-  }
-
-  .member-email {
-    font-size: var(--app-text-sm);
-    line-height: 1.35;
-    color: var(--td-text-color-secondary);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
   .me-tag,
@@ -2592,21 +2576,7 @@ watch(addMemberPopupVisible, (visible) => {
 }
 
 .data-table-shell {
-  overflow-x: auto;
-  border-radius: var(--app-radius-lg);
-  border: 1px solid var(--td-component-stroke);
-  background-color: var(--td-bg-color-container);
-
-  :deep(thead th) {
-    font-weight: 600;
-    font-size: var(--app-text-md);
-  }
-
-  :deep(.t-table td),
-  :deep(.t-table th) {
-    padding-top: 12px;
-    padding-bottom: 12px;
-  }
+  .settings-data-table();
 
   :deep(.role-cell) {
     display: flex;
@@ -2630,164 +2600,7 @@ watch(addMemberPopupVisible, (visible) => {
   }
 }
 
-.permissions-compact {
-  padding: 8px;
-
-  .permissions-compact-header {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    margin-bottom: 16px;
-
-    .permissions-compact-title {
-      font-size: var(--app-text-base);
-      font-weight: 600;
-      color: var(--td-text-color-primary);
-    }
-
-    .permissions-compact-desc {
-      font-size: var(--app-text-md);
-      color: var(--td-text-color-secondary);
-    }
-  }
-
-  .permissions-compact-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-    gap: 12px;
-  }
-
-  .perm-role-block {
-    border: 1px solid var(--td-component-stroke);
-    border-radius: var(--app-radius-md);
-    padding: 14px 16px;
-    background: var(--td-bg-color-container);
-    transition: all var(--app-motion-base) ease;
-
-    &.is-me {
-      border-color: var(--td-brand-color);
-      background: var(--td-brand-color-light);
-    }
-
-    .perm-role-tag {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      font-size: var(--app-text-base);
-      font-weight: 600;
-      color: var(--td-text-color-primary);
-      margin-bottom: 12px;
-
-      .me-badge {
-        margin-left: auto;
-        font-size: var(--app-text-sm);
-        font-weight: 500;
-        color: var(--td-brand-color);
-        padding: 2px 8px;
-        background: var(--td-brand-color-light);
-        border-radius: var(--app-radius-xs);
-      }
-    }
-
-    .perm-items {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-
-      .perm-item {
-        display: flex;
-        align-items: flex-start;
-        gap: 6px;
-        font-size: var(--app-text-md);
-        line-height: 1.5;
-
-        .t-icon {
-          margin-top: 2px;
-          flex-shrink: 0;
-        }
-
-        &.has {
-          color: var(--td-text-color-secondary);
-
-          .t-icon {
-            color: var(--td-brand-color);
-          }
-        }
-
-        &.no {
-          color: var(--td-text-color-disabled);
-
-          .t-icon {
-            color: var(--td-text-color-disabled);
-          }
-        }
-      }
-    }
-  }
-
-  &.permissions-compact--popover {
-    padding: 10px 12px;
-    margin: 0;
-    max-height: min(392px, calc(65vh - 8px));
-    overflow-x: hidden;
-    overflow-y: auto;
-
-    .permissions-compact-header {
-      gap: 2px;
-      margin-bottom: 10px;
-
-      .permissions-compact-title {
-        font-size: var(--app-text-md);
-      }
-
-      .permissions-compact-desc {
-        font-size: var(--app-text-xs);
-        line-height: 1.4;
-      }
-    }
-
-    .permissions-compact-grid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 8px;
-    }
-
-    .perm-role-block {
-      padding: 8px 10px;
-      border-radius: var(--app-radius-sm);
-
-      .perm-role-tag {
-        font-size: var(--app-text-sm);
-        margin-bottom: 6px;
-        gap: 4px;
-
-        .me-badge {
-          font-size: var(--app-text-2xs);
-          padding: 1px 5px;
-        }
-      }
-
-      .perm-items {
-        gap: 3px;
-
-        .perm-item {
-          font-size: var(--app-text-xs);
-          line-height: 1.35;
-          gap: 4px;
-
-          .t-icon {
-            margin-top: 1px;
-          }
-        }
-      }
-    }
-  }
-
-  @media (max-width: 480px) {
-    &.permissions-compact--popover .permissions-compact-grid {
-      grid-template-columns: 1fr;
-    }
-  }
-}
+.member-permissions-compact();
 
 @media (max-width: 560px) {
   .members-list-actions {
@@ -2871,11 +2684,7 @@ watch(addMemberPopupVisible, (visible) => {
 }
 
 .member-invite-popup-title {
-  font-size: var(--app-text-lg);
-  font-weight: 600;
-  color: var(--td-text-color-primary);
-  margin: 0 0 12px;
-  line-height: 1.35;
+  .member-invite-popup-title-base();
 }
 
 .member-invite-form {
@@ -2914,16 +2723,15 @@ watch(addMemberPopupVisible, (visible) => {
 }
 
 .invite-popup-footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 16px;
+  .member-invite-popup-footer-base();
   padding-top: 12px;
   border-top: 1px solid var(--td-component-stroke);
 }
 </style>
 
 <style lang="less">
+@import (reference) '@/components/css/member-permissions-shared.less';
+
 // 限定在创建弹窗，保留已有共享空间设置页的布局。
 .settings-modal-shell.organization-create-overlay {
   .settings-modal { max-width: 860px; height: 560px; }
@@ -2950,8 +2758,6 @@ watch(addMemberPopupVisible, (visible) => {
 
 /* 权限说明 / 提示弹出层（t-popup 挂到 body，须全局样式） */
 .org-permissions-popup-overlay {
-  z-index: 3050 !important;
-
   .permission-hint-popover {
     padding: 14px 16px;
 
@@ -2970,119 +2776,9 @@ watch(addMemberPopupVisible, (visible) => {
       color: var(--td-text-color-secondary);
     }
   }
-
-  .permissions-compact.permissions-compact--popover {
-    padding: 12px 14px;
-    margin: 0;
-    max-height: min(392px, calc(65vh - 8px));
-    overflow-x: hidden;
-    overflow-y: auto;
-
-    .permissions-compact-header {
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-      margin-bottom: 10px;
-
-      .permissions-compact-title {
-        font-size: var(--app-text-md);
-        font-weight: 600;
-        color: var(--td-text-color-primary);
-      }
-
-      .permissions-compact-desc {
-        font-size: var(--app-text-sm);
-        line-height: 1.45;
-        color: var(--td-text-color-secondary);
-      }
-    }
-
-    .permissions-compact-grid {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 8px;
-    }
-
-    .perm-role-block {
-      border: 1px solid var(--td-component-stroke);
-      border-radius: var(--app-radius-sm);
-      padding: 8px 10px;
-      background: var(--td-bg-color-container);
-
-      &.is-me {
-        border-color: var(--td-brand-color);
-        background: var(--td-brand-color-light);
-      }
-
-      .perm-role-tag {
-        display: flex;
-        align-items: center;
-        gap: 4px;
-        font-size: var(--app-text-sm);
-        font-weight: 600;
-        color: var(--td-text-color-primary);
-        margin-bottom: 6px;
-
-        .me-badge {
-          margin-left: auto;
-          font-size: var(--app-text-2xs);
-          font-weight: 500;
-          color: var(--td-brand-color);
-          padding: 1px 5px;
-          background: var(--td-brand-color-light);
-          border-radius: var(--app-radius-xs);
-        }
-      }
-
-      .perm-items {
-        display: flex;
-        flex-direction: column;
-        gap: 3px;
-
-        .perm-item {
-          display: flex;
-          align-items: flex-start;
-          gap: 4px;
-          font-size: var(--app-text-xs);
-          line-height: 1.35;
-          color: var(--td-text-color-secondary);
-
-          .t-icon {
-            margin-top: 1px;
-            flex-shrink: 0;
-          }
-
-          &.has .t-icon {
-            color: var(--td-brand-color);
-          }
-
-          &.no {
-            color: var(--td-text-color-disabled);
-
-            .t-icon {
-              color: var(--td-text-color-disabled);
-            }
-          }
-        }
-      }
-    }
-  }
 }
 
-:root[theme-mode='dark'] .org-permissions-popup-overlay .t-popup__content {
-  background: rgba(36, 36, 36, 0.92) !important;
-  border-color: rgba(255, 255, 255, 0.08) !important;
-  box-shadow:
-    0 0 0 0.5px rgba(255, 255, 255, 0.05),
-    0 2px 4px rgba(0, 0, 0, 0.12),
-    0 8px 32px rgba(0, 0, 0, 0.28) !important;
-}
-
-@media (max-width: 480px) {
-  .org-permissions-popup-overlay .permissions-compact.permissions-compact--popover .permissions-compact-grid {
-    grid-template-columns: 1fr;
-  }
-}
+.member-permissions-popup-overlay(org-permissions-popup-overlay);
 
 /* 添加成员 / 权限升级弹出层（与空间成员管理邀请弹层一致） */
 .org-add-member-popup-overlay,
@@ -3108,11 +2804,8 @@ watch(addMemberPopupVisible, (visible) => {
   }
 
   .member-invite-popup-title {
+    .member-invite-popup-title-base();
     margin: 0 0 10px;
-    font-size: var(--app-text-lg);
-    font-weight: 600;
-    line-height: 1.35;
-    color: var(--td-text-color-primary);
   }
 
   .add-member-tip {
@@ -3208,10 +2901,7 @@ watch(addMemberPopupVisible, (visible) => {
   }
 
   .invite-popup-footer {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
-    margin-top: 16px;
+    .member-invite-popup-footer-base();
     padding-top: 12px;
     border-top: 1px solid var(--td-component-stroke);
   }

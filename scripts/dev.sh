@@ -64,14 +64,15 @@ show_help() {
     echo "命令:"
     echo "  start      启动基础设施服务（postgres, redis, docreader, langfuse）"
     echo "  stop       停止开发 Compose 服务，本地前后端需另行停止"
-    echo "  restart    按默认配置重启开发 Compose 服务"
+    echo "  restart    重启开发 Compose 服务（可指定 Profile）"
+    echo "  check      检查 .env 和本地开发工具"
     echo "  logs       查看开发 Compose 日志"
     echo "  status     查看开发 Compose 状态"
     echo "  app        启动后端应用（本地运行）"
     echo "  frontend   启动前端开发服务器（本地运行）"
     echo "  help       显示此帮助信息"
     echo ""
-    echo "可选 Profile（用于 start 命令）:"
+    echo "可选 Profile（用于 start 和 restart 命令）:"
     echo "  --minio       启动 MinIO 对象存储"
     echo "  --qdrant      启动 Qdrant 向量数据库"
     echo "  --dex         启动 Dex（OIDC 身份认证）"
@@ -182,6 +183,31 @@ _wait_odl_hybrid_ready() {
     return 1
 }
 
+# 保留开发项目名和已有数据卷，避免接管旧版根目录 Compose 的同名服务。
+_check_legacy_root_compose_conflict() {
+    local dev_project="${COMPOSE_PROJECT_NAME:-$(basename "$PROJECT_ROOT" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9_-]+//g; s/^[^a-z0-9]+//')}"
+    dev_project=${dev_project:-octo}
+    local configs files
+    if ! configs=$(docker ps -a --filter "label=com.docker.compose.project=${dev_project}" \
+        --format '{{.Label "com.docker.compose.project.config_files"}}'); then
+        log_error "无法核对 Compose 项目 ${dev_project} 的容器，已取消操作。" >&2
+        return 1
+    fi
+    while IFS= read -r files; do
+        if [[ "$files" == *docker-compose.yml* && "$files" != *docker-compose.dev.yml* ]]; then
+            log_error "项目 ${dev_project} 已有旧版 docker-compose.yml 容器。为保护现有服务和数据卷，拒绝运行 docker-compose.dev.yml。" >&2
+            cat >&2 <<EOF
+先停止旧服务：docker compose -f docker-compose.yml stop
+已停止的容器仍占用项目。确认可移除旧容器后执行（保留数据卷）：
+  docker compose -p "${dev_project}" -f docker-compose.yml down
+再启动开发依赖：./scripts/dev.sh start（或 make dev-start / make start-all）
+上游隔离对照请使用 make upstream-start / make upstream-stop。
+EOF
+            return 1
+        fi
+    done <<< "$configs"
+}
+
 # 启动基础设施服务
 start_services() {
     log_info "准备业问 Octo 开发依赖（docker-compose.dev.yml）..."
@@ -191,8 +217,8 @@ start_services() {
         return 1
     fi
 
-    cd "$PROJECT_ROOT"
-    
+    cd "$PROJECT_ROOT" || return 1
+
     # 检查 .env 文件
     if [ ! -f ".env" ]; then
         log_error "请在仓库根目录执行 cp .env.example .env 并填写开发配置"
@@ -212,6 +238,8 @@ start_services() {
         return 0
     fi
     
+    _check_legacy_root_compose_conflict || return 1
+
     # 解析 profile 参数
     shift  # 移除 "start" 命令本身
     # 默认启动基础设施（postgres / redis / docreader）+ langfuse，
@@ -322,7 +350,8 @@ stop_services() {
         return 1
     fi
     
-    cd "$PROJECT_ROOT"
+    cd "$PROJECT_ROOT" || return 1
+    _check_legacy_root_compose_conflict || return 1
     "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -f docker-compose.dev.yml down
     
     if [ $? -eq 0 ]; then
@@ -336,9 +365,9 @@ stop_services() {
 
 # 重启服务
 restart_services() {
-    stop_services
+    stop_services || return 1
     sleep 2
-    start_services
+    start_services start "$@"
 }
 
 # 查看日志
@@ -574,7 +603,11 @@ case "$CMD" in
         stop_services
         ;;
     restart)
-        restart_services
+        shift
+        restart_services "$@"
+        ;;
+    check)
+        exec "$SCRIPT_DIR/check-env.sh"
         ;;
     logs)
         show_logs
