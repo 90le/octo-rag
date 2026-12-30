@@ -25,14 +25,7 @@ func newMeteredWikiBatch(
 	t *testing.T, rdb *redis.Client,
 ) (*wikiIngestService, *gorm.DB, *wikiPageRetryStore, *wikiPageRetryModel, *wikiPageRetryChunks) {
 	t.Helper()
-	s, db, store, m, ch := newWikiPageRetryBatch(t, rdb)
-	require.NoError(t, db.AutoMigrate(&types.TaskDeadLetter{}, &types.WikiIngestResult{},
-		&types.WikiIngestPlan{}, &types.WikiIngestPageProgress{}))
-	require.NoError(t, db.Exec("PRAGMA foreign_keys=ON").Error)
-	require.NoError(t, db.Exec(housekeepingSpansDDL).Error)
-	s.progressRepo = s.pendingRepo.(interfaces.WikiIngestProgressRepository)
-	s.deadLetterRepo = apprepo.NewTaskDeadLetterRepository(db)
-	return s, db, store, m, ch
+	return newWikiPageRetryBatch(t, rdb)
 }
 
 func TestWikiIngestCostBounds(t *testing.T) {
@@ -303,23 +296,6 @@ func TestWikiLongFinalizeKeyPostgresMigration(t *testing.T) {
 func TestWikiFinalizeDoesNotRepeatIndex(t *testing.T) {
 	ctx := context.Background()
 	s, db, _, m, _ := newWikiPageRetryBatch(t, nil)
-	require.NoError(
-		t,
-		db.AutoMigrate(
-			&types.TaskDeadLetter{},
-			&types.WikiIngestResult{},
-			&types.WikiIngestPlan{},
-			&types.WikiIngestPageProgress{},
-		),
-	)
-	require.NoError(
-		t,
-		db.Exec(
-			"CREATE TABLE knowledge_processing_spans (id VARCHAR(64) PRIMARY KEY,"+
-				" knowledge_id VARCHAR(128), attempt INTEGER)",
-		).Error,
-	)
-	s.progressRepo = s.pendingRepo.(interfaces.WikiIngestProgressRepository)
 	task := seedWikiLookupTask(t, s, db, "kb-1", "k-1")
 	_, err := s.wikiService.CreatePage(
 		ctx,
@@ -365,18 +341,7 @@ func TestWikiFinalizeDoesNotRepeatIndex(t *testing.T) {
 func TestWikiHousekeepingCannotResetPlanBudget(t *testing.T) {
 	ctx := context.Background()
 	s, db, _, m, _ := newWikiPageRetryBatch(t, nil)
-	require.NoError(
-		t,
-		db.AutoMigrate(
-			&types.TaskDeadLetter{},
-			&types.WikiIngestResult{},
-			&types.WikiIngestPlan{},
-			&types.WikiIngestPageProgress{},
-		),
-	)
-	s.progressRepo = s.pendingRepo.(interfaces.WikiIngestProgressRepository)
 	task := seedWikiLookupTask(t, s, db, "kb-1", "k-1")
-	require.NoError(t, db.Exec(housekeepingSpansDDL).Error)
 	s.spanTracker = NewSpanTracker(apprepo.NewKnowledgeSpanRepository(db), db)
 	stale := time.Now().Add(-72 * time.Hour)
 	require.NoError(t, db.Exec("UPDATE knowledges SET updated_at=? WHERE id='k-1'", stale).Error)
@@ -447,17 +412,6 @@ func TestWikiArchiveFailureCannotRestartModel(t *testing.T) {
 func TestWikiMissingModelCanBeRecovered(t *testing.T) {
 	ctx := context.Background()
 	s, db, _, _, _ := newWikiPageRetryBatch(t, nil)
-	require.NoError(
-		t,
-		db.AutoMigrate(
-			&types.TaskDeadLetter{},
-			&types.WikiIngestResult{},
-			&types.WikiIngestPlan{},
-			&types.WikiIngestPageProgress{},
-		),
-	)
-	require.NoError(t, db.Exec(housekeepingSpansDDL).Error)
-	s.progressRepo = s.pendingRepo.(interfaces.WikiIngestProgressRepository)
 	task := seedWikiLookupTask(t, s, db, "kb-1", "k-1")
 	source := s.modelService
 	s.modelService = &wikiUnavailableModelService{err: ErrModelNotFound}

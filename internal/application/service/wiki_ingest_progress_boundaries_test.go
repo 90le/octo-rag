@@ -78,10 +78,9 @@ func TestWikiIngestProgressPublishDoesNotPublishReplacedDraft(t *testing.T) {
 	for _, timing := range []string{"before-read", "after-read"} {
 		t.Run(timing, func(t *testing.T) {
 			forWikiIngestProgressDBs(t, func(t *testing.T, db *gorm.DB) {
-				service := newWikiIngestProgressService(t, db)
+				fixture := newProgressPublishFixture(t, db, "doc-replaced", "entity/replaced")
+				service, old := fixture.service, fixture.page
 				pages := service.wikiService
-				old, err := pages.CreatePage(context.Background(), wikiIngestProgressPage("entity/replaced"))
-				require.NoError(t, err)
 				replacement := wikiIngestProgressPage(old.Slug)
 				replacement.Content = "新一代仍在处理的正文"
 				replace := func() {
@@ -94,8 +93,7 @@ func TestWikiIngestProgressPublishDoesNotPublishReplacedDraft(t *testing.T) {
 				} else {
 					service.wikiService = &progressPublishSwapPages{WikiPageService: pages, afterRead: replace}
 				}
-				err = service.publishDraftPages(context.Background(), wikiIngestProgressTestKB,
-					[]string{old.Slug}, map[string]string{old.Slug: old.ID})
+				err := fixture.batch.publishUnsettledPages(context.Background(), service, []string{old.Slug})
 				if timing == "after-read" {
 					require.ErrorIs(t, err, apprepo.ErrWikiPageNotFound,
 						"旧 ID 消失应保留可重试错误，不能按 slug 发布替代页")
@@ -114,11 +112,9 @@ func TestWikiIngestProgressPublishDoesNotPublishReplacedDraft(t *testing.T) {
 
 func TestWikiIngestProgressPublishStillPublishesMatchingDraft(t *testing.T) {
 	forWikiIngestProgressDBs(t, func(t *testing.T, db *gorm.DB) {
-		service := newWikiIngestProgressService(t, db)
-		page, err := service.wikiService.CreatePage(context.Background(), wikiIngestProgressPage("entity/expected"))
-		require.NoError(t, err)
-		require.NoError(t, service.publishDraftPages(context.Background(), wikiIngestProgressTestKB,
-			[]string{page.Slug}, map[string]string{page.Slug: page.ID}))
+		fixture := newProgressPublishFixture(t, db, "doc-expected", "entity/expected")
+		service, page := fixture.service, fixture.page
+		require.NoError(t, fixture.batch.publishUnsettledPages(context.Background(), service, []string{page.Slug}))
 		current, err := service.wikiService.GetPageBySlug(
 			context.Background(), wikiIngestProgressTestKB, page.Slug)
 		require.NoError(t, err)

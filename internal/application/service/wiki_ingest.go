@@ -46,7 +46,7 @@ const (
 	//
 	// Phase 3 removed the exclusive per-KB Redis "batch in progress" lock
 	// (wiki:active:<kbID>). Standard mode now allows concurrent batches for
-	// one KB, kept safe by row claiming (claimPendingList) plus per-slug
+	// one KB, kept safe by row claiming (claimWikiBatchRows) plus per-slug
 	// reduce locks (withSlugLock). Lite mode still serializes per KB via the
 	// in-process liteLocks map.
 	//
@@ -192,14 +192,6 @@ return 0
 	// Prevents unbounded execution time. Remaining ops stay in
 	// task_pending_ops and are picked up by the follow-up task.
 	wikiMaxDocsPerBatch = 5
-
-	// wikiMaxFailRetries is the maximum number of times a single document op
-	// may be re-attempted via requeueFailedOps before it is permanently
-	// archived to task_dead_letters. 5 retries ≈ five full batch cycles
-	// (each with a ~30 s delay), giving transient LLM errors a fair chance
-	// to recover without letting a persistently-broken doc clog the queue
-	// indefinitely.
-	wikiMaxFailRetries = 5
 
 	// wikiIngestMaxRetry controls asynq retry budget for wiki:ingest tasks.
 	// Keep this moderate: lock conflicts already retry every 15s via
@@ -413,27 +405,14 @@ type WikiPendingOp struct {
 	PageSlugs  []string `json:"page_slugs,omitempty"`
 	FolderIDs  []string `json:"folder_ids,omitempty"`
 
-	// dbID is set by peekPendingList from task_pending_ops.id. Zero in
+	// dbID is set by decodePendingRows from task_pending_ops.id. Zero in
 	// constructions made outside the queue (e.g. legacy tests).
 	dbID int64 `json:"-"`
 }
 
 // wikiIngestService handles the LLM-powered wiki generation pipeline.
 //
-// Durable state lives in two places:
-//   - task_pending_ops (rows tagged task_type="wiki:ingest", scope=
-//     "knowledge_base"): the per-document op queue. Replaces the
-//     legacy Redis wiki:pending:<kbID> list, which was vulnerable to
-//     24h TTL eviction at 4w-document scale.
-//   - task_dead_letters: in-batch failures that exhausted
-//     wikiMaxFailRetries land here. The asynq dead-letter middleware
-//     also writes asynq-level archived rows here uniformly across
-//     every task type.
-//
-// Redis is still used for the per-KB active-batch lock
-// (wiki:active:<kbID>) and the delete tombstone (wiki:deleted:<...>),
-// both of which are correctness-critical short-lived flags rather
-// than data the system should survive without.
+// Both Lite and Redis workers recover documents from durable claims, plans and page receipts.
 type wikiIngestService struct {
 	settings      interfaces.SystemSettingService
 	wikiService   interfaces.WikiPageService
@@ -445,7 +424,7 @@ type wikiIngestService struct {
 	task          interfaces.TaskEnqueuer
 	audit         interfaces.AuditLogService
 	pendingRepo   interfaces.TaskPendingOpsRepository
-	// progressRepo 将本轮领取与不可变计划、逐页回执关联；旧的队列替身可不实现。
+	// progressRepo is required for all Wiki ingest claims, checkpoints and settlement.
 	progressRepo   interfaces.WikiIngestProgressRepository
 	deadLetterRepo interfaces.TaskDeadLetterRepository
 	redisClient    *redis.Client // nil in Lite mode (no Redis)
@@ -488,11 +467,15 @@ func NewWikiIngestService(
 	task interfaces.TaskEnqueuer,
 	audit interfaces.AuditLogService,
 	pendingRepo interfaces.TaskPendingOpsRepository,
+	progressRepo interfaces.WikiIngestProgressRepository,
 	deadLetterRepo interfaces.TaskDeadLetterRepository,
 	redisClient *redis.Client,
 	spanTracker SpanTracker,
-) interfaces.TaskHandler {
-	svc := &wikiIngestService{
+) (interfaces.TaskHandler, error) {
+	if progressRepo == nil {
+		return nil, errors.New("wiki ingest service: progress repository is required")
+	}
+	return &wikiIngestService{
 		settings:       settings,
 		wikiService:    wikiService,
 		kbService:      kbService,
@@ -503,12 +486,11 @@ func NewWikiIngestService(
 		task:           task,
 		audit:          audit,
 		pendingRepo:    pendingRepo,
+		progressRepo:   progressRepo,
 		deadLetterRepo: deadLetterRepo,
 		redisClient:    redisClient,
 		spanTracker:    spanTracker,
-	}
-	svc.progressRepo, _ = pendingRepo.(interfaces.WikiIngestProgressRepository)
-	return svc
+	}, nil
 }
 
 // tracker returns a non-nil span tracker so callers don't have to
@@ -589,7 +571,7 @@ func EnqueueWikiIngest(
 	pendingOp, err := newWikiIngestPendingOp(ctx, tenantID, kbID, knowledgeID)
 	// Persist the pending op. A re-ingest of the same knowledge id while
 	// a previous op is still queued simply appends another row; the
-	// peekPendingList consumer collapses by dedup_key (== knowledge_id),
+	// decodePendingRows consumer collapses by dedup_key (== knowledge_id),
 	// keeping the LATEST op for each knowledge — matching the legacy
 	// "RPush + reverse-dedupe" semantics.
 	if err != nil {
@@ -841,20 +823,13 @@ func (s *wikiIngestService) tenantIsDeleted(ctx context.Context, tenantID uint64
 // Retract ops stay queued for when the wiki is usable again. Documents a live
 // batch holds are left to it.
 func (s *wikiIngestService) releaseIngestForUnavailableWiki(ctx context.Context, kbID, reason string) error {
+	if s.progressRepo == nil {
+		return errors.New("wiki ingest: progress repository is required")
+	}
 	cleanupCtx, cancel := wikiIngestCleanupContext(ctx)
 	defer cancel()
 	staleBefore := time.Now().UTC().Add(-wikiClaimStaleAfter)
-	var knowledgeIDs []string
-	var err error
-	if s.progressRepo != nil {
-		knowledgeIDs, err = s.progressRepo.DrainWikiIngest(cleanupCtx, kbID, staleBefore)
-	} else if drainer, ok := s.pendingRepo.(interfaces.TaskPendingOpsDrainer); ok {
-		knowledgeIDs, err = drainer.DrainUnclaimedAndRelease(
-			cleanupCtx, wikiTaskType, wikiTaskScope, kbID, WikiOpIngest, staleBefore,
-		)
-	} else {
-		return fmt.Errorf("wiki ingest: KB %s unavailable (%s)", kbID, reason)
-	}
+	knowledgeIDs, err := s.progressRepo.DrainWikiIngest(cleanupCtx, kbID, staleBefore)
 	if err != nil {
 		return fmt.Errorf("wiki ingest: KB %s unavailable (%s), drain pending ingest: %w", kbID, reason, err)
 	}
@@ -863,39 +838,10 @@ func (s *wikiIngestService) releaseIngestForUnavailableWiki(ctx context.Context,
 	return nil
 }
 
-// enqueueFinalize persists convergence work before the ingest batch settles
-// its source rows. Persistence has its own bounded budget, independent of any
-// earlier cleanup work or the cancelled task context. The returned count is
-// the number of rows not persisted when an error occurs.
-func (s *wikiIngestService) enqueueFinalize(
-	ctx context.Context, payload WikiIngestPayload,
-	affectedSlugs []string, freshTitleBySlug map[string]string,
-	changes []wikiFinalizeChange, folderIDs []string,
-) (int, error) {
-	if s.pendingRepo == nil {
-		return 0, nil
-	}
-	rows, failed, err := buildFinalizeRows(payload, affectedSlugs, freshTitleBySlug, changes, folderIDs)
-	if err != nil {
-		return failed, err
-	}
-	if len(rows) == 0 {
-		return 0, nil
-	}
-	// Allow larger batches more time, but never detach unbounded work.
-	budget := max(30*time.Second, min(5*time.Minute, time.Duration((len(rows)-1)/100+1)*5*time.Second))
-	enqueueCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), budget)
-	defer cancel()
-	accepted, failed, err := s.persistFinalizeRows(enqueueCtx, rows)
-	if err != nil {
-		return failed, err
-	}
-	if accepted {
-		if schedErr := s.scheduleFinalize(enqueueCtx, payload); schedErr != nil {
-			return 0, schedErr
-		}
-	}
-	return 0, nil
+// Only the batch tail detaches from cancellation. Keep claim fencing values intact.
+func wikiFinalizeHandoffContext(ctx context.Context, rowCount int) (context.Context, context.CancelFunc) {
+	budget := max(30*time.Second, min(5*time.Minute, time.Duration((rowCount-1)/100+1)*5*time.Second))
+	return context.WithTimeout(context.WithoutCancel(ctx), budget)
 }
 
 // enqueueFinalizeRows 只持久交接整理工作；逐文档结算时不提前启动全局整理，
@@ -1042,58 +988,8 @@ func (s *wikiIngestService) scheduleFinalizeRetry(ctx context.Context, payload W
 	}
 }
 
-// peekPendingList loads up to `limit` ops from task_pending_ops for
-// this KB, least-failed first (then FIFO). Rows are NOT removed;
-// callers must DeleteByIDs once they have been consumed (or
-// IncrFailCount + leave them in place for the next pass).
-//
-// peekedIDs returns the DB ids of every row included in the peek
-// (NOT just the ones that survived dedup) so trimPendingList can
-// delete them all in one statement at the end of the batch — this
-// matches the legacy "LTrim peekedCount entries" semantics, where
-// duplicates collapsed by the consumer were also drained from the
-// list once their canonical sibling had been processed.
-func (s *wikiIngestService) peekPendingList(ctx context.Context, kbID string, limit int) (ops []WikiPendingOp, peekedIDs []int64, err error) {
-	if s.pendingRepo == nil {
-		return nil, nil, nil
-	}
-	if limit <= 0 {
-		limit = wikiMaxDocsPerBatch
-	}
-	rows, err := s.pendingRepo.PeekBatch(ctx, wikiTaskType, wikiTaskScope, kbID, limit)
-	if err != nil {
-		// Surface the error so the caller can distinguish a transient DB
-		// failure from a genuinely empty queue: the former must trigger an
-		// asynq retry, whereas returning "no rows" here would ack the task
-		// as a false success and strand the pending list.
-		return nil, nil, err
-	}
-	ops, peekedIDs = s.decodePendingRows(ctx, rows)
-	return ops, peekedIDs, nil
-}
-
-// claimPendingList is the standard-mode (Redis) counterpart of
-// peekPendingList: it atomically CLAIMS up to `limit` ops (marks
-// claimed_at) so concurrent batches for the same KB — allowed since Phase 3
-// removed the exclusive per-KB lock — pull DISJOINT documents instead of
-// double-processing. Stale claims (older than wikiClaimStaleAfter, i.e. from
-// a crashed worker) are recovered. Dedup / peekedIDs semantics match
-// peekPendingList; the returned peekedIDs are the claimed rows that the
-// caller must DeleteByIDs on success or ReleaseByIDs to retry.
-func (s *wikiIngestService) claimPendingList(ctx context.Context, kbID string, limit int) (ops []WikiPendingOp, peekedIDs []int64, err error) {
-	rows, err := s.claimWikiBatchRows(ctx, kbID, limit)
-	if err != nil {
-		// A claim failure is transient (DB blip). Propagate it so the batch
-		// returns an error and asynq retries, instead of acking the trigger
-		// as a false "no pending ops" success and stranding the queue.
-		return nil, nil, err
-	}
-	ops, peekedIDs = s.decodePendingRows(ctx, rows)
-	return ops, peekedIDs, nil
-}
-
 // claimWikiBatchRows keeps orphan recovery inside the same claim path as
-// ordinary work. Progress-enabled callers must load the reclaimed epoch and
+// ordinary work. Callers must load the reclaimed epoch and
 // receipts before processing, and selected documents must never enter this path.
 func (s *wikiIngestService) claimWikiBatchRows(
 	ctx context.Context, kbID string, limit int,
@@ -1413,8 +1309,7 @@ func (s *wikiIngestService) scheduleStaleClaimRecheckWithDelay(
 // decodePendingRows converts raw task_pending_ops rows into WikiPendingOps,
 // applying the last-write-wins dedup by knowledge_id. peekedIDs carries the
 // db ids of EVERY row (including dedup-collapsed ones) so the caller can
-// drain them all at trim time. Shared by peekPendingList (no claim) and
-// claimPendingList (claimed rows).
+// settle them all together.
 func (s *wikiIngestService) decodePendingRows(ctx context.Context, rows []*types.TaskPendingOp) (ops []WikiPendingOp, peekedIDs []int64) {
 	if len(rows) == 0 {
 		return nil, nil
@@ -1484,119 +1379,6 @@ func (s *wikiIngestService) trimPendingList(ctx context.Context, ids []int64) er
 		return err
 	}
 	return nil
-}
-
-// finalizeWikiSubtask releases this knowledge's slot in the finalizing
-// counter once its wiki op reaches a terminal state (mapped successfully
-// or dead-lettered). The matching +1 is seeded by
-// KnowledgePostProcess.SetFinalizing when willSpawnWiki is true. Callers
-// must only invoke this for ingest ops — retract ops are for deleted
-// knowledge that has no counter to drain.
-//
-// Safe to call on a row that is already completed or whose counter is
-// already zero: FinalizeSubtask guards both the decrement (count > 0) and
-// the promote (parse_status = finalizing AND count = 0), so an op enqueued
-// before this accounting shipped is a harmless no-op.
-func (s *wikiIngestService) finalizeWikiSubtask(ctx context.Context, knowledgeID string, attempt int) {
-	// Wiki is only finalized when its op reaches a terminal state, so this is
-	// always an intended drain (retErr=nil, final=true). Detached context: the
-	// wiki batch worker may be mid-shutdown or have a cancelled ctx when this
-	// runs; a swallowed failure would strand the parent in "finalizing".
-	//
-	// An op from a superseded attempt skips the drain: reparse zeroed that
-	// attempt's counter, and draining now would release a slot of the new
-	// run, promoting it to completed before its own enrichment finished.
-	superseded := attemptSuperseded(ctx, s.tracker(), knowledgeID, attempt)
-	finalizeSubtaskDetached(ctx, s.knowledgeRepo, knowledgeID, "wiki", nil, superseded, true, attempt)
-}
-
-// requeueFailedOps records in-batch failures.
-//
-// For each failed op:
-//
-//   - IncrFailCount on the source row. The repo returns the new total,
-//     so a single round trip handles both bookkeeping and retry-budget
-//     check.
-//   - If the count is <= wikiMaxFailRetries: leave the row in place.
-//     The next follow-up batch's ClaimBatch / PeekBatch will pick it
-//     up after never-attempted work (both order by fail_count ASC,
-//     then id ASC). The row is not moved, so the fail_count budget
-//     keeps counting down.
-//   - If the count exceeds the retry cap: archive the op into
-//     task_dead_letters and DeleteByIDs to remove it from the queue.
-//     Settlement failures are returned so the caller does not mark claims
-//     settled while rows are still claimed or undeleted.
-func (s *wikiIngestService) requeueFailedOps(ctx context.Context, payload WikiIngestPayload, ops []WikiPendingOp) error {
-	if s.pendingRepo == nil || len(ops) == 0 {
-		return nil
-	}
-	var settleErrs []error
-	for _, op := range ops {
-		if op.dbID == 0 {
-			// Op was never persisted (synthetic / test) — nothing to
-			// retry against.
-			continue
-		}
-		count, err := s.pendingRepo.IncrFailCount(ctx, op.dbID)
-		if err != nil {
-			logger.Warnf(ctx, "wiki ingest: failed to increment fail count for %s (id=%d): %v", op.KnowledgeID, op.dbID, err)
-			settleErrs = append(settleErrs, fmt.Errorf("increment fail count id=%d: %w", op.dbID, err))
-			// Without a fresh count we can't tell whether to drop. Be
-			// conservative: leave the row in place; the next ClaimBatch
-			// / PeekBatch will see it again and we'll try once more.
-			continue
-		}
-		if count <= wikiMaxFailRetries {
-			// Release the claim so the row is immediately eligible for the
-			// next trigger's ClaimBatch instead of waiting out
-			// wikiClaimStaleAfter. No-op in Lite mode (row was peeked, never
-			// claimed). ReleaseByIDs preserves fail_count, so the retry
-			// budget still counts down.
-			if err := s.pendingRepo.ReleaseByIDs(ctx, []int64{op.dbID}); err != nil {
-				logger.Warnf(ctx, "wiki ingest: failed to release claim for retry id=%d: %v", op.dbID, err)
-				settleErrs = append(settleErrs, fmt.Errorf("release retry claim id=%d: %w", op.dbID, err))
-			}
-			logger.Infof(ctx, "wiki ingest: re-queued failed op %s (%s) for retry (attempt %d/%d)", op.KnowledgeID, op.DocTitle, count, wikiMaxFailRetries)
-			continue
-		}
-
-		// Exhausted in-batch retries — archive and remove. This is the
-		// terminal failure point for the op, so release its slot in the
-		// knowledge's finalizing counter (ingest ops only; retracts are
-		// for deleted knowledge that has no counter to drain). The
-		// matching +1 was seeded by KnowledgePostProcess.SetFinalizing.
-		logger.Warnf(ctx, "wiki ingest: dropping op %s (%s) after %d failures (limit %d)", op.KnowledgeID, op.DocTitle, count, wikiMaxFailRetries)
-		if s.deadLetterRepo != nil {
-			payloadBytes, _ := json.Marshal(op)
-			if dlErr := s.deadLetterRepo.Insert(ctx, &types.TaskDeadLetter{
-				TenantID:  payload.TenantID,
-				TaskType:  wikiTaskType,
-				Scope:     wikiTaskScope,
-				ScopeID:   payload.KnowledgeBaseID,
-				RelatedID: op.KnowledgeID,
-				Payload:   payloadBytes,
-				LastError: fmt.Sprintf("exceeded wikiMaxFailRetries=%d (in-batch retries)", wikiMaxFailRetries),
-				FailCount: count,
-				FailedAt:  time.Now(),
-			}); dlErr != nil {
-				logger.Warnf(ctx, "wiki ingest: failed to archive op %s to dead letters: %v", op.KnowledgeID, dlErr)
-				settleErrs = append(settleErrs, fmt.Errorf("archive dead letter id=%d: %w", op.dbID, dlErr))
-				if releaseErr := s.pendingRepo.ReleaseByIDs(ctx, []int64{op.dbID}); releaseErr != nil {
-					settleErrs = append(settleErrs, releaseErr)
-				}
-				continue
-			}
-		}
-		if err := s.pendingRepo.DeleteByIDs(ctx, []int64{op.dbID}); err != nil {
-			logger.Warnf(ctx, "wiki ingest: failed to drop dead-lettered row id=%d: %v", op.dbID, err)
-			settleErrs = append(settleErrs, fmt.Errorf("drop dead-lettered row id=%d: %w", op.dbID, err))
-			continue
-		}
-		if op.Op == WikiOpIngest && !op.ManualRetry {
-			s.finalizeWikiSubtask(ctx, op.KnowledgeID, op.Attempt)
-		}
-	}
-	return errors.Join(settleErrs...)
 }
 
 // docIngestResult captures per-document info for batch post-processing.
@@ -1857,83 +1639,6 @@ func previewNewSlugs(items []newSlugFromCitation, limit int) []map[string]string
 // the closing-bracket / pipe characters so we don't accidentally swallow
 // adjacent text. Display text (group 2) is optional.
 var wikiLinkRE = regexp.MustCompile(`\[\[([^\[\]\|\s]+)(?:\|([^\]]+))?\]\]`)
-
-// sanitizeDeadSummaryLinks rewrites the summary pages produced by THIS
-// batch to fix `[[slug]]` / `[[slug|display]]` references that point
-// at slugs whose entity/concept page generation failed in reduce.
-//
-// Background: WikiSummaryPrompt instructs the LLM to embed wiki links
-// for every extracted slug it knows about, but slug extraction happens
-// during map (parallel with summary generation) and the actual page
-// creation happens later in reduce. When reduce's WikiPageModifyUserPrompt
-// fails on an entity/concept slug the page never gets written — and
-// the already-persisted summary is left holding a `[[entity/foo|name]]`
-// link that 404s.
-//
-// We pass the batch's affected-slug set + the SlugTitleMany fetcher
-// to the resolver so that LLM-mangled slugs (e.g. extra pinyin hyphens
-// in "shang-hai-tower" vs "shanghai-tower") are healed in place rather
-// than stripped to plain text — preserving cross-link information
-// whenever the display text or surface form unambiguously identifies a
-// live page.
-//
-// Pure text replacement, no LLM call. Scoped to the doc-summary slugs
-// in this batch (`summary/<slugify(knowledgeID)>`), keeping the work
-// proportional to batch size.
-func (s *wikiIngestService) sanitizeDeadSummaryLinks(
-	ctx context.Context,
-	kbID string,
-	docResults []*docIngestResult,
-	failedSlugs map[string]struct{},
-	batchCtx *WikiBatchContext,
-) {
-	if len(failedSlugs) == 0 || len(docResults) == 0 {
-		return
-	}
-	// Build a (live-slug-set, title->slug) pair the resolver can consult.
-	// We seed liveSlugs from batchCtx (the slugs that DID make it into
-	// pages this batch) and expand it lazily as needed via SlugTitleMany.
-	// titleToSlug is filled with the same successful pages' titles so the
-	// display-text reverse lookup works on first try.
-	for _, r := range docResults {
-		if r == nil || r.KnowledgeID == "" {
-			continue
-		}
-		summarySlug := "summary/" + slugify(r.KnowledgeID)
-		page, err := s.wikiService.GetPageBySlug(ctx, kbID, summarySlug)
-		if err != nil || page == nil {
-			continue
-		}
-
-		// Collect the slugs this summary actually links to (so the
-		// resolver has a non-empty pool of candidates), plus all the
-		// successfully-written sibling pages from the same doc. These
-		// two sets together cover the LLM-vs-actual mismatch cases
-		// without paying for a full ListAll scan.
-		candidateSlugs := make(map[string]struct{}, len(page.OutLinks)+len(r.Pages))
-		for _, slug := range page.OutLinks {
-			candidateSlugs[slug] = struct{}{}
-		}
-		for _, ref := range r.Pages {
-			if _, bad := failedSlugs[ref.Slug]; bad {
-				continue
-			}
-			candidateSlugs[ref.Slug] = struct{}{}
-		}
-		liveSlugs, titleToSlug := s.resolveLiveSlugs(ctx, batchCtx, candidateSlugs)
-
-		newContent, changed := stripDeadWikiLinks(page.Content, failedSlugs, liveSlugs, titleToSlug)
-		if !changed {
-			continue
-		}
-		page.Content = newContent
-		if err := s.wikiService.UpdateAutoLinkedContent(ctx, page); err != nil {
-			logger.Warnf(ctx, "wiki ingest: failed to sanitize dead links in summary %s: %v", summarySlug, err)
-			continue
-		}
-		logger.Infof(ctx, "wiki ingest: sanitized dead [[slug]] refs in summary %s", summarySlug)
-	}
-}
 
 // resolveLiveSlugs builds the (liveSlugs, titleToSlug) pair that
 // stripDeadWikiLinks / cleanDeadLinks pass into resolveDeadSlug.
@@ -2595,39 +2300,6 @@ func splitSummaryLine(raw string) (summary string, content string) {
 		return strings.TrimSpace(summaryLine), strings.TrimSpace(raw[idx+1:])
 	}
 	return "", raw
-}
-
-// publishDraftPages transitions draft pages to published status after ingest completes.
-// This ensures users don't see half-built pages during the ingest process.
-func (s *wikiIngestService) publishDraftPages(
-	ctx context.Context, kbID string, slugs []string, expectedIDs ...map[string]string,
-) error {
-	var publishErrors []error
-	for _, slug := range slugs {
-		page, err := s.wikiService.GetPageBySlug(ctx, kbID, slug)
-		if errors.Is(err, apprepo.ErrWikiPageNotFound) {
-			continue
-		}
-		if err != nil {
-			publishErrors = append(publishErrors, err)
-			continue
-		}
-		if page == nil {
-			continue
-		}
-		// 恢复期间同路径可能已属于新页面；只发布本轮回执对应的页面 ID。
-		if len(expectedIDs) > 0 && expectedIDs[0][slug] != page.ID {
-			continue
-		}
-		if page.Status == types.WikiPageStatusDraft {
-			// 读取后的页面可能已被其他批次更新；发布只按身份修改状态，不能回写旧元数据。
-			if err := s.wikiService.PublishDraftPage(ctx, page.TenantID, kbID, page.ID, slug); err != nil {
-				logger.Warnf(ctx, "wiki ingest: failed to publish page %s: %v", slug, err)
-				publishErrors = append(publishErrors, err)
-			}
-		}
-	}
-	return errors.Join(publishErrors...)
 }
 
 // writeDedupCandidateGroup renders one new item together with its own

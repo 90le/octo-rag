@@ -179,7 +179,12 @@ func newWikiLookupRecoveryService(t *testing.T, kbID string, rdb *redis.Client) 
 	t.Cleanup(func() { _ = sqlDB.Close() })
 	require.NoError(t, db.Exec(knowledgeTestDDL).Error)
 	require.NoError(t, db.Exec("ALTER TABLE knowledges ADD COLUMN processed_at DATETIME").Error)
-	require.NoError(t, db.AutoMigrate(&types.TaskPendingOp{}))
+	require.NoError(t, db.AutoMigrate(&types.KnowledgeBase{}, &types.TaskPendingOp{}, &types.TaskDeadLetter{},
+		&types.WikiIngestResult{}, &types.WikiIngestPlan{}, &types.WikiIngestPageProgress{}))
+	require.NoError(t, db.Exec(housekeepingSpansDDL).Error)
+	require.NoError(t, db.Exec("PRAGMA foreign_keys=ON").Error)
+	require.NoError(t, db.Create(&types.KnowledgeBase{ID: kbID, TenantID: 7}).Error)
+	pendingRepo := apprepo.NewTaskPendingOpsRepository(db)
 	require.NoError(t, db.Exec("CREATE TABLE tenants (id INTEGER PRIMARY KEY, deleted_at DATETIME)").Error)
 	require.NoError(t, db.Exec("INSERT INTO tenants (id) VALUES (7)").Error)
 	repo := apprepo.NewKnowledgeRepository(db)
@@ -189,7 +194,9 @@ func newWikiLookupRecoveryService(t *testing.T, kbID string, rdb *redis.Client) 
 		}},
 		modelService: wikiLookupModelService{}, chunkRepo: wikiLookupEmptyChunks{},
 		knowledgeRepo: repo, knowledgeSvc: &wikiKnowledgeLookupStub{lookup: repo.GetKnowledgeByIDOnly},
-		pendingRepo: apprepo.NewTaskPendingOpsRepository(db), task: &wikiGuardTaskQueue{}, redisClient: rdb,
+		pendingRepo:    pendingRepo,
+		progressRepo:   pendingRepo.(interfaces.WikiIngestProgressRepository),
+		deadLetterRepo: apprepo.NewTaskDeadLetterRepository(db), task: &wikiGuardTaskQueue{}, redisClient: rdb,
 	}
 	return svc, db
 }
@@ -302,13 +309,11 @@ func TestWikiLookupFailureDoesNotBlockHealthySibling(t *testing.T) {
 
 func TestWikiPersistentLookupFailureExhaustsRetryBudget(t *testing.T) {
 	svc, db := newWikiLookupRecoveryService(t, "kb-1", nil)
-	require.NoError(t, db.AutoMigrate(&types.TaskDeadLetter{}))
-	svc.deadLetterRepo = apprepo.NewTaskDeadLetterRepository(db)
 	task := seedWikiLookupTask(t, svc, db, "kb-1", "unreadable")
 	svc.knowledgeSvc.(*wikiKnowledgeLookupStub).lookup = func(context.Context, string) (*types.Knowledge, error) {
 		return nil, errors.New("persistent read failure")
 	}
-	for range wikiMaxFailRetries + 1 {
+	for range wikiDocumentAttempts {
 		require.NoError(t, svc.ProcessWikiIngest(context.Background(), task))
 	}
 	count, err := svc.pendingRepo.PendingCount(context.Background(), wikiTaskType, wikiTaskScope, "kb-1")
@@ -318,7 +323,7 @@ func TestWikiPersistentLookupFailureExhaustsRetryBudget(t *testing.T) {
 	require.NoError(t, db.Find(&letters).Error)
 	require.Len(t, letters, 1)
 	assert.Equal(t, "unreadable", letters[0].RelatedID)
-	assert.Equal(t, wikiMaxFailRetries+1, letters[0].FailCount)
+	assert.Equal(t, wikiDocumentAttempts, letters[0].FailCount)
 	kn, err := svc.knowledgeRepo.GetKnowledgeByIDOnly(context.Background(), "unreadable")
 	require.NoError(t, err)
 	assert.Zero(t, kn.PendingSubtasksCount, "exhausted work must release the finalizing slot")

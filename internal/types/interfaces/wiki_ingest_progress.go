@@ -8,7 +8,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
-// WikiIngestProgressRepository 是持久队列的可选扩展；旧队列接口与其他任务类型无需改变。
+// WikiIngestProgressRepository 是 Wiki 摄取必需的持久进度仓库，其他任务继续使用 TaskPendingOpsRepository。
 type WikiIngestProgressRepository interface {
 	// DrainWikiIngest preserves resumable work before disabling automatic generation.
 	DrainWikiIngest(context.Context, string, time.Time) ([]string, error)

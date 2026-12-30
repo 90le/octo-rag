@@ -273,9 +273,10 @@ func newQueuedFollowUpTestService(t *testing.T) (*wikiIngestService, *asynq.Insp
 	client := asynq.NewClient(asynq.RedisClientOpt{Addr: mr.Addr()})
 	t.Cleanup(func() { _ = client.Close() })
 	return &wikiIngestService{
-		redisClient: rdb,
-		task:        client,
-		pendingRepo: &wikiPendingRepoForFollowUpTest{pending: 24624},
+		redisClient:  rdb,
+		task:         client,
+		pendingRepo:  &wikiPendingRepoForFollowUpTest{pending: 24624},
+		progressRepo: &fakeWikiIngestProgressRepo{},
 	}, asynq.NewInspectorFromRedisClient(rdb)
 }
 

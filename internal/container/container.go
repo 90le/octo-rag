@@ -168,6 +168,13 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(repository.NewWikiRecoveryRepository))
 	must(container.Provide(repository.NewMemoryRepository))
 	must(container.Provide(repository.NewTaskPendingOpsRepository))
+	must(container.Provide(func(r interfaces.TaskPendingOpsRepository) (interfaces.WikiIngestProgressRepository, error) {
+		pr, ok := r.(interfaces.WikiIngestProgressRepository)
+		if !ok || pr == nil {
+			return nil, fmt.Errorf("task pending ops repository does not implement WikiIngestProgressRepository")
+		}
+		return pr, nil
+	}))
 	must(container.Provide(repository.NewTaskDeadLetterRepository))
 
 	// MCP manager for managing MCP client connections
