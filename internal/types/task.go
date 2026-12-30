@@ -39,8 +39,10 @@ const GitHubDocumentPlanStaleWindow = 10 * time.Minute
 // A queued GitHub retry may wait up to this long within the existing
 // datasource running-log recovery window. Longer upstream hints are persisted
 // as a source cooldown instead of keeping the same SyncLog running for hours.
-const GitHubQueuedRetryHintMax = 90 * time.Minute
-const GitHubDeferredRetryHintMax = 24 * time.Hour
+const (
+	GitHubQueuedRetryHintMax   = 90 * time.Minute
+	GitHubDeferredRetryHintMax = 24 * time.Hour
+)
 
 // Worker-pool names are part of the runtime observability API. Each pool is
 // backed by an independent asynq.Server, so concurrency is hard-isolated
@@ -66,6 +68,32 @@ const (
 		DefaultPostProcessWorkerConcurrency + DefaultEnrichmentWorkerConcurrency +
 		DefaultMaintenanceWorkerConcurrency + DefaultSharedWorkerConcurrency
 )
+
+// Default Lite-mode bounded queue sizes per dedicated worker pool.
+const (
+	DefaultCoreLiteQueueSize        = 256
+	DefaultPostProcessLiteQueueSize = 256
+	DefaultEnrichmentLiteQueueSize  = 512
+	DefaultMaintenanceLiteQueueSize = 256
+	DefaultWikiLiteQueueSize        = 256
+)
+
+// LitePoolConfig bounds running workers and waiting tasks in one dedicated pool.
+type LitePoolConfig struct {
+	Workers   int
+	QueueSize int
+}
+
+// DefaultLitePoolConfigs returns independent limits. Only Standard has a shared tier.
+func DefaultLitePoolConfigs() map[string]LitePoolConfig {
+	return map[string]LitePoolConfig{
+		WorkerPoolCore:        {DefaultCoreWorkerConcurrency, DefaultCoreLiteQueueSize},
+		WorkerPoolPostProcess: {DefaultPostProcessWorkerConcurrency, DefaultPostProcessLiteQueueSize},
+		WorkerPoolEnrichment:  {DefaultEnrichmentWorkerConcurrency, DefaultEnrichmentLiteQueueSize},
+		WorkerPoolMaintenance: {DefaultMaintenanceWorkerConcurrency, DefaultMaintenanceLiteQueueSize},
+		WorkerPoolWiki:        {DefaultWikiWorkerConcurrency, DefaultWikiLiteQueueSize},
+	}
+}
 
 // Asynq queue names. QueueMaintenance intentionally keeps the physical Redis
 // name "low" so tasks enqueued by older releases remain consumable during a
@@ -152,6 +180,25 @@ func QueueForTaskType(taskType string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// PoolForQueue resolves a physical queue to its dedicated worker pool.
+func PoolForQueue(queue string) (string, bool) {
+	for _, def := range queueDefinitions {
+		if def.Name == queue {
+			return def.Pool, true
+		}
+	}
+	return "", false
+}
+
+// PoolForTaskType resolves a built-in task without an explicit queue override.
+func PoolForTaskType(taskType string) (string, bool) {
+	queue, ok := QueueForTaskType(taskType)
+	if !ok {
+		return "", false
+	}
+	return PoolForQueue(queue)
 }
 
 // QueueWeightsForPool returns the asynq queue configuration for one worker

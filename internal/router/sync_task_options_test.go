@@ -239,9 +239,24 @@ func TestSyncTaskExecutorRecoversPanickingFinalFailureHook(t *testing.T) {
 
 func TestSyncTaskExecutorShutdownCancelsWaitingEnrichment(t *testing.T) {
 	e := newSyncTaskExecutorWithLimits(map[string]int{types.WorkerPoolEnrichment: 1})
-	release, err := e.acquireLimiter(context.Background(), types.TypeChunkExtract)
+	release := make(chan struct{})
+	t.Cleanup(func() {
+		close(release)
+		e.Stop()
+	})
+	occupied := make(chan struct{})
+	e.RegisterHandler(types.TypeSummaryGeneration, func(context.Context, *asynq.Task) error {
+		close(occupied)
+		<-release
+		return nil
+	})
+	_, err := e.Enqueue(asynq.NewTask(types.TypeSummaryGeneration, nil))
 	require.NoError(t, err)
-	defer release()
+	select {
+	case <-occupied:
+	case <-time.After(2 * time.Second):
+		t.Fatal("enrichment worker did not start")
+	}
 	started := make(chan struct{}, 1)
 	e.RegisterHandler(types.TypeChunkExtract, func(context.Context, *asynq.Task) error {
 		started <- struct{}{}
@@ -255,9 +270,10 @@ func TestSyncTaskExecutorShutdownCancelsWaitingEnrichment(t *testing.T) {
 	require.ErrorIs(t, err, asynq.ErrTaskIDConflict)
 	_, err = e.Enqueue(task, asynq.Queue("other"))
 	require.NoError(t, err)
-	e.StopWithin(2 * time.Second)
+	require.Equal(t, 2, e.PoolStats()[types.WorkerPoolEnrichment].Ready)
+	e.StopWithin(50 * time.Millisecond)
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	require.Empty(t, e.pendingIDs, "waiting tasks must release their task IDs on shutdown")
-	require.Empty(t, started, "no job should start while the only limiter slot is held")
+	require.Empty(t, e.pendingIDs, "waiting tasks must release their task IDs on shutdown timeout")
+	require.Empty(t, started, "no job should start while the only worker is held")
 }
