@@ -412,6 +412,7 @@ const KnowledgeTransferMetadataKey = "_knowledge_transfer"
 // KnowledgeContentUpdatedAtKey records in-place content changes, never processing progress.
 const KnowledgeContentUpdatedAtKey = "_octo_content_updated_at"
 
+// IsReservedKnowledgeMetadataKey reports whether key is managed exclusively by the server.
 func IsReservedKnowledgeMetadataKey(key string) bool {
 	return strings.EqualFold(key, KnowledgeTransferMetadataKey) || strings.EqualFold(key, KnowledgeContentUpdatedAtKey)
 }
