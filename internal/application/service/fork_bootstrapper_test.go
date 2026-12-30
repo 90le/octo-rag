@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -462,3 +463,128 @@ func (c *recordingRemoteClient) Stat(
 }
 
 var _ sandbox.RemoteSandboxClient = (*recordingRemoteClient)(nil)
+
+// The existing three-argument fork fixture uses the "agent" checkpoint
+// from TestSessionForkPersistentWorkspace. Runtime callers supply the ID.
+func forkScopeMarker(sessionID, snapshotID, sha string, sourceAgentID ...string) string {
+	if len(sourceAgentID) == 0 {
+		return forkScopeMarkerForAgent(sessionID, snapshotID, sha, "agent")
+	}
+	return forkScopeMarkerForAgent(sessionID, snapshotID, sha, sourceAgentID[0])
+}
+
+func TestForkBootstrapperWritesMarkerOnOriginalHandle(t *testing.T) {
+	session := pendingForkSession()
+	session.ForkBootstrap.SourceAgentID = "agent-a"
+	sessions := newFakeSessionStore(session)
+	client := &recordingRemoteClient{}
+	boot := NewForkBootstrapper(sessions, newFakeMessageStore(nil), nil, nil).WithClient(client)
+	require.NoError(t, boot.AfterCreate(t.Context(), forkKey(), fakeHandle{id: "child"}))
+	require.Len(t, client.execs, 1)
+	cmd := client.execs[0].Command
+	expected := forkScopeMarker(session.ID, "snap-1", forkTestCommitSHA(), session.ForkBootstrap.SourceAgentID)
+	require.Equal(t, "fork:"+workspaceDigest([]byte("octo-fork-scope-v2:"+session.ID+":snap-1:"+forkTestCommitSHA()+":agent-a")), expected)
+	require.NotEqual(t, expected, forkScopeMarkerForAgent(session.ID, "snap-1", forkTestCommitSHA(), "agent-b"))
+	require.Equal(t, "agent-a", sessions.updatedBootstrap.SourceAgentID)
+	require.Contains(t, cmd, expected)
+	require.Less(t, strings.Index(cmd, "reset --hard"), strings.Index(cmd, expected))
+	require.True(t, sessions.updatedBootstrap.Consumed())
+	shell, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("shell unavailable")
+	}
+	root := t.TempDir()
+	name := filepath.Join(root, webScopeFile)
+	require.NoError(t, os.WriteFile(name, []byte("parent"), 0o600))
+	// Execute the actual marker epilogue with a temporary work tree.
+	start := strings.Index(cmd, "test ! -L")
+	require.Positive(t, start)
+	run := exec.CommandContext(t.Context(), shell, "-ec", "WORK_TREE=.\n"+cmd[start:])
+	run.Dir = root
+	out, err := run.CombinedOutput()
+	require.NoError(t, err, string(out))
+	data, err := os.ReadFile(name)
+	require.NoError(t, err)
+	require.Equal(t, expected, string(data))
+}
+
+func TestForkBootstrapperMarkerFailureKeepsSnapshot(t *testing.T) {
+	sessions := newFakeSessionStore(pendingForkSession())
+	snapshots := &fakeSnapshotDeleter{}
+	client := &recordingRemoteClient{execResult: &sandbox.RemoteExecResult{ExitCode: forkMarkerFailureExit}}
+	boot := NewForkBootstrapper(sessions, nil, nil, snapshots).WithClient(client)
+	require.ErrorIs(t, boot.AfterCreate(t.Context(), forkKey(), fakeHandle{id: "child"}), errForkMarkerWrite)
+	require.False(t, sessions.bootstrapCleared)
+	require.False(t, sessions.source.ForkBootstrap.Consumed())
+	require.Empty(t, snapshots.deleted)
+}
+
+func TestForkBootstrapperSourceAgent(t *testing.T) {
+	source := pendingForkSession()
+	source.LastRequestState = &types.SessionLastRequestState{AgentEnabled: true, AgentID: "later"}
+	source.ForkBootstrap.SourceAgentID = "inherited"
+	cp := &types.SandboxCheckpoint{CommitSHA: forkTestCommitSHA(), SandboxID: "sbx-1"}
+	inherited := inheritUnconsumedForkSnapshot(source, cp)
+	require.NotNil(t, inherited)
+	require.Equal(t, "inherited", inherited.SourceAgentID)
+	source.ForkBootstrap = nil
+	port := &fakeForkSandboxPort{bound: true, boundID: cp.SandboxID, snapshotID: "snapshot"}
+	svc := NewSessionForkService(newFakeSessionStore(source), newFakeMessageStore(nil), port)
+	for _, agent := range []string{"", "original"} {
+		cp.WorkspaceAgentID = agent
+		pending, reason, created, err := svc.prepareBootstrap(t.Context(), source, []*types.Message{{Role: "assistant", SandboxCheckpoint: cp}})
+		require.NoError(t, err)
+		require.Empty(t, reason)
+		require.True(t, created)
+		require.NotNil(t, pending)
+		if agent == "" {
+			require.Equal(t, "later", pending.SourceAgentID)
+		} else {
+			require.Equal(t, agent, pending.SourceAgentID)
+		}
+	}
+}
+
+func TestForkBootstrapperAdoptionAfterReap(t *testing.T) {
+	ctx, agents, m, w := webToolsFixture(t)
+	session := pendingForkSession()
+	session.ID, session.TenantID = webSID, 7
+	session.ForkBootstrap.SourceAgentID = "agent"
+	marker := forkScopeMarkerForAgent(webSID, session.ForkBootstrap.SnapshotID, session.ForkBootstrap.CommitSHA, "agent")
+	store := newFakeSessionStore(session)
+	client := &recordingRemoteClient{}
+	boot := NewForkBootstrapper(store, newFakeMessageStore(nil), nil, nil).WithClient(client)
+	require.NoError(t, boot.AfterCreate(ctx, sandbox.SessionSandboxKey{TenantID: 7, SessionID: webSID}, fakeHandle{id: "child"}))
+	require.Contains(t, client.execs[0].Command, marker)
+	require.Equal(t, marker, session.ForkBootstrap.ScopeMarker)
+	// A bootstrap consumed before the marker field was added can still
+	// recover the same proof while the snapshot metadata exists.
+	session.ForkBootstrap.ScopeMarker = ""
+	store.unconsumed = []*types.Session{session}
+	snapshots := &fakeSnapshotDeleter{}
+	n, err := NewForkSnapshotReaper(store, snapshots, time.Hour).ReapOnce(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	require.Equal(t, []string{"snap-1"}, snapshots.deleted)
+	fork := session.ForkBootstrap
+	require.NotNil(t, fork)
+	require.Empty(t, fork.SnapshotID)
+	require.Empty(t, fork.CommitSHA)
+	require.Empty(t, fork.SourceSandboxID)
+	require.Equal(t, marker, fork.ScopeMarker)
+	require.True(t, fork.Consumed())
+	require.NoError(t, agents.db.Model(&types.Session{}).Where("id=?", webSID).Updates(map[string]any{"parent_session_id": "parent", "fork_bootstrap": fork}).Error)
+	m.running = true
+	m.files["/workspace/"+webScopeFile] = marker
+	m.files["/workspace/inherited.md"] = "inherited"
+	other := &types.CustomAgent{ID: "agent-b", TenantID: 7, Name: "other", Config: types.CustomAgentConfig{AgentMode: "smart-reasoning", SandboxConfigID: "cfg"}}
+	require.NoError(t, agents.db.Create(other).Error)
+	turn := withWebWorkspaceTurn(ctx, webTurnIdentity{SessionID: webSID, AgentID: other.ID, Pin: SandboxPin{ConfigID: "cfg", TenantID: 7}})
+	switched := agents.webWorkspaceDeps().tools(turn, webSID, m)
+	require.NotNil(t, switched.ws)
+	require.False(t, switched.isTrustedForkMarker(turn, marker))
+	_, err = w.ExecShellCommand(ctx, webSID, "true", "", time.Minute, nil)
+	require.NoError(t, err)
+	require.Equal(t, workspaceScopeDigest(w.ws.scope), m.files["/workspace/"+webScopeFile])
+	require.Equal(t, "inherited", m.files["/workspace/inherited.md"])
+}

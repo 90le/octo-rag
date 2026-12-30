@@ -102,6 +102,10 @@ SQL 图谱在同一知识库内按去除首尾空白、转小写后的名称合�
 
 管理员在「工作区持久化策略」或环境「运行配置」管理租户默认与环境收紧项（对应 API：`GET/POST/PATCH /api/v1/sandbox-configs/workspace-policy/persistence` 与 `.../:id/persistence-policy`）。保存须携带读取时的 `revision`、`expected_scope`、`preview_token` 与 `reason`；容量字段为 `file_bytes`、`session_bytes`、`user_bytes`、`tenant_bytes`，调低 `idle_days` 或 `versions` 须传 `confirm_shorter_retention: true`。
 
+网页会话使用本地存储、独立远程环境和已绑定的智能体时，在持久化策略中同时开启 `enabled` 和 `web`。共享智能体还须满足提供方及环境的限制。每次访问都复核当前成员和共享授权，撤销后无法再通过原会话读取或保存。Lite、宿主机、技能安装及对象存储沿用原流程。
+
+网页终端默认只连接正在运行的会话环境。只有点击启动或恢复（`provision=1`）才会按需准备环境。关闭或空闲断开后，服务会核验授权并尝试保存更改。由终端新建的环境在最后一个终端断开且没有聊天或后台任务占用时回收。多副本部署通过共享活动登记核对占用情况，查询失败时推迟回收。若权限仍有效但保存冲突或超限，服务会保留环境供重连处理。详见[网页会话工作文件](im-sandbox.md#网页会话工作文件)。
+
 ### Octo IM 办公环境推荐
 
 通过配置接口启用：准备同计算配置的离线 `office` Docker 环境（`network=none`、无桌面/额外挂载），经 `POST /api/v1/skills/catalog/office-check/:config_id` 验证通过（探测证据进程内保留 1 小时），再在智能体 `im_managed_sandbox` 与渠道 `im_sandbox_candidate_ids` 各列最多 8 个候选 ID，按智能体清单顺序取交集分配（仅在首次绑定生效，失败不迁移或回退宿主）。

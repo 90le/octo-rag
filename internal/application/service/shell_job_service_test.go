@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"strconv"
 	"testing"
 	"time"
 
@@ -375,6 +376,9 @@ func TestMaintenanceExecsLeaveWorkDirToTheSessionLayout(t *testing.T) {
 	execOpts = nil
 	reader.snapshots["sj_0123"] = ownedRunningShellSnapshot("sj_0123", "s", "sbx1")
 	inner = func(context.Context, string, string, sandbox.ShellExecOptions) (*sandbox.ExecuteResult, error) {
+		snap := reader.snapshots["sj_0123"]
+		snap.Status.State = interfaces.WorkStateCancelled
+		reader.snapshots["sj_0123"] = snap
 		return &sandbox.ExecuteResult{Stdout: `{"state":"cancelled"}`}, nil
 	}
 	_, err = svc.Cancel(context.Background(), ref, []string{"sj_0123"})
@@ -453,6 +457,9 @@ func TestCancelReportsTheStatusItRead(t *testing.T) {
 	ref := interfaces.SessionRef{TenantID: 7, SessionID: "s"}
 	reader.snapshots["sj_0123"] = ownedRunningShellSnapshot("sj_0123", "s", "sbx1")
 	svc.remoteExec = func(context.Context, string, string, sandbox.ShellExecOptions) (*sandbox.ExecuteResult, error) {
+		snap := reader.snapshots["sj_0123"]
+		snap.Status.State = interfaces.WorkStateSucceeded
+		reader.snapshots["sj_0123"] = snap
 		return &sandbox.ExecuteResult{
 			ExitCode: 0,
 			Stdout:   `{"state":"succeeded","watcher_pid":1,"pgid":2,"exit_code":0}`,
@@ -1025,4 +1032,539 @@ func miniredisRunT(t *testing.T) *miniredis.Miniredis { return miniredis.RunT(t)
 
 func redisNewClient(mr *miniredis.Miniredis) *redis.Client {
 	return redis.NewClient(&redis.Options{Addr: mr.Addr()})
+}
+
+func TestShellJobWorkspacePublication(t *testing.T) {
+	for _, mode := range []string{"wait", "sweep", "conflict", "replica", "timeout"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, _, mgr, w := webToolsFixture(t)
+			svc, reader, index, bg := newRemoteServiceFixture(t)
+			w.activity = bg.Registry
+			ref := w.sessionRef()
+			const id = "sj_0123"
+			const path = "/workspace/result.txt"
+			svc.newJobID = func() (string, error) { return id, nil }
+			snap := sandbox.ShellJobSnapshot{Meta: sandbox.ShellJobMeta{ID: id, TenantID: ref.TenantID, SessionID: ref.SessionID, SandboxID: "sbx1", Title: "publish"}, Status: sandbox.ShellJobStatus{State: interfaces.WorkStateRunning}, WatcherAlive: true}
+			reader.snapshots[id] = snap
+			submit := webJobSubmitter{svc, w}
+			sub, err := submit.SubmitShellJob(ctx, ref, tools.ShellJobSubmitRequest{Command: "true", RunID: "run"})
+			require.NoError(t, err)
+			require.True(t, sub.Background)
+			mgr.files[path] = "written"
+			if mode == "conflict" {
+				require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, path, []byte("newer")))
+			}
+			snap.Status.State = interfaces.WorkStateSucceeded
+			reader.snapshots[id] = snap
+			status := func() interfaces.WorkResult {
+				results, err := svc.Status(ctx, ref, []string{id}, interfaces.StatusOptions{Detailed: true})
+				require.NoError(t, err)
+				require.Len(t, results, 1)
+				return results[0]
+			}
+			if mode == "replica" || mode == "timeout" {
+				peer := newRemoteServiceFixtureWithKeeper(t, bg, index, svc.keeper)
+				peer.remoteRead = reader.batchRead
+				peer.boundSandbox = svc.boundSandbox
+				entry := ShellJobIndexEntry{SessionRef: ref, WorkID: id, SandboxID: "sbx1"}
+				peer.finishTerminal(ctx, ref, entry, snap)
+				pending, e := bg.Inbox.Pending(ctx, ref)
+				require.NoError(t, e)
+				require.Empty(t, pending)
+				if mode == "timeout" {
+					v, ok := svc.workspaceSync.Load(pendingSkillCapture{ref, id})
+					require.True(t, ok)
+					hook := v.(*workspaceJobHook)
+					run := hook.run
+					var states []string
+					hook.run = func(call context.Context, state string) error {
+						states = append(states, state)
+						return run(call, state)
+					}
+					require.NoError(t, index.RecordOutcome(ctx, ref, "workspace-since:"+id, strconv.FormatInt(time.Now().Add(-2*workspaceSyncHandoffTimeout).Unix(), 10)))
+					peer.finishTerminal(ctx, ref, entry, snap)
+					svc.settleCapturedOutcomes(ctx)
+					require.Equal(t, []string{interfaces.WorkStateLost}, states)
+					outcome, found, e := index.Outcome(ctx, ref, "workspace:"+id)
+					require.NoError(t, e)
+					require.True(t, found)
+					require.Equal(t, "failed", outcome)
+					require.Equal(t, interfaces.WorkStateFailed, status().State)
+					head, e := w.ws.manifest(ctx, w.ws.scope, "")
+					require.NoError(t, e)
+					require.Nil(t, head)
+					notices, e := bg.Inbox.Pending(ctx, ref)
+					require.NoError(t, e)
+					require.Len(t, notices, 1)
+					require.Contains(t, notices[0].Text, workspaceSyncFailure)
+					return
+				}
+				svc.settleCapturedOutcomes(ctx)
+				peer.finishTerminal(ctx, ref, entry, snap)
+				out, e := peer.Status(ctx, ref, []string{id}, interfaces.StatusOptions{Detailed: true})
+				require.NoError(t, e)
+				require.True(t, out[0].Terminal)
+				require.Equal(t, interfaces.WorkStateSucceeded, out[0].State)
+				body, e := w.ReadSessionFile(ctx, webSID, path)
+				require.NoError(t, e)
+				require.Equal(t, "written", string(body))
+				return
+			}
+			if mode == "wait" {
+				require.Equal(t, interfaces.WorkStateSucceeded, status().State)
+				data, err := w.ReadSessionFile(ctx, webSID, path)
+				require.NoError(t, err)
+				require.Equal(t, "written", string(data))
+				_, err = w.ExecShellCommand(ctx, webSID, "true", "", time.Minute, nil)
+				require.NoError(t, err)
+				cheap, err := svc.Status(ctx, ref, []string{id}, interfaces.StatusOptions{})
+				require.NoError(t, err)
+				require.True(t, cheap[0].Terminal)
+				entries, err := index.Entries(ctx)
+				require.NoError(t, err)
+				require.Empty(t, entries)
+			} else {
+				require.NoError(t, index.Add(ctx, ShellJobIndexEntry{SessionRef: ref, WorkID: id, SandboxID: "sbx1", YieldUntil: time.Now().Add(-time.Minute)}))
+			}
+			require.NoError(t, svc.SweepOnce(ctx))
+			notices, err := bg.Inbox.Pending(ctx, ref)
+			require.NoError(t, err)
+			require.Len(t, notices, 1)
+			data, err := w.ReadSessionFile(ctx, webSID, path)
+			require.NoError(t, err)
+			result := status()
+			require.True(t, result.Terminal)
+			if mode == "conflict" {
+				require.Equal(t, "newer", string(data))
+				require.Equal(t, interfaces.WorkStateFailed, result.State)
+				require.Contains(t, result.Payload.(ShellJobPayload).Stderr, workspaceSyncFailure)
+				require.Contains(t, notices[0].Text, workspaceSyncFailure)
+			} else {
+				require.Equal(t, "written", string(data))
+				require.Equal(t, interfaces.WorkStateSucceeded, result.State)
+			}
+			require.Contains(t, notices[0].Text, result.State)
+		})
+	}
+}
+
+func TestShellJobWorkspaceOutcomeAndDrop(t *testing.T) {
+	ctx := t.Context()
+	svc, _, index, _ := newRemoteServiceFixture(t)
+	ref := interfaces.SessionRef{TenantID: 7, SessionID: "session"}
+	var states []string
+	for _, id := range []string{"sj_1234", "sj_5678"} {
+		svc.HoldWorkspaceSync(ctx, ref, id, func(_ context.Context, state string) error { states = append(states, state); return nil })
+	}
+	require.NoError(t, index.RecordOutcome(ctx, ref, "sj_1234", interfaces.WorkStateFailed))
+	svc.settleCapturedOutcomes(ctx)
+	svc.settleCapturedOutcomes(ctx)
+	svc.dropWorkspaceSession(ctx, ref)
+	require.Equal(t, []string{interfaces.WorkStateFailed, interfaces.WorkStateCancelled}, states)
+}
+
+func TestShellJobWorkspaceDeleteAbortedAcrossReplicas(t *testing.T) {
+	for _, mode := range []string{"clean", "partial"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, _, mgr, w := webToolsFixture(t)
+			svc, reader, index, bg := newRemoteServiceFixture(t)
+			w.activity = bg.Registry
+			ref := w.sessionRef()
+			const id = "sj_0123"
+			svc.newJobID = func() (string, error) { return id, nil }
+			reader.snapshots[id] = ownedRunningShellSnapshot(id, webSID, "sbx1")
+			submit := webJobSubmitter{svc, w}
+			sub, err := submit.SubmitShellJob(ctx, ref, tools.ShellJobSubmitRequest{Command: "true", RunID: "run"})
+			require.NoError(t, err)
+			require.True(t, sub.Background)
+			v, ok := svc.workspaceSync.Load(pendingSkillCapture{ref, id})
+			require.True(t, ok)
+			hook := v.(*workspaceJobHook)
+			run := hook.run
+			var states []string
+			hook.run = func(call context.Context, state string) error {
+				states = append(states, state)
+				return run(call, state)
+			}
+			peer := newRemoteServiceFixtureWithKeeper(t, bg, index, svc.keeper)
+			peer.remoteRead = reader.batchRead
+			peer.remoteExec = func(context.Context, string, string, sandbox.ShellExecOptions) (*sandbox.ExecuteResult, error) {
+				return &sandbox.ExecuteResult{Stdout: `{"state":"cancelled"}`}, nil
+			}
+			if mode == "partial" {
+				mgr.files["/workspace/partial.txt"] = "unfinished"
+			}
+			require.NoError(t, peer.OnDelete(ctx, ref))
+			require.NoError(t, peer.OnDeleteAborted(ctx, ref))
+			require.NoError(t, svc.SweepOnce(ctx))
+			require.Equal(t, []string{interfaces.WorkStateLost}, states)
+			for prefix, want := range map[string]string{"workspace:": "failed", "workspace-request:": interfaces.WorkStateCancelled} {
+				got, found, err := index.Outcome(ctx, ref, prefix+id)
+				require.NoError(t, err)
+				require.True(t, found)
+				require.Equal(t, want, got)
+			}
+			l := lockWebSession(webSID)
+			refs, active := l.syncRefs, l.active
+			l.release(webSID)
+			require.Zero(t, refs)
+			require.Zero(t, active)
+			_, err = w.ExecShellCommand(ctx, webSID, "true", "", time.Minute, nil)
+			if mode == "partial" {
+				require.ErrorIs(t, err, ErrWorkspaceConflict)
+				require.Equal(t, "unfinished", mgr.files["/workspace/partial.txt"])
+			} else {
+				require.NoError(t, err)
+			}
+			head, e := w.ws.manifest(ctx, w.ws.scope, "")
+			require.NoError(t, e)
+			require.Nil(t, head)
+		})
+	}
+}
+
+func TestShellJobPendingSyncPreservesCursor(t *testing.T) {
+	ctx := t.Context()
+	owner, _, index, bg := newRemoteServiceFixture(t)
+	peer := newRemoteServiceFixtureWithKeeper(t, bg, index, owner.keeper)
+	ref := interfaces.SessionRef{TenantID: 7, SessionID: "session"}
+	const id, run = "sj_0123", "run-1"
+	require.NoError(t, index.RecordOutcome(ctx, ref, "workspace:"+id, "pending"))
+	owner.HoldWorkspaceSync(ctx, ref, id, func(context.Context, string) error { return nil })
+	peer.remoteRead = func(call context.Context, ref interfaces.SessionRef, ids []string, _ map[string]string) ([]sandbox.ShellJobSnapshot, map[string]error) {
+		from := peer.cursorsFor(call, ref, ids)[id]
+		snap := ownedRunningShellSnapshot(id, ref.SessionID, "sbx1")
+		snap.Status.State = interfaces.WorkStateSucceeded
+		snap.Stdout = sandbox.ShellJobStream{Text: "output"[from.Stdout:], FromBytes: from.Stdout, TotalBytes: 6}
+		snap.Stderr = sandbox.ShellJobStream{Text: "warning"[from.Stderr:], FromBytes: from.Stderr, TotalBytes: 7}
+		return []sandbox.ShellJobSnapshot{snap}, nil
+	}
+	poll := func() interfaces.WorkResult {
+		results, err := peer.Status(ctx, ref, []string{id}, interfaces.StatusOptions{Detailed: true, RunID: run})
+		require.NoError(t, err)
+		require.Len(t, results, 1)
+		return results[0]
+	}
+	pending := poll()
+	require.Equal(t, interfaces.WorkStateRunning, pending.State)
+	require.False(t, pending.Terminal)
+	_, found, err := index.GetCursor(ctx, ref, run, id)
+	require.NoError(t, err)
+	require.False(t, found)
+	owner.settleCapturedOutcomes(ctx)
+	result := poll()
+	require.True(t, result.Terminal)
+	require.Equal(t, interfaces.WorkStateSucceeded, result.State)
+	payload := result.Payload.(ShellJobPayload)
+	require.Equal(t, "output", payload.Stdout)
+	require.Equal(t, "warning", payload.Stderr)
+	cursor, found, err := index.GetCursor(ctx, ref, run, id)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, sandbox.ShellJobOffsets{Stdout: 6, Stderr: 7}, cursor)
+}
+
+func TestShellJobWorkspaceCompletedDuringSubmit(t *testing.T) {
+	for _, mode := range []string{"post-register", "inline", "lost-epilogue"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, _, mgr, w := webToolsFixture(t)
+			svc, reader, index, bg := newRemoteServiceFixture(t)
+			w.activity = bg.Registry
+			ref := w.sessionRef()
+			const id = "sj_0123"
+			svc.newJobID = func() (string, error) { return id, nil }
+			snap := ownedRunningShellSnapshot(id, webSID, "sbx1")
+			snap.Status.State = interfaces.WorkStateSucceeded
+			reader.snapshots[id] = snap
+			svc.remoteExec = func(_ context.Context, _ string, script string, _ sandbox.ShellExecOptions) (*sandbox.ExecuteResult, error) {
+				marker := shellJobMarkerInScript.FindString(script)
+				require.NotEmpty(t, marker)
+				mgr.files["/workspace/result"] = "ready"
+				switch mode {
+				case "inline":
+					return &sandbox.ExecuteResult{Stdout: marker + "\n" + `{"state":"succeeded","exit_code":0}` + "\n30 0\n"}, nil
+				case "lost-epilogue":
+					return &sandbox.ExecuteResult{}, nil
+				default:
+					return &sandbox.ExecuteResult{Stdout: marker + "\n" + `{"state":"running"}` + "\n0 0\n"}, nil
+				}
+			}
+			submit := webJobSubmitter{svc, w}
+			sub, err := submit.SubmitShellJob(ctx, ref, tools.ShellJobSubmitRequest{Command: "true", RunID: "run"})
+			require.NoError(t, err)
+			require.Equal(t, mode == "post-register", sub.Background)
+			require.True(t, sub.Result.Terminal)
+			require.Equal(t, interfaces.WorkStateSucceeded, sub.Result.State)
+			_, err = w.ExecShellCommand(ctx, webSID, "true", "", time.Minute, nil)
+			require.NoError(t, err)
+			entries, err := index.Entries(ctx)
+			require.NoError(t, err)
+			require.Empty(t, entries)
+			require.NoError(t, svc.SweepOnce(ctx))
+			notices, err := bg.Inbox.Pending(ctx, ref)
+			require.NoError(t, err)
+			if sub.Background {
+				require.Len(t, notices, 1)
+				require.Equal(t, id, notices[0].ID)
+			} else {
+				require.Empty(t, notices)
+			}
+		})
+	}
+}
+
+func TestShellJobWorkspaceExpectedBinding(t *testing.T) {
+	for _, mode := range []string{"missing", "replaced", "lookup-error", "same"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, _, m, w := webToolsFixture(t)
+			w.mgr = &pinnedWebShell{webTestManager: m, binding: "hydrated"}
+			svc, reader, _, bg := newRemoteServiceFixture(t)
+			w.activity = bg.Registry
+			ref := w.sessionRef()
+			const id = "sj_0123"
+			svc.newJobID = func() (string, error) { return id, nil }
+			snap := ownedRunningShellSnapshot(id, webSID, "hydrated")
+			snap.Status.State = interfaces.WorkStateSucceeded
+			reader.snapshots[id] = snap
+			svc.boundSandbox = func(context.Context, string) (string, bool) {
+				switch mode {
+				case "missing":
+					return "", false
+				case "replaced":
+					return "other", true
+				}
+				return "hydrated", true
+			}
+			if mode == "lookup-error" {
+				svc.pinned = NewPinnedSessionSandbox(stubPinReader{err: context.DeadlineExceeded}, nil, nil, nil)
+			}
+			var execs []string
+			svc.remoteExec = func(_ context.Context, _ string, _ string, opts sandbox.ShellExecOptions) (*sandbox.ExecuteResult, error) {
+				execs = append(execs, opts.ExpectedSandboxID)
+				return &sandbox.ExecuteResult{}, nil
+			}
+			submit := webJobSubmitter{svc, w}
+			_, err := submit.SubmitShellJob(ctx, ref, tools.ShellJobSubmitRequest{Command: "true", RunID: "run"})
+			switch mode {
+			case "same":
+				require.NoError(t, err)
+				require.Equal(t, []string{"hydrated"}, execs)
+				return
+			case "lookup-error":
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+			default:
+				require.ErrorIs(t, err, sandbox.ErrBoundSandboxChanged)
+			}
+			require.Empty(t, execs)
+		})
+	}
+}
+
+func TestShellJobRenewRunningWorkspaceMarker(t *testing.T) {
+	ctx := t.Context()
+	mr := miniredisRunT(t)
+	client := redisNewClient(mr)
+	t.Cleanup(func() { _ = client.Close() })
+	index := NewShellJobIndex(client, "weknora")
+	bg := NewBackgroundWork(background.NewMemoryActivityRegistry(nil), background.NewMemoryNoticeInbox(nil))
+	svc := newRemoteServiceFixtureWithKeeper(t, bg, index, nil)
+	ref := interfaces.SessionRef{TenantID: 7, SessionID: "session"}
+	const id = "sj_0123"
+	const key = "workspace:" + id
+	require.NoError(t, index.RecordOutcome(ctx, ref, key, "pending"))
+	require.NoError(t, bg.Registry.Add(ctx, ref, interfaces.BackgroundActivity{ID: id, Kind: "shell"}, time.Minute, 0))
+	snap := ownedRunningShellSnapshot(id, ref.SessionID, "sbx1")
+	for range 3 {
+		mr.FastForward(interfaces.NoticeRetention - 3*time.Minute)
+		svc.renewRunning(ctx, ref, id, snap)
+		mr.FastForward(4 * time.Minute)
+		outcome, found, err := index.Outcome(ctx, ref, key)
+		require.NoError(t, err)
+		require.True(t, found)
+		require.Equal(t, "pending", outcome)
+		svc.renewRunning(ctx, ref, id, snap)
+	}
+	for _, state := range []string{"saved", "failed"} {
+		require.NoError(t, index.RecordOutcome(ctx, ref, key, state))
+		svc.renewRunning(ctx, ref, id, snap)
+		got, _, err := index.Outcome(ctx, ref, key)
+		require.NoError(t, err)
+		require.Equal(t, state, got)
+	}
+}
+
+type cancelJobEvents struct{ results []interfaces.WorkResult }
+
+func (e *cancelJobEvents) EmitWorkFinished(_ context.Context, _ interfaces.SessionRef, _ string, result interfaces.WorkResult) error {
+	e.results = append(e.results, result)
+	return nil
+}
+
+func TestShellJobCancelWorkspacePublication(t *testing.T) {
+	for _, mode := range []string{"pending", "conflict", "saved", "finished-during-cancel", "unreadable", "foreign"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, _, mgr, w := webToolsFixture(t)
+			svc, reader, index, bg := newRemoteServiceFixture(t)
+			w.activity = bg.Registry
+			ref := w.sessionRef()
+			const id = "sj_0123"
+			const file = "/workspace/result.txt"
+			svc.newJobID = func() (string, error) { return id, nil }
+			snap := ownedRunningShellSnapshot(id, ref.SessionID, "sbx1")
+			snap.Meta.OutputSeen = true
+			snap.Meta.OutputDir = "/workspace/output"
+			events := &cancelJobEvents{}
+			svc.lifecycle.Events = events
+			svc.listFiles = func(context.Context, string, string) ([]sandbox.RemoteDirEntry, error) {
+				return []sandbox.RemoteDirEntry{{Name: "report.txt", Path: "/workspace/output/report.txt", Type: sandbox.RemoteEntryFile, Size: 6}}, nil
+			}
+			reader.snapshots[id] = snap
+			submit := webJobSubmitter{svc, w}
+			sub, err := submit.SubmitShellJob(ctx, ref, tools.ShellJobSubmitRequest{Command: "true", RunID: "run"})
+			require.NoError(t, err)
+			require.True(t, sub.Background)
+			defer svc.dropWorkspaceSession(ctx, ref)
+			mgr.files[file] = "written"
+			if mode == "conflict" {
+				require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("newer")))
+			}
+			snap.Status.State = interfaces.WorkStateSucceeded
+			snap.Stdout.Text = "final output"
+			snap.Stderr.Text = "final diagnostics"
+			if mode == "finished-during-cancel" || mode == "unreadable" || mode == "foreign" {
+				svc.remoteExec = func(context.Context, string, string, sandbox.ShellExecOptions) (*sandbox.ExecuteResult, error) {
+					reader.snapshots[id] = snap
+					if mode == "unreadable" {
+						reader.errs = map[string]error{id: context.DeadlineExceeded}
+					}
+					if mode == "foreign" {
+						other := snap
+						other.Meta.SessionID = "other"
+						reader.snapshots[id] = other
+					}
+					return &sandbox.ExecuteResult{Stdout: `{"state":"succeeded"}`}, nil
+				}
+			} else {
+				reader.snapshots[id] = snap
+			}
+			caller := svc
+			if mode == "pending" {
+				caller = newRemoteServiceFixtureWithKeeper(t, bg, index, svc.keeper)
+				caller.remoteRead = reader.batchRead
+				caller.boundSandbox = svc.boundSandbox
+			}
+			results, err := caller.Cancel(ctx, ref, []string{id})
+			if mode == "unreadable" || mode == "foreign" {
+				require.Error(t, err)
+				require.Empty(t, results)
+				require.Empty(t, events.results)
+				entries, e := index.Entries(ctx)
+				require.NoError(t, e)
+				require.Len(t, entries, 1)
+				notices, e := bg.Inbox.Pending(ctx, ref)
+				require.NoError(t, e)
+				require.Empty(t, notices)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, results, 1)
+			result := results[0]
+			if mode == "pending" {
+				require.False(t, result.Terminal)
+				require.Equal(t, interfaces.WorkStateRunning, result.State)
+				notices, err := bg.Inbox.Pending(ctx, ref)
+				require.NoError(t, err)
+				require.Empty(t, notices)
+				return
+			}
+			require.True(t, result.Terminal)
+			require.IsType(t, ShellJobPayload{}, result.Payload)
+			payload := result.Payload.(ShellJobPayload)
+			require.Equal(t, "final output", payload.Stdout)
+			require.Contains(t, payload.Stderr, "final diagnostics")
+			require.Equal(t, []string{"sandbox:report.txt"}, result.OutputFiles)
+			require.Equal(t, result.OutputFiles, payload.OutputFiles)
+			require.Equal(t, []interfaces.WorkResult{result}, events.results)
+			if mode == "conflict" {
+				require.Equal(t, interfaces.WorkStateFailed, result.State)
+				require.Contains(t, result.Payload.(ShellJobPayload).Stderr, workspaceSyncFailure)
+			} else {
+				require.Equal(t, interfaces.WorkStateSucceeded, result.State)
+				_, err = w.ExecShellCommand(ctx, webSID, "true", "", time.Minute, nil)
+				require.NoError(t, err)
+			}
+			body, err := w.ReadSessionFile(ctx, webSID, file)
+			require.NoError(t, err)
+			if mode == "conflict" {
+				require.Equal(t, "newer", string(body))
+			} else {
+				require.Equal(t, "written", string(body))
+			}
+			entries, err := index.Entries(ctx)
+			require.NoError(t, err)
+			require.Empty(t, entries)
+			require.NoError(t, svc.SweepOnce(ctx))
+			notices, err := bg.Inbox.Pending(ctx, ref)
+			require.NoError(t, err)
+			require.Len(t, notices, 1)
+			require.Contains(t, notices[0].Text, result.State)
+			require.Contains(t, notices[0].Text, "sandbox:report.txt")
+			require.Contains(t, notices[0].Text, "final output")
+			require.Contains(t, notices[0].Text, "final diagnostics")
+			if mode == "conflict" {
+				require.Contains(t, notices[0].Text, workspaceSyncFailure)
+			}
+		})
+	}
+}
+
+func TestShellJobTerminalSandboxKeepsBackgroundLogs(t *testing.T) {
+	ctx, s, m, w := webToolsFixture(t)
+	svc, reader, _, bg := newRemoteServiceFixture(t)
+	w.activity = bg.Registry
+	terminal := NewSandboxTerminalService(s.sandboxPinner, m, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil, bg.Registry)
+	term, err := terminal.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{})
+	require.NoError(t, err)
+	owned := func() bool {
+		l := lockWebSession(webSID)
+		defer l.release(webSID)
+		return l.owned
+	}
+	require.True(t, owned())
+	const id = "sj_0123"
+	ref := w.sessionRef()
+	svc.newJobID = func() (string, error) { return id, nil }
+	snap := ownedRunningShellSnapshot(id, webSID, "sbx1")
+	reader.snapshots[id] = snap
+	svc.remoteRead = func(ctx context.Context, ref interfaces.SessionRef, ids []string, bindings map[string]string) ([]sandbox.ShellJobSnapshot, map[string]error) {
+		if !m.running {
+			return nil, map[string]error{id: sandbox.ErrNoLiveSessionSandbox}
+		}
+		return reader.batchRead(ctx, ref, ids, bindings)
+	}
+	submit := webJobSubmitter{svc, w}
+	sub, err := submit.SubmitShellJob(ctx, ref, tools.ShellJobSubmitRequest{Command: "true", RunID: "first"})
+	require.NoError(t, err)
+	require.True(t, sub.Background)
+	defer svc.dropWorkspaceSession(ctx, ref)
+	require.NoError(t, term.Session.Close())
+	require.Equal(t, ErrTerminalSaveDeferred, term.OnClose(ctx))
+	m.files["/workspace/result.txt"] = "ready"
+	snap.Status.State = interfaces.WorkStateSucceeded
+	snap.Stdout.Text = "complete"
+	snap.Stderr.Text = "diagnostic"
+	reader.snapshots[id] = snap
+	_, err = svc.Status(ctx, ref, []string{id}, interfaces.StatusOptions{Detailed: true, RunID: "first"})
+	require.NoError(t, err)
+	require.False(t, owned())
+	require.Zero(t, m.stops)
+	got, err := svc.Status(ctx, ref, []string{id}, interfaces.StatusOptions{Detailed: true, RunID: "next"})
+	require.NoError(t, err)
+	require.True(t, got[0].Terminal)
+	payload := got[0].Payload.(ShellJobPayload)
+	require.Equal(t, "complete", payload.Stdout)
+	require.Equal(t, "diagnostic", payload.Stderr)
+	data, err := w.ReadSessionFile(ctx, webSID, "/workspace/result.txt")
+	require.NoError(t, err)
+	require.Equal(t, "ready", string(data))
 }

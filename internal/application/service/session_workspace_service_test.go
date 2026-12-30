@@ -2735,3 +2735,51 @@ func TestSessionWorkspacePrunedVersionNumber(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "two", string(data))
 }
+
+func TestSessionWorkspaceRestoreRevision(t *testing.T) {
+	ctx, _, _, w := webToolsFixture(t)
+	ws, sc := w.ws, w.ws.scope
+	write := func(body string) SessionWorkspaceWriteResult {
+		v, err := ws.WriteFile(ctx, sc, SessionWorkspaceWriteRequest{RelPath: "a.md", Data: []byte(body)})
+		require.NoError(t, err)
+		return v
+	}
+	one := write("one")
+	two := write("two")
+	old, err := ws.RestoreRevision(ctx, sc, one.RevisionID)
+	require.NoError(t, err)
+	require.NotEqual(t, one.RevisionID, old.RevisionID)
+	require.Equal(t, two.RevisionID, old.ExpectedRevision)
+	require.Equal(t, one.SHA256, old.Files[0].SHA256)
+	empty, err := ws.RestoreRevision(ctx, sc, "")
+	require.NoError(t, err)
+	require.Empty(t, empty.Files)
+	require.True(t, empty.EmptyReset)
+	again, err := ws.RestoreRevision(ctx, sc, "")
+	require.NoError(t, err)
+	require.Equal(t, empty.RevisionID, again.RevisionID)
+	write("three")
+	history, err := ws.ListVersions(ctx, sc, "a.md")
+	require.NoError(t, err)
+	require.Len(t, history, 4)
+	for i, v := range []string{"one", "two", "one", "three"} {
+		require.Equal(t, digestOf(v), history[i].SHA256)
+	}
+}
+
+func TestSessionWorkspaceVerifyRestoreReadOnly(t *testing.T) {
+	ctx, _, _, w := webToolsFixture(t)
+	ws, scope := w.ws, w.ws.scope
+	v, err := ws.WriteFile(ctx, scope, SessionWorkspaceWriteRequest{RelPath: "a.md", Data: []byte("v1")})
+	require.NoError(t, err)
+	head, err := ws.WriteFile(ctx, scope, SessionWorkspaceWriteRequest{RelPath: "a.md", Data: []byte("v2")})
+	require.NoError(t, err)
+	for _, target := range []string{v.RevisionID, ""} {
+		require.NoError(t, ws.VerifyRestore(ctx, scope, target))
+		require.Error(t, ws.VerifyRestore(types.WithAccessLevel(ctx, types.AssistantAccessReadOnly), scope, target))
+		current, err := ws.manifest(ctx, scope, "")
+		require.NoError(t, err)
+		require.Equal(t, head.RevisionID, current.RevisionID)
+		require.Equal(t, head.Sequence, current.Sequence)
+	}
+}

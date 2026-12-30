@@ -50,28 +50,32 @@ func NewPinnedSessionSandbox(
 }
 
 func (a *PinnedSessionSandbox) manager(ctx context.Context, sessionID string) sandbox.Manager {
-	if a == nil || strings.TrimSpace(sessionID) == "" {
-		return nil
+	mgr, _ := a.managerChecked(ctx, sessionID)
+	return mgr
+}
+
+func (a *PinnedSessionSandbox) managerChecked(ctx context.Context, sessionID string) (sandbox.Manager, error) {
+	if a == nil || a.pinner == nil || strings.TrimSpace(sessionID) == "" || types.IsIMSandboxTurn(ctx) {
+		return nil, nil
 	}
-	if a.pinner == nil || !canUseWebSandbox(ctx, a.pinner, sessionID) {
-		return nil
+	if policy, ok := a.pinner.(interface {
+		webSandboxAllowed(context.Context, string) (bool, error)
+	}); ok {
+		allowed, err := policy.webSandboxAllowed(ctx, sessionID)
+		if err != nil || !allowed {
+			return nil, err
+		}
 	}
 	pin, err := a.pinner.Read(ctx, sessionID)
 	if err != nil || pin.IsZero() {
-		return nil
+		return nil, err
 	}
 	// The workspace comes from the pin, not the request. Fork runs from a plain
 	// POST as the session owner, while a shared agent's sandbox lives on the
 	// lending workspace's config — reading it as the session owner found
 	// nothing and silently degraded the fork to SNAPSHOT_UNSUPPORTED.
 	sessionTenantID, _ := types.TenantIDFromContext(ctx)
-	mgr, err := resolveTenantSandboxForConfig(
-		ctx, a.resolver, a.fallback, pin.TenantOr(sessionTenantID), pin.ConfigID, nil,
-	)
-	if err != nil {
-		return nil
-	}
-	return mgr
+	return resolveTenantSandboxForConfig(ctx, a.resolver, a.fallback, pin.TenantOr(sessionTenantID), pin.ConfigID, nil)
 }
 
 // BackendIsDocker reports whether the session's pinned manager is the Docker
@@ -89,14 +93,29 @@ func (a *PinnedSessionSandbox) BackendIsDocker(ctx context.Context, sessionID st
 // provisioning one. A session with no pin or no live binding reports
 // ok=false.
 func (a *PinnedSessionSandbox) BoundSandboxID(ctx context.Context, sessionID string) (string, bool) {
-	mgr := a.manager(ctx, sessionID)
-	type lookup interface {
-		BoundSandboxID(context.Context, string) (string, bool)
+	id, ok, _ := a.BoundSandboxIDChecked(ctx, sessionID)
+	return id, ok
+}
+
+type checkedBoundSandbox interface {
+	BoundSandboxIDChecked(context.Context, string) (string, bool, error)
+}
+
+// BoundSandboxIDChecked preserves resolution errors for callers that
+// cannot safely continue without knowing whether a live tree exists.
+func (a *PinnedSessionSandbox) BoundSandboxIDChecked(ctx context.Context, sessionID string) (string, bool, error) {
+	mgr, err := a.managerChecked(ctx, sessionID)
+	if err != nil {
+		return "", false, err
 	}
-	if l, ok := mgr.(lookup); ok {
-		return l.BoundSandboxID(ctx, sessionID)
+	if checked, ok := mgr.(checkedBoundSandbox); ok {
+		return checked.BoundSandboxIDChecked(ctx, sessionID)
 	}
-	return "", false
+	if lookup, ok := mgr.(webBinding); ok {
+		id, found := lookup.BoundSandboxID(ctx, sessionID)
+		return id, found, nil
+	}
+	return "", false, nil
 }
 
 // ExecShellCommand runs a command on the session's pinned sandbox manager.
@@ -273,13 +292,15 @@ func (a *PinnedSessionSandbox) DeleteForkSnapshot(
 	return errors.New("sandbox: fork snapshot delete is not supported")
 }
 
-// SessionWorkspaceLayout forwards the pinned manager's layout. manager does
-// not return the lookup error (it degrades to nil), so a missing pin keeps
-// the /workspace contract instead of failing the checkpoint closed.
+// SessionWorkspaceLayout uses the standard remote layout for an unpinned
+// session and propagates lookup failures so rewind can abort safely.
 func (a *PinnedSessionSandbox) SessionWorkspaceLayout(
 	ctx context.Context, sessionID string,
 ) (sandbox.WorkspaceLayout, error) {
-	mgr := a.manager(ctx, sessionID)
+	mgr, err := a.managerChecked(ctx, sessionID)
+	if err != nil {
+		return sandbox.WorkspaceLayout{}, err
+	}
 	if provider, ok := mgr.(sandbox.SessionWorkspaceLayoutProvider); ok && provider != nil {
 		return provider.SessionWorkspaceLayout(ctx, sessionID)
 	}

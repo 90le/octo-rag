@@ -178,15 +178,18 @@ func authorizedMemberSkills(lead *types.CustomAgent, name, id string) []string {
 }
 
 func (s *AgentCollaboration) checkDelegatingAgent(ctx context.Context, saved *delegatedConfig) error {
-	if saved.Limits == nil || saved.Limits.ParentAgentID == "" {
+	if saved.delegatingParentAgentID() == "" {
 		return nil
 	}
-	id := saved.Limits.ParentAgentID
+	id := saved.delegatingParentAgentID()
 	live, err := s.agents.GetAgentByID(ctx, id)
 	if err != nil || live == nil || live.ID != id || live.TenantID != saved.Agent.TenantID || !live.IsAgentMode() ||
 		!live.Config.EntryEnabled() || !live.Config.TeamLeadEnabled() ||
 		(live.Config.Collaboration != nil && live.Config.Collaboration.Mode == types.CollaborationModeOff) {
 		return errors.New("delegating agent permission changed")
+	}
+	if saved.Limits == nil {
+		return nil
 	}
 	approved := authorizedMemberSkills(live, saved.Limits.MemberName, saved.Agent.ID)
 	for name := range saved.Limits.SkillRefs {

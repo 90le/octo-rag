@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"path"
@@ -14,6 +15,17 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 	secutils "github.com/Tencent/WeKnora/internal/utils"
 )
+
+// Staging and registration resolve separate tool instances. Share only
+// this turn's deferred empty inventory, never a process-wide deletion flag.
+type (
+	sessionInputPruneKey struct{}
+	sessionInputPrune    struct{ sid string }
+)
+
+func withSessionInputPrune(ctx context.Context) context.Context {
+	return context.WithValue(ctx, sessionInputPruneKey{}, &sessionInputPrune{})
+}
 
 type stagedSessionAttachment struct {
 	Name     string
@@ -90,11 +102,16 @@ func (s *agentService) sessionSandboxInputStore(
 	if s == nil {
 		return nil, nil
 	}
-	mgr, _, err := s.registrationSandbox(ctx, sessionID, &types.AgentConfig{SandboxConfigID: agentSandboxConfigID})
+	mgr, err := s.sessionInputManager(ctx, sessionID, &types.AgentConfig{SandboxConfigID: agentSandboxConfigID})
+	return sessionSandboxFileStore(mgr), err
+}
+
+func (s *agentService) sessionInputManager(ctx context.Context, sid string, cfg *types.AgentConfig) (sandbox.Manager, error) {
+	mgr, _, err := s.registrationSandbox(ctx, sid, cfg)
 	if err != nil {
-		return nil, fmt.Errorf("resolve sandbox config for session %s: %w", sessionID, err)
+		return nil, fmt.Errorf("resolve sandbox config for session %s: %w", sid, err)
 	}
-	return sessionSandboxFileStore(mgr), nil
+	return mgr, nil
 }
 
 // stageSessionAttachments reconciles the layout's InputDir with the durable
@@ -116,10 +133,12 @@ func (s *agentService) stageSessionAttachments(
 	if strings.TrimSpace(layout.InputDir) == "" {
 		return nil, nil
 	}
-	store, err := s.sessionSandboxInputStore(ctx, sessionID, agentSandboxConfigID)
+	cfg := &types.AgentConfig{SandboxConfigID: agentSandboxConfigID}
+	mgr, err := s.sessionInputManager(ctx, sessionID, cfg)
 	if err != nil {
 		return nil, err
 	}
+	store := sessionSandboxFileStore(mgr)
 	if store == nil {
 		return nil, nil
 	}
@@ -132,13 +151,34 @@ func (s *agentService) stageSessionAttachments(
 		return nil, err
 	}
 	attachments = deduplicateSessionAttachments(resolved)
-	existingEntries, err := store.ListSessionFiles(ctx, sessionID, layout.InputDir)
-	if err != nil {
-		return nil, fmt.Errorf("list staged session inputs: %w", err)
+	// Listing the input directory may itself resume a paused container.
+	// Resolve the final destination before taking the reuse snapshot.
+	if w := s.webTools(ctx, sessionID, cfg, mgr); w != nil {
+		if w.inputPrune != nil {
+			w.inputPrune.sid = ""
+		}
+		if len(attachments) > 0 {
+			if err := w.ensureCleanScopeBeforeStage(ctx); err != nil {
+				return nil, err
+			}
+		} else {
+			// A read-only turn must not wake a paused sandbox or claim
+			// an untagged tree. Defer until execution verifies the scope.
+			err := w.requireRunning(ctx)
+			if err != nil && !errors.Is(err, sandbox.ErrNoLiveSessionSandbox) && !errors.Is(err, sandbox.ErrSandboxPaused) {
+				return nil, err
+			}
+			if err != nil || w.ws == nil || w.verifyScope(ctx) != nil {
+				if w.inputPrune != nil {
+					w.inputPrune.sid = sessionID
+				}
+				return nil, nil
+			}
+		}
 	}
-	existing := make(map[string]sandbox.RemoteDirEntry, len(existingEntries))
-	for _, entry := range existingEntries {
-		existing[path.Clean(entry.Path)] = entry
+	existing, err := listSessionInputs(ctx, store, sessionID, layout.InputDir)
+	if err != nil {
+		return nil, err
 	}
 
 	desired := make(map[string]struct{}, len(attachments))
@@ -224,14 +264,38 @@ func (s *agentService) stageSessionAttachments(
 		})
 	}
 
+	if err := pruneSessionInputs(ctx, store, sessionID, layout.InputDir, existing, desired, assets); err != nil {
+		return nil, err
+	}
+	// Preserve inventory() chronological order so slot 1 matches attachment://1.
+	return staged, nil
+}
+
+func listSessionInputs(ctx context.Context, store sandbox.SessionFileStore, sessionID, inputDir string) (map[string]sandbox.RemoteDirEntry, error) {
+	entries, err := store.ListSessionFiles(ctx, sessionID, inputDir)
+	if err != nil {
+		return nil, fmt.Errorf("list staged session inputs: %w", err)
+	}
+	existing := make(map[string]sandbox.RemoteDirEntry, len(entries))
+	for _, entry := range entries {
+		existing[path.Clean(entry.Path)] = entry
+	}
+	return existing, nil
+}
+
+func pruneSessionInputs(ctx context.Context, store sandbox.SessionFileStore, sessionID, inputDir string, existing map[string]sandbox.RemoteDirEntry, desired map[string]struct{}, assets []string) error {
 	// Remove inputs whose durable message attachment no longer exists.
 	//
 	// This delete pass is only safe because InputDir is a session-private
 	// application-data directory, never the user's project tree. If InputDir
 	// were ever pointed at the workspace, this loop would delete the user's
 	// files.
-	kbStagedRoot := path.Join(path.Clean(layout.InputDir), kbSandboxInputSubdir)
+	root := path.Clean(inputDir)
+	kbStagedRoot := path.Join(root, kbSandboxInputSubdir)
 	for filePath := range existing {
+		if !strings.HasPrefix(filePath, root+"/") {
+			continue
+		}
 		if filePath == kbStagedRoot || strings.HasPrefix(filePath, kbStagedRoot+"/") {
 			continue
 		}
@@ -249,13 +313,33 @@ func (s *agentService) stageSessionAttachments(
 				continue
 			}
 			if err := store.RemoveSessionInputPath(ctx, sessionID, filePath); err != nil {
-				return nil, fmt.Errorf("remove stale session input %s: %w", filePath, err)
+				return fmt.Errorf("remove stale session input %s: %w", filePath, err)
 			}
 		}
 	}
 
-	// Preserve inventory() chronological order so slot 1 matches attachment://1.
-	return staged, nil
+	return nil
+}
+
+// Called under the session lock after join validates scope and binding.
+// Clear the request only after successful pruning so a retry cannot run
+// with stale files and later commands keep their newly staged inputs.
+func (w *webWorkspaceTools) pruneDeferredInputs(ctx context.Context) error {
+	if w.inputPrune == nil || w.inputPrune.sid != w.sid {
+		return nil
+	}
+	if w.layout.InputDir != w.layout.Root+"/input" {
+		return ErrWorkspaceConflict
+	}
+	existing, err := listSessionInputs(ctx, w.SessionFileStore, w.sid, w.layout.InputDir)
+	if err != nil {
+		return err
+	}
+	if err := pruneSessionInputs(ctx, w.SessionFileStore, w.sid, w.layout.InputDir, existing, nil, nil); err != nil {
+		return err
+	}
+	w.inputPrune.sid = ""
+	return nil
 }
 
 // sandboxStagingRetryDelay separates the two attempts a transient sandbox

@@ -9,8 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/background"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
@@ -879,6 +881,187 @@ func TestStageSessionAttachmentsRebindRestoresSidecarsAndLaterInputs(t *testing.
 			for i, attachment := range attachments {
 				assert.Equal(t, fileService.files[attachment.URL], store.files[paths[i]], attachment.FileName)
 			}
+		})
+	}
+}
+
+type stagingWebManager struct{ *stoppedAgentManager }
+
+func (m *stagingWebManager) SessionFileStore() sandbox.SessionFileStore { return m }
+func (m *stagingWebManager) WriteSessionInputFile(_ context.Context, _, file string, data []byte) error {
+	m.running = true
+	m.probeErr = nil
+	m.files[file] = string(data)
+	return nil
+}
+
+func (m *stagingWebManager) ListSessionFiles(ctx context.Context, sid, dir string) ([]sandbox.RemoteDirEntry, error) {
+	if dir == "/workspace/input" {
+		if m.probeErr != nil {
+			m.wakes++
+			m.probeErr = nil
+			m.running = true
+		}
+		var entries []sandbox.RemoteDirEntry
+		for name, data := range m.files {
+			if strings.HasPrefix(name, dir+"/") {
+				entries = append(entries, sandbox.RemoteDirEntry{Path: name, Type: sandbox.RemoteEntryFile, Size: int64(len(data))})
+			}
+		}
+		return entries, nil
+	}
+	return m.webTestManager.ListSessionFiles(ctx, sid, dir)
+}
+
+func TestStageSessionAttachmentsStoppedAgentSwitch(t *testing.T) {
+	ctx, s, m, first := webToolsFixture(t)
+	require.NoError(t, s.db.AutoMigrate(&types.TemporaryDocument{}))
+	manager := &stagingWebManager{&stoppedAgentManager{webTestManager: m}}
+	resolver := terminalPrepResolver{manager}
+	s.sandboxResolver = resolver
+	svc := &sessionService{agentService: s, sandboxResolver: resolver, sandboxPinner: s.sandboxPinner, busyGate: NewSessionBusyGate()}
+	other := &types.CustomAgent{ID: "other", TenantID: 7, Name: "other", Config: types.CustomAgentConfig{AgentMode: "smart-reasoning", SandboxConfigID: "cfg"}}
+	require.NoError(t, s.db.Create(other).Error)
+	ref, err := s.fileService.SaveBytes(ctx, []byte("PDF"), 7, "report.pdf", true)
+	require.NoError(t, err)
+	require.NoError(t, s.db.Create(&types.TemporaryDocument{ID: "doc", TenantID: 7, SessionID: webSID, ResourceRef: ref, FileType: ".pdf", FileName: "report.pdf", Status: types.TemporaryDocumentStatusReady, Content: "parsed", ExpiresAt: time.Now().Add(time.Hour)}).Error)
+	m.probeErr = sandbox.ErrSandboxStopped
+	m.files["/workspace/"+webScopeFile] = workspaceScopeDigest(first.ws.scope)
+	m.files["/workspace/a.md"] = "first"
+	req := &types.QARequest{Session: &types.Session{ID: webSID, TenantID: 7, UserID: "operator", OwnerAuthSource: types.AuthSourceWeb}, CustomAgent: other}
+	turn, release, err := svc.HoldWebAgentTurn(ctx, req)
+	require.NoError(t, err)
+	defer release()
+	setup := s.prepareAgentSandbox(turn, webSID, &types.AgentConfig{SandboxConfigID: "cfg"})
+	require.NoError(t, setup.err)
+	call := withAgentSetupSandbox(turn, setup)
+	w := s.webWorkspaceDeps().tools(call, webSID, manager)
+	require.NoError(t, w.WriteSessionWorkspaceFile(call, webSID, "/workspace/b.md", []byte("second")))
+	_, err = s.stageSessionAttachments(call, webSID, "cfg", 7, nil, setup.layout)
+	require.NoError(t, err)
+	require.Zero(t, manager.wakes+m.stops+m.starts)
+	staged, err := s.stageSessionAttachments(call, webSID, "cfg", 7, types.MessageAttachments{{ID: "doc", URL: ref, FileName: "report.pdf", FileType: ".pdf", FileSize: 3}}, setup.layout)
+	require.NoError(t, err)
+	require.Len(t, staged, 1)
+	require.Equal(t, 1, m.stops)
+	require.Equal(t, 1, manager.holds)
+	inspected := false
+	m.duringExec = func() {
+		inspected = true
+		require.NotContains(t, m.files, "/workspace/a.md")
+		require.Equal(t, "second", m.files["/workspace/b.md"])
+		require.Equal(t, "PDF", m.files[staged[0].Path])
+		require.Equal(t, "parsed", m.files[staged[0].ParsedPath])
+	}
+	_, err = w.ExecShellCommand(call, webSID, "inspect", "", time.Minute, nil)
+	require.NoError(t, err)
+	require.True(t, inspected)
+	require.Equal(t, 1, m.stops)
+}
+
+func TestStageSessionAttachmentsPeerActivity(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind string
+		allow      bool
+	}{
+		{"terminal", interfaces.ActivityKindSandboxTerminal, true},
+		{"shell", "shell", true},
+		{"foreign", interfaces.ActivityKindSandboxTerminal, false},
+		{"recovery", interfaces.ActivityKindSandboxTerminalRecovery, false},
+		{"sync", interfaces.ActivityKindSandboxWorkspaceSync, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, s, m, first := webToolsFixture(t)
+			manager := &stagingWebManager{&stoppedAgentManager{webTestManager: m}}
+			s.sandboxResolver = terminalPrepResolver{manager}
+			s.workspaceActivity = background.NewMemoryActivityRegistry(nil)
+			m.running = true
+			m.files["/workspace/"+webScopeFile] = workspaceScopeDigest(first.ws.scope)
+			m.files["/workspace/a.md"] = "peer edits"
+			if tc.name == "foreign" {
+				other := &types.CustomAgent{ID: "other", TenantID: 7, Name: "other", Config: types.CustomAgentConfig{AgentMode: "smart-reasoning", SandboxConfigID: "cfg"}}
+				require.NoError(t, s.db.Create(other).Error)
+				ctx = withWebWorkspaceTurn(ctx, webTurnIdentity{SessionID: webSID, AgentID: other.ID, Pin: SandboxPin{ConfigID: "cfg", TenantID: 7}})
+			}
+			require.NoError(t, s.workspaceActivity.Add(ctx, first.sessionRef(), interfaces.BackgroundActivity{Kind: tc.kind, ID: "peer", StartedAt: time.Now()}, time.Minute, 0))
+			if tc.name == "sync" || tc.name == "recovery" {
+				require.NoError(t, s.workspaceActivity.Add(ctx, first.sessionRef(), interfaces.BackgroundActivity{Kind: interfaces.ActivityKindSandboxTerminal, ID: "other", StartedAt: time.Now()}, time.Minute, 0))
+			}
+			ref, err := s.fileService.SaveBytes(ctx, []byte("PDF"), 7, "report.pdf", true)
+			require.NoError(t, err)
+			staged, err := s.stageSessionAttachments(ctx, webSID, "cfg", 7, types.MessageAttachments{{URL: ref, FileName: "report.pdf", FileType: ".pdf", FileSize: 3}}, sandbox.RemoteWorkspaceLayout())
+			if tc.allow {
+				require.NoError(t, err)
+				require.Len(t, staged, 1)
+				require.Equal(t, "PDF", m.files[staged[0].Path])
+			} else {
+				require.ErrorIs(t, err, ErrWorkspaceConflict)
+				require.Len(t, m.files, 2)
+			}
+			require.Zero(t, m.starts+m.stops+m.markers)
+			require.Equal(t, "peer edits", m.files["/workspace/a.md"])
+		})
+	}
+}
+
+func (m *stagingWebManager) RemoveSessionInputPath(_ context.Context, _, file string) error {
+	delete(m.files, file)
+	return nil
+}
+
+func TestStageSessionAttachmentsDeferredPrune(t *testing.T) {
+	for _, mode := range []string{"paused", "stopped", "untagged", "foreign"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, s, m, first := webToolsFixture(t)
+			manager := &stagingWebManager{&stoppedAgentManager{webTestManager: m}}
+			s.sandboxResolver = terminalPrepResolver{manager}
+			ctx = withSessionInputPrune(ctx)
+			const prefix = "/workspace/input/"
+			stale := []string{"old.pdf", "old.pdf.parsed.txt", "old.pdf" + parsedSidecarSuffix, "old.pdf" + attachmentAssetsSuffix + "/image.png"}
+			for _, file := range stale {
+				m.files[prefix+file] = "stale"
+			}
+			m.files[prefix+"kb/keep.md"] = "keep"
+			m.files["/workspace/"+webScopeFile] = workspaceScopeDigest(first.ws.scope)
+			switch mode {
+			case "paused":
+				m.probeErr = sandbox.ErrSandboxPaused
+			case "stopped":
+				m.probeErr = sandbox.ErrSandboxStopped
+			case "untagged":
+				m.running = true
+				delete(m.files, "/workspace/"+webScopeFile)
+			case "foreign":
+				m.running = true
+				m.files["/workspace/"+webScopeFile] = digestOf("other")
+				manager.others = 1
+			}
+			_, err := s.stageSessionAttachments(ctx, webSID, "cfg", 7, nil, sandbox.RemoteWorkspaceLayout())
+			require.NoError(t, err)
+			require.Zero(t, manager.wakes+m.starts+m.stops)
+			require.Equal(t, "stale", m.files[prefix+"old.pdf"])
+			w := s.webTools(ctx, webSID, &types.AgentConfig{SandboxConfigID: "cfg"}, manager)
+			ran := false
+			m.duringExec = func() {
+				ran = true
+				for _, file := range stale {
+					require.NotContains(t, m.files, prefix+file)
+				}
+				require.Equal(t, "keep", m.files[prefix+"kb/keep.md"])
+			}
+			_, err = w.ExecShellCommand(ctx, webSID, "inspect", "", time.Minute, nil)
+			if mode == "foreign" {
+				require.ErrorIs(t, err, ErrWorkspaceConflict)
+				require.False(t, ran)
+				require.Equal(t, "stale", m.files[prefix+"old.pdf"])
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, ran)
+			m.files[prefix+"current"] = "new"
+			_, err = w.ExecShellCommand(ctx, webSID, "inspect", "", time.Minute, nil)
+			require.NoError(t, err)
+			require.Equal(t, "new", m.files[prefix+"current"])
 		})
 	}
 }

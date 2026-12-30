@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/moby/moby/client"
@@ -146,23 +147,60 @@ func TestDockerTerminalWriteHonoursContextDeadline(t *testing.T) {
 	require.Equal(t, []byte("pwd\n"), <-received)
 }
 
-// The terminate exec is best effort: a daemon refusing to start it must not
-// turn Close into an error or a hang.
-func TestDockerTerminalCloseToleratesTerminateFailure(t *testing.T) {
+func TestDockerTerminalCloseReportsTerminateFailure(t *testing.T) {
 	engine := newFakeDockerEngine()
 	engine.terminalBlocks = true
-	engine.execStartErr = errors.New("daemon refused")
-	docker := newTestDockerClient(t, engine)
-
-	session, err := docker.OpenTerminal(context.Background(), testHandle("c"),
-		RemoteTerminalOptions{})
+	session, err := newTestDockerClient(t, engine).OpenTerminal(context.Background(), testHandle("c"), RemoteTerminalOptions{})
 	require.NoError(t, err)
+	engine.execErr = errors.New("daemon refused")
 	go drainTerminalOutput(session)
+	first := session.Close()
+	require.Error(t, first)
+	require.Equal(t, first, session.Close())
+	require.Len(t, engine.execOptions, 2)
+}
 
-	require.NoError(t, session.Close())
-	require.Len(t, engine.execStarts, 1, "the terminate exec was attempted")
-	require.NoError(t, session.Close(), "a second Close stays a no-op")
-	require.Len(t, engine.execStarts, 1)
+type terminalExitEngine struct {
+	*fakeDockerEngine
+	mode        string
+	inspections []string
+}
+
+func (e *terminalExitEngine) ExecInspect(_ context.Context, id string, _ client.ExecInspectOptions) (client.ExecInspectResult, error) {
+	e.inspections = append(e.inspections, id)
+	if e.mode == "inspect" {
+		return client.ExecInspectResult{}, errors.New("unavailable")
+	}
+	if id == "exec-1" && e.mode == "nonzero" {
+		return client.ExecInspectResult{ExitCode: 1}, nil
+	}
+	return client.ExecInspectResult{Running: len(e.inspections) == 1 || id == "pty" && e.mode == "running"}, nil
+}
+
+func TestDockerTerminalCloseWaitsForTermination(t *testing.T) {
+	for _, mode := range []string{"confirmed", "nonzero", "inspect", "running", "stalled"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				api := &terminalExitEngine{fakeDockerEngine: newFakeDockerEngine(), mode: mode}
+				api.execStreamStalls = mode == "stalled"
+				s := &dockerTerminalSession{api: api, execID: "pty", containerID: "box", terminalID: "tag", conn: &fakeHijackedConn{}, closedCh: make(chan struct{}), inspectCtx: context.Background()}
+				start := time.Now()
+				err := s.Close()
+				if mode == "confirmed" {
+					require.NoError(t, err)
+					require.Equal(t, []string{"exec-1", "exec-1", "pty"}, api.inspections)
+					require.GreaterOrEqual(t, time.Since(start), dockerTerminalInspectPoll)
+				} else {
+					require.Error(t, err)
+					if mode == "running" || mode == "stalled" {
+						require.Equal(t, dockerTerminalKillTimeout, time.Since(start))
+					}
+				}
+				require.Equal(t, err, s.Close())
+				require.Len(t, api.execOptions, 1)
+			})
+		})
+	}
 }
 
 // A TTY attach is a raw byte stream. If the adapter reused the exec path's
@@ -326,9 +364,9 @@ func TestDockerTerminalCloseTerminatesLiveShell(t *testing.T) {
 	require.Equal(t, dockerTerminalKillCmd(token), kill.Cmd,
 		"the kill must carry the terminal's marker token")
 
-	require.Len(t, engine.execStarts, 1, "the kill exec must actually be started")
-	require.True(t, engine.execStarts[0].options.Detach,
-		"the kill must run detached so it outlives the request context")
+	require.Len(t, engine.attachedOptions, 2)
+	require.False(t, engine.attachedOptions[1].TTY)
+	require.EqualValues(t, 2, engine.execInspects.Load())
 }
 
 // The kill matches on the marker env, not a PID: ExecInspect reports a host

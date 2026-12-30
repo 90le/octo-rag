@@ -108,8 +108,18 @@ func sandboxMutationLimit(sink SandboxFileSink, fallback int) int {
 	return fallback
 }
 
+func unifiedWorkspaceSink(sink SandboxFileSink) bool {
+	var store any = sink
+	if f, ok := sink.(*projectToolFile); ok {
+		store = f.store
+	}
+	unified, ok := store.(interface{ UnifiedWorkspacePaths() bool })
+	return ok && unified.UnifiedWorkspacePaths()
+}
+
 func mutationPath(ctx context.Context, sink SandboxFileSink, file string) string {
-	if f, ok := sink.(*projectToolFile); ok && f.persistentIM && !sandbox.LegacyIMProject(ctx) {
+	f, project := sink.(*projectToolFile)
+	if unifiedWorkspaceSink(sink) || project && f.persistentIM && !sandbox.LegacyIMProject(ctx) {
 		if rest, ok := strings.CutPrefix(file, sandbox.SessionProjectRoot+"/"); ok {
 			return sandbox.SessionWorkspaceRoot + "/" + rest
 		}
@@ -546,6 +556,10 @@ func (t *WriteSandboxFileTool) Execute(ctx context.Context, args json.RawMessage
 		}
 
 		break
+	}
+	// Report the path reachable by shell commands after hydration.
+	if unifiedWorkspaceSink(sink) {
+		clean = mutationPath(ctx, sink, clean)
 	}
 	logger.Infof(ctx, "[Tool][WriteSandboxFile] session=%s path=%s mode=%s chunk_bytes=%d total_bytes=%d",
 		sessionID, clean, mode, len(chunk), len(content))

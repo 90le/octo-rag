@@ -54,6 +54,7 @@ type fakeDockerEngine struct {
 	// a test can drive waitUntilRunning itself.
 	startLeavesState bool
 
+	execMu      sync.Mutex
 	execOptions []client.ExecCreateOptions
 	execStdout  string
 	execStderr  string
@@ -250,16 +251,22 @@ func (f *fakeDockerEngine) ContainerRemove(
 func (f *fakeDockerEngine) ExecCreate(
 	_ context.Context, _ string, options client.ExecCreateOptions,
 ) (client.ExecCreateResult, error) {
+	f.execMu.Lock()
 	f.execOptions = append(f.execOptions, options)
-	if f.execCreateHook != nil {
-		f.execCreateHook(options)
+	n := len(f.execOptions)
+	hook := f.execCreateHook
+	notRunningOnce := f.execNotRunningOnce
+	execErr := f.execErr
+	f.execMu.Unlock()
+	if hook != nil {
+		hook(options)
 	}
-	if f.execNotRunningOnce && len(f.execOptions) == 1 {
+	if notRunningOnce && n == 1 {
 		return client.ExecCreateResult{}, cerrdefs.ErrConflict.WithMessage(
 			"container is not running")
 	}
-	if f.execErr != nil {
-		return client.ExecCreateResult{}, f.execErr
+	if execErr != nil {
+		return client.ExecCreateResult{}, execErr
 	}
 	return client.ExecCreateResult{ID: "exec-1"}, nil
 }
@@ -267,7 +274,9 @@ func (f *fakeDockerEngine) ExecCreate(
 func (f *fakeDockerEngine) ExecAttach(
 	_ context.Context, _ string, options client.ExecAttachOptions,
 ) (client.ExecAttachResult, error) {
+	f.execMu.Lock()
 	f.attachedOptions = append(f.attachedOptions, options)
+	f.execMu.Unlock()
 	// A TTY attach is a raw byte stream: the daemon does not prepend the
 	// stdcopy 8-byte frame headers. Hand back exactly what the test supplied.
 	if options.TTY {

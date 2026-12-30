@@ -131,3 +131,25 @@ func TestRunNoticesRetriesTheListingAfterAnError(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, got.Text, "build (sj_a)", "a failed first boundary must not use up the listing")
 }
+
+func TestRunNoticesHidesInternalLeases(t *testing.T) {
+	r, reg, inbox := newNoticeFixture(t)
+	ctx := t.Context()
+	for _, kind := range []string{interfaces.ActivityKindSandboxTerminal, interfaces.ActivityKindSandboxTerminalRecovery, interfaces.ActivityKindSandboxWorkspaceSync} {
+		require.NoError(t, reg.Add(ctx, noticeSession, interfaces.BackgroundActivity{ID: kind, Kind: kind}, time.Minute, 0))
+		r.MarkStarted(kind)
+	}
+	first, err := r.RoundStart(ctx)
+	require.NoError(t, err)
+	require.Empty(t, first.Text)
+	last, err := r.BeforeFinal(ctx)
+	require.NoError(t, err)
+	require.Empty(t, last.Text)
+	require.NoError(t, reg.Add(ctx, noticeSession, interfaces.BackgroundActivity{ID: "sj_1234", Kind: "shell", Title: "build"}, time.Minute, 0))
+	visible, err := NewRunNotices(noticeSession, reg, inbox).RoundStart(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "Background work still running in this session: build (sj_1234).", visible.Text)
+	all, err := reg.List(ctx, noticeSession)
+	require.NoError(t, err)
+	require.Len(t, all, 4)
+}

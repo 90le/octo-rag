@@ -62,11 +62,11 @@ const (
 var listSandboxFilesTool = BaseTool{
 	name: ToolListSandboxFiles,
 	description: `List files inside the current session's sandbox.
-Relative paths resolve from /workspace; omitted path lists /workspace for persistent IM sessions and /workspace/output for other remote sessions.
-In persistent IM sessions, pass a specific file path and include_versions=true to find up to 10 recent committed versions, newest first.
+Relative paths resolve from /workspace; omitted path lists /workspace for persistent workspace sessions and /workspace/output for other remote sessions.
+In persistent workspace sessions, pass a specific file path and include_versions=true to find up to 10 recent committed versions, newest first.
 file_version is the file's own version number (v1, v2, ...). sequence counts all workspace commits. total_versions counts this file's versions; truncated means older versions are omitted.
 When history_incomplete is true, earlier records have expired and file ordinals are unknown. Do not infer them from sequence or list position.
-For historical delivery use only the exact workspace_revision returned here. Never substitute the latest version if missing.
+For historical delivery or a Web read_file request use only the exact workspace_revision returned here. Never substitute the latest version if missing.
 Results are bounded by max_entries. An unprovisioned session returns an empty listing.`,
 	schema: utils.GenerateSchema[ListSandboxFilesInput](),
 }
@@ -77,7 +77,7 @@ type ListSandboxFilesInput struct {
 	// the tool falls back to layoutDefaultListDir. Relative paths resolve
 	// from the workspace root.
 	Path            string `json:"path,omitempty" jsonschema:"Optional absolute or /workspace-relative sandbox path to list. Defaults to /workspace for persistent IM sessions, /workspace/output on other remote sandboxes, or the working directory on host."` //nolint:lll // one-line struct tag
-	IncludeVersions bool   `json:"include_versions,omitempty" jsonschema:"For one persistent IM file, return recent committed workspace_revision IDs, newest first."`
+	IncludeVersions bool   `json:"include_versions,omitempty" jsonschema:"For one persistent workspace file, return recent committed workspace_revision IDs, newest first."`
 	// MaxEntries caps the listing size to protect the LLM context.
 	// Zero uses defaultListSandboxMaxEntries.
 	MaxEntries int `json:"max_entries,omitempty" jsonschema:"Optional cap on the number of entries returned. Defaults to 200, hard-capped at 500. Use a smaller value when you only need to check whether a specific file exists."`
@@ -169,9 +169,12 @@ func (t *ListSandboxFilesTool) Execute(ctx context.Context, args json.RawMessage
 	// Resolve target directory. When the caller omits path we scan the
 	// layout's default listing (remote: artifact output; host: workspace).
 	targetDir := strings.TrimSpace(input.Path)
+	_, web := t.source.(interface {
+		WithWorkspaceRevision(context.Context, string) context.Context
+	})
 	if targetDir == "" {
 		targetDir = layoutDefaultListDir(layout)
-		if activeIMWorkspace(ctx) {
+		if activeIMWorkspace(ctx) || web {
 			targetDir = layout.Root
 		}
 	} else {
@@ -202,8 +205,8 @@ func (t *ListSandboxFilesTool) Execute(ctx context.Context, args json.RawMessage
 		source, ok := t.source.(interface {
 			ListWorkspaceVersions(context.Context, string, string, int) ([]sandbox.IMWorkspaceVersion, error)
 		})
-		if !ok || !activeIMWorkspace(ctx) || input.Path == "" || strings.HasSuffix(input.Path, "/") {
-			return &types.ToolResult{Error: "Version lookup requires a single persistent IM workspace file."}, nil
+		if !ok || (!activeIMWorkspace(ctx) && !web) || input.Path == "" || strings.HasSuffix(input.Path, "/") {
+			return &types.ToolResult{Error: "Version lookup requires a single persistent workspace file."}, nil
 		}
 		versions, err := source.ListWorkspaceVersions(ctx, sessionID, targetDir, min(maxEntries, 10))
 		if err != nil || len(versions) == 0 {

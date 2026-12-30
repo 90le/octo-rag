@@ -14,6 +14,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 type fakeForkSandboxPort struct {
@@ -1579,4 +1580,337 @@ func TestForkDegradesWhenCheckpointWasTakenWhileBackgroundWorkRan(t *testing.T) 
 	require.Equal(t, ForkDegradeNoCheckpoint, got.Reason)
 	require.Zero(t, port.snapshotCalls)
 	require.Nil(t, sessions.created.ForkBootstrap)
+}
+
+func TestSessionForkStripsPersistentCheckpoint(t *testing.T) {
+	cp := &types.SandboxCheckpoint{
+		SandboxID: "source", CommitSHA: "git", CommittedAt: time.Now(), BackgroundActive: true,
+		WorkspaceScopeKey: "parent", WorkspaceRevision: "rev", WorkspaceEmpty: true, WorkspaceAgentID: "lead", WorkspaceConfigID: "cfg", WorkspaceConfigTenantID: 7,
+	}
+	original := *cp
+	copies := copyMessagesInto("fork", []*types.Message{{ID: "original", Role: "assistant", SandboxCheckpoint: cp}})
+	got := copies[0].SandboxCheckpoint
+	require.NotSame(t, cp, got)
+	require.Equal(t, &types.SandboxCheckpoint{WorkspaceScopeKey: forkCopiedWorkspaceScope, CommittedAt: original.CommittedAt, BackgroundActive: true}, got)
+	require.Equal(t, original, *cp)
+}
+
+// Persist the fork row exactly as the real repository does. The fake message
+// store still lets the test inspect the checkpoint metadata on the copies.
+type workspaceForkStore struct {
+	*fakeSessionStore
+	db               *gorm.DB
+	afterCreate      func()
+	bootstrapFailure string
+}
+
+func (s *workspaceForkStore) GetByID(ctx context.Context, tenant uint64, id string) (*types.Session, error) {
+	if s.created == nil || s.created.ID != id {
+		return s.fakeSessionStore.GetByID(ctx, tenant, id)
+	}
+	if s.bootstrapFailure == "unknown" {
+		return nil, context.DeadlineExceeded
+	}
+	var session types.Session
+	err := s.db.WithContext(ctx).First(&session, "id=? AND tenant_id=?", id, tenant).Error
+	return &session, err
+}
+
+func (s *workspaceForkStore) CreateForked(ctx context.Context, session *types.Session, messages []*types.Message) error {
+	if err := s.fakeSessionStore.CreateForked(ctx, session, messages); err != nil {
+		return err
+	}
+	if err := s.db.WithContext(ctx).Session(&gorm.Session{SkipHooks: true}).Create(session).Error; err != nil {
+		return err
+	}
+	if len(messages) > 0 {
+		if err := s.db.WithContext(ctx).Session(&gorm.Session{SkipHooks: true}).Create(&messages).Error; err != nil {
+			return err
+		}
+	}
+	if s.afterCreate != nil {
+		s.afterCreate()
+	}
+	return nil
+}
+
+func (s *workspaceForkStore) UpdateForkBootstrap(ctx context.Context, sid string, bootstrap *types.ForkBootstrap) error {
+	if s.bootstrapFailure == "missing" || s.bootstrapFailure == "unknown" {
+		return context.DeadlineExceeded
+	}
+	err := s.db.WithContext(ctx).Model(&types.Session{}).Where("id=?", sid).UpdateColumn("fork_bootstrap", bootstrap).Error
+	if err == nil && s.bootstrapFailure == "landed" {
+		return context.DeadlineExceeded
+	}
+	return err
+}
+
+func TestSessionForkPersistentWorkspace(t *testing.T) {
+	for _, mode := range []string{"live", "zero", "empty", "unwired", "retired", "mismatch", "no-principal", "child-denied", "checkpoint-failed", "cleanup-failed", "incomplete", "revoked", "landed", "missing", "unknown"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, agents, m, w := webToolsFixture(t)
+			db := agents.db
+			require.NoError(t, db.AutoMigrate(&types.KnowledgeBase{}, &types.Message{}))
+			require.NoError(t, db.Create(&types.KnowledgeBase{ID: "kb", TenantID: 7, Name: "source"}).Error)
+			var source types.Session
+			require.NoError(t, db.First(&source, "id=?", webSID).Error)
+			store := &workspaceForkStore{fakeSessionStore: newFakeSessionStore(&source), db: db}
+			port := &fakeForkSandboxPort{bound: true, boundID: "sbx-1", snapshotID: "snapshot"}
+			turn := rewindCompletedTurn("u", "a", port.boundID, rewindSHA1, 0)
+			for _, msg := range turn {
+				msg.SessionID = webSID
+			}
+			cp := turn[1].SandboxCheckpoint
+			cp.WorkspaceScopeKey = workspaceScopeDigest(w.ws.scope)
+			cp.WorkspaceAgentID, cp.WorkspaceConfigID, cp.WorkspaceConfigTenantID = "agent", "cfg", 7
+			const file = "/workspace/notes.md"
+			if mode == "empty" {
+				cp.WorkspaceEmpty = true
+			} else {
+				v, err := w.ws.WriteFile(ctx, w.ws.scope, SessionWorkspaceWriteRequest{RelPath: "notes.md", Data: []byte("B"), SourceDeps: &types.WorkspaceSourceDeps{KBIDs: []string{"kb"}}})
+				require.NoError(t, err)
+				cp.WorkspaceRevision = v.RevisionID
+				require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("later")))
+			}
+			svc := NewSessionForkService(store, newFakeMessageStore(turn), port)
+			if mode != "unwired" {
+				svc.WithWorkspace(db, agents.fileService, nil, nil)
+			}
+			switch mode {
+			case "landed", "missing", "unknown":
+				store.bootstrapFailure = mode
+			case "zero", "empty":
+				port.bound, port.boundID = false, ""
+				cp.SandboxID, cp.CommitSHA = "", ""
+				source.SandboxConfigID, source.LastRequestState = "", nil
+				require.NoError(t, db.Model(&types.Session{}).Where("id=?", webSID).Updates(map[string]any{"sandbox_config_id": "", "agent_config": nil}).Error)
+			case "retired":
+				require.NoError(t, db.Model(&workspaceRevision{}).Where("id=?", cp.WorkspaceRevision).UpdateColumn("retired_at", time.Now()).Error)
+			case "mismatch":
+				cp.WorkspaceScopeKey = "other"
+			case "no-principal":
+				ctx = context.Background()
+			case "revoked":
+				require.NoError(t, db.Delete(&types.KnowledgeBase{}, "id=?", "kb").Error)
+			case "incomplete":
+				cp.WorkspaceRevision = ""
+			case "checkpoint-failed", "cleanup-failed":
+				if mode == "cleanup-failed" {
+					port.deleteErr = context.DeadlineExceeded
+				}
+				store.afterCreate = func() {
+					require.NoError(t, db.Model(&types.Message{}).Where("session_id=?", store.created.ID).UpdateColumn("role", "user").Error)
+				}
+			case "child-denied":
+				store.afterCreate = func() {
+					require.NoError(t, db.Model(&types.TenantMember{}).Where("tenant_id=?", 7).UpdateColumn("role", types.TenantRoleViewer).Error)
+				}
+			}
+			got, err := svc.Fork(ctx, 7, "operator", webSID, "a", "branch")
+			require.NoError(t, err)
+			var child types.Session
+			require.NoError(t, db.First(&child, "id=?", got.SessionID).Error)
+			var persisted types.Message
+			require.NoError(t, db.First(&persisted, "id=? AND session_id=?", store.copiedMessages[1].ID, child.ID).Error)
+			childCP := persisted.SandboxCheckpoint
+			require.NotNil(t, childCP)
+			if childCP.WorkspaceScopeKey == forkCopiedWorkspaceScope {
+				require.Empty(t, childCP.CommitSHA)
+				require.Empty(t, childCP.SandboxID)
+			} else {
+				require.Equal(t, cp.CommitSHA, childCP.CommitSHA)
+				require.Equal(t, cp.SandboxID, childCP.SandboxID)
+			}
+			require.Equal(t, cp.BackgroundActive, childCP.BackgroundActive)
+			require.True(t, cp.CommittedAt.Equal(childCP.CommittedAt))
+			require.Zero(t, m.starts)
+			if store.bootstrapFailure != "" {
+				require.Equal(t, store.created.ID, got.SessionID)
+				require.NotEmpty(t, childCP.WorkspaceRevision)
+				require.Equal(t, mode != "landed", got.Degraded)
+				if mode == "landed" {
+					require.Empty(t, got.Reason)
+					require.NotNil(t, child.ForkBootstrap)
+					require.Equal(t, "snapshot", child.ForkBootstrap.SnapshotID)
+					require.Equal(t, child.ForkBootstrap, store.created.ForkBootstrap)
+				} else {
+					require.Equal(t, ForkDegradeSnapshotUnsupported, got.Reason)
+					require.Nil(t, child.ForkBootstrap)
+				}
+				if mode == "missing" {
+					require.Equal(t, []string{"snapshot"}, port.deleted)
+				} else {
+					require.Empty(t, port.deleted)
+				}
+				if mode == "unknown" {
+					require.Len(t, store.leases, 1)
+				} else {
+					require.Empty(t, store.leases)
+				}
+				return
+			}
+			if mode != "live" && mode != "zero" && mode != "empty" {
+				require.True(t, got.Degraded)
+				require.Equal(t, ForkDegradeSnapshotUnsupported, got.Reason)
+				require.Nil(t, child.ForkBootstrap)
+				require.Equal(t, forkCopiedWorkspaceScope, childCP.WorkspaceScopeKey)
+				require.Empty(t, childCP.WorkspaceRevision)
+				switch mode {
+				case "cleanup-failed":
+					require.Equal(t, store.created.ID, got.SessionID)
+					require.Equal(t, []string{"snapshot"}, port.deleted)
+					require.Len(t, store.leases, 1)
+					require.Equal(t, "snapshot", store.leases[0].SnapshotID)
+				case "child-denied", "checkpoint-failed":
+					require.Equal(t, []string{"snapshot"}, port.deleted)
+					require.Empty(t, store.leases)
+				default:
+					require.Zero(t, port.snapshotCalls)
+				}
+				return
+			}
+			require.False(t, got.Degraded)
+			if mode != "live" {
+				require.Nil(t, child.ForkBootstrap)
+				require.Zero(t, port.snapshotCalls)
+			}
+			call := types.WithSessionID(ctx, child.ID)
+			branch := agents.webTools(call, child.ID, &types.AgentConfig{}, m)
+			require.NotNil(t, branch.ws)
+			require.Equal(t, workspaceScopeDigest(branch.ws.scope), childCP.WorkspaceScopeKey)
+			require.NotEqual(t, cp.WorkspaceScopeKey, childCP.WorkspaceScopeKey)
+			require.Equal(t, "agent", childCP.WorkspaceAgentID)
+			require.Equal(t, "cfg", childCP.WorkspaceConfigID)
+			require.EqualValues(t, 7, childCP.WorkspaceConfigTenantID)
+			require.Equal(t, childCP, store.copiedMessages[1].SandboxCheckpoint)
+			if mode == "empty" {
+				require.True(t, childCP.WorkspaceEmpty)
+				require.Empty(t, childCP.WorkspaceRevision)
+				head, e := branch.ws.manifest(call, branch.ws.scope, "")
+				require.NoError(t, e)
+				require.Nil(t, head)
+				return
+			}
+			body, err := branch.ReadSessionFile(call, child.ID, file)
+			require.NoError(t, err)
+			require.Equal(t, "B", string(body))
+			head, err := branch.ws.manifest(call, branch.ws.scope, "")
+			require.NoError(t, err)
+			require.EqualValues(t, 1, head.Sequence)
+			require.Equal(t, head.RevisionID, childCP.WorkspaceRevision)
+			require.NotEqual(t, cp.WorkspaceRevision, childCP.WorkspaceRevision)
+			require.False(t, childCP.WorkspaceEmpty)
+			if mode == "zero" {
+				// Reload persisted copies so a pointer-only stamp cannot satisfy the test.
+				var history []*types.Message
+				require.NoError(t, db.Where("session_id=?", child.ID).Order("created_at").Find(&history).Error)
+				childStore := &workspaceForkStore{fakeSessionStore: newFakeSessionStore(&child), db: db}
+				nested := NewSessionForkService(childStore, newFakeMessageStore(history), port).WithWorkspace(db, agents.fileService, nil, nil)
+				next, e := nested.Fork(call, 7, "operator", child.ID, persisted.ID, "next")
+				require.NoError(t, e)
+				require.False(t, next.Degraded)
+				grandCtx := types.WithSessionID(ctx, next.SessionID)
+				grand := agents.webTools(grandCtx, next.SessionID, &types.AgentConfig{}, m)
+				data, e := grand.ReadSessionFile(grandCtx, next.SessionID, file)
+				require.NoError(t, e)
+				require.Equal(t, "B", string(data))
+				require.NoError(t, branch.WriteSessionWorkspaceFile(call, child.ID, file, []byte("C")))
+				later := rewindCompletedTurn("u2", "a2", "", "", time.Minute)
+				for _, msg := range later {
+					msg.SessionID = child.ID
+				}
+				rewind := NewSessionRewindService(childStore, newFakeMessageStore(append(history, later...)), nil, nil, nil).WithWorkspace(db, agents.fileService, nil, nil)
+				result, e := rewind.Rewind(call, 7, "operator", child.ID, persisted.ID)
+				require.NoError(t, e)
+				require.True(t, result.WorkspaceReset)
+				require.Equal(t, 2, result.DeletedMessages)
+				data, e = branch.ReadSessionFile(call, child.ID, file)
+				require.NoError(t, e)
+				require.Equal(t, "B", string(data))
+			}
+			require.Equal(t, []string{"kb"}, head.Files[0].SourceDeps.KBIDs)
+			require.NotEqual(t, cp.WorkspaceScopeKey, workspaceScopeDigest(branch.ws.scope))
+			require.Zero(t, m.starts)
+			if mode == "live" {
+				require.NotNil(t, child.ForkBootstrap)
+				m.running = true
+				m.files[file] = "A"
+				m.files["/workspace/"+webScopeFile] = forkScopeMarker(child.ID, child.ForkBootstrap.SnapshotID, child.ForkBootstrap.CommitSHA)
+				_, err = branch.ExecShellCommand(call, child.ID, "inspect", "", time.Minute, nil)
+				require.NoError(t, err)
+				require.Equal(t, "B", m.files[file])
+				require.Zero(t, m.stops)
+			}
+		})
+	}
+}
+
+func TestSessionForkEarlierPersistentCheckpoint(t *testing.T) {
+	ctx, s, _, w := webToolsFixture(t)
+	require.NoError(t, s.db.AutoMigrate(&types.Message{}))
+	var source types.Session
+	require.NoError(t, s.db.First(&source, "id=?", webSID).Error)
+	store := &workspaceForkStore{fakeSessionStore: newFakeSessionStore(&source), db: s.db}
+	port := &fakeForkSandboxPort{bound: true, boundID: "sbx-1", snapshotID: "snapshot"}
+	history := append(rewindCompletedTurn("u1", "a1", "sbx-1", rewindSHA1, 0), rewindCompletedTurn("u2", "a2", "sbx-1", rewindSHA2, time.Minute)...)
+	const file = "/workspace/notes.md"
+	for _, msg := range history {
+		msg.SessionID = webSID
+		if msg.Role != "assistant" {
+			continue
+		}
+		require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("edit-"+msg.ID)))
+		head, err := w.ws.manifest(ctx, w.ws.scope, "")
+		require.NoError(t, err)
+		cp := msg.SandboxCheckpoint
+		cp.WorkspaceScopeKey = workspaceScopeDigest(w.ws.scope)
+		cp.WorkspaceRevision = head.RevisionID
+		cp.WorkspaceAgentID, cp.WorkspaceConfigID, cp.WorkspaceConfigTenantID = "agent", "cfg", 7
+	}
+	svc := NewSessionForkService(store, newFakeMessageStore(history), port).WithWorkspace(s.db, s.fileService, nil, nil)
+	result, err := svc.Fork(ctx, 7, "operator", webSID, "a2", "branch")
+	require.NoError(t, err)
+	require.False(t, result.Degraded)
+	var child types.Session
+	require.NoError(t, s.db.First(&child, "id=?", result.SessionID).Error)
+	var copies []*types.Message
+	require.NoError(t, s.db.Where("session_id=?", child.ID).Order("created_at").Find(&copies).Error)
+	require.Len(t, copies, 4)
+	call := types.WithSessionID(ctx, child.ID)
+	branch, scope, err := OpenSessionWorkspace(call, s.db, s.fileService, nil)
+	require.NoError(t, err)
+	_, err = branch.WriteFile(call, scope, SessionWorkspaceWriteRequest{RelPath: "notes.md", Data: []byte("child")})
+	require.NoError(t, err)
+	later := rewindCompletedTurn("u3", "a3", "", "", 2*time.Minute)
+	for _, msg := range later {
+		msg.SessionID = child.ID
+	}
+	later[1].SandboxCheckpoint = NewWorkspaceCheckpointer(nil).WithWorkspace(s.db, s.fileService, nil, nil).Checkpoint(call, child.ID, "", "a3")
+	msgs := newFakeMessageStore(append(copies, later...))
+	rewindPort := newFakeRewindPort()
+	rewind := NewSessionRewindService(newFakeSessionStore(&child), msgs, rewindPort, nil, nil).WithWorkspace(s.db, s.fileService, nil, nil)
+	_, err = rewind.Rewind(call, 7, "operator", child.ID, copies[3].ID)
+	require.NoError(t, err)
+	verify := func() {
+		data, e := branch.ReadFile(call, scope, "notes.md", 100)
+		require.NoError(t, e)
+		require.Equal(t, "edit-a2", string(data.Data))
+		require.Len(t, msgs.messages, 4)
+		require.Len(t, rewindPort.runner.calls, 1)
+	}
+	verify()
+	_, err = rewind.Rewind(call, 7, "operator", child.ID, copies[1].ID)
+	require.ErrorIs(t, err, ErrRewindNoCheckpoint)
+	verify()
+	old := copies[1].SandboxCheckpoint
+	require.Equal(t, forkCopiedWorkspaceScope, old.WorkspaceScopeKey)
+	require.Empty(t, old.WorkspaceAgentID)
+	require.Empty(t, old.CommitSHA)
+	require.Empty(t, old.SandboxID)
+	_, err = rewind.Rewind(call, 7, "operator", child.ID, copies[0].ID)
+	require.NoError(t, err)
+	require.Empty(t, msgs.messages)
+	head, err := branch.manifest(call, scope, "")
+	require.NoError(t, err)
+	require.Empty(t, head.Files)
 }

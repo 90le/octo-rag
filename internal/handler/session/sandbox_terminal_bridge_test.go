@@ -21,9 +21,14 @@ import (
 // fakeTerminalSession is a RemoteTerminalSession that never produces output,
 // so a test controls exactly when the bridge ends.
 type fakeTerminalSession struct {
-	out    chan sandbox.RemoteTerminalEvent
-	pid    uint32
-	closes atomic.Int32
+	out         chan sandbox.RemoteTerminalEvent
+	pid         uint32
+	idle        time.Duration
+	pending     bool
+	closeErr    error
+	onClose     func(context.Context) error
+	reauthorize func(context.Context) error
+	closes      atomic.Int32
 }
 
 func newFakeTerminalSession() *fakeTerminalSession {
@@ -43,7 +48,7 @@ func (s *fakeTerminalSession) Close() error {
 	if s.closes.Add(1) == 1 {
 		close(s.out)
 	}
-	return nil
+	return s.closeErr
 }
 
 // serveTerminalBridge stands up a real WebSocket endpoint driven by
@@ -67,10 +72,12 @@ func serveTerminalBridge(
 			ctx:      ctx,
 			cancel:   cancel,
 			session:  "sess-1",
-			terminal: &service.SessionTerminal{Session: pty, Backend: "fake"},
+			terminal: &service.SessionTerminal{Session: pty, Backend: "fake", OnClose: pty.onClose, PendingRecovery: pty.pending, Reauthorize: pty.reauthorize},
 			// Idle disconnect off: these tests are about the auth watcher.
-			idleDisconnect: 0,
-			authCheck:      authCheck,
+			idleDisconnect: pty.idle,
+		}
+		if authCheck != nil {
+			bridge.bindAuthCheck(authCheck)
 		}
 		bridge.run()
 	}))
@@ -170,4 +177,175 @@ func TestTerminalBridgeSurvivesTransientAuthLookupFailure(t *testing.T) {
 	require.True(t, ok && netErr.Timeout(),
 		"expected a read timeout (terminal still open), got %v", err)
 	require.Zero(t, pty.closes.Load())
+}
+
+func TestTerminalBridgeCloseHook(t *testing.T) {
+	pty := newFakeTerminalSession()
+	var called atomic.Int32
+	pty.onClose = func(ctx context.Context) error {
+		_, bounded := ctx.Deadline()
+		if bounded && ctx.Err() == nil && pty.closes.Load() == 1 {
+			called.Add(1)
+		}
+		return nil
+	}
+	client := serveTerminalBridge(t, pty, nil)
+	require.Equal(t, "ready", readTerminalFrame(t, client).Type)
+	require.NoError(t, client.Close())
+	require.Eventually(t, func() bool { return called.Load() == 1 }, time.Second, 10*time.Millisecond)
+}
+
+func TestTerminalBridgeIdleHook(t *testing.T) {
+	pty := newFakeTerminalSession()
+	pty.idle = 50 * time.Millisecond
+	done := make(chan bool, 1)
+	pty.onClose = func(ctx context.Context) error { done <- ctx.Err() == nil && pty.closes.Load() == 1; return nil }
+	client := serveTerminalBridge(t, pty, nil)
+	require.Equal(t, "ready", readTerminalFrame(t, client).Type)
+	require.Equal(t, terminalErrIdle, readTerminalFrame(t, client).Code)
+	require.Equal(t, "workspace_saved", readTerminalFrame(t, client).Type)
+	select {
+	case ok := <-done:
+		require.True(t, ok)
+	case <-time.After(2 * time.Second):
+		t.Fatal("idle did not invoke close hook")
+	}
+}
+
+func TestTerminalBridgeSaveFailureBeforeClose(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		want   string
+		reason string
+		idle   bool
+	}{
+		{"conflict", sandbox.ErrSandboxFileConflict, "conflict", "save_conflict", false},
+		{"handoff-error", errors.Join(service.ErrTerminalSaveDeferred, sandbox.ErrSandboxFileConflict), "conflict", "save_conflict", false},
+		{"mixed", errors.Join(sandbox.ErrSandboxFileConflict, &service.TerminalReclaimError{Err: context.DeadlineExceeded}), "conflict", "save_conflict", false},
+		{"capacity", sandbox.ErrIMProjectCapacity, "limit", "capacity_exceeded", false},
+		{"access", service.ErrTerminalAuthDenied, "revoked", "auth_revoked", false},
+		{"idle", errors.New("sensitive failure detail"), "reconnect", "save_unconfirmed", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pty := newFakeTerminalSession()
+			if tc.idle {
+				pty.idle = 50 * time.Millisecond
+			}
+			pty.onClose = func(context.Context) error {
+				if pty.closes.Load() != 1 {
+					return errors.New("premature hook")
+				}
+				return tc.err
+			}
+			conn := serveTerminalBridge(t, pty, nil)
+			require.Equal(t, "ready", readTerminalFrame(t, conn).Type)
+			if tc.idle {
+				require.Equal(t, terminalErrIdle, readTerminalFrame(t, conn).Code)
+			} else {
+				pty.out <- sandbox.RemoteTerminalEvent{Exited: true}
+				require.Equal(t, "exited", readTerminalFrame(t, conn).Type)
+			}
+			frame := readTerminalFrame(t, conn)
+			require.Equal(t, "error", frame.Type)
+			require.Equal(t, "workspace_save_failed", frame.Code)
+			require.Equal(t, tc.reason, frame.Reason)
+			require.Contains(t, strings.ToLower(frame.Message), tc.want)
+			require.NotContains(t, frame.Message, "sensitive")
+			_, _, err := conn.ReadMessage()
+			require.Error(t, err)
+			require.EqualValues(t, 1, pty.closes.Load())
+		})
+	}
+}
+
+func TestTerminalBridgePendingRecovery(t *testing.T) {
+	pty := newFakeTerminalSession()
+	pty.pending = true
+	conn := serveTerminalBridge(t, pty, nil)
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+	var frame map[string]any
+	require.NoError(t, conn.ReadJSON(&frame))
+	require.Equal(t, "ready", frame["type"])
+	require.Equal(t, true, frame["pending_recovery"])
+}
+
+func TestTerminalBridgeWorkspaceGrantRevoked(t *testing.T) {
+	prev := terminalAuthRecheckInterval
+	terminalAuthRecheckInterval = 20 * time.Millisecond
+	t.Cleanup(func() { terminalAuthRecheckInterval = prev })
+	pty := newFakeTerminalSession()
+	var checks atomic.Int32
+	pty.reauthorize = func(context.Context) error {
+		if checks.Add(1) == 1 {
+			return context.DeadlineExceeded
+		}
+		return service.ErrTerminalAuthDenied
+	}
+	client := serveTerminalBridge(t, pty, func(context.Context) error { return nil })
+	require.Equal(t, "ready", readTerminalFrame(t, client).Type)
+	require.Equal(t, terminalErrAuth, readTerminalFrame(t, client).Code)
+	require.EqualValues(t, 2, checks.Load())
+	_, _, err := client.ReadMessage()
+	require.True(t, websocket.IsCloseError(err, websocket.ClosePolicyViolation))
+	require.EqualValues(t, 1, pty.closes.Load())
+}
+
+func TestTerminalBridgeReclaimOnlyDoesNotReportSaveFailure(t *testing.T) {
+	pty := newFakeTerminalSession()
+	pty.onClose = func(context.Context) error { return &service.TerminalReclaimError{Err: context.DeadlineExceeded} }
+	conn := serveTerminalBridge(t, pty, nil)
+	require.Equal(t, "ready", readTerminalFrame(t, conn).Type)
+	pty.out <- sandbox.RemoteTerminalEvent{Exited: true}
+	require.Equal(t, "exited", readTerminalFrame(t, conn).Type)
+	require.Equal(t, "workspace_saved", readTerminalFrame(t, conn).Type)
+	_, payload, err := conn.ReadMessage()
+	require.Error(t, err, "unexpected frame: %s", payload)
+	require.True(t, websocket.IsCloseError(err, websocket.CloseAbnormalClosure, websocket.CloseNormalClosure))
+}
+
+func TestTerminalBridgeCloseResult(t *testing.T) {
+	for _, mode := range []string{"clean", "unconfirmed"} {
+		t.Run(mode, func(t *testing.T) {
+			pty := newFakeTerminalSession()
+			pty.pending = true
+			if mode == "unconfirmed" {
+				pty.closeErr = context.DeadlineExceeded
+			}
+			seen := make(chan error, 1)
+			pty.onClose = func(ctx context.Context) error {
+				err := service.TerminalCloseError(ctx)
+				seen <- err
+				return err
+			}
+			conn := serveTerminalBridge(t, pty, nil)
+			require.True(t, readTerminalFrame(t, conn).PendingRecovery)
+			pty.out <- sandbox.RemoteTerminalEvent{Exited: true}
+			require.Equal(t, "exited", readTerminalFrame(t, conn).Type)
+			result := readTerminalFrame(t, conn)
+			require.ErrorIs(t, <-seen, pty.closeErr)
+			if mode == "clean" {
+				require.Equal(t, "workspace_saved", result.Type)
+			} else {
+				require.Equal(t, "error", result.Type)
+				require.Equal(t, "workspace_save_failed", result.Code)
+				require.Equal(t, "save_unconfirmed", result.Reason)
+			}
+			_, _, err := conn.ReadMessage()
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestTerminalBridgeDeferredSaveHasNoOutcomeFrame(t *testing.T) {
+	pty := newFakeTerminalSession()
+	pty.pending = true
+	pty.onClose = func(context.Context) error { return service.ErrTerminalSaveDeferred }
+	conn := serveTerminalBridge(t, pty, nil)
+	require.True(t, readTerminalFrame(t, conn).PendingRecovery)
+	pty.out <- sandbox.RemoteTerminalEvent{Exited: true}
+	require.Equal(t, "exited", readTerminalFrame(t, conn).Type)
+	_, payload, err := conn.ReadMessage()
+	require.Error(t, err, "unexpected outcome: %s", payload)
+	require.True(t, websocket.IsCloseError(err, websocket.CloseAbnormalClosure, websocket.CloseNormalClosure))
 }

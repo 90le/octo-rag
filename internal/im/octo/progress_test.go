@@ -13,6 +13,9 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/agent/executionguard"
 	"github.com/Tencent/WeKnora/internal/im"
+	"github.com/Tencent/WeKnora/internal/octobusiness"
+	"github.com/Tencent/WeKnora/internal/octobusiness/shared"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -371,4 +374,20 @@ func TestProgressRecoveryFinishesCardWithoutSendingAnotherMessage(t *testing.T) 
 	if sends.Load() != 0 || edits.Load() != 1 {
 		t.Fatalf("recovery sent %d new messages and %d edits", sends.Load(), edits.Load())
 	}
+}
+
+func TestProgressWorkspaceDraftTextConfirmation(t *testing.T) {
+	a, msg := durableAdapter(t)
+	a.business = octobusiness.NewService(a.db, nil, nil)
+	require.NoError(t, a.db.AutoMigrate(&shared.Proposal{}))
+	p := &progressCard{adapter: a, message: msg}
+	insert := func(id, payload string) {
+		require.NoError(t, a.db.Create(&shared.Proposal{ID: id, TenantID: a.tenantID, ChannelID: a.channelID, SourceMessageID: msg.MessageID, UserID: msg.UserID, Status: "pending", Action: "save_draft", IdempotencyKey: id, ExpiresAt: time.Now().Add(time.Minute), Payload: types.JSON(payload)}).Error)
+	}
+	insert("workspace", `{"workspace_path":"notes.md"}`)
+	frame := p.completionFrame(t.Context(), "id", "completed", nil)
+	require.Contains(t, frame["collapsedSummary"], "请按回复中的确认命令操作")
+	require.NotContains(t, frame["collapsedSummary"], "请查看确认卡")
+	insert("ordinary", `{"action":"save_draft"}`)
+	require.Contains(t, p.completionFrame(t.Context(), "id", "completed", nil)["collapsedSummary"], "请查看确认卡")
 }

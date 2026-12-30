@@ -36,6 +36,10 @@ type AtomicSessionFileWriter interface {
 //go:embed atomic_workspace.py
 var atomicWorkspaceHelper string
 
+// AtomicCreateOnly publishes a file only if no directory entry already
+// exists at its destination. An empty expectation still allows replacement.
+const AtomicCreateOnly = "absent"
+
 const workspaceConflictExit = 6
 
 // WriteSessionWorkspaceFileIfMatch runs a fixed compare-and-replace helper on the bound machine.
@@ -44,7 +48,7 @@ func (m *SessionBoundManager) WriteSessionWorkspaceFileIfMatch(ctx context.Conte
 		return err
 	}
 	// An empty digest means create or replace under the same directory lock.
-	if strings.TrimSpace(sid) == "" || (expected != "" && !validIMSkillHex(expected, 64)) || len(body) > 8<<20 {
+	if strings.TrimSpace(sid) == "" || (expected != "" && expected != AtomicCreateOnly && !validIMSkillHex(expected, 64)) || len(body) > 8<<20 {
 		return errors.New("sandbox: invalid conditional write")
 	}
 	digest := fmt.Sprintf("%x", sha256.Sum256(body))

@@ -17,9 +17,15 @@ import (
 // Comparing SandboxID against the session's current binding detects that
 // purely from the database, without probing the sandbox.
 type SandboxCheckpoint struct {
-	SandboxID   string    `json:"sandbox_id"`
-	CommitSHA   string    `json:"commit_sha"`
-	CommittedAt time.Time `json:"committed_at"`
+	WorkspaceScopeKey       string    `json:"workspace_scope_key,omitempty"`
+	WorkspaceRevision       string    `json:"workspace_revision,omitempty"`
+	WorkspaceEmpty          bool      `json:"workspace_empty,omitempty"`
+	WorkspaceAgentID        string    `json:"workspace_agent_id,omitempty"`
+	WorkspaceConfigID       string    `json:"workspace_config_id,omitempty"`
+	WorkspaceConfigTenantID uint64    `json:"workspace_config_tenant_id,omitempty"`
+	SandboxID               string    `json:"sandbox_id"`
+	CommitSHA               string    `json:"commit_sha"`
+	CommittedAt             time.Time `json:"committed_at"`
 	// BackgroundActive marks a commit taken while background work was live in
 	// the session. The work may have been mid-write, so fork and rewind never
 	// roll a workspace back to it.
@@ -65,6 +71,8 @@ type ForkBootstrap struct {
 	SnapshotID      string     `json:"snapshot_id"`
 	CommitSHA       string     `json:"commit_sha"`
 	SourceSandboxID string     `json:"source_sandbox_id"`
+	SourceAgentID   string     `json:"source_agent_id,omitempty"`
+	ScopeMarker     string     `json:"scope_marker,omitempty"`
 	CreatedAt       time.Time  `json:"created_at"`
 	ConsumedAt      *time.Time `json:"consumed_at,omitempty"`
 }

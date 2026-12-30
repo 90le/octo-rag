@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -29,6 +30,41 @@ type workspaceAccess struct {
 	admit  WorkspaceAdmission
 }
 
+// webTurnIdentity is captured from the resolved server-side agent and
+// sandbox. The session's last request is persisted asynchronously.
+type webTurnIdentity struct {
+	SessionID, AgentID string
+	Pin                SandboxPin
+}
+type webTurnKey struct{}
+
+func withWebWorkspaceTurn(ctx context.Context, turn webTurnIdentity) context.Context {
+	// The synchronous delegation capture also consumes the original private key.
+	ctx = context.WithValue(ctx, webTurnKey{}, turn)
+	return types.WithWebWorkspaceTurn(ctx, types.WebWorkspaceTurn{SessionID: turn.SessionID, AgentID: turn.AgentID, ConfigID: turn.Pin.ConfigID, ConfigTenantID: turn.Pin.TenantID})
+}
+
+func webWorkspaceTurnFromContext(ctx context.Context) (webTurnIdentity, bool) {
+	turn, ok := types.WebWorkspaceTurnFromContext(ctx)
+	return webTurnIdentity{SessionID: turn.SessionID, AgentID: turn.AgentID, Pin: SandboxPin{ConfigID: turn.ConfigID, TenantID: turn.ConfigTenantID}}, ok
+}
+
+func webOwner(ctx context.Context) uint64 {
+	owner, _ := types.SandboxTenantIDFromContext(ctx)
+	if owner == 0 {
+		owner, _ = types.SessionTenantIDFromContext(ctx)
+	}
+	return owner
+}
+
+func webOwnerContext(ctx context.Context) context.Context {
+	if p, ok := types.PrincipalFromContext(ctx); !ok || p.Type != types.PrincipalWebUser || types.IsIMSandboxTurn(ctx) {
+		return ctx
+	}
+	owner := webOwner(ctx)
+	return context.WithValue(types.WithSandboxTenantID(ctx, owner), types.SessionTenantIDContextKey, owner)
+}
+
 type workspaceActor struct {
 	scope                       WorkspaceScope
 	pin                         SandboxPin
@@ -45,6 +81,7 @@ func OpenWorkspaceProject(ctx context.Context, db *gorm.DB, files interfaces.Fil
 	if db == nil || files == nil || admit == nil || !workspaceID(projectID) {
 		return nil, WorkspaceScope{}, ErrWorkspaceUnavailable
 	}
+	ctx = webOwnerContext(ctx)
 	a := workspaceAccess{shares: shares, admit: admit}
 	actor, err := a.actor(ctx, db.WithContext(ctx), projectID)
 	if err != nil || actor.scope.Channel == "im" {
@@ -74,11 +111,25 @@ func (a workspaceAccess) openActor(ctx context.Context, db *gorm.DB, files inter
 	return store, actor.scope, nil
 }
 
+// A missing grant is definitive. A failed lookup denies access too, but
+// must not authorize destroying the only copy of unsaved terminal work.
+var errWorkspaceActorDenied = fmt.Errorf("%w: actor no longer authorized", ErrWorkspaceUnavailable)
+
+func workspaceActorLookupError(err error) error {
+	if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, ErrAgentSharePermission) || errors.Is(err, ErrAgentShareNotFound) {
+		return errWorkspaceActorDenied
+	}
+	return ErrWorkspaceUnavailable
+}
+
 func (a workspaceAccess) actor(ctx context.Context, tx *gorm.DB, project string) (workspaceActor, error) {
 	var none workspaceActor
 	p, ok := ctx.Value(types.PrincipalContextKey).(types.Principal)
 	sessionID, _ := types.SessionIDFromContext(ctx)
 	owner, _ := types.SessionTenantIDFromContext(ctx)
+	if p.Type == types.PrincipalWebUser {
+		owner = webOwner(ctx)
+	}
 	_, api := types.TenantAPIKeyScopeFromContext(ctx)
 	delegated := collaboration.FromContext(ctx)
 	if !ok || !p.Valid() || p.ActingVia != "" || api || owner == 0 || !workspaceID(sessionID) ||
@@ -86,34 +137,56 @@ func (a workspaceAccess) actor(ctx context.Context, tx *gorm.DB, project string)
 		return none, ErrWorkspaceUnavailable
 	}
 	var session types.Session
-	if tx.Where("id = ? AND tenant_id = ?", sessionID, owner).Take(&session).Error != nil ||
-		session.Kind == types.SessionKindAgentDelegated || session.CreatedAt.IsZero() || !hasNamedSandboxConfig(session.SandboxConfigID) {
-		return none, ErrWorkspaceUnavailable
+	if err := tx.Where("id = ? AND tenant_id = ?", sessionID, owner).Take(&session).Error; err != nil {
+		return none, workspaceActorLookupError(err)
+	}
+	if session.Kind == types.SessionKindAgentDelegated || session.CreatedAt.IsZero() {
+		return none, errWorkspaceActorDenied
 	}
 	pin := SandboxPin{ConfigID: session.SandboxConfigID, TenantID: session.SandboxConfigOwner()}
 	scope := WorkspaceScope{TenantID: owner, SessionID: sessionID, ProjectID: project}
 	var membership any
 	var writable, delivery, projectCapability bool
 	var agent *types.CustomAgent
+	turn, bound := webWorkspaceTurnFromContext(ctx)
 	switch p.Type {
 	case types.PrincipalWebUser:
 		caller := types.CallerFromContext(ctx)
 		user, _ := types.UserIDFromContext(ctx)
 		if types.PrincipalAuthSourceFromContext(ctx) != types.AuthSourceWeb || caller.TenantID != owner ||
 			user != p.ID || caller.UserID != user || session.UserID != user || session.OwnerAuthSource != types.AuthSourceWeb ||
-			session.LastRequestState == nil || !session.LastRequestState.AgentEnabled || !types.SessionAllowsWebSandbox(&session) {
-			return none, ErrWorkspaceUnavailable
+			!types.SessionAllowsWebSandbox(&session) {
+			return none, errWorkspaceActorDenied
 		}
-		if allowed, err := NewSessionSandboxPinner(tx).webSandboxAllowed(ctx, sessionID); err != nil || !allowed {
-			return none, ErrWorkspaceUnavailable
+		allowed, err := NewSessionSandboxPinner(tx).webSandboxAllowed(ctx, sessionID)
+		if err != nil {
+			return none, workspaceActorLookupError(err)
+		}
+		if !allowed {
+			return none, errWorkspaceActorDenied
 		}
 		member, err := repository.NewTenantMemberRepository(tx).Get(ctx, user, owner)
-		if err != nil || member == nil || member.Status != types.TenantMemberStatusActive || !member.Role.IsValid() {
-			return none, ErrWorkspaceUnavailable
+		if err != nil {
+			return none, workspaceActorLookupError(err)
+		}
+		if member == nil || member.Status != types.TenantMemberStatusActive || !member.Role.IsValid() {
+			return none, errWorkspaceActorDenied
 		}
 		membership = []any{member.ID, member.JoinedAt.UTC()}
 		writable = caller.Role.HasPermission(types.TenantRoleContributor) && member.Role.HasPermission(types.TenantRoleContributor)
-		scope.Channel, scope.Subject, scope.AgentID = "web", user, session.LastRequestState.AgentID
+		scope.Channel, scope.Subject = "web", user
+		if bound {
+			if turn.SessionID != sessionID || !workspaceID(turn.AgentID) || turn.Pin.TenantID == 0 || !hasNamedSandboxConfig(turn.Pin.ConfigID) ||
+				(!pin.IsZero() && pin != turn.Pin) {
+				return none, errWorkspaceActorDenied
+			}
+			scope.AgentID, pin = turn.AgentID, turn.Pin
+		} else {
+			if session.LastRequestState == nil || !session.LastRequestState.AgentEnabled || !hasNamedSandboxConfig(pin.ConfigID) {
+				return none, errWorkspaceActorDenied
+			}
+			scope.AgentID = session.LastRequestState.AgentID
+		}
 		if pin.TenantID != owner {
 			if a.shares == nil {
 				return none, ErrWorkspaceUnavailable
@@ -123,11 +196,17 @@ func (a workspaceAccess) actor(ctx context.Context, tx *gorm.DB, project string)
 				role = caller.Role
 			}
 			agent, err = a.shares.GetSharedAgentForTenant(ctx, owner, role, scope.AgentID, pin.TenantID)
-			if err != nil || agent == nil {
-				return none, ErrWorkspaceUnavailable
+			if err != nil {
+				return none, workspaceActorLookupError(err)
+			}
+			if agent == nil {
+				return none, errWorkspaceActorDenied
 			}
 		}
 	case types.PrincipalIMUser:
+		if !hasNamedSandboxConfig(pin.ConfigID) {
+			return none, ErrWorkspaceUnavailable
+		}
 		native, ok := types.IMWorkspaceIdentityFromContext(ctx)
 		if !ok || types.PrincipalAuthSourceFromContext(ctx) != types.AuthSourceIM || strings.TrimSpace(native.Revision) == "" || session.OwnerAuthSource != types.AuthSourceIM || (!native.Delivery && !native.Project) || native.SessionID != sessionID ||
 			!workspaceID(native.MappingID) || native.TenantID != owner || pin.TenantID != owner ||
@@ -153,13 +232,13 @@ func (a workspaceAccess) actor(ctx context.Context, tx *gorm.DB, project string)
 	}
 	if agent == nil {
 		agent = &types.CustomAgent{}
-		if tx.Where("tenant_id = ? AND id = ?", pin.TenantID, scope.AgentID).Take(agent).Error != nil {
-			return none, ErrWorkspaceUnavailable
+		if err := tx.Where("tenant_id = ? AND id = ?", pin.TenantID, scope.AgentID).Take(agent).Error; err != nil {
+			return none, workspaceActorLookupError(err)
 		}
 	}
 	if agent.ID != scope.AgentID || agent.TenantID != pin.TenantID || !agent.Config.EntryEnabled() ||
 		agent.Config.AgentMode != "smart-reasoning" {
-		return none, ErrWorkspaceUnavailable
+		return none, errWorkspaceActorDenied
 	}
 	if agent.Config.SandboxConfigID != pin.ConfigID {
 		if scope.Channel == "im" {
@@ -168,7 +247,7 @@ func (a workspaceAccess) actor(ctx context.Context, tx *gorm.DB, project string)
 				return none, ErrWorkspaceUnavailable
 			}
 		} else if agent.Config.ManagedSandbox == nil || !slices.Contains(agent.Config.ManagedSandbox.CandidateIDs, pin.ConfigID) {
-			return none, ErrWorkspaceUnavailable
+			return none, errWorkspaceActorDenied
 		}
 	}
 	identity, err := json.Marshal([]any{session.CreatedAt.UTC(), membership, agent.CreatedAt.UTC(), agent.TenantID, pin.TenantID, pin.ConfigID})

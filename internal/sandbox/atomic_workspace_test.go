@@ -207,3 +207,49 @@ func TestAtomicHostPlainCreateAndReplace(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "second", string(got))
 }
+
+func TestAtomicWorkspaceCreateOnly(t *testing.T) {
+	m, c := newSessionManagerExecTestHarness(t)
+	ctx := context.WithValue(t.Context(), types.TenantIDContextKey, uint64(7))
+	created := false
+	c.execHook = func(req RemoteExecRequest) (*RemoteExecResult, error) {
+		if len(req.Args) < 8 || req.Args[3] != atomicWorkspaceHelper {
+			return &RemoteExecResult{}, nil
+		}
+		require.Equal(t, AtomicCreateOnly, req.Args[5])
+		if created {
+			return &RemoteExecResult{ExitCode: workspaceConflictExit}, nil
+		}
+		created = true
+		return &RemoteExecResult{Stdout: req.Args[6]}, nil
+	}
+	write := func() error {
+		return m.WriteSessionWorkspaceFileIfMatch(ctx, "session", "/workspace/new/doc", []byte("body"), AtomicCreateOnly)
+	}
+	require.NoError(t, write())
+	require.ErrorIs(t, write(), ErrSandboxFileConflict)
+	require.Error(t, m.WriteSessionWorkspaceFileIfMatch(ctx, "session", "/workspace/new/doc", nil, "invalid"))
+}
+
+func TestAtomicWorkspaceCreateOnlyPython(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX directory descriptors")
+	}
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 unavailable")
+	}
+	file := filepath.Join(t.TempDir(), "new", "doc")
+	run := func(text string) error {
+		cmd := exec.CommandContext(t.Context(), python, "-I", "-B", "-S", "-c", atomicWorkspaceHelper, file, AtomicCreateOnly, fmt.Sprintf("%x", sha256.Sum256([]byte(text))), fmt.Sprint(len(text)))
+		cmd.Stdin = strings.NewReader(text)
+		return cmd.Run()
+	}
+	require.NoError(t, run("first"))
+	var exit *exec.ExitError
+	require.ErrorAs(t, run("second"), &exit)
+	require.Equal(t, workspaceConflictExit, exit.ExitCode())
+	data, err := os.ReadFile(file)
+	require.NoError(t, err)
+	require.Equal(t, "first", string(data))
+}

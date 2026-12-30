@@ -88,6 +88,7 @@ type WorkspaceFile struct {
 // WorkspaceCommit is the complete desired tree. ExpectedRevision controls
 // concurrency; BaseRevision identifies the selected source (possibly older).
 type WorkspaceCommit struct {
+	EmptyReset                                                   bool `json:"empty_reset,omitempty"`
 	OperationID, TurnID, Creator, BaseRevision, ExpectedRevision string
 	Runtime                                                      *WorkspaceRuntime
 	Files                                                        []WorkspaceFile
@@ -136,7 +137,16 @@ func safeWorkspacePath(value string) bool {
 
 func validateWorkspaceCommit(scope WorkspaceScope, c WorkspaceCommit) error {
 	if !workspaceID(c.OperationID) || !workspaceID(c.TurnID) || c.Creator != scope.Subject ||
-		(c.ExpectedRevision == "") != (c.BaseRevision == "") || len(c.Files) == 0 || len(c.Files) > 4096 {
+		len(c.Files) > 4096 {
+		return ErrWorkspaceManifest
+	}
+	if c.EmptyReset {
+		if len(c.Files) != 0 || !workspaceID(c.ExpectedRevision) || c.BaseRevision != "" || c.Runtime != nil {
+			return ErrWorkspaceManifest
+		}
+		return nil
+	}
+	if (c.ExpectedRevision == "") != (c.BaseRevision == "") || len(c.Files) == 0 {
 		return ErrWorkspaceManifest
 	}
 	if r := c.Runtime; r != nil && (!workspaceID(r.SkillID) || !workspaceHash.MatchString(r.BundleSHA256) ||

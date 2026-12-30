@@ -39213,6 +39213,24 @@
                 },
                 "sandbox_id": {
                     "type": "string"
+                },
+                "workspace_agent_id": {
+                    "type": "string"
+                },
+                "workspace_config_id": {
+                    "type": "string"
+                },
+                "workspace_config_tenant_id": {
+                    "type": "integer"
+                },
+                "workspace_empty": {
+                    "type": "boolean"
+                },
+                "workspace_revision": {
+                    "type": "string"
+                },
+                "workspace_scope_key": {
+                    "type": "string"
                 }
             }
         },

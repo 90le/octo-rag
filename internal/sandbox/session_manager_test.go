@@ -1921,3 +1921,69 @@ func TestRequireRunningSessionSandboxNoBindingIsNotPaused(t *testing.T) {
 	require.ErrorIs(t, err, ErrNoLiveSessionSandbox)
 	require.NotErrorIs(t, err, ErrSandboxPaused)
 }
+
+type failingCheckedStore struct{ SessionSandboxBindingStore }
+
+func (failingCheckedStore) Get(context.Context, SessionSandboxKey) (*SessionSandboxBinding, error) {
+	return nil, context.DeadlineExceeded
+}
+
+func TestBoundSandboxIDChecked(t *testing.T) {
+	mgr, _ := newSessionManagerExecTestHarness(t)
+	ctx := context.WithValue(t.Context(), types.TenantIDContextKey, uint64(7))
+	_, ok, err := mgr.BoundSandboxIDChecked(ctx, "session")
+	require.NoError(t, err)
+	require.False(t, ok)
+	mgr.bindings = failingCheckedStore{mgr.bindings}
+	_, ok, err = mgr.BoundSandboxIDChecked(ctx, "session")
+	require.False(t, ok)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	_, ok = mgr.BoundSandboxID(ctx, "session")
+	require.False(t, ok)
+}
+
+type recordingSessionWalker struct {
+	*fakeRemoteClient
+	visited []string
+}
+
+func (c *recordingSessionWalker) ListDir(_ context.Context, _ RemoteSandboxHandle, dir string) ([]RemoteDirEntry, error) {
+	c.visited = append(c.visited, dir)
+	switch dir {
+	case "/workspace":
+		var entries []RemoteDirEntry
+		for _, name := range []string{"input", "output", ".skills", "Output", "code"} {
+			entries = append(entries, RemoteDirEntry{Name: name, Type: RemoteEntryDir})
+		}
+		return entries, nil
+	case "/workspace/code":
+		return []RemoteDirEntry{{Path: dir + "/.git", Type: RemoteEntryDir}, {Name: "file", Type: RemoteEntryFile}}, nil
+	default:
+		return []RemoteDirEntry{{Name: "report.md", Type: RemoteEntryFile}}, nil
+	}
+}
+
+func TestSessionBoundManagerListSessionFilesPruned(t *testing.T) {
+	c := &recordingSessionWalker{fakeRemoteClient: newFakeRemoteClient(SandboxTypeDocker)}
+	cfg := DefaultConfig()
+	cfg.DockerImage = "tpl-test"
+	mgr, err := NewSessionBoundManager(SessionBoundManagerConfig{Config: cfg, Client: c, Store: NewMemorySessionSandboxBindingStore(), Checker: &fakeSessionExistenceChecker{exists: true}, SkipHealthProbe: true})
+	require.NoError(t, err)
+	ctx := context.WithValue(t.Context(), types.TenantIDContextKey, uint64(7))
+	_, err = mgr.ExecShellCommand(ctx, "session-a", "true", "", time.Second, nil)
+	require.NoError(t, err)
+	c.visited = nil
+	skip := func(dir string) bool {
+		return dir == "/workspace/input" || dir == "/workspace/output" || dir == "/workspace/.skills" || strings.HasSuffix(dir, "/.git")
+	}
+	files, err := mgr.ListSessionFilesPruned(ctx, "session-a", "/workspace", skip)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"/workspace", "/workspace/Output", "/workspace/code"}, c.visited)
+	require.Len(t, files, 2)
+	require.ElementsMatch(t, []string{"/workspace/Output/report.md", "/workspace/code/file"}, []string{files[0].Path, files[1].Path})
+	c.visited = nil
+	_, err = mgr.ListSessionFiles(ctx, "session-a", "/workspace")
+	require.NoError(t, err)
+	require.Len(t, c.visited, 7)
+	require.Contains(t, c.visited, "/workspace/code/.git")
+}

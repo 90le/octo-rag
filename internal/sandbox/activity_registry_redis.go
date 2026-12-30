@@ -68,6 +68,7 @@ local v
 if existing then
 	v = cjson.decode(existing)
 	v['deadline_ms'] = deadline
+	if ARGV[3] ~= '' then v['title'] = ARGV[3] end
 else
 	if redis.call('EXISTS', KEYS[3]) == 1 then
 		return redis.error_reply('ERR_SESSION_REWIND_LOCKED')

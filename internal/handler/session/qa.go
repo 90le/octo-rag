@@ -1412,7 +1412,15 @@ func (h *Handler) holdQATurn(ctx context.Context, reqCtx *qaRequestContext) (con
 		release func()
 		err     error
 	)
-	if reqCtx.customAgent != nil && reqCtx.customAgent.Config.ManagedSandbox != nil {
+	web, canHoldWeb := h.sessionService.(interface {
+		HoldWebAgentTurn(context.Context, *types.QARequest) (context.Context, func(), error)
+	})
+	if canHoldWeb && reqCtx.customAgent != nil && reqCtx.customAgent.IsAgentMode() &&
+		reqCtx.session != nil && reqCtx.session.ID == reqCtx.sessionID {
+		turnCtx, release, err = web.HoldWebAgentTurn(ctx, &types.QARequest{
+			Session: reqCtx.session, CustomAgent: reqCtx.customAgent, SharedAgentReadOnly: reqCtx.sharedAgentReadOnly,
+		})
+	} else if reqCtx.customAgent != nil && reqCtx.customAgent.Config.ManagedSandbox != nil {
 		managed, supported := h.sessionService.(interface {
 			HoldManagedSandboxTurn(context.Context, *types.QARequest) (context.Context, func(), error)
 		})

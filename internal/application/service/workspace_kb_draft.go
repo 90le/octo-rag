@@ -219,7 +219,7 @@ func (s *WorkspaceDraftService) SubmitWorkspaceFileAsDraft(ctx context.Context, 
 	if expectedSHA256 != p.sha || p.used.Load() || !time.Now().Before(p.expires) {
 		return nil, ErrWorkspaceConflict
 	}
-	grant, err := s.editor(ctx, p.kb)
+	_, err := s.editor(ctx, p.kb)
 	if err != nil {
 		return nil, err
 	}
@@ -244,6 +244,10 @@ func (s *WorkspaceDraftService) SubmitWorkspaceFileAsDraft(ctx context.Context, 
 		if head == nil || head.RevisionID != p.revision {
 			return nil, ErrWorkspaceConflict
 		}
+	}
+	grant, err := s.editor(ctx, p.kb)
+	if err != nil {
+		return nil, err
 	}
 	if file.SHA256 != p.sha || file.RevisionID != p.revision || !grant.KnowledgeBase.UpdatedAt.Equal(p.kbUpdated) ||
 		!time.Now().Before(p.expires) || !p.used.CompareAndSwap(false, true) {

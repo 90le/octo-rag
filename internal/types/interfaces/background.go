@@ -41,6 +41,24 @@ var ErrActivityLimit = errors.New("background: activity limit reached")
 // the given session. Handlers must use it for IDs owned by another session too.
 var ErrWorkNotFound = errors.New("background: work not found in this session")
 
+// Internal activity kinds protect the workspace without creating work that a
+// user or agent can inspect or cancel.
+const (
+	ActivityKindSandboxTerminal         = "sandbox_terminal"
+	ActivityKindSandboxTerminalRecovery = "sandbox_terminal_recovery"
+	ActivityKindSandboxWorkspaceSync    = "sandbox_workspace_sync"
+)
+
+// IsInternalLease reports whether the activity is only a lifecycle guard.
+func (a BackgroundActivity) IsInternalLease() bool {
+	switch a.Kind {
+	case ActivityKindSandboxTerminal, ActivityKindSandboxTerminalRecovery, ActivityKindSandboxWorkspaceSync:
+		return true
+	default:
+		return false
+	}
+}
+
 // BackgroundActivity is one live background item registered for a session.
 type BackgroundActivity struct {
 	ID        string // feature-prefixed, e.g. "sj_..."; opaque to shared code

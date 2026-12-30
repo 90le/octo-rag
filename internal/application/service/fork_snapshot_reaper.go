@@ -114,7 +114,7 @@ func (r *ForkSnapshotReaper) ReapOnce(ctx context.Context) (int, error) {
 			continue
 		}
 		if deleted[snapshotID] {
-			if err := r.sessions.UpdateForkBootstrap(ctx, session.ID, nil); err != nil {
+			if err := r.sessions.UpdateForkBootstrap(ctx, session.ID, reapedForkBootstrap(session)); err != nil {
 				logger.Warnf(ctx, "[ForkSnapshotReaper] clear bootstrap of %s failed: %v",
 					session.ID, err)
 				continue
@@ -141,7 +141,7 @@ func (r *ForkSnapshotReaper) ReapOnce(ctx context.Context) (int, error) {
 				snapshotID, session.ID, err)
 			continue
 		}
-		if err := r.sessions.UpdateForkBootstrap(ctx, session.ID, nil); err != nil {
+		if err := r.sessions.UpdateForkBootstrap(ctx, session.ID, reapedForkBootstrap(session)); err != nil {
 			logger.Warnf(ctx, "[ForkSnapshotReaper] clear bootstrap of %s failed: %v",
 				session.ID, err)
 			continue
@@ -273,6 +273,20 @@ func (r *ForkSnapshotReaper) reapSnapshotLeases(
 		reaped++
 	}
 	return reaped, nil
+}
+
+// A staged attachment can boot a fork long before a workspace tool
+// adopts its tree. Keep the proof of origin, not the provider snapshot.
+func reapedForkBootstrap(session *types.Session) *types.ForkBootstrap {
+	fork := session.ForkBootstrap
+	if !fork.Consumed() || fork.SourceAgentID == "" {
+		return nil
+	}
+	marker := fork.ScopeMarker
+	if marker == "" && fork.SnapshotID != "" && fork.CommitSHA != "" {
+		marker = forkScopeMarkerForAgent(session.ID, fork.SnapshotID, fork.CommitSHA, fork.SourceAgentID)
+	}
+	return &types.ForkBootstrap{SourceAgentID: fork.SourceAgentID, ScopeMarker: marker, CreatedAt: fork.CreatedAt, ConsumedAt: fork.ConsumedAt}
 }
 
 func snapshotHeldOutsideBatch(holders []string, staleIDs map[string]struct{}) bool {

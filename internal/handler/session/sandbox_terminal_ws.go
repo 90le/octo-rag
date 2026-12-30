@@ -69,13 +69,14 @@ var terminalAuthRecheckInterval = time.Minute
 
 // Protocol error codes sent as HTTP close reasons and on error frames.
 const (
-	terminalErrNotBound    = "SANDBOX_NOT_BOUND"
-	terminalErrPaused      = "SANDBOX_PAUSED"
-	terminalErrStopped     = "SANDBOX_STOPPED"
-	terminalErrUnsupported = "TERMINAL_UNSUPPORTED"
-	terminalErrInternal    = "INTERNAL"
-	terminalErrIdle        = "IDLE_DISCONNECTED"
-	terminalErrAuth        = "AUTH_REVOKED"
+	terminalErrNotBound      = "SANDBOX_NOT_BOUND"
+	terminalErrPaused        = "SANDBOX_PAUSED"
+	terminalErrStopped       = "SANDBOX_STOPPED"
+	terminalErrUnsupported   = "TERMINAL_UNSUPPORTED"
+	terminalErrInternal      = "INTERNAL"
+	terminalErrWorkspaceSave = "workspace_save_failed"
+	terminalErrIdle          = "IDLE_DISCONNECTED"
+	terminalErrAuth          = "AUTH_REVOKED"
 )
 
 // terminalUpgrader performs the WebSocket handshake.
@@ -128,6 +129,8 @@ type terminalControlFrame struct {
 	Type string `json:"type"`
 	// Code carries the error code on error frames.
 	Code string `json:"code,omitempty"`
+	// Reason is a stable localization key for workspace save failures.
+	Reason string `json:"reason,omitempty"`
 	// Message is a human-readable detail for error frames.
 	Message string `json:"message,omitempty"`
 	// PID is the remote shell process id on ready frames.
@@ -137,7 +140,8 @@ type terminalControlFrame struct {
 	// Reattachable tells the browser, on ready frames, whether reconnecting
 	// with pty_id resumes this shell. False (Docker) means a reconnect gets a
 	// fresh shell, so the client must not redial silently.
-	Reattachable *bool `json:"reattachable,omitempty"`
+	Reattachable    *bool `json:"reattachable,omitempty"`
+	PendingRecovery bool  `json:"pending_recovery,omitempty"`
 	// ExitCode is set on exited frames (-1 when the provider didn't say).
 	ExitCode *int `json:"exit_code,omitempty"`
 	// Cols/Rows carry resize requests.
@@ -185,7 +189,7 @@ func (h *Handler) SandboxTerminalWS(c *gin.Context) {
 		return
 	}
 
-	ctx := c.Request.Context()
+	ctx := types.WithSessionID(c.Request.Context(), sessionID)
 
 	release, ok := sessionTerminalLimiter.acquire(sessionID)
 	if !ok {
@@ -207,7 +211,7 @@ func (h *Handler) SandboxTerminalWS(c *gin.Context) {
 	// missing one reports SANDBOX_NOT_BOUND. Only a confirmed click sets
 	// provision=1, which may create or resume.
 	allowProvision := terminalFlagParam(c.Query("provision"))
-	provision := h.terminalProvisionPin(ctx, c, allowProvision)
+	provision, agentID := h.terminalProvision(ctx, c, allowProvision)
 
 	// Geometry from the query string; the frontend resizes right after
 	// ready anyway, so defaults only shape the first paint.
@@ -220,7 +224,7 @@ func (h *Handler) SandboxTerminalWS(c *gin.Context) {
 	// The connection outlives the HTTP exchange, so the terminal lifetime is
 	// governed by this derived context, cancelled in cleanup().
 	termCtx, cancelTerm := context.WithCancel(context.WithoutCancel(ctx))
-	terminal, err := h.openTerminal(termCtx, sessionID, provision, allowProvision, opts)
+	terminal, err := h.openTerminal(termCtx, sessionID, provision, allowProvision, opts, agentID)
 	if err != nil {
 		code, detail := terminalErrorFrame(err)
 		logger.Warnf(ctx, "[sandbox-terminal] open failed session=%s provision=%t code=%s: %v",
@@ -244,12 +248,28 @@ func (h *Handler) SandboxTerminalWS(c *gin.Context) {
 		session:        sessionID,
 		terminal:       terminal,
 		idleDisconnect: terminal.IdleDisconnect,
-		authCheck: func(checkCtx context.Context) error {
-			_, err := h.checkTerminalAuth(checkCtx, authClaims, false)
-			return err
-		},
 	}
+	bridge.bindAuthCheck(func(checkCtx context.Context) error {
+		_, err := h.checkTerminalAuth(checkCtx, authClaims, false)
+		return err
+	})
 	bridge.run()
+}
+
+// Both the watcher and the final save must check the ticket and the live
+// workspace grant. Capture the original callback before installing the chain.
+func (b *terminalBridge) bindAuthCheck(ticket func(context.Context) error) {
+	workspace := b.terminal.Reauthorize
+	b.authCheck = func(ctx context.Context) error {
+		if err := ticket(ctx); err != nil {
+			return err
+		}
+		if workspace != nil {
+			return workspace(ctx)
+		}
+		return nil
+	}
+	b.terminal.Reauthorize = b.authCheck
 }
 
 // openTerminal picks the lookup-only or the provisioning entry point. The
@@ -260,10 +280,10 @@ func (h *Handler) openTerminal(
 	sessionID string,
 	provision service.SandboxPin,
 	allowProvision bool,
-	opts sandbox.RemoteTerminalOptions,
+	opts sandbox.RemoteTerminalOptions, agentID string,
 ) (*service.SessionTerminal, error) {
 	if allowProvision {
-		return h.terminalService.EnsureSessionTerminal(ctx, sessionID, provision, opts)
+		return h.terminalService.EnsureSessionTerminal(ctx, sessionID, provision, opts, agentID)
 	}
 	return h.terminalService.OpenSessionTerminal(ctx, sessionID, opts)
 }
@@ -280,24 +300,29 @@ func (h *Handler) openTerminal(
 func (h *Handler) terminalProvisionPin(
 	ctx context.Context, c *gin.Context, allowProvision bool,
 ) service.SandboxPin {
+	pin, _ := h.terminalProvision(ctx, c, allowProvision)
+	return pin
+}
+
+func (h *Handler) terminalProvision(ctx context.Context, c *gin.Context, allowProvision bool) (service.SandboxPin, string) {
 	if !allowProvision || h == nil || c == nil {
-		return service.SandboxPin{}
+		return service.SandboxPin{}, ""
 	}
 	agentID := strings.TrimSpace(c.Query("agent_id"))
 	if agentID == "" {
-		return service.SandboxPin{}
+		return service.SandboxPin{}, ""
 	}
 	agent, agentTenantID, _ := h.resolveAgent(
 		ctx, c, agentID, terminalTenantParam(c.Query("agent_source_tenant_id")))
 	if agent == nil {
-		return service.SandboxPin{}
+		return service.SandboxPin{}, ""
 	}
 	// resolveAgent reports 0 for the caller's own agent, which is exactly the
 	// "use the request workspace" fallback SandboxPin.TenantOr applies.
 	return service.SandboxPin{
 		ConfigID: strings.TrimSpace(agent.Config.SandboxConfigID),
 		TenantID: agentTenantID,
-	}
+	}, agent.ID
 }
 
 func terminalTenantParam(raw string) uint64 {

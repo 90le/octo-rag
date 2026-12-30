@@ -21,10 +21,12 @@ export type SandboxTerminalStatus =
 export type SandboxTerminalControlFrame = {
   type: string
   code?: string
+  reason?: string
   message?: string
   pty_id?: number
   backend?: string
   reattachable?: boolean
+  pending_recovery?: boolean
   exit_code?: number | null
   cols?: number
   rows?: number
@@ -77,8 +79,23 @@ function statusFromErrorCode(
   return 'error'
 }
 
+export function workspaceSaveDetail(reason: string, fallback: string, t: (key: string) => string): string {
+  switch (reason) {
+    case 'auth_revoked': return t('chat.sandbox.workspaceSaveReasons.authRevoked')
+    case 'capacity_exceeded': return t('chat.sandbox.workspaceSaveReasons.capacityExceeded')
+    case 'save_conflict': return t('chat.sandbox.workspaceSaveReasons.saveConflict')
+    case 'save_unconfirmed': return t('chat.sandbox.workspaceSaveReasons.saveUnconfirmed')
+    default: return fallback
+  }
+}
+
+type TerminalConnectOptions = { provision?: boolean; cols?: number; rows?: number }
+
 export type SandboxTerminalSession = {
   status: Ref<SandboxTerminalStatus>
+  pendingRecovery: Ref<boolean>
+  workspaceSaveError: Ref<string>
+  workspaceSaveReason: Ref<string>
   /**
    * status 为 paused 时，沙箱是否可能已被回收（后端回的是 SANDBOX_STOPPED）。
    * Docker 没有暂停：没在运行的容器要么是停止了，要么已被空闲回收删掉，
@@ -104,7 +121,7 @@ export type SandboxTerminalSession = {
    * 按钮才应该传 true：创建/唤醒沙箱是要计费的真实基础设施。打开面板时的
    * 自动连接一律不带：运行中的沙箱直接挂上，暂停或尚未创建则退回让用户确认。
    */
-  connect: (options?: { provision?: boolean; cols?: number; rows?: number }) => void
+  connect: (options?: TerminalConnectOptions) => void
   /** 发送键盘输入（xterm onData 的原始字符串）。 */
   sendInput: (data: string) => void
   /** 同步终端尺寸；ready 后调用。 */
@@ -125,10 +142,15 @@ export function useSandboxTerminal(
   canUseRuntime: (sessionId: string) => boolean,
 ): SandboxTerminalSession {
   const status = ref<SandboxTerminalStatus>('connecting')
+  // 保存结果独立于连接状态，断开和重连期间保留恢复提示。
+  const pendingRecovery = ref(false)
+  const workspaceSaveError = ref('')
+  const workspaceSaveReason = ref('')
   const sandboxMayBeReclaimed = ref(false)
   const reattachable = ref(true)
 
   let ws: WebSocket | null = null
+  let pendingReconnect: TerminalConnectOptions | null = null
   let opening = false
   // 当前这条连接是否已收到 ready。ready 之前断线时服务端未必开了 shell，
   // 照常自动重连；ready 之后断线是否重连取决于 reattachable。
@@ -264,6 +286,12 @@ export function useSandboxTerminal(
       clearPingTimer()
       ws = null
       if (!connection.current()) return
+      if (pendingReconnect) {
+        const options = pendingReconnect
+        pendingReconnect = null
+        session.connect(options)
+        return
+      }
       const reason = typeof event.reason === 'string' ? event.reason : ''
       if (
         event.code === 1008
@@ -307,6 +335,12 @@ export function useSandboxTerminal(
     }
   }
 
+  function clearWorkspaceWarning() {
+    pendingRecovery.value = false
+    workspaceSaveError.value = ''
+    workspaceSaveReason.value = ''
+  }
+
   function handleControlFrame(raw: string) {
     let frame: SandboxTerminalControlFrame
     try {
@@ -315,7 +349,12 @@ export function useSandboxTerminal(
       return
     }
     switch (frame.type) {
+      case 'workspace_saved':
+        clearWorkspaceWarning()
+        break
       case 'ready':
+        if (frame.pending_recovery === true) pendingRecovery.value = true
+        else clearWorkspaceWarning()
         status.value = 'ready'
         readyReceived = true
         reattachable.value = frame.reattachable !== false
@@ -336,6 +375,12 @@ export function useSandboxTerminal(
         break
       }
       case 'error': {
+        if (frame.code === 'workspace_save_failed') {
+          pendingRecovery.value = true
+          workspaceSaveError.value = frame.message || ''
+          workspaceSaveReason.value = frame.reason || ''
+          break
+        }
         sandboxMayBeReclaimed.value = frame.code === 'SANDBOX_STOPPED'
         status.value = statusFromErrorCode(frame.code, allowProvision)
         if (status.value !== 'idle' && status.value !== 'unauthorized' && status.value !== 'paused') {
@@ -376,6 +421,9 @@ export function useSandboxTerminal(
 
   const session: SandboxTerminalSession = {
     status,
+    pendingRecovery,
+    workspaceSaveError,
+    workspaceSaveReason,
     sandboxMayBeReclaimed,
     reattachable,
     onOutput(handler) {
@@ -389,7 +437,15 @@ export function useSandboxTerminal(
       }
     },
     connect(options) {
-      if (!connection.current() || ws || opening) return
+      if (!connection.current() || opening) return
+      if (ws) {
+        // The server can report exit or idle before the final save frame.
+        // Keep the old socket alive and replay only the latest explicit click.
+        if (status.value === 'exited' || status.value === 'idle' || status.value === 'error') {
+          pendingReconnect = { ...options }
+        }
+        return
+      }
       // 丢掉待触发的自动重连，否则它稍后会带着 provision=false 再拨一次，
       // 和用户这次点击抢连接。
       clearReconnectTimer()
@@ -410,7 +466,9 @@ export function useSandboxTerminal(
     },
     resize: sendResize,
     dispose() {
+      pendingReconnect = null
       connection.cancel()
+      clearWorkspaceWarning()
       clearReconnectTimer()
       clearPingTimer()
       if (ws) {

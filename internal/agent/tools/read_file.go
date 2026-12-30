@@ -35,15 +35,16 @@ type ReadFileTool struct {
 }
 
 type ReadFileInput struct {
-	Path       string `json:"path" jsonschema:"Path inside the current session sandbox (relative to /workspace), skill:// resource, saved web:// page, attachment://<handle> (attachment images use attachment://<handle>/images/N), or resource://<handle> for generated files and authorized knowledge-base resources"` //nolint:lll // JSON schema tags must remain on one line.
-	LineOffset int    `json:"line_offset,omitempty" jsonschema:"Web, skills, artifacts and attachments: character offset within a long line; continue at next_line_offset"`                                                                                                                                               //nolint:lll // JSON schema tags must remain on one line.
-	Offset     int    `json:"offset,omitempty" jsonschema:"1-based line number; continue at next_offset"`
-	Limit      int    `json:"limit,omitempty" jsonschema:"Text lines (default 2000); attachment images (default 1, max 4; full always 1)"` //nolint:lll // JSON schema tags must remain on one line.
-	MaxBytes   int64  `json:"max_bytes,omitempty" jsonschema:"Text byte budget; at most 65536 (web: 51200)"`
-	Query      string `json:"query,omitempty" jsonschema:"Find lines containing all words, case-insensitively"`
-	Regex      bool   `json:"regex,omitempty" jsonschema:"Match query as one regular expression"`
-	Detail     string `json:"detail,omitempty" jsonschema:"Image descriptions: brief (default); full for exact chart/table values, calculations, close reading or complete transcription; one image per call"` //nolint:lll // JSON schema tags must remain on one line.
-	Focus      string `json:"focus,omitempty" jsonschema:"What to look for; specify relevant labels, series and values when reading charts or tables"`                                                         //nolint:lll // JSON schema tags must remain on one line.
+	WorkspaceRevision string `json:"workspace_revision,omitempty" jsonschema:"Exact committed Web workspace revision from list_sandbox_files. Omit for current."`
+	Path              string `json:"path" jsonschema:"Path inside the current session sandbox (relative to /workspace), skill:// resource, saved web:// page, attachment://<handle> (attachment images use attachment://<handle>/images/N), or resource://<handle> for generated files and authorized knowledge-base resources"` //nolint:lll // JSON schema tags must remain on one line.
+	LineOffset        int    `json:"line_offset,omitempty" jsonschema:"Web, skills, artifacts and attachments: character offset within a long line; continue at next_line_offset"`                                                                                                                                               //nolint:lll // JSON schema tags must remain on one line.
+	Offset            int    `json:"offset,omitempty" jsonschema:"1-based line number; continue at next_offset"`
+	Limit             int    `json:"limit,omitempty" jsonschema:"Text lines (default 2000); attachment images (default 1, max 4; full always 1)"` //nolint:lll // JSON schema tags must remain on one line.
+	MaxBytes          int64  `json:"max_bytes,omitempty" jsonschema:"Text byte budget; at most 65536 (web: 51200)"`
+	Query             string `json:"query,omitempty" jsonschema:"Find lines containing all words, case-insensitively"`
+	Regex             bool   `json:"regex,omitempty" jsonschema:"Match query as one regular expression"`
+	Detail            string `json:"detail,omitempty" jsonschema:"Image descriptions: brief (default); full for exact chart/table values, calculations, close reading or complete transcription; one image per call"` //nolint:lll // JSON schema tags must remain on one line.
+	Focus             string `json:"focus,omitempty" jsonschema:"What to look for; specify relevant labels, series and values when reading charts or tables"`                                                         //nolint:lll // JSON schema tags must remain on one line.
 }
 
 func NewReadFileTool(source SandboxFileSource) *ReadFileTool {
@@ -186,6 +187,20 @@ func (t *ReadFileTool) Execute(ctx context.Context, args json.RawMessage) (*type
 	if input.Detail != "" && input.Detail != types.ImageDetailBrief && input.Detail != types.ImageDetailFull {
 		return &types.ToolResult{Success: false, Error: "detail must be brief or full"}, nil
 	}
+	if input.WorkspaceRevision != "" {
+		if strings.TrimSpace(input.WorkspaceRevision) != input.WorkspaceRevision ||
+			t.workspace == nil || strings.Contains(input.Path, "://") ||
+			strings.HasPrefix(strings.TrimSpace(input.Path), "sandbox:") {
+			return &types.ToolResult{Error: "Historical reads require a persistent workspace file."}, nil
+		}
+		versioned, ok := t.workspace.source.(interface {
+			WithWorkspaceRevision(context.Context, string) context.Context
+		})
+		if !ok {
+			return &types.ToolResult{Error: "Workspace history unavailable."}, nil
+		}
+		ctx = versioned.WithWorkspaceRevision(ctx, input.WorkspaceRevision)
+	}
 	result, err := t.read(ctx, input)
 	if result != nil && len(result.Images) > 0 {
 		result.ImageDetail, result.ImageFocus = input.Detail, strings.TrimSpace(input.Focus)
@@ -195,6 +210,9 @@ func (t *ReadFileTool) Execute(ctx context.Context, args json.RawMessage) (*type
 
 func (t *ReadFileTool) read(ctx context.Context, input ReadFileInput) (*types.ToolResult, error) {
 	input.Path = strings.TrimSpace(input.Path)
+	if input.WorkspaceRevision != "" {
+		return t.readWorkspace(ctx, input)
+	}
 	if strings.HasPrefix(input.Path, "result://") {
 		if t.pages != nil {
 			return t.pages(ctx, input), nil
@@ -272,6 +290,13 @@ func (t *ReadFileTool) read(ctx context.Context, input ReadFileInput) (*types.To
 			}, nil
 		}
 		return t.readKnowledgeResource(ctx, input)
+	}
+	return t.readWorkspace(ctx, input)
+}
+
+func (t *ReadFileTool) readWorkspace(ctx context.Context, input ReadFileInput) (*types.ToolResult, error) {
+	if input.LineOffset != 0 {
+		return &types.ToolResult{Error: "line_offset is unavailable for workspace files"}, nil
 	}
 	if activeIMWorkspace(ctx) && (input.Path != path.Clean(input.Path) || strings.Contains(input.Path, "\\")) {
 		return &types.ToolResult{Error: "invalid workspace path"}, nil

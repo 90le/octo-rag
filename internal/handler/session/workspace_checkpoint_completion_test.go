@@ -10,10 +10,13 @@ import (
 	"github.com/Tencent/WeKnora/internal/agent/skills"
 	"github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/event"
+	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
 )
 
 type stubShellRunner struct {
@@ -409,4 +412,39 @@ func TestCompletionTextOnlyPlanKeepsCheckpointAndClearsParentFiles(t *testing.T)
 	require.Equal(t, types.ResponseTypeComplete, final.Type)
 	require.Equal(t, messages.saved.Content, final.Data["final_content"])
 	require.Equal(t, []map[string]interface{}{}, final.Data["artifacts"])
+}
+
+type checkpointStorageProbe struct {
+	turn types.WebWorkspaceTurn
+	interfaces.StorageBackendResolver
+	calls int
+}
+
+func (p *checkpointStorageProbe) ResolveFileService(ctx context.Context, _ *types.Tenant, _, _, _ string) (interfaces.FileService, string, error) {
+	p.turn, _ = types.WebWorkspaceTurnFromContext(ctx)
+	p.calls++
+	return nil, "", errors.New("storage offline")
+}
+
+func TestWorkspaceCheckpointCompletionWithoutBinding(t *testing.T) {
+	runner := &stubShellRunner{}
+	h, msg := newCheckpointHandler(t, runner, stubSandboxIDLookup{})
+	h.ctx = types.WithPrincipal(context.WithValue(h.ctx, types.TenantIDContextKey, uint64(1)), types.Principal{Type: types.PrincipalWebUser, ID: "owner"})
+	turn := types.WebWorkspaceTurn{SessionID: "s1", AgentID: "resolved", ConfigID: "cfg", ConfigTenantID: 1}
+	h.ctx = logger.CloneContext(types.WithWebWorkspaceTurn(h.ctx, turn))
+	probe := &checkpointStorageProbe{}
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.Exec(`CREATE TABLE workspace_policies (tenant_id INTEGER PRIMARY KEY, revision INTEGER, settings TEXT, updated_by TEXT, reason TEXT, updated_at DATETIME)`).Error)
+	require.NoError(t, db.Exec(`INSERT INTO workspace_policies (tenant_id, revision, settings) VALUES (1, 1, '{"defaults":{"enabled":true,"web":true},"overrides":{}}')`).Error)
+	h.checkpointer.WithWorkspace(db, nil, probe, nil)
+	h.collectCompletedArtifacts(msg, event.AgentCompleteData{NoFiles: true}, nil)
+	require.Equal(t, 1, probe.calls)
+	require.Equal(t, turn, probe.turn)
+	require.Zero(t, runner.calls)
+	require.NotNil(t, msg.SandboxCheckpoint)
+	require.Equal(t, "unavailable", msg.SandboxCheckpoint.WorkspaceScopeKey)
+	require.Empty(t, msg.SandboxCheckpoint.WorkspaceRevision)
+	require.False(t, msg.SandboxCheckpoint.WorkspaceEmpty)
+	require.Empty(t, msg.SandboxCheckpoint.CommitSHA)
 }

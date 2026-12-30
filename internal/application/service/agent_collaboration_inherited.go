@@ -16,6 +16,7 @@ import (
 // childSource is set only after AgentQA has resolved the actual model. It is
 // never accepted from an API or a model-supplied tool argument.
 type childSource struct {
+	Pin             SandboxPin
 	Agent           *types.CustomAgent
 	ModelID         string
 	SandboxConfigID string

@@ -11,22 +11,25 @@
 // Contract:
 //   - Never returns an error. A failed checkpoint yields nil, the message
 //     simply carries no checkpoint, and that fork point degrades.
-//   - Never lazy-creates a sandbox: an empty sandboxID short-circuits.
+//   - Never provisions a sandbox. An empty ID skips only the Git checkpoint.
 //   - Idempotent inside the sandbox: the script initialises the repository
 //     only when absent, so pause/resume and sandbox rebuilds self-heal.
 package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/application/access"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"gorm.io/gorm"
 )
 
 // SandboxShellRunner is the narrow subset of sandbox behaviour the
@@ -53,13 +56,12 @@ var gitSHAPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // WorkspaceCheckpointer commits /workspace after each agent turn.
 type WorkspaceCheckpointer struct {
-	runner   SandboxShellRunner
-	activity interfaces.ActivityRegistry
+	workspace *webWorkspaceDeps
+	runner    SandboxShellRunner
+	activity  interfaces.ActivityRegistry
 }
 
-// NewWorkspaceCheckpointer wires a checkpointer. A nil runner yields a
-// checkpointer that degrades to "no checkpoint", matching the graceful
-// degradation contract used by ArtifactCollector.
+// NewWorkspaceCheckpointer wires optional Git checkpoint execution.
 func NewWorkspaceCheckpointer(runner SandboxShellRunner) *WorkspaceCheckpointer {
 	return &WorkspaceCheckpointer{runner: runner}
 }
@@ -107,12 +109,28 @@ func (c *WorkspaceCheckpointer) backgroundActive(ctx context.Context, sessionID 
 //     it, every turn has exactly one checkpoint and fork boundaries are always
 //     resolvable.
 func checkpointScriptFor(l sandbox.WorkspaceLayout, messageID string) string {
+	return checkpointScriptForScope(l, messageID, "")
+}
+
+const checkpointScopeMismatch = 74
+
+func checkpointScriptForScope(l sandbox.WorkspaceLayout, messageID, expectedScope string) string {
+	var guard string
+	if expectedScope != "" {
+		// Check inside the pinned exec, before even adopting a legacy .git.
+		guard = fmt.Sprintf(`scope_file=%s
+test ! -L "$scope_file" && test -f "$scope_file" &&
+  test "$(wc -c < "$scope_file")" -eq %d &&
+  test "$(head -c %d "$scope_file")" = %s || exit %d
+`, shellSingleQuote(l.Root+"/"+webScopeFile), len(expectedScope), len(expectedScope), shellSingleQuote(expectedScope), checkpointScopeMismatch)
+	}
 	return fmt.Sprintf(`set -e
+%s%s
 %s
-%s
-git_ws add -A
+git_ws rm -q --cached --ignore-unmatch -- .octo-workspace-scope '.octo-restore-*'
+git_ws add -A -- . ':!.octo-workspace-scope' ':!.octo-restore-*'
 git_ws commit -q --allow-empty -m 'turn:%s'
-git_ws rev-parse HEAD`, gitWorkspacePreambleFor(l), gitWorkspaceEnsureRepo(), messageID)
+git_ws rev-parse HEAD`, guard, gitWorkspacePreambleFor(l), gitWorkspaceEnsureRepo(), messageID)
 }
 
 func checkpointScript(workspace, gitDir, messageID string) string {
@@ -121,33 +139,185 @@ func checkpointScript(workspace, gitDir, messageID string) string {
 	}, messageID)
 }
 
-// Checkpoint commits /workspace and returns the resulting checkpoint, or nil
-// when anything at all went wrong. It never returns an error by design: the
-// caller runs on the turn-completion path and must not be blocked here.
-func (c *WorkspaceCheckpointer) Checkpoint(
-	ctx context.Context, sessionID, sandboxID, messageID string,
-) *types.SandboxCheckpoint {
-	if c == nil || c.runner == nil {
-		return nil
-	}
-	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(messageID) == "" {
-		return nil
-	}
-	// No bound sandbox means there is nothing to snapshot, and a checkpoint
-	// without a sandbox ID could never be validated at fork time anyway.
-	if strings.TrimSpace(sandboxID) == "" {
-		return nil
-	}
-	if v, ok := c.runner.(WorkspaceVersioning); ok && !v.VersionsWorkspace(ctx, sessionID) {
-		return nil
-	}
+// WithWorkspace includes the authorized persistent head without starting a container.
+func (c *WorkspaceCheckpointer) WithWorkspace(db *gorm.DB, files interfaces.FileService, resolver interfaces.StorageBackendResolver, shares access.SharedAgentFileLookup) *WorkspaceCheckpointer {
+	c.workspace = &webWorkspaceDeps{db: db, files: files, resolver: resolver, shares: shares}
+	return c
+}
 
-	layout, err := workspaceLayoutFor(ctx, c.runner, sessionID)
+// Layout lookup is read-only. Providers without layout metadata use the
+// standard isolated remote workspace, including turns without a sandbox.
+func checkpointLayout(ctx context.Context, provider any, sessionID string) (sandbox.WorkspaceLayout, error) {
+	p, ok := provider.(sandbox.SessionWorkspaceLayoutProvider)
+	if !ok {
+		return sandbox.RemoteWorkspaceLayout(), nil
+	}
+	layout, err := p.SessionWorkspaceLayout(ctx, sessionID)
+	return layout.Normalized(), err
+}
+
+func isIsolatedWebWorkspaceLayout(ctx context.Context, provider any, sessionID string) (bool, error) {
+	layout, err := checkpointLayout(ctx, provider, sessionID)
+	return err == nil && isolatedWebLayout(layout), err
+}
+
+func isolatedWebLayout(layout sandbox.WorkspaceLayout) bool {
+	return layout.Root == sandbox.SessionWorkspaceRoot && !layout.IsSharedRemote() && !layout.IsHost()
+}
+
+const unavailableWorkspaceScope = "unavailable"
+
+// A scope without a revision or explicit empty flag records a failed
+// manifest read. Its Git tree alone cannot represent the persistent files.
+func hasPersistentWorkspace(cp *types.SandboxCheckpoint) bool {
+	return cp != nil && (cp.WorkspaceScopeKey != "" || hasWorkspaceSnapshot(cp))
+}
+
+// RequireRunningSessionSandbox forwards the lookup-only probe to the pinned
+// provider. In particular, checkpointing must not resume a stopped machine.
+func (a *PinnedSessionSandbox) RequireRunningSessionSandbox(ctx context.Context, sid string) error {
+	mgr, err := a.managerChecked(ctx, sid)
 	if err != nil {
-		logger.Warnf(ctx, "[WorkspaceCheckpointer] layout unavailable session=%s: %v", sessionID, err)
+		return err
+	}
+	if mgr == nil {
+		return sandbox.ErrNoLiveSessionSandbox
+	}
+	if probe, ok := mgr.(interface {
+		RequireRunningSessionSandbox(context.Context, string) error
+	}); ok {
+		return probe.RequireRunningSessionSandbox(ctx, sid)
+	}
+	return nil
+}
+
+// Checkpoint pairs Git with a persistent snapshot only for the same scope.
+func (c *WorkspaceCheckpointer) Checkpoint(ctx context.Context, sessionID, sandboxID, messageID string) *types.SandboxCheckpoint {
+	if c == nil || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(messageID) == "" {
 		return nil
 	}
-	command := checkpointScriptFor(layout, messageID)
+	d := c.workspace
+	persistent := d != nil && types.HasDirectWebPrincipal(ctx) && !types.IsIMSandboxTurn(ctx)
+	git := c.runner != nil && strings.TrimSpace(sandboxID) != ""
+	if v, ok := c.runner.(WorkspaceVersioning); git && ok {
+		git = v.VersionsWorkspace(ctx, sessionID)
+	}
+	if !git && !persistent {
+		return nil
+	}
+	// Both snapshots must use the same layout observation.
+	layout, layoutErr := checkpointLayout(ctx, c.runner, sessionID)
+	var cp *types.SandboxCheckpoint
+	if persistent && (layoutErr != nil || isolatedWebLayout(layout)) {
+		cp = c.persistentCheckpoint(ctx, sessionID, layoutErr)
+	}
+	if !git || layoutErr != nil || !layout.HasRoot() || layout.GitDir == "" {
+		return cp
+	}
+	var expected string
+	if cp != nil {
+		if !hasWorkspaceSnapshot(cp) {
+			return cp
+		}
+		expected = cp.WorkspaceScopeKey
+		if probe, ok := c.runner.(interface {
+			RequireRunningSessionSandbox(context.Context, string) error
+		}); ok && probe.RequireRunningSessionSandbox(ctx, sessionID) != nil {
+			return cp
+		}
+		if reader, ok := c.runner.(boundedWebReader); ok {
+			raw, err := reader.ReadSessionFileBounded(ctx, sessionID, layout.Root+"/"+webScopeFile, int64(len(expected)))
+			if err != nil || string(raw) != expected {
+				return cp
+			}
+		}
+	}
+	snapshot := c.gitCheckpoint(ctx, sessionID, sandboxID, messageID, layout, expected)
+	if cp == nil {
+		return snapshot
+	}
+	if snapshot != nil {
+		cp.CommitSHA, cp.SandboxID = snapshot.CommitSHA, snapshot.SandboxID
+		cp.BackgroundActive = cp.BackgroundActive || snapshot.BackgroundActive
+	}
+	return cp
+}
+
+func (c *WorkspaceCheckpointer) persistentCheckpoint(ctx context.Context, sessionID string, layoutErr error) *types.SandboxCheckpoint {
+	d := c.workspace
+	ctx = WithSessionWorkspaceShares(types.WithSessionID(webOwnerContext(ctx), sessionID), d.shares)
+	turn, bound := webWorkspaceTurnFromContext(ctx)
+	pin := turn.Pin
+	// A failed lookup must not make stale Git bytes look authoritative.
+	// Retain the resolved identity without attaching unverified Git metadata.
+	unavailable := func(err error) *types.SandboxCheckpoint {
+		logger.Warnf(ctx, "[WorkspaceCheckpointer] persistent snapshot unavailable: %v", err)
+		cp := &types.SandboxCheckpoint{CommittedAt: time.Now().UTC(), BackgroundActive: c.backgroundActive(ctx, sessionID)}
+		cp.WorkspaceScopeKey = unavailableWorkspaceScope
+		cp.WorkspaceAgentID = turn.AgentID
+		cp.WorkspaceConfigID = pin.ConfigID
+		if !pin.IsZero() {
+			cp.WorkspaceConfigTenantID = pin.TenantOr(webOwner(ctx))
+		}
+		return cp
+	}
+	// A layout or storage failure must still retain a known identity so a
+	// later rewind can associate this turn with the right workspace.
+	enabled, err := d.workspaceEligibility(ctx, webOwner(ctx))
+	if err == nil && !enabled {
+		return nil
+	}
+	lookupErr := errors.Join(err, layoutErr)
+	if !bound && d.db != nil {
+		var err error
+		pin, err = NewSessionSandboxPinner(d.db).Read(ctx, sessionID)
+		if err != nil {
+			return unavailable(err)
+		}
+		if hasNamedSandboxConfig(pin.ConfigID) {
+			var session types.Session
+			if err := d.db.WithContext(ctx).Select("owner_auth_source", "agent_config").Where("id=? AND tenant_id=?", sessionID, webOwner(ctx)).Take(&session).Error; err != nil {
+				return unavailable(err)
+			}
+			if last := session.LastRequestState; session.OwnerAuthSource == types.AuthSourceWeb && last != nil && last.AgentEnabled {
+				turn.AgentID = last.AgentID
+			}
+		}
+	}
+	if lookupErr != nil {
+		return unavailable(lookupErr)
+	}
+	if !hasNamedSandboxConfig(pin.ConfigID) || (!bound && turn.AgentID == "") {
+		return nil
+	}
+	ws, scope, err := OpenSessionWorkspace(ctx, d.db, d.files, d.resolver)
+	if err != nil {
+		return unavailable(err)
+	}
+	if scope.Channel != "web" {
+		return nil
+	}
+	cp := &types.SandboxCheckpoint{CommittedAt: time.Now().UTC(), BackgroundActive: c.backgroundActive(ctx, sessionID)}
+	cp.WorkspaceScopeKey = workspaceScopeDigest(scope)
+	cp.WorkspaceAgentID = scope.AgentID
+	cp.WorkspaceConfigID = pin.ConfigID
+	cp.WorkspaceConfigTenantID = pin.TenantOr(scope.TenantID)
+	head, err := ws.manifest(ctx, scope, "")
+	if err != nil {
+		logger.Warnf(ctx, "[WorkspaceCheckpointer] cannot read persistent head: %v", err)
+		return cp
+	}
+	if head == nil || len(head.Files) == 0 {
+		cp.WorkspaceEmpty = true
+	} else {
+		cp.WorkspaceRevision = head.RevisionID
+	}
+	return cp
+}
+
+func (c *WorkspaceCheckpointer) gitCheckpoint(ctx context.Context, sessionID, sandboxID, messageID string, layout sandbox.WorkspaceLayout, expectedScope string) *types.SandboxCheckpoint {
+	var err error
+	command := checkpointScriptForScope(layout, messageID, expectedScope)
 	// Read before committing: no tool runs while the turn is finishing, so no
 	// background work can start between this read and the commit.
 	backgroundActive := c.backgroundActive(ctx, sessionID)
@@ -171,6 +341,9 @@ func (c *WorkspaceCheckpointer) Checkpoint(
 	if result == nil {
 		logger.Warnf(ctx, "[WorkspaceCheckpointer] nil result session=%s message=%s",
 			sessionID, messageID)
+		return nil
+	}
+	if expectedScope != "" && result.ExitCode == checkpointScopeMismatch {
 		return nil
 	}
 	if result.ExitCode != 0 {

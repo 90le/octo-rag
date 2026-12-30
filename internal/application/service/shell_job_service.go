@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -103,12 +104,13 @@ type ShellJobService struct {
 	remoteExec        remoteExecFunc
 	boundSandbox      boundSandboxFunc
 	// listFiles overrides output-directory listing in tests.
-	listFiles    func(context.Context, string, string) ([]sandbox.RemoteDirEntry, error)
-	skillCapture skillEnvCaptures
-	replica      string
-	swept        sync.Mutex
-	mu           sync.Mutex
-	cursors      map[string]shellJobCursor // key: tenant\0session\0run\0work
+	listFiles     func(context.Context, string, string) ([]sandbox.RemoteDirEntry, error)
+	skillCapture  skillEnvCaptures
+	workspaceSync sync.Map // pendingSkillCapture -> *workspaceJobHook
+	replica       string
+	swept         sync.Mutex
+	mu            sync.Mutex
+	cursors       map[string]shellJobCursor // key: tenant\0session\0run\0work
 }
 
 type shellJobCursor struct {
@@ -212,6 +214,9 @@ func (s *ShellJobService) SubmitShellJob(ctx context.Context, ref interfaces.Ses
 		return tools.ShellJobSubmission{}, fmt.Errorf("IM sandbox grants end with the current turn")
 	}
 	if s.local != nil && s.onHostSession(ctx, ref) {
+		if expected, _ := ctx.Value(workspaceExpectedSandboxKey{}).(string); expected != "" {
+			return tools.ShellJobSubmission{}, sandbox.ErrBoundSandboxChanged
+		}
 		return s.local.SubmitShellJob(ctx, ref, req)
 	}
 	if !s.RemoteAvailable() {
@@ -230,7 +235,7 @@ func (s *ShellJobService) SubmitShellJob(ctx context.Context, ref interfaces.Ses
 		stop := context.AfterFunc(lockCtx, cancel)
 		defer stop()
 		defer cancel()
-		result, err = s.submitRemoteShellJob(submitCtx, ref, req)
+		result, err = s.submitRemoteShellJob(s.markSessionLocked(submitCtx, ref), ref, req)
 		return err
 	})
 	return result, err
@@ -250,7 +255,7 @@ func (s *ShellJobService) submitRemoteShellJob(ctx context.Context, ref interfac
 		Name:  "shelljob.ensure_bound_sandbox",
 		Input: map[string]interface{}{"session_id": ref.SessionID},
 	})
-	sandboxID, err := s.ensureBoundSandbox(bindCtx, ref)
+	sandboxID, err := s.jobSandbox(bindCtx, ref)
 	bindSpan.Finish(map[string]interface{}{"sandbox_id": sandboxID}, nil, err)
 	if err != nil {
 		return tools.ShellJobSubmission{}, err
@@ -294,6 +299,13 @@ func (s *ShellJobService) submitRemoteShellJob(ctx context.Context, ref interfac
 		if !reserved {
 			err = errShellJobIDTaken
 			continue
+		}
+		// Install before the index exposes this job to a sweeper or waiter.
+		if run, ok := ctx.Value(workspaceSyncKey{}).(func(context.Context, string) error); ok {
+			if err := s.index.RecordOutcome(ctx, ref, "workspace:"+jobID, "pending"); err != nil {
+				return tools.ShellJobSubmission{}, err
+			}
+			s.HoldWorkspaceSync(ctx, ref, jobID, run)
 		}
 		meta = sandbox.ShellJobMeta{
 			ID: jobID, TenantID: ref.TenantID, SandboxTenantID: ref.TenantID,
@@ -452,6 +464,9 @@ func (s *ShellJobService) submitRemoteShellJob(ctx context.Context, ref interfac
 		beginSpan.Finish(map[string]interface{}{
 			"finished": finished != nil, "degraded": degraded, "unparsed": unparsed,
 		}, nil, err)
+		if err != nil {
+			s.workspaceSync.Delete(pendingSkillCapture{ref, jobID})
+		}
 		if errors.Is(err, errShellJobIDTaken) {
 			continue
 		}
@@ -462,7 +477,7 @@ func (s *ShellJobService) submitRemoteShellJob(ctx context.Context, ref interfac
 	}
 	if finished != nil {
 		if forwarded.Stdout > preview.stdout.total || forwarded.Stderr > preview.stderr.total {
-			results, readErr := s.Status(ctx, ref, []string{jobID}, interfaces.StatusOptions{Detailed: true})
+			results, readErr := s.Status(context.WithValue(ctx, inlineDiscardStatusKey{}, true), ref, []string{jobID}, interfaces.StatusOptions{Detailed: true})
 			if readErr == nil && len(results) == 1 && results[0].Terminal &&
 				results[0].State != interfaces.WorkStateLost {
 				finished.Result = results[0]
@@ -557,7 +572,7 @@ func (s *ShellJobService) finishedBeforeRegistering(
 	ctx context.Context, ref interfaces.SessionRef, jobID string,
 	meta sandbox.ShellJobMeta, preview *shellJobPreview,
 ) (tools.ShellJobSubmission, bool) {
-	results, err := s.Status(ctx, ref, []string{jobID}, interfaces.StatusOptions{Detailed: true})
+	results, err := s.Status(context.WithValue(ctx, inlineDiscardStatusKey{}, true), ref, []string{jobID}, interfaces.StatusOptions{Detailed: true})
 	if err != nil {
 		logger.Warnf(ctx, "[ShellJob] check state before registering id=%s: %v", jobID, err)
 		return tools.ShellJobSubmission{}, false
@@ -664,7 +679,8 @@ func (s *ShellJobService) Status(ctx context.Context, ref interfaces.SessionRef,
 		return nil, fmt.Errorf("remote shell jobs are unavailable")
 	}
 	readCtx := withShellReadScope(maintenanceCtx(ctx, ref), opts.RunID, opts.OutputBudget)
-	snapshots, errs := s.remoteRead(readCtx, ref, ids, s.sandboxFor(ctx, ref, ids))
+	sandboxIDs := s.sandboxFor(ctx, ref, ids)
+	snapshots, errs := s.remoteRead(readCtx, ref, ids, sandboxIDs)
 	if len(snapshots) != len(ids) {
 		return nil, fmt.Errorf("shell job batch read returned %d of %d", len(snapshots), len(ids))
 	}
@@ -679,19 +695,31 @@ func (s *ShellJobService) Status(ctx context.Context, ref interfaces.SessionRef,
 	}
 	out := make([]interfaces.WorkResult, len(ids))
 	for i, snap := range snapshots {
-		if errs != nil && errs[ids[i]] != nil {
-			out[i] = lostResult(sandbox.ShellJobMeta{ID: ids[i]}, errs[ids[i]].Error())
-			continue
+		id := ids[i]
+		readable := false
+		switch {
+		case errs[id] != nil:
+			out[i] = lostResult(sandbox.ShellJobMeta{ID: id}, errs[id].Error())
+		case snap.Missing || belongsToOtherSession(snap.Meta, ref):
+			out[i] = lostResult(sandbox.ShellJobMeta{ID: id}, "job directory missing or belongs to another session")
+		default:
+			readable = true
+			out[i] = s.applyOutputFiles(ctx, ref, ShellJobResult(snap, false), snap.Meta)
+			if out[i].ID == "" {
+				out[i].ID = id
+			}
 		}
-		if snap.Missing || belongsToOtherSession(snap.Meta, ref) {
-			out[i] = lostResult(sandbox.ShellJobMeta{ID: ids[i]}, "job directory missing or belongs to another session")
-			continue
+		if out[i].Terminal {
+			entry := ShellJobIndexEntry{SessionRef: ref, WorkID: id, SandboxID: sandboxIDs[id]}
+			if err := s.settleWorkspaceStatus(ctx, entry, snap, &out[i]); err != nil {
+				return nil, err
+			}
 		}
-		out[i] = s.applyOutputFiles(ctx, ref, ShellJobResult(snap, false), snap.Meta)
-		if out[i].ID == "" {
-			out[i].ID = ids[i]
+		// Pending publication hides the final payload. The same run must
+		// still be able to read those bytes once the owner finishes saving.
+		if readable && (out[i].Terminal || !interfaces.IsTerminalWorkState(snap.Status.State)) {
+			s.noteReadCursor(ref, opts.RunID, id, snap)
 		}
-		s.noteReadCursor(ref, opts.RunID, ids[i], snap)
 	}
 	return out, nil
 }
@@ -771,6 +799,10 @@ func ParseShellJobNoticeState(text string) string {
 	}
 }
 
+// cancelCompletionKey selects the output-bearing notice when cancellation
+// wins the race to publish a terminal workspace job.
+type cancelCompletionKey struct{}
+
 // Cancel asks the watcher of each id to stop. The returned state is whatever
 // status.json said at that moment; the durable terminal state arrives as a notice.
 func (s *ShellJobService) Cancel(ctx context.Context, ref interfaces.SessionRef,
@@ -806,20 +838,38 @@ func (s *ShellJobService) cancelRemoteJob(ctx context.Context, ref interfaces.Se
 	if s.remoteRead == nil || s.remoteExec == nil {
 		return interfaces.WorkResult{}, fmt.Errorf("remote shell jobs are unavailable")
 	}
-	snapshots, errs := s.remoteRead(maintenanceCtx(ctx, ref), ref, []string{id}, map[string]string{id: sandboxID})
-	if err := errs[id]; err != nil {
+	read := func() (sandbox.ShellJobSnapshot, error) {
+		snapshots, errs := s.remoteRead(maintenanceCtx(ctx, ref), ref, []string{id}, map[string]string{id: sandboxID})
+		if err := errs[id]; err != nil {
+			return sandbox.ShellJobSnapshot{}, err
+		}
+		if len(snapshots) != 1 {
+			return sandbox.ShellJobSnapshot{}, fmt.Errorf("unreadable cancellation status for %s", id)
+		}
+		snap := snapshots[0]
+		if snap.Missing || snap.Meta.ID != id || snap.Meta.TenantID != ref.TenantID ||
+			snap.Meta.SessionID != ref.SessionID || snap.Meta.SandboxID != sandboxID {
+			return sandbox.ShellJobSnapshot{}, interfaces.ErrWorkNotFound
+		}
+		return snap, nil
+	}
+	snap, err := read()
+	if err != nil {
 		return interfaces.WorkResult{}, err
 	}
-	if len(snapshots) != 1 {
-		return interfaces.WorkResult{}, fmt.Errorf("unreadable cancellation status for %s", id)
-	}
-	snap := snapshots[0]
-	if snap.Missing || snap.Meta.ID != id || snap.Meta.TenantID != ref.TenantID ||
-		snap.Meta.SessionID != ref.SessionID || snap.Meta.SandboxID != sandboxID {
-		return interfaces.WorkResult{}, interfaces.ErrWorkNotFound
+	finish := func(final sandbox.ShellJobSnapshot) (interfaces.WorkResult, error) {
+		if force || !interfaces.IsTerminalWorkState(final.Status.State) {
+			return interfaces.WorkResult{ID: id, State: final.Status.State, Title: final.Meta.Title, Terminal: interfaces.IsTerminalWorkState(final.Status.State)}, nil
+		}
+		entry := ShellJobIndexEntry{SessionRef: ref, WorkID: id, SandboxID: sandboxID}
+		result := s.applyOutputFiles(ctx, ref, ShellJobResult(final, false), final.Meta)
+		if err := s.settleWorkspaceStatus(context.WithValue(ctx, cancelCompletionKey{}, true), entry, final, &result); err != nil {
+			return interfaces.WorkResult{}, err
+		}
+		return result, nil
 	}
 	if interfaces.IsTerminalWorkState(snap.Status.State) {
-		return interfaces.WorkResult{ID: id, State: snap.Status.State, Terminal: true}, nil
+		return finish(snap)
 	}
 	if snap.Status.State != interfaces.WorkStateRunning {
 		return interfaces.WorkResult{}, fmt.Errorf("unreadable cancellation status for %s", id)
@@ -842,10 +892,21 @@ func (s *ShellJobService) cancelRemoteJob(ctx context.Context, ref interfaces.Se
 		(status.State != interfaces.WorkStateRunning && !interfaces.IsTerminalWorkState(status.State)) {
 		return interfaces.WorkResult{}, fmt.Errorf("cancel status unreadable for %s; retry cancellation", id)
 	}
-	return interfaces.WorkResult{
-		ID: id, State: status.State, Title: snap.Meta.Title,
-		Terminal: interfaces.IsTerminalWorkState(status.State),
-	}, nil
+	if !force && interfaces.IsTerminalWorkState(status.State) {
+		// The cancel script only returns status.json. Re-read the final
+		// streams and validate ownership again before claiming publication.
+		// Leave an unreadable or inconsistent snapshot for the sweeper.
+		final, err := read()
+		if err != nil {
+			return interfaces.WorkResult{}, err
+		}
+		if final.Status.State != status.State {
+			return interfaces.WorkResult{}, fmt.Errorf("inconsistent final cancellation status for %s", id)
+		}
+		return finish(final)
+	}
+	snap.Status = status
+	return finish(snap)
 }
 
 // sandboxFor is the expected sandbox of each id. The index member wins.
@@ -1086,7 +1147,7 @@ func (s *ShellJobService) SweepOnce(ctx context.Context) error {
 			if err != nil || closed {
 				return err
 			}
-			return s.sweepSession(lockCtx, ref, entries)
+			return s.sweepSession(s.markSessionLocked(lockCtx, ref), ref, entries)
 		}); err != nil {
 			logger.Warnf(ctx, "[ShellJob] sweep session=%s: %v", ref.SessionID, err)
 		}
@@ -1173,6 +1234,21 @@ func (s *ShellJobService) settleCapturedOutcomes(ctx context.Context) {
 	if s.index == nil {
 		return
 	}
+	s.workspaceSync.Range(func(key, value any) bool {
+		item := key.(pendingSkillCapture)
+		if !value.(*workspaceJobHook).done.Load() {
+			state, ok, err := s.index.Outcome(ctx, item.ref, "workspace-request:"+item.id)
+			if err == nil && !ok {
+				state, ok, err = s.index.Outcome(ctx, item.ref, item.id)
+			}
+			if err == nil && ok {
+				if err := s.settleWorkspaceSync(ctx, item.ref, item.id, state); err != nil {
+					logger.Warnf(ctx, "[ShellJob] workspace sync failed: %v", err)
+				}
+			}
+		}
+		return true
+	})
 	for _, item := range s.skillCapture.pending() {
 		state, ok, err := s.index.Outcome(ctx, item.ref, item.id)
 		if err != nil {
@@ -1230,42 +1306,109 @@ func (s *ShellJobService) stopOrphanedJob(ctx context.Context, ref interfaces.Se
 func (s *ShellJobService) finishTerminal(ctx context.Context, ref interfaces.SessionRef,
 	entry ShellJobIndexEntry, snap sandbox.ShellJobSnapshot,
 ) {
-	s.skillCapture.settle(ctx, ref, entry.WorkID, snap.Status.State)
-	claimed, err := s.index.ClaimWork(ctx, ref, entry.WorkID)
-	if err != nil {
-		logger.Warnf(ctx, "[ShellJob] claim terminal id=%s: %v", entry.WorkID, err)
-		return
-	}
-	if !claimed {
-		return
-	}
-	s.recordShellJobOutcome(ctx, ref, entry.WorkID, snap.Status.State)
 	result := s.applyOutputFiles(ctx, ref, ShellJobResult(snap, false), snap.Meta)
 	if result.ID == "" {
 		result.ID = entry.WorkID
 	}
-	if err := s.lifecycle.Finish(ctx, ref, shellJobNotice(entry.WorkID, snap, result.State, result.OutputFiles), result,
-		snap.Meta.ParentMessageID); err != nil {
-		logger.Warnf(ctx, "[ShellJob] finish id=%s: %v", entry.WorkID, err)
-		if rqErr := s.index.Requeue(ctx, entry); rqErr != nil {
-			logger.Warnf(ctx, "[ShellJob] requeue id=%s: %v", entry.WorkID, rqErr)
+	syncFailed := s.applyWorkspaceSync(ctx, ref, entry.WorkID, &result)
+	if !result.Terminal {
+		s.renewRunning(ctx, ref, entry.WorkID, snap)
+		return
+	}
+	if err := s.publishTerminal(ctx, ref, entry, snap, result, syncFailed); err != nil {
+		logger.Warnf(ctx, "[ShellJob] publish terminal id=%s: %v", entry.WorkID, err)
+	}
+}
+
+// Inline probes discard their own registration. A post-registration
+// probe instead publishes completion under the launcher's existing lock.
+type inlineDiscardStatusKey struct{}
+
+// Detailed status and cancellation must agree on whether a remote exit
+// is publishable. A pending handoff leaves the index and notice untouched.
+func (s *ShellJobService) settleWorkspaceStatus(ctx context.Context, entry ShellJobIndexEntry, snap sandbox.ShellJobSnapshot, result *interfaces.WorkResult) error {
+	syncFailed := s.applyWorkspaceSync(ctx, entry.SessionRef, entry.WorkID, result)
+	if !result.Terminal {
+		return nil
+	}
+	return s.finishWorkspaceStatus(ctx, entry, snap, *result, syncFailed)
+}
+
+func (s *ShellJobService) finishWorkspaceStatus(ctx context.Context, entry ShellJobIndexEntry, snap sandbox.ShellJobSnapshot, result interfaces.WorkResult, syncFailed bool) error {
+	ref := entry.SessionRef
+	if s.index == nil || ctx.Value(inlineDiscardStatusKey{}) == true {
+		return nil
+	}
+	state, ok, err := s.index.Outcome(ctx, ref, "workspace:"+entry.WorkID)
+	if err != nil {
+		return err
+	}
+	if !ok || (state != "saved" && state != "failed") {
+		return nil
+	}
+	publish := func(call context.Context) error {
+		if result.State == interfaces.WorkStateLost {
+			parent := snap.Meta.ParentMessageID
+			if belongsToOtherSession(snap.Meta, ref) {
+				parent = ""
+			}
+			return s.publishLost(call, ref, entry, "job directory missing or sandbox replaced", parent)
+		}
+		return s.publishTerminal(call, ref, entry, snap, result, syncFailed)
+	}
+	if ctx.Value(workspaceSessionLock{s.index, ref}) == true {
+		return publish(ctx)
+	}
+	return s.index.WithSessionLock(ctx, ref, publish)
+}
+
+func (s *ShellJobService) publishTerminal(ctx context.Context, ref interfaces.SessionRef, entry ShellJobIndexEntry, snap sandbox.ShellJobSnapshot, result interfaces.WorkResult, syncFailed bool) error {
+	claimed, err := s.index.ClaimWork(ctx, ref, entry.WorkID)
+	if err != nil || !claimed {
+		return err
+	}
+	if result.State == interfaces.WorkStateLost {
+		s.skillCapture.drop(ref, entry.WorkID)
+	} else {
+		s.skillCapture.settle(ctx, ref, entry.WorkID, result.State)
+	}
+	s.recordShellJobOutcome(ctx, ref, entry.WorkID, result.State)
+	notice := shellJobNotice(entry.WorkID, snap, result.State, result.OutputFiles)
+	if ctx.Value(cancelCompletionKey{}) == true {
+		// Stream views already respect the shell read budget. Quote each
+		// one so embedded newlines cannot split a model-facing notice.
+		if snap.Stdout.Text != "" {
+			notice.Text += fmt.Sprintf(" stdout=%q", snap.Stdout.Text)
+		}
+		if snap.Stderr.Text != "" {
+			notice.Text += fmt.Sprintf(" stderr=%q", snap.Stderr.Text)
 		}
 	}
+	if syncFailed {
+		notice.Text += " " + workspaceSyncFailure
+	}
+	if err := s.lifecycle.Finish(ctx, ref, notice, result,
+		snap.Meta.ParentMessageID); err != nil {
+		return errors.Join(err, s.index.Requeue(ctx, entry))
+	}
+	return nil
 }
 
 func (s *ShellJobService) finishLost(ctx context.Context, ref interfaces.SessionRef,
 	entry ShellJobIndexEntry, reason, parentMessageID string,
 ) {
-	s.skillCapture.drop(ref, entry.WorkID)
-	claimed, err := s.index.ClaimWork(ctx, ref, entry.WorkID)
-	if err != nil {
-		logger.Warnf(ctx, "[ShellJob] claim lost id=%s: %v", entry.WorkID, err)
-		return
+	if err := s.settleWorkspaceSync(ctx, ref, entry.WorkID, interfaces.WorkStateLost); err != nil {
+		if errors.Is(err, errWorkspaceSyncPending) {
+			return
+		}
+		logger.Warnf(ctx, "[ShellJob] lost job workspace retained: %v", err)
 	}
-	if !claimed {
-		return
+	if err := s.publishLost(ctx, ref, entry, reason, parentMessageID); err != nil {
+		logger.Warnf(ctx, "[ShellJob] publish lost id=%s: %v", entry.WorkID, err)
 	}
-	s.recordShellJobOutcome(ctx, ref, entry.WorkID, interfaces.WorkStateLost)
+}
+
+func (s *ShellJobService) publishLost(ctx context.Context, ref interfaces.SessionRef, entry ShellJobIndexEntry, reason, parentMessageID string) error {
 	meta := sandbox.ShellJobMeta{
 		ID: entry.WorkID, TenantID: ref.TenantID, SessionID: ref.SessionID,
 		SandboxID: entry.SandboxID, Title: reason,
@@ -1275,18 +1418,23 @@ func (s *ShellJobService) finishLost(ctx context.Context, ref interfaces.Session
 		Meta:   meta,
 		Status: sandbox.ShellJobStatus{State: interfaces.WorkStateLost, EndedAt: ptrTime(time.Now().UTC())},
 	}
-	if err := s.lifecycle.Finish(ctx, ref, shellJobNotice(entry.WorkID, snap, interfaces.WorkStateLost, nil), result,
-		parentMessageID); err != nil {
-		logger.Warnf(ctx, "[ShellJob] finish lost id=%s: %v", entry.WorkID, err)
-		if rqErr := s.index.Requeue(ctx, entry); rqErr != nil {
-			logger.Warnf(ctx, "[ShellJob] requeue id=%s: %v", entry.WorkID, rqErr)
-		}
-	}
+	snap.Meta.ParentMessageID = parentMessageID
+	return s.publishTerminal(ctx, ref, entry, snap, result, false)
 }
 
 func (s *ShellJobService) renewRunning(ctx context.Context, ref interfaces.SessionRef,
 	id string, snap sandbox.ShellJobSnapshot,
 ) {
+	// The session lock serializes this refresh with terminal publication.
+	// A long-running job must retain its handoff marker for the next sweeper.
+	if s.index != nil {
+		key := "workspace:" + id
+		if state, ok, err := s.index.Outcome(ctx, ref, key); err != nil {
+			logger.Warnf(ctx, "[ShellJob] check workspace handoff id=%s: %v", id, err)
+		} else if ok && state == "pending" {
+			s.recordShellJobOutcome(ctx, ref, key, state)
+		}
+	}
 	found, err := s.lifecycle.Alive(ctx, ref, id, shellJobRenewLease)
 	if err != nil {
 		logger.Warnf(ctx, "[ShellJob] renew id=%s: %v", id, err)
@@ -1323,6 +1471,9 @@ func (s *ShellJobService) OnStop(context.Context, interfaces.SessionRef) error {
 // OnDelete stops detached jobs before the session's shared-machine workspace
 // or pin disappears. Failed cancellation leaves tracking intact and aborts deletion.
 func (s *ShellJobService) OnDelete(ctx context.Context, ref interfaces.SessionRef) error {
+	if s.index == nil {
+		s.dropWorkspaceSession(ctx, ref)
+	}
 	if s.local != nil && s.onHostSession(ctx, ref) {
 		return s.local.OnDelete(ctx, ref)
 	}
@@ -1345,6 +1496,26 @@ func (s *ShellJobService) OnDelete(ctx context.Context, ref interfaces.SessionRe
 			if err == nil && !result.Terminal {
 				return fmt.Errorf("shell job %s is still stopping; retry session deletion", e.WorkID)
 			}
+			// The submitting replica owns the cleanup callback. Leave a
+			// durable cancellation request before dropping its index entry,
+			// even if the subsequent session deletion is rolled back.
+			outcome, ok, err := s.index.Outcome(ctx, ref, "workspace:"+e.WorkID)
+			if err != nil {
+				return err
+			}
+			if ok && outcome == "pending" {
+				if err := s.index.RecordOutcome(ctx, ref, "workspace-request:"+e.WorkID, interfaces.WorkStateCancelled); err != nil {
+					return err
+				}
+				if s.lifecycle.Registry != nil {
+					if err := s.lifecycle.Discard(ctx, ref, e.WorkID); err != nil {
+						return err
+					}
+				}
+				if err := s.index.RecordOutcome(ctx, ref, "workspace:"+e.WorkID, "failed"); err != nil {
+					return err
+				}
+			}
 		}
 		if err := s.index.client.Set(ctx, s.index.closedKey(ref), "1", interfaces.NoticeRetention).Err(); err != nil {
 			return err
@@ -1355,6 +1526,7 @@ func (s *ShellJobService) OnDelete(ctx context.Context, ref interfaces.SessionRe
 		if err := s.index.DeleteSessionCursors(ctx, ref); err != nil {
 			return err
 		}
+		s.dropWorkspaceSession(s.markSessionLocked(ctx, ref), ref)
 		s.skillCapture.dropSession(ref)
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -1778,6 +1950,34 @@ func nextStreamOffset(st sandbox.ShellJobStream) int64 {
 	return st.TotalBytes
 }
 
+// A workspace job must stay on the handle already hydrated by beginBound.
+// In particular a failed lookup cannot fall back to the provisioning probe.
+func (s *ShellJobService) jobSandbox(ctx context.Context, ref interfaces.SessionRef) (string, error) {
+	expected, _ := ctx.Value(workspaceExpectedSandboxKey{}).(string)
+	if expected == "" {
+		return s.ensureBoundSandbox(ctx, ref)
+	}
+	ctx = types.WithSandboxTenantID(types.WithExecutionTenant(ctx, ref.TenantID), ref.TenantID)
+	var id string
+	var found bool
+	if s.pinned != nil {
+		var err error
+		id, found, err = boundSandboxIDChecked(ctx, s.pinned, ref.SessionID)
+		if err != nil {
+			return "", err
+		}
+	} else if s.boundSandbox != nil {
+		id, found = s.boundSandbox(ctx, ref.SessionID)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if !found || id != expected {
+		return "", sandbox.ErrBoundSandboxChanged
+	}
+	return expected, nil
+}
+
 // ensureBoundSandbox returns the session's sandbox id. A first command has
 // no binding yet: one ordinary exec (empty ExpectedSandboxID) takes the same
 // resolveSession path as shell_exec and creates it. The job script itself
@@ -1914,3 +2114,169 @@ func hostname() string {
 func osGetpid() int { return os.Getpid() }
 
 func ptrTime(t time.Time) *time.Time { return &t }
+
+type (
+	workspaceSyncKey            struct{}
+	workspaceExpectedSandboxKey struct{}
+	workspaceJobHook            struct {
+		once sync.Once
+		run  func(context.Context, string) error
+		err  error
+		done atomic.Bool
+	}
+)
+
+var errWorkspaceSyncPending = errors.New("workspace sync pending on submitting replica")
+
+const (
+	workspaceSyncFailure        = "Workspace sync failed; changes were not saved."
+	workspaceSyncHandoffTimeout = 90 * time.Second
+)
+
+// HoldWorkspaceSync binds publication to the job's terminal transition. No
+// identity, closure or filesystem content is serialized to the job index.
+func (s *ShellJobService) HoldWorkspaceSync(_ context.Context, ref interfaces.SessionRef, id string, run func(context.Context, string) error) {
+	if run == nil || id == "" {
+		return
+	}
+	s.workspaceSync.LoadOrStore(pendingSkillCapture{ref, id}, &workspaceJobHook{run: run})
+}
+
+// Submit, sweep and deletion already hold the non-reentrant index lock.
+// Status and the submitting replica's late callbacks must acquire it too.
+type workspaceSessionLock struct {
+	index *ShellJobIndex
+	ref   interfaces.SessionRef
+}
+
+func (s *ShellJobService) markSessionLocked(ctx context.Context, ref interfaces.SessionRef) context.Context {
+	return context.WithValue(ctx, workspaceSessionLock{s.index, ref}, true)
+}
+
+func (s *ShellJobService) settleWorkspaceSync(ctx context.Context, ref interfaces.SessionRef, id, state string) error {
+	if s.index == nil || ctx.Value(workspaceSessionLock{s.index, ref}) == true {
+		return s.settleWorkspaceSyncLocked(ctx, ref, id, state)
+	}
+	// Ordinary shells without a workspace never need the publication lock.
+	if _, local := s.workspaceSync.Load(pendingSkillCapture{ref, id}); !local {
+		outcome, _, err := s.index.Outcome(ctx, ref, "workspace:"+id)
+		if err != nil {
+			return errWorkspaceSyncPending
+		}
+		if outcome == "failed" {
+			return errors.New("workspace sync failed")
+		}
+		if outcome != "pending" {
+			return nil
+		}
+	}
+	var result error
+	err := s.index.WithSessionLock(ctx, ref, func(call context.Context) error {
+		result = s.settleWorkspaceSyncLocked(call, ref, id, state)
+		return nil
+	})
+	if err != nil {
+		return errWorkspaceSyncPending
+	}
+	return result
+}
+
+func (s *ShellJobService) settleWorkspaceSyncLocked(ctx context.Context, ref interfaces.SessionRef, id, state string) error {
+	key := pendingSkillCapture{ref, id}
+	v, ok := s.workspaceSync.Load(key)
+	if !ok {
+		// Only the submitting process holds the authorized callback. A different
+		// sweeper signals the terminal state but must not publish success first.
+		if s.index == nil {
+			return nil
+		}
+		outcome, _, err := s.index.Outcome(ctx, ref, "workspace:"+id)
+		if err != nil {
+			return errWorkspaceSyncPending
+		}
+		switch outcome {
+		case "pending":
+			if sinceRaw, hasSince, sinceErr := s.index.Outcome(ctx, ref, "workspace-since:"+id); sinceErr == nil && hasSince {
+				if ts, parseErr := strconv.ParseInt(sinceRaw, 10, 64); parseErr == nil && time.Since(time.Unix(ts, 0)) > workspaceSyncHandoffTimeout {
+					if err := s.index.RecordOutcome(ctx, ref, "workspace:"+id, "failed"); err != nil {
+						return errWorkspaceSyncPending
+					}
+					return errors.New("workspace sync failed: submitting replica unavailable")
+				}
+			} else if sinceErr == nil {
+				s.recordShellJobOutcome(ctx, ref, "workspace-since:"+id, strconv.FormatInt(time.Now().UTC().Unix(), 10))
+			}
+			s.recordShellJobOutcome(ctx, ref, "workspace-request:"+id, state)
+			return errWorkspaceSyncPending
+		case "failed":
+			return errors.New("workspace sync failed")
+		}
+		return nil
+	}
+	hook := v.(*workspaceJobHook)
+	hook.once.Do(func() {
+		var outcome string
+		var err error
+		if s.index != nil {
+			outcome, _, err = s.index.Outcome(ctx, ref, "workspace:"+id)
+		}
+		if err != nil || outcome == "failed" {
+			// The other replica may already have delivered a failure notice.
+			// Only release the local holder and protect its interrupted files.
+			hook.err = errors.Join(errors.New("workspace sync failed: already timed out"), err, hook.run(ctx, interfaces.WorkStateLost))
+		} else {
+			hook.err = hook.run(ctx, state)
+			if s.index != nil && outcome == "pending" {
+				final := "saved"
+				if hook.err != nil {
+					final = "failed"
+				}
+				current, _, readErr := s.index.Outcome(ctx, ref, "workspace:"+id)
+				if readErr != nil || current != "pending" {
+					hook.err = errors.Join(hook.err, errors.New("workspace sync failed: pending outcome lost"), readErr)
+				} else if writeErr := s.index.RecordOutcome(ctx, ref, "workspace:"+id, final); writeErr != nil {
+					hook.err = errors.Join(hook.err, writeErr)
+				}
+			}
+		}
+		hook.run = nil
+		hook.done.Store(true)
+		// Waiters and repeated sweeps must observe the same terminal error.
+		time.AfterFunc(interfaces.NoticeRetention, func() { s.workspaceSync.CompareAndDelete(key, hook) })
+	})
+	return hook.err
+}
+
+func (s *ShellJobService) applyWorkspaceSync(ctx context.Context, ref interfaces.SessionRef, id string, result *interfaces.WorkResult) bool {
+	err := s.settleWorkspaceSync(ctx, ref, id, result.State)
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, errWorkspaceSyncPending) {
+		*result = interfaces.WorkResult{ID: id, State: interfaces.WorkStateRunning, Title: result.Title}
+		return false
+	}
+	if result.State == interfaces.WorkStateLost || result.State == interfaces.WorkStateCancelled {
+		return false
+	}
+	result.State = interfaces.WorkStateFailed
+	if p, ok := result.Payload.(ShellJobPayload); ok {
+		p.State = result.State
+		p.Stderr = strings.TrimSpace(p.Stderr + "\n" + workspaceSyncFailure)
+		result.Payload = p
+	}
+	return true
+}
+
+func (s *ShellJobService) dropWorkspaceSession(ctx context.Context, ref interfaces.SessionRef) {
+	s.workspaceSync.Range(func(key, value any) bool {
+		item := key.(pendingSkillCapture)
+		if item.ref == ref {
+			if err := s.settleWorkspaceSync(ctx, ref, item.id, interfaces.WorkStateCancelled); err != nil {
+				logger.Warnf(ctx, "[ShellJob] cancelled workspace: %v", err)
+			}
+			s.workspaceSync.CompareAndDelete(key, value)
+		}
+		return true
+	})
+}

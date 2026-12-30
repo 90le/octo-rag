@@ -1154,13 +1154,15 @@ func (h *AgentStreamHandler) collectCompletedArtifacts(msg *types.Message, data 
 	//
 	// Best-effort throughout: a nil checkpoint just means this message
 	// cannot serve as a fork point.
-	if h.checkpointer != nil && h.sandboxIDLookup != nil {
+	if h.checkpointer != nil {
 		checkpointCtx := context.WithoutCancel(h.ctx)
-		if sandboxID, ok := h.sandboxIDLookup.BoundSandboxID(checkpointCtx, h.sessionID); ok {
-			msg.SandboxCheckpoint = h.checkpointer.Checkpoint(
-				checkpointCtx, h.sessionID, sandboxID, h.assistantMessageID,
-			)
+		var sandboxID string
+		if h.sandboxIDLookup != nil {
+			if id, ok := h.sandboxIDLookup.BoundSandboxID(checkpointCtx, h.sessionID); ok {
+				sandboxID = id
+			}
 		}
+		msg.SandboxCheckpoint = h.checkpointer.Checkpoint(checkpointCtx, h.sessionID, sandboxID, h.assistantMessageID)
 	}
 
 	if event.CheckCompletionEvidence(h.ctx) != nil {

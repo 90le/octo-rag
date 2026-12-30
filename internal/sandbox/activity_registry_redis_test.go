@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/background"
 	"github.com/Tencent/WeKnora/internal/background/backgroundtest"
 	"github.com/Tencent/WeKnora/internal/sandbox/admission"
 	"github.com/Tencent/WeKnora/internal/sandbox/allocation"
@@ -186,4 +187,24 @@ func TestRedisSharedActivityLeasesRemainSessionScoped(t *testing.T) {
 	active, err = registry.store.hasBackgroundActivity(ctx, key)
 	require.NoError(t, err)
 	require.False(t, active)
+}
+
+func TestActivityRegistryRefreshTitle(t *testing.T) {
+	store, _, _ := newRedisBindingTestStore(t)
+	for name, registry := range map[string]interfaces.ActivityRegistry{"memory": background.NewMemoryActivityRegistry(nil), "redis": NewRedisActivityRegistry(store)} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			ref := interfaces.SessionRef{TenantID: 7, SessionID: "s1"}
+			item := interfaces.BackgroundActivity{ID: "pty", Kind: interfaces.ActivityKindSandboxTerminal, StartedAt: time.Unix(100, 0), Title: "base:"}
+			require.NoError(t, registry.Add(ctx, ref, item, time.Minute, 1))
+			for _, title := range []string{"base:next", ""} {
+				item.Title = title
+				require.NoError(t, registry.Add(ctx, ref, item, time.Minute, 1))
+				live, err := registry.List(ctx, ref)
+				require.NoError(t, err)
+				require.Len(t, live, 1)
+				require.Equal(t, "base:next", live[0].Title)
+			}
+		})
+	}
 }

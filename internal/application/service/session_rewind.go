@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/application/access"
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/sandbox"
@@ -165,6 +166,7 @@ type rewindSuggestionBatchCleaner interface {
 
 // SessionRewindService implements in-place rewind.
 type SessionRewindService struct {
+	workspace   *webWorkspaceDeps
 	sessions    rewindSessionStore
 	messages    rewindMessageStore
 	sandbox     SessionRewindSandboxPort
@@ -176,6 +178,13 @@ type SessionRewindService struct {
 	activity    interfaces.ActivityRegistry
 	// suspendedRuns closes runs suspended on prompts before the cut.
 	suspendedRuns *SuspendedRunService
+}
+
+// WithWorkspace enables rewind of persistent Web revisions, including
+// sessions which never allocated a machine.
+func (s *SessionRewindService) WithWorkspace(db *gorm.DB, files interfaces.FileService, resolver interfaces.StorageBackendResolver, shares access.SharedAgentFileLookup) *SessionRewindService {
+	s.workspace = &webWorkspaceDeps{db: db, files: files, resolver: resolver, shares: shares}
+	return s
 }
 
 // SetSuspendedRuns lets rewind close the session's suspended runs.
@@ -286,6 +295,20 @@ func (s *SessionRewindService) Rewind(
 		return nil, err
 	}
 
+	// The exclusive rewind lock forbids registering new activities. Repair
+	// a missing recovery lease before acquiring it, then recheck on restore.
+	if s.workspace != nil && s.activity != nil && types.HasDirectWebPrincipal(ctx) {
+		l := lockWebSession(sessionID)
+		err := l.reconcileRemoteRecovery(ctx, s.activity, interfaces.SessionRef{TenantID: source.TenantID, SessionID: sessionID})
+		busy := l.unsaved || l.tainted
+		l.release(sessionID)
+		if err != nil {
+			return nil, err
+		}
+		if busy {
+			return nil, ErrRewindSourceBusy
+		}
+	}
 	history, err := s.keptCheckpointHistory(ctx, sessionID, rewindPoint)
 	if err != nil {
 		return nil, err
@@ -307,25 +330,60 @@ func (s *SessionRewindService) Rewind(
 	}
 
 	var abandonedBootstrap *types.ForkBootstrap
-	workspaceReset, reason, resetErr := s.resetWorkspaceIfPossible(workCtx, sessionID, history)
+	// Resolve once under the rewind lock. A second lookup after restoring
+	// heads could fail after mutation, or disagree about an unopened fork.
+	currentID, found, err := boundSandboxIDChecked(workCtx, s.sandbox, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("session rewind: sandbox binding: %w", err)
+	}
+	if !found || strings.TrimSpace(currentID) == "" {
+		currentID = ""
+	}
+	workspaceReset, reason, rollback, resetErr := s.resetWorkspaceIfPossible(workCtx, source, currentID, history)
 	if resetErr != nil {
 		return nil, resetErr
+	}
+	// Keep compensation live under the rewind lock until metadata and
+	// the transcript have both advanced.
+	var restoreBootstrap *types.ForkBootstrap
+	fail := func(err error) error {
+		if rollback != nil {
+			err = errors.Join(err, rollback(workCtx))
+		}
+		if restoreBootstrap != nil {
+			if restoreErr := s.sessions.UpdateForkBootstrap(persistCtx, source.ID, restoreBootstrap); restoreErr != nil {
+				err = errors.Join(err, fmt.Errorf("session rewind: restore fork bootstrap: %w", restoreErr))
+			} else {
+				source.ForkBootstrap = restoreBootstrap
+			}
+		}
+		return err
 	}
 	if !workspaceReset {
 		if err := s.rejectIfBusy(persistCtx, sessionID); err != nil {
 			return nil, err
 		}
-		if reason == RewindSkipNoSandbox {
+	}
+	// A manifest-only rewind can succeed before the fork has booted.
+	// Keep its future Git bootstrap aligned independently of that success.
+	if pending := source.ForkBootstrap; pending != nil && !pending.Consumed() {
+		if currentID == "" {
+			// An unconsumed bootstrap's only pointer, ConsumedAt, is nil.
+			// Preserve its value before the store can update the session.
+			original := *pending
 			aligned, abandoned, err := s.syncPendingForkBootstrap(persistCtx, source, history)
 			if err != nil {
-				return nil, err
+				return nil, fail(err)
 			}
-			if aligned {
-				workspaceReset = true
+			if abandoned != nil || (aligned && source.ForkBootstrap.CommitSHA != original.CommitSHA) {
+				restoreBootstrap = &original
+			}
+			abandonedBootstrap = abandoned
+			workspaceReset = workspaceReset || aligned
+			if workspaceReset {
 				reason = ""
 			} else if abandoned != nil {
 				reason = RewindSkipNoCheckpoint
-				abandonedBootstrap = abandoned
 			}
 		}
 	}
@@ -336,9 +394,9 @@ func (s *SessionRewindService) Rewind(
 	)
 	if err != nil {
 		if workspaceReset {
-			return nil, fmt.Errorf("session rewind: delete messages after workspace reset: %w", err)
+			return nil, fail(fmt.Errorf("session rewind: delete messages after workspace reset: %w", err))
 		}
-		return nil, fmt.Errorf("session rewind: delete messages: %w", err)
+		return nil, fail(fmt.Errorf("session rewind: delete messages: %w", err))
 	}
 
 	// Deleting the snapshot is the one step of the bootstrap handover that
@@ -389,43 +447,416 @@ func (s *SessionRewindService) keptCheckpointHistory(
 	return historyThroughForkPoint(kept, rewindPoint), nil
 }
 
-func (s *SessionRewindService) resetWorkspaceIfPossible(
-	ctx context.Context, sessionID string, history []*types.Message,
-) (bool, RewindSkipReason, error) {
-	if s.sandbox == nil {
-		return false, RewindSkipNoSandbox, nil
+func hasWorkspaceSnapshot(cp *types.SandboxCheckpoint) bool {
+	return cp != nil && (cp.WorkspaceRevision != "" || cp.WorkspaceEmpty)
+}
+
+func latestReachableRewindCheckpoint(history []*types.Message) *types.SandboxCheckpoint {
+	for i := len(history) - 1; i >= 0; i-- {
+		msg := history[i]
+		if msg == nil || msg.Role != "assistant" {
+			continue
+		}
+		cp := msg.SandboxCheckpoint
+		if cp != nil && !cp.BackgroundActive && (strings.TrimSpace(cp.CommitSHA) != "" || hasPersistentWorkspace(cp)) {
+			return cp
+		}
 	}
-	currentID, ok := s.sandbox.BoundSandboxID(ctx, sessionID)
-	if !ok || strings.TrimSpace(currentID) == "" {
-		return false, RewindSkipNoSandbox, nil
+	return nil
+}
+
+type rewindTarget struct {
+	turn             webTurnIdentity
+	ws               *SessionWorkspaceService
+	kept             *types.SandboxCheckpoint
+	keptIndex        int
+	keptInvalid      bool
+	seenInKept       bool
+	touchedInDeleted bool
+}
+
+func invalidWorkspaceCheckpoint(cp *types.SandboxCheckpoint) bool {
+	return hasPersistentWorkspace(cp) && (cp.WorkspaceScopeKey == forkCopiedWorkspaceScope || cp.WorkspaceScopeKey == unavailableWorkspaceScope || !hasWorkspaceSnapshot(cp) || (cp.WorkspaceEmpty && cp.WorkspaceRevision != ""))
+}
+
+// The full history selects affected scopes. Only the retained prefix can
+// supply a restore point. Reauthorize each distinct candidate before use.
+func (s *SessionRewindService) rewindTargets(ctx context.Context, source *types.Session, history []*types.Message) ([]*rewindTarget, error) {
+	d := s.workspace
+	var all []*types.Message
+	var err error
+	if lister, ok := s.messages.(rewindCheckpointLister); ok {
+		all, err = lister.ListAssistantCheckpointsUpTo(ctx, source.ID, time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC), "")
+	} else {
+		all, err = s.messages.GetRecentMessagesBySession(ctx, source.ID, -1)
+	}
+	if err != nil {
+		return nil, err
+	}
+	byTurn := make(map[webTurnIdentity]*rewindTarget)
+	byScope := make(map[string]*rewindTarget)
+	var targets []*rewindTarget
+	open := func(cp *types.SandboxCheckpoint) (*rewindTarget, error) {
+		turn, err := d.checkpointIdentity(ctx, source, cp)
+		if err != nil {
+			return nil, err
+		}
+		if cp == nil && !hasNamedSandboxConfig(turn.Pin.ConfigID) {
+			return nil, nil
+		}
+		if turn.AgentID == "" || turn.Pin.IsZero() {
+			return nil, ErrWorkspaceUnavailable
+		}
+		target := byTurn[turn]
+		if target == nil {
+			ws, scope, err := OpenSessionWorkspace(withWebWorkspaceTurn(ctx, turn), d.db, d.files, d.resolver)
+			if err != nil {
+				return nil, err
+			}
+			key := workspaceScopeDigest(scope)
+			target = byScope[key]
+			if target == nil {
+				target = &rewindTarget{turn: turn, ws: ws, keptIndex: -1}
+				byScope[key] = target
+				targets = append(targets, target)
+			}
+			byTurn[turn] = target
+		}
+		if cp != nil && cp.WorkspaceScopeKey != "" && cp.WorkspaceScopeKey != unavailableWorkspaceScope && byScope[cp.WorkspaceScopeKey] != target {
+			return nil, ErrRewindSandboxReplaced
+		}
+		return target, nil
+	}
+	keptIDs := make(map[string]bool, len(history))
+	lastUnknown, lastComplete := -1, -1
+	for i, msg := range history {
+		if msg == nil || msg.Role != "assistant" {
+			continue
+		}
+		keptIDs[msg.ID] = true
+		cp := msg.SandboxCheckpoint
+		if !hasPersistentWorkspace(cp) {
+			continue
+		}
+		if cp.WorkspaceScopeKey == forkCopiedWorkspaceScope || (cp.WorkspaceScopeKey == unavailableWorkspaceScope && cp.WorkspaceAgentID == "") {
+			lastUnknown = i
+			continue
+		}
+		target, err := open(cp)
+		if err != nil {
+			return nil, err
+		}
+		target.seenInKept = true
+		// A later complete snapshot supersedes a failure only for its own scope.
+		if invalidWorkspaceCheckpoint(cp) {
+			target.kept, target.keptIndex, target.keptInvalid = nil, i, true
+		} else if !cp.BackgroundActive {
+			target.kept, target.keptIndex, target.keptInvalid = cp, i, false
+			lastComplete = i
+		}
+	}
+	for _, msg := range all {
+		if msg == nil || msg.Role != "assistant" || keptIDs[msg.ID] || !hasPersistentWorkspace(msg.SandboxCheckpoint) {
+			continue
+		}
+		cp := msg.SandboxCheckpoint
+		if cp.WorkspaceScopeKey == forkCopiedWorkspaceScope {
+			continue
+		}
+		if cp.WorkspaceScopeKey == unavailableWorkspaceScope && cp.WorkspaceAgentID == "" {
+			return nil, ErrRewindNoCheckpoint
+		}
+		target, err := open(cp)
+		if err != nil {
+			return nil, err
+		}
+		target.touchedInDeleted = true
+	}
+	if lastUnknown >= 0 && lastUnknown >= lastComplete {
+		return nil, ErrRewindNoCheckpoint
+	}
+	hasPersistentHistory := len(targets) > 0
+	if last := source.LastRequestState; source.OwnerAuthSource == types.AuthSourceWeb && last != nil && last.AgentEnabled && last.AgentID != "" {
+		// A newly selected agent can have files without a completed turn.
+		enabled, err := d.workspaceEligibility(ctx, source.TenantID)
+		if err != nil {
+			return nil, err
+		}
+		if enabled {
+			active, err := open(nil)
+			if err != nil {
+				return nil, err
+			}
+			if !hasPersistentHistory && active != nil && latestReachableCheckpoint(history) != nil {
+				// Enabling persistence does not migrate an existing Git tree.
+				// Without a retained Git commit, keep the manifest reset path
+				// (including a rewind to the first prompt of an unopened fork).
+				head, err := active.ws.manifest(withWebWorkspaceTurn(ctx, active.turn), active.ws.scope, "")
+				if err != nil {
+					return nil, err
+				}
+				if head == nil || len(head.Files) == 0 {
+					return nil, nil
+				}
+			}
+		}
+	}
+	restore := targets[:0]
+	for _, target := range targets {
+		if target.keptInvalid {
+			return nil, ErrRewindNoCheckpoint
+		}
+		// A background-only retained history is not evidence of an empty
+		// workspace. Leave it alone unless a deleted turn requires a restore.
+		if (target.seenInKept && target.kept == nil) || (lastUnknown >= 0 && target.keptIndex < lastUnknown) {
+			if target.touchedInDeleted {
+				return nil, ErrRewindNoCheckpoint
+			}
+			continue
+		}
+		restore = append(restore, target)
+	}
+	return restore, nil
+}
+
+// Only Git checkpoints copied from before the fork predate this session's
+// manifest. A missing snapshot in a later turn is still an error.
+func inheritedGitCheckpoint(source *types.Session, history []*types.Message, cp *types.SandboxCheckpoint) bool {
+	if source == nil || source.ParentSessionID == "" || cp == nil || cp.CommitSHA == "" || cp.WorkspaceScopeKey != "" || hasWorkspaceSnapshot(cp) {
+		return false
+	}
+	for _, msg := range history {
+		if msg != nil && msg.SandboxCheckpoint == cp {
+			return msg.SessionID == source.ID && (source.CreatedAt.IsZero() || !msg.CreatedAt.After(source.CreatedAt))
+		}
+	}
+	return false
+}
+
+type appliedRewind struct {
+	target     *rewindTarget
+	plan       *WorkspaceCommit
+	prevRev    string
+	appliedRev string
+}
+
+// Use the same commit path as RestoreRevision, but keep the preflight's
+// ExpectedRevision. Replanning here would accept a concurrent writer's head.
+func (ws *SessionWorkspaceService) commitRewind(ctx context.Context, plan *WorkspaceCommit) (*WorkspaceManifest, error) {
+	ws.writes.Lock()
+	defer ws.writes.Unlock()
+	if err := ws.check(ctx, ws.scope); err != nil {
+		return nil, err
+	}
+	return ws.store.Commit(webOwnerContext(ctx), ws.scope, *plan)
+}
+
+// Restores append immutable revisions. Compensate in reverse order and
+// never roll a newer, independent edit back over a failed rewind.
+func rollbackApplied(ctx context.Context, applied []appliedRewind) error {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), workspaceResetTimeout)
+	defer cancel()
+	var failures []error
+	for i := len(applied) - 1; i >= 0; i-- {
+		a := applied[i]
+		call := withWebWorkspaceTurn(cleanup, a.target.turn)
+		ws := a.target.ws
+		head, plan, err := ws.prepareRestore(call, ws.scope, a.prevRev)
+		if err == nil {
+			if head == nil || head.RevisionID != a.appliedRev {
+				err = ErrWorkspaceConflict
+			} else if plan != nil {
+				_, err = ws.commitRewind(call, plan)
+			}
+		}
+		if err != nil {
+			failures = append(failures, fmt.Errorf("session rewind: compensate workspace %s: %w", ws.scope.AgentID, err))
+		}
+	}
+	return errors.Join(failures...)
+}
+
+type rewindRollback func(context.Context) error
+
+func (s *SessionRewindService) restorePersistent(ctx context.Context, source *types.Session, id string, history []*types.Message, targets []*rewindTarget) (bool, RewindSkipReason, rewindRollback, error) {
+	sid := source.ID
+	l := lockWebSession(sid)
+	defer l.release(sid)
+	if err := l.reconcileRemoteRecovery(ctx, s.activity, interfaces.SessionRef{TenantID: source.TenantID, SessionID: sid}); err != nil {
+		return false, "", nil, err
+	}
+	if l.active != 0 || l.unsaved || l.tainted {
+		return false, "", nil, ErrRewindSourceBusy
+	}
+	if err := s.rejectIfBusy(ctx, sid); err != nil {
+		return false, "", nil, err
+	}
+	cp := latestReachableRewindCheckpoint(history)
+	inherited := inheritedGitCheckpoint(source, history, cp)
+	if id != "" && cp == nil && hasAssistantMessage(history) {
+		return false, "", nil, ErrRewindNoCheckpoint
+	}
+	if id != "" && cp != nil && cp.CommitSHA != "" && id != cp.SandboxID && !hasWorkspaceSnapshot(cp) {
+		return false, "", nil, ErrRewindSandboxReplaced
+	}
+	work, cancel := context.WithTimeout(ctx, workspaceResetTimeout)
+	defer cancel()
+	var gitScope string
+	plans := make([]appliedRewind, 0, len(targets))
+	for _, target := range targets {
+		if target.seenInKept && target.kept == nil {
+			return false, "", nil, ErrRewindNoCheckpoint
+		}
+		call := withWebWorkspaceTurn(work, target.turn)
+		ws := target.ws
+		// The same preflight as VerifyRestore also gives us the exact head
+		// and tells us whether RestoreRevision would be a no-op.
+		head, plan, err := ws.prepareRestore(call, ws.scope, target.revision())
+		if err != nil {
+			return false, "", nil, err
+		}
+		var prev string
+		if head != nil && len(head.Files) > 0 {
+			if target.kept == nil && hasAssistantMessage(history) && !hasWorkspaceSnapshot(cp) && !inherited {
+				return false, "", nil, ErrRewindNoCheckpoint
+			}
+			prev = head.RevisionID
+		}
+		if plan != nil {
+			plans = append(plans, appliedRewind{target: target, plan: plan, prevRev: prev})
+		}
+		if (cp != nil && target.kept == cp) || (inherited && len(targets) == 1) {
+			last := source.LastRequestState
+			if (last == nil || !last.AgentEnabled || last.AgentID == target.turn.AgentID) && (l.scope.AgentID == "" || l.scope == ws.scope) {
+				gitScope = workspaceScopeDigest(ws.scope)
+			}
+		}
+	}
+	// Commit every authorized scope before touching the container. Only
+	// successful mutations belong in the compensation list.
+	var baseline *WorkspaceManifest
+	applied := make([]appliedRewind, 0, len(plans))
+	fail := func(err error) (bool, RewindSkipReason, rewindRollback, error) {
+		return false, "", nil, errors.Join(err, rollbackApplied(work, applied))
+	}
+	for _, a := range plans {
+		target := a.target
+		ws := target.ws
+		restored, err := ws.commitRewind(withWebWorkspaceTurn(work, target.turn), a.plan)
+		if err != nil {
+			return fail(err)
+		}
+		if restored != nil {
+			a.appliedRev = restored.RevisionID
+			applied = append(applied, a)
+		}
+		if len(targets) == 1 && l.scope == ws.scope {
+			baseline = restored
+		}
+	}
+	if id != "" {
+		var err error
+		matchingGit := cp != nil && cp.CommitSHA != "" && cp.SandboxID == id
+		switch {
+		case matchingGit && gitScope != "":
+			err = resetWorkspaceToScopedCommit(work, s.sandbox, sid, cp.CommitSHA, id, gitScope)
+			// A prior manifest-only rewind may have pruned this auxiliary
+			// commit. Only verified persistent snapshots can replace it.
+			if errors.Is(err, errWorkspaceCommitMissing) && hasWorkspaceSnapshot(cp) {
+				err = resetManagedWorkspaceToEmpty(work, s.sandbox, sid, id)
+			}
+		case matchingGit && !hasPersistentWorkspace(cp):
+			// The retained turn predates persistent snapshots. All manifest
+			// targets were preflighted above, so the Git tree is authoritative.
+			err = resetWorkspaceToCommit(work, s.sandbox, sid, cp.CommitSHA, id)
+		default:
+			err = resetManagedWorkspaceToEmpty(work, s.sandbox, sid, id)
+		}
+		if errors.Is(err, errWorkspaceCommitMissing) {
+			return fail(ErrRewindNoCheckpoint)
+		}
+		if err != nil {
+			return fail(err)
+		}
+	}
+	if err := l.clearRecovery(ctx, s.activity, interfaces.SessionRef{TenantID: source.TenantID, SessionID: sid}); err != nil {
+		return fail(err)
+	}
+	l.base, l.lookup, l.unresolved, l.staleAliases, l.unsaved = baseline, nil, nil, nil, false
+	var rollback rewindRollback
+	if len(applied) > 0 {
+		rollback = func(call context.Context) error {
+			call = WithSessionWorkspaceShares(types.WithSessionID(call, sid), s.workspace.shares)
+			return rollbackApplied(call, applied)
+		}
+	}
+	return true, "", rollback, nil
+}
+
+func (t *rewindTarget) revision() string {
+	if t.kept == nil {
+		return ""
+	}
+	return t.kept.WorkspaceRevision
+}
+
+func (s *SessionRewindService) resetWorkspaceIfPossible(
+	ctx context.Context, source *types.Session, currentID string, history []*types.Message,
+) (bool, RewindSkipReason, rewindRollback, error) {
+	sessionID := source.ID
+	// Reject an incomplete snapshot before any Git fallback, including
+	// when persistence is no longer enabled or there is no live sandbox.
+	if invalidWorkspaceCheckpoint(latestReachableRewindCheckpoint(history)) {
+		return false, "", nil, ErrRewindNoCheckpoint
+	}
+	persistent := s.workspace != nil && s.workspace.db != nil && types.HasDirectWebPrincipal(ctx) && !types.IsIMSandboxTurn(ctx)
+	if persistent {
+		isolated, err := isIsolatedWebWorkspaceLayout(ctx, s.sandbox, sessionID)
+		if err != nil {
+			return false, "", nil, fmt.Errorf("session rewind: workspace layout: %w", err)
+		}
+		persistent = isolated
+	}
+	if persistent {
+		call := WithSessionWorkspaceShares(types.WithSessionID(ctx, sessionID), s.workspace.shares)
+		targets, err := s.rewindTargets(call, source, history)
+		if err != nil {
+			return false, "", nil, err
+		}
+		if len(targets) > 0 {
+			return s.restorePersistent(call, source, currentID, history, targets)
+		}
+	}
+	if currentID == "" {
+		return false, RewindSkipNoSandbox, nil, nil
 	}
 	checkpoint := latestReachableCheckpoint(history)
 	if checkpoint == nil {
 		if hasAssistantMessage(history) {
-			return false, "", ErrRewindNoCheckpoint
+			return false, "", nil, ErrRewindNoCheckpoint
 		}
 		if err := s.rejectIfBusy(ctx, sessionID); err != nil {
-			return false, "", err
+			return false, "", nil, err
 		}
 		workCtx, cancel := context.WithTimeout(ctx, workspaceResetTimeout)
 		defer cancel()
 		if err := resetWorkspaceToEmpty(workCtx, s.sandbox, sessionID, currentID); err != nil {
 			if errors.Is(err, errWorkspaceCommitMissing) {
 				// Checked before git touched any file: nothing changed.
-				return false, "", ErrRewindNoCheckpoint
+				return false, "", nil, ErrRewindNoCheckpoint
 			}
-			return false, "", fmt.Errorf("session rewind: reset workspace: %w", err)
+			return false, "", nil, fmt.Errorf("session rewind: reset workspace: %w", err)
 		}
-		return true, "", nil
+		return true, "", nil, nil
 	}
 	if currentID != checkpoint.SandboxID {
-		return false, "", ErrRewindSandboxReplaced
+		return false, "", nil, ErrRewindSandboxReplaced
 	}
 
 	// Re-check immediately before git reset --hard. The entry check is a
 	// cheap reject; a turn can start while we look up the checkpoint.
 	if err := s.rejectIfBusy(ctx, sessionID); err != nil {
-		return false, "", err
+		return false, "", nil, err
 	}
 
 	workCtx, cancel := context.WithTimeout(ctx, workspaceResetTimeout)
@@ -435,11 +866,11 @@ func (s *SessionRewindService) resetWorkspaceIfPossible(
 	); err != nil {
 		if errors.Is(err, errWorkspaceCommitMissing) {
 			// Checked before git touched any file: nothing changed.
-			return false, "", ErrRewindNoCheckpoint
+			return false, "", nil, ErrRewindNoCheckpoint
 		}
-		return false, "", fmt.Errorf("session rewind: reset workspace: %w", err)
+		return false, "", nil, fmt.Errorf("session rewind: reset workspace: %w", err)
 	}
-	return true, "", nil
+	return true, "", nil, nil
 }
 
 func (s *SessionRewindService) deleteMessagesFrom(
@@ -599,6 +1030,7 @@ func (s *SessionRewindService) syncPendingForkBootstrap(
 		if err := s.sessions.UpdateForkBootstrap(ctx, session.ID, nil); err != nil {
 			return false, nil, fmt.Errorf("session rewind: clear fork bootstrap: %w", err)
 		}
+		session.ForkBootstrap = nil
 		return false, &pending, nil
 	}
 	sha := strings.TrimSpace(checkpoint.CommitSHA)
@@ -612,6 +1044,7 @@ func (s *SessionRewindService) syncPendingForkBootstrap(
 	if err := s.sessions.UpdateForkBootstrap(ctx, session.ID, &pending); err != nil {
 		return false, nil, fmt.Errorf("session rewind: retarget fork bootstrap: %w", err)
 	}
+	session.ForkBootstrap = &pending
 	return true, nil, nil
 }
 

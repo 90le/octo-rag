@@ -8,6 +8,7 @@ import sys
 
 def main():
     path, expected, digest, size = sys.argv[1:]
+    create_only = expected == "absent"
     limit = 8 << 20
     body = sys.stdin.buffer.read(limit + 1)
     if len(body) > limit or len(body) != int(size) or hashlib.sha256(body).hexdigest() != digest:
@@ -21,7 +22,7 @@ def main():
         try:
             child = os.open(name, flags, dir_fd=parent)
         except FileNotFoundError:
-            if expected:
+            if expected and not create_only:
                 return 6
             try:
                 os.mkdir(name, 0o700, dir_fd=parent)
@@ -36,11 +37,17 @@ def main():
     try:
         fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=parent)
     except FileNotFoundError:
-        if expected:
+        if expected and not create_only:
             return 6
         info = None
+    except OSError:
+        if create_only:
+            return 6
+        raise
     else:
         with os.fdopen(fd, "rb") as old:
+            if create_only:
+                return 6
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                 return 3
