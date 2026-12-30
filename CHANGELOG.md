@@ -6,6 +6,10 @@
 
 ## [未发布]
 
+### 修复
+
+- **Wiki 来源新鲜度校验统一**　修复普通文档入库收尾或元信息更新后，图谱关联误过滤有效 Wiki 页、IM 问答收尾复核失败的问题。原地替换文件、编辑手工知识、修改分块正文或启用状态、重解析已有 URL 等文档或更新审核文档后，旧 Wiki 页须重建才能引用。
+
 ## [1.3.1] - 2026-12-30
 
 [正式发布](https://github.com/90le/octo-rag/releases/tag/v1.3.1) · [与 1.3.0 对比](https://github.com/90le/octo-rag/compare/v1.3.0...v1.3.1) · [代码基线](https://github.com/90le/octo-rag/commit/v1.3.1)

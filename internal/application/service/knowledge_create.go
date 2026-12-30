@@ -150,7 +150,13 @@ func (s *knowledgeService) createKnowledgeFromFile(ctx context.Context,
 	// Convert metadata to JSON format if provided
 	var metadataJSON types.JSON
 	if metadata != nil {
-		metadataBytes, err := json.Marshal(metadata)
+		fields := make(map[string]string, len(metadata))
+		for key, value := range metadata {
+			if !types.IsReservedKnowledgeMetadataKey(key) {
+				fields[key] = value
+			}
+		}
+		metadataBytes, err := json.Marshal(fields)
 		if err != nil {
 			logger.Errorf(ctx, "Failed to marshal metadata: %v", err)
 			return nil, err
@@ -1097,9 +1103,14 @@ func (s *knowledgeService) UpdateManualKnowledge(ctx context.Context,
 		version = 1
 	}
 
+	now := time.Now().UTC().Truncate(time.Microsecond)
 	meta := types.NewManualKnowledgeMetadata(cleanContent, status, version)
 	if err := existing.SetManualMetadata(meta); err != nil {
 		logger.Errorf(ctx, "Failed to set manual metadata during update: %v", err)
+		return nil, err
+	}
+	if err := existing.SetContentUpdatedAt(now); err != nil {
+		logger.Errorf(ctx, "Failed to set manual content update time: %v", err)
 		return nil, err
 	}
 
@@ -1113,7 +1124,7 @@ func (s *knowledgeService) UpdateManualKnowledge(ctx context.Context,
 	existing.Type = types.KnowledgeTypeManual
 	existing.Source = types.KnowledgeTypeManual
 	existing.EnableStatus = "disabled"
-	existing.UpdatedAt = time.Now()
+	existing.UpdatedAt = now
 	existing.EmbeddingModelID = kb.EmbeddingModelID
 
 	if status == types.ManualKnowledgeStatusDraft {

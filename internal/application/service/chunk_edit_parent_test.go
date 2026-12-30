@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/application/access"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/stretchr/testify/require"
 )
 
 type editableChunkRepo struct {
@@ -61,10 +63,26 @@ func (editableChunkKBRepo) GetKnowledgeBaseByID(context.Context, string) (*types
 
 type editableChunkKnowledgeRepo struct {
 	interfaces.KnowledgeRepository
+	row      *types.Knowledge
+	writeErr error
 }
 
-func (editableChunkKnowledgeRepo) GetKnowledgeByID(context.Context, uint64, string) (*types.Knowledge, error) {
+func (r editableChunkKnowledgeRepo) GetKnowledgeByID(context.Context, uint64, string) (*types.Knowledge, error) {
+	if r.row != nil {
+		doc := *r.row
+		return &doc, nil
+	}
 	return &types.Knowledge{ID: "knowledge", TenantID: 1, KnowledgeBaseID: "kb"}, nil
+}
+
+func (r editableChunkKnowledgeRepo) UpdateKnowledgeColumn(_ context.Context, id, column string, value any) error {
+	if r.writeErr != nil {
+		return r.writeErr
+	}
+	if r.row != nil && r.row.ID == id && column == "metadata" {
+		r.row.Metadata = value.(types.JSON)
+	}
+	return nil
 }
 
 type imageSyncChunkRepo struct {
@@ -207,18 +225,7 @@ func TestUpdateDocumentChunkPreservesGeneratedQuestionsAcrossRevision(t *testing
 		knowledgeRepo:   editableChunkKnowledgeRepo{},
 		kbRepository:    editableChunkKBRepo{},
 	}
-	ctx := context.WithValue(context.Background(), types.TenantIDContextKey, uint64(1))
-	ctx = (&access.KBAccess{
-		KnowledgeBase: &types.KnowledgeBase{
-			ID:       "kb",
-			TenantID: 1,
-		},
-		Caller:            types.CallerFromContext(ctx),
-		EffectiveTenantID: 1,
-		Permission:        types.OrgRoleEditor,
-	}).Context(
-		ctx,
-	)
+	ctx := editableChunkContext(t)
 	newContent := "new body"
 
 	updated, err := service.UpdateDocumentChunk(ctx, "chunk", &newContent, nil, nil)
@@ -305,5 +312,61 @@ func TestRebuildParentContentPreservesConflictingEdits(t *testing.T) {
 		if !strings.Contains(repo.updated.Content, want) {
 			t.Fatalf("rebuilt parent lost %q: %q", want, repo.updated.Content)
 		}
+	}
+}
+
+func editableChunkContext(t *testing.T) context.Context {
+	ctx := context.WithValue(t.Context(), types.TenantIDContextKey, uint64(1))
+	return (&access.KBAccess{
+		KnowledgeBase: &types.KnowledgeBase{ID: "kb", TenantID: 1},
+		Caller:        types.CallerFromContext(ctx), EffectiveTenantID: 1, Permission: types.OrgRoleEditor,
+	}).Context(ctx)
+}
+
+func TestUpdateDocumentChunkWikiSourceFreshness(t *testing.T) {
+	body, disabled := "edited", false
+	for _, tc := range []struct {
+		name     string
+		body     *string
+		enabled  *bool
+		writeErr error
+	}{
+		{"body", &body, nil, nil},
+		{"toggle", nil, &disabled, nil},
+		{"unchanged", nil, nil, nil},
+		{"metadata write failure", &body, nil, errors.New("write failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := &types.Knowledge{ID: "knowledge", TenantID: 1, KnowledgeBaseID: "kb", EnableStatus: "enabled"}
+			repo := &editableChunkRepo{chunk: &types.Chunk{
+				ID: "chunk", TenantID: doc.TenantID, KnowledgeID: doc.ID, KnowledgeBaseID: doc.KnowledgeBaseID,
+				Content: "old", ChunkType: types.ChunkTypeText, IsEnabled: true, IndexStatus: "ready",
+			}}
+			svc := &chunkService{
+				chunkRepository: repo, kbRepository: editableChunkKBRepo{},
+				knowledgeRepo: editableChunkKnowledgeRepo{row: doc, writeErr: tc.writeErr},
+			}
+			page := &types.WikiPage{UpdatedAt: time.Now().UTC().Add(-time.Hour)}
+			got, err := svc.UpdateDocumentChunk(editableChunkContext(t), "chunk", tc.body, tc.enabled, nil)
+			require.NoError(t, err)
+			require.Equal(t, "ready", got.IndexStatus)
+			if tc.body != nil {
+				require.Equal(t, *tc.body, repo.chunk.Content)
+			}
+			if tc.enabled != nil {
+				require.Equal(t, *tc.enabled, repo.chunk.IsEnabled)
+			}
+			stamp, present, err := doc.ContentUpdatedAt()
+			require.NoError(t, err)
+			if tc.writeErr != nil || (tc.body == nil && tc.enabled == nil) {
+				require.False(t, present)
+				return
+			}
+			require.True(t, present)
+			require.Equal(t, got.UpdatedAt.UTC().Truncate(time.Microsecond), stamp)
+			require.False(t, types.WikiSourceDocCurrent(page, doc))
+			page.UpdatedAt = stamp
+			require.True(t, types.WikiSourceDocCurrent(page, doc))
+		})
 	}
 }

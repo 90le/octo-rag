@@ -611,6 +611,25 @@ func (s *chunkService) UpdateDocumentChunk(
 		return nil, err
 	}
 
+	// The revision is committed even if rebuilding the parent or images fails.
+	var knowledge *types.Knowledge
+	if bodyChanged || newEnabled != revision.IsEnabled {
+		var getErr error
+		knowledge, getErr = s.knowledgeRepo.GetKnowledgeByID(ctx, chunk.TenantID, chunk.KnowledgeID)
+		if getErr != nil || knowledge == nil {
+			logger.Warnf(ctx, "Chunk saved but could not load knowledge %s: %v", chunk.KnowledgeID, getErr)
+			knowledge = nil
+		} else {
+			err := knowledge.SetContentUpdatedAt(now.UTC().Truncate(time.Microsecond))
+			if err == nil {
+				err = s.knowledgeRepo.UpdateKnowledgeColumn(ctx, knowledge.ID, "metadata", knowledge.Metadata)
+			}
+			if err != nil {
+				logger.Warnf(ctx, "Chunk saved but failed to record content update time for %s: %v", knowledge.ID, err)
+			}
+		}
+	}
+
 	if bodyChanged && !imageText && chunk.ParentChunkID != "" {
 		if err := s.rebuildParentContent(ctx, chunk); err != nil {
 			logger.Warnf(ctx, "Failed to rebuild parent chunk after edit: %v", err)
@@ -627,14 +646,11 @@ func (s *chunkService) UpdateDocumentChunk(
 			return chunk, nil
 		}
 	}
-	if bodyChanged || newEnabled != revision.IsEnabled {
-		knowledge, getErr := s.knowledgeRepo.GetKnowledgeByID(ctx, chunk.TenantID, chunk.KnowledgeID)
-		if getErr == nil {
-			if err := enqueueSummaryRefresh(
-				ctx, s.knowledgeRepo, s.task, s.kbRepository, s.spanTracker, knowledge,
-			); err != nil {
-				logger.Warnf(ctx, "Chunk saved but summary refresh enqueue failed for %s: %v", knowledge.ID, err)
-			}
+	if knowledge != nil {
+		if err := enqueueSummaryRefresh(
+			ctx, s.knowledgeRepo, s.task, s.kbRepository, s.spanTracker, knowledge,
+		); err != nil {
+			logger.Warnf(ctx, "Chunk saved but summary refresh enqueue failed for %s: %v", knowledge.ID, err)
 		}
 	}
 	if err := s.syncEditedChunkIndex(ctx, chunk); err != nil {

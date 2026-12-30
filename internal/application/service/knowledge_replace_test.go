@@ -8,13 +8,18 @@ import (
 	"fmt"
 	"mime/multipart"
 	"testing"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/application/access"
+	"github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/Tencent/WeKnora/internal/utils"
 	"github.com/hibiken/asynq"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
 )
 
 // replaceFileRepo is a single-row knowledge store. UpdateKnowledgeColumns can
@@ -23,6 +28,7 @@ import (
 type replaceFileRepo struct {
 	interfaces.KnowledgeRepository
 	row             types.Knowledge
+	metadataWrites  int
 	columnsCalls    int
 	failColumnsCall int
 	commitThenFail  bool
@@ -39,6 +45,9 @@ func (r *replaceFileRepo) UpdateKnowledge(_ context.Context, knowledge *types.Kn
 }
 
 func (r *replaceFileRepo) UpdateKnowledgeColumn(_ context.Context, _ string, column string, value interface{}) error {
+	if column == "metadata" {
+		r.metadataWrites++
+	}
 	r.apply(map[string]interface{}{column: value})
 	return nil
 }
@@ -317,6 +326,8 @@ func TestReplaceKnowledgeFileCommittedUpdateReportedAsFailedContinuesReparse(t *
 
 func TestReplaceKnowledgeFileReparseFailureRestoresPreviousSource(t *testing.T) {
 	h := newReplaceFileHarness(t)
+	require.NoError(t, h.original.SetContentUpdatedAt(time.Now().Add(-time.Hour)))
+	h.repo.row = h.original
 	h.tasks.err = errors.New("queue unavailable")
 
 	_, err := h.replace(t, "# new body", "notes/sub/b.md", map[string]string{"source_updated_at": "later"})
@@ -443,4 +454,189 @@ func TestUpdateKnowledgeUnlessSourceReplacedSkipsStaleSave(t *testing.T) {
 	require.NoError(t, h.svc.updateKnowledgeUnlessSourceReplaced(h.ctx, &stale))
 	assert.Equal(t, "new/file.md", h.repo.row.FilePath)
 	assert.NotEqual(t, types.ParseStatusFailed, h.repo.row.ParseStatus)
+}
+
+func TestReplaceKnowledgeFileReservedMetadata(t *testing.T) {
+	h := newReplaceFileHarness(t)
+	const body = "updated body"
+	forged := map[string]string{
+		"_KNOWLEDGE_TRANSFER":              "alias",
+		"_octo_content_updated_aT":         "2000-01-01T00:00:00Z",
+		types.KnowledgeTransferMetadataKey: "forged",
+		types.KnowledgeContentUpdatedAtKey: "2000-01-01T00:00:00Z",
+	}
+	before := time.Now().UTC().Truncate(time.Microsecond)
+	_, err := h.replace(t, body, "notes/a.md", forged)
+	require.NoError(t, err)
+	stamp, ok, err := h.repo.row.ContentUpdatedAt()
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.False(t, stamp.Before(before))
+	require.False(t, stamp.After(time.Now()))
+	require.NotContains(t, h.repo.row.GetMetadata(), types.KnowledgeTransferMetadataKey)
+
+	var duplicate *types.DuplicateKnowledgeError
+	writes := h.repo.metadataWrites
+	_, err = h.replace(t, body, "notes/a.md", forged)
+	require.ErrorAs(t, err, &duplicate)
+	require.Equal(t, writes, h.repo.metadataWrites)
+	forged["external_id"] = "changed"
+	forged[types.KnowledgeContentUpdatedAtKey] = ""
+	_, err = h.replace(t, body, "notes/a.md", forged)
+	require.ErrorAs(t, err, &duplicate)
+	fields := h.repo.row.GetMetadata()
+	require.Equal(t, "changed", fields["external_id"])
+	require.NotContains(t, fields, "_octo_content_updated_aT")
+	require.NotContains(t, fields, "_KNOWLEDGE_TRANSFER")
+	require.Equal(t, stamp.Format(time.RFC3339Nano), fields[types.KnowledgeContentUpdatedAtKey])
+	require.NotContains(t, fields, types.KnowledgeTransferMetadataKey)
+}
+
+func TestReplaceKnowledgeFileWikiWorkspaceFreshness(t *testing.T) {
+	h := newReplaceFileHarness(t)
+	db, err := gorm.Open(sqlite.Open(":memory:"))
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
+	require.NoError(t, db.AutoMigrate(&types.Knowledge{}, &types.WikiPage{}))
+	require.NoError(t, db.Exec(`CREATE TABLE knowledge_bases (id TEXT PRIMARY KEY, tenant_id INTEGER,
+		deleted_at DATETIME, indexing_strategy TEXT)`).Error)
+	doc := h.original
+	require.NoError(t, db.Exec(`INSERT INTO knowledge_bases VALUES (?, ?, NULL, '{"wiki_enabled":true}')`,
+		doc.KnowledgeBaseID, doc.TenantID).Error)
+	require.NoError(t, db.Create(&doc).Error)
+	h.svc.repo = repository.NewKnowledgeRepository(db)
+	page := types.WikiPage{
+		ID: "wiki", Slug: "guide", TenantID: doc.TenantID, KnowledgeBaseID: doc.KnowledgeBaseID,
+		Status: types.WikiPageStatusPublished, Content: "guide", Version: 1,
+		SourceRefs: types.StringArray{doc.ID}, UpdatedAt: time.Now().UTC().Add(-time.Hour),
+	}
+	require.NoError(t, db.Create(&page).Error)
+	scope := WorkspaceScope{
+		TenantID: doc.TenantID, ProjectID: "project", SessionID: "session",
+		Subject: "reader", AgentID: "agent", Generation: "generation", Channel: "web",
+	}
+	ref := types.WorkspaceSourceRef{
+		Kind: types.WorkspaceSourceWiki, TenantID: doc.TenantID,
+		KnowledgeBaseID: doc.KnowledgeBaseID, WikiSlug: page.Slug, WikiVersion: page.Version,
+		Digest: types.WikiContentDigest(page.Content),
+	}
+	check := func(want bool) {
+		t.Helper()
+		require.Equal(t, want, types.WikiSourceDocsCurrent(h.ctx, db, doc.TenantID, &page))
+		err := VerifyWorkspaceSource(h.ctx, db, scope, ref)
+		if want {
+			require.NoError(t, err)
+		} else {
+			require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+		}
+	}
+	check(true)
+	replaced, err := h.replace(t, "replacement", "notes/a.md", nil)
+	require.NoError(t, err)
+	require.Equal(t, doc.ID, replaced.ID)
+	stamp, ok, err := replaced.ContentUpdatedAt()
+	require.NoError(t, err)
+	require.True(t, ok)
+	finalizeIndexedKnowledgeState(replaced, 1, 1, false, stamp.Add(time.Second))
+	require.NoError(t, h.svc.repo.UpdateKnowledge(h.ctx, replaced))
+	check(false)
+
+	page.UpdatedAt = stamp.Add(2 * time.Second)
+	require.NoError(t, db.Model(&page).UpdateColumn("updated_at", page.UpdatedAt).Error)
+	check(true)
+	later := page.UpdatedAt.Add(time.Minute)
+	require.NoError(t, db.Model(&doc).UpdateColumns(map[string]any{
+		"updated_at": later, "processed_at": later, "parse_status": types.ParseStatusCompleted,
+	}).Error)
+	check(true)
+}
+
+func TestUpdateManualKnowledgeWikiFreshness(t *testing.T) {
+	h := newReplaceFileHarness(t)
+	doc := &h.repo.row
+	doc.Type = types.KnowledgeTypeManual
+	require.NoError(t, doc.SetManualMetadata(types.NewManualKnowledgeMetadata("old", types.ManualKnowledgeStatusPublish, 1)))
+	page := &types.WikiPage{UpdatedAt: time.Now().UTC().Add(-time.Hour)}
+	require.True(t, types.WikiSourceDocCurrent(page, doc))
+	_, err := h.svc.UpdateManualKnowledge(h.ctx, doc.ID, &types.ManualKnowledgePayload{
+		Title: "Guide", Content: "updated", Status: types.ManualKnowledgeStatusPublish,
+	})
+	require.NoError(t, err)
+	stamp, ok, err := doc.ContentUpdatedAt()
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, stamp, doc.UpdatedAt)
+	finalizeIndexedKnowledgeState(doc, 1, 1, false, stamp.Add(time.Second))
+	require.False(t, types.WikiSourceDocCurrent(page, doc))
+	page.UpdatedAt = stamp
+	require.True(t, types.WikiSourceDocCurrent(page, doc))
+}
+
+func TestProcessChunksWikiSourceFreshness(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		previous, failIndex bool
+	}{
+		{"first ingest", false, false},
+		{"URL reparse", true, false},
+		{"failed index", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, svc, kb, doc, chunks, engine, _ := chunkIndexWindowFixture(types.WithTaskRetryMetadata(t.Context(), 0, 3), 1)
+			doc.Type = "url"
+			page := &types.WikiPage{UpdatedAt: time.Now().UTC().Add(-time.Hour)}
+			if tc.previous {
+				doc.EnableStatus = "enabled"
+				doc.ProcessedAt = &page.UpdatedAt
+				require.True(t, types.WikiSourceDocCurrent(page, doc))
+			}
+			repo := &indexRetryKnowledgeRepo{parentChildKnowledgeRepo: parentChildKnowledgeRepo{knowledge: doc}}
+			svc.repo = repo
+			if tc.failIndex {
+				engine.failAt = 1
+			}
+			err := svc.processChunks(ctx, kb, doc, chunks)
+			if tc.failIndex {
+				require.ErrorContains(t, err, "index write failed")
+				require.NotContains(t, doc.GetMetadata(), types.KnowledgeContentUpdatedAtKey)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, engine.indexed, 1)
+			require.NotEmpty(t, repo.updates)
+			saved := &repo.updates[len(repo.updates)-1]
+			stamp, present, err := saved.ContentUpdatedAt()
+			require.NoError(t, err)
+			require.Equal(t, tc.previous, present)
+			require.Equal(t, !tc.previous, types.WikiSourceDocCurrent(page, saved))
+			if tc.previous {
+				require.Equal(t, saved.UpdatedAt, stamp)
+				page.UpdatedAt = stamp
+				require.True(t, types.WikiSourceDocCurrent(page, saved))
+			}
+		})
+	}
+}
+
+func TestProcessChunksURLReadFailureKeepsWikiSource(t *testing.T) {
+	// The stub returns an error before processChunks can replace the index.
+	utils.SetSSRFWhitelistFromRaw("docs.example.invalid")
+	t.Cleanup(func() { utils.SetSSRFWhitelistFromRaw("") })
+	ctx, svc, kb, doc, _, engine, _ := chunkIndexWindowFixture(t.Context(), 1)
+	doc.Type, doc.EnableStatus = "url", "enabled"
+	page := &types.WikiPage{UpdatedAt: time.Now().UTC().Add(-time.Hour)}
+	require.NoError(t, doc.SetContentUpdatedAt(page.UpdatedAt.Add(-time.Minute)))
+	previous := string(doc.Metadata)
+	svc.documentReader = &spanRetryDocReader{err: errors.New("URL fetch failed")}
+	result, err := svc.convert(ctx, types.DocumentProcessPayload{URL: "https://docs.example.invalid/guide"},
+		kb, doc, types.EffectiveProcessConfig{}, true)
+	require.Nil(t, result)
+	require.Error(t, err)
+	require.Equal(t, types.ParseStatusFailed, doc.ParseStatus)
+	require.Equal(t, previous, string(doc.Metadata))
+	require.Zero(t, engine.indexDeletes)
+	require.True(t, types.WikiSourceDocCurrent(page, doc))
 }

@@ -2,7 +2,6 @@ package tools
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 
@@ -34,7 +33,7 @@ func currentWikiPages(ctx context.Context, kbID string, knowledge interfaces.Kno
 		}
 	}
 	for tenant, raw := range ids {
-		docs := make(map[string]*types.Knowledge)
+		docs := make(map[string]types.WikiSourceDocState)
 		for remaining := dedupNonEmptyStrings(raw); len(remaining) > 0; {
 			size := min(len(remaining), 128)
 			rows, err := knowledge.GetKnowledgeBatch(ctx, tenant, remaining[:size])
@@ -43,8 +42,11 @@ func currentWikiPages(ctx context.Context, kbID string, knowledge interfaces.Kno
 			}
 			remaining = remaining[size:]
 			for _, doc := range rows {
-				if doc != nil && doc.TenantID == tenant && doc.KnowledgeBaseID == kbID && types.IsCurrentReferenceDocument(doc) {
-					docs[doc.ID] = doc
+				if doc == nil || doc.ID == "" || doc.TenantID != tenant || doc.KnowledgeBaseID != kbID {
+					continue
+				}
+				if _, seen := docs[doc.ID]; !seen {
+					docs[doc.ID] = types.InspectWikiSourceDoc(doc)
 				}
 			}
 		}
@@ -55,10 +57,7 @@ func currentWikiPages(ctx context.Context, kbID string, knowledge interfaces.Kno
 			}
 			ok := true
 			for _, ref := range page.SourceRefs {
-				doc := docs[types.WikiSourceKnowledgeID(ref)]
-				var review types.KnowledgeLifecycle
-				if doc == nil || (doc.OctoLifecycle != nil && (json.Unmarshal([]byte(*doc.OctoLifecycle), &review) != nil ||
-					page.UpdatedAt.Before(doc.UpdatedAt) || page.UpdatedAt.Before(review.ReviewedAt))) {
+				if !docs[types.WikiSourceKnowledgeID(ref)].CurrentForPage(page) {
 					ok = false
 					break
 				}

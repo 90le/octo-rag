@@ -1437,7 +1437,7 @@ func (t *QueryKnowledgeGraphTool) linkedWikiPages(ctx context.Context, kb *types
 	incomplete := false
 	var result []types.GraphWikiPageLink
 	for i, page := range pages {
-		if !current[page] || !cached.fresh(page) {
+		if !current[page] {
 			continue
 		}
 		allowed, err := pagePassesWikiScope(ctx, page, grant, fetchTags)
@@ -1586,21 +1586,6 @@ func (d *graphWikiDocuments) GetKnowledgeBatch(_ context.Context, tenant uint64,
 		}
 	}
 	return rows, nil
-}
-
-// Match the ordinary-document timestamp guard in types.WikiSourceDocsCurrent
-// using the same batch currentWikiPages used for publication and review checks.
-func (d *graphWikiDocuments) fresh(page *types.WikiPage) bool {
-	for _, id := range page.SourceKnowledgeIDs() {
-		if d == nil {
-			return false
-		}
-		doc := d.byID[id]
-		if doc == nil || (!page.UpdatedAt.IsZero() && !doc.UpdatedAt.IsZero() && page.UpdatedAt.Before(doc.UpdatedAt)) {
-			return false
-		}
-	}
-	return true
 }
 
 // Hydrate only remaining display slots, in KB request order. Rejected pages
