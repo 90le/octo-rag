@@ -409,7 +409,7 @@ func newWikiPageRetryBatch(
 	kb := svc.kbService.(*wikiLookupKBService).kb
 	kb.TenantID = 7
 	kb.WikiConfig = &types.WikiConfig{IngestMapParallel: 1, IngestReduceParallel: 2}
-	require.NoError(t, db.Create(kb).Error)
+	require.NoError(t, db.Save(kb).Error)
 	pageSvc := NewWikiPageService(apprepo.NewWikiPageRepository(db), nil, nil, nil, nil, nil)
 	for _, name := range []string{"alpha", "beta"} {
 		_, err := pageSvc.CreatePage(context.Background(), &types.WikiPage{
@@ -461,11 +461,19 @@ func TestWikiPageRetryBatchKeepsSuccessfulPagesAndSettlesDocument(t *testing.T) 
 				knowledge, err := svc.knowledgeRepo.GetKnowledgeByIDOnly(context.Background(), "k-1")
 				require.NoError(t, err)
 				if exhausted {
-					require.Len(t, pending, 1, "耗尽后保留原文档操作，交给既有持久重试")
-					require.Equal(t, 1, pending[0].FailCount, "三次局部尝试只消耗一次文档失败预算")
-					require.Nil(t, pending[0].ClaimedAt)
-					require.Equal(t, 1, knowledge.PendingSubtasksCount, "还有失败页不能提前完成")
-					require.Equal(t, types.ParseStatusFinalizing, knowledge.ParseStatus)
+					require.Empty(t, pending)
+					require.Zero(t, knowledge.PendingSubtasksCount)
+					require.NotEqual(t, types.ParseStatusFinalizing, knowledge.ParseStatus)
+					var letter types.TaskDeadLetter
+					require.NoError(t, db.Where("related_id = ?", "k-1").First(&letter).Error)
+					var result types.WikiIngestResult
+					require.NoError(t, db.First(&result, "knowledge_id = ?", "k-1").Error)
+					require.Equal(t, "partial", result.Status)
+					require.Equal(t, &letter.ID, result.DeadLetterID)
+					beta, err := store.GetPageBySlug(context.Background(), "kb-1", "entity/beta")
+					require.NoError(t, err)
+					require.Contains(t, beta.Content, "NEW_CONTRIBUTION")
+					require.Contains(t, beta.SourceRefs, "k-1")
 				} else {
 					require.Empty(t, pending)
 					require.Zero(t, knowledge.PendingSubtasksCount)

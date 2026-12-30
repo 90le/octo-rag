@@ -78,6 +78,9 @@ func (s *wikiIngestService) claimWikiProgressBatch(
 	payload WikiIngestPayload,
 	limit int,
 ) ([]WikiPendingOp, []int64, *wikiProgressBatch, error) {
+	if s.progressRepo == nil {
+		return nil, nil, nil, errors.New("wiki ingest: progress repository is required")
+	}
 	if limit <= 0 {
 		limit = wikiMaxDocsPerBatch
 	}

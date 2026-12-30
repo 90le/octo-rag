@@ -86,6 +86,8 @@ func TestWikiGenerationRecoversArchivedDocumentFailures(t *testing.T) {
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+	require.NoError(t, db.Exec("CREATE TABLE tenants (id INTEGER PRIMARY KEY, deleted_at DATETIME)").Error)
+	require.NoError(t, db.Exec("INSERT INTO tenants (id) VALUES (7), (8)").Error)
 	require.NoError(t, db.Exec(`CREATE TABLE knowledge_bases (
 		im_visibility TEXT NOT NULL DEFAULT 'restricted',
 		is_temporary BOOLEAN NOT NULL DEFAULT FALSE,
@@ -96,6 +98,7 @@ func TestWikiGenerationRecoversArchivedDocumentFailures(t *testing.T) {
 		status TEXT, page_type TEXT, source_refs JSON)`).Error)
 	require.NoError(t, db.AutoMigrate(
 		&types.TaskPendingOp{}, &types.TaskDeadLetter{}, &types.KnowledgeProcessingSpan{},
+		&types.WikiIngestPlan{}, &types.WikiIngestPageProgress{}, &types.WikiIngestResult{},
 	))
 	require.NoError(t, db.Exec(`INSERT INTO knowledge_bases (id, tenant_id) VALUES ('kb-1', 7), ('kb-2', 8)`).Error)
 	require.NoError(t, db.Exec(`INSERT INTO knowledges VALUES
@@ -169,12 +172,16 @@ func TestWikiGenerationRecoversArchivedDocumentFailures(t *testing.T) {
 
 	// Exhaustion in the real settlement path preserves a current failure and
 	// never releases a parsing slot for the retry.
-	worker := &wikiIngestService{pendingRepo: repository.NewTaskPendingOpsRepository(db), deadLetterRepo: archive}
-	op.dbID = pending[0].ID
-	for attempt := 0; attempt <= wikiMaxFailRetries; attempt++ {
-		require.NoError(t, worker.requeueFailedOps(ctx,
-			WikiIngestPayload{TenantID: 7, KnowledgeBaseID: "kb-1"}, []WikiPendingOp{op},
-		))
+	repo := repository.NewTaskPendingOpsRepository(db)
+	require.NoError(t, repo.ReleaseByIDs(ctx, []int64{pending[0].ID}))
+	worker := &wikiIngestService{pendingRepo: repo, progressRepo: repo.(interfaces.WikiIngestProgressRepository)}
+	payload := WikiIngestPayload{TenantID: 7, KnowledgeBaseID: "kb-1", KnowledgeID: "a"}
+	for range wikiDocumentAttempts {
+		ops, _, batch, err := worker.claimWikiProgressBatch(ctx, payload, 1)
+		require.NoError(t, err)
+		require.Len(t, ops, 1)
+		require.Equal(t, pending[0].ID, ops[0].dbID)
+		require.NoError(t, batch.retry(ctx, ops))
 	}
 	page, err = svc.List(ctx, 7, "kb-1", "")
 	require.NoError(t, err)

@@ -71,6 +71,33 @@ func TestWikiIngestSelectedDocumentUsesExistingClaimsAndFollowUp(t *testing.T) {
 	}
 }
 
+func TestWikiIngestSelectedDocumentSchedulesKBScopedFinalize(t *testing.T) {
+	ctx := context.Background()
+	svc, db, _, _, _ := newWikiPageRetryBatch(t, nil)
+	selected := WikiIngestPayload{TenantID: 7, KnowledgeBaseID: "kb-1", KnowledgeID: "selected"}
+	seedWikiLookupTask(t, svc, db, selected.KnowledgeBaseID, selected.KnowledgeID)
+	raw, err := json.Marshal(selected)
+	require.NoError(t, err)
+	require.NoError(t, svc.ProcessWikiIngest(ctx, asynq.NewTask(types.TypeWikiIngest, raw)))
+
+	rows, err := svc.pendingRepo.PendingCount(ctx, wikiFinalizeTaskType, wikiTaskScope, selected.KnowledgeBaseID)
+	require.NoError(t, err)
+	require.Positive(t, rows, "selected ingest must persist finalize work")
+	var scheduled int
+	for _, task := range svc.task.(*wikiGuardTaskQueue).tasks {
+		if task.Type() != types.TypeWikiFinalize {
+			continue
+		}
+		scheduled++
+		var finalize WikiIngestPayload
+		require.NoError(t, json.Unmarshal(task.Payload(), &finalize))
+		require.Equal(t, selected.TenantID, finalize.TenantID)
+		require.Equal(t, selected.KnowledgeBaseID, finalize.KnowledgeBaseID)
+		require.Empty(t, finalize.KnowledgeID, "moving the selected document must not cancel KB-wide finalize")
+	}
+	require.Positive(t, scheduled, "persisted finalize work must have a trigger")
+}
+
 func TestWikiIngestRejectsInvalidSelectedIdentityBeforeAccessingServices(t *testing.T) {
 	for _, id := range []string{" invalid ", strings.Repeat("x", 65)} {
 		raw, err := json.Marshal(WikiIngestPayload{KnowledgeID: id})

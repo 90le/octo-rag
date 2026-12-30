@@ -38,49 +38,44 @@ func TestNewWikiIngestPendingOpRecordsAttempt(t *testing.T) {
 // An op from a superseded attempt must not drain: reparse zeroed that
 // attempt's counter, so the drain would release a slot of the new run and
 // promote it before its own enrichment finished.
-func TestFinalizeWikiSubtaskSkipsSupersededAttempt(t *testing.T) {
+func TestWikiProgressSettleSkipsSupersededAttempt(t *testing.T) {
 	tests := []struct {
-		name       string
-		attempt    int
-		wantDrains int
+		name         string
+		attempt      int
+		wantFinalize bool
 	}{
 		{name: "superseded attempt", attempt: 1},
-		{name: "current attempt", attempt: 2, wantDrains: 1},
-		{name: "op queued before attempts were recorded", attempt: 0, wantDrains: 1},
+		{name: "current attempt", attempt: 2, wantFinalize: true},
+		{name: "op queued before attempts were recorded", attempt: 0, wantFinalize: true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			repo := &flakyFinalizeRepo{}
-			svc := &wikiIngestService{knowledgeRepo: repo, spanTracker: newAttemptTracker(2)}
-
-			svc.finalizeWikiSubtask(context.Background(), "k-1", test.attempt)
-
-			assert.Equal(t, test.wantDrains, repo.successes)
+			repo := queuedWikiProgressRepo(t, test.attempt)
+			svc := &wikiIngestService{pendingRepo: repo, progressRepo: repo, spanTracker: newAttemptTracker(2)}
+			ctx := context.Background()
+			_, ids, progress, err := svc.claimWikiProgressBatch(ctx, WikiIngestPayload{TenantID: 7, KnowledgeBaseID: "kb-1"}, 1)
+			require.NoError(t, err)
+			require.NoError(t, progress.settle(ctx, svc, ids))
+			assert.Equal(t, []bool{test.wantFinalize}, repo.finalized)
 		})
 	}
 }
 
-// A synthesis model that exists but cannot be built fails identically on
-// every trigger and before any op is claimed, so no op ever spends its retry
-// budget. On the last delivery the KB's pending ingest ops are released
-// instead of holding their documents in "finalizing"; earlier deliveries
-// still retry.
 func TestWikiIngestReleasesOpsWhenModelUnusableOnFinalAttempt(t *testing.T) {
 	payload, err := json.Marshal(WikiIngestPayload{TenantID: 7, KnowledgeBaseID: "kb-1"})
 	require.NoError(t, err)
 	buildErr := errors.New("base URL rejected by SSRF guard")
 	tests := []struct {
-		name        string
-		retried     int
-		wantErr     bool
-		wantDrained bool
+		name    string
+		retried int
+		wantErr bool
 	}{
-		{name: "final attempt", retried: 3, wantDrained: true},
+		{name: "final attempt", retried: 3},
 		{name: "retry remains", retried: 1, wantErr: true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			pending := &wikiUnavailablePendingRepo{drainKeys: []string{"k-1"}}
+			pending := queuedWikiProgressRepo(t, 0)
 			svc := &wikiIngestService{
 				kbService: &wikiGuardKBService{kb: &types.KnowledgeBase{
 					ID: "kb-1", IndexingStrategy: types.IndexingStrategy{WikiEnabled: true},
@@ -88,6 +83,7 @@ func TestWikiIngestReleasesOpsWhenModelUnusableOnFinalAttempt(t *testing.T) {
 				}},
 				modelService: &wikiUnavailableModelService{err: buildErr},
 				pendingRepo:  pending,
+				progressRepo: pending,
 			}
 			ctx := types.WithTaskRetryMetadata(context.Background(), test.retried, 3)
 
@@ -95,13 +91,48 @@ func TestWikiIngestReleasesOpsWhenModelUnusableOnFinalAttempt(t *testing.T) {
 
 			if test.wantErr {
 				require.ErrorIs(t, err, buildErr)
+				assert.Empty(t, pending.failed)
+				require.Len(t, pending.released, 1)
+				assert.Equal(t, "k-1", pending.released[0].KnowledgeID)
 				assert.Empty(t, pending.drained)
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, []string{wikiTaskType + "|" + wikiTaskScope + "|kb-1|" + WikiOpIngest}, pending.drained)
+			assert.Empty(t, pending.drained)
+			require.Len(t, pending.failed, 1)
+			assert.Equal(t, "k-1", pending.failed[0].KnowledgeID)
+			assert.Empty(t, pending.released)
 		})
 	}
+}
+
+func TestWikiIngestJoinsClaimAndFinalizeErrorsBeforeUnlock(t *testing.T) {
+	repo := queuedWikiProgressRepo(t, 0)
+	modelErr := errors.New("temporary model lookup failure")
+	repo.releaseErr = errors.New("claim release failed")
+	finalizeErr := errors.New("finalize queue unavailable")
+	svc := &wikiIngestService{
+		kbService: &wikiGuardKBService{kb: &types.KnowledgeBase{
+			ID: "kb-1", IndexingStrategy: types.IndexingStrategy{WikiEnabled: true},
+			WikiConfig: &types.WikiConfig{SynthesisModelID: "m-1"},
+		}},
+		modelService: &wikiUnavailableModelService{err: modelErr},
+		pendingRepo:  repo, progressRepo: repo, task: &wikiGuardTaskQueue{},
+	}
+	repo.checkFinalize = func() error {
+		assert.Equal(t, 2, repo.releaseCalls, "retry and release must both run before finalize")
+		_, locked := svc.liteLocks.Load("kb-1")
+		assert.True(t, locked)
+		return finalizeErr
+	}
+	payload, err := json.Marshal(WikiIngestPayload{TenantID: 7, KnowledgeBaseID: "kb-1"})
+	require.NoError(t, err)
+	err = svc.ProcessWikiIngest(context.Background(), asynq.NewTask(types.TypeWikiIngest, payload))
+	require.ErrorIs(t, err, modelErr)
+	require.ErrorIs(t, err, repo.releaseErr)
+	require.ErrorIs(t, err, finalizeErr)
+	_, locked := svc.liteLocks.Load("kb-1")
+	require.False(t, locked)
 }
 
 type panickingKnowledgeService struct {

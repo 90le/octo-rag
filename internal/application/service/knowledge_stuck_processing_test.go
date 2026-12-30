@@ -32,28 +32,6 @@ func TestPostProcessRetriesWhenFinalizingHandoffFails(t *testing.T) {
 	assert.Empty(t, queue.taskTypes, "no enrichment may fan out before the handoff lands")
 }
 
-type wikiUnavailablePendingRepo struct {
-	interfaces.TaskPendingOpsRepository
-	drainKeys []string
-	drainErr  error
-	drained   []string
-	discarded []string
-}
-
-func (r *wikiUnavailablePendingRepo) DrainUnclaimedAndRelease(
-	_ context.Context, taskType, scope, scopeID, op string, _ time.Time,
-) ([]string, error) {
-	r.drained = append(r.drained, taskType+"|"+scope+"|"+scopeID+"|"+op)
-	return r.drainKeys, r.drainErr
-}
-
-func (r *wikiUnavailablePendingRepo) DiscardUnclaimed(
-	_ context.Context, taskType, scope, scopeID, op string, _ time.Time,
-) error {
-	r.discarded = append(r.discarded, taskType+"|"+scope+"|"+scopeID+"|"+op)
-	return nil
-}
-
 type wikiUnavailableModelService struct {
 	interfaces.ModelService
 	err error
@@ -98,17 +76,26 @@ func TestWikiIngestReleasesDocumentsWhenWikiUnavailable(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			pending := &wikiUnavailablePendingRepo{drainKeys: []string{"k-1", "k-2"}}
+			pending := queuedWikiProgressRepo(t, 0)
 			svc := &wikiIngestService{
 				kbService:    &wikiGuardKBService{kb: test.kb},
 				modelService: &wikiUnavailableModelService{err: test.modelErr},
 				pendingRepo:  pending,
+				progressRepo: pending,
 			}
 
 			err := svc.ProcessWikiIngest(context.Background(), asynq.NewTask(types.TypeWikiIngest, payload))
 
 			require.NoError(t, err)
-			assert.Equal(t, []string{wikiTaskType + "|" + wikiTaskScope + "|kb-1|" + WikiOpIngest}, pending.drained)
+			if test.kb.IsWikiEnabled() && test.kb.IsWikiAutoGenerateEnabled() {
+				require.Len(t, pending.failed, 1)
+				assert.Equal(t, "k-1", pending.failed[0].KnowledgeID)
+				assert.Empty(t, pending.drained)
+			} else {
+				assert.Equal(t, []string{"kb-1"}, pending.drained)
+				assert.Empty(t, pending.failed)
+			}
+			assert.Nil(t, pending.row)
 			assert.Equal(t, test.wantDiscard, pending.discarded)
 		})
 	}
@@ -120,8 +107,8 @@ func TestWikiIngestRetriesWhenReleaseFails(t *testing.T) {
 	require.NoError(t, err)
 	releaseErr := errors.New("postgres unavailable")
 	svc := &wikiIngestService{
-		kbService:   &wikiGuardKBService{kb: &types.KnowledgeBase{ID: "kb-1"}},
-		pendingRepo: &wikiUnavailablePendingRepo{drainErr: releaseErr},
+		kbService:    &wikiGuardKBService{kb: &types.KnowledgeBase{ID: "kb-1"}},
+		progressRepo: &fakeWikiIngestProgressRepo{drainErr: releaseErr},
 	}
 
 	err = svc.ProcessWikiIngest(context.Background(), asynq.NewTask(types.TypeWikiIngest, payload))
@@ -133,7 +120,7 @@ func TestWikiIngestRetriesWhenReleaseFails(t *testing.T) {
 func TestWikiIngestKeepsOpsOnTransientModelError(t *testing.T) {
 	payload, err := json.Marshal(WikiIngestPayload{TenantID: 7, KnowledgeBaseID: "kb-1"})
 	require.NoError(t, err)
-	pending := &wikiUnavailablePendingRepo{}
+	pending := queuedWikiProgressRepo(t, 0)
 	transient := errors.New("connection reset")
 	svc := &wikiIngestService{
 		kbService: &wikiGuardKBService{kb: &types.KnowledgeBase{
@@ -142,11 +129,15 @@ func TestWikiIngestKeepsOpsOnTransientModelError(t *testing.T) {
 		}},
 		modelService: &wikiUnavailableModelService{err: transient},
 		pendingRepo:  pending,
+		progressRepo: pending,
 	}
 
 	err = svc.ProcessWikiIngest(context.Background(), asynq.NewTask(types.TypeWikiIngest, payload))
 
 	require.ErrorIs(t, err, transient)
+	require.Len(t, pending.released, 1)
+	assert.Equal(t, "k-1", pending.released[0].KnowledgeID)
+	assert.Empty(t, pending.failed)
 	assert.Empty(t, pending.drained)
 }
 

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/hibiken/asynq"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 
@@ -550,102 +551,48 @@ func TestTrimPendingListReturnsDeleteError(t *testing.T) {
 	}
 }
 
-func TestRequeueFailedOpsReturnsReleaseError(t *testing.T) {
-	wantErr := errors.New("release failed")
-	repo := &wikiPendingRepoForCleanupTest{incrCount: 1, releaseErr: wantErr}
-	svc := &wikiIngestService{pendingRepo: repo}
+func TestWikiIngestRequiresProgressRepository(t *testing.T) {
+	repo := queuedWikiProgressRepo(t, 0)
+	handler, err := NewWikiIngestService(nil, nil, nil, nil, nil, nil, nil, nil, nil, repo, nil, nil, nil, nil)
+	require.Nil(t, handler)
+	require.EqualError(t, err, "wiki ingest service: progress repository is required")
+	handler, err = NewWikiIngestService(nil, nil, nil, nil, nil, nil, nil, nil, nil, repo, repo, nil, nil, nil)
+	require.NoError(t, err)
+	require.Same(t, repo, handler.(*wikiIngestService).progressRepo)
+}
 
-	err := svc.requeueFailedOps(context.Background(), WikiIngestPayload{}, []WikiPendingOp{{
-		Op:          WikiOpIngest,
-		KnowledgeID: "k1",
-		DocTitle:    "doc",
-		dbID:        99,
-	}})
-	if !errors.Is(err, wantErr) {
-		t.Fatalf("requeueFailedOps() error = %v, want %v", err, wantErr)
-	}
+func TestWikiIngestRejectsMissingProgressBeforeClaim(t *testing.T) {
+	repo := queuedWikiProgressRepo(t, 0)
+	svc := &wikiIngestService{pendingRepo: repo}
+	ctx := context.Background()
+	const missing = "wiki ingest: progress repository is required"
+	require.EqualError(t, svc.ProcessWikiIngest(ctx, asynq.NewTask(types.TypeWikiIngest, []byte("{}"))), missing)
+	_, _, _, err := svc.claimWikiProgressBatch(ctx, WikiIngestPayload{KnowledgeBaseID: "kb-1"}, 1)
+	require.EqualError(t, err, missing)
+	require.EqualError(t, svc.releaseIngestForUnavailableWiki(ctx, "kb-1", "disabled"), missing)
+	require.Nil(t, repo.row.ClaimedAt)
+	require.Empty(t, repo.drained)
+}
+
+func TestWikiProgressRetryReturnsReleaseError(t *testing.T) {
+	repo := queuedWikiProgressRepo(t, 0)
+	repo.releaseErr = errors.New("release failed")
+	svc := &wikiIngestService{pendingRepo: repo, progressRepo: repo}
+	ctx := context.Background()
+	ops, _, progress, err := svc.claimWikiProgressBatch(ctx, WikiIngestPayload{TenantID: 7, KnowledgeBaseID: "kb-1"}, 1)
+	require.NoError(t, err)
+	require.Len(t, ops, 1)
+	require.ErrorIs(t, progress.retry(ctx, ops), repo.releaseErr)
 }
 
 type wikiPendingRepoForCleanupTest struct {
-	deleteErr     error
-	releaseErr    error
-	incrErr       error
-	incrCount     int
-	deleteCtxErr  error
-	releaseCtxErr error
-	incrCtxErr    error
-}
-
-func (r *wikiPendingRepoForCleanupTest) Enqueue(context.Context, *types.TaskPendingOp) error {
-	return nil
-}
-
-func (r *wikiPendingRepoForCleanupTest) PeekBatch(
-	context.Context,
-	string,
-	string,
-	string,
-	int,
-) ([]*types.TaskPendingOp, error) {
-	return nil, nil
-}
-
-func (r *wikiPendingRepoForCleanupTest) ClaimBatch(
-	context.Context,
-	string,
-	string,
-	string,
-	int,
-	time.Time,
-) ([]*types.TaskPendingOp, error) {
-	return nil, nil
-}
-
-func (r *wikiPendingRepoForCleanupTest) ReleaseByIDs(ctx context.Context, _ []int64) error {
-	r.releaseCtxErr = ctx.Err()
-	if r.releaseErr != nil {
-		return r.releaseErr
-	}
-	return nil
+	fakeWikiIngestProgressRepo
+	deleteErr, deleteCtxErr error
 }
 
 func (r *wikiPendingRepoForCleanupTest) DeleteByIDs(ctx context.Context, _ []int64) error {
 	r.deleteCtxErr = ctx.Err()
-	if r.deleteErr != nil {
-		return r.deleteErr
-	}
-	return nil
-}
-
-func (r *wikiPendingRepoForCleanupTest) IncrFailCount(ctx context.Context, _ int64) (int, error) {
-	r.incrCtxErr = ctx.Err()
-	if r.incrErr != nil {
-		return 0, r.incrErr
-	}
-	if r.incrCount == 0 {
-		r.incrCount = 1
-	}
-	return r.incrCount, nil
-}
-
-func (r *wikiPendingRepoForCleanupTest) PendingCount(
-	context.Context,
-	string,
-	string,
-	string,
-) (int64, error) {
-	return 0, nil
-}
-
-func (r *wikiPendingRepoForCleanupTest) DeleteByDedupKey(
-	context.Context,
-	string,
-	string,
-	string,
-	string,
-	string,
-) error {
-	return nil
+	return r.deleteErr
 }
 
 // TestGenerateWithTemplateSetsMaxTokens is a regression for #2604: without an

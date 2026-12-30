@@ -44,7 +44,7 @@ func TestWikiTaskSkipsDeletedTenant(t *testing.T) {
 
 	t.Run("ingest clears queue and does not proceed", func(t *testing.T) {
 		repo := &wikiTenantGuardPendingRepo{active: false}
-		svc := &wikiIngestService{pendingRepo: repo}
+		svc := &wikiIngestService{pendingRepo: repo, progressRepo: &fakeWikiIngestProgressRepo{}}
 
 		err := svc.ProcessWikiIngest(context.Background(), asynq.NewTask(types.TypeWikiIngest, payload))
 		require.NoError(t, err)

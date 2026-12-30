@@ -118,8 +118,7 @@ func TestWikiProgressPublishPreservesAnotherBatchContributionOnResume(t *testing
 						interleaved = true
 					},
 				}
-				require.NoError(t, first.service.publishDraftPages(ctx, wikiIngestProgressTestKB,
-					[]string{first.page.Slug}, map[string]string{first.page.Slug: first.page.ID}))
+				require.NoError(t, first.batch.publishUnsettledPages(ctx, first.service, []string{first.page.Slug}))
 				require.True(t, interleaved)
 				stored, err := second.wikiService.GetPageBySlug(ctx, wikiIngestProgressTestKB, first.page.Slug)
 				require.NoError(t, err)
@@ -128,7 +127,13 @@ func TestWikiProgressPublishPreservesAnotherBatchContributionOnResume(t *testing
 					[]string{"doc-publish-first-chunk", "doc-publish-second-chunk"}, stored.ChunkRefs)
 				require.Equal(t, committed.Content, stored.Content)
 				require.Equal(t, committed.Version, stored.Version)
-				require.Equal(t, types.WikiPageStatusPublished, stored.Status)
+				if change == "content" {
+					require.EqualValues(t, 2, stored.Version)
+					require.Equal(t, types.WikiPageStatusDraft, stored.Status, "旧版本回执不能发布新贡献")
+				} else {
+					require.EqualValues(t, 1, stored.Version, "仅更新引用不会递增正文版本")
+					require.Equal(t, types.WikiPageStatusPublished, stored.Status)
+				}
 
 				// 两个独立批次都留下成功回执；重新创建 service 后不能靠重做 B 来修补丢失贡献。
 				require.NoError(t, first.batch.release(ctx))
@@ -146,6 +151,7 @@ func TestWikiProgressPublishPreservesAnotherBatchContributionOnResume(t *testing
 				require.Equal(t, stored.ChunkRefs, after.ChunkRefs)
 				require.Equal(t, stored.Content, after.Content)
 				require.Equal(t, stored.Version, after.Version)
+				require.Equal(t, types.WikiPageStatusPublished, after.Status, "恢复后由匹配版本的回执发布")
 			})
 		})
 	}
@@ -169,8 +175,7 @@ func TestWikiProgressPublishPreservesInterleavedInboundLink(t *testing.T) {
 				interleaved = true
 			},
 		}
-		require.NoError(t, fixture.service.publishDraftPages(ctx, wikiIngestProgressTestKB,
-			[]string{fixture.page.Slug}, map[string]string{fixture.page.Slug: fixture.page.ID}))
+		require.NoError(t, fixture.batch.publishUnsettledPages(ctx, fixture.service, []string{fixture.page.Slug}))
 		require.True(t, interleaved)
 		after, err := repo.GetBySlug(ctx, wikiIngestProgressTestKB, fixture.page.Slug)
 		require.NoError(t, err)
@@ -201,13 +206,11 @@ func TestWikiProgressRepeatedPublishDoesNotWriteAgain(t *testing.T) {
 			}
 		}))
 		t.Cleanup(func() { require.NoError(t, db.Callback().Update().Remove(callback)) })
-		require.NoError(t, fixture.service.publishDraftPages(ctx, wikiIngestProgressTestKB,
-			[]string{fixture.page.Slug}, map[string]string{fixture.page.Slug: fixture.page.ID}))
+		require.NoError(t, fixture.batch.publishUnsettledPages(ctx, fixture.service, []string{fixture.page.Slug}))
 		published, err := fixture.service.wikiService.GetPageBySlug(ctx, wikiIngestProgressTestKB, fixture.page.Slug)
 		require.NoError(t, err)
 		for range 2 {
-			require.NoError(t, fixture.service.publishDraftPages(ctx, wikiIngestProgressTestKB,
-				[]string{fixture.page.Slug}, map[string]string{fixture.page.Slug: fixture.page.ID}))
+			require.NoError(t, fixture.batch.publishUnsettledPages(ctx, fixture.service, []string{fixture.page.Slug}))
 		}
 		after, err := fixture.service.wikiService.GetPageBySlug(ctx, wikiIngestProgressTestKB, fixture.page.Slug)
 		require.NoError(t, err)
@@ -299,8 +302,7 @@ func TestWikiProgressPublishDoesNotUndoConcurrentArchive(t *testing.T) {
 				interleaved = true
 			},
 		}
-		require.NoError(t, fixture.service.publishDraftPages(ctx, wikiIngestProgressTestKB,
-			[]string{fixture.page.Slug}, map[string]string{fixture.page.Slug: fixture.page.ID}))
+		require.NoError(t, fixture.batch.publishUnsettledPages(ctx, fixture.service, []string{fixture.page.Slug}))
 		require.True(t, interleaved)
 		after, err := fixture.service.wikiService.GetPageBySlug(ctx, wikiIngestProgressTestKB, fixture.page.Slug)
 		require.NoError(t, err)
@@ -323,8 +325,7 @@ func TestWikiProgressPublishSoftDeleteThenResumeDoesNotRevivePage(t *testing.T) 
 				interleaved = true
 			},
 		}
-		require.ErrorIs(t, fixture.service.publishDraftPages(ctx, wikiIngestProgressTestKB,
-			[]string{fixture.page.Slug}, map[string]string{fixture.page.Slug: fixture.page.ID}),
+		require.ErrorIs(t, fixture.batch.publishUnsettledPages(ctx, fixture.service, []string{fixture.page.Slug}),
 			apprepo.ErrWikiPageNotFound)
 		require.True(t, interleaved)
 		require.NoError(t, fixture.batch.release(ctx))

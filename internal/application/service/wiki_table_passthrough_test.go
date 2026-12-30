@@ -9,7 +9,6 @@ import (
 	apprepo "github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/types"
-	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/stretchr/testify/require"
 )
 
@@ -124,17 +123,12 @@ func TestWikiTablePassthroughPreventsRowDropRetryAvalanche(t *testing.T) {
 
 	t.Run("preserves 150-row table with slugHandles and literal comment collision", func(t *testing.T) {
 		svc, db := newWikiLookupRecoveryService(t, "kb-table-150", nil)
-		require.NoError(t, db.AutoMigrate(
-			&types.KnowledgeBase{}, &types.WikiFolder{}, &types.WikiPage{}, &types.WikiPageRevision{},
-			&types.TaskDeadLetter{}, &types.WikiIngestResult{}, &types.WikiIngestPlan{}, &types.WikiIngestPageProgress{},
-		))
-		require.NoError(t, db.Exec("PRAGMA foreign_keys=ON").Error)
-		require.NoError(t, db.Exec(housekeepingSpansDDL).Error)
+		require.NoError(t, db.AutoMigrate(&types.WikiFolder{}, &types.WikiPage{}, &types.WikiPageRevision{}))
 
 		kb := svc.kbService.(*wikiLookupKBService).kb
 		kb.TenantID = 7
 		kb.WikiConfig = &types.WikiConfig{IngestMapParallel: 1, IngestReduceParallel: 1}
-		require.NoError(t, db.Create(kb).Error)
+		require.NoError(t, db.Save(kb).Error)
 
 		pageSvc := NewWikiPageService(apprepo.NewWikiPageRepository(db), nil, nil, nil, nil, nil)
 		_, err := pageSvc.CreatePage(context.Background(), &types.WikiPage{
@@ -196,7 +190,6 @@ func TestWikiTablePassthroughPreventsRowDropRetryAvalanche(t *testing.T) {
 		svc.wikiService = store
 		svc.modelService = wikiPageRetryModelService{model: model}
 		svc.chunkRepo = &wikiPageRetryChunks{}
-		svc.progressRepo = svc.pendingRepo.(interfaces.WikiIngestProgressRepository)
 		svc.deadLetterRepo = apprepo.NewTaskDeadLetterRepository(db)
 
 		task := seedWikiLookupTask(t, svc, db, "kb-table-150", "k-table-1")

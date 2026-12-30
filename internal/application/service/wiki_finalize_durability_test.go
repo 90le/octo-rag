@@ -35,14 +35,22 @@ func TestWikiFinalizeEnqueueHasIndependentBudget(t *testing.T) {
 	svc := &wikiIngestService{pendingRepo: repo, task: queue}
 	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
-	failed, err := svc.enqueueFinalize(ctx, WikiIngestPayload{TenantID: 7, KnowledgeBaseID: "kb-1"},
+	claims := []types.WikiProgressClaim{{PendingOpID: 1, Epoch: 2}}
+	handoff, stop := wikiFinalizeHandoffContext(types.WithWikiProgressClaims(ctx, claims), 1)
+	defer stop()
+	got, ok := types.WikiProgressClaimsFromContext(handoff)
+	require.True(t, ok)
+	require.Equal(t, claims, got)
+	accepted, err := svc.enqueueFinalizeRows(handoff, WikiIngestPayload{TenantID: 7, KnowledgeBaseID: "kb-1"},
 		[]string{"entity/a"}, nil, nil, nil)
 	require.NoError(t, err)
-	require.Zero(t, failed)
+	require.True(t, accepted)
 	require.Equal(t, 1, repo.calls)
 	require.True(t, time.Until(repo.deadline) > wikiIngestCleanupTimeout,
 		"finalize persistence needs a fresh budget, independent of an expired cleanup context")
-	require.Len(t, queue.tasks, 1)
+	require.Empty(t, queue.tasks)
+	_, err = svc.enqueueFinalizeRows(ctx, WikiIngestPayload{TenantID: 7, KnowledgeBaseID: "kb-1"}, []string{"entity/a"}, nil, nil, nil)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
 func TestHousekeepingRearmsFinalizeForCompletedDocuments(t *testing.T) {
@@ -103,15 +111,14 @@ func TestWikiIngestRetainsSourceAfterFinalizePersistenceFailure(t *testing.T) {
 				t.Cleanup(func() { _ = rdb.Close() })
 			}
 			svc, db := newWikiLookupRecoveryService(t, "kb-1", rdb)
-			require.NoError(t, db.Exec(`CREATE TABLE knowledge_bases
- (id TEXT PRIMARY KEY, tenant_id INTEGER, deleted_at DATETIME, im_visibility TEXT NOT NULL DEFAULT 'restricted', is_temporary BOOLEAN NOT NULL DEFAULT FALSE)`).Error)
-			require.NoError(t, db.Exec(`INSERT INTO knowledge_bases(id,tenant_id) VALUES ('kb-1',7)`).Error)
+			require.NoError(t, db.AutoMigrate(&types.WikiPage{}))
+			svc.wikiService = NewWikiPageService(apprepo.NewWikiPageRepository(db), nil, nil, nil, nil, nil)
 			// A retract with no remaining pages still needs a durable index change.
-			b, err := json.Marshal(WikiPendingOp{Op: WikiOpRetract, DocTitle: "Removed document"})
+			b, err := json.Marshal(WikiPendingOp{Op: WikiOpRetract, KnowledgeID: "k-removed", DocTitle: "Removed document"})
 			require.NoError(t, err)
 			source := &types.TaskPendingOp{
 				TenantID: 7, TaskType: wikiTaskType, Scope: wikiTaskScope, ScopeID: "kb-1",
-				Op: WikiOpRetract, Payload: b,
+				Op: WikiOpRetract, DedupKey: "k-removed", Payload: b,
 			}
 			require.NoError(t, svc.pendingRepo.Enqueue(context.Background(), source))
 			require.NoError(t, db.Exec(`CREATE TRIGGER fail_finalize BEFORE INSERT ON task_pending_ops
@@ -171,8 +178,9 @@ func TestWikiFinalizeLargeBatchUsesOneGuardedHandoff(t *testing.T) {
 			for i := range slugs {
 				slugs[i] = fmt.Sprintf("entity/%d", i)
 			}
-			failed, err := svc.enqueueFinalize(
-				context.Background(), WikiIngestPayload{TenantID: 7, KnowledgeBaseID: "kb-1"},
+			handoff, cancel := wikiFinalizeHandoffContext(context.Background(), len(slugs)+2)
+			defer cancel()
+			accepted, err := svc.enqueueFinalizeRows(handoff, WikiIngestPayload{TenantID: 7, KnowledgeBaseID: "kb-1"},
 				slugs, nil, []wikiFinalizeChange{{Action: wikiFinalizeAdded}}, []string{"folder-1", "folder-1"})
 			require.Equal(t, 1, repo.calls)
 			require.Len(t, repo.rows, 1252)
@@ -183,16 +191,12 @@ func TestWikiFinalizeLargeBatchUsesOneGuardedHandoff(t *testing.T) {
 			require.Equal(t, []string{"folder-1"}, prune.FolderIDs)
 			if repo.err != nil {
 				require.ErrorIs(t, err, repo.err)
-				require.Equal(t, 1252, failed)
+				require.False(t, accepted)
 			} else {
 				require.NoError(t, err)
-				require.Zero(t, failed)
+				require.Equal(t, repo.accepted, accepted)
 			}
-			if repo.accepted {
-				require.Len(t, queue.tasks, 1)
-			} else {
-				require.Empty(t, queue.tasks)
-			}
+			require.Empty(t, queue.tasks)
 		})
 	}
 }

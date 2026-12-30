@@ -32,6 +32,13 @@ func (r *wikiKBGuardPendingRepo) EnqueueIfKnowledgeBaseActive(
 	return r.accepted, r.guardErr
 }
 
+func (r *wikiKBGuardPendingRepo) PendingCount(context.Context, string, string, string) (int64, error) {
+	if r.accepted {
+		return int64(len(r.guardedOps)), nil
+	}
+	return 0, nil
+}
+
 func (r *wikiKBGuardPendingRepo) DeleteByScope(_ context.Context, scope, scopeID string) error {
 	if scope == types.TaskScopeKnowledgeBase {
 		r.deletedKBs = append(r.deletedKBs, scopeID)
@@ -113,7 +120,7 @@ func TestEnqueueWikiFinalizeOnlySchedulesAcceptedRows(t *testing.T) {
 			queue := &wikiGuardTaskQueue{}
 			svc := &wikiIngestService{pendingRepo: repo, task: queue}
 
-			svc.enqueueFinalize(
+			persisted, err := svc.enqueueFinalizeRows(
 				context.Background(),
 				WikiIngestPayload{TenantID: 7, KnowledgeBaseID: "kb-1"},
 				[]string{"slug-1"},
@@ -122,6 +129,10 @@ func TestEnqueueWikiFinalizeOnlySchedulesAcceptedRows(t *testing.T) {
 				[]string{"folder-1"},
 			)
 
+			require.NoError(t, err)
+			require.Equal(t, accepted, persisted)
+			require.Empty(t, queue.tasks)
+			require.NoError(t, svc.schedulePersistedFinalize(context.Background(), WikiIngestPayload{TenantID: 7, KnowledgeBaseID: "kb-1"}))
 			require.Len(t, repo.guardedOps, 3)
 			if accepted {
 				require.Len(t, queue.tasks, 1)
@@ -143,8 +154,9 @@ func TestWikiHandlersDrainDeletedKnowledgeBaseQueue(t *testing.T) {
 				rows: []*types.TaskPendingOp{{ID: 1, ScopeID: "kb-deleted"}},
 			}
 			svc := &wikiIngestService{
-				kbService:   &wikiGuardKBService{err: apprepo.ErrKnowledgeBaseNotFound},
-				pendingRepo: repo,
+				kbService:    &wikiGuardKBService{err: apprepo.ErrKnowledgeBaseNotFound},
+				progressRepo: &fakeWikiIngestProgressRepo{},
+				pendingRepo:  repo,
 			}
 
 			err := svc.Handle(context.Background(), asynq.NewTask(taskType, payload))
@@ -161,8 +173,9 @@ func TestWikiDeletedKnowledgeBaseCleanupFailureRetries(t *testing.T) {
 	wantErr := errors.New("cleanup failed")
 	repo := &wikiKBGuardPendingRepo{deleteErr: wantErr}
 	svc := &wikiIngestService{
-		kbService:   &wikiGuardKBService{err: apprepo.ErrKnowledgeBaseNotFound},
-		pendingRepo: repo,
+		kbService:    &wikiGuardKBService{err: apprepo.ErrKnowledgeBaseNotFound},
+		progressRepo: &fakeWikiIngestProgressRepo{},
+		pendingRepo:  repo,
 	}
 
 	err = svc.ProcessWikiIngest(
