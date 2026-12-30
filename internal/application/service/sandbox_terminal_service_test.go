@@ -1734,6 +1734,7 @@ func TestSandboxTerminalOversizeRecovery(t *testing.T) {
 				return term
 			}
 			term := open()
+			require.True(t, term.PendingRecovery)
 			require.Equal(t, len(oversized), len(m.files[file]))
 			require.NoError(t, term.Session.Close())
 			require.ErrorIs(t, term.OnClose(ctx), sandbox.ErrIMProjectCapacity)

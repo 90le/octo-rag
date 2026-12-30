@@ -436,3 +436,35 @@ func TestWorkspaceGitLayoutCommitPreservesScope(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, entries)
 }
+
+func TestWorkspaceGitLayoutCheckpointScope(t *testing.T) {
+	requireGit(t)
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("sh unavailable")
+	}
+	root, repo, env := splitGitDirs(t)
+	layout := sandbox.RemoteWorkspaceLayout()
+	layout.Root, layout.GitDir = filepath.ToSlash(root), filepath.ToSlash(repo)
+	expected := digestOf("current")
+	marker := filepath.Join(root, webScopeFile)
+	run := func() ([]byte, error) {
+		cmd := exec.CommandContext(t.Context(), sh, "-ec", checkpointScriptForScope(layout, "turn", expected))
+		cmd.Dir, cmd.Env = root, env
+		return cmd.CombinedOutput()
+	}
+	for _, value := range []string{"", digestOf("foreign"), expected + "\n"} {
+		if value != "" {
+			require.NoError(t, os.WriteFile(marker, []byte(value), 0o600))
+		}
+		out, err := run()
+		var exit *exec.ExitError
+		require.ErrorAs(t, err, &exit, string(out))
+		require.Equal(t, 74, exit.ExitCode())
+		require.NoFileExists(t, filepath.Join(repo, "HEAD"))
+	}
+	require.NoError(t, os.WriteFile(marker, []byte(expected), 0o600))
+	out, err := run()
+	require.NoError(t, err, string(out))
+	require.True(t, gitSHAPattern.MatchString(lastNonEmptyLine(string(out))))
+}

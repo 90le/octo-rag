@@ -609,6 +609,49 @@ func inheritedGitCheckpoint(source *types.Session, history []*types.Message, cp 
 	return false
 }
 
+type appliedRewind struct {
+	target     *rewindTarget
+	plan       *WorkspaceCommit
+	prevRev    string
+	appliedRev string
+}
+
+// Use the same commit path as RestoreRevision, but keep the preflight's
+// ExpectedRevision. Replanning here would accept a concurrent writer's head.
+func (ws *SessionWorkspaceService) commitRewind(ctx context.Context, plan *WorkspaceCommit) (*WorkspaceManifest, error) {
+	ws.writes.Lock()
+	defer ws.writes.Unlock()
+	if err := ws.check(ctx, ws.scope); err != nil {
+		return nil, err
+	}
+	return ws.store.Commit(webOwnerContext(ctx), ws.scope, *plan)
+}
+
+// Restores append immutable revisions. Compensate in reverse order and
+// never roll a newer, independent edit back over a failed rewind.
+func rollbackApplied(ctx context.Context, applied []appliedRewind) error {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), workspaceResetTimeout)
+	defer cancel()
+	var failures []error
+	for i := len(applied) - 1; i >= 0; i-- {
+		a := applied[i]
+		call := withWebWorkspaceTurn(cleanup, a.target.turn)
+		ws := a.target.ws
+		head, plan, err := ws.prepareRestore(call, ws.scope, a.prevRev)
+		if err == nil {
+			if head == nil || head.RevisionID != a.appliedRev {
+				err = ErrWorkspaceConflict
+			} else if plan != nil {
+				_, err = ws.commitRewind(call, plan)
+			}
+		}
+		if err != nil {
+			failures = append(failures, fmt.Errorf("session rewind: compensate workspace %s: %w", ws.scope.AgentID, err))
+		}
+	}
+	return errors.Join(failures...)
+}
+
 func (s *SessionRewindService) restorePersistent(ctx context.Context, source *types.Session, id string, history []*types.Message, targets []*rewindTarget) (bool, RewindSkipReason, error) {
 	sid := source.ID
 	l := lockWebSession(sid)
@@ -633,26 +676,53 @@ func (s *SessionRewindService) restorePersistent(ctx context.Context, source *ty
 	work, cancel := context.WithTimeout(ctx, workspaceResetTimeout)
 	defer cancel()
 	var gitScope string
+	plans := make([]appliedRewind, 0, len(targets))
 	for _, target := range targets {
 		call := withWebWorkspaceTurn(work, target.turn)
 		ws := target.ws
-		if target.kept == nil && hasAssistantMessage(history) && !hasWorkspaceSnapshot(cp) && !inherited {
-			head, err := ws.manifest(call, ws.scope, "")
-			if err != nil {
-				return false, "", err
-			}
-			if head != nil && len(head.Files) > 0 {
+		// The same preflight as VerifyRestore also gives us the exact head
+		// and tells us whether RestoreRevision would be a no-op.
+		head, plan, err := ws.prepareRestore(call, ws.scope, target.revision())
+		if err != nil {
+			return false, "", err
+		}
+		var prev string
+		if head != nil && len(head.Files) > 0 {
+			if target.kept == nil && hasAssistantMessage(history) && !hasWorkspaceSnapshot(cp) && !inherited {
 				return false, "", ErrRewindNoCheckpoint
 			}
+			prev = head.RevisionID
 		}
-		if err := ws.VerifyRestore(call, ws.scope, target.revision()); err != nil {
-			return false, "", err
+		if plan != nil {
+			plans = append(plans, appliedRewind{target: target, plan: plan, prevRev: prev})
 		}
 		if (cp != nil && target.kept == cp) || (inherited && len(targets) == 1) {
 			last := source.LastRequestState
 			if (last == nil || !last.AgentEnabled || last.AgentID == target.turn.AgentID) && (l.scope.AgentID == "" || l.scope == ws.scope) {
 				gitScope = workspaceScopeDigest(ws.scope)
 			}
+		}
+	}
+	// Commit every authorized scope before touching the container. Only
+	// successful mutations belong in the compensation list.
+	var baseline *WorkspaceManifest
+	applied := make([]appliedRewind, 0, len(plans))
+	fail := func(err error) (bool, RewindSkipReason, error) {
+		return false, "", errors.Join(err, rollbackApplied(work, applied))
+	}
+	for _, a := range plans {
+		target := a.target
+		ws := target.ws
+		restored, err := ws.commitRewind(withWebWorkspaceTurn(work, target.turn), a.plan)
+		if err != nil {
+			return fail(err)
+		}
+		if restored != nil {
+			a.appliedRev = restored.RevisionID
+			applied = append(applied, a)
+		}
+		if len(targets) == 1 && l.scope == ws.scope {
+			baseline = restored
 		}
 	}
 	if id != "" {
@@ -674,25 +744,14 @@ func (s *SessionRewindService) restorePersistent(ctx context.Context, source *ty
 			err = resetWorkspaceToEmpty(work, s.sandbox, sid, id)
 		}
 		if errors.Is(err, errWorkspaceCommitMissing) {
-			return false, "", ErrRewindNoCheckpoint
+			return fail(ErrRewindNoCheckpoint)
 		}
 		if err != nil {
-			return false, "", err
-		}
-	}
-	var baseline *WorkspaceManifest
-	for _, target := range targets {
-		ws := target.ws
-		restored, err := ws.RestoreRevision(withWebWorkspaceTurn(work, target.turn), ws.scope, target.revision())
-		if err != nil {
-			return false, "", err
-		}
-		if len(targets) == 1 && l.scope == ws.scope {
-			baseline = restored
+			return fail(err)
 		}
 	}
 	if err := l.clearRecovery(ctx, s.activity, interfaces.SessionRef{TenantID: source.TenantID, SessionID: sid}); err != nil {
-		return false, "", err
+		return fail(err)
 	}
 	l.base, l.lookup, l.unresolved, l.staleAliases, l.unsaved = baseline, nil, nil, nil, false
 	return true, "", nil

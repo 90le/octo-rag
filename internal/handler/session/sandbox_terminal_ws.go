@@ -69,13 +69,14 @@ var terminalAuthRecheckInterval = time.Minute
 
 // Protocol error codes sent as HTTP close reasons and on error frames.
 const (
-	terminalErrNotBound    = "SANDBOX_NOT_BOUND"
-	terminalErrPaused      = "SANDBOX_PAUSED"
-	terminalErrStopped     = "SANDBOX_STOPPED"
-	terminalErrUnsupported = "TERMINAL_UNSUPPORTED"
-	terminalErrInternal    = "INTERNAL"
-	terminalErrIdle        = "IDLE_DISCONNECTED"
-	terminalErrAuth        = "AUTH_REVOKED"
+	terminalErrNotBound      = "SANDBOX_NOT_BOUND"
+	terminalErrPaused        = "SANDBOX_PAUSED"
+	terminalErrStopped       = "SANDBOX_STOPPED"
+	terminalErrUnsupported   = "TERMINAL_UNSUPPORTED"
+	terminalErrInternal      = "INTERNAL"
+	terminalErrWorkspaceSave = "workspace_save_failed"
+	terminalErrIdle          = "IDLE_DISCONNECTED"
+	terminalErrAuth          = "AUTH_REVOKED"
 )
 
 // terminalUpgrader performs the WebSocket handshake.
@@ -137,7 +138,8 @@ type terminalControlFrame struct {
 	// Reattachable tells the browser, on ready frames, whether reconnecting
 	// with pty_id resumes this shell. False (Docker) means a reconnect gets a
 	// fresh shell, so the client must not redial silently.
-	Reattachable *bool `json:"reattachable,omitempty"`
+	Reattachable    *bool `json:"reattachable,omitempty"`
+	PendingRecovery bool  `json:"pending_recovery,omitempty"`
 	// ExitCode is set on exited frames (-1 when the provider didn't say).
 	ExitCode *int `json:"exit_code,omitempty"`
 	// Cols/Rows carry resize requests.

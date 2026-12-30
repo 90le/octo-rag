@@ -715,10 +715,10 @@ func (w *webWorkspaceTools) verifyScope(ctx context.Context) error {
 
 // An untagged tree is safe to initialize only when it has no persistent
 // files. Listing is lookup-only, including when no machine exists yet.
-func (w *webWorkspaceTools) prepareScope(ctx context.Context, l *webLiveSession, hydrate bool) error {
+func (w *webWorkspaceTools) inspectScopeTree(ctx context.Context, l *webLiveSession) (bool, error) {
 	files, err := w.SessionFileStore.ListSessionFiles(ctx, w.sid, w.layout.Root)
 	if err != nil {
-		return err
+		return false, err
 	}
 	var tagged, populated bool
 	for _, f := range files {
@@ -740,7 +740,15 @@ func (w *webWorkspaceTools) prepareScope(ctx context.Context, l *webLiveSession,
 		// A provider can resume an existing tree during provisioning. Do
 		// not let terminal open failure cleanup claim or destroy it.
 		l.owned = false
-		return ErrWorkspaceConflict
+		return false, ErrWorkspaceConflict
+	}
+	return tagged, nil
+}
+
+func (w *webWorkspaceTools) prepareScope(ctx context.Context, l *webLiveSession, hydrate bool) error {
+	tagged, err := w.inspectScopeTree(ctx, l)
+	if err != nil {
+		return err
 	}
 	if !hydrate {
 		if !tagged {
@@ -1560,6 +1568,68 @@ func (w *webWorkspaceTools) recycleBeforeLease(ctx context.Context, l *webLiveSe
 	return true, nil
 }
 
+// Stage on the same tree that the first shell will use. Do not hydrate
+// persistent files here or infer a new scope from a populated legacy tree.
+func (w *webWorkspaceTools) ensureCleanScopeBeforeStage(ctx context.Context) error {
+	if w.ws == nil {
+		return ErrWorkspaceUnavailable
+	}
+	call, err := w.caller(ctx, w.sid)
+	if err != nil {
+		return err
+	}
+	l := lockWebSession(w.sid)
+	defer l.release(w.sid)
+	if err := l.reconcileRemoteRecovery(call, w.activity, w.sessionRef()); err != nil {
+		return err
+	}
+	if l.unsaved || l.tainted {
+		return ErrWorkspaceConflict
+	}
+	if l.active != 0 {
+		// An existing holder already prepared the tree. Never recycle it.
+		if l.scope != w.ws.scope {
+			return ErrWorkspaceConflict
+		}
+		return w.verifyScope(call)
+	}
+	if w.activity != nil {
+		items, err := w.activity.List(call, w.sessionRef())
+		if err != nil {
+			return err
+		}
+		if len(items) > 0 {
+			return ErrWorkspaceConflict
+		}
+	}
+	if err := w.resolveBeforeLease(call); err != nil {
+		return err
+	}
+	recycled, err := w.recycleBeforeLease(call, l)
+	if err != nil || recycled {
+		return err
+	}
+	_, err = w.inspectScopeTree(call, l)
+	return err
+}
+
+func (w *webWorkspaceTools) resolveBeforeLease(ctx context.Context) error {
+	if _, err := w.ws.manifest(ctx, w.ws.scope, ""); err != nil {
+		return err
+	}
+	if w.shell == nil {
+		return nil
+	}
+	result, err := w.shell.ExecShellCommand(ctx, w.sid, "true", w.layout.Root, time.Minute, nil)
+	if err != nil {
+		return err
+	}
+	if result == nil || result.ExitCode != 0 || result.Killed || result.Error != "" {
+		return ErrWorkspaceUnavailable
+	}
+	return nil
+}
+
 func (w *webWorkspaceTools) begin(ctx context.Context) error {
 	_, err := w.beginBound(ctx)
 	return err
@@ -1615,15 +1685,8 @@ func (w *webWorkspaceTools) beginLocked(ctx context.Context, l *webLiveSession) 
 	// Resolve before inspecting the tree or registering sync activity.
 	// The provider may recover an orphan, or spend the turn's one rebuild.
 	if l.active == 0 && !l.unsaved && w.shell != nil {
-		if _, err := w.ws.manifest(ctx, w.ws.scope, ""); err != nil {
+		if err := w.resolveBeforeLease(ctx); err != nil {
 			return err
-		}
-		result, err := w.shell.ExecShellCommand(ctx, w.sid, "true", w.layout.Root, time.Minute, nil)
-		if err != nil {
-			return err
-		}
-		if result == nil || result.ExitCode != 0 || result.Killed || result.Error != "" {
-			return ErrWorkspaceUnavailable
 		}
 	}
 	if _, err := w.recycleBeforeLease(ctx, l); err != nil {

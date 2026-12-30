@@ -14,6 +14,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/sandbox"
 )
 
 // terminalBridge owns one upgraded terminal connection. Exactly one of the
@@ -59,10 +60,11 @@ func (b *terminalBridge) run() {
 	pid := b.terminal.Session.PID()
 	reattachable := pid > 0
 	b.sendControl(terminalControlFrame{
-		Type:         "ready",
-		PID:          pid,
-		Backend:      b.terminal.Backend,
-		Reattachable: &reattachable,
+		Type:            "ready",
+		PID:             pid,
+		Backend:         b.terminal.Backend,
+		Reattachable:    &reattachable,
+		PendingRecovery: b.terminal.PendingRecovery,
 	})
 
 	// Liveness defaults; the read loop also refreshes on every frame.
@@ -146,7 +148,7 @@ func (b *terminalBridge) pumpOutput(done chan struct{}) {
 func (b *terminalBridge) pumpInput() {
 	for {
 		messageType, payload, err := b.conn.ReadMessage()
-		if err != nil {
+		if err != nil || b.ctx.Err() != nil {
 			// Normal close or transport failure — both end the session.
 			return
 		}
@@ -244,11 +246,6 @@ func (b *terminalBridge) disconnectIdle() {
 		Code:    terminalErrIdle,
 		Message: "terminal idle disconnect",
 	})
-	_ = b.conn.WriteControl(
-		websocket.CloseMessage,
-		websocket.FormatCloseMessage(websocket.ClosePolicyViolation, terminalErrIdle),
-		time.Now().Add(terminalWriteTimeout),
-	)
 	b.teardownWith("idle_disconnected")
 }
 
@@ -290,11 +287,6 @@ func (b *terminalBridge) disconnectAuth() {
 		Code:    terminalErrAuth,
 		Message: "terminal authorization revoked",
 	})
-	_ = b.conn.WriteControl(
-		websocket.CloseMessage,
-		websocket.FormatCloseMessage(websocket.ClosePolicyViolation, terminalErrAuth),
-		time.Now().Add(terminalWriteTimeout),
-	)
 	b.teardownWith("auth_revoked")
 }
 
@@ -327,6 +319,20 @@ func (b *terminalBridge) heartbeat(done chan struct{}) {
 	}
 }
 
+// Do not expose storage paths, provider details or raw authorization errors.
+func workspaceSaveErrorMessage(err error) string {
+	switch {
+	case errors.Is(err, service.ErrTerminalAuthDenied):
+		return "Workspace access was revoked. Reconnect after access is restored."
+	case errors.Is(err, sandbox.ErrIMProjectCapacity):
+		return "Workspace size limit exceeded. Reconnect to reduce file sizes and save again."
+	case errors.Is(err, sandbox.ErrSandboxFileConflict), errors.Is(err, service.ErrWorkspaceConflict):
+		return "Workspace save conflict. Reconnect to review and merge your changes."
+	default:
+		return "Workspace save could not be confirmed. Reconnect to check your files."
+	}
+}
+
 // teardownLocked disconnects the PTY, closes the socket, and releases the
 // session slot. Callers must go through teardownWith so the reason is logged.
 func (b *terminalBridge) teardownLocked() {
@@ -336,14 +342,31 @@ func (b *terminalBridge) teardownLocked() {
 		logger.Debugf(b.ctx, "[sandbox-terminal] close failed session=%s: %v",
 			b.session, err)
 	}
-	_ = b.conn.Close()
 	if b.terminal.OnClose != nil {
 		call, cancel := context.WithTimeout(context.WithoutCancel(b.ctx), time.Minute)
 		defer cancel()
 		if err := b.terminal.OnClose(call); err != nil {
 			logger.Warnf(call, "[sandbox-terminal] workspace close failed session=%s: %v", b.session, err)
+			switch b.teardownReason {
+			case "client_disconnected", "output_write_failed", "ping_failed":
+				// No working socket. The next ready frame reports pending recovery.
+			default:
+				b.sendControl(terminalControlFrame{Type: "error", Code: terminalErrWorkspaceSave, Message: workspaceSaveErrorMessage(err)})
+			}
 		}
 	}
+	// Gorilla disallows further writes once a close frame has been sent.
+	var reason string
+	switch b.teardownReason {
+	case "idle_disconnected":
+		reason = terminalErrIdle
+	case "auth_revoked":
+		reason = terminalErrAuth
+	}
+	if reason != "" {
+		_ = b.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, reason), time.Now().Add(terminalWriteTimeout))
+	}
+	_ = b.conn.Close()
 	logger.Infof(b.ctx, "[sandbox-terminal] closed session=%s reason=%s",
 		b.session, b.teardownReason)
 }

@@ -304,7 +304,8 @@ func TestWorkspaceCheckpointerUnavailable(t *testing.T) {
 			if mode != "storage" {
 				return
 			}
-			require.NotEmpty(t, cp.CommitSHA)
+			require.Empty(t, cp.CommitSHA)
+			require.Empty(t, cp.SandboxID)
 			require.NoError(t, s.db.AutoMigrate(&types.Message{}))
 			pair := rewindCompletedTurn("u", "a", "sbx-1", cp.CommitSHA, 0)
 			pair[0].SessionID, pair[1].SessionID = webSID, webSID
@@ -335,4 +336,79 @@ func TestWorkspaceCheckpointerUnavailableTurnIdentity(t *testing.T) {
 	require.Equal(t, "current", cp.WorkspaceAgentID)
 	require.Equal(t, "shared-config", cp.WorkspaceConfigID)
 	require.EqualValues(t, 8, cp.WorkspaceConfigTenantID)
+}
+
+type scopeCheckpointManager struct {
+	*webTestManager
+	calls int
+	exit  int
+}
+
+func (m *scopeCheckpointManager) ExecShellCommandWithOptions(context.Context, string, string, sandbox.ShellExecOptions) (*sandbox.ExecuteResult, error) {
+	m.calls++
+	return &sandbox.ExecuteResult{ExitCode: m.exit, Stdout: rewindSHA1}, nil
+}
+
+func TestWorkspaceCheckpointerForeignSandbox(t *testing.T) {
+	for _, mode := range []string{"stopped", "paused", "foreign", "missing", "changed", "match"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, s, m, w := webToolsFixture(t)
+			other := &types.CustomAgent{ID: "agent-b", TenantID: 7, Name: "other", Config: types.CustomAgentConfig{AgentMode: "smart-reasoning", SandboxConfigID: "cfg"}}
+			require.NoError(t, s.db.Create(other).Error)
+			turn := withWebWorkspaceTurn(ctx, webTurnIdentity{SessionID: webSID, AgentID: other.ID, Pin: SandboxPin{ConfigID: "cfg", TenantID: 7}})
+			branch := s.webWorkspaceDeps().tools(turn, webSID, m)
+			require.NoError(t, branch.WriteSessionWorkspaceFile(turn, webSID, "/workspace/b.md", []byte("second")))
+			manager := &scopeCheckpointManager{webTestManager: m}
+			const marker = "/workspace/" + webScopeFile
+			m.files[marker] = workspaceScopeDigest(w.ws.scope)
+			m.running = true
+			var runner SandboxShellRunner = manager
+			switch mode {
+			case "stopped", "paused":
+				m.probeErr = sandbox.ErrSandboxStopped
+				if mode == "paused" {
+					m.probeErr = sandbox.ErrSandboxPaused
+				}
+				runner = NewPinnedSessionSandbox(s.sandboxPinner, terminalPrepResolver{manager}, nil, nil)
+			case "missing":
+				delete(m.files, marker)
+			case "match", "changed":
+				m.files[marker] = workspaceScopeDigest(branch.ws.scope)
+				if mode == "changed" {
+					manager.exit = 74
+				}
+			}
+			cp := NewWorkspaceCheckpointer(runner).WithWorkspace(s.db, s.fileService, nil, nil).Checkpoint(turn, webSID, "sbx-1", "a")
+			require.NotNil(t, cp)
+			require.Equal(t, other.ID, cp.WorkspaceAgentID)
+			require.NotEmpty(t, cp.WorkspaceRevision)
+			if mode == "match" {
+				require.Equal(t, rewindSHA1, cp.CommitSHA)
+				return
+			}
+			require.Empty(t, cp.SandboxID)
+			require.Empty(t, cp.CommitSHA)
+			if mode == "changed" {
+				require.Equal(t, 1, manager.calls)
+				return
+			}
+			require.Zero(t, manager.calls)
+			if mode != "stopped" {
+				return
+			}
+			require.NoError(t, s.db.AutoMigrate(&types.Message{}))
+			var source types.Session
+			require.NoError(t, s.db.First(&source, "id=?", webSID).Error)
+			history := rewindCompletedTurn("u", "a", "sbx-1", rewindSHA1, 0)
+			history[0].SessionID, history[1].SessionID = webSID, webSID
+			history[1].SandboxCheckpoint = cp
+			store := &workspaceForkStore{fakeSessionStore: newFakeSessionStore(&source), db: s.db}
+			port := &fakeForkSandboxPort{bound: true, boundID: "sbx-1", snapshotID: "snapshot"}
+			result, err := NewSessionForkService(store, newFakeMessageStore(history), port).WithWorkspace(s.db, s.fileService, nil, nil).Fork(ctx, 7, "operator", webSID, "a", "branch")
+			require.NoError(t, err)
+			require.False(t, result.Degraded)
+			require.Zero(t, port.snapshotCalls)
+			require.Nil(t, store.created.ForkBootstrap)
+		})
+	}
 }

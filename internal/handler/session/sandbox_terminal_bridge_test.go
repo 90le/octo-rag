@@ -24,6 +24,7 @@ type fakeTerminalSession struct {
 	out     chan sandbox.RemoteTerminalEvent
 	pid     uint32
 	idle    time.Duration
+	pending bool
 	onClose func(context.Context) error
 	closes  atomic.Int32
 }
@@ -69,7 +70,7 @@ func serveTerminalBridge(
 			ctx:      ctx,
 			cancel:   cancel,
 			session:  "sess-1",
-			terminal: &service.SessionTerminal{Session: pty, Backend: "fake", OnClose: pty.onClose},
+			terminal: &service.SessionTerminal{Session: pty, Backend: "fake", OnClose: pty.onClose, PendingRecovery: pty.pending},
 			// Idle disconnect off: these tests are about the auth watcher.
 			idleDisconnect: pty.idle,
 			authCheck:      authCheck,
@@ -204,4 +205,57 @@ func TestTerminalBridgeIdleHook(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("idle did not invoke close hook")
 	}
+}
+
+func TestTerminalBridgeSaveFailureBeforeClose(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+		idle bool
+	}{
+		{"conflict", sandbox.ErrSandboxFileConflict, "conflict", false},
+		{"capacity", sandbox.ErrIMProjectCapacity, "limit", false},
+		{"idle", errors.New("sensitive failure detail"), "reconnect", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pty := newFakeTerminalSession()
+			if tc.idle {
+				pty.idle = 50 * time.Millisecond
+			}
+			pty.onClose = func(context.Context) error {
+				if pty.closes.Load() != 1 {
+					return errors.New("premature hook")
+				}
+				return tc.err
+			}
+			conn := serveTerminalBridge(t, pty, nil)
+			require.Equal(t, "ready", readTerminalFrame(t, conn).Type)
+			if tc.idle {
+				require.Equal(t, terminalErrIdle, readTerminalFrame(t, conn).Code)
+			} else {
+				pty.out <- sandbox.RemoteTerminalEvent{Exited: true}
+				require.Equal(t, "exited", readTerminalFrame(t, conn).Type)
+			}
+			frame := readTerminalFrame(t, conn)
+			require.Equal(t, "error", frame.Type)
+			require.Equal(t, "workspace_save_failed", frame.Code)
+			require.Contains(t, strings.ToLower(frame.Message), tc.want)
+			require.NotContains(t, frame.Message, "sensitive")
+			_, _, err := conn.ReadMessage()
+			require.Error(t, err)
+			require.EqualValues(t, 1, pty.closes.Load())
+		})
+	}
+}
+
+func TestTerminalBridgePendingRecovery(t *testing.T) {
+	pty := newFakeTerminalSession()
+	pty.pending = true
+	conn := serveTerminalBridge(t, pty, nil)
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+	var frame map[string]any
+	require.NoError(t, conn.ReadJSON(&frame))
+	require.Equal(t, "ready", frame["type"])
+	require.Equal(t, true, frame["pending_recovery"])
 }

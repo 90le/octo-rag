@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"path"
@@ -90,11 +91,16 @@ func (s *agentService) sessionSandboxInputStore(
 	if s == nil {
 		return nil, nil
 	}
-	mgr, _, err := s.registrationSandbox(ctx, sessionID, &types.AgentConfig{SandboxConfigID: agentSandboxConfigID})
+	mgr, err := s.sessionInputManager(ctx, sessionID, &types.AgentConfig{SandboxConfigID: agentSandboxConfigID})
+	return sessionSandboxFileStore(mgr), err
+}
+
+func (s *agentService) sessionInputManager(ctx context.Context, sid string, cfg *types.AgentConfig) (sandbox.Manager, error) {
+	mgr, _, err := s.registrationSandbox(ctx, sid, cfg)
 	if err != nil {
-		return nil, fmt.Errorf("resolve sandbox config for session %s: %w", sessionID, err)
+		return nil, fmt.Errorf("resolve sandbox config for session %s: %w", sid, err)
 	}
-	return sessionSandboxFileStore(mgr), nil
+	return mgr, nil
 }
 
 // stageSessionAttachments reconciles the layout's InputDir with the durable
@@ -116,10 +122,12 @@ func (s *agentService) stageSessionAttachments(
 	if strings.TrimSpace(layout.InputDir) == "" {
 		return nil, nil
 	}
-	store, err := s.sessionSandboxInputStore(ctx, sessionID, agentSandboxConfigID)
+	cfg := &types.AgentConfig{SandboxConfigID: agentSandboxConfigID}
+	mgr, err := s.sessionInputManager(ctx, sessionID, cfg)
 	if err != nil {
 		return nil, err
 	}
+	store := sessionSandboxFileStore(mgr)
 	if store == nil {
 		return nil, nil
 	}
@@ -132,6 +140,25 @@ func (s *agentService) stageSessionAttachments(
 		return nil, err
 	}
 	attachments = deduplicateSessionAttachments(resolved)
+	// Listing the input directory may itself resume a paused container.
+	// Resolve the final destination before taking the reuse snapshot.
+	if w := s.webTools(ctx, sessionID, cfg, mgr); w != nil {
+		if len(attachments) > 0 {
+			if err := w.ensureCleanScopeBeforeStage(ctx); err != nil {
+				return nil, err
+			}
+		} else {
+			if err := w.requireRunning(ctx); err != nil {
+				if errors.Is(err, sandbox.ErrNoLiveSessionSandbox) || errors.Is(err, sandbox.ErrSandboxPaused) {
+					return nil, nil
+				}
+				return nil, err
+			}
+			if w.ws == nil || w.verifyScope(ctx) != nil {
+				return nil, nil
+			}
+		}
+	}
 	existingEntries, err := store.ListSessionFiles(ctx, sessionID, layout.InputDir)
 	if err != nil {
 		return nil, fmt.Errorf("list staged session inputs: %w", err)

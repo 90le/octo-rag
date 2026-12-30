@@ -882,3 +882,71 @@ func TestStageSessionAttachmentsRebindRestoresSidecarsAndLaterInputs(t *testing.
 		})
 	}
 }
+
+type stagingWebManager struct{ *stoppedAgentManager }
+
+func (m *stagingWebManager) SessionFileStore() sandbox.SessionFileStore { return m }
+func (m *stagingWebManager) WriteSessionInputFile(_ context.Context, _, file string, data []byte) error {
+	m.running = true
+	m.probeErr = nil
+	m.files[file] = string(data)
+	return nil
+}
+
+func (m *stagingWebManager) ListSessionFiles(ctx context.Context, sid, dir string) ([]sandbox.RemoteDirEntry, error) {
+	if dir == "/workspace/input" {
+		if m.probeErr != nil {
+			m.wakes++
+			m.probeErr = nil
+			m.running = true
+		}
+		return nil, nil
+	}
+	return m.webTestManager.ListSessionFiles(ctx, sid, dir)
+}
+
+func TestStageSessionAttachmentsStoppedAgentSwitch(t *testing.T) {
+	ctx, s, m, first := webToolsFixture(t)
+	require.NoError(t, s.db.AutoMigrate(&types.TemporaryDocument{}))
+	manager := &stagingWebManager{&stoppedAgentManager{webTestManager: m}}
+	resolver := terminalPrepResolver{manager}
+	s.sandboxResolver = resolver
+	svc := &sessionService{agentService: s, sandboxResolver: resolver, sandboxPinner: s.sandboxPinner, busyGate: NewSessionBusyGate()}
+	other := &types.CustomAgent{ID: "other", TenantID: 7, Name: "other", Config: types.CustomAgentConfig{AgentMode: "smart-reasoning", SandboxConfigID: "cfg"}}
+	require.NoError(t, s.db.Create(other).Error)
+	ref, err := s.fileService.SaveBytes(ctx, []byte("PDF"), 7, "report.pdf", true)
+	require.NoError(t, err)
+	require.NoError(t, s.db.Create(&types.TemporaryDocument{ID: "doc", TenantID: 7, SessionID: webSID, ResourceRef: ref, FileType: ".pdf", FileName: "report.pdf", Status: types.TemporaryDocumentStatusReady, Content: "parsed", ExpiresAt: time.Now().Add(time.Hour)}).Error)
+	m.probeErr = sandbox.ErrSandboxStopped
+	m.files["/workspace/"+webScopeFile] = workspaceScopeDigest(first.ws.scope)
+	m.files["/workspace/a.md"] = "first"
+	req := &types.QARequest{Session: &types.Session{ID: webSID, TenantID: 7, UserID: "operator", OwnerAuthSource: types.AuthSourceWeb}, CustomAgent: other}
+	turn, release, err := svc.HoldWebAgentTurn(ctx, req)
+	require.NoError(t, err)
+	defer release()
+	setup := s.prepareAgentSandbox(turn, webSID, &types.AgentConfig{SandboxConfigID: "cfg"})
+	require.NoError(t, setup.err)
+	call := withAgentSetupSandbox(turn, setup)
+	w := s.webWorkspaceDeps().tools(call, webSID, manager)
+	require.NoError(t, w.WriteSessionWorkspaceFile(call, webSID, "/workspace/b.md", []byte("second")))
+	_, err = s.stageSessionAttachments(call, webSID, "cfg", 7, nil, setup.layout)
+	require.NoError(t, err)
+	require.Zero(t, manager.wakes+m.stops+m.starts)
+	staged, err := s.stageSessionAttachments(call, webSID, "cfg", 7, types.MessageAttachments{{ID: "doc", URL: ref, FileName: "report.pdf", FileType: ".pdf", FileSize: 3}}, setup.layout)
+	require.NoError(t, err)
+	require.Len(t, staged, 1)
+	require.Equal(t, 1, m.stops)
+	require.Equal(t, 1, manager.holds)
+	inspected := false
+	m.duringExec = func() {
+		inspected = true
+		require.NotContains(t, m.files, "/workspace/a.md")
+		require.Equal(t, "second", m.files["/workspace/b.md"])
+		require.Equal(t, "PDF", m.files[staged[0].Path])
+		require.Equal(t, "parsed", m.files[staged[0].ParsedPath])
+	}
+	_, err = w.ExecShellCommand(call, webSID, "inspect", "", time.Minute, nil)
+	require.NoError(t, err)
+	require.True(t, inspected)
+	require.Equal(t, 1, m.stops)
+}

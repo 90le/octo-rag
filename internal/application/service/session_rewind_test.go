@@ -1370,7 +1370,7 @@ func TestSessionRewindBindingFailure(t *testing.T) {
 }
 
 func TestSessionRewindAllAgentWorkspaces(t *testing.T) {
-	for _, mode := range []string{"keep-first", "keep-second", "revoked", "retired"} {
+	for _, mode := range []string{"keep-first", "keep-second", "revoked", "retired", "commit-failure", "reset-failure"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, s, _, _ := webToolsFixture(t)
 			other := &types.CustomAgent{ID: "agent-b", TenantID: 7, Name: "second", Config: types.CustomAgentConfig{AgentMode: "smart-reasoning", SandboxConfigID: "cfg"}}
@@ -1406,14 +1406,41 @@ func TestSessionRewindAllAgentWorkspaces(t *testing.T) {
 			case "revoked":
 				target = "a1"
 				require.NoError(t, s.db.Delete(other).Error)
+			case "commit-failure", "reset-failure":
+				write(second, "b.md", "new")
+				if mode == "commit-failure" {
+					require.NoError(t, s.db.Exec(fmt.Sprintf(`CREATE TRIGGER reject_second_restore BEFORE INSERT ON octo_workspace_revisions
+WHEN NEW.scope_key = '%s' BEGIN SELECT RAISE(ABORT, 'second restore rejected'); END`, workspaceScopeDigest(b.scope))).Error)
+				}
 			case "retired":
 				write(second, "b.md", "new")
 				require.NoError(t, s.db.Model(&workspaceRevision{}).Where("id=?", history[3].SandboxCheckpoint.WorkspaceRevision).UpdateColumn("retired_at", time.Now()).Error)
 			}
 			port := newFakeRewindPort()
+			if mode == "reset-failure" {
+				port.runner.err = context.DeadlineExceeded
+			}
 			msgs := newFakeMessageStore(history)
 			svc := NewSessionRewindService(newFakeSessionStore(&source), msgs, port, nil, nil).WithWorkspace(s.db, s.fileService, nil, nil)
 			_, err := svc.Rewind(ctx, 7, "operator", webSID, target)
+			if mode == "commit-failure" || mode == "reset-failure" {
+				require.Error(t, err)
+				require.Len(t, msgs.messages, len(history))
+				if mode == "commit-failure" {
+					require.ErrorContains(t, err, "second restore rejected")
+					require.Empty(t, port.runner.calls)
+				} else {
+					require.Len(t, port.runner.calls, 1)
+				}
+				headA, e := a.manifest(first, a.scope, "")
+				require.NoError(t, e)
+				require.Equal(t, history[5].SandboxCheckpoint.WorkspaceRevision, headA.BaseRevision)
+				require.Equal(t, digestOf("v2"), headA.Files[0].SHA256)
+				headB, e := b.manifest(second, b.scope, "")
+				require.NoError(t, e)
+				require.Equal(t, digestOf("new"), headB.Files[0].SHA256)
+				return
+			}
 			if mode == "revoked" || mode == "retired" {
 				require.Error(t, err)
 				require.Len(t, msgs.messages, len(history))
@@ -1595,4 +1622,25 @@ func TestSessionRewindPrunedAuxiliaryGit(t *testing.T) {
 	require.Len(t, port.runner.calls, 3)
 	require.Contains(t, port.runner.calls[1], rewindSHA1)
 	require.Contains(t, port.runner.calls[2], `git_ws reset --hard "$empty"`)
+}
+
+func TestSessionRewindPreparedCommitRejectsConcurrentEdit(t *testing.T) {
+	ctx, _, _, w := webToolsFixture(t)
+	ws := w.ws
+	write := func(body string) SessionWorkspaceWriteResult {
+		head, err := ws.WriteFile(ctx, ws.scope, SessionWorkspaceWriteRequest{RelPath: "a.md", Data: []byte(body)})
+		require.NoError(t, err)
+		return head
+	}
+	first := write("first")
+	write("second")
+	_, plan, err := ws.prepareRestore(ctx, ws.scope, first.RevisionID)
+	require.NoError(t, err)
+	require.NotNil(t, plan)
+	latest := write("concurrent")
+	_, err = ws.commitRewind(ctx, plan)
+	require.ErrorIs(t, err, ErrWorkspaceConflict)
+	head, err := ws.manifest(ctx, ws.scope, "")
+	require.NoError(t, err)
+	require.Equal(t, latest.RevisionID, head.RevisionID)
 }

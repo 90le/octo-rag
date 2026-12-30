@@ -27,6 +27,8 @@ import (
 type SessionTerminal struct {
 	Session sandbox.RemoteTerminalSession
 	Backend string
+	// PendingRecovery means the PTY opened on retained, unsaved files.
+	PendingRecovery bool
 	// IdleDisconnect is how long the bridge should wait without PTY
 	// activity before closing the socket. Always a positive duration.
 	IdleDisconnect time.Duration
@@ -520,6 +522,7 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 		l.terminals[lease] = struct{}{}
 		stopClose = context.AfterFunc(lease.loss, func() { _ = term.Session.Close() })
 	}
+	term.PendingRecovery = l.unsaved
 	handedOff = true
 	adoptedRemote = false
 	closeOnce := sync.OnceValue(func() error {
