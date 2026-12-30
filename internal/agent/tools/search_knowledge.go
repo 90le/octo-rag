@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Tencent/WeKnora/internal/agent/retrieval"
 	"github.com/Tencent/WeKnora/internal/application/access"
 	"github.com/Tencent/WeKnora/internal/config"
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
@@ -214,20 +216,20 @@ func clampSearchLimit(limit int) int {
 func (t *SearchKnowledgeTool) Execute(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
 	var input SearchKnowledgeInput
 	if err := json.Unmarshal(args, &input); err != nil {
-		return &types.ToolResult{Success: false, Error: fmt.Sprintf("Failed to parse args: %v", err)}, err
+		return retrievalFailure(fmt.Sprintf("Failed to parse args: %v", err), false), err
 	}
 
 	query := strings.TrimSpace(input.Query)
 	if query == "" {
-		return &types.ToolResult{Success: false, Error: "query is required"}, fmt.Errorf("no query provided")
+		return retrievalFailure("query is required", false), fmt.Errorf("no query provided")
 	}
 	mode, err := normalizeSearchMode(input.Mode)
 	if err != nil {
-		return &types.ToolResult{Success: false, Error: err.Error()}, err
+		return retrievalFailure(err.Error(), false), err
 	}
 	assetType, err := normalizeSearchAssetType(input.AssetType)
 	if err != nil {
-		return &types.ToolResult{Success: false, Error: err.Error()}, err
+		return retrievalFailure(err.Error(), false), err
 	}
 	limit := clampSearchLimit(input.Limit)
 
@@ -418,10 +420,90 @@ func (t *SearchKnowledgeTool) Execute(ctx context.Context, args json.RawMessage)
 	if rerankRejected > 0 {
 		result.Data["rerank_rejected"] = rerankRejected
 	}
+	rows, _ := result.Data["results"].([]map[string]any)
+	statuses, _ := result.Data["retrieval_status"].(map[string]string)
+	result.Outcome = searchOutcome(rows, statuses, omitted, hasSearchStatus(statuses, "error"), false)
 	if len(final) == 0 {
 		result.Output = emptySearchStatement(query, result.Data, len(kbIDs))
 	}
 	return result, nil
+}
+
+func retrievalFailure(message string, retryable bool) *types.ToolResult {
+	return &types.ToolResult{Error: message, Outcome: &types.ToolOutcome{Retryable: retryable, Exhausted: !retryable}}
+}
+
+// Derive identities from the final, visible rows only. Ranking, snippets,
+// scores and the query itself must not change a result's identity.
+func searchOutcome(rows []map[string]any, statuses map[string]string, omitted int, retryable, image bool) *types.ToolOutcome {
+	exhausted := omitted == 0 && !hasSearchStatus(statuses, "truncated") && !hasSearchStatus(statuses, "error")
+	outcome := &types.ToolOutcome{Retryable: retryable, Exhausted: exhausted}
+	if len(rows) == 0 {
+		return outcome
+	}
+	for _, row := range rows {
+		outcome.HasDocumentEvidence = outcome.HasDocumentEvidence || retrieval.HasReadableBody(row)
+		kb, doc := row["knowledge_base_id"], row["knowledge_id"]
+		var id string
+		switch {
+		case image:
+			identity := searchImageIdentity(row)
+			if identity == "" {
+				continue
+			}
+			id = fmt.Sprintf("image:%s:%s:%s", kb, doc, identity)
+		case row["faq_id"] != nil:
+			id = fmt.Sprintf("faq:%s:%s:%s:%d", kb, doc, row["faq_id"], row["content_revision"])
+		default:
+			id = fmt.Sprintf("chunk:%s:%s:%s:%d", kb, doc, row["chunk_id"], row["content_revision"])
+		}
+		outcome.NewEvidenceIDs = append(outcome.NewEvidenceIDs, id)
+	}
+	outcome.NewEvidenceIDs = dedupNonEmptyStrings(outcome.NewEvidenceIDs)
+	return outcome
+}
+
+// Image assets may share a chunk, and synthetic chunk IDs depend on rank.
+// Only canonical resource handles may appear verbatim in persisted IDs.
+func searchImageIdentity(row map[string]any) string {
+	value, present := row["images"]
+	if !present {
+		chunkID, _ := row["chunk_id"].(string)
+		return chunkID
+	}
+	var raw string
+	switch images := value.(type) {
+	case []map[string]string:
+		if len(images) > 0 {
+			raw = images[0]["url"]
+		}
+	case []map[string]any:
+		if len(images) > 0 {
+			raw, _ = images[0]["url"].(string)
+		}
+	case []any:
+		if len(images) > 0 {
+			image, _ := images[0].(map[string]any)
+			raw, _ = image["url"].(string)
+		}
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if _, ok := types.ParseResourcePath(raw); ok {
+		return raw
+	}
+	return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(raw)))
+}
+
+func hasSearchStatus(statuses map[string]string, want string) bool {
+	for _, status := range statuses {
+		if status == want {
+			return true
+		}
+	}
+	return false
 }
 
 func searchFailureStatus(err error) string {
@@ -438,6 +520,8 @@ func searchFailureStatus(err error) string {
 func (t *SearchKnowledgeTool) failedSearch(ctx context.Context, ids []string, query, mode, msg string, failures []string) *types.ToolResult {
 	result := t.formatOutput(ctx, nil, ids, query, mode)
 	result.Success = false
+	retryable := hasSearchStatus(t.statuses, "error")
+	result.Outcome = &types.ToolOutcome{Retryable: retryable, Exhausted: !retryable}
 	result.Error = msg
 	result.Output = msg + "\n" + modelcontext.SearchStatusNote(t.statuses, nil)
 	if len(failures) > 0 {
@@ -515,6 +599,7 @@ func (t *SearchKnowledgeTool) searchImagesWithStatus(
 	statuses := t.resultStatuses(ids, counts)
 	result.Data["retrieval_status"] = statuses
 	result.Data["results"], result.Data["count"], result.Data["kb_counts"] = shown, len(shown), counts
+	result.Outcome = searchOutcome(shown, statuses, omitted, hasSearchStatus(statuses, "error"), true)
 	if len(shown) == 0 {
 		result.Output = emptySearchStatement(query, result.Data, len(ids))
 	} else {

@@ -10210,6 +10210,23 @@ definitions:
       tool_name:
         type: string
     type: object
+  github_com_Tencent_WeKnora_internal_types.ToolOutcome:
+    properties:
+      cursor_advanced:
+        type: boolean
+      exhausted:
+        type: boolean
+      has_document_evidence:
+        type: boolean
+      new_evidence_ids:
+        items:
+          type: string
+        type: array
+      retryable:
+        type: boolean
+      revision:
+        type: string
+    type: object
   github_com_Tencent_WeKnora_internal_types.ToolResult:
     properties:
       data:
@@ -10224,6 +10241,8 @@ definitions:
         items:
           type: string
         type: array
+      outcome:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.ToolOutcome'
       output:
         description: Human-readable output
         type: string

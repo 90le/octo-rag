@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/types"
@@ -24,7 +25,7 @@ func (t *ReadDocumentTool) ForOriginals(ctx context.Context) *ReadDocumentTool {
 }
 
 func pdfReadFailure(reason string) (*types.ToolResult, error) {
-	return &types.ToolResult{Success: false, Error: reason}, nil
+	return retrievalFailure(reason, false), nil
 }
 
 func (t *ReadDocumentTool) readPDFPages(ctx context.Context, k *types.Knowledge, numbers []int) (*types.ToolResult, error) {
@@ -63,7 +64,7 @@ func (t *ReadDocumentTool) readPDFPages(ctx context.Context, k *types.Knowledge,
 	// page. Until the index has a source-bound page coverage manifest, render
 	// every requested physical page. Ordinary chunk queries remain index based.
 	unread := func(reason string) (*types.ToolResult, error) {
-		return &types.ToolResult{Success: false, Error: reason, Data: map[string]interface{}{"complete": false, "unread_pages": numbers}}, nil
+		return &types.ToolResult{Outcome: &types.ToolOutcome{Retryable: true}, Error: reason, Data: map[string]interface{}{"complete": false, "unread_pages": numbers}}, nil
 	}
 	render := types.OriginalPDFRenderer(ctx)
 	if render == nil {
@@ -127,13 +128,25 @@ func (t *ReadDocumentTool) readPDFPages(ctx context.Context, k *types.Knowledge,
 		}
 		if t.rememberDocument != nil {
 			if err := t.rememberDocument(ctx, fresh, fingerprint, digest, pagesProof); err != nil {
-				return &types.ToolResult{Success: false, Error: "document evidence unavailable"}, err
+				return retrievalFailure("document evidence unavailable", false), err
 			}
 		}
 		sources = types.References{documentSource}
 	}
+	outcome := &types.ToolOutcome{
+		HasDocumentEvidence: len(readPages) > 0,
+		Revision:            fingerprint,
+		CursorAdvanced:      len(readPages) > 0 && readPages[len(readPages)-1] > 1,
+		Exhausted:           complete,
+	}
+	for _, page := range readPages {
+		outcome.NewEvidenceIDs = append(outcome.NewEvidenceIDs, fmt.Sprintf("pdf:%s:%s:p%d", k.KnowledgeBaseID, k.ID, page))
+	}
 	return &types.ToolResult{
-		Success: true, Output: string(raw), Data: data,
+		Outcome:       outcome,
+		Success:       true,
+		Output:        string(raw),
+		Data:          data,
 		ResultSources: sources,
 	}, nil
 }

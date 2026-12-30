@@ -153,7 +153,11 @@ func (t *SearchWeKnoraDocsTool) Execute(_ context.Context, args json.RawMessage)
 		for _, d := range pages {
 			views = append(views, docPageView{Path: d.Path, Title: d.Title, Category: d.Category, URL: d.URL()})
 		}
-		return docsResult(map[string]any{"pages": views})
+		outcome := &types.ToolOutcome{Exhausted: len(views) == 0}
+		for _, page := range views {
+			outcome.NewEvidenceIDs = append(outcome.NewEvidenceIDs, "product_doc_page:"+page.Path+"|"+page.URL+"|"+page.Title)
+		}
+		return docsResult(map[string]any{"pages": views}, outcome)
 	}
 	limit := input.Limit
 	if limit <= 0 {
@@ -177,7 +181,13 @@ func (t *SearchWeKnoraDocsTool) Execute(_ context.Context, args json.RawMessage)
 	if len(views) == 0 {
 		result["hint"] = "Nothing matched. Try Chinese terms or fewer words, or call with no query to list pages."
 	}
-	return docsResult(result)
+	outcome := &types.ToolOutcome{Exhausted: len(views) == 0}
+	for _, hit := range views {
+		id := "product_doc:" + hit.Path + "#" + hit.Anchor + "|" + hit.Section + "|" + hit.URL
+		outcome.NewEvidenceIDs = append(outcome.NewEvidenceIDs, id)
+	}
+	outcome.NewEvidenceIDs = dedupNonEmptyStrings(outcome.NewEvidenceIDs)
+	return docsResult(result, outcome)
 }
 
 // ReadWeKnoraDocTool reads a documentation page or section.
@@ -231,7 +241,7 @@ func (t *ReadWeKnoraDocTool) Execute(ctx context.Context, args json.RawMessage) 
 	if !ok {
 		result["error"] = fmt.Sprintf("No section %q on this page; pick an anchor from the outline.", anchor)
 		result["outline"] = docOutline(doc)
-		return &types.ToolResult{Success: false, Error: result["error"].(string), Output: docsJSON(result)}, nil
+		return &types.ToolResult{Outcome: &types.ToolOutcome{Retryable: true}, Error: result["error"].(string), Output: docsJSON(result)}, nil
 	}
 	if anchor != "" {
 		result["anchor"] = anchor
@@ -245,9 +255,10 @@ func (t *ReadWeKnoraDocTool) Execute(ctx context.Context, args json.RawMessage) 
 	if anchor == "" && input.Offset == 0 && len(content) > limit {
 		lead, _ := clipDocText([]rune(productdocs.Render(span[:1])), limit)
 		result["content"] = lead
-		result["outline"] = docOutline(doc)
+		outline := docOutline(doc)
+		result["outline"] = outline
 		result["hint"] = "The page is long; read the section you need with its anchor."
-		return docsResult(result)
+		return docsResult(result, &types.ToolOutcome{NewEvidenceIDs: []string{fmt.Sprintf("product_doc_outline:%s:%d", doc.Path, len(outline))}})
 	}
 	if input.Offset > 0 {
 		if input.Offset >= len(content) {
@@ -269,7 +280,14 @@ func (t *ReadWeKnoraDocTool) Execute(ctx context.Context, args json.RawMessage) 
 		result["hint"] = hint
 	}
 	result["content"] = text
-	return docsResult(result)
+	outcome := &types.ToolOutcome{
+		CursorAdvanced: input.Offset > 0 || n < len(content),
+		Exhausted:      n >= len(content),
+	}
+	if strings.TrimSpace(text) != "" {
+		outcome.NewEvidenceIDs = []string{fmt.Sprintf("product_doc_read:%s#%s@%d..%d", doc.Path, anchor, input.Offset, input.Offset+n)}
+	}
+	return docsResult(result, outcome)
 }
 
 // docReadLimit is the text one read returns, leaving room in the tool output
@@ -315,12 +333,12 @@ func knownDocCategory(category string) bool {
 	return false
 }
 
-func docsResult(result map[string]any) (*types.ToolResult, error) {
-	return &types.ToolResult{Success: true, Output: docsJSON(result)}, nil
+func docsResult(result map[string]any, outcome *types.ToolOutcome) (*types.ToolResult, error) {
+	return &types.ToolResult{Success: true, Outcome: outcome, Output: docsJSON(result)}, nil
 }
 
 func docsFailure(msg string) *types.ToolResult {
-	return &types.ToolResult{Success: false, Error: msg}
+	return retrievalFailure(msg, false)
 }
 
 // docsJSON keeps <, > and & literal so Markdown and code samples read as

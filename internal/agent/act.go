@@ -732,9 +732,14 @@ func (e *AgentEngine) runToolCallAnswered(
 
 	if err != nil {
 		logger.Errorf(ctx, "%s Failed in %dms: error_type=%T", toolTag, duration, err)
+		var outcome *types.ToolOutcome
+		if result != nil {
+			outcome = result.Outcome
+		}
 		toolCall.Result = &types.ToolResult{
 			Success: false,
 			Error:   err.Error(),
+			Outcome: outcome,
 		}
 	} else {
 		success := result != nil && result.Success

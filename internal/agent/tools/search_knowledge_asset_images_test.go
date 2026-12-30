@@ -190,6 +190,9 @@ func TestSearchKnowledgeImageAssetsFiltersSmallLogosAndAuthorizesGallery(t *test
 	require.True(t, res.Success)
 	require.Equal(t, SearchAssetTypeImage, res.Data["asset_type"])
 	require.Equal(t, 1, res.Data["filtered_small_icons"])
+	require.NotNil(t, res.Outcome)
+	require.True(t, res.Outcome.HasDocumentEvidence)
+	require.ElementsMatch(t, []string{"image:kb-1:k-pub:resource://ChartImageHandle123456", "image:kb-1:k-pub:resource://ProductUIHandle1234567"}, res.Outcome.NewEvidenceIDs)
 	// Small logo filtered out; unauthorized draft doc blocked by ScopeTagIDs!
 	require.NotContains(t, res.Output, "SmallLogoHandle1234567")
 	require.NotContains(t, res.Output, "DraftSecretHandle12345")
