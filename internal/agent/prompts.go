@@ -407,8 +407,7 @@ const imProjectLimits = "Ordinary files persist automatically across turns (32 M
 	"Read-only /workspace/input/, /workspace/.skills/, /tmp/ and installed packages are cleared after this turn. "
 
 // IMProjectWorkingGuidance describes the unified persistent root.
-const IMProjectWorkingGuidance = "Write editable files directly under /workspace/<filename>. " +
-	"The compatible alias /workspace/project persists across turns in this conversation. " + imProjectLimits
+const IMProjectWorkingGuidance = "Write editable files directly under /workspace/<filename>. " + imProjectLimits
 
 const imLegacyWorkingGuidance = "This session uses a separate project directory. Always write persistent files under /workspace/project/<filename>, including from shell_exec and Skills. " +
 	"Files written directly at the /workspace/ root are temporary. " + imProjectLimits

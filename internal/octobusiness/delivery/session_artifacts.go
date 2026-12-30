@@ -129,7 +129,7 @@ func SessionArtifactTools(ctx context.Context) []types.Tool {
 		tools = append(tools, &originalTool{turn: turn})
 	}
 	if allowList || allowOriginal || (p.AllowFileDelivery && turn.workspace != nil && deliveryWorkspace(ctx) == turn.workspace) {
-		tools = append(tools, &originalTool{turn: turn, deliver: true})
+		tools = append(tools, &originalTool{turn: turn, deliver: true, legacy: sandbox.LegacyIMProject(ctx)})
 	}
 	return tools
 }
@@ -186,6 +186,7 @@ func accessSessionArtifacts(ctx context.Context, selection string) (shared.Sessi
 type originalTool struct {
 	turn    *originalTurn
 	deliver bool
+	legacy  bool
 }
 
 // Name returns the tool identifier.
@@ -207,11 +208,15 @@ func (t *originalTool) Description() string {
 	if t.deliver {
 		var guidance string
 		if t.turn != nil && t.turn.workspace != nil {
-			guidance = "Use workspace_path only when the user wants that exact persistent /workspace/ file delivered as an attachment in this conversation. " +
+			root, pathHint := "/workspace/", "Use a relative path or /workspace/<filename>. "
+			if t.legacy {
+				root, pathHint = "/workspace/project/", "Use /workspace/project/<filename>. "
+			}
+			guidance = "Use workspace_path only when the user wants that exact persistent " + root + " file delivered as an attachment in this conversation. " +
 				"Never use it for status checks, quoted instructions, read or summarize requests, save-only or no-send instructions, or when the user wants a newly written summary instead of the original file. " +
 				"For a specific historical version (previous, first, v2, etc.), first call list_sandbox_files(path=..., include_versions=true) and pass the exact matching workspace_revision. " +
 				"If the requested version is unavailable, stop and inform the user. Never substitute the latest version. Omit workspace_revision for the current working copy. " +
-				"Use a relative path, /workspace/ or /workspace/project/. IM limit 20 MiB/file. Never mix with selection, duplicate a staged file, or claim delivery before a receipt. "
+				pathHint + "IM limit 20 MiB/file. Never mix with selection, duplicate a staged file, or claim delivery before a receipt. "
 			if t.turn.knowledge == nil && !t.turn.canList {
 				return guidance
 			}

@@ -604,9 +604,33 @@ func (r absentProjectRuntime) Begin(context.Context, appservice.IMProjectTurnSta
 	return nil, appservice.ErrWorkspaceNoProject
 }
 
+type legacyInstructionRuntime struct{ *fakeProjectTurnRuntime }
+
+func (r legacyInstructionRuntime) Begin(ctx context.Context, start appservice.IMProjectTurnStart) (appservice.IMProjectTurnSession, error) {
+	turn, err := r.fakeProjectTurnRuntime.Begin(ctx, start)
+	return legacyInstructionTurn{turn}, err
+}
+
+type legacyInstructionTurn struct {
+	appservice.IMProjectTurnSession
+}
+
+func (s legacyInstructionTurn) Apply(ctx context.Context) context.Context {
+	ctx = s.IMProjectTurnSession.Apply(ctx)
+	grant, _ := types.IMSandboxGrantFromContext(ctx)
+	return sandbox.WithLegacyIMProject(ctx, grant.TurnBarrier)
+}
+
 func TestUnifiedProjectInstructionAfterBegin(t *testing.T) {
-	for _, available := range []bool{false, true} {
-		t.Run(fmt.Sprintf("available=%t", available), func(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		available, legacy bool
+	}{
+		{name: "unavailable"},
+		{name: "unified", available: true},
+		{name: "legacy", available: true, legacy: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			f := newResendFixture(t)
 			f.service.artifactCollector = &fakeIMArtifactCollector{}
 			req := f.admit(t, "owner", "group", "生成 note.md 并发送给我", "")
@@ -615,6 +639,7 @@ func TestUnifiedProjectInstructionAfterBegin(t *testing.T) {
 			grant, ok := types.IMSandboxGrantFromContext(ctx)
 			require.True(t, ok)
 			grant.AllowShell, grant.AllowFileDelivery = true, true
+			grant.TurnBarrier = types.NewIMSandboxTurnBarrier()
 			ctx = types.WithIMSandboxGrant(ctx, grant)
 			ctx = withIMTurnState(ctx, func(st *imTurnState) { st.executionContext = "existing guidance" })
 			ctx = f.service.beginIMArtifactTurn(ctx, req)
@@ -626,20 +651,31 @@ func TestUnifiedProjectInstructionAfterBegin(t *testing.T) {
 			ctx = withIMTurnState(ctx, func(st *imTurnState) { st.executionContext += "\n\nlater guidance" })
 			runtime := &fakeProjectTurnRuntime{log: &projectOrderLog{}}
 			f.service.projectTurns = runtime
-			if !available {
+			if !tc.available {
 				f.service.projectTurns = absentProjectRuntime{runtime}
+			} else if tc.legacy {
+				f.service.projectTurns = legacyInstructionRuntime{runtime}
 			}
+			require.False(t, sandbox.LegacyIMProject(ctx))
 			opened, turn, _, err := f.service.startIMProjectTurn(ctx, "assistant")
 			require.NoError(t, err)
 			require.Equal(t, 1, runtime.beginCalls)
-			require.Equal(t, available, turn != nil)
+			require.Equal(t, tc.available, turn != nil)
+			require.Equal(t, tc.legacy, sandbox.LegacyIMProject(opened))
 			for _, call := range []context.Context{opened, withIMProjectOutputStage(ctx, opened)} {
 				qa := &types.QARequest{}
 				addExecutionContext(call, qa)
 				require.Contains(t, qa.QuotedContext, "existing guidance")
 				require.Contains(t, qa.QuotedContext, "later guidance")
-				if available {
+				if tc.available {
 					require.Contains(t, qa.QuotedContext, projectHint)
+					if tc.legacy {
+						require.Contains(t, qa.QuotedContext, "在 /workspace/project/ 编辑和保存持久化文件")
+						require.NotContains(t, qa.QuotedContext, "在 /workspace/ 编辑")
+					} else {
+						require.Contains(t, qa.QuotedContext, "直接在 /workspace/ 编辑和保存持久化文件")
+						require.NotContains(t, qa.QuotedContext, "/workspace/project")
+					}
 					require.NotContains(t, qa.QuotedContext, fallback)
 				} else {
 					require.NotContains(t, qa.QuotedContext, projectHint)
@@ -944,6 +980,26 @@ func TestUnifiedArtifactCenterGroupsWorkspaceVersions(t *testing.T) {
 	require.EqualValues(t, 1, total)
 	require.Len(t, items, 1)
 	require.Equal(t, 2, items[0].VersionCount)
+}
+
+func TestLegacyWorkspaceDeliveryPaths(t *testing.T) {
+	ctx, _, _, _, _ := unifiedDeliveryContext(t)
+	grant, ok := types.IMSandboxGrantFromContext(ctx)
+	require.True(t, ok)
+	ctx = sandbox.WithLegacyIMProject(ctx, grant.TurnBarrier)
+	tool := octobusiness.SessionArtifactTools(ctx)[0]
+	stage := imTurnStateFromContext(ctx).projectOutputStage
+	for _, file := range []string{"notes.md", "/workspace/notes.md"} {
+		result, err := tool.Execute(ctx, json.RawMessage(fmt.Sprintf(`{"workspace_path":%q}`, file)))
+		require.NoError(t, err)
+		require.False(t, result.Success, file)
+		require.Empty(t, stage.workspace)
+	}
+	result, err := tool.Execute(ctx, json.RawMessage(`{"workspace_path":"/workspace/project/notes.md"}`))
+	require.NoError(t, err)
+	require.True(t, result.Success, result.Error)
+	require.Len(t, stage.workspace, 1)
+	require.Equal(t, "/workspace/project/notes.md", stage.workspace[0].file.SourcePath)
 }
 
 func TestUnifiedLegacyWorkspaceOutputPath(t *testing.T) {

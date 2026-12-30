@@ -444,13 +444,17 @@ func (s *Service) beginIMArtifactTurn(ctx context.Context, req *qaRequest) conte
 
 // Only a successful Begin establishes persistence. Preserve other channel
 // guidance appended before or after the initial output instruction.
-func (st *imTurnState) useProjectDeliveryInstruction(grant types.IMSandboxGrant) {
+func (st *imTurnState) useProjectDeliveryInstruction(grant types.IMSandboxGrant, legacyLayout bool) {
 	t := st.artifactTurn
 	if t == nil || !grant.AllowFileDelivery || st.saveOnly || st.prohibitPersistence || st.prohibitFileDelivery || st.privateOriginalTurn {
 		return
 	}
-	instruction := "会话工作区启用时，按本轮工具说明的持久化目录编辑和保存（单文件 32 MiB，总计 128 MiB，模型直读 8 MiB）。" +
-		"普通项目使用 /workspace/，保留独立目录的旧项目使用 /workspace/project/，Shell 和技能也遵循本轮布局。/workspace/input/ 只读，输入、.skills/ 和 /tmp/ 不跨轮保留。" +
+	location := "直接在 /workspace/"
+	if legacyLayout {
+		location = "在 /workspace/project/"
+	}
+	instruction := "会话工作区启用时，" + location + " 编辑和保存持久化文件（单文件 32 MiB，总计 128 MiB，模型直读 8 MiB），Shell 和技能也遵循本轮布局。" +
+		"/workspace/input/ 只读，输入、.skills/ 和 /tmp/ 不跨轮保留。" +
 		"仅在用户明确要求发送时使用 deliver_artifact(workspace_path=...)，历史版本先用 list_sandbox_files(path=文件路径, include_versions=true) 查询准确的 workspace_revision，找不到时不可改发最新版。" +
 		"单附件上限 20 MiB，超限请拆分或压缩至 20 MiB 以内后再发送。暂存后等待系统回执，勿重复投递。"
 	if grant.AllowShell || grant.AllowSkills {

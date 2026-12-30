@@ -9,6 +9,10 @@ import (
 
 func TestIMLegacyProjectLayoutGuidance(t *testing.T) {
 	for _, collect := range []bool{true, false} {
+		normal := IMWorkspaceGuidance(false, collect)
+		require.Contains(t, normal, "directly under /workspace/<filename>")
+		require.NotContains(t, normal, "/workspace/project")
+		require.Contains(t, IMWorkspaceGuidance(true, collect), "under /workspace/project/<filename>")
 		opts := BuildSystemPromptOptions{SelectedTools: []string{"write_sandbox_file", "shell_exec", "deliver_artifact"}, IMProjectActive: true, IMOutputCollectActive: collect, WorkspaceLayout: sandbox.RemoteWorkspaceLayout()}
 		render := func() string { return BuildSystemPromptWithOptions(nil, false, &opts) }
 		require.Contains(t, render(), "directly under /workspace/<filename>")
