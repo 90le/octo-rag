@@ -40776,6 +40776,32 @@
                 }
             }
         },
+        "github_com_Tencent_WeKnora_internal_types.ToolOutcome": {
+            "type": "object",
+            "properties": {
+                "cursor_advanced": {
+                    "type": "boolean"
+                },
+                "exhausted": {
+                    "type": "boolean"
+                },
+                "has_document_evidence": {
+                    "type": "boolean"
+                },
+                "new_evidence_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "retryable": {
+                    "type": "boolean"
+                },
+                "revision": {
+                    "type": "string"
+                }
+            }
+        },
         "github_com_Tencent_WeKnora_internal_types.ToolResult": {
             "type": "object",
             "properties": {
@@ -40794,6 +40820,9 @@
                     "items": {
                         "type": "string"
                     }
+                },
+                "outcome": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.ToolOutcome"
                 },
                 "output": {
                     "description": "Human-readable output",
