@@ -651,6 +651,15 @@ func (s *Service) handleCommand(
 		if updated.Error != nil || updated.RowsAffected != 1 {
 			logger.Warnf(ctx, "[IM] Cannot confirm channel session reset: rows=%d error=%v", updated.RowsAffected, updated.Error)
 			result.Content = "未能确认会话切换成功，请稍后核实。"
+		} else {
+			clearThreadID := ""
+			if channel.SessionMode == string(SessionModeThread) {
+				clearThreadID = msg.ThreadID
+			}
+			clearKey := makeUserKey(channel.ID, msg.UserID, msg.ChatID, clearThreadID)
+			if s.cancelClearedSessionTasks(ctx, channel, msg, channelSession, clearKey) {
+				result.Content += " 原会话中仍在运行的任务已请求中止。"
+			}
 		}
 	case ActionStop, actionStatus:
 		stopThreadID := ""
@@ -998,6 +1007,61 @@ func (s *Service) resolveNonOctoSession(ctx context.Context, msg *IncomingMessag
 	logger.Infof(ctx, "[IM] Created new channel session: platform=%s thread=%s chat=%s -> session=%s",
 		msg.Platform, threadID, msg.ChatID, createdSession.ID)
 	return &cs, nil
+}
+
+func (s *Service) cancelClearedSessionTasks(
+	ctx context.Context,
+	channel *IMChannel,
+	msg *IncomingMessage,
+	session *ChannelSession,
+	inflightKey string,
+) bool {
+	if s == nil || channel == nil || msg == nil || session == nil || session.SessionID == "" {
+		return false
+	}
+	cancelled := false
+	if channel.isOcto() && s.db != nil {
+		now := s.octoTaskNow()
+		res := s.db.WithContext(ctx).Model(&OctoTaskRef{}).
+			Where("tenant_id = ? AND channel_id = ? AND session_id = ? AND channel_session_id = ? AND owner_user_id = ?",
+				channel.TenantID, channel.ID, session.SessionID, session.ID, msg.UserID).
+			Where("state IN ? AND stop_requested_at IS NULL",
+				[]string{octoTaskStateQueued, octoTaskStateRunning, octoTaskStateWaiting}).
+			Updates(map[string]any{
+				"stop_requested_at": now,
+				"state":             octoTaskStateStopping,
+				"stage":             octoStageStopping,
+				"blocked_reason":    "",
+				"control_version":   gorm.Expr("control_version + 1"),
+				"updated_at":        now,
+			})
+		if res.Error != nil && !isOctoTaskStorageMissing(res.Error) {
+			logger.Warnf(ctx, "[IM] Failed to mark cleared session tasks stopping: session=%s error=%v",
+				session.SessionID, res.Error)
+		} else if res.RowsAffected > 0 {
+			cancelled = true
+		}
+	}
+	if s.qaQueue != nil && s.qaQueue.removeSession(inflightKey, session.SessionID) {
+		cancelled = true
+	}
+	if raw, loaded := s.inflight.Load(inflightKey); loaded {
+		active := raw.(*inflightEntry)
+		if active.sessionID == session.SessionID && s.inflight.CompareAndDelete(inflightKey, active) {
+			active.cancel()
+			if target := active.target.Load(); target != nil {
+				_ = s.writeStopEvent(ctx, target.sessionID, target.assistantMessageID)
+			}
+			cancelled = true
+		}
+	}
+	if remoteSession, remoteMsg, remote := s.loadInflightMapping(ctx, inflightKey); remote &&
+		remoteSession == session.SessionID && remoteMsg != "" {
+		if err := s.writeStopEvent(ctx, remoteSession, remoteMsg); err == nil {
+			cancelled = true
+		}
+	}
+	return cancelled
 }
 
 // ── Agent tool call progress formatting ──────────────────────────────
