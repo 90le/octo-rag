@@ -338,6 +338,21 @@ func (s *Service) executeQARequest(req *qaRequest) {
 			s.executeQARequestCore(&locked, turn)
 			req.replayed = locked.replayed
 		})
+		if !entered && trackedTask && drained != nil {
+			state := octoTaskExecutionStateFromContext(req.ctx)
+			if !state.stopped() {
+				reason := "turn_lock_unavailable"
+				switch {
+				case err != nil && errors.Is(err, context.Canceled):
+					reason = "interrupted"
+				case err != nil && errors.Is(err, redislock.ErrLockBusy):
+					reason = "turn_lock_busy"
+				}
+				// Record the first root failure reason before sendIMFinalReply
+				// so a gate query error during notice delivery cannot mask it.
+				state.observeFailure(reason)
+			}
+		}
 		if err != nil && req.ctx.Err() == nil {
 			logger.Warnf(req.ctx, "[IM] Unable to acquire or retain the session sandbox turn: %v", err)
 			if !entered {
@@ -369,15 +384,6 @@ func (s *Service) executeQARequest(req *qaRequest) {
 				result := ProcessingFailed
 				if state.stopped() {
 					result = ProcessingStopped
-				} else {
-					reason := "turn_lock_unavailable"
-					switch {
-					case err != nil && errors.Is(err, context.Canceled):
-						reason = "interrupted"
-					case err != nil && errors.Is(err, redislock.ErrLockBusy):
-						reason = "turn_lock_busy"
-					}
-					state.observeFailure(reason)
 				}
 				s.finishOctoTaskRef(release, req.octoBinding, result)
 				// Lock acquisition failed before the turn began: no sandbox
