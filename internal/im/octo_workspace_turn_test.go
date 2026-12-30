@@ -1496,4 +1496,59 @@ func TestFinishIMProjectTurnIncompleteResumeProof(t *testing.T) {
 		require.True(t, session.aborted)
 		require.False(t, session.finished)
 	})
+
+	t.Run("staged output turn succeeds when ProjectSourceProof is complete despite incomplete ResultSourceProof", func(t *testing.T) {
+		f := newResendFixture(t)
+		ctx, _, msg, _, log := projectDeliveryContext(t, f)
+		ctx, srcProof := withIMSourceProof(ctx, func(context.Context, types.References, string) error {
+			return nil
+		})
+		msg.ExecutionContext.ResultSourceProof = incompleteProof()
+		srcProof.recordProjectProof(&types.ResultSourceProof{
+			Version:   types.ResultSourceProofVersion,
+			Complete:  true,
+			Authority: types.SourceProofAuthorityRuntime,
+		})
+		result, err := octobusiness.NewFileDeliveryTool().Execute(
+			ctx, json.RawMessage(`{"name":"draft.txt","content":"hello"}`),
+		)
+		require.NoError(t, err)
+		require.True(t, result.Success, result.Error)
+		session := &fakeProjectTurnSession{
+			log:           log,
+			finishReceipt: projectReportManifest(t, msg.ID),
+			finishChanged: true,
+		}
+
+		_, _, err = f.service.finishIMProjectTurn(ctx, session, msg, "done")
+		require.NoError(t, err)
+		require.True(t, session.finished)
+		require.False(t, session.aborted)
+	})
+
+	t.Run("staged output turn still fails closed when ProjectSourceProof is incomplete", func(t *testing.T) {
+		f := newResendFixture(t)
+		ctx, _, msg, _, log := projectDeliveryContext(t, f)
+		ctx, srcProof := withIMSourceProof(ctx, func(context.Context, types.References, string) error {
+			return nil
+		})
+		msg.ExecutionContext.ResultSourceProof = &types.ResultSourceProof{
+			Version:   types.ResultSourceProofVersion,
+			Complete:  true,
+			Authority: types.SourceProofAuthorityRuntime,
+		}
+		srcProof.recordProjectProof(incompleteProof())
+		result, err := octobusiness.NewFileDeliveryTool().Execute(
+			ctx, json.RawMessage(`{"name":"draft.txt","content":"hello"}`),
+		)
+		require.NoError(t, err)
+		require.True(t, result.Success, result.Error)
+		session := &fakeProjectTurnSession{log: log, noChange: true}
+
+		_, _, err = f.service.finishIMProjectTurn(ctx, session, msg, "done")
+		require.ErrorIs(t, err, ErrScopeDenied)
+		require.True(t, session.aborted)
+		require.False(t, session.finished)
+		require.Empty(t, f.transport.sent)
+	})
 }

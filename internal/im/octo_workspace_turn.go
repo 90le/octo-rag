@@ -314,6 +314,17 @@ func withIMProjectProofCheck(ctx context.Context) context.Context {
 	return ctx
 }
 
+func imProjectResumeSourcesFromProof(proof *types.ResultSourceProof) ([]types.ResumeSource, error) {
+	if proof == nil {
+		return nil, nil
+	}
+	if proof.Version != types.ResultSourceProofVersion || !proof.Complete ||
+		proof.Authority != types.SourceProofAuthorityRuntime || len(proof.Sources) > 4096 {
+		return nil, ErrScopeDenied
+	}
+	return append([]types.ResumeSource(nil), proof.Sources...), nil
+}
+
 // imProjectResumeSourcesFromMessage reads only the server-generated
 // ResultSourceProof attached to the completed agent message. Model text and
 // client-supplied fields never enter this path. An incomplete or malformed
@@ -322,12 +333,14 @@ func imProjectResumeSourcesFromMessage(msg *types.Message) ([]types.ResumeSource
 	if msg == nil || msg.ExecutionContext.ResultSourceProof == nil {
 		return nil, nil
 	}
-	proof := msg.ExecutionContext.ResultSourceProof
-	if proof.Version != types.ResultSourceProofVersion || !proof.Complete ||
-		proof.Authority != types.SourceProofAuthorityRuntime || len(proof.Sources) > 4096 {
-		return nil, ErrScopeDenied
+	return imProjectResumeSourcesFromProof(msg.ExecutionContext.ResultSourceProof)
+}
+
+func imProjectResumeSourcesForTurn(ctx context.Context, msg *types.Message) ([]types.ResumeSource, error) {
+	if proof := imSourceProofFromContext(ctx).projectProofSnapshot(); proof != nil {
+		return imProjectResumeSourcesFromProof(proof)
 	}
-	return append([]types.ResumeSource(nil), proof.Sources...), nil
+	return imProjectResumeSourcesFromMessage(msg)
 }
 
 func (s *Service) validateIMProjectResumeSources(
@@ -683,7 +696,7 @@ func (s *Service) finishIMProjectTurn(
 		})
 	}
 	hasOutputs := len(selected) != 0 || len(texts) != 0 || len(files) != 0 || deferredOutputs
-	resumeSources, resumeErr := imProjectResumeSourcesFromMessage(msg)
+	resumeSources, resumeErr := imProjectResumeSourcesForTurn(ctx, msg)
 	if hasOutputs && (resumeErr != nil || s.validateIMProjectResumeSources(ctx, resumeSources) != nil) {
 		s.abortIMProjectTurn(context.WithoutCancel(ctx), turn)
 		return ctx, answer, ErrScopeDenied

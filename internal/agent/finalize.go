@@ -393,17 +393,18 @@ func (e *AgentEngine) emitCompletionEvent(
 	cancelled := loopErr != nil && errors.Is(context.Cause(ctx), context.Canceled)
 	ctx = context.WithoutCancel(ctx)
 	data := event.AgentCompleteData{
-		Cancelled:       cancelled,
-		Failed:          loopErr != nil && !cancelled,
-		FinalAnswer:     state.FinalAnswer,
-		NoFiles:         e.collaboration.ParentTextOnly() || e.withholdDerived(loopErr),
-		KnowledgeRefs:   knowledgeRefsInterface,
-		AgentSteps:      steps,
-		SourceProof:     e.resultSourceProof(steps),
-		Usage:           turnUsage(state),
-		TotalSteps:      len(state.RoundSteps),
-		TotalDurationMs: time.Since(startTime).Milliseconds(),
-		MessageID:       messageID, // Include message ID for proper message update
+		Cancelled:          cancelled,
+		Failed:             loopErr != nil && !cancelled,
+		FinalAnswer:        state.FinalAnswer,
+		NoFiles:            e.collaboration.ParentTextOnly() || e.withholdDerived(loopErr),
+		KnowledgeRefs:      knowledgeRefsInterface,
+		AgentSteps:         steps,
+		SourceProof:        e.resultSourceProof(steps),
+		ProjectSourceProof: e.projectSourceProof(steps),
+		Usage:              turnUsage(state),
+		TotalSteps:         len(state.RoundSteps),
+		TotalDurationMs:    time.Since(startTime).Milliseconds(),
+		MessageID:          messageID, // Include message ID for proper message update
 	}
 	data.RequiresEvidence, data.RecheckEvidence = e.completionEvidence(ctx)
 	if data.RequiresEvidence && data.RecheckEvidence == nil {

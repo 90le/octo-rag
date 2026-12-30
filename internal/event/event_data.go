@@ -162,13 +162,17 @@ type AgentCompleteData struct {
 	AgentSteps    interface{}   `json:"agent_steps,omitempty"`    // []types.AgentStep - detailed execution steps
 	// SourceProof is runtime provenance for the answer. It is consumed by the
 	// collaboration worker and is not a public stream field.
-	SourceProof     interface{}            `json:"-"`
-	Usage           interface{}            `json:"usage,omitempty"`    // *types.TokenUsage - LLM token usage aggregated over the turn
-	ModelID         string                 `json:"model_id,omitempty"` // Chat model whose calls produced Usage
-	TotalDurationMs int64                  `json:"total_duration_ms"`
-	MessageID       string                 `json:"message_id,omitempty"` // Assistant message ID
-	RequestID       string                 `json:"request_id,omitempty"`
-	Extra           map[string]interface{} `json:"extra,omitempty"`
+	SourceProof interface{} `json:"-"`
+	// ProjectSourceProof carries runtime provenance scoped to IM project
+	// persistence, where KnowledgeReferences and QualityJSON already verify
+	// published chunk, PDF, and Wiki reads. It is never serialized publicly.
+	ProjectSourceProof interface{}            `json:"-"`
+	Usage              interface{}            `json:"usage,omitempty"`    // *types.TokenUsage - LLM token usage aggregated over the turn
+	ModelID            string                 `json:"model_id,omitempty"` // Chat model whose calls produced Usage
+	TotalDurationMs    int64                  `json:"total_duration_ms"`
+	MessageID          string                 `json:"message_id,omitempty"` // Assistant message ID
+	RequestID          string                 `json:"request_id,omitempty"`
+	Extra              map[string]interface{} `json:"extra,omitempty"`
 	// Suspended is set (*types.PromptSuspension) when the run ended waiting
 	// on a user prompt; the message is then not complete.
 	Suspended interface{} `json:"suspended,omitempty"`

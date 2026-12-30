@@ -1673,6 +1673,8 @@ func (t *wikiSearchTool) Execute(ctx context.Context, args json.RawMessage) (*ty
 	// Per-slug list of KB IDs that produced a match. Multiple KBs may share a
 	// slug when the agent has several wiki KBs in scope, so we keep the full list.
 	foundKBs := make(map[string][]string)
+	var readEvidence []types.WikiReadEvidence
+	seenEvidence := make(map[string]bool)
 
 	type searchHit struct {
 		page *types.WikiPage
@@ -1808,6 +1810,16 @@ func (t *wikiSearchTool) Execute(ctx context.Context, args json.RawMessage) (*ty
 				startRune: startRune,
 				endRune:   outputRunes,
 			})
+			evKey := seenLinkKey(h.kbID, p.Slug)
+			if !seenEvidence[evKey] {
+				seenEvidence[evKey] = true
+				readEvidence = append(readEvidence, types.WikiReadEvidence{
+					KnowledgeBaseID: h.kbID,
+					Slug:            p.Slug,
+					Version:         p.Version,
+					ContentDigest:   types.WikiContentDigest(p.Content),
+				})
+			}
 		}
 		appendOutput("</search_results>")
 	}
@@ -1845,6 +1857,9 @@ func (t *wikiSearchTool) Execute(ctx context.Context, args json.RawMessage) (*ty
 	}
 	data := map[string]interface{}{
 		"found_kbs": foundKBs,
+	}
+	if len(readEvidence) > 0 {
+		data["read_evidence"] = readEvidence
 	}
 	if len(searchErrors) > 0 {
 		// The errors section of the rendered output can be truncated.
