@@ -1,81 +1,59 @@
 #!/bin/bash
-# 该脚本用于按需启动/停止Ollama和docker-compose服务
+# 业问 Octo 保留的上游 Compose 对照入口。解析和授权先于 Docker 探测。
+set -eu
 
-# 设置颜色
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-RED='\033[0;31m'
-BLUE='\033[0;34m'
-NC='\033[0m' # 无颜色
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR/.."
 
-# 获取项目根目录（脚本所在目录的上一级）
-SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
-PROJECT_ROOT="$( cd "$SCRIPT_DIR/.." && pwd )"
+show_guidance() {
+    cat <<'EOF'
+./scripts/start_all.sh 与根目录 docker-compose.yml 使用上游 WeKnora 镜像
+（wechatopenai/weknora-*），不用于启动业问 Octo。
 
-# 版本信息
-VERSION="1.0.1" # 版本更新
-SCRIPT_NAME=$(basename "$0")
+本地开发（首次复制配置，已有 .env 请保留）：
+  cp .env.example .env
+  ./scripts/dev.sh start     # 或 make dev-start / make start-all
+  ./scripts/dev.sh app       # 或 make dev-app
+  ./scripts/dev.sh frontend  # 或 make dev-frontend
 
-# Keep this compatibility entry distinct from the Octo development stack.
-show_header() {
-    printf "%b\n" "${GREEN}业问 Octo · 上游 Compose 兼容脚本 v${VERSION}${NC}"
+团队或生产部署见 docs/ops/deploy.md（deploy/octo/compose.yaml）。
+仅在需要上游对照时传入 --upstream-compose 或设置 OCTO_ALLOW_UPSTREAM_COMPOSE=1：
+  ./scripts/start_all.sh --upstream-compose --docker  # 或 make upstream-start
+  ./scripts/start_all.sh --upstream-compose --pull    # 或 make upstream-pull
+EOF
 }
 
-show_compose_notice() {
-    echo "根目录 Compose 默认拉取上游镜像 wechatopenai/weknora-*，镜像内容可能与本仓库源码不同。"
-    echo "本地开发业问 Octo 请准备 .env，运行 ./scripts/dev.sh start，再分别运行 ./scripts/dev.sh app 和 ./scripts/dev.sh frontend。"
-    echo "构建和部署本仓库的镜像请参阅 docs/ops/deploy.md。"
-}
-
-# 显示帮助信息
 show_help() {
-    show_header
-    show_compose_notice
-    printf "%b\n" "${GREEN}用法:${NC} $0 [选项]"
-    echo "选项:"
-    echo "  -h, --help     显示帮助信息"
-    echo "  -o, --ollama   启动Ollama服务"
-    echo "  -d, --docker   启动根目录 Compose 服务"
-    echo "  -a, --all      启动 Ollama 和根目录 Compose 服务（默认）"
-    echo "  -s, --stop     停止 Ollama 和根目录 Compose 服务"
-    echo "  -c, --check    检查兼容环境，缺失 .env 时会从模板创建"
-    echo "  -r, --restart <服务名>  重新构建并重启指定 Compose 服务"
-    echo "  -l, --list     列出正在运行的 Compose 服务"
-    echo "  -p, --pull     按根目录 Compose 配置拉取镜像"
-    echo "  --no-pull      启动 Ollama 并用 Compose --build 构建启动，仍可能下载依赖"
-    echo "  -v, --version  显示兼容脚本版本"
-    exit 0
+    show_guidance
+    cat <<'EOF'
+
+用法：./scripts/start_all.sh [--upstream-compose] [操作]
+  -h, --help             显示帮助
+  -v, --version          显示项目版本和入口说明
+  -c, --check            检查本地环境
+  -l, --list             列出根目录 Compose 服务
+  -s, --stop             停止根目录 Compose 服务
+  -o, --ollama           已停用，请独立管理宿主机 Ollama
+
+以下操作需要显式允许上游对照：
+  -a, --all              同 --docker（默认）
+  -d, --docker           拉取并启动根目录 Compose 服务
+  -p, --pull             仅拉取镜像
+      --no-pull          从源码构建并启动，构建仍可能下载依赖
+  -r, --restart <服务>   构建并重启指定服务
+EOF
 }
 
-# 显示版本信息
-show_version() {
-    show_header
-    exit 0
+refuse() {
+    echo "$1" >&2
+    show_guidance >&2
+    exit 2
 }
 
-# 日志函数
-log_info() {
-    printf "%b\n" "${BLUE}[INFO]${NC} $1"
-}
-
-log_warning() {
-    printf "%b\n" "${YELLOW}[WARNING]${NC} $1"
-}
-
-log_error() {
-    printf "%b\n" "${RED}[ERROR]${NC} $1"
-}
-
-log_success() {
-    printf "%b\n" "${GREEN}[SUCCESS]${NC} $1"
-}
-
-# Inject build metadata into source-built images. docker-compose.yml
-# interpolates app, frontend, and docreader build args. Their build contexts
-# contain no .git, so pass the source identity from the checkout explicitly.
 export_build_args() {
-    # shellcheck source=/dev/null
-    eval "$("$PROJECT_ROOT/scripts/get_version.sh" env)"
+    local version_env
+    version_env=$("$SCRIPT_DIR/get_version.sh" env)
+    eval "$version_env"
     if [ -z "${VITE_FRONTEND_COMMIT:-}" ]; then
         export VITE_FRONTEND_COMMIT="${COMMIT_ID:-unknown}"
     fi
@@ -84,741 +62,298 @@ export_build_args() {
     export BUILD_TIME_ARG="${BUILD_TIME_ARG:-${BUILD_TIME:-unknown}}"
     export DOCREADER_VERSION="${DOCREADER_VERSION:-${VERSION:-unknown}}"
     export DOCREADER_COMMIT_ID="${DOCREADER_COMMIT_ID:-${COMMIT_ID:-unknown}}"
-    log_info "VITE_FRONTEND_COMMIT=${VITE_FRONTEND_COMMIT} VERSION_ARG=${VERSION_ARG} COMMIT_ID_ARG=${COMMIT_ID_ARG} BUILD_TIME_ARG=${BUILD_TIME_ARG} DOCREADER_VERSION=${DOCREADER_VERSION} DOCREADER_COMMIT_ID=${DOCREADER_COMMIT_ID}"
 }
 
-# 选择可用的 Docker Compose 命令（优先 docker compose，其次 docker-compose）
-DOCKER_COMPOSE_BIN=""
-DOCKER_COMPOSE_SUBCMD=""
-
-detect_compose_cmd() {
-	# 优先使用 Docker Compose 插件
-	if docker compose version &> /dev/null; then
-		DOCKER_COMPOSE_BIN="docker"
-		DOCKER_COMPOSE_SUBCMD="compose"
-		return 0
-	fi
-
-	# 回退到 docker-compose (v1)
-	if command -v docker-compose &> /dev/null; then
-		if docker-compose version &> /dev/null; then
-			DOCKER_COMPOSE_BIN="docker-compose"
-			DOCKER_COMPOSE_SUBCMD=""
-			return 0
-		fi
-	fi
-
-	# 都不可用
-	return 1
+# 同名工作树也必须分开管理上游容器和数据卷。
+default_upstream_project() {
+    local slug digest
+    slug=$(basename "$PWD" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9_-]+/-/g; s/^[^a-z0-9]+//; s/-+$//')
+    slug=${slug:0:24}
+    if command -v sha256sum >/dev/null; then
+        digest=$(printf '%s' "$PWD" | sha256sum)
+    elif command -v shasum >/dev/null; then
+        digest=$(printf '%s' "$PWD" | shasum -a 256)
+    else
+        digest=$(printf '%s' "$PWD" | cksum)
+        printf -v digest '%08x' "${digest%% *}"
+    fi
+    printf '%s-%s-upstream' "${slug:-octo}" "${digest:0:8}"
 }
 
-# 检查并创建.env文件
-check_env_file() {
-    log_info "检查环境变量配置..."
-    if [ ! -f "$PROJECT_ROOT/.env" ]; then
-        log_warning ".env 文件不存在，将从模板创建"
-        if [ -f "$PROJECT_ROOT/.env.example" ]; then
-            cp "$PROJECT_ROOT/.env.example" "$PROJECT_ROOT/.env"
-            log_success "已从 .env.example 创建 .env 文件"
-        else
-            log_error "未找到 .env.example 模板文件，无法创建 .env 文件"
+normalize_dir() {
+    local p="${1:-}"
+    [[ -n "$p" ]] || return 0
+    if command -v cygpath >/dev/null 2>&1; then
+        p=$(cygpath -u "$p" 2>/dev/null || printf '%s' "$p")
+    fi
+    p=${p//\\//}
+    if [[ "$p" =~ ^([A-Za-z]):/(.*)$ ]]; then
+        local drive
+        drive=$(printf '%s' "${BASH_REMATCH[1]}" | tr '[:upper:]' '[:lower:]')
+        p="/${drive}/${BASH_REMATCH[2]}"
+    fi
+    while [[ "$p" == */ && "$p" != "/" ]]; do
+        p=${p%/}
+    done
+    printf '%s' "$p"
+}
+
+# 从 Compose 实际解析的配置提取本次生效服务的 container_name（自动处理 .env、注释、插值与 COMPOSE_PROFILES）。
+active_fixed_container_names() {
+    local target="${1:-}" resolved
+    if ! resolved=$("${compose[@]}" config 2>/dev/null); then
+        echo "无法解析 docker-compose.yml（请检查 .env 和 COMPOSE_PROFILES 配置），已取消操作。" >&2
+        exit 1
+    fi
+    awk -v target="$target" '
+        /^services:[[:space:]]*$/ { in_services = 1; next }
+        in_services && /^[^[:space:]]/ { exit }
+        in_services && /^  [a-zA-Z0-9_.-]+:[[:space:]]*$/ {
+            svc = $0; sub(/^  /, "", svc); sub(/:$/, "", svc); next
+        }
+        in_services && svc != "" && /^    container_name:[[:space:]]*/ {
+            if (target != "" && svc != target) next
+            cname = $0
+            sub(/^    container_name:[[:space:]]*/, "", cname)
+            gsub(/^["'\'' ]+|["'\'' ]+$/, "", cname)
+            if (cname != "") print cname
+        }
+    ' <<< "$resolved"
+}
+
+compose_files_match_only() {
+    local files="$1" self_dir="$2" expected="$3"
+    [[ -n "$files" ]] || return 1
+    local item norm seen=0
+    local -a items=()
+    IFS=',' read -r -a items <<< "$files"
+    for item in "${items[@]}"; do
+        norm=$(normalize_dir "$item")
+        [[ -n "$norm" ]] || return 1
+        seen=1
+        if [[ "$norm" != "${self_dir}/${expected}" && "$norm" != "$expected" ]]; then
             return 1
         fi
-    else
-        log_info ".env 文件已存在"
-    fi
-    
-    # 检查必要的环境变量是否已设置
-    source "$PROJECT_ROOT/.env"
-    local missing_vars=()
-    
-    # 检查基础变量
-    if [ -z "$DB_DRIVER" ]; then missing_vars+=("DB_DRIVER"); fi
-    if [ -z "$STORAGE_TYPE" ]; then missing_vars+=("STORAGE_TYPE"); fi
-    
-    return 0
+    done
+    [[ "$seen" -eq 1 ]]
 }
 
-# 安装Ollama（根据平台不同采用不同方法）
-install_ollama() {
-    # 检查是否为远程服务
-    get_ollama_base_url
-    
-    if [ $IS_REMOTE -eq 1 ]; then
-        log_info "检测到远程Ollama服务配置，无需在本地安装Ollama"
+# 升级后直接运行 --stop / --list 时，如隔离项目为空但本目录存在旧项目容器，核验该项目全部容器归属后再提示。
+check_legacy_root_project() {
+    local verb="$1" own_entries all_entries proj directory files self_dir norm_dir
+    local legacy_proj="" mixed=0
+    self_dir=$(normalize_dir "$PWD")
+    own_entries=$(docker ps -a --filter "label=com.docker.compose.project=${upstream_project}" --format '{{.ID}}' 2>/dev/null || true)
+    [[ -z "$own_entries" ]] || return 0
+    all_entries=$(docker ps -a --format '{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.project.working_dir"}}|{{.Label "com.docker.compose.project.config_files"}}' 2>/dev/null || true)
+    while IFS='|' read -r proj directory files; do
+        [[ -n "$proj" && "$proj" != "$upstream_project" ]] || continue
+        norm_dir=$(normalize_dir "$directory")
+        if [[ "$norm_dir" == "$self_dir" ]] && compose_files_match_only "$files" "$self_dir" "docker-compose.yml"; then
+            legacy_proj="$proj"
+            break
+        fi
+    done <<< "$all_entries"
+    [[ -n "$legacy_proj" ]] || return 0
+    while IFS='|' read -r proj directory files; do
+        [[ "$proj" == "$legacy_proj" ]] || continue
+        norm_dir=$(normalize_dir "$directory")
+        if [[ -z "$norm_dir" || "$norm_dir" != "$self_dir" ]] || ! compose_files_match_only "$files" "$self_dir" "docker-compose.yml"; then
+            mixed=1
+            break
+        fi
+    done <<< "$all_entries"
+    echo "检测到当前工作目录仍有旧版根目录 Compose 项目 ${legacy_proj} 的容器（而非隔离项目 ${upstream_project}）。" >&2
+    if [[ "$mixed" -eq 1 ]]; then
+        echo "该项目同时包含非根目录 Compose 或其他工作目录的容器，请勿对整项目执行停止，先运行 docker ps -a --filter label=com.docker.compose.project=${legacy_proj} 逐个核查。" >&2
+    else
+        echo "请显式操作旧项目：docker compose -p \"${legacy_proj}\" -f docker-compose.yml ${verb}" >&2
+    fi
+    exit 1
+}
+
+# 核对上游项目标签归属，避免同名项目误操作开发依赖或其他工作树的容器。
+check_upstream_project_ownership() {
+    local entries cid directory files self_dir norm_dir
+    self_dir=$(normalize_dir "$PWD")
+    if ! entries=$(docker ps -a --filter "label=com.docker.compose.project=${upstream_project}" \
+        --format '{{.ID}}|{{.Label "com.docker.compose.project.working_dir"}}|{{.Label "com.docker.compose.project.config_files"}}'); then
+        echo "无法核对 Compose 项目 ${upstream_project} 的容器归属，已取消操作。" >&2
+        exit 1
+    fi
+    while IFS='|' read -r cid directory files; do
+        [[ -n "$cid" ]] || continue
+        norm_dir=$(normalize_dir "$directory")
+        if [[ -z "$norm_dir" || "$norm_dir" != "$self_dir" ]] || ! compose_files_match_only "$files" "$self_dir" "docker-compose.yml"; then
+            echo "项目 ${upstream_project} 包含无法确认归属、非当前工作目录或非根目录 Compose（${files:-未知}，目录 ${directory:-未知}）的容器，已取消操作。" >&2
+            echo "请使用独立项目名 OCTO_UPSTREAM_COMPOSE_PROJECT 或在原工作目录操作对应环境。" >&2
+            exit 1
+        fi
+    done <<< "$entries"
+}
+
+# container_name 是 Docker 全局名称，项目隔离不能避免重名。
+check_fixed_container_names() {
+    local target="${1:-}"
+    [[ -f docker-compose.yml ]] || return 0
+    local fixed containers name project directory self_dir norm_dir
+    fixed=$(active_fixed_container_names "$target")
+    [[ -n "$fixed" ]] || return 0
+    self_dir=$(normalize_dir "$PWD")
+    containers=$(docker ps -a --format '{{.Names}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.project.working_dir"}}')
+    while IFS='|' read -r name project directory; do
+        grep -Fxq -- "$name" <<< "$fixed" || continue
+        norm_dir=$(normalize_dir "$directory")
+        if [[ "$project" != "$upstream_project" || -z "$norm_dir" || "$norm_dir" != "$self_dir" ]]; then
+            echo "容器名 $name 已被项目 ${project:-未知}（目录 ${directory:-未知}）占用，已取消操作。" >&2
+            echo "请先在原工作目录停止该服务并移除占名容器，再重试。" >&2
+            exit 1
+        fi
+    done <<< "$containers"
+}
+
+# 停止上游项目：存在 .env 时覆盖全部 Profile 并先校验配置；缺少 .env 时仅停止已核验归属的运行中容器。
+stop_upstream_services() {
+    local -a stop_profiles=()
+    if [[ "${compose[0]}" == "docker" ]]; then
+        stop_profiles=(--profile "*")
+    else
+        stop_profiles=(--profile full --profile odl-hybrid --profile milvus --profile weaviate --profile doris)
+    fi
+    if [[ ! -f .env ]]; then
+        local ids_raw cid
+        local -a running_ids=()
+        if ! ids_raw=$(docker ps -q --filter "label=com.docker.compose.project=${upstream_project}"); then
+            echo "无法查询项目 ${upstream_project} 的运行中容器，已取消停止操作。" >&2
+            exit 1
+        fi
+        while IFS= read -r cid; do
+            [[ -n "$cid" ]] && running_ids+=("$cid")
+        done <<< "$ids_raw"
+        if (( ${#running_ids[@]} > 0 )); then
+            docker stop "${running_ids[@]}"
+        fi
         return 0
     fi
-
-    log_warning "本地Ollama未安装。安装会在本机装上Ollama（Linux由官方安装脚本创建ollama用户和系统服务，Mac通过Homebrew或下载安装包）"
-    if [ ! -t 0 ]; then
-        log_warning "当前不是交互终端，不自动安装。请先手动安装Ollama，或在.env中将OLLAMA_BASE_URL指向已有的Ollama服务"
-        return 1
+    if ! "${compose[@]}" "${stop_profiles[@]}" config >/dev/null 2>&1; then
+        echo "无法解析 docker-compose.yml（请检查 .env 和配置），已取消停止操作。" >&2
+        exit 1
     fi
-    printf "是否现在安装Ollama？[y/N] "
-    read -r answer
-    case "$answer" in
-        [yY]|[yY][eE][sS])
+    "${compose[@]}" "${stop_profiles[@]}" stop
+}
+
+allow_upstream=${OCTO_ALLOW_UPSTREAM_COMPOSE:-0}
+action=
+service=
+
+select_action() {
+    if [[ -n "$action" ]]; then
+        refuse "一次只能指定一个操作。"
+    fi
+    action=$1
+}
+
+while (( $# )); do
+    case "$1" in
+        --upstream-compose) allow_upstream=1 ;;
+        -h|--help) show_help; exit 0 ;;
+        -v|--version)
+            echo "业问 Octo $(cat VERSION)"
+            show_guidance
+            exit 0
             ;;
-        *)
-            log_info "已取消安装Ollama"
-            return 1
+        -c|--check) select_action check ;;
+        -l|--list) select_action list ;;
+        -s|--stop) select_action stop ;;
+        -o|--ollama)
+            refuse "请独立管理宿主机 Ollama，在 .env 配置 OLLAMA_BASE_URL，见 docs/product/getting-started.md。"
             ;;
-    esac
-
-    log_info "正在安装Ollama..."
-    
-    OS=$(uname)
-    if [ "$OS" = "Darwin" ]; then
-        # Mac安装方式
-        log_info "检测到Mac系统，使用brew安装Ollama..."
-        if ! command -v brew &> /dev/null; then
-            # 通过安装包安装
-            log_info "Homebrew未安装，使用直接下载方式..."
-            curl -fsSL https://ollama.com/download/Ollama-darwin.zip -o ollama.zip
-            unzip ollama.zip
-            mv ollama /usr/local/bin
-            rm ollama.zip
-        else
-            brew install ollama
-        fi
-    else
-        # Linux安装方式
-        log_info "检测到Linux系统，使用安装脚本..."
-        curl -fsSL https://ollama.com/install.sh | sh
-    fi
-    
-    if [ $? -eq 0 ]; then
-        log_success "本地Ollama安装完成"
-        return 0
-    else
-        log_error "本地Ollama安装失败"
-        return 1
-    fi
-}
-
-# 获取Ollama基础URL，检查是否为远程服务
-get_ollama_base_url() {
-
-    check_env_file
-
-    # 从环境变量获取Ollama基础URL
-    OLLAMA_URL=${OLLAMA_BASE_URL:-"http://host.docker.internal:11434"}
-    # 提取主机部分
-    OLLAMA_HOST=$(echo "$OLLAMA_URL" | sed -E 's|^https?://||' | sed -E 's|:[0-9]+$||' | sed -E 's|/.*$||')
-    # 提取端口部分
-    OLLAMA_PORT=$(echo "$OLLAMA_URL" | grep -oE ':[0-9]+' | grep -oE '[0-9]+' || echo "11434")
-    # 检查是否为localhost或127.0.0.1
-    IS_REMOTE=0
-    if [ "$OLLAMA_HOST" = "localhost" ] || [ "$OLLAMA_HOST" = "127.0.0.1" ] || [ "$OLLAMA_HOST" = "host.docker.internal" ]; then
-        IS_REMOTE=0  # 本地服务
-    else
-        IS_REMOTE=1  # 远程服务
-    fi
-}
-
-# 启动Ollama服务
-start_ollama() {
-    log_info "正在检查Ollama服务..."
-    # 提取主机和端口
-    get_ollama_base_url
-    log_info "Ollama服务地址: $OLLAMA_URL"
-    
-    if [ $IS_REMOTE -eq 1 ]; then
-        log_info "检测到远程Ollama服务，将直接使用远程服务，不进行本地安装和启动"
-        # 检查远程服务是否可用
-        if curl -s "$OLLAMA_URL/api/tags" &> /dev/null; then
-            log_success "远程Ollama服务可访问"
-            return 0
-        else
-            log_warning "远程Ollama服务不可访问，请确认服务地址正确且已启动"
-            return 1
-        fi
-    fi
-    
-    # 以下为本地服务的处理
-    # 检查Ollama是否已安装
-    if ! command -v ollama &> /dev/null; then
-        install_ollama
-        if [ $? -ne 0 ]; then
-            return 1
-        fi
-    fi
-
-    # 检查Ollama服务是否已运行
-    if curl -s "http://localhost:$OLLAMA_PORT/api/tags" &> /dev/null; then
-        log_success "本地Ollama服务已经在运行，端口：$OLLAMA_PORT"
-    else
-        log_info "启动本地Ollama服务..."
-        # 注意：官方推荐使用 systemctl 或 launchctl 管理服务，直接后台运行仅用于临时场景
-        systemctl restart ollama || (ollama serve > /dev/null 2>&1 < /dev/null &)
-        
-        # 等待服务启动
-        MAX_RETRIES=30
-        COUNT=0
-        while [ $COUNT -lt $MAX_RETRIES ]; do
-            if curl -s "http://localhost:$OLLAMA_PORT/api/tags" &> /dev/null; then
-                log_success "本地Ollama服务已成功启动，端口：$OLLAMA_PORT"
-                break
+        -d|--docker|-a|--all) select_action docker ;;
+        -p|--pull) select_action pull ;;
+        --no-pull) select_action build ;;
+        -r|--restart)
+            select_action restart
+            service=${2:-}
+            if [[ ! "$service" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]]; then
+                refuse "--restart 需要一个有效的 Compose 服务名。"
             fi
-            echo -ne "等待Ollama服务启动... ($COUNT/$MAX_RETRIES)\r"
-            sleep 1
-            COUNT=$((COUNT + 1))
-        done
-        echo "" # 换行
-        
-        if [ $COUNT -eq $MAX_RETRIES ]; then
-            log_error "本地Ollama服务启动失败"
-            return 1
-        fi
-    fi
-
-    log_success "本地Ollama服务地址: http://localhost:$OLLAMA_PORT"
-    return 0
-}
-
-# 停止Ollama服务
-stop_ollama() {
-    log_info "正在停止Ollama服务..."
-    
-    # 检查是否为远程服务
-    get_ollama_base_url
-    
-    if [ $IS_REMOTE -eq 1 ]; then
-        log_info "检测到远程Ollama服务，无需在本地停止"
-        return 0
-    fi
-    
-    # 检查Ollama是否已安装
-    if ! command -v ollama &> /dev/null; then
-        log_info "本地Ollama未安装，无需停止"
-        return 0
-    fi
-    
-    # 查找并终止Ollama进程
-    if pgrep -x "ollama" > /dev/null; then
-        # 优先使用systemctl
-        if command -v systemctl &> /dev/null; then
-            sudo systemctl stop ollama
-        else
-            pkill -f "ollama serve"
-        fi
-        log_success "本地Ollama服务已停止"
-    else
-        log_info "本地Ollama服务未运行"
-    fi
-    
-    return 0
-}
-
-# 检查Docker是否已安装
-check_docker() {
-    log_info "检查Docker环境..."
-    
-    if ! command -v docker &> /dev/null; then
-        log_error "未安装Docker，请先安装Docker"
-        return 1
-    fi
-    
-	# 检查并选择可用的 Docker Compose 命令
-	if detect_compose_cmd; then
-		if [ "$DOCKER_COMPOSE_BIN" = "docker" ]; then
-			log_info "已检测到 Docker Compose 插件 (docker compose)"
-		else
-			log_info "已检测到 docker-compose (v1)"
-		fi
-	else
-		log_error "未检测到 Docker Compose（既没有 docker compose 也没有 docker-compose）。请安装其中之一。"
-		return 1
-	fi
-    
-    # 检查Docker服务运行状态
-    if ! docker info &> /dev/null; then
-        log_error "Docker服务未运行，请启动Docker服务"
-        return 1
-    fi
-    
-    log_success "Docker环境检查通过"
-    return 0
-}
-
-check_platform() {
-     # 检测当前系统平台
-    log_info "检测系统平台信息..."
-    if [ "$(uname -m)" = "x86_64" ]; then
-        export PLATFORM="linux/amd64"
-    elif [ "$(uname -m)" = "aarch64" ] || [ "$(uname -m)" = "arm64" ]; then
-        export PLATFORM="linux/arm64"
-    else
-        log_warning "未识别的平台类型：$(uname -m)，将使用默认平台 linux/amd64"
-        export PLATFORM="linux/amd64"
-    fi
-    log_info "当前平台：$PLATFORM"
-}
-
-# 预拉取沙箱镜像（Agent Skills 执行所需，仅拉取不启动）
-ensure_sandbox_image() {
-    local sandbox_image="wechatopenai/weknora-sandbox:${WEKNORA_VERSION:-latest}"
-
-    # 检查本地是否已存在沙箱镜像
-    if docker image inspect "$sandbox_image" &> /dev/null; then
-        log_success "沙箱镜像已就绪: $sandbox_image"
-        return 0
-    fi
-
-    log_info "沙箱镜像 ($sandbox_image) 未检测到，正在后台拉取..."
-    log_info "Agent Skills 功能依赖此镜像，首次执行前需要拉取完成"
-
-    # 后台拉取，不阻塞主流程
-    (
-        if PLATFORM=$PLATFORM "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD --profile sandbox pull sandbox 2>/dev/null; then
-            log_success "沙箱镜像拉取完成: $sandbox_image"
-        else
-            log_warning "沙箱镜像拉取失败，Agent Skills 功能可能不可用"
-            log_warning "可稍后手动拉取: $DOCKER_COMPOSE_BIN $DOCKER_COMPOSE_SUBCMD --profile sandbox pull sandbox"
-        fi
-    ) &
-
-    return 0
-}
-
-# 启动Docker容器
-start_docker() {
-    log_info "正在启动Docker容器..."
-    
-    # 检查Docker环境
-    check_docker
-    if [ $? -ne 0 ]; then
-        return 1
-    fi
-    
-    # 检查.env文件
-    check_env_file
-    
-    # 读取.env文件
-    source "$PROJECT_ROOT/.env"
-    storage_type=${STORAGE_TYPE:-local}
-    
-    check_platform
-    
-	# 进入项目根目录再执行docker-compose命令
-    cd "$PROJECT_ROOT"
-
-    export_build_args
-    
-    # 启动基本服务
-    log_info "启动核心服务容器..."
-	# 统一通过已检测到的 Compose 命令启动
-	if [ "$NO_PULL" = true ]; then
-		# Build from the checkout. Dependencies and the sandbox may still be pulled.
-		log_info "使用根目录 Compose 的 --build 构建，仍可能下载依赖和沙箱镜像。"
-		PLATFORM=$PLATFORM "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD up --build -d
-	else
-		# 拉取最新镜像
-		log_info "按根目录 Compose 配置拉取上游镜像..."
-		PLATFORM=$PLATFORM "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD up --pull always -d
-	fi
-    if [ $? -ne 0 ]; then
-        log_error "Docker容器启动失败"
-        return 1
-    fi
-    
-    log_success "所有Docker容器已成功启动"
-
-    # 显示容器状态
-    log_info "当前容器状态:"
-	"$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD ps
-
-    # 预拉取Sandbox镜像（Agent Skills 执行所需，仅拉取不启动）
-    ensure_sandbox_image
-
-    return 0
-}
-
-# 停止Docker容器
-stop_docker() {
-    log_info "正在停止Docker容器..."
-    
-    # 检查Docker环境
-    check_docker
-    if [ $? -ne 0 ]; then
-        # 即使检查失败也尝试停止，以防万一
-        log_warning "Docker环境检查失败，仍将尝试停止容器..."
-    fi
-    
-    # 进入项目根目录再执行docker-compose命令
-    cd "$PROJECT_ROOT"
-    
-    # 停止所有容器
-	"$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD down --remove-orphans
-    if [ $? -ne 0 ]; then
-        log_error "Docker容器停止失败"
-        return 1
-    fi
-    
-    log_success "所有Docker容器已停止"
-    return 0
-}
-
-# 列出所有正在运行的容器
-list_containers() {
-    log_info "列出所有正在运行的容器..."
-    
-    # 检查Docker环境
-    check_docker
-    if [ $? -ne 0 ]; then
-        return 1
-    fi
-    
-    # 进入项目根目录再执行docker-compose命令
-    cd "$PROJECT_ROOT"
-    
-    # 列出所有容器
-    printf "%b\n" "${BLUE}当前正在运行的容器:${NC}"
-	"$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD ps --services | sort
-    
-    return 0
-}
-
-# 拉取最新的Docker镜像
-pull_images() {
-    log_info "正在拉取最新的Docker镜像..."
-    
-    # 检查Docker环境
-    check_docker
-    if [ $? -ne 0 ]; then
-        return 1
-    fi
-    
-    # 检查.env文件
-    check_env_file
-    
-    # 读取.env文件
-    source "$PROJECT_ROOT/.env"
-    storage_type=${STORAGE_TYPE:-local}
-    
-    check_platform
-    
-    # 进入项目根目录再执行docker-compose命令
-    cd "$PROJECT_ROOT"
-    
-    # 拉取所有镜像
-    log_info "拉取所有服务的最新镜像..."
-	PLATFORM=$PLATFORM "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD pull
-    if [ $? -ne 0 ]; then
-        log_error "镜像拉取失败"
-        return 1
-    fi
-
-    # 拉取 sandbox 镜像（sandbox 在 profile 中，需要单独拉取）
-    log_info "拉取沙箱镜像..."
-    PLATFORM=$PLATFORM "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD --profile sandbox pull sandbox 2>/dev/null || \
-        log_warning "沙箱镜像拉取失败（非必需，跳过）"
-
-    log_success "所有镜像已成功拉取到最新版本"
-    
-    # 显示拉取的镜像信息
-    log_info "已拉取的镜像:"
-    docker images --format "table {{.Repository}}\t{{.Tag}}\t{{.CreatedAt}}\t{{.Size}}" | head -10
-    
-    return 0
-}
-
-# 重启指定容器
-restart_container() {
-    local container_name="$1"
-    
-    if [ -z "$container_name" ]; then
-        log_error "请在 --restart 后提供 Compose 服务名"
-        echo "可用的 Compose 服务有:"
-        list_containers
-        return 1
-    fi
-    
-    log_info "正在重新构建并重启容器: $container_name"
-    
-    # 检查Docker环境
-    check_docker
-    if [ $? -ne 0 ]; then
-        return 1
-    fi
-    
-    check_platform
-    
-    # 进入项目根目录再执行docker-compose命令
-    cd "$PROJECT_ROOT"
-
-    export_build_args
-    
-    # 检查容器是否存在
-	if ! "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD ps --services | grep -q "^$container_name$"; then
-        log_error "容器 '$container_name' 不存在或未运行"
-        echo "可用的 Compose 服务有:"
-        list_containers
-        return 1
-    fi
-    
-    # 构建并重启容器
-    log_info "正在重新构建容器 '$container_name'..."
-	PLATFORM=$PLATFORM "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD build "$container_name"
-    if [ $? -ne 0 ]; then
-        log_error "容器 '$container_name' 构建失败"
-        return 1
-    fi
-    
-    log_info "正在重启容器 '$container_name'..."
-	PLATFORM=$PLATFORM "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD up -d --no-deps "$container_name"
-    if [ $? -ne 0 ]; then
-        log_error "容器 '$container_name' 重启失败"
-        return 1
-    fi
-    
-    log_success "容器 '$container_name' 已成功重新构建并重启"
-    return 0
-}
-
-# 检查系统环境
-check_environment() {
-    log_info "开始环境检查..."
-    
-    # 检查操作系统
-    OS=$(uname)
-    log_info "操作系统: $OS"
-    
-    # 检查Docker
-    check_docker
-    
-    # 检查.env文件
-    check_env_file
-    
-    get_ollama_base_url
-    
-    if [ $IS_REMOTE -eq 1 ]; then
-        log_info "检测到远程Ollama服务配置"
-        if curl -s "$OLLAMA_URL/api/tags" &> /dev/null; then
-            version=$(curl -s "$OLLAMA_URL/api/tags" | grep -o '"version":"[^"]*"' | cut -d'"' -f4)
-            log_success "远程Ollama服务可访问，版本: $version"
-        else
-            log_warning "远程Ollama服务不可访问，请确认服务地址正确且已启动"
-        fi
-    else
-        if command -v ollama &> /dev/null; then
-            log_success "本地Ollama已安装"
-            if curl -s "http://localhost:$OLLAMA_PORT/api/tags" &> /dev/null; then
-                version=$(curl -s "http://localhost:$OLLAMA_PORT/api/tags" | grep -o '"version":"[^"]*"' | cut -d'"' -f4)
-                log_success "本地Ollama服务正在运行，版本: $version"
-            else
-                log_warning "本地Ollama已安装但服务未运行"
-            fi
-        else
-            log_warning "本地Ollama未安装"
-        fi
-    fi
-    
-    # 检查沙箱镜像
-    log_info "检查沙箱镜像..."
-    local sandbox_image="wechatopenai/weknora-sandbox:${WEKNORA_VERSION:-latest}"
-    if docker image inspect "$sandbox_image" &> /dev/null; then
-        log_success "沙箱镜像已就绪: $sandbox_image"
-    else
-        log_warning "沙箱镜像未找到: $sandbox_image (Agent Skills 功能需要此镜像)"
-        log_info "可通过以下命令拉取: $0 -p 或 docker pull $sandbox_image"
-    fi
-
-    # 检查磁盘空间
-    log_info "检查磁盘空间..."
-    df -h | grep -E "(Filesystem|/$)"
-    
-    # 检查内存
-    log_info "检查内存使用情况..."
-    if [ "$OS" = "Darwin" ]; then
-        vm_stat | perl -ne '/page size of (\d+)/ and $size=$1; /Pages free:\s*(\d+)/ and print "Free Memory: ", $1 * $size / 1048576, " MB\n"'
-    else
-        free -h | grep -E "(total|Mem:)"
-    fi
-    
-    # 检查CPU
-    log_info "CPU信息:"
-    if [ "$OS" = "Darwin" ]; then
-        sysctl -n machdep.cpu.brand_string
-        echo "CPU核心数: $(sysctl -n hw.ncpu)"
-    else
-        grep "model name" /proc/cpuinfo | head -1
-        echo "CPU核心数: $(nproc)"
-    fi
-    
-    # 检查容器状态
-    log_info "检查容器状态..."
-    if docker info &> /dev/null; then
-        docker ps -a
-    else
-        log_warning "无法获取容器状态，Docker可能未运行"
-    fi
-    
-    log_success "环境检查完成"
-    return 0
-}
-
-# 解析命令行参数
-START_OLLAMA=false
-START_DOCKER=false
-STOP_SERVICES=false
-CHECK_ENVIRONMENT=false
-LIST_CONTAINERS=false
-RESTART_CONTAINER=false
-PULL_IMAGES=false
-NO_PULL=false
-CONTAINER_NAME=""
-
-# 没有参数时默认启动所有服务
-if [ $# -eq 0 ]; then
-    START_OLLAMA=true
-    START_DOCKER=true
-fi
-
-while [ "$1" != "" ]; do
-    case $1 in
-        -h | --help )       show_help
-                            ;;
-        -o | --ollama )     START_OLLAMA=true
-                            ;;
-        -d | --docker )     START_DOCKER=true
-                            ;;
-        -a | --all )        START_OLLAMA=true
-                            START_DOCKER=true
-                            ;;
-        -s | --stop )       STOP_SERVICES=true
-                            ;;
-        -c | --check )      CHECK_ENVIRONMENT=true
-                            ;;
-        -l | --list )       LIST_CONTAINERS=true
-                            ;;
-        -p | --pull )       PULL_IMAGES=true
-                            ;;
-        --no-pull )         NO_PULL=true
-                            START_OLLAMA=true
-                            START_DOCKER=true
-                            ;;
-        -r | --restart )    RESTART_CONTAINER=true
-                            CONTAINER_NAME="$2"
-                            shift
-                            ;;
-        -v | --version )    show_version
-                            ;;
-        * )                 log_error "未知选项: $1"
-                            show_help
-                            ;;
+            shift
+            ;;
+        *) refuse "未知选项：$1" ;;
     esac
     shift
 done
 
-if [ "$START_DOCKER" = true ] || [ "$PULL_IMAGES" = true ] || [ "$RESTART_CONTAINER" = true ]; then
-    show_compose_notice >&2
-fi
+action=${action:-docker}
+case "$action" in
+    check) exec "$SCRIPT_DIR/check-env.sh" ;;
+    stop|list) ;;  # 不会启动服务或拉取镜像
+    *)
+        if [[ "$allow_upstream" != 1 ]]; then
+            refuse "已拒绝操作：尚未显式允许上游 Compose 对照。"
+        fi
+        if [[ ! -f .env ]]; then
+            echo "根目录 Compose 需要 .env，请先执行 cp .env.example .env 并填写配置。" >&2
+            exit 1
+        fi
+        echo "正在执行上游 Compose 对照（wechatopenai/weknora-*）。" >&2
+        ;;
+esac
 
-# 执行环境检查
-if [ "$CHECK_ENVIRONMENT" = true ]; then
-    check_environment
-    exit $?
-fi
-
-# 列出所有容器
-if [ "$LIST_CONTAINERS" = true ]; then
-    list_containers
-    exit $?
-fi
-
-# 拉取最新镜像
-if [ "$PULL_IMAGES" = true ]; then
-    pull_images
-    exit $?
-fi
-
-# 重启指定容器
-if [ "$RESTART_CONTAINER" = true ]; then
-    restart_container "$CONTAINER_NAME"
-    exit $?
-fi
-
-# 执行服务操作
-if [ "$STOP_SERVICES" = true ]; then
-    # 停止服务
-    stop_ollama
-    OLLAMA_RESULT=$?
-    
-    stop_docker
-    DOCKER_RESULT=$?
-    
-    # 显示总结
-    echo ""
-    log_info "=== 停止结果 ==="
-    if [ $OLLAMA_RESULT -eq 0 ]; then
-        log_success "✓ Ollama服务已停止"
-    else
-        log_error "✗ Ollama服务停止失败"
-    fi
-    
-    if [ $DOCKER_RESULT -eq 0 ]; then
-        log_success "✓ Docker容器已停止"
-    else
-        log_error "✗ Docker容器停止失败"
-    fi
-    
-    log_success "服务停止完成。"
+if docker compose version >/dev/null 2>&1; then
+    compose=(docker compose)
+elif docker-compose version >/dev/null 2>&1; then
+    compose=(docker-compose)
 else
-    # 启动服务
-    OLLAMA_RESULT=1
-    DOCKER_RESULT=1
-    if [ "$START_OLLAMA" = true ]; then
-        start_ollama
-        OLLAMA_RESULT=$?
-    fi
-    
-    if [ "$START_DOCKER" = true ]; then
-        start_docker
-        DOCKER_RESULT=$?
-    fi
-    
-    # 显示总结
-    echo ""
-    log_info "=== 启动结果 ==="
-    if [ "$START_OLLAMA" = true ]; then
-        if [ $OLLAMA_RESULT -eq 0 ]; then
-            log_success "✓ Ollama服务已启动"
-        else
-            log_error "✗ Ollama服务启动失败"
-        fi
-    fi
-    
-    if [ "$START_DOCKER" = true ]; then
-        if [ $DOCKER_RESULT -eq 0 ]; then
-            log_success "✓ Docker容器已启动"
-        else
-            log_error "✗ Docker容器启动失败"
-        fi
-    fi
-    
-    if [ "$START_OLLAMA" = true ] && [ "$START_DOCKER" = true ]; then
-        if [ $OLLAMA_RESULT -eq 0 ] && [ $DOCKER_RESULT -eq 0 ]; then
-            log_success "所有服务启动完成，可通过以下地址访问:"
-            printf "%b\n" "${GREEN}  - 前端界面: http://localhost:${FRONTEND_PORT:-80}${NC}"
-            printf "%b\n" "${GREEN}  - API接口: http://localhost:${APP_PORT:-8080}${NC}"
-            echo ""
-            log_info "正在持续输出容器日志（按 Ctrl+C 退出日志，容器不会停止）..."
-            "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD logs app docreader postgres --since=10s -f
-        else
-            log_error "部分服务启动失败，请检查日志并修复问题"
-        fi
-    elif [ "$START_OLLAMA" = true ] && [ $OLLAMA_RESULT -eq 0 ]; then
-        log_success "Ollama服务启动完成，可通过以下地址访问:"
-        printf "%b\n" "${GREEN}  - Ollama API: http://localhost:$OLLAMA_PORT${NC}"
-    elif [ "$START_DOCKER" = true ] && [ $DOCKER_RESULT -eq 0 ]; then
-        log_success "Docker容器启动完成，可通过以下地址访问:"
-        printf "%b\n" "${GREEN}  - 前端界面: http://localhost:${FRONTEND_PORT:-80}${NC}"
-        printf "%b\n" "${GREEN}  - API接口: http://localhost:${APP_PORT:-8080}${NC}"
-        echo ""
-        log_info "正在持续输出容器日志（按 Ctrl+C 退出日志，容器不会停止）..."
-        "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD logs app docreader postgres --since=10s -f
+    echo "未找到 Docker Compose。" >&2
+    exit 1
+fi
+upstream_project=${OCTO_UPSTREAM_COMPOSE_PROJECT:-$(default_upstream_project)}
+upstream_project=$(printf '%s' "$upstream_project" | tr '[:upper:]' '[:lower:]')
+if [[ ! "$upstream_project" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then
+    echo "无效的上游 Compose 项目名：${upstream_project}（仅允许小写字母、数字、下划线和连字符，且须以字母或数字开头）。" >&2
+    exit 1
+fi
+export COMPOSE_PROJECT_NAME="$upstream_project"
+compose+=(-p "$upstream_project" -f docker-compose.yml)
+
+if [[ "$action" == docker || "$action" == build || "$action" == restart || "$action" == stop ]]; then
+    check_upstream_project_ownership
+fi
+if [[ "$action" == stop ]]; then
+    check_legacy_root_project stop
+elif [[ "$action" == list ]]; then
+    check_legacy_root_project ps
+elif [[ "$action" == docker || "$action" == build ]]; then
+    check_fixed_container_names
+elif [[ "$action" == restart ]]; then
+    check_fixed_container_names "$service"
+    if ! "${compose[@]}" ps --services | grep -Fxq -- "$service"; then
+        echo "项目 ${upstream_project} 中未找到运行中的 Compose 服务 '${service}'，已取消重启。" >&2
+        exit 1
     fi
 fi
 
-exit 0
+case "$action" in
+    list)
+        "${compose[@]}" ps
+        ;;
+    stop)
+        stop_upstream_services
+        ;;
+    docker)
+        "${compose[@]}" up --pull always -d
+        ;;
+    pull)
+        "${compose[@]}" pull
+        ;;
+    build)
+        export_build_args
+        "${compose[@]}" up --build -d
+        ;;
+    restart)
+        export_build_args
+        "${compose[@]}" build "$service"
+        "${compose[@]}" up -d --no-deps "$service"
+        ;;
+esac

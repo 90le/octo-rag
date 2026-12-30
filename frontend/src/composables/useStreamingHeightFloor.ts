@@ -28,7 +28,7 @@ export function useStreamingHeightFloor(
   el: Ref<HTMLElement | null>,
   active: Readonly<Ref<boolean>>,
   capRatio = 0.3,
-): void {
+): { remeasure: () => void } {
   let floor = 0
   let observer: ResizeObserver | null = null
 
@@ -62,4 +62,7 @@ export function useStreamingHeightFloor(
     observer?.disconnect()
     observer = null
   })
+
+  // Child-only updates can shrink content without resizing this outer box.
+  return { remeasure: apply }
 }

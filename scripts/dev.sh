@@ -11,6 +11,7 @@ NC='\033[0m' # 无颜色
 # 获取项目根目录
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 PROJECT_ROOT="$( cd "$SCRIPT_DIR/.." && pwd )"
+DEV_SHELL_COMPOSE_PROJECT="${COMPOSE_PROJECT_NAME:-}"
 
 # 日志函数
 log_info() {
@@ -64,14 +65,15 @@ show_help() {
     echo "命令:"
     echo "  start      启动基础设施服务（postgres, redis, docreader, langfuse）"
     echo "  stop       停止开发 Compose 服务，本地前后端需另行停止"
-    echo "  restart    按默认配置重启开发 Compose 服务"
+    echo "  restart    重启开发 Compose 服务（可指定 Profile）"
+    echo "  check      检查 .env 和本地开发工具"
     echo "  logs       查看开发 Compose 日志"
     echo "  status     查看开发 Compose 状态"
     echo "  app        启动后端应用（本地运行）"
     echo "  frontend   启动前端开发服务器（本地运行）"
     echo "  help       显示此帮助信息"
     echo ""
-    echo "可选 Profile（用于 start 命令）:"
+    echo "可选 Profile（用于 start 和 restart 命令）:"
     echo "  --minio       启动 MinIO 对象存储"
     echo "  --qdrant      启动 Qdrant 向量数据库"
     echo "  --dex         启动 Dex（OIDC 身份认证）"
@@ -98,14 +100,61 @@ show_help() {
 # 的 source 不会把变量导入当前 shell；必须落到可 seek 的临时文件再 source。
 _source_env_file() {
     local src="$1"
-    local tmp
+    local tmp rc=0 bom
+    bom="$(printf '\357\273\277')"
     tmp="$(mktemp)" || return 1
-    sed -e 's/\r$//' "$src" > "$tmp"
+    awk -v bom="$bom" '
+        function find_closing_dquote(s,    i, ch, n) {
+            n = length(s)
+            for (i = 1; i <= n; i++) {
+                ch = substr(s, i, 1)
+                if (ch == "\\") { i++; continue }
+                if (ch == "\"") return i
+            }
+            return 0
+        }
+        {
+            if (NR == 1 && substr($0, 1, length(bom)) == bom) {
+                $0 = substr($0, length(bom) + 1)
+            }
+            sub(/\r$/, "", $0)
+            if (in_quote != "") {
+                print
+                if (in_quote == "\x27") {
+                    if (index($0, "\x27") > 0) in_quote = ""
+                } else {
+                    if (find_closing_dquote($0) > 0) in_quote = ""
+                }
+                next
+            }
+            if (match($0, /^[[:space:]]*(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*[[:space:]]*[=:]/)) {
+                head = substr($0, 1, RLENGTH)
+                rest = substr($0, RLENGTH + 1)
+                sub(/[[:space:]]*[=:]$/, "=", head)
+                if (rest ~ /^[[:space:]]+#/) {
+                    sub(/^[[:space:]]+/, " ", rest)
+                } else if (rest ~ /^[[:space:]]*$/) {
+                    rest = ""
+                } else {
+                    sub(/^[[:space:]]+/, "", rest)
+                    q = substr(rest, 1, 1)
+                    if (q == "\x27") {
+                        if (index(substr(rest, 2), "\x27") == 0) in_quote = "\x27"
+                    } else if (q == "\"") {
+                        if (find_closing_dquote(substr(rest, 2)) == 0) in_quote = "\""
+                    }
+                }
+                $0 = head rest
+            }
+            print
+        }
+    ' "$src" > "$tmp"
     set -a
     # shellcheck source=/dev/null
-    source "$tmp"
+    source "$tmp" || rc=$?
     set +a
     rm -f "$tmp"
+    return "$rc"
 }
 
 load_env_files() {
@@ -182,6 +231,199 @@ _wait_odl_hybrid_ready() {
     return 1
 }
 
+# 按 Compose .env 语义只读解析 COMPOSE_PROJECT_NAME；兼容 UTF-8 BOM、= / : 赋值与跨行引号值，
+# 遇到插值、转义、未闭合引号或无法识别的语法立即报错，绝不静默回退到默认项目。
+_parse_compose_project_from_env() {
+    local file="$1"
+    [ -f "$file" ] || return 0
+    local bom
+    bom="$(printf '\357\273\277')"
+    awk -v bom="$bom" '
+        function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
+        function find_closing_dquote(s,    i, ch, n) {
+            n = length(s)
+            for (i = 1; i <= n; i++) {
+                ch = substr(s, i, 1)
+                if (ch == "\\") { i++; continue }
+                if (ch == "\"") return i
+            }
+            return 0
+        }
+        {
+            if (NR == 1 && substr($0, 1, length(bom)) == bom) {
+                $0 = substr($0, length(bom) + 1)
+            }
+            sub(/\r$/, "", $0)
+            if (in_quote != "") {
+                if (in_quote == "\x27") {
+                    if (index($0, "\x27") > 0) in_quote = ""
+                } else {
+                    if (find_closing_dquote($0) > 0) in_quote = ""
+                }
+                next
+            }
+            if ($0 ~ /^[[:space:]]*(#|$)/) next
+            if ($0 ~ /^[[:space:]]*(export[[:space:]]+)?COMPOSE_PROJECT_NAME([^A-Za-z0-9_]|$)/) {
+                if ($0 !~ /^[[:space:]]*(export[[:space:]]+)?COMPOSE_PROJECT_NAME[[:space:]]*[=:]/) {
+                    bad = 1; exit 2
+                }
+                val = $0
+                sub(/^[[:space:]]*(export[[:space:]]+)?COMPOSE_PROJECT_NAME[[:space:]]*[=:]/, "", val)
+                val = trim(val)
+                if (val == "") { found = 1; value = ""; next }
+                q = substr(val, 1, 1)
+                if (q == "\"" || q == "\x27") {
+                    rest = substr(val, 2)
+                    end = (q == "\"") ? find_closing_dquote(rest) : index(rest, "\x27")
+                    if (end == 0) { bad = 1; exit 2 }
+                    tail = trim(substr(rest, end + 1))
+                    if (tail != "" && substr(tail, 1, 1) != "#") { bad = 1; exit 2 }
+                    val = substr(rest, 1, end - 1)
+                    if (q == "\"" && (index(val, "$") > 0 || index(val, "\\") > 0)) { bad = 1; exit 2 }
+                } else {
+                    if (val ~ /^#/) { found = 1; value = ""; next }
+                    sub(/[[:space:]]+#.*$/, "", val)
+                    val = trim(val)
+                    if (index(val, "$") > 0 || index(val, "\\") > 0) { bad = 1; exit 2 }
+                }
+                if (val != "" && val !~ /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/) { bad = 1; exit 2 }
+                found = 1
+                value = tolower(val)
+                next
+            }
+            if (match($0, /^[[:space:]]*(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*[[:space:]]*[=:]/)) {
+                rest = trim(substr($0, RLENGTH + 1))
+                q = substr(rest, 1, 1)
+                if (q == "\x27") {
+                    if (index(substr(rest, 2), "\x27") == 0) in_quote = "\x27"
+                } else if (q == "\"") {
+                    if (find_closing_dquote(substr(rest, 2)) == 0) in_quote = "\""
+                }
+            }
+        }
+        END {
+            if (bad || in_quote != "") exit 2
+            if (found) printf "%s", value
+        }
+    ' "$file"
+}
+
+_resolve_dev_compose_project() {
+    local project=""
+    if [ -n "${DEV_SHELL_COMPOSE_PROJECT:-}" ]; then
+        project=$(printf '%s' "$DEV_SHELL_COMPOSE_PROJECT" | tr '[:upper:]' '[:lower:]')
+        if [[ ! "$project" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then
+            log_error "环境变量 COMPOSE_PROJECT_NAME=${DEV_SHELL_COMPOSE_PROJECT} 非法，已取消操作。" >&2
+            return 1
+        fi
+        printf '%s' "$project"
+        return 0
+    fi
+    local from_env="" from_local=""
+    if [ -f ".env" ]; then
+        if ! from_env=$(_parse_compose_project_from_env ".env"); then
+            log_error "无法可靠解析 .env 中的 COMPOSE_PROJECT_NAME，已取消操作。" >&2
+            return 1
+        fi
+    fi
+    if [ -f ".env.local" ]; then
+        if ! from_local=$(_parse_compose_project_from_env ".env.local"); then
+            log_error "无法可靠解析 .env.local 中的 COMPOSE_PROJECT_NAME，已取消操作。" >&2
+            return 1
+        fi
+    fi
+    project="${from_local:-$from_env}"
+    if [ -z "$project" ]; then
+        project=$(basename "$PROJECT_ROOT" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9_-]+//g; s/^[^a-z0-9]+//')
+    fi
+    printf '%s' "${project:-octo}"
+}
+
+_normalize_dir() {
+    local p="${1:-}"
+    [ -n "$p" ] || return 0
+    if command -v cygpath >/dev/null 2>&1; then
+        p=$(cygpath -u "$p" 2>/dev/null || printf '%s' "$p")
+    fi
+    p=${p//\\//}
+    if [[ "$p" =~ ^([A-Za-z]):/(.*)$ ]]; then
+        local drive
+        drive=$(printf '%s' "${BASH_REMATCH[1]}" | tr '[:upper:]' '[:lower:]')
+        p="/${drive}/${BASH_REMATCH[2]}"
+    fi
+    while [[ "$p" == */ && "$p" != "/" ]]; do
+        p=${p%/}
+    done
+    printf '%s' "$p"
+}
+
+_compose_files_match_only() {
+    local files="$1" self_dir="$2" expected="$3"
+    [ -n "$files" ] || return 1
+    local item norm seen=0
+    local -a items=()
+    IFS=',' read -r -a items <<< "$files"
+    for item in "${items[@]}"; do
+        norm=$(_normalize_dir "$item")
+        [ -n "$norm" ] || return 1
+        seen=1
+        if [[ "$norm" != "${self_dir}/${expected}" && "$norm" != "$expected" ]]; then
+            return 1
+        fi
+    done
+    [ "$seen" -eq 1 ]
+}
+
+# 核对开发项目归属，避免接管或误停旧版根目录 Compose、部署编排或其他工作树的容器。
+_check_legacy_root_compose_conflict() {
+    local dev_project="$1"
+    local self_dir entries cid directory files norm_dir
+    local has_dev=0 has_legacy=0 has_foreign=0 first_detail=""
+    self_dir=$(_normalize_dir "$PROJECT_ROOT")
+    if ! entries=$(docker ps -a --filter "label=com.docker.compose.project=${dev_project}" \
+        --format '{{.ID}}|{{.Label "com.docker.compose.project.working_dir"}}|{{.Label "com.docker.compose.project.config_files"}}'); then
+        log_error "无法核对 Compose 项目 ${dev_project} 的容器，已取消操作。" >&2
+        return 1
+    fi
+    while IFS='|' read -r cid directory files; do
+        [ -n "$cid" ] || continue
+        norm_dir=$(_normalize_dir "$directory")
+        if [[ -n "$norm_dir" && "$norm_dir" == "$self_dir" ]] && _compose_files_match_only "$files" "$self_dir" "docker-compose.dev.yml"; then
+            has_dev=1
+            continue
+        fi
+        if [ -z "$first_detail" ]; then
+            first_detail="（${files:-未知}，目录 ${directory:-未知}）"
+        fi
+        if [[ -n "$norm_dir" && "$norm_dir" == "$self_dir" ]] && _compose_files_match_only "$files" "$self_dir" "docker-compose.yml"; then
+            has_legacy=1
+        else
+            has_foreign=1
+        fi
+    done <<< "$entries"
+
+    if [ "$has_foreign" -eq 1 ] || { [ "$has_legacy" -eq 1 ] && [ "$has_dev" -eq 1 ]; }; then
+        log_error "项目 ${dev_project} 包含混合或非当前开发配置的容器${first_detail}。为保护现有服务和数据卷，已取消操作。" >&2
+        cat >&2 <<EOF
+请勿直接对整个项目执行 stop/down，避免误影响仍在使用的开发容器、其他工作树或部署环境。
+请通过 .env / .env.local 设置独立的 COMPOSE_PROJECT_NAME 后再运行 ./scripts/dev.sh start，或先逐个核实项目内容器归属。
+EOF
+        return 1
+    fi
+    if [ "$has_legacy" -eq 1 ]; then
+        log_error "项目 ${dev_project} 包含当前目录的旧版 docker-compose.yml 容器${first_detail}。为保护现有服务和数据卷，已取消操作。" >&2
+        cat >&2 <<EOF
+检测到当前目录的旧版根目录 Compose 服务。先停止旧服务：docker compose -p "${dev_project}" -f docker-compose.yml stop
+已停止的容器仍占用项目。确认可移除旧容器后执行（保留数据卷）：
+  docker compose -p "${dev_project}" -f docker-compose.yml down
+再运行：./scripts/dev.sh start（或 make dev-start / make start-all）
+上游隔离对照请使用 make upstream-start / make upstream-stop。
+EOF
+        return 1
+    fi
+    return 0
+}
+
 # 启动基础设施服务
 start_services() {
     log_info "准备业问 Octo 开发依赖（docker-compose.dev.yml）..."
@@ -191,8 +433,8 @@ start_services() {
         return 1
     fi
 
-    cd "$PROJECT_ROOT"
-    
+    cd "$PROJECT_ROOT" || return 1
+
     # 检查 .env 文件
     if [ ! -f ".env" ]; then
         log_error "请在仓库根目录执行 cp .env.example .env 并填写开发配置"
@@ -212,6 +454,10 @@ start_services() {
         return 0
     fi
     
+    local dev_project
+    dev_project="$(_resolve_dev_compose_project)" || return 1
+    _check_legacy_root_compose_conflict "$dev_project" || return 1
+
     # 解析 profile 参数
     shift  # 移除 "start" 命令本身
     # 默认启动基础设施（postgres / redis / docreader）+ langfuse，
@@ -263,16 +509,16 @@ start_services() {
 
     show_dev_image_notice
     # 启动服务（odl-hybrid 单独 --build，避免每次重建 docreader）
-    "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -f docker-compose.dev.yml $PROFILES up -d "${start_services[@]}"
+    COMPOSE_PROJECT_NAME="$dev_project" "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -p "$dev_project" -f docker-compose.dev.yml $PROFILES up -d "${start_services[@]}"
     local compose_rc=$?
     if [ "$compose_rc" -eq 0 ] && [[ "$ENABLED_SERVICES" == *"odl-hybrid"* ]]; then
         log_info "构建/更新 odl-hybrid 镜像..."
-        "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -f docker-compose.dev.yml $PROFILES up -d --build odl-hybrid
+        COMPOSE_PROJECT_NAME="$dev_project" "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -p "$dev_project" -f docker-compose.dev.yml $PROFILES up -d --build odl-hybrid
         _wait_odl_hybrid_ready || true
         # docreader 需读取 DOCREADER_ODL_HYBRID；若刚改 .env，强制重建以注入环境变量
         if _should_enable_odl_hybrid_from_env; then
             log_info "重建 docreader 以应用 DOCREADER_ODL_HYBRID=${DOCREADER_ODL_HYBRID} ..."
-            "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -f docker-compose.dev.yml up -d --force-recreate docreader
+            COMPOSE_PROJECT_NAME="$dev_project" "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -p "$dev_project" -f docker-compose.dev.yml up -d --force-recreate docreader
         fi
     fi
 
@@ -322,8 +568,21 @@ stop_services() {
         return 1
     fi
     
-    cd "$PROJECT_ROOT"
-    "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -f docker-compose.dev.yml down
+    cd "$PROJECT_ROOT" || return 1
+    local dev_project
+    dev_project="$(_resolve_dev_compose_project)" || return 1
+    _check_legacy_root_compose_conflict "$dev_project" || return 1
+    local -a stop_profiles=()
+    if [ "$DOCKER_COMPOSE_SUBCMD" = "compose" ]; then
+        stop_profiles=(--profile "*")
+    else
+        stop_profiles=(--profile full --profile odl-hybrid --profile opensearch-ui)
+    fi
+    if ! COMPOSE_PROJECT_NAME="$dev_project" "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -p "$dev_project" -f docker-compose.dev.yml "${stop_profiles[@]}" config >/dev/null 2>&1; then
+        log_error "无法解析 docker-compose.dev.yml，已取消停止操作。"
+        return 1
+    fi
+    COMPOSE_PROJECT_NAME="$dev_project" "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -p "$dev_project" -f docker-compose.dev.yml "${stop_profiles[@]}" down
     
     if [ $? -eq 0 ]; then
         log_success "开发 Compose 停止命令已完成。本地前后端请分别停止。"
@@ -336,9 +595,9 @@ stop_services() {
 
 # 重启服务
 restart_services() {
-    stop_services
+    stop_services || return 1
     sleep 2
-    start_services
+    start_services start "$@"
 }
 
 # 查看日志
@@ -348,8 +607,10 @@ show_logs() {
         return 1
     fi
 
-    cd "$PROJECT_ROOT"
-    "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -f docker-compose.dev.yml logs -f
+    cd "$PROJECT_ROOT" || return 1
+    local dev_project
+    dev_project="$(_resolve_dev_compose_project)" || return 1
+    COMPOSE_PROJECT_NAME="$dev_project" "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -p "$dev_project" -f docker-compose.dev.yml logs -f
 }
 
 # 查看状态
@@ -359,8 +620,10 @@ show_status() {
         return 1
     fi
 
-    cd "$PROJECT_ROOT"
-    "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -f docker-compose.dev.yml ps
+    cd "$PROJECT_ROOT" || return 1
+    local dev_project
+    dev_project="$(_resolve_dev_compose_project)" || return 1
+    COMPOSE_PROJECT_NAME="$dev_project" "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -p "$dev_project" -f docker-compose.dev.yml ps
 }
 
 # 远程开发模式下检查基础设施端口是否可达
@@ -574,7 +837,11 @@ case "$CMD" in
         stop_services
         ;;
     restart)
-        restart_services
+        shift
+        restart_services "$@"
+        ;;
+    check)
+        exec "$SCRIPT_DIR/check-env.sh"
         ;;
     logs)
         show_logs

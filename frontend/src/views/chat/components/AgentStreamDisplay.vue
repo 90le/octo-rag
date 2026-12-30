@@ -41,250 +41,30 @@
             :class="{ 'tree-child-last': !isSegmentDone && index === visibleIntermediateEvents.length - 1, 'tree-child-progress': event.type === 'child_task' }">
             <div class="tree-branch"></div>
             <div class="tree-child-content">
-              <CollaborationTasks v-if="event.type === 'child_task'" :task="event.task" :motion-paused="isSegmentDone" :disabled="!canInspectTeam" :tool-label="localizedToolName" @open="openChildTask" />
-
-              <!-- Plan Task Change Event -->
-              <div v-if="event.type === 'plan_task_change'" class="plan-task-change-event">
-                <div class="plan-task-change-card">
-                  <div class="plan-task-change-content">
-                    <strong>{{ $t('agent.taskLabel') }}</strong> {{ event.task }}
-                  </div>
-                </div>
-              </div>
-
-              <!-- Context Compaction -->
-              <div v-if="event.type === 'context_compacted'" class="tool-event">
-                <div class="action-card">
-                  <div class="action-header" @click="toggleEvent(event.event_id)">
-                    <div class="action-title">
-                      <ChatTimelineIcon class="action-title-icon" name="compaction" />
-                      <span class="action-name">{{ $t('agent.contextCompacted') }}</span>
-                      <span class="action-summary">{{ compactionSummaryText(t, event) }}</span>
-                    </div>
-                  </div>
-                  <div v-if="event.summary && isEventExpanded(event.event_id)" class="action-details">
-                    <div class="thinking-detail-content markdown-content">
-                      <div v-html="renderMarkdownContent(event.summary)"></div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <ProgressUpdates v-if="event.type === 'progress' && event.content"
-                :content="event.content" :history="event.progress_history" />
-
-              <div v-if="event.type === 'thinking'" class="tool-event">
-                <div class="action-card thinking-event-card"
-                  :class="{ 'action-pending': isThinkingActive(event.event_id) }">
-                  <div class="action-header" @click="toggleThinking(event.event_id)">
-                    <div class="action-title" :class="{
-                      'thinking-inline-title': !event.title && isEventExpanded(event.event_id),
-                    }">
-                      <ChatTimelineIcon class="action-title-icon" name="lightbulb" :active="!isSegmentDone && isThinkingActive(event.event_id)" />
-                      <span v-if="event.title" class="action-name action-preamble-title">{{ event.title }}</span>
-                      <div v-else-if="event.content && isEventExpanded(event.event_id)"
-                        class="thinking-inline-content markdown-content"
-                        :class="{ 'thinking-live-window': isLiveThinking(event.event_id) }">
-                        <div class="thinking-inline-markdown" v-html="renderMarkdownContent(event.content)"></div>
-                      </div>
-                      <span v-else-if="getThinkingSummary(event)" class="action-summary">{{ getThinkingSummary(event)
-                        }}</span>
-                    </div>
-                  </div>
-                  <div v-if="event.title && event.content && isEventExpanded(event.event_id)" class="action-details">
-                    <div class="thinking-detail-content markdown-content"
-                      :class="{ 'thinking-live-window': isLiveThinking(event.event_id) }">
-                      <div v-html="renderMarkdownContent(event.content)"></div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <!-- Thinking Tool Call -->
-              <div v-else-if="event.type === 'tool_call' && event.tool_name === 'thinking'" class="tool-event">
-                <div class="action-card"
-                  :class="{ 'action-pending': event.pending || isThinkingActive(event.tool_call_id) }">
-                  <div class="action-header" @click="toggleEvent(event.tool_call_id)">
-                    <div class="action-title">
-                      <ChatTimelineIcon class="action-title-icon" name="lightbulb" :active="!isSegmentDone && (event.pending || isThinkingActive(event.tool_call_id))" />
-                      <span class="action-name">{{ $t('agent.think') }}</span>
-                      <span v-if="event.tool_data?.thought_number" class="action-badge">{{
-                        event.tool_data.thought_number }}/{{ event.tool_data.total_thoughts }}</span>
-                      <span v-if="getThinkingSummary(event) && !isEventExpanded(event.tool_call_id)"
-                        class="action-summary">{{ getThinkingSummary(event) }}</span>
-                    </div>
-                  </div>
-                  <div v-if="event.tool_data?.thought && isEventExpanded(event.tool_call_id)" class="action-details">
-                    <div class="thinking-detail-content markdown-content">
-                      <div v-html="renderMarkdownContent(event.tool_data.thought)"></div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <!-- Inline interaction cards (tool approval, ask_user, MCP OAuth, host approval) -->
-              <AgentInteractionCard
-                v-else-if="getInteractionCardKind(event)"
-                :kind="getInteractionCardKind(event)!"
+              <AgentEventRenderer
                 :event="event"
+                :is-segment-done="isSegmentDone"
+                :can-inspect-team="canInspectTeam"
                 :read-only="readOnly"
                 :embed-auth-props="embedAuthProps"
+                :interaction-card-kind="getInteractionCardKind(event)"
+                :is-event-expanded="isEventExpanded"
+                :is-thinking-active="isThinkingActive"
+                :is-live-thinking="isLiveThinking"
+                :get-thinking-summary="getThinkingSummary"
+                :can-open-tool-references="canOpenToolReferences"
+                :has-action-result="hasActionResult"
+                :show-page-link-in-step="showPageLinkInStep"
+                :show-page-edit-in-step="showPageEditInStep"
+                :is-page-read-event="isPageReadEvent"
+                :render-markdown-content="renderMarkdownContent"
+                @open-child-task="openChildTask"
+                @toggle-event="toggleEvent"
+                @toggle-thinking="toggleThinking"
+                @action-card-click="handleActionCardClick"
+                @action-header-click="handleActionHeaderClick"
+                @dom-updated="handleEventDomUpdated"
               />
-
-              <!-- Tool Call Event (non-thinking) -->
-              <div v-else-if="event.type === 'tool_call' && event.tool_name !== 'local_browser'" class="tool-event">
-                <div class="action-card" :class="{
-                  'action-pending': event.pending,
-                  'action-error': event.success === false,
-                  'reference-trigger': canOpenToolReferences(event)
-                }"
-                  :role="canOpenToolReferences(event) ? 'button' : undefined"
-                  :tabindex="canOpenToolReferences(event) ? 0 : undefined"
-                  @click="handleActionCardClick(event)"
-                  @keydown.enter="handleActionCardClick(event)"
-                  @keydown.space.prevent="handleActionCardClick(event)"
-                >
-                  <div class="action-header" @click.stop="handleActionHeaderClick(event)"
-                    :class="{ 'no-results': !hasActionResult(event) }">
-                    <div class="action-title">
-                      <ChatTimelineIcon v-if="event.tool_name" class="action-title-icon"
-                        :name="getToolIconName(event.tool_name)" :active="!isSegmentDone && event.pending" />
-                      <t-tooltip v-if="event.tool_name === 'todo_write' && event.tool_data?.steps"
-                        :content="t('agent.updatePlan')" placement="top">
-                        <span class="action-name">{{ $t('agent.updatePlan') }}</span>
-                      </t-tooltip>
-                      <t-tooltip v-else :content="getToolTitle(t, event)" placement="top">
-                        <span class="action-name">{{ getToolTitle(t, event) }}</span>
-                      </t-tooltip>
-                      <span v-if="getSandboxDiffStat(event)" class="sandbox-diff-stat">
-                        <span v-if="getSandboxDiffStat(event)?.added" class="diff-add">+{{ getSandboxDiffStat(event)?.added }}</span>
-                        <span v-if="getSandboxDiffStat(event)?.removed" class="diff-del">-{{ getSandboxDiffStat(event)?.removed }}</span>
-                      </span>
-                      <button v-if="event.reasoning" type="button" class="action-reasoning-toggle"
-                        :class="{ 'is-open': isEventExpanded(event.reasoning.id) }"
-                        :title="t('agent.viewReasoning')" :aria-label="t('agent.viewReasoning')"
-                        :aria-expanded="isEventExpanded(event.reasoning.id)"
-                        @click.stop="toggleEvent(event.reasoning.id)" @keydown.enter.stop @keydown.space.stop>
-                        <ChatTimelineIcon name="lightbulb" width="14" height="14" />
-                      </button>
-                    </div>
-                  </div>
-
-                  <div v-if="event.reasoning && isEventExpanded(event.reasoning.id)"
-                    class="action-reasoning thinking-detail-content markdown-content" @click.stop>
-                    <div v-html="renderMarkdownContent(event.reasoning.content)"></div>
-                  </div>
-
-                  <div v-if="event.pending && getSandboxFilePreview(event)" class="sandbox-file-preview">
-                    <pre>{{ getSandboxFilePreview(event) }}</pre>
-                    <div v-if="sandboxPreviewRemaining(event) > 0" class="sandbox-file-preview-more">
-                      {{ t('agentStream.sandboxFiles.moreLines', { count: sandboxPreviewRemaining(event) }) }}
-                    </div>
-                  </div>
-
-                  <div v-if="!event.pending && event.tool_name === 'todo_write' && event.tool_data?.steps"
-                    class="plan-status-summary-fixed">
-                    <div class="plan-status-text">
-                      <template v-for="(part, partIndex) in getPlanStatusItems(t, event)" :key="partIndex">
-                        <ChatTimelineIcon width="14" height="14" :name="part.icon" :class="['status-icon', part.class]" />
-                        <span>{{ part.label }} {{ part.count }}</span>
-                        <span v-if="partIndex < getPlanStatusItems(t, event).length - 1" class="separator">·</span>
-                      </template>
-                    </div>
-                  </div>
-
-                  <div
-                    v-if="!event.pending && (event.tool_name === 'search_knowledge' || event.tool_name === 'knowledge_search') && event.tool_data"
-                    class="search-results-summary-fixed">
-                    <div class="results-summary-text" v-html="getKnowledgeSearchSummaryHtml(t, event.tool_data)"></div>
-                  </div>
-
-                  <div v-if="!event.pending && event.tool_name === 'web_search' && event.tool_data"
-                    class="search-results-summary-fixed">
-                    <div class="results-summary-text"
-                      v-html="t('agent.webSearchFound', { count: getResultsCount(event.tool_data) })">
-                    </div>
-                  </div>
-
-                  <div v-if="!event.pending && event.tool_name === 'grep_chunks' && event.tool_data"
-                    class="search-results-summary-fixed grep-summary">
-                    <div class="results-summary-text" v-html="getGrepResultsSummary(t, event.tool_data)"></div>
-                  </div>
-
-                  <div v-if="!event.pending && (event.tool_name === 'read_document' || event.tool_name === 'list_knowledge_chunks') && event.tool_data"
-                    class="search-results-summary-fixed knowledge-chunks-summary">
-                    <div class="results-summary-text" v-html="getKnowledgeChunksSummary(t, event.tool_data)"></div>
-                  </div>
-
-                  <OpenPageCard v-if="showPageLinkInStep(event)" :link="event.tool_data" />
-                  <PageEditCard v-if="showPageEditInStep(event)" :fill="event.tool_data" :tool-call-id="event.tool_call_id" />
-                  <div v-if="isPageReadEvent(event)" class="search-results-summary-fixed">
-                    <div class="results-summary-text">{{ t('agentStream.pageAccess.viewed', { location: event.tool_data.location }) }}</div>
-                  </div>
-
-                  <SandboxCommandProgress
-                    v-if="showLiveShellOutput(event)"
-                    :progress="event.command_output"
-                  />
-
-                  <div v-if="!event.pending && event.tool_name === 'attachment_parsing'"
-                    class="search-results-summary-fixed attachment-parsing-summary">
-                    <div class="results-summary-text" v-html="getAttachmentParsingSummary(t, event)"></div>
-                  </div>
-
-                  <div v-if="isEventExpanded(event.tool_call_id) && !event.pending && hasExpandableResults(event)"
-                    class="action-details">
-                    <div v-if="resolveToolDisplayType(event)" class="tool-result-wrapper">
-                      <ToolResultRenderer :display-type="resolveToolDisplayType(event)" :tool-data="event.tool_data"
-                        :output="toolResultOutput(event)" :arguments="event.arguments" :success="event.success" />
-                    </div>
-                    <template v-else>
-                      <div v-if="event.output" class="tool-output-wrapper">
-                        <div class="fallback-header">
-                          <span class="fallback-label">{{ $t('chat.rawOutputLabel') }}</span>
-                        </div>
-                        <div class="detail-output-wrapper">
-                          <div class="detail-output">{{ event.output }}</div>
-                        </div>
-                      </div>
-                      <div v-if="event.error" class="tool-error-wrapper">
-                        <template v-if="getMemberFailure(event.error)">
-                          <div class="tool-error-header">
-                            <span class="tool-error-label">{{ $t('agentStream.memberFailure.title') }}</span>
-                            <span class="tool-error-code">{{ getMemberFailure(event.error)!.code }}</span>
-                          </div>
-                          <dl class="tool-error-fields">
-                            <div v-if="getMemberFailure(event.error)!.dispatch" class="tool-error-field">
-                              <dt>{{ $t('agentStream.memberFailure.dispatch') }}</dt>
-                              <dd>{{ getMemberFailure(event.error)!.dispatch }}</dd>
-                            </div>
-                            <div v-if="getMemberFailure(event.error)!.retryable !== undefined" class="tool-error-field">
-                              <dt>{{ $t('agentStream.memberFailure.retryable') }}</dt>
-                              <dd>{{ getMemberFailure(event.error)!.retryable ? $t('agentStream.memberFailure.yes') : $t('agentStream.memberFailure.no') }}</dd>
-                            </div>
-                            <div v-if="getMemberFailure(event.error)!.reason" class="tool-error-field">
-                              <dt>{{ $t('agentStream.memberFailure.reason') }}</dt>
-                              <dd>{{ getMemberFailure(event.error)!.reason }}</dd>
-                            </div>
-                            <div v-if="getMemberFailure(event.error)!.next" class="tool-error-field">
-                              <dt>{{ $t('agentStream.memberFailure.next') }}</dt>
-                              <dd>{{ getMemberFailure(event.error)!.next }}</dd>
-                            </div>
-                          </dl>
-                        </template>
-                        <div v-else class="tool-output-wrapper">
-                          <div class="fallback-header">
-                            <span class="fallback-label">{{ $t('agentStream.memberFailure.title') }}</span>
-                          </div>
-                          <div class="detail-output-wrapper">
-                            <div class="detail-output">{{ event.error }}</div>
-                          </div>
-                        </div>
-                      </div>
-                    </template>
-                  </div>
-                </div>
-              </div>
             </div>
           </div>
         </template>
@@ -347,99 +127,8 @@
         }">
           <div v-if="isStreamingTimelineEvent(event)" class="tree-branch"></div>
           <div :class="{ 'tree-child-content': isStreamingTimelineEvent(event) }">
-
-            <CollaborationTasks v-if="event.type === 'child_task'" :task="event.task" :motion-paused="isSegmentDone" :disabled="!canInspectTeam" :tool-label="localizedToolName" @open="openChildTask" />
-
-            <!-- Plan Task Change Event -->
-            <div v-if="event.type === 'plan_task_change'" class="plan-task-change-event">
-              <div class="plan-task-change-card">
-                <div class="plan-task-change-content">
-                  <strong>{{ $t('agent.taskLabel') }}</strong> {{ event.task }}
-                </div>
-              </div>
-            </div>
-
-            <!-- Context Compaction -->
-            <div v-if="event.type === 'context_compacted'" class="tool-event">
-              <div class="action-card">
-                <div class="action-header" @click="toggleEvent(event.event_id)">
-                  <div class="action-title">
-                    <ChatTimelineIcon class="action-title-icon" name="compaction" />
-                    <span class="action-name">{{ $t('agent.contextCompacted') }}</span>
-                    <span class="action-summary">{{ compactionSummaryText(t, event) }}</span>
-                  </div>
-                </div>
-                <div v-if="event.summary && isEventExpanded(event.event_id)" class="action-details">
-                  <div class="thinking-detail-content markdown-content">
-                    <div v-html="renderMarkdownContent(event.summary)"></div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <ProgressUpdates v-if="event.type === 'progress' && event.content"
-                :content="event.content" :history="event.progress_history" />
-
-            <div v-if="event.type === 'thinking'" class="tool-event">
-              <div class="action-card thinking-event-card"
-                :class="{ 'action-pending': isThinkingActive(event.event_id) }">
-                <div class="action-header" @click="toggleThinking(event.event_id)">
-                  <div class="action-title" :class="{
-                    'thinking-inline-title': !event.title && isEventExpanded(event.event_id),
-                  }">
-                    <ChatTimelineIcon class="action-title-icon" name="lightbulb" :active="!isSegmentDone && isThinkingActive(event.event_id)" />
-                    <span v-if="event.title" class="action-name action-preamble-title">{{ event.title }}</span>
-                    <div v-else-if="event.content && isEventExpanded(event.event_id)"
-                      class="thinking-inline-content markdown-content"
-                      :class="{ 'thinking-live-window': isLiveThinking(event.event_id) }">
-                      <div class="thinking-inline-markdown" v-html="renderMarkdownContent(event.content)"></div>
-                    </div>
-                    <span v-else-if="getThinkingSummary(event) && !isEventExpanded(event.event_id)"
-                      class="action-summary">{{ getThinkingSummary(event) }}</span>
-                  </div>
-                </div>
-                <div v-if="event.title && event.content && isEventExpanded(event.event_id)" class="action-details">
-                  <div class="thinking-detail-content markdown-content"
-                    :class="{ 'thinking-live-window': isLiveThinking(event.event_id) }">
-                    <div v-html="renderMarkdownContent(event.content)"></div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <!-- Inline interaction cards (tool approval, ask_user, MCP OAuth, host approval) -->
-            <AgentInteractionCard
-              v-else-if="getInteractionCardKind(event)"
-              :kind="getInteractionCardKind(event)!"
-              :event="event"
-              :read-only="readOnly"
-              :embed-auth-props="embedAuthProps"
-            />
-
-            <!-- Thinking Tool Call -->
-            <div v-else-if="event.type === 'tool_call' && event.tool_name === 'thinking'" class="tool-event">
-              <div class="action-card"
-                :class="{ 'action-pending': event.pending || isThinkingActive(event.tool_call_id) }">
-                <div class="action-header" @click="toggleEvent(event.tool_call_id)">
-                  <div class="action-title">
-                    <ChatTimelineIcon class="action-title-icon" name="lightbulb" :active="!isSegmentDone && (event.pending || isThinkingActive(event.tool_call_id))" />
-                    <span class="action-name">{{ $t('agent.think') }}</span>
-                    <span v-if="event.tool_data?.thought_number" class="action-badge">{{ event.tool_data.thought_number
-                    }}/{{ event.tool_data.total_thoughts }}</span>
-                    <span v-if="getThinkingSummary(event) && !isEventExpanded(event.tool_call_id)"
-                      class="action-summary">{{ getThinkingSummary(event) }}</span>
-                  </div>
-                </div>
-                <div v-if="event.tool_data?.thought && isEventExpanded(event.tool_call_id)" class="action-details">
-                  <div class="thinking-detail-content markdown-content">
-                    <div v-html="renderMarkdownContent(event.tool_data.thought)"></div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
             <!-- Answer Event -->
-            <div v-else-if="event.type === 'answer' && (event.done || (event.content && event.content.trim()))"
+            <div v-if="event.type === 'answer' && (event.done || (event.content && event.content.trim()))"
               class="answer-event">
               <div v-if="event.content && event.content.trim()" class="answer-content markdown-content">
                 <MarkdownBlockList
@@ -483,161 +172,31 @@
                 @artifact-arrive-end="onArtifactArriveEnd"
               />
             </div>
-
-            <!-- Tool Call Event (non-thinking) -->
-            <div v-else-if="event.type === 'tool_call' && event.tool_name !== 'local_browser'" class="tool-event">
-              <div class="action-card" :class="{
-                'action-pending': event.pending,
-                'action-error': event.success === false,
-                'reference-trigger': canOpenToolReferences(event)
-              }"
-                :role="canOpenToolReferences(event) ? 'button' : undefined"
-                :tabindex="canOpenToolReferences(event) ? 0 : undefined"
-                @click="handleActionCardClick(event)"
-                @keydown.enter="handleActionCardClick(event)"
-                @keydown.space.prevent="handleActionCardClick(event)"
-              >
-                <div class="action-header" @click.stop="handleActionHeaderClick(event)"
-                  :class="{ 'no-results': !hasActionResult(event) }">
-                  <div class="action-title">
-                    <ChatTimelineIcon v-if="event.tool_name" class="action-title-icon" :name="getToolIconName(event.tool_name)" :active="!isSegmentDone && event.pending" />
-                    <t-tooltip v-if="event.tool_name === 'todo_write' && event.tool_data?.steps"
-                      :content="t('agent.updatePlan')" placement="top">
-                      <span class="action-name">
-                        {{ $t('agent.updatePlan') }}
-                      </span>
-                    </t-tooltip>
-                    <t-tooltip v-else :content="getToolTitle(t, event)" placement="top">
-                      <span class="action-name">{{ getToolTitle(t, event) }}</span>
-                    </t-tooltip>
-                    <span v-if="getSandboxDiffStat(event)" class="sandbox-diff-stat">
-                      <span v-if="getSandboxDiffStat(event)?.added" class="diff-add">+{{ getSandboxDiffStat(event)?.added }}</span>
-                      <span v-if="getSandboxDiffStat(event)?.removed" class="diff-del">-{{ getSandboxDiffStat(event)?.removed }}</span>
-                    </span>
-                    <button v-if="event.reasoning" type="button" class="action-reasoning-toggle"
-                      :class="{ 'is-open': isEventExpanded(event.reasoning.id) }"
-                      :title="t('agent.viewReasoning')" :aria-label="t('agent.viewReasoning')"
-                      :aria-expanded="isEventExpanded(event.reasoning.id)"
-                      @click.stop="toggleEvent(event.reasoning.id)" @keydown.enter.stop @keydown.space.stop>
-                      <ChatTimelineIcon name="lightbulb" width="14" height="14" />
-                    </button>
-                  </div>
-                </div>
-
-                <div v-if="event.reasoning && isEventExpanded(event.reasoning.id)"
-                  class="action-reasoning thinking-detail-content markdown-content" @click.stop>
-                  <div v-html="renderMarkdownContent(event.reasoning.content)"></div>
-                </div>
-
-                <div v-if="event.pending && getSandboxFilePreview(event)" class="sandbox-file-preview">
-                  <pre>{{ getSandboxFilePreview(event) }}</pre>
-                  <div v-if="sandboxPreviewRemaining(event) > 0" class="sandbox-file-preview-more">
-                    {{ t('agentStream.sandboxFiles.moreLines', { count: sandboxPreviewRemaining(event) }) }}
-                  </div>
-                </div>
-
-                <div v-if="!event.pending && event.tool_name === 'todo_write' && event.tool_data?.steps"
-                  class="plan-status-summary-fixed">
-                  <div class="plan-status-text">
-                    <template v-for="(part, partIndex) in getPlanStatusItems(t, event)" :key="partIndex">
-                      <ChatTimelineIcon width="14" height="14" :name="part.icon" :class="['status-icon', part.class]" />
-                      <span>{{ part.label }} {{ part.count }}</span>
-                      <span v-if="partIndex < getPlanStatusItems(t, event).length - 1" class="separator">·</span>
-                    </template>
-                  </div>
-                </div>
-
-                <div
-                  v-if="!event.pending && (event.tool_name === 'search_knowledge' || event.tool_name === 'knowledge_search') && event.tool_data"
-                  class="search-results-summary-fixed">
-                  <div class="results-summary-text" v-html="getKnowledgeSearchSummaryHtml(t, event.tool_data)"></div>
-                </div>
-
-                <div v-if="!event.pending && event.tool_name === 'web_search' && event.tool_data"
-                  class="search-results-summary-fixed">
-                  <div class="results-summary-text"
-                    v-html="t('agent.webSearchFound', { count: getResultsCount(event.tool_data) })">
-                  </div>
-                </div>
-
-                <div v-if="!event.pending && event.tool_name === 'grep_chunks' && event.tool_data"
-                  class="search-results-summary-fixed grep-summary">
-                  <div class="results-summary-text" v-html="getGrepResultsSummary(t, event.tool_data)"></div>
-                </div>
-
-                <div v-if="!event.pending && (event.tool_name === 'read_document' || event.tool_name === 'list_knowledge_chunks') && event.tool_data"
-                  class="search-results-summary-fixed knowledge-chunks-summary">
-                  <div class="results-summary-text" v-html="getKnowledgeChunksSummary(t, event.tool_data)"></div>
-                </div>
-
-                <OpenPageCard v-if="showPageLinkInStep(event)" :link="event.tool_data" />
-                <PageEditCard v-if="showPageEditInStep(event)" :fill="event.tool_data" :tool-call-id="event.tool_call_id" />
-                <div v-if="isPageReadEvent(event)" class="search-results-summary-fixed">
-                  <div class="results-summary-text">{{ t('agentStream.pageAccess.viewed', { location: event.tool_data.location }) }}</div>
-                </div>
-
-                <SandboxCommandProgress
-                  v-if="showLiveShellOutput(event)"
-                  :progress="event.command_output"
-                />
-
-                <div v-if="!event.pending && event.tool_name === 'attachment_parsing'"
-                  class="search-results-summary-fixed attachment-parsing-summary">
-                  <div class="results-summary-text" v-html="getAttachmentParsingSummary(t, event)"></div>
-                </div>
-
-                <div v-if="isEventExpanded(event.tool_call_id) && !event.pending && hasExpandableResults(event)"
-                  class="action-details">
-                  <div v-if="resolveToolDisplayType(event)" class="tool-result-wrapper">
-                    <ToolResultRenderer :display-type="resolveToolDisplayType(event)" :tool-data="event.tool_data"
-                      :output="toolResultOutput(event)" :arguments="event.arguments" :success="event.success" />
-                  </div>
-
-                  <div v-else-if="event.output" class="tool-output-wrapper">
-                    <div class="fallback-header">
-                      <span class="fallback-label">{{ $t('chat.rawOutputLabel') }}</span>
-                    </div>
-                    <div class="detail-output-wrapper">
-                      <div class="detail-output">{{ event.output }}</div>
-                    </div>
-                  </div>
-                  <div v-else-if="event.error" class="tool-error-wrapper">
-                    <template v-if="getMemberFailure(event.error)">
-                      <div class="tool-error-header">
-                        <span class="tool-error-label">{{ $t('agentStream.memberFailure.title') }}</span>
-                        <span class="tool-error-code">{{ getMemberFailure(event.error)!.code }}</span>
-                      </div>
-                      <dl class="tool-error-fields">
-                        <div v-if="getMemberFailure(event.error)!.dispatch" class="tool-error-field">
-                          <dt>{{ $t('agentStream.memberFailure.dispatch') }}</dt>
-                          <dd>{{ getMemberFailure(event.error)!.dispatch }}</dd>
-                        </div>
-                        <div v-if="getMemberFailure(event.error)!.retryable !== undefined" class="tool-error-field">
-                          <dt>{{ $t('agentStream.memberFailure.retryable') }}</dt>
-                          <dd>{{ getMemberFailure(event.error)!.retryable ? $t('agentStream.memberFailure.yes') : $t('agentStream.memberFailure.no') }}</dd>
-                        </div>
-                        <div v-if="getMemberFailure(event.error)!.reason" class="tool-error-field">
-                          <dt>{{ $t('agentStream.memberFailure.reason') }}</dt>
-                          <dd>{{ getMemberFailure(event.error)!.reason }}</dd>
-                        </div>
-                        <div v-if="getMemberFailure(event.error)!.next" class="tool-error-field">
-                          <dt>{{ $t('agentStream.memberFailure.next') }}</dt>
-                          <dd>{{ getMemberFailure(event.error)!.next }}</dd>
-                        </div>
-                      </dl>
-                    </template>
-                    <div v-else class="tool-output-wrapper">
-                      <div class="fallback-header">
-                        <span class="fallback-label">{{ $t('agentStream.memberFailure.title') }}</span>
-                      </div>
-                      <div class="detail-output-wrapper">
-                        <div class="detail-output">{{ event.error }}</div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
+            <AgentEventRenderer
+              v-else-if="event.type !== 'answer'"
+              :event="event"
+              :is-segment-done="isSegmentDone"
+              :can-inspect-team="canInspectTeam"
+              :read-only="readOnly"
+              :embed-auth-props="embedAuthProps"
+              :interaction-card-kind="getInteractionCardKind(event)"
+              :is-event-expanded="isEventExpanded"
+              :is-thinking-active="isThinkingActive"
+              :is-live-thinking="isLiveThinking"
+              :get-thinking-summary="getThinkingSummary"
+              :can-open-tool-references="canOpenToolReferences"
+              :has-action-result="hasActionResult"
+              :show-page-link-in-step="showPageLinkInStep"
+              :show-page-edit-in-step="showPageEditInStep"
+              :is-page-read-event="isPageReadEvent"
+              :render-markdown-content="renderMarkdownContent"
+              @open-child-task="openChildTask"
+              @toggle-event="toggleEvent"
+              @toggle-thinking="toggleThinking"
+              @action-card-click="handleActionCardClick"
+              @action-header-click="handleActionHeaderClick"
+              @dom-updated="handleEventDomUpdated"
+            />
           </div>
         </div>
       </template>
@@ -690,7 +249,7 @@
 </template>
 
 <script setup lang="ts">
-import { inject, ref, computed, type ComputedRef, watch, nextTick } from 'vue';
+import { inject, ref, computed, watch, nextTick } from 'vue';
 import { useI18n } from 'vue-i18n';
 import 'katex/dist/katex.min.css';
 import { useAuthStore } from '@/stores/auth';
@@ -701,20 +260,12 @@ import { childAgentTabsKey, childAgentTaskLookupKey, childAgentViewsKey } from '
 import { useChildAgentViewer } from '@/composables/useChildAgentViewer';
 import { useChatMemoryRow, type UsedMemory } from '@/composables/useChatMemoryRow';
 import { persistedAssistantId } from '@/utils/steerStreamFork';
-import { collaborationTasks, parseMemberFailure } from '@/utils/collaborationDisplay';
-import { getAgentToolIconName } from '@/utils/agent-tool-icons';
-import { getKnowledgeSearchSummaryHtml } from '@/utils/agent-tool-display';
-import { getSandboxDiffStat as calculateSandboxDiffStat, getSandboxFilePreview, sandboxPreviewRemaining } from '@/utils/skillToolDisplay';
-import { showLiveShellOutput } from '@/utils/shellProgress';
+import { collaborationTasks } from '@/utils/collaborationDisplay';
 import { hydrateProtectedFileImages } from '@/utils/security';
 import { vStableHtml } from '@/directives/stableHtml';
 import type { ChatRequestDebugInfo } from '@/utils/chatRequestDebug';
 
-import SandboxCommandProgress from '@/components/SandboxCommandProgress.vue';
-import ToolResultRenderer from './ToolResultRenderer.vue';
-import CollaborationTasks from './CollaborationTasks.vue';
-import ProgressUpdates from './ProgressUpdates.vue';
-import AgentInteractionCard from './agent-stream/AgentInteractionCard.vue';
+import AgentEventRenderer from './AgentEventRenderer.vue';
 import { resolveInteractionCardKind } from './agent-stream/interactionCardRegistry';
 import OpenPageCard from './OpenPageCard.vue';
 import PageEditCard from './PageEditCard.vue';
@@ -733,19 +284,7 @@ import { useStreamTimeline } from './agentStream/useStreamTimeline.ts';
 import { useStreamMarkdown } from './agentStream/useStreamMarkdown.ts';
 import { useAgentWikiDrawer } from './agentStream/useAgentWikiDrawer.ts';
 import { useAgentStreamPresentation } from './agentStream/useAgentStreamPresentation.ts';
-import {
-  compactionSummaryText,
-  getAttachmentParsingSummary,
-  getGrepResultsSummary,
-  getKnowledgeChunksSummary,
-  getLocalizedToolName,
-  getPlanStatusItems,
-  getResultsCount,
-  getToolTitle,
-  hasExpandableResults,
-  resolveToolDisplayType,
-  toolResultOutput,
-} from './agentStream/toolDisplay.ts';
+import { getLocalizedToolName, hasExpandableResults } from './agentStream/toolDisplay.ts';
 import { isHostApprovalEvent, isModelReview } from './hostApproval';
 
 interface SessionData {
@@ -792,23 +331,7 @@ const { t } = useI18n();
 const authStore = useAuthStore();
 const readingHistory = inject(chatReadingHistoryKey, ref(false)) ?? ref(false);
 const rootElement = ref<HTMLElement | null>(null);
-const getToolIconName = getAgentToolIconName;
 const localizedToolName = (toolName?: string | null) => getLocalizedToolName(t, toolName);
-const getMemberFailure = (error: unknown) => parseMemberFailure(error);
-
-function byEvent<T>(project: (event: any) => T) {
-  const entries = new WeakMap<object, ComputedRef<T>>();
-  return (event: any): T => {
-    if (!event || typeof event !== 'object') return project(event);
-    let result = entries.get(event);
-    if (!result) {
-      result = computed(() => project(event));
-      entries.set(event, result);
-    }
-    return result.value;
-  };
-}
-const getSandboxDiffStat = byEvent(calculateSandboxDiffStat);
 
 const imagePreviewVisible = ref(false);
 const imagePreviewUrl = ref('');
@@ -1004,7 +527,7 @@ const memoryIsLast = computed(
   () => lastStreamingTimelineEventIndex.value === -1 && !showAgentActivityIndicator.value && !childActivity.value,
 );
 
-useStreamingHeightFloor(rootElement, computed(() => !isSegmentDone.value));
+const { remeasure: remeasureHeightFloor } = useStreamingHeightFloor(rootElement, computed(() => !isSegmentDone.value));
 
 const wikiDrawer = useAgentWikiDrawer({
   protectedFileAccess,
@@ -1038,6 +561,7 @@ const presentation = useAgentStreamPresentation({
   openImagePreview,
 });
 const {
+  scheduleEnhancements,
   citationFloat,
   cancelCitationClose,
   scheduleCitationClose,
@@ -1049,6 +573,10 @@ const {
   handleCopyAnswer,
   handleAddToKnowledge,
 } = presentation;
+const handleEventDomUpdated = () => {
+  scheduleEnhancements();
+  remeasureHeightFloor();
+};
 const hasActionResult = (event: any): boolean => canOpenToolReferences(event) || hasExpandableResults(event);
 
 const markdown = useStreamMarkdown({
@@ -1077,6 +605,16 @@ const {
 
 <style lang="less" scoped>
 @import './agentStream/agent-stream-display.less';
+
+.tree-child :deep(.action-title-icon) {
+  position: absolute;
+  left: -42px;
+  top: 3px;
+}
+
+.tree-child :deep(.thinking-event-card .action-title) {
+  position: static;
+}
 </style>
 
 <!-- Inlined @import instead of <style src>: plugin-vue 6.0.6 keys unscoped
