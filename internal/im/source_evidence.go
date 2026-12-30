@@ -248,7 +248,7 @@ func (s *Service) withIMSourceEvidenceProof(
 				return ErrScopeDenied
 			}
 			current, err := authorizeExecution(checkCtx, req.adapter, req.channel, req.msg)
-			if err != nil || current == nil || scopeFingerprint(current) != scopeFingerprint(req.scope) {
+			if err != nil || !current.MonotonicallyCovers(req.scope) {
 				return ErrScopeDenied
 			}
 		}

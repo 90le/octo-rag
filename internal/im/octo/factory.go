@@ -194,8 +194,8 @@ func scopedRuntimePolicyWithProject(db *gorm.DB, a *Adapter, channelID string, t
 				return nil, im.ErrScopeDenied
 			}
 			channel = *supplied
-		} else if db.WithContext(ctx).Where("id = ? AND tenant_id = ? AND enabled = ?", channelID, tenant, true).First(&channel).Error != nil {
-			return nil, im.ErrScopeDenied
+		} else if err := db.WithContext(ctx).Where("id = ? AND tenant_id = ? AND enabled = ?", channelID, tenant, true).First(&channel).Error; err != nil {
+			return nil, policyLookupError(err)
 		}
 		config, err := im.ParseCredentials(channel.Credentials)
 		if err != nil || im.GetString(config, "account_id") != account || im.GetString(config, "bot_uid") != a.uid {
@@ -205,7 +205,10 @@ func scopedRuntimePolicyWithProject(db *gorm.DB, a *Adapter, channelID string, t
 		// same tenant-scoped row used for this admission or deferred delivery.
 		team, _ := im.ReadOctoTeamPolicy(config)
 		var connection octointegration.Connection
-		if db.WithContext(ctx).Where("tenant_id = ? AND account_id = ?", tenant, account).First(&connection).Error != nil || connection.Token != ciphertext {
+		if err := db.WithContext(ctx).Where("tenant_id = ? AND account_id = ?", tenant, account).First(&connection).Error; err != nil {
+			return nil, policyLookupError(err)
+		}
+		if connection.Token != ciphertext {
 			return nil, im.ErrScopeDenied
 		}
 		if msg.ChatType == im.ChatTypeDirect {
@@ -214,7 +217,10 @@ func scopedRuntimePolicyWithProject(db *gorm.DB, a *Adapter, channelID string, t
 				return nil, im.ErrScopeDenied
 			}
 			open, err := octointegration.NewStore(db).ResolveOpenScope(ctx, connection, channel.ID, channel.AgentID, a.uid, "", true)
-			if err != nil || (open != nil && !openAudience(open, msg.UserID, nil)) {
+			if err != nil {
+				return nil, policyLookupError(err)
+			}
+			if open != nil && !openAudience(open, msg.UserID, nil) {
 				return nil, im.ErrScopeDenied
 			}
 			// Verify the native audience before looking up public query grants.
@@ -228,18 +234,21 @@ func scopedRuntimePolicyWithProject(db *gorm.DB, a *Adapter, channelID string, t
 				if recheck && errors.Is(probeErr, octointegration.ErrDMFriendUnavailable) {
 					return nil, im.ErrOctoMembershipUnavailable
 				}
-				return nil, im.ErrScopeDenied
+				return nil, policyLookupError(probeErr)
 			}
 			resolved, err := types.ResolveIMEffectiveScopeFromDB(ctx, db, tenant, scopeInput(p.KnowledgeIDs, nil, open))
 			if err != nil {
-				return nil, im.ErrScopeDenied
+				return nil, policyLookupError(err)
 			}
 			ids := resolved.QueryKnowledgeBaseIDs
 			if open == nil && len(ids) == 0 {
 				return nil, im.ErrScopeDenied
 			}
 			var count int64
-			if db.WithContext(ctx).Table("knowledge_bases").Where("tenant_id = ? AND id IN ? AND deleted_at IS NULL", tenant, ids).Count(&count).Error != nil || count != int64(len(ids)) {
+			if err := db.WithContext(ctx).Table("knowledge_bases").Where("tenant_id = ? AND id IN ? AND deleted_at IS NULL", tenant, ids).Count(&count).Error; err != nil {
+				return nil, policyLookupError(err)
+			}
+			if count != int64(len(ids)) {
 				return nil, im.ErrScopeDenied
 			}
 			result := &im.ExecutionScope{
@@ -275,8 +284,8 @@ func scopedRuntimePolicyWithProject(db *gorm.DB, a *Adapter, channelID string, t
 			return nil, im.ErrScopeDenied
 		}
 		var stored octointegration.Scope
-		if db.WithContext(ctx).Where("tenant_id = ? AND account_id = ? AND group_id = ? AND subarea_id = ?", tenant, account, scope.Group, scope.Subarea).First(&stored).Error != nil {
-			return nil, im.ErrScopeDenied
+		if err := db.WithContext(ctx).Where("tenant_id = ? AND account_id = ? AND group_id = ? AND subarea_id = ?", tenant, account, scope.Group, scope.Subarea).First(&stored).Error; err != nil {
+			return nil, policyLookupError(err)
 		}
 		if stored.VerifiedAt == nil || stored.NameSource != "octo" || stored.SyncStatus != "verified" ||
 			!stored.MemberQuestionsEnabled {
@@ -284,7 +293,7 @@ func scopedRuntimePolicyWithProject(db *gorm.DB, a *Adapter, channelID string, t
 		}
 		open, err := octointegration.NewStore(db).ResolveOpenScope(ctx, connection, channel.ID, channel.AgentID, a.uid, stored.ID, false)
 		if err != nil {
-			return nil, im.ErrScopeDenied
+			return nil, policyLookupError(err)
 		}
 		var members []groupMember
 		var memberOutput any = &members
@@ -347,19 +356,22 @@ func scopedRuntimePolicyWithProject(db *gorm.DB, a *Adapter, channelID string, t
 		if canManage {
 			managed, err = octointegration.NewStore(db).ManagedKnowledgeBases(ctx, tenant, stored.ID)
 			if err != nil {
-				return nil, im.ErrScopeDenied
+				return nil, policyLookupError(err)
 			}
 		}
 		bindings, err := octointegration.NewStore(db).Effective(ctx, tenant, stored.ID)
 		if err != nil {
-			return nil, im.ErrScopeDenied
+			return nil, policyLookupError(err)
 		}
 		bound := make([]string, 0, len(bindings))
 		for _, binding := range bindings {
 			bound = append(bound, binding.KnowledgeBaseID)
 		}
 		resolved, err := types.ResolveIMEffectiveScopeFromDB(ctx, db, tenant, scopeInput(bound, managed, open))
-		if err != nil || (open == nil && len(resolved.QueryKnowledgeBaseIDs) == 0 && len(resolved.ManageKnowledgeBaseIDs) == 0 && !allowEmptyKnowledge) {
+		if err != nil {
+			return nil, policyLookupError(err)
+		}
+		if open == nil && len(resolved.QueryKnowledgeBaseIDs) == 0 && len(resolved.ManageKnowledgeBaseIDs) == 0 && !allowEmptyKnowledge {
 			return nil, im.ErrScopeDenied
 		}
 		// Names and metadata refresh timestamps are not permission changes.
@@ -391,11 +403,18 @@ func scopedRuntimePolicyWithProject(db *gorm.DB, a *Adapter, channelID string, t
 		out.ReadIssueScopeIDs = []string{stored.ID}
 		if stored.SubareaID == "" && stored.AggregateChildIssues {
 			if err := appendChildIssueScopes(ctx, db, tenant, account, &stored, out); err != nil {
-				return nil, im.ErrScopeDenied
+				return nil, policyLookupError(err)
 			}
 		}
 		return out, nil
 	}
+}
+
+func policyLookupError(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return errors.Join(im.ErrScopeDenied, context.DeadlineExceeded)
+	}
+	return im.ErrScopeDenied
 }
 
 func membershipFailure(err error, recheck bool) error {

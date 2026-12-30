@@ -468,14 +468,14 @@ func CheckIMProjectSources(ctx context.Context) error {
 
 func (m *imGuardedSandbox) revalidate(ctx context.Context, sessionID string) error {
 	if err := types.CheckOriginalInputs(ctx); err != nil {
-		return err
+		return imProbeError(err)
 	}
 	if s := serviceTurnStateFromContext(ctx); s != nil && s.imProjectSourceCheck != nil {
 		if err := s.imProjectSourceCheck(ctx); err != nil {
-			return err
+			return imProbeError(err)
 		}
 	}
-	pin, err := validateIMSandboxPin(ctx, m.pinner, sessionID, false)
+	pin, err := revalidateIMSandboxPin(ctx, m.pinner, sessionID)
 	if err != nil {
 		return err
 	}
@@ -787,12 +787,14 @@ func (m *imGuardedSandbox) stopAfterRevocation(ctx context.Context, sid, id stri
 }
 
 // A command may outlive its admission. Poll the current native grant, pin,
-// Agent and Skill state; an error or a slow check cancels the command. The
+// Agent and Skill state. Denials cancel immediately on detection. Only
+// consecutive probe deadlines have a bounded retry allowance. The
 // Docker backend stops and inspects the exact container on cancellation.
 // This bounds detection latency but does not promise immediate revocation.
 const (
-	imRevalidationInterval = time.Second
-	imRevalidationTimeout  = 2 * time.Second
+	imRevalidationInterval    = 5 * time.Second
+	imRevalidationTimeout     = 5 * time.Second
+	imRevalidationMaxTimeouts = 2
 )
 
 func (m *imGuardedSandbox) withAuthorizationWatch(
@@ -806,9 +808,10 @@ func (m *imGuardedSandbox) withAuthorizationWatch(
 	finished := make(chan error, 1)
 	defer cancel()
 	go func() {
-		err := watchIMAuthorization(runCtx, imRevalidationInterval, imRevalidationTimeout, cancel, func(checkCtx context.Context) error {
-			return m.revalidate(checkCtx, sid)
-		})
+		err := watchIMAuthorizationWithRetries(runCtx, imRevalidationInterval, imRevalidationTimeout,
+			imRevalidationMaxTimeouts, cancel, func(checkCtx context.Context) error {
+				return m.revalidate(checkCtx, sid)
+			})
 		if err != nil {
 			err = m.stopAfterRevocation(ctx, sid, id, err)
 			err = fmt.Errorf("octo sandbox: authorization changed or could not be checked: %w", err)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"slices"
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/answerevidence"
@@ -91,9 +92,9 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 			ScopeID: current.ScopeID, ScopeName: current.ScopeName, GroupID: req.msg.Extra["octo_group_id"],
 			SubareaID: subarea, UserID: req.msg.UserID, UserName: current.SenderName,
 			MessageID: req.msg.MessageID, MessageText: text, IsDirect: req.msg.ChatType == ChatTypeDirect,
-			KnowledgeBaseIDs: current.KnowledgeBaseIDs, ManageKnowledgeBaseIDs: current.ManageKnowledgeBaseIDs,
-			CanManageScope: current.CanManageScope, ReadIssueScopeIDs: current.ReadIssueScopeIDs,
-			ReadIssueKnowledgeBaseIDs: current.ReadIssueKnowledgeBaseIDs,
+			KnowledgeBaseIDs: slices.Clone(current.KnowledgeBaseIDs), ManageKnowledgeBaseIDs: slices.Clone(current.ManageKnowledgeBaseIDs),
+			CanManageScope: current.CanManageScope, ReadIssueScopeIDs: slices.Clone(current.ReadIssueScopeIDs),
+			ReadIssueKnowledgeBaseIDs: slices.Clone(current.ReadIssueKnowledgeBaseIDs),
 		}
 		if req.msg.FileKey != "" {
 			p.Attachments = []OctoAttachment{{Name: req.msg.FileName, URL: req.msg.FileKey, Type: string(req.msg.MessageType)}}
@@ -103,7 +104,14 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 		}
 		return p
 	}
-	p := principal(scope)
+	// Live checks may withdraw a grant, but business tools must never see
+	// libraries or delivery capabilities acquired after this turn began.
+	admitted, scopeErr := scope.ValidateAndClone()
+	if scopeErr != nil {
+		// Keep the native confirmation text available without granting rights.
+		admitted = &ExecutionScope{}
+	}
+	p := principal(admitted)
 	intentText := p.MessageText
 	if _, ok := req.msg.Extra[OctoQuestionTextKey]; ok {
 		// Retrieval uses the clean question; exact maintenance confirmation
@@ -115,14 +123,23 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 	}
 	ctx = answerevidence.WithContract(ctx, intentText)
 	p.Validate = func(callCtx context.Context) (OctoPrincipal, error) {
+		if scopeErr != nil {
+			return OctoPrincipal{}, ErrScopeDenied
+		}
 		current, err := authorizeExecution(callCtx, req.adapter, req.channel, req.msg)
 		if err != nil {
 			return OctoPrincipal{}, err
 		}
-		return principal(current), nil
+		if !current.MonotonicallyCovers(admitted) {
+			return OctoPrincipal{}, ErrScopeDenied
+		}
+		return principal(admitted), nil
 	}
 	port := s.businessPort()
 	ctx = port.WithPrincipal(workspaceDraftContext{ctx, s}, p)
+	if scopeErr != nil {
+		return ctx
+	}
 	ctx = port.WithRetrievalTrace(ctx)
 	question := imQuestionText(req.msg)
 	prohibitSend := types.ExplicitlyProhibitsFileDelivery(question) ||
@@ -174,23 +191,20 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 			}
 			return report(callCtx, file)
 		})
-		if scope.AllowGeneratedFiles || scope.AllowFileDelivery || scope.AllowOriginalDelivery {
-			expected := scopeFingerprint(scope)
+		if admitted.AllowGeneratedFiles || admitted.AllowFileDelivery || admitted.AllowOriginalDelivery {
 			validate := func(callCtx context.Context) error {
 				if event.CheckCompletionEvidence(callCtx) != nil {
 					return ErrScopeDenied
 				}
-				current, err := authorizeExecution(callCtx, req.adapter, req.channel, req.msg)
-				if err != nil || current == nil || (!current.AllowGeneratedFiles && !current.AllowFileDelivery && !current.AllowOriginalDelivery) ||
-					scopeFingerprint(current) != expected {
+				if _, err := p.Validate(callCtx); err != nil {
 					return ErrScopeDenied
 				}
 				return nil
 			}
 			ctx = port.WithFileDeliverySink(ctx, s.stageTextDelivery(sink), validate)
-			if (scope.AllowFileDelivery || scope.AllowOriginalDelivery) && req.teamFollowup == nil && hasOutputBinding(req) && s.messageService != nil {
+			if (admitted.AllowFileDelivery || admitted.AllowOriginalDelivery) && req.teamFollowup == nil && hasOutputBinding(req) && s.messageService != nil {
 				canList := s.canListSessionArtifacts(ctx, req)
-				hasOriginals := scope.AllowOriginalDelivery && scope.OpenOriginals != "" && types.OriginalCatalog(ctx) != nil
+				hasOriginals := admitted.AllowOriginalDelivery && admitted.OpenOriginals != "" && types.OriginalCatalog(ctx) != nil
 				if canList || hasOriginals {
 					turn := &sessionOriginals{service: s, req: req, sender: sender, blockSend: prohibitSend, canList: canList}
 					ctx = port.WithSessionArtifactsTurn(ctx, turn.lookup, canList)

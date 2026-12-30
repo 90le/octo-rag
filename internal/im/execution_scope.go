@@ -96,6 +96,60 @@ func (s *ExecutionScope) HasSandboxCapability() bool {
 	return s != nil && (s.AllowSandboxShell || s.AllowSandboxSkills || s.AllowProject)
 }
 
+// MonotonicallyCovers reports whether this freshly authorized scope still
+// grants every right admitted for the same caller and conversation. Callers
+// must keep using the admitted scope, never adopt newly granted rights.
+// Revisions may advance independently of grants. Original delivery still
+// checks the admitted policy revision and each resource at the point of use.
+func (s *ExecutionScope) MonotonicallyCovers(admitted *ExecutionScope) bool {
+	if admitted == nil || !s.HasKnowledgeAccess() || strings.TrimSpace(s.Revision) == "" ||
+		s.AccountID != admitted.AccountID || s.ScopeID != admitted.ScopeID {
+		return false
+	}
+	if (admitted.OpenOriginals != "" || len(admitted.OriginalKnowledgeBaseIDs) > 0) && strings.TrimSpace(s.OpenOriginals) == "" {
+		return false
+	}
+	return (!admitted.CanManageScope || s.CanManageScope) &&
+		(!admitted.AllowKnowledgeCreation || s.AllowKnowledgeCreation) &&
+		(!admitted.AllowPublicWeb || s.AllowPublicWeb) &&
+		(!admitted.AllowGeneratedFiles || s.AllowGeneratedFiles) &&
+		(!admitted.AllowFileDelivery || s.AllowFileDelivery) &&
+		(!admitted.AllowOriginalDelivery || s.AllowOriginalDelivery) &&
+		(!admitted.AllowSandboxShell || s.AllowSandboxShell) &&
+		(!admitted.AllowSandboxSkills || s.AllowSandboxSkills) &&
+		(!admitted.AllowProject || s.AllowProject) &&
+		idSliceSubset(admitted.KnowledgeBaseIDs, s.KnowledgeBaseIDs) &&
+		idSliceSubset(admitted.OriginalKnowledgeBaseIDs, s.OriginalKnowledgeBaseIDs) &&
+		idSliceSubset(admitted.ManageKnowledgeBaseIDs, s.ManageKnowledgeBaseIDs) &&
+		idSliceSubset(admitted.ReadIssueKnowledgeBaseIDs, s.ReadIssueKnowledgeBaseIDs) &&
+		idSliceSubset(admitted.ReadIssueScopeIDs, s.ReadIssueScopeIDs)
+}
+
+func idSliceSubset(admitted, current []string) bool {
+	if len(admitted) == 0 || slices.Equal(admitted, current) {
+		return true
+	}
+	available := make(map[string]struct{}, len(current))
+	for _, id := range current {
+		available[id] = struct{}{}
+	}
+	for _, id := range admitted {
+		if _, ok := available[id]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// coversAdmission keeps the exact digest check for legacy bindings that
+// lack an immutable admission snapshot.
+func (s *ExecutionScope) coversAdmission(admitted *ExecutionScope, digest string) bool {
+	if admitted == nil {
+		return s != nil && scopeFingerprint(s) == digest
+	}
+	return s.MonotonicallyCovers(admitted)
+}
+
 // ValidateAndClone verifies admission and preserves nil slices for canonical fingerprints.
 func (s *ExecutionScope) ValidateAndClone() (*ExecutionScope, error) {
 	if !s.HasKnowledgeAccess() || strings.TrimSpace(s.Revision) == "" {
@@ -223,6 +277,17 @@ func scopeAgent(agent *types.CustomAgent, scope *ExecutionScope) (*types.CustomA
 	out.Config.DataAnalysisEnabled = false
 	off := false
 	out.Config.MemoryEnabled = &off
+	out.Config.AllowedTools = scopedReadTools(&agent.Config, scope)
+	if len(out.Config.AllowedTools) == 0 {
+		// Empty often means default tools upstream; keep an explicit non-match.
+		out.Config.AllowedTools = []string{"__no_scoped_tools__"}
+	}
+	return &out, nil
+}
+
+// scopedReadTools is shared by admission and revalidation. The empty-list
+// sentinel used for dispatch is not a capability.
+func scopedReadTools(cfg *types.CustomAgentConfig, scope *ExecutionScope) []string {
 	// source_browse and github_release_lookup are supplied by native, read-only
 	// source capabilities. Each keeps its own full-KB grant validation; do not
 	// add a channel-specific file relay or repository identifier input.
@@ -231,25 +296,21 @@ func scopeAgent(agent *types.CustomAgent, scope *ExecutionScope) (*types.CustomA
 		tools.ToolSourceBrowse, tools.ToolGitHubReleaseLookup, tools.ToolWikiSearch,
 		tools.ToolWikiReadPage, tools.ToolThinking, tools.ToolTodoWrite, "octo_knowledge_operations",
 	}
-	enabledTools := tools.NormalizeAllowedTools(agent.Config.AllowedTools)
-	if out.Config.WebSearchEnabled {
+	enabledTools := tools.NormalizeAllowedTools(cfg.AllowedTools)
+	if scope != nil && scope.AllowPublicWeb && cfg.WebSearchEnabled {
 		readTools = append(readTools, "web_search", "web_fetch")
 	}
-	out.Config.AllowedTools = nil
+	var allowed []string
 	// Preserve the channel's legacy defaults (including Wiki, knowledge
 	// operations and separately gated web access), but never infer repository
 	// access from a missing list. An explicit empty list inherits nothing.
 	for _, name := range readTools {
-		inherited := agent.Config.AllowedTools == nil && name != tools.ToolSourceBrowse && name != tools.ToolGitHubReleaseLookup
+		inherited := cfg.AllowedTools == nil && name != tools.ToolSourceBrowse && name != tools.ToolGitHubReleaseLookup
 		if inherited || slices.Contains(enabledTools, name) {
-			out.Config.AllowedTools = append(out.Config.AllowedTools, name)
+			allowed = append(allowed, name)
 		}
 	}
-	if len(out.Config.AllowedTools) == 0 {
-		// Empty often means default tools upstream; keep an explicit non-match.
-		out.Config.AllowedTools = []string{"__no_scoped_tools__"}
-	}
-	return &out, nil
+	return allowed
 }
 
 // ExecutionScopeFingerprint binds deferred output to the exact authorized input

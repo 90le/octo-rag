@@ -198,6 +198,7 @@ type imArtifactTurn struct {
 	snapshot                  *appservice.IMArtifactSnapshot
 	req                       *qaRequest
 	fingerprint               string
+	admittedScope             *ExecutionScope
 	explicitRequest           bool
 	initialInstruction        string
 	saveOnly                  bool
@@ -407,15 +408,19 @@ func (s *Service) beginIMArtifactTurn(ctx context.Context, req *qaRequest) conte
 	} else if collectOutputs {
 		instruction = "若本轮经多轮上下文确认需生成文件交付，请将成品统一放入 /workspace/output/ 并在结束前核对非空，切勿虚报投递结果。"
 	}
+	admittedScope, scopeErr := req.scope.ValidateAndClone()
 	t := &imArtifactTurn{
 		collector:          s.artifactCollector,
 		req:                req,
+		admittedScope:      admittedScope,
 		fingerprint:        scopeFingerprint(req.scope),
 		explicitRequest:    explicitRequest,
 		initialInstruction: instruction,
 		saveOnly:           saveOnly,
 	}
-	if hasSandbox {
+	if scopeErr != nil {
+		t.startErr = scopeErr
+	} else if hasSandbox {
 		if t.collector == nil {
 			t.startErr = errors.New("artifact collection unavailable")
 		} else if err := t.authorize(ctx); err != nil {
@@ -481,7 +486,7 @@ func (t *imArtifactTurn) authorize(ctx context.Context) error {
 	}
 	current, err := authorizeExecution(ctx, t.req.adapter, t.req.channel, t.req.msg)
 	if err != nil || current == nil || !current.AllowFileDelivery ||
-		scopeFingerprint(current) != t.fingerprint {
+		!current.coversAdmission(t.admittedScope, t.fingerprint) {
 		return ErrScopeDenied
 	}
 	return nil

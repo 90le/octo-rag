@@ -147,7 +147,7 @@ func checkNativeWorkspaceAdmission(t *testing.T, kind ChatType) {
 	require.NoError(t, err)
 	mapping := &ChannelSession{ID: uuid.NewString(), SessionID: session.ID}
 	require.NoError(t, db.Exec(`INSERT INTO im_channel_sessions(id,im_channel_id,tenant_id,agent_id,platform,user_id,chat_id,thread_id,session_id,status,metadata) VALUES(?,?,7,?,'octo',?,?,?,?,'active',?)`, mapping.ID, ch.ID, id, msg.UserID, msg.ChatID, threadID, session.ID, metadata).Error)
-	svc := &Service{db: db, agentService: &stubIMAgentService{agent: agent}}
+	svc := &Service{db: db, agentService: &stubIMAgentService{agent: agent}, tenantService: &fileIngestionTenantService{}}
 	ctx := types.WithSessionID(types.WithIMKnowledgeScope(withIMIdentity(t.Context(), ch, msg), scope.KnowledgeBaseIDs), session.ID)
 	ctx = svc.withIMSandboxGrant(ctx, &scopeTestAdapter{scope: scope}, ch, msg, mapping, session, agent, scope)
 	admission := func(context.Context, *gorm.DB, service.WorkspaceScope, string, *service.WorkspaceManifest) (service.WorkspacePolicyInput, error) {
@@ -161,6 +161,10 @@ func checkNativeWorkspaceAdmission(t *testing.T, kind ChatType) {
 	require.Len(t, project.Generation, 64)
 	require.Equal(t, msg.UserID, project.Subject)
 	scope.Revision += "changed"
+	_, reopened, err := service.OpenIMWorkspaceProject(ctx, db, fs, nil, admission)
+	require.NoError(t, err)
+	require.Equal(t, project.ProjectID, reopened.ProjectID)
+	scope.AllowSandboxShell = false
 	_, _, err = service.OpenIMWorkspaceProject(ctx, db, fs, nil, admission)
 	require.ErrorIs(t, err, service.ErrWorkspaceUnavailable)
 }

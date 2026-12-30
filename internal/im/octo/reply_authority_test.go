@@ -77,3 +77,51 @@ func TestReplyAuthorityRejectsRevokedProjectCapability(t *testing.T) {
 		t.Fatal("project-derived result delivered after project revocation")
 	}
 }
+
+func TestReplyAuthorityAllowsOpenKnowledgeRevisionWidening(t *testing.T) {
+	old := &im.ExecutionScope{
+		AccountID: "a", ScopeID: "s", Revision: "ch1ag1ts1:open:rev1",
+		OpenOriginals: "rev1", KnowledgeBaseIDs: []string{"kb-a"}, OriginalKnowledgeBaseIDs: []string{"kb-a"},
+	}
+	widened := *old
+	widened.Revision = "ch1ag1ts1:open:rev2"
+	widened.OpenOriginals = "rev2"
+	widened.KnowledgeBaseIDs = []string{"kb-a", "kb-b"}
+	widened.OriginalKnowledgeBaseIDs = []string{"kb-a", "kb-b"}
+	if !permitsReply(encodeAuthority(old), &widened) {
+		t.Fatal("widening open knowledge policy must not block reply delivery")
+	}
+	rotated := widened
+	rotated.Revision = "ch1ag2ts1:open:rev2"
+	if permitsReply(encodeAuthority(old), &rotated) {
+		t.Fatal("base channel/agent revision change must still reject reply")
+	}
+	revokedOpen := widened
+	revokedOpen.OpenOriginals = ""
+	if permitsReply(encodeAuthority(old), &revokedOpen) {
+		t.Fatal("revoked open originals must still reject reply")
+	}
+	strippedOpen := widened
+	strippedOpen.Revision = "ch1ag1ts1"
+	if permitsReply(encodeAuthority(old), &strippedOpen) {
+		t.Fatal("removing :open: revision suffix must reject reply")
+	}
+	blankSuffix := widened
+	blankSuffix.Revision = "ch1ag1ts1:open:"
+	if permitsReply(encodeAuthority(old), &blankSuffix) {
+		t.Fatal("blank :open: revision suffix must reject reply")
+	}
+	nonOpen := &im.ExecutionScope{AccountID: "a", ScopeID: "s", Revision: "ch1ag1ts1", KnowledgeBaseIDs: []string{"kb-a"}}
+	if !permitsReply(encodeAuthority(nonOpen), &widened) {
+		t.Fatal("enabling open knowledge on same base revision must allow reply")
+	}
+	emptyOld := &im.ExecutionScope{AccountID: "a", ScopeID: "s", KnowledgeBaseIDs: []string{"kb-a"}}
+	emptyCur := &im.ExecutionScope{AccountID: "a", ScopeID: "s", KnowledgeBaseIDs: []string{"kb-a", "kb-b"}}
+	if !permitsReply(encodeAuthority(emptyOld), emptyCur) {
+		t.Fatal("matching empty revisions must stay compatible with synthetic scopes")
+	}
+	blankBase := &im.ExecutionScope{AccountID: "a", ScopeID: "s", Revision: ":open:rev1", KnowledgeBaseIDs: []string{"kb-a"}}
+	if permitsReply(encodeAuthority(blankBase), emptyCur) {
+		t.Fatal("blank base revision before :open: must not match empty revision")
+	}
+}

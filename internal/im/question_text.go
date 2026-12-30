@@ -57,10 +57,10 @@ func bindIMTurnWeb(ctx context.Context, adapter Adapter, channel *IMChannel, msg
 	if !scope.AllowPublicWeb || strings.TrimSpace(strings.ReplaceAll(body, "[图片]", "")) == "" {
 		return tools.WithScopedWebEgress(ctx, "")
 	}
-	admitted := scopeFingerprint(scope)
+	admitted, scopeErr := scope.ValidateAndClone()
 	ctx = types.WithIMPublicWebAuthorizer(ctx, func(checkCtx context.Context) error {
 		current, err := authorizeExecution(checkCtx, adapter, channel, msg)
-		if err != nil || current == nil || !current.AllowPublicWeb || scopeFingerprint(current) != admitted {
+		if scopeErr != nil || err != nil || !current.MonotonicallyCovers(admitted) || !current.AllowPublicWeb {
 			return ErrScopeDenied
 		}
 		return nil
