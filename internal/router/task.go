@@ -346,11 +346,7 @@ func NewWikiAsynqServer(svc interfaces.SystemSettingService) *asynq.Server {
 	return newAsynqServer(concurrency, types.QueueWeightsForPool(types.WorkerPoolWiki))
 }
 
-// RunAsynqServer registers all background task handlers on a shared ServeMux,
-// starts every configured Asynq worker pool non-blockingly, binds them to the
-// controller, and registers a parallel shutdown hook with ResourceCleaner.
-func RunAsynqServer(params AsynqTaskParams) (*asynq.ServeMux, error) {
-	// Create a new mux and register all handlers
+func newAsynqServeMux(params AsynqTaskParams) *asynq.ServeMux {
 	mux := asynq.NewServeMux()
 
 	// Install the dead-letter middleware FIRST so it sees the raw error
@@ -384,66 +380,15 @@ func RunAsynqServer(params AsynqTaskParams) (*asynq.ServeMux, error) {
 	// chat / rerank / ASR) nest correctly in the Langfuse UI.
 	mux.Use(langfuse.AsynqMiddleware())
 
-	// Register extract handlers - router will dispatch to appropriate handler
-	mux.HandleFunc(types.TypeChunkExtract, params.ChunkExtractor.Handle)
-	mux.HandleFunc(types.TypeDataTableSummary, params.DataTableSummary.Handle)
+	registerTaskHandlers(params.taskHandlerDeps(), mux.HandleFunc)
+	return mux
+}
 
-	// Register document processing handler
-	mux.HandleFunc(types.TypeDocumentProcess, params.KnowledgeService.ProcessDocument)
-	mux.HandleFunc(types.TypeTemporaryDocumentProcess, params.TemporaryDocument.Process)
-
-	// Register manual knowledge processing handler (cleanup + re-indexing)
-	mux.HandleFunc(types.TypeManualProcess, params.KnowledgeService.ProcessManualUpdate)
-
-	// Register FAQ import handler (includes dry run mode)
-	mux.HandleFunc(types.TypeFAQImport, params.KnowledgeService.ProcessFAQImport)
-
-	// Register question generation handler
-	mux.HandleFunc(types.TypeQuestionGeneration, params.KnowledgeService.ProcessQuestionGeneration)
-
-	// Register summary generation handler
-	mux.HandleFunc(types.TypeSummaryGeneration, params.KnowledgeService.ProcessSummaryGeneration)
-
-	// Register KB clone handler
-	mux.HandleFunc(types.TypeKBClone, params.KnowledgeService.ProcessKBClone)
-
-	// Register knowledge move handler
-	mux.HandleFunc(types.TypeKnowledgeMove, params.KnowledgeService.ProcessKnowledgeMove)
-
-	// Register knowledge list delete handler
-	mux.HandleFunc(types.TypeKnowledgeListDelete, params.KnowledgeService.ProcessKnowledgeListDelete)
-
-	// Register knowledge list reparse handler
-	mux.HandleFunc(types.TypeKnowledgeListReparse, params.KnowledgeService.ProcessKnowledgeListReparse)
-	mux.HandleFunc(types.TypeKnowledgeListReembed, params.KnowledgeService.ProcessKnowledgeListReembed)
-
-	// Register index delete handler
-	mux.HandleFunc(types.TypeIndexDelete, params.TagService.ProcessIndexDelete)
-
-	// Register KB delete handler
-	mux.HandleFunc(types.TypeKBDelete, params.KnowledgeBaseService.ProcessKBDelete)
-	registerProductTasks(params.ProductTasks, mux.HandleFunc)
-
-	// Register image multimodal handler
-	mux.HandleFunc(types.TypeImageMultimodal, params.ImageMultimodal.Handle)
-
-	// Register knowledge post process handler
-	mux.HandleFunc(types.TypeKnowledgePostProcess, params.KnowledgePostProcess.Handle)
-	mux.HandleFunc(types.TypeKnowledgeAutoTag, params.KnowledgeAutoTag.Handle)
-	mux.HandleFunc(types.TypeKnowledgeBaseProfile, params.KnowledgeBaseProfile.Handle)
-
-	// Register data source sync handler
-	mux.HandleFunc(types.TypeDataSourceSync, params.DataSourceService.ProcessSync)
-	mux.HandleFunc(types.TypeDataSourceRestartRecovery, params.DataSourceService.ProcessRestartInterruptedRecovery)
-
-	// Register wiki ingest handler + the debounced KB-global finalize handler.
-	// Both route to the same dispatch (WikiIngest.Handle switches on task type)
-	// and both land on QueueWiki, so the dedicated wiki pool serves them.
-	mux.HandleFunc(types.TypeWikiIngest, params.WikiIngest.Handle)
-	mux.HandleFunc(types.TypeWikiFinalize, params.WikiIngest.Handle)
-
-	// Register long-term memory distillation handler
-	mux.HandleFunc(types.TypeMemoryExtract, params.MemoryService.Handle)
+// RunAsynqServer registers all background task handlers on a shared ServeMux,
+// starts every configured Asynq worker pool non-blockingly, binds them to the
+// controller, and registers a parallel shutdown hook with ResourceCleaner.
+func RunAsynqServer(params AsynqTaskParams) (*asynq.ServeMux, error) {
+	mux := newAsynqServeMux(params)
 
 	// Start every pool non-blockingly via Start (not Run, which installs a
 	// competing OS signal handler and races cmd/server/main.go on SIGTERM).
