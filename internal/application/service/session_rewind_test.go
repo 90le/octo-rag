@@ -1556,3 +1556,43 @@ func TestSessionRewindUnavailableHistory(t *testing.T) {
 		})
 	}
 }
+
+func TestSessionRewindPrunedAuxiliaryGit(t *testing.T) {
+	ctx, s, _, w := webToolsFixture(t)
+	var source types.Session
+	require.NoError(t, s.db.First(&source, "id=?", webSID).Error)
+	var history []*types.Message
+	checkpoint := NewWorkspaceCheckpointer(nil).WithWorkspace(s.db, s.fileService, nil, nil)
+	const path = "/workspace/a.md"
+	for i := 1; i <= 3; i++ {
+		require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, path, []byte(fmt.Sprintf("v%d", i))))
+		pair := rewindCompletedTurn(fmt.Sprintf("u%d", i), fmt.Sprintf("a%d", i), "", "", time.Duration(i)*time.Minute)
+		pair[0].SessionID, pair[1].SessionID = webSID, webSID
+		cp := checkpoint.Checkpoint(ctx, webSID, "", pair[1].ID)
+		if i == 1 {
+			cp.SandboxID, cp.CommitSHA = "sbx-1", rewindSHA1
+		}
+		pair[1].SandboxCheckpoint = cp
+		history = append(history, pair...)
+	}
+	port := newFakeRewindPort()
+	port.execBlock = func() {
+		port.runner.result.ExitCode = 0
+		if len(port.runner.calls) == 1 {
+			port.runner.result.ExitCode = exitCommitMissing
+		}
+	}
+	msgs := newFakeMessageStore(history)
+	svc := NewSessionRewindService(newFakeSessionStore(&source), msgs, port, nil, nil).WithWorkspace(s.db, s.fileService, nil, nil)
+	for _, i := range []int{2, 1} {
+		_, err := svc.Rewind(ctx, 7, "operator", webSID, fmt.Sprintf("a%d", i))
+		require.NoError(t, err)
+		got, err := w.ReadSessionFile(ctx, webSID, path)
+		require.NoError(t, err)
+		require.Equal(t, fmt.Sprintf("v%d", i), string(got))
+	}
+	require.Len(t, msgs.messages, 2)
+	require.Len(t, port.runner.calls, 3)
+	require.Contains(t, port.runner.calls[1], rewindSHA1)
+	require.Contains(t, port.runner.calls[2], `git_ws reset --hard "$empty"`)
+}

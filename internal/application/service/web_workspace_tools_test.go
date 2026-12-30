@@ -18,6 +18,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/background"
+	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -701,7 +702,8 @@ func TestWebWorkspaceNonLocalSkipsProbe(t *testing.T) {
 	m.probeErr = context.DeadlineExceeded
 	svc := &sessionService{agentService: s, sandboxResolver: m, sandboxPinner: s.sandboxPinner}
 	req := &types.QARequest{Session: &types.Session{ID: webSID, TenantID: 7, UserID: "operator", OwnerAuthSource: types.AuthSourceWeb}, CustomAgent: &types.CustomAgent{ID: "agent", TenantID: 7}}
-	require.NoError(t, svc.recycleForeignWebScope(ctx, req, webSID, "cfg"))
+	_, probeErr := svc.recycleForeignWebScope(ctx, req, webSID, "cfg")
+	require.NoError(t, probeErr)
 	require.Zero(t, m.probes)
 }
 
@@ -1090,7 +1092,8 @@ func TestWebWorkspaceEligibilityBeforeResolve(t *testing.T) {
 			resolver := &unavailableWorkspaceResolver{}
 			svc := &sessionService{agentService: s, sandboxResolver: resolver, sandboxPinner: s.sandboxPinner, busyGate: NewSessionBusyGate()}
 			req := &types.QARequest{Session: &types.Session{ID: webSID, TenantID: 7, UserID: "operator", OwnerAuthSource: types.AuthSourceWeb}, CustomAgent: &types.CustomAgent{ID: "agent", TenantID: 7, Config: types.CustomAgentConfig{AgentMode: "smart-reasoning", SandboxConfigID: "cfg"}}}
-			require.NoError(t, svc.recycleForeignWebScope(ctx, req, webSID, "cfg"))
+			_, probeErr := svc.recycleForeignWebScope(ctx, req, webSID, "cfg")
+			require.NoError(t, probeErr)
 			require.Zero(t, resolver.calls)
 			_, release, err := svc.HoldWebAgentTurn(ctx, req)
 			require.NoError(t, err)
@@ -1441,4 +1444,105 @@ func TestWebWorkspaceDirectPrincipal(t *testing.T) {
 	automated := types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalWebUser, ID: "operator", ActingVia: types.AutomationActingVia("job")})
 	require.Nil(t, deps.tools(automated, webSID, m))
 	require.Nil(t, deps.tools(types.WithTenantAPIKeyScope(ctx, types.TenantAPIKeyScope{}), webSID, m))
+}
+
+type stoppedAgentManager struct {
+	*webTestManager
+	holds, others, wakes int
+}
+
+func (m *stoppedAgentManager) BoundSandboxID(context.Context, string) (string, bool) {
+	if m.running || m.probeErr != nil {
+		return fmt.Sprintf("box-%d", m.stops), true
+	}
+	return "", false
+}
+
+func (m *stoppedAgentManager) BeginSessionTurn(ctx context.Context, _ string) (context.Context, func(), error) {
+	m.holds++
+	return ctx, func() { m.holds-- }, nil
+}
+
+func (m *stoppedAgentManager) HasActiveTurn(context.Context, string) (bool, error) {
+	return m.holds+m.others > 0, nil
+}
+
+func (m *stoppedAgentManager) TryLockRewind(context.Context, string) (func(), error) {
+	if m.holds+m.others > 0 {
+		return nil, sandbox.ErrSessionTurnActive
+	}
+	return func() {}, nil
+}
+
+func (m *stoppedAgentManager) DestroySession(ctx context.Context, sid string) error {
+	m.probeErr = nil
+	return m.webTestManager.DestroySession(ctx, sid)
+}
+func (m *stoppedAgentManager) SessionShellExecutor() sandbox.SessionShellExecutor { return m }
+func (m *stoppedAgentManager) ExecShellCommand(ctx context.Context, sid, cmd, dir string, timeout time.Duration, env map[string]string) (*sandbox.ExecuteResult, error) {
+	if m.probeErr != nil {
+		m.wakes++
+		m.probeErr = nil
+	}
+	return m.webTestManager.ExecShellCommand(ctx, sid, cmd, dir, timeout, env)
+}
+
+func TestWebWorkspaceStoppedAgentSwitch(t *testing.T) {
+	for _, mode := range []string{"previous", "updated", "unknown", "peer"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, agents, m, first := webToolsFixture(t)
+			manager := &stoppedAgentManager{webTestManager: m}
+			resolver := terminalPrepResolver{manager}
+			agents.sandboxResolver = resolver
+			svc := &sessionService{agentService: agents, sandboxResolver: resolver, sandboxPinner: agents.sandboxPinner, busyGate: NewSessionBusyGate()}
+			next := &types.CustomAgent{ID: "other", TenantID: 7, Name: "other", Config: types.CustomAgentConfig{SandboxConfigID: "cfg", AgentMode: "smart-reasoning"}}
+			require.NoError(t, agents.db.Create(next).Error)
+			session := &types.Session{ID: webSID, TenantID: 7, UserID: "operator", OwnerAuthSource: types.AuthSourceWeb}
+			if mode != "unknown" {
+				session.LastRequestState = &types.SessionLastRequestState{AgentID: next.ID, AgentEnabled: true}
+			}
+			if mode == "previous" {
+				session.LastRequestState.AgentID = first.ws.scope.AgentID
+			}
+			m.probeErr = sandbox.ErrSandboxStopped
+			if mode == "unknown" {
+				m.probeErr = sandbox.ErrSandboxPaused
+			}
+			const secret = "/workspace/first-only"
+			m.files["/workspace/"+webScopeFile] = workspaceScopeDigest(first.ws.scope)
+			m.files[secret] = "private"
+			turn, end, err := svc.HoldWebAgentTurn(ctx, &types.QARequest{Session: session, CustomAgent: next})
+			require.NoError(t, err)
+			defer end()
+			require.Equal(t, 1, manager.holds)
+			require.Zero(t, manager.wakes+m.starts)
+			if mode == "previous" {
+				require.Equal(t, 1, m.stops)
+			} else {
+				require.Zero(t, m.stops)
+			}
+			if mode == "peer" {
+				manager.others = 1
+			}
+			call := logger.CloneContext(turn)
+			tools := agents.webWorkspaceDeps().tools(call, webSID, manager)
+			require.NotNil(t, tools.ws)
+			require.NoError(t, tools.WriteSessionWorkspaceFile(call, webSID, "/workspace/notes.md", []byte("second")))
+			_, err = tools.ExecShellCommand(call, webSID, "inspect", "", time.Minute, nil)
+			require.Equal(t, 1, manager.holds)
+			if mode == "peer" {
+				require.ErrorIs(t, err, sandbox.ErrSessionTurnActive)
+				require.Zero(t, m.stops)
+				require.Equal(t, "private", m.files[secret])
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, 1, m.stops)
+				require.NotContains(t, m.files, secret)
+				require.Equal(t, "second", m.files["/workspace/notes.md"])
+			}
+			end()
+			require.Nil(t, ownWebTurn(call, webSID))
+			require.Zero(t, manager.holds)
+		})
+	}
 }

@@ -462,6 +462,7 @@ type webLiveSession struct {
 	unresolved    map[string]string
 	recoveryID    string
 	recoveryLease *terminalPresence
+	recoveryTools *webWorkspaceTools
 	unsaved       bool
 	retry         bool
 	owned         bool
@@ -511,10 +512,10 @@ func (l *webLiveSession) pruneLocked(sid string) {
 }
 
 func (w *webWorkspaceTools) join(ctx context.Context, l *webLiveSession, hydrate bool) error {
-	return w.joinWithTerminalBase(ctx, l, hydrate, "")
+	return w.joinWithTerminalBase(ctx, l, hydrate, "", true)
 }
 
-func (w *webWorkspaceTools) joinWithTerminalBase(ctx context.Context, l *webLiveSession, hydrate bool, peerTitle string) error {
+func (w *webWorkspaceTools) joinWithTerminalBase(ctx context.Context, l *webLiveSession, hydrate bool, peerTitle string, stable bool) error {
 	if l.tainted && !w.clearLostUnsaved(ctx, l) {
 		return ErrWorkspaceConflict
 	}
@@ -574,9 +575,14 @@ func (w *webWorkspaceTools) joinWithTerminalBase(ctx context.Context, l *webLive
 				}
 			}
 		} else if !hydrate {
-			l.lookup = make(map[string]string)
-			if err := w.scan(ctx, l, head, make(map[string]string), func(rel string, data []byte) error { l.lookup[rel] = workspaceDigest(data); return nil }); err != nil {
+			lookup, clean, err := w.compareTree(ctx, l, head)
+			if err != nil {
 				return err
+			}
+			// Only an exact snapshot taken outside a live shell can be
+			// advertised as the authoritative baseline to other replicas.
+			if !stable || !clean {
+				l.lookup = lookup
 			}
 		}
 		l.base = head
@@ -584,6 +590,32 @@ func (w *webWorkspaceTools) joinWithTerminalBase(ctx context.Context, l *webLive
 	}
 	l.active++
 	return nil
+}
+
+// compareTree includes paths missing from either side. Legacy project
+// aliases are physical copies, not proof of a clean canonical tree.
+func (w *webWorkspaceTools) compareTree(ctx context.Context, l *webLiveSession, head *WorkspaceManifest) (map[string]string, bool, error) {
+	lookup, aliases := make(map[string]string), make(map[string]string)
+	err := w.scan(ctx, l, head, aliases, func(rel string, data []byte) error {
+		lookup[rel] = workspaceDigest(data)
+		return nil
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	var files []WorkspaceFile
+	if head != nil {
+		files = head.Files
+	}
+	if len(aliases) != 0 || len(lookup) != len(files) {
+		return lookup, false, nil
+	}
+	for _, f := range files {
+		if lookup[f.Path] != f.SHA256 {
+			return lookup, false, nil
+		}
+	}
+	return lookup, true, nil
 }
 
 // Keep the bytes the PTY actually saw separate from the new manifest
@@ -1284,7 +1316,7 @@ func (l *webLiveSession) forgetRecovery() {
 	if p := l.recoveryLease; p != nil {
 		p.stopRenewal()
 	}
-	l.recoveryID, l.recoveryLease = "", nil
+	l.recoveryID, l.recoveryLease, l.recoveryTools = "", nil, nil
 	l.unsaved, l.tainted = false, false
 	l.base, l.lookup, l.unresolved, l.staleAliases = nil, nil, nil, nil
 }
@@ -1303,12 +1335,56 @@ func (l *webLiveSession) reconcileRemoteRecovery(ctx context.Context, activity i
 			return nil
 		}
 	}
-	l.forgetRecovery()
-	return nil
+	// Registry expiry is indistinguishable from a peer's successful save.
+	// Verify against the original scope, even when the next caller switched agents.
+	w := l.recoveryTools
+	if w == nil || w.sessionRef() != ref {
+		return ErrWorkspaceConflict
+	}
+	if w.clearLostUnsaved(ctx, l) || (!l.tainted && w.unchangedAgainstHead(ctx, l)) {
+		l.forgetRecovery()
+		return nil
+	}
+	return w.protectRecovery(ctx, l)
+}
+
+func (w *webWorkspaceTools) unchangedAgainstHead(ctx context.Context, l *webLiveSession) bool {
+	if _, ok := w.mgr.(interface {
+		RequireRunningSessionSandbox(context.Context, string) error
+	}); !ok {
+		return false
+	}
+	if w.requireRunning(ctx) != nil || w.verifyScope(ctx) != nil {
+		return false
+	}
+	if l.binding != "" {
+		id, found, err := boundSandboxIDChecked(ctx, w.mgr, w.sid)
+		if err != nil || !found || id != l.binding {
+			return false
+		}
+	}
+	ctx = WithSessionWorkspaceShares(types.WithSessionID(webOwnerContext(ctx), w.sid), w.shares)
+	turn := w.turn
+	if turn.AgentID == "" {
+		pin, err := NewSessionSandboxPinner(w.ws.store.db).Read(ctx, w.sid)
+		if err != nil || pin.IsZero() {
+			return false
+		}
+		pin.TenantID = pin.TenantOr(w.ws.scope.TenantID)
+		turn = webTurnIdentity{SessionID: w.sid, AgentID: w.ws.scope.AgentID, Pin: pin}
+	}
+	ctx = withWebWorkspaceTurn(ctx, turn)
+	head, err := w.ws.manifest(ctx, w.ws.scope, "")
+	if err != nil {
+		return false
+	}
+	_, clean, err := w.compareTree(ctx, l, head)
+	return err == nil && clean
 }
 
 func (w *webWorkspaceTools) adoptRecovery(l *webLiveSession, id string) {
 	l.recoveryID = id
+	l.recoveryTools = w
 	l.unsaved = true
 	l.scope = w.ws.scope
 	l.base = nil
@@ -1339,6 +1415,7 @@ func (l *webLiveSession) clearRecovery(ctx context.Context, registry interfaces.
 		}
 	}
 	l.recoveryID = ""
+	l.recoveryTools = nil
 	return nil
 }
 
@@ -1365,7 +1442,7 @@ func (w *webWorkspaceTools) protectRecovery(ctx context.Context, l *webLiveSessi
 	if old := l.recoveryLease; old != nil {
 		old.stopRenewal()
 	}
-	l.recoveryID, l.recoveryLease = id, p
+	l.recoveryID, l.recoveryLease, l.recoveryTools = id, p, w
 	p.renewEvery = w.recoveryRenewEvery
 	p.checkRecovery = func(call context.Context) {
 		// Never wait behind a long hydration or sync while holding a lease.
@@ -1464,7 +1541,14 @@ func (w *webWorkspaceTools) recycleBeforeLease(ctx context.Context, l *webLiveSe
 	if _, err := w.ws.manifest(ctx, w.ws.scope, ""); err != nil {
 		return false, err
 	}
-	if err := w.destroyIdle(ctx, l.binding, marker); err != nil {
+	destroy := func() error { return w.destroyIdle(ctx, l.binding, marker) }
+	err = destroy()
+	if errors.Is(err, sandbox.ErrSessionTurnActive) {
+		if holder := ownWebTurn(ctx, w.sid); holder != nil {
+			err = holder.pauseDuring(ctx, destroy)
+		}
+	}
+	if err != nil {
 		return false, errors.Join(ErrWorkspaceConflict, err)
 	}
 	l.binding = ""
@@ -1473,9 +1557,17 @@ func (w *webWorkspaceTools) recycleBeforeLease(ctx context.Context, l *webLiveSe
 }
 
 func (w *webWorkspaceTools) begin(ctx context.Context) error {
+	_, err := w.beginBound(ctx)
+	return err
+}
+
+func (w *webWorkspaceTools) beginBound(ctx context.Context) (string, error) {
 	l := lockWebSession(w.sid)
 	defer l.release(w.sid)
-	return w.beginLocked(ctx, l)
+	if err := w.beginLocked(ctx, l); err != nil {
+		return "", err
+	}
+	return l.binding, nil
 }
 
 func (w *webWorkspaceTools) beginLocked(ctx context.Context, l *webLiveSession) error {
@@ -1793,7 +1885,8 @@ func (w *webWorkspaceTools) finishHolderLocked(ctx context.Context, l *webLiveSe
 }
 
 func (w *webWorkspaceTools) remote(ctx context.Context, run func(context.Context, string) (interrupted bool, execErr error)) (err error) {
-	if err = w.begin(ctx); err != nil {
+	expectedID, err := w.beginBound(ctx)
+	if err != nil {
 		return err
 	}
 	interrupted := true
@@ -1808,7 +1901,6 @@ func (w *webWorkspaceTools) remote(ctx context.Context, run func(context.Context
 	}()
 	l := lockWebSession(w.sid)
 	runCtx, cancelRun := l.syncLease.guard(ctx)
-	expectedID := l.binding
 	l.release(w.sid)
 	defer cancelRun()
 	if err := runCtx.Err(); err != nil {
@@ -1869,7 +1961,8 @@ func (s webJobSubmitter) SubmitShellJob(ctx context.Context, ref interfaces.Sess
 	if err != nil {
 		return tools.ShellJobSubmission{}, err
 	}
-	if err = s.web.begin(call); err != nil {
+	expectedID, err := s.web.beginBound(call)
+	if err != nil {
 		return tools.ShellJobSubmission{}, err
 	}
 	holder, hooked := s.webShellJobs.(interface {
@@ -1890,13 +1983,16 @@ func (s webJobSubmitter) SubmitShellJob(ctx context.Context, ref interfaces.Sess
 		return syncErr
 	}
 	submitCtx := call
+	if expectedID != "" {
+		submitCtx = context.WithValue(submitCtx, workspaceExpectedSandboxKey{}, expectedID)
+	}
 	if hooked {
-		submitCtx = context.WithValue(call, workspaceSyncKey{}, settle)
+		submitCtx = context.WithValue(submitCtx, workspaceSyncKey{}, settle)
 	}
 	sub, err := s.webShellJobs.SubmitShellJob(submitCtx, ref, req)
 	if err != nil {
 		state := interfaces.WorkStateFailed
-		if call.Err() != nil {
+		if call.Err() != nil || expectedID != "" {
 			state = interfaces.WorkStateLost
 		}
 		return sub, errors.Join(err, settle(call, state))

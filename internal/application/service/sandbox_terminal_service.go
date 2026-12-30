@@ -558,7 +558,21 @@ func parseTerminalBaseTitle(title string) (string, bool) {
 	return rev, ok && (rev == "" || workspaceID(rev))
 }
 
+func (l *webLiveSession) hasTerminal(id string) bool {
+	for p := range l.terminals {
+		if p.id == id {
+			return true
+		}
+	}
+	return false
+}
+
 func (l *webLiveSession) refreshTerminalBases(ctx context.Context) error {
+	// A local-only lookup can still include unrelated, uncommitted files
+	// after an inline command publishes its own changes.
+	if l.lookup != nil || l.unsaved {
+		return nil
+	}
 	for p := range l.terminals {
 		if err := p.publishBase(ctx, l.base); err != nil {
 			return err
@@ -577,7 +591,7 @@ func (p *terminalPresence) publishBase(ctx context.Context, base *WorkspaceManif
 
 // Serialize initial hydration and baseline publication with other opens and
 // final closes. A long-running shell permits an immediate lookup-only attach.
-func (w *webWorkspaceTools) claimTerminalOpen(ctx context.Context) (*terminalPresence, error) {
+func (w *webWorkspaceTools) claimTerminalOpen(ctx context.Context, l *webLiveSession) (*terminalPresence, error) {
 	if w.activity == nil {
 		return nil, nil
 	}
@@ -599,7 +613,7 @@ func (w *webWorkspaceTools) claimTerminalOpen(ctx context.Context) (*terminalPre
 				syncing = true
 				changing = strings.HasPrefix(item.ID, "open_") || strings.HasPrefix(item.ID, "close_")
 			case interfaces.ActivityKindSandboxTerminal:
-				emptyPeer = emptyPeer || item.Title == ""
+				emptyPeer = emptyPeer || (item.Title == "" && !l.hasTerminal(item.ID))
 			}
 		}
 		if syncing && !changing && !emptyPeer {
@@ -618,7 +632,7 @@ func (s *SandboxTerminalService) joinTerminal(ctx context.Context, w *webWorkspa
 		err = w.join(ctx, l, hydrate)
 		return nil, err == nil, err
 	}
-	openSync, err := w.claimTerminalOpen(ctx)
+	openSync, err := w.claimTerminalOpen(ctx, l)
 	if err != nil {
 		return nil, false, err
 	}
@@ -661,16 +675,21 @@ func (s *SandboxTerminalService) joinTerminal(ctx context.Context, w *webWorkspa
 		if item.Kind == interfaces.ActivityKindSandboxTerminalRecovery && item.ID != l.recoveryID {
 			return pty, false, ErrWorkspaceConflict
 		}
-		if item.Kind == interfaces.ActivityKindSandboxTerminal && !l.unsaved {
-			if _, ok := parseTerminalBaseTitle(item.Title); ok {
+		if item.Kind == interfaces.ActivityKindSandboxTerminal {
+			if _, ok := parseTerminalBaseTitle(item.Title); !ok {
+				// Only a sibling in this process shares the lookup digests.
+				if !l.hasTerminal(item.ID) {
+					return pty, false, ErrWorkspaceConflict
+				}
+			} else if !l.unsaved {
 				title = item.Title
 			}
 		}
 	}
-	if err = w.joinWithTerminalBase(call, l, hydrate, title); err != nil {
+	if err = w.joinWithTerminalBase(call, l, hydrate, title, openSync != nil); err != nil {
 		return pty, false, err
 	}
-	if l.lookup == nil && !l.unsaved {
+	if l.lookup == nil && !l.unsaved && (openSync != nil || title != "") {
 		title = terminalBaseTitle(l.base)
 	} else {
 		title = ""

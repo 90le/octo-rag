@@ -1306,3 +1306,50 @@ func TestShellJobWorkspaceCompletedDuringSubmit(t *testing.T) {
 		})
 	}
 }
+
+func TestShellJobWorkspaceExpectedBinding(t *testing.T) {
+	for _, mode := range []string{"missing", "replaced", "lookup-error", "same"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, _, m, w := webToolsFixture(t)
+			w.mgr = &pinnedWebShell{webTestManager: m, binding: "hydrated"}
+			svc, reader, _, bg := newRemoteServiceFixture(t)
+			w.activity = bg.Registry
+			ref := w.sessionRef()
+			const id = "sj_0123"
+			svc.newJobID = func() (string, error) { return id, nil }
+			snap := ownedRunningShellSnapshot(id, webSID, "hydrated")
+			snap.Status.State = interfaces.WorkStateSucceeded
+			reader.snapshots[id] = snap
+			svc.boundSandbox = func(context.Context, string) (string, bool) {
+				switch mode {
+				case "missing":
+					return "", false
+				case "replaced":
+					return "other", true
+				}
+				return "hydrated", true
+			}
+			if mode == "lookup-error" {
+				svc.pinned = NewPinnedSessionSandbox(stubPinReader{err: context.DeadlineExceeded}, nil, nil, nil)
+			}
+			var execs []string
+			svc.remoteExec = func(_ context.Context, _ string, _ string, opts sandbox.ShellExecOptions) (*sandbox.ExecuteResult, error) {
+				execs = append(execs, opts.ExpectedSandboxID)
+				return &sandbox.ExecuteResult{}, nil
+			}
+			submit := webJobSubmitter{svc, w}
+			_, err := submit.SubmitShellJob(ctx, ref, tools.ShellJobSubmitRequest{Command: "true", RunID: "run"})
+			switch mode {
+			case "same":
+				require.NoError(t, err)
+				require.Equal(t, []string{"hydrated"}, execs)
+				return
+			case "lookup-error":
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+			default:
+				require.ErrorIs(t, err, sandbox.ErrBoundSandboxChanged)
+			}
+			require.Empty(t, execs)
+		})
+	}
+}

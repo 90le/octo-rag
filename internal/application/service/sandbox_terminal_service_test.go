@@ -1584,3 +1584,121 @@ func TestSandboxTerminalPublishesUpdatedBaseline(t *testing.T) {
 	require.Len(t, current, 1)
 	require.Equal(t, "base:"+head.RevisionID, current[0].Title)
 }
+
+func TestSandboxTerminalLookupHandoff(t *testing.T) {
+	for _, mode := range []string{"clean", "dirty", "missing", "shell"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, s, m, w := webToolsFixture(t)
+			registry := background.NewMemoryActivityRegistry(nil)
+			w.activity = registry
+			svc := NewSandboxTerminalService(s.sandboxPinner, m, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil, registry)
+			const file = "/workspace/a.md"
+			require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("v1")))
+			_, err := w.ExecShellCommand(ctx, webSID, "true", "", time.Minute, nil)
+			require.NoError(t, err)
+			var shell *terminalPresence
+			switch mode {
+			case "dirty":
+				m.files["/workspace/extra"] = "unknown"
+			case "missing":
+				delete(m.files, file)
+			case "shell":
+				shell, err = w.registerPresence(ctx, interfaces.ActivityKindSandboxWorkspaceSync, "sync_", 1)
+				require.NoError(t, err)
+			}
+			first, err := svc.OpenSessionTerminal(ctx, webSID, sandbox.RemoteTerminalOptions{})
+			require.NoError(t, err)
+			if shell != nil {
+				require.NoError(t, shell.release(ctx))
+			}
+			m.files["/workspace/edit"] = "v2"
+			items, err := registry.List(ctx, w.sessionRef())
+			require.NoError(t, err)
+			require.Len(t, items, 1)
+			second := &webLiveSession{}
+			peer, joined, err := svc.joinTerminal(ctx, w, second, false)
+			if mode == "clean" {
+				require.NoError(t, err)
+				require.True(t, joined)
+				require.NoError(t, first.OnClose(ctx))
+				require.NoError(t, w.finishLocked(ctx, second, nil, peer))
+			} else {
+				if err == nil {
+					require.NoError(t, peer.release(ctx))
+				}
+				require.ErrorIs(t, err, ErrWorkspaceConflict)
+				require.False(t, joined)
+				sibling, e := svc.OpenSessionTerminal(ctx, webSID, sandbox.RemoteTerminalOptions{})
+				require.NoError(t, e)
+				require.NoError(t, sibling.OnClose(ctx))
+				require.NoError(t, first.OnClose(ctx))
+			}
+			data, err := w.ReadSessionFile(ctx, webSID, "/workspace/edit")
+			require.NoError(t, err)
+			require.Equal(t, "v2", string(data))
+			if mode == "clean" {
+				require.NotEmpty(t, items[0].Title)
+			} else {
+				require.Empty(t, items[0].Title)
+			}
+		})
+	}
+}
+
+func TestSandboxTerminalExpiredRecovery(t *testing.T) {
+	for _, mode := range []string{"shell", "rewind", "unverifiable", "renew"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, s, m, w := webToolsFixture(t)
+			registry := background.NewMemoryActivityRegistry(nil)
+			w.activity = registry
+			if mode == "renew" {
+				w.recoveryRenewEvery = 25 * time.Millisecond
+			}
+			const file = "/workspace/notes.md"
+			require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("base")))
+			cp := NewWorkspaceCheckpointer(nil).WithWorkspace(s.db, s.fileService, nil, nil).Checkpoint(ctx, webSID, "", "a1")
+			require.NoError(t, w.begin(ctx))
+			m.files[file] = "unsaved"
+			require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("web")))
+			require.ErrorIs(t, w.finish(ctx, nil), sandbox.ErrSandboxFileConflict)
+			l := lockWebSession(webSID)
+			id := l.recoveryID
+			l.release(webSID)
+			require.NotEmpty(t, id)
+			require.NoError(t, registry.Remove(ctx, w.sessionRef(), id))
+			switch mode {
+			case "rewind":
+				var source types.Session
+				require.NoError(t, s.db.First(&source, "id=?", webSID).Error)
+				history := append(rewindCompletedTurn("u1", "a1", "", "", 0), rewindCompletedTurn("u2", "a2", "", "", time.Minute)...)
+				for _, msg := range history {
+					msg.SessionID = webSID
+				}
+				history[1].SandboxCheckpoint = cp
+				msgs := newFakeMessageStore(history)
+				svc := NewSessionRewindService(newFakeSessionStore(&source), msgs, newFakeRewindPort(), nil, nil).WithWorkspace(s.db, s.fileService, nil, nil)
+				svc.activity = registry
+				_, err := svc.Rewind(ctx, 7, "operator", webSID, "a1")
+				require.ErrorIs(t, err, ErrRewindSourceBusy)
+				require.Len(t, msgs.messages, 4)
+			case "renew":
+				require.Eventually(t, func() bool { items, e := registry.List(ctx, w.sessionRef()); return e == nil && len(items) == 1 }, time.Second, 10*time.Millisecond)
+			default:
+				if mode == "unverifiable" {
+					m.probeErr = context.DeadlineExceeded
+				}
+				_, err := w.ExecShellCommand(ctx, webSID, "true", "", time.Minute, nil)
+				require.Error(t, err)
+			}
+			l = lockWebSession(webSID)
+			defer l.release(webSID)
+			require.True(t, l.unsaved)
+			require.Equal(t, "unsaved", m.files[file])
+			live, err := registry.List(ctx, w.sessionRef())
+			require.NoError(t, err)
+			require.Len(t, live, 1)
+			require.Equal(t, id, live[0].ID)
+			require.Equal(t, interfaces.ActivityKindSandboxTerminalRecovery, live[0].Kind)
+		})
+	}
+}

@@ -295,6 +295,20 @@ func (s *SessionRewindService) Rewind(
 		return nil, err
 	}
 
+	// The exclusive rewind lock forbids registering new activities. Repair
+	// a missing recovery lease before acquiring it, then recheck on restore.
+	if s.workspace != nil && s.activity != nil && types.HasDirectWebPrincipal(ctx) {
+		l := lockWebSession(sessionID)
+		err := l.reconcileRemoteRecovery(ctx, s.activity, interfaces.SessionRef{TenantID: source.TenantID, SessionID: sessionID})
+		busy := l.unsaved || l.tainted
+		l.release(sessionID)
+		if err != nil {
+			return nil, err
+		}
+		if busy {
+			return nil, ErrRewindSourceBusy
+		}
+	}
 	history, err := s.keptCheckpointHistory(ctx, sessionID, rewindPoint)
 	if err != nil {
 		return nil, err
@@ -647,6 +661,11 @@ func (s *SessionRewindService) restorePersistent(ctx context.Context, source *ty
 		switch {
 		case matchingGit && gitScope != "":
 			err = resetWorkspaceToScopedCommit(work, s.sandbox, sid, cp.CommitSHA, id, gitScope)
+			// A prior manifest-only rewind may have pruned this auxiliary
+			// commit. Only verified persistent snapshots can replace it.
+			if errors.Is(err, errWorkspaceCommitMissing) && hasWorkspaceSnapshot(cp) {
+				err = resetWorkspaceToEmpty(work, s.sandbox, sid, id)
+			}
 		case matchingGit && !hasPersistentWorkspace(cp):
 			// The retained turn predates persistent snapshots. All manifest
 			// targets were preflighted above, so the Git tree is authoritative.

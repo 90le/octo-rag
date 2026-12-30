@@ -8,6 +8,10 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/Tencent/WeKnora/internal/agent"
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
@@ -63,7 +67,8 @@ func (s *sessionService) HoldWebAgentTurn(ctx context.Context, req *types.QARequ
 }
 
 func (s *sessionService) holdAgentSandboxTurn(ctx context.Context, req *types.QARequest, sid, configID string) (context.Context, func(), error) {
-	if err := s.recycleForeignWebScope(ctx, req, sid, configID); err != nil {
+	stopped, err := s.recycleForeignWebScope(ctx, req, sid, configID)
+	if err != nil {
 		return ctx, func() {}, err
 	}
 	turnCtx, release, err := s.holdSandboxTurn(ctx, sid, configID)
@@ -80,89 +85,176 @@ func (s *sessionService) holdAgentSandboxTurn(ctx context.Context, req *types.QA
 			}
 		}
 		pin.TenantID = pin.TenantOr(webOwner(ctx))
-		turnCtx = withWebWorkspaceTurn(turnCtx, webTurnIdentity{SessionID: sid, AgentID: req.CustomAgent.ID, Pin: pin})
+		turn := webTurnIdentity{SessionID: sid, AgentID: req.CustomAgent.ID, Pin: pin}
+		turnCtx = withWebWorkspaceTurn(turnCtx, turn)
+		if stopped {
+			h := &ownTurnHolder{service: s, turn: turn, release: release}
+			turnCtx, release = h.attach(turnCtx)
+		}
 	}
 	return turnCtx, release, err
 }
 
-// Check only an existing running binding. Rewinding after BeginSessionTurn
-// would conflict with this very turn. The execution path still checks the
-// marker independently in case the binding changes after this probe.
-func (s *sessionService) recycleForeignWebScope(ctx context.Context, req *types.QARequest, sid, configID string) error {
+// Only a stopped, isolated Web sandbox can require a second scope check
+// after the send path has already acquired its own turn lease.
+type ownTurnHolder struct {
+	mu      sync.Mutex
+	service *sessionService
+	turn    webTurnIdentity
+	release func()
+}
+
+// SSE detachment copies the turn's admission member IDs, but not private
+// context keys. Use a unique process-local member, never a client request ID.
+// It does not name or exempt any provider or shared-machine admission lease.
+var ownWebTurns sync.Map
+
+func (h *ownTurnHolder) attach(ctx context.Context) (context.Context, func()) {
+	token := "web-turn:" + uuid.NewString()
+	members, _ := ctx.Value(types.SandboxAdmissionExemptContextKey).([]string)
+	ctx = context.WithValue(ctx, types.SandboxAdmissionExemptContextKey, append(slices.Clone(members), token))
+	ownWebTurns.Store(token, h)
+	return ctx, func() {
+		ownWebTurns.Delete(token)
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.release != nil {
+			h.release()
+			h.release = nil
+		}
+	}
+}
+
+func ownWebTurn(ctx context.Context, sid string) *ownTurnHolder {
+	turn, ok := webWorkspaceTurnFromContext(ctx)
+	if !ok || turn.SessionID != sid || types.SharedSandboxSessionIDFromContext(ctx) != "" {
+		return nil
+	}
+	members, _ := ctx.Value(types.SandboxAdmissionExemptContextKey).([]string)
+	for i := len(members) - 1; i >= 0; i-- {
+		if v, ok := ownWebTurns.Load(members[i]); ok {
+			h := v.(*ownTurnHolder)
+			if h.turn == turn {
+				return h
+			}
+		}
+	}
+	return nil
+}
+
+func (h *ownTurnHolder) pauseDuring(ctx context.Context, fn func() error) (err error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.release == nil {
+		return sandbox.ErrSessionTurnActive
+	}
+	// Keep the local send gate held across the remote lease handoff.
+	releaseGate, err := h.service.busyGate.HoldSend(h.turn.SessionID)
+	if err != nil {
+		return err
+	}
+	defer releaseGate()
+	h.release()
+	h.release = nil
+	defer func() {
+		call, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		_, release, holdErr := h.service.holdSandboxTurn(call, h.turn.SessionID, h.turn.Pin.ConfigID)
+		if holdErr == nil {
+			h.release = release
+		}
+		err = errors.Join(err, holdErr)
+	}()
+	return fn()
+}
+
+// Return true only when a stopped tree needs marker verification at first
+// execution. Looking up the binding must never wake it for text-only turns.
+func (s *sessionService) recycleForeignWebScope(ctx context.Context, req *types.QARequest, sid, configID string) (bool, error) {
 	agents, ok := s.agentService.(*agentService)
 	if !ok || agents == nil || s.hostDesktop || s.sandboxPinner == nil || s.sandboxResolver == nil ||
 		!hasNamedSandboxConfig(configID) || req.CustomAgent == nil || req.CustomAgent.ID == "" || req.CustomAgent.IsBuiltin ||
 		req.Session.Kind == types.SessionKindAgentDelegated || sid != req.Session.ID || types.SharedSandboxSessionIDFromContext(ctx) != "" ||
 		types.HasIMKnowledgeScope(ctx) || types.IsIMSandboxTurn(ctx) || agentSandboxBlocked(ctx) || !types.HasDirectWebPrincipal(ctx) ||
 		!types.SessionAllowsWebSandbox(req.Session) {
-		return nil
+		return false, nil
 	}
 	deps := agents.webWorkspaceDeps()
 	if !deps.enabledForTenant(webOwnerContext(ctx), webOwner(ctx)) {
-		return nil
+		return false, nil
 	}
 	ctx = types.WithSessionID(ctx, sid)
 	pin, err := sandboxConfigForExistingSandbox(ctx, s.sandboxPinner, sid)
 	if err != nil || pin.IsZero() || pin.ConfigID != configID {
-		return err
+		return false, err
 	}
 	pin.TenantID = pin.TenantOr(webOwner(ctx))
 	mgr, err := resolveTenantSandboxForConfig(ctx, s.sandboxResolver, s.sandboxMgr, pin.TenantID, pin.ConfigID, s.sandboxPolicy)
 	if err != nil {
-		return err
+		return false, err
 	}
 	ctx = withWebWorkspaceTurn(ctx, webTurnIdentity{SessionID: sid, AgentID: req.CustomAgent.ID, Pin: pin})
 	w := deps.tools(ctx, sid, mgr)
 	if w == nil || w.ws == nil {
-		return nil
+		return false, nil
 	}
 	running, ok := mgr.(interface {
 		RequireRunningSessionSandbox(context.Context, string) error
 	})
 	if !ok {
-		return nil
+		return false, nil
 	}
-	var binding string
-	if bound, ok := mgr.(webBinding); ok {
-		var found bool
-		binding, found = bound.BoundSandboxID(ctx, sid)
-		if !found {
-			return nil
-		}
+	binding, found, err := boundSandboxIDChecked(ctx, mgr, sid)
+	if err != nil {
+		return false, err
 	}
-	if err := running.RequireRunningSessionSandbox(ctx, sid); err != nil {
-		if errors.Is(err, sandbox.ErrNoLiveSessionSandbox) || errors.Is(err, sandbox.ErrSandboxPaused) || errors.Is(err, sandbox.ErrSandboxStopped) {
-			return nil
-		}
-		return err
+	if _, bound := mgr.(webBinding); bound && !found {
+		return false, nil
+	}
+	runningErr := running.RequireRunningSessionSandbox(ctx, sid)
+	if errors.Is(runningErr, sandbox.ErrNoLiveSessionSandbox) {
+		return false, nil
+	}
+	stopped := errors.Is(runningErr, sandbox.ErrSandboxPaused)
+	if runningErr != nil && !stopped {
+		return false, runningErr
 	}
 	l := lockWebSession(sid)
 	defer l.release(sid)
-	stat, err := w.SessionFileStore.StatSessionFile(ctx, sid, w.layout.Root+"/"+webScopeFile)
-	if sandbox.IsRemoteNotFound(err) || errors.Is(err, os.ErrNotExist) {
-		return nil
+	if err := l.reconcileRemoteRecovery(ctx, w.activity, w.sessionRef()); err != nil {
+		return false, err
 	}
-	if err != nil {
-		return err
+	var marker string
+	if stopped {
+		last := req.Session.LastRequestState
+		if last == nil || last.AgentID == "" || last.AgentID == req.CustomAgent.ID {
+			return true, nil
+		}
+	} else {
+		stat, err := w.SessionFileStore.StatSessionFile(ctx, sid, w.layout.Root+"/"+webScopeFile)
+		if sandbox.IsRemoteNotFound(err) || errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if stat == nil || stat.Type != sandbox.RemoteEntryFile {
+			return false, nil
+		}
+		marker, err = w.readScope(ctx)
+		if err != nil || marker == workspaceScopeDigest(w.ws.scope) {
+			return false, err
+		}
 	}
-	if stat == nil || stat.Type != sandbox.RemoteEntryFile {
-		return nil
-	}
-	marker, err := w.readScope(ctx)
-	if err != nil {
-		return err
-	}
-	if marker == workspaceScopeDigest(w.ws.scope) {
-		return nil
-	}
-	if l.active != 0 || l.unsaved {
-		return ErrWorkspaceConflict
+	if l.active != 0 || l.unsaved || l.tainted {
+		return false, ErrWorkspaceConflict
 	}
 	if err := w.destroyIdle(ctx, binding, marker); err != nil {
-		return errors.Join(ErrWorkspaceConflict, err)
+		return false, errors.Join(ErrWorkspaceConflict, err)
 	}
+	l.binding, l.staleAliases = "", nil
 	l.owned = false
-	return nil
+	return false, nil
 }
 
 // AgentQA performs agent-based question answering with conversation history and streaming support

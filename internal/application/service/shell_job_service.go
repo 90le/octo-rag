@@ -214,6 +214,9 @@ func (s *ShellJobService) SubmitShellJob(ctx context.Context, ref interfaces.Ses
 		return tools.ShellJobSubmission{}, fmt.Errorf("IM sandbox grants end with the current turn")
 	}
 	if s.local != nil && s.onHostSession(ctx, ref) {
+		if expected, _ := ctx.Value(workspaceExpectedSandboxKey{}).(string); expected != "" {
+			return tools.ShellJobSubmission{}, sandbox.ErrBoundSandboxChanged
+		}
 		return s.local.SubmitShellJob(ctx, ref, req)
 	}
 	if !s.RemoteAvailable() {
@@ -252,7 +255,7 @@ func (s *ShellJobService) submitRemoteShellJob(ctx context.Context, ref interfac
 		Name:  "shelljob.ensure_bound_sandbox",
 		Input: map[string]interface{}{"session_id": ref.SessionID},
 	})
-	sandboxID, err := s.ensureBoundSandbox(bindCtx, ref)
+	sandboxID, err := s.jobSandbox(bindCtx, ref)
 	bindSpan.Finish(map[string]interface{}{"sandbox_id": sandboxID}, nil, err)
 	if err != nil {
 		return tools.ShellJobSubmission{}, err
@@ -1887,6 +1890,34 @@ func nextStreamOffset(st sandbox.ShellJobStream) int64 {
 	return st.TotalBytes
 }
 
+// A workspace job must stay on the handle already hydrated by beginBound.
+// In particular a failed lookup cannot fall back to the provisioning probe.
+func (s *ShellJobService) jobSandbox(ctx context.Context, ref interfaces.SessionRef) (string, error) {
+	expected, _ := ctx.Value(workspaceExpectedSandboxKey{}).(string)
+	if expected == "" {
+		return s.ensureBoundSandbox(ctx, ref)
+	}
+	ctx = types.WithSandboxTenantID(types.WithExecutionTenant(ctx, ref.TenantID), ref.TenantID)
+	var id string
+	var found bool
+	if s.pinned != nil {
+		var err error
+		id, found, err = boundSandboxIDChecked(ctx, s.pinned, ref.SessionID)
+		if err != nil {
+			return "", err
+		}
+	} else if s.boundSandbox != nil {
+		id, found = s.boundSandbox(ctx, ref.SessionID)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if !found || id != expected {
+		return "", sandbox.ErrBoundSandboxChanged
+	}
+	return expected, nil
+}
+
 // ensureBoundSandbox returns the session's sandbox id. A first command has
 // no binding yet: one ordinary exec (empty ExpectedSandboxID) takes the same
 // resolveSession path as shell_exec and creates it. The job script itself
@@ -2025,8 +2056,9 @@ func osGetpid() int { return os.Getpid() }
 func ptrTime(t time.Time) *time.Time { return &t }
 
 type (
-	workspaceSyncKey struct{}
-	workspaceJobHook struct {
+	workspaceSyncKey            struct{}
+	workspaceExpectedSandboxKey struct{}
+	workspaceJobHook            struct {
 		once sync.Once
 		run  func(context.Context, string) error
 		err  error
