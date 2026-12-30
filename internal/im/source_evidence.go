@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/types"
 )
@@ -20,10 +21,11 @@ type sourceEvidenceCheck struct {
 }
 
 type imSourceProof struct {
-	mu      sync.Mutex
-	refs    types.References
-	quality string
-	verify  func(context.Context, types.References, string) error
+	mu           sync.Mutex
+	refs         types.References
+	quality      string
+	projectProof *types.ResultSourceProof
+	verify       func(context.Context, types.References, string) error
 }
 
 func withIMSourceProof(
@@ -62,6 +64,29 @@ func (p *imSourceProof) snapshot() (types.References, string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return cloneIMSourceReferences(p.refs), p.quality
+}
+
+func (p *imSourceProof) recordProjectProof(raw interface{}) {
+	if p == nil {
+		return
+	}
+	proof, ok := raw.(*types.ResultSourceProof)
+	p.mu.Lock()
+	if ok && proof != nil {
+		p.projectProof = collaboration.CloneResultSourceProof(proof)
+	} else {
+		p.projectProof = nil
+	}
+	p.mu.Unlock()
+}
+
+func (p *imSourceProof) projectProofSnapshot() *types.ResultSourceProof {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return collaboration.CloneResultSourceProof(p.projectProof)
 }
 
 func (p *imSourceProof) bind(ctx context.Context) bool {

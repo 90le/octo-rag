@@ -468,6 +468,104 @@ func (e *AgentEngine) resultSourceProof(steps []types.AgentStep) *types.ResultSo
 	return buildResultSourceProof(e.sourceManifest(steps, types.AgentStep{}), e.deliverySnapshot(), history)
 }
 
+func imProjectEvidenceCoveredByTurnProof(name string) bool {
+	switch name {
+	case agenttools.ToolSearchKnowledge,
+		agenttools.ToolReadDocument,
+		agenttools.ToolListDocuments,
+		agenttools.ToolQueryKnowledgeGraph,
+		agenttools.ToolWikiSearch,
+		agenttools.ToolWikiReadPage:
+		return true
+	default:
+		return false
+	}
+}
+
+// buildProjectSourceProof constructs the supplementary ResumeSource proof for
+// IM project commits and exports. Unlike buildResultSourceProof (which must
+// stay strictly complete for RunSnapshot wait-resume and child-result replay),
+// IM project turns separately verify published chunk, PDF, and Wiki reads via
+// KnowledgeReferences and QualityJSON. Incomplete records from those covered
+// read tools are therefore not allowed to discard valid resource/document
+// proofs or block project commits, while every other incomplete knowledge tool
+// (such as managed-document listing, unproven resource reads, or incomplete
+// child deliveries) still fails closed.
+func buildProjectSourceProof(
+	records []types.StepSourceEvidence, deliveries []CollaborationDelivery, historySources []types.ResumeSource,
+) *types.ResultSourceProof {
+	proof := &types.ResultSourceProof{
+		Version: types.ResultSourceProofVersion, Complete: true,
+		Authority: types.SourceProofAuthorityRuntime,
+	}
+	seen := make(map[types.ResumeSource]bool)
+	add := func(sources []types.ResumeSource) bool {
+		for _, source := range sources {
+			if !validResumeSource(source) {
+				proof.Complete = false
+				proof.Sources = nil
+				return false
+			}
+			if !seen[source] {
+				if len(proof.Sources) >= maxResumeSourceEntries {
+					proof.Complete = false
+					proof.Sources = nil
+					return false
+				}
+				seen[source] = true
+				proof.Sources = append(proof.Sources, source)
+			}
+		}
+		return true
+	}
+	if !add(historySources) {
+		proof.Complete = false
+		proof.Sources = nil
+		return proof
+	}
+	for _, record := range records {
+		if !record.Complete {
+			if imProjectEvidenceCoveredByTurnProof(record.ToolName) {
+				continue
+			}
+			proof.Complete = false
+			proof.Sources = nil
+			return proof
+		}
+		if !add(record.Sources) {
+			proof.Complete = false
+			proof.Sources = nil
+			return proof
+		}
+	}
+	for _, delivery := range deliveries {
+		for _, evt := range delivery.Events {
+			sources, required, err := collaboration.ValidateCollaborationEventProof(evt)
+			if err != nil {
+				proof.Complete = false
+				proof.Sources = nil
+				return proof
+			}
+			if !required {
+				continue
+			}
+			if !add(sources) {
+				proof.Complete = false
+				proof.Sources = nil
+				return proof
+			}
+		}
+	}
+	return proof
+}
+
+func (e *AgentEngine) projectSourceProof(steps []types.AgentStep) *types.ResultSourceProof {
+	e.progress.mu.Lock()
+	history := append([]types.ResumeSource(nil), e.progress.historySources...)
+	e.progress.mu.Unlock()
+	return buildProjectSourceProof(e.sourceManifest(steps, types.AgentStep{}), e.deliverySnapshot(), history)
+}
+
 // currentResultSourceProof is sampled while a child tool is executing, so a
 // send_message event carries exactly the knowledge sources observed so far.
 func (e *AgentEngine) currentResultSourceProof() *types.ResultSourceProof {

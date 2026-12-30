@@ -1350,6 +1350,7 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 		if !data.Failed && !data.Cancelled {
 			s.businessPort().RecordQualityTurn(ctx, evidenceRefs, false)
 			captureIMSourceProof(ctx, evidenceRefs)
+			imSourceProofFromContext(ctx).recordProjectProof(data.ProjectSourceProof)
 			guardIMEvidenceBoundary(ctx, imSourceProofFromContext(ctx), useAgent)
 		}
 		closeComplete()
@@ -2051,6 +2052,7 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 		if !data.Failed && !data.Cancelled {
 			s.businessPort().RecordQualityTurn(eventCtx, evidenceRefs, false)
 			captureIMSourceProof(eventCtx, evidenceRefs)
+			imSourceProofFromContext(eventCtx).recordProjectProof(data.ProjectSourceProof)
 			guardIMEvidenceBoundary(eventCtx, imSourceProofFromContext(eventCtx), useAgent)
 		}
 		closeComplete()
