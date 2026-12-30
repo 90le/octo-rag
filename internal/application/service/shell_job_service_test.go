@@ -376,6 +376,9 @@ func TestMaintenanceExecsLeaveWorkDirToTheSessionLayout(t *testing.T) {
 	execOpts = nil
 	reader.snapshots["sj_0123"] = ownedRunningShellSnapshot("sj_0123", "s", "sbx1")
 	inner = func(context.Context, string, string, sandbox.ShellExecOptions) (*sandbox.ExecuteResult, error) {
+		snap := reader.snapshots["sj_0123"]
+		snap.Status.State = interfaces.WorkStateCancelled
+		reader.snapshots["sj_0123"] = snap
 		return &sandbox.ExecuteResult{Stdout: `{"state":"cancelled"}`}, nil
 	}
 	_, err = svc.Cancel(context.Background(), ref, []string{"sj_0123"})
