@@ -233,9 +233,6 @@ class DocxParser(BaseParser):
             file_name: File name
             file_type: File type, if None, infer from file name
             enable_multimodal: Whether to enable multimodal processing
-            chunk_size: Chunk size
-            chunk_overlap: Chunk overlap
-            separators: List of separators
             ocr_backend: OCR engine type
             ocr_config: OCR engine configuration
             max_image_size: Maximum image size limit

@@ -15,14 +15,9 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.DEBUG)
 
     your_file = "/path/to/your/file.docx"
-    parser = Docx2Parser(separators=[".", "?", "!", "。", "？", "！"])
+    parser = Docx2Parser(file_name=your_file)
     with open(your_file, "rb") as f:
         content = f.read()
 
-        document = parser.parse(content)
-        for cc in document.chunks:
-            logger.info(f"chunk: {cc}")
-
-        # document = parser.parse_into_text(content)
-        # logger.info(f"docx content: {document.content}")
-        # logger.info(f"find images {document.images.keys()}")
+    document = parser.parse(content)
+    logger.info("Extracted %d characters and %d images", len(document.content), len(document.images))
