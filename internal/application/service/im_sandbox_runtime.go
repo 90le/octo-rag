@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"path"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent/tools"
@@ -499,7 +501,49 @@ const (
 	imGuardGeneral imGuardKind = iota
 	imGuardProjectWrite
 	imGuardProjectRead
+	imGuardProbe
 )
+
+// The barrier keeps only the last stop callback per ID. Different guards
+// (including frozen project readers) must therefore share one release.
+type imTurnPinKey struct {
+	barrier *types.IMSandboxTurnBarrier
+	id      string
+}
+
+type imTurnPin struct {
+	init           sync.Once
+	release        func()
+	writeAttempted atomic.Bool
+}
+
+var imTurnPins sync.Map // imTurnPinKey -> *imTurnPin
+
+func (m *imGuardedSandbox) pinTurnContainer(key imTurnPinKey, mayWrite bool) *imTurnPin {
+	pinner, ok := m.backend.(interface{ PinIMContainer(string) func() })
+	if !ok || key.id == "" {
+		return nil
+	}
+	value, _ := imTurnPins.LoadOrStore(key, &imTurnPin{})
+	pin := value.(*imTurnPin)
+	pin.init.Do(func() {
+		unpin := pinner.PinIMContainer(key.id)
+		pin.release = sync.OnceFunc(func() {
+			imTurnPins.Delete(key)
+			unpin()
+		})
+	})
+	if mayWrite {
+		pin.writeAttempted.Store(true)
+	}
+	return pin
+}
+
+func (d *SessionWorkspaceFileStore) hasStagedChanges() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.staged) != 0
+}
 
 func (m *imGuardedSandbox) guard(ctx context.Context, sessionID string) (context.Context, string, func(), error) {
 	return m.guardKind(ctx, sessionID, imGuardGeneral)
@@ -509,6 +553,11 @@ func (m *imGuardedSandbox) guardKind(
 	ctx context.Context, sessionID string, kind imGuardKind,
 ) (context.Context, string, func(), error) {
 	var done func()
+	// Probes require the same authorization as general tools.
+	probe := kind == imGuardProbe
+	if probe {
+		kind = imGuardGeneral
+	}
 	success, containerAttempt := false, false
 	defer func() {
 		if success {
@@ -625,9 +674,18 @@ func (m *imGuardedSandbox) guardKind(
 	if overlay != nil && overlay.failed.Load() {
 		return nil, "", nil, types.ErrIMSandboxDenied
 	}
-	containerAttempt = projectActive && kind != imGuardProjectRead
+	projectIO := projectActive && kind != imGuardProjectRead
+	// Even a listing can create a container before inspection fails. Once
+	// creation is attempted the one-shot admission must stay consumed.
+	containerAttempt = projectIO
 	sandboxID, err := m.backend.EnsureIMSession(lookupCtx, sessionID, create)
 	if err != nil {
+		if probe && projectBound && !create {
+			// Never mask a lost binding after a possible write. Without a
+			// tracked pin we cannot prove that the turn was read-only.
+			value, tracked := imTurnPins.Load(imTurnPinKey{grant.TurnBarrier, boundProjectID})
+			containerAttempt = !tracked || value.(*imTurnPin).writeAttempted.Load()
+		}
 		return nil, "", nil, err
 	}
 	if kind == imGuardProjectRead && sandboxID != frozenProjectID {
@@ -644,7 +702,13 @@ func (m *imGuardedSandbox) guardKind(
 		safeBase = sandbox.WithLegacyIMProject(safeBase, grant.TurnBarrier)
 	}
 	safe := sandbox.WithIMExpectedSandbox(safeBase, sessionID, sandboxID)
-	stop := func(context.Context) error { return m.backend.StopIMSession(safe, sessionID, sandboxID) }
+	pin := m.pinTurnContainer(imTurnPinKey{grant.TurnBarrier, sandboxID}, projectIO && !probe)
+	track(sandboxID, func(context.Context) error {
+		if pin != nil {
+			defer pin.release()
+		}
+		return m.backend.StopIMSession(safe, sessionID, sandboxID)
+	})
 	if projectActive && kind != imGuardProjectRead {
 		verify := func(checkCtx context.Context) error {
 			if err := m.revalidate(checkCtx, sessionID); err != nil {
@@ -661,7 +725,6 @@ func (m *imGuardedSandbox) guardKind(
 		}
 		if !projectBound {
 			if err = grant.TurnBarrier.BindProjectSandbox(sandboxID, verify); err != nil {
-				track(sandboxID, stop)
 				return nil, "", nil, m.stopAfterRevocation(safe, sessionID, sandboxID, err)
 			}
 			if starter && IsIMSandboxFreshTurn(ctx) {
@@ -672,13 +735,11 @@ func (m *imGuardedSandbox) guardKind(
 				// working copy.
 				startCtx := sandbox.WithIMExpectedSandbox(ctx, sessionID, sandboxID)
 				if err = startIMProjectSession(startCtx, m.backend, sessionID, sandboxID); err != nil {
-					track(sandboxID, stop)
 					return nil, "", nil, m.stopAfterRevocation(safe, sessionID, sandboxID, err)
 				}
 			}
 		}
 	}
-	track(sandboxID, stop)
 	if containerAttempt && !projectBound {
 		if err = grant.TurnBarrier.MarkProjectSandboxStarted(sandboxID); err != nil {
 			return nil, "", nil, m.stopAfterRevocation(safe, sessionID, sandboxID, err)
@@ -686,6 +747,11 @@ func (m *imGuardedSandbox) guardKind(
 		// Only the caller that established the running binding hydrates it.
 		// Source checks on delegated contexts must never initiate a transfer.
 		if overlay != nil {
+			// Binding blocks new direct edits. Wait for any earlier writer
+			// before hydration transfers staged bytes out of the overlay.
+			if probe && pin != nil && overlay.hasStagedChanges() {
+				pin.writeAttempted.Store(true)
+			}
 			if err = overlay.beforeSandboxIO(overlay.manifestContext(safe)); err != nil {
 				// Hydration runs its own authorization watch and stops on failure.
 				return nil, "", nil, err
@@ -953,7 +1019,7 @@ func (m *imGuardedSandbox) ListSessionFiles(ctx context.Context, sid, p string) 
 }
 
 func (m *imGuardedSandbox) listSessionFiles(ctx context.Context, sid, p string, projectOnly bool) ([]sandbox.RemoteDirEntry, error) {
-	safe, id, done, err := m.guard(ctx, sid)
+	safe, id, done, err := m.guardKind(ctx, sid, imGuardProbe)
 	if err != nil {
 		return nil, err
 	}
@@ -980,7 +1046,7 @@ func (m *imGuardedSandbox) StatSessionFile(ctx context.Context, sid, p string) (
 	if len(p) > 4096 {
 		return nil, errors.New("octo sandbox: path is too long")
 	}
-	safe, id, done, err := m.guard(ctx, sid)
+	safe, id, done, err := m.guardKind(ctx, sid, imGuardProbe)
 	if err != nil {
 		return nil, err
 	}
@@ -1033,7 +1099,7 @@ func (m *imGuardedSandbox) readSessionFileBounded(
 	if outputOnly && (!path.IsAbs(p) || path.Clean(p) != p || !strings.HasPrefix(p, sandbox.SessionOutputRoot+"/")) {
 		return nil, errors.New("octo sandbox: file must be under this session's output directory")
 	}
-	safe, id, done, err := m.guard(ctx, sid)
+	safe, id, done, err := m.guardKind(ctx, sid, imGuardProbe)
 	if err != nil {
 		return nil, err
 	}

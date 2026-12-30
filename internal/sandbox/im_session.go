@@ -131,6 +131,7 @@ func (m *SessionBoundManager) StartIMSession(ctx context.Context, sessionID, san
 	if id != sandboxID {
 		return ErrBoundSandboxChanged
 	}
+	m.dockerClient.recordActivity(sandboxID, time.Now().UTC())
 	return nil
 }
 
@@ -228,6 +229,9 @@ func (m *SessionBoundManager) checkedIMSession(
 	})
 	if err != nil {
 		return "", nil, err
+	}
+	if connect {
+		m.dockerClient.recordActivity(sandboxID, time.Now().UTC())
 	}
 	return sandboxID, handle, nil
 }

@@ -342,11 +342,13 @@ func TestUnifiedWorkspaceChannelDocumentation(t *testing.T) {
 
 type selectedOutputCollector struct {
 	*versionedOutputCollector
-	read    []string
-	outputs []appservice.StagedIMArtifact
+	stageCalls int
+	read       []string
+	outputs    []appservice.StagedIMArtifact
 }
 
 func (c *selectedOutputCollector) StageIM(_ context.Context, snapshot *appservice.IMArtifactSnapshot, _ string, selectFile func(string, bool) appservice.IMArtifactSelection) ([]appservice.StagedIMArtifact, error) {
+	c.stageCalls++
 	var staged []appservice.StagedIMArtifact
 	files, remaining := snapshot.RemainingDeliveryBudget()
 	for _, item := range c.outputs {
@@ -363,6 +365,25 @@ func (c *selectedOutputCollector) StageIM(_ context.Context, snapshot *appservic
 		staged = append(staged, item)
 	}
 	return staged, nil
+}
+
+func TestIMProjectUnboundTextAnswerSkipsOutputProbe(t *testing.T) {
+	ctx, f, turn, msg, _ := workspaceDeliveryFor(t, "请解释这个概念")
+	g, ok := types.IMSandboxGrantFromContext(ctx)
+	require.True(t, ok)
+	g.AllowShell = true
+	ctx = types.WithIMSandboxGrant(ctx, g)
+	collector := &selectedOutputCollector{versionedOutputCollector: f.service.artifactCollector.(*versionedOutputCollector)}
+	f.service.artifactCollector = collector
+	turn.finishChanged, turn.finishReceipt = false, nil
+	const text = "这是已经完成的文字回答。"
+	_, answer, err := f.service.finishIMProjectTurn(ctx, turn, msg, text)
+	require.NoError(t, err)
+	require.True(t, turn.finished)
+	require.Equal(t, text, answer)
+	require.Zero(t, collector.stageCalls)
+	require.Empty(t, msg.Artifacts)
+	require.Empty(t, f.transport.sent)
 }
 
 func bindUnifiedCollector(ctx context.Context, t *testing.T, f *resendFixture, outputs ...appservice.StagedIMArtifact) (context.Context, *selectedOutputCollector) {

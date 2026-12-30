@@ -598,7 +598,7 @@ func TestIMAgentQAEndToEndShellAndRevocation(t *testing.T) {
 		daemon.mu.Lock()
 		created, removed := daemon.created, daemon.removed
 		daemon.mu.Unlock()
-		require.Equal(t, 2, created, "subsequent settings changes must reuse the same sandbox")
+		require.Equal(t, 1, created, "attachment-free text follow-ups must not wake or create a sandbox")
 		require.Equal(t, 1, removed, "retire only the legacy container")
 	}
 
@@ -639,6 +639,10 @@ func TestIMAgentQAEndToEndShellAndRevocation(t *testing.T) {
 	require.Zero(t, streamed.Load(), "live shell bytes escaped before revalidation")
 	require.False(t, longModel.leaked.Load(), "revoked output reached a later model call")
 	require.Equal(t, int64(2), daemon.marker.Load())
+	daemon.mu.Lock()
+	createdAfterShell := daemon.created
+	daemon.mu.Unlock()
+	require.Equal(t, 2, createdAfterShell, "shell execution lazily creates the replacement sandbox once")
 	err = sessionSvc.AgentQA(ctx, req, event.NewEventBus())
 	require.Error(t, err)
 	require.Equal(t, int64(2), daemon.marker.Load())

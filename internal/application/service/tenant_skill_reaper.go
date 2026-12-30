@@ -884,8 +884,11 @@ func (s *TenantSkillService) runDockerIdleReaper(ctx context.Context) {
 			ReapIdleDocker(context.Context) (int, error)
 		}); ok {
 			sweepCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-			_, err = reaper.ReapIdleDocker(sweepCtx)
+			count, err := reaper.ReapIdleDocker(sweepCtx)
 			cancel()
+			if count > 0 {
+				logger.Infof(ctx, "[sandbox] idle sweep config=%s reclaimed=%d", cfg.ID, count)
+			}
 			if err != nil {
 				logger.Warnf(ctx, "[sandbox] idle sweep for config %s failed: %v", cfg.ID, err)
 			}
@@ -894,8 +897,11 @@ func (s *TenantSkillService) runDockerIdleReaper(ctx context.Context) {
 			ReapStaleRunningContainers(context.Context, time.Duration) (int, error)
 		}); ok {
 			sweepCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-			_, err = staleReaper.ReapStaleRunningContainers(sweepCtx, 2*time.Hour)
+			count, err := staleReaper.ReapStaleRunningContainers(sweepCtx, 2*time.Hour)
 			cancel()
+			if count > 0 {
+				logger.Infof(ctx, "[sandbox] stale running container sweep config=%s stopped=%d", cfg.ID, count)
+			}
 			if err != nil {
 				logger.Warnf(ctx, "[sandbox] stale running container sweep for config %s failed: %v", cfg.ID, err)
 			}
