@@ -14,7 +14,7 @@ func TestDataSourceResyncHonorsSavedCursorAndSyncMode(t *testing.T) {
 		start int
 	}{{types.SyncModeIncremental, 1}, {types.SyncModeFull, 0}} {
 		t.Run(tc.mode, func(t *testing.T) {
-			h := newIngestAckHarness(t, true)
+			h := newIngestAckHarness(t)
 			h.ds.SyncMode = tc.mode
 			cursor, err := ingestAckCursor(1).ToJSON()
 			require.NoError(t, err)

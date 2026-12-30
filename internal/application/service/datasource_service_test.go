@@ -36,6 +36,69 @@ func TestDataSourceRetiredDraftCannotBeActivated(t *testing.T) {
 	require.Equal(t, types.DataSourceStatusPaused, draft.Status)
 }
 
+func TestRetiredDataSourceCanBeViewedAndDeleted(t *testing.T) {
+	for _, id := range []string{types.ConnectorTypeFeishu, types.ConnectorTypeDingTalk} {
+		t.Run(id, func(t *testing.T) {
+			ctx := context.Background()
+			f := newSQLiteDataSourceDeleteFixture(t)
+			svc := &DataSourceService{dsRepo: f.dsRepo, syncLogRepo: f.syncLogRepo, scheduler: f.scheduler}
+			config := &types.DataSourceConfig{
+				Type: id, ResourceIDs: []string{"saved"}, Credentials: map[string]interface{}{"token": "fixture"},
+			}
+			blob, err := config.ToJSON()
+			require.NoError(t, err)
+			f.ds.Type, f.ds.Config = id, blob
+			require.NoError(t, f.dsRepo.Update(ctx, f.ds))
+			ds, err := svc.GetDataSource(ctx, f.ds.ID)
+			require.NoError(t, err)
+			require.Equal(t, id, ds.Type)
+			sources, err := svc.ListDataSources(ctx, ds.KnowledgeBaseID)
+			require.NoError(t, err)
+			require.Len(t, sources, 1)
+			require.Equal(t, ds.ID, sources[0].ID)
+			require.Equal(t, id, sources[0].Type)
+
+			_, err = svc.CreateDataSource(ctx, &types.DataSource{Type: id, Config: blob, KnowledgeBaseID: ds.KnowledgeBaseID})
+			require.ErrorIs(t, err, types.ErrUnsupportedDataSourceType)
+			_, err = svc.UpdateDataSource(ctx, &types.DataSource{ID: ds.ID, Name: "changed"})
+			require.ErrorIs(t, err, types.ErrUnsupportedDataSourceType)
+			require.ErrorIs(t, svc.ValidateCredentials(ctx, id, config.Credentials), types.ErrUnsupportedDataSourceType)
+			_, err = svc.ManualSync(ctx, ds.ID)
+			require.ErrorIs(t, err, types.ErrUnsupportedDataSourceType)
+			require.ErrorIs(t, svc.PauseDataSource(ctx, ds.ID), types.ErrUnsupportedDataSourceType)
+			require.ErrorIs(t, svc.ResumeDataSource(ctx, ds.ID), types.ErrUnsupportedDataSourceType)
+			payload, err := json.Marshal(types.DataSourceSyncPayload{
+				DataSourceID: ds.ID, TenantID: ds.TenantID, SyncLogID: f.runningLog.ID,
+			})
+			require.NoError(t, err)
+			require.NoError(t, svc.ProcessSync(ctx, asynq.NewTask(types.TypeDataSourceSync, payload)))
+			log, err := f.syncLogRepo.FindByID(ctx, f.runningLog.ID)
+			require.NoError(t, err)
+			require.Equal(t, types.SyncLogStatusCanceled, log.Status)
+			require.Equal(t, types.ErrUnsupportedDataSourceType.Error(), log.ErrorMessage)
+
+			before, err := ds.ParseConfig()
+			require.NoError(t, err)
+			require.True(t, before.HasConfiguredCredentials(id))
+			require.NoError(t, svc.ClearDataSourceCredentials(ctx, ds.ID))
+			cleared, err := svc.GetDataSource(ctx, ds.ID)
+			require.NoError(t, err)
+			after, err := cleared.ParseConfig()
+			require.NoError(t, err)
+			require.Empty(t, after.Credentials)
+			require.Equal(t, id, after.Type)
+			require.Equal(t, config.ResourceIDs, after.ResourceIDs)
+			require.NoError(t, svc.DeleteDataSource(ctx, ds.ID))
+			_, err = svc.GetDataSource(ctx, ds.ID)
+			require.ErrorIs(t, err, datasource.ErrDataSourceNotFound)
+			sources, err = svc.ListDataSources(ctx, ds.KnowledgeBaseID)
+			require.NoError(t, err)
+			require.Empty(t, sources)
+			require.Zero(t, f.scheduler.EntryCount())
+		})
+	}
+}
+
 func TestProcessSyncCancelsWhenKnowledgeBaseDeleted(t *testing.T) {
 	ds := &types.DataSource{
 		ID:              "ds-1",
@@ -317,6 +380,18 @@ func TestAllFetchedItemsFailedErrorTruncatesChineseDetailAtRuneBoundary(t *testi
 
 const deletedItemConnectorType = "test-sync-deletion"
 
+func emitTestItems(ctx context.Context, h datasource.StreamHandler, items []types.FetchedItem, err error) (*types.SyncCursor, error) {
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range items {
+		if err := h.Emit(ctx, item); err != nil {
+			return nil, err
+		}
+	}
+	return ingestAckCursor(len(items)), nil
+}
+
 type deletedItemConnector struct{}
 
 func (deletedItemConnector) Type() string { return deletedItemConnectorType }
@@ -347,6 +422,13 @@ func (deletedItemConnector) FetchIncremental(
 ) ([]types.FetchedItem, *types.SyncCursor, error) {
 	items, err := (deletedItemConnector{}).FetchAll(context.Background(), nil, nil)
 	return items, nil, err
+}
+
+func (c deletedItemConnector) FetchStream(
+	ctx context.Context, cfg *types.DataSourceConfig, _ *types.SyncCursor, h datasource.StreamHandler,
+) (*types.SyncCursor, error) {
+	items, err := c.FetchAll(ctx, cfg, cfg.ResourceIDs)
+	return emitTestItems(ctx, h, items, err)
 }
 
 type processSyncTenantRepo struct {
@@ -775,83 +857,53 @@ func TestApplyFetchedItem_SyncDeletionScopedPerDataSource(t *testing.T) {
 	assert.NotContains(t, ks.deleted, "knowledge-b")
 }
 
-type mixedSyncConnector struct{}
-
-func (mixedSyncConnector) Type() string { return "test-sync-mixed" }
-func (mixedSyncConnector) Validate(context.Context, *types.DataSourceConfig) error {
-	return nil
-}
-
-func (mixedSyncConnector) ListResources(context.Context, *types.DataSourceConfig, string) ([]types.Resource, error) {
-	return nil, nil
-}
-
-func (mixedSyncConnector) ResolveResourceAncestors(
-	context.Context, *types.DataSourceConfig, []string,
-) ([]string, error) {
-	return nil, nil
-}
-
-func (mixedSyncConnector) FetchAll(context.Context, *types.DataSourceConfig, []string) ([]types.FetchedItem, error) {
-	return []types.FetchedItem{
-		{ExternalID: "file:gone", IsDeleted: true},
-		{ExternalID: "file:new", Content: []byte("hello"), FileName: "new.txt"},
-	}, nil
-}
-
-func (mixedSyncConnector) FetchIncremental(
-	context.Context, *types.DataSourceConfig, *types.SyncCursor,
-) ([]types.FetchedItem, *types.SyncCursor, error) {
-	items, err := (mixedSyncConnector{}).FetchAll(context.Background(), nil, nil)
-	return items, nil, err
-}
-
 func TestProcessSync_SyncDeletionsPartialWhenMixedResults(t *testing.T) {
-	configJSON, err := (&types.DataSourceConfig{Type: "test-sync-mixed"}).ToJSON()
-	require.NoError(t, err)
-
-	ds := &types.DataSource{
-		ID: "ds-mixed", TenantID: 1, KnowledgeBaseID: "kb-1",
-		Type: "test-sync-mixed", Config: configJSON,
-		SyncMode: types.SyncModeFull, Status: types.DataSourceStatusActive,
-		SyncDeletions: true,
-	}
-	syncLog := &types.SyncLog{
-		ID: "log-mixed", DataSourceID: ds.ID, TenantID: ds.TenantID,
-		Status: types.SyncLogStatusRunning, StartedAt: time.Now().UTC(),
-	}
-	repo := &keyedDeletionRepo{
-		items:         map[string]*types.Knowledge{"file:gone": {ID: "knowledge-gone"}},
-		hardDeleteErr: errors.New("hard delete failed"),
-	}
-	ks := &sweepFakeKS{repo: repo}
-	syncLogRepo := &processSyncSyncLogRepo{logs: map[string]*types.SyncLog{syncLog.ID: syncLog}}
-	registry := datasource.NewConnectorRegistry()
-	require.NoError(t, registry.Register(mixedSyncConnector{}))
-
-	svc := &DataSourceService{
-		dsRepo:            newKBDeleteDSRepo(ds.KnowledgeBaseID, ds),
-		syncLogRepo:       syncLogRepo,
-		knowledgeService:  ks,
-		kbService:         &processSyncKBService{kb: &types.KnowledgeBase{ID: ds.KnowledgeBaseID, TenantID: ds.TenantID}},
-		connectorRegistry: registry,
-		tenantRepo:        &processSyncTenantRepo{tenant: &types.Tenant{ID: ds.TenantID}},
-		tagService:        &processSyncTagService{},
-	}
-
-	payload, err := json.Marshal(types.DataSourceSyncPayload{
-		DataSourceID: ds.ID, TenantID: ds.TenantID, SyncLogID: syncLog.ID, ForceFull: true,
+	t.Run("permanent rejection and creation", func(t *testing.T) {
+		h := newIngestAckHarness(t)
+		h.ds.SyncDeletions = true
+		h.connector.items = h.connector.items[1:]
+		h.connector.items[0].FileName = "blocked.mp4"
+		require.NoError(t, h.svc.ProcessSync(context.Background(), h.task))
+		log := h.syncLogRepo.snapshot(h.syncLogID)
+		require.Equal(t, types.SyncLogStatusPartial, log.Status)
+		require.Equal(t, 1, log.ItemsFailed)
+		require.Equal(t, 1, log.ItemsCreated)
+		require.Zero(t, deletionFailedCount(t, log))
+		require.True(t, h.sink.stored["last"])
 	})
-	require.NoError(t, err)
-	err = svc.ProcessSync(context.Background(), asynq.NewTask(types.TypeDataSourceSync, payload))
-	require.NoError(t, err, "partial failure must not fail the whole sync")
+	t.Run("unconfirmed deletion stops progress", func(t *testing.T) {
+		h := newIngestAckHarness(t)
+		h.ds.SyncDeletions = true
+		h.sink.repo = &keyedDeletionRepo{
+			items:         map[string]*types.Knowledge{"file:gone": {ID: "knowledge-gone"}},
+			hardDeleteErr: errors.New("hard delete failed"),
+		}
+		h.connector.items[1] = types.FetchedItem{ExternalID: "file:gone", IsDeleted: true}
+		require.Error(t, h.svc.ProcessSync(context.Background(), h.task))
+		log := h.syncLogRepo.snapshot(h.syncLogID)
+		require.Equal(t, types.SyncLogStatusFailed, log.Status)
+		require.Equal(t, 1, log.ItemsCreated)
+		require.Equal(t, 1, log.ItemsFailed)
+		require.Equal(t, 1, deletionFailedCount(t, log))
+		require.Zero(t, log.ItemsDeleted)
+		require.False(t, h.sink.stored["last"])
+		cursor, err := h.ds.ParseSyncCursor()
+		require.NoError(t, err)
+		require.Equal(t, 1, ingestAckOffset(cursor))
+	})
+}
 
-	updated := syncLogRepo.logs[syncLog.ID]
-	require.NotNil(t, updated)
-	assert.Equal(t, types.SyncLogStatusPartial, updated.Status)
-	assert.Equal(t, 1, updated.ItemsFailed)
-	assert.Equal(t, 1, updated.ItemsCreated)
-	assert.Contains(t, updated.ErrorMessage, "deletion failure(s) will only retry on the next full sync")
+func TestProcessSyncRejectsNonStreamingConnector(t *testing.T) {
+	h := newSyncDeletionHarness(t, true, "ds-no-stream", "log-no-stream", nil, nil)
+	// Expose only the base interface, even though the underlying fake can stream.
+	require.NoError(t, h.svc.connectorRegistry.Register(struct{ datasource.Connector }{deletedItemConnector{}}))
+	log, err := h.run(t)
+	require.ErrorIs(t, err, asynq.SkipRetry)
+	require.Equal(t, types.SyncLogStatusFailed, log.Status)
+	require.Contains(t, log.ErrorMessage, "does not support streaming sync")
+	require.Equal(t, types.DataSourceStatusError, h.ds.Status)
+	require.Empty(t, h.ds.LastSyncCursor)
+	require.Empty(t, h.knowledgeSvc.deleted)
 }
 
 func TestIngestItem_URLCreationMetadataAttachFailure(t *testing.T) {

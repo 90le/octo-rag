@@ -51,7 +51,7 @@ Only declare capabilities the implementation actually supports.
 | `Validate` | Check connection, authentication and saved selection requirements. Implement the optional `ValidateCredentials` method for discovery before a selection exists |
 | `ListResources` | An empty `parentID` requests roots. A hierarchical provider returns direct children for a nonempty parent. A flat provider can return an empty slice for non-root calls |
 | `ResolveResourceAncestors` | Return deduplicated ancestor IDs needed to reveal saved selections. Flat or already complete pickers can return an empty slice |
-| `FetchAll` | Fetch the selected resources for a full batch import |
+| `FetchAll` | Return all items for callers that request the full selection directly |
 | `FetchIncremental` | Return changed items and the next cursor. Handle a missing cursor and retain a safe retry point on partial failure |
 
 For each selectable [`Resource`](../types/datasource.go), set `ExternalID`, `Name` and `Type`. Use `ParentID` and `HasChildren` for lazy loading. Check that nested selections survive reopening the editor and that removed resources can be deselected.
@@ -62,10 +62,10 @@ For each selectable [`Resource`](../types/datasource.go), set `ExternalID`, `Nam
 
 **Full sync and incremental sync.** Choose a cursor that can represent the provider's actual guarantees. A linear offset or commit needs a contiguous confirmed prefix. A per-file map can retain individual failures for a later run. Do not advance a cursor just because a remote download succeeded. Review [the service's acknowledgement logic](../application/service/datasource_service.go) and [ingestion regression tests](../application/service/datasource_ingest_ack_test.go).
 
+For document sync outside the GitHub plan, implement `StreamingConnector.FetchStream`. Call `h.Emit` for changes, `h.Checkpoint` at safe boundaries and return a final cursor. `ProcessSync` does not dispatch to `FetchAll` or `FetchIncremental`.
+
 | Optional capability | When to implement it |
 | --- | --- |
-| `FullSyncWithCursor.FetchAllFromCursor` | A full batch needs the prior cursor to identify source removals |
-| `StreamingConnector.FetchStream` | Process large sources incrementally. Call `h.Emit` for changes, `h.Checkpoint` at safe boundaries and return a final cursor |
 | `FullStreamingConnector.FetchFullStream` | Re-fetch the full selection while keeping its old deletion baseline |
 | `ItemFailureIsolatingConnector.IsolatesItemIngestFailures` | Each item has independent version state. Only a matching `errors.Is(err, datasource.ErrItemIngestFailed)` may be isolated. Keep it retryable, continue the scan and propagate all other errors |
 | `OutcomeStreamHandler` | The service can expose acceptance, current versions, deletion settings and local file state. Check for this optional handler before using it |

@@ -982,192 +982,13 @@ func (s *DataSourceService) ProcessSync(ctx context.Context, task *asynq.Task) e
 		return s.processGitHubDocumentRun(ctx, connector, ds, config, syncLog, payload, wasPaused, runGuard, guard)
 	}
 
-	// Streaming path: connectors that support it interleave fetch→ingest→
-	// checkpoint so a large sync bounds memory and resumes after a timeout
-	// instead of restarting (Tencent/WeKnora#2136). Others fall back below.
-	if sc, ok := connector.(datasource.StreamingConnector); ok {
-		return s.processSyncStreaming(ctx, sc, ds, syncLog, config, payload, wasPaused, runGuard)
+	sc, ok := connector.(datasource.StreamingConnector)
+	if !ok {
+		cause := fmt.Errorf("connector %q does not support streaming sync", ds.Type)
+		logger.Errorf(ctx, "%v", cause)
+		return s.failSyncRun(ctx, ds, syncLog, nil, cause.Error(), wasPaused, cause, false)
 	}
-
-	// Fetch items based on sync mode
-	var items []types.FetchedItem
-	var nextCursor *types.SyncCursor
-	var fetchErr error
-
-	if err := ensureSyncRunActive(ctx, runGuard); err != nil {
-		return s.finishSyncRunGuardError(ctx, ds, syncLog, nil, wasPaused, err)
-	}
-	if payload.ForceFull || ds.SyncMode == types.SyncModeFull {
-		if full, ok := connector.(datasource.FullSyncWithCursor); ok {
-			cursor, _ := ds.ParseSyncCursor()
-			items, nextCursor, fetchErr = full.FetchAllFromCursor(ctx, config, config.ResourceIDs, cursor)
-		} else {
-			items, fetchErr = connector.FetchAll(ctx, config, config.ResourceIDs)
-		}
-		logger.Infof(ctx, "full sync fetched %d items", len(items))
-	} else {
-		// Incremental sync
-		cursor, _ := ds.ParseSyncCursor()
-		items, nextCursor, fetchErr = connector.FetchIncremental(ctx, config, cursor)
-		logger.Infof(ctx, "incremental sync fetched %d items", len(items))
-	}
-	if err := ensureSyncRunActive(ctx, runGuard); err != nil {
-		return s.finishSyncRunGuardError(ctx, ds, syncLog, nil, wasPaused, err)
-	}
-	if err := guard.check(ctx); err != nil {
-		return s.stopSyncAfterAccessChange(ctx, ds, syncLog, nil, wasPaused, err)
-	}
-
-	var fetchWarnings []string
-	var partialFetch *datasource.PartialFetchError
-	if errors.As(fetchErr, &partialFetch) {
-		fetchWarnings = partialFetch.Details
-		fetchErr = nil
-	}
-
-	if fetchErr != nil {
-		// Preserve progress so a transient outage does not force a full re-ingest.
-		if nextCursor != nil {
-			if cursorJSON, cerr := nextCursor.ToJSON(); cerr == nil {
-				ds.LastSyncCursor = cursorJSON
-			}
-		}
-		logger.Errorf(ctx, "fetch operation failed: %v", fetchErr)
-		return s.failSyncRun(ctx, ds, syncLog, nil,
-			fmt.Sprintf("Fetch failed: %v", fetchErr), wasPaused, fetchErr, githubSyncFailurePolicy(ds.Type, fetchErr))
-	}
-
-	// Process fetched items and write to knowledge base
-	result := &types.SyncResult{
-		Total: len(items), SkippedSensitive: config.SkippedSensitive, SkippedExcluded: config.SkippedExcluded,
-	}
-	if result.SkippedSensitive > 0 {
-		logger.Warnf(
-			ctx,
-			"GitHub document sync skipped %d mandatory-sensitive candidate(s); historical indexed rows were not purged",
-			result.SkippedSensitive,
-		)
-	}
-	if result.SkippedExcluded > 0 {
-		logger.Infof(
-			ctx,
-			"GitHub document sync skipped %d user-excluded candidate(s); historical indexed rows were not purged",
-			result.SkippedExcluded,
-		)
-	}
-
-	// Set tenant context so KnowledgeService can resolve tenant info correctly
-	ctx = types.WithTenantScope(ctx, ds.TenantID, nil, "")
-
-	tenant, err := s.tenantRepo.GetTenantByID(ctx, ds.TenantID)
-	if err != nil {
-		logger.Errorf(ctx, "failed to get tenant info: %v", err)
-		return s.failSyncRun(ctx, ds, syncLog, nil,
-			fmt.Sprintf("Failed to get tenant info: %v", err), wasPaused, err, true)
-	}
-	ctx = types.WithTenantScope(ctx, 0, tenant, "")
-
-	// Auto-tag: find or create a tag for this data source so synced items are easily identifiable
-	autoTagIDs := s.resolveAutoTagIDs(ctx, ds)
-
-	var ingestErr error
-	for index, item := range items {
-		if err := runGuard.beforeItem(ctx, index); err != nil {
-			if errors.Is(err, errSyncRunTerminated) {
-				return stopSyncAfterRunTermination(err)
-			}
-			return s.finishSyncRunGuardError(ctx, ds, syncLog, result, wasPaused, err)
-		}
-		if err := guard.beforeItem(ctx, index); err != nil {
-			return s.stopSyncAfterAccessChange(ctx, ds, syncLog, result, wasPaused, err)
-		}
-		item := item
-		_, itemErr := s.applyFetchedItem(withKBActivitySuppressed(ctx), ds, &item, autoTagIDs, result)
-		// Cursorless bulk imports retain partial-result reporting. A deletion
-		// failure must not acknowledge an incremental cursor.
-		if item.IsDeleted && nextCursor == nil {
-			continue
-		}
-		if itemErr != nil && ingestErr == nil && ds.Type != types.ConnectorTypeGitHub && ds.Type != localfolder.Type {
-			ingestErr = itemErr
-		}
-	}
-	if err := ensureSyncRunActive(ctx, runGuard); err != nil {
-		return s.finishSyncRunGuardError(ctx, ds, syncLog, result, wasPaused, err)
-	}
-	if err := guard.check(ctx); err != nil {
-		return s.stopSyncAfterAccessChange(ctx, ds, syncLog, result, wasPaused, err)
-	}
-
-	resultJSON, _ := result.ToJSON()
-	if ingestErr != nil {
-		if updateErr := s.updateSyncRunResult(ctx, ds, syncLog, result, resultJSON,
-			types.SyncLogStatusFailed, ingestErr.Error(), wasPaused, true); updateErr != nil {
-			return updateErr
-		}
-		return ingestErr
-	}
-	if err := allFetchedItemsFailedError(result); err != nil &&
-		(ds.Type == types.ConnectorTypeGitHub || ds.Type == localfolder.Type || hasRetryableSyncFailures(result)) {
-		logger.Errorf(ctx, "data source sync failed while processing fetched items: %v", err)
-		retryable := allFetchedItemsRetryable(ds.Type, result)
-		if updateErr := s.updateSyncRunResult(ctx, ds, syncLog, result, resultJSON,
-			types.SyncLogStatusFailed, err.Error(), wasPaused, retryable); updateErr != nil {
-			return updateErr
-		}
-		if !retryable {
-			return fmt.Errorf("%w: %w", asynq.SkipRetry, err)
-		}
-		return err
-	}
-
-	// A cursor is only acknowledged once every item it covers is either stored
-	// or permanently rejected. Advancing past an item the sink did not accept
-	// makes the next run skip it: the source reports no change, so the document
-	// never reappears. Defer only on retryable failures — an item the connector
-	// proved cannot ever be ingested (unsupported type, duplicate owned by
-	// another source) must not pin the cursor, or the source stalls forever.
-	// A repository manifest is likewise only acknowledged after all selected
-	// documents are usable.
-	if nextCursor != nil && !hasRetryableSyncFailures(result) {
-		cursorJSON, _ := nextCursor.ToJSON()
-		ds.LastSyncCursor = cursorJSON
-	}
-
-	ds.LastSyncAt = timePtr(time.Now().UTC())
-	syncStatus := types.SyncLogStatusSuccess
-	syncErrorMessage := ""
-	if len(fetchWarnings) > 0 {
-		syncStatus = types.SyncLogStatusPartial
-		syncErrorMessage = fmt.Sprintf("Some feeds failed: %s", strings.Join(fetchWarnings, "; "))
-		for _, w := range fetchWarnings {
-			result.Errors = append(result.Errors, types.SyncItemError{Message: w})
-		}
-		resultJSON, _ = result.ToJSON()
-	}
-	if result.Failed > 0 {
-		// Per-document failures flip the sync to partial so the drawer shows
-		// which docs didn't make it (mirrors the streaming path). Deletion
-		// failures additionally only retry on a later full sync.
-		syncStatus = types.SyncLogStatusPartial
-		if syncErrorMessage != "" {
-			syncErrorMessage += "; "
-		}
-		syncErrorMessage += fmt.Sprintf("%d document(s) failed to sync", result.Failed)
-		if result.DeletionFailed > 0 {
-			syncErrorMessage += fmt.Sprintf(
-				"; %d deletion failure(s) will only retry on the next full sync", result.DeletionFailed)
-		}
-	}
-	if err := s.updateSyncRunResult(ctx, ds, syncLog, result, resultJSON,
-		syncStatus, syncErrorMessage, wasPaused, false); err != nil {
-		return err
-	}
-
-	logger.Infof(ctx, "data source sync completed: ds=%s created=%d updated=%d deleted=%d",
-		payload.DataSourceID, syncLog.ItemsCreated, syncLog.ItemsUpdated, syncLog.ItemsDeleted)
-
-	return nil
+	return s.processSyncStreaming(ctx, sc, ds, syncLog, config, payload, wasPaused, runGuard)
 }
 
 // resolveAutoTagIDs finds or creates the per-data-source tag applied to every
@@ -1367,9 +1188,7 @@ func fetchFailureSyncError(item *types.FetchedItem, rawMsg string) types.SyncIte
 }
 
 // applyFetchedItem writes a single fetched item into the knowledge base and
-// updates result counters. It is the shared core of the batch loop and the
-// streaming handler so item classification (deleted / empty / ingest outcome)
-// stays identical across both fetch paths.
+// updates result counters without requiring a streaming handler.
 func (s *DataSourceService) applyFetchedItem(
 	ctx context.Context, ds *types.DataSource, item *types.FetchedItem,
 	tagIDs []string, result *types.SyncResult,
@@ -1503,13 +1322,7 @@ func (s *DataSourceService) ingestFetchedItem(
 			logger.Warnf(ctx, "item %q (external_id=%s) fetch failed: %s", item.Title, item.ExternalID, errMsg)
 			result.Failed++
 			failure := fetchFailureSyncError(item, errMsg)
-			// Only a trusted connector signal can advance a cursor. A free-form
-			// error_reason_code in remote metadata must not grant that privilege.
-			if item.DownloadTooLarge && failure.Code == "dingtalk_document_too_large" {
-				recordDeterministicSyncError(result, failure)
-			} else {
-				recordSyncError(result, failure)
-			}
+			recordSyncError(result, failure)
 			return failure.Code, nil
 		} else {
 			logger.Infof(ctx, "skipping item %q (external_id=%s): no content or URL", item.Title, item.ExternalID)

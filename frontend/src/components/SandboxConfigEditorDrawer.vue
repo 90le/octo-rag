@@ -166,6 +166,10 @@
 
       <section v-if="currentStepKey === 'runtime'" class="setting-drawer__section">
         <h4 class="setting-drawer__section-title">{{ $t('settings.sandbox.sectionRuntime') }}</h4>
+        <t-alert theme="info" class="compact-alert runtime-scope" :title="$t('settings.sandbox.runtimeScope')">
+          <p>{{ $t('settings.sandbox.webRuntime') }}</p>
+          <p>{{ $t('settings.sandbox.imRuntime') }}</p>
+        </t-alert>
         <div class="runtime-fields">
           <!--
             Each number keeps its own label and its own sentence — the reason
@@ -856,6 +860,12 @@ function onBackendChange() {
 
 .identity-hint {
   margin: 0;
+}
+
+.runtime-scope {
+  margin-bottom: 12px;
+  overflow-wrap: anywhere;
+  p { margin: 4px 0 0; }
 }
 
 .compact-alert {

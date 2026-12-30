@@ -66,8 +66,7 @@ func newStreamHandler(svc *DataSourceService, ds *types.DataSource, result *type
 	return &streamSyncHandler{svc: svc, ds: ds, result: result, syncLog: syncLog}
 }
 
-// Emit routes items through the same classification as the batch loop: deleted
-// items count into result.Deleted (the actual deletion, scoping and failure
+// Emit counts deleted items in result.Deleted (the actual deletion, scoping and failure
 // counters are covered by the ProcessSync tests) and connector-reported
 // failures (an item carrying only a Metadata["error"]) land in result.Failed
 // with a message — never silently lost.
