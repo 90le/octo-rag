@@ -10,68 +10,24 @@ import (
 	"unicode"
 
 	"github.com/Tencent/WeKnora/internal/background"
-	"github.com/Tencent/WeKnora/internal/sandbox/allocation"
-	"github.com/Tencent/WeKnora/internal/sandbox/workspace"
 )
 
-// SessionSandboxBindingVersion is the schema of a per-session machine binding.
+// SessionSandboxBindingVersion is the schema of a per-session key binding.
 const SessionSandboxBindingVersion = 1
 
-// UserSandboxBindingVersion is the schema of a shared user machine binding.
-const UserSandboxBindingVersion = 2
-
-// SessionSandboxKey addresses persistent sandbox state.
-//
-// With User zero it is today's per-session key. With User set and SessionID
-// empty it addresses a shared user machine (binding, lifecycle lock); with
-// both set it addresses one session's leases on that machine (turn lease,
-// rewind lock).
+// SessionSandboxKey identifies one tenant-owned session.
 type SessionSandboxKey struct {
 	TenantID  uint64
 	SessionID string
-	User      allocation.UserMachine
-}
-
-// IsUserScoped reports a key on a shared user machine.
-func (k SessionSandboxKey) IsUserScoped() bool { return k.User.OwnerID != "" }
-
-// IsUserMachine reports the machine-level key of a shared user machine.
-func (k SessionSandboxKey) IsUserMachine() bool { return k.IsUserScoped() && k.SessionID == "" }
-
-// Machine is the key the binding and the lifecycle lock live under.
-func (k SessionSandboxKey) Machine() SessionSandboxKey {
-	if k.IsUserScoped() {
-		return SessionSandboxKey{TenantID: k.TenantID, User: k.User}
-	}
-	return k
 }
 
 // String identifies the key in logs without the owner id.
 func (k SessionSandboxKey) String() string {
-	if k.IsUserScoped() {
-		if k.SessionID == "" {
-			return fmt.Sprintf("user-machine(tenant=%d,config=%d/%s)",
-				k.TenantID, k.User.ConfigTenantID, k.User.ConfigID)
-		}
-		return fmt.Sprintf("user-session(tenant=%d,session=%s)", k.TenantID, k.SessionID)
-	}
 	return fmt.Sprintf("session(tenant=%d,session=%s)", k.TenantID, k.SessionID)
 }
 
 // Validate rejects keys that cannot address sandbox state.
 func (k SessionSandboxKey) Validate() error {
-	if k.IsUserScoped() {
-		if err := k.User.Validate(); err != nil {
-			return fmt.Errorf("sandbox binding: %w", err)
-		}
-		if k.TenantID != k.User.OwnerTenantID {
-			return errors.New("sandbox binding tenant must be the user machine's owner tenant")
-		}
-		if k.SessionID != "" && !workspace.IsCanonicalUUID(k.SessionID) {
-			return errors.New("sandbox binding session on a user machine must be a canonical UUID")
-		}
-		return nil
-	}
 	if k.TenantID == 0 || strings.TrimSpace(k.SessionID) == "" {
 		return errors.New("sandbox binding requires tenant and session")
 	}
@@ -125,11 +81,6 @@ type SessionSandboxBinding struct {
 	// Empty for Docker (no such credential) and for bindings written before
 	// this field existed; both are valid.
 	TrafficAccessToken string `json:"traffic_access_token,omitempty"`
-
-	// OwnerID and ConfigTenantID complete a user machine's identity
-	// (version 2). Empty on per-session bindings.
-	OwnerID        string `json:"owner_id,omitempty"`
-	ConfigTenantID uint64 `json:"config_tenant_id,omitempty"`
 }
 
 // Validate checks a binding against its schema and authoritative key.
@@ -137,26 +88,11 @@ func (b SessionSandboxBinding) Validate(key SessionSandboxKey) error {
 	if err := key.Validate(); err != nil {
 		return err
 	}
-	if key.IsUserScoped() {
-		if !key.IsUserMachine() {
-			return errors.New("sandbox binding must be addressed by its user machine key")
-		}
-		if b.Version != UserSandboxBindingVersion {
-			return fmt.Errorf("user sandbox binding version must be %d, got %d", UserSandboxBindingVersion, b.Version)
-		}
-		if b.TenantID != key.TenantID || b.SessionID != "" ||
-			b.OwnerID != key.User.OwnerID ||
-			b.ConfigTenantID != key.User.ConfigTenantID ||
-			b.ConfigID != key.User.ConfigID {
-			return errors.New("sandbox binding identity does not match its key")
-		}
-	} else {
-		if b.Version != SessionSandboxBindingVersion {
-			return fmt.Errorf("sandbox binding version must be %d, got %d", SessionSandboxBindingVersion, b.Version)
-		}
-		if b.TenantID != key.TenantID || b.SessionID != key.SessionID {
-			return errors.New("sandbox binding identity does not match its key")
-		}
+	if b.Version != SessionSandboxBindingVersion {
+		return fmt.Errorf("sandbox binding version must be %d, got %d", SessionSandboxBindingVersion, b.Version)
+	}
+	if b.TenantID != key.TenantID || b.SessionID != key.SessionID {
+		return errors.New("sandbox binding identity does not match its key")
 	}
 	if !isRemoteProvider(b.Provider) {
 		return fmt.Errorf("unsupported sandbox binding provider %q", b.Provider)
@@ -280,8 +216,7 @@ func invalidateBindingsByConfig(
 }
 
 // markBindingKeysStale marks every listed binding of configID stale, one key
-// at a time under that key's lifecycle lock. Shared with the user machines
-// the manager enumerates from the allocation registry.
+// at a time under that key's lifecycle lock.
 func markBindingKeysStale(
 	ctx context.Context, store tenantBindingScanner, keys []SessionSandboxKey, configID string,
 ) (int, error) {
@@ -398,7 +333,7 @@ func (s *MemorySessionSandboxBindingStore) Get(
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	binding, ok := s.bindings[key.Machine()]
+	binding, ok := s.bindings[key]
 	if !ok {
 		return nil, nil
 	}
@@ -424,11 +359,10 @@ func (s *MemorySessionSandboxBindingStore) Create(
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	machine := key.Machine()
-	if _, exists := s.bindings[machine]; exists {
+	if _, exists := s.bindings[key]; exists {
 		return false, nil
 	}
-	s.bindings[machine] = binding
+	s.bindings[key] = binding
 	return true, nil
 }
 
@@ -448,12 +382,11 @@ func (s *MemorySessionSandboxBindingStore) DeleteIfMatch(
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	machine := key.Machine()
-	binding, exists := s.bindings[machine]
+	binding, exists := s.bindings[key]
 	if !exists || binding.Provider != provider || binding.SandboxID != sandboxID {
 		return false, nil
 	}
-	delete(s.bindings, machine)
+	delete(s.bindings, key)
 	return true, nil
 }
 
@@ -477,8 +410,7 @@ func (s *MemorySessionSandboxBindingStore) ReplaceTrafficTokenIfMatch(
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	machine := key.Machine()
-	binding, exists := s.bindings[machine]
+	binding, exists := s.bindings[key]
 	if !exists ||
 		binding.Provider != expected.Provider ||
 		binding.SandboxID != expected.SandboxID {
@@ -488,7 +420,7 @@ func (s *MemorySessionSandboxBindingStore) ReplaceTrafficTokenIfMatch(
 		return false, nil
 	}
 	binding.TrafficAccessToken = token
-	s.bindings[machine] = binding
+	s.bindings[key] = binding
 	return true, nil
 }
 
@@ -512,7 +444,7 @@ func (s *MemorySessionSandboxBindingStore) listTenantBindingKeys(
 	defer s.mu.Unlock()
 	var keys []SessionSandboxKey
 	for key := range s.bindings {
-		if key.TenantID == tenantID && !key.IsUserScoped() {
+		if key.TenantID == tenantID {
 			keys = append(keys, key)
 		}
 	}
@@ -530,8 +462,7 @@ func (s *MemorySessionSandboxBindingStore) markBindingStale(
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	machine := key.Machine()
-	binding, exists := s.bindings[machine]
+	binding, exists := s.bindings[key]
 	if !exists ||
 		binding.Provider != expected.Provider ||
 		binding.SandboxID != expected.SandboxID {
@@ -539,11 +470,11 @@ func (s *MemorySessionSandboxBindingStore) markBindingStale(
 	}
 	marked := staleAt
 	binding.StaleAt = &marked
-	s.bindings[machine] = binding
+	s.bindings[key] = binding
 	return true, nil
 }
 
-// WithLifecycleLock runs fn while holding the process-local lock for key.Machine().
+// WithLifecycleLock runs fn while holding the process-local lock for key.
 func (s *MemorySessionSandboxBindingStore) WithLifecycleLock(
 	ctx context.Context,
 	key SessionSandboxKey,
@@ -555,13 +486,12 @@ func (s *MemorySessionSandboxBindingStore) WithLifecycleLock(
 	if fn == nil {
 		return errors.New("sandbox lifecycle lock callback is required")
 	}
-	machine := key.Machine()
 
 	s.mu.Lock()
-	lock := s.locks[machine]
+	lock := s.locks[key]
 	if lock == nil {
 		lock = &memoryLifecycleLock{semaphore: make(chan struct{}, 1)}
-		s.locks[machine] = lock
+		s.locks[key] = lock
 	}
 	lock.users++
 	s.mu.Unlock()
@@ -569,13 +499,13 @@ func (s *MemorySessionSandboxBindingStore) WithLifecycleLock(
 	select {
 	case lock.semaphore <- struct{}{}:
 	case <-ctx.Done():
-		s.dropMemoryLifecycleLockUser(machine, lock)
+		s.dropMemoryLifecycleLockUser(key, lock)
 		return ctx.Err()
 	}
 
 	defer func() {
 		<-lock.semaphore
-		s.dropMemoryLifecycleLockUser(machine, lock)
+		s.dropMemoryLifecycleLockUser(key, lock)
 	}()
 	if err := ctx.Err(); err != nil {
 		return err

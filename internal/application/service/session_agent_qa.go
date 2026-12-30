@@ -106,7 +106,6 @@ type ownTurnHolder struct {
 
 // SSE detachment copies the turn's admission member IDs, but not private
 // context keys. Use a unique process-local member, never a client request ID.
-// It does not name or exempt any provider or shared-machine admission lease.
 var ownWebTurns sync.Map
 
 func (h *ownTurnHolder) attach(ctx context.Context) (context.Context, func()) {

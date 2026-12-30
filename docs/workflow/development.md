@@ -50,6 +50,12 @@ python3 scripts/octo_finish.py --branch "$branch" --expect "$head_sha" --apply
 
 - **冲突、重跑与撤销**：与 `main` 冲突时在分支 `git merge origin/main`（禁用 rebase）；确认为运行环境抖动（如上游解析器 `test_large_pdf_buffers_are_released_after_rpc` 偶发波动）可用 `gh run rerun <run-id> -R 90le/octo-rag`；撤销已合入 PR 从 `origin/main` 切 `fix/*` 并 `git revert -m 1 <提交>`。
 
+### PR 收敛与复审护栏
+
+- **复审返工最多 2 轮**。Lead 先分级，只修复真实功能缺陷、安全不变量破坏与 CI 阻断项。达到上限仍未收敛时停止返工，向维护者汇报，由维护者决定收口或拆分。
+- **完整验证**。推送前跑改动包的完整无过滤单测，禁止用窄过滤代替。涉及并发或锁须跑 `-race`，涉及接口、结构体或 Swagger 注解须运行 `go run ./scripts/swagger-gen` 并通过 `go test ./docs/...`。推送后等待全部 CI 结束，逐项查清失败日志，禁止为赶下一轮复审中途取消 CI。
+- **控制复杂度**。保持单一主题小 PR。单文件新增逻辑明显膨胀或连续返工仍在增加状态时，Lead 须停下简化设计，避免为极低概率或脑裂场景反复叠加状态机。
+
 ### 依赖安全更新
 
 - Dependabot 安全 PR 按依赖清单分组检查，合并前须核对行为变化与锁文件兼容性（前端大版本升级须人工实测，不盲合）。

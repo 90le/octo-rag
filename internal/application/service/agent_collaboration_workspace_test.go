@@ -507,7 +507,7 @@ func TestChannelCollaborationNarrowOriginalScope(t *testing.T) {
 type sharedLayoutManager struct{ capableManager }
 
 func (m *sharedLayoutManager) SessionWorkspaceLayout(_ context.Context, id string) (sandbox.WorkspaceLayout, error) {
-	return sandbox.UserWorkspaceLayout(id)
+	return sandbox.RemoteWorkspaceLayout(), nil
 }
 
 type sharedLayoutStore struct {
@@ -518,7 +518,7 @@ type sharedLayoutStore struct {
 }
 
 func (s *sharedLayoutStore) SessionWorkspaceLayout(_ context.Context, id string) (sandbox.WorkspaceLayout, error) {
-	return sandbox.UserWorkspaceLayout(id)
+	return sandbox.RemoteWorkspaceLayout(), nil
 }
 
 func (s *sharedLayoutStore) ListSessionFiles(_ context.Context, id, dir string) ([]sandbox.RemoteDirEntry, error) {
@@ -551,10 +551,7 @@ func (s *sharedLayoutStore) WriteSessionWorkspaceFile(ctx context.Context, id, f
 func TestCreateAgentEngineSharedSandboxLayout(t *testing.T) {
 	const parent = "0f8fad5b-d9cb-469f-a165-70867728950e"
 	const child = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
-	layout, err := sandbox.UserWorkspaceLayout(parent)
-	require.NoError(t, err)
-	other, err := sandbox.UserWorkspaceLayout(child)
-	require.NoError(t, err)
+	layout := sandbox.RemoteWorkspaceLayout()
 	s, _, _, ctx := collaborationService(t)
 	ctx = types.WithSharedSandboxSessionID(types.WithSessionID(ctx, child), parent)
 	files := &sharedLayoutStore{parent: parent, root: layout.Root}
@@ -567,7 +564,6 @@ func TestCreateAgentEngineSharedSandboxLayout(t *testing.T) {
 	_, err = engine.Execute(ctx, child, "message", "hello", nil)
 	require.NoError(t, err)
 	require.Contains(t, model.lastSystemPrompt, "Session workspace: "+layout.Root)
-	require.NotContains(t, model.lastSystemPrompt, other.Root)
 	require.Contains(t, model.lastToolDescriptions[tools.ToolListSandboxFiles], layout.Root)
 	registry := tools.NewToolRegistry()
 	svc.registerSandboxFileTools(ctx, registry, parent, cfg, tools.HostApprovals{})

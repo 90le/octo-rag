@@ -239,21 +239,6 @@ func (a *PinnedSessionSandbox) HasRewindLock(ctx context.Context, sessionID stri
 	return false, nil
 }
 
-// BeginWorkspaceFork opens a shared-machine fork through the session's
-// pinned manager. Backends without shared machines cannot.
-func (a *PinnedSessionSandbox) BeginWorkspaceFork(
-	ctx context.Context, sourceSessionID string,
-) (sandbox.WorkspaceFork, error) {
-	mgr := a.manager(ctx, sourceSessionID)
-	starter, ok := mgr.(interface {
-		BeginWorkspaceFork(context.Context, string) (sandbox.WorkspaceFork, error)
-	})
-	if !ok {
-		return nil, sandbox.ErrSharedSandbox
-	}
-	return starter.BeginWorkspaceFork(ctx, sourceSessionID)
-}
-
 // CreateForkSnapshot snapshots the session's already-bound sandbox through the
 // pinned manager. Managers that do not expose the method return an error so
 // fork can degrade to SNAPSHOT_UNSUPPORTED.

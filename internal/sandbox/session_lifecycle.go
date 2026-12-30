@@ -12,7 +12,6 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/common/redislock"
 	"github.com/Tencent/WeKnora/internal/sandbox/admission"
-	"github.com/Tencent/WeKnora/internal/sandbox/allocation"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -27,10 +26,7 @@ const (
 	// must filter by config as well as tenant/session ownership.
 	remoteMetadataConfigID = "weknora_sandbox_config_id"
 
-	// User machines are identified by their allocation digest, never by a
-	// session. weknora_tenant_id on a user machine is the CONFIG owner, so
-	// the config inventory and the credential-change sweep include every
-	// borrower's machine; the owner tenant is recorded separately.
+	// Reject legacy labels during IM inspection and exclude old containers from automatic cleanup.
 	remoteMetadataOwnerTenantID = "weknora_owner_tenant_id"
 	remoteMetadataMachineDigest = "weknora_machine_digest"
 	remoteMetadataAllocation    = "weknora_allocation"
@@ -60,11 +56,6 @@ type remoteSessionLifecycle struct {
 	// (session fork). Optional; nil keeps the default behaviour.
 	bootstrapper SessionBootstrapper
 
-	// namespace and admission are set only when the deployment can host
-	// shared user machines; user keys are refused without them.
-	namespace string
-	admission admission.Registry
-
 	// createGate registers every provider Create on the config (C13). Nil
 	// means creates are not registered.
 	createGate     admission.Registry
@@ -72,14 +63,6 @@ type remoteSessionLifecycle struct {
 }
 
 type lifecycleOption func(*remoteSessionLifecycle)
-
-// withUserMachines enables shared user machines on this lifecycle.
-func withUserMachines(namespace string, reg admission.Registry) lifecycleOption {
-	return func(l *remoteSessionLifecycle) {
-		l.namespace = namespace
-		l.admission = reg
-	}
-}
 
 // withConfigCreateGate makes every provider Create register with the
 // config first (C13). Without a registry creates are not registered.
@@ -141,10 +124,6 @@ func newRemoteSessionLifecycle(
 	return l, nil
 }
 
-func (l *remoteSessionLifecycle) digest(key SessionSandboxKey) string {
-	return key.User.Digest(l.namespace)
-}
-
 // Resolve returns the current provider's sandbox for key, creating or
 // recovering one under the distributed lifecycle lock when necessary.
 func (l *remoteSessionLifecycle) Resolve(
@@ -154,12 +133,9 @@ func (l *remoteSessionLifecycle) Resolve(
 	if err := key.Validate(); err != nil {
 		return nil, err
 	}
-	if key.IsUserScoped() && l.admission == nil {
-		return nil, errors.New("resolve remote sandbox: user machines require an admission registry")
-	}
 
 	var handle RemoteSandboxHandle
-	err := l.bindings.WithLifecycleLock(ctx, key.Machine(), func(lockCtx context.Context) error {
+	err := l.bindings.WithLifecycleLock(ctx, key, func(lockCtx context.Context) error {
 		resolved, err := l.resolveLocked(lockCtx, key)
 		if err != nil {
 			return err
@@ -202,35 +178,27 @@ func (l *remoteSessionLifecycle) resolveLocked(
 	ctx context.Context,
 	key SessionSandboxKey,
 ) (RemoteSandboxHandle, error) {
-	machine := key.Machine()
-	binding, err := l.readBinding(ctx, machine)
+	binding, err := l.readBinding(ctx, key)
 	if err != nil {
 		return nil, err
 	}
 
-	// A per-session machine dies with its session. A shared machine never
-	// does: the manager refuses a deleted session before calling here, and
-	// the machine is reclaimed only by explicit release or the empty-machine
-	// GC. Running this check on a user key would let one stale request
-	// destroy every session's workspace.
-	if !key.IsUserScoped() {
-		exists, err := l.sessionChecker.SessionExists(ctx, key)
-		if err != nil {
-			return nil, fmt.Errorf("check owning session: %w", err)
+	exists, err := l.sessionChecker.SessionExists(ctx, key)
+	if err != nil {
+		return nil, fmt.Errorf("check owning session: %w", err)
+	}
+	if !exists {
+		if binding != nil {
+			err = l.destroyBindingLocked(ctx, key, *binding)
 		}
-		if !exists {
-			if binding != nil {
-				err = l.destroyBindingLocked(ctx, key, *binding)
-			}
-			return nil, errors.Join(ErrSandboxSessionDeleted, err)
-		}
+		return nil, errors.Join(ErrSandboxSessionDeleted, err)
 	}
 
 	if binding != nil && binding.Provider != l.client.Provider() {
-		if err := l.checkWebBindingChange(ctx, machine, *binding); err != nil {
+		if err := l.checkWebBindingChange(ctx, key, *binding); err != nil {
 			return nil, err
 		}
-		deleted, err := l.bindings.DeleteIfMatch(ctx, machine, binding.Provider, binding.SandboxID)
+		deleted, err := l.bindings.DeleteIfMatch(ctx, key, binding.Provider, binding.SandboxID)
 		if err != nil {
 			return nil, fmt.Errorf("delete mismatched provider binding: %w", err)
 		}
@@ -241,8 +209,7 @@ func (l *remoteSessionLifecycle) resolveLocked(
 	}
 
 	// A stale binding is one whose sandbox boots an image the config has since
-	// replaced. Shared user machines keep their image until explicitly released,
-	// including bindings marked stale before this policy was introduced.
+	// replaced.
 	// Per-session rebuilds wait for a turn boundary: the first resolve of a new
 	// chat turn may destroy and recreate, later resolves of that same turn
 	// keep the sandbox so /workspace scratch and in-flight execs survive an
@@ -263,17 +230,17 @@ func (l *remoteSessionLifecycle) resolveLocked(
 	l.consumeTurnRebuild(ctx, key)
 
 	if binding != nil {
-		handle, replace, err := l.connectBinding(ctx, machine, *binding)
+		handle, replace, err := l.connectBinding(ctx, key, *binding)
 		if err != nil {
 			return nil, err
 		}
 		if !replace {
 			return handle, nil
 		}
-		if err := l.checkWebBindingChange(ctx, machine, *binding); err != nil {
+		if err := l.checkWebBindingChange(ctx, key, *binding); err != nil {
 			return nil, err
 		}
-		deleted, err := l.bindings.DeleteIfMatch(ctx, machine, binding.Provider, binding.SandboxID)
+		deleted, err := l.bindings.DeleteIfMatch(ctx, key, binding.Provider, binding.SandboxID)
 		if err != nil {
 			return nil, fmt.Errorf("delete terminal sandbox binding: %w", err)
 		}
@@ -282,32 +249,14 @@ func (l *remoteSessionLifecycle) resolveLocked(
 		}
 	}
 
-	recovered, ok, err := l.recoverOwnedSandbox(ctx, machine)
+	recovered, ok, err := l.recoverOwnedSandbox(ctx, key)
 	if err != nil {
 		return nil, err
 	}
 	if ok {
 		return recovered, nil
 	}
-	return l.createAndBind(ctx, machine)
-}
-
-// withAdmissionExempt records the admission members that belong to the
-// current request, so exclusive workspace operations do not wait for themselves.
-// The key is a types.ContextKey that survives logger.CloneContext: the async QA
-// run (internal/handler/session/qa.go setupSSEStream) is built through it, and a
-// dropped exemption would make a turn block its own exclusive operations.
-func withAdmissionExempt(ctx context.Context, members ...string) context.Context {
-	prev := admissionExemptFrom(ctx)
-	all := make([]string, 0, len(prev)+len(members))
-	all = append(all, prev...)
-	all = append(all, members...)
-	return context.WithValue(ctx, types.SandboxAdmissionExemptContextKey, all)
-}
-
-func admissionExemptFrom(ctx context.Context) []string {
-	members, _ := ctx.Value(types.SandboxAdmissionExemptContextKey).([]string)
-	return members
+	return l.createAndBind(ctx, key)
 }
 
 func (l *remoteSessionLifecycle) connectBinding(
@@ -380,20 +329,6 @@ func (l *remoteSessionLifecycle) recoverOwnedSandbox(
 	ctx context.Context,
 	key SessionSandboxKey,
 ) (RemoteSandboxHandle, bool, error) {
-	return l.recoverOwned(ctx, key, false)
-}
-
-// recoverOwned lists key's machine and binds it again. keepUnusable is the
-// directory-cleanup path: it returns a user machine even when the inbound
-// token is gone, so the cleanup command can run, and does not bind it.
-// A normal resolve of a tokenless user machine returns an error instead of
-// deleting it or creating another. A tokenless per-session sandbox is still
-// deleted, because that machine belongs to the one session.
-func (l *remoteSessionLifecycle) recoverOwned(
-	ctx context.Context,
-	key SessionSandboxKey,
-	keepUnusable bool,
-) (RemoteSandboxHandle, bool, error) {
 	capabilities := l.client.Capabilities()
 	if !capabilities.SupportsMetadata || !capabilities.SupportsListSandboxes {
 		return nil, false, nil
@@ -451,21 +386,6 @@ func (l *remoteSessionLifecycle) recoverOwned(
 		// empty token there means "not applicable" rather than "lost" — and
 		// destroying a healthy container over it would cost /workspace on
 		// every binding loss.
-		if l.missingRequiredInboundToken(handle) && key.IsUserMachine() {
-			// Deleting a shared machine takes every sibling session's files,
-			// and binding the empty token wedges every later call: the
-			// provider issued it only at create time, and an authentication
-			// error is not replaceable. Directory cleanup still needs the
-			// handle for its one command. A normal resolve stops here so it
-			// neither deletes this machine nor starts another.
-			if keepUnusable {
-				return handle, true, nil
-			}
-			return nil, false, fmt.Errorf(
-				"adopt user machine %s: inbound traffic token missing under a closed-inbound policy",
-				summary.ID,
-			)
-		}
 		if l.missingRequiredInboundToken(handle) {
 			// Deleting rather than walking away is safe for the same reason
 			// cleanupOwnedDuplicates below is: this loop holds the lifecycle
@@ -522,69 +442,6 @@ func (l *remoteSessionLifecycle) recoverOwned(
 	return nil, false, nil
 }
 
-// recoverWithoutCreating finds key's machine after its binding was lost and
-// binds it again. (nil, false, nil) means the provider listed nothing with
-// key's identity: the machine is gone. A provider that cannot list by
-// metadata cannot prove that, so it returns ErrMachineAbsenceUnprovable.
-func (l *remoteSessionLifecycle) recoverWithoutCreating(
-	ctx context.Context, key SessionSandboxKey,
-) (RemoteSandboxHandle, bool, error) {
-	caps := l.client.Capabilities()
-	if !caps.SupportsMetadata || !caps.SupportsListSandboxes {
-		return nil, false, ErrMachineAbsenceUnprovable
-	}
-	var handle RemoteSandboxHandle
-	var found bool
-	err := l.bindings.WithLifecycleLock(ctx, key, func(lockCtx context.Context) error {
-		if binding, err := l.readBinding(lockCtx, key); err != nil || binding != nil {
-			if err != nil {
-				return err
-			}
-			// Bound meanwhile by another request: use that machine.
-			// connectKnownWinner takes the binding, not the key.
-			h, err := l.connectKnownWinner(lockCtx, *binding)
-			handle, found = h, err == nil && h != nil
-			return err
-		}
-		var err error
-		// Keep a tokenless machine: deleting it would take every other
-		// session's files. The cleanup command is the only call we make.
-		handle, found, err = l.recoverOwned(lockCtx, key, true)
-		return err
-	})
-	return handle, found, err
-}
-
-// ensureBinding records handle under key when the key is unbound. A cleanup
-// that re-adopted a machine without its inbound token calls this only after
-// the directory command succeeds, so a failed command does not leave a
-// binding that wedges every later call.
-func (l *remoteSessionLifecycle) ensureBinding(
-	ctx context.Context, key SessionSandboxKey, handle RemoteSandboxHandle,
-) error {
-	if handle == nil || handle.ID() == "" {
-		return errors.New("sandbox: cannot bind an empty recovered handle")
-	}
-	// A tokenless handle under a closed-inbound policy must stay unbound.
-	// The directory delete can still be reported complete; the next resolve
-	// refuses to delete the user machine or to create a second one.
-	if l.missingRequiredInboundToken(handle) {
-		return nil
-	}
-	return l.bindings.WithLifecycleLock(ctx, key, func(lockCtx context.Context) error {
-		existing, err := l.readBinding(lockCtx, key)
-		if err != nil || existing != nil {
-			return err
-		}
-		binding := l.newBinding(key, handle.ID(), l.createRequest.TemplateID, InboundTokenOf(handle), l.now())
-		_, err = l.bindings.Create(lockCtx, key, binding)
-		if err != nil {
-			return fmt.Errorf("bind recovered remote sandbox: %w", err)
-		}
-		return nil
-	})
-}
-
 func (l *remoteSessionLifecycle) createAndBind(
 	ctx context.Context,
 	key SessionSandboxKey,
@@ -635,16 +492,8 @@ func (l *remoteSessionLifecycle) createAt(
 		}
 	}
 	request.EnvVars = cloneMetadata(l.createRequest.EnvVars)
-	userMachine := key.IsUserMachine()
-	if userMachine {
-		// Session paths are per call on a shared machine; a container-level
-		// value would point every session at one tree.
-		delete(request.EnvVars, skillOutputEnvVar)
-		delete(request.EnvVars, sessionInputEnvVar)
-	}
-
 	usedOverride := false
-	if l.bootstrapper != nil && !userMachine {
+	if l.bootstrapper != nil {
 		override, err := l.bootstrapper.TemplateOverride(ctx, key)
 		if err != nil {
 			return nil, fmt.Errorf("resolve session template override: %w", err)
@@ -691,17 +540,15 @@ func (l *remoteSessionLifecycle) createAt(
 		)
 	}
 
-	if !userMachine {
-		exists, checkErr := l.sessionChecker.SessionExists(ctx, owner)
-		if checkErr != nil {
-			return nil, errors.Join(
-				fmt.Errorf("recheck owning session: %w", checkErr),
-				l.cleanupCreated(ctx, handle),
-			)
-		}
-		if !exists {
-			return nil, errors.Join(ErrSandboxSessionDeleted, l.cleanupCreated(ctx, handle))
-		}
+	exists, checkErr := l.sessionChecker.SessionExists(ctx, owner)
+	if checkErr != nil {
+		return nil, errors.Join(
+			fmt.Errorf("recheck owning session: %w", checkErr),
+			l.cleanupCreated(ctx, handle),
+		)
+	}
+	if !exists {
+		return nil, errors.Join(ErrSandboxSessionDeleted, l.cleanupCreated(ctx, handle))
 	}
 
 	created, bindErr := l.bindings.Create(ctx, key, binding)
@@ -718,10 +565,8 @@ func (l *remoteSessionLifecycle) createAt(
 		)
 	}
 	if created {
-		if !userMachine {
-			if err := l.runBootstrap(ctx, key, handle); err != nil {
-				return nil, err
-			}
+		if err := l.runBootstrap(ctx, key, handle); err != nil {
+			return nil, err
 		}
 		return handle, nil
 	}
@@ -900,115 +745,6 @@ func (l *remoteSessionLifecycle) destroyVerifiedBindingLocked(
 	return errors.New("sandbox binding changed during destroy")
 }
 
-// reclaimUserMachine deletes a shared machine. Under the lifecycle lock it
-// closes the machine scope, requires that nothing is registered, then runs
-// check, which must re-read everything that makes the machine reclaimable:
-// a session placed meanwhile either waits on the closed scope and gets a new
-// machine, or makes check false. The barrier is checked before each
-// destructive step. Busy or no-longer-eligible is (false, nil).
-//
-// Destroy goes through the binding id and a metadata sweep, not metadata
-// adoption. A missing inbound token must not skip that destroy: once check
-// says the machine is empty, sibling directories are already gone.
-func (l *remoteSessionLifecycle) reclaimUserMachine(
-	ctx context.Context, key SessionSandboxKey, check func(context.Context) (bool, error),
-) (bool, error) {
-	if !key.IsUserMachine() {
-		return false, errors.New("reclaim: not a user machine key")
-	}
-	if l.admission == nil {
-		return false, errors.New("reclaim: user machines require an admission registry")
-	}
-	reclaimed := false
-	err := l.bindings.WithLifecycleLock(ctx, key, func(lockCtx context.Context) error {
-		scope := admission.MachineScope(l.digest(key))
-		barrier, err := l.admission.Close(lockCtx, scope, redisLifecycleLockLease)
-		if errors.Is(err, admission.ErrClosed) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		defer barrier.Release()
-		// C3: every provider call below stops if the barrier is lost.
-		guarded, stop := admission.Bind(lockCtx, barrier)
-		defer stop()
-		active, err := l.admission.ActiveExcept(guarded, scope)
-		if err != nil || active > 0 {
-			return err
-		}
-		ok, err := check(guarded)
-		if err != nil || !ok {
-			return err
-		}
-		binding, err := l.readBinding(guarded, key)
-		if err != nil {
-			return err
-		}
-		if binding != nil {
-			if err := barrier.Check(); err != nil {
-				return err
-			}
-			if err := l.destroyBindingLocked(guarded, key, *binding); err != nil {
-				return errors.Join(err, barrier.Check())
-			}
-		}
-		if err := l.deleteOwnedByMetadata(guarded, key, barrier); err != nil {
-			return err
-		}
-		reclaimed = true
-		return nil
-	})
-	return reclaimed, err
-}
-
-// deleteOwnedByMetadata removes every provider sandbox carrying key's
-// identity. A binding lost to a Redis flush leaves exactly such a machine.
-// guard is checked before each delete.
-func (l *remoteSessionLifecycle) deleteOwnedByMetadata(
-	ctx context.Context, key SessionSandboxKey, guard admission.Signal,
-) error {
-	caps := l.client.Capabilities()
-	if !caps.SupportsMetadata || !caps.SupportsListSandboxes {
-		return nil
-	}
-	if err := guard.Check(); err != nil {
-		return err
-	}
-	summaries, err := l.client.List(ctx, RemoteListFilter{Metadata: l.metadata(key)})
-	if err != nil {
-		return errors.Join(fmt.Errorf("list owned remote sandboxes: %w", err), guard.Check())
-	}
-	for _, s := range summaries {
-		if s.ID == "" || s.State == RemoteStateTerminal || l.protectedIMMetadata(s.Metadata) {
-			continue
-		}
-		if err := guard.Check(); err != nil {
-			return err
-		}
-		// Delete on the barrier-bound context, not the lifecycle-ownership
-		// context cleanupSandboxID uses. A lost barrier must cancel this Kill.
-		// Create-failure cleanup still goes through cleanupSandboxID.
-		if err := l.deleteListedSandbox(ctx, s.ID); err != nil {
-			return errors.Join(fmt.Errorf("delete owned remote sandbox %q: %w", s.ID, err), guard.Check())
-		}
-	}
-	return nil
-}
-
-// deleteListedSandbox kills one metadata-listed sandbox. ctx is the caller's
-// context (the barrier-bound one during reclaim), so a lost barrier cancels
-// the provider call. A missing sandbox is success, as in cleanupSandboxID.
-func (l *remoteSessionLifecycle) deleteListedSandbox(ctx context.Context, sandboxID string) error {
-	cleanupCtx, cancel := context.WithTimeout(ctx, l.cleanupTimeout)
-	defer cancel()
-	err := l.client.Delete(cleanupCtx, sandboxID)
-	if err != nil && !CanReplaceRemoteBinding(err) {
-		return err
-	}
-	return nil
-}
-
 func (l *remoteSessionLifecycle) readBinding(
 	ctx context.Context,
 	key SessionSandboxKey,
@@ -1100,28 +836,10 @@ func (l *remoteSessionLifecycle) newBinding(
 		ConfigID:           l.sandboxConfigID,
 		TrafficAccessToken: trafficAccessToken,
 	}
-	if key.IsUserMachine() {
-		b.Version = UserSandboxBindingVersion
-		b.SessionID = ""
-		b.OwnerID = key.User.OwnerID
-		b.ConfigTenantID = key.User.ConfigTenantID
-		b.ConfigID = key.User.ConfigID
-	}
 	return b
 }
 
 func (l *remoteSessionLifecycle) metadata(key SessionSandboxKey) map[string]string {
-	if key.IsUserMachine() {
-		return map[string]string{
-			remoteMetadataTenantID:       strconv.FormatUint(key.User.ConfigTenantID, 10),
-			remoteMetadataOwnerTenantID:  strconv.FormatUint(key.User.OwnerTenantID, 10),
-			remoteMetadataMachineDigest:  l.digest(key),
-			remoteMetadataAllocation:     MetadataAllocationUser,
-			remoteMetadataBindingVersion: strconv.Itoa(UserSandboxBindingVersion),
-			remoteMetadataProvider:       string(l.client.Provider()),
-			remoteMetadataConfigID:       l.sandboxConfigID,
-		}
-	}
 	return map[string]string{
 		remoteMetadataTenantID:       strconv.FormatUint(key.TenantID, 10),
 		remoteMetadataSessionID:      key.SessionID,
@@ -1132,7 +850,7 @@ func (l *remoteSessionLifecycle) metadata(key SessionSandboxKey) map[string]stri
 }
 
 // shouldRebuildStaleBinding reports whether this resolve may tear down a
-// stale per-session sandbox. Shared user machines never rebuild on image changes.
+// stale per-session sandbox.
 // No turn, or the first resolve of a new turn, rebuilds a per-session sandbox. A
 // turn that has already used the sandbox keeps it. A lease we cannot read is
 // treated as an in-flight turn so a Redis blip cannot destroy /workspace.
@@ -1140,9 +858,6 @@ func (l *remoteSessionLifecycle) shouldRebuildStaleBinding(
 	ctx context.Context,
 	key SessionSandboxKey,
 ) bool {
-	if key.IsUserScoped() {
-		return false
-	}
 	leaser, ok := l.bindings.(sessionTurnLeaseStore)
 	active, rebuildOnce := false, false
 	if ok && key.SessionID != "" {
@@ -1178,9 +893,6 @@ func (l *remoteSessionLifecycle) consumeTurnRebuild(
 // stateFilter is the provider listing filter that finds key's machine
 // without Connect (lookup-only state peeks).
 func (l *remoteSessionLifecycle) stateFilter(key SessionSandboxKey) map[string]string {
-	if key.IsUserScoped() {
-		return map[string]string{remoteMetadataMachineDigest: l.digest(key.Machine())}
-	}
 	return map[string]string{
 		remoteMetadataTenantID:  strconv.FormatUint(key.TenantID, 10),
 		remoteMetadataSessionID: key.SessionID,
@@ -1188,22 +900,8 @@ func (l *remoteSessionLifecycle) stateFilter(key SessionSandboxKey) map[string]s
 }
 
 // bindingConnectKey is the address connectBinding must use for a winner.
-// Per-session bindings stay {tenant, session}. A user-machine binding stores
-// an empty session id, so the key is rebuilt from the binding's machine
-// identity: connectKnownWinner takes the binding, not the key.
 func bindingConnectKey(winner SessionSandboxBinding) SessionSandboxKey {
-	if winner.Version != UserSandboxBindingVersion {
-		return SessionSandboxKey{TenantID: winner.TenantID, SessionID: winner.SessionID}
-	}
-	return SessionSandboxKey{
-		TenantID: winner.TenantID,
-		User: allocation.UserMachine{
-			OwnerTenantID:  winner.TenantID,
-			OwnerID:        winner.OwnerID,
-			ConfigTenantID: winner.ConfigTenantID,
-			ConfigID:       winner.ConfigID,
-		},
-	}
+	return SessionSandboxKey{TenantID: winner.TenantID, SessionID: winner.SessionID}
 }
 
 func metadataMatches(candidate, required map[string]string) bool {

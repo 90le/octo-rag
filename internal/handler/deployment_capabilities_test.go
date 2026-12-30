@@ -137,5 +137,5 @@ func TestBuildDeploymentCapabilitiesUserAllocation(t *testing.T) {
 	on := BuildDeploymentCapabilities("standard", DeploymentFeatureAvailability{
 		Sandbox: true, SandboxRemote: true, SandboxUserAllocation: true,
 	})
-	require.True(t, on.Capabilities["settings.sandbox.user_allocation"].Supported)
+	require.False(t, on.Capabilities["settings.sandbox.user_allocation"].Supported)
 }

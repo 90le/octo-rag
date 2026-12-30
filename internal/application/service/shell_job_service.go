@@ -359,10 +359,6 @@ func (s *ShellJobService) submitRemoteShellJob(ctx context.Context, ref interfac
 				})
 				var sawStdout, sawStderr atomic.Bool
 				execRes, err := s.remoteExec(execCtx, ref.SessionID, script, sandbox.ShellExecOptions{
-					// No WorkDir: shared machines admit only the session layout
-					// root as cwd, and the manager's empty default is exactly
-					// that root. The script uses absolute paths, so it does not
-					// care where it starts.
 					ExpectedSandboxID: sandboxID,
 					Timeout:           yield + 10*time.Second,
 					Env:               req.Env,
@@ -1468,7 +1464,7 @@ func (s *ShellJobService) renewRunning(ctx context.Context, ref interfaces.Sessi
 // submit tool early; the watcher keeps running.
 func (s *ShellJobService) OnStop(context.Context, interfaces.SessionRef) error { return nil }
 
-// OnDelete stops detached jobs before the session's shared-machine workspace
+// OnDelete stops detached jobs before the session's workspace
 // or pin disappears. Failed cancellation leaves tracking intact and aborts deletion.
 func (s *ShellJobService) OnDelete(ctx context.Context, ref interfaces.SessionRef) error {
 	if s.index == nil {

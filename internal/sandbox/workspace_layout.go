@@ -12,19 +12,13 @@ type WorkspaceLayout = workspace.Layout
 
 // Workspace origins re-exported for callers that do not import the subpackage.
 const (
-	WorkspaceOriginUnspecified  = workspace.OriginUnspecified
-	WorkspaceOriginRemote       = workspace.OriginRemote
-	WorkspaceOriginHost         = workspace.OriginHost
-	WorkspaceOriginRemoteShared = workspace.OriginRemoteShared
+	WorkspaceOriginUnspecified = workspace.OriginUnspecified
+	WorkspaceOriginRemote      = workspace.OriginRemote
+	WorkspaceOriginHost        = workspace.OriginHost
 )
 
 // RemoteWorkspaceLayout is the /workspace layout of a session-owned machine.
 func RemoteWorkspaceLayout() WorkspaceLayout { return workspace.Remote() }
-
-// UserWorkspaceLayout is sessionID's layout on a machine its owner shares.
-func UserWorkspaceLayout(sessionID string) (WorkspaceLayout, error) {
-	return workspace.UserSession(sessionID)
-}
 
 // FailedHostWorkspaceLayout is what tools and prompts use when a layout
 // provider exists but errors: do not fall back to /workspace.

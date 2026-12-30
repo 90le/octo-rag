@@ -365,6 +365,8 @@ func MergeSandboxConfigForUpdate(incoming, existing *TenantSandboxConfig) (*Tena
 	// skill rows still claim ready. Reading them from the stored row instead —
 	// and clearing when there is no stored row — also means a crafted PUT can
 	// neither plant nor wipe a pointer.
+	out.AllocationMode = ""
+	out.UserSandboxEmptyRetentionDays = nil
 	out.SkillImage = nil
 	out.VolumeMount = nil
 	if existing != nil {
@@ -381,16 +383,6 @@ func MergeSandboxConfigForUpdate(incoming, existing *TenantSandboxConfig) (*Tena
 		// explicit next_turn token when the admin switches back.
 		if strings.TrimSpace(out.SkillRollout) == "" {
 			out.SkillRollout = existing.SkillRollout
-		}
-		// The runtime form may omit the allocation policy. Only an explicit
-		// "session" switches a user config back.
-		if strings.TrimSpace(out.AllocationMode) == "" {
-			out.AllocationMode = existing.AllocationMode
-		}
-		// 0 is indistinguishable from an omitted field here, so it keeps the
-		// stored value. Returning to the default means sending 7 explicitly.
-		if out.UserSandboxEmptyRetentionDays == 0 {
-			out.UserSandboxEmptyRetentionDays = existing.UserSandboxEmptyRetentionDays
 		}
 	}
 

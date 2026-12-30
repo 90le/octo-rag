@@ -11,12 +11,10 @@ import (
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 
-	"github.com/Tencent/WeKnora/internal/application/service/sandboxalloc"
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/sandbox/admission"
-	"github.com/Tencent/WeKnora/internal/sandbox/allocation"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
@@ -30,8 +28,7 @@ func newSandboxManager(
 	return sandbox.NewDisabledManager()
 }
 
-// sandboxRedisNamespace is the Redis key prefix shared by session bindings
-// and user-machine digests. An empty env var means the historical default.
+// sandboxRedisNamespace is the Redis key prefix for session bindings.
 func sandboxRedisNamespace() string {
 	namespace := strings.TrimSpace(os.Getenv("WEKNORA_REDIS_NAMESPACE"))
 	if namespace == "" {
@@ -45,25 +42,12 @@ func selectSessionBindingStore(
 	requireRedis bool,
 ) (sandbox.SessionSandboxBindingStore, string, error) {
 	namespace := sandboxRedisNamespace()
-	requested := allocation.UserModeRequestedByEnv()
 	if redisClient != nil {
 		store, err := sandbox.NewRedisSessionSandboxBindingStore(redisClient, namespace)
 		if err != nil {
 			return nil, "", fmt.Errorf("build redis binding store: %w", err)
 		}
-		// User mode needs both the env opt-in and Redis; without Redis the
-		// leases that coordinate one machine across replicas do not exist.
-		allocation.SetUserModeAvailable(requested)
-		if requested {
-			logger.Infof(context.Background(), "[sandbox] user-mode allocation enabled (%s)", allocation.UserModeEnvVar)
-		}
 		return store, "redis", nil
-	}
-	allocation.SetUserModeAvailable(false)
-	if requested {
-		logger.Errorf(context.Background(),
-			"[sandbox] %s is set but Redis is not configured; user-mode allocation stays disabled",
-			allocation.UserModeEnvVar)
 	}
 	_ = requireRedis
 	logger.Warnf(context.Background(),
@@ -152,7 +136,6 @@ func newTenantSandboxResolver(
 	store sandbox.SessionSandboxBindingStore,
 	sessionRepo interfaces.SessionRepository,
 	bootstrapper sandbox.SessionBootstrapper,
-	alloc *sandboxalloc.Service,
 	reg admission.Registry,
 ) sandbox.TenantSandboxResolver {
 	ctx := context.Background()
@@ -170,9 +153,7 @@ func newTenantSandboxResolver(
 		Store:          store,
 		Checker:        sessionExistenceCheckerFor(sessionRepo),
 		Bootstrapper:   bootstrapper,
-		Allocations:    alloc,
 		Admission:      reg,
-		Namespace:      sandboxRedisNamespace(),
 	})
 	if err != nil {
 		logger.Warnf(ctx,
@@ -185,7 +166,7 @@ func newTenantSandboxResolver(
 }
 
 // newAdmissionRegistry shares Redis with the binding store; the key prefix
-// matches the user binding keys so both live under one hash tag.
+// stays stable so rolling upgrades share the config create barrier.
 func newAdmissionRegistry(redisClient *redis.Client) admission.Registry {
 	if redisClient == nil {
 		return admission.NewMemory()

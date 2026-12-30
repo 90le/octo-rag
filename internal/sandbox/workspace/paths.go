@@ -41,38 +41,16 @@ func underAny(p string, roots []string) bool {
 }
 
 // ReadOnlyInputRoot returns the attachment root containing a clean absolute
-// path. Shared machines reserve every session's input tree, not only the
-// caller's: widening file access must not make another session's originals
-// writable. This is a lexical tool rule, not an OS permission boundary.
+// path.
 func (l Layout) ReadOnlyInputRoot(clean string) string {
 	if l.InputDir != "" && IsUnder(clean, l.InputDir) {
 		return l.InputDir
-	}
-	if !l.IsSharedRemote() {
-		return ""
-	}
-	if IsUnder(clean, InputDir) {
-		return InputDir
-	}
-	relative, ok := strings.CutPrefix(clean, UserSessionsRoot+"/")
-	if !ok {
-		return ""
-	}
-	name, _, ok := strings.Cut(relative, "/")
-	if !ok || name == "" {
-		return ""
-	}
-	input := path.Join(UserSessionsRoot, name, "input")
-	if IsUnder(clean, input) {
-		return input
 	}
 	return ""
 }
 
 // CleanWriteFileIn normalizes a model-authored sandbox write and protects the
-// attachment tree. A session-owned machine keeps today's rule (tools enforce
-// WriteRoots); a shared machine additionally refuses anything outside the
-// session's WriteRoots, so one session cannot write into a sibling's tree.
+// attachment tree. Tools enforce WriteRoots.
 func CleanWriteFileIn(l Layout, filePath string) (string, error) {
 	clean := ResolvePathIn(l, filePath)
 	if !path.IsAbs(clean) || clean == "." || clean == "/" {
@@ -87,9 +65,6 @@ func CleanWriteFileIn(l Layout, filePath string) (string, error) {
 	if l.ProjectDir != "" && IsUnder(clean, l.ProjectDir) {
 		return "", fmt.Errorf("sandbox: project workspace %s requires the controlled project helper", l.ProjectDir)
 	}
-	if l.IsSharedRemote() && !underAny(clean, l.WriteRoots) {
-		return "", fmt.Errorf("sandbox: workspace write path %q is outside the session workspace %s", filePath, l.Root)
-	}
 	return clean, nil
 }
 
@@ -103,23 +78,16 @@ func CleanInputPathIn(l Layout, filePath string) (string, error) {
 }
 
 // CleanWorkDirIn requires an absolute working directory. Install calls keep
-// the workspace/skills scope; a shared machine limits ordinary calls to
-// WorkDirRoots; a session-owned machine allows any directory. None of these
-// checks changes filesystem privileges.
+// the workspace/skills scope.
 func CleanWorkDirIn(l Layout, workDir string, allowSkillsRoot bool) (string, error) {
 	clean := path.Clean(strings.TrimSpace(workDir))
 	if !path.IsAbs(clean) {
 		return "", fmt.Errorf("sandbox: work dir %q must be absolute", workDir)
 	}
-	var allowed []string
-	switch {
-	case allowSkillsRoot:
-		allowed = []string{l.Root, SkillsImageRoot}
-	case l.IsSharedRemote():
-		allowed = l.WorkDirRoots
-	default:
+	if !allowSkillsRoot {
 		return clean, nil
 	}
+	allowed := []string{l.Root, SkillsImageRoot}
 	if underAny(clean, allowed) {
 		return clean, nil
 	}

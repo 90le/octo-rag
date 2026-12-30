@@ -2,7 +2,6 @@
 package container
 
 import (
-	"github.com/Tencent/WeKnora/internal/application/service/sandboxalloc"
 	"github.com/Tencent/WeKnora/internal/background"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -13,15 +12,11 @@ import (
 // and the rewind lock read it in the same Lua call. The memory store uses
 // the same lock for activity registration and lifecycle checks.
 func newBackgroundActivityRegistry(
-	store sandbox.SessionSandboxBindingStore, allocations *sandboxalloc.Service,
+	store sandbox.SessionSandboxBindingStore,
 ) interfaces.ActivityRegistry {
 	switch store := store.(type) {
 	case *sandbox.RedisSessionSandboxBindingStore:
-		registry := sandbox.NewRedisActivityRegistry(store)
-		if allocations != nil {
-			registry.WithAllocations(allocations)
-		}
-		return registry
+		return sandbox.NewRedisActivityRegistry(store)
 	case *sandbox.MemorySessionSandboxBindingStore:
 		return sandbox.NewMemoryActivityRegistry(store)
 	}

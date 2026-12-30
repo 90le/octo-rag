@@ -6,9 +6,6 @@
 package workspace
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"fmt"
 	"path"
 	"strings"
 )
@@ -22,12 +19,6 @@ const (
 	GitDir          = "/var/lib/weknora/workspace.git"
 	SkillsImageRoot = "/opt/weknora/tenant/skills"
 	TmpRoot         = "/tmp"
-
-	// UserSessionsRoot holds one directory per session on a machine that
-	// several sessions of one owner share; UserGitRoot holds their checkpoint
-	// repositories, outside the work trees for the same reason GitDir is.
-	UserSessionsRoot = Root + "/sessions"
-	UserGitRoot      = "/var/lib/weknora/sessions"
 
 	// RemoteBrowserRoot is the agent-browser state root on a machine one
 	// session owns. Outside Root for the same reason GitDir is: Root is a
@@ -47,9 +38,6 @@ const (
 	OriginRemote
 	// OriginHost is a directory on the user's machine.
 	OriginHost
-	// OriginRemoteShared is a remote machine shared by several sessions of
-	// one owner. Tools must stay inside the layout's roots.
-	OriginRemoteShared
 )
 
 // Layout describes the shape of one session's workspace. It is pure data, so
@@ -61,7 +49,7 @@ const (
 // InputDir / OutputDir is the host shape: there is no separate attachment or
 // collect tree, and scanning Root would upload the user's project.
 type Layout struct {
-	// Origin selects remote vs host vs shared-remote policy.
+	// Origin selects remote vs host policy.
 	Origin Origin
 	// Root anchors relative paths and is the shell's working directory.
 	Root string
@@ -87,17 +75,11 @@ type Layout struct {
 	// BrowserRoot holds the session's agent-browser home and profile. Never
 	// under Root. Exported to the sandbox as WEKNORA_BROWSER_ROOT.
 	BrowserRoot string
-	// WorkDirRoots limits shell work_dir on a shared machine. Empty means
-	// unrestricted for remote layouts; host layouts clamp to WriteRoots.
-	WorkDirRoots []string
 }
 
 // IsHost reports a local OS workspace. Host adapters must set Origin; a
 // non-empty Root that is not /workspace is not enough (Gitpod uses /workspace).
 func (l Layout) IsHost() bool { return l.Origin == OriginHost }
-
-// IsSharedRemote reports a remote machine shared by several sessions.
-func (l Layout) IsSharedRemote() bool { return l.Origin == OriginRemoteShared }
 
 // HasRoot reports a usable workspace root.
 func (l Layout) HasRoot() bool { return strings.TrimSpace(l.Root) != "" }
@@ -116,7 +98,6 @@ func (l Layout) Normalized() Layout {
 	l.BrowserRoot = cleanLayoutPath(l.BrowserRoot)
 	l.WriteRoots = cleanLayoutRoots(l.WriteRoots)
 	l.ReadRoots = cleanLayoutRoots(l.ReadRoots)
-	l.WorkDirRoots = cleanLayoutRoots(l.WorkDirRoots)
 	l.Hint = strings.TrimSpace(l.Hint)
 	return l
 }
@@ -135,46 +116,6 @@ func Remote() Layout {
 		GitDir:      GitDir,
 		BrowserRoot: RemoteBrowserRoot,
 	}
-}
-
-// UserSession is the layout of sessionID on a machine its owner's sessions
-// share. Only canonical lower-case UUIDs are accepted, so the id can never
-// carry a path segment of its own.
-func UserSession(sessionID string) (Layout, error) {
-	name, err := SessionDirName(sessionID)
-	if err != nil {
-		return Layout{}, err
-	}
-	root := path.Join(UserSessionsRoot, name)
-	input := path.Join(root, "input")
-	output := path.Join(root, "output")
-	project := path.Join(root, "project")
-	return Layout{
-		Origin:       OriginRemoteShared,
-		Root:         root,
-		WriteRoots:   []string{root, output},
-		ReadRoots:    []string{output, input, root, SkillsImageRoot},
-		InputDir:     input,
-		OutputDir:    output,
-		ProjectDir:   project,
-		Hint:         root,
-		GitDir:       path.Join(UserGitRoot, name+".git"),
-		WorkDirRoots: []string{root, TmpRoot, SkillsImageRoot},
-		BrowserRoot:  path.Join(UserGitRoot, sessionID+".browser"),
-	}, nil
-}
-
-// SessionDirName is the on-disk directory for a canonical session UUID: the
-// first 12 hex characters of the id's SHA-256. The hash uses every bit of the
-// UUID, so a collision needs roughly a million sessions on one machine, and
-// the name is deterministic: no mapping is stored anywhere. The full id stays
-// the session's identity everywhere else.
-func SessionDirName(sessionID string) (string, error) {
-	if !IsCanonicalUUID(sessionID) {
-		return "", fmt.Errorf("workspace: session id %q is not a canonical UUID", sessionID)
-	}
-	sum := sha256.Sum256([]byte(sessionID))
-	return hex.EncodeToString(sum[:])[:12], nil
 }
 
 // FailedHost is what tools and prompts use when a layout provider exists but

@@ -894,7 +894,7 @@ func TestRewindReportsBusyWhenTheSessionCannotBeTakenExclusively(t *testing.T) {
 	turn1 := rewindCompletedTurn("u-1", "a-1", "sbx-1", rewindSHA1, 0)
 	later := rewindCompletedTurn("u-2", "a-2", "sbx-1", rewindSHA2, 10*time.Second)
 	port := newFakeRewindPort()
-	port.lockErr = sandbox.ErrSessionWorkspaceBusy
+	port.lockErr = sandbox.ErrSessionWorkActive
 	svc, msgs := newRewindFixture(t, port, append(turn1, later...))
 
 	got, err := svc.Rewind(context.Background(), 1, "u1", "src", "u-2")
@@ -1228,33 +1228,6 @@ func TestSessionRewindUnopenedPersistentFork(t *testing.T) {
 	require.Empty(t, msgs.messages)
 	require.Equal(t, []string{"snap-1"}, snapshots.deleted)
 	require.Empty(t, port.runner.calls)
-}
-
-type sharedRewindPort struct{ *fakeRewindSandboxPort }
-
-func (*sharedRewindPort) SessionWorkspaceLayout(context.Context, string) (sandbox.WorkspaceLayout, error) {
-	return sandbox.UserWorkspaceLayout("0f8fad5b-d9cb-469f-a165-70867728950e")
-}
-
-func TestSessionRewindSharedGitFailure(t *testing.T) {
-	ctx, s, _, _ := webToolsFixture(t)
-	var source types.Session
-	require.NoError(t, s.db.First(&source, "id=?", webSID).Error)
-	port := &sharedRewindPort{newFakeRewindPort()}
-	turn := rewindCompletedTurn("u", "a", "", "", 0)
-	for _, msg := range turn {
-		msg.SessionID = webSID
-	}
-	// Also cover sessions stamped by an older server after Git failed.
-	for _, cp := range []*types.SandboxCheckpoint{nil, {WorkspaceEmpty: true}} {
-		turn[1].SandboxCheckpoint = cp
-		msgs := newFakeMessageStore(turn)
-		svc := NewSessionRewindService(newFakeSessionStore(&source), msgs, port, nil, nil).WithWorkspace(s.db, s.fileService, nil, nil)
-		_, err := svc.Rewind(ctx, 7, "operator", webSID, "a")
-		require.ErrorIs(t, err, ErrRewindNoCheckpoint)
-		require.Empty(t, port.runner.calls)
-		require.Len(t, msgs.messages, 2)
-	}
 }
 
 func TestSessionRewindPersistentCheckpointAfterQA(t *testing.T) {

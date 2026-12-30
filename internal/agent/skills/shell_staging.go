@@ -106,9 +106,6 @@ func (m *Manager) stageShellSkill(ctx context.Context, sessionID, name string) (
 		return "", fmt.Errorf("skill %q has no resources to stage", name)
 	}
 	root := sandbox.SessionWorkspaceRoot
-	if layout, ok := m.sessionLayout(ctx, sessionID); ok && layout.IsSharedRemote() {
-		root = layout.Root
-	}
 	dir := path.Join(root, ".skills", name, fmt.Sprintf("%x", digest.Sum(nil)[:12]))
 	payload := make([]sandbox.SessionWorkspaceFile, 0, len(resources))
 	for _, file := range resources {

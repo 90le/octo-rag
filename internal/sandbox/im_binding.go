@@ -58,7 +58,7 @@ func (l *remoteSessionLifecycle) protectedIMMetadata(labels map[string]string) b
 func (l *remoteSessionLifecycle) checkWebBindingChange(
 	ctx context.Context, key SessionSandboxKey, binding SessionSandboxBinding,
 ) error {
-	if binding.Provider != SandboxTypeDocker || key.IsUserScoped() {
+	if binding.Provider != SandboxTypeDocker {
 		return nil
 	}
 	if l.client.Provider() != SandboxTypeDocker || strings.HasPrefix(key.SessionID, imBindingPrefix) ||
@@ -261,7 +261,7 @@ func (m *SessionBoundManager) readIMContainer(ctx context.Context, key SessionSa
 // labels agree. A present but malformed label is never a migration signal.
 func (m *SessionBoundManager) inspectIMContainer(ctx context.Context, key SessionSandboxKey, binding SessionSandboxBinding) (*imContainer, error) {
 	if binding.Provider != SandboxTypeDocker || binding.ConfigID != m.lifecycle.sandboxConfigID ||
-		binding.OwnerID != "" || binding.ConfigTenantID != 0 || binding.TrafficAccessToken != "" {
+		binding.TrafficAccessToken != "" {
 		return nil, types.ErrIMSandboxDenied
 	}
 	inspected, err := m.dockerClient.api.ContainerInspect(ctx, binding.SandboxID, client.ContainerInspectOptions{})

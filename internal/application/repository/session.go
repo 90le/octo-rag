@@ -3,7 +3,6 @@ package repository
 import (
 	"context"
 	stderrors "errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -47,9 +46,8 @@ func (r *sessionRepository) HasOctoSessionMapping(
 	return count > 0, err
 }
 
-// Create creates a new session. A canonical web owner is locked first so the
-// insert cannot land between account deletion's session list and the user
-// row's soft-delete. A deleted owner returns errWebUserDeleted.
+// Create locks a canonical Web owner before inserting the session.
+// A soft-deleted owner returns errWebUserDeleted.
 func (r *sessionRepository) Create(ctx context.Context, session *types.Session) (*types.Session, error) {
 	now := time.Now().UTC()
 	session.CreatedAt = now
@@ -506,21 +504,6 @@ func (r *sessionRepository) DeleteAllByTenantID(
 func (r *sessionRepository) CreateForked(
 	ctx context.Context, session *types.Session, messages []*types.Message,
 ) error {
-	return r.CreateForkedWithAssignment(ctx, session, messages, nil, nil)
-}
-
-// CreateForkedWithAssignment additionally records the fork's inherited
-// sandbox assignment in the same transaction, so a user-mode branch can never
-// exist without its placement. A nil assignment is CreateForked.
-//
-// The canonical web user is locked before the session row, and the machine
-// row is locked inside InsertSandboxAssignmentTx after that insert. If this
-// session already has an assignment, the insert fails and this transaction's
-// session row is rolled back.
-func (r *sessionRepository) CreateForkedWithAssignment(
-	ctx context.Context, session *types.Session, messages []*types.Message,
-	assignment *types.SessionSandboxAssignment, machine *types.SandboxUserMachine,
-) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := lockLiveWebUser(tx, session.UserID); err != nil {
 			return err
@@ -542,16 +525,6 @@ func (r *sessionRepository) CreateForkedWithAssignment(
 			if err := insertMessageArtifacts(tx, messages); err != nil {
 				return err
 			}
-		}
-		if assignment == nil {
-			return nil
-		}
-		created, err := InsertSandboxAssignmentTx(tx, assignment, machine)
-		if err != nil {
-			return err
-		}
-		if !created {
-			return fmt.Errorf("fork %s already has a sandbox assignment", session.ID)
 		}
 		return nil
 	})

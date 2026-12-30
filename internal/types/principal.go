@@ -250,8 +250,7 @@ func SessionOwnerIDFromContext(ctx context.Context) string {
 	return userID
 }
 
-// Authentication sources recorded on sessions.owner_auth_source. The values
-// match internal/sandbox/allocation.AuthSource.
+// Authentication sources recorded on sessions.owner_auth_source.
 const (
 	AuthSourceWeb             = "web"
 	AuthSourceAPITenantKey    = "api_tenant_key"
@@ -314,7 +313,7 @@ func StampSessionOwnerSource(ctx context.Context, s *Session) {
 
 // AuthSourceForBoundOwnerID describes an owner bound after creation (MCP ask,
 // embed backfill). Those binders only ever bind shared-entry or channel
-// owners, so the result can never qualify a session for a shared machine.
+// owners.
 func AuthSourceForBoundOwnerID(ownerID string) string {
 	switch {
 	case strings.HasPrefix(ownerID, PrincipalMCPEndpoint+":"):

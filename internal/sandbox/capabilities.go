@@ -14,21 +14,7 @@ package sandbox
 
 import (
 	"context"
-	"errors"
 	"time"
-)
-
-var (
-	// ErrSharedSandbox is returned when the session lives on its owner's shared
-	// machine, so destroying its sandbox would destroy every sibling session's
-	// workspace. Delete the session workspace instead.
-	ErrSharedSandbox = errors.New("sandbox: session shares its owner's machine")
-	// ErrSessionWorkspaceBusy is returned when the session's workspace is held
-	// exclusively, or has operations that an exclusive request must not cut off.
-	ErrSessionWorkspaceBusy = errors.New("sandbox: session workspace is busy")
-	// ErrUserAllocationRejected is returned when a stored user-mode assignment's
-	// owner identity is not, or is no longer, eligible to share a machine.
-	ErrUserAllocationRejected = errors.New("sandbox: user-mode allocation rejected for this owner")
 )
 
 // SessionShellExecutor executes ad-hoc shell commands inside a session-
@@ -172,8 +158,6 @@ type SessionTerminalProvider interface {
 // SessionTurnHolder marks one chat turn on a session's sandbox.
 type SessionTurnHolder interface {
 	// BeginSessionTurn opens one turn hold. Run the turn with the returned
-	// context: on a shared machine it carries this hold's admission member,
-	// so the turn's own tool calls do not wait for it, and it ends if the
-	// registration is lost. end closes exactly this hold; call it once.
+	// context and call end once to release the hold.
 	BeginSessionTurn(ctx context.Context, sessionID string) (turnCtx context.Context, end func(), err error)
 }

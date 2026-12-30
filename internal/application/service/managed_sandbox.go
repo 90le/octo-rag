@@ -56,7 +56,7 @@ func (s *sessionService) managedSandboxForAgent(ctx context.Context, req *types.
 
 // MatchManagedSandbox validates the complete agent list both at save time and
 // before execution. Never enumerate other workspace configs or mutate a pin.
-// The regular resolver and first-use allocator remain authoritative.
+// The regular resolver and first-use pin remain authoritative.
 func MatchManagedSandbox(ctx context.Context, tenant uint64, cfg types.CustomAgentConfig, pinned string,
 	get func(context.Context, uint64, string) (*types.TenantSandboxConfigEntity, error),
 ) (string, error) {

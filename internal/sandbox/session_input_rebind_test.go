@@ -59,18 +59,19 @@ func TestWriteSessionInputFileKeepsTheBindingWhenThePathIsMissing(t *testing.T) 
 }
 
 func TestIMWriteSessionInputDoesNotDropInspectedBinding(t *testing.T) {
-	h := newUserManagerHarness(t)
-	ctx := ownerCtx()
-	handle, err := h.mgr.resolveSession(ctx, userSessionA)
+	mgr, client := newSessionManagerExecTestHarness(t)
+	const sid = "session-a"
+	ctx := terminalTestContext()
+	handle, err := mgr.resolveSession(ctx, sid)
 	require.NoError(t, err)
-	ctx = WithIMExpectedSandbox(types.WithIMKnowledgeScope(ctx, nil), userSessionA, handle.ID())
-	h.client.vanishOnFirstMakeDir = true
-	err = h.mgr.WriteSessionInputFile(ctx, userSessionA, SessionInputRoot+"/note.txt", []byte("hi"))
+	ctx = WithIMExpectedSandbox(types.WithIMKnowledgeScope(ctx, nil), sid, handle.ID())
+	client.vanishOnFirstMakeDir = true
+	err = mgr.WriteSessionInputFile(ctx, sid, SessionInputRoot+"/note.txt", []byte("hi"))
 	require.ErrorContains(t, err, "container vanished")
-	binding, err := h.mgr.bindings.Get(ctx, SessionSandboxKey{TenantID: 42, SessionID: userSessionA})
+	binding, err := mgr.bindings.Get(ctx, SessionSandboxKey{TenantID: 10000, SessionID: sid})
 	require.NoError(t, err)
 	require.NotNil(t, binding)
 	require.Equal(t, handle.ID(), binding.SandboxID)
-	creates, _, _, _, _ := h.client.counts()
+	creates, _, _, _, _ := client.counts()
 	require.Equal(t, 1, creates)
 }

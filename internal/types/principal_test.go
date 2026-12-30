@@ -107,8 +107,7 @@ func TestStampSessionOwnerSource(t *testing.T) {
 	StampSessionOwnerSource(web, other)
 	require.Equal(t, AuthSourceInternal, other.OwnerAuthSource)
 
-	// A delegated call can carry the web user's identity and source without
-	// being entitled to place a new session on the user's shared machine.
+	// A delegated call can carry the web user's identity without being a direct Web call.
 	for _, ctx := range []context.Context{
 		WithPrincipal(web, Principal{Type: PrincipalWebUser, ID: "u-1", ActingVia: "automation:demo"}),
 		WithAuditAgentAction(web, AuditAgentAction{SessionID: "other-session"}),

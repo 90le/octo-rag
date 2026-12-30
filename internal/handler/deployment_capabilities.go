@@ -104,15 +104,9 @@ func BuildDeploymentCapabilities(
 	} else if !available.Sandbox {
 		sandboxRemote.Reason = "route_not_registered"
 	}
-
-	sandboxUserAllocation := DeploymentCapability{
-		Supported: sandboxRemote.Supported && available.SandboxUserAllocation,
-	}
-	if !sandboxUserAllocation.Supported {
-		sandboxUserAllocation.Reason = "deployment_gate_off"
-		if !sandboxRemote.Supported {
-			sandboxUserAllocation.Reason = sandboxRemote.Reason
-		}
+	sandboxUserAllocation := DeploymentCapability{Supported: false, Reason: "deployment_gate_off"}
+	if !sandboxRemote.Supported {
+		sandboxUserAllocation.Reason = sandboxRemote.Reason
 	}
 
 	return DeploymentCapabilitiesData{

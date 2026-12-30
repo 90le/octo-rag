@@ -863,8 +863,7 @@ func (h *Handler) setupSSEStream(reqCtx *qaRequestContext, generateTitle bool, m
 
 	eventBus := event.NewEventBus()
 	asyncCtx, cancelCause := context.WithCancelCause(logger.CloneContext(baseCtx))
-	// Detach HTTP cancellation, but keep the turn's lease-loss signal: once
-	// admission is lost another session may rebuild the shared machine.
+	// Detach HTTP cancellation, but keep the turn's lease-loss signal.
 	propagateLeaseLoss := func() {
 		if cause := context.Cause(baseCtx); stderrors.Is(cause, admission.ErrLeaseLost) {
 			cancelCause(cause)

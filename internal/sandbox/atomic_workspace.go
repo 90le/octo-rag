@@ -69,20 +69,11 @@ func (m *SessionBoundManager) WriteSessionWorkspaceFileIfMatch(ctx context.Conte
 	if !workspace.IsUnder(clean, sc.layout.Root) {
 		return errors.New("sandbox: invalid workspace file")
 	}
-	ctx, release, err := m.admitUser(ctx, sc, "file")
-	if err != nil {
-		return err
-	}
-	defer release()
 	handle, err := m.resolveScope(ctx, sc)
 	if err != nil {
 		return err
 	}
-	if sc.user {
-		err = m.prepareSessionDirs(ctx, handle, DefaultSandboxExecUser, sc.layout.InputDir, sc.layout.OutputDir)
-	} else {
-		err = m.ensureSessionWorkspaceDirs(ctx, handle, SessionOutputRoot)
-	}
+	err = m.ensureSessionWorkspaceDirs(ctx, handle, SessionOutputRoot)
 	if err != nil {
 		return err
 	}

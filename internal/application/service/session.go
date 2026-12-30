@@ -8,7 +8,6 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/application/repository"
 	chatpipeline "github.com/Tencent/WeKnora/internal/application/service/chat_pipeline"
-	"github.com/Tencent/WeKnora/internal/application/service/sandboxalloc"
 	"github.com/Tencent/WeKnora/internal/config"
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/event"
@@ -177,12 +176,7 @@ type sessionService struct {
 	busyGate      *SessionBusyGate
 	// deletedSessionsHook releases collaboration state of deleted conversations.
 	deletedSessionsHook func(context.Context, uint64, string, []string)
-	// workspaceCleaner retires sessions on delete and removes a user-mode
-	// session's directory from the shared machine. Nil (Lite, host, or no
-	// remote resolver) keeps the historical delete path and writes no
-	// allocation rows.
-	workspaceCleaner *sandboxalloc.WorkspaceCleaner
-	background       *BackgroundWork
+	background          *BackgroundWork
 }
 
 // NewSessionService creates a new session service instance with all required dependencies
@@ -565,11 +559,6 @@ func (s *sessionService) DeleteSession(ctx context.Context, id string) error {
 		return err
 	}
 
-	handled, err := s.userWorkspaceSessions(ctx, []string{id})
-	if err != nil {
-		return fmt.Errorf("read sandbox workspace: %w", err)
-	}
-
 	commitWork, abortWork, err := s.beginBackgroundDelete(ctx, []*types.Session{session})
 	if err != nil {
 		return fmt.Errorf("stop background work before deleting session: %w", err)
@@ -612,19 +601,8 @@ func (s *sessionService) DeleteSession(ctx context.Context, id string) error {
 		}
 	}
 
-	if !handled[id] {
-		s.destroyBoundSandbox(ctx, id)
-	}
-	// Delete session from repository
-	var rows int64
-	if s.workspaceCleaner != nil {
-		var count int
-		handled, count, err = s.workspaceCleaner.DeleteSessions(
-			ctx, tenantID, map[string][]string{session.UserID: {id}})
-		rows = int64(count)
-	} else {
-		rows, err = s.sessionRepo.Delete(ctx, tenantID, session.UserID, id)
-	}
+	s.destroyBoundSandbox(ctx, id)
+	rows, err := s.sessionRepo.Delete(ctx, tenantID, session.UserID, id)
 	if err != nil {
 		logger.ErrorWithFields(ctx, err, map[string]interface{}{
 			"session_id": id,
@@ -639,7 +617,6 @@ func (s *sessionService) DeleteSession(ctx context.Context, id string) error {
 	commitWork([]string{id}, rows)
 	s.releaseForkSnapshot(ctx, session)
 	s.notifyDeletedSessions(ctx, tenantID, session.UserID, []string{id})
-	s.runUserWorkspaceCleanups(ctx, handled)
 	return nil
 }
 
@@ -682,11 +659,6 @@ func (s *sessionService) BatchDeleteSessions(ctx context.Context, ids []string) 
 		return apperrors.ErrSessionNotFound
 	}
 
-	handled, err := s.userWorkspaceSessions(ctx, visibleIDs)
-	if err != nil {
-		return fmt.Errorf("read sandbox workspace: %w", err)
-	}
-
 	commitWork, abortWork, err := s.beginBackgroundDelete(ctx, visible)
 	if err != nil {
 		return fmt.Errorf("stop background work before deleting session: %w", err)
@@ -718,18 +690,12 @@ func (s *sessionService) BatchDeleteSessions(ctx context.Context, ids []string) 
 	}
 
 	// Tear down sandboxes while session rows (and pins) are still readable.
-	// A session on a shared machine keeps that machine; only its directory
-	// is removed after the rows are gone.
 	for _, id := range visibleIDs {
-		if handled[id] {
-			continue
-		}
 		s.destroyBoundSandbox(ctx, id)
 	}
 
 	// Batch delete sessions from repository
-	handled, err = s.deleteSessionBatch(ctx, tenantID, idsByOwner, commitWork)
-	if err != nil {
+	if err := s.deleteSessionBatch(ctx, tenantID, idsByOwner, commitWork); err != nil {
 		return err
 	}
 	if s.suggestionRepo != nil {
@@ -744,7 +710,6 @@ func (s *sessionService) BatchDeleteSessions(ctx context.Context, ids []string) 
 	for ownerID, ownerIDs := range idsByOwner {
 		s.notifyDeletedSessions(ctx, tenantID, ownerID, ownerIDs)
 	}
-	s.runUserWorkspaceCleanups(ctx, handled)
 	return nil
 }
 
@@ -760,18 +725,12 @@ func (s *sessionService) DeleteAllSessions(ctx context.Context) error {
 		logger.Warnf(ctx, "Failed to list sessions for cleanup: %v", err)
 		return err
 	}
-	ids := make([]string, 0, len(sessions))
 	idsByOwner := make(map[string][]string)
 	for _, session := range sessions {
 		if session == nil || session.ID == "" {
 			continue
 		}
-		ids = append(ids, session.ID)
 		idsByOwner[session.UserID] = append(idsByOwner[session.UserID], session.ID)
-	}
-	handled, err := s.userWorkspaceSessions(ctx, ids)
-	if err != nil {
-		return fmt.Errorf("read sandbox workspace: %w", err)
 	}
 	commitWork, abortWork, err := s.beginBackgroundDelete(ctx, sessions)
 	if err != nil {
@@ -809,16 +768,12 @@ func (s *sessionService) DeleteAllSessions(ctx context.Context) error {
 		if session == nil || session.ID == "" {
 			continue
 		}
-		if handled[session.ID] {
-			continue
-		}
 		s.destroyBoundSandbox(ctx, session.ID)
 	}
 
-	// Retire and delete only the listed ids. A session inserted after the list
+	// Delete only the listed ids. A session inserted after the list
 	// stays, instead of DeleteAllByTenantID removing every current row.
-	handled, err = s.deleteSessionBatch(ctx, tenantID, idsByOwner, commitWork)
-	if err != nil {
+	if err := s.deleteSessionBatch(ctx, tenantID, idsByOwner, commitWork); err != nil {
 		return err
 	}
 	if s.suggestionRepo != nil {
@@ -837,89 +792,22 @@ func (s *sessionService) DeleteAllSessions(ctx context.Context) error {
 		s.notifyDeletedSessions(ctx, tenantID, ownerID, ownerIDs)
 	}
 	// One detached goroutine: reclaim empty machines before directory cleanup.
-	// Cleanup holds a machine admission member, so starting it first makes
-	// reclaim see the machine as busy and leave it until retention.
-	// A machine another session still occupies fails the in-lock check and
-	// stays; its retired directories are cleaned afterwards. A reclaimed
-	// machine has no registry row, and execute completes those tasks.
-	if s.workspaceCleaner != nil && userID != "" {
-		ids := make([]string, 0, len(handled))
-		for id := range handled {
-			ids = append(ids, id)
-		}
-		bg := context.WithoutCancel(ctx)
-		go func() {
-			machines, err := s.workspaceCleaner.OwnerMachines(bg, tenantID, userID)
-			if err != nil {
-				logger.Warnf(bg, "Failed to list user sandboxes of %s: %v", userID, err)
-			} else {
-				s.workspaceCleaner.ReclaimOwnerMachines(bg, machines)
-			}
-			if len(ids) > 0 {
-				s.workspaceCleaner.RunCleanups(bg, ids)
-			}
-		}()
-	} else {
-		s.runUserWorkspaceCleanups(ctx, handled)
-	}
 	logger.Infof(ctx, "All sessions deleted for tenant %d", tenantID)
 	return nil
 }
 
-// WithWorkspaceCleaner enables user-mode session teardown.
-func (s *sessionService) WithWorkspaceCleaner(c *sandboxalloc.WorkspaceCleaner) {
-	s.workspaceCleaner = c
-}
-
-// userWorkspaceSessions identifies shared machines before legacy teardown.
-// This lookup does not retire anything; retirement commits with row deletion.
-func (s *sessionService) userWorkspaceSessions(ctx context.Context, ids []string) (map[string]bool, error) {
-	if s.workspaceCleaner == nil || len(ids) == 0 {
-		return nil, nil
-	}
-	return s.workspaceCleaner.UserSessions(ctx, ids)
-}
-
-// deleteSessionBatch commits every listed owner's deletion and retirement
-// together. Lite/host retain their existing repository-only deletion path.
 func (s *sessionService) deleteSessionBatch(
 	ctx context.Context, tenantID uint64, idsByOwner map[string][]string, commitWork func([]string, int64),
-) (map[string]bool, error) {
-	if s.workspaceCleaner != nil {
-		handled, count, err := s.workspaceCleaner.DeleteSessions(ctx, tenantID, idsByOwner)
-		if err == nil {
-			var all []string
-			for _, ids := range idsByOwner {
-				all = append(all, ids...)
-			}
-			commitWork(all, int64(count))
-		}
-		return handled, err
-	}
+) error {
 	for ownerID, ids := range idsByOwner {
 		rows, err := s.sessionRepo.BatchDelete(ctx, tenantID, ownerID, ids)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		// Each owner commits separately. A later failure must not reopen it.
 		commitWork(ids, rows)
 	}
-	return nil, nil
-}
-
-// runUserWorkspaceCleanups deletes released directories after the rows are
-// gone. It waits for each session's operations to drain, so it runs detached
-// from the request; anything left is retried by the user machine GC (T13).
-func (s *sessionService) runUserWorkspaceCleanups(ctx context.Context, handled map[string]bool) {
-	if s.workspaceCleaner == nil || len(handled) == 0 {
-		return
-	}
-	ids := make([]string, 0, len(handled))
-	for id := range handled {
-		ids = append(ids, id)
-	}
-	bg := context.WithoutCancel(ctx)
-	go s.workspaceCleaner.RunCleanups(bg, ids)
+	return nil
 }
 
 // beginBackgroundDelete stops work before the sandbox disappears. Keep the

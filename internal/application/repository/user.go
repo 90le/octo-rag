@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/database/dialect"
+	"github.com/Tencent/WeKnora/internal/sandbox/workspace"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"gorm.io/gorm"
@@ -148,25 +149,33 @@ func (r *userRepository) DeleteUser(ctx context.Context, id string) error {
 	return r.db.WithContext(ctx).Where("id = ?", id).Delete(&types.User{}).Error
 }
 
-// DeleteUserRetiringSessions locks the web user, retires every session visible
-// under that lock, and soft-deletes the user in the same transaction. A user
-// row that is already soft-deleted is still held for the re-read; its sessions
-// are retired and the call returns nil.
-func (r *userRepository) DeleteUserRetiringSessions(ctx context.Context, id string, at time.Time) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		err := lockLiveWebUser(tx, id)
-		if err != nil && !errors.Is(err, errWebUserDeleted) {
-			return err
-		}
-		ids, err := ownerSessionIDs(tx, id)
-		if err != nil {
-			return err
-		}
-		if _, err := RetireSessionsTx(tx, ids, at); err != nil {
-			return err
-		}
-		return tx.Where("id = ?", id).Delete(&types.User{}).Error
-	})
+var errWebUserDeleted = errors.New("repository: web user is deleted")
+
+// Serialize session creation with account deletion. External and IM owners
+// may have no users row, even when their ID is a canonical UUID.
+func lockLiveWebUser(tx *gorm.DB, userID string) error {
+	if !workspace.IsCanonicalUUID(userID) {
+		return nil
+	}
+	var row struct {
+		ID        string
+		DeletedAt gorm.DeletedAt
+	}
+	query := tx.Unscoped().Model(&types.User{})
+	if dialect.IsPostgres(tx) {
+		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	err := query.Select("id", "deleted_at").Where("id = ?", userID).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if row.DeletedAt.Valid {
+		return errWebUserDeleted
+	}
+	return nil
 }
 
 // applyUserKeywordFilter adds a dialect-aware, LIKE-escaped substring match

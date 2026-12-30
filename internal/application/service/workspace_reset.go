@@ -138,13 +138,7 @@ mkdir -p "$WORK_TREE"
 `, shellSingleQuote(workspace), shellSingleQuote(gitDir))
 }
 
-// gitWorkspacePreambleFor is gitWorkspacePreamble for a layout. Only a
-// per-session machine adopts a legacy $WORK_TREE/.git; on a shared machine
-// that directory is an agent's own repository and must be left alone.
 func gitWorkspacePreambleFor(l sandbox.WorkspaceLayout) string {
-	if l.IsSharedRemote() {
-		return gitWorkspaceVars(l.Root, l.GitDir)
-	}
 	return gitWorkspacePreamble(l.Root, l.GitDir)
 }
 

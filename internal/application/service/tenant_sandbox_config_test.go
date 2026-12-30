@@ -19,7 +19,6 @@ import (
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/sandbox/admission"
-	"github.com/Tencent/WeKnora/internal/sandbox/allocation"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
@@ -909,8 +908,8 @@ func TestRetiredSandboxConfigDelete(t *testing.T) {
 		t.Run(provider, func(t *testing.T) {
 			ctx := context.Background()
 			db := newPinTestDB(t)
-			require.NoError(t, db.AutoMigrate(&types.TenantSandboxConfigEntity{}, &types.SandboxUserMachine{},
-				&types.SessionSandboxAssignment{}, &types.TenantSkillEntity{}, &types.TenantSkillSnapshotEntity{},
+			require.NoError(t, db.AutoMigrate(&types.TenantSandboxConfigEntity{},
+				&types.TenantSkillEntity{}, &types.TenantSkillSnapshotEntity{},
 				&types.TenantUserEnvVar{}, &types.ForkSnapshotLease{}))
 			require.NoError(t, db.Exec("CREATE UNIQUE INDEX uq_tenant_sandbox_configs_tenant_name "+
 				"ON tenant_sandbox_configs(tenant_id, name) WHERE deleted_at IS NULL").Error)
@@ -937,15 +936,7 @@ func TestRetiredSandboxConfigDelete(t *testing.T) {
 					"id": p.session, "tenant_id": p.tenant, "sandbox_config_id": id, "sandbox_config_tenant_id": p.owner,
 				}).Error)
 			}
-			now := time.Now().UTC()
 			for _, row := range []any{
-				&types.SandboxUserMachine{MachineDigest: "machine", ConfigTenantID: 7, ConfigID: id},
-				&types.SessionSandboxAssignment{SessionID: "local", ConfigTenantID: 7, ConfigID: id, MachineDigest: "machine"},
-				&types.SessionSandboxAssignment{SessionID: "other", ConfigTenantID: 8, ConfigID: id},
-				&types.SessionSandboxAssignment{
-					SessionID: "released", ConfigTenantID: 7, ConfigID: id,
-					MachineDigest: "machine", ReleasedAt: &now, CleanupDueAt: &now,
-				},
 				&types.TenantSkillEntity{ID: "skill", TenantID: 7, SandboxConfigID: id, Name: "test"},
 				&types.TenantSkillSnapshotEntity{ID: "snapshot", TenantID: 7, SandboxConfigID: id},
 				&types.TenantUserEnvVar{ID: "variable", TenantID: 7, SandboxConfigID: id, Name: "test"},
@@ -963,9 +954,6 @@ func TestRetiredSandboxConfigDelete(t *testing.T) {
 				t.Helper()
 				count(&types.Session{}, "id IN ('local','borrower') AND sandbox_config_id = ?", 2*want)
 				count(&types.Session{}, "id IN ('other','foreign') AND sandbox_config_id = ?", 2)
-				count(&types.SessionSandboxAssignment{}, "config_tenant_id=7 AND config_id=?", 2*want)
-				count(&types.SessionSandboxAssignment{}, "config_tenant_id=8 AND config_id=?", 1)
-				count(&types.SandboxUserMachine{}, "config_tenant_id=7 AND config_id=?", want)
 				for _, row := range []any{
 					&types.TenantSkillEntity{}, &types.TenantSkillSnapshotEntity{},
 					&types.TenantUserEnvVar{}, &types.ForkSnapshotLease{},
@@ -989,11 +977,6 @@ func TestRetiredSandboxConfigDelete(t *testing.T) {
 			require.NoError(t, db.Exec("DROP TRIGGER stop_delete").Error)
 			require.NoError(t, svc.Delete(ctx, 7, id, true))
 			checkBindings(0)
-			var tombstone types.SessionSandboxAssignment
-			require.NoError(t, db.First(&tombstone, "session_id = ?", "released").Error)
-			require.True(t, tombstone.IsTombstone())
-			require.Nil(t, tombstone.CleanupDueAt)
-			require.Empty(t, tombstone.MachineDigest)
 			require.NoError(t, repo.Create(ctx, &types.TenantSandboxConfigEntity{
 				ID: "new", TenantID: 7, Name: "reuse", SandboxType: "docker",
 				Config: testDockerCfg("", "weknora-sandbox:test", 0),
@@ -1045,17 +1028,13 @@ func TestDeleteRefusesWhenInventoryUnverifiable(t *testing.T) {
 	require.False(t, repo.deleted)
 }
 
-// An inventory failure does not mean the provider has no sandboxes. force
-// does not delete the config or its user-machine registry in that case:
-// cleanup treats a missing registry row as a machine that is already gone.
+// An inventory failure does not mean the provider has no sandboxes.
 func TestDeleteForceKeepsTheConfigWhenInventoryIsUnverifiable(t *testing.T) {
 	repo := &fakeConfigRepo{entity: &types.TenantSandboxConfigEntity{
 		ID: "cfg-a", TenantID: 7, Name: "prod", SandboxType: "docker",
 		Config: testDockerCfg("key-a", "t1", 300),
 	}}
-	alloc := &recordingAlloc{}
 	svc := newTestConfigService(t, repo, nil, stubAgentRepo{})
-	svc.WithAllocationRepo(alloc)
 	svc.newClient = func(*sandbox.Config) (sandbox.ConfigSandboxClient, error) {
 		return nil, stderrors.New("dial tcp: no such host")
 	}
@@ -1063,7 +1042,6 @@ func TestDeleteForceKeepsTheConfigWhenInventoryIsUnverifiable(t *testing.T) {
 	err := svc.Delete(context.Background(), 7, "cfg-a", true)
 	require.ErrorIs(t, err, ErrSandboxInventoryUnverifiable)
 	require.False(t, repo.deleted)
-	require.Zero(t, alloc.calls)
 }
 
 // force covers "cannot verify", never "verified live". Letting it through here
@@ -1902,41 +1880,21 @@ func (deleteFileService) CopyFile(context.Context, string, uint64, string) (stri
 	return "", nil
 }
 
-func allocationTestConfig(mode string, days int) *types.TenantSandboxConfig {
-	cfg := testDockerCfg("key-a", "t1", 300)
-	cfg.AllocationMode = mode
-	cfg.UserSandboxEmptyRetentionDays = days
-	return cfg
-}
-
 func TestSanitizeSandboxConfigAllocationPolicy(t *testing.T) {
 	t.Setenv(sandbox.DockerBackendEnabledEnv, "true")
-	// Sanitize refuses secrets when SYSTEM_AES_KEY
-	// is unset, before allocation policy is checked.
 	t.Setenv("SYSTEM_AES_KEY", strings.Repeat("k", 32))
-	t.Cleanup(func() { allocation.SetUserModeAvailable(false) })
-
-	allocation.SetUserModeAvailable(false)
-	_, err := SanitizeSandboxConfig(allocationTestConfig("user", 0), nil)
-	require.ErrorContains(t, err, "allocation_mode=user is not enabled")
-
-	// A config already saved as user stays saveable after the gate closes, so
-	// an unrelated edit does not fail; allocation falls back at decide time.
-	_, err = SanitizeSandboxConfig(allocationTestConfig("user", 0), allocationTestConfig("user", 0))
-	require.NoError(t, err)
-
-	allocation.SetUserModeAvailable(true)
-	out, err := SanitizeSandboxConfig(allocationTestConfig("user", 14), nil)
-	require.NoError(t, err)
-	require.Equal(t, "user", out.AllocationMode)
-	require.Equal(t, 14, out.UserSandboxEmptyRetentionDays)
-
-	_, err = SanitizeSandboxConfig(allocationTestConfig("machine", 0), nil)
-	require.ErrorContains(t, err, "invalid allocation_mode")
-	_, err = SanitizeSandboxConfig(allocationTestConfig("session", 91), nil)
-	require.ErrorContains(t, err, "between 1 and 90")
-	_, err = SanitizeSandboxConfig(allocationTestConfig("session", -1), nil)
-	require.Error(t, err)
+	existing := testDockerCfg("key-a", "t1", 300)
+	days := 14
+	existing.AllocationMode = "user"
+	existing.UserSandboxEmptyRetentionDays = &days
+	for _, mode := range []string{"", "session", "user"} {
+		next := *existing
+		next.AllocationMode = mode
+		out, err := SanitizeSandboxConfig(&next, existing)
+		require.NoError(t, err)
+		require.Empty(t, out.AllocationMode)
+		require.Nil(t, out.UserSandboxEmptyRetentionDays)
+	}
 }
 
 var (
@@ -1953,13 +1911,13 @@ func configA() *types.TenantSandboxConfigEntity {
 	}
 }
 
-func userMachineOfConfigA(id string) sandbox.RemoteSandboxSummary {
+func sessionOfConfigA(id string) sandbox.RemoteSandboxSummary {
 	return sandbox.RemoteSandboxSummary{
 		ID: id,
 		Metadata: map[string]string{
-			"weknora_tenant_id":             "7",
-			"weknora_sandbox_config_id":     "cfg-a",
-			sandbox.MetadataAllocationKey(): sandbox.MetadataAllocationUser,
+			"weknora_tenant_id":            "7",
+			"weknora_sandbox_config_id":    "cfg-a",
+			sandbox.MetadataSessionIDKey(): "session-a",
 		},
 	}
 }
@@ -1990,23 +1948,6 @@ func (r orderConfigRepo) ClearCordonIf(ctx context.Context, tenantID uint64, id 
 func (r orderConfigRepo) SoftDelete(ctx context.Context, tenantID uint64, id string) error {
 	*r.order = append(*r.order, "SoftDelete")
 	return r.TenantSandboxConfigRepository.SoftDelete(ctx, tenantID, id)
-}
-
-// recordingAlloc records DeleteUserMachinesByConfig. Other methods are not
-// part of config deletion; calling one panics instead of pretending success.
-type recordingAlloc struct {
-	interfaces.SandboxAllocationRepository
-	order *[]string
-	err   error
-	calls int
-}
-
-func (r *recordingAlloc) DeleteUserMachinesByConfig(_ context.Context, tenantID uint64, configID string) error {
-	r.calls++
-	if r.order != nil {
-		*r.order = append(*r.order, fmt.Sprintf("DeleteUserMachinesByConfig(%d,%q)", tenantID, configID))
-	}
-	return r.err
 }
 
 type recordingProvider struct {
@@ -2082,7 +2023,7 @@ func (g *gatedInventory) List(context.Context, sandbox.RemoteListFilter) ([]sand
 		g.early++
 		return nil, nil
 	}
-	return []sandbox.RemoteSandboxSummary{userMachineOfConfigA("sb-inflight")}, nil
+	return []sandbox.RemoteSandboxSummary{sessionOfConfigA("sb-inflight")}, nil
 }
 
 func (g *gatedInventory) Delete(_ context.Context, sandboxID string) error {
@@ -2189,12 +2130,10 @@ func TestDeleteConfigCordonsBeforeInventoryAndUncordonsWhenLive(t *testing.T) {
 	var order []string
 	repo := orderConfigRepo{TenantSandboxConfigRepository: fake, order: &order}
 	provider := &recordingProvider{
-		summaries: []sandbox.RemoteSandboxSummary{userMachineOfConfigA("sb-user")},
+		summaries: []sandbox.RemoteSandboxSummary{sessionOfConfigA("sb-user")},
 		order:     &order,
 	}
-	alloc := &recordingAlloc{}
 	svc := newConfigDeleteService(repo, provider)
-	svc.WithAllocationRepo(alloc)
 
 	err := svc.Delete(context.Background(), 7, "cfg-a", false)
 
@@ -2202,41 +2141,23 @@ func TestDeleteConfigCordonsBeforeInventoryAndUncordonsWhenLive(t *testing.T) {
 	require.ErrorAs(t, err, &live)
 	require.Equal(t, []string{"SetCordon", "List", "ClearCordon"}, order)
 	require.False(t, fake.deleted)
-	require.Zero(t, alloc.calls)
 	require.Empty(t, provider.deleted)
 }
 
-func TestDeleteConfigKeepsTheConfigWhenTheRegistryCannotBeDropped(t *testing.T) {
-	fake := &fakeConfigRepo{entity: configA()}
-	dropErr := stderrors.New("registry down")
-	alloc := &recordingAlloc{err: dropErr}
-	svc := newConfigDeleteService(fake, &stubProviderClient{})
-	svc.WithAllocationRepo(alloc)
-
-	err := svc.Delete(context.Background(), 7, "cfg-a", false)
-
-	require.ErrorIs(t, err, dropErr)
-	require.Equal(t, 1, alloc.calls)
-	require.False(t, fake.deleted)
-	require.NotContains(t, fake.events, "delete")
-}
-
-func TestDeleteConfigDropsTheRegistryThenSoftDeletes(t *testing.T) {
+func TestDeleteConfigSoftDeletesBeforeSealingCreates(t *testing.T) {
 	fake := &fakeConfigRepo{entity: configA()}
 	var order []string
 	repo := orderConfigRepo{TenantSandboxConfigRepository: fake, order: &order}
 	provider := &recordingProvider{order: &order}
 	reg := recordingAdmission{Registry: admission.NewMemory(), order: &order}
-	alloc := &recordingAlloc{order: &order}
 	svc := newConfigDeleteService(repo, provider)
-	svc.WithAdmission(reg).WithAllocationRepo(alloc)
+	svc.WithAdmission(reg)
 
 	require.NoError(t, svc.Delete(context.Background(), 7, "cfg-a", false))
 	require.Equal(t, []string{
 		"SetCordon",
 		"Close(create)",
 		"List",
-		`DeleteUserMachinesByConfig(7,"cfg-a")`,
 		"SoftDelete",
 		"Seal(create)",
 		"ClearCordon",
@@ -2408,135 +2329,6 @@ type sealHandle struct{ id string }
 func (h sealHandle) ID() string                       { return h.id }
 func (h sealHandle) Provider() sandbox.RemoteProvider { return sandbox.SandboxTypeDocker }
 func (h sealHandle) Metadata() map[string]string      { return nil }
-
-// recordingReleaser stands in for WorkspaceCleaner.ReleaseMachine. busy
-// reports a terminal, desktop or command still registered on the machine.
-type recordingReleaser struct {
-	released []allocation.UserMachine
-	busy     bool
-}
-
-func (r *recordingReleaser) ReleaseMachine(_ context.Context, m allocation.UserMachine) (bool, error) {
-	if r.busy {
-		return false, nil
-	}
-	r.released = append(r.released, m)
-	return true, nil
-}
-
-// userMachineAllocRepo embeds the allocation repository and overrides only
-// the reads the admin list and release actions use.
-type userMachineAllocRepo struct {
-	interfaces.SandboxAllocationRepository
-	byDigest map[string]*types.SandboxUserMachine
-	byConfig []*types.SandboxUserMachine
-	live     map[string]int64
-}
-
-func (r userMachineAllocRepo) GetUserMachine(_ context.Context, digest string) (*types.SandboxUserMachine, error) {
-	return r.byDigest[digest], nil
-}
-
-func (r userMachineAllocRepo) ListUserMachinesByConfig(
-	context.Context, uint64, string,
-) ([]*types.SandboxUserMachine, error) {
-	return r.byConfig, nil
-}
-
-func (r userMachineAllocRepo) CountLiveAssignments(_ context.Context, digest string) (int64, error) {
-	return r.live[digest], nil
-}
-
-func TestReleaseUserMachineChecksConfigOwnershipAndBusy(t *testing.T) {
-	repo := &fakeConfigRepo{entity: &types.TenantSandboxConfigEntity{ID: "cfg-a", TenantID: 7}}
-	allocRepo := userMachineAllocRepo{byDigest: map[string]*types.SandboxUserMachine{
-		"d-1": {MachineDigest: "d-1", ConfigTenantID: 7, ConfigID: "cfg-a", OwnerID: "u-1", OwnerTenantID: 7},
-		"d-x": {MachineDigest: "d-x", ConfigTenantID: 7, ConfigID: "cfg-b", OwnerID: "u-1", OwnerTenantID: 7},
-	}}
-	svc := newTestConfigService(t, repo, nil, stubAgentRepo{})
-	rel := &recordingReleaser{}
-	svc.WithAllocationRepo(allocRepo).WithUserMachineReleaser(rel)
-
-	require.NoError(t, svc.ReleaseUserMachine(context.Background(), 7, "cfg-a", "d-1"))
-	require.Equal(t, []allocation.UserMachine{{
-		OwnerTenantID: 7, OwnerID: "u-1", ConfigTenantID: 7, ConfigID: "cfg-a",
-	}}, rel.released)
-	// A digest that belongs to another config is the same answer as a missing
-	// config: this file reports absence as a not-found AppError, not a sentinel.
-	err := svc.ReleaseUserMachine(context.Background(), 7, "cfg-a", "d-x")
-	appErr, ok := apperrors.IsAppError(err)
-	require.True(t, ok)
-	require.Equal(t, http.StatusNotFound, appErr.HTTPCode)
-	require.Equal(t, "sandbox config not found", appErr.Message)
-	rel.busy = true
-	require.ErrorIs(t, svc.ReleaseUserMachine(context.Background(), 7, "cfg-a", "d-1"), ErrUserSandboxBusy)
-	require.Len(t, rel.released, 1, "a busy machine is not released")
-}
-
-func TestListUserMachinesHidesOtherWorkspacesAndClocksRetention(t *testing.T) {
-	empty := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
-	repo := &fakeConfigRepo{entity: &types.TenantSandboxConfigEntity{
-		ID: "cfg-a", TenantID: 7,
-		Config: &types.TenantSandboxConfig{UserSandboxEmptyRetentionDays: 14},
-	}}
-	alloc := userMachineAllocRepo{
-		byConfig: []*types.SandboxUserMachine{
-			{
-				MachineDigest: "d-own", OwnerTenantID: 7, OwnerID: "u-1",
-				ConfigTenantID: 7, ConfigID: "cfg-a", EmptySince: &empty,
-			},
-			{
-				MachineDigest: "d-borrow", OwnerTenantID: 9, OwnerID: "secret-owner",
-				ConfigTenantID: 7, ConfigID: "cfg-a",
-			},
-		},
-		live: map[string]int64{"d-own": 2},
-	}
-	svc := newTestConfigService(t, repo, nil, stubAgentRepo{}).WithAllocationRepo(alloc)
-
-	got, err := svc.ListUserMachines(context.Background(), 7, "cfg-a")
-	require.NoError(t, err)
-	require.Len(t, got, 2)
-	require.Equal(t, "u-1", got[0].OwnerID)
-	require.EqualValues(t, 2, got[0].LiveSessions)
-	require.NotNil(t, got[0].ReclaimAfter)
-	require.True(t, got[0].ReclaimAfter.Equal(empty.Add(14*24*time.Hour)))
-	require.Empty(t, got[1].OwnerID, "a borrower from another workspace is not named")
-	require.Nil(t, got[1].EmptySince)
-	require.Nil(t, got[1].ReclaimAfter)
-}
-
-func TestListUserMachinesUsesDefaultRetentionWhenUnset(t *testing.T) {
-	empty := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
-	repo := &fakeConfigRepo{entity: &types.TenantSandboxConfigEntity{
-		ID: "cfg-a", TenantID: 7,
-		Config: &types.TenantSandboxConfig{UserSandboxEmptyRetentionDays: 0},
-	}}
-	alloc := userMachineAllocRepo{byConfig: []*types.SandboxUserMachine{
-		{
-			MachineDigest: "d-1", OwnerTenantID: 7, OwnerID: "u-1",
-			ConfigTenantID: 7, ConfigID: "cfg-a", EmptySince: &empty,
-		},
-	}}
-	svc := newTestConfigService(t, repo, nil, stubAgentRepo{}).WithAllocationRepo(alloc)
-
-	got, err := svc.ListUserMachines(context.Background(), 7, "cfg-a")
-	require.NoError(t, err)
-	require.Len(t, got, 1)
-	require.True(t, got[0].ReclaimAfter.Equal(empty.Add(7*24*time.Hour)))
-}
-
-func TestInventoryCountsUserMachinesSeparately(t *testing.T) {
-	svc := &TenantSandboxConfigService{}
-	inv := svc.inventoryFromSummaries(context.Background(), 7, "cfg-a", []sandbox.RemoteSandboxSummary{
-		{ID: "sb-1", Metadata: map[string]string{sandbox.MetadataSessionIDKey(): "s-1"}},
-		{ID: "sb-2", Metadata: map[string]string{sandbox.MetadataAllocationKey(): sandbox.MetadataAllocationUser}},
-		{ID: "sb-im", Metadata: map[string]string{sandbox.MetadataSessionIDKey(): "private-key", "weknora_im_policy": "policy"}},
-	})
-	require.Equal(t, 3, inv.SandboxCount)
-	require.Equal(t, []string{"s-1"}, inv.SessionIDs)
-	require.Equal(t, 1, inv.UserSandboxCount)
-}
 
 func TestQueryTemplatesRejectsRetargetedKeyBeforeDial(t *testing.T) {
 	stored := testDockerCfg("original", "old", 300)

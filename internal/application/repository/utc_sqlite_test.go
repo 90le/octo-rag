@@ -197,47 +197,6 @@ func TestSQLiteUTCTimestampsUnderNonUTCTimezone(t *testing.T) {
 		requireRawUTCTimestamp(t, rawUpdatedAt, "RemoveInLink wiki_pages.updated_at")
 	})
 
-	t.Run("sandbox_allocation cleanup_due_at compares accurately in +08:00", func(t *testing.T) {
-		repo := NewSandboxAllocationRepository(db)
-		require.NoError(t, db.Exec(
-			`INSERT INTO sessions (id, tenant_id, user_id, owner_auth_source) VALUES ('sess-utc-1', 1, 'u-1', 'web')`,
-		).Error)
-
-		nowShanghai := time.Now().In(shanghai)
-		assignment := &types.SessionSandboxAssignment{
-			SessionID:      "sess-utc-1",
-			ConfigTenantID: 1,
-			ConfigID:       "cfg-utc",
-			MachineDigest:  "digest-utc-1",
-		}
-		machine := &types.SandboxUserMachine{
-			MachineDigest:  "digest-utc-1",
-			ConfigTenantID: 1,
-			ConfigID:       "cfg-utc",
-			OwnerTenantID:  1,
-			OwnerID:        "u-1",
-		}
-		_, err := repo.ClaimPlacement(ctx, assignment, machine, interfaces.PlacementPin{})
-		require.NoError(t, err)
-
-		_, err = repo.RetireSessions(ctx, []string{"sess-utc-1"}, nowShanghai)
-		require.NoError(t, err)
-
-		// Reschedule cleanup 1 hour into the future.
-		require.NoError(t, repo.RetryWorkspaceCleanup(ctx, "sess-utc-1", nowShanghai.Add(1*time.Hour)))
-
-		// Querying with local +08:00 "now" must NOT fire a future cleanup 7 hours early.
-		dueNow, err := repo.ListDueWorkspaceCleanups(ctx, nowShanghai, 10)
-		require.NoError(t, err)
-		require.Empty(t, dueNow)
-
-		// Querying 2 hours later in +08:00 must return the due cleanup.
-		dueLater, err := repo.ListDueWorkspaceCleanups(ctx, nowShanghai.Add(2*time.Hour), 10)
-		require.NoError(t, err)
-		require.Len(t, dueLater, 1)
-		require.Equal(t, "sess-utc-1", dueLater[0].SessionID)
-	})
-
 	t.Run("agent_prompt leases and expiry compare accurately in +08:00", func(t *testing.T) {
 		repo := NewAgentPromptRepository(db)
 		nowShanghai := time.Now().In(shanghai)
