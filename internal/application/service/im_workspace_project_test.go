@@ -893,7 +893,7 @@ func TestIMWorkspaceProjectLiveSourcesAndRevocation(t *testing.T) {
 	}
 	wikiRef := types.WorkspaceSourceRef{
 		Kind: types.WorkspaceSourceWiki, TenantID: 7, KnowledgeBaseID: "kb", WikiSlug: "guide",
-		WikiVersion: 2, Digest: types.WikiContentDigest("wiki body"),
+		WikiVersion: 2, Digest: types.WikiContentDigest("wiki body"), SourceDocs: types.CanonicalWikiSourceDocs(wiki.SourceRefs),
 	}
 	otherWikiRef := types.WorkspaceSourceRef{
 		Kind: types.WorkspaceSourceWiki, TenantID: 7, KnowledgeBaseID: "kb", WikiSlug: "other",
@@ -1025,11 +1025,11 @@ func TestIMWorkspaceProjectLiveSourcesAndRevocation(t *testing.T) {
 	assertAllowed("restored source review")
 
 	require.NoError(t, f.db.Model(&types.Chunk{}).Where("id = ?", "chunk").UpdateColumn("content_revision", 3).Error)
-	assertDenied("chunk revision changed")
+	assertAllowed("chunk revision changed")
 	require.NoError(t, f.db.Model(&types.Chunk{}).Where("id = ?", "chunk").UpdateColumn("content_revision", 2).Error)
 	assertAllowed("restored chunk revision")
 	require.NoError(t, f.db.Model(&types.Chunk{}).Where("id = ?", "chunk").UpdateColumn("content", "changed chunk").Error)
-	assertDenied("chunk digest changed")
+	assertAllowed("chunk digest changed")
 	require.NoError(t, f.db.Model(&types.Chunk{}).Where("id = ?", "chunk").UpdateColumns(map[string]any{"content": "chunk body", "content_revision": 2}).Error)
 	assertAllowed("restored chunk")
 
@@ -1038,11 +1038,11 @@ func TestIMWorkspaceProjectLiveSourcesAndRevocation(t *testing.T) {
 	require.NoError(t, f.db.Model(&types.WikiPage{}).Where("id = ?", "wiki").UpdateColumn("status", types.WikiPageStatusPublished).Error)
 	assertAllowed("republished wiki")
 	require.NoError(t, f.db.Model(&types.WikiPage{}).Where("id = ?", "wiki").UpdateColumn("version", 3).Error)
-	assertDenied("wiki version changed")
+	assertAllowed("wiki version changed")
 	require.NoError(t, f.db.Model(&types.WikiPage{}).Where("id = ?", "wiki").UpdateColumn("version", 2).Error)
 	assertAllowed("restored wiki version")
 	require.NoError(t, f.db.Model(&types.WikiPage{}).Where("id = ?", "wiki").UpdateColumn("content", "changed wiki").Error)
-	assertDenied("wiki digest changed")
+	assertAllowed("wiki digest changed")
 	require.NoError(t, f.db.Model(&types.WikiPage{}).Where("id = ?", "wiki").UpdateColumns(map[string]any{"content": "wiki body", "version": 2}).Error)
 	assertAllowed("restored wiki")
 

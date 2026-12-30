@@ -616,6 +616,7 @@ type SourceEvidenceCheck struct {
 // QualitySource identifies a retrieved Wiki page, a cited chunk or a
 // version-bound physical document page read.
 type QualitySource struct {
+	SourceDocs      string `json:"source_docs,omitempty"`
 	Library         string `json:"library"`
 	WikiSlug        string `json:"wiki_slug,omitempty"`
 	Version         int    `json:"wiki_version,omitempty"`

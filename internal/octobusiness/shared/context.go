@@ -203,6 +203,7 @@ type RetrievalTrace struct {
 	citationsEnabled  bool
 	quality           *QualityTurn
 	wikiRead          []QualitySource
+	wikiSources       types.WikiReadSources
 	graphRead         []QualitySource
 	graphIncomplete   bool
 	documentRead      []QualitySource
@@ -231,9 +232,9 @@ func SourceCitations(ctx context.Context) []SourceCitation {
 // WithRetrievalTrace starts a turn-local trace. This is never persisted to chat
 // history and model text cannot mark a failed retrieval as successful.
 func WithRetrievalTrace(ctx context.Context) context.Context {
-	return WithTurnCarrier(ctx, func(c *TurnCarrier) {
-		c.RetrievalTrace = &RetrievalTrace{citationsEnabled: true}
-	})
+	trace := &RetrievalTrace{citationsEnabled: true}
+	ctx = WithTurnCarrier(ctx, func(c *TurnCarrier) { c.RetrievalTrace = trace })
+	return types.WithWikiReadSources(ctx, &trace.wikiSources)
 }
 
 // EnsureRetrievalTrace preserves the trace opened by the request owner and
@@ -316,6 +317,11 @@ func (t *RetrievalTrace) RecordOutcome(succeeded, failed, countsAsSearch bool) {
 
 // AddWikiRead executes the AddWikiRead operation on RetrievalTrace.
 func (t *RetrievalTrace) AddWikiRead(item QualitySource) {
+	if item.SourceDocs == "" {
+		item.SourceDocs = t.wikiSources.Lookup(types.WikiReadEvidence{
+			KnowledgeBaseID: item.Library, Slug: item.WikiSlug, Version: item.Version, ContentDigest: item.Digest,
+		})
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	recordWikiQualitySource(&t.wikiRead, item)
@@ -348,7 +354,7 @@ func RecordWikiEvidence(ctx context.Context, evidence []types.WikiReadEvidence) 
 	for _, ev := range evidence {
 		recordWikiQualitySource(&trace.wikiRead, QualitySource{
 			Library: ev.KnowledgeBaseID, WikiSlug: ev.Slug,
-			Version: ev.Version, Digest: ev.ContentDigest,
+			Version: ev.Version, Digest: ev.ContentDigest, SourceDocs: ev.SourceDocs,
 		})
 	}
 }

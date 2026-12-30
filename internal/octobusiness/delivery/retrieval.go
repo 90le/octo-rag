@@ -77,7 +77,7 @@ func (t *trackedRetrieval) record(trace *shared.RetrievalTrace, args json.RawMes
 			for _, ev := range evidence {
 				trace.AddWikiRead(shared.QualitySource{
 					Library: ev.KnowledgeBaseID, WikiSlug: ev.Slug,
-					Version: ev.Version, Digest: ev.ContentDigest,
+					Version: ev.Version, Digest: ev.ContentDigest, SourceDocs: ev.SourceDocs,
 				})
 			}
 		}
@@ -91,7 +91,7 @@ func (t *trackedRetrieval) record(trace *shared.RetrievalTrace, args json.RawMes
 			for _, ev := range evidence {
 				trace.AddWikiRead(shared.QualitySource{
 					Library: ev.KnowledgeBaseID, WikiSlug: ev.Slug,
-					Version: ev.Version, Digest: ev.ContentDigest,
+					Version: ev.Version, Digest: ev.ContentDigest, SourceDocs: ev.SourceDocs,
 				})
 			}
 			break

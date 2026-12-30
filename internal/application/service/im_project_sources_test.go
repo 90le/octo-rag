@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -199,13 +200,31 @@ func TestIMProjectWikiSourceProofCovered(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, refs, types.WorkspaceSourceRef{
 		Kind: types.WorkspaceSourceWiki, TenantID: 7, KnowledgeBaseID: "kb",
-		WikiSlug: "guide", WikiVersion: 2, Digest: types.WikiContentDigest("wiki body"),
+		WikiSlug: "guide", WikiVersion: 2, Digest: types.WikiContentDigest("wiki body"), SourceDocs: types.CanonicalWikiSourceDocs([]string{"doc-1"}),
 	})
 
-	quality.Sources[0].Version = 3
-	raw, _ = json.Marshal(quality)
+	require.NoError(t, f.db.Model(&types.WikiPage{}).Where("id = ?", "wiki-1").
+		UpdateColumns(map[string]any{"version": 3, "content": "updated"}).Error)
+	require.NoError(t, VerifyWorkspaceSource(f.ctx, f.db, f.scope, refs[0]))
+	legacy := refs[0]
+	legacy.SourceDocs = ""
+	require.ErrorIs(t, VerifyWorkspaceSource(f.ctx, f.db, f.scope, legacy), ErrWorkspaceUnavailable)
+	_, err = workspaceSourceRefsFromEvidence(f.ctx, f.db, f.scope, nil, string(raw))
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable, "legacy evidence cannot acquire new sources after a refresh")
+	quality.Sources[0].SourceDocs = refs[0].SourceDocs
+	quality.Truncated = true
+	raw, err = json.Marshal(quality)
+	require.NoError(t, err)
 	_, err = workspaceSourceRefsFromEvidence(f.ctx, f.db, f.scope, nil, string(raw))
 	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+	quality.Truncated = false
+	raw, err = json.Marshal(quality)
+	require.NoError(t, err)
+	refs, err = workspaceSourceRefsFromEvidence(f.ctx, f.db, f.scope, nil, string(raw))
+	require.NoError(t, err)
+	require.Len(t, refs, 1)
+	require.Equal(t, 3, refs[0].WikiVersion)
+	require.Equal(t, types.WikiContentDigest("updated"), refs[0].Digest)
 }
 
 func TestIMProjectResumeDocumentProofRejectsChangeAfterValidation(t *testing.T) {
@@ -229,7 +248,7 @@ func TestIMProjectResumeSourceRejectsUnverifiedOrChangedProof(t *testing.T) {
 	require.ErrorIs(t, err, ErrWorkspaceUnavailable, "an unvalidated proof must not become durable provenance")
 
 	badChunk := append([]types.ResumeSource(nil), f.sources...)
-	badChunk[0].ContentRevision = 3
+	badChunk[0].ContentRevision = -1
 	_, _, err = workspaceSourceRefsFromResumeSources(f.ctx, f.db, f.files, f.scope, badChunk, nil, true)
 	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
 
@@ -469,4 +488,81 @@ func TestIMProjectProvenanceRejectsIncompleteResumeProofOnCommit(t *testing.T) {
 	_, err := turn.projectProvenance(ctx)
 	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
 	require.ErrorIs(t, err, sentinel)
+}
+
+func TestIMProjectLargeExportUsesLiveUniqueChunkSources(t *testing.T) {
+	f := newIMProjectSourceFixture(t)
+	var sources []types.ResumeSource
+	for i := range 81 {
+		c := types.Chunk{ID: fmt.Sprintf("source-%d", i), TenantID: 7, KnowledgeID: "doc-1", KnowledgeBaseID: "kb", Content: "updated", ContentRevision: 4, IsEnabled: true, IndexStatus: "ready", ChunkType: types.ChunkTypeText}
+		require.NoError(t, f.db.Create(&c).Error)
+		src := f.sources[0]
+		src.ChunkID = c.ID
+		sources = append(sources, src, src)
+	}
+	manager, proof := independentProjectExport(t, f, sources)
+	require.Len(t, proof.ProjectSourceRefs, 81)
+	for _, ref := range proof.ProjectSourceRefs {
+		require.Equal(t, 4, ref.ContentRevision)
+		require.Equal(t, workspaceDigest([]byte("updated")), ref.Digest)
+	}
+	require.NoError(t, f.db.Model(&types.Chunk{}).Where("id = ?", "source-80").UpdateColumn("is_enabled", false).Error)
+	require.ErrorIs(t, manager.VerifyOutputRevision(f.ctx, "", "export", false, false, proof), ErrWorkspaceUnavailable)
+}
+
+func TestIMProjectChunkProvenanceAcrossRetrievalPaths(t *testing.T) {
+	f := newIMProjectSourceFixture(t)
+	old := f.sources[0]
+	ref := &types.SearchResult{ID: old.ChunkID, KnowledgeBaseID: old.KnowledgeBaseID, KnowledgeID: old.KnowledgeID, Content: "chunk body", ContentRevision: old.ContentRevision}
+	raw, err := json.Marshal(octobusiness.QualityTurn{Status: "answered", Sources: []octobusiness.QualitySource{{
+		Library: old.KnowledgeBaseID, ChunkID: old.ChunkID, ContentRevision: old.ContentRevision, ContentDigest: old.Digest,
+	}}})
+	require.NoError(t, err)
+	ctx := WithIMProjectSourceEvidence(f.ctx, IMProjectSourceEvidence{
+		References: types.References{ref}, QualityJSON: string(raw), ResumeSources: []types.ResumeSource{old},
+		ValidateResumeSources: func(context.Context, []types.ResumeSource) error { return nil },
+	})
+	turn := &IMProjectTurn{scope: f.scope, manager: &IMProjectTurnManager{db: f.db, files: f.files}}
+	require.NoError(t, f.db.Model(&types.Chunk{}).Where("id = ?", old.ChunkID).UpdateColumns(map[string]any{"content": "synced", "content_revision": 5}).Error)
+	got, err := turn.projectProvenance(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []types.WorkspaceSourceRef{{
+		Kind: types.WorkspaceSourceChunk, TenantID: f.scope.TenantID, KnowledgeBaseID: old.KnowledgeBaseID, KnowledgeID: old.KnowledgeID,
+		ChunkID: old.ChunkID, ContentRevision: 5, Digest: workspaceDigest([]byte("synced")),
+	}}, got.SourceRefs)
+	_, err = turn.projectProvenance(types.WithIMKnowledgeScope(ctx, []string{"unbound"}))
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+}
+
+func TestIMProjectWikiRebuildRetainsOriginalDocuments(t *testing.T) {
+	f := newIMProjectSourceFixture(t)
+	require.NoError(t, f.db.Create(&types.Knowledge{ID: "doc-2", TenantID: 7, KnowledgeBaseID: "kb", Type: "file", EnableStatus: "enabled"}).Error)
+	page := f.db.Model(&types.WikiPage{}).Where("id = ?", "wiki-1")
+	original := types.StringArray{"doc-2|second", "doc-1|first"}
+	require.NoError(t, page.UpdateColumn("source_refs", original).Error)
+	source := octobusiness.QualitySource{Library: "kb", WikiSlug: "guide", Version: 2, Digest: types.WikiContentDigest("wiki body"), SourceDocs: types.CanonicalWikiSourceDocs(original)}
+	raw, err := json.Marshal(octobusiness.QualityTurn{Status: "answered", Sources: []octobusiness.QualitySource{source}})
+	require.NoError(t, err)
+	convert := func() ([]types.WorkspaceSourceRef, error) {
+		return workspaceSourceRefsFromEvidence(f.ctx, f.db, f.scope, nil, string(raw))
+	}
+	require.NoError(t, page.UpdateColumns(map[string]any{"version": 4, "content": "updated"}).Error)
+	refs, err := convert()
+	require.NoError(t, err)
+	require.Len(t, refs, 1)
+	require.Equal(t, 4, refs[0].WikiVersion)
+	require.Equal(t, source.SourceDocs, refs[0].SourceDocs)
+	require.NoError(t, VerifyWorkspaceSource(f.ctx, f.db, f.scope, refs[0]))
+	require.NoError(t, page.UpdateColumns(map[string]any{"source_refs": types.StringArray{"doc-2"}, "version": 5}).Error)
+	rebuilt, err := convert()
+	require.NoError(t, err)
+	require.Equal(t, source.SourceDocs, rebuilt[0].SourceDocs)
+	require.NoError(t, f.db.Delete(&types.Knowledge{}, "id = ?", "doc-1").Error)
+	require.ErrorIs(t, VerifyWorkspaceSource(f.ctx, f.db, f.scope, refs[0]), ErrWorkspaceUnavailable)
+	require.ErrorIs(t, VerifyWorkspaceSource(f.ctx, f.db, f.scope, rebuilt[0]), ErrWorkspaceUnavailable)
+	_, err = convert()
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+	bad := refs[0]
+	bad.SourceDocs = types.CanonicalWikiSourceDocs([]string{strings.Repeat("x", 129)})
+	require.ErrorIs(t, validateWorkspaceSourceRef(f.scope, bad), ErrWorkspaceManifest)
 }

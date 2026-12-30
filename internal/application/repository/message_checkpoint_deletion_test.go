@@ -135,3 +135,32 @@ func TestMessageUpdateCannotRestoreRewoundCheckpoint(t *testing.T) {
 	require.Equal(t, "updated answer", updated.Content)
 	require.Nil(t, updated.ContextCheckpoint)
 }
+
+func TestDeleteMessageInvalidatesDependentCheckpoint(t *testing.T) {
+	repo, db := newMessageRepositoryForForkTest(t)
+	ctx := t.Context()
+	at := time.Now().UTC().Truncate(time.Second)
+	seedMessage(t, db, "covered", "s", "assistant", at)
+	seedMessage(t, db, "later", "s", "assistant", at.Add(time.Minute))
+	require.NoError(t, repo.UpdateMessageContextCheckpoint(ctx, "s", "later", &types.ContextCheckpoint{Summary: "includes covered answer"}))
+	require.NoError(t, repo.DeleteMessage(ctx, "other", "covered"))
+	cp, err := repo.GetLatestContextCheckpoint(ctx, "s")
+	require.NoError(t, err)
+	require.NotNil(t, cp)
+	require.NoError(t, repo.DeleteMessage(ctx, "s", "covered"))
+	cp, err = repo.GetLatestContextCheckpoint(ctx, "s")
+	require.NoError(t, err)
+	require.Nil(t, cp)
+	require.NoError(t, repo.DeleteMessage(ctx, "s", "covered"))
+}
+
+func TestDeleteMessageRollsBackOnCheckpointFailure(t *testing.T) {
+	repo, db := newMessageRepositoryForForkTest(t)
+	seedSteeredCheckpoint(t, repo, db)
+	require.NoError(t, db.Exec(`CREATE TRIGGER fail_checkpoint BEFORE UPDATE OF context_checkpoint ON messages
+ BEGIN SELECT RAISE(ABORT, 'injected checkpoint failure'); END`).Error)
+	require.Error(t, repo.DeleteMessage(t.Context(), "s", "user"))
+	msg, err := repo.GetMessage(t.Context(), "s", "user")
+	require.NoError(t, err)
+	require.NotNil(t, msg)
+}

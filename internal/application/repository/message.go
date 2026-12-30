@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -379,9 +380,19 @@ func (r *messageRepository) DeleteMessagesFrom(
 
 // DeleteMessage deletes a message
 func (r *messageRepository) DeleteMessage(ctx context.Context, sessionID string, messageID string) error {
-	return r.db.WithContext(ctx).Where(
-		"id = ? AND session_id = ?", messageID, sessionID,
-	).Delete(&types.Message{}).Error
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var msg types.Message
+		if err := tx.Where("id = ? AND session_id = ?", messageID, sessionID).First(&msg).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+		if err := invalidateDependentCheckpoints(tx, &msg); err != nil {
+			return err
+		}
+		return tx.Where("session_id = ?", sessionID).Delete(&msg).Error
+	})
 }
 
 // GetFirstMessageOfUser retrieves the first message from a user in a session

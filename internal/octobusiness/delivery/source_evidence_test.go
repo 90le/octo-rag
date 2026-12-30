@@ -1,0 +1,196 @@
+package delivery
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/Tencent/WeKnora/internal/octobusiness/shared"
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/stretchr/testify/require"
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
+)
+
+func evidenceDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
+	require.NoError(t, db.AutoMigrate(&types.Knowledge{}, &types.Chunk{}, &types.WikiPage{}))
+	doc := types.Knowledge{ID: "doc", KnowledgeBaseID: "kb", TenantID: 1, EnableStatus: "enabled", FileName: "guide.md", FilePath: "manual-markdown", Type: types.KnowledgeTypeManual}
+	require.NoError(t, doc.SetManualMetadata(types.NewManualKnowledgeMetadata("guide", types.ManualKnowledgeStatusPublish, 1)))
+	require.NoError(t, db.Create(&doc).Error)
+	return db
+}
+
+func evidenceJSON(t *testing.T, sources ...shared.QualitySource) string {
+	t.Helper()
+	raw, err := json.Marshal(shared.QualityTurn{Status: "answered", Sources: sources})
+	require.NoError(t, err)
+	return string(raw)
+}
+
+func TestVerifyIMSourceEvidenceOverflow(t *testing.T) {
+	db := evidenceDB(t)
+	ctx := shared.WithRetrievalTrace(t.Context())
+	trace, ok := shared.RetrievalTraceFromContext(ctx)
+	require.True(t, ok)
+	var refs types.References
+	for i := range shared.QualityTurnMaxSources + 1 {
+		id := fmt.Sprintf("block-%d", i)
+		refs = append(refs, &types.SearchResult{ID: id, KnowledgeBaseID: "kb", KnowledgeID: "doc", Content: "earlier"})
+		require.NoError(t, db.Create(&types.Chunk{ID: id, KnowledgeBaseID: "kb", KnowledgeID: "doc", TenantID: 1, Content: "current", ContentRevision: 2, IsEnabled: true, ChunkType: types.ChunkTypeText}).Error)
+	}
+	shared.RecordQualityTurn(ctx, refs, false)
+	check := shared.SourceEvidenceCheck{TenantID: 1, AllowedKnowledgeBases: map[string]bool{"kb": true}, QualityJSON: shared.EncodedQualityTurn(ctx), RequireSources: true}
+	var turn shared.QualityTurn
+	require.NoError(t, json.Unmarshal([]byte(check.QualityJSON), &turn))
+	require.False(t, turn.Truncated)
+	require.NotEmpty(t, turn.Sources)
+	require.Less(t, len(turn.Sources), len(refs))
+	check.References = refs
+	require.NoError(t, VerifyIMSourceEvidence(ctx, db, check))
+	check.References = nil
+	require.NoError(t, VerifyIMSourceEvidence(ctx, db, check))
+	trace.AddGraphWitnesses(refs)
+	shared.RecordQualityTurn(ctx, nil, false)
+	mandatory := check
+	mandatory.QualityJSON = shared.EncodedQualityTurn(ctx)
+	var lost shared.QualityTurn
+	require.NoError(t, json.Unmarshal([]byte(mandatory.QualityJSON), &lost))
+	require.True(t, lost.Truncated)
+	require.NotEmpty(t, lost.Sources)
+	require.ErrorIs(t, VerifyIMSourceEvidence(ctx, db, mandatory), shared.ErrSourceEvidenceDenied)
+	require.NoError(t, db.Model(&types.Chunk{}).Where("id = ?", turn.Sources[0].ChunkID).UpdateColumn("is_enabled", false).Error)
+	require.ErrorIs(t, VerifyIMSourceEvidence(ctx, db, check), shared.ErrSourceEvidenceDenied)
+}
+
+func TestVerifyIMSourceEvidenceLiveCitations(t *testing.T) {
+	db := evidenceDB(t)
+	ctx := t.Context()
+	chunk := types.Chunk{ID: "block", TenantID: 1, KnowledgeBaseID: "kb", KnowledgeID: "doc", Content: "updated", ContentRevision: 2, IsEnabled: true, IndexStatus: "ready", ChunkType: types.ChunkTypeText}
+	require.NoError(t, db.Create(&chunk).Error)
+	page := types.WikiPage{ID: "wiki", TenantID: 1, KnowledgeBaseID: "kb", Slug: "guide", PageType: "concept", Version: 2, Status: types.WikiPageStatusPublished, Content: "updated", SourceRefs: types.StringArray{"doc|source"}}
+	require.NoError(t, db.Create(&page).Error)
+	ref := &types.SearchResult{ID: "block", KnowledgeBaseID: "kb", KnowledgeID: "doc", Content: "earlier", ContentRevision: 1}
+	check := shared.SourceEvidenceCheck{TenantID: 1, AllowedKnowledgeBases: map[string]bool{"kb": true}, RequireSources: true}
+	verify := func(refs types.References, quality string, allowed bool) {
+		t.Helper()
+		check.References, check.QualityJSON = refs, quality
+		err := VerifyIMSourceEvidence(ctx, db, check)
+		if allowed {
+			require.NoError(t, err)
+		} else {
+			require.ErrorIs(t, err, shared.ErrSourceEvidenceDenied)
+		}
+	}
+	chunks := func(ok bool) {
+		t.Helper()
+		verify(types.References{{ID: "combined", KnowledgeBaseID: "kb", KnowledgeID: "doc", ContentRewritten: true, CitationSources: types.References{ref}}}, "", ok)
+		verify(nil, evidenceJSON(t, shared.ChunkQualitySource(ref)), ok)
+	}
+	wiki := func(ok bool) {
+		t.Helper()
+		verify(nil, evidenceJSON(t, shared.QualitySource{Library: "kb", WikiSlug: "guide", SourceDocs: types.CanonicalWikiSourceDocs(page.SourceRefs), Version: 1, Digest: types.WikiContentDigest("earlier")}), ok)
+	}
+	chunks(true)
+	wiki(true)
+	check.AllowedKnowledgeBases["kb"] = false
+	chunks(false)
+	wiki(false)
+	check.AllowedKnowledgeBases["kb"] = true
+	for _, tc := range []struct {
+		model          any
+		column         string
+		value, restore any
+		verify         func(bool)
+	}{
+		{&chunk, "is_enabled", false, true, chunks},
+		{&chunk, "deleted_at", gorm.Expr("CURRENT_TIMESTAMP"), nil, chunks},
+		{&chunk, "index_status", "pending", "ready", chunks},
+		{&chunk, "content", "", "updated", chunks},
+		{&page, "status", types.WikiPageStatusDraft, types.WikiPageStatusPublished, wiki},
+		{&page, "deleted_at", gorm.Expr("CURRENT_TIMESTAMP"), nil, wiki},
+	} {
+		require.NoError(t, db.Model(tc.model).UpdateColumn(tc.column, tc.value).Error)
+		tc.verify(false)
+		require.NoError(t, db.Unscoped().Model(tc.model).UpdateColumn(tc.column, tc.restore).Error)
+		tc.verify(true)
+	}
+	draft, err := types.NewManualKnowledgeMetadata("guide", types.ManualKnowledgeStatusDraft, 2).ToJSON()
+	require.NoError(t, err)
+	for _, change := range []map[string]any{{"enable_status": "disabled"}, {"deleted_at": gorm.Expr("CURRENT_TIMESTAMP")}, {"metadata": draft}} {
+		parent := db
+		tx := parent.Begin()
+		require.NoError(t, tx.Error)
+		require.NoError(t, tx.Model(&types.Knowledge{}).Where("id = ?", "doc").UpdateColumns(change).Error)
+		db = tx
+		chunks(false)
+		wiki(false)
+		require.NoError(t, tx.Rollback().Error)
+		db = parent
+	}
+}
+
+func TestVerifyIMSourceEvidenceOriginalRequiresExactProof(t *testing.T) {
+	db := evidenceDB(t)
+	var doc types.Knowledge
+	require.NoError(t, db.Where("id = ?", "doc").Take(&doc).Error)
+	version := types.KnowledgeDistributionFingerprint(&doc)
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte("guide")))
+	raw, err := json.Marshal([]any{version, 1, digest})
+	require.NoError(t, err)
+	revision := fmt.Sprintf("%x", sha256.Sum256(raw))
+	require.NoError(t, db.Exec("CREATE TABLE octo_open_knowledge_files (tenant_id INTEGER,policy_revision TEXT,knowledge_base_id TEXT,knowledge_id TEXT,name TEXT,sha256 TEXT,revision TEXT,resource_id TEXT)").Error)
+	require.NoError(t, db.Exec("INSERT INTO octo_open_knowledge_files VALUES (1,'policy','kb','doc',?,?,?,?)", doc.FileName, digest, revision, doc.FilePath).Error)
+	for _, tc := range []struct {
+		version, digest, policy string
+		allowed                 bool
+	}{
+		{version, digest, "policy", true}, {version, strings.Repeat("0", 64), "policy", false}, {strings.Repeat("0", 64), digest, "policy", false}, {version, digest, "", false},
+	} {
+		check := shared.SourceEvidenceCheck{TenantID: 1, AllowedKnowledgeBases: map[string]bool{"kb": true}, OpenOriginals: tc.policy, RequireSources: true}
+		check.References = types.References{{ID: types.DocumentResultSourceID(doc.ID), KnowledgeID: doc.ID, KnowledgeBaseID: "kb", ResultDocumentVersion: tc.version, ResultDocumentDigest: tc.digest, ResultDocumentPages: "1"}}
+		for i := range 2 {
+			if i == 1 {
+				check.References = nil
+				check.QualityJSON = evidenceJSON(t, shared.QualitySource{Library: "kb", DocumentID: doc.ID, DocumentVersion: tc.version, DocumentDigest: tc.digest, DocumentPages: "1"})
+			}
+			err := VerifyIMSourceEvidence(t.Context(), db, check)
+			if tc.allowed {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, shared.ErrSourceEvidenceDenied)
+			}
+		}
+	}
+}
+
+func TestVerifyIMSourceEvidenceAllowsSummaryChunksWithoutOpenOriginals(t *testing.T) {
+	db := evidenceDB(t)
+	ctx := t.Context()
+	summary := types.Chunk{
+		ID: "summary-1", TenantID: 1, KnowledgeBaseID: "kb", KnowledgeID: "doc",
+		Content: "table summary", ContentRevision: 1, IsEnabled: true, IndexStatus: "ready",
+		ChunkType: types.ChunkTypeSummary,
+	}
+	require.NoError(t, db.Create(&summary).Error)
+	ref := &types.SearchResult{
+		ID: "summary-1", KnowledgeBaseID: "kb", KnowledgeID: "doc",
+		Content: "table summary", ContentRevision: 1, ChunkType: string(types.ChunkTypeSummary),
+	}
+	check := shared.SourceEvidenceCheck{
+		TenantID: 1, AllowedKnowledgeBases: map[string]bool{"kb": true},
+		References: types.References{ref}, RequireSources: true,
+	}
+	require.NoError(t, VerifyIMSourceEvidence(ctx, db, check))
+	// Under open-originals text projection, non-text/FAQ chunks stay rejected.
+	check.OpenOriginals = "policy"
+	require.ErrorIs(t, VerifyIMSourceEvidence(ctx, db, check), shared.ErrSourceEvidenceDenied)
+}

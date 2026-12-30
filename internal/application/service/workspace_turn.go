@@ -41,18 +41,19 @@ type WorkspaceTurnRequest struct {
 // WorkspaceTurn holds metadata only. No path in a retained sandbox is trusted
 // between turns. Stopping a channel cancels ctx and calls Abort before release.
 type WorkspaceTurn struct {
-	busy      atomic.Bool
-	renewMu   sync.Mutex
-	expiresAt atomic.Int64
-	landed    int64
-	store     *WorkspaceManifestStore
-	scope     WorkspaceScope
-	request   WorkspaceTurnRequest
-	write     workspaceWrite
-	fence     func(context.Context) error
-	runtime   WorkspaceTurnRuntime
-	base      *WorkspaceManifest
-	receipt   *WorkspaceManifest
+	busy            atomic.Bool
+	renewMu         sync.Mutex
+	expiresAt       atomic.Int64
+	landed          int64
+	uploadsReserved bool
+	store           *WorkspaceManifestStore
+	scope           WorkspaceScope
+	request         WorkspaceTurnRequest
+	write           workspaceWrite
+	fence           func(context.Context) error
+	runtime         WorkspaceTurnRuntime
+	base            *WorkspaceManifest
+	receipt         *WorkspaceManifest
 }
 
 type workspaceJournal struct {
@@ -368,8 +369,10 @@ func (s workspaceSink) Write(p []byte) (int, error) {
 }
 
 // WorkspaceDelta describes a sealed server snapshot, never a host filename.
-// Open must return a non-following reader of the declared regular file.
+// Delete requires only a base FileID. For new bytes, Open must return a
+// non-following reader of the declared regular file.
 type WorkspaceDelta struct {
+	Delete                     bool `json:"delete,omitempty"`
 	FileID, Path, Kind, SHA256 string
 	Size                       int64
 	Open                       func() (io.ReadCloser, error) `json:"-"`

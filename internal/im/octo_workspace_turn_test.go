@@ -387,10 +387,10 @@ func TestIMProjectIndependentPointerRequiresBoundedEvidence(t *testing.T) {
 	pointer := outputPointer{ProjectIndependent: true, Message: "export"}
 	require.ErrorIs(t, s.verifyProjectOutputPointer(t.Context(), pointer), ErrScopeDenied)
 	pointer.ProjectSourceDigest = goalDigest([]byte("proof"))
-	pointer.ProjectSourceRefs = make([]types.WorkspaceSourceRef, 65)
+	pointer.ProjectSourceRefs = make([]types.WorkspaceSourceRef, 4097)
 	require.ErrorIs(t, s.verifyProjectOutputPointer(t.Context(), pointer), ErrScopeDenied)
 	pointer.ProjectSourceRefs = nil
-	pointer.ProjectSources = []types.KnowledgeOriginalRef{{Name: string(make([]byte, 65537))}}
+	pointer.ProjectSources = []types.KnowledgeOriginalRef{{Name: string(make([]byte, 64<<10))}}
 	require.ErrorIs(t, s.verifyProjectOutputPointer(t.Context(), pointer), ErrScopeDenied)
 	pointer.ProjectSources = nil
 	pointer.ProjectBound = true

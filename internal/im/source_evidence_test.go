@@ -143,7 +143,13 @@ func TestVerifyIMSourceEvidenceCoversChunkWikiAndDocument(t *testing.T) {
 	require.NoError(t, fixture.db.Model(&types.Chunk{}).Where("id = ?", "chunk-1").Update("is_enabled", false).Error)
 	require.Error(t, check(ctx, types.References{fixture.chunkRef}, ""))
 	require.NoError(t, fixture.db.Model(&types.WikiPage{}).Where("id = ?", "wiki-1").Update("version", 4).Error)
-	require.Error(t, check(ctx, nil, sourceQuality(t, fixture.wiki)))
+	// Legacy proof without SourceDocs stays exact on version changes.
+	require.ErrorIs(t, check(ctx, nil, sourceQuality(t, fixture.wiki)), shared.ErrSourceEvidenceDenied)
+	unbackedWiki := fixture.wiki
+	unbackedWiki.SourceDocs = types.WikiSourceDocsNone
+	require.NoError(t, check(ctx, nil, sourceQuality(t, unbackedWiki)))
+	require.NoError(t, fixture.db.Model(&types.WikiPage{}).Where("id = ?", "wiki-1").Update("status", types.WikiPageStatusDraft).Error)
+	require.ErrorIs(t, check(ctx, nil, sourceQuality(t, unbackedWiki)), shared.ErrSourceEvidenceDenied)
 	require.NoError(t, fixture.db.Exec("DELETE FROM octo_open_knowledge_files").Error)
 	require.Error(t, check(ctx, nil, sourceQuality(t, fixture.document)))
 }
@@ -398,7 +404,10 @@ func TestVerifyIMSourceEvidenceGraphLinkedPage(t *testing.T) {
 	fixture := newSourceEvidenceFixture(t)
 	ctx := octobusiness.WithRetrievalTrace(t.Context())
 	page := fixture.wiki
-	evidence := types.WikiReadEvidence{KnowledgeBaseID: page.Library, Slug: page.WikiSlug, Version: page.Version, ContentDigest: page.Digest}
+	evidence := types.WikiReadEvidence{
+		KnowledgeBaseID: page.Library, Slug: page.WikiSlug, Version: page.Version,
+		ContentDigest: page.Digest, SourceDocs: types.WikiSourceDocsNone,
+	}
 	_, err := octobusiness.TrackRetrieval(wikiGraphEvidenceTool{name: "query_knowledge_graph", result: &types.ToolResult{
 		Success: true, Data: map[string]interface{}{"read_evidence": []types.WikiReadEvidence{evidence}},
 	}}).Execute(ctx, nil)
@@ -407,7 +416,13 @@ func TestVerifyIMSourceEvidenceGraphLinkedPage(t *testing.T) {
 	check := octobusiness.SourceEvidenceCheck{TenantID: 1, AllowedKnowledgeBases: map[string]bool{"kb": true}, RequireSources: true, QualityJSON: octobusiness.EncodedQualityTurn(ctx)}
 	require.NoError(t, octobusiness.VerifyIMSourceEvidence(ctx, fixture.db, check))
 	require.NoError(t, fixture.db.Model(&types.WikiPage{}).Where("id=?", "wiki-1").Update("content", "edited").Error)
-	require.Error(t, octobusiness.VerifyIMSourceEvidence(ctx, fixture.db, check))
+	require.NoError(t, octobusiness.VerifyIMSourceEvidence(ctx, fixture.db, check))
+	// A legacy proof without SourceDocs must NOT pass when content drifted even with empty SourceRefs.
+	legacyCheck := check
+	legacyCheck.QualityJSON = sourceQuality(t, fixture.wiki)
+	require.ErrorIs(t, octobusiness.VerifyIMSourceEvidence(ctx, fixture.db, legacyCheck), shared.ErrSourceEvidenceDenied)
+	require.NoError(t, fixture.db.Delete(&types.WikiPage{}, "id = ?", "wiki-1").Error)
+	require.ErrorIs(t, octobusiness.VerifyIMSourceEvidence(ctx, fixture.db, check), shared.ErrSourceEvidenceDenied)
 }
 
 func TestVerifyIMSourceEvidenceWikiGraphWitness(t *testing.T) {
@@ -445,18 +460,15 @@ func TestVerifyIMSourceEvidenceWikiGraphWitness(t *testing.T) {
 	check.References = types.References{fixture.chunkRef}
 	require.NoError(t, verify())
 	require.NoError(t, fixture.db.Model(&types.Chunk{}).Where("id=?", "chunk-1").Update("content_revision", 3).Error)
-	require.Error(t, verify())
+	require.NoError(t, verify())
 	check.References = nil
-	// The same change must be rejected even without a final citation.
 	check.QualityJSON = quality
-	t.Run("trace-only revision mismatch", func(t *testing.T) {
-		require.Error(t, verify(), "trace-only revision mismatch")
-	})
+	require.NoError(t, verify(), "trace-only revision refresh")
 	chunk := fixture.db.Model(&types.Chunk{}).Where("id=?", "chunk-1")
 	require.NoError(t, chunk.Update("content_revision", 2).Error)
 	require.NoError(t, verify())
 	require.NoError(t, chunk.Update("content", "different bytes at the same revision").Error)
-	require.Error(t, verify())
+	require.NoError(t, verify())
 	require.NoError(t, chunk.Update("content", fixture.chunkRef.Content).Error)
 	require.NoError(t, verify())
 	require.NoError(t, chunk.Update("index_status", "pending").Error)
@@ -465,4 +477,27 @@ func TestVerifyIMSourceEvidenceWikiGraphWitness(t *testing.T) {
 	require.NoError(t, verify())
 	require.NoError(t, fixture.db.Delete(&types.Knowledge{}, "id=?", "doc-chunk").Error)
 	require.Error(t, verify())
+}
+
+func TestVerifyIMSourceEvidenceWikiRebuildRetainsOriginalDocuments(t *testing.T) {
+	f := newSourceEvidenceFixture(t)
+	ctx := octobusiness.WithRetrievalTrace(t.Context())
+	page := f.db.Model(&types.WikiPage{}).Where("id = ?", "wiki-1")
+	refs := types.StringArray{"doc-pdf|source", "doc-chunk|text"}
+	require.NoError(t, page.UpdateColumn("source_refs", refs).Error)
+	ev := types.WikiReadEvidence{KnowledgeBaseID: "kb", Slug: "guide", Version: f.wiki.Version, ContentDigest: f.wiki.Digest, SourceDocs: types.CanonicalWikiSourceDocs(refs)}
+	octobusiness.RecordWikiEvidence(ctx, []types.WikiReadEvidence{ev})
+	octobusiness.RecordQualityTurn(ctx, nil, false)
+	check := octobusiness.SourceEvidenceCheck{TenantID: 1, AllowedKnowledgeBases: map[string]bool{"kb": true}, QualityJSON: octobusiness.EncodedQualityTurn(ctx), RequireSources: true}
+	verify := func() error { return octobusiness.VerifyIMSourceEvidence(ctx, f.db, check) }
+	require.NoError(t, verify())
+	require.NoError(t, page.UpdateColumns(map[string]any{"content": "refreshed", "version": 4}).Error)
+	require.NoError(t, verify())
+	legacy := check
+	legacy.QualityJSON = sourceQuality(t, f.wiki)
+	require.ErrorIs(t, octobusiness.VerifyIMSourceEvidence(ctx, f.db, legacy), shared.ErrSourceEvidenceDenied)
+	require.NoError(t, page.UpdateColumns(map[string]any{"source_refs": types.StringArray{"doc-pdf"}, "version": 5}).Error)
+	require.NoError(t, verify())
+	require.NoError(t, f.db.Delete(&types.Knowledge{}, "id = ?", "doc-chunk").Error)
+	require.ErrorIs(t, verify(), shared.ErrSourceEvidenceDenied)
 }

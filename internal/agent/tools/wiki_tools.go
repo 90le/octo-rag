@@ -287,7 +287,15 @@ func WikiPageInScope(
 	if knowledgeService != nil {
 		fetchTags = knowledgeService.GetKnowledgeTags
 	}
-	return pagePassesWikiScope(ctx, page, scope, fetchTags)
+	allowed, err := pagePassesWikiScope(ctx, page, scope, fetchTags)
+	if err == nil && allowed && len(page.SourceRefs) > 0 {
+		// Shared evidence revalidation also enters here, without running a tool.
+		types.ObserveWikiRead(ctx, types.WikiReadEvidence{
+			KnowledgeBaseID: scope.KnowledgeBaseID, Slug: page.Slug, Version: page.Version,
+			ContentDigest: types.WikiContentDigest(page.Content), SourceDocs: types.CanonicalWikiSourceDocs(page.SourceRefs),
+		})
+	}
+	return allowed, err
 }
 
 func pagePassesWikiScope(
@@ -1191,10 +1199,13 @@ func (t *wikiReadPageTool) Execute(ctx context.Context, args json.RawMessage) (*
 	for _, item := range shown {
 		outcome.NewEvidenceIDs = append(outcome.NewEvidenceIDs, fmt.Sprintf("wiki:%s:%s:v%d", item.kbID, item.page.Slug, item.page.Version))
 		readKBs[item.page.Slug] = append(readKBs[item.page.Slug], item.kbID)
-		readEvidence = append(readEvidence, types.WikiReadEvidence{
+		ev := types.WikiReadEvidence{
 			KnowledgeBaseID: item.kbID, Slug: item.page.Slug, Version: item.page.Version,
 			ContentDigest: types.WikiContentDigest(item.page.Content),
-		})
+			SourceDocs:    types.CanonicalWikiSourceDocs(item.page.SourceRefs),
+		}
+		types.ObserveWikiRead(ctx, ev)
+		readEvidence = append(readEvidence, ev)
 	}
 
 	// Surface ambiguous slugs so the caller (and logs) can see when a slug
@@ -1828,12 +1839,15 @@ func (t *wikiSearchTool) Execute(ctx context.Context, args json.RawMessage) (*ty
 			evKey := seenLinkKey(h.kbID, p.Slug)
 			if !seenEvidence[evKey] {
 				seenEvidence[evKey] = true
-				readEvidence = append(readEvidence, types.WikiReadEvidence{
+				ev := types.WikiReadEvidence{
 					KnowledgeBaseID: h.kbID,
 					Slug:            p.Slug,
 					Version:         p.Version,
 					ContentDigest:   types.WikiContentDigest(p.Content),
-				})
+					SourceDocs:      types.CanonicalWikiSourceDocs(p.SourceRefs),
+				}
+				types.ObserveWikiRead(ctx, ev)
+				readEvidence = append(readEvidence, ev)
 			}
 		}
 		appendOutput("</search_results>")
