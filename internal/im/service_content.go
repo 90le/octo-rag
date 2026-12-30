@@ -161,7 +161,7 @@ const (
 // Match whole HTTP status fields, never digits embedded in a request ID.
 func imProviderStatus(text string) bool {
 	fields := strings.FieldsFunc(text, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9')
 	})
 	for i, field := range fields {
 		switch field {

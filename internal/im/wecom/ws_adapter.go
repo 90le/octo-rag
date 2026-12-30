@@ -76,6 +76,7 @@ func (a *WSAdapter) EndStream(ctx context.Context, incoming *im.IncomingMessage,
 	return a.client.EndStream(ctx, incoming, streamID)
 }
 
+// AbortStream drops local stream state without emitting an EndStream frame.
 func (a *WSAdapter) AbortStream(streamID string) {
 	a.client.AbortStream(streamID)
 }
