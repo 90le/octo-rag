@@ -12,6 +12,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
+	"github.com/Tencent/WeKnora/internal/octobusiness/shared"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
@@ -145,6 +146,51 @@ func TestVerifyIMSourceEvidenceCoversChunkWikiAndDocument(t *testing.T) {
 	require.Error(t, check(ctx, nil, sourceQuality(t, fixture.wiki)))
 	require.NoError(t, fixture.db.Exec("DELETE FROM octo_open_knowledge_files").Error)
 	require.Error(t, check(ctx, nil, sourceQuality(t, fixture.document)))
+}
+
+func TestVerifyIMSourceEvidenceWikiSourceFreshnessPolicy(t *testing.T) {
+	f := newSourceEvidenceFixture(t)
+	pageTime := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+	page := f.db.Model(&types.WikiPage{}).Where("id = ?", "wiki-1")
+	require.NoError(t, page.UpdateColumns(map[string]any{
+		"source_refs": types.StringArray{"doc-chunk"}, "updated_at": pageTime,
+	}).Error)
+	var doc types.Knowledge
+	require.NoError(t, f.db.First(&doc, "id = ?", "doc-chunk").Error)
+	require.True(t, doc.UpdatedAt.After(pageTime))
+	require.Nil(t, doc.OctoLifecycle)
+	verify := func() error {
+		return octobusiness.VerifyIMSourceEvidence(t.Context(), f.db, octobusiness.SourceEvidenceCheck{
+			TenantID: 1, AllowedKnowledgeBases: map[string]bool{"kb": true}, QualityJSON: sourceQuality(t, f.wiki),
+		})
+	}
+	require.NoError(t, verify())
+	contentTime := pageTime.Add(time.Second)
+	require.NoError(t, doc.SetContentUpdatedAt(contentTime))
+	require.NoError(t, f.db.Model(&doc).UpdateColumn("metadata", doc.Metadata).Error)
+	require.ErrorIs(t, verify(), shared.ErrSourceEvidenceDenied)
+	pageTime = contentTime
+	require.NoError(t, page.UpdateColumn("updated_at", pageTime).Error)
+	require.NoError(t, verify())
+	require.NoError(t, f.db.Model(&doc).UpdateColumn("updated_at", pageTime.Add(time.Second)).Error)
+	require.NoError(t, verify())
+	require.NoError(t, f.db.Model(&doc).UpdateColumn("enable_status", "disabled").Error)
+	require.ErrorIs(t, verify(), shared.ErrSourceEvidenceDenied)
+
+	reviewedAt := pageTime.Add(time.Second)
+	doc.UpdatedAt = pageTime
+	raw, err := json.Marshal(types.KnowledgeLifecycle{
+		Revision: 1, State: "approved", Owner: "owner", Product: "sample", Version: "1", SourceRef: "manual",
+		SubmittedBy: "author", ReviewedBy: "reviewer", ReviewedAt: reviewedAt, ValidFrom: reviewedAt,
+		ValidUntil: reviewedAt.Add(time.Hour), Fingerprint: types.KnowledgeFingerprint(&doc),
+	})
+	require.NoError(t, err)
+	// The lifecycle service writes this read-only model field directly.
+	require.NoError(t, f.db.Exec(`UPDATE knowledges SET enable_status = 'enabled',
+		octo_lifecycle = ?, updated_at = ? WHERE id = ?`, string(raw), doc.UpdatedAt, doc.ID).Error)
+	require.ErrorIs(t, verify(), shared.ErrSourceEvidenceDenied)
+	require.NoError(t, page.UpdateColumn("updated_at", reviewedAt.Add(time.Second)).Error)
+	require.NoError(t, verify())
 }
 
 func TestIMSourceProofBindsOnlyWhenEvidenceExists(t *testing.T) {

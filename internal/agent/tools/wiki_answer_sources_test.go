@@ -28,17 +28,22 @@ func (s *wikiLiveKnowledge) GetKnowledgeBatch(ctx context.Context, tenant uint64
 	return s.readDocKnowledgeService.GetKnowledgeBatch(ctx, tenant, ids)
 }
 
-func TestWikiAnswerRechecksSourcesAndRebuild(t *testing.T) {
-	now := time.Now().UTC()
-	doc := &types.Knowledge{ID: "managed", TenantID: 7, KnowledgeBaseID: "kb", EnableStatus: "enabled", UpdatedAt: now.Add(-2 * time.Hour)}
+func approveWikiTestSource(t *testing.T, doc *types.Knowledge, reviewedAt time.Time) {
+	t.Helper()
 	raw, err := json.Marshal(types.KnowledgeLifecycle{
 		Revision: 1, State: "approved", Owner: "owner", Product: "sample", Version: "1", SourceRef: "manual",
-		SubmittedBy: "author", ReviewedBy: "reviewer", ReviewedAt: now, ValidFrom: now, ValidUntil: now.Add(time.Hour), Fingerprint: types.KnowledgeFingerprint(doc),
+		SubmittedBy: "author", ReviewedBy: "reviewer", ReviewedAt: reviewedAt, ValidFrom: reviewedAt, ValidUntil: reviewedAt.Add(time.Hour), Fingerprint: types.KnowledgeFingerprint(doc),
 	})
 	require.NoError(t, err)
 	doc.OctoLifecycle = new(string)
 	*doc.OctoLifecycle = string(raw)
-	legacy := &types.Knowledge{ID: "legacy", TenantID: 7, KnowledgeBaseID: "kb", EnableStatus: "enabled"}
+}
+
+func TestWikiAnswerRechecksSourcesAndRebuild(t *testing.T) {
+	now := time.Now().UTC()
+	doc := &types.Knowledge{ID: "managed", TenantID: 7, KnowledgeBaseID: "kb", EnableStatus: "enabled", UpdatedAt: now.Add(-2 * time.Hour)}
+	approveWikiTestSource(t, doc, now)
+	legacy := &types.Knowledge{ID: "legacy", UpdatedAt: now.Add(time.Minute), TenantID: 7, KnowledgeBaseID: "kb", EnableStatus: "enabled"}
 	docs := &wikiLiveKnowledge{readDocKnowledgeService: &readDocKnowledgeService{docs: map[string]*types.Knowledge{"legacy": legacy, "managed": doc}}}
 	p := &types.WikiPage{TenantID: 7, KnowledgeBaseID: "kb", Slug: "entity/mixed", Title: "old title", Summary: "old summary", Content: "old evidence", UpdatedAt: now.Add(-time.Hour), SourceRefs: types.StringArray{"legacy", "managed|restricted"}}
 	scope := WikiScope{KnowledgeBaseID: "kb"}
@@ -50,6 +55,11 @@ func TestWikiAnswerRechecksSourcesAndRebuild(t *testing.T) {
 	}
 	check(false)
 	p.UpdatedAt = now
+	check(true)
+	doc.UpdatedAt = now.Add(time.Second)
+	approveWikiTestSource(t, doc, now)
+	check(false)
+	p.UpdatedAt = doc.UpdatedAt
 	check(true)
 	saved := *doc.OctoLifecycle
 	*doc.OctoLifecycle = "malformed"
@@ -164,4 +174,33 @@ func TestWikiAnswerDirectoryReadsCurrentSQLSource(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(raw), "sensitive title")
 	require.NotContains(t, string(raw), "original")
+}
+
+func TestWikiAnswerSharedManualSourceFreshness(t *testing.T) {
+	stamp := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Minute)
+	doc := &types.Knowledge{
+		ID: "manual", TenantID: 1, KnowledgeBaseID: "kb", Type: types.KnowledgeTypeManual,
+		EnableStatus: "enabled", UpdatedAt: stamp.Add(time.Minute),
+	}
+	require.NoError(t, doc.SetManualMetadata(types.NewManualKnowledgeMetadata("edited", types.ManualKnowledgeStatusPublish, 2)))
+	require.NoError(t, doc.SetContentUpdatedAt(stamp))
+	docs := &wikiLiveKnowledge{readDocKnowledgeService: &readDocKnowledgeService{docs: map[string]*types.Knowledge{doc.ID: doc}}}
+	refs := types.StringArray{doc.ID}
+	stale := &types.WikiPage{TenantID: doc.TenantID, KnowledgeBaseID: "kb", UpdatedAt: stamp.Add(-time.Second), SourceRefs: refs}
+	rebuilt := &types.WikiPage{TenantID: doc.TenantID, KnowledgeBaseID: "kb", UpdatedAt: stamp, SourceRefs: refs}
+	current, err := currentWikiPages(t.Context(), "kb", docs, []*types.WikiPage{stale, rebuilt})
+	require.NoError(t, err)
+	require.False(t, current[stale])
+	require.True(t, current[rebuilt])
+	require.Equal(t, 1, docs.calls)
+
+	view := &types.WikiIndexResponse{Groups: []types.WikiIndexGroup{{Total: 2, Items: []types.WikiIndexEntry{
+		{TenantID: doc.TenantID, Slug: "old", SourceRefs: refs, UpdatedAt: stale.UpdatedAt},
+		{TenantID: doc.TenantID, Slug: "rebuilt", SourceRefs: refs, UpdatedAt: rebuilt.UpdatedAt},
+	}}}}
+	index, err := WikiAnswerIndex(t.Context(), "kb", docs, view)
+	require.NoError(t, err)
+	require.Equal(t, 2, docs.calls)
+	require.Len(t, index.Groups[0].Items, 1)
+	require.Equal(t, "rebuilt", index.Groups[0].Items[0].Slug)
 }

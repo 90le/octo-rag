@@ -1071,10 +1071,13 @@ func (s *knowledgeService) processChunks(ctx context.Context,
 		}
 	}
 
-	now := time.Now()
+	now := time.Now().UTC().Truncate(time.Microsecond)
 	if hadPreviousContent {
 		knowledge.Description = ""
 		knowledge.EmbeddingModelID = kb.EmbeddingModelID
+		if err := knowledge.SetContentUpdatedAt(now); err != nil {
+			logger.Warnf(ctx, "Failed to record content update time for reparsed knowledge %s: %v", knowledge.ID, err)
+		}
 	}
 	finalizeIndexedKnowledgeState(
 		knowledge,

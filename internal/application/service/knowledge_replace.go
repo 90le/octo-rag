@@ -115,6 +115,9 @@ func (s *knowledgeService) ReplaceKnowledgeFile(ctx context.Context,
 	if hash == existing.FileHash && safeFileName == existing.FileName && folderPath == existing.FolderPath {
 		current := existing.GetMetadata()
 		for k, v := range metadata {
+			if types.IsReservedKnowledgeMetadataKey(k) {
+				continue
+			}
 			if current[k] != v {
 				if err := s.repo.UpdateKnowledgeColumn(ctx, existing.ID, "metadata", newMetadata); err != nil {
 					return nil, err
@@ -145,6 +148,13 @@ func (s *knowledgeService) ReplaceKnowledgeFile(ctx context.Context,
 		previousMetadata = types.JSON("{}") // metadata is NOT NULL; an empty JSON writes NULL
 	}
 
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	source := types.Knowledge{Metadata: newMetadata}
+	if err := source.SetContentUpdatedAt(now); err != nil {
+		s.discardReplacementFile(cleanupCtx, fileSvc, existing.TenantID, existing.ID, newPath)
+		return nil, err
+	}
+
 	// Drop queued parse tasks of the previous source before the row
 	// points at the new file. The new TypeDocumentProcess task is
 	// enqueued later by ReparseKnowledge.
@@ -158,11 +168,11 @@ func (s *knowledgeService) ReplaceKnowledgeFile(ctx context.Context,
 		"file_size":     file.Size,
 		"file_hash":     hash,
 		"file_path":     newPath,
-		"metadata":      newMetadata,
+		"metadata":      source.Metadata,
 		"parse_status":  types.ParseStatusPending,
 		"enable_status": "disabled",
 		"error_message": "",
-		"updated_at":    time.Now(),
+		"updated_at":    now,
 	}
 	if err := s.repo.UpdateKnowledgeColumns(ctx, existing.ID, sourceColumns); err != nil {
 		current, readErr := s.repo.GetKnowledgeByID(cleanupCtx, existing.TenantID, existing.ID)
@@ -252,6 +262,9 @@ func mergeKnowledgeMetadata(current types.JSON, updates map[string]string) (type
 		merged = map[string]interface{}{}
 	}
 	for k, v := range updates {
+		if types.IsReservedKnowledgeMetadataKey(k) {
+			continue
+		}
 		merged[k] = v
 	}
 	b, err := json.Marshal(merged)

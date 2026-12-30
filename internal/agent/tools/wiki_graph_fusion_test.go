@@ -428,9 +428,9 @@ func TestGraphWikiBatchScopeDeferredContentAndBackfill(t *testing.T) {
 	require.NotContains(t, result.Data, "read_evidence")
 }
 
-func TestGraphWikiRejectsStaleOrdinarySourcesBeforeRecording(t *testing.T) {
+func TestGraphWikiCurrentnessMatchesWikiSourcePolicy(t *testing.T) {
 	repo, chunks, docs, bases := fusionTools()
-	pageTime := time.Now().UTC()
+	pageTime := time.Now().UTC().Add(-time.Minute)
 	doc := docs.documents["doc"]
 	require.Nil(t, doc.OctoLifecycle)
 	doc.UpdatedAt = pageTime.Add(time.Second)
@@ -442,19 +442,34 @@ func TestGraphWikiRejectsStaleOrdinarySourcesBeforeRecording(t *testing.T) {
 	tool := NewQueryKnowledgeGraphTool(bases, graphEvidenceScopes()[1].targets).WithGraph(repo, chunks).WithKnowledgeScope(docs).
 		WithWikiScope(NewWikiScopesFromKBIDs([]string{"kb-1"})).WithWikiEvidenceRecorder(func(context.Context, []types.WikiReadEvidence) error { recorded++; return nil })
 	args := json.RawMessage(`{"knowledge_base_ids":["kb-1"],"query":"Acme"}`)
-	result, err := tool.Execute(t.Context(), args)
-	require.NoError(t, err)
-	require.True(t, result.Success)
-	require.NotContains(t, result.Output, "old summary")
-	for _, key := range []string{"read_evidence", "linked_wiki_pages", "found_kbs"} {
-		require.NotContains(t, result.Data, key)
+	check := func(allowed bool) {
+		t.Helper()
+		recorded = 0
+		result, err := tool.Execute(t.Context(), args)
+		require.NoError(t, err)
+		require.True(t, result.Success)
+		if allowed {
+			require.Contains(t, result.Output, "old summary")
+			require.Equal(t, 1, recorded)
+			return
+		}
+		require.NotContains(t, result.Output, "old summary")
+		for _, key := range []string{"read_evidence", "linked_wiki_pages", "found_kbs"} {
+			require.NotContains(t, result.Data, key)
+		}
+		require.Zero(t, recorded)
 	}
-	require.Zero(t, recorded)
-	doc.UpdatedAt = pageTime
-	result, err = tool.Execute(t.Context(), args)
-	require.NoError(t, err)
-	require.Contains(t, result.Output, "old summary")
-	require.Equal(t, 1, recorded)
+	check(true)
+	doc.EnableStatus = "disabled"
+	check(false)
+	doc.EnableStatus = "enabled"
+	reviewedAt := pageTime.Add(2 * time.Second)
+	approveWikiTestSource(t, doc, reviewedAt)
+	check(false)
+	repo.pages[0].UpdatedAt = doc.UpdatedAt
+	check(false)
+	repo.pages[0].UpdatedAt = reviewedAt
+	check(true)
 }
 
 func TestQueryKnowledgeGraphEdgelessWikiEntity(t *testing.T) {

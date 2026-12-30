@@ -1,6 +1,7 @@
 package types
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -408,28 +409,97 @@ func (k *Knowledge) ManualMetadata() (*ManualKnowledgeMetadata, error) {
 // KnowledgeTransferMetadataKey is reserved for server-owned transfer recovery state.
 const KnowledgeTransferMetadataKey = "_knowledge_transfer"
 
-// SetManualMetadata sets manual knowledge metadata onto the knowledge instance.
-func (k *Knowledge) SetManualMetadata(meta *ManualKnowledgeMetadata) error {
-	if meta == nil {
-		k.Metadata = nil
+// KnowledgeContentUpdatedAtKey records in-place content changes, never processing progress.
+const KnowledgeContentUpdatedAtKey = "_octo_content_updated_at"
+
+func IsReservedKnowledgeMetadataKey(key string) bool {
+	return strings.EqualFold(key, KnowledgeTransferMetadataKey) || strings.EqualFold(key, KnowledgeContentUpdatedAtKey)
+}
+
+// SetContentUpdatedAt uses the same precision as persisted Wiki timestamps.
+func (k *Knowledge) SetContentUpdatedAt(at time.Time) error {
+	if k == nil {
 		return nil
 	}
+	fields, err := k.Metadata.Map()
+	if err != nil {
+		return err
+	}
+	if fields == nil {
+		fields = make(map[string]any)
+	}
+	fields[KnowledgeContentUpdatedAtKey] = at.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano)
+	data, err := json.Marshal(fields)
+	if err != nil {
+		return err
+	}
+	k.Metadata = data
+	return nil
+}
+
+// ContentUpdatedAt reads the server timestamp or the last edit of a legacy
+// manual document without decoding its content. Version one is the initial publish.
+func (k *Knowledge) ContentUpdatedAt() (time.Time, bool, error) {
+	if k == nil || len(bytes.TrimSpace(k.Metadata)) == 0 {
+		return time.Time{}, false, nil
+	}
+	var envelope struct {
+		ContentUpdatedAt *json.RawMessage `json:"_octo_content_updated_at"`
+		Version          int              `json:"version"`
+		UpdatedAt        string           `json:"updated_at"`
+	}
+	if err := json.Unmarshal(k.Metadata, &envelope); err != nil {
+		return time.Time{}, false, err
+	}
+	var raw string
+	switch {
+	case envelope.ContentUpdatedAt != nil:
+		if err := json.Unmarshal(*envelope.ContentUpdatedAt, &raw); err != nil {
+			return time.Time{}, false, err
+		}
+	case k.IsManual() && envelope.Version > 1:
+		raw = strings.TrimSpace(envelope.UpdatedAt)
+	default:
+		return time.Time{}, false, nil
+	}
+	if strings.TrimSpace(raw) == "" {
+		return time.Time{}, false, fmt.Errorf("empty content update timestamp")
+	}
+	at, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	if at.IsZero() {
+		return time.Time{}, false, fmt.Errorf("zero content update timestamp")
+	}
+	return at, true, nil
+}
+
+// SetManualMetadata sets manual knowledge metadata onto the knowledge instance.
+func (k *Knowledge) SetManualMetadata(meta *ManualKnowledgeMetadata) error {
 	jsonValue, err := meta.ToJSON()
 	if err != nil {
 		return err
 	}
-	// Manual processing may finish before the move worker acknowledges its
-	// task. Preserve the recovery marker when updating manual content/status.
+	// Manual processing must retain both transfer recovery and content freshness.
 	old, err := k.Metadata.Map()
 	if err != nil {
 		return err
 	}
-	if state, ok := old[KnowledgeTransferMetadataKey]; ok {
-		fields, err := jsonValue.Map()
-		if err != nil {
-			return err
+	var fields map[string]any
+	for key, value := range old {
+		if !IsReservedKnowledgeMetadataKey(key) {
+			continue
 		}
-		fields[KnowledgeTransferMetadataKey] = state
+		if fields == nil {
+			fields, err = jsonValue.Map()
+			if err != nil {
+				return err
+			}
+		}
+		fields[key] = value
+	}
+	if fields != nil {
 		jsonValue, err = json.Marshal(fields)
 		if err != nil {
 			return err
