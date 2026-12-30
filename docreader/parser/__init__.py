@@ -9,8 +9,8 @@ This module provides document parsers for various file formats including:
 - Images with text content
 - Web pages
 
-The parsers extract content from documents and can split them into
-meaningful chunks for further processing and indexing.
+The parsers extract Markdown content and image references from documents
+for downstream processing.
 """
 
 from .doc_parser import DocParser

@@ -286,8 +286,6 @@ if __name__ == "__main__":
     doc_parser = DocParser(
         file_name=file_name,
         enable_multimodal=True,
-        chunk_size=512,
-        chunk_overlap=60,
     )
     with open(file_name, "rb") as f:
         content = f.read()
