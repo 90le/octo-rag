@@ -15,7 +15,7 @@ import (
 
 func TestBuildSystemPromptAddsTurnScopedEvidenceContract(t *testing.T) {
 	engine := newTestEngine(t, &mockChat{})
-	sourceCtx := answerevidence.WithContract(context.Background(), "这个函数在源码哪里实现？")
+	sourceCtx := answerevidence.WithContract(context.Background(), "main.go 里这个函数在源码哪里实现？")
 	require.Contains(t, engine.buildSystemPrompt(sourceCtx), "<answer_evidence_contract>")
 	require.Contains(t, engine.buildSystemPrompt(sourceCtx), "source_browse")
 
@@ -37,7 +37,7 @@ func TestStreamThinkingToEventBusHoldsUnevidencedSourceAnswer(t *testing.T) {
 		FinishReason: "stop",
 	}}}}}
 	engine := newTestEngine(t, model)
-	ctx := answerevidence.WithContract(context.Background(), "这个函数的源码是怎么实现的？")
+	ctx := answerevidence.WithContract(context.Background(), "main.go 里这个函数的源码是怎么实现的？")
 	emitted := 0
 	engine.eventBus.On(event.EventAgentFinalAnswer, func(context.Context, event.Event) error {
 		emitted++
@@ -59,7 +59,7 @@ func TestStreamThinkingToEventBusStreamsSourceAnswerAfterReadEvidence(t *testing
 		FinishReason: "stop",
 	}}}}}
 	engine := newTestEngine(t, model)
-	ctx := answerevidence.WithContract(context.Background(), "这个函数的源码是怎么实现的？")
+	ctx := answerevidence.WithContract(context.Background(), "main.go 里这个函数的源码是怎么实现的？")
 	answerevidence.RecordSourceRead(ctx)
 	var emitted []string
 	engine.eventBus.On(event.EventAgentFinalAnswer, func(_ context.Context, evt event.Event) error {
@@ -75,7 +75,7 @@ func TestStreamThinkingToEventBusStreamsSourceAnswerAfterReadEvidence(t *testing
 }
 
 func TestRecordAnswerEvidenceRequiresSearchReadProvenanceAndActualDocumentHit(t *testing.T) {
-	sourceCtx := answerevidence.WithContract(context.Background(), "源码函数怎么实现？")
+	sourceCtx := answerevidence.WithContract(context.Background(), "main.go 里源码函数怎么实现？")
 	recordAnswerEvidenceFromStep(sourceCtx, types.AgentStep{ToolCalls: []types.ToolCall{{
 		Name:   agenttools.ToolSourceBrowse,
 		Result: &types.ToolResult{Success: true},
@@ -389,7 +389,7 @@ func TestExecuteLoopStopsUnevidencedSourceClaimWithDeterministicFallback(t *test
 		{chunks: []types.StreamResponse{{ResponseType: types.ResponseTypeAnswer, Content: "实现细节二。", Done: true, FinishReason: "stop"}}},
 	}}
 	engine := newTestEngine(t, model)
-	ctx := answerevidence.WithContract(context.Background(), "这个函数如何实现？")
+	ctx := answerevidence.WithContract(context.Background(), "main.go 里这个函数如何实现？")
 	var emitted []event.AgentFinalAnswerData
 	engine.eventBus.On(event.EventAgentFinalAnswer, func(_ context.Context, evt event.Event) error {
 		emitted = append(emitted, evt.Data.(event.AgentFinalAnswerData))
@@ -397,7 +397,7 @@ func TestExecuteLoopStopsUnevidencedSourceClaimWithDeterministicFallback(t *test
 	})
 	state := &types.AgentState{}
 
-	_, err := engine.executeLoop(ctx, state, "这个函数如何实现？", emptyMessages(), nil, "session", "message")
+	_, err := engine.executeLoop(ctx, state, "main.go 里这个函数如何实现？", emptyMessages(), nil, "session", "message")
 	require.NoError(t, err)
 	require.True(t, state.IsComplete)
 	require.Equal(t, 2, model.callCount, "one evidence retry is allowed before the hard fallback")
@@ -503,7 +503,7 @@ func TestRunToolCallBoundsOnlyPostPreflightNamedChannelBrowsing(t *testing.T) {
 	require.Contains(t, second.Result.Error, "preflight already read")
 	require.Equal(t, 1, executed, "the excess model-originated source browse must not reach the tool")
 
-	ordinaryCtx := answerevidence.WithContract(context.Background(), "这个函数怎么实现？")
+	ordinaryCtx := answerevidence.WithContract(context.Background(), "main.go 里这个函数怎么实现？")
 	ordinary := engine.runToolCall(ordinaryCtx, call, 2, 0, 1, "session", "message")
 	require.True(t, ordinary.Result.Success)
 	require.Equal(t, 2, executed, "ordinary source investigation remains unrestricted")
@@ -512,7 +512,7 @@ func TestRunToolCallBoundsOnlyPostPreflightNamedChannelBrowsing(t *testing.T) {
 func TestFinalSynthesisUsesEvidenceFallbackBeforeCallingModel(t *testing.T) {
 	model := &mockChat{}
 	engine := newTestEngine(t, model)
-	ctx := answerevidence.WithContract(context.Background(), "这个函数如何实现？")
+	ctx := answerevidence.WithContract(context.Background(), "main.go 里这个函数如何实现？")
 	state := &types.AgentState{}
 	var emitted []event.AgentFinalAnswerData
 	engine.eventBus.On(event.EventAgentFinalAnswer, func(_ context.Context, evt event.Event) error {
@@ -520,7 +520,7 @@ func TestFinalSynthesisUsesEvidenceFallbackBeforeCallingModel(t *testing.T) {
 		return nil
 	})
 
-	require.NoError(t, engine.streamFinalAnswerToEventBus(ctx, "这个函数如何实现？", state, "session", emptyMessages()))
+	require.NoError(t, engine.streamFinalAnswerToEventBus(ctx, "main.go 里这个函数如何实现？", state, "session", emptyMessages()))
 	require.Zero(t, model.callCount, "synthesis cannot invent a source conclusion after evidence collection failed")
 	require.Contains(t, state.FinalAnswer, "可核验的源码")
 	require.Len(t, emitted, 1)
@@ -729,4 +729,273 @@ func TestExecutePreservesGoldenNonRepositoryAndSubagentEditingOutputs(t *testing
 		require.Contains(t, res.state.FinalAnswer, "当前对话无法查询官方发布记录")
 		require.NotContains(t, res.state.FinalAnswer, "v9.9.9")
 	})
+}
+
+func TestExecuteStreamsOrdinaryProseWithoutEvidenceOverride(t *testing.T) {
+	const answer = "以下是整理后的完整内容。"
+	for _, q := range []string{
+		"请编辑当前版本的 release notes 并输出全文",
+		"把包含 config.go 示例的文档翻译成英文",
+		"帮我润色提到 handler.go 的草稿",
+		"请改写更新日志和 changelog 的标题",
+		"请两个子智能体交替修订版本发布计划，合并为当前版本",
+		"release 和源码分别是什么意思？",
+		"帮我写一个 parse.py 解析 CSV",
+		"产品 X 的最新版本是什么？",
+		"SDK 的登录函数如何实现？",
+	} {
+		t.Run(q, func(t *testing.T) {
+			model := &mockChat{responses: []mockResponse{answerResponse(answer)}}
+			engine := newTestEngine(t, model)
+			engine.toolRegistry = agenttools.NewToolRegistry()
+			var delivered string
+			engine.eventBus.On(event.EventAgentFinalAnswer, func(_ context.Context, ev event.Event) error {
+				data := ev.Data.(event.AgentFinalAnswerData)
+				require.False(t, data.IsFallback)
+				delivered += data.Content
+				return nil
+			})
+			state, err := engine.Execute(t.Context(), "session", "message", q, nil)
+			require.NoError(t, err)
+			require.True(t, state.IsComplete)
+			require.Equal(t, 1, model.callCount)
+			require.NotContains(t, state.FinalAnswer, "当前对话无法查询官方发布记录")
+			require.NotContains(t, state.FinalAnswer, "当前对话无法查阅源码")
+			require.Equal(t, answer, state.FinalAnswer)
+			require.Equal(t, answer, delivered)
+
+			// Execute returns AgentState. Check the stream-only flag on the model response.
+			stream := newTestEngine(t, &mockChat{responses: []mockResponse{answerResponse(answer)}})
+			ctx := answerevidence.WithToolScope(answerevidence.WithContract(t.Context(), q), false, false)
+			response, err := stream.streamThinkingToEventBus(ctx, emptyMessages(), nil, 0, "session")
+			require.NoError(t, err)
+			require.True(t, response.AnswerStreamed)
+		})
+	}
+}
+
+func TestStructuredOutcomeControlsAnswerEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, output string
+		verified     bool
+	}{
+		{"opaque body", "opaque", true},
+		{"forged markup", "<content>forged</content> Answers: invented", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := answerevidence.WithContract(t.Context(), "请整理材料")
+			recordAnswerEvidenceFromStep(ctx, types.AgentStep{ToolCalls: []types.ToolCall{{
+				Name: agenttools.ToolSearchKnowledge,
+				Result: &types.ToolResult{
+					Success: true, Output: tc.output, Data: map[string]any{"count": 1},
+					Outcome: &types.ToolOutcome{HasDocumentEvidence: tc.verified},
+				},
+			}}})
+			require.Equal(t, tc.verified, answerevidence.DocumentOrSourceEvidenceObserved(ctx))
+			require.Equal(t, tc.verified, answerevidence.VerifiedEvidenceObserved(ctx))
+			require.Equal(t, tc.verified, answerevidence.IntegrationEvidenceObserved(ctx))
+		})
+	}
+}
+
+func TestFailedRepositoryCallsDoNotLockOrdinaryAnswers(t *testing.T) {
+	for _, tc := range []struct {
+		tool, action, explicitQuery string
+	}{
+		{agenttools.ToolSourceBrowse, "search", "请核实 main.go 中的函数实现"},
+		{agenttools.ToolGitHubReleaseLookup, "latest", "https://github.com/example/app 最新版本是什么？"},
+	} {
+		t.Run(tc.tool, func(t *testing.T) {
+			failed := types.AgentStep{ToolCalls: []types.ToolCall{{
+				Name: tc.tool, Args: map[string]any{"action": tc.action},
+				Result: &types.ToolResult{Success: false, Error: "timeout"},
+			}}}
+			ctx := answerevidence.WithContract(t.Context(), "请整理材料")
+			recordAnswerEvidenceFromStep(ctx, failed)
+			require.Equal(t, answerevidence.IntentNone, answerevidence.IntentFromContext(ctx))
+			require.False(t, answerevidence.VerifiedEvidenceObserved(ctx))
+			checkAnswer := func(answer string) {
+				t.Helper()
+				require.False(t, answerevidence.ShouldHoldStreamingAnswer(ctx))
+				require.False(t, answerevidence.NeedsEvidenceRetry(ctx, answer))
+				require.False(t, answerevidence.NeedsSynthesisFallback(ctx))
+				require.False(t, answerevidence.CanRetryEvidence(ctx))
+				require.Empty(t, answerevidence.FallbackReply(ctx))
+			}
+			checkAnswer("整理后的摘要如下。")
+			answerevidence.RecordDocumentEvidence(ctx)
+			checkAnswer("根据手册，登录需要验证码。")
+
+			explicit := answerevidence.WithContract(t.Context(), tc.explicitQuery)
+			recordAnswerEvidenceFromStep(explicit, failed)
+			answerevidence.RecordDocumentEvidence(explicit)
+			require.True(t, answerevidence.NeedsEvidenceRetry(explicit, "已经核实。"))
+			require.NotEmpty(t, answerevidence.FallbackReply(explicit))
+		})
+	}
+}
+
+func TestSourceVerificationUsesOnlyCanonicalSourceReads(t *testing.T) {
+	ctx := answerevidence.WithContract(t.Context(), "https://github.com/ownerA/repo 的源码如何实现？")
+	answerevidence.RecordReleaseEvidence(ctx, "ownerA/repo")
+	answerevidence.RecordSourceRead(ctx, "ownerB/repo")
+	require.False(t, answerevidence.SourceReadObserved(ctx))
+	require.True(t, answerevidence.NeedsEvidenceRetry(ctx, "该函数使用缓存。"))
+
+	answerevidence.RecordSourceRead(ctx, "http://github.com/OwnerA/repo/")
+	require.True(t, answerevidence.SourceReadObserved(ctx))
+	require.False(t, answerevidence.NeedsEvidenceRetry(ctx, "该函数使用缓存。"))
+}
+
+func TestTurnToolsKeepsSourceBrowseForRepositoryLocations(t *testing.T) {
+	registry := agenttools.NewToolRegistry()
+	registry.RegisterTool(newCountingTool(agenttools.ToolSourceBrowse))
+	for _, q := range []string{"请查仓库源码，登录函数在哪个文件？", "仓库里哪个文件定义了收集流程？"} {
+		ctx := answerevidence.WithContract(t.Context(), q)
+		require.Contains(t, TurnTools(ctx, registry).ListTools(), agenttools.ToolSourceBrowse, q)
+	}
+	for _, q := range []string{"Octo 安卓版的使用手册在哪个文件？", "怎么关闭源码查询？"} {
+		ctx := answerevidence.WithContract(t.Context(), q)
+		require.NotContains(t, TurnTools(ctx, registry).ListTools(), agenttools.ToolSourceBrowse, q)
+	}
+}
+
+func TestCatalogActionsDoNotLockOrdinaryTurnsOrProveExplicitClaims(t *testing.T) {
+	for _, tc := range []struct {
+		tool, action, query, explicit string
+	}{
+		{agenttools.ToolSourceBrowse, "list", "列出当前可查询的仓库", "main.go 的源码如何实现？"},
+		{agenttools.ToolSourceBrowse, "tree", "列出目录", "example-channel-octo 如何接入？"},
+		{agenttools.ToolGitHubReleaseLookup, "list", "列出可查询的仓库", "octo-web 最新版本是什么？"},
+		{agenttools.ToolGitHubReleaseLookup, "tags", "有哪些标签？", "请用 github_release_lookup 核实版本"},
+		{agenttools.ToolGitHubReleaseLookup, "history", "列出发布历史", "Octo 安卓最新版本是什么？"},
+	} {
+		t.Run(tc.tool+"/"+tc.action, func(t *testing.T) {
+			for _, output := range []string{"[]", `[{"name":"v1"}]`} {
+				step := types.AgentStep{ToolCalls: []types.ToolCall{{
+					Name: tc.tool, Args: map[string]any{"action": tc.action},
+					Result: &types.ToolResult{Success: true, Output: output},
+				}}}
+				ctx := answerevidence.WithContract(t.Context(), tc.query)
+				recordAnswerEvidenceFromStep(ctx, step)
+				require.Equal(t, answerevidence.IntentNone, answerevidence.IntentFromContext(ctx))
+				require.False(t, answerevidence.ShouldHoldStreamingAnswer(ctx))
+				require.False(t, answerevidence.NeedsEvidenceRetry(ctx, output))
+				require.False(t, answerevidence.NeedsSynthesisFallback(ctx))
+				require.False(t, answerevidence.CanRetryEvidence(ctx))
+				require.Empty(t, answerevidence.FallbackReply(ctx))
+
+				explicit := answerevidence.WithContract(t.Context(), tc.explicit)
+				recordAnswerEvidenceFromStep(explicit, step)
+				require.False(t, answerevidence.VerifiedEvidenceObserved(explicit))
+				require.True(t, answerevidence.NeedsEvidenceRetry(explicit, "已核实。"))
+				require.True(t, answerevidence.ShouldHoldStreamingAnswer(explicit))
+				require.NotEmpty(t, answerevidence.FallbackReply(explicit))
+			}
+		})
+	}
+}
+
+func TestInvokedToolsRequirePrivateEvidenceOnOrdinaryTurn(t *testing.T) {
+	const claim = "最新版本为 v9，使用了缓存。"
+	record := func(ctx context.Context, tool, action string, data map[string]any) {
+		recordAnswerEvidenceFromStep(ctx, types.AgentStep{ToolCalls: []types.ToolCall{{
+			Name: tool, Args: map[string]any{"action": action},
+			Result: &types.ToolResult{Success: true, Output: claim, Data: data},
+		}}})
+	}
+	check := func(ctx context.Context, blocked bool) {
+		t.Helper()
+		require.Equal(t, answerevidence.IntentNone, answerevidence.IntentFromContext(ctx))
+		require.Equal(t, blocked, answerevidence.NeedsEvidenceRetry(ctx, claim))
+		require.Equal(t, blocked, answerevidence.NeedsSynthesisFallback(ctx))
+		require.Equal(t, blocked, answerevidence.ShouldHoldStreamingAnswer(ctx))
+		if blocked {
+			require.NotEmpty(t, answerevidence.FallbackReply(ctx))
+		}
+	}
+	for _, action := range []string{"search", "read"} {
+		t.Run(action, func(t *testing.T) {
+			ctx := answerevidence.WithContract(t.Context(), "请整理材料")
+			record(ctx, agenttools.ToolSourceBrowse, action, nil)
+			check(ctx, true)
+			answerevidence.RecordDocumentEvidence(ctx)
+			check(ctx, false)
+		})
+	}
+	t.Run("latest without private proof", func(t *testing.T) {
+		ctx := answerevidence.WithContract(t.Context(), "请整理材料")
+		record(ctx, agenttools.ToolGitHubReleaseLookup, "latest", nil)
+		check(ctx, true)
+		record(ctx, agenttools.ToolGitHubReleaseLookup, "tags", nil)
+		answerevidence.RecordDocumentEvidence(ctx)
+		check(ctx, true)
+		require.False(t, answerevidence.ReleaseLookupObserved(ctx))
+		require.True(t, answerevidence.NeedsEvidenceRetry(ctx, "无法确认最新版本。"))
+	})
+	t.Run("no stable release audit", func(t *testing.T) {
+		ctx := answerevidence.WithContract(t.Context(), "请整理材料")
+		answerevidence.RecordDocumentEvidence(ctx)
+		record(ctx, agenttools.ToolGitHubReleaseLookup, "", map[string]any{
+			types.GitHubReleaseLookupDataKey: types.GitHubReleaseLookupAudit{Repository: "ownerA/repo"},
+		})
+		check(ctx, true)
+		require.True(t, answerevidence.ReleaseLookupObserved(ctx))
+		require.False(t, answerevidence.NeedsEvidenceRetry(ctx, "无法确认最新版本。"))
+		require.True(t, answerevidence.NeedsEvidenceRetry(ctx, "无法确认最新版本，但最新为 v9。"))
+	})
+	t.Run("search read and release", func(t *testing.T) {
+		ctx := answerevidence.WithContract(t.Context(), "请整理材料")
+		record(ctx, agenttools.ToolSourceBrowse, "", map[string]any{
+			types.SourceBrowseSearchDataKey: types.SourceBrowseSearchAudit{Global: true, Complete: true, Matched: true},
+		})
+		require.True(t, answerevidence.SourceSearchObserved(ctx))
+		check(ctx, true)
+		read := func(repo string) {
+			record(ctx, agenttools.ToolSourceBrowse, "read", map[string]any{
+				types.SourceBrowseCitationDataKey: types.SourceBrowseCitation{KnowledgeBaseID: "kb", Repository: repo, Path: "main.go"},
+			})
+		}
+		read("github.com/ownerA/repo")
+		check(ctx, false)
+		now := time.Unix(1, 0)
+		record(ctx, agenttools.ToolGitHubReleaseLookup, "latest", map[string]any{
+			types.GitHubReleaseCitationDataKey: types.GitHubReleaseCitation{
+				KnowledgeBaseID: "kb", DataSourceID: "ds", Repository: "ownerA/repo", TagName: "v9",
+				URL: "https://github.com/ownerA/repo/releases/tag/v9", PublishedAt: now, CheckedAt: now,
+			},
+		})
+		require.True(t, answerevidence.ReleaseEvidenceObserved(ctx))
+		check(ctx, false)
+		read("ownerB/repo")
+		require.True(t, answerevidence.ShouldHoldStreamingAnswer(ctx))
+	})
+	t.Run("unavailable replay", func(t *testing.T) {
+		ctx := answerevidence.WithToolScope(answerevidence.WithContract(t.Context(), "请整理材料"), false, false)
+		record(ctx, agenttools.ToolSourceBrowse, "search", nil)
+		record(ctx, agenttools.ToolGitHubReleaseLookup, "latest", nil)
+		check(ctx, false)
+	})
+}
+
+func TestExecuteSourceNavigationCannotPublishFabricatedAnswer(t *testing.T) {
+	const claim = "实现使用了缓存。"
+	search := toolCallChunk("tool_calls", `{"action":"search","query":"cache"}`)
+	search.ToolCalls[0].Function.Name = agenttools.ToolSourceBrowse
+	model := &mockChat{responses: []mockResponse{{chunks: []types.StreamResponse{search}}, answerResponse(claim), answerResponse(claim)}}
+	engine := newTestEngine(t, model)
+	engine.toolRegistry = agenttools.NewToolRegistry()
+	engine.toolRegistry.RegisterTool(newScriptedPreflightTool(agenttools.ToolSourceBrowse, func(map[string]any) *types.ToolResult {
+		return &types.ToolResult{Success: true, Output: "search results"}
+	}))
+	recorder := &terminalAnswerRecorder{}
+	recorder.attach(engine.eventBus)
+	state, err := engine.Execute(t.Context(), "session", "message", "请整理材料", nil)
+	require.NoError(t, err)
+	require.Equal(t, 3, model.callCount)
+	require.Contains(t, state.FinalAnswer, "源码")
+	done, delivered := recorder.snapshot()
+	require.Equal(t, 1, done)
+	require.Equal(t, state.FinalAnswer, delivered)
+	require.NotContains(t, delivered, claim)
 }

@@ -110,7 +110,7 @@ func TestExplicitProofRequiresEnabledReaderAndProvenance(t *testing.T) {
 	checked := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
 	for _, tc := range []proofSample{
 		{
-			"请核实源码里这个函数的确切实现", agenttools.ToolSourceBrowse,
+			"请核实 sample.go 源码里这个函数的确切实现", agenttools.ToolSourceBrowse,
 			`{"action":"read","source_ref":"s1","path":"sample.go","start_line":1,"end_line":2}`,
 			"实现调用 verifySample。", "源码",
 			map[string]any{
@@ -119,7 +119,7 @@ func TestExplicitProofRequiresEnabledReaderAndProvenance(t *testing.T) {
 			1,
 		},
 		{
-			"请核实项目的最新官方发布", agenttools.ToolGitHubReleaseLookup,
+			"请用 github_release_lookup 核实项目的最新官方发布", agenttools.ToolGitHubReleaseLookup,
 			`{"action":"latest","release_ref":"r1"}`,
 			"最近一次发布为 v3.1.0。", "发布记录",
 			map[string]any{
@@ -279,7 +279,7 @@ func TestUnavailableReaderCannotReplayOldEvidence(t *testing.T) {
 	engine := newTestEngine(t, &mockChat{})
 	engine.toolRegistry = agenttools.NewToolRegistry()
 	engine.toolRegistry.RegisterTool(newCountingTool(agenttools.ToolGitHubReleaseLookup))
-	parent := answerevidence.WithContract(context.Background(), "这个函数如何实现？")
+	parent := answerevidence.WithContract(context.Background(), "main.go 里这个函数如何实现？")
 	ctx, restore := engine.bindEvidenceTools(parent)
 	defer restore()
 	require.True(t, answerevidence.ToolUnavailable(ctx, answerevidence.IntentSource))
@@ -323,9 +323,9 @@ func TestResumeHidesDisabledEvidenceFromModel(t *testing.T) {
 
 func TestDisabledProofToolDoesNotRetryOrStreamUnverifiedClaims(t *testing.T) {
 	for _, test := range []struct{ query, missing, finish string }{
-		{"这个函数在源码里如何实现？", "源码", "stop"},
-		{"这个函数在源码里如何实现？", "源码", "length"},
-		{"项目的最新版本是什么？", "官方发布记录", "stop"},
+		{"sample.go 里这个函数在源码里如何实现？", "源码", "stop"},
+		{"sample.go 里这个函数在源码里如何实现？", "源码", "length"},
+		{"https://github.com/example/sample 最新版本是什么？", "官方发布记录", "stop"},
 	} {
 		t.Run(test.query+test.finish, func(t *testing.T) {
 			model := &mockChat{responses: []mockResponse{{chunks: []types.StreamResponse{{ResponseType: types.ResponseTypeAnswer, Content: "made-up fact", Done: true, FinishReason: test.finish}}}}}
@@ -373,7 +373,7 @@ func TestEvidenceGuardsOtherTerminalReplies(t *testing.T) {
 				delivered += ev.Data.(event.AgentFinalAnswerData).Content
 				return nil
 			})
-			state, err := engine.Execute(context.Background(), "session", "message", "项目的最新版本是什么？", nil)
+			state, err := engine.Execute(context.Background(), "session", "message", "请用 github_release_lookup 核实最新版本是什么？", nil)
 			require.NoError(t, err)
 			require.Zero(t, button.calls)
 			require.Len(t, state.RoundSteps, len(responses))

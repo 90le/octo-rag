@@ -267,7 +267,7 @@ func TestMissingIssueHonorsAnswerEvidenceContract(t *testing.T) {
 	// gap. A source contract still requires an actual source read.
 	sourcePrincipal := testPrincipal()
 	sourcePrincipal.MessageID = "source-message"
-	sourceCtx := answerevidence.WithContract(principalContext(sourcePrincipal), "这个函数的源码如何实现？")
+	sourceCtx := answerevidence.WithContract(principalContext(sourcePrincipal), "cmd/api.go 中这个函数的源码如何实现？")
 	_, err := service.CreateIssue(sourceCtx, gapInput())
 	require.ErrorIs(t, err, ErrInvalid)
 	answerevidence.RecordSourceRead(sourceCtx)

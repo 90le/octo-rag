@@ -3,6 +3,7 @@ package answerevidence
 import (
 	"context"
 	"net/url"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,22 +24,22 @@ func TestClassifyKeepsSourceFactsSeparateFromReleaseQuestions(t *testing.T) {
 		query string
 		want  Intent
 	}{
-		{"apiSecretsForRequest 在哪个文件、如何实现？", IntentSource},
+		{"main.go 的 apiSecretsForRequest 在哪个文件、如何实现？", IntentSource},
 		{"octo-android 最新版本更新了什么？", IntentRelease},
 		{"Octo 安卓版本是多少？", IntentRelease},
 		{"Octo 支持 Codex 接入 IM Bot 吗？", IntentNone},
 		{"codex-channel-octo、cc-channel-octo 和 hermes-channel-octo 项目是干嘛的？", IntentIntegration},
-		{"最新版本是否支持新的 IM 接入？", IntentRelease},
+		{"https://github.com/example/demo 最新版本是否支持新的 IM 接入？", IntentRelease},
 		{"帮我解释一下知识库", IntentNone},
 		{"这个类明天怎么安排？", IntentNone},
 		{"这个方法先讨论一下", IntentNone},
-		{"最新版本的源码里这个函数如何实现？", IntentSource},
+		{"octo-android 最新版本的源码里这个函数如何实现？", IntentSource},
 		{"知识发布流程是什么？", IntentNone},
 		{"在 Node.js 环境如何安装 Octo CLI？请根据知识库回答并给出来源。", IntentNone},
 		{"Vue.js 安装方式是什么？", IntentNone},
 		{"请读取 src/index.js 文件中的源码实现。", IntentSource},
 		{"请给出固定版本来源。", IntentNone},
-		{"请结合两个仓库的 README／源码给固定版本来源。", IntentSource},
+		{"请结合 octo-android 和 octo-web 两个仓库的 README／源码给固定版本来源。", IntentSource},
 	}
 	for _, tc := range cases {
 		t.Run(tc.query, func(t *testing.T) {
@@ -146,6 +147,24 @@ func TestRuntimeNameDoesNotForceSourceOnlyFallback(t *testing.T) {
 	require.False(t, ShouldHoldStreamingAnswer(ctx))
 	require.False(t, NeedsEvidenceRetry(ctx, "npm install -g @mininglamp-oss/octo-cli"))
 	require.Empty(t, FallbackReply(ctx))
+}
+
+func TestExplicitSourceRetainsReleaseWithoutNamedRepository(t *testing.T) {
+	for _, query := range []string{
+		"请核实最新版本的 main.go 里登录函数如何实现？",
+		"用 source_browse 查最新版本的实现",
+	} {
+		t.Run(query, func(t *testing.T) {
+			ctx := WithContract(t.Context(), query)
+			require.Equal(t, needSource|needRelease, classifyNeeds(query))
+			require.Empty(t, RequiredReleaseRepositories(ctx))
+			RecordSourceRead(ctx, "example/app")
+			require.True(t, NeedsEvidenceRetry(ctx, "最新版就是这样实现的。"))
+			RecordReleaseEvidence(ctx, "example/app")
+			require.True(t, NeedsSynthesisFallback(ctx), "the tag and snapshot have not been aligned")
+			require.Contains(t, FallbackReply(ctx), "发布标签对应的提交")
+		})
+	}
 }
 
 func TestCompoundReleaseAndSourceRequireBothTrustedProofs(t *testing.T) {
@@ -295,6 +314,8 @@ func TestExplicitGitHubRepositoryURLKeepsOwnerForRootAndDeepLinks(t *testing.T) 
 	require.Empty(t, RequiredReleaseRepositories(bare), "a bare path may be a file path")
 	path := WithContract(context.Background(), "https://github.com/ExampleOrg/any-repo/blob/main/file.go 最新版本是多少？")
 	require.Equal(t, []string{"exampleorg/any-repo"}, RequiredReleaseRepositories(path))
+	require.True(t, Requires(path, IntentRelease))
+	require.False(t, Requires(path, IntentSource))
 
 	octoPath := WithContract(context.Background(), "https://github.com/Alpha/octo-web/blob/main/README.md 这个 Web 仓库的最新版本是什么？")
 	require.Equal(t, []string{"alpha/octo-web"}, RequiredReleaseRepositories(octoPath), "the Web alias must not erase the explicit owner")
@@ -364,17 +385,17 @@ func TestKnowledgePublicationWorkflowDoesNotRequireGitHubRelease(t *testing.T) {
 	require.False(t, NeedsEvidenceRetry(ctx, "知识草稿需要审核后发布。"))
 	// A later GROUP.md or quoted message is model context, not this turn's
 	// question. It cannot introduce a release requirement retroactively.
-	again := WithContract(ctx, query+"\nGROUP.md：最新版本请核对发布记录。")
+	again := WithContract(ctx, query+"\nGROUP.md：octo-web 最新版本请核对发布记录。")
 	require.Same(t, ctx, again)
 	require.False(t, Requires(again, IntentRelease))
 }
 
 func TestCompoundReleaseAndIntegrationRequireIndependentProofs(t *testing.T) {
-	ctx := WithContract(context.Background(), "最新版本是否支持新的 IM 接入？")
+	ctx := WithContract(context.Background(), "https://github.com/example/demo 最新版本是否支持新的 IM 接入？")
 	require.Equal(t, IntentRelease, IntentFromContext(ctx))
 	require.True(t, Requires(ctx, IntentRelease))
 	require.True(t, Requires(ctx, IntentIntegration))
-	RecordReleaseEvidence(ctx)
+	RecordReleaseEvidence(ctx, "example/demo")
 	require.True(t, NeedsEvidenceRetry(ctx, "最新版本支持该接入。"), "a release tag is not proof of support")
 	RecordDocumentEvidence(ctx)
 	require.False(t, NeedsEvidenceRetry(ctx, "最新版本支持该接入。"))
@@ -402,14 +423,14 @@ func TestWithContractLocksOrdinaryQuestionBeforeModelOnlyContext(t *testing.T) {
 		modelQuery string
 		misIntent  Intent
 	}{
-		{"release rules", original + "\n\nGROUP.md：版本、发布问题请核对证据。\n引用：最新版是多少？", IntentRelease},
-		{"old group rule", original + "\n\nGROUP.md：联系人仅作指引；版本发布问题请核对资料，不主动通知或催办。", IntentRelease},
-		{"source rules", original + "\n\nGROUP.md：源码问题请读取文件和行号。", IntentSource},
+		{"release rules", original + "\n\nGROUP.md：版本、发布问题请核对证据。\n引用：octo-web 最新版是多少？", IntentRelease},
+		{"old group rule", original + "\n\nGROUP.md：联系人仅作指引；octo-android 版本发布问题请核对资料，不主动通知或催办。", IntentRelease},
+		{"source rules", original + "\n\nGROUP.md：源码问题请读取 main.go 文件和行号。", IntentSource},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := WithContract(context.Background(), original)
-			require.Nil(t, stateFrom(ctx), "ordinary turns must not acquire an evidence ledger")
-			require.NotNil(t, ctx.Value(classifiedNoneKey{}), "IntentNone must be recorded as a classified turn")
+			require.NotNil(t, stateFrom(ctx), "IntentNone must be recorded as a classified turn")
+			require.Zero(t, stateFrom(ctx).needs)
 			require.Equal(t, IntentNone, IntentFromContext(ctx))
 			require.Equal(t, tc.misIntent, Classify(tc.modelQuery), "regression requires a genuinely misleading model query")
 			again := WithContract(ctx, tc.modelQuery)
@@ -426,7 +447,7 @@ func TestWithContractLocksOrdinaryQuestionBeforeModelOnlyContext(t *testing.T) {
 }
 
 func TestSourceContractRequiresReadAndProducesLocalizedFallback(t *testing.T) {
-	ctx := WithContract(context.Background(), "这个函数的源码怎么实现？")
+	ctx := WithContract(context.Background(), "main.go 里这个函数的源码怎么实现？")
 	require.Equal(t, IntentSource, IntentFromContext(ctx))
 	require.True(t, ShouldHoldStreamingAnswer(ctx))
 	require.True(t, NeedsEvidenceRetry(ctx, "它会读取配置并发送请求。"))
@@ -503,7 +524,7 @@ func TestIntegrationContractAllowsActualDocumentEvidenceButNotSearchOnly(t *test
 	RecordDocumentEvidence(ctx)
 	require.True(t, DocumentOrSourceEvidenceObserved(ctx))
 	require.True(t, IntegrationEvidenceObserved(ctx))
-	require.False(t, ShouldHoldStreamingAnswer(ctx))
+	require.True(t, ShouldHoldStreamingAnswer(ctx), "the two release owners still require attribution review")
 	require.False(t, NeedsEvidenceRetry(ctx, "Claude 支持原生接入。"))
 	require.False(t, NeedsEvidenceRetry(ctx, "Claude 不支持原生接入。"))
 	require.False(t, NeedsSynthesisFallback(ctx))
@@ -523,7 +544,7 @@ func TestIntegrationContractAllowsActualDocumentEvidenceButNotSearchOnly(t *test
 }
 
 func TestEvidenceRetryIsBounded(t *testing.T) {
-	ctx := WithContract(context.Background(), "这个函数怎么实现？")
+	ctx := WithContract(context.Background(), "main.go 里这个函数怎么实现？")
 	require.True(t, CanRetryEvidence(ctx))
 	require.False(t, CanRetryEvidence(ctx))
 }
@@ -559,7 +580,11 @@ func TestStreamingHoldsExplicitAndObservedMultiRepositoryTurns(t *testing.T) {
 	require.True(t, ShouldHoldStreamingAnswer(explicit))
 
 	ordinary := WithContract(context.Background(), "比较这两套方案的差异。")
-	require.Nil(t, stateFrom(ordinary), "ordinary turns must keep their existing intent boundary")
+	require.Equal(t, IntentNone, IntentFromContext(ordinary), "ordinary turns must keep their existing intent boundary")
+	require.False(t, ShouldHoldStreamingAnswer(ordinary))
+	RecordSourceToolUse(ordinary)
+	require.True(t, ShouldHoldStreamingAnswer(ordinary))
+	RecordDocumentEvidence(ordinary)
 	require.False(t, ShouldHoldStreamingAnswer(ordinary))
 	RecordSourceRead(ordinary, "Mininglamp-OSS/codex-channel-octo")
 	require.False(t, ShouldHoldStreamingAnswer(ordinary), "one observed repository is not a cross-repository answer")
@@ -591,7 +616,7 @@ func TestStreamingSingleRepositoryRAGAndReleaseKeepExistingBehavior(t *testing.T
 }
 
 func TestPostPreflightSourceBrowseBudgetOnlyConstrainsCompletedNamedChannelEvidence(t *testing.T) {
-	ordinary := WithContract(context.Background(), "这个函数怎么实现？")
+	ordinary := WithContract(context.Background(), "main.go 里这个函数怎么实现？")
 	require.True(t, ConsumePostPreflightSourceBrowseBudget(ordinary), "ordinary source questions keep unrestricted reads")
 	ordinaryActive, _ := PostPreflightSourceBrowseBudget(ordinary)
 	require.False(t, ordinaryActive)
@@ -677,7 +702,7 @@ func TestSubagentScopePreservesNonRepoAnswersAndEnforcesExplicitRepoTargets(t *t
 			"请说明登录函数如何实现？",
 		} {
 			ctx := WithSubagentScope(WithToolScope(WithContract(t.Context(), query), false, false))
-			require.NotEqual(t, IntentNone, IntentFromContext(ctx))
+			require.Equal(t, IntentNone, IntentFromContext(ctx))
 			require.Empty(t, Prompt(ctx))
 			require.Zero(t, unavailableProof(ctx))
 			require.False(t, CanRetryEvidence(ctx))
@@ -693,7 +718,7 @@ func TestSubagentScopePreservesNonRepoAnswersAndEnforcesExplicitRepoTargets(t *t
 			query string
 			want  string
 		}{
-			{"请核实 GitHub 最新发布", "当前对话无法查询官方发布记录"},
+			{"请核实 https://github.com/example/demo 最新发布", "当前对话无法查询官方发布记录"},
 			{"octo-android 最新版本是什么？", "当前对话无法查询官方发布记录"},
 			{"codex-channel-octo 如何接入？", "当前对话无法查阅源码"},
 		} {
@@ -706,7 +731,7 @@ func TestSubagentScopePreservesNonRepoAnswersAndEnforcesExplicitRepoTargets(t *t
 	})
 
 	t.Run("non-subagent turn without tools still blocks unverified product release claims", func(t *testing.T) {
-		ctx := WithToolScope(WithContract(t.Context(), "产品 X 的最新版本是什么？"), false, false)
+		ctx := WithToolScope(WithContract(t.Context(), "https://github.com/example/product-x 的最新版本是什么？"), false, false)
 		require.NotZero(t, unavailableProof(ctx))
 		require.True(t, NeedsEvidenceRetry(ctx, "产品 X 最新版是 v9.0。"))
 		require.True(t, NeedsSynthesisFallback(ctx))
@@ -734,6 +759,51 @@ func TestGitHubURLTailDoesNotNameAnotherRepository(t *testing.T) {
 
 	ctx := WithContract(t.Context(), "https://github.com/Alpha/a-channel-octo/tree/b-channel-octo 如何接入？")
 	require.Equal(t, []string{"alpha/a-channel-octo"}, RequiredRepositories(ctx))
+}
+
+func TestPlatformAliasesOnlyBindReleaseQuestions(t *testing.T) {
+	for _, query := range []string{
+		"Octo 安卓版的登录方法是什么？", "Octo 网页版怎么配置？", "Octo Web 的源码怎么实现？",
+	} {
+		ctx := WithContract(t.Context(), query)
+		require.Equal(t, IntentNone, IntentFromContext(ctx), query)
+		require.False(t, stateFrom(ctx).hasRepoTarget, query)
+		require.Nil(t, stateFrom(ctx).requiredReleases, query)
+		require.False(t, ShouldHoldStreamingAnswer(ctx), query)
+	}
+	for _, query := range []string{
+		"octo-android 的使用方法是什么？", "octo-android 的登录逻辑是什么？",
+		"octo-android 的环境变量有哪些？", "octo-android 可以实现什么？", "Which login method does octo-android use?",
+	} {
+		ctx := WithContract(t.Context(), query)
+		require.Equal(t, IntentNone, IntentFromContext(ctx), query)
+		require.True(t, stateFrom(ctx).hasRepoTarget, query)
+	}
+	compound := WithContract(t.Context(), "Octo 安卓最新版本的源码如何实现？")
+	require.True(t, Requires(compound, IntentSource))
+	require.True(t, Requires(compound, IntentRelease))
+	require.True(t, stateFrom(compound).hasRepoTarget)
+	require.Equal(t, []string{"octo-android"}, RequiredReleaseRepositories(compound))
+
+	mixed := WithContract(t.Context(), "Octo 安卓和 Org/octo-web 最新版本分别是什么？")
+	require.Equal(t, []string{"octo-android", "org/octo-web"}, RequiredReleaseRepositories(mixed))
+}
+
+func TestReleaseSupportAlwaysRequiresIndependentEvidence(t *testing.T) {
+	for _, query := range []string{
+		"请用 github_release_lookup 核实最新版本是否支持离线使用",
+		"Octo 安卓最新版本是否支持离线使用？",
+		"octo-android 最新版本是否支持离线使用？",
+	} {
+		ctx := WithContract(t.Context(), query)
+		require.True(t, Requires(ctx, IntentRelease), query)
+		require.True(t, Requires(ctx, IntentIntegration), query)
+		RecordReleaseEvidence(ctx, "example/octo-android")
+		require.True(t, ReleaseEvidenceObserved(ctx), query)
+		require.True(t, NeedsEvidenceRetry(ctx, "支持。"), query)
+		RecordDocumentEvidence(ctx)
+		require.False(t, NeedsEvidenceRetry(ctx, "支持。"), query)
+	}
 }
 
 func TestExplicitReleaseAliasKeepsOwner(t *testing.T) {
@@ -773,4 +843,285 @@ func TestRepositoryRulesAreTurnLocalAndKeepExplicitOwners(t *testing.T) {
 	require.Equal(t, IntentNone, Classify("Org/mail-bridge 如何接入？"))
 	require.Equal(t, IntentNone, generic.Classify("codex-channel-octo 项目是干嘛的？"))
 	require.Equal(t, IntentIntegration, Classify("codex-channel-octo 项目是干嘛的？"))
+}
+
+func TestToolInvokedReadMustMatchExplicitOwner(t *testing.T) {
+	ctx := WithContract(t.Context(), "请核实 ownerA/octo-web 的登录逻辑")
+	require.Equal(t, IntentNone, IntentFromContext(ctx))
+	require.Equal(t, []string{"ownera/octo-web"}, RequiredReleaseRepositories(ctx))
+	RecordSourceToolUse(ctx)
+	RecordSourceRead(ctx, "ownerB/octo-web")
+	assertBlocked := func() {
+		t.Helper()
+		require.False(t, SourceReadObserved(ctx))
+		require.True(t, NeedsEvidenceRetry(ctx, "登录会校验验证码。"))
+		require.True(t, NeedsSynthesisFallback(ctx))
+		require.False(t, AllowsMissingIssue(ctx))
+		require.NotEmpty(t, FallbackReply(ctx))
+	}
+	assertBlocked()
+	RecordDocumentEvidence(ctx)
+	assertBlocked()
+	RecordSourceRead(ctx, "ownerA/octo-web")
+	require.True(t, SourceReadObserved(ctx))
+	require.False(t, NeedsEvidenceRetry(ctx, "登录会校验验证码。"))
+	require.False(t, NeedsSynthesisFallback(ctx))
+	require.True(t, AllowsMissingIssue(ctx))
+	require.True(t, ShouldHoldStreamingAnswer(ctx), "both owners still require attribution review")
+}
+
+func TestToolInvokedGatesOnOrdinaryTurns(t *testing.T) {
+	for _, tc := range []struct {
+		name                                      string
+		source, release, latest, lookup, document bool
+		missing                                   evidenceNeeds
+		retries                                   int
+	}{
+		{name: "search only", source: true, missing: needSource, retries: 1},
+		{name: "search then docs", source: true, document: true},
+		{name: "catalog only", release: true, missing: needRelease, retries: 2},
+		{name: "catalog then docs", release: true, document: true},
+		{name: "latest without audit", release: true, latest: true, document: true, missing: needRelease, retries: 2},
+		{name: "no stable release", release: true, latest: true, lookup: true, document: true, missing: needRelease, retries: 1},
+		{name: "both missing", source: true, release: true, missing: needSource | needRelease, retries: 2},
+		{name: "both with docs", source: true, release: true, document: true},
+		{name: "unknown cannot excuse missing read", source: true, release: true, latest: true, lookup: true, missing: needSource | needRelease, retries: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := WithContract(t.Context(), "请整理资料")
+			if tc.source {
+				RecordSourceToolUse(ctx)
+				RecordSourceSearch(ctx, true, true)
+			}
+			if tc.release {
+				RecordReleaseToolUse(ctx, tc.latest)
+				RecordReleaseToolUse(ctx, false)
+			}
+			if tc.lookup {
+				RecordReleaseLookup(ctx, "owner/repo")
+			}
+			if tc.document {
+				RecordDocumentEvidence(ctx)
+			}
+			require.Equal(t, IntentNone, IntentFromContext(ctx))
+			require.False(t, ShouldPreflight(ctx))
+			require.Equal(t, tc.missing, toolInvokedMissing(ctx))
+			blocked := tc.missing != 0
+			require.Equal(t, blocked, ShouldHoldStreamingAnswer(ctx))
+			require.Equal(t, blocked, NeedsSynthesisFallback(ctx))
+			require.Equal(t, !blocked, AllowsMissingIssue(ctx))
+			require.False(t, NeedsEvidenceRetry(ctx, " "))
+			require.Equal(t, blocked, NeedsEvidenceRetry(ctx, "v9.9，函数使用缓存。"))
+			require.Equal(t, blocked && (!tc.lookup || tc.missing != needRelease), NeedsEvidenceRetry(ctx, "无法确认最新版本。"))
+			if blocked {
+				require.NotEmpty(t, FallbackReply(ctx))
+				if tc.missing.has(IntentSource) {
+					require.Contains(t, RetryNudge(ctx), "source_browse")
+					require.Contains(t, FallbackReply(ctx), "源码")
+				}
+				if tc.missing.has(IntentRelease) {
+					require.Contains(t, RetryNudge(ctx), "github_release_lookup")
+					require.Contains(t, FallbackReply(ctx), "发布")
+				}
+			} else {
+				require.Empty(t, FallbackReply(ctx))
+			}
+			for range tc.retries {
+				require.True(t, CanRetryEvidence(ctx))
+			}
+			require.False(t, CanRetryEvidence(ctx))
+		})
+	}
+}
+
+func TestToolUseInChildAndConcurrentRepositoryReads(t *testing.T) {
+	ctx := WithSubagentScope(WithContract(t.Context(), "Summarize the findings"))
+	RecordSourceToolUse(ctx)
+	RecordReleaseToolUse(ctx, true)
+	require.True(t, NeedsEvidenceRetry(ctx, "v9"))
+	require.Contains(t, FallbackReply(ctx), "source")
+	require.Contains(t, RetryNudge(ctx), "github_release_lookup")
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			RecordSourceToolUse(ctx)
+			RecordSourceRead(ctx, "github.com/OwnerA/repo")
+			RecordReleaseToolUse(ctx, false)
+			RecordReleaseFact(ctx, releaseFact("ownera/repo", "v1", time.Unix(1, 0)))
+			ShouldHoldStreamingAnswer(ctx)
+		})
+	}
+	wg.Wait()
+	require.False(t, ShouldHoldStreamingAnswer(ctx))
+	require.False(t, NeedsEvidenceRetry(ctx, "v1"))
+	require.Empty(t, FallbackReply(ctx))
+	require.True(t, RecordReleaseFact(ctx, releaseFact("OwnerB/repo", "v2", time.Unix(2, 0))))
+	require.True(t, ShouldHoldStreamingAnswer(ctx))
+	require.False(t, NeedsSynthesisFallback(ctx))
+	require.True(t, AllowsMissingIssue(ctx))
+}
+
+func TestExplicitToolAndRepositoryHints(t *testing.T) {
+	rules := RepositoryRules{RepositoryHints: []string{"demo-sdk"}}
+	for _, tc := range []struct {
+		query string
+		want  Intent
+	}{
+		{"source_browse", IntentSource},
+		{"github_release_lookup", IntentRelease},
+		{"请核对 demo-sdk 最新发布", IntentRelease},
+		{"demo-sdk 支持上传吗？", IntentIntegration},
+		{"demo-sdk 的源代码实现", IntentSource},
+		{"https://github.com/example/app/blob/main/file.go 最新版本的源码如何实现？", IntentSource},
+	} {
+		ctx := rules.WithContract(t.Context(), tc.query)
+		require.Equal(t, tc.want, IntentFromContext(ctx), tc.query)
+		require.True(t, NeedsEvidenceRetry(ctx, "v1"), tc.query)
+		require.NotEmpty(t, FallbackReply(ctx), tc.query)
+	}
+}
+
+func TestExplicitURLRejectsAnotherOwnersSource(t *testing.T) {
+	for _, q := range []string{
+		"https://github.com/ownerA/repo 的源码如何实现？",
+		"https://github.com/ownerA/repo 是否支持接入？",
+		"ownerA/octo-web 的源码如何实现？",
+	} {
+		ctx := WithContract(t.Context(), q)
+		targets := RequiredReleaseRepositories(ctx)
+		require.Len(t, targets, 1)
+		target := targets[0]
+		RecordSourceRead(ctx, "ownerb/"+repositoryLeaf(target))
+		require.True(t, NeedsEvidenceRetry(ctx, "已经实现。"), q)
+		require.NotEmpty(t, FallbackReply(ctx))
+		require.True(t, NeedsSynthesisFallback(ctx))
+		RecordSourceRead(ctx, "github.com/"+target)
+		require.False(t, NeedsEvidenceRetry(ctx, "已经实现。"), q)
+		require.True(t, ShouldHoldStreamingAnswer(ctx))
+	}
+}
+
+func TestSubagentWithoutToolsStillEnforcesExplicitToolAndFileContracts(t *testing.T) {
+	for _, tc := range []struct {
+		query string
+		want  string
+	}{
+		{"请用 github_release_lookup 核实最新版本", "当前对话无法查询官方发布记录"},
+		{"请阅读 src/auth.go", "当前对话无法查阅源码"},
+	} {
+		ctx := WithSubagentScope(WithToolScope(WithContract(t.Context(), tc.query), false, false))
+		require.NotZero(t, unavailableProof(ctx), tc.query)
+		require.True(t, NeedsEvidenceRetry(ctx, "未经核验的结论"), tc.query)
+		require.True(t, NeedsSynthesisFallback(ctx), tc.query)
+		require.Contains(t, FallbackReply(ctx), tc.want, tc.query)
+	}
+}
+
+func TestReleaseAndIntegrationRejectsAnotherOwnersSource(t *testing.T) {
+	ctx := WithContract(t.Context(), "https://github.com/acme/app/blob/main/config.go 最新版本是否支持导出？")
+	require.True(t, Requires(ctx, IntentRelease))
+	require.True(t, Requires(ctx, IntentIntegration))
+	require.False(t, Requires(ctx, IntentSource))
+
+	RecordReleaseEvidence(ctx, "acme/app")
+	RecordSourceRead(ctx, "wrong/app")
+	require.False(t, IntegrationEvidenceObserved(ctx), "wrong owner's source cannot satisfy release+integration")
+	require.True(t, NeedsEvidenceRetry(ctx, "最新版支持导出。"))
+	require.True(t, NeedsSynthesisFallback(ctx))
+
+	RecordSourceRead(ctx, "acme/app")
+	require.True(t, IntegrationEvidenceObserved(ctx))
+	require.False(t, NeedsEvidenceRetry(ctx, "最新版支持导出。"))
+	require.False(t, NeedsSynthesisFallback(ctx))
+}
+
+func TestClassifiedReleaseTurnStillEnforcesToolInvokedSourceSearch(t *testing.T) {
+	// Explicit github_release_lookup + source inspection classifies as compound source+release.
+	compound := WithContract(t.Context(), "请用 github_release_lookup 核实最新版本，并查看源码说明该版本如何实现登录")
+	require.True(t, Requires(compound, IntentRelease))
+	require.True(t, Requires(compound, IntentSource))
+	RecordReleaseEvidence(compound, "acme/repo-a")
+	RecordSourceRead(compound, "acme/repo-b")
+	require.True(t, NeedsEvidenceRetry(compound, "repo-a 最新版本通过 repo-b 登录。"))
+	require.True(t, NeedsSynthesisFallback(compound))
+	require.Contains(t, FallbackReply(compound), "不同仓库")
+
+	// A release-only turn that later invokes source_browse search must still require a read.
+	ctx := WithContract(t.Context(), "请用 github_release_lookup 核实最新版本")
+	require.Equal(t, IntentRelease, IntentFromContext(ctx))
+	RecordReleaseEvidence(ctx, "acme/app")
+	RecordSourceToolUse(ctx)
+	RecordSourceSearch(ctx, true, true, "acme/app")
+
+	require.True(t, ShouldHoldStreamingAnswer(ctx), "search-only source_browse on a release turn must still hold streaming")
+	require.True(t, NeedsEvidenceRetry(ctx, "最新版本为 v1.0，通过令牌登录。"))
+	require.True(t, NeedsSynthesisFallback(ctx))
+	require.Contains(t, FallbackReply(ctx), "源码")
+
+	RecordSourceRead(ctx, "acme/app")
+	require.False(t, ShouldHoldStreamingAnswer(ctx))
+	require.False(t, NeedsEvidenceRetry(ctx, "最新版本为 v1.0，通过令牌登录。"))
+	require.False(t, NeedsSynthesisFallback(ctx))
+}
+
+func TestToolInvokedLatestReleaseStillRequiresIntegrationEvidenceForSupportQuestion(t *testing.T) {
+	ctx := WithContract(t.Context(), "最新版本是否支持新的 IM 接入？")
+	require.Equal(t, IntentNone, IntentFromContext(ctx))
+	RecordReleaseToolUse(ctx, true)
+	RecordReleaseLookup(ctx, "acme/app")
+	RecordReleaseEvidence(ctx, "acme/app")
+	require.True(t, ShouldHoldStreamingAnswer(ctx), "a release tag alone cannot prove support")
+	require.True(t, NeedsEvidenceRetry(ctx, "最新版本支持新的 IM 接入。"))
+	require.True(t, NeedsSynthesisFallback(ctx))
+	require.NotEmpty(t, FallbackReply(ctx))
+
+	RecordDocumentEvidence(ctx)
+	require.False(t, ShouldHoldStreamingAnswer(ctx))
+	require.False(t, NeedsEvidenceRetry(ctx, "最新版本支持新的 IM 接入。"))
+	require.False(t, NeedsSynthesisFallback(ctx))
+}
+
+func TestIntegrationZeroHitSafeUnknownWorksWithSourceToolUseMarker(t *testing.T) {
+	ctx := WithContract(t.Context(), "https://github.com/example/plugin 支持接入 Octo IM Bot 吗？")
+	require.Equal(t, IntentIntegration, IntentFromContext(ctx))
+	RecordSourceToolUse(ctx)
+	RecordSourceSearch(ctx, true, false)
+	require.False(t, NeedsEvidenceRetry(ctx, "当前授权资料无法确认是否支持。"))
+	require.True(t, NeedsEvidenceRetry(ctx, "支持原生接入。"))
+}
+
+func TestOrdinaryTurnMultiRepoReleaseLookupRequiresProofForEachQueriedRepo(t *testing.T) {
+	checkedAt := time.Date(2026, time.September, 28, 4, 5, 6, 0, time.UTC)
+	ctx := WithContract(t.Context(), "请整理两款产品的版本情况")
+	require.Equal(t, IntentNone, IntentFromContext(ctx))
+
+	RecordReleaseToolUse(ctx, true)
+	RecordReleaseLookup(ctx, "acme/repo-a")
+	require.True(t, RecordReleaseFact(ctx, releaseFact("acme/repo-a", "v1.0.0", checkedAt)))
+	require.True(t, ReleaseEvidenceObserved(ctx))
+	require.False(t, NeedsEvidenceRetry(ctx, "repo-a 为 v1.0.0。"))
+
+	// Querying a second repository without a verifiable stable release must not
+	// reuse repo-a's release provenance to unlock claims about repo-b.
+	RecordReleaseLookup(ctx, "acme/repo-b")
+	require.False(t, ReleaseEvidenceObserved(ctx))
+	require.True(t, ShouldHoldStreamingAnswer(ctx))
+	require.True(t, NeedsEvidenceRetry(ctx, "repo-a 为 v1.0.0，repo-b 为 v2.0.0。"))
+	require.True(t, NeedsSynthesisFallback(ctx))
+	require.NotEmpty(t, FallbackReply(ctx))
+
+	require.True(t, RecordReleaseFact(ctx, releaseFact("acme/repo-b", "v2.0.0", checkedAt)))
+	require.True(t, ReleaseEvidenceObserved(ctx))
+	require.False(t, NeedsEvidenceRetry(ctx, "repo-a 为 v1.0.0，repo-b 为 v2.0.0。"))
+	require.False(t, NeedsSynthesisFallback(ctx))
+
+	// Same check when an ordinary turn also mentions a named repo alongside another tool.
+	mixed := WithContract(t.Context(), "请整理 ownerA/octo-web 和工具 B 的情况")
+	RecordReleaseToolUse(mixed, true)
+	RecordReleaseLookup(mixed, "ownera/octo-web")
+	require.True(t, RecordReleaseFact(mixed, releaseFact("ownerA/octo-web", "v1.0.0", checkedAt)))
+	require.True(t, ReleaseEvidenceObserved(mixed))
+	RecordReleaseLookup(mixed, "other/tool-b")
+	require.False(t, ReleaseEvidenceObserved(mixed))
+	require.True(t, NeedsEvidenceRetry(mixed, "octo-web 为 v1.0.0，工具 B 为 v2.0.0。"))
 }

@@ -80,6 +80,7 @@ func RecordReleaseFact(ctx context.Context, fact ReleaseFact) bool {
 		state.releaseIdentities = make(map[string]bool)
 	}
 	state.releaseIdentities[fact.Repository] = true
+	state.recordStreamingReadLocked(fact.Repository)
 	if state.releaseFacts == nil {
 		state.releaseFacts = make(map[string]ReleaseFact)
 	}

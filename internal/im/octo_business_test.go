@@ -138,7 +138,7 @@ func TestBusinessContextAddsEvidenceContractForScopedAndDirectOctoTurns(t *testi
 		t.Fatalf("direct intent = %q, want integration", got)
 	}
 
-	command := "这个函数的源码在哪里实现？"
+	command := "cmd/api.go 中这个函数的源码在哪里实现？"
 	scopedMsg := &IncomingMessage{Platform: "octo", Content: "@机器人 " + command, Extra: map[string]string{"octo_addressed": "true", "octo_command_text": command}}
 	scope := &ExecutionScope{KnowledgeBaseIDs: []string{"kb"}}
 	scopedReq := &qaRequest{msg: scopedMsg, scope: scope, channelID: "channel", channel: &IMChannel{TenantID: 1, Platform: "octo", Name: "机器人"}, adapter: &scopeTestAdapter{scope: scope}}

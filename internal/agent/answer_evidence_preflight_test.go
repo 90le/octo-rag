@@ -167,7 +167,7 @@ func TestExecutePreservesIngressEvidenceContractWithoutResettingIt(t *testing.T)
 func TestExecuteDoesNotReclassifyOrdinaryQuestionFromGroupRules(t *testing.T) {
 	original := "Octo 和 Loop 的关系是什么？"
 	ctx := answerevidence.WithContract(context.Background(), original)
-	modelQuery := original + "\n\nGROUP.md：联系人仅作指引；版本发布问题请核对资料，不主动通知或催办。"
+	modelQuery := original + "\n\nGROUP.md：联系人仅作指引；octo-android 版本发布问题请核对资料，不主动通知或催办。"
 	require.Equal(t, answerevidence.IntentRelease, answerevidence.Classify(modelQuery))
 	answer := "Loop 是 Octo 内的项目与任务协作模块。"
 	model := &mockChat{responses: []mockResponse{{chunks: []types.StreamResponse{{
@@ -696,4 +696,47 @@ func TestOnDemandPreflightRunsAtMostOncePerTurn(t *testing.T) {
 	// Second call is an idempotent no-op.
 	require.False(t, engine.ensureAnswerEvidencePreflight(ctx, state, &msgs, query))
 	require.Equal(t, []string{"list", "latest"}, releaseTool.actions())
+}
+
+func TestExecuteExplicitReleaseURLChecksPreflightOwner(t *testing.T) {
+	const answer = "最近一次发布为 v3.1.0。"
+	for _, q := range []string{"请核实 https://github.com/example/sample 的最新官方发布", "https://github.com/example/sample 最新版本是什么？"} {
+		for _, repo := range []string{"example/sample", "other/sample"} {
+			t.Run(q+"/"+repo, func(t *testing.T) {
+				tool := newScriptedPreflightTool(agenttools.ToolGitHubReleaseLookup, func(args map[string]any) *types.ToolResult {
+					if args["action"] == "list" {
+						return &types.ToolResult{Success: true, Output: `{"complete":true,"repositories":[{"repository":"example/sample","release_ref":"r1"}]}`}
+					}
+					now := time.Unix(1, 0)
+					return &types.ToolResult{Success: true, Output: answer, Data: map[string]any{
+						types.GitHubReleaseCitationDataKey: types.GitHubReleaseCitation{
+							KnowledgeBaseID: "kb", DataSourceID: "ds", Repository: repo, TagName: "v3.1.0",
+							URL: "https://github.com/" + repo + "/releases/tag/v3.1.0", PublishedAt: now, CheckedAt: now,
+						},
+					}}
+				})
+				model := &mockChat{responses: []mockResponse{answerResponse(answer), answerResponse(answer), answerResponse(answer)}}
+				engine := newTestEngine(t, model)
+				engine.toolRegistry = agenttools.NewToolRegistry()
+				engine.toolRegistry.RegisterTool(tool)
+				recorder := &terminalAnswerRecorder{}
+				recorder.attach(engine.eventBus)
+				state, err := engine.Execute(t.Context(), "session", "message", q, nil)
+				require.NoError(t, err)
+				require.Equal(t, []string{"list", "latest"}, tool.actions())
+				require.Len(t, state.RoundSteps[0].ToolCalls, 2)
+				done, delivered := recorder.snapshot()
+				require.Equal(t, 1, done)
+				require.Equal(t, state.FinalAnswer, delivered)
+				if repo == "example/sample" {
+					require.Equal(t, 1, model.callCount)
+					require.Equal(t, answer, delivered)
+				} else {
+					require.Equal(t, 3, model.callCount)
+					require.NotContains(t, delivered, "v3.1.0")
+					require.Contains(t, delivered, "发布记录")
+				}
+			})
+		}
+	}
 }

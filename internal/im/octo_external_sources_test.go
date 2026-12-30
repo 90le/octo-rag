@@ -79,7 +79,7 @@ func TestBusinessSupportAndCitedTurn(t *testing.T) {
 	require.Equal(t, "请查阅资源范围。\n\n外部智能体来源：覆盖顾问", renderExternalSources(ctx, "请查阅资源范围。"))
 	other := &externalSources{}
 	require.Error(t, other.cite([]string{mark}))
-	for _, q := range []string{"opencode-channel-octo 是否支持接入？", "源码函数如何实现？", "最新发布版本是什么？"} {
+	for _, q := range []string{"opencode-channel-octo 是否支持接入？", "cmd/api.go 源码函数如何实现？", "https://github.com/example/app 最新发布版本是什么？"} {
 		c := answerevidence.WithContract(t.Context(), q)
 		require.True(t, answerevidence.NeedsEvidenceRetry(c, "支持"+mark), q)
 	}
