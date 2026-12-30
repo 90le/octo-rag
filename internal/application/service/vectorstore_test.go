@@ -110,6 +110,7 @@ func TestCreateStore_ValidationError(t *testing.T) {
 		name  string
 		store *types.VectorStore
 	}{
+		{name: "nil store"},
 		{
 			name:  "empty name",
 			store: &types.VectorStore{TenantID: 1, EngineType: types.PostgresRetrieverEngineType},
@@ -144,13 +145,6 @@ func TestCreateStore_ConnectionConfigValidation(t *testing.T) {
 		wantError bool
 	}{
 		{
-			// Postgres is no longer registerable as a DB-managed store (see
-			// validEngineTypes); the Validate() call inside CreateStore short-
-			// circuits before validateConnectionConfig ever runs. Either
-			// missing-config or full-config rejects with "unsupported engine
-			// type". The env-store path (RETRIEVE_DRIVER=postgres) reaches the
-			// engine registry through BuildEnvVectorStores and does not
-			// traverse this code path.
 			name: "postgres rejected as DB store (any config)",
 			store: &types.VectorStore{
 				TenantID: 1, Name: "test",
@@ -368,63 +362,6 @@ func TestTestConnection_PostgresDefaultConnection(t *testing.T) {
 	assert.Empty(t, version) // default connection cannot detect version without DB handle
 }
 
-func TestValidateConnectionConfig(t *testing.T) {
-	tests := []struct {
-		name       string
-		engineType types.RetrieverEngineType
-		config     types.ConnectionConfig
-		wantError  bool
-	}{
-		{
-			name:       "postgres with default connection",
-			engineType: types.PostgresRetrieverEngineType,
-			config:     types.ConnectionConfig{UseDefaultConnection: true},
-			wantError:  false,
-		},
-		{
-			name:       "postgres with addr",
-			engineType: types.PostgresRetrieverEngineType,
-			config:     types.ConnectionConfig{Addr: "postgres://host:5432/db"},
-			wantError:  false,
-		},
-		{
-			name:       "postgres without addr or default",
-			engineType: types.PostgresRetrieverEngineType,
-			config:     types.ConnectionConfig{},
-			wantError:  true,
-		},
-		{
-			name:       "retired milvus with address",
-			engineType: types.MilvusRetrieverEngineType,
-			config:     types.ConnectionConfig{Addr: "vectors.example"},
-			wantError:  true,
-		},
-		{
-			name:       "milvus missing addr",
-			engineType: types.MilvusRetrieverEngineType,
-			config:     types.ConnectionConfig{},
-			wantError:  true,
-		},
-		{
-			name:       "sqlite always valid",
-			engineType: types.SQLiteRetrieverEngineType,
-			config:     types.ConnectionConfig{},
-			wantError:  false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := validateConnectionConfig(tt.engineType, tt.config)
-			if tt.wantError {
-				assert.Error(t, err)
-			} else {
-				assert.NoError(t, err)
-			}
-		})
-	}
-}
-
 // ---------------------------------------------------------------------------
 // DeleteStore guard + ResolveStoreView + BatchResolveStoreView integration
 //
@@ -496,7 +433,6 @@ func newGuardTestService(t *testing.T) (*vectorStoreService, *gorm.DB, *mockStor
 		repo:          &realStoreRepo{db: db},
 		kbRepo:        &realKBRepo{db: db},
 		storeRegistry: registry,
-		factory:       nil,
 		db:            db,
 		envStores:     []types.VectorStore{},
 	}

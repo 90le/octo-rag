@@ -5,7 +5,6 @@ import (
 	stderrors "errors"
 	"fmt"
 	"os"
-	"time"
 
 	"github.com/Tencent/WeKnora/internal/database/dialect"
 	"github.com/Tencent/WeKnora/internal/errors"
@@ -21,8 +20,7 @@ import (
 type vectorStoreService struct {
 	repo          interfaces.VectorStoreRepository
 	kbRepo        interfaces.KnowledgeBaseRepository // counts bound KBs for the delete guard
-	storeRegistry interfaces.StoreRegistry           // for dynamic registry updates on CRUD
-	factory       interfaces.EngineFactory           // creates engine services from VectorStore config
+	storeRegistry interfaces.StoreRegistry           // unregisters deleted stores
 	db            *gorm.DB                           // shared handle for cross-table transactions (delete guard)
 	envStores     []types.VectorStore                // env stores derived once at construction for ResolveStoreView fast path
 }
@@ -30,20 +28,18 @@ type vectorStoreService struct {
 // NewVectorStoreService creates a new vector store service.
 //
 // kbRepo and db are required by the delete guard, which counts bound KBs
-// inside a transaction. storeRegistry and factory are optional in tests
-// (passing nil disables dynamic registration / unregistration).
+// inside a transaction. The engine factory parameter is retained for existing callers.
 func NewVectorStoreService(
 	repo interfaces.VectorStoreRepository,
 	kbRepo interfaces.KnowledgeBaseRepository,
 	storeRegistry interfaces.StoreRegistry,
-	factory interfaces.EngineFactory,
+	_ interfaces.EngineFactory,
 	db *gorm.DB,
 ) interfaces.VectorStoreService {
 	return &vectorStoreService{
 		repo:          repo,
 		kbRepo:        kbRepo,
 		storeRegistry: storeRegistry,
-		factory:       factory,
 		db:            db,
 		// Cache the env-store derivation once at construction so per-request
 		// resolution does not re-read os environment variables every call.
@@ -51,79 +47,15 @@ func NewVectorStoreService(
 	}
 }
 
-// CreateStore validates and creates a new vector store.
-func (s *vectorStoreService) CreateStore(ctx context.Context, store *types.VectorStore) error {
-	// 1. Basic validation (name, engine_type, tenant_id)
+// CreateStore retains the service contract without allowing new DB-managed stores.
+func (s *vectorStoreService) CreateStore(_ context.Context, store *types.VectorStore) error {
+	if store == nil {
+		return errors.NewValidationError("vector store is required")
+	}
 	if err := store.Validate(); err != nil {
 		return err
 	}
-
-	// 2. Engine-specific connection config validation
-	if err := validateConnectionConfig(store.EngineType, store.ConnectionConfig); err != nil {
-		return err
-	}
-
-	// 2.1. SSRF validation on user-supplied addresses (whitelist-first).
-	// Placed before any network I/O (step 5 TestConnection, step 7 registry
-	// factory) so a blocked address never triggers an outbound connection.
-	if err := validateConnectionAddrSSRF(store.EngineType, store.ConnectionConfig); err != nil {
-		return err
-	}
-
-	// 2.5. Index config validation (bounds, name characters)
-	if err := types.ValidateIndexConfig(store.IndexConfig); err != nil {
-		return err
-	}
-
-	// 3. Duplicate check — DB stores
-	endpoint := store.ConnectionConfig.GetEndpoint()
-	indexName := store.IndexConfig.GetIndexNameOrDefault(store.EngineType)
-
-	exists, err := s.repo.ExistsByEndpointAndIndex(ctx, store.TenantID, store.EngineType, endpoint, indexName)
-	if err != nil {
-		return errors.NewInternalServerError("failed to check for duplicates")
-	}
-	if exists {
-		return errors.NewConflictError("a vector store with the same endpoint and index already exists")
-	}
-
-	// 4. Duplicate check — env stores. We re-derive on each create because
-	// CreateStore is a low-frequency admin action; consistency with the
-	// startup-cached envStores is enforced by RETRIEVE_DRIVER being read
-	// only at process start.
-	for _, envStore := range s.envStores {
-		if envStore.EngineType == store.EngineType &&
-			envStore.ConnectionConfig.GetEndpoint() == endpoint &&
-			envStore.IndexConfig.GetIndexNameOrDefault(store.EngineType) == indexName {
-			return errors.NewConflictError(
-				"a vector store with the same endpoint and index is already configured via environment variables")
-		}
-	}
-
-	// 5. Auto-detect server version via connection test.
-	// This is required for engines where the version determines the SDK (e.g., ES v7 vs v8).
-	// Without it, the wrong SDK may be used causing protocol errors (406, etc.).
-	version, err := s.TestConnection(ctx, store.EngineType, store.ConnectionConfig)
-	if err != nil {
-		return errors.NewBadRequestError(
-			fmt.Sprintf("connection test failed: %s. Ensure the server is reachable before saving.", err.Error()))
-	}
-	if version != "" {
-		store.ConnectionConfig.Version = version
-	}
-
-	// 6. Persist
-	logger.Infof(ctx, "Creating vector store: tenant=%d, name=%s, engine=%s",
-		store.TenantID, secutils.SanitizeForLog(store.Name), store.EngineType)
-	if err := s.repo.Create(ctx, store); err != nil {
-		return err
-	}
-
-	// 7. Register in registry (best-effort; failure doesn't roll back DB).
-	// The store is already persisted, and will be loaded on next app restart (self-healing).
-	s.registerInRegistry(ctx, store)
-
-	return nil
+	return errors.NewValidationError(fmt.Sprintf("unsupported engine type: %s", store.EngineType))
 }
 
 // UpdateStore updates an existing vector store (name only).
@@ -400,89 +332,12 @@ func (s *vectorStoreService) defaultStoreDisplay() types.StoreDisplay {
 	return d
 }
 
-// registerInRegistry creates an engine service and registers it in the registry.
-// Logs and skips on failure — the store is already persisted in DB,
-// and will be loaded on next app restart (self-healing).
-func (s *vectorStoreService) registerInRegistry(ctx context.Context, store *types.VectorStore) {
-	if s.storeRegistry == nil || s.factory == nil {
-		return
-	}
-
-	// Use a short timeout for engine creation to avoid blocking on unreachable hosts
-	// during initialization. The store is already persisted in DB,
-	// so it will be loaded on next app restart if this times out.
-	factoryCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-
-	svc, err := s.factory(factoryCtx, *store)
-	if err != nil {
-		logger.Warnf(ctx, "Failed to create engine for store %s, will be available after restart: %v", store.ID, err)
-		return
-	}
-	s.storeRegistry.RegisterWithStoreID(store.ID, svc)
-}
-
-// validateConnectionConfig validates required fields per engine type.
-func validateConnectionConfig(engineType types.RetrieverEngineType, config types.ConnectionConfig) error {
-	switch engineType {
-	case types.PostgresRetrieverEngineType:
-		if !config.UseDefaultConnection && config.Addr == "" {
-			return errors.NewValidationError("addr or use_default_connection is required for postgres")
-		}
-	case types.SQLiteRetrieverEngineType:
-	// No connection config needed for SQLite
-	default:
-		return errors.NewValidationError(fmt.Sprintf("unsupported engine type: %s", engineType))
-	}
-	return nil
-}
-
-// Fail closed until a network engine has an explicit SSRF policy.
-func validateConnectionAddrSSRF(engineType types.RetrieverEngineType, _ types.ConnectionConfig) error {
-	switch engineType {
-	case types.SQLiteRetrieverEngineType:
-		// File-based engine; no remote address to validate.
-		return nil
-	default:
-		// Fail closed. Engines without a DB-store address mapping (postgres,
-		// infinity, elasticfaiss, and any future engine) must not silently
-		// bypass SSRF validation. The guarded callers (CreateStore,
-		// TestRawConnection) already restrict to validEngineTypes, so this is
-		// defence-in-depth rather than a user-facing path.
-		return errors.NewValidationError(
-			fmt.Sprintf("SSRF validation is not configured for engine type: %s", engineType))
-	}
-}
-
-// TestRawConnection validates raw (unpersisted) user-supplied connection config
-// — engine-type allowlist, required fields, then the SSRF policy — before
-// delegating to TestConnection. Handlers MUST use this for raw user input
-// (e.g. POST /vector-stores/test).
-//
-// TestConnection itself stays validation-free for trusted callers (env stores
-// and stored configs already validated at create time, which legitimately use
-// internal hosts such as localhost). Do NOT consolidate the two methods.
+// TestRawConnection rejects user-supplied connections without probing any endpoint.
 func (s *vectorStoreService) TestRawConnection(
-	ctx context.Context,
+	_ context.Context,
 	engineType types.RetrieverEngineType,
-	config types.ConnectionConfig,
+	_ types.ConnectionConfig,
 ) (string, error) {
-	// 1. Engine-type allowlist. Only DB-registerable engines may be probed
-	//    with raw credentials; this blocks e.g. a raw postgres probe against
-	//    the application's own database host (a credential oracle).
-	if !types.IsValidEngineType(engineType) {
-		return "", errors.NewValidationError(
-			fmt.Sprintf("connection test is not supported for engine type: %s", engineType))
-	}
-	// 2. Required fields. Prevents an empty field from falling through to a
-	//    driver's internal default,
-	//    which would otherwise dial an internal host unchecked.
-	if err := validateConnectionConfig(engineType, config); err != nil {
-		return "", err
-	}
-	// 3. SSRF policy on every user-supplied address field.
-	if err := validateConnectionAddrSSRF(engineType, config); err != nil {
-		return "", err
-	}
-	return s.TestConnection(ctx, engineType, config)
+	return "", errors.NewValidationError(
+		fmt.Sprintf("connection test is not supported for engine type: %s", engineType))
 }

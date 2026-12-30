@@ -5,11 +5,9 @@ import (
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
-	"io"
 	"math/rand"
 	"net/http"
 	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -65,7 +63,6 @@ type InitializationHandler struct {
 	kbRepository     interfaces.KnowledgeBaseRepository
 	knowledgeService interfaces.KnowledgeService
 	ollamaService    *ollama.OllamaService
-	documentReader   interfaces.DocumentReader
 	pooler           embedding.EmbedderPooler
 	storageResolver  interfaces.StorageBackendResolver
 }
@@ -79,7 +76,7 @@ func NewInitializationHandler(
 	kbRepository interfaces.KnowledgeBaseRepository,
 	knowledgeService interfaces.KnowledgeService,
 	ollamaService *ollama.OllamaService,
-	documentReader interfaces.DocumentReader,
+	_ interfaces.DocumentReader,
 	pooler embedding.EmbedderPooler,
 	storageResolver interfaces.StorageBackendResolver,
 ) *InitializationHandler {
@@ -91,7 +88,6 @@ func NewInitializationHandler(
 		kbRepository:     kbRepository,
 		knowledgeService: knowledgeService,
 		ollamaService:    ollamaService,
-		documentReader:   documentReader,
 		pooler:           pooler,
 		storageResolver:  storageResolver,
 	}
@@ -2462,255 +2458,6 @@ func (h *InitializationHandler) CheckASRModel(c *gin.Context) {
 			"message":   message,
 		},
 	})
-}
-
-// 使用结构体解析表单数据
-type testMultimodalForm struct {
-	VLMModel         string `form:"vlm_model"`
-	VLMBaseURL       string `form:"vlm_base_url"`
-	VLMAPIKey        string `form:"vlm_api_key"`
-	VLMInterfaceType string `form:"vlm_interface_type"`
-
-	StorageType string `form:"storage_type"`
-
-	// COS 配置
-	COSSecretID   string `form:"cos_secret_id"`
-	COSSecretKey  string `form:"cos_secret_key"`
-	COSRegion     string `form:"cos_region"`
-	COSBucketName string `form:"cos_bucket_name"`
-	COSAppID      string `form:"cos_app_id"`
-	COSPathPrefix string `form:"cos_path_prefix"`
-
-	// MinIO 配置（当存储为 minio 时）
-	MinioBucketName string `form:"minio_bucket_name"`
-	MinioPathPrefix string `form:"minio_path_prefix"`
-
-	// 文档切分配置（字符串后续自行解析，以避免类型绑定失败）
-	ChunkSize     string `form:"chunk_size"`
-	ChunkOverlap  string `form:"chunk_overlap"`
-	SeparatorsRaw string `form:"separators"`
-}
-
-// TestMultimodalFunction godoc
-// @Summary      测试多模态功能
-// @Description  上传图片测试多模态处理功能
-// @Tags         初始化
-// @Accept       multipart/form-data
-// @Produce      json
-// @Param        image             formData  file    true   "测试图片"
-// @Param        vlm_model         formData  string  true   "VLM模型名称"
-// @Param        vlm_base_url      formData  string  true   "VLM Base URL"
-// @Param        vlm_api_key       formData  string  false  "VLM API Key"
-// @Param        vlm_interface_type formData string  false  "VLM接口类型"
-// @Param        storage_type      formData  string  true   "存储类型(cos/minio)"
-// @Success      200               {object}  map[string]interface{}  "测试结果"
-// @Failure      400               {object}  errors.AppError         "请求参数错误"
-// @Security     Bearer
-// @Security     ApiKeyAuth
-// @Router       /initialization/multimodal/test [post]
-func (h *InitializationHandler) TestMultimodalFunction(c *gin.Context) {
-	ctx := c.Request.Context()
-
-	logger.Info(ctx, "Testing multimodal functionality")
-
-	var req testMultimodalForm
-	if err := c.ShouldBind(&req); err != nil {
-		logger.Error(ctx, "Failed to parse form data", err)
-		c.Error(errors.NewBadRequestError("表单参数解析失败"))
-		return
-	}
-	// ollama 场景自动拼接 base url
-	if req.VLMInterfaceType == "ollama" {
-		req.VLMBaseURL = os.Getenv("OLLAMA_BASE_URL") + "/v1"
-	}
-
-	req.StorageType = strings.ToLower(req.StorageType)
-
-	if req.VLMModel == "" || req.VLMBaseURL == "" {
-		logger.Error(ctx, "VLM model name and base URL are required")
-		c.Error(errors.NewBadRequestError("VLM模型名称和Base URL不能为空"))
-		return
-	}
-
-	// SSRF validation for VLM BaseURL
-	if err := utils.ValidateURLForSSRF(req.VLMBaseURL); err != nil {
-		logger.Warnf(ctx, "SSRF validation failed for VLM BaseURL: %v", err)
-		c.Error(errors.NewBadRequestError(utils.FormatSSRFError("VLM Base URL", req.VLMBaseURL, err)))
-		return
-	}
-
-	switch req.StorageType {
-	case "cos":
-		// 必填：SecretID/SecretKey/Region/BucketName/AppID；PathPrefix 可选
-		if req.COSSecretID == "" || req.COSSecretKey == "" ||
-			req.COSRegion == "" || req.COSBucketName == "" ||
-			req.COSAppID == "" {
-			logger.Error(ctx, "COS configuration is required")
-			c.Error(errors.NewBadRequestError("COS配置信息不能为空"))
-			return
-		}
-	case "minio":
-		if req.MinioBucketName == "" {
-			logger.Error(ctx, "MinIO configuration is required")
-			c.Error(errors.NewBadRequestError("MinIO配置信息不能为空"))
-			return
-		}
-	default:
-		logger.Error(ctx, "Invalid storage type")
-		c.Error(errors.NewBadRequestError("无效的存储类型"))
-		return
-	}
-
-	// 验证文件大小 — MAX_FILE_SIZE_MB env (50MB 默认)。
-	// 见 utils/filesize.go 注释：故意保留为部署期 env，不做 runtime setting。
-	maxSizeMB := utils.GetMaxFileSizeMB()
-	maxSize := maxSizeMB * 1024 * 1024
-	// 上限必须在 multipart 解析之前生效：FormFile 会先把整个 body 缓冲下来
-	// （超出内存部分落临时文件），之后的 header.Size 检查看到的已是收完的上传。
-	// nginx 的 location /api/ 仍是 MAX_FILE_SIZE；这里是直连 app 时的同一道上限。
-	limitUploadBody(c, maxSize)
-
-	// 获取上传的图片文件
-	file, header, err := c.Request.FormFile("image")
-	if err != nil {
-		if isRequestBodyTooLarge(err) {
-			logger.Error(ctx, "File size too large")
-			c.Error(errors.NewBadRequestError(fmt.Sprintf("图片文件大小不能超过%dMB", maxSizeMB)))
-			return
-		}
-		logger.Error(ctx, "Failed to get uploaded image", err)
-		c.Error(errors.NewBadRequestError("获取上传图片失败"))
-		return
-	}
-	defer file.Close()
-
-	// 验证文件类型
-	if !strings.HasPrefix(header.Header.Get("Content-Type"), "image/") {
-		logger.Error(ctx, "Invalid file type, only images are allowed")
-		c.Error(errors.NewBadRequestError("只允许上传图片文件"))
-		return
-	}
-
-	if header.Size > maxSize {
-		logger.Error(ctx, "File size too large")
-		c.Error(errors.NewBadRequestError(fmt.Sprintf("图片文件大小不能超过%dMB", maxSizeMB)))
-		return
-	}
-	logger.Infof(ctx, "Processing image: %s", utils.SanitizeForLog(header.Filename))
-
-	// 解析文档分割配置
-	chunkSizeInt32, err := strconv.ParseInt(req.ChunkSize, 10, 32)
-	if err != nil {
-		logger.Error(ctx, "Failed to parse chunk size", err)
-		c.Error(errors.NewBadRequestError("Failed to parse chunk size"))
-		return
-	}
-	chunkSize := int32(chunkSizeInt32)
-	if chunkSize < 100 || chunkSize > 10000 {
-		chunkSize = 1000
-	}
-
-	chunkOverlapInt32, err := strconv.ParseInt(req.ChunkOverlap, 10, 32)
-	if err != nil {
-		logger.Error(ctx, "Failed to parse chunk overlap", err)
-		c.Error(errors.NewBadRequestError("Failed to parse chunk overlap"))
-		return
-	}
-	chunkOverlap := int32(chunkOverlapInt32)
-	if chunkOverlap < 0 || chunkOverlap >= chunkSize {
-		chunkOverlap = 200
-	}
-
-	var separators []string
-	if req.SeparatorsRaw != "" {
-		if err := json.Unmarshal([]byte(req.SeparatorsRaw), &separators); err != nil {
-			separators = []string{"\n\n", "\n", "。", "！", "？", ";", "；"}
-		}
-	} else {
-		separators = []string{"\n\n", "\n", "。", "！", "？", ";", "；"}
-	}
-
-	// 读取图片文件内容
-	imageContent, err := io.ReadAll(file)
-	if err != nil {
-		logger.Error(ctx, "Failed to read image file", err)
-		c.Error(errors.NewBadRequestError("读取图片文件失败"))
-		return
-	}
-
-	// 调用多模态测试
-	startTime := time.Now()
-	result, err := h.testMultimodalWithDocReader(
-		ctx,
-		imageContent, header.Filename,
-		chunkSize, chunkOverlap, separators, &req,
-	)
-	processingTime := time.Since(startTime).Milliseconds()
-
-	if err != nil {
-		logger.Error(ctx, "Failed to test multimodal", err)
-		c.JSON(http.StatusOK, gin.H{
-			"success": true,
-			"data": gin.H{
-				"success":         false,
-				"message":         err.Error(),
-				"processing_time": processingTime,
-			},
-		})
-		return
-	}
-
-	logger.Infof(ctx, "Multimodal test completed successfully in %dms", processingTime)
-
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"data": gin.H{
-			"success":         true,
-			"caption":         result["caption"],
-			"ocr":             result["ocr"],
-			"processing_time": processingTime,
-		},
-	})
-}
-
-// testMultimodalWithDocReader uses DocumentReader.Read for document reading,
-// then returns basic information about the result.
-func (h *InitializationHandler) testMultimodalWithDocReader(
-	ctx context.Context,
-	imageContent []byte, filename string,
-	chunkSize, chunkOverlap int32, separators []string,
-	req *testMultimodalForm,
-) (map[string]string, error) {
-	fileExt := ""
-	if idx := strings.LastIndex(filename, "."); idx != -1 {
-		fileExt = strings.ToLower(filename[idx+1:])
-	}
-
-	if h.documentReader == nil {
-		return nil, fmt.Errorf("DocReader service not configured")
-	}
-
-	requestID, _ := types.RequestIDFromContext(ctx)
-
-	readResult, err := h.documentReader.Read(ctx, &types.ReadRequest{
-		FileContent: imageContent,
-		FileName:    filename,
-		FileType:    fileExt,
-		RequestID:   requestID,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("调用DocReader服务失败: %v", err)
-	}
-	if readResult.Error != "" {
-		return nil, fmt.Errorf("DocReader服务返回错误: %s", readResult.Error)
-	}
-
-	result := map[string]string{
-		"markdown": readResult.MarkdownContent,
-		"caption":  "",
-		"ocr":      "",
-	}
-	return result, nil
 }
 
 // TextRelationExtractionRequest 文本关系提取请求结构

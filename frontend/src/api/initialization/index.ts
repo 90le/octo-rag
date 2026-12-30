@@ -1,5 +1,4 @@
 import { get, post, put } from '../../utils/request';
-import { getApiBaseUrl } from '../../utils/api-base';
 import i18n from '@/i18n'
 import type { ModelCapabilities, ModelSpecOverride, ReasoningEffortLevel } from '../model'
 
@@ -407,99 +406,6 @@ export function checkASRModel(modelConfig: {
             })
             .catch((error: any) => {
                 console.error('Failed to check ASR model:', error);
-                reject(error);
-            });
-    });
-}
-
-export function testMultimodalFunction(testData: {
-    image: File;
-    vlm_model: string;
-    vlm_base_url: string;
-    vlm_api_key?: string;
-    vlm_interface_type?: string;
-    storage_type?: 'cos' | 'minio';
-    // COS optional fields (required only when storage_type === 'cos')
-    cos_secret_id?: string;
-    cos_secret_key?: string;
-    cos_region?: string;
-    cos_bucket_name?: string;
-    cos_app_id?: string;
-    cos_path_prefix?: string;
-    // MinIO optional fields
-    minio_bucket_name?: string;
-    minio_path_prefix?: string;
-    chunk_size: number;
-    chunk_overlap: number;
-    separators: string[];
-}): Promise<{
-    success: boolean;
-    caption?: string;
-    ocr?: string;
-    processing_time?: number;
-    message?: string;
-}> {
-    return new Promise((resolve, reject) => {
-        const formData = new FormData();
-        formData.append('image', testData.image);
-        formData.append('vlm_model', testData.vlm_model);
-        formData.append('vlm_base_url', testData.vlm_base_url);
-        if (testData.vlm_api_key) {
-            formData.append('vlm_api_key', testData.vlm_api_key);
-        }
-        if (testData.vlm_interface_type) {
-            formData.append('vlm_interface_type', testData.vlm_interface_type);
-        }
-        if (testData.storage_type) {
-            formData.append('storage_type', testData.storage_type);
-        }
-        // Append COS fields only when storage_type is COS
-        if (testData.storage_type === 'cos') {
-            if (testData.cos_secret_id) formData.append('cos_secret_id', testData.cos_secret_id);
-            if (testData.cos_secret_key) formData.append('cos_secret_key', testData.cos_secret_key);
-            if (testData.cos_region) formData.append('cos_region', testData.cos_region);
-            if (testData.cos_bucket_name) formData.append('cos_bucket_name', testData.cos_bucket_name);
-            if (testData.cos_app_id) formData.append('cos_app_id', testData.cos_app_id);
-            if (testData.cos_path_prefix) formData.append('cos_path_prefix', testData.cos_path_prefix);
-        }
-        // MinIO fields
-        if (testData.minio_bucket_name) formData.append('minio_bucket_name', testData.minio_bucket_name);
-        if (testData.minio_path_prefix) formData.append('minio_path_prefix', testData.minio_path_prefix);
-        formData.append('chunk_size', testData.chunk_size.toString());
-        formData.append('chunk_overlap', testData.chunk_overlap.toString());
-        formData.append('separators', JSON.stringify(testData.separators));
-
-        // 获取鉴权Token
-        const token = localStorage.getItem('weknora_token');
-        const headers: Record<string, string> = {};
-        if (token) {
-            headers['Authorization'] = `Bearer ${token}`;
-        }
-
-        // 跨空间访问请求头：直接附，避免 short-circuit "selectedTenantId
-        // === defaultTenantId 时不附" 在某些边角下让 header 静默丢失。
-        // 与 utils/request.ts、api/chat/streame.ts 行为一致。
-        const selectedTenantId = localStorage.getItem('weknora_selected_tenant_id');
-        if (selectedTenantId) {
-            headers['X-Tenant-ID'] = selectedTenantId;
-        }
-
-        // 使用原生fetch因为需要发送FormData
-        fetch(`${getApiBaseUrl()}/api/v1/initialization/multimodal/test`, {
-            method: 'POST',
-            headers,
-            body: formData
-        })
-            .then(response => response.json())
-            .then((data: any) => {
-                if (data.success) {
-                    resolve(data.data || {});
-                } else {
-                    resolve({ success: false, message: data.message || t('error.initialization.testFailed') });
-                }
-            })
-            .catch((error: any) => {
-                console.error('Failed multimodal test:', error);
                 reject(error);
             });
     });
