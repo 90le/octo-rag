@@ -3,6 +3,8 @@ package repository
 import (
 	"context"
 	stderrors "errors"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -459,12 +461,10 @@ func (r *sessionRepository) UpdateLastRequestState(
 	return res.RowsAffected, res.Error
 }
 
-// Delete deletes a session
+// Delete matches the owner observed at authorization, even if it was empty.
 func (r *sessionRepository) Delete(ctx context.Context, tenantID uint64, userID string, id string) (int64, error) {
-	res := applySessionUserScope(
-		r.db.WithContext(ctx).Where("tenant_id = ? AND id = ?", tenantID, id),
-		userID,
-	).Delete(&types.Session{})
+	res := r.db.WithContext(ctx).Where("tenant_id = ? AND user_id = ? AND id = ?", tenantID, userID, id).
+		Delete(&types.Session{})
 	return res.RowsAffected, res.Error
 }
 
@@ -478,11 +478,36 @@ func (r *sessionRepository) BatchDelete(
 	if len(ids) == 0 {
 		return 0, nil
 	}
-	res := applySessionUserScope(
-		r.db.WithContext(ctx).Where("tenant_id = ? AND id IN ?", tenantID, ids),
-		userID,
-	).Delete(&types.Session{})
+	q := r.db.WithContext(ctx).Where("tenant_id = ? AND id IN ?", tenantID, ids)
+	if userID == "" {
+		q = q.Where("user_id = ?", userID)
+	} else {
+		q = applySessionUserScope(q, userID)
+	}
+	res := q.Delete(&types.Session{})
 	return res.RowsAffected, res.Error
+}
+
+// BatchDeleteExactOwners commits all authorized owner groups together.
+func (r *sessionRepository) BatchDeleteExactOwners(
+	ctx context.Context, tenantID uint64, idsByOwner map[string][]string,
+) (int64, error) {
+	var rows int64
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		for _, owner := range slices.Sorted(maps.Keys(idsByOwner)) {
+			res := tx.Where("tenant_id = ? AND user_id = ? AND id IN ?", tenantID, owner, idsByOwner[owner]).
+				Delete(&types.Session{})
+			if res.Error != nil {
+				return res.Error
+			}
+			rows += res.RowsAffected
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return rows, nil
 }
 
 // DeleteAllByTenantID deletes normal sessions for a tenant

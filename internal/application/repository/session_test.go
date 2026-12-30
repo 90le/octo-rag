@@ -130,6 +130,30 @@ func TestSessionRepositoryDeleteHonorsUserScope(t *testing.T) {
 	require.Zero(t, countActiveSessionsForTest(t, db, bobSession.ID))
 }
 
+func TestSessionDeleteRejectsStaleEmptyOwner(t *testing.T) {
+	repo, db := newSessionRepositoryForTest(t)
+	ctx := context.Background()
+	legacy := createSessionForTest(t, db, 1, "")
+	rows, err := repo.SetOwnerID(ctx, 1, legacy.ID, "claimed")
+	require.NoError(t, err)
+	require.EqualValues(t, 1, rows)
+
+	rows, err = repo.Delete(ctx, 1, "", legacy.ID)
+	require.NoError(t, err)
+	require.Zero(t, rows)
+	rows, err = repo.BatchDelete(ctx, 1, "", []string{legacy.ID})
+	require.NoError(t, err)
+	require.Zero(t, rows)
+	unclaimed := createSessionForTest(t, db, 1, "")
+	rows, err = repo.(*sessionRepository).BatchDeleteExactOwners(ctx, 1, map[string][]string{
+		"": {legacy.ID, unclaimed.ID},
+	})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, rows)
+	require.Zero(t, countActiveSessionsForTest(t, db, unclaimed.ID))
+	require.EqualValues(t, 1, countActiveSessionsForTest(t, db, legacy.ID))
+}
+
 func TestSessionRepositoryBatchDeleteHonorsUserScope(t *testing.T) {
 	repo, db := newSessionRepositoryForTest(t)
 	ctx := context.Background()

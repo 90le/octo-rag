@@ -56,6 +56,15 @@ func managedFixture(t *testing.T) (*pinFixture, *sessionService, *managedConfigR
 	return fx, s, r, req
 }
 
+func TestEquivalentManagedSandboxIgnoresRetiredAllocation(t *testing.T) {
+	_, _, repo, _ := managedFixture(t)
+	saved := *repo.rows["cfg-a"].Config
+	legacy := saved
+	days := 7
+	legacy.AllocationMode, legacy.UserSandboxEmptyRetentionDays = "session", &days
+	require.True(t, equivalentManagedSandbox(legacy, saved))
+}
+
 func TestManagedSandboxSelectionAndStickyExecution(t *testing.T) {
 	fx, s, r, req := managedFixture(t)
 	selected, err := s.managedSandboxForAgent(fx.ctx, req, 7)

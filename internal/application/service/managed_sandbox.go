@@ -71,7 +71,7 @@ func MatchManagedSandbox(ctx context.Context, tenant uint64, cfg types.CustomAge
 		}
 		row, err := get(ctx, tenant, id)
 		if err != nil || row == nil || row.ID != id || row.TenantID != tenant || row.DeletedAt.Valid ||
-			types.IsSandboxWorkspacePolicyRow(row) || row.Config == nil || row.SandboxType != row.Config.SandboxType ||
+			types.IsSandboxWorkspacePolicyRow(row) || !safeManagedConfig(row.Config) || row.SandboxType != row.Config.SandboxType ||
 			!sandbox.IsNamedSandboxBackendType(row.SandboxType) || !types.ValidManagedSandboxProfile(row.Config.ManagedProfile) ||
 			sandbox.EnsureDockerBackendAllowed(sandbox.SandboxType(row.SandboxType)) != nil {
 			return nil
@@ -79,7 +79,7 @@ func MatchManagedSandbox(ctx context.Context, tenant uint64, cfg types.CustomAge
 		return row
 	}
 	base := load(cfg.SandboxConfigID)
-	if base == nil || !safeManagedBase(base.Config) || base.IsCordoned(now, types.SandboxCordonLease) {
+	if base == nil || base.IsCordoned(now, types.SandboxCordonLease) {
 		return "", errManagedSandboxUnavailable
 	}
 	var selected string
@@ -102,7 +102,7 @@ func MatchManagedSandbox(ctx context.Context, tenant uint64, cfg types.CustomAge
 	return selected, nil
 }
 
-func safeManagedBase(cfg *types.TenantSandboxConfig) bool {
+func safeManagedConfig(cfg *types.TenantSandboxConfig) bool {
 	return cfg != nil && cfg.SkillImage == nil && cfg.VolumeMount == nil && len(cfg.EnvVars) == 0 &&
 		(cfg.AllocationMode == "" || cfg.AllocationMode == "session")
 }
@@ -112,6 +112,8 @@ func safeManagedBase(cfg *types.TenantSandboxConfig) bool {
 // Only immutable Docker image variants can differ between profiles.
 func equivalentManagedSandbox(base, candidate types.TenantSandboxConfig) bool {
 	base.ManagedProfile = candidate.ManagedProfile
+	base.AllocationMode, candidate.AllocationMode = "", ""
+	base.UserSandboxEmptyRetentionDays, candidate.UserSandboxEmptyRetentionDays = nil, nil
 	if base.SandboxType == string(sandbox.SandboxTypeDocker) {
 		if base.Docker == nil || candidate.Docker == nil || !managedImageDigest.MatchString(base.Docker.Image) ||
 			!managedImageDigest.MatchString(candidate.Docker.Image) {

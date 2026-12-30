@@ -30,12 +30,23 @@ import (
 
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
-	"github.com/redis/go-redis/v9"
 
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
 const dockerIntegrationTenantID = 1
+
+func integrationEnv(t *testing.T, name string) string {
+	t.Helper()
+	if v := strings.TrimSpace(os.Getenv(name)); v != "" {
+		return v
+	}
+	if os.Getenv("WEKNORA_REQUIRE_INTEGRATION") == "1" {
+		t.Fatalf("%s is required when WEKNORA_REQUIRE_INTEGRATION=1", name)
+	}
+	t.Skipf("set %s to run against a real dependency", name)
+	return ""
+}
 
 func dockerIntegrationConfig(t *testing.T) *Config {
 	t.Helper()

@@ -96,6 +96,7 @@ SQL 图谱在同一知识库内按去除首尾空白、转小写后的名称合�
 ## 沙箱、托管环境与技能管理
 
 - **会话工作区**：Web/API 按会话绑定沙箱，执行命令或主动打开终端时才按需启动。旧配置中的用户分配模式和空置保留天数不再生效，保存时清除。升级不搬迁旧共享容器内的文件，仍需使用的文件请在升级前导出。
+  - 曾启用 `WEKNORA_SANDBOX_USER_ALLOCATION=enabled` 的部署，请在编辑或删除旧配置前从旧版管理页释放共享 Docker 容器，或核对归属后手动移除（原版标签 `weknora_allocation=user`，也请核查 `weknora.allocation=user`）。
 - **按智能体托管环境**：仅限创建者普通 Web 会话；在环境设 `managed_profile`（`office`/`data`/`browser`/`custom`）并在智能体设 `managed_sandbox`（最多 8 个候选 ID），要求会话独占且无额外挂载。
 
 ### 工作区持久化策略预设

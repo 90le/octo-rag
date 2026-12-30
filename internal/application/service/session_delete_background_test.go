@@ -69,6 +69,25 @@ func TestBatchDeleteSessionsNotifiesBackgroundListeners(t *testing.T) {
 	requireNoBackgroundLeft(t, svc, "s2")
 }
 
+func TestBatchDeleteSessionsRollsBackAllOwnersOnSecondFailure(t *testing.T) {
+	svc, db, _ := newSessionServiceForForkDeleteTest(t)
+	rows := []types.Session{{TenantID: 1, UserID: "a"}, {TenantID: 1, UserID: "b"}}
+	require.NoError(t, db.Create(&rows).Error)
+	// Fail the second write regardless of owner iteration order.
+	require.NoError(t, db.Exec(`CREATE TRIGGER fail_second BEFORE UPDATE OF deleted_at ON sessions
+		WHEN EXISTS (SELECT 1 FROM sessions WHERE deleted_at IS NOT NULL)
+		BEGIN SELECT RAISE(ABORT, 'second delete failed'); END`).Error)
+
+	owners := map[string][]string{"a": {rows[0].ID}, "b": {rows[1].ID}}
+	committed := false
+	err := svc.deleteSessionBatch(t.Context(), 1, owners, func([]string, int64) { committed = true })
+	require.ErrorContains(t, err, "second delete failed")
+	var live int64
+	require.NoError(t, db.Model(&types.Session{}).Count(&live).Error)
+	require.EqualValues(t, 2, live)
+	require.False(t, committed)
+}
+
 func TestDeleteAllSessionsNotifiesBackgroundListeners(t *testing.T) {
 	svc, listener := newDeleteBackgroundFixture(t, "s1", "s2")
 

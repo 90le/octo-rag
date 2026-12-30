@@ -12,6 +12,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestEquivalentIMOfficeIgnoresRetiredAllocation(t *testing.T) {
+	days := 7
+	saved := types.TenantSandboxConfig{SandboxType: "docker", ManagedProfile: "office"}
+	legacy := saved
+	legacy.AllocationMode, legacy.UserSandboxEmptyRetentionDays = "session", &days
+	require.True(t, equivalentIMOffice(&saved, &legacy))
+	require.Equal(t, "session", legacy.AllocationMode)
+	require.Same(t, &days, legacy.UserSandboxEmptyRetentionDays)
+}
+
 func TestIMManagedSelectionAndPinRace(t *testing.T) {
 	fx, db, ctx := skillCenterFixture(t)
 	s := fx.svc

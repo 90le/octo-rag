@@ -791,7 +791,6 @@ func (s *sessionService) DeleteAllSessions(ctx context.Context) error {
 	for ownerID, ownerIDs := range idsByOwner {
 		s.notifyDeletedSessions(ctx, tenantID, ownerID, ownerIDs)
 	}
-	// One detached goroutine: reclaim empty machines before directory cleanup.
 	logger.Infof(ctx, "All sessions deleted for tenant %d", tenantID)
 	return nil
 }
@@ -799,6 +798,21 @@ func (s *sessionService) DeleteAllSessions(ctx context.Context) error {
 func (s *sessionService) deleteSessionBatch(
 	ctx context.Context, tenantID uint64, idsByOwner map[string][]string, commitWork func([]string, int64),
 ) error {
+	if repo, ok := s.sessionRepo.(interface {
+		BatchDeleteExactOwners(context.Context, uint64, map[string][]string) (int64, error)
+	}); ok {
+		rows, err := repo.BatchDeleteExactOwners(ctx, tenantID, idsByOwner)
+		if err != nil {
+			return err
+		}
+		var ids []string
+		for _, group := range idsByOwner {
+			ids = append(ids, group...)
+		}
+		commitWork(ids, rows)
+		return nil
+	}
+	// Compatibility for repositories implementing only the single-owner API.
 	for ownerID, ids := range idsByOwner {
 		rows, err := s.sessionRepo.BatchDelete(ctx, tenantID, ownerID, ids)
 		if err != nil {
