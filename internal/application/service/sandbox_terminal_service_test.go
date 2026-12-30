@@ -2,8 +2,10 @@ package service
 
 import (
 	"context"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -1699,6 +1701,133 @@ func TestSandboxTerminalExpiredRecovery(t *testing.T) {
 			require.Len(t, live, 1)
 			require.Equal(t, id, live[0].ID)
 			require.Equal(t, interfaces.ActivityKindSandboxTerminalRecovery, live[0].Kind)
+		})
+	}
+}
+
+func TestSandboxTerminalOversizeRecovery(t *testing.T) {
+	const file = "/workspace/tracked.md"
+	oversized := strings.Repeat("x", sandbox.IMMaxProjectFileBytes+1)
+	for _, mode := range []string{"same", "remote"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, s, m, w := webToolsFixture(t)
+			registry := background.NewMemoryActivityRegistry(nil)
+			w.activity = registry
+			svc := NewSandboxTerminalService(s.sandboxPinner, m, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil, registry)
+			require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("base")))
+			if mode == "same" {
+				term, err := svc.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{})
+				require.NoError(t, err)
+				m.files[file] = oversized
+				require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("web")))
+				require.ErrorIs(t, term.OnClose(ctx), sandbox.ErrIMProjectCapacity)
+			} else {
+				remote := &webLiveSession{}
+				require.NoError(t, w.beginLocked(ctx, remote))
+				m.files[file] = oversized
+				require.ErrorIs(t, w.finishSyncLocked(ctx, remote, nil), sandbox.ErrIMProjectCapacity)
+				defer func() { require.NoError(t, w.clearRecovery(ctx, remote)) }()
+			}
+			open := func() *SessionTerminal {
+				term, err := svc.OpenSessionTerminal(ctx, webSID, sandbox.RemoteTerminalOptions{})
+				require.NoError(t, err)
+				return term
+			}
+			term := open()
+			require.Equal(t, len(oversized), len(m.files[file]))
+			require.NoError(t, term.Session.Close())
+			require.ErrorIs(t, term.OnClose(ctx), sandbox.ErrIMProjectCapacity)
+			l := lockWebSession(webSID)
+			retained := l.unsaved && l.recoveryLease != nil
+			l.release(webSID)
+			require.True(t, retained)
+			items, err := registry.List(ctx, w.sessionRef())
+			require.NoError(t, err)
+			require.Len(t, items, 1)
+			require.Equal(t, interfaces.ActivityKindSandboxTerminalRecovery, items[0].Kind)
+			require.Zero(t, m.stops)
+			term = open()
+			m.files[file] = "repaired"
+			require.NoError(t, term.Session.Close())
+			require.NoError(t, term.OnClose(ctx))
+			got, err := w.ReadSessionFile(ctx, webSID, file)
+			require.NoError(t, err)
+			require.Equal(t, "repaired", string(got))
+			items, err = registry.List(ctx, w.sessionRef())
+			require.NoError(t, err)
+			require.Empty(t, items)
+		})
+	}
+}
+
+func TestSandboxTerminalReclaimTransientFailure(t *testing.T) {
+	ctx, s, m, _ := webToolsFixture(t)
+	manager := &resumedTerminalManager{m, "", "owned"}
+	svc := NewSandboxTerminalService(s.sandboxPinner, terminalPrepResolver{manager}, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil)
+	term, err := svc.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{})
+	require.NoError(t, err)
+	m.destroyErr = context.DeadlineExceeded
+	require.NoError(t, term.Session.Close())
+	require.ErrorIs(t, term.OnClose(ctx), context.DeadlineExceeded)
+	l := lockWebSession(webSID)
+	owned, binding, retry := l.owned, l.binding, l.retry
+	m.destroyErr = nil
+	l.release(webSID)
+	require.True(t, owned)
+	require.Equal(t, "owned", binding)
+	require.True(t, retry)
+	require.Eventually(t, func() bool {
+		webSessions.Lock()
+		defer webSessions.Unlock()
+		return webSessions.byID[webSID] == nil
+	}, 5*time.Second, 25*time.Millisecond)
+	require.Equal(t, 1, m.stops)
+	require.False(t, m.running)
+}
+
+type retryBindingManager struct {
+	*webTestManager
+	attempts    int
+	replacement bool
+}
+
+func (m *retryBindingManager) BoundSandboxIDChecked(context.Context, string) (string, bool, error) {
+	m.attempts++
+	if m.attempts <= 6 {
+		return "", false, context.DeadlineExceeded
+	}
+	if m.replacement {
+		return "new", true, nil
+	}
+	return "original", true, nil
+}
+
+func TestSandboxTerminalReclaimBackoff(t *testing.T) {
+	for _, replacement := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx := t.Context()
+			m := &retryBindingManager{webTestManager: &webTestManager{running: true}, replacement: replacement}
+			w := &webWorkspaceTools{mgr: m, sid: t.Name()}
+			live := lockWebSession(w.sid)
+			live.owned, live.binding = true, "original"
+			err := w.reclaim(ctx, live)
+			live.release(w.sid)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			for i, seconds := range []int{2, 4, 8, 16, 30, 30} {
+				time.Sleep(time.Duration(seconds)*time.Second - time.Millisecond)
+				synctest.Wait()
+				require.Equal(t, i+1, m.attempts)
+				time.Sleep(time.Millisecond)
+				synctest.Wait()
+				require.Equal(t, i+2, m.attempts)
+			}
+			require.Equal(t, replacement, m.running)
+			require.False(t, live.owned)
+			require.Zero(t, live.reclaimDelay)
+			webSessions.Lock()
+			_, retained := webSessions.byID[w.sid]
+			webSessions.Unlock()
+			require.False(t, retained)
 		})
 	}
 }

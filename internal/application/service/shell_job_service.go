@@ -1375,6 +1375,16 @@ func (s *ShellJobService) publishLost(ctx context.Context, ref interfaces.Sessio
 func (s *ShellJobService) renewRunning(ctx context.Context, ref interfaces.SessionRef,
 	id string, snap sandbox.ShellJobSnapshot,
 ) {
+	// The session lock serializes this refresh with terminal publication.
+	// A long-running job must retain its handoff marker for the next sweeper.
+	if s.index != nil {
+		key := "workspace:" + id
+		if state, ok, err := s.index.Outcome(ctx, ref, key); err != nil {
+			logger.Warnf(ctx, "[ShellJob] check workspace handoff id=%s: %v", id, err)
+		} else if ok && state == "pending" {
+			s.recordShellJobOutcome(ctx, ref, key, state)
+		}
+	}
 	found, err := s.lifecycle.Alive(ctx, ref, id, shellJobRenewLease)
 	if err != nil {
 		logger.Warnf(ctx, "[ShellJob] renew id=%s: %v", id, err)

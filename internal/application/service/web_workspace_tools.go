@@ -465,6 +465,7 @@ type webLiveSession struct {
 	recoveryTools *webWorkspaceTools
 	unsaved       bool
 	retry         bool
+	reclaimDelay  time.Duration
 	owned         bool
 	binding       string
 }
@@ -498,12 +499,7 @@ func (l *webLiveSession) release(sid string) {
 // Caller holds both the live session and webSessions locks.
 func (l *webLiveSession) pruneLocked(sid string) {
 	if webSessions.byID[sid] == l && l.users == 0 && l.active == 0 && !l.retry && !l.unsaved {
-		if !l.owned && l.tainted {
-			// Deferred reclamation finished while holding this session lock.
-			l.tainted = false
-			l.staleAliases = nil
-		}
-		if !l.tainted && len(l.staleAliases) == 0 {
+		if !l.owned && !l.tainted && len(l.staleAliases) == 0 {
 			delete(webSessions.byID, sid)
 		} else {
 			l.base, l.lookup, l.unresolved = nil, nil, nil
@@ -639,7 +635,11 @@ func (w *webWorkspaceTools) reconcileRecovery(ctx context.Context, l *webLiveSes
 			continue
 		}
 		current, _, err := w.liveDigest(ctx, w.layout.Root+"/"+f.Path)
-		if err != nil {
+		if errors.Is(err, sandbox.ErrIMProjectCapacity) {
+			// Let the user repair this file through the PTY. This sentinel
+			// cannot match a SHA-256. The close scan still enforces the cap.
+			current = "oversize"
+		} else if err != nil {
 			return err
 		}
 		switch {
@@ -798,8 +798,11 @@ func (w *webWorkspaceTools) liveDigest(ctx context.Context, file string) (string
 	if err != nil {
 		return "", 0, err
 	}
-	if stat.Type != sandbox.RemoteEntryFile || stat.Size < 0 || stat.Size > sandbox.IMMaxProjectFileBytes {
+	if stat.Type != sandbox.RemoteEntryFile || stat.Size < 0 {
 		return "", 0, sandbox.ErrSandboxFileConflict
+	}
+	if stat.Size > sandbox.IMMaxProjectFileBytes {
+		return "", stat.Size, sandbox.ErrIMProjectCapacity
 	}
 	reader, ok := w.SessionFileStore.(boundedWebReader)
 	if !ok {
@@ -1506,6 +1509,7 @@ func (w *webWorkspaceTools) clearLostUnsaved(ctx context.Context, l *webLiveSess
 		logger.Warnf(ctx, "[workspace] provider reclaimed retained sandbox; unsaved changes cannot be recovered")
 	}
 	l.unsaved, l.owned, l.binding = false, false, ""
+	l.reclaimDelay = 0
 	l.tainted, l.staleAliases = false, nil
 	l.base, l.lookup, l.unresolved = nil, nil, nil
 	return true
@@ -1870,15 +1874,6 @@ func (w *webWorkspaceTools) finishHolderLocked(ctx context.Context, l *webLiveSe
 	err := errors.Join(reported, syncErr, recoveryErr, l.releaseTerminalSync(cleanup), lease.release(cleanup))
 	if l.active == 0 && l.owned && !l.unsaved {
 		reclaimErr := w.reclaim(cleanup, l)
-		if !l.owned {
-			l.staleAliases = nil
-			// A binding lookup may return !found on a transient error.
-			// Do not release quarantine while the same tree is still live.
-			if _, bound := w.mgr.(webBinding); bound && l.tainted && !w.clearLostUnsaved(cleanup, l) {
-				l.owned = true
-				reclaimErr = ErrWorkspaceConflict
-			}
-		}
 		return errors.Join(err, reclaimErr)
 	}
 	return err

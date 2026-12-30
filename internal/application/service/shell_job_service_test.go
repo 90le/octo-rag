@@ -1353,3 +1353,36 @@ func TestShellJobWorkspaceExpectedBinding(t *testing.T) {
 		})
 	}
 }
+
+func TestShellJobRenewRunningWorkspaceMarker(t *testing.T) {
+	ctx := t.Context()
+	mr := miniredisRunT(t)
+	client := redisNewClient(mr)
+	t.Cleanup(func() { _ = client.Close() })
+	index := NewShellJobIndex(client, "weknora")
+	bg := NewBackgroundWork(background.NewMemoryActivityRegistry(nil), background.NewMemoryNoticeInbox(nil))
+	svc := newRemoteServiceFixtureWithKeeper(t, bg, index, nil)
+	ref := interfaces.SessionRef{TenantID: 7, SessionID: "session"}
+	const id = "sj_0123"
+	const key = "workspace:" + id
+	require.NoError(t, index.RecordOutcome(ctx, ref, key, "pending"))
+	require.NoError(t, bg.Registry.Add(ctx, ref, interfaces.BackgroundActivity{ID: id, Kind: "shell"}, time.Minute, 0))
+	snap := ownedRunningShellSnapshot(id, ref.SessionID, "sbx1")
+	for range 3 {
+		mr.FastForward(interfaces.NoticeRetention - 3*time.Minute)
+		svc.renewRunning(ctx, ref, id, snap)
+		mr.FastForward(4 * time.Minute)
+		outcome, found, err := index.Outcome(ctx, ref, key)
+		require.NoError(t, err)
+		require.True(t, found)
+		require.Equal(t, "pending", outcome)
+		svc.renewRunning(ctx, ref, id, snap)
+	}
+	for _, state := range []string{"saved", "failed"} {
+		require.NoError(t, index.RecordOutcome(ctx, ref, key, state))
+		svc.renewRunning(ctx, ref, id, snap)
+		got, _, err := index.Outcome(ctx, ref, key)
+		require.NoError(t, err)
+		require.Equal(t, state, got)
+	}
+}

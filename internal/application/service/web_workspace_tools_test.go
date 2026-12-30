@@ -154,7 +154,7 @@ func webToolsFixture(t *testing.T) (context.Context, *agentService, *webTestMana
 		defer l.release(webSID)
 		require.NoError(t, w.clearRecovery(context.WithoutCancel(ctx), l))
 		require.Zero(t, l.active)
-		l.unsaved = false
+		l.unsaved, l.owned, l.retry = false, false, false
 		l.staleAliases = nil
 		l.tainted = false
 	})
@@ -1488,7 +1488,7 @@ func (m *stoppedAgentManager) ExecShellCommand(ctx context.Context, sid, cmd, di
 }
 
 func TestWebWorkspaceStoppedAgentSwitch(t *testing.T) {
-	for _, mode := range []string{"previous", "updated", "unknown", "peer"} {
+	for _, mode := range []string{"previous", "updated", "unknown", "peer", "legacy-stopped", "legacy-paused"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, agents, m, first := webToolsFixture(t)
 			manager := &stoppedAgentManager{webTestManager: m}
@@ -1501,26 +1501,26 @@ func TestWebWorkspaceStoppedAgentSwitch(t *testing.T) {
 			if mode != "unknown" {
 				session.LastRequestState = &types.SessionLastRequestState{AgentID: next.ID, AgentEnabled: true}
 			}
-			if mode == "previous" {
+			legacy := strings.HasPrefix(mode, "legacy-")
+			if mode == "previous" || legacy {
 				session.LastRequestState.AgentID = first.ws.scope.AgentID
 			}
 			m.probeErr = sandbox.ErrSandboxStopped
-			if mode == "unknown" {
+			if mode == "unknown" || mode == "legacy-paused" {
 				m.probeErr = sandbox.ErrSandboxPaused
 			}
 			const secret = "/workspace/first-only"
-			m.files["/workspace/"+webScopeFile] = workspaceScopeDigest(first.ws.scope)
+			if !legacy {
+				m.files["/workspace/"+webScopeFile] = workspaceScopeDigest(first.ws.scope)
+			}
 			m.files[secret] = "private"
 			turn, end, err := svc.HoldWebAgentTurn(ctx, &types.QARequest{Session: session, CustomAgent: next})
 			require.NoError(t, err)
 			defer end()
 			require.Equal(t, 1, manager.holds)
 			require.Zero(t, manager.wakes+m.starts)
-			if mode == "previous" {
-				require.Equal(t, 1, m.stops)
-			} else {
-				require.Zero(t, m.stops)
-			}
+			require.Zero(t, m.stops)
+			require.Equal(t, "private", m.files[secret])
 			if mode == "peer" {
 				manager.others = 1
 			}
@@ -1530,7 +1530,12 @@ func TestWebWorkspaceStoppedAgentSwitch(t *testing.T) {
 			require.NoError(t, tools.WriteSessionWorkspaceFile(call, webSID, "/workspace/notes.md", []byte("second")))
 			_, err = tools.ExecShellCommand(call, webSID, "inspect", "", time.Minute, nil)
 			require.Equal(t, 1, manager.holds)
-			if mode == "peer" {
+			require.Equal(t, 1, manager.wakes)
+			if legacy {
+				require.ErrorIs(t, err, ErrWorkspaceConflict)
+				require.Zero(t, m.stops+m.markers+m.writes)
+				require.Equal(t, map[string]string{secret: "private"}, m.files)
+			} else if mode == "peer" {
 				require.ErrorIs(t, err, sandbox.ErrSessionTurnActive)
 				require.Zero(t, m.stops)
 				require.Equal(t, "private", m.files[secret])
@@ -1544,5 +1549,24 @@ func TestWebWorkspaceStoppedAgentSwitch(t *testing.T) {
 			require.Nil(t, ownWebTurn(call, webSID))
 			require.Zero(t, manager.holds)
 		})
+	}
+}
+
+type failedRecoveryStat struct {
+	*webTestManager
+	err error
+}
+
+func (s failedRecoveryStat) StatSessionFile(context.Context, string, string) (*sandbox.RemoteStatEntry, error) {
+	return nil, s.err
+}
+
+func TestWebWorkspaceRecoveryProbeFailure(t *testing.T) {
+	ctx, _, m, w := webToolsFixture(t)
+	head := &WorkspaceManifest{}
+	head.Files = []WorkspaceFile{{Path: "a", SHA256: digestOf("saved")}}
+	for _, err := range []error{context.DeadlineExceeded, ErrWorkspaceUnavailable, sandbox.ErrSandboxFileConflict} {
+		w.SessionFileStore = failedRecoveryStat{m, err}
+		require.ErrorIs(t, w.reconcileRecovery(ctx, &webLiveSession{}, head), err)
 	}
 }

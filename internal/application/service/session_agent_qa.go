@@ -215,8 +215,12 @@ func (s *sessionService) recycleForeignWebScope(ctx context.Context, req *types.
 	if errors.Is(runningErr, sandbox.ErrNoLiveSessionSandbox) {
 		return false, nil
 	}
-	stopped := errors.Is(runningErr, sandbox.ErrSandboxPaused)
-	if runningErr != nil && !stopped {
+	// Stopped wraps paused. A prior agent selection is not proof of who
+	// owns the disk. Verify the marker on first execution, after wake-up.
+	if errors.Is(runningErr, sandbox.ErrSandboxPaused) {
+		return true, nil
+	}
+	if runningErr != nil {
 		return false, runningErr
 	}
 	l := lockWebSession(sid)
@@ -224,27 +228,19 @@ func (s *sessionService) recycleForeignWebScope(ctx context.Context, req *types.
 	if err := l.reconcileRemoteRecovery(ctx, w.activity, w.sessionRef()); err != nil {
 		return false, err
 	}
-	var marker string
-	if stopped {
-		last := req.Session.LastRequestState
-		if last == nil || last.AgentID == "" || last.AgentID == req.CustomAgent.ID {
-			return true, nil
-		}
-	} else {
-		stat, err := w.SessionFileStore.StatSessionFile(ctx, sid, w.layout.Root+"/"+webScopeFile)
-		if sandbox.IsRemoteNotFound(err) || errors.Is(err, os.ErrNotExist) {
-			return false, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		if stat == nil || stat.Type != sandbox.RemoteEntryFile {
-			return false, nil
-		}
-		marker, err = w.readScope(ctx)
-		if err != nil || marker == workspaceScopeDigest(w.ws.scope) {
-			return false, err
-		}
+	stat, err := w.SessionFileStore.StatSessionFile(ctx, sid, w.layout.Root+"/"+webScopeFile)
+	if sandbox.IsRemoteNotFound(err) || errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if stat == nil || stat.Type != sandbox.RemoteEntryFile {
+		return false, nil
+	}
+	marker, err := w.readScope(ctx)
+	if err != nil || marker == workspaceScopeDigest(w.ws.scope) {
+		return false, err
 	}
 	if l.active != 0 || l.unsaved || l.tainted {
 		return false, ErrWorkspaceConflict

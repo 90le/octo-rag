@@ -863,16 +863,35 @@ func (p *terminalPresence) release(ctx context.Context) error {
 
 func (p *terminalPresence) stopRenewal() { p.stopOnce.Do(func() { close(p.stop) }) }
 
+const (
+	reclaimInterval = 2 * time.Second
+	maxReclaimDelay = 30 * time.Second
+)
+
 func (w *webWorkspaceTools) reclaim(ctx context.Context, l *webLiveSession) error {
 	err := w.destroyIdle(ctx, l.binding, "")
-	if errors.Is(err, sandbox.ErrSessionTurnActive) || errors.Is(err, sandbox.ErrSessionWorkActive) || errors.Is(err, sandbox.ErrSessionRewindLocked) {
+	// Legacy binding readers can report absence on a lookup error. Keep
+	// quarantine until the original tree is confirmed gone, even on retries.
+	if _, bound := w.mgr.(webBinding); bound && err == nil && l.tainted && !w.clearLostUnsaved(ctx, l) {
+		err = ErrWorkspaceConflict
+	}
+	switch {
+	case err == nil:
+		l.owned, l.tainted, l.staleAliases, l.reclaimDelay = false, false, nil, 0
+		return nil
+	case errors.Is(err, ErrTerminalUnsupported):
+		l.owned, l.reclaimDelay = false, 0
+		return err
+	case errors.Is(err, sandbox.ErrSessionTurnActive), errors.Is(err, sandbox.ErrSessionWorkActive), errors.Is(err, sandbox.ErrSessionRewindLocked):
 		w.retryReclaim(ctx, l)
 		return nil
+	default:
+		if !l.retry {
+			l.reclaimDelay = min(maxReclaimDelay, max(reclaimInterval, 2*l.reclaimDelay))
+		}
+		w.retryReclaim(ctx, l)
+		return err
 	}
-	if err == nil {
-		l.owned = false
-	}
-	return err
 }
 
 // The binding store checks the lease set atomically with the rewind lock.
@@ -881,8 +900,7 @@ func (w *webWorkspaceTools) destroyIdle(ctx context.Context, binding, foreignMar
 	if w.activity != nil {
 		items, err := w.activity.List(ctx, w.sessionRef())
 		if err != nil {
-			logger.Warnf(ctx, "[sandbox-terminal] activity lookup failed: %v", err)
-			return sandbox.ErrSessionWorkActive
+			return err
 		}
 		if len(items) > 0 {
 			return sandbox.ErrSessionWorkActive
@@ -908,7 +926,8 @@ func (w *webWorkspaceTools) destroyIdle(ctx context.Context, binding, foreignMar
 	if active {
 		return sandbox.ErrSessionTurnActive
 	}
-	if _, ok := w.mgr.(webBinding); ok {
+	_, checked := w.mgr.(checkedBoundSandbox)
+	if _, legacy := w.mgr.(webBinding); checked || legacy {
 		id, found, err := boundSandboxIDChecked(ctx, w.mgr, w.sid)
 		if err != nil {
 			return err
@@ -935,11 +954,14 @@ func (w *webWorkspaceTools) retryReclaim(ctx context.Context, l *webLiveSession)
 		return
 	}
 	l.retry = true
-	time.AfterFunc(2*time.Second, func() {
+	time.AfterFunc(max(reclaimInterval, l.reclaimDelay), func() {
 		live := lockWebSession(w.sid)
-		defer live.release(w.sid)
+		defer live.release(w.sid) // prunes the entry once reclamation succeeds
+		if live != l {
+			return
+		}
 		live.retry = false
-		if live != l || live.active != 0 || !live.owned || live.unsaved {
+		if live.active != 0 || !live.owned || live.unsaved {
 			return
 		}
 		call, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
