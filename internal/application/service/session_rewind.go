@@ -449,6 +449,7 @@ type rewindTarget struct {
 	kept             *types.SandboxCheckpoint
 	keptIndex        int
 	keptInvalid      bool
+	seenInKept       bool
 	touchedInDeleted bool
 }
 
@@ -523,6 +524,7 @@ func (s *SessionRewindService) rewindTargets(ctx context.Context, source *types.
 		if err != nil {
 			return nil, err
 		}
+		target.seenInKept = true
 		// A later complete snapshot supersedes a failure only for its own scope.
 		if invalidWorkspaceCheckpoint(cp) {
 			target.kept, target.keptIndex, target.keptInvalid = nil, i, true
@@ -582,12 +584,12 @@ func (s *SessionRewindService) rewindTargets(ctx context.Context, source *types.
 		if target.keptInvalid {
 			return nil, ErrRewindNoCheckpoint
 		}
-		if lastUnknown >= 0 && target.keptIndex < lastUnknown {
+		// A background-only retained history is not evidence of an empty
+		// workspace. Leave it alone unless a deleted turn requires a restore.
+		if (target.seenInKept && target.kept == nil) || (lastUnknown >= 0 && target.keptIndex < lastUnknown) {
 			if target.touchedInDeleted {
 				return nil, ErrRewindNoCheckpoint
 			}
-			// No deleted turn touched this scope. Do not roll it back
-			// across an unattributed change in the retained prefix.
 			continue
 		}
 		restore = append(restore, target)
@@ -678,6 +680,9 @@ func (s *SessionRewindService) restorePersistent(ctx context.Context, source *ty
 	var gitScope string
 	plans := make([]appliedRewind, 0, len(targets))
 	for _, target := range targets {
+		if target.seenInKept && target.kept == nil {
+			return false, "", ErrRewindNoCheckpoint
+		}
 		call := withWebWorkspaceTurn(work, target.turn)
 		ws := target.ws
 		// The same preflight as VerifyRestore also gives us the exact head

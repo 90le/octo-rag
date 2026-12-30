@@ -25,6 +25,7 @@ export type SandboxTerminalControlFrame = {
   pty_id?: number
   backend?: string
   reattachable?: boolean
+  pending_recovery?: boolean
   exit_code?: number | null
   cols?: number
   rows?: number
@@ -79,6 +80,8 @@ function statusFromErrorCode(
 
 export type SandboxTerminalSession = {
   status: Ref<SandboxTerminalStatus>
+  pendingRecovery: Ref<boolean>
+  workspaceSaveError: Ref<string>
   /**
    * status 为 paused 时，沙箱是否可能已被回收（后端回的是 SANDBOX_STOPPED）。
    * Docker 没有暂停：没在运行的容器要么是停止了，要么已被空闲回收删掉，
@@ -125,6 +128,9 @@ export function useSandboxTerminal(
   canUseRuntime: (sessionId: string) => boolean,
 ): SandboxTerminalSession {
   const status = ref<SandboxTerminalStatus>('connecting')
+  // 保存结果独立于连接状态，断开和重连期间保留恢复提示。
+  const pendingRecovery = ref(false)
+  const workspaceSaveError = ref('')
   const sandboxMayBeReclaimed = ref(false)
   const reattachable = ref(true)
 
@@ -316,6 +322,8 @@ export function useSandboxTerminal(
     }
     switch (frame.type) {
       case 'ready':
+        pendingRecovery.value = frame.pending_recovery === true
+        if (!pendingRecovery.value) workspaceSaveError.value = ''
         status.value = 'ready'
         readyReceived = true
         reattachable.value = frame.reattachable !== false
@@ -336,6 +344,11 @@ export function useSandboxTerminal(
         break
       }
       case 'error': {
+        if (frame.code === 'workspace_save_failed') {
+          pendingRecovery.value = true
+          workspaceSaveError.value = frame.message || ''
+          break
+        }
         sandboxMayBeReclaimed.value = frame.code === 'SANDBOX_STOPPED'
         status.value = statusFromErrorCode(frame.code, allowProvision)
         if (status.value !== 'idle' && status.value !== 'unauthorized' && status.value !== 'paused') {
@@ -376,6 +389,8 @@ export function useSandboxTerminal(
 
   const session: SandboxTerminalSession = {
     status,
+    pendingRecovery,
+    workspaceSaveError,
     sandboxMayBeReclaimed,
     reattachable,
     onOutput(handler) {
@@ -411,6 +426,8 @@ export function useSandboxTerminal(
     resize: sendResize,
     dispose() {
       connection.cancel()
+      pendingRecovery.value = false
+      workspaceSaveError.value = ''
       clearReconnectTimer()
       clearPingTimer()
       if (ws) {

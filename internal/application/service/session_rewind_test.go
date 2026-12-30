@@ -1370,7 +1370,7 @@ func TestSessionRewindBindingFailure(t *testing.T) {
 }
 
 func TestSessionRewindAllAgentWorkspaces(t *testing.T) {
-	for _, mode := range []string{"keep-first", "keep-second", "revoked", "retired", "commit-failure", "reset-failure"} {
+	for _, mode := range []string{"keep-first", "keep-second", "background-only", "background-deleted", "revoked", "retired", "commit-failure", "reset-failure"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, s, _, _ := webToolsFixture(t)
 			other := &types.CustomAgent{ID: "agent-b", TenantID: 7, Name: "second", Config: types.CustomAgentConfig{AgentMode: "smart-reasoning", SandboxConfigID: "cfg"}}
@@ -1398,7 +1398,14 @@ func TestSessionRewindAllAgentWorkspaces(t *testing.T) {
 			}
 			a := write(first, "a.md", "v1")
 			b := write(second, "b.md", "second")
-			write(first, "a.md", "v2")
+			if mode == "background-only" || mode == "background-deleted" {
+				history[1].SandboxCheckpoint.BackgroundActive = true
+			}
+			if mode == "background-only" {
+				write(second, "b.md", "new")
+			} else {
+				write(first, "a.md", "v2")
+			}
 			target := "a2"
 			switch mode {
 			case "keep-first":
@@ -1423,6 +1430,18 @@ WHEN NEW.scope_key = '%s' BEGIN SELECT RAISE(ABORT, 'second restore rejected'); 
 			msgs := newFakeMessageStore(history)
 			svc := NewSessionRewindService(newFakeSessionStore(&source), msgs, port, nil, nil).WithWorkspace(s.db, s.fileService, nil, nil)
 			_, err := svc.Rewind(ctx, 7, "operator", webSID, target)
+			if mode == "background-deleted" {
+				require.ErrorIs(t, err, ErrRewindNoCheckpoint)
+				require.Len(t, msgs.messages, len(history))
+				require.Empty(t, port.runner.calls)
+				headA, e := a.manifest(first, a.scope, "")
+				require.NoError(t, e)
+				require.Equal(t, history[5].SandboxCheckpoint.WorkspaceRevision, headA.RevisionID)
+				headB, e := b.manifest(second, b.scope, "")
+				require.NoError(t, e)
+				require.Equal(t, history[3].SandboxCheckpoint.WorkspaceRevision, headB.RevisionID)
+				return
+			}
 			if mode == "commit-failure" || mode == "reset-failure" {
 				require.Error(t, err)
 				require.Len(t, msgs.messages, len(history))
@@ -1454,6 +1473,10 @@ WHEN NEW.scope_key = '%s' BEGIN SELECT RAISE(ABORT, 'second restore rejected'); 
 			require.Len(t, port.runner.calls, 1)
 			head, err := a.manifest(first, a.scope, "")
 			require.NoError(t, err)
+			if mode == "background-only" {
+				require.Equal(t, history[1].SandboxCheckpoint.WorkspaceRevision, head.RevisionID)
+				require.Len(t, msgs.messages, 4)
+			}
 			require.Equal(t, digestOf("v1"), head.Files[0].SHA256)
 			head, err = b.manifest(second, b.scope, "")
 			require.NoError(t, err)

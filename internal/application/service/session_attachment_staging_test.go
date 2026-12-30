@@ -9,8 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/background"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
@@ -949,4 +951,49 @@ func TestStageSessionAttachmentsStoppedAgentSwitch(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, inspected)
 	require.Equal(t, 1, m.stops)
+}
+
+func TestStageSessionAttachmentsPeerActivity(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind string
+		allow      bool
+	}{
+		{"terminal", interfaces.ActivityKindSandboxTerminal, true},
+		{"shell", "shell", true},
+		{"foreign", interfaces.ActivityKindSandboxTerminal, false},
+		{"recovery", interfaces.ActivityKindSandboxTerminalRecovery, false},
+		{"sync", interfaces.ActivityKindSandboxWorkspaceSync, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, s, m, first := webToolsFixture(t)
+			manager := &stagingWebManager{&stoppedAgentManager{webTestManager: m}}
+			s.sandboxResolver = terminalPrepResolver{manager}
+			s.workspaceActivity = background.NewMemoryActivityRegistry(nil)
+			m.running = true
+			m.files["/workspace/"+webScopeFile] = workspaceScopeDigest(first.ws.scope)
+			m.files["/workspace/a.md"] = "peer edits"
+			if tc.name == "foreign" {
+				other := &types.CustomAgent{ID: "other", TenantID: 7, Name: "other", Config: types.CustomAgentConfig{AgentMode: "smart-reasoning", SandboxConfigID: "cfg"}}
+				require.NoError(t, s.db.Create(other).Error)
+				ctx = withWebWorkspaceTurn(ctx, webTurnIdentity{SessionID: webSID, AgentID: other.ID, Pin: SandboxPin{ConfigID: "cfg", TenantID: 7}})
+			}
+			require.NoError(t, s.workspaceActivity.Add(ctx, first.sessionRef(), interfaces.BackgroundActivity{Kind: tc.kind, ID: "peer", StartedAt: time.Now()}, time.Minute, 0))
+			if tc.name == "sync" || tc.name == "recovery" {
+				require.NoError(t, s.workspaceActivity.Add(ctx, first.sessionRef(), interfaces.BackgroundActivity{Kind: interfaces.ActivityKindSandboxTerminal, ID: "other", StartedAt: time.Now()}, time.Minute, 0))
+			}
+			ref, err := s.fileService.SaveBytes(ctx, []byte("PDF"), 7, "report.pdf", true)
+			require.NoError(t, err)
+			staged, err := s.stageSessionAttachments(ctx, webSID, "cfg", 7, types.MessageAttachments{{URL: ref, FileName: "report.pdf", FileType: ".pdf", FileSize: 3}}, sandbox.RemoteWorkspaceLayout())
+			if tc.allow {
+				require.NoError(t, err)
+				require.Len(t, staged, 1)
+				require.Equal(t, "PDF", m.files[staged[0].Path])
+			} else {
+				require.ErrorIs(t, err, ErrWorkspaceConflict)
+				require.Len(t, m.files, 2)
+			}
+			require.Zero(t, m.starts+m.stops+m.markers)
+			require.Equal(t, "peer edits", m.files["/workspace/a.md"])
+		})
+	}
 }

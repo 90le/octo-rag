@@ -334,6 +334,8 @@ export default {
       disconnected: 'Connection lost',
       retry: 'Reconnect',
       sessionEnded: 'Terminal session ended',
+      workspaceSaveFailed: 'Workspace changes could not be saved. Reconnect to the terminal to check your files.',
+      pendingRecovery: 'You have unsaved workspace changes. Check your files and resolve any conflicts. Saving will be retried when you exit the terminal.',
       idleDisconnected: 'The terminal disconnected after being idle. The sandbox will pause on its own TTL. You can reconnect.',
       idleDisconnectedNewShell: 'The terminal disconnected after being idle and its shell has ended (background jobs started with nohup keep running). Reconnecting opens a new shell.',
       disconnectedNewShell: 'Connection lost and the terminal\'s shell has ended (background jobs started with nohup keep running). Reconnecting opens a new shell.',

@@ -1,6 +1,14 @@
 <template>
     <div ref="containerRef" class="sandbox-terminal" :class="{ 'is-dark': isDarkTheme }"
         @mousedown="focusTerminal">
+        <div v-if="pendingRecovery || workspaceSaveError" class="sandbox-terminal__warning"
+            role="alert" @mousedown.stop>
+            <t-icon name="error-circle" size="16px" />
+            <div>
+                {{ status === 'ready' ? t('chat.sandbox.pendingRecovery') : t('chat.sandbox.workspaceSaveFailed') }}
+                <div v-if="workspaceSaveError">{{ workspaceSaveError }}</div>
+            </div>
+        </div>
         <div v-if="status !== 'ready'" class="sandbox-terminal__overlay">
             <div class="sandbox-terminal__overlay-card">
                 <t-icon v-if="status === 'connecting'" name="loading" size="24px"
@@ -127,7 +135,7 @@ const terminal = useSandboxTerminal(
     toRef(props, 'agentSourceTenantId'),
     props.canUseRuntime,
 );
-const { status, sandboxMayBeReclaimed, reattachable } = terminal;
+const { status, pendingRecovery, workspaceSaveError, sandboxMayBeReclaimed, reattachable } = terminal;
 
 const statusText = computed(() => {
     switch (status.value as SandboxTerminalStatus) {
@@ -221,7 +229,7 @@ function mountTerminal() {
         if (resizeDebounce) clearTimeout(resizeDebounce);
         resizeDebounce = setTimeout(() => applyFit(), 100);
     });
-    resizeObserver.observe(containerRef.value || terminalHost.value);
+    resizeObserver.observe(terminalHost.value);
     // Fit BEFORE flushing buffered PTY bytes. FitAddon.fit() calls
     // _renderService.clear() when the default 80x24 becomes the panel size,
     // which would wipe a prompt painted a moment earlier and leave only the
@@ -373,16 +381,31 @@ defineExpose({
     position: relative;
     height: 100%;
     min-height: 0;
-    display: flex;
-    flex-direction: column;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
     background: var(--td-bg-color-container);
     border-radius: var(--app-radius-md);
     overflow: hidden;
     cursor: text;
 }
 
+.sandbox-terminal__warning {
+    grid-row: 1;
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    padding: 8px 12px;
+    background: var(--td-warning-color-1);
+    color: var(--td-warning-color-7);
+    font-size: var(--app-text-sm);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+    cursor: auto;
+}
+
 .sandbox-terminal__host {
-    flex: 1;
+    grid-area: 2 / 1;
     min-height: 0;
     padding: 8px;
     cursor: text;
@@ -403,8 +426,8 @@ defineExpose({
 }
 
 .sandbox-terminal__overlay {
-    position: absolute;
-    inset: 0;
+    grid-area: 2 / 1;
+    overflow: auto;
     z-index: 2;
     display: flex;
     align-items: center;

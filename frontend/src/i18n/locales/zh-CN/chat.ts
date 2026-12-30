@@ -57,6 +57,8 @@ export default {
       disconnected: '连接已断开',
       retry: '重新连接',
       sessionEnded: '终端会话已结束',
+      workspaceSaveFailed: '工作区更改未能保存。请重新连接终端检查文件。',
+      pendingRecovery: '工作区有未保存的更改。请检查文件并解决冲突，退出终端时会再次尝试保存。',
       idleDisconnected: '终端空闲已断开，沙箱将按工作区 TTL 自行暂停。可重新连接。',
       idleDisconnectedNewShell: '终端空闲已断开，其中的 shell 已结束（nohup 启动的后台任务不受影响）。重新连接会打开一个新的 shell。',
       disconnectedNewShell: '连接已断开，终端中的 shell 已结束（nohup 启动的后台任务不受影响）。重新连接会打开一个新的 shell。',

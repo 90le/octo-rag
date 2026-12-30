@@ -1599,7 +1599,18 @@ func (w *webWorkspaceTools) ensureCleanScopeBeforeStage(ctx context.Context) err
 			return err
 		}
 		if len(items) > 0 {
-			return ErrWorkspaceConflict
+			// A live peer already owns the tree. Only reuse its input
+			// directory when the container is running in this exact scope.
+			for _, item := range items {
+				switch item.Kind {
+				case interfaces.ActivityKindSandboxTerminalRecovery, interfaces.ActivityKindSandboxWorkspaceSync:
+					return ErrWorkspaceConflict
+				}
+			}
+			if err := w.requireRunning(call); err != nil {
+				return errors.Join(ErrWorkspaceConflict, err)
+			}
+			return w.verifyScope(call)
 		}
 	}
 	if err := w.resolveBeforeLease(call); err != nil {
@@ -2022,6 +2033,17 @@ func (s webJobSubmitter) SubmitShellJob(ctx context.Context, ref interfaces.Sess
 	expectedID, err := s.web.beginBound(call)
 	if err != nil {
 		return tools.ShellJobSubmission{}, err
+	}
+	// The tool's lookup-only probe cannot inspect a stopped container.
+	// Retry after resume, before the job can create any new output.
+	if !req.OutputSeen && strings.TrimSpace(req.OutputDir) != "" {
+		entries, listErr := s.web.SessionFileStore.ListSessionFiles(call, ref.SessionID, req.OutputDir)
+		switch {
+		case listErr == nil:
+			req.OutputBefore, req.OutputSeen = sandbox.StampsFromEntries(entries)
+		case sandbox.IsRemoteNotFound(listErr):
+			req.OutputBefore, req.OutputSeen = nil, true
+		}
 	}
 	holder, hooked := s.webShellJobs.(interface {
 		HoldWorkspaceSync(context.Context, interfaces.SessionRef, string, func(context.Context, string) error)

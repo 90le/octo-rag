@@ -1570,3 +1570,62 @@ func TestWebWorkspaceRecoveryProbeFailure(t *testing.T) {
 		require.ErrorIs(t, w.reconcileRecovery(ctx, &webLiveSession{}, head), err)
 	}
 }
+
+type resumedOutputJob struct {
+	webShellJobs
+	got tools.ShellJobSubmitRequest
+}
+
+func (j *resumedOutputJob) SubmitShellJob(_ context.Context, _ interfaces.SessionRef, req tools.ShellJobSubmitRequest) (tools.ShellJobSubmission, error) {
+	j.got = req
+	return tools.ShellJobSubmission{Result: interfaces.WorkResult{Terminal: true, State: interfaces.WorkStateSucceeded}}, nil
+}
+
+type resumedOutputStore struct {
+	*webTestManager
+	before []sandbox.RemoteDirEntry
+}
+
+func (s resumedOutputStore) ListSessionFiles(ctx context.Context, sid, dir string) ([]sandbox.RemoteDirEntry, error) {
+	if dir != "/workspace/output" {
+		return s.webTestManager.ListSessionFiles(ctx, sid, dir)
+	}
+	if !s.running {
+		return nil, sandbox.ErrSandboxStopped
+	}
+	if s.before == nil {
+		return nil, &sandbox.RemoteError{Kind: sandbox.RemoteErrorKindNotFound}
+	}
+	return s.before, nil
+}
+
+func TestWebWorkspaceAsyncResumedOutput(t *testing.T) {
+	for _, mode := range []string{"existing", "missing"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, _, m, w := webToolsFixture(t)
+			manager := &stoppedAgentManager{webTestManager: m}
+			m.probeErr = sandbox.ErrSandboxStopped
+			w.shell, w.mgr = manager, manager
+			dir := "/workspace/output"
+			store := resumedOutputStore{webTestManager: m}
+			if mode == "existing" {
+				store.before = []sandbox.RemoteDirEntry{{Path: dir + "/old.txt", Type: sandbox.RemoteEntryFile, Size: 4, ModTime: time.Unix(5, 0)}}
+			}
+			w.SessionFileStore = store
+			_, err := w.ListSessionFiles(ctx, webSID, dir)
+			require.ErrorIs(t, err, sandbox.ErrSandboxPaused)
+			job := &resumedOutputJob{}
+			submit := webJobSubmitter{job, w}
+			sub, err := submit.SubmitShellJob(ctx, w.sessionRef(), tools.ShellJobSubmitRequest{OutputDir: dir})
+			require.NoError(t, err)
+			require.Equal(t, 1, manager.wakes)
+			require.True(t, job.got.OutputSeen)
+			require.Len(t, job.got.OutputBefore, len(store.before))
+			svc := &ShellJobService{listFiles: func(context.Context, string, string) ([]sandbox.RemoteDirEntry, error) {
+				return append(store.before, sandbox.RemoteDirEntry{Path: dir + "/new.txt", Type: sandbox.RemoteEntryFile, Size: 3}), nil
+			}}
+			result := svc.applyOutputFiles(ctx, w.sessionRef(), sub.Result, sandbox.ShellJobMeta{OutputDir: job.got.OutputDir, OutputSeen: job.got.OutputSeen, OutputBefore: job.got.OutputBefore})
+			require.Equal(t, []string{"sandbox:new.txt"}, result.OutputFiles)
+		})
+	}
+}

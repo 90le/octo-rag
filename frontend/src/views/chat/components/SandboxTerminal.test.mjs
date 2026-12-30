@@ -3,6 +3,10 @@ import test from 'node:test'
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { runInNewContext } from 'node:vm'
+import ts from 'typescript'
+import { effectScope, ref } from 'vue'
+import * as connection from '../../../composables/useSandboxConnection.ts'
 
 const terminal = readFileSync(new URL('./SandboxTerminal.vue', import.meta.url), 'utf8')
 const promptUrl = new URL('../../../../../docker/sandbox-pty-prompt.sh', import.meta.url)
@@ -99,4 +103,75 @@ test('interactive bash defines Debian-style ls aliases', () => {
 test('interactive prompt script does not export PS1 or PROMPT_COMMAND', () => {
   assert.doesNotMatch(prompt, /export PS1/)
   assert.doesNotMatch(prompt, /export PROMPT_COMMAND/)
+})
+
+function terminalFixture(t) {
+  const source = readFileSync(new URL('../../../composables/useSandboxTerminal.ts', import.meta.url), 'utf8')
+  const compiled = ts.transpileModule(source.replaceAll('import.meta.env.BASE_URL', "'/'"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText
+  const modules = {
+    vue: { ref, onUnmounted() {} },
+    './useSandboxConnection': connection,
+    '@/utils/sandboxPtyId': { readStoredPtyId: () => null, writeStoredPtyId() {} },
+    '@/utils/request': { post: async () => ({ data: { ticket: 'test' } }) },
+  }
+  let socket
+  const exports = {}
+  runInNewContext(compiled, {
+    exports, require: name => modules[name], URLSearchParams, TextEncoder,
+    window: { location: { protocol: 'https:', host: 'test.invalid' } },
+    WebSocket: class {
+      constructor() { socket = this }
+      close() {}
+    },
+  })
+  const scope = effectScope()
+  const id = ref('session')
+  const session = scope.run(() => exports.useSandboxTerminal(id, ref('agent'), ref(null), () => true))
+  t.after(() => { session.dispose(); scope.stop() })
+  return {
+    session, id,
+    async connect(pending) {
+      session.connect()
+      await new Promise(resolve => setImmediate(resolve))
+      this.frame({ type: 'ready', pending_recovery: pending })
+    },
+    frame(frame) { socket.onmessage({ data: JSON.stringify(frame) }) },
+    idle() { socket.onclose({ code: 1008, reason: 'IDLE_DISCONNECTED' }) },
+  }
+}
+
+test('workspace save failure survives idle disconnect and clears on session switch', async t => {
+  const f = terminalFixture(t)
+  await f.connect()
+  f.frame({ type: 'error', code: 'IDLE_DISCONNECTED' })
+  f.frame({ type: 'error', code: 'workspace_save_failed', message: 'Save conflict' })
+  f.idle()
+  assert.equal(f.session.status.value, 'idle')
+  assert.equal(f.session.workspaceSaveError.value, 'Save conflict')
+  assert.equal(f.session.pendingRecovery.value, true)
+  f.id.value = 'another'
+  assert.equal(f.session.workspaceSaveError.value, '')
+  assert.equal(f.session.pendingRecovery.value, false)
+})
+
+test('recovery ready retains the warning until a clean ready', async t => {
+  const f = terminalFixture(t)
+  await f.connect(true)
+  assert.equal(f.session.pendingRecovery.value, true)
+  f.frame({ type: 'exited' })
+  f.frame({ type: 'error', code: 'workspace_save_failed', message: 'Size limit' })
+  assert.equal(f.session.status.value, 'exited')
+  f.idle()
+  await f.connect(true)
+  assert.equal(f.session.status.value, 'ready')
+  assert.equal(f.session.pendingRecovery.value, true)
+  assert.equal(f.session.workspaceSaveError.value, 'Size limit')
+  f.idle()
+  await f.connect()
+  assert.equal(f.session.pendingRecovery.value, false)
+  assert.equal(f.session.workspaceSaveError.value, '')
+  assert.match(terminal, /v-if="pendingRecovery \|\| workspaceSaveError"/)
+  assert.match(terminal, /\{\{ workspaceSaveError \}\}/)
 })
