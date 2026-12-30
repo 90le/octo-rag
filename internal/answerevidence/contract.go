@@ -74,14 +74,18 @@ type State struct {
 	sourceReadRepos        map[string]bool
 	// Full normalized identities prevent a search of one owner's same-named
 	// repository from pairing with another owner's read or release evidence.
-	sourceReadIdentities map[string]bool
-	documentEvidence     bool
-	documentAlternative  bool // implementation or version without an explicit repository proof request
-	releaseLookup        bool
-	releaseLookups       map[string]bool
-	releaseEvidence      bool
-	releaseIdentities    map[string]bool
-	requiredReleases     []string
+	sourceReadIdentities   map[string]bool
+	documentEvidence       bool
+	documentLookup         bool
+	streamingReadRepos     map[string]bool
+	sourceToolInvoked      bool
+	releaseToolInvoked     bool
+	releaseLatestAttempted bool
+	releaseLookup          bool
+	releaseLookups         map[string]bool
+	releaseEvidence        bool
+	releaseIdentities      map[string]bool
+	requiredReleases       []string
 	// Release facts and target resolutions exist only for this turn. The
 	// model-facing tool output and persisted steps are never used to rebuild
 	// them when composing a guarded partial answer.
@@ -91,6 +95,7 @@ type State struct {
 	releaseTargetConflicts map[string]bool
 	requiredRepos          []string
 	hasRepoTarget          bool
+	hasSupportQuestion     bool
 	// postPreflightSourceBrowse is deliberately separate from the normal
 	// source-evidence ledger. It is enabled only after the system has already
 	// searched and read every explicitly named channel repository. At that
@@ -103,64 +108,71 @@ type State struct {
 	nudgeCount                         int
 }
 
-type (
-	stateKey          struct{}
-	classifiedNoneKey struct{}
-	streamingReadsKey struct{}
-)
+type stateKey struct{}
 
-// Keep streaming protection separate from the evidence contract: an ordinary
-// question still has IntentNone, but a turn that actually reads two distinct
-// repositories must not stream an unchecked cross-repository answer early.
-type streamingReads struct {
-	mu           sync.RWMutex
-	repositories map[string]bool
-}
-
-// Classify uses deliberately narrow cues. A source classification has
-// precedence because a version question that explicitly asks about code still
-// needs a source read. Latest-version, release, and changelog questions are
-// distinct from repository support questions: the former need release
-// provenance, while the latter need actual documentation or source evidence.
-// Broad product words alone do not turn a request into a source-code claim.
+// Only structural targets establish obligations before the first tool call.
 func classifyNeeds(query string) evidenceNeeds {
 	return DefaultRepositoryRules().classifyNeeds(query)
 }
 
 func (rules RepositoryRules) classifyNeeds(query string) evidenceNeeds {
-	q := strings.ToLower(strings.TrimSpace(query))
-	if q == "" {
-		return 0
-	}
-	needs := rules.claimNeeds(q)
-	// Locating a mention does not assert support or release status.
-	// Keep proof obligations for a status question that also asks for a citation.
-	if needs != 0 && !needs.has(IntentSource) && rules.locatesMentionOnly(q) {
-		return 0
-	}
-	return needs
+	return rules.claimNeeds(strings.ToLower(strings.TrimSpace(query))).needs
 }
 
-func (rules RepositoryRules) claimNeeds(q string) evidenceNeeds {
-	var needs evidenceNeeds
-	if asksForSource(q) {
-		needs |= needSource
+type turnClaims struct {
+	needs              evidenceNeeds
+	channels, releases []string
+	hasRepoTarget      bool
+	pureMentionLookup  bool
+}
+
+func (rules RepositoryRules) claimNeeds(q string) turnClaims {
+	claims := rules.rawClaimNeeds(q)
+	if !claims.needs.has(IntentSource) && rules.isPureMentionLookup(q) {
+		return turnClaims{pureMentionLookup: true}
 	}
-	if rules.asksForRelease(q, needs.has(IntentSource)) {
-		needs |= needRelease
-	}
-	// A generic business capability is not a repository assertion. Only a
-	// repository identity, or a distinct feature claim tied to a requested
-	// release, warrants supplemental evidence. Never infer that obligation
-	// from an ordinary question about support or integration.
-	if needs.has(IntentRelease) {
-		if containsAny(q, "支持", "接入", "集成", "兼容", "对接", "integration", "integrate", "compatible", "support") {
-			needs |= needIntegration
+	return claims
+}
+
+func (rules RepositoryRules) rawClaimNeeds(q string) turnClaims {
+	channels := rules.namedChannelRepositories(q)
+	explicit, aliased := rules.namedReleaseTargets(q)
+	urlOrHint := explicitGitHubRepositoryURL.MatchString(q) || rules.hasRepositoryHint(q)
+	hasExplicitRepo := urlOrHint || len(channels) > 0 || len(explicit) > 0
+	claims := turnClaims{channels: channels, releases: explicit, hasRepoTarget: hasExplicitRepo}
+	// A platform name only identifies a repository in a release question.
+	if (hasExplicitRepo || len(aliased) > 0) && asksForExplicitRepoRelease(q) {
+		claims.needs |= needRelease
+		claims.hasRepoTarget = true
+		if len(aliased) > 0 {
+			claims.releases = append(explicit, aliased...)
+			sort.Strings(claims.releases)
 		}
-	} else if len(rules.namedChannelRepositories(q)) != 0 || (needs == 0 && explicitGitHubRepositoryURL.MatchString(q)) {
-		needs |= needIntegration
 	}
-	return needs
+	if claims.hasRepoTarget {
+		if asksForExplicitRepoSource(q) {
+			claims.needs |= needSource
+		}
+	} else {
+		if (!sourceToolSetting(q) && strings.Contains(q, "source_browse")) || asksForExplicitSourceFile(q) {
+			claims.needs |= needSource
+		}
+		if strings.Contains(q, "github_release_lookup") ||
+			(claims.needs.has(IntentSource) && asksForExplicitRepoRelease(q)) {
+			claims.needs |= needRelease
+		}
+		if claims.needs.has(IntentRelease) && asksForExplicitRepoSource(q) {
+			claims.needs |= needSource
+		}
+	}
+	if claims.needs.has(IntentRelease) {
+		if containsAny(q, "支持", "接入", "集成", "兼容", "对接", "integration", "integrate", "compatible", "support") {
+			claims.needs |= needIntegration
+		}
+	} else if len(channels) > 0 || (claims.needs == 0 && urlOrHint) {
+		claims.needs |= needIntegration
+	}
+	return claims
 }
 
 // Classify preserves the primary route for callers that display one intent.
@@ -245,10 +257,9 @@ func (rules RepositoryRules) namedChannelRepositories(query string) []string {
 	return out
 }
 
-// namedReleaseRepositories records only recognizable repository names and the
-// configured platform aliases. An explicitly written owner is retained: a
-// release from another owner's same-named repository cannot satisfy it.
-func (rules RepositoryRules) namedReleaseRepositories(query string) []string {
+// namedReleaseTargets separates repositories named by the user from inferred
+// platform aliases. An alias must never replace an explicit owner's identity.
+func (rules RepositoryRules) namedReleaseTargets(query string) (explicit, aliased []string) {
 	lower := strings.ToLower(query)
 	seen := make(map[string]bool)
 	explicitLeaves := make(map[string]bool)
@@ -283,6 +294,11 @@ func (rules RepositoryRules) namedReleaseRepositories(query string) []string {
 			continue
 		}
 		leaf := strings.Trim(parts[len(parts)-1], "-_.")
+		// Exclude source-code file paths/names (e.g. api/octo-business.ts, octo-api.go)
+		// from being mistaken for GitHub repository identities.
+		if sourcePath.MatchString(token) || sourceFile.MatchString(leaf) {
+			continue
+		}
 		productName := rules.Product != "" && strings.Contains(leaf, "-") && strings.Contains(leaf, rules.Product)
 		if _, alias := aliases[leaf]; !alias && !productName && !rules.integrationName(leaf) {
 			continue
@@ -301,16 +317,16 @@ func (rules RepositoryRules) namedReleaseRepositories(query string) []string {
 	if rules.Product != "" && strings.Contains(lower, rules.Product) {
 		for leaf, matched := range aliases {
 			if matched && !explicitLeaves[leaf] {
-				seen[leaf] = true
+				aliased = append(aliased, leaf)
 			}
 		}
 	}
-	out := make([]string, 0, len(seen))
 	for repository := range seen {
-		out = append(out, repository)
+		explicit = append(explicit, repository)
 	}
-	sort.Strings(out)
-	return out
+	sort.Strings(explicit)
+	sort.Strings(aliased)
+	return explicit, aliased
 }
 
 func repositoryLeaf(repository string) string {
@@ -329,7 +345,7 @@ func streamingRepositoryIdentity(repository string) string {
 	identity := repositoryIdentity(repository)
 	identity = strings.TrimPrefix(strings.TrimPrefix(identity, "https://"), "http://")
 	// Source configuration may use either owner/repo or github.com/owner/repo.
-	// They identify one repository for this streaming-only counter.
+	// Both forms identify the same repository for streaming and source verification.
 	identity = strings.TrimPrefix(identity, "github.com/")
 	parts := strings.Split(identity, "/")
 	if len(parts) != 2 && (len(parts) != 3 || !strings.Contains(parts[0], ".")) {
@@ -349,38 +365,28 @@ func streamingRepositoryIdentity(repository string) string {
 // the same contract for every other transport. Replacing the existing state
 // would lose trusted evidence already recorded by the ingress and could make
 // the same turn use two different classifications.
-// IntentNone is still a classified turn. Keep a separate marker so later
-// model-only context (quoted messages, GROUP.md, attachment bodies) cannot
-// reclassify the user's ordinary question. It does not create an evidence
-// ledger, preserving ordinary agent behavior outside this policy.
+// IntentNone also owns a ledger: quoted context cannot reclassify the turn,
+// and later tool calls can establish proof obligations without changing intent.
 func WithContract(ctx context.Context, query string) context.Context {
 	return DefaultRepositoryRules().WithContract(ctx, query)
 }
 
 // WithContract applies the supplied shorthand rules only at initial classification.
 func (rules RepositoryRules) WithContract(ctx context.Context, query string) context.Context {
-	if stateFrom(ctx) != nil || ctx.Value(classifiedNoneKey{}) != nil {
+	if stateFrom(ctx) != nil {
 		return ctx
 	}
-	needs := rules.classifyNeeds(query)
-	intent := primaryIntent(needs)
-	ctx = context.WithValue(ctx, streamingReadsKey{}, &streamingReads{repositories: make(map[string]bool)})
-	if intent == IntentNone {
-		// A source request cannot reach this branch. Retain only the route,
-		// never the user's text or retrieved data.
-		return context.WithValue(ctx, classifiedNoneKey{}, rules.documentLookup(strings.ToLower(query)))
-	}
-	q := strings.ToLower(query)
+	q := strings.ToLower(strings.TrimSpace(query))
+	claims := rules.claimNeeds(q)
 	return context.WithValue(ctx, stateKey{}, &State{
-		intent: intent,
-		needs:  needs,
-		documentAlternative: (intent == IntentSource || intent == IntentRelease) &&
-			!explicitSource(q) && !rules.explicitRelease(q) && !rules.repositoryTarget(q) &&
-			(!needs.has(IntentSource) || !needs.has(IntentRelease)),
-		hasRepoTarget:    rules.repositoryTarget(q),
-		chinese:          containsHan(query),
-		requiredReleases: rules.namedReleaseRepositories(query),
-		requiredRepos:    rules.namedChannelRepositories(query),
+		intent:             primaryIntent(claims.needs),
+		needs:              claims.needs,
+		documentLookup:     claims.pureMentionLookup || (claims.needs == 0 && rules.documentLookup(q)),
+		hasRepoTarget:      claims.hasRepoTarget,
+		hasSupportQuestion: containsAny(q, "支持", "接入", "集成", "兼容", "对接", "integration", "integrate", "compatible", "support"),
+		chinese:            containsHan(query),
+		requiredReleases:   claims.releases,
+		requiredRepos:      claims.channels,
 	})
 }
 
@@ -427,7 +433,33 @@ func SourceReadObserved(ctx context.Context) bool {
 	}
 	state.mu.RLock()
 	defer state.mu.RUnlock()
-	return state.sourceRead
+	return sourceReadVerifiedLocked(state)
+}
+
+// A standalone source request or release+integration request naming an explicit
+// GitHub owner must read that owner's repository; another owner's same-named
+// leaf cannot satisfy it. Compound source+release questions compare both
+// identities separately below.
+func sourceReadVerifiedLocked(state *State) bool {
+	if !state.sourceRead || (state.needs.has(IntentSource) && state.needs.has(IntentRelease)) {
+		return state.sourceRead
+	}
+	for _, target := range state.requiredReleases {
+		if !strings.Contains(target, "/") {
+			continue
+		}
+		matched := false
+		for identity := range state.sourceReadIdentities {
+			if streamingRepositoryIdentity(identity) == target {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
 }
 
 // SourceSearchObserved records that source_browse itself searched authorized
@@ -496,8 +528,16 @@ func releaseEvidenceObservedLocked(state *State) bool {
 	if !state.releaseEvidence {
 		return false
 	}
+	if len(state.releaseFactConflicts) > 0 {
+		return false
+	}
+	for repo := range state.releaseLookups {
+		if !state.releaseIdentities[repo] {
+			return false
+		}
+	}
 	if len(state.requiredReleases) == 0 {
-		return len(state.releaseFactConflicts) == 0
+		return true
 	}
 	return len(missingReleaseRepositoriesLocked(state)) == 0
 }
@@ -768,18 +808,36 @@ func IntegrationEvidenceObserved(ctx context.Context) bool {
 	}
 	state.mu.RLock()
 	defer state.mu.RUnlock()
-	if len(state.requiredRepos) == 0 {
-		return state.sourceRead || state.documentEvidence
+	return integrationEvidenceObservedLocked(state)
+}
+
+// RecordSourceToolUse tracks an invocation separately from verified file reads.
+func RecordSourceToolUse(ctx context.Context) {
+	if state := stateFrom(ctx); state != nil {
+		state.mu.Lock()
+		state.sourceToolInvoked = true
+		state.mu.Unlock()
 	}
-	if !state.sourceSearch || !state.sourceRead {
-		return false
+}
+
+// RecordReleaseToolUse distinguishes catalog navigation from an attempt to
+// verify the latest release. Later catalog calls cannot undo that attempt.
+func RecordReleaseToolUse(ctx context.Context, latestAttempted bool) {
+	if state := stateFrom(ctx); state != nil {
+		state.mu.Lock()
+		state.releaseToolInvoked = true
+		state.releaseLatestAttempted = state.releaseLatestAttempted || latestAttempted
+		state.mu.Unlock()
 	}
-	for _, repository := range state.requiredRepos {
-		if !namedRepositoryReadAfterSearchLocked(state, repository) {
-			return false
+}
+
+func (state *State) recordStreamingReadLocked(repository string) {
+	if identity := streamingRepositoryIdentity(repository); identity != "" {
+		if state.streamingReadRepos == nil {
+			state.streamingReadRepos = make(map[string]bool)
 		}
+		state.streamingReadRepos[identity] = true
 	}
-	return true
 }
 
 // RecordSourceSearch records only a successful source_browse search. Matched
@@ -813,15 +871,6 @@ func RecordSourceSearch(ctx context.Context, complete, matched bool, repositorie
 // is optional for ordinary source questions; an integration question with
 // explicit named projects uses it to require a read for every project.
 func RecordSourceRead(ctx context.Context, repositories ...string) {
-	if reads, ok := ctx.Value(streamingReadsKey{}).(*streamingReads); ok && reads != nil {
-		reads.mu.Lock()
-		for _, repository := range repositories {
-			if identity := streamingRepositoryIdentity(repository); identity != "" {
-				reads.repositories[identity] = true
-			}
-		}
-		reads.mu.Unlock()
-	}
 	if state := stateFrom(ctx); state != nil {
 		state.mu.Lock()
 		state.sourceRead = true
@@ -832,6 +881,7 @@ func RecordSourceRead(ctx context.Context, repositories ...string) {
 			state.sourceReadIdentities = make(map[string]bool)
 		}
 		for _, repository := range repositories {
+			state.recordStreamingReadLocked(repository)
 			if leaf := repositoryLeaf(repository); leaf != "" {
 				state.sourceReadRepos[leaf] = true
 			}
@@ -867,6 +917,7 @@ func RecordReleaseEvidence(ctx context.Context, repositories ...string) {
 			state.releaseIdentities = make(map[string]bool)
 		}
 		for _, repository := range repositories {
+			state.recordStreamingReadLocked(repository)
 			if identity := repositoryIdentity(repository); identity != "" {
 				state.releaseIdentities[identity] = true
 			}
@@ -895,24 +946,47 @@ func RecordReleaseLookup(ctx context.Context, repositories ...string) {
 	}
 }
 
-// ShouldHoldStreamingAnswer prevents an unverified natural answer from being
-// optimistically exposed in a stream. Cross-repository turns stay held even
-// after their individual reads succeed, so final attribution can be checked
-// before display. Single-repository and ordinary intent gates stay unchanged.
+// A verified document can replace navigation alone, but cannot repair a
+// wrong-owner source read or an unverified latest-release attempt.
+// Tool-invoked obligations apply even when the turn already carries another
+// upfront intent (for example, an explicit release query that also searches source).
+func toolInvokedMissingLocked(state *State) evidenceNeeds {
+	var missing evidenceNeeds
+	if !state.needs.has(IntentRelease) && state.releaseToolInvoked && !releaseEvidenceObservedLocked(state) &&
+		(state.releaseLatestAttempted || !state.documentEvidence) {
+		missing |= needRelease
+	}
+	if !state.needs.has(IntentSource) && !state.needs.has(IntentIntegration) &&
+		state.sourceToolInvoked && !sourceReadVerifiedLocked(state) &&
+		(state.sourceRead || !state.documentEvidence) {
+		missing |= needSource
+	}
+	if !state.needs.has(IntentIntegration) && state.hasSupportQuestion &&
+		state.releaseToolInvoked && state.releaseLatestAttempted &&
+		!state.documentEvidence && !sourceReadVerifiedLocked(state) {
+		missing |= needIntegration
+	}
+	return missing
+}
+
+func toolInvokedMissing(ctx context.Context) evidenceNeeds {
+	state := stateFrom(ctx)
+	if state == nil {
+		return 0
+	}
+	state.mu.RLock()
+	defer state.mu.RUnlock()
+	return toolInvokedMissingLocked(state)
+}
+
+// ShouldHoldStreamingAnswer also holds cross-repository turns for final
+// attribution review, even after all individual reads have succeeded.
 func ShouldHoldStreamingAnswer(ctx context.Context) bool {
 	if state := stateFrom(ctx); state != nil {
 		state.mu.RLock()
-		multipleRequested := len(state.requiredRepos) >= 2
+		multiple := len(state.requiredRepos) >= 2 || len(state.streamingReadRepos) >= 2
 		state.mu.RUnlock()
-		if multipleRequested {
-			return true
-		}
-	}
-	if reads, ok := ctx.Value(streamingReadsKey{}).(*streamingReads); ok && reads != nil {
-		reads.mu.RLock()
-		multipleRead := len(reads.repositories) >= 2
-		reads.mu.RUnlock()
-		if multipleRead {
+		if multiple {
 			return true
 		}
 	}
@@ -925,7 +999,7 @@ func ShouldHoldStreamingAnswer(ctx context.Context) bool {
 // turn to request the concrete release or file body. The bound prevents loops
 // while allowing that normal two-step protocol to complete.
 func CanRetryEvidence(ctx context.Context) bool {
-	if documentOnlyScope(ctx) || subagentNonRepoScope(ctx) || unavailableProof(ctx) != 0 {
+	if subagentNonRepoScope(ctx) || unavailableProof(ctx) != 0 {
 		return false
 	}
 	state := stateFrom(ctx)
@@ -944,7 +1018,16 @@ func CanRetryEvidence(ctx context.Context) bool {
 	}
 	maxRetries := 1
 	switch {
-	case state.needs.multiple():
+	case state.needs == 0:
+		missing := toolInvokedMissingLocked(state)
+		if missing == 0 {
+			return false
+		}
+		maxRetries = 2
+		if missing == needSource || (missing == needRelease && state.releaseLookup && !state.releaseEvidence) {
+			maxRetries = 1
+		}
+	case state.needs.multiple() || (state.needs | toolInvokedMissingLocked(state)).multiple():
 		// A compound request may need two catalog/reader pairs. Keep the
 		// budget finite rather than letting the model loop without evidence.
 		maxRetries = 4
@@ -988,7 +1071,7 @@ func isChinese(ctx context.Context) bool {
 // negative conclusion hidden behind short wording such as "yes" or a tag.
 func NeedsEvidenceRetry(ctx context.Context, answer string) bool {
 	answer = strings.TrimSpace(answer)
-	if answer == "" || documentedAnswer(ctx) || subagentNonRepoScope(ctx) {
+	if answer == "" || subagentNonRepoScope(ctx) {
 		return false
 	}
 	if multipleNeeds(ctx) {
@@ -997,7 +1080,16 @@ func NeedsEvidenceRetry(ctx context.Context, answer string) bool {
 		// the whole answer and return a bounded, explicit fallback.
 		return !allRequiredEvidenceObserved(ctx)
 	}
+	if missing := toolInvokedMissing(ctx); missing != 0 {
+		if IntentFromContext(ctx) == IntentNone && missing == needRelease &&
+			ReleaseLookupObserved(ctx) && isExplicitReleaseUnknown(answer) {
+			return false
+		}
+		return true
+	}
 	switch IntentFromContext(ctx) {
+	case IntentNone:
+		return false
 	case IntentSource:
 		return !SourceReadObserved(ctx)
 	case IntentRelease:
@@ -1039,7 +1131,7 @@ func NeedsEvidenceRetry(ctx context.Context, answer string) bool {
 // NeedsSynthesisFallback prevents max-iteration synthesis from inventing a
 // conclusion after the run has already failed to obtain the required evidence.
 func NeedsSynthesisFallback(ctx context.Context) bool {
-	return !documentedAnswer(ctx) && !subagentNonRepoScope(ctx) && !allRequiredEvidenceObserved(ctx)
+	return !subagentNonRepoScope(ctx) && !allRequiredEvidenceObserved(ctx)
 }
 
 // AllowsMissingIssue is the persistence-side gate for an automatic “missing
@@ -1047,22 +1139,16 @@ func NeedsSynthesisFallback(ctx context.Context) bool {
 // ran; this method adds the stronger contract-specific proof so a source
 // search without an actual read cannot be mislabeled as a knowledge gap.
 func AllowsMissingIssue(ctx context.Context) bool {
-	if multipleNeeds(ctx) {
-		return allRequiredEvidenceObserved(ctx)
-	}
-	switch IntentFromContext(ctx) {
-	case IntentSource:
-		return SourceReadObserved(ctx)
-	case IntentRelease:
-		return ReleaseEvidenceObserved(ctx)
-	case IntentIntegration:
-		return IntegrationEvidenceObserved(ctx)
-	default:
-		return true
-	}
+	return allRequiredEvidenceObserved(ctx)
 }
 
 func allRequiredEvidenceObserved(ctx context.Context) bool {
+	if toolInvokedMissing(ctx) != 0 {
+		return false
+	}
+	if IntentFromContext(ctx) == IntentNone {
+		return true
+	}
 	// Each kind is observed from trusted tools in the authorized turn. For a
 	// source+release question, even matching full repository identities do not
 	// unlock the conclusion: no trusted tag-to-snapshot commit alignment exists
@@ -1103,7 +1189,7 @@ func sameRepositoryEvidenceObserved(ctx context.Context) bool {
 
 func integrationEvidenceObservedLocked(state *State) bool {
 	if len(state.requiredRepos) == 0 {
-		return state.sourceRead || state.documentEvidence
+		return state.documentEvidence || sourceReadVerifiedLocked(state)
 	}
 	if !state.sourceSearch || !state.sourceRead {
 		return false
@@ -1137,15 +1223,16 @@ func requiredRepositoryMatches(required, actual string) bool {
 }
 
 func missingEvidenceLabels(ctx context.Context, chinese bool) []string {
+	toolMissing := toolInvokedMissing(ctx)
 	var missing []string
-	if Requires(ctx, IntentSource) && !SourceReadObserved(ctx) {
+	if (Requires(ctx, IntentSource) && !SourceReadObserved(ctx)) || toolMissing.has(IntentSource) {
 		if chinese {
 			missing = append(missing, "源码文件及行段")
 		} else {
 			missing = append(missing, "source file and lines")
 		}
 	}
-	if Requires(ctx, IntentRelease) && !ReleaseEvidenceObserved(ctx) {
+	if (Requires(ctx, IntentRelease) && !ReleaseEvidenceObserved(ctx)) || toolMissing.has(IntentRelease) {
 		if chinese {
 			if repositories := MissingReleaseRepositories(ctx); len(repositories) > 1 {
 				missing = append(missing, strings.Join(repositories, "、")+"的可核验发布记录")
@@ -1160,7 +1247,7 @@ func missingEvidenceLabels(ctx context.Context, chinese bool) []string {
 			}
 		}
 	}
-	if Requires(ctx, IntentIntegration) && !IntegrationEvidenceObserved(ctx) {
+	if (Requires(ctx, IntentIntegration) && !IntegrationEvidenceObserved(ctx)) || toolMissing.has(IntentIntegration) {
 		if chinese {
 			missing = append(missing, "接入能力的资料或源码正文")
 		} else {
@@ -1329,9 +1416,21 @@ This turn asks about support, integration, or compatibility. Both affirmative an
 	}
 }
 
+// A tool-driven reply addresses only the missing proof, leaving the original
+// intent unchanged for prompts and preflight.
+func replyIntent(ctx context.Context, missing evidenceNeeds) Intent {
+	if missing != 0 {
+		return primaryIntent(missing)
+	}
+	return IntentFromContext(ctx)
+}
+
 func RetryNudge(ctx context.Context) string {
-	if guidance := scopedGuidance(ctx); guidance != "" {
-		return guidance
+	missing := toolInvokedMissing(ctx)
+	if missing == 0 {
+		if guidance := scopedGuidance(ctx); guidance != "" {
+			return guidance
+		}
 	}
 	if multipleNeeds(ctx) {
 		missing := missingEvidenceLabels(ctx, isChinese(ctx))
@@ -1346,7 +1445,13 @@ func RetryNudge(ctx context.Context) string {
 		}
 		return "This turn still lacks independent evidence: " + strings.Join(missing, ", ") + ". Use the corresponding authorized tools and read source bodies; do not treat other sources, search summaries or tool success as proof."
 	}
-	switch IntentFromContext(ctx) {
+	if missing.multiple() {
+		if isChinese(ctx) {
+			return "请用 source_browse 读取源码、读取授权资料正文，并用 github_release_lookup 的 latest 核实官方发布，补齐本轮仍缺少的独立证据；不要用单一来源或目录推断结论。"
+		}
+		return "Use source_browse to read source files, read authorized documentation, and use github_release_lookup latest to verify official releases for the remaining missing evidence; do not infer conclusions from a single source or catalog."
+	}
+	switch replyIntent(ctx, missing) {
 	case IntentSource:
 		if isChinese(ctx) {
 			return "在给出源码结论前，先使用 source_browse 查找并 read 实际文件和行段。不要重复未核验的结论；若无法获得 read 证据，请明确说明证据不足。"
@@ -1372,7 +1477,7 @@ func RetryNudge(ctx context.Context) string {
 }
 
 func FallbackReply(ctx context.Context) string {
-	if documentedAnswer(ctx) || subagentNonRepoScope(ctx) {
+	if subagentNonRepoScope(ctx) {
 		return ""
 	}
 	if partial := partialReleaseReply(ctx); partial != "" {
@@ -1422,7 +1527,14 @@ func FallbackReply(ctx context.Context) string {
 		}
 		return "I could not fully verify this question because evidence is missing for " + strings.Join(missing, ", ") + ". Please provide a more specific repository, version or source scope, or try again later."
 	}
-	switch IntentFromContext(ctx) {
+	missing := toolInvokedMissing(ctx)
+	if missing.multiple() {
+		if isChinese(ctx) {
+			return "未取得本轮全部所需的独立证据（源码、资料正文或官方发布记录），无法确认完整结论。"
+		}
+		return "I could not obtain all independent evidence required for this turn (source, documentation body, or official release records), so I cannot confirm the full conclusion."
+	}
+	switch replyIntent(ctx, missing) {
 	case IntentSource:
 		if isChinese(ctx) {
 			return "我没有读取到可核验的源码内容，因此不能确认实现、函数、配置或版本行为。请提供具体仓库、分支、路径、函数名或错误文本，或确认允许访问对应源码。"

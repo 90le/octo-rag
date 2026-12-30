@@ -15,7 +15,7 @@ REGEX_SCAN_DIRS = ("internal/types", "internal/im", "internal/octointegration", 
 # Hash ordered calls and the same-file package declarations they depend on.
 REGEX_SNAPSHOTS: dict[str, str] = {
     "internal/answerevidence/contract.go": "d95bc4cad28cef32159d3fd3d32c0b253a705c42a193404008aa5c9475c972ea",
-    "internal/answerevidence/document_lookup.go": "bc59ddec5966feb0dc11867a3986bd2d01e4e4d381c1eae3332d040d8be242f0",
+    "internal/answerevidence/document_lookup.go": "c7a5562239cf6014fc7124030b856e00452faff92985540939ad70f33c4f6af4",
     "internal/agent/collaboration/plan.go": "bfb67081833cbd7c4dc0f8e3d77da1fa17648984738d641a4d1ca4b093500f6a",
     "internal/agent/collaboration/runtime.go": "475d8299d5a9dfb801d6a0194d41cdb6ee69c8f27606cedd2b00530e6a609fe0",
     "internal/agent/compaction/evidence.go": "b7912605cfef96332fac942d5dbdb540926a0b4cb2c5458f3d8f74d1f11ebf1a",

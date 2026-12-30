@@ -71,11 +71,17 @@ func recordAnswerEvidenceFromStep(ctx context.Context, step types.AgentStep) {
 			if answerevidence.ToolUnavailable(ctx, answerevidence.IntentRelease) {
 				continue
 			}
+			action, _ := call.ExecutionArgs()["action"].(string)
 			recordReleaseListResolutions(ctx, call)
-			if audit, ok := githubReleaseLookupAudit(call.Result); ok {
+			audit, hasAudit := githubReleaseLookupAudit(call.Result)
+			citation, hasCitation := githubReleaseCitation(call.Result)
+			if hasAudit || hasCitation || action == "latest" {
+				answerevidence.RecordReleaseToolUse(ctx, true)
+			}
+			if hasAudit {
 				answerevidence.RecordReleaseLookup(ctx, audit.Repository)
 			}
-			if citation, ok := githubReleaseCitation(call.Result); ok {
+			if hasCitation {
 				answerevidence.RecordReleaseFact(ctx, answerevidence.ReleaseFact{
 					Repository: citation.Repository,
 					TagName:    citation.TagName,
@@ -89,7 +95,13 @@ func recordAnswerEvidenceFromStep(ctx context.Context, step types.AgentStep) {
 			if answerevidence.ToolUnavailable(ctx, answerevidence.IntentSource) {
 				continue
 			}
-			if search, ok := sourceBrowseSearchAudit(call.Result); ok {
+			action, _ := call.ExecutionArgs()["action"].(string)
+			search, hasSearch := sourceBrowseSearchAudit(call.Result)
+			citation, hasRead := sourceBrowseReadCitation(call.Result)
+			if hasSearch || hasRead || action == "search" || action == "read" {
+				answerevidence.RecordSourceToolUse(ctx)
+			}
+			if hasSearch {
 				if search.Global {
 					answerevidence.RecordSourceSearch(ctx, search.Complete, search.Matched)
 					// A repository-filtered global search can legitimately precede
@@ -103,7 +115,7 @@ func recordAnswerEvidenceFromStep(ctx context.Context, step types.AgentStep) {
 					answerevidence.RecordSourceSearch(ctx, search.Complete, search.Matched, search.Repository)
 				}
 			}
-			if citation, ok := sourceBrowseReadCitation(call.Result); ok {
+			if hasRead {
 				answerevidence.RecordSourceRead(ctx, citation.Repository)
 			}
 			continue
@@ -164,11 +176,6 @@ func githubReleaseCitation(result *types.ToolResult) (types.GitHubReleaseCitatio
 	return types.GitHubReleaseCitation{}, false
 }
 
-func hasGitHubReleaseLookupAudit(result *types.ToolResult) bool {
-	_, ok := githubReleaseLookupAudit(result)
-	return ok
-}
-
 func githubReleaseLookupAudit(result *types.ToolResult) (types.GitHubReleaseLookupAudit, bool) {
 	if result == nil || !result.Success || result.Data == nil {
 		return types.GitHubReleaseLookupAudit{}, false
@@ -196,11 +203,6 @@ func validGitHubReleaseCitation(citation types.GitHubReleaseCitation) bool {
 	return citation.KnowledgeBaseID != "" && citation.DataSourceID != "" &&
 		citation.Repository != "" && citation.TagName != "" && citation.URL != "" &&
 		!citation.PublishedAt.IsZero() && !citation.CheckedAt.IsZero()
-}
-
-func hasSourceBrowseReadProvenance(result *types.ToolResult) bool {
-	_, ok := sourceBrowseReadCitation(result)
-	return ok
 }
 
 func sourceBrowseReadCitation(result *types.ToolResult) (types.SourceBrowseCitation, bool) {

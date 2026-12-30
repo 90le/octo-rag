@@ -9,8 +9,8 @@ type (
 
 // DocumentLookup uses the original turn, never attachments or a quoted answer.
 func DocumentLookup(ctx context.Context) bool {
-	lookup, _ := ctx.Value(classifiedNoneKey{}).(bool)
-	return lookup
+	state := stateFrom(ctx)
+	return state != nil && state.documentLookup
 }
 
 // WithSubagentScope marks a child collaboration execution that lacks both
@@ -35,7 +35,7 @@ func subagentNonRepoScope(ctx context.Context) bool {
 	}
 	state.mu.RLock()
 	defer state.mu.RUnlock()
-	return !state.hasRepoTarget && len(state.requiredReleases) == 0 && len(state.requiredRepos) == 0
+	return state.needs == 0 && !state.hasRepoTarget && !state.sourceToolInvoked && !state.releaseToolInvoked
 }
 
 // WithToolScope narrows the available proof paths for this execution without
@@ -57,29 +57,15 @@ func ToolUnavailable(ctx context.Context, intent Intent) bool {
 	return disabled.has(intent)
 }
 
-// An ambiguous product question may be answered as documented when its
-// specialized tool is absent. Never promote a document hit to repository
-// provenance or change the contract shared with other executions.
-func documentOnlyScope(ctx context.Context) bool {
-	state := stateFrom(ctx)
-	return state != nil && state.documentAlternative && ToolUnavailable(ctx, state.intent)
-}
-
-func documentedAnswer(ctx context.Context) bool {
-	if !documentOnlyScope(ctx) {
-		return false
-	}
-	state := stateFrom(ctx)
-	state.mu.RLock()
-	defer state.mu.RUnlock()
-	return state.documentEvidence
-}
-
 func unavailableProof(ctx context.Context) evidenceNeeds {
-	if documentedAnswer(ctx) || subagentNonRepoScope(ctx) {
+	if subagentNonRepoScope(ctx) {
 		return 0
 	}
-	var missing evidenceNeeds
+	disabled, _ := ctx.Value(unavailableToolsKey{}).(evidenceNeeds)
+	missing := disabled & toolInvokedMissing(ctx)
+	if IntentFromContext(ctx) == IntentNone {
+		return missing
+	}
 	if ToolUnavailable(ctx, IntentSource) && (Requires(ctx, IntentSource) ||
 		(Requires(ctx, IntentIntegration) && len(RequiredRepositories(ctx)) > 0)) {
 		missing |= needSource
@@ -126,10 +112,6 @@ func scopedGuidance(ctx context.Context) string {
 			"For settings, explain the relevant controls. " +
 			"If the source cannot be verified, explain what is missing. " +
 			"Do not infer a file name or request repository access."
-	}
-	if documentOnlyScope(ctx) {
-		return "Use an authorized document passage and attribute the answer to that document. " +
-			"Do not claim to have inspected source code or verified the latest official release."
 	}
 	if missing := unavailableProof(ctx); missing != 0 {
 		return unavailableReply(ctx, missing)
