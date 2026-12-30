@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"slices"
 	"strings"
@@ -58,6 +59,11 @@ type IMProjectSourceEvidence struct {
 	// this turn. It covers resource and managed-document reads that never
 	// appear in KnowledgeReferences or QualityJSON.
 	ResumeSources []types.ResumeSource
+	// ResumeSourcesErr records an incomplete or malformed ResultSourceProof
+	// detected before Finish. Pure text turns without staged outputs or
+	// project mutations do not call projectProvenance, while any project
+	// mutation or export revalidation fails closed when this is non-nil.
+	ResumeSourcesErr error
 	// ValidateResumeSources re-runs the server's exact managed-document and
 	// resource view validator at the project seal boundary. The preflight
 	// check alone is not sufficient because a view can change before commit.
@@ -142,6 +148,9 @@ func (t *IMProjectTurn) projectProvenance(ctx context.Context) (imProjectProvena
 	}
 	if t == nil || t.manager == nil || t.manager.db == nil {
 		return imProjectProvenance{}, ErrWorkspaceUnavailable
+	}
+	if evidence.ResumeSourcesErr != nil {
+		return imProjectProvenance{}, errors.Join(ErrWorkspaceUnavailable, evidence.ResumeSourcesErr)
 	}
 	if len(evidence.Originals) > 0 || len(evidence.References) > 0 || strings.TrimSpace(evidence.QualityJSON) != "" {
 		openOriginals, _ := types.IMOriginalsFromContext(ctx)

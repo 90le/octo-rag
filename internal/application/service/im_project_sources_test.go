@@ -455,3 +455,18 @@ func TestIMProjectVerifyRevisionWithoutSandboxPinOrContainer(t *testing.T) {
 	revoked = types.WithIMSandboxGrant(revoked, grant)
 	require.ErrorIs(t, manager.VerifyRevision(revoked, saved.RevisionID), ErrWorkspaceUnavailable)
 }
+
+func TestIMProjectProvenanceRejectsIncompleteResumeProofOnCommit(t *testing.T) {
+	f := newIMProjectSourceFixture(t)
+	turn := &IMProjectTurn{
+		manager: &IMProjectTurnManager{db: f.db},
+		scope:   f.scope,
+	}
+	sentinel := errors.New("incomplete result source proof")
+	ctx := WithIMProjectSourceEvidence(f.ctx, IMProjectSourceEvidence{
+		ResumeSourcesErr: sentinel,
+	})
+	_, err := turn.projectProvenance(ctx)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+	require.ErrorIs(t, err, sentinel)
+}
