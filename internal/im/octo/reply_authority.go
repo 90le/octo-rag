@@ -9,9 +9,22 @@ import (
 
 func encodeAuthority(scope *im.ExecutionScope) string { b, _ := json.Marshal(scope); return string(b) }
 
-func baseScopeRevision(rev string) string {
-	base, _, _ := strings.Cut(rev, ":open:")
-	return base
+func permitsScopeRevision(oldRev, curRev string) bool {
+	if oldRev == curRev {
+		return true
+	}
+	oldBase, oldSuffix, oldOpen := strings.Cut(oldRev, ":open:")
+	curBase, curSuffix, curOpen := strings.Cut(curRev, ":open:")
+	if strings.TrimSpace(oldBase) == "" || oldBase != curBase {
+		return false
+	}
+	if oldOpen && (!curOpen || strings.TrimSpace(oldSuffix) == "") {
+		return false
+	}
+	if curOpen && strings.TrimSpace(curSuffix) == "" {
+		return false
+	}
+	return true
 }
 
 // Successful management can add a KB or remove only its query binding while
@@ -23,8 +36,7 @@ func permitsReply(authority string, current *im.ExecutionScope) bool {
 		return false
 	}
 	if old.AccountID != current.AccountID || old.ScopeID != current.ScopeID ||
-		baseScopeRevision(old.Revision) != baseScopeRevision(current.Revision) ||
-		strings.TrimSpace(current.Revision) == "" {
+		!permitsScopeRevision(old.Revision, current.Revision) {
 		return false
 	}
 	if (old.OpenOriginals != "" || len(old.OriginalKnowledgeBaseIDs) > 0) &&

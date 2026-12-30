@@ -128,7 +128,7 @@ func TestOctoExecutionBindingProbeDeadline(t *testing.T) {
 	var failure error
 	require.NoError(t, f.service.db.Callback().Query().Before("gorm:query").Register("test:probe_error", func(tx *gorm.DB) {
 		if tx.Statement.Table == target {
-			tx.AddError(failure)
+			_ = tx.AddError(failure)
 		}
 	}))
 	for _, table := range []string{"im_channels", "im_channel_sessions", "sessions"} {
