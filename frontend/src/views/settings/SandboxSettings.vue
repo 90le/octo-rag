@@ -31,6 +31,11 @@
         </div>
       </div>
       <p class="section-description">{{ $t('settings.sandbox.description') }}</p>
+      <ol class="setup-chain">
+        <li v-for="step in ['setupDeployment', 'setupSandbox', 'setupAgent', 'setupChannel']" :key="step">
+          {{ $t('settings.sandbox.' + step) }}
+        </li>
+      </ol>
     </div>
 
     <!--
@@ -60,8 +65,8 @@
     </div>
 
     <WorkspacePolicyEditor :key="String(workspaceScriptsDisabled)" />
-    <div class="sandbox-tabs-row">
-      <t-tabs v-model="activeType" class="sandbox-type-tabs">
+    <div class="sandbox-tabs-row" :class="{ 'sandbox-toolbar': !showTypeTabs }">
+      <t-tabs v-if="showTypeTabs" v-model="activeType" class="sandbox-type-tabs">
         <t-tab-panel value="all">
           <template #label>
             <span class="sandbox-tab-label"><t-icon name="view-list" size="16px" />
@@ -77,6 +82,10 @@
           </template>
         </t-tab-panel>
       </t-tabs>
+      <span v-else class="sandbox-tab-label">
+        {{ $t('settings.sandbox.configList') }}
+        <span class="sandbox-tab-count">{{ records.length }}</span>
+      </span>
       <t-input v-model="searchQuery" clearable class="sandbox-search" :placeholder="$t('menu.search')"
         :aria-label="$t('menu.search')">
         <template #prefix-icon><t-icon name="search" size="16px" /></template>
@@ -293,6 +302,7 @@ const backendLabel = (value: string) => isNamedSandboxBackend(value)
   : t('settings.sandbox.legacyConfig')
 
 const isLegacyRecord = (record: SandboxConfigRecord) => !isNamedSandboxBackend(record.sandbox_type)
+const showTypeTabs = computed(() => backendTypes.length > 1 || records.value.some(isLegacyRecord))
 
 const filteredRecords = computed(() => {
   const base = activeType.value === 'all'
@@ -566,7 +576,7 @@ onMounted(async () => {
 @import (reference) '@/components/css/settings-section.less';
 @import (reference) '@/components/css/provider-card.less';
 
-.sandbox-settings { .settings-list-page(); container-type: inline-size; }
+.sandbox-settings { .settings-list-page(); container-type: inline-size; overflow-y: auto; }
 .section-header { .settings-section-header(); flex-shrink: 0; margin-bottom: 20px; }
 .section-header__main { min-width: 0; }
 .section-header__top { margin-bottom: 8px; padding-right: 28px; }
@@ -585,6 +595,17 @@ onMounted(async () => {
 .hint-popover { display: flex; flex-direction: column; gap: 4px; max-width: 340px; }
 .hint-popover__title { margin: 0; color: var(--td-text-color-primary); font-size: var(--app-text-md); font-weight: 600; }
 .hint-popover__text { margin: 0; color: var(--td-text-color-secondary); font-size: var(--app-text-sm); line-height: 1.55; }
+.setup-chain {
+  display: flex; flex-wrap: wrap; gap: 6px 12px; margin: 12px 0 0; padding: 10px 12px;
+  border-radius: var(--app-radius-sm); background: var(--td-bg-color-secondarycontainer);
+  color: var(--td-text-color-secondary); font-size: var(--app-text-sm); line-height: 1.5;
+  list-style: none; counter-reset: step;
+  li { display: flex; align-items: baseline; gap: 6px; counter-increment: step; }
+  li::before {
+    content: counter(step); flex: none; text-align: center; width: 18px; line-height: 18px;
+    border-radius: 50%; color: var(--td-brand-color); background: var(--td-brand-color-light);
+  }
+}
 .setting-row {
   display: flex; align-items: center; justify-content: space-between; gap: 24px;
   flex-shrink: 0; padding: 14px 16px; margin-bottom: 16px;
@@ -600,6 +621,11 @@ onMounted(async () => {
 .sandbox-tabs-row {
   display: flex; align-items: center; gap: 20px; flex-shrink: 0;
   border-bottom: 1px solid var(--td-component-stroke);
+}
+.sandbox-toolbar {
+  justify-content: space-between; border: 0;
+  .sandbox-tab-label { font-weight: 500; }
+  .sandbox-search { flex: 0 1 240px; min-width: 120px; margin: 0; }
 }
 .sandbox-type-tabs {
   flex: 1; min-width: 0; background: transparent;
@@ -634,7 +660,7 @@ onMounted(async () => {
   width: 240px;
   :deep(.t-input) { border-radius: var(--app-radius-sm); }
 }
-.sandbox-list-scroll { flex: 1; min-height: 0; overflow: auto; padding: 16px 0 28px; }
+.sandbox-list-scroll { flex: 1; min-height: 160px; overflow: auto; padding: 16px 0 28px; }
 .sandbox-list-loading { display: block; min-height: 160px; }
 .sandbox-grid {
   display: grid;
