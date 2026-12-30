@@ -346,6 +346,15 @@ func TestWorkspaceDeliverySchemaAndGuidance(t *testing.T) {
 	for _, hint := range []string{"status", "quoted", "summarize", "save-only", "summary", "include_versions=true", "workspace_revision", "latest"} {
 		require.Contains(t, tool.Description(), hint)
 	}
+	require.Contains(t, tool.Description(), "exact persistent /workspace/ file")
+	require.Contains(t, tool.Description(), "Use a relative path or /workspace/<filename>.")
+	require.NotContains(t, tool.Description(), "/workspace/project")
+	legacy := SessionArtifactTools(sandbox.WithLegacyIMProject(ctx, g.TurnBarrier))[0]
+	require.Equal(t, "deliver_artifact", legacy.Name())
+	require.Contains(t, legacy.Description(), "exact persistent /workspace/project/ file")
+	require.Contains(t, legacy.Description(), "Use /workspace/project/<filename>.")
+	require.NotContains(t, legacy.Description(), "/workspace/<filename>")
+	require.NotContains(t, legacy.Description(), "relative path")
 	const invalidCorrection = `{"workspace_path":"notes.md","workspace_revision":""}`
 	for _, raw := range []string{`{}`, `{"workspace_revision":"v1"}`, `{"selection":"token","workspace_revision":"v1"}`} {
 		out, err := tool.Execute(ctx, json.RawMessage(raw))

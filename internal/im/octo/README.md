@@ -89,9 +89,9 @@
 
 终端、授权 Skill 和通用文件投递分别由 `allow_sandbox_shell`、`allow_sandbox_skills` 和 `allow_file_delivery` 控制，默认关闭。任一开关启用时，本轮处理需持有会话锁。原生渠道不向模型开放宿主机命令、本机浏览器、任意 MCP 或跨会话记忆。技能资源按每批最多 16 MiB 暂存，总量最多 128 MiB。该预算与命令输出、普通文件读取和投递独立。文件收集和发送的不同限额见[能力清单](CAPABILITIES.md)。
 
-原生 v2 IM 会话获得项目授权后，首次进入项目轮次自动绑定项目，普通工作文件在 `/workspace/` 下跨轮保存，兼容 `/workspace/project/` 路径。默认本地存储和本租户已启用的命名 `local` 后端均须有可访问的存储根目录。即使共用目录，项目恢复、提交、旧版重发和暂存清理也按后端隔离。对象存储、已停用或跨租户的后端，以及根目录尚未初始化或不可访问的本地存储，均不授予自动项目能力，普通问答照常进行。已有项目无法核实存储时拒绝打开。只有带原生创建标记的新映射才会自动建项目。历史映射保留已核验的项目绑定。明确要求只在沙箱操作、不保存或不要持久化时，本轮不恢复、不提交项目。
+原生 v2 IM 会话获得项目授权后，首次进入项目轮次自动绑定项目，工作文件直接保存在 `/workspace/` 下，可跨轮使用。默认本地存储和本租户已启用的命名 `local` 后端均须有可访问的存储根目录。即使共用目录，项目恢复、提交、旧版重发和暂存清理也按后端隔离。对象存储、已停用或跨租户的后端，以及根目录尚未初始化或不可访问的本地存储，均不授予自动项目能力，普通问答照常进行。已有项目无法核实存储时拒绝打开。只有带原生创建标记的新映射才会自动建项目。历史映射保留已核验的项目绑定。明确要求只在沙箱操作、不保存或不要持久化时，本轮不恢复、不提交项目。
 
-文件按需恢复。仅用 `read_file`、`list_sandbox_files`、`write_sandbox_file` 和 `edit_sandbox_file` 操作项目文件不启动 Docker。首次需要容器执行 Shell 或 Skill 时，才把基版与本轮暂存文件恢复到容器。普通项目的 `/workspace/notes.md` 与 `/workspace/project/notes.md` 是同一文件。已有保留前缀文件的旧项目仍使用独立的 `/workspace/project/`，Shell 和 Skill 也须把工作文件放在那里。只有内容发生变化才提交新修订。
+文件按需恢复。仅用 `read_file`、`list_sandbox_files`、`write_sandbox_file` 和 `edit_sandbox_file` 操作项目文件不启动 Docker。首次需要容器执行 Shell 或 Skill 时，才把基版与本轮暂存文件恢复到容器。普通项目直接使用 `/workspace/notes.md` 等路径。后端在一个发布周期内静默兼容历史会话和技能使用的 `/workspace/project/` 前缀。已有保留前缀文件的旧项目仍使用独立的 `/workspace/project/`，Shell 和 Skill 也须把工作文件放在那里。只有内容发生变化才提交新修订。
 
 用户明确要求发送时，主智能体可调用 `deliver_artifact(workspace_path="/workspace/notes.md")`。发送历史文件须先用 `list_sandbox_files(path="/workspace/notes.md", include_versions=true)` 查询并指定准确的 `workspace_revision`。仅保存、查看或在会话中总结不会授权外发。旧技能仍可把成品写到 `/workspace/output/`，已选成品按文件名归档。工作区每个文件最多 32 MiB、合计 128 MiB，模型直读最多 8 MiB。IM 附件单个最多 20 MiB、每轮共用 40 MiB。超过 20 MiB 的可归档文件不占用附件额度。提交或基版核验通过后，系统才登记附件并按原会话投递，逐件记录回执。
 

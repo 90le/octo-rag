@@ -105,7 +105,7 @@ Web/API 和 Octo IM 均按会话绑定沙箱。IM 的文件和命令操作必须
 
 **会话文件服务**　`SessionWorkspaceService` 复用工作区清单、资源目录和现有配额。Web 的项目标识由服务端根据租户、用户、会话和智能体确定，访问时复核会话归属与当前策略。IM 复用已验证的渠道映射。两者均支持默认本地存储和当前租户启用的具名本地后端。清单可选记录 `source_deps.kb_ids` 和 `source_deps.doc_ids`，旧版文件的版本标识保持不变。列出文件、读取当前或历史版本以及写入提交时均复核来源。来源库或文档被删除、文档停用或转为草稿、审批失效、Web 智能体移除来源库或 IM 授权范围缩小后，相关修订不可访问。
 
-**会话工作区**　项目启用后，直接使用 `/workspace/notes.md` 等工作路径。旧路径 `/workspace/project/notes.md` 访问同一文件。省略 `list_sandbox_files` 的路径或指定 `/workspace` 都会列出工作文件、子目录和已有的输入目录。`/workspace/input/` 只读，`/workspace/.skills/`、输入和 `/tmp/` 随容器回收。工作文件首段不能占用 `input`、`.skills`、`output`、`project` 或 `.git`。
+**会话工作区**　项目启用后，直接在 `/workspace/` 下编辑和保存工作文件，例如 `/workspace/notes.md`。后端在一个发布周期内静默兼容历史会话和技能使用的 `/workspace/project/` 路径。省略 `list_sandbox_files` 的路径或指定 `/workspace` 都会列出工作文件、子目录和已有的输入目录。`/workspace/input/` 只读，`/workspace/.skills/`、输入和 `/tmp/` 随容器回收。工作文件首段不能占用 `input`、`.skills`、`output`、`project` 或 `.git`。
 
 **旧项目兼容**　如果历史清单已包含以 `input`、`.skills`、`output` 或 `project` 开头的相对路径，本轮容器继续使用独立的 `/workspace/project/` 目录，不创建别名。旧文件可在该目录下列出、读取和编辑。例如 `/workspace/project/input/data.csv` 是原项目文件，`/workspace/input/data.csv` 仍是本轮只读输入。Shell 和技能在这类会话中也须使用完整项目路径。
 
