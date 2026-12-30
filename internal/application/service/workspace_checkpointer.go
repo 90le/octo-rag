@@ -18,6 +18,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -262,14 +263,11 @@ func (c *WorkspaceCheckpointer) persistentCheckpoint(ctx context.Context, sessio
 	}
 	// A layout or storage failure must still retain a known identity so a
 	// later rewind can associate this turn with the right workspace.
-	lookupErr := layoutErr
-	if lookupErr == nil {
-		enabled, err := d.workspaceEligibility(ctx, webOwner(ctx))
-		if err == nil && !enabled {
-			return nil
-		}
-		lookupErr = err
+	enabled, err := d.workspaceEligibility(ctx, webOwner(ctx))
+	if err == nil && !enabled {
+		return nil
 	}
+	lookupErr := errors.Join(err, layoutErr)
 	if !bound && d.db != nil {
 		var err error
 		pin, err = NewSessionSandboxPinner(d.db).Read(ctx, sessionID)

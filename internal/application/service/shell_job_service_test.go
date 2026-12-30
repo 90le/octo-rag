@@ -1514,3 +1514,54 @@ func TestShellJobCancelWorkspacePublication(t *testing.T) {
 		})
 	}
 }
+
+func TestShellJobTerminalSandboxKeepsBackgroundLogs(t *testing.T) {
+	ctx, s, m, w := webToolsFixture(t)
+	svc, reader, _, bg := newRemoteServiceFixture(t)
+	w.activity = bg.Registry
+	terminal := NewSandboxTerminalService(s.sandboxPinner, m, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil, bg.Registry)
+	term, err := terminal.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{})
+	require.NoError(t, err)
+	owned := func() bool {
+		l := lockWebSession(webSID)
+		defer l.release(webSID)
+		return l.owned
+	}
+	require.True(t, owned())
+	const id = "sj_0123"
+	ref := w.sessionRef()
+	svc.newJobID = func() (string, error) { return id, nil }
+	snap := ownedRunningShellSnapshot(id, webSID, "sbx1")
+	reader.snapshots[id] = snap
+	svc.remoteRead = func(ctx context.Context, ref interfaces.SessionRef, ids []string, bindings map[string]string) ([]sandbox.ShellJobSnapshot, map[string]error) {
+		if !m.running {
+			return nil, map[string]error{id: sandbox.ErrNoLiveSessionSandbox}
+		}
+		return reader.batchRead(ctx, ref, ids, bindings)
+	}
+	submit := webJobSubmitter{svc, w}
+	sub, err := submit.SubmitShellJob(ctx, ref, tools.ShellJobSubmitRequest{Command: "true", RunID: "first"})
+	require.NoError(t, err)
+	require.True(t, sub.Background)
+	defer svc.dropWorkspaceSession(ctx, ref)
+	require.NoError(t, term.Session.Close())
+	require.Equal(t, ErrTerminalSaveDeferred, term.OnClose(ctx))
+	m.files["/workspace/result.txt"] = "ready"
+	snap.Status.State = interfaces.WorkStateSucceeded
+	snap.Stdout.Text = "complete"
+	snap.Stderr.Text = "diagnostic"
+	reader.snapshots[id] = snap
+	_, err = svc.Status(ctx, ref, []string{id}, interfaces.StatusOptions{Detailed: true, RunID: "first"})
+	require.NoError(t, err)
+	require.False(t, owned())
+	require.Zero(t, m.stops)
+	got, err := svc.Status(ctx, ref, []string{id}, interfaces.StatusOptions{Detailed: true, RunID: "next"})
+	require.NoError(t, err)
+	require.True(t, got[0].Terminal)
+	payload := got[0].Payload.(ShellJobPayload)
+	require.Equal(t, "complete", payload.Stdout)
+	require.Equal(t, "diagnostic", payload.Stderr)
+	data, err := w.ReadSessionFile(ctx, webSID, "/workspace/result.txt")
+	require.NoError(t, err)
+	require.Equal(t, "ready", string(data))
+}

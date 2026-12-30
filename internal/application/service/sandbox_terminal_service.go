@@ -386,6 +386,22 @@ func terminalHasActiveTurn(ctx context.Context, mgr any, sid string) (bool, erro
 	return false, nil
 }
 
+// Do not silently turn a recovery reconnect into adoption of a different
+// running container. A stopped sandbox still follows the explicit resume path.
+func (w *webWorkspaceTools) checkTerminalRecovery(ctx context.Context, l *webLiveSession) (bool, error) {
+	if l.scope != w.ws.scope {
+		return false, ErrWorkspaceConflict
+	}
+	if l.binding != "" && w.requireRunning(ctx) == nil {
+		id, found, err := boundSandboxIDChecked(ctx, w.mgr, w.sid)
+		if err != nil || !found || id != l.binding {
+			return false, errors.Join(ErrWorkspaceConflict, err)
+		}
+		return false, nil
+	}
+	return w.clearLostUnsaved(ctx, l), nil
+}
+
 func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWorkspaceTools, opts sandbox.RemoteTerminalOptions) (opened *SessionTerminal, openErr error) {
 	l := lockWebSession(w.sid)
 	defer l.release(w.sid)
@@ -420,7 +436,9 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 	// A different replica may already have a PTY on this tree. Attach to
 	// its live bytes without rehydrating over uncommitted edits.
 	if l.active == 0 && l.unsaved {
-		w.clearLostUnsaved(ctx, l)
+		if _, err := w.checkTerminalRecovery(ctx, l); err != nil {
+			return nil, err
+		}
 	}
 	activeTurn, err := terminalHasActiveTurn(ctx, w.mgr, w.sid)
 	if err != nil {
@@ -434,11 +452,18 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 		}
 		for _, item := range items {
 			if item.Kind == interfaces.ActivityKindSandboxTerminalRecovery && !l.unsaved && !l.tainted {
-				w.adoptRecovery(l, item.ID)
-				if w.clearLostUnsaved(ctx, l) {
-					continue
+				if err := w.adoptRecovery(l, item); err != nil {
+					return nil, err
 				}
 				adoptedRemote = true
+				cleared, err := w.checkTerminalRecovery(ctx, l)
+				if err != nil {
+					return nil, err
+				}
+				if cleared {
+					adoptedRemote = false
+					continue
+				}
 			}
 			hydrate = false
 		}
@@ -513,7 +538,7 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 			l.owned = l.owned || replaced
 		}
 	}
-	if l.binding == "" {
+	if l.binding == "" && !l.unsaved {
 		id, found, err := boundSandboxIDChecked(ctx, w.mgr, w.sid)
 		if err != nil {
 			return nil, err
@@ -650,14 +675,66 @@ func (l *webLiveSession) hasTerminal(id string) bool {
 	return false
 }
 
-func (l *webLiveSession) refreshTerminalBases(ctx context.Context) error {
-	// A local-only lookup can still include unrelated, uncommitted files
-	// after an inline command publishes its own changes.
-	if l.lookup != nil || l.unsaved {
+// The lease title identifies a revision in this authorized workspace,
+// never a digest inferred from a potentially dirty container.
+func (w *webWorkspaceTools) loadTerminalBase(ctx context.Context, l *webLiveSession, title string) error {
+	rev, ok := parseTerminalBaseTitle(title)
+	if !ok {
+		return ErrWorkspaceConflict
+	}
+	if terminalBaseTitle(l.base) == title {
+		return nil
+	}
+	if rev == "" {
+		return ErrWorkspaceConflict
+	}
+	base, err := w.ws.manifest(ctx, w.ws.scope, rev)
+	if err != nil || base == nil || base.RevisionID != rev || (l.base != nil && base.Sequence <= l.base.Sequence) {
+		return errors.Join(ErrWorkspaceConflict, err)
+	}
+	l.base = base
+	return nil
+}
+
+func (w *webWorkspaceTools) reloadTerminalBase(ctx context.Context, l *webLiveSession, pty *terminalPresence) error {
+	items, err := w.activity.List(ctx, w.sessionRef())
+	if err != nil {
+		return err
+	}
+	for _, item := range items {
+		if item.Kind == interfaces.ActivityKindSandboxTerminal && item.ID == pty.id {
+			if item.Title == "" || l.unsaved || l.lookup != nil {
+				return nil
+			}
+			return w.loadTerminalBase(ctx, l, item.Title)
+		}
+	}
+	return ErrWorkspaceConflict
+}
+
+func (w *webWorkspaceTools) refreshTerminalBases(ctx context.Context, l *webLiveSession) error {
+	if w.activity == nil || l.lookup != nil || l.unsaved {
 		return nil
 	}
 	for p := range l.terminals {
-		if err := p.publishBase(ctx, l.base); err != nil {
+		if p.lost.Load() {
+			return ErrWorkspaceConflict
+		}
+	}
+	items, err := w.activity.List(ctx, w.sessionRef())
+	if err != nil {
+		return err
+	}
+	title := terminalBaseTitle(l.base)
+	for _, item := range items {
+		if item.Kind != interfaces.ActivityKindSandboxTerminal || item.Title == "" || item.Title == title {
+			continue
+		}
+		if _, ok := parseTerminalBaseTitle(item.Title); !ok {
+			return ErrWorkspaceConflict
+		}
+		item.Title = title
+		if err := w.activity.Add(ctx, w.sessionRef(), item, terminalLeaseTTL, 0); err != nil {
 			return err
 		}
 	}
@@ -755,7 +832,7 @@ func (s *SandboxTerminalService) joinTerminal(ctx context.Context, w *webWorkspa
 			continue
 		}
 		hydrate = false
-		if item.Kind == interfaces.ActivityKindSandboxTerminalRecovery && item.ID != l.recoveryID {
+		if item.Kind == interfaces.ActivityKindSandboxTerminalRecovery && (item.ID != l.recoveryID || item.Title != recoveryScopeTitle(w.ws.scope)) {
 			return pty, false, ErrWorkspaceConflict
 		}
 		if item.Kind == interfaces.ActivityKindSandboxTerminal {
@@ -765,6 +842,9 @@ func (s *SandboxTerminalService) joinTerminal(ctx context.Context, w *webWorkspa
 					return pty, false, ErrWorkspaceConflict
 				}
 			} else if !l.unsaved {
+				if title != "" && title != item.Title {
+					return pty, false, ErrWorkspaceConflict
+				}
 				title = item.Title
 			}
 		}

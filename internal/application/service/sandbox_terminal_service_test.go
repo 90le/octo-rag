@@ -1338,7 +1338,7 @@ func TestSandboxTerminalForeignAdoptionRollback(t *testing.T) {
 	m.running = true
 	m.files["/workspace/"+webScopeFile] = workspaceScopeDigest(w.ws.scope)
 	m.files["/workspace/a"] = "unsaved"
-	recovery := interfaces.BackgroundActivity{ID: "unsaved_web", Kind: interfaces.ActivityKindSandboxTerminalRecovery}
+	recovery := interfaces.BackgroundActivity{ID: "unsaved_web", Kind: interfaces.ActivityKindSandboxTerminalRecovery, Title: recoveryScopeTitle(w.ws.scope)}
 	require.NoError(t, registry.Add(ctx, w.sessionRef(), recovery, time.Minute, 0))
 	_, err := svc.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{}, other.ID)
 	require.ErrorIs(t, err, ErrWorkspaceConflict)
@@ -1381,7 +1381,10 @@ func TestSandboxTerminalPeerResolvedRecovery(t *testing.T) {
 			require.NotEmpty(t, id)
 			require.NotNil(t, p)
 			peer := &webLiveSession{}
-			w.adoptRecovery(peer, id)
+			items, err := registry.List(ctx, w.sessionRef())
+			require.NoError(t, err)
+			require.Len(t, items, 1)
+			require.NoError(t, w.adoptRecovery(peer, items[0]))
 			require.NoError(t, w.join(ctx, peer, false))
 			m.files[file] = "resolved"
 			require.NoError(t, w.finishLocked(ctx, peer, nil, nil))
@@ -2034,4 +2037,158 @@ func TestSandboxTerminalPreJoinFailureReclaimsProvision(t *testing.T) {
 	}, 5*time.Second, 20*time.Millisecond)
 	require.Equal(t, 1, m.stops)
 	require.False(t, m.running)
+}
+
+func TestSandboxTerminalPeerShellBaseline(t *testing.T) {
+	ctx, s, m, w := webToolsFixture(t)
+	reg := background.NewMemoryActivityRegistry(nil)
+	w.activity = reg
+	svc := NewSandboxTerminalService(s.sandboxPinner, m, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil, reg)
+	const file = "/workspace/shared.md"
+	require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("first")))
+	// Replica A holds only its own local live session. B uses the regular execution path.
+	owner := &webLiveSession{}
+	pty, joined, err := svc.joinTerminal(ctx, w, owner, true)
+	require.NoError(t, err)
+	require.True(t, joined)
+	defer func() { require.NoError(t, pty.release(ctx)) }()
+	before := owner.base.RevisionID
+	require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("direct")))
+	checkTitle := func(rev string) {
+		items, e := reg.List(ctx, w.sessionRef())
+		require.NoError(t, e)
+		for _, item := range items {
+			if item.ID == pty.id {
+				require.Equal(t, "base:"+rev, item.Title)
+				return
+			}
+		}
+		t.Fatal("peer terminal missing")
+	}
+	checkTitle(before)
+	m.files["/workspace/terminal.md"] = "unsaved"
+	head, err := w.ws.manifest(ctx, w.ws.scope, "")
+	require.NoError(t, err)
+	m.duringExec = func() {
+		checkTitle(head.RevisionID)
+		require.Equal(t, "direct", m.files[file])
+		require.Equal(t, "unsaved", m.files["/workspace/terminal.md"])
+		m.files["/workspace/shell.md"] = "written"
+	}
+	_, err = w.ExecShellCommand(ctx, webSID, "inspect", "", time.Minute, nil)
+	require.NoError(t, err)
+	head, err = w.ws.manifest(ctx, w.ws.scope, "")
+	require.NoError(t, err)
+	checkTitle(head.RevisionID)
+	m.files["/workspace/last.md"] = "late"
+	require.NoError(t, w.finishLocked(ctx, owner, nil, pty))
+	for name, want := range map[string]string{"last": "late", "shell": "written", "terminal": "unsaved", "shared": "direct"} {
+		data, e := w.ReadSessionFile(ctx, webSID, "/workspace/"+name+".md")
+		require.NoError(t, e)
+		require.Equal(t, want, string(data))
+	}
+	require.Zero(t, m.stops)
+}
+
+func TestSandboxTerminalRepairRecoveryMarker(t *testing.T) {
+	for _, mode := range []string{"local-missing", "local-corrupt", "peer-missing", "peer-corrupt"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, s, m, w := webToolsFixture(t)
+			manager := &resumedTerminalManager{m, "original", "original"}
+			reg := background.NewMemoryActivityRegistry(nil)
+			svc := NewSandboxTerminalService(s.sandboxPinner, terminalPrepResolver{manager}, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil, reg)
+			w.activity, w.mgr = reg, manager
+			m.running = true
+			const marker = "/workspace/" + webScopeFile
+			const file = "/workspace/recover.md"
+			var closeTerm func() error
+			if strings.HasPrefix(mode, "peer") {
+				remote := &webLiveSession{binding: "original"}
+				lease, joined, err := svc.joinTerminal(ctx, w, remote, true)
+				require.NoError(t, err)
+				require.True(t, joined)
+				closeTerm = func() error { return w.finishLocked(ctx, remote, nil, lease) }
+				defer func() { require.NoError(t, w.clearRecovery(ctx, remote)) }()
+			} else {
+				term, err := svc.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{})
+				require.NoError(t, err)
+				closeTerm = func() error { require.NoError(t, term.Session.Close()); return term.OnClose(ctx) }
+			}
+			m.files[file] = "unfinished"
+			delete(m.files, marker)
+			expected := sandbox.AtomicCreateOnly
+			if strings.HasSuffix(mode, "corrupt") {
+				m.files[marker] = "broken"
+				expected = digestOf("broken")
+			}
+			require.ErrorIs(t, closeTerm(), ErrWorkspaceConflict)
+			items, err := reg.List(ctx, w.sessionRef())
+			require.NoError(t, err)
+			require.Len(t, items, 1)
+			require.Equal(t, "scope:"+workspaceScopeDigest(w.ws.scope), items[0].Title)
+			require.Equal(t, "unsaved_original", items[0].ID)
+			var observed string
+			m.beforeWrite = func(file, digest string) {
+				if file == marker {
+					observed = digest
+				}
+			}
+			retry, err := svc.OpenSessionTerminal(ctx, webSID, sandbox.RemoteTerminalOptions{})
+			require.NoError(t, err)
+			require.True(t, retry.PendingRecovery)
+			require.Equal(t, expected, observed)
+			require.Equal(t, workspaceScopeDigest(w.ws.scope), m.files[marker])
+			require.Equal(t, "unfinished", m.files[file])
+			m.files[file] = "fixed"
+			require.NoError(t, retry.Session.Close())
+			require.NoError(t, retry.OnClose(ctx))
+			got, err := w.ReadSessionFile(ctx, webSID, file)
+			require.NoError(t, err)
+			require.Equal(t, "fixed", string(got))
+			items, err = reg.List(ctx, w.sessionRef())
+			require.NoError(t, err)
+			require.Empty(t, items)
+		})
+	}
+}
+
+func TestSandboxTerminalRecoveryScopeGuard(t *testing.T) {
+	for _, mode := range []string{"unknown", "replaced", "foreign-scope", "foreign-marker", "marker-race", "missing-title"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, s, m, w := webToolsFixture(t)
+			manager := &resumedTerminalManager{m, "original", "original"}
+			m.running = true
+			reg := background.NewMemoryActivityRegistry(nil)
+			svc := NewSandboxTerminalService(s.sandboxPinner, terminalPrepResolver{manager}, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil, reg)
+			item := interfaces.BackgroundActivity{ID: "unsaved_original", Kind: interfaces.ActivityKindSandboxTerminalRecovery, Title: recoveryScopeTitle(w.ws.scope)}
+			const marker = "/workspace/" + webScopeFile
+			switch mode {
+			case "unknown":
+				item.ID = "unsaved_web"
+			case "replaced":
+				manager.binding = "replacement"
+			case "foreign-scope":
+				item.Title = "scope:" + digestOf("other")
+			case "missing-title":
+				item.Title = ""
+			case "foreign-marker":
+				m.files[marker] = digestOf("other")
+			case "marker-race":
+				m.beforeWrite = func(_, _ string) { m.files[marker] = digestOf("other") }
+			}
+			require.NoError(t, reg.Add(ctx, w.sessionRef(), item, time.Minute, 0))
+			_, err := svc.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{})
+			require.ErrorIs(t, err, ErrWorkspaceConflict)
+			require.Zero(t, m.markers+m.stops+m.starts)
+			if mode == "foreign-marker" || mode == "marker-race" {
+				require.Equal(t, digestOf("other"), m.files[marker])
+			} else {
+				require.NotContains(t, m.files, marker)
+			}
+			items, err := reg.List(ctx, w.sessionRef())
+			require.NoError(t, err)
+			require.Len(t, items, 1)
+			require.Equal(t, item.ID, items[0].ID)
+		})
+	}
 }

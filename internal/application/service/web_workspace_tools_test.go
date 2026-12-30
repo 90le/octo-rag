@@ -1847,3 +1847,62 @@ func TestWebWorkspacePrunesRuntimeDirectories(t *testing.T) {
 		require.Equal(t, []string{"code/.GIT", "Output", "Input", "project"}, store.visited[i*4:(i+1)*4])
 	}
 }
+
+func TestWebWorkspacePeerShellRejectsUnsafeActivity(t *testing.T) {
+	for _, mode := range []string{"shell", "sync", "recovery", "other", "blank", "mismatched", "foreign", "dirty"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, _, m, w := webToolsFixture(t)
+			reg := background.NewMemoryActivityRegistry(nil)
+			w.activity = reg
+			m.running = true
+			m.files["/workspace/"+webScopeFile] = workspaceScopeDigest(w.ws.scope)
+			title := "base:"
+			item := interfaces.BackgroundActivity{Kind: interfaces.ActivityKindSandboxTerminal, ID: "peer", Title: title}
+			require.NoError(t, reg.Add(ctx, w.sessionRef(), item, time.Minute, 0))
+			item.ID = "other"
+			switch mode {
+			case "sync":
+				item.Kind = interfaces.ActivityKindSandboxWorkspaceSync
+			case "recovery":
+				item.Kind = interfaces.ActivityKindSandboxTerminalRecovery
+			case "shell", "other":
+				item.Kind = mode
+			case "blank":
+				item.Title = ""
+			case "mismatched":
+				item.Title = "base:another"
+			case "foreign":
+				m.files["/workspace/"+webScopeFile] = digestOf("foreign")
+			case "dirty":
+				require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, "/workspace/new", []byte("direct")))
+				m.files["/workspace/new"] = "local"
+			}
+			require.NoError(t, reg.Add(ctx, w.sessionRef(), item, time.Minute, 0))
+			ran := false
+			m.duringExec = func() { ran = true }
+			_, err := w.ExecShellCommand(ctx, webSID, "inspect", "", time.Minute, nil)
+			if mode == "dirty" {
+				require.ErrorIs(t, err, sandbox.ErrSandboxFileConflict)
+				require.Equal(t, "local", m.files["/workspace/new"])
+			} else {
+				require.ErrorIs(t, err, ErrWorkspaceConflict)
+			}
+			require.False(t, ran)
+			require.Zero(t, m.stops+m.starts+m.markers)
+		})
+	}
+}
+
+func TestWebWorkspaceRepairRejectsBindingRace(t *testing.T) {
+	ctx, _, m, w := webToolsFixture(t)
+	m.running = true
+	shell := &pinnedWebShell{webTestManager: m, binding: "original", replace: true}
+	w.mgr, w.shell = shell, shell
+	l := &webLiveSession{binding: "original", scope: w.ws.scope, unsaved: true}
+	err := w.join(ctx, l, false)
+	require.ErrorIs(t, err, ErrWorkspaceConflict)
+	require.ErrorIs(t, err, sandbox.ErrBoundSandboxChanged)
+	require.Equal(t, "original", shell.opts.ExpectedSandboxID)
+	require.False(t, shell.executed)
+	require.Zero(t, m.markers)
+}

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -411,4 +412,16 @@ func TestWorkspaceCheckpointerForeignSandbox(t *testing.T) {
 			require.Nil(t, store.created.ForkBootstrap)
 		})
 	}
+}
+
+func TestWorkspaceCheckpointerLayoutErrorChecksEligibility(t *testing.T) {
+	ctx, s, _, _ := webToolsFixture(t)
+	cp := NewWorkspaceCheckpointer(&failedLayoutRewindPort{newFakeRewindPort()}).WithWorkspace(s.db, s.fileService, nil, nil)
+	got := cp.Checkpoint(ctx, webSID, "sbx-1", "first")
+	require.NotNil(t, got)
+	require.Equal(t, unavailableWorkspaceScope, got.WorkspaceScopeKey)
+	policy := TenantSandboxConfigService{repo: repository.NewTenantSandboxConfigRepository(s.db), now: time.Now}
+	_, err := policy.WorkspacePolicySettings(workspacePolicyCtx(7, types.TenantRoleAdmin), 7, "", policyPatch(1, `{"web":false}`))
+	require.NoError(t, err)
+	require.Nil(t, cp.Checkpoint(ctx, webSID, "sbx-1", "second"))
 }

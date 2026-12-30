@@ -536,18 +536,34 @@ func (w *webWorkspaceTools) joinWithTerminalBase(ctx context.Context, l *webLive
 	if err != nil {
 		return err
 	}
-	if l.active > 0 || l.unsaved {
+	peerShell := hydrate && peerTitle != ""
+	if peerShell && l.active == 0 {
+		// The other replica's PTY already initialized this exact tree.
+		// Never prepare or relabel it, even if its baseline is empty.
+		if l.unsaved || w.requireRunning(ctx) != nil {
+			return ErrWorkspaceConflict
+		}
+		l.scope, l.lookup, l.base = w.ws.scope, nil, nil
+	}
+	if l.active > 0 || l.unsaved || peerShell {
 		if l.scope != w.ws.scope {
 			return ErrWorkspaceConflict
 		}
-		if err := w.verifyScope(ctx); err != nil {
-			return err
-		}
 		if l.unsaved && l.active == 0 && !hydrate {
+			if err := w.verifyRecoveryScope(ctx, l); err != nil {
+				return err
+			}
 			if err := w.reconcileRecovery(ctx, l, head); err != nil {
 				return err
 			}
 			l.base = head
+		} else if err := w.verifyScope(ctx); err != nil {
+			return err
+		}
+		if peerTitle != "" && !l.unsaved {
+			if err := w.loadTerminalBase(ctx, l, peerTitle); err != nil {
+				return err
+			}
 		}
 		if hydrate && head != nil && (l.base == nil || l.base.RevisionID != head.RevisionID || l.lookup != nil) {
 			if err := w.hydrate(ctx, head, l); err != nil {
@@ -556,7 +572,7 @@ func (w *webWorkspaceTools) joinWithTerminalBase(ctx context.Context, l *webLive
 			l.base = head
 			// A direct Web edit may have advanced the baseline even if the
 			// command about to run produces no further changes.
-			if err := l.refreshTerminalBases(ctx); err != nil {
+			if err := w.refreshTerminalBases(ctx, l); err != nil {
 				return err
 			}
 		}
@@ -570,20 +586,11 @@ func (w *webWorkspaceTools) joinWithTerminalBase(ctx context.Context, l *webLive
 				return err
 			}
 		}
-		if rev, ok := parseTerminalBaseTitle(peerTitle); !hydrate && ok {
-			// A peer may already have edited the disk. Only the revision
-			// advertised by its server-side lease is the initial baseline.
-			if rev == "" {
-				head = nil
-			} else if head == nil || head.RevisionID != rev {
-				head, err = w.ws.manifest(ctx, w.ws.scope, rev)
-				if err != nil {
-					return err
-				}
-				if head == nil || head.RevisionID != rev {
-					return ErrWorkspaceConflict
-				}
+		if !hydrate && peerTitle != "" {
+			if err := w.loadTerminalBase(ctx, l, peerTitle); err != nil {
+				return err
 			}
+			head = l.base
 		} else if !hydrate {
 			lookup, clean, err := w.compareTree(ctx, l, head)
 			if err != nil {
@@ -727,6 +734,79 @@ func (w *webWorkspaceTools) verifyScope(ctx context.Context) error {
 	return nil
 }
 
+// Only an authenticated recovery of the very same container can repair
+// malformed marker bytes. A valid foreign digest is never repairable.
+func (w *webWorkspaceTools) verifyRecoveryScope(ctx context.Context, l *webLiveSession) error {
+	if l.scope != w.ws.scope || !l.unsaved {
+		return ErrWorkspaceConflict
+	}
+	if err := w.verifyScope(ctx); err == nil {
+		return nil
+	}
+	if l.binding == "" || w.requireRunning(ctx) != nil {
+		return ErrWorkspaceConflict
+	}
+	file := w.layout.Root + "/" + webScopeFile
+	expected := sandbox.AtomicCreateOnly
+	stat, err := w.SessionFileStore.StatSessionFile(ctx, w.sid, file)
+	switch {
+	case sandbox.IsRemoteNotFound(err), errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		return errors.Join(ErrWorkspaceConflict, err)
+	case stat != nil:
+		reader, ok := w.SessionFileStore.(boundedWebReader)
+		if !ok || stat.Type != sandbox.RemoteEntryFile || stat.Size < 0 || stat.Size > 8<<20 {
+			return ErrWorkspaceConflict
+		}
+		raw, readErr := reader.ReadSessionFileBounded(ctx, w.sid, file, max(1, stat.Size))
+		if readErr != nil || int64(len(raw)) != stat.Size || workspaceHash.Match(raw) || bytes.HasPrefix(raw, []byte("fork:")) {
+			return errors.Join(ErrWorkspaceConflict, readErr)
+		}
+		expected = workspaceDigest(raw)
+	}
+	id, found, err := boundSandboxIDChecked(ctx, w.mgr, w.sid)
+	if err != nil || !found || id != l.binding {
+		return errors.Join(ErrWorkspaceConflict, err)
+	}
+	if err := w.markScope(ctx, expected, l.binding); err != nil {
+		return errors.Join(ErrWorkspaceConflict, err)
+	}
+	id, found, err = boundSandboxIDChecked(ctx, w.mgr, w.sid)
+	if err != nil || !found || id != l.binding {
+		return errors.Join(ErrWorkspaceConflict, err)
+	}
+	return w.verifyScope(ctx)
+}
+
+func (w *webWorkspaceTools) markScope(ctx context.Context, expected, binding string) error {
+	digest := workspaceScopeDigest(w.ws.scope)
+	if shell, ok := w.shell.(sandbox.SessionInstallShellExecutor); ok && binding != "" {
+		// The normal file writer can provision on a lost binding. Pin the
+		// recovery CAS itself so it cannot stamp a replacement in that race.
+		name := base64.StdEncoding.EncodeToString([]byte(webScopeFile))
+		token := webRestorePrefix + uuid.NewString() + "-"
+		cmd := fmt.Sprintf(`for p in /usr/local/bin/python3 /usr/bin/python3; do
+ [ -x "$p" ] && exec "$p" -I -B -S -c '%s' %s %s 0 %s %s %s
+done
+exit 127`, webRestoreProgram, name, token, workspaceDigest([]byte(digest)), expected, digest)
+		result, err := shell.ExecShellCommandWithOptions(ctx, w.sid, cmd, sandbox.ShellExecOptions{
+			ExpectedSandboxID: binding, WorkDir: w.layout.Root, Timeout: time.Minute, SkipWorkspacePrep: true,
+		})
+		if err != nil {
+			return err
+		}
+		if result == nil || result.ExitCode != 0 || result.Killed || result.Error != "" {
+			return ErrWorkspaceConflict
+		}
+		return nil
+	}
+	writer, ok := w.SessionFileStore.(sandbox.AtomicSessionFileWriter)
+	if !ok {
+		return sandbox.ErrSandboxCASUnsupported
+	}
+	return writer.WriteSessionWorkspaceFileIfMatch(ctx, w.sid, w.layout.Root+"/"+webScopeFile, []byte(digest), expected)
+}
+
 // Skip only exact runtime directory names. Case variants must reach
 // manifest validation, and legacy project files must still be discovered.
 func (w *webWorkspaceTools) listWorkspaceFiles(ctx context.Context) ([]sandbox.RemoteDirEntry, error) {
@@ -813,11 +893,7 @@ func (w *webWorkspaceTools) prepareScope(ctx context.Context, l *webLiveSession,
 			return ErrWorkspaceConflict
 		}
 	}
-	writer, ok := w.SessionFileStore.(sandbox.AtomicSessionFileWriter)
-	if !ok {
-		return sandbox.ErrSandboxCASUnsupported
-	}
-	if err := writer.WriteSessionWorkspaceFileIfMatch(ctx, w.sid, w.layout.Root+"/"+webScopeFile, []byte(digest), expected); err != nil {
+	if err := w.markScope(ctx, expected, ""); err != nil {
 		return err
 	}
 	if foreign && l.owned {
@@ -1009,6 +1085,11 @@ try:
  h=hashlib.sha256()
  fd=os.open(tmp,os.O_WRONLY|os.O_NOFOLLOW|os.O_CREAT|os.O_EXCL,0o600,dir_fd=root)
  with os.fdopen(fd,"wb") as out:
+  if len(sys.argv)==7:
+   if chunks or parts!=[".octo-workspace-scope"]: raise ValueError()
+   marker=sys.argv[6].encode("ascii")
+   h.update(marker)
+   out.write(marker)
   for chunk in chunks:
    src=os.open(chunk,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=root)
    with os.fdopen(src,"rb") as inp:
@@ -1323,7 +1404,7 @@ func (w *webWorkspaceTools) syncBack(ctx context.Context, l *webLiveSession, lea
 			}
 		}
 		l.base = saved
-		if err := l.refreshTerminalBases(ctx); err != nil {
+		if err := w.refreshTerminalBases(ctx, l); err != nil {
 			return err
 		}
 		for _, edit := range edits {
@@ -1495,16 +1576,26 @@ func (w *webWorkspaceTools) unchangedAgainstHead(ctx context.Context, l *webLive
 	return err == nil && clean
 }
 
-func (w *webWorkspaceTools) adoptRecovery(l *webLiveSession, id string) {
-	l.recoveryID = id
+func recoveryScopeTitle(scope WorkspaceScope) string {
+	return "scope:" + workspaceScopeDigest(scope)
+}
+
+func (w *webWorkspaceTools) adoptRecovery(l *webLiveSession, item interfaces.BackgroundActivity) error {
+	binding, ok := strings.CutPrefix(item.ID, "unsaved_")
+	if item.Kind != interfaces.ActivityKindSandboxTerminalRecovery || item.Title != recoveryScopeTitle(w.ws.scope) || !ok || binding == "" {
+		return ErrWorkspaceConflict
+	}
+	l.recoveryID = item.ID
 	l.recoveryTools = w
 	l.unsaved = true
 	l.scope = w.ws.scope
 	l.base = nil
 	l.lookup = nil
-	if id != "unsaved_web" {
-		l.binding = strings.TrimPrefix(id, "unsaved_")
+	l.binding = ""
+	if item.ID != "unsaved_web" {
+		l.binding = binding
 	}
+	return nil
 }
 
 func (w *webWorkspaceTools) clearRecovery(ctx context.Context, l *webLiveSession) error {
@@ -1575,15 +1666,14 @@ func (w *webWorkspaceTools) protectRecovery(ctx context.Context, l *webLiveSessi
 	}
 	id := l.recoveryID
 	if id == "" {
-		if bound, ok := w.mgr.(webBinding); ok && l.binding == "" {
-			l.binding, _ = bound.BoundSandboxID(ctx, w.sid)
-		}
+		// Only advertise the binding verified at join, never one first
+		// discovered after a failed save.
 		id = "unsaved_web"
 		if l.binding != "" {
 			id = "unsaved_" + l.binding
 		}
 	}
-	p, err := w.addPresence(ctx, interfaces.ActivityKindSandboxTerminalRecovery, id, "", recoveryLeaseTTL, 0)
+	p, err := w.addPresence(ctx, interfaces.ActivityKindSandboxTerminalRecovery, id, recoveryScopeTitle(w.ws.scope), recoveryLeaseTTL, 0)
 	if err != nil {
 		return err
 	}
@@ -1794,6 +1884,43 @@ func (w *webWorkspaceTools) beginBound(ctx context.Context) (string, error) {
 	return l.binding, nil
 }
 
+// A remote shell may join only PTYs that agree on one server-published
+// baseline. Check again after acquiring the sole publication lease.
+func (w *webWorkspaceTools) shellPeerTitle(ctx context.Context, l *webLiveSession, ownID string) (string, error) {
+	items, err := w.activity.List(ctx, w.sessionRef())
+	if err != nil {
+		return "", err
+	}
+	var title string
+	held := ownID == ""
+	for _, item := range items {
+		switch item.Kind {
+		case interfaces.ActivityKindSandboxWorkspaceSync:
+			if ownID == "" || item.ID != ownID {
+				return "", ErrWorkspaceConflict
+			}
+			held = true
+		case interfaces.ActivityKindSandboxTerminal:
+			if _, ok := parseTerminalBaseTitle(item.Title); !ok || (title != "" && title != item.Title) {
+				return "", ErrWorkspaceConflict
+			}
+			title = item.Title
+		case interfaces.ActivityKindSandboxTerminalRecovery:
+			// Only discard an obsolete recovery before acquiring the lease.
+			remote := &webLiveSession{}
+			if ownID != "" || l.unsaved || w.adoptRecovery(remote, item) != nil || !w.clearLostUnsaved(ctx, remote) {
+				return "", ErrWorkspaceConflict
+			}
+		default:
+			return "", ErrWorkspaceConflict
+		}
+	}
+	if !held {
+		return "", ErrWorkspaceConflict
+	}
+	return title, nil
+}
+
 func (w *webWorkspaceTools) beginLocked(ctx context.Context, l *webLiveSession) error {
 	if w.ws == nil {
 		return ErrWorkspaceUnavailable
@@ -1815,35 +1942,29 @@ func (w *webWorkspaceTools) beginLocked(ctx context.Context, l *webLiveSession) 
 			}
 		}
 	}
+	var peerTitle string
 	if l.active == 0 && w.activity != nil {
-		items, err := w.activity.List(ctx, w.sessionRef())
+		title, err := w.shellPeerTitle(ctx, l, "")
 		if err != nil {
 			return err
 		}
-		// Recovery may belong to a different replica. Only discard its
-		// lease if the provider confirms that the original binding is gone.
-		for _, item := range items {
-			if item.Kind == interfaces.ActivityKindSandboxTerminalRecovery && !l.unsaved {
-				// Merely observing another replica's recovery must not pin
-				// local refs after that replica successfully saves.
-				remote := &webLiveSession{}
-				w.adoptRecovery(remote, item.ID)
-				if w.clearLostUnsaved(ctx, remote) {
-					continue
-				}
-			}
+		peerTitle = title
+	}
+	if peerTitle != "" {
+		if w.requireRunning(ctx) != nil || w.verifyScope(ctx) != nil {
 			return ErrWorkspaceConflict
 		}
-	}
-	// Resolve before inspecting the tree or registering sync activity.
-	// The provider may recover an orphan, or spend the turn's one rebuild.
-	if l.active == 0 && !l.unsaved && w.shell != nil {
-		if err := w.resolveBeforeLease(ctx); err != nil {
+	} else {
+		// Resolve before inspecting an idle tree. The provider may recover
+		// an orphan or spend the turn's one stale-image rebuild.
+		if l.active == 0 && !l.unsaved && w.shell != nil {
+			if err := w.resolveBeforeLease(ctx); err != nil {
+				return err
+			}
+		}
+		if _, err := w.recycleBeforeLease(ctx, l); err != nil {
 			return err
 		}
-	}
-	if _, err := w.recycleBeforeLease(ctx, l); err != nil {
-		return err
 	}
 	var lease *terminalPresence
 	var err error
@@ -1856,9 +1977,9 @@ func (w *webWorkspaceTools) beginLocked(ctx context.Context, l *webLiveSession) 
 			return err
 		}
 		if l.active == 0 {
-			var current []interfaces.BackgroundActivity
-			current, err = w.activity.List(ctx, w.sessionRef())
-			if err == nil && (len(current) != 1 || current[0].ID != lease.id) {
+			var current string
+			current, err = w.shellPeerTitle(ctx, l, lease.id)
+			if err == nil && current != peerTitle {
 				err = ErrWorkspaceConflict
 			}
 		}
@@ -1869,7 +1990,19 @@ func (w *webWorkspaceTools) beginLocked(ctx context.Context, l *webLiveSession) 
 			go lease.maintain(context.WithoutCancel(ctx), nil)
 		}
 		call, stop := lease.guard(ctx)
-		err = w.join(call, l, true)
+		// A peer shell may have published a newer baseline since our
+		// local terminal opened. Use it for local commands as well.
+		if lease != nil && l.active > 0 {
+			for p := range l.terminals {
+				err = w.reloadTerminalBase(call, l, p)
+				if err != nil {
+					break
+				}
+			}
+		}
+		if err == nil {
+			err = w.joinWithTerminalBase(call, l, true, peerTitle, true)
+		}
 		if err == nil {
 			id, found, lookupErr := boundSandboxIDChecked(call, w.mgr, w.sid)
 			_, checked := w.mgr.(checkedBoundSandbox)
@@ -1985,6 +2118,11 @@ func (w *webWorkspaceTools) claimTerminalSync(ctx context.Context, l *webLiveSes
 			l.syncLease = syncLease
 			syncLease.renewEvery = w.recoveryRenewEvery
 			go syncLease.maintain(context.WithoutCancel(ctx), nil)
+			// A peer may have updated our baseline while we waited. Read
+			// our own lease under the exclusive lock before removing it.
+			if err := w.reloadTerminalBase(wait, l, pty); err != nil {
+				return false, err
+			}
 			if err := pty.release(wait); err != nil {
 				return false, err
 			}
@@ -2250,6 +2388,13 @@ func (s webJobSubmitter) SubmitShellJob(ctx context.Context, ref interfaces.Sess
 		}
 		return sub, settle(call, sub.Result.State)
 	}
+	// Background job logs outlive workspace publication. Leave this
+	// binding to normal idle management, unless revocation quarantined it.
+	l := lockWebSession(s.web.sid)
+	if !l.tainted && (expectedID == "" || l.binding == expectedID) {
+		l.owned = false
+	}
+	l.release(s.web.sid)
 	if hooked {
 		holder.HoldWorkspaceSync(call, ref, sub.Result.ID, settle)
 		if sub.Result.Terminal {
