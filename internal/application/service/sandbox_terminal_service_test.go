@@ -87,8 +87,8 @@ func TestSandboxTerminalWorkspaceLifecycle(t *testing.T) {
 	require.Equal(t, 1, m.starts)
 	require.Equal(t, 1, m.writes)
 	require.NoError(t, first.Session.Close())
-	require.NoError(t, first.OnClose(ctx))
-	require.NoError(t, first.OnClose(ctx))
+	require.Equal(t, ErrTerminalSaveDeferred, first.OnClose(ctx))
+	require.Equal(t, ErrTerminalSaveDeferred, first.OnClose(ctx))
 	require.Zero(t, m.stops)
 	require.NoError(t, second.Session.Close())
 	require.NoError(t, second.OnClose(ctx))
@@ -123,7 +123,7 @@ func TestSandboxTerminalActiveChat(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, w.begin(ctx))
 	require.NoError(t, term.Session.Close())
-	require.NoError(t, term.OnClose(ctx))
+	require.Equal(t, ErrTerminalSaveDeferred, term.OnClose(ctx))
 	require.Zero(t, m.stops)
 	require.NoError(t, w.finish(ctx, nil))
 	require.Equal(t, 1, m.stops)
@@ -248,7 +248,7 @@ func TestSandboxTerminalReplicaLease(t *testing.T) {
 	other := interfaces.BackgroundActivity{ID: "pty_replica_b", Kind: "sandbox_terminal", StartedAt: time.Now()}
 	require.NoError(t, registry.Add(ctx, ref, other, time.Minute, 0))
 	require.NoError(t, first.Session.Close())
-	require.NoError(t, first.OnClose(ctx))
+	require.Equal(t, ErrTerminalSaveDeferred, first.OnClose(ctx))
 	items, err = registry.List(ctx, ref)
 	require.NoError(t, err)
 	require.Len(t, items, 1)
@@ -467,7 +467,7 @@ func TestSandboxTerminalReplicaRecovery(t *testing.T) {
 	require.NoError(t, b.join(ctx, local, false))
 	lease, err := b.registerTerminal(ctx)
 	require.NoError(t, err)
-	require.NoError(t, a.OnClose(ctx))
+	require.Equal(t, ErrTerminalSaveDeferred, a.OnClose(ctx))
 	const file = "/workspace/notes.md"
 	m.files[file] = "unsaved"
 	require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("chat")))
@@ -562,7 +562,7 @@ func TestSandboxTerminalFreshReconnect(t *testing.T) {
 			require.Equal(t, "preserve", row.LastRequestState.ModelID)
 			require.True(t, row.LastRequestState.WebSearchEnabled)
 		}
-		require.NoError(t, second.OnClose(ctx))
+		require.Equal(t, ErrTerminalSaveDeferred, second.OnClose(ctx))
 		require.NoError(t, first.OnClose(ctx))
 	}
 }
@@ -830,7 +830,12 @@ func TestSandboxTerminalCrossReplicaPublication(t *testing.T) {
 				require.NoError(t, w.finishSyncLocked(ctx, replica, nil))
 				m.files["/workspace/late.txt"] = "sibling edit"
 			}
-			require.NoError(t, term.OnClose(ctx))
+			closeErr := term.OnClose(ctx)
+			if sibling != nil {
+				require.Equal(t, ErrTerminalSaveDeferred, closeErr)
+			} else {
+				require.NoError(t, closeErr)
+			}
 			head, err := w.ws.manifest(ctx, w.ws.scope, "")
 			require.NoError(t, err)
 			live, err := registry.List(ctx, w.sessionRef())
@@ -1494,14 +1499,20 @@ func TestSandboxTerminalSimultaneousFinalClose(t *testing.T) {
 	done := make(chan error, 2)
 	go func() { done <- w.finishLocked(ctx, left, nil, a) }()
 	go func() { done <- w.finishLocked(ctx, right, nil, b) }()
+	deferred := 0
 	for range 2 {
 		select {
 		case err := <-done:
-			require.NoError(t, err)
+			if IsTerminalSaveDeferredError(err) {
+				deferred++
+			} else {
+				require.NoError(t, err)
+			}
 		case <-time.After(6 * time.Second):
 			t.Fatal("concurrent close stalled")
 		}
 	}
+	require.Equal(t, 1, deferred)
 	require.EqualValues(t, 1, store.scans.Load())
 	got, err := w.ReadSessionFile(ctx, webSID, "/workspace/final")
 	require.NoError(t, err)
@@ -1533,7 +1544,7 @@ func TestSandboxTerminalPeerBaseline(t *testing.T) {
 			}
 			term, err := svc.OpenSessionTerminal(ctx, webSID, sandbox.RemoteTerminalOptions{})
 			require.NoError(t, err)
-			require.NoError(t, w.finishLocked(ctx, first, nil, lease))
+			require.Equal(t, ErrTerminalSaveDeferred, w.finishLocked(ctx, first, nil, lease))
 			items, err := registry.List(ctx, w.sessionRef())
 			require.NoError(t, err)
 			require.Len(t, items, 1)
@@ -1546,7 +1557,7 @@ func TestSandboxTerminalPeerBaseline(t *testing.T) {
 			require.Nil(t, third.lookup)
 			require.Equal(t, title, terminalBaseTitle(third.base))
 			require.NoError(t, term.Session.Close())
-			require.NoError(t, term.OnClose(ctx))
+			require.Equal(t, ErrTerminalSaveDeferred, term.OnClose(ctx))
 			err = w.finishLocked(ctx, third, nil, last)
 			defer func() { require.NoError(t, w.clearRecovery(ctx, third)) }()
 			if mode == "conflict" {
@@ -1638,7 +1649,7 @@ func TestSandboxTerminalLookupHandoff(t *testing.T) {
 			if mode == "clean" {
 				require.NoError(t, err)
 				require.True(t, joined)
-				require.NoError(t, first.OnClose(ctx))
+				require.Equal(t, ErrTerminalSaveDeferred, first.OnClose(ctx))
 				require.NoError(t, w.finishLocked(ctx, second, nil, peer))
 			} else {
 				if err == nil {
@@ -1648,7 +1659,7 @@ func TestSandboxTerminalLookupHandoff(t *testing.T) {
 				require.False(t, joined)
 				sibling, e := svc.OpenSessionTerminal(ctx, webSID, sandbox.RemoteTerminalOptions{})
 				require.NoError(t, e)
-				require.NoError(t, sibling.OnClose(ctx))
+				require.Equal(t, ErrTerminalSaveDeferred, sibling.OnClose(ctx))
 				require.NoError(t, first.OnClose(ctx))
 			}
 			data, err := w.ReadSessionFile(ctx, webSID, "/workspace/edit")
@@ -1990,4 +2001,37 @@ func TestSandboxTerminalUnconfirmedCloseRetainsRecovery(t *testing.T) {
 			require.True(t, l.owned)
 		})
 	}
+}
+
+type failedPreJoinManager struct{ *resumedTerminalManager }
+
+func (m *failedPreJoinManager) RequireRunningSessionSandbox(ctx context.Context, sid string) error {
+	if m.running {
+		return context.DeadlineExceeded
+	}
+	return m.webTestManager.RequireRunningSessionSandbox(ctx, sid)
+}
+
+func TestSandboxTerminalPreJoinFailureReclaimsProvision(t *testing.T) {
+	ctx, s, m, _ := webToolsFixture(t)
+	manager := &failedPreJoinManager{&resumedTerminalManager{m, "", "created"}}
+	svc := NewSandboxTerminalService(s.sandboxPinner, terminalPrepResolver{manager}, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil)
+	m.destroyErr = context.DeadlineExceeded
+	term, err := svc.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{})
+	require.Nil(t, term)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	l := lockWebSession(webSID)
+	owned, binding, retry := l.owned, l.binding, l.retry
+	m.destroyErr = nil
+	l.release(webSID)
+	require.True(t, owned)
+	require.True(t, retry)
+	require.Equal(t, "created", binding)
+	require.Eventually(t, func() bool {
+		webSessions.Lock()
+		defer webSessions.Unlock()
+		return webSessions.byID[webSID] == nil
+	}, 5*time.Second, 20*time.Millisecond)
+	require.Equal(t, 1, m.stops)
+	require.False(t, m.running)
 }

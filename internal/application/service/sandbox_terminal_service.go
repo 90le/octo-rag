@@ -22,6 +22,15 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
+// ErrTerminalSaveDeferred means another live holder is responsible for saving.
+var ErrTerminalSaveDeferred = errors.New("terminal workspace save deferred to another holder")
+
+// IsTerminalSaveDeferredError recognizes only a clean handoff. A joined
+// error can also carry a failed lease release and must reach the client.
+func IsTerminalSaveDeferredError(err error) bool {
+	return err == ErrTerminalSaveDeferred
+}
+
 // TerminalReclaimError reports a cleanup failure after a successful save.
 type TerminalReclaimError struct{ Err error }
 
@@ -377,7 +386,7 @@ func terminalHasActiveTurn(ctx context.Context, mgr any, sid string) (bool, erro
 	return false, nil
 }
 
-func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWorkspaceTools, opts sandbox.RemoteTerminalOptions) (*SessionTerminal, error) {
+func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWorkspaceTools, opts sandbox.RemoteTerminalOptions) (opened *SessionTerminal, openErr error) {
 	l := lockWebSession(w.sid)
 	defer l.release(w.sid)
 	if w.ws == nil {
@@ -434,6 +443,15 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 			hydrate = false
 		}
 	}
+	// Cover all failed opens, including binding and scope probes before
+	// join. An unresolved provision already owns a checked retry.
+	defer func() {
+		if openErr != nil && l.active == 0 && l.owned && !l.unsaved && l.pendingProvision == nil {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			openErr = errors.Join(openErr, w.reclaim(cleanup, l))
+		}
+	}()
 	if l.active == 0 {
 		var running error
 		if check, ok := w.mgr.(interface {
@@ -561,11 +579,7 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 		}
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		err = errors.Join(err, lease.release(cleanup))
-		if l.active == 0 && l.owned && !l.unsaved {
-			err = errors.Join(err, w.reclaim(cleanup, l))
-		}
-		return nil, err
+		return nil, errors.Join(err, lease.release(cleanup))
 	}
 	var stopClose func() bool
 	if lease != nil {

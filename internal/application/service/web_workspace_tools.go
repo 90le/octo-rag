@@ -727,10 +727,25 @@ func (w *webWorkspaceTools) verifyScope(ctx context.Context) error {
 	return nil
 }
 
+// Skip only exact runtime directory names. Case variants must reach
+// manifest validation, and legacy project files must still be discovered.
+func (w *webWorkspaceTools) listWorkspaceFiles(ctx context.Context) ([]sandbox.RemoteDirEntry, error) {
+	root := w.layout.Root
+	if store, ok := w.SessionFileStore.(interface {
+		ListSessionFilesPruned(context.Context, string, string, func(string) bool) ([]sandbox.RemoteDirEntry, error)
+	}); ok {
+		return store.ListSessionFilesPruned(ctx, w.sid, root, func(dir string) bool {
+			return dir == root+"/input" || dir == root+"/output" || dir == root+"/.skills" ||
+				dir == w.layout.OutputDir || path.Base(dir) == ".git"
+		})
+	}
+	return w.SessionFileStore.ListSessionFiles(ctx, w.sid, root)
+}
+
 // An untagged tree is safe to initialize only when it has no persistent
 // files. Listing is lookup-only, including when no machine exists yet.
 func (w *webWorkspaceTools) inspectScopeTree(ctx context.Context, l *webLiveSession) (bool, error) {
-	files, err := w.SessionFileStore.ListSessionFiles(ctx, w.sid, w.layout.Root)
+	files, err := w.listWorkspaceFiles(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -792,6 +807,7 @@ func (w *webWorkspaceTools) prepareScope(ctx context.Context, l *webLiveSession,
 			return errors.Join(ErrWorkspaceConflict, err)
 		}
 		// A provider that left an old tree behind cannot be re-labelled.
+		// Even runtime files must be absent after destruction.
 		remaining, err := w.SessionFileStore.ListSessionFiles(ctx, w.sid, w.layout.Root)
 		if err != nil || len(remaining) > 0 {
 			return ErrWorkspaceConflict
@@ -847,7 +863,7 @@ func (w *webWorkspaceTools) hydrate(ctx context.Context, head *WorkspaceManifest
 	if err := w.alignCanonical(ctx, head, l); err != nil {
 		return err
 	}
-	entries, err := w.SessionFileStore.ListSessionFiles(ctx, w.sid, w.layout.Root)
+	entries, err := w.listWorkspaceFiles(ctx)
 	if err != nil {
 		return err
 	}
@@ -1094,7 +1110,7 @@ type boundedWebReader interface {
 }
 
 func (w *webWorkspaceTools) scan(ctx context.Context, l *webLiveSession, base *WorkspaceManifest, aliases map[string]string, visit func(string, []byte) error) error {
-	entries, err := w.SessionFileStore.ListSessionFiles(ctx, w.sid, sandbox.SessionWorkspaceRoot)
+	entries, err := w.listWorkspaceFiles(ctx)
 	if err != nil {
 		return err
 	}
@@ -1912,6 +1928,11 @@ func (w *webWorkspaceTools) finishTerminal(ctx context.Context, denied error, le
 
 func (w *webWorkspaceTools) finishLocked(ctx context.Context, l *webLiveSession, denied error, lease *terminalPresence) error {
 	delete(l.terminals, lease)
+	if lease == nil && l.active > 1 && l.syncRefs == 0 && denied == nil && !l.aborted && !l.tainted {
+		// No shared registry: the remaining local PTY owns the final scan.
+		l.active--
+		return ErrTerminalSaveDeferred
+	}
 	if l.syncRefs == 0 && lease != nil && w.activity != nil && denied == nil && !l.aborted {
 		peer, err := w.claimTerminalSync(ctx, l, lease)
 		if peer {
@@ -1921,7 +1942,10 @@ func (w *webWorkspaceTools) finishLocked(ctx context.Context, l *webLiveSession,
 			if l.active == 0 && l.owned && !l.unsaved {
 				w.retryReclaim(ctx, l)
 			}
-			return errors.Join(err, l.releaseTerminalSync(cleanup), lease.release(cleanup))
+			if err := errors.Join(err, l.releaseTerminalSync(cleanup), lease.release(cleanup)); err != nil {
+				return err
+			}
+			return ErrTerminalSaveDeferred
 		}
 		if err != nil {
 			denied = errors.Join(ErrWorkspaceConflict, err)
@@ -2040,7 +2064,10 @@ func (w *webWorkspaceTools) finishHolderLocked(ctx context.Context, l *webLiveSe
 	if l.syncRefs > 0 {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		return errors.Join(reported, lease.release(cleanup))
+		if err := errors.Join(reported, lease.release(cleanup)); err != nil {
+			return err
+		}
+		return ErrTerminalSaveDeferred
 	}
 	var syncErr error
 	if denied == nil {

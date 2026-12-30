@@ -89,6 +89,8 @@ export function workspaceSaveDetail(reason: string, fallback: string, t: (key: s
   }
 }
 
+type TerminalConnectOptions = { provision?: boolean; cols?: number; rows?: number }
+
 export type SandboxTerminalSession = {
   status: Ref<SandboxTerminalStatus>
   pendingRecovery: Ref<boolean>
@@ -119,7 +121,7 @@ export type SandboxTerminalSession = {
    * 按钮才应该传 true：创建/唤醒沙箱是要计费的真实基础设施。打开面板时的
    * 自动连接一律不带：运行中的沙箱直接挂上，暂停或尚未创建则退回让用户确认。
    */
-  connect: (options?: { provision?: boolean; cols?: number; rows?: number }) => void
+  connect: (options?: TerminalConnectOptions) => void
   /** 发送键盘输入（xterm onData 的原始字符串）。 */
   sendInput: (data: string) => void
   /** 同步终端尺寸；ready 后调用。 */
@@ -148,6 +150,7 @@ export function useSandboxTerminal(
   const reattachable = ref(true)
 
   let ws: WebSocket | null = null
+  let pendingReconnect: TerminalConnectOptions | null = null
   let opening = false
   // 当前这条连接是否已收到 ready。ready 之前断线时服务端未必开了 shell，
   // 照常自动重连；ready 之后断线是否重连取决于 reattachable。
@@ -283,6 +286,12 @@ export function useSandboxTerminal(
       clearPingTimer()
       ws = null
       if (!connection.current()) return
+      if (pendingReconnect) {
+        const options = pendingReconnect
+        pendingReconnect = null
+        session.connect(options)
+        return
+      }
       const reason = typeof event.reason === 'string' ? event.reason : ''
       if (
         event.code === 1008
@@ -428,7 +437,15 @@ export function useSandboxTerminal(
       }
     },
     connect(options) {
-      if (!connection.current() || ws || opening) return
+      if (!connection.current() || opening) return
+      if (ws) {
+        // The server can report exit or idle before the final save frame.
+        // Keep the old socket alive and replay only the latest explicit click.
+        if (status.value === 'exited' || status.value === 'idle' || status.value === 'error') {
+          pendingReconnect = { ...options }
+        }
+        return
+      }
       // 丢掉待触发的自动重连，否则它稍后会带着 provision=false 再拨一次，
       // 和用户这次点击抢连接。
       clearReconnectTimer()
@@ -449,6 +466,7 @@ export function useSandboxTerminal(
     },
     resize: sendResize,
     dispose() {
+      pendingReconnect = null
       connection.cancel()
       clearWorkspaceWarning()
       clearReconnectTimer()

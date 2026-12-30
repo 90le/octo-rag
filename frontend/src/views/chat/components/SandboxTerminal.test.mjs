@@ -117,12 +117,13 @@ function terminalFixture(t) {
     '@/utils/request': { post: async () => ({ data: { ticket: 'test' } }) },
   }
   let socket
+  const urls = []
   const exports = {}
   runInNewContext(compiled, {
     exports, require: name => modules[name], URLSearchParams, TextEncoder,
     window: { location: { protocol: 'https:', host: 'test.invalid' } },
     WebSocket: class {
-      constructor() { socket = this }
+      constructor(url) { socket = this; urls.push(new URL(url)) }
       close() {}
     },
   })
@@ -131,7 +132,8 @@ function terminalFixture(t) {
   const session = scope.run(() => exports.useSandboxTerminal(id, ref('agent'), ref(null), () => true))
   t.after(() => { session.dispose(); scope.stop() })
   return {
-    session, id,
+    session, id, urls,
+    closeHandler() { return socket.onclose },
     detail(translate) {
       return exports.workspaceSaveDetail(session.workspaceSaveReason.value, session.workspaceSaveError.value, translate)
     },
@@ -234,4 +236,53 @@ test('disconnect without a save result keeps pending recovery without inventing 
   assert.equal(f.session.workspaceSaveError.value, '')
   assert.equal(f.session.workspaceSaveReason.value, '')
   assert.match(terminal, /workspaceSaveError \? t\('chat\.sandbox\.workspaceSaveFailed'\) : t\('chat\.sandbox\.pendingRecovery'\)/)
+})
+
+test('a reconnect click during save waits for the old socket and preserves explicit start options', async t => {
+  for (const frame of [{ type: 'exited' }, { type: 'error', code: 'IDLE_DISCONNECTED' }, { type: 'error', code: 'INTERNAL' }]) {
+    const f = terminalFixture(t)
+    await f.connect(true)
+    f.frame(frame)
+    f.session.connect({ provision: true, cols: 90, rows: 25 })
+    f.session.connect({ provision: true, cols: 100, rows: 30 })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(f.urls.length, 1)
+    f.frame({ type: 'workspace_saved' })
+    f.closeHandler()({ code: frame.type === 'exited' ? 1000 : 1008, reason: frame.code || '' })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(f.urls.length, 2)
+    const query = f.urls[1].searchParams
+    assert.equal(query.get('provision'), '1')
+    assert.equal(query.get('agent_id'), 'agent')
+    assert.equal(query.get('cols'), '100')
+    assert.equal(query.get('rows'), '30')
+    assert.equal(f.session.pendingRecovery.value, false)
+  }
+})
+
+test('dispose and session changes discard queued terminal reconnects', async t => {
+  for (const mode of ['dispose', 'switch']) {
+    const f = terminalFixture(t)
+    await f.connect()
+    f.frame({ type: 'exited' })
+    f.session.connect({ provision: true })
+    const lateClose = f.closeHandler()
+    if (mode === 'dispose') f.session.dispose()
+    else f.id.value = 'next'
+    lateClose({ code: 1000 })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(f.urls.length, 1)
+  }
+})
+
+test('a queued lookup does not inherit a prior request to provision', async t => {
+  const f = terminalFixture(t)
+  await f.connect()
+  f.frame({ type: 'exited' })
+  f.session.connect({ provision: true })
+  f.session.connect()
+  f.idle()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(f.urls.length, 2)
+  assert.equal(f.urls[1].searchParams.has('provision'), false)
 })

@@ -951,6 +951,14 @@ func (m *SessionBoundManager) RemoveSessionInputPath(
 func (m *SessionBoundManager) ListSessionFiles(
 	ctx context.Context, sessionID, dir string,
 ) ([]RemoteDirEntry, error) {
+	return m.ListSessionFilesPruned(ctx, sessionID, dir, nil)
+}
+
+// ListSessionFilesPruned skips a subtree before the provider is asked to
+// enumerate it. The predicate receives the absolute path of each child directory.
+func (m *SessionBoundManager) ListSessionFilesPruned(
+	ctx context.Context, sessionID, dir string, skipDir func(string) bool,
+) ([]RemoteDirEntry, error) {
 	if strings.TrimSpace(dir) == "" {
 		return nil, errors.New("sandbox: dir required for ListSessionFiles")
 	}
@@ -973,7 +981,7 @@ func (m *SessionBoundManager) ListSessionFiles(
 	if err != nil || !ok {
 		return nil, err
 	}
-	return m.walkSessionFiles(ctx, handle, dir)
+	return m.walkSessionFiles(ctx, handle, dir, skipDir)
 }
 
 // workingProjectRequest never falls back to provider file APIs. IM uses the
@@ -2041,11 +2049,11 @@ func (m *SessionBoundManager) snapshotOutputFiles(
 ) ([]RemoteDirEntry, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	return m.walkSessionFiles(ctx, handle, dir)
+	return m.walkSessionFiles(ctx, handle, dir, nil)
 }
 
 func (m *SessionBoundManager) walkSessionFiles(
-	ctx context.Context, handle RemoteSandboxHandle, dir string,
+	ctx context.Context, handle RemoteSandboxHandle, dir string, skipDir func(string) bool,
 ) ([]RemoteDirEntry, error) {
 	stack := []string{dir}
 	var files []RemoteDirEntry
@@ -2067,7 +2075,9 @@ func (m *SessionBoundManager) walkSessionFiles(
 				entry.Path = path.Join(cur, entry.Name)
 			}
 			if entry.Type == RemoteEntryDir {
-				stack = append(stack, entry.Path)
+				if skipDir == nil || !skipDir(entry.Path) {
+					stack = append(stack, entry.Path)
+				}
 				continue
 			}
 			if entry.Type == RemoteEntryFile {

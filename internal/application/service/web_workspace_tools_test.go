@@ -1815,3 +1815,35 @@ func TestWebWorkspaceReservedCaseRetainsUserFiles(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, head)
 }
+
+type prunedWorkspaceStore struct {
+	*webTestManager
+	visited []string
+	walks   int
+}
+
+func (p *prunedWorkspaceStore) ListSessionFilesPruned(ctx context.Context, sid, root string, skip func(string) bool) ([]sandbox.RemoteDirEntry, error) {
+	p.walks++
+	for _, dir := range []string{"input", "output", ".skills", "artifacts", "code/.git", "code/.GIT", "Output", "Input", "project"} {
+		if !skip(root + "/" + dir) {
+			p.visited = append(p.visited, dir)
+		}
+	}
+	return p.ListSessionFiles(ctx, sid, root)
+}
+
+func TestWebWorkspacePrunesRuntimeDirectories(t *testing.T) {
+	ctx, _, m, w := webToolsFixture(t)
+	w.layout.OutputDir = "/workspace/artifacts"
+	store := &prunedWorkspaceStore{webTestManager: m}
+	w.SessionFileStore = store
+	require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, "/workspace/a.md", []byte("body")))
+	require.NoError(t, w.begin(ctx))
+	require.Equal(t, 2, store.walks, "inspect and hydrate")
+	m.files["/workspace/Output/report.md"] = "user data"
+	require.ErrorIs(t, w.finish(ctx, nil), ErrWorkspaceManifest)
+	require.Equal(t, 3, store.walks, "scan")
+	for i := 0; i < 3; i++ {
+		require.Equal(t, []string{"code/.GIT", "Output", "Input", "project"}, store.visited[i*4:(i+1)*4])
+	}
+}

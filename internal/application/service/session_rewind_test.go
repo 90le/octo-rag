@@ -947,8 +947,9 @@ func TestRewindKeepsForkSnapshotWhenDeleteFails(t *testing.T) {
 	require.Equal(t, []string{"u-1", "a-1"}, messageIDs(msgs.messages))
 	require.Empty(t, snapshots.deleted,
 		"the snapshot must survive a truncate that did not happen")
-	require.True(t, sessions.bootstrapCleared,
-		"the column write stays ahead of the delete so the fork cannot boot ahead of the transcript")
+	require.True(t, sessions.bootstrapCleared)
+	require.Equal(t, pendingForkBootstrap(rewindSHA1), sessions.source.ForkBootstrap)
+	require.Equal(t, sessions.source.ForkBootstrap, sessions.updatedBootstrap)
 }
 
 func rewindBusyFixture(t *testing.T) (*SessionRewindService, *fakeMessageStore, *fakeRewindSandboxPort) {
@@ -1678,7 +1679,7 @@ func TestSessionRewindPreparedCommitRejectsConcurrentEdit(t *testing.T) {
 }
 
 func TestSessionRewindCompensatesAfterPersistentReset(t *testing.T) {
-	for _, mode := range []string{"bootstrap", "delete"} {
+	for _, mode := range []string{"bootstrap", "delete", "retarget-delete", "clear-delete", "restore-error"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, agents, _, w := webToolsFixture(t)
 			var source types.Session
@@ -1696,21 +1697,41 @@ func TestSessionRewindCompensatesAfterPersistentReset(t *testing.T) {
 			}
 			msgs := newFakeMessageStore(append(first, later...))
 			port := newFakeRewindPort()
-			if mode == "bootstrap" {
+			original := pendingForkBootstrap(rewindSHA2)
+			original.SourceAgentID = "agent"
+			if mode != "delete" {
 				source.ParentSessionID = "parent"
-				source.ForkBootstrap = pendingForkBootstrap(rewindSHA2)
+				copyOfOriginal := *original
+				source.ForkBootstrap = &copyOfOriginal
 				port.bound, port.boundID = false, ""
 			}
 			store := newFakeSessionStore(&source)
 			failure := errors.New("metadata write failed")
+			restoreFailure := errors.New("bootstrap restore failed")
+			if mode == "restore-error" {
+				store.updateErr = restoreFailure
+			}
 			if mode == "bootstrap" {
 				store.updateErr = failure
 			} else {
 				msgs.deleteFromErr = failure
 			}
 			svc := NewSessionRewindService(store, msgs, port, nil, nil).WithWorkspace(agents.db, agents.fileService, nil, nil)
-			_, err := svc.Rewind(ctx, 7, "operator", webSID, "a1")
+			point := "a1"
+			if mode == "clear-delete" || mode == "restore-error" {
+				point = "u1"
+			}
+			_, err := svc.Rewind(ctx, 7, "operator", webSID, point)
 			require.ErrorIs(t, err, failure)
+			switch mode {
+			case "retarget-delete", "clear-delete":
+				require.Equal(t, original, store.updatedBootstrap)
+				require.Equal(t, original, source.ForkBootstrap)
+				require.Equal(t, mode == "clear-delete", store.bootstrapCleared)
+			case "restore-error":
+				require.ErrorIs(t, err, restoreFailure)
+				require.Nil(t, source.ForkBootstrap)
+			}
 			require.Len(t, msgs.messages, 4)
 			if mode == "bootstrap" {
 				require.Zero(t, msgs.deleteFromCalls)

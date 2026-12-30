@@ -355,11 +355,16 @@ func (b *terminalBridge) teardownLocked() {
 		if err == nil {
 			err = closeErr
 		}
-		if err != nil {
+		deferred := service.IsTerminalSaveDeferredError(err) && closeErr == nil
+		if deferred {
+			logger.Debugf(call, "[sandbox-terminal] another holder will save session=%s", b.session)
+		} else if err != nil {
 			logger.Warnf(call, "[sandbox-terminal] workspace close failed session=%s: %v", b.session, err)
 		}
-		switch b.teardownReason {
-		case "client_disconnected", "output_write_failed", "ping_failed":
+		switch {
+		case deferred:
+			// No save outcome yet. Preserve the client's recovery state.
+		case b.teardownReason == "client_disconnected" || b.teardownReason == "output_write_failed" || b.teardownReason == "ping_failed":
 			// No working socket. The next ready frame reports pending recovery.
 		default:
 			if err != nil {

@@ -345,11 +345,19 @@ func (s *SessionRewindService) Rewind(
 	}
 	// Keep compensation live under the rewind lock until metadata and
 	// the transcript have both advanced.
+	var restoreBootstrap *types.ForkBootstrap
 	fail := func(err error) error {
-		if rollback == nil {
-			return err
+		if rollback != nil {
+			err = errors.Join(err, rollback(workCtx))
 		}
-		return errors.Join(err, rollback(workCtx))
+		if restoreBootstrap != nil {
+			if restoreErr := s.sessions.UpdateForkBootstrap(persistCtx, source.ID, restoreBootstrap); restoreErr != nil {
+				err = errors.Join(err, fmt.Errorf("session rewind: restore fork bootstrap: %w", restoreErr))
+			} else {
+				source.ForkBootstrap = restoreBootstrap
+			}
+		}
+		return err
 	}
 	if !workspaceReset {
 		if err := s.rejectIfBusy(persistCtx, sessionID); err != nil {
@@ -360,9 +368,15 @@ func (s *SessionRewindService) Rewind(
 	// Keep its future Git bootstrap aligned independently of that success.
 	if pending := source.ForkBootstrap; pending != nil && !pending.Consumed() {
 		if currentID == "" {
+			// An unconsumed bootstrap's only pointer, ConsumedAt, is nil.
+			// Preserve its value before the store can update the session.
+			original := *pending
 			aligned, abandoned, err := s.syncPendingForkBootstrap(persistCtx, source, history)
 			if err != nil {
 				return nil, fail(err)
+			}
+			if abandoned != nil || (aligned && source.ForkBootstrap.CommitSHA != original.CommitSHA) {
+				restoreBootstrap = &original
 			}
 			abandonedBootstrap = abandoned
 			workspaceReset = workspaceReset || aligned
@@ -382,7 +396,7 @@ func (s *SessionRewindService) Rewind(
 		if workspaceReset {
 			return nil, fail(fmt.Errorf("session rewind: delete messages after workspace reset: %w", err))
 		}
-		return nil, fmt.Errorf("session rewind: delete messages: %w", err)
+		return nil, fail(fmt.Errorf("session rewind: delete messages: %w", err))
 	}
 
 	// Deleting the snapshot is the one step of the bootstrap handover that
@@ -1016,6 +1030,7 @@ func (s *SessionRewindService) syncPendingForkBootstrap(
 		if err := s.sessions.UpdateForkBootstrap(ctx, session.ID, nil); err != nil {
 			return false, nil, fmt.Errorf("session rewind: clear fork bootstrap: %w", err)
 		}
+		session.ForkBootstrap = nil
 		return false, &pending, nil
 	}
 	sha := strings.TrimSpace(checkpoint.CommitSHA)
@@ -1029,6 +1044,7 @@ func (s *SessionRewindService) syncPendingForkBootstrap(
 	if err := s.sessions.UpdateForkBootstrap(ctx, session.ID, &pending); err != nil {
 		return false, nil, fmt.Errorf("session rewind: retarget fork bootstrap: %w", err)
 	}
+	session.ForkBootstrap = &pending
 	return true, nil, nil
 }
 

@@ -221,6 +221,7 @@ func TestTerminalBridgeSaveFailureBeforeClose(t *testing.T) {
 		idle   bool
 	}{
 		{"conflict", sandbox.ErrSandboxFileConflict, "conflict", "save_conflict", false},
+		{"handoff-error", errors.Join(service.ErrTerminalSaveDeferred, sandbox.ErrSandboxFileConflict), "conflict", "save_conflict", false},
 		{"mixed", errors.Join(sandbox.ErrSandboxFileConflict, &service.TerminalReclaimError{Err: context.DeadlineExceeded}), "conflict", "save_conflict", false},
 		{"capacity", sandbox.ErrIMProjectCapacity, "limit", "capacity_exceeded", false},
 		{"access", service.ErrTerminalAuthDenied, "revoked", "auth_revoked", false},
@@ -334,4 +335,17 @@ func TestTerminalBridgeCloseResult(t *testing.T) {
 			require.Error(t, err)
 		})
 	}
+}
+
+func TestTerminalBridgeDeferredSaveHasNoOutcomeFrame(t *testing.T) {
+	pty := newFakeTerminalSession()
+	pty.pending = true
+	pty.onClose = func(context.Context) error { return service.ErrTerminalSaveDeferred }
+	conn := serveTerminalBridge(t, pty, nil)
+	require.True(t, readTerminalFrame(t, conn).PendingRecovery)
+	pty.out <- sandbox.RemoteTerminalEvent{Exited: true}
+	require.Equal(t, "exited", readTerminalFrame(t, conn).Type)
+	_, payload, err := conn.ReadMessage()
+	require.Error(t, err, "unexpected outcome: %s", payload)
+	require.True(t, websocket.IsCloseError(err, websocket.CloseAbnormalClosure, websocket.CloseNormalClosure))
 }
