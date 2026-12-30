@@ -301,7 +301,7 @@ func (a *Adapter) failRevokedInbox(ctx context.Context, messageID string) error 
 		if json.Unmarshal([]byte(row.Input), &source) == nil {
 			if _, err := a.withholdRevokedAssistant(ctx, &source); err != nil {
 				withholdErr = err
-				logger.Warnf(ctx, "[IM] Octo revoked assistant withhold incomplete: %v", err)
+				logger.Warnf(ctx, "[IM] Octo revoked assistant withhold incomplete")
 			}
 		}
 	}
@@ -345,7 +345,7 @@ func (a *Adapter) withholdAssistant(ctx context.Context, msg *im.IncomingMessage
 	}
 	artifactLoadErr := artifactQuery.Find(&artifacts).Error
 	if artifactLoadErr != nil {
-		logger.Warnf(ctx, "[IM] Octo could not load assistant artifacts before withholding: %v", artifactLoadErr)
+		logger.Warnf(ctx, "[IM] Octo could not load assistant artifacts before withholding")
 	}
 	if artifactLoadErr == nil && !record.IsCompleted && strings.TrimSpace(record.Content) == "" && record.RunState == "" && !record.IsFallback && len(artifacts) == 0 {
 		return false, nil
@@ -382,11 +382,11 @@ func (a *Adapter) withholdAssistant(ctx context.Context, msg *im.IncomingMessage
 			artifactDelete = artifactDelete.Where("session_id = ?", sessionID)
 		}
 		if deleteErr := artifactDelete.Delete(&types.MessageArtifactRecord{}).Error; deleteErr != nil {
-			logger.Warnf(ctx, "[IM] Octo could not delete withheld artifact rows: %v", deleteErr)
+			logger.Warnf(ctx, "[IM] Octo could not delete withheld artifact rows")
 			errs = append(errs, deleteErr)
 		}
 		if cleanErr := a.cleanupPersistedArtifacts(ctx, artifacts); cleanErr != nil {
-			logger.Warnf(ctx, "[IM] Octo withheld assistant artifact cleanup incomplete: %v", cleanErr)
+			logger.Warnf(ctx, "[IM] Octo withheld assistant artifact cleanup incomplete")
 			errs = append(errs, cleanErr)
 		}
 	}
@@ -465,11 +465,21 @@ func (a *Adapter) ExecutionFinished(ctx context.Context, msg *im.IncomingMessage
 			_ = a.SendReply(finishCtx, msg, &im.ReplyMessage{Content: deletionReceiptText, IsFinal: true})
 		}
 	}
-	state, code := "failed", "final_reply_missing"
-	if ctx.Err() != nil {
-		state, code = "failed", "execution_interrupted"
+	code := im.FailureCodeFromContext(ctx)
+	owned := a.ownedTeamInbox(context.WithoutCancel(ctx), msg.MessageID, msg.Extra[teamEpochKey])
+	if code != "" {
+		// A failure notice can itself be delivered successfully. Preserve that
+		// receipt and never overwrite a pending retry or transport failure.
+		_ = owned.Session(&gorm.Session{}).Where("state = ? AND error_code = ?", "delivered", "").
+			UpdateColumn("error_code", code).Error
+	} else if ctx.Err() != nil {
+		code = "execution_interrupted"
+	} else {
+		code = "final_reply_missing"
 	}
-	_ = a.ownedTeamInbox(context.WithoutCancel(ctx), msg.MessageID, msg.Extra[teamEpochKey]).Where("state = ?", "processing").Updates(map[string]any{"state": state, "error_code": code, "updated_at": time.Now()}).Error
+	_ = owned.Where("state = ?", "processing").Updates(map[string]any{
+		"state": "failed", "error_code": code, "updated_at": time.Now(),
+	}).Error
 }
 
 // finishNoReply records the explicit no-reply contract separately from a

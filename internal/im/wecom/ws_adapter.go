@@ -76,6 +76,11 @@ func (a *WSAdapter) EndStream(ctx context.Context, incoming *im.IncomingMessage,
 	return a.client.EndStream(ctx, incoming, streamID)
 }
 
+// AbortStream drops local stream state without emitting an EndStream frame.
+func (a *WSAdapter) AbortStream(streamID string) {
+	a.client.AbortStream(streamID)
+}
+
 // ── FileDownloader implementation ──
 // WeCom aibot provides AES-256-CBC encrypted URLs for image/file/video messages.
 // Each message carries its own aeskey for decryption.

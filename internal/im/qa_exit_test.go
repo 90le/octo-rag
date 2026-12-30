@@ -600,7 +600,7 @@ func TestIMQAQuickSilentProducerDeadline(t *testing.T) {
 			result := startQAExitHandler(t.Context(), stream, false, func(context.Context, *event.EventBus) error { return nil })
 			synctest.Wait()
 			time.Sleep(imQuickQATimeout + time.Second)
-			checkQAExitResult(t, result, stream, true, imCancelledFallback)
+			checkQAExitResult(t, result, stream, true, imTimeoutFallback)
 		})
 	}
 }
@@ -701,8 +701,8 @@ func TestIMQAPartialStreamErrorIsNotSuccess(t *testing.T) {
 			}
 		}
 		stored := s.messageService.(*fullOutputMessageService).latestUpdate()
-		if stored == nil || stored.Content != "incomplete" || stored.IsCompleted || !stored.IsFallback || stored.RunState != types.MessageRunStateFailed {
-			t.Fatalf("partial history lost or completed: %+v", stored)
+		if stored == nil || stored.Content != imErrorFallback || stored.IsCompleted || !stored.IsFallback || stored.RunState != types.MessageRunStateFailed {
+			t.Fatalf("failure history contains a draft or was completed: %+v", stored)
 		}
 	}
 }

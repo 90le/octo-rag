@@ -334,7 +334,9 @@ func TestInboxExecutionFinishedPreservesDeliveryAndFailsMissingReply(t *testing.
 		if err := a.SendReply(context.Background(), msg, &im.ReplyMessage{Content: "Delivered answer", IsFinal: true}); err != nil {
 			t.Fatal(err)
 		}
-		a.ExecutionFinished(context.Background(), msg)
+		ctx, cancel := context.WithCancel(im.WithIMFailure(t.Context(), nil))
+		cancel() // successful delivery followed by normal lease teardown
+		a.ExecutionFinished(ctx, msg)
 
 		row := inboxRow(t, a, msg.MessageID)
 		if row.State != "delivered" || row.ErrorCode != "" {
@@ -425,5 +427,33 @@ func TestInboxRecoveryMakesCorruptionAndRetryExhaustionVisible(t *testing.T) {
 		if row.State != "failed" || row.ErrorCode != expect.code {
 			t.Fatalf("terminal recovery state missing: %+v", row)
 		}
+	}
+}
+
+func TestInboxExecutionFailureCode(t *testing.T) {
+	for _, state := range []string{"processing", "delivered", "reply_pending"} {
+		t.Run(state, func(t *testing.T) {
+			a, msg := durableAdapter(t)
+			if err := a.accept(t.Context(), msg, func(context.Context, *im.IncomingMessage) error { return nil }); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.inboxQuery(t.Context(), msg.MessageID).Update("state", state).Error; err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(im.WithIMFailure(t.Context(), errors.New("HTTP 502 private-marker")))
+			cancel()
+			a.ExecutionFinished(ctx, msg)
+			got := inboxRow(t, a, msg.MessageID)
+			want, code := state, "provider_error"
+			if state == "processing" {
+				want = "failed"
+			}
+			if state == "reply_pending" {
+				code = ""
+			}
+			if got.State != want || got.ErrorCode != code || got.Attempts != 0 {
+				t.Fatalf("unexpected outcome %q %q attempts=%d", got.State, got.ErrorCode, got.Attempts)
+			}
+		})
 	}
 }

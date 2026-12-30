@@ -26,9 +26,23 @@
 - **会话成品与重发**：`internal/im/octo_resend.go`、`artifact_input.go`、`octo_original_tools.go` 与 `internal/octobusiness/session_artifacts.go`（`list_session_artifacts` / `deliver_artifact`）统一处理文本与二进制产物登记与发送。`OCTO_RAG_ARTIFACT_RETENTION_DAYS` 控制普通成品保留期（1～3650 天，默认 `30`），预签名上传（GET → 存储 PUT → 原生消息）不带 Bot Token/Cookie。
 - **企业内部开放原件**：`types.ResolveKnowledgeOriginal` 在原入口轮次凭不透明选择凭据暂存受核验原件；大文件与平台拒收原件经 `octo_original_batches` / `octo_file_deliveries` 生成 `/api/v1/octo/original-pickups/:id` 取件入口，按目标成员、版本、租户与原消息冻结（下载校验长度与摘要，传输每 `8 MiB` 或 `2` 秒复核授权，失败即截断）。归档交付以有界 ZIP 流式写入，指定 PDF 页在无网隔离办公环境按页渲染。
 
+### 三域分离与三道边界
+
+**三域分离**决定在途任务如何响应变化。
+
+- **真实安全撤权**。渠道停用、成员失权、已准入知识库解绑或必要能力被收回时，立即停止受影响的执行，阻断交付并清除失权来源的派生内容。无法证明授权时一律拒绝放行。
+- **合法演进与扩权**。按单调子集复核，当前授权必须覆盖本轮准入范围。本轮仍使用已准入范围。新增授权和生成参数调整在下一轮生效，资料更新在下次授权检索时生效。只要原授权有效，就保留在途任务和多轮历史。
+- **运行态卫生与基础设施抖动**。无附件的纯文本问答不因探测目录而唤醒容器。分页缓存淘汰不改写历史工具消息。瞬时故障可有限重试或在原授权内降级，终止时用固定原因码记录诊断，保留仍有权查看的步骤。工作区编辑不代表文件已交付。
+
+**三道边界**分别约束读取、原件发送和生成结果交付。
+
+1. **入站与检索**。服务端实时核实身份、渠道、成员关系和知识库范围，公共检索仅返回已发布且可用的资料。无授权时禁止回退全库。
+2. **企业开放知识原件**。`original://` 需要独立的原件和目标授权。发送前复验目标、精确版本和 SHA-256，任一不符即阻断。会话附件和项目文件不得借用此授权。
+3. **AI 产物与普通文本**。交付仍须验证渠道、会话、权限和实际依赖的来源，文件还须核验投递能力和目标。`QualityTurn` 超出上限时优先裁剪普通文本分块统计项而非判定撤权，仅当原件、Wiki 或图谱等必需证明缺失或截断时仍拒绝放行；项目交付溯源移除 64 条硬上限并提升至有界上限，普通正文刷新与 Wiki 在原来源文档仍有效时的更新不再中断在途或已有项目交付。
+
 ## 3. Docker/Lite 沙箱与受控项目工作区
 
 - **来源与模式隔离**：标准与 Lite 服务端均不链接本地沙箱，不读取宿主机目录或执行宿主命令。`sandbox_origin.go` 隔离 Web 与 IM 沙箱来源。远端工作区按会话隔离，Web/API 从 `sessions` 读取固定配置及所属租户，终端按需启动。Octo IM 仍逐轮核验容器绑定。`WEKNORA_SANDBOX_ALLOW_PRIVATE_ENDPOINTS` 需部署与租户双方授权且不授予 IM 联网权。
-- **IM 无网 Docker 硬边界**：由 `internal/sandbox/`（`im_policy.go`、`im_docker_budget.go`、`im_binding.go`、`im_session.go`、`skill_paths.go`）强制执行：`network=none`、丢弃全部 capabilities、只读 rootfs、`256 MiB` `/workspace` 与 `/tmp` tmpfs、固定本地不可变镜像 `OCTO_IM_SANDBOX_CLEAN_IMAGE_ID`、单容器上限 `2 CPU / 3 GiB / 384 PIDs`、命令最长 `120s`、`128 KiB` stdio 截断。执行前由 `PrepareIMSandboxTurn` 确认旧容器静止，执行中约每秒复核权限（限时 `2s`），收尾由 `SealIMSandboxTurn` 确认停止；单实例最多保留 `128` 个持锁清理任务，停止失败在 Redis 留下不过期隔离标记。
+- **IM 无网 Docker 硬边界**：由 `internal/sandbox/`（`im_policy.go`、`im_docker_budget.go`、`im_binding.go`、`im_session.go`、`skill_paths.go`）强制执行：`network=none`、丢弃全部 capabilities、只读 rootfs、`256 MiB` `/workspace` 与 `/tmp` tmpfs、固定本地不可变镜像 `OCTO_IM_SANDBOX_CLEAN_IMAGE_ID`、单容器上限 `2 CPU / 3 GiB / 384 PIDs`、命令最长 `120s`、`128 KiB` stdio 截断。执行前由 `PrepareIMSandboxTurn` 确认旧容器静止，执行中定期复核权限（每 5 秒一次、单次限时 5 秒，明确撤权立即停机，瞬时超时有限重试），收尾由 `SealIMSandboxTurn` 确认停止；单实例最多保留 `128` 个持锁清理任务，停止失败在 Redis 留下不过期隔离标记。
 - **受控项目工作区（`/workspace/project`）**：策略由 `TenantSandboxConfigService`（`workspace_policy.go`）读取 `workspace_policies` 计算；项目会话经 `workspace_access.go`、`im_workspace_project.go`（绑定 `im_channel_sessions.metadata`）、`workspace_sources.go`、`workspace_manifest_store.go` 与 `workspace_turn.go` 管理，独立于输入/输出/技能区，通过内置无跟随助手逐组件 `NOFOLLOW` 校验。本地独占写入使用 `CreateWorkspaceObject` 持锁预留磁盘容量，五分钟巡检 `ReconcileWorkspaceWrites` 按持久卷标清理过期暂存；收尾遵循「暂存成品字节 → 封闭写入 → 等待静止 → 核对冻结原容器 → 有界校验提交 → 停止容器」两阶段原语，提交前失租或容器退出直接失败，零模型重发不伪造精确成员绑定。
 - **嵌入渠道与账号登记册**：嵌入渠道禁止沙箱与文件读写，宿主短期令牌与匿名访客完全隔离；站点账号登记册（`internal/application/service/credential/`）默认关闭，需 `SYSTEM_AES_KEY`（32 字节）与 `OCTO_CREDENTIAL_VAULT` 启用，禁止代理、IM、嵌入页与 API Key 读取。

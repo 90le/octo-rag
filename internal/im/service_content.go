@@ -13,15 +13,20 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
 	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
+	appservice "github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/brand"
 	"github.com/Tencent/WeKnora/internal/common"
+	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/infrastructure/docparser"
 	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/storageurl"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -138,18 +143,185 @@ func imOutboundContext(ctx context.Context) context.Context {
 
 var errAgentExecutionFailed = errors.New("agent execution failed")
 
-// imQAFailureReply maps a QA error onto the user-visible IM fallback text.
+// Stable IM failure codes are safe to store in the inbox and logs.
+const (
+	FailureCodeScopeRevoked          = "scope_revoked"
+	FailureCodeSandboxUnavailable    = "sandbox_unavailable"
+	FailureCodeLLMTimeout            = "llm_timeout"
+	FailureCodeProviderError         = "provider_error"
+	FailureCodeAttachmentLimit       = "attachment_limit"
+	FailureCodeAttachmentUnavailable = "attachment_unavailable"
+	FailureCodeWorkspaceQuota        = "workspace_quota"
+	FailureCodeTaskCancelled         = "task_cancelled"
+	FailureCodeNoProgress            = "no_progress"
+	imScopeRevokedFallback           = "相关资料或会话权限已变更，未能继续发送本次结果。请确认权限后重新提问。"
+	imTimeoutFallback                = "本次处理耗时较长已超时，请简化问题或拆分为多步后重试。"
+)
+
+// Match whole HTTP status fields, never digits embedded in a request ID.
+func imProviderStatus(text string) bool {
+	fields := strings.FieldsFunc(text, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9')
+	})
+	for i, field := range fields {
+		switch field {
+		case "429", "502", "503", "504":
+			if i == 0 {
+				return true
+			}
+			switch fields[i-1] {
+			case "http", "status", "code", "upstream", "provider", "llm":
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Match only definite limit errors emitted by attachment admission and the
+// channel downloaders. A failed read can have the same prefix as a size error.
+func imAttachmentLimitExceeded(err error) bool {
+	for ; err != nil; err = errors.Unwrap(err) {
+		text := strings.ToLower(err.Error())
+		switch text {
+		case "octo attachment exceeds limit", "attachment exceeds limit", "attachment too large",
+			"too many inline images", "too many octo rich-text images", "too many attachments",
+			"inline image exceeds the vision size limit":
+			return true
+		}
+		size, ok := strings.CutPrefix(text, "attachment exceeds the ")
+		if !ok {
+			continue
+		}
+		for _, suffix := range []string{"-byte limit", " mib limit", " mb limit"} {
+			if value, ok := strings.CutSuffix(size, suffix); ok {
+				if n, parseErr := strconv.ParseInt(value, 10, 64); parseErr == nil && n > 0 {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func classifyIMAttachmentFailure(err error) (code, userReply string) {
+	switch {
+	case errors.Is(err, ErrScopeDenied), errors.Is(err, event.ErrCompletionEvidence):
+		return FailureCodeScopeRevoked, imScopeRevokedFallback
+	case errors.Is(err, context.Canceled):
+		return FailureCodeTaskCancelled, imCancelledFallback
+	case imAttachmentLimitExceeded(err):
+		return FailureCodeAttachmentLimit, "附件大小或数量超出限制，请精简附件后重试。"
+	default:
+		return FailureCodeAttachmentUnavailable, "❌ 无法读取此附件，请重试或改用文字描述。"
+	}
+}
+
+// ClassifyIMFailure returns only fixed labels and copy. Some provider and
+// attachment errors arrive as strings across the event bus.
+func ClassifyIMFailure(err error) (code, userReply string) {
+	switch {
+	case err == nil:
+		return "", imNoAnswerFallback
+	case errors.Is(err, ErrScopeDenied), errors.Is(err, event.ErrCompletionEvidence):
+		return FailureCodeScopeRevoked, imScopeRevokedFallback
+	case errors.Is(err, types.ErrAgentNoProgress):
+		return FailureCodeNoProgress, "连续尝试没有推进当前目标，已暂停。请补充资料或调整要求后继续。"
+	case errors.Is(err, context.Canceled):
+		return FailureCodeTaskCancelled, imCancelledFallback
+	case errors.Is(err, context.DeadlineExceeded):
+		return FailureCodeLLMTimeout, imTimeoutFallback
+	}
+	text := strings.ToLower(err.Error())
+	has := func(words ...string) bool {
+		for _, word := range words {
+			if strings.Contains(text, word) {
+				return true
+			}
+		}
+		return false
+	}
+	workspace := has("workspace", "sandbox", "工作区", "沙箱")
+	var quota *types.StorageQuotaExceededError
+	switch {
+	case has("attachment", "inline image", "rich-text images", "附件"):
+		return classifyIMAttachmentFailure(err)
+	case errors.Is(err, sandbox.ErrIMProjectCapacity), errors.As(err, &quota),
+		has("no space left", "disk quota exceeded"), workspace && has("quota", "capacity", "size limit", "out of space", "insufficient space", "space limit", "空间不足", "容量"):
+		return FailureCodeWorkspaceQuota, "当前工作区存储空间不足，请清理旧文件或稍后重试。"
+	case errors.Is(err, appservice.ErrWorkspaceUnavailable), errors.Is(err, sandbox.ErrIMStopUnconfirmed),
+		errors.Is(err, sandbox.ErrIMSandboxNotFound), errors.Is(err, types.ErrIMSandboxDenied),
+		workspace && has("unavailable", "not available", "不可用", "not ready"):
+		return FailureCodeSandboxUnavailable, "隔离工作区暂时不可用，请稍后重试。"
+	case has("context deadline exceeded", "llm timeout", "model timeout", "llm stream stalled"):
+		return FailureCodeLLMTimeout, imTimeoutFallback
+	case imProviderStatus(text), has("rate limit", "too many requests", "upstream provider", "provider error", "provider unavailable", "model unavailable", "bad gateway"):
+		return FailureCodeProviderError, "模型服务暂时波动，请稍后重试。"
+	default:
+		return "", imErrorFallback
+	}
+}
+
+type imFailureKey struct{}
+
+// WithIMFailure starts a per-execution diagnostic shared by the outer
+// lifecycle callback and the child contexts created under the session lock.
+func WithIMFailure(ctx context.Context, err error) context.Context {
+	ctx = context.WithValue(ctx, imFailureKey{}, new(atomic.Pointer[string]))
+	if err != nil {
+		recordIMFailure(ctx, err)
+	}
+	return ctx
+}
+
+// FailureCodeFromContext never exposes an error string supplied by a caller.
+func FailureCodeFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if state, _ := ctx.Value(imFailureKey{}).(*atomic.Pointer[string]); state != nil {
+		if code := state.Load(); code != nil {
+			return *code
+		}
+	}
+	return ""
+}
+
+func imLogReason(err error) string {
+	code, _ := ClassifyIMFailure(err)
+	if code == "" {
+		return "unknown"
+	}
+	return code
+}
+
+func recordIMFailure(ctx context.Context, err error) {
+	code, _ := ClassifyIMFailure(err)
+	recordIMFailureCode(ctx, code, errors.Is(err, ErrScopeDenied) && !errors.Is(err, event.ErrCompletionEvidence))
+}
+
+func recordIMFailureCode(ctx context.Context, code string, revoked bool) {
+	if code == "" {
+		logger.Warnf(ctx, "[IM] QA failed reason_code=unknown")
+		return
+	}
+	if state, _ := ctx.Value(imFailureKey{}).(*atomic.Pointer[string]); state != nil {
+		if code == FailureCodeTaskCancelled && octoTaskExecutionStateFromContext(ctx).stopped() {
+			// A confirmed stop also closes the normal reply gate. That denial
+			// must not turn a cancellation into a permissions incident.
+			state.Store(&code)
+		} else if revoked {
+			state.Store(&code)
+		} else if !state.CompareAndSwap(nil, &code) {
+			return
+		}
+	}
+	logger.Warnf(ctx, "[IM] QA failed reason_code=%s", code)
+}
+
 func imQAFailureReply(err error) string {
-	if errors.Is(err, types.ErrAgentNoProgress) {
-		return "连续尝试没有推进当前目标，已暂停。请补充资料或调整要求后继续。"
-	}
-	if err == nil {
-		return imNoAnswerFallback
-	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return imCancelledFallback
-	}
-	return imErrorFallback
+	_, reply := ClassifyIMFailure(err)
+	return reply
 }
 
 func isIMSandboxToolCall(toolName string, args map[string]interface{}) bool {
@@ -370,7 +542,7 @@ func (s *Service) buildIMMCPAuthNotice(ctx context.Context, services []imMCPAuth
 				ctx, tenantID, principal, svc.ID, redirectURI, frontendRedirect,
 			)
 			if err != nil {
-				logger.Warnf(ctx, "[IM] Failed to build MCP OAuth URL for service %s: %v", svc.ID, err)
+				logger.Warnf(ctx, "[IM] Failed to build MCP OAuth URL reason_code=%s", imLogReason(err))
 			} else {
 				authURL = url
 			}
@@ -479,7 +651,7 @@ func (s *Service) persistPreparedIMAttachments(
 		storageName := fmt.Sprintf("chat_attachment_%s%s", uuid.NewString()[:12], item.attachment.FileType)
 		resourceRef, err := fileSvc.SaveBytes(ctx, item.content, session.TenantID, storageName, false)
 		if err != nil {
-			logger.Warnf(ctx, "[IM] failed to store IM attachment bytes for %q: %v", safeName, err)
+			logger.Warnf(ctx, "[IM] failed to store IM attachment bytes reason_code=%s", imLogReason(err))
 			continue
 		}
 		now := time.Now()
@@ -503,9 +675,9 @@ func (s *Service) persistPreparedIMAttachments(
 			doc.ReadyAt = &now
 		}
 		if err := s.db.WithContext(ctx).Create(doc).Error; err != nil {
-			logger.Warnf(ctx, "[IM] failed to persist TemporaryDocument for %q: %v", safeName, err)
+			logger.Warnf(ctx, "[IM] failed to persist TemporaryDocument reason_code=%s", imLogReason(err))
 			if delErr := fileSvc.DeleteFile(context.WithoutCancel(ctx), resourceRef); delErr != nil {
-				logger.Warnf(ctx, "[IM] rollback DeleteFile failed for %q: %v", resourceRef, delErr)
+				logger.Warnf(ctx, "[IM] rollback DeleteFile failed reason_code=%s", imLogReason(delErr))
 			}
 			continue
 		}
@@ -513,7 +685,7 @@ func (s *Service) persistPreparedIMAttachments(
 			if bindErr := s.resourceCatalog.Bind(
 				ctx, resourceRef, types.ResourceOwnerTemporaryDocument, doc.ID, types.ResourceRelationSourceFile,
 			); bindErr != nil {
-				logger.Warnf(ctx, "[IM] failed to bind TemporaryDocument resource for %q: %v", safeName, bindErr)
+				logger.Warnf(ctx, "[IM] failed to bind TemporaryDocument resource reason_code=%s", imLogReason(bindErr))
 				_ = s.db.WithContext(context.WithoutCancel(ctx)).
 					Where("id = ? AND tenant_id = ? AND session_id = ?", doc.ID, session.TenantID, session.ID).
 					Delete(&types.TemporaryDocument{}).Error
@@ -634,7 +806,7 @@ func (s *Service) prepareIMQuotedAttachment(
 	defer cancel()
 	prepared, urls, _, err := s.prepareIMAttachment(attachmentCtx, item, downloader, remaining)
 	if err != nil {
-		logger.Warnf(ctx, "[IM] quoted attachment unavailable: %v", err)
+		logger.Warnf(ctx, "[IM] quoted attachment unavailable reason_code=%s", imLogReason(err))
 		quote.AttachmentError = "下载或解析失败"
 		return imPreparedAttachment{}, nil, false
 	}
@@ -744,7 +916,7 @@ func (s *Service) prepareIMAttachment(
 		}
 		result, err = s.documentReader.Read(attachmentCtx, request)
 		if err != nil {
-			logger.Warnf(attachmentCtx, "[IM] image OCR/document parsing failed, continuing with vision input: %v", err)
+			logger.Warnf(attachmentCtx, "[IM] image OCR/document parsing failed, continuing with vision input reason_code=%s", imLogReason(err))
 			result, err = nil, nil
 		}
 	}
@@ -757,7 +929,7 @@ func (s *Service) prepareIMAttachment(
 		result, err = s.documentReader.Read(attachmentCtx, request)
 	}
 	if err != nil {
-		logger.Warnf(attachmentCtx, "[IM] attachment parsing failed, continuing with attachment metadata: %v", err)
+		logger.Warnf(attachmentCtx, "[IM] attachment parsing failed, continuing with attachment metadata reason_code=%s", imLogReason(err))
 	}
 	var (
 		parsed        bool
@@ -857,7 +1029,7 @@ func (s *Service) processDownloadedFileToKnowledgeBase(ctx context.Context, chan
 	// Build context with tenant info for the knowledge service
 	tenant, err := s.tenantService.GetTenantByID(ctx, tenantID)
 	if err != nil {
-		logger.Errorf(ctx, "[IM] Failed to get tenant %d for file processing: %v", tenantID, err)
+		logger.Errorf(ctx, "[IM] Failed to get tenant for file processing reason_code=%s", imLogReason(err))
 		return
 	}
 	kbCtx := types.WithTenantScope(ctx, tenantID, tenant, "")
@@ -882,7 +1054,7 @@ func (s *Service) processDownloadedFileToKnowledgeBase(ctx context.Context, chan
 			logger.Infof(ctx, "[IM] File already exists in knowledge base: %s", fileName)
 			return
 		}
-		logger.Errorf(ctx, "[IM] Failed to create knowledge from file: %v", err)
+		logger.Errorf(ctx, "[IM] Failed to create knowledge from file reason_code=%s", imLogReason(err))
 		return
 	}
 

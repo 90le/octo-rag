@@ -315,6 +315,14 @@ func (c *LongConnClient) SendStreamChunk(ctx context.Context, incoming *im.Incom
 	return c.UpdateStreamContent(ctx, incoming, streamID, content)
 }
 
+// AbortStream discards any locally buffered stream text without sending a frame
+// to WeCom. Used when a denied or aborted turn must never flush cached drafts.
+func (c *LongConnClient) AbortStream(streamID string) {
+	c.streamBufsMu.Lock()
+	delete(c.streamBufs, streamID)
+	c.streamBufsMu.Unlock()
+}
+
 // EndStream sends the final frame with the full accumulated content and cleans up.
 // It retries briefly if the connection is temporarily unavailable during a reconnect.
 func (c *LongConnClient) EndStream(ctx context.Context, incoming *im.IncomingMessage, streamID string) error {

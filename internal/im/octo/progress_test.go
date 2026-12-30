@@ -376,6 +376,15 @@ func TestProgressRecoveryFinishesCardWithoutSendingAnotherMessage(t *testing.T) 
 	}
 }
 
+func TestProgressWorkspaceEditAndDelivery(t *testing.T) {
+	for stage, want := range map[string]string{
+		"workspace_edit": "编辑工作区文件", "workspace_edit:done": "编辑工作区文件", "save": "文件交付",
+	} {
+		frame := progressData("card", "reasoning", []string{stage}, false, 0)
+		require.Equal(t, want, frame["title"])
+	}
+}
+
 func TestProgressWorkspaceDraftTextConfirmation(t *testing.T) {
 	a, msg := durableAdapter(t)
 	a.business = octobusiness.NewService(a.db, nil, nil)
@@ -390,4 +399,122 @@ func TestProgressWorkspaceDraftTextConfirmation(t *testing.T) {
 	require.NotContains(t, frame["collapsedSummary"], "请查看确认卡")
 	insert("ordinary", `{"action":"save_draft"}`)
 	require.Contains(t, p.completionFrame(t.Context(), "id", "completed", nil)["collapsedSummary"], "请查看确认卡")
+}
+
+func TestProgressRecoveryMinimalStoppedReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		teamCard bool
+		profile  string
+	}{
+		{name: "ordinary_marker", profile: supportedProgressProfile},
+		{name: "interactive_team_marker", teamCard: true, profile: `{"enabled":true,"limits":{"max_payload_bytes":16384},"config":{"card_enabled":true,"interaction_enabled":true,"reasoning_enabled":true,"reasoning_template_ref":{"id":"ai.reasoning-process","version":"0.4.1"}},"templating":{"supported":true,"wire":"template-ref/v1","templates":[{"id":"ai.reasoning-process","version":"0.4.1","views":[{"name":"active","wire_profile":"octo/v2","states":["reasoning","answering"],"actions":["reasoning_stop"]},{"name":"result","wire_profile":"octo/v1","states":["completed","stopped"]},{"name":"error","wire_profile":"octo/v2","states":["error"]}]}]}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, msg := durableAdapter(t)
+			msg.ChatType = im.ChatTypeDirect
+			msg.Extra["octo_channel_type"] = "1"
+			msg.Extra["octo_progress_message_id"] = "123456"
+			msg.Extra["octo_progress_history"] = `["workspace_edit","save"]`
+			msg.Extra[teamProgressKey] = "stale-team"
+			msg.Extra[outputProgressKey] = "stale-output"
+			msg.Extra[relayWaitProgressKey] = "stale-relay"
+			msg.Extra["octo_progress_state"] = "stopped"
+			if tc.teamCard {
+				msg.Extra[progressTeamCardKey] = "1"
+			}
+			scope := &im.ExecutionScope{AccountID: "a", ScopeID: "dm", Revision: "r", KnowledgeBaseIDs: []string{"kb"}}
+			a.policy = func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error) {
+				return scope, nil
+			}
+			raw, err := json.Marshal(msg)
+			require.NoError(t, err)
+			row := Inbox{
+				ChannelID: a.channelID, TenantID: a.tenantID, MessageID: msg.MessageID, Input: string(raw),
+				Authority: encodeAuthority(scope), State: "failed", ErrorCode: "execution_interrupted", UpdatedAt: time.Now(),
+			}
+			require.NoError(t, a.db.Create(&row).Error)
+			edits := make(chan map[string]any, 2)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/bot/card/profile":
+					_, _ = w.Write([]byte(tc.profile))
+				case "/v1/bot/message/edit":
+					var body struct {
+						Data map[string]any `json:"data"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Error(err)
+					}
+					edits <- body.Data
+					_, _ = w.Write([]byte(`{}`))
+				default:
+					t.Error("unexpected send")
+				}
+			}))
+			defer server.Close()
+			a.api.base = server.URL
+			// Simulate a crash after saving the frame, before the platform edit.
+			blocked := executionguard.WithSideEffectGuard(t.Context(), func(context.Context) error { return im.ErrScopeDenied })
+			a.recoverProgressCards(blocked)
+			require.Empty(t, edits)
+			var saved im.IncomingMessage
+			require.NoError(t, json.Unmarshal([]byte(inboxRow(t, a, msg.MessageID).Input), &saved))
+			require.Equal(t, "stopped", saved.Extra["octo_progress_state"])
+			require.NotEqual(t, "true", saved.Extra["octo_progress_closed"])
+			for _, key := range []string{"octo_progress_history", teamProgressKey, outputProgressKey, relayWaitProgressKey} {
+				require.NotContains(t, saved.Extra, key)
+			}
+			a.recoverProgressCards(t.Context())
+			a.recoverProgressCards(t.Context())
+			require.Len(t, edits, 1)
+			data := <-edits
+			want, err := json.Marshal(progressData(data["reasoningId"].(string), "stopped", nil, false, 0))
+			require.NoError(t, err)
+			got, err := json.Marshal(data)
+			require.NoError(t, err)
+			require.JSONEq(t, string(want), string(got))
+		})
+	}
+
+	t.Run("task_cancelled_without_stop_marker_recovers_as_error", func(t *testing.T) {
+		a, msg := durableAdapter(t)
+		msg.ChatType = im.ChatTypeDirect
+		msg.Extra["octo_channel_type"] = "1"
+		msg.Extra["octo_progress_message_id"] = "123457"
+		msg.Extra["octo_progress_history"] = `["workspace_edit"]`
+		scope := &im.ExecutionScope{AccountID: "a", ScopeID: "dm", Revision: "r", KnowledgeBaseIDs: []string{"kb"}}
+		a.policy = func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error) {
+			return scope, nil
+		}
+		raw, err := json.Marshal(msg)
+		require.NoError(t, err)
+		require.NoError(t, a.db.Create(&Inbox{
+			ChannelID: a.channelID, TenantID: a.tenantID, MessageID: msg.MessageID, Input: string(raw),
+			Authority: encodeAuthority(scope), State: "failed", ErrorCode: im.FailureCodeTaskCancelled, UpdatedAt: time.Now(),
+		}).Error)
+		states := make(chan string, 2)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1/bot/card/profile":
+				_, _ = w.Write([]byte(supportedProgressProfile))
+			case "/v1/bot/message/edit":
+				var body struct {
+					State string `json:"state"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+				}
+				states <- body.State
+				_, _ = w.Write([]byte(`{}`))
+			default:
+				t.Error("unexpected send")
+			}
+		}))
+		defer server.Close()
+		a.api.base = server.URL
+		a.recoverProgressCards(t.Context())
+		require.Len(t, states, 1)
+		require.Equal(t, "error", <-states)
+	})
 }
