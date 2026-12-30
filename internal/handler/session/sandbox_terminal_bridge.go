@@ -347,7 +347,9 @@ func (b *terminalBridge) teardownLocked() {
 	if b.terminal.OnClose != nil {
 		call, cancel := context.WithTimeout(context.WithoutCancel(b.ctx), time.Minute)
 		defer cancel()
-		if err := b.terminal.OnClose(call); err != nil {
+		if err := b.terminal.OnClose(call); service.IsTerminalReclaimOnlyError(err) {
+			logger.Warnf(call, "[sandbox-terminal] workspace saved, sandbox reclaim failed session=%s: %v", b.session, err)
+		} else if err != nil {
 			logger.Warnf(call, "[sandbox-terminal] workspace close failed session=%s: %v", b.session, err)
 			switch b.teardownReason {
 			case "client_disconnected", "output_write_failed", "ping_failed":

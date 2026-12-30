@@ -22,6 +22,19 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
+// TerminalReclaimError reports a cleanup failure after a successful save.
+type TerminalReclaimError struct{ Err error }
+
+func (e *TerminalReclaimError) Error() string { return "terminal reclaim: " + e.Err.Error() }
+func (e *TerminalReclaimError) Unwrap() error { return e.Err }
+
+// IsTerminalReclaimOnlyError reports whether only cleanup failed after saving.
+// A joined error could also include a failed save or lost lease.
+func IsTerminalReclaimOnlyError(err error) bool {
+	var reclaim *TerminalReclaimError
+	return errors.As(err, &reclaim) && err == reclaim
+}
+
 // SessionTerminal bundles an opened PTY with the backend that serves it, so
 // the WebSocket layer can include the backend in its ready frame.
 type SessionTerminal struct {
@@ -365,6 +378,9 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 	if err := l.reconcileRemoteRecovery(ctx, w.activity, w.sessionRef()); err != nil {
 		return nil, err
 	}
+	if err := w.resolvePendingProvision(ctx, l); err != nil {
+		return nil, err
+	}
 	if l.recoveryFallback != nil {
 		// Do not wait on our own close lease while holding the retry lock.
 		return nil, ErrWorkspaceConflict
@@ -425,8 +441,14 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 			if err := s.provisionOnManager(ctx, w.mgr, w.sid); err != nil {
 				return nil, err
 			}
+			// A fresh provision is ours immediately. A resume may instead
+			// have reused a chat-owned sandbox. Preserve the pre-provision
+			// observation until a checked read can distinguish the two.
+			l.owned = l.owned || errors.Is(running, sandbox.ErrNoLiveSessionSandbox)
 			afterID, afterFound, err := boundSandboxIDChecked(ctx, w.mgr, w.sid)
 			if err != nil {
+				l.pendingProvision = &terminalProvision{beforeID: beforeID, beforeFound: beforeFound}
+				w.retryReclaim(ctx, l)
 				return nil, err
 			}
 			replaced := afterFound && afterID != "" && (!beforeFound || afterID != beforeID)
@@ -454,7 +476,7 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 			if afterFound {
 				l.binding = afterID
 			}
-			l.owned = l.owned || errors.Is(running, sandbox.ErrNoLiveSessionSandbox) || replaced
+			l.owned = l.owned || replaced
 		}
 	}
 	if l.binding == "" {
@@ -977,6 +999,37 @@ func (w *webWorkspaceTools) destroyIdle(ctx context.Context, binding, foreignMar
 	return destroy.DestroySession(ctx, w.sid)
 }
 
+type terminalProvision struct {
+	beforeID    string
+	beforeFound bool
+}
+
+// Caller holds the session lock. Do not overwrite a retained recovery
+// binding until the provider confirms the original tree is gone.
+func (w *webWorkspaceTools) resolvePendingProvision(ctx context.Context, l *webLiveSession) error {
+	p := l.pendingProvision
+	if p == nil {
+		return nil
+	}
+	id, found, err := boundSandboxIDChecked(ctx, w.mgr, w.sid)
+	if err != nil {
+		return err
+	}
+	if !found || id == "" {
+		l.pendingProvision = nil
+		l.owned = false
+		return nil
+	}
+	replaced := !p.beforeFound || p.beforeID != id
+	if replaced && (l.unsaved || l.tainted) && !w.clearLostUnsaved(ctx, l) {
+		return ErrWorkspaceConflict
+	}
+	l.owned = l.owned || replaced
+	l.binding = id
+	l.pendingProvision = nil
+	return nil
+}
+
 // A chat turn may hold the manager's lease beyond its last tool call.
 // Retry only while the original binding is still owned and no PTY rejoined.
 func (w *webWorkspaceTools) retryReclaim(ctx context.Context, l *webLiveSession) {
@@ -991,11 +1044,19 @@ func (w *webWorkspaceTools) retryReclaim(ctx context.Context, l *webLiveSession)
 			return
 		}
 		live.retry = false
-		if live.active != 0 || !live.owned || live.unsaved {
+		if live.active != 0 {
 			return
 		}
 		call, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
+		if err := w.resolvePendingProvision(call, live); err != nil {
+			live.reclaimDelay = min(maxReclaimDelay, max(reclaimInterval, 2*live.reclaimDelay))
+			w.retryReclaim(call, live)
+			return
+		}
+		if !live.owned || live.unsaved {
+			return
+		}
 		if err := w.reclaim(call, live); err != nil {
 			logger.Warnf(call, "[sandbox-terminal] deferred release failed: %v", err)
 		}

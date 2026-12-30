@@ -15,6 +15,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
 
@@ -432,7 +433,11 @@ func TestWorkspaceCheckpointCompletionWithoutBinding(t *testing.T) {
 	turn := types.WebWorkspaceTurn{SessionID: "s1", AgentID: "resolved", ConfigID: "cfg", ConfigTenantID: 1}
 	h.ctx = logger.CloneContext(types.WithWebWorkspaceTurn(h.ctx, turn))
 	probe := &checkpointStorageProbe{}
-	h.checkpointer.WithWorkspace(&gorm.DB{}, nil, probe, nil)
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.Exec(`CREATE TABLE workspace_policies (tenant_id INTEGER PRIMARY KEY, revision INTEGER, settings TEXT, updated_by TEXT, reason TEXT, updated_at DATETIME)`).Error)
+	require.NoError(t, db.Exec(`INSERT INTO workspace_policies (tenant_id, revision, settings) VALUES (1, 1, '{"defaults":{"enabled":true,"web":true},"overrides":{}}')`).Error)
+	h.checkpointer.WithWorkspace(db, nil, probe, nil)
 	h.collectCompletedArtifacts(msg, event.AgentCompleteData{NoFiles: true}, nil)
 	require.Equal(t, 1, probe.calls)
 	require.Equal(t, turn, probe.turn)

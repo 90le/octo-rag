@@ -1762,14 +1762,20 @@ func TestSandboxTerminalOversizeRecovery(t *testing.T) {
 }
 
 func TestSandboxTerminalReclaimTransientFailure(t *testing.T) {
-	ctx, s, m, _ := webToolsFixture(t)
+	ctx, s, m, w := webToolsFixture(t)
 	manager := &resumedTerminalManager{m, "", "owned"}
 	svc := NewSandboxTerminalService(s.sandboxPinner, terminalPrepResolver{manager}, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil)
 	term, err := svc.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{})
 	require.NoError(t, err)
+	m.files["/workspace/saved.md"] = "saved"
 	m.destroyErr = context.DeadlineExceeded
 	require.NoError(t, term.Session.Close())
-	require.ErrorIs(t, term.OnClose(ctx), context.DeadlineExceeded)
+	err = term.OnClose(ctx)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.True(t, IsTerminalReclaimOnlyError(err))
+	data, err := w.ReadSessionFile(ctx, webSID, "/workspace/saved.md")
+	require.NoError(t, err)
+	require.Equal(t, "saved", string(data))
 	l := lockWebSession(webSID)
 	owned, binding, retry := l.owned, l.binding, l.retry
 	m.destroyErr = nil
@@ -1867,7 +1873,7 @@ func (r *failedRecoveryRegistry) Add(ctx context.Context, ref interfaces.Session
 }
 
 func (r *failedRecoveryRegistry) Renew(ctx context.Context, ref interfaces.SessionRef, id string, ttl time.Duration) (bool, error) {
-	if strings.HasPrefix(id, "close_") {
+	if strings.HasPrefix(id, "close_") || strings.HasPrefix(id, "sync_") {
 		r.renewals.Add(1)
 	}
 	return r.ActivityRegistry.Renew(ctx, ref, id, ttl)
@@ -1900,4 +1906,42 @@ func TestSandboxTerminalRetainsSyncUntilRecoveryRegistered(t *testing.T) {
 	}, 2*time.Second, 5*time.Millisecond)
 	require.Zero(t, m.stops)
 	require.Equal(t, "draft", m.files["/workspace/oversize"])
+}
+
+func TestSandboxTerminalPostProvisionLookupFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name, before, after string
+		probe               error
+		stops               int
+	}{
+		{"fresh", "", "created", sandbox.ErrNoLiveSessionSandbox, 1},
+		{"replacement", "old", "created", sandbox.ErrSandboxStopped, 1},
+		{"resumed", "same", "same", sandbox.ErrSandboxPaused, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, s, m, _ := webToolsFixture(t)
+			m.probeErr = tc.probe
+			manager := &checkedResumeManager{resumedTerminalManager: &resumedTerminalManager{m, tc.before, tc.after}, failAt: 2}
+			svc := NewSandboxTerminalService(s.sandboxPinner, terminalPrepResolver{manager}, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil)
+			term, err := svc.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{})
+			require.Nil(t, term)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			require.Equal(t, 1, manager.resumes)
+			l := lockWebSession(webSID)
+			owned, retry := l.owned, l.retry
+			l.release(webSID)
+			require.True(t, retry)
+			if tc.name == "fresh" {
+				require.True(t, owned)
+			}
+			require.Eventually(t, func() bool {
+				webSessions.Lock()
+				defer webSessions.Unlock()
+				return webSessions.byID[webSID] == nil
+			}, 5*time.Second, 20*time.Millisecond)
+			require.Greater(t, manager.checks, 2)
+			require.Equal(t, tc.stops, m.stops)
+			require.Equal(t, tc.stops == 0, m.running)
+		})
+	}
 }

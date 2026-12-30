@@ -81,6 +81,7 @@ func (s *agentService) webWorkspaceDeps() webWorkspaceDeps {
 
 type webWorkspaceTools struct {
 	sandbox.SessionFileStore
+	inputPrune         *sessionInputPrune
 	recoveryRenewEvery time.Duration
 	turn               webTurnIdentity
 	layout             sandbox.WorkspaceLayout
@@ -103,6 +104,18 @@ func (d webWorkspaceDeps) workspaceEligibility(ctx context.Context, tenant uint6
 	if d.db == nil || tenant == 0 {
 		return false, nil
 	}
+	// A non-nil but uninitialized DB cannot establish tenant policy.
+	if d.db.Config == nil || d.db.Statement == nil {
+		return false, ErrWorkspacePolicyUnavailable
+	}
+	policy := TenantSandboxConfigService{repo: repository.NewTenantSandboxConfigRepository(d.db)}
+	settings, _, err := policy.loadWorkspaceSettings(ctx, tenant)
+	if err != nil {
+		return false, err
+	}
+	if !settings.Defaults.allows("web", false) {
+		return false, nil
+	}
 	fs := d.files
 	if d.resolver != nil {
 		live, provider, err := d.resolver.ResolveFileService(ctx, &types.Tenant{ID: tenant}, "", "", "")
@@ -119,14 +132,6 @@ func (d webWorkspaceDeps) workspaceEligibility(ctx context.Context, tenant uint6
 		return false, ErrWorkspaceUnavailable
 	}
 	if !ok || !driver.SupportsWorkspaceObjects() {
-		return false, nil
-	}
-	policy := TenantSandboxConfigService{repo: repository.NewTenantSandboxConfigRepository(d.db)}
-	settings, _, err := policy.loadWorkspaceSettings(ctx, tenant)
-	if err != nil {
-		return false, err
-	}
-	if !settings.Defaults.allows("web", false) {
 		return false, nil
 	}
 	return true, nil
@@ -147,6 +152,7 @@ func (d webWorkspaceDeps) tools(ctx context.Context, sid string, mgr sandbox.Man
 	}
 	turn, _ := webWorkspaceTurnFromContext(ctx)
 	w := &webWorkspaceTools{turn: turn, layout: sandbox.RemoteWorkspaceLayout(), activity: d.activity, SessionFileStore: store, mgr: mgr, shell: sessionSandboxShellExecutor(mgr), sid: sid, shares: d.shares}
+	w.inputPrune, _ = ctx.Value(sessionInputPruneKey{}).(*sessionInputPrune)
 	if provider, ok := mgr.(sandbox.SessionWorkspaceLayoutProvider); ok {
 		layout, err := provider.SessionWorkspaceLayout(ctx, sid)
 		if err != nil {
@@ -470,7 +476,9 @@ type webLiveSession struct {
 	owned         bool
 	binding       string
 
-	// Exclusive close lease held only while recovery registration is failing.
+	// Post-provision lookup can fail after the provider has created a tree.
+	pendingProvision *terminalProvision
+	// Exclusive sync lease held only while recovery registration is failing.
 	recoveryFallback *terminalPresence
 }
 
@@ -503,7 +511,7 @@ func (l *webLiveSession) release(sid string) {
 // Caller holds both the live session and webSessions locks.
 func (l *webLiveSession) pruneLocked(sid string) {
 	if webSessions.byID[sid] == l && l.users == 0 && l.active == 0 && !l.retry && !l.unsaved {
-		if !l.owned && !l.tainted && len(l.staleAliases) == 0 {
+		if l.pendingProvision == nil && !l.owned && !l.tainted && len(l.staleAliases) == 0 {
 			delete(webSessions.byID, sid)
 		} else {
 			l.base, l.lookup, l.unresolved = nil, nil, nil
@@ -1503,11 +1511,10 @@ func (l *webLiveSession) clearRecovery(ctx context.Context, registry interfaces.
 	return l.releaseRecoveryFallback(ctx)
 }
 
-// The last PTY has already surrendered its own lease. Keep the exclusive
-// close lease renewing until recovery is visible to every replica.
-func (w *webWorkspaceTools) retainTerminalSync(ctx context.Context, l *webLiveSession) {
-	p := l.syncLease
-	l.recoveryFallback, l.syncLease = p, nil
+// Transfer the still-renewing shell/job or last-PTY lease to recovery.
+// Only release it once the shared recovery entry exists or the tree is gone.
+func (w *webWorkspaceTools) retainSyncForRecovery(ctx context.Context, l *webLiveSession, p *terminalPresence) {
+	l.recoveryFallback = p
 	p.retained.Store(true)
 	go func() {
 		interval := 2 * time.Second
@@ -1773,6 +1780,9 @@ func (w *webWorkspaceTools) beginLocked(ctx context.Context, l *webLiveSession) 
 	if err := l.reconcileRemoteRecovery(ctx, w.activity, w.sessionRef()); err != nil {
 		return err
 	}
+	if err := w.resolvePendingProvision(ctx, l); err != nil {
+		return err
+	}
 	// Match the shared lease limit even with a process-local registry.
 	if l.syncRefs > 0 || l.aborted || (l.tainted && !w.clearLostUnsaved(ctx, l)) {
 		return ErrWorkspaceConflict
@@ -1834,6 +1844,7 @@ func (w *webWorkspaceTools) beginLocked(ctx context.Context, l *webLiveSession) 
 	}
 	if err == nil {
 		if lease != nil {
+			lease.renewEvery = w.recoveryRenewEvery
 			go lease.maintain(context.WithoutCancel(ctx), nil)
 		}
 		call, stop := lease.guard(ctx)
@@ -1853,6 +1864,9 @@ func (w *webWorkspaceTools) beginLocked(ctx context.Context, l *webLiveSession) 
 				if err = w.verifyScope(call); err == nil {
 					l.binding = id
 				}
+			}
+			if err == nil {
+				err = w.pruneDeferredInputs(call)
 			}
 			if err != nil {
 				l.active--
@@ -2048,14 +2062,16 @@ func (w *webWorkspaceTools) finishHolderLocked(ctx context.Context, l *webLiveSe
 	var recoveryErr error
 	if l.unsaved {
 		recoveryErr = w.protectRecovery(cleanup, l)
-		if recoveryErr != nil && l.syncLease != nil {
-			w.retainTerminalSync(cleanup, l)
-			return errors.Join(reported, syncErr, recoveryErr, lease.release(cleanup))
-		}
-		if recoveryErr != nil && lease != nil {
-			// Leave the original lease to expire instead of releasing early.
-			lease.stopRenewal()
-			return errors.Join(reported, syncErr, recoveryErr, l.releaseTerminalSync(cleanup))
+		if recoveryErr != nil && l.recoveryFallback == nil {
+			// A closing terminal has already released its PTY under
+			// l.syncLease. A shell passes the sync lease directly.
+			if l.syncLease != nil {
+				w.retainSyncForRecovery(cleanup, l, l.syncLease)
+				l.syncLease = nil
+			} else if lease != nil {
+				w.retainSyncForRecovery(cleanup, l, lease)
+				lease = nil
+			}
 		}
 	} else {
 		l.unresolved = nil
@@ -2064,6 +2080,9 @@ func (w *webWorkspaceTools) finishHolderLocked(ctx context.Context, l *webLiveSe
 	err := errors.Join(reported, syncErr, recoveryErr, l.releaseTerminalSync(cleanup), lease.release(cleanup))
 	if l.active == 0 && l.owned && !l.unsaved {
 		reclaimErr := w.reclaim(cleanup, l)
+		if err == nil && reclaimErr != nil {
+			return &TerminalReclaimError{Err: reclaimErr}
+		}
 		return errors.Join(err, reclaimErr)
 	}
 	return err

@@ -165,6 +165,7 @@ func webToolsFixture(t *testing.T) (context.Context, *agentService, *webTestMana
 		require.NoError(t, w.clearRecovery(context.WithoutCancel(ctx), l))
 		require.Zero(t, l.active)
 		l.unsaved, l.owned, l.retry = false, false, false
+		l.pendingProvision = nil
 		l.staleAliases = nil
 		l.tainted = false
 	})
@@ -1710,4 +1711,70 @@ func TestWebWorkspaceAsyncResumedOutput(t *testing.T) {
 			require.Equal(t, []string{"sandbox:new.txt"}, result.OutputFiles)
 		})
 	}
+}
+
+func TestWebWorkspaceShellRetainsSyncUntilRecoveryRegistered(t *testing.T) {
+	ctx, _, m, w := webToolsFixture(t)
+	reg := &failedRecoveryRegistry{ActivityRegistry: background.NewMemoryActivityRegistry(nil)}
+	reg.fail.Store(true)
+	w.activity, w.recoveryRenewEvery = reg, 15*time.Millisecond
+	m.duringExec = func() { m.files["/workspace/oversize"] = "draft" }
+	_, err := w.ExecShellCommand(ctx, webSID, "write", "", time.Minute, nil)
+	require.ErrorIs(t, err, sandbox.ErrIMProjectCapacity)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	items, err := reg.List(ctx, w.sessionRef())
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Equal(t, interfaces.ActivityKindSandboxWorkspaceSync, items[0].Kind)
+	require.Eventually(t, func() bool { return reg.renewals.Load() >= 2 }, time.Second, 5*time.Millisecond)
+	require.ErrorIs(t, w.beginLocked(ctx, &webLiveSession{}), ErrWorkspaceConflict)
+	reg.fail.Store(false)
+	require.Eventually(t, func() bool {
+		items, err := reg.List(ctx, w.sessionRef())
+		return err == nil && len(items) == 1 && items[0].Kind == interfaces.ActivityKindSandboxTerminalRecovery
+	}, 2*time.Second, 5*time.Millisecond)
+	l := lockWebSession(webSID)
+	defer l.release(webSID)
+	require.True(t, l.unsaved)
+	require.Nil(t, l.syncLease)
+	require.Nil(t, l.recoveryFallback)
+	require.NoError(t, w.clearRecovery(ctx, l))
+	items, err = reg.List(ctx, w.sessionRef())
+	require.NoError(t, err)
+	require.Empty(t, items)
+}
+
+type failingWebStorage struct {
+	interfaces.StorageBackendResolver
+	calls int
+}
+
+func (r *failingWebStorage) ResolveFileService(context.Context, *types.Tenant, string, string, string) (interfaces.FileService, string, error) {
+	r.calls++
+	return nil, "", context.DeadlineExceeded
+}
+
+func TestWebWorkspaceDisabledSkipsStorageFailure(t *testing.T) {
+	ctx, s, m, _ := webToolsFixture(t)
+	resolver := &failingWebStorage{}
+	s.storageResolver = resolver
+	d := s.webWorkspaceDeps()
+	enabled, err := d.workspaceEligibility(ctx, 7)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.False(t, enabled)
+	require.Equal(t, 1, resolver.calls)
+	policy := TenantSandboxConfigService{repo: repository.NewTenantSandboxConfigRepository(s.db), now: time.Now}
+	_, err = policy.WorkspacePolicySettings(workspacePolicyCtx(7, types.TenantRoleAdmin), 7, "", policyPatch(1, `{"web":false}`))
+	require.NoError(t, err)
+	enabled, err = d.workspaceEligibility(ctx, 7)
+	require.NoError(t, err)
+	require.False(t, enabled)
+	require.Nil(t, d.tools(ctx, webSID, m))
+	require.Equal(t, 1, resolver.calls)
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	enabled, err = d.workspaceEligibility(cancelled, 7)
+	require.False(t, enabled)
+	require.ErrorIs(t, err, ErrWorkspacePolicyUnavailable)
+	require.Equal(t, 1, resolver.calls)
 }

@@ -902,7 +902,13 @@ func (m *stagingWebManager) ListSessionFiles(ctx context.Context, sid, dir strin
 			m.probeErr = nil
 			m.running = true
 		}
-		return nil, nil
+		var entries []sandbox.RemoteDirEntry
+		for name, data := range m.files {
+			if strings.HasPrefix(name, dir+"/") {
+				entries = append(entries, sandbox.RemoteDirEntry{Path: name, Type: sandbox.RemoteEntryFile, Size: int64(len(data))})
+			}
+		}
+		return entries, nil
 	}
 	return m.webTestManager.ListSessionFiles(ctx, sid, dir)
 }
@@ -994,6 +1000,68 @@ func TestStageSessionAttachmentsPeerActivity(t *testing.T) {
 			}
 			require.Zero(t, m.starts+m.stops+m.markers)
 			require.Equal(t, "peer edits", m.files["/workspace/a.md"])
+		})
+	}
+}
+
+func (m *stagingWebManager) RemoveSessionInputPath(_ context.Context, _, file string) error {
+	delete(m.files, file)
+	return nil
+}
+
+func TestStageSessionAttachmentsDeferredPrune(t *testing.T) {
+	for _, mode := range []string{"paused", "stopped", "untagged", "foreign"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, s, m, first := webToolsFixture(t)
+			manager := &stagingWebManager{&stoppedAgentManager{webTestManager: m}}
+			s.sandboxResolver = terminalPrepResolver{manager}
+			ctx = withSessionInputPrune(ctx)
+			const prefix = "/workspace/input/"
+			stale := []string{"old.pdf", "old.pdf.parsed.txt", "old.pdf" + parsedSidecarSuffix, "old.pdf" + attachmentAssetsSuffix + "/image.png"}
+			for _, file := range stale {
+				m.files[prefix+file] = "stale"
+			}
+			m.files[prefix+"kb/keep.md"] = "keep"
+			m.files["/workspace/"+webScopeFile] = workspaceScopeDigest(first.ws.scope)
+			switch mode {
+			case "paused":
+				m.probeErr = sandbox.ErrSandboxPaused
+			case "stopped":
+				m.probeErr = sandbox.ErrSandboxStopped
+			case "untagged":
+				m.running = true
+				delete(m.files, "/workspace/"+webScopeFile)
+			case "foreign":
+				m.running = true
+				m.files["/workspace/"+webScopeFile] = digestOf("other")
+				manager.others = 1
+			}
+			_, err := s.stageSessionAttachments(ctx, webSID, "cfg", 7, nil, sandbox.RemoteWorkspaceLayout())
+			require.NoError(t, err)
+			require.Zero(t, manager.wakes+m.starts+m.stops)
+			require.Equal(t, "stale", m.files[prefix+"old.pdf"])
+			w := s.webTools(ctx, webSID, &types.AgentConfig{SandboxConfigID: "cfg"}, manager)
+			ran := false
+			m.duringExec = func() {
+				ran = true
+				for _, file := range stale {
+					require.NotContains(t, m.files, prefix+file)
+				}
+				require.Equal(t, "keep", m.files[prefix+"kb/keep.md"])
+			}
+			_, err = w.ExecShellCommand(ctx, webSID, "inspect", "", time.Minute, nil)
+			if mode == "foreign" {
+				require.ErrorIs(t, err, ErrWorkspaceConflict)
+				require.False(t, ran)
+				require.Equal(t, "stale", m.files[prefix+"old.pdf"])
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, ran)
+			m.files[prefix+"current"] = "new"
+			_, err = w.ExecShellCommand(ctx, webSID, "inspect", "", time.Minute, nil)
+			require.NoError(t, err)
+			require.Equal(t, "new", m.files[prefix+"current"])
 		})
 	}
 }

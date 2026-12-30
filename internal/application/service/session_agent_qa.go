@@ -627,6 +627,7 @@ func (s *sessionService) AgentQA(
 			if loadErr != nil {
 				return fmt.Errorf("load session attachments for sandbox staging: %w", loadErr)
 			}
+			ctx = withSessionInputPrune(ctx)
 			stageCtx := withAgentSetupSandbox(ctx, setup)
 			stagedAttachments, err = stager.stageSessionAttachments(
 				stageCtx, sessionID, agentConfig.SandboxConfigID, req.Session.TenantID, sessionAttachments, layout,

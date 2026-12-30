@@ -219,6 +219,7 @@ func TestTerminalBridgeSaveFailureBeforeClose(t *testing.T) {
 		idle   bool
 	}{
 		{"conflict", sandbox.ErrSandboxFileConflict, "conflict", "save_conflict", false},
+		{"mixed", errors.Join(sandbox.ErrSandboxFileConflict, &service.TerminalReclaimError{Err: context.DeadlineExceeded}), "conflict", "save_conflict", false},
 		{"capacity", sandbox.ErrIMProjectCapacity, "limit", "capacity_exceeded", false},
 		{"access", service.ErrTerminalAuthDenied, "revoked", "auth_revoked", false},
 		{"idle", errors.New("sensitive failure detail"), "reconnect", "save_unconfirmed", true},
@@ -285,4 +286,16 @@ func TestTerminalBridgeWorkspaceGrantRevoked(t *testing.T) {
 	_, _, err := client.ReadMessage()
 	require.True(t, websocket.IsCloseError(err, websocket.ClosePolicyViolation))
 	require.EqualValues(t, 1, pty.closes.Load())
+}
+
+func TestTerminalBridgeReclaimOnlyDoesNotReportSaveFailure(t *testing.T) {
+	pty := newFakeTerminalSession()
+	pty.onClose = func(context.Context) error { return &service.TerminalReclaimError{Err: context.DeadlineExceeded} }
+	conn := serveTerminalBridge(t, pty, nil)
+	require.Equal(t, "ready", readTerminalFrame(t, conn).Type)
+	pty.out <- sandbox.RemoteTerminalEvent{Exited: true}
+	require.Equal(t, "exited", readTerminalFrame(t, conn).Type)
+	_, payload, err := conn.ReadMessage()
+	require.Error(t, err, "unexpected frame: %s", payload)
+	require.True(t, websocket.IsCloseError(err, websocket.CloseAbnormalClosure, websocket.CloseNormalClosure))
 }
