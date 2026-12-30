@@ -892,6 +892,10 @@ func historyThroughForkPoint(listed []*types.Message, forkPoint *types.Message) 
 	return append(out, forkPoint)
 }
 
+// A parent-only snapshot cannot be restored in the child, but deleting
+// that history never discards an unattributed edit to a child workspace.
+const forkCopiedWorkspaceScope = "fork_unavailable"
+
 // copyMessagesInto clones history into the new session.
 //
 // Every copy gets a fresh primary key but keeps its original CreatedAt so the
@@ -916,7 +920,7 @@ func copyMessagesInto(newSessionID string, history []*types.Message) []*types.Me
 			// Never turn a stripped persistent checkpoint into a Git-only one.
 			copied := &types.SandboxCheckpoint{CommittedAt: cp.CommittedAt, BackgroundActive: cp.BackgroundActive}
 			if hasPersistentWorkspace(cp) {
-				copied.WorkspaceScopeKey = unavailableWorkspaceScope
+				copied.WorkspaceScopeKey = forkCopiedWorkspaceScope
 			} else {
 				copied.SandboxID, copied.CommitSHA = cp.SandboxID, cp.CommitSHA
 			}

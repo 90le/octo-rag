@@ -72,6 +72,9 @@ func (r *MemoryActivityRegistry) Add(
 	m := r.liveLocked(s, now)
 	if existing, ok := m[a.ID]; ok {
 		existing.deadline = now.Add(lease)
+		if a.Title != "" {
+			existing.item.Title = a.Title
+		}
 		m[a.ID] = existing
 		return nil
 	}

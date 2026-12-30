@@ -1257,3 +1257,52 @@ func TestShellJobPendingSyncPreservesCursor(t *testing.T) {
 	require.True(t, found)
 	require.Equal(t, sandbox.ShellJobOffsets{Stdout: 6, Stderr: 7}, cursor)
 }
+
+func TestShellJobWorkspaceCompletedDuringSubmit(t *testing.T) {
+	for _, mode := range []string{"post-register", "inline", "lost-epilogue"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, _, mgr, w := webToolsFixture(t)
+			svc, reader, index, bg := newRemoteServiceFixture(t)
+			w.activity = bg.Registry
+			ref := w.sessionRef()
+			const id = "sj_0123"
+			svc.newJobID = func() (string, error) { return id, nil }
+			snap := ownedRunningShellSnapshot(id, webSID, "sbx1")
+			snap.Status.State = interfaces.WorkStateSucceeded
+			reader.snapshots[id] = snap
+			svc.remoteExec = func(_ context.Context, _ string, script string, _ sandbox.ShellExecOptions) (*sandbox.ExecuteResult, error) {
+				marker := shellJobMarkerInScript.FindString(script)
+				require.NotEmpty(t, marker)
+				mgr.files["/workspace/result"] = "ready"
+				switch mode {
+				case "inline":
+					return &sandbox.ExecuteResult{Stdout: marker + "\n" + `{"state":"succeeded","exit_code":0}` + "\n30 0\n"}, nil
+				case "lost-epilogue":
+					return &sandbox.ExecuteResult{}, nil
+				default:
+					return &sandbox.ExecuteResult{Stdout: marker + "\n" + `{"state":"running"}` + "\n0 0\n"}, nil
+				}
+			}
+			submit := webJobSubmitter{svc, w}
+			sub, err := submit.SubmitShellJob(ctx, ref, tools.ShellJobSubmitRequest{Command: "true", RunID: "run"})
+			require.NoError(t, err)
+			require.Equal(t, mode == "post-register", sub.Background)
+			require.True(t, sub.Result.Terminal)
+			require.Equal(t, interfaces.WorkStateSucceeded, sub.Result.State)
+			_, err = w.ExecShellCommand(ctx, webSID, "true", "", time.Minute, nil)
+			require.NoError(t, err)
+			entries, err := index.Entries(ctx)
+			require.NoError(t, err)
+			require.Empty(t, entries)
+			require.NoError(t, svc.SweepOnce(ctx))
+			notices, err := bg.Inbox.Pending(ctx, ref)
+			require.NoError(t, err)
+			if sub.Background {
+				require.Len(t, notices, 1)
+				require.Equal(t, id, notices[0].ID)
+			} else {
+				require.Empty(t, notices)
+			}
+		})
+	}
+}

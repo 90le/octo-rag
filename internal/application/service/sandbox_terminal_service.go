@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -468,13 +469,7 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 			l.owned = true
 		}
 	}
-	// Publish the PTY reservation before the final check. A concurrent
-	// sync either sees our reservation or we see its lease and attach only.
-	lease, err := w.registerTerminal(ctx)
-	if lease != nil {
-		lease.renewEvery = s.renewEvery
-		go lease.maintain(context.WithoutCancel(ctx), nil)
-	}
+	lease, joined, err := s.joinTerminal(ctx, w, l, hydrate)
 	prepCtx, stopPrep := lease.guard(ctx)
 	// The provider also uses the dial context for the live stream. Transfer
 	// its cancellation to closeOnce only after the full handoff succeeds.
@@ -484,22 +479,8 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 			stopPrep()
 		}
 	}()
-	if err == nil && hydrate && lease != nil {
-		var items []interfaces.BackgroundActivity
-		items, err = w.activity.List(prepCtx, w.sessionRef())
-		for _, item := range items {
-			if item.ID != lease.id {
-				hydrate = false
-				break
-			}
-		}
-	}
 	var term *SessionTerminal
 	if err == nil {
-		err = w.join(prepCtx, l, hydrate)
-	}
-	joined := err == nil
-	if joined {
 		if l.binding == "" {
 			l.binding, _, err = boundSandboxIDChecked(prepCtx, w.mgr, w.sid)
 		}
@@ -533,6 +514,10 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 	}
 	var stopClose func() bool
 	if lease != nil {
+		if l.terminals == nil {
+			l.terminals = make(map[*terminalPresence]struct{})
+		}
+		l.terminals[lease] = struct{}{}
 		stopClose = context.AfterFunc(lease.loss, func() { _ = term.Session.Close() })
 	}
 	handedOff = true
@@ -559,6 +544,146 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 	})
 	term.OnClose = func(context.Context) error { return closeOnce() }
 	return term, nil
+}
+
+func terminalBaseTitle(m *WorkspaceManifest) string {
+	if m == nil {
+		return "base:"
+	}
+	return "base:" + m.RevisionID
+}
+
+func parseTerminalBaseTitle(title string) (string, bool) {
+	rev, ok := strings.CutPrefix(title, "base:")
+	return rev, ok && (rev == "" || workspaceID(rev))
+}
+
+func (l *webLiveSession) refreshTerminalBases(ctx context.Context) error {
+	for p := range l.terminals {
+		if err := p.publishBase(ctx, l.base); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (p *terminalPresence) publishBase(ctx context.Context, base *WorkspaceManifest) error {
+	if p.lost.Load() {
+		return ErrWorkspaceConflict
+	}
+	item := interfaces.BackgroundActivity{ID: p.id, Kind: interfaces.ActivityKindSandboxTerminal, Title: terminalBaseTitle(base), StartedAt: time.Now().UTC()}
+	return p.registry.Add(ctx, p.ref, item, p.ttl, 0)
+}
+
+// Serialize initial hydration and baseline publication with other opens and
+// final closes. A long-running shell permits an immediate lookup-only attach.
+func (w *webWorkspaceTools) claimTerminalOpen(ctx context.Context) (*terminalPresence, error) {
+	if w.activity == nil {
+		return nil, nil
+	}
+	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for {
+		p, err := w.registerPresence(wait, interfaces.ActivityKindSandboxWorkspaceSync, "open_", 1)
+		if !errors.Is(err, interfaces.ErrActivityLimit) {
+			return p, err
+		}
+		items, err := w.activity.List(wait, w.sessionRef())
+		if err != nil {
+			return nil, err
+		}
+		var changing, emptyPeer, syncing bool
+		for _, item := range items {
+			switch item.Kind {
+			case interfaces.ActivityKindSandboxWorkspaceSync:
+				syncing = true
+				changing = strings.HasPrefix(item.ID, "open_") || strings.HasPrefix(item.ID, "close_")
+			case interfaces.ActivityKindSandboxTerminal:
+				emptyPeer = emptyPeer || item.Title == ""
+			}
+		}
+		if syncing && !changing && !emptyPeer {
+			return nil, nil
+		}
+		select {
+		case <-wait.Done():
+			return nil, errors.Join(ErrWorkspaceConflict, wait.Err())
+		case <-time.After(40 * time.Millisecond):
+		}
+	}
+}
+
+func (s *SandboxTerminalService) joinTerminal(ctx context.Context, w *webWorkspaceTools, l *webLiveSession, hydrate bool) (pty *terminalPresence, joined bool, err error) {
+	if w.activity == nil {
+		err = w.join(ctx, l, hydrate)
+		return nil, err == nil, err
+	}
+	openSync, err := w.claimTerminalOpen(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	start := func(p *terminalPresence) {
+		p.renewEvery = s.renewEvery
+		go p.maintain(context.WithoutCancel(ctx), nil)
+	}
+	guard := openSync
+	if openSync != nil {
+		defer func() {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			err = errors.Join(err, openSync.release(cleanup))
+			if openSync.lost.Load() {
+				err = errors.Join(err, ErrWorkspaceConflict)
+			}
+		}()
+	} else {
+		// Reserve the PTY before scanning a tree held by a shell.
+		hydrate = false
+		pty, err = w.registerTerminal(ctx)
+		if err != nil {
+			return nil, false, err
+		}
+		guard = pty
+	}
+	start(guard)
+	call, stop := guard.guard(ctx)
+	defer stop()
+	items, err := w.activity.List(call, w.sessionRef())
+	if err != nil {
+		return pty, false, err
+	}
+	var title string
+	for _, item := range items {
+		if item.ID == guard.id {
+			continue
+		}
+		hydrate = false
+		if item.Kind == interfaces.ActivityKindSandboxTerminalRecovery && item.ID != l.recoveryID {
+			return pty, false, ErrWorkspaceConflict
+		}
+		if item.Kind == interfaces.ActivityKindSandboxTerminal && !l.unsaved {
+			if _, ok := parseTerminalBaseTitle(item.Title); ok {
+				title = item.Title
+			}
+		}
+	}
+	if err = w.joinWithTerminalBase(call, l, hydrate, title); err != nil {
+		return pty, false, err
+	}
+	if l.lookup == nil && !l.unsaved {
+		title = terminalBaseTitle(l.base)
+	} else {
+		title = ""
+	}
+	if pty == nil {
+		pty, err = w.registerTerminal(call, title)
+		if err == nil {
+			start(pty)
+		}
+	} else if title != "" {
+		err = pty.publishBase(call, l.base)
+	}
+	return pty, true, err
 }
 
 // Reconnect has no agent argument. Only remember a successfully opened,
@@ -592,6 +717,9 @@ const (
 )
 
 type terminalPresence struct {
+	stopOnce      sync.Once
+	releaseOnce   sync.Once
+	releaseErr    error
 	ttl           time.Duration
 	checkRecovery func(context.Context)
 	renewEvery    time.Duration
@@ -608,20 +736,27 @@ func (w *webWorkspaceTools) sessionRef() interfaces.SessionRef {
 	return interfaces.SessionRef{TenantID: w.ws.scope.TenantID, SessionID: w.sid}
 }
 
-func (w *webWorkspaceTools) registerTerminal(ctx context.Context) (*terminalPresence, error) {
-	return w.registerPresence(ctx, interfaces.ActivityKindSandboxTerminal, "pty_", 0)
+func (w *webWorkspaceTools) registerTerminal(ctx context.Context, titles ...string) (*terminalPresence, error) {
+	if w.activity == nil {
+		return nil, nil
+	}
+	var title string
+	if len(titles) > 0 {
+		title = titles[0]
+	}
+	return w.addPresence(ctx, interfaces.ActivityKindSandboxTerminal, "pty_"+uuid.NewString(), title, terminalLeaseTTL, 0)
 }
 
 func (w *webWorkspaceTools) registerPresence(ctx context.Context, kind, prefix string, capPerKind int) (*terminalPresence, error) {
 	if w.activity == nil {
 		return nil, nil
 	}
-	return w.addPresence(ctx, kind, prefix+uuid.NewString(), terminalLeaseTTL, capPerKind)
+	return w.addPresence(ctx, kind, prefix+uuid.NewString(), "", terminalLeaseTTL, capPerKind)
 }
 
-func (w *webWorkspaceTools) addPresence(ctx context.Context, kind, id string, ttl time.Duration, capPerKind int) (*terminalPresence, error) {
+func (w *webWorkspaceTools) addPresence(ctx context.Context, kind, id, title string, ttl time.Duration, capPerKind int) (*terminalPresence, error) {
 	p := &terminalPresence{registry: w.activity, ref: w.sessionRef(), id: id, ttl: ttl, stop: make(chan struct{})}
-	item := interfaces.BackgroundActivity{ID: p.id, Kind: kind, StartedAt: time.Now().UTC()}
+	item := interfaces.BackgroundActivity{ID: p.id, Kind: kind, Title: title, StartedAt: time.Now().UTC()}
 	if err := w.activity.Add(ctx, p.ref, item, ttl, capPerKind); err != nil {
 		return nil, err
 	}
@@ -700,9 +835,14 @@ func (p *terminalPresence) release(ctx context.Context) error {
 	if p == nil {
 		return nil
 	}
-	close(p.stop)
-	return p.registry.Remove(ctx, p.ref, p.id)
+	p.releaseOnce.Do(func() {
+		p.stopRenewal()
+		p.releaseErr = p.registry.Remove(ctx, p.ref, p.id)
+	})
+	return p.releaseErr
 }
+
+func (p *terminalPresence) stopRenewal() { p.stopOnce.Do(func() { close(p.stop) }) }
 
 func (w *webWorkspaceTools) reclaim(ctx context.Context, l *webLiveSession) error {
 	err := w.destroyIdle(ctx, l.binding, "")

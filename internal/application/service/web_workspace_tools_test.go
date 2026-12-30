@@ -531,6 +531,7 @@ func TestWebWorkspaceSchedulerWorkerCAS(t *testing.T) {
 	worker, err := scheduler.workerContext(context.Background(), scope)
 	require.NoError(t, err)
 	require.Equal(t, types.AuthSourceWeb, types.PrincipalAuthSourceFromContext(worker))
+	require.True(t, types.HasDirectWebPrincipal(worker))
 	child := &collaboration.Work{Scope: scope}
 	child.Member.SessionID = "child"
 	child.Member.ConfigJSON = `{"parent_agent_id":"agent"}`
@@ -1429,4 +1430,15 @@ func TestWebWorkspacePinnedShell(t *testing.T) {
 			require.Equal(t, sandbox.ShellExecOptions{ExpectedSandboxID: "hydrated", WorkDir: "/workspace", Timeout: time.Second, Env: env}, shell.opts)
 		})
 	}
+}
+
+func TestWebWorkspaceDirectPrincipal(t *testing.T) {
+	ctx, s, m, _ := webToolsFixture(t)
+	deps := s.webWorkspaceDeps()
+	direct := deps.tools(ctx, webSID, m)
+	require.NotNil(t, direct)
+	require.NotNil(t, direct.ws)
+	automated := types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalWebUser, ID: "operator", ActingVia: types.AutomationActingVia("job")})
+	require.Nil(t, deps.tools(automated, webSID, m))
+	require.Nil(t, deps.tools(types.WithTenantAPIKeyScope(ctx, types.TenantAPIKeyScope{}), webSID, m))
 }

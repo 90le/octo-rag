@@ -474,7 +474,7 @@ func (s *ShellJobService) submitRemoteShellJob(ctx context.Context, ref interfac
 	}
 	if finished != nil {
 		if forwarded.Stdout > preview.stdout.total || forwarded.Stderr > preview.stderr.total {
-			results, readErr := s.Status(ctx, ref, []string{jobID}, interfaces.StatusOptions{Detailed: true})
+			results, readErr := s.Status(context.WithValue(ctx, inlineDiscardStatusKey{}, true), ref, []string{jobID}, interfaces.StatusOptions{Detailed: true})
 			if readErr == nil && len(results) == 1 && results[0].Terminal &&
 				results[0].State != interfaces.WorkStateLost {
 				finished.Result = results[0]
@@ -569,7 +569,7 @@ func (s *ShellJobService) finishedBeforeRegistering(
 	ctx context.Context, ref interfaces.SessionRef, jobID string,
 	meta sandbox.ShellJobMeta, preview *shellJobPreview,
 ) (tools.ShellJobSubmission, bool) {
-	results, err := s.Status(ctx, ref, []string{jobID}, interfaces.StatusOptions{Detailed: true})
+	results, err := s.Status(context.WithValue(ctx, inlineDiscardStatusKey{}, true), ref, []string{jobID}, interfaces.StatusOptions{Detailed: true})
 	if err != nil {
 		logger.Warnf(ctx, "[ShellJob] check state before registering id=%s: %v", jobID, err)
 		return tools.ShellJobSubmission{}, false
@@ -1287,12 +1287,13 @@ func (s *ShellJobService) finishTerminal(ctx context.Context, ref interfaces.Ses
 	}
 }
 
-// The launcher's inline Status probes already own the session lock and
-// discard inline results themselves. Only a settled workspace job needs
-// early completion here, before work_wait can start the next command.
+// Inline probes discard their own registration. A post-registration
+// probe instead publishes completion under the launcher's existing lock.
+type inlineDiscardStatusKey struct{}
+
 func (s *ShellJobService) finishWorkspaceStatus(ctx context.Context, entry ShellJobIndexEntry, snap sandbox.ShellJobSnapshot, result interfaces.WorkResult, syncFailed bool) error {
 	ref := entry.SessionRef
-	if s.index == nil || ctx.Value(workspaceSessionLock{s.index, ref}) == true {
+	if s.index == nil || ctx.Value(inlineDiscardStatusKey{}) == true {
 		return nil
 	}
 	state, ok, err := s.index.Outcome(ctx, ref, "workspace:"+entry.WorkID)
@@ -1302,7 +1303,7 @@ func (s *ShellJobService) finishWorkspaceStatus(ctx context.Context, entry Shell
 	if !ok || (state != "saved" && state != "failed") {
 		return nil
 	}
-	return s.index.WithSessionLock(ctx, ref, func(call context.Context) error {
+	publish := func(call context.Context) error {
 		if result.State == interfaces.WorkStateLost {
 			parent := snap.Meta.ParentMessageID
 			if belongsToOtherSession(snap.Meta, ref) {
@@ -1311,7 +1312,11 @@ func (s *ShellJobService) finishWorkspaceStatus(ctx context.Context, entry Shell
 			return s.publishLost(call, ref, entry, "job directory missing or sandbox replaced", parent)
 		}
 		return s.publishTerminal(call, ref, entry, snap, result, syncFailed)
-	})
+	}
+	if ctx.Value(workspaceSessionLock{s.index, ref}) == true {
+		return publish(ctx)
+	}
+	return s.index.WithSessionLock(ctx, ref, publish)
 }
 
 func (s *ShellJobService) publishTerminal(ctx context.Context, ref interfaces.SessionRef, entry ShellJobIndexEntry, snap sandbox.ShellJobSnapshot, result interfaces.WorkResult, syncFailed bool) error {

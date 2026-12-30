@@ -137,8 +137,7 @@ func (d webWorkspaceDeps) tools(ctx context.Context, sid string, mgr sandbox.Man
 	if d.db == nil || mgr == nil || mgr.GetType() == sandbox.SandboxTypeHost || mgr.GetType() == sandbox.SandboxTypeDisabled {
 		return nil
 	}
-	p, _ := types.PrincipalFromContext(ctx)
-	if p.Type != types.PrincipalWebUser {
+	if !types.HasDirectWebPrincipal(ctx) {
 		return nil
 	}
 	store := sessionSandboxFileStore(mgr)
@@ -456,6 +455,7 @@ type webLiveSession struct {
 	staleAliases  map[string]string
 	syncRefs      int
 	syncLease     *terminalPresence
+	terminals     map[*terminalPresence]struct{}
 	scope         WorkspaceScope
 	base          *WorkspaceManifest
 	lookup        map[string]string
@@ -511,6 +511,10 @@ func (l *webLiveSession) pruneLocked(sid string) {
 }
 
 func (w *webWorkspaceTools) join(ctx context.Context, l *webLiveSession, hydrate bool) error {
+	return w.joinWithTerminalBase(ctx, l, hydrate, "")
+}
+
+func (w *webWorkspaceTools) joinWithTerminalBase(ctx context.Context, l *webLiveSession, hydrate bool, peerTitle string) error {
 	if l.tainted && !w.clearLostUnsaved(ctx, l) {
 		return ErrWorkspaceConflict
 	}
@@ -539,6 +543,11 @@ func (w *webWorkspaceTools) join(ctx context.Context, l *webLiveSession, hydrate
 				return err
 			}
 			l.base = head
+			// A direct Web edit may have advanced the baseline even if the
+			// command about to run produces no further changes.
+			if err := l.refreshTerminalBases(ctx); err != nil {
+				return err
+			}
 		}
 	} else {
 		if err := w.prepareScope(ctx, l, hydrate); err != nil {
@@ -550,7 +559,21 @@ func (w *webWorkspaceTools) join(ctx context.Context, l *webLiveSession, hydrate
 				return err
 			}
 		}
-		if !hydrate {
+		if rev, ok := parseTerminalBaseTitle(peerTitle); !hydrate && ok {
+			// A peer may already have edited the disk. Only the revision
+			// advertised by its server-side lease is the initial baseline.
+			if rev == "" {
+				head = nil
+			} else if head == nil || head.RevisionID != rev {
+				head, err = w.ws.manifest(ctx, w.ws.scope, rev)
+				if err != nil {
+					return err
+				}
+				if head == nil || head.RevisionID != rev {
+					return ErrWorkspaceConflict
+				}
+			}
+		} else if !hydrate {
 			l.lookup = make(map[string]string)
 			if err := w.scan(ctx, l, head, make(map[string]string), func(rel string, data []byte) error { l.lookup[rel] = workspaceDigest(data); return nil }); err != nil {
 				return err
@@ -1180,6 +1203,9 @@ func (w *webWorkspaceTools) syncBack(ctx context.Context, l *webLiveSession, lea
 			}
 		}
 		l.base = saved
+		if err := l.refreshTerminalBases(ctx); err != nil {
+			return err
+		}
 		for _, edit := range edits {
 			if alias, ok := aliases[edit.Path]; ok && alias == edit.SHA256 {
 				w.retireAlias(ctx, l, edit.Path, alias)
@@ -1256,7 +1282,7 @@ func (w *webWorkspaceTools) requireRunning(ctx context.Context) error {
 // replica, and container ownership is independent of recovery.
 func (l *webLiveSession) forgetRecovery() {
 	if p := l.recoveryLease; p != nil {
-		close(p.stop)
+		p.stopRenewal()
 	}
 	l.recoveryID, l.recoveryLease = "", nil
 	l.unsaved, l.tainted = false, false
@@ -1330,14 +1356,14 @@ func (w *webWorkspaceTools) protectRecovery(ctx context.Context, l *webLiveSessi
 			id = "unsaved_" + l.binding
 		}
 	}
-	p, err := w.addPresence(ctx, interfaces.ActivityKindSandboxTerminalRecovery, id, recoveryLeaseTTL, 0)
+	p, err := w.addPresence(ctx, interfaces.ActivityKindSandboxTerminalRecovery, id, "", recoveryLeaseTTL, 0)
 	if err != nil {
 		return err
 	}
 	// Add refreshes the deterministic ID. Retire only the previous local
 	// timer, without removing the new registration during a repeated conflict.
 	if old := l.recoveryLease; old != nil {
-		close(old.stop)
+		old.stopRenewal()
 	}
 	l.recoveryID, l.recoveryLease = id, p
 	p.renewEvery = w.recoveryRenewEvery
@@ -1585,6 +1611,7 @@ func (w *webWorkspaceTools) finishTerminal(ctx context.Context, denied error, le
 }
 
 func (w *webWorkspaceTools) finishLocked(ctx context.Context, l *webLiveSession, denied error, lease *terminalPresence) error {
+	delete(l.terminals, lease)
 	if l.syncRefs == 0 && lease != nil && w.activity != nil && denied == nil && !l.aborted {
 		peer, err := w.claimTerminalSync(ctx, l, lease)
 		if peer {
@@ -1603,9 +1630,8 @@ func (w *webWorkspaceTools) finishLocked(ctx context.Context, l *webLiveSession,
 	return w.finishHolderLocked(ctx, l, denied, lease)
 }
 
-// The last PTY retains its lease until it can scan after a foreign shell.
-// No local shell needs the mutex here: finishLocked checks syncRefs first.
-// A peer return hands publication to another PTY or an existing recovery.
+// Serialize the handoff: only the exclusive sync holder can remove its PTY
+// and decide whether another PTY remains. Two closers cannot defer to each other.
 func (w *webWorkspaceTools) claimTerminalSync(ctx context.Context, l *webLiveSession, pty *terminalPresence) (peer bool, err error) {
 	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -1617,38 +1643,30 @@ func (w *webWorkspaceTools) claimTerminalSync(ctx context.Context, l *webLiveSes
 		if err := wait.Err(); err != nil {
 			return false, err
 		}
-		var syncing, otherPTY bool
 		for _, item := range items {
-			if item.ID == pty.id || (l.syncLease != nil && item.ID == l.syncLease.id) {
-				continue
+			if item.Kind == interfaces.ActivityKindSandboxTerminalRecovery && item.ID != l.recoveryID {
+				return true, ErrWorkspaceConflict
 			}
-			switch item.Kind {
-			case interfaces.ActivityKindSandboxTerminalRecovery:
-				if item.ID != l.recoveryID {
-					return true, ErrWorkspaceConflict
-				}
-			case interfaces.ActivityKindSandboxTerminal:
-				otherPTY = true
-			case interfaces.ActivityKindSandboxWorkspaceSync:
-				syncing = true
-			}
-		}
-		if otherPTY {
-			return true, nil
 		}
 		if l.syncLease != nil {
+			for _, item := range items {
+				if item.Kind == interfaces.ActivityKindSandboxTerminal {
+					return true, nil
+				}
+			}
 			return false, nil
 		}
-		if !syncing {
-			syncLease, err := w.registerPresence(wait, interfaces.ActivityKindSandboxWorkspaceSync, "sync_", 1)
-			if err == nil {
-				l.syncLease = syncLease
-				go syncLease.maintain(context.WithoutCancel(ctx), nil)
-				continue // Recheck PTYs and recovery after admission.
-			}
-			if !errors.Is(err, interfaces.ErrActivityLimit) {
+		syncLease, err := w.registerPresence(wait, interfaces.ActivityKindSandboxWorkspaceSync, "close_", 1)
+		if err == nil {
+			l.syncLease = syncLease
+			go syncLease.maintain(context.WithoutCancel(ctx), nil)
+			if err := pty.release(wait); err != nil {
 				return false, err
 			}
+			continue // List again under the sync lease, after removing our PTY.
+		}
+		if !errors.Is(err, interfaces.ErrActivityLimit) {
+			return false, err
 		}
 		select {
 		case <-wait.Done():
@@ -1750,7 +1768,7 @@ func (w *webWorkspaceTools) finishHolderLocked(ctx context.Context, l *webLiveSe
 		recoveryErr = w.protectRecovery(cleanup, l)
 		if recoveryErr != nil && lease != nil {
 			// Leave the original lease to expire instead of releasing early.
-			close(lease.stop)
+			lease.stopRenewal()
 			return errors.Join(reported, syncErr, recoveryErr, l.releaseTerminalSync(cleanup))
 		}
 	} else {

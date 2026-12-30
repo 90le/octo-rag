@@ -1591,7 +1591,7 @@ func TestSessionForkStripsPersistentCheckpoint(t *testing.T) {
 	copies := copyMessagesInto("fork", []*types.Message{{ID: "original", Role: "assistant", SandboxCheckpoint: cp}})
 	got := copies[0].SandboxCheckpoint
 	require.NotSame(t, cp, got)
-	require.Equal(t, &types.SandboxCheckpoint{WorkspaceScopeKey: unavailableWorkspaceScope, CommittedAt: original.CommittedAt, BackgroundActive: true}, got)
+	require.Equal(t, &types.SandboxCheckpoint{WorkspaceScopeKey: forkCopiedWorkspaceScope, CommittedAt: original.CommittedAt, BackgroundActive: true}, got)
 	require.Equal(t, original, *cp)
 }
 
@@ -1714,7 +1714,7 @@ func TestSessionForkPersistentWorkspace(t *testing.T) {
 			require.NoError(t, db.First(&persisted, "id=? AND session_id=?", store.copiedMessages[1].ID, child.ID).Error)
 			childCP := persisted.SandboxCheckpoint
 			require.NotNil(t, childCP)
-			if childCP.WorkspaceScopeKey == unavailableWorkspaceScope {
+			if childCP.WorkspaceScopeKey == forkCopiedWorkspaceScope {
 				require.Empty(t, childCP.CommitSHA)
 				require.Empty(t, childCP.SandboxID)
 			} else {
@@ -1753,7 +1753,7 @@ func TestSessionForkPersistentWorkspace(t *testing.T) {
 				require.True(t, got.Degraded)
 				require.Equal(t, ForkDegradeSnapshotUnsupported, got.Reason)
 				require.Nil(t, child.ForkBootstrap)
-				require.Equal(t, unavailableWorkspaceScope, childCP.WorkspaceScopeKey)
+				require.Equal(t, forkCopiedWorkspaceScope, childCP.WorkspaceScopeKey)
 				require.Empty(t, childCP.WorkspaceRevision)
 				switch mode {
 				case "cleanup-failed":
@@ -1903,8 +1903,14 @@ func TestSessionForkEarlierPersistentCheckpoint(t *testing.T) {
 	require.ErrorIs(t, err, ErrRewindNoCheckpoint)
 	verify()
 	old := copies[1].SandboxCheckpoint
-	require.Equal(t, unavailableWorkspaceScope, old.WorkspaceScopeKey)
+	require.Equal(t, forkCopiedWorkspaceScope, old.WorkspaceScopeKey)
 	require.Empty(t, old.WorkspaceAgentID)
 	require.Empty(t, old.CommitSHA)
 	require.Empty(t, old.SandboxID)
+	_, err = rewind.Rewind(call, 7, "operator", child.ID, copies[0].ID)
+	require.NoError(t, err)
+	require.Empty(t, msgs.messages)
+	head, err := branch.manifest(call, scope, "")
+	require.NoError(t, err)
+	require.Empty(t, head.Files)
 }

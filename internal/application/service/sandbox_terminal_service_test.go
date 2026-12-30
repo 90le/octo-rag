@@ -806,7 +806,7 @@ func TestSandboxTerminalCrossReplicaPublication(t *testing.T) {
 			var err error
 			if kind == interfaces.ActivityKindSandboxWorkspaceSync {
 				// A second PTY can take responsibility for the final scan.
-				sibling, err = w.registerTerminal(ctx)
+				sibling, err = w.registerTerminal(ctx, terminalBaseTitle(replica.base))
 				require.NoError(t, err)
 			}
 			if kind == "shell" {
@@ -820,6 +820,14 @@ func TestSandboxTerminalCrossReplicaPublication(t *testing.T) {
 			require.NoError(t, err)
 			m.files["/workspace/part.txt"] = "partial"
 			require.NoError(t, term.Session.Close())
+			if sibling != nil {
+				// The closing PTY must wait for the shell's exclusive
+				// publication before deciding whether a sibling is live.
+				delete(m.files, "/workspace/part.txt")
+				m.files["/workspace/final.txt"] = "done"
+				require.NoError(t, w.finishSyncLocked(ctx, replica, nil))
+				m.files["/workspace/late.txt"] = "sibling edit"
+			}
 			require.NoError(t, term.OnClose(ctx))
 			head, err := w.ws.manifest(ctx, w.ws.scope, "")
 			require.NoError(t, err)
@@ -835,14 +843,9 @@ func TestSandboxTerminalCrossReplicaPublication(t *testing.T) {
 				require.Equal(t, "partial", string(body))
 				return
 			}
-			require.Len(t, live, 2)
-			require.Nil(t, head)
-			delete(m.files, "/workspace/part.txt")
-			m.files["/workspace/final.txt"] = "done"
-			require.NoError(t, w.finishSyncLocked(ctx, replica, nil))
+			require.Len(t, live, 1)
+			require.Equal(t, sibling.id, live[0].ID)
 			require.NoError(t, sibling.release(ctx))
-			head, err = w.ws.manifest(ctx, w.ws.scope, "")
-			require.NoError(t, err)
 			require.Len(t, head.Files, 1)
 			require.Equal(t, "final.txt", head.Files[0].Path)
 		})
@@ -1421,4 +1424,163 @@ func TestSandboxTerminalPeerResolvedRecovery(t *testing.T) {
 			}, time.Second, 10*time.Millisecond)
 		})
 	}
+}
+
+type simultaneousCloseRegistry struct {
+	interfaces.ActivityRegistry
+	reads atomic.Int32
+	both  chan struct{}
+}
+
+func (r *simultaneousCloseRegistry) List(ctx context.Context, ref interfaces.SessionRef) ([]interfaces.BackgroundActivity, error) {
+	items, err := r.ActivityRegistry.List(ctx, ref)
+	// Both replicas see the same two PTYs on the first read.
+	switch r.reads.Add(1) {
+	case 1:
+		select {
+		case <-r.both:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	case 2:
+		close(r.both)
+	}
+	return items, err
+}
+
+type countingTerminalStore struct {
+	*webTestManager
+	scans atomic.Int32
+}
+
+func (m *countingTerminalStore) ListSessionFiles(ctx context.Context, sid, path string) ([]sandbox.RemoteDirEntry, error) {
+	m.scans.Add(1)
+	return m.webTestManager.ListSessionFiles(ctx, sid, path)
+}
+
+func TestSandboxTerminalSimultaneousFinalClose(t *testing.T) {
+	ctx, _, m, w := webToolsFixture(t)
+	registry := background.NewMemoryActivityRegistry(nil)
+	w.activity = registry
+	left, right := &webLiveSession{}, &webLiveSession{}
+	require.NoError(t, w.join(ctx, left, true))
+	a, err := w.registerTerminal(ctx)
+	require.NoError(t, err)
+	require.NoError(t, w.join(ctx, right, false))
+	b, err := w.registerTerminal(ctx)
+	require.NoError(t, err)
+	store := &countingTerminalStore{webTestManager: m}
+	w.SessionFileStore = store
+	w.activity = &simultaneousCloseRegistry{ActivityRegistry: registry, both: make(chan struct{})}
+	m.files["/workspace/final"] = "saved"
+	done := make(chan error, 2)
+	go func() { done <- w.finishLocked(ctx, left, nil, a) }()
+	go func() { done <- w.finishLocked(ctx, right, nil, b) }()
+	for range 2 {
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+		case <-time.After(6 * time.Second):
+			t.Fatal("concurrent close stalled")
+		}
+	}
+	require.EqualValues(t, 1, store.scans.Load())
+	got, err := w.ReadSessionFile(ctx, webSID, "/workspace/final")
+	require.NoError(t, err)
+	require.Equal(t, "saved", string(got))
+	items, err := registry.List(ctx, w.sessionRef())
+	require.NoError(t, err)
+	require.Empty(t, items)
+}
+
+func TestSandboxTerminalPeerBaseline(t *testing.T) {
+	for _, mode := range []string{"edit", "conflict", "empty"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, s, m, w := webToolsFixture(t)
+			registry := background.NewMemoryActivityRegistry(nil)
+			w.activity = registry
+			const file = "/workspace/a.md"
+			if mode != "empty" {
+				require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("v1")))
+			}
+			first := &webLiveSession{}
+			svc := NewSandboxTerminalService(s.sandboxPinner, m, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil, registry)
+			lease, joined, err := svc.joinTerminal(ctx, w, first, true)
+			require.NoError(t, err)
+			require.True(t, joined)
+			title := terminalBaseTitle(first.base)
+			m.files[file] = "v2"
+			if mode == "conflict" {
+				require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("v3")))
+			}
+			term, err := svc.OpenSessionTerminal(ctx, webSID, sandbox.RemoteTerminalOptions{})
+			require.NoError(t, err)
+			require.NoError(t, w.finishLocked(ctx, first, nil, lease))
+			items, err := registry.List(ctx, w.sessionRef())
+			require.NoError(t, err)
+			require.Len(t, items, 1)
+			// A third replica sees only B, so the original baseline must
+			// travel with B's registration even after A is gone.
+			third := &webLiveSession{}
+			last, joined, err := svc.joinTerminal(ctx, w, third, false)
+			require.NoError(t, err)
+			require.True(t, joined)
+			require.Nil(t, third.lookup)
+			require.Equal(t, title, terminalBaseTitle(third.base))
+			require.NoError(t, term.Session.Close())
+			require.NoError(t, term.OnClose(ctx))
+			err = w.finishLocked(ctx, third, nil, last)
+			defer func() { require.NoError(t, w.clearRecovery(ctx, third)) }()
+			if mode == "conflict" {
+				require.ErrorIs(t, err, sandbox.ErrSandboxFileConflict)
+				live, e := registry.List(ctx, w.sessionRef())
+				require.NoError(t, e)
+				require.Len(t, live, 1)
+				require.Equal(t, interfaces.ActivityKindSandboxTerminalRecovery, live[0].Kind)
+				require.Equal(t, "v2", m.files[file])
+			} else {
+				require.NoError(t, err)
+			}
+			got, err := w.ReadSessionFile(ctx, webSID, file)
+			require.NoError(t, err)
+			if mode == "conflict" {
+				require.Equal(t, "v3", string(got))
+			} else {
+				require.Equal(t, "v2", string(got))
+			}
+			require.Equal(t, title, items[0].Title)
+		})
+	}
+}
+
+func TestSandboxTerminalPublishesUpdatedBaseline(t *testing.T) {
+	ctx, s, m, w := webToolsFixture(t)
+	registry := background.NewMemoryActivityRegistry(nil)
+	w.activity = registry
+	svc := NewSandboxTerminalService(s.sandboxPinner, m, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil, registry)
+	term, err := svc.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{})
+	require.NoError(t, err)
+	initial, err := registry.List(ctx, w.sessionRef())
+	require.NoError(t, err)
+	require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, "/workspace/direct", []byte("chat")))
+	_, err = w.ExecShellCommand(ctx, webSID, "inspect", "", time.Minute, nil)
+	require.NoError(t, err)
+	direct, err := w.ws.manifest(ctx, w.ws.scope, "")
+	require.NoError(t, err)
+	afterHydration, err := registry.List(ctx, w.sessionRef())
+	require.NoError(t, err)
+	require.Len(t, afterHydration, 1)
+	require.Equal(t, "base:"+direct.RevisionID, afterHydration[0].Title)
+	m.duringExec = func() { m.files["/workspace/inline"] = "done" }
+	_, err = w.ExecShellCommand(ctx, webSID, "inspect", "", time.Minute, nil)
+	require.NoError(t, err)
+	current, err := registry.List(ctx, w.sessionRef())
+	require.NoError(t, err)
+	head, err := w.ws.manifest(ctx, w.ws.scope, "")
+	require.NoError(t, err)
+	require.NoError(t, term.OnClose(ctx))
+	require.Len(t, initial, 1)
+	require.Equal(t, "base:", initial[0].Title)
+	require.Len(t, current, 1)
+	require.Equal(t, "base:"+head.RevisionID, current[0].Title)
 }

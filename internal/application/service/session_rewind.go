@@ -439,7 +439,7 @@ type rewindTarget struct {
 }
 
 func invalidWorkspaceCheckpoint(cp *types.SandboxCheckpoint) bool {
-	return hasPersistentWorkspace(cp) && (cp.WorkspaceScopeKey == unavailableWorkspaceScope || !hasWorkspaceSnapshot(cp) || (cp.WorkspaceEmpty && cp.WorkspaceRevision != ""))
+	return hasPersistentWorkspace(cp) && (cp.WorkspaceScopeKey == forkCopiedWorkspaceScope || cp.WorkspaceScopeKey == unavailableWorkspaceScope || !hasWorkspaceSnapshot(cp) || (cp.WorkspaceEmpty && cp.WorkspaceRevision != ""))
 }
 
 // The full history selects affected scopes. Only the retained prefix can
@@ -501,7 +501,7 @@ func (s *SessionRewindService) rewindTargets(ctx context.Context, source *types.
 		if !hasPersistentWorkspace(cp) {
 			continue
 		}
-		if cp.WorkspaceScopeKey == unavailableWorkspaceScope && cp.WorkspaceAgentID == "" {
+		if cp.WorkspaceScopeKey == forkCopiedWorkspaceScope || (cp.WorkspaceScopeKey == unavailableWorkspaceScope && cp.WorkspaceAgentID == "") {
 			lastUnknown = i
 			continue
 		}
@@ -522,6 +522,9 @@ func (s *SessionRewindService) rewindTargets(ctx context.Context, source *types.
 			continue
 		}
 		cp := msg.SandboxCheckpoint
+		if cp.WorkspaceScopeKey == forkCopiedWorkspaceScope {
+			continue
+		}
 		if cp.WorkspaceScopeKey == unavailableWorkspaceScope && cp.WorkspaceAgentID == "" {
 			return nil, ErrRewindNoCheckpoint
 		}
