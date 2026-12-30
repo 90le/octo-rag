@@ -100,14 +100,15 @@ show_help() {
 # 的 source 不会把变量导入当前 shell；必须落到可 seek 的临时文件再 source。
 _source_env_file() {
     local src="$1"
-    local tmp
+    local tmp rc=0
     tmp="$(mktemp)" || return 1
-    sed -e 's/\r$//' "$src" > "$tmp"
+    sed -E -e 's/\r$//' -e 's/^([[:space:]]*)(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=[[:space:]]*/\1\2\3=/' "$src" > "$tmp"
     set -a
     # shellcheck source=/dev/null
-    source "$tmp"
+    source "$tmp" || rc=$?
     set +a
     rm -f "$tmp"
+    return "$rc"
 }
 
 load_env_files() {
@@ -184,18 +185,68 @@ _wait_odl_hybrid_ready() {
     return 1
 }
 
-_load_optional_env_files() {
-    if [ -f ".env" ]; then
-        _source_env_file .env || return 1
-    fi
-    if [ -f ".env.local" ]; then
-        _source_env_file .env.local || return 1
-    fi
-    return 0
+# 按 Compose .env 语义只读解析 COMPOSE_PROJECT_NAME；遇到插值、未闭合引号或非法语法立即报错，绝不静默回退。
+_parse_compose_project_from_env() {
+    local file="$1"
+    [ -f "$file" ] || return 0
+    awk '
+        function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
+        {
+            sub(/\r$/, "", $0)
+            if ($0 ~ /^[[:space:]]*(#|$)/) next
+            if ($0 ~ /^[[:space:]]*(export[[:space:]]+)?COMPOSE_PROJECT_NAME[[:space:]]*=/) {
+                val = $0
+                sub(/^[[:space:]]*(export[[:space:]]+)?COMPOSE_PROJECT_NAME[[:space:]]*=/, "", val)
+                val = trim(val)
+                if (val == "") { found = 1; value = ""; next }
+                q = substr(val, 1, 1)
+                if (q == "\"" || q == "\x27") {
+                    rest = substr(val, 2)
+                    end = index(rest, q)
+                    if (end == 0) { bad = 1; exit 2 }
+                    tail = trim(substr(rest, end + 1))
+                    if (tail != "" && substr(tail, 1, 1) != "#") { bad = 1; exit 2 }
+                    val = substr(rest, 1, end - 1)
+                    if (q == "\"" && index(val, "$") > 0) { bad = 1; exit 2 }
+                } else {
+                    sub(/[[:space:]]+#.*$/, "", val)
+                    val = trim(val)
+                    if (index(val, "$") > 0) { bad = 1; exit 2 }
+                }
+                if (val != "" && val !~ /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/) { bad = 1; exit 2 }
+                found = 1
+                value = val
+            }
+        }
+        END {
+            if (bad) exit 2
+            if (found) printf "%s", value
+        }
+    ' "$file"
 }
 
 _resolve_dev_compose_project() {
-    local project="${DEV_SHELL_COMPOSE_PROJECT:-${COMPOSE_PROJECT_NAME:-$(basename "$PROJECT_ROOT" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9_-]+//g; s/^[^a-z0-9]+//')}}"
+    if [ -n "${DEV_SHELL_COMPOSE_PROJECT:-}" ]; then
+        printf '%s' "$DEV_SHELL_COMPOSE_PROJECT"
+        return 0
+    fi
+    local from_env="" from_local="" project=""
+    if [ -f ".env" ]; then
+        if ! from_env=$(_parse_compose_project_from_env ".env"); then
+            log_error "无法可靠解析 .env 中的 COMPOSE_PROJECT_NAME，已取消操作。" >&2
+            return 1
+        fi
+    fi
+    if [ -f ".env.local" ]; then
+        if ! from_local=$(_parse_compose_project_from_env ".env.local"); then
+            log_error "无法可靠解析 .env.local 中的 COMPOSE_PROJECT_NAME，已取消操作。" >&2
+            return 1
+        fi
+    fi
+    project="${from_local:-$from_env}"
+    if [ -z "$project" ]; then
+        project=$(basename "$PROJECT_ROOT" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9_-]+//g; s/^[^a-z0-9]+//')
+    fi
     printf '%s' "${project:-octo}"
 }
 
@@ -217,31 +268,71 @@ _normalize_dir() {
     printf '%s' "$p"
 }
 
+_compose_files_match_only() {
+    local files="$1" self_dir="$2" expected="$3"
+    [ -n "$files" ] || return 1
+    local item norm seen=0
+    local -a items=()
+    IFS=',' read -r -a items <<< "$files"
+    for item in "${items[@]}"; do
+        norm=$(_normalize_dir "$item")
+        [ -n "$norm" ] || return 1
+        seen=1
+        if [[ "$norm" != "${self_dir}/${expected}" && "$norm" != "$expected" ]]; then
+            return 1
+        fi
+    done
+    [ "$seen" -eq 1 ]
+}
+
 # 核对开发项目归属，避免接管或误停旧版根目录 Compose、部署编排或其他工作树的容器。
 _check_legacy_root_compose_conflict() {
     local dev_project="$1"
-    local self_dir entries directory files norm_dir
+    local self_dir entries cid directory files norm_dir
+    local has_dev=0 has_legacy=0 has_foreign=0 first_detail=""
     self_dir=$(_normalize_dir "$PROJECT_ROOT")
     if ! entries=$(docker ps -a --filter "label=com.docker.compose.project=${dev_project}" \
-        --format '{{.Label "com.docker.compose.project.working_dir"}}|{{.Label "com.docker.compose.project.config_files"}}'); then
+        --format '{{.ID}}|{{.Label "com.docker.compose.project.working_dir"}}|{{.Label "com.docker.compose.project.config_files"}}'); then
         log_error "无法核对 Compose 项目 ${dev_project} 的容器，已取消操作。" >&2
         return 1
     fi
-    while IFS='|' read -r directory files; do
-        [ -n "$directory" ] || [ -n "$files" ] || continue
+    while IFS='|' read -r cid directory files; do
+        [ -n "$cid" ] || continue
         norm_dir=$(_normalize_dir "$directory")
-        if [[ "$files" != *docker-compose.dev.yml* || ( -n "$norm_dir" && "$norm_dir" != "$self_dir" ) ]]; then
-            log_error "项目 ${dev_project} 包含非当前工作目录或非 docker-compose.dev.yml 的容器（${files:-未知}，目录 ${directory:-未知}）。为保护现有服务和数据卷，已取消操作。" >&2
-            cat >&2 <<EOF
-先停止旧服务：docker compose -p "${dev_project}" -f docker-compose.yml stop
-已停止的容器仍占用项目。确认可移除旧容器后执行（保留数据卷）：
-  docker compose -p "${dev_project}" -f docker-compose.yml down
-或调整 .env / .env.local 中的 COMPOSE_PROJECT_NAME 后再运行：./scripts/dev.sh start（或 make dev-start / make start-all）
-上游隔离对照请使用 make upstream-start / make upstream-stop。
-EOF
-            return 1
+        if [[ -n "$norm_dir" && "$norm_dir" == "$self_dir" ]] && _compose_files_match_only "$files" "$self_dir" "docker-compose.dev.yml"; then
+            has_dev=1
+            continue
+        fi
+        if [ -z "$first_detail" ]; then
+            first_detail="（${files:-未知}，目录 ${directory:-未知}）"
+        fi
+        if [[ -n "$norm_dir" && "$norm_dir" == "$self_dir" ]] && _compose_files_match_only "$files" "$self_dir" "docker-compose.yml"; then
+            has_legacy=1
+        else
+            has_foreign=1
         fi
     done <<< "$entries"
+
+    if [ "$has_foreign" -eq 1 ] || { [ "$has_legacy" -eq 1 ] && [ "$has_dev" -eq 1 ]; }; then
+        log_error "项目 ${dev_project} 包含混合或非当前开发配置的容器${first_detail}。为保护现有服务和数据卷，已取消操作。" >&2
+        cat >&2 <<EOF
+请勿直接对整个项目执行 stop/down，避免误影响仍在使用的开发容器、其他工作树或部署环境。
+请通过 .env / .env.local 设置独立的 COMPOSE_PROJECT_NAME 后再运行 ./scripts/dev.sh start，或先逐个核实项目内容器归属。
+EOF
+        return 1
+    fi
+    if [ "$has_legacy" -eq 1 ]; then
+        log_error "项目 ${dev_project} 包含当前目录的旧版 docker-compose.yml 容器${first_detail}。为保护现有服务和数据卷，已取消操作。" >&2
+        cat >&2 <<EOF
+检测到当前目录的旧版根目录 Compose 服务。先停止旧服务：docker compose -p "${dev_project}" -f docker-compose.yml stop
+已停止的容器仍占用项目。确认可移除旧容器后执行（保留数据卷）：
+  docker compose -p "${dev_project}" -f docker-compose.yml down
+再运行：./scripts/dev.sh start（或 make dev-start / make start-all）
+上游隔离对照请使用 make upstream-start / make upstream-stop。
+EOF
+        return 1
+    fi
+    return 0
 }
 
 # 启动基础设施服务
@@ -275,7 +366,7 @@ start_services() {
     fi
     
     local dev_project
-    dev_project="$(_resolve_dev_compose_project)"
+    dev_project="$(_resolve_dev_compose_project)" || return 1
     _check_legacy_root_compose_conflict "$dev_project" || return 1
 
     # 解析 profile 参数
@@ -389,9 +480,8 @@ stop_services() {
     fi
     
     cd "$PROJECT_ROOT" || return 1
-    _load_optional_env_files || return 1
     local dev_project
-    dev_project="$(_resolve_dev_compose_project)"
+    dev_project="$(_resolve_dev_compose_project)" || return 1
     _check_legacy_root_compose_conflict "$dev_project" || return 1
     "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -p "$dev_project" -f docker-compose.dev.yml down
     
@@ -419,9 +509,8 @@ show_logs() {
     fi
 
     cd "$PROJECT_ROOT" || return 1
-    _load_optional_env_files >/dev/null 2>&1 || true
     local dev_project
-    dev_project="$(_resolve_dev_compose_project)"
+    dev_project="$(_resolve_dev_compose_project)" || return 1
     "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -p "$dev_project" -f docker-compose.dev.yml logs -f
 }
 
@@ -433,9 +522,8 @@ show_status() {
     fi
 
     cd "$PROJECT_ROOT" || return 1
-    _load_optional_env_files >/dev/null 2>&1 || true
     local dev_project
-    dev_project="$(_resolve_dev_compose_project)"
+    dev_project="$(_resolve_dev_compose_project)" || return 1
     "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -p "$dev_project" -f docker-compose.dev.yml ps
 }
 

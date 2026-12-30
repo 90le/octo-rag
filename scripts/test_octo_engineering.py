@@ -105,7 +105,7 @@ class DevEntrypointTests(unittest.TestCase):
         stub = r"""
             docker() {
                 echo "$*" >> docker.calls
-                if [[ "$1" == ps && "$*" == *"--filter label=com.docker.compose.project="* && "$*" == *"{{.ID}}"* ]]; then
+                if [[ "$1" == ps && "$*" == *"--filter label=com.docker.compose.project="* && "$*" == *"--format {{.ID}}" ]]; then
                     printf '%s\n' "$MOCK_OWN_IDS"
                 elif [[ "$1" == ps && "$*" == *"--filter label=com.docker.compose.project="* ]]; then
                     printf '%s\n' "$MOCK_PROJECT_CONTAINERS"
@@ -232,9 +232,14 @@ class DevEntrypointTests(unittest.TestCase):
         win_dir = str(root).replace("/", "\\")
         own = self.run_wrapper("--upstream-compose", "--docker", project="mine", root=root, with_env=True,
                                containers=f"unrelated|other|/other\nWeKnora-odl-hybrid|dev|/dev\nfixture-app|mine|{win_dir}",
-                               project_containers=f"{win_dir}|/checkout/docker-compose.yml")
+                               project_containers=f"cid1|{win_dir}|{win_dir}\\docker-compose.yml")
         self.assertEqual(own.returncode, 0, own.stderr)
         self.assertIn(" up --pull always -d", own.stdout)
+        # Missing working_dir on a matching fixed container fails closed.
+        missing_dir_fixed = self.run_wrapper("--upstream-compose", "--docker", project="mine", root=root, with_env=True,
+                                             containers="fixture-app|mine|")
+        self.assertEqual(missing_dir_fixed.returncode, 1)
+        self.assertIn("fixture-app", missing_dir_fixed.stderr)
         # Resolved Compose config including active profile service catches WeKnora-odl-hybrid conflict.
         with_odl_cfg = "services:\n  app:\n    container_name: fixture-app\n  odl-hybrid:\n    container_name: WeKnora-odl-hybrid\n"
         blocked_odl = self.run_wrapper("--upstream-compose", "--docker", project="mine", root=root, with_env=True,
@@ -242,17 +247,32 @@ class DevEntrypointTests(unittest.TestCase):
         self.assertEqual(blocked_odl.returncode, 1)
         self.assertIn("WeKnora-odl-hybrid", blocked_odl.stderr)
         self.assertNotIn(" up ", (root / "docker.calls").read_text())
-        # Legacy root Compose containers in the same checkout warn on --stop / --list instead of silent no-op.
+        # Legacy root Compose containers in the same checkout warn on --stop / --list; mixed projects never emit project-wide stop.
         for flag, expected_verb in (("--stop", "stop"), ("--list", "ps")):
             with self.subTest(legacy_flag=flag):
                 r_leg = self.checkout()
                 leg_win = str(r_leg).replace("/", "\\")
-                res = self.run_wrapper(flag, root=r_leg, legacy_containers=f"octotest|{leg_win}|/c/docker-compose.yml")
+                res = self.run_wrapper(flag, root=r_leg, legacy_containers=f"octotest|{leg_win}|{leg_win}\\docker-compose.yml")
                 self.assertEqual(res.returncode, 1)
                 self.assertIn(f'docker compose -p "octotest" -f docker-compose.yml {expected_verb}', res.stderr)
-        # Project ownership guard blocks upstream up/stop when project holds dev or other-worktree containers.
+        r_mix = self.checkout()
+        mix_win = str(r_mix).replace("/", "\\")
+        mixed_leg = self.run_wrapper(
+            "--stop", root=r_mix,
+            legacy_containers=f"octotest|{mix_win}|{mix_win}\\docker-compose.yml\noctotest|{mix_win}|{mix_win}\\docker-compose.dev.yml",
+        )
+        self.assertEqual(mixed_leg.returncode, 1)
+        self.assertIn("octotest", mixed_leg.stderr)
+        self.assertNotIn("docker compose -p", mixed_leg.stderr)
+        # Project ownership guard blocks upstream up/stop on dev, mixed/suffix config files, other worktree, or unlabeled containers.
         for action_args, with_env in ((("--upstream-compose", "--docker"), True), (("--stop",), False)):
-            for proj_label in (f"{win_dir}|/checkout/docker-compose.dev.yml", "/other/worktree|/other/docker-compose.yml"):
+            for proj_label in (
+                f"cid1|{win_dir}|{win_dir}\\docker-compose.dev.yml",
+                f"cid1|{win_dir}|{win_dir}\\docker-compose.yml,{win_dir}\\docker-compose.override.yml",
+                f"cid1|{win_dir}|{win_dir}\\docker-compose.yml.bak",
+                "cid2|/other/worktree|/other/docker-compose.yml",
+                "cid3||",
+            ):
                 with self.subTest(action=action_args, proj_label=proj_label):
                     r_own = self.checkout()
                     blocked = self.run_wrapper(*action_args, project="shared", root=r_own, with_env=with_env,
@@ -265,21 +285,26 @@ class DevEntrypointTests(unittest.TestCase):
 
     def test_dev_preserves_legacy_root_services(self):
         for action, verb in (("start", "up"), ("stop", "down")):
-            for labels, conflict, project, env_text, env_local_text, expected in (
-                ("", False, None, "", None, "octotest"),
-                ("{SELF}|/checkout/docker-compose.dev.yml", False, None, "", None, "octotest"),
-                ("{SELF}|/checkout/docker-compose.yml,/checkout/docker-compose.dev.yml", False, None, "", None, "octotest"),
-                ("{SELF}|/checkout/docker-compose.dev.yml\n{SELF}|/checkout/docker-compose.yml", True, None, "", None, "octotest"),
-                ("{SELF}|/checkout/docker-compose.yml", True, "custom-dev", "", None, "custom-dev"),
-                ("{SELF}|/checkout/docker-compose.yml", True, None, "COMPOSE_PROJECT_NAME=oldstack\n", None, "oldstack"),
-                ("{SELF}|/checkout/docker-compose.yml", True, None, "COMPOSE_PROJECT_NAME=oldstack\n",
+            for labels, conflict_kind, project, env_text, env_local_text, expected in (
+                ("", None, None, "", None, "octotest"),
+                ("cid1|{SELF}|{SELF}\\docker-compose.dev.yml", None, None, "", None, "octotest"),
+                ("cid1|{SELF}|{SELF}\\docker-compose.dev.yml,{SELF}\\docker-compose.yml", "foreign", None, "", None, "octotest"),
+                ("cid1|{SELF}|{SELF}\\docker-compose.yml,{SELF}\\docker-compose.dev.yml", "foreign", None, "", None, "octotest"),
+                ("cid1|{SELF}|{SELF}\\docker-compose.dev.yml.save", "foreign", None, "", None, "octotest"),
+                ("cid1|{SELF}|{SELF}\\docker-compose.dev.yml\ncid2|{SELF}|{SELF}\\docker-compose.yml", "foreign", None, "", None, "octotest"),
+                ("cid1|{SELF}|{SELF}\\docker-compose.yml\ncid2|/other/worktree|/other/docker-compose.dev.yml", "foreign", None, "", None, "octotest"),
+                ("cid1|{SELF}|{SELF}\\docker-compose.yml", "legacy", "custom-dev", "", None, "custom-dev"),
+                ("cid1|{SELF}|{SELF}\\docker-compose.yml", "legacy", None, "COMPOSE_PROJECT_NAME=oldstack\n", None, "oldstack"),
+                ("cid1|{SELF}|{SELF}\\docker-compose.yml", "legacy", None, "COMPOSE_PROJECT_NAME = oldstack # comment\n", None, "oldstack"),
+                ("cid1|{SELF}|{SELF}\\docker-compose.yml", "legacy", None, "COMPOSE_PROJECT_NAME=oldstack\n",
+                 "COMPOSE_PROJECT_NAME = localstack\n", "localstack"),
+                ("cid1|{SELF}|{SELF}\\docker-compose.dev.yml", None, None, "COMPOSE_PROJECT_NAME=oldstack\n",
                  "COMPOSE_PROJECT_NAME=localstack\n", "localstack"),
-                ("{SELF}|/checkout/docker-compose.dev.yml", False, None, "COMPOSE_PROJECT_NAME=oldstack\n",
+                ("cid1|/other/worktree|/other/docker-compose.dev.yml", "foreign", None, "",
                  "COMPOSE_PROJECT_NAME=localstack\n", "localstack"),
-                ("/other/worktree|/other/docker-compose.dev.yml", True, None, "",
-                 "COMPOSE_PROJECT_NAME=localstack\n", "localstack"),
-                ("{SELF}|/checkout/deploy/octo/compose.yaml", True, None, "",
+                ("cid1|{SELF}|{SELF}\\deploy\\octo\\compose.yaml", "foreign", None, "",
                  "COMPOSE_PROJECT_NAME=prodstack\n", "prodstack"),
+                ("cid1||", "foreign", None, "", "COMPOSE_PROJECT_NAME=mystery\n", "mystery"),
             ):
                 with self.subTest(action=action, labels=labels, expected=expected):
                     root = self.checkout()
@@ -290,15 +315,28 @@ class DevEntrypointTests(unittest.TestCase):
                     calls = (root / "docker.calls").read_text()
                     self.assertIn(f"ps -a --filter label=com.docker.compose.project={expected} --format", calls)
                     self.assertIn('com.docker.compose.project.config_files', calls)
-                    if conflict:
+                    if conflict_kind == "legacy":
                         self.assertEqual(result.returncode, 1)
                         self.assertNotRegex(calls, r"\b(up|down)\b")
                         for hint in (expected, f'docker compose -p "{expected}" -f docker-compose.yml stop',
                                      "./scripts/dev.sh start", "make upstream-start"):
                             self.assertIn(hint, result.stderr)
+                    elif conflict_kind == "foreign":
+                        self.assertEqual(result.returncode, 1)
+                        self.assertNotRegex(calls, r"\b(up|down)\b")
+                        self.assertIn("COMPOSE_PROJECT_NAME", result.stderr)
+                        self.assertNotIn("docker compose -p", result.stderr)
                     else:
                         self.assertEqual(result.returncode, 0, result.stderr)
                         self.assertRegex(calls, rf"compose -p {expected} -f docker-compose\.dev\.yml .*\b{verb}\b")
+        # Unparseable or interpolated COMPOSE_PROJECT_NAME in .env / .env.local must fail closed without calling down/up.
+        for bad_env in ("COMPOSE_PROJECT_NAME=${OTHER:-foo}\n", 'COMPOSE_PROJECT_NAME="unclosed\n'):
+            for action in ("start", "stop"):
+                with self.subTest(action=action, bad_env=bad_env):
+                    root = self.checkout()
+                    res = self.run_wrapper(action, root=root, script="dev.sh", with_env=True, env_text=bad_env)
+                    self.assertEqual(res.returncode, 1)
+                    self.assertNotRegex((root / "docker.calls").read_text(), r"\b(up|down)\b")
 
 
 class ModeTests(unittest.TestCase):

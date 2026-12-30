@@ -121,9 +121,27 @@ active_fixed_container_names() {
     ' <<< "$resolved"
 }
 
-# 升级后直接运行 --stop / --list 时，如隔离项目为空但本目录存在旧项目容器，提示针对旧项目操作。
+compose_files_match_only() {
+    local files="$1" self_dir="$2" expected="$3"
+    [[ -n "$files" ]] || return 1
+    local item norm seen=0
+    local -a items=()
+    IFS=',' read -r -a items <<< "$files"
+    for item in "${items[@]}"; do
+        norm=$(normalize_dir "$item")
+        [[ -n "$norm" ]] || return 1
+        seen=1
+        if [[ "$norm" != "${self_dir}/${expected}" && "$norm" != "$expected" ]]; then
+            return 1
+        fi
+    done
+    [[ "$seen" -eq 1 ]]
+}
+
+# 升级后直接运行 --stop / --list 时，如隔离项目为空但本目录存在旧项目容器，核验该项目全部容器归属后再提示。
 check_legacy_root_project() {
     local verb="$1" own_entries all_entries proj directory files self_dir norm_dir
+    local legacy_proj="" mixed=0
     self_dir=$(normalize_dir "$PWD")
     own_entries=$(docker ps -a --filter "label=com.docker.compose.project=${upstream_project}" --format '{{.ID}}' 2>/dev/null || true)
     [[ -z "$own_entries" ]] || return 0
@@ -131,28 +149,43 @@ check_legacy_root_project() {
     while IFS='|' read -r proj directory files; do
         [[ -n "$proj" && "$proj" != "$upstream_project" ]] || continue
         norm_dir=$(normalize_dir "$directory")
-        if [[ "$norm_dir" == "$self_dir" && "$files" == *docker-compose.yml* && "$files" != *docker-compose.dev.yml* ]]; then
-            echo "检测到当前工作目录仍有旧版根目录 Compose 项目 ${proj} 的容器（而非隔离项目 ${upstream_project}）。" >&2
-            echo "请显式操作旧项目：docker compose -p \"${proj}\" -f docker-compose.yml ${verb}" >&2
-            exit 1
+        if [[ "$norm_dir" == "$self_dir" ]] && compose_files_match_only "$files" "$self_dir" "docker-compose.yml"; then
+            legacy_proj="$proj"
+            break
         fi
     done <<< "$all_entries"
+    [[ -n "$legacy_proj" ]] || return 0
+    while IFS='|' read -r proj directory files; do
+        [[ "$proj" == "$legacy_proj" ]] || continue
+        norm_dir=$(normalize_dir "$directory")
+        if [[ -z "$norm_dir" || "$norm_dir" != "$self_dir" ]] || ! compose_files_match_only "$files" "$self_dir" "docker-compose.yml"; then
+            mixed=1
+            break
+        fi
+    done <<< "$all_entries"
+    echo "检测到当前工作目录仍有旧版根目录 Compose 项目 ${legacy_proj} 的容器（而非隔离项目 ${upstream_project}）。" >&2
+    if [[ "$mixed" -eq 1 ]]; then
+        echo "该项目同时包含非根目录 Compose 或其他工作目录的容器，请勿对整项目执行停止，先运行 docker ps -a --filter label=com.docker.compose.project=${legacy_proj} 逐个核查。" >&2
+    else
+        echo "请显式操作旧项目：docker compose -p \"${legacy_proj}\" -f docker-compose.yml ${verb}" >&2
+    fi
+    exit 1
 }
 
 # 核对上游项目标签归属，避免同名项目误操作开发依赖或其他工作树的容器。
 check_upstream_project_ownership() {
-    local entries directory files self_dir norm_dir
+    local entries cid directory files self_dir norm_dir
     self_dir=$(normalize_dir "$PWD")
     if ! entries=$(docker ps -a --filter "label=com.docker.compose.project=${upstream_project}" \
-        --format '{{.Label "com.docker.compose.project.working_dir"}}|{{.Label "com.docker.compose.project.config_files"}}'); then
+        --format '{{.ID}}|{{.Label "com.docker.compose.project.working_dir"}}|{{.Label "com.docker.compose.project.config_files"}}'); then
         echo "无法核对 Compose 项目 ${upstream_project} 的容器归属，已取消操作。" >&2
         exit 1
     fi
-    while IFS='|' read -r directory files; do
-        [[ -n "$directory" || -n "$files" ]] || continue
+    while IFS='|' read -r cid directory files; do
+        [[ -n "$cid" ]] || continue
         norm_dir=$(normalize_dir "$directory")
-        if [[ "$files" == *docker-compose.dev.yml* || ( -n "$files" && "$files" != *docker-compose.yml* ) || ( -n "$norm_dir" && "$norm_dir" != "$self_dir" ) ]]; then
-            echo "项目 ${upstream_project} 包含非当前工作目录或开发配置（${files:-未知}，目录 ${directory:-未知}）的容器，已取消操作。" >&2
+        if [[ -z "$norm_dir" || "$norm_dir" != "$self_dir" ]] || ! compose_files_match_only "$files" "$self_dir" "docker-compose.yml"; then
+            echo "项目 ${upstream_project} 包含无法确认归属、非当前工作目录或非根目录 Compose（${files:-未知}，目录 ${directory:-未知}）的容器，已取消操作。" >&2
             echo "请使用独立项目名 OCTO_UPSTREAM_COMPOSE_PROJECT 或在原工作目录操作对应环境。" >&2
             exit 1
         fi
@@ -171,7 +204,7 @@ check_fixed_container_names() {
     while IFS='|' read -r name project directory; do
         grep -Fxq -- "$name" <<< "$fixed" || continue
         norm_dir=$(normalize_dir "$directory")
-        if [[ "$project" != "$upstream_project" || ( -n "$norm_dir" && "$norm_dir" != "$self_dir" ) ]]; then
+        if [[ "$project" != "$upstream_project" || -z "$norm_dir" || "$norm_dir" != "$self_dir" ]]; then
             echo "容器名 $name 已被项目 ${project:-未知}（目录 ${directory:-未知}）占用，已取消操作。" >&2
             echo "请先在原工作目录停止该服务并移除占名容器，再重试。" >&2
             exit 1
