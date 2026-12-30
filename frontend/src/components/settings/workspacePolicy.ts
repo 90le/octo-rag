@@ -1,5 +1,54 @@
 export const flags = ['enabled', 'im', 'web', 'personal_cleanup', 'restore_history'] as const
-export const limits = ['session_bytes', 'user_bytes', 'tenant_bytes', 'file_bytes', 'idle_days', 'versions', 'reminder_days', 'trash_days'] as const
+export const byteLimits = ['session_bytes', 'user_bytes', 'tenant_bytes', 'file_bytes'] as const
+export const retentionLimits = ['idle_days', 'versions', 'reminder_days', 'trash_days'] as const
+export const limits = [...byteLimits, ...retentionLimits] as const
+export type ByteUnit = 'B' | 'MiB' | 'GiB'
+export const IM_WORKSPACE_HARD_CAPS = {
+  activeBytes: 128 * 1024 * 1024,
+  fileBytes: 32 * 1024 * 1024,
+  readBytes: 8 * 1024 * 1024,
+  attachmentBytes: 20 * 1024 * 1024,
+} as const
+
+const factors = { B: 1, MiB: 1024 ** 2, GiB: 1024 ** 3 }
+
+export function defaultUnitForLimit(key: string): ByteUnit {
+  return key === 'file_bytes' ? 'MiB' : 'GiB'
+}
+
+export function formatBytesHuman(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  const units = [['GiB', factors.GiB], ['MiB', factors.MiB], ['KiB', 1024]] as const
+  const [unit, factor] = units.find(([, size]) => bytes % size === 0)
+    ?? units.find(([, size]) => bytes >= size)!
+  return `${Number((bytes / factor).toFixed(2))} ${unit}`
+}
+
+export function formatBytesPair(before: number, after: number): [string, string] {
+  const left = formatBytesHuman(before)
+  const right = formatBytesHuman(after)
+  return before !== after && left === right ? [`${before} B`, `${after} B`] : [left, right]
+}
+
+// Display rounding is never used to seed an editable quota.
+export function bytesStringToUnitInput(raw: string, key: string): { amount: string; unit: ByteUnit } {
+  if (raw === '' || raw === '0') return { amount: raw, unit: defaultUnitForLimit(key) }
+  const bytes = Number(raw)
+  if (/^\d+$/.test(raw) && Number.isSafeInteger(bytes) && bytes > 0) {
+    for (const unit of ['GiB', 'MiB'] as const) {
+      if (bytes % factors[unit] === 0) return { amount: String(bytes / factors[unit]), unit }
+    }
+  }
+  return { amount: raw, unit: 'B' }
+}
+
+export function unitInputToBytesString(amount: string, unit: ByteUnit): string {
+  const value = amount.trim()
+  if (!value) return ''
+  if (!/^\d+$/.test(value)) return '-1'
+  const bytes = Number(value) * factors[unit]
+  return Number.isSafeInteger(bytes) ? String(bytes) : '-1'
+}
 type Flag = typeof flags[number]
 type Limit = typeof limits[number]
 export type Policy = Partial<Record<Flag, boolean | null> & Record<Limit, number | null>>

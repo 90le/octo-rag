@@ -123,11 +123,9 @@ type QuarantineStreamHandler interface {
 	RecordQuarantinedItem(ctx context.Context, itemPath, reason string, quarantined bool) error
 }
 
-// StreamingConnector is an optional interface. Connectors that implement it let
-// the service interleave fetch→ingest→checkpoint so a large sync persists
-// incrementally and resumes after a timeout, rather than holding every item in
-// memory and losing all progress on retry. Connectors that do not implement it
-// fall back to FetchAll / FetchIncremental unchanged.
+// StreamingConnector is required for document sync outside the GitHub plan.
+// It interleaves fetching, ingestion and checkpoints so interrupted runs
+// can resume from the last confirmed cursor.
 type StreamingConnector interface {
 	Connector
 
@@ -186,20 +184,6 @@ func RecordUnchangedItem(h StreamHandler) {
 	}
 }
 
-// FullSyncWithCursor is optional. The batch sync path uses it for ForceFull and
-// sync_mode=full so a connector can re-fetch every document while still
-// reconciling deletions against the previous cursor. Connectors that omit it
-// keep FetchAll's no-cursor behaviour and therefore cannot emit deletions on a
-// full sync.
-type FullSyncWithCursor interface {
-	FetchAllFromCursor(
-		ctx context.Context,
-		config *types.DataSourceConfig,
-		resourceIDs []string,
-		cursor *types.SyncCursor,
-	) ([]types.FetchedItem, *types.SyncCursor, error)
-}
-
 // ConnectorRegistry manages the registration and lookup of available connectors
 type ConnectorRegistry struct {
 	connectors map[string]Connector
@@ -253,74 +237,8 @@ type ConnectorMetadata struct {
 	Capabilities []string `json:"capabilities"` // "incremental", "webhook", "deletion_sync", etc.
 }
 
-// GetConnectorMetadata returns metadata for all available connectors
-// This is used by the frontend to display connector options
+// ConnectorMetadataRegistry describes the connectors offered in the editor.
 var ConnectorMetadataRegistry = map[string]ConnectorMetadata{
-	"local_folder": {Type: "local_folder", Name: "Server folder", Description: "Sync documents or browse read-only source snapshots from approved server folders", Priority: 5, AuthType: "none", Capabilities: []string{"incremental", "snapshot", "hierarchical"}},
-	types.ConnectorTypeFeishu: {
-		Type:         types.ConnectorTypeFeishu,
-		Name:         "Feishu (飞书)",
-		Description:  "Sync documents, wikis, and content from Feishu",
-		Priority:     0,
-		AuthType:     "oauth2",
-		Capabilities: []string{"incremental", "deletion_sync"},
-	},
-	types.ConnectorTypeLark: {
-		Type:         types.ConnectorTypeLark,
-		Name:         "Lark",
-		Description:  "Sync documents, wikis, and content from Lark (Feishu international)",
-		Priority:     0,
-		AuthType:     "oauth2",
-		Capabilities: []string{"incremental", "deletion_sync"},
-	},
-	types.ConnectorTypeFeishuDrive: {
-		Type:         types.ConnectorTypeFeishuDrive,
-		Name:         "Feishu Drive (飞书云盘)",
-		Description:  "Sync documents and files from a Feishu Drive folder",
-		Priority:     0,
-		AuthType:     "oauth2",
-		Capabilities: []string{"incremental", "deletion_sync"},
-	},
-	types.ConnectorTypeLarkDrive: {
-		Type:         types.ConnectorTypeLarkDrive,
-		Name:         "Lark Drive",
-		Description:  "Sync documents and files from a Lark Drive folder",
-		Priority:     0,
-		AuthType:     "oauth2",
-		Capabilities: []string{"incremental", "deletion_sync"},
-	},
-	types.ConnectorTypeNotion: {
-		Type:         types.ConnectorTypeNotion,
-		Name:         "Notion",
-		Description:  "Sync pages and databases from Notion",
-		Priority:     1,
-		AuthType:     "api_key",
-		Capabilities: []string{"incremental"},
-	},
-	types.ConnectorTypeConfluence: {
-		Type:         types.ConnectorTypeConfluence,
-		Name:         "Confluence",
-		Description:  "Sync spaces and pages from Atlassian Confluence",
-		Priority:     2,
-		AuthType:     "api_key",
-		Capabilities: []string{"incremental", "deletion_sync"},
-	},
-	types.ConnectorTypeYuque: {
-		Type:         types.ConnectorTypeYuque,
-		Name:         "Yuque (语雀)",
-		Description:  "Sync knowledge bases and documents from Yuque",
-		Priority:     3,
-		AuthType:     "api_key",
-		Capabilities: []string{"incremental"},
-	},
-	types.ConnectorTypeIMA: {
-		Type:         types.ConnectorTypeIMA,
-		Name:         "Tencent IMA (ima.qq.com)",
-		Description:  "Sync knowledge bases and documents from Tencent IMA",
-		Priority:     3,
-		AuthType:     "api_key",
-		Capabilities: []string{"incremental", "deletion_sync"},
-	},
 	types.ConnectorTypeGitHub: {
 		Type:         types.ConnectorTypeGitHub,
 		Name:         "GitHub",
@@ -329,85 +247,13 @@ var ConnectorMetadataRegistry = map[string]ConnectorMetadata{
 		AuthType:     "token",
 		Capabilities: []string{"incremental", "deletion_sync", "hierarchical", "snapshot"},
 	},
-	types.ConnectorTypeGoogleDrive: {
-		Type:         types.ConnectorTypeGoogleDrive,
-		Name:         "Google Drive",
-		Description:  "Sync documents and files from Google Drive",
+	"local_folder": {
+		Type:         "local_folder",
+		Name:         "Server folder",
+		Description:  "Sync documents or browse read-only source snapshots from approved server folders",
 		Priority:     5,
-		AuthType:     "oauth2",
-		Capabilities: []string{"incremental"},
-	},
-	types.ConnectorTypeOneDrive: {
-		Type:         types.ConnectorTypeOneDrive,
-		Name:         "OneDrive / SharePoint",
-		Description:  "Sync documents and files from Microsoft OneDrive",
-		Priority:     6,
-		AuthType:     "oauth2",
-		Capabilities: []string{"incremental"},
-	},
-	types.ConnectorTypeDingTalk: {
-		Type:         types.ConnectorTypeDingTalk,
-		Name:         "DingTalk (钉钉)",
-		Description:  "Sync online documents from DingTalk knowledge bases",
-		Priority:     7,
-		AuthType:     "oauth2",
-		Capabilities: []string{"incremental", "deletion_sync"},
-	},
-	types.ConnectorTypeWebCrawler: {
-		Type:         types.ConnectorTypeWebCrawler,
-		Name:         "Web Crawler (Sitemap)",
-		Description:  "Crawl websites via Sitemap.xml",
-		Priority:     9,
 		AuthType:     "none",
-		Capabilities: []string{},
-	},
-	types.ConnectorTypeSlack: {
-		Type:         types.ConnectorTypeSlack,
-		Name:         "Slack",
-		Description:  "Sync channel messages and files from Slack",
-		Priority:     10,
-		AuthType:     "oauth2",
-		Capabilities: []string{"incremental"},
-	},
-	types.ConnectorTypeIMAP: {
-		Type:         types.ConnectorTypeIMAP,
-		Name:         "Email (IMAP)",
-		Description:  "Sync email content from IMAP servers",
-		Priority:     11,
-		AuthType:     "password",
-		Capabilities: []string{},
-	},
-	types.ConnectorTypeRSS: {
-		Type:         types.ConnectorTypeRSS,
-		Name:         "RSS / Atom Feed",
-		Description:  "Sync articles from RSS/Atom feeds",
-		Priority:     12,
-		AuthType:     "custom",
-		Capabilities: []string{"incremental"},
-	},
-	types.ConnectorTypeGitLab: {
-		Type:         types.ConnectorTypeGitLab,
-		Name:         "GitLab",
-		Description:  "Sync files from GitLab projects",
-		Priority:     8,
-		AuthType:     "token",
-		Capabilities: []string{"incremental", "hierarchical"},
-	},
-	types.ConnectorTypeSeafile: {
-		Type:         types.ConnectorTypeSeafile,
-		Name:         "Seafile",
-		Description:  "Sync folders and files from Seafile libraries",
-		Priority:     13,
-		AuthType:     "token",
-		Capabilities: []string{"incremental", "hierarchical", "deletion_sync"},
-	},
-	types.ConnectorTypeNextcloud: {
-		Type:         types.ConnectorTypeNextcloud,
-		Name:         "Nextcloud",
-		Description:  "Sync folders and files from Nextcloud over WebDAV",
-		Priority:     14,
-		AuthType:     "password",
-		Capabilities: []string{"incremental", "hierarchical", "deletion_sync"},
+		Capabilities: []string{"incremental", "snapshot", "hierarchical"},
 	},
 }
 

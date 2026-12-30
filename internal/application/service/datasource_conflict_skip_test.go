@@ -60,6 +60,13 @@ func (conflictSkipConnector) FetchIncremental(
 	return items, nil, err
 }
 
+func (c conflictSkipConnector) FetchStream(
+	ctx context.Context, cfg *types.DataSourceConfig, _ *types.SyncCursor, h datasource.StreamHandler,
+) (*types.SyncCursor, error) {
+	items, err := c.FetchAll(ctx, cfg, cfg.ResourceIDs)
+	return emitTestItems(ctx, h, items, err)
+}
+
 type conflictSkipKnowledgeService struct {
 	*sweepFakeKS
 	replacements int

@@ -40,9 +40,7 @@ func (c *ingestAckConnector) FetchIncremental(
 	return c.items[offset:], ingestAckCursor(len(c.items)), nil
 }
 
-type ingestAckStream struct{ *ingestAckConnector }
-
-func (c *ingestAckStream) FetchStream(
+func (c *ingestAckConnector) FetchStream(
 	ctx context.Context, cfg *types.DataSourceConfig, cursor *types.SyncCursor, h datasource.StreamHandler,
 ) (*types.SyncCursor, error) {
 	items, next, _ := c.FetchIncremental(ctx, cfg, cursor)
@@ -100,7 +98,7 @@ type ingestAckHarness struct {
 	task      *asynq.Task
 }
 
-func newIngestAckHarness(t *testing.T, streaming bool) *ingestAckHarness {
+func newIngestAckHarness(t *testing.T) *ingestAckHarness {
 	t.Helper()
 	h := newSyncDeletionHarness(t, false, "source-ack", "log-ack", nil, nil)
 	h.ds.SyncMode = types.SyncModeIncremental
@@ -112,11 +110,7 @@ func newIngestAckHarness(t *testing.T, streaming bool) *ingestAckHarness {
 		{ExternalID: "blocked", FileName: "blocked.md", Content: []byte("blocked")},
 		{ExternalID: "last", FileName: "last.md", Content: []byte("last")},
 	}}
-	var connector datasource.Connector = c
-	if streaming {
-		connector = &ingestAckStream{c}
-	}
-	require.NoError(t, h.svc.connectorRegistry.Register(connector))
+	require.NoError(t, h.svc.connectorRegistry.Register(c))
 	sink := &ingestAckKnowledgeService{
 		sweepFakeKS: &sweepFakeKS{repo: &deletionLookupKnowledgeRepo{}}, stored: map[string]bool{},
 	}

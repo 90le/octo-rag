@@ -75,38 +75,36 @@ func TestProcessSync_PermanentValidationRejectionsAdvanceCursor(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		for _, streaming := range []bool{false, true} {
-			for _, onlyRejected := range []bool{false, true} {
-				name := fmt.Sprintf("%s/stream=%v/only=%v", tc.name, streaming, onlyRejected)
-				t.Run(name, func(t *testing.T) {
-					h := newIngestAckHarness(t, streaming)
-					h.connector.items[1] = tc.item
-					if onlyRejected {
-						h.connector.items = h.connector.items[1:2]
-					}
-					h.sink.failure = tc.failure
-					h.svc.knowledgeService = &urlFailingIngestSink{
-						ingestAckKnowledgeService: h.sink,
-						urlErr:                    tc.failure,
-					}
+		for _, onlyRejected := range []bool{false, true} {
+			name := fmt.Sprintf("%s/only=%v", tc.name, onlyRejected)
+			t.Run(name, func(t *testing.T) {
+				h := newIngestAckHarness(t)
+				h.connector.items[1] = tc.item
+				if onlyRejected {
+					h.connector.items = h.connector.items[1:2]
+				}
+				h.sink.failure = tc.failure
+				h.svc.knowledgeService = &urlFailingIngestSink{
+					ingestAckKnowledgeService: h.sink,
+					urlErr:                    tc.failure,
+				}
 
-					require.NoError(t, h.svc.ProcessSync(context.Background(), h.task))
-					log := h.syncLogRepo.logs[h.syncLogID]
-					assert.Equal(t, types.SyncLogStatusPartial, log.Status)
-					assert.Equal(t, types.DataSourceStatusActive, h.ds.Status)
-					assert.Equal(t, 1, log.ItemsFailed)
-					assert.Equal(t, len(h.connector.items)-1, log.ItemsCreated)
+				require.NoError(t, h.svc.ProcessSync(context.Background(), h.task))
+				log := h.syncLogRepo.logs[h.syncLogID]
+				assert.Equal(t, types.SyncLogStatusPartial, log.Status)
+				assert.Equal(t, types.DataSourceStatusActive, h.ds.Status)
+				assert.Equal(t, 1, log.ItemsFailed)
+				assert.Equal(t, len(h.connector.items)-1, log.ItemsCreated)
 
-					res, err := log.ParseResult()
-					require.NoError(t, err)
-					require.Len(t, res.Errors, 1)
-					assert.Equal(t, tc.wantCode, res.Errors[0].Code)
+				res, err := log.ParseResult()
+				require.NoError(t, err)
+				require.Len(t, res.Errors, 1)
+				assert.Equal(t, tc.wantCode, res.Errors[0].Code)
 
-					cursor, err := h.ds.ParseSyncCursor()
-					require.NoError(t, err)
-					assert.Equal(t, len(h.connector.items), ingestAckOffset(cursor))
-				})
-			}
+				cursor, err := h.ds.ParseSyncCursor()
+				require.NoError(t, err)
+				assert.Equal(t, len(h.connector.items), ingestAckOffset(cursor))
+			})
 		}
 	}
 }
@@ -137,7 +135,7 @@ func (s *isolatedFileStream) FetchStream(
 }
 
 func TestDataSourceStreamIsolatesSingleItemIngestFailure(t *testing.T) {
-	h := newIngestAckHarness(t, true)
+	h := newIngestAckHarness(t)
 	const bad, good = "/docs/a_bad.png", "/docs/b_ok.pdf"
 	h.connector.items = []types.FetchedItem{
 		{ExternalID: "blocked", FileName: bad, Content: []byte("png")},
@@ -184,7 +182,7 @@ func TestDataSourceStreamIsolatesSingleItemIngestFailure(t *testing.T) {
 }
 
 func TestStreamIsolationHonorsCircuitBreakerAndQuota(t *testing.T) {
-	h := newIngestAckHarness(t, true)
+	h := newIngestAckHarness(t)
 	h.sink.failure = errors.New("storage offline")
 	handler := newStreamHandler(h.svc, h.ds, &types.SyncResult{}, h.syncLogRepo.logs[h.syncLogID])
 	handler.isolateItemFailures = true

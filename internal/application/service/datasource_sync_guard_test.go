@@ -83,7 +83,9 @@ type blockingSyncRunConnector struct {
 	started chan struct{}
 }
 
-func (c blockingSyncRunConnector) FetchAll(ctx context.Context, _ *types.DataSourceConfig, _ []string) ([]types.FetchedItem, error) {
+func (c blockingSyncRunConnector) FetchStream(
+	ctx context.Context, _ *types.DataSourceConfig, _ *types.SyncCursor, _ datasource.StreamHandler,
+) (*types.SyncCursor, error) {
 	close(c.started)
 	<-ctx.Done()
 	return nil, ctx.Err()
@@ -99,12 +101,14 @@ type retryableFetchConnector struct {
 	calls int
 }
 
-func (c *retryableFetchConnector) FetchAll(ctx context.Context, cfg *types.DataSourceConfig, ids []string) ([]types.FetchedItem, error) {
+func (c *retryableFetchConnector) FetchStream(
+	ctx context.Context, cfg *types.DataSourceConfig, cursor *types.SyncCursor, h datasource.StreamHandler,
+) (*types.SyncCursor, error) {
 	c.calls++
 	if c.calls == 1 {
 		return nil, errors.New("transient source outage")
 	}
-	return c.deletedItemConnector.FetchAll(ctx, cfg, ids)
+	return c.deletedItemConnector.FetchStream(ctx, cfg, cursor, h)
 }
 
 type captureStreamingRetryConnector struct {
@@ -116,7 +120,9 @@ type deadlineFetchConnector struct {
 	deletedItemConnector
 }
 
-func (deadlineFetchConnector) FetchAll(ctx context.Context, _ *types.DataSourceConfig, _ []string) ([]types.FetchedItem, error) {
+func (deadlineFetchConnector) FetchStream(
+	ctx context.Context, _ *types.DataSourceConfig, _ *types.SyncCursor, _ datasource.StreamHandler,
+) (*types.SyncCursor, error) {
 	<-ctx.Done()
 	return nil, ctx.Err()
 }
@@ -154,9 +160,11 @@ func (c *captureStreamingRetryConnector) FetchStream(
 	return nil, errors.New("transient streaming outage")
 }
 
-func (c terminalAfterFetchConnector) FetchAll(ctx context.Context, cfg *types.DataSourceConfig, ids []string) ([]types.FetchedItem, error) {
+func (c terminalAfterFetchConnector) FetchStream(
+	ctx context.Context, cfg *types.DataSourceConfig, cursor *types.SyncCursor, h datasource.StreamHandler,
+) (*types.SyncCursor, error) {
 	c.terminate()
-	return c.deletedItemConnector.FetchAll(ctx, cfg, ids)
+	return c.deletedItemConnector.FetchStream(ctx, cfg, cursor, h)
 }
 
 func (c *blockingSnapshotConnector) BuildSnapshot(ctx context.Context, cfg *types.DataSourceConfig, b *snapshot.Builder) error {
@@ -463,15 +471,17 @@ type fetchedMutationConnector struct {
 	items  []types.FetchedItem
 }
 
-func (c fetchedMutationConnector) FetchAll(ctx context.Context, cfg *types.DataSourceConfig, ids []string) ([]types.FetchedItem, error) {
-	items, err := c.deletedItemConnector.FetchAll(ctx, cfg, ids)
+func (c fetchedMutationConnector) FetchStream(
+	ctx context.Context, cfg *types.DataSourceConfig, _ *types.SyncCursor, h datasource.StreamHandler,
+) (*types.SyncCursor, error) {
+	items, err := c.FetchAll(ctx, cfg, cfg.ResourceIDs)
 	if c.items != nil {
 		items = c.items
 	}
 	if c.mutate != nil {
 		c.mutate()
 	}
-	return items, err
+	return emitTestItems(ctx, h, items, err)
 }
 
 func TestProcessSyncRechecksFetchedBatchBeforeAnyKnowledgeMutation(t *testing.T) {
