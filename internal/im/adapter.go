@@ -180,6 +180,13 @@ type StreamSender interface {
 	EndStream(ctx context.Context, incoming *IncomingMessage, streamID string) error
 }
 
+// StreamAborter is an optional interface that StreamSender implementations can
+// implement to drop local in-memory stream buffers when a denied/aborted turn
+// must not emit any terminal platform frame via EndStream.
+type StreamAborter interface {
+	AbortStream(streamID string)
+}
+
 // FullOutputProgressSender is an optional capability for adapters whose stream
 // starts with a visible placeholder that can safely be replaced once with the
 // completed answer. Full output never calls UpdateStreamContent.
@@ -245,6 +252,8 @@ func safeProgressToolStage(name string) string {
 	case "shell_exec_async":
 		return "shell_async"
 	case "write_sandbox_file", "edit_sandbox_file":
+		return "workspace_edit"
+	case "deliver_artifact", "deliver_text_file", "octo_send_markdown":
 		return "save"
 	case "octo_report":
 		return "report"

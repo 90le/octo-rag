@@ -1108,7 +1108,13 @@ func (h *AgentStreamHandler) snapshotCompletion(data *event.AgentCompleteData, s
 			h.assistantMessage.KnowledgeReferences = knowledgeRefs
 		}
 
-		h.assistantMessage.Content += data.FinalAnswer
+		// A terminal failure replaces any draft from before the tool call.
+		// Cancellation may still have a useful partial answer.
+		if h.aborted && h.assistantMessage.RunState != types.MessageRunStateCancelled {
+			h.assistantMessage.Content = data.FinalAnswer
+		} else {
+			h.assistantMessage.Content += data.FinalAnswer
+		}
 		if !data.Cancelled &&
 			suspended == nil &&
 			h.assistantMessage.RunState != types.MessageRunStateCancelled &&

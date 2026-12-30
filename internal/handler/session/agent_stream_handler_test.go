@@ -208,6 +208,22 @@ func TestProtocolAnswerReplacementOnlyResetsMatchingSegment(t *testing.T) {
 	require.Equal(t, "current", streams.events[2].Data["event_id"])
 }
 
+func TestAgentStreamFailureReplacesPreamble(t *testing.T) {
+	for _, aborted := range []bool{false, true} {
+		h := &AgentStreamHandler{
+			ctx: t.Context(), assistantMessageID: "m", aborted: aborted,
+			assistantMessage: &types.Message{Content: "我先查看资料。"},
+		}
+		msg := h.snapshotCompletion(&event.AgentCompleteData{
+			MessageID: "m", Failed: !aborted, FinalAnswer: finalAnswerFallbackText,
+			AgentSteps: []types.AgentStep{{Thought: "step"}},
+		}, nil)
+		require.Equal(t, finalAnswerFallbackText, msg.Content)
+		require.Equal(t, types.MessageRunStateFailed, msg.RunState)
+		require.Len(t, msg.AgentSteps, 1)
+	}
+}
+
 func TestAgentTerminalSnapshotDoesNotCompleteFailedTurn(t *testing.T) {
 	for _, outcome := range []string{"failure", "cancelled", "startup", "late error"} {
 		t.Run(outcome, func(t *testing.T) {

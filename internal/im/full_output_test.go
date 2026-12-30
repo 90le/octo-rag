@@ -502,10 +502,43 @@ func TestIMQAFailureReply(t *testing.T) {
 	if got := imQAFailureReply(context.Canceled); got != imCancelledFallback {
 		t.Fatalf("canceled = %q, want %q", got, imCancelledFallback)
 	}
-	if got := imQAFailureReply(context.DeadlineExceeded); got != imCancelledFallback {
-		t.Fatalf("deadline = %q, want %q", got, imCancelledFallback)
+	if got := imQAFailureReply(context.DeadlineExceeded); got != imTimeoutFallback {
+		t.Fatalf("deadline = %q, want %q", got, imTimeoutFallback)
 	}
 	if got := imQAFailureReply(errors.New("boom")); got != imErrorFallback {
 		t.Fatalf("other error = %q, want %q", got, imErrorFallback)
+	}
+}
+
+type failureTrackingAdapter struct {
+	*fullOutputAdapter
+	code string
+}
+
+func (a *failureTrackingAdapter) ExecutionFinished(ctx context.Context, _ *IncomingMessage) {
+	a.code = FailureCodeFromContext(ctx)
+}
+
+func TestIMFailureReachesExecutionFinished(t *testing.T) {
+	for _, mode := range []string{"full", "stream"} {
+		t.Run(mode, func(t *testing.T) {
+			s, inner, _, _ := newFullOutputHarness("")
+			a := &failureTrackingAdapter{fullOutputAdapter: inner}
+			s.sessionService = &exitSessionService{run: func(ctx context.Context, bus *event.EventBus) error {
+				return bus.Emit(ctx, event.Event{Type: event.EventError, Data: event.ErrorData{
+					Error: "upstream HTTP 503 private-marker",
+				}})
+			}}
+			ctx, cancel := context.WithCancel(t.Context())
+			s.executeQARequest(&qaRequest{
+				ctx: ctx, cancel: cancel, msg: &IncomingMessage{Content: "问题"},
+				session: &types.Session{ID: "s"}, adapter: a, channel: &IMChannel{OutputMode: mode},
+			})
+			stored := s.messageService.(*fullOutputMessageService).latestUpdate()
+			if a.code != FailureCodeProviderError || a.finalContent != "模型服务暂时波动，请稍后重试。" ||
+				stored == nil || stored.Content != a.finalContent || !stored.IsFallback || stored.IsCompleted {
+				t.Fatalf("inconsistent failure outcome for %s, code=%q", mode, a.code)
+			}
+		})
 	}
 }

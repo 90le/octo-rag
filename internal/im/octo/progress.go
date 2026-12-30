@@ -21,22 +21,23 @@ import (
 // leave the process; raw thoughts, tool arguments and retrieval results do not.
 // Groups require an explicit native mention of this Bot.
 type progressCard struct {
-	adapter   *Adapter
-	message   *im.IncomingMessage
-	updates   chan struct{}
-	finish    chan im.ProcessingResult
-	done      chan struct{}
-	once      sync.Once
-	mu        sync.Mutex
-	history   []string
-	hideTools bool
-	started   time.Time
-	team      *teamProgress
-	output    im.OutputProgress
-	product   im.ProductWaitProgress
-	evidence  progressEvidence
-	visible   atomic.Bool
-	seq       int64
+	adapter     *Adapter
+	message     *im.IncomingMessage
+	updates     chan struct{}
+	finish      chan im.ProcessingResult
+	done        chan struct{}
+	once        sync.Once
+	mu          sync.Mutex
+	history     []string
+	hideTools   bool
+	started     time.Time
+	team        *teamProgress
+	stoppedTeam bool
+	output      im.OutputProgress
+	product     im.ProductWaitProgress
+	evidence    progressEvidence
+	visible     atomic.Bool
+	seq         int64
 }
 
 type cardTemplateRef struct {
@@ -307,6 +308,15 @@ func (p *progressCard) checkAuthorization(ctx context.Context, progress bool) bo
 // Record only the card identity, fixed stages and public team projection.
 // The original message and its authorization fingerprint remain unchanged.
 func (p *progressCard) saveProgress(ctx context.Context, id string, closed bool, history ...[]string) error {
+	return p.saveProgressFrame(ctx, id, closed, false, history...)
+}
+
+const (
+	progressStateKey    = "octo_progress_state"
+	progressTeamCardKey = "octo_progress_team_card"
+)
+
+func (p *progressCard) saveProgressFrame(ctx context.Context, id string, closed, stopped bool, history ...[]string) error {
 	for range 4 {
 		var row Inbox
 		if err := p.adapter.inboxQuery(ctx, p.message.MessageID).Select("input", "state", "attempts").First(&row).Error; err != nil {
@@ -324,26 +334,42 @@ func (p *progressCard) saveProgress(ctx context.Context, id string, closed bool,
 			return errors.New("progress card changed or closed")
 		}
 		stored.Extra["octo_progress_message_id"] = id
-		p.mu.Lock()
-		output := p.output
-		product := p.product
-		p.mu.Unlock()
-		if validProductWait(product) {
-			encoded, _ := json.Marshal(product)
-			stored.Extra[relayWaitProgressKey] = string(encoded)
-		}
-		if output != (im.OutputProgress{}) {
-			encoded, _ := json.Marshal(output)
-			stored.Extra[outputProgressKey] = string(encoded)
-		}
-		if p.team != nil {
-			p.mu.Lock()
-			encoded, err := json.Marshal(p.team)
-			p.mu.Unlock()
-			if err != nil {
-				return err
+		if stopped {
+			// Persist the same minimal control receipt before the edit, so
+			// recovery cannot reconstruct the interrupted run from old fields,
+			// while retaining the team-card capability flag for interactive templates.
+			stored.Extra[progressStateKey] = "stopped"
+			if p.team != nil || p.stoppedTeam || stored.Extra[teamClaimKey] != "" || stored.Extra[teamProgressKey] != "" {
+				stored.Extra[progressTeamCardKey] = "1"
 			}
-			stored.Extra[teamProgressKey] = string(encoded)
+			for _, key := range []string{"octo_progress_history", teamProgressKey, outputProgressKey, relayWaitProgressKey} {
+				delete(stored.Extra, key)
+			}
+		} else {
+			if stored.Extra[progressStateKey] == "stopped" {
+				return errors.New("progress card already stopped")
+			}
+			p.mu.Lock()
+			output := p.output
+			product := p.product
+			p.mu.Unlock()
+			if validProductWait(product) {
+				encoded, _ := json.Marshal(product)
+				stored.Extra[relayWaitProgressKey] = string(encoded)
+			}
+			if output != (im.OutputProgress{}) {
+				encoded, _ := json.Marshal(output)
+				stored.Extra[outputProgressKey] = string(encoded)
+			}
+			if p.team != nil {
+				p.mu.Lock()
+				encoded, err := json.Marshal(p.team)
+				p.mu.Unlock()
+				if err != nil {
+					return err
+				}
+				stored.Extra[teamProgressKey] = string(encoded)
+			}
 		}
 		if len(history) > 0 && !closed {
 			// Reserve the sequence before posting. A restart, delayed frame
@@ -352,7 +378,7 @@ func (p *progressCard) saveProgress(ctx context.Context, id string, closed bool,
 			p.seq = max(time.Now().UnixMicro(), last+1)
 			stored.Extra["octo_progress_seq"] = strconv.FormatInt(p.seq, 10)
 		}
-		if len(history) > 0 && len(history[0]) > 0 {
+		if !stopped && len(history) > 0 && len(history[0]) > 0 {
 			encoded, _ := json.Marshal(history[0])
 			stored.Extra["octo_progress_history"] = string(encoded)
 		}
@@ -377,23 +403,24 @@ type publicProgressStep struct {
 }
 
 var progressSteps = map[string]publicProgressStep{
-	"earlier":       {"", "较早步骤", "已省略", "仅保留最近的处理记录"},
-	"knowledge":     {"检索资料", "检索知识库", "已检索当前可用的知识库", "仅查询当前会话可访问的资料"},
-	"documents":     {"核对原文", "核对文档原文", "已完成文档查询", "核对原文与问题的关联"},
-	"source":        {"查阅资料", "查阅授权资料", "已完成资料查询", "仅查询当前允许访问的来源"},
-	"configuration": {"区域配置", "核对当前区域配置", "已完成配置查询", "核对本会话可用的配置"},
-	"preview":       {"知识变更", "准备知识变更预览", "已完成预览请求", "预览不代表变更已生效"},
-	"confirmation":  {"知识变更", "处理知识变更确认", "确认请求已返回", "变更结果以最新回执为准"},
-	"contacts":      {"资料负责人", "查找资料负责人", "已完成负责人查询", "仅查询授权范围内的负责人"},
-	"issues":        {"知识反馈", "处理知识反馈", "已完成反馈请求", "反馈状态以答复为准"},
-	"report":        {"知识报告", "生成知识报告", "报告生成请求已返回", "报告与附件的投递状态分别核实"},
-	"sandbox":       {"准备工作区", "准备独立工作区", "工作区已就绪", "为本次任务准备隔离环境"},
-	"attachment":    {"读取附件", "读取本轮附件", "附件读取步骤已结束", "仅处理本轮可用附件"},
-	"shell":         {"处理数据", "在工作区执行任务", "执行请求已返回", "执行结束后还需核实输出"},
-	"shell_async":   {"后台任务", "提交后台任务", "后台任务已提交", "提交成功不代表后台任务已完成"},
-	"save":          {"文件交付", "保存文件原件", "保存请求已返回", "文件保存与发送分别核实"},
-	"relay":         {"产品转询", "等待产品助手答复", "转询请求已返回", "仅采用与本轮提问相关的正式答复"},
-	"answer":        {"整理答复", "整理答复", "答复已整理", "最终答复将在本会话中显示"},
+	"earlier":        {"", "较早步骤", "已省略", "仅保留最近的处理记录"},
+	"knowledge":      {"检索资料", "检索知识库", "已检索当前可用的知识库", "仅查询当前会话可访问的资料"},
+	"documents":      {"核对原文", "核对文档原文", "已完成文档查询", "核对原文与问题的关联"},
+	"source":         {"查阅资料", "查阅授权资料", "已完成资料查询", "仅查询当前允许访问的来源"},
+	"configuration":  {"区域配置", "核对当前区域配置", "已完成配置查询", "核对本会话可用的配置"},
+	"preview":        {"知识变更", "准备知识变更预览", "已完成预览请求", "预览不代表变更已生效"},
+	"confirmation":   {"知识变更", "处理知识变更确认", "确认请求已返回", "变更结果以最新回执为准"},
+	"contacts":       {"资料负责人", "查找资料负责人", "已完成负责人查询", "仅查询授权范围内的负责人"},
+	"issues":         {"知识反馈", "处理知识反馈", "已完成反馈请求", "反馈状态以答复为准"},
+	"report":         {"知识报告", "生成知识报告", "报告生成请求已返回", "报告与附件的投递状态分别核实"},
+	"sandbox":        {"准备工作区", "准备独立工作区", "工作区已就绪", "为本次任务准备隔离环境"},
+	"attachment":     {"读取附件", "读取本轮附件", "附件读取步骤已结束", "仅处理本轮可用附件"},
+	"shell":          {"处理数据", "在工作区执行任务", "执行请求已返回", "执行结束后还需核实输出"},
+	"shell_async":    {"后台任务", "提交后台任务", "后台任务已提交", "提交成功不代表后台任务已完成"},
+	"workspace_edit": {"编辑工作区文件", "编辑工作区文件", "已完成工作区文件编辑", "仅在独立工作区中编辑文件，尚未外发"},
+	"save":           {"文件交付", "保存文件原件", "保存请求已返回", "文件保存与发送分别核实"},
+	"relay":          {"产品转询", "等待产品助手答复", "转询请求已返回", "仅采用与本轮提问相关的正式答复"},
+	"answer":         {"整理答复", "整理答复", "答复已整理", "最终答复将在本会话中显示"},
 }
 
 func publicStep(stage string) (publicProgressStep, string, bool) {
@@ -514,6 +541,10 @@ func progressData(id, state string, history []string, waiting bool, elapsed time
 // Use the same policy for ordinary and team completion frames. A workspace
 // draft has no interactive card, even when the channel supports cards.
 func (p *progressCard) completionFrame(ctx context.Context, id, state string, history []string) map[string]any {
+	if state == "stopped" {
+		// Live and recovered stops carry no steps, member names or output counts.
+		return progressData(id, "stopped", nil, false, 0)
+	}
 	var proposals []struct{ Payload []byte }
 	if state == "completed" && p.adapter.business != nil {
 		err := p.adapter.db.WithContext(ctx).Table("octo_knowledge_proposals").Select("payload").
@@ -690,6 +721,7 @@ func (p *progressCard) run(ctx context.Context) {
 				state = "error"
 			}
 		}
+		stopReceipt := !transient && state == "stopped"
 		data := p.completionFrame(outCtx, id, state, history)
 		if pendingDelivery && state == "error" {
 			data["statusLabel"], data["errorTitle"] = "投递待确认", "投递待确认"
@@ -704,7 +736,7 @@ func (p *progressCard) run(ctx context.Context) {
 				return true
 			}
 		}
-		if !profile.fits(data) || p.saveProgress(outCtx, messageID, false, history) != nil {
+		if !profile.fits(data) || p.saveProgressFrame(outCtx, messageID, false, stopReceipt, history) != nil {
 			return false
 		}
 		body := map[string]any{
@@ -715,17 +747,21 @@ func (p *progressCard) run(ctx context.Context) {
 		if transient {
 			body["transient"] = true
 		}
-		checkCtx := outCtx
-		if !transient {
-			switch state {
-			case "completed", "error":
-				checkCtx = im.WithOctoTaskProgressTerminalWrite(checkCtx)
-			case "stopped":
-				checkCtx = im.WithOctoTaskProgressStoppedWrite(checkCtx)
+		if stopReceipt {
+			if im.CheckIMStopReceipt(outCtx) != nil {
+				return false
 			}
-		}
-		if err := im.CheckPlatformWrite(checkCtx); err != nil {
-			return false
+		} else {
+			checkCtx := outCtx
+			if !transient {
+				switch state {
+				case "completed", "error":
+					checkCtx = im.WithOctoTaskProgressTerminalWrite(checkCtx)
+				}
+			}
+			if err := im.CheckPlatformWrite(checkCtx); err != nil {
+				return false
+			}
 		}
 		if p.adapter.api.post(outCtx, "/v1/bot/message/edit", body, nil) != nil {
 			return false
@@ -741,11 +777,12 @@ func (p *progressCard) run(ctx context.Context) {
 			// for recovery so a later delivery can replace the error state.
 			if p.adapter.inboxQuery(outCtx, p.message.MessageID).Select("state").First(&row).Error == nil &&
 				row.State != "reply_pending" {
-				_ = p.saveProgress(outCtx, messageID, true, history)
+				_ = p.saveProgressFrame(outCtx, messageID, true, stopReceipt, history)
 			}
 		}
 		return true
 	}
+
 	dirty := false
 	retries := 0
 	ticker := time.NewTicker(800 * time.Millisecond)
@@ -873,7 +910,13 @@ func (a *Adapter) recoverProgressRow(ctx context.Context, row Inbox) {
 		return
 	}
 	defer a.progressOwners.CompareAndDelete(cardID, owner)
-	p := &progressCard{adapter: a, message: &msg, output: readOutput(msg.Extra[outputProgressKey])}
+	p := &progressCard{adapter: a, message: &msg}
+	if msg.Extra[progressStateKey] == "stopped" {
+		p.stoppedTeam = msg.Extra[progressTeamCardKey] == "1" || msg.Extra[teamClaimKey] != "" || msg.Extra[teamProgressKey] != ""
+		p.finishRecovered(ctx, "stopped")
+		return
+	}
+	p.output = readOutput(msg.Extra[outputProgressKey])
 	p.product = readProductWait(msg.Extra[relayWaitProgressKey])
 	if row.ErrorCode == "relay_delivery_unknown" && validProductWait(p.product) {
 		p.product.Phase = "unknown"
@@ -898,7 +941,7 @@ func (p *progressCard) finishRecovered(ctx context.Context, deliveryState string
 	if p.adapter.api.request(callCtx, http.MethodGet, "/v1/bot/card/profile", nil, &profile) != nil {
 		return
 	}
-	if ok, _ := profile.supportsProgress(p.team != nil); !ok || !p.checkAuthorization(callCtx, true) {
+	if ok, _ := profile.supportsProgress(p.team != nil || p.stoppedTeam); !ok || !p.checkAuthorization(callCtx, true) {
 		return
 	}
 	target, kind, ok := p.adapter.typingTarget(p.message)
@@ -921,23 +964,32 @@ func (p *progressCard) finishRecovered(ctx context.Context, deliveryState string
 				}
 			}
 		}
-	case "finished":
+	case "finished", "stopped":
 		state = "stopped"
+	case "failed":
+		if p.team != nil && p.team.Outcome == im.ProcessingStopped {
+			state = "stopped"
+		}
 	}
 	id := uuid.NewSHA1(uuid.NameSpaceOID, []byte(p.message.MessageID+":progress")).String()
 	cardID := p.message.Extra["octo_progress_message_id"]
 	var history []string
-	if !p.hideTools {
+	stopped := state == "stopped"
+	if !stopped && !p.hideTools {
 		_ = json.Unmarshal([]byte(p.message.Extra["octo_progress_history"]), &history)
 	}
 	if len(history) > 6 {
 		history = history[len(history)-6:]
 	}
 	data := p.completionFrame(callCtx, id, state, history)
-	if !profile.fits(data) || p.saveProgress(callCtx, cardID, false, history) != nil {
+	if !profile.fits(data) || p.saveProgressFrame(callCtx, cardID, false, stopped, history) != nil {
 		return
 	}
-	if err := im.CheckPlatformWrite(callCtx); err != nil {
+	if stopped {
+		if im.CheckIMStopReceipt(callCtx) != nil {
+			return
+		}
+	} else if err := im.CheckPlatformWrite(callCtx); err != nil {
 		return
 	}
 	err := p.adapter.api.post(callCtx, "/v1/bot/message/edit", map[string]any{
@@ -946,7 +998,7 @@ func (p *progressCard) finishRecovered(ctx context.Context, deliveryState string
 		"data": data, "card_seq": p.seq,
 	}, nil)
 	if err == nil {
-		_ = p.saveProgress(callCtx, cardID, true, history)
+		_ = p.saveProgressFrame(callCtx, cardID, true, stopped, history)
 	}
 }
 
