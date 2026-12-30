@@ -103,8 +103,52 @@ _source_env_file() {
     local tmp rc=0 bom
     bom="$(printf '\357\273\277')"
     tmp="$(mktemp)" || return 1
-    awk -v bom="$bom" 'NR == 1 && substr($0, 1, length(bom)) == bom { $0 = substr($0, length(bom) + 1) } { print }' "$src" \
-        | sed -E -e 's/\r$//' -e 's/^([[:space:]]*)(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*[=:][[:space:]]*/\1\2\3=/' > "$tmp"
+    awk -v bom="$bom" '
+        function find_closing_dquote(s,    i, ch, n) {
+            n = length(s)
+            for (i = 1; i <= n; i++) {
+                ch = substr(s, i, 1)
+                if (ch == "\\") { i++; continue }
+                if (ch == "\"") return i
+            }
+            return 0
+        }
+        {
+            if (NR == 1 && substr($0, 1, length(bom)) == bom) {
+                $0 = substr($0, length(bom) + 1)
+            }
+            sub(/\r$/, "", $0)
+            if (in_quote != "") {
+                print
+                if (in_quote == "\x27") {
+                    if (index($0, "\x27") > 0) in_quote = ""
+                } else {
+                    if (find_closing_dquote($0) > 0) in_quote = ""
+                }
+                next
+            }
+            if (match($0, /^[[:space:]]*(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*[[:space:]]*[=:]/)) {
+                head = substr($0, 1, RLENGTH)
+                rest = substr($0, RLENGTH + 1)
+                sub(/[[:space:]]*[=:]$/, "=", head)
+                if (rest ~ /^[[:space:]]+#/) {
+                    sub(/^[[:space:]]+/, " ", rest)
+                } else if (rest ~ /^[[:space:]]*$/) {
+                    rest = ""
+                } else {
+                    sub(/^[[:space:]]+/, "", rest)
+                    q = substr(rest, 1, 1)
+                    if (q == "\x27") {
+                        if (index(substr(rest, 2), "\x27") == 0) in_quote = "\x27"
+                    } else if (q == "\"") {
+                        if (find_closing_dquote(substr(rest, 2)) == 0) in_quote = "\""
+                    }
+                }
+                $0 = head rest
+            }
+            print
+        }
+    ' "$src" > "$tmp"
     set -a
     # shellcheck source=/dev/null
     source "$tmp" || rc=$?
@@ -187,7 +231,7 @@ _wait_odl_hybrid_ready() {
     return 1
 }
 
-# 按 Compose .env 语义只读解析 COMPOSE_PROJECT_NAME；兼容 UTF-8 BOM 与 = / : 赋值，
+# 按 Compose .env 语义只读解析 COMPOSE_PROJECT_NAME；兼容 UTF-8 BOM、= / : 赋值与跨行引号值，
 # 遇到插值、转义、未闭合引号或无法识别的语法立即报错，绝不静默回退到默认项目。
 _parse_compose_project_from_env() {
     local file="$1"
@@ -196,11 +240,28 @@ _parse_compose_project_from_env() {
     bom="$(printf '\357\273\277')"
     awk -v bom="$bom" '
         function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
+        function find_closing_dquote(s,    i, ch, n) {
+            n = length(s)
+            for (i = 1; i <= n; i++) {
+                ch = substr(s, i, 1)
+                if (ch == "\\") { i++; continue }
+                if (ch == "\"") return i
+            }
+            return 0
+        }
         {
             if (NR == 1 && substr($0, 1, length(bom)) == bom) {
                 $0 = substr($0, length(bom) + 1)
             }
             sub(/\r$/, "", $0)
+            if (in_quote != "") {
+                if (in_quote == "\x27") {
+                    if (index($0, "\x27") > 0) in_quote = ""
+                } else {
+                    if (find_closing_dquote($0) > 0) in_quote = ""
+                }
+                next
+            }
             if ($0 ~ /^[[:space:]]*(#|$)/) next
             if ($0 ~ /^[[:space:]]*(export[[:space:]]+)?COMPOSE_PROJECT_NAME([^A-Za-z0-9_]|$)/) {
                 if ($0 !~ /^[[:space:]]*(export[[:space:]]+)?COMPOSE_PROJECT_NAME[[:space:]]*[=:]/) {
@@ -213,13 +274,14 @@ _parse_compose_project_from_env() {
                 q = substr(val, 1, 1)
                 if (q == "\"" || q == "\x27") {
                     rest = substr(val, 2)
-                    end = index(rest, q)
+                    end = (q == "\"") ? find_closing_dquote(rest) : index(rest, "\x27")
                     if (end == 0) { bad = 1; exit 2 }
                     tail = trim(substr(rest, end + 1))
                     if (tail != "" && substr(tail, 1, 1) != "#") { bad = 1; exit 2 }
                     val = substr(rest, 1, end - 1)
                     if (q == "\"" && (index(val, "$") > 0 || index(val, "\\") > 0)) { bad = 1; exit 2 }
                 } else {
+                    if (val ~ /^#/) { found = 1; value = ""; next }
                     sub(/[[:space:]]+#.*$/, "", val)
                     val = trim(val)
                     if (index(val, "$") > 0 || index(val, "\\") > 0) { bad = 1; exit 2 }
@@ -227,10 +289,20 @@ _parse_compose_project_from_env() {
                 if (val != "" && val !~ /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/) { bad = 1; exit 2 }
                 found = 1
                 value = tolower(val)
+                next
+            }
+            if (match($0, /^[[:space:]]*(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*[[:space:]]*[=:]/)) {
+                rest = trim(substr($0, RLENGTH + 1))
+                q = substr(rest, 1, 1)
+                if (q == "\x27") {
+                    if (index(substr(rest, 2), "\x27") == 0) in_quote = "\x27"
+                } else if (q == "\"") {
+                    if (find_closing_dquote(substr(rest, 2)) == 0) in_quote = "\""
+                }
             }
         }
         END {
-            if (bad) exit 2
+            if (bad || in_quote != "") exit 2
             if (found) printf "%s", value
         }
     ' "$file"

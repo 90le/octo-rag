@@ -212,6 +212,36 @@ check_fixed_container_names() {
     done <<< "$containers"
 }
 
+# 停止上游项目：存在 .env 时覆盖全部 Profile 并先校验配置；缺少 .env 时仅停止已核验归属的运行中容器。
+stop_upstream_services() {
+    local -a stop_profiles=()
+    if [[ "${compose[0]}" == "docker" ]]; then
+        stop_profiles=(--profile "*")
+    else
+        stop_profiles=(--profile full --profile odl-hybrid --profile milvus --profile weaviate --profile doris)
+    fi
+    if [[ ! -f .env ]]; then
+        local ids_raw cid
+        local -a running_ids=()
+        if ! ids_raw=$(docker ps -q --filter "label=com.docker.compose.project=${upstream_project}"); then
+            echo "无法查询项目 ${upstream_project} 的运行中容器，已取消停止操作。" >&2
+            exit 1
+        fi
+        while IFS= read -r cid; do
+            [[ -n "$cid" ]] && running_ids+=("$cid")
+        done <<< "$ids_raw"
+        if (( ${#running_ids[@]} > 0 )); then
+            docker stop "${running_ids[@]}"
+        fi
+        return 0
+    fi
+    if ! "${compose[@]}" "${stop_profiles[@]}" config >/dev/null 2>&1; then
+        echo "无法解析 docker-compose.yml（请检查 .env 和配置），已取消停止操作。" >&2
+        exit 1
+    fi
+    "${compose[@]}" "${stop_profiles[@]}" stop
+}
+
 allow_upstream=${OCTO_ALLOW_UPSTREAM_COMPOSE:-0}
 action=
 service=
@@ -292,10 +322,6 @@ if [[ "$action" == docker || "$action" == build || "$action" == restart || "$act
 fi
 if [[ "$action" == stop ]]; then
     check_legacy_root_project stop
-    if ! "${compose[@]}" config >/dev/null 2>&1; then
-        echo "无法解析 docker-compose.yml（请检查 .env 和配置），已取消停止操作。" >&2
-        exit 1
-    fi
 elif [[ "$action" == list ]]; then
     check_legacy_root_project ps
 elif [[ "$action" == docker || "$action" == build ]]; then
@@ -313,7 +339,7 @@ case "$action" in
         "${compose[@]}" ps
         ;;
     stop)
-        "${compose[@]}" stop
+        stop_upstream_services
         ;;
     docker)
         "${compose[@]}" up --pull always -d
