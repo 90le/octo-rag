@@ -92,7 +92,7 @@ class DevEntrypointTests(unittest.TestCase):
     def run_wrapper(self, *args, allow=None, project=None, with_env=False, root=None,
                     script="start_all.sh", containers="", project_containers="", legacy_containers="",
                     dev_project=None, running_services="app", env_text="", env_local_text=None,
-                    compose_config=None):
+                    compose_config=None, compose_config_rc=0, compose_v1=False):
         bash = shutil.which("bash")
         if os.name == "nt":
             git = Path(shutil.which("git") or "git")
@@ -104,7 +104,10 @@ class DevEntrypointTests(unittest.TestCase):
         default_config = "services:\n  app:\n    container_name: fixture-app\n"
         stub = r"""
             docker() {
-                echo "$*" >> docker.calls
+                if [[ "$MOCK_COMPOSE_V1" == "1" && "$1" == "compose" && "$2" == "version" ]]; then
+                    return 1
+                fi
+                echo "ENV:${COMPOSE_PROJECT_NAME:-}|$*" >> docker.calls
                 if [[ "$1" == ps && "$*" == *"--filter label=com.docker.compose.project="* && "$*" == *"--format {{.ID}}" ]]; then
                     printf '%s\n' "$MOCK_OWN_IDS"
                 elif [[ "$1" == ps && "$*" == *"--filter label=com.docker.compose.project="* ]]; then
@@ -114,6 +117,9 @@ class DevEntrypointTests(unittest.TestCase):
                 elif [[ "$1" == ps ]]; then
                     printf '%s\n' "$MOCK_CONTAINERS"
                 elif [[ "$*" == *" config" ]]; then
+                    if [[ "$MOCK_COMPOSE_CONFIG_RC" != "0" ]]; then
+                        return "$MOCK_COMPOSE_CONFIG_RC"
+                    fi
                     printf '%s' "$MOCK_COMPOSE_CONFIG"
                 elif [[ "$*" == *" ps --services" ]]; then
                     printf '%s\n' "$MOCK_RUNNING_SERVICES"
@@ -131,6 +137,8 @@ class DevEntrypointTests(unittest.TestCase):
             MOCK_LEGACY_CONTAINERS=legacy_containers,
             MOCK_OWN_IDS="",
             MOCK_COMPOSE_CONFIG=default_config if compose_config is None else compose_config,
+            MOCK_COMPOSE_CONFIG_RC=str(compose_config_rc),
+            MOCK_COMPOSE_V1="1" if compose_v1 else "0",
             MOCK_RUNNING_SERVICES=running_services,
             SCRIPT_NAME=script,
         )
@@ -151,7 +159,7 @@ class DevEntrypointTests(unittest.TestCase):
         result = subprocess.run([bash, "-c", stub, "test", *args], cwd=root, env=env,
                                 capture_output=True, encoding="utf-8", timeout=60)
         self.assertEqual(env_file.exists(), with_env)
-        if not with_env and not project_containers and not legacy_containers and result.returncode != 0:
+        if not with_env and not project_containers and not legacy_containers and compose_config_rc == 0 and result.returncode != 0:
             # Detect even a version probe whose stdout/stderr were suppressed.
             self.assertEqual(calls.read_bytes(), b"")
         return result
@@ -283,6 +291,18 @@ class DevEntrypointTests(unittest.TestCase):
                     self.assertNotIn(" up ", calls)
                     self.assertNotIn(" stop", calls)
 
+        # Upstream --stop must pin COMPOSE_PROJECT_NAME to the verified upstream project and fail closed when config fails.
+        r_stop_ok = self.checkout()
+        stop_ok = self.run_wrapper("--stop", root=r_stop_ok, dev_project="dev-stack", project="UpStream-Test")
+        self.assertEqual(stop_ok.returncode, 0, stop_ok.stderr)
+        stop_calls = (r_stop_ok / "docker.calls").read_text()
+        self.assertIn("ENV:upstream-test|compose -p upstream-test -f docker-compose.yml stop", stop_calls)
+        self.assertNotIn("ENV:dev-stack|compose -p", stop_calls)
+        r_stop_bad = self.checkout()
+        stop_bad = self.run_wrapper("--stop", root=r_stop_bad, dev_project="dev-stack", compose_config_rc=1)
+        self.assertEqual(stop_bad.returncode, 1)
+        self.assertNotIn(" stop", (r_stop_bad / "docker.calls").read_text())
+
     def test_dev_preserves_legacy_root_services(self):
         for action, verb in (("start", "up"), ("stop", "down")):
             for labels, conflict_kind, project, env_text, env_local_text, expected in (
@@ -293,9 +313,12 @@ class DevEntrypointTests(unittest.TestCase):
                 ("cid1|{SELF}|{SELF}\\docker-compose.dev.yml.save", "foreign", None, "", None, "octotest"),
                 ("cid1|{SELF}|{SELF}\\docker-compose.dev.yml\ncid2|{SELF}|{SELF}\\docker-compose.yml", "foreign", None, "", None, "octotest"),
                 ("cid1|{SELF}|{SELF}\\docker-compose.yml\ncid2|/other/worktree|/other/docker-compose.dev.yml", "foreign", None, "", None, "octotest"),
-                ("cid1|{SELF}|{SELF}\\docker-compose.yml", "legacy", "custom-dev", "", None, "custom-dev"),
+                ("cid1|{SELF}|{SELF}\\docker-compose.yml", "legacy", "Custom-Dev", "", None, "custom-dev"),
                 ("cid1|{SELF}|{SELF}\\docker-compose.yml", "legacy", None, "COMPOSE_PROJECT_NAME=oldstack\n", None, "oldstack"),
                 ("cid1|{SELF}|{SELF}\\docker-compose.yml", "legacy", None, "COMPOSE_PROJECT_NAME = oldstack # comment\n", None, "oldstack"),
+                ("cid1|{SELF}|{SELF}\\docker-compose.yml", "legacy", None, "\ufeffCOMPOSE_PROJECT_NAME=bomstack\n", None, "bomstack"),
+                ("cid1|{SELF}|{SELF}\\docker-compose.yml", "legacy", None, "COMPOSE_PROJECT_NAME: ColonStack # yaml\n", None, "colonstack"),
+                ("cid1|{SELF}|{SELF}\\docker-compose.dev.yml", None, None, "\ufeffCOMPOSE_PROJECT_NAME: My-Dev\n", None, "my-dev"),
                 ("cid1|{SELF}|{SELF}\\docker-compose.yml", "legacy", None, "COMPOSE_PROJECT_NAME=oldstack\n",
                  "COMPOSE_PROJECT_NAME = localstack\n", "localstack"),
                 ("cid1|{SELF}|{SELF}\\docker-compose.dev.yml", None, None, "COMPOSE_PROJECT_NAME=oldstack\n",
@@ -328,9 +351,35 @@ class DevEntrypointTests(unittest.TestCase):
                         self.assertNotIn("docker compose -p", result.stderr)
                     else:
                         self.assertEqual(result.returncode, 0, result.stderr)
-                        self.assertRegex(calls, rf"compose -p {expected} -f docker-compose\.dev\.yml .*\b{verb}\b")
-        # Unparseable or interpolated COMPOSE_PROJECT_NAME in .env / .env.local must fail closed without calling down/up.
-        for bad_env in ("COMPOSE_PROJECT_NAME=${OTHER:-foo}\n", 'COMPOSE_PROJECT_NAME="unclosed\n'):
+                        self.assertRegex(calls, rf"ENV:{expected}\|compose -p {expected} -f docker-compose\.dev\.yml .*\b{verb}\b")
+        # Paired start/stop: start enables langfuse by default (or optional profiles); stop covers all profiles and pins COMPOSE_PROJECT_NAME.
+        r_pair = self.checkout()
+        res_start = self.run_wrapper("start", root=r_pair, script="dev.sh", with_env=True)
+        self.assertEqual(res_start.returncode, 0, res_start.stderr)
+        self.assertIn("ENV:octotest|compose -p octotest -f docker-compose.dev.yml --profile langfuse up -d",
+                      (r_pair / "docker.calls").read_text())
+        res_stop_v2 = self.run_wrapper("stop", root=r_pair, script="dev.sh", with_env=True)
+        self.assertEqual(res_stop_v2.returncode, 0, res_stop_v2.stderr)
+        self.assertIn("ENV:octotest|compose -p octotest -f docker-compose.dev.yml --profile * down",
+                      (r_pair / "docker.calls").read_text())
+        res_stop_v1 = self.run_wrapper("stop", root=r_pair, script="dev.sh", with_env=True, compose_v1=True)
+        self.assertEqual(res_stop_v1.returncode, 0, res_stop_v1.stderr)
+        self.assertIn(
+            "ENV:octotest|-p octotest -f docker-compose.dev.yml --profile full --profile odl-hybrid --profile opensearch-ui down",
+            (r_pair / "docker.calls").read_text(),
+        )
+        # Dev stop must fail closed when compose config parsing fails.
+        r_bad_cfg = self.checkout()
+        res_bad_cfg = self.run_wrapper("stop", root=r_bad_cfg, script="dev.sh", with_env=True, compose_config_rc=1)
+        self.assertEqual(res_bad_cfg.returncode, 1)
+        self.assertNotIn(" down", (r_bad_cfg / "docker.calls").read_text())
+        # Unparseable, bare, escaped, or interpolated COMPOSE_PROJECT_NAME in .env / .env.local must fail closed without calling down/up.
+        for bad_env in (
+            "COMPOSE_PROJECT_NAME=${OTHER:-foo}\n",
+            'COMPOSE_PROJECT_NAME="unclosed\n',
+            'COMPOSE_PROJECT_NAME="a\\nb"\n',
+            "COMPOSE_PROJECT_NAME bad\n",
+        ):
             for action in ("start", "stop"):
                 with self.subTest(action=action, bad_env=bad_env):
                     root = self.checkout()

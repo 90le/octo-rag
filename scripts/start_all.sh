@@ -279,6 +279,12 @@ else
     exit 1
 fi
 upstream_project=${OCTO_UPSTREAM_COMPOSE_PROJECT:-$(default_upstream_project)}
+upstream_project=$(printf '%s' "$upstream_project" | tr '[:upper:]' '[:lower:]')
+if [[ ! "$upstream_project" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then
+    echo "无效的上游 Compose 项目名：${upstream_project}（仅允许小写字母、数字、下划线和连字符，且须以字母或数字开头）。" >&2
+    exit 1
+fi
+export COMPOSE_PROJECT_NAME="$upstream_project"
 compose+=(-p "$upstream_project" -f docker-compose.yml)
 
 if [[ "$action" == docker || "$action" == build || "$action" == restart || "$action" == stop ]]; then
@@ -286,6 +292,10 @@ if [[ "$action" == docker || "$action" == build || "$action" == restart || "$act
 fi
 if [[ "$action" == stop ]]; then
     check_legacy_root_project stop
+    if ! "${compose[@]}" config >/dev/null 2>&1; then
+        echo "无法解析 docker-compose.yml（请检查 .env 和配置），已取消停止操作。" >&2
+        exit 1
+    fi
 elif [[ "$action" == list ]]; then
     check_legacy_root_project ps
 elif [[ "$action" == docker || "$action" == build ]]; then

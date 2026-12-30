@@ -100,9 +100,11 @@ show_help() {
 # 的 source 不会把变量导入当前 shell；必须落到可 seek 的临时文件再 source。
 _source_env_file() {
     local src="$1"
-    local tmp rc=0
+    local tmp rc=0 bom
+    bom="$(printf '\357\273\277')"
     tmp="$(mktemp)" || return 1
-    sed -E -e 's/\r$//' -e 's/^([[:space:]]*)(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=[[:space:]]*/\1\2\3=/' "$src" > "$tmp"
+    awk -v bom="$bom" 'NR == 1 && substr($0, 1, length(bom)) == bom { $0 = substr($0, length(bom) + 1) } { print }' "$src" \
+        | sed -E -e 's/\r$//' -e 's/^([[:space:]]*)(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*[=:][[:space:]]*/\1\2\3=/' > "$tmp"
     set -a
     # shellcheck source=/dev/null
     source "$tmp" || rc=$?
@@ -185,18 +187,27 @@ _wait_odl_hybrid_ready() {
     return 1
 }
 
-# 按 Compose .env 语义只读解析 COMPOSE_PROJECT_NAME；遇到插值、未闭合引号或非法语法立即报错，绝不静默回退。
+# 按 Compose .env 语义只读解析 COMPOSE_PROJECT_NAME；兼容 UTF-8 BOM 与 = / : 赋值，
+# 遇到插值、转义、未闭合引号或无法识别的语法立即报错，绝不静默回退到默认项目。
 _parse_compose_project_from_env() {
     local file="$1"
     [ -f "$file" ] || return 0
-    awk '
+    local bom
+    bom="$(printf '\357\273\277')"
+    awk -v bom="$bom" '
         function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
         {
+            if (NR == 1 && substr($0, 1, length(bom)) == bom) {
+                $0 = substr($0, length(bom) + 1)
+            }
             sub(/\r$/, "", $0)
             if ($0 ~ /^[[:space:]]*(#|$)/) next
-            if ($0 ~ /^[[:space:]]*(export[[:space:]]+)?COMPOSE_PROJECT_NAME[[:space:]]*=/) {
+            if ($0 ~ /^[[:space:]]*(export[[:space:]]+)?COMPOSE_PROJECT_NAME([^A-Za-z0-9_]|$)/) {
+                if ($0 !~ /^[[:space:]]*(export[[:space:]]+)?COMPOSE_PROJECT_NAME[[:space:]]*[=:]/) {
+                    bad = 1; exit 2
+                }
                 val = $0
-                sub(/^[[:space:]]*(export[[:space:]]+)?COMPOSE_PROJECT_NAME[[:space:]]*=/, "", val)
+                sub(/^[[:space:]]*(export[[:space:]]+)?COMPOSE_PROJECT_NAME[[:space:]]*[=:]/, "", val)
                 val = trim(val)
                 if (val == "") { found = 1; value = ""; next }
                 q = substr(val, 1, 1)
@@ -207,15 +218,15 @@ _parse_compose_project_from_env() {
                     tail = trim(substr(rest, end + 1))
                     if (tail != "" && substr(tail, 1, 1) != "#") { bad = 1; exit 2 }
                     val = substr(rest, 1, end - 1)
-                    if (q == "\"" && index(val, "$") > 0) { bad = 1; exit 2 }
+                    if (q == "\"" && (index(val, "$") > 0 || index(val, "\\") > 0)) { bad = 1; exit 2 }
                 } else {
                     sub(/[[:space:]]+#.*$/, "", val)
                     val = trim(val)
-                    if (index(val, "$") > 0) { bad = 1; exit 2 }
+                    if (index(val, "$") > 0 || index(val, "\\") > 0) { bad = 1; exit 2 }
                 }
                 if (val != "" && val !~ /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/) { bad = 1; exit 2 }
                 found = 1
-                value = val
+                value = tolower(val)
             }
         }
         END {
@@ -226,11 +237,17 @@ _parse_compose_project_from_env() {
 }
 
 _resolve_dev_compose_project() {
+    local project=""
     if [ -n "${DEV_SHELL_COMPOSE_PROJECT:-}" ]; then
-        printf '%s' "$DEV_SHELL_COMPOSE_PROJECT"
+        project=$(printf '%s' "$DEV_SHELL_COMPOSE_PROJECT" | tr '[:upper:]' '[:lower:]')
+        if [[ ! "$project" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then
+            log_error "环境变量 COMPOSE_PROJECT_NAME=${DEV_SHELL_COMPOSE_PROJECT} 非法，已取消操作。" >&2
+            return 1
+        fi
+        printf '%s' "$project"
         return 0
     fi
-    local from_env="" from_local="" project=""
+    local from_env="" from_local=""
     if [ -f ".env" ]; then
         if ! from_env=$(_parse_compose_project_from_env ".env"); then
             log_error "无法可靠解析 .env 中的 COMPOSE_PROJECT_NAME，已取消操作。" >&2
@@ -420,16 +437,16 @@ start_services() {
 
     show_dev_image_notice
     # 启动服务（odl-hybrid 单独 --build，避免每次重建 docreader）
-    "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -p "$dev_project" -f docker-compose.dev.yml $PROFILES up -d "${start_services[@]}"
+    COMPOSE_PROJECT_NAME="$dev_project" "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -p "$dev_project" -f docker-compose.dev.yml $PROFILES up -d "${start_services[@]}"
     local compose_rc=$?
     if [ "$compose_rc" -eq 0 ] && [[ "$ENABLED_SERVICES" == *"odl-hybrid"* ]]; then
         log_info "构建/更新 odl-hybrid 镜像..."
-        "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -p "$dev_project" -f docker-compose.dev.yml $PROFILES up -d --build odl-hybrid
+        COMPOSE_PROJECT_NAME="$dev_project" "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -p "$dev_project" -f docker-compose.dev.yml $PROFILES up -d --build odl-hybrid
         _wait_odl_hybrid_ready || true
         # docreader 需读取 DOCREADER_ODL_HYBRID；若刚改 .env，强制重建以注入环境变量
         if _should_enable_odl_hybrid_from_env; then
             log_info "重建 docreader 以应用 DOCREADER_ODL_HYBRID=${DOCREADER_ODL_HYBRID} ..."
-            "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -p "$dev_project" -f docker-compose.dev.yml up -d --force-recreate docreader
+            COMPOSE_PROJECT_NAME="$dev_project" "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -p "$dev_project" -f docker-compose.dev.yml up -d --force-recreate docreader
         fi
     fi
 
@@ -483,7 +500,17 @@ stop_services() {
     local dev_project
     dev_project="$(_resolve_dev_compose_project)" || return 1
     _check_legacy_root_compose_conflict "$dev_project" || return 1
-    "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -p "$dev_project" -f docker-compose.dev.yml down
+    local -a stop_profiles=()
+    if [ "$DOCKER_COMPOSE_SUBCMD" = "compose" ]; then
+        stop_profiles=(--profile "*")
+    else
+        stop_profiles=(--profile full --profile odl-hybrid --profile opensearch-ui)
+    fi
+    if ! COMPOSE_PROJECT_NAME="$dev_project" "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -p "$dev_project" -f docker-compose.dev.yml "${stop_profiles[@]}" config >/dev/null 2>&1; then
+        log_error "无法解析 docker-compose.dev.yml，已取消停止操作。"
+        return 1
+    fi
+    COMPOSE_PROJECT_NAME="$dev_project" "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -p "$dev_project" -f docker-compose.dev.yml "${stop_profiles[@]}" down
     
     if [ $? -eq 0 ]; then
         log_success "开发 Compose 停止命令已完成。本地前后端请分别停止。"
@@ -511,7 +538,7 @@ show_logs() {
     cd "$PROJECT_ROOT" || return 1
     local dev_project
     dev_project="$(_resolve_dev_compose_project)" || return 1
-    "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -p "$dev_project" -f docker-compose.dev.yml logs -f
+    COMPOSE_PROJECT_NAME="$dev_project" "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -p "$dev_project" -f docker-compose.dev.yml logs -f
 }
 
 # 查看状态
@@ -524,7 +551,7 @@ show_status() {
     cd "$PROJECT_ROOT" || return 1
     local dev_project
     dev_project="$(_resolve_dev_compose_project)" || return 1
-    "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -p "$dev_project" -f docker-compose.dev.yml ps
+    COMPOSE_PROJECT_NAME="$dev_project" "$DOCKER_COMPOSE_BIN" $DOCKER_COMPOSE_SUBCMD -p "$dev_project" -f docker-compose.dev.yml ps
 }
 
 # 远程开发模式下检查基础设施端口是否可达
