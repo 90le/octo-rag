@@ -2,7 +2,9 @@ package tools
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,6 +35,7 @@ type originalCandidate struct {
 	linkOnly    bool
 }
 type originalMatch struct {
+	outcomeIDs []string
 	Status     string              `json:"status"`
 	Total      int                 `json:"total,omitempty"`
 	Candidates []originalCandidate `json:"candidates,omitempty"`
@@ -72,9 +75,10 @@ func (t *ListDocumentsTool) ForOriginals(ctx context.Context) *ListDocumentsTool
 
 func (t *ListDocumentsTool) originalResult(m originalMatch) (*types.ToolResult, error) {
 	if !t.catalog.CanShowCandidates() {
-		m = originalMatch{Status: m.Status, Handle: m.Handle}
+		m = originalMatch{Status: m.Status, Handle: m.Handle, outcomeIDs: m.outcomeIDs}
 		if m.Status == "ambiguous" {
 			m.Status = "continue_in_verified_dm"
+			m.outcomeIDs = nil
 		}
 	}
 	data, err := json.Marshal(m)
@@ -231,6 +235,31 @@ func latestOriginal(rows []originalCandidate) []originalCandidate {
 	return latest
 }
 
+// Selection handles are newly minted on each call. Hash length-prefixed
+// identity fields so neither a handle nor a private path enters the outcome.
+func originalOutcomeID(kbID, kind string, fields ...string) string {
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "%d:%s", len(kbID), kbID)
+	for _, field := range fields {
+		_, _ = fmt.Fprintf(h, "%d:%s", len(field), field)
+	}
+	sum := h.Sum(nil)
+	return fmt.Sprintf("original:%s:%s:%x", kbID, kind, sum[:12])
+}
+
+func originalCandidateIDs(kbID string, candidates []originalCandidate) []string {
+	var ids []string
+	for _, c := range candidates {
+		if c.DocID != "" {
+			ids = append(ids, "original:"+kbID+":"+c.DocID)
+		}
+	}
+	if len(ids) < 2 {
+		return ids
+	}
+	return dedupNonEmptyStrings(ids)
+}
+
 func (t *ListDocumentsTool) locateOriginal(ctx context.Context, kbID, keyword string, filter OriginalFilter, page, pageSize int) (*types.ToolResult, error) {
 	unavailable := func() (*types.ToolResult, error) { return t.originalResult(originalMatch{Status: "unavailable"}) }
 	tenant, _ := types.TenantIDFromContext(ctx)
@@ -316,7 +345,11 @@ func (t *ListDocumentsTool) locateOriginal(ctx context.Context, kbID, keyword st
 	slices.SortFunc(rows, func(a, b originalCandidate) int { return strings.Compare(a.DocID, b.DocID) })
 	if len(rows) > 1 {
 		start := min((page-1)*pageSize, len(rows))
-		return t.originalResult(originalMatch{Status: "ambiguous", Total: len(rows), Candidates: rows[start:min(start+pageSize, len(rows))]})
+		candidates := rows[start:min(start+pageSize, len(rows))]
+		return t.originalResult(originalMatch{
+			Status: "ambiguous", Total: len(rows), Candidates: candidates,
+			outcomeIDs: originalCandidateIDs(kbID, candidates),
+		})
 	}
 	item := rows[0]
 	if item.linkOnly {
@@ -336,5 +369,9 @@ func (t *ListDocumentsTool) locateOriginal(ctx context.Context, kbID, keyword st
 	if err != nil {
 		return t.originalResult(originalMatch{Status: "original_unavailable", Total: 1})
 	}
-	return t.originalResult(originalMatch{Status: "located", Total: 1, Candidates: rows, Handle: handle, Kind: ref.Kind, Name: ref.Name, Size: ref.Size})
+	id := originalOutcomeID(kbID, "located", item.DocID, item.fingerprint, ref.Kind, ref.SHA256, strconv.Itoa(filter.ImageIndex))
+	return t.originalResult(originalMatch{
+		Status: "located", Total: 1, Candidates: rows, Handle: handle, Kind: ref.Kind, Name: ref.Name, Size: ref.Size,
+		outcomeIDs: []string{id},
+	})
 }

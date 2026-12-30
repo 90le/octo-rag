@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -305,12 +306,12 @@ func (t *WebFetchTool) Execute(ctx context.Context, args json.RawMessage) (*type
 			Items string `json:"items"`
 		}
 		if json.Unmarshal(args, &wrapped) != nil || json.Unmarshal([]byte(wrapped.Items), &input.Items) != nil || len(input.Items) == 0 {
-			return &types.ToolResult{Success: false, Error: fmt.Sprintf("failed to parse args: %v", err)}, err
+			return retrievalFailure(fmt.Sprintf("failed to parse args: %v", err), false), err
 		}
 		logger.Warnf(ctx, "[Tool][WebFetch] Unwrapped double-encoded items string (%d item(s))", len(input.Items))
 	}
 	if len(input.Items) == 0 || len(input.Items) > 8 {
-		return &types.ToolResult{Success: false, Error: "items must contain 1 to 8 page reads"}, nil
+		return retrievalFailure("items must contain 1 to 8 page reads", false), nil
 	}
 
 	results := make([]*webFetchItemResult, len(input.Items))
@@ -322,9 +323,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, args json.RawMessage) (*type
 	}
 	available := min(16000, OutputBudget(ctx)-overhead)
 	if available < len(input.Items)*128 {
-		return &types.ToolResult{
-			Success: false, Error: "batch exceeds the output budget; request fewer pages per call",
-		}, nil
+		return retrievalFailure("batch exceeds the output budget; request fewer pages per call", true), nil
 	}
 	pageBudget := min(8000, available/len(input.Items))
 	var first, later []int
@@ -515,10 +514,21 @@ func duplicateWebFetchResult(item WebFetchItem) *webFetchItemResult {
 	}
 }
 
+// Preserve distinct URLs without persisting credentials, query values or
+// fragments in progress metadata.
+func webOutcomeURL(raw string) string {
+	canonical := canonicalFetchURL(raw)
+	if strings.ContainsAny(canonical, "?#@") {
+		return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(canonical)))
+	}
+	return canonical
+}
+
 func buildWebFetchToolResult(ctx context.Context, results []*webFetchItemResult) *types.ToolResult {
 	var builder strings.Builder
 	builder.WriteString("=== Web Fetch Results ===\n\n")
 	aggregated := make([]map[string]interface{}, 0, len(results))
+	outcome := &types.ToolOutcome{Exhausted: true}
 	successCount, failedCount, skippedCount := 0, 0, 0
 	for index, result := range results {
 		if result == nil {
@@ -529,8 +539,16 @@ func buildWebFetchToolResult(ctx context.Context, results []*webFetchItemResult)
 		switch result.status {
 		case "success":
 			successCount++
+			rawURL, _ := result.data["url"].(string)
+			offset, _ := result.data["offset"].(int)
+			returned, _ := result.data["returned_chars"].(int)
+			truncated, _ := result.data["truncated"].(bool)
+			outcome.NewEvidenceIDs = append(outcome.NewEvidenceIDs, fmt.Sprintf("web:%s@%d+%d", webOutcomeURL(rawURL), offset, returned))
+			outcome.CursorAdvanced = outcome.CursorAdvanced || offset > 0 || truncated
+			outcome.Exhausted = outcome.Exhausted && !truncated
 		case "failed":
 			failedCount++
+			outcome.Retryable = outcome.Retryable || result.data["retryable"] == true
 		case "skipped":
 			skippedCount++
 		}
@@ -552,7 +570,9 @@ func buildWebFetchToolResult(ctx context.Context, results []*webFetchItemResult)
 	}
 
 	logger.Infof(ctx, "[Tool][WebFetch] completed success=%d failed=%d skipped=%d", successCount, failedCount, skippedCount)
+	outcome.HasDocumentEvidence = successCount > 0
 	toolResult := &types.ToolResult{
+		Outcome: outcome,
 		Success: successCount > 0,
 		Output:  builder.String(),
 		Data: map[string]interface{}{

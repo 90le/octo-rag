@@ -244,7 +244,7 @@ func sourceBrowseSearchAudit(result *types.ToolResult) (types.SourceBrowseSearch
 }
 
 func hasDocumentEvidence(toolName string, result *types.ToolResult) bool {
-	return result != nil && result.Success && retrieval.HasDocumentEvidence(toolName, result.Output, result.Data)
+	return retrieval.HasDocumentEvidenceResult(toolName, result)
 }
 
 func (e *AgentEngine) completeWithEvidenceFallback(

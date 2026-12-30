@@ -369,23 +369,23 @@ func (input sourceBrowseInput) validate() error {
 }
 
 func sourceBrowseError() *types.ToolResult {
-	return &types.ToolResult{Success: false, Error: "Source reference is unavailable or invalid for the current authorized scope. Call list and copy a returned source_ref exactly."}
+	return retrievalFailure("Source reference is unavailable or invalid for the current authorized scope. Call list and copy a returned source_ref exactly.", false)
 }
 
 func sourceBrowseArgumentError(err error) *types.ToolResult {
-	return &types.ToolResult{Success: false, Error: "Invalid source_browse arguments: " + err.Error()}
+	return retrievalFailure("Invalid source_browse arguments: "+err.Error(), false)
 }
 
 func sourceBrowseSnapshotUnavailableError() *types.ToolResult {
-	return &types.ToolResult{Success: false, Error: "The selected source snapshot is not currently readable. Do not retry the same source_ref; ask an administrator to run or repair the source sync."}
+	return retrievalFailure("The selected source snapshot is not currently readable. Do not retry the same source_ref; ask an administrator to run or repair the source sync.", false)
 }
 
 func sourceBrowsePathUnavailableError() *types.ToolResult {
-	return &types.ToolResult{Success: false, Error: "That path is unavailable in the selected source snapshot. Keep the same source_ref and use tree or search to find the current path."}
+	return retrievalFailure("That path is unavailable in the selected source snapshot. Keep the same source_ref and use tree or search to find the current path.", true)
 }
 
 func sourceBrowseReadTooLargeError() *types.ToolResult {
-	return &types.ToolResult{Success: false, Error: "This source line is too long to read completely. Use search to locate another supporting excerpt; no source citation was recorded."}
+	return retrievalFailure("This source line is too long to read completely. Use search to locate another supporting excerpt; no source citation was recorded.", true)
 }
 
 func sourceBrowseOutputTooLargeError(action string) *types.ToolResult {
@@ -398,7 +398,7 @@ func sourceBrowseOutputTooLargeError(action string) *types.ToolResult {
 	case "tree":
 		guidance = "choose a narrower path or a later offset"
 	}
-	return &types.ToolResult{Success: false, Error: "Source result exceeds the complete JSON output budget; " + guidance + ". No partial result or source citation was returned."}
+	return retrievalFailure("Source result exceeds the complete JSON output budget; "+guidance+". No partial result or source citation was returned.", true)
 }
 
 func (t *SourceBrowseTool) listBindings(ctx context.Context, kbIDs []string, query string, offset, limit int) ([]sourceBrowseBinding, bool, bool) {
@@ -688,6 +688,61 @@ func searchAuditFromOutput(out interface{}) *types.SourceBrowseSearchAudit {
 	}
 }
 
+// Build identities only from public result views. Bindings, citations,
+// repository filters and match text must never enter a persisted outcome.
+func sourceBrowseOutcome(input sourceBrowseInput, output any) *types.ToolOutcome {
+	outcome := &types.ToolOutcome{}
+	switch page := output.(type) {
+	case sourceBrowseCatalog:
+		for _, entry := range page.Sources {
+			outcome.NewEvidenceIDs = append(outcome.NewEvidenceIDs, "source_list:"+entry.SourceRef+":"+entry.Repository+":"+entry.Snapshot.Revision)
+		}
+		outcome.CursorAdvanced = (len(page.Sources) > 0 && input.Offset > 0) || page.NextOffset != nil
+		outcome.Exhausted = len(page.Sources) == 0 || page.NextOffset == nil
+	case sourceBrowseTree:
+		if len(page.Entries) > 0 {
+			outcome.NewEvidenceIDs = []string{fmt.Sprintf("source_tree:%s:%s@%d+%d:%s", page.SourceRef, input.Path, input.Offset, len(page.Entries), page.Snapshot.Revision)}
+		}
+		hasMore := page.NextOffset != nil || (len(page.Entries) > 0 && input.Offset+len(page.Entries) < page.Total)
+		outcome.CursorAdvanced = (len(page.Entries) > 0 && input.Offset > 0) || hasMore
+		outcome.Exhausted = !hasMore
+	case sourceBrowseSearch:
+		// Complete describes coverage of the whole search, not whether
+		// an empty continuation has another page.
+		outcome.NewEvidenceIDs = sourceMatchIDs([]sourceBrowseSearch{page})
+		outcome.Revision = page.Snapshot.Revision
+		outcome.CursorAdvanced = (len(page.Matches) > 0 && input.Offset > 0) || page.NextOffset != nil
+		outcome.Exhausted = page.NextOffset == nil && (page.Complete || (input.Offset > 0 && len(page.Matches) == 0))
+	case sourceBrowseGlobalSearch:
+		outcome.NewEvidenceIDs = sourceMatchIDs(page.Sources)
+		outcome.CursorAdvanced = (page.ScannedSources > 0 && input.Offset > 0) || page.NextOffset != nil
+		outcome.Exhausted = page.NextOffset == nil && (page.Complete || (input.Offset > 0 && page.ScannedSources == 0))
+	case sourceBrowseRead:
+		hasContent := strings.TrimSpace(page.Content) != ""
+		if hasContent {
+			outcome.NewEvidenceIDs = []string{fmt.Sprintf("source_read:%s:%s:%d-%d:%s", page.SourceRef, page.Path, page.StartLine, page.EndLine, page.Revision)}
+		}
+		outcome.Revision = page.Revision
+		outcome.CursorAdvanced = hasContent && (page.StartLine > 1 || page.Truncated)
+		outcome.Exhausted = !page.Truncated && page.EndLine >= page.TotalLines
+	}
+	return outcome
+}
+
+func sourceMatchIDs(sources []sourceBrowseSearch) []string {
+	var ids []string
+	for _, src := range sources {
+		for _, match := range src.Matches {
+			id := fmt.Sprintf("source_match:%s:%s:%d", src.SourceRef, match.Path, match.Line)
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	return dedupNonEmptyStrings(ids)
+}
+
 func (t *SourceBrowseTool) Execute(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
 	input, err := decodeSourceBrowseInput(args)
 	if err != nil {
@@ -802,5 +857,5 @@ func (t *SourceBrowseTool) Execute(ctx context.Context, args json.RawMessage) (*
 	if searchAudit != nil {
 		data[types.SourceBrowseSearchDataKey] = *searchAudit
 	}
-	return &types.ToolResult{Success: true, Output: string(b), Data: data}, nil
+	return &types.ToolResult{Success: true, Outcome: sourceBrowseOutcome(input, out), Output: string(b), Data: data}, nil
 }

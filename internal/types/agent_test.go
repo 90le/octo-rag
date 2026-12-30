@@ -2,6 +2,7 @@ package types
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -150,5 +151,31 @@ func TestAgentRoundMaxCompletionTokens(t *testing.T) {
 	}
 	if got := AgentRoundMaxCompletionTokens(64000); got != 64000 {
 		t.Fatalf("explicit high value = %d, want 64000", got)
+	}
+}
+
+func TestToolOutcomePersistence(t *testing.T) {
+	const legacy = `{"tool_calls":[{"name":"external","result":{"success":true,"output":"ok"}}]}`
+	var step AgentStep
+	if err := json.Unmarshal([]byte(legacy), &step); err != nil {
+		t.Fatal(err)
+	}
+	r := step.ToolCalls[0].Result
+	encoded, err := json.Marshal(step)
+	if err != nil || r.Outcome != nil || strings.Contains(string(encoded), `"outcome"`) {
+		t.Fatalf("legacy step changed: %s (%v)", encoded, err)
+	}
+	r.Data = map[string]any{"public": true, "_hidden": "secret"}
+	r.Outcome = &ToolOutcome{NewEvidenceIDs: []string{"id"}, HasDocumentEvidence: true, Revision: "v1", CursorAdvanced: true, Exhausted: true, Retryable: true}
+	encoded, err = json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded ToolResult
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(decoded.Outcome, r.Outcome) || !reflect.DeepEqual(decoded.Data, map[string]any{"public": true}) || strings.Contains(string(encoded), "secret") {
+		t.Fatalf("unexpected wire result: %s", encoded)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/Tencent/WeKnora/internal/agent/retrieval"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
@@ -143,17 +144,15 @@ type readChunkRow struct {
 func (t *ReadDocumentTool) Execute(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
 	var input ReadDocumentInput
 	if err := json.Unmarshal(args, &input); err != nil {
-		return &types.ToolResult{Success: false, Error: fmt.Sprintf("Failed to parse args: %v", err)}, err
+		return retrievalFailure(fmt.Sprintf("Failed to parse args: %v", err), false), err
 	}
 	id := strings.TrimSpace(input.ID)
 	if id == "" {
-		return &types.ToolResult{
-			Success: false,
-			Error:   "id is required (a doc://N document handle or a chunk://N chunk handle)",
-		}, fmt.Errorf("missing id")
+		return retrievalFailure("id is required (a doc://N document handle or a chunk://N chunk handle)", false),
+			fmt.Errorf("missing id")
 	}
 	if t.knowledgeService == nil || (t.chunkService == nil && input.PDFPages == nil) {
-		return &types.ToolResult{Success: false, Error: "document services are unavailable"},
+		return retrievalFailure("document services are unavailable", false),
 			fmt.Errorf("services unavailable")
 	}
 
@@ -195,17 +194,17 @@ func (t *ReadDocumentTool) Execute(ctx context.Context, args json.RawMessage) (*
 	}
 	knowledge, chunk, err := t.resolveTarget(ctx, id)
 	if err != nil {
-		return &types.ToolResult{Success: false, Error: err.Error()}, err
+		return retrievalFailure(err.Error(), false), err
 	}
 	evidenceDocument := knowledge
 	if revision, scoped := types.IMOriginalsFromContext(ctx); scoped {
 		if !currentIMDocument(ctx, knowledge) {
-			return &types.ToolResult{Success: false, Error: "document unavailable"}, nil
+			return retrievalFailure("document unavailable", false), nil
 		}
 		if chunk != nil {
 			chunk = imTextChunk(knowledge, chunk)
 			if chunk == nil {
-				return &types.ToolResult{Success: false, Error: "chunk unavailable"}, nil
+				return retrievalFailure("chunk unavailable", false), nil
 			}
 		}
 		knowledge = imTextDocument(ctx, knowledge, revision)
@@ -217,9 +216,7 @@ func (t *ReadDocumentTool) Execute(ctx context.Context, args json.RawMessage) (*
 	case input.Regex:
 		compiled, cerr := regexp.Compile("(?i)" + query)
 		if cerr != nil {
-			return &types.ToolResult{
-				Success: false, Error: fmt.Sprintf("invalid regex query %q: %v", query, cerr),
-			}, cerr
+			return retrievalFailure(fmt.Sprintf("invalid regex query %q: %v", query, cerr), false), cerr
 		}
 		matchers = []*regexp.Regexp{compiled}
 	default:
@@ -243,7 +240,7 @@ func (t *ReadDocumentTool) Execute(ctx context.Context, args json.RawMessage) (*
 	}
 	if err == nil && result != nil && result.Success && len(result.ResultSources) > 0 && t.rememberEvidence != nil {
 		if checkErr := t.rememberEvidence(ctx, evidenceDocument, result.ResultSources); checkErr != nil {
-			return &types.ToolResult{Success: false, Error: "document evidence unavailable"}, checkErr
+			return retrievalFailure("document evidence unavailable", false), checkErr
 		}
 	}
 	return result, err
@@ -343,13 +340,28 @@ func (t *ReadDocumentTool) fetchWindow(
 	return chunks, total, nil
 }
 
+func documentOutcome(data map[string]any) *types.ToolOutcome {
+	outcome := &types.ToolOutcome{}
+	rows, _ := data["chunks"].([]map[string]any)
+	for _, row := range rows {
+		chunkID := row["chunk_id"]
+		if chunkID == nil {
+			chunkID = row["faq_id"]
+		}
+		id := fmt.Sprintf("chunk:%s:%s:%s:%d", data["knowledge_base_id"], data["knowledge_id"], chunkID, row["content_revision"])
+		outcome.NewEvidenceIDs = append(outcome.NewEvidenceIDs, id)
+		outcome.HasDocumentEvidence = outcome.HasDocumentEvidence || retrieval.HasReadableBody(row)
+	}
+	return outcome
+}
+
 // readPage renders metadata plus chunks [offset, offset+limit).
 func (t *ReadDocumentTool) readPage(
 	ctx context.Context, knowledge *types.Knowledge, offset, limit int,
 ) (*types.ToolResult, error) {
 	chunks, total, err := t.fetchWindow(ctx, knowledge, offset, limit)
 	if err != nil {
-		return &types.ToolResult{Success: false, Error: err.Error()}, err
+		return retrievalFailure(err.Error(), true), err
 	}
 	if len(chunks) == 0 && total > 0 && int64(offset) >= total {
 		suggested := int(total) - limit
@@ -357,7 +369,7 @@ func (t *ReadDocumentTool) readPage(
 			suggested = 0
 		}
 		return &types.ToolResult{
-			Success: false,
+			Outcome: &types.ToolOutcome{Exhausted: true, Retryable: true},
 			Error: fmt.Sprintf(
 				"offset %d is out of range: document has %d chunks (valid offsets 0..%d). Retry with offset=%d.",
 				offset, total, total-1, suggested),
@@ -384,8 +396,13 @@ func (t *ReadDocumentTool) readPage(
 	if next := offset + len(chunks); int64(next) < total && len(chunks) > 0 {
 		data["next_offset"] = next
 	}
+	outcome := documentOutcome(data)
+	more := int64(offset+len(rows)) < total
+	outcome.CursorAdvanced = len(rows) > 0 && (offset > 0 || more)
+	outcome.Exhausted = len(rows) == 0 || !more
 	return &types.ToolResult{
 		Success:       true,
+		Outcome:       outcome,
 		ResultSources: pageSources(knowledge, rows),
 		Output:        t.buildOutput(knowledge, total, rows, ""),
 		Data:          data,
@@ -407,9 +424,7 @@ func (t *ReadDocumentTool) readAroundChunk(
 			[]types.ChunkType{types.ChunkTypeText, types.ChunkTypeFAQ},
 		)
 		if err != nil {
-			return &types.ToolResult{
-				Success: false, Error: fmt.Sprintf("failed to list neighbouring chunks: %v", err),
-			}, err
+			return retrievalFailure(fmt.Sprintf("failed to list neighbouring chunks: %v", err), true), err
 		}
 		if _, scoped := types.IMOriginalsFromContext(ctx); scoped {
 			neighbours = imTextPage(knowledge, neighbours)
@@ -444,8 +459,11 @@ func (t *ReadDocumentTool) readAroundChunk(
 		data["faq_id"] = focus.ID
 		data["faq_question"] = q
 	}
+	outcome := documentOutcome(data)
+	outcome.Exhausted = true
 	return &types.ToolResult{
 		Success:       true,
+		Outcome:       outcome,
 		ResultSources: pageSources(knowledge, rows),
 		Output:        t.buildOutput(knowledge, total, rows, ""),
 		Data:          data,
@@ -487,7 +505,7 @@ scan:
 	for {
 		chunks, pageTotal, err := t.listChunks(ctx, knowledge, page, readDocumentScanPageSize)
 		if err != nil {
-			return &types.ToolResult{Success: false, Error: err.Error()}, err
+			return retrievalFailure(err.Error(), true), err
 		}
 		total = pageTotal
 		if len(chunks) == 0 {
@@ -547,8 +565,12 @@ scan:
 	if nextOffset >= 0 {
 		data["next_offset"] = nextOffset
 	}
+	outcome := documentOutcome(data)
+	outcome.CursorAdvanced = len(rows) > 0 && (offset > 0 || nextOffset >= 0)
+	outcome.Exhausted = !truncated
 	return &types.ToolResult{
 		Success:       true,
+		Outcome:       outcome,
 		ResultSources: pageSources(knowledge, rows),
 		Output:        t.buildOutput(knowledge, total, rows, query),
 		Data:          data,

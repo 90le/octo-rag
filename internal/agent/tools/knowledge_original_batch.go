@@ -1,9 +1,11 @@
 package tools
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/types"
@@ -62,5 +64,25 @@ func (t *ListDocumentsTool) locateBatch(ctx context.Context, kbID, folder string
 	if err != nil {
 		return unavailable()
 	}
-	return t.originalResult(originalMatch{Status: "batch_located", Total: len(b.Entries), Kind: "batch", Handle: h})
+	return t.originalResult(originalMatch{
+		Status: "batch_located", Total: len(b.Entries), Kind: "batch", Handle: h,
+		outcomeIDs: []string{originalBatchOutcomeID(b)},
+	})
+}
+
+// Canonicalize copies only. The live catalog retains the selected order.
+func originalBatchOutcomeID(b types.OriginalBatch) string {
+	entries := slices.Clone(b.Entries)
+	slices.SortFunc(entries, func(a, other types.OriginalBatchEntry) int {
+		return cmp.Or(cmp.Compare(a.Folder, other.Folder), cmp.Compare(a.Ref.Kind, other.Ref.Kind),
+			cmp.Compare(a.Ref.SHA256, other.Ref.SHA256), cmp.Compare(a.Ref.Size, other.Ref.Size))
+	})
+	fields := []string{b.Folder, strconv.Itoa(len(entries))}
+	for _, entry := range entries {
+		fields = append(fields, entry.Folder, entry.Ref.Kind, entry.Ref.SHA256, strconv.FormatInt(entry.Ref.Size, 10))
+	}
+	omitted := slices.Clone(b.Omitted)
+	slices.Sort(omitted)
+	fields = append(fields, omitted...)
+	return originalOutcomeID(b.KnowledgeBaseID, "batch", fields...)
 }
