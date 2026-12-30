@@ -1171,9 +1171,9 @@ func TestSessionRewindInheritedGit(t *testing.T) {
 		source.ForkedFromMessageID = "point"
 		source.CreatedAt = forkBase.Add(time.Minute)
 		inherited := rewindCompletedTurn("u1", "a1", "sbx-1", rewindSHA1, 0)
-		inherited[1].SandboxCheckpoint.WorkspaceScopeKey = "parent-scope"
-		inherited[1].SandboxCheckpoint.WorkspaceRevision = "parent-revision"
+		// Only genuine Git-only turns retain an inherited Git restore point.
 		copies := copyMessagesInto(webSID, inherited)
+		require.Equal(t, inherited[1].SandboxCheckpoint, copies[1].SandboxCheckpoint)
 		if own {
 			require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, "/workspace/after.md", []byte("later")))
 		}

@@ -1582,7 +1582,7 @@ func TestForkDegradesWhenCheckpointWasTakenWhileBackgroundWorkRan(t *testing.T) 
 	require.Nil(t, sessions.created.ForkBootstrap)
 }
 
-func TestSessionForkCopiesGitCheckpointOnly(t *testing.T) {
+func TestSessionForkStripsPersistentCheckpoint(t *testing.T) {
 	cp := &types.SandboxCheckpoint{
 		SandboxID: "source", CommitSHA: "git", CommittedAt: time.Now(), BackgroundActive: true,
 		WorkspaceScopeKey: "parent", WorkspaceRevision: "rev", WorkspaceEmpty: true, WorkspaceAgentID: "lead", WorkspaceConfigID: "cfg", WorkspaceConfigTenantID: 7,
@@ -1591,7 +1591,7 @@ func TestSessionForkCopiesGitCheckpointOnly(t *testing.T) {
 	copies := copyMessagesInto("fork", []*types.Message{{ID: "original", Role: "assistant", SandboxCheckpoint: cp}})
 	got := copies[0].SandboxCheckpoint
 	require.NotSame(t, cp, got)
-	require.Equal(t, &types.SandboxCheckpoint{SandboxID: original.SandboxID, CommitSHA: original.CommitSHA, CommittedAt: original.CommittedAt, BackgroundActive: true}, got)
+	require.Equal(t, &types.SandboxCheckpoint{WorkspaceScopeKey: unavailableWorkspaceScope, CommittedAt: original.CommittedAt, BackgroundActive: true}, got)
 	require.Equal(t, original, *cp)
 }
 
@@ -1714,8 +1714,13 @@ func TestSessionForkPersistentWorkspace(t *testing.T) {
 			require.NoError(t, db.First(&persisted, "id=? AND session_id=?", store.copiedMessages[1].ID, child.ID).Error)
 			childCP := persisted.SandboxCheckpoint
 			require.NotNil(t, childCP)
-			require.Equal(t, cp.CommitSHA, childCP.CommitSHA)
-			require.Equal(t, cp.SandboxID, childCP.SandboxID)
+			if childCP.WorkspaceScopeKey == unavailableWorkspaceScope {
+				require.Empty(t, childCP.CommitSHA)
+				require.Empty(t, childCP.SandboxID)
+			} else {
+				require.Equal(t, cp.CommitSHA, childCP.CommitSHA)
+				require.Equal(t, cp.SandboxID, childCP.SandboxID)
+			}
 			require.Equal(t, cp.BackgroundActive, childCP.BackgroundActive)
 			require.True(t, cp.CommittedAt.Equal(childCP.CommittedAt))
 			require.Zero(t, m.starts)
@@ -1748,7 +1753,7 @@ func TestSessionForkPersistentWorkspace(t *testing.T) {
 				require.True(t, got.Degraded)
 				require.Equal(t, ForkDegradeSnapshotUnsupported, got.Reason)
 				require.Nil(t, child.ForkBootstrap)
-				require.Empty(t, childCP.WorkspaceScopeKey)
+				require.Equal(t, unavailableWorkspaceScope, childCP.WorkspaceScopeKey)
 				require.Empty(t, childCP.WorkspaceRevision)
 				switch mode {
 				case "cleanup-failed":
@@ -1838,4 +1843,68 @@ func TestSessionForkPersistentWorkspace(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSessionForkEarlierPersistentCheckpoint(t *testing.T) {
+	ctx, s, _, w := webToolsFixture(t)
+	require.NoError(t, s.db.AutoMigrate(&types.Message{}))
+	var source types.Session
+	require.NoError(t, s.db.First(&source, "id=?", webSID).Error)
+	store := &workspaceForkStore{fakeSessionStore: newFakeSessionStore(&source), db: s.db}
+	port := &fakeForkSandboxPort{bound: true, boundID: "sbx-1", snapshotID: "snapshot"}
+	history := append(rewindCompletedTurn("u1", "a1", "sbx-1", rewindSHA1, 0), rewindCompletedTurn("u2", "a2", "sbx-1", rewindSHA2, time.Minute)...)
+	const file = "/workspace/notes.md"
+	for _, msg := range history {
+		msg.SessionID = webSID
+		if msg.Role != "assistant" {
+			continue
+		}
+		require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("edit-"+msg.ID)))
+		head, err := w.ws.manifest(ctx, w.ws.scope, "")
+		require.NoError(t, err)
+		cp := msg.SandboxCheckpoint
+		cp.WorkspaceScopeKey = workspaceScopeDigest(w.ws.scope)
+		cp.WorkspaceRevision = head.RevisionID
+		cp.WorkspaceAgentID, cp.WorkspaceConfigID, cp.WorkspaceConfigTenantID = "agent", "cfg", 7
+	}
+	svc := NewSessionForkService(store, newFakeMessageStore(history), port).WithWorkspace(s.db, s.fileService, nil, nil)
+	result, err := svc.Fork(ctx, 7, "operator", webSID, "a2", "branch")
+	require.NoError(t, err)
+	require.False(t, result.Degraded)
+	var child types.Session
+	require.NoError(t, s.db.First(&child, "id=?", result.SessionID).Error)
+	var copies []*types.Message
+	require.NoError(t, s.db.Where("session_id=?", child.ID).Order("created_at").Find(&copies).Error)
+	require.Len(t, copies, 4)
+	call := types.WithSessionID(ctx, child.ID)
+	branch, scope, err := OpenSessionWorkspace(call, s.db, s.fileService, nil)
+	require.NoError(t, err)
+	_, err = branch.WriteFile(call, scope, SessionWorkspaceWriteRequest{RelPath: "notes.md", Data: []byte("child")})
+	require.NoError(t, err)
+	later := rewindCompletedTurn("u3", "a3", "", "", 2*time.Minute)
+	for _, msg := range later {
+		msg.SessionID = child.ID
+	}
+	later[1].SandboxCheckpoint = NewWorkspaceCheckpointer(nil).WithWorkspace(s.db, s.fileService, nil, nil).Checkpoint(call, child.ID, "", "a3")
+	msgs := newFakeMessageStore(append(copies, later...))
+	rewindPort := newFakeRewindPort()
+	rewind := NewSessionRewindService(newFakeSessionStore(&child), msgs, rewindPort, nil, nil).WithWorkspace(s.db, s.fileService, nil, nil)
+	_, err = rewind.Rewind(call, 7, "operator", child.ID, copies[3].ID)
+	require.NoError(t, err)
+	verify := func() {
+		data, e := branch.ReadFile(call, scope, "notes.md", 100)
+		require.NoError(t, e)
+		require.Equal(t, "edit-a2", string(data.Data))
+		require.Len(t, msgs.messages, 4)
+		require.Len(t, rewindPort.runner.calls, 1)
+	}
+	verify()
+	_, err = rewind.Rewind(call, 7, "operator", child.ID, copies[1].ID)
+	require.ErrorIs(t, err, ErrRewindNoCheckpoint)
+	verify()
+	old := copies[1].SandboxCheckpoint
+	require.Equal(t, unavailableWorkspaceScope, old.WorkspaceScopeKey)
+	require.Empty(t, old.WorkspaceAgentID)
+	require.Empty(t, old.CommitSHA)
+	require.Empty(t, old.SandboxID)
 }

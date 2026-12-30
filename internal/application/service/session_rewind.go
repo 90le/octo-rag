@@ -596,6 +596,9 @@ func (s *SessionRewindService) restorePersistent(ctx context.Context, source *ty
 	sid := source.ID
 	l := lockWebSession(sid)
 	defer l.release(sid)
+	if err := l.reconcileRemoteRecovery(ctx, s.activity, interfaces.SessionRef{TenantID: source.TenantID, SessionID: sid}); err != nil {
+		return false, "", err
+	}
 	if l.active != 0 || l.unsaved || l.tainted {
 		return false, "", ErrRewindSourceBusy
 	}

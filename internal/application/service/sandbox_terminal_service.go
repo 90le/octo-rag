@@ -359,6 +359,16 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 	if _, ok := terminalManagerFromManager(w.mgr); !ok {
 		return nil, ErrTerminalUnsupported
 	}
+	if err := l.reconcileRemoteRecovery(ctx, w.activity, w.sessionRef()); err != nil {
+		return nil, err
+	}
+	adoptedRemote := false
+	defer func() {
+		if adoptedRemote {
+			l.forgetRecovery()
+			l.scope, l.binding = WorkspaceScope{}, ""
+		}
+	}()
 	// A different replica may already have a PTY on this tree. Attach to
 	// its live bytes without rehydrating over uncommitted edits.
 	if l.active == 0 && l.unsaved {
@@ -375,11 +385,12 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 			return nil, lookupErr
 		}
 		for _, item := range items {
-			if item.Kind == interfaces.ActivityKindSandboxTerminalRecovery && !l.unsaved {
+			if item.Kind == interfaces.ActivityKindSandboxTerminalRecovery && !l.unsaved && !l.tainted {
 				w.adoptRecovery(l, item.ID)
 				if w.clearLostUnsaved(ctx, l) {
 					continue
 				}
+				adoptedRemote = true
 			}
 			hydrate = false
 		}
@@ -525,6 +536,7 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 		stopClose = context.AfterFunc(lease.loss, func() { _ = term.Session.Close() })
 	}
 	handedOff = true
+	adoptedRemote = false
 	closeOnce := sync.OnceValue(func() error {
 		if stopClose != nil {
 			stopClose()

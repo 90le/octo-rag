@@ -377,7 +377,7 @@ func (s *SessionForkService) Fork(
 		var scope WorkspaceScope
 		manifest, scope, err = s.workspace.commitForkTree(workCtx, newSession, tree)
 		if err == nil {
-			err = s.stampForkCheckpoint(workCtx, latestForkAssistant(copied), scope, manifest, tree.pin)
+			err = s.stampForkCheckpoint(workCtx, latestForkAssistant(copied), scope, manifest, tree.pin, bootstrap)
 		}
 		if err == nil && bootstrap != nil {
 			if !s.publishForkBootstrap(workCtx, newSession, bootstrap, createdSnapshot) {
@@ -453,14 +453,16 @@ func (s *SessionForkService) publishForkBootstrap(ctx context.Context, child *ty
 	return true
 }
 
-// stampForkCheckpoint replaces only the fork point's workspace metadata.
-// The original Git checkpoint still describes the snapshot, but its manifest
-// identity must come from the child's own successful commit.
-func (s *SessionForkService) stampForkCheckpoint(ctx context.Context, msg *types.Message, scope WorkspaceScope, manifest *WorkspaceManifest, pin SandboxPin) error {
+// Only the committed child tree can authorize restoring the corresponding
+// Git snapshot. Earlier persistent turns have no snapshot in this session.
+func (s *SessionForkService) stampForkCheckpoint(ctx context.Context, msg *types.Message, scope WorkspaceScope, manifest *WorkspaceManifest, pin SandboxPin, bootstrap *types.ForkBootstrap) error {
 	if msg == nil || msg.SandboxCheckpoint == nil || msg.SessionID != scope.SessionID {
 		return ErrWorkspaceConflict
 	}
 	cp := *msg.SandboxCheckpoint
+	if bootstrap != nil {
+		cp.SandboxID, cp.CommitSHA = bootstrap.SourceSandboxID, bootstrap.CommitSHA
+	}
 	cp.WorkspaceScopeKey = workspaceScopeDigest(scope)
 	cp.WorkspaceAgentID = scope.AgentID
 	cp.WorkspaceConfigID = pin.ConfigID
@@ -583,7 +585,7 @@ func (s *SessionForkService) forkOnSharedMachine(
 	messages := copyMessagesInto(newID, history)
 	for _, m := range messages {
 		cp := m.SandboxCheckpoint
-		if cp != nil && (fork == nil || cp.SandboxID != fork.SandboxID() || !reachable[cp.CommitSHA]) {
+		if cp != nil && !hasPersistentWorkspace(cp) && (fork == nil || cp.SandboxID != fork.SandboxID() || !reachable[cp.CommitSHA]) {
 			m.SandboxCheckpoint = nil
 		}
 	}
@@ -910,11 +912,15 @@ func copyMessagesInto(newSessionID string, history []*types.Message) []*types.Me
 		clone.ID = uuid.New().String()
 		clone.SessionID = newSessionID
 		if cp := src.SandboxCheckpoint; cp != nil {
-			// Git history travels with the branch. Manifest revisions are
-			// authorized and addressed only in the originating session.
-			clone.SandboxCheckpoint = &types.SandboxCheckpoint{
-				SandboxID: cp.SandboxID, CommitSHA: cp.CommitSHA, CommittedAt: cp.CommittedAt, BackgroundActive: cp.BackgroundActive,
+			// A parent's Git commit may predate its direct workspace edits.
+			// Never turn a stripped persistent checkpoint into a Git-only one.
+			copied := &types.SandboxCheckpoint{CommittedAt: cp.CommittedAt, BackgroundActive: cp.BackgroundActive}
+			if hasPersistentWorkspace(cp) {
+				copied.WorkspaceScopeKey = unavailableWorkspaceScope
+			} else {
+				copied.SandboxID, copied.CommitSHA = cp.SandboxID, cp.CommitSHA
 			}
+			clone.SandboxCheckpoint = copied
 		}
 		// The parent already indexed these into the chat-history knowledge
 		// base. Clearing the link stops the copy from being re-indexed, which

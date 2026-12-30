@@ -431,7 +431,7 @@ func (w *webWorkspaceTools) WriteSessionWorkspaceFileIfMatch(ctx context.Context
 		return err
 	}
 	if !local {
-		return w.remote(call, func(call context.Context) (bool, error) {
+		return w.remote(call, func(call context.Context, _ string) (bool, error) {
 			if writer, ok := w.SessionFileStore.(sandbox.AtomicSessionFileWriter); ok {
 				return false, writer.WriteSessionWorkspaceFileIfMatch(call, sid, file, data, expected)
 			}
@@ -1094,6 +1094,15 @@ func (w *webWorkspaceTools) syncBack(ctx context.Context, l *webLiveSession, lea
 		if digest == l.unresolved[rel] && digest != base.SHA256 {
 			return sandbox.ErrSandboxFileConflict
 		}
+		old, _ := projectFile(head, rel)
+		if digest == old.SHA256 {
+			return nil
+		}
+		if l.syncLease != nil && l.syncRefs == 0 && old.SHA256 != base.SHA256 {
+			// The peer advanced this path while we held the PTY. Even a
+			// return to the original bytes can be a late user edit.
+			return errors.Join(ErrWorkspaceConflict, sandbox.ErrSandboxFileConflict)
+		}
 		if digest == base.SHA256 || digest == l.lookup[rel] {
 			return nil
 		}
@@ -1102,10 +1111,6 @@ func (w *webWorkspaceTools) syncBack(ctx context.Context, l *webLiveSession, lea
 			if (observed || base.SHA256 != "") && initial != base.SHA256 {
 				return sandbox.ErrSandboxFileConflict
 			}
-		}
-		old, _ := projectFile(head, rel)
-		if digest == old.SHA256 {
-			return nil
 		}
 		if old.SHA256 != base.SHA256 {
 			return sandbox.ErrSandboxFileConflict
@@ -1247,6 +1252,35 @@ func (w *webWorkspaceTools) requireRunning(ctx context.Context) error {
 	return nil
 }
 
+// Forget only the local copy. The shared marker can belong to a different
+// replica, and container ownership is independent of recovery.
+func (l *webLiveSession) forgetRecovery() {
+	if p := l.recoveryLease; p != nil {
+		close(p.stop)
+	}
+	l.recoveryID, l.recoveryLease = "", nil
+	l.unsaved, l.tainted = false, false
+	l.base, l.lookup, l.unresolved, l.staleAliases = nil, nil, nil, nil
+}
+
+// Caller holds l. A failed renewal alone does not prove the peer saved.
+func (l *webLiveSession) reconcileRemoteRecovery(ctx context.Context, activity interfaces.ActivityRegistry, ref interfaces.SessionRef) error {
+	if l.active != 0 || (!l.unsaved && !l.tainted) || l.recoveryID == "" || activity == nil {
+		return nil
+	}
+	items, err := activity.List(ctx, ref)
+	if err != nil {
+		return err
+	}
+	for _, item := range items {
+		if item.ID == l.recoveryID {
+			return nil
+		}
+	}
+	l.forgetRecovery()
+	return nil
+}
+
 func (w *webWorkspaceTools) adoptRecovery(l *webLiveSession, id string) {
 	l.recoveryID = id
 	l.unsaved = true
@@ -1286,16 +1320,17 @@ func (w *webWorkspaceTools) protectRecovery(ctx context.Context, l *webLiveSessi
 	if w.activity == nil {
 		return nil
 	}
-	if l.recoveryID == "" {
+	id := l.recoveryID
+	if id == "" {
 		if bound, ok := w.mgr.(webBinding); ok && l.binding == "" {
 			l.binding, _ = bound.BoundSandboxID(ctx, w.sid)
 		}
-		l.recoveryID = "unsaved_web"
+		id = "unsaved_web"
 		if l.binding != "" {
-			l.recoveryID = "unsaved_" + l.binding
+			id = "unsaved_" + l.binding
 		}
 	}
-	p, err := w.addPresence(ctx, interfaces.ActivityKindSandboxTerminalRecovery, l.recoveryID, recoveryLeaseTTL, 0)
+	p, err := w.addPresence(ctx, interfaces.ActivityKindSandboxTerminalRecovery, id, recoveryLeaseTTL, 0)
 	if err != nil {
 		return err
 	}
@@ -1304,7 +1339,7 @@ func (w *webWorkspaceTools) protectRecovery(ctx context.Context, l *webLiveSessi
 	if old := l.recoveryLease; old != nil {
 		close(old.stop)
 	}
-	l.recoveryLease = p
+	l.recoveryID, l.recoveryLease = id, p
 	p.renewEvery = w.recoveryRenewEvery
 	p.checkRecovery = func(call context.Context) {
 		// Never wait behind a long hydration or sync while holding a lease.
@@ -1320,7 +1355,22 @@ func (w *webWorkspaceTools) protectRecovery(ctx context.Context, l *webLiveSessi
 	}
 	go func() {
 		defer p.cancelLoss()
-		p.maintain(context.WithoutCancel(ctx), nil)
+		p.maintain(context.WithoutCancel(ctx), func() {
+			l.Lock()
+			defer l.Unlock()
+			if l.recoveryLease != p || l.recoveryID != p.id {
+				return
+			}
+			call, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			if err := l.reconcileRemoteRecovery(call, p.registry, p.ref); err != nil {
+				logger.Warnf(call, "[workspace] cannot confirm recovery resolution: %v", err)
+				return
+			}
+			webSessions.Lock()
+			l.pruneLocked(w.sid)
+			webSessions.Unlock()
+		})
 	}()
 	return nil
 }
@@ -1406,6 +1456,9 @@ func (w *webWorkspaceTools) beginLocked(ctx context.Context, l *webLiveSession) 
 	if w.ws == nil {
 		return ErrWorkspaceUnavailable
 	}
+	if err := l.reconcileRemoteRecovery(ctx, w.activity, w.sessionRef()); err != nil {
+		return err
+	}
 	// Match the shared lease limit even with a process-local registry.
 	if l.syncRefs > 0 || l.aborted || (l.tainted && !w.clearLostUnsaved(ctx, l)) {
 		return ErrWorkspaceConflict
@@ -1478,6 +1531,26 @@ func (w *webWorkspaceTools) beginLocked(ctx context.Context, l *webLiveSession) 
 		}
 		call, stop := lease.guard(ctx)
 		err = w.join(call, l, true)
+		if err == nil {
+			id, found, lookupErr := boundSandboxIDChecked(call, w.mgr, w.sid)
+			_, checked := w.mgr.(checkedBoundSandbox)
+			_, legacy := w.mgr.(webBinding)
+			switch {
+			case lookupErr != nil:
+				err = lookupErr
+			case (checked || legacy) && (!found || id == ""):
+				err = sandbox.ErrBoundSandboxChanged
+			case found:
+				// Recheck the marker after selecting the handle. The actual
+				// command must use this binding without resolving a successor.
+				if err = w.verifyScope(call); err == nil {
+					l.binding = id
+				}
+			}
+			if err != nil {
+				l.active--
+			}
+		}
 		stop()
 	}
 	if err != nil {
@@ -1512,38 +1585,85 @@ func (w *webWorkspaceTools) finishTerminal(ctx context.Context, denied error, le
 }
 
 func (w *webWorkspaceTools) finishLocked(ctx context.Context, l *webLiveSession, denied error, lease *terminalPresence) error {
-	// Only the sync lease owns publication. A shell job can remain visible
-	// until the next sweep even after Status has completed its sync.
 	if l.syncRefs == 0 && lease != nil && w.activity != nil && denied == nil && !l.aborted {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer cancel()
-		items, err := w.activity.List(cleanup, w.sessionRef())
+		peer, err := w.claimTerminalSync(ctx, l, lease)
+		if peer {
+			l.active--
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			if l.active == 0 && l.owned && !l.unsaved {
+				w.retryReclaim(ctx, l)
+			}
+			return errors.Join(err, l.releaseTerminalSync(cleanup), lease.release(cleanup))
+		}
 		if err != nil {
-			denied = fmt.Errorf("workspace: check active shell: %w", err)
-		} else {
-			syncing := false
-			for _, item := range items {
-				if item.ID == lease.id {
-					continue
-				}
-				switch item.Kind {
-				case interfaces.ActivityKindSandboxWorkspaceSync:
-					syncing = true
-				case interfaces.ActivityKindSandboxTerminalRecovery:
-					// Only a PTY opened to resolve this recovery may save it.
-					if item.ID != l.recoveryID {
-						l.active--
-						return errors.Join(ErrWorkspaceConflict, lease.release(cleanup))
-					}
-				}
-			}
-			if syncing {
-				l.active--
-				return lease.release(cleanup)
-			}
+			denied = errors.Join(ErrWorkspaceConflict, err)
 		}
 	}
 	return w.finishHolderLocked(ctx, l, denied, lease)
+}
+
+// The last PTY retains its lease until it can scan after a foreign shell.
+// No local shell needs the mutex here: finishLocked checks syncRefs first.
+// A peer return hands publication to another PTY or an existing recovery.
+func (w *webWorkspaceTools) claimTerminalSync(ctx context.Context, l *webLiveSession, pty *terminalPresence) (peer bool, err error) {
+	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for {
+		items, err := w.activity.List(wait, w.sessionRef())
+		if err != nil {
+			return false, err
+		}
+		if err := wait.Err(); err != nil {
+			return false, err
+		}
+		var syncing, otherPTY bool
+		for _, item := range items {
+			if item.ID == pty.id || (l.syncLease != nil && item.ID == l.syncLease.id) {
+				continue
+			}
+			switch item.Kind {
+			case interfaces.ActivityKindSandboxTerminalRecovery:
+				if item.ID != l.recoveryID {
+					return true, ErrWorkspaceConflict
+				}
+			case interfaces.ActivityKindSandboxTerminal:
+				otherPTY = true
+			case interfaces.ActivityKindSandboxWorkspaceSync:
+				syncing = true
+			}
+		}
+		if otherPTY {
+			return true, nil
+		}
+		if l.syncLease != nil {
+			return false, nil
+		}
+		if !syncing {
+			syncLease, err := w.registerPresence(wait, interfaces.ActivityKindSandboxWorkspaceSync, "sync_", 1)
+			if err == nil {
+				l.syncLease = syncLease
+				go syncLease.maintain(context.WithoutCancel(ctx), nil)
+				continue // Recheck PTYs and recovery after admission.
+			}
+			if !errors.Is(err, interfaces.ErrActivityLimit) {
+				return false, err
+			}
+		}
+		select {
+		case <-wait.Done():
+			return false, wait.Err()
+		case <-time.After(40 * time.Millisecond):
+		}
+	}
+}
+
+// A terminal's additional sync lease spans the scan and recovery handoff,
+// but must be gone before checking whether the container can be reclaimed.
+func (l *webLiveSession) releaseTerminalSync(ctx context.Context) error {
+	lease := l.syncLease
+	l.syncLease = nil
+	return lease.release(ctx)
 }
 
 // Provider interruptions may be carried entirely in ExecuteResult. Preserve
@@ -1618,7 +1738,7 @@ func (w *webWorkspaceTools) finishHolderLocked(ctx context.Context, l *webLiveSe
 	defer cancel()
 	interrupted := denied == errBackgroundInterrupted || denied == errProviderInterrupted ||
 		errors.Is(denied, context.Canceled) || errors.Is(denied, context.DeadlineExceeded)
-	cleanJob := interrupted && l.active == 0 && !l.unsaved && !l.aborted && !l.tainted && w.unchangedAfterJob(cleanup, l)
+	cleanJob := interrupted && !errors.Is(denied, ErrWorkspaceConflict) && l.active == 0 && !l.unsaved && !l.aborted && !l.tainted && w.unchangedAfterJob(cleanup, l)
 	l.unsaved = !l.tainted && !cleanJob && (syncErr != nil || denied != nil)
 	if l.active == 0 {
 		defer func() { l.aborted = false }()
@@ -1631,13 +1751,13 @@ func (w *webWorkspaceTools) finishHolderLocked(ctx context.Context, l *webLiveSe
 		if recoveryErr != nil && lease != nil {
 			// Leave the original lease to expire instead of releasing early.
 			close(lease.stop)
-			return errors.Join(reported, syncErr, recoveryErr)
+			return errors.Join(reported, syncErr, recoveryErr, l.releaseTerminalSync(cleanup))
 		}
 	} else {
 		l.unresolved = nil
 		recoveryErr = w.clearRecovery(cleanup, l)
 	}
-	err := errors.Join(reported, syncErr, recoveryErr, lease.release(cleanup))
+	err := errors.Join(reported, syncErr, recoveryErr, l.releaseTerminalSync(cleanup), lease.release(cleanup))
 	if l.active == 0 && l.owned && !l.unsaved {
 		reclaimErr := w.reclaim(cleanup, l)
 		if !l.owned {
@@ -1654,7 +1774,7 @@ func (w *webWorkspaceTools) finishHolderLocked(ctx context.Context, l *webLiveSe
 	return err
 }
 
-func (w *webWorkspaceTools) remote(ctx context.Context, run func(context.Context) (interrupted bool, execErr error)) (err error) {
+func (w *webWorkspaceTools) remote(ctx context.Context, run func(context.Context, string) (interrupted bool, execErr error)) (err error) {
 	if err = w.begin(ctx); err != nil {
 		return err
 	}
@@ -1670,12 +1790,13 @@ func (w *webWorkspaceTools) remote(ctx context.Context, run func(context.Context
 	}()
 	l := lockWebSession(w.sid)
 	runCtx, cancelRun := l.syncLease.guard(ctx)
+	expectedID := l.binding
 	l.release(w.sid)
 	defer cancelRun()
 	if err := runCtx.Err(); err != nil {
 		return err
 	}
-	interrupted, err = run(runCtx)
+	interrupted, err = run(runCtx, expectedID)
 	return err
 }
 
@@ -1689,13 +1810,24 @@ func (w *webWorkspaceTools) ExecShellCommandWithOutputSnapshot(ctx context.Conte
 	if err != nil {
 		return nil, nil, err
 	}
-	err = w.remote(call, func(call context.Context) (bool, error) {
+	err = w.remote(call, func(call context.Context, expectedID string) (bool, error) {
+		if expectedID != "" {
+			if opts.ExpectedSandboxID != "" && opts.ExpectedSandboxID != expectedID {
+				return true, sandbox.ErrBoundSandboxChanged
+			}
+			opts.ExpectedSandboxID = expectedID
+		}
 		var e error
-		if combined, ok := w.shell.(interface {
+		executor, options := w.shell.(sandbox.SessionInstallShellExecutor)
+		combined, snapshots := w.shell.(interface {
 			ExecShellCommandWithOutputSnapshot(context.Context, string, string, sandbox.ShellExecOptions, string) (*sandbox.ExecuteResult, *sandbox.ShellOutputSnapshot, error)
-		}); ok {
+		})
+		switch {
+		case options && (dir == "" || !snapshots):
+			result, e = executor.ExecShellCommandWithOptions(call, sid, cmd, opts)
+		case snapshots:
 			result, snapshot, e = combined.ExecShellCommandWithOutputSnapshot(call, sid, cmd, opts, dir)
-		} else {
+		default:
 			result, e = w.shell.ExecShellCommand(call, sid, cmd, opts.WorkDir, opts.Timeout, opts.Env)
 		}
 		return e != nil || result == nil || result.Killed || strings.TrimSpace(result.Error) != "", e

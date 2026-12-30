@@ -1344,3 +1344,89 @@ func TestWebWorkspaceCapacityScanOrder(t *testing.T) {
 		require.ErrorIs(t, validateProjectCapacity(tree.Files), sandbox.ErrIMProjectCapacity)
 	}
 }
+
+type pinnedWebShell struct {
+	*webTestManager
+	binding   string
+	lookupErr error
+	opts      sandbox.ShellExecOptions
+	executed  bool
+	replace   bool
+}
+
+func (m *pinnedWebShell) BoundSandboxIDChecked(context.Context, string) (string, bool, error) {
+	if m.lookupErr != nil {
+		return "", false, m.lookupErr
+	}
+	return m.binding, m.binding != "", nil
+}
+
+func (m *pinnedWebShell) ExecShellCommandWithOptions(_ context.Context, _, _ string, opts sandbox.ShellExecOptions) (*sandbox.ExecuteResult, error) {
+	m.opts = opts
+	if m.replace {
+		m.binding = "new"
+	}
+	if opts.ExpectedSandboxID != m.binding {
+		return nil, sandbox.ErrBoundSandboxChanged
+	}
+	m.executed = true
+	return &sandbox.ExecuteResult{}, nil
+}
+
+type snapshotWebShell struct{ *pinnedWebShell }
+
+func (m snapshotWebShell) ExecShellCommandWithOutputSnapshot(ctx context.Context, sid, cmd string, opts sandbox.ShellExecOptions, _ string) (*sandbox.ExecuteResult, *sandbox.ShellOutputSnapshot, error) {
+	result, err := m.ExecShellCommandWithOptions(ctx, sid, cmd, opts)
+	return result, &sandbox.ShellOutputSnapshot{}, err
+}
+
+func TestWebWorkspacePinnedShell(t *testing.T) {
+	for _, mode := range []string{"options", "snapshot", "replaced", "lookup-error", "missing"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, _, m, w := webToolsFixture(t)
+			shell := &pinnedWebShell{webTestManager: m, binding: "hydrated", replace: mode == "replaced"}
+			w.mgr, w.shell = shell, shell
+			switch mode {
+			case "snapshot":
+				w.shell = snapshotWebShell{shell}
+			case "lookup-error":
+				shell.lookupErr = context.DeadlineExceeded
+			case "missing":
+				shell.binding = ""
+			}
+			w.activity = background.NewMemoryActivityRegistry(nil)
+			env := map[string]string{"MODE": "test"}
+			require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, "/workspace/a", []byte("ready")))
+			var err error
+			if mode == "snapshot" {
+				opts := sandbox.ShellExecOptions{WorkDir: "/workspace", Timeout: time.Second, Env: env}
+				var snapshot *sandbox.ShellOutputSnapshot
+				_, snapshot, err = w.ExecShellCommandWithOutputSnapshot(ctx, webSID, "inspect", opts, "/workspace/output")
+				require.NotNil(t, snapshot)
+			} else {
+				_, err = w.ExecShellCommand(ctx, webSID, "inspect", "/workspace", time.Second, env)
+			}
+			require.Equal(t, "ready", m.files["/workspace/a"])
+			switch mode {
+			case "lookup-error", "missing":
+				if mode == "lookup-error" {
+					require.ErrorIs(t, err, context.DeadlineExceeded)
+				} else {
+					require.ErrorIs(t, err, sandbox.ErrBoundSandboxChanged)
+				}
+				require.False(t, shell.executed)
+				live, e := w.activity.List(ctx, w.sessionRef())
+				require.NoError(t, e)
+				require.Empty(t, live)
+				return
+			case "replaced":
+				require.ErrorIs(t, err, sandbox.ErrBoundSandboxChanged)
+				require.False(t, shell.executed)
+			default:
+				require.NoError(t, err)
+				require.True(t, shell.executed)
+			}
+			require.Equal(t, sandbox.ShellExecOptions{ExpectedSandboxID: "hydrated", WorkDir: "/workspace", Timeout: time.Second, Env: env}, shell.opts)
+		})
+	}
+}
