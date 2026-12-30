@@ -96,7 +96,7 @@ func (p pageEvidenceChunks) GetRepository() interfaces.ChunkRepository {
 	return pageEvidenceChunkRepo{chunk: p.chunk}
 }
 
-func TestProjectedIMDocumentPagesRequireCurrentVersion(t *testing.T) {
+func TestAgentHistoryProjectedIMPagesRequireLiveText(t *testing.T) {
 	ctx, h, _ := historyEvidenceFixture()
 	ctx = types.WithIMOriginals(types.WithIMKnowledgeScope(ctx, []string{"kb"}), "")
 	docs := pageEvidenceDocs{h.documents.(*historyEvidenceDocuments)}
@@ -118,12 +118,12 @@ func TestProjectedIMDocumentPagesRequireCurrentVersion(t *testing.T) {
 	proofs := []tools.ResultPageProof{{ID: ref.ID, KnowledgeID: ref.KnowledgeID, KnowledgeBaseID: ref.KnowledgeBaseID, ContentRevision: ref.ContentRevision, Digest: sha256.Sum256([]byte(ref.Content))}}
 	require.True(t, h.currentPages(ctx, proofs), "first excerpt")
 	require.True(t, h.currentPages(ctx, proofs), "next excerpt")
-	require.False(t, h.current(ctx, result.ResultSources), "ordinary history still compares unmodified bytes")
+	require.True(t, h.current(ctx, result.ResultSources))
 	c.ContentRevision++
-	require.False(t, h.currentPages(ctx, proofs))
+	require.True(t, h.currentPages(ctx, proofs))
 	c.ContentRevision--
 	c.Content = "edited" + c.Content
-	require.False(t, h.currentPages(ctx, proofs))
+	require.True(t, h.currentPages(ctx, proofs))
 	c.Content = strings.TrimPrefix(c.Content, "edited")
 	require.True(t, h.currentPages(ctx, proofs))
 	require.False(t, h.currentPages(types.WithIMKnowledgeScope(ctx, []string{"other"}), proofs))
@@ -159,6 +159,13 @@ func TestDocumentOnlyPagesRequireCurrentTagScope(t *testing.T) {
 		DocumentVersion: types.KnowledgeDistributionFingerprint(doc), DocumentDigest: digest, DocumentPages: "1",
 	}}
 	require.True(t, h.currentPages(ctx, proofs))
+	valid := proofs[0]
+	proofs[0].DocumentDigest = strings.Repeat("b", 64)
+	require.False(t, h.currentPages(ctx, proofs))
+	proofs[0] = valid
+	proofs[0].DocumentVersion = strings.Repeat("c", 64)
+	require.False(t, h.currentPages(ctx, proofs))
+	proofs[0] = valid
 
 	docs.tags = map[string][]*types.KnowledgeTag{
 		doc.ID: {{ID: "tag-other"}},
@@ -375,11 +382,11 @@ func TestAgentHistoryCurrentEvidence(t *testing.T) {
 			require.Contains(t, text, "answer 3")
 			require.NotContains(t, strings.Join(text, " "), "uncited-output")
 			require.NotContains(t, strings.Join(text, " "), "sensitive-summary")
-			if tc == "valid" || tc == "ordinary" || tc == "im_unrelated_scope" {
+			if tc == "valid" || tc == "edited" || tc == "revision" || tc == "ordinary" || tc == "im_unrelated_scope" {
 				require.Contains(t, text, "answer 2")
 				for _, m := range got {
 					if m.Content == "answer 2" {
-						require.Equal(t, tc == "valid" || tc == "im_unrelated_scope", m.NoCheckpoint, "authorized knowledge must not become unscoped history")
+						require.Equal(t, tc != "ordinary", m.NoCheckpoint, "authorized knowledge must not become unscoped history")
 					}
 				}
 			} else {
@@ -515,13 +522,13 @@ func TestThreeTurnInheritedSourceProofIsRevalidated(t *testing.T) {
 			},
 		},
 		{
-			name: "changed chunk revision removes inherited turn",
+			name: "changed chunk revision keeps inherited turn", wantFacts: true,
 			mutate: func(h *agentHistoryEvidence) {
 				h.chunks.(*historyEvidenceChunks).chunk.ContentRevision++
 			},
 		},
 		{
-			name: "changed chunk digest removes inherited turn",
+			name: "changed chunk digest keeps inherited turn", wantFacts: true,
 			mutate: func(h *agentHistoryEvidence) {
 				h.chunks.(*historyEvidenceChunks).chunk.Content = "latest but edited"
 			},
@@ -688,10 +695,10 @@ func TestAgentResumeCurrentEvidence(t *testing.T) {
 
 	chunk := h.chunks.(*historyEvidenceChunks).chunk
 	chunk.ContentRevision++
-	require.Error(t, validate(), "a newer chunk revision invalidates resumed evidence")
+	require.NoError(t, validate())
 	chunk.ContentRevision--
 	chunk.Content = "edited"
-	require.Error(t, validate(), "the displayed excerpt digest must still match")
+	require.NoError(t, validate())
 	chunk.Content = ref.Content
 
 	docs := h.documents.(*historyEvidenceDocuments)
@@ -749,7 +756,7 @@ func TestSessionValidateResumeSourcesBuildsCurrentTargets(t *testing.T) {
 
 	chunk := h.chunks.(*historyEvidenceChunks).chunk
 	chunk.ContentRevision++
-	require.Error(t, s.ValidateResumeSources(ctx, req, []types.ResumeSource{source}))
+	require.NoError(t, s.ValidateResumeSources(ctx, req, []types.ResumeSource{source}))
 }
 
 func validateResumeFrom(ctx context.Context, h *agentHistoryEvidence, snapshot agent.RunSnapshot) error {
@@ -782,8 +789,11 @@ func TestCurrentStreamReferences(t *testing.T) {
 	_, ok = s.CurrentStreamReferences(types.WithTenantAPIKeyScope(ctx, types.TenantAPIKeyScope{KnowledgeBaseIDs: types.StringArray{"other"}}), refs)
 	require.False(t, ok)
 	c.Content = "edited"
-	_, ok = s.CurrentStreamReferences(ctx, refs)
-	require.False(t, ok)
+	c.ContentRevision++
+	got, ok = s.CurrentStreamReferences(ctx, refs)
+	require.True(t, ok)
+	require.Equal(t, c.Content, got[0].Content)
+	require.Equal(t, c.ContentRevision, got[0].ContentRevision)
 	c.Content = r.Content
 	docs.doc.EnableStatus = "disabled"
 	_, ok = s.CurrentStreamReferences(ctx, refs)
@@ -791,4 +801,117 @@ func TestCurrentStreamReferences(t *testing.T) {
 	docs.doc = nil
 	_, ok = s.CurrentStreamReferences(ctx, refs)
 	require.False(t, ok)
+}
+
+func TestAgentHistoryCheckpointTracksValidatedSources(t *testing.T) {
+	for _, tc := range []string{"deleted", "disabled", "draft", "moved", "unbound", "chunk deleted", "chunk disabled", "missing proof"} {
+		t.Run(tc, func(t *testing.T) {
+			ctx, h, ref := historyEvidenceFixture()
+			rows := storedTurns(3)
+			rows[1].KnowledgeReferences = types.References{ref}
+			h.MessageRepository = &historyRepo{rows: rows, checkpoint: checkpointOn(rows[3], "retrieval summary")}
+			chunk := h.chunks.(*historyEvidenceChunks).chunk
+			chunk.Content = "synchronized"
+			chunk.ContentRevision++
+			loaded, _, err := LoadAgentHistory(ctx, h, "session", 10000, true)
+			require.NoError(t, err)
+			require.Contains(t, loaded[0].Content, "retrieval summary")
+			sources := h.loadedHistorySources(loaded)
+			require.Len(t, sources, 1)
+			require.Equal(t, chunk.ContentRevision, sources[0].ContentRevision)
+			require.Empty(t, h.loadedHistorySources(loaded[1:]))
+			doc := h.documents.(*historyEvidenceDocuments).doc
+			switch tc {
+			case "deleted":
+				doc.DeletedAt.Valid = true
+			case "disabled":
+				doc.EnableStatus = "disabled"
+			case "draft":
+				doc.Type = types.KnowledgeTypeManual
+				require.NoError(t, doc.SetManualMetadata(types.NewManualKnowledgeMetadata("draft", types.ManualKnowledgeStatusDraft, 1)))
+			case "moved":
+				doc.KnowledgeBaseID = "other"
+			case "unbound":
+				ctx = types.WithIMKnowledgeScope(ctx, []string{"other"})
+			case "chunk deleted":
+				chunk.DeletedAt.Valid = true
+			case "chunk disabled":
+				chunk.IsEnabled = false
+			case "missing proof":
+				rows[1].KnowledgeReferences = nil
+				rows[1].ExecutionContext.ResultSourceProof = nil
+			}
+			if tc != "missing proof" {
+				require.False(t, h.resumeSourcesCurrent(ctx, sources))
+			}
+			loaded, _, err = LoadAgentHistory(ctx, h, "session", 10000, true)
+			require.NoError(t, err)
+			text := strings.Join(contents(loaded), " ")
+			require.NotContains(t, text, "retrieval summary")
+			require.NotContains(t, text, "answer 1")
+			require.Contains(t, text, "answer 2")
+			require.Empty(t, h.loadedHistorySources(loaded))
+		})
+	}
+}
+
+func TestAgentHistoryCheckpointRevalidatesOriginal(t *testing.T) {
+	ctx, h, _ := historyEvidenceFixture()
+	rows := storedTurns(2)
+	original := types.ResumeSource{
+		Kind: types.ResumeSourceKindResource, KnowledgeBaseID: "kb", KnowledgeID: "doc", ResourceID: "resource",
+		ResourceRef: "original://opaque", ResourceKind: "original", DocumentRevision: "v1", Digest: strings.Repeat("a", 64),
+	}
+	rows[1].ExecutionContext.ResultSourceProof = collaboration.SealStoredResultSourceProof(&types.ResultSourceProof{
+		Version: types.ResultSourceProofVersion, Complete: true, Authority: types.SourceProofAuthorityRuntime, Sources: []types.ResumeSource{original},
+	}, rows[1].Content)
+	h.MessageRepository = &historyRepo{rows: rows, checkpoint: checkpointOn(rows[1], "original summary")}
+	current := original
+	h.extensions = func(_ context.Context, _ *types.QARequest, _ types.SearchTargets, sources []types.ResumeSource) error {
+		if len(sources) != 1 || sources[0] != current {
+			return errResumeKnowledgeUnavailable
+		}
+		return nil
+	}
+	loaded, _, err := LoadAgentHistory(ctx, h, "session", 10000, true)
+	require.NoError(t, err)
+	require.Contains(t, loaded[0].Content, "original summary")
+	require.Equal(t, []types.ResumeSource{original}, h.loadedHistorySources(loaded))
+	current.Digest = strings.Repeat("b", 64)
+	for range 2 {
+		loaded, _, err = LoadAgentHistory(ctx, h, "session", 10000, true)
+		require.NoError(t, err)
+		require.NotContains(t, strings.Join(contents(loaded), " "), "original summary")
+		require.NotContains(t, contents(loaded), "answer 1")
+		require.Empty(t, h.loadedHistorySources(loaded))
+		current = original
+		current.DocumentRevision = "v2"
+	}
+}
+
+func TestAgentHistoryCheckpointSourceLimit(t *testing.T) {
+	ctx, h, _ := historyEvidenceFixture()
+	rows := storedTurns(2)
+	h.MessageRepository = &historyRepo{rows: rows, checkpoint: checkpointOn(rows[3], "bounded summary")}
+	h.extensions = func(context.Context, *types.QARequest, types.SearchTargets, []types.ResumeSource) error { return nil }
+	sources := make([]types.ResumeSource, maxResumeSourceProofs+1)
+	for i := range sources {
+		sources[i] = types.ResumeSource{Kind: types.ResumeSourceKindDocument, KnowledgeBaseID: "kb", KnowledgeID: fmt.Sprintf("doc-%d", i), DocumentRevision: "v1", Digest: strings.Repeat("a", 64)}
+	}
+	bind := func(row *types.Message, refs []types.ResumeSource) {
+		row.ExecutionContext.ResultSourceProof = collaboration.SealStoredResultSourceProof(&types.ResultSourceProof{
+			Version: types.ResultSourceProofVersion, Complete: true, Authority: types.SourceProofAuthorityRuntime, Sources: refs,
+		}, row.Content)
+	}
+	bind(rows[1], sources[:maxResumeSourceProofs])
+	bind(rows[3], sources[:1])
+	cp, err := h.GetLatestContextCheckpoint(ctx, "session")
+	require.NoError(t, err)
+	require.NotNil(t, cp)
+	require.Len(t, h.checkpointSources, maxResumeSourceProofs)
+	bind(rows[3], sources[maxResumeSourceProofs:])
+	cp, err = h.GetLatestContextCheckpoint(ctx, "session")
+	require.NoError(t, err)
+	require.Nil(t, cp)
+	require.Empty(t, h.checkpointSources)
 }

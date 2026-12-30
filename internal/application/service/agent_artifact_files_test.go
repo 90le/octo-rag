@@ -402,7 +402,7 @@ func openContinuityTurn(parent context.Context, t *testing.T, f *imWorkspaceTest
 	b.restoreFn = func(_ context.Context, _, _, rel, sha string, size int64, in io.Reader) error {
 		attempts++
 		data, err := io.ReadAll(in)
-		if err != nil || rel != name || b.body != "" || int64(len(data)) != size || digestOf(string(data)) != sha {
+		if err != nil || (name != "" && (rel != name || b.body != "")) || int64(len(data)) != size || digestOf(string(data)) != sha {
 			return sandbox.ErrIMProjectInvalid
 		}
 		b.body = string(data)
@@ -684,4 +684,124 @@ func TestIMProjectMirrorKeepsUnrelatedCopyOnFoldConflict(t *testing.T) {
 		hashes[file.Path] = file.SHA256
 	}
 	require.Equal(t, map[string]string{"Note.md": digestOf("working"), "report.md": digestOf("report")}, hashes)
+}
+
+func TestIMProjectPartialCleanupAndRename(t *testing.T) {
+	f := newIMProjectSourceFixture(t)
+	originals, refs, err := workspaceSourceRefsFromResumeSources(f.ctx, f.db, f.files, f.scope, f.sources, nil, true)
+	require.NoError(t, err)
+	seed, err := f.store.BeginTurn(f.ctx, f.scope, workspaceRequest("", 1024), workingFence, nil)
+	require.NoError(t, err)
+	draft, report := workspaceEdit("draft", "draft"), workspaceEdit("report", "report")
+	draft.Path, report.Path = "draft.md", "report.md"
+	draft.Sources, draft.SourceRefs = originals, refs
+	base, err := seed.Save(f.ctx, []WorkspaceDelta{draft, report})
+	require.NoError(t, err)
+	ctx, turn, b, restored := openContinuityTurn(f.ctx, t, f.imWorkspaceTestFixture, 1, "")
+	require.Equal(t, 2, *restored)
+	b.inspectFn = func(context.Context, string, string) (sandbox.IMProjectSnapshot, error) {
+		return sandbox.IMProjectSnapshot{Present: true, TotalBytes: report.Size, Files: []sandbox.IMProjectFile{{Path: report.Path, Size: report.Size, SHA256: report.SHA256}}}, nil
+	}
+	b.readFn = func(context.Context, string, string, string, string, int64, int64) ([]byte, error) {
+		t.Fatal("deleting a draft must not read unchanged bytes")
+		return nil, sandbox.ErrIMProjectInvalid
+	}
+	reduced, changed, err := turn.Finish(ctx)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Len(t, reduced.Files, 1)
+	kept := reduced.Files[0]
+	require.Equal(t, report.FileID, kept.FileID)
+	require.Equal(t, base.Files[1].Resource, kept.Resource)
+	require.ElementsMatch(t, refs, kept.SourceRefs)
+	require.ElementsMatch(t, originals, kept.Sources)
+	ctx, turn, b, _ = openContinuityTurn(f.ctx, t, f.imWorkspaceTestFixture, 2, report.Path)
+	b.inspectFn = func(context.Context, string, string) (sandbox.IMProjectSnapshot, error) {
+		return sandbox.IMProjectSnapshot{Present: true, TotalBytes: report.Size, Files: []sandbox.IMProjectFile{{Path: "final.md", Size: report.Size, SHA256: report.SHA256}}}, nil
+	}
+	renamed, changed, err := turn.Finish(ctx)
+	require.NoError(t, err)
+	require.True(t, changed)
+	kept.Path = "final.md"
+	require.Equal(t, []WorkspaceFile{kept}, renamed.Files)
+	require.NoError(t, f.db.Model(&types.Chunk{}).Where("id = ?", "chunk-1").UpdateColumn("is_enabled", false).Error)
+	_, err = f.store.Read(ctx, f.scope, renamed.RevisionID)
+	require.Error(t, err)
+}
+
+func TestWorkspaceTurnRejectsInvalidDeletion(t *testing.T) {
+	f := newIMProjectSourceFixture(t)
+	seed, err := f.store.BeginTurn(f.ctx, f.scope, workspaceRequest("", 1024), workingFence, nil)
+	require.NoError(t, err)
+	base, err := seed.Save(f.ctx, []WorkspaceDelta{workspaceEdit("report", "body", "input"), workspaceEdit("input", "source")})
+	require.NoError(t, err)
+	for _, bad := range []WorkspaceDelta{
+		{FileID: "absent", Delete: true},
+		{FileID: "report", Delete: true, Path: "report.md"},
+		{FileID: "report", Delete: true, SHA256: digestOf("body")},
+		{FileID: "report", Delete: true, Size: 1},
+		{FileID: "report", Delete: true, Open: workspaceEdit("report", "body").Open},
+		{FileID: "input", Delete: true},
+	} {
+		req := workspaceRequest(base.RevisionID, 0)
+		req.ReserveActualBytes = true
+		turn, err := f.store.BeginTurn(f.ctx, f.scope, req, workingFence, nil)
+		require.NoError(t, err)
+		_, err = turn.Save(f.ctx, []WorkspaceDelta{bad})
+		require.ErrorIs(t, err, ErrWorkspaceManifest)
+	}
+	protected := map[string]WorkspaceFile{"report": {FileID: "report", SourceDeps: &types.WorkspaceSourceDeps{DocIDs: []string{"doc"}}}}
+	require.ErrorIs(t, removeWorkspaceFile(protected, WorkspaceDelta{FileID: "report", Delete: true}), ErrWorkspaceManifest)
+	head, err := f.store.Head(f.ctx, f.scope)
+	require.NoError(t, err)
+	require.Equal(t, base.RevisionID, head.RevisionID)
+}
+
+func TestIMProjectRenameWithNewProvenanceAndMirror(t *testing.T) {
+	f := newIMProjectSourceFixture(t)
+	seed, err := f.store.BeginTurn(f.ctx, f.scope, workspaceRequest("", 1024), workingFence, nil)
+	require.NoError(t, err)
+	old := workspaceEdit("report", "body")
+	old.Path = "before.md"
+	base, err := seed.Save(f.ctx, []WorkspaceDelta{old})
+	require.NoError(t, err)
+	ctx, turn, b, _ := openContinuityTurn(f.ctx, t, f.imWorkspaceTestFixture, 1, old.Path)
+	ctx = WithIMProjectSourceEvidence(ctx, IMProjectSourceEvidence{
+		ResumeSources: f.sources[:1], ValidateResumeSources: func(context.Context, []types.ResumeSource) error { return nil },
+	})
+	tree := map[string]string{"after.md": b.body}
+	b.restoreFn = func(_ context.Context, _, _, name, hash string, size int64, in io.Reader) error {
+		data, err := io.ReadAll(in)
+		if err != nil || int64(len(data)) != size || digestOf(string(data)) != hash {
+			return sandbox.ErrIMProjectInvalid
+		}
+		tree[name] = string(data)
+		return nil
+	}
+	b.inspectFn = func(context.Context, string, string) (sandbox.IMProjectSnapshot, error) {
+		snap := sandbox.IMProjectSnapshot{Present: true}
+		for _, name := range []string{"after.md", "copy.md"} {
+			size := int64(len(tree[name]))
+			snap.TotalBytes += size
+			snap.Files = append(snap.Files, sandbox.IMProjectFile{Path: name, Size: size, SHA256: digestOf(tree[name])})
+		}
+		return snap, nil
+	}
+	b.readFn = func(_ context.Context, _, _, name, _ string, _, _ int64) ([]byte, error) {
+		return []byte(tree[name]), nil
+	}
+	require.NoError(t, turn.MirrorOutput(ctx, "copy.md", []byte("optional")))
+	saved, changed, err := turn.Finish(ctx)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Len(t, saved.Files, 2)
+	renamed, ok := projectFile(saved, "after.md")
+	require.True(t, ok)
+	require.Equal(t, old.FileID, renamed.FileID)
+	require.Equal(t, base.Files[0].Resource, renamed.Resource)
+	require.NotEqual(t, base.Files[0].VersionID, renamed.VersionID)
+	require.Len(t, renamed.SourceRefs, 1)
+	mirror, ok := projectFile(saved, "copy.md")
+	require.True(t, ok)
+	require.Equal(t, digestOf("optional"), mirror.SHA256)
 }

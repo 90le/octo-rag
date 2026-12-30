@@ -129,10 +129,14 @@ func (e *AgentEngine) recordCompletionEvidence(ctx context.Context) {
 		if err != nil || version <= 0 {
 			continue
 		}
-		evidence = append(evidence, types.WikiReadEvidence{
+		ev := types.WikiReadEvidence{
 			KnowledgeBaseID: ref.Library, Slug: ref.WikiSlug,
 			Version: version, ContentDigest: ref.Digest,
-		})
+		}
+		// The shared guard already checked this exact page through WikiPageInScope.
+		// Without that observation keep the conservative legacy proof.
+		ev.SourceDocs = types.ObservedWikiSourceDocs(ctx, ev)
+		evidence = append(evidence, ev)
 	}
 	if len(evidence) > 0 {
 		if e.wikiEvidenceRecorder != nil {

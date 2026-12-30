@@ -10,8 +10,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Tencent/WeKnora/internal/agent/retrieval"
+	"github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/octobusiness/shared"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
 
 type fusionTraceTool struct {
@@ -74,7 +76,7 @@ func TestWikiGraphIncompleteRetrievalKeepsPage(t *testing.T) {
 	}
 }
 
-func TestWikiGraphMissingWitnessDeniesDelivery(t *testing.T) {
+func TestWikiGraphMissingWitnessMarksTruncation(t *testing.T) {
 	ctx := shared.WithRetrievalTrace(t.Context())
 	_, err := TrackRetrieval(fusionTraceTool{name: retrieval.ToolWikiReadPage, result: &types.ToolResult{
 		Success: true, Data: map[string]interface{}{"related_graph_relations": []map[string]string{{"source": "A", "target": "B"}}},
@@ -122,7 +124,7 @@ func TestWikiGraphWitnessBudget(t *testing.T) {
 			require.LessOrEqual(t, len(turn.Sources), shared.QualityTurnMaxSources)
 			require.Equal(t, tc.overflow, turn.Truncated)
 			if tc.overflow {
-				require.ErrorIs(t, VerifyIMSourceEvidence(ctx, nil, shared.SourceEvidenceCheck{TenantID: 1, QualityJSON: raw}), shared.ErrSourceEvidenceDenied)
+				require.ErrorIs(t, VerifyIMSourceEvidence(ctx, nil, shared.SourceEvidenceCheck{TenantID: 1, QualityJSON: raw, RequireSources: true}), shared.ErrSourceEvidenceDenied)
 			} else {
 				require.Contains(t, raw, "w-0-x")
 			}
@@ -156,4 +158,51 @@ func TestGraphNotQueriedIsIncomplete(t *testing.T) {
 	require.False(t, tool.(*trackedRetrieval).countsAsCompletedSearch(result))
 	shared.RecordQualityTurn(ctx, nil, false)
 	require.Contains(t, shared.EncodedQualityTurn(ctx), "retrieval_warning")
+}
+
+type traceWikiPages struct {
+	interfaces.WikiPageService
+	page *types.WikiPage
+}
+
+func (w traceWikiPages) GetPageBySlug(context.Context, string, string) (*types.WikiPage, error) {
+	return w.page, nil
+}
+
+func (w traceWikiPages) SearchPages(context.Context, string, string, int) ([]*types.WikiPage, error) {
+	return []*types.WikiPage{w.page}, nil
+}
+
+type traceWikiDocs struct{ interfaces.KnowledgeService }
+
+func (traceWikiDocs) GetKnowledgeBatch(context.Context, uint64, []string) ([]*types.Knowledge, error) {
+	return []*types.Knowledge{{ID: "doc", TenantID: 1, KnowledgeBaseID: "kb", EnableStatus: "enabled"}}, nil
+}
+
+func TestWikiToolTraceCarriesSourceIDsAcrossRefresh(t *testing.T) {
+	page := &types.WikiPage{
+		ID: "wiki", TenantID: 1, KnowledgeBaseID: "kb", Slug: "guide", Title: "guide", PageType: "concept", Status: types.WikiPageStatusPublished,
+		Version: 2, Content: "guide content", SourceRefs: types.StringArray{"doc|label"},
+	}
+	pages := traceWikiPages{page: page}
+	scopes := tools.NewWikiScopesFromKBIDs([]string{"kb"})
+	for _, tc := range []struct {
+		tool types.Tool
+		args string
+	}{
+		{tools.NewWikiReadPageTool(pages, traceWikiDocs{}, scopes, nil), "{\"slugs\":[\"guide\"]}"},
+		{tools.NewWikiSearchTool(pages, traceWikiDocs{}, scopes, nil), "{\"query\":\"guide\"}"},
+	} {
+		t.Run(tc.tool.Name(), func(t *testing.T) {
+			ctx := shared.WithRetrievalTrace(t.Context())
+			got, err := TrackRetrieval(tc.tool).Execute(ctx, json.RawMessage(tc.args))
+			require.NoError(t, err)
+			require.True(t, got.Success, got.Error)
+			shared.RecordQualityTurn(ctx, nil, false)
+			var turn shared.QualityTurn
+			require.NoError(t, json.Unmarshal([]byte(shared.EncodedQualityTurn(ctx)), &turn))
+			require.Len(t, turn.Sources, 1)
+			require.Equal(t, "[\"doc\"]", turn.Sources[0].SourceDocs)
+		})
+	}
 }

@@ -21,6 +21,17 @@ func validateWorkspaceSourceRef(scope WorkspaceScope, ref types.WorkspaceSourceR
 	if ref.TenantID != scope.TenantID || !workspaceID(ref.KnowledgeBaseID) || !workspaceHash.MatchString(ref.Digest) {
 		return ErrWorkspaceManifest
 	}
+	if ref.SourceDocs != "" {
+		ids, ok := types.ParseWikiSourceDocs(ref.SourceDocs)
+		if ref.Kind != types.WorkspaceSourceWiki || !ok {
+			return ErrWorkspaceManifest
+		}
+		for _, id := range ids {
+			if !workspaceID(id) {
+				return ErrWorkspaceManifest
+			}
+		}
+	}
 	switch ref.Kind {
 	case types.WorkspaceSourceDocument:
 		if !workspaceID(ref.KnowledgeID) || !workspaceHash.MatchString(ref.Version) || ref.ChunkID != "" ||
@@ -112,23 +123,28 @@ func VerifyWorkspaceSource(ctx context.Context, tx *gorm.DB, scope WorkspaceScop
 		if err := tx.Where("id = ? AND tenant_id = ? AND knowledge_id = ? AND knowledge_base_id = ?",
 			ref.ChunkID, scope.TenantID, document.ID, ref.KnowledgeBaseID).Take(&chunk).Error; err != nil ||
 			chunk.DeletedAt.Valid || !chunk.IsEnabled || (chunk.IndexStatus != "" && chunk.IndexStatus != "ready") ||
-			chunk.ContentRevision != ref.ContentRevision || chunk.Content == "" ||
-			workspaceDigest([]byte(chunk.Content)) != ref.Digest {
+			chunk.Content == "" {
 			return ErrWorkspaceUnavailable
 		}
 	case types.WorkspaceSourceWiki:
-		if !workspaceKnowledgeBaseCurrent(tx, scope.TenantID, ref.KnowledgeBaseID, true) {
-			return ErrWorkspaceUnavailable
-		}
-		var page types.WikiPage
-		if err := tx.Where("tenant_id = ? AND knowledge_base_id = ? AND slug = ?", scope.TenantID, ref.KnowledgeBaseID, ref.WikiSlug).
-			Take(&page).Error; err != nil || page.DeletedAt.Valid || page.Status != types.WikiPageStatusPublished ||
-			page.Version != ref.WikiVersion || types.WikiContentDigest(page.Content) != ref.Digest ||
-			len(page.SourceRefs) == 0 || !types.WikiSourceDocsCurrent(ctx, tx, scope.TenantID, &page) {
-			return ErrWorkspaceUnavailable
-		}
+		_, err := currentWorkspaceWiki(ctx, tx, scope, ref)
+		return err
 	default:
 		return ErrWorkspaceManifest
 	}
 	return nil
+}
+
+func currentWorkspaceWiki(ctx context.Context, tx *gorm.DB, scope WorkspaceScope, ref types.WorkspaceSourceRef) (*types.WikiPage, error) {
+	kb, slug := ref.KnowledgeBaseID, ref.WikiSlug
+	if !workspaceKnowledgeBaseCurrent(tx, scope.TenantID, kb, true) {
+		return nil, ErrWorkspaceUnavailable
+	}
+	var page types.WikiPage
+	if err := tx.Where("tenant_id = ? AND knowledge_base_id = ? AND slug = ?", scope.TenantID, kb, slug).
+		Take(&page).Error; err != nil || len(page.SourceRefs) == 0 ||
+		!types.WikiEvidenceCurrent(ctx, tx, scope.TenantID, &page, ref.SourceDocs, ref.WikiVersion, ref.Digest) {
+		return nil, ErrWorkspaceUnavailable
+	}
+	return &page, nil
 }

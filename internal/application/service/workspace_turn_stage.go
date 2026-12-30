@@ -44,6 +44,19 @@ func (t *WorkspaceTurn) plan(ctx context.Context, c *WorkspaceCommit, changes []
 	return t.planWithDeps(ctx, c, changes, digest, nil)
 }
 
+// A removal is a manifest change only. It cannot replace an upload, add
+// dependencies or remove a file whose Web source dependencies must survive.
+func removeWorkspaceFile(base map[string]WorkspaceFile, item WorkspaceDelta) error {
+	old, exists := base[item.FileID]
+	if !workspaceID(item.FileID) || !exists || old.SourceDeps != nil || item.Open != nil ||
+		item.Size != 0 || item.Path != "" || item.SHA256 != "" || item.Kind != "" ||
+		len(item.DependsOn)+len(item.Sources)+len(item.SourceRefs) != 0 {
+		return ErrWorkspaceManifest
+	}
+	delete(base, item.FileID)
+	return nil
+}
+
 func (t *WorkspaceTurn) planWithDeps(ctx context.Context, c *WorkspaceCommit, changes []WorkspaceDelta, digest string, deps map[string]*types.WorkspaceSourceDeps) (map[string]workspaceStage, error) {
 	drv, ok := t.store.files.(workspaceDriver)
 	if !ok || !drv.SupportsWorkspaceObjects() {
@@ -70,10 +83,17 @@ func (t *WorkspaceTurn) planWithDeps(ctx context.Context, c *WorkspaceCommit, ch
 		budget := t.write.ReservedBytes
 		changed := map[string]WorkspaceDelta{}
 		for _, item := range changes {
-			if !workspaceID(item.FileID) || !workspaceID(item.Kind) || !safeWorkspacePath(item.Path) || !workspaceHash.MatchString(item.SHA256) || item.Size < 0 || item.Size > d.Limits["file_bytes"] || len(item.DependsOn) > 4096 {
+			if _, ok := changed[item.FileID]; ok {
 				return ErrWorkspaceManifest
 			}
-			if _, ok := changed[item.FileID]; ok {
+			if item.Delete {
+				if deps[item.FileID] != nil || removeWorkspaceFile(base, item) != nil {
+					return ErrWorkspaceManifest
+				}
+				changed[item.FileID] = item
+				continue
+			}
+			if !workspaceID(item.FileID) || !workspaceID(item.Kind) || !safeWorkspacePath(item.Path) || !workspaceHash.MatchString(item.SHA256) || item.Size < 0 || item.Size > d.Limits["file_bytes"] || len(item.DependsOn) > 4096 {
 				return ErrWorkspaceManifest
 			}
 			old := base[item.FileID]
@@ -239,6 +259,12 @@ func (t *WorkspaceTurn) growReservation(ctx context.Context, changes []Workspace
 	}
 	var extra int64
 	for _, item := range changes {
+		if item.Delete {
+			if err := removeWorkspaceFile(base, item); err != nil {
+				return err
+			}
+			continue
+		}
 		if item.Size < 0 {
 			return ErrWorkspaceManifest
 		}
@@ -364,7 +390,7 @@ func (t *WorkspaceTurn) save(ctx context.Context, changes []WorkspaceDelta, edit
 		}
 		return t.Receipt(ctx)
 	}
-	if t.request.ReserveActualBytes {
+	if t.request.ReserveActualBytes && !t.uploadsReserved {
 		if err = t.growReservation(ctx, changes); err != nil {
 			return nil, err
 		}
@@ -398,6 +424,9 @@ func (t *WorkspaceTurn) save(ctx context.Context, changes []WorkspaceDelta, edit
 		}
 	}
 	for _, item := range changes {
+		if item.Delete {
+			continue
+		}
 		if stage, ok := staged[item.FileID]; ok {
 			if err = t.upload(ctx, item, stage); err != nil {
 				return nil, err

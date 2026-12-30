@@ -2,8 +2,6 @@ package delivery
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"strings"
 
@@ -111,21 +109,16 @@ func VerifyIMSourceEvidence(ctx context.Context, db *gorm.DB, check shared.Sourc
 			chunk.KnowledgeBaseID != ref.KnowledgeBaseID || chunk.KnowledgeID != ref.KnowledgeID {
 			return false, shared.ErrSourceEvidenceDenied
 		}
-		candidate := *ref
-		candidate.ContentRewritten = false
-		candidate.SubChunkID = nil
-		candidate.MatchedImages = nil
-		candidate.EvidenceHandles = nil
-		candidate.CitationSources = nil
-		if !types.MatchesIMTextReference(&doc, &chunk, &candidate) {
+		if check.OpenOriginals != "" {
+			if !types.IsCurrentIMTextChunk(&doc, &chunk, ref) {
+				return false, shared.ErrSourceEvidenceDenied
+			}
+		} else if !types.IsCurrentCitedChunk(&doc, &chunk, ref) {
 			return false, shared.ErrSourceEvidenceDenied
 		}
 		return true, nil
 	}
 
-	// Final citations already have a stronger, recursive check above, including
-	// rewritten references. Only skip an identical quality record.
-	checked := make(map[shared.QualitySource]bool)
 	knowledgeRefs := 0
 	for _, ref := range check.References {
 		if ref != nil && isWebSourceReference(ref) {
@@ -137,7 +130,6 @@ func VerifyIMSourceEvidence(ctx context.Context, db *gorm.DB, check shared.Sourc
 			return shared.ErrSourceEvidenceDenied
 		}
 		if ok {
-			checked[shared.ChunkQualitySource(ref)] = true
 			verified++
 		}
 	}
@@ -176,22 +168,13 @@ func VerifyIMSourceEvidence(ctx context.Context, db *gorm.DB, check shared.Sourc
 			var chunk types.Chunk
 			if err := db.WithContext(ctx).Where("id = ? AND tenant_id = ?", source.ChunkID, tenant).First(&chunk).Error; err != nil ||
 				chunk.KnowledgeBaseID != source.Library || chunk.DeletedAt.Valid || !chunk.IsEnabled ||
-				(chunk.IndexStatus != "" && chunk.IndexStatus != "ready") {
+				(chunk.IndexStatus != "" && chunk.IndexStatus != "ready") || chunk.Content == "" {
 				return shared.ErrSourceEvidenceDenied
 			}
 			var doc types.Knowledge
 			if err := db.WithContext(ctx).Where("id = ? AND tenant_id = ?", chunk.KnowledgeID, tenant).First(&doc).Error; err != nil ||
 				doc.TenantID != tenant || !types.IsCurrentReferenceDocument(&doc) || doc.KnowledgeBaseID != source.Library {
 				return shared.ErrSourceEvidenceDenied
-			}
-			if !checked[source] {
-				if source.ContentRevision < 0 || chunk.ContentRevision != source.ContentRevision || chunk.Content == "" || len(source.ContentDigest) != sha256.Size*2 {
-					return shared.ErrSourceEvidenceDenied
-				}
-				sum := sha256.Sum256([]byte(chunk.Content))
-				if hex.EncodeToString(sum[:]) != source.ContentDigest {
-					return shared.ErrSourceEvidenceDenied
-				}
 			}
 			verified++
 		case source.WikiSlug != "":
@@ -203,8 +186,7 @@ func VerifyIMSourceEvidence(ctx context.Context, db *gorm.DB, check shared.Sourc
 				Where("tenant_id = ? AND knowledge_base_id = ? AND slug = ? AND status = ? AND deleted_at IS NULL",
 					tenant, source.Library, source.WikiSlug, types.WikiPageStatusPublished).
 				First(&page).Error; err != nil || page.TenantID != tenant || page.KnowledgeBaseID != source.Library ||
-				page.Status != types.WikiPageStatusPublished || page.DeletedAt.Valid || page.Version != source.Version ||
-				types.WikiContentDigest(page.Content) != source.Digest || !types.WikiSourceDocsCurrent(ctx, db, tenant, &page) {
+				!types.WikiEvidenceCurrent(ctx, db, tenant, &page, source.SourceDocs, source.Version, source.Digest) {
 				return shared.ErrSourceEvidenceDenied
 			}
 			verified++

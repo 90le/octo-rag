@@ -34,12 +34,40 @@ func IsCurrentReferenceDocument(k *Knowledge) bool {
 // Stored references omit ContentRevision, so compare the body even at revision
 // zero. A merged or media reference cannot be verified from a single chunk.
 func MatchesReferenceChunk(k *Knowledge, c *Chunk, r *SearchResult) bool {
+	return liveReferenceChunk(k, c, r) && c.Content == r.Content && c.ContentRevision == r.ContentRevision
+}
+
+// IsCurrentReferenceChunk verifies publication, identity and availability of a
+// single chunk across content syncs. Callers must independently authorize the KB.
+func IsCurrentReferenceChunk(k *Knowledge, c *Chunk, r *SearchResult) bool {
+	return liveReferenceChunk(k, c, r) && IsCurrentReferenceDocument(k)
+}
+
+// IsCurrentCitedChunk checks that a stored citation still points to a live,
+// published chunk: empty metadata-only citations and tampered same-revision
+// bodies fail closed, while forward background sync revisions remain valid.
+func IsCurrentCitedChunk(k *Knowledge, c *Chunk, r *SearchResult) bool {
+	if !IsCurrentReferenceChunk(k, c, r) || r.Content == "" ||
+		(r.ChunkType != "" && r.ChunkType != string(c.ChunkType)) {
+		return false
+	}
+	if r.ContentRevision == c.ContentRevision {
+		if r.Content == c.Content {
+			return true
+		}
+		projected, ok := IMTextProjectionContent(k, c)
+		return ok && projected == r.Content
+	}
+	return r.ContentRevision >= 0 && c.ContentRevision > r.ContentRevision
+}
+
+func liveReferenceChunk(k *Knowledge, c *Chunk, r *SearchResult) bool {
 	return k != nil && c != nil && r != nil && k.TenantID != 0 && c.TenantID == k.TenantID &&
 		k.ID != "" && r.KnowledgeID == k.ID && c.KnowledgeID == k.ID &&
 		k.KnowledgeBaseID != "" && c.KnowledgeBaseID == k.KnowledgeBaseID &&
 		(r.KnowledgeBaseID == "" || r.KnowledgeBaseID == k.KnowledgeBaseID) &&
 		r.ID != "" && c.ID == r.ID && !c.DeletedAt.Valid && c.IsEnabled &&
 		(c.IndexStatus == "" || c.IndexStatus == "ready") &&
-		c.Content != "" && c.Content == r.Content && c.ContentRevision == r.ContentRevision &&
+		c.Content != "" &&
 		len(r.SubChunkID) == 0 && len(r.MatchedImages) == 0 && len(r.EvidenceHandles) == 0
 }

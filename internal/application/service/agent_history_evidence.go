@@ -10,6 +10,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/agent"
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
+	"github.com/Tencent/WeKnora/internal/agent/compaction"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
 	chatpipeline "github.com/Tencent/WeKnora/internal/application/service/chat_pipeline"
 	"github.com/Tencent/WeKnora/internal/models/chat"
@@ -25,13 +26,15 @@ var errResumeKnowledgeUnavailable = errors.New("knowledge evidence is no longer 
 // from the current agent after delegated limits, never from the old request.
 type agentHistoryEvidence struct {
 	interfaces.MessageRepository
-	documents  interfaces.KnowledgeService
-	chunks     interfaces.ChunkService
-	wikiPages  interfaces.WikiPageService
-	targets    types.SearchTargets
-	extensions func(context.Context, *types.QARequest, types.SearchTargets, []types.ResumeSource) error
-	historyMu  sync.Mutex
-	historySrc map[string][]types.ResumeSource
+	documents         interfaces.KnowledgeService
+	chunks            interfaces.ChunkService
+	wikiPages         interfaces.WikiPageService
+	targets           types.SearchTargets
+	extensions        func(context.Context, *types.QARequest, types.SearchTargets, []types.ResumeSource) error
+	historyMu         sync.Mutex
+	historySrc        map[string][]types.ResumeSource
+	checkpointSummary string
+	checkpointSources []types.ResumeSource
 }
 
 func (h *agentHistoryEvidence) recordHistorySources(messageID string, sources []types.ResumeSource) {
@@ -58,12 +61,18 @@ func (h *agentHistoryEvidence) loadedHistorySources(messages []chat.Message) []t
 	seen := make(map[types.ResumeSource]bool)
 	var out []types.ResumeSource
 	for _, message := range messages {
-		turn := message.TurnID
-		if turn == "" || turns[turn] {
-			continue
+		var sources []types.ResumeSource
+		if message.Kind == chat.MessageKindCompactionSummary && message.Content == h.checkpointSummary {
+			sources = h.checkpointSources
+		} else {
+			turn := message.TurnID
+			if turn == "" || turns[turn] {
+				continue
+			}
+			turns[turn] = true
+			sources = h.historySrc[turn]
 		}
-		turns[turn] = true
-		for _, source := range h.historySrc[turn] {
+		for _, source := range sources {
 			if seen[source] {
 				continue
 			}
@@ -92,7 +101,7 @@ func (s *sessionService) CurrentStreamReferences(ctx context.Context, refs types
 
 // ValidateResumeSources re-authorizes every source exposed before a channel
 // wait, using this turn's freshly built search targets. Unrelated open-library
-// changes leave an allowed source intact; revoked, edited, deleted or
+// changes leave an allowed source intact; revoked, deleted or
 // explicitly excluded sources fail closed.
 func (s *sessionService) ValidateResumeSources(ctx context.Context, req *types.QARequest, sources []types.ResumeSource) error {
 	if s == nil || req == nil || s.knowledgeService == nil || s.chunkService == nil || s.knowledgeBaseService == nil {
@@ -160,8 +169,8 @@ func (h *agentHistoryEvidence) project(ctx context.Context, refs types.Reference
 	return h.verifyReferences(ctx, refs, agentTurn, nil)
 }
 
-// Temporary tool pages have their own digest of the authorized view. Raw
-// history and resumed requests retain their byte-exact verification.
+// Chunk proofs track live access across syncs. Document-only proofs remain
+// bound to the independently authorized original version and bytes.
 func (h *agentHistoryEvidence) currentPages(ctx context.Context, proofs []tools.ResultPageProof) bool {
 	refs := make(types.References, len(proofs))
 	for i, p := range proofs {
@@ -263,14 +272,20 @@ func (h *agentHistoryEvidence) verifyReferences(ctx context.Context, refs types.
 		if err != nil || c == nil || (agentTurn && !chatpipeline.PermitsHistoryRef(ctx, h.targets, r, c)) {
 			return nil, false
 		}
-		if proofs != nil {
-			if !proofs[i].Current(ctx, k, c) {
+		if !types.IsCurrentReferenceChunk(k, c, r) {
+			return nil, false
+		}
+		if _, scoped := types.IMOriginalsFromContext(ctx); scoped {
+			if k.TenantID != tenant {
 				return nil, false
 			}
-			continue
+			c = types.IMTextChunk(k, c)
+			if c == nil || c.Content == "" {
+				return nil, false
+			}
 		}
-		if !types.MatchesReferenceChunk(k, c, r) {
-			return nil, false
+		if proofs != nil {
+			continue
 		}
 		out = append(out, &types.SearchResult{
 			ID: c.ID, KnowledgeID: k.ID, KnowledgeBaseID: k.KnowledgeBaseID,
@@ -283,10 +298,12 @@ func (h *agentHistoryEvidence) verifyReferences(ctx context.Context, refs types.
 	return out, true
 }
 
-// A checkpoint has no source list of its own. Reuse it only for a bounded,
-// fully observable conversation without retrieval. Otherwise the loader
-// rebuilds the window from the original rows, without using the old cursor.
+// Reconstruct the checkpoint's provenance from every covered answer. If the
+// prefix is incomplete or revoked, let the loader rebuild from individual rows.
 func (h *agentHistoryEvidence) GetLatestContextCheckpoint(ctx context.Context, id string) (*types.Message, error) {
+	h.historyMu.Lock()
+	h.checkpointSummary, h.checkpointSources = "", nil
+	h.historyMu.Unlock()
 	cp, err := h.MessageRepository.GetLatestContextCheckpoint(ctx, id)
 	if err != nil || cp == nil || cp.ContextCheckpoint == nil {
 		return nil, err
@@ -297,21 +314,36 @@ func (h *agentHistoryEvidence) GetLatestContextCheckpoint(ctx context.Context, i
 	if err != nil || len(rows) == 0 || len(rows) >= agentHistoryPageSize || rows[0].ID != cp.ID {
 		return nil, err
 	}
+	var validated []types.ResumeSource
+	seen := make(map[types.ResumeSource]bool)
 	for _, m := range rows {
-		if len(m.KnowledgeReferences) > 0 || agent.HasKnowledgeHistory(m.AgentSteps) {
-			return nil, nil
-		}
 		if m.Role != "assistant" || !m.IsCompleted {
 			continue
 		}
-		proof := m.ExecutionContext.ResultSourceProof
-		if proof == nil {
+		sources, _, ok := h.validateHistoryMessage(ctx, m)
+		if !ok {
 			return nil, nil
 		}
-		sources, proofErr := collaboration.ValidateStoredResultSourceProof(proof, m.Content)
-		if proofErr != nil || len(sources) > 0 {
+		for _, source := range sources {
+			if seen[source] {
+				continue
+			}
+			if len(validated) >= maxResumeSourceProofs {
+				return nil, nil
+			}
+			seen[source] = true
+			validated = append(validated, source)
+		}
+	}
+	if len(validated) > 0 {
+		summary := historicalCheckpointSummary(cp.ContextCheckpoint.Summary)
+		if summary == "" {
 			return nil, nil
 		}
+		h.historyMu.Lock()
+		h.checkpointSummary = compaction.SummaryMessage(summary).Content
+		h.checkpointSources = validated
+		h.historyMu.Unlock()
 	}
 	return cp, nil
 }

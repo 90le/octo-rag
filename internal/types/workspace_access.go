@@ -42,6 +42,7 @@ const (
 // document, chunk or wiki source. Original files keep using
 // KnowledgeOriginalRef because their release and byte checks are distinct.
 type WorkspaceSourceRef struct {
+	SourceDocs      string `json:"source_docs,omitempty"`
 	Kind            string `json:"kind"`
 	TenantID        uint64 `json:"tenant_id"`
 	KnowledgeBaseID string `json:"knowledge_base_id"`

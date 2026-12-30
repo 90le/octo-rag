@@ -284,7 +284,11 @@ func TestGraphWikiScopePrecedesLimitAndRecording(t *testing.T) {
 	result := read()
 	require.Len(t, calls, 2)
 	require.Equal(t, calls, result.Data["read_evidence"])
-	require.Equal(t, types.WikiReadEvidence{KnowledgeBaseID: "kb-1", Slug: "page-11", Version: 11, ContentDigest: types.WikiContentDigest("internal page-11")}, calls[0])
+	require.Equal(t, types.WikiReadEvidence{
+		KnowledgeBaseID: "kb-1", Slug: "page-11", Version: 11,
+		ContentDigest: types.WikiContentDigest("internal page-11"),
+		SourceDocs:    types.CanonicalWikiSourceDocs([]string{"doc"}),
+	}, calls[0])
 	require.Len(t, result.Data["linked_wiki_pages"], 2)
 	require.Contains(t, result.Output, "page-11")
 	raw, err := json.Marshal(result.Data["linked_wiki_pages"])

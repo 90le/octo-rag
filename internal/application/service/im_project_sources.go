@@ -27,6 +27,7 @@ type imProjectOpenFile struct {
 }
 
 type imProjectQualitySource struct {
+	SourceDocs      string `json:"source_docs,omitempty"`
 	Library         string `json:"library"`
 	WikiSlug        string `json:"wiki_slug,omitempty"`
 	Version         int    `json:"wiki_version,omitempty"`
@@ -92,6 +93,13 @@ func imProjectSourceEvidenceFromContext(ctx context.Context) (IMProjectSourceEvi
 	return IMProjectSourceEvidence{}, false
 }
 
+const (
+	maxIMProjectOutputProofSources = 4096
+	// Keep one independent proof well below octo_resend's 1 MiB metadata budget
+	// across up to 12 concurrent retained pointers (12 * 64 KiB = 768 KiB).
+	maxIMProjectOutputProofBytes = 64 << 10
+)
+
 // IMProjectOutputProof is the sealed, content-free source set for an
 // unchanged project turn. Even a source-free export requires a valid digest.
 type IMProjectOutputProof struct {
@@ -103,11 +111,11 @@ type IMProjectOutputProof struct {
 // Valid reports whether the persisted output proof has a well-formed digest
 // and stays within the source count and serialized size bounds.
 func (p IMProjectOutputProof) Valid() bool {
-	if len(p.ProjectSources)+len(p.ProjectSourceRefs) > 64 || !workspaceHash.MatchString(p.ProjectSourceDigest) {
+	if len(p.ProjectSources)+len(p.ProjectSourceRefs) > maxIMProjectOutputProofSources || !workspaceHash.MatchString(p.ProjectSourceDigest) {
 		return false
 	}
 	raw, err := json.Marshal(p)
-	return err == nil && len(raw) <= 64<<10
+	return err == nil && len(raw) <= maxIMProjectOutputProofBytes
 }
 
 // The server-generated per-turn lease fingerprint stays in the write
@@ -139,8 +147,7 @@ type imProjectProvenance struct {
 }
 
 // projectProvenance rechecks trusted originals, document/chunk/Wiki references
-// and exact current versions before the sealed snapshot is converted to a
-// commit. Any unverifiable or stale reference fails closed.
+// before commit. Originals and managed documents remain version-bound.
 func (t *IMProjectTurn) projectProvenance(ctx context.Context) (imProjectProvenance, error) {
 	evidence, ok := imProjectSourceEvidenceFromContext(ctx)
 	if !ok {
@@ -196,13 +203,10 @@ func (t *IMProjectTurn) projectProvenance(ctx context.Context) (imProjectProvena
 	}
 	originals := append([]types.KnowledgeOriginalRef(nil), evidence.Originals...)
 	originals = mergeProjectOriginalRefs(originals, resumeOriginals)
-	for _, ref := range resumeRefs {
-		if !slices.Contains(refs, ref) {
-			refs = append(refs, ref)
-		}
-	}
+	refs = append(refs, resumeRefs...)
 	sortProjectOriginalRefs(originals)
 	sortProjectSourceRefs(refs)
+	refs = slices.Compact(refs)
 	return imProjectProvenance{
 		Sources:    originals,
 		SourceRefs: refs,
@@ -340,6 +344,7 @@ func sortProjectSourceRefs(refs []types.WorkspaceSourceRef) {
 			cmp.Compare(a.KnowledgeID, b.KnowledgeID),
 			cmp.Compare(a.ChunkID, b.ChunkID),
 			cmp.Compare(a.WikiSlug, b.WikiSlug),
+			cmp.Compare(a.SourceDocs, b.SourceDocs),
 			cmp.Compare(a.Version, b.Version),
 			cmp.Compare(a.ContentRevision, b.ContentRevision),
 			cmp.Compare(a.WikiVersion, b.WikiVersion),
@@ -351,7 +356,7 @@ func sortProjectSourceRefs(refs []types.WorkspaceSourceRef) {
 // workspaceSourceRefsFromEvidence converts server-observed source proof into
 // the durable WorkspaceSourceRef identities used by revision source checks.
 // Current database rows, not model text, determine every stored version and
-// digest; VerifyWorkspaceSource checks the exact resulting row again.
+// digest. Ordinary citations remain valid across content refreshes.
 func workspaceSourceRefsFromEvidence(
 	ctx context.Context,
 	db *gorm.DB,
@@ -426,11 +431,14 @@ func workspaceSourceRefsFromEvidence(
 		}
 		var chunk types.Chunk
 		if err := db.WithContext(ctx).Where("id = ? AND tenant_id = ?", ref.ID, scope.TenantID).
-			Take(&chunk).Error; err != nil || chunk.TenantID != scope.TenantID ||
-			chunk.KnowledgeBaseID != ref.KnowledgeBaseID || chunk.KnowledgeID != ref.KnowledgeID ||
-			chunk.DeletedAt.Valid || !chunk.IsEnabled ||
-			(chunk.IndexStatus != "" && chunk.IndexStatus != "ready") ||
-			!types.MatchesIMTextReference(&document, &chunk, ref) {
+			Take(&chunk).Error; err != nil {
+			return ErrWorkspaceUnavailable
+		}
+		if _, scoped := types.IMOriginalsFromContext(ctx); scoped {
+			if !types.IsCurrentIMTextChunk(&document, &chunk, ref) {
+				return ErrWorkspaceUnavailable
+			}
+		} else if !types.IsCurrentCitedChunk(&document, &chunk, ref) {
 			return ErrWorkspaceUnavailable
 		}
 		return add(types.WorkspaceSourceRef{
@@ -447,7 +455,7 @@ func workspaceSourceRefsFromEvidence(
 	}
 	if strings.TrimSpace(qualityJSON) != "" {
 		var quality imProjectQualityTurn
-		if err := json.Unmarshal([]byte(qualityJSON), &quality); err != nil || quality.Truncated {
+		if err := json.Unmarshal([]byte(qualityJSON), &quality); err != nil || quality.Status == "failed" || quality.Truncated {
 			return nil, ErrWorkspaceUnavailable
 		}
 		for _, source := range quality.Sources {
@@ -478,30 +486,15 @@ func workspaceSourceRefsFromEvidence(
 					Take(&chunk).Error; err != nil || chunk.TenantID != scope.TenantID ||
 					chunk.KnowledgeBaseID != source.Library || chunk.DeletedAt.Valid || !chunk.IsEnabled ||
 					(chunk.IndexStatus != "" && chunk.IndexStatus != "ready") ||
-					source.ContentRevision != chunk.ContentRevision || len(source.ContentDigest) != 64 {
+					chunk.Content == "" {
 					return nil, ErrWorkspaceUnavailable
 				}
-				var document types.Knowledge
-				if err := db.WithContext(ctx).Where("id = ? AND tenant_id = ?", chunk.KnowledgeID, scope.TenantID).
-					Take(&document).Error; err != nil || document.KnowledgeBaseID != source.Library ||
-					!types.IsCurrentReferenceDocument(&document) {
-					return nil, ErrWorkspaceUnavailable
-				}
-				rawDigest := workspaceDigest([]byte(chunk.Content))
-				matched := source.ContentDigest == rawDigest
-				if !matched {
-					if projected, ok := types.IMTextProjectionContent(&document, &chunk); ok {
-						matched = source.ContentDigest == workspaceDigest([]byte(projected))
-					}
-				}
-				if !matched {
-					return nil, ErrWorkspaceUnavailable
-				}
+				// add rechecks the owning document and current KB authorization.
 				if err := add(types.WorkspaceSourceRef{
 					Kind: types.WorkspaceSourceChunk, TenantID: scope.TenantID,
 					KnowledgeBaseID: source.Library, KnowledgeID: chunk.KnowledgeID,
 					ChunkID: chunk.ID, ContentRevision: chunk.ContentRevision,
-					Digest: rawDigest,
+					Digest: workspaceDigest([]byte(chunk.Content)),
 				}); err != nil {
 					return nil, err
 				}
@@ -509,11 +502,21 @@ func workspaceSourceRefsFromEvidence(
 				if !workspaceID(source.Library) || source.Version <= 0 || len(source.Digest) != 64 {
 					return nil, ErrWorkspaceUnavailable
 				}
-				if err := add(types.WorkspaceSourceRef{
+				ref := types.WorkspaceSourceRef{
 					Kind: types.WorkspaceSourceWiki, TenantID: scope.TenantID,
 					KnowledgeBaseID: source.Library, WikiSlug: source.WikiSlug,
-					WikiVersion: source.Version, Digest: source.Digest,
-				}); err != nil {
+					WikiVersion: source.Version, Digest: source.Digest, SourceDocs: source.SourceDocs,
+				}
+				page, err := currentWorkspaceWiki(ctx, db.WithContext(ctx), scope, ref)
+				if err != nil {
+					return nil, err
+				}
+				// A legacy proof may acquire IDs only after an exact page match.
+				if ref.SourceDocs == "" {
+					ref.SourceDocs = types.CanonicalWikiSourceDocs(page.SourceRefs)
+				}
+				ref.WikiVersion, ref.Digest = page.Version, types.WikiContentDigest(page.Content)
+				if err := add(ref); err != nil {
 					return nil, err
 				}
 			default:
@@ -551,13 +554,15 @@ func workspaceSourceRefsFromResumeSources(
 	}
 	var originals []types.KnowledgeOriginalRef
 	var refs []types.WorkspaceSourceRef
+	seen := make(map[types.WorkspaceSourceRef]bool)
 	addRef := func(ref types.WorkspaceSourceRef) error {
 		if validateWorkspaceSourceRef(scope, ref) != nil ||
 			!types.HasIMKnowledgeScope(ctx) || !types.IMKnowledgeScopeAllows(ctx, ref.KnowledgeBaseID) ||
 			VerifyWorkspaceSource(ctx, db.WithContext(ctx), scope, ref) != nil {
 			return ErrWorkspaceUnavailable
 		}
-		if !slices.Contains(refs, ref) {
+		if !seen[ref] {
+			seen[ref] = true
 			refs = append(refs, ref)
 		}
 		return nil
@@ -740,23 +745,13 @@ func workspaceSourceRefsFromResumeSources(
 				Take(&chunk).Error; err != nil || chunk.KnowledgeBaseID != source.KnowledgeBaseID ||
 				chunk.KnowledgeID != document.ID || chunk.DeletedAt.Valid || !chunk.IsEnabled ||
 				(chunk.IndexStatus != "" && chunk.IndexStatus != "ready") ||
-				chunk.ContentRevision != source.ContentRevision {
-				return nil, nil, ErrWorkspaceUnavailable
-			}
-			rawDigest := workspaceDigest([]byte(chunk.Content))
-			matched := source.Digest == rawDigest
-			if !matched {
-				if projected, ok := types.IMTextProjectionContent(document, &chunk); ok {
-					matched = source.Digest == workspaceDigest([]byte(projected))
-				}
-			}
-			if !matched {
+				chunk.Content == "" {
 				return nil, nil, ErrWorkspaceUnavailable
 			}
 			if err := addRef(types.WorkspaceSourceRef{
 				Kind: types.WorkspaceSourceChunk, TenantID: scope.TenantID,
 				KnowledgeBaseID: source.KnowledgeBaseID, KnowledgeID: document.ID,
-				ChunkID: chunk.ID, ContentRevision: chunk.ContentRevision, Digest: rawDigest,
+				ChunkID: chunk.ID, ContentRevision: chunk.ContentRevision, Digest: workspaceDigest([]byte(chunk.Content)),
 			}); err != nil {
 				return nil, nil, err
 			}

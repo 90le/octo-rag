@@ -1741,7 +1741,7 @@ func (t *QueryKnowledgeGraphTool) renderLinkedWikiPages(ctx context.Context, pag
 				failed = true
 				continue
 			}
-			ev := types.WikiReadEvidence{KnowledgeBaseID: p.KnowledgeBaseID, Slug: p.Slug, Version: p.Version, ContentDigest: types.WikiContentDigest(p.Content)}
+			ev := types.WikiReadEvidence{KnowledgeBaseID: p.KnowledgeBaseID, Slug: p.Slug, Version: p.Version, ContentDigest: types.WikiContentDigest(p.Content), SourceDocs: types.CanonicalWikiSourceDocs(p.SourceRefs)}
 			if ev.Version <= 0 || ev.Slug == "" || !t.bindLinkedWiki(ctx, ev, exclusive) {
 				failed = true
 				continue
@@ -1751,6 +1751,7 @@ func (t *QueryKnowledgeGraphTool) renderLinkedWikiPages(ctx context.Context, pag
 			}
 			selection.witnesses = append(selection.witnesses, exclusive...)
 			found[p.Slug] = append(found[p.Slug], p.KnowledgeBaseID)
+			types.ObserveWikiRead(ctx, ev)
 			evidence = append(evidence, ev)
 			p.Content = ""
 			p.MentionProofs = nil

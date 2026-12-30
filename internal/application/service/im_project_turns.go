@@ -1251,7 +1251,7 @@ func (e *imArtifactEvidence) add(src imProjectProvenance) bool {
 	defer e.mu.Unlock()
 	next := e.sources
 	mergeIMArtifactSources(&next, src)
-	if len(next.Sources)+len(next.SourceRefs) > 4096 {
+	if len(next.Sources)+len(next.SourceRefs) > maxIMProjectOutputProofSources {
 		return false
 	}
 	e.sources = next
@@ -1312,9 +1312,6 @@ func (t *IMProjectTurn) verifyUnchangedOutputs(ctx context.Context) error {
 		proof := IMProjectOutputProof{
 			ProjectSources: provenance.Sources, ProjectSourceRefs: provenance.SourceRefs,
 		}
-		if len(proof.ProjectSources)+len(proof.ProjectSourceRefs) > 64 {
-			return ErrWorkspaceUnavailable
-		}
 		proof.ProjectSourceDigest = proof.digest(t.turn.write)
 		if !proof.Valid() {
 			return ErrWorkspaceUnavailable
@@ -1325,10 +1322,9 @@ func (t *IMProjectTurn) verifyUnchangedOutputs(ctx context.Context) error {
 }
 
 // Finish seals project writes, verifies the frozen container and lease, reads
-// and validates the final snapshot, and commits only when content digests
-// changed. Missing restored base files are rejected instead of implicitly
-// deleting them. The barrier stops the container last, including when commit
-// validation fails.
+// and validates the final snapshot, and commits content or path changes.
+// An empty working copy cannot clear a project. The barrier stops the
+// container last, including when commit validation fails.
 func (t *IMProjectTurn) Finish(ctx context.Context) (*WorkspaceManifest, bool, error) {
 	if t == nil || t.turn == nil || t.store == nil || t.grant.TurnBarrier == nil {
 		return nil, false, ErrWorkspaceUnavailable
@@ -1447,6 +1443,10 @@ func (t *IMProjectTurn) Finish(ctx context.Context) (*WorkspaceManifest, bool, e
 		if t.aborted.Load() {
 			return ErrWorkspaceConflict
 		}
+		changes, err = t.retainDeletedSources(commitCtx, changes)
+		if err != nil {
+			return err
+		}
 		result, err = t.turn.Save(commitCtx, changes)
 		if err != nil {
 			return err
@@ -1482,8 +1482,8 @@ func (t *IMProjectTurn) deltas(
 			baseByPath[file.Path] = file
 		}
 	}
-	if !snapshot.Present && len(baseByPath) > 0 {
-		return nil, errors.New("IM project working copy disappeared")
+	if len(baseByPath) > 0 && len(snapshot.Files) == 0 {
+		return nil, fmt.Errorf("IM project deletion is not supported: %s", path.Base(t.base.Files[0].Path))
 	}
 	if !snapshot.Present && len(snapshot.Files) != 0 {
 		return nil, ErrWorkspaceManifest
@@ -1495,6 +1495,11 @@ func (t *IMProjectTurn) deltas(
 	used := make(map[string]bool)
 	seen := make(map[string]bool, len(snapshot.Files))
 	var changes []WorkspaceDelta
+	type identity struct {
+		hash string
+		size int64
+	}
+	added := make(map[identity][]int)
 	var provenance imProjectProvenance
 	var total int64
 	for _, current := range snapshot.Files {
@@ -1536,6 +1541,8 @@ func (t *IMProjectTurn) deltas(
 		fileID, kind := old.FileID, old.Kind
 		if !existed {
 			fileID, kind = allocateProjectFileID(t.scope, t.base, used, current.Path), "file"
+			key := identity{current.SHA256, current.Size}
+			added[key] = append(added[key], len(changes))
 		}
 		body := append([]byte(nil), data...)
 		changes = append(changes, WorkspaceDelta{
@@ -1546,14 +1553,140 @@ func (t *IMProjectTurn) deltas(
 			Open:       func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(string(body))), nil },
 		})
 	}
-	for relative := range baseByPath {
-		if !seen[relative] {
-			return nil, fmt.Errorf("IM project deletion is not supported: %s", path.Base(relative))
-		}
-	}
 	if total != snapshot.TotalBytes {
 		return nil, ErrWorkspaceManifest
 	}
+	if t.base == nil {
+		return changes, nil
+	}
+	// Only a one-to-one match identifies a rename. Never guess which of
+	// several identical files owns the old ID and its provenance.
+	missing := make(map[identity]int)
+	for _, old := range t.base.Files {
+		if !seen[old.Path] {
+			missing[identity{old.SHA256, old.Size}]++
+		}
+	}
+	for _, old := range t.base.Files {
+		if seen[old.Path] {
+			continue
+		}
+		key := identity{old.SHA256, old.Size}
+		if indexes := added[key]; missing[key] == 1 && len(indexes) == 1 {
+			change := &changes[indexes[0]]
+			change.FileID, change.Kind = old.FileID, old.Kind
+			change.Open = nil // planWithDeps reuses the resource and inherits all old sources.
+			continue
+		}
+		changes = append(changes, WorkspaceDelta{FileID: old.FileID, Delete: true})
+	}
+	return changes, nil
+}
+
+// Project authorization is cumulative across revisions. Carry any last copy
+// of a removed file's evidence onto a survivor, without uploading its bytes.
+func (t *IMProjectTurn) retainDeletedSources(ctx context.Context, changes []WorkspaceDelta) ([]WorkspaceDelta, error) {
+	deleted := make(map[string]bool)
+	target := -1
+	for i, change := range changes {
+		if change.Delete {
+			deleted[change.FileID] = true
+		} else if target < 0 {
+			target = i
+		}
+	}
+	if len(deleted) == 0 {
+		return changes, nil
+	}
+	var carry imProjectProvenance
+	retainedSources := make(map[types.KnowledgeOriginalRef]bool)
+	retainedRefs := make(map[types.WorkspaceSourceRef]bool)
+	dependencies := make(map[string]bool)
+	for _, old := range t.base.Files {
+		if deleted[old.FileID] {
+			continue
+		}
+		for _, src := range old.Sources {
+			retainedSources[src] = true
+		}
+		for _, ref := range old.SourceRefs {
+			retainedRefs[ref] = true
+		}
+		for id := range old.Dependencies {
+			dependencies[id] = true
+		}
+	}
+	for _, change := range changes {
+		if change.Delete {
+			continue
+		}
+		for _, src := range change.Sources {
+			retainedSources[src] = true
+		}
+		for _, ref := range change.SourceRefs {
+			retainedRefs[ref] = true
+		}
+	}
+	for _, old := range t.base.Files {
+		if !deleted[old.FileID] {
+			continue
+		}
+		var missing imProjectProvenance
+		for _, src := range old.Sources {
+			if !retainedSources[src] {
+				missing.Sources = append(missing.Sources, src)
+			}
+		}
+		for _, ref := range old.SourceRefs {
+			if !retainedRefs[ref] {
+				missing.SourceRefs = append(missing.SourceRefs, ref)
+			}
+		}
+		mergeIMArtifactSources(&carry, missing)
+	}
+	if target < 0 {
+		// A deletion alone produces no content. An accompanying export
+		// still needs a sealed proof on the revision used for delivery.
+		if evidence, ok := imProjectSourceEvidenceFromContext(ctx); ok && evidence.RequireSourceRevalidation {
+			p, err := t.sealedProvenance(ctx)
+			if err != nil {
+				return nil, err
+			}
+			for _, src := range p.Sources {
+				if !retainedSources[src] {
+					mergeIMArtifactSources(&carry, imProjectProvenance{Sources: []types.KnowledgeOriginalRef{src}})
+				}
+			}
+			for _, ref := range p.SourceRefs {
+				if !retainedRefs[ref] {
+					mergeIMArtifactSources(&carry, imProjectProvenance{SourceRefs: []types.WorkspaceSourceRef{ref}})
+				}
+			}
+		}
+		if len(carry.Sources)+len(carry.SourceRefs) == 0 {
+			return changes, nil
+		}
+		// Attaching provenance can change VersionID. Select a file whose
+		// version is not pinned by another surviving file.
+		i := slices.IndexFunc(t.base.Files, func(f WorkspaceFile) bool {
+			return !deleted[f.FileID] && !dependencies[f.FileID]
+		})
+		if i < 0 {
+			return nil, ErrWorkspaceManifest
+		}
+		survivor := t.base.Files[i]
+		target = len(changes)
+		changes = append(changes, WorkspaceDelta{
+			FileID: survivor.FileID, Path: survivor.Path, Kind: survivor.Kind,
+			SHA256: survivor.SHA256, Size: survivor.Size,
+		})
+	}
+	if len(carry.Sources)+len(carry.SourceRefs) == 0 {
+		return changes, nil
+	}
+	change := &changes[target]
+	change.Sources = append(change.Sources, carry.Sources...)
+	change.SourceRefs = append(change.SourceRefs, carry.SourceRefs...)
 	return changes, nil
 }
 
@@ -1589,7 +1722,7 @@ func (t *IMProjectTurn) Abort(ctx context.Context) error {
 // Check the same policy, usage buckets, active holds and physical headroom as
 // growReservation. Retained versions already count in usage, so a replacement
 // consumes its entire new size, not just the difference from the old file.
-func (t *IMProjectTurn) checkMirrorCapacity(ctx context.Context, files []sandbox.IMProjectFile) error {
+func (t *IMProjectTurn) checkMirrorCapacity(ctx context.Context, files []WorkspaceDelta) error {
 	if t.turn == nil || t.store == nil {
 		return ErrWorkspaceUnavailable
 	}
@@ -1597,18 +1730,30 @@ func (t *IMProjectTurn) checkMirrorCapacity(ctx context.Context, files []sandbox
 	var total, extra int64
 	if t.base != nil {
 		for _, f := range t.base.Files {
-			base[f.Path] = f
+			base[f.FileID] = f
 			total += f.Size
 		}
 	}
 	count := len(base)
 	for _, f := range files {
-		old, exists := base[f.Path]
+		// Preflight knows only paths. The sealed snapshot also identifies
+		// renames and deletions by stable file ID.
+		old, exists := base[f.FileID]
+		if f.FileID == "" {
+			old, exists = projectFile(t.base, f.Path)
+		}
+		if f.Delete {
+			count--
+			total -= old.Size
+			continue
+		}
 		if !exists {
 			count++
 		}
 		total += f.Size - old.Size
-		if old.SHA256 != f.SHA256 || old.Size != f.Size {
+		if old.SHA256 != f.SHA256 || old.Size != f.Size ||
+			slices.ContainsFunc(f.Sources, func(src types.KnowledgeOriginalRef) bool { return !slices.Contains(old.Sources, src) }) ||
+			slices.ContainsFunc(f.SourceRefs, func(src types.WorkspaceSourceRef) bool { return !slices.Contains(old.SourceRefs, src) }) {
 			extra += f.Size
 		}
 	}
@@ -1646,11 +1791,14 @@ func (t *IMProjectTurn) checkMirrorCapacity(ctx context.Context, files []sandbox
 // the headroom or another writer acquired it since the preflight.
 func (t *IMProjectTurn) reserveMirroredChanges(ctx context.Context, changes []WorkspaceDelta) []WorkspaceDelta {
 	var working, optional []WorkspaceDelta
-	var files []sandbox.IMProjectFile
 	fold := cases.Fold().String
 	occupied := map[string]bool{}
 	for _, d := range changes {
-		if m, ok := t.mirrored[d.Path]; ok && m.SHA256 == d.SHA256 && m.Size == d.Size {
+		if d.Delete {
+			working = append(working, d)
+			continue
+		}
+		if m, ok := t.mirrored[d.Path]; d.Open != nil && ok && m.SHA256 == d.SHA256 && m.Size == d.Size {
 			optional = append(optional, d)
 		} else {
 			working = append(working, d)
@@ -1673,16 +1821,13 @@ func (t *IMProjectTurn) reserveMirroredChanges(ctx context.Context, changes []Wo
 		return working
 	}
 	changes = append(working, kept...)
-	for _, d := range changes {
-		files = append(files, sandbox.IMProjectFile{Path: d.Path, SHA256: d.SHA256, Size: d.Size})
-	}
-	if t.checkMirrorCapacity(ctx, files) != nil || t.turn.growReservation(ctx, changes) != nil {
+	if t.checkMirrorCapacity(ctx, changes) != nil || t.turn.growReservation(ctx, changes) != nil {
 		logger.Warnf(ctx, "[IM] skipped optional project copies at final capacity check")
 		return working
 	}
-	// growReservation has already reserved these exact deltas. Save must
-	// not grow the hold a second time. The persisted request hash is unchanged.
-	t.turn.request.ReserveActualBytes = false
+	// The upload hold is complete. Save still reserves logical versions
+	// once the manifest has resolved inherited sources and dependencies.
+	t.turn.uploadsReserved = true
 	return changes
 }
 
@@ -1720,12 +1865,12 @@ func (t *IMProjectTurn) MirrorOutput(ctx context.Context, name string, data []by
 	fold := cases.Fold().String
 	key := fold(name)
 	var previous string
-	var candidates []sandbox.IMProjectFile
+	var candidates []WorkspaceDelta
 	for path, file := range t.mirrored {
 		if fold(path) == key {
 			return ErrWorkspaceConflict
 		}
-		candidates = append(candidates, file)
+		candidates = append(candidates, WorkspaceDelta{Path: file.Path, Size: file.Size, SHA256: file.SHA256})
 	}
 	if t.base != nil {
 		for _, old := range t.base.Files {
@@ -1738,7 +1883,8 @@ func (t *IMProjectTurn) MirrorOutput(ctx context.Context, name string, data []by
 	}
 	digest := workspaceDigest(data)
 	candidate := sandbox.IMProjectFile{Path: name, Size: int64(len(data)), SHA256: digest}
-	if err := t.checkMirrorCapacity(ctx, append(candidates, candidate)); err != nil {
+	candidates = append(candidates, WorkspaceDelta{Path: name, Size: candidate.Size, SHA256: digest})
+	if err := t.checkMirrorCapacity(ctx, candidates); err != nil {
 		return err
 	}
 	sid := t.scope.SessionID
@@ -1749,7 +1895,7 @@ func (t *IMProjectTurn) MirrorOutput(ctx context.Context, name string, data []by
 	} else {
 		file := "/workspace/project/" + name
 		if err := t.guard.WriteWorkingProjectFile(ctx, sid, file, data, previous); err != nil {
-			// Leave missing base files missing so deltas rejects the deletion.
+			// A mirror must never recreate a removed base file.
 			return err
 		}
 	}

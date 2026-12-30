@@ -898,10 +898,18 @@ func TestOctoDeliveredTeamReplyRechecksCurrentEvidence(t *testing.T) {
 		_, err := a.DeliveredTeamReply(t.Context(), msg.MessageID, msg)
 		require.ErrorIs(t, err, im.ErrScopeDenied)
 	})
-	t.Run("changed revision is rejected", func(t *testing.T) {
+	t.Run("benign forward revision bump remains deliverable", func(t *testing.T) {
 		a, msg, _, _ := setup(t, true)
 		require.NoError(t, a.db.Model(&types.Chunk{}).Where("id = ?", "chunk").
 			Update("content_revision", 3).Error)
+		text, err := a.DeliveredTeamReply(t.Context(), msg.MessageID, msg)
+		require.NoError(t, err)
+		require.Equal(t, "delivered answer", text)
+	})
+	t.Run("rolled back revision is rejected", func(t *testing.T) {
+		a, msg, _, _ := setup(t, true)
+		require.NoError(t, a.db.Model(&types.Chunk{}).Where("id = ?", "chunk").
+			Update("content_revision", 1).Error)
 		_, err := a.DeliveredTeamReply(t.Context(), msg.MessageID, msg)
 		require.ErrorIs(t, err, im.ErrScopeDenied)
 	})

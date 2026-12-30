@@ -363,8 +363,8 @@ func TestDockerIMProjectTurnManagerIntegration(t *testing.T) {
 		}
 	}
 
-	// Removing a restored base file must preserve the old revision rather than
-	// producing an implicit deletion.
+	// Partial deletion commits when at least one project file remains.
+	// Emptying the entire project must still fail closed and keep the prior revision.
 	ctx3 := actor.ctx
 	grant3, _ := types.IMSandboxGrantFromContext(ctx3)
 	grant3.AllowShell, grant3.AllowProject = true, true
@@ -412,9 +412,48 @@ func TestDockerIMProjectTurnManagerIntegration(t *testing.T) {
 	)
 	require.NoError(t, err)
 	require.True(t, result.IsSuccess(), result.Stderr)
-	_, _, err = third.Finish(ctx3)
-	require.Error(t, err)
+	manifest3, changed3, err := third.Finish(ctx3)
+	require.NoError(t, err)
+	require.True(t, changed3)
+	require.NotEqual(t, manifest2.RevisionID, manifest3.RevisionID)
+	require.Len(t, manifest3.Files, 1)
+	require.Equal(t, "report.md", manifest3.Files[0].Path)
 	head, err = store.Read(ctx3, scope, "")
 	require.NoError(t, err)
-	require.Equal(t, manifest2.RevisionID, head.RevisionID)
+	require.Equal(t, manifest3.RevisionID, head.RevisionID)
+
+	ctx4 := actor.ctx
+	grant4, _ := types.IMSandboxGrantFromContext(ctx4)
+	grant4.AllowShell, grant4.AllowProject = true, true
+	grant4.TurnBarrier = types.NewIMSandboxTurnBarrier()
+	ctx4 = types.WithIMSandboxGrant(ctx4, grant4)
+	identity4, _ := types.IMWorkspaceIdentityFromContext(ctx4)
+	identity4.Project = true
+	ctx4 = types.WithIMWorkspaceIdentity(ctx4, identity4)
+	ctx4 = types.WithSandboxTenantID(ctx4, 7)
+	ctx4 = types.WithIMSandboxPolicy(ctx4, strings.Repeat("a", 64))
+	validated4, err := validateIMSandboxPin(ctx4, pinner, actor.session, false)
+	require.NoError(t, err)
+	ctx4, err = validated4.withBaseline(ctx4)
+	require.NoError(t, err)
+	ctx4, err = prepareIMSandboxBinding(ctx4, pinner, resolver, actor.session)
+	require.NoError(t, err)
+	ctx4 = withIMSandboxFreshTurn(ctx4, true)
+	fourth, err := manager.Begin(ctx4, IMProjectTurnStart{
+		TurnID: "turn-4", LeaseID: "lease-4", Fence: projectDockerFence,
+	})
+	require.NoError(t, err)
+	ctx4 = fourth.Apply(ctx4)
+	guard4, _, _, err := manager.guard(ctx4)
+	require.NoError(t, err)
+	result, err = guard4.ExecShellCommand(
+		ctx4, actor.session, "rm -- /workspace/project/report.md", "/workspace", 30*time.Second, nil,
+	)
+	require.NoError(t, err)
+	require.True(t, result.IsSuccess(), result.Stderr)
+	_, _, err = fourth.Finish(ctx4)
+	require.Error(t, err)
+	head, err = store.Read(ctx4, scope, "")
+	require.NoError(t, err)
+	require.Equal(t, manifest3.RevisionID, head.RevisionID)
 }
