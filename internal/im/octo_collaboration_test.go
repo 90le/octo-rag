@@ -461,8 +461,12 @@ func TestOctoCollaborationStopAndScopeRevocation(t *testing.T) {
 	f.adapter.revoked.Store(false)
 	agent := f.service.agentService.(*stubIMAgentService).agent
 	agent.Config.ModelID = "changed"
-	require.ErrorIs(t, capability.Reauthorize(ctx), ErrScopeDenied)
+	require.NoError(t, capability.Reauthorize(ctx))
 	agent.Config.ModelID = ""
+	disabled := false
+	agent.Config.AllowAsTeamLead = &disabled
+	require.ErrorIs(t, capability.Reauthorize(ctx), ErrScopeDenied)
+	agent.Config.AllowAsTeamLead = nil
 	require.NoError(t, f.service.db.Exec("UPDATE im_channels SET owner_identity_generation = 'v2'").Error)
 	require.ErrorIs(t, capability.Reauthorize(ctx), ErrScopeDenied)
 	require.NoError(t, f.service.db.Exec("UPDATE im_channels SET owner_identity_generation = 'v1'").Error)
@@ -511,17 +515,18 @@ func TestOctoMigratedEmptyGenerationBindsAndRotates(t *testing.T) {
 	call.wait(t)
 }
 
-func TestOctoAdmittedTurnFailsClosedOnLiveScopeChange(t *testing.T) {
+func TestOctoAdmittedTurnKeepsOriginalScopeOnExpansion(t *testing.T) {
 	f := newBridgeFixture(t)
 	msg := f.input(t, "owner", "group", "用三个智能体分别调查报告")
 	call := f.run(t, msg)
 	capability := types.ChannelCollaborationFromContext(call.ctx)
 	require.NotNil(t, capability)
 	require.NoError(t, capability.Reauthorize(context.Background()))
-	// The stable conversation mapping survives open-library changes on later
-	// turns, but an already admitted operation keeps its exact authorization
-	// snapshot and fails closed instead of silently widening in place.
 	f.adapter.setKnowledgeBaseIDs([]string{"kb", "added-open-library"})
+	require.NoError(t, capability.Reauthorize(context.Background()))
+	require.True(t, types.IMKnowledgeScopeAllows(call.ctx, "kb"))
+	require.False(t, types.IMKnowledgeScopeAllows(call.ctx, "added-open-library"))
+	f.adapter.setKnowledgeBaseIDs([]string{"added-open-library"})
 	require.ErrorIs(t, capability.Reauthorize(context.Background()), ErrScopeDenied)
 	close(call.release)
 	call.wait(t)

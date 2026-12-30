@@ -9,6 +9,11 @@ import (
 
 func encodeAuthority(scope *im.ExecutionScope) string { b, _ := json.Marshal(scope); return string(b) }
 
+func baseScopeRevision(rev string) string {
+	base, _, _ := strings.Cut(rev, ":open:")
+	return base
+}
+
 // Successful management can add a KB or remove only its query binding while
 // retaining the administrator's asset grant. That must not hide the receipt.
 // Loss of any knowledge used to produce an answer still rejects deferred output.
@@ -17,7 +22,13 @@ func permitsReply(authority string, current *im.ExecutionScope) bool {
 	if authority == "" || current == nil || json.Unmarshal([]byte(authority), &old) != nil {
 		return false
 	}
-	if old.AccountID != current.AccountID || old.ScopeID != current.ScopeID || old.Revision != current.Revision {
+	if old.AccountID != current.AccountID || old.ScopeID != current.ScopeID ||
+		baseScopeRevision(old.Revision) != baseScopeRevision(current.Revision) ||
+		strings.TrimSpace(current.Revision) == "" {
+		return false
+	}
+	if (old.OpenOriginals != "" || len(old.OriginalKnowledgeBaseIDs) > 0) &&
+		(strings.TrimSpace(current.OpenOriginals) == "" || !subset(old.OriginalKnowledgeBaseIDs, current.OriginalKnowledgeBaseIDs)) {
 		return false
 	}
 	// An answer may contain external evidence fetched while this grant existed.

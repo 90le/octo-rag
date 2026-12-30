@@ -42,11 +42,12 @@ func TestIMSandboxGrantRechecksIdentitySessionAndAgent(t *testing.T) {
 		require.NoError(t, db.Exec(statement).Error)
 	}
 	scope := &ExecutionScope{
-		AccountID:         "account",
-		ScopeID:           "group",
-		KnowledgeBaseIDs:  []string{"kb"},
-		Revision:          "r",
-		AllowSandboxShell: true,
+		AccountID:          "account",
+		ScopeID:            "group",
+		KnowledgeBaseIDs:   []string{"kb"},
+		Revision:           "r",
+		AllowSandboxShell:  true,
+		AllowSandboxSkills: true,
 	}
 	channel := &IMChannel{
 		ID:                      "channel",
@@ -122,7 +123,7 @@ func TestIMSandboxGrantRechecksIdentitySessionAndAgent(t *testing.T) {
 	)
 	adapter := &scopeTestAdapter{scope: scope}
 	agents := &stubIMAgentService{agent: agent}
-	svc := &Service{db: db, agentService: agents}
+	svc := &Service{db: db, agentService: agents, tenantService: &fileIngestionTenantService{}}
 	ctx := withIMIdentity(context.Background(), channel, msg)
 	ctx = types.WithIMKnowledgeScope(ctx, []string{"kb"})
 	ctx = types.WithSessionID(ctx, session.ID)
@@ -151,6 +152,7 @@ func TestIMSandboxGrantRechecksIdentitySessionAndAgent(t *testing.T) {
 	// enabling shell or installed skills. Delivery remains independently gated.
 	fileScope := *scope
 	fileScope.AllowSandboxShell = false
+	fileScope.AllowSandboxSkills = false
 	fileScope.AllowFileDelivery = true
 	adapter.scope = &fileScope
 	require.NoError(
@@ -228,10 +230,10 @@ func TestIMSandboxGrantRechecksIdentitySessionAndAgent(t *testing.T) {
 	require.Error(t, grant.Revalidate(ctx))
 	require.NoError(t, db.Model(&ChannelSession{}).Where("id = ?", mapping.ID).Update("chat_id", "group").Error)
 	agent.Config.ModelID = "different-model"
-	require.Error(t, grant.Revalidate(ctx), "changing models revokes a running turn's grant")
+	require.NoError(t, grant.Revalidate(ctx))
 	agent.Config.ModelID = ""
 	agent.Config.ReasoningEffort = "high"
-	require.Error(t, grant.Revalidate(ctx), "changing effort revokes a running turn's grant")
+	require.NoError(t, grant.Revalidate(ctx))
 	agent.Config.ReasoningEffort = ""
 	agent.Config.SelectedSkills = []string{"other"}
 	require.Error(t, grant.Revalidate(ctx))

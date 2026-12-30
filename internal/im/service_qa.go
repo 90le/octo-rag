@@ -463,16 +463,16 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 	// runQA after the assistant message is created (that's when we have the
 	// sessionID + messageID needed to poll StreamManager).
 
-	// Scoped channels revalidate queued work. An authorization change cancels this
-	// run before reading attachments or querying knowledge; it never falls back.
+	// Recheck queued work before reading attachments or querying knowledge.
+	// Newly visible libraries must wait for a new admission.
 	var kbIDs []string
 	if req.scope != nil {
 		current, scopeErr := authorizeExecution(ctx, req.adapter, req.channel, req.msg)
-		if scopeErr != nil || scopeFingerprint(current) != scopeFingerprint(req.scope) {
+		if scopeErr != nil || !current.MonotonicallyCovers(req.scope) {
 			logger.Warnf(ctx, "[IM] scoped request canceled after authorization changed")
 			return
 		}
-		kbIDs = append([]string(nil), current.KnowledgeBaseIDs...)
+		kbIDs = append([]string(nil), req.scope.KnowledgeBaseIDs...)
 	}
 	if req.scope != nil {
 		if provider, ok := req.adapter.(ExecutionContextProvider); ok {

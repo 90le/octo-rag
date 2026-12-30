@@ -80,7 +80,10 @@ func TestWorkspaceKBDraftNativeLoop(t *testing.T) {
 	knowledge, err := app.NewKnowledgeService(nil, repo, nil, kbs, nil, nil, nil, nil, nil, nil, files, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	require.NoError(t, err)
 	business := app.NewOctoBusiness(db, kbs, knowledge)
-	svc := &Service{db: db, defaultFileSvc: files, agentService: &stubIMAgentService{agent: agent}, octoBusiness: newTestOctoBusinessPort(db, business)}
+	svc := &Service{
+		db: db, defaultFileSvc: files, agentService: &stubIMAgentService{agent: agent},
+		tenantService: &fileIngestionTenantService{}, octoBusiness: newTestOctoBusinessPort(db, business),
+	}
 	store := oi.NewStore(db)
 	scope := &ExecutionScope{ScopeID: "scope", AccountID: "account", AllowProject: true, CanManageScope: true, Revision: "r"}
 	scope.KnowledgeBaseIDs, err = store.QueryKnowledgeBaseIDs(t.Context(), 7, "scope")

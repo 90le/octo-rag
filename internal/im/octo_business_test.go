@@ -9,6 +9,8 @@ import (
 	"github.com/Tencent/WeKnora/internal/answerevidence"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 type fileScopeTestAdapter struct {
@@ -57,6 +59,68 @@ func (a *fileScopeTestAdapter) SendGeneratedFile(
 	return octobusiness.ValidateFileDeliveryAuthority(ctx)
 }
 
+func TestBusinessMarkdownTurnDoesNotAcquireFileDelivery(t *testing.T) {
+	scope := &ExecutionScope{
+		AccountID: "account", ScopeID: "scope", KnowledgeBaseIDs: []string{"kb"}, Revision: "r1",
+		AllowGeneratedFiles: true,
+	}
+	adapter := &fileScopeTestAdapter{scopeTestAdapter: &scopeTestAdapter{scope: scope}}
+	req := &qaRequest{
+		msg:       &IncomingMessage{UserID: "user", MessageID: "message", Content: "请发送文件"},
+		channelID: "channel", channel: &IMChannel{TenantID: 1, Platform: "octo"}, adapter: adapter,
+	}
+	ctx := wireTestOctoService(&Service{}).businessContext(t.Context(), req, scope)
+	scope.AllowFileDelivery, scope.Revision = true, "r2"
+	tool := octobusiness.NewFileDeliveryTool()
+	csv, err := tool.Execute(ctx, json.RawMessage(`{"name":"report.csv","content":"a,b"}`))
+	require.NoError(t, err)
+	require.False(t, csv.Success)
+	require.Zero(t, adapter.sends)
+	md, err := tool.Execute(ctx, json.RawMessage(`{"name":"report.md","content":"report"}`))
+	require.NoError(t, err)
+	require.True(t, md.Success)
+	require.Equal(t, 1, adapter.sends)
+}
+
+func TestBusinessListIssuesPinsAdmittedLibraries(t *testing.T) {
+	db := newLifecycleTestDB(t)
+	require.NoError(t, db.AutoMigrate(&octobusiness.Issue{}))
+	var queries int
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:issue_scope", func(tx *gorm.DB) {
+		if tx.Statement.Table == "octo_knowledge_issues" {
+			queries++
+			require.Contains(t, tx.Statement.Vars, "original")
+			require.Contains(t, tx.Statement.Vars, "issues")
+			require.NotContains(t, tx.Statement.Vars, "extra")
+		}
+	}))
+	scope := &ExecutionScope{
+		AccountID: "account", ScopeID: "scope", Revision: "r1", KnowledgeBaseIDs: []string{"original"},
+		ReadIssueScopeIDs: []string{"scope"}, ReadIssueKnowledgeBaseIDs: []string{"issues"},
+	}
+	req := &qaRequest{
+		msg:       &IncomingMessage{UserID: "user", MessageID: "message", ChatType: ChatTypeGroup},
+		channelID: "channel", channel: &IMChannel{TenantID: 1, Platform: "octo"}, adapter: &scopeTestAdapter{scope: scope},
+	}
+	svc := wireTestOctoService(&Service{db: db})
+	ctx := svc.businessContext(t.Context(), req, scope)
+	scope.KnowledgeBaseIDs = []string{"original", "extra"}
+	scope.ReadIssueKnowledgeBaseIDs = []string{"issues", "extra"}
+	scope.Revision = "r2"
+	p, err := svc.businessPort().ValidatedPrincipal(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []string{"original"}, p.KnowledgeBaseIDs)
+	require.Equal(t, []string{"issues"}, p.ReadIssueKnowledgeBaseIDs)
+	business := octobusiness.NewService(db, nil, nil)
+	_, err = business.ListIssues(ctx, octobusiness.IssueFilter{})
+	require.NoError(t, err)
+	require.Equal(t, 2, queries)
+	scope.KnowledgeBaseIDs = []string{"extra"}
+	_, err = business.ListIssues(ctx, octobusiness.IssueFilter{})
+	require.Error(t, err)
+	require.Equal(t, 2, queries)
+}
+
 func TestBusinessMarkdownCapabilityFollowsFullCurrentScope(t *testing.T) {
 	base := &ExecutionScope{
 		AccountID: "account", ScopeID: "scope", KnowledgeBaseIDs: []string{"kb"}, Revision: "r",
@@ -70,6 +134,7 @@ func TestBusinessMarkdownCapabilityFollowsFullCurrentScope(t *testing.T) {
 		channelID: "channel", channel: &IMChannel{TenantID: 1, Platform: "octo"}, adapter: baselineAdapter,
 	}
 	baselineCtx := (&Service{octoBusiness: newTestOctoBusinessPort(nil), octoIntegration: newTestOctoIntegrationPort(nil, nil)}).businessContext(context.Background(), baselineReq, base)
+	baseline.Revision = "changed"
 	baselineResult, baselineErr := octobusiness.NewFileDeliveryTool().Execute(
 		baselineCtx, json.RawMessage(`{"name":"test.md","content":"test"}`),
 	)
@@ -85,7 +150,8 @@ func TestBusinessMarkdownCapabilityFollowsFullCurrentScope(t *testing.T) {
 		func(s *ExecutionScope) { s.AllowGeneratedFiles = false },
 		func(s *ExecutionScope) { s.AllowPublicWeb = false },
 		func(s *ExecutionScope) { s.CanManageScope = false },
-		func(s *ExecutionScope) { s.Revision = "changed" },
+		func(s *ExecutionScope) { s.Revision = "" },
+		func(s *ExecutionScope) { s.ManageKnowledgeBaseIDs = nil },
 	} {
 		current := *base
 		adapter := &fileScopeTestAdapter{scopeTestAdapter: &scopeTestAdapter{scope: &current}}

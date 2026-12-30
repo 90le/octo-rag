@@ -77,3 +77,28 @@ func TestReplyAuthorityRejectsRevokedProjectCapability(t *testing.T) {
 		t.Fatal("project-derived result delivered after project revocation")
 	}
 }
+
+func TestReplyAuthorityAllowsOpenKnowledgeRevisionWidening(t *testing.T) {
+	old := &im.ExecutionScope{
+		AccountID: "a", ScopeID: "s", Revision: "ch1ag1ts1:open:rev1",
+		OpenOriginals: "rev1", KnowledgeBaseIDs: []string{"kb-a"}, OriginalKnowledgeBaseIDs: []string{"kb-a"},
+	}
+	widened := *old
+	widened.Revision = "ch1ag1ts1:open:rev2"
+	widened.OpenOriginals = "rev2"
+	widened.KnowledgeBaseIDs = []string{"kb-a", "kb-b"}
+	widened.OriginalKnowledgeBaseIDs = []string{"kb-a", "kb-b"}
+	if !permitsReply(encodeAuthority(old), &widened) {
+		t.Fatal("widening open knowledge policy must not block reply delivery")
+	}
+	rotated := widened
+	rotated.Revision = "ch1ag2ts1:open:rev2"
+	if permitsReply(encodeAuthority(old), &rotated) {
+		t.Fatal("base channel/agent revision change must still reject reply")
+	}
+	revokedOpen := widened
+	revokedOpen.OpenOriginals = ""
+	if permitsReply(encodeAuthority(old), &revokedOpen) {
+		t.Fatal("revoked open originals must still reject reply")
+	}
+}

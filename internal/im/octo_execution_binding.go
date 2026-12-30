@@ -4,11 +4,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/Tencent/WeKnora/internal/types"
+	"gorm.io/gorm"
 )
 
 // octoExecutionBinding freezes a single admitted turn. A binding identifies
@@ -24,6 +27,8 @@ type octoExecutionBinding struct {
 	originalKBs                              []string
 	stableIdentity, legacyScopeDigest        string
 	agentDigest                              [sha256.Size]byte
+	admittedScope                            *ExecutionScope
+	admittedAgentCfg                         *types.CustomAgentConfig
 	octoBot                                  string
 	octoLeaseOwner                           string
 	octoLeaseToken                           int64
@@ -47,7 +52,7 @@ func (b *octoExecutionBinding) actorOrigin() octoActorOrigin {
 }
 
 func (o *octoActorOrigin) verifyContext(ctx context.Context) error {
-	if o == nil || ctx == nil || ctx.Err() != nil {
+	if o == nil || ctx == nil {
 		return ErrScopeDenied
 	}
 	if p, ok := types.PrincipalFromContext(ctx); !ok || p != o.principal {
@@ -58,6 +63,9 @@ func (o *octoActorOrigin) verifyContext(ctx context.Context) error {
 	}
 	if sid, ok := types.SessionIDFromContext(ctx); !ok || sid != o.sessionID {
 		return ErrScopeDenied
+	}
+	if err := ctx.Err(); err != nil {
+		return scopeLookupError(ctx, err)
 	}
 	return nil
 }
@@ -95,6 +103,16 @@ func (s *Service) bindOctoExecution(ctx context.Context, adapter Adapter, channe
 	if err != nil {
 		return nil
 	}
+	// Reuse the legacy digest input to detach slices, pointers and nested
+	// selections from the saved agent. Never compare against mutable inputs.
+	var admittedAgentCfg types.CustomAgentConfig
+	if json.Unmarshal(raw, &admittedAgentCfg) != nil {
+		return nil
+	}
+	admittedScope, err := scope.ValidateAndClone()
+	if err != nil {
+		return nil
+	}
 	owner, err := validOctoOwnerIdentity(msg.octoIdentity)
 	if err != nil {
 		return nil
@@ -117,7 +135,8 @@ func (s *Service) bindOctoExecution(ctx context.Context, adapter Adapter, channe
 		agentID: agent.ID, sessionID: session.ID, mappingID: mapping.ID, accountID: scope.AccountID,
 		originalKBs: slices.Clone(scope.OriginalKnowledgeBaseIDs),
 		scopeID:     scope.ScopeID, scopeDigest: scopeFingerprint(scope), stableIdentity: stableIdentity,
-		agentDigest: sha256.Sum256(raw),
+		agentDigest:   sha256.Sum256(raw),
+		admittedScope: admittedScope, admittedAgentCfg: &admittedAgentCfg,
 		principal: types.Principal{
 			Type: types.PrincipalIMUser,
 			ID:   fmt.Sprintf("%d:%s:%s:%s", channel.TenantID, channel.ID, msg.Platform, msg.UserID),
@@ -138,6 +157,16 @@ func (s *Service) bindOctoExecution(ctx context.Context, adapter Adapter, channe
 	return b
 }
 
+// scopeLookupError preserves the denial contract without hiding a timed-out
+// lookup. Only errors carrying actual DeadlineExceeded evidence are retryable;
+// explicit not-found or revocation errors always return plain ErrScopeDenied.
+func scopeLookupError(_ context.Context, err error) error {
+	if errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return errors.Join(ErrScopeDenied, context.DeadlineExceeded)
+	}
+	return ErrScopeDenied
+}
+
 func (b *octoExecutionBinding) liveChannel(ctx context.Context) (*IMChannel, error) {
 	if b == nil || b.service == nil || b.service.db == nil {
 		return nil, ErrScopeDenied
@@ -146,12 +175,26 @@ func (b *octoExecutionBinding) liveChannel(ctx context.Context) (*IMChannel, err
 	if err := origin.verifyContext(ctx); err != nil {
 		return nil, err
 	}
+	// A channel can remain enabled when its tenant is disabled. Never
+	// substitute the tenant snapshot attached to the incoming request.
+	if tenants := b.service.tenantService; tenants != nil {
+		tenant, err := tenants.GetTenantByID(ctx, origin.tenantID)
+		if err != nil {
+			return nil, scopeLookupError(ctx, err)
+		}
+		if tenant == nil || tenant.ID != origin.tenantID ||
+			(tenant.Status != "" && !strings.EqualFold(tenant.Status, "active")) {
+			return nil, ErrScopeDenied
+		}
+	} else if b.admittedScope != nil {
+		return nil, ErrScopeDenied
+	}
 	var fresh IMChannel
 	if err := b.service.db.WithContext(ctx).
 		Where("id = ? AND tenant_id = ? AND platform = ? AND enabled = ? AND agent_id = ? AND mode = ? "+
 			"AND session_mode = ?", origin.channelID, origin.tenantID, "octo", true, origin.agentID, "websocket", "user").
 		First(&fresh).Error; err != nil {
-		return nil, ErrScopeDenied
+		return nil, scopeLookupError(ctx, err)
 	}
 	if b.msg.hasOctoIdentity() && (!octoOwnerGenerationMatches(b.msg.octoIdentityGeneration, fresh.OwnerIdentityGeneration) ||
 		!equalChannelRuntimeCredentials("octo", b.msg.octoIdentity, fresh.Credentials)) {
@@ -195,6 +238,117 @@ func IsLiveOctoRecheck(ctx context.Context, channel *IMChannel) bool {
 	return channel != nil && st != nil && st.liveOctoChannel == channel && ctx.Err() == nil
 }
 
+// agentSecurityCovers compares the grants used at admission, excluding model,
+// prompt and generation settings. Both tool sets use the original channel gates.
+func agentSecurityCovers(admitted, current *types.CustomAgentConfig, scope *ExecutionScope) bool {
+	if admitted == nil || current == nil || !current.EntryEnabled() || current.AgentMode != admitted.AgentMode ||
+		(admitted.TeamLeadEnabled() && !current.TeamLeadEnabled()) {
+		return false
+	}
+	if !collaborationPolicyCovers(admitted.Collaboration, current.Collaboration, admitted.TeamLeadEnabled()) {
+		return false
+	}
+	// An unset agent ceiling defaults to auto_write, as in the run policy.
+	level := types.CapAccessLevel("", admitted.AccessLevel)
+	if types.CapAccessLevel(level, current.AccessLevel) != level ||
+		(current.AccessLevel != "" && !current.AccessLevel.Valid()) {
+		return false
+	}
+	if scope != nil && (scope.HasSandboxCapability() || scope.AllowFileDelivery) {
+		if target := strings.TrimSpace(admitted.SandboxConfigID); target != "" && strings.TrimSpace(current.SandboxConfigID) != target {
+			return false
+		}
+		if !managedSelectionCovers(admitted.IMManagedSandbox, current.IMManagedSandbox) ||
+			!managedSelectionCovers(admitted.ManagedSandbox, current.ManagedSandbox) {
+			return false
+		}
+	}
+	if scope != nil && scope.AllowSandboxSkills {
+		switch admitted.SkillsSelectionMode {
+		case "all":
+			if current.SkillsSelectionMode != "all" {
+				return false
+			}
+		case "selected":
+			if current.SkillsSelectionMode != "all" && (current.SkillsSelectionMode != "selected" ||
+				!idSliceSubset(admitted.SelectedSkills, current.SelectedSkills)) {
+				return false
+			}
+		}
+	}
+	if scope != nil && scope.AllowPublicWeb && admitted.WebSearchEnabled && !current.WebSearchEnabled {
+		return false
+	}
+	return idSliceSubset(scopedReadTools(admitted, scope), scopedReadTools(current, scope))
+}
+
+func managedSelectionCovers(admitted, current *types.ManagedSandboxSelection) bool {
+	if admitted == nil {
+		// Switching to managed selection may exclude the fixed target.
+		return current == nil
+	}
+	return current.Valid() && current.Profile == admitted.Profile &&
+		idSliceSubset(admitted.CandidateIDs, current.CandidateIDs)
+}
+
+func collaborationPolicyCovers(admitted, current *types.CollaborationConfig, teamLead bool) bool {
+	if admitted == nil {
+		// Explicitly disabling collaboration on an active team lead narrows access.
+		return current == nil || !teamLead || current.Mode != types.CollaborationModeOff
+	}
+	if current == nil {
+		return admitted.Mode == "" || admitted.Mode == types.CollaborationModeOff
+	}
+	if admitted.Mode != "" && admitted.Mode != types.CollaborationModeOff {
+		if current.Mode == types.CollaborationModeOff {
+			return false
+		}
+		if admitted.Mode == types.CollaborationModeRequired && current.Mode != types.CollaborationModeRequired {
+			return false
+		}
+	}
+	if !intCeilingCovers(admitted.MaxConcurrency, current.MaxConcurrency) ||
+		!intCeilingCovers(admitted.TimeoutSeconds, current.TimeoutSeconds) ||
+		!intCeilingCovers(admitted.ExternalMaxBatch, current.ExternalMaxBatch) ||
+		!intCeilingCovers(admitted.ExternalMaxTurnCalls, current.ExternalMaxTurnCalls) ||
+		!intCeilingCovers(admitted.ModelCallLimit, current.ModelCallLimit) ||
+		!int64CeilingCovers(admitted.TokenLimit, current.TokenLimit) {
+		return false
+	}
+	if len(admitted.Members) > 0 {
+		currentMembers := make(map[string]int, len(current.Members))
+		for _, m := range current.Members {
+			raw, err := json.Marshal(m)
+			if err != nil {
+				return false
+			}
+			currentMembers[string(raw)]++
+		}
+		for _, m := range admitted.Members {
+			raw, err := json.Marshal(m)
+			if err != nil || currentMembers[string(raw)] == 0 {
+				return false
+			}
+			currentMembers[string(raw)]--
+		}
+	}
+	return true
+}
+
+func intCeilingCovers(admitted, current int) bool {
+	if admitted <= 0 {
+		return current <= 0
+	}
+	return current <= 0 || current >= admitted
+}
+
+func int64CeilingCovers(admitted, current int64) bool {
+	if admitted <= 0 {
+		return current <= 0
+	}
+	return current <= 0 || current >= admitted
+}
+
 // recheck reads the durable channel, current native membership, the exact
 // channel mapping, the session and saved Agent at the operation boundary.
 // No previous success is reused as an authorization decision.
@@ -216,10 +370,10 @@ func (b *octoExecutionBinding) recheck(ctx context.Context) (*IMChannel, error) 
 		current, err = authorizeExecution(checkCtx, b.adapter, fresh, &b.msg)
 		return err
 	})
-	// An admitted operation stays pinned to its exact authorization snapshot.
-	// Open-library changes are picked up by the next turn or a recovery
-	// binding rebuilt from current scope; they never widen an in-flight call.
-	if err != nil || current == nil || scopeFingerprint(current) != b.scopeDigest {
+	if err != nil {
+		return nil, scopeLookupError(ctx, err)
+	}
+	if !current.coversAdmission(b.admittedScope, b.scopeDigest) {
 		return nil, ErrScopeDenied
 	}
 	db := b.service.db.WithContext(ctx)
@@ -227,20 +381,38 @@ func (b *octoExecutionBinding) recheck(ctx context.Context) (*IMChannel, error) 
 	if err := db.Where("id = ? AND im_channel_id = ? AND tenant_id = ? AND platform = ? AND user_id = ? AND chat_id = ? "+
 		"AND agent_id = ? AND session_id = ? AND status = ?",
 		b.mappingID, b.channelID, b.tenantID, "octo", b.msg.UserID, b.msg.ChatID, b.agentID, b.sessionID, "active").
-		First(&mapping).Error; err != nil || !sessionScopeMatches(&mapping, current) {
+		First(&mapping).Error; err != nil {
+		return nil, scopeLookupError(ctx, err)
+	}
+	// The same active mapping may still carry the admission stamp or have
+	// been refreshed by a later intake. Neither stamp grants extra rights.
+	if (b.scopeDigest == "" || octoMetadataExecutionScope(mapping.Metadata) != b.scopeDigest) &&
+		!sessionScopeMatches(&mapping, current) {
 		return nil, ErrScopeDenied
 	}
 	var session types.Session
 	if err := db.Where("id = ? AND tenant_id = ?", b.sessionID, b.tenantID).First(&session).Error; err != nil {
-		return nil, ErrScopeDenied
+		return nil, scopeLookupError(ctx, err)
 	}
 	agent, err := b.service.agentService.GetAgentByID(ctx, b.agentID)
-	if err != nil || agent == nil || !agent.Config.EntryEnabled() || agent.ID != b.agentID || agent.TenantID != b.tenantID {
+	if err != nil {
+		return nil, scopeLookupError(ctx, err)
+	}
+	if agent == nil || !agent.Config.EntryEnabled() || agent.ID != b.agentID || agent.TenantID != b.tenantID {
 		return nil, ErrScopeDenied
 	}
-	data, err := json.Marshal(agent.Config)
-	if err != nil || sha256.Sum256(data) != b.agentDigest || ctx.Err() != nil {
-		return nil, ErrScopeDenied
+	if b.admittedAgentCfg != nil {
+		if !agentSecurityCovers(b.admittedAgentCfg, &agent.Config, b.admittedScope) {
+			return nil, ErrScopeDenied
+		}
+	} else {
+		data, err := json.Marshal(agent.Config)
+		if err != nil || sha256.Sum256(data) != b.agentDigest {
+			return nil, ErrScopeDenied
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, scopeLookupError(ctx, err)
 	}
 	return fresh, nil
 }

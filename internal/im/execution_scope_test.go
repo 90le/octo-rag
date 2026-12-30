@@ -471,3 +471,54 @@ func TestOctoActorOriginRejectsContextDrift(t *testing.T) {
 		require.ErrorIs(t, o.verifyContext(other), ErrScopeDenied)
 	}
 }
+
+func TestExecutionScopeMonotonicallyCovers(t *testing.T) {
+	base := &ExecutionScope{
+		AccountID: "account", ScopeID: "group", Revision: "v1",
+		KnowledgeBaseIDs: []string{"a", "b"}, OriginalKnowledgeBaseIDs: []string{"a"}, OpenOriginals: "policy",
+		ManageKnowledgeBaseIDs: []string{"a"}, ReadIssueKnowledgeBaseIDs: []string{"b"}, ReadIssueScopeIDs: []string{"group"},
+		CanManageScope: true, AllowKnowledgeCreation: true, AllowPublicWeb: true, AllowGeneratedFiles: true,
+		AllowFileDelivery: true, AllowOriginalDelivery: true, AllowSandboxShell: true, AllowSandboxSkills: true, AllowProject: true,
+	}
+	require.False(t, (*ExecutionScope)(nil).MonotonicallyCovers(base))
+	require.False(t, base.MonotonicallyCovers(nil))
+	require.False(t, (&ExecutionScope{Revision: "v"}).MonotonicallyCovers(&ExecutionScope{}))
+	wider := *base
+	wider.Revision, wider.OpenOriginals = "v2", "new-policy"
+	wider.KnowledgeBaseIDs = []string{"b", "extra", "a"}
+	require.True(t, wider.MonotonicallyCovers(base))
+	require.False(t, base.MonotonicallyCovers(&wider))
+	for name, revoke := range map[string]func(*ExecutionScope){
+		"account":     func(s *ExecutionScope) { s.AccountID += " " },
+		"scope":       func(s *ExecutionScope) { s.ScopeID = "other" },
+		"revision":    func(s *ExecutionScope) { s.Revision = " " },
+		"query":       func(s *ExecutionScope) { s.KnowledgeBaseIDs = []string{"a", "other"} },
+		"originals":   func(s *ExecutionScope) { s.OriginalKnowledgeBaseIDs = []string{"b"} },
+		"policy":      func(s *ExecutionScope) { s.OpenOriginals = " " },
+		"manage":      func(s *ExecutionScope) { s.ManageKnowledgeBaseIDs = nil },
+		"issue kb":    func(s *ExecutionScope) { s.ReadIssueKnowledgeBaseIDs = nil },
+		"issue scope": func(s *ExecutionScope) { s.ReadIssueScopeIDs = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			current := wider
+			revoke(&current)
+			require.False(t, current.MonotonicallyCovers(base))
+		})
+	}
+	for _, field := range []string{
+		"CanManageScope", "AllowKnowledgeCreation", "AllowPublicWeb", "AllowGeneratedFiles",
+		"AllowFileDelivery", "AllowOriginalDelivery", "AllowSandboxShell", "AllowSandboxSkills", "AllowProject",
+	} {
+		t.Run(field, func(t *testing.T) {
+			narrower := *base
+			reflect.ValueOf(&narrower).Elem().FieldByName(field).SetBool(false)
+			require.True(t, base.MonotonicallyCovers(&narrower))
+			require.False(t, narrower.MonotonicallyCovers(base))
+		})
+	}
+	policyOnly := *base
+	policyOnly.OriginalKnowledgeBaseIDs = nil
+	revoked := policyOnly
+	revoked.OpenOriginals = ""
+	require.False(t, revoked.MonotonicallyCovers(&policyOnly))
+}
