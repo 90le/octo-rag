@@ -166,6 +166,103 @@ func TestIMBusyTurnRespondsAndFinishesInboxWithoutEnteringWorker(t *testing.T) {
 	require.NoError(t, <-done)
 }
 
+func TestIMBusyTurnWithTrackedOctoTaskDeliversNoticeBeforeReleasingLease(t *testing.T) {
+	t.Run("busy turn delivers notice while lease is active", func(t *testing.T) {
+		f := newBridgeFixture(t)
+		msg := f.input(t, "owner", "group", "追问进度")
+		f.send(t, msg)
+		req := dequeueBridgeRequest(t, f)
+		require.NotNil(t, req.octoBinding)
+		req.scope = &ExecutionScope{AllowFileDelivery: true}
+
+		entered, release := make(chan struct{}), make(chan struct{})
+		done := make(chan error, 1)
+		go func() {
+			done <- f.service.withIMSessionTurnLock(context.Background(), req.session, func(context.Context) error {
+				close(entered)
+				<-release
+				return nil
+			})
+		}()
+		<-entered
+
+		f.service.executeQARequest(req)
+		close(release)
+		require.NoError(t, <-done)
+
+		reply := f.reply(t, msg)
+		require.Contains(t, reply, "当前会话已有任务正在处理")
+		ref := octoTaskRefBySource(t, f, msg.MessageID)
+		require.Equal(t, octoTaskStateFailed, ref.State)
+		require.Equal(t, "turn_lock_busy", ref.BlockedReason)
+		require.Empty(t, ref.LeaseOwner)
+		require.Nil(t, ref.LeaseExpiresAt)
+		require.NotNil(t, ref.QuiescentAt)
+	})
+
+	t.Run("stopped task still blocks busy notice via octoTaskGate", func(t *testing.T) {
+		f := newBridgeFixture(t)
+		msg := f.input(t, "owner", "group", "被停止的追问")
+		f.send(t, msg)
+		req := dequeueBridgeRequest(t, f)
+		require.NotNil(t, req.octoBinding)
+		req.scope = &ExecutionScope{AllowFileDelivery: true}
+
+		ref := octoTaskRefBySource(t, f, msg.MessageID)
+		now := time.Now().UTC()
+		require.NoError(t, f.service.db.Model(&OctoTaskRef{}).
+			Where("tenant_id = ? AND channel_id = ? AND bot_id = ? AND task_id = ?", 7, "channel", "bot", ref.TaskID).
+			Updates(map[string]any{
+				"state":             octoTaskStateStopping,
+				"stop_requested_at": now,
+				"updated_at":        now,
+			}).Error)
+
+		entered, release := make(chan struct{}), make(chan struct{})
+		done := make(chan error, 1)
+		go func() {
+			done <- f.service.withIMSessionTurnLock(context.Background(), req.session, func(context.Context) error {
+				close(entered)
+				<-release
+				return nil
+			})
+		}()
+		<-entered
+
+		f.service.executeQARequest(req)
+		close(release)
+		require.NoError(t, <-done)
+
+		f.adapter.mu.Lock()
+		replies := append([]string(nil), f.adapter.replies[msg.MessageID]...)
+		f.adapter.mu.Unlock()
+		require.Empty(t, replies, "a stopped task must not emit a busy notice")
+	})
+
+	t.Run("non-busy lock error records turn_lock_unavailable", func(t *testing.T) {
+		f := newBridgeFixture(t)
+		server := miniredis.RunT(t)
+		f.service.redis = redis.NewClient(&redis.Options{Addr: server.Addr()})
+		defer func() { _ = f.service.redis.Close() }()
+
+		msg := f.input(t, "owner", "group", "锁后端异常")
+		f.send(t, msg)
+		req := dequeueBridgeRequest(t, f)
+		require.NotNil(t, req.octoBinding)
+		req.scope = &ExecutionScope{AllowFileDelivery: true}
+		server.Close()
+
+		f.service.executeQARequest(req)
+
+		reply := f.reply(t, msg)
+		require.Contains(t, reply, "本次处理未能安全开始")
+		ref := octoTaskRefBySource(t, f, msg.MessageID)
+		require.Equal(t, octoTaskStateFailed, ref.State)
+		require.Equal(t, "turn_lock_unavailable", ref.BlockedReason)
+		require.Empty(t, ref.LeaseOwner)
+	})
+}
+
 func failingDrainTurn(ctx context.Context, session *types.Session, stop func(context.Context) error) context.Context {
 	turn := types.WithIMSandboxGrant(ctx, types.IMSandboxGrant{SessionID: session.ID, TenantID: session.TenantID, ConfigID: "cfg", AllowShell: true, Revalidate: func(context.Context) error { return nil }})
 	grant, _ := types.IMSandboxGrantFromContext(turn)

@@ -338,6 +338,21 @@ func (s *Service) executeQARequest(req *qaRequest) {
 			s.executeQARequestCore(&locked, turn)
 			req.replayed = locked.replayed
 		})
+		if err != nil && req.ctx.Err() == nil {
+			logger.Warnf(req.ctx, "[IM] Unable to acquire or retain the session sandbox turn: %v", err)
+			if !entered {
+				message := "本次处理未能安全开始，请稍后重试。"
+				if errors.Is(err, redislock.ErrLockBusy) {
+					message = "当前会话已有任务正在处理，请完成后重试。"
+				}
+				// Send the lock-rejection notice while the execution lease is
+				// still active; octoTaskGate still blocks delivery if /stop or
+				// lease expiry has already revoked authority.
+				if sendErr := sendIMFinalReply(req.ctx, req.adapter, req.msg, &ReplyMessage{Content: message, IsFinal: true}); sendErr != nil {
+					logger.Warnf(req.ctx, "[IM] Failed to send turn-lock rejection reply: %v", sendErr)
+				}
+			}
+		}
 		if trackedTask && drained != nil {
 			if entered {
 				select {
@@ -355,9 +370,12 @@ func (s *Service) executeQARequest(req *qaRequest) {
 				if state.stopped() {
 					result = ProcessingStopped
 				} else {
-					reason := "turn_lock_busy"
-					if err != nil && errors.Is(err, context.Canceled) {
+					reason := "turn_lock_unavailable"
+					switch {
+					case err != nil && errors.Is(err, context.Canceled):
 						reason = "interrupted"
+					case err != nil && errors.Is(err, redislock.ErrLockBusy):
+						reason = "turn_lock_busy"
 					}
 					state.observeFailure(reason)
 				}
@@ -366,16 +384,6 @@ func (s *Service) executeQARequest(req *qaRequest) {
 				// container was started for this request.
 				s.confirmOctoTaskIsolation(release, req.octoBinding, nil)
 				cancel()
-			}
-		}
-		if err != nil && req.ctx.Err() == nil {
-			logger.Warnf(req.ctx, "[IM] Unable to acquire or retain the session sandbox turn: %v", err)
-			if !entered {
-				message := "本次处理未能安全开始，请稍后重试。"
-				if errors.Is(err, redislock.ErrLockBusy) {
-					message = "当前会话已有任务正在处理，请完成后重试。"
-				}
-				_ = sendIMFinalReply(req.ctx, req.adapter, req.msg, &ReplyMessage{Content: message, IsFinal: true})
 			}
 		}
 		return
