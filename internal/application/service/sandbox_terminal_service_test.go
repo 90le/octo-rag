@@ -1354,7 +1354,7 @@ func TestSandboxTerminalForeignAdoptionRollback(t *testing.T) {
 }
 
 func TestSandboxTerminalPeerResolvedRecovery(t *testing.T) {
-	for _, mode := range []string{"begin", "open", "rewind", "renew"} {
+	for _, mode := range []string{"begin", "open", "rewind", "renew", "owner"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, s, m, w := webToolsFixture(t)
 			registry := background.NewMemoryActivityRegistry(nil)
@@ -1370,6 +1370,7 @@ func TestSandboxTerminalPeerResolvedRecovery(t *testing.T) {
 			require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("web")))
 			require.ErrorIs(t, w.finish(ctx, nil), sandbox.ErrSandboxFileConflict)
 			l := lockWebSession(webSID)
+			l.owned = mode == "owner"
 			id, p := l.recoveryID, l.recoveryLease
 			l.release(webSID)
 			require.NotEmpty(t, id)
@@ -1383,6 +1384,21 @@ func TestSandboxTerminalPeerResolvedRecovery(t *testing.T) {
 			require.NoError(t, err)
 			require.Empty(t, live)
 			switch mode {
+			case "owner":
+				l = lockWebSession(webSID)
+				err = l.reconcileRemoteRecovery(ctx, registry, w.sessionRef())
+				scheduled := l.retry
+				l.release(webSID)
+				require.NoError(t, err)
+				require.True(t, scheduled)
+				require.Eventually(t, func() bool {
+					webSessions.Lock()
+					defer webSessions.Unlock()
+					return webSessions.byID[webSID] == nil
+				}, 5*time.Second, 20*time.Millisecond)
+				require.False(t, l.owned)
+				require.Equal(t, 1, m.stops)
+				require.False(t, m.running)
 			case "begin":
 				other := &types.CustomAgent{ID: "agent-b", TenantID: 7, Name: "other", Config: types.CustomAgentConfig{AgentMode: "smart-reasoning", SandboxConfigID: "cfg"}}
 				require.NoError(t, s.db.Create(other).Error)
@@ -1942,6 +1958,36 @@ func TestSandboxTerminalPostProvisionLookupFailure(t *testing.T) {
 			require.Greater(t, manager.checks, 2)
 			require.Equal(t, tc.stops, m.stops)
 			require.Equal(t, tc.stops == 0, m.running)
+		})
+	}
+}
+
+func TestSandboxTerminalUnconfirmedCloseRetainsRecovery(t *testing.T) {
+	for _, mode := range []string{"partial", "unchanged"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, s, m, w := webToolsFixture(t)
+			w.activity = background.NewMemoryActivityRegistry(nil)
+			svc := NewSandboxTerminalService(s.sandboxPinner, m, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil, w.activity)
+			term, err := svc.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{})
+			require.NoError(t, err)
+			if mode == "partial" {
+				m.files["/workspace/unfinished.md"] = "partial"
+			}
+			require.NoError(t, term.Session.Close())
+			require.ErrorIs(t, term.OnClose(WithTerminalCloseError(ctx, context.DeadlineExceeded)), context.DeadlineExceeded)
+			require.ErrorIs(t, term.OnClose(ctx), context.DeadlineExceeded)
+			require.Zero(t, m.stops)
+			head, err := w.ws.manifest(ctx, w.ws.scope, "")
+			require.NoError(t, err)
+			require.Nil(t, head)
+			items, err := w.activity.List(ctx, w.sessionRef())
+			require.NoError(t, err)
+			require.Len(t, items, 1)
+			require.Equal(t, interfaces.ActivityKindSandboxTerminalRecovery, items[0].Kind)
+			l := lockWebSession(webSID)
+			defer l.release(webSID)
+			require.True(t, l.unsaved)
+			require.True(t, l.owned)
 		})
 	}
 }

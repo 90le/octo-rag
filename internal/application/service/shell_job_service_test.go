@@ -454,6 +454,9 @@ func TestCancelReportsTheStatusItRead(t *testing.T) {
 	ref := interfaces.SessionRef{TenantID: 7, SessionID: "s"}
 	reader.snapshots["sj_0123"] = ownedRunningShellSnapshot("sj_0123", "s", "sbx1")
 	svc.remoteExec = func(context.Context, string, string, sandbox.ShellExecOptions) (*sandbox.ExecuteResult, error) {
+		snap := reader.snapshots["sj_0123"]
+		snap.Status.State = interfaces.WorkStateSucceeded
+		reader.snapshots["sj_0123"] = snap
 		return &sandbox.ExecuteResult{
 			ExitCode: 0,
 			Stdout:   `{"state":"succeeded","watcher_pid":1,"pgid":2,"exit_code":0}`,
@@ -1387,8 +1390,15 @@ func TestShellJobRenewRunningWorkspaceMarker(t *testing.T) {
 	}
 }
 
+type cancelJobEvents struct{ results []interfaces.WorkResult }
+
+func (e *cancelJobEvents) EmitWorkFinished(_ context.Context, _ interfaces.SessionRef, _ string, result interfaces.WorkResult) error {
+	e.results = append(e.results, result)
+	return nil
+}
+
 func TestShellJobCancelWorkspacePublication(t *testing.T) {
-	for _, mode := range []string{"pending", "conflict", "saved", "finished-during-cancel"} {
+	for _, mode := range []string{"pending", "conflict", "saved", "finished-during-cancel", "unreadable", "foreign"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, _, mgr, w := webToolsFixture(t)
 			svc, reader, index, bg := newRemoteServiceFixture(t)
@@ -1398,6 +1408,13 @@ func TestShellJobCancelWorkspacePublication(t *testing.T) {
 			const file = "/workspace/result.txt"
 			svc.newJobID = func() (string, error) { return id, nil }
 			snap := ownedRunningShellSnapshot(id, ref.SessionID, "sbx1")
+			snap.Meta.OutputSeen = true
+			snap.Meta.OutputDir = "/workspace/output"
+			events := &cancelJobEvents{}
+			svc.lifecycle.Events = events
+			svc.listFiles = func(context.Context, string, string) ([]sandbox.RemoteDirEntry, error) {
+				return []sandbox.RemoteDirEntry{{Name: "report.txt", Path: "/workspace/output/report.txt", Type: sandbox.RemoteEntryFile, Size: 6}}, nil
+			}
 			reader.snapshots[id] = snap
 			submit := webJobSubmitter{svc, w}
 			sub, err := submit.SubmitShellJob(ctx, ref, tools.ShellJobSubmitRequest{Command: "true", RunID: "run"})
@@ -1408,12 +1425,23 @@ func TestShellJobCancelWorkspacePublication(t *testing.T) {
 			if mode == "conflict" {
 				require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, file, []byte("newer")))
 			}
-			if mode == "finished-during-cancel" {
+			snap.Status.State = interfaces.WorkStateSucceeded
+			snap.Stdout.Text = "final output"
+			snap.Stderr.Text = "final diagnostics"
+			if mode == "finished-during-cancel" || mode == "unreadable" || mode == "foreign" {
 				svc.remoteExec = func(context.Context, string, string, sandbox.ShellExecOptions) (*sandbox.ExecuteResult, error) {
+					reader.snapshots[id] = snap
+					if mode == "unreadable" {
+						reader.errs = map[string]error{id: context.DeadlineExceeded}
+					}
+					if mode == "foreign" {
+						other := snap
+						other.Meta.SessionID = "other"
+						reader.snapshots[id] = other
+					}
 					return &sandbox.ExecuteResult{Stdout: `{"state":"succeeded"}`}, nil
 				}
 			} else {
-				snap.Status.State = interfaces.WorkStateSucceeded
 				reader.snapshots[id] = snap
 			}
 			caller := svc
@@ -1423,6 +1451,18 @@ func TestShellJobCancelWorkspacePublication(t *testing.T) {
 				caller.boundSandbox = svc.boundSandbox
 			}
 			results, err := caller.Cancel(ctx, ref, []string{id})
+			if mode == "unreadable" || mode == "foreign" {
+				require.Error(t, err)
+				require.Empty(t, results)
+				require.Empty(t, events.results)
+				entries, e := index.Entries(ctx)
+				require.NoError(t, e)
+				require.Len(t, entries, 1)
+				notices, e := bg.Inbox.Pending(ctx, ref)
+				require.NoError(t, e)
+				require.Empty(t, notices)
+				return
+			}
 			require.NoError(t, err)
 			require.Len(t, results, 1)
 			result := results[0]
@@ -1435,6 +1475,13 @@ func TestShellJobCancelWorkspacePublication(t *testing.T) {
 				return
 			}
 			require.True(t, result.Terminal)
+			require.IsType(t, ShellJobPayload{}, result.Payload)
+			payload := result.Payload.(ShellJobPayload)
+			require.Equal(t, "final output", payload.Stdout)
+			require.Contains(t, payload.Stderr, "final diagnostics")
+			require.Equal(t, []string{"sandbox:report.txt"}, result.OutputFiles)
+			require.Equal(t, result.OutputFiles, payload.OutputFiles)
+			require.Equal(t, []interfaces.WorkResult{result}, events.results)
 			if mode == "conflict" {
 				require.Equal(t, interfaces.WorkStateFailed, result.State)
 				require.Contains(t, result.Payload.(ShellJobPayload).Stderr, workspaceSyncFailure)
@@ -1458,6 +1505,9 @@ func TestShellJobCancelWorkspacePublication(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, notices, 1)
 			require.Contains(t, notices[0].Text, result.State)
+			require.Contains(t, notices[0].Text, "sandbox:report.txt")
+			require.Contains(t, notices[0].Text, "final output")
+			require.Contains(t, notices[0].Text, "final diagnostics")
 			if mode == "conflict" {
 				require.Contains(t, notices[0].Text, workspaceSyncFailure)
 			}

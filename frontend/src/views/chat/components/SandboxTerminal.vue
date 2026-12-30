@@ -5,7 +5,7 @@
             role="alert" @mousedown.stop>
             <t-icon name="error-circle" size="16px" />
             <div>
-                {{ status === 'ready' ? t('chat.sandbox.pendingRecovery') : t('chat.sandbox.workspaceSaveFailed') }}
+                {{ workspaceSaveError ? t('chat.sandbox.workspaceSaveFailed') : t('chat.sandbox.pendingRecovery') }}
                 <div v-if="saveDetail">{{ saveDetail }}</div>
             </div>
         </div>

@@ -1778,3 +1778,40 @@ func TestWebWorkspaceDisabledSkipsStorageFailure(t *testing.T) {
 	require.ErrorIs(t, err, ErrWorkspacePolicyUnavailable)
 	require.Equal(t, 1, resolver.calls)
 }
+
+func TestWebWorkspaceReservedCaseRetainsUserFiles(t *testing.T) {
+	for _, rel := range []string{"Output/report.md", "Input/a.txt", ".Skills/a.txt", "code/.GIT/config", ".Octo-workspace-scope", ".Octo-restore-upload"} {
+		t.Run(rel, func(t *testing.T) {
+			ctx, s, m, w := webToolsFixture(t)
+			w.activity = background.NewMemoryActivityRegistry(nil)
+			file := "/workspace/" + rel
+			m.files[file] = "draft"
+			require.ErrorIs(t, w.prepareScope(ctx, &webLiveSession{}, true), ErrWorkspaceConflict)
+			require.Zero(t, m.stops+m.markers)
+			delete(m.files, file)
+			svc := NewSandboxTerminalService(s.sandboxPinner, m, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil, w.activity)
+			term, err := svc.EnsureSessionTerminal(ctx, webSID, SandboxPin{ConfigID: "cfg"}, sandbox.RemoteTerminalOptions{})
+			require.NoError(t, err)
+			m.files[file] = "draft"
+			_, _, err = w.compareTree(ctx, &webLiveSession{}, nil)
+			require.ErrorIs(t, err, ErrWorkspaceManifest)
+			require.NoError(t, term.Session.Close())
+			require.ErrorIs(t, term.OnClose(ctx), ErrWorkspaceManifest)
+			require.Zero(t, m.stops)
+			require.Equal(t, "draft", m.files[file])
+			items, err := w.activity.List(ctx, w.sessionRef())
+			require.NoError(t, err)
+			require.Len(t, items, 1)
+			require.Equal(t, interfaces.ActivityKindSandboxTerminalRecovery, items[0].Kind)
+		})
+	}
+	ctx, _, m, w := webToolsFixture(t)
+	require.NoError(t, w.begin(ctx))
+	for _, rel := range []string{"output/artifact.txt", "input/upload.pdf", ".skills/s/SKILL.md", "code/.git/config", ".octo-restore-upload"} {
+		m.files["/workspace/"+rel] = "runtime"
+	}
+	require.NoError(t, w.finish(ctx, nil))
+	head, err := w.ws.manifest(ctx, w.ws.scope, "")
+	require.NoError(t, err)
+	require.Nil(t, head)
+}

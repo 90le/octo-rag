@@ -326,6 +326,12 @@ export function useSandboxTerminal(
     }
   }
 
+  function clearWorkspaceWarning() {
+    pendingRecovery.value = false
+    workspaceSaveError.value = ''
+    workspaceSaveReason.value = ''
+  }
+
   function handleControlFrame(raw: string) {
     let frame: SandboxTerminalControlFrame
     try {
@@ -334,12 +340,12 @@ export function useSandboxTerminal(
       return
     }
     switch (frame.type) {
+      case 'workspace_saved':
+        clearWorkspaceWarning()
+        break
       case 'ready':
-        pendingRecovery.value = frame.pending_recovery === true
-        if (!pendingRecovery.value) {
-          workspaceSaveError.value = ''
-          workspaceSaveReason.value = ''
-        }
+        if (frame.pending_recovery === true) pendingRecovery.value = true
+        else clearWorkspaceWarning()
         status.value = 'ready'
         readyReceived = true
         reattachable.value = frame.reattachable !== false
@@ -444,9 +450,7 @@ export function useSandboxTerminal(
     resize: sendResize,
     dispose() {
       connection.cancel()
-      pendingRecovery.value = false
-      workspaceSaveError.value = ''
-      workspaceSaveReason.value = ''
+      clearWorkspaceWarning()
       clearReconnectTimer()
       clearPingTimer()
       if (ws) {

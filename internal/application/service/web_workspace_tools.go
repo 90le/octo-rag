@@ -244,16 +244,18 @@ func (*webWorkspaceTools) UnifiedWorkspacePaths() bool { return true }
 // Physical legacy project files are user data even before a scope exists.
 func (w *webWorkspaceTools) isLegacyPopulated(rel string) bool {
 	first, _, _ := strings.Cut(rel, "/")
-	switch strings.ToLower(first) {
+	switch first {
 	case "input", "output", ".skills", webScopeFile:
 		return false
 	}
 	return !strings.HasPrefix(rel, webRestorePrefix) && !w.outputPath(w.layout.Root+"/"+rel) &&
-		!strings.Contains("/"+strings.ToLower(rel)+"/", "/.git/")
+		!strings.Contains("/"+rel+"/", "/.git/")
 }
 
 func (w *webWorkspaceTools) excluded(rel string) bool {
-	return workspace.LegacyProjectPrefix(rel) || !w.isLegacyPopulated(rel)
+	// Disk exclusions are case-sensitive. A case variant is user data,
+	// but cannot be committed as a portable manifest path.
+	return workspace.LegacyProjectPrefix(rel) || !w.isLegacyPopulated(rel) || !w.isLegacyPopulated(strings.ToLower(rel))
 }
 
 func (w *webWorkspaceTools) webPath(file string) (string, bool, error) {
@@ -1435,6 +1437,9 @@ func (l *webLiveSession) reconcileRemoteRecovery(ctx context.Context, activity i
 	}
 	if w.clearLostUnsaved(ctx, l) || (!l.tainted && w.unchangedAgainstHead(ctx, l)) {
 		l.forgetRecovery(ctx)
+		if l.owned && l.active == 0 && !l.unsaved {
+			w.retryReclaim(ctx, l)
+		}
 		return nil
 	}
 	return w.protectRecovery(ctx, l)
@@ -2052,7 +2057,7 @@ func (w *webWorkspaceTools) finishHolderLocked(ctx context.Context, l *webLiveSe
 	defer cancel()
 	interrupted := denied == errBackgroundInterrupted || denied == errProviderInterrupted ||
 		errors.Is(denied, context.Canceled) || errors.Is(denied, context.DeadlineExceeded)
-	cleanJob := interrupted && !errors.Is(denied, ErrWorkspaceConflict) && l.active == 0 && !l.unsaved && !l.aborted && !l.tainted && w.unchangedAfterJob(cleanup, l)
+	cleanJob := interrupted && TerminalCloseError(ctx) == nil && !errors.Is(denied, ErrWorkspaceConflict) && l.active == 0 && !l.unsaved && !l.aborted && !l.tainted && w.unchangedAfterJob(cleanup, l)
 	l.unsaved = !l.tainted && !cleanJob && (syncErr != nil || denied != nil)
 	if l.active == 0 {
 		defer func() { l.aborted = false }()

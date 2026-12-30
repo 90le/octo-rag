@@ -35,6 +35,22 @@ func IsTerminalReclaimOnlyError(err error) bool {
 	return errors.As(err, &reclaim) && err == reclaim
 }
 
+type terminalCloseErrorKey struct{}
+
+// WithTerminalCloseError carries an unconfirmed PTY shutdown into OnClose.
+func WithTerminalCloseError(ctx context.Context, err error) context.Context {
+	if err == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, terminalCloseErrorKey{}, err)
+}
+
+// TerminalCloseError returns the provider's shutdown error, if any.
+func TerminalCloseError(ctx context.Context) error {
+	err, _ := ctx.Value(terminalCloseErrorKey{}).(error)
+	return err
+}
+
 // SessionTerminal bundles an opened PTY with the backend that serves it, so
 // the WebSocket layer can include the backend in its ready frame.
 type SessionTerminal struct {
@@ -579,17 +595,23 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 	term.PendingRecovery = l.unsaved
 	handedOff = true
 	adoptedRemote = false
-	closeOnce := sync.OnceValue(func() error {
-		if stopClose != nil {
-			stopClose()
-		}
-		stopPrep()
-		call, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
-		defer cancel()
-		denied := term.Reauthorize(call)
-		return w.finishTerminal(call, denied, lease)
-	})
-	term.OnClose = func(context.Context) error { return closeOnce() }
+	var closeOnce sync.Once
+	var closeResult error
+	term.OnClose = func(closeCtx context.Context) error {
+		closeOnce.Do(func() {
+			if stopClose != nil {
+				stopClose()
+			}
+			stopPrep()
+			call, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+			defer cancel()
+			closeErr := TerminalCloseError(closeCtx)
+			call = WithTerminalCloseError(call, closeErr)
+			denied := errors.Join(term.Reauthorize(call), closeErr)
+			closeResult = w.finishTerminal(call, denied, lease)
+		})
+		return closeResult
+	}
 	return term, nil
 }
 

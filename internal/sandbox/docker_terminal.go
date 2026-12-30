@@ -23,13 +23,13 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"strconv"
 	"sync"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/moby/moby/client"
 )
 
@@ -47,8 +47,7 @@ const (
 	// daemon still reports the exec as running: the hijacked stream can hit
 	// EOF before the daemon records the exit code.
 	dockerTerminalInspectPoll = 100 * time.Millisecond
-	// dockerTerminalKillTimeout bounds the best-effort terminate exec issued
-	// when a terminal is closed while its shell is still alive.
+	// Bound termination and confirmation together, even after disconnect.
 	dockerTerminalKillTimeout = 10 * time.Second
 )
 
@@ -229,6 +228,7 @@ type dockerTerminalSession struct {
 	// killOnce serialises the terminate exec: pump reaching its end and an
 	// explicit Close can both arrive, and the kill must run at most once.
 	killOnce   sync.Once
+	killErr    error
 	inspectCtx context.Context
 }
 
@@ -278,17 +278,25 @@ func (s *dockerTerminalSession) pump() {
 func (s *dockerTerminalSession) inspectExitCode() int {
 	ctx, cancel := context.WithTimeout(s.inspectCtx, dockerTerminalInspectTimeout)
 	defer cancel()
+	code, err := s.waitExit(ctx, s.execID)
+	if err != nil {
+		return -1
+	}
+	return code
+}
+
+func (s *dockerTerminalSession) waitExit(ctx context.Context, id string) (int, error) {
 	for {
-		inspected, err := s.api.ExecInspect(ctx, s.execID, client.ExecInspectOptions{})
+		inspected, err := s.api.ExecInspect(ctx, id, client.ExecInspectOptions{})
 		if err != nil {
-			return -1
+			return -1, dockerError("terminal inspect", err)
 		}
 		if !inspected.Running {
-			return inspected.ExitCode
+			return inspected.ExitCode, nil
 		}
 		select {
 		case <-ctx.Done():
-			return -1
+			return -1, ctx.Err()
 		case <-time.After(dockerTerminalInspectPoll):
 		}
 	}
@@ -344,36 +352,48 @@ func (s *dockerTerminalSession) Resize(ctx context.Context, cols, rows uint32) e
 // process until the container is swept. Safe to call more than once.
 func (s *dockerTerminalSession) Close() error {
 	s.teardown()
-	s.terminate()
-	return nil
+	s.killOnce.Do(func() { s.killErr = s.terminate() })
+	return s.killErr
 }
 
-// terminate hangs up the exec's shell and the processes it started, best
-// effort. It runs from Close only, but Close follows every session end,
-// including a shell that already exited on its own: then the shell is gone and
-// the hangup only reaches jobs it left behind. Runs at most once.
-//
-// A failed terminate leaves the shell running until the container is swept, so
-// it is logged: nothing else would ever surface the leak.
-func (s *dockerTerminalSession) terminate() {
-	s.killOnce.Do(func() {
-		ctx, cancel := context.WithTimeout(s.inspectCtx, dockerTerminalKillTimeout)
-		defer cancel()
-		created, err := s.api.ExecCreate(ctx, s.containerID, client.ExecCreateOptions{
-			Cmd:  dockerTerminalKillCmd(s.terminalID),
-			User: dockerExecUser(""),
-		})
-		if err != nil {
-			logger.Warnf(ctx, "[sandbox-terminal] docker terminate exec create failed container=%s exec=%s: %v",
-				s.containerID, s.execID, err)
-			return
-		}
-		// Detached: the kill outlives this context and needs no output.
-		if _, err := s.api.ExecStart(ctx, created.ID, client.ExecStartOptions{Detach: true}); err != nil {
-			logger.Warnf(ctx, "[sandbox-terminal] docker terminate exec start failed container=%s exec=%s: %v",
-				s.containerID, s.execID, err)
-		}
+// A disconnected stream does not prove that the PTY stopped writing.
+// Wait for both the hangup helper and the original exec before sync-back.
+func (s *dockerTerminalSession) terminate() error {
+	ctx, cancel := context.WithTimeout(s.inspectCtx, dockerTerminalKillTimeout)
+	defer cancel()
+	created, err := s.api.ExecCreate(ctx, s.containerID, client.ExecCreateOptions{
+		Cmd: dockerTerminalKillCmd(s.terminalID), User: dockerExecUser(""),
+		AttachStdout: true, AttachStderr: true,
 	})
+	if err != nil {
+		return dockerError("terminal terminate create", err)
+	}
+	stream, err := s.api.ExecAttach(ctx, created.ID, client.ExecAttachOptions{})
+	if err != nil {
+		return dockerError("terminal terminate attach", err)
+	}
+	// Hijacked reads outlive the request unless the connection is closed.
+	stop := context.AfterFunc(ctx, stream.Close)
+	defer func() {
+		if stop() {
+			stream.Close()
+		}
+	}()
+	if _, err := io.Copy(io.Discard, stream.Reader); err != nil {
+		return dockerError("terminal terminate stream", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	code, err := s.waitExit(ctx, created.ID)
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return fmt.Errorf("terminal termination unconfirmed: helper exited %d", code)
+	}
+	_, err = s.waitExit(ctx, s.execID)
+	return err
 }
 
 // dockerTerminalKillCmd builds the argv that hangs up an abandoned PTY shell
@@ -415,7 +435,13 @@ s=$(cat "/proc/$q/stat" 2>/dev/null) || continue
 set -- ${s##*) }
 [ "$4" = "$q" ] && kill -9 "$q" 2>/dev/null
 done
-exit 0`
+# Allow HUP handlers to flush. Never force-kill deliberately detached jobs,
+# but do not certify a clean workspace while a tagged process survives.
+for retry in 1 2 3 4 5; do
+  [ -n "$(carriers)" ] || exit 0
+  sleep 1
+done
+[ -z "$(carriers)" ]`
 	return []string{"/bin/sh", "-c", script, "weknora-terminate", token}
 }
 

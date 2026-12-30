@@ -799,6 +799,10 @@ func ParseShellJobNoticeState(text string) string {
 	}
 }
 
+// cancelCompletionKey selects the output-bearing notice when cancellation
+// wins the race to publish a terminal workspace job.
+type cancelCompletionKey struct{}
+
 // Cancel asks the watcher of each id to stop. The returned state is whatever
 // status.json said at that moment; the durable terminal state arrives as a notice.
 func (s *ShellJobService) Cancel(ctx context.Context, ref interfaces.SessionRef,
@@ -834,33 +838,38 @@ func (s *ShellJobService) cancelRemoteJob(ctx context.Context, ref interfaces.Se
 	if s.remoteRead == nil || s.remoteExec == nil {
 		return interfaces.WorkResult{}, fmt.Errorf("remote shell jobs are unavailable")
 	}
-	snapshots, errs := s.remoteRead(maintenanceCtx(ctx, ref), ref, []string{id}, map[string]string{id: sandboxID})
-	if err := errs[id]; err != nil {
+	read := func() (sandbox.ShellJobSnapshot, error) {
+		snapshots, errs := s.remoteRead(maintenanceCtx(ctx, ref), ref, []string{id}, map[string]string{id: sandboxID})
+		if err := errs[id]; err != nil {
+			return sandbox.ShellJobSnapshot{}, err
+		}
+		if len(snapshots) != 1 {
+			return sandbox.ShellJobSnapshot{}, fmt.Errorf("unreadable cancellation status for %s", id)
+		}
+		snap := snapshots[0]
+		if snap.Missing || snap.Meta.ID != id || snap.Meta.TenantID != ref.TenantID ||
+			snap.Meta.SessionID != ref.SessionID || snap.Meta.SandboxID != sandboxID {
+			return sandbox.ShellJobSnapshot{}, interfaces.ErrWorkNotFound
+		}
+		return snap, nil
+	}
+	snap, err := read()
+	if err != nil {
 		return interfaces.WorkResult{}, err
 	}
-	if len(snapshots) != 1 {
-		return interfaces.WorkResult{}, fmt.Errorf("unreadable cancellation status for %s", id)
-	}
-	snap := snapshots[0]
-	if snap.Missing || snap.Meta.ID != id || snap.Meta.TenantID != ref.TenantID ||
-		snap.Meta.SessionID != ref.SessionID || snap.Meta.SandboxID != sandboxID {
-		return interfaces.WorkResult{}, interfaces.ErrWorkNotFound
-	}
-	// A cancel can race with normal exit. In either terminal path the
-	// workspace must settle before the caller sees completion. Forced
-	// deletion owns its separate cleanup handoff under the session lock.
-	finish := func(result interfaces.WorkResult) (interfaces.WorkResult, error) {
-		if force || !result.Terminal {
-			return result, nil
+	finish := func(final sandbox.ShellJobSnapshot) (interfaces.WorkResult, error) {
+		if force || !interfaces.IsTerminalWorkState(final.Status.State) {
+			return interfaces.WorkResult{ID: id, State: final.Status.State, Title: final.Meta.Title, Terminal: interfaces.IsTerminalWorkState(final.Status.State)}, nil
 		}
 		entry := ShellJobIndexEntry{SessionRef: ref, WorkID: id, SandboxID: sandboxID}
-		if err := s.settleWorkspaceStatus(ctx, entry, snap, &result); err != nil {
+		result := s.applyOutputFiles(ctx, ref, ShellJobResult(final, false), final.Meta)
+		if err := s.settleWorkspaceStatus(context.WithValue(ctx, cancelCompletionKey{}, true), entry, final, &result); err != nil {
 			return interfaces.WorkResult{}, err
 		}
 		return result, nil
 	}
 	if interfaces.IsTerminalWorkState(snap.Status.State) {
-		return finish(interfaces.WorkResult{ID: id, State: snap.Status.State, Terminal: true})
+		return finish(snap)
 	}
 	if snap.Status.State != interfaces.WorkStateRunning {
 		return interfaces.WorkResult{}, fmt.Errorf("unreadable cancellation status for %s", id)
@@ -883,11 +892,21 @@ func (s *ShellJobService) cancelRemoteJob(ctx context.Context, ref interfaces.Se
 		(status.State != interfaces.WorkStateRunning && !interfaces.IsTerminalWorkState(status.State)) {
 		return interfaces.WorkResult{}, fmt.Errorf("cancel status unreadable for %s; retry cancellation", id)
 	}
+	if !force && interfaces.IsTerminalWorkState(status.State) {
+		// The cancel script only returns status.json. Re-read the final
+		// streams and validate ownership again before claiming publication.
+		// Leave an unreadable or inconsistent snapshot for the sweeper.
+		final, err := read()
+		if err != nil {
+			return interfaces.WorkResult{}, err
+		}
+		if final.Status.State != status.State {
+			return interfaces.WorkResult{}, fmt.Errorf("inconsistent final cancellation status for %s", id)
+		}
+		return finish(final)
+	}
 	snap.Status = status
-	return finish(interfaces.WorkResult{
-		ID: id, State: status.State, Title: snap.Meta.Title,
-		Terminal: interfaces.IsTerminalWorkState(status.State),
-	})
+	return finish(snap)
 }
 
 // sandboxFor is the expected sandbox of each id. The index member wins.
@@ -1312,10 +1331,6 @@ func (s *ShellJobService) settleWorkspaceStatus(ctx context.Context, entry Shell
 	if !result.Terminal {
 		return nil
 	}
-	if syncFailed && result.Payload == nil {
-		// Cancellation normally returns no stdout/stderr payload.
-		result.Payload = ShellJobPayload{WorkID: entry.WorkID, SessionID: entry.SessionRef.SessionID, State: result.State, Stderr: workspaceSyncFailure}
-	}
 	return s.finishWorkspaceStatus(ctx, entry, snap, *result, syncFailed)
 }
 
@@ -1359,6 +1374,16 @@ func (s *ShellJobService) publishTerminal(ctx context.Context, ref interfaces.Se
 	}
 	s.recordShellJobOutcome(ctx, ref, entry.WorkID, result.State)
 	notice := shellJobNotice(entry.WorkID, snap, result.State, result.OutputFiles)
+	if ctx.Value(cancelCompletionKey{}) == true {
+		// Stream views already respect the shell read budget. Quote each
+		// one so embedded newlines cannot split a model-facing notice.
+		if snap.Stdout.Text != "" {
+			notice.Text += fmt.Sprintf(" stdout=%q", snap.Stdout.Text)
+		}
+		if snap.Stderr.Text != "" {
+			notice.Text += fmt.Sprintf(" stderr=%q", snap.Stderr.Text)
+		}
+	}
 	if syncFailed {
 		notice.Text += " " + workspaceSyncFailure
 	}

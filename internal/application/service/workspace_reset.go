@@ -103,7 +103,8 @@ func gitWorkspaceEnsureRepo() string {
 }
 
 func gitWorkspacePruneAndClean(keepScope bool) string {
-	clean := "git_ws clean -fdx"
+	// A second force flag also removes untracked nested Git repositories.
+	clean := "git_ws clean -fdx -f"
 	if keepScope {
 		// Checkpoints intentionally leave this identity file untracked.
 		clean += " -e '/.octo-workspace-scope'"

@@ -519,3 +519,45 @@ func TestWorkspaceGitLayoutManagedEmptyReset(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkspaceGitLayoutNestedRepositoryReset(t *testing.T) {
+	requireGit(t)
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("sh unavailable")
+	}
+	for _, mode := range []string{"commit", "empty"} {
+		t.Run(mode, func(t *testing.T) {
+			root, repo, env := splitGitDirs(t)
+			layout := sandbox.RemoteWorkspaceLayout()
+			layout.Root, layout.GitDir = filepath.ToSlash(root), filepath.ToSlash(repo)
+			run := func(script string) string {
+				cmd := exec.CommandContext(t.Context(), sh, "-ec", script)
+				cmd.Dir, cmd.Env = root, append(env, "MSYS2_ARG_CONV_EXCL=/.octo-workspace-scope")
+				out, err := cmd.CombinedOutput()
+				require.NoError(t, err, string(out))
+				return lastNonEmptyLine(string(out))
+			}
+			marker := filepath.Join(root, webScopeFile)
+			scope := digestOf("managed")
+			require.NoError(t, os.WriteFile(marker, []byte(scope), 0o600))
+			sha := run(checkpointScriptForScope(layout, "first", scope))
+			run("git init -q code")
+			nested := filepath.Join(root, "code")
+			require.DirExists(t, filepath.Join(nested, ".git"))
+			require.NoError(t, os.WriteFile(filepath.Join(nested, "a.txt"), []byte("later"), 0o600))
+			if mode == "commit" {
+				runner := &layoutRunner{layout: layout}
+				require.NoError(t, resetWorkspaceToScopedCommit(t.Context(), runner, "session", sha, "bound", scope))
+				run(runner.cmds[0])
+				got, err := os.ReadFile(marker)
+				require.NoError(t, err)
+				require.Equal(t, scope, string(got))
+			} else {
+				run(workspaceManagedEmptyResetScriptFor(layout))
+				require.NoFileExists(t, marker)
+			}
+			require.NoDirExists(t, nested)
+		})
+	}
+}

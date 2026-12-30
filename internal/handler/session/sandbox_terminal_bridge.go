@@ -340,22 +340,32 @@ func workspaceSaveErrorFrame(err error) terminalControlFrame {
 func (b *terminalBridge) teardownLocked() {
 	b.cancel()
 	// Docker cannot reattach, so its Close ends the shell.
-	if err := b.terminal.Session.Close(); err != nil {
-		logger.Debugf(b.ctx, "[sandbox-terminal] close failed session=%s: %v",
-			b.session, err)
+	closeErr := b.terminal.Session.Close()
+	if closeErr != nil {
+		logger.Warnf(b.ctx, "[sandbox-terminal] close failed session=%s: %v", b.session, closeErr)
 	}
 	if b.terminal.OnClose != nil {
 		call, cancel := context.WithTimeout(context.WithoutCancel(b.ctx), time.Minute)
 		defer cancel()
-		if err := b.terminal.OnClose(call); service.IsTerminalReclaimOnlyError(err) {
+		err := b.terminal.OnClose(service.WithTerminalCloseError(call, closeErr))
+		if service.IsTerminalReclaimOnlyError(err) {
 			logger.Warnf(call, "[sandbox-terminal] workspace saved, sandbox reclaim failed session=%s: %v", b.session, err)
-		} else if err != nil {
+			err = nil
+		}
+		if err == nil {
+			err = closeErr
+		}
+		if err != nil {
 			logger.Warnf(call, "[sandbox-terminal] workspace close failed session=%s: %v", b.session, err)
-			switch b.teardownReason {
-			case "client_disconnected", "output_write_failed", "ping_failed":
-				// No working socket. The next ready frame reports pending recovery.
-			default:
+		}
+		switch b.teardownReason {
+		case "client_disconnected", "output_write_failed", "ping_failed":
+			// No working socket. The next ready frame reports pending recovery.
+		default:
+			if err != nil {
 				b.sendControl(workspaceSaveErrorFrame(err))
+			} else {
+				b.sendControl(terminalControlFrame{Type: "workspace_saved"})
 			}
 		}
 	}

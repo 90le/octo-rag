@@ -205,3 +205,33 @@ test('terminal save reasons select local guidance and preserve unknown server me
     }
   }
 })
+
+test('workspace_saved clears recovery before or after exit and survives idle close', async t => {
+  for (const exitFirst of [false, true]) {
+    const f = terminalFixture(t)
+    await f.connect()
+    f.frame({ type: 'error', code: 'workspace_save_failed', reason: 'save_conflict', message: 'Conflict' })
+    f.idle()
+    await f.connect(true)
+    assert.equal(f.session.pendingRecovery.value, true)
+    if (exitFirst) f.frame({ type: 'exited' })
+    f.frame({ type: 'workspace_saved' })
+    if (!exitFirst) f.frame({ type: 'exited' })
+    assert.equal(f.session.status.value, 'exited')
+    f.idle()
+    assert.equal(f.session.pendingRecovery.value, false)
+    assert.equal(f.session.workspaceSaveError.value, '')
+    assert.equal(f.session.workspaceSaveReason.value, '')
+  }
+})
+
+test('disconnect without a save result keeps pending recovery without inventing an error', async t => {
+  const f = terminalFixture(t)
+  await f.connect(true)
+  f.frame({ type: 'exited' })
+  f.idle()
+  assert.equal(f.session.pendingRecovery.value, true)
+  assert.equal(f.session.workspaceSaveError.value, '')
+  assert.equal(f.session.workspaceSaveReason.value, '')
+  assert.match(terminal, /workspaceSaveError \? t\('chat\.sandbox\.workspaceSaveFailed'\) : t\('chat\.sandbox\.pendingRecovery'\)/)
+})

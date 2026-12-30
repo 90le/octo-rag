@@ -25,6 +25,7 @@ type fakeTerminalSession struct {
 	pid         uint32
 	idle        time.Duration
 	pending     bool
+	closeErr    error
 	onClose     func(context.Context) error
 	reauthorize func(context.Context) error
 	closes      atomic.Int32
@@ -47,7 +48,7 @@ func (s *fakeTerminalSession) Close() error {
 	if s.closes.Add(1) == 1 {
 		close(s.out)
 	}
-	return nil
+	return s.closeErr
 }
 
 // serveTerminalBridge stands up a real WebSocket endpoint driven by
@@ -202,6 +203,7 @@ func TestTerminalBridgeIdleHook(t *testing.T) {
 	client := serveTerminalBridge(t, pty, nil)
 	require.Equal(t, "ready", readTerminalFrame(t, client).Type)
 	require.Equal(t, terminalErrIdle, readTerminalFrame(t, client).Code)
+	require.Equal(t, "workspace_saved", readTerminalFrame(t, client).Type)
 	select {
 	case ok := <-done:
 		require.True(t, ok)
@@ -295,7 +297,41 @@ func TestTerminalBridgeReclaimOnlyDoesNotReportSaveFailure(t *testing.T) {
 	require.Equal(t, "ready", readTerminalFrame(t, conn).Type)
 	pty.out <- sandbox.RemoteTerminalEvent{Exited: true}
 	require.Equal(t, "exited", readTerminalFrame(t, conn).Type)
+	require.Equal(t, "workspace_saved", readTerminalFrame(t, conn).Type)
 	_, payload, err := conn.ReadMessage()
 	require.Error(t, err, "unexpected frame: %s", payload)
 	require.True(t, websocket.IsCloseError(err, websocket.CloseAbnormalClosure, websocket.CloseNormalClosure))
+}
+
+func TestTerminalBridgeCloseResult(t *testing.T) {
+	for _, mode := range []string{"clean", "unconfirmed"} {
+		t.Run(mode, func(t *testing.T) {
+			pty := newFakeTerminalSession()
+			pty.pending = true
+			if mode == "unconfirmed" {
+				pty.closeErr = context.DeadlineExceeded
+			}
+			seen := make(chan error, 1)
+			pty.onClose = func(ctx context.Context) error {
+				err := service.TerminalCloseError(ctx)
+				seen <- err
+				return err
+			}
+			conn := serveTerminalBridge(t, pty, nil)
+			require.True(t, readTerminalFrame(t, conn).PendingRecovery)
+			pty.out <- sandbox.RemoteTerminalEvent{Exited: true}
+			require.Equal(t, "exited", readTerminalFrame(t, conn).Type)
+			result := readTerminalFrame(t, conn)
+			require.ErrorIs(t, <-seen, pty.closeErr)
+			if mode == "clean" {
+				require.Equal(t, "workspace_saved", result.Type)
+			} else {
+				require.Equal(t, "error", result.Type)
+				require.Equal(t, "workspace_save_failed", result.Code)
+				require.Equal(t, "save_unconfirmed", result.Reason)
+			}
+			_, _, err := conn.ReadMessage()
+			require.Error(t, err)
+		})
+	}
 }
