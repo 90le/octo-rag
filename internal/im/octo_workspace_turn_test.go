@@ -1422,3 +1422,78 @@ func TestIMProjectReportSinkDoesNotSendBeforeCommit(t *testing.T) {
 		})
 	}
 }
+
+func TestFinishIMProjectTurnIncompleteResumeProof(t *testing.T) {
+	incompleteProof := func() *types.ResultSourceProof {
+		return &types.ResultSourceProof{
+			Version:   types.ResultSourceProofVersion,
+			Complete:  false,
+			Authority: types.SourceProofAuthorityRuntime,
+		}
+	}
+
+	t.Run("text-only unchanged turn succeeds without aborting answer", func(t *testing.T) {
+		f := newResendFixture(t)
+		ctx, _, msg, _, log := projectOutputContextFor(t, f, "请根据知识库和 Wiki 说明该标签的适用范围")
+		ctx = projectNativeContext(ctx)
+		msg.ExecutionContext.ResultSourceProof = incompleteProof()
+		session := &fakeProjectTurnSession{log: log, noChange: true}
+
+		_, answer, err := f.service.finishIMProjectTurn(ctx, session, msg, "完整回答内容")
+		require.NoError(t, err)
+		require.Equal(t, "完整回答内容", answer)
+		require.True(t, session.finished)
+		require.False(t, session.aborted)
+	})
+
+	t.Run("staged output turn still fails closed on incomplete proof", func(t *testing.T) {
+		f := newResendFixture(t)
+		ctx, _, msg, _, log := projectDeliveryContext(t, f)
+		msg.ExecutionContext.ResultSourceProof = incompleteProof()
+		result, err := octobusiness.NewFileDeliveryTool().Execute(
+			ctx, json.RawMessage(`{"name":"draft.txt","content":"hello"}`),
+		)
+		require.NoError(t, err)
+		require.True(t, result.Success, result.Error)
+		session := &fakeProjectTurnSession{log: log, noChange: true}
+
+		_, _, err = f.service.finishIMProjectTurn(ctx, session, msg, "done")
+		require.ErrorIs(t, err, ErrScopeDenied)
+		require.True(t, session.aborted)
+		require.False(t, session.finished)
+		require.Empty(t, f.transport.sent)
+	})
+
+	t.Run("mutation turn receives ResumeSourcesErr and fails closed in finish", func(t *testing.T) {
+		f := newResendFixture(t)
+		ctx, _, msg, _, log := projectOutputContextFor(t, f, "请帮我检查并说明情况")
+		ctx = projectNativeContext(ctx)
+		msg.ExecutionContext.ResultSourceProof = incompleteProof()
+		session := &fakeProjectTurnSession{
+			log:       log,
+			finishErr: errors.Join(appservice.ErrWorkspaceUnavailable, ErrScopeDenied),
+		}
+
+		_, _, err := f.service.finishIMProjectTurn(ctx, session, msg, "draft answer")
+		require.ErrorIs(t, err, ErrScopeDenied)
+		require.ErrorIs(t, err, appservice.ErrWorkspaceUnavailable)
+		require.True(t, session.aborted)
+		require.False(t, session.finished)
+	})
+
+	t.Run("text-only unchanged turn still honors revoked source proof check", func(t *testing.T) {
+		f := newResendFixture(t)
+		ctx, _, msg, _, log := projectOutputContextFor(t, f, "查一下知识库")
+		ctx = projectNativeContext(ctx)
+		msg.ExecutionContext.ResultSourceProof = incompleteProof()
+		ctx, _ = withIMSourceProof(ctx, func(context.Context, types.References, string) error {
+			return errors.New("source revoked")
+		})
+		session := &fakeProjectTurnSession{log: log, noChange: true}
+
+		_, _, err := f.service.finishIMProjectTurn(ctx, session, msg, "完整回答内容")
+		require.ErrorIs(t, err, ErrScopeDenied)
+		require.True(t, session.aborted)
+		require.False(t, session.finished)
+	})
+}
