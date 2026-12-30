@@ -46,7 +46,15 @@ func TurnCarrierFromContext(ctx context.Context) (*TurnCarrier, bool) {
 		return nil, false
 	}
 	c, ok := ctx.Value(turnCarrierKey{}).(*TurnCarrier)
-	return c, ok && c != nil
+	if !ok || c == nil {
+		return nil, false
+	}
+	out := *c
+	if c.Principal != nil {
+		p := clonePrincipal(*c.Principal)
+		out.Principal = &p
+	}
+	return &out, true
 }
 
 // WithTurnCarrier implements the WithTurnCarrier operation.
@@ -61,21 +69,33 @@ func WithTurnCarrier(ctx context.Context, fn func(*TurnCarrier)) context.Context
 	if fn != nil {
 		fn(&next)
 	}
+	if next.Principal != nil {
+		p := clonePrincipal(*next.Principal)
+		next.Principal = &p
+	}
 	return context.WithValue(ctx, turnCarrierKey{}, &next)
 }
 
-// WithPrincipal implements the WithPrincipal operation.
+func clonePrincipal(p Principal) Principal {
+	p.KnowledgeBaseIDs = slices.Clone(p.KnowledgeBaseIDs)
+	p.ManageKnowledgeBaseIDs = slices.Clone(p.ManageKnowledgeBaseIDs)
+	p.ReadIssueScopeIDs = slices.Clone(p.ReadIssueScopeIDs)
+	p.ReadIssueKnowledgeBaseIDs = slices.Clone(p.ReadIssueKnowledgeBaseIDs)
+	p.Attachments = slices.Clone(p.Attachments)
+	return p
+}
+
+func samePrincipalIdentity(a, b Principal) bool {
+	return a.TenantID == b.TenantID && a.AccountID == b.AccountID && a.ChannelID == b.ChannelID &&
+		a.UserID == b.UserID && a.ScopeID == b.ScopeID && a.IsDirect == b.IsDirect && a.Console == b.Console
+}
+
+// WithPrincipal freezes transport facts and the principal's admitted permissions.
 func WithPrincipal(ctx context.Context, principal Principal) context.Context {
 	reader, _ := ctx.(WorkspaceDraftReader)
-	principal.KnowledgeBaseIDs = append([]string(nil), principal.KnowledgeBaseIDs...)
-	principal.ManageKnowledgeBaseIDs = append([]string(nil), principal.ManageKnowledgeBaseIDs...)
-	principal.ReadIssueScopeIDs = append([]string(nil), principal.ReadIssueScopeIDs...)
-	principal.ReadIssueKnowledgeBaseIDs = append([]string(nil), principal.ReadIssueKnowledgeBaseIDs...)
-	principal.Attachments = append([]Attachment(nil), principal.Attachments...)
 	ctx = types.WithOctoDialogueTurn(ctx, !principal.Console)
 	return WithTurnCarrier(ctx, func(c *TurnCarrier) {
-		copyPrincipal := principal
-		c.Principal = &copyPrincipal
+		c.Principal = &principal
 		c.WorkspaceDraftReader = reader
 	})
 }
@@ -101,13 +121,13 @@ func CurrentPrincipal(ctx context.Context) (Principal, error) {
 	}
 	if p.Validate != nil {
 		fresh, err := p.Validate(ctx)
-		if err != nil || fresh.TenantID != p.TenantID || fresh.AccountID != p.AccountID || fresh.ChannelID != p.ChannelID || fresh.UserID != p.UserID || fresh.ScopeID != p.ScopeID || fresh.IsDirect != p.IsDirect || fresh.Console != p.Console {
+		if err != nil || !samePrincipalIdentity(fresh, p) {
 			return Principal{}, ErrDenied
 		}
 		// Message identity/content are immutable transport facts, not refreshed model input.
 		fresh.MessageID, fresh.MessageText, fresh.Attachments = p.MessageID, p.MessageText, p.Attachments
 		fresh.QuotedReplyID = p.QuotedReplyID
-		return fresh, nil
+		return clonePrincipal(fresh), nil
 	}
 	if !p.Console {
 		return Principal{}, ErrDenied

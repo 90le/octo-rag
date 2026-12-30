@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Tencent/WeKnora/internal/octocontract"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/utils"
 	"github.com/google/uuid"
@@ -27,16 +28,7 @@ type OpenKnowledgePolicy struct {
 func (OpenKnowledgePolicy) TableName() string { return "octo_open_knowledge_policies" }
 
 // OpenChannel binds the approved employee list to one native channel and agent.
-type OpenChannel struct {
-	AllowOriginalDelivery bool     `json:"allow_original_delivery"`
-	ChannelID             string   `json:"channel_id"`
-	AgentID               string   `json:"agent_id"`
-	AccountID             string   `json:"account_id"`
-	BotUID                string   `json:"bot_uid"`
-	EmployeeUIDs          []string `json:"employee_uids"`
-	ScopeIDs              []string `json:"scope_ids"`
-	Private               bool     `json:"private"`
-}
+type OpenChannel = octocontract.OctoOpenChannel
 
 // OpenKnowledgeConfig is the tenant administrator’s desired publication policy.
 type OpenKnowledgeConfig struct {

@@ -241,20 +241,13 @@ func (s *Service) privatePreviewOpenScope(ctx context.Context, channel *IMChanne
 	return conn, open, err
 }
 
-// privatePreviewIDs mirrors native admission without importing the adapter.
-// Keep the explicit policy unchanged: only its bindings may be persisted.
-func (s *Service) privatePreviewIDs(ctx context.Context, tenant uint64, explicit []string) (effective, public []string, err error) {
-	if s.db != nil {
-		err = s.db.WithContext(ctx).Table("knowledge_bases").
-			Where("tenant_id = ? AND im_visibility = ? AND is_temporary = FALSE AND deleted_at IS NULL", tenant, types.KBIMVisibilityTenantPublic).
-			Order("id ASC").Pluck("id", &public).Error
-		if err != nil {
-			return nil, nil, err
-		}
+// Only the explicit policy is persisted. Resolve public and open grants afresh.
+func (s *Service) resolvePrivatePreviewScope(ctx context.Context, tenant uint64, explicit []string, open *OctoOpenScope) (types.IMEffectiveScope, error) {
+	in := types.IMEffectiveScopeInput{BoundQueryIDs: explicit, HasOpenScope: open != nil}
+	if open != nil {
+		in.OpenQueryIDs = open.KnowledgeIDs
 	}
-	effective = append(slices.Clone(explicit), public...)
-	slices.Sort(effective)
-	return slices.Compact(effective), public, nil
+	return types.ResolveIMEffectiveScopeFromDB(ctx, s.db, tenant, in)
 }
 
 func (s *Service) previewOctoPrivatePolicy(
@@ -292,14 +285,16 @@ func (s *Service) previewOctoPrivatePolicy(
 	conn := *connPtr
 	originalPolicy := p
 	out.OwnerUID = conn.VerifiedOwnerUID(bot)
-	if open != nil {
-		p.KnowledgeIDs = open.KnowledgeIDs
-		out.EffectiveOpenIDs = open.KnowledgeIDs
-	}
-	effectiveIDs, publicIDs, err := s.privatePreviewIDs(ctx, proposed.TenantID, p.KnowledgeIDs)
+	resolved, err := s.resolvePrivatePreviewScope(ctx, proposed.TenantID, p.KnowledgeIDs, open)
 	if err != nil {
 		return out, err
 	}
+	if open != nil {
+		p.KnowledgeIDs = resolved.OpenKnowledgeBaseIDs
+		out.EffectiveOpenIDs = resolved.OpenKnowledgeBaseIDs
+	}
+	effectiveIDs := resolved.QueryKnowledgeBaseIDs
+	publicIDs := resolved.PublicKnowledgeBaseIDs
 	out.EffectivePublicIDs = publicIDs
 	switch {
 	case p.needsVerifiedCreator() && out.OwnerUID == "":

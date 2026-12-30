@@ -461,39 +461,40 @@ func (s *Service) integrationPort() OctoIntegrationPort {
 	return s.octoIntegration
 }
 
-type (
-	octoBusinessPortKey    struct{}
-	octoIntegrationPortKey struct{}
-)
-
-func withOctoBusinessPort(ctx context.Context, port OctoBusinessPort) context.Context {
-	if ctx == nil || port == nil {
+func withOctoPorts(ctx context.Context, business OctoBusinessPort, integration OctoIntegrationPort) context.Context {
+	if ctx == nil || (business == nil && integration == nil) {
 		return ctx
 	}
-	return context.WithValue(ctx, octoBusinessPortKey{}, port)
+	return withIMTurnState(ctx, func(s *imTurnState) {
+		if business != nil {
+			s.octoBusinessPort = business
+		}
+		if integration != nil {
+			s.octoIntegrationPort = integration
+		}
+	})
+}
+
+func withOctoBusinessPort(ctx context.Context, port OctoBusinessPort) context.Context {
+	return withOctoPorts(ctx, port, nil)
 }
 
 func octoBusinessPortFromContext(ctx context.Context) OctoBusinessPort {
-	if ctx == nil {
-		return nil
+	if s := imTurnStateFromContext(ctx); s != nil {
+		return s.octoBusinessPort
 	}
-	port, _ := ctx.Value(octoBusinessPortKey{}).(OctoBusinessPort)
-	return port
+	return nil
 }
 
 func withOctoIntegrationPort(ctx context.Context, port OctoIntegrationPort) context.Context {
-	if ctx == nil || port == nil {
-		return ctx
-	}
-	return context.WithValue(ctx, octoIntegrationPortKey{}, port)
+	return withOctoPorts(ctx, nil, port)
 }
 
 func octoIntegrationPortFromContext(ctx context.Context) OctoIntegrationPort {
-	if ctx == nil {
-		return nil
+	if s := imTurnStateFromContext(ctx); s != nil {
+		return s.octoIntegrationPort
 	}
-	port, _ := ctx.Value(octoIntegrationPortKey{}).(OctoIntegrationPort)
-	return port
+	return nil
 }
 
 func resolveOctoBusinessPortFromContext(ctx context.Context) OctoBusinessPort {

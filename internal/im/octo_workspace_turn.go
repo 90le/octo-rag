@@ -415,16 +415,35 @@ func containsString(values []string, want string) bool {
 // The existing manifest callback accepts only the legacy revision fields.
 // Carry its full immutable selection for every access path, including the
 // transport's repeated authorization checks, without changing turn state.
-type (
-	outputVerificationKey struct{}
-	outputVerification    struct {
-		binding *octoExecutionBinding
-		item    outputPointer
+type outputVerification struct {
+	binding *octoExecutionBinding
+	item    outputPointer
+}
+
+func (v *outputVerification) clone() *outputVerification {
+	if v == nil {
+		return nil
 	}
-)
+	out := *v
+	out.item.External = slices.Clone(v.item.External)
+	out.item.Hashes = slices.Clone(v.item.Hashes)
+	out.item.States = slices.Clone(v.item.States)
+	out.item.Resends = slices.Clone(v.item.Resends)
+	out.item.Origins = slices.Clone(v.item.Origins)
+	out.item.ProjectSources = slices.Clone(v.item.ProjectSources)
+	out.item.ProjectSourceRefs = slices.Clone(v.item.ProjectSourceRefs)
+	return &out
+}
 
 func withOutputVerification(ctx context.Context, b *octoExecutionBinding, item outputPointer) context.Context {
-	return context.WithValue(ctx, outputVerificationKey{}, outputVerification{binding: b, item: item})
+	return withIMTurnState(ctx, func(s *imTurnState) { s.outputVerification = (&outputVerification{binding: b, item: item}).clone() })
+}
+
+func outputVerificationFromContext(ctx context.Context) *outputVerification {
+	if s := imTurnStateFromContext(ctx); s != nil {
+		return s.outputVerification
+	}
+	return nil
 }
 
 func (s *Service) verifyProjectOutputPointer(ctx context.Context, item outputPointer) error {
@@ -432,8 +451,8 @@ func (s *Service) verifyProjectOutputPointer(ctx context.Context, item outputPoi
 		return ErrScopeDenied
 	}
 	if item.ProjectSourceMessage != "" {
-		selected, ok := ctx.Value(outputVerificationKey{}).(outputVerification)
-		if !ok || selected.binding == nil || selected.item.Message != item.Message || !sameProjectProof(selected.item, item) {
+		selected := outputVerificationFromContext(ctx)
+		if selected == nil || selected.binding == nil || selected.item.Message != item.Message || !sameProjectProof(selected.item, item) {
 			return ErrScopeDenied
 		}
 		live, err := selected.binding.findOutput(ctx, item.Input)
@@ -488,7 +507,7 @@ func (s *Service) verifyProjectOutputRevision(
 		return ErrScopeDenied
 	}
 	item := outputPointer{Message: messageID, ProjectRevision: revisionID, ProjectBound: projectBound, ProjectHeadOnly: headOnly}
-	if selected, ok := ctx.Value(outputVerificationKey{}).(outputVerification); ok {
+	if selected := outputVerificationFromContext(ctx); selected != nil {
 		pinned := selected.item
 		if selected.binding == nil || pinned.Message != messageID || pinned.ProjectRevision != revisionID ||
 			pinned.ProjectBound != projectBound || pinned.ProjectHeadOnly != headOnly {

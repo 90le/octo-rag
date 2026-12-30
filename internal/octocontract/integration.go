@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -88,6 +89,18 @@ type OctoOpenScope struct {
 	Channel      OctoOpenChannel
 	Revision     string
 	KnowledgeIDs []string
+}
+
+// Clone copies all mutable selections, including the verified audience.
+func (s *OctoOpenScope) Clone() *OctoOpenScope {
+	if s == nil {
+		return nil
+	}
+	out := *s
+	out.Channel.EmployeeUIDs = slices.Clone(s.Channel.EmployeeUIDs)
+	out.Channel.ScopeIDs = slices.Clone(s.Channel.ScopeIDs)
+	out.KnowledgeIDs = slices.Clone(s.KnowledgeIDs)
+	return &out
 }
 
 // OctoInternalExpert describes a published internal workspace expert available to IM teams.

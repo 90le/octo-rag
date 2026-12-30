@@ -18,17 +18,16 @@ type IMWorkspaceIdentity struct {
 	Delivery                                                                       bool
 	Project                                                                        bool
 }
-type imWorkspaceIdentityKey struct{}
 
 // WithIMWorkspaceIdentity binds one verified native turn to the original user.
 func WithIMWorkspaceIdentity(ctx context.Context, identity IMWorkspaceIdentity) context.Context {
-	return context.WithValue(ctx, imWorkspaceIdentityKey{}, identity)
+	return withIMTurnAuthority(ctx, func(a *imTurnAuthority) { a.hasWorkspaceIdentity = true; a.workspaceIdentity = identity })
 }
 
 // IMWorkspaceIdentityFromContext does not itself authorize access.
 func IMWorkspaceIdentityFromContext(ctx context.Context) (IMWorkspaceIdentity, bool) {
-	identity, ok := ctx.Value(imWorkspaceIdentityKey{}).(IMWorkspaceIdentity)
-	return identity, ok
+	a := imTurnAuthorityFromContext(ctx)
+	return a.workspaceIdentity, a.hasWorkspaceIdentity
 }
 
 // WorkspaceSourceDocument, WorkspaceSourceChunk and WorkspaceSourceWiki are

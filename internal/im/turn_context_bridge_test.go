@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -94,4 +95,35 @@ func TestIMTurnStateCopyOnWrite(t *testing.T) {
 	require.Nil(t, imTurnStateFromContext(cloned))
 	_, ok = RelayAuthCacheFromContext(cloned)
 	require.False(t, ok)
+}
+
+func TestTurnPortAndOutputIsolation(t *testing.T) {
+	b, i := &testOctoBusinessPort{}, &testOctoIntegrationPort{}
+	parent := withOctoPorts(t.Context(), b, i)
+	hashes := []string{"original"}
+	parent = withOutputVerification(parent, &octoExecutionBinding{}, outputPointer{Message: "parent", Hashes: hashes})
+	hashes[0] = "bad"
+	detached := logger.CloneContext(types.WithIMAuthoritySnapshot(parent, types.IMAuthoritySnapshot{QueryKnowledgeBaseIDs: []string{"kb"}}))
+	require.Nil(t, imTurnStateFromContext(detached))
+	require.False(t, types.HasIMKnowledgeScope(detached))
+	b2, i2 := &testOctoBusinessPort{}, &testOctoIntegrationPort{}
+	child := withOctoBusinessPort(parent, b2)
+	require.Same(t, i, octoIntegrationPortFromContext(child))
+	child = withOctoIntegrationPort(child, i2)
+	require.Same(t, b2, octoBusinessPortFromContext(child))
+	require.Same(t, i2, octoIntegrationPortFromContext(child))
+	selection := outputVerificationFromContext(child)
+	selection.item.Message = "child"
+	selection.item.Hashes[0] = "child"
+	require.Same(t, b, octoBusinessPortFromContext(parent))
+	require.Same(t, i, octoIntegrationPortFromContext(parent))
+	require.Equal(t, "parent", outputVerificationFromContext(parent).item.Message)
+	require.Equal(t, "original", outputVerificationFromContext(parent).item.Hashes[0])
+	require.Same(t, parent, withOctoBusinessPort(parent, nil))
+	require.Same(t, parent, withOctoIntegrationPort(parent, nil))
+	var missing context.Context
+	require.Nil(t, withOctoBusinessPort(missing, b))
+	require.Nil(t, withOctoIntegrationPort(missing, i))
+	require.Nil(t, octoBusinessPortFromContext(missing))
+	require.Nil(t, octoIntegrationPortFromContext(missing))
 }

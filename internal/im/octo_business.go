@@ -49,8 +49,7 @@ func (c workspaceDraftContext) ReadWorkspaceDraft(ctx context.Context, path, rev
 // arguments. Every operation resolves current scope and membership again.
 func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *ExecutionScope) context.Context {
 	if s != nil {
-		ctx = withOctoBusinessPort(ctx, s.businessPort())
-		ctx = withOctoIntegrationPort(ctx, s.integrationPort())
+		ctx = withOctoPorts(ctx, s.businessPort(), s.integrationPort())
 	}
 	if req == nil || req.channel == nil || req.channel.Platform != "octo" {
 		return ctx

@@ -49,24 +49,16 @@ func IMSandboxAgentDigest(cfg CustomAgentConfig) (string, error) {
 	return hex.EncodeToString(digest[:]), nil
 }
 
-type imSandboxPolicyKey struct{}
-
 // WithIMSandboxPolicy attaches the fingerprint of the admitted Agent, sandbox
 // and installed Skill state to the current turn. Callers must still revalidate.
 func WithIMSandboxPolicy(ctx context.Context, fingerprint string) context.Context {
-	return context.WithValue(ctx, imSandboxPolicyKey{}, fingerprint)
+	return withIMTurnAuthority(ctx, func(a *imTurnAuthority) { a.hasSandboxPolicy = true; a.sandboxPolicy = fingerprint })
 }
 
 // IMSandboxPolicyFromContext returns the admitted policy fingerprint, if present.
 func IMSandboxPolicyFromContext(ctx context.Context) string {
-	value, _ := ctx.Value(imSandboxPolicyKey{}).(string)
-	return value
+	return imTurnAuthorityFromContext(ctx).sandboxPolicy
 }
-
-type (
-	imSandboxGrantKey    struct{}
-	imSandboxRequestsKey struct{}
-)
 
 // IMSandboxRequests records the explicit channel requests even if no valid
 // Agent sandbox was selected, so misconfiguration can be reported clearly.
@@ -74,21 +66,26 @@ type IMSandboxRequests struct{ Shell, Skills bool }
 
 // WithIMSandboxRequests attaches the explicit channel requests to the context.
 func WithIMSandboxRequests(ctx context.Context, shell, skills bool) context.Context {
-	return context.WithValue(ctx, imSandboxRequestsKey{}, IMSandboxRequests{Shell: shell, Skills: skills})
+	return withIMTurnAuthority(ctx, func(a *imTurnAuthority) {
+		a.hasSandboxRequests = true
+		a.sandboxRequests = IMSandboxRequests{Shell: shell, Skills: skills}
+	})
 }
 
 // IMSandboxRequestsFromContext returns the channel requests, if present.
 func IMSandboxRequestsFromContext(ctx context.Context) IMSandboxRequests {
-	value, _ := ctx.Value(imSandboxRequestsKey{}).(IMSandboxRequests)
-	return value
+	return imTurnAuthorityFromContext(ctx).sandboxRequests
 }
 
 // WithoutIMSandboxExecution masks any inherited sandbox authority for this
 // turn while preserving the principal and knowledge scope in the parent.
 func WithoutIMSandboxExecution(ctx context.Context) context.Context {
-	ctx = context.WithValue(ctx, imSandboxGrantKey{}, IMSandboxGrant{})
-	ctx = WithIMSandboxRequests(ctx, false, false)
-	return WithIMSandboxPolicy(ctx, "")
+	return withIMTurnAuthority(ctx, func(a *imTurnAuthority) {
+		a.hasSandboxGrant, a.hasSandboxRequests, a.hasSandboxPolicy = true, true, true
+		a.sandboxGrant = IMSandboxGrant{}
+		a.sandboxRequests = IMSandboxRequests{}
+		a.sandboxPolicy = ""
+	})
 }
 
 // WithIMSandboxGrant is for the trusted IM admission path, not user input.
@@ -97,22 +94,21 @@ func WithIMSandboxGrant(ctx context.Context, grant IMSandboxGrant) context.Conte
 	if grant.TurnBarrier == nil {
 		grant.TurnBarrier = NewIMSandboxTurnBarrier()
 	}
-	return context.WithValue(ctx, imSandboxGrantKey{}, grant)
+	return withIMTurnAuthority(ctx, func(a *imTurnAuthority) { a.hasSandboxGrant = true; a.sandboxGrant = grant })
 }
 
 // IsIMSandboxTurn checks the source of a turn, independently of whether it
 // can execute anything. An incomplete or explicitly masked IM grant cannot
 // turn an IM request into a Web request eligible for background work.
 func IsIMSandboxTurn(ctx context.Context) bool {
-	return HasIMKnowledgeScope(ctx) ||
-		ctx.Value(imSandboxRequestsKey{}) != nil ||
-		ctx.Value(imSandboxPolicyKey{}) != nil ||
-		ctx.Value(imSandboxGrantKey{}) != nil
+	a := imTurnAuthorityFromContext(ctx)
+	return a.hasKnowledgeScope || a.hasSandboxRequests || a.hasSandboxPolicy || a.hasSandboxGrant
 }
 
 // IMSandboxGrantFromContext returns a grant and whether its required fields are present.
 func IMSandboxGrantFromContext(ctx context.Context) (IMSandboxGrant, bool) {
-	grant, ok := ctx.Value(imSandboxGrantKey{}).(IMSandboxGrant)
+	a := imTurnAuthorityFromContext(ctx)
+	grant, ok := a.sandboxGrant, a.hasSandboxGrant
 	grant.SelectedSkillNames = append([]string(nil), grant.SelectedSkillNames...)
 	return grant, ok && grant.SessionID != "" && grant.TenantID != 0 && grant.ConfigID != "" && grant.Revalidate != nil
 }

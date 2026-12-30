@@ -7,6 +7,7 @@ import (
 	"io"
 	"slices"
 
+	"github.com/Tencent/WeKnora/internal/octocontract"
 	"github.com/Tencent/WeKnora/internal/types"
 	"gorm.io/gorm"
 )
@@ -302,11 +303,7 @@ func (s *Store) VerifyOpenOriginalDigest(
 }
 
 // OpenScope is a runtime projection, never accepted from a client.
-type OpenScope struct {
-	Channel      OpenChannel
-	Revision     string
-	KnowledgeIDs []string
-}
+type OpenScope = octocontract.OctoOpenScope
 
 // ResolveOpenScope returns nil for a legacy channel and fails closed for stale opt-ins.
 func (s *Store) ResolveOpenScope(ctx context.Context, conn Connection, channelID, agentID, bot, scopeID string, private bool) (*OpenScope, error) {

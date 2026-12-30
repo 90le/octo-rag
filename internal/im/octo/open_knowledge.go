@@ -6,6 +6,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/octointegration"
+	"github.com/Tencent/WeKnora/internal/types"
 )
 
 type completeMembers []groupMember
@@ -45,8 +46,25 @@ func applyOpen(scope *im.ExecutionScope, open *octointegration.OpenScope) {
 	if open == nil {
 		return
 	}
-	scope.KnowledgeBaseIDs = slices.Clone(open.KnowledgeIDs)
-	scope.OriginalKnowledgeBaseIDs = slices.Clone(open.KnowledgeIDs)
+	resolved := types.ResolveIMEffectiveScope(scopeInput(scope.KnowledgeBaseIDs, scope.ManageKnowledgeBaseIDs, open))
+	applyResolvedScope(scope, resolved, open)
+}
+
+func scopeInput(bound, managed []string, open *octointegration.OpenScope) types.IMEffectiveScopeInput {
+	in := types.IMEffectiveScopeInput{BoundQueryIDs: bound, ManageIDs: managed, HasOpenScope: open != nil}
+	if open != nil {
+		in.OpenQueryIDs = open.KnowledgeIDs
+	}
+	return in
+}
+
+func applyResolvedScope(scope *im.ExecutionScope, resolved types.IMEffectiveScope, open *octointegration.OpenScope) {
+	scope.KnowledgeBaseIDs = resolved.QueryKnowledgeBaseIDs
+	scope.OriginalKnowledgeBaseIDs = resolved.OriginalKnowledgeBaseIDs
+	scope.ManageKnowledgeBaseIDs = resolved.ManageKnowledgeBaseIDs
+	if open == nil {
+		return
+	}
 	scope.Revision += ":open:" + open.Revision
 	scope.OpenOriginals = open.Revision
 }
