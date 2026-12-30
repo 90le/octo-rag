@@ -11,51 +11,39 @@ import (
 )
 
 func TestProcessSyncIngestFailureRetainsRetryCursor(t *testing.T) {
-	for _, streaming := range []bool{false, true} {
-		name := "batch"
-		if streaming {
-			name = "streaming"
-		}
-		t.Run(name, func(t *testing.T) {
-			h := newIngestAckHarness(t, streaming)
-			failure := errors.New("private storage diagnostic")
-			h.sink.failure = failure
-			err := h.svc.ProcessSync(context.Background(), h.task)
-			require.ErrorIs(t, err, failure)
-			log := h.syncLogRepo.logs[h.syncLogID]
-			assert.Equal(t, types.SyncLogStatusFailed, log.Status)
-			assert.Equal(t, 1, log.ItemsFailed)
-			assert.NotContains(t, log.ErrorMessage, failure.Error())
-			cursor, parseErr := h.ds.ParseSyncCursor()
-			require.NoError(t, parseErr)
-			wantOffset := 0
-			if streaming {
-				wantOffset = 1
-			}
-			assert.Equal(t, wantOffset, ingestAckOffset(cursor))
-			assert.True(t, h.sink.stored["first"])
-			assert.False(t, h.sink.stored["blocked"])
-			assert.Equal(t, !streaming, h.sink.stored["last"])
+	h := newIngestAckHarness(t)
+	failure := errors.New("private storage diagnostic")
+	h.sink.failure = failure
+	err := h.svc.ProcessSync(context.Background(), h.task)
+	require.ErrorIs(t, err, failure)
+	log := h.syncLogRepo.logs[h.syncLogID]
+	assert.Equal(t, types.SyncLogStatusFailed, log.Status)
+	assert.Equal(t, 1, log.ItemsFailed)
+	assert.NotContains(t, log.ErrorMessage, failure.Error())
+	cursor, parseErr := h.ds.ParseSyncCursor()
+	require.NoError(t, parseErr)
+	assert.Equal(t, 1, ingestAckOffset(cursor))
+	assert.True(t, h.sink.stored["first"])
+	assert.False(t, h.sink.stored["blocked"])
+	assert.False(t, h.sink.stored["last"])
 
-			h.syncLogRepo.logs[h.syncLogID].Status = types.SyncLogStatusRunning
+	h.syncLogRepo.logs[h.syncLogID].Status = types.SyncLogStatusRunning
 
-			h.sink.failure = nil
-			require.NoError(t, h.svc.ProcessSync(context.Background(), h.task))
-			assert.Equal(t, []int{0, wantOffset}, h.connector.starts)
-			assert.Len(t, h.sink.stored, 3)
-			assert.Equal(t, types.SyncLogStatusSuccess, h.syncLogRepo.logs[h.syncLogID].Status)
-			cursor, parseErr = h.ds.ParseSyncCursor()
-			require.NoError(t, parseErr)
-			assert.Equal(t, 3, ingestAckOffset(cursor))
-			h.syncLogRepo.logs[h.syncLogID].Status = types.SyncLogStatusRunning
-			require.NoError(t, h.svc.ProcessSync(context.Background(), h.task))
-			assert.Zero(t, h.syncLogRepo.logs[h.syncLogID].ItemsTotal)
-		})
-	}
+	h.sink.failure = nil
+	require.NoError(t, h.svc.ProcessSync(context.Background(), h.task))
+	assert.Equal(t, []int{0, 1}, h.connector.starts)
+	assert.Len(t, h.sink.stored, 3)
+	assert.Equal(t, types.SyncLogStatusSuccess, h.syncLogRepo.logs[h.syncLogID].Status)
+	cursor, parseErr = h.ds.ParseSyncCursor()
+	require.NoError(t, parseErr)
+	assert.Equal(t, 3, ingestAckOffset(cursor))
+	h.syncLogRepo.logs[h.syncLogID].Status = types.SyncLogStatusRunning
+	require.NoError(t, h.svc.ProcessSync(context.Background(), h.task))
+	assert.Zero(t, h.syncLogRepo.logs[h.syncLogID].ItemsTotal)
 }
 
 func TestStreamIngestFailureCannotBeCheckpointed(t *testing.T) {
-	h := newIngestAckHarness(t, true)
+	h := newIngestAckHarness(t)
 	failure := errors.New("storage unavailable")
 	h.sink.failure = failure
 	handler := newStreamHandler(h.svc, h.ds, &types.SyncResult{}, h.syncLogRepo.logs[h.syncLogID])
@@ -92,7 +80,7 @@ func TestStreamIngestAcknowledgementPreservesSoftOutcomes(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			h := newIngestAckHarness(t, true)
+			h := newIngestAckHarness(t)
 			h.svc.knowledgeService = &sweepFakeKS{repo: &deletionLookupKnowledgeRepo{}, createErr: tt.createErr}
 			result := &types.SyncResult{}
 			handler := newStreamHandler(h.svc, h.ds, result, h.syncLogRepo.logs[h.syncLogID])
@@ -105,7 +93,7 @@ func TestStreamIngestAcknowledgementPreservesSoftOutcomes(t *testing.T) {
 }
 
 func TestProcessSyncIngestErrorCannotBeIgnoredByConnector(t *testing.T) {
-	h := newIngestAckHarness(t, true)
+	h := newIngestAckHarness(t)
 	failure := errors.New("private storage diagnostic")
 	h.sink.failure = failure
 	require.NoError(t, h.svc.connectorRegistry.Register(&ignoringIngestAckStream{h.connector}))
@@ -120,29 +108,22 @@ func TestProcessSyncIngestErrorCannotBeIgnoredByConnector(t *testing.T) {
 }
 
 func TestProcessSyncIngestAcknowledgementKeepsFetchFailuresPartial(t *testing.T) {
-	for _, streaming := range []bool{false, true} {
-		h := newIngestAckHarness(t, streaming)
-		h.connector.items[1] = types.FetchedItem{
-			ExternalID: "blocked", Metadata: map[string]string{"error": "fetch failed"},
-		}
-		require.NoError(t, h.svc.ProcessSync(context.Background(), h.task))
-		log := h.syncLogRepo.logs[h.syncLogID]
-		assert.Equal(t, types.SyncLogStatusPartial, log.Status)
-		assert.Equal(t, 2, log.ItemsCreated)
-		assert.Equal(t, 1, log.ItemsFailed)
-		cursor, err := h.ds.ParseSyncCursor()
-		require.NoError(t, err)
-		if streaming {
-			assert.Equal(t, 3, ingestAckOffset(cursor))
-		} else {
-			// Octo keeps the batch cursor on retryable fetch failures.
-			assert.Zero(t, ingestAckOffset(cursor))
-		}
+	h := newIngestAckHarness(t)
+	h.connector.items[1] = types.FetchedItem{
+		ExternalID: "blocked", Metadata: map[string]string{"error": "fetch failed"},
 	}
+	require.NoError(t, h.svc.ProcessSync(context.Background(), h.task))
+	log := h.syncLogRepo.logs[h.syncLogID]
+	assert.Equal(t, types.SyncLogStatusPartial, log.Status)
+	assert.Equal(t, 2, log.ItemsCreated)
+	assert.Equal(t, 1, log.ItemsFailed)
+	cursor, err := h.ds.ParseSyncCursor()
+	require.NoError(t, err)
+	assert.Equal(t, 3, ingestAckOffset(cursor))
 }
 
 func TestStreamIngestFailureIndependentOfErrorSampleLimit(t *testing.T) {
-	h := newIngestAckHarness(t, true)
+	h := newIngestAckHarness(t)
 	failure := errors.New("storage unavailable")
 	h.sink.failure = failure
 	result := &types.SyncResult{Errors: make([]types.SyncItemError, maxSyncResultErrors)}
@@ -154,7 +135,7 @@ func TestStreamIngestFailureIndependentOfErrorSampleLimit(t *testing.T) {
 }
 
 func TestStreamEmbeddedImageFailureRetainsCursor(t *testing.T) {
-	h := newIngestAckHarness(t, true)
+	h := newIngestAckHarness(t)
 	failure := errors.New("image storage unavailable")
 	h.svc.knowledgeService = &sweepFakeKS{repo: &deletionLookupKnowledgeRepo{}, createErr: failure}
 	result := &types.SyncResult{}

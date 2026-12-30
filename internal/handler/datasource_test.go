@@ -258,16 +258,21 @@ func TestDataSource_GetSyncLogs_NegativeLimitRejected(t *testing.T) {
 
 type installedCatalogConnector struct{ datasource.Connector }
 
-func (installedCatalogConnector) Type() string { return types.ConnectorTypeFeishu }
+func (installedCatalogConnector) Type() string { return types.ConnectorTypeGitHub }
+
+type retiredCatalogConnector struct{ datasource.Connector }
+
+func (retiredCatalogConnector) Type() string { return types.ConnectorTypeFeishu }
 
 func TestConnectorTypesUseRuntimeRegistry(t *testing.T) {
 	registry := datasource.NewConnectorRegistry()
 	h := NewDataSourceHandlerWithRegistry(nil, nil, registry)
+	router := newDataSourceTestRouter(h)
+	router.GET("/datasource/types", h.GetAvailableConnectors)
 	list := func() []datasource.ConnectorMetadata {
 		t.Helper()
 		rec := httptest.NewRecorder()
-		c, _ := gin.CreateTestContext(rec)
-		h.GetAvailableConnectors(c)
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/datasource/types", nil))
 		var entries []datasource.ConnectorMetadata
 		if err := json.Unmarshal(rec.Body.Bytes(), &entries); err != nil || rec.Code != http.StatusOK || entries == nil {
 			t.Fatalf("invalid connector response %d: %v", rec.Code, err)
@@ -277,10 +282,16 @@ func TestConnectorTypesUseRuntimeRegistry(t *testing.T) {
 	if got := list(); len(got) != 0 {
 		t.Fatalf("unregistered connectors visible: %v", got)
 	}
+	if err := registry.Register(retiredCatalogConnector{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := list(); len(got) != 0 {
+		t.Fatalf("retired connector visible: %v", got)
+	}
 	if err := registry.Register(installedCatalogConnector{}); err != nil {
 		t.Fatal(err)
 	}
-	if got := list(); len(got) != 1 || got[0].Type != types.ConnectorTypeFeishu {
+	if got := list(); len(got) != 1 || got[0].Type != types.ConnectorTypeGitHub {
 		t.Fatalf("registered connector missing: %v", got)
 	}
 }

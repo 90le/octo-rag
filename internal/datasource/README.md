@@ -21,7 +21,7 @@ For the operator's view, see [data sources and source access](../../docs/product
 
 The base registry starts empty. [Octo registration](../container/datasource_extensions.go) installs [GitHub](connector/github/connector.go) and [server folders](connector/localfolder/connector.go). The server-folder connector requires the local grant registry. Initialization errors propagate to consumers.
 
-`GET /api/v1/datasource/types` returns metadata for registered connectors in priority order. The [service](../application/service/datasource_service.go) filters retired types out of scheduled work. Their saved records remain visible and can be detached. Creating, updating, validating, resuming or syncing a retired source returns HTTP 400.
+`GET /api/v1/datasource/types` lists connectors in priority order. A connector must be installed and have an entry in the active catalog. The [service](../application/service/datasource_service.go) filters retired types out of scheduled work. Administrators can inspect saved records, clear their credentials and detach them. Creating, updating, validating, resuming or syncing a retired source returns HTTP 400.
 
 ## What happens during a sync
 
@@ -35,7 +35,8 @@ The base registry starts empty. [Octo registration](../container/datasource_exte
 | Read-only source snapshot | Uses [snapshot policy](snapshot/policy.go) and [storage](snapshot/store.go) to publish a bounded text view. A failed replacement must leave the last published version available to authorized readers. Snapshot files never enter RAG or become a command workspace |
 | GitHub document sync | Uses the [GitHub document plan](../application/service/datasource_github_documents.go) to process files in bounded batches with per-file acknowledgement |
 | Streaming connector | Interleaves fetch and ingestion with complete checkpoints. `FullStreamingConnector` can retain the previous baseline for deletion reconciliation on a full run |
-| Batch connector | Uses `FetchIncremental` or `FetchAll`. On a full sync, `FullSyncWithCursor` can reconcile deleted items against the previous cursor |
+
+Document sync outside the GitHub plan requires a streaming connector. If it is missing, the run fails before fetching any items.
 
 ### State, retries and removal
 

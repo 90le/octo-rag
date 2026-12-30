@@ -376,8 +376,6 @@ type Resource struct {
 
 // FetchedItem represents a single document/content item fetched from external source
 type FetchedItem struct {
-	// DownloadTooLarge marks a connector-enforced, non-retryable size limit.
-	DownloadTooLarge bool `json:"-"`
 	// RetryOnFailure requires streaming ingestion to reject recorded failures
 	// before a connector checkpoints this item. Existing connectors retain their
 	// best-effort handling unless they explicitly opt in.

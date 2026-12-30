@@ -12,7 +12,7 @@ import (
 )
 
 func TestStreamRetryableFailureCannotAdvanceCursor(t *testing.T) {
-	h := newIngestAckHarness(t, true)
+	h := newIngestAckHarness(t)
 	handler := newStreamHandler(h.svc, h.ds, &types.SyncResult{}, h.syncLogRepo.logs[h.syncLogID])
 	item := types.FetchedItem{}
 	raw := []byte(`{"retry_on_failure":true,"metadata":{"error":"download unavailable"}}`)
@@ -55,7 +55,7 @@ func TestStreamRetryableDeletionFailureCanRetry(t *testing.T) {
 }
 
 func TestProcessSyncRetryableFetchFailureResumesLastAcceptedItem(t *testing.T) {
-	h := newIngestAckHarness(t, true)
+	h := newIngestAckHarness(t)
 	h.connector.items[1] = types.FetchedItem{
 		ExternalID: "blocked", RetryOnFailure: true,
 		Metadata: map[string]string{"error": "attachment unavailable"},
