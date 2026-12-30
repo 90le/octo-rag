@@ -365,10 +365,14 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 	if err := l.reconcileRemoteRecovery(ctx, w.activity, w.sessionRef()); err != nil {
 		return nil, err
 	}
+	if l.recoveryFallback != nil {
+		// Do not wait on our own close lease while holding the retry lock.
+		return nil, ErrWorkspaceConflict
+	}
 	adoptedRemote := false
 	defer func() {
 		if adoptedRemote {
-			l.forgetRecovery()
+			l.forgetRecovery(ctx)
 			l.scope, l.binding = WorkspaceScope{}, ""
 		}
 	}()
@@ -482,6 +486,17 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 		}
 	}()
 	var term *SessionTerminal
+	boundTurn := w.turn
+	if err == nil && (boundTurn.AgentID == "" || boundTurn.Pin.IsZero()) {
+		// A lookup-only reconnect resolves its agent from the session once.
+		// Later Q&A choices must not change this PTY's workspace identity.
+		boundTurn.SessionID, boundTurn.AgentID = w.sid, w.ws.scope.AgentID
+		boundTurn.Pin, err = NewSessionSandboxPinner(w.ws.store.db).Read(prepCtx, w.sid)
+		if err == nil && boundTurn.Pin.IsZero() {
+			err = ErrTerminalAuthDenied
+		}
+		boundTurn.Pin.TenantID = boundTurn.Pin.TenantOr(w.ws.scope.TenantID)
+	}
 	if err == nil {
 		if l.binding == "" {
 			l.binding, _, err = boundSandboxIDChecked(prepCtx, w.mgr, w.sid)
@@ -522,6 +537,23 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 		l.terminals[lease] = struct{}{}
 		stopClose = context.AfterFunc(lease.loss, func() { _ = term.Session.Close() })
 	}
+	// The access policy and sync-back both re-read live grants under the
+	// original identity, even when the caller only supplies a ticket context.
+	ctx = withWebWorkspaceTurn(ctx, boundTurn)
+	previous := term.Reauthorize
+	term.Reauthorize = func(call context.Context) error {
+		if previous != nil {
+			if err := previous(call); err != nil {
+				return err
+			}
+		}
+		call = withWebWorkspaceTurn(WithSessionWorkspaceShares(types.WithSessionID(webOwnerContext(call), w.sid), w.shares), boundTurn)
+		actor, err := sessionWorkspaceAccess(call).actor(call, w.ws.store.db.WithContext(call), w.ws.scope.ProjectID)
+		if errors.Is(err, errWorkspaceActorDenied) || (err == nil && actor.scope != w.ws.scope) {
+			return ErrTerminalAuthDenied
+		}
+		return err
+	}
 	term.PendingRecovery = l.unsaved
 	handedOff = true
 	adoptedRemote = false
@@ -532,17 +564,7 @@ func (s *SandboxTerminalService) workspaceTerminal(ctx context.Context, w *webWo
 		stopPrep()
 		call, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 		defer cancel()
-		var denied error
-		if term.Reauthorize != nil {
-			denied = term.Reauthorize(call)
-		}
-		if denied == nil {
-			actor, err := sessionWorkspaceAccess(call).actor(call, w.ws.store.db.WithContext(call), w.ws.scope.ProjectID)
-			denied = err
-			if errors.Is(err, errWorkspaceActorDenied) || (err == nil && actor.scope != w.ws.scope) {
-				denied = ErrTerminalAuthDenied
-			}
-		}
+		denied := term.Reauthorize(call)
 		return w.finishTerminal(call, denied, lease)
 	})
 	term.OnClose = func(context.Context) error { return closeOnce() }
@@ -750,6 +772,7 @@ type terminalPresence struct {
 	id            string
 	stop          chan struct{}
 	lost          atomic.Bool
+	retained      atomic.Bool
 	loss          context.Context
 	cancelLoss    context.CancelFunc
 }
@@ -805,6 +828,10 @@ func (p *terminalPresence) renew(ctx context.Context, onLost func()) bool {
 	call, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	found, err := p.registry.Renew(call, p.ref, p.id, p.ttl)
+	if err != nil && p.retained.Load() {
+		// A transient registry outage must not stop the handoff retry.
+		return true
+	}
 	if p.checkRecovery != nil {
 		// A transient registry failure does not resolve a retained tree.
 		// Retry on the next tick, but never recreate a remotely removed ID.

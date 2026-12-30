@@ -21,12 +21,13 @@ import (
 // fakeTerminalSession is a RemoteTerminalSession that never produces output,
 // so a test controls exactly when the bridge ends.
 type fakeTerminalSession struct {
-	out     chan sandbox.RemoteTerminalEvent
-	pid     uint32
-	idle    time.Duration
-	pending bool
-	onClose func(context.Context) error
-	closes  atomic.Int32
+	out         chan sandbox.RemoteTerminalEvent
+	pid         uint32
+	idle        time.Duration
+	pending     bool
+	onClose     func(context.Context) error
+	reauthorize func(context.Context) error
+	closes      atomic.Int32
 }
 
 func newFakeTerminalSession() *fakeTerminalSession {
@@ -70,10 +71,12 @@ func serveTerminalBridge(
 			ctx:      ctx,
 			cancel:   cancel,
 			session:  "sess-1",
-			terminal: &service.SessionTerminal{Session: pty, Backend: "fake", OnClose: pty.onClose, PendingRecovery: pty.pending},
+			terminal: &service.SessionTerminal{Session: pty, Backend: "fake", OnClose: pty.onClose, PendingRecovery: pty.pending, Reauthorize: pty.reauthorize},
 			// Idle disconnect off: these tests are about the auth watcher.
 			idleDisconnect: pty.idle,
-			authCheck:      authCheck,
+		}
+		if authCheck != nil {
+			bridge.bindAuthCheck(authCheck)
 		}
 		bridge.run()
 	}))
@@ -209,14 +212,16 @@ func TestTerminalBridgeIdleHook(t *testing.T) {
 
 func TestTerminalBridgeSaveFailureBeforeClose(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		err  error
-		want string
-		idle bool
+		name   string
+		err    error
+		want   string
+		reason string
+		idle   bool
 	}{
-		{"conflict", sandbox.ErrSandboxFileConflict, "conflict", false},
-		{"capacity", sandbox.ErrIMProjectCapacity, "limit", false},
-		{"idle", errors.New("sensitive failure detail"), "reconnect", true},
+		{"conflict", sandbox.ErrSandboxFileConflict, "conflict", "save_conflict", false},
+		{"capacity", sandbox.ErrIMProjectCapacity, "limit", "capacity_exceeded", false},
+		{"access", service.ErrTerminalAuthDenied, "revoked", "auth_revoked", false},
+		{"idle", errors.New("sensitive failure detail"), "reconnect", "save_unconfirmed", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pty := newFakeTerminalSession()
@@ -240,6 +245,7 @@ func TestTerminalBridgeSaveFailureBeforeClose(t *testing.T) {
 			frame := readTerminalFrame(t, conn)
 			require.Equal(t, "error", frame.Type)
 			require.Equal(t, "workspace_save_failed", frame.Code)
+			require.Equal(t, tc.reason, frame.Reason)
 			require.Contains(t, strings.ToLower(frame.Message), tc.want)
 			require.NotContains(t, frame.Message, "sensitive")
 			_, _, err := conn.ReadMessage()
@@ -258,4 +264,25 @@ func TestTerminalBridgePendingRecovery(t *testing.T) {
 	require.NoError(t, conn.ReadJSON(&frame))
 	require.Equal(t, "ready", frame["type"])
 	require.Equal(t, true, frame["pending_recovery"])
+}
+
+func TestTerminalBridgeWorkspaceGrantRevoked(t *testing.T) {
+	prev := terminalAuthRecheckInterval
+	terminalAuthRecheckInterval = 20 * time.Millisecond
+	t.Cleanup(func() { terminalAuthRecheckInterval = prev })
+	pty := newFakeTerminalSession()
+	var checks atomic.Int32
+	pty.reauthorize = func(context.Context) error {
+		if checks.Add(1) == 1 {
+			return context.DeadlineExceeded
+		}
+		return service.ErrTerminalAuthDenied
+	}
+	client := serveTerminalBridge(t, pty, func(context.Context) error { return nil })
+	require.Equal(t, "ready", readTerminalFrame(t, client).Type)
+	require.Equal(t, terminalErrAuth, readTerminalFrame(t, client).Code)
+	require.EqualValues(t, 2, checks.Load())
+	_, _, err := client.ReadMessage()
+	require.True(t, websocket.IsCloseError(err, websocket.ClosePolicyViolation))
+	require.EqualValues(t, 1, pty.closes.Load())
 }

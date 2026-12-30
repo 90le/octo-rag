@@ -6,7 +6,7 @@
             <t-icon name="error-circle" size="16px" />
             <div>
                 {{ status === 'ready' ? t('chat.sandbox.pendingRecovery') : t('chat.sandbox.workspaceSaveFailed') }}
-                <div v-if="workspaceSaveError">{{ workspaceSaveError }}</div>
+                <div v-if="saveDetail">{{ saveDetail }}</div>
             </div>
         </div>
         <div v-if="status !== 'ready'" class="sandbox-terminal__overlay">
@@ -37,7 +37,7 @@ import { useI18n } from 'vue-i18n';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
-import { useSandboxTerminal, type SandboxTerminalStatus } from '@/composables/useSandboxTerminal';
+import { useSandboxTerminal, workspaceSaveDetail, type SandboxTerminalStatus } from '@/composables/useSandboxTerminal';
 import { useTheme } from '@/composables/useTheme';
 import { createPtyEchoPredictor } from '@/utils/ptyEchoPredictor';
 import {
@@ -135,7 +135,8 @@ const terminal = useSandboxTerminal(
     toRef(props, 'agentSourceTenantId'),
     props.canUseRuntime,
 );
-const { status, pendingRecovery, workspaceSaveError, sandboxMayBeReclaimed, reattachable } = terminal;
+const { status, pendingRecovery, workspaceSaveError, workspaceSaveReason, sandboxMayBeReclaimed, reattachable } = terminal;
+const saveDetail = computed(() => workspaceSaveDetail(workspaceSaveReason.value, workspaceSaveError.value, t));
 
 const statusText = computed(() => {
     switch (status.value as SandboxTerminalStatus) {

@@ -58,6 +58,12 @@ export default {
       retry: '重新连接',
       sessionEnded: '终端会话已结束',
       workspaceSaveFailed: '工作区更改未能保存。请重新连接终端检查文件。',
+      workspaceSaveReasons: {
+        authRevoked: '工作区访问权限已撤销。请在权限恢复后重新连接。',
+        capacityExceeded: '文件或工作区超过容量限制。请减小文件大小后再保存。',
+        saveConflict: '文件有冲突。请核对并合并更改后再保存。',
+        saveUnconfirmed: '无法确认更改是否已保存。请重新连接并检查文件。',
+      },
       pendingRecovery: '工作区有未保存的更改。请检查文件并解决冲突，退出终端时会再次尝试保存。',
       idleDisconnected: '终端空闲已断开，沙箱将按工作区 TTL 自行暂停。可重新连接。',
       idleDisconnectedNewShell: '终端空闲已断开，其中的 shell 已结束（nohup 启动的后台任务不受影响）。重新连接会打开一个新的 shell。',

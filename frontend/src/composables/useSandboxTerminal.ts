@@ -21,6 +21,7 @@ export type SandboxTerminalStatus =
 export type SandboxTerminalControlFrame = {
   type: string
   code?: string
+  reason?: string
   message?: string
   pty_id?: number
   backend?: string
@@ -78,10 +79,21 @@ function statusFromErrorCode(
   return 'error'
 }
 
+export function workspaceSaveDetail(reason: string, fallback: string, t: (key: string) => string): string {
+  switch (reason) {
+    case 'auth_revoked': return t('chat.sandbox.workspaceSaveReasons.authRevoked')
+    case 'capacity_exceeded': return t('chat.sandbox.workspaceSaveReasons.capacityExceeded')
+    case 'save_conflict': return t('chat.sandbox.workspaceSaveReasons.saveConflict')
+    case 'save_unconfirmed': return t('chat.sandbox.workspaceSaveReasons.saveUnconfirmed')
+    default: return fallback
+  }
+}
+
 export type SandboxTerminalSession = {
   status: Ref<SandboxTerminalStatus>
   pendingRecovery: Ref<boolean>
   workspaceSaveError: Ref<string>
+  workspaceSaveReason: Ref<string>
   /**
    * status 为 paused 时，沙箱是否可能已被回收（后端回的是 SANDBOX_STOPPED）。
    * Docker 没有暂停：没在运行的容器要么是停止了，要么已被空闲回收删掉，
@@ -131,6 +143,7 @@ export function useSandboxTerminal(
   // 保存结果独立于连接状态，断开和重连期间保留恢复提示。
   const pendingRecovery = ref(false)
   const workspaceSaveError = ref('')
+  const workspaceSaveReason = ref('')
   const sandboxMayBeReclaimed = ref(false)
   const reattachable = ref(true)
 
@@ -323,7 +336,10 @@ export function useSandboxTerminal(
     switch (frame.type) {
       case 'ready':
         pendingRecovery.value = frame.pending_recovery === true
-        if (!pendingRecovery.value) workspaceSaveError.value = ''
+        if (!pendingRecovery.value) {
+          workspaceSaveError.value = ''
+          workspaceSaveReason.value = ''
+        }
         status.value = 'ready'
         readyReceived = true
         reattachable.value = frame.reattachable !== false
@@ -347,6 +363,7 @@ export function useSandboxTerminal(
         if (frame.code === 'workspace_save_failed') {
           pendingRecovery.value = true
           workspaceSaveError.value = frame.message || ''
+          workspaceSaveReason.value = frame.reason || ''
           break
         }
         sandboxMayBeReclaimed.value = frame.code === 'SANDBOX_STOPPED'
@@ -391,6 +408,7 @@ export function useSandboxTerminal(
     status,
     pendingRecovery,
     workspaceSaveError,
+    workspaceSaveReason,
     sandboxMayBeReclaimed,
     reattachable,
     onOutput(handler) {
@@ -428,6 +446,7 @@ export function useSandboxTerminal(
       connection.cancel()
       pendingRecovery.value = false
       workspaceSaveError.value = ''
+      workspaceSaveReason.value = ''
       clearReconnectTimer()
       clearPingTimer()
       if (ws) {

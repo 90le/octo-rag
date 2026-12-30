@@ -129,6 +129,8 @@ type terminalControlFrame struct {
 	Type string `json:"type"`
 	// Code carries the error code on error frames.
 	Code string `json:"code,omitempty"`
+	// Reason is a stable localization key for workspace save failures.
+	Reason string `json:"reason,omitempty"`
 	// Message is a human-readable detail for error frames.
 	Message string `json:"message,omitempty"`
 	// PID is the remote shell process id on ready frames.
@@ -246,13 +248,28 @@ func (h *Handler) SandboxTerminalWS(c *gin.Context) {
 		session:        sessionID,
 		terminal:       terminal,
 		idleDisconnect: terminal.IdleDisconnect,
-		authCheck: func(checkCtx context.Context) error {
-			_, err := h.checkTerminalAuth(checkCtx, authClaims, false)
-			return err
-		},
 	}
-	terminal.Reauthorize = bridge.authCheck
+	bridge.bindAuthCheck(func(checkCtx context.Context) error {
+		_, err := h.checkTerminalAuth(checkCtx, authClaims, false)
+		return err
+	})
 	bridge.run()
+}
+
+// Both the watcher and the final save must check the ticket and the live
+// workspace grant. Capture the original callback before installing the chain.
+func (b *terminalBridge) bindAuthCheck(ticket func(context.Context) error) {
+	workspace := b.terminal.Reauthorize
+	b.authCheck = func(ctx context.Context) error {
+		if err := ticket(ctx); err != nil {
+			return err
+		}
+		if workspace != nil {
+			return workspace(ctx)
+		}
+		return nil
+	}
+	b.terminal.Reauthorize = b.authCheck
 }
 
 // openTerminal picks the lookup-only or the provisioning entry point. The

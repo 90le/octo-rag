@@ -132,6 +132,9 @@ function terminalFixture(t) {
   t.after(() => { session.dispose(); scope.stop() })
   return {
     session, id,
+    detail(translate) {
+      return exports.workspaceSaveDetail(session.workspaceSaveReason.value, session.workspaceSaveError.value, translate)
+    },
     async connect(pending) {
       session.connect()
       await new Promise(resolve => setImmediate(resolve))
@@ -146,12 +149,14 @@ test('workspace save failure survives idle disconnect and clears on session swit
   const f = terminalFixture(t)
   await f.connect()
   f.frame({ type: 'error', code: 'IDLE_DISCONNECTED' })
-  f.frame({ type: 'error', code: 'workspace_save_failed', message: 'Save conflict' })
+  f.frame({ type: 'error', code: 'workspace_save_failed', message: 'Save conflict', reason: 'save_conflict' })
   f.idle()
   assert.equal(f.session.status.value, 'idle')
   assert.equal(f.session.workspaceSaveError.value, 'Save conflict')
   assert.equal(f.session.pendingRecovery.value, true)
+  assert.equal(f.session.workspaceSaveReason.value, 'save_conflict')
   f.id.value = 'another'
+  assert.equal(f.session.workspaceSaveReason.value, '')
   assert.equal(f.session.workspaceSaveError.value, '')
   assert.equal(f.session.pendingRecovery.value, false)
 })
@@ -161,17 +166,42 @@ test('recovery ready retains the warning until a clean ready', async t => {
   await f.connect(true)
   assert.equal(f.session.pendingRecovery.value, true)
   f.frame({ type: 'exited' })
-  f.frame({ type: 'error', code: 'workspace_save_failed', message: 'Size limit' })
+  f.frame({ type: 'error', code: 'workspace_save_failed', message: 'Size limit', reason: 'capacity_exceeded' })
   assert.equal(f.session.status.value, 'exited')
   f.idle()
   await f.connect(true)
   assert.equal(f.session.status.value, 'ready')
   assert.equal(f.session.pendingRecovery.value, true)
   assert.equal(f.session.workspaceSaveError.value, 'Size limit')
+  assert.equal(f.session.workspaceSaveReason.value, 'capacity_exceeded')
   f.idle()
   await f.connect()
   assert.equal(f.session.pendingRecovery.value, false)
   assert.equal(f.session.workspaceSaveError.value, '')
   assert.match(terminal, /v-if="pendingRecovery \|\| workspaceSaveError"/)
-  assert.match(terminal, /\{\{ workspaceSaveError \}\}/)
+  assert.equal(f.session.workspaceSaveReason.value, '')
+  assert.match(terminal, /\{\{ saveDetail \}\}/)
+})
+
+test('terminal save reasons select local guidance and preserve unknown server messages', async t => {
+  const f = terminalFixture(t)
+  await f.connect()
+  for (const locale of ['zh-CN', 'zh-TW', 'en-US']) {
+    const { default: messages } = await import('../../../i18n/locales/' + locale + '/chat.ts')
+    const translate = key => key.split('.').reduce((node, part) => node[part], messages)
+    for (const [reason, key] of Object.entries({
+      auth_revoked: 'authRevoked', capacity_exceeded: 'capacityExceeded',
+      save_conflict: 'saveConflict', save_unconfirmed: 'saveUnconfirmed',
+    })) {
+      f.frame({ type: 'error', code: 'workspace_save_failed', reason, message: 'Server detail' })
+      const detail = f.detail(translate)
+      assert.equal(detail, messages.chat.sandbox.workspaceSaveReasons[key])
+      assert.ok(detail && detail !== 'Server detail')
+      if (locale.startsWith('zh')) assert.match(detail, /[\u4e00-\u9fff]/)
+    }
+    for (const reason of ['custom', undefined]) {
+      f.frame({ type: 'error', code: 'workspace_save_failed', reason, message: 'Server detail' })
+      assert.equal(f.detail(translate), 'Server detail')
+    }
+  }
 })

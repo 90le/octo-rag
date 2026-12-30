@@ -1667,3 +1667,51 @@ func TestSessionRewindPreparedCommitRejectsConcurrentEdit(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, latest.RevisionID, head.RevisionID)
 }
+
+func TestSessionRewindCompensatesAfterPersistentReset(t *testing.T) {
+	for _, mode := range []string{"bootstrap", "delete"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, agents, _, w := webToolsFixture(t)
+			var source types.Session
+			require.NoError(t, agents.db.First(&source, "id=?", webSID).Error)
+			first := rewindCompletedTurn("u1", "a1", "sbx-1", rewindSHA1, 0)
+			later := rewindCompletedTurn("u2", "a2", "sbx-1", rewindSHA2, time.Minute)
+			cp := NewWorkspaceCheckpointer(nil).WithWorkspace(agents.db, agents.fileService, nil, nil)
+			for _, pair := range [][]*types.Message{first, later} {
+				pair[0].SessionID, pair[1].SessionID = webSID, webSID
+				require.NoError(t, w.WriteSessionWorkspaceFile(ctx, webSID, "/workspace/a.md", []byte(pair[1].ID)))
+				snapshot := cp.Checkpoint(ctx, webSID, "", pair[1].ID)
+				require.NotEmpty(t, snapshot.WorkspaceRevision)
+				snapshot.SandboxID, snapshot.CommitSHA = "sbx-1", pair[1].SandboxCheckpoint.CommitSHA
+				pair[1].SandboxCheckpoint = snapshot
+			}
+			msgs := newFakeMessageStore(append(first, later...))
+			port := newFakeRewindPort()
+			if mode == "bootstrap" {
+				source.ParentSessionID = "parent"
+				source.ForkBootstrap = pendingForkBootstrap(rewindSHA2)
+				port.bound, port.boundID = false, ""
+			}
+			store := newFakeSessionStore(&source)
+			failure := errors.New("metadata write failed")
+			if mode == "bootstrap" {
+				store.updateErr = failure
+			} else {
+				msgs.deleteFromErr = failure
+			}
+			svc := NewSessionRewindService(store, msgs, port, nil, nil).WithWorkspace(agents.db, agents.fileService, nil, nil)
+			_, err := svc.Rewind(ctx, 7, "operator", webSID, "a1")
+			require.ErrorIs(t, err, failure)
+			require.Len(t, msgs.messages, 4)
+			if mode == "bootstrap" {
+				require.Zero(t, msgs.deleteFromCalls)
+			} else {
+				require.Equal(t, rewindDeleteAttempts, msgs.deleteFromCalls)
+			}
+			head, err := w.ws.manifest(ctx, w.ws.scope, "")
+			require.NoError(t, err)
+			require.Equal(t, later[1].SandboxCheckpoint.WorkspaceRevision, head.BaseRevision)
+			require.Equal(t, digestOf("a2"), head.Files[0].SHA256)
+		})
+	}
+}

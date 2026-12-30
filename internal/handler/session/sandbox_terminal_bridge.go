@@ -320,17 +320,19 @@ func (b *terminalBridge) heartbeat(done chan struct{}) {
 }
 
 // Do not expose storage paths, provider details or raw authorization errors.
-func workspaceSaveErrorMessage(err error) string {
+func workspaceSaveErrorFrame(err error) terminalControlFrame {
+	frame := terminalControlFrame{Type: "error", Code: terminalErrWorkspaceSave}
 	switch {
 	case errors.Is(err, service.ErrTerminalAuthDenied):
-		return "Workspace access was revoked. Reconnect after access is restored."
+		frame.Reason, frame.Message = "auth_revoked", "Workspace access was revoked. Reconnect after access is restored."
 	case errors.Is(err, sandbox.ErrIMProjectCapacity):
-		return "Workspace size limit exceeded. Reconnect to reduce file sizes and save again."
+		frame.Reason, frame.Message = "capacity_exceeded", "Workspace size limit exceeded. Reconnect to reduce file sizes and save again."
 	case errors.Is(err, sandbox.ErrSandboxFileConflict), errors.Is(err, service.ErrWorkspaceConflict):
-		return "Workspace save conflict. Reconnect to review and merge your changes."
+		frame.Reason, frame.Message = "save_conflict", "Workspace save conflict. Reconnect to review and merge your changes."
 	default:
-		return "Workspace save could not be confirmed. Reconnect to check your files."
+		frame.Reason, frame.Message = "save_unconfirmed", "Workspace save could not be confirmed. Reconnect to check your files."
 	}
+	return frame
 }
 
 // teardownLocked disconnects the PTY, closes the socket, and releases the
@@ -351,7 +353,7 @@ func (b *terminalBridge) teardownLocked() {
 			case "client_disconnected", "output_write_failed", "ping_failed":
 				// No working socket. The next ready frame reports pending recovery.
 			default:
-				b.sendControl(terminalControlFrame{Type: "error", Code: terminalErrWorkspaceSave, Message: workspaceSaveErrorMessage(err)})
+				b.sendControl(workspaceSaveErrorFrame(err))
 			}
 		}
 	}

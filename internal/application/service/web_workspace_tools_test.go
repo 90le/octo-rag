@@ -283,7 +283,7 @@ func TestWebWorkspaceShareRevocation(t *testing.T) {
 	require.NoError(t, err)
 	shares := &workspaceTestShare{agent: &types.CustomAgent{ID: "agent", TenantID: 8, Config: types.CustomAgentConfig{AgentMode: "smart-reasoning", SandboxConfigID: "lender-cfg"}}}
 	ctx = types.WithSandboxTenantID(types.WithExecutionTenant(ctx, 8), 7)
-	mgr := &webTestManager{kind: sandbox.SandboxTypeDocker}
+	mgr := &webTestManager{kind: sandbox.SandboxTypeDocker, files: map[string]string{}}
 	service := &agentService{db: db, fileService: files, workspaceShares: shares}
 	web := service.webTools(ctx, webSID, &types.AgentConfig{SandboxConfigID: "lender-cfg"}, mgr)
 	require.NotNil(t, web)
@@ -296,7 +296,15 @@ func TestWebWorkspaceShareRevocation(t *testing.T) {
 	req := SessionWorkspaceWriteRequest{RelPath: "notes.md", Data: []byte("ok")}
 	_, err = ws.WriteFile(ctx, sc, req)
 	require.NoError(t, err)
+	terminal := NewSandboxTerminalService(NewSessionSandboxPinner(db), mgr, nil, nil, HostSandboxManager{}).WithWorkspace(files, nil, shares)
+	term, err := terminal.workspaceTerminal(ctx, web, sandbox.RemoteTerminalOptions{AllowResume: true})
+	require.NoError(t, err)
+	require.NotNil(t, term.Reauthorize)
+	require.NoError(t, term.Reauthorize(ctx))
 	shares.agent = nil
+	require.ErrorIs(t, term.Reauthorize(ctx), ErrTerminalAuthDenied)
+	require.NoError(t, term.Session.Close())
+	require.ErrorIs(t, term.OnClose(ctx), ErrTerminalAuthDenied)
 	_, err = web.ReadSessionFile(ctx, webSID, "/workspace/shared.md")
 	require.Error(t, err)
 	_, err = ws.ReadFile(ctx, sc, req.RelPath, 10)

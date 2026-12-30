@@ -1832,3 +1832,72 @@ func TestSandboxTerminalReclaimBackoff(t *testing.T) {
 		})
 	}
 }
+
+func TestSandboxTerminalLookupPinnedAcrossKnowledgeQA(t *testing.T) {
+	ctx, s, m, w := webToolsFixture(t)
+	m.running = true
+	m.files["/workspace/"+webScopeFile] = workspaceScopeDigest(w.ws.scope)
+	svc := NewSandboxTerminalService(s.sandboxPinner, m, nil, nil, HostSandboxManager{}).WithWorkspace(s.fileService, nil, nil)
+	term, err := svc.OpenSessionTerminal(ctx, webSID, sandbox.RemoteTerminalOptions{})
+	require.NoError(t, err)
+	m.files["/workspace/note.md"] = "terminal"
+	require.NoError(t, s.db.Model(&types.Session{}).Where("id=?", webSID).UpdateColumn("agent_config", `{"agent_enabled":false}`).Error)
+	require.NotNil(t, term.Reauthorize)
+	require.NoError(t, term.Reauthorize(ctx))
+	require.NoError(t, term.Session.Close())
+	require.NoError(t, term.OnClose(ctx))
+	require.Zero(t, m.stops)
+	call := withWebWorkspaceTurn(ctx, webTurnIdentity{SessionID: webSID, AgentID: "agent", Pin: SandboxPin{TenantID: 7, ConfigID: "cfg"}})
+	data, err := w.ReadSessionFile(call, webSID, "/workspace/note.md")
+	require.NoError(t, err)
+	require.Equal(t, "terminal", string(data))
+}
+
+type failedRecoveryRegistry struct {
+	interfaces.ActivityRegistry
+	fail     atomic.Bool
+	renewals atomic.Int32
+}
+
+func (r *failedRecoveryRegistry) Add(ctx context.Context, ref interfaces.SessionRef, a interfaces.BackgroundActivity, ttl time.Duration, capPerKind int) error {
+	if a.Kind == interfaces.ActivityKindSandboxTerminalRecovery && r.fail.Load() {
+		return context.DeadlineExceeded
+	}
+	return r.ActivityRegistry.Add(ctx, ref, a, ttl, capPerKind)
+}
+
+func (r *failedRecoveryRegistry) Renew(ctx context.Context, ref interfaces.SessionRef, id string, ttl time.Duration) (bool, error) {
+	if strings.HasPrefix(id, "close_") {
+		r.renewals.Add(1)
+	}
+	return r.ActivityRegistry.Renew(ctx, ref, id, ttl)
+}
+
+func TestSandboxTerminalRetainsSyncUntilRecoveryRegistered(t *testing.T) {
+	ctx, s, m, w := webToolsFixture(t)
+	reg := &failedRecoveryRegistry{ActivityRegistry: background.NewMemoryActivityRegistry(nil)}
+	reg.fail.Store(true)
+	w.activity, w.recoveryRenewEvery = reg, 15*time.Millisecond
+	svc := NewSandboxTerminalService(s.sandboxPinner, m, nil, nil, HostSandboxManager{})
+	term, err := svc.workspaceTerminal(ctx, w, sandbox.RemoteTerminalOptions{AllowResume: true})
+	require.NoError(t, err)
+	m.files["/workspace/oversize"] = "draft"
+	require.NoError(t, term.Session.Close())
+	err = term.OnClose(ctx)
+	require.ErrorIs(t, err, sandbox.ErrIMProjectCapacity)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	items, err := reg.List(ctx, w.sessionRef())
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Equal(t, interfaces.ActivityKindSandboxWorkspaceSync, items[0].Kind)
+	require.Eventually(t, func() bool { return reg.renewals.Load() >= 2 }, time.Second, 5*time.Millisecond)
+	_, err = w.registerPresence(ctx, interfaces.ActivityKindSandboxWorkspaceSync, "peer_", 1)
+	require.ErrorIs(t, err, interfaces.ErrActivityLimit)
+	reg.fail.Store(false)
+	require.Eventually(t, func() bool {
+		leases, e := reg.List(ctx, w.sessionRef())
+		return e == nil && len(leases) == 1 && leases[0].Kind == interfaces.ActivityKindSandboxTerminalRecovery
+	}, 2*time.Second, 5*time.Millisecond)
+	require.Zero(t, m.stops)
+	require.Equal(t, "draft", m.files["/workspace/oversize"])
+}

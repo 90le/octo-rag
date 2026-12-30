@@ -58,6 +58,12 @@ export default {
       retry: '重新連結',
       sessionEnded: '終端會話已結束',
       workspaceSaveFailed: '工作區變更未能儲存。請重新連結終端檢查檔案。',
+      workspaceSaveReasons: {
+        authRevoked: '工作區存取權限已撤銷。請在權限恢復後重新連結。',
+        capacityExceeded: '檔案或工作區超過容量限制。請縮減檔案大小後再儲存。',
+        saveConflict: '檔案有衝突。請核對並合併變更後再儲存。',
+        saveUnconfirmed: '無法確認變更是否已儲存。請重新連結並檢查檔案。',
+      },
       pendingRecovery: '工作區有未儲存的變更。請檢查檔案並解決衝突，結束終端時會再次嘗試儲存。',
       idleDisconnected: '終端空閒已斷開，沙箱將按工作區 TTL 自行暫停。可重新連結。',
       idleDisconnectedNewShell: '終端閒置已斷開，其中的 shell 已結束（nohup 啟動的背景任務不受影響）。重新連結會開啟一個新的 shell。',

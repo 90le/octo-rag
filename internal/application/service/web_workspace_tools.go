@@ -468,6 +468,9 @@ type webLiveSession struct {
 	reclaimDelay  time.Duration
 	owned         bool
 	binding       string
+
+	// Exclusive close lease held only while recovery registration is failing.
+	recoveryFallback *terminalPresence
 }
 
 var webSessions = struct {
@@ -1321,9 +1324,18 @@ func (w *webWorkspaceTools) requireRunning(ctx context.Context) error {
 	return nil
 }
 
-// Forget only the local copy. The shared marker can belong to a different
-// replica, and container ownership is independent of recovery.
-func (l *webLiveSession) forgetRecovery() {
+func (l *webLiveSession) releaseRecoveryFallback(ctx context.Context) error {
+	p := l.recoveryFallback
+	l.recoveryFallback = nil
+	return p.release(ctx)
+}
+
+// Release our own fallback, but never delete a shared recovery marker
+// that another replica may still own.
+func (l *webLiveSession) forgetRecovery(ctx context.Context) {
+	if err := l.releaseRecoveryFallback(ctx); err != nil {
+		logger.Warnf(ctx, "[workspace] releasing recovery fallback: %v", err)
+	}
 	if p := l.recoveryLease; p != nil {
 		p.stopRenewal()
 	}
@@ -1353,7 +1365,7 @@ func (l *webLiveSession) reconcileRemoteRecovery(ctx context.Context, activity i
 		return ErrWorkspaceConflict
 	}
 	if w.clearLostUnsaved(ctx, l) || (!l.tainted && w.unchangedAgainstHead(ctx, l)) {
-		l.forgetRecovery()
+		l.forgetRecovery(ctx)
 		return nil
 	}
 	return w.protectRecovery(ctx, l)
@@ -1406,7 +1418,7 @@ func (w *webWorkspaceTools) adoptRecovery(l *webLiveSession, id string) {
 }
 
 func (w *webWorkspaceTools) clearRecovery(ctx context.Context, l *webLiveSession) error {
-	if l.recoveryID == "" && l.recoveryLease == nil {
+	if l.recoveryID == "" && l.recoveryLease == nil && l.recoveryFallback == nil {
 		return nil
 	}
 	return l.clearRecovery(ctx, w.activity, w.sessionRef())
@@ -1427,7 +1439,45 @@ func (l *webLiveSession) clearRecovery(ctx context.Context, registry interfaces.
 	}
 	l.recoveryID = ""
 	l.recoveryTools = nil
-	return nil
+	return l.releaseRecoveryFallback(ctx)
+}
+
+// The last PTY has already surrendered its own lease. Keep the exclusive
+// close lease renewing until recovery is visible to every replica.
+func (w *webWorkspaceTools) retainTerminalSync(ctx context.Context, l *webLiveSession) {
+	p := l.syncLease
+	l.recoveryFallback, l.syncLease = p, nil
+	p.retained.Store(true)
+	go func() {
+		interval := 2 * time.Second
+		if w.recoveryRenewEvery > 0 {
+			interval = min(interval, w.recoveryRenewEvery)
+		}
+		tick := time.NewTicker(interval)
+		defer tick.Stop()
+		for {
+			select {
+			case <-p.stop:
+				return
+			case <-tick.C:
+			}
+			l.Lock()
+			if l.recoveryFallback != p {
+				l.Unlock()
+				return
+			}
+			call, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			if w.clearLostUnsaved(call, l) {
+				webSessions.Lock()
+				l.pruneLocked(w.sid)
+				webSessions.Unlock()
+			} else if err := w.protectRecovery(call, l); err != nil {
+				logger.Warnf(call, "[workspace] retry recovery handoff: %v", err)
+			}
+			cancel()
+			l.Unlock()
+		}
+	}()
 }
 
 func (w *webWorkspaceTools) protectRecovery(ctx context.Context, l *webLiveSession) error {
@@ -1486,7 +1536,7 @@ func (w *webWorkspaceTools) protectRecovery(ctx context.Context, l *webLiveSessi
 			webSessions.Unlock()
 		})
 	}()
-	return nil
+	return l.releaseRecoveryFallback(ctx)
 }
 
 // A paused machine still owns its edits. Never infer loss from a transient
@@ -1829,6 +1879,7 @@ func (w *webWorkspaceTools) claimTerminalSync(ctx context.Context, l *webLiveSes
 		syncLease, err := w.registerPresence(wait, interfaces.ActivityKindSandboxWorkspaceSync, "close_", 1)
 		if err == nil {
 			l.syncLease = syncLease
+			syncLease.renewEvery = w.recoveryRenewEvery
 			go syncLease.maintain(context.WithoutCancel(ctx), nil)
 			if err := pty.release(wait); err != nil {
 				return false, err
@@ -1936,6 +1987,10 @@ func (w *webWorkspaceTools) finishHolderLocked(ctx context.Context, l *webLiveSe
 	var recoveryErr error
 	if l.unsaved {
 		recoveryErr = w.protectRecovery(cleanup, l)
+		if recoveryErr != nil && l.syncLease != nil {
+			w.retainTerminalSync(cleanup, l)
+			return errors.Join(reported, syncErr, recoveryErr, lease.release(cleanup))
+		}
 		if recoveryErr != nil && lease != nil {
 			// Leave the original lease to expire instead of releasing early.
 			lease.stopRenewal()
