@@ -461,10 +461,19 @@ func (r *sessionRepository) UpdateLastRequestState(
 	return res.RowsAffected, res.Error
 }
 
-// Delete matches the owner observed at authorization, even if it was empty.
+func applyExactSessionOwner(q *gorm.DB, userID string) *gorm.DB {
+	if userID == "" {
+		return q.Where("(user_id IS NULL OR user_id = '')")
+	}
+	return q.Where("user_id = ?", userID)
+}
+
+// Delete matches the owner observed at authorization, even if it was empty or NULL.
 func (r *sessionRepository) Delete(ctx context.Context, tenantID uint64, userID string, id string) (int64, error) {
-	res := r.db.WithContext(ctx).Where("tenant_id = ? AND user_id = ? AND id = ?", tenantID, userID, id).
-		Delete(&types.Session{})
+	res := applyExactSessionOwner(
+		r.db.WithContext(ctx).Where("tenant_id = ? AND id = ?", tenantID, id),
+		userID,
+	).Delete(&types.Session{})
 	return res.RowsAffected, res.Error
 }
 
@@ -480,7 +489,7 @@ func (r *sessionRepository) BatchDelete(
 	}
 	q := r.db.WithContext(ctx).Where("tenant_id = ? AND id IN ?", tenantID, ids)
 	if userID == "" {
-		q = q.Where("user_id = ?", userID)
+		q = applyExactSessionOwner(q, userID)
 	} else {
 		q = applySessionUserScope(q, userID)
 	}
@@ -495,8 +504,10 @@ func (r *sessionRepository) BatchDeleteExactOwners(
 	var rows int64
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		for _, owner := range slices.Sorted(maps.Keys(idsByOwner)) {
-			res := tx.Where("tenant_id = ? AND user_id = ? AND id IN ?", tenantID, owner, idsByOwner[owner]).
-				Delete(&types.Session{})
+			res := applyExactSessionOwner(
+				tx.Where("tenant_id = ? AND id IN ?", tenantID, idsByOwner[owner]),
+				owner,
+			).Delete(&types.Session{})
 			if res.Error != nil {
 				return res.Error
 			}
