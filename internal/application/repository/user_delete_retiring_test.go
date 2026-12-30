@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -13,31 +12,7 @@ import (
 	"gorm.io/gorm/logger"
 
 	"github.com/Tencent/WeKnora/internal/types"
-	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
-
-// openRetireDB is the allocation SQLite pool plus a users table, so account
-// deletion can lock the owner row. Allocation tests that never delete a web
-// user keep using newAllocationRepo and do not create users.
-func openRetireDB(t *testing.T) (*gorm.DB, *sandboxAllocationRepository, *userRepository, *sessionRepository) {
-	t.Helper()
-	dsn := fmt.Sprintf("file:%s?mode=memory&cache=shared&_busy_timeout=5000", uuid.NewString())
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Silent),
-	})
-	require.NoError(t, err)
-	sqlDB, err := db.DB()
-	require.NoError(t, err)
-	sqlDB.SetMaxOpenConns(1)
-	require.NoError(t, db.AutoMigrate(
-		&types.Session{}, &types.SessionSandboxAssignment{}, &types.SandboxUserMachine{}, &types.Message{},
-	))
-	migrateUsers(t, db)
-	return db,
-		NewSandboxAllocationRepository(db).(*sandboxAllocationRepository),
-		NewUserRepository(db).(*userRepository),
-		NewSessionRepository(db).(*sessionRepository)
-}
 
 // migrateUsers creates the columns soft-delete and the owner lock need.
 // AutoMigrate of types.User can fail on SQLite when the jsonb default is
@@ -66,52 +41,17 @@ func migrateUsers(t *testing.T, db *gorm.DB) {
 	`).Error)
 }
 
-func TestDeleteUserRetiringSessionsRetiresASessionInsertedUnderTheLock(t *testing.T) {
-	db, alloc, users, sessions := openRetireDB(t)
+func TestSessionCreateAndForkRejectSoftDeletedWebUser(t *testing.T) {
+	sessions, db := newSessionRepositoryForForkTest(t)
+	migrateUsers(t, db)
 	ctx := context.Background()
-	owner := uuid.New().String()
-	require.NoError(t, db.Create(&types.User{
-		ID: owner, Username: "alice", Email: "alice@example.com", PasswordHash: "x",
-	}).Error)
-	require.NoError(t, db.Session(&gorm.Session{SkipHooks: true}).Create(&types.Session{
-		ID: "s-1", TenantID: 7, UserID: owner,
-	}).Error)
-
-	afterWebUserLock = func(tx *gorm.DB) {
-		require.NoError(t, tx.Session(&gorm.Session{SkipHooks: true}).Create(&types.Session{
-			ID: "s-2", TenantID: 7, UserID: owner,
-		}).Error)
-	}
-	t.Cleanup(func() { afterWebUserLock = nil })
-
-	err := users.DeleteUserRetiringSessions(ctx, owner, time.Now().UTC())
-	afterWebUserLock = nil
-	require.NoError(t, err)
-
-	for _, id := range []string{"s-1", "s-2"} {
-		row, err := alloc.GetAssignment(ctx, id)
-		require.NoError(t, err)
-		require.NotNil(t, row, id)
-		require.NotNil(t, row.ReleasedAt, id)
-	}
-	var gone types.User
-	require.ErrorIs(t, db.Where("id = ?", owner).Take(&gone).Error, gorm.ErrRecordNotFound)
-	require.NoError(t, db.Unscoped().Where("id = ?", owner).Take(&gone).Error)
-	require.True(t, gone.DeletedAt.Valid)
-
-	require.NoError(t, db.Session(&gorm.Session{SkipHooks: true}).Create(&types.Session{
-		ID: "s-3", TenantID: 7, UserID: owner,
-	}).Error)
-	_, err = claim(ctx, alloc, userAssignment("s-3", "d-1"), interfaces.PlacementPin{})
-	require.ErrorIs(t, err, interfaces.ErrSessionRetired)
-	placed, err := alloc.GetAssignment(ctx, "s-3")
-	require.NoError(t, err)
-	require.Nil(t, placed, "a deleted owner never receives an assignment")
-
-	before := countSessions(t, db, owner)
-	_, err = sessions.Create(ctx, &types.Session{TenantID: 7, UserID: owner, Title: "late"})
+	id := uuid.NewString()
+	require.NoError(t, db.Exec("INSERT INTO users (id, username, email, password_hash) VALUES (?, 'test', 'test@example.com', '')", id).Error)
+	require.NoError(t, NewUserRepository(db).DeleteUser(ctx, id))
+	_, err := sessions.Create(ctx, &types.Session{TenantID: 7, UserID: id})
 	require.ErrorIs(t, err, errWebUserDeleted)
-	require.Equal(t, before, countSessions(t, db, owner))
+	require.ErrorIs(t, sessions.CreateForked(ctx, &types.Session{ID: uuid.NewString(), TenantID: 7, UserID: id}, nil), errWebUserDeleted)
+	require.Zero(t, countSessions(t, db, id))
 }
 
 func TestSessionCreateAllowsANonCanonicalOwnerWithNoUsersRow(t *testing.T) {

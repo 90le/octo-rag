@@ -619,8 +619,7 @@ func ParseShellJobEpilogue(epilogue string) (ShellJobStatus, ShellJobOffsets, bo
 	return status, ShellJobOffsets{Stdout: so, Stderr: se}, true
 }
 
-// ShellJobCancelScript rechecks ownership in the exec that signals the process. The
-// directory is global on shared machines; a valid handle alone is insufficient.
+// ShellJobCancelScript rechecks ownership in the exec that signals the process.
 func ShellJobCancelScript(meta ShellJobMeta, force bool) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "D=%s/%s; [ -f \"$D/status.json\" ] || exit 3;\n", ShellJobsRoot, meta.ID)

@@ -102,7 +102,6 @@ func (r *tenantSandboxResolver) runOffice(ctx context.Context, tenant uint64, co
 	deps := r.deps
 	deps.Store = NewMemorySessionSandboxBindingStore()
 	deps.Checker = officeProbeSession{key}
-	deps.Allocations = nil
 	deps.Bootstrapper = nil
 	isolated, err := NewTenantSandboxResolver(deps)
 	if err != nil {

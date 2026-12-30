@@ -1,6 +1,7 @@
 package types
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -195,17 +196,15 @@ func TestMergeSandboxConfigForUpdateDoesNotMutateInputs(t *testing.T) {
 		"merge must not mutate the stored config")
 }
 
-func TestMergeSandboxConfigForUpdateKeepsAllocationPolicyWhenOmitted(t *testing.T) {
-	existing := &TenantSandboxConfig{AllocationMode: SandboxAllocationUser, UserSandboxEmptyRetentionDays: 30}
-	out := mustMergeSandbox(t, &TenantSandboxConfig{}, existing)
-	require.Equal(t, SandboxAllocationUser, out.AllocationMode)
-	require.Equal(t, 30, out.UserSandboxEmptyRetentionDays)
-}
-
-func TestMergeSandboxConfigForUpdateHonoursExplicitSessionMode(t *testing.T) {
-	existing := &TenantSandboxConfig{AllocationMode: SandboxAllocationUser}
-	out := mustMergeSandbox(t, &TenantSandboxConfig{AllocationMode: SandboxAllocationSession}, existing)
-	require.Equal(t, SandboxAllocationSession, out.AllocationMode)
+func TestMergeSandboxConfigForUpdateIgnoresLegacyAllocation(t *testing.T) {
+	var old TenantSandboxConfig
+	require.NoError(t, json.Unmarshal([]byte(`{"allocation_mode":"user","user_sandbox_empty_retention_days":30}`), &old))
+	require.Equal(t, "user", old.AllocationMode)
+	require.Equal(t, 30, *old.UserSandboxEmptyRetentionDays)
+	out := mustMergeSandbox(t, &TenantSandboxConfig{}, &old)
+	require.Empty(t, out.AllocationMode)
+	require.Nil(t, out.UserSandboxEmptyRetentionDays)
+	require.Equal(t, "user", old.AllocationMode)
 }
 
 func mustMergeSandbox(t *testing.T, next, old *TenantSandboxConfig) *TenantSandboxConfig {

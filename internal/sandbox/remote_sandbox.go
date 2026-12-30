@@ -98,15 +98,6 @@ func (s *RemoteSandbox) Execute(ctx context.Context, cfg *ExecuteConfig) (*Execu
 func (s *RemoteSandbox) ExecuteOnHandle(
 	ctx context.Context, handle RemoteSandboxHandle, cfg *ExecuteConfig,
 ) (*ExecuteResult, error) {
-	return s.ExecuteOnHandleIn(ctx, handle, cfg, SessionWorkspaceRoot, remoteScriptDir)
-}
-
-// ExecuteOnHandleIn is ExecuteOnHandle with explicit directories. A shared
-// machine passes the session root and a script directory inside it, so two
-// sessions uploading run.py never overwrite each other.
-func (s *RemoteSandbox) ExecuteOnHandleIn(
-	ctx context.Context, handle RemoteSandboxHandle, cfg *ExecuteConfig, workDir, scriptDir string,
-) (*ExecuteResult, error) {
 	if s == nil || s.client == nil {
 		return nil, ErrSandboxDisabled
 	}
@@ -132,7 +123,7 @@ func (s *RemoteSandbox) ExecuteOnHandleIn(
 			Args:    append(baseArgs, cfg.Args...),
 			Stdin:   cfg.Stdin,
 			Env:     cfg.Env,
-			WorkDir: workDir,
+			WorkDir: SessionWorkspaceRoot,
 			User:    DefaultSandboxExecUser,
 			Timeout: effectiveTimeout(cfg, 0),
 		}
@@ -149,12 +140,7 @@ func (s *RemoteSandbox) ExecuteOnHandleIn(
 	if scriptName == "" || scriptName == "." || scriptName == "/" {
 		return nil, ErrInvalidScript
 	}
-	remoteScript := path.Join(scriptDir, scriptName)
-	if scriptDir != remoteScriptDir {
-		if err := ignoreExistingDir(s.client.MakeDir(ctx, handle, scriptDir)); err != nil {
-			return nil, fmt.Errorf("remote sandbox: create script dir %s: %w", scriptDir, err)
-		}
-	}
+	remoteScript := path.Join(remoteScriptDir, scriptName)
 
 	if err := s.client.WriteFile(ctx, handle, remoteScript, content); err != nil {
 		return nil, fmt.Errorf("remote sandbox: upload script %s: %w", remoteScript, err)
@@ -166,7 +152,7 @@ func (s *RemoteSandbox) ExecuteOnHandleIn(
 		Args:    append([]string{remoteScript}, cfg.Args...),
 		Stdin:   cfg.Stdin,
 		Env:     cfg.Env,
-		WorkDir: scriptDir,
+		WorkDir: remoteScriptDir,
 		User:    DefaultSandboxExecUser,
 		Timeout: timeout,
 	}

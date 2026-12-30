@@ -10,7 +10,6 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/Tencent/WeKnora/internal/application/repository"
-	"github.com/Tencent/WeKnora/internal/application/service/sandboxalloc"
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
 
 	"github.com/Tencent/WeKnora/internal/sandbox"
@@ -75,8 +74,7 @@ func TestSandboxOriginBoundWebPathsLeaveOtherSessionsAndFilesAlone(t *testing.T)
 	remote := &destroyingSandboxManager{typ: sandbox.SandboxTypeDocker, workspace: dir}
 	host := &releasingHostManager{destroyingSandboxManager: destroyingSandboxManager{typ: sandbox.SandboxTypeHost}}
 	resolver := &tenantRecordingResolver{mgr: remote}
-	placer := &recordingPlacer{}
-	pinner := NewSessionSandboxPinner(db).WithPlacer(placer)
+	pinner := NewSessionSandboxPinner(db)
 	svc := &sessionService{sessionRepo: repository.NewSessionRepository(db), sandboxPinner: pinner, sandboxResolver: resolver, hostSandbox: host}
 	for _, id := range []string{"s-1", "other", "foreign"} {
 		_, err := OwnedWebSandboxSession(ctx, svc, id)
@@ -103,7 +101,6 @@ func TestSandboxOriginBoundWebPathsLeaveOtherSessionsAndFilesAlone(t *testing.T)
 	require.Empty(t, host.released)
 	require.Empty(t, remote.destroyed)
 	require.Empty(t, resolver.lastConfig)
-	require.Empty(t, placer.calls)
 	for id, config := range map[string]string{"s-1": "web-old", "other": "web-other", "foreign": "web-foreign", "web": "web-web"} {
 		saved, err := pinner.Read(ctx, id)
 		require.NoError(t, err)
@@ -162,53 +159,4 @@ func TestSandboxOriginSurvivesMissingMappingAndRebinding(t *testing.T) {
 	ordinary, err := svc.CreateSession(ctx, &types.Session{TenantID: 7, OwnerAuthSource: types.AuthSourceIM})
 	require.NoError(t, err)
 	require.NotEqual(t, types.AuthSourceIM, ordinary.OwnerAuthSource)
-}
-
-func TestSandboxOriginPreservesAssignedWorkspaces(t *testing.T) {
-	f := newUserDeleteFixture(t, "user", nil)
-	ctx := testSessionScopeContext(7, "u-1")
-	const (
-		original   = userDeleteSessionID
-		sameOwner  = "8a83f742-3ed8-456e-8f33-c313bdca81d4"
-		otherOwner = "2a17c827-0231-455d-9cda-a470b9c2b110"
-	)
-	f.place(t, original)
-	f.place(t, sameOwner)
-	require.NoError(t, f.db.Session(&gorm.Session{SkipHooks: true}).Create(&types.Session{
-		ID: otherOwner, TenantID: 7, UserID: "u-2", Title: "untouched", OwnerAuthSource: types.AuthSourceWeb,
-	}).Error)
-	_, err := f.alloc.Place(ctx, sandboxalloc.PlaceRequest{
-		SessionTenantID: 7, SessionID: otherOwner, ConfigTenantID: 7, ConfigID: "cfg-a",
-	})
-	require.NoError(t, err)
-	before := map[string]*types.SessionSandboxAssignment{}
-	for _, id := range []string{original, sameOwner, otherOwner} {
-		before[id] = f.assignment(t, id)
-		require.NotEmpty(t, before[id].MachineDigest)
-	}
-	require.Equal(t, before[original].MachineDigest, before[sameOwner].MachineDigest)
-	require.NotEqual(t, before[original].MachineDigest, before[otherOwner].MachineDigest)
-	require.NoError(t, f.db.Exec(
-		"INSERT INTO im_channel_sessions (session_id,tenant_id,platform,deleted_at) VALUES (?,7,'octo',CURRENT_TIMESTAMP)", original,
-	).Error)
-	pinner := f.svc.sandboxPinner.WithPlacer(f.alloc)
-	_, err = OwnedWebSandboxSession(ctx, f.svc, original)
-	require.ErrorIs(t, err, apperrors.ErrSessionNotFound)
-	_, err = OwnedWebSandboxSession(ctx, f.svc, otherOwner)
-	require.ErrorIs(t, err, apperrors.ErrSessionNotFound)
-	_, err = OwnedWebSandboxSession(ctx, f.svc, sameOwner)
-	require.NoError(t, err)
-	mgr, pin, err := resolveSandboxForExecution(ctx, f.svc.sandboxResolver, nil, pinner, 7, original, "cfg-b", nil)
-	require.NoError(t, err)
-	require.Equal(t, sandbox.SandboxTypeDisabled, mgr.GetType())
-	require.True(t, pin.IsZero())
-	f.svc.destroyBoundSandbox(ctx, original)
-	for id, want := range before {
-		got := f.assignment(t, id)
-		require.Equal(t, want, got)
-		require.Nil(t, got.ReleasedAt)
-		require.Nil(t, got.CleanupDueAt)
-	}
-	require.Empty(t, f.ops.workspaceDeletes())
-	require.Empty(t, f.ops.destroyedIDs())
 }

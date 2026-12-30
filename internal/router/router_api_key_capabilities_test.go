@@ -438,8 +438,6 @@ func TestSandboxConfigRoutesRequireFullAccessOnly(t *testing.T) {
 		{http.MethodPatch, "/api/v1/sandbox-configs/:id/persistence-policy"},
 		{http.MethodPost, "/api/v1/sandbox-configs/:id/persistence-policy"},
 		{http.MethodGet, "/api/v1/sandbox-configs/:id/sandboxes"},
-		{http.MethodGet, "/api/v1/sandbox-configs/:id/user-sandboxes"},
-		{http.MethodPost, "/api/v1/sandbox-configs/:id/user-sandboxes/:digest/release"},
 		{http.MethodGet, "/api/v1/sandbox-configs/:id/skills"},
 		{http.MethodPost, "/api/v1/sandbox-configs/:id/skills"},
 		{http.MethodGet, "/api/v1/sandbox-configs/:id/skills/:skillId"},

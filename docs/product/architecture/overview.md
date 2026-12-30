@@ -38,7 +38,7 @@ Octo 基于 Tencent/WeKnora v0.8.3（Go 模块路径保持 `github.com/Tencent/W
 | `internal/octointegration/` | 群/子区范围、Bot 连接、目录授权、好友校验与外部转询持久层 | Octo 新增 |
 | `internal/application/service/`、`repository/` | 业务服务、工作区策略、项目存储与智能体按 `dig.In` 分域装配 | 上游核心 + Octo 扩展 |
 | `internal/agent/`、`internal/answerevidence/` | 智能体引擎、策略（`policy/`）、HITL（`hitl/`）、协作（`collaboration/`）与证据契约 | 上游核心 + Octo 扩展 |
-| `internal/sandbox/` | Docker 沙箱执行、`im_policy.go`、`im_binding.go`、`skill_paths.go` | 上游核心 + Octo 隔离 |
+| `internal/sandbox/` | 按会话隔离的 Docker 工作区与按需终端、`im_policy.go`、`im_binding.go`、`skill_paths.go` | 上游核心 + Octo 隔离 |
 | `internal/datasource/`、`internal/sourceloc/` | GitHub 私有缓存与源码快照、服务器资料空间、Nextcloud/Feishu/Confluence | 上游核心 + Octo 扩展 |
 | `internal/brand/`、`internal/productdocs/` | 品牌常量与内置产品文档索引（`docs/octo_guides.go`） | Octo 新增 |
 | `frontend/src/views/integrations/`、`agent/editor/` | 渠道接入、知识运营工作台、智能体分域编辑器与聊天交互卡片 | Octo 新增/重构 |
@@ -55,7 +55,7 @@ Octo 基于 Tencent/WeKnora v0.8.3（Go 模块路径保持 `github.com/Tencent/W
 | 渠道、智能体与角色 | `im_channels`、`custom_agents`（含 `allow_as_entry`、`allow_as_team_lead`、`allow_as_subagent`、`department_tag`） |
 | 群/子区与授权绑定 | `octo_scopes`（群/子区与继承/汇总策略）、`octo_scope_bindings`（查询多对多）、`octo_scope_knowledge_grants`（独立维护授权） |
 | 外部专家与策略 | `octo_expert_policies`（租户/对象修订级外部咨询限制）、`octo_relay_claims`（补问与终态序号锚点） |
-| 沙箱与工作区策略 | `workspace_policies`（租户级持久策略与环境收紧项）；会话项目引用存 `im_channel_sessions.metadata` |
+| 沙箱与工作区策略 | `workspace_policies`（租户级持久策略与环境收紧项）；沙箱配置绑定存 `sessions`，会话项目引用存 `im_channel_sessions.metadata` |
 | 任务引用与控制 | `octo_task_refs`（多维隔离的任务索引）、`octo_task_controls`（原消息幂等控制与 CAS 屏障） |
 | 资料、空间与原件 | 原生 KB/文档/数据源、`local_source_spaces` / `local_source_roots`（禁用 `DATASOURCE_LOCAL_ROOTS` 运行期双读）、`octo_original_batches` / `octo_file_deliveries` |
 | 运营与消息账本 | `octo_knowledge_issues` / 事件 / 联系人、`octo_message_inbox`（先入库再执行）、`octo_report_schedules` / runs |

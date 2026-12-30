@@ -348,15 +348,13 @@ func (r *layoutRunner) ExecShellCommand(
 func (r *layoutRunner) VersionsWorkspace(context.Context, string) bool { return true }
 
 func TestCheckpointUsesTheSessionLayout(t *testing.T) {
-	l, err := sandbox.UserWorkspaceLayout("0f8fad5b-d9cb-469f-a165-70867728950e")
-	require.NoError(t, err)
+	l := sandbox.RemoteWorkspaceLayout()
 	runner := &layoutRunner{layout: l}
 	cp := NewWorkspaceCheckpointer(runner).Checkpoint(
-		context.Background(), l.Root[len("/workspace/sessions/"):], "sb-1", "m-1")
+		context.Background(), "s", "sb-1", "m-1")
 	require.NotNil(t, cp)
 	require.Contains(t, runner.cmds[0], "WORK_TREE='"+l.Root+"'")
 	require.Contains(t, runner.cmds[0], "GIT_DIR='"+l.GitDir+"'")
-	require.NotContains(t, runner.cmds[0], "legacy_git_dir", "a shared machine never adopts a work-tree .git")
 	require.Equal(t, l.Root, runner.dirs[0])
 }
 
@@ -374,10 +372,9 @@ func TestResetScriptChecksTheCommitFirst(t *testing.T) {
 }
 
 func TestResetMapsMissingCommitToErrWorkspaceCommitMissing(t *testing.T) {
-	l, err := sandbox.UserWorkspaceLayout("0f8fad5b-d9cb-469f-a165-70867728950e")
-	require.NoError(t, err)
+	l := sandbox.RemoteWorkspaceLayout()
 	runner := &layoutRunner{layout: l, exitCode: 3}
-	err = resetWorkspaceToCommit(context.Background(), runner, "s", strings.Repeat("c", 40), "sb")
+	err := resetWorkspaceToCommit(context.Background(), runner, "s", strings.Repeat("c", 40), "sb")
 	require.ErrorIs(t, err, errWorkspaceCommitMissing)
 	require.Contains(t, runner.cmds[0], "GIT_DIR='"+l.GitDir+"'")
 	require.Contains(t, runner.cmds[0], "WORK_TREE='"+l.Root+"'")

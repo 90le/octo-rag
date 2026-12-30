@@ -97,8 +97,7 @@ type SessionRewindSandboxPort interface {
 	BoundSandboxID(ctx context.Context, sessionID string) (string, bool)
 	HasActiveTurn(ctx context.Context, sessionID string) (bool, error)
 	// TryLockRewind locks the session for rewind. Run the workspace reset
-	// with the returned context: on a shared machine it carries the
-	// session's exclusive window.
+	// with the returned context.
 	TryLockRewind(ctx context.Context, sessionID string) (context.Context, func(), error)
 	SandboxShellRunner
 }
@@ -917,7 +916,6 @@ func (s *SessionRewindService) lockRewind(ctx context.Context, sessionID string)
 			unlockGate()
 			if errors.Is(err, sandbox.ErrSessionRewindLocked) ||
 				errors.Is(err, sandbox.ErrSessionTurnActive) ||
-				errors.Is(err, sandbox.ErrSessionWorkspaceBusy) ||
 				errors.Is(err, sandbox.ErrSessionWorkActive) ||
 				errors.Is(err, ErrRewindSourceBusy) {
 				return nil, nil, ErrRewindSourceBusy

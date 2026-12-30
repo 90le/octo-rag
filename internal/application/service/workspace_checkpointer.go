@@ -162,7 +162,7 @@ func isIsolatedWebWorkspaceLayout(ctx context.Context, provider any, sessionID s
 }
 
 func isolatedWebLayout(layout sandbox.WorkspaceLayout) bool {
-	return layout.Root == sandbox.SessionWorkspaceRoot && !layout.IsSharedRemote() && !layout.IsHost()
+	return layout.Root == sandbox.SessionWorkspaceRoot && !layout.IsHost()
 }
 
 const unavailableWorkspaceScope = "unavailable"

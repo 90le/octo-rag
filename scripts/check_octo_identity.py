@@ -64,7 +64,6 @@ def rules():
     yield Rule("fork", "独立的版本线（主版本号）", "VERSION", "major-at-least", 1)
     yield Rule("fork", "默认安全关闭开关", "deploy/octo/compose.yaml", "contains", [
         "WEKNORA_SANDBOX_ALLOW_PRIVATE_ENDPOINTS=${WEKNORA_SANDBOX_ALLOW_PRIVATE_ENDPOINTS:-false}",
-        "WEKNORA_SANDBOX_USER_ALLOCATION=${WEKNORA_SANDBOX_USER_ALLOCATION:-disabled}",
         "OCTO_CREDENTIAL_VAULT=${OCTO_CREDENTIAL_VAULT:-disabled}",
     ])
     yield Rule("fork", "Docker Desktop 与挂载代理权限分离", "scripts/docker-entrypoint.sh", "contains", ['"${OCTO_DOCKER_DESKTOP_SOCKET:-}" != "enabled"', 'grant_mount_broker_group_to_appuser "$OCTO_MOUNT_BROKER_SOCKET"'])

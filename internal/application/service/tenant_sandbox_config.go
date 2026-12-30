@@ -20,7 +20,6 @@ import (
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/sandbox/admission"
-	"github.com/Tencent/WeKnora/internal/sandbox/allocation"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/Tencent/WeKnora/internal/utils"
@@ -190,10 +189,6 @@ type SandboxInventory struct {
 	SandboxCount int      `json:"sandbox_count"`
 	SessionIDs   []string `json:"session_ids,omitempty"`
 	AgentNames   []string `json:"agent_names,omitempty"`
-	// UserSandboxCount is how many of SandboxCount are shared user machines.
-	// They carry no session id, so SessionIDs alone under-reports what a
-	// credential change would affect.
-	UserSandboxCount int `json:"user_sandbox_count,omitempty"`
 
 	// Unverifiable reports that SandboxCount is unknown rather than zero
 	// because the provider could not be reached. The management page must say
@@ -260,10 +255,8 @@ type TenantSandboxConfigService struct {
 	// is fast enough to slip in before that.
 	ensureTemplate singleflight.Group
 
-	allocations        interfaces.SandboxAllocationRepository
 	admission          admission.Registry
 	createDrainTimeout time.Duration
-	userMachines       UserMachineReleaser
 }
 
 // NewTenantSandboxConfigService wires the config service.
@@ -288,117 +281,10 @@ func NewTenantSandboxConfigService(
 	}
 }
 
-// WithAllocationRepo lets config deletion drop the user machine registry.
-func (s *TenantSandboxConfigService) WithAllocationRepo(
-	repo interfaces.SandboxAllocationRepository,
-) *TenantSandboxConfigService {
-	s.allocations = repo
-	return s
-}
-
 // WithAdmission lets config deletion close and drain in-flight creates.
 func (s *TenantSandboxConfigService) WithAdmission(reg admission.Registry) *TenantSandboxConfigService {
 	s.admission = reg
 	return s
-}
-
-// ErrUserSandboxBusy is returned while a terminal, desktop or command is
-// still running on the machine; the admin is asked to retry once the user
-// has closed it.
-var ErrUserSandboxBusy = stderrors.New("user sandbox is busy")
-
-// UserMachineReleaser deletes one shared machine. It returns false when a
-// live session or registered work still holds the machine, and must not
-// destroy it in that case.
-type UserMachineReleaser interface {
-	ReleaseMachine(ctx context.Context, m allocation.UserMachine) (bool, error)
-}
-
-// WithUserMachineReleaser enables the admin release action.
-func (s *TenantSandboxConfigService) WithUserMachineReleaser(r UserMachineReleaser) *TenantSandboxConfigService {
-	s.userMachines = r
-	return s
-}
-
-// UserMachineView is one shared machine as the config admin sees it. Owners
-// from other workspaces (borrowers of a shared agent) are not named.
-type UserMachineView struct {
-	Digest        string     `json:"digest"`
-	OwnerTenantID uint64     `json:"owner_tenant_id"`
-	OwnerID       string     `json:"owner_id,omitempty"`
-	LiveSessions  int64      `json:"live_sessions"`
-	EmptySince    *time.Time `json:"empty_since,omitempty"`
-	ReclaimAfter  *time.Time `json:"reclaim_after,omitempty"`
-}
-
-// ListUserMachines lists the config's shared machines with their retention clock.
-func (s *TenantSandboxConfigService) ListUserMachines(
-	ctx context.Context, tenantID uint64, configID string,
-) ([]UserMachineView, error) {
-	entity, err := s.repo.GetByID(ctx, tenantID, configID)
-	if err != nil || entity == nil {
-		return nil, err
-	}
-	if s.allocations == nil {
-		return nil, nil
-	}
-	rows, err := s.allocations.ListUserMachinesByConfig(ctx, tenantID, configID)
-	if err != nil {
-		return nil, err
-	}
-	days := allocation.DefaultEmptyRetentionDays
-	if entity.Config != nil {
-		days = allocation.EffectiveRetentionDays(entity.Config.UserSandboxEmptyRetentionDays)
-	}
-	out := make([]UserMachineView, 0, len(rows))
-	for _, r := range rows {
-		live, err := s.allocations.CountLiveAssignments(ctx, r.MachineDigest)
-		if err != nil {
-			return nil, err
-		}
-		v := UserMachineView{
-			Digest: r.MachineDigest, OwnerTenantID: r.OwnerTenantID,
-			LiveSessions: live, EmptySince: r.EmptySince,
-		}
-		if r.OwnerTenantID == tenantID {
-			v.OwnerID = r.OwnerID
-		}
-		if r.EmptySince != nil {
-			at := r.EmptySince.Add(time.Duration(days) * 24 * time.Hour)
-			v.ReclaimAfter = &at
-		}
-		out = append(out, v)
-	}
-	return out, nil
-}
-
-// ReleaseUserMachine deletes one shared machine now. Every session on it
-// keeps its assignment and gets a fresh machine on next use; its files and
-// installed packages are gone.
-func (s *TenantSandboxConfigService) ReleaseUserMachine(
-	ctx context.Context, tenantID uint64, configID, digest string,
-) error {
-	if s.allocations == nil || s.userMachines == nil {
-		return apperrors.NewBadRequestError("user sandboxes are not enabled")
-	}
-	row, err := s.allocations.GetUserMachine(ctx, digest)
-	if err != nil {
-		return err
-	}
-	if row == nil || row.ConfigTenantID != tenantID || row.ConfigID != configID {
-		return apperrors.NewNotFoundError("sandbox config not found")
-	}
-	ok, err := s.userMachines.ReleaseMachine(ctx, allocation.UserMachine{
-		OwnerTenantID: row.OwnerTenantID, OwnerID: row.OwnerID,
-		ConfigTenantID: row.ConfigTenantID, ConfigID: row.ConfigID,
-	})
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return ErrUserSandboxBusy
-	}
-	return nil
 }
 
 func mergeSandboxSettings(next, existing *types.TenantSandboxConfig) (*types.TenantSandboxConfig, error) {
@@ -458,9 +344,6 @@ func SanitizeSandboxConfig(
 	if err := validateSkillRollout(merged.SkillRollout); err != nil {
 		return nil, err
 	}
-	if err := validateAllocationPolicy(merged, existing); err != nil {
-		return nil, err
-	}
 	return merged, nil
 }
 
@@ -471,27 +354,6 @@ func validateSkillRollout(value string) error {
 	default:
 		return apperrors.NewBadRequestError("invalid skill_rollout")
 	}
-}
-
-// validateAllocationPolicy checks allocation_mode and the retention window.
-// Switching a config TO user needs the deployment gate; a config already
-// saved as user stays saveable so unrelated edits do not fail after an
-// operator closes the gate (allocation then falls back per session).
-func validateAllocationPolicy(merged, existing *types.TenantSandboxConfig) error {
-	mode, err := allocation.ParseMode(merged.AllocationMode)
-	if err != nil {
-		return apperrors.NewBadRequestError("invalid allocation_mode")
-	}
-	alreadyUser := existing != nil && strings.TrimSpace(existing.AllocationMode) == types.SandboxAllocationUser
-	if mode == allocation.ModeUser && !alreadyUser && !allocation.UserModeAvailable() {
-		return apperrors.NewBadRequestError(
-			"allocation_mode=user is not enabled on this deployment " +
-				"(set " + allocation.UserModeEnvVar + "=enabled on every replica; Redis is required)")
-	}
-	if err := allocation.ValidateRetentionDays(merged.UserSandboxEmptyRetentionDays); err != nil {
-		return apperrors.NewBadRequestError(err.Error())
-	}
-	return nil
 }
 
 func validateNamedSandboxBackend(cfg *types.TenantSandboxConfig) error {
@@ -1113,7 +975,7 @@ func (s *TenantSandboxConfigService) Delete(
 	if err := s.keepCordon(ctx, tenantID, id, lease); err != nil {
 		return fail(err)
 	}
-	if err := s.dropMachinesAndDelete(ctx, tenantID, id); err != nil {
+	if err := s.repo.SoftDelete(ctx, tenantID, id); err != nil {
 		return fail(err)
 	}
 	if barrier == nil && listErr == nil {
@@ -1145,7 +1007,7 @@ func (s *TenantSandboxConfigService) deleteRetiredConfig(
 		if s.skills != nil {
 			s.cleanupSkillMetadata(ctx, tenantID, id)
 		}
-		return s.dropMachinesAndDelete(ctx, tenantID, id)
+		return s.repo.SoftDelete(ctx, tenantID, id)
 	}
 
 	var bundles []string
@@ -1171,18 +1033,6 @@ func (s *TenantSandboxConfigService) deleteRetiredConfig(
 			}).Error; err != nil {
 			return err
 		}
-		// Released sessions must remain retired even after the config disappears.
-		assignments := tx.Where("config_tenant_id = ? AND config_id = ?", tenantID, id).Session(&gorm.Session{})
-		if err := assignments.Where("released_at IS NULL").Delete(&types.SessionSandboxAssignment{}).Error; err != nil {
-			return err
-		}
-		if err := assignments.Model(&types.SessionSandboxAssignment{}).
-			Where("released_at IS NOT NULL").UpdateColumns(map[string]any{
-			"config_id": "", "config_tenant_id": 0, "machine_digest": "", "cleanup_due_at": nil,
-		}).Error; err != nil {
-			return err
-		}
-
 		const scope = "tenant_id = ? AND sandbox_config_id = ?"
 		if err := tx.Model(&types.TenantSkillEntity{}).Where(scope, tenantID, id).
 			Where("bundle_ref <> ''").Distinct().Pluck("bundle_ref", &bundles).Error; err != nil {
@@ -1196,34 +1046,13 @@ func (s *TenantSandboxConfigService) deleteRetiredConfig(
 				return err
 			}
 		}
-		return repository.DeleteUserMachinesAndSandboxConfig(ctx, tx, tenantID, id)
+		return repository.NewTenantSandboxConfigRepository(tx).SoftDelete(ctx, tenantID, id)
 	})
 	if err != nil {
 		return err
 	}
 	s.releasePinnedBundles(ctx, tenantID, bundles)
 	return nil
-}
-
-// dropMachinesAndDelete removes the config's user-machine rows and
-// soft-deletes the config. When both repositories share a database this is
-// one transaction, so a failed config delete puts the registry rows back.
-// Fakes without a database keep the two calls in that order.
-func (s *TenantSandboxConfigService) dropMachinesAndDelete(
-	ctx context.Context, tenantID uint64, id string,
-) error {
-	if db := repository.GormDB(s.repo); db != nil {
-		if err := repository.DeleteUserMachinesAndSandboxConfig(ctx, db, tenantID, id); err != nil {
-			return fmt.Errorf("drop user machine registry of config %s: %w", id, err)
-		}
-		return nil
-	}
-	if s.allocations != nil {
-		if err := s.allocations.DeleteUserMachinesByConfig(ctx, tenantID, id); err != nil {
-			return fmt.Errorf("drop user machine registry of config %s: %w", id, err)
-		}
-	}
-	return s.repo.SoftDelete(ctx, tenantID, id)
 }
 
 // cordonLease is the stamp this Delete wrote, moved forward while the call
@@ -1664,9 +1493,6 @@ func (s *TenantSandboxConfigService) inventoryFromSummaries(
 		}
 		if sessionID := summary.Metadata[sandbox.MetadataSessionIDKey()]; sessionID != "" {
 			inv.SessionIDs = append(inv.SessionIDs, sessionID)
-		}
-		if summary.Metadata[sandbox.MetadataAllocationKey()] == sandbox.MetadataAllocationUser {
-			inv.UserSandboxCount++
 		}
 	}
 	if s.agents == nil {

@@ -20415,110 +20415,6 @@
                 ]
             }
         },
-        "/sandbox-configs/{id}/user-sandboxes": {
-            "get": {
-                "description": "List the config's shared user machines with live session counts and the empty-retention clock.",
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "SandboxConfig"
-                ],
-                "summary": "List shared user sandboxes",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "Sandbox config ID",
-                        "name": "id",
-                        "in": "path",
-                        "required": true
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "Shared user sandboxes",
-                        "schema": {
-                            "type": "object",
-                            "additionalProperties": true
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "type": "object",
-                            "additionalProperties": true
-                        }
-                    }
-                },
-                "security": [
-                    {
-                        "Bearer": []
-                    },
-                    {
-                        "ApiKeyAuth": []
-                    }
-                ]
-            }
-        },
-        "/sandbox-configs/{id}/user-sandboxes/{digest}/release": {
-            "post": {
-                "description": "Delete one shared user machine now; each session gets a fresh machine on next use. Refused while busy.",
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "SandboxConfig"
-                ],
-                "summary": "Release a shared user sandbox",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "Sandbox config ID",
-                        "name": "id",
-                        "in": "path",
-                        "required": true
-                    },
-                    {
-                        "type": "string",
-                        "description": "User machine digest",
-                        "name": "digest",
-                        "in": "path",
-                        "required": true
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "Released",
-                        "schema": {
-                            "type": "object",
-                            "additionalProperties": true
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "type": "object",
-                            "additionalProperties": true
-                        }
-                    },
-                    "409": {
-                        "description": "User sandbox is busy",
-                        "schema": {
-                            "type": "object",
-                            "additionalProperties": true
-                        }
-                    }
-                },
-                "security": [
-                    {
-                        "Bearer": []
-                    },
-                    {
-                        "ApiKeyAuth": []
-                    }
-                ]
-            }
-        },
         "/sessions": {
             "get": {
                 "description": "获取当前空间的会话列表，支持分页、关键字搜索、按来源/Agent 筛选",
@@ -28554,10 +28450,6 @@
                 "unverifiable": {
                     "description": "Unverifiable reports that SandboxCount is unknown rather than zero\nbecause the provider could not be reached. The management page must say\nso instead of rendering a reassuring \"0 sandboxes\".",
                     "type": "boolean"
-                },
-                "user_sandbox_count": {
-                    "description": "UserSandboxCount is how many of SandboxCount are shared user machines.\nThey carry no session id, so SessionIDs alone under-reports what a\ncredential change would affect.",
-                    "type": "integer"
                 }
             }
         },
@@ -39586,7 +39478,7 @@
                     ]
                 },
                 "owner_auth_source": {
-                    "description": "OwnerAuthSource records, server-side, how UserID was authenticated when\nthe session was created or its owner first bound (AuthSource*).\nPer-user sandbox allocation reads it; client input never sets it\n(CreateSession overwrites). Empty on rows created before the column\nexisted, which means \"unknown\".",
+                    "description": "OwnerAuthSource records, server-side, how UserID was authenticated when\nthe session was created or its owner first bound (AuthSource*).\nClient input never sets it\n(CreateSession overwrites). Empty on rows created before the column\nexisted, which means \"unknown\".",
                     "type": "string"
                 },
                 "parent_session_id": {
@@ -39796,7 +39688,7 @@
                     ]
                 },
                 "owner_auth_source": {
-                    "description": "OwnerAuthSource records, server-side, how UserID was authenticated when\nthe session was created or its owner first bound (AuthSource*).\nPer-user sandbox allocation reads it; client input never sets it\n(CreateSession overwrites). Empty on rows created before the column\nexisted, which means \"unknown\".",
+                    "description": "OwnerAuthSource records, server-side, how UserID was authenticated when\nthe session was created or its owner first bound (AuthSource*).\nClient input never sets it\n(CreateSession overwrites). Empty on rows created before the column\nexisted, which means \"unknown\".",
                     "type": "string"
                 },
                 "parent_session_id": {
@@ -40908,7 +40800,7 @@
             "type": "object",
             "properties": {
                 "allocation_mode": {
-                    "description": "AllocationMode decides how a session that has not yet used a sandbox\nof this config is placed: \"session\" (default) gives it a machine of its\nown, \"user\" lets one verified owner's sessions share a machine. A\nsession never changes mode after its first use; see\ninternal/sandbox/allocation.",
+                    "description": "Legacy JSON fields are accepted for rollback compatibility and ignored.",
                     "type": "string"
                 },
                 "allow_private_endpoints": {
@@ -40954,7 +40846,7 @@
                     ]
                 },
                 "skill_rollout": {
-                    "description": "SkillRollout decides whether sessions that already hold a sandbox of\nthis config rebuild after a skill install or removal. Empty and\nSkillRolloutNextTurn rebuild on the next chat turn. SkillRolloutNewSession\nleaves those sandboxes on the previous image; only sessions that start\nafterwards boot the new snapshot.\nUser allocation always keeps existing shared machines, regardless of this setting.",
+                    "description": "SkillRollout decides whether sessions that already hold a sandbox of\nthis config rebuild after a skill install or removal. Empty and\nSkillRolloutNextTurn rebuild on the next chat turn. SkillRolloutNewSession\nleaves those sandboxes on the previous image; only sessions that start\nafterwards boot the new snapshot.",
                     "type": "string"
                 },
                 "terminal_idle_disconnect_sec": {
@@ -40962,7 +40854,6 @@
                     "type": "integer"
                 },
                 "user_sandbox_empty_retention_days": {
-                    "description": "UserSandboxEmptyRetentionDays is how long a user machine with no live\nsession is kept before the reclaim job deletes it. 0 means the default\n(7); values above 90 are rejected.",
                     "type": "integer"
                 },
                 "volume_mount": {

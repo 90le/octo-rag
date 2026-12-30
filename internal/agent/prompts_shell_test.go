@@ -144,17 +144,6 @@ func TestArtifactGuidanceUsesConfiguredOutputDirectory(t *testing.T) {
 	require.NotContains(t, guidance, "/workspace/output is the only directory collected")
 }
 
-func TestSharedLayoutPromptNamesTheSessionDirectory(t *testing.T) {
-	l, err := sandbox.UserWorkspaceLayout("0f8fad5b-d9cb-469f-a165-70867728950e")
-	require.NoError(t, err)
-	text := formatToolGuidanceForMode([]string{"shell_exec"}, false, l)
-	require.Contains(t, text, "Session workspace: "+l.Root)
-	require.Contains(t, text, l.InputDir)
-	require.Contains(t, text, l.OutputDir)
-	require.Contains(t, text, "share this machine")
-	require.NotContains(t, text, "Session workspace: /workspace.")
-}
-
 func TestDetectSkillPromptDrift(t *testing.T) {
 	require.Nil(t, DetectSkillPromptDrift("Plain instructions without skill URIs.", []string{"a"}, "selected"))
 	require.Nil(t, DetectSkillPromptDrift("Use skill://<name>/SKILL.md placeholder only.", nil, "none"))

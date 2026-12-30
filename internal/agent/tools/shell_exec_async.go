@@ -243,7 +243,7 @@ func (t *ShellExecAsyncTool) Execute(ctx context.Context, args json.RawMessage) 
 	}
 	// The watcher does not cd to meta.work_dir before starting: the command
 	// itself is wrapped in its own cd, and the exec cwd is the session layout
-	// root the manager picks (never "/"; shared machines reject that).
+	// root the manager picks.
 	// A brace group keeps a later ";" (skill PATH setup) from running when cd fails.
 	execCommand = commandInWorkDir(workDir, execCommand)
 

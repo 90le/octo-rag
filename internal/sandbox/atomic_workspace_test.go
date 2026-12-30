@@ -169,27 +169,6 @@ func (e *workspaceProbeEngine) ExecCreate(ctx context.Context, id string, opts c
 	return result, err
 }
 
-func TestAtomicWorkspaceFreshUserSession(t *testing.T) {
-	h := newUserManagerHarness(t, userAssignmentFor(userSessionA))
-	root := userSessionRoot(userSessionA)
-	var prepared, written bool
-	h.client.execHook = func(req RemoteExecRequest) (*RemoteExecResult, error) {
-		if req.Shell && req.Command == workspaceBootstrapCommand(root+"/input", root+"/output") {
-			prepared = true
-		}
-		if slices.Contains(req.Args, atomicWorkspaceHelper) {
-			require.True(t, prepared)
-			require.Equal(t, root, req.WorkDir)
-			require.Empty(t, req.Args[5])
-			written = true
-			return &RemoteExecResult{Stdout: fmt.Sprintf("%x", sha256.Sum256([]byte("first")))}, nil
-		}
-		return &RemoteExecResult{}, nil
-	}
-	require.NoError(t, h.mgr.WriteSessionWorkspaceFileIfMatch(ownerCtx(), userSessionA, root+"/first.md", []byte("first"), ""))
-	require.True(t, written)
-}
-
 func TestAtomicHostPlainCreateAndReplace(t *testing.T) {
 	path := t.TempDir()
 	h := HostFileStore{OpenForReplacement: func(context.Context, string, string) (*os.Root, string, error) {

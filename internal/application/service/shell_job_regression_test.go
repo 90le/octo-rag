@@ -15,8 +15,10 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent/tools"
+	"github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/background"
 	"github.com/Tencent/WeKnora/internal/sandbox"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/stretchr/testify/require"
 )
@@ -233,7 +235,7 @@ func TestShellJobDeleteMustStopRemoteWork(t *testing.T) {
 	due, err := index.Due(ctx, time.Now().Add(time.Hour))
 	require.NoError(t, err)
 	require.Empty(t, due)
-	require.True(t, cancelled, "removing an index entry does not kill a detached command on a retained shared machine")
+	require.True(t, cancelled, "removing an index entry does not kill a detached command in a live sandbox")
 }
 
 func TestShellJobReplacedSandboxMustStopRenewing(t *testing.T) {
@@ -551,15 +553,25 @@ func TestShellJobInlineResultReadsFinalTailAfterForwardingCap(t *testing.T) {
 	require.Equal(t, 1, reader.execCalls)
 }
 
-func TestShellJobSharedMachineDeleteStopsBeforeRemovingSession(t *testing.T) {
+const deleteJobSessionID = "0f8fad5b-d9cb-469f-a165-70867728950e"
+
+func newShellDeleteService(t *testing.T, ids ...string) *sessionService {
+	t.Helper()
+	db := newPinTestDB(t)
+	for _, id := range ids {
+		require.NoError(t, db.Model(&types.Session{}).Create(map[string]any{"id": id, "tenant_id": 7, "user_id": "u-1", "title": "chat"}).Error)
+	}
+	return &sessionService{sessionRepo: repository.NewSessionRepository(db), messageRepo: deleteForkMessageRepo{}, webSearchStateRepo: deleteForkWebSearchState{}, sandboxPinner: NewSessionSandboxPinner(db)}
+}
+
+func TestShellJobDeleteStopsBeforeRemovingSession(t *testing.T) {
 	for _, operation := range []string{"single", "batch", "all"} {
 		t.Run(operation, func(t *testing.T) {
-			f := newUserDeleteFixture(t, "user", nil)
-			f.place(t, userDeleteSessionID)
 			svc, reader, index, bg := newRemoteServiceFixture(t)
-			f.svc.background = bg
-			ref := interfaces.SessionRef{TenantID: 7, SessionID: userDeleteSessionID}
-			reader.snapshots["sj_0123"] = ownedRunningShellSnapshot("sj_0123", userDeleteSessionID, "sbx1")
+			sessions := newShellDeleteService(t, deleteJobSessionID)
+			sessions.background = bg
+			ref := interfaces.SessionRef{TenantID: 7, SessionID: deleteJobSessionID}
+			reader.snapshots["sj_0123"] = ownedRunningShellSnapshot("sj_0123", deleteJobSessionID, "sbx1")
 			require.NoError(
 				t,
 				index.Add(
@@ -586,7 +598,7 @@ func TestShellJobSharedMachineDeleteStopsBeforeRemovingSession(t *testing.T) {
 				opts sandbox.ShellExecOptions,
 			) (*sandbox.ExecuteResult, error) {
 				calls++
-				_, err := f.svc.sessionRepo.GetByID(ctx, 7, userDeleteSessionID)
+				_, err := sessions.sessionRepo.GetByID(ctx, 7, deleteJobSessionID)
 				require.NoError(t, err, "the session pin must still be readable when stopping")
 				require.Equal(t, "sbx1", opts.ExpectedSandboxID)
 				require.Contains(t, script, "kill -TERM")
@@ -599,15 +611,15 @@ func TestShellJobSharedMachineDeleteStopsBeforeRemovingSession(t *testing.T) {
 			remove := func() error {
 				switch operation {
 				case "batch":
-					return f.svc.BatchDeleteSessions(ctx, []string{userDeleteSessionID})
+					return sessions.BatchDeleteSessions(ctx, []string{deleteJobSessionID})
 				case "all":
-					return f.svc.DeleteAllSessions(ctx)
+					return sessions.DeleteAllSessions(ctx)
 				default:
-					return f.svc.DeleteSession(ctx, userDeleteSessionID)
+					return sessions.DeleteSession(ctx, deleteJobSessionID)
 				}
 			}
 			require.ErrorContains(t, remove(), "maintenance unavailable")
-			_, err := f.svc.sessionRepo.GetByID(ctx, 7, userDeleteSessionID)
+			_, err := sessions.sessionRepo.GetByID(ctx, 7, deleteJobSessionID)
 			require.NoError(t, err)
 			live, err := bg.Registry.List(ctx, ref)
 			require.NoError(t, err)
@@ -615,7 +627,6 @@ func TestShellJobSharedMachineDeleteStopsBeforeRemovingSession(t *testing.T) {
 			unavailable = false
 			require.NoError(t, remove())
 			require.Equal(t, 2, calls)
-			require.Empty(t, f.ops.destroyedIDs(), "the shared machine must remain")
 			entries, err := index.Entries(ctx)
 			require.NoError(t, err)
 			require.Empty(t, entries)
@@ -681,13 +692,11 @@ func TestShellJobForeignMetadataIsNotExposedOnReadFailure(t *testing.T) {
 }
 
 func TestShellJobBatchDeleteFailureReopensEarlierSessions(t *testing.T) {
-	f := newUserDeleteFixture(t, "user", nil)
-	f.place(t, userDeleteSessionID)
 	otherID := "1f8fad5b-d9cb-469f-a165-70867728950e"
-	f.place(t, otherID)
 	svc, reader, index, bg := newRemoteServiceFixture(t)
-	f.svc.background = bg
-	for i, sid := range []string{userDeleteSessionID, otherID} {
+	sessions := newShellDeleteService(t, deleteJobSessionID, otherID)
+	sessions.background = bg
+	for i, sid := range []string{deleteJobSessionID, otherID} {
 		id := fmt.Sprintf("sj_%04x", i)
 		reader.snapshots[id] = ownedRunningShellSnapshot(id, sid, "sbx1")
 		require.NoError(
@@ -712,13 +721,13 @@ func TestShellJobBatchDeleteFailureReopensEarlierSessions(t *testing.T) {
 		return &sandbox.ExecuteResult{Stdout: `{"state":"cancelled"}`}, nil
 	}
 	ctx := testSessionScopeContext(7, "u-1")
-	require.ErrorContains(t, f.svc.BatchDeleteSessions(ctx, []string{userDeleteSessionID, otherID}), "stop failed")
+	require.ErrorContains(t, sessions.BatchDeleteSessions(ctx, []string{deleteJobSessionID, otherID}), "stop failed")
 	require.Equal(t, 2, calls)
-	for _, sid := range []string{userDeleteSessionID, otherID} {
+	for _, sid := range []string{deleteJobSessionID, otherID} {
 		closed, err := index.SessionClosed(ctx, interfaces.SessionRef{TenantID: 7, SessionID: sid})
 		require.NoError(t, err)
 		require.False(t, closed)
-		_, err = f.svc.sessionRepo.GetByID(ctx, 7, sid)
+		_, err = sessions.sessionRepo.GetByID(ctx, 7, sid)
 		require.NoError(t, err)
 	}
 }

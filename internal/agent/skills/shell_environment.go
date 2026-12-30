@@ -52,16 +52,11 @@ func (m *Manager) PrepareShellEnvironment(ctx context.Context, sessionID, skillN
 	}
 	sandbox.SetSkillDirEnv(runtimeEnv, dir)
 	outputDir, inputDir := ArtifactOutputDir(), sandbox.SessionInputRoot
-	if layout, ok := m.sessionLayout(ctx, sessionID); ok {
-		switch {
-		case layout.IsHost() && layout.HasRoot():
-			// Host has no collected output tree or attachment directory yet:
-			// point deliverables at the workspace and leave the input
-			// variable unset rather than naming a /workspace path.
-			outputDir, inputDir = layout.Root, ""
-		case layout.IsSharedRemote():
-			outputDir, inputDir = layout.OutputDir, layout.InputDir
-		}
+	if layout, ok := m.sessionLayout(ctx, sessionID); ok && layout.IsHost() && layout.HasRoot() {
+		// Host has no collected output tree or attachment directory yet:
+		// point deliverables at the workspace and leave the input
+		// variable unset rather than naming a /workspace path.
+		outputDir, inputDir = layout.Root, ""
 	}
 	runtimeEnv[artifactOutputEnvVar] = outputDir
 	runtimeEnv[artifactHistoryEnvVar] = outputDir

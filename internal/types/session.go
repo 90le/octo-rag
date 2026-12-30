@@ -105,7 +105,7 @@ type Session struct {
 	CanContinue bool `json:"can_continue,omitempty" gorm:"-"`
 	// OwnerAuthSource records, server-side, how UserID was authenticated when
 	// the session was created or its owner first bound (AuthSource*).
-	// Per-user sandbox allocation reads it; client input never sets it
+	// Client input never sets it
 	// (CreateSession overwrites). Empty on rows created before the column
 	// existed, which means "unknown".
 	OwnerAuthSource string `json:"owner_auth_source,omitempty" gorm:"type:varchar(32);not null;default:''"`

@@ -3,7 +3,8 @@ package repository
 import (
 	"context"
 	stderrors "errors"
-	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -47,9 +48,8 @@ func (r *sessionRepository) HasOctoSessionMapping(
 	return count > 0, err
 }
 
-// Create creates a new session. A canonical web owner is locked first so the
-// insert cannot land between account deletion's session list and the user
-// row's soft-delete. A deleted owner returns errWebUserDeleted.
+// Create locks a canonical Web owner before inserting the session.
+// A soft-deleted owner returns errWebUserDeleted.
 func (r *sessionRepository) Create(ctx context.Context, session *types.Session) (*types.Session, error) {
 	now := time.Now().UTC()
 	session.CreatedAt = now
@@ -461,9 +461,16 @@ func (r *sessionRepository) UpdateLastRequestState(
 	return res.RowsAffected, res.Error
 }
 
-// Delete deletes a session
+func applyExactSessionOwner(q *gorm.DB, userID string) *gorm.DB {
+	if userID == "" {
+		return q.Where("(user_id IS NULL OR user_id = '')")
+	}
+	return q.Where("user_id = ?", userID)
+}
+
+// Delete matches the owner observed at authorization, even if it was empty or NULL.
 func (r *sessionRepository) Delete(ctx context.Context, tenantID uint64, userID string, id string) (int64, error) {
-	res := applySessionUserScope(
+	res := applyExactSessionOwner(
 		r.db.WithContext(ctx).Where("tenant_id = ? AND id = ?", tenantID, id),
 		userID,
 	).Delete(&types.Session{})
@@ -480,11 +487,38 @@ func (r *sessionRepository) BatchDelete(
 	if len(ids) == 0 {
 		return 0, nil
 	}
-	res := applySessionUserScope(
-		r.db.WithContext(ctx).Where("tenant_id = ? AND id IN ?", tenantID, ids),
-		userID,
-	).Delete(&types.Session{})
+	q := r.db.WithContext(ctx).Where("tenant_id = ? AND id IN ?", tenantID, ids)
+	if userID == "" {
+		q = applyExactSessionOwner(q, userID)
+	} else {
+		q = applySessionUserScope(q, userID)
+	}
+	res := q.Delete(&types.Session{})
 	return res.RowsAffected, res.Error
+}
+
+// BatchDeleteExactOwners commits all authorized owner groups together.
+func (r *sessionRepository) BatchDeleteExactOwners(
+	ctx context.Context, tenantID uint64, idsByOwner map[string][]string,
+) (int64, error) {
+	var rows int64
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		for _, owner := range slices.Sorted(maps.Keys(idsByOwner)) {
+			res := applyExactSessionOwner(
+				tx.Where("tenant_id = ? AND id IN ?", tenantID, idsByOwner[owner]),
+				owner,
+			).Delete(&types.Session{})
+			if res.Error != nil {
+				return res.Error
+			}
+			rows += res.RowsAffected
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return rows, nil
 }
 
 // DeleteAllByTenantID deletes normal sessions for a tenant
@@ -505,21 +539,6 @@ func (r *sessionRepository) DeleteAllByTenantID(
 // empty conversation, so both halves must land together.
 func (r *sessionRepository) CreateForked(
 	ctx context.Context, session *types.Session, messages []*types.Message,
-) error {
-	return r.CreateForkedWithAssignment(ctx, session, messages, nil, nil)
-}
-
-// CreateForkedWithAssignment additionally records the fork's inherited
-// sandbox assignment in the same transaction, so a user-mode branch can never
-// exist without its placement. A nil assignment is CreateForked.
-//
-// The canonical web user is locked before the session row, and the machine
-// row is locked inside InsertSandboxAssignmentTx after that insert. If this
-// session already has an assignment, the insert fails and this transaction's
-// session row is rolled back.
-func (r *sessionRepository) CreateForkedWithAssignment(
-	ctx context.Context, session *types.Session, messages []*types.Message,
-	assignment *types.SessionSandboxAssignment, machine *types.SandboxUserMachine,
 ) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := lockLiveWebUser(tx, session.UserID); err != nil {
@@ -542,16 +561,6 @@ func (r *sessionRepository) CreateForkedWithAssignment(
 			if err := insertMessageArtifacts(tx, messages); err != nil {
 				return err
 			}
-		}
-		if assignment == nil {
-			return nil
-		}
-		created, err := InsertSandboxAssignmentTx(tx, assignment, machine)
-		if err != nil {
-			return err
-		}
-		if !created {
-			return fmt.Errorf("fork %s already has a sandbox assignment", session.ID)
 		}
 		return nil
 	})

@@ -118,7 +118,7 @@ func SkillRequirementsPathIn(skillDir string) string {
 
 // RunnableWorkspaceScript reports whether scriptPath is a session-writable
 // file under /workspace that may be executed with an installed skill's
-// interpreter. See RunnableWorkspaceScriptIn for shared machines.
+// interpreter.
 func RunnableWorkspaceScript(scriptPath string) (string, bool) {
 	return workspace.RunnableScriptIn(RemoteWorkspaceLayout(), scriptPath)
 }

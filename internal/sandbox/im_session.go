@@ -695,9 +695,6 @@ func (m *SessionBoundManager) listIMSessionFiles(ctx context.Context, sessionID,
 func (m *SessionBoundManager) resolveInspectedIMScope(
 	ctx context.Context, sc sessionScope,
 ) (RemoteSandboxHandle, error) {
-	if sc.user || sc.key.IsUserScoped() {
-		return nil, types.ErrIMSandboxDenied
-	}
 	expected, err := expectedIMSandbox(ctx, sc.key.SessionID)
 	if err != nil {
 		return nil, err

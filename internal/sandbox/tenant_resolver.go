@@ -86,11 +86,7 @@ type TenantSandboxResolverDeps struct {
 	// (session fork). Optional: nil is the ordinary path.
 	Bootstrapper SessionBootstrapper
 
-	// Allocations, Admission and Namespace are passed to every session-bound
-	// manager; see SessionBoundManagerConfig.
-	Allocations AllocationDirectory
-	Admission   admission.Registry
-	Namespace   string
+	Admission admission.Registry
 }
 
 type tenantSandboxResolver struct {
@@ -184,9 +180,7 @@ func (r *tenantSandboxResolver) Resolve(
 			ConfigID:        configID,
 			ConfigTenantID:  tenantID,
 			Bootstrapper:    bootstrapper,
-			Allocations:     r.deps.Allocations,
 			Admission:       r.deps.Admission,
-			Namespace:       r.deps.Namespace,
 		})
 		if err != nil {
 			return nil, err

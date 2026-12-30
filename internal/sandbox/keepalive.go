@@ -85,7 +85,7 @@ func (m *SessionBoundManager) keepAliveSession(
 	if err != nil {
 		return 0, err
 	}
-	handle, found, err := m.lookupSessionHandleForKey(ctx, sc.machine(), expectedSandboxID)
+	handle, found, err := m.lookupSessionHandleForKey(ctx, sc.key, expectedSandboxID)
 	if err != nil {
 		// A mismatched expected id is "not this sandbox", not a failure to refresh
 		// and not a reason to allocate a replacement.

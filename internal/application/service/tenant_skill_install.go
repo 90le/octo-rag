@@ -18,13 +18,11 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/agent/skills"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
-	"github.com/Tencent/WeKnora/internal/application/service/sandboxalloc"
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/sandbox"
-	"github.com/Tencent/WeKnora/internal/sandbox/allocation"
 	"github.com/Tencent/WeKnora/internal/tracing/langfuse"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -534,7 +532,7 @@ func (s *TenantSkillService) runInstall(
 	if err != nil {
 		return err
 	}
-	// Only the sandbox and its placement assignment are released. The session
+	// Only the sandbox is released. The session
 	// and its messages stay so the agent's install transcript can be read back
 	// when something goes wrong.
 	defer func() {
@@ -1684,40 +1682,10 @@ func (s *TenantSkillService) startMaintenanceSession(
 	if sess == nil {
 		return nil, nil, fmt.Errorf("create %s session returned nil", operation)
 	}
-	if s.placer != nil {
-		if _, err := s.placer.Place(types.WithSandboxTenantID(ctx, tenantID), sandboxalloc.PlaceRequest{
-			SessionTenantID: tenantID, SessionID: sess.ID,
-			ConfigTenantID: tenantID, ConfigID: configID, Purpose: allocation.PurposeMaintenance,
-		}); err != nil {
-			// The row was created for this operation only and nothing has run
-			// in it; leaving it would keep a hidden, pinned session around.
-			if delErr := s.sessions.DeleteSession(context.WithoutCancel(ctx), sess.ID); delErr != nil {
-				logger.Warnf(ctx, "[skill] remove %s session %s after a failed placement: %v",
-					operation, sess.ID, delErr)
-			}
-			return nil, nil, fmt.Errorf("record %s sandbox placement: %w", operation, err)
-		}
-	}
 	return sess, mgr, nil
 }
 
 func (s *TenantSkillService) releaseSandbox(ctx context.Context, mgr sandbox.Manager, sessionID string) {
-	if s != nil && s.placer != nil && strings.TrimSpace(sessionID) != "" {
-		defer func() {
-			releaseCtx := ctx
-			if releaseCtx == nil {
-				releaseCtx = context.Background()
-			}
-			if releaseCtx.Err() != nil {
-				var cancel context.CancelFunc
-				releaseCtx, cancel = s.cleanupContext(context.WithoutCancel(releaseCtx))
-				defer cancel()
-			}
-			if _, err := s.placer.Release(releaseCtx, sessionID); err != nil {
-				logger.Warnf(releaseCtx, "[skill] release maintenance assignment for session %s failed: %v", sessionID, err)
-			}
-		}()
-	}
 	if destroyer, ok := mgr.(sandbox.SessionDestroyer); ok {
 		if err := destroyer.DestroySession(ctx, sessionID); err != nil {
 			logger.Warnf(ctx, "[skill] destroy install sandbox for session %s failed: %v", sessionID, err)

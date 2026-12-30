@@ -201,8 +201,6 @@ func TestSubmitProvisionsSandboxWhenUnbound(t *testing.T) {
 	) (*sandbox.ExecuteResult, error) {
 		if opts.ExpectedSandboxID == "" {
 			require.Equal(t, "true", command)
-			// No pinned cwd: shared machines admit only the session layout
-			// root, which is exactly the manager's empty-WorkDir default.
 			require.Empty(t, opts.WorkDir)
 			sawProvision = true
 			bound = "sbx-new"
@@ -338,10 +336,6 @@ func TestSweepReportsTerminalAndClaimsOnce(t *testing.T) {
 	require.Len(t, notices, 1)
 }
 
-// 共享机器（user-mode 沙盒）只接受 layout.WorkDirRoots 作为 exec 的 cwd，
-// 管理器对空 WorkDir 自动取会话 layout 根（session_manager 的默认）。
-// 任一维护 exec 显式指定 "/" 或旧 "/workspace" 都会被 CleanWorkDirIn
-// 拒绝，把 shell_exec_async 的提交、取消与 work_wait 全部打断。
 func TestMaintenanceExecsLeaveWorkDirToTheSessionLayout(t *testing.T) {
 	svc, reader, _, _ := newRemoteServiceFixture(t)
 	var execOpts []sandbox.ShellExecOptions

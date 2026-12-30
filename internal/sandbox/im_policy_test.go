@@ -468,24 +468,13 @@ func TestIMDockerOutputLimitBeforeLiveCallback(t *testing.T) {
 	require.Len(t, result.Stdout, 512)
 }
 
-func TestIMDoesNotReuseCachedSharedMachine(t *testing.T) {
-	h := newUserManagerHarness(t, userAssignmentFor(userSessionA))
-	// Warm the normal allocation cache before switching to a scoped IM turn.
-	shared, err := h.mgr.scope(ownerCtx(), userSessionA)
+func TestIMRequiresInspectedSessionBinding(t *testing.T) {
+	mgr, _ := newSessionManagerExecTestHarness(t)
+	ctx := types.WithIMKnowledgeScope(terminalTestContext(), nil)
+	sc, err := mgr.scope(ctx, "s-a")
 	require.NoError(t, err)
-	require.True(t, shared.user)
-	ctx := types.WithIMKnowledgeScope(ownerCtx(), nil)
-	sc, err := h.mgr.scope(ctx, userSessionA)
-	require.NoError(t, err)
-	require.False(t, sc.user)
-	require.False(t, sc.key.IsUserScoped())
-	layout, err := h.mgr.SessionWorkspaceLayout(ctx, userSessionA)
-	require.NoError(t, err)
-	require.False(t, layout.IsSharedRemote())
-	_, err = h.mgr.resolveScope(ctx, shared)
-	require.ErrorIs(t, err, types.ErrIMSandboxDenied)
-	_, err = h.mgr.resolveScope(ctx, sc)
+	_, err = mgr.resolveScope(ctx, sc)
 	require.ErrorContains(t, err, "inspected session binding required")
-	_, err = h.mgr.resolveScope(WithIMExpectedSandbox(ctx, userSessionB, "sandbox-1"), sc)
+	_, err = mgr.resolveScope(WithIMExpectedSandbox(ctx, "s-b", "sandbox-1"), sc)
 	require.ErrorContains(t, err, "inspected session binding required")
 }

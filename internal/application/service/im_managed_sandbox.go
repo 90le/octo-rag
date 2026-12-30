@@ -34,6 +34,8 @@ func imOfficeConfig(ctx context.Context, tenant uint64, id string, get imConfigR
 func equivalentIMOffice(a, b *types.TenantSandboxConfig) bool {
 	left, right := *a, *b
 	left.SkillImage, right.SkillImage = nil, nil
+	left.AllocationMode, right.AllocationMode = "", ""
+	left.UserSandboxEmptyRetentionDays, right.UserSandboxEmptyRetentionDays = nil, nil
 	return reflect.DeepEqual(left, right)
 }
 
