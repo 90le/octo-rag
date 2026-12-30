@@ -44,7 +44,7 @@ func TestIMSandboxTurnPins(t *testing.T) {
 	g, _ := types.IMSandboxGrantFromContext(a.ctx)
 	g.AllowShell = true
 	ctx, turn, b, _ := openContinuityTurn(withIMSandboxFreshTurn(types.WithIMSandboxGrant(a.ctx, g), true), t, f, 1, "note.md")
-	defer turn.Abort(ctx)
+	defer func() { _ = turn.Abort(ctx) }()
 	backend := &pinningIMBackend{projectTurnTestContainer: b}
 	turn.guard.backend = backend
 	for range 3 {
@@ -141,8 +141,8 @@ func TestIMProjectReadProbeAfterStagedHydration(t *testing.T) {
 	ctx, turn, b, restores := openContinuityTurn(parent, t, f, 1, "note.md")
 	backend := &pinningIMBackend{projectTurnTestContainer: b}
 	turn.guard.backend = backend
-	defer types.SealIMSandboxTurn(ctx)
-	defer turn.Abort(ctx)
+	defer func() { _ = types.SealIMSandboxTurn(ctx) }()
+	defer func() { _ = turn.Abort(ctx) }()
 
 	require.NoError(t, turn.guard.WriteWorkingProjectFile(ctx, a.session, projectRoot+"/note.md", []byte("staged"), ""))
 	require.Zero(t, b.starts.Load())

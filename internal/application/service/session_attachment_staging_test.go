@@ -570,7 +570,7 @@ func TestIMProjectAttachmentStaging(t *testing.T) {
 			g, _ := types.IMSandboxGrantFromContext(a.ctx)
 			g.AllowShell = true
 			ctx, turn, backend, _ := openContinuityTurn(withIMSandboxFreshTurn(types.WithIMSandboxGrant(a.ctx, g), true), t, f, 1, "note.md")
-			defer turn.Abort(ctx)
+			defer func() { _ = turn.Abort(ctx) }()
 			store := newFakeInputStore()
 			backend.SessionFileStore = store
 			s := &agentService{fileService: &stagingFileService{files: map[string][]byte{
