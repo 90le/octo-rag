@@ -12,7 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// VectorStoreHandler handles HTTP requests for vector store CRUD
+// VectorStoreHandler handles vector store inspection, renaming and deletion.
 type VectorStoreHandler struct {
 	repo    interfaces.VectorStoreRepository
 	service interfaces.VectorStoreService
@@ -26,26 +26,10 @@ func NewVectorStoreHandler(
 	return &VectorStoreHandler{repo: repo, service: service}
 }
 
-// --- request DTOs ---
-
-// CreateStoreRequest defines the request body for creating a vector store
-type CreateStoreRequest struct {
-	Name             string                    `json:"name" binding:"required"`
-	EngineType       types.RetrieverEngineType `json:"engine_type" binding:"required"`
-	ConnectionConfig types.ConnectionConfig    `json:"connection_config" binding:"required"`
-	IndexConfig      types.IndexConfig         `json:"index_config"`
-}
-
 // UpdateStoreRequest defines the request body for updating a vector store.
 // Only name is mutable — engine_type, connection_config, index_config are immutable.
 type UpdateStoreRequest struct {
 	Name string `json:"name" binding:"required"`
-}
-
-// TestStoreRequest defines the body for testing raw credentials
-type TestStoreRequest struct {
-	EngineType       types.RetrieverEngineType `json:"engine_type" binding:"required"`
-	ConnectionConfig types.ConnectionConfig    `json:"connection_config" binding:"required"`
 }
 
 // --- helpers ---
@@ -76,56 +60,6 @@ func envStoreReadonlyError() gin.H {
 }
 
 // --- endpoints ---
-
-// CreateStore godoc
-// @Summary      Create vector store
-// @Description  Create a new vector store configuration for the current workspace
-// @Tags         VectorStore
-// @Accept       json
-// @Produce      json
-// @Param        request  body      CreateStoreRequest       true  "Vector store configuration"
-// @Success      201      {object}  handler.DataResponse{data=types.VectorStoreResponse}   "Created vector store"
-// @Failure      400      {object}  errors.AppError          "Invalid request or validation error"
-// @Failure      401      {object}  map[string]interface{}   "Unauthorized"
-// @Failure      409      {object}  errors.AppError          "Duplicate endpoint and index"
-// @Security     Bearer
-// @Security     ApiKeyAuth
-// @Router       /vector-stores [post]
-func (h *VectorStoreHandler) CreateStore(c *gin.Context) {
-	ctx := c.Request.Context()
-
-	tenantID := h.getTenantID(c)
-	if tenantID == 0 {
-		c.JSON(http.StatusUnauthorized, gin.H{"success": false, "error": "unauthorized: workspace context missing"})
-		return
-	}
-
-	var req CreateStoreRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		logger.Warnf(ctx, "Invalid create vector store request: %v", err)
-		_ = c.Error(errors.NewBadRequestError("Invalid request parameters"))
-		return
-	}
-
-	store := &types.VectorStore{
-		TenantID:         tenantID,
-		Name:             req.Name,
-		EngineType:       req.EngineType,
-		ConnectionConfig: req.ConnectionConfig,
-		IndexConfig:      req.IndexConfig,
-	}
-
-	if err := h.service.CreateStore(ctx, store); err != nil {
-		logger.Warnf(ctx, "Failed to create vector store: %v", err)
-		c.Error(err)
-		return
-	}
-
-	c.JSON(http.StatusCreated, gin.H{
-		"success": true,
-		"data":    types.NewVectorStoreResponse(store, "user", false),
-	})
-}
 
 // ListStores godoc
 // @Summary      List vector stores
@@ -350,109 +284,4 @@ func (h *VectorStoreHandler) ListStoreTypes(c *gin.Context) {
 		"success": true,
 		"data":    types.GetVectorStoreTypes(),
 	})
-}
-
-// TestStoreByID godoc
-// @Summary      Test vector store connection by ID
-// @Description  Test connectivity of an existing saved or env store. Returns detected server version. For DB stores, the version is automatically saved to connection_config.
-// @Tags         VectorStore
-// @Produce      json
-// @Param        id   path      string  true  "Vector store ID"
-// @Success      200  {object}  handler.TestStoreByIDResponse   "Connection test result (success, version)"
-// @Failure      401  {object}  map[string]interface{}   "Unauthorized"
-// @Failure      404  {object}  map[string]interface{}   "Vector store not found"
-// @Security     Bearer
-// @Security     ApiKeyAuth
-// @Router       /vector-stores/{id}/test [post]
-func (h *VectorStoreHandler) TestStoreByID(c *gin.Context) {
-	ctx := c.Request.Context()
-
-	tenantID := h.getTenantID(c)
-	if tenantID == 0 {
-		c.JSON(http.StatusUnauthorized, gin.H{"success": false, "error": "unauthorized: workspace context missing"})
-		return
-	}
-
-	id := c.Param("id")
-
-	// env store — test with unmasked config
-	if types.IsEnvStoreID(id) {
-		envStore := types.FindEnvVectorStore(os.Getenv("RETRIEVE_DRIVER"), os.Getenv, id)
-		if envStore == nil {
-			c.JSON(http.StatusNotFound, gin.H{"success": false, "error": "vector store not found"})
-			return
-		}
-		version, err := h.service.TestConnection(ctx, envStore.EngineType, envStore.ConnectionConfig)
-		if err != nil {
-			logger.Warnf(ctx, "Vector store connection test failed: %v", err)
-			c.JSON(http.StatusOK, gin.H{"success": false, "error": "Vector store connection test failed"})
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"success": true, "version": version})
-		return
-	}
-
-	// DB store
-	store, status, msg := h.getOwnedStore(ctx, tenantID, id)
-	if status != http.StatusOK {
-		c.JSON(status, gin.H{"success": false, "error": msg})
-		return
-	}
-
-	version, err := h.service.TestConnection(ctx, store.EngineType, store.ConnectionConfig)
-	if err != nil {
-		logger.Warnf(ctx, "Vector store connection test failed: %v", err)
-		c.JSON(http.StatusOK, gin.H{"success": false, "error": "Vector store connection test failed"})
-		return
-	}
-
-	// Update stored version if detected
-	if version != "" && version != store.ConnectionConfig.Version {
-		if updateErr := h.service.SaveDetectedVersion(ctx, store, version); updateErr != nil {
-			logger.Warnf(ctx, "Failed to update detected version for store %s: %v", store.ID, updateErr)
-		}
-	}
-
-	c.JSON(http.StatusOK, gin.H{"success": true, "version": version})
-}
-
-// TestStoreRaw godoc
-// @Summary      Test vector store connection with raw credentials
-// @Description  Test connectivity using provided credentials without persisting. Returns detected server version.
-// @Tags         VectorStore
-// @Accept       json
-// @Produce      json
-// @Param        request  body      TestStoreRequest         true  "Engine type and connection config"
-// @Success      200      {object}  handler.TestStoreRawResponse   "Connection test result (success, version)"
-// @Failure      400      {object}  errors.AppError          "Invalid request"
-// @Failure      401      {object}  map[string]interface{}   "Unauthorized"
-// @Security     Bearer
-// @Security     ApiKeyAuth
-// @Router       /vector-stores/test [post]
-func (h *VectorStoreHandler) TestStoreRaw(c *gin.Context) {
-	ctx := c.Request.Context()
-
-	tenantID := h.getTenantID(c)
-	if tenantID == 0 {
-		c.JSON(http.StatusUnauthorized, gin.H{"success": false, "error": "unauthorized: workspace context missing"})
-		return
-	}
-
-	var req TestStoreRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		_ = c.Error(errors.NewBadRequestError("Invalid request parameters"))
-		return
-	}
-
-	// Raw user input: TestRawConnection applies the engine-type allowlist,
-	// required-field, and SSRF checks before any dial (unlike TestStoreByID,
-	// which probes trusted stored/env configs).
-	version, err := h.service.TestRawConnection(ctx, req.EngineType, req.ConnectionConfig)
-	if err != nil {
-		logger.Warnf(ctx, "Vector store connection test failed: %v", err)
-		c.JSON(http.StatusOK, gin.H{"success": false, "error": "Vector store connection test failed"})
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{"success": true, "version": version})
 }
