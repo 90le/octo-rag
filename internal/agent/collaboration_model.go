@@ -29,9 +29,11 @@ func (e *AgentEngine) recheckContext(ctx context.Context) error {
 	}
 	if e.contextGuard != nil {
 		if err := e.contextGuard(ctx); err != nil {
-			// A cancelled lookup is inconclusive. Recheck it during finalization.
-			if cancelled := ctx.Err(); cancelled == nil || !errors.Is(err, cancelled) ||
-				errors.Is(err, collaboration.ErrScope) || errors.Is(err, types.ErrIMSandboxDenied) {
+			// A cancelled lookup is inconclusive and ErrConflict indicates a
+			// stopped or revised run rather than a security revocation.
+			if !errors.Is(err, collaboration.ErrConflict) &&
+				(ctx.Err() == nil || !errors.Is(err, ctx.Err()) ||
+					errors.Is(err, collaboration.ErrScope) || errors.Is(err, types.ErrIMSandboxDenied)) {
 				e.authorityRevoked.Store(true)
 			}
 			return err

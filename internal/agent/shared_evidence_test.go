@@ -39,7 +39,7 @@ func TestFinishEvidenceDistinguishesRevocationFromProviderFailure(t *testing.T) 
 				types.Principal{Type: types.PrincipalWebUser, ID: root.Scope.UserID})
 			require.NoError(t, r.Configure(ctx, root.Scope, root.ParentOwner, nil))
 			require.NoError(t, root.RememberEvidence(ctx, []collaboration.EvidenceVersion{{Library: "kb", Document: "doc", Chunk: "block", Version: "v1"}}))
-			e, _ := newPageTestEngine(t, ctx, &mockChat{})
+			e, _ := newPageTestEngine(ctx, t, &mockChat{})
 			e.SetCollaboration(root)
 			require.NotEmpty(t, e.resultPages.store(agenttools.ToolSearchKnowledge, "preview", pageTestSource("preview").ResultSources))
 			var contextChecks, pageChecks int

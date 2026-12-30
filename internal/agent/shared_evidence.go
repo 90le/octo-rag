@@ -169,8 +169,10 @@ func (e *AgentEngine) finishEvidence(ctx context.Context, state *types.AgentStat
 		// detached verification so slow storage or auth calls cannot block exit.
 		checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishEvidenceRecheckTimeout)
 		defer cancel()
-		if e.contextGuard != nil && e.contextGuard(checkCtx) != nil {
-			e.authorityRevoked.Store(true)
+		if e.contextGuard != nil {
+			if guardErr := e.contextGuard(checkCtx); guardErr != nil && !errors.Is(guardErr, collaboration.ErrConflict) {
+				e.authorityRevoked.Store(true)
+			}
 		}
 		if e.hasPagedEvidence() && e.checkPagedEvidence(checkCtx) != nil {
 			e.authorityRevoked.Store(true)

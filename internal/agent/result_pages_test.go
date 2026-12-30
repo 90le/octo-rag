@@ -100,7 +100,7 @@ func TestTurnResultPagesAreBoundedAndAuthorized(t *testing.T) {
 	require.False(t, read(ctx, meta).Success)
 }
 
-func newPageTestEngine(t *testing.T, ctx context.Context, model chat.Chat) (*AgentEngine, *agenttools.ReadFileTool) {
+func newPageTestEngine(ctx context.Context, t *testing.T, model chat.Chat) (*AgentEngine, *agenttools.ReadFileTool) {
 	t.Helper()
 	e := newTestEngine(t, model, withMaxContextTokens(64000), withMaxCompletionTokens(2048))
 	e.toolRegistry = agenttools.NewToolRegistry()
@@ -111,7 +111,7 @@ func newPageTestEngine(t *testing.T, ctx context.Context, model chat.Chat) (*Age
 	return e, reader
 }
 
-func readPageForTest(t *testing.T, ctx context.Context, reader *agenttools.ReadFileTool, key string) *types.ToolResult {
+func readPageForTest(ctx context.Context, t *testing.T, reader *agenttools.ReadFileTool, key string) *types.ToolResult {
 	t.Helper()
 	res, err := reader.Execute(ctx, json.RawMessage(fmt.Sprintf(`{"path":%q,"line_offset":100}`, key)))
 	require.NoError(t, err)
@@ -127,12 +127,12 @@ func TestResultPagesLongTurnKeepsPromptAndFinalSynthesis(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, meta := pageTestContext(t)
 		ctx = agenttools.WithToolExecContext(ctx, meta)
-		e, reader := newPageTestEngine(t, ctx, model)
+		e, reader := newPageTestEngine(ctx, t, model)
 		call := types.ToolCall{ID: "a", Name: agenttools.ToolSearchKnowledge, Result: pageTestSource(strings.Repeat("text", 5000))}
 		msgs := e.appendToolResults(emptyMessages(), types.AgentStep{ToolCalls: []types.ToolCall{call}})
 		key := msgs[len(msgs)-1].ResultHandle
 		require.NotEmpty(t, key)
-		page := readPageForTest(t, ctx, reader, key)
+		page := readPageForTest(ctx, t, reader, key)
 		require.True(t, page.Success)
 		msgs = e.appendToolResults(msgs, types.AgentStep{ToolCalls: []types.ToolCall{{
 			Name: agenttools.ToolReadFile, ID: "b", Args: map[string]any{"path": key}, Result: page,
@@ -142,11 +142,11 @@ func TestResultPagesLongTurnKeepsPromptAndFinalSynthesis(t *testing.T) {
 		e.prepareRoundContext(ctx, &msgs, len(msgs), 2, "")
 		require.NoError(t, e.contextFailure)
 		require.Equal(t, before, msgs)
-		require.True(t, readPageForTest(t, ctx, reader, key).Success)
+		require.True(t, readPageForTest(ctx, t, reader, key).Success)
 		for range resultStoreEntries {
 			require.NotEmpty(t, e.resultPages.store(agenttools.ToolSearchKnowledge, "other", pageTestSource("other").ResultSources))
 		}
-		require.False(t, readPageForTest(t, ctx, reader, key).Success)
+		require.False(t, readPageForTest(ctx, t, reader, key).Success)
 		time.Sleep(12 * time.Minute)
 		e.prepareRoundContext(ctx, &msgs, len(msgs), 3, "")
 		require.Equal(t, before, msgs)
@@ -154,7 +154,8 @@ func TestResultPagesLongTurnKeepsPromptAndFinalSynthesis(t *testing.T) {
 		require.NoError(t, err)
 		summary, err := e.summaryModel().ChatStream(ctx, msgs, nil)
 		require.NoError(t, err)
-		for range summary {
+		for chunk := range summary {
+			_ = chunk
 		}
 		state := &types.AgentState{}
 		require.NoError(t, e.streamFinalAnswerToEventBus(ctx, "q", state, "s", msgs))
@@ -170,7 +171,7 @@ func TestPagedPreviewAuthoritySurvivesEviction(t *testing.T) {
 			ctx, _ := pageTestContext(t)
 			ctx = types.WithIMOriginals(ctx, "release")
 			model := &guardCountingChat{}
-			e, _ := newPageTestEngine(t, ctx, model)
+			e, _ := newPageTestEngine(ctx, t, model)
 			e.toolRegistry.RegisterTool(newCountingTool(agenttools.ToolReadDocument))
 			allowed := true
 			e.resultPages.current = func(_ context.Context, refs []agenttools.ResultPageProof) bool {
@@ -222,7 +223,7 @@ func TestPagedPreviewAuthoritySurvivesEviction(t *testing.T) {
 func TestResultPageProofLimitCountsDistinctSources(t *testing.T) {
 	ctx, _ := pageTestContext(t)
 	model := &guardCountingChat{}
-	e, _ := newPageTestEngine(t, ctx, model)
+	e, _ := newPageTestEngine(ctx, t, model)
 	s := e.resultPages
 	refs := pageTestSource("content").ResultSources
 	for i := range resultProofLimit {
@@ -245,7 +246,7 @@ func TestResultPageProofLimitCountsDistinctSources(t *testing.T) {
 func TestPagedPreviewRechecksNewProofDuringVerification(t *testing.T) {
 	ctx, _ := pageTestContext(t)
 	model := &guardCountingChat{}
-	e, _ := newPageTestEngine(t, ctx, model)
+	e, _ := newPageTestEngine(ctx, t, model)
 	s := e.resultPages
 	require.NotEmpty(t, s.store(agenttools.ToolSearchKnowledge, "first", pageTestSource("first").ResultSources))
 	checks := 0
@@ -269,16 +270,16 @@ func TestResultPageEntryLRUAndHistory(t *testing.T) {
 	ctx, meta := pageTestContext(t)
 	ctx = agenttools.WithToolExecContext(ctx, meta)
 	model := &guardCountingChat{}
-	e, reader := newPageTestEngine(t, ctx, model)
+	e, reader := newPageTestEngine(ctx, t, model)
 	require.Equal(t, 64, resultStoreEntries)
 	require.Equal(t, 8<<10, resultPageBytes)
 	keys := make([]string, resultStoreEntries+1)
 	var evicted []chat.Message
 	for i := range keys {
 		if i == resultStoreEntries {
-			require.True(t, readPageForTest(t, ctx, reader, keys[0]).Success)
+			require.True(t, readPageForTest(ctx, t, reader, keys[0]).Success)
 			// A denied read must not promote the next eviction candidate.
-			require.False(t, readPageForTest(t, types.WithIMOriginals(ctx, ""), reader, keys[1]).Success)
+			require.False(t, readPageForTest(types.WithIMOriginals(ctx, ""), t, reader, keys[1]).Success)
 		}
 		live := pageTestSource(strings.Repeat("text", 3000))
 		live.ResultPage = "temporary"
@@ -297,9 +298,9 @@ func TestResultPageEntryLRUAndHistory(t *testing.T) {
 		require.Equal(t, "temporary", live.ResultPage)
 	}
 	require.Len(t, e.resultPages.items, resultStoreEntries)
-	require.False(t, readPageForTest(t, ctx, reader, keys[1]).Success)
-	require.True(t, readPageForTest(t, ctx, reader, keys[0]).Success)
-	require.True(t, readPageForTest(t, ctx, reader, keys[resultStoreEntries]).Success)
+	require.False(t, readPageForTest(ctx, t, reader, keys[1]).Success)
+	require.True(t, readPageForTest(ctx, t, reader, keys[0]).Success)
+	require.True(t, readPageForTest(ctx, t, reader, keys[resultStoreEntries]).Success)
 	before := append([]chat.Message(nil), evicted...)
 	e.prepareRoundContext(ctx, &evicted, len(evicted), 2, "")
 	require.Equal(t, before, evicted)
@@ -308,7 +309,7 @@ func TestResultPageEntryLRUAndHistory(t *testing.T) {
 	e.closeResultPages()
 	require.Zero(t, e.resultPages.used)
 	require.Nil(t, e.resultPages.items)
-	require.False(t, readPageForTest(t, ctx, reader, keys[0]).Success)
+	require.False(t, readPageForTest(ctx, t, reader, keys[0]).Success)
 	require.Empty(t, e.resultPages.store(agenttools.ToolSearchKnowledge, "text", pageTestSource("text").ResultSources))
 	_, _, err = e.startModelStream(ctx, evicted, nil)
 	require.ErrorIs(t, err, errExpiredPage, "a closed turn cannot reauthorize its prior preview")
@@ -319,7 +320,7 @@ func TestResultPageUnavailableWhenRemovedDuringVerification(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			ctx, meta := pageTestContext(t)
 			ctx = agenttools.WithToolExecContext(ctx, meta)
-			e, reader := newPageTestEngine(t, ctx, &mockChat{})
+			e, reader := newPageTestEngine(ctx, t, &mockChat{})
 			started, resume := make(chan struct{}), make(chan struct{})
 			s := e.resultPages
 			s.current = func(context.Context, []agenttools.ResultPageProof) bool {
@@ -344,7 +345,7 @@ func TestResultPageUnavailableWhenRemovedDuringVerification(t *testing.T) {
 					s.store(agenttools.ToolSearchKnowledge, "other", source)
 				}
 			}()
-			require.False(t, readPageForTest(t, ctx, reader, key).Success)
+			require.False(t, readPageForTest(ctx, t, reader, key).Success)
 			require.NotContains(t, s.items, key)
 		})
 	}
@@ -353,7 +354,7 @@ func TestResultPageUnavailableWhenRemovedDuringVerification(t *testing.T) {
 func TestResultPageByteLRU(t *testing.T) {
 	ctx, meta := pageTestContext(t)
 	ctx = agenttools.WithToolExecContext(ctx, meta)
-	e, reader := newPageTestEngine(t, ctx, &mockChat{})
+	e, reader := newPageTestEngine(ctx, t, &mockChat{})
 	require.Equal(t, 16<<20, resultStoreBytes)
 	s := e.resultPages
 	store := func(size int) string {
@@ -361,7 +362,7 @@ func TestResultPageByteLRU(t *testing.T) {
 	}
 	a, b, c := store(3<<20), store(3<<20), store(3<<20)
 	require.Len(t, s.items, 3)
-	require.True(t, readPageForTest(t, ctx, reader, a).Success)
+	require.True(t, readPageForTest(ctx, t, reader, a).Success)
 	d := store(10 << 20)
 	require.NotEmpty(t, d)
 	require.Len(t, s.items, 2)
