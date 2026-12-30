@@ -200,6 +200,33 @@ func (q *qaQueue) removeLocked(userKey string) bool {
 	return q.removeMatchingLocked(userKey, nil)
 }
 
+func (q *qaQueue) removeSession(userKey, sessionID string) bool {
+	if q == nil || sessionID == "" {
+		return false
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	removed := false
+	for i := 0; i < len(q.queue); {
+		req := q.queue[i]
+		if req.userKey == userKey && req.session != nil && req.session.ID == sessionID {
+			req.cancel()
+			q.queue = append(q.queue[:i], q.queue[i+1:]...)
+			if q.redis == nil {
+				q.perUser[userKey]--
+				if q.perUser[userKey] <= 0 {
+					delete(q.perUser, userKey)
+				}
+			}
+			req.releaseUser()
+			removed = true
+			continue
+		}
+		i++
+	}
+	return removed
+}
+
 func (q *qaQueue) removeMatchingLocked(userKey string, match *qaRequest) bool {
 	for i, req := range q.queue {
 		if req.userKey == userKey && (match == nil || match == req) {

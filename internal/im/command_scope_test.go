@@ -153,3 +153,38 @@ func TestOctoScopedQueueCommands(t *testing.T) {
 		r.cancel()
 	}
 }
+
+func TestOctoNewCancelsOwnInflightTaskWithoutAffectingOthers(t *testing.T) {
+	f := newBridgeFixture(t)
+	f.service.cmdRegistry.Register(&NewSessionCommand{})
+
+	// Start an in-flight task for owner in area-a.
+	ownerMsg := f.input(t, "owner", "area-a", "长时间分析任务")
+	call := f.run(t, ownerMsg)
+	ref := octoTaskRefBySource(t, f, ownerMsg.MessageID)
+
+	// Queue a separate task for another user in the same chat and another subarea for owner.
+	otherMsg := f.input(t, "other", "area-a", "他人任务")
+	f.send(t, otherMsg)
+	siblingMsg := f.input(t, "owner", "area-b", "另一子区任务")
+	f.send(t, siblingMsg)
+	require.Len(t, f.service.qaQueue.queue, 2)
+
+	// /new in area-a resets owner's area-a session and requests stop for its in-flight task.
+	clearMsg := f.input(t, "owner", "area-a", "/new")
+	f.send(t, clearMsg)
+	reply := f.reply(t, clearMsg)
+	require.Contains(t, reply, "新会话")
+	require.Contains(t, reply, "原会话中仍在运行的任务已请求中止")
+
+	call.wait(t)
+	got := octoTaskRefByID(t, f, ref.TaskID)
+	require.NotNil(t, got.StopRequestedAt)
+	require.Equal(t, octoTaskStateStopped, got.State)
+
+	// Sibling subarea and other user's queued tasks remain untouched.
+	require.Len(t, f.service.qaQueue.queue, 2)
+	for _, r := range f.service.qaQueue.queue {
+		r.cancel()
+	}
+}
