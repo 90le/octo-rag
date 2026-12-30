@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 
@@ -17,6 +16,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/octointegration"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/utils"
 	"gorm.io/gorm"
 )
@@ -169,12 +169,6 @@ func loadRecoveryPolicy(db *gorm.DB, channelID string, tenant uint64) func(conte
 	}
 }
 
-func mergeQueryKBIDs(bound, public []string) []string {
-	ids := append(slices.Clone(bound), public...)
-	slices.Sort(ids)
-	return slices.Compact(ids)
-}
-
 func runtimePolicy(db *gorm.DB, a *Adapter, channelID string, tenant uint64, account, ciphertext string) func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error) {
 	return scopedRuntimePolicy(db, a, channelID, tenant, account, ciphertext, false)
 }
@@ -223,18 +217,9 @@ func scopedRuntimePolicyWithProject(db *gorm.DB, a *Adapter, channelID string, t
 			if err != nil || (open != nil && !openAudience(open, msg.UserID, nil)) {
 				return nil, im.ErrScopeDenied
 			}
-			if open != nil {
-				p.KnowledgeIDs = open.KnowledgeIDs
-			}
+			// Verify the native audience before looking up public query grants.
 			var probeErr error
-			// Decision short-circuits with no_knowledge before checking
-			// friendship when there are no bindings. Verify the same audience
-			// first in that case, then require a live public grant below.
-			decide := p.Decision
-			if len(p.KnowledgeIDs) == 0 {
-				decide = p.AudienceDecision
-			}
-			decision := decide(msg.UserID, connection.VerifiedOwnerUID(a.uid), func() (bool, error) {
+			decision := p.AudienceDecision(msg.UserID, connection.VerifiedOwnerUID(a.uid), func() (bool, error) {
 				friend, err := octointegration.CheckDMFriendForRevalidation(ctx, a.api.token, msg.UserID, a.api.http)
 				probeErr = err
 				return friend, err
@@ -245,11 +230,11 @@ func scopedRuntimePolicyWithProject(db *gorm.DB, a *Adapter, channelID string, t
 				}
 				return nil, im.ErrScopeDenied
 			}
-			publicIDs, err := octointegration.TenantPublicIMKnowledgeBaseIDs(ctx, db, tenant)
+			resolved, err := types.ResolveIMEffectiveScopeFromDB(ctx, db, tenant, scopeInput(p.KnowledgeIDs, nil, open))
 			if err != nil {
 				return nil, im.ErrScopeDenied
 			}
-			ids := mergeQueryKBIDs(p.KnowledgeIDs, publicIDs)
+			ids := resolved.QueryKnowledgeBaseIDs
 			if open == nil && len(ids) == 0 {
 				return nil, im.ErrScopeDenied
 			}
@@ -269,8 +254,9 @@ func scopedRuntimePolicyWithProject(db *gorm.DB, a *Adapter, channelID string, t
 			if project != nil && result.AllowFileDelivery {
 				result.AllowProject = project(ctx, channel.TenantID, channel.ID, channel.AgentID, result.AllowFileDelivery)
 			}
-			applyOpen(result, open)
-			result.KnowledgeBaseIDs = ids
+			applyResolvedScope(result, resolved, open)
+			// Direct messages have no management grants, including in raw scope fingerprints.
+			result.ManageKnowledgeBaseIDs = nil
 			result.AllowOriginalDelivery = open != nil && open.Channel.AllowOriginalDelivery && !octointegration.OriginalDeliveryBlocked(config, true)
 			if !recheck {
 				result.SenderName = a.profileDisplayName(ctx, msg.UserID)
@@ -364,19 +350,23 @@ func scopedRuntimePolicyWithProject(db *gorm.DB, a *Adapter, channelID string, t
 				return nil, im.ErrScopeDenied
 			}
 		}
-		publicIDs, err := octointegration.TenantPublicIMKnowledgeBaseIDs(ctx, db, tenant)
+		bindings, err := octointegration.NewStore(db).Effective(ctx, tenant, stored.ID)
 		if err != nil {
 			return nil, im.ErrScopeDenied
 		}
-		bindings, err := octointegration.NewStore(db).Effective(ctx, tenant, stored.ID)
-		if err != nil || (open == nil && len(bindings) == 0 && len(publicIDs) == 0 && len(managed) == 0 && !allowEmptyKnowledge) {
+		bound := make([]string, 0, len(bindings))
+		for _, binding := range bindings {
+			bound = append(bound, binding.KnowledgeBaseID)
+		}
+		resolved, err := types.ResolveIMEffectiveScopeFromDB(ctx, db, tenant, scopeInput(bound, managed, open))
+		if err != nil || (open == nil && len(resolved.QueryKnowledgeBaseIDs) == 0 && len(resolved.ManageKnowledgeBaseIDs) == 0 && !allowEmptyKnowledge) {
 			return nil, im.ErrScopeDenied
 		}
 		// Names and metadata refresh timestamps are not permission changes.
 		// KB IDs participate in the native scope fingerprint separately.
 		out := &im.ExecutionScope{
-			TeamPolicy:             &team,
-			ManageKnowledgeBaseIDs: managed, AccountID: account, ScopeID: stored.ID, ScopeName: stored.DisplayName,
+			TeamPolicy: &team,
+			AccountID:  account, ScopeID: stored.ID, ScopeName: stored.DisplayName,
 			CanManageScope: canManage, AllowKnowledgeCreation: canManage && stored.AllowKnowledgeCreation,
 			AllowPublicWeb: stored.AllowPublicWeb, AllowGeneratedFiles: im.GetBool(config, "allow_generated_files"),
 			AllowFileDelivery: im.GetExplicitBool(config, "allow_file_delivery"),
@@ -389,11 +379,7 @@ func scopedRuntimePolicyWithProject(db *gorm.DB, a *Adapter, channelID string, t
 		if project != nil && out.AllowFileDelivery {
 			out.AllowProject = project(ctx, channel.TenantID, channel.ID, channel.AgentID, out.AllowFileDelivery)
 		}
-		for _, binding := range bindings {
-			out.KnowledgeBaseIDs = append(out.KnowledgeBaseIDs, binding.KnowledgeBaseID)
-		}
-		applyOpen(out, open)
-		out.KnowledgeBaseIDs = mergeQueryKBIDs(out.KnowledgeBaseIDs, publicIDs)
+		applyResolvedScope(out, resolved, open)
 		if open != nil {
 			for _, member := range audience {
 				if member.UID != a.uid {

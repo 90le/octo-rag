@@ -19,7 +19,7 @@ func SharedSandboxSessionIDFromContext(ctx context.Context) string {
 // WithSharedSandboxCaller preserves the member's narrowed knowledge scope
 // and its admission check, without letting its deadline stop the parent VM.
 func WithSharedSandboxCaller(ioCtx, caller context.Context) context.Context {
-	ids, _ := caller.Value(imKnowledgeScopeKey{}).([]string)
+	ids := imTurnAuthorityFromContext(caller).knowledgeBaseIDs
 	ioCtx = WithIMKnowledgeScope(ioCtx, ids)
 	return context.WithValue(ioCtx, sharedSandboxCallerKey{}, caller.Err)
 }

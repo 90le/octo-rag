@@ -7,6 +7,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -421,5 +423,51 @@ func TestFileDeliveryScopeFingerprintIsIndependentOfLegacyMarkdown(t *testing.T)
 	newer.AllowGeneratedFiles = false
 	if !newer.AllowFileDelivery {
 		t.Fatal("generic permission depends on Markdown")
+	}
+}
+
+func TestExecutionScopeValidationAndSnapshot(t *testing.T) {
+	for _, s := range []*ExecutionScope{
+		nil,
+		{Revision: "r"},
+		{Revision: " ", KnowledgeBaseIDs: []string{"kb"}},
+		{Revision: "r", KnowledgeBaseIDs: []string{"kb", " "}},
+		{Revision: "r", ManageKnowledgeBaseIDs: []string{"kb"}},
+		{Revision: "r", CanManageScope: true, ManageKnowledgeBaseIDs: []string{""}},
+		{Revision: "r", KnowledgeBaseIDs: []string{"kb"}, OriginalKnowledgeBaseIDs: []string{"kb"}},
+		{Revision: "r", KnowledgeBaseIDs: []string{"kb"}, OriginalKnowledgeBaseIDs: []string{"other"}, OpenOriginals: "rev"},
+	} {
+		_, err := s.ValidateAndClone()
+		require.ErrorIs(t, err, ErrScopeDenied)
+	}
+	maintenance, err := (&ExecutionScope{Revision: "r", CanManageScope: true, ManageKnowledgeBaseIDs: []string{"m"}, KnowledgeBaseIDs: []string{}}).ValidateAndClone()
+	require.NoError(t, err)
+	require.Nil(t, maintenance.KnowledgeBaseIDs)
+	require.Nil(t, maintenance.OriginalKnowledgeBaseIDs)
+	require.False(t, maintenance.HasSandboxCapability())
+	s := &ExecutionScope{
+		Revision: "r", KnowledgeBaseIDs: []string{"z", "kb", "kb"}, OriginalKnowledgeBaseIDs: []string{"kb", "kb"}, OpenOriginals: "rev",
+		ManageKnowledgeBaseIDs: []string{"m"}, OriginalAudience: []string{"a"}, ReadIssueScopeIDs: []string{"s"}, ReadIssueKnowledgeBaseIDs: []string{"i"}, AllowSandboxShell: true,
+	}
+	got, err := s.ValidateAndClone()
+	require.NoError(t, err)
+	require.True(t, got.HasSandboxCapability())
+	for _, ids := range [][]string{s.KnowledgeBaseIDs, s.OriginalKnowledgeBaseIDs, s.ManageKnowledgeBaseIDs, s.OriginalAudience, s.ReadIssueScopeIDs, s.ReadIssueKnowledgeBaseIDs} {
+		ids[0] = "bad"
+	}
+	snap := got.AuthoritySnapshot()
+	require.Equal(t, types.IMAuthoritySnapshot{QueryKnowledgeBaseIDs: []string{"kb", "z"}, OriginalKnowledgeBaseIDs: []string{"kb"}, ManageKnowledgeBaseIDs: []string{"m"}, HasOpenOriginals: true, OpenOriginalsRevision: "rev", HasSandboxRequests: true, SandboxRequests: types.IMSandboxRequests{Shell: true}}, snap)
+	snap.QueryKnowledgeBaseIDs[0], snap.ManageKnowledgeBaseIDs[0], snap.OriginalKnowledgeBaseIDs[0] = "bad", "bad", "bad"
+	require.Equal(t, []string{"kb", "m", "kb", "a", "s", "i"}, []string{got.KnowledgeBaseIDs[0], got.ManageKnowledgeBaseIDs[0], got.OriginalKnowledgeBaseIDs[0], got.OriginalAudience[0], got.ReadIssueScopeIDs[0], got.ReadIssueKnowledgeBaseIDs[0]})
+}
+
+func TestOctoActorOriginRejectsContextDrift(t *testing.T) {
+	o := octoActorOrigin{tenantID: 1, sessionID: "s", principal: types.Principal{Type: types.PrincipalIMUser, ID: "u"}}
+	ctx := types.WithPrincipal(types.WithSessionID(context.WithValue(t.Context(), types.TenantIDContextKey, uint64(1)), "s"), o.principal)
+	require.NoError(t, o.verifyContext(ctx))
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	for _, other := range []context.Context{cancelled, types.WithSessionID(ctx, "other"), context.WithValue(ctx, types.TenantIDContextKey, uint64(2)), types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalIMUser, ID: "other"})} {
+		require.ErrorIs(t, o.verifyContext(other), ErrScopeDenied)
 	}
 }

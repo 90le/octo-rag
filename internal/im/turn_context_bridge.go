@@ -16,6 +16,9 @@ type imTurnStateKey struct{}
 // imTurnState consolidates private per-turn IM execution, delivery, progress,
 // and collaboration state behind a single copy-on-write context carrier.
 type imTurnState struct {
+	octoBusinessPort         OctoBusinessPort
+	octoIntegrationPort      OctoIntegrationPort
+	outputVerification       *outputVerification
 	artifactTurn             *imArtifactTurn
 	artifactListCheck        *atomic.Pointer[artifactListEligibility]
 	octoArtifactGuard        bool
@@ -75,6 +78,7 @@ func (s *imTurnState) clone() *imTurnState {
 		return &imTurnState{artifactListCheck: new(atomic.Pointer[artifactListEligibility])}
 	}
 	copied := *s
+	copied.outputVerification = s.outputVerification.clone()
 	if s.hasExternalFileOrigins {
 		copied.externalFileOrigins = slices.Clone(s.externalFileOrigins)
 	}

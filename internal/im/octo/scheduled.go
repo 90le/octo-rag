@@ -145,8 +145,16 @@ func (a *Adapter) ReportContext(ctx context.Context, s im.OctoReportSchedule) (c
 	if err != nil {
 		return nil, err
 	}
-	p.Validate = func(c context.Context) (im.OctoPrincipal, error) { return a.reportPrincipal(c, s) }
-	return octobusiness.WithPrincipal(ctx, toBusinessPrincipal(p)), nil
+	principal := toBusinessPrincipal(p)
+	// Scheduled callers rely on the native access error and its diagnosis code.
+	principal.Validate = func(c context.Context) (octobusiness.Principal, error) {
+		fresh, err := a.reportPrincipal(c, s)
+		if err != nil {
+			return octobusiness.Principal{}, err
+		}
+		return toBusinessPrincipal(fresh), nil
+	}
+	return octobusiness.WithPrincipal(ctx, principal), nil
 }
 
 // DeliverReport sends the rendered report and its file to the schedule's bound
@@ -604,63 +612,7 @@ func renderOctoReportMarkdown(report *im.OctoReport) (*octobusiness.ReportArtifa
 	if report == nil {
 		return nil, im.ErrOctoInvalid
 	}
-	if orig, ok := report.Opaque.(*octobusiness.Report); ok && orig != nil {
-		return octobusiness.ReportFile(orig, "markdown")
-	}
-	return octobusiness.ReportFile(&octobusiness.Report{
-		Counts:      report.Counts,
-		Total:       report.Total,
-		Truncated:   report.Truncated,
-		From:        report.From,
-		To:          report.To,
-		GeneratedAt: report.GeneratedAt,
-		Scope:       report.Scope,
-		Notice:      report.Notice,
-	}, "markdown")
-}
-
-func toBusinessPrincipal(p im.OctoPrincipal) octobusiness.Principal {
-	attachments := make([]octobusiness.Attachment, len(p.Attachments))
-	for i, att := range p.Attachments {
-		attachments[i] = octobusiness.Attachment{Name: att.Name, URL: att.URL, Type: att.Type}
-	}
-	out := octobusiness.Principal{
-		AllowOriginalDelivery:     p.AllowOriginalDelivery,
-		CanCreateKnowledgeBase:    p.CanCreateKnowledgeBase,
-		AllowGeneratedFiles:       p.AllowGeneratedFiles,
-		AllowFileDelivery:         p.AllowFileDelivery,
-		TenantID:                  p.TenantID,
-		AccountID:                 p.AccountID,
-		ChannelID:                 p.ChannelID,
-		ScopeID:                   p.ScopeID,
-		ScopeName:                 p.ScopeName,
-		GroupID:                   p.GroupID,
-		SubareaID:                 p.SubareaID,
-		UserID:                    p.UserID,
-		UserName:                  p.UserName,
-		MessageID:                 p.MessageID,
-		MessageText:               p.MessageText,
-		QuotedReplyID:             p.QuotedReplyID,
-		Attachments:               attachments,
-		KnowledgeBaseIDs:          slices.Clone(p.KnowledgeBaseIDs),
-		ManageKnowledgeBaseIDs:    slices.Clone(p.ManageKnowledgeBaseIDs),
-		ReadIssueScopeIDs:         slices.Clone(p.ReadIssueScopeIDs),
-		ReadIssueKnowledgeBaseIDs: slices.Clone(p.ReadIssueKnowledgeBaseIDs),
-		CanManageScope:            p.CanManageScope,
-		IsDirect:                  p.IsDirect,
-		Console:                   p.Console,
-	}
-	if p.Validate != nil {
-		validate := p.Validate
-		out.Validate = func(ctx context.Context) (octobusiness.Principal, error) {
-			fresh, err := validate(ctx)
-			if err != nil {
-				return octobusiness.Principal{}, err
-			}
-			return toBusinessPrincipal(fresh), nil
-		}
-	}
-	return out
+	return octobusiness.ReportFile(toBusinessReport(report), "markdown")
 }
 
 func firstString(a, b string) string {

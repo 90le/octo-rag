@@ -346,11 +346,7 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 	sessionCtx := types.WithTenantScope(ctx, 0, tenant, "")
 	sessionCtx = withIMIdentity(sessionCtx, channel, msg)
 	if scope != nil {
-		sessionCtx = types.WithIMKnowledgeScope(sessionCtx, scope.KnowledgeBaseIDs)
-		if scope.OpenOriginals != "" {
-			sessionCtx = types.WithIMOriginalScope(sessionCtx, scope.OpenOriginals, scope.OriginalKnowledgeBaseIDs)
-		}
-		sessionCtx = types.WithIMSandboxRequests(sessionCtx, scope.AllowSandboxShell, scope.AllowSandboxSkills)
+		sessionCtx = types.WithIMAuthoritySnapshot(sessionCtx, scope.AuthoritySnapshot())
 	}
 
 	// 2. Resolve or create a WeKnora session

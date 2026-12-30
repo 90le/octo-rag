@@ -6,8 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/agent/skills"
@@ -83,35 +83,63 @@ func authorizeExecution(ctx context.Context, adapter Adapter, channel *IMChannel
 	if err != nil {
 		return nil, err
 	}
-	if scope == nil || (len(scope.KnowledgeBaseIDs) == 0 && !(scope.CanManageScope && len(scope.ManageKnowledgeBaseIDs) > 0)) || strings.TrimSpace(scope.Revision) == "" {
+	return scope.ValidateAndClone()
+}
+
+// HasKnowledgeAccess reports query access or an explicit, actionable maintenance grant.
+func (s *ExecutionScope) HasKnowledgeAccess() bool {
+	return s != nil && (len(s.KnowledgeBaseIDs) > 0 || (s.CanManageScope && len(s.ManageKnowledgeBaseIDs) > 0))
+}
+
+// HasSandboxCapability reports the independent execution switches.
+func (s *ExecutionScope) HasSandboxCapability() bool {
+	return s != nil && (s.AllowSandboxShell || s.AllowSandboxSkills || s.AllowProject)
+}
+
+// ValidateAndClone verifies admission and preserves nil slices for canonical fingerprints.
+func (s *ExecutionScope) ValidateAndClone() (*ExecutionScope, error) {
+	if !s.HasKnowledgeAccess() || strings.TrimSpace(s.Revision) == "" {
 		return nil, ErrScopeDenied
 	}
-	copyScope := *scope
-	copyScope.KnowledgeBaseIDs = nil
-	copyScope.ManageKnowledgeBaseIDs = append([]string(nil), scope.ManageKnowledgeBaseIDs...)
-	copyScope.ReadIssueScopeIDs = append([]string(nil), scope.ReadIssueScopeIDs...)
-	copyScope.ReadIssueKnowledgeBaseIDs = append([]string(nil), scope.ReadIssueKnowledgeBaseIDs...)
-	seen := map[string]bool{}
-	for _, id := range scope.KnowledgeBaseIDs {
-		if strings.TrimSpace(id) == "" {
-			return nil, ErrScopeDenied
-		}
-		if !seen[id] {
-			copyScope.KnowledgeBaseIDs = append(copyScope.KnowledgeBaseIDs, id)
-			seen[id] = true
+	for _, ids := range [][]string{s.KnowledgeBaseIDs, s.ManageKnowledgeBaseIDs, s.ReadIssueKnowledgeBaseIDs} {
+		for _, id := range ids {
+			if strings.TrimSpace(id) == "" {
+				return nil, ErrScopeDenied
+			}
 		}
 	}
-	sort.Strings(copyScope.KnowledgeBaseIDs)
-	copyScope.OriginalKnowledgeBaseIDs = nil
-	for _, id := range scope.OriginalKnowledgeBaseIDs {
-		if !seen[id] || scope.OpenOriginals == "" {
+	out := *s
+	out.KnowledgeBaseIDs = append([]string(nil), types.MergeSortedUniqueIDs(s.KnowledgeBaseIDs)...)
+	out.OriginalKnowledgeBaseIDs = append([]string(nil), types.MergeSortedUniqueIDs(s.OriginalKnowledgeBaseIDs)...)
+	for _, id := range out.OriginalKnowledgeBaseIDs {
+		if _, ok := slices.BinarySearch(out.KnowledgeBaseIDs, id); !ok || strings.TrimSpace(s.OpenOriginals) == "" {
 			return nil, ErrScopeDenied
 		}
-		copyScope.OriginalKnowledgeBaseIDs = append(copyScope.OriginalKnowledgeBaseIDs, id)
-		delete(seen, id)
 	}
-	sort.Strings(copyScope.OriginalKnowledgeBaseIDs)
-	return &copyScope, nil
+	out.ManageKnowledgeBaseIDs = append([]string(nil), s.ManageKnowledgeBaseIDs...)
+	out.ReadIssueScopeIDs = append([]string(nil), s.ReadIssueScopeIDs...)
+	out.ReadIssueKnowledgeBaseIDs = append([]string(nil), s.ReadIssueKnowledgeBaseIDs...)
+	out.OriginalAudience = append([]string(nil), s.OriginalAudience...)
+	if s.TeamPolicy != nil {
+		team := *s.TeamPolicy
+		team.PolicyExplicit = append([]string(nil), team.PolicyExplicit...)
+		team.PolicySources = maps.Clone(team.PolicySources)
+		out.TeamPolicy = &team
+	}
+	return &out, nil
+}
+
+// AuthoritySnapshot copies only admitted rights and requests, never live checks.
+func (s *ExecutionScope) AuthoritySnapshot() types.IMAuthoritySnapshot {
+	return types.IMAuthoritySnapshot{
+		QueryKnowledgeBaseIDs:    slices.Clone(s.KnowledgeBaseIDs),
+		OriginalKnowledgeBaseIDs: slices.Clone(s.OriginalKnowledgeBaseIDs),
+		ManageKnowledgeBaseIDs:   slices.Clone(s.ManageKnowledgeBaseIDs),
+		OpenOriginalsRevision:    s.OpenOriginals,
+		HasOpenOriginals:         s.OpenOriginals != "",
+		SandboxRequests:          types.IMSandboxRequests{Shell: s.AllowSandboxShell, Skills: s.AllowSandboxSkills},
+		HasSandboxRequests:       true,
+	}
 }
 
 func scopeFingerprint(scope *ExecutionScope) string {
@@ -153,7 +181,7 @@ func scopeAgent(agent *types.CustomAgent, scope *ExecutionScope) (*types.CustomA
 	if scope == nil {
 		return agent, nil
 	}
-	if agent == nil || (len(scope.KnowledgeBaseIDs) == 0 && !(scope.CanManageScope && len(scope.ManageKnowledgeBaseIDs) > 0)) {
+	if agent == nil || !scope.HasKnowledgeAccess() {
 		return nil, ErrScopeDenied
 	}
 	data, err := json.Marshal(agent)
@@ -172,7 +200,7 @@ func scopeAgent(agent *types.CustomAgent, scope *ExecutionScope) (*types.CustomA
 	out.Config.SelectedSkills = nil
 	out.Config.SandboxConfigID = ""
 	configID := strings.TrimSpace(agent.Config.SandboxConfigID)
-	if (scope.AllowSandboxShell || scope.AllowSandboxSkills || scope.AllowProject) && configID != "" &&
+	if scope.HasSandboxCapability() && configID != "" &&
 		configID != types.SandboxConfigIDGlobalDefault && !sandbox.IsHostSkillTarget(configID) {
 		out.Config.SandboxConfigID = configID
 		if scope.AllowSandboxSkills {

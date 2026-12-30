@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
+	"slices"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/agent/tools"
@@ -567,12 +569,7 @@ func fromIntegrationTeam(team *oi.TeamTemplate) *OctoTeamTemplate {
 		Owned:       team.Owned,
 		Config:      team.Config,
 	}
-	if len(team.Experts) > 0 {
-		out.Experts = make(map[string]OctoTeamExpertRef, len(team.Experts))
-		for k, v := range team.Experts {
-			out.Experts[k] = OctoTeamExpertRef{ID: v.ID, Revision: v.Revision}
-		}
-	}
+	out.Experts = maps.Clone(team.Experts)
 	for _, g := range team.IMGrants {
 		out.IMGrants = append(out.IMGrants, OctoTeamIMGrant{
 			AccountID: g.AccountID,
@@ -724,16 +721,7 @@ func (p *testOctoIntegrationPort) EffectiveBindings(
 	if err != nil {
 		return nil, err
 	}
-	out := make([]OctoEffectiveBinding, 0, len(rows))
-	for _, b := range rows {
-		out = append(out, OctoEffectiveBinding{
-			CanManage:       b.CanManage,
-			KnowledgeBaseID: b.KnowledgeBaseID,
-			FromScopeID:     b.FromScopeID,
-			Inherited:       b.Inherited,
-		})
-	}
-	return out, nil
+	return slices.Clone(rows), nil
 }
 
 func (p *testOctoIntegrationPort) GetConnection(
@@ -770,23 +758,10 @@ func (p *testOctoIntegrationPort) ResolveOpenScope(
 		Token:                 conn.Token,
 		UpdatedAt:             conn.UpdatedAt,
 	}, channelID, agentID, bot, scopeID, private)
-	if err != nil || open == nil {
+	if err != nil {
 		return nil, err
 	}
-	return &OctoOpenScope{
-		Channel: OctoOpenChannel{
-			AllowOriginalDelivery: open.Channel.AllowOriginalDelivery,
-			ChannelID:             open.Channel.ChannelID,
-			AgentID:               open.Channel.AgentID,
-			AccountID:             open.Channel.AccountID,
-			BotUID:                open.Channel.BotUID,
-			EmployeeUIDs:          open.Channel.EmployeeUIDs,
-			ScopeIDs:              open.Channel.ScopeIDs,
-			Private:               open.Channel.Private,
-		},
-		Revision:     open.Revision,
-		KnowledgeIDs: open.KnowledgeIDs,
-	}, nil
+	return open.Clone(), nil
 }
 
 func (p *testOctoIntegrationPort) CheckDMFriend(ctx context.Context, conn OctoConnectionInfo, uid string) (bool, error) {
@@ -875,16 +850,8 @@ func (p *testOctoIntegrationPort) ResolveExternalAccess(
 		TextOnlyMode:        dec.TextOnlyMode,
 		AttachmentsStripped: dec.AttachmentsStripped,
 	}
-	for _, t := range dec.AllowedTargets {
-		out.AllowedTargets = append(out.AllowedTargets, OctoExternalAccessTarget{
-			ID: t.ID, Name: t.Name, ShortName: t.ShortName, Reason: t.Reason, Responded: t.Responded,
-		})
-	}
-	for _, t := range dec.BlockedTargets {
-		out.BlockedTargets = append(out.BlockedTargets, OctoExternalAccessTarget{
-			ID: t.ID, Name: t.Name, ShortName: t.ShortName, Reason: t.Reason, Responded: t.Responded,
-		})
-	}
+	out.AllowedTargets = slices.Clone(dec.AllowedTargets)
+	out.BlockedTargets = slices.Clone(dec.BlockedTargets)
 	return out, err
 }
 

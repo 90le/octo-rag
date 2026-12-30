@@ -15,6 +15,8 @@ import (
 
 // Both existing APIs must accept contract values without conversions.
 var (
+	_ im.OctoOpenChannel               = octointegration.OpenChannel{}
+	_ im.OctoOpenScope                 = octointegration.OpenScope{}
 	_ im.OctoIntegrationPort           = (octocontract.OctoIntegrationPort)(nil)
 	_ octocontract.OctoIntegrationPort = (im.OctoIntegrationPort)(nil)
 	_ im.OctoEffectiveBinding          = octointegration.EffectiveBinding{}
@@ -65,5 +67,18 @@ func TestDistributionName(t *testing.T) {
 		if got := octocontract.DistributionName(raw); got != want {
 			t.Errorf("DistributionName(%q) = %q, want %q", raw, got, want)
 		}
+	}
+}
+
+func TestOctoOpenScopeClone(t *testing.T) {
+	var original *octocontract.OctoOpenScope
+	if original.Clone() != nil {
+		t.Fatal("legacy scope became an opt-in")
+	}
+	original = &octocontract.OctoOpenScope{Revision: "r", KnowledgeIDs: []string{"kb"}, Channel: octocontract.OctoOpenChannel{EmployeeUIDs: []string{"u"}, ScopeIDs: []string{"s"}}}
+	clone := original.Clone()
+	clone.Channel.EmployeeUIDs[0], clone.Channel.ScopeIDs[0], clone.KnowledgeIDs[0] = "other", "other", "other"
+	if clone.Revision != "r" || original.Channel.EmployeeUIDs[0] != "u" || original.Channel.ScopeIDs[0] != "s" || original.KnowledgeIDs[0] != "kb" {
+		t.Fatal("open scope clone shared authority")
 	}
 }

@@ -29,6 +29,39 @@ type octoExecutionBinding struct {
 	octoLeaseToken                           int64
 }
 
+// octoActorOrigin is the native identity used by live revalidation. Keep the
+// binding's keyed literals compatible with task recovery and workspace callers.
+type octoActorOrigin struct {
+	principal                                   types.Principal
+	tenantID                                    uint64
+	channelID, agentID, mappingID, sessionID    string
+	accountID, scopeID, stableIdentity, octoBot string
+}
+
+func (b *octoExecutionBinding) actorOrigin() octoActorOrigin {
+	return octoActorOrigin{
+		principal: b.principal, tenantID: b.tenantID, channelID: b.channelID, agentID: b.agentID,
+		mappingID: b.mappingID, sessionID: b.sessionID, accountID: b.accountID, scopeID: b.scopeID,
+		stableIdentity: b.stableIdentity, octoBot: b.octoBot,
+	}
+}
+
+func (o *octoActorOrigin) verifyContext(ctx context.Context) error {
+	if o == nil || ctx == nil || ctx.Err() != nil {
+		return ErrScopeDenied
+	}
+	if p, ok := types.PrincipalFromContext(ctx); !ok || p != o.principal {
+		return ErrScopeDenied
+	}
+	if tid, ok := types.TenantIDFromContext(ctx); !ok || tid != o.tenantID {
+		return ErrScopeDenied
+	}
+	if sid, ok := types.SessionIDFromContext(ctx); !ok || sid != o.sessionID {
+		return ErrScopeDenied
+	}
+	return nil
+}
+
 // Transport callbacks may reuse their input after HandleMessage returns.
 // Queued work and the later reauthorization checks each need a private copy.
 func cloneOctoIncoming(msg *IncomingMessage) IncomingMessage {
@@ -106,23 +139,17 @@ func (s *Service) bindOctoExecution(ctx context.Context, adapter Adapter, channe
 }
 
 func (b *octoExecutionBinding) liveChannel(ctx context.Context) (*IMChannel, error) {
-	if b == nil || b.service == nil || b.service.db == nil || ctx.Err() != nil {
+	if b == nil || b.service == nil || b.service.db == nil {
 		return nil, ErrScopeDenied
 	}
-	p, ok := types.PrincipalFromContext(ctx)
-	if !ok || p != b.principal {
-		return nil, ErrScopeDenied
-	}
-	if tid, ok := types.TenantIDFromContext(ctx); !ok || tid != b.tenantID {
-		return nil, ErrScopeDenied
-	}
-	if sid, ok := types.SessionIDFromContext(ctx); !ok || sid != b.sessionID {
-		return nil, ErrScopeDenied
+	origin := b.actorOrigin()
+	if err := origin.verifyContext(ctx); err != nil {
+		return nil, err
 	}
 	var fresh IMChannel
 	if err := b.service.db.WithContext(ctx).
 		Where("id = ? AND tenant_id = ? AND platform = ? AND enabled = ? AND agent_id = ? AND mode = ? "+
-			"AND session_mode = ?", b.channelID, b.tenantID, "octo", true, b.agentID, "websocket", "user").
+			"AND session_mode = ?", origin.channelID, origin.tenantID, "octo", true, origin.agentID, "websocket", "user").
 		First(&fresh).Error; err != nil {
 		return nil, ErrScopeDenied
 	}

@@ -252,16 +252,13 @@ func audit(tx *gorm.DB, ctx context.Context, tenant uint64, scope string, action
 }
 
 func tenantPublicIMKnowledgeBases(ctx context.Context, db *gorm.DB, tenantID uint64) *gorm.DB {
-	return db.WithContext(ctx).Table("knowledge_bases").
-		Where("tenant_id = ? AND im_visibility = ? AND is_temporary = FALSE AND deleted_at IS NULL", tenantID, types.KBIMVisibilityTenantPublic)
+	return types.TenantPublicIMKnowledgeBasesQuery(ctx, db, tenantID)
 }
 
 // TenantPublicIMKnowledgeBaseIDs lists live query grants only. Native callers
 // must separately verify the audience on admission and each recheck.
 func TenantPublicIMKnowledgeBaseIDs(ctx context.Context, db *gorm.DB, tenantID uint64) ([]string, error) {
-	ids := []string{}
-	err := tenantPublicIMKnowledgeBases(ctx, db, tenantID).Order("id ASC").Pluck("id", &ids).Error
-	return ids, err
+	return types.TenantPublicIMKnowledgeBaseIDs(ctx, db, tenantID)
 }
 
 // QueryKnowledgeBaseIDs resolves current read access for group operations.
@@ -271,15 +268,12 @@ func (s *Store) QueryKnowledgeBaseIDs(ctx context.Context, tenant uint64, scopeI
 	if err != nil {
 		return nil, err
 	}
-	public, err := TenantPublicIMKnowledgeBaseIDs(ctx, s.db, tenant)
-	if err != nil {
-		return nil, err
-	}
 	bound := make([]string, 0, len(bindings))
 	for _, b := range bindings {
 		bound = append(bound, b.KnowledgeBaseID)
 	}
-	return unionIDs(bound, public), nil
+	resolved, err := types.ResolveIMEffectiveScopeFromDB(ctx, s.db, tenant, types.IMEffectiveScopeInput{BoundQueryIDs: bound})
+	return resolved.QueryKnowledgeBaseIDs, err
 }
 
 // FirstPublicIMGrant returns the oldest live public KB timestamp, or zero
