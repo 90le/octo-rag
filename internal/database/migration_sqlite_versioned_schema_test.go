@@ -16,8 +16,7 @@ import (
 // versionedSQLiteTables is the set of tables that SQLite migrations must
 // create to stay in sync with the versioned (PostgreSQL) migrations:
 // 000041 task queue, 000053 system settings, 000055 processing spans,
-// 000063 knowledge multi-tags, 000093 browser authorization, 000103 message
-// artifacts.
+// 000063 knowledge multi-tags, 000103 message artifacts.
 var versionedSQLiteTables = []string{
 	"graph_entities", "graph_entity_mentions", "graph_relations", "graph_relation_evidence",
 	"octo_workspace_heads", "octo_workspace_revisions", "octo_workspace_claims", "octo_workspace_deliveries",
@@ -47,9 +46,6 @@ var versionedSQLiteTables = []string{
 	"chunk_images",
 	"knowledge_processing_spans",
 	"knowledge_tag_relations",
-	"browser_devices",
-	"browser_pairings",
-	"browser_task_interruptions",
 	"fork_snapshot_leases",
 	"mcp_endpoints",
 	"mcp_metadata",
@@ -132,7 +128,7 @@ var versionedSQLiteColumns = map[string][]string{
 	"octo_report_schedules":   {"sender_channel_id", "delivery_targets_json", "scope_filter_json"},
 }
 
-const expectedSQLiteMigrationVersion = 111
+const expectedSQLiteMigrationVersion = 112
 
 func TestSQLiteMigrationsUpgradeKBIMVisibility(t *testing.T) {
 	chdirAndRestore(t, sqliteRepoRoot(t))
@@ -175,6 +171,11 @@ func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 	require.Equal(t, expectedSQLiteMigrationVersion, version)
 	require.False(t, dirty)
 	assertSQLiteMatchesPostgresSchema(t, db)
+
+	for _, table := range retiredBrowserAuthTables {
+		require.False(t, sqliteTableExists(t, db, table), "retired table %s must be absent", table)
+	}
+	require.False(t, sqliteIndexExists(t, db, "browser_pairings_expiry"), "retired pairing index must be absent")
 
 	for _, table := range versionedSQLiteTables {
 		require.Truef(t, sqliteTableExists(t, db, table), "SQLite migrations must create table %s", table)
