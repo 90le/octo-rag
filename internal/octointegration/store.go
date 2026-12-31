@@ -86,9 +86,29 @@ type EffectiveUse struct {
 	VerifiedAt    *time.Time `json:"verified_at"`
 }
 
-type Store struct{ db *gorm.DB }
+type Store struct {
+	db        *gorm.DB
+	openFiles OpenFileSource
+}
 
 func NewStore(db *gorm.DB) *Store { return &Store{db: db} }
+
+// WithOpenFileSource wires a tenant-scoped knowledge file reader so original
+// lookups and proofs can compute and backfill missing resources.content_hash.
+func (s *Store) WithOpenFileSource(source OpenFileSource) *Store {
+	if s == nil {
+		return nil
+	}
+	s.openFiles = source
+	return s
+}
+
+func (s *Store) fileSource(ctx context.Context) OpenFileSource {
+	if s != nil && s.openFiles != nil {
+		return s.openFiles
+	}
+	return OpenFileSourceFromContext(ctx)
+}
 
 func validID(s string) bool {
 	return len(s) > 0 && len(s) <= 128 && strings.TrimSpace(s) == s && !strings.ContainsAny(s, "\x00\r\n\t")

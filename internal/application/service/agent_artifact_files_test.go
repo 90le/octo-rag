@@ -724,7 +724,13 @@ func TestIMProjectPartialCleanupAndRename(t *testing.T) {
 	require.True(t, changed)
 	kept.Path = "final.md"
 	require.Equal(t, []WorkspaceFile{kept}, renamed.Files)
+	// Provenance is enforced at KB/document level: disabling a single chunk
+	// leaves the published document accessible, while disabling/deleting the
+	// parent document revokes access to the derived revision.
 	require.NoError(t, f.db.Model(&types.Chunk{}).Where("id = ?", "chunk-1").UpdateColumn("is_enabled", false).Error)
+	_, err = f.store.Read(ctx, f.scope, renamed.RevisionID)
+	require.NoError(t, err)
+	require.NoError(t, f.db.Model(&types.Knowledge{}).Where("id = ?", "doc-1").UpdateColumn("enable_status", "disabled").Error)
 	_, err = f.store.Read(ctx, f.scope, renamed.RevisionID)
 	require.Error(t, err)
 }

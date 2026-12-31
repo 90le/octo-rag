@@ -1,10 +1,16 @@
 package delivery
 
 import (
+	"bytes"
+	"context"
+	"crypto/md5"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/octobusiness/shared"
@@ -307,4 +313,93 @@ func TestVerifyIMSourceEvidenceGeneration(t *testing.T) {
 			}
 		})
 	}
+}
+
+type evidenceFileReader struct {
+	data  map[string][]byte
+	calls atomic.Int32
+}
+
+func (r *evidenceFileReader) GetKnowledgeFile(_ context.Context, id string) (io.ReadCloser, string, error) {
+	r.calls.Add(1)
+	b, ok := r.data[id]
+	if !ok {
+		return nil, "", io.EOF
+	}
+	return io.NopCloser(bytes.NewReader(b)), id, nil
+}
+
+func TestVerifyIMSourceEvidenceBackfillsEmptyResourceContentHash(t *testing.T) {
+	db := evidenceDB(t)
+	require.NoError(t, db.AutoMigrate(&types.StoredResource{}, &types.ResourceBinding{}))
+	require.NoError(t, db.Exec("CREATE TABLE knowledge_bases(id TEXT,tenant_id INTEGER,type TEXT,is_temporary BOOLEAN,deleted_at DATETIME); INSERT INTO knowledge_bases VALUES ('kb',1,'document',FALSE,NULL)").Error)
+
+	payload := []byte("uploaded enterprise contract pdf bytes")
+	md5Sum := md5.Sum(payload)
+	md5Hex := hex.EncodeToString(md5Sum[:])
+	shaSum := sha256.Sum256(payload)
+	wantSHA := hex.EncodeToString(shaSum[:])
+
+	fileDoc := types.Knowledge{
+		ID: "file-doc", KnowledgeBaseID: "kb", TenantID: 1,
+		Type: "file", ParseStatus: "completed", EnableStatus: "enabled",
+		FileName: "contract.pdf", FilePath: "resource://AbCdEfGhIjKlMnOpQrStUv", FileHash: md5Hex,
+	}
+	require.NoError(t, db.Create(&fileDoc).Error)
+	require.NoError(t, db.Where("id = ?", fileDoc.ID).Take(&fileDoc).Error)
+	require.NoError(t, db.Create(&types.StoredResource{
+		ID: "res-1", Handle: "AbCdEfGhIjKlMnOpQrStUv", TenantID: 1, Kind: "file",
+		PhysicalPath: "local://1/file-doc/contract.pdf", LocationHash: "loc-1",
+		ContentHash: "", Size: int64(len(payload)),
+		State: types.ResourceStateActive, Lifecycle: types.ResourceLifecyclePersistent,
+	}).Error)
+	require.NoError(t, db.Create(&types.ResourceBinding{
+		TenantID: 1, ResourceID: "res-1", OwnerID: "file-doc",
+		OwnerType: types.ResourceOwnerKnowledge, Relation: types.ResourceRelationSourceFile,
+	}).Error)
+
+	reader := &evidenceFileReader{data: map[string][]byte{"file-doc": payload}}
+	check := shared.SourceEvidenceCheck{
+		TenantID:              1,
+		AllowedKnowledgeBases: map[string]bool{"kb": true},
+		OpenOriginals:         types.IMOriginalsLiveMode,
+		OpenFileSource:        reader,
+		RequireSources:        true,
+		References: types.References{{
+			ID:                    types.DocumentResultSourceID(fileDoc.ID),
+			KnowledgeID:           fileDoc.ID,
+			KnowledgeBaseID:       "kb",
+			ResultDocumentVersion: types.KnowledgeDistributionFingerprint(&fileDoc),
+			ResultDocumentDigest:  wantSHA,
+			ResultDocumentPages:   "1,2",
+		}},
+	}
+
+	// First read_document verification heals empty resources.content_hash and succeeds.
+	require.NoError(t, VerifyIMSourceEvidence(t.Context(), db, check))
+	require.Equal(t, int32(1), reader.calls.Load())
+
+	var res types.StoredResource
+	require.NoError(t, db.Where("id = ?", "res-1").Take(&res).Error)
+	require.Equal(t, wantSHA, res.ContentHash)
+
+	// Second verification reads directly from backfilled DB without re-reading storage.
+	require.NoError(t, VerifyIMSourceEvidence(t.Context(), db, check))
+	require.Equal(t, int32(1), reader.calls.Load())
+
+	// Wrong digest or unauthorized KB still fails closed.
+	badDigest := check
+	badDigest.References = types.References{{
+		ID:                    types.DocumentResultSourceID(fileDoc.ID),
+		KnowledgeID:           fileDoc.ID,
+		KnowledgeBaseID:       "kb",
+		ResultDocumentVersion: types.KnowledgeDistributionFingerprint(&fileDoc),
+		ResultDocumentDigest:  strings.Repeat("f", 64),
+		ResultDocumentPages:   "1,2",
+	}}
+	require.ErrorIs(t, VerifyIMSourceEvidence(t.Context(), db, badDigest), shared.ErrSourceEvidenceDenied)
+
+	revokedKB := check
+	revokedKB.AllowedKnowledgeBases = map[string]bool{}
+	require.ErrorIs(t, VerifyIMSourceEvidence(t.Context(), db, revokedKB), shared.ErrSourceEvidenceDenied)
 }

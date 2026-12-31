@@ -287,8 +287,8 @@ func (t *sessionOriginals) lookup(ctx context.Context, token string) (OctoSessio
 				return ErrScopeDenied
 			}
 			if plan != nil {
-				group, e := plan.read(check)
-				if e != nil || group == nil || !group.FilesAllowed() {
+				allowed, e := plan.allowStaging(check)
+				if e != nil || !allowed {
 					return ErrScopeDenied
 				}
 			}
@@ -437,34 +437,43 @@ func (t *sessionOriginals) stageWorkspace(ctx context.Context, token string) (re
 	if err != nil || len(file) > 1024 {
 		return denied, ErrScopeDenied
 	}
-	// Reserve the name before any fallible read or staging step. Only a
-	// successful explicit selection can lift the automatic-output block.
 	stage := st.projectOutputStage
-	stage.blockAuto(rel)
-	defer func() {
-		if !result.Accepted {
+	if versioned && (revision == "" || revision != strings.TrimSpace(revision) || len(revision) > 128) {
+		if stage.hasWorkspace(rel) {
 			stage.evictAndBlock(rel)
 		}
-	}()
-	if versioned && (revision == "" || revision != strings.TrimSpace(revision) || len(revision) > 128) {
 		return denied, ErrScopeDenied
 	}
+	// Run precheck and authorization checks BEFORE touching stage.blockedAuto
+	// so transient or authorization precheck failures never silently delete a
+	// fallback deliver_text_file of the same name at turn end.
 	if g.Revalidate(ctx) != nil || !imProjectAutoDeliveryAllowed(ctx, false) {
 		return denied, ErrScopeDenied
 	}
 	msg := &types.Message{ID: t.assistantID}
-	plan, allowed, err := projectOutputPlan(ctx, msg)
+	plan, allowed, err := projectStagingPlan(ctx, msg)
 	if err != nil || !allowed {
 		return denied, ErrScopeDenied
 	}
 	data, err := t.workspace.ReadWorkspaceDelivery(ctx, rel, revision)
-	if err != nil || len(data) == 0 || len(data) > sandbox.IMMaxProjectFileBytes || !projectPlanCurrent(ctx, msg, plan) {
+	if err != nil {
+		if versioned || errors.Is(err, appservice.ErrWorkspaceConflict) || errors.Is(err, appservice.ErrWorkspaceManifest) {
+			stage.evictAndBlock(rel)
+		}
+		return denied, ErrScopeDenied
+	}
+	if len(data) == 0 || len(data) > sandbox.IMMaxProjectFileBytes {
+		stage.evictAndBlock(rel)
+		return denied, ErrScopeDenied
+	}
+	if !projectStagingPlanCurrent(ctx, msg, plan) {
 		return denied, ErrScopeDenied
 	}
 	if _, err = t.req.octoBinding.recheck(ctx); err != nil {
 		return denied, ErrScopeDenied
 	}
 	if len(data) > sandbox.IMMaxAttachmentBytes {
+		stage.evictAndBlock(rel)
 		// Only a verified historical revision or an exact match with the
 		// pinned base is already durable. New content must wait for Finish.
 		base, ok := t.workspace.(interface{ HasBaseFile(string, string) bool })
@@ -476,6 +485,7 @@ func (t *sessionOriginals) stageWorkspace(ctx context.Context, token string) (re
 	}
 	name := path.Base(rel)
 	if err = stage.addWorkspace(sandbox.LegacyIMProject(ctx), st.artifactTurn.snapshot, rel, revision, data); err != nil {
+		stage.evictAndBlock(rel)
 		if errors.Is(err, errIMBatchCapacity) {
 			return OctoSessionArtifactResult{Message: "本轮 IM 附件最多 50 个、合计 40 MiB。未暂存 " + safeIMOutputName(name) + "，请分批发送。"}, nil
 		}

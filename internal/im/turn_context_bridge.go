@@ -36,6 +36,7 @@ type imTurnState struct {
 	octoTeamTurn             *octoTeamTurn
 	resumingTeam             func(context.Context) error
 	liveOctoChannel          *IMChannel
+	admittedOctoScope        *ExecutionScope
 	externalFileOrigins      []externalFileOrigin
 	hasExternalFileOrigins   bool
 	externalSources          *externalSources

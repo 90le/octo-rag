@@ -219,14 +219,39 @@ func scopedRuntimePolicyWithProject(db *gorm.DB, a *Adapter, channelID string, t
 				return nil, im.ErrScopeDenied
 			}
 			// Verify the native audience before looking up public query grants.
+			// At turn admission, probe remote friend membership with backoff.
+			// Mid-turn rechecks validate only local DB policy (disabled, blocked,
+			// owner-only, allowlist) without repeating remote HTTP calls.
 			var probeErr error
-			decision := p.AudienceDecision(msg.UserID, connection.VerifiedOwnerUID(a.uid), func() (bool, error) {
-				friend, err := a.checkDMFriend(ctx, msg.UserID)
-				probeErr = err
-				return friend, err
-			})
+			var decision string
+			if recheck {
+				decision = p.AudienceDecision(msg.UserID, connection.VerifiedOwnerUID(a.uid), func() (bool, error) {
+					return true, nil
+				})
+			} else {
+				retryErr := im.RetryOctoMembership(ctx, func(attempt context.Context) error {
+					probeErr = nil
+					decision = p.AudienceDecision(msg.UserID, connection.VerifiedOwnerUID(a.uid), func() (bool, error) {
+						friend, err := a.checkDMFriend(attempt, msg.UserID)
+						probeErr = err
+						return friend, err
+					})
+					if decision != "allowed" && errors.Is(probeErr, octointegration.ErrDMFriendUnavailable) {
+						return im.ErrOctoMembershipUnavailable
+					}
+					return nil
+				})
+				if retryErr != nil {
+					if errors.Is(retryErr, im.ErrOctoMembershipUnavailable) {
+						logger.Warnf(ctx, "[IM] Octo DM membership check failed sub_reason=remote_membership_unavailable: %v", probeErr)
+						return nil, im.ErrOctoMembershipUnavailable
+					}
+					return nil, policyLookupError(retryErr)
+				}
+			}
 			if decision != "allowed" {
-				if recheck && errors.Is(probeErr, octointegration.ErrDMFriendUnavailable) {
+				if errors.Is(probeErr, octointegration.ErrDMFriendUnavailable) {
+					logger.Warnf(ctx, "[IM] Octo DM membership check failed sub_reason=remote_membership_unavailable: %v", probeErr)
 					return nil, im.ErrOctoMembershipUnavailable
 				}
 				return nil, policyLookupError(probeErr)
@@ -286,46 +311,77 @@ func scopedRuntimePolicyWithProject(db *gorm.DB, a *Adapter, channelID string, t
 			return nil, im.ErrScopeDenied
 		}
 		var members []groupMember
-		path := "/v1/bot/groups/" + scope.Group
-		if err := a.api.request(ctx, http.MethodGet, path+"/members", nil, &members); err != nil {
-			return nil, membershipFailure(err, recheck)
-		}
-		admitted := false
+		var audience []groupMember
 		canManage := false
 		senderName := ""
-		for _, member := range members {
-			if member.UID != msg.UserID {
-				continue
+		if recheck {
+			// Mid-turn rechecks validate only fast local DB state (channel,
+			// connection, scope, KB bindings, agent). Remote Octo membership
+			// HTTP APIs are verified at turn admission, not polled mid-turn.
+			if admitted := im.AdmittedOctoScope(ctx); admitted != nil {
+				canManage = admitted.CanManageScope
+				senderName = admitted.SenderName
 			}
-			senderName = safeDisplayName(member.Name)
-			switch {
-			case string(member.Robot) == "0" || string(member.Robot) == "false":
-				admitted = true
-				canManage = string(member.Role) == "1" || string(member.Role) == "2"
-			case flag(member.Robot) && configuredUID(config, "allowed_bot_uids", member.UID):
-				admitted = true
-				canManage = flag(member.BotAdmin) || configuredUID(config, "management_bot_uids", member.UID)
-			}
-			break
-		}
-		if !admitted {
-			return nil, im.ErrScopeDenied
-		}
-		audience := members
-		if scope.Subarea != "" {
-			var childMembers []groupMember
-			if err := a.api.request(ctx, http.MethodGet, path+"/threads/"+scope.Subarea+"/members", nil, &childMembers); err != nil {
-				return nil, membershipFailure(err, recheck)
-			}
-			found := false
-			audience = childMembers
-			for _, member := range childMembers {
-				if member.UID == msg.UserID {
-					found = true
+		} else {
+			path := "/v1/bot/groups/" + scope.Group
+			if err := im.RetryOctoMembership(ctx, func(attempt context.Context) error {
+				members = nil
+				if reqErr := a.api.request(attempt, http.MethodGet, path+"/members", nil, &members); reqErr != nil {
+					return membershipFailure(reqErr, false)
 				}
+				return nil
+			}); err != nil {
+				if errors.Is(err, im.ErrOctoMembershipUnavailable) {
+					logger.Warnf(ctx, "[IM] Octo group membership check failed sub_reason=remote_membership_unavailable")
+				}
+				return nil, err
 			}
-			if !found {
+			admitted := false
+			for _, member := range members {
+				if member.UID != msg.UserID {
+					continue
+				}
+				senderName = safeDisplayName(member.Name)
+				switch {
+				case string(member.Robot) == "0" || string(member.Robot) == "false":
+					admitted = true
+					canManage = string(member.Role) == "1" || string(member.Role) == "2"
+				case flag(member.Robot) && configuredUID(config, "allowed_bot_uids", member.UID):
+					admitted = true
+					canManage = flag(member.BotAdmin) || configuredUID(config, "management_bot_uids", member.UID)
+				}
+				break
+			}
+			if !admitted {
+				logger.Warnf(ctx, "[IM] Octo group membership denied sub_reason=real_scope_revoked")
 				return nil, im.ErrScopeDenied
+			}
+			audience = members
+			if scope.Subarea != "" {
+				var childMembers []groupMember
+				if err := im.RetryOctoMembership(ctx, func(attempt context.Context) error {
+					childMembers = nil
+					if reqErr := a.api.request(attempt, http.MethodGet, path+"/threads/"+scope.Subarea+"/members", nil, &childMembers); reqErr != nil {
+						return membershipFailure(reqErr, false)
+					}
+					return nil
+				}); err != nil {
+					if errors.Is(err, im.ErrOctoMembershipUnavailable) {
+						logger.Warnf(ctx, "[IM] Octo subarea membership check failed sub_reason=remote_membership_unavailable")
+					}
+					return nil, err
+				}
+				found := false
+				audience = childMembers
+				for _, member := range childMembers {
+					if member.UID == msg.UserID {
+						found = true
+					}
+				}
+				if !found {
+					logger.Warnf(ctx, "[IM] Octo subarea membership denied sub_reason=real_scope_revoked")
+					return nil, im.ErrScopeDenied
+				}
 			}
 		}
 		managed := []string{}
@@ -370,7 +426,13 @@ func scopedRuntimePolicyWithProject(db *gorm.DB, a *Adapter, channelID string, t
 		}
 		applyResolvedScope(out, resolved, config, false)
 		if len(out.OriginalKnowledgeBaseIDs) > 0 {
-			out.OriginalAudience = originalAudience(a.uid, members, audience, scope.Subarea != "")
+			if recheck {
+				if admitted := im.AdmittedOctoScope(ctx); admitted != nil {
+					out.OriginalAudience = append([]string(nil), admitted.OriginalAudience...)
+				}
+			} else {
+				out.OriginalAudience = originalAudience(a.uid, members, audience, scope.Subarea != "")
+			}
 		}
 		if canManage {
 			out.CompletedUnbindKB = completedUnbindKB(ctx, db, tenant, channel.ID, msg, out)
@@ -386,16 +448,25 @@ func scopedRuntimePolicyWithProject(db *gorm.DB, a *Adapter, channelID string, t
 }
 
 func policyLookupError(err error) error {
-	if errors.Is(err, context.DeadlineExceeded) {
-		return errors.Join(im.ErrScopeDenied, context.DeadlineExceeded)
+	if err == nil {
+		return im.ErrScopeDenied
+	}
+	if errors.Is(err, im.ErrOctoMembershipUnavailable) ||
+		errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, context.Canceled) {
+		return err
+	}
+	var netErr interface{ Timeout() bool }
+	if errors.As(err, &netErr) {
+		return err
 	}
 	return im.ErrScopeDenied
 }
 
-func membershipFailure(err error, recheck bool) error {
+func membershipFailure(err error, _ bool) error {
 	var status *apiStatusError
-	if recheck && (errors.Is(err, errAPIUnavailable) ||
-		(errors.As(err, &status) && status.Status >= 500 && status.Status < 600)) {
+	if errors.Is(err, errAPIUnavailable) ||
+		(errors.As(err, &status) && status.Status >= 500 && status.Status < 600) {
 		return im.ErrOctoMembershipUnavailable
 	}
 	return im.ErrScopeDenied

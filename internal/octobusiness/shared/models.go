@@ -601,6 +601,9 @@ type SourceCitation struct {
 	OfficialRelease bool
 }
 
+// OpenFileSource aliases octointegration.OpenFileSource.
+type OpenFileSource = octointegration.OpenFileSource
+
 // SourceEvidenceCheck is the trusted, server-built provenance snapshot for one
 // IM delivery. References come from server-retrieved results and QualityJSON
 // comes from the turn-local retrieval trace, never from model output.
@@ -608,6 +611,7 @@ type SourceEvidenceCheck struct {
 	TenantID              uint64
 	AllowedKnowledgeBases map[string]bool
 	OpenOriginals         string
+	OpenFileSource        OpenFileSource
 	References            types.References
 	QualityJSON           string
 	RequireSources        bool

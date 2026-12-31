@@ -56,6 +56,21 @@ func (s *imProjectOutputStage) blockAuto(rel string) {
 	s.blockAutoLocked(rel)
 }
 
+func (s *imProjectOutputStage) hasWorkspace(rel string) bool {
+	if s == nil {
+		return false
+	}
+	key := cases.Fold().String(path.Base(rel))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, sel := range s.workspace {
+		if cases.Fold().String(sel.file.FileName) == key {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *imProjectOutputStage) evictAndBlock(rel string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -610,6 +625,31 @@ func withIMProjectOutputStage(base, project context.Context) context.Context {
 	return base
 }
 
+// projectStagingPlan checks whether mid-turn artifact staging is permitted.
+// Unlike projectDeliveryPlan (which verifies final completion at turn end),
+// staging is allowed while a collaboration group has not yet been created or
+// is still active/running with !stopping && !failed && plan.revision == 0 &&
+// FilesAllowed().
+func projectStagingPlan(ctx context.Context, msg *types.Message) (*teamPlan, bool, error) {
+	plan, err := currentTeamPlan(ctx)
+	if err != nil || plan == nil {
+		return nil, err == nil, err
+	}
+	if msg == nil || plan.message != msg.ID {
+		return nil, false, ErrScopeDenied
+	}
+	allowed, err := plan.allowStaging(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	return plan, allowed, nil
+}
+
+func projectStagingPlanCurrent(ctx context.Context, msg *types.Message, expected *teamPlan) bool {
+	plan, allowed, err := projectStagingPlan(ctx, msg)
+	return err == nil && allowed && (plan == expected || (plan != nil && expected != nil && *plan == *expected))
+}
+
 // Project staging holds unversioned bytes. A revised collaboration can
 // deliver only originals whose creating plan is independently established.
 func projectOutputPlan(ctx context.Context, msg *types.Message) (*teamPlan, bool, error) {
@@ -627,6 +667,20 @@ func projectDeliveryPlan(ctx context.Context, msg *types.Message) (*teamPlan, bo
 	}
 	group, err := plan.read(ctx)
 	if err != nil {
+		// In auto mode, collaboration tools are bound up-front, but the model
+		// may complete the turn solo without ever creating a collaboration
+		// group row. Allow final delivery when no group was ever created.
+		if plan.revision == 0 {
+			plan.turn.mu.Lock()
+			groupID := plan.turn.status.GroupID
+			auth := plan.turn.authorize
+			plan.turn.mu.Unlock()
+			if groupID == "" && (auth == nil || auth(ctx) == nil) {
+				if exists, dbErr := plan.hasGroupRow(ctx); dbErr == nil && !exists {
+					return nil, true, nil
+				}
+			}
+		}
 		return nil, false, err
 	}
 	return plan, group.FilesAllowed(), nil
@@ -731,6 +785,7 @@ func (s *Service) finishIMProjectTurn(
 	proof := imSourceProofFromContext(ctx)
 	if proof != nil {
 		if err := proof.check(ctx); err != nil {
+			logger.Warnf(ctx, "[IM] project turn source proof rejected sub_reason=source_proof_mismatch: %v", err)
 			s.abortIMProjectTurn(context.WithoutCancel(ctx), turn)
 			return ctx, answer, ErrScopeDenied
 		}
@@ -837,6 +892,21 @@ func (s *Service) finishIMProjectTurn(
 			changed, manifest != nil, imLogReason(finishErr))
 		if !changed || manifest == nil {
 			s.abortIMProjectTurn(ctx, turn)
+			// When container hydration failed for a non-revocation reason and
+			// this turn has no workspace mutations to commit and no attachments
+			// to deliver, allow the plain-text answer through after confirming
+			// the text authorization boundary still holds.
+			if !hasOutputs && errors.Is(finishErr, appservice.ErrIMWorkspaceHydrationFailed) &&
+				!imProjectDenied(finishErr) &&
+				s.verifyIMProjectTextBoundary(ctx, turn.HeadRevision()) == nil {
+				logger.Warnf(ctx, "[IM] preserving plain-text answer after non-revocation hydration failure sub_reason=workspace_hydration_failed")
+				ctx = withIMTurnState(ctx, func(st *imTurnState) {
+					st.projectTurnFinished = true
+					st.projectDeliveryBlocked = true
+					st.projectOutputStage = nil
+				})
+				return ctx, answer, nil
+			}
 			return s.imProjectSaveFailure(ctx, turn, answer, finishErr)
 		}
 		if imProjectDenied(finishErr) {

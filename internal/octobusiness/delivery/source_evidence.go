@@ -82,7 +82,7 @@ func VerifyIMSourceEvidence(ctx context.Context, db *gorm.DB, check shared.Sourc
 			if ref.ResultDocumentVersion == "" && ref.ResultDocumentDigest == "" && ref.ResultDocumentPages == "" {
 				return false, nil
 			}
-			if err := verifyIMDocumentProof(call, db, tenant, check.OpenOriginals, ref.KnowledgeBaseID, ref.KnowledgeID,
+			if err := verifyIMDocumentProof(call, db, tenant, check.OpenOriginals, check.OpenFileSource, ref.KnowledgeBaseID, ref.KnowledgeID,
 				ref.ResultDocumentVersion, ref.ResultDocumentDigest, ref.ResultDocumentPages); err != nil {
 				return false, err
 			}
@@ -155,7 +155,7 @@ func VerifyIMSourceEvidence(ctx context.Context, db *gorm.DB, check shared.Sourc
 		}
 		switch {
 		case source.DocumentID != "":
-			if err := verifyIMDocumentProof(ctx, db, tenant, check.OpenOriginals, source.Library, source.DocumentID,
+			if err := verifyIMDocumentProof(ctx, db, tenant, check.OpenOriginals, check.OpenFileSource, source.Library, source.DocumentID,
 				source.DocumentVersion, source.DocumentDigest, source.DocumentPages); err != nil {
 				return err
 			}
@@ -203,7 +203,8 @@ func isWebSourceReference(ref *types.SearchResult) bool {
 }
 
 func verifyIMDocumentProof(
-	ctx context.Context, db *gorm.DB, tenant uint64, openOriginals, library, documentID, version, digest, pages string,
+	ctx context.Context, db *gorm.DB, tenant uint64, openOriginals string, openFiles shared.OpenFileSource,
+	library, documentID, version, digest, pages string,
 ) error {
 	if db == nil || library == "" || documentID == "" || len(version) != 64 || len(digest) != 64 ||
 		!types.ValidateDocumentPages(pages) || openOriginals == "" {
@@ -226,7 +227,7 @@ func verifyIMDocumentProof(
 	if resourceID == "" {
 		return shared.ErrSourceEvidenceDenied
 	}
-	store := octointegration.NewStore(db)
+	store := octointegration.NewStore(db).WithOpenFileSource(openFiles)
 	// A generated answer may outlive a live document edit. A pinned release
 	// still requires its original approval, and an unchanged proof must match.
 	if types.IsIMOriginalsLiveMode(openOriginals) {

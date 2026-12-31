@@ -13,6 +13,7 @@
 
 ### 改进
 
+- **IM 门禁与交付链路轻量化收口**　在保留准入鉴权、知识库范围与草稿/删除隔离、Docker 沙箱物理隔离及用户 `/stop` 与真实撤权阻断四道安全边界的前提下，简化过重门禁：远程 Octo 群/子区/私聊成员 HTTP 校验收敛至回合准入阶段（遇到 `ErrOctoMembershipUnavailable` 按 `200ms -> 500ms -> 1000ms` 退避重试），回合中 `withAuthorizationWatch` 与 `revalidate` 仅做本地状态与数据库单调校验、不再每 5 秒轮询远端成员接口；工作区文件溯源由逐分块/逐 Wiki 页 SHA-256 账本收敛为轻量化知识库与文档级可见性校验，同时兼容校验历史遗留分块/Wiki 溯源记录；Rerank 阶段对送检文本按最多 4,000 个 Unicode 字符安全截断而不改写 `SearchResult.Content` 与引用。
 - **Octo 收件账本热列拆分与索引化巡检**　通过成对纯新增迁移 PostgreSQL `000197` / SQLite `000113` 为 `octo_message_inbox` 增加运行态热列 `progress_seq`、`ack_digest`、`team_claim_id`、`reply_plan_state` 及复合索引 `idx_octo_inbox_team_claim`、`idx_octo_inbox_ack_digest`、`idx_octo_inbox_progress_seq`（不改写存量数据，兼容旧镜像与历史空列回读）；进度卡 800ms 瞬态编辑改为仅按 `progress_seq` 列级 CAS 递增，消除与 `BindTurnAssistant`、多段计划检查点及转询窗口更新的整包 `input` 写冲突，后台协作租约过期、耗尽重试结算、待确认送达巡检与未关闭进度卡恢复改用索引谓词替代 `input LIKE` 全文扫描。
 - **Octo IM 连接池与回合级鉴权去重优化**　为 Octo Bot API 与 CDN 附件下载启用独立 HTTP/2 Keep-Alive 连接池（保留无跳转、CDN 域名锁定、SSRF 校验与大小上限）；将回合级 `TurnAuthCache` 扩展至普通问答、多段投递、联系人解析、文件投递与私聊转询，在每次真实外部写入前保留强制实时复核并引入单写边界去重（`CheckCompletionEvidence` 不再跨网络/数据库持锁，单段群问答 `/members` 调用降至 ≤3 次、5 段回复降至 ≤6 次，撤权与关闭文件投递保持零发送 fail-closed）；新增联系人批量解析（`POST /v1/bot/users/batch` + 5 分钟有界档案缓存，自动回退 `/v1/bot/user/info`）、卡片能力 5 分钟缓存（HTTP 400/403 立即失效）、群/子区说明 10 秒缓存、仅限进度卡瞬态编辑与输入态心跳的 5 秒只读 `AdmissionTicket`，以及租户级转询目标存在性缓存与 Pub/Sub 活跃期的 WebSocket 租约低频数据库对账。
 - **长任务与文件交付**　知识库更新、重新解析和普通分块统计裁剪不再单独中断已授权的答复。普通裁剪不标记截断。必需证据截断、质量记录 JSON 无效、状态为 `failed` 或超限时仍拒绝交付。来源复核遇到短暂连接故障会有限重试。项目保存或成品登记发生普通存储故障时，保留重新核验通过的正文，分别说明项目副本和附件发送结果。撤权、草稿、停用、手动删除分块或 FAQ 条目、用户停止仍会阻断交付。
@@ -40,6 +41,7 @@
 
 ### 修复
 
+- **原件 `content_hash` 自愈回填、瞬时故障误报撤权与多智能体文件交付阻塞**　为 `octointegration.Store` 与文档证据核验接入 `openFileSource`：当存量 `source_file` 资源缺失 64 位 SHA-256 `content_hash`（或仅存 32 位 MD5 `file_hash`）时按需计算并原子回填 `resources.content_hash`（不改写 `updated_at`），新上传与复制的源文件同步持久化 64 位 SHA-256；修复 `scopeLookupError` 将远端成员接口瞬时超时/不可用伪装为 `ErrScopeDenied`（「相关资料或会话权限已变更」）的问题并补充细分子原因日志（`remote_membership_unavailable`、`workspace_hydration_failed`、`source_proof_mismatch`、`real_scope_revoked`），非撤权原因导致的工作区水合失败仅禁用容器工具并在无待提交改动和附件时保留纯文本回答；修复多智能体 `auto` 协作模式下回合中调用 `deliver_artifact` 与原件投递被误拒、预检失败污染 `blockedAuto` 误删兜底文件及同内容 `MirrorOutput` 误报「项目副本未确认保存」的问题；修复 `live` 模式下已授权群聊 `CanShowCandidates()` 误隐藏原件候选列表（私密原件回复仍保持隐藏）。
 - **Octo IM 超长回复自动分段与 `.md` 附件兜底**　统一治理 Octo 渠道全部 6 个文本出站入口（主问答与协作回复、双结果对比分段、外部转询回执、人工回复、定时报告与网页桥接），按单段目标 1,800 字符与整包序列化 JSON 9 KiB 双重护栏进行 Markdown 块级切分（跨段闭合/重开代码块围栏、续段保留表格表头、超宽表头/围栏退回全文切分不丢内容、保护 `@联系人` 实体并按段校验 UTF-16 偏移与字节上限），避免触发 Octo 服务端 10 KiB / 4,000 字符截断出现 `...[消息过大]` 导致后文丢失；有原提问时每段均携带原生引用（超大原提问自动压缩引用预览），群聊仅首段 `@` 提问人；主问答、外部转询回执、定时报告、网页桥接及适配器人工回复在超过 5 段且作用域允许 `allow_file_delivery` 且未被本轮禁发文件或私密原件拦截时，先发送 `.md` 完整附件（不支持时自动打包 `.zip`）再附导读文本，未开开关或发前失败退回全量分段文本；新多段计划对未知回执 fail-closed 停发，明确拒发按持久化段序号断点续发，中途撤权/取消立即停发（双结果对比短回复沿用原 2 段路径、超长时子分片不转附件）。
 - **IM 工作区**　命令超时或输出截断后，智能体可继续处理并交付已有文件。工作区中途停止或租约失效时，智能体会停止重试并说明原因。
 - **IM 沙箱命令**　终端和已批准技能遵循配置的超时时间，单次最长 600 秒。命令超时且确认终止后保留本轮工作区，过长日志只返回首尾，便于继续处理或交付已有文件。
