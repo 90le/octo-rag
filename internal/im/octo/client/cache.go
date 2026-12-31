@@ -171,15 +171,15 @@ type Singleflight[V any] struct {
 }
 
 // Do executes fn once per concurrent key, sharing the result across callers.
-func (s *Singleflight[V]) Do(key string, fn func() (V, error)) (val V, err error, shared bool) {
+func (s *Singleflight[V]) Do(key string, fn func() (V, error)) (val V, shared bool, err error) {
 	res, err, shared := s.group.Do(key, func() (any, error) {
 		return fn()
 	})
 	if err != nil {
 		var zero V
-		return zero, err, shared
+		return zero, shared, err
 	}
-	return res.(V), nil, shared
+	return res.(V), shared, nil
 }
 
 // Forget removes key from the in-flight map so subsequent callers invoke fn again.

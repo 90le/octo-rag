@@ -12,10 +12,8 @@ import (
 type writeBoundaryMode int
 
 const (
-	// boundaryNone reuses the caller's context without minting new write boundaries.
-	boundaryNone writeBoundaryMode = iota
 	// boundaryAfterFirst mints a fresh write boundary for every segment after StartIndex.
-	boundaryAfterFirst
+	boundaryAfterFirst writeBoundaryMode = iota + 1
 	// boundaryAfterFirstOrOverflow mints a fresh write boundary after StartIndex
 	// or on StartIndex itself whenever overflow was attempted before text delivery.
 	boundaryAfterFirstOrOverflow

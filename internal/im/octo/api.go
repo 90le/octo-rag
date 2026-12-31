@@ -16,17 +16,11 @@ import (
 
 var errRelayConnection = client.ErrRelayConnection
 
-const apiBase = client.DefaultBaseURL
-
 type apiClient struct {
 	token        string
 	base         string
 	http         *http.Client
 	readBackoffs []time.Duration
-}
-
-func newAPITransport() *http.Transport {
-	return client.NewTransport()
 }
 
 func newAPI(token string) (*apiClient, error) {

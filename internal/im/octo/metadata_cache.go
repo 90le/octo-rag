@@ -79,7 +79,7 @@ func (a *Adapter) fetchCardProfile(ctx context.Context, out any) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	p, err, _ := a.cardProfile.sf.Do(cardProfileCacheKey, func() (cachedCardProfile, error) {
+	p, _, err := a.cardProfile.sf.Do(cardProfileCacheKey, func() (cachedCardProfile, error) {
 		if status, headers, raw, ok := a.cardProfile.get(); ok {
 			return cachedCardProfile{status: status, headers: headers, raw: raw}, nil
 		}
@@ -173,7 +173,7 @@ func (a *Adapter) readDocumentCached(ctx context.Context, path string, doc Scope
 	if ctx.Err() != nil {
 		return ScopeDocument{}, ctx.Err()
 	}
-	entry, err, _ := a.scopeDocs.sf.Do(path, func() (cachedScopeDoc, error) {
+	entry, _, err := a.scopeDocs.sf.Do(path, func() (cachedScopeDoc, error) {
 		if cached, ok := a.scopeDocs.get(path); ok {
 			return cached, nil
 		}

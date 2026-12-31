@@ -16,14 +16,12 @@ const (
 )
 
 var (
-	errRichMediaPayloadTooLarge = format.ErrRichMediaPayloadTooLarge
-	errRichMediaInvalidImage    = format.ErrRichMediaInvalidImage
-	errRichMediaTooManyImages   = format.ErrRichMediaTooManyImages
+	errRichMediaInvalidImage  = format.ErrRichMediaInvalidImage
+	errRichMediaTooManyImages = format.ErrRichMediaTooManyImages
 )
 
 type (
 	richMediaImage   = format.RichMediaImage
-	richMediaBlock   = format.RichMediaBlock
 	richMediaMessage = format.RichMediaMessage
 	richMediaPlan    = format.RichMediaPlan
 )

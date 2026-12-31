@@ -128,7 +128,7 @@ func TestTTLCacheLRUAndSingleflight(t *testing.T) {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			val, err, _ := sf.Do("k1", func() (string, error) {
+			val, _, err := sf.Do("k1", func() (string, error) {
 				calls.Add(1)
 				<-gate
 				return "shared-value", nil
