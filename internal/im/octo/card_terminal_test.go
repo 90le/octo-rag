@@ -14,6 +14,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/agent/executionguard"
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -243,5 +244,62 @@ func TestConfirmationTerminalDeletionRequiresCurrentMembership(t *testing.T) {
 	a.reconcileConfirmationCards(context.Background())
 	if edits.Load() != 1 {
 		t.Fatal("verified deletion receipt did not update the original card")
+	}
+}
+
+func TestLiveUnbindCardReconciliation(t *testing.T) {
+	for _, scenario := range []string{"completed", "other KB", "manager revoked", "grant revoked", "scope changed"} {
+		t.Run(scenario, func(t *testing.T) {
+			a, p, _ := confirmationFixture(t)
+			old := &im.ExecutionScope{
+				AccountID: p.AccountID, ScopeID: p.ScopeID, Revision: "r", CanManageScope: true,
+				ManageKnowledgeBaseIDs: []string{"kb", "other"}, KnowledgeBaseIDs: []string{"kb"},
+				OriginalKnowledgeBaseIDs: []string{"kb"}, OpenOriginals: types.IMOriginalsLiveMode, AllowOriginalDelivery: true,
+			}
+			require.NoError(t, a.inboxQuery(t.Context(), p.SourceMessageID).Update("authority", encodeAuthority(old)).Error)
+			fresh := *old
+			fresh.KnowledgeBaseIDs, fresh.OriginalKnowledgeBaseIDs = nil, nil
+			fresh.OpenOriginals, fresh.AllowOriginalDelivery = "", false
+			kb := "kb"
+			switch scenario {
+			case "other KB":
+				kb = "other"
+			case "manager revoked":
+				fresh.CanManageScope = false
+			case "grant revoked":
+				fresh.ManageKnowledgeBaseIDs = []string{"other"}
+			case "scope changed":
+				fresh.ScopeID = "different"
+			}
+			a.policy = func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error) {
+				return &fresh, nil
+			}
+			require.NoError(t, a.db.Model(&confirmationCard{}).Where("proposal_id=?", p.ID).Updates(map[string]any{
+				"client_msg_no": confirmationCardClientID(p.ID), "updated_at": time.Now().Add(-time.Minute),
+			}).Error)
+			require.NoError(t, a.db.Model(&p).Updates(map[string]any{"action": "unbind", "knowledge_base_id": kb, "status": "completed", "result": "{}"}).Error)
+			var edits atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/bot/message/edit" {
+					t.Error("unexpected card endpoint")
+				}
+				edits.Add(1)
+				_, _ = w.Write([]byte("{}"))
+			}))
+			defer server.Close()
+			a.api.base = server.URL
+			a.reconcileConfirmationCards(t.Context())
+			a.reconcileConfirmationCards(t.Context())
+			var card confirmationCard
+			require.NoError(t, a.db.Where("proposal_id = ?", p.ID).Take(&card).Error)
+			if scenario == "completed" {
+				require.Equal(t, "closed", card.State)
+				require.EqualValues(t, 1, edits.Load())
+			} else {
+				require.Equal(t, "sent", card.State)
+				require.Zero(t, edits.Load())
+			}
+			require.Empty(t, fresh.CompletedUnbindKB, "receipt proof must stay local to reconciliation")
+		})
 	}
 }

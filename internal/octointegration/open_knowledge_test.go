@@ -1,6 +1,7 @@
 package octointegration
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -40,7 +41,7 @@ func openFixture(t *testing.T) (*Store, OpenKnowledgeConfig) {
 		`INSERT INTO custom_agents VALUES ('alpha',1,'{"kb_selection_mode":"all"}',NULL)`,
 		"CREATE TABLE im_channels(id TEXT, tenant_id INT, agent_id TEXT, name TEXT, credentials TEXT, platform TEXT, enabled BOOLEAN, deleted_at DATETIME)",
 		`INSERT INTO im_channels VALUES ('channel',1,'alpha','test','{"account_id":"acct","bot_uid":"bot"}','octo',TRUE,NULL)`,
-		`CREATE TABLE knowledges(id TEXT PRIMARY KEY,tenant_id INT,knowledge_base_id TEXT,title TEXT,type TEXT,channel TEXT,parse_status TEXT,enable_status TEXT,file_name TEXT,file_path TEXT,file_hash TEXT,metadata TEXT,updated_at DATETIME,deleted_at DATETIME,octo_lifecycle TEXT,octo_content_revision INT DEFAULT 0)`,
+		`CREATE TABLE knowledges(id TEXT PRIMARY KEY,tenant_id INT,knowledge_base_id TEXT,title TEXT,type TEXT,channel TEXT,parse_status TEXT,enable_status TEXT,file_name TEXT,file_path TEXT,file_hash TEXT,folder_path TEXT,metadata TEXT,updated_at DATETIME,deleted_at DATETIME,octo_lifecycle TEXT,octo_content_revision INT DEFAULT 0)`,
 		`INSERT INTO knowledges(id,tenant_id,knowledge_base_id,type,parse_status,enable_status,file_name,file_path,updated_at)
    VALUES ('file',1,'kb-a','file','completed','enabled','deck.pptx','resource://AbCdEfGhIjKlMnOpQrStUv',CURRENT_TIMESTAMP),
           ('legacy',1,'kb-a','file','completed','enabled','legacy.pdf','local://legacy.pdf',CURRENT_TIMESTAMP),
@@ -263,5 +264,123 @@ func TestOpenOriginalDeliveryChannelOverrides(t *testing.T) {
 			require.Equal(t, tc.groupBlocked, OriginalDeliveryBlocked(tc.raw, false))
 			require.Equal(t, tc.dmBlocked, OriginalDeliveryBlocked(tc.raw, true))
 		})
+	}
+}
+
+func TestLiveOriginalReadAndBatch(t *testing.T) {
+	s, _ := openFixture(t)
+	const rev = types.IMOriginalsLiveMode
+	const hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+	ctx := context.WithValue(t.Context(), types.TenantIDContextKey, uint64(1))
+	ctx = types.WithIMOriginalScope(types.WithIMKnowledgeScope(ctx, []string{"kb-a"}), rev, []string{"kb-a"})
+	exec := func(q string, args ...any) { t.Helper(); require.NoError(t, s.db.Exec(q, args...).Error) }
+	exec("UPDATE resources SET content_hash=?", hash)
+	exec("UPDATE knowledges SET folder_path='reports',file_hash=?", hash)
+	exec("UPDATE knowledges SET file_path='local://1/legacy/old.pdf' WHERE id='legacy'")
+	exec(`INSERT INTO knowledges(id,tenant_id,knowledge_base_id,type,enable_status,title,metadata,updated_at)
+		VALUES ('manual',1,'kb-a','manual','enabled','note','{"status":"publish","content":"abc","version":1}',CURRENT_TIMESTAMP)`)
+	fs := originalTestFiles{"file": []byte("abc"), "manual": []byte("abc"), "legacy": []byte("abc")}
+	calls := 0
+	ctx = types.WithIMOriginalCheck(ctx, func(ctx context.Context, kb, doc, id string) (string, error) {
+		calls++
+		return s.CheckOpenOriginal(ctx, 1, rev, kb, doc, id)
+	})
+	var buf bytes.Buffer
+	read := func(ctx context.Context, id string) (types.KnowledgeOriginalRef, error) {
+		t.Helper()
+		var k types.Knowledge
+		require.NoError(t, s.db.Take(&k, "id=?", id).Error)
+		buf.Reset()
+		return s.ReadOriginal(ctx, fs, &k, 0, &buf)
+	}
+	ref, err := read(ctx, "file")
+	require.NoError(t, err)
+	require.Equal(t, 2, calls)
+	require.Equal(t, "abc", buf.String())
+	require.Equal(t, hash, ref.SHA256)
+	require.Equal(t, "src", ref.ResourceID)
+	require.Equal(t, rev, ref.PolicyRevision)
+	for _, id := range []string{"src", "resource://AbCdEfGhIjKlMnOpQrStUv"} {
+		require.NoError(t, s.VerifyOpenOriginalDigest(ctx, 1, rev, "kb-a", "file", id, hash))
+		require.Error(t, s.VerifyOpenOriginalDigest(ctx, 1, rev, "kb-a", "file", id, strings.Repeat("0", 64)))
+	}
+	require.Error(t, s.VerifyOpenOriginalDigest(ctx, 1, rev, "kb-a", "file", "other", hash))
+	require.Error(t, s.VerifyOpenOriginalDigest(ctx, 2, rev, "kb-a", "file", "src", hash))
+	require.Error(t, s.VerifyOpenOriginalDigest(ctx, 1, rev, "kb-b", "file", "src", hash))
+	outside := types.WithIMKnowledgeScope(ctx, []string{"other"})
+	require.Error(t, s.VerifyOpenOriginalDigest(outside, 1, rev, "kb-a", "file", "src", hash))
+	_, err = read(outside, "file")
+	require.Error(t, err)
+	require.Empty(t, buf.Bytes())
+	fs["file"] = []byte("xyz")
+	_, err = read(ctx, "file")
+	require.Error(t, err)
+	fs["file"] = []byte("abc")
+	manual, err := read(ctx, "manual")
+	require.NoError(t, err)
+	require.Equal(t, "note.md", manual.Name)
+	require.NoError(t, s.VerifyOpenOriginalDigest(ctx, 1, rev, "kb-a", "manual", manualExport, hash))
+	legacy, err := read(ctx, "legacy")
+	require.NoError(t, err)
+	require.Equal(t, legacySource, legacy.ResourceID)
+	require.NoError(t, s.VerifyOpenOriginalDigest(ctx, 1, rev, "kb-a", "legacy", legacySource, hash))
+	entries := []types.OriginalBatchEntry{{Folder: "reports", Ref: ref}, {Folder: "reports", Ref: legacy}}
+	checkBatch := func() error { return s.CheckOriginalBatch(ctx, 1, rev, "kb-a", entries) }
+	require.NoError(t, checkBatch())
+	entries[1].Folder = "other"
+	require.Error(t, checkBatch())
+	entries[1].Folder = "reports"
+	exec("UPDATE knowledges SET octo_content_revision=2 WHERE id='file'")
+	require.Error(t, checkBatch())
+	updated, err := read(ctx, "file")
+	require.NoError(t, err)
+	require.NotEqual(t, ref.SourceRevision, updated.SourceRevision)
+	entries[0].Ref = updated
+	require.NoError(t, checkBatch())
+	exec("UPDATE resources SET content_hash=''")
+	_, err = read(ctx, "file")
+	require.NoError(t, err, "valid document hash fallback")
+	exec("UPDATE knowledges SET metadata=json_set(metadata,'$.status','draft') WHERE id='manual'")
+	require.Error(t, s.VerifyOpenOriginalDigest(ctx, 1, rev, "kb-a", "manual", manualExport, hash))
+	exec("UPDATE knowledges SET file_path='https://example.invalid/file' WHERE id='legacy'")
+	require.Error(t, checkBatch())
+	_, err = read(ctx, "legacy")
+	require.ErrorIs(t, err, types.ErrOriginalNotReleased)
+	exec("UPDATE resource_bindings SET owner_id='another'")
+	_, err = read(ctx, "file")
+	require.ErrorIs(t, err, types.ErrOriginalNotReleased)
+	require.Empty(t, buf.Bytes())
+}
+
+func TestLiveOriginalDeniesRevokedSource(t *testing.T) {
+	for _, change := range []string{
+		"UPDATE resources SET lifecycle='temporary'", "UPDATE resources SET expires_at=CURRENT_TIMESTAMP",
+		"UPDATE resources SET state='deleted'", "UPDATE resources SET deleted_at=CURRENT_TIMESTAMP",
+		"UPDATE resources SET size=0", "UPDATE resources SET content_hash='bad'",
+		"UPDATE resource_bindings SET relation='attachment'", "UPDATE resource_bindings SET tenant_id=2",
+		"UPDATE knowledges SET enable_status='disabled'", "UPDATE knowledges SET deleted_at=CURRENT_TIMESTAMP",
+		"UPDATE knowledges SET type='url'",
+		"UPDATE knowledge_bases SET is_temporary=TRUE", "UPDATE knowledge_bases SET type='faq'",
+		"UPDATE knowledge_bases SET deleted_at=CURRENT_TIMESTAMP",
+	} {
+		t.Run(change, func(t *testing.T) {
+			s, _ := openFixture(t)
+			require.NoError(t, s.db.Exec("UPDATE resources SET content_hash=?", strings.Repeat("a", 64)).Error)
+			check := func() error {
+				return s.VerifyOpenOriginalDigest(t.Context(), 1, types.IMOriginalsLiveMode, "kb-a", "file", "src", strings.Repeat("a", 64))
+			}
+			require.NoError(t, check())
+			require.NoError(t, s.db.Exec(change).Error)
+			require.Error(t, check())
+		})
+	}
+}
+
+func TestLiveOriginalMissingStore(t *testing.T) {
+	for _, s := range []*Store{nil, {}} {
+		_, err := s.LiveOriginal(t.Context(), 1, "kb", "doc")
+		require.Error(t, err)
+		_, err = s.CheckOpenOriginal(t.Context(), 1, types.IMOriginalsLiveMode, "kb", "doc", "src")
+		require.Error(t, err)
 	}
 }

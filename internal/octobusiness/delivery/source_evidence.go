@@ -221,12 +221,19 @@ func verifyIMDocumentProof(
 	if err := db.WithContext(ctx).
 		Where("id = ? AND tenant_id = ?", documentID, tenant).
 		First(&doc).Error; err != nil || doc.TenantID != tenant || doc.KnowledgeBaseID != library ||
-		!types.IsCurrentReferenceDocument(&doc) || doc.FilePath == "" ||
+		!types.IsCurrentReferenceDocument(&doc) ||
 		types.KnowledgeDistributionFingerprint(&doc) != version {
 		return shared.ErrSourceEvidenceDenied
 	}
+	resourceID := doc.FilePath
+	if types.IsIMOriginalsLiveMode(openOriginals) && doc.IsManual() {
+		resourceID = "manual-markdown"
+	}
+	if resourceID == "" {
+		return shared.ErrSourceEvidenceDenied
+	}
 	if err := octointegration.NewStore(db).VerifyOpenOriginalDigest(
-		ctx, tenant, openOriginals, library, documentID, doc.FilePath, digest,
+		ctx, tenant, openOriginals, library, documentID, resourceID, digest,
 	); err != nil {
 		return shared.ErrSourceEvidenceDenied
 	}

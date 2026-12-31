@@ -8,12 +8,15 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 	"unicode/utf16"
 
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
+	"github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
@@ -269,4 +272,45 @@ func TestOpenOriginalDeliveryRoundTrip(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLiveOriginalUniqueness(t *testing.T) {
+	db, a, _ := nativeAdmissionFixture(t, &atomic.Bool{}, &atomic.Bool{})
+	a.db, a.tenantID = db, 1
+	pool, err := db.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	const text = "把fixture.pdf原件发到这里"
+	order, ok := parseOriginalOrder(text, "fixture.pdf", true)
+	require.True(t, ok)
+	exec := func(sql string, args ...any) { t.Helper(); require.NoError(t, db.Exec(sql, args...).Error) }
+	exec(`INSERT INTO knowledges(id,tenant_id,knowledge_base_id,type,enable_status,file_name,file_path,file_hash)
+		VALUES ('a',1,'one','file','enabled','fixture.pdf','local://1/a/file',?),
+		('b',1,'two','file','enabled','fixture.pdf','local://1/b/file',?)`, strings.Repeat("a", 64), strings.Repeat("b", 64))
+	f, err := octointegration.NewStore(db).LiveOriginal(ctx, 1, "one", "a")
+	require.NoError(t, err)
+	ref := types.KnowledgeOriginalRef{
+		TenantID: 1, KnowledgeBaseID: "one", KnowledgeID: "a", ResourceID: f.ResourceID,
+		PolicyRevision: types.IMOriginalsLiveMode, Kind: "original", Name: f.DistributionName(), SourceSHA256: f.SHA256, SHA256: f.SHA256, SourceRevision: f.Revision,
+	}
+	unique := func(ids ...string) bool {
+		return a.uniqueOriginal(ctx, &im.ExecutionScope{OriginalKnowledgeBaseIDs: ids}, text, true, order, ref)
+	}
+	require.True(t, unique("one"))
+	require.False(t, unique("two"))
+	require.False(t, unique("one", "two"))
+	exec("UPDATE knowledges SET type='url' WHERE id='b'")
+	require.True(t, unique("one", "two"))
+	exec("UPDATE knowledges SET type='file' WHERE id='b'")
+	for _, change := range []string{"type='faq'", "is_temporary=TRUE", "deleted_at=CURRENT_TIMESTAMP"} {
+		exec("UPDATE knowledge_bases SET " + change + " WHERE id='two'")
+		require.True(t, unique("one", "two"), change)
+		exec("UPDATE knowledge_bases SET type='document',is_temporary=FALSE,deleted_at=NULL WHERE id='two'")
+	}
+	exec("UPDATE knowledges SET enable_status='disabled' WHERE id='b'")
+	require.True(t, unique("one", "two"))
+	exec("UPDATE knowledges SET octo_content_revision=2 WHERE id='a'")
+	require.False(t, unique("one"))
 }

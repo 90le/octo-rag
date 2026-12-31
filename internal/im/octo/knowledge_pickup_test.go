@@ -147,7 +147,9 @@ func TestOriginalPickupNativeFlow(t *testing.T) {
 			require.Error(t, err)
 			require.NoError(t, db.Exec("UPDATE tenant_members SET status='active' WHERE user_id='web-u'").Error)
 			if tc.large {
-				sink := &revokingWriter{Writer: io.Discard, revoke: func() { require.NoError(t, db.Exec("UPDATE octo_connections SET open_knowledge_revision=''").Error) }}
+				sink := &revokingWriter{Writer: io.Discard, revoke: func() {
+					require.NoError(t, db.Exec("DELETE FROM octo_scope_bindings WHERE tenant_id=1 AND scope_id='scope' AND knowledge_base_id='kb'").Error)
+				}}
 				require.Error(t, p.Stream(ctx, sink, f, 0, p.Size))
 				require.Positive(t, sink.n)
 				require.Less(t, sink.n, p.Size)

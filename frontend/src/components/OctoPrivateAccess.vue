@@ -30,7 +30,7 @@
       <label>{{ tr('dmReadable') }}</label>
       <t-select v-model="model.knowledge_base_ids" :aria-label="tr('dmBases')" :placeholder="tr('dmSelect')" multiple clearable filterable
         :options="knowledgeOptions" />
-      <p v-if="!effectiveKnowledgeCount">{{ t('octoWorkspace.openKnowledge.dmHint') }}</p>
+      <p>{{ t('octoWorkspace.openKnowledge.dmHint') }}</p>
       <t-alert v-if="unavailableKnowledge.length" theme="warning">
         {{ tr('dmUnavailable', { count: unavailableKnowledge.length }) }}
         <t-button variant="text" theme="primary" size="small" @click="removeUnavailableKnowledge">{{ tr('dmRemove') }}</t-button>
@@ -51,9 +51,6 @@
         </t-tag>
         <span>{{ tr('dmProposed', { summary: summary(preview.policy) }) }}</span>
         <p>{{ t('octoWorkspace.openKnowledge.original') }} · {{ baseNames(preview.policy.knowledge_base_ids) }}</p>
-        <p v-if="preview.effective_open_knowledge_ids?.length">
-          {{ t('octoWorkspace.openKnowledge.effective') }} · {{ baseNames(preview.effective_open_knowledge_ids) }}
-        </p>
         <p v-if="preview.effective_public_knowledge_ids?.length">
           {{ t('octoWorkspace.openKnowledge.tenantPublic') }} · {{ baseNames(preview.effective_public_knowledge_ids) }}
         </p>
@@ -153,11 +150,10 @@ const reasons = computed<Record<string, string>>(() => ({
   no_knowledge: tr('dmNoKnowledge'),
   invalid_knowledge: tr('dmInvalidKnowledge'),
 }));
-// Open policy replaces the direct selection. Public libraries add read access
-// without becoming editable bindings or being sent back on save.
+// Public libraries count toward access but never become saved bindings.
 const effectiveKnowledgeCount = computed(() => {
   const preview = props.preview;
-  const selected = preview?.effective_open_knowledge_ids ?? preview?.policy.knowledge_base_ids ?? model.value.knowledge_base_ids;
+  const selected = preview?.policy.knowledge_base_ids ?? model.value.knowledge_base_ids;
   return new Set([...selected, ...(preview?.effective_public_knowledge_ids ?? [])]).size;
 });
 function summary(policy: OctoPrivatePolicy) {

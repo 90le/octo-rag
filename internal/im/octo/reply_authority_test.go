@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/im"
+	"github.com/Tencent/WeKnora/internal/types"
 )
 
 func TestReplyAuthorityAllowsSuccessfulBindingButNotPartialRevocation(t *testing.T) {
@@ -123,5 +124,42 @@ func TestReplyAuthorityAllowsOpenKnowledgeRevisionWidening(t *testing.T) {
 	blankBase := &im.ExecutionScope{AccountID: "a", ScopeID: "s", Revision: ":open:rev1", KnowledgeBaseIDs: []string{"kb-a"}}
 	if permitsReply(encodeAuthority(blankBase), emptyCur) {
 		t.Fatal("blank base revision before :open: must not match empty revision")
+	}
+}
+
+func TestLiveOriginalScopeRevocation(t *testing.T) {
+	old := &im.ExecutionScope{
+		AccountID: "a", ScopeID: "group", Revision: "r", OpenOriginals: types.IMOriginalsLiveMode,
+		KnowledgeBaseIDs: []string{"a", "b"}, OriginalKnowledgeBaseIDs: []string{"a", "b"}, AllowOriginalDelivery: true,
+	}
+	fresh, err := old.ValidateAndClone()
+	if err != nil || !fresh.MonotonicallyCovers(old) || !permitsReply(encodeAuthority(old), fresh) {
+		t.Fatal("unchanged live scope denied")
+	}
+	fresh.KnowledgeBaseIDs, fresh.OriginalKnowledgeBaseIDs = []string{"a"}, []string{"a"}
+	fresh.ManageKnowledgeBaseIDs = []string{"b"}
+	if fresh.MonotonicallyCovers(old) || permitsReply(encodeAuthority(old), fresh) {
+		t.Fatal("maintenance substituted for revoked query and original access")
+	}
+}
+
+func TestLiveUnbindReceiptIsLimitedToTheConfirmedLibrary(t *testing.T) {
+	old := &im.ExecutionScope{
+		AccountID: "a", ScopeID: "s", Revision: "r", CanManageScope: true, ManageKnowledgeBaseIDs: []string{"a", "b"},
+		KnowledgeBaseIDs: []string{"a", "b"}, OriginalKnowledgeBaseIDs: []string{"a", "b"}, OpenOriginals: types.IMOriginalsLiveMode, AllowOriginalDelivery: true,
+	}
+	current := *old
+	current.KnowledgeBaseIDs, current.OriginalKnowledgeBaseIDs = []string{"a"}, []string{"a"}
+	if permitsReply(encodeAuthority(old), &current) {
+		t.Fatal("management alone authorized a revoked answer")
+	}
+	current.CompletedUnbindKB = "b"
+	if !permitsReply(encodeAuthority(old), &current) || current.MonotonicallyCovers(old) {
+		t.Fatal("receipt exception must not restore execution rights")
+	}
+	current.KnowledgeBaseIDs, current.OriginalKnowledgeBaseIDs = nil, nil
+	current.OpenOriginals, current.AllowOriginalDelivery = "", false
+	if permitsReply(encodeAuthority(old), &current) {
+		t.Fatal("a second revocation must block the receipt")
 	}
 }

@@ -117,6 +117,19 @@ func copyKnowledgeBytes(ctx context.Context, src openFileSource, k *types.Knowle
 	return hex.EncodeToString(digest.Sum(nil)), size, nil
 }
 
+func resolveLiveOriginal(ctx context.Context, db *gorm.DB, tenant uint64, k *types.Knowledge, src openFileSource) (OpenFile, error) {
+	files, err := liveOriginalFiles(ctx, db, tenant, k.KnowledgeBaseID, []string{k.ID}, src)
+	if err != nil {
+		return OpenFile{}, err
+	}
+	current := files[0].doc
+	if types.KnowledgeDistributionFingerprint(current) != types.KnowledgeDistributionFingerprint(k) ||
+		current.FilePath != k.FilePath || current.IsManual() != k.IsManual() {
+		return OpenFile{}, types.ErrOriginalNotReleased
+	}
+	return files[0].OpenFile, nil
+}
+
 // ReadOriginal resolves only an authorized document supplied by the native
 // turn after checking its current mention scope. Never pass a network writer.
 func (s *Store) ReadOriginal(ctx context.Context, src openFileSource, k *types.Knowledge, index int, stage io.Writer) (types.KnowledgeOriginalRef, error) {
@@ -127,7 +140,13 @@ func (s *Store) ReadOriginal(ctx context.Context, src openFileSource, k *types.K
 		return empty, ErrInvalid
 	}
 	var approved OpenFile
-	if err := s.db.WithContext(ctx).Table("octo_open_knowledge_files").Where("tenant_id=? AND policy_revision=? AND knowledge_base_id=? AND knowledge_id=?", tenant, revision, k.KnowledgeBaseID, k.ID).Take(&approved).Error; err != nil {
+	if types.IsIMOriginalsLiveMode(revision) {
+		var err error
+		approved, err = resolveLiveOriginal(ctx, s.db, tenant, k, src)
+		if err != nil {
+			return empty, err
+		}
+	} else if err := s.db.WithContext(ctx).Table("octo_open_knowledge_files").Where("tenant_id=? AND policy_revision=? AND knowledge_base_id=? AND knowledge_id=?", tenant, revision, k.KnowledgeBaseID, k.ID).Take(&approved).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return empty, types.ErrOriginalNotReleased
 		}

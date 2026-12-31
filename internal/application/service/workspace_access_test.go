@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -217,6 +218,12 @@ func TestWorkspaceAccessLiveIdentity(t *testing.T) {
 }
 
 func TestWorkspaceAccessOriginalRevocation(t *testing.T) {
+	for _, revision := range []string{"publish", types.IMOriginalsLiveMode} {
+		t.Run(revision, func(t *testing.T) { testWorkspaceAccessOriginalRevocation(t, revision) })
+	}
+}
+
+func testWorkspaceAccessOriginalRevocation(t *testing.T, revision string) {
 	previous := &WorkspaceManifest{WorkspaceCommit: WorkspaceCommit{Runtime: &WorkspaceRuntime{SkillID: "A", BundleSHA256: workspaceDigest([]byte("a"))}}}
 	require.False(t, retainsWorkspaceOrigins(previous, WorkspaceCommit{Runtime: &WorkspaceRuntime{SkillID: "B", BundleSHA256: workspaceDigest([]byte("b"))}}))
 	require.False(t, retainsWorkspaceOrigins(previous, WorkspaceCommit{}))
@@ -260,7 +267,17 @@ func TestWorkspaceAccessOriginalRevocation(t *testing.T) {
 	require.Error(t, err)
 	f := WorkspaceFile{
 		FileID: "source", Path: "draft.md", Kind: "document", Resource: ref, SHA256: digest, Size: 5,
-		Sources: []types.KnowledgeOriginalRef{{TenantID: 7, KnowledgeBaseID: "kb", KnowledgeID: "doc", PolicyRevision: "publish", ResourceID: "manual-markdown", SourceSHA256: sha, SHA256: sha, SourceRevision: version, Kind: "markdown_export", Size: 6}},
+		Sources: []types.KnowledgeOriginalRef{{TenantID: 7, KnowledgeBaseID: "kb", KnowledgeID: "doc", PolicyRevision: revision, ResourceID: "manual-markdown", SourceSHA256: sha, SHA256: sha, SourceRevision: version, Kind: "markdown_export", Size: 6}},
+	}
+	if types.IsIMOriginalsLiveMode(revision) {
+		actor := workspaceActor{scope: scope, pin: SandboxPin{TenantID: 7}, agent: &types.CustomAgent{Config: types.CustomAgentConfig{KBSelectionMode: "selected", KnowledgeBases: []string{"kb"}}}}
+		ref := f.Sources[0]
+		require.True(t, actor.allowsSource(ctx, db, ref))
+		bad := ref
+		bad.SourceSHA256 = strings.Repeat("0", 64)
+		require.False(t, actor.allowsSource(ctx, db, bad))
+		actor.agent.Config.KnowledgeBases = []string{"other"}
+		require.False(t, actor.allowsSource(ctx, db, ref))
 	}
 	f.VersionID = WorkspaceVersionID(f)
 	write := WorkspaceCommit{OperationID: "operation", TurnID: "message", Creator: scope.Subject, Files: []WorkspaceFile{f}}

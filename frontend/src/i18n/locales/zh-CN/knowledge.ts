@@ -486,8 +486,10 @@ export default {
     },
     share: {
       imVisibility: 'IM 可见范围',
-      imRestricted: '受限（默认）关闭空间范围的 IM 默认访问。群和子区绑定、子区继承、私聊绑定及独立的内部开放知识库授权仍然有效。',
-      imTenantPublic: '本空间已授权 IM 用户默认可读（仅已发布内容，不含草稿，不授予维护权限）',
+      imRestricted: '仅指定群/机器人可查（含原件）',
+      imRestrictedHint: '默认。仅绑定本库的群、子区或私聊机器人可查询已发布内容并获取原件。子区可继承主群绑定。不含草稿，不授予维护权限。',
+      imTenantPublic: '全员可查（含原件）',
+      imTenantPublicHint: '本空间已授权的 IM 群、子区和私聊成员均可查询已发布内容并获取原件，无需逐群绑定。不含草稿，不授予维护权限。',
       imSaveFailed: 'IM 可见范围保存失败，请重试',
       description: '将知识库共享给空间，让空间成员可以访问和使用',
       hintTitle: '共享说明',
