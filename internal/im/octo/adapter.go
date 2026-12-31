@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"path"
 	"strconv"
@@ -386,6 +387,8 @@ func (a *Adapter) sendReply(ctx context.Context, in *im.IncomingMessage, reply *
 		return nil
 	}
 	var parts replyParts
+	var segPlan segmentPlan
+	var useSegPlan bool
 	var saved Inbox
 	var savedErr error
 	if a.db != nil {
@@ -411,15 +414,27 @@ func (a *Adapter) sendReply(ctx context.Context, in *im.IncomingMessage, reply *
 			return im.ErrScopeDenied
 		}
 		var err error
-		parts, err = a.replyPlan(in, saved, reply.Content, cut)
+		segPlan, useSegPlan, err = a.buildSegmentPlan(ctx, in, saved, scope, reply.Content, cut, receiptScope == nil, private || receiptScope != nil)
 		if err != nil {
 			return err
+		}
+		if !useSegPlan {
+			parts, err = a.replyPlan(in, saved, reply.Content, cut)
+			if err != nil {
+				return err
+			}
 		}
 		var quality string
 		if !private {
 			quality = octobusiness.EncodedQualityTurn(ctx)
 		}
-		send, err := a.preparePlannedReply(ctx, in, saved, reply.Content, quality, parts.cut)
+		planCut := parts.cut
+		planJSON := ""
+		if useSegPlan {
+			planCut = 0
+			planJSON = segPlan.planJSON
+		}
+		send, err := a.preparePlannedReply(ctx, in, saved, reply.Content, quality, planCut, planJSON)
 		if err != nil || !send {
 			if err != nil && saved.State == "processing" &&
 				(errors.Is(err, im.ErrScopeDenied) || event.CheckCompletionEvidence(ctx) != nil) {
@@ -430,8 +445,16 @@ func (a *Adapter) sendReply(ctx context.Context, in *im.IncomingMessage, reply *
 			return err
 		}
 	}
-	if parts.cut > 0 {
+	if useSegPlan {
+		if err := a.deliverSegmentPlan(ctx, &segPlan, reply.Content); err != nil {
+			return err
+		}
+	} else if parts.cut > 0 {
 		if err := a.deliverParts(ctx, parts, reply.Content); err != nil {
+			return err
+		}
+	} else if a.db == nil {
+		if err := a.sendStatelessSegments(ctx, in, reply.Content, receiptScope == nil); err != nil {
 			return err
 		}
 	} else if err := a.sendText(ctx, in, reply.Content, ":reply", receiptScope == nil); err != nil {
@@ -479,12 +502,40 @@ func (a *Adapter) sendReply(ctx context.Context, in *im.IncomingMessage, reply *
 	return nil
 }
 
+func (a *Adapter) sendStatelessSegments(ctx context.Context, in *im.IncomingMessage, text string, contacts bool) error {
+	kind, err := strconv.Atoi(in.Extra["octo_channel_type"])
+	if err != nil || (kind != 1 && kind != 2 && kind != 5) {
+		return errors.New("missing Octo reply target")
+	}
+	opts := a.replySplitOptions(in, kind, nil)
+	segments := splitOctoSegments(text, opts)
+	if len(segments) <= 1 {
+		return a.sendText(ctx, in, text, ":reply", contacts)
+	}
+	for i, seg := range segments {
+		if i > 0 {
+			if err := sleepSegmentDelay(ctx); err != nil {
+				return err
+			}
+		}
+		suffix := fmt.Sprintf(":reply:p%d", i+1)
+		if _, err := a.sendTextReceiptWithMention(ctx, in, seg, suffix, contacts, i == 0); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (a *Adapter) sendText(ctx context.Context, in *im.IncomingMessage, text, suffix string, contacts bool) error {
-	_, err := a.sendTextReceipt(ctx, in, text, suffix, contacts)
+	_, err := a.sendTextReceiptWithMention(ctx, in, text, suffix, contacts, true)
 	return err
 }
 
 func (a *Adapter) sendTextReceipt(ctx context.Context, in *im.IncomingMessage, text, suffix string, contacts bool) (string, error) {
+	return a.sendTextReceiptWithMention(ctx, in, text, suffix, contacts, true)
+}
+
+func (a *Adapter) sendTextReceiptWithMention(ctx context.Context, in *im.IncomingMessage, text, suffix string, contacts, includeMention bool) (string, error) {
 	if err := im.CheckPlatformWrite(ctx); err != nil {
 		return "", err
 	}
@@ -504,7 +555,7 @@ func (a *Adapter) sendTextReceipt(ctx context.Context, in *im.IncomingMessage, t
 		return "", errors.New("missing original Octo message ID")
 	}
 
-	payload, text := nativeReplyPayload(in, kind, text)
+	payload, text := nativeReplyPayloadWithOptions(in, kind, text, includeMention)
 	if contacts && !in.PrivateOriginalReply() {
 		a.contactEntities(ctx, in, text, payload)
 	}
@@ -545,38 +596,10 @@ func replyFailureCode(err error) string {
 	if errors.As(err, &status) {
 		switch status.Status {
 		case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
-			http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity:
+			http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType,
+			http.StatusUnprocessableEntity, http.StatusTooManyRequests:
 			return replySendRejected
 		}
 	}
 	return "send_failed"
-}
-
-func nativeReplyPayload(in *im.IncomingMessage, kind int, text string) (map[string]any, string) {
-	if in.PrivateOriginalReply() {
-		return map[string]any{"type": 1, "content": im.PrivateOriginalNotice}, im.PrivateOriginalNotice
-	}
-	payload := map[string]any{"type": 1}
-	if kind != 1 {
-		label := "@" + in.UserName
-		if in.UserName == "" {
-			label = "@" + in.UserID
-		}
-		text = label + " " + text
-		entity := wire.Entity{UID: in.UserID, Length: len(utf16.Encode([]rune(label)))}
-		payload["mention"] = map[string]any{"uids": []string{in.UserID}, "entities": []wire.Entity{entity}}
-	}
-	payload["content"] = text
-	// Card responses have no user-authored message to quote.
-	if in.Extra["octo_card_event_key"] == "" {
-		quote := map[string]any{
-			"message_id": in.Extra["octo_message_id"], "from_uid": in.UserID, "from_name": in.UserName,
-		}
-		var original map[string]json.RawMessage
-		if json.Unmarshal([]byte(in.Extra["octo_original_payload"]), &original) == nil {
-			quote["payload"] = original
-		}
-		payload["reply"] = quote
-	}
-	return payload, text
 }

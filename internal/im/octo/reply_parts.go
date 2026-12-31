@@ -4,18 +4,23 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
+	"github.com/Tencent/WeKnora/internal/octobusiness"
+	"github.com/Tencent/WeKnora/internal/types"
 )
 
 const (
 	replyCutKey   = "octo_reply_part_boundary"
 	replyFirstKey = "octo_reply_part_ack"
+	replyPlanKey  = "octo_reply_plan_v1"
 )
 
 type replyParts struct {
@@ -23,6 +28,55 @@ type replyParts struct {
 	attempt, cut int
 	firstDone    bool
 	authority    string
+}
+
+type persistedReplyPlan struct {
+	Segments []string `json:"segments"`
+	Ack      int      `json:"ack"`
+	FileSent string   `json:"file_sent,omitempty"`
+	Suffixes []string `json:"suffixes,omitempty"`
+	Mentions []bool   `json:"mentions,omitempty"`
+}
+
+func (p persistedReplyPlan) valid() bool {
+	if len(p.Segments) == 0 || p.Ack < 0 || p.Ack > len(p.Segments) {
+		return false
+	}
+	if len(p.Suffixes) > 0 && len(p.Suffixes) != len(p.Segments) {
+		return false
+	}
+	if len(p.Mentions) > 0 && len(p.Mentions) != len(p.Segments) {
+		return false
+	}
+	return true
+}
+
+func (p persistedReplyPlan) suffixFor(index int) string {
+	if index < len(p.Suffixes) && p.Suffixes[index] != "" {
+		return p.Suffixes[index]
+	}
+	if p.FileSent != "" {
+		return ":reply:lead"
+	}
+	return fmt.Sprintf(":reply:p%d", index+1)
+}
+
+func (p persistedReplyPlan) mentionFor(index int) bool {
+	if index < len(p.Mentions) {
+		return p.Mentions[index]
+	}
+	return index == 0
+}
+
+type segmentPlan struct {
+	source      im.IncomingMessage
+	attempt     int
+	authority   string
+	persisted   persistedReplyPlan
+	planJSON    string
+	tryOverflow bool
+	opts        octoSplitOptions
+	contacts    bool
 }
 
 // SendReplyParts is only for a trusted caller that has verified an opt-in,
@@ -152,4 +206,378 @@ func (a *Adapter) ackFirstPart(ctx context.Context, p replyParts) error {
 		}
 	}
 	return errors.New("octo reply part metadata changed repeatedly")
+}
+
+func (a *Adapter) protectedContactTokens(ctx context.Context, in *im.IncomingMessage, scope *im.ExecutionScope) []string {
+	if a.db == nil || in == nil || scope == nil || len(scope.KnowledgeBaseIDs) == 0 {
+		return nil
+	}
+	var contacts []octobusiness.Contact
+	if a.db.WithContext(ctx).Select("name").Where("tenant_id = ? AND knowledge_base_id IN ?", a.tenantID, scope.KnowledgeBaseIDs).Limit(100).Find(&contacts).Error != nil {
+		return nil
+	}
+	tokens := make([]string, 0, len(contacts))
+	for _, c := range contacts {
+		if c.Name != "" && len(c.Name) <= 128 && !strings.ContainsAny(c.Name, "\r\n\t") {
+			tokens = append(tokens, "@"+c.Name)
+		}
+	}
+	return tokens
+}
+
+func (a *Adapter) replySplitOptions(in *im.IncomingMessage, kind int, protected []string) octoSplitOptions {
+	maxBytes := octoHardMaxPayloadBytes
+	if len(protected) > 0 {
+		// Reserve headroom for up to 5 contact mention entities appended after splitting.
+		maxBytes -= 512
+	}
+	return octoSplitOptions{
+		TargetRunes:     octoSegmentTargetRunes,
+		MaxRunes:        octoHardMaxContentRunes,
+		MaxPayloadBytes: maxBytes,
+		ProtectedTokens: protected,
+		BuildPayload: func(segIndex int, text string) map[string]any {
+			p, _ := nativeReplyPayloadWithOptions(in, kind, text, segIndex == 0)
+			return p
+		},
+	}
+}
+
+func (a *Adapter) canOverflowToMarkdownFile(in *im.IncomingMessage, scope *im.ExecutionScope, private bool) bool {
+	if private || in == nil || in.PrivateOriginalReply() || scope == nil || !scope.AllowFileDelivery {
+		return false
+	}
+	if a.fileDeliveryStore() == nil {
+		return false
+	}
+	if types.ExplicitlyProhibitsFileDelivery(in.Content) ||
+		types.ExplicitlyProhibitsFileDelivery(in.Extra[im.OctoQuestionTextKey]) ||
+		types.WantsFileSaveOnly(in.Content) ||
+		types.WantsFileSaveOnly(in.Extra[im.OctoQuestionTextKey]) {
+		return false
+	}
+	return true
+}
+
+func (a *Adapter) channelAllowsFileDelivery(ctx context.Context) bool {
+	if a == nil || a.db == nil || a.channelID == "" || a.tenantID == 0 {
+		return false
+	}
+	var ch im.IMChannel
+	if err := a.db.WithContext(ctx).
+		Select("credentials").
+		Where("id = ? AND tenant_id = ? AND enabled = ?", a.channelID, a.tenantID, true).
+		First(&ch).Error; err != nil {
+		return false
+	}
+	cfg, err := im.ParseCredentials(ch.Credentials)
+	if err != nil {
+		return false
+	}
+	return im.GetExplicitBool(cfg, "allow_file_delivery")
+}
+
+// deliverOverflowMarkdownFile uploads and sends fullContent as a deterministic
+// .md attachment (auto-zipping if Octo rejects .md). It returns outcome:
+//   - "sent": confirmed delivered (or already confirmed in journal)
+//   - "failed": definite pre-send failure; safe to fall back to text segments
+//   - "denied": authorization revoked; caller must fail closed
+//   - "unknown": transport/journal uncertain; caller must NOT duplicate as text
+func (a *Adapter) deliverOverflowMarkdownFile(
+	ctx context.Context,
+	in *im.IncomingMessage,
+	fullContent, prefix string,
+	authorize func() error,
+) (deliveredName, outcome string, err error) {
+	fileCtx := ctx
+	if st := octoTurnStateFromContext(fileCtx); st == nil || st.fileDeliveryOwner == "" {
+		fileCtx, err = a.startFileDeliveryTurn(fileCtx, in.MessageID)
+		if err != nil {
+			return "", "failed", err
+		}
+	}
+	name := overflowMarkdownFilename(prefix, fullContent)
+	data := []byte(fullContent)
+	err = a.sendGeneratedFile(fileCtx, in, name, data, "text/markdown; charset=utf-8", authorize)
+	if err == nil {
+		return name, "sent", nil
+	}
+	if errors.Is(err, errUnsupportedFileType) && canZipFallback(name) {
+		zipName, zipData, zipErr := zipGeneratedFile(name, data)
+		if zipErr != nil {
+			return "", "failed", zipErr
+		}
+		err = a.sendGeneratedFile(fileCtx, in, zipName, zipData, "application/zip", authorize)
+		if err == nil {
+			return zipName, "sent", nil
+		}
+	}
+	if errors.Is(err, im.ErrScopeDenied) {
+		return "", "denied", err
+	}
+	var ff *fileFailure
+	if errors.As(err, &ff) {
+		switch ff.code {
+		case "scope_denied", "file_authority_changed", "report_authority_changed":
+			return "", "denied", err
+		}
+		if ff.DeliveryOutcome() == "unknown" {
+			return "", "unknown", err
+		}
+		return "", "failed", err
+	}
+	if ctx.Err() != nil {
+		return "", "unknown", ctx.Err()
+	}
+	return "", "failed", err
+}
+
+func (a *Adapter) buildSegmentPlan(
+	ctx context.Context,
+	in *im.IncomingMessage,
+	row Inbox,
+	scope *im.ExecutionScope,
+	answer string,
+	cut int,
+	contacts, private bool,
+) (segmentPlan, bool, error) {
+	var none segmentPlan
+	if row.State == "delivered" {
+		return none, false, nil
+	}
+	var src im.IncomingMessage
+	if json.Unmarshal([]byte(row.Input), &src) != nil {
+		return none, false, im.ErrScopeDenied
+	}
+	kind, err := strconv.Atoi(src.Extra["octo_channel_type"])
+	if err != nil || (kind != 1 && kind != 2 && kind != 5) {
+		return none, false, nil
+	}
+	var protected []string
+	if contacts {
+		protected = a.protectedContactTokens(ctx, &src, scope)
+	}
+	opts := a.replySplitOptions(&src, kind, protected)
+
+	// Resume an already-persisted multi-segment plan on retry/recovery.
+	if rawPlan := src.Extra[replyPlanKey]; rawPlan != "" {
+		if src.MessageID != in.MessageID || !a.sameTeamConversation(&src, in) ||
+			src.Extra["octo_message_id"] != in.Extra["octo_message_id"] ||
+			row.State != "reply_pending" || row.Reply != answer {
+			return none, false, im.ErrScopeDenied
+		}
+		var persisted persistedReplyPlan
+		if json.Unmarshal([]byte(rawPlan), &persisted) != nil || !persisted.valid() {
+			return none, false, im.ErrScopeDenied
+		}
+		return segmentPlan{
+			source:      src,
+			attempt:     row.Attempts + 1,
+			authority:   row.Authority,
+			persisted:   persisted,
+			planJSON:    rawPlan,
+			tryOverflow: cut == 0 && persisted.FileSent == "" && persisted.Ack == 0 && len(persisted.Segments) > octoMaxInlineSegments && a.canOverflowToMarkdownFile(&src, scope, private),
+			opts:        opts,
+			contacts:    contacts,
+		}, true, nil
+	}
+
+	// Only create a new plan from processing state (or non-cut retry if oversized).
+	if row.State != "processing" && row.State != "reply_pending" {
+		return none, false, nil
+	}
+
+	if cut > 0 {
+		// Check whether both parts of SendReplyParts fit in single segments.
+		if cut >= len(answer)-2 || answer[cut:cut+2] != "\n\n" || src.Extra["octo_card_event_key"] != "" {
+			return none, false, nil
+		}
+		p1, p2 := "[1/2] "+answer[:cut], "[2/2] "+answer[cut+2:]
+		if opts.fits(0, p1) && opts.fits(0, p2) {
+			// Both parts fit cleanly in 1 message each: keep legacy 2-part path.
+			return none, false, nil
+		}
+		segs1 := splitOctoSegments(p1, opts)
+		optsPart2 := opts
+		optsPart2.BuildPayload = func(_ int, text string) map[string]any {
+			p, _ := nativeReplyPayloadWithOptions(&src, kind, text, false)
+			return p
+		}
+		segs2 := splitOctoSegments(p2, optsPart2)
+		all := make([]string, 0, len(segs1)+len(segs2))
+		all = append(all, segs1...)
+		all = append(all, segs2...)
+		persisted := persistedReplyPlan{Segments: all, Ack: 0}
+		raw, mErr := json.Marshal(persisted)
+		if mErr != nil {
+			return none, false, mErr
+		}
+		return segmentPlan{
+			source:      src,
+			attempt:     row.Attempts + 1,
+			authority:   row.Authority,
+			persisted:   persisted,
+			planJSON:    string(raw),
+			tryOverflow: false,
+			opts:        opts,
+			contacts:    contacts,
+		}, true, nil
+	}
+
+	segments := splitOctoSegments(answer, opts)
+	if len(segments) <= 1 {
+		return none, false, nil
+	}
+	persisted := persistedReplyPlan{Segments: segments, Ack: 0}
+	raw, mErr := json.Marshal(persisted)
+	if mErr != nil {
+		return none, false, mErr
+	}
+	return segmentPlan{
+		source:      src,
+		attempt:     row.Attempts + 1,
+		authority:   row.Authority,
+		persisted:   persisted,
+		planJSON:    string(raw),
+		tryOverflow: len(segments) > octoMaxInlineSegments && a.canOverflowToMarkdownFile(&src, scope, private),
+		opts:        opts,
+		contacts:    contacts,
+	}, true, nil
+}
+
+func (a *Adapter) updatePersistedReplyPlan(ctx context.Context, p *segmentPlan, next persistedReplyPlan) error {
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	encodedPlan, err := json.Marshal(next)
+	if err != nil {
+		return err
+	}
+	for range 4 {
+		var row Inbox
+		if err := a.inboxQuery(writeCtx, p.source.MessageID).Where("state = ? AND attempts = ?", "reply_pending", p.attempt).First(&row).Error; err != nil {
+			return err
+		}
+		var source im.IncomingMessage
+		if json.Unmarshal([]byte(row.Input), &source) != nil || source.Extra == nil {
+			return im.ErrScopeDenied
+		}
+		source.Extra[replyPlanKey] = string(encodedPlan)
+		raw, err := json.Marshal(source)
+		if err != nil {
+			return err
+		}
+		ok, err := a.updateInboxSnapshot(writeCtx, p.source.MessageID, row, map[string]any{"input": string(raw), "updated_at": time.Now()})
+		if err != nil {
+			return err
+		}
+		if ok {
+			p.persisted = next
+			p.planJSON = string(encodedPlan)
+			return nil
+		}
+	}
+	return errors.New("octo reply plan metadata changed repeatedly")
+}
+
+func (a *Adapter) deliverSegmentPlan(ctx context.Context, p *segmentPlan, answer string) (sendErr error) {
+	in := &p.source
+	defer func() {
+		if sendErr != nil && ctx.Err() != nil {
+			stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			_ = a.inboxQuery(stop, in.MessageID).Where("state = ? AND attempts = ?", "reply_pending", p.attempt).Updates(map[string]any{
+				"state": "failed", "error_code": "reply_parts_cancelled", "updated_at": time.Now(),
+			}).Error
+		}
+	}()
+
+	// Extreme overflow (> 5 segments): upload and send .md attachment first when
+	// allow_file_delivery is enabled; fall back to full text segments on pre-send failure.
+	if p.tryOverflow && p.persisted.FileSent == "" && p.persisted.Ack == 0 {
+		authorize := func() error {
+			if event.CheckCompletionEvidence(ctx) != nil {
+				return im.ErrScopeDenied
+			}
+			scope, err := a.AuthorizeExecution(ctx, nil, in)
+			if err != nil || !permitsReply(p.authority, scope) || !a.canOverflowToMarkdownFile(in, scope, false) {
+				return im.ErrScopeDenied
+			}
+			return nil
+		}
+		deliveredName, outcome, err := a.deliverOverflowMarkdownFile(ctx, in, answer, "reply", authorize)
+		switch outcome {
+		case "sent":
+			leadIn := buildOverflowLeadIn(answer, deliveredName, p.opts)
+			nextPlan := persistedReplyPlan{
+				Segments: []string{leadIn},
+				Ack:      0,
+				FileSent: deliveredName,
+				Suffixes: []string{":reply:lead"},
+				Mentions: []bool{true},
+			}
+			if uErr := a.updatePersistedReplyPlan(ctx, p, nextPlan); uErr != nil {
+				return uErr
+			}
+		case "denied":
+			withholdErr := a.failRevokedInbox(ctx, in.MessageID)
+			return errors.Join(im.ErrScopeDenied, withholdErr)
+		case "unknown":
+			a.recordReplyFailure(ctx, in.MessageID, "delivery_uncertain")
+			return err
+		default:
+			// Definite pre-send failure: seamlessly fall through to full multi-segment text.
+		}
+	}
+
+	startAck := p.persisted.Ack
+	for i := startAck; i < len(p.persisted.Segments); i++ {
+		if i > startAck {
+			if err := sleepSegmentDelay(ctx); err != nil {
+				return err
+			}
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err := im.CheckPlatformWrite(ctx); err != nil {
+			return err
+		}
+		if event.CheckCompletionEvidence(ctx) != nil {
+			withholdErr := a.failRevokedInbox(ctx, in.MessageID)
+			return errors.Join(im.ErrScopeDenied, withholdErr)
+		}
+		scope, err := a.AuthorizeExecution(ctx, nil, in)
+		if err != nil || !permitsReply(p.authority, scope) {
+			withholdErr := a.failRevokedInbox(ctx, in.MessageID)
+			return errors.Join(im.ErrScopeDenied, withholdErr)
+		}
+		var row Inbox
+		if err = a.inboxQuery(ctx, in.MessageID).Where("state = ? AND attempts = ?", "reply_pending", p.attempt).First(&row).Error; err != nil {
+			return err
+		}
+		var current im.IncomingMessage
+		var storedPlan persistedReplyPlan
+		if row.Authority != p.authority || row.Reply != answer ||
+			json.Unmarshal([]byte(row.Input), &current) != nil ||
+			json.Unmarshal([]byte(current.Extra[replyPlanKey]), &storedPlan) != nil ||
+			storedPlan.Ack != i || len(storedPlan.Segments) != len(p.persisted.Segments) {
+			return im.ErrScopeDenied
+		}
+		seg := p.persisted.Segments[i]
+		suffix := p.persisted.suffixFor(i)
+		includeMention := p.persisted.mentionFor(i)
+		if _, err = a.sendTextReceiptWithMention(ctx, in, seg, suffix, p.contacts, includeMention); err != nil {
+			if errors.Is(err, im.ErrScopeDenied) || event.CheckCompletionEvidence(ctx) != nil {
+				withholdErr := a.failRevokedInbox(ctx, in.MessageID)
+				return errors.Join(err, withholdErr)
+			}
+			return err
+		}
+		next := p.persisted
+		next.Ack = i + 1
+		if err = a.updatePersistedReplyPlan(ctx, p, next); err != nil {
+			return err
+		}
+	}
+	return nil
 }

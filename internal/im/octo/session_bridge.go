@@ -19,141 +19,13 @@ import (
 	"github.com/google/uuid"
 )
 
-const octoMaxSegmentRunes = 3500
-
-// SplitOctoMessage splits long Markdown/text content into tidy segments that
-// stay under Octo's single-message size limit, preferring paragraph breaks and
-// preserving fenced code blocks across segment boundaries.
-func SplitOctoMessage(text string, maxRunes int) []string {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return nil
-	}
-	if maxRunes <= 200 {
-		maxRunes = octoMaxSegmentRunes
-	}
-	if len([]rune(text)) <= maxRunes {
-		return []string{text}
-	}
-
-	paragraphs := strings.Split(text, "\n\n")
-	segments := []string{}
-	var cur strings.Builder
-	curRunes := 0
-	inFence := false
-	fenceHeader := "```"
-
-	flush := func() {
-		s := strings.TrimSpace(cur.String())
-		if s == "" {
-			cur.Reset()
-			curRunes = 0
-			return
-		}
-		if inFence {
-			s += "\n```"
-		}
-		segments = append(segments, s)
-		cur.Reset()
-		curRunes = 0
-		if inFence {
-			cur.WriteString(fenceHeader)
-			cur.WriteString("\n")
-			curRunes = len([]rune(fenceHeader)) + 1
-		}
-	}
-
-	trackFence := func(line string) {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "```") {
-			if !inFence {
-				inFence = true
-				fenceHeader = trimmed
-			} else {
-				inFence = false
-				fenceHeader = "```"
-			}
-		}
-	}
-
-	appendLine := func(line string) {
-		lineRunes := len([]rune(line))
-		// Hard-wrap single ultra-long line if needed
-		if lineRunes > maxRunes-32 {
-			rs := []rune(line)
-			step := maxRunes - 64
-			for len(rs) > 0 {
-				if curRunes > 0 {
-					flush()
-				}
-				take := min(len(rs), step)
-				cur.WriteString(string(rs[:take]))
-				curRunes += take
-				rs = rs[take:]
-				if len(rs) > 0 {
-					flush()
-				}
-			}
-			return
-		}
-		if curRunes > 0 && curRunes+1+lineRunes > maxRunes {
-			flush()
-		}
-		if curRunes > 0 {
-			cur.WriteString("\n")
-			curRunes++
-		}
-		cur.WriteString(line)
-		curRunes += lineRunes
-		trackFence(line)
-	}
-
-	for idx, para := range paragraphs {
-		paraRunes := len([]rune(para))
-		sep := 0
-		if curRunes > 0 {
-			sep = 2
-		}
-		if curRunes > 0 && curRunes+sep+paraRunes <= maxRunes {
-			cur.WriteString("\n\n")
-			cur.WriteString(para)
-			curRunes += 2 + paraRunes
-			for _, ln := range strings.Split(para, "\n") {
-				trackFence(ln)
-			}
-			continue
-		}
-		if curRunes > 0 && paraRunes <= maxRunes {
-			flush()
-			cur.WriteString(para)
-			curRunes += paraRunes
-			for _, ln := range strings.Split(para, "\n") {
-				trackFence(ln)
-			}
-			continue
-		}
-		if idx > 0 && curRunes > 0 {
-			cur.WriteString("\n\n")
-			curRunes += 2
-		}
-		for _, ln := range strings.Split(para, "\n") {
-			appendLine(ln)
-		}
-	}
-	if curRunes > 0 {
-		s := strings.TrimSpace(cur.String())
-		if s != "" && s != fenceHeader {
-			segments = append(segments, s)
-		}
-	}
-	return segments
-}
-
 // SendSessionBridgeReply sends a Bot text message back along the exact return
 // path of an Octo session (DM / group / subarea). For group/subarea targets,
-// segment 1 ALWAYS carries a native Octo @mention (UID + UTF-16 entity) and
-// optionally quotes the latest user message. Long content is cleanly split into
-// multiple ordered segments.
+// segment 1 ALWAYS carries a native Octo @mention (UID + UTF-16 entity), and
+// every segment quotes the latest user message when quoteInboxInput is present.
+// Long content is cleanly split under Octo's rune and 10 KiB payload limits,
+// and extreme overflows (> 5 segments) automatically convert to a .md file
+// attachment when the channel enables allow_file_delivery.
 func (a *Adapter) SendSessionBridgeReply(
 	ctx context.Context,
 	tenant uint64,
@@ -192,35 +64,56 @@ func (a *Adapter) SendSessionBridgeReply(
 		}
 	}
 
-	segments := SplitOctoMessage(body, octoMaxSegmentRunes)
+	buildPayload := func(segIdx int, seg string) map[string]any {
+		if quoteIn != nil {
+			p, _ := nativeReplyPayloadWithOptions(quoteIn, channelType, seg, segIdx == 0)
+			return p
+		}
+		if segIdx == 0 {
+			return buildBridgeTextPayload(channelType, seg, mentionUID, mentionName)
+		}
+		return map[string]any{"type": 1, "content": seg}
+	}
+	opts := octoSplitOptions{
+		TargetRunes:     octoSegmentTargetRunes,
+		MaxRunes:        octoHardMaxContentRunes,
+		MaxPayloadBytes: octoHardMaxPayloadBytes,
+		BuildPayload:    buildPayload,
+	}
+	segments := splitOctoSegments(body, opts)
 	if len(segments) == 0 {
 		return "", errors.New("empty reply body")
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
+
+	if len(segments) > octoMaxInlineSegments && a.channelAllowsFileDelivery(ctx) {
+		fileName := overflowMarkdownFilename("reply", body)
+		fileRcpt, sentName, fErr := a.SendSessionBridgeFile(
+			ctx, tenant, targetChannelID, channelType,
+			fileName, []byte(body), "text/markdown; charset=utf-8", quoteInboxInput,
+		)
+		if fErr == nil {
+			if sentName == "" {
+				sentName = fileName
+			}
+			segments = []string{buildOverflowLeadIn(body, sentName, opts)}
+		} else if fileRcpt != "" || ctx.Err() != nil {
+			return fileRcpt, fErr
+		}
+		// Pre-send failure (e.g. presign unavailable): fall back to full segments.
+	}
 
 	var firstReceipt string
 	for i, seg := range segments {
 		if i > 0 {
-			select {
-			case <-ctx.Done():
-				return firstReceipt, ctx.Err()
-			case <-time.After(150 * time.Millisecond):
+			if err := sleepSegmentDelay(ctx); err != nil {
+				return firstReceipt, err
 			}
 		}
 
-		var payload map[string]any
-		if i == 0 {
-			if quoteIn != nil {
-				p, _ := nativeReplyPayload(quoteIn, channelType, seg)
-				payload = p
-			} else {
-				payload = buildBridgeTextPayload(channelType, seg, mentionUID, mentionName)
-			}
-		} else {
-			payload = map[string]any{"type": 1, "content": seg}
-		}
+		payload := buildPayload(i, seg)
 
 		var response struct {
 			ID json.RawMessage `json:"message_id"`
@@ -362,8 +255,7 @@ func (a *Adapter) SendSessionBridgeFile(
 		var in im.IncomingMessage
 		if json.Unmarshal([]byte(quoteInboxInput), &in) == nil && wire.DecimalID(in.Extra["octo_message_id"]) &&
 			in.UserID != "" {
-			var original map[string]json.RawMessage
-			if json.Unmarshal([]byte(in.Extra["octo_original_payload"]), &original) == nil && len(original) > 0 {
+			if original := compactOriginalQuotePayload(in.Extra["octo_original_payload"]); len(original) > 0 {
 				payload["reply"] = map[string]any{
 					"message_id": in.Extra["octo_message_id"],
 					"from_uid":   in.UserID,

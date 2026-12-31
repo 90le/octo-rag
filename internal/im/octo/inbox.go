@@ -117,6 +117,7 @@ func (a *Adapter) accept(ctx context.Context, msg *im.IncomingMessage, handler f
 	delete(msg.Extra, turnAssistantKey)
 	delete(msg.Extra, turnSessionKey)
 	delete(msg.Extra, nativeAckKey)
+	delete(msg.Extra, replyPlanKey)
 	data, err := json.Marshal(msg)
 	if err != nil {
 		return err

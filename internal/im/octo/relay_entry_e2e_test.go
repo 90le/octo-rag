@@ -285,6 +285,10 @@ func TestRelayLeadMixedAgentLoop(t *testing.T) {
 }
 
 func TestRelayLeadLongAnswerOriginal(t *testing.T) {
+	prevDelay := octoSegmentDelay
+	octoSegmentDelay = 0
+	t.Cleanup(func() { octoSegmentDelay = prevDelay })
+
 	body := strings.Repeat("维度与口径。", 2600) + "\n|字段|单位|\n|---|---|\n|cost|元|\n" + strings.Repeat("请注意例外。", 2400) + "\n[链接](https://example.org/doc)"
 	m := &nativeLeadProbe{teamModel: &teamModel{}, original: body}
 	b := newTeamBot(t, teamScenario{mode: "auto", chatOverride: m, leadProbe: m})
@@ -292,13 +296,23 @@ func TestRelayLeadLongAnswerOriginal(t *testing.T) {
 	b.await("entry delivery", func() bool { _, done := b.finished.Load("octo:bot:102"); return done })
 	require.EqualValues(t, 1, m.dispatches.Load())
 	require.EqualValues(t, 3, m.steps.Load())
-	delivered := 0
+	var parts []string
 	for _, frame := range b.platform.snapshot() {
 		if frame.Payload.Type == 1 && frame.Payload.Reply.ID == "102" {
-			delivered++
-			require.True(t, strings.Contains(frame.Payload.Content, body), "incomplete original, bytes=%d", len(frame.Payload.Content))
-			require.Contains(t, frame.Payload.Content, "外部智能体来源：规范核验员（规范）")
+			require.LessOrEqual(t, len([]rune(frame.Payload.Content)), octoHardMaxContentRunes)
+			if len(parts) == 0 {
+				require.NotEmpty(t, frame.Payload.Mention.UIDs)
+			} else {
+				require.Empty(t, frame.Payload.Mention.UIDs)
+			}
+			parts = append(parts, frame.Payload.Content)
 		}
 	}
-	require.Equal(t, 1, delivered)
+	require.Greater(t, len(parts), 1)
+	joined := strings.Join(parts, "\n")
+	require.Contains(t, joined, "外部智能体来源：规范核验员（规范）")
+	require.Contains(t, joined, "|字段|单位|")
+	require.Contains(t, joined, "|cost|元|")
+	require.Contains(t, joined, "[链接](https://example.org/doc)")
+	require.GreaterOrEqual(t, len([]rune(joined)), len([]rune(body)))
 }

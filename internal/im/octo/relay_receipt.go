@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
 )
@@ -116,7 +119,59 @@ func (a *Adapter) sendRelayReceipt(ctx context.Context, in *im.IncomingMessage, 
 				defer close(done)
 				sendCtx = context.WithValue(ctx, dmRelayClaimKey{a, source.MessageID}, dmRelayClaim{string(raw), done})
 			}
-			return a.sendTextReceipt(sendCtx, &source, reply.Content, ":reply", false)
+			kind, kErr := strconv.Atoi(source.Extra["octo_channel_type"])
+			if kErr != nil || (kind != 1 && kind != 2 && kind != 5) {
+				return "", errors.New("missing Octo reply target")
+			}
+			opts := a.replySplitOptions(&source, kind, nil)
+			segments := splitOctoSegments(reply.Content, opts)
+			if len(segments) <= 1 {
+				return a.sendTextReceipt(sendCtx, &source, reply.Content, ":reply", false)
+			}
+			if len(segments) > octoMaxInlineSegments && a.canOverflowToMarkdownFile(&source, scope, false) {
+				authorize := func() error {
+					if event.CheckCompletionEvidence(sendCtx) != nil {
+						return im.ErrScopeDenied
+					}
+					liveScope, aErr := a.AuthorizeExecution(sendCtx, nil, &source)
+					if aErr != nil || !permitsReply(row.Authority, liveScope) || !a.canOverflowToMarkdownFile(&source, liveScope, false) {
+						return im.ErrScopeDenied
+					}
+					return nil
+				}
+				deliveredName, outcome, fErr := a.deliverOverflowMarkdownFile(sendCtx, &source, reply.Content, "reply", authorize)
+				switch outcome {
+				case "sent":
+					leadIn := buildOverflowLeadIn(reply.Content, deliveredName, opts)
+					return a.sendTextReceiptWithMention(sendCtx, &source, leadIn, ":reply", false, true)
+				case "denied", "unknown":
+					return "", fErr
+				}
+			}
+			var firstID string
+			for i, seg := range segments {
+				if i > 0 {
+					if err := sleepSegmentDelay(sendCtx); err != nil {
+						return firstID, err
+					}
+					liveScope, aErr := a.AuthorizeExecution(sendCtx, nil, &source)
+					if aErr != nil || !permitsReply(row.Authority, liveScope) {
+						return firstID, im.ErrScopeDenied
+					}
+				}
+				suffix := ":reply"
+				if i > 0 {
+					suffix = fmt.Sprintf(":reply:p%d", i+1)
+				}
+				segID, err := a.sendTextReceiptWithMention(sendCtx, &source, seg, suffix, false, i == 0)
+				if err != nil {
+					return firstID, err
+				}
+				if firstID == "" {
+					firstID = segID
+				}
+			}
+			return firstID, nil
 		}()
 		record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()

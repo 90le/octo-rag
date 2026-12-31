@@ -445,8 +445,7 @@ func (a *Adapter) sendGeneratedFile(
 		}
 		payload = map[string]any{"type": 8, "url": signed.DownloadURL, "name": name, "size": len(data)}
 		if id := in.Extra["octo_message_id"]; wire.DecimalID(id) && in.UserID != "" {
-			var original map[string]json.RawMessage
-			if json.Unmarshal([]byte(in.Extra["octo_original_payload"]), &original) == nil && len(original) > 0 {
+			if original := compactOriginalQuotePayload(in.Extra["octo_original_payload"]); len(original) > 0 {
 				payload["reply"] = map[string]any{"message_id": id, "from_uid": in.UserID, "from_name": in.UserName, "payload": original}
 			}
 		}
