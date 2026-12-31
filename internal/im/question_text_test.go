@@ -3,6 +3,7 @@ package im
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/agent/tools"
@@ -98,4 +99,74 @@ func TestOctoFileWebScopeUsesOnlyTransportCaption(t *testing.T) {
 			require.ErrorIs(t, guard.Authorize(queued.ctx), ErrScopeDenied)
 		})
 	}
+}
+
+type webRecheckObservingAdapter struct {
+	*webBridgeAdapter
+	recheckCalls atomic.Int32
+	remoteCalls  atomic.Int32
+	webAllowed   atomic.Bool
+	transientErr atomic.Bool
+}
+
+func (a *webRecheckObservingAdapter) AuthorizeExecution(ctx context.Context, ch *IMChannel, msg *IncomingMessage) (*ExecutionScope, error) {
+	if IsLiveOctoRecheck(ctx, ch) && AdmittedOctoScope(ctx) != nil {
+		a.recheckCalls.Add(1)
+	} else {
+		a.remoteCalls.Add(1)
+	}
+	if a.transientErr.Load() {
+		return nil, ErrOctoMembershipUnavailable
+	}
+	scope, err := a.webBridgeAdapter.AuthorizeExecution(ctx, ch, msg)
+	if scope != nil {
+		scope.AllowPublicWeb = a.webAllowed.Load()
+	}
+	return scope, err
+}
+
+func TestBindIMTurnWebUsesLocalRecheckWithoutRemoteCall(t *testing.T) {
+	fixture := newBridgeFixture(t)
+	adapter := &webRecheckObservingAdapter{webBridgeAdapter: &webBridgeAdapter{fixture.adapter}}
+	adapter.webAllowed.Store(true)
+	fixture.service.channels["channel"].Adapter = adapter
+	fixture.service.agentService.(*stubIMAgentService).agent.Config.WebSearchEnabled = true
+
+	msg := fixture.input(t, "owner", "group", "查最新公开政策")
+	scope, err := adapter.AuthorizeExecution(t.Context(), nil, msg)
+	require.NoError(t, err)
+	require.NoError(t, fixture.service.db.Exec("UPDATE im_channel_sessions SET metadata=?", []byte(sessionScopeMetadata(scope))).Error)
+	fixture.send(t, msg)
+	require.Len(t, fixture.service.qaQueue.queue, 1)
+	queued := fixture.service.qaQueue.queue[0]
+	defer queued.cancel()
+
+	guard := tools.WebEgressGuardFromContext(queued.ctx)
+	require.NotNil(t, guard)
+
+	// Reset counters after admission; mid-turn web_search/web_fetch authorization must
+	// go through local recheck (IsLiveOctoRecheck=true + AdmittedOctoScope!=nil) with 0 remote calls.
+	adapter.recheckCalls.Store(0)
+	adapter.remoteCalls.Store(0)
+	require.NoError(t, guard.Authorize(queued.ctx))
+	require.Equal(t, int32(1), adapter.recheckCalls.Load())
+	require.Equal(t, int32(0), adapter.remoteCalls.Load(), "mid-turn bindIMTurnWeb must not trigger remote admission calls")
+
+	// Transient unavailability must not be disguised as ErrScopeDenied.
+	adapter.transientErr.Store(true)
+	err = guard.Authorize(queued.ctx)
+	require.ErrorIs(t, err, ErrOctoMembershipUnavailable)
+	require.NotErrorIs(t, err, ErrScopeDenied)
+	adapter.transientErr.Store(false)
+
+	// Revoking AllowPublicWeb in live DB still blocks with ErrScopeDenied.
+	adapter.webAllowed.Store(false)
+	require.ErrorIs(t, guard.Authorize(queued.ctx), ErrScopeDenied)
+	adapter.webAllowed.Store(true)
+	require.NoError(t, guard.Authorize(queued.ctx))
+
+	// Disabling the channel in DB still blocks with ErrScopeDenied.
+	require.NoError(t, fixture.service.db.Exec("UPDATE im_channels SET enabled = 0 WHERE id = ?", queued.octoBinding.channelID).Error)
+	require.ErrorIs(t, guard.Authorize(queued.ctx), ErrScopeDenied)
+	require.Equal(t, int32(0), adapter.remoteCalls.Load())
 }

@@ -217,14 +217,24 @@ func TestSourceFileContentHashSelfHealAndBackfill(t *testing.T) {
 		require.NoError(t, s.db.Where("id = ?", "src").Take(&res).Error)
 		require.Equal(t, wantSHA, res.ContentHash)
 
-		// Also verify non-64-hex (32-char MD5) in resources.content_hash is healed on restricted CheckOpenOriginal.
+		// Also verify non-64-hex (32-char MD5) in resources.content_hash is healed on restricted VerifyOpenOriginalDigest
+		// (uncached path recomputes from openFileSource and atomically backfills DB) and on CheckOpenOriginal
+		// (fast-heals from pinned approval without re-reading storage).
 		require.NoError(t, s.db.Exec("UPDATE resources SET content_hash = ? WHERE id = 'src'", md5Hex).Error)
 		before := src.calls.Load()
+		require.NoError(t, store.VerifyOpenOriginalDigest(ctx, 1, released.Revision, "kb-a", "file", "resource://AbCdEfGhIjKlMnOpQrStUv", wantSHA))
+		require.Greater(t, src.calls.Load(), before, "VerifyOpenOriginalDigest must compute SHA-256 via openFileSource when content_hash is non-64-hex")
+
+		require.NoError(t, s.db.Where("id = ?", "src").Take(&res).Error)
+		require.Equal(t, wantSHA, res.ContentHash)
+
+		// CheckOpenOriginal heals non-64-hex content_hash back to wantSHA using the pinned approval fast path (0 extra storage reads).
+		require.NoError(t, s.db.Exec("UPDATE resources SET content_hash = ? WHERE id = 'src'", md5Hex).Error)
+		beforeCheck := src.calls.Load()
 		got, err := store.CheckOpenOriginal(ctx, 1, released.Revision, "kb-a", "file", "src")
 		require.NoError(t, err)
 		require.Equal(t, wantSHA, got)
-		require.Greater(t, src.calls.Load(), before)
-
+		require.Equal(t, beforeCheck, src.calls.Load(), "CheckOpenOriginal fast path should reuse pinned digest without extra storage read")
 		require.NoError(t, s.db.Where("id = ?", "src").Take(&res).Error)
 		require.Equal(t, wantSHA, res.ContentHash)
 

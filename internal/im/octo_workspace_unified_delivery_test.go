@@ -1081,7 +1081,7 @@ func TestMultiAgentAutoDeliverArtifactThreeFilesMidTurn(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newResendFixture(t)
-			require.NoError(t, f.service.db.AutoMigrate(&collaboration.Record{}))
+			require.NoError(t, f.service.db.AutoMigrate(&collaboration.Record{}, &collaboration.PayloadRecord{}, &collaboration.ChildRecord{}))
 			ctx, req, msg, collector, log := projectOutputContextFor(t, f, "生成 summary.md、products.csv、overview.html 并发送给我")
 			binding := req.octoBinding
 			require.NotNil(t, binding)
@@ -1093,16 +1093,25 @@ func TestMultiAgentAutoDeliverArtifactThreeFilesMidTurn(t *testing.T) {
 			require.NoError(t, g.TurnBarrier.ClaimLazyProjectTurn())
 			ctx = types.WithIMSandboxGrant(ctx, g)
 
-			// Attach guarded multi-agent auto team turn.
+			// Attach guarded multi-agent auto team turn so currentTeamPlan,
+			// plan.allowStaging, and projectDeliveryPlan are all exercised.
 			teamTurn := &octoTeamTurn{
+				guarded:   true,
 				authorize: func(context.Context) error { return nil },
 			}
 			ctx = teamTurn.attach(ctx, binding)
 			teamTurn.mu.Lock()
 			teamTurn.assistantID = msg.ID
-			teamTurn.status.GroupID = msg.ID
+			if tc.createGroupRow {
+				teamTurn.status.GroupID = msg.ID
+			}
 			teamTurn.status.PlanRevision = 0
 			teamTurn.mu.Unlock()
+
+			// Sanity-check that currentTeamPlan is active (not short-circuited).
+			plan, planErr := currentTeamPlan(ctx)
+			require.NoError(t, planErr)
+			require.NotNil(t, plan, "guarded teamTurn must produce an active teamPlan")
 
 			var groupScope collaboration.Scope
 			var groupRec collaboration.Group
@@ -1121,7 +1130,7 @@ func TestMultiAgentAutoDeliverArtifactThreeFilesMidTurn(t *testing.T) {
 				}
 				groupRec = collaboration.Group{
 					Scope:        groupScope,
-					Status:       "running",
+					Status:       "active",
 					PlanRevision: 0,
 					LocalOwner:   "worker",
 				}
@@ -1133,6 +1142,31 @@ func TestMultiAgentAutoDeliverArtifactThreeFilesMidTurn(t *testing.T) {
 					Data: string(raw), Status: groupRec.Status, Version: 1,
 				}).Error)
 			}
+
+			// Verify allowStaging enforces negative safety boundaries:
+			// stopping == true, failed == true, or PlanRevision > 0 must reject staging.
+			for _, neg := range []struct {
+				name  string
+				apply func(*octoTeamTurn)
+				reset func(*octoTeamTurn)
+			}{
+				{"stopping", func(tt *octoTeamTurn) { tt.stopping = true }, func(tt *octoTeamTurn) { tt.stopping = false }},
+				{"failed", func(tt *octoTeamTurn) { tt.failed = true }, func(tt *octoTeamTurn) { tt.failed = false }},
+				{"plan_revision", func(tt *octoTeamTurn) { tt.status.PlanRevision = 1 }, func(tt *octoTeamTurn) { tt.status.PlanRevision = 0 }},
+			} {
+				teamTurn.mu.Lock()
+				neg.apply(teamTurn)
+				teamTurn.mu.Unlock()
+				allowed, err := plan.allowStaging(ctx)
+				require.NoError(t, err, neg.name)
+				require.False(t, allowed, "allowStaging must reject when %s", neg.name)
+				teamTurn.mu.Lock()
+				neg.reset(teamTurn)
+				teamTurn.mu.Unlock()
+			}
+			allowed, err := plan.allowStaging(ctx)
+			require.NoError(t, err)
+			require.True(t, allowed, "allowStaging must permit mid-turn staging")
 
 			turn := &multiFileDeliveryFixture{newContinuityTurn(log, msg.ID, "revision-3"), files}
 			ctx = f.service.withWorkspaceDelivery(ctx, turn, msg.ID)
