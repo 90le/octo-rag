@@ -143,6 +143,20 @@ func createIMAssistantMessagePayload(sessionID, requestID string) *types.Message
 	}
 }
 
+func createIMCompletedAssistantMessagePayload(sessionID, content, requestID string) *types.Message {
+	msg := createIMAssistantMessagePayload(sessionID, requestID)
+	msg.Content = content
+	msg.IsCompleted = true
+	msg.IsFallback = false
+	msg.ExecutionContext.ResultSourceProof = &types.ResultSourceProof{
+		Version:   types.ResultSourceProofVersion,
+		Complete:  true,
+		Authority: types.SourceProofAuthorityRuntime,
+	}
+	collaboration.FinalizeMessageSourceProof(msg)
+	return msg
+}
+
 func collectIMKnowledgeReferences(dst *[]*types.SearchResult, refs interface{}) {
 	switch v := refs.(type) {
 	case []*types.SearchResult:
@@ -189,7 +203,13 @@ func applyIMCompleteDataToMessage(msg *types.Message, data event.AgentCompleteDa
 	msg.AgentDurationMs = data.TotalDurationMs
 	msg.ExecutionContext.ResultSourceProof = nil
 	if proof, ok := data.SourceProof.(*types.ResultSourceProof); ok {
-		msg.ExecutionContext.ResultSourceProof = collaboration.CloneResultSourceProof(proof)
+		cloned := collaboration.CloneResultSourceProof(proof)
+		if cloned != nil {
+			// Clear any pre-sealed digest so finalizeIMAssistantMessage seals
+			// over the final persisted msg.Content (after project/delivery suffixes).
+			cloned.AnswerDigest = ""
+		}
+		msg.ExecutionContext.ResultSourceProof = cloned
 	}
 	if usage, ok := data.Usage.(*types.TokenUsage); ok && usage != nil {
 		msg.Usage = usage
@@ -1937,19 +1957,13 @@ loop:
 		return s.failIMReply(ctx, finalMsg, ErrScopeDenied)
 	}
 	finalMsg.Content = answer
-	finalizeIMAssistantMessage(finalMsg, finalErr)
-	if strings.TrimSpace(finalMsg.Content) == "" {
-		finalMsg.Content = imNoAnswerFallback
-		if finalErr != nil {
-			finalMsg.Content = imQAFailureReplyForContext(ctx, finalErr)
-		}
-		finalMsg.IsFallback = true
-	}
+	markIMRunEnd(finalMsg, finalErr)
 	textArtifacts := s.persistIMDeliveredText(outCtx, finalMsg)
 	if event.CheckCompletionEvidence(outCtx) != nil {
 		s.cleanupIMDeliveredText(ctx, finalMsg, textArtifacts)
 		return s.failIMReply(ctx, finalMsg, ErrScopeDenied)
 	}
+	finalizeIMAssistantMessage(finalMsg, finalErr)
 	if err := s.messageService.UpdateMessage(outCtx, finalMsg); err != nil {
 		logger.Warnf(ctx, "[IM] Failed to update assistant message reason_code=%s", imLogReason(err))
 		s.cleanupIMDeliveredText(ctx, finalMsg, textArtifacts)
@@ -2440,13 +2454,14 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 		finalMsg.IsFallback = true
 	}
 	finalMsg.Content = answer
-	finalizeIMAssistantMessage(finalMsg, ctx.Err())
+	markIMRunEnd(finalMsg, ctx.Err())
 	outCtx := imOutboundContext(ctx)
 	textArtifacts := s.persistIMDeliveredText(outCtx, finalMsg)
 	if event.CheckCompletionEvidence(outCtx) != nil {
 		s.cleanupIMDeliveredText(ctx, finalMsg, textArtifacts)
 		return "", s.failIMReply(ctx, finalMsg, ErrScopeDenied)
 	}
+	finalizeIMAssistantMessage(finalMsg, ctx.Err())
 	deliveryState.record(finalMsg, textArtifacts)
 	if err := s.messageService.UpdateMessage(outCtx, finalMsg); err != nil {
 		logger.Warnf(ctx, "[IM] Failed to update assistant message reason_code=%s", imLogReason(err))

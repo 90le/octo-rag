@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Tencent/WeKnora/internal/im"
+	"github.com/Tencent/WeKnora/internal/im/octo/client"
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
 	"github.com/Tencent/WeKnora/internal/logger"
 )
@@ -29,7 +30,7 @@ var (
 	ErrRelayWriteUnknown = errors.New("unconfirmed Octo relay write receipt")
 	errRelayProtocol     = errors.New("invalid Octo relay channel or response")
 	errRelaySequenceGap  = errors.New("incomplete Octo relay message sequence gap")
-	errRelayQueryFailed  = errors.New("failed Octo query")
+	errRelayQueryFailed  = client.ErrRelayQueryFailed
 	errRelayDeleted      = errors.New("deleted Octo relay thread")
 	relayGroup           = regexp.MustCompile(`^[0-9a-fA-F]{32}$`)
 	relayBot             = regexp.MustCompile(`^[A-Za-z0-9_-]{1,124}_bot$`)

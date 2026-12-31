@@ -140,8 +140,7 @@ func HasKnowledgeSourceHistory(steps []types.AgentStep) bool {
 
 func resumeSourceFromRef(ref *types.SearchResult) (types.ResumeSource, bool) {
 	if ref == nil || ref.ID == "" || ref.KnowledgeID == "" || ref.KnowledgeBaseID == "" ||
-		ref.Content == "" || ref.ContentRevision < 0 ||
-		len(ref.SubChunkID) > 0 || len(ref.MatchedImages) > 0 || len(ref.EvidenceHandles) > 0 {
+		ref.Content == "" || ref.ContentRevision < 0 {
 		return types.ResumeSource{}, false
 	}
 	sum := sha256.Sum256([]byte(ref.Content))

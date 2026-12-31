@@ -28,13 +28,14 @@
 
 | 环节 | 代码与约束 |
 | --- | --- |
-| 收件 | [适配器](adapter.go)使用 Wukong v4 WebSocket。消息先记入[收件账本](inbox.go)，再入队。未由平台投递的离线消息不在本地账本覆盖范围内。User Bot 启动时异步尽力调用 [指令菜单发布](commands_menu.go)（`/v1/bot/setCommands`，App Bot 跳过）；斜杠解析自动放行 `/usr/local/bin/foo`、`/etc/hosts` 等 POSIX 路径。显式开启 `allow_voice_transcription`（默认关闭）后由 [语音封装](voice.go)转写直发或引用语音，转写结果永不触发管理或斜杠指令；显式配置 `send_mode=steer`（默认 `queue`）时仅在纯生成阶段安全融合同发送者纯文本补充（最多 4 次），其余情况回退 FIFO 排队 |
+| 收件 | [适配器](adapter.go)使用 Wukong v4 WebSocket（[协议层](wire/)）。消息先记入[收件账本](inbox.go)，再入队。未由平台投递的离线消息不在本地账本覆盖范围内。User Bot 启动时异步尽力调用 [指令菜单发布](commands_menu.go)（`/v1/bot/setCommands`，App Bot 跳过）；斜杠解析自动放行 `/usr/local/bin/foo`、`/etc/hosts` 等 POSIX 路径。显式开启 `allow_voice_transcription`（默认关闭）后由 [语音封装](voice.go)转写直发或引用语音，转写结果永不触发管理或斜杠指令；显式配置 `send_mode=steer`（默认 `queue`）时仅在纯生成阶段安全融合同发送者纯文本补充（最多 4 次），其余情况回退 FIFO 排队 |
 | 复核 | [渠道策略](../octo_channel_policy.go)保留收件时的 Bot 身份快照。[执行范围](../execution_scope.go)限制本轮知识库与工具。入队后、调用业务工具和发送前都需再次核验相应权限 |
 | 检索 | 复用知识库、文档、Wiki 与授权来源的只读工具。资料目录不能用作执行工作区。只有区域和 Agent 都允许时才启用公开网页搜索和读取 |
-| 回复 | 最终答案按原会话投递，使用平台 UID 和引用。长文本统一按单段目标 1,800 字符且整包 JSON 不超 9 KiB 自动分段（保留 Markdown 代码块围栏、表格表头与联系人实体），每段均引用原提问且群聊仅首段 `@` 提问人；超过 5 段且当前作用域开启 `allow_file_delivery` 且未禁发文件时，先上传发送完整 `.md` 附件（不支持时自动打 `.zip`）再发导读文本，上传前失败或未开权限则无缝退回全量分段文本。授权撤销后停止后续发送，重试按持久化分段进度续发，不重跑模型或业务写入。投递结果不确定时禁止自动重发 |
+| 回复 | 全部 6 个文本出站入口收敛至[统一出站引擎](outbound_engine.go)（协同纯函数子包 [format/](format/) 与传输/缓存子包 [client/](client/)），按原会话投递并使用平台 UID 和引用。长文本统一按单段目标 1,800 字符且整包 JSON 不超 9 KiB 自动分段（保留 Markdown 代码块围栏、表格表头与联系人实体），每段均引用原提问且群聊仅首段 `@` 提问人；超过 5 段且当前作用域开启 `allow_file_delivery` 且未禁发文件时，先上传发送完整 `.md` 附件（不支持时自动打 `.zip`）再发导读文本（网页桥接在启用数据库时同样走持久化 `octo_file_deliveries` 防重账本并使用确定性 UUIDv5 `client_msg_no`），上传前失败或未开权限则无缝退回全量分段文本。授权撤销后停止后续发送，重试按持久化分段进度续发，不重跑模型或业务写入。投递结果不确定时禁止自动重发 |
 | 进度 | [进度卡](progress.go)要求平台启用并声明支持 `ai.reasoning-process@0.4.1`，配合[WAF 弹性降级](waf.go)处理非官方/HTML 403 与 `compact` 400，并对长时帧做 SHA-256 语义指纹去重。[协作进度](team_progress.go)在原卡上更新成员状态。公共卡只展示固定标签和计数，卡片不可用时保留普通文本回答 |
 | 富媒与检索 | [富媒体编排](rich_media.go)提供 `type: 14`（9 KiB JSON 预算）组合与原生 `type: 2` 内联图片（超限或不支持自动回退 `type: 8`），并支持多图引用与 4 协程有界并发下载。[消息检索](search.go)封装服务端范围绑定的只读消息/文件/媒体检索与目标解析，严格复核当前会话权限 |
 | 变更确认 | [确认卡](card_confirm.go)只处理服务端已保存且可完整展示的知识变更预览。无法显示交互卡时使用原始文本确认指令。确认与取消必须由原发起人在原会话执行，重新校验操作编号、当前权限、版本和有效期 |
+| 子包分层 | 纯函数子包 [format/](format/) 零 `net/http` / DB / `internal/im` 依赖；传输与缓存子包 [client/](client/) 零 DB / `internal/im` 依赖；协议子包 [wire/](wire/) 零 DB / `internal/im` 依赖，由 [分层与无环守卫测试](layer_guard_test.go)自动拦截违规依赖与循环导入 |
 
 ## 在群里使用协作
 
