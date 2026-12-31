@@ -154,6 +154,7 @@ type IMProjectTurn struct {
 	unchangedProof   IMProjectOutputProof
 	mirrored         map[string]sandbox.IMProjectFile // successful guarded writes, by relative name
 	mirroredExisting map[string]sandbox.IMProjectFile // idempotent matches with existing working files
+	limits           types.IMProjectLimits
 }
 
 type imWorkspaceFreeBytes interface {
@@ -804,6 +805,8 @@ func (m *IMProjectTurnManager) openTurn(ctx context.Context, start IMProjectTurn
 	if err != nil {
 		return nil, imProjectStageError("claim", err)
 	}
+	limits := m.resolveEffectiveProjectLimits(ctx, tenant, pin, guard)
+	ctx = types.WithIMProjectLimits(ctx, limits)
 	head, err := store.Head(ctx, scope)
 	if err != nil {
 		return nil, imProjectStageError("head", err)
@@ -820,12 +823,12 @@ func (m *IMProjectTurnManager) openTurn(ctx context.Context, start IMProjectTurn
 				return nil, imProjectStageError("runtime", ErrWorkspaceUnavailable)
 			}
 		}
-		if validateProjectCapacity(head.Files) != nil {
+		if validateProjectCapacityWithLimits(head.Files, limits.MaxProjectBytes, limits.MaxFileBytes) != nil {
 			return nil, imProjectStageError("head_limit", ErrWorkspaceUnavailable)
 		}
 		for _, file := range head.Files {
-			if file.Size < 0 || file.Size > sandbox.IMMaxProjectFileBytes ||
-				file.Size > sandbox.IMMaxProjectBytes-restoreBytes {
+			if file.Size < 0 || file.Size > limits.MaxFileBytes ||
+				file.Size > limits.MaxProjectBytes-restoreBytes {
 				return nil, imProjectStageError("head_limit", ErrWorkspaceUnavailable)
 			}
 			restoreBytes += file.Size
@@ -869,7 +872,7 @@ func (m *IMProjectTurnManager) openTurn(ctx context.Context, start IMProjectTurn
 	}
 	handle := &IMProjectTurn{
 		manager: m, store: store, scope: scope, base: head, turn: turn,
-		guard: guard, grant: grant,
+		guard: guard, grant: grant, limits: limits,
 		reservationTTL: reservationTTL, renewCtx: context.WithoutCancel(ctx),
 		renewParentDone: ctx.Done(), renewStop: make(chan struct{}), abortCh: make(chan struct{}),
 	}
@@ -1070,7 +1073,8 @@ func (r imProjectToolReader) StatSessionFileWithDigest(ctx context.Context, sid,
 func (m *imGuardedSandbox) StatWorkingProjectFile(ctx context.Context, sid, file string, limit int64) (int64, string, error) {
 	if d := sessionFiles(ctx); d != nil {
 		rel, pathErr := d.relative(file)
-		if limit <= 0 || limit > sandbox.IMMaxProjectFileBytes {
+		_, maxFile := effectiveIMProjectLimits(ctx)
+		if limit <= 0 || limit > maxFile {
 			return 0, "", sandbox.ErrIMProjectCapacity
 		}
 		if pathErr != nil {
@@ -1149,7 +1153,8 @@ func (m *imGuardedSandbox) withWorkingProject(
 func (m *imGuardedSandbox) ReadWorkingProjectFile(ctx context.Context, sid, file string, limit int64) ([]byte, error) {
 	if d := sessionFiles(ctx); d != nil {
 		rel, pathErr := d.relative(file)
-		if pathErr != nil || limit <= 0 || limit > sandbox.IMMaxProjectFileBytes {
+		_, maxFile := effectiveIMProjectLimits(ctx)
+		if pathErr != nil || limit <= 0 || limit > maxFile {
 			return nil, sandbox.ErrIMProjectInvalid
 		}
 		var read SessionWorkspaceReadResult
@@ -1201,6 +1206,9 @@ func (m *imGuardedSandbox) WriteWorkingProjectFile(ctx context.Context, sid, fil
 func (t *IMProjectTurn) Apply(ctx context.Context) context.Context {
 	if t == nil || ctx == nil {
 		return ctx
+	}
+	if t.limits.MaxProjectBytes > 0 || t.limits.MaxFileBytes > 0 {
+		ctx = types.WithIMProjectLimits(ctx, t.limits)
 	}
 	ctx = t.manager.withOpenFiles(ctx)
 	ctx = context.WithValue(ctx, activeIMProjectKey{}, t.grant.TurnBarrier)
@@ -1578,8 +1586,18 @@ func (t *IMProjectTurn) deltas(
 	if !snapshot.Present && len(snapshot.Files) != 0 {
 		return nil, ErrWorkspaceManifest
 	}
+	maxProj, maxFile := effectiveIMProjectLimits(ctx)
+	snapshotMaxProj := maxProj
+	if len(t.mirrored) > 0 {
+		// Mirrored outputs are optional and may temporarily push the pre-filter
+		// container snapshot above policy session_bytes until reserveMirroredChanges
+		// drops them in favor of working edits. Still bound by tmpfs headroom.
+		if headroom := t.tmpfsHeadroomBytes(); headroom > snapshotMaxProj {
+			snapshotMaxProj = headroom
+		}
+	}
 	if len(snapshot.Files) > sandbox.IMMaxProjectFiles || snapshot.TotalBytes < 0 ||
-		snapshot.TotalBytes > sandbox.IMMaxProjectBytes {
+		snapshot.TotalBytes > snapshotMaxProj {
 		return nil, ErrWorkspaceManifest
 	}
 	used := make(map[string]bool)
@@ -1597,8 +1615,8 @@ func (t *IMProjectTurn) deltas(
 			return nil, ErrWorkspaceManifest
 		}
 		if seen[current.Path] || !restorableProjectPath(current.Path) ||
-			current.Size < 0 || current.Size > sandbox.IMMaxProjectFileBytes ||
-			current.Size > sandbox.IMMaxProjectBytes-total ||
+			current.Size < 0 || current.Size > maxFile ||
+			current.Size > snapshotMaxProj-total ||
 			strings.Count(current.Path, "/") > sandbox.IMMaxProjectDepth {
 			return nil, ErrWorkspaceManifest
 		}
@@ -1847,7 +1865,8 @@ func (t *IMProjectTurn) checkMirrorCapacity(ctx context.Context, files []Workspa
 			extra += f.Size
 		}
 	}
-	if total > sandbox.IMMaxProjectBytes || count > sandbox.IMMaxProjectFiles {
+	maxProj, _ := effectiveIMProjectLimits(ctx)
+	if total > maxProj || count > sandbox.IMMaxProjectFiles {
 		return sandbox.ErrIMProjectCapacity
 	}
 	return t.store.within(ctx, t.scope, "stage", func(tx *gorm.DB, h workspaceHead) error {
@@ -1923,11 +1942,12 @@ func (t *IMProjectTurn) reserveMirroredChanges(ctx context.Context, changes []Wo
 
 func (t *IMProjectTurn) matchesWorkingFile(ctx context.Context, sid, name string, wantSize int64, wantDigest string) (matched bool, exists bool) {
 	file := "/workspace/project/" + name
-	size, digest, err := t.guard.StatWorkingProjectFile(ctx, sid, file, sandbox.IMMaxProjectFileBytes)
+	_, maxFile := effectiveIMProjectLimits(ctx)
+	size, digest, err := t.guard.StatWorkingProjectFile(ctx, sid, file, maxFile)
 	if err != nil {
 		// Fall back to bounded read if the backend lacks WorkingProjectFileStatter.
 		if errors.Is(err, types.ErrIMSandboxDenied) {
-			body, readErr := t.guard.ReadWorkingProjectFile(ctx, sid, file, sandbox.IMMaxProjectFileBytes)
+			body, readErr := t.guard.ReadWorkingProjectFile(ctx, sid, file, maxFile)
 			if readErr != nil {
 				return false, false
 			}
@@ -1945,9 +1965,10 @@ func (t *IMProjectTurn) matchesWorkingFile(ctx context.Context, sid, name string
 // and SHA-256, treat it as idempotent success while keeping conflict protection
 // when content differs.
 func (t *IMProjectTurn) MirrorOutput(ctx context.Context, name string, data []byte) error {
+	_, maxFile := effectiveIMProjectLimits(ctx)
 	if t == nil || ctx == nil || t.guard == nil || t.grant.TurnBarrier == nil ||
 		ctx.Value(activeIMProjectKey{}) != t.grant.TurnBarrier || !restorableProjectPath(name) ||
-		strings.Contains(name, "/") || len(data) > sandbox.IMMaxProjectFileBytes {
+		strings.Contains(name, "/") || int64(len(data)) > maxFile {
 		return types.ErrIMSandboxDenied
 	}
 	digest := workspaceDigest(data)
@@ -2088,7 +2109,8 @@ func (t *IMProjectTurn) ReadWorkspaceDelivery(ctx context.Context, rel, revision
 		return nil, ErrWorkspaceManifest
 	}
 	if revision == "" {
-		return t.guard.ReadWorkingProjectFile(ctx, t.scope.SessionID, projectRoot+"/"+rel, sandbox.IMMaxProjectFileBytes)
+		_, maxFile := effectiveIMProjectLimits(ctx)
+		return t.guard.ReadWorkingProjectFile(ctx, t.scope.SessionID, projectRoot+"/"+rel, maxFile)
 	}
 	// Historical reads participate in the same admission and drain as
 	// direct file operations, even if the turn has hydrated a container.
@@ -2124,7 +2146,7 @@ func (t *IMProjectTurn) VerifyWorkspaceDelivery(ctx context.Context, rel, revisi
 		return err
 	}
 	f, ok := projectFile(m, rel)
-	if !ok || f.SHA256 != digest || f.Size > sandbox.IMMaxAttachmentBytes {
+	if !ok || f.SHA256 != digest || f.Size > effectiveIMAttachmentBytes(ctx) {
 		return ErrWorkspaceConflict
 	}
 	if revision != head {
@@ -2160,7 +2182,7 @@ func (t *IMProjectTurn) BindWorkspaceDelivery(ctx context.Context, rel, revision
 // authority, membership and the exact persisted download under those locks.
 func (t *IMProjectTurn) BindWorkspaceDeliveryTx(ctx context.Context, tx *gorm.DB, rel, revision, messageID string, index int, artifact types.MessageArtifact) error {
 	if tx == nil || t.turn == nil || t.turn.request.TurnID != messageID || index < 0 || path.Base(rel) != artifact.FileName ||
-		artifact.SourcePath != sandbox.IMWorkspaceSourcePath(rel, sandbox.LegacyIMProject(ctx)) || artifact.FileSize > sandbox.IMMaxAttachmentBytes ||
+		artifact.SourcePath != sandbox.IMWorkspaceSourcePath(rel, sandbox.LegacyIMProject(ctx)) || artifact.FileSize > effectiveIMAttachmentBytes(ctx) ||
 		t.direct == nil || !t.direct.closed.Load() || !t.direct.validMember(rel) || t.grant.TurnBarrier.CheckLease(ctx) != nil {
 		return ErrWorkspaceConflict
 	}

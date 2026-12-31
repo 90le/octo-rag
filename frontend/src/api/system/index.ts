@@ -820,6 +820,7 @@ export interface SandboxDockerConfig {
   tls_cert_path?: string
   cpu_limit?: number
   memory_limit_mb?: number
+  workspace_tmpfs_mb?: number
   pids_limit?: number
   network_mode?: string
   runtime?: string

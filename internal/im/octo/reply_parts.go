@@ -323,6 +323,31 @@ func (a *Adapter) channelAllowsFileDelivery(ctx context.Context) bool {
 	return im.GetExplicitBool(cfg, "allow_file_delivery")
 }
 
+func (a *Adapter) channelMaxAttachmentBytes(ctx context.Context) int64 {
+	if limit := types.IMAttachmentLimitFromContext(ctx); limit > 0 {
+		return limit
+	}
+	if a == nil || a.db == nil || a.channelID == "" || a.tenantID == 0 {
+		return maxGeneratedFileBytes
+	}
+	var ch im.IMChannel
+	if err := a.db.WithContext(ctx).
+		Select("credentials").
+		Where("id = ? AND tenant_id = ? AND enabled = ?", a.channelID, a.tenantID, true).
+		First(&ch).Error; err != nil {
+		return maxGeneratedFileBytes
+	}
+	cfg, err := im.ParseCredentials(ch.Credentials)
+	if err != nil {
+		return maxGeneratedFileBytes
+	}
+	mb, err := im.ReadOctoMaxAttachmentMB(cfg)
+	if err != nil {
+		return maxGeneratedFileBytes
+	}
+	return int64(mb) << 20
+}
+
 // deliverOverflowMarkdownFile uploads and sends fullContent as a deterministic
 // .md attachment (auto-zipping if Octo rejects .md). It checks the durable
 // file journal first so a crash after the file reached "sent" recovers cleanly

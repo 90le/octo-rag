@@ -200,6 +200,11 @@
                 <t-input-number v-model="docker.memory_limit_mb" :min="0" theme="column"
                   placeholder="2048" />
               </t-form-item>
+              <t-form-item :label="$t('settings.sandbox.dockerWorkspaceTmpfs')"
+                :tips="$t('settings.sandbox.dockerWorkspaceTmpfsHelp')">
+                <t-input-number v-model="docker.workspace_tmpfs_mb" :min="0" :max="2048" :step="64"
+                  theme="column" placeholder="512" />
+              </t-form-item>
               <t-form-item :label="$t('settings.sandbox.dockerPidsLimit')"
                 :tips="$t('settings.sandbox.dockerPidsLimitHelp')">
                 <t-input-number v-model="docker.pids_limit" :min="0" theme="column"

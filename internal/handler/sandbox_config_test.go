@@ -206,6 +206,7 @@ func TestSandboxConfigValidationSentinelsMapTo400(t *testing.T) {
 		{"named backend unsupported", service.ErrNamedSandboxBackendUnsupported},
 		{"unknown backend", fmt.Errorf("%w %q", sandbox.ErrUnsupportedSandboxType, "quantum")},
 		{"unsafe endpoint", fmt.Errorf("%w: host is private", sandbox.ErrUnsafeOutboundURL)},
+		{"invalid docker tmpfs", fmt.Errorf("%w: workspace_tmpfs_mb out of range", sandbox.ErrInvalidDockerConfig)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())

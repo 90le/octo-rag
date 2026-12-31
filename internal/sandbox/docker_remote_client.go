@@ -225,15 +225,16 @@ func (c *DockerRemoteClient) isIMContainerActive(sandboxID string) bool {
 
 // dockerRuntimeSettings is the per-config slice of Config the adapter reads.
 type dockerRuntimeSettings struct {
-	Image       string
-	CPULimit    float64
-	MemoryBytes int64
-	PidsLimit   int64
-	NetworkMode string
-	Runtime     string
-	IdleTTL     time.Duration
-	HTTPTimeout time.Duration
-	Endpoint    dockerEndpoint
+	Image               string
+	CPULimit            float64
+	MemoryBytes         int64
+	WorkspaceTmpfsBytes int64
+	PidsLimit           int64
+	NetworkMode         string
+	Runtime             string
+	IdleTTL             time.Duration
+	HTTPTimeout         time.Duration
+	Endpoint            dockerEndpoint
 }
 
 // NewDockerRemoteClient builds the adapter for one workspace config, reusing
@@ -296,14 +297,15 @@ func dockerSettingsFromConfig(cfg *Config) (dockerRuntimeSettings, error) {
 		return dockerRuntimeSettings{}, errors.New("sandbox: docker backend requires an image")
 	}
 	settings := dockerRuntimeSettings{
-		Image:       image,
-		CPULimit:    cfg.DockerCPULimit,
-		MemoryBytes: cfg.DockerMemoryBytes,
-		PidsLimit:   cfg.DockerPidsLimit,
-		NetworkMode: strings.TrimSpace(cfg.DockerNetworkMode),
-		Runtime:     strings.TrimSpace(cfg.DockerRuntime),
-		IdleTTL:     cfg.DockerIdleTTL,
-		HTTPTimeout: cfg.DockerHTTPTimeout,
+		Image:               image,
+		CPULimit:            cfg.DockerCPULimit,
+		MemoryBytes:         cfg.DockerMemoryBytes,
+		WorkspaceTmpfsBytes: cfg.DockerWorkspaceTmpfsBytes,
+		PidsLimit:           cfg.DockerPidsLimit,
+		NetworkMode:         strings.TrimSpace(cfg.DockerNetworkMode),
+		Runtime:             strings.TrimSpace(cfg.DockerRuntime),
+		IdleTTL:             cfg.DockerIdleTTL,
+		HTTPTimeout:         cfg.DockerHTTPTimeout,
 		Endpoint: dockerEndpoint{
 			Host:         strings.TrimSpace(cfg.DockerHost),
 			TLSCertPath:  strings.TrimSpace(cfg.DockerTLSCertPath),
@@ -1204,7 +1206,7 @@ func (c *DockerRemoteClient) ReadFileBounded(
 	ctx context.Context, handle RemoteSandboxHandle, filePath string, limit int64,
 ) ([]byte, error) {
 	clean, err := dockerCleanPath("ReadFileBounded", filePath)
-	if err != nil || limit <= 0 || limit > IMMaxDockerOutputBytes {
+	if err != nil || limit <= 0 || limit > imDockerOutputMaxBytes(ctx) {
 		return nil, errors.New("invalid bounded sandbox file read")
 	}
 	const script = `import os,stat,sys

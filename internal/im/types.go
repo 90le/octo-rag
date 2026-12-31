@@ -134,6 +134,11 @@ func SummarizeIMChannelsForRole(channels []IMChannel, role types.TenantRole) []I
 		public["allow_sandbox_skills"] = GetExplicitBool(config, "allow_sandbox_skills")
 		public["allow_voice_transcription"] = GetExplicitBool(config, "allow_voice_transcription")
 		public["send_mode"] = OctoSendMode(config)
+		maxAttachMB := types.DefaultIMAttachmentMB
+		if parsed, err := ReadOctoMaxAttachmentMB(config); err == nil {
+			maxAttachMB = parsed
+		}
+		public["max_attachment_mb"] = maxAttachMB
 		if ids, err := managedCandidateIDs(config); err == nil && len(ids) > 0 {
 			public["im_sandbox_candidate_ids"] = ids
 		}
@@ -270,6 +275,9 @@ func (ch *IMChannel) validateSessionMode() error {
 			return err
 		}
 		if _, err := ReadOctoSendMode(config); err != nil {
+			return err
+		}
+		if _, err := ReadOctoMaxAttachmentMB(config); err != nil {
 			return err
 		}
 		for _, key := range []string{

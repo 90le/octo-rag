@@ -434,7 +434,8 @@ func (s *SessionWorkspaceService) ReadVersion(ctx context.Context, scope Workspa
 	if !workspaceID(id) {
 		return SessionWorkspaceReadResult{}, ErrWorkspaceManifest
 	}
-	return s.read(ctx, scope, rel, id, sandbox.IMMaxProjectFileBytes)
+	_, maxFile := effectiveIMProjectLimits(ctx)
+	return s.read(ctx, scope, rel, id, maxFile)
 }
 
 func (s *SessionWorkspaceService) read(ctx context.Context, scope WorkspaceScope, rel, id string, maxBytes int64) (SessionWorkspaceReadResult, error) {
@@ -463,7 +464,8 @@ func (s *SessionWorkspaceService) read(ctx context.Context, scope WorkspaceScope
 				return err
 			}
 			current, ok := projectFile(m, rel)
-			if !ok || current.Size > maxBytes || current.Size > sandbox.IMMaxProjectFileBytes {
+			_, maxFile := effectiveIMProjectLimits(ctx)
+			if !ok || current.Size > maxBytes || current.Size > maxFile {
 				return ErrWorkspaceUnavailable
 			}
 			next := objects[current.Resource]
@@ -679,19 +681,29 @@ func projectPathBytes(rel string) int {
 }
 
 func validateProjectCapacity(files []WorkspaceFile) error {
+	return validateProjectCapacityWithLimits(files, sandbox.IMMaxProjectBytes, sandbox.IMMaxProjectFileBytes)
+}
+
+func validateProjectCapacityWithLimits(files []WorkspaceFile, maxProjectBytes, maxFileBytes int64) error {
+	if maxProjectBytes <= 0 {
+		maxProjectBytes = sandbox.IMMaxProjectBytes
+	}
+	if maxFileBytes <= 0 {
+		maxFileBytes = sandbox.IMMaxProjectFileBytes
+	}
 	dirs := map[string]bool{}
 	var total int64
 	// Fixed-size SHA-256 strings are always 64 ASCII bytes.
 	encoded := len(`{"present":true,"digest":"","total_bytes":,"files":[]}`) + 64
 	for i, f := range files {
-		if f.Size < 0 || f.Size > sandbox.IMMaxProjectFileBytes || len(f.Path) > sandbox.IMMaxProjectPathBytes || strings.Count(f.Path, "/") > sandbox.IMMaxProjectDepth {
+		if f.Size < 0 || f.Size > maxFileBytes || len(f.Path) > sandbox.IMMaxProjectPathBytes || strings.Count(f.Path, "/") > sandbox.IMMaxProjectDepth {
 			return sandbox.ErrIMProjectCapacity
 		}
 		total += f.Size
 		for j := strings.LastIndexByte(f.Path, '/'); j >= 0; j = strings.LastIndexByte(f.Path[:j], '/') {
 			dirs[f.Path[:j]] = true
 		}
-		if len(dirs)+len(files) > sandbox.IMMaxProjectFiles || total > sandbox.IMMaxProjectBytes {
+		if len(dirs)+len(files) > sandbox.IMMaxProjectFiles || total > maxProjectBytes {
 			return sandbox.ErrIMProjectCapacity
 		}
 		if i != 0 {
@@ -716,7 +728,14 @@ func restorableProjectPath(rel string) bool {
 }
 
 func validateProjectEntry(files []WorkspaceFile, rel string, size int64) error {
-	if !restorableProjectPath(rel) || len(rel) > sandbox.IMMaxProjectPathBytes || strings.Count(rel, "/") > sandbox.IMMaxProjectDepth || size < 0 || size > sandbox.IMMaxProjectFileBytes {
+	return validateProjectEntryWithLimit(files, rel, size, sandbox.IMMaxProjectFileBytes)
+}
+
+func validateProjectEntryWithLimit(files []WorkspaceFile, rel string, size, maxFileBytes int64) error {
+	if maxFileBytes <= 0 {
+		maxFileBytes = sandbox.IMMaxProjectFileBytes
+	}
+	if !restorableProjectPath(rel) || len(rel) > sandbox.IMMaxProjectPathBytes || strings.Count(rel, "/") > sandbox.IMMaxProjectDepth || size < 0 || size > maxFileBytes {
 		return ErrWorkspaceManifest
 	}
 	parts := strings.Split(rel, "/")
@@ -739,12 +758,16 @@ func validateProjectEntry(files []WorkspaceFile, rel string, size int64) error {
 }
 
 func validateProjectWrite(head *WorkspaceManifest, req SessionWorkspaceWriteRequest) (WorkspaceFile, error) {
+	return validateProjectWriteWithLimits(head, req, sandbox.IMMaxProjectBytes, sandbox.IMMaxProjectFileBytes)
+}
+
+func validateProjectWriteWithLimits(head *WorkspaceManifest, req SessionWorkspaceWriteRequest, maxProjectBytes, maxFileBytes int64) (WorkspaceFile, error) {
 	rel := req.RelPath
 	var files []WorkspaceFile
 	if head != nil {
 		files = head.Files
 	}
-	if err := validateProjectEntry(files, rel, int64(len(req.Data))); err != nil {
+	if err := validateProjectEntryWithLimit(files, rel, int64(len(req.Data)), maxFileBytes); err != nil {
 		return WorkspaceFile{}, err
 	}
 	old, found := projectFile(head, rel)
@@ -758,7 +781,7 @@ func validateProjectWrite(head *WorkspaceManifest, req SessionWorkspaceWriteRequ
 			candidate = append(candidate, f)
 		}
 	}
-	return old, validateProjectCapacity(candidate)
+	return old, validateProjectCapacityWithLimits(candidate, maxProjectBytes, maxFileBytes)
 }
 
 // WriteFile commits one CAS-checked edit and preserves sibling files.
@@ -806,7 +829,8 @@ func (s *SessionWorkspaceService) WriteFile(ctx context.Context, scope Workspace
 			if readErr != nil {
 				return zero, readErr
 			}
-			if _, conflict := validateProjectWrite(current, req); conflict != nil {
+			maxProj, maxFile := effectiveIMProjectLimits(ctx)
+			if _, conflict := validateProjectWriteWithLimits(current, req, maxProj, maxFile); conflict != nil {
 				return zero, conflict
 			}
 		}
@@ -820,7 +844,8 @@ func (s *SessionWorkspaceService) write(ctx context.Context, head *WorkspaceMani
 	if err := s.check(ctx, s.scope); err != nil {
 		return nil, err
 	}
-	old, err := validateProjectWrite(head, req)
+	maxProj, maxFile := effectiveIMProjectLimits(ctx)
+	old, err := validateProjectWriteWithLimits(head, req, maxProj, maxFile)
 	if err != nil {
 		return nil, err
 	}

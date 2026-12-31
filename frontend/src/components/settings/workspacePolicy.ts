@@ -3,11 +3,6 @@ export const byteLimits = ['session_bytes', 'user_bytes', 'tenant_bytes', 'file_
 export const retentionLimits = ['idle_days', 'versions', 'reminder_days', 'trash_days'] as const
 export const limits = [...byteLimits, ...retentionLimits] as const
 export type ByteUnit = 'B' | 'MiB' | 'GiB'
-export const IM_WORKSPACE_HARD_CAPS = {
-  activeBytes: 384 * 1024 * 1024,
-  fileBytes: 100 * 1024 * 1024,
-  attachmentBytes: 20 * 1024 * 1024,
-} as const
 
 const factors = { B: 1, MiB: 1024 ** 2, GiB: 1024 ** 3 }
 

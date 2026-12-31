@@ -30,3 +30,17 @@ test('IMChannelPanel exposes opt-in allow_voice_transcription (default false) an
   assert.match(source, /formData\.credentials\.send_mode\s*=\s*'queue'/)
   assert.match(source, /formData\.credentials\.send_mode\s*=\s*'steer'/)
 })
+
+test('IMChannelPanel exposes configurable max_attachment_mb (1-100, default 20) with 3-locale labels', () => {
+  for (const locale of ['zh-CN', 'zh-TW', 'en-US'] as const) {
+    const bundle = channelLabels[locale]
+    for (const key of ['maxAttachmentMb', 'maxAttachmentMbHint', 'maxAttachmentMbInvalid'] as const) {
+      assert.equal(typeof bundle[key], 'string', `${locale}.${key} missing`)
+      assert.ok(bundle[key].trim().length > 0, `${locale}.${key} empty`)
+    }
+  }
+  const source = readFileSync(new URL('./IMChannelPanel.vue', import.meta.url), 'utf8')
+  assert.match(source, /max_attachment_mb:\s*20/)
+  assert.match(source, /v-model="formData\.credentials\.max_attachment_mb"/)
+  assert.match(source, /rawMaxAttachment < 1 \|\| rawMaxAttachment > 100/)
+})

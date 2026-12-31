@@ -247,7 +247,7 @@ func (t *EditSandboxFileTool) Execute(ctx context.Context, args json.RawMessage)
 
 	// This tool is read-modify-write, so it has to hold the path against
 	// concurrent siblings for the whole span, not just the write.
-	fileLimit := sandboxMutationLimit(editor, maxWriteSandboxBytes)
+	fileLimit := sandboxMutationLimit(ctx, editor, maxWriteSandboxBytes)
 	release := t.mutations.lockSession(ctx, sessionID, mutationPath(ctx, editor, clean))
 	if release == nil {
 		return &types.ToolResult{Error: ctx.Err().Error()}, nil
@@ -415,7 +415,7 @@ func (t *EditSandboxFileTool) Execute(ctx context.Context, args json.RawMessage)
 	attachSandboxDiffStats(data, added, removed)
 	return &types.ToolResult{
 		Success:     true,
-		Output:      workspaceSizeNotice(editor, len(content)) + output + "sha256=" + digest + "\n",
+		Output:      workspaceSizeNotice(ctx, editor, len(content)) + output + "sha256=" + digest + "\n",
 		OutputFiles: sandboxOutputLinksIn(layoutOutputDir(layout), clean),
 		Data:        data,
 	}, nil

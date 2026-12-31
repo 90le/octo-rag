@@ -193,6 +193,7 @@ func (s *Service) deliverTeamOutputs(ctx context.Context, msg *types.Message) (s
 	var missing bool
 	var total int64
 	validate := port.ValidateFileDeliveryAuthority
+	maxAttachBytes := effectiveIMAttachmentBytes(call)
 	for _, output := range outputs {
 		for j := 0; j < max(1, len(output.Files)); j++ {
 			if len(files) >= maxDirectIMArtifactFiles || validate(call) != nil {
@@ -203,7 +204,7 @@ func (s *Service) deliverTeamOutputs(ctx context.Context, msg *types.Message) (s
 			var file types.MessageArtifact
 			if len(output.Files) == 0 {
 				name, body := teamTextResult(question, output.Answer)
-				if len(body) == 0 || int64(len(body)) > maxIMBundleZipBytes-total {
+				if len(body) == 0 || int64(len(body)) > maxAttachBytes-total {
 					missing = true
 					continue
 				}
@@ -211,7 +212,7 @@ func (s *Service) deliverTeamOutputs(ctx context.Context, msg *types.Message) (s
 				file, err = collector.PersistDeliveredText(call, msg.SessionID, msg.ID, b.tenantID, name, data, validate)
 			} else {
 				source := output.Files[j]
-				if !teamFileNameAllowed(question, source.FileName) || source.FileSize > maxIMBundleZipBytes-total {
+				if !teamFileNameAllowed(question, source.FileName) || source.FileSize > maxAttachBytes-total {
 					missing = true
 					continue
 				}

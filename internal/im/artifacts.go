@@ -343,6 +343,9 @@ func (s *Service) beginIMArtifactTurn(ctx context.Context, req *qaRequest) conte
 			s.octoArtifactGuard = true
 		})
 	}
+	if req.scope != nil {
+		ctx = types.WithIMAttachmentLimit(ctx, req.scope.EffectiveMaxAttachmentBytes())
+	}
 	if req.scope != nil && req.scope.AllowFileDelivery && req.teamFollowup == nil && hasOutputBinding(req) {
 		// The sandbox admission carries execution capabilities. Bind the
 		// independent delivery bit here only for the original parent turn,
@@ -449,7 +452,7 @@ func (s *Service) beginIMArtifactTurn(ctx context.Context, req *qaRequest) conte
 
 // Only a successful Begin establishes persistence. Preserve other channel
 // guidance appended before or after the initial output instruction.
-func (st *imTurnState) useProjectDeliveryInstruction(grant types.IMSandboxGrant, legacyLayout bool) {
+func (st *imTurnState) useProjectDeliveryInstruction(ctx context.Context, grant types.IMSandboxGrant, legacyLayout bool) {
 	t := st.artifactTurn
 	if t == nil || !grant.AllowFileDelivery || st.saveOnly || st.prohibitPersistence || st.prohibitFileDelivery || st.privateOriginalTurn {
 		return
@@ -458,10 +461,15 @@ func (st *imTurnState) useProjectDeliveryInstruction(grant types.IMSandboxGrant,
 	if legacyLayout {
 		location = "在 /workspace/project/"
 	}
-	instruction := "会话工作区启用时，" + location + " 编辑和保存持久化文件（单文件 100 MiB，总计 384 MiB（受持久化策略约束），模型直读 8 MiB），Shell 和技能也遵循本轮布局。" +
-		"/workspace/input/ 只读，输入、.skills/、/tmp/ 和 /workspace/tmp/ 不跨轮保留。" +
-		"仅在用户明确要求发送时使用 deliver_artifact(workspace_path=...)，历史版本先用 list_sandbox_files(path=文件路径, include_versions=true) 查询准确的 workspace_revision，找不到时不可改发最新版。" +
-		"单附件上限 20 MiB，超限文件保存后可登录网页版会话工作区下载，或拆分、压缩后再发送。暂存后等待系统回执，勿重复投递。"
+	maxProj, maxFile := effectiveIMProjectLimits(ctx)
+	maxAttach := effectiveIMAttachmentBytes(ctx)
+	instruction := fmt.Sprintf(
+		"会话工作区启用时，%s 编辑和保存持久化文件（单文件 %d MiB，总计 %d MiB（受持久化策略约束），模型直读 8 MiB），Shell 和技能也遵循本轮布局。"+
+			"/workspace/input/ 只读，输入、.skills/、/tmp/ 和 /workspace/tmp/ 不跨轮保留。"+
+			"仅在用户明确要求发送时使用 deliver_artifact(workspace_path=...)，历史版本先用 list_sandbox_files(path=文件路径, include_versions=true) 查询准确的 workspace_revision，找不到时不可改发最新版。"+
+			"单附件上限 %d MiB，超限文件保存后可登录网页版会话工作区下载，或拆分、压缩后再发送。暂存后等待系统回执，勿重复投递。",
+		location, maxFile>>20, maxProj>>20, maxAttach>>20,
+	)
 	if grant.AllowShell || grant.AllowSkills {
 		instruction += "旧技能仍可使用 /workspace/output/ 自动收集。"
 	}
@@ -937,7 +945,7 @@ func (s *Service) buildIMArtifactBundleZip(
 	if err := zw.Close(); err != nil {
 		return nil, nil, err
 	}
-	if buf.Len() == 0 || buf.Len() > maxIMBundleZipBytes {
+	if buf.Len() == 0 || int64(buf.Len()) > effectiveIMAttachmentBytes(callCtx) {
 		return nil, nil, errors.New("bundle zip exceeds size limit")
 	}
 	return buf.Bytes(), memberNames, nil
@@ -1274,7 +1282,7 @@ func renderIMArtifactAnswer(answer string, names []string, uncertain bool) strin
 }
 
 func (s *Service) readIMArtifact(ctx context.Context, artifact types.MessageArtifact) ([]byte, error) {
-	const maxBytes int64 = 20 << 20
+	maxBytes := effectiveIMAttachmentBytes(ctx)
 	if s.defaultFileSvc == nil || artifact.FileSize <= 0 || artifact.FileSize > maxBytes ||
 		artifact.ContentHash == "" {
 		return nil, errors.New("invalid captured artifact")

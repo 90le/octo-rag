@@ -260,13 +260,14 @@ func (s *Service) deliverExternalFiles(ctx context.Context, msg *types.Message, 
 	for _, f := range existing {
 		total += f.FileSize
 	}
+	maxAttachBytes := effectiveIMAttachmentBytes(ctx)
 	var added types.MessageArtifacts
 	var origins []externalFileOrigin
 	var checks []func(context.Context) error
 	var notes []string
 	for _, candidate := range candidates {
 		if len(existing)+len(added) >= maxDirectIMArtifactFiles || !externalOriginalNameAllowed(q, candidate.Name) ||
-			!types.MatchesRequestedArtifactType(q, candidate.Name) || candidate.Size > maxIMBundleZipBytes-total {
+			!types.MatchesRequestedArtifactType(q, candidate.Name) || candidate.Size > maxAttachBytes-total {
 			continue
 		}
 		check := func(c context.Context) error {
@@ -283,7 +284,7 @@ func (s *Service) deliverExternalFiles(ctx context.Context, msg *types.Message, 
 			continue
 		}
 		data, err := candidate.bytes(call)
-		if err != nil || int64(len(data)) > maxIMBundleZipBytes-total {
+		if err != nil || int64(len(data)) > maxAttachBytes-total {
 			continue
 		}
 		file, err := collector.PersistExternalOriginal(call, msg.SessionID, msg.ID, b.tenantID, candidate.Name, data, port.ValidateFileDeliveryAuthority)

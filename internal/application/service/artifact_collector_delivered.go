@@ -93,7 +93,7 @@ func (c *ArtifactCollector) PersistExternalOriginal(ctx context.Context, session
 	tid, valid := types.SessionTenantIDFromContext(ctx)
 	if !ok || !valid || sid != sessionID || tid != tenant || tenant == 0 || sessionID == "" || messageID == "" || c == nil || c.fileService == nil || authorize == nil ||
 		name == "" || name != path.Base(name) || name == "." || name == ".." || strings.ContainsAny(name, "\\\r\n\x00") || len(name) > 255 || !utf8.ValidString(name) ||
-		len(data) == 0 || len(data) > 20<<20 || ctx.Err() != nil || authorize(ctx) != nil {
+		len(data) == 0 || int64(len(data)) > effectiveIMAttachmentBytes(ctx) || ctx.Err() != nil || authorize(ctx) != nil {
 		return types.MessageArtifact{}, errors.New("invalid external original")
 	}
 	file, stored := c.persistBytes(ctx, sessionID, messageID, tenant, sandbox.RemoteDirEntry{Name: name}, data, artifactContentHash(data), authorize)

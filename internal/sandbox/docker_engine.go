@@ -122,7 +122,19 @@ const (
 	DefaultDockerMemoryLimit int64 = 2 * 1024 * 1024 * 1024
 	DefaultDockerCPULimit          = 2.0
 	DefaultDockerPidsLimit   int64 = 512
+
+	// DefaultIMWorkspaceTmpfsMB and bounds guard the /workspace tmpfs size on IM
+	// Docker containers so tmpfs cannot starve container memory or trigger OOM.
+	DefaultIMWorkspaceTmpfsMB    = 512
+	MinIMWorkspaceTmpfsMB        = 256
+	MaxIMWorkspaceTmpfsMB        = 2048
+	DefaultIMWorkspaceTmpfsBytes = int64(DefaultIMWorkspaceTmpfsMB) << 20
+	MinIMWorkspaceTmpfsBytes     = int64(MinIMWorkspaceTmpfsMB) << 20
+	MaxIMWorkspaceTmpfsBytes     = int64(MaxIMWorkspaceTmpfsMB) << 20
 )
+
+// ErrInvalidDockerConfig marks an out-of-range or unsafe Docker runtime setting.
+var ErrInvalidDockerConfig = errors.New("sandbox: invalid docker configuration")
 
 // dockerSandboxCapabilities are granted back after CapDrop=ALL.
 //
@@ -338,6 +350,61 @@ func ValidateDockerNetworkMode(mode string) error {
 	return fmt.Errorf(
 		"sandbox: docker network mode %q is not allowed; use \"bridge\" or \"none\"",
 		mode)
+}
+
+// ValidateDockerWorkspaceTmpfsMB enforces the OOM guardrail for the IM
+// /workspace tmpfs size: 0 means unset (defaults to 512 MiB); any explicit
+// value must satisfy 256 MiB <= tmpfsMB <= min(2048, containerMemoryMB/2).
+func ValidateDockerWorkspaceTmpfsMB(tmpfsMB int, containerMemoryBytes int64) error {
+	if tmpfsMB == 0 {
+		return nil
+	}
+	if containerMemoryBytes <= 0 {
+		containerMemoryBytes = DefaultDockerMemoryLimit
+	}
+	containerMemoryMB := int(containerMemoryBytes >> 20)
+	maxAllowedMB := min(MaxIMWorkspaceTmpfsMB, containerMemoryMB/2)
+	if tmpfsMB < MinIMWorkspaceTmpfsMB || tmpfsMB > maxAllowedMB {
+		return fmt.Errorf(
+			"%w: workspace_tmpfs_mb (%d MiB) must be between %d and %d MiB (at most half of container memory %d MiB)",
+			ErrInvalidDockerConfig, tmpfsMB, MinIMWorkspaceTmpfsMB, maxAllowedMB, containerMemoryMB,
+		)
+	}
+	return nil
+}
+
+// EffectiveIMWorkspaceTmpfsBytes resolves the effective /workspace tmpfs size
+// in bytes for an IM container, respecting the 256..min(2048, memory/2) ceiling.
+func EffectiveIMWorkspaceTmpfsBytes(configuredBytes, containerMemoryBytes int64) int64 {
+	if containerMemoryBytes <= 0 {
+		containerMemoryBytes = DefaultDockerMemoryLimit
+	}
+	maxAllowed := min(MaxIMWorkspaceTmpfsBytes, containerMemoryBytes/2)
+	if configuredBytes <= 0 {
+		if DefaultIMWorkspaceTmpfsBytes <= maxAllowed {
+			return DefaultIMWorkspaceTmpfsBytes
+		}
+		if maxAllowed >= MinIMWorkspaceTmpfsBytes {
+			return maxAllowed
+		}
+		return DefaultIMWorkspaceTmpfsBytes
+	}
+	if configuredBytes < MinIMWorkspaceTmpfsBytes {
+		configuredBytes = MinIMWorkspaceTmpfsBytes
+	}
+	if maxAllowed >= MinIMWorkspaceTmpfsBytes && configuredBytes > maxAllowed {
+		configuredBytes = maxAllowed
+	}
+	return configuredBytes
+}
+
+// IMProjectHeadroomBytes returns the safe active-project byte budget inside
+// /workspace tmpfs (75% of configured tmpfs; 384 MiB at the 512 MiB default).
+func IMProjectHeadroomBytes(tmpfsBytes int64) int64 {
+	if tmpfsBytes <= 0 {
+		tmpfsBytes = DefaultIMWorkspaceTmpfsBytes
+	}
+	return tmpfsBytes * 3 / 4
 }
 
 // dockerErrorKind classifies an Engine API error. The moby client tags its

@@ -15,7 +15,7 @@ import * as policy from './workspacePolicy.ts'
 import {
   changes, policyURL, toDraft, samePolicyScope, policyFailure,
   byteLimits, defaultUnitForLimit, formatBytesHuman, bytesStringToUnitInput, unitInputToBytesString,
-  IM_WORKSPACE_HARD_CAPS, formatBytesPair,
+  formatBytesPair,
 } from './workspacePolicy.ts'
 
 test('legacy empty settings do not enable persistence or alter omitted fields', () => {
@@ -163,16 +163,20 @@ test('display prefers exact binary multiples before rounding non-multiples', () 
     [MiB + 1, '1 MiB'], [MiB + 123456, '1.12 MiB'], [Math.floor(5 * GiB / 3), '1.67 GiB'],
     [GiB + GiB / 2 + 1, '1.5 GiB'],
   ] as const) assert.equal(formatBytesHuman(bytes), label)
-  assert.deepEqual(Object.values(IM_WORKSPACE_HARD_CAPS).map(formatBytesHuman),
-    ['384 MiB', '100 MiB', '20 MiB'])
 })
 
-test('IM persistence and command limits agree across locales', () => {
+test('WorkspacePolicyEditor removes static hardcoded IM cap notice and sandbox tmpfs labels agree across locales', () => {
+  const editorSource = readFileSync(new URL('./WorkspacePolicyEditor.vue', import.meta.url), 'utf8')
+  assert.doesNotMatch(editorSource, /hard-caps|hardCaps|IM_WORKSPACE_HARD_CAPS/)
+  const drawerSource = readFileSync(new URL('../SandboxConfigEditorDrawer.vue', import.meta.url), 'utf8')
+  assert.match(drawerSource, /v-model="docker\.workspace_tmpfs_mb"/)
   for (const { settings } of [zhCN, zhTW, enUS]) {
-    const { imRuntime, persistence } = settings.sandbox
+    const { imRuntime, dockerWorkspaceTmpfs, dockerWorkspaceTmpfsHelp } = settings.sandbox
     assert.match(imRuntime, /600.*120/)
-    assert.doesNotMatch(persistence.hardCaps, /read_file|readBytes/)
-    assert.deepEqual(persistence.hardCaps.match(/\{\w+\}/g), ['{activeBytes}', '{fileBytes}', '{attachmentBytes}'])
+    assert.equal(typeof dockerWorkspaceTmpfs, 'string')
+    assert.ok(dockerWorkspaceTmpfs.trim().length > 0)
+    assert.equal(typeof dockerWorkspaceTmpfsHelp, 'string')
+    assert.ok(dockerWorkspaceTmpfsHelp.includes('512') && dockerWorkspaceTmpfsHelp.includes('256') && dockerWorkspaceTmpfsHelp.includes('2048'))
   }
 })
 

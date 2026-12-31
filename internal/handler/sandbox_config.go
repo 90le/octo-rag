@@ -230,7 +230,8 @@ func respondSandboxConfigServiceError(c *gin.Context, err error) {
 		stderrors.Is(err, sandbox.ErrUnsupportedSandboxType),
 		stderrors.Is(err, sandbox.ErrUnsafeOutboundURL),
 		stderrors.Is(err, sandbox.ErrSandboxConfigIncomplete),
-		stderrors.Is(err, sandbox.ErrDockerBackendDisabled):
+		stderrors.Is(err, sandbox.ErrDockerBackendDisabled),
+		stderrors.Is(err, sandbox.ErrInvalidDockerConfig):
 		c.Error(apperrors.NewBadRequestError(err.Error()))
 	default:
 		c.Error(err)

@@ -504,7 +504,17 @@ func (d *SessionWorkspaceFileStore) write(ctx context.Context, req SessionWorksp
 	decision := op.decision
 	t := d.owner
 	tree := d.tree()
-	if _, err := validateProjectWrite(tree, req); err != nil {
+	maxProj, maxFile := effectiveIMProjectLimits(ctx)
+	treeMaxProj := maxProj
+	if !mirror {
+		// Working edits take priority over optional mirrored files at Finish;
+		// policy session_bytes is enforced below excluding mirrored files,
+		// while the combined live tree stays bounded by tmpfs headroom.
+		if headroom := t.tmpfsHeadroomBytes(); headroom > treeMaxProj {
+			treeMaxProj = headroom
+		}
+	}
+	if _, err := validateProjectWriteWithLimits(tree, req, treeMaxProj, maxFile); err != nil {
 		return err
 	}
 	name := req.RelPath
@@ -577,7 +587,8 @@ func (d *SessionWorkspaceFileStore) mirror(ctx context.Context, name string, dat
 		}
 		req := SessionWorkspaceWriteRequest{RelPath: name, Data: data, CreateOnly: true}
 		if old, ok := projectFile(t.base, name); ok {
-			if _, err := d.read(call, name, sandbox.IMMaxProjectFileBytes); err != nil {
+			_, maxFile := effectiveIMProjectLimits(call)
+			if _, err := d.read(call, name, maxFile); err != nil {
 				return err
 			}
 			req.CreateOnly = false

@@ -378,6 +378,22 @@ type IMArtifactSnapshot struct {
 	hadPin          bool
 	usedFiles       int
 	usedBytes       int64
+	maxFileBytes    int64
+	maxTotalBytes   int64
+}
+
+func (s *IMArtifactSnapshot) effectiveMaxFileBytes() int64 {
+	if s != nil && s.maxFileBytes > 0 {
+		return s.maxFileBytes
+	}
+	return maxIMArtifactFileBytes
+}
+
+func (s *IMArtifactSnapshot) effectiveMaxTotalBytes() int64 {
+	if s != nil && s.maxTotalBytes > 0 {
+		return s.maxTotalBytes
+	}
+	return maxIMArtifactTotalBytes
 }
 
 // WithDeliveryUsage reserves already selected attachments on a private copy.
@@ -385,13 +401,13 @@ type IMArtifactSnapshot struct {
 func (s *IMArtifactSnapshot) WithDeliveryUsage(files int, size int64) *IMArtifactSnapshot {
 	next := *s
 	next.usedFiles = min(max(files, 0), maxIMArtifactFiles)
-	next.usedBytes = min(max(size, 0), maxIMArtifactTotalBytes)
+	next.usedBytes = min(max(size, 0), s.effectiveMaxTotalBytes())
 	return &next
 }
 
 // RemainingDeliveryBudget returns the count and bytes available to automatic outputs.
 func (s *IMArtifactSnapshot) RemainingDeliveryBudget() (int, int64) {
-	return maxIMArtifactFiles - s.usedFiles, maxIMArtifactTotalBytes - s.usedBytes
+	return maxIMArtifactFiles - s.usedFiles, s.effectiveMaxTotalBytes() - s.usedBytes
 }
 
 type imStagingBuffer struct {
@@ -448,6 +464,8 @@ func (c *ArtifactCollector) SnapshotIM(
 	snapshot := &IMArtifactSnapshot{
 		sessionID: sessionID, configID: configID, sessionTenantID: sessionTenantID,
 		configTenantID: configTenantID, entries: map[string]imArtifactBaseline{},
+		maxFileBytes:  effectiveIMAttachmentBytes(ctx),
+		maxTotalBytes: effectiveIMAttachmentBatchBytes(ctx),
 	}
 	grant, err := ValidateIMSandboxPin(ctx, c.pinner, sessionID, true)
 	if err != nil || grant.ConfigID != configID || grant.TenantID != configTenantID ||
@@ -507,10 +525,12 @@ func (c *ArtifactCollector) SnapshotIM(
 	}
 	var count int
 	var total int64
+	maxFile := snapshot.effectiveMaxFileBytes()
+	maxTotal := snapshot.effectiveMaxTotalBytes()
 	for _, entry := range entries {
 		if !validIMArtifactEntry(snapshot.dir, entry) ||
 			!baselineWanted(strings.TrimPrefix(entry.Path, snapshot.dir+"/")) ||
-			entry.Size <= 0 || entry.Size > maxIMArtifactFileBytes || entry.Size > maxIMArtifactTotalBytes-total {
+			entry.Size <= 0 || entry.Size > maxFile || entry.Size > maxTotal-total {
 			continue
 		}
 		if count >= maxIMArtifactFiles {
@@ -751,9 +771,11 @@ func (c *ArtifactCollector) PersistIMStaged(
 	authorize := func(checkCtx context.Context) error { return c.ValidateIM(checkCtx, snapshot, false) }
 	artifacts := make(types.MessageArtifacts, 0, len(staged))
 	var total int64
+	maxFile := snapshot.effectiveMaxFileBytes()
+	maxTotal := snapshot.effectiveMaxTotalBytes()
 	for _, item := range staged {
 		total += int64(len(item.Data))
-		if len(staged) > maxIMArtifactFiles || int64(len(item.Data)) > maxIMArtifactFileBytes || total > maxIMArtifactTotalBytes {
+		if len(staged) > maxIMArtifactFiles || int64(len(item.Data)) > maxFile || total > maxTotal {
 			return nil, errors.New("IM attachment limit exceeded")
 		}
 	}
@@ -886,10 +908,13 @@ func (c *ArtifactCollector) collect(
 	// "about to persist" and spin the toolbar on an empty attach.
 	var uploads []pendingArtifactUpload
 	var captureErr error
-	remainingFiles, remainingBytes := maxIMArtifactFiles, maxIMArtifactTotalBytes
+	maxFile := effectiveIMAttachmentBytes(ctx)
+	remainingFiles, remainingBytes := maxIMArtifactFiles, effectiveIMAttachmentBatchBytes(ctx)
 	if staged != nil {
+		maxFile = staged.snapshot.effectiveMaxFileBytes()
 		remainingFiles, remainingBytes = staged.snapshot.RemainingDeliveryBudget()
 	}
+	maxProjBytes, maxProjFile := effectiveIMProjectLimits(ctx)
 	var archiveOnlyBytes int64
 	grant, granted := types.IMSandboxGrantFromContext(ctx)
 	projectStage := staged != nil && granted && grant.AllowProject && grant.TurnBarrier.RequiresProjectHydration()
@@ -921,14 +946,14 @@ func (c *ArtifactCollector) collect(
 			reader, ok := source.(interface {
 				ReadSessionFileBounded(context.Context, string, string, int64) ([]byte, error)
 			})
-			archiveOnly := projectStage && entry.Size > maxIMArtifactFileBytes
+			archiveOnly := projectStage && entry.Size > maxFile
 			foldKey := fold.String(entry.Name)
 			if staged != nil && !archiveOnly && seenDeliverable[foldKey] {
 				continue
 			}
-			limit := min(maxIMArtifactFileBytes, remainingBytes)
+			limit := min(maxFile, remainingBytes)
 			if archiveOnly {
-				limit = min(int64(sandbox.IMMaxProjectFileBytes), int64(sandbox.IMMaxProjectBytes)-archiveOnlyBytes)
+				limit = min(maxProjFile, maxProjBytes-archiveOnlyBytes)
 			}
 			if !ok || (!archiveOnly && remainingFiles == 0) || entry.Size <= 0 || entry.Size > limit || limit <= 0 {
 				if projectStage && entry.Size > 0 && ok {

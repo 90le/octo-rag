@@ -1169,9 +1169,10 @@ func (m *imGuardedSandbox) readSessionFileBounded(
 	maxBytes int64,
 	outputOnly bool,
 ) ([]byte, error) {
-	limit := imMaxFileDeliveryBytes
+	limit := effectiveIMAttachmentBytes(ctx)
 	if outputOnly && sessionFiles(ctx) != nil {
-		limit = sandbox.IMMaxProjectFileBytes
+		_, maxFile := effectiveIMProjectLimits(ctx)
+		limit = max(maxFile, limit)
 	}
 	if maxBytes <= 0 || maxBytes > limit || len(p) > 4096 || strings.ContainsAny(p, "\\\x00") {
 		return nil, errors.New("octo sandbox: invalid bounded file read")

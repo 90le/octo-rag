@@ -4149,6 +4149,11 @@ definitions:
           TLSCertPath is a directory on the Octo host containing ca.pem,
           cert.pem and key.pem. Required when Host is a TCP endpoint.
         type: string
+      workspace_tmpfs_mb:
+        description: |-
+          WorkspaceTmpfsMB caps the /workspace tmpfs size in MiB for IM sandboxes.
+          0 uses the built-in default (512 MiB). Valid range: 256..min(2048, memory_limit_mb/2).
+        type: integer
     type: object
   github_com_Tencent_WeKnora_internal_types.EffectiveCapabilities:
     properties:

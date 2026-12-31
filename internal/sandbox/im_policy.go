@@ -84,6 +84,10 @@ func restrictIMSandboxConfig(
 	if effective.DockerMemoryBytes <= 0 || effective.DockerMemoryBytes > IMMaxMemoryBytes {
 		effective.DockerMemoryBytes = IMMaxMemoryBytes
 	}
+	effective.DockerWorkspaceTmpfsBytes = EffectiveIMWorkspaceTmpfsBytes(
+		effective.DockerWorkspaceTmpfsBytes,
+		effective.DockerMemoryBytes,
+	)
 	if effective.DockerPidsLimit <= 0 || effective.DockerPidsLimit > IMMaxPIDs {
 		effective.DockerPidsLimit = IMMaxPIDs
 	}
