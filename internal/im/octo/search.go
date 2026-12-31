@@ -545,8 +545,9 @@ func (a *Adapter) ResolveTargets(
 }
 
 // ListSpaceMembers wraps GET /v1/bot/space/members with bounded parsing, exact
-// int64 ID preservation, and live scope filtering (non-managers are restricted
-// to live-verified members of their current channel or themselves in DM).
+// int64 ID preservation, and strict live channel roster filtering regardless of
+// per-group management grants (Invariants #2 and #4: DM callers see only
+// themselves; group/subarea callers see only live-verified channel members).
 func (a *Adapter) ListSpaceMembers(
 	ctx context.Context,
 	caller *im.IncomingMessage,
@@ -575,14 +576,12 @@ func (a *Adapter) ListSpaceMembers(
 		return nil, err
 	}
 	var allowedMembers map[string]bool
-	if !verified.scope.CanManageScope {
-		if verified.channelType == 1 {
-			allowedMembers = map[string]bool{verified.userID: true}
-		} else {
-			allowedMembers, err = a.fetchVerifiedChannelMembers(ctx, verified)
-			if err != nil {
-				return nil, err
-			}
+	if verified.channelType == 1 {
+		allowedMembers = map[string]bool{verified.userID: true}
+	} else {
+		allowedMembers, err = a.fetchVerifiedChannelMembers(ctx, verified)
+		if err != nil {
+			return nil, err
 		}
 	}
 	return parseSpaceMembersResponse(raw, verified, allowedMembers, limit)

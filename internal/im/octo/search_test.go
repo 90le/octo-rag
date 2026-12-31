@@ -185,14 +185,27 @@ func TestResolveTargetsAndSpaceMembersEnforceLiveScopeFiltering(t *testing.T) {
 	require.Len(t, members.Members, 2)
 	require.Equal(t, Int64ID(100000000000000001), members.Members[0].ID)
 	require.Equal(t, 1, members.FilteredOut)
+	require.False(t, members.Complete)
 
-	// Manager with CanManageScope sees all bounded space members.
+	// Per-group CanManageScope MUST NOT widen read scope to enumerate members
+	// outside the caller's live-verified group (Invariants #2 & #4).
 	memberScope.CanManageScope = true
-	allMembers, err := a.ListSpaceMembers(context.Background(), caller, SpaceMembersRequest{})
+	managerMembers, err := a.ListSpaceMembers(context.Background(), caller, SpaceMembersRequest{})
 	require.NoError(t, err)
-	require.Len(t, allMembers.Members, 3)
-	require.Zero(t, allMembers.FilteredOut)
-	require.True(t, allMembers.Complete)
+	require.Len(t, managerMembers.Members, 2)
+	require.Equal(t, 1, managerMembers.FilteredOut)
+	require.False(t, managerMembers.Complete)
+
+	// DM caller (even with CanManageScope) only sees self.
+	dmScope := &im.ExecutionScope{AccountID: "acc1", ScopeID: "dm:u1", Revision: "r1", KnowledgeBaseIDs: []string{"kb1"}, CanManageScope: true}
+	dmAdapter, dmCaller := searchTestFixture(t, "1", "u1", "u1", dmScope)
+	dmAdapter.api.base = server.URL
+	dmMembers, err := dmAdapter.ListSpaceMembers(context.Background(), dmCaller, SpaceMembersRequest{})
+	require.NoError(t, err)
+	require.Len(t, dmMembers.Members, 1)
+	require.Equal(t, "u1", dmMembers.Members[0].UID)
+	require.Equal(t, 2, dmMembers.FilteredOut)
+	require.False(t, dmMembers.Complete)
 }
 
 func TestScopedMessageSearchToolRejectsModelChannelOverridesAndRevocation(t *testing.T) {

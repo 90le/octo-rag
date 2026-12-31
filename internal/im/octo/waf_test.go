@@ -331,3 +331,72 @@ func TestProgressFrameKeySHA256HourScaleDedupAndGroupDelayConfig(t *testing.T) {
 	wg.Wait()
 	require.Equal(t, CardModeDisplay, waf.Mode())
 }
+
+func TestReconcileTeamFilesHonorsDisplayCardMode(t *testing.T) {
+	t.Parallel()
+	a, msg := durableAdapter(t)
+	msg.ChatType = im.ChatTypeDirect
+	msg.Extra["octo_channel_type"] = "1"
+	msg.Extra["octo_channel_id"] = msg.UserID
+	taskID := "abcdef123456"
+	now := time.Now()
+	team := &teamProgress{
+		TaskID:      taskID,
+		StartedAt:   now.Add(-5 * time.Second),
+		FinishedAt:  now,
+		Outcome:     im.ProcessingCompleted,
+		HasResult:   true,
+		Partial:     true,
+		Attachments: 1,
+	}
+	teamJSON, err := json.Marshal(team)
+	require.NoError(t, err)
+	outputJSON, err := json.Marshal(im.OutputProgress{Saved: 2, Sent: 1, Failed: 1})
+	require.NoError(t, err)
+	msg.Extra[teamClaimKey] = taskID
+	msg.Extra[teamProgressKey] = string(teamJSON)
+	msg.Extra[outputProgressKey] = string(outputJSON)
+	msg.Extra["octo_progress_message_id"] = "777009"
+	msg.Extra["octo_progress_closed"] = "true"
+	msg.Extra[progressRenderModeKey] = string(CardModeDisplay)
+
+	scope := &im.ExecutionScope{
+		AccountID:        "a",
+		ScopeID:          "dm:user",
+		Revision:         "r",
+		KnowledgeBaseIDs: []string{"kb"},
+		TeamPolicy:       &im.OctoTeamPolicy{Mode: "auto", ProgressCard: true, ShowTools: true, ShowNames: true},
+	}
+	a.policy = func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error) {
+		return scope, nil
+	}
+	raw, err := json.Marshal(msg)
+	require.NoError(t, err)
+	require.NoError(t, a.db.Create(&Inbox{
+		ChannelID: a.channelID, TenantID: a.tenantID, MessageID: msg.MessageID,
+		Input: string(raw), Authority: encodeAuthority(scope), State: "delivered", Reply: "final answer",
+	}).Error)
+
+	var gotEdit map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/bot/card/profile":
+			_, _ = w.Write([]byte(supportedProgressProfile))
+		case "/v1/bot/message/edit":
+			_ = json.NewDecoder(r.Body).Decode(&gotEdit)
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	a.api.base = server.URL
+
+	a.ReconcileTeamFiles(context.Background(), msg, msg.MessageID, taskID, 2, true)
+	require.NotNil(t, gotEdit, "ReconcileTeamFiles must edit the closed display-mode card")
+	require.NotContains(t, gotEdit, "template_ref", "display-mode reconcile must not send template_ref")
+	contentEdit, ok := gotEdit["content_edit"].(string)
+	require.True(t, ok, "display-mode reconcile must send content_edit")
+	require.Contains(t, contentEdit, `"profile":"octo/v1"`)
+	require.Contains(t, contentEdit, `"AdaptiveCard"`)
+}

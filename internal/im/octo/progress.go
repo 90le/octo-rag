@@ -1200,7 +1200,8 @@ func (a *Adapter) ReconcileTeamFiles(ctx context.Context, caller *im.IncomingMes
 	output.Sent = sent
 	team.Attachments = sent
 	team.Partial = !complete || output.Sent != output.Saved || output.SaveFailed
-	p := &progressCard{adapter: a, message: &src, team: team, output: output}
+	displayMode := src.Extra[progressRenderModeKey] == string(CardModeDisplay)
+	p := &progressCard{adapter: a, message: &src, team: team, output: output, displayMode: displayMode}
 	var profile progressProfile
 	if a.api.request(call, http.MethodGet, "/v1/bot/card/profile", nil, &profile) != nil {
 		return
@@ -1211,7 +1212,18 @@ func (a *Adapter) ReconcileTeamFiles(ctx context.Context, caller *im.IncomingMes
 	}
 	id := uuid.NewSHA1(uuid.NameSpaceOID, []byte(inputID+":progress")).String()
 	data := p.frame(id, "completed", nil, false)
-	if !profile.fits(data) {
+	var contentEdit string
+	if p.displayMode {
+		displayPayload := progressDisplayCardPayload(data)
+		if !profile.fitsPayload(displayPayload) {
+			return
+		}
+		encoded, err := json.Marshal(displayPayload)
+		if err != nil {
+			return
+		}
+		contentEdit = string(encoded)
+	} else if !profile.fits(data) {
 		return
 	}
 	// Reserve an edit sequence under the inbox CAS. The immutable original
@@ -1229,10 +1241,19 @@ func (a *Adapter) ReconcileTeamFiles(ctx context.Context, caller *im.IncomingMes
 	if err := im.CheckPlatformWrite(call); err != nil {
 		return
 	}
-	if a.api.post(call, "/v1/bot/message/edit", map[string]any{
-		"message_id": cardID, "channel_id": target, "channel_type": kind,
-		"template_ref": *profile.Config.ReasoningRef, "state": "completed", "data": data, "card_seq": seq,
-	}, nil) != nil {
+	var editBody map[string]any
+	if p.displayMode {
+		editBody = map[string]any{
+			"message_id": cardID, "channel_id": target, "channel_type": kind,
+			"content_edit": contentEdit, "card_seq": seq,
+		}
+	} else {
+		editBody = map[string]any{
+			"message_id": cardID, "channel_id": target, "channel_type": kind,
+			"template_ref": *profile.Config.ReasoningRef, "state": "completed", "data": data, "card_seq": seq,
+		}
+	}
+	if a.api.post(call, "/v1/bot/message/edit", editBody, nil) != nil {
 		return
 	}
 	row.Input = string(raw)
