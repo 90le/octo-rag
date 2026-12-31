@@ -139,7 +139,7 @@ func (p *wsIntakePool) enqueue(laneKey string, msg *Message) error {
 		case <-p.ctx.Done():
 			return p.ctx.Err()
 		case <-deadline.C:
-			return errors.New("Octo inbound intake queue full")
+			return errors.New("octo inbound intake queue full")
 		case <-time.After(5 * time.Millisecond):
 		}
 	}
@@ -195,7 +195,7 @@ func (p *wsIntakePool) processOne(msg *Message) error {
 		return err
 	}
 	if err := p.dispatch(p.ctx, msg); err != nil {
-		return errors.New("Octo inbound was not accepted")
+		return errors.New("octo inbound was not accepted")
 	}
 	if err := p.ctx.Err(); err != nil {
 		return err
@@ -270,7 +270,7 @@ func runConnection(ctx context.Context, conn *websocket.Conn, creds Credentials,
 			return ackErr
 		}
 		if err := write(ack); err != nil {
-			return errors.New("Octo acknowledgment failed")
+			return errors.New("octo acknowledgment failed")
 		}
 		return nil
 	}

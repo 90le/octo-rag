@@ -33,7 +33,7 @@ func TestConnectionCancellationClosesSocketBeforeAuthentication(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer c.Close()
+		defer func() { _ = c.Close() }()
 		_, data, err := c.ReadMessage()
 		if err != nil {
 			return
@@ -136,7 +136,7 @@ func startAuthenticatedWSTestServer(t *testing.T, onPeer func(*wsTestPeer, <-cha
 		if err != nil {
 			return
 		}
-		defer c.Close()
+		defer func() { _ = c.Close() }()
 		_, data, err := c.ReadMessage()
 		if err != nil {
 			return
@@ -380,7 +380,7 @@ func TestWSPerChannelFIFOOrderingAndFailedDispatchNeverAcks(t *testing.T) {
 	ready := make(chan struct{})
 	connDone := make(chan error, 1)
 	go func() {
-		connDone <- runConnection(ctx, client, Credentials{UID: "bot", Token: "im-test"}, func(callCtx context.Context, m *Message) error {
+		connDone <- runConnection(ctx, client, Credentials{UID: "bot", Token: "im-test"}, func(_ context.Context, m *Message) error {
 			if m.ID == "2001" {
 				close(firstBlk)
 				<-release
@@ -407,7 +407,7 @@ func TestWSPerChannelFIFOOrderingAndFailedDispatchNeverAcks(t *testing.T) {
 	close(release)
 
 	err := <-connDone
-	if err == nil || !strings.Contains(err.Error(), "Octo inbound was not accepted") {
+	if err == nil || !strings.Contains(err.Error(), "octo inbound was not accepted") {
 		t.Fatalf("expected inbound rejection error, got %v", err)
 	}
 	mu.Lock()

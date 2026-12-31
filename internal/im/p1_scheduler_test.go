@@ -540,8 +540,7 @@ func TestP1ChildWaitTimeoutStillReacquiresComputeSlotAndGlobalGate(t *testing.T)
 	releaseFinish := make(chan struct{})
 	doneCh := make(chan struct{})
 
-	var q *qaQueue
-	q = newQAQueue(1, 4, 4, 1, func(req *qaRequest) {
+	q := newQAQueue(1, 4, 4, 1, func(req *qaRequest) {
 		defer close(doneCh)
 		// Inner child context times out while outer req.ctx stays active.
 		childCtx, childCancel := context.WithTimeout(req.ctx, 20*time.Millisecond)

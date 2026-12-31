@@ -31,7 +31,7 @@ func TestP1EventDrivenDeliveryRetryFastAndZeroIdleDBQueries(t *testing.T) {
 		attempts atomic.Int32
 		queries  atomic.Int64
 	)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		if attempts.Add(1) == 1 {
 			http.Error(w, "temporary 503", http.StatusServiceUnavailable)
 			return
