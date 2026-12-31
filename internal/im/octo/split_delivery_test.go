@@ -109,7 +109,7 @@ func TestSplitOctoSegmentsDualLimitsAndMarkdownStructures(t *testing.T) {
 		var sb strings.Builder
 		sb.WriteString("| 编号 | 指标名称 | 口径说明 |\n| --- | --- | --- |\n")
 		for i := 1; i <= 40; i++ {
-			sb.WriteString(fmt.Sprintf("| %02d | 指标%d | 这里是一段比较详细的指标计算口径说明文本第%d行 |\n", i, i, i))
+			fmt.Fprintf(&sb, "| %02d | 指标%d | 这里是一段比较详细的指标计算口径说明文本第%d行 |\n", i, i, i)
 		}
 		segs := SplitOctoMessage(sb.String(), 400)
 		require.GreaterOrEqual(t, len(segs), 3)
