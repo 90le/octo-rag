@@ -57,6 +57,7 @@ func (t fileTurn) query(db *gorm.DB) *gorm.DB {
 type fileDeliveryJournal interface {
 	start(context.Context, fileTurn, string) error
 	recovery(context.Context, fileTurn) (tracked, unsafe bool, err error)
+	confirmedFile(context.Context, fileTurn, string, string, string) (fileName, platformID string, ok bool, err error)
 	reserve(context.Context, fileTurn, string, fileDeliveryEntry) (alreadySent bool, err error)
 	markUploading(context.Context, fileTurn, string, string) error
 	markSending(context.Context, fileTurn, string, string) error
@@ -184,6 +185,33 @@ func (j *dbFileDeliveryJournal) recovery(ctx context.Context, t fileTurn) (bool,
 		}
 	}
 	return turns == 1, unsafe != 0 || (turns == 0 && files != 0), nil
+}
+
+func (j *dbFileDeliveryJournal) confirmedFile(
+	ctx context.Context,
+	t fileTurn,
+	baseName, contentHash, zipContentHash string,
+) (string, string, bool, error) {
+	if !t.valid() || baseName == "" || contentHash == "" {
+		return "", "", false, nil
+	}
+	var rows []fileDeliveryEntry
+	if err := t.query(j.withContext(ctx)).
+		Where("file_key <> ? AND state = ? AND platform_message_id <> ? AND file_name IN ?",
+			fileDeliveryTurnKey, "sent", "", []string{baseName, baseName + ".zip"}).
+		Order("updated_at DESC").
+		Find(&rows).Error; err != nil {
+		return "", "", false, err
+	}
+	for _, row := range rows {
+		if row.FileName == baseName && row.ContentHash == contentHash {
+			return row.FileName, row.PlatformMessageID, true, nil
+		}
+		if row.FileName == baseName+".zip" && zipContentHash != "" && row.ContentHash == zipContentHash {
+			return row.FileName, row.PlatformMessageID, true, nil
+		}
+	}
+	return "", "", false, nil
 }
 
 func (j *dbFileDeliveryJournal) reserve(

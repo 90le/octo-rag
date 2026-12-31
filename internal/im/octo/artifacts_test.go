@@ -37,6 +37,10 @@ func (transportTestFileJournal) recovery(context.Context, fileTurn) (bool, bool,
 	return true, false, nil
 }
 
+func (transportTestFileJournal) confirmedFile(context.Context, fileTurn, string, string, string) (string, string, bool, error) {
+	return "", "", false, nil
+}
+
 func (transportTestFileJournal) reserve(context.Context, fileTurn, string, fileDeliveryEntry) (bool, error) {
 	return false, nil
 }

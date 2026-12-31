@@ -34,7 +34,7 @@ func (a *Adapter) updateInboxSnapshot(ctx context.Context, id string, saved Inbo
 }
 
 func (a *Adapter) preparePendingReply(ctx context.Context, in *im.IncomingMessage, saved Inbox, text, evidence string) (bool, error) {
-	return a.preparePlannedReply(ctx, in, saved, text, evidence, 0)
+	return a.preparePlannedReply(ctx, in, saved, text, evidence, 0, "")
 }
 
 const (
@@ -271,7 +271,7 @@ func (a *Adapter) AuthorizePendingReplyRetry(
 	}), nil
 }
 
-func (a *Adapter) preparePlannedReply(ctx context.Context, in *im.IncomingMessage, saved Inbox, text, evidence string, cut int) (bool, error) {
+func (a *Adapter) preparePlannedReply(ctx context.Context, in *im.IncomingMessage, saved Inbox, text, evidence string, cut int, planJSON string) (bool, error) {
 	required := event.HasCompletionEvidence(ctx)
 	if event.CheckCompletionEvidence(ctx) != nil {
 		return false, im.ErrScopeDenied
@@ -306,7 +306,16 @@ func (a *Adapter) preparePlannedReply(ctx context.Context, in *im.IncomingMessag
 			if source.Extra[relayReplyClaim] != "" {
 				return false, im.ErrScopeDenied
 			}
-			if (source.Extra[teamClaimKey] != "" || source.Extra[replyCutKey] != "") &&
+			if rawPlan := source.Extra[replyPlanKey]; rawPlan != "" {
+				var persisted persistedReplyPlan
+				if json.Unmarshal([]byte(rawPlan), &persisted) != nil || !persisted.valid() || persisted.UnknownAt >= 0 {
+					return false, errTeamAlreadyClaimed
+				}
+				if saved.ErrorCode != "" && saved.ErrorCode != replySendRejected {
+					return false, errTeamAlreadyClaimed
+				}
+			}
+			if (source.Extra[teamClaimKey] != "" || source.Extra[replyCutKey] != "" || source.Extra[replyPlanKey] != "") &&
 				(saved.State != "reply_pending" || saved.Attempts >= 3 || text != saved.Reply ||
 					(saved.ErrorCode == "" && time.Since(saved.UpdatedAt) < 25*time.Second)) {
 				// A late worker cannot reopen an interrupted turn, replace a
@@ -319,7 +328,7 @@ func (a *Adapter) preparePlannedReply(ctx context.Context, in *im.IncomingMessag
 			"attempts": gorm.Expr("attempts + 1"), "updated_at": time.Now(),
 		}
 		quality := evidence != "" && in.MessageType == im.MessageTypeText
-		if quality || cut > 0 || required {
+		if quality || cut > 0 || planJSON != "" || required {
 			var original im.IncomingMessage
 			if json.Unmarshal([]byte(saved.Input), &original) == nil && original.Extra != nil {
 				if required {
@@ -331,12 +340,15 @@ func (a *Adapter) preparePlannedReply(ctx context.Context, in *im.IncomingMessag
 				if cut > 0 {
 					original.Extra[replyCutKey] = strconv.Itoa(cut)
 				}
+				if planJSON != "" && original.Extra[replyPlanKey] == "" {
+					original.Extra[replyPlanKey] = planJSON
+				}
 				if encoded, err := json.Marshal(&original); err == nil {
 					fields["input"] = string(encoded)
 				}
 			}
 		}
-		if (cut > 0 || required) && fields["input"] == nil {
+		if (cut > 0 || planJSON != "" || required) && fields["input"] == nil {
 			return false, im.ErrScopeDenied
 		}
 		if ok, err := a.updateInboxSnapshot(ctx, in.MessageID, saved, fields); err != nil || ok {
