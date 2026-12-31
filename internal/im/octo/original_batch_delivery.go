@@ -37,6 +37,9 @@ func (a *Adapter) authorizeBatch(ctx context.Context, b *batchTransfer) error {
 		return errBatchUnavailable
 	}
 	store := octointegration.NewStore(a.db)
+	if a.business != nil {
+		store = store.WithOpenFileSource(a.business.OpenFileSource())
+	}
 	if !b.explicitKB && !store.UniqueBatchFolder(ctx, a.tenantID, source.OriginalKnowledgeBaseIDs, b.list.KB, b.list.Folder) {
 		return errBatchUnavailable
 	}

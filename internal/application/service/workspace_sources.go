@@ -102,9 +102,11 @@ func currentWorkspaceKnowledge(tx *gorm.DB, scope WorkspaceScope, ref types.Work
 	return &document, true
 }
 
-// VerifyWorkspaceSource rechecks one durable document, chunk or Wiki proof
-// against the current rows and live IM knowledge scope. Original files keep
-// using the existing release and byte verifier in workspaceAccess.
+// VerifyWorkspaceSource rechecks one durable source proof at the KB/document
+// visibility level (authorized KB, non-deleted, non-draft). Legacy chunk and
+// Wiki provenance entries already persisted in DB are verified at the same
+// KB/document level for backward compatibility without re-hashing chunks or
+// requiring unchanged Wiki page digests.
 func VerifyWorkspaceSource(ctx context.Context, tx *gorm.DB, scope WorkspaceScope, ref types.WorkspaceSourceRef) error {
 	if ctx != nil && ctx.Err() != nil {
 		return errors.Join(ErrWorkspaceUnavailable, ctx.Err())
@@ -124,16 +126,14 @@ func VerifyWorkspaceSource(ctx context.Context, tx *gorm.DB, scope WorkspaceScop
 	}
 	switch ref.Kind {
 	case types.WorkspaceSourceDocument, types.WorkspaceSourceChunk:
-		document, ok := currentWorkspaceKnowledge(tx.WithContext(ctx), scope, ref)
+		// Both document refs and legacy persisted chunk refs verify at the
+		// KB + document visibility boundary (authorized KB, non-deleted, non-draft).
+		_, ok := currentWorkspaceKnowledge(tx.WithContext(ctx), scope, ref)
 		if ctx.Err() != nil {
 			return errors.Join(ErrWorkspaceUnavailable, ctx.Err())
 		}
 		if !ok {
 			return errWorkspaceProvenance()
-		}
-		if ref.Kind == types.WorkspaceSourceChunk {
-			_, err := workspaceCitationChunk(ctx, tx, document, ref.ChunkID)
-			return err
 		}
 	case types.WorkspaceSourceWiki:
 		_, err := currentWorkspaceWiki(ctx, tx, scope, ref)
@@ -154,46 +154,42 @@ func currentWorkspaceWiki(ctx context.Context, tx *gorm.DB, scope WorkspaceScope
 		return nil, errWorkspaceProvenance()
 	}
 	var page types.WikiPage
-	if err := tx.Where("tenant_id = ? AND knowledge_base_id = ? AND slug = ?", scope.TenantID, kb, slug).
-		Take(&page).Error; err != nil {
+	if err := tx.WithContext(ctx).Where(
+		"tenant_id = ? AND knowledge_base_id = ? AND slug = ? AND status = ? AND deleted_at IS NULL",
+		scope.TenantID, kb, slug, types.WikiPageStatusPublished,
+	).Take(&page).Error; err != nil {
 		if ctx.Err() != nil {
 			return nil, errors.Join(ErrWorkspaceUnavailable, ctx.Err())
 		}
 		logger.Warnf(ctx, "[IMProjectSource] wiki provenance rejected stage=missing_page kb=%s slug=%s", kb, slug)
 		return nil, errWorkspaceProvenance()
 	}
-	// Published zero-source Wiki pages (such as a KB's built-in "index" page or
-	// unbacked concept pages) are explicitly stamped with WikiSourceDocsNone ("[]")
-	// at live read time. Legacy untracked proofs ("") and pages whose previously
-	// recorded source_refs were stripped still fail closed when SourceRefs is empty.
-	if len(page.SourceRefs) == 0 && ref.SourceDocs != types.WikiSourceDocsNone {
-		logger.Warnf(ctx, "[IMProjectSource] wiki provenance rejected stage=empty_source_refs kb=%s slug=%s has_docs=%t",
-			kb, slug, ref.SourceDocs != "")
-		return nil, errWorkspaceProvenance()
+	// Verify any contributing documents at the KB/document visibility level
+	// (non-deleted, non-draft, enabled) without requiring an unchanged Wiki
+	// page content SHA-256 or version number.
+	ids := page.SourceKnowledgeIDs()
+	if ref.SourceDocs != "" && ref.SourceDocs != types.WikiSourceDocsNone {
+		if original, ok := types.ParseWikiSourceDocs(ref.SourceDocs); ok {
+			ids = append(ids, original...)
+		} else {
+			return nil, errWorkspaceProvenance()
+		}
 	}
-	// Legacy manifests did not record contributors. Only an exact, fresh
-	// page can establish their original identities after a file replacement.
-	if ref.SourceDocs == "" {
-		if !types.WikiEvidenceCurrent(ctx, tx, scope.TenantID, &page, "", ref.WikiVersion, ref.Digest) {
+	seen := make(map[string]bool, len(ids))
+	for _, docID := range ids {
+		if docID == "" || seen[docID] {
+			continue
+		}
+		seen[docID] = true
+		if _, ok := currentWorkspaceKnowledge(tx.WithContext(ctx), scope, types.WorkspaceSourceRef{
+			KnowledgeBaseID: kb, KnowledgeID: docID,
+		}); !ok {
 			if ctx.Err() != nil {
 				return nil, errors.Join(ErrWorkspaceUnavailable, ctx.Err())
 			}
+			logger.Warnf(ctx, "[IMProjectSource] wiki provenance rejected stage=contributor_revoked kb=%s slug=%s doc=%s", kb, slug, docID)
 			return nil, errWorkspaceProvenance()
 		}
-		return &page, nil
-	}
-	// Reuse the channel verifier for both the original and current
-	// contributors, without applying the retrieval freshness cutoff.
-	raw, err := json.Marshal(imProjectQualityTurn{Sources: []imProjectQualitySource{{
-		Library: kb, WikiSlug: slug, SourceDocs: ref.SourceDocs, Version: ref.WikiVersion, Digest: ref.Digest,
-	}}})
-	if err != nil || verifyIMProjectSourceEvidence(ctx, tx, scope.TenantID, "", nil, string(raw)) != nil {
-		if ctx.Err() != nil {
-			return nil, errors.Join(ErrWorkspaceUnavailable, ctx.Err())
-		}
-		logger.Warnf(ctx, "[IMProjectSource] wiki provenance rejected stage=evidence_not_current kb=%s slug=%s status=%s deleted=%t refs=%d",
-			kb, slug, page.Status, page.DeletedAt.Valid, len(page.SourceRefs))
-		return nil, errWorkspaceProvenance()
 	}
 	return &page, nil
 }

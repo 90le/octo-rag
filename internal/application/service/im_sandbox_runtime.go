@@ -736,6 +736,9 @@ func (m *imGuardedSandbox) guardKind(
 		return nil, "", nil, err
 	}
 	if overlay != nil && overlay.failed.Load() {
+		if overlay.containerUnavailable.Load() {
+			return nil, "", nil, ErrIMWorkspaceHydrationFailed
+		}
 		return nil, "", nil, overlay.failure(types.ErrIMSandboxDenied)
 	}
 	projectIO := projectActive && kind != imGuardProjectRead

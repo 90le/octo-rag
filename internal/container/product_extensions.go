@@ -95,7 +95,7 @@ func newOctoIMExtension(db *gorm.DB, business *octobusiness.Service, queue inter
 			sessions.SetOctoSessionBridge(s.OctoSessionBridge())
 			s.ConfigureIMProjectTurns(service.NewIMProjectTurnManager(
 				db, files, storageResolver, pinner, sandboxResolver, sandboxMgr, policy, skills,
-			))
+			).WithOpenFileSource(knowledge))
 			project := func(ctx context.Context, tenant uint64, channelID, agentID string, fileDelivery bool) bool {
 				return service.ResolveIMProjectCapability(ctx, db, policy, service.IMProjectCapabilityInput{
 					TenantID: tenant, ChannelID: channelID, AgentID: agentID, FileDelivery: fileDelivery,

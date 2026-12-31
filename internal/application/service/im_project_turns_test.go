@@ -323,3 +323,23 @@ func TestIMProjectTurnUnchangedContentCreatesNoRevision(t *testing.T) {
 	))
 	f.live = true
 }
+
+func TestIMProjectTurnMirrorOutputIdempotentSameContentAndConflictOnDiff(t *testing.T) {
+	f := newIMWorkspaceTestFixture(t)
+	a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
+	parent := withIMSandboxFreshTurn(a.ctx, true)
+	ctx, turn, _, _ := openContinuityTurn(parent, t, f, 1, "report.txt")
+	defer func() { _ = turn.Abort(ctx) }()
+
+	payload := []byte("# Executive Summary\nQ4 highlights.\n")
+	// 1. First write into working project workspace (simulating agent writing /workspace/summary.md).
+	require.NoError(t, turn.MirrorOutput(ctx, "summary.md", payload))
+
+	// 2. Second MirrorOutput with identical name, size, and SHA-256 succeeds idempotently
+	//    (eliminating false "项目副本未确认保存" when deliver_text_file/sandbox mirrors an existing file).
+	require.NoError(t, turn.MirrorOutput(ctx, "summary.md", payload))
+
+	// 3. Differing content with the same filename still preserves conflict protection.
+	err := turn.MirrorOutput(ctx, "summary.md", []byte("# Different Content\n"))
+	require.ErrorIs(t, err, ErrWorkspaceConflict)
+}

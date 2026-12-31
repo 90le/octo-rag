@@ -91,10 +91,15 @@ func (a *octoBusinessPortAdapter) EncodedQualityTurn(ctx context.Context) string
 }
 
 func (a *octoBusinessPortAdapter) VerifyIMSourceEvidence(ctx context.Context, check im.OctoSourceEvidenceCheck) error {
+	var openFiles octobusiness.OpenFileSource
+	if a != nil && a.business != nil {
+		openFiles = a.business.OpenFileSource()
+	}
 	err := octobusiness.VerifyIMSourceEvidence(ctx, a.db, octobusiness.SourceEvidenceCheck{
 		TenantID:              check.TenantID,
 		AllowedKnowledgeBases: check.AllowedKnowledgeBases,
 		OpenOriginals:         check.OpenOriginals,
+		OpenFileSource:        openFiles,
 		References:            check.References,
 		QualityJSON:           check.QualityJSON,
 		RequireSources:        check.RequireSources,
@@ -436,7 +441,7 @@ func (a *octoIntegrationPortAdapter) CheckOpenOriginal(
 	if a == nil || a.db == nil {
 		return "", im.ErrOctoDenied
 	}
-	sum, err := oi.NewStore(a.db).CheckOpenOriginal(ctx, tenant, revision, kbID, docID, resourceID)
+	sum, err := oi.NewStore(a.db).WithOpenFileSource(a.knowledge).CheckOpenOriginal(ctx, tenant, revision, kbID, docID, resourceID)
 	return sum, fromIntegrationError(err)
 }
 
@@ -446,7 +451,7 @@ func (a *octoIntegrationPortAdapter) ReadOriginal(
 	if a == nil || a.db == nil || a.knowledge == nil {
 		return types.KnowledgeOriginalRef{}, im.ErrOctoDenied
 	}
-	ref, err := oi.NewStore(a.db).ReadOriginal(ctx, a.knowledge, k, index, stage)
+	ref, err := oi.NewStore(a.db).WithOpenFileSource(a.knowledge).ReadOriginal(ctx, a.knowledge, k, index, stage)
 	return ref, fromIntegrationError(err)
 }
 

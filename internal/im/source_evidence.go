@@ -9,6 +9,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/event"
+	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -187,6 +188,9 @@ func (p *imSourceProof) check(ctx context.Context) error {
 	defer p.mu.Unlock()
 	if err != nil || p.denied {
 		p.denied = true
+		if err != nil && !errors.Is(err, context.Canceled) {
+			logger.Warnf(ctx, "[IM] source proof verification failed sub_reason=source_proof_mismatch: %v", err)
+		}
 		return ErrScopeDenied
 	}
 	return nil
@@ -263,15 +267,21 @@ func (s *Service) withIMSourceEvidenceProof(
 			checkCtx = withOctoBusinessPort(checkCtx, s.octoBusiness)
 		}
 		if req.scope != nil {
-			if req.adapter == nil || req.msg == nil || req.channel == nil {
-				return ErrScopeDenied
-			}
-			current, err := authorizeExecution(checkCtx, req.adapter, req.channel, req.msg)
-			if err != nil {
-				return err
-			}
-			if !current.MonotonicallyCovers(req.scope) {
-				return ErrScopeDenied
+			if req.octoBinding != nil {
+				if _, err := req.octoBinding.recheck(checkCtx); err != nil {
+					return err
+				}
+			} else {
+				if req.adapter == nil || req.msg == nil || req.channel == nil {
+					return ErrScopeDenied
+				}
+				current, err := authorizeExecution(checkCtx, req.adapter, req.channel, req.msg)
+				if err != nil {
+					return err
+				}
+				if !current.MonotonicallyCovers(req.scope) {
+					return ErrScopeDenied
+				}
 			}
 		}
 		openOriginals := ""

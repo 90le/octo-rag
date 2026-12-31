@@ -2,12 +2,16 @@ package im
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/application/repository"
 	appservice "github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
@@ -1027,4 +1031,206 @@ func TestUnifiedLegacyWorkspaceOutputPath(t *testing.T) {
 	stage := &imProjectOutputStage{}
 	require.NoError(t, stage.addWorkspace(true, nil, "output/report.pdf", "", []byte("report")))
 	require.Equal(t, "/workspace/project/output/report.pdf", stage.workspace[0].file.SourcePath)
+}
+
+type multiFileDeliveryFixture struct {
+	*continuityTurn
+	files map[string][]byte
+}
+
+func (m *multiFileDeliveryFixture) ReadWorkspaceDelivery(_ context.Context, rel, _ string) ([]byte, error) {
+	data, ok := m.files[rel]
+	if !ok || m.finished {
+		return nil, ErrScopeDenied
+	}
+	return data, nil
+}
+
+func (m *multiFileDeliveryFixture) VerifyWorkspaceDelivery(_ context.Context, rel, _, digest string) error {
+	data, ok := m.files[rel]
+	if !m.finished || !ok || makeTestArtifact(rel, data).ContentHash != digest {
+		return ErrScopeDenied
+	}
+	return nil
+}
+
+func (m *multiFileDeliveryFixture) BindWorkspaceDeliveryTx(ctx context.Context, _ *gorm.DB, rel, revision, message string, index int, a types.MessageArtifact) error {
+	if err := m.VerifyWorkspaceDelivery(ctx, rel, revision, a.ContentHash); err != nil {
+		return err
+	}
+	if revision == "" {
+		revision = m.finishReceipt.RevisionID
+	}
+	return m.BindDelivery(ctx, revision, message, index, a.ContentHash)
+}
+
+func TestMultiAgentAutoDeliverArtifactThreeFilesMidTurn(t *testing.T) {
+	files := map[string][]byte{
+		"summary.md":    []byte("# Summary\nAll findings."),
+		"products.csv":  []byte("name,price\nalpha,10\n"),
+		"overview.html": []byte("<html><body>Overview</body></html>"),
+	}
+	order := []string{"summary.md", "products.csv", "overview.html"}
+
+	for _, tc := range []struct {
+		name           string
+		createGroupRow bool
+	}{
+		{"before collaboration group exists (g == nil)", false},
+		{"while collaboration group is active/running then completes", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newResendFixture(t)
+			require.NoError(t, f.service.db.AutoMigrate(&collaboration.Record{}, &collaboration.PayloadRecord{}, &collaboration.ChildRecord{}))
+			ctx, req, msg, collector, log := projectOutputContextFor(t, f, "生成 summary.md、products.csv、overview.html 并发送给我")
+			binding := req.octoBinding
+			require.NotNil(t, binding)
+			f.service.artifactCollector = &versionedOutputCollector{collector, f.files}
+			g, ok := types.IMSandboxGrantFromContext(ctx)
+			require.True(t, ok)
+			g.AllowProject = true
+			g.TurnBarrier = types.NewIMSandboxTurnBarrier()
+			require.NoError(t, g.TurnBarrier.ClaimLazyProjectTurn())
+			ctx = types.WithIMSandboxGrant(ctx, g)
+
+			// Attach guarded multi-agent auto team turn so currentTeamPlan,
+			// plan.allowStaging, and projectDeliveryPlan are all exercised.
+			teamTurn := &octoTeamTurn{
+				guarded:   true,
+				authorize: func(context.Context) error { return nil },
+			}
+			ctx = teamTurn.attach(ctx, binding)
+			teamTurn.mu.Lock()
+			teamTurn.assistantID = msg.ID
+			if tc.createGroupRow {
+				teamTurn.status.GroupID = msg.ID
+			}
+			teamTurn.status.PlanRevision = 0
+			teamTurn.mu.Unlock()
+
+			// Sanity-check that currentTeamPlan is active (not short-circuited).
+			plan, planErr := currentTeamPlan(ctx)
+			require.NoError(t, planErr)
+			require.NotNil(t, plan, "guarded teamTurn must produce an active teamPlan")
+
+			var groupScope collaboration.Scope
+			var groupRec collaboration.Group
+			if tc.createGroupRow {
+				c := types.ChannelCollaborationFromContext(ctx)
+				p, ok := types.PrincipalFromContext(ctx)
+				require.True(t, ok)
+				identity, err := json.Marshal([]string{p.ID, c.Platform, c.ChannelID, c.SenderID, c.AccountID, c.ChatID, c.ThreadID, c.ScopeID, c.SessionID, msg.ID})
+				require.NoError(t, err)
+				digest := sha256.Sum256(identity)
+				groupScope = collaboration.Scope{
+					ID:        msg.ID,
+					TenantID:  binding.tenantID,
+					UserID:    "imc:" + hex.EncodeToString(digest[:16]),
+					SessionID: binding.sessionID,
+				}
+				groupRec = collaboration.Group{
+					Scope:        groupScope,
+					Status:       "active",
+					PlanRevision: 0,
+					LocalOwner:   "worker",
+				}
+				raw, err := json.Marshal(groupRec)
+				require.NoError(t, err)
+				require.NoError(t, f.service.db.Create(&collaboration.Record{
+					ID: groupScope.ID, TenantID: groupScope.TenantID,
+					UserID: groupScope.UserID, SessionID: groupScope.SessionID,
+					Data: string(raw), Status: groupRec.Status, Version: 1,
+				}).Error)
+			}
+
+			// Verify allowStaging enforces negative safety boundaries:
+			// stopping == true, failed == true, or PlanRevision > 0 must reject staging.
+			for _, neg := range []struct {
+				name  string
+				apply func(*octoTeamTurn)
+				reset func(*octoTeamTurn)
+			}{
+				{"stopping", func(tt *octoTeamTurn) { tt.stopping = true }, func(tt *octoTeamTurn) { tt.stopping = false }},
+				{"failed", func(tt *octoTeamTurn) { tt.failed = true }, func(tt *octoTeamTurn) { tt.failed = false }},
+				{"plan_revision", func(tt *octoTeamTurn) { tt.status.PlanRevision = 1 }, func(tt *octoTeamTurn) { tt.status.PlanRevision = 0 }},
+			} {
+				teamTurn.mu.Lock()
+				neg.apply(teamTurn)
+				teamTurn.mu.Unlock()
+				allowed, err := plan.allowStaging(ctx)
+				require.NoError(t, err, neg.name)
+				require.False(t, allowed, "allowStaging must reject when %s", neg.name)
+				teamTurn.mu.Lock()
+				neg.reset(teamTurn)
+				teamTurn.mu.Unlock()
+			}
+			allowed, err := plan.allowStaging(ctx)
+			require.NoError(t, err)
+			require.True(t, allowed, "allowStaging must permit mid-turn staging")
+
+			turn := &multiFileDeliveryFixture{newContinuityTurn(log, msg.ID, "revision-3"), files}
+			ctx = f.service.withWorkspaceDelivery(ctx, turn, msg.ID)
+			tools := octobusiness.SessionArtifactTools(ctx)
+			require.Len(t, tools, 1)
+			tool := tools[0]
+
+			// Mid-turn: 3x deliver_artifact succeeds while g == nil or group is running.
+			for _, name := range order {
+				res, err := tool.Execute(ctx, json.RawMessage(fmt.Sprintf(`{"workspace_path":"/workspace/%s"}`, name)))
+				require.NoError(t, err)
+				require.True(t, res.Success, "%s failed: %s", name, res.Error)
+			}
+			require.Len(t, imTurnStateFromContext(ctx).projectOutputStage.workspace, 3)
+
+			// Mark collaboration completed before final finishIMProjectTurn verification.
+			if tc.createGroupRow {
+				groupRec.Status = "completed"
+				raw, err := json.Marshal(groupRec)
+				require.NoError(t, err)
+				require.NoError(t, f.service.db.Model(&collaboration.Record{}).
+					Where("id = ?", groupScope.ID).
+					Updates(map[string]any{"status": "completed", "data": string(raw)}).Error)
+			}
+
+			_, answer, err := f.service.finishIMProjectTurn(ctx, turn, msg, "已完成三份文件交付")
+			require.NoError(t, err)
+			require.Contains(t, answer, "已发送文件")
+			require.Len(t, f.transport.sent, 3, "all 3/3 files must be delivered")
+			require.Len(t, msg.Artifacts, 3)
+			for i, name := range order {
+				require.Equal(t, files[name], f.transport.sent[i])
+			}
+		})
+	}
+}
+
+func TestStageWorkspacePrecheckFailureDoesNotPolluteBlockedAuto(t *testing.T) {
+	ctx, _, _, _, tool := unifiedDeliveryContext(t)
+	stage := imTurnStateFromContext(ctx).projectOutputStage
+
+	// Simulate an authorization/precheck failure (e.g. saveOnly or team precheck denial).
+	blockedCtx := withIMTurnState(ctx, func(st *imTurnState) {
+		st.saveOnly = true
+	})
+	res, err := tool.Execute(blockedCtx, json.RawMessage(`{"workspace_path":"/workspace/notes.md"}`))
+	require.NoError(t, err)
+	require.False(t, res.Success)
+
+	// Precheck failure must NOT pollute stage.blockedAuto so fallback deliver_text_file is never swallowed.
+	require.Empty(t, stage.blockedAuto, "precheck/auth failure must not pollute blockedAuto")
+}
+
+func TestNonRevocationHydrationFailurePreservesPlainTextReply(t *testing.T) {
+	f := newResendFixture(t)
+	ctx, _, msg, collector, log := projectOutputContextFor(t, f, "先给我一段纯文本总结")
+	collector.stage = nil // no staged attachments and no workspace mutations
+	turn := &fakeProjectTurnSession{
+		log:       log,
+		finishErr: fmt.Errorf("hydrate workspace: %w", appservice.ErrIMWorkspaceHydrationFailed),
+	}
+	// No workspace mutations to commit and no staged attachments -> plain-text answer survives cleanly.
+	_, answer, err := f.service.finishIMProjectTurn(ctx, turn, msg, "这是模型生成的纯文本回答。")
+	require.NoError(t, err)
+	require.Equal(t, "这是模型生成的纯文本回答。", answer)
+	require.False(t, errors.Is(err, ErrScopeDenied))
 }

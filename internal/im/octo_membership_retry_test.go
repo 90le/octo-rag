@@ -18,7 +18,7 @@ func TestMembershipRetriesOnlyTemporaryFailures(t *testing.T) {
 		{"revoked", denied, nil, denied, 1},
 		{"recovered", ErrOctoMembershipUnavailable, nil, nil, 2},
 		{"revoked during retry", ErrOctoMembershipUnavailable, denied, denied, 2},
-		{"persistent failure", ErrOctoMembershipUnavailable, ErrOctoMembershipUnavailable, ErrOctoMembershipUnavailable, 2},
+		{"persistent failure", ErrOctoMembershipUnavailable, ErrOctoMembershipUnavailable, ErrOctoMembershipUnavailable, 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0

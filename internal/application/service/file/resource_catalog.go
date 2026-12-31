@@ -109,6 +109,36 @@ func (s *resourceCatalogFileService) register(
 	return ref, nil
 }
 
+func validSHA256Hex(value string) bool {
+	if len(value) != sha256.Size*2 {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil
+}
+
+func hashReaderSHA256(r io.Reader) (string, int64, error) {
+	h := sha256.New()
+	n, err := io.Copy(h, r)
+	if err != nil {
+		return "", 0, err
+	}
+	return hex.EncodeToString(h.Sum(nil)), n, nil
+}
+
+func (s *resourceCatalogFileService) computeStoredSHA256(ctx context.Context, physical string) (string, int64) {
+	reader, err := s.inner.GetFile(ctx, physical)
+	if err != nil || reader == nil {
+		return "", 0
+	}
+	defer func() { _ = reader.Close() }()
+	sum, n, err := hashReaderSHA256(reader)
+	if err != nil {
+		return "", 0
+	}
+	return sum, n
+}
+
 // SaveFile stores an upload and registers the resulting resource.
 func (s *resourceCatalogFileService) SaveFile(
 	ctx context.Context,
@@ -120,7 +150,28 @@ func (s *resourceCatalogFileService) SaveFile(
 	if err != nil {
 		return "", err
 	}
-	ref, err := s.register(ctx, physical, tenantID, file.Filename, file.Size, false, "")
+	size := file.Size
+	var contentHash string
+	if src, openErr := file.Open(); openErr == nil && src != nil {
+		sum, n, hashErr := hashReaderSHA256(src)
+		_ = src.Close()
+		if hashErr == nil {
+			contentHash = sum
+			if size <= 0 && n > 0 {
+				size = n
+			}
+		}
+	}
+	if !validSHA256Hex(contentHash) {
+		sum, n := s.computeStoredSHA256(ctx, physical)
+		if validSHA256Hex(sum) {
+			contentHash = sum
+		}
+		if size <= 0 && n > 0 {
+			size = n
+		}
+	}
+	ref, err := s.register(ctx, physical, tenantID, file.Filename, size, false, contentHash)
 	if err != nil {
 		return "", err
 	}
@@ -285,7 +336,7 @@ func (s *resourceCatalogFileService) CopyFile(
 	tenantID uint64,
 	knowledgeID string,
 ) (string, error) {
-	physical, _, err := s.resolve(ctx, filePath)
+	physical, resource, err := s.catalog.ResolvePath(ctx, filePath)
 	if err != nil {
 		return "", err
 	}
@@ -293,7 +344,24 @@ func (s *resourceCatalogFileService) CopyFile(
 	if err != nil {
 		return "", err
 	}
-	ref, err := s.register(ctx, copied, tenantID, filepath.Base(physical), 0, false, "")
+	var size int64
+	var contentHash string
+	if resource != nil {
+		size = resource.Size
+		if validSHA256Hex(resource.ContentHash) {
+			contentHash = strings.ToLower(resource.ContentHash)
+		}
+	}
+	if !validSHA256Hex(contentHash) || size <= 0 {
+		sum, n := s.computeStoredSHA256(ctx, copied)
+		if !validSHA256Hex(contentHash) && validSHA256Hex(sum) {
+			contentHash = sum
+		}
+		if size <= 0 && n > 0 {
+			size = n
+		}
+	}
+	ref, err := s.register(ctx, copied, tenantID, filepath.Base(physical), size, false, contentHash)
 	if err != nil {
 		return "", err
 	}

@@ -116,6 +116,8 @@ type (
 	SessionArtifact = shared.SessionArtifact
 	// SessionArtifactResult aliases shared.SessionArtifactResult.
 	SessionArtifactResult = shared.SessionArtifactResult
+	// OpenFileSource aliases shared.OpenFileSource.
+	OpenFileSource = shared.OpenFileSource
 	// SourceCitation aliases shared.SourceCitation.
 	SourceCitation = shared.SourceCitation
 	// SourceEvidenceCheck aliases shared.SourceEvidenceCheck.

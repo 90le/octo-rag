@@ -10,33 +10,55 @@ import (
 // failure, never a rejected membership, malformed response or storage error.
 var ErrOctoMembershipUnavailable = errors.New("octo membership temporarily unavailable")
 
-// On a short watch deadline reserve time for exactly one fresh attempt.
-// A retry always reloads the channel; no successful check is cached.
+var octoMembershipRetryBackoffs = []time.Duration{
+	200 * time.Millisecond,
+	500 * time.Millisecond,
+	1000 * time.Millisecond,
+}
+
 func retryOctoMembership(ctx context.Context, check func(context.Context) error) error {
+	return RetryOctoMembership(ctx, check)
+}
+
+// RetryOctoMembership retries transient ErrOctoMembershipUnavailable failures
+// with 3-attempt exponential backoff (200ms -> 500ms -> 1000ms). Definitive
+// rejections (such as ErrScopeDenied) and context cancellations return
+// immediately without retrying.
+func RetryOctoMembership(ctx context.Context, check func(context.Context) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	const backoff = 75 * time.Millisecond
-	first := ctx
-	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= 2*time.Second {
-		remaining := time.Until(deadline)
-		if remaining > 2*backoff {
-			var cancel context.CancelFunc
-			first, cancel = context.WithTimeout(ctx, (remaining-backoff)/2)
-			defer cancel()
+	backoffs := octoMembershipRetryBackoffs
+	for attempt := 0; ; attempt++ {
+		attemptCtx := ctx
+		var cancel context.CancelFunc
+		if attempt < len(backoffs) {
+			if deadline, ok := ctx.Deadline(); ok {
+				remaining := time.Until(deadline)
+				if remaining <= 2*time.Second && remaining > 2*backoffs[attempt] {
+					attemptCtx, cancel = context.WithTimeout(ctx, (remaining-backoffs[attempt])/2)
+				}
+			}
+		}
+		err := check(attemptCtx)
+		if cancel != nil {
+			cancel()
+		}
+		if !errors.Is(err, ErrOctoMembershipUnavailable) {
+			return err
+		}
+		if attempt >= len(backoffs) {
+			return err
+		}
+		timer := time.NewTimer(backoffs[attempt])
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 	}
-	err := check(first)
-	if !errors.Is(err, ErrOctoMembershipUnavailable) {
-		return err
-	}
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-time.After(backoff):
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return check(ctx)
 }

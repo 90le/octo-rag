@@ -193,6 +193,7 @@ func (s *agentService) validateManagedDocumentResumeSource(ctx context.Context, 
 	if s == nil || s.db == nil || s.knowledgeService == nil {
 		return false
 	}
+	ctx = octointegration.WithOpenFileSourceContext(ctx, s.knowledgeService)
 	return NewOctoBusiness(s.db, s.knowledgeBaseService, s.knowledgeService).ValidateResumeSource(ctx, source)
 }
 
@@ -208,7 +209,8 @@ func checkPublishedWorkspaceSource(ctx context.Context, tx *gorm.DB, ref types.K
 	if !checkCurrentIMWorkspaceSource(ctx, tx, ref, ref.PolicyRevision) {
 		return false
 	}
-	sha, err := octointegration.NewStore(tx).CheckOpenOriginal(ctx, ref.TenantID, ref.PolicyRevision, ref.KnowledgeBaseID, ref.KnowledgeID, ref.ResourceID)
+	sha, err := octointegration.NewStore(tx).WithOpenFileSource(octointegration.OpenFileSourceFromContext(ctx)).
+		CheckOpenOriginal(ctx, ref.TenantID, ref.PolicyRevision, ref.KnowledgeBaseID, ref.KnowledgeID, ref.ResourceID)
 	return err == nil && sha == ref.SourceSHA256
 }
 
@@ -236,7 +238,8 @@ func checkCurrentIMWorkspaceSource(ctx context.Context, tx *gorm.DB, ref types.K
 // Keep both original lookup modes behind the knowledge-service adapter.
 func workspaceOriginalFile(ctx context.Context, tx *gorm.DB, tenant uint64, revision, kb, doc, resource string) (imProjectOpenFile, error) {
 	if types.IsIMOriginalsLiveMode(revision) {
-		file, err := octointegration.NewStore(tx).LiveOriginal(ctx, tenant, kb, doc)
+		file, err := octointegration.NewStore(tx).WithOpenFileSource(octointegration.OpenFileSourceFromContext(ctx)).
+			LiveOriginal(ctx, tenant, kb, doc)
 		return imProjectOpenFile(file), err
 	}
 	var file imProjectOpenFile
@@ -259,7 +262,8 @@ func verifyIMProjectSourceEvidence(
 ) error {
 	return octobusiness.VerifyIMSourceEvidence(ctx, db, octobusiness.SourceEvidenceCheck{
 		TenantID: tenant, OpenOriginals: openOriginals,
-		References: references, QualityJSON: qualityJSON,
+		OpenFileSource: octointegration.OpenFileSourceFromContext(ctx),
+		References:     references, QualityJSON: qualityJSON,
 	})
 }
 
@@ -269,4 +273,11 @@ func revalidateManagedDocumentResumeSource(document *types.Knowledge, source typ
 
 func imProjectDistributionName(file imProjectOpenFile) string {
 	return octocontract.DistributionName(file.Name)
+}
+
+func withOpenKnowledgeFileSourceContext(ctx context.Context, source openKnowledgeFileSource) context.Context {
+	if source == nil {
+		return ctx
+	}
+	return octointegration.WithOpenFileSourceContext(ctx, source)
 }

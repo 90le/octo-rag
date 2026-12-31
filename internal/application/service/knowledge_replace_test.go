@@ -523,15 +523,13 @@ func TestReplaceKnowledgeFileWikiWorkspaceFreshness(t *testing.T) {
 		KnowledgeBaseID: doc.KnowledgeBaseID, WikiSlug: page.Slug, WikiVersion: page.Version,
 		Digest: types.WikiContentDigest(page.Content),
 	}
-	check := func(want bool) {
+	check := func(wantFresh bool) {
 		t.Helper()
-		require.Equal(t, want, types.WikiSourceDocsCurrent(h.ctx, db, doc.TenantID, &page))
-		err := VerifyWorkspaceSource(h.ctx, db, scope, ref)
-		if want {
-			require.NoError(t, err)
-		} else {
-			require.ErrorIs(t, err, ErrWorkspaceUnavailable)
-		}
+		require.Equal(t, wantFresh, types.WikiSourceDocsCurrent(h.ctx, db, doc.TenantID, &page))
+		// Workspace file provenance checks KB/document visibility (published Wiki +
+		// active non-deleted/non-draft contributing doc) rather than invalidating
+		// workspace files on in-place content refresh.
+		require.NoError(t, VerifyWorkspaceSource(h.ctx, db, scope, ref))
 	}
 	check(true)
 	replaced, err := h.replace(t, "replacement", "notes/a.md", nil)
@@ -552,6 +550,14 @@ func TestReplaceKnowledgeFileWikiWorkspaceFreshness(t *testing.T) {
 		"updated_at": later, "processed_at": later, "parse_status": types.ParseStatusCompleted,
 	}).Error)
 	check(true)
+
+	// Disabling the contributing document or drafting the Wiki page still fails closed.
+	require.NoError(t, db.Model(&types.Knowledge{}).Where("id = ?", doc.ID).UpdateColumn("enable_status", "disabled").Error)
+	require.ErrorIs(t, VerifyWorkspaceSource(h.ctx, db, scope, ref), ErrWorkspaceUnavailable)
+	require.NoError(t, db.Model(&types.Knowledge{}).Where("id = ?", doc.ID).UpdateColumn("enable_status", "enabled").Error)
+	require.NoError(t, VerifyWorkspaceSource(h.ctx, db, scope, ref))
+	require.NoError(t, db.Model(&page).UpdateColumn("status", types.WikiPageStatusDraft).Error)
+	require.ErrorIs(t, VerifyWorkspaceSource(h.ctx, db, scope, ref), ErrWorkspaceUnavailable)
 }
 
 func TestUpdateManualKnowledgeWikiFreshness(t *testing.T) {

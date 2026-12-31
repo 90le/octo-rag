@@ -835,6 +835,24 @@ func (s *messageService) vectorSearchViaKB(
 	return results, nil
 }
 
+const maxRerankDocumentRunes = 4000
+
+// truncateRerankDocument truncates text sent to rerank providers to at most
+// maxRunes UTF-8 runes without mutating the caller's SearchResult content.
+func truncateRerankDocument(text string, maxRunes int) string {
+	if maxRunes <= 0 || len(text) <= maxRunes {
+		return text
+	}
+	count := 0
+	for i := range text {
+		if count == maxRunes {
+			return text[:i]
+		}
+		count++
+	}
+	return text
+}
+
 // rerankResults applies rerank model to search results if configured.
 // Returns reranked + filtered results, or original results if rerank is unavailable.
 func (s *messageService) rerankResults(
@@ -853,10 +871,11 @@ func (s *messageService) rerankResults(
 		return results
 	}
 
-	// Build documents for rerank
+	// Build documents for rerank, safely truncating each passage to <= 4000 runes
+	// without mutating SearchResult.Content or citations.
 	documents := make([]string, len(results))
 	for i, r := range results {
-		documents[i] = r.Content
+		documents[i] = truncateRerankDocument(r.Content, maxRerankDocumentRunes)
 	}
 
 	rankResults, err := reranker.Rerank(ctx, query, documents)
