@@ -21,6 +21,8 @@ func publishManualDoc(t *testing.T, f *documentWriteFixture) {
 		t,
 		row.SetManualMetadata(types.NewManualKnowledgeMetadata("# content", types.ManualKnowledgeStatusPublish, 1)),
 	)
+	row.ParseStatus = types.ParseStatusCompleted
+	row.EnableStatus = "enabled"
 	require.NoError(t, f.repo.UpdateKnowledge(f.ctx, row))
 }
 

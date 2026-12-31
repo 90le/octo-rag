@@ -95,7 +95,7 @@ func TestReparseKnowledgeManualEnqueueFailureIsVisible(t *testing.T) {
 	require.Error(t, err)
 	require.NotNil(t, got)
 	require.Equal(t, types.ParseStatusFailed, got.ParseStatus)
-	require.Equal(t, "disabled", got.EnableStatus)
+	require.Equal(t, "enabled", got.EnableStatus, "an enqueue failure must preserve published manual content")
 	require.Equal(t, "Failed to enqueue processing task", got.ErrorMessage)
 	require.GreaterOrEqual(t, repo.updateCalls, 2, "pending and failed states must both be persisted")
 }

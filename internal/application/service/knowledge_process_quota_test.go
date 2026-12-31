@@ -12,15 +12,14 @@ import (
 )
 
 // quotaChunkRepo records whether chunks were deleted after processChunks
-// wrote them; the delete at the start of processChunks is the idempotent
-// cleanup of a previous attempt and does not count.
+// wrote them. Document-wide deletion is never expected.
 type quotaChunkRepo struct {
 	interfaces.ChunkRepository
 	created             bool
 	deletesAfterCreated int
 }
 
-func (r *quotaChunkRepo) DeleteChunksByKnowledgeID(context.Context, uint64, string) error {
+func (r *quotaChunkRepo) DeleteChunks(context.Context, uint64, []string) error {
 	if r.created {
 		r.deletesAfterCreated++
 	}

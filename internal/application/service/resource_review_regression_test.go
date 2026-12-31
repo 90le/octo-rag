@@ -206,15 +206,7 @@ func TestReparseWorkerSubmitsPinnedAndLegacySingleKBTasks(t *testing.T) {
 	for _, kbID := range []string{"kb", ""} {
 		t.Run("scope="+kbID, func(t *testing.T) {
 			f := newDocumentWriteFixture(t)
-			row, err := f.repo.GetKnowledgeByID(f.ctx, 7, "doc")
-			require.NoError(t, err)
-			require.NoError(
-				t,
-				row.SetManualMetadata(
-					types.NewManualKnowledgeMetadata("# content", types.ManualKnowledgeStatusPublish, 1),
-				),
-			)
-			require.NoError(t, f.repo.UpdateKnowledge(f.ctx, row))
+			publishManualDoc(t, f)
 			f.svc.task = &transferQueue{}
 			raw, err := json.Marshal(types.KnowledgeListReparsePayload{
 				TenantID: 7, KnowledgeBaseID: kbID, KnowledgeIDs: []string{"doc"},
@@ -226,7 +218,7 @@ func TestReparseWorkerSubmitsPinnedAndLegacySingleKBTasks(t *testing.T) {
 					context.Background(), asynq.NewTask(types.TypeKnowledgeListReparse, raw),
 				),
 			)
-			row, err = f.repo.GetKnowledgeByID(f.ctx, 7, "doc")
+			row, err := f.repo.GetKnowledgeByID(f.ctx, 7, "doc")
 			require.NoError(t, err)
 			require.Equal(t, types.ParseStatusPending, row.ParseStatus)
 		})

@@ -371,17 +371,57 @@ func (r *Repository) DelGraph(ctx context.Context, scopes []types.NameSpace) err
 					}
 				}
 			}
-			for _, stmt := range []string{
-				`DELETE FROM graph_relations WHERE knowledge_base_id=? AND NOT EXISTS
+			if err := pruneGraph(tx, kb); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func pruneGraph(tx *gorm.DB, kb string) error {
+	for _, stmt := range []string{
+		`DELETE FROM graph_relations WHERE knowledge_base_id=? AND NOT EXISTS
  (SELECT 1 FROM graph_relation_evidence WHERE relation_id=graph_relations.id)`,
-				`DELETE FROM graph_entities WHERE knowledge_base_id=? AND NOT EXISTS
+		`DELETE FROM graph_entities WHERE knowledge_base_id=? AND NOT EXISTS
  (SELECT 1 FROM graph_entity_mentions WHERE entity_id=graph_entities.id)`,
-			} {
-				if err := tx.Exec(stmt, kb).Error; err != nil {
+	} {
+		if err := tx.Exec(stmt, kb).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// DelGraphByChunkIDs retires only the specified provenance under the same
+// KB lock used by extraction and whole-document deletion.
+func (r *Repository) DelGraphByChunkIDs(ctx context.Context, ns types.NameSpace, chunkIDs []string, includeLegacyDocRows bool) error {
+	ids := make([]string, 0, len(chunkIDs)+1)
+	for _, id := range chunkIDs {
+		if id != "" {
+			ids = append(ids, id)
+		}
+	}
+	if includeLegacyDocRows {
+		ids = append(ids, "")
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	if ns.Knowledge == "" {
+		return errors.New("missing graph knowledge")
+	}
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if _, err := owner(tx, ns.KnowledgeBase, false); err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		for _, table := range []string{"graph_relation_evidence", "graph_entity_mentions"} {
+			for batch := range slices.Chunk(ids, 500) {
+				if err := tx.Table(table).Where("knowledge_base_id=? AND knowledge_id=? AND chunk_id IN ?", ns.KnowledgeBase, ns.Knowledge, batch).Delete(nil).Error; err != nil {
 					return err
 				}
 			}
 		}
-		return nil
+		return pruneGraph(tx, ns.KnowledgeBase)
 	})
 }

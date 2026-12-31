@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -391,15 +392,23 @@ func (r *sqliteRepository) DeleteByKnowledgeIDList(ctx context.Context, knowledg
 // deleteByIDs keeps metadata, vectors and keyword rows in the same transaction.
 // column is one of the fixed identifiers supplied by the deletion entry points.
 func (r *sqliteRepository) deleteByIDs(ctx context.Context, column string, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var rows []sqliteEmbedding
-		if err := tx.Where(column+" IN ?", ids).Find(&rows).Error; err != nil {
-			return err
+		for batch := range slices.Chunk(ids, 500) {
+			var rows []sqliteEmbedding
+			if err := tx.Where(column+" IN ?", batch).Find(&rows).Error; err != nil {
+				return err
+			}
+			if err := r.deleteRowsAndVecs(tx, rows); err != nil {
+				return err
+			}
+			if err := tx.Where(column+" IN ?", batch).Delete(&sqliteEmbedding{}).Error; err != nil {
+				return err
+			}
 		}
-		if err := r.deleteRowsAndVecs(tx, rows); err != nil {
-			return err
-		}
-		return tx.Where(column+" IN ?", ids).Delete(&sqliteEmbedding{}).Error
+		return nil
 	})
 }
 

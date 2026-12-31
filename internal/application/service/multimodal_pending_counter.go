@@ -21,11 +21,31 @@ import (
 //
 // Legacy tasks without a batch retain the missing-key fallback. A task carrying
 // a batch may change the counter only while that batch still owns it.
+type liteMultimodalGenerationEntry struct {
+	generation int64
+	expiresAt  time.Time
+}
+
+const liteMultimodalGenerationTTL = 24 * time.Hour
+
 var liteMultimodalPending = struct {
 	sync.Mutex
-	counts  map[string]int64
-	batches map[string]string
-}{counts: map[string]int64{}, batches: map[string]string{}}
+	counts      map[string]int64
+	batches     map[string]string
+	generations map[string]liteMultimodalGenerationEntry
+}{
+	counts:      map[string]int64{},
+	batches:     map[string]string{},
+	generations: map[string]liteMultimodalGenerationEntry{},
+}
+
+func pruneExpiredLiteMultimodalGenerationsLocked(now time.Time) {
+	for k, entry := range liteMultimodalPending.generations {
+		if !entry.expiresAt.After(now) {
+			delete(liteMultimodalPending.generations, k)
+		}
+	}
+}
 
 func liteMultimodalSet(key string, n int64) {
 	liteMultimodalPending.Lock()
@@ -39,6 +59,7 @@ func liteMultimodalDel(key string) {
 	defer liteMultimodalPending.Unlock()
 	delete(liteMultimodalPending.counts, key)
 	delete(liteMultimodalPending.batches, key)
+	delete(liteMultimodalPending.generations, key)
 }
 
 // Check ownership in the same operation as the mutation: a reparse can seed
@@ -56,6 +77,46 @@ if (redis.call('GET', KEYS[2]) or '') ~= ARGV[1] then
 end
 return redis.call('DEL', KEYS[1], KEYS[2])
 `)
+
+// The generation outlives its count and batch. A delayed publisher must
+// not reseed even after the last worker of a newer generation has finished.
+var seedMultimodalCounterForGenerationScript = redis.NewScript(`
+local cur = tonumber(redis.call('GET', KEYS[3]) or '0')
+local nextGen = tonumber(ARGV[3])
+if nextGen > 0 and cur > nextGen then
+    return 0
+end
+redis.call('SET', KEYS[1], ARGV[1], 'EX', 86400)
+redis.call('SET', KEYS[2], ARGV[2], 'EX', 86400)
+if nextGen > 0 then
+    redis.call('SET', KEYS[3], ARGV[3], 'EX', 86400)
+end
+return 1
+`)
+
+func seedMultimodalCounterForGeneration(ctx context.Context, client *redis.Client, key, batch string, count, generation int64) (bool, error) {
+	if generation <= 0 {
+		return true, seedMultimodalCounter(ctx, client, key, batch, count)
+	}
+	if client != nil {
+		seeded, err := seedMultimodalCounterForGenerationScript.Run(ctx, client, []string{key, key + ":batch", key + ":gen"}, count, batch, generation).Int64()
+		return seeded == 1, err
+	}
+	liteMultimodalPending.Lock()
+	defer liteMultimodalPending.Unlock()
+	now := time.Now()
+	pruneExpiredLiteMultimodalGenerationsLocked(now)
+	if entry, ok := liteMultimodalPending.generations[key]; ok && entry.generation > generation {
+		return false, nil
+	}
+	liteMultimodalPending.generations[key] = liteMultimodalGenerationEntry{
+		generation: generation,
+		expiresAt:  now.Add(liteMultimodalGenerationTTL),
+	}
+	liteMultimodalPending.counts[key] = count
+	liteMultimodalPending.batches[key] = batch
+	return true, nil
+}
 
 func seedMultimodalCounter(ctx context.Context, client *redis.Client, key, batch string, count int64) error {
 	if client != nil {

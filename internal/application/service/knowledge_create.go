@@ -317,8 +317,6 @@ func (s *knowledgeService) createKnowledgeFromFile(ctx context.Context,
 		knowledge.ID,
 	)
 
-	enqueueDataTableSummaryIfNeeded(ctx, s.task, tenantID, knowledge.ID, safeFilename, getFileType(safeFilename), kb.SummaryModelID, kb.EmbeddingModelID)
-
 	logger.Infof(ctx, "Knowledge from file created successfully, ID: %s", knowledge.ID)
 	return knowledge, nil
 }
@@ -762,8 +760,6 @@ func (s *knowledgeService) createKnowledgeFromFileURLWithReplacement(
 		})
 	logger.Infof(ctx, "Enqueued file URL process task: id=%s queue=%s knowledge_id=%s", info.ID, info.Queue, knowledge.ID)
 
-	enqueueDataTableSummaryIfNeeded(ctx, s.task, tenantID, knowledge.ID, fileName, fileType, kb.SummaryModelID, kb.EmbeddingModelID)
-
 	logger.Infof(ctx, "Knowledge from file URL created successfully, ID: %s", knowledge.ID)
 	return knowledge, nil
 }
@@ -1186,6 +1182,10 @@ func (s *knowledgeService) enqueueManualProcessing(ctx context.Context,
 	knowledge *types.Knowledge, content string, needCleanup bool, options ...asynq.Option,
 ) (string, error) {
 	requestID, _ := types.RequestIDFromContext(ctx)
+	version := 0
+	if meta, err := knowledge.ManualMetadata(); err == nil && meta != nil {
+		version = meta.Version
+	}
 	payload := types.ManualProcessPayload{
 		RequestId:       requestID,
 		TenantID:        knowledge.TenantID,
@@ -1194,6 +1194,8 @@ func (s *knowledgeService) enqueueManualProcessing(ctx context.Context,
 		Content:         content,
 		NeedCleanup:     needCleanup,
 		Language:        types.LanguageFromContextOrDefault(ctx),
+		Version:         version,
+		Attempt:         attemptFromCtx(ctx),
 	}
 	langfuse.InjectTracing(ctx, &payload)
 	payloadBytes, err := json.Marshal(payload)

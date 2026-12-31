@@ -30,6 +30,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/application/repository"
@@ -158,11 +159,10 @@ type SpanTracker interface {
 }
 
 type spanTracker struct {
-	repo repository.KnowledgeSpanRepository
-	// db is held purely for the heartbeat side-channel: every span
-	// state transition pokes knowledge.updated_at so the housekeeping
-	// sweep can tell "actively running long stage" from "abandoned".
-	// nil-safe — when missing (test harness) the heartbeat is skipped.
+	lifecycleChecked    atomic.Bool
+	hasLifecycleColumns atomic.Bool
+	repo                repository.KnowledgeSpanRepository
+	// Optional fallback heartbeat for documents without a published review.
 	db *gorm.DB
 
 	// startsMu guards the in-process duration cache. Cross-process
@@ -188,29 +188,19 @@ func NewSpanTracker(repo repository.KnowledgeSpanRepository, db *gorm.DB) SpanTr
 	}
 }
 
-// touchKnowledgeHeartbeat advances knowledge.updated_at to the current
-// wall-clock so the housekeeping sweep treats this row as actively
-// progressing. Called on every span Begin/End/Fail/Skip — the cost is
-// one indexed UPDATE per transition (≤ a few dozen per knowledge), which
-// is dwarfed by the work the stages themselves do.
-//
-// touchKnowledgeHeartbeat advances knowledge.updated_at to the current
-// wall-clock so the housekeeping sweep treats this row as actively
-// progressing. Called on root / stage span transitions only — subspan and
-// generation transitions skip this side-channel because:
-//
-//   - The spans table itself is updated on every transition, and the
-//     housekeeping sweep already reads MAX(spans.updated_at) per
-//     knowledge, so subspan progress is observable without poking the
-//     parent row.
-//   - A multimodal stage with N images would produce 2*N+ extra UPDATEs
-//     on the same hot row (Begin+End per image plus retries), which we
-//     observed contributing to row-level contention under bursty
-//     uploads.
-//
-// Best-effort. We deliberately do NOT bump status here: the parse_status
-// column remains under the pipeline's control. Only the timestamp gets
-// nudged, which is exactly what housekeeping reads as the fallback.
+func (t *spanTracker) supportsLifecycleHeartbeat() bool {
+	if !t.lifecycleChecked.Load() {
+		m := t.db.Migrator()
+		k := &types.Knowledge{}
+		t.hasLifecycleColumns.Store(m.HasColumn(k, "octo_lifecycle") && m.HasColumn(k, "processed_at") &&
+			m.HasColumn(k, "storage_size") && m.HasColumn(k, "enable_status"))
+		t.lifecycleChecked.Store(true)
+	}
+	return t.hasLifecycleColumns.Load()
+}
+
+// Managed publications bind their review to updated_at. Housekeeping reads
+// MAX(knowledge_processing_spans.updated_at) for their progress instead.
 func (t *spanTracker) touchKnowledgeHeartbeat(ctx context.Context, knowledgeID, kind string) {
 	if t.db == nil || knowledgeID == "" {
 		return
@@ -221,9 +211,11 @@ func (t *spanTracker) touchKnowledgeHeartbeat(ctx context.Context, knowledgeID, 
 	if kind != types.SpanKindRoot && kind != types.SpanKindStage {
 		return
 	}
-	if err := t.db.WithContext(ctx).Model(&types.Knowledge{}).
-		Where("id = ?", knowledgeID).
-		Update("updated_at", time.Now().UTC()).Error; err != nil {
+	q := t.db.WithContext(ctx).Model(&types.Knowledge{}).Where("id = ?", knowledgeID)
+	if t.supportsLifecycleHeartbeat() {
+		q = q.Where("NOT (octo_lifecycle IS NOT NULL AND (enable_status = ? OR storage_size > 0 OR processed_at IS NOT NULL))", "enabled")
+	}
+	if err := q.Update("updated_at", time.Now().UTC()).Error; err != nil {
 		// Don't log every failure — heartbeat is best-effort and
 		// noisy logs would drown out real errors. Single line at
 		// warn level is enough for ops to spot a chronic outage.

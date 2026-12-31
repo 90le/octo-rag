@@ -92,6 +92,10 @@ func (s *knowledgeBaseService) processSearchResultsAtRevisions(
 		if !s.isSearchableChunk(chunk) || chunkMap[candidate.ChunkID] != nil {
 			continue
 		}
+		knowledge := knowledgeMap[candidate.KnowledgeID]
+		if knowledge == nil || chunk.KnowledgeID != knowledge.ID || chunk.ParseGeneration != knowledge.ActiveParseGeneration {
+			continue
+		}
 		// A rerank score describes the scored revision. A changed chunk must
 		// neither consume a primary slot nor seed context enrichment.
 		if expected, ok := expectedRevisions[chunk.ID]; ok && expected != chunk.ContentRevision {
@@ -115,6 +119,7 @@ func (s *knowledgeBaseService) processSearchResultsAtRevisions(
 			if err != nil {
 				logger.Warnf(ctx, "Failed to fetch some additional chunks: %v", err)
 			} else {
+				additionalChunks = filterEnrichmentGeneration(additionalChunks, selectedKnowledge)
 				for _, chunk := range additionalChunks {
 					chunkMap[chunk.ID] = chunk
 				}
@@ -129,7 +134,7 @@ func (s *knowledgeBaseService) processSearchResultsAtRevisions(
 						if err != nil {
 							logger.Warnf(ctx, "Failed to fetch second-level parent chunks: %v", err)
 						} else {
-							for _, chunk := range parentChunks {
+							for _, chunk := range filterEnrichmentGeneration(parentChunks, selectedKnowledge) {
 								chunkMap[chunk.ID] = chunk
 							}
 						}
@@ -154,6 +159,16 @@ func (s *knowledgeBaseService) processSearchResultsAtRevisions(
 	}
 	logger.Infof(ctx, "Search results processed, total: %d", len(searchResults))
 	return searchResults, nil
+}
+
+func filterEnrichmentGeneration(chunks []*types.Chunk, selected map[string]*types.Knowledge) []*types.Chunk {
+	return slices.DeleteFunc(chunks, func(c *types.Chunk) bool {
+		if c == nil {
+			return true
+		}
+		k := selected[c.KnowledgeID]
+		return k == nil || c.ParseGeneration != k.ActiveParseGeneration
+	})
 }
 
 // chunkIndex holds pre-computed lookup structures for processing search results.

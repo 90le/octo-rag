@@ -93,15 +93,15 @@ var versionedSQLiteColumns = map[string][]string{
 	"octo_relay_claims":     {"confirmed_at"},
 	"octo_relay_turns":      {"wait_seconds", "confirmed_at"},
 	"octo_expert_policies":  {"external_revision"},
-	"octo_connections":      {"verified_identity", "open_knowledge_revision"},                                     // 000045
-	"workspace_policies":    {"tenant_id", "revision", "settings", "updated_by", "reason", "updated_at"},          // 000098
-	"octo_card_events":      {"event_key", "event_id", "state"},                                                   // 000050
-	"memory_subjects":       {"extraction_state"},                                                                 // 000094
-	"memory_items":          {"replaces_id"},                                                                      // 000094
-	"tenants":               {"api_principal_config", "assistant_config", "default_settings"},                     // 000083
-	"users":                 {"is_system_admin"},                                                                  // 000053
-	"knowledges":            {"pending_subtasks_count", "profile", "octo_lifecycle", "octo_content_revision"},     // 000056, 000101
-	"knowledge_bases":       {"profile_config", "generated_profile", "im_visibility", "im_visibility_updated_at"}, // 000101
+	"octo_connections":      {"verified_identity", "open_knowledge_revision"},                                                            // 000045
+	"workspace_policies":    {"tenant_id", "revision", "settings", "updated_by", "reason", "updated_at"},                                 // 000098
+	"octo_card_events":      {"event_key", "event_id", "state"},                                                                          // 000050
+	"memory_subjects":       {"extraction_state"},                                                                                        // 000094
+	"memory_items":          {"replaces_id"},                                                                                             // 000094
+	"tenants":               {"api_principal_config", "assistant_config", "default_settings"},                                            // 000083
+	"users":                 {"is_system_admin"},                                                                                         // 000053
+	"knowledges":            {"pending_subtasks_count", "profile", "octo_lifecycle", "octo_content_revision", "active_parse_generation"}, // 000056, 000101, 000111
+	"knowledge_bases":       {"profile_config", "generated_profile", "im_visibility", "im_visibility_updated_at"},                        // 000101
 	// 000034/085/097/105/147
 	"messages": {"attachments", "usage", "sandbox_checkpoint", "context_checkpoint", "run_state"},
 	"sessions": {
@@ -114,7 +114,7 @@ var versionedSQLiteColumns = map[string][]string{
 	"tenant_invitations":          {"token", "accepted_count"},                                   // 000054
 	"embed_channels":              {"allow_memory"},                                              // 000060
 	"im_channels":                 {"locale"},                                                    // 000030
-	"chunks":                      {"source_locators"},                                           // 000033
+	"chunks":                      {"source_locators", "parse_generation"},                       // 000033, 000111
 	"mcp_oauth_tokens":            {"principal_type", "principal_id"},                            // 000064
 	"mcp_tool_approvals":          {"enabled", "risk", "observed_risk"},                          // 000091, 000151
 	"mcp_services":                {"usage_instructions"},                                        // 000092
@@ -132,7 +132,7 @@ var versionedSQLiteColumns = map[string][]string{
 	"octo_report_schedules":   {"sender_channel_id", "delivery_targets_json", "scope_filter_json"},
 }
 
-const expectedSQLiteMigrationVersion = 110
+const expectedSQLiteMigrationVersion = 111
 
 func TestSQLiteMigrationsUpgradeKBIMVisibility(t *testing.T) {
 	chdirAndRestore(t, sqliteRepoRoot(t))
@@ -199,6 +199,7 @@ func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 		require.True(t, sqliteIndexExists(t, db, index), index)
 	} // 000109
 	require.True(t, sqliteIndexExists(t, db, "idx_kb_tenant_im_visibility"))
+	require.True(t, sqliteIndexExists(t, db, "idx_chunks_tenant_knowledge_parse_generation"))
 	assertSQLiteAgentHistoryQueriesUseTheIndex(t, db)
 
 	var catalogVersion int
@@ -721,4 +722,41 @@ func TestSQLiteSessionKindBackfillAndRollback(t *testing.T) {
 	var count int
 	require.NoError(t, db.QueryRow("SELECT COUNT(*) FROM sessions").Scan(&count))
 	require.Equal(t, len(configs), count)
+}
+
+func TestSQLiteMigrationsUpgradeKnowledgeParseGeneration(t *testing.T) {
+	chdirAndRestore(t, sqliteRepoRoot(t))
+	db := openSQLiteDB(t, filepath.Join(t.TempDir(), "generation.db"))
+	driver, err := sqlite3migrate.WithInstance(db, &sqlite3migrate.Config{})
+	require.NoError(t, err)
+	m, err := migrate.NewWithDatabaseInstance("file://migrations/sqlite", "sqlite3", driver)
+	require.NoError(t, err)
+	t.Cleanup(func() { _, _ = m.Close() })
+	require.NoError(t, m.Migrate(110))
+	_, err = db.Exec(`INSERT INTO knowledges(id,tenant_id,knowledge_base_id,type,title,source) VALUES ('doc',1,'kb','file','existing','source')`)
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO chunks(id,tenant_id,knowledge_base_id,knowledge_id,content,chunk_index,start_at,end_at)
+ VALUES ('chunk',1,'kb','doc','body',0,0,4)`)
+	require.NoError(t, err)
+	require.NoError(t, m.Steps(1))
+	version, dirty := sqliteMigrationState(t, db)
+	require.Equal(t, 111, version)
+	require.False(t, dirty)
+	const idx = "idx_chunks_tenant_knowledge_parse_generation"
+	require.True(t, sqliteIndexExists(t, db, idx))
+	const fixture = " FROM knowledges k JOIN chunks c ON k.id=c.knowledge_id WHERE k.title='existing' AND c.content='body'"
+	var active, generation int64
+	require.NoError(t, db.QueryRow("SELECT k.active_parse_generation,c.parse_generation"+fixture).Scan(&active, &generation))
+	require.Zero(t, active)
+	require.Zero(t, generation)
+	require.NoError(t, m.Steps(-1))
+	version, dirty = sqliteMigrationState(t, db)
+	require.Equal(t, 110, version)
+	require.False(t, dirty)
+	require.False(t, sqliteColumnExists(t, db, "knowledges", "active_parse_generation"))
+	require.False(t, sqliteColumnExists(t, db, "chunks", "parse_generation"))
+	require.False(t, sqliteIndexExists(t, db, idx))
+	var count int
+	require.NoError(t, db.QueryRow("SELECT COUNT(*)"+fixture).Scan(&count))
+	require.Equal(t, 1, count)
 }

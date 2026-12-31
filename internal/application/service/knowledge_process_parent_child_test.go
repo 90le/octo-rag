@@ -34,7 +34,7 @@ type parentChildChunkService struct {
 	purges  int
 }
 
-func (s *parentChildChunkService) DeleteChunksByKnowledgeID(context.Context, uint64, string) error {
+func (s *parentChildChunkService) DeleteChunks(context.Context, uint64, []string) error {
 	return nil
 }
 
@@ -80,6 +80,7 @@ func (parentChildEmbedder) GetModelID() string   { return "parent-child-test" }
 type parentChildRetrieveEngine struct {
 	interfaces.RetrieveEngineService
 	indexed []*types.IndexInfo
+	enabled map[string]bool
 }
 
 func (e *parentChildRetrieveEngine) EngineType() types.RetrieverEngineType {
@@ -90,7 +91,12 @@ func (e *parentChildRetrieveEngine) Support() []types.RetrieverType {
 	return []types.RetrieverType{types.VectorRetrieverType}
 }
 
-func (e *parentChildRetrieveEngine) DeleteByKnowledgeIDList(
+func (e *parentChildRetrieveEngine) BatchUpdateChunkEnabledStatus(_ context.Context, status map[string]bool) error {
+	e.enabled = status
+	return nil
+}
+
+func (e *parentChildRetrieveEngine) DeleteByChunkIDList(
 	context.Context, []string, int, string,
 ) error {
 	return nil
@@ -202,6 +208,8 @@ func TestProcessChunksIndexesEveryTextChild(t *testing.T) {
 
 	indexedSourceIDs := make([]string, 0, len(retrieveEngine.indexed))
 	for _, info := range retrieveEngine.indexed {
+		require.False(t, info.IsEnabled)
+		require.True(t, retrieveEngine.enabled[info.ChunkID])
 		indexedSourceIDs = append(indexedSourceIDs, info.SourceID)
 	}
 	require.ElementsMatch(t, textChunkIDs, indexedSourceIDs)
